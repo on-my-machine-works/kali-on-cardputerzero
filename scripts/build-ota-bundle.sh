@@ -229,6 +229,116 @@ ln -sfn czctl "$PAYLOAD/usr/share/flipctl"
 
 install -m 755 "$REPO_ROOT/scripts/configure-kali-launcher.py" "$PAYLOAD/usr/share/czctl/ota-tools/configure-kali-launcher.py"
 install -m 755 "$REPO_ROOT/scripts/gen-kali-splash.py" "$PAYLOAD/usr/share/czctl/ota-tools/gen-kali-splash.py"
+install -m 644 "$REPO_ROOT/src/powerfail_suo.c" "$PAYLOAD/usr/share/czctl/ota-tools/powerfail_suo.c"
+
+# Stage prebuilt powerfail_suo.ko (when built earlier in the release pipeline) & 150 ms DT overlay
+mkdir -p "$PAYLOAD/usr/share/czctl/ota-tools/kmod"
+if [[ -f "$REPO_ROOT/work/prebuilt-kmod/$OTA_KERNEL_ABI/powerfail_suo.ko" ]]; then
+    mkdir -p "$PAYLOAD/usr/share/czctl/ota-tools/kmod/$OTA_KERNEL_ABI"
+    install -m 644 "$REPO_ROOT/work/prebuilt-kmod/$OTA_KERNEL_ABI/powerfail_suo.ko" \
+        "$PAYLOAD/usr/share/czctl/ota-tools/kmod/$OTA_KERNEL_ABI/powerfail_suo.ko"
+fi
+if [[ -f "$REPO_ROOT/work/prebuilt-kmod/cardputerzero-v5-overlay.dtbo" ]]; then
+    install -m 644 "$REPO_ROOT/work/prebuilt-kmod/cardputerzero-v5-overlay.dtbo" \
+        "$PAYLOAD/usr/share/czctl/ota-tools/kmod/cardputerzero-v5-overlay.dtbo"
+elif command -v dtc >/dev/null 2>&1 && command -v cpp >/dev/null 2>&1; then
+    _dto_tar="$(ls "$REPO_ROOT/cache/src/m5stack-linux-dtoverlays-"*.tar.gz 2>/dev/null | head -n1 || true)"
+    if [[ -n "$_dto_tar" && -f "$_dto_tar" ]]; then
+        _dto_tmp="$STAGE_TMP/dto-v5"
+        mkdir -p "$_dto_tmp"
+        if tar -xzf "$_dto_tar" -O --wildcards '*/modules/CardputerZero/cardputerzero-v5-overlay.dts' 2>/dev/null \
+           | sed 's/debounce-ms = <500>;/debounce-ms = <150>;/' > "$_dto_tmp/v5.dts" && [[ -s "$_dto_tmp/v5.dts" ]]; then
+            cpp -nostdinc -undef -x assembler-with-cpp -DCONFIG_CARDPUTERO_V0_5=1 "$_dto_tmp/v5.dts" "$_dto_tmp/v5.dts.tmp"
+            dtc -@ -I dts -O dtb -o "$PAYLOAD/usr/share/czctl/ota-tools/kmod/cardputerzero-v5-overlay.dtbo" "$_dto_tmp/v5.dts.tmp" 2>/dev/null || true
+        fi
+    fi
+fi
+
+cat > "$PAYLOAD/usr/share/czctl/ota-tools/update-powerfail-kmod.sh" <<'PFSCRIPT'
+#!/usr/bin/env bash
+# Installs & hot-loads the synchronous powerfail_suo.ko driver + 150 ms DT overlay:
+#   --fast-or-bg : Applies prebuilt .ko synchronously in <0.5 s when matching $(uname -r),
+#                  or launches a non-blocking background compile so cz-ota UI never stalls.
+#   --compile    : Compiles powerfail_suo.ko from source against /usr/lib/modules/$(uname -r)/build.
+set -euo pipefail
+
+MODE="${1:---fast-or-bg}"
+KVER="$(uname -r)"
+SRC="/usr/share/czctl/ota-tools/powerfail_suo.c"
+PREBUILT_KO="/usr/share/czctl/ota-tools/kmod/${KVER}/powerfail_suo.ko"
+PREBUILT_DTBO="/usr/share/czctl/ota-tools/kmod/cardputerzero-v5-overlay.dtbo"
+STAMP_FILE="/var/lib/cz-ota/powerfail_suo.sha256"
+
+[[ -f "$SRC" ]] || exit 0
+install -d -m 755 /var/lib/cz-ota "/usr/lib/modules/${KVER}/extra"
+
+if [[ -d /usr/src/m5stack-linux-dtoverlays/modules/CardputerZero ]]; then
+    install -m 644 "$SRC" /usr/src/m5stack-linux-dtoverlays/modules/CardputerZero/powerfail_suo.c
+    if [[ -f /usr/src/m5stack-linux-dtoverlays/modules/CardputerZero/cardputerzero-v5-overlay.dts ]]; then
+        sed -i 's/debounce-ms = <500>;/debounce-ms = <150>;/' \
+            /usr/src/m5stack-linux-dtoverlays/modules/CardputerZero/cardputerzero-v5-overlay.dts 2>/dev/null || true
+    fi
+fi
+
+if [[ -f "$PREBUILT_DTBO" && -w /boot/firmware/overlays ]]; then
+    install -m 644 "$PREBUILT_DTBO" /boot/firmware/overlays/cardputerzero-v5-overlay.dtbo 2>/dev/null || true
+fi
+
+want_sha="$(sha256sum "$SRC" | awk '{print $1}'):${KVER}"
+prev_sha="$(cat "$STAMP_FILE" 2>/dev/null || true)"
+if [[ "$want_sha" == "$prev_sha" && -e /sys/module/powerfail_suo/parameters/off_time_ms ]]; then
+    exit 0
+fi
+
+# 1. Fast path (<0.5 s): matching prebuilt .ko shipped in the signed OTA bundle
+if [[ -f "$PREBUILT_KO" ]]; then
+    vmagic="$(modinfo -F vermagic "$PREBUILT_KO" 2>/dev/null || true)"
+    if [[ "$vmagic" == "${KVER} "* ]]; then
+        install -m 644 "$PREBUILT_KO" "/usr/lib/modules/${KVER}/extra/powerfail_suo.ko"
+        depmod -a "$KVER" 2>/dev/null || true
+        modprobe -r powerfail_suo 2>/dev/null || rmmod powerfail_suo 2>/dev/null || true
+        modprobe powerfail_suo 2>/dev/null || true
+        echo "$want_sha" > "$STAMP_FILE"
+        exit 0
+    fi
+fi
+
+# 2. Fallback path: compile against local kernel headers without blocking cz-ota UI commit
+if [[ "$MODE" == "--fast-or-bg" ]]; then
+    if command -v systemd-run >/dev/null 2>&1; then
+        systemctl reset-failed cz-powerfail-kmod.service 2>/dev/null || true
+        systemd-run --no-block --collect --unit=cz-powerfail-kmod \
+            /usr/share/czctl/ota-tools/update-powerfail-kmod.sh --compile >/dev/null 2>&1 || true
+        exit 0
+    fi
+fi
+
+[[ -d "/usr/lib/modules/${KVER}/build" ]] && command -v make >/dev/null 2>&1 || exit 0
+for _t in gcc gcc-ar gcc-nm gcc-ranlib; do
+    if command -v "aarch64-linux-gnu-${_t}" >/dev/null 2>&1 && [[ ! -e "/usr/bin/aarch64-linux-gnu-${_t}-14" ]]; then
+        ln -sf "aarch64-linux-gnu-${_t}" "/usr/bin/aarch64-linux-gnu-${_t}-14" 2>/dev/null || true
+    fi
+done
+
+tmp_dir="$(mktemp -d)"
+trap 'rm -rf "$tmp_dir"' EXIT
+cp "$SRC" "$tmp_dir/powerfail_suo.c"
+printf 'obj-m += powerfail_suo.o\n' > "$tmp_dir/Makefile"
+if make -C "/usr/lib/modules/${KVER}/build" M="$tmp_dir" modules >/dev/null 2>&1; then
+    install -m 644 "$tmp_dir/powerfail_suo.ko" "/usr/lib/modules/${KVER}/extra/powerfail_suo.ko"
+    depmod -a "$KVER" 2>/dev/null || true
+    modprobe -r powerfail_suo 2>/dev/null || rmmod powerfail_suo 2>/dev/null || true
+    modprobe powerfail_suo 2>/dev/null || true
+    echo "$want_sha" > "$STAMP_FILE"
+fi
+if [[ ! -f "$PREBUILT_DTBO" && -d /usr/src/m5stack-linux-dtoverlays/modules/CardputerZero ]] && \
+   command -v dtc >/dev/null 2>&1 && [[ -w /boot/firmware/overlays ]]; then
+    (cd /usr/src/m5stack-linux-dtoverlays/modules/CardputerZero && \
+     make CONFIG_CARDPUTERO_V0_5=y cardputerzero-v5-overlay.dtbo >/dev/null 2>&1 && \
+     install -m 644 cardputerzero-v5-overlay.dtbo /boot/firmware/overlays/cardputerzero-v5-overlay.dtbo) || true
+fi
+PFSCRIPT
+chmod 755 "$PAYLOAD/usr/share/czctl/ota-tools/update-powerfail-kmod.sh"
 
 # Stage isolated Raspberry Pi libcamera runtime (/opt/rpi-libcamera) + M5 CameraApp 1.0.4+
 mkdir -p "$PAYLOAD/opt/rpi-libcamera"
@@ -455,6 +565,10 @@ sysctl --system >/dev/null 2>&1 || sysctl -qw "net.ipv4.ping_group_range=0 21474
 if [[ -x /usr/bin/ping ]] && command -v setcap >/dev/null 2>&1; then
     setcap cap_net_raw+ep /usr/bin/ping 2>/dev/null || true
 fi
+
+if [[ -x /usr/share/czctl/ota-tools/update-powerfail-kmod.sh ]]; then
+    /usr/share/czctl/ota-tools/update-powerfail-kmod.sh --fast-or-bg || true
+fi
 POSTEOF
 chmod 755 "$PAYLOAD/usr/share/czctl/ota-tools/postinstall.sh"
 
@@ -549,7 +663,8 @@ CZ_IMAGE_EPOCH="${OTA_IMAGE_EPOCH}"
 CZ_KERNEL_ABI="${OTA_KERNEL_ABI}"
 EOF
 
-# Audit every ELF binary in payload for unguarded ARMv8.1+ LSE instructions
+# Audit every userspace ELF binary in payload for unguarded ARMv8.1+ LSE instructions
+# (Linux arm64 .ko modules use runtime CPU-feature ALTERNATIVE tables rather than glibc cbz w16)
 while IFS= read -r -d '' elf; do
     file "$elf" | grep -q 'ELF 64-bit' || continue
     bad_lse="$("$OBJDUMP_ARM" -d "$elf" | awk '
@@ -565,7 +680,7 @@ while IFS= read -r -d '' elf; do
         echo "$bad_lse" >&2
         exit 1
     fi
-done < <(find "$PAYLOAD" -type f -print0)
+done < <(find "$PAYLOAD" -type f ! -name '*.ko' -print0)
 
 (cd "$PAYLOAD" && find . \( -type f -o -type l \) ! -name 'FILELIST.txt' | sed 's|^\./||' | LC_ALL=C sort) > "$PAYLOAD/FILELIST.txt"
 

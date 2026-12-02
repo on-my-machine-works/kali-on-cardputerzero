@@ -513,6 +513,12 @@ build_dtoverlays_commit() {
     tar -xzf "$CACHE_DIR/src/m5stack-linux-dtoverlays-${commit}.tar.gz" --strip-components=1 -C "$src"
     tar -xzf "$CACHE_DIR/src/pigpio.tar.gz" --strip-components=1 -C "$MNT_ROOT/usr/src/pigpio"
 
+    # Install hardened synchronous powerfail_suo driver & snappy 150 ms DT debounce
+    install -m 0644 "$SCRIPT_DIR/src/powerfail_suo.c" "$src/modules/CardputerZero/powerfail_suo.c"
+    if [[ -f "$src/modules/CardputerZero/cardputerzero-v5-overlay.dts" ]]; then
+        sed -i 's/debounce-ms = <500>;/debounce-ms = <150>;/' "$src/modules/CardputerZero/cardputerzero-v5-overlay.dts"
+    fi
+
     run_chroot <<'CHROOT'
 eatmydata apt-get install -y --no-install-recommends build-essential device-tree-compiler kmod
 
@@ -548,7 +554,9 @@ install -D -m 644 pigpio.py /usr/lib/python3/dist-packages/pigpio.py
 ldconfig
 rm -rf /usr/src/pigpio
 CHROOT
-    echo "$commit:$KVER" > "$src/.built-commit"
+    local pf_sha
+    pf_sha="$(sha256sum "$SCRIPT_DIR/src/powerfail_suo.c" | awk '{print substr($1,1,12)}')"
+    echo "$commit:$KVER:$pf_sha" > "$src/.built-commit"
 }
 
 stage_drivers() {
@@ -556,8 +564,10 @@ stage_drivers() {
     log "Building M5Stack CardputerZero v5 kernel drivers, DT overlays & pigpio"
     local src="$MNT_ROOT/usr/src/m5stack-linux-dtoverlays"
     local target_commit="$DTOVERLAYS_CANDIDATE"
+    local pf_sha
+    pf_sha="$(sha256sum "$SCRIPT_DIR/src/powerfail_suo.c" | awk '{print substr($1,1,12)}')"
 
-    if [[ "$(cat "$src/.built-commit" 2>/dev/null || true)" == "$target_commit:$KVER" \
+    if [[ "$(cat "$src/.built-commit" 2>/dev/null || true)" == "$target_commit:$KVER:$pf_sha" \
        && -f "$MNT_ROOT/usr/lib/modules/$KVER/extra/panel-mipi-dbi-m.ko" \
        && -f "$MNT_BOOT/overlays/cardputerzero-v5-overlay.dtbo" \
        && -x "$MNT_ROOT/usr/local/bin/pigpiod" ]]; then
@@ -575,6 +585,15 @@ stage_drivers() {
                 err "Failed to compile m5stack-linux-dtoverlays ($target_commit) against $KVER"
             fi
         fi
+    fi
+
+    # Export prebuilt powerfail_suo.ko & 150 ms DT overlay for instant (<0.5 s) OTA bundle application
+    mkdir -p "$WORK_DIR/prebuilt-kmod/$KVER"
+    if [[ -f "$MNT_ROOT/usr/lib/modules/$KVER/extra/powerfail_suo.ko" ]]; then
+        cp -f "$MNT_ROOT/usr/lib/modules/$KVER/extra/powerfail_suo.ko" "$WORK_DIR/prebuilt-kmod/$KVER/powerfail_suo.ko"
+    fi
+    if [[ -f "$MNT_BOOT/overlays/cardputerzero-v5-overlay.dtbo" ]]; then
+        cp -f "$MNT_BOOT/overlays/cardputerzero-v5-overlay.dtbo" "$WORK_DIR/prebuilt-kmod/cardputerzero-v5-overlay.dtbo"
     fi
 
     # Hardware udev rules:
@@ -1253,6 +1272,7 @@ CHROOT
     install -d -m 755 "$MNT_ROOT/usr/share/czctl/ota-tools"
     install -m 755 "$SCRIPT_DIR/scripts/configure-kali-launcher.py" "$MNT_ROOT/usr/share/czctl/ota-tools/configure-kali-launcher.py"
     install -m 755 "$SCRIPT_DIR/scripts/gen-kali-splash.py" "$MNT_ROOT/usr/share/czctl/ota-tools/gen-kali-splash.py"
+    install -m 644 "$SCRIPT_DIR/src/powerfail_suo.c" "$MNT_ROOT/usr/share/czctl/ota-tools/powerfail_suo.c"
     ln -sfn czctl "$MNT_ROOT/usr/share/flipctl"
     install -m 644 "$SCRIPT_DIR/overlays/etc/umtprd/umtprd.conf" "$MNT_ROOT/etc/umtprd/umtprd.conf"
 
