@@ -246,7 +246,7 @@ Install on Debian/Ubuntu/Kali with:
 
     # Build Cortex-A53 czctl shell & Wayland apps as invoking user before entering root stages
     local need_shell=0
-    local req_shell_bins=(czctl kali-usb-deck cz-term)
+    local req_shell_bins=(czctl kali-usb-deck cz-term cz-qr-scan)
     [[ "${FORCE_SHELL_BUILD:-0}" == "1" ]] && need_shell=1
     for sb in "${req_shell_bins[@]}"; do
         [[ -x "$PREBUILT_SHELL_DIR/bin/$sb" ]] || need_shell=1
@@ -809,6 +809,7 @@ eatmydata apt-get install -y --no-install-recommends \
     rtl-433 \
     flashrom \
     qrencode \
+    libzbar0t64 \
     firmware-atheros \
     firmware-realtek \
     firmware-mediatek \
@@ -1234,7 +1235,7 @@ rm -rf /usr/src/cz-kali
 CHROOT
 
     # Install Cortex-A53 prebuilt binaries + compatibility symlinks
-    local shell_bins=(czctl kali-usb-deck cz-term)
+    local shell_bins=(czctl kali-usb-deck cz-term cz-qr-scan)
     for sb in "${shell_bins[@]}"; do
         install -m 755 "$PREBUILT_SHELL_DIR/bin/$sb" "$MNT_ROOT/usr/bin/$sb"
     done

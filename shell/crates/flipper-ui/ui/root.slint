@@ -151,6 +151,10 @@ export component Root inherits Window {
     in property <int> wifi_modal_bar_total;
     in property <int> wifi_modal_bar_visible;
     in property <int> wifi_modal_bar_offset;
+    in property <image> wifi_qr_image;
+    in property <bool> wifi_qr_reticle;
+    in property <string> wifi_qr_title;
+    in property <[string]> wifi_qr_lines;
 
     // The text-input screen: a field and the on-screen keyboard.
     in property <string> kb_title;
@@ -361,6 +365,10 @@ export component Root inherits Window {
         modal_bar_total: root.wifi_modal_bar_total;
         modal_bar_visible: root.wifi_modal_bar_visible;
         modal_bar_offset: root.wifi_modal_bar_offset;
+        qr_image: root.wifi_qr_image;
+        qr_reticle: root.wifi_qr_reticle;
+        qr_title: root.wifi_qr_title;
+        qr_lines: root.wifi_qr_lines;
     }
 
     if root.screen == Screen.text_input: TextInputBody {

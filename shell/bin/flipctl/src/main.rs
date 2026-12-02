@@ -2175,10 +2175,11 @@ mod detail {
 #[cfg(feature = "slint")]
 mod wifi {
     pub use flipper_ui::wifi::{
-        detail_layout, detail_rows, ensure_visible, fit_password, keep_row_visible,
-        next_selectable, one_line, page_rows, passphrase_warning, reason, saved_content_h,
-        saved_layout, saved_match, saved_names, saved_rows, selectable, visible_layout,
-        visible_rows, whole, Act, DetailAct, DetailView, Layout, SAVED_TAB, VISIBLE_TAB,
+        connect_qr, detail_layout, detail_rows, ensure_visible, fit_password, format_wifi_qr,
+        keep_row_visible, next_selectable, one_line, page_rows, parse_wifi_qr, passphrase_warning,
+        qr_layout, reason, saved_content_h, saved_layout, saved_match, saved_names, saved_rows,
+        selectable, visible_layout, visible_rows, whole, Act, DetailAct, DetailView, Layout,
+        WifiQr, SAVED_TAB, SCAN_QR_TAB, SHARE_QR_TAB, VISIBLE_TAB,
     };
     use flipper_ui::wifi::{DetailRow, Details, NetRow, Row, Saved};
 
@@ -2282,6 +2283,238 @@ mod wifi {
         Visible(List),
         Saved(List),
         Details(Detail),
+        ScanQr(QrScan),
+        ShareQr(Box<ShareQr>),
+    }
+
+    const PREVIEW_MAGIC: u32 = 0x5A32_5A50;
+    const PREVIEW_W: u32 = 160;
+    const PREVIEW_H: u32 = 120;
+    const PREVIEW_LEN: usize = (PREVIEW_W * PREVIEW_H) as usize;
+    const PREVIEW_HDR_LEN: usize = 16;
+
+    pub struct QrScanner {
+        rx: std::sync::mpsc::Receiver<Result<Option<WifiQr>, String>>,
+        preview_path: std::path::PathBuf,
+        cancel_path: std::path::PathBuf,
+        finished: bool,
+        seq: u32,
+    }
+
+    impl QrScanner {
+        pub fn spawn() -> Self {
+            let preview_dir = if std::path::Path::new("/run").is_dir()
+                && std::fs::metadata("/run").is_ok()
+                && unsafe { libc_geteuid_is_root() }
+            {
+                std::path::PathBuf::from("/run")
+            } else {
+                std::path::PathBuf::from("/tmp")
+            };
+            let preview_path = preview_dir.join("cz_wifi_qr.shm");
+            let cancel_path = std::path::PathBuf::from("/tmp/cz_wifi_qr_cancel");
+            let _ = std::fs::remove_file(&preview_path);
+            let _ = std::fs::remove_file(&cancel_path);
+
+            let (tx, rx) = std::sync::mpsc::channel();
+            let prev_arg = preview_path.clone();
+            let canc_arg = cancel_path.clone();
+            std::thread::Builder::new()
+                .name("wifi-qr-scan".into())
+                .spawn(move || {
+                    let bin = ["/usr/bin/cz-qr-scan", "/usr/lib/cz-kali/cz-qr-scan"]
+                        .into_iter()
+                        .find(|p| std::path::Path::new(p).is_file())
+                        .unwrap_or("cz-qr-scan");
+
+                    let mut cmd = std::process::Command::new(bin);
+                    cmd.args([
+                        "--scan",
+                        "14.0",
+                        "--preview",
+                        &prev_arg.to_string_lossy(),
+                        "--cancel",
+                        &canc_arg.to_string_lossy(),
+                        "--wifi-only",
+                    ]);
+                    cmd.stdin(std::process::Stdio::null());
+                    let res = match cmd.output() {
+                        Ok(out) => match out.status.code() {
+                            Some(0) => {
+                                let stdout = String::from_utf8_lossy(&out.stdout);
+                                let parsed = stdout.lines().find_map(|ln| {
+                                    let (_, data) = ln.split_once('\t')?;
+                                    parse_wifi_qr(data.trim())
+                                });
+                                match parsed {
+                                    Some(qr) => Ok(Some(qr)),
+                                    None => Err("Not a Wi-Fi QR code".into()),
+                                }
+                            }
+                            Some(4) | Some(130) => Ok(None),
+                            _ => {
+                                let err = String::from_utf8_lossy(&out.stderr).trim().to_string();
+                                Err(if err.is_empty() {
+                                    "Camera QR scan failed".into()
+                                } else {
+                                    err
+                                })
+                            }
+                        },
+                        Err(e) => Err(format!("cz-qr-scan: {e}")),
+                    };
+                    let _ = tx.send(res);
+                })
+                .ok();
+
+            Self {
+                rx,
+                preview_path,
+                cancel_path,
+                finished: false,
+                seq: 0,
+            }
+        }
+
+        pub fn poll_frame(&mut self) -> Option<slint::Image> {
+            use std::io::{Read, Seek, SeekFrom};
+            let mut file = std::fs::File::open(&self.preview_path).ok()?;
+            let mut hdr1 = [0u8; PREVIEW_HDR_LEN];
+            file.read_exact(&mut hdr1).ok()?;
+            let magic = u32::from_le_bytes([hdr1[0], hdr1[1], hdr1[2], hdr1[3]]);
+            let seq1 = u32::from_le_bytes([hdr1[4], hdr1[5], hdr1[6], hdr1[7]]);
+            let w = u16::from_le_bytes([hdr1[8], hdr1[9]]);
+            let h = u16::from_le_bytes([hdr1[10], hdr1[11]]);
+            if magic != PREVIEW_MAGIC
+                || u32::from(w) != PREVIEW_W
+                || u32::from(h) != PREVIEW_H
+                || (seq1 & 1) != 0
+                || seq1 == 0
+                || seq1 == self.seq
+            {
+                return None;
+            }
+            let mut gray = vec![0u8; PREVIEW_LEN];
+            file.read_exact(&mut gray).ok()?;
+            file.seek(SeekFrom::Start(0)).ok()?;
+            let mut hdr2 = [0u8; PREVIEW_HDR_LEN];
+            file.read_exact(&mut hdr2).ok()?;
+            let seq2 = u32::from_le_bytes([hdr2[4], hdr2[5], hdr2[6], hdr2[7]]);
+            if seq2 != seq1 {
+                return None;
+            }
+            self.seq = seq1;
+
+            let theme = flipper_ui::theme_choice::current();
+            let pal = theme.palette();
+            let is_og = theme == flipper_ui::theme_choice::ThemeChoice::OgFlipper;
+            let mut buffer = slint::SharedPixelBuffer::<slint::Rgb8Pixel>::new(PREVIEW_W, PREVIEW_H);
+            for (px, &g) in buffer.make_mut_slice().iter_mut().zip(gray.iter()) {
+                if is_og {
+                    let gv = u32::from(g);
+                    *px = slint::Rgb8Pixel {
+                        r: ((gv * u32::from(pal.white.0)) / 255) as u8,
+                        g: ((gv * u32::from(pal.white.1)) / 255) as u8,
+                        b: ((gv * u32::from(pal.white.2)) / 255) as u8,
+                    };
+                } else {
+                    *px = slint::Rgb8Pixel { r: g, g, b: g };
+                }
+            }
+            Some(slint::Image::from_rgb8(buffer))
+        }
+
+        pub fn try_finish(&mut self) -> Option<Result<Option<WifiQr>, String>> {
+            match self.rx.try_recv() {
+                Ok(res) => {
+                    self.finished = true;
+                    Some(res)
+                }
+                Err(std::sync::mpsc::TryRecvError::Empty) => None,
+                Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                    self.finished = true;
+                    Some(Ok(None))
+                }
+            }
+        }
+    }
+
+    impl Drop for QrScanner {
+        fn drop(&mut self) {
+            if !self.finished {
+                let _ = std::fs::write(&self.cancel_path, b"1");
+            }
+        }
+    }
+
+    unsafe fn libc_geteuid_is_root() -> bool {
+        extern "C" {
+            fn geteuid() -> u32;
+        }
+        unsafe { geteuid() == 0 }
+    }
+
+    pub struct QrScan {
+        pub scanner: Option<QrScanner>,
+        pub frame: Option<slint::Image>,
+        pub joining_ssid: Option<String>,
+        pub error: Option<String>,
+    }
+
+    impl QrScan {
+        pub fn open() -> Self {
+            Self {
+                scanner: Some(QrScanner::spawn()),
+                frame: None,
+                joining_ssid: None,
+                error: None,
+            }
+        }
+    }
+
+    pub struct ShareQr {
+        pub ssid: String,
+        pub open_net: bool,
+        pub hidden: bool,
+        pub image: slint::Image,
+        pub back_name: String,
+        pub back_title: String,
+        pub back_active: bool,
+        pub back_selected: i32,
+        pub back_scroll: i32,
+    }
+
+    /// Crisp integer-scaled dark-on-light QR code image for universal phone/Cardputer scanning.
+    pub fn share_qr_image(payload: &str) -> Option<slint::Image> {
+        use qrcodegen::{QrCode, QrCodeEcc};
+        let code = QrCode::encode_text(payload, QrCodeEcc::Medium).ok()?;
+        let n = code.size() as u32;
+        let quiet = 2u32;
+        let padded = n + 2 * quiet;
+        let max_px = flipper_ui::theme::metric::WIFI_QR_VIEW_H as u32;
+        let scale = (max_px / padded).clamp(1, 3);
+        let out_sz = padded * scale;
+
+        let (c0, c1) = flipper_ui::theme_choice::ground_and_ink();
+        let luma = |(r, g, b): (u8, u8, u8)| -> u32 {
+            77 * u32::from(r) + 150 * u32::from(g) + 29 * u32::from(b)
+        };
+        let (rgb0, rgb1) = (c0.to_rgb8(), c1.to_rgb8());
+        let (light, dark) = if luma(rgb0) >= luma(rgb1) { (rgb0, rgb1) } else { (rgb1, rgb0) };
+
+        let mut buffer = slint::SharedPixelBuffer::<slint::Rgb8Pixel>::new(out_sz, out_sz);
+        for (idx, px) in buffer.make_mut_slice().iter_mut().enumerate() {
+            let ox = (idx as u32 % out_sz) / scale;
+            let oy = (idx as u32 / out_sz) / scale;
+            let is_dark = if ox >= quiet && oy >= quiet && ox < quiet + n && oy < quiet + n {
+                code.get_module((ox - quiet) as i32, (oy - quiet) as i32)
+            } else {
+                false
+            };
+            let (r, g, b) = if is_dark { dark } else { light };
+            *px = slint::Rgb8Pixel { r, g, b };
+        }
+        Some(slint::Image::from_rgb8(buffer))
     }
 
     /// A write that is out, and what its failure means.
@@ -4333,6 +4566,68 @@ fn apply_wifi(
             screen.set_wifi_modal_bar_offset(d.scroll);
             place(&layout);
             screen.set_wifi_overlay(2);
+        }
+
+        wifi::Modal::ScanQr(scan) => {
+            let layout = wifi::qr_layout();
+            let col_w = layout.frame_w - m::WIFI_QR_TEXT_X - 8;
+            screen.set_wifi_modal_tab(wifi::SCAN_QR_TAB.into());
+            screen.set_wifi_qr_image(scan.frame.clone().unwrap_or_default());
+            screen.set_wifi_qr_reticle(scan.joining_ssid.is_none() && scan.error.is_none());
+            let (title, lines): (String, [&str; 4]) = if let Some(ssid) = &scan.joining_ssid {
+                (
+                    flipper_ui::font::fit(ssid, col_w),
+                    ["Joining network", "via Wi-Fi QR..", "", "[Esc] Cancel"],
+                )
+            } else if let Some(err) = &scan.error {
+                let l1 = wifi::one_line(err, col_w);
+                screen.set_wifi_qr_title("Scanner unavailable".into());
+                screen.set_wifi_qr_lines(slint::ModelRc::new(slint::VecModel::from(vec![
+                    slint::SharedString::from(l1.as_str()),
+                    slint::SharedString::from("Close Camera app"),
+                    slint::SharedString::from("and try again."),
+                    slint::SharedString::from("[Esc] Back"),
+                ])));
+                place(&layout);
+                screen.set_wifi_overlay(3);
+                return;
+            } else {
+                (
+                    "Point at Wi-Fi QR".into(),
+                    [
+                        "Phone Share Wi-Fi",
+                        "or router sticker.",
+                        "WPA2/3 & Hidden",
+                        "[Esc] Cancel",
+                    ],
+                )
+            };
+            screen.set_wifi_qr_title(title.into());
+            screen.set_wifi_qr_lines(slint::ModelRc::new(slint::VecModel::from(
+                lines.into_iter().map(slint::SharedString::from).collect::<Vec<_>>(),
+            )));
+            place(&layout);
+            screen.set_wifi_overlay(3);
+        }
+
+        wifi::Modal::ShareQr(share) => {
+            let layout = wifi::qr_layout();
+            let col_w = layout.frame_w - m::WIFI_QR_TEXT_X - 8;
+            screen.set_wifi_modal_tab(wifi::SHARE_QR_TAB.into());
+            screen.set_wifi_qr_image(share.image.clone());
+            screen.set_wifi_qr_reticle(false);
+            screen.set_wifi_qr_title(flipper_ui::font::fit(&share.ssid, col_w).into());
+            let sec = if share.open_net { "Security: Open" } else { "Security: WPA/2/3" };
+            let vis = if share.hidden { "Hidden SSID: Yes" } else { "Scan with phone" };
+            let hint = if share.hidden { "Scan to auto-join" } else { "or CardputerZero" };
+            screen.set_wifi_qr_lines(slint::ModelRc::new(slint::VecModel::from(
+                [sec, vis, hint, "[Esc] Back"]
+                    .into_iter()
+                    .map(slint::SharedString::from)
+                    .collect::<Vec<_>>(),
+            )));
+            place(&layout);
+            screen.set_wifi_overlay(3);
         }
     }
 }
@@ -6702,6 +6997,9 @@ fn panel(
                         mgr_offers = offer_labels(offers, &flipper_ui::bundle::roots());
                     }
                     mgr_dirty = true;
+                    if screen.get_screen() == Screen::Menu {
+                        demo::apply_menu(&screen, stack.last().unwrap().0, &net_now);
+                    }
                     dialog = match outcome {
                         Ok(()) => {
                             eprintln!("apps           {name} installed");
@@ -8027,6 +8325,9 @@ fn panel(
                                     Some(wifi::Act::Visible) => {
                                         Some(wifi::Modal::Visible(wifi::List::default()))
                                     }
+                                    Some(wifi::Act::ScanQr) => {
+                                        Some(wifi::Modal::ScanQr(wifi::QrScan::open()))
+                                    }
                                     Some(wifi::Act::Saved) => {
                                         Some(wifi::Modal::Saved(wifi::List::default()))
                                     }
@@ -8159,6 +8460,28 @@ fn panel(
                                 wifi_dirty = true;
                             }
                             _ => {}
+                        }
+                    }
+                    wifi::Modal::ScanQr(scan) => {
+                        if leaving {
+                            scan.scanner = None;
+                            wifi_op = None;
+                            wifi_toast = None;
+                            next = Some(wifi::Modal::None);
+                            wifi_dirty = true;
+                        }
+                    }
+                    wifi::Modal::ShareQr(share) => {
+                        if leaving || matches!(event.key, FlipperKey::Ok | FlipperKey::Run) {
+                            let mut d = wifi::Detail::open(
+                                &share.back_name,
+                                &share.back_title,
+                                share.back_active,
+                            );
+                            d.selected = share.back_selected;
+                            d.scroll = share.back_scroll;
+                            next = Some(wifi::Modal::Details(d));
+                            wifi_dirty = true;
                         }
                     }
                 }
@@ -9045,6 +9368,35 @@ fn panel(
                                 // A toggle flips on ok as well as on left and right,
                                 // matching the onToggle branch there.
                                 Some(wifi::DetailAct::AutoJoin) => d.set_autoconnect(),
+                                Some(wifi::DetailAct::ShareQr) => {
+                                    if let Some(det) = d.details.as_ref().filter(|det| det.known) {
+                                        let payload = wifi::format_wifi_qr(
+                                            &det.ssid,
+                                            &det.password,
+                                            det.hidden,
+                                        );
+                                        if let Some(image) = wifi::share_qr_image(&payload) {
+                                            next = Some(wifi::Modal::ShareQr(Box::new(
+                                                wifi::ShareQr {
+                                                    ssid: det.ssid.clone(),
+                                                    open_net: det.password.is_empty(),
+                                                    hidden: det.hidden,
+                                                    image,
+                                                    back_name: d.name.clone(),
+                                                    back_title: d.title.clone(),
+                                                    back_active: d.active,
+                                                    back_selected: d.selected,
+                                                    back_scroll: d.scroll,
+                                                },
+                                            )));
+                                        } else {
+                                            wifi_toast = Some((
+                                                "QR payload too long".into(),
+                                                Instant::now() + toast_for,
+                                            ));
+                                        }
+                                    }
+                                }
                                 // A card is reachable and pressing it flashes; the
                                 // address editor behind it is not written yet, there
                                 // or here.
@@ -9052,7 +9404,7 @@ fn panel(
                             }
                             wifi_dirty = true;
                         }
-                        wifi::Modal::None => {}
+                        wifi::Modal::None | wifi::Modal::ScanQr(_) | wifi::Modal::ShareQr(_) => {}
                     }
                     if let Some(modal) = next {
                         wifi_modal = modal;
@@ -10115,6 +10467,48 @@ fn panel(
         // The Wi-Fi page: what landed on its own since the last frame, and then the
         // frame itself.
         if screen.get_screen() == Screen::Wifi {
+            // Live 30 FPS IMX219 Wi-Fi QR viewfinder frame & decode check.
+            if let wifi::Modal::ScanQr(scan) = &mut wifi_modal {
+                let mut close_scan = false;
+                if let Some(scanner) = scan.scanner.as_mut() {
+                    if let Some(img) = scanner.poll_frame() {
+                        scan.frame = Some(img);
+                        wifi_dirty = true;
+                    }
+                    if let Some(outcome) = scanner.try_finish() {
+                        scan.scanner = None;
+                        match outcome {
+                            Ok(Some(qr)) => {
+                                if net_now.wifi_connected && net_now.ssid == qr.ssid {
+                                    close_scan = true;
+                                } else {
+                                    scan.joining_ssid = Some(qr.ssid.clone());
+                                    let op_kind = if qr.password.is_empty() {
+                                        wifi::Op::JoinOpen
+                                    } else {
+                                        wifi::Op::JoinKeyed(qr.ssid.clone())
+                                    };
+                                    wifi_op = Some((
+                                        op_kind,
+                                        wifi::spawn_op(move || wifi::connect_qr(&qr)),
+                                    ));
+                                }
+                            }
+                            Ok(None) => {
+                                close_scan = true;
+                            }
+                            Err(e) => {
+                                scan.error = Some(e);
+                            }
+                        }
+                        wifi_dirty = true;
+                    }
+                }
+                if close_scan {
+                    wifi_modal = wifi::Modal::None;
+                }
+            }
+
             // A profile's settings arrived.
             if let wifi::Modal::Details(d) = &mut wifi_modal {
                 if let Some(rx) = d.rx.as_ref() {
@@ -10247,7 +10641,9 @@ fn panel(
                         match &wifi_modal {
                             wifi::Modal::Visible(list) | wifi::Modal::Saved(list) => list.selected,
                             wifi::Modal::Details(d) => d.selected,
-                            wifi::Modal::None => -1,
+                            wifi::Modal::None
+                            | wifi::Modal::ScanQr(_)
+                            | wifi::Modal::ShareQr(_) => -1,
                         }
                     } else {
                         -1
@@ -10578,8 +10974,12 @@ fn panel(
             || (screen.get_screen() == Screen::Wifi && !matches!(wifi_modal, wifi::Modal::None))
             || tab_down_since.is_some()
             || auto;
+        let cam_qr_live = screen.get_screen() == Screen::Wifi
+            && matches!(&wifi_modal, wifi::Modal::ScanQr(s) if s.scanner.is_some());
         let wait_for = if fast_ui {
             Duration::from_millis(2)
+        } else if cam_qr_live {
+            Duration::from_millis(8)
         } else if busy_ui {
             Duration::from_millis(16)
         } else if active_viewers > 0 {

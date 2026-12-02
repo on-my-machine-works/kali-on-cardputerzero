@@ -52,7 +52,7 @@ ARCHIVE_NAME="kali-cz-ota-${OTA_VERSION}-arm64.tar.xz"
 OTA_DOWNLOAD_URL="${OTA_DOWNLOAD_URL:-https://github.com/${OTA_REPO}/releases/download/${OTA_VERSION}/${ARCHIVE_NAME}}"
 
 need_build="$REBUILD"
-for sb in czctl kali-usb-deck cz-term; do
+for sb in czctl kali-usb-deck cz-term cz-qr-scan; do
     [[ -x "$PREBUILT_DIR/bin/$sb" ]] || need_build=1
 done
 if (( need_build )); then
@@ -81,7 +81,7 @@ CAMERA_APP_DEB="$REPO_ROOT/cache/apps/active/$WANT_CAM_DEB"
 DESKTOP_OTA_CACHE="$REPO_ROOT/cache/desktop-ota"
 mkdir -p "$DESKTOP_OTA_CACHE"
 need_desktop_debs=0
-for dpkg_name in seatd swaybg grim wl-clipboard earlyoom; do
+for dpkg_name in seatd swaybg grim wl-clipboard earlyoom libzbar0t64; do
     compgen -G "$DESKTOP_OTA_CACHE/${dpkg_name}_*.deb" >/dev/null || need_desktop_debs=1
 done
 if (( need_desktop_debs )); then
@@ -94,7 +94,7 @@ import sys
 import urllib.request
 
 out_dir = sys.argv[1]
-want = {"seatd", "swaybg", "grim", "wl-clipboard", "earlyoom"}
+want = {"seatd", "swaybg", "grim", "wl-clipboard", "earlyoom", "libzbar0t64"}
 mirror = "https://http.kali.org/kali"
 idx_url = f"{mirror}/dists/kali-rolling/main/binary-arm64/Packages.gz"
 
@@ -194,7 +194,7 @@ make -C "$CSRC" CC="$CC_ARM" DESTDIR="$PAYLOAD" install >/dev/null
     "$PAYLOAD/usr/local/bin/cz-term80"
 
 echo "[2/4] Staging Cortex-A53 binaries, apps, scripts & configs ..."
-for sb in czctl kali-usb-deck cz-term; do
+for sb in czctl kali-usb-deck cz-term cz-qr-scan; do
     install -m 755 "$PREBUILT_DIR/bin/$sb" "$PAYLOAD/usr/bin/$sb"
 done
 ln -sfn czctl "$PAYLOAD/usr/bin/flipctl"

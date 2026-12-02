@@ -51,7 +51,7 @@ if [[ -z "$TARGET" ]]; then
 fi
 
 need_build="$REBUILD"
-for sb in czctl kali-usb-deck cz-term; do
+for sb in czctl kali-usb-deck cz-term cz-qr-scan; do
     [[ -x "$PREBUILT_DIR/bin/$sb" ]] || need_build=1
 done
 if [[ "$need_build" -eq 1 ]]; then
@@ -234,7 +234,7 @@ if [[ "$SKIP_APT" -eq 0 ]]; then
     command -v mkfs.vfat >/dev/null 2>&1 || missing_pkgs+=(dosfstools)
     command -v fusermount3 >/dev/null 2>&1 || missing_pkgs+=(fuse3)
     command -v usbip >/dev/null 2>&1 || missing_pkgs+=(usbip)
-    for pkg in python3-requests python3-scapy kali-tweaks swaybg foot fuzzel xwayland wayvnc grim wl-clipboard seatd netsurf-gtk mousepad earlyoom; do
+    for pkg in python3-requests python3-scapy kali-tweaks swaybg foot fuzzel xwayland wayvnc grim wl-clipboard seatd netsurf-gtk mousepad earlyoom libzbar0t64; do
         dpkg -s "\$pkg" >/dev/null 2>&1 || missing_pkgs+=("\$pkg")
     done
     if dpkg -s chromium >/dev/null 2>&1 && ! dpkg -s chromium-headless-shell >/dev/null 2>&1; then

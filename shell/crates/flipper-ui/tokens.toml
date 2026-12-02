@@ -289,6 +289,21 @@ wifi_card_gutter    = 6
 wifi_toast_h        = 14
 wifi_toast_pad      = 7
 wifi_toast_pad_b    = 4
+wifi_qr_frame_h     = 118
+wifi_qr_view_x      = 5
+wifi_qr_view_y      = 5
+wifi_qr_view_w      = 140
+wifi_qr_view_h      = 105
+wifi_qr_text_x      = 154
+wifi_qr_title_y     = 5
+wifi_qr_rule_y      = 21
+wifi_qr_lines_y     = 27
+wifi_qr_line_pitch  = 14
+wifi_qr_reticle_x   = 35
+wifi_qr_reticle_y   = 21
+wifi_qr_reticle_w   = 70
+wifi_qr_reticle_h   = 62
+wifi_qr_reticle_arm = 9
 
 # Dropdown settings rows (320px width).
 drop_title_x        = 6

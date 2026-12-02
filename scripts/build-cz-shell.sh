@@ -18,6 +18,7 @@ HOST_ARCH="$(uname -m)"
 CARGO_TARGET_ARGS=()
 RELEASE_SUBDIR="release"
 CC_ARM="gcc"
+CXX_ARM="g++"
 OBJDUMP_ARM="objdump"
 STRIP_ARM="strip"
 
@@ -25,6 +26,7 @@ if [[ "$HOST_ARCH" != "aarch64" ]]; then
     CARGO_TARGET_ARGS=(--target aarch64-unknown-linux-gnu)
     RELEASE_SUBDIR="aarch64-unknown-linux-gnu/release"
     CC_ARM="aarch64-linux-gnu-gcc"
+    CXX_ARM="aarch64-linux-gnu-g++"
     OBJDUMP_ARM="aarch64-linux-gnu-objdump"
     STRIP_ARM="aarch64-linux-gnu-strip"
     export CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_LINKER="aarch64-linux-gnu-gcc"
@@ -54,10 +56,49 @@ mkdir -p "$SHELL_SRC/target/$RELEASE_SUBDIR"
     -o "$SHELL_SRC/target/$RELEASE_SUBDIR/cz-term" \
     -lutil
 
+# Build 30 FPS IMX219 QR/barcode helper (`cz-qr-scan`) against SHA256-verified RPi libcamera 0.8
+RPI_CAM_WORK="$REPO_ROOT/work/rpi-libcamera-dev"
+mkdir -p "$RPI_CAM_WORK/sysroot"
+RPI_POOL="https://archive.raspberrypi.com/debian/pool/main/libc/libcamera"
+RPI_DEV_DEB="libcamera-dev_0.8.0+rpt20261104-1_arm64.deb"
+RPI_DEV_SHA="ecd13e4a5c8b87a6db5b51c4450de67435dfbd214880615072dd7bc274a790ce"
+RPI_LIB_DEB="libcamera0.8_0.8.0+rpt20261104-1_arm64.deb"
+RPI_LIB_SHA="102493a126767d59ae6c475da1fa78b5a1445a9cd0bd731de6b563b0620d2183"
+
+ensure_rpi_deb() {
+    local deb="$1" sha="$2" dst="$RPI_CAM_WORK/$1"
+    if [[ -f "$REPO_ROOT/cache/camera/$deb" ]] && \
+       [[ "$(sha256sum "$REPO_ROOT/cache/camera/$deb" | awk '{print $1}')" == "$sha" ]]; then
+        dst="$REPO_ROOT/cache/camera/$deb"
+    elif [[ ! -f "$dst" ]] || [[ "$(sha256sum "$dst" | awk '{print $1}')" != "$sha" ]]; then
+        curl -fsSL --retry 3 --connect-timeout 15 "$RPI_POOL/$deb" -o "$dst.part"
+        echo "${sha}  ${dst}.part" | sha256sum -c - >/dev/null
+        mv "$dst.part" "$dst"
+    fi
+    dpkg-deb -x "$dst" "$RPI_CAM_WORK/sysroot"
+}
+
+if [[ ! -f "$RPI_CAM_WORK/sysroot/usr/include/libcamera/libcamera/camera.h" ]] || \
+   [[ ! -e "$RPI_CAM_WORK/sysroot/usr/lib/aarch64-linux-gnu/libcamera.so" ]]; then
+    ensure_rpi_deb "$RPI_DEV_DEB" "$RPI_DEV_SHA"
+    ensure_rpi_deb "$RPI_LIB_DEB" "$RPI_LIB_SHA"
+fi
+
+"$CXX_ARM" -std=c++20 -O2 -Wall -Wextra -Werror -march=armv8-a+crc -mno-outline-atomics \
+    -I"$RPI_CAM_WORK/sysroot/usr/include/libcamera" \
+    "$REPO_ROOT/src/cz-qr-scan.cpp" \
+    -L"$RPI_CAM_WORK/sysroot/usr/lib/aarch64-linux-gnu" \
+    -Wl,--disable-new-dtags \
+    -Wl,-rpath,/opt/rpi-libcamera/usr/lib/aarch64-linux-gnu \
+    -Wl,--allow-shlib-undefined \
+    -lcamera -lcamera-base -ldl -pthread \
+    -o "$SHELL_SRC/target/$RELEASE_SUBDIR/cz-qr-scan"
+
 BIN_MAP=(
     "$SHELL_SRC/target/$RELEASE_SUBDIR/flipctl:czctl"
     "$SHELL_SRC/target/$RELEASE_SUBDIR/kali-usb-deck:kali-usb-deck"
     "$SHELL_SRC/target/$RELEASE_SUBDIR/cz-term:cz-term"
+    "$SHELL_SRC/target/$RELEASE_SUBDIR/cz-qr-scan:cz-qr-scan"
 )
 
 for pair in "${BIN_MAP[@]}"; do

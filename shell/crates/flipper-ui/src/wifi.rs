@@ -87,7 +87,10 @@ pub struct Family {
 pub struct Details {
     /// The connection name this was read with.
     pub name: String,
+    /// On-air SSID (`802-11-wireless.ssid`), falling back to `name`.
+    pub ssid: String,
     pub autoconnect: bool,
+    pub hidden: bool,
     /// The PSK, when it was asked for and the profile has one. Empty for an open
     /// network, and for a read that did not ask for secrets.
     pub password: String,
@@ -96,6 +99,15 @@ pub struct Details {
     /// False when the read failed, which is a profile that has gone or an nmcli
     /// that is not there. Distinct from a profile that is merely not active.
     pub known: bool,
+}
+
+/// Decoded standard `WIFI:S:...;T:...;P:...;H:...;;` QR code payload.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct WifiQr {
+    pub ssid: String,
+    pub password: String,
+    pub auth: String,
+    pub hidden: bool,
 }
 
 // ── Parsing nmcli's terse output ───────────────────────────────────────────
@@ -253,9 +265,12 @@ pub fn details(name: &str) -> Details {
         return Details { name: name.to_string(), ..Details::default() };
     };
     let fields = field_lines(&text);
+    let raw_ssid = field(&fields, "802-11-wireless.ssid");
     Details {
+        ssid: if raw_ssid.is_empty() { name.to_string() } else { raw_ssid },
         name: name.to_string(),
         autoconnect: is_yes(&field(&fields, "connection.autoconnect")),
+        hidden: is_yes(&field(&fields, "802-11-wireless.hidden")),
         password: field(&fields, "802-11-wireless-security.psk"),
         ipv4: Family {
             method: field(&fields, "ipv4.method"),
@@ -391,6 +406,134 @@ pub fn connect(ssid: &str, password: &str) -> Result<(), String> {
     }
 }
 
+/// Join a network decoded from a `WIFI:` QR code (including hidden or newly beaconed APs).
+pub fn connect_qr(qr: &WifiQr) -> Result<(), String> {
+    let _ = output(&["nmcli", "radio", "wifi", "on"]);
+    if let Some(name) = saved_match(&saved(), &qr.ssid) {
+        if !qr.password.is_empty() {
+            run(&[
+                "nmcli",
+                "connection",
+                "modify",
+                &name,
+                "802-11-wireless-security.psk",
+                &qr.password,
+            ])?;
+        }
+        if qr.hidden {
+            let _ = run(&[
+                "nmcli",
+                "connection",
+                "modify",
+                &name,
+                "802-11-wireless.hidden",
+                "yes",
+            ]);
+        }
+        return run(&["nmcli", "connection", "up", &name]);
+    }
+
+    let attempt = || -> Result<(), String> {
+        let mut args: Vec<&str> = vec!["nmcli", "device", "wifi", "connect", &qr.ssid];
+        if !qr.password.is_empty() {
+            args.push("password");
+            args.push(&qr.password);
+        }
+        if qr.hidden {
+            args.push("hidden");
+            args.push("yes");
+        }
+        run(&args)
+    };
+
+    match attempt() {
+        Ok(()) => Ok(()),
+        Err(first) if first.contains("No network with SSID") => {
+            let _ = output(&["nmcli", "device", "wifi", "rescan"]);
+            attempt()
+        }
+        Err(e) => Err(e),
+    }
+}
+
+fn qr_escape(val: &str) -> String {
+    let mut out = String::with_capacity(val.len() + 4);
+    for ch in val.chars() {
+        if matches!(ch, '\\' | ';' | ',' | ':' | '"') {
+            out.push('\\');
+        }
+        out.push(ch);
+    }
+    out
+}
+
+/// Format a standard ZXing / iOS / Android `WIFI:...;;` QR payload.
+pub fn format_wifi_qr(ssid: &str, password: &str, hidden: bool) -> String {
+    let esc_s = qr_escape(ssid);
+    let mut out = if password.is_empty() {
+        format!("WIFI:T:nopass;S:{esc_s};")
+    } else {
+        let esc_p = qr_escape(password);
+        format!("WIFI:T:WPA;S:{esc_s};P:{esc_p};")
+    };
+    if hidden {
+        out.push_str("H:true;");
+    }
+    out.push(';');
+    out
+}
+
+/// Parse a standard `WIFI:S:<ssid>;T:<auth>;P:<psk>;H:<true|false>;;` QR code payload.
+pub fn parse_wifi_qr(raw: &str) -> Option<WifiQr> {
+    let trimmed = raw.trim();
+    if trimmed.len() < 6 || !trimmed[..5].eq_ignore_ascii_case("wifi:") {
+        return None;
+    }
+    let body = &trimmed[5..];
+    let mut tokens: Vec<String> = Vec::new();
+    let mut cur = String::new();
+    let mut escaped = false;
+    for ch in body.chars() {
+        if escaped {
+            cur.push(ch);
+            escaped = false;
+        } else if ch == '\\' {
+            escaped = true;
+        } else if ch == ';' {
+            tokens.push(std::mem::take(&mut cur));
+        } else {
+            cur.push(ch);
+        }
+    }
+    if !cur.is_empty() {
+        tokens.push(cur);
+    }
+
+    let mut out = WifiQr::default();
+    for tok in tokens {
+        if tok.is_empty() {
+            continue;
+        }
+        let Some((k, v)) = tok.split_once(':') else {
+            continue;
+        };
+        match k.trim().to_ascii_uppercase().as_str() {
+            "S" => out.ssid = v.to_string(),
+            "P" => out.password = v.to_string(),
+            "T" => out.auth = v.trim().to_string(),
+            "H" => out.hidden = matches!(v.trim().to_ascii_lowercase().as_str(), "true" | "1"),
+            _ => {}
+        }
+    }
+    if out.ssid.is_empty() {
+        return None;
+    }
+    if out.auth.eq_ignore_ascii_case("nopass") {
+        out.password.clear();
+    }
+    Some(out)
+}
+
 /// Drop the link but keep the profile.
 pub fn disconnect(name: &str) -> Result<(), String> {
     run(&["nmcli", "connection", "down", name])
@@ -474,6 +617,8 @@ pub fn security_label(sec: &str) -> String {
 /// modal shrinking below its title.
 pub const VISIBLE_TAB: &str = "Visible networks";
 pub const SAVED_TAB: &str = "Saved networks";
+pub const SCAN_QR_TAB: &str = "Scan Wi-Fi QR";
+pub const SHARE_QR_TAB: &str = "Share Wi-Fi QR";
 
 /// Where a modal's frame lands and how much of its content fits in it.
 #[derive(Clone, Copy, Debug)]
@@ -581,6 +726,16 @@ pub fn detail_layout(content_h: i32) -> Layout {
     place(metric::WIFI_MODAL_W, frame_h, metric::WIFI_MODAL_PAD, metric::WIFI_MODAL_PAD_B)
 }
 
+/// Fixed 4:3 viewfinder / QR share modal layout, clearing the 13px status bar cleanly.
+pub fn qr_layout() -> Layout {
+    place(
+        metric::WIFI_MODAL_W,
+        metric::WIFI_QR_FRAME_H,
+        metric::WIFI_MODAL_PAD,
+        metric::WIFI_MODAL_PAD_B,
+    )
+}
+
 /// Scroll a row-indexed list so the selected row is inside the viewport.
 pub fn keep_row_visible(selected: i32, scroll: i32, visible: i32, total: i32) -> i32 {
     let mut at = scroll;
@@ -660,6 +815,8 @@ pub enum Act {
     /// The network in use, which opens its settings.
     Connected,
     Visible,
+    /// Live 30 FPS IMX219 camera Wi-Fi QR scanner.
+    ScanQr,
     Saved,
     /// Present so the entry point is visible, and does nothing when pressed.
     /// wifi.js has no flow behind it either.
@@ -770,6 +927,8 @@ pub fn page_rows(net: &crate::net::Net) -> Vec<Row> {
         y += metric::WIFI_ROW_H + 1;
     }
     rows.push(page_row(0, y, "See visible networks", "", true, Act::Visible));
+    y += metric::WIFI_ROW_H;
+    rows.push(page_row(0, y, "Scan Wi-Fi QR code", "", true, Act::ScanQr));
     y += metric::WIFI_ROW_H;
     rows.push(page_row(1, y, "", "", false, Act::Divider));
     y += metric::WIFI_DIVIDER_H;
@@ -907,6 +1066,8 @@ pub enum DetailAct {
     /// holding OK on it, so there is nothing for a press to do and it does not
     /// flash.
     Password,
+    /// Render a scannable `WIFI:...;;` QR code for this saved/connected profile.
+    ShareQr,
     /// A card. Selectable, and pressing it flashes and does nothing: the
     /// prototype leaves the address editor for later and this is its handle.
     Card,
@@ -968,6 +1129,10 @@ pub fn detail_rows(
     pw.nudge = nudge;
     rows.push(pw);
 
+    if details.is_some_and(|d| d.known) {
+        rows.push(action("Share Wi-Fi QR", DetailAct::ShareQr));
+    }
+
     rows.push(drow(0, metric::WIFI_SECTION_H));
 
     let cards: Vec<Vec<DetailRow>> = match details.filter(|d| d.known) {
@@ -992,7 +1157,7 @@ pub fn detail_rows(
         // rule: they belong together, and a whole row of air would separate
         // them. The same pixel goes under the pair, pushing the rule below it
         // down by one.
-        if matches!(row.act, DetailAct::AutoJoin | DetailAct::Password) {
+        if matches!(row.act, DetailAct::AutoJoin | DetailAct::Password | DetailAct::ShareQr) {
             y += 1;
         }
     }
@@ -1086,7 +1251,9 @@ mod tests {
     fn live_details() -> Details {
         Details {
             name: "Home".into(),
+            ssid: "Home".into(),
             autoconnect: true,
+            hidden: false,
             password: "hunter2".into(),
             ipv4: Family {
                 method: "auto".into(),
@@ -1221,7 +1388,15 @@ mod tests {
         let acts: Vec<Act> = page_rows(&on).iter().map(|r| r.act).collect();
         assert_eq!(
             acts,
-            [Act::Radio, Act::Divider, Act::Visible, Act::Divider, Act::Saved, Act::Hidden]
+            [
+                Act::Radio,
+                Act::Divider,
+                Act::Visible,
+                Act::ScanQr,
+                Act::Divider,
+                Act::Saved,
+                Act::Hidden
+            ]
         );
 
         let joined =
@@ -1469,5 +1644,35 @@ mod tests {
         assert!(passphrase_warning("12345678").is_empty());
         assert!(passphrase_warning(&"x".repeat(63)).is_empty());
         assert!(!passphrase_warning(&"x".repeat(64)).is_empty());
+    }
+
+    #[test]
+    fn wifi_qr_roundtrips_escaped_ssids_passphrases_open_and_hidden() {
+        let encoded = format_wifi_qr("Cafe:5G;Guest\\1", "p@ss;w:rd,1\"2", true);
+        let parsed = parse_wifi_qr(&encoded).expect("valid WIFI QR");
+        assert_eq!(parsed.ssid, "Cafe:5G;Guest\\1");
+        assert_eq!(parsed.password, "p@ss;w:rd,1\"2");
+        assert_eq!(parsed.auth, "WPA");
+        assert!(parsed.hidden);
+
+        let open = format_wifi_qr("Airport Free", "", false);
+        let open_parsed = parse_wifi_qr(&open).expect("valid open WIFI QR");
+        assert_eq!(open_parsed.ssid, "Airport Free");
+        assert!(open_parsed.password.is_empty());
+        assert!(!open_parsed.hidden);
+
+        // Rejects non-WIFI payloads so random barcodes do not attempt nmcli joins.
+        assert!(parse_wifi_qr("https://kali.org").is_none());
+        assert!(parse_wifi_qr("WIFI:T:WPA;;").is_none());
+
+        // Known profile exposes Share Wi-Fi QR; unknown/loading profile omits it.
+        let known = detail_rows(Some(&live_details()), false, true, false);
+        assert!(known.rows.iter().any(|r| r.act == DetailAct::ShareQr));
+        let loading = detail_rows(None, true, false, false);
+        assert!(!loading.rows.iter().any(|r| r.act == DetailAct::ShareQr));
+
+        // QR modal clears the 13px status bar (`frame_y - WIFI_TAB_H >= STATUS_BAR_H`).
+        let ql = qr_layout();
+        assert!(ql.frame_y - metric::WIFI_TAB_H >= metric::STATUS_BAR_H);
     }
 }
