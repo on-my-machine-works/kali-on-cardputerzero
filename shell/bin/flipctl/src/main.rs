@@ -8809,34 +8809,6 @@ fn panel(
                 continue;
             }
 
-            // Esc goes home from any of our screens, at any depth, where Back goes one
-            // step. It drops at once what Back would drop on the way out of each. A
-            // dialog answers Esc with its own button, and nothing still running is
-            // left: a profile update, a dependency check, a boot menu action or a boot
-            // under way. Acted on at once:
-            // the slot carries no label, so there is no press to show first.
-            if event.key == FlipperKey::Escape
-                && dialog.is_none()
-                && matches!(
-                    screen.get_screen(),
-                    Screen::Menu
-                        | Screen::Detail
-                        | Screen::Ethernet
-                        | Screen::Wifi
-                        | Screen::Modem
-                        | Screen::Apps
-                        | Screen::AppLog
-                        | Screen::Manager
-                        | Screen::ManagerInfo
-                )
-                && !matches!(&live, Some(detail::Live::Profile(p)) if p.busy())
-                && !matches!(deps.as_ref().filter(|_| !deps_detached), Some(Deps::Checking(..)))
-            {
-                go_home!();
-                eprintln!("screen         idle (esc)");
-                continue;
-            }
-
             // The dependency flow owns the keys while it is on screen. Its dialog
             // goes through the normal dialog path below; the log does not, because
             // it scrolls.
