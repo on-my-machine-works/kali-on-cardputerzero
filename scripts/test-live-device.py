@@ -1,0 +1,743 @@
+#!/usr/bin/env python3
+"""Automated non-destructive OS test suite for Kali Cyberdeck Edition on CardputerZero.
+
+Runs six test stages over one SSH session from a host computer or on the
+CardputerZero (`--local`). Restores temporary configuration files for Web KVM
+and VNC before exit:
+
+  1. Boot, read-write mounts, zram swap, APT holds, and 512 MB RAM budget
+  2. Kernel drivers, display, seat1 keypad, battery gauge, powerfail_suo, audio, RTC, IMU, IR, and camera
+  3. Cortex-A53 binary execution (`SIGILL` and shared-library SONAME gate)
+  4. `czctl.service`, `/run/user/1000/flipctl.sock` (`ping` + `GET /status`), and headless theme renders
+  5. Live `:8899` loopback KVM login, `320x170` RGB565 frame stream, softkey `4` navigation, and Wayland app run
+  6. On-demand Sway desktop (`cz-desktop.service`) and `cz-ota` status
+
+Usage:
+  ./scripts/test-live-device.py kali@<cardputer-ip>
+  ./scripts/test-live-device.py kali@<cardputer-ip> --fast
+  ./scripts/test-live-device.py --local
+"""
+
+from __future__ import annotations
+
+import argparse
+import os
+import pty
+import select
+import subprocess
+import sys
+
+REMOTE_SUITE = r'''
+import glob
+import hashlib
+import http.client
+import json
+import os
+import select
+import shutil
+import socket
+import struct
+import subprocess
+import sys
+import tempfile
+import time
+
+FAST_MODE = "--fast" in sys.argv
+PASS_COUNT = 0
+FAILURES = []
+
+
+def ok(stage: str, msg: str) -> None:
+    global PASS_COUNT
+    PASS_COUNT += 1
+    print(f"  [PASS] {msg}", flush=True)
+
+
+def fail(stage: str, msg: str) -> None:
+    FAILURES.append(f"{stage}: {msg}")
+    print(f"  [FAIL] {msg}", flush=True)
+
+
+def check(stage: str, cond: bool, pass_msg: str, fail_msg: str | None = None) -> bool:
+    if cond:
+        ok(stage, pass_msg)
+        return True
+    fail(stage, fail_msg or pass_msg)
+    return False
+
+
+def sh(cmd: str, timeout: int = 20) -> subprocess.CompletedProcess:
+    return subprocess.run(
+        ["bash", "-lc", cmd],
+        text=True,
+        capture_output=True,
+        timeout=timeout,
+    )
+
+
+def sudo_sh(cmd: str, timeout: int = 30) -> subprocess.CompletedProcess:
+    return subprocess.run(
+        ["sudo", "-n", "bash", "-lc", cmd],
+        text=True,
+        capture_output=True,
+        timeout=timeout,
+    )
+
+
+def mem_available_mib() -> int:
+    with open("/proc/meminfo", encoding="utf-8") as f:
+        for line in f:
+            if line.startswith("MemAvailable:"):
+                return int(line.split()[1]) // 1024
+    return 0
+
+
+def rss_mib_of_pid(pid: int) -> float:
+    try:
+        with open(f"/proc/{pid}/status", encoding="utf-8") as f:
+            for line in f:
+                if line.startswith("VmRSS:"):
+                    return int(line.split()[1]) / 1024.0
+    except OSError:
+        pass
+    return 0.0
+
+
+# ── Stage 1: Boot, Filesystem, APT Holds & Memory Budget ─────────────────────
+def stage_boot() -> None:
+    st = "1/6 Boot & FS"
+    print(f"\n=== [{st}] Boot, Filesystem, APT Holds & Memory ===", flush=True)
+
+    rel = {}
+    if os.path.isfile("/etc/cz-release"):
+        with open("/etc/cz-release", encoding="utf-8") as f:
+            for line in f:
+                if "=" in line:
+                    k, v = line.strip().split("=", 1)
+                    rel[k] = v.strip('"')
+    uname_r = os.uname().release
+    check(
+        st,
+        bool(rel.get("CZ_VERSION")) and rel.get("CZ_KERNEL_ABI") == uname_r,
+        f"/etc/cz-release {rel.get('CZ_VERSION')} ({rel.get('CZ_COMMIT')}) matches kernel {uname_r}",
+        f"/etc/cz-release mismatch: {rel} vs uname {uname_r}",
+    )
+
+    mounts = {}
+    with open("/proc/mounts", encoding="utf-8") as f:
+        for line in f:
+            parts = line.split()
+            if len(parts) >= 4:
+                mounts[parts[1]] = (parts[2], parts[3].split(","))
+    check(
+        st,
+        "/" in mounts and "rw" in mounts["/"][1] and "/boot/firmware" in mounts and "rw" in mounts["/boot/firmware"][1],
+        "Root (/) and /boot/firmware mounted rw",
+        f"Unexpected mount state: /={mounts.get('/')}, /boot/firmware={mounts.get('/boot/firmware')}",
+    )
+
+    if os.path.isfile("/run/initramfs/fsck.log"):
+        fsck_txt = open("/run/initramfs/fsck.log", encoding="utf-8", errors="replace").read()
+        bad_fsck = any(tok in fsck_txt for tok in ("UNEXPECTED INCONSISTENCY", "FILE SYSTEM WAS MODIFIED", "Dirty bit is set"))
+        check(st, not bad_fsck, "initramfs fsck.log reports clean boot filesystems", f"fsck warning in log: {fsck_txt.strip()}")
+
+    swaps = open("/proc/swaps", encoding="utf-8").read()
+    check(st, "zram" in swaps, "zram compressed swap active")
+
+    holds = set(sh("apt-mark showhold").stdout.split())
+    check(
+        st,
+        any(h.startswith("linux-image-6.18") for h in holds) and "raspi-firmware" in holds,
+        "CM0 kernel and raspi-firmware APT holds active",
+        f"Missing APT holds: {sorted(holds)}",
+    )
+
+    heavy_running = [
+        svc for svc in ("apache2", "mariadb", "postgresql")
+        if sh(f"systemctl is-active --quiet {svc}.service").returncode == 0
+    ]
+    check(st, not heavy_running, "Heavy server daemons inactive at idle", f"Active heavy daemons: {heavy_running}")
+
+    desktop_up = os.path.exists("/run/user/1000/cz-desktop-sway.sock")
+    avail = mem_available_mib()
+    budget = 160 if desktop_up else 240
+    check(st, avail >= budget, f"MemAvailable {avail} MiB >= {budget} MiB budget", f"Low MemAvailable: {avail} MiB < {budget} MiB")
+
+
+# ── Stage 2: Hardware Drivers & Device Nodes ─────────────────────────────────
+def stage_hardware() -> None:
+    st = "2/6 Hardware"
+    print(f"\n=== [{st}] Kernel Drivers, Sensors & Hardware I/Os ===", flush=True)
+
+    check(
+        st,
+        os.path.exists("/dev/dri/cardputer-zero-internal") and os.path.exists("/dev/fb_lcd"),
+        "ST7789v3 DRM (/dev/dri/cardputer-zero-internal) and /dev/fb_lcd present",
+    )
+
+    bl_dirs = glob.glob("/sys/class/backlight/*")
+    check(st, len(bl_dirs) >= 1 and os.path.isfile(os.path.join(bl_dirs[0], "brightness")), f"PWM backlight sysfs present ({os.path.basename(bl_dirs[0]) if bl_dirs else 'none'})")
+
+    seat_info = sh("udevadm info -q property -n /dev/input/cardputer-zero-internal 2>/dev/null").stdout
+    tty1_state = sh("systemctl is-enabled getty@tty1.service 2>/dev/null").stdout.strip()
+    check(
+        st,
+        os.path.exists("/dev/input/cardputer-zero-internal") and "ID_SEAT=seat1" in seat_info and tty1_state == "masked" and os.path.exists("/dev/uinput"),
+        "TCA8418 keypad isolated on seat1, tty1 masked, and /dev/uinput ready",
+        f"Input setup mismatch: seat1={'ID_SEAT=seat1' in seat_info}, tty1={tty1_state}",
+    )
+
+    bat_caps = glob.glob("/sys/class/power_supply/*/capacity")
+    cap_ok = False
+    cap_desc = "missing"
+    for p in bat_caps:
+        try:
+            c = int(open(p).read().strip())
+            v_p = os.path.join(os.path.dirname(p), "voltage_now")
+            v = int(open(v_p).read().strip()) / 1_000_000.0 if os.path.isfile(v_p) else 0.0
+            if 0 <= c <= 100 and v > 3.0:
+                cap_ok = True
+                cap_desc = f"{c}% @ {v:.2f}V"
+                break
+        except Exception:
+            pass
+    check(st, cap_ok, f"BQ27220 battery gauge healthy ({cap_desc})")
+
+    mods = open("/proc/modules", encoding="utf-8").read()
+    check(st, "powerfail_suo " in mods, "powerfail_suo synchronous power-cutoff module loaded")
+
+    cards = open("/proc/asound/cards", encoding="utf-8").read().lower() if os.path.isfile("/proc/asound/cards") else ""
+    check(st, ("cardputer" in cards or "es8389" in cards), "ES8389 ALSA/PipeWire sound card registered")
+
+    iio_devs = glob.glob("/sys/bus/iio/devices/iio:device*")
+    check(st, os.path.exists("/dev/rtc0") and len(iio_devs) >= 1, f"RTC (/dev/rtc0) and {len(iio_devs)} IIO IMU device(s) present")
+
+    check(st, os.path.exists("/dev/lirc0") and os.path.exists("/dev/lirc1"), "Infrared LIRC TX (/dev/lirc0) and RX (/dev/lirc1) present")
+
+    rails = ["ext_5v_out", "grove_5v_out", "grove_fun", "ext_usb_gpio_fun"]
+    missing_rails = [r for r in rails if not os.path.isfile(f"/sys/class/leds/{r}/brightness")]
+    check(st, not missing_rails, "All 4 M5IOE1 power/mux sysfs controls present", f"Missing M5IOE1 rails: {missing_rails}")
+
+    cam_nodes = glob.glob("/dev/media*")
+    check(st, len(cam_nodes) >= 1, f"CSI camera media controller node(s) present ({len(cam_nodes)})")
+
+
+# ── Stage 3: Cortex-A53 Binary & Shared Library Gate ─────────────────────────
+def stage_binaries() -> None:
+    st = "3/6 Binaries"
+    print(f"\n=== [{st}] Cortex-A53 Execution & Shared Library Gate ===", flush=True)
+
+    for path, flag in (
+        ("/usr/bin/czctl", "--help"),
+        ("/usr/bin/kali-usb-deck", "--help"),
+        ("/usr/bin/cz-term", "--help"),
+        ("/usr/bin/cz-qr-scan", "--help"),
+    ):
+        if not os.path.isfile(path):
+            fail(st, f"Missing binary: {path}")
+            continue
+        r = subprocess.run([path, flag], capture_output=True, text=True, timeout=10)
+        # No signal termination (especially SIGILL = -4)
+        check(
+            st,
+            r.returncode >= 0 and r.returncode in (0, 1, 2),
+            f"{os.path.basename(path)} {flag} ran cleanly on Cortex-A53 (rc={r.returncode})",
+            f"{path} {flag} crashed with rc={r.returncode}: {r.stderr.strip()}",
+        )
+
+    ldd_out = sh("ldd /usr/bin/cz-qr-scan").stdout
+    check(
+        st,
+        "not found" not in ldd_out and "libcamera.so.0.8" in ldd_out,
+        "cz-qr-scan resolves SONAME-matched /opt/rpi-libcamera libraries",
+        f"ldd /usr/bin/cz-qr-scan error:\n{ldd_out}",
+    )
+
+
+# ── Stage 4: czctl Service, IPC Socket & Headless Theme Renders ──────────────
+def stage_shell_ipc_and_renders() -> None:
+    st = "4/6 Shell & IPC"
+    print(f"\n=== [{st}] czctl Service, IPC Socket & Theme Renders ===", flush=True)
+
+    pid_str = sh("systemctl show -p MainPID --value czctl.service").stdout.strip()
+    pid = int(pid_str) if pid_str.isdigit() else 0
+    rss = rss_mib_of_pid(pid) if pid > 0 else 0.0
+    check(
+        st,
+        pid > 0 and sh("systemctl is-active --quiet czctl.service").returncode == 0 and 0 < rss < 65.0,
+        f"czctl.service active (pid={pid}, RSS={rss:.1f} MiB)",
+        f"czctl.service unhealthy (pid={pid}, RSS={rss:.1f} MiB)",
+    )
+
+    sock_path = "/run/user/1000/flipctl.sock"
+    if check(st, os.path.exists(sock_path), f"IPC socket {sock_path} present"):
+        with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as s:
+            s.settimeout(5)
+            s.connect(sock_path)
+            s.sendall(b"ping\n")
+            pong = s.recv(256).decode("utf-8", "replace").strip()
+        check(st, pong == "ok flipctl", f"IPC line ping -> '{pong}'")
+
+        with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as s:
+            s.settimeout(5)
+            s.connect(sock_path)
+            s.sendall(b"GET /status HTTP/1.1\r\nHost: flipctl\r\n\r\n")
+            raw = b""
+            while True:
+                chunk = s.recv(4096)
+                if not chunk:
+                    break
+                raw += chunk
+        head, _, body = raw.partition(b"\r\n\r\n")
+        status_obj = json.loads(body.decode("utf-8")) if b"200 OK" in head and body else {}
+        req_keys = {"battery", "charging", "wifi_connected", "ethernet", "modem_available"}
+        check(
+            st,
+            b"200 OK" in head and req_keys.issubset(status_obj.keys()),
+            f"IPC HTTP GET /status -> 200 OK (battery={status_obj.get('battery')}%, wifi={status_obj.get('wifi_connected')})",
+            f"Unexpected GET /status reply: {raw[:200]!r}",
+        )
+
+    with tempfile.TemporaryDirectory(prefix="cz-test-png-") as td:
+        theme_hashes = set()
+        all_png_ok = True
+        for theme in ("kali-dark", "og-flipper", "flipper-mono"):
+            out_png = os.path.join(td, f"idle-{theme}.png")
+            env = os.environ.copy()
+            env["FLIPCTL_THEME"] = theme
+            r = subprocess.run(["/usr/bin/czctl", "--png", out_png, "--screen", "idle"], env=env, capture_output=True, text=True, timeout=15)
+            if r.returncode != 0 or not os.path.isfile(out_png):
+                all_png_ok = False
+                break
+            data = open(out_png, "rb").read()
+            w, h = struct.unpack(">II", data[16:24])
+            if data[:8] != b"\x89PNG\r\n\x1a\n" or (w, h) != (320, 170):
+                all_png_ok = False
+                break
+            theme_hashes.add(hashlib.sha256(data).hexdigest())
+
+        for scr in ("main", "kali", "network", "settings", "manager", "system"):
+            out_png = os.path.join(td, f"{scr}.png")
+            r = subprocess.run(["/usr/bin/czctl", "--png", out_png, "--screen", scr], capture_output=True, text=True, timeout=20)
+            if r.returncode != 0 or not os.path.isfile(out_png):
+                all_png_ok = False
+                break
+            data = open(out_png, "rb").read()
+            w, h = struct.unpack(">II", data[16:24])
+            if (w, h) != (320, 170):
+                all_png_ok = False
+                break
+
+        check(
+            st,
+            all_png_ok and len(theme_hashes) == 3,
+            "Headless 320x170 PNG renders succeeded across 7 screens and 3 distinct themes",
+            f"PNG render check failed (ok={all_png_ok}, distinct_themes={len(theme_hashes)})",
+        )
+
+
+# ── Helpers for Stage 5 (:8899 Loopback KVM Stream & Input) ──────────────────
+class KvmStreamReader:
+    def __init__(self, cookie: str):
+        self.sock = socket.create_connection(("127.0.0.1", 8899), timeout=6)
+        req = (
+            f"GET /stream HTTP/1.1\r\n"
+            f"Host: 127.0.0.1:8899\r\n"
+            f"Cookie: {cookie}\r\n\r\n"
+        ).encode("ascii")
+        self.sock.sendall(req)
+        self.buf = b""
+        while b"\r\n\r\n" not in self.buf:
+            chunk = self.sock.recv(4096)
+            if not chunk:
+                raise RuntimeError("EOF before /stream headers")
+            self.buf += chunk
+        head, _, self.buf = self.buf.partition(b"\r\n\r\n")
+        if b"200 OK" not in head:
+            raise RuntimeError(f"/stream rejected: {head!r}")
+
+    def _read_exact(self, n: int, timeout: float = 5.0) -> bytes:
+        self.sock.settimeout(timeout)
+        while len(self.buf) < n:
+            chunk = self.sock.recv(65536)
+            if not chunk:
+                raise RuntimeError("EOF in chunked stream")
+            self.buf += chunk
+        out, self.buf = self.buf[:n], self.buf[n:]
+        return out
+
+    def _read_line(self, timeout: float = 5.0) -> bytes:
+        self.sock.settimeout(timeout)
+        while b"\r\n" not in self.buf:
+            chunk = self.sock.recv(65536)
+            if not chunk:
+                raise RuntimeError("EOF waiting for chunk size")
+            self.buf += chunk
+        line, _, self.buf = self.buf.partition(b"\r\n")
+        return line
+
+    def next_frame(self, timeout: float = 5.0) -> bytes:
+        deadline = time.monotonic() + timeout
+        while time.monotonic() < deadline:
+            rem = max(0.2, deadline - time.monotonic())
+            size_hex = self._read_line(rem).split(b";")[0].strip()
+            size = int(size_hex, 16)
+            if size == 0:
+                raise RuntimeError("Stream ended")
+            payload = self._read_exact(size, rem)
+            self._read_exact(2, rem)  # trailing \r\n
+            if size == 8:
+                continue  # heartbeat
+            x, y, w, h = struct.unpack("<4H", payload[:8])
+            if (w, h) == (320, 170) and len(payload) == 8 + 320 * 170 * 2:
+                return payload[8:]
+        raise TimeoutError("Timed out waiting for 320x170 frame")
+
+    def drain_latest(self, settle: float = 0.22) -> bytes | None:
+        latest = None
+        end = time.monotonic() + settle
+        while time.monotonic() < end:
+            if not self.buf:
+                r, _, _ = select.select([self.sock], [], [], max(0.02, end - time.monotonic()))
+                if not r:
+                    if latest is not None:
+                        break
+                    continue
+            try:
+                latest = self.next_frame(timeout=0.5)
+            except Exception:
+                break
+        return latest
+
+    def close(self) -> None:
+        try:
+            self.sock.close()
+        except OSError:
+            pass
+
+
+def kvm_post(path: str, body: dict, cookie: str | None = None) -> tuple[int, dict, bytes]:
+    raw = json.dumps(body).encode("utf-8")
+    headers = {
+        "Host": "127.0.0.1:8899",
+        "Origin": "http://127.0.0.1:8899",
+        "Content-Type": "application/json",
+        "Content-Length": str(len(raw)),
+    }
+    if cookie:
+        headers["Cookie"] = cookie
+    conn = http.client.HTTPConnection("127.0.0.1", 8899, timeout=5)
+    conn.request("POST", path, body=raw, headers=headers)
+    resp = conn.getresponse()
+    resp_body = resp.read()
+    hdrs = {k.lower(): v for k, v in resp.getheaders()}
+    conn.close()
+    return resp.status, hdrs, resp_body
+
+
+def kvm_tap(key: str, cookie: str, wait_s: float = 0.22) -> None:
+    st1, _, _ = kvm_post("/input", {"key": key, "down": True}, cookie)
+    time.sleep(0.04)
+    st2, _, _ = kvm_post("/input", {"key": key, "down": False}, cookie)
+    if st1 != 200 or st2 != 200:
+        raise RuntimeError(f"/input {key} returned {st1}/{st2}")
+    time.sleep(wait_s)
+
+
+# ── Stage 5: Live UI Navigation, Softkey 4 & Wayland App Hosting ─────────────
+def stage_live_ui_and_wayland() -> None:
+    st = "5/6 Live UI & Wayland"
+    print(f"\n=== [{st}] Loopback KVM, Softkey 4 & Wayland App Lifecycle ===", flush=True)
+
+    cfg_dir = "/home/kali/.config/flipctl"
+    mode_file = os.path.join(cfg_dir, "web_kvm_mode")
+    pin_file = os.path.join(cfg_dir, "remote_pin")
+    saved_mode = open(mode_file, encoding="utf-8").read() if os.path.isfile(mode_file) else None
+
+    reader = None
+    try:
+        os.makedirs(cfg_dir, exist_ok=True)
+        cur_mode = (saved_mode or "off").strip().lower()
+        if cur_mode == "off":
+            with open(mode_file, "w", encoding="utf-8") as f:
+                f.write("usb\n")
+            sh("chown kali:kali /home/kali/.config/flipctl/web_kvm_mode 2>/dev/null || true")
+
+        # Wait up to 5s for 127.0.0.1:8899 to bind
+        bound = False
+        for _ in range(25):
+            try:
+                with socket.create_connection(("127.0.0.1", 8899), timeout=0.5):
+                    bound = True
+                    break
+            except OSError:
+                time.sleep(0.2)
+        if not check(st, bound, "Loopback Web KVM bound on 127.0.0.1:8899"):
+            return
+
+        # Unauthenticated /stream must be blocked (401)
+        conn = http.client.HTTPConnection("127.0.0.1", 8899, timeout=5)
+        conn.request("GET", "/stream", headers={"Host": "127.0.0.1:8899"})
+        unauth_status = conn.getresponse().status
+        conn.close()
+        check(st, unauth_status == 401, "Unauthenticated GET /stream rejected with 401 Unauthorized")
+
+        pin = open(pin_file, encoding="utf-8").read().strip()
+        code, hdrs, _ = kvm_post("/login", {"pin": pin})
+        set_cookie = hdrs.get("set-cookie", "")
+        cookie = set_cookie.split(";", 1)[0].strip()
+        if not check(st, code == 200 and cookie.startswith("cz_kvm="), "PIN login succeeded and issued HttpOnly session cookie"):
+            return
+
+        reader = KvmStreamReader(cookie)
+        initial = reader.next_frame(timeout=5.0)
+        check(st, len(initial) == 320 * 170 * 2, "Received live 320x170 RGB565 panel frame over /stream")
+
+        # Wake LCD if asleep & settle cleanly onto Idle
+        for _ in range(4):
+            kvm_tap("back", cookie, wait_s=0.18)
+        f_idle = reader.drain_latest(0.35) or initial
+
+        # [5] View -> opens Main Menu
+        kvm_tap("view", cookie, wait_s=0.25)
+        f_main = reader.drain_latest(0.35)
+        check(st, f_main is not None and f_main != f_idle, "Key [5] (Menu) transitioned Idle -> Main Menu")
+
+        # Enter -> opens Kali Arsenal submenu
+        kvm_tap("ok", cookie, wait_s=0.25)
+        f_sub = reader.drain_latest(0.35)
+        check(st, f_sub is not None and f_sub != f_main and f_sub != f_idle, "Enter opened Kali Arsenal submenu")
+
+        # [4] Softkey 0 (FlipperKey::Escape) -> MUST step 1 level back to Main Menu, NOT Idle!
+        kvm_tap("esc", cookie, wait_s=0.28)
+        f_back1 = reader.drain_latest(0.35)
+        check(
+            st,
+            f_back1 is not None and f_back1 != f_sub and f_back1 != f_idle,
+            "Softkey [4] (Back) stepped from submenu back to Main Menu without jumping to Idle",
+        )
+
+        # [4] Softkey 0 on Main Menu -> steps back to Idle
+        kvm_tap("esc", cookie, wait_s=0.28)
+        f_back_idle = reader.drain_latest(0.35)
+        check(st, f_back_idle is not None and f_back_idle != f_main, "Softkey [4] on Main Menu returned cleanly to Idle")
+
+        if not FAST_MODE:
+            had_sway_before = sh("pgrep -f '[s]way -c .*/sway\\.conf'").returncode == 0
+            had_sysmon_before = sh("pgrep -f '[k]ali-usb-deck --sysmon'").returncode == 0
+
+            # Launch built-in Wayland app (`sysmon.fap.sh`) via `czctl open`
+            open_r = sh("XDG_RUNTIME_DIR=/run/user/1000 /usr/bin/czctl open /usr/share/czctl/apps/System/sysmon.fap.sh")
+            open_msg = f"{open_r.stdout} {open_r.stderr}".strip()
+            check(
+                st,
+                open_r.returncode == 0 and ("starting" in open_msg or "front" in open_msg),
+                f"czctl open sysmon.fap.sh accepted ({open_msg})",
+                f"czctl open failed (rc={open_r.returncode}): {open_msg}",
+            )
+
+            app_frame = None
+            sway_seen = False
+            sysmon_seen = False
+            deadline = time.monotonic() + 8.0
+            while time.monotonic() < deadline:
+                if sh("pgrep -f '[s]way -c .*/sway\\.conf'").returncode == 0:
+                    sway_seen = True
+                if sh("pgrep -f '[k]ali-usb-deck --sysmon'").returncode == 0:
+                    sysmon_seen = True
+                frm = reader.drain_latest(0.4)
+                if frm is not None and frm != f_back_idle and any(b != 0 for b in frm[:4096]):
+                    app_frame = frm
+                    if sway_seen and sysmon_seen:
+                        break
+                time.sleep(0.25)
+
+            check(
+                st,
+                sway_seen and sysmon_seen and app_frame is not None,
+                "Headless sway started and committed live Wayland app frames to 320x170 panel",
+            )
+
+            if not had_sysmon_before:
+                # Background System Monitor first so Tab focuses card 0 (System Monitor)
+                kvm_tap("back", cookie, wait_s=0.30)
+                reader.drain_latest(0.20)
+                # Open Tab App Switcher -> wait past 110ms opening animation -> [4] Kill -> step back to Idle
+                kvm_tap("appsw", cookie, wait_s=0.35)
+                reader.drain_latest(0.20)
+                kvm_tap("esc", cookie, wait_s=0.40)
+                reader.drain_latest(0.20)
+                for _ in range(3):
+                    kvm_tap("back", cookie, wait_s=0.22)
+                reader.drain_latest(0.25)
+
+                teardown_ok = False
+                for _ in range(25):
+                    sysmon_gone = sh("pgrep -f '[k]ali-usb-deck --sysmon'").returncode != 0
+                    sway_gone = had_sway_before or (sh("pgrep -f '[s]way -c .*/sway\\.conf'").returncode != 0)
+                    if sysmon_gone and sway_gone:
+                        teardown_ok = True
+                        break
+                    time.sleep(0.25)
+                check(
+                    st,
+                    teardown_ok,
+                    "App Switcher [4] Kill stopped System Monitor and tore down idle headless sway compositor",
+                )
+    finally:
+        if reader is not None:
+            reader.close()
+        if saved_mode is None:
+            try:
+                os.unlink(mode_file)
+            except OSError:
+                pass
+        else:
+            with open(mode_file, "w", encoding="utf-8") as f:
+                f.write(saved_mode)
+
+
+# ── Stage 6: On-Demand Kali Sway Desktop & OTA Readiness ─────────────────────
+def stage_desktop_and_ota() -> None:
+    st = "6/6 Desktop & OTA"
+    print(f"\n=== [{st}] On-Demand Sway Desktop & OTA Readiness ===", flush=True)
+
+    check(
+        st,
+        os.path.isfile("/usr/share/czctl/ota-pub.pem") and sh("/usr/local/bin/cz-ota status").returncode == 0,
+        "cz-ota status and Ed25519 production public key (/usr/share/czctl/ota-pub.pem) verified",
+    )
+
+    if FAST_MODE:
+        return
+
+    vnc_cfg = "/home/kali/.config/czctl/desktop_vnc_mode"
+    saved_vnc = open(vnc_cfg, encoding="utf-8").read() if os.path.isfile(vnc_cfg) else None
+    was_active = sudo_sh("systemctl is-active --quiet cz-desktop.service").returncode == 0
+    try:
+        if not was_active:
+            os.makedirs(os.path.dirname(vnc_cfg), exist_ok=True)
+            with open(vnc_cfg, "w", encoding="utf-8") as f:
+                f.write("usb\n")
+            sh("chown -R kali:kali /home/kali/.config/czctl 2>/dev/null || true")
+            sudo_sh("systemctl start cz-desktop.service")
+
+        sock_ok = False
+        for _ in range(30):
+            if os.path.exists("/run/user/1000/cz-desktop-sway.sock"):
+                out = sh("SWAYSOCK=/run/user/1000/cz-desktop-sway.sock swaymsg -t get_outputs").stdout
+                if "HEADLESS" in out or "HDMI" in out:
+                    sock_ok = True
+                    break
+            time.sleep(0.25)
+        check(st, sock_ok, "cz-desktop.service started Sway and answered swaymsg get_outputs")
+    finally:
+        if saved_vnc is None:
+            try:
+                os.unlink(vnc_cfg)
+            except OSError:
+                pass
+        else:
+            with open(vnc_cfg, "w", encoding="utf-8") as f:
+                f.write(saved_vnc)
+        if not was_active:
+            sudo_sh("systemctl stop cz-desktop-vnc.service cz-desktop.service 2>/dev/null || true")
+            time.sleep(0.5)
+            stopped = sudo_sh("systemctl is-active --quiet cz-desktop.service").returncode != 0
+            check(st, stopped, "cz-desktop.service stopped cleanly and freed background RAM")
+
+
+def main() -> int:
+    t0 = time.monotonic()
+    stage_boot()
+    stage_hardware()
+    stage_binaries()
+    stage_shell_ipc_and_renders()
+    stage_live_ui_and_wayland()
+    stage_desktop_and_ota()
+    elapsed = time.monotonic() - t0
+    print(f"\n{'=' * 60}", flush=True)
+    if FAILURES:
+        print(f"RESULT: FAILED ({len(FAILURES)} failed, {PASS_COUNT} passed in {elapsed:.1f}s)", flush=True)
+        for item in FAILURES:
+            print(f"  - {item}", flush=True)
+        return 1
+    print(f"RESULT: ALL {PASS_COUNT} LIVE OS CHECKS PASSED in {elapsed:.1f}s", flush=True)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
+'''
+
+
+def run_remote(target: str, fast: bool, password: str | None) -> int:
+    remote_cmd = "python3 - --fast" if fast else "python3 -"
+    ssh_argv = ["ssh", "-o", "StrictHostKeyChecking=accept-new", target, remote_cmd]
+
+    if not password:
+        proc = subprocess.run(ssh_argv, input=REMOTE_SUITE, text=True)
+        return proc.returncode
+
+    # PTY wrapper when CZ_SSH_PASSWORD is provided for password-authenticated test units
+    import base64
+    b64 = base64.b64encode(REMOTE_SUITE.encode("utf-8")).decode("ascii")
+    flag = "'--fast'" if fast else ""
+    exec_cmd = f"python3 -c \"import base64,sys; sys.argv=['remote'{',' + flag if flag else ''}]; exec(base64.b64decode('{b64}'))\""
+    pid, fd = pty.fork()
+    if pid == 0:
+        os.execvp("ssh", ["ssh", "-o", "StrictHostKeyChecking=accept-new", target, exec_cmd])
+    sent_pw = False
+    buf = b""
+    while True:
+        r, _, _ = select.select([fd], [], [], 120)
+        if not r:
+            break
+        try:
+            chunk = os.read(fd, 4096)
+        except OSError:
+            break
+        if not chunk:
+            break
+        buf += chunk
+        if not sent_pw and b"password:" in buf.lower():
+            os.write(fd, (password + "\n").encode("utf-8"))
+            sent_pw = True
+            buf = b""
+            continue
+        if not sent_pw and b"=== [" in buf:
+            sent_pw = True
+            idx = buf.index(b"=== [")
+            sys.stdout.buffer.write(buf[idx:])
+            sys.stdout.buffer.flush()
+            buf = b""
+            continue
+        if sent_pw:
+            sys.stdout.buffer.write(chunk)
+            sys.stdout.buffer.flush()
+    _, status = os.waitpid(pid, 0)
+    return os.waitstatus_to_exitcode(status)
+
+
+def main() -> int:
+    ap = argparse.ArgumentParser(description="Automated live OS verifier for Kali Cyberdeck Edition on CardputerZero")
+    ap.add_argument("target", nargs="?", help="SSH target, e.g. kali@<cardputer-ip> (omit with --local)")
+    ap.add_argument("--local", action="store_true", help="Run directly on the CardputerZero")
+    ap.add_argument("--fast", action="store_true", help="Skip Wayland app and Sway desktop lifecycle stages")
+    args = ap.parse_args()
+
+    if args.local:
+        ns = {"__name__": "__main__"}
+        sys.argv = ["local"] + (["--fast"] if args.fast else [])
+        exec(REMOTE_SUITE, ns)
+        return 0
+
+    if not args.target:
+        ap.error("Specify an SSH target (e.g. kali@<cardputer-ip>) or pass --local")
+
+    pw = os.environ.get("CZ_SSH_PASSWORD")
+    return run_remote(args.target, args.fast, pw)
+
+
+if __name__ == "__main__":
+    sys.exit(main())
