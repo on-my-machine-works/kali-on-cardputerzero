@@ -243,7 +243,7 @@ def main() -> int:
         "[Desktop Entry]\n"
         "Name=Kali Cyberdeck\n"
         "Comment=Exit M5 Launcher and return to Kali Cyberdeck Shell\n"
-        "Exec=/usr/local/bin/cz-ui-mode czctl\n"
+        "Exec=/usr/bin/cz-ui-mode czctl\n"
         "Terminal=false\n"
         "Sysplause=true\n"
         f"Icon=share/images/{RETURN_ICON}\n"

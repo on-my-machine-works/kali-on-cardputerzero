@@ -128,7 +128,7 @@ fi
 
 touch "$STAMP_FILE"
 echo "[cz-desktop-deps] All Sway desktop packages installed successfully."
-[[ -x /usr/local/bin/cz-hdmi-hotplug ]] && /usr/local/bin/cz-hdmi-hotplug sync >/dev/null 2>&1 || true
+[[ -x /usr/bin/cz-hdmi-hotplug ]] && /usr/bin/cz-hdmi-hotplug sync >/dev/null 2>&1 || true
 vnc_m="$(tr -d '[:space:]' < /home/kali/.config/czctl/desktop_vnc_mode 2>/dev/null || echo off)"
 if [[ "$vnc_m" == "usb" || "$vnc_m" == "lan" ]]; then
     systemctl restart cz-desktop-vnc.service >/dev/null 2>&1 || true

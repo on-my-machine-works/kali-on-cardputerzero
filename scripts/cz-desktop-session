@@ -62,8 +62,8 @@ else
 fi
 
 # Ensure wallpaper exists before sway paints output background
-if [[ ! -f /usr/share/czctl/assets/kali-sway-wallpaper.png ]] && [[ -x /usr/local/bin/gen-kali-wallpaper.py ]]; then
-    /usr/local/bin/gen-kali-wallpaper.py >/dev/null 2>&1 || true
+if [[ ! -f /usr/share/czctl/assets/kali-sway-wallpaper.png ]] && [[ -x /usr/bin/gen-kali-wallpaper.py ]]; then
+    /usr/bin/gen-kali-wallpaper.py >/dev/null 2>&1 || true
 fi
 
 rm -f "$XDG_RUNTIME_DIR/cz-desktop-sway.sock" "$XDG_RUNTIME_DIR/cz-desktop-env"

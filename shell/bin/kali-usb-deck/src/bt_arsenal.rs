@@ -48,12 +48,12 @@ impl BtArsenal {
         let found = Arc::clone(&self.found);
         std::thread::spawn(move || {
             if next {
-                let _ = Command::new("sudo").args(["-n", "rfkill", "unblock", "bluetooth"]).status();
+                let _ = Command::new("rfkill").args(["unblock", "bluetooth"]).status();
                 let _ = Command::new("sudo").args(["-n", "systemctl", "start", "bluetooth"]).status();
                 let _ = Command::new("bluetoothctl").args(["power", "on"]).status();
             } else {
                 let _ = Command::new("bluetoothctl").args(["power", "off"]).status();
-                let _ = Command::new("sudo").args(["-n", "rfkill", "block", "bluetooth"]).status();
+                let _ = Command::new("rfkill").args(["block", "bluetooth"]).status();
             }
             if let Ok(mut g) = found.lock() {
                 *g = Some(read_bt_snapshot());
@@ -73,7 +73,7 @@ impl BtArsenal {
         let scanning = Arc::clone(&self.scanning);
         let found = Arc::clone(&self.found);
         std::thread::spawn(move || {
-            let _ = Command::new("sudo").args(["-n", "rfkill", "unblock", "bluetooth"]).status();
+            let _ = Command::new("rfkill").args(["unblock", "bluetooth"]).status();
             let _ = Command::new("sudo").args(["-n", "systemctl", "start", "bluetooth"]).status();
             let _ = Command::new("bluetoothctl").args(["power", "on"]).status();
             let _ = Command::new("bluetoothctl").args(["--timeout", "5", "scan", "on"]).output();

@@ -29,7 +29,7 @@ detach_from_ui_cgroup() {
         exec systemd-run --quiet --collect --no-block \
             --unit=cz-ui-mode-switch \
             --property=KillMode=process \
-            /usr/bin/env CZ_UI_DETACHED=1 /usr/local/bin/cz-ui-mode "$@"
+            /usr/bin/env CZ_UI_DETACHED=1 /usr/bin/cz-ui-mode "$@"
     fi
 }
 

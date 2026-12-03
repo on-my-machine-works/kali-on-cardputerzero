@@ -8,9 +8,11 @@ set -euo pipefail
 SELF_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 if [[ -x "$SELF_DIR/cz-flipper-gadget" ]]; then
     exec "$SELF_DIR/cz-flipper-gadget" "$@"
+elif [[ -x /usr/bin/cz-flipper-gadget ]]; then
+    exec /usr/bin/cz-flipper-gadget "$@"
 elif [[ -x /usr/local/bin/cz-flipper-gadget ]]; then
     exec /usr/local/bin/cz-flipper-gadget "$@"
 fi
 
-echo "ERROR: cz-flipper-gadget not found alongside $0 or at /usr/local/bin/cz-flipper-gadget" >&2
+echo "ERROR: cz-flipper-gadget not found alongside $0 or at /usr/bin/cz-flipper-gadget" >&2
 exit 1

@@ -5939,6 +5939,7 @@ fn panel(
         if cz.cfg_dirty {
             flipper_ui::theme_choice::load();
             flipper_ui::scale::load_mode();
+            flipper_ui::leds::cz::reload_lcd_timeout();
         }
         #[cfg(feature = "remote")]
         if remote.is_some() {

@@ -531,7 +531,7 @@ def run_gui() -> int:
         if act == "next":
             go_delta(1)
         elif act == "term":
-            subprocess.Popen(["/usr/local/bin/cz-desktop-ctl", "launch-term"])
+            subprocess.Popen(["/usr/bin/cz-desktop-ctl", "launch-term"])
         elif act == "swap":
             sway_cmd("move right")
             state["completed"][2] = True
@@ -542,7 +542,7 @@ def run_gui() -> int:
             state["completed"][3] = True
             render_lesson()
         elif act == "menu":
-            subprocess.Popen(["/usr/local/bin/cz-desktop-ctl", "launch-menu"])
+            subprocess.Popen(["/usr/bin/cz-desktop-ctl", "launch-menu"])
             state["completed"][4] = True
             render_lesson()
         elif act == "cheatsheet":

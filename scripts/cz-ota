@@ -586,7 +586,7 @@ EOF
     if (( from_ui )); then
         systemd-run --no-block --collect --unit=cz-ota-commit \
             --setenv="CZ_OTA_NO_RESTART=${CZ_OTA_NO_RESTART:-0}" \
-            /usr/local/bin/cz-ota _commit-staged >/dev/null
+            /usr/bin/cz-ota _commit-staged >/dev/null
         for _ in $(seq 1 30); do
             [[ -f /run/cz-ota-commit.done ]] && break
             sleep 0.5
@@ -594,7 +594,7 @@ EOF
     else
         systemd-run --wait --collect --unit=cz-ota-commit \
             --setenv="CZ_OTA_NO_RESTART=${CZ_OTA_NO_RESTART:-0}" \
-            /usr/local/bin/cz-ota _commit-staged
+            /usr/bin/cz-ota _commit-staged
     fi
 
     if [[ "$(cat /run/cz-ota-commit.status 2>/dev/null || echo ok)" != "ok" ]]; then
@@ -767,7 +767,7 @@ if [[ "${1:-}" == --* ]]; then
         if (( FROM_UI )); then
             systemd-run --no-block --collect --unit=cz-ota-rollback \
                 --setenv="CZ_OTA_NO_RESTART=${CZ_OTA_NO_RESTART:-0}" \
-                /usr/local/bin/cz-ota _rollback-now >/dev/null
+                /usr/bin/cz-ota _rollback-now >/dev/null
             for _ in $(seq 1 20); do
                 [[ -f /run/cz-ota-commit.done ]] && break
                 sleep 0.5
@@ -775,7 +775,7 @@ if [[ "${1:-}" == --* ]]; then
         else
             systemd-run --wait --collect --unit=cz-ota-rollback \
                 --setenv="CZ_OTA_NO_RESTART=${CZ_OTA_NO_RESTART:-0}" \
-                /usr/local/bin/cz-ota _rollback-now
+                /usr/bin/cz-ota _rollback-now
         fi
         echo "Kali is back at ${KEPT_VERSION} (${KEPT_BUILD_NUM})"
         exit 0
@@ -877,7 +877,7 @@ PY
         systemctl reset-failed cz-ota-rollback.service 2>/dev/null || true
         systemd-run --wait --collect --unit=cz-ota-rollback \
             --setenv="CZ_OTA_NO_RESTART=${CZ_OTA_NO_RESTART:-0}" \
-            /usr/local/bin/cz-ota _rollback-now
+            /usr/bin/cz-ota _rollback-now
         echo "[OK] Rolled back to ${KEPT_VERSION}"
         ;;
     *)

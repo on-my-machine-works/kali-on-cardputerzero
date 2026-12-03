@@ -14,6 +14,7 @@
 #   ./scripts/deploy-live.sh kali@<cardputer-ip> [--rebuild] [--skip-apt] [--keep-applaunch]
 
 set -euo pipefail
+umask 022
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
@@ -189,6 +190,7 @@ cp -a "$REPO_ROOT/scripts/camera_app.wrapper" "$TMP_BUNDLE/camera-debs/camera_ap
 cat > "$TMP_BUNDLE/_deploy_remote.sh" <<REMOTE
 #!/usr/bin/env bash
 set -euo pipefail
+umask 022
 rm -rf /tmp/cz-live-sync
 cd /var/tmp/cz-live-sync
 
@@ -299,9 +301,11 @@ rm -f /usr/bin/flipctl-sysmon /usr/bin/flipctl-recorder /usr/bin/flipctl-radio \
 
 # 5. Install /usr/share/czctl (+ /usr/share/flipctl symlink), umtprd.conf, systemd & udev rules
 rm -rf /usr/share/flipctl /usr/share/czctl/assets/remote /usr/share/czctl/apps
-install -d -m 755 /usr/share/czctl/assets /usr/share/czctl/apps /usr/share/czctl/payloads /usr/share/czctl/ota-tools /etc/umtprd
+install -d -m 755 -o 0 -g 0 /usr/share/czctl /usr/share/czctl/assets /usr/share/czctl/apps /usr/share/czctl/payloads /usr/share/czctl/ota-tools /etc/umtprd
 cp -a usr/share/czctl/assets/remote /usr/share/czctl/assets/remote
 cp -a usr/share/czctl/apps/. /usr/share/czctl/apps/
+chown -R 0:0 /usr/share/czctl
+chmod -R go-w /usr/share/czctl
 find /usr/share/czctl/apps -type f -name '*.fap.sh' -exec chmod 0755 {} +
 if [[ -f /home/kali/Apps/boot-stock-os.fap.sh ]]; then
     mkdir -p /home/kali/Apps/System
@@ -361,8 +365,8 @@ install -m 644 etc/czctl/desktop/sway-config /etc/czctl/desktop/sway-config
 install -m 644 etc/czctl/desktop/foot.ini /etc/czctl/desktop/foot.ini
 install -m 644 etc/czctl/desktop/fuzzel.ini /etc/czctl/desktop/fuzzel.ini
 install -m 644 etc/default/earlyoom /etc/default/earlyoom
-install -m 644 usr/share/applications/cz-tiling-tutorial.desktop /usr/share/applications/cz-tiling-tutorial.desktop
-/usr/local/bin/gen-kali-wallpaper.py >/dev/null 2>&1 || true
+install -m 644 -o 0 -g 0 usr/share/applications/cz-tiling-tutorial.desktop /usr/share/applications/cz-tiling-tutorial.desktop
+/usr/bin/gen-kali-wallpaper.py >/dev/null 2>&1 || true
 
 rm -f /etc/systemd/system/flipctl.service \
       /etc/systemd/system/multi-user.target.wants/flipctl.service \
@@ -382,8 +386,8 @@ systemctl stop lightdm.service 2>/dev/null || true
 systemctl disable lightdm.service 2>/dev/null || true
 systemctl enable seatd.service earlyoom.service 2>/dev/null || true
 systemctl restart seatd.service earlyoom.service 2>/dev/null || true
-install -m 644 etc/udev/rules.d/72-seat-cardputer-czctl.rules /etc/udev/rules.d/72-seat-cardputer-czctl.rules
-cp -a rootfs-overlay/etc/udev/rules.d/70-cardputerzero-peripherals.rules /etc/udev/rules.d/70-cardputerzero-peripherals.rules
+install -m 644 -o 0 -g 0 etc/udev/rules.d/72-seat-cardputer-czctl.rules /etc/udev/rules.d/72-seat-cardputer-czctl.rules
+install -m 644 -o 0 -g 0 rootfs-overlay/etc/udev/rules.d/70-cardputerzero-peripherals.rules /etc/udev/rules.d/70-cardputerzero-peripherals.rules
 
 modprobe uinput 2>/dev/null || true
 install -d /etc/modules-load.d
@@ -522,9 +526,9 @@ if [[ -f /boot/firmware/config.txt && -w /boot/firmware/config.txt ]]; then
         fi
     done
     if grep -q '^CAP_UART_MODE=.*on' /etc/default/cz-cap-uart 2>/dev/null; then
-        /usr/local/bin/cz-cap-uart on >/dev/null 2>&1 || true
+        /usr/bin/cz-cap-uart on >/dev/null 2>&1 || true
     else
-        /usr/local/bin/cz-cap-uart off >/dev/null 2>&1 || true
+        /usr/bin/cz-cap-uart off >/dev/null 2>&1 || true
     fi
 fi
 [[ -w /sys/class/leds/ACT/trigger ]] && echo mmc0 > /sys/class/leds/ACT/trigger 2>/dev/null || true
@@ -553,17 +557,19 @@ for udev_dir in /sys/bus/usb/devices/*; do
     fi
 done
 systemctl daemon-reload
-/usr/local/bin/cz-stealth apply >/dev/null 2>&1 || true
+/usr/bin/cz-stealth apply >/dev/null 2>&1 || true
 systemctl stop fb_load.service 2>/dev/null || true
-/usr/local/bin/cz-hdmi-hotplug sync 2>/dev/null || true
+/usr/bin/cz-hdmi-hotplug sync 2>/dev/null || true
 
-/usr/local/bin/cz-ui-mode "$UI_MODE"
-/usr/local/bin/cz-ui-mode status
+/usr/bin/cz-ui-mode "$UI_MODE"
+/usr/bin/cz-ui-mode status
 free -m | awk 'NR==1 || NR==2 {print}'
 REMOTE
 chmod 755 "$TMP_BUNDLE/_deploy_remote.sh"
+chmod -R go-w "$TMP_BUNDLE"
+chmod 0440 "$TMP_BUNDLE/etc/sudoers.d/czctl-helpers"
 
 echo "[*] Streaming Kali Cyberdeck bundle & deploying over SSH to $TARGET ..."
-tar -C "$TMP_BUNDLE" -czf - . | ssh "$TARGET" \
-    'set -e; sudo rm -rf /tmp/cz-live-sync /var/tmp/cz-live-sync && mkdir -p /var/tmp/cz-live-sync && tar -xzf - -C /var/tmp/cz-live-sync && sudo /var/tmp/cz-live-sync/_deploy_remote.sh && sudo rm -rf /var/tmp/cz-live-sync'
+tar --owner=0 --group=0 --numeric-owner -C "$TMP_BUNDLE" -czf - . | ssh "$TARGET" \
+    'set -e; sudo rm -rf /tmp/cz-live-sync /var/tmp/cz-live-sync && mkdir -p /var/tmp/cz-live-sync && tar --no-same-owner -xzf - -C /var/tmp/cz-live-sync && sudo /var/tmp/cz-live-sync/_deploy_remote.sh && sudo rm -rf /var/tmp/cz-live-sync'
 echo "[+] Live deployment complete!"

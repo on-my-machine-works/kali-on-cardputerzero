@@ -165,15 +165,15 @@ def handle_click(ev: dict) -> None:
     name = ev.get("name", "")
     btn = ev.get("button", 1)
     if name == "apps" and btn == 1:
-        spawn_quiet(["/usr/local/bin/cz-desktop-ctl", "launch-menu"])
+        spawn_quiet(["/usr/bin/cz-desktop-ctl", "launch-menu"])
     elif name == "guide" and btn == 1:
-        spawn_quiet(["/usr/local/bin/cz-tiling-tutorial"])
+        spawn_quiet(["/usr/bin/cz-tiling-tutorial"])
     elif name == "term" and btn == 1:
-        spawn_quiet(["/usr/local/bin/cz-desktop-ctl", "launch-term"])
+        spawn_quiet(["/usr/bin/cz-desktop-ctl", "launch-term"])
     elif name == "audio":
         _AUDIO_CACHE[2] = True
         if btn == 1:
-            spawn_quiet(["/usr/local/bin/cz-desktop-ctl", "audio-toggle"])
+            spawn_quiet(["/usr/bin/cz-desktop-ctl", "audio-toggle"])
         elif btn == 3:
             spawn_quiet(["/usr/bin/wpctl", "set-mute", "@DEFAULT_AUDIO_SINK@", "toggle"])
         elif btn == 4:

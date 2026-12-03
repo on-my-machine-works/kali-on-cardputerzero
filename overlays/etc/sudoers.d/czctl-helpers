@@ -1,14 +1,23 @@
 # Allow handheld console groups (%sudo, %netdev) to invoke CardputerZero
-# hardware, network, and OTA helpers without a password prompt even when
-# blanket kali-nopasswd is removed.
+# hardware, network, desktop, and OTA helpers without a password prompt even
+# when blanket kali-nopasswd is removed.
 Cmnd_Alias CZ_ADMIN_HELPERS = \
     /usr/bin/cz-stealth, /usr/local/bin/cz-stealth, \
     /usr/bin/cz-usb-gadget, /usr/local/bin/cz-usb-gadget, \
     /usr/bin/cz-flipper-gadget, /usr/local/bin/cz-flipper-gadget, \
     /usr/bin/cz-hdmi-hotplug, /usr/local/bin/cz-hdmi-hotplug, \
+    /usr/bin/cz-desktop-deps, /usr/local/bin/cz-desktop-deps, \
     /usr/bin/cz-cap-uart, /usr/local/bin/cz-cap-uart, \
     /usr/bin/cz-ui-mode, /usr/local/bin/cz-ui-mode, \
-    /usr/bin/cz-ota, /usr/local/bin/cz-ota
+    /usr/bin/cz-ota, /usr/local/bin/cz-ota, \
+    /usr/bin/systemctl start bluetooth, \
+    /usr/bin/systemctl start cz-desktop-vnc.service, \
+    /usr/bin/systemctl stop cz-desktop-vnc.service, \
+    /usr/bin/systemctl restart cz-desktop-vnc.service, \
+    /usr/bin/systemctl --no-block start cz-desktop-deps.service, \
+    /usr/bin/systemctl stop fb_load.service, \
+    /usr/bin/systemctl reboot, \
+    /usr/bin/systemctl poweroff
 
 %sudo   ALL=(root) NOPASSWD: CZ_ADMIN_HELPERS
 %netdev ALL=(root) NOPASSWD: CZ_ADMIN_HELPERS

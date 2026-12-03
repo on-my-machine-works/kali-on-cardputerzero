@@ -22,6 +22,19 @@
 # ==============================================================================
 
 set -euo pipefail
+umask 022
+
+install_rootfs_overlay() {
+    local src_root="$1" dst_root="$2" rel dst_dir mode
+    while IFS= read -r -d '' f; do
+        rel="${f#"$src_root"/}"
+        dst_dir="$dst_root/$(dirname "$rel")"
+        [[ -d "$dst_dir" ]] || mkdir -p -m 755 "$dst_dir"
+        mode=644
+        [[ -x "$f" ]] && mode=755
+        install -m "$mode" -o 0 -g 0 "$f" "$dst_root/$rel"
+    done < <(find "$src_root" -type f -print0)
+}
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 CACHE_DIR="${CACHE_DIR:-$SCRIPT_DIR/cache}"
@@ -1351,9 +1364,7 @@ stage_configs() {
     # Stage declarative /etc, /usr/lib/udev, and hook drop-ins from overlays/rootfs
     rm -rf "$MNT_ROOT/etc/systemd/journald.conf.d/persist.conf" \
            "$MNT_ROOT/etc/modules-load.d/rtw88xxau.conf"
-    cp -a "$SCRIPT_DIR/overlays/rootfs/." "$MNT_ROOT/"
-    chmod 755 "$MNT_ROOT/etc/kernel/postinst.d/zz-cz-firmware-sync" \
-              "$MNT_ROOT/etc/initramfs/post-update.d/zz-cz-firmware-sync"
+    install_rootfs_overlay "$SCRIPT_DIR/overlays/rootfs" "$MNT_ROOT"
 
     install -d "$MNT_ROOT/etc/wireplumber/wireplumber.conf.d"
     install -m 644 "$CACHE_DIR/pigen/50-cardputerzero-default-volume.conf" \
@@ -1432,7 +1443,6 @@ CHROOT
 stage_tweaks() {
     log "Configuring NetworkManager, hostname ($CZ_HOSTNAME), first-boot resize & SSH keygen"
 
-    cp -a "$SCRIPT_DIR/overlays/rootfs/." "$MNT_ROOT/"
     run_chroot <<'CHROOT'
 set -e
 if [ -x /usr/bin/ping ] && command -v setcap >/dev/null 2>&1; then
@@ -1705,6 +1715,7 @@ CHROOT
     vcheck "dpkg_installed sway && dpkg_installed foot && dpkg_installed fuzzel && dpkg_installed xwayland && dpkg_installed wayvnc && dpkg_installed seatd && dpkg_installed earlyoom && dpkg_installed umtp-responder && dpkg_installed usbip && dpkg_installed fuse3 && dpkg_installed iperf3 && dpkg_installed zstd" "Missing sway/foot/fuzzel/xwayland/wayvnc/seatd/earlyoom/umtp-responder/usbip/fuse3/iperf3/zstd"
     vcheck "dpkg_installed python3-requests && dpkg_installed kali-tweaks" "Missing python3-requests or kali-tweaks"
     vcheck "[[ -f '$MNT_ROOT/etc/sudoers.d/czctl-helpers' ]]" "Missing /etc/sudoers.d/czctl-helpers allowlist"
+    vcheck "[[ \"\$(stat -c '%u:%g:%a' '$MNT_ROOT' '$MNT_ROOT/etc' | tr '\n' ' ')\" == '0:0:755 0:0:755 ' ]]" "Root or /etc ownership/permissions corrupted"
     for kbin in cz-term cz-term80 cz-kali-menu cz-kali-pkgs cz-usb-gadget cz-flipper-gadget cz-badusb cz-ui-mode cz-hw-status cz-hdmi-hotplug cz-desktop-session cz-desktop-ctl cz-desktop-bar cz-desktop-deps cz-tiling-tutorial gen-kali-wallpaper.py cz-stealth cz-ota cz-cap-uart monstart monstop; do
         vcheck "[[ -x '$MNT_ROOT/usr/bin/$kbin' && -x '$MNT_ROOT/usr/local/bin/$kbin' ]]" "Missing helper binary/script: /usr/bin/$kbin"
     done

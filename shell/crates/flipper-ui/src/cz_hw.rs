@@ -282,21 +282,29 @@ pub mod cz {
             .unwrap_or(120)
     }
 
+    fn read_lcd_timeout_from_disk() -> u32 {
+        std::fs::read_to_string(cz_config_json_path())
+            .ok()
+            .and_then(|s| parse_dark_time_json(&s))
+            .or_else(|| {
+                std::fs::read_to_string(FALLBACK_TIMEOUT_FILE)
+                    .ok()
+                    .and_then(|s| s.trim().parse::<u32>().ok())
+            })
+            .map(normalize_timeout)
+            .unwrap_or(120)
+    }
+
     fn timeout_cache() -> &'static Mutex<u32> {
         static TIMEOUT: OnceLock<Mutex<u32>> = OnceLock::new();
-        TIMEOUT.get_or_init(|| {
-            let initial = std::fs::read_to_string(cz_config_json_path())
-                .ok()
-                .and_then(|s| parse_dark_time_json(&s))
-                .or_else(|| {
-                    std::fs::read_to_string(FALLBACK_TIMEOUT_FILE)
-                        .ok()
-                        .and_then(|s| s.trim().parse::<u32>().ok())
-                })
-                .map(normalize_timeout)
-                .unwrap_or(120);
-            Mutex::new(initial)
-        })
+        TIMEOUT.get_or_init(|| Mutex::new(read_lcd_timeout_from_disk()))
+    }
+
+    pub fn reload_lcd_timeout() {
+        let fresh = read_lcd_timeout_from_disk();
+        if let Ok(mut g) = timeout_cache().lock() {
+            *g = fresh;
+        }
     }
 
     pub fn lcd_timeout_secs() -> u32 {
@@ -626,7 +634,6 @@ pub mod cz {
 
     pub fn web_kvm_pin() -> String {
         use std::io::Read;
-        use std::os::unix::fs::OpenOptionsExt;
         if let Some(existing) = crate::xdg::read_pref("remote_pin") {
             let trimmed = existing.trim();
             if trimmed.len() == 6 && trimmed.chars().all(|c| c.is_ascii_digit()) {
@@ -639,21 +646,7 @@ pub mod cz {
         }
         let num = 100_000 + (u32::from_le_bytes(bytes) % 900_000);
         let pin = format!("{num:06}");
-        let base = crate::xdg::config_dir();
-        for ns in ["czctl", "flipctl"] {
-            let dir = base.join(ns);
-            let _ = std::fs::create_dir_all(&dir);
-            if let Ok(mut f) = std::fs::OpenOptions::new()
-                .create(true)
-                .write(true)
-                .truncate(true)
-                .mode(0o600)
-                .open(dir.join("remote_pin"))
-            {
-                use std::io::Write;
-                let _ = writeln!(f, "{pin}");
-            }
-        }
+        let _ = crate::xdg::write_pref("remote_pin", &format!("{pin}\n"));
         pin
     }
 

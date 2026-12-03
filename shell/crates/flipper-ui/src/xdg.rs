@@ -112,16 +112,32 @@ pub fn read_pref(name: &str) -> Option<String> {
     None
 }
 
-/// Save a user preference to `$XDG_CONFIG_HOME/czctl/<name>` and mirror to `flipctl/<name>`.
+fn atomic_write_file(path: &Path, content: &[u8], mode: u32) -> std::io::Result<()> {
+    use std::io::Write;
+    use std::os::unix::fs::OpenOptionsExt;
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    let tmp = path.with_extension(format!("tmp.{}", std::process::id()));
+    let mut file = std::fs::OpenOptions::new()
+        .create(true)
+        .write(true)
+        .truncate(true)
+        .mode(mode)
+        .open(&tmp)?;
+    if let Err(e) = file.write_all(content).and_then(|()| std::fs::rename(&tmp, path)) {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(e);
+    }
+    Ok(())
+}
+
+/// Save a user preference atomically (`rename(2)`) to `$XDG_CONFIG_HOME/czctl/<name>` and `flipctl/<name>`.
 pub fn write_pref(name: &str, content: &str) -> std::io::Result<()> {
     let base = config_dir();
-    let cz_dir = base.join("czctl");
-    std::fs::create_dir_all(&cz_dir)?;
-    let res = std::fs::write(cz_dir.join(name), content);
-    let flip_dir = base.join("flipctl");
-    if std::fs::create_dir_all(&flip_dir).is_ok() {
-        let _ = std::fs::write(flip_dir.join(name), content);
-    }
+    let mode = if name == "remote_pin" { 0o600 } else { 0o644 };
+    let res = atomic_write_file(&base.join("czctl").join(name), content.as_bytes(), mode);
+    let _ = atomic_write_file(&base.join("flipctl").join(name), content.as_bytes(), mode);
     res
 }
 
@@ -153,10 +169,12 @@ impl ConfigWatch {
         let base = config_dir();
         let _ = std::fs::create_dir_all(base.join("czctl"));
         let _ = std::fs::create_dir_all(base.join("flipctl"));
+        let _ = std::fs::create_dir_all(base.join("cardputerzero"));
         let rt = runtime_dir();
         Self::watch_dirs(&[
             base.join("czctl"),
             base.join("flipctl"),
+            base.join("cardputerzero"),
             rt,
             PathBuf::from("/etc/default"),
         ])

@@ -8,6 +8,7 @@
 #   - ota-manifest.json.sig                 (when OTA_SIGNING_KEY or OTA_SIGNING_KEY_FILE is set)
 
 set -euo pipefail
+umask 022
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
@@ -262,6 +263,7 @@ cat > "$PAYLOAD/usr/share/czctl/ota-tools/update-powerfail-kmod.sh" <<'PFSCRIPT'
 #                  or launches a non-blocking background compile so cz-ota UI never stalls.
 #   --compile    : Compiles powerfail_suo.ko from source against /usr/lib/modules/$(uname -r)/build.
 set -euo pipefail
+umask 022
 
 MODE="${1:---fast-or-bg}"
 KVER="$(uname -r)"
@@ -391,6 +393,7 @@ cat > "$PAYLOAD/usr/share/czctl/ota-tools/postinstall.sh" <<'POSTEOF'
 # devices jumping across many versions pick up new units, masks, or sysctl/udev
 # tweaks even when started by an older on-device cz-ota script.
 set -euo pipefail
+umask 022
 
 install -d -m 755 /etc/default /etc/systemd/system/multi-user.target.wants /etc/modules-load.d /usr/lib/cz-kali
 for def_f in cz-stealth cz-hdmi-desktop; do
@@ -531,14 +534,15 @@ if [[ -f /etc/skel/.xsession ]] && grep -qx 'exec startlxde' /etc/skel/.xsession
 fi
 
 udevadm control --reload-rules 2>/dev/null || true
+udevadm trigger --subsystem-match=backlight --subsystem-match=leds --subsystem-match=misc 2>/dev/null || true
 systemctl daemon-reload 2>/dev/null || true
 [[ -f /lib/systemd/system/seatd.service || -f /usr/lib/systemd/system/seatd.service ]] && \
     systemctl enable --now seatd.service >/dev/null 2>&1 || true
 [[ -f /lib/systemd/system/earlyoom.service || -f /usr/lib/systemd/system/earlyoom.service ]] && \
     systemctl enable --now earlyoom.service >/dev/null 2>&1 || true
-[[ -x /usr/local/bin/gen-kali-wallpaper.py ]] && \
-    /usr/local/bin/gen-kali-wallpaper.py >/dev/null 2>&1 || true
-[[ -x /usr/local/bin/cz-ui-mode ]] && /usr/local/bin/cz-ui-mode sanitize >/dev/null 2>&1 || true
+[[ -x /usr/bin/gen-kali-wallpaper.py ]] && \
+    /usr/bin/gen-kali-wallpaper.py >/dev/null 2>&1 || true
+[[ -x /usr/bin/cz-ui-mode ]] && /usr/bin/cz-ui-mode sanitize >/dev/null 2>&1 || true
 systemctl --no-block start cz-hdmi-hotplug.service 2>/dev/null || true
 systemctl --no-block start cz-desktop-deps.service 2>/dev/null || true
 sysctl --system >/dev/null 2>&1 || sysctl -qw "net.ipv4.ping_group_range=0 2147483647" 2>/dev/null || true
@@ -616,6 +620,8 @@ done < <(find "$PAYLOAD" -type f ! -name '*.ko' -print0)
 
 echo "[3/4] Compressing OTA payload ($ARCHIVE_NAME) ..."
 mkdir -p "$OUT_DIR"
+chmod -R go-w "$PAYLOAD"
+chmod 0440 "$PAYLOAD/etc/sudoers.d/czctl-helpers"
 tar --sort=name --owner=0 --group=0 --numeric-owner -cf - -C "$PAYLOAD" . | xz -6 -T0 > "$OUT_DIR/$ARCHIVE_NAME"
 
 SHA256="$(sha256sum "$OUT_DIR/$ARCHIVE_NAME" | awk '{print $1}')"
