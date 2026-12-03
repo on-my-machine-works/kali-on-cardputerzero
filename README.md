@@ -385,12 +385,12 @@ If the CardputerZero uses password login without SSH keys, set `CZ_SSH_PASSWORD=
 
 ## Repository Layout
 
-- [`build-kali-cardputerzero.sh`](build-kali-cardputerzero.sh): stage-resumable ARM64 `ext4` image builder, automated hardware/ABI/LSE verifier, SD flasher, and SSH key installer.
-- [`kali-cyberdeck-installer/`](kali-cyberdeck-installer/): CardputerZero Store app (`share_code: KALI`) that installs or dual-boots Kali Cyberdeck Edition right from Stock CardputerZero OS with no PC.
-- [`shell/`](shell/): slimmed Rust and Slint workspace building two binaries: `czctl` (shell, `:8899` Web KVM, headless `sway` Wayland host, and Flipper App Store client) and `kali-usb-deck` (unified 9-app Wayland deck).
-- [`overlays/`](overlays/): 9 Wayland `.fap.sh` app launchers (`apps/`), Kali Desktop configs (`desktop/`), BadUSB `.duck` & IR `.ir` payloads (`payloads/`), Ed25519 OTA public key (`ota/ota-pub.pem`), `umtprd.conf` (`etc/umtprd/`), and systemd services & udev rules (`systemd/`).
-- [`src/`](src/): `320x170` C/C++ utilities (`cz-term.c` ProFont terminal, `cz-term80.c`, `cz-qr-scan.cpp` 30 FPS `libcamera` + `ZBar` QR scanner), `libcz_fb_lcd.c` framebuffer shim, and `powerfail_suo.c` synchronous power-switch cutoff driver.
-- [`scripts/`](scripts/): Build, OTA, upstream sync, deployment, and live-device test tools (`build-cz-shell.sh`, `build-ota-bundle.sh`, `resolve-upstream.py`, `sync-flipctl.py`, `deploy-live.sh`, `test-live-device.py`). On-device scripts include `cz-ota`, `cz-stealth`, `cz-cap-uart`, `cz-ui-mode`, `cz-usb-gadget`, `cz-badusb`, `cz-kali-menu`, `cz-kali-pkgs`, and `cz-desktop-ctl`.
+- [`build-kali-cardputerzero.sh`](build-kali-cardputerzero.sh): stage-resumable ARM64 `ext4` image builder, hardware and LSE verifier, SD flasher, and SSH key installer.
+- [`kali-cyberdeck-installer/`](kali-cyberdeck-installer/): CardputerZero Store app (`share_code: KALI`) that installs or dual-boots Kali Cyberdeck Edition from Stock OS with no PC.
+- [`shell/`](shell/): Rust and Slint workspace for `czctl` (launcher, `:8899` Web KVM, headless `sway` host, and `cz/` modules) and `kali-usb-deck` (per-app Wayland deck).
+- [`overlays/`](overlays/): `/etc` rootfs drop-ins (`rootfs/`), boot config (`boot/`), sudoers (`etc/`), 9 `.fap.sh` launchers, desktop files, payloads, and systemd units.
+- [`src/`](src/): `320x170` C and C++ tools (`cz-term.c`, `cz-term80.c`, `cz-qr-scan.cpp`), `libcz_fb_lcd.c` framebuffer shim, and `powerfail_suo.c` power-switch cutoff driver.
+- [`scripts/`](scripts/): build, OTA, sync, deploy, and live-test tools (`build-cz-shell.sh`, `build-ota-bundle.sh`, `resolve-upstream.py`, `sync-flipctl.py`, `deploy-live.sh`, `test-live-device.py`), plus `/usr/bin/cz-*` OS helpers.
 
 ## Shout-Out
 
