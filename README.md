@@ -358,6 +358,29 @@ make -C src && make -C src check
 make -C kali-cyberdeck-installer check
 ```
 
+### Test a Running Device
+
+You can run [`scripts/test-live-device.py`](scripts/test-live-device.py) from your computer over SSH or on the CardputerZero with `--local`. The script runs 40 tests across six stages and restores temporary configuration files for Web KVM and VNC before exit. It does not change network interfaces, radio states, or files in `/boot/firmware`.
+
+The six stages make sure that each layer of the OS works on hardware:
+
+1. Boot and memory: `/etc/cz-release` matches `uname -r`, mounts are read-write, `zram` and APT holds are active, and free RAM meets the budget.
+2. Hardware drivers: display, backlight, `seat1` keypad, `BQ27220` battery gauge, `powerfail_suo`, `ES8389` audio, RTC, IMU, infrared, `M5IOE1` rails, and camera nodes exist.
+3. Cortex-A53 binaries: `czctl`, `kali-usb-deck`, `cz-term`, and `cz-qr-scan` run without `SIGILL`, and `/opt/rpi-libcamera` shared libraries resolve.
+4. Shell and themes: `czctl.service` stays within its memory limit, `/run/user/1000/flipctl.sock` answers status requests, and seven screens render across three themes.
+5. Live UI and Wayland: `:8899` loopback KVM requires PIN login, streams `320x170` frames, steps through menus with softkeys, and runs `System Monitor`.
+6. Desktop and OTA: `cz-ota status` reads `/usr/share/czctl/ota-pub.pem`, and `cz-desktop.service` starts Sway, answers `swaymsg`, and stops.
+
+Run the test suite from your host computer or on the CardputerZero:
+
+```bash
+./scripts/test-live-device.py kali@<cardputer-ip>          # Full 40-test suite over SSH (~28s)
+./scripts/test-live-device.py kali@<cardputer-ip> --fast   # Skip Wayland app and Sway desktop stages (~12s)
+./scripts/test-live-device.py --local                      # Run on the CardputerZero
+```
+
+If the CardputerZero uses password login without SSH keys, set `CZ_SSH_PASSWORD=<password>` before you run the command.
+
 ---
 
 ## Repository Layout
@@ -367,7 +390,7 @@ make -C kali-cyberdeck-installer check
 - [`shell/`](shell/): slimmed Rust and Slint workspace building two binaries: `czctl` (shell, `:8899` Web KVM, headless `sway` Wayland host, and Flipper App Store client) and `kali-usb-deck` (unified 9-app Wayland deck).
 - [`overlays/`](overlays/): 9 Wayland `.fap.sh` app launchers (`apps/`), Kali Desktop configs (`desktop/`), BadUSB `.duck` & IR `.ir` payloads (`payloads/`), Ed25519 OTA public key (`ota/ota-pub.pem`), `umtprd.conf` (`etc/umtprd/`), and systemd services & udev rules (`systemd/`).
 - [`src/`](src/): `320x170` C/C++ utilities (`cz-term.c` ProFont terminal, `cz-term80.c`, `cz-sysmon.c`, `cz-qr-scan.cpp` 30 FPS `libcamera` + `ZBar` QR scanner), `libcz_fb_lcd.c` framebuffer shim, and `powerfail_suo.c` synchronous power-switch cutoff driver.
-- [`scripts/`](scripts/): Build, OTA, upstream sync, and deploy tools (`build-cz-shell.sh`, `build-ota-bundle.sh`, `resolve-upstream.py`, `sync-flipctl.py`, `deploy-live.sh`). On-device scripts include `cz-ota`, `cz-stealth`, `cz-cap-uart`, `cz-ui-mode`, `cz-usb-gadget`, `cz-badusb`, `cz-kali-menu`, `cz-kali-pkgs`, and `cz-desktop-ctl`.
+- [`scripts/`](scripts/): Build, OTA, upstream sync, deployment, and live-device test tools (`build-cz-shell.sh`, `build-ota-bundle.sh`, `resolve-upstream.py`, `sync-flipctl.py`, `deploy-live.sh`, `test-live-device.py`). On-device scripts include `cz-ota`, `cz-stealth`, `cz-cap-uart`, `cz-ui-mode`, `cz-usb-gadget`, `cz-badusb`, `cz-kali-menu`, `cz-kali-pkgs`, and `cz-desktop-ctl`.
 
 ## Shout-Out
 
