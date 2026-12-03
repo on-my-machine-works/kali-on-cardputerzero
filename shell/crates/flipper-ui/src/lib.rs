@@ -18,6 +18,7 @@ pub mod keyboard;
 #[cfg(feature = "device")]
 pub mod kms;
 pub mod layout;
+pub mod cz_hw;
 pub mod leds;
 pub mod log;
 pub mod m5;
@@ -46,6 +47,7 @@ pub mod theme_choice;
 pub mod uinput;
 pub mod watch;
 pub mod wifi;
+pub mod wifi_qr;
 #[cfg(feature = "wayland")]
 pub mod wl;
 #[cfg(feature = "wayland")]
