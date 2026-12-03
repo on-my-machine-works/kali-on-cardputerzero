@@ -421,8 +421,9 @@ PY
         ln -sfn /etc/systemd/system/cz-ui-ensure.service /etc/systemd/system/multi-user.target.wants/cz-ui-ensure.service
 
     udevadm control --reload-rules 2>/dev/null || true
+    udevadm trigger --subsystem-match=backlight --subsystem-match=leds --subsystem-match=misc 2>/dev/null || true
     systemctl daemon-reload
-    [[ -x /usr/local/bin/cz-stealth ]] && /usr/local/bin/cz-stealth apply >/dev/null 2>&1 || true
+    [[ -x /usr/bin/cz-stealth ]] && /usr/bin/cz-stealth apply >/dev/null 2>&1 || true
     rm -rf "$STAGING_DIR"
 
     if (( czctl_was_active )) && [[ "${CZ_OTA_NO_RESTART:-0}" != "1" ]]; then

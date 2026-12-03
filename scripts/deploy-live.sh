@@ -539,7 +539,7 @@ install -m 644 rootfs-overlay/etc/systemd/system/fb_load.service.d/kali-splash.c
     /etc/systemd/system/fb_load.service.d/kali-splash.conf
 
 udevadm control --reload-rules 2>/dev/null || true
-udevadm trigger --subsystem-match=drm --subsystem-match=graphics --subsystem-match=input --subsystem-match=backlight --subsystem-match=misc --subsystem-match=usb 2>/dev/null || true
+udevadm trigger --subsystem-match=drm --subsystem-match=graphics --subsystem-match=input --subsystem-match=backlight --subsystem-match=leds --subsystem-match=misc --subsystem-match=usb 2>/dev/null || true
 for udev_dir in /sys/bus/usb/devices/*; do
     [[ -f "\$udev_dir/idVendor" && -f "\$udev_dir/idProduct" ]] || continue
     vid="\$(cat "\$udev_dir/idVendor" 2>/dev/null || true)"
