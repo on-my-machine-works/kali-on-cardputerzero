@@ -1,0 +1,19 @@
+# Tune Chromium for CardputerZero 512 MB LPDDR2 RAM (zz- runs last after default-flags & extensions)
+export CHROMIUM_FLAGS="--no-default-browser-check --no-first-run --disable-pings --media-router=0 --no-proxy-server --no-sandbox --no-zygote --in-process-gpu --disable-gpu --disable-gpu-compositing --disable-software-rasterizer --disable-webgl --disable-webgl2 --disable-3d-apis --disable-accelerated-2d-canvas --disable-accelerated-video-decode --renderer-process-limit=1 --disable-site-isolation-trials --disable-extensions --disable-component-extensions-with-background-pages --disable-background-networking --disable-sync --disable-translate --disable-dev-shm-usage --mute-audio --autoplay-policy=user-gesture-required --disk-cache-size=1 --media-cache-size=1 --aggressive-cache-discard --skia-resource-cache-limit-mb=8 --skia-font-cache-limit-mb=2 --num-raster-threads=1 --blink-settings=imageAnimationPolicy=2 --disable-features=Translate,OptimizationHints,MediaRouter,DialMediaRouteProvider,BackForwardCache,Prerender2,SitePerProcess,IsolateOrigins,SpareRendererForSitePerProcess,AudioServiceOutOfProcess,PaintHolding --js-flags=--max-old-space-size=32,--optimize-for-size"
+
+case " $* " in
+  *" --headless "*|*" --headless="*)
+    if [ -x /usr/lib/chromium/chromium-headless-shell ]; then
+      _cz_n=$#
+      while [ $_cz_n -gt 0 ]; do
+        case "$1" in
+          --use-angle=*|--enable-gpu*|--ozone-override-screen-size=*) ;;
+          *) set -- "$@" "$1" ;;
+        esac
+        shift
+        _cz_n=$((_cz_n - 1))
+      done
+      exec /usr/lib/chromium/chromium-headless-shell $CHROMIUM_FLAGS "$@"
+    fi
+    ;;
+esac

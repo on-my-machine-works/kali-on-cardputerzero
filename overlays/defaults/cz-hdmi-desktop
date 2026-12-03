@@ -1,0 +1,3 @@
+# CardputerZero HDMI desktop policy: auto | always | off
+HDMI_DESKTOP_MODE=auto
+HDMI_UNPLUG_DELAY=5

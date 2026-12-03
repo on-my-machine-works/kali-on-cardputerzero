@@ -1,0 +1,12 @@
+#!/bin/sh
+set -e
+ver="${1:-}"
+img="${2:-}"
+[ -n "$ver" ] || exit 0
+if [ -n "$img" ] && [ -f "$img" ] && [ "$img" != "/boot/vmlinuz-$ver" ]; then
+    cmp -s "$img" "/boot/vmlinuz-$ver" 2>/dev/null || cp -f "$img" "/boot/vmlinuz-$ver"
+fi
+if [ -f "/boot/vmlinuz-$ver" ] && [ -f /boot/firmware/config.txt ] && [ -w /boot/firmware ]; then
+    cmp -s "/boot/vmlinuz-$ver" /boot/firmware/kernel8.img 2>/dev/null || cp -f "/boot/vmlinuz-$ver" /boot/firmware/kernel8.img
+fi
+exit 0

@@ -1,0 +1,12 @@
+#!/bin/sh
+R=/opt/rpi-libcamera
+L=$R/usr/lib/aarch64-linux-gnu
+export LD_LIBRARY_PATH="$L${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+export LIBCAMERA_IPA_MODULE_PATH="$L/libcamera/ipa"
+export LIBCAMERA_IPA_PROXY_PATH="$R/usr/libexec/aarch64-linux-gnu/libcamera"
+export LIBCAMERA_IPA_CONFIG_PATH="$R/usr/share/libcamera/ipa"
+export LIBCAMERA_RPI_CONFIG_FILE="${LIBCAMERA_RPI_CONFIG_FILE:-$R/usr/share/libcamera/pipeline/rpi/vc4/rpi_apps.yaml}"
+export CAMERA_APP_FB_DEVICE="${CAMERA_APP_FB_DEVICE:-/dev/fb_lcd}"
+export LV_LINUX_FBDEV_DEVICE="${LV_LINUX_FBDEV_DEVICE:-/dev/fb_lcd}"
+export CAMERA_APP_KEYBOARD_GRAB="${CAMERA_APP_KEYBOARD_GRAB:-0}"
+exec /usr/lib/cz-kali/camera_app.real "$@"

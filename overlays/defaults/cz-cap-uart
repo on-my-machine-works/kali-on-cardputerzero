@@ -1,0 +1,2 @@
+# CardputerZero 14-pin Cap UART (/dev/ttyS0 for LoRa/GNSS GPS): on | off
+CAP_UART_MODE=off

@@ -385,21 +385,7 @@ SHIMEOF
 printf 'Isolated Raspberry Pi libcamera runtime (/opt/rpi-libcamera).\n' > "$SHIM_STAGE/usr/share/doc/cz-rpi-libcamera/README"
 dpkg-deb --root-owner-group -Zxz --build "$SHIM_STAGE" "$PAYLOAD/usr/share/czctl/ota-tools/cz-rpi-libcamera.deb" >/dev/null
 
-cat > "$PAYLOAD/usr/bin/camera_app" <<'CAMWRAP'
-#!/bin/sh
-R=/opt/rpi-libcamera
-L=$R/usr/lib/aarch64-linux-gnu
-export LD_LIBRARY_PATH="$L${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
-export LIBCAMERA_IPA_MODULE_PATH="$L/libcamera/ipa"
-export LIBCAMERA_IPA_PROXY_PATH="$R/usr/libexec/aarch64-linux-gnu/libcamera"
-export LIBCAMERA_IPA_CONFIG_PATH="$R/usr/share/libcamera/ipa"
-export LIBCAMERA_RPI_CONFIG_FILE="${LIBCAMERA_RPI_CONFIG_FILE:-$R/usr/share/libcamera/pipeline/rpi/vc4/rpi_apps.yaml}"
-export CAMERA_APP_FB_DEVICE="${CAMERA_APP_FB_DEVICE:-/dev/fb_lcd}"
-export LV_LINUX_FBDEV_DEVICE="${LV_LINUX_FBDEV_DEVICE:-/dev/fb_lcd}"
-export CAMERA_APP_KEYBOARD_GRAB="${CAMERA_APP_KEYBOARD_GRAB:-0}"
-exec /usr/lib/cz-kali/camera_app.real "$@"
-CAMWRAP
-chmod 755 "$PAYLOAD/usr/bin/camera_app"
+install -m 755 "$REPO_ROOT/scripts/camera_app.wrapper" "$PAYLOAD/usr/bin/camera_app"
 
 cat > "$PAYLOAD/usr/share/czctl/ota-tools/postinstall.sh" <<'POSTEOF'
 #!/usr/bin/env bash
@@ -409,19 +395,11 @@ cat > "$PAYLOAD/usr/share/czctl/ota-tools/postinstall.sh" <<'POSTEOF'
 set -euo pipefail
 
 install -d -m 755 /etc/default /etc/systemd/system/multi-user.target.wants /etc/modules-load.d /usr/lib/cz-kali
-if [[ ! -f /etc/default/cz-stealth ]]; then
-    cat > /etc/default/cz-stealth <<'EOF'
-# CardputerZero Hostile-Network Stealth Mode: on | off
-STEALTH_MODE=off
-EOF
-fi
-if [[ ! -f /etc/default/cz-hdmi-desktop ]]; then
-    cat > /etc/default/cz-hdmi-desktop <<'EOF'
-# CardputerZero HDMI desktop policy: auto | always | off
-HDMI_DESKTOP_MODE=auto
-HDMI_UNPLUG_DELAY=5
-EOF
-fi
+for def_f in cz-stealth cz-hdmi-desktop; do
+    if [[ ! -f "/etc/default/$def_f" && -f "/usr/share/czctl/ota-tools/defaults/$def_f" ]]; then
+        install -m 644 "/usr/share/czctl/ota-tools/defaults/$def_f" "/etc/default/$def_f"
+    fi
+done
 if [[ ! -f /etc/default/cz-cap-uart ]]; then
     if [[ -f /boot/firmware/config.txt ]] && grep -qx 'enable_uart=1' /boot/firmware/config.txt 2>/dev/null; then
         printf '# CardputerZero 14-pin Cap UART (/dev/ttyS0 for LoRa/GNSS GPS): on | off\nCAP_UART_MODE=on\n' > /etc/default/cz-cap-uart
@@ -575,6 +553,8 @@ fi
 POSTEOF
 chmod 755 "$PAYLOAD/usr/share/czctl/ota-tools/postinstall.sh"
 
+install -d -m 755 "$PAYLOAD/usr/share/czctl/ota-tools/defaults"
+install -m 644 "$REPO_ROOT/overlays/defaults/"* "$PAYLOAD/usr/share/czctl/ota-tools/defaults/"
 install -m 644 "$REPO_ROOT/overlays/etc/umtprd/umtprd.conf" "$PAYLOAD/etc/umtprd/umtprd.conf"
 install -m 644 "$REPO_ROOT/overlays/systemd/czctl.service" "$PAYLOAD/etc/systemd/system/czctl.service"
 install -m 644 "$REPO_ROOT/overlays/systemd/cz-desktop.service" "$PAYLOAD/etc/systemd/system/cz-desktop.service"
@@ -586,75 +566,23 @@ install -m 644 "$REPO_ROOT/overlays/systemd/cz-ui-ensure.service" "$PAYLOAD/etc/
 install -m 644 "$REPO_ROOT/overlays/systemd/72-seat-cardputer-czctl.rules" "$PAYLOAD/etc/udev/rules.d/72-seat-cardputer-czctl.rules"
 install -m 644 "$REPO_ROOT/overlays/systemd/91-cz-hdmi-hotplug.rules" "$PAYLOAD/etc/udev/rules.d/91-cz-hdmi-hotplug.rules"
 
-cat > "$PAYLOAD/etc/udev/rules.d/70-cardputerzero-peripherals.rules" <<'EOF'
-# Allow kali user (video/i2c/plugdev/netdev/input) to use IR TX/RX, hardware RTC, USB HID gadgets, rfkill, and uinput
-SUBSYSTEM=="lirc", GROUP="video", MODE="0660"
-SUBSYSTEM=="rtc", GROUP="i2c", MODE="0664"
-ACTION=="add", SUBSYSTEM=="rtc", KERNEL=="rtc0", RUN+="/sbin/hwclock --hctosys --utc --noadjfile"
-KERNEL=="hidg[0-9]*", GROUP="plugdev", MODE="0660"
-KERNEL=="rfkill", SUBSYSTEM=="misc", GROUP="netdev", MODE="0664"
-KERNEL=="uinput", SUBSYSTEM=="misc", GROUP="input", MODE="0660"
-
-# Set conservative 60% initial LCD backlight on boot & tuned ondemand DVFS governor (600 MHz idle / 1000 MHz turbo)
-ACTION=="add", SUBSYSTEM=="backlight", KERNEL=="backlight", ATTR{brightness}="60"
-ACTION=="add", SUBSYSTEM=="cpu", TEST=="cpufreq/scaling_governor", ATTR{cpufreq/scaling_governor}="ondemand", RUN+="/bin/sh -c '[ -w /sys/devices/system/cpu/cpufreq/ondemand/up_threshold ] && echo 85 > /sys/devices/system/cpu/cpufreq/ondemand/up_threshold || true'"
-
-# Enable USB runtime autosuspend on internal USB 2.0 Hub (05e3:0610) & 10/100 LAN (0fe6:9900)
-ACTION=="add|bind|change", SUBSYSTEM=="usb", ENV{DEVTYPE}=="usb_device", ATTR{idVendor}=="05e3", ATTR{idProduct}=="0610", ATTR{power/autosuspend_delay_ms}="0", ATTR{power/control}="auto"
-ACTION=="add|bind|change", SUBSYSTEM=="usb", ENV{DEVTYPE}=="usb_device", ATTR{idVendor}=="0fe6", ATTR{idProduct}=="9900", ATTR{power/autosuspend_delay_ms}="500", ATTR{power/control}="auto"
-ACTION=="add|bind", SUBSYSTEM=="usb", DRIVER=="r8152", ATTRS{idVendor}=="0fe6", ATTRS{idProduct}=="9900", RUN+="/bin/sh -c 'echo 500 > /sys$devpath/../power/autosuspend_delay_ms; echo auto > /sys$devpath/../power/control'"
-EOF
-
-cat > "$PAYLOAD/etc/NetworkManager/conf.d/20-wifi-powersave.conf" <<'EOF'
-[connection]
-wifi.powersave = 3
-EOF
-
-cat > "$PAYLOAD/etc/NetworkManager/conf.d/25-cz-privacy.conf" <<'EOF'
-[device]
-wifi.scan-rand-mac-address=yes
-
-[connection]
-ipv4.dhcp-send-hostname=0
-ipv6.dhcp-send-hostname=0
-EOF
-
-mkdir -p "$PAYLOAD/etc/chromium.d"
-cat > "$PAYLOAD/etc/chromium.d/zz-cz-lowram" <<'EOF'
-# Tune Chromium for CardputerZero 512 MB LPDDR2 RAM (zz- runs last after default-flags & extensions)
-export CHROMIUM_FLAGS="--no-default-browser-check --no-first-run --disable-pings --media-router=0 --no-proxy-server --no-sandbox --no-zygote --in-process-gpu --disable-gpu --disable-gpu-compositing --disable-software-rasterizer --disable-webgl --disable-webgl2 --disable-3d-apis --disable-accelerated-2d-canvas --disable-accelerated-video-decode --renderer-process-limit=1 --disable-site-isolation-trials --disable-extensions --disable-component-extensions-with-background-pages --disable-background-networking --disable-sync --disable-translate --disable-dev-shm-usage --mute-audio --autoplay-policy=user-gesture-required --disk-cache-size=1 --media-cache-size=1 --aggressive-cache-discard --skia-resource-cache-limit-mb=8 --skia-font-cache-limit-mb=2 --num-raster-threads=1 --blink-settings=imageAnimationPolicy=2 --disable-features=Translate,OptimizationHints,MediaRouter,DialMediaRouteProvider,BackForwardCache,Prerender2,SitePerProcess,IsolateOrigins,SpareRendererForSitePerProcess,AudioServiceOutOfProcess,PaintHolding --js-flags=--max-old-space-size=32,--optimize-for-size"
-
-case " $* " in
-  *" --headless "*|*" --headless="*)
-    if [ -x /usr/lib/chromium/chromium-headless-shell ]; then
-      _cz_n=$#
-      while [ $_cz_n -gt 0 ]; do
-        case "$1" in
-          --use-angle=*|--enable-gpu*|--ozone-override-screen-size=*) ;;
-          *) set -- "$@" "$1" ;;
-        esac
-        shift
-        _cz_n=$((_cz_n - 1))
-      done
-      exec /usr/lib/chromium/chromium-headless-shell $CHROMIUM_FLAGS "$@"
-    fi
-    ;;
-esac
-EOF
-
-cat > "$PAYLOAD/etc/sysctl.d/50-cz-network.conf" <<'EOF'
-# Standard Debian/Kali sysctl defaults (unprivileged ping, dmesg, fq_codel, fs link guards)
--kernel.dmesg_restrict = 0
--net.ipv4.ping_group_range = 0 2147483647
--net.core.default_qdisc = fq_codel
-net.ipv4.conf.default.rp_filter = 2
-net.ipv4.conf.default.accept_source_route = 0
-net.ipv4.conf.default.promote_secondaries = 1
-fs.protected_hardlinks = 1
-fs.protected_symlinks = 1
-fs.protected_regular = 2
-fs.protected_fifos = 1
-EOF
+for s in monstart monstop; do
+    install -m 755 "$REPO_ROOT/scripts/$s" "$PAYLOAD/usr/bin/$s"
+    ln -sfn "../../bin/$s" "$PAYLOAD/usr/local/bin/$s"
+done
+mkdir -p "$PAYLOAD/etc/chromium.d" "$PAYLOAD/etc/systemd/journald.conf.d"
+install -m 644 "$REPO_ROOT/overlays/rootfs/etc/udev/rules.d/70-cardputerzero-peripherals.rules" \
+    "$PAYLOAD/etc/udev/rules.d/70-cardputerzero-peripherals.rules"
+install -m 644 "$REPO_ROOT/overlays/rootfs/etc/NetworkManager/conf.d/20-wifi-powersave.conf" \
+    "$PAYLOAD/etc/NetworkManager/conf.d/20-wifi-powersave.conf"
+install -m 644 "$REPO_ROOT/overlays/rootfs/etc/NetworkManager/conf.d/25-cz-privacy.conf" \
+    "$PAYLOAD/etc/NetworkManager/conf.d/25-cz-privacy.conf"
+install -m 644 "$REPO_ROOT/overlays/rootfs/etc/chromium.d/zz-cz-lowram" \
+    "$PAYLOAD/etc/chromium.d/zz-cz-lowram"
+install -m 644 "$REPO_ROOT/overlays/rootfs/etc/sysctl.d/50-cz-network.conf" \
+    "$PAYLOAD/etc/sysctl.d/50-cz-network.conf"
+install -m 644 "$REPO_ROOT/overlays/rootfs/etc/systemd/journald.conf.d/volatile.conf" \
+    "$PAYLOAD/etc/systemd/journald.conf.d/volatile.conf"
 
 cat > "$PAYLOAD/etc/cz-release" <<EOF
 CZ_VERSION="${OTA_VERSION}"

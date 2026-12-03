@@ -1,0 +1,9 @@
+#!/bin/sh
+set -e
+ver="${1:-}"
+initrd="${2:-/boot/initrd.img-$ver}"
+[ -n "$initrd" ] && [ -f "$initrd" ] || exit 0
+if [ -f /boot/firmware/config.txt ] && [ -w /boot/firmware ]; then
+    cmp -s "$initrd" /boot/firmware/initramfs8 2>/dev/null || cp -f "$initrd" /boot/firmware/initramfs8
+fi
+exit 0

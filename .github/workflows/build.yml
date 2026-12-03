@@ -70,7 +70,7 @@ jobs:
           pkgs=(
             parted fdisk dosfstools e2fsprogs util-linux rsync xz-utils zstd binutils
             dpkg dpkg-dev curl git gnupg kmod ca-certificates device-tree-compiler python3
-            mmdebstrap debootstrap zerofree build-essential pkg-config
+            mmdebstrap debootstrap zerofree build-essential pkg-config shellcheck
             libudev-dev libdrm-dev libgbm-dev libwayland-dev libxkbcommon-dev
             libfontconfig1-dev
           )
@@ -116,9 +116,12 @@ jobs:
           echo "date_slug=${date_slug}" >> "$GITHUB_OUTPUT"
           echo "build_num=${build_num}" >> "$GITHUB_OUTPUT"
 
-      - name: Verify UI token guardrails, Rust workspace tests & Cortex-A53 shell build
+      - name: Verify UI token guardrails, shellcheck, Rust workspace tests & Cortex-A53 shell build
         run: |
           sh shell/ci/no-raw-colours.sh
+          shell_files=(build-kali-cardputerzero.sh overlays/rootfs/etc/kernel/postinst.d/zz-cz-firmware-sync overlays/rootfs/etc/initramfs/post-update.d/zz-cz-firmware-sync)
+          for f in scripts/*; do [[ -f "$f" ]] && head -n1 "$f" | grep -qE '^#!.*(ba)?sh' && shell_files+=("$f") || true; done
+          shellcheck -S error "${shell_files[@]}"
           CARGO_PROFILE_TEST_DEBUG=0 cargo test --manifest-path shell/Cargo.toml --workspace --features flipctl/device,flipctl/slint,flipctl/remote,flipctl/wayland
           ./scripts/build-cz-shell.sh
           rm -rf shell/target

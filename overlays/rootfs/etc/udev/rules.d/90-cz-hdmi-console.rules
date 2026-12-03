@@ -1,0 +1,1 @@
+ACTION=="add", SUBSYSTEM=="graphics", KERNEL=="fb[0-9]*", ATTR{name}=="vc4drmfb", RUN+="/usr/sbin/cz-hdmi-console %n"

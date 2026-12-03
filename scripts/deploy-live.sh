@@ -127,8 +127,10 @@ CZ_IMAGE_EPOCH="1"
 CZ_KERNEL_ABI="${DEPLOY_KABI}"
 CZREL
 
+cp -a "$REPO_ROOT/overlays/rootfs" "$TMP_BUNDLE/rootfs-overlay"
+cp -a "$REPO_ROOT/overlays/defaults" "$TMP_BUNDLE/defaults-overlay"
 cp -a "$REPO_ROOT/overlays/etc/sudoers.d/czctl-helpers" "$TMP_BUNDLE/etc/sudoers.d/czctl-helpers"
-for s in cz-kali-menu cz-kali-pkgs cz-usb-gadget cz-flipper-gadget cz-badusb cz-ui-mode cz-hw-status cz-hdmi-hotplug cz-desktop-session cz-desktop-ctl cz-desktop-bar cz-desktop-deps cz-tiling-tutorial gen-kali-wallpaper.py cz-stealth cz-ota cz-cap-uart; do
+for s in cz-kali-menu cz-kali-pkgs cz-usb-gadget cz-flipper-gadget cz-badusb cz-ui-mode cz-hw-status cz-hdmi-hotplug cz-desktop-session cz-desktop-ctl cz-desktop-bar cz-desktop-deps cz-tiling-tutorial gen-kali-wallpaper.py cz-stealth cz-ota cz-cap-uart monstart monstop; do
     cp -a "$REPO_ROOT/scripts/$s" "$TMP_BUNDLE/usr/bin/$s"
     ln -sfn "../../bin/$s" "$TMP_BUNDLE/usr/local/bin/$s"
 done
@@ -183,20 +185,7 @@ printf 'Isolated Raspberry Pi libcamera runtime (/opt/rpi-libcamera).\n' > "$SHI
 dpkg-deb --root-owner-group -Zxz --build "$SHIM_STAGE" "$TMP_BUNDLE/camera-debs/cz-rpi-libcamera.deb" >/dev/null
 rm -rf "$SHIM_STAGE"
 
-cat > "$TMP_BUNDLE/camera-debs/camera_app.wrapper" <<'CAMWRAP'
-#!/bin/sh
-R=/opt/rpi-libcamera
-L=$R/usr/lib/aarch64-linux-gnu
-export LD_LIBRARY_PATH="$L${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
-export LIBCAMERA_IPA_MODULE_PATH="$L/libcamera/ipa"
-export LIBCAMERA_IPA_PROXY_PATH="$R/usr/libexec/aarch64-linux-gnu/libcamera"
-export LIBCAMERA_IPA_CONFIG_PATH="$R/usr/share/libcamera/ipa"
-export LIBCAMERA_RPI_CONFIG_FILE="${LIBCAMERA_RPI_CONFIG_FILE:-$R/usr/share/libcamera/pipeline/rpi/vc4/rpi_apps.yaml}"
-export CAMERA_APP_FB_DEVICE="${CAMERA_APP_FB_DEVICE:-/dev/fb_lcd}"
-export LV_LINUX_FBDEV_DEVICE="${LV_LINUX_FBDEV_DEVICE:-/dev/fb_lcd}"
-export CAMERA_APP_KEYBOARD_GRAB="${CAMERA_APP_KEYBOARD_GRAB:-0}"
-exec /usr/lib/cz-kali/camera_app.real "$@"
-CAMWRAP
+cp -a "$REPO_ROOT/scripts/camera_app.wrapper" "$TMP_BUNDLE/camera-debs/camera_app.wrapper"
 
 cat > "$TMP_BUNDLE/_deploy_remote.sh" <<REMOTE
 #!/usr/bin/env bash
@@ -394,29 +383,7 @@ systemctl disable lightdm.service 2>/dev/null || true
 systemctl enable seatd.service earlyoom.service 2>/dev/null || true
 systemctl restart seatd.service earlyoom.service 2>/dev/null || true
 install -m 644 etc/udev/rules.d/72-seat-cardputer-czctl.rules /etc/udev/rules.d/72-seat-cardputer-czctl.rules
-
-cat > /etc/udev/rules.d/70-cardputerzero-peripherals.rules <<'EOF'
-# Allow kali user (video/i2c/plugdev/netdev/input) to use IR TX/RX, hardware RTC, USB HID gadgets, rfkill, and uinput
-SUBSYSTEM=="lirc", GROUP="video", MODE="0660"
-SUBSYSTEM=="rtc", GROUP="i2c", MODE="0664"
-ACTION=="add", SUBSYSTEM=="rtc", KERNEL=="rtc0", RUN+="/sbin/hwclock --hctosys --utc --noadjfile"
-KERNEL=="hidg[0-9]*", GROUP="plugdev", MODE="0660"
-KERNEL=="rfkill", SUBSYSTEM=="misc", GROUP="netdev", MODE="0664"
-KERNEL=="uinput", SUBSYSTEM=="misc", GROUP="input", MODE="0660"
-
-# Set conservative 60% initial LCD backlight on boot & tuned ondemand DVFS governor (600 MHz idle / 1000 MHz turbo)
-ACTION=="add", SUBSYSTEM=="backlight", KERNEL=="backlight", ATTR{brightness}="60"
-ACTION=="add", SUBSYSTEM=="cpu", TEST=="cpufreq/scaling_governor", ATTR{cpufreq/scaling_governor}="ondemand", RUN+="/bin/sh -c '[ -w /sys/devices/system/cpu/cpufreq/ondemand/up_threshold ] && echo 85 > /sys/devices/system/cpu/cpufreq/ondemand/up_threshold || true'"
-
-# Enable USB runtime autosuspend on internal USB 2.0 Hub (05e3:0610) & 10/100 LAN (0fe6:9900)
-# Note: r8152 calls usb_disable_autosuspend() inside rtl8152_probe() when binding 1-1.1:1.0,
-# so we also re-enable autosuspend on the parent usb_device upon DRIVER=="r8152" bind.
-# Drops unplugged dwc2 High-Speed SOF interrupts from 8,004/sec to 0/sec (~350 mW battery savings)
-# while preserving USB Remote Wakeup (bmAttributes=0xa0) on RJ45 link-up.
-ACTION=="add|bind|change", SUBSYSTEM=="usb", ENV{DEVTYPE}=="usb_device", ATTR{idVendor}=="05e3", ATTR{idProduct}=="0610", ATTR{power/autosuspend_delay_ms}="0", ATTR{power/control}="auto"
-ACTION=="add|bind|change", SUBSYSTEM=="usb", ENV{DEVTYPE}=="usb_device", ATTR{idVendor}=="0fe6", ATTR{idProduct}=="9900", ATTR{power/autosuspend_delay_ms}="500", ATTR{power/control}="auto"
-ACTION=="add|bind", SUBSYSTEM=="usb", DRIVER=="r8152", ATTRS{idVendor}=="0fe6", ATTRS{idProduct}=="9900", RUN+="/bin/sh -c 'echo 500 > /sys\$devpath/../power/autosuspend_delay_ms; echo auto > /sys\$devpath/../power/control'"
-EOF
+cp -a rootfs-overlay/etc/udev/rules.d/70-cardputerzero-peripherals.rules /etc/udev/rules.d/70-cardputerzero-peripherals.rules
 
 modprobe uinput 2>/dev/null || true
 install -d /etc/modules-load.d
@@ -470,22 +437,12 @@ if [[ -f camera-debs/applaunch.deb ]]; then
 fi
 
 if [[ -d /usr/share/APPLaunch ]]; then
-    /usr/local/bin/cz-ui-mode sanitize 2>/dev/null || true
+    /usr/bin/cz-ui-mode sanitize 2>/dev/null || true
     python3 configure-kali-launcher.py /
     id kali >/dev/null 2>&1 && chown -R kali:kali /home/kali/.config
     install -d /etc/systemd/user /etc/systemd/user/APPLaunch.service.d
-    cat > /etc/systemd/user/APPLaunch.service.d/wait-for-udev.conf <<'EOF'
-[Unit]
-After=systemd-udev-settle.service pipewire-pulse.service
-Wants=pipewire-pulse.service
-
-[Service]
-Environment=LV_LINUX_FBDEV_DEVICE=/dev/fb_lcd
-UnsetEnvironment=DISPLAY WAYLAND_DISPLAY XAUTHORITY
-ExecStartPre=-/usr/bin/xdg-user-dirs-update
-ExecStartPre=/bin/sh -c "for i in 1 2 3 4 5 6 7 8 9 10; do [ -e /dev/input/by-path/platform-3f804000.i2c-event ] && [ -e /dev/fb_lcd ] && exit 0; sleep 1; done; exit 0"
-ExecStartPost=-/usr/bin/sudo -n /usr/bin/systemctl --no-block stop fb_load.service
-EOF
+    install -m 644 rootfs-overlay/etc/systemd/user/APPLaunch.service.d/wait-for-udev.conf \
+        /etc/systemd/user/APPLaunch.service.d/wait-for-udev.conf
     python3 gen-kali-splash.py \
         --emblem /usr/share/icons/desktop-base/256x256/emblems/emblem-kali.png \
         --bmp /boot/firmware/splash.bmp
@@ -527,58 +484,17 @@ ln -sfn /dev/null /etc/systemd/system/iio-sensor-proxy.service
 rm -f /etc/systemd/system/multi-user.target.wants/ModemManager.service \
       /etc/systemd/system/dbus-org.freedesktop.ModemManager1.service
 
-# Volatile bounded journald (eliminates background ext4 jbd2 / microSD writes)
+# Stage declarative journald, NetworkManager, sysctl & Chromium low-RAM drop-ins
 install -d -m 755 /etc/systemd/journald.conf.d /etc/NetworkManager/conf.d /etc/sysctl.d /etc/chromium.d
-rm -f /etc/chromium.d/50-cz-lowram /etc/chromium.d/99-cz-lowram
-cat > /etc/chromium.d/zz-cz-lowram <<'EOF'
-# Tune Chromium for CardputerZero 512 MB LPDDR2 RAM (zz- runs last after default-flags & extensions)
-export CHROMIUM_FLAGS="--no-default-browser-check --no-first-run --disable-pings --media-router=0 --no-proxy-server --no-sandbox --no-zygote --in-process-gpu --disable-gpu --disable-gpu-compositing --disable-software-rasterizer --disable-webgl --disable-webgl2 --disable-3d-apis --disable-accelerated-2d-canvas --disable-accelerated-video-decode --renderer-process-limit=1 --disable-site-isolation-trials --disable-extensions --disable-component-extensions-with-background-pages --disable-background-networking --disable-sync --disable-translate --disable-dev-shm-usage --mute-audio --autoplay-policy=user-gesture-required --disk-cache-size=1 --media-cache-size=1 --aggressive-cache-discard --skia-resource-cache-limit-mb=8 --skia-font-cache-limit-mb=2 --num-raster-threads=1 --blink-settings=imageAnimationPolicy=2 --disable-features=Translate,OptimizationHints,MediaRouter,DialMediaRouteProvider,BackForwardCache,Prerender2,SitePerProcess,IsolateOrigins,SpareRendererForSitePerProcess,AudioServiceOutOfProcess,PaintHolding --js-flags=--max-old-space-size=32,--optimize-for-size"
-
-case " \$* " in
-  *" --headless "*|*" --headless="*)
-    if [ -x /usr/lib/chromium/chromium-headless-shell ]; then
-      _cz_n=\$#
-      while [ \$_cz_n -gt 0 ]; do
-        case "\$1" in
-          --use-angle=*|--enable-gpu*|--ozone-override-screen-size=*) ;;
-          *) set -- "\$@" "\$1" ;;
-        esac
-        shift
-        _cz_n=\$((_cz_n - 1))
-      done
-      exec /usr/lib/chromium/chromium-headless-shell \$CHROMIUM_FLAGS "\$@"
-    fi
-    ;;
-esac
-EOF
-cat > /etc/sysctl.d/50-cz-network.conf <<'EOF'
-# Standard Debian/Kali sysctl defaults (unprivileged ping, dmesg, fq_codel, fs link guards)
--kernel.dmesg_restrict = 0
--net.ipv4.ping_group_range = 0 2147483647
--net.core.default_qdisc = fq_codel
-net.ipv4.conf.default.rp_filter = 2
-net.ipv4.conf.default.accept_source_route = 0
-net.ipv4.conf.default.promote_secondaries = 1
-fs.protected_hardlinks = 1
-fs.protected_symlinks = 1
-fs.protected_regular = 2
-fs.protected_fifos = 1
-EOF
+rm -f /etc/chromium.d/50-cz-lowram /etc/chromium.d/99-cz-lowram /etc/systemd/journald.conf.d/persist.conf
+install -m 644 rootfs-overlay/etc/chromium.d/zz-cz-lowram /etc/chromium.d/zz-cz-lowram
+install -m 644 rootfs-overlay/etc/sysctl.d/50-cz-network.conf /etc/sysctl.d/50-cz-network.conf
+install -m 644 rootfs-overlay/etc/systemd/journald.conf.d/volatile.conf /etc/systemd/journald.conf.d/volatile.conf
+install -m 644 rootfs-overlay/etc/NetworkManager/conf.d/20-wifi-powersave.conf /etc/NetworkManager/conf.d/20-wifi-powersave.conf
+install -m 644 rootfs-overlay/etc/NetworkManager/conf.d/25-cz-privacy.conf /etc/NetworkManager/conf.d/25-cz-privacy.conf
 sysctl --system >/dev/null 2>&1 || sysctl -qw "net.ipv4.ping_group_range=0 2147483647" 2>/dev/null || true
 [[ -x /usr/bin/ping ]] && command -v setcap >/dev/null 2>&1 && setcap cap_net_raw+ep /usr/bin/ping 2>/dev/null || true
-rm -f /etc/systemd/journald.conf.d/persist.conf
-cat > /etc/systemd/journald.conf.d/volatile.conf <<'EOF'
-[Journal]
-Storage=volatile
-RuntimeMaxUse=16M
-EOF
 systemctl restart systemd-journald.service 2>/dev/null || true
-
-# Explicit Wi-Fi 802.11 PSM power-save in NetworkManager + live wlan0 apply
-cat > /etc/NetworkManager/conf.d/20-wifi-powersave.conf <<'EOF'
-[connection]
-wifi.powersave = 3
-EOF
 iw dev wlan0 set power_save on 2>/dev/null || true
 
 # Boot config.txt DVFS & ACT LED tuning (preserves user's cz-cap-uart ON/OFF choice!)
@@ -614,24 +530,13 @@ fi
 [[ -w /sys/class/leds/ACT/trigger ]] && echo mmc0 > /sys/class/leds/ACT/trigger 2>/dev/null || true
 
 install -d -m 755 /etc/default /etc/systemd/system/lightdm.service.d /etc/systemd/system/fb_load.service.d
-if [[ ! -f /etc/default/cz-hdmi-desktop ]]; then
-    cat > /etc/default/cz-hdmi-desktop <<'EOF'
-# CardputerZero HDMI desktop policy: auto | always | off
-HDMI_DESKTOP_MODE=auto
-HDMI_UNPLUG_DELAY=5
-EOF
-fi
-if [[ ! -f /etc/default/cz-stealth ]]; then
-    cat > /etc/default/cz-stealth <<'EOF'
-# CardputerZero Hostile-Network Stealth Mode: on | off
-STEALTH_MODE=off
-EOF
-fi
-cat > /etc/systemd/system/fb_load.service.d/kali-splash.conf <<'EOF'
-[Service]
-ExecStart=
-ExecStart=/usr/sbin/fb_load --keep-open /boot/firmware/splash.bmp /dev/dri/cardputer-zero-internal
-EOF
+for def_f in cz-hdmi-desktop cz-stealth; do
+    if [[ ! -f "/etc/default/\$def_f" ]]; then
+        install -m 644 "defaults-overlay/\$def_f" "/etc/default/\$def_f"
+    fi
+done
+install -m 644 rootfs-overlay/etc/systemd/system/fb_load.service.d/kali-splash.conf \
+    /etc/systemd/system/fb_load.service.d/kali-splash.conf
 
 udevadm control --reload-rules 2>/dev/null || true
 udevadm trigger --subsystem-match=drm --subsystem-match=graphics --subsystem-match=input --subsystem-match=backlight --subsystem-match=misc --subsystem-match=usb 2>/dev/null || true

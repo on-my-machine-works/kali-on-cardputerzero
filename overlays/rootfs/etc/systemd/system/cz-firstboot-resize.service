@@ -1,0 +1,13 @@
+[Unit]
+Description=Expand Kali root partition to fill microSD card on first boot
+ConditionPathExists=!/var/lib/cz-kali/.resized
+After=local-fs.target
+Wants=local-fs.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/sbin/cz-firstboot-resize.sh
+RemainAfterExit=yes
+
+[Install]
+WantedBy=multi-user.target

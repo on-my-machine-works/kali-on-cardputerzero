@@ -1,0 +1,12 @@
+#!/usr/bin/env bash
+set -e
+iface="${1:-wlan1}"
+if iw dev "${iface}mon" info >/dev/null 2>&1; then
+    ip link set "${iface}mon" down
+    iw dev "${iface}mon" del
+else
+    ip link set "$iface" down
+    iw dev "$iface" set type managed
+    ip link set "$iface" up
+fi
+iw dev

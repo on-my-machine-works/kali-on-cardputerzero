@@ -1,0 +1,66 @@
+# ==============================================================================
+# Kali Linux for M5Stack CardputerZero (CM0 / RP3A0 / Hardware Rev v5)
+# ==============================================================================
+
+# Hardware buses (I2C1, I2S audio, SPI0)
+dtparam=i2c_arm=on
+dtparam=i2s=on
+dtparam=spi=on
+# Disable legacy PWM bcm2835 audio; ES8389 I2S codec handles onboard audio
+dtparam=audio=off
+# Blink CM0 green ACT LED only on SD card I/O instead of solid-on (actpwr)
+dtparam=act_led_trigger=mmc0
+
+# Sony IMX219 8MP CSI Camera (explicit overlay rather than firmware auto-probe)
+camera_auto_detect=0
+dtoverlay=imx219
+display_auto_detect=1
+
+# 64-bit kernel + initramfs + VC4 KMS (64MiB CMA tuned for 512MB LPDDR2 RAM)
+arm_64bit=1
+auto_initramfs=1
+dtoverlay=vc4-kms-v3d,cma-64
+max_framebuffers=2
+disable_fw_kms_setup=1
+disable_overscan=1
+enable_tvout=0
+
+# RP3A0 (CM0) dynamic idle DVFS floors:
+# - Full 1000 MHz @ 1.2563V turbo on load; 600 MHz ARM / 150 MHz VPU @ 1.2000V at idle
+# - Shorten RPi boot turbo lock from 60s default to 15s so idle voltage drops right after boot
+initial_turbo=15
+arm_freq=1000
+core_freq_min=150
+gpu_freq_min=150
+sdram_freq_min=250
+over_voltage_min=-2
+
+[cm4]
+otg_mode=1
+
+[cm5]
+dtoverlay=dwc2,dr_mode=host
+
+[all]
+# Keep secondary mini-UART (ttyS0) off by default so VideoCore core_freq & VDD_CORE
+# can scale down at idle (Bluetooth uses PL011 ttyAMA0 and is unaffected; set
+# enable_uart=1 if attaching an external 14P ttyS0 LoRa/GNSS Cap)
+enable_uart=0
+
+# USB 2.0 OTG controller (supports both Host mode and USB Gadget mode)
+dtoverlay=dwc2
+
+# CardputerZero v5 carrier board overlays:
+#   - ST7789v3 320x170 SPI LCD + M5IOE1 PWM Backlight
+#   - TCA8418 46-key I2C Matrix Keyboard + Fn/Sym/Caps LEDs
+#   - ES8389 I2S Codec + Speaker Switch (GPIO24) + 3.5mm Jack Detect (GPIO17)
+#   - Epson RX8130CE RTC (0x32), Power-fail Shutdown (GPIO6), GPIO Forwarder (SPI0 CS2)
+#   - M5IOE1 5V Grove/Ext power switches & USB/Grove muxes
+dtoverlay=cardputerzero-v5-overlay
+# (For early prototype v3 boards only, swap v5 above for cardputerzero-v3-overlay + bq27220_v3)
+dtoverlay=bq27220_v5
+dtoverlay=bmi270_bmm150_overlay
+
+# Infrared Receiver (GPIO13) & Transmitter (GPIO12)
+dtoverlay=gpio-ir,gpio_pin=13,gpio_pull=up
+dtoverlay=gpio-ir-tx,gpio_pin=12

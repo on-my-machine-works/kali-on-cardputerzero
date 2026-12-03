@@ -424,9 +424,7 @@ stage_kernel() {
         cp "$CACHE_DIR/bsp/raspi-firmware_"*.deb "$stage/"
         install -m 644 "$CACHE_DIR/pigen/kernel.pref" "$MNT_ROOT/etc/apt/preferences.d/cardputerzero-kernel"
 
-        cat > "$MNT_ROOT/etc/kernel-img.conf" <<'EOF'
-do_symlinks=0
-EOF
+        install -m 644 "$SCRIPT_DIR/overlays/rootfs/etc/kernel-img.conf" "$MNT_ROOT/etc/kernel-img.conf"
 
         run_chroot <<'CHROOT'
 export APT_LISTCHANGES_FRONTEND=none
@@ -601,58 +599,25 @@ stage_drivers() {
     #  2) Strip master-of-seat from internal SPI ST7789 DRM card so APPLaunch owns /dev/fb_lcd
     #  3) Grant non-root video/i2c access to LIRC IR TX/RX (/dev/lirc*) and RTC (/dev/rtc*)
     #  4) Sync system clock from hardware Epson RX8130CE RTC at boot when /dev/rtc0 appears
-    install -d "$MNT_ROOT/etc/udev/rules.d" "$MNT_ROOT/usr/lib/udev/rules.d"
-    cat > "$MNT_ROOT/etc/udev/rules.d/99-ignore-i2c-key.rules" <<'EOF'
-ACTION!="remove", SUBSYSTEM=="input", KERNEL=="event*", ENV{ID_PATH}=="platform-3f804000.i2c", ENV{ID_SEAT}="seat1", GROUP="input", MODE="0660"
-EOF
-    cat > "$MNT_ROOT/usr/lib/udev/rules.d/zz-cardputerzero-hdmi-display.rules" <<'EOF'
-ACTION!="remove", SUBSYSTEM=="drm", KERNEL=="card*", ENV{ID_PATH}=="platform-3f204000.spi-cs-0", TAG-="master-of-seat"
-EOF
-    cat > "$MNT_ROOT/etc/udev/rules.d/70-cardputerzero-peripherals.rules" <<'EOF'
-# Allow kali user (video/i2c/plugdev/netdev/input) to use IR TX/RX, hardware RTC, USB HID gadgets, rfkill, and uinput
-SUBSYSTEM=="lirc", GROUP="video", MODE="0660"
-SUBSYSTEM=="rtc", GROUP="i2c", MODE="0664"
-ACTION=="add", SUBSYSTEM=="rtc", KERNEL=="rtc0", RUN+="/sbin/hwclock --hctosys --utc --noadjfile"
-KERNEL=="hidg[0-9]*", GROUP="plugdev", MODE="0660"
-KERNEL=="rfkill", SUBSYSTEM=="misc", GROUP="netdev", MODE="0664"
-KERNEL=="uinput", SUBSYSTEM=="misc", GROUP="input", MODE="0660"
-
-# Set conservative 60% initial LCD backlight on boot & tuned ondemand DVFS governor (600 MHz idle / 1000 MHz turbo)
-ACTION=="add", SUBSYSTEM=="backlight", KERNEL=="backlight", ATTR{brightness}="60"
-ACTION=="add", SUBSYSTEM=="cpu", TEST=="cpufreq/scaling_governor", ATTR{cpufreq/scaling_governor}="ondemand", RUN+="/bin/sh -c '[ -w /sys/devices/system/cpu/cpufreq/ondemand/up_threshold ] && echo 85 > /sys/devices/system/cpu/cpufreq/ondemand/up_threshold || true'"
-
-# Enable USB runtime autosuspend on internal USB 2.0 Hub (05e3:0610) & 10/100 LAN (0fe6:9900)
-# Note: r8152 calls usb_disable_autosuspend() inside rtl8152_probe() when binding 1-1.1:1.0,
-# so we also re-enable autosuspend on the parent usb_device upon DRIVER=="r8152" bind.
-# Drops unplugged dwc2 High-Speed SOF interrupts from 8,004/sec to 0/sec (~350 mW battery savings)
-# while preserving USB Remote Wakeup (bmAttributes=0xa0) on RJ45 link-up.
-ACTION=="add|bind|change", SUBSYSTEM=="usb", ENV{DEVTYPE}=="usb_device", ATTR{idVendor}=="05e3", ATTR{idProduct}=="0610", ATTR{power/autosuspend_delay_ms}="0", ATTR{power/control}="auto"
-ACTION=="add|bind|change", SUBSYSTEM=="usb", ENV{DEVTYPE}=="usb_device", ATTR{idVendor}=="0fe6", ATTR{idProduct}=="9900", ATTR{power/autosuspend_delay_ms}="500", ATTR{power/control}="auto"
-ACTION=="add|bind", SUBSYSTEM=="usb", DRIVER=="r8152", ATTRS{idVendor}=="0fe6", ATTRS{idProduct}=="9900", RUN+="/bin/sh -c 'echo 500 > /sys$devpath/../power/autosuspend_delay_ms; echo auto > /sys$devpath/../power/control'"
-EOF
+    install -d "$MNT_ROOT/etc/udev/rules.d" "$MNT_ROOT/usr/lib/udev/rules.d" "$MNT_ROOT/etc/modules-load.d"
+    install -m 644 "$SCRIPT_DIR/overlays/rootfs/etc/udev/rules.d/99-ignore-i2c-key.rules" \
+        "$MNT_ROOT/etc/udev/rules.d/99-ignore-i2c-key.rules"
+    install -m 644 "$SCRIPT_DIR/overlays/rootfs/usr/lib/udev/rules.d/zz-cardputerzero-hdmi-display.rules" \
+        "$MNT_ROOT/usr/lib/udev/rules.d/zz-cardputerzero-hdmi-display.rules"
+    install -m 644 "$SCRIPT_DIR/overlays/rootfs/etc/udev/rules.d/70-cardputerzero-peripherals.rules" \
+        "$MNT_ROOT/etc/udev/rules.d/70-cardputerzero-peripherals.rules"
     install -m 644 "$SCRIPT_DIR/overlays/systemd/72-seat-cardputer-czctl.rules" \
         "$MNT_ROOT/etc/udev/rules.d/72-seat-cardputer-czctl.rules"
-
-    # Ensure critical modules autoload reliably at boot (including uinput for :8899 Web KVM)
-    install -d "$MNT_ROOT/etc/modules-load.d"
-    cat > "$MNT_ROOT/etc/modules-load.d/cardputerzero.conf" <<'EOF'
-i2c-dev
-panel_mipi_dbi_m
-rtc-ds1307
-libcomposite
-uinput
-EOF
+    install -m 644 "$SCRIPT_DIR/overlays/rootfs/etc/modules-load.d/cardputerzero.conf" \
+        "$MNT_ROOT/etc/modules-load.d/cardputerzero.conf"
 
     # Ensure fb_load splash service is linked into sysinit.target.wants and loads Kali splash.bmp
     if [[ -f "$MNT_ROOT/etc/systemd/system/fb_load.service" ]]; then
         install -d "$MNT_ROOT/etc/systemd/system/sysinit.target.wants" \
                    "$MNT_ROOT/etc/systemd/system/fb_load.service.d"
         ln -sfn ../fb_load.service "$MNT_ROOT/etc/systemd/system/sysinit.target.wants/fb_load.service"
-        cat > "$MNT_ROOT/etc/systemd/system/fb_load.service.d/kali-splash.conf" <<'EOF'
-[Service]
-ExecStart=
-ExecStart=/usr/sbin/fb_load --keep-open /boot/firmware/splash.bmp /dev/dri/cardputer-zero-internal
-EOF
+        install -m 644 "$SCRIPT_DIR/overlays/rootfs/etc/systemd/system/fb_load.service.d/kali-splash.conf" \
+            "$MNT_ROOT/etc/systemd/system/fb_load.service.d/kali-splash.conf"
     fi
 
     ok "All CardputerZero kernel drivers, DTBOs, udev rules & pigpio installed"
@@ -1124,18 +1089,8 @@ CHROOT
     # export LV_LINUX_FBDEV_DEVICE=/dev/fb_lcd to all child LVGL apps, and stop
     # fb_load (--keep-open) once APPLaunch takes over the LCD
     install -d "$MNT_ROOT/etc/systemd/user/APPLaunch.service.d"
-    cat > "$MNT_ROOT/etc/systemd/user/APPLaunch.service.d/wait-for-udev.conf" <<'EOF'
-[Unit]
-After=systemd-udev-settle.service pipewire-pulse.service
-Wants=pipewire-pulse.service
-
-[Service]
-Environment=LV_LINUX_FBDEV_DEVICE=/dev/fb_lcd
-UnsetEnvironment=DISPLAY WAYLAND_DISPLAY XAUTHORITY
-ExecStartPre=-/usr/bin/xdg-user-dirs-update
-ExecStartPre=/bin/sh -c "for i in 1 2 3 4 5 6 7 8 9 10; do [ -e /dev/input/by-path/platform-3f804000.i2c-event ] && [ -e /dev/fb_lcd ] && exit 0; sleep 1; done; exit 0"
-ExecStartPost=-/usr/bin/sudo -n /usr/bin/systemctl --no-block stop fb_load.service
-EOF
+    install -m 644 "$SCRIPT_DIR/overlays/rootfs/etc/systemd/user/APPLaunch.service.d/wait-for-udev.conf" \
+        "$MNT_ROOT/etc/systemd/user/APPLaunch.service.d/wait-for-udev.conf"
 
     # Ensure /opt/rpi-libcamera matches camera_app.real's exact libcamera SONAME (e.g. if camera fell back to 1.0.3 / 0.7)
     if [[ -x "$MNT_ROOT/usr/lib/cz-kali/camera_app.real" ]]; then
@@ -1165,31 +1120,16 @@ EOF
         fi
     fi
 
-    cat > "$MNT_ROOT/usr/bin/camera_app" <<EOF
-#!/bin/sh
-R=$RPI_LIBCAMERA_DIR
-L=\$R/usr/lib/aarch64-linux-gnu
-export LD_LIBRARY_PATH="\$L\${LD_LIBRARY_PATH:+:\$LD_LIBRARY_PATH}"
-export LIBCAMERA_IPA_MODULE_PATH="\$L/libcamera/ipa"
-export LIBCAMERA_IPA_PROXY_PATH="\$R/usr/libexec/aarch64-linux-gnu/libcamera"
-export LIBCAMERA_IPA_CONFIG_PATH="\$R/usr/share/libcamera/ipa"
-export LIBCAMERA_RPI_CONFIG_FILE="\${LIBCAMERA_RPI_CONFIG_FILE:-\$R/usr/share/libcamera/pipeline/rpi/vc4/rpi_apps.yaml}"
-export CAMERA_APP_FB_DEVICE="\${CAMERA_APP_FB_DEVICE:-/dev/fb_lcd}"
-export LV_LINUX_FBDEV_DEVICE="\${LV_LINUX_FBDEV_DEVICE:-/dev/fb_lcd}"
-export CAMERA_APP_KEYBOARD_GRAB="\${CAMERA_APP_KEYBOARD_GRAB:-0}"
-exec /usr/lib/cz-kali/camera_app.real "\$@"
-EOF
-    chmod 755 "$MNT_ROOT/usr/bin/camera_app"
+    install -m 755 "$SCRIPT_DIR/scripts/camera_app.wrapper" "$MNT_ROOT/usr/bin/camera_app"
 
     # Install LCD -> HDMI mirror tool
     install -m 755 "$CACHE_DIR/pigen/fb-mirror.py"      "$MNT_ROOT/usr/bin/fb-mirror.py"
     install -m 644 "$CACHE_DIR/pigen/fb-mirror.desktop" "$MNT_ROOT/usr/share/applications/fb-mirror.desktop"
 
     # Optional M5Stack CardputerZero community APT repository reference
-    cat > "$MNT_ROOT/etc/apt/sources.list.d/cardputerzero-apps.list" <<'EOF'
-# M5Stack CardputerZero community packages mirror (also browsable via on-device Store app)
-# deb [trusted=yes] https://cardputer-zero-repo.oss-cn-shenzhen.aliyuncs.com/packages stable main
-EOF
+    install -d "$MNT_ROOT/etc/apt/sources.list.d"
+    install -m 644 "$SCRIPT_DIR/overlays/rootfs/etc/apt/sources.list.d/cardputerzero-apps.list" \
+        "$MNT_ROOT/etc/apt/sources.list.d/cardputerzero-apps.list"
 
     ok "APPLaunch, AppStore, M5 hardware apps & IMX219 camera wrapper installed"
 }
@@ -1275,17 +1215,8 @@ CHROOT
     install -m 644 "$SCRIPT_DIR/shell/third_party/flipctl-fonts/HaxrCorp4090-FlipCTL/LICENSE" \
         "$MNT_ROOT/usr/share/doc/czctl/LICENSE-HaxrCorp4090-CC-BY-SA-3.0.txt"
     install -m 644 "$SCRIPT_DIR/src/fonts/LICENSE-ProFont.txt" "$MNT_ROOT/usr/share/doc/czctl/LICENSE-ProFont.txt"
-    cat > "$MNT_ROOT/usr/share/doc/czctl/copyright" <<'DOCEOF'
-Kali Linux Cyberdeck Edition Shell (czctl) & Hosted Wayland Apps
-Source repository: https://github.com/on-my-machine-works/kali-on-cardputerzero
-
-- Repository scripts, C utilities, and shell/ Rust source code: MIT License (see LICENSE)
-  Adapted in part from https://github.com/flipperdevices/flipctl-slint (MIT)
-- Compiled czctl and hosted Slint Wayland binaries: GPL-3.0-only (links Slint; see /usr/share/common-licenses/GPL-3)
-- HaxrCorp 4090 font & title glyph table: CC-BY-SA-3.0 (sahwar & Flipper Devices; https://fontstruct.com/fontstructions/show/192981/haxrcorp_4089)
-- Busy9px font & ProFont terminal bitmaps: MIT License
-- Born2bSportyV2 font: The Unlicense (Public Domain)
-DOCEOF
+    install -m 644 "$SCRIPT_DIR/overlays/rootfs/usr/share/doc/czctl/copyright" \
+        "$MNT_ROOT/usr/share/doc/czctl/copyright"
 
     for p in "$MNT_ROOT/usr/share/czctl/payloads/"*.duck; do
         [[ -f "$p" ]] && install -m 644 -o 1000 -g 1000 "$p" "$MNT_ROOT/home/kali/payloads/$(basename "$p")"
@@ -1316,14 +1247,8 @@ DOCEOF
     ln -sfn /etc/systemd/system/cz-desktop-deps.service "$MNT_ROOT/etc/systemd/system/multi-user.target.wants/cz-desktop-deps.service"
     ln -sfn /etc/systemd/system/cz-stealth.service "$MNT_ROOT/etc/systemd/system/multi-user.target.wants/cz-stealth.service"
     ln -sfn /etc/systemd/system/cz-ui-ensure.service "$MNT_ROOT/etc/systemd/system/multi-user.target.wants/cz-ui-ensure.service"
-    cat > "$MNT_ROOT/etc/default/cz-stealth" <<'EOF'
-# CardputerZero Hostile-Network Stealth Mode: on | off
-STEALTH_MODE=off
-EOF
-    cat > "$MNT_ROOT/etc/default/cz-cap-uart" <<'EOF'
-# CardputerZero 14-pin Cap UART (/dev/ttyS0 for LoRa/GNSS GPS): on | off
-CAP_UART_MODE=off
-EOF
+    install -m 644 "$SCRIPT_DIR/overlays/defaults/cz-stealth" "$MNT_ROOT/etc/default/cz-stealth"
+    install -m 644 "$SCRIPT_DIR/overlays/defaults/cz-cap-uart" "$MNT_ROOT/etc/default/cz-cap-uart"
     local git_rev build_num rel_ver rel_ch
     git_rev="$(git -C "$SCRIPT_DIR" rev-parse --short=7 HEAD 2>/dev/null || echo unknown)"
     build_num="${CZ_BUILD_NUM:-$(date -u +%s)}"
@@ -1349,38 +1274,11 @@ EOF
     ln -sfn /etc/systemd/system/czctl.service "$MNT_ROOT/etc/systemd/system/multi-user.target.wants/czctl.service"
     ln -sfn /etc/systemd/system/czctl.service "$MNT_ROOT/etc/systemd/system/graphical.target.wants/czctl.service"
 
-    # Install Kali monstart / monstop wireless monitor mode helpers (auto-selects external USB Wi-Fi if present)
-    cat > "$MNT_ROOT/usr/bin/monstart" <<'EOF'
-#!/usr/bin/env bash
-set -e
-iface="${1:-}"
-if [[ -z "$iface" ]]; then
-    # Prefer USB wireless adapter (wlan1+) since onboard BCM43439 lacks monitor mode
-    iface="$(iw dev | awk '$1=="Interface" && $2!="wlan0"{print $2; exit}')"
-    iface="${iface:-wlan0}"
-fi
-ip link set "$iface" down
-iw dev "$iface" set type monitor 2>/dev/null || iw phy "$(iw dev "$iface" info | awk '/wiphy/{print "phy"$2}')" interface add "${iface}mon" type monitor
-ip link set "$iface" up 2>/dev/null || ip link set "${iface}mon" up
-iw dev
-EOF
-    cat > "$MNT_ROOT/usr/bin/monstop" <<'EOF'
-#!/usr/bin/env bash
-set -e
-iface="${1:-wlan1}"
-if iw dev "${iface}mon" info >/dev/null 2>&1; then
-    ip link set "${iface}mon" down
-    iw dev "${iface}mon" del
-else
-    ip link set "$iface" down
-    iw dev "$iface" set type managed
-    ip link set "$iface" up
-fi
-iw dev
-EOF
-    chmod 755 "$MNT_ROOT/usr/bin/monstart" "$MNT_ROOT/usr/bin/monstop"
-    ln -sfn "../../bin/monstart" "$MNT_ROOT/usr/local/bin/monstart"
-    ln -sfn "../../bin/monstop" "$MNT_ROOT/usr/local/bin/monstop"
+    # Install Kali monstart / monstop wireless monitor mode helpers
+    for s in monstart monstop; do
+        install -m 755 "$SCRIPT_DIR/scripts/$s" "$MNT_ROOT/usr/bin/$s"
+        ln -sfn "../../bin/$s" "$MNT_ROOT/usr/local/bin/$s"
+    done
 
     # Configure stock M5 APPLaunch + crisp Kali Cyberdeck return card (kali-czctl.desktop)
     python3 "$SCRIPT_DIR/scripts/configure-kali-launcher.py" "$MNT_ROOT"
@@ -1400,80 +1298,9 @@ stage_boot() {
 
     # Ensure fb_load.service renders /boot/firmware/splash.bmp onto /dev/dri/cardputer-zero-internal
     install -d "$MNT_ROOT/etc/systemd/system/fb_load.service.d"
-    cat > "$MNT_ROOT/etc/systemd/system/fb_load.service.d/kali-splash.conf" <<'EOF'
-[Service]
-ExecStart=
-ExecStart=/usr/sbin/fb_load --keep-open /boot/firmware/splash.bmp /dev/dri/cardputer-zero-internal
-EOF
-
-    cat > "$MNT_BOOT/config.txt" <<'EOF'
-# ==============================================================================
-# Kali Linux for M5Stack CardputerZero (CM0 / RP3A0 / Hardware Rev v5)
-# ==============================================================================
-
-# Hardware buses (I2C1, I2S audio, SPI0)
-dtparam=i2c_arm=on
-dtparam=i2s=on
-dtparam=spi=on
-# Disable legacy PWM bcm2835 audio; ES8389 I2S codec handles onboard audio
-dtparam=audio=off
-# Blink CM0 green ACT LED only on SD card I/O instead of solid-on (actpwr)
-dtparam=act_led_trigger=mmc0
-
-# Sony IMX219 8MP CSI Camera (explicit overlay rather than firmware auto-probe)
-camera_auto_detect=0
-dtoverlay=imx219
-display_auto_detect=1
-
-# 64-bit kernel + initramfs + VC4 KMS (64MiB CMA tuned for 512MB LPDDR2 RAM)
-arm_64bit=1
-auto_initramfs=1
-dtoverlay=vc4-kms-v3d,cma-64
-max_framebuffers=2
-disable_fw_kms_setup=1
-disable_overscan=1
-enable_tvout=0
-
-# RP3A0 (CM0) dynamic idle DVFS floors:
-# - Full 1000 MHz @ 1.2563V turbo on load; 600 MHz ARM / 150 MHz VPU @ 1.2000V at idle
-# - Shorten RPi boot turbo lock from 60s default to 15s so idle voltage drops right after boot
-initial_turbo=15
-arm_freq=1000
-core_freq_min=150
-gpu_freq_min=150
-sdram_freq_min=250
-over_voltage_min=-2
-
-[cm4]
-otg_mode=1
-
-[cm5]
-dtoverlay=dwc2,dr_mode=host
-
-[all]
-# Keep secondary mini-UART (ttyS0) off by default so VideoCore core_freq & VDD_CORE
-# can scale down at idle (Bluetooth uses PL011 ttyAMA0 and is unaffected; set
-# enable_uart=1 if attaching an external 14P ttyS0 LoRa/GNSS Cap)
-enable_uart=0
-
-# USB 2.0 OTG controller (supports both Host mode and USB Gadget mode)
-dtoverlay=dwc2
-
-# CardputerZero v5 carrier board overlays:
-#   - ST7789v3 320x170 SPI LCD + M5IOE1 PWM Backlight
-#   - TCA8418 46-key I2C Matrix Keyboard + Fn/Sym/Caps LEDs
-#   - ES8389 I2S Codec + Speaker Switch (GPIO24) + 3.5mm Jack Detect (GPIO17)
-#   - Epson RX8130CE RTC (0x32), Power-fail Shutdown (GPIO6), GPIO Forwarder (SPI0 CS2)
-#   - M5IOE1 5V Grove/Ext power switches & USB/Grove muxes
-dtoverlay=cardputerzero-v5-overlay
-# (For early prototype v3 boards only, swap v5 above for cardputerzero-v3-overlay + bq27220_v3)
-dtoverlay=bq27220_v5
-dtoverlay=bmi270_bmm150_overlay
-
-# Infrared Receiver (GPIO13) & Transmitter (GPIO12)
-dtoverlay=gpio-ir,gpio_pin=13,gpio_pull=up
-dtoverlay=gpio-ir-tx,gpio_pin=12
-EOF
+    install -m 644 "$SCRIPT_DIR/overlays/rootfs/etc/systemd/system/fb_load.service.d/kali-splash.conf" \
+        "$MNT_ROOT/etc/systemd/system/fb_load.service.d/kali-splash.conf"
+    install -m 644 "$SCRIPT_DIR/overlays/boot/config.txt" "$MNT_BOOT/config.txt"
 
     local root_puuid
     root_puuid="$(blkid -s PARTUUID -o value "${LOOP_DEV}p2")"
@@ -1522,74 +1349,36 @@ stage_configs() {
     ln -sfn /dev/null "$MNT_ROOT/etc/systemd/user/filter-chain.service"
     ln -sfn /dev/null "$MNT_ROOT/etc/systemd/user/mpris-proxy.service"
 
+    # Stage declarative /etc, /usr/lib/udev, and hook drop-ins from overlays/rootfs
+    rm -rf "$MNT_ROOT/etc/systemd/journald.conf.d/persist.conf" \
+           "$MNT_ROOT/etc/modules-load.d/rtw88xxau.conf"
+    cp -a "$SCRIPT_DIR/overlays/rootfs/." "$MNT_ROOT/"
+    chmod 755 "$MNT_ROOT/etc/kernel/postinst.d/zz-cz-firmware-sync" \
+              "$MNT_ROOT/etc/initramfs/post-update.d/zz-cz-firmware-sync"
+
     install -d "$MNT_ROOT/etc/wireplumber/wireplumber.conf.d"
     install -m 644 "$CACHE_DIR/pigen/50-cardputerzero-default-volume.conf" \
         "$MNT_ROOT/etc/wireplumber/wireplumber.conf.d/50-cardputerzero-default-volume.conf"
-    cat > "$MNT_ROOT/etc/wireplumber/wireplumber.conf.d/51-cardputerzero-es8389-priority.conf" <<'EOF'
-monitor.alsa.rules = [
-  {
-    matches = [
-      { node.name = "~alsa_output.*ES8389.*" }
-      { node.name = "~alsa_output.*platform-sound.*" }
-    ]
-    actions = {
-      update-props = {
-        priority.driver = 2000
-        priority.session = 2000
-      }
-    }
-  }
-  {
-    matches = [
-      { node.name = "~alsa_output.*hdmi.*" }
-    ]
-    actions = {
-      update-props = {
-        priority.driver = 500
-        priority.session = 500
-      }
-    }
-  }
-]
-EOF
 
-    # Mask systemd-backlight auto-restore (M5IOE1 PWM driver + udev set safe 60% boot brightness)
-    # and mask iio-sensor-proxy + disable D-Bus ModemManager auto-activation to avoid idle IMU/USB polling
+    # Mask systemd-backlight auto-restore, iio-sensor-proxy, and D-Bus ModemManager auto-activation
     ln -sfn /dev/null "$MNT_ROOT/etc/systemd/system/systemd-backlight@backlight:backlight.service"
     ln -sfn /dev/null "$MNT_ROOT/etc/systemd/system/iio-sensor-proxy.service"
     rm -f "$MNT_ROOT/etc/systemd/system/multi-user.target.wants/ModemManager.service" \
           "$MNT_ROOT/etc/systemd/system/dbus-org.freedesktop.ModemManager1.service"
 
     # 2. Console Safety & HDMI VT2..VT6 Mapping:
-    #    Mask tty1 so keypad presses never type into an active VT shell
     rm -rf "$MNT_ROOT/etc/systemd/system/getty@tty1.service.d"
     rm -f  "$MNT_ROOT/etc/systemd/system/getty.target.wants/getty@tty1.service"
     ln -sfn /dev/null "$MNT_ROOT/etc/systemd/system/getty@tty1.service"
     ln -sfn /dev/null "$MNT_ROOT/etc/systemd/system/autovt@tty1.service"
 
-    install -d -m 755 "$MNT_ROOT/usr/local/sbin"
-    cat > "$MNT_ROOT/usr/local/sbin/cz-hdmi-console" <<'EOF'
-#!/bin/sh
-fb="$1"
-[ -n "$fb" ] || exit 0
-con2fbmap=$(command -v con2fbmap || echo /usr/bin/con2fbmap)
-for vt in 2 3 4 5 6; do
-    "$con2fbmap" "$vt" "$fb" || true
-done
-EOF
-    chmod 755 "$MNT_ROOT/usr/local/sbin/cz-hdmi-console"
-    cat > "$MNT_ROOT/etc/udev/rules.d/90-cz-hdmi-console.rules" <<'EOF'
-ACTION=="add", SUBSYSTEM=="graphics", KERNEL=="fb[0-9]*", ATTR{name}=="vc4drmfb", RUN+="/usr/local/sbin/cz-hdmi-console %n"
-EOF
+    install -d -m 755 "$MNT_ROOT/usr/sbin" "$MNT_ROOT/usr/local/sbin"
+    install -m 755 "$SCRIPT_DIR/scripts/cz-hdmi-console" "$MNT_ROOT/usr/sbin/cz-hdmi-console"
+    ln -sfn "../../sbin/cz-hdmi-console" "$MNT_ROOT/usr/local/sbin/cz-hdmi-console"
 
-    # On-demand Kali Sway Wayland desktop: skip `cz-desktop.service` when booted
-    # unplugged, auto-start on HDMI plug-in, and stop after 5s unplug debounce
+    # On-demand Kali Sway Wayland desktop policy & hotplug unit
     install -d -m 755 "$MNT_ROOT/etc/default"
-    cat > "$MNT_ROOT/etc/default/cz-hdmi-desktop" <<'EOF'
-# CardputerZero HDMI desktop policy: auto | always | off
-HDMI_DESKTOP_MODE=auto
-HDMI_UNPLUG_DELAY=5
-EOF
+    install -m 644 "$SCRIPT_DIR/overlays/defaults/cz-hdmi-desktop" "$MNT_ROOT/etc/default/cz-hdmi-desktop"
     install -m 644 "$SCRIPT_DIR/overlays/systemd/cz-hdmi-hotplug.service" "$MNT_ROOT/etc/systemd/system/cz-hdmi-hotplug.service"
     install -m 644 "$SCRIPT_DIR/overlays/systemd/91-cz-hdmi-hotplug.rules" "$MNT_ROOT/etc/udev/rules.d/91-cz-hdmi-hotplug.rules"
 
@@ -1621,52 +1410,7 @@ systemctl disable gpsd.service 2>/dev/null || true
 systemctl enable gpsd.socket
 CHROOT
 
-    # 5. ZRAM Swap (75% zstd) + gpsd (/dev/ttyS0 @ 115200) + dbus workdir fix
-    cat > "$MNT_ROOT/etc/default/zramswap" <<'EOF'
-ALGO=zstd
-PERCENT=75
-PRIORITY=100
-EOF
-
-    cat > "$MNT_ROOT/etc/default/gpsd" <<'EOF'
-DEVICES="/dev/ttyS0"
-GPSD_OPTIONS="-s 115200"
-USBAUTO="false"
-START_DAEMON="true"
-EOF
-
-    install -d "$MNT_ROOT/etc/systemd/system/dbus.service.d"
-    cat > "$MNT_ROOT/etc/systemd/system/dbus.service.d/workdir.conf" <<'EOF'
-[Service]
-WorkingDirectory=/
-EOF
-
-    # 6. Realtek USB Wi-Fi Monitor/Injection Modprobe & Hotplug Rules + RFKill Unblock
-    install -d "$MNT_ROOT/etc/modprobe.d"
-    cat > "$MNT_ROOT/etc/modprobe.d/blacklist-8192cu.conf" <<'EOF'
-blacklist 8192cu
-EOF
-    cat > "$MNT_ROOT/etc/modprobe.d/rfkill_default.conf" <<'EOF'
-options rfkill default_state=1
-EOF
-    cat > "$MNT_ROOT/etc/modprobe.d/rtw88-dkms-override.conf" <<'EOF'
-blacklist rtw88_8821au
-blacklist rtw88_8821a
-blacklist rtw88_88xxa
-blacklist rtw88_8812au
-blacklist rtw88_8814au
-EOF
-    # Load 88XXau.ko (~3 MiB) on USB hotplug/modalias rather than at every boot
-    rm -f "$MNT_ROOT/etc/modules-load.d/rtw88xxau.conf"
-    cat > "$MNT_ROOT/etc/udev/rules.d/99-rtw88xxau.rules" <<'EOF'
-ACTION=="add", SUBSYSTEM=="usb", ENV{DEVTYPE}=="usb_device", ATTRS{idVendor}=="0bda", ATTRS{idProduct}=="0811", RUN+="/usr/sbin/modprobe 88XXau"
-ACTION=="add", SUBSYSTEM=="usb", ENV{DEVTYPE}=="usb_device", ATTRS{idVendor}=="0bda", ATTRS{idProduct}=="8822", RUN+="/usr/sbin/modprobe 88XXau"
-ACTION=="add", SUBSYSTEM=="usb", ENV{DEVTYPE}=="usb_device", ATTRS{idVendor}=="0bda", ATTRS{idProduct}=="a811", RUN+="/usr/sbin/modprobe 88XXau"
-EOF
-
-    # Pre-seed systemd-rfkill unblocked so BlueZ/NetworkManager control radios cleanly,
-    # and set BlueZ AutoEnable=false so Bluetooth stays powered down at boot to save battery
-    # until enabled in APPLaunch -> Settings -> Bluetooth or `bluetoothctl power on`
+    # Pre-seed systemd-rfkill unblocked & set BlueZ AutoEnable=false at boot
     install -d "$MNT_ROOT/var/lib/systemd/rfkill"
     for addr in 107d50c000.serial 3f215040.serial 3f201000.serial 20215040.serial fe215040.serial soc; do
         echo 0 > "$MNT_ROOT/var/lib/systemd/rfkill/platform-${addr}:bluetooth"
@@ -1682,67 +1426,6 @@ EOF
         printf '[Policy]\nAutoEnable=false\n' > "$MNT_ROOT/etc/bluetooth/main.conf"
     fi
 
-    # 7. Polkit rule so kali (in netdev/sudo) can join Wi-Fi via APPLaunch / nmcli without prompt
-    install -d "$MNT_ROOT/etc/polkit-1/rules.d"
-    cat > "$MNT_ROOT/etc/polkit-1/rules.d/10-networkmanager.rules" <<'EOF'
-polkit.addRule(function(action, subject) {
-    if (action.id.indexOf("org.freedesktop.NetworkManager.") == 0 &&
-        (subject.isInGroup("netdev") || subject.isInGroup("sudo"))) {
-        return polkit.Result.YES;
-    }
-});
-EOF
-
-    # 8. Trim ultra-thin font weights that render poorly on 320x170 RGB565 LCD
-    install -d "$MNT_ROOT/etc/dpkg/dpkg.cfg.d"
-    cat > "$MNT_ROOT/etc/dpkg/dpkg.cfg.d/01-cardputerzero-fonts" <<'EOF'
-path-exclude=/usr/share/fonts/opentype/noto/NotoSansCJK-DemiLight.ttc
-path-exclude=/usr/share/fonts/opentype/noto/NotoSansCJK-Light.ttc
-path-exclude=/usr/share/fonts/opentype/noto/NotoSansCJK-Thin.ttc
-EOF
-
-    # 9. Volatile bounded systemd journal in RAM (max 16M) to eliminate idle ext4 jbd2 / microSD writes
-    rm -rf "$MNT_ROOT/etc/systemd/journald.conf.d/persist.conf"
-    install -d "$MNT_ROOT/etc/systemd/journald.conf.d"
-    cat > "$MNT_ROOT/etc/systemd/journald.conf.d/volatile.conf" <<'EOF'
-[Journal]
-Storage=volatile
-RuntimeMaxUse=16M
-EOF
-
-    # 10. Firmware sync hooks
-    install -d -m 755 "$MNT_ROOT/etc/kernel/postinst.d" \
-                      "$MNT_ROOT/etc/initramfs/post-update.d"
-
-    cat > "$MNT_ROOT/etc/kernel/postinst.d/zz-cz-firmware-sync" <<'KSYNC'
-#!/bin/sh
-set -e
-ver="${1:-}"
-img="${2:-}"
-[ -n "$ver" ] || exit 0
-if [ -n "$img" ] && [ -f "$img" ] && [ "$img" != "/boot/vmlinuz-$ver" ]; then
-    cmp -s "$img" "/boot/vmlinuz-$ver" 2>/dev/null || cp -f "$img" "/boot/vmlinuz-$ver"
-fi
-if [ -f "/boot/vmlinuz-$ver" ] && [ -f /boot/firmware/config.txt ] && [ -w /boot/firmware ]; then
-    cmp -s "/boot/vmlinuz-$ver" /boot/firmware/kernel8.img 2>/dev/null || cp -f "/boot/vmlinuz-$ver" /boot/firmware/kernel8.img
-fi
-exit 0
-KSYNC
-    chmod 755 "$MNT_ROOT/etc/kernel/postinst.d/zz-cz-firmware-sync"
-
-    cat > "$MNT_ROOT/etc/initramfs/post-update.d/zz-cz-firmware-sync" <<'ISYNC'
-#!/bin/sh
-set -e
-ver="${1:-}"
-initrd="${2:-/boot/initrd.img-$ver}"
-[ -n "$initrd" ] && [ -f "$initrd" ] || exit 0
-if [ -f /boot/firmware/config.txt ] && [ -w /boot/firmware ]; then
-    cmp -s "$initrd" /boot/firmware/initramfs8 2>/dev/null || cp -f "$initrd" /boot/firmware/initramfs8
-fi
-exit 0
-ISYNC
-    chmod 755 "$MNT_ROOT/etc/initramfs/post-update.d/zz-cz-firmware-sync"
-
     ok "All hardware, audio, display, low-RAM & peripheral configs staged"
 }
 
@@ -1750,62 +1433,7 @@ ISYNC
 stage_tweaks() {
     log "Configuring NetworkManager, hostname ($CZ_HOSTNAME), first-boot resize & SSH keygen"
 
-    # NetworkManager owns all interfaces (including USB/RJ45 Ethernet) and enforces 802.11 Wi-Fi PSM
-    install -d "$MNT_ROOT/etc/NetworkManager" "$MNT_ROOT/etc/NetworkManager/conf.d"
-    cat > "$MNT_ROOT/etc/NetworkManager/NetworkManager.conf" <<'EOF'
-[main]
-plugins=ifupdown,keyfile
-
-[ifupdown]
-managed=true
-EOF
-    cat > "$MNT_ROOT/etc/NetworkManager/conf.d/20-wifi-powersave.conf" <<'EOF'
-[connection]
-wifi.powersave = 3
-EOF
-    cat > "$MNT_ROOT/etc/NetworkManager/conf.d/25-cz-privacy.conf" <<'EOF'
-[device]
-wifi.scan-rand-mac-address=yes
-
-[connection]
-ipv4.dhcp-send-hostname=0
-ipv6.dhcp-send-hostname=0
-EOF
-    install -d -m 755 "$MNT_ROOT/etc/sysctl.d" "$MNT_ROOT/etc/chromium.d"
-    cat > "$MNT_ROOT/etc/chromium.d/zz-cz-lowram" <<'EOF'
-# Tune Chromium for CardputerZero 512 MB LPDDR2 RAM (zz- runs last after default-flags & extensions)
-export CHROMIUM_FLAGS="--no-default-browser-check --no-first-run --disable-pings --media-router=0 --no-proxy-server --no-sandbox --no-zygote --in-process-gpu --disable-gpu --disable-gpu-compositing --disable-software-rasterizer --disable-webgl --disable-webgl2 --disable-3d-apis --disable-accelerated-2d-canvas --disable-accelerated-video-decode --renderer-process-limit=1 --disable-site-isolation-trials --disable-extensions --disable-component-extensions-with-background-pages --disable-background-networking --disable-sync --disable-translate --disable-dev-shm-usage --mute-audio --autoplay-policy=user-gesture-required --disk-cache-size=1 --media-cache-size=1 --aggressive-cache-discard --skia-resource-cache-limit-mb=8 --skia-font-cache-limit-mb=2 --num-raster-threads=1 --blink-settings=imageAnimationPolicy=2 --disable-features=Translate,OptimizationHints,MediaRouter,DialMediaRouteProvider,BackForwardCache,Prerender2,SitePerProcess,IsolateOrigins,SpareRendererForSitePerProcess,AudioServiceOutOfProcess,PaintHolding --js-flags=--max-old-space-size=32,--optimize-for-size"
-
-case " $* " in
-  *" --headless "*|*" --headless="*)
-    if [ -x /usr/lib/chromium/chromium-headless-shell ]; then
-      _cz_n=$#
-      while [ $_cz_n -gt 0 ]; do
-        case "$1" in
-          --use-angle=*|--enable-gpu*|--ozone-override-screen-size=*) ;;
-          *) set -- "$@" "$1" ;;
-        esac
-        shift
-        _cz_n=$((_cz_n - 1))
-      done
-      exec /usr/lib/chromium/chromium-headless-shell $CHROMIUM_FLAGS "$@"
-    fi
-    ;;
-esac
-EOF
-    cat > "$MNT_ROOT/etc/sysctl.d/50-cz-network.conf" <<'EOF'
-# Standard Debian/Kali sysctl defaults (unprivileged ping, dmesg, fq_codel, fs link guards)
--kernel.dmesg_restrict = 0
--net.ipv4.ping_group_range = 0 2147483647
--net.core.default_qdisc = fq_codel
-net.ipv4.conf.default.rp_filter = 2
-net.ipv4.conf.default.accept_source_route = 0
-net.ipv4.conf.default.promote_secondaries = 1
-fs.protected_hardlinks = 1
-fs.protected_symlinks = 1
-fs.protected_regular = 2
-fs.protected_fifos = 1
-EOF
+    cp -a "$SCRIPT_DIR/overlays/rootfs/." "$MNT_ROOT/"
     run_chroot <<'CHROOT'
 set -e
 if [ -x /usr/bin/ping ] && command -v setcap >/dev/null 2>&1; then
@@ -1824,60 +1452,12 @@ ff02::1		ip6-allnodes
 ff02::2		ip6-allrouters
 EOF
 
-    # First-boot SD card root partition & ext4 online expansion
-    install -d -m 755 "$MNT_ROOT/usr/local/sbin" "$MNT_ROOT/etc/systemd/system/multi-user.target.wants"
-    cat > "$MNT_ROOT/usr/local/sbin/cz-firstboot-resize.sh" <<'EOF'
-#!/bin/sh
-set -e
-SENTINEL=/var/lib/cz-kali/.resized
-[ -e "$SENTINEL" ] && exit 0
-SRC=$(findmnt -no SOURCE /)
-DEV=${SRC%%\[*}
-DISK=$(lsblk -no PKNAME "$DEV" 2>/dev/null || true)
-PART=$(printf '%s' "$DEV" | grep -oE '[0-9]+$' || true)
-if [ -n "$DISK" ] && [ -n "$PART" ]; then
-    growpart "/dev/$DISK" "$PART" || true
-    partprobe "/dev/$DISK" 2>/dev/null || true
-    resize2fs "$DEV" || true
-fi
-mkdir -p "$(dirname "$SENTINEL")"
-: > "$SENTINEL"
-EOF
-    chmod 755 "$MNT_ROOT/usr/local/sbin/cz-firstboot-resize.sh"
-
-    cat > "$MNT_ROOT/etc/systemd/system/cz-firstboot-resize.service" <<'EOF'
-[Unit]
-Description=Expand Kali root partition to fill microSD card on first boot
-ConditionPathExists=!/var/lib/cz-kali/.resized
-After=local-fs.target
-Wants=local-fs.target
-
-[Service]
-Type=oneshot
-ExecStart=/usr/local/sbin/cz-firstboot-resize.sh
-RemainAfterExit=yes
-
-[Install]
-WantedBy=multi-user.target
-EOF
+    # First-boot SD card root partition & ext4 online expansion + SSH host keygen
+    install -d -m 755 "$MNT_ROOT/usr/sbin" "$MNT_ROOT/usr/local/sbin" "$MNT_ROOT/etc/systemd/system/multi-user.target.wants"
+    install -m 755 "$SCRIPT_DIR/scripts/cz-firstboot-resize.sh" "$MNT_ROOT/usr/sbin/cz-firstboot-resize.sh"
+    ln -sfn "../../sbin/cz-firstboot-resize.sh" "$MNT_ROOT/usr/local/sbin/cz-firstboot-resize.sh"
     ln -sfn /etc/systemd/system/cz-firstboot-resize.service \
         "$MNT_ROOT/etc/systemd/system/multi-user.target.wants/cz-firstboot-resize.service"
-
-    # First-boot unique SSH host key regeneration (so flashed images don't share host keys)
-    cat > "$MNT_ROOT/etc/systemd/system/cz-firstboot-sshkeys.service" <<'EOF'
-[Unit]
-Description=Generate unique OpenSSH host keys on first boot
-ConditionPathExistsGlob=!/etc/ssh/ssh_host_*_key
-Before=ssh.service
-
-[Service]
-Type=oneshot
-ExecStart=/usr/bin/ssh-keygen -A
-RemainAfterExit=yes
-
-[Install]
-WantedBy=multi-user.target
-EOF
     ln -sfn /etc/systemd/system/cz-firstboot-sshkeys.service \
         "$MNT_ROOT/etc/systemd/system/multi-user.target.wants/cz-firstboot-sshkeys.service"
 

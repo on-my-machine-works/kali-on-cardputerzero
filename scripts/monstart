@@ -1,0 +1,12 @@
+#!/usr/bin/env bash
+set -e
+iface="${1:-}"
+if [[ -z "$iface" ]]; then
+    # Prefer USB wireless adapter (wlan1+) since onboard BCM43439 lacks monitor mode
+    iface="$(iw dev | awk '$1=="Interface" && $2!="wlan0"{print $2; exit}')"
+    iface="${iface:-wlan0}"
+fi
+ip link set "$iface" down
+iw dev "$iface" set type monitor 2>/dev/null || iw phy "$(iw dev "$iface" info | awk '/wiphy/{print "phy"$2}')" interface add "${iface}mon" type monitor
+ip link set "$iface" up 2>/dev/null || ip link set "${iface}mon" up
+iw dev
