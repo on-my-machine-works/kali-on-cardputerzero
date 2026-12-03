@@ -8,7 +8,8 @@
 use std::path::Path;
 use std::rc::Rc;
 
-use flipper_ui::slint_render::{render_frame, FlipperSlintPlatform};
+use flipper_ui::slint_render::{render_frame, render_rotated, FlipperSlintPlatform};
+use flipper_ui::Rotate;
 use slint::platform::software_renderer::MinimalSoftwareWindow;
 
 use crate::theme::{PANEL_H, PANEL_W};
@@ -22,10 +23,31 @@ pub fn panel() -> Rc<MinimalSoftwareWindow> {
     WINDOW.with(Rc::clone)
 }
 
+/// A portrait page's window (`PANEL_H` by `PANEL_W`), once per thread.
+pub fn portrait_panel() -> Rc<MinimalSoftwareWindow> {
+    thread_local! {
+        static WINDOW: Rc<MinimalSoftwareWindow> =
+            FlipperSlintPlatform::install_sized(u32::from(PANEL_H), u32::from(PANEL_W));
+    }
+    WINDOW.with(Rc::clone)
+}
+
 /// What the window shows now, 24-bit RGB bytes (`w * h * 3`).
 pub fn frame(window: &MinimalSoftwareWindow) -> Vec<u8> {
     slint::platform::update_timers_and_animations();
     let rendered = render_frame(window).expect("frame");
+    let mut out = Vec::with_capacity(rendered.len() * 3);
+    for px in rendered {
+        let (r, g, b) = px.to_rgb8();
+        out.extend_from_slice(&[r, g, b]);
+    }
+    out
+}
+
+/// What a portrait window shows, turned onto the panel as 24-bit RGB bytes (`w * h * 3`).
+pub fn portrait_frame(window: &MinimalSoftwareWindow, turn: Rotate) -> Vec<u8> {
+    slint::platform::update_timers_and_animations();
+    let rendered = render_rotated(window, crate::portrait::rotation(turn)).expect("a turned frame");
     let mut out = Vec::with_capacity(rendered.len() * 3);
     for px in rendered {
         let (r, g, b) = px.to_rgb8();

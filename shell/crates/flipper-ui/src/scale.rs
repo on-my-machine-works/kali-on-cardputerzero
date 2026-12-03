@@ -155,6 +155,37 @@ fn target_box(sw: u32, sh: u32, dw: u32, dh: u32, mode: AppScaleMode) -> (u32, u
     }
 }
 
+/// Turn a `sw` by `sh` capture a quarter turn into RGB565 on the panel without resampling.
+pub fn turn_from_xrgb(
+    src: &[u8],
+    stride: u32,
+    bgr: bool,
+    sw: u32,
+    sh: u32,
+    dst: &mut [Gray8],
+    left: bool,
+) {
+    let (dw, dh) = (sh, sw);
+    if sw == 0 || sh == 0 || dst.len() < (dw * dh) as usize || src.len() < (stride * sh) as usize {
+        return;
+    }
+    dst[..(dw * dh) as usize].fill(Gray8::WHITE);
+
+    for y in 0..sh {
+        let row = (y * stride) as usize;
+        for x in 0..sw {
+            let p = row + (x * 4) as usize;
+            let (r, g, b) = if bgr {
+                (src[p + 2], src[p + 1], src[p])
+            } else {
+                (src[p], src[p + 1], src[p + 2])
+            };
+            let (dx, dy) = if left { (y, dh - 1 - x) } else { (dw - 1 - y, x) };
+            dst[(dy * dw + dx) as usize] = Gray8::from_rgb(r, g, b);
+        }
+    }
+}
+
 /// Scale `src` to fit `(dw, dh)` keeping aspect ratio (`Fit`), used by unit tests & thumbnails.
 pub fn fit(src: &[Gray8], sw: u32, sh: u32, dst: &mut [Gray8], dw: u32, dh: u32) {
     scale_gray8(src, sw, sh, dst, dw, dh, AppScaleMode::Fit);
@@ -268,7 +299,8 @@ pub fn scale_gray8(
     }
 }
 
-/// Scale a 32-bit Wayland shm capture straight into RGB565 using the active [`AppScaleMode`].
+/// Scale a 32-bit Wayland shm capture straight into RGB565 (rotating first when `turn` is set).
+#[allow(clippy::too_many_arguments)]
 pub fn fit_from_xrgb(
     src: &[u8],
     stride: u32,
@@ -278,8 +310,59 @@ pub fn fit_from_xrgb(
     dst: &mut [Gray8],
     dw: u32,
     dh: u32,
+    turn: Option<bool>,
 ) {
-    scale_from_xrgb(src, stride, bgr, sw, sh, dst, dw, dh, current_mode());
+    if let Some(left) = turn {
+        if sw == 0
+            || sh == 0
+            || dw == 0
+            || dh == 0
+            || dst.len() < (dw * dh) as usize
+            || src.len() < (stride * sh) as usize
+        {
+            return;
+        }
+        let (turned_w, turned_h) = (sh, sw);
+        let (w, h) = if turned_w * dh > dw * turned_h {
+            (dw, (turned_h * dw / turned_w).max(1))
+        } else {
+            ((turned_w * dh / turned_h).max(1), dh)
+        };
+        let (ox, oy) = ((dw - w) / 2, (dh - h) / 2);
+        let sample = |ix: u32, iy: u32| -> (u32, u32) {
+            if left { (sw - 1 - iy, ix) } else { (iy, sh - 1 - ix) }
+        };
+        for y in 0..h {
+            let y0 = y * turned_h / h;
+            let y1 = (((y + 1) * turned_h / h).max(y0 + 1)).min(turned_h);
+            for x in 0..w {
+                let x0 = x * turned_w / w;
+                let x1 = (((x + 1) * turned_w / w).max(x0 + 1)).min(turned_w);
+                let (mut sr, mut sg, mut sb, mut n) = (0u32, 0u32, 0u32, 0u32);
+                for ty in y0..y1 {
+                    for tx in x0..x1 {
+                        let (sx, sy) = sample(tx, ty);
+                        let p = (sy * stride + sx * 4) as usize;
+                        let (r, g, b) = if bgr {
+                            (u32::from(src[p + 2]), u32::from(src[p + 1]), u32::from(src[p]))
+                        } else {
+                            (u32::from(src[p]), u32::from(src[p + 1]), u32::from(src[p + 2]))
+                        };
+                        sr += r;
+                        sg += g;
+                        sb += b;
+                        n += 1;
+                    }
+                }
+                let d = n.max(1);
+                dst[((oy + y) * dw + ox + x) as usize] =
+                    Gray8::from_rgb((sr / d) as u8, (sg / d) as u8, (sb / d) as u8);
+            }
+        }
+        return;
+    }
+    let mode = if sw >= 64 && sh >= 64 { current_mode() } else { AppScaleMode::Fit };
+    scale_from_xrgb(src, stride, bgr, sw, sh, dst, dw, dh, mode);
 }
 
 /// Detect whether a `256x144` XRGB/XBGR Wayland frame is currently displaying
@@ -1356,6 +1439,9 @@ mod tests {
         scale_from_xrgb(&src, 8, true, 2, 2, &mut dst, 2, 2, AppScaleMode::Fill);
         let want = Gray8::from_rgb(r, g, b);
         assert!(dst.iter().all(|p| *p == want));
+        let mut fit_dst = vec![Gray8(0); 4];
+        super::fit_from_xrgb(&src, 8, true, 2, 2, &mut fit_dst, 2, 2, None);
+        assert!(fit_dst.iter().all(|p| *p == want));
     }
 
     #[test]
@@ -1441,6 +1527,10 @@ mod tests {
         assert_eq!(dst[sel_mid_dy * pw as usize + 316], want_ink, "SelectorFrame right border expands to dx=316");
     }
 
+    fn grey(vals: &[u8]) -> Vec<Gray8> {
+        vals.iter().map(|&g| Gray8::from_rgb(g, g, g)).collect()
+    }
+
     #[test]
     fn reflow_keeps_virtual_keyboard_corner_tabs_and_continuous_tone_scenes_intact() {
         let (pw, ph) = (u32::from(crate::PANEL_W), u32::from(crate::PANEL_H));
@@ -1475,6 +1565,99 @@ mod tests {
         scale_gray8(&tone, uw as u32, uh as u32, &mut dst, pw, ph, AppScaleMode::Reflow);
         assert_eq!(dst[43 * pw as usize + 52], black, "continuous-tone black stays black (not inverted)");
         assert_eq!(dst[43 * pw as usize + 53], white, "continuous-tone white stays white (not inverted)");
+    }
+
+    #[test]
+    fn a_capture_of_the_wrong_size_is_refused() {
+        use super::fit_from_xrgb;
+        let src = vec![255u8; 16];
+        let mut dst = grey(&[0; 4]);
+        fit_from_xrgb(&src, 8, true, 40, 40, &mut dst, 2, 2, None);
+        assert!(dst.iter().all(|p| p.0 == 0), "nothing written");
+    }
+
+    #[test]
+    fn a_turned_capture_is_fitted_the_way_up_it_is_read() {
+        use super::fit_from_xrgb;
+        let mut src: Vec<u8> = Vec::new();
+        for v in [0u8, 255u8] {
+            src.extend_from_slice(&[v, v, v, 0]);
+        }
+        let mid = Gray8::from_rgb(128, 128, 128);
+        let mut straight = grey(&[128; 4]);
+        fit_from_xrgb(&src, 8, true, 2, 1, &mut straight, 2, 2, None);
+        let mut turned = grey(&[128; 4]);
+        fit_from_xrgb(&src, 8, true, 2, 1, &mut turned, 2, 2, Some(true));
+
+        let filled = |px: &[Gray8]| -> Vec<usize> { (0..4).filter(|i| px[*i] != mid).collect() };
+        assert_eq!(filled(&straight), vec![0, 1], "unturned: one row, two wide");
+        assert_eq!(filled(&turned), vec![0, 2], "turned: one column, two tall");
+
+        assert_eq!(turned[0], Gray8::from_rgb(255, 255, 255), "top of turned column is light");
+        assert_eq!(turned[2], Gray8::from_rgb(0, 0, 0), "bottom is dark");
+
+        let mut whole = grey(&[128; 2]);
+        super::turn_from_xrgb(&src, 8, true, 2, 1, &mut whole, true);
+        let mut exact = grey(&[128; 2]);
+        fit_from_xrgb(&src, 8, true, 2, 1, &mut exact, 1, 2, Some(true));
+        assert_eq!(exact, whole, "a turned fit must land where the turned copy does");
+    }
+
+    #[test]
+    fn a_portrait_capture_turns_onto_the_panel() {
+        use super::turn_from_xrgb;
+        let (sw, sh) = (4u32, 2u32);
+        let luma = |v: u8| [v, v, v, 0];
+        let px: Vec<[u8; 4]> = vec![
+            luma(16),
+            luma(64),
+            luma(128),
+            luma(192), // top row
+            luma(32),
+            luma(96),
+            luma(160),
+            luma(240), // bottom row
+        ];
+        let src: Vec<u8> = px.concat();
+        let mut dst = grey(&[0; 8]);
+        turn_from_xrgb(&src, sw * 4, true, sw, sh, &mut dst, true);
+        let at = |x: usize, y: usize| dst[y * sh as usize + x];
+        assert_eq!(at(0, 3), Gray8::from_rgb(16, 16, 16));
+        assert_eq!(at(0, 0), Gray8::from_rgb(192, 192, 192));
+        assert_eq!(at(1, 3), Gray8::from_rgb(32, 32, 32));
+        assert_eq!(at(1, 0), Gray8::from_rgb(240, 240, 240));
+    }
+
+    #[test]
+    fn a_right_turn_is_not_a_left_turn() {
+        use super::turn_from_xrgb;
+        let (sw, sh) = (4u32, 2u32);
+        let mut src = vec![0u8; (sw * sh * 4) as usize];
+        src[0..4].copy_from_slice(&[80, 80, 80, 0]);
+        let (mut left, mut right) = (grey(&[0; 8]), grey(&[0; 8]));
+        turn_from_xrgb(&src, sw * 4, true, sw, sh, &mut left, true);
+        turn_from_xrgb(&src, sw * 4, true, sw, sh, &mut right, false);
+        let mark = Gray8::from_rgb(80, 80, 80);
+        assert_ne!(left, right);
+        assert_eq!(left.iter().filter(|&&p| p == mark).count(), 1);
+        assert_eq!(right.iter().filter(|&&p| p == mark).count(), 1);
+    }
+
+    #[test]
+    fn a_turn_invents_no_greys() {
+        use super::turn_from_xrgb;
+        let (sw, sh) = (8u32, 6u32);
+        let src: Vec<u8> = (0..sw * sh)
+            .flat_map(|i| {
+                let v = if i % 3 == 0 { 0u8 } else { 255 };
+                [v, v, v, 0]
+            })
+            .collect();
+        let mut dst = grey(&vec![0; (sw * sh) as usize]);
+        turn_from_xrgb(&src, sw * 4, true, sw, sh, &mut dst, true);
+        let dark = Gray8::from_rgb(0, 0, 0);
+        let light = Gray8::from_rgb(255, 255, 255);
+        assert!(dst.iter().all(|&p| p == dark || p == light));
     }
 
     #[test]

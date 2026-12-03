@@ -28,6 +28,10 @@ rule_faint    = "#14223a"   # subtle row divider inside modals
 chip_fill     = "#14223a"   # settings value chip ground
 pick_rule     = "#22385c"   # dropdown option divider
 app_bar       = "#0c1c3a"   # hosted app title bar
+scan_text     = "#8098b9"   # Wi-Fi Scanner subline, note, pill, card label
+scan_weak     = "#22385c"   # Wi-Fi Scanner signal arc and bar beyond the level
+scan_stripe   = "#0f1626"   # Wi-Fi Scanner card alternate row
+scan_fade     = "#526888"   # Wi-Fi Scanner list fade under the soft keys
 chevron_flash = "#38bcff"   # < > arrow tap flash
 popup_edge    = "#2c84f5"   # popup accent edge
 keycap_dim    = "#8098b9"   # keyboard language-switcher & secondary labels
@@ -86,6 +90,10 @@ rule_faint    = "#d86a00"
 chip_fill     = "#e06e00"
 pick_rule     = "#b85800"
 app_bar       = "#000000"
+scan_text     = "#5c2800"
+scan_weak     = "#b85800"
+scan_stripe   = "#e87400"
+scan_fade     = "#8a4200"
 chevron_flash = "#5c2800"
 popup_edge    = "#000000"
 keycap_dim    = "#5c2800"
@@ -136,6 +144,10 @@ rule_faint    = "#e5e5e5"
 chip_fill     = "#e5e5e5"
 pick_rule     = "#cccccc"
 app_bar       = "#000000"
+scan_text     = "#696969"
+scan_weak     = "#b3b3b3"
+scan_stripe   = "#f5f5f5"
+scan_fade     = "#bbbbbb"
 chevron_flash = "#6d6d6d"
 popup_edge    = "#000000"
 keycap_dim    = "#6d6d6d"
@@ -443,12 +455,19 @@ boot_sd_h           = 14
 boot_booting_spin_y = 44
 boot_booting_text_y = 84
 boot_booting_name_y = 98
-
 text_ink_top        = 3
 text_ink_h          = 9
 gauge_h             = 7
 gauge_col           = 34
 gauge_label_gap     = 4
+# The 5G Modem screen's signal block: six bars on a 6px pitch, rising by two pixels
+# each from 2 to 12, sharing the row's bottom edge so the tallest is the row. A lit
+# bar is solid ink, an unlit one its 1px outline, so the six read as six whatever
+# the signal. 6 * 4 + 5 * 2 = 34px.
+modem_bar_w         = 4
+modem_bar_gap       = 2
+modem_bar_min_h     = 2
+modem_bar_step      = 2
 
 # CardputerZero physical softkey alignment (`cz_ui.h` `CZ_SOFTKEY_X = {48, 104, 160, 216, 272}`):
 #   Slot i starts at `soft_bar_x + i * (button_w + button_gap)` = `22 + i * 56`,
@@ -495,9 +514,9 @@ boot_visible_rows        = 7
 detail_visible_rows      = 9
 detail_visible_rows_bare = 10
 detail_visible_rows_full = 12
+modem_bars               = 6
 msgbox_max_chars         = 34
 wifi_min_rows            = 2
-
 [radius]
 small = 2
 popup = 5

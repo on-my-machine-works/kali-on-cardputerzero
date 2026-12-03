@@ -8,6 +8,7 @@ description = "Walks every flipper-ui component on the panel, a serial console o
 [features]
 default = []
 device = ["flipper-ui/device"]
+modem = ["flipper-ui/modem"]
 remote = ["flipper-ui/remote"]
 slint = ["flipper-ui/screens", "dep:png", "dep:slint", "dep:qrcodegen"]
 # Present through a compositor rather than to the card, and take its keys.

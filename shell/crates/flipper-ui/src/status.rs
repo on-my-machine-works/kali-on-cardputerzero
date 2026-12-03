@@ -4,8 +4,15 @@
 //! polling its Node server's `/api/power`, `/api/wifi` and `/api/ethernet`, which
 //! shell out to `nmcli` and friends; a native flipctl has no reason to spawn a
 //! process to learn its own battery level.
+//!
+//! flipctl reads, and its apps ask it. A hosted app draws a bar of its own, but its
+//! `StatusSource` takes the reading flipctl's bar last took, with `GET /status` on
+//! flipctl's socket (`ipc`), so the two bars agree and an app reads nothing of the
+//! system itself. It reads locally only when no flipctl answers.
 
 use std::path::Path;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
 /// What the ethernet indicator should show.
@@ -57,15 +64,38 @@ pub struct StatusSource {
     interval: Duration,
     last: Instant,
     current: Status,
+    /// Whether `poll` has handed a reading over yet: the first is always handed over.
+    reported: bool,
+}
+
+/// Set when this process serves the status, which is flipctl once its socket is
+/// bound: it reads for itself rather than asking itself.
+static SERVING: AtomicBool = AtomicBool::new(false);
+
+/// The reading served to apps, the last this process took.
+static SERVED: Mutex<Option<Status>> = Mutex::new(None);
+
+/// This process answers `GET /status`: its readings are kept for it.
+pub(crate) fn serve() {
+    SERVING.store(true, Ordering::Relaxed);
+}
+
+/// What `GET /status` answers with, or `None` before the first reading.
+pub(crate) fn served() -> Option<Status> {
+    SERVED.lock().ok().and_then(|held| *held)
 }
 
 impl StatusSource {
+    /// Read once straight away, so `current` is the real bar for a first frame rather
+    /// than an empty one until the caller's timer first fires. Asking flipctl costs a
+    /// request; reading locally, a pass over sysfs.
     pub fn new(interval: Duration) -> Self {
         Self {
             interval,
             // Force a read on the first poll rather than waiting out one interval.
             last: Instant::now() - interval,
-            current: Status::default(),
+            current: take(),
+            reported: false,
         }
     }
 
@@ -77,16 +107,115 @@ impl StatusSource {
         }
         self.last = Instant::now();
 
-        let fresh = read_status();
-        if fresh == self.current {
+        let fresh = take();
+        if fresh == self.current && self.reported {
             return None;
         }
         self.current = fresh;
+        self.reported = true;
         Some(fresh)
     }
 
     pub fn current(&self) -> Status {
         self.current
+    }
+}
+
+/// A reading: flipctl reads, and keeps it for its apps; an app asks flipctl.
+fn take() -> Status {
+    if SERVING.load(Ordering::Relaxed) {
+        let fresh = read_status();
+        if let Ok(mut held) = SERVED.lock() {
+            *held = Some(fresh);
+        }
+        fresh
+    } else {
+        from_flipctl().unwrap_or_else(read_status)
+    }
+}
+
+/// The reading flipctl's bar last took, or `None` when no flipctl answers. A hosted
+/// app is told the socket in `FLIPCTL_SOCKET`, since its runtime directory is its
+/// own compositor's.
+fn from_flipctl() -> Option<Status> {
+    let socket = std::env::var_os("FLIPCTL_SOCKET")
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(crate::ipc::socket_path);
+    ask(&socket)
+}
+
+/// `GET /status` on the socket at `path`.
+fn ask(path: &Path) -> Option<Status> {
+    use std::io::{Read, Write};
+    let mut stream = std::os::unix::net::UnixStream::connect(path).ok()?;
+    let wait = Some(Duration::from_millis(300));
+    stream.set_read_timeout(wait).ok()?;
+    stream.set_write_timeout(wait).ok()?;
+    stream.write_all(b"GET /status HTTP/1.1\r\n\r\n").ok()?;
+    let mut said = String::new();
+    stream.take(4096).read_to_string(&mut said).ok()?;
+    let (head, body) = said.split_once("\r\n\r\n")?;
+    head.starts_with("HTTP/1.1 200").then_some(())?;
+    Status::from_json(body)
+}
+
+impl Status {
+    /// The reading as `GET /status` answers it: one flat JSON object.
+    pub(crate) fn to_json(self) -> String {
+        let ethernet = match self.ethernet {
+            Ethernet::Down => "down",
+            Ethernet::Real => "real",
+            Ethernet::Usb => "usb",
+        };
+        format!(
+            "{{\"battery\":{},\"charging\":{},\"wifi_connected\":{},\"wifi_quality\":{},\
+             \"ethernet\":\"{ethernet}\",\"modem_available\":{},\"access_tech\":\"{}\",\
+             \"modem_quality\":{}}}",
+            self.battery,
+            self.charging,
+            self.wifi_connected,
+            self.wifi_quality,
+            self.modem_available,
+            self.access_tech,
+            self.modem_quality,
+        )
+    }
+
+    /// `to_json`'s object back, or `None` when it is not one. A field it does not
+    /// carry keeps its default, so a newer flipctl can add fields.
+    fn from_json(body: &str) -> Option<Self> {
+        let body = body.trim().strip_prefix('{')?.strip_suffix('}')?;
+        let mut s = Status::default();
+        for field in body.split(',') {
+            let (key, value) = field.split_once(':')?;
+            let (key, value) = (key.trim().trim_matches('"'), value.trim());
+            let text = value.trim_matches('"');
+            match key {
+                "battery" => s.battery = value.parse().ok()?,
+                "charging" => s.charging = value.parse().ok()?,
+                "wifi_connected" => s.wifi_connected = value.parse().ok()?,
+                "wifi_quality" => s.wifi_quality = value.parse().ok()?,
+                "ethernet" => {
+                    s.ethernet = match text {
+                        "real" => Ethernet::Real,
+                        "usb" => Ethernet::Usb,
+                        _ => Ethernet::Down,
+                    }
+                }
+                "modem_available" => s.modem_available = value.parse().ok()?,
+                // The bar's words, which it draws from a fixed set; one it does not
+                // know reads as none.
+                "access_tech" => {
+                    s.access_tech = ["5G+", "5G", "4G", "LTE", "3G", "2G"]
+                        .into_iter()
+                        .find(|w| *w == text)
+                        .unwrap_or("--")
+                }
+                "modem_quality" => s.modem_quality = value.parse().ok()?,
+                _ => {}
+            }
+        }
+        Some(s)
     }
 }
 
@@ -97,16 +226,16 @@ fn read(path: impl AsRef<Path>) -> Option<String> {
 fn read_status() -> Status {
     let (battery, charging) = read_battery();
     let (wifi_connected, wifi_quality) = read_wifi();
-    let modem = modem::latest();
+    let (modem_available, access_tech, modem_quality) = read_modem();
     Status {
         battery,
         charging,
         wifi_connected,
         wifi_quality,
         ethernet: read_ethernet(),
-        modem_available: modem_present(),
-        access_tech: modem.tech,
-        modem_quality: modem.quality,
+        modem_available,
+        access_tech,
+        modem_quality,
     }
 }
 
@@ -197,6 +326,11 @@ fn wifi_quality(iface: &str) -> i32 {
 
 /// A real link wins over the USB gadget: if both are up the bar should say there
 /// is a network, not just a back channel.
+/// What the Ethernet ports are doing now, as the bar shows it.
+pub fn ethernet() -> Ethernet {
+    read_ethernet()
+}
+
 fn read_ethernet() -> Ethernet {
     let mut usb = false;
     // Hardware only, the same test the Ethernet page and the idle screen use: a docker
@@ -204,7 +338,8 @@ fn read_ethernet() -> Ethernet {
     // in a socket.
     for name in crate::sysinfo::hardware_ifaces() {
         let dir = std::path::Path::new("/sys/class/net").join(&name);
-        if dir.join("wireless").is_dir() {
+        // A modem has carrier while it is connected, and is no cable either.
+        if dir.join("wireless").is_dir() || crate::sysinfo::is_wwan(&name) {
             continue;
         }
         if read(dir.join("carrier")).as_deref() != Some("1") {
@@ -238,32 +373,24 @@ fn is_gadget(name: &str) -> bool {
         .unwrap_or(false)
 }
 
-/// Whether a cellular modem exists at all.
+/// The badge: whether there is a modem, what it is connected over, and how strong.
 ///
-/// Presence only. The tech label and the bars need the modem to be registered on a
-/// network, which is ModemManager's to answer and not sysfs's, so they are left at
-/// `--` and zero here rather than guessed at.
-///
-/// Asked of the driver rather than of the name. The kernel calls the interface
-/// `wwan0` and udev renames it for where the device sits, so a Quectel on USB ends up
-/// as `wwu1u4i3`: matching names meant keeping a list of prefixes and losing a real
-/// modem to a spelling nobody had thought of. `DEVTYPE` is the driver's own word for
-/// what the interface is, it is there before the rename and unchanged after it, and
-/// wireless says `wlan` while plain ethernet says nothing at all.
-///
-/// `ppp` stays a name test: a dial-up link is a modem too, and it has no device in
-/// sysfs to ask.
-fn modem_present() -> bool {
-    let Ok(entries) = std::fs::read_dir("/sys/class/net") else {
-        return false;
+/// The first modem in the Network menu's order, so the M.2 slot when it has one. A
+/// lock and a clone of what `mm`'s thread last read, so nothing here touches the
+/// modem or the bus: ModemManager announces its changes and that thread listens.
+/// The strength is the 5G Modem screen's own, from RSRP, so the badge's five bars
+/// and the screen's ten agree. A modem switched off, by its switch or by Airplane
+/// Mode, has no badge: the next one in that order does, or none.
+fn read_modem() -> (bool, &'static str, i32) {
+    let modems = crate::mm::modems();
+    let ordered = crate::modem::ordered(&modems);
+    let blocked = crate::mm::m2_blocked();
+    let on = ordered.iter().find(|(name, m)| !crate::modem::off(m, blocked && name == "M.2"));
+    let Some((_, m)) = on else {
+        return (false, "--", 0);
     };
-    entries.flatten().any(|e| {
-        if e.file_name().to_string_lossy().starts_with("ppp") {
-            return true;
-        }
-        std::fs::read_to_string(e.path().join("uevent"))
-            .is_ok_and(|said| said.lines().any(|line| line.trim() == "DEVTYPE=wwan"))
-    })
+    let tech = crate::modem::Tech::from_bits(m.access_tech).map_or("--", crate::modem::Tech::badge);
+    (true, tech, crate::modem::percent(m).map_or(0, i32::from))
 }
 
 /// One network interface worth showing on the idle screen, with every address it has.
@@ -530,8 +657,12 @@ fn links() -> Vec<Link> {
             //
             // Wireless is the exception, because its name carries nothing a person can
             // use: wlxb06b11673af2 is one card, and what matters is that it is the wifi.
-            let label = if Path::new("/sys/class/net").join(&name).join("wireless").is_dir() {
+            // A modem's is the same, wwu1u4i3 being where udev found it.
+            let dir = Path::new("/sys/class/net").join(&name);
+            let label = if dir.join("wireless").is_dir() {
                 "WIFI".to_string()
+            } else if crate::sysinfo::is_wwan(&name) {
+                "WWAN".to_string()
             } else {
                 crate::sysinfo::iface_display_name(&name)
             };
@@ -696,127 +827,41 @@ pub(crate) fn ipv4_by_interface() -> std::collections::HashMap<String, Vec<Strin
     found
 }
 
-/// The modem's own numbers, which sysfs does not carry.
-///
-/// Signal quality and the access technology belong to the modem, and on this system
-/// ModemManager is what has them: they arrive over D-Bus, or through `mmcli`, and
-/// neither belongs on the render loop that reads the rest of the bar. So a thread
-/// asks every few seconds and leaves the answer here, and the status read takes it
-/// with a lock and no syscall at all.
-///
-/// The thread starts on the first reading rather than at startup, so a build that
-/// never draws a status bar never spawns it.
-mod modem {
-    use std::sync::{Mutex, Once, OnceLock};
-    use std::time::Duration;
+#[cfg(test)]
+mod served_tests {
+    use super::*;
 
-    /// How often the modem is asked.
-    ///
-    /// Not as often as the bar is drawn, and no faster than this is worth spending.
-    /// Signal quality is not in sysfs and cannot be: it lives in the modem's
-    /// firmware, reachable only over its control channel, and the kernel's qmi_wwan
-    /// is a pipe for the data path that never decodes a QMI message. So each reading
-    /// is ModemManager, through two processes, while the bar moves in fifths and
-    /// ModemManager refreshes the number on a schedule of its own.
-    const EVERY: Duration = Duration::from_secs(5);
-
-    #[derive(Copy, Clone, PartialEq, Debug)]
-    pub struct Reading {
-        /// One of the labels the bar draws, or `--` when the modem is not registered
-        /// and there is no technology to name.
-        pub tech: &'static str,
-        /// 0..=100, as ModemManager reports it.
-        pub quality: i32,
-    }
-
-    impl Default for Reading {
-        fn default() -> Self {
-            Self { tech: "--", quality: 0 }
+    fn sample() -> Status {
+        Status {
+            battery: 83,
+            charging: true,
+            wifi_connected: true,
+            wifi_quality: 61,
+            ethernet: Ethernet::Usb,
+            modem_available: true,
+            access_tech: "4G",
+            modem_quality: 42,
         }
     }
 
-    fn cell() -> &'static Mutex<Reading> {
-        static LATEST: OnceLock<Mutex<Reading>> = OnceLock::new();
-        LATEST.get_or_init(|| Mutex::new(Reading::default()))
+    #[test]
+    fn a_reading_survives_the_socket_format() {
+        assert_eq!(Status::from_json(&sample().to_json()), Some(sample()));
+        assert_eq!(Status::from_json(&Status::default().to_json()), Some(Status::default()));
+        // A word the bar does not draw, and a field from a newer flipctl.
+        let odd = sample().to_json().replace("\"4G\"", "\"6G\"").replace('}', ",\"x\":1}");
+        assert_eq!(Status::from_json(&odd).map(|s| s.access_tech), Some("--"));
+        assert_eq!(Status::from_json("not json"), None);
     }
 
-    pub fn latest() -> Reading {
-        static STARTED: Once = Once::new();
-        STARTED.call_once(|| {
-            std::thread::spawn(watch);
-        });
-        cell().lock().map(|held| *held).unwrap_or_default()
-    }
-
-    fn watch() {
-        // The index is kept between readings. It only moves when the modem
-        // re-enumerates, which is a SIM change or a replug, so asking for it every
-        // time was a process spent to be told the same number. Losing it is how a
-        // re-enumeration is noticed: the next reading looks it up again.
-        let mut index: Option<String> = None;
-        loop {
-            if index.is_none() {
-                index = find_index();
-            }
-            let fresh = index.as_deref().and_then(read_from).unwrap_or_else(|| {
-                index = None;
-                Reading::default()
-            });
-            if let Ok(mut held) = cell().lock() {
-                *held = fresh;
-            }
-            std::thread::sleep(EVERY);
-        }
-    }
-
-    /// One `key : value` line's value, from mmcli's machine-readable output.
-    fn value<'a>(out: &'a str, key: &str) -> Option<&'a str> {
-        out.lines().find_map(|line| {
-            let (name, said) = line.split_once(':')?;
-            (name.trim() == key).then(|| said.trim())
-        })
-    }
-
-    fn mmcli(args: &[&str]) -> Option<String> {
-        let out = std::process::Command::new("mmcli").args(args).output().ok()?;
-        out.status.success().then(|| String::from_utf8_lossy(&out.stdout).into_owned())
-    }
-
-    /// Which modem to ask for, as mmcli numbers them.
-    fn find_index() -> Option<String> {
-        let list = mmcli(&["-L", "--output-keyvalue"])?;
-        let path = value(&list, "modem-list.value[1]")?;
-        path.rsplit('/').next().map(str::to_string)
-    }
-
-    /// One reading, or `None` when that modem is no longer there to answer.
-    fn read_from(index: &str) -> Option<Reading> {
-        let out = mmcli(&["-m", index, "--output-keyvalue"])?;
-        let quality = value(&out, "modem.generic.signal-quality.value")
-            .and_then(|q| q.parse::<i32>().ok())
-            .unwrap_or(0)
-            .clamp(0, 100);
-        Some(Reading { tech: label(value(&out, "modem.generic.access-technologies")), quality })
-    }
-
-    /// The bar has room for a word, not for a list. ModemManager names every
-    /// technology the modem is using at once, newest first, so the first one it
-    /// recognises is the one worth showing.
-    fn label(said: Option<&str>) -> &'static str {
-        let Some(said) = said else {
-            return "--";
-        };
-        for part in said.split(',').map(str::trim) {
-            let named = match part {
-                "5gnr" => "5G",
-                "lte" => "LTE",
-                "umts" | "hspa" | "hspa-plus" | "hsupa" | "hsdpa" => "3G",
-                "gsm" | "gprs" | "edge" | "gsm-compact" => "2G",
-                _ => continue,
-            };
-            return named;
-        }
-        "--"
+    /// An app's `StatusSource` gets flipctl's reading over the socket.
+    #[test]
+    fn an_app_asks_flipctl_for_the_bar() {
+        let path = std::env::temp_dir().join(format!("flipctl-status-{}.sock", std::process::id()));
+        let _listener = crate::ipc::Listener::bind_at(path.clone()).expect("bind");
+        *SERVED.lock().unwrap() = Some(sample());
+        assert_eq!(ask(&path), Some(sample()));
+        assert_eq!(ask(&path.with_extension("none")), None);
     }
 }
 

@@ -20,6 +20,9 @@ wayland = [
 slint = ["dep:slint", "dep:i-slint-common"]
 screens = ["slint", "dep:slint-build"]
 bundle = ["dep:backhand"]
+tui = []
+modem = []
+gpu = []
 
 [dependencies]
 libc = "0.2"
@@ -54,3 +57,6 @@ optional = true
 [build-dependencies]
 flipper-tokens = { path = "../flipper-tokens" }
 slint-build = { version = "1.17", optional = true }
+
+[dev-dependencies]
+png = "0.17"

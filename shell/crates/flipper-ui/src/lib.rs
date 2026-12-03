@@ -18,11 +18,15 @@ pub mod keyboard;
 #[cfg(feature = "device")]
 pub mod kms;
 pub mod layout;
-pub mod cz_hw;
 pub mod leds;
 pub mod log;
+pub mod cz_hw;
 pub mod m5;
+pub mod mm;
+pub mod modem;
+pub mod wifi_qr;
 pub mod net;
+pub mod net_leds;
 pub mod netlink;
 pub mod nl80211;
 pub mod paint;
@@ -33,7 +37,10 @@ pub mod profile_update;
 pub mod remote;
 pub mod route_watch;
 pub mod scale;
+pub mod screen_rec;
 pub mod script;
+pub mod settings;
+pub mod simsel;
 #[cfg(feature = "slint")]
 pub mod slint_render;
 pub mod status;
@@ -47,7 +54,6 @@ pub mod theme_choice;
 pub mod uinput;
 pub mod watch;
 pub mod wifi;
-pub mod wifi_qr;
 #[cfg(feature = "wayland")]
 pub mod wl;
 #[cfg(feature = "wayland")]

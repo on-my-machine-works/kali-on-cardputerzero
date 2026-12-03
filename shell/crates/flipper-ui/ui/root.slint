@@ -13,17 +13,19 @@ import { Modal } from "modal.slint";
 import { DetailBody, DetailRow } from "detail.slint";
 import { EthernetBody, EthLink, EthDetailRow } from "ethernet.slint";
 import { WifiBody, WifiRow, WifiNetRow, WifiDetailRow } from "wifi.slint";
+import { PortraitBar } from "portrait.slint";
+import { ModemBody, ModemRun, ModemItem } from "modem.slint";
 import { TextInputBody, KbCell } from "keyboard.slint";
 import { SwitcherBody, SwitchCard } from "switcher.slint";
 import { CardsBody, CardItem } from "card.slint";
 
-export { FlipperTheme, ListItem, IdleLine, DetailRow, EthLink, EthDetailRow, WifiRow, WifiNetRow, WifiDetailRow, KbCell, SwitchCard, CardItem }
+export { FlipperTheme, ListItem, IdleLine, DetailRow, EthLink, EthDetailRow, WifiRow, WifiNetRow, WifiDetailRow, ModemRun, ModemItem, KbCell, SwitchCard, CardItem }
 
 // Idle is the root. The menu opens over it and the app list over that. There are no
 // screens for an app to be shown on: an app draws its own, and what flipctl puts up
 // while one is running is the app's own frame. `app_log` is ours, the log of an
 // install.
-export enum Screen { idle, menu, detail, ethernet, wifi, apps, app_log, text_input, switcher, manager, manager_info }
+export enum Screen { idle, menu, detail, ethernet, wifi, modem, apps, app_log, text_input, switcher, manager, manager_info }
 
 export component Root inherits Window {
     width: FlipperTheme.panel_w;
@@ -44,6 +46,15 @@ export component Root inherits Window {
     in property <bool> modem_available;
     in property <string> access_tech: "--";
     in property <int> modem_quality;
+
+    // Show the portrait bar, for the one render that lifts a turned app's status strip.
+    //
+    // A turned app's top edge is the panel's short side, so the landscape bar cannot be
+    // rotated onto it: the battery would be cropped off the end. The bar it needs is
+    // `PortraitBar`, and the platform here hands out one window - the panel's - so a
+    // component cannot be rendered by itself. Drawn into this scene at a known corner and
+    // lifted back out is how the same component reaches a turned app's glass.
+    in property <bool> portrait_strip: false;
 
     // Idle screen.
     in property <int> battery_temp: -32768;
@@ -120,6 +131,25 @@ export component Root inherits Window {
     in property <[EthDetailRow]> eth_detail_rows;
     in property <length> eth_detail_offset;
     in property <length> eth_detail_content_h;
+
+    // A detail screen's action row, when it has one, and its press.
+    in property <int> detail_selected: -1;
+    in property <bool> detail_row_pressed;
+
+    // The 5G Modem app's main screen, laid out by flipper_ui::modem::main_view.
+    in property <[ModemRun]> modem_runs;
+    in property <[ModemItem]> modem_items;
+    in property <[length]> modem_dividers;
+    in property <int> modem_selected;
+    in property <bool> modem_pressed;
+    in property <bool> modem_bars_show;
+    in property <length> modem_bars_x;
+    in property <length> modem_bars_y;
+    in property <int> modem_bars_lit;
+    in property <int> modem_bars_item;
+    in property <string> modem_message;
+    in property <[string]> modem_buttons;
+    in property <int> modem_pressed_slot: -1;
 
     // The Wi-Fi page, and whichever of its modals is open.
     in property <[WifiRow]> wifi_rows;
@@ -198,6 +228,7 @@ export component Root inherits Window {
         wifi_connected: root.wifi_connected;
         wifi_quality: root.wifi_quality;
         ethernet: root.ethernet;
+        recording: root.recording;
         modem_available: root.modem_available;
         access_tech: root.access_tech;
         modem_quality: root.modem_quality;
@@ -222,6 +253,7 @@ export component Root inherits Window {
         wifi_connected: root.wifi_connected;
         wifi_quality: root.wifi_quality;
         ethernet: root.ethernet;
+        recording: root.recording;
         modem_available: root.modem_available;
         access_tech: root.access_tech;
         modem_quality: root.modem_quality;
@@ -249,6 +281,7 @@ export component Root inherits Window {
         wifi_connected: root.wifi_connected;
         wifi_quality: root.wifi_quality;
         ethernet: root.ethernet;
+        recording: root.recording;
         modem_available: root.modem_available;
         access_tech: root.access_tech;
         modem_quality: root.modem_quality;
@@ -279,6 +312,8 @@ export component Root inherits Window {
         at_end: root.detail_at_end;
         buttons: root.detail_buttons;
         pressed_slot: root.detail_pressed_slot;
+        selected: root.screen == Screen.detail ? root.detail_selected : -1;
+        row_pressed: root.detail_row_pressed;
     }
 
     // The whole panel, status bar and soft keys included: every row of height is
@@ -371,6 +406,32 @@ export component Root inherits Window {
         qr_lines: root.wifi_qr_lines;
     }
 
+    if root.screen == Screen.modem: ModemBody {
+        battery: root.battery;
+        charging: root.charging;
+        wifi_connected: root.wifi_connected;
+        wifi_quality: root.wifi_quality;
+        ethernet: root.ethernet;
+        recording: root.recording;
+        modem_available: root.modem_available;
+        access_tech: root.access_tech;
+        modem_quality: root.modem_quality;
+        runs: root.modem_runs;
+        items: root.modem_items;
+        dividers: root.modem_dividers;
+        selected: root.modem_selected;
+        pressed: root.modem_pressed;
+        bars_show: root.modem_bars_show;
+        bars_x: root.modem_bars_x;
+        bars_y: root.modem_bars_y;
+        bars_lit: root.modem_bars_lit;
+        bars_item: root.modem_bars_item;
+        message: root.modem_message;
+        breadcrumb: root.breadcrumb;
+        buttons: root.modem_buttons;
+        pressed_slot: root.modem_pressed_slot;
+    }
+
     if root.screen == Screen.text_input: TextInputBody {
         battery: root.battery;
         charging: root.charging;
@@ -461,5 +522,18 @@ export component Root inherits Window {
         source-clip-y: root.app_spin * (FlipperTheme.spin_h / 1px);
         source-clip-width: FlipperTheme.spin_w / 1px;
         source-clip-height: FlipperTheme.spin_h / 1px;
+    }
+    if root.portrait_strip: PortraitBar {
+        x: 0;
+        y: root.height - FlipperTheme.status_bar_h;
+        battery: root.battery;
+        charging: root.charging;
+        wifi_connected: root.wifi_connected;
+        wifi_quality: root.wifi_quality;
+        ethernet: root.ethernet;
+        recording: root.recording;
+        modem_available: root.modem_available;
+        access_tech: root.access_tech;
+        modem_quality: root.modem_quality;
     }
 }

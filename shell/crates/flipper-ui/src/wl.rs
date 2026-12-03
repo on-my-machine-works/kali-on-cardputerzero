@@ -35,6 +35,8 @@ use wayland_protocols_wlr::screencopy::v1::client::{
     zwlr_screencopy_manager_v1::ZwlrScreencopyManagerV1,
 };
 
+use crate::app::Rotate;
+
 /// How often a hosted app's own output refreshes, in Hz.
 ///
 /// Just above the panel's own rate, deliberately. The panel commits in 15.9 ms, which
@@ -331,6 +333,17 @@ struct Grab {
     dw: u32,
     dh: u32,
     last_vkb: bool,
+    turn: Rotate,
+    #[cfg(feature = "gpu")]
+    buffers: [Option<Copied>; 2],
+    #[cfg(feature = "gpu")]
+    pending: [Option<ZwlrScreencopyFrameV1>; 2],
+}
+
+#[cfg(feature = "gpu")]
+struct Copied {
+    buffer: wl_buffer::WlBuffer,
+    size: (u32, u32),
 }
 
 /// Shared memory the compositor copies a frame into.
@@ -417,6 +430,33 @@ impl Grab {
         }
         self.queue.dispatch_pending(&mut self.state).map_err(io::Error::other)?;
         Ok(true)
+    }
+
+    /// Read and dispatch whatever the compositor has sent, without waiting.
+    ///
+    /// For the time an app spends in the background, when nothing is being captured.
+    /// The compositor goes on talking to this connection all the same: every output
+    /// is re-moded as apps come and go, and a copy left in flight completes. Left
+    /// unread for minutes, those fill the socket, and the compositor drops a client
+    /// it cannot write to. The app then loses its keys and its picture at once: it
+    /// comes back to the front showing whatever it last drew, and nothing reaches it.
+    fn drain(&mut self) -> io::Result<()> {
+        self.conn.flush().map_err(io::Error::other)?;
+        if let Some(guard) = self.conn.prepare_read() {
+            let mut fd = libc::pollfd {
+                fd: {
+                    use std::os::fd::AsRawFd;
+                    self.conn.as_fd().as_raw_fd()
+                },
+                events: libc::POLLIN,
+                revents: 0,
+            };
+            if unsafe { libc::poll(&mut fd, 1, 0) } > 0 {
+                guard.read().map_err(io::Error::other)?;
+            }
+        }
+        self.queue.dispatch_pending(&mut self.state).map_err(io::Error::other)?;
+        Ok(())
     }
 
     /// Capture as soon as the app draws something new, or give up at `timeout`.
@@ -525,8 +565,24 @@ impl Grab {
         let bgr = matches!(shm.format, wl_shm::Format::Xrgb8888 | wl_shm::Format::Argb8888);
         let src = unsafe { std::slice::from_raw_parts(shm.map, shm.len) };
         self.last_vkb = crate::scale::detect_upstream_vkb_xrgb(src, shm.stride, bgr, self.w, self.h);
+        if self.turn != Rotate::None && self.w == self.dh && self.h == self.dw {
+            crate::scale::turn_from_xrgb(
+                src,
+                shm.stride,
+                bgr,
+                self.w,
+                self.h,
+                crate::pixel::from_bytes_mut(out),
+                self.turn == Rotate::Left,
+            );
+            return;
+        }
         // Letterbox bars are the caller's black, not the last frame's edges.
         out.fill(0);
+        // A turned app that names a size of its own is not the panel transposed, so it
+        // comes through the fit - and the fit has to turn it, or the picture stands
+        // upright inside a frame whose keys and status strip are already turned.
+        let turn = fit_turn(self.turn);
         crate::scale::fit_from_xrgb(
             src,
             shm.stride,
@@ -536,6 +592,7 @@ impl Grab {
             crate::pixel::from_bytes_mut(out),
             self.dw,
             self.dh,
+            turn,
         );
     }
 }
@@ -551,6 +608,11 @@ impl Session {
     /// `SWAYSOCK` is withheld deliberately. An app that could talk to the compositor's
     /// IPC could move itself between outputs, focus another app's workspace or read the
     /// tree, and none of that is an app's business.
+    ///
+    /// `w` by `h` is what the app draws at, and `turn` is which edge of the panel that
+    /// frame's top is. A portrait app draws 144 by 256 with `turn` set, so its output is
+    /// shaped to its own page and the capture is turned on the way to the panel; a
+    /// landscape one passes `Rotate::None` and the two sizes agree.
     #[allow(clippy::too_many_arguments)]
     pub fn attach(
         host_dir: &Path,
@@ -562,6 +624,7 @@ impl Session {
         h: u32,
         env: &[String],
         audio: bool,
+        turn: Rotate,
     ) -> io::Result<Self> {
         let socket = host_dir.join(display);
         let stream = UnixStream::connect(&socket)?;
@@ -703,6 +766,11 @@ impl Session {
             dw: u32::from(crate::PANEL_W),
             dh: u32::from(crate::PANEL_H),
             last_vkb: false,
+            turn,
+            #[cfg(feature = "gpu")]
+            buffers: [None, None],
+            #[cfg(feature = "gpu")]
+            pending: [None, None],
         };
 
         let frames = Arc::new(Frames {
@@ -1021,25 +1089,65 @@ fn read_frames(mut grab: Grab, frames: Arc<Frames>) {
     let mut held_back = 0u32;
     let mut last_scale = crate::scale::current_mode();
     let mut last_theme = crate::theme_choice::current();
+    #[cfg(feature = "gpu")]
+    let mut slot = 0usize;
+    #[cfg(feature = "gpu")]
+    let mut gpu = if std::env::var_os("FLIPCTL_NO_GPU").is_some() {
+        eprintln!("wl: GPU conversion disabled, reading on the CPU");
+        None
+    } else if grab.turn != Rotate::None {
+        eprintln!("wl: portrait app, reading on the CPU to turn its frames");
+        None
+    } else {
+        match crate::gpu::Converter::new(u32::from(crate::PANEL_W), u32::from(crate::PANEL_H)) {
+            Ok(c) => {
+                eprintln!("wl: frames converted on the GPU");
+                Some(c)
+            }
+            Err(e) => {
+                eprintln!("wl: no GPU conversion ({e}), reading on the CPU");
+                None
+            }
+        }
+    };
+    #[cfg(feature = "gpu")]
+    if let Some(converter) = gpu.as_mut() {
+        if let Err(e) = grab.request_copy(converter, slot, Duration::from_millis(120)) {
+            eprintln!("wl: GPU capture unusable ({e}), reading on the CPU");
+            gpu = None;
+        }
+    }
 
     loop {
         if frames.stop.load(Ordering::Acquire) {
             return;
         }
-        let (streaming, once) = {
-            let Ok(mut want) = frames.want.lock() else {
-                return;
-            };
-            while !want.streaming && !want.once && !frames.stop.load(Ordering::Acquire) {
-                let Ok((guard, _)) = frames.woken.wait_timeout(want, Duration::from_millis(200))
+        // Nothing wanted: sleep, but keep reading the connection while asleep (see
+        // `Grab::drain`), or a long stay in the background costs the app its link.
+        let (streaming, once) = loop {
+            {
+                let Ok(mut want) = frames.want.lock() else {
+                    return;
+                };
+                if want.streaming || want.once || frames.stop.load(Ordering::Acquire) {
+                    let asked = (want.streaming, want.once);
+                    want.once = false;
+                    break asked;
+                }
+                let Ok((mut want, _)) = frames.woken.wait_timeout(want, Duration::from_millis(200))
                 else {
                     return;
                 };
-                want = guard;
+                if want.streaming || want.once || frames.stop.load(Ordering::Acquire) {
+                    let asked = (want.streaming, want.once);
+                    want.once = false;
+                    break asked;
+                }
             }
-            let asked = (want.streaming, want.once);
-            want.once = false;
-            asked
+            if let Err(e) = grab.drain() {
+                eprintln!("wl: capture stopped while in the background: {e}");
+                return;
+            }
         };
         if frames.stop.load(Ordering::Acquire) {
             return;
@@ -1350,6 +1458,42 @@ impl Dispatch<wl_registry::WlRegistry, wayland_client::globals::GlobalListConten
     }
 }
 
+/// Which way the fit should turn a capture, if at all.
+///
+/// Separate from the caller so a test can ask it without a compositor: the branch it
+/// guards is the one where a turned app names a size of its own, which a headless test
+/// cannot otherwise reach.
+fn fit_turn(turn: Rotate) -> Option<bool> {
+    match turn {
+        Rotate::None => None,
+        Rotate::Left => Some(true),
+        Rotate::Right => Some(false),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::fit_turn;
+    use crate::Rotate;
+
+    /// The fit has to turn when the app asked for a turn.
+    ///
+    /// This is the branch a turned app with its own `size` takes: it is not the panel
+    /// transposed, so it is fitted rather than turned whole - and a fit that ignored the
+    /// turn left the picture upright inside a turned frame, which is what shipped.
+    #[test]
+    fn a_turned_capture_is_fitted_the_way_it_is_read() {
+        assert_eq!(fit_turn(Rotate::None), None, "a landscape fit turns nothing");
+        assert_eq!(fit_turn(Rotate::Left), Some(true), "left turns one way");
+        assert_eq!(fit_turn(Rotate::Right), Some(false), "right turns the other");
+        assert_ne!(
+            fit_turn(Rotate::Left),
+            fit_turn(Rotate::Right),
+            "the two turns are mirror images, not the same one"
+        );
+    }
+}
+
 impl Dispatch<wl_output::WlOutput, ()> for State {
     fn event(
         state: &mut Self,
@@ -1375,7 +1519,7 @@ delegate_noop!(State: ignore ZwpVirtualKeyboardManagerV1);
 delegate_noop!(State: ignore ZwpVirtualKeyboardV1);
 
 #[cfg(test)]
-mod tests {
+mod cz_keymap_tests {
     use super::{ascii_to_evdev, KEYMAP};
 
     #[test]

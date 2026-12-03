@@ -85,7 +85,7 @@
   "flipctl": {
     "repo": "flipperdevices/flipctl-slint",
     "branch": "dev",
-    "commit": "258e19a1ead6e32f27c89f272d6ec92be986ad61",
+    "commit": "b069ab15d8268dc5363061997f3e5ffa99dfa45e",
     "synced_prefixes": [
       "crates/flipper-tokens/",
       "crates/flipper-ui/",

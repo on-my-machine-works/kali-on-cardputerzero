@@ -316,6 +316,7 @@ impl KmsSink {
         self.active.is_none()
     }
 
+    /// Open the card as its DRM master, waiting for at most `limit`.
     fn open_as_master(path: &Path, limit: Duration) -> std::io::Result<Card> {
         let began = Instant::now();
         let mut waited = false;

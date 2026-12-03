@@ -37,18 +37,21 @@
 pub use flipper_ui::key::FlipperKey;
 pub use flipper_ui::platform::Touch;
 pub use flipper_ui::status::{Status, StatusSource};
-pub use flipper_ui::Ethernet;
-pub use flipper_ui::{apply_slint_palette, dropdown, font, keyboard, paint, pixel, theme, theme_choice};
+pub use flipper_ui::{
+    apply_slint_palette, dropdown, font, keyboard, paint, pixel, theme, theme_choice, Ethernet,
+    Rotate,
+};
 
 pub mod app;
 pub mod ask;
 pub mod port;
+pub mod portrait;
 #[cfg(feature = "render")]
 pub mod render;
 pub use app::{
     choice, gauge, heading, item, pair, redraw, rule, text, App, Item, Page, Row, Text, Ui,
 };
-pub use ask::{claim, type_text, Typing};
+pub use ask::{claim, home, leave, type_text, Typing};
 pub use port::device_port_name;
 
 /// Physical keyboard and touchpad sources for hosted apps.
@@ -103,25 +106,113 @@ pub fn picture(surface: &paint::Surface) -> slint::Image {
     slint::Image::from_rgb8(buffer)
 }
 
+/// A row icon from 14 lines of 14 characters, `#` where it is drawn. Only its shape
+/// counts: the row colours it, black or inverted.
+pub fn icon(rows: &[&str; 14]) -> slint::Image {
+    let mut buffer = slint::SharedPixelBuffer::<slint::Rgba8Pixel>::new(14, 14);
+    for (i, px) in buffer.make_mut_slice().iter_mut().enumerate() {
+        let on = rows[i / 14].as_bytes().get(i % 14) == Some(&b'#');
+        *px = slint::Rgba8Pixel { r: 0, g: 0, b: 0, a: if on { 255 } else { 0 } };
+    }
+    slint::Image::from_rgba8(buffer)
+}
+
+/// The pixels of `surface` that `keep` picks, transparent elsewhere: what a canvas puts
+/// over the status bar with [`Page::over_status`].
+pub fn overlay(surface: &paint::Surface, keep: impl Fn(u16, u16) -> bool) -> slint::Image {
+    let (w, h) = (surface.width(), surface.height());
+    let mut buffer = slint::SharedPixelBuffer::<slint::Rgba8Pixel>::new(u32::from(w), u32::from(h));
+    for (i, (px, grey)) in buffer.make_mut_slice().iter_mut().zip(surface.pixels()).enumerate() {
+        let (x, y) = ((i % usize::from(w)) as u16, (i / usize::from(w)) as u16);
+        let a = if keep(x, y) { 255 } else { 0 };
+        let (r, g, b) = grey.to_rgb8();
+        *px = slint::Rgba8Pixel { r, g, b, a };
+    }
+    slint::Image::from_rgba8(buffer)
+}
+
+/// The keys inside a soft key's press flash, and whether the finger is still on them.
+///
+/// A soft key is shown pressed for `PRESS_FLASH_MS` before it acts, so a tap shorter than the
+/// flash leaves its release queued behind a press that has not happened yet - told the other
+/// way round, a press-and-hold app is keyed with the button already up. And the panel repeats
+/// a held key, so a flash is armed once per press and not once per event: a second timer would
+/// act after the first had already handed its release over.
+///
+/// Both key paths keep the same queue - [`attach`] and [`app::Driver`](crate::app::Driver) -
+/// so neither has its own idea of when a press begins and ends.
+#[derive(Default)]
+pub(crate) struct Flashes {
+    keys: Vec<(Key, bool)>,
+}
+
+impl Flashes {
+    /// The key is going down; `true` when this press should arm a flash.
+    ///
+    /// A key already inside one is the panel repeating a held key, or a second tap, and either
+    /// way it is the same press: it only puts the finger back down.
+    pub fn down(&mut self, key: Key) -> bool {
+        match self.keys.iter_mut().find(|(k, _)| *k == key) {
+            Some(entry) => {
+                entry.1 = true;
+                false
+            }
+            None => {
+                self.keys.push((key, true));
+                true
+            }
+        }
+    }
+
+    /// The key came up; `true` when it was inside a flash, so its release waits for the press.
+    pub fn up(&mut self, key: Key) -> bool {
+        match self.keys.iter_mut().find(|(k, _)| *k == key) {
+            Some(entry) => {
+                entry.1 = false;
+                true
+            }
+            None => false,
+        }
+    }
+
+    /// The flash fired; `true` when the finger had gone, so the release is due now.
+    pub fn gone(&mut self, key: Key) -> bool {
+        match self.keys.iter().position(|(k, _)| *k == key) {
+            Some(i) => !self.keys.remove(i).1,
+            None => false,
+        }
+    }
+}
+
 /// The keys and the status bar, wired to a page of the app's own.
 ///
 /// What [`attach!`] does, for the closures it makes from the app's generated types:
 /// the status bar polled every second, Left and Right lit while held, a soft key shown
-/// pressed for `press_flash_ms` before `handler` sees it, and Escape closing when the
-/// handler leaves it. Keep the result: dropping it stops the status poll.
+/// pressed for `press_flash_ms` before `handler` sees it, and Escape and Back doing
+/// what [`unused`] says when the handler leaves them, with Escape taken to be Close:
+/// the page labels its own keys, so one that means something else by it handles it.
+/// Keep the result: dropping it stops the status poll.
 pub fn attach(
     set_slot: impl Fn(i32) + 'static,
     set_arrow: impl Fn(i32) + 'static,
     set_status: impl Fn(&Status) + 'static,
     bind: impl FnOnce(Box<dyn Fn(&str, bool)>),
     handler: impl FnMut(Key) -> bool + 'static,
+    released: impl FnMut(Key) + 'static,
 ) -> Attached {
     use std::cell::RefCell;
     use std::rc::Rc;
     let act = Rc::new(RefCell::new(handler));
+    // A key coming back up. A press is the whole event for a menu, but not for a button that
+    // means something while it is held: push-to-talk is down for exactly as long as the person
+    // is speaking. Until this existed the app was never told the finger had gone, and a
+    // toggle could not stand in for it - the panel repeats a held key, so a toggle flips the
+    // link on and off for as long as the button is held.
+    let up = Rc::new(RefCell::new(released));
+    let flashes = Rc::new(RefCell::new(Flashes::default()));
     let act = move |key: Key| {
-        if !(act.borrow_mut())(key) && key == Key::Escape {
-            let _ = slint::quit_event_loop();
+        if !(act.borrow_mut())(key) {
+            unused(key, CLOSE);
         }
     };
     let set_slot = Rc::new(set_slot);
@@ -135,6 +226,11 @@ pub fn attach(
             });
         }
         if !down {
+            // A key still inside its flash has not acted yet, so its release waits for the
+            // press; every other key is told at once.
+            if !flashes.borrow_mut().up(key) {
+                (up.borrow_mut())(key);
+            }
             return;
         }
         let Some(slot) = key.soft_slot() else {
@@ -142,14 +238,42 @@ pub fn attach(
             return;
         };
         set_slot(slot as i32);
-        let (set_slot, act) = (set_slot.clone(), act.clone());
+        // One press, one flash: a repeat is the same press and arms nothing.
+        if !flashes.borrow_mut().down(key) {
+            return;
+        }
+        let (set_slot, act, up, flashes) =
+            (set_slot.clone(), act.clone(), up.clone(), flashes.clone());
         let flash = std::time::Duration::from_millis(theme::timing::PRESS_FLASH_MS as u64);
         slint::Timer::single_shot(flash, move || {
             set_slot(-1);
             act(key);
+            // A finger that has already gone is told now, after the press it belongs to; one
+            // still on the key is told when it comes up, on the path above.
+            if flashes.borrow_mut().gone(key) {
+                (up.borrow_mut())(key);
+            }
         });
     }));
     Attached { _status: poll_status(set_status) }
+}
+
+/// The label that makes an unused Escape close the app.
+pub const CLOSE: &str = "Close";
+
+/// What Escape and Back do when the app has not used them, `escape` being what the
+/// Escape key is labelled: Escape closes the app when that is [`CLOSE`], and otherwise
+/// sends it to the background with flipctl showing its home screen. Back, with no step
+/// left to go back, sends it to the background. Any other key does nothing.
+pub fn unused(key: Key, escape: &str) {
+    match key {
+        Key::Escape if escape == CLOSE => {
+            let _ = slint::quit_event_loop();
+        }
+        Key::Escape => home(),
+        Key::Back => leave(),
+        _ => {}
+    }
 }
 
 /// What [`attach`] keeps running for the app.
@@ -177,7 +301,10 @@ pub(crate) fn poll_status(set: impl Fn(&Status) + 'static) -> slint::Timer {
 /// `PanelStatus` so Rust can reach them.
 #[macro_export]
 macro_rules! attach {
-    ($ui:expr, $status:ident, $keys:ident, $handler:expr) => {{
+    ($ui:expr, $status:ident, $keys:ident, $handler:expr) => {
+        $crate::attach!($ui, $status, $keys, $handler, |_key| {})
+    };
+    ($ui:expr, $status:ident, $keys:ident, $handler:expr, $released:expr) => {{
         let ui = $ui;
         let (slot, arrow, status, bind) = (ui.as_weak(), ui.as_weak(), ui.as_weak(), ui.as_weak());
         $crate::attach(
@@ -202,6 +329,7 @@ macro_rules! attach {
                 }
             },
             $handler,
+            $released,
         )
     }};
 }
@@ -274,7 +402,7 @@ macro_rules! pages {
                                     tag: shared(&i.tag),
                                     status: shared(bar.as_ref().map_or(&i.status, |b| &b.text)),
                                     icon: 0,
-                                    picture: slint::Image::default(),
+                                    picture: i.icon.clone().unwrap_or_default(),
                                     frames: 1,
                                     chevrons: i.chevrons,
                                     dim: i.dim,
@@ -300,8 +428,16 @@ macro_rules! pages {
                     self.page.set_total(total as i32);
                     self.page.set_log_offset(offset as i32);
                 }
-                fn set_canvas(&self, picture: &slint::Image, texts: &[$crate::Text]) {
+                fn set_canvas(
+                    &self,
+                    picture: &slint::Image,
+                    texts: &[$crate::Text],
+                    dim: u8,
+                    over: Option<&slint::Image>,
+                ) {
                     self.page.set_picture(picture.clone());
+                    self.page.set_status_scrim(f32::from(dim) / 255.0);
+                    self.page.set_overlay(over.cloned().unwrap_or_default());
                     self.texts.set_vec(
                         texts
                             .iter()

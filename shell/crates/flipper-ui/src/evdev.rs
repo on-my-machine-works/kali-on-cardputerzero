@@ -99,6 +99,10 @@ impl EvdevSource {
             ));
         }
 
+        // Deliberately opened without EVIOCGRAB: `72-seat-cardputer-czctl.rules`
+        // already isolates TCA8418 from tty1/Sway, and shared non-exclusive reads
+        // let `czctl` watch `Hold Esc` rescue while `raw_keyboard` / `/dev/fb_lcd`
+        // child apps read the 46-key keypad directly.
         let mut seen_rdev = Vec::new();
         let mut devices = Vec::new();
         for (path, is_tca8418) in candidates {
@@ -741,6 +745,7 @@ impl TouchpadSource {
     }
 }
 
+/// `O_NONBLOCK`, without taking a dependency on libc for one constant.
 const fn libc_o_nonblock() -> i32 {
     0o4000
 }
