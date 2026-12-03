@@ -49,7 +49,7 @@ Every part of the system fits the handheld screen, thumb keyboard, and hardware 
 
 If your device is already running Stock CardputerZero OS, you can install **Kali Cyberdeck** over Wi-Fi with no computer or SD card reader. You can **keep Stock OS and Dual-Boot** (32 GB+ microSD recommended, with one-button OS switching and easy removal later) or **replace Stock OS completely** (16 GB+ microSD):
 
-1. **From the CardputerZero AppStore**: open **`STORE`**, press **`5`** (*Share Code*), enter **`KALI`**, and press **`Enter`**.
+1. From the [CardputerZero AppStore](https://cardputer.cc/#/apps/KALI): Open `STORE`, press `5` (`Share Code`), enter `KALI`, and press `Enter`.
 2. **Or from the built-in `CLI` app**:
    ```bash
    curl -fsSLO https://github.com/on-my-machine-works/kali-on-cardputerzero/releases/latest/download/kali-cyberdeck-installer-arm64.deb

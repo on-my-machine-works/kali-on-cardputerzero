@@ -15,10 +15,11 @@ Install **[Kali Linux Cyberdeck Edition](https://github.com/on-my-machine-works/
 
 ## Install on Stock CardputerZero OS
 
-### Option A — CardputerZero AppStore (Share Code: `KALI`)
+### Option A: CardputerZero AppStore (Share Code: `KALI`)
+View the store page at [cardputer.cc/#/apps/KALI](https://cardputer.cc/#/apps/KALI), or install on the device:
 1. Connect to Wi-Fi in Stock OS (`SETTING -> Wi-Fi`).
-2. Open **`STORE`**, press **`5`** (*Share Code*), type **`KALI`**, and press **`Enter`**.
-3. Open **`Kali Cyberdeck`** from the home screen.
+2. Open `STORE`, press `5` (`Share Code`), type `KALI`, and press `Enter`.
+3. Open `Kali Cyberdeck` from the home screen.
 
 ### Option B — Two Commands in the `CLI` App
 Open **`CLI`** on Stock CardputerZero OS and run:
