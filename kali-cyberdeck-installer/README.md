@@ -37,7 +37,7 @@ sudo apt install ./kali-cyberdeck-installer-arm64.deb
   1. Downloads the latest Kali Cyberdeck image (resuming automatically if Wi-Fi drops) and checks its digital signature and checksum.
   2. Restarts once into a small helper screen in memory to resize the SD card safely and write Kali into its own partition with a live progress bar.
 - **Easy switching between systems**:
-  - **From Kali**: Open **`Menu -> Apps -> Tools -> Boot Stock OS`** (or run `sudo cz-boot-stock`).
+  - **From Kali**: Open **`Menu -> Apps -> System -> Boot Stock OS`** (or run `sudo cz-boot-stock`).
   - **From Stock OS**: Open **`Kali Cyberdeck`** and press **`[7] BOOT`**.
 - **Remove Kali anytime**: Pick **`Remove Kali & Reclaim SD`** inside the app on Stock OS to delete Kali and give 100% of your SD card space back to Stock OS right away without rebooting.
 

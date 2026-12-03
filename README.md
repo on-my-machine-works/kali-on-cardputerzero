@@ -4,7 +4,7 @@
 [![Image Release](https://github.com/on-my-machine-works/kali-on-cardputerzero/actions/workflows/build.yml/badge.svg)](https://github.com/on-my-machine-works/kali-on-cardputerzero/actions/workflows/build.yml)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 
-Cyberdeck Edition brings together the best of three worlds: **[Kali Linux](https://www.kali.org/)**'s full `arm64` security toolset, the handheld Linux UI foundation from **[Flipper One](https://docs.flipper.net/one)** ([`flipctl-slint`](https://github.com/flipperdevices/flipctl-slint)), and **[M5Stack CardputerZero](https://docs.m5stack.com/en/core/Cardputer-Zero)**'s pocket hardware (Cardputer Zero, Raspberry Pi Compute Module Zero Lite / `RP3A0`, 512 MB LPDDR2, hardware rev `v5`).
+Cyberdeck Edition brings together the best of three worlds: **[Kali Linux](https://www.kali.org/)**'s full `arm64` security toolset, the handheld Linux UI foundation from **[Flipper One](https://docs.flipper.net/one)** ([`flipctl-slint`](https://github.com/flipperdevices/flipctl-slint)), and **[M5Stack CardputerZero](https://docs.m5stack.com/en/CardputerZero)**'s pocket hardware (Cardputer Zero, Raspberry Pi Compute Module Zero Lite / `RP3A0`, 512 MB LPDDR2, hardware rev `v5`).
 
 **Why this exists:** While looking forward to Flipper One, pairing its handheld UI ideas with full Kali Linux on the CardputerZero hardware I already carry turned out to be a great fit, turning three separate ecosystems into one pocket cyberdeck.
 
@@ -235,7 +235,7 @@ cz-badusb --menu
 
 ### Wireless, Monitor Mode & Kali Toolsets
 
-- **Onboard `wlan0` (2.4 GHz)**: join networks from `Idle -> [4] WiFi`, `nmtui`, or `nmcli dev wifi connect "<SSID>" password "<PASS>"`.
+- **Onboard `wlan0` (2.4 GHz)**: join networks from `Idle -> [4] WiFi` (including **`Scan Wi-Fi QR code`** via the 30 FPS `IMX219` camera viewfinder and **`Share Wi-Fi QR`** for saved profiles), `nmtui`, or `nmcli dev wifi connect "<SSID>" password "<PASS>"`.
 - **External USB Wi-Fi Monitor/Injection (`wlan1`)**: plug a supported adapter (`RTL8812AU`/`RTL8821AU` via [`rtl8812au`](https://github.com/aircrack-ng/rtl8812au) `88XXau.ko`, `MT7612U`, `AR9271`) into USB-A and open `Wi-Fi Recon` or run `sudo monstart` / `sudo wifite` / `sudo monstop`.
 - **Kali Metapackages & [`zero2zero`](https://github.com/on-my-machine-works/zero2zero) (`cz-kali-pkgs`)**:
   ```bash
@@ -291,13 +291,13 @@ Board support combines [Raspberry Pi Linux](https://github.com/raspberrypi/linux
 | **SoC & Boot** | Raspberry Pi CM0 Lite (`RP3A0` / `BCM2837`, Cortex-A53 `arm64`, 512 MB LPDDR2) | `bcm2710-rpi-cm0.dtb`, `raspi-firmware`, Linux `6.18.39+rpt-rpi-v8` (`apt-mark hold`), `zstd` ZRAM (75%) | `ext4` (`noatime`), `cz-firstboot-resize`, SSH host keygen, strict ARMv8.0 LSE gate |
 | **1.9" IPS LCD** | `ST7789v3` `320x170` RGB565 on SPI0 CS0 (`GPIO25` DC) + `M5IOE1` PWM3 backlight | `panel-mipi-dbi-m.ko`, `st7789v_m5stack.ko`, `pwm_bl_m5stack.ko`, `cardputerzero,st7789v_lcd.bin`, `fb_load.service` | `czctl` DRM/KMS shell + headless `sway` Wayland host + `/dev/fb_lcd` (`cz-term`, `APPLaunch`), `fbcon=map:99` |
 | **HDMI Output** | VideoCore IV KMS (`vc4-kms-v3d,cma-64`) | `vc4`, `zz-cardputerzero-hdmi-display.rules`, `91-cz-hdmi-hotplug.rules` | On-demand Sway Wayland desktop & `:5900` VNC (`cz-hdmi-hotplug`, `cz-desktop-ctl`), `VT2`-`VT6` consoles |
-| **46-Key Keypad + LEDs** | `TCA8418` (`0x34` I2C1, IRQ `GPIO27`) + Caps/Fn/Tab LEDs on `M5IOE1` | `tca8418_keypad_m5stack.ko` (`cardputerzero-v5-overlay.dtbo`) | Isolated on `seat1` (`72-seat-cardputer-czctl.rules`, Xorg `Ignore`), `tty1` masked, `/dev/uinput` Web KVM |
+| **46-Key Keypad + LEDs** | `TCA8418` (`0x34` I2C1, IRQ `GPIO27`) + Caps/Fn/Tab LEDs on `M5IOE1` | `tca8418_keypad_m5stack.ko` (`cardputerzero-v5-overlay.dtbo`) | Isolated on `seat1` (`72-seat-cardputer-czctl.rules`), `tty1` masked, `/dev/uinput` Web KVM & desktop input |
 | **Audio** | Everest `ES8389` (`0x10` I2C1 + I2S), 1W speaker (`GPIO24`), mic, 3.5mm jack detect (`GPIO17`) | `es8389_m5stack.ko`, `simple-amplifier.ko`, `cardputerzero-audio.ko` | PipeWire + WirePlumber + RTKit (ES8389 prioritized over HDMI) |
-| **Onboard Wi-Fi** | `BCM43439` / `CYW4343A2` SDIO (`wlan0`, 2.4 GHz) | `brcmfmac` + CM0 `cyfmac43439-sdio.txt` (`boardflags3=0x04000000`, `nexmon` excluded) | `NetworkManager`, `czctl` Wi-Fi UI, `Wi-Fi Recon` |
+| **Onboard Wi-Fi** | `BCM43439` / `CYW4343A2` SDIO (`wlan0`, 2.4 GHz) | `brcmfmac` + CM0 `cyfmac43439-sdio.txt` (`boardflags3=0x04000000`, `nexmon` excluded) | `NetworkManager`, `czctl` Wi-Fi UI (30 FPS QR scan & profile QR share), `Wi-Fi Recon` |
 | **USB Wireless** | USB-A Host / USB-C OTG (`wlan1`) | Patched `realtek-rtl88xxau-dkms` (`88XXau.ko` on Linux 6.18, USB hotplug) + `atheros` / `mediatek` / `realtek` firmware | `Wi-Fi Recon`, `monstart` / `monstop`, `aircrack-ng`, `wifite`, `hcxdumptool`, `kismet`, `bettercap` |
 | **Bluetooth 5.0** | `BCM4343A2` HCI UART (`/dev/serial1` -> `ttyAMA0`) | `BCM4343A2.raspberrypi,0-compute-module.hcd`, `pi-bluetooth` (`btuart` / `hciuart.service`) | `bluez` (`AutoEnable=false` at boot), `Bluetooth & BLE`, `BT/USB HID Pad` (BLE HID over GATT) |
-| **CSI Camera** | Sony `IMX219` 8 MP (`dtoverlay=imx219`, `camera_auto_detect=0`) | `imx219`, `unicam`, `/dev/dma_heap/vidbuf_cached` (`60-dma-heap.rules`) | SONAME-matched `/opt/rpi-libcamera` (`libcamera.so.0.7` + `ipa_rpi_vc4.so`) + `/dev/fb_lcd` `camera_app` wrapper |
-| **Battery & Power** | TI `BQ27220` (`0x55` I2C1) / `ETA6965` + power-fail shutdown (`GPIO6`) | `bq27xxx_battery.ko`, `bq27xxx_battery_i2c.ko` (`bq27220_v5.dtbo`), `powerfail_suo.ko`, `i2c-dev` | `/sys/class/power_supply/`, `czctl` Battery Info, `cz-hw-status` |
+| **CSI Camera** | Sony `IMX219` 8 MP (`dtoverlay=imx219`, `camera_auto_detect=0`) | `imx219`, `unicam`, `/dev/dma_heap/vidbuf_cached` (`60-dma-heap.rules`) | SONAME-matched `/opt/rpi-libcamera` (`libcamera.so.0.8` + `ipa_rpi_vc4.so`), 30 FPS `cz-qr-scan` (`libzbar`), `/dev/fb_lcd` `camera_app` wrapper |
+| **Battery & Power** | TI `BQ27220` (`0x55` I2C1) / `ETA6965` + `M5IOE1` (`8 s` hold-up, `GPIO6` IRQ) | `bq27xxx_battery.ko`, `bq27xxx_battery_i2c.ko` (`bq27220_v5.dtbo`), hardened `powerfail_suo.ko` (`150 ms` debounce + synchronous sync & R/O remount), `i2c-dev` | `/sys/class/power_supply/`, `czctl` Battery Info, `cz-hw-status` |
 | **IMU + Mag** | Bosch `BMI270` (`0x68` I2C1) + `BMM150` | `bmi270_core.ko`, `bmi270_i2c.ko`, `bmc150_magn.ko`, `bmc150_magn_bmi270.ko`, `bmi270-init-data.fw` | `/sys/bus/iio/devices/iio:device*`, M5 `Compass` |
 | **RTC** | Epson `RX8130CE` (`0x32` I2C1) | `rtc-ds1307` (`epson,rx8130`), udev `hwclock --hctosys` at boot | `/dev/rtc0` (`hwclock -r` / `hwclock -w`) |
 | **Infrared** | IR TX (`GPIO12`) + IR RX (`GPIO13`) | `gpio-ir-tx` & `gpio-ir` (`/dev/lirc0`, `/dev/lirc1`, group `video`) | `IR Arsenal` (LIRC TX/RX + `~/ir/tv-universal.ir`), `ir-ctl`, M5 `IR Remote` & `IR Chat` |
@@ -355,7 +355,7 @@ make -C kali-cyberdeck-installer check
 - [`kali-cyberdeck-installer/`](kali-cyberdeck-installer/): CardputerZero Store app (`share_code: KALI`) that installs or dual-boots Kali Cyberdeck Edition right from Stock CardputerZero OS with no PC.
 - [`shell/`](shell/): slimmed Rust and Slint workspace building two binaries: `czctl` (shell, `:8899` Web KVM, headless `sway` Wayland host, and Flipper App Store client) and `kali-usb-deck` (unified 9-app Wayland deck).
 - [`overlays/`](overlays/): 9 Wayland `.fap.sh` app launchers (`apps/`), Kali Desktop configs (`desktop/`), BadUSB `.duck` & IR `.ir` payloads (`payloads/`), Ed25519 OTA public key (`ota/ota-pub.pem`), `umtprd.conf` (`etc/umtprd/`), and systemd services & udev rules (`systemd/`).
-- [`src/`](src/): `320x170` C utilities (`cz-term.c` ProFont terminal, `cz-term80.c`, `cz-sysmon.c`) and `libcz_fb_lcd.c` framebuffer shim.
+- [`src/`](src/): `320x170` C/C++ utilities (`cz-term.c` ProFont terminal, `cz-term80.c`, `cz-sysmon.c`, `cz-qr-scan.cpp` 30 FPS `libcamera` + `ZBar` QR scanner), `libcz_fb_lcd.c` framebuffer shim, and `powerfail_suo.c` synchronous power-switch cutoff driver.
 - [`scripts/`](scripts/): Cortex-A53 shell builder (`build-cz-shell.sh`), signed OTA bundle builder (`build-ota-bundle.sh`), upstream lockfile resolver (`resolve-upstream.py` + `upstream.lock.json`), `APPLaunch` return-card helper (`configure-kali-launcher.py`), splash & wallpaper generators (`gen-kali-splash.py`, `gen-kali-wallpaper.py`), live SSH deployer (`deploy-live.sh`), and on-device tools (`cz-ota`, `cz-stealth`, `cz-cap-uart`, `cz-ui-mode`, `cz-usb-gadget`, `cz-flipper-gadget`, `cz-badusb`, `cz-kali-menu`, `cz-kali-pkgs`, `cz-hdmi-hotplug`, `cz-desktop-ctl`, `cz-tiling-tutorial`, `cz-hw-status`).
 
 ## Shout-Out
