@@ -26,6 +26,12 @@ fn main() -> ExitCode {
     if args.first().map(String::as_str) == Some("open") {
         return open_bundle(args.get(1).map(String::as_str));
     }
+    if args.first().map(String::as_str) == Some("reload") {
+        return match flipper_ui::ipc::send(&flipper_ui::ipc::Request::Reload) {
+            flipper_ui::ipc::Reply::Ok(_) => ExitCode::SUCCESS,
+            _ => ExitCode::from(1),
+        };
+    }
     if args.first().map(String::as_str) == Some("sd-modes") {
         return sd_modes();
     }
@@ -166,10 +172,12 @@ Kali Cyberdeck Shell for M5Stack CardputerZero (320x170 RGB565 + :8899 Web KVM)
 
 usage: czctl [--panel [--kms-device PATH]] [--png PATH]
        czctl open FILE
+       czctl reload
        czctl sd-modes
        czctl sim-sel [physical|esim]
 
   open FILE      put an AppImage or bundle on the panel through the running czctl
+  reload         refresh managed Web KVM, Stealth, theme, and desktop state immediately
   sd-modes       what the SD card supports and has selected: speeds, power
                  limit, current, command system. Asks the card with CMD6 in
                  check mode, which needs root
@@ -5595,7 +5603,6 @@ fn panel(
     let mut last_stealth_shown = flipper_ui::leds::cz::stealth_enabled();
     let mut was_desktop_live = flipper_ui::desktop::socket_live();
     let mut last_vnc_shown = flipper_ui::desktop::vnc_mode();
-    let mut desktop_watch_tick = Instant::now();
     let mut sensor_poll = Instant::now();
     let mut link_poll = Instant::now();
     // The charger's power reading, polled only while the idle screen is up: every
@@ -5614,6 +5621,8 @@ fn panel(
             None
         }
     };
+    let mut cfg_watch = flipper_ui::xdg::ConfigWatch::new();
+    let mut cfg_dirty = false;
 
     // The bundles in the user's Apps folder. Re-read whenever the Apps screen opens,
     // so a file copied onto the device shows up without restarting this. Discovery
@@ -6614,6 +6623,12 @@ fn panel(
                     req.ok("flipctl");
                     continue;
                 }
+                flipper_ui::ipc::Request::Reload => {
+                    kvm_sync_now = true;
+                    cfg_dirty = true;
+                    req.ok("reloaded");
+                    continue;
+                }
                 flipper_ui::ipc::Request::Open(path) => path,
                 flipper_ui::ipc::Request::Keyboard { title, text, pid } => {
                     // Over the app that asked, and only while it is the one in front:
@@ -7383,6 +7398,14 @@ fn panel(
         // an older instance still shutting down, and the endpoint carries the two
         // keys the compositor reserves for us, so keep trying rather than running on
         // half deaf.
+        let fs_changed = cfg_watch.poll_changed();
+        if fs_changed {
+            cfg_dirty = true;
+        }
+        if cfg_dirty {
+            flipper_ui::theme_choice::load();
+            flipper_ui::scale::load_mode();
+        }
         #[cfg(feature = "remote")]
         if remote.is_some() {
             if web.is_none() && rebind.elapsed() >= Duration::from_secs(5) {
@@ -7396,26 +7419,21 @@ fn panel(
                     web = Some(view);
                 }
             }
-        } else if kvm_sync_now || rebind.elapsed() >= Duration::from_secs(3) {
-            let try_usb = !kvm_sync_now;
-            kvm_sync_now = false;
-            rebind = Instant::now();
-            sync_managed_web_kvm(&mut web, &mut active_kvm_cfg, &assets_dir, &peer, try_usb);
-            if web.is_none() {
-                app_frame_seen.clear();
-            }
-            let stealth_now = flipper_ui::leds::cz::stealth_enabled();
-            if stealth_now != last_stealth_shown {
-                last_stealth_shown = stealth_now;
-                link_scroll = apply_idle(&screen, &idle, link_scroll);
-                if screen.get_screen() == Screen::Menu {
-                    demo::apply_menu(&screen, stack.last().unwrap().0, &net_now);
+        } else {
+            let need_usb_upgrade = active_kvm_cfg.as_ref().is_some_and(|(m, _, cnt)| {
+                *m == flipper_ui::leds::cz::WebKvmMode::Usb && *cnt < 2
+            }) && rebind.elapsed() >= Duration::from_secs(5);
+            if kvm_sync_now || fs_changed || need_usb_upgrade {
+                let try_usb = need_usb_upgrade && !kvm_sync_now && !fs_changed;
+                kvm_sync_now = false;
+                rebind = Instant::now();
+                sync_managed_web_kvm(&mut web, &mut active_kvm_cfg, &assets_dir, &peer, try_usb);
+                if web.is_none() {
+                    app_frame_seen.clear();
                 }
             }
         }
-        #[cfg(not(feature = "remote"))]
-        if rebind.elapsed() >= Duration::from_secs(3) {
-            rebind = Instant::now();
+        if cfg_dirty {
             let stealth_now = flipper_ui::leds::cz::stealth_enabled();
             if stealth_now != last_stealth_shown {
                 last_stealth_shown = stealth_now;
@@ -11605,8 +11623,8 @@ fn panel(
             last_auto = Instant::now();
         }
 
-        if desktop_watch_tick.elapsed() >= Duration::from_millis(1000) {
-            desktop_watch_tick = Instant::now();
+        if cfg_dirty {
+            cfg_dirty = false;
             let now_live = flipper_ui::desktop::socket_live();
             let now_vnc = flipper_ui::desktop::vnc_mode();
             if now_live != was_desktop_live || now_vnc != last_vnc_shown {

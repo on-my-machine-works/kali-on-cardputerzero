@@ -136,6 +136,79 @@ pub fn cz_bin(name: &str) -> Option<PathBuf> {
     None
 }
 
+/// Non-blocking Linux `inotify` watcher for XDG config, runtime socket, and `/etc/default` updates.
+pub struct ConfigWatch {
+    fd: i32,
+}
+
+impl ConfigWatch {
+    pub fn new() -> Self {
+        let base = config_dir();
+        let _ = std::fs::create_dir_all(base.join("czctl"));
+        let _ = std::fs::create_dir_all(base.join("flipctl"));
+        let rt = runtime_dir();
+        Self::watch_dirs(&[
+            base.join("czctl"),
+            base.join("flipctl"),
+            rt,
+            PathBuf::from("/etc/default"),
+        ])
+    }
+
+    pub fn watch_dirs(dirs: &[PathBuf]) -> Self {
+        let fd = unsafe { libc::inotify_init1(libc::IN_NONBLOCK | libc::IN_CLOEXEC) };
+        if fd >= 0 {
+            let mask = libc::IN_CLOSE_WRITE
+                | libc::IN_MOVED_TO
+                | libc::IN_CREATE
+                | libc::IN_DELETE
+                | libc::IN_ATTRIB;
+            for dir in dirs {
+                if let Ok(cstr) = std::ffi::CString::new(dir.as_os_str().as_encoded_bytes()) {
+                    unsafe {
+                        libc::inotify_add_watch(fd, cstr.as_ptr(), mask);
+                    }
+                }
+            }
+        }
+        Self { fd }
+    }
+
+    /// Drain all queued `inotify` events; returns `true` if any watched file changed.
+    pub fn poll_changed(&mut self) -> bool {
+        if self.fd < 0 {
+            return false;
+        }
+        let mut changed = false;
+        let mut buf = [0u8; 1024];
+        loop {
+            let n = unsafe { libc::read(self.fd, buf.as_mut_ptr().cast(), buf.len()) };
+            if n > 0 {
+                changed = true;
+            } else {
+                break;
+            }
+        }
+        changed
+    }
+}
+
+impl Default for ConfigWatch {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl Drop for ConfigWatch {
+    fn drop(&mut self) {
+        if self.fd >= 0 {
+            unsafe {
+                libc::close(self.fd);
+            }
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -147,5 +220,18 @@ mod tests {
         let rt = czctl_runtime_dir();
         assert!(rt.ends_with("czctl"));
         assert!(rt.is_dir());
+    }
+
+    #[test]
+    fn inotify_config_watch_reports_writes_without_polling() {
+        let td = std::env::temp_dir().join(format!("cz-inotify-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&td);
+        std::fs::create_dir_all(&td).unwrap();
+        let mut watch = ConfigWatch::watch_dirs(std::slice::from_ref(&td));
+        assert!(!watch.poll_changed());
+        std::fs::write(td.join("web_kvm_mode"), "usb\n").unwrap();
+        assert!(watch.poll_changed());
+        assert!(!watch.poll_changed());
+        let _ = std::fs::remove_dir_all(&td);
     }
 }

@@ -63,6 +63,14 @@ vnc_mode() {
     esac
 }
 
+notify_czctl() {
+    if [[ "$(id -u)" -eq 0 ]]; then
+        run_as_kali env XDG_RUNTIME_DIR=/run/user/1000 /usr/bin/czctl reload >/dev/null 2>&1 || true
+    else
+        XDG_RUNTIME_DIR="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}" /usr/bin/czctl reload >/dev/null 2>&1 || true
+    fi
+}
+
 set_vnc_mode() {
     local m="$1"
     install -d -m 0755 -o 1000 -g 1000 "$CFG_DIR"
@@ -70,20 +78,21 @@ set_vnc_mode() {
     chown 1000:1000 "$VNC_MODE_FILE" 2>/dev/null || true
 
     if [[ "$(id -u)" -eq 0 ]]; then
-        /usr/local/bin/cz-hdmi-hotplug sync || true
+        /usr/bin/cz-hdmi-hotplug sync || true
         if [[ "$m" == "off" ]]; then
             systemctl stop cz-desktop-vnc.service 2>/dev/null || true
         else
             systemctl restart cz-desktop-vnc.service 2>/dev/null || true
         fi
     else
-        sudo -n /usr/local/bin/cz-hdmi-hotplug sync || true
+        sudo -n /usr/bin/cz-hdmi-hotplug sync || true
         if [[ "$m" == "off" ]]; then
             sudo -n systemctl stop cz-desktop-vnc.service 2>/dev/null || true
         else
             sudo -n systemctl restart cz-desktop-vnc.service 2>/dev/null || true
         fi
     fi
+    notify_czctl
 }
 
 find_sink_ids() {
@@ -117,6 +126,7 @@ write_audio_state() {
     local kind="${1:-speaker}"
     printf "%s\n" "$kind" > "$AUDIO_STATE_FILE" 2>/dev/null || true
     chmod 0644 "$AUDIO_STATE_FILE" 2>/dev/null || true
+    notify_czctl
 }
 
 cmd="${1:-status}"
@@ -178,7 +188,7 @@ case "$cmd" in
         ;;
 
     launch-tutorial)
-        sway_exec exec "/usr/local/bin/cz-tiling-tutorial" || exec /usr/local/bin/cz-tiling-tutorial
+        sway_exec exec "/usr/bin/cz-tiling-tutorial" || exec /usr/bin/cz-tiling-tutorial
         ;;
 
     screenshot)
@@ -313,7 +323,7 @@ VNCEOF
         [[ -S "$SOCK_LINK" ]] && active="active"
         printf "Desktop Sway : %s\n" "$active"
         printf "VNC Mode     : %s\n" "$(vnc_mode)"
-        printf "Audio Sink   : %s\n" "$(/usr/local/bin/cz-desktop-ctl audio-status)"
+        printf "Audio Sink   : %s\n" "$(/usr/bin/cz-desktop-ctl audio-status)"
         ;;
 
     *)

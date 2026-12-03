@@ -59,9 +59,7 @@ const MAX_LINE: usize = 4096;
 /// The user's runtime directory, or where systemd puts it when the environment does
 /// not say.
 pub(crate) fn runtime_dir() -> PathBuf {
-    std::env::var_os("XDG_RUNTIME_DIR")
-        .map(PathBuf::from)
-        .unwrap_or_else(|| PathBuf::from(format!("/run/user/{}", unsafe { libc::getuid() })))
+    crate::xdg::runtime_dir()
 }
 
 pub fn socket_path() -> PathBuf {
@@ -73,6 +71,8 @@ pub fn socket_path() -> PathBuf {
 pub enum Request {
     /// Is a flipctl listening.
     Ping,
+    /// Reload managed configuration and status badges immediately.
+    Reload,
     /// Put this bundle on the panel.
     Open(PathBuf),
     /// Type some text for the app `pid` belongs to. HTTP only, so answered with
@@ -96,6 +96,7 @@ pub fn parse(line: &str) -> Result<Request, String> {
     }
     match line.split_once(' ') {
         None if line == "ping" => Ok(Request::Ping),
+        None if line == "reload" => Ok(Request::Reload),
         Some(("open", path)) if Path::new(path.trim()).is_absolute() => {
             Ok(Request::Open(PathBuf::from(path.trim())))
         }
@@ -358,6 +359,7 @@ pub fn send_to(path: &Path, request: &Request) -> Reply {
     let _ = stream.set_read_timeout(Some(Duration::from_secs(5)));
     let line = match request {
         Request::Ping => "ping".to_string(),
+        Request::Reload => "reload".to_string(),
         Request::Open(path) => format!("open {}", path.display()),
         Request::Keyboard { .. } | Request::Leave { .. } | Request::ScreenRecord { .. } => {
             return Reply::Refused("not a line request".into());

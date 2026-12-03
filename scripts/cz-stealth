@@ -98,6 +98,16 @@ apply_firewall() {
     fi
 }
 
+notify_czctl() {
+    for sock in /run/user/*/flipctl.sock; do
+        [[ -S "$sock" ]] || continue
+        local rt_dir uid_num
+        rt_dir="$(dirname "$sock")"
+        uid_num="$(basename "$rt_dir")"
+        sudo -u "#$uid_num" XDG_RUNTIME_DIR="$rt_dir" /usr/bin/czctl reload >/dev/null 2>&1 || true
+    done
+}
+
 enable_stealth() {
     ensure_base_privacy
     cat > "$CONF_FILE" <<'EOF'
@@ -115,6 +125,7 @@ EOF
     sysctl -qw net.ipv6.conf.default.use_tempaddr=2 2>/dev/null || true
     apply_firewall
     nmcli general reload 2>/dev/null || true
+    notify_czctl
     echo "Stealth Mode: ON (inbound Wi-Fi/Ethernet dropped, ping silent, random association MAC armed)"
 }
 
@@ -128,6 +139,7 @@ EOF
     sysctl -qw net.ipv4.icmp_echo_ignore_all=0 2>/dev/null || true
     flush_firewall
     nmcli general reload 2>/dev/null || true
+    notify_czctl
     echo "Stealth Mode: OFF (normal LAN/Wi-Fi inbound access restored; USB-C usb0 always allowed)"
 }
 
