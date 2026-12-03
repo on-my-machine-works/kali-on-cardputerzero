@@ -95,10 +95,18 @@
       "ci/"
     ],
     "excluded_paths": [
+      "bin/flipctl/src/cz/",
       "ci/cross.Dockerfile",
       "crates/flipper-ui/examples/wl_probe.rs",
       "crates/flipper-ui/src/boot.rs",
       "crates/flipper-ui/src/boot_menu.rs",
+      "crates/flipper-ui/src/cz_hw.rs",
+      "crates/flipper-ui/src/desktop.rs",
+      "crates/flipper-ui/src/m5.rs",
+      "crates/flipper-ui/src/theme_choice.rs",
+      "crates/flipper-ui/src/uinput.rs",
+      "crates/flipper-ui/src/wifi_qr.rs",
+      "crates/flipper-ui/src/xdg.rs",
       "crates/flipper-ui/ui/boot.slint",
       "crates/flipper-ui/tests/detail.rs",
       "crates/flipper-ui/tests/wifi.rs",

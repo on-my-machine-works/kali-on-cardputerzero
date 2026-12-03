@@ -136,6 +136,13 @@ pub fn cz_bin(name: &str) -> Option<PathBuf> {
     None
 }
 
+/// Resolve an OS helper binary path as a `String`, defaulting to `/usr/bin/<name>`.
+pub fn cz_bin_str(name: &str) -> String {
+    cz_bin(name)
+        .map(|p| p.to_string_lossy().into_owned())
+        .unwrap_or_else(|| format!("/usr/bin/{name}"))
+}
+
 /// Non-blocking Linux `inotify` watcher for XDG config, runtime socket, and `/etc/default` updates.
 pub struct ConfigWatch {
     fd: i32,

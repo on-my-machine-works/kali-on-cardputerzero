@@ -321,14 +321,15 @@ unit=$(systemctl list-units --state=active --no-legend --plain 'usb-*gadget.serv
 [ -e $STATE ] || echo "$unit" > $STATE
 systemctl stop 'serial-getty@flipserial*.service' 2>/dev/null || true
 [ -z "$unit" ] || systemctl stop "$unit"
-if [ -x /usr/local/bin/cz-flipper-gadget ]; then
+cz_gadget=$(command -v cz-flipper-gadget 2>/dev/null || echo /usr/bin/cz-flipper-gadget)
+if [ -x "$cz_gadget" ]; then
     cz_udc=$(cat /sys/kernel/config/usb_gadget/kali_cz/UDC 2>/dev/null || true)
     if [ -n "$cz_udc" ]; then
         cz_mode=net
         [ -e /sys/kernel/config/usb_gadget/kali_cz/configs/c.1/hid.usb0 ] && cz_mode=combo
         [ -e /sys/kernel/config/usb_gadget/kali_cz/configs/c.1/ffs.mtp ] && cz_mode=mtp
         [ -e "$STATE.cz" ] || echo "$cz_mode" > "$STATE.cz"
-        /usr/local/bin/cz-flipper-gadget off >/dev/null 2>&1 || true
+        "$cz_gadget" off >/dev/null 2>&1 || true
     fi
     if [ ! -e "$STATE.mux" ]; then
         prev_mux=$(cat /sys/class/leds/ext_usb_gpio_fun/brightness 2>/dev/null || echo 0)
@@ -347,10 +348,11 @@ done
 const GADGET_START: &str = r#"
 unit=$(cat $STATE 2>/dev/null || true)
 rm -f $STATE
-if [ -f "$STATE.cz" ] && [ -x /usr/local/bin/cz-flipper-gadget ]; then
+cz_gadget=$(command -v cz-flipper-gadget 2>/dev/null || echo /usr/bin/cz-flipper-gadget)
+if [ -f "$STATE.cz" ] && [ -x "$cz_gadget" ]; then
     cz_prev=$(cat "$STATE.cz" 2>/dev/null || true)
     rm -f "$STATE.cz" "$STATE.mux"
-    [ -z "$cz_prev" ] || /usr/local/bin/cz-flipper-gadget "$cz_prev" >/dev/null 2>&1 &
+    [ -z "$cz_prev" ] || "$cz_gadget" "$cz_prev" >/dev/null 2>&1 &
 elif [ -f "$STATE.mux" ]; then
     read -r prev_mux prev_5v < "$STATE.mux" || true
     rm -f "$STATE.mux"

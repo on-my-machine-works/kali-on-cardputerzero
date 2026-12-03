@@ -1,0 +1,138 @@
+//! CardputerZero-specific extensions for `czctl` (`flipctl`), isolated from
+//! upstream `flipctl-slint` event-loop code so 3-way merges stay clean.
+
+#[cfg(feature = "slint")]
+pub mod desktop_hud;
+#[cfg(feature = "slint")]
+pub mod direct_kbd;
+#[cfg(all(feature = "device", feature = "slint"))]
+pub mod fb_handoff;
+#[cfg(feature = "slint")]
+pub mod menus;
+#[cfg(feature = "slint")]
+pub mod wifi_qr_ui;
+
+/// CardputerZero hardware, XDG inotify watcher, and Web KVM runtime state held by `panel()`.
+#[cfg(all(feature = "device", feature = "slint"))]
+pub struct CzState {
+    pub uinput: Option<flipper_ui::uinput::UinputInjector>,
+    pub desktop_hid: Option<flipper_ui::uinput::DesktopHidInjector>,
+    #[cfg(feature = "remote")]
+    pub active_kvm_cfg: Option<(flipper_ui::leds::cz::WebKvmMode, String, usize)>,
+    #[cfg(feature = "remote")]
+    pub kvm_sync_now: bool,
+    pub last_stealth_shown: bool,
+    pub was_desktop_live: bool,
+    pub last_vnc_shown: &'static str,
+    pub cfg_watch: flipper_ui::xdg::ConfigWatch,
+    pub cfg_dirty: bool,
+    pub lcd_asleep: bool,
+    pub was_lcd_asleep: bool,
+}
+
+#[cfg(all(feature = "device", feature = "slint"))]
+impl CzState {
+    pub fn new(headless: bool, wayland: bool) -> Self {
+        let uinput = if headless || wayland {
+            None
+        } else {
+            flipper_ui::uinput::UinputInjector::open()
+                .map_err(|e| eprintln!("uinput         unavailable: {e}"))
+                .ok()
+        };
+        let desktop_hid = if headless || wayland {
+            None
+        } else {
+            flipper_ui::uinput::DesktopHidInjector::open()
+                .map_err(|e| eprintln!("desktop-hid    unavailable: {e}"))
+                .ok()
+        };
+        Self {
+            uinput,
+            desktop_hid,
+            #[cfg(feature = "remote")]
+            active_kvm_cfg: None,
+            #[cfg(feature = "remote")]
+            kvm_sync_now: false,
+            last_stealth_shown: flipper_ui::leds::cz::stealth_enabled(),
+            was_desktop_live: flipper_ui::desktop::socket_live(),
+            last_vnc_shown: flipper_ui::desktop::vnc_mode(),
+            cfg_watch: flipper_ui::xdg::ConfigWatch::new(),
+            cfg_dirty: false,
+            lcd_asleep: false,
+            was_lcd_asleep: false,
+        }
+    }
+}
+
+#[cfg(feature = "remote")]
+pub fn sync_managed_web_kvm(
+    web: &mut Option<flipper_ui::remote::RemoteView>,
+    active_cfg: &mut Option<(flipper_ui::leds::cz::WebKvmMode, String, usize)>,
+    assets_dir: &std::path::Path,
+    peer: &Option<String>,
+    try_usb_upgrade: bool,
+) {
+    use flipper_ui::leds::cz::{self, WebKvmMode};
+    use flipper_ui::remote::{AuthConfig, RemoteView};
+
+    let raw_mode = cz::web_kvm_mode();
+    let stealth = cz::stealth_enabled();
+    let effective = match raw_mode {
+        WebKvmMode::Off => WebKvmMode::Off,
+        WebKvmMode::Lan if stealth => WebKvmMode::Off,
+        other => other,
+    };
+
+    if effective == WebKvmMode::Off {
+        if web.is_some() {
+            *web = None;
+            eprintln!("remote view    disabled (mode={} stealth={})", raw_mode.as_str(), stealth);
+        }
+        *active_cfg = None;
+        return;
+    }
+
+    let pin = cz::web_kvm_pin();
+    let need_rebind = match active_cfg.as_ref() {
+        None => true,
+        Some((cur_mode, cur_pin, bound_cnt)) => {
+            if *cur_mode != effective || *cur_pin != pin || web.is_none() {
+                true
+            } else if try_usb_upgrade && effective == WebKvmMode::Usb && *bound_cnt < 2 {
+                std::net::TcpListener::bind("10.55.0.1:8899").is_ok()
+            } else {
+                false
+            }
+        }
+    };
+
+    if !need_rebind {
+        return;
+    }
+
+    *web = None;
+    let (addrs, usb_only): (&[&str], bool) = match effective {
+        WebKvmMode::Usb => (&["127.0.0.1:8899", "10.55.0.1:8899"], true),
+        WebKvmMode::Lan => (&["[::]:8899"], false),
+        WebKvmMode::Off => unreachable!(),
+    };
+    let auth = AuthConfig::new(pin.clone(), usb_only);
+    match RemoteView::bind_secured(addrs, assets_dir.to_path_buf(), peer.clone(), Some(auth)) {
+        Ok(view) => {
+            let cnt = view.bound_count();
+            eprintln!(
+                "remote view    http://{}/ (mode={}, pin-protected, {} listener(s))",
+                view.addr(),
+                effective.as_str(),
+                cnt
+            );
+            *active_cfg = Some((effective, pin, cnt));
+            *web = Some(view);
+        }
+        Err(e) => {
+            eprintln!("remote view    not serving ({}) yet: {e}", effective.as_str());
+            *active_cfg = None;
+        }
+    }
+}

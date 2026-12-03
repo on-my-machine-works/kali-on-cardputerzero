@@ -68,15 +68,17 @@ impl App for NetMatrix {
                 true
             }
             Key::Power => {
+                let bin = flipctl_app::xdg::cz_bin_str("cz-flipper-gadget");
                 let _ = Command::new("sudo")
-                    .args(["-n", "/usr/local/bin/cz-flipper-gadget", "net"])
+                    .args(["-n", &bin, "net"])
                     .status();
                 self.refresh();
                 true
             }
             Key::Edit => {
+                let bin = flipctl_app::xdg::cz_bin_str("cz-flipper-gadget");
                 let _ = Command::new("sudo")
-                    .args(["-n", "/usr/local/bin/cz-flipper-gadget", "combo"])
+                    .args(["-n", &bin, "combo"])
                     .status();
                 self.refresh();
                 true

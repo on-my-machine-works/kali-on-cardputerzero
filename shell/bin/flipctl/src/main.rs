@@ -210,520 +210,9 @@ Switches read from the environment, all off unless set:
   FLIPCTL_PERFLOG   the per-second cost of hosting an app and of taking cards
   FLIPCTL_FRAMELOG  how much of a captured frame is not black, every tenth one";
 
+mod cz;
 #[cfg(feature = "slint")]
-mod demo {
-    use std::path::Path;
-
-    use flipper_ui::leds::cz;
-    use flipper_ui::ui::{ListItem, Root};
-
-    pub fn labels(list: &[&str]) -> slint::ModelRc<slint::SharedString> {
-        slint::ModelRc::new(slint::VecModel::from(
-            list.iter().map(|s| slint::SharedString::from(*s)).collect::<Vec<_>>(),
-        ))
-    }
-
-    pub fn build() -> Root {
-        use slint::ComponentHandle as _;
-        let screen = Root::new().expect("create Root");
-        let choice = flipper_ui::theme_choice::load();
-        flipper_ui::apply_slint_palette!(
-            screen.global::<flipper_ui::ui::FlipperTheme>(),
-            choice.palette()
-        );
-        apply_menu(&screen, &MAIN, &flipper_ui::net::Net::default());
-        screen.set_real_frame(true);
-        screen.set_idle_buttons(labels(&IDLE_LABELS));
-        screen.set_menu_buttons(labels(&SOFT_LABELS));
-        screen
-    }
-
-    pub fn chevrons_of(status: &str) -> (i32, String) {
-        if status == "< ON >" || status == "< OFF >" {
-            return (1, status.trim_matches(['<', '>', ' ']).to_string());
-        }
-        let inner = status
-            .strip_prefix('<')
-            .and_then(|s| s.strip_suffix('>'))
-            .map(str::trim)
-            .filter(|s| !s.is_empty());
-        match inner {
-            Some(v) => (2, v.to_string()),
-            None => (0, status.to_string()),
-        }
-    }
-
-    pub fn crumb(stack: &[(&'static Menu, i32, i32)], leaf: &str) -> String {
-        let mut parts: Vec<&str> =
-            stack.iter().map(|(m, _, _)| m.title).filter(|t| !t.is_empty()).collect();
-        parts.push(leaf);
-        format!("> {}", parts.join(" > "))
-    }
-
-    pub fn can_host_apps() -> bool {
-        #[cfg(feature = "wayland")]
-        {
-            flipper_ui::sway::available()
-        }
-        #[cfg(not(feature = "wayland"))]
-        {
-            false
-        }
-    }
-
-    /// The rows of `menu` this machine has: everything, less what it cannot do.
-    pub fn rows(menu: &'static Menu) -> Vec<&'static Row> {
-        let modems = || modem_entries().len();
-        menu.rows
-            .iter()
-            .filter(|r| match r.act {
-                Act::Detail(Detail::Profile) => flipper_ui::profile_update::available(),
-                Act::Apps | Act::Manager | Act::HostApp(_) => can_host_apps(),
-                Act::FbApp { check_bin: Some(p), .. }
-                    if Path::new("/usr/share/APPLaunch").exists() =>
-                {
-                    Path::new(p).exists()
-                }
-                Act::Detail(Detail::Modem) => !modem_entries().is_empty() && !flipper_ui::mm::modems().is_empty(),
-                _ => true,
-            })
-            .flat_map(|r| {
-                std::iter::repeat_n(r, if matches!(r.stat, Stat::Modem) { modems() } else { 1 })
-            })
-            .collect()
-    }
-
-    /// The Network menu's `5G Modem` entries, from what ModemManager last said.
-    ///
-    /// Held between calls: `rows` asks on every pass of the render loop, and each
-    /// answer is a copy of every modem and a walk of /sys/class/rfkill. Worked out
-    /// again when ModemManager says something new, and otherwise once a second for
-    /// the radio switch, as the status bar reads sysfs.
-    pub fn modem_entries() -> Vec<flipper_ui::modem::Entry> {
-        type Held = Option<(u64, std::time::Instant, Vec<flipper_ui::modem::Entry>)>;
-        thread_local! {
-            static HELD: std::cell::RefCell<Held> = const { std::cell::RefCell::new(None) };
-        }
-        let generation = flipper_ui::mm::generation();
-        HELD.with_borrow_mut(|held| match held {
-            Some((at, read, entries))
-                if *at == generation && read.elapsed() < std::time::Duration::from_secs(1) =>
-            {
-                entries.clone()
-            }
-            _ => {
-                let entries = flipper_ui::modem::entries(
-                    &flipper_ui::mm::modems(),
-                    flipper_ui::mm::m2_blocked(),
-                );
-                *held = Some((generation, std::time::Instant::now(), entries.clone()));
-                entries
-            }
-        })
-    }
-
-    /// Which modem the `5G Modem` row at `selected` opens: the entry's port name,
-    /// or empty when there is no modem. Counted among the `5G Modem` rows above it,
-    /// the same order `apply_menu` names them in.
-    pub fn modem_key(visible: &[&'static Row], selected: i32) -> String {
-        let nth = visible
-            .iter()
-            .take(selected.max(0) as usize)
-            .filter(|r| matches!(r.stat, Stat::Modem))
-            .count();
-        modem_entries().get(nth).map(|e| e.key.clone()).unwrap_or_default()
-    }
-
-    pub fn apply_menu(screen: &Root, menu: &'static Menu, net: &flipper_ui::net::Net) {
-        let modems = modem_entries();
-        let mut nth_modem = 0;
-        let items: Vec<ListItem> = rows(menu)
-            .iter()
-            .map(|r| {
-                // A menu row is a place, not an app: nothing runs it, so the tag is
-                // empty, except on a `5G Modem` entry among several, where it says
-                // which port the modem is in.
-                let (tag, status) = if matches!(r.stat, Stat::Modem) {
-                    nth_modem += 1;
-                    let (tag, status) = modems
-                        .get(nth_modem - 1)
-                        .map(|e| (e.tag.clone(), e.status.clone()))
-                        .unwrap_or_default();
-                    // Airplane Mode is what blocks the row, so it says that first.
-                    (tag, if net.airplane { "Airplane Mode".into() } else { status })
-                } else {
-                    (String::new(), row_status(&r.stat, net))
-                };
-                let (chevrons, value) = chevrons_of(&status);
-                let (at_start, at_end) = row_ends(&r.stat);
-                ListItem {
-                    label: r.label.into(),
-                    tag: tag.as_str().into(),
-                    status: status.as_str().into(),
-                    icon: r.icon,
-                    picture: Default::default(),
-                    frames: r.frames,
-                    chevrons,
-                    value: value.as_str().into(),
-                    at_start,
-                    at_end,
-                    dim: false,
-                    bar: false,
-                    bar_fill: 0.0,
-                    bar_text_x: 0.0,
-                }
-            })
-            .collect();
-        screen.set_total(items.len() as i32);
-        screen.set_items(slint::ModelRc::new(slint::VecModel::from(items)));
-        screen.set_breadcrumb(
-            if menu.title.is_empty() { String::new() } else { format!("> {}", menu.title) }
-                .as_str()
-                .into(),
-        );
-    }
-
-    /// Idle dashboard softkeys aligned 1:1 over physical keys `4`, `5`, `6`, `7`, `8`:
-    ///   [4] Wi-Fi  [5] Menu  [6] Term (Flipper 45x14)  [7] SysMon  [8] Kali Arsenal
-    pub const IDLE_LABELS: [&str; 5] = ["WiFi", "Menu", "Term", "SysMon", "Kali"];
-
-    #[allow(dead_code)]
-    pub enum Act {
-        Sub(&'static Menu),
-        Airplane,
-        /// Flip debug mode, which shows Testing in the main menu and Reinstall
-        /// FlipperOS under Settings. Saved, so it survives a reboot.
-        DebugMode,
-        /// The app list, which this binary discovers at startup rather than
-        /// declaring in the table.
-        Apps,
-        Manager,
-        HostApp(&'static str),
-        Reboot,
-        Shutdown,
-        Detail(Detail),
-        Wifi,
-        Theme,
-        AppScale,
-        Backlight,
-        LcdTimeout,
-        LockScreen,
-        Audio,
-        Rail(cz::Rail),
-        UsbGadget,
-        HdmiMode,
-        DesktopInput,
-        DesktopVnc,
-        DesktopWs,
-        DesktopLayout,
-        DesktopAudioSink,
-        DesktopRes,
-        DesktopLaunch(&'static str),
-        Stealth,
-        WebKvm,
-        CapUart,
-        FbApp {
-            prog: &'static str,
-            args: &'static [&'static str],
-            check_bin: Option<&'static str>,
-        },
-        Nothing,
-    }
-
-    #[derive(Copy, Clone, PartialEq, Eq, Debug)]
-    pub enum Detail {
-        System,
-        Desktop,
-        Ethernet,
-        Routing,
-        Disk,
-        Battery,
-        Modem,
-        Profile,
-        Revisions,
-    }
-
-    impl Detail {
-        pub fn title(self) -> &'static str {
-            match self {
-                Detail::System => "System info",
-                Detail::Desktop => "Desktop info",
-                Detail::Ethernet => "Ethernet",
-                Detail::Routing => "Routing info",
-                Detail::Disk => "Disk info",
-                Detail::Battery => "Battery info",
-                Detail::Profile => "Update Kali CZ",
-                Detail::Modem => "5G Modem",
-                Detail::Revisions => "Software Revisions",
-            }
-        }
-    }
-
-    #[allow(dead_code)]
-    pub enum Stat {
-        None,
-        Airplane,
-        Wifi,
-        Theme,
-        AppScale,
-        Backlight,
-        LcdTimeout,
-        Audio,
-        Bluetooth,
-        Rail(cz::Rail),
-        UsbGadget,
-        HdmiMode,
-        DesktopMain,
-        DesktopVnc,
-        DesktopWs,
-        DesktopLayout,
-        DesktopAudioSink,
-        DesktopRes,
-        Stealth,
-        WebKvm,
-        CapUart,
-        Ethernet,
-        Modem,
-        DebugMode,
-    }
-
-    pub struct Row {
-        pub label: &'static str,
-        pub icon: i32,
-        pub frames: i32,
-        pub stat: Stat,
-        pub act: Act,
-    }
-
-    pub struct Menu {
-        pub title: &'static str,
-        pub rows: &'static [Row],
-    }
-
-    /// Menu icon indices wired in `flipper-ui/ui/list.slint`:
-    ///   1: desktop_computer (14x14)    12: wifi (14x14)
-    ///   2: flipper_os (14x14)          13: ethernet (14x14)
-    ///   3: apps_animated (9f)          14: folder (14x14)
-    ///   4: files_animated (10f)        15: cpu_15px (15x15)
-    ///   5: network_animated (10f)      16: minimal / >_ term (14x14)
-    ///   6: testing_animated (9f)       17: router (14x14)
-    ///   7: settings_animated (10f)     18: sdcard (14x14)
-    ///   8: desktop (14x14)             19: no_graphics_14px (14x14)
-    ///   9: airplane_mode_animated(10f) 20: power_usage (14x15)
-    ///  10: info_icon (14x14)           21: media (14x14)
-    ///  11: modem_5g / radio (14x14)    22: system (14x14)
-    #[rustfmt::skip]
-    pub static KALI: Menu = Menu {
-        title: "Kali Arsenal",
-        rows: &[
-            Row { label: "Terminal (Zsh)", icon: 16, frames: 1, stat: Stat::None, act: Act::FbApp { prog: "/usr/bin/cz-flipper-term", args: &[], check_bin: None } },
-            Row { label: "USB Arsenal", icon: 13, frames: 1, stat: Stat::UsbGadget, act: Act::HostApp("usb-arsenal") },
-            Row { label: "Wi-Fi Recon", icon: 12, frames: 1, stat: Stat::None, act: Act::HostApp("wifi-recon") },
-            Row { label: "Bluetooth & BLE", icon: 11, frames: 1, stat: Stat::Bluetooth, act: Act::HostApp("bt-arsenal") },
-            Row { label: "IR Arsenal", icon: 11, frames: 1, stat: Stat::None, act: Act::HostApp("ir-arsenal") },
-            Row { label: "Net Matrix", icon: 5, frames: 10, stat: Stat::None, act: Act::HostApp("net-matrix") },
-            Row { label: "LAN Recon", icon: 17, frames: 1, stat: Stat::None, act: Act::HostApp("lan-scan") },
-            Row { label: "Packet Capture", icon: 13, frames: 1, stat: Stat::None, act: Act::HostApp("pkt-sniff") },
-            Row { label: "System Monitor", icon: 20, frames: 1, stat: Stat::None, act: Act::HostApp("sysmon") },
-            Row { label: "Kali QuickMenu", icon: 6, frames: 9, stat: Stat::None, act: Act::FbApp { prog: "/usr/bin/cz-flipper-term", args: &["/usr/local/bin/cz-kali-menu"], check_bin: None } },
-            Row { label: "BadUSB & ISOs", icon: 18, frames: 1, stat: Stat::None, act: Act::FbApp { prog: "/usr/bin/cz-flipper-term", args: &["/usr/local/bin/cz-badusb", "--menu"], check_bin: None } },
-            Row { label: "Kali Packages", icon: 4, frames: 10, stat: Stat::None, act: Act::FbApp { prog: "/usr/bin/cz-flipper-term", args: &["/usr/local/bin/cz-kali-pkgs"], check_bin: None } },
-            Row { label: "Term 80x24 (Dense)", icon: 16, frames: 1, stat: Stat::None, act: Act::FbApp { prog: "/usr/bin/cz-flipper-term", args: &["--80"], check_bin: None } },
-        ],
-    };
-
-    #[rustfmt::skip]
-    pub static HARDWARE: Menu = Menu {
-        title: "Cardputer HW",
-        rows: &[
-            Row { label: "Audio Volume", icon: 21, frames: 1, stat: Stat::Audio, act: Act::Audio },
-            Row { label: "LCD Backlight", icon: 8, frames: 1, stat: Stat::Backlight, act: Act::Backlight },
-            Row { label: "LCD Timeout", icon: 8, frames: 1, stat: Stat::LcdTimeout, act: Act::LcdTimeout },
-            Row { label: "USB OTG Gadget", icon: 13, frames: 1, stat: Stat::UsbGadget, act: Act::UsbGadget },
-            Row { label: "HDMI Desktop", icon: 1, frames: 1, stat: Stat::HdmiMode, act: Act::HdmiMode },
-            Row { label: "EXT 5V Rail", icon: 20, frames: 1, stat: Stat::Rail(cz::Rail::Ext5v), act: Act::Rail(cz::Rail::Ext5v) },
-            Row { label: "Grove 5V Out", icon: 20, frames: 1, stat: Stat::Rail(cz::Rail::Grove5v), act: Act::Rail(cz::Rail::Grove5v) },
-            Row { label: "Grove Pin Mode", icon: 15, frames: 1, stat: Stat::Rail(cz::Rail::GroveMode), act: Act::Rail(cz::Rail::GroveMode) },
-            Row { label: "USB-C OTG Mux", icon: 13, frames: 1, stat: Stat::Rail(cz::Rail::UsbMux), act: Act::Rail(cz::Rail::UsbMux) },
-            Row { label: "14P Cap UART", icon: 11, frames: 1, stat: Stat::CapUart, act: Act::CapUart },
-        ],
-    };
-
-    #[rustfmt::skip]
-    pub static NETWORK: Menu = Menu {
-        title: "Network",
-        rows: &[
-            Row { label: "Stealth mode", icon: 19, frames: 1, stat: Stat::Stealth, act: Act::Stealth },
-            Row { label: "Web KVM (:8899)", icon: 1, frames: 1, stat: Stat::WebKvm, act: Act::WebKvm },
-            Row { label: "Airplane mode", icon: 9, frames: 10, stat: Stat::Airplane, act: Act::Airplane },
-            Row { label: "Wi-Fi", icon: 12, frames: 1, stat: Stat::Wifi, act: Act::Wifi },
-            Row { label: "Bluetooth", icon: 11, frames: 1, stat: Stat::Bluetooth, act: Act::HostApp("bt-arsenal") },
-            Row { label: "Ethernet / OTG", icon: 13, frames: 1, stat: Stat::Ethernet, act: Act::Detail(Detail::Ethernet) },
-            Row { label: "5G Modem", icon: 11, frames: 1, stat: Stat::Modem, act: Act::Detail(Detail::Modem) },
-            Row { label: "Routing info", icon: 17, frames: 1, stat: Stat::None, act: Act::Detail(Detail::Routing) },
-            Row { label: "USB OTG Gadget", icon: 13, frames: 1, stat: Stat::UsbGadget, act: Act::UsbGadget },
-        ],
-    };
-
-    #[rustfmt::skip]
-    pub static DESKTOP: Menu = Menu {
-        title: "Kali Desktop",
-        rows: &[
-            Row { label: "Input (Kbd + Mouse)", icon: 1, frames: 1, stat: Stat::None, act: Act::DesktopInput },
-            Row { label: "Desktop info", icon: 10, frames: 1, stat: Stat::None, act: Act::Detail(Detail::Desktop) },
-            Row { label: "Desktop Mode", icon: 8, frames: 1, stat: Stat::HdmiMode, act: Act::HdmiMode },
-            Row { label: "Remote VNC (:5900)", icon: 17, frames: 1, stat: Stat::DesktopVnc, act: Act::DesktopVnc },
-            Row { label: "Workspace", icon: 14, frames: 1, stat: Stat::DesktopWs, act: Act::DesktopWs },
-            Row { label: "Window Layout", icon: 8, frames: 1, stat: Stat::DesktopLayout, act: Act::DesktopLayout },
-            Row { label: "Audio Output", icon: 21, frames: 1, stat: Stat::DesktopAudioSink, act: Act::DesktopAudioSink },
-            Row { label: "Display Mode", icon: 8, frames: 1, stat: Stat::DesktopRes, act: Act::DesktopRes },
-            Row { label: "Open Terminal", icon: 16, frames: 1, stat: Stat::None, act: Act::DesktopLaunch("launch-term") },
-            Row { label: "Open App Menu", icon: 3, frames: 9, stat: Stat::None, act: Act::DesktopLaunch("launch-menu") },
-            Row { label: "Open Web Browser", icon: 5, frames: 10, stat: Stat::None, act: Act::DesktopLaunch("launch-browser") },
-            Row { label: "Tiling Tutorial", icon: 10, frames: 1, stat: Stat::None, act: Act::DesktopLaunch("launch-tutorial") },
-        ],
-    };
-
-    pub fn is_card_menu(menu: &'static Menu) -> bool {
-        std::ptr::eq(menu, &KALI)
-            || std::ptr::eq(menu, &DESKTOP)
-            || std::ptr::eq(menu, &HARDWARE)
-            || std::ptr::eq(menu, &NETWORK)
-            || std::ptr::eq(menu, &SETTINGS)
-    }
-
-    pub fn card_menu(title: &str) -> Option<&'static Menu> {
-        [&KALI, &DESKTOP, &HARDWARE, &NETWORK, &SETTINGS]
-            .into_iter()
-            .find(|menu| menu.title == title)
-    }
-
-    #[rustfmt::skip]
-    pub static SETTINGS: Menu = Menu {
-        title: "Settings",
-        rows: &[
-            Row { label: "UI Theme", icon: 22, frames: 1, stat: Stat::Theme, act: Act::Theme },
-            Row { label: "App Scaling", icon: 22, frames: 1, stat: Stat::AppScale, act: Act::AppScale },
-            Row { label: "Update Kali CZ", icon: 2, frames: 1, stat: Stat::None, act: Act::Detail(Detail::Profile) },
-            Row { label: "App Manager", icon: 4, frames: 10, stat: Stat::None, act: Act::Manager },
-            Row { label: "System info", icon: 10, frames: 1, stat: Stat::None, act: Act::Detail(Detail::System) },
-            Row { label: "Battery info", icon: 20, frames: 1, stat: Stat::None, act: Act::Detail(Detail::Battery) },
-            Row { label: "Disk info", icon: 18, frames: 1, stat: Stat::None, act: Act::Detail(Detail::Disk) },
-            Row { label: "Audio Volume", icon: 21, frames: 1, stat: Stat::Audio, act: Act::Audio },
-            Row { label: "LCD Backlight", icon: 8, frames: 1, stat: Stat::Backlight, act: Act::Backlight },
-            Row { label: "LCD Timeout", icon: 8, frames: 1, stat: Stat::LcdTimeout, act: Act::LcdTimeout },
-            Row { label: "Lock Screen", icon: 19, frames: 1, stat: Stat::None, act: Act::LockScreen },
-            Row { label: "Stealth mode", icon: 19, frames: 1, stat: Stat::Stealth, act: Act::Stealth },
-            Row { label: "Web KVM (:8899)", icon: 1, frames: 1, stat: Stat::WebKvm, act: Act::WebKvm },
-            Row { label: "HDMI Desktop", icon: 8, frames: 1, stat: Stat::HdmiMode, act: Act::HdmiMode },
-            Row { label: "USB OTG Gadget", icon: 13, frames: 1, stat: Stat::UsbGadget, act: Act::UsbGadget },
-            Row { label: "Open M5 Launcher", icon: 2, frames: 1, stat: Stat::None, act: Act::FbApp { prog: "/usr/share/APPLaunch/bin/M5CardputerZero-APPLaunch", args: &[], check_bin: Some("/usr/share/APPLaunch/bin/M5CardputerZero-APPLaunch") } },
-            Row { label: "Reboot", icon: 20, frames: 1, stat: Stat::None, act: Act::Reboot },
-            Row { label: "Shutdown", icon: 20, frames: 1, stat: Stat::None, act: Act::Shutdown },
-        ],
-    };
-
-    /// Main menu combining Kali Linux (primary), Kali Desktop, CardputerZero HW, unified Apps, and Settings.
-    #[rustfmt::skip]
-    pub static MAIN: Menu = Menu {
-        title: "",
-        rows: &[
-            Row { label: "Kali Arsenal", icon: 6, frames: 9, stat: Stat::None, act: Act::Sub(&KALI) },
-            Row { label: "Kali Desktop", icon: 8, frames: 1, stat: Stat::DesktopMain, act: Act::Sub(&DESKTOP) },
-            Row { label: "Cardputer HW", icon: 15, frames: 1, stat: Stat::None, act: Act::Sub(&HARDWARE) },
-            Row { label: "Network", icon: 5, frames: 10, stat: Stat::None, act: Act::Sub(&NETWORK) },
-            Row { label: "Apps", icon: 3, frames: 9, stat: Stat::None, act: Act::Apps },
-            Row { label: "M5 Launcher", icon: 2, frames: 1, stat: Stat::None, act: Act::FbApp { prog: "/usr/share/APPLaunch/bin/M5CardputerZero-APPLaunch", args: &[], check_bin: Some("/usr/share/APPLaunch/bin/M5CardputerZero-APPLaunch") } },
-            Row { label: "Settings", icon: 7, frames: 10, stat: Stat::None, act: Act::Sub(&SETTINGS) },
-        ],
-    };
-
-    pub fn row_status(stat: &Stat, net: &flipper_ui::net::Net) -> String {
-        match stat {
-            Stat::None => String::new(),
-            Stat::Airplane => if net.airplane { "< ON >" } else { "< OFF >" }.into(),
-            Stat::DebugMode => {
-                if flipper_ui::settings::debug_mode() { "< ON >" } else { "< OFF >" }.into()
-            }
-            Stat::Ethernet => match flipper_ui::status::ethernet() {
-                flipper_ui::Ethernet::Real => "Connected".into(),
-                flipper_ui::Ethernet::Usb => "Connected (USB)".into(),
-                flipper_ui::Ethernet::Down => "Not connected".into(),
-            },
-            Stat::Wifi => {
-                if !net.wifi_enabled {
-                    "OFF".into()
-                } else if !net.wifi_connected {
-                    "Not connected".into()
-                } else if net.ssid.is_empty() {
-                    "Connected".into()
-                } else {
-                    net.ssid.clone()
-                }
-            }
-            Stat::Theme => flipper_ui::theme_choice::status_text(),
-            Stat::AppScale => flipper_ui::scale::status_text(),
-            Stat::Backlight => cz::backlight_status(),
-            Stat::LcdTimeout => cz::lcd_timeout_status(),
-            Stat::Audio => flipper_ui::audio::status(),
-            Stat::Bluetooth => flipper_ui::audio::bluetooth_status(),
-            Stat::Rail(rail) => rail.status(),
-            Stat::UsbGadget => cz::usb_gadget_status(),
-            Stat::HdmiMode => cz::hdmi_status(),
-            Stat::DesktopMain => flipper_ui::desktop::main_menu_status(),
-            Stat::DesktopVnc => flipper_ui::desktop::vnc_status(),
-            Stat::DesktopWs => flipper_ui::desktop::workspace_status(),
-            Stat::DesktopLayout => flipper_ui::desktop::layout_status(),
-            Stat::DesktopAudioSink => flipper_ui::desktop::audio_sink_status(),
-            Stat::DesktopRes => flipper_ui::desktop::resolution_status(),
-            Stat::Stealth => cz::stealth_status(),
-            Stat::WebKvm => cz::web_kvm_status(),
-            Stat::CapUart => cz::cap_uart_status(),
-            Stat::Modem => String::new(),
-        }
-    }
-
-    fn row_ends(stat: &Stat) -> (bool, bool) {
-        match stat {
-            Stat::Backlight => cz::backlight_ends(),
-            Stat::LcdTimeout => cz::lcd_timeout_ends(),
-            Stat::Audio => flipper_ui::audio::ends(),
-            _ => (false, false),
-        }
-    }
-
-    pub const SOFT_LABELS: [&str; 5] = ["Back", "", "", "", "Open"];
-
-    /// Context-aware softkey labels `[4..8]` for the currently highlighted menu row.
-    pub fn menu_buttons(menu: &'static Menu, selected: i32) -> [&'static str; 5] {
-        let right = rows(menu)
-            .get(selected.max(0) as usize)
-            .map(|r| match r.act {
-                Act::Airplane | Act::Rail(_) | Act::Stealth | Act::CapUart => "Toggle",
-                Act::DesktopAudioSink => "Switch",
-                Act::Audio => "Mute",
-                Act::Theme
-                | Act::AppScale
-                | Act::Backlight
-                | Act::LcdTimeout
-                | Act::UsbGadget
-                | Act::HdmiMode
-                | Act::DesktopVnc
-                | Act::DesktopWs
-                | Act::DesktopLayout
-                | Act::DesktopRes
-                | Act::WebKvm => "Cycle",
-                Act::DesktopLaunch(_) => "Launch",
-                Act::LockScreen => "Lock",
-                Act::Reboot => "Reboot",
-                Act::Shutdown => "Off",
-                Act::Nothing => "",
-                _ => "Open",
-            })
-            .unwrap_or("Open");
-        ["Back", "", "", "", right]
-    }
-}
+use cz::menus as demo;
 
 /// The five detail screens: their pollers and their row builders.
 ///
@@ -2644,10 +2133,10 @@ mod detail {
 mod wifi {
     pub use flipper_ui::wifi::{
         connect_qr, detail_layout, detail_rows, ensure_visible, fit_password, format_wifi_qr,
-        keep_row_visible, next_selectable, one_line, page_rows, parse_wifi_qr, passphrase_warning,
+        keep_row_visible, next_selectable, one_line, page_rows, passphrase_warning,
         qr_layout, reason, saved_content_h, saved_layout, saved_match, saved_names, saved_rows,
         selectable, visible_layout, visible_rows, whole, Act, DetailAct, DetailView, Layout,
-        WifiQr, SAVED_TAB, SCAN_QR_TAB, SHARE_QR_TAB, VISIBLE_TAB,
+        SAVED_TAB, SCAN_QR_TAB, SHARE_QR_TAB, VISIBLE_TAB,
     };
     use flipper_ui::wifi::{DetailRow, Details, NetRow, Row, Saved};
 
@@ -2755,221 +2244,7 @@ mod wifi {
         ShareQr(Box<ShareQr>),
     }
 
-    const PREVIEW_MAGIC: u32 = 0x5A32_5A50;
-    const PREVIEW_W: u32 = 160;
-    const PREVIEW_H: u32 = 120;
-    const PREVIEW_LEN: usize = (PREVIEW_W * PREVIEW_H) as usize;
-    const PREVIEW_HDR_LEN: usize = 16;
-
-    pub struct QrScanner {
-        rx: std::sync::mpsc::Receiver<Result<Option<WifiQr>, String>>,
-        preview_path: std::path::PathBuf,
-        cancel_path: std::path::PathBuf,
-        finished: bool,
-        seq: u32,
-    }
-
-    impl QrScanner {
-        pub fn spawn() -> Self {
-            let rt_dir = flipper_ui::xdg::czctl_runtime_dir();
-            let preview_path = rt_dir.join("cz_wifi_qr.shm");
-            let cancel_path = rt_dir.join("cz_wifi_qr_cancel");
-            let _ = std::fs::remove_file(&preview_path);
-            let _ = std::fs::remove_file(&cancel_path);
-
-            let (tx, rx) = std::sync::mpsc::channel();
-            let prev_arg = preview_path.clone();
-            let canc_arg = cancel_path.clone();
-            std::thread::Builder::new()
-                .name("wifi-qr-scan".into())
-                .spawn(move || {
-                    let bin = ["/usr/bin/cz-qr-scan", "/usr/lib/cz-kali/cz-qr-scan"]
-                        .into_iter()
-                        .find(|p| std::path::Path::new(p).is_file())
-                        .unwrap_or("cz-qr-scan");
-
-                    let mut cmd = std::process::Command::new(bin);
-                    cmd.args([
-                        "--scan",
-                        "14.0",
-                        "--preview",
-                        &prev_arg.to_string_lossy(),
-                        "--cancel",
-                        &canc_arg.to_string_lossy(),
-                        "--wifi-only",
-                    ]);
-                    cmd.stdin(std::process::Stdio::null());
-                    let res = match cmd.output() {
-                        Ok(out) => match out.status.code() {
-                            Some(0) => {
-                                let stdout = String::from_utf8_lossy(&out.stdout);
-                                let parsed = stdout.lines().find_map(|ln| {
-                                    let (_, data) = ln.split_once('\t')?;
-                                    parse_wifi_qr(data.trim())
-                                });
-                                match parsed {
-                                    Some(qr) => Ok(Some(qr)),
-                                    None => Err("Not a Wi-Fi QR code".into()),
-                                }
-                            }
-                            Some(4) | Some(130) => Ok(None),
-                            _ => {
-                                let err = String::from_utf8_lossy(&out.stderr).trim().to_string();
-                                Err(if err.is_empty() {
-                                    "Camera QR scan failed".into()
-                                } else {
-                                    err
-                                })
-                            }
-                        },
-                        Err(e) => Err(format!("cz-qr-scan: {e}")),
-                    };
-                    let _ = tx.send(res);
-                })
-                .ok();
-
-            Self {
-                rx,
-                preview_path,
-                cancel_path,
-                finished: false,
-                seq: 0,
-            }
-        }
-
-        pub fn poll_frame(&mut self) -> Option<slint::Image> {
-            use std::io::{Read, Seek, SeekFrom};
-            let mut file = std::fs::File::open(&self.preview_path).ok()?;
-            let mut hdr1 = [0u8; PREVIEW_HDR_LEN];
-            file.read_exact(&mut hdr1).ok()?;
-            let magic = u32::from_le_bytes([hdr1[0], hdr1[1], hdr1[2], hdr1[3]]);
-            let seq1 = u32::from_le_bytes([hdr1[4], hdr1[5], hdr1[6], hdr1[7]]);
-            let w = u16::from_le_bytes([hdr1[8], hdr1[9]]);
-            let h = u16::from_le_bytes([hdr1[10], hdr1[11]]);
-            if magic != PREVIEW_MAGIC
-                || u32::from(w) != PREVIEW_W
-                || u32::from(h) != PREVIEW_H
-                || (seq1 & 1) != 0
-                || seq1 == 0
-                || seq1 == self.seq
-            {
-                return None;
-            }
-            let mut gray = vec![0u8; PREVIEW_LEN];
-            file.read_exact(&mut gray).ok()?;
-            file.seek(SeekFrom::Start(0)).ok()?;
-            let mut hdr2 = [0u8; PREVIEW_HDR_LEN];
-            file.read_exact(&mut hdr2).ok()?;
-            let seq2 = u32::from_le_bytes([hdr2[4], hdr2[5], hdr2[6], hdr2[7]]);
-            if seq2 != seq1 {
-                return None;
-            }
-            self.seq = seq1;
-
-            let theme = flipper_ui::theme_choice::current();
-            let pal = theme.palette();
-            let is_og = theme == flipper_ui::theme_choice::ThemeChoice::OgFlipper;
-            let mut buffer = slint::SharedPixelBuffer::<slint::Rgb8Pixel>::new(PREVIEW_W, PREVIEW_H);
-            for (px, &g) in buffer.make_mut_slice().iter_mut().zip(gray.iter()) {
-                if is_og {
-                    let gv = u32::from(g);
-                    *px = slint::Rgb8Pixel {
-                        r: ((gv * u32::from(pal.white.0)) / 255) as u8,
-                        g: ((gv * u32::from(pal.white.1)) / 255) as u8,
-                        b: ((gv * u32::from(pal.white.2)) / 255) as u8,
-                    };
-                } else {
-                    *px = slint::Rgb8Pixel { r: g, g, b: g };
-                }
-            }
-            Some(slint::Image::from_rgb8(buffer))
-        }
-
-        pub fn try_finish(&mut self) -> Option<Result<Option<WifiQr>, String>> {
-            match self.rx.try_recv() {
-                Ok(res) => {
-                    self.finished = true;
-                    Some(res)
-                }
-                Err(std::sync::mpsc::TryRecvError::Empty) => None,
-                Err(std::sync::mpsc::TryRecvError::Disconnected) => {
-                    self.finished = true;
-                    Some(Ok(None))
-                }
-            }
-        }
-    }
-
-    impl Drop for QrScanner {
-        fn drop(&mut self) {
-            if !self.finished {
-                let _ = std::fs::write(&self.cancel_path, b"1");
-            }
-        }
-    }
-
-    pub struct QrScan {
-        pub scanner: Option<QrScanner>,
-        pub frame: Option<slint::Image>,
-        pub joining_ssid: Option<String>,
-        pub error: Option<String>,
-    }
-
-    impl QrScan {
-        pub fn open() -> Self {
-            Self {
-                scanner: Some(QrScanner::spawn()),
-                frame: None,
-                joining_ssid: None,
-                error: None,
-            }
-        }
-    }
-
-    pub struct ShareQr {
-        pub ssid: String,
-        pub open_net: bool,
-        pub hidden: bool,
-        pub image: slint::Image,
-        pub back_name: String,
-        pub back_title: String,
-        pub back_active: bool,
-        pub back_selected: i32,
-        pub back_scroll: i32,
-    }
-
-    /// Crisp integer-scaled dark-on-light QR code image for universal phone/Cardputer scanning.
-    pub fn share_qr_image(payload: &str) -> Option<slint::Image> {
-        use qrcodegen::{QrCode, QrCodeEcc};
-        let code = QrCode::encode_text(payload, QrCodeEcc::Medium).ok()?;
-        let n = code.size() as u32;
-        let quiet = 2u32;
-        let padded = n + 2 * quiet;
-        let max_px = flipper_ui::theme::metric::WIFI_QR_VIEW_H as u32;
-        let scale = (max_px / padded).clamp(1, 3);
-        let out_sz = padded * scale;
-
-        let (c0, c1) = flipper_ui::theme_choice::ground_and_ink();
-        let luma = |(r, g, b): (u8, u8, u8)| -> u32 {
-            77 * u32::from(r) + 150 * u32::from(g) + 29 * u32::from(b)
-        };
-        let (rgb0, rgb1) = (c0.to_rgb8(), c1.to_rgb8());
-        let (light, dark) = if luma(rgb0) >= luma(rgb1) { (rgb0, rgb1) } else { (rgb1, rgb0) };
-
-        let mut buffer = slint::SharedPixelBuffer::<slint::Rgb8Pixel>::new(out_sz, out_sz);
-        for (idx, px) in buffer.make_mut_slice().iter_mut().enumerate() {
-            let ox = (idx as u32 % out_sz) / scale;
-            let oy = (idx as u32 / out_sz) / scale;
-            let is_dark = if ox >= quiet && oy >= quiet && ox < quiet + n && oy < quiet + n {
-                code.get_module((ox - quiet) as i32, (oy - quiet) as i32)
-            } else {
-                false
-            };
-            let (r, g, b) = if is_dark { dark } else { light };
-            *px = slint::Rgb8Pixel { r, g, b };
-        }
-        Some(slint::Image::from_rgb8(buffer))
-    }
+    pub use crate::cz::wifi_qr_ui::{share_qr_image, QrScan, ShareQr};
 
     /// A write that is out, and what its failure means.
     ///
@@ -3230,710 +2505,12 @@ fn snapshot_of(frame: &[flipper_ui::pixel::Gray8]) -> flipper_ui::switcher::Snap
     std::sync::Arc::new(flipper_ui::pixel::as_bytes(frame).to_vec())
 }
 
-#[cfg(all(feature = "device", feature = "slint"))]
-enum PanelOut {
-    Kms(flipper_ui::kms::KmsSink),
-    #[cfg(feature = "wayland")]
-    Wl(flipper_ui::wl_sink::WlSink),
-}
-
-#[cfg(all(feature = "device", feature = "slint"))]
-impl PanelOut {
-    fn commit(
-        &mut self,
-        frame: flipper_ui::Frame<'_>,
-        damage: flipper_ui::pixel::Rect,
-    ) -> std::io::Result<()> {
-        use flipper_ui::FrameSink;
-        match self {
-            Self::Kms(s) => s.commit(frame, damage),
-            #[cfg(feature = "wayland")]
-            Self::Wl(s) => s.commit(frame, damage),
-        }
-    }
-
-    fn detach(&mut self) -> std::io::Result<()> {
-        match self {
-            Self::Kms(s) => s.detach(),
-            #[cfg(feature = "wayland")]
-            Self::Wl(_) => Ok(()),
-        }
-    }
-
-    fn attach(&mut self) -> std::io::Result<()> {
-        match self {
-            Self::Kms(s) => s.attach(),
-            #[cfg(feature = "wayland")]
-            Self::Wl(_) => Ok(()),
-        }
-    }
-
-    /// Keys, for the sink that also carries them. The KMS path reads evdev itself.
-    fn poll_key(&mut self) -> Option<flipper_ui::KeyEvent> {
-        match self {
-            Self::Kms(_) => None,
-            #[cfg(feature = "wayland")]
-            Self::Wl(s) => {
-                use flipper_ui::InputSource;
-                s.poll()
-            }
-        }
-    }
-
-    fn flush_path(&self) -> String {
-        match self {
-            Self::Kms(s) => s.flush_path().to_string(),
-            #[cfg(feature = "wayland")]
-            Self::Wl(_) => "compositor".to_string(),
-        }
-    }
-
-    fn format(&self) -> String {
-        match self {
-            Self::Kms(s) => s.format().to_string(),
-            #[cfg(feature = "wayland")]
-            Self::Wl(_) => "XRGB8888 via wl_shm".to_string(),
-        }
-    }
-}
-
-/// Run a foreground `/dev/fb_lcd` CardputerZero / Kali utility (`cz-*`, `camera_app`,
-/// `M5CardputerZero-*`, or `M5 APPLaunch`) with clean DRM master handover, live `:8899`
-/// RGB565 `/dev/fb_lcd` browser mirroring, and a 2.8s hold-`ESC` rescue shortcut.
-#[cfg(all(feature = "device", feature = "slint"))]
-#[allow(clippy::too_many_arguments)]
-fn run_fb_app(
-    label: &str,
-    prog: &str,
-    args: &[&str],
-    work_dir: Option<&std::path::Path>,
-    sink: &mut Option<PanelOut>,
-    input: &mut Option<flipper_ui::evdev::EvdevSource>,
-    uinput: &mut Option<flipper_ui::uinput::UinputInjector>,
-    #[cfg(feature = "remote")] web: &mut Option<flipper_ui::remote::RemoteView>,
-) -> Result<(), String> {
-    use std::io::{Read, Seek, SeekFrom};
-    use std::os::unix::process::CommandExt;
-    use std::path::Path;
-    use std::process::{Command, Stdio};
-    use std::time::Duration;
-
-    if !Path::new(prog).exists() {
-        return Err(format!("{prog} is not installed"));
-    }
-    if let Some(&target) = args.last() {
-        if target.starts_with('/') && !Path::new(target).exists() {
-            return Err(format!("{target} is not installed"));
-        }
-    }
-
-    eprintln!("fb-app         launching {label}: {prog} {args:?}");
-    if let Some(s) = sink.as_mut() {
-        if let Err(e) = s.detach() {
-            eprintln!("fb-app         DRM detach warning: {e}");
-        }
-    }
-    if let Some(inp) = input.as_mut() {
-        inp.clear_queues();
-    }
-    if let Some(ui) = uinput.as_mut() {
-        ui.release_all();
-    }
-
-    let preload_shim = "/usr/lib/cz-kali/libcz_fb_lcd.so";
-    let has_preload = Path::new(preload_shim).exists();
-    let mut cmd = Command::new(prog);
-    if prog == "/usr/bin/sudo" {
-        // `sudo` strips `LV_LINUX_FBDEV_DEVICE` and `LD_PRELOAD` from the environment;
-        // inject `/usr/bin/env ...` right before the target binary so root Cap/LVGL apps
-        // render onto `/dev/fb_lcd` instead of hijacking HDMI `/dev/fb0`.
-        let split_at = args
-            .iter()
-            .position(|&a| a == "--")
-            .map(|i| i + 1)
-            .unwrap_or_else(|| args.iter().take_while(|a| a.starts_with('-')).count());
-        cmd.args(&args[..split_at]);
-        cmd.arg("/usr/bin/env");
-        cmd.arg("LV_LINUX_FBDEV_DEVICE=/dev/fb_lcd");
-        cmd.arg("APPLAUNCH_LINUX_FBDEV_DEVICE=/dev/fb_lcd");
-        cmd.arg("CZ_FORCE_FB_LCD=1");
-        if has_preload {
-            cmd.arg(format!("LD_PRELOAD={preload_shim}"));
-        }
-        cmd.args(&args[split_at..]);
-    } else {
-        cmd.args(args);
-        if has_preload {
-            cmd.env("CZ_FORCE_FB_LCD", "1").env("LD_PRELOAD", preload_shim);
-        }
-    }
-    cmd.env("LV_LINUX_FBDEV_DEVICE", "/dev/fb_lcd")
-        .env("APPLAUNCH_LINUX_FBDEV_DEVICE", "/dev/fb_lcd")
-        .stdin(Stdio::null())
-        .process_group(0);
-    let needs_applaunch_cwd = prog.starts_with("/usr/share/APPLaunch")
-        || args.iter().any(|a| a.starts_with("/usr/share/APPLaunch"));
-    if let Some(dir) = work_dir.filter(|p| p.is_dir()) {
-        cmd.current_dir(dir);
-    } else if needs_applaunch_cwd && Path::new("/usr/share/APPLaunch").is_dir() {
-        cmd.current_dir("/usr/share/APPLaunch");
-    } else if let Some(home) = Some(flipper_ui::xdg::user_home()).filter(|p| p.is_dir()) {
-        cmd.current_dir(home);
-    }
-
-    let mut child = match cmd.spawn() {
-        Ok(c) => c,
-        Err(e) => {
-            if let Some(s) = sink.as_mut() {
-                let _ = s.attach();
-            }
-            return Err(format!("could not spawn {label}: {e}"));
-        }
-    };
-
-    #[cfg(feature = "remote")]
-    let mut fb_file: Option<std::fs::File> = None;
-    #[cfg(feature = "remote")]
-    let mut fb_bytes =
-        vec![0u8; usize::from(flipper_ui::PANEL_W) * usize::from(flipper_ui::PANEL_H) * 2];
-
-    #[cfg(feature = "remote")]
-    let mut remote_esc_since: Option<std::time::Instant> = None;
-
-    let is_term = prog.ends_with("cz-term")
-        || prog.ends_with("cz-flipper-term")
-        || prog.ends_with("cz-term80");
-    loop {
-        match child.try_wait() {
-            Ok(Some(_)) => break,
-            Ok(None) => {}
-            Err(_) => break,
-        }
-
-        // Hold ESC ~2.8s hardware rescue for any hung LVGL / fbdev app
-        // (cz-flipper-term / cz-term80 handle their own 1.2s ESC exit).
-        if !is_term {
-            let phys_held = input
-                .as_mut()
-                .is_some_and(|inp| inp.poll_esc_held(Duration::from_millis(2800)));
-            #[cfg(feature = "remote")]
-            let rem_held =
-                remote_esc_since.is_some_and(|t| t.elapsed() >= Duration::from_millis(2800));
-            #[cfg(not(feature = "remote"))]
-            let rem_held = false;
-            if phys_held || rem_held {
-                eprintln!("fb-app         ESC held, terminating {label}");
-                flipper_ui::app::stop_group(child.id());
-                let _ = child.kill();
-                let _ = child.wait();
-                break;
-            }
-        } else if let Some(inp) = input.as_mut() {
-            inp.clear_queues();
-        }
-
-        // Forward `:8899` Web Remote inputs via `/dev/uinput` AND mirror `/dev/fb_lcd` live!
-        #[cfg(feature = "remote")]
-        if let Some(view) = web.as_mut() {
-            use flipper_ui::{FrameSink, InputSource};
-            while let Some(ev) = view.poll() {
-                if ev.key == flipper_ui::FlipperKey::Back {
-                    remote_esc_since = ev.down.then(std::time::Instant::now);
-                }
-                if let Some(ui) = uinput.as_mut() {
-                    ui.send_flipper_key(ev.key, ev.down);
-                }
-            }
-            while let Some(raw) = view.poll_raw() {
-                if raw.evdev == flipper_ui::key::code::KEY_ESC {
-                    remote_esc_since = raw.down.then(std::time::Instant::now);
-                }
-                if let Some(ui) = uinput.as_mut() {
-                    ui.send_code(raw.evdev, raw.down);
-                }
-            }
-            if view.viewers() > 0 || view.take_new_viewer() {
-                if fb_file.is_none() {
-                    fb_file = std::fs::File::open("/dev/fb_lcd").ok();
-                }
-                if let Some(f) = fb_file.as_mut() {
-                    if f.seek(SeekFrom::Start(0)).is_ok() && f.read_exact(&mut fb_bytes).is_ok() {
-                        let px = flipper_ui::pixel::from_bytes(&fb_bytes);
-                        let all =
-                            flipper_ui::Rect::new(0, 0, flipper_ui::PANEL_W, flipper_ui::PANEL_H);
-                        let _ = view.commit(
-                            flipper_ui::Frame::new(px, flipper_ui::PANEL_W, flipper_ui::PANEL_H),
-                            all,
-                        );
-                    }
-                }
-            } else {
-                fb_file = None;
-            }
-        }
-
-        std::thread::sleep(Duration::from_millis(35));
-    }
-
-    #[cfg(feature = "remote")]
-    drop(fb_file);
-    flipper_ui::app::stop_group(child.id());
-    if prog.ends_with("M5CardputerZero-APPLaunch") || prog.ends_with("M5CardputerZero-AppStore") {
-        // Guard against in-launcher/in-store APPLaunch self-updates (`postinst` starts APPLaunch.service)
-        let _ = Command::new("sudo")
-            .args(["-n", "/usr/local/bin/cz-ui-mode", "sanitize"])
-            .status();
-    }
-    if let Some(ui) = uinput.as_mut() {
-        ui.release_all();
-    }
-
-    // Brief settle so child releases `/dev/fb_lcd` cleanly before DRM master reclaim.
-    std::thread::sleep(Duration::from_millis(40));
-    if let Some(inp) = input.as_mut() {
-        inp.clear_queues();
-    }
-    if let Some(s) = sink.as_mut() {
-        if let Err(e) = s.attach() {
-            eprintln!("fb-app         DRM attach warning: {e}");
-        }
-    }
-    eprintln!("fb-app         {label} exited, flipctl reclaimed LCD");
-    Ok(())
-}
-
-/// Build the 10-row `Input (Kbd + Pad)` Companion HUD for the 1.9" LCD.
-///
-/// Uses pure ASCII glyphs (no Unicode bullets/ellipses outside `0x20..=0x7e`) and
-/// dedicated left/right columns (`DetailRow` `kind: 0`) so every shortcut and action
-/// renders without truncation or mysterious abbreviations.
 #[cfg(feature = "slint")]
-fn desktop_input_hud_rows(
-    snap: &flipper_ui::desktop::DesktopSnap,
-    trackpad: bool,
-    drag_lock: bool,
-    mods: (bool, bool, bool),
-) -> Vec<flipper_ui::ui::DetailRow> {
-    use flipper_ui::ui::DetailRow;
-
-    let mk_row = |label: &str, value: &str, dim: bool| DetailRow {
-        kind: 0,
-        label: label.into(),
-        value: value.into(),
-        percent: 0,
-        dim,
-    };
-    let mk_text = |line: &str, dim: bool| DetailRow {
-        kind: 3,
-        label: line.into(),
-        value: "".into(),
-        percent: 0,
-        dim,
-    };
-    let mk_div = || DetailRow {
-        kind: 1,
-        label: "".into(),
-        value: "".into(),
-        percent: 0,
-        dim: false,
-    };
-
-    let mut mode_str = if !trackpad {
-        String::from("KBD")
-    } else if drag_lock {
-        String::from("MOUSE DRAG")
-    } else {
-        String::from("MOUSE")
-    };
-    if mods.0 {
-        mode_str.push_str(" [SHF]");
-    }
-    if mods.1 {
-        mode_str.push_str(" [OPT]");
-    }
-    if mods.2 {
-        mode_str.push_str(" [CTL]");
-    }
-
-    let ws_str = if snap.active {
-        snap.workspace_strip()
-    } else {
-        String::from("Starting..")
-    };
-
-    let focus_str = if !snap.active {
-        String::from("Launching Sway..")
-    } else if snap.focused_title.is_empty() {
-        format!("Empty (WS {})", snap.workspace)
-    } else {
-        snap.focused_title.clone()
-    };
-
-    let vitals_left = match snap.cpu_temp_c {
-        Some(c) => format!("{}% {c}C | {}/{}M", snap.cpu_pct, snap.ram_used_mb, snap.ram_total_mb),
-        None => format!("{}% | {}/{}M", snap.cpu_pct, snap.ram_used_mb, snap.ram_total_mb),
-    };
-    let net_str = if !snap.primary_ip.is_empty() {
-        snap.primary_ip.clone()
-    } else if snap.net_line.is_empty() {
-        "--".to_string()
-    } else {
-        snap.net_line.clone()
-    };
-
-    let mut rows = vec![
-        DetailRow {
-            kind: 5,
-            label: mode_str.into(),
-            value: ws_str.into(),
-            percent: 0,
-            dim: false,
-        },
-        mk_row("Focus", &focus_str, false),
-        DetailRow {
-            kind: 2,
-            label: "CPU".into(),
-            value: "".into(),
-            percent: snap.cpu_pct,
-            dim: false,
-        },
-        DetailRow {
-            kind: 2,
-            label: "RAM".into(),
-            value: "".into(),
-            percent: snap.ram_pct,
-            dim: false,
-        },
-        mk_row(&vitals_left, &net_str, true),
-        mk_div(),
-    ];
-
-    if trackpad {
-        rows.push(mk_row("F / Z X C", "Move Cursor", false));
-        rows.push(mk_row("Enter / Bksp", "Left / Right Click", false));
-        rows.push(mk_row("Tab", "Drag Lock", false));
-        rows.push(mk_row("W / S", "Scroll Up / Down", false));
-        rows.push(mk_row("Opt + 1..5", "Switch Workspace", false));
-        rows.push(mk_text("Ctrl+Opt: Kbd | Fn+H: Help | Hold ESC", true));
-    } else if snap.window_count == 0 {
-        rows.push(mk_row("Opt + Enter", "Open Terminal", false));
-        rows.push(mk_row("Opt + Space", "App Launcher", false));
-        rows.push(mk_row("Opt + W", "Web Browser", false));
-        rows.push(mk_row("Opt + 1..5", "Switch Workspace", false));
-        rows.push(mk_row("Fn + H", "Tiling Guide", false));
-        rows.push(mk_text("Ctrl+Opt: Mouse | Hold ESC: Exit", true));
-    } else {
-        rows.push(mk_row("Opt + Arrows", "Switch Focus", false));
-        rows.push(mk_row("Opt + Shift + Arw", "Move Window", false));
-        rows.push(mk_row("Opt + T / E", "Tabs / Split", false));
-        rows.push(mk_row("Opt + Shift + F", "Fullscreen", false));
-        rows.push(mk_row("Opt + Shift + Q", "Close Window", false));
-        rows.push(mk_text("Ctrl+Opt: Mouse | Fn+H: Help | Hold ESC", true));
-    }
-
-    rows
-}
-
-/// Interactive `Kali Desktop` Keyboard + Trackpad input bridge on the 1.9" LCD.
-///
-/// Forwards all 46 physical `TCA8418` keys (including `Opt` = `Alt`, `Ctrl`, `Shift`,
-/// and `Sym` punctuation) + smooth 60 Hz D-pad mouse/scroll emulation into `seat0`
-/// via `/dev/uinput` (`czctl-desktop-hid`):
-///   - `Ctrl + Opt`: Toggle between `KEYBOARD` and `TRACKPAD` modes
-///   - Tap `ESC` (<650ms): Send normal `Escape` key to the desktop
-///   - Hold `ESC` (>=650ms): Release all keys/buttons and return to `Kali Desktop` menu
+use cz::desktop_hud::desktop_input_hud_rows;
 #[cfg(all(feature = "device", feature = "slint"))]
-#[allow(clippy::too_many_arguments)]
-fn run_desktop_input(
-    screen: &flipper_ui::ui::Root,
-    window: &std::rc::Rc<slint::platform::software_renderer::MinimalSoftwareWindow>,
-    frame: &mut Vec<flipper_ui::pixel::Gray8>,
-    sink: &mut Option<PanelOut>,
-    input: &mut Option<flipper_ui::evdev::EvdevSource>,
-    desktop_hid: &mut Option<flipper_ui::uinput::DesktopHidInjector>,
-    #[cfg(feature = "remote")] web: &mut Option<flipper_ui::remote::RemoteView>,
-) -> Result<(), String> {
-    use flipper_ui::ui::Screen;
-    use flipper_ui::uinput::{BTN_LEFT, BTN_RIGHT};
-    use flipper_ui::{Frame, FrameSink, PANEL_H, PANEL_W};
-    use std::process::Command;
-    use std::time::{Duration, Instant};
-
-    if desktop_hid.is_none() {
-        *desktop_hid = flipper_ui::uinput::DesktopHidInjector::open()
-            .map_err(|e| format!("uinput unavailable: {e}"))
-            .ok();
-    }
-    let Some(hid) = desktop_hid.as_mut() else {
-        return Err("Desktop /dev/uinput injector unavailable".into());
-    };
-    let Some(inp) = input.as_mut() else {
-        return Err("Keypad input unavailable".into());
-    };
-
-    // Auto-start Sway desktop (`always` policy) if the user enters Input mode while it is off.
-    if !flipper_ui::desktop::socket_live()
-        && std::path::Path::new("/usr/local/bin/cz-hdmi-hotplug").exists()
-    {
-        std::thread::spawn(|| {
-            let _ = Command::new("sudo")
-                .args(["-n", "/usr/local/bin/cz-hdmi-hotplug", "always"])
-                .status();
-        });
-    }
-
-    inp.clear_queues();
-    inp.set_raw_mode(true);
-    hid.release_all();
-
-    let mut trackpad = false;
-    let mut drag_lock = false;
-    let mut chord_latched = false;
-    let mut esc_down_at: Option<Instant> = None;
-    let mut dir_up = false;
-    let mut dir_down = false;
-    let mut dir_left = false;
-    let mut dir_right = false;
-    let mut move_ticks: u32 = 0;
-    let mut last_move = Instant::now();
-    let mut last_hud = Instant::now() - Duration::from_secs(5);
-    let mut prev_mods = (false, false, false);
-    let mut prev_sig: Vec<(i32, String, String, i32, bool)> = Vec::new();
-    let mut force_redraw = true;
-
-    // Bare detail layout (`breadcrumb == ""`) unlocks 10 crisp rows on the handheld LCD!
-    screen.set_breadcrumb("".into());
-    screen.set_detail_qr(slint::Image::default());
-    screen.set_detail_asides(slint::ModelRc::new(slint::VecModel::from(
-        Vec::<slint::SharedString>::new(),
-    )));
-    screen.set_detail_offset(0);
-    screen.set_detail_at_start(false);
-    screen.set_detail_at_end(false);
-    screen.set_detail_buttons(demo::labels(&["", "", "", "", ""]));
-    screen.set_screen(Screen::Detail);
-
-    loop {
-        if esc_down_at.is_some_and(|t| t.elapsed() >= Duration::from_millis(650)) {
-            break;
-        }
-
-        while let Some(ev) = inp.poll_raw_key() {
-            let down = ev.value != 0;
-            let is_edge = ev.value == 0 || ev.value == 1;
-
-            // `Ctrl + Opt` (`KEY_LEFTCTRL` + `KEY_LEFTALT`) flips Keyboard <-> Trackpad.
-            if inp.ctrl_alt_held() {
-                if !chord_latched && ev.value == 1 && matches!(ev.code, 29 | 97 | 56 | 100) {
-                    chord_latched = true;
-                    hid.release_all();
-                    trackpad = !trackpad;
-                    drag_lock = false;
-                    dir_up = false;
-                    dir_down = false;
-                    dir_left = false;
-                    dir_right = false;
-                    move_ticks = 0;
-                    force_redraw = true;
-                    continue;
-                }
-            } else {
-                chord_latched = false;
-            }
-
-            // `ESC` (`1`): quick tap sends Escape to desktop; holding >=650ms exits Input mode.
-            if ev.code == 1 {
-                if ev.value == 1 {
-                    esc_down_at = Some(Instant::now());
-                } else if ev.value == 0 {
-                    if let Some(t) = esc_down_at.take() {
-                        if t.elapsed() < Duration::from_millis(650) {
-                            hid.send_code(1, true);
-                            hid.send_code(1, false);
-                        }
-                    }
-                }
-                continue;
-            }
-
-            if trackpad && !inp.alt_held() {
-                match ev.code {
-                    // Both `Fn` arrows (`103/108/105/106`) AND direct `F / X / Z / C` (`33/45/44/46`)!
-                    103 | 33 => {
-                        if is_edge {
-                            dir_up = down;
-                        }
-                        continue;
-                    }
-                    108 | 45 => {
-                        if is_edge {
-                            dir_down = down;
-                        }
-                        continue;
-                    }
-                    105 | 44 => {
-                        if is_edge {
-                            dir_left = down;
-                        }
-                        continue;
-                    }
-                    106 | 46 => {
-                        if is_edge {
-                            dir_right = down;
-                        }
-                        continue;
-                    }
-                    // `Enter` = Left Click (also releases drag lock)
-                    28 | 96 => {
-                        if is_edge {
-                            if !down && drag_lock {
-                                drag_lock = false;
-                                force_redraw = true;
-                            }
-                            hid.send_code(BTN_LEFT, down);
-                        }
-                        continue;
-                    }
-                    // `Backspace` = Right Click
-                    14 => {
-                        if is_edge {
-                            hid.send_code(BTN_RIGHT, down);
-                        }
-                        continue;
-                    }
-                    // `Tab` = Toggle Drag Lock (holds Left Mouse Button while moving cursor)
-                    15 => {
-                        if ev.value == 1 {
-                            drag_lock = !drag_lock;
-                            hid.send_code(BTN_LEFT, drag_lock);
-                            force_redraw = true;
-                        }
-                        continue;
-                    }
-                    // `W` / `PageUp` = Scroll Up, `S` / `PageDown` = Scroll Down
-                    17 | 104 => {
-                        if ev.value == 1 || ev.value == 2 {
-                            hid.scroll(1);
-                        }
-                        continue;
-                    }
-                    31 | 109 => {
-                        if ev.value == 1 || ev.value == 2 {
-                            hid.scroll(-1);
-                        }
-                        continue;
-                    }
-                    _ => {}
-                }
-            }
-
-            if is_edge {
-                if let Some(ascii) = ev.sym_ascii {
-                    hid.send_sym(ev.code, ascii, down, inp.shift_held());
-                } else {
-                    hid.send_code(ev.code, down);
-                }
-            }
-        }
-        inp.discard_cooked();
-
-        // Also allow `:8899` Web KVM Back-hold exit or key injection while viewing Input HUD
-        #[cfg(feature = "remote")]
-        if let Some(view) = web.as_mut() {
-            use flipper_ui::InputSource;
-            while let Some(ev) = view.poll() {
-                if ev.key == flipper_ui::FlipperKey::Back && ev.down {
-                    esc_down_at.get_or_insert_with(Instant::now);
-                } else if ev.key == flipper_ui::FlipperKey::Back && !ev.down {
-                    esc_down_at = None;
-                } else {
-                    hid.send_code(flipper_ui::uinput::fb_evdev_for_flipper(ev.key), ev.down);
-                }
-            }
-            while let Some(raw) = view.poll_raw() {
-                if raw.evdev == 1 {
-                    esc_down_at = raw.down.then(Instant::now);
-                } else {
-                    hid.send_code(raw.evdev, raw.down);
-                }
-            }
-        }
-
-        // Smooth 60 Hz relative pointer movement in Trackpad mode
-        if trackpad && last_move.elapsed() >= Duration::from_millis(16) {
-            last_move = Instant::now();
-            let vx = i32::from(dir_right) - i32::from(dir_left);
-            let vy = i32::from(dir_down) - i32::from(dir_up);
-            if vx != 0 || vy != 0 {
-                move_ticks = move_ticks.saturating_add(1);
-                let speed = match move_ticks {
-                    1..=4 => 3,
-                    5..=12 => 6,
-                    13..=24 => 10,
-                    _ => 15,
-                };
-                hid.move_rel(vx * speed, vy * speed);
-            } else {
-                move_ticks = 0;
-            }
-        }
-
-        let cur_mods = (inp.shift_held(), inp.alt_held(), inp.ctrl_held());
-        if cur_mods != prev_mods {
-            prev_mods = cur_mods;
-            force_redraw = true;
-        }
-
-        if force_redraw || last_hud.elapsed() >= Duration::from_millis(1500) {
-            let must_paint = force_redraw;
-            force_redraw = false;
-            last_hud = Instant::now();
-            let snap = flipper_ui::desktop::snapshot();
-            let rows = desktop_input_hud_rows(&snap, trackpad, drag_lock, cur_mods);
-            let sig: Vec<(i32, String, String, i32, bool)> = rows
-                .iter()
-                .map(|r| (r.kind, r.label.to_string(), r.value.to_string(), r.percent, r.dim))
-                .collect();
-            if must_paint || sig != prev_sig {
-                prev_sig = sig;
-                screen.set_detail_rows(slint::ModelRc::new(slint::VecModel::from(rows)));
-                window.request_redraw();
-                slint::platform::update_timers_and_animations();
-                if flipper_ui::slint_render::render_into(window, frame).is_some() {
-                    let full = flipper_ui::Rect::new(0, 0, PANEL_W, PANEL_H);
-                    let composed = Frame::new(frame, PANEL_W, PANEL_H);
-                    if let Some(s) = sink.as_mut() {
-                        let _ = s.commit(composed, full);
-                    }
-                    #[cfg(feature = "remote")]
-                    if let Some(view) = web.as_mut() {
-                        let _ = view.commit(composed, full);
-                    }
-                }
-            }
-        }
-
-        let wait_ms = if trackpad && (dir_up || dir_down || dir_left || dir_right) {
-            8
-        } else if esc_down_at.is_some() {
-            20
-        } else {
-            40
-        };
-        inp.wait(Duration::from_millis(wait_ms));
-    }
-
-    hid.release_all();
-    // Drain the trailing ESC release so exiting doesn't immediately back out of `Kali Desktop`!
-    let settle_until = Instant::now() + Duration::from_millis(120);
-    while Instant::now() < settle_until {
-        inp.clear_queues();
-        std::thread::sleep(Duration::from_millis(15));
-    }
-    inp.set_raw_mode(false);
-    inp.clear_queues();
-    Ok(())
-}
+use cz::desktop_hud::run_desktop_input;
+#[cfg(all(feature = "device", feature = "slint"))]
+use cz::fb_handoff::{run_fb_app, PanelOut};
 
 /// An app running as a client of the host compositor.
 ///
@@ -4003,29 +2580,7 @@ fn mem_available_mib() -> u64 {
 }
 
 #[cfg(all(feature = "device", feature = "slint", feature = "wayland"))]
-fn paint_direct_kbd_badge(buf: &mut [flipper_ui::pixel::Gray8]) {
-    use flipper_ui::font::TITLE;
-    let w = usize::from(flipper_ui::PANEL_W);
-    let h = usize::from(flipper_ui::PANEL_H);
-    let pal = flipper_ui::theme_choice::current().palette();
-    let bg = flipper_ui::pixel::Gray8::from_rgb(pal.accent.0, pal.accent.1, pal.accent.2);
-    let fg = flipper_ui::pixel::Gray8::from_rgb(pal.press_fg.0, pal.press_fg.1, pal.press_fg.2);
-    let label = "KBD";
-    let text_w = usize::from(TITLE.text_width(label)).max(1);
-    let box_w = text_w + 6;
-    let box_h = 11usize;
-    let x0 = (w.saturating_sub(box_w)) / 2;
-    for y in 1..1 + box_h {
-        for x in x0..x0 + box_w {
-            buf[y * w + x] = bg;
-        }
-    }
-    TITLE.for_each_pixel(label, (x0 + 3) as i32, 2, |px, py| {
-        if px >= 0 && py >= 0 && (px as usize) < w && (py as usize) < h {
-            buf[py as usize * w + px as usize] = fg;
-        }
-    });
-}
+use cz::direct_kbd::paint_direct_kbd_badge;
 
 /// Where flipctl goes when the app in front goes to the background.
 #[cfg(feature = "wayland")]
@@ -5523,20 +4078,7 @@ fn panel(
     // a way in rather than costing anything else.
     let mut pad =
         if headless || wayland { None } else { flipper_ui::evdev::TouchpadSource::open().ok() };
-    let mut uinput = if headless || wayland {
-        None
-    } else {
-        flipper_ui::uinput::UinputInjector::open()
-            .map_err(|e| eprintln!("uinput         unavailable: {e}"))
-            .ok()
-    };
-    let mut desktop_hid = if headless || wayland {
-        None
-    } else {
-        flipper_ui::uinput::DesktopHidInjector::open()
-            .map_err(|e| eprintln!("desktop-hid    unavailable: {e}"))
-            .ok()
-    };
+    let mut cz = cz::CzState::new(headless, wayland);
 
     // The browser view is a second sink over the same frames and a second source
     // of the same key events, so nothing downstream can tell a remote click from
@@ -5545,10 +4087,6 @@ fn panel(
     let assets_dir: std::path::PathBuf = assets
         .map(std::path::PathBuf::from)
         .unwrap_or_else(|| "crates/flipper-ui/assets/remote".into());
-    #[cfg(feature = "remote")]
-    let mut active_kvm_cfg: Option<(flipper_ui::leds::cz::WebKvmMode, String, usize)> = None;
-    #[cfg(feature = "remote")]
-    let mut kvm_sync_now = false;
     #[cfg(feature = "remote")]
     let mut web = match remote.clone() {
         Some(addr) => {
@@ -5571,7 +4109,7 @@ fn panel(
             let mut managed = None;
             sync_managed_web_kvm(
                 &mut managed,
-                &mut active_kvm_cfg,
+                &mut cz.active_kvm_cfg,
                 &assets_dir,
                 &peer,
                 false,
@@ -5600,9 +4138,6 @@ fn panel(
     let mut idle = flipper_ui::status::Idle::read_all();
     // The idle screen's address list, scrolled this many lines down.
     let mut link_scroll = apply_idle(&screen, &idle, 0);
-    let mut last_stealth_shown = flipper_ui::leds::cz::stealth_enabled();
-    let mut was_desktop_live = flipper_ui::desktop::socket_live();
-    let mut last_vnc_shown = flipper_ui::desktop::vnc_mode();
     let mut sensor_poll = Instant::now();
     let mut link_poll = Instant::now();
     // The charger's power reading, polled only while the idle screen is up: every
@@ -5621,8 +4156,6 @@ fn panel(
             None
         }
     };
-    let mut cfg_watch = flipper_ui::xdg::ConfigWatch::new();
-    let mut cfg_dirty = false;
 
     // The bundles in the user's Apps folder. Re-read whenever the Apps screen opens,
     // so a file copied onto the device shows up without restarting this. Discovery
@@ -6126,8 +4659,6 @@ fn panel(
     const TAB_LOCK_HOLD: Duration = Duration::from_millis(1200);
     const LOCK_BANNER_SECS: u64 = 3;
     let mut last_activity = Instant::now();
-    let mut lcd_asleep = false;
-    let mut was_lcd_asleep = false;
     if !bench && flipper_ui::leds::cz::wake_backlight() {
         eprintln!("display        restored LCD backlight on startup");
     }
@@ -6364,7 +4895,7 @@ fn panel(
                             fb.work_dir.as_deref(),
                             &mut sink,
                             &mut input,
-                            &mut uinput,
+                            &mut cz.uinput,
                             #[cfg(feature = "remote")]
                             &mut web,
                         );
@@ -6385,7 +4916,7 @@ fn panel(
                         was_app_panel = true;
                         drop_pending = true;
                         last_activity = Instant::now();
-                        lcd_asleep = false;
+                        cz.lcd_asleep = false;
                         let _ = flipper_ui::leds::cz::wake_backlight();
                         apps_dirty = true;
                         if matches!(screen.get_screen(), Screen::Manager | Screen::ManagerInfo) {
@@ -6624,8 +5155,11 @@ fn panel(
                     continue;
                 }
                 flipper_ui::ipc::Request::Reload => {
-                    kvm_sync_now = true;
-                    cfg_dirty = true;
+                    #[cfg(feature = "remote")]
+                    {
+                        cz.kvm_sync_now = true;
+                    }
+                    cz.cfg_dirty = true;
                     req.ok("reloaded");
                     continue;
                 }
@@ -6778,9 +5312,9 @@ fn panel(
             };
             let name = apps[at].name.clone();
             last_activity = Instant::now();
-            if lcd_asleep {
+            if cz.lcd_asleep {
                 let _ = flipper_ui::leds::cz::wake_backlight();
-                lcd_asleep = false;
+                cz.lcd_asleep = false;
                 window.request_redraw();
             }
             match open_app!(at, "from a desktop") {
@@ -6906,9 +5440,9 @@ fn panel(
                         mkey,
                         Some(FlipperKey::AppSwitch | FlipperKey::Ok | FlipperKey::Run)
                     );
-                    if lcd_asleep {
+                    if cz.lcd_asleep {
                         let _ = flipper_ui::leds::cz::wake_backlight();
-                        lcd_asleep = false;
+                        cz.lcd_asleep = false;
                         lock_awake_until = Some(Instant::now() + Duration::from_secs(4));
                         window.request_redraw();
                     } else if is_unlock_key {
@@ -6933,7 +5467,7 @@ fn panel(
                 tab_down_since = None;
                 last_activity = Instant::now();
                 let _ = flipper_ui::leds::cz::wake_backlight();
-                lcd_asleep = false;
+                cz.lcd_asleep = false;
                 dialog = lock_prev_dialog.take();
                 #[cfg(feature = "wayland")]
                 {
@@ -6951,11 +5485,11 @@ fn panel(
                 press.cancel();
                 window.request_redraw();
                 eprintln!("lock           screen unlocked");
-            } else if !lcd_asleep
+            } else if !cz.lcd_asleep
                 && lock_awake_until.is_some_and(|until| Instant::now() >= until)
             {
                 let _ = flipper_ui::leds::cz::sleep_backlight();
-                lcd_asleep = true;
+                cz.lcd_asleep = true;
                 eprintln!("lock           backlight off");
             }
         } else {
@@ -6967,8 +5501,8 @@ fn panel(
             if any_input {
                 last_activity = Instant::now();
                 let woke_hw = flipper_ui::leds::cz::wake_backlight();
-                if lcd_asleep || woke_hw {
-                    lcd_asleep = false;
+                if cz.lcd_asleep || woke_hw {
+                    cz.lcd_asleep = false;
                     for ev in pending_input.drain(..).chain(pending_remote.drain(..)) {
                         if ev.down {
                             swallow_wake_keys.push(ev.key);
@@ -7096,21 +5630,21 @@ fn panel(
                     matches!(live.as_ref(), Some(detail::Live::Profile(p)) if p.busy());
                 if update_in_progress {
                     last_activity = Instant::now();
-                    if lcd_asleep {
+                    if cz.lcd_asleep {
                         let _ = flipper_ui::leds::cz::wake_backlight();
-                        lcd_asleep = false;
+                        cz.lcd_asleep = false;
                         window.request_redraw();
                     }
                 }
                 let timeout_s = flipper_ui::leds::cz::lcd_timeout_secs();
-                if !lcd_asleep
+                if !cz.lcd_asleep
                     && !bench
                     && !update_in_progress
                     && timeout_s > 0
                     && last_activity.elapsed() >= Duration::from_secs(u64::from(timeout_s))
                 {
                     let _ = flipper_ui::leds::cz::sleep_backlight();
-                    lcd_asleep = true;
+                    cz.lcd_asleep = true;
                     eprintln!("display        LCD idle timeout ({timeout_s}s) -> backlight off");
                 }
             }
@@ -7231,13 +5765,13 @@ fn panel(
                 let typing = matches!(kb_for, KbFor::App { .. });
                 let in_front = wl_front.as_deref() == Some(app.name.as_str());
                 let in_deck = watched.iter().any(|name| name == &app.name);
-                let visible = !lcd_asleep && (in_front || in_deck);
+                let visible = !cz.lcd_asleep && (in_front || in_deck);
                 // Freeze placed non-audio background apps via SIGSTOP so idle monitors
                 // and terminals burn 0.0% CPU while hidden or while the LCD is asleep,
                 // resuming immediately via SIGCONT when focused or shown in the deck.
                 app.session.set_paused(app.placed && !app.audio && !app.is_bundle && !visible);
 
-                let want = if in_front && !typing && !lcd_asleep {
+                let want = if in_front && !typing && !cz.lcd_asleep {
                     // An app in front that has drawn the same picture for a while is
                     // not worth sixty repaints a second. Half a second of stillness at
                     // the front rate, so a pause between frames is not mistaken for an
@@ -7247,7 +5781,7 @@ fn panel(
                     } else {
                         flipper_ui::sway::Attention::Front
                     }
-                } else if in_deck && !lcd_asleep {
+                } else if in_deck && !cz.lcd_asleep {
                     flipper_ui::sway::Attention::Card
                 } else {
                     flipper_ui::sway::Attention::Idle
@@ -7327,8 +5861,8 @@ fn panel(
         let active_viewers = web.as_ref().map_or(0, |v| v.viewers());
         #[cfg(not(feature = "remote"))]
         let active_viewers = 0usize;
-        let just_woke_lcd = was_lcd_asleep && !lcd_asleep;
-        was_lcd_asleep = lcd_asleep;
+        let just_woke_lcd = cz.was_lcd_asleep && !cz.lcd_asleep;
+        cz.was_lcd_asleep = cz.lcd_asleep;
 
         // A launch on the last turn means everything still queued predates the app that
         // now has the panel: dropped rather than delivered, because Back and AppSwitch
@@ -7348,7 +5882,7 @@ fn panel(
         // the borrowed bar was lifted once at launch and then said the same thing for
         // as long as the app was in front. Skipped while the LCD is asleep with nobody
         // watching remotely so `nl80211` and sysfs sleep undisturbed.
-        if !lcd_asleep || active_viewers > 0 || just_woke_lcd {
+        if !cz.lcd_asleep || active_viewers > 0 || just_woke_lcd {
             if let Some(now) = status.poll() {
                 #[cfg(feature = "wayland")]
                 {
@@ -7398,11 +5932,11 @@ fn panel(
         // an older instance still shutting down, and the endpoint carries the two
         // keys the compositor reserves for us, so keep trying rather than running on
         // half deaf.
-        let fs_changed = cfg_watch.poll_changed();
+        let fs_changed = cz.cfg_watch.poll_changed();
         if fs_changed {
-            cfg_dirty = true;
+            cz.cfg_dirty = true;
         }
-        if cfg_dirty {
+        if cz.cfg_dirty {
             flipper_ui::theme_choice::load();
             flipper_ui::scale::load_mode();
         }
@@ -7420,23 +5954,23 @@ fn panel(
                 }
             }
         } else {
-            let need_usb_upgrade = active_kvm_cfg.as_ref().is_some_and(|(m, _, cnt)| {
+            let need_usb_upgrade = cz.active_kvm_cfg.as_ref().is_some_and(|(m, _, cnt)| {
                 *m == flipper_ui::leds::cz::WebKvmMode::Usb && *cnt < 2
             }) && rebind.elapsed() >= Duration::from_secs(5);
-            if kvm_sync_now || fs_changed || need_usb_upgrade {
-                let try_usb = need_usb_upgrade && !kvm_sync_now && !fs_changed;
-                kvm_sync_now = false;
+            if cz.kvm_sync_now || fs_changed || need_usb_upgrade {
+                let try_usb = need_usb_upgrade && !cz.kvm_sync_now && !fs_changed;
+                cz.kvm_sync_now = false;
                 rebind = Instant::now();
-                sync_managed_web_kvm(&mut web, &mut active_kvm_cfg, &assets_dir, &peer, try_usb);
+                sync_managed_web_kvm(&mut web, &mut cz.active_kvm_cfg, &assets_dir, &peer, try_usb);
                 if web.is_none() {
                     app_frame_seen.clear();
                 }
             }
         }
-        if cfg_dirty {
+        if cz.cfg_dirty {
             let stealth_now = flipper_ui::leds::cz::stealth_enabled();
-            if stealth_now != last_stealth_shown {
-                last_stealth_shown = stealth_now;
+            if stealth_now != cz.last_stealth_shown {
+                cz.last_stealth_shown = stealth_now;
                 link_scroll = apply_idle(&screen, &idle, link_scroll);
                 if screen.get_screen() == Screen::Menu {
                     demo::apply_menu(&screen, stack.last().unwrap().0, &net_now);
@@ -8082,7 +6616,7 @@ fn panel(
             // makes chrome over an app, a transition between two of them and a live
             // card for one in the background all possible at all.
             for app in wl_apps.iter_mut() {
-                let on = app.name == front && (!lcd_asleep || active_viewers > 0);
+                let on = app.name == front && (!cz.lcd_asleep || active_viewers > 0);
                 app.session.stream(on);
             }
 
@@ -8345,7 +6879,7 @@ fn panel(
                 if bench {
                     continue;
                 }
-                if lcd_asleep && active_viewers == 0 {
+                if cz.lcd_asleep && active_viewers == 0 {
                     pace(
                         bench,
                         input.as_ref(),
@@ -8381,60 +6915,11 @@ fn panel(
             && dialog.is_none()
             && switcher.is_none()
         {
-            let mut typed_batch: Vec<flipper_ui::evdev::TypedEvent> = Vec::new();
-            let mut had_phys_typed = false;
-            if let Some(ev_src) = input.as_mut() {
-                while let Some(tev) = ev_src.poll_typed() {
-                    had_phys_typed = true;
-                    typed_batch.push(tev);
-                }
-            }
-            #[cfg(feature = "remote")]
-            for raw in pending_remote_raw.drain(..) {
-                if !raw.down {
-                    continue;
-                }
-                match raw.evdev {
-                    flipper_ui::key::code::KEY_ESC => {
-                        typed_batch.push(flipper_ui::evdev::TypedEvent::Esc);
-                    }
-                    flipper_ui::key::code::KEY_BACKSPACE => {
-                        typed_batch.push(flipper_ui::evdev::TypedEvent::Backspace);
-                    }
-                    111 => {
-                        typed_batch.push(flipper_ui::evdev::TypedEvent::Delete);
-                    }
-                    flipper_ui::key::code::KEY_ENTER | flipper_ui::key::code::KEY_KPENTER => {
-                        typed_batch.push(flipper_ui::evdev::TypedEvent::Enter);
-                    }
-                    flipper_ui::key::code::KEY_LEFT => {
-                        typed_batch.push(flipper_ui::evdev::TypedEvent::Left);
-                    }
-                    flipper_ui::key::code::KEY_RIGHT => {
-                        typed_batch.push(flipper_ui::evdev::TypedEvent::Right);
-                    }
-                    flipper_ui::key::code::KEY_UP | flipper_ui::key::code::KEY_PAGEUP => {
-                        typed_batch.push(flipper_ui::evdev::TypedEvent::Up);
-                    }
-                    flipper_ui::key::code::KEY_DOWN | flipper_ui::key::code::KEY_PAGEDOWN => {
-                        typed_batch.push(flipper_ui::evdev::TypedEvent::Down);
-                    }
-                    102 => {
-                        typed_batch.push(flipper_ui::evdev::TypedEvent::Home);
-                    }
-                    107 => {
-                        typed_batch.push(flipper_ui::evdev::TypedEvent::End);
-                    }
-                    flipper_ui::key::code::KEY_F8 => {
-                        typed_batch.push(flipper_ui::evdev::TypedEvent::F8);
-                    }
-                    _ => {
-                        if let Some(ch) = raw.ch.filter(|c| !c.is_control()) {
-                            typed_batch.push(flipper_ui::evdev::TypedEvent::Char(ch));
-                        }
-                    }
-                }
-            }
+            let (typed_batch, had_phys_typed) = cz::direct_kbd::collect_typed_batch(
+                &mut input,
+                #[cfg(feature = "remote")]
+                &mut pending_remote_raw,
+            );
             for tev in typed_batch {
                 let Some(kb_in) = kb.as_mut() else { break };
                 let before_text = kb_in.text.clone();
@@ -8445,52 +6930,7 @@ fn panel(
                     #[cfg(feature = "wayland")]
                     KbFor::App { .. } => true,
                 };
-                let exit = match tev {
-                    flipper_ui::evdev::TypedEvent::Char(ch) => {
-                        kb_in.type_char(ch);
-                        None
-                    }
-                    flipper_ui::evdev::TypedEvent::CtrlChar('u') => {
-                        kb_in.clear_line();
-                        None
-                    }
-                    flipper_ui::evdev::TypedEvent::CtrlChar('a')
-                    | flipper_ui::evdev::TypedEvent::Home => {
-                        kb_in.move_home();
-                        None
-                    }
-                    flipper_ui::evdev::TypedEvent::CtrlChar('e')
-                    | flipper_ui::evdev::TypedEvent::End => {
-                        kb_in.move_end();
-                        None
-                    }
-                    flipper_ui::evdev::TypedEvent::Backspace => {
-                        kb_in.type_backspace();
-                        None
-                    }
-                    flipper_ui::evdev::TypedEvent::Delete => {
-                        kb_in.type_delete();
-                        None
-                    }
-                    flipper_ui::evdev::TypedEvent::Left => {
-                        kb_in.move_left();
-                        None
-                    }
-                    flipper_ui::evdev::TypedEvent::Right => {
-                        kb_in.move_right();
-                        None
-                    }
-                    flipper_ui::evdev::TypedEvent::Up | flipper_ui::evdev::TypedEvent::Down => {
-                        kb_in.toggle_discard();
-                        None
-                    }
-                    flipper_ui::evdev::TypedEvent::Enter | flipper_ui::evdev::TypedEvent::F8 => {
-                        kb_in.type_enter(saveable)
-                    }
-                    flipper_ui::evdev::TypedEvent::Esc => kb_in.key(FlipperKey::Back, saveable),
-                    flipper_ui::evdev::TypedEvent::CtrlChar(_)
-                    | flipper_ui::evdev::TypedEvent::F6 => None,
-                };
+                let exit = cz::direct_kbd::apply_typed_to_text_input(kb_in, tev, saveable);
                 if kb_in.text != before_text {
                     if let KbFor::Passphrase { error, .. } = &mut kb_for {
                         if !error.is_empty() {
@@ -9662,11 +8102,11 @@ fn panel(
                         }
                         demo::Act::Stealth => {
                             if flipper_ui::leds::cz::toggle_stealth() {
-                                last_stealth_shown = flipper_ui::leds::cz::stealth_enabled();
+                                cz.last_stealth_shown = flipper_ui::leds::cz::stealth_enabled();
                                 link_scroll = apply_idle(&screen, &idle, link_scroll);
                                 #[cfg(feature = "remote")]
                                 {
-                                    kvm_sync_now = true;
+                                    cz.kvm_sync_now = true;
                                 }
                             }
                         }
@@ -9719,7 +8159,7 @@ fn panel(
                         demo::Act::HdmiMode => flipper_ui::leds::cz::step_hdmi_mode(right),
                         demo::Act::DesktopVnc => {
                             if let Some(next) = flipper_ui::desktop::step_vnc(right) {
-                                last_vnc_shown = next;
+                                cz.last_vnc_shown = next;
                                 link_scroll = apply_idle(&screen, &idle, link_scroll);
                                 if next == "usb" && !flipper_ui::leds::cz::usb_gadget_has_net() {
                                     dialog = Some(Dialog {
@@ -9746,7 +8186,7 @@ fn panel(
                             flipper_ui::leds::cz::step_web_kvm_mode(right);
                             #[cfg(feature = "remote")]
                             {
-                                kvm_sync_now = true;
+                                cz.kvm_sync_now = true;
                             }
                             true
                         }
@@ -9783,7 +8223,7 @@ fn panel(
                         demo::Act::HdmiMode => flipper_ui::leds::cz::step_hdmi_mode(true),
                         demo::Act::DesktopVnc => {
                             if let Some(next) = flipper_ui::desktop::step_vnc(true) {
-                                last_vnc_shown = next;
+                                cz.last_vnc_shown = next;
                                 link_scroll = apply_idle(&screen, &idle, link_scroll);
                                 if next == "usb" && !flipper_ui::leds::cz::usb_gadget_has_net() {
                                     dialog = Some(Dialog {
@@ -9810,7 +8250,7 @@ fn panel(
                             flipper_ui::leds::cz::step_web_kvm_mode(true);
                             #[cfg(feature = "remote")]
                             {
-                                kvm_sync_now = true;
+                                cz.kvm_sync_now = true;
                             }
                             true
                         }
@@ -9833,11 +8273,11 @@ fn panel(
                         }
                         demo::Act::Stealth => {
                             if flipper_ui::leds::cz::toggle_stealth() {
-                                last_stealth_shown = flipper_ui::leds::cz::stealth_enabled();
+                                cz.last_stealth_shown = flipper_ui::leds::cz::stealth_enabled();
                                 link_scroll = apply_idle(&screen, &idle, link_scroll);
                                 #[cfg(feature = "remote")]
                                 {
-                                    kvm_sync_now = true;
+                                    cz.kvm_sync_now = true;
                                 }
                             }
                         }
@@ -9981,11 +8421,11 @@ fn panel(
                             &mut frame,
                             &mut sink,
                             &mut input,
-                            &mut desktop_hid,
+                            &mut cz.desktop_hid,
                             #[cfg(feature = "remote")]
                             &mut web,
                         );
-                        was_desktop_live = flipper_ui::desktop::socket_live();
+                        cz.was_desktop_live = flipper_ui::desktop::socket_live();
                         if let Err(why) = res {
                             dialog = Some(Dialog {
                                 lines: vec!["Desktop Input".into(), why],
@@ -10392,11 +8832,11 @@ fn panel(
                                 &mut frame,
                                 &mut sink,
                                 &mut input,
-                                &mut desktop_hid,
+                                &mut cz.desktop_hid,
                                 #[cfg(feature = "remote")]
                                 &mut web,
                             );
-                            was_desktop_live = flipper_ui::desktop::socket_live();
+                            cz.was_desktop_live = flipper_ui::desktop::socket_live();
                             if let Err(why) = res {
                                 dialog = Some(Dialog {
                                     lines: vec!["Desktop Input".into(), why],
@@ -10639,7 +9079,7 @@ fn panel(
                         Some(std::path::Path::new(flipper_ui::m5::APPLAUNCH_ROOT)),
                         &mut sink,
                         &mut input,
-                        &mut uinput,
+                        &mut cz.uinput,
                         #[cfg(feature = "remote")]
                         &mut web,
                     );
@@ -10670,7 +9110,7 @@ fn panel(
                     was_app_panel = true;
                     drop_pending = true;
                     last_activity = Instant::now();
-                    lcd_asleep = false;
+                    cz.lcd_asleep = false;
                     let _ = flipper_ui::leds::cz::wake_backlight();
                     window.request_redraw();
                 } else if key == FlipperKey::Escape && screen.get_screen() == Screen::Manager {
@@ -10736,7 +9176,7 @@ fn panel(
                             } else if std::path::Path::new("/usr/bin/cz-flipper-term").exists() {
                                 "/usr/bin/cz-flipper-term"
                             } else {
-                                "/usr/local/bin/cz-term80"
+                                "/usr/bin/cz-term80"
                             };
                             let res = run_fb_app(
                                 "Terminal",
@@ -10745,7 +9185,7 @@ fn panel(
                                 None,
                                 &mut sink,
                                 &mut input,
-                                &mut uinput,
+                                &mut cz.uinput,
                                 #[cfg(feature = "remote")]
                                 &mut web,
                             );
@@ -10960,7 +9400,7 @@ fn panel(
                                 None,
                                 &mut sink,
                                 &mut input,
-                                &mut uinput,
+                                &mut cz.uinput,
                                 #[cfg(feature = "remote")]
                                 &mut web,
                             );
@@ -10978,7 +9418,7 @@ fn panel(
                             }
                             was_app_panel = true;
                             last_activity = Instant::now();
-                            lcd_asleep = false;
+                            cz.lcd_asleep = false;
                             let _ = flipper_ui::leds::cz::wake_backlight();
                             demo::apply_menu(&screen, stack.last().unwrap().0, &net_now);
                             window.request_redraw();
@@ -10995,11 +9435,11 @@ fn panel(
                                 &mut frame,
                                 &mut sink,
                                 &mut input,
-                                &mut desktop_hid,
+                                &mut cz.desktop_hid,
                                 #[cfg(feature = "remote")]
                                 &mut web,
                             );
-                            was_desktop_live = flipper_ui::desktop::socket_live();
+                            cz.was_desktop_live = flipper_ui::desktop::socket_live();
                             if let Err(why) = res {
                                 dialog = Some(Dialog {
                                     lines: vec!["Desktop Input".into(), why],
@@ -11124,7 +9564,7 @@ fn panel(
         // Stash the front screen's buffer only when a new frame was actually committed,
         // avoiding a 54 KB allocation + memcpy every second on a static screen.
         if switcher.is_none()
-            && !lcd_asleep
+            && !cz.lcd_asleep
             && frames != last_stashed_frame
             && card_stash.elapsed() >= Duration::from_secs(1)
         {
@@ -11623,14 +10063,14 @@ fn panel(
             last_auto = Instant::now();
         }
 
-        if cfg_dirty {
-            cfg_dirty = false;
+        if cz.cfg_dirty {
+            cz.cfg_dirty = false;
             let now_live = flipper_ui::desktop::socket_live();
             let now_vnc = flipper_ui::desktop::vnc_mode();
-            if now_live != was_desktop_live || now_vnc != last_vnc_shown {
-                let rising = now_live && !was_desktop_live;
-                was_desktop_live = now_live;
-                last_vnc_shown = now_vnc;
+            if now_live != cz.was_desktop_live || now_vnc != cz.last_vnc_shown {
+                let rising = now_live && !cz.was_desktop_live;
+                cz.was_desktop_live = now_live;
+                cz.last_vnc_shown = now_vnc;
                 link_scroll = apply_idle(&screen, &idle, link_scroll);
                 if screen.get_screen() == Screen::Menu {
                     demo::apply_menu(&screen, stack.last().unwrap().0, &net_now);
@@ -11647,7 +10087,7 @@ fn panel(
                     && !app_busy
                     && matches!(screen.get_screen(), Screen::Idle | Screen::Menu)
                 {
-                    lcd_asleep = false;
+                    cz.lcd_asleep = false;
                     last_activity = Instant::now();
                     let _ = flipper_ui::leds::cz::wake_backlight();
                     dialog = Some(Dialog {
@@ -11664,7 +10104,7 @@ fn panel(
             }
         }
 
-        if lcd_asleep && active_viewers == 0 {
+        if cz.lcd_asleep && active_viewers == 0 {
             power_live = None;
         } else {
             if sensor_poll.elapsed() >= Duration::from_secs(5) {
@@ -11951,7 +10391,7 @@ fn panel(
             Duration::from_millis(16)
         } else if active_viewers > 0 {
             Duration::from_millis(30)
-        } else if lcd_asleep {
+        } else if cz.lcd_asleep {
             Duration::from_millis(500)
         } else if animates_icon || switcher.is_some() || live.is_some() || notice.is_some() || lock_awake_until.is_some() {
             Duration::from_millis(50)
@@ -11963,76 +10403,7 @@ fn panel(
 }
 
 #[cfg(feature = "remote")]
-fn sync_managed_web_kvm(
-    web: &mut Option<flipper_ui::remote::RemoteView>,
-    active_cfg: &mut Option<(flipper_ui::leds::cz::WebKvmMode, String, usize)>,
-    assets_dir: &std::path::Path,
-    peer: &Option<String>,
-    try_usb_upgrade: bool,
-) {
-    use flipper_ui::leds::cz::{self, WebKvmMode};
-    use flipper_ui::remote::{AuthConfig, RemoteView};
-
-    let raw_mode = cz::web_kvm_mode();
-    let stealth = cz::stealth_enabled();
-    let effective = match raw_mode {
-        WebKvmMode::Off => WebKvmMode::Off,
-        WebKvmMode::Lan if stealth => WebKvmMode::Off,
-        other => other,
-    };
-
-    if effective == WebKvmMode::Off {
-        if web.is_some() {
-            *web = None;
-            eprintln!("remote view    disabled (mode={} stealth={})", raw_mode.as_str(), stealth);
-        }
-        *active_cfg = None;
-        return;
-    }
-
-    let pin = cz::web_kvm_pin();
-    let need_rebind = match active_cfg.as_ref() {
-        None => true,
-        Some((cur_mode, cur_pin, bound_cnt)) => {
-            if *cur_mode != effective || *cur_pin != pin || web.is_none() {
-                true
-            } else if try_usb_upgrade && effective == WebKvmMode::Usb && *bound_cnt < 2 {
-                std::net::TcpListener::bind("10.55.0.1:8899").is_ok()
-            } else {
-                false
-            }
-        }
-    };
-
-    if !need_rebind {
-        return;
-    }
-
-    *web = None;
-    let (addrs, usb_only): (&[&str], bool) = match effective {
-        WebKvmMode::Usb => (&["127.0.0.1:8899", "10.55.0.1:8899"], true),
-        WebKvmMode::Lan => (&["[::]:8899"], false),
-        WebKvmMode::Off => unreachable!(),
-    };
-    let auth = AuthConfig::new(pin.clone(), usb_only);
-    match RemoteView::bind_secured(addrs, assets_dir.to_path_buf(), peer.clone(), Some(auth)) {
-        Ok(view) => {
-            let cnt = view.bound_count();
-            eprintln!(
-                "remote view    http://{}/ (mode={}, pin-protected, {} listener(s))",
-                view.addr(),
-                effective.as_str(),
-                cnt
-            );
-            *active_cfg = Some((effective, pin, cnt));
-            *web = Some(view);
-        }
-        Err(e) => {
-            eprintln!("remote view    not serving ({}) yet: {e}", effective.as_str());
-            *active_cfg = None;
-        }
-    }
-}
+use cz::sync_managed_web_kvm;
 
 #[cfg(not(all(feature = "device", feature = "slint")))]
 fn panel(

@@ -1,6 +1,5 @@
 //! Signed GitHub Releases OTA updater (`cz-ota`) for Kali on CardputerZero.
 
-use std::path::Path;
 use std::process::Command;
 use std::sync::mpsc::Sender;
 
@@ -40,7 +39,7 @@ impl Channel {
 
 /// True when `cz-ota` is installed.
 pub fn available() -> bool {
-    Path::new("/usr/local/bin/cz-ota").exists()
+    crate::xdg::cz_bin("cz-ota").is_some()
 }
 
 /// True when using CardputerZero's signed GitHub Releases `cz-ota` backend.
@@ -177,7 +176,7 @@ pub fn parse_progress(line: &str) -> Option<(u8, String)> {
 }
 
 pub fn list(all: bool) -> Result<Listing, String> {
-    let mut cmd = Command::new("/usr/local/bin/cz-ota");
+    let mut cmd = Command::new(crate::xdg::cz_bin_str("cz-ota"));
     cmd.args(["--list", "--every"]);
     if all {
         cmd.arg("--all");
@@ -197,8 +196,9 @@ pub fn list(all: bool) -> Result<Listing, String> {
 
 pub fn update(build: u32, force: bool, _only: Option<&Profile>, tx: &Sender<Step>) {
     let number = build.to_string();
+    let ota_bin = crate::xdg::cz_bin_str("cz-ota");
     let mut cmd = Command::new("sudo");
-    cmd.args(["-n", "/usr/local/bin/cz-ota", "--progress", "--from-ui"]);
+    cmd.args(["-n", &ota_bin, "--progress", "--from-ui"]);
     if force {
         cmd.arg("--force");
     }
@@ -208,8 +208,9 @@ pub fn update(build: u32, force: bool, _only: Option<&Profile>, tx: &Sender<Step
 
 pub fn rollback(tx: &Sender<Step>) {
     let _ = tx.send(Step::Working(0, "Rolling back".into()));
+    let ota_bin = crate::xdg::cz_bin_str("cz-ota");
     let mut cmd = Command::new("sudo");
-    cmd.args(["-n", "/usr/local/bin/cz-ota", "--rollback", "--from-ui"]);
+    cmd.args(["-n", &ota_bin, "--rollback", "--from-ui"]);
     run_cmd(&mut cmd, Some("Rolled back to previous version".into()), tx);
 }
 

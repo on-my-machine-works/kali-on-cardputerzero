@@ -122,7 +122,7 @@ impl UsbArsenal {
         let job = self.job.clone();
         let prog = prog.to_string();
         std::thread::spawn(move || {
-            let mut cmd = if unsafe { libc_euid() } == 0 || prog == "/usr/local/bin/cz-badusb" {
+            let mut cmd = if unsafe { libc_euid() } == 0 || prog.ends_with("/cz-badusb") {
                 let mut c = Command::new(&prog);
                 c.args(&args);
                 c
@@ -186,11 +186,13 @@ impl UsbArsenal {
     }
 
     fn activate_selected(&mut self, sel: usize) {
+        let gadget_bin = flipctl_app::xdg::cz_bin_str("cz-flipper-gadget");
+        let badusb_bin = flipctl_app::xdg::cz_bin_str("cz-badusb");
         match self.tab {
             Tab::Modes => {
                 if let Some((label, _, args)) = MODES.get(sel) {
                     let vec_args = args.iter().map(|s| (*s).to_string()).collect();
-                    self.spawn_job(*label, "/usr/local/bin/cz-flipper-gadget", vec_args);
+                    self.spawn_job(*label, &gadget_bin, vec_args);
                 }
             }
             Tab::Isos => {
@@ -201,13 +203,13 @@ impl UsbArsenal {
                     let subcmd = if is_loot { "loot" } else { "iso" };
                     self.spawn_job(
                         format!("Mount {name}"),
-                        "/usr/local/bin/cz-flipper-gadget",
+                        &gadget_bin,
                         vec![subcmd.into(), path.to_string_lossy().into_owned()],
                     );
                 } else {
                     self.spawn_job(
                         "Create 64MB Loot IMG",
-                        "/usr/local/bin/cz-flipper-gadget",
+                        &gadget_bin,
                         vec!["create-loot".into(), "64".into()],
                     );
                 }
@@ -217,7 +219,7 @@ impl UsbArsenal {
                     let name = file_label(&path);
                     self.spawn_job(
                         format!("BadUSB: {name}"),
-                        "/usr/local/bin/cz-badusb",
+                        &badusb_bin,
                         vec![path.to_string_lossy().into_owned()],
                     );
                 }
