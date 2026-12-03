@@ -9,7 +9,7 @@ on-demand launcher on Kali Cyberdeck Edition while providing a crisp 1-click
   2. Render a crisp 72x72 8-bit RGBA (6x6-SSAA) "Kali Cyberdeck" return icon
      matched 1:1 to APPLaunch's carousel slot buffer geometry.
   3. Install /usr/share/APPLaunch/applications/kali-czctl.desktop ->
-     `/usr/local/bin/cz-ui-mode czctl` and enable it in config.json.
+     `/usr/bin/cz-ui-mode czctl` and enable it in config.json.
 """
 
 import json

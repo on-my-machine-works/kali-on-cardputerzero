@@ -406,6 +406,21 @@ bool try_zbar_scan(ZbarApi &zb, void *scanner, const uint8_t *luma, uint32_t w, 
 
 } /* namespace */
 
+static std::string default_cancel_path()
+{
+    const char *rt = std::getenv("XDG_RUNTIME_DIR");
+    std::string base = (rt && *rt) ? std::string(rt)
+                                   : ("/run/user/" + std::to_string(geteuid()));
+    struct stat st{};
+    if (stat(base.c_str(), &st) != 0 || !S_ISDIR(st.st_mode)) {
+        base = "/run/czctl-" + std::to_string(geteuid());
+        mkdir(base.c_str(), 0700);
+    }
+    std::string sub = base + "/czctl";
+    mkdir(sub.c_str(), 0700);
+    return sub + "/cz_qr_cancel";
+}
+
 int main(int argc, char **argv)
 {
     double scan_sec = 0.0;
@@ -443,9 +458,10 @@ int main(int argc, char **argv)
 
     std::signal(SIGINT, on_signal);
     std::signal(SIGTERM, on_signal);
+    if (cancel_file.empty())
+        cancel_file = default_cancel_path();
     if (scan_sec > 0.0) {
-        if (!cancel_file.empty()) unlink(cancel_file.c_str());
-        else unlink("/tmp/cz_qr_cancel");
+        unlink(cancel_file.c_str());
     }
     configure_rpi_env();
 
@@ -737,10 +753,8 @@ int main(int argc, char **argv)
                                         }
 
                                         if (scan_sec > 0.0) {
-                                            const char *cpath = cancel_file.empty()
-                                                ? "/tmp/cz_qr_cancel" : cancel_file.c_str();
-                                            if (access(cpath, F_OK) == 0) {
-                                                unlink(cpath);
+                                            if (access(cancel_file.c_str(), F_OK) == 0) {
+                                                unlink(cancel_file.c_str());
                                                 exit_code = 130;
                                                 break;
                                             }

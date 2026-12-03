@@ -276,6 +276,7 @@ for f in usr/local/bin/*; do
 done
 
 # Remove retired standalone app binaries, superseded C tools & legacy Btrfs helpers
+rm -rf /tmp/flipctl-* /tmp/cz_*
 rm -f /usr/bin/flipctl-sysmon /usr/bin/flipctl-recorder /usr/bin/flipctl-radio \
       /usr/bin/flipctl-disk-bench /usr/bin/flipctl-bt-hid \
       /usr/bin/cz-sysmon /usr/local/bin/cz-sysmon \

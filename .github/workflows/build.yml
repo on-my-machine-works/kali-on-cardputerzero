@@ -116,9 +116,11 @@ jobs:
           echo "date_slug=${date_slug}" >> "$GITHUB_OUTPUT"
           echo "build_num=${build_num}" >> "$GITHUB_OUTPUT"
 
-      - name: Verify UI token guardrails, shellcheck, Rust workspace tests & Cortex-A53 shell build
+      - name: Verify UI token guardrails, Linux policy lint, shellcheck, Rust workspace tests & Cortex-A53 shell build
         run: |
           sh shell/ci/no-raw-colours.sh
+          chmod +x scripts/lint-linux-policy.sh
+          ./scripts/lint-linux-policy.sh
           shell_files=(build-kali-cardputerzero.sh overlays/rootfs/etc/kernel/postinst.d/zz-cz-firmware-sync overlays/rootfs/etc/initramfs/post-update.d/zz-cz-firmware-sync)
           for f in scripts/*; do [[ -f "$f" ]] && head -n1 "$f" | grep -qE '^#!.*(ba)?sh' && shell_files+=("$f") || true; done
           shellcheck -S error "${shell_files[@]}"

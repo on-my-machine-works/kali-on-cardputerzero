@@ -321,7 +321,8 @@ def cmd_verify(args: argparse.Namespace) -> int:
     print("[1/4] Token superset & palette variant check passed.")
 
     subprocess.check_call(["sh", str(SHELL_DIR / "ci/no-raw-colours.sh")], cwd=str(REPO_ROOT))
-    print("[2/4] shell/ci/no-raw-colours.sh passed.")
+    subprocess.check_call(["bash", str(REPO_ROOT / "scripts/lint-linux-policy.sh")], cwd=str(REPO_ROOT))
+    print("[2/4] shell/ci/no-raw-colours.sh & scripts/lint-linux-policy.sh passed.")
 
     env = os.environ.copy()
     env["CARGO_PROFILE_DEV_DEBUG"] = "0"

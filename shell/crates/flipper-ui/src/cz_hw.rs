@@ -282,12 +282,12 @@ pub mod cz {
             .unwrap_or(120)
     }
 
-    fn read_lcd_timeout_from_disk() -> u32 {
-        std::fs::read_to_string(cz_config_json_path())
+    pub(super) fn read_lcd_timeout_from_paths(cfg_json: &Path, fallback: &Path) -> u32 {
+        std::fs::read_to_string(cfg_json)
             .ok()
             .and_then(|s| parse_dark_time_json(&s))
             .or_else(|| {
-                std::fs::read_to_string(FALLBACK_TIMEOUT_FILE)
+                std::fs::read_to_string(fallback)
                     .ok()
                     .and_then(|s| s.trim().parse::<u32>().ok())
             })
@@ -295,16 +295,24 @@ pub mod cz {
             .unwrap_or(120)
     }
 
+    fn read_lcd_timeout_from_disk() -> u32 {
+        read_lcd_timeout_from_paths(&cz_config_json_path(), Path::new(FALLBACK_TIMEOUT_FILE))
+    }
+
     fn timeout_cache() -> &'static Mutex<u32> {
         static TIMEOUT: OnceLock<Mutex<u32>> = OnceLock::new();
         TIMEOUT.get_or_init(|| Mutex::new(read_lcd_timeout_from_disk()))
     }
 
-    pub fn reload_lcd_timeout() {
-        let fresh = read_lcd_timeout_from_disk();
+    pub(super) fn reload_lcd_timeout_from(cfg_json: &Path, fallback: &Path) {
+        let fresh = read_lcd_timeout_from_paths(cfg_json, fallback);
         if let Ok(mut g) = timeout_cache().lock() {
             *g = fresh;
         }
+    }
+
+    pub fn reload_lcd_timeout() {
+        reload_lcd_timeout_from(&cz_config_json_path(), Path::new(FALLBACK_TIMEOUT_FILE));
     }
 
     pub fn lcd_timeout_secs() -> u32 {
@@ -724,6 +732,26 @@ mod tests {
         assert_eq!(cz::parse_dark_time_json(&fresh), Some(0));
         assert_eq!(cz::format_timeout(0), "Never");
         assert_eq!(cz::format_timeout(300), "5m");
+    }
+
+    #[test]
+    fn reload_lcd_timeout_picks_up_external_config_json_edits() {
+        let td = std::env::temp_dir().join(format!("cz-timeout-reload-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&td);
+        std::fs::create_dir_all(&td).unwrap();
+        let cfg = td.join("config.json");
+        let fb = td.join("lcd-timeout");
+
+        std::fs::write(&cfg, "{\n  \"dark_time\": 60\n}\n").unwrap();
+        cz::reload_lcd_timeout_from(&cfg, &fb);
+        assert_eq!(cz::lcd_timeout_secs(), 60);
+
+        // Simulate external edit (e.g. M5 APPLaunch updating dark_time after OnceLock init)
+        std::fs::write(&cfg, "{\n  \"dark_time\": 300\n}\n").unwrap();
+        cz::reload_lcd_timeout_from(&cfg, &fb);
+        assert_eq!(cz::lcd_timeout_secs(), 300);
+
+        let _ = std::fs::remove_dir_all(&td);
     }
 }
 

@@ -163,6 +163,49 @@ def stage_boot() -> None:
     budget = 160 if desktop_up else 240
     check(st, avail >= budget, f"MemAvailable {avail} MiB >= {budget} MiB budget", f"Low MemAvailable: {avail} MiB < {budget} MiB")
 
+    root_owned_paths = [
+        "/",
+        "/etc",
+        "/usr",
+        "/usr/bin",
+        "/usr/share/czctl",
+        "/usr/share/czctl/apps",
+        "/usr/share/czctl/assets/remote",
+        "/etc/udev/rules.d/70-cardputerzero-peripherals.rules",
+        "/etc/udev/rules.d/72-seat-cardputer-czctl.rules",
+    ] + glob.glob("/etc/systemd/system/cz*.service")
+    bad_perms = []
+    for rp in root_owned_paths:
+        if not os.path.exists(rp):
+            bad_perms.append(f"{rp}:missing")
+            continue
+        st_info = os.lstat(rp)
+        if (st_info.st_uid, st_info.st_gid) != (0, 0) or (st_info.st_mode & 0o022) != 0:
+            bad_perms.append(f"{rp}:{st_info.st_uid}:{st_info.st_gid}:{oct(st_info.st_mode & 0o777)}")
+    sudo_hlp = "/etc/sudoers.d/czctl-helpers"
+    if not os.path.isfile(sudo_hlp):
+        bad_perms.append(f"{sudo_hlp}:missing")
+    else:
+        sh_st = os.lstat(sudo_hlp)
+        if (sh_st.st_uid, sh_st.st_gid, sh_st.st_mode & 0o777) != (0, 0, 0o440):
+            bad_perms.append(f"{sudo_hlp}:{sh_st.st_uid}:{sh_st.st_gid}:{oct(sh_st.st_mode & 0o777)}")
+    visudo_ok = sudo_sh("visudo -cf /etc/sudoers.d/czctl-helpers").returncode == 0
+    tmp_leaks = glob.glob("/tmp/flipctl-*") + glob.glob("/tmp/cz_*")
+    check(
+        st,
+        not bad_perms and visudo_ok and not tmp_leaks,
+        "System paths owned by root (0:0, go-w), sudoers valid (0440), and zero /tmp leaks",
+        f"Security/ownership failure: perms={bad_perms}, visudo={visudo_ok}, tmp={tmp_leaks}",
+    )
+
+
+def kali_writable(path: str) -> bool:
+    if not os.path.isfile(path):
+        return False
+    if os.geteuid() != 0:
+        return os.access(path, os.W_OK)
+    return sh(f"sudo -u kali test -w {path!r}").returncode == 0
+
 
 # ── Stage 2: Hardware Drivers & Device Nodes ─────────────────────────────────
 def stage_hardware() -> None:
@@ -176,7 +219,15 @@ def stage_hardware() -> None:
     )
 
     bl_dirs = glob.glob("/sys/class/backlight/*")
-    check(st, len(bl_dirs) >= 1 and os.path.isfile(os.path.join(bl_dirs[0], "brightness")), f"PWM backlight sysfs present ({os.path.basename(bl_dirs[0]) if bl_dirs else 'none'})")
+    bl_ok = bool(bl_dirs) and all(
+        kali_writable(os.path.join(bl_dirs[0], attr)) for attr in ("brightness", "bl_power")
+    )
+    check(
+        st,
+        bl_ok,
+        f"PWM backlight sysfs present and writable without sudo ({os.path.basename(bl_dirs[0]) if bl_dirs else 'none'})",
+        f"Backlight sysfs missing or not writable by kali ({bl_dirs})",
+    )
 
     seat_info = sh("udevadm info -q property -n /dev/input/cardputer-zero-internal 2>/dev/null").stdout
     tty1_state = sh("systemctl is-enabled getty@tty1.service 2>/dev/null").stdout.strip()
@@ -215,8 +266,13 @@ def stage_hardware() -> None:
     check(st, os.path.exists("/dev/lirc0") and os.path.exists("/dev/lirc1"), "Infrared LIRC TX (/dev/lirc0) and RX (/dev/lirc1) present")
 
     rails = ["ext_5v_out", "grove_5v_out", "grove_fun", "ext_usb_gpio_fun"]
-    missing_rails = [r for r in rails if not os.path.isfile(f"/sys/class/leds/{r}/brightness")]
-    check(st, not missing_rails, "All 4 M5IOE1 power/mux sysfs controls present", f"Missing M5IOE1 rails: {missing_rails}")
+    bad_rails = [r for r in rails if not kali_writable(f"/sys/class/leds/{r}/brightness")]
+    check(
+        st,
+        not bad_rails,
+        "All 4 M5IOE1 power/mux sysfs controls present and writable without sudo",
+        f"Missing or non-writable M5IOE1 rails: {bad_rails}",
+    )
 
     cam_nodes = glob.glob("/dev/media*")
     check(st, len(cam_nodes) >= 1, f"CSI camera media controller node(s) present ({len(cam_nodes)})")
@@ -251,6 +307,24 @@ def stage_binaries() -> None:
         "not found" not in ldd_out and "libcamera.so.0.8" in ldd_out,
         "cz-qr-scan resolves SONAME-matched /opt/rpi-libcamera libraries",
         f"ldd /usr/bin/cz-qr-scan error:\n{ldd_out}",
+    )
+
+    fhs_bins = ("cz-ota", "cz-stealth", "cz-hdmi-hotplug", "cz-term80")
+    fhs_ok = (
+        all(
+            os.path.isfile(f"/usr/bin/{b}")
+            and not os.path.islink(f"/usr/bin/{b}")
+            and os.path.islink(f"/usr/local/bin/{b}")
+            and os.readlink(f"/usr/local/bin/{b}") == f"../../bin/{b}"
+            for b in fhs_bins
+        )
+        and not os.path.lexists("/usr/bin/cz-sysmon")
+        and not os.path.lexists("/usr/local/bin/cz-sysmon")
+    )
+    check(
+        st,
+        fhs_ok,
+        "FHS /usr/bin binaries, relative /usr/local/bin symlinks, and retired cz-sysmon verified",
     )
 
 
@@ -296,6 +370,16 @@ def stage_shell_ipc_and_renders() -> None:
             b"200 OK" in head and req_keys.issubset(status_obj.keys()),
             f"IPC HTTP GET /status -> 200 OK (battery={status_obj.get('battery')}%, wifi={status_obj.get('wifi_connected')})",
             f"Unexpected GET /status reply: {raw[:200]!r}",
+        )
+
+        reload_r = sh("XDG_RUNTIME_DIR=/run/user/1000 /usr/bin/czctl reload")
+        rt_sub = "/run/user/1000/czctl"
+        rt_ok = os.path.isdir(rt_sub) and (os.lstat(rt_sub).st_mode & 0o777) == 0o700
+        check(
+            st,
+            reload_r.returncode == 0 and rt_ok,
+            "czctl reload IPC succeeded and /run/user/1000/czctl has mode 0700",
+            f"czctl reload rc={reload_r.returncode} or bad runtime dir mode ({rt_sub})",
         )
 
     with tempfile.TemporaryDirectory(prefix="cz-test-png-") as td:
@@ -604,7 +688,7 @@ def stage_desktop_and_ota() -> None:
 
     check(
         st,
-        os.path.isfile("/usr/share/czctl/ota-pub.pem") and sh("/usr/local/bin/cz-ota status").returncode == 0,
+        os.path.isfile("/usr/share/czctl/ota-pub.pem") and sh("/usr/bin/cz-ota status").returncode == 0,
         "cz-ota status and Ed25519 production public key (/usr/share/czctl/ota-pub.pem) verified",
     )
 

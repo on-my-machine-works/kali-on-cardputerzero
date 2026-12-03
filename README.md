@@ -360,21 +360,21 @@ make -C kali-cyberdeck-installer check
 
 ### Test a Running Device
 
-You can run [`scripts/test-live-device.py`](scripts/test-live-device.py) from your computer over SSH or on the CardputerZero with `--local`. The script runs 40 tests across six stages and restores temporary configuration files for Web KVM and VNC before exit. It does not change network interfaces, radio states, or files in `/boot/firmware`.
+You can run [`scripts/test-live-device.py`](scripts/test-live-device.py) from your computer over SSH or on the CardputerZero with `--local`. The script runs 43 tests across six stages and restores temporary configuration files for Web KVM and VNC before exit. It does not change network interfaces, radio states, or files in `/boot/firmware`.
 
 The six stages make sure that each layer of the OS works on hardware:
 
-1. Boot and memory: `/etc/cz-release` matches `uname -r`, mounts are read-write, `zram` and APT holds are active, and free RAM meets the budget.
-2. Hardware drivers: display, backlight, `seat1` keypad, `BQ27220` battery gauge, `powerfail_suo`, `ES8389` audio, RTC, IMU, infrared, `M5IOE1` rails, and camera nodes exist.
-3. Cortex-A53 binaries: `czctl`, `kali-usb-deck`, `cz-term`, and `cz-qr-scan` run without `SIGILL`, and `/opt/rpi-libcamera` shared libraries resolve.
-4. Shell and themes: `czctl.service` stays within its memory limit, `/run/user/1000/flipctl.sock` answers status requests, and seven screens render across three themes.
+1. Boot and security: `/etc/cz-release` matches `uname -r`, mounts are read-write, `zram` and APT holds are active, system paths are `0:0`, and `visudo` passes.
+2. Hardware drivers: display, `seat1` keypad, battery gauge, `powerfail_suo`, audio, RTC, IMU, IR, and camera nodes exist, and backlight and `M5IOE1` rails are writable.
+3. Cortex-A53 binaries: `czctl`, `kali-usb-deck`, `cz-term`, and `cz-qr-scan` run without `SIGILL`, `/usr/bin` FHS links match, and `/opt/rpi-libcamera` resolves.
+4. Shell and themes: `czctl.service` stays within its memory limit, `flipctl.sock` answers `/status` and `czctl reload`, and seven screens render across three themes.
 5. Live UI and Wayland: `:8899` loopback KVM requires PIN login, streams `320x170` frames, steps through menus with softkeys, and runs `System Monitor`.
 6. Desktop and OTA: `cz-ota status` reads `/usr/share/czctl/ota-pub.pem`, and `cz-desktop.service` starts Sway, answers `swaymsg`, and stops.
 
 Run the test suite from your host computer or on the CardputerZero:
 
 ```bash
-./scripts/test-live-device.py kali@<cardputer-ip>          # Full 40-test suite over SSH (~28s)
+./scripts/test-live-device.py kali@<cardputer-ip>          # Full 43-test suite over SSH (~28s)
 ./scripts/test-live-device.py kali@<cardputer-ip> --fast   # Skip Wayland app and Sway desktop stages (~12s)
 ./scripts/test-live-device.py --local                      # Run on the CardputerZero
 ```
@@ -388,9 +388,9 @@ If the CardputerZero uses password login without SSH keys, set `CZ_SSH_PASSWORD=
 - [`build-kali-cardputerzero.sh`](build-kali-cardputerzero.sh): stage-resumable ARM64 `ext4` image builder, hardware and LSE verifier, SD flasher, and SSH key installer.
 - [`kali-cyberdeck-installer/`](kali-cyberdeck-installer/): CardputerZero Store app (`share_code: KALI`) that installs or dual-boots Kali Cyberdeck Edition from Stock OS with no PC.
 - [`shell/`](shell/): Rust and Slint workspace for `czctl` (launcher, `:8899` Web KVM, headless `sway` host, and `cz/` modules) and `kali-usb-deck` (per-app Wayland deck).
-- [`overlays/`](overlays/): `/etc` rootfs drop-ins (`rootfs/`), boot config (`boot/`), sudoers (`etc/`), 9 `.fap.sh` launchers, desktop files, payloads, and systemd units.
+- [`overlays/`](overlays/): `/etc` rootfs drop-ins (`rootfs/`), boot configuration (`boot/`), sudoers (`etc/`), 9 `.fap.sh` launchers, desktop files, payloads, and systemd units.
 - [`src/`](src/): `320x170` C and C++ tools (`cz-term.c`, `cz-term80.c`, `cz-qr-scan.cpp`), `libcz_fb_lcd.c` framebuffer shim, and `powerfail_suo.c` power-switch cutoff driver.
-- [`scripts/`](scripts/): build, OTA, sync, deploy, and live-test tools (`build-cz-shell.sh`, `build-ota-bundle.sh`, `resolve-upstream.py`, `sync-flipctl.py`, `deploy-live.sh`, `test-live-device.py`), plus `/usr/bin/cz-*` OS helpers.
+- [`scripts/`](scripts/): build, OTA, sync, lint, deploy, and live-test tools (`build-cz-shell.sh`, `build-ota-bundle.sh`, `lint-linux-policy.sh`, `sync-flipctl.py`, `deploy-live.sh`, `test-live-device.py`), plus `/usr/bin/cz-*` helpers.
 
 ## Shout-Out
 

@@ -1207,9 +1207,11 @@ CHROOT
 
     # Install Wayland .fap.sh bundles, :8899 Web KVM assets, payloads & /usr/share/flipctl symlink
     rm -rf "$MNT_ROOT/usr/share/czctl/assets/remote" "$MNT_ROOT/usr/share/czctl/apps" "$MNT_ROOT/usr/share/flipctl"
-    install -d -m 755 "$MNT_ROOT/usr/share/czctl/apps"
-    cp -a "$PREBUILT_SHELL_DIR/share/czctl/assets/remote" "$MNT_ROOT/usr/share/czctl/assets/remote"
-    cp -a "$SCRIPT_DIR/overlays/apps/." "$MNT_ROOT/usr/share/czctl/apps/"
+    install -d -m 755 -o 0 -g 0 "$MNT_ROOT/usr/share/czctl" "$MNT_ROOT/usr/share/czctl/apps"
+    cp -a --no-preserve=ownership "$PREBUILT_SHELL_DIR/share/czctl/assets/remote" "$MNT_ROOT/usr/share/czctl/assets/remote"
+    cp -a --no-preserve=ownership "$SCRIPT_DIR/overlays/apps/." "$MNT_ROOT/usr/share/czctl/apps/"
+    chown -R 0:0 "$MNT_ROOT/usr/share/czctl"
+    chmod -R go-w "$MNT_ROOT/usr/share/czctl"
     find "$MNT_ROOT/usr/share/czctl/apps" -type f -name '*.fap.sh' -exec chmod 0755 {} +
     install -m 644 "$SCRIPT_DIR/overlays/payloads/"* "$MNT_ROOT/usr/share/czctl/payloads/"
     install -m 644 "$SCRIPT_DIR/overlays/ota/ota-pub.pem" "$MNT_ROOT/usr/share/czctl/ota-pub.pem"
@@ -1715,7 +1717,7 @@ CHROOT
     vcheck "dpkg_installed sway && dpkg_installed foot && dpkg_installed fuzzel && dpkg_installed xwayland && dpkg_installed wayvnc && dpkg_installed seatd && dpkg_installed earlyoom && dpkg_installed umtp-responder && dpkg_installed usbip && dpkg_installed fuse3 && dpkg_installed iperf3 && dpkg_installed zstd" "Missing sway/foot/fuzzel/xwayland/wayvnc/seatd/earlyoom/umtp-responder/usbip/fuse3/iperf3/zstd"
     vcheck "dpkg_installed python3-requests && dpkg_installed kali-tweaks" "Missing python3-requests or kali-tweaks"
     vcheck "[[ -f '$MNT_ROOT/etc/sudoers.d/czctl-helpers' ]]" "Missing /etc/sudoers.d/czctl-helpers allowlist"
-    vcheck "[[ \"\$(stat -c '%u:%g:%a' '$MNT_ROOT' '$MNT_ROOT/etc' | tr '\n' ' ')\" == '0:0:755 0:0:755 ' ]]" "Root or /etc ownership/permissions corrupted"
+    vcheck "[[ \"\$(stat -c '%u:%g:%a' '$MNT_ROOT' '$MNT_ROOT/etc' '$MNT_ROOT/usr/share/czctl' | tr '\n' ' ')\" == '0:0:755 0:0:755 0:0:755 ' ]]" "Root, /etc, or /usr/share/czctl ownership/permissions corrupted"
     for kbin in cz-term cz-term80 cz-kali-menu cz-kali-pkgs cz-usb-gadget cz-flipper-gadget cz-badusb cz-ui-mode cz-hw-status cz-hdmi-hotplug cz-desktop-session cz-desktop-ctl cz-desktop-bar cz-desktop-deps cz-tiling-tutorial gen-kali-wallpaper.py cz-stealth cz-ota cz-cap-uart monstart monstop; do
         vcheck "[[ -x '$MNT_ROOT/usr/bin/$kbin' && -x '$MNT_ROOT/usr/local/bin/$kbin' ]]" "Missing helper binary/script: /usr/bin/$kbin"
     done

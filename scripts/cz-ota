@@ -451,8 +451,8 @@ PY
             touch /run/cz-ota-commit.done
             exit 1
         fi
-    elif [[ "${CZ_OTA_NO_RESTART:-0}" != "1" ]] && [[ -x /usr/local/bin/cz-ui-mode ]]; then
-        /usr/local/bin/cz-ui-mode ensure >/dev/null 2>&1 || true
+    elif [[ "${CZ_OTA_NO_RESTART:-0}" != "1" ]] && [[ -x /usr/bin/cz-ui-mode ]]; then
+        /usr/bin/cz-ui-mode ensure >/dev/null 2>&1 || true
     fi
 
     echo "ok" > /run/cz-ota-commit.status

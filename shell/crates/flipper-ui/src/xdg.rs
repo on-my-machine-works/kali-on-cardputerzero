@@ -93,9 +93,8 @@ pub fn czctl_runtime_dir() -> PathBuf {
     dir
 }
 
-/// Read a user preference from `$XDG_CONFIG_HOME/{czctl,flipctl}/<name>`, preferring the newest edit.
-pub fn read_pref(name: &str) -> Option<String> {
-    let base = config_dir();
+/// Read a user preference from `<base>/{czctl,flipctl}/<name>`, preferring the newest edit.
+pub fn read_pref_in(base: &Path, name: &str) -> Option<String> {
     let cz_path = base.join("czctl").join(name);
     let fl_path = base.join("flipctl").join(name);
     let cz_mtime = std::fs::metadata(&cz_path).and_then(|m| m.modified()).ok();
@@ -112,13 +111,22 @@ pub fn read_pref(name: &str) -> Option<String> {
     None
 }
 
+/// Read a user preference from `$XDG_CONFIG_HOME/{czctl,flipctl}/<name>`, preferring the newest edit.
+pub fn read_pref(name: &str) -> Option<String> {
+    read_pref_in(&config_dir(), name)
+}
+
 fn atomic_write_file(path: &Path, content: &[u8], mode: u32) -> std::io::Result<()> {
     use std::io::Write;
     use std::os::unix::fs::OpenOptionsExt;
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static SEQ: AtomicU64 = AtomicU64::new(0);
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent)?;
     }
-    let tmp = path.with_extension(format!("tmp.{}", std::process::id()));
+    let seq = SEQ.fetch_add(1, Ordering::Relaxed);
+    let base_name = path.file_name().and_then(|n| n.to_str()).unwrap_or("pref");
+    let tmp = path.with_file_name(format!(".{base_name}.tmp.{}.{seq}", std::process::id()));
     let mut file = std::fs::OpenOptions::new()
         .create(true)
         .write(true)
@@ -132,13 +140,17 @@ fn atomic_write_file(path: &Path, content: &[u8], mode: u32) -> std::io::Result<
     Ok(())
 }
 
-/// Save a user preference atomically (`rename(2)`) to `$XDG_CONFIG_HOME/czctl/<name>` and `flipctl/<name>`.
-pub fn write_pref(name: &str, content: &str) -> std::io::Result<()> {
-    let base = config_dir();
+/// Save a user preference atomically (`rename(2)`) inside `base/{czctl,flipctl}/<name>`.
+pub fn write_pref_in(base: &Path, name: &str, content: &str) -> std::io::Result<()> {
     let mode = if name == "remote_pin" { 0o600 } else { 0o644 };
     let res = atomic_write_file(&base.join("czctl").join(name), content.as_bytes(), mode);
     let _ = atomic_write_file(&base.join("flipctl").join(name), content.as_bytes(), mode);
     res
+}
+
+/// Save a user preference atomically (`rename(2)`) to `$XDG_CONFIG_HOME/czctl/<name>` and `flipctl/<name>`.
+pub fn write_pref(name: &str, content: &str) -> std::io::Result<()> {
+    write_pref_in(&config_dir(), name, content)
 }
 
 /// Resolve an OS helper binary in `/usr/bin` first, falling back to `/usr/local/bin`.
@@ -257,6 +269,59 @@ mod tests {
         std::fs::write(td.join("web_kvm_mode"), "usb\n").unwrap();
         assert!(watch.poll_changed());
         assert!(!watch.poll_changed());
+        let _ = std::fs::remove_dir_all(&td);
+    }
+
+    #[test]
+    fn concurrent_write_pref_never_exposes_empty_or_partial_reads() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        use std::sync::Arc;
+
+        let td = std::env::temp_dir().join(format!("cz-atomic-pref-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&td);
+        write_pref_in(&td, "web_kvm_mode", "usb\n").unwrap();
+
+        let done = Arc::new(AtomicBool::new(false));
+        let mut writers = Vec::new();
+        for val in ["usb\n", "lan\n"] {
+            let dir = td.clone();
+            writers.push(std::thread::spawn(move || {
+                for _ in 0..250 {
+                    write_pref_in(&dir, "web_kvm_mode", val).unwrap();
+                }
+            }));
+        }
+
+        let mut readers = Vec::new();
+        for _ in 0..2 {
+            let dir = td.clone();
+            let flag = Arc::clone(&done);
+            readers.push(std::thread::spawn(move || {
+                let mut reads = 0usize;
+                while !flag.load(Ordering::Relaxed) || reads < 50 {
+                    let got = read_pref_in(&dir, "web_kvm_mode");
+                    assert!(
+                        matches!(got.as_deref(), Some("usb\n") | Some("lan\n")),
+                        "observed torn or empty preference read: {got:?}"
+                    );
+                    reads += 1;
+                }
+            }));
+        }
+
+        for w in writers {
+            w.join().unwrap();
+        }
+        done.store(true, Ordering::Relaxed);
+        for r in readers {
+            r.join().unwrap();
+        }
+        let leftover_tmp: Vec<_> = std::fs::read_dir(td.join("czctl"))
+            .unwrap()
+            .flatten()
+            .filter(|e| e.file_name().to_string_lossy().contains(".tmp."))
+            .collect();
+        assert!(leftover_tmp.is_empty(), "leftover temp files: {leftover_tmp:?}");
         let _ = std::fs::remove_dir_all(&td);
     }
 }

@@ -450,6 +450,7 @@ WRAPEOF
 fi
 
 # Remove retired standalone app binaries, superseded C tools, and unused Btrfs helpers from pre-slimming installs
+rm -rf /tmp/flipctl-* /tmp/cz_*
 rm -f /usr/bin/flipctl-sysmon /usr/bin/flipctl-recorder /usr/bin/flipctl-radio \
       /usr/bin/flipctl-disk-bench /usr/bin/flipctl-bt-hid \
       /usr/bin/cz-boot-menu /usr/bin/flipper-boot-menu \
@@ -623,6 +624,18 @@ mkdir -p "$OUT_DIR"
 chmod -R go-w "$PAYLOAD"
 chmod 0440 "$PAYLOAD/etc/sudoers.d/czctl-helpers"
 tar --sort=name --owner=0 --group=0 --numeric-owner -cf - -C "$PAYLOAD" . | xz -6 -T0 > "$OUT_DIR/$ARCHIVE_NAME"
+
+# Security gate: every non-symlink entry in the OTA archive must be 0/0, non-group/world-writable,
+# and /etc/sudoers.d/czctl-helpers must be mode 0440 (-r--r-----).
+bad_ota_entries="$(tar -tvJf "$OUT_DIR/$ARCHIVE_NAME" | awk '
+    $1 !~ /^l/ && ($2 != "0/0" || $1 ~ /^.....w/ || $1 ~ /^........w/) { print "BAD_PERM_OR_OWNER: " $0 }
+    $6 == "./etc/sudoers.d/czctl-helpers" && $1 != "-r--r-----" { print "BAD_SUDOERS_MODE: " $0 }
+')"
+if [[ -n "$bad_ota_entries" ]]; then
+    echo "ERROR: OTA archive failed ownership/mode security gate:" >&2
+    echo "$bad_ota_entries" >&2
+    exit 1
+fi
 
 SHA256="$(sha256sum "$OUT_DIR/$ARCHIVE_NAME" | awk '{print $1}')"
 SIZE_BYTES="$(stat -c '%s' "$OUT_DIR/$ARCHIVE_NAME")"
