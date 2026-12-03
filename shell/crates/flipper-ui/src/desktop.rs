@@ -1,21 +1,29 @@
 //! Kali Sway Wayland Desktop IPC, Quick Panel state, Companion HUD telemetry & VNC controls.
 //!
-//! Connects directly to `/run/user/1000/cz-desktop-sway.sock` (`i3-ipc` binary framing)
+//! Connects directly to `$XDG_RUNTIME_DIR/cz-desktop-sway.sock` (`i3-ipc` binary framing)
 //! and `/proc` sysfs off the UI render thread so the 1.9" `Kali Desktop` Quick Panel,
 //! `Desktop Info` screen, Idle status lines, and 9-row Live Input Companion HUD stay
 //! locked at 60 fps.
 
 use std::io::{Read, Write};
 use std::os::unix::net::UnixStream;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::{Mutex, OnceLock};
 use std::thread;
 use std::time::{Duration, Instant};
 
-pub const DESKTOP_SOCK: &str = "/run/user/1000/cz-desktop-sway.sock";
-const VNC_MODE_FILE: &str = "/home/kali/.config/czctl/desktop_vnc_mode";
-const AUDIO_STATE_FILE: &str = "/run/user/1000/cz-desktop-audio";
+fn desktop_sock_path() -> PathBuf {
+    crate::xdg::runtime_dir().join("cz-desktop-sway.sock")
+}
+
+fn vnc_mode_path() -> PathBuf {
+    crate::xdg::config_dir().join("czctl/desktop_vnc_mode")
+}
+
+fn audio_state_path() -> PathBuf {
+    crate::xdg::runtime_dir().join("cz-desktop-audio")
+}
 
 const IPC_MAGIC: &[u8; 6] = b"i3-ipc";
 const MSG_RUN_COMMAND: u32 = 0;
@@ -144,7 +152,7 @@ fn cache() -> &'static Mutex<DesktopSnap> {
 }
 
 pub fn socket_live() -> bool {
-    Path::new(DESKTOP_SOCK).exists()
+    desktop_sock_path().exists()
 }
 
 pub fn format_workspace_strip(active_ws: u8, occupied_mask: u8) -> String {
@@ -188,9 +196,9 @@ fn sway_ipc_on(stream: &mut UnixStream, kind: u32, payload: &str) -> Option<Stri
     String::from_utf8(buf).ok()
 }
 
-/// Send an `i3-ipc` / `sway-ipc` request to `/run/user/1000/cz-desktop-sway.sock`.
+/// Send an `i3-ipc` / `sway-ipc` request to `$XDG_RUNTIME_DIR/cz-desktop-sway.sock`.
 pub fn sway_ipc(kind: u32, payload: &str) -> Option<String> {
-    let mut stream = UnixStream::connect(DESKTOP_SOCK).ok()?;
+    let mut stream = UnixStream::connect(desktop_sock_path()).ok()?;
     let _ = stream.set_read_timeout(Some(Duration::from_millis(250)));
     let _ = stream.set_write_timeout(Some(Duration::from_millis(250)));
     sway_ipc_on(&mut stream, kind, payload)
@@ -421,7 +429,7 @@ fn read_net_line() -> (String, String) {
 }
 
 fn read_audio_hdmi() -> bool {
-    if let Ok(raw) = std::fs::read_to_string(AUDIO_STATE_FILE) {
+    if let Ok(raw) = std::fs::read_to_string(audio_state_path()) {
         return raw.trim() == "hdmi";
     }
     static LAST_SEED: OnceLock<Mutex<Option<Instant>>> = OnceLock::new();
@@ -437,10 +445,11 @@ fn read_audio_hdmi() -> bool {
             false
         }
     };
-    if should_seed && Path::new("/usr/local/bin/cz-desktop-ctl").exists() {
-        if let Ok(out) = Command::new("/usr/local/bin/cz-desktop-ctl").arg("audio-status").output()
-        {
-            return String::from_utf8_lossy(&out.stdout).trim() == "hdmi";
+    if should_seed {
+        if let Some(ctl) = crate::xdg::cz_bin("cz-desktop-ctl") {
+            if let Ok(out) = Command::new(ctl).arg("audio-status").output() {
+                return String::from_utf8_lossy(&out.stdout).trim() == "hdmi";
+            }
         }
     }
     false
@@ -481,7 +490,7 @@ pub fn probe_live() -> DesktopSnap {
         inflight: false,
     };
     if active {
-        if let Ok(mut stream) = UnixStream::connect(DESKTOP_SOCK) {
+        if let Ok(mut stream) = UnixStream::connect(desktop_sock_path()) {
             let _ = stream.set_read_timeout(Some(Duration::from_millis(250)));
             let _ = stream.set_write_timeout(Some(Duration::from_millis(250)));
 
@@ -692,24 +701,24 @@ pub fn audio_sink_status() -> String {
 }
 
 pub fn toggle_audio_sink() -> bool {
-    if !Path::new("/usr/local/bin/cz-desktop-ctl").exists() {
+    let Some(ctl) = crate::xdg::cz_bin("cz-desktop-ctl") else {
         return false;
-    }
+    };
     let next_hdmi = {
         let mut g = cache().lock().unwrap_or_else(|e| e.into_inner());
         g.audio_hdmi = !g.audio_hdmi;
         g.at = Some(Instant::now());
         g.audio_hdmi
     };
-    let _ = std::fs::write(AUDIO_STATE_FILE, if next_hdmi { "hdmi\n" } else { "speaker\n" });
-    thread::spawn(|| {
-        let _ = Command::new("/usr/local/bin/cz-desktop-ctl").arg("audio-toggle").status();
+    let _ = std::fs::write(audio_state_path(), if next_hdmi { "hdmi\n" } else { "speaker\n" });
+    thread::spawn(move || {
+        let _ = Command::new(ctl).arg("audio-toggle").status();
     });
     true
 }
 
 pub fn vnc_mode() -> &'static str {
-    if let Ok(s) = std::fs::read_to_string(VNC_MODE_FILE) {
+    if let Ok(s) = std::fs::read_to_string(vnc_mode_path()) {
         match s.trim() {
             "usb" => return "usb",
             "lan" => return "lan",
@@ -728,40 +737,43 @@ pub fn vnc_status() -> String {
 }
 
 pub fn step_vnc(forward: bool) -> Option<&'static str> {
-    if !Path::new("/usr/local/bin/cz-desktop-ctl").exists() {
-        return None;
-    }
+    let ctl = crate::xdg::cz_bin("cz-desktop-ctl")?;
     let cur = vnc_mode();
     let idx = VNC_MODES.iter().position(|&m| m == cur).unwrap_or(0);
     let n = VNC_MODES.len();
     let next = VNC_MODES[if forward { (idx + 1) % n } else { (idx + n - 1) % n }];
-    if let Some(parent) = Path::new(VNC_MODE_FILE).parent() {
+    let vnc_path = vnc_mode_path();
+    if let Some(parent) = vnc_path.parent() {
         let _ = std::fs::create_dir_all(parent);
-        let _ = std::fs::write(VNC_MODE_FILE, format!("{next}\n"));
+        let _ = std::fs::write(&vnc_path, format!("{next}\n"));
     }
     thread::spawn(move || {
-        let _ = Command::new("/usr/local/bin/cz-desktop-ctl").args(["vnc", next]).status();
+        let _ = Command::new(ctl).args(["vnc", next]).status();
     });
     Some(next)
 }
 
 pub fn launch_desktop_action(subcmd: &'static str) -> bool {
-    if !Path::new("/usr/local/bin/cz-desktop-ctl").exists() {
+    let Some(ctl) = crate::xdg::cz_bin("cz-desktop-ctl") else {
         return false;
-    }
+    };
     thread::spawn(move || {
-        if !socket_live() && Path::new("/usr/local/bin/cz-hdmi-hotplug").exists() {
-            let _ = Command::new("sudo")
-                .args(["-n", "/usr/local/bin/cz-hdmi-hotplug", "always"])
-                .status();
-            for _ in 0..25 {
-                if socket_live() {
-                    break;
+        if !socket_live() {
+            if let Some(hotplug) = crate::xdg::cz_bin("cz-hdmi-hotplug") {
+                let _ = Command::new("sudo")
+                    .arg("-n")
+                    .arg(hotplug)
+                    .arg("always")
+                    .status();
+                for _ in 0..25 {
+                    if socket_live() {
+                        break;
+                    }
+                    thread::sleep(Duration::from_millis(120));
                 }
-                thread::sleep(Duration::from_millis(120));
             }
         }
-        let _ = Command::new("/usr/local/bin/cz-desktop-ctl").arg(subcmd).status();
+        let _ = Command::new(ctl).arg(subcmd).status();
     });
     true
 }

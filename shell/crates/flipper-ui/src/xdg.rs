@@ -1,0 +1,151 @@
+//! XDG Base Directory, runtime directory (`0700`), and FHS binary resolution helpers.
+//!
+//! Resolves home, configuration, state, and runtime paths dynamically via POSIX
+//! environment variables and `getpwuid_r(geteuid())` without hardcoded usernames
+//! or world-writable `/tmp` files.
+
+use std::ffi::CStr;
+use std::os::unix::fs::DirBuilderExt;
+use std::path::{Path, PathBuf};
+
+fn passwd_home(uid: libc::uid_t) -> Option<PathBuf> {
+    let mut pwd = unsafe { std::mem::zeroed::<libc::passwd>() };
+    let mut result: *mut libc::passwd = std::ptr::null_mut();
+    let mut buf = vec![0 as libc::c_char; 4096];
+    let rc = unsafe {
+        libc::getpwuid_r(uid, &mut pwd, buf.as_mut_ptr(), buf.len(), &mut result)
+    };
+    if rc != 0 || result.is_null() || pwd.pw_dir.is_null() {
+        return None;
+    }
+    let dir = unsafe { CStr::from_ptr(pwd.pw_dir) }.to_string_lossy();
+    if dir.is_empty() {
+        None
+    } else {
+        Some(PathBuf::from(dir.into_owned()))
+    }
+}
+
+/// Active user home directory (`$HOME`, else `/etc/passwd` entry for `geteuid()`).
+pub fn user_home() -> PathBuf {
+    if let Some(h) = std::env::var_os("HOME").filter(|v| !v.is_empty()) {
+        return PathBuf::from(h);
+    }
+    let uid = unsafe { libc::geteuid() };
+    passwd_home(uid).unwrap_or_else(|| PathBuf::from("/var/empty"))
+}
+
+/// XDG configuration base directory (`$XDG_CONFIG_HOME` or `$HOME/.config`).
+pub fn config_dir() -> PathBuf {
+    std::env::var_os("XDG_CONFIG_HOME")
+        .filter(|v| !v.is_empty())
+        .map(PathBuf::from)
+        .unwrap_or_else(|| user_home().join(".config"))
+}
+
+/// XDG state base directory (`$XDG_STATE_HOME` or `$HOME/.local/state`).
+pub fn state_dir() -> PathBuf {
+    std::env::var_os("XDG_STATE_HOME")
+        .filter(|v| !v.is_empty())
+        .map(PathBuf::from)
+        .unwrap_or_else(|| user_home().join(".local/state"))
+}
+
+fn ensure_private_dir(path: &Path) -> bool {
+    if path.is_dir() {
+        return true;
+    }
+    std::fs::DirBuilder::new()
+        .recursive(true)
+        .mode(0o700)
+        .create(path)
+        .is_ok()
+}
+
+/// Per-user runtime directory (`$XDG_RUNTIME_DIR` or `/run/user/$UID`, mode `0700`).
+pub fn runtime_dir() -> PathBuf {
+    if let Some(dir) = std::env::var_os("XDG_RUNTIME_DIR").filter(|v| !v.is_empty()) {
+        let p = PathBuf::from(dir);
+        if p.is_dir() || ensure_private_dir(&p) {
+            return p;
+        }
+    }
+    let uid = unsafe { libc::geteuid() };
+    let run_uid = PathBuf::from(format!("/run/user/{uid}"));
+    if run_uid.is_dir() {
+        return run_uid;
+    }
+    if uid == 0 {
+        let root_run = PathBuf::from("/run/czctl-0");
+        if ensure_private_dir(&root_run) {
+            return root_run;
+        }
+    }
+    let fallback = state_dir().join("run");
+    let _ = ensure_private_dir(&fallback);
+    fallback
+}
+
+/// Private `0700` runtime subdirectory (`$XDG_RUNTIME_DIR/czctl`) for session state.
+pub fn czctl_runtime_dir() -> PathBuf {
+    let dir = runtime_dir().join("czctl");
+    let _ = ensure_private_dir(&dir);
+    dir
+}
+
+/// Read a user preference from `$XDG_CONFIG_HOME/{czctl,flipctl}/<name>`, preferring the newest edit.
+pub fn read_pref(name: &str) -> Option<String> {
+    let base = config_dir();
+    let cz_path = base.join("czctl").join(name);
+    let fl_path = base.join("flipctl").join(name);
+    let cz_mtime = std::fs::metadata(&cz_path).and_then(|m| m.modified()).ok();
+    let fl_mtime = std::fs::metadata(&fl_path).and_then(|m| m.modified()).ok();
+    let order = match (cz_mtime, fl_mtime) {
+        (Some(c), Some(f)) if f > c => [fl_path, cz_path],
+        _ => [cz_path, fl_path],
+    };
+    for p in order {
+        if let Ok(text) = std::fs::read_to_string(p) {
+            return Some(text);
+        }
+    }
+    None
+}
+
+/// Save a user preference to `$XDG_CONFIG_HOME/czctl/<name>` and mirror to `flipctl/<name>`.
+pub fn write_pref(name: &str, content: &str) -> std::io::Result<()> {
+    let base = config_dir();
+    let cz_dir = base.join("czctl");
+    std::fs::create_dir_all(&cz_dir)?;
+    let res = std::fs::write(cz_dir.join(name), content);
+    let flip_dir = base.join("flipctl");
+    if std::fs::create_dir_all(&flip_dir).is_ok() {
+        let _ = std::fs::write(flip_dir.join(name), content);
+    }
+    res
+}
+
+/// Resolve an OS helper binary in `/usr/bin` first, falling back to `/usr/local/bin`.
+pub fn cz_bin(name: &str) -> Option<PathBuf> {
+    for prefix in ["/usr/bin", "/usr/local/bin"] {
+        let p = Path::new(prefix).join(name);
+        if p.is_file() {
+            return Some(p);
+        }
+    }
+    None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn resolves_passwd_home_and_private_runtime_dir() {
+        let h = user_home();
+        assert!(!h.as_os_str().is_empty());
+        let rt = czctl_runtime_dir();
+        assert!(rt.ends_with("czctl"));
+        assert!(rt.is_dir());
+    }
+}

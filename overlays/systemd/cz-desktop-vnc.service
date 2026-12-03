@@ -12,7 +12,7 @@ Environment=HOME=/home/kali
 Environment=USER=kali
 Environment=XDG_RUNTIME_DIR=/run/user/1000
 WorkingDirectory=/home/kali
-ExecStart=/usr/local/bin/cz-desktop-ctl run-vnc
+ExecStart=/usr/bin/cz-desktop-ctl run-vnc
 Restart=on-failure
 RestartSec=2s
 

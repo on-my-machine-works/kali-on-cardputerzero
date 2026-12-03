@@ -2,7 +2,7 @@
 //!
 //! Runs inside `flipctl`'s headless `sway` compositor with two modes:
 //!   - Default (`kali-usb-deck`): **USB Arsenal** — live USB-C OTG mode switcher
-//!     (Net, Combo Net+HID, MTP `/home/kali` + `ttyGS0`, Router LAN, Host/Off),
+//!     (Net, Combo Net+HID, MTP `$HOME` + `ttyGS0`, Router LAN, Host/Off),
 //!     bootable `.iso`/`.img` + read-write FAT32 loot image mounter, and DuckyScript
 //!     BadUSB HID payload injector with live execution logs.
 //!   - `--net-matrix`: **Net Matrix** — live Kali network & radio telemetry card
@@ -87,7 +87,7 @@ struct UsbArsenal {
 
 const MODES: &[(&str, &str, &[&str])] = &[
     ("Combo (Net+HID)", "10.55.0.1 + hidg0", &["combo"]),
-    ("MTP + Serial", "/home/kali + ttyGS0", &["mtp"]),
+    ("MTP + Serial", "$HOME + ttyGS0", &["mtp"]),
     ("USB Net Only", "10.55.0.1/24", &["net"]),
     ("Router LAN", "usb0 -> br-lan", &["router-lan"]),
     ("Make 64M Loot", "FAT32 .img", &["create-loot", "64"]),
@@ -108,12 +108,15 @@ impl UsbArsenal {
     }
 
     fn rescan(&mut self) {
+        let home = flipctl_app::xdg::user_home();
+        let home_isos = home.join("isos").to_string_lossy().into_owned();
+        let home_payloads = home.join("payloads").to_string_lossy().into_owned();
         self.isos = scan_files(
-            &["/home/kali/isos", "/root/isos"],
+            &[&home_isos, "/root/isos"],
             &["iso", "img"],
         );
         self.payloads = scan_files(
-            &["/home/kali/payloads", "/usr/share/czctl/payloads", "/usr/share/flipctl/payloads"],
+            &[&home_payloads, "/usr/share/czctl/payloads", "/usr/share/flipctl/payloads"],
             &["duck", "txt"],
         );
     }
@@ -827,13 +830,14 @@ impl PktCapture {
             self.pcap_name.clear();
             return;
         }
-        let _ = std::fs::create_dir_all("/home/kali/captures");
+        let cap_dir = flipctl_app::xdg::user_home().join("captures");
+        let _ = std::fs::create_dir_all(&cap_dir);
         let iface = self.ifaces.get(self.if_idx).cloned().unwrap_or_else(|| "any".into());
         let ts = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .map(|d| d.as_secs() % 100_000)
             .unwrap_or(0);
-        let path = format!("/home/kali/captures/cap_{iface}_{ts}.pcap");
+        let path = cap_dir.join(format!("cap_{iface}_{ts}.pcap")).to_string_lossy().into_owned();
         if let Ok(ch) = Command::new("sudo")
             .args(["-n", "tcpdump", "-U", "-i", &iface, "-w", &path])
             .stdout(Stdio::null())
@@ -1123,12 +1127,13 @@ impl BtArsenal {
     }
 
     fn export_report(&mut self) {
-        let _ = std::fs::create_dir_all("/home/kali/captures");
+        let cap_dir = flipctl_app::xdg::user_home().join("captures");
+        let _ = std::fs::create_dir_all(&cap_dir);
         let ts = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .map(|d| d.as_secs() % 100_000)
             .unwrap_or(0);
-        let path = format!("/home/kali/captures/bt_devices_{ts}.txt");
+        let path = cap_dir.join(format!("bt_devices_{ts}.txt"));
         let mut body = String::from("MAC\tNAME\tRSSI\tPAIRED\tCONNECTED\tUUIDS\n");
         for d in &self.devices {
             body.push_str(&format!(
@@ -1692,7 +1697,8 @@ impl IrArsenal {
     }
 
     fn rescan(&mut self) {
-        self.files = scan_files(&["/home/kali/ir", "/usr/share/czctl/payloads", "/usr/share/flipctl/payloads"], &["ir"]);
+        let home_ir = flipctl_app::xdg::user_home().join("ir").to_string_lossy().into_owned();
+        self.files = scan_files(&[&home_ir, "/usr/share/czctl/payloads", "/usr/share/flipctl/payloads"], &["ir"]);
         if self.file_idx >= self.files.len() {
             self.file_idx = 0;
         }
@@ -1757,7 +1763,8 @@ impl IrArsenal {
         std::thread::spawn(move || {
             match lirc_capture_raw(&rx_path, Duration::from_secs(6)) {
                 Ok(pulses) => {
-                    let _ = std::fs::create_dir_all("/home/kali/ir");
+                    let ir_dir = flipctl_app::xdg::user_home().join("ir");
+                    let _ = std::fs::create_dir_all(&ir_dir);
                     let ts = std::time::SystemTime::now()
                         .duration_since(std::time::UNIX_EPOCH)
                         .map(|d| d.as_secs() % 100_000)
@@ -1768,7 +1775,7 @@ impl IrArsenal {
                         "#\nname: {name}\ntype: raw\nfrequency: 38000\nduty_cycle: 0.330000\ndata: {}\n",
                         data.join(" ")
                     );
-                    let out_path = PathBuf::from("/home/kali/ir/learned.ir");
+                    let out_path = ir_dir.join("learned.ir");
                     let hdr = "Filetype: IR signals file\nVersion: 1\n";
                     // Prepend newest learned signal so Row 1 (`signals[0]`) is always the latest capture!
                     let saved = if out_path.exists() {

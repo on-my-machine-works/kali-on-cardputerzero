@@ -169,6 +169,7 @@ mkdir -p "$PAYLOAD/usr/bin" \
          "$PAYLOAD/usr/share/czctl/ota-tools/desktop-debs" \
          "$PAYLOAD/etc/czctl/desktop" \
          "$PAYLOAD/etc/default" \
+         "$PAYLOAD/etc/sudoers.d" \
          "$PAYLOAD/etc/umtprd" \
          "$PAYLOAD/etc/systemd/system" \
          "$PAYLOAD/etc/udev/rules.d" \
@@ -189,9 +190,9 @@ cp "$REPO_ROOT/src/Makefile" \
 make -C "$CSRC" CC="$CC_ARM" DESTDIR="$PAYLOAD" install >/dev/null
 "$STRIP_ARM" --strip-unneeded \
     "$PAYLOAD/usr/lib/cz-kali/libcz_fb_lcd.so" \
-    "$PAYLOAD/usr/local/bin/cz-sysmon" \
-    "$PAYLOAD/usr/local/bin/cz-term" \
-    "$PAYLOAD/usr/local/bin/cz-term80"
+    "$PAYLOAD/usr/bin/cz-sysmon" \
+    "$PAYLOAD/usr/bin/cz-term" \
+    "$PAYLOAD/usr/bin/cz-term80"
 
 echo "[2/4] Staging Cortex-A53 binaries, apps, scripts & configs ..."
 for sb in czctl kali-usb-deck cz-term cz-qr-scan; do
@@ -200,11 +201,13 @@ done
 ln -sfn czctl "$PAYLOAD/usr/bin/flipctl"
 ln -sfn cz-term "$PAYLOAD/usr/bin/cz-flipper-term"
 
+install -m 440 "$REPO_ROOT/overlays/etc/sudoers.d/czctl-helpers" "$PAYLOAD/etc/sudoers.d/czctl-helpers"
 for s in cz-kali-menu cz-kali-pkgs cz-usb-gadget cz-flipper-gadget cz-badusb \
          cz-ui-mode cz-hw-status cz-hdmi-hotplug cz-desktop-session cz-desktop-ctl \
          cz-desktop-bar cz-desktop-deps cz-tiling-tutorial gen-kali-wallpaper.py \
          cz-stealth cz-ota cz-cap-uart; do
-    install -m 755 "$REPO_ROOT/scripts/$s" "$PAYLOAD/usr/local/bin/$s"
+    install -m 755 "$REPO_ROOT/scripts/$s" "$PAYLOAD/usr/bin/$s"
+    ln -sfn "../../bin/$s" "$PAYLOAD/usr/local/bin/$s"
 done
 
 for ddeb in "$DESKTOP_OTA_CACHE/"*.deb; do

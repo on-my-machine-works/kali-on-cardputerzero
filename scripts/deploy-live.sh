@@ -82,6 +82,7 @@ mkdir -p "$TMP_BUNDLE/c-src" \
          "$TMP_BUNDLE/usr/share/czctl/payloads" \
          "$TMP_BUNDLE/etc/czctl/desktop" \
          "$TMP_BUNDLE/etc/default" \
+         "$TMP_BUNDLE/etc/sudoers.d" \
          "$TMP_BUNDLE/etc/umtprd" \
          "$TMP_BUNDLE/etc/systemd/system" \
          "$TMP_BUNDLE/etc/udev/rules.d" \
@@ -126,8 +127,10 @@ CZ_IMAGE_EPOCH="1"
 CZ_KERNEL_ABI="${DEPLOY_KABI}"
 CZREL
 
+cp -a "$REPO_ROOT/overlays/etc/sudoers.d/czctl-helpers" "$TMP_BUNDLE/etc/sudoers.d/czctl-helpers"
 for s in cz-kali-menu cz-kali-pkgs cz-usb-gadget cz-flipper-gadget cz-badusb cz-ui-mode cz-hw-status cz-hdmi-hotplug cz-desktop-session cz-desktop-ctl cz-desktop-bar cz-desktop-deps cz-tiling-tutorial gen-kali-wallpaper.py cz-stealth cz-ota cz-cap-uart; do
-    cp -a "$REPO_ROOT/scripts/$s" "$TMP_BUNDLE/usr/local/bin/$s"
+    cp -a "$REPO_ROOT/scripts/$s" "$TMP_BUNDLE/usr/bin/$s"
+    ln -sfn "../../bin/$s" "$TMP_BUNDLE/usr/local/bin/$s"
 done
 
 cp -a "$REPO_ROOT/overlays/desktop/sway-config" "$TMP_BUNDLE/etc/czctl/desktop/sway-config"
@@ -273,7 +276,14 @@ done
 ln -sfn czctl /usr/bin/flipctl
 ln -sfn cz-term /usr/bin/cz-flipper-term
 
-install -m 755 usr/local/bin/* /usr/local/bin/
+for f in usr/local/bin/*; do
+    base="\$(basename "\$f")"
+    if [[ -L "\$f" ]]; then
+        cp -d --remove-destination "\$f" "/usr/local/bin/\$base"
+    else
+        install -m 755 "\$f" "/usr/local/bin/\$base"
+    fi
+done
 
 # Remove retired standalone app binaries, superseded C tools & legacy Btrfs helpers
 rm -f /usr/bin/flipctl-sysmon /usr/bin/flipctl-recorder /usr/bin/flipctl-radio \
@@ -443,6 +453,7 @@ Defaults secure_path="/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/b
 kali ALL=(ALL) NOPASSWD:ALL
 EOF
 chmod 440 /etc/sudoers.d/kali-nopasswd
+install -m 440 etc/sudoers.d/czctl-helpers /etc/sudoers.d/czctl-helpers
 
 # Upgrade / restore stock M5 APPLaunch (0.6.111+) if needed, keeping it strictly on-demand
 if [[ -f camera-debs/applaunch.deb ]]; then

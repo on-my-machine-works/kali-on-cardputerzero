@@ -355,14 +355,7 @@ fn quoted(path: &Path) -> String {
 
 /// The user's home, or the device's user when the environment does not say.
 pub(crate) fn home() -> PathBuf {
-    std::env::var_os("HOME").map(PathBuf::from).unwrap_or_else(|| {
-        let kali = PathBuf::from("/home/kali");
-        if kali.is_dir() {
-            kali
-        } else {
-            PathBuf::from("/home/user")
-        }
-    })
+    crate::xdg::user_home()
 }
 
 /// An XDG base directory: the variable, else its documented default under home.

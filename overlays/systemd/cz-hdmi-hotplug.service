@@ -4,4 +4,4 @@ After=systemd-user-sessions.service multi-user.target
 
 [Service]
 Type=oneshot
-ExecStart=/usr/local/bin/cz-hdmi-hotplug sync
+ExecStart=/usr/bin/cz-hdmi-hotplug sync

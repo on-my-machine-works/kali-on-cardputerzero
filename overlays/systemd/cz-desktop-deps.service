@@ -6,7 +6,7 @@ Wants=network-online.target
 
 [Service]
 Type=simple
-ExecStart=/usr/local/bin/cz-desktop-deps
+ExecStart=/usr/bin/cz-desktop-deps
 Restart=on-failure
 RestartSec=20s
 TimeoutStartSec=300

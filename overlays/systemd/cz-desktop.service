@@ -22,9 +22,9 @@ Environment=GLYCIN_SANDBOX_MECHANISM=not-sandboxed
 Environment=PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:/usr/games
 WorkingDirectory=/home/kali
 
-ExecCondition=/usr/local/bin/cz-hdmi-hotplug check
+ExecCondition=/usr/bin/cz-hdmi-hotplug check
 ExecStartPre=/usr/bin/install -d -m 0700 -o kali -g kali /run/user/1000
-ExecStart=/usr/local/bin/cz-desktop-session
+ExecStart=/usr/bin/cz-desktop-session
 ExecStopPost=-/bin/rm -f /run/user/1000/cz-desktop-sway.sock /run/user/1000/cz-desktop-env
 
 Restart=on-failure

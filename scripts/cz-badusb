@@ -20,13 +20,14 @@ import time
 from pathlib import Path
 
 HID_DEV = Path("/dev/hidg0")
-GADGET_CTL = "/usr/local/bin/cz-flipper-gadget"
+GADGET_CTL = "/usr/bin/cz-flipper-gadget" if Path("/usr/bin/cz-flipper-gadget").exists() else "/usr/local/bin/cz-flipper-gadget"
+_USER_HOME = Path(os.environ.get("HOME") or os.path.expanduser("~"))
 PAYLOAD_DIRS = [
-    Path("/home/kali/payloads"),
+    _USER_HOME / "payloads",
     Path("/usr/share/czctl/payloads"),
     Path("/usr/share/flipctl/payloads"),
 ]
-ISO_DIRS = [Path("/home/kali/isos"), Path("/root/isos")]
+ISO_DIRS = [_USER_HOME / "isos", Path("/root/isos")]
 
 MOD_BITS = {
     "CTRL": 0x01,

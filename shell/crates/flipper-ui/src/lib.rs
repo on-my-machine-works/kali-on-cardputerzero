@@ -54,6 +54,7 @@ pub mod theme_choice;
 pub mod uinput;
 pub mod watch;
 pub mod wifi;
+pub mod xdg;
 #[cfg(feature = "wayland")]
 pub mod wl;
 #[cfg(feature = "wayland")]

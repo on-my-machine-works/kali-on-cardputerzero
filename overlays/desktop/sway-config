@@ -42,21 +42,21 @@ xwayland enable
 floating_modifier Mod1 normal
 
 # ─── Core Launchers & Beginner Guide ──────────────────────────────────────────
-bindsym Mod1+Return exec /usr/local/bin/cz-desktop-ctl launch-term
-bindsym Mod4+Return exec /usr/local/bin/cz-desktop-ctl launch-term
+bindsym Mod1+Return exec /usr/bin/cz-desktop-ctl launch-term
+bindsym Mod4+Return exec /usr/bin/cz-desktop-ctl launch-term
 
-bindsym Mod1+space exec /usr/local/bin/cz-desktop-ctl launch-menu
-bindsym Mod4+space exec /usr/local/bin/cz-desktop-ctl launch-menu
-bindsym Mod4+d     exec /usr/local/bin/cz-desktop-ctl launch-menu
+bindsym Mod1+space exec /usr/bin/cz-desktop-ctl launch-menu
+bindsym Mod4+space exec /usr/bin/cz-desktop-ctl launch-menu
+bindsym Mod4+d     exec /usr/bin/cz-desktop-ctl launch-menu
 
-bindsym Help             exec /usr/local/bin/cz-tiling-tutorial
-bindsym Mod1+slash       exec /usr/local/bin/cz-tiling-tutorial
-bindsym Mod1+Shift+slash exec /usr/local/bin/cz-tiling-tutorial
-bindsym F1               exec /usr/local/bin/cz-tiling-tutorial
-bindsym Mod4+F1          exec /usr/local/bin/cz-tiling-tutorial
+bindsym Help             exec /usr/bin/cz-tiling-tutorial
+bindsym Mod1+slash       exec /usr/bin/cz-tiling-tutorial
+bindsym Mod1+Shift+slash exec /usr/bin/cz-tiling-tutorial
+bindsym F1               exec /usr/bin/cz-tiling-tutorial
+bindsym Mod4+F1          exec /usr/bin/cz-tiling-tutorial
 
-bindsym Mod1+w exec /usr/local/bin/cz-desktop-ctl launch-browser
-bindsym Mod4+w exec /usr/local/bin/cz-desktop-ctl launch-browser
+bindsym Mod1+w exec /usr/bin/cz-desktop-ctl launch-browser
+bindsym Mod4+w exec /usr/bin/cz-desktop-ctl launch-browser
 
 # Close focused window
 bindsym Mod1+Shift+q kill
@@ -64,8 +64,8 @@ bindsym Mod4+q       kill
 bindsym Mod4+Shift+q kill
 
 # Screenshot to ~/Pictures
-bindsym Print  exec /usr/local/bin/cz-desktop-ctl screenshot
-bindsym Mod1+p exec /usr/local/bin/cz-desktop-ctl screenshot
+bindsym Print  exec /usr/bin/cz-desktop-ctl screenshot
+bindsym Mod1+p exec /usr/bin/cz-desktop-ctl screenshot
 
 # ─── Focus & Window Movement ──────────────────────────────────────────────────
 bindsym Mod1+Left  focus left
@@ -153,7 +153,7 @@ bar {
     position top
     height 26
     font pango:DejaVu Sans Mono 9.5
-    status_command /usr/local/bin/cz-desktop-bar
+    status_command /usr/bin/cz-desktop-bar
     colors {
         background         #0b0f17
         statusline         #dce3ee
@@ -166,5 +166,5 @@ bar {
 }
 
 # Publish stable socket paths for `czctl` 1.9" Quick Panel & auto-launch first-run guide
-exec_always /usr/local/bin/cz-desktop-ctl on-ready
-exec /usr/local/bin/cz-tiling-tutorial --autostart
+exec_always /usr/bin/cz-desktop-ctl on-ready
+exec /usr/bin/cz-tiling-tutorial --autostart

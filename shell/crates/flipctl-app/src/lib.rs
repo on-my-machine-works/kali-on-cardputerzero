@@ -38,8 +38,8 @@ pub use flipper_ui::key::FlipperKey;
 pub use flipper_ui::platform::Touch;
 pub use flipper_ui::status::{Status, StatusSource};
 pub use flipper_ui::{
-    apply_slint_palette, dropdown, font, keyboard, paint, pixel, theme, theme_choice, Ethernet,
-    Rotate,
+    apply_slint_palette, dropdown, font, keyboard, paint, pixel, theme, theme_choice, xdg,
+    Ethernet, Rotate,
 };
 
 pub mod app;

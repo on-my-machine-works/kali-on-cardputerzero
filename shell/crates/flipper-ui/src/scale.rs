@@ -15,7 +15,6 @@
 //! - `Fit`: preserves exact source aspect ratio (`16:9` -> `302x170` centred).
 //! - `Pixel1x`: renders unscaled `1:1` pixels centred on the panel.
 
-use std::path::PathBuf;
 use std::sync::atomic::{AtomicU8, Ordering};
 
 use crate::pixel::Gray8;
@@ -81,10 +80,6 @@ impl AppScaleMode {
 const UNLOADED: u8 = u8::MAX;
 static MODE: AtomicU8 = AtomicU8::new(UNLOADED);
 
-fn state_path() -> PathBuf {
-    crate::app::xdg_home("XDG_CONFIG_HOME", ".config").join("flipctl/app_scale")
-}
-
 /// Load persisted scaling mode from disk (or `FLIPCTL_APP_SCALE` env override).
 pub fn load_mode() -> AppScaleMode {
     if let Ok(env_val) = std::env::var("FLIPCTL_APP_SCALE") {
@@ -93,12 +88,16 @@ pub fn load_mode() -> AppScaleMode {
             return m;
         }
     }
-    for path in [state_path(), PathBuf::from("/tmp/flipctl-app-scale")] {
-        if let Ok(text) = std::fs::read_to_string(&path) {
-            if let Some(m) = AppScaleMode::parse(&text) {
-                MODE.store(m as u8, Ordering::Relaxed);
-                return m;
-            }
+    if let Some(text) = crate::xdg::read_pref("app_scale") {
+        if let Some(m) = AppScaleMode::parse(&text) {
+            MODE.store(m as u8, Ordering::Relaxed);
+            return m;
+        }
+    }
+    if let Ok(text) = std::fs::read_to_string(crate::xdg::czctl_runtime_dir().join("app_scale")) {
+        if let Some(m) = AppScaleMode::parse(&text) {
+            MODE.store(m as u8, Ordering::Relaxed);
+            return m;
         }
     }
     let default = AppScaleMode::Reflow;
@@ -118,12 +117,9 @@ pub fn current_mode() -> AppScaleMode {
 
 pub fn save_mode(mode: AppScaleMode) {
     MODE.store(mode as u8, Ordering::Relaxed);
-    let primary = state_path();
-    if let Some(parent) = primary.parent() {
-        let _ = std::fs::create_dir_all(parent);
-    }
-    if std::fs::write(&primary, format!("{}\n", mode.slug())).is_err() {
-        let _ = std::fs::write("/tmp/flipctl-app-scale", format!("{}\n", mode.slug()));
+    let body = format!("{}\n", mode.slug());
+    if crate::xdg::write_pref("app_scale", &body).is_err() {
+        let _ = std::fs::write(crate::xdg::czctl_runtime_dir().join("app_scale"), &body);
     }
 }
 

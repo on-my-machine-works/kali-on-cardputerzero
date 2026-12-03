@@ -1221,23 +1221,15 @@ stage_launcher() {
         "$MNT_ROOT/home/kali/Videos" \
         "$MNT_ROOT/home/kali/Pictures"
 
-    install -m 755 "$SCRIPT_DIR/scripts/cz-usb-gadget"     "$MNT_ROOT/usr/local/bin/cz-usb-gadget"
-    install -m 755 "$SCRIPT_DIR/scripts/cz-flipper-gadget" "$MNT_ROOT/usr/local/bin/cz-flipper-gadget"
-    install -m 755 "$SCRIPT_DIR/scripts/cz-badusb"         "$MNT_ROOT/usr/local/bin/cz-badusb"
-    install -m 755 "$SCRIPT_DIR/scripts/cz-ui-mode"        "$MNT_ROOT/usr/local/bin/cz-ui-mode"
-    install -m 755 "$SCRIPT_DIR/scripts/cz-hw-status"      "$MNT_ROOT/usr/local/bin/cz-hw-status"
-    install -m 755 "$SCRIPT_DIR/scripts/cz-hdmi-hotplug"   "$MNT_ROOT/usr/local/bin/cz-hdmi-hotplug"
-    install -m 755 "$SCRIPT_DIR/scripts/cz-desktop-session" "$MNT_ROOT/usr/local/bin/cz-desktop-session"
-    install -m 755 "$SCRIPT_DIR/scripts/cz-desktop-ctl"    "$MNT_ROOT/usr/local/bin/cz-desktop-ctl"
-    install -m 755 "$SCRIPT_DIR/scripts/cz-desktop-bar"    "$MNT_ROOT/usr/local/bin/cz-desktop-bar"
-    install -m 755 "$SCRIPT_DIR/scripts/cz-desktop-deps"   "$MNT_ROOT/usr/local/bin/cz-desktop-deps"
-    install -m 755 "$SCRIPT_DIR/scripts/cz-tiling-tutorial" "$MNT_ROOT/usr/local/bin/cz-tiling-tutorial"
-    install -m 755 "$SCRIPT_DIR/scripts/gen-kali-wallpaper.py" "$MNT_ROOT/usr/local/bin/gen-kali-wallpaper.py"
-    install -m 755 "$SCRIPT_DIR/scripts/cz-stealth"        "$MNT_ROOT/usr/local/bin/cz-stealth"
-    install -m 755 "$SCRIPT_DIR/scripts/cz-ota"            "$MNT_ROOT/usr/local/bin/cz-ota"
-    install -m 755 "$SCRIPT_DIR/scripts/cz-cap-uart"       "$MNT_ROOT/usr/local/bin/cz-cap-uart"
-    install -m 755 "$SCRIPT_DIR/scripts/cz-kali-menu"      "$MNT_ROOT/usr/local/bin/cz-kali-menu"
-    install -m 755 "$SCRIPT_DIR/scripts/cz-kali-pkgs"      "$MNT_ROOT/usr/local/bin/cz-kali-pkgs"
+    install -d -m 755 "$MNT_ROOT/usr/bin" "$MNT_ROOT/usr/local/bin" "$MNT_ROOT/etc/sudoers.d"
+    install -m 440 "$SCRIPT_DIR/overlays/etc/sudoers.d/czctl-helpers" "$MNT_ROOT/etc/sudoers.d/czctl-helpers"
+    for s in cz-usb-gadget cz-flipper-gadget cz-badusb cz-ui-mode cz-hw-status \
+             cz-hdmi-hotplug cz-desktop-session cz-desktop-ctl cz-desktop-bar \
+             cz-desktop-deps cz-tiling-tutorial gen-kali-wallpaper.py \
+             cz-stealth cz-ota cz-cap-uart cz-kali-menu cz-kali-pkgs; do
+        install -m 755 "$SCRIPT_DIR/scripts/$s" "$MNT_ROOT/usr/bin/$s"
+        ln -sfn "../../bin/$s" "$MNT_ROOT/usr/local/bin/$s"
+    done
 
     cp -f "$SCRIPT_DIR/src/Makefile" \
           "$SCRIPT_DIR/src/cz_ui.h" \
@@ -1358,7 +1350,7 @@ EOF
     ln -sfn /etc/systemd/system/czctl.service "$MNT_ROOT/etc/systemd/system/graphical.target.wants/czctl.service"
 
     # Install Kali monstart / monstop wireless monitor mode helpers (auto-selects external USB Wi-Fi if present)
-    cat > "$MNT_ROOT/usr/local/bin/monstart" <<'EOF'
+    cat > "$MNT_ROOT/usr/bin/monstart" <<'EOF'
 #!/usr/bin/env bash
 set -e
 iface="${1:-}"
@@ -1372,7 +1364,7 @@ iw dev "$iface" set type monitor 2>/dev/null || iw phy "$(iw dev "$iface" info |
 ip link set "$iface" up 2>/dev/null || ip link set "${iface}mon" up
 iw dev
 EOF
-    cat > "$MNT_ROOT/usr/local/bin/monstop" <<'EOF'
+    cat > "$MNT_ROOT/usr/bin/monstop" <<'EOF'
 #!/usr/bin/env bash
 set -e
 iface="${1:-wlan1}"
@@ -1386,7 +1378,9 @@ else
 fi
 iw dev
 EOF
-    chmod 755 "$MNT_ROOT/usr/local/bin/monstart" "$MNT_ROOT/usr/local/bin/monstop"
+    chmod 755 "$MNT_ROOT/usr/bin/monstart" "$MNT_ROOT/usr/bin/monstop"
+    ln -sfn "../../bin/monstart" "$MNT_ROOT/usr/local/bin/monstart"
+    ln -sfn "../../bin/monstop" "$MNT_ROOT/usr/local/bin/monstop"
 
     # Configure stock M5 APPLaunch + crisp Kali Cyberdeck return card (kali-czctl.desktop)
     python3 "$SCRIPT_DIR/scripts/configure-kali-launcher.py" "$MNT_ROOT"
@@ -2131,8 +2125,9 @@ CHROOT
     vcheck "grep -qx 'uinput' '$MNT_ROOT/etc/modules-load.d/cardputerzero.conf' && grep -q 'KERNEL==\"uinput\"' '$MNT_ROOT/etc/udev/rules.d/70-cardputerzero-peripherals.rules'" "Missing uinput autoload or udev rule"
     vcheck "dpkg_installed sway && dpkg_installed foot && dpkg_installed fuzzel && dpkg_installed xwayland && dpkg_installed wayvnc && dpkg_installed seatd && dpkg_installed earlyoom && dpkg_installed umtp-responder && dpkg_installed usbip && dpkg_installed fuse3 && dpkg_installed iperf3 && dpkg_installed zstd" "Missing sway/foot/fuzzel/xwayland/wayvnc/seatd/earlyoom/umtp-responder/usbip/fuse3/iperf3/zstd"
     vcheck "dpkg_installed python3-requests && dpkg_installed kali-tweaks" "Missing python3-requests or kali-tweaks"
+    vcheck "[[ -f '$MNT_ROOT/etc/sudoers.d/czctl-helpers' ]]" "Missing /etc/sudoers.d/czctl-helpers allowlist"
     for kbin in cz-sysmon cz-term cz-term80 cz-kali-menu cz-kali-pkgs cz-usb-gadget cz-flipper-gadget cz-badusb cz-ui-mode cz-hw-status cz-hdmi-hotplug cz-desktop-session cz-desktop-ctl cz-desktop-bar cz-desktop-deps cz-tiling-tutorial gen-kali-wallpaper.py cz-stealth cz-ota cz-cap-uart monstart monstop; do
-        vcheck "[[ -x '$MNT_ROOT/usr/local/bin/$kbin' ]]" "Missing helper binary/script: /usr/local/bin/$kbin"
+        vcheck "[[ -x '$MNT_ROOT/usr/bin/$kbin' && -x '$MNT_ROOT/usr/local/bin/$kbin' ]]" "Missing helper binary/script: /usr/bin/$kbin"
     done
     for leg_dt in kali-wifi.desktop kali-term80.desktop kali-zsh.desktop kali-menu.desktop kali-btop.desktop kali-lanscan.desktop kali-pktsniff.desktop kali-usbgadget.desktop kali-pkgs.desktop; do
         vcheck "[[ ! -e '$MNT_ROOT/usr/share/APPLaunch/applications/$leg_dt' ]]" "Legacy Kali launcher card still present in APPLaunch: $leg_dt"

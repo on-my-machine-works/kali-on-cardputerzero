@@ -30,6 +30,7 @@
 #include <linux/input.h>
 #include <poll.h>
 #include <pty.h>
+#include <pwd.h>
 #include <signal.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -134,17 +135,32 @@ static enum theme_id detect_theme(void)
     if (env && *env) {
         snprintf(buf, sizeof(buf), "%.63s", env);
     } else {
-        const char *paths[4];
-        char home_path[256] = "";
+        char p_xdg_cz[256] = "", p_xdg_fl[256] = "";
+        char p_home_cz[256] = "", p_home_fl[256] = "";
+        char p_sudo_cz[256] = "";
+        const char *xdg = getenv("XDG_CONFIG_HOME");
+        if (xdg && *xdg) {
+            snprintf(p_xdg_cz, sizeof(p_xdg_cz), "%s/czctl/theme", xdg);
+            snprintf(p_xdg_fl, sizeof(p_xdg_fl), "%s/flipctl/theme", xdg);
+        }
         const char *home = getenv("HOME");
-        if (home && *home)
-            snprintf(home_path, sizeof(home_path), "%s/.config/flipctl/theme", home);
-        paths[0] = home_path[0] ? home_path : NULL;
-        paths[1] = "/home/kali/.config/flipctl/theme";
-        paths[2] = "/root/.config/flipctl/theme";
-        paths[3] = "/tmp/flipctl-theme";
-        for (int i = 0; i < 4; i++) {
-            if (!paths[i]) continue;
+        if (!home || !*home) {
+            struct passwd *pw = getpwuid(geteuid());
+            if (pw && pw->pw_dir) home = pw->pw_dir;
+        }
+        if (home && *home) {
+            snprintf(p_home_cz, sizeof(p_home_cz), "%s/.config/czctl/theme", home);
+            snprintf(p_home_fl, sizeof(p_home_fl), "%s/.config/flipctl/theme", home);
+        }
+        const char *sudo_uid = getenv("SUDO_UID");
+        if (sudo_uid && *sudo_uid) {
+            struct passwd *spw = getpwuid((uid_t)strtoul(sudo_uid, NULL, 10));
+            if (spw && spw->pw_dir)
+                snprintf(p_sudo_cz, sizeof(p_sudo_cz), "%s/.config/czctl/theme", spw->pw_dir);
+        }
+        const char *paths[5] = { p_xdg_cz, p_xdg_fl, p_home_cz, p_home_fl, p_sudo_cz };
+        for (int i = 0; i < 5; i++) {
+            if (!paths[i] || !*paths[i]) continue;
             FILE *fp = fopen(paths[i], "r");
             if (fp) {
                 if (fgets(buf, sizeof(buf), fp)) {
@@ -1237,7 +1253,10 @@ int main(int argc, char **argv)
         unsetenv("LD_PRELOAD");
         if (!keep_cwd) {
             const char *home = getenv("HOME");
-            if (!home || !*home) home = "/home/kali";
+            if (!home || !*home) {
+                struct passwd *pw = getpwuid(geteuid());
+                home = (pw && pw->pw_dir) ? pw->pw_dir : "/";
+            }
             if (chdir(home) == 0)
                 setenv("PWD", home, 1);
         }

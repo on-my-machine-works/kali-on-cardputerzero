@@ -54,10 +54,7 @@ pub mod cz {
             };
             let cur = text.trim().parse::<u32>().unwrap_or(0);
             let next = if cur == 0 { "1" } else { "0" };
-            if std::fs::write(p, next).is_err() {
-                let _ = crate::system::write_sysfs(p, next);
-            }
-            true
+            std::fs::write(p, next).is_ok()
         }
     }
 
@@ -110,20 +107,22 @@ pub mod cz {
         }
     }
 
-    const SAVED_BL_FILE: &str = "/tmp/flipctl-saved-backlight";
+    fn saved_bl_path() -> PathBuf {
+        crate::xdg::czctl_runtime_dir().join("saved-backlight")
+    }
 
     fn persist_saved_backlight(raw_val: u32) {
         if let Ok(mut g) = saved_backlight_raw().lock() {
             *g = Some(raw_val);
         }
-        let _ = std::fs::write(SAVED_BL_FILE, format!("{raw_val}\n"));
+        let _ = std::fs::write(saved_bl_path(), format!("{raw_val}\n"));
     }
 
     fn load_saved_backlight() -> Option<u32> {
         if let Some(v) = saved_backlight_raw().lock().ok().and_then(|g| *g) {
             return Some(v);
         }
-        std::fs::read_to_string(SAVED_BL_FILE)
+        std::fs::read_to_string(saved_bl_path())
             .ok()
             .and_then(|s| s.trim().parse::<u32>().ok())
             .filter(|&v| v > 0)
@@ -136,16 +135,10 @@ pub mod cz {
                 .ok()
                 .is_some_and(|s| s.trim() != "0")
             {
-                if std::fs::write(&bl_power, "0").is_err() {
-                    let _ = crate::system::write_sysfs(&bl_power, "0");
-                }
+                let _ = std::fs::write(&bl_power, "0");
             }
         }
-        let bpath = dir.join("brightness");
-        let val_str = raw_val.to_string();
-        if std::fs::write(&bpath, &val_str).is_err() {
-            let _ = crate::system::write_sysfs(&bpath, &val_str);
-        }
+        let _ = std::fs::write(dir.join("brightness"), raw_val.to_string());
     }
 
     pub fn step_backlight(up: bool) -> bool {
@@ -188,7 +181,7 @@ pub mod cz {
     }
 
     /// Turn off the ST7789v3 PWM backlight (`brightness = 0`), remembering the working level
-    /// both in memory and in `/tmp/flipctl-saved-backlight` across service/OTA restarts.
+    /// both in memory and in `$XDG_RUNTIME_DIR/czctl/saved-backlight` across service/OTA restarts.
     pub fn sleep_backlight() -> bool {
         let Some(dir) = backlight_dir() else { return false };
         let Ok(cur_txt) = std::fs::read_to_string(dir.join("brightness")) else { return false };
@@ -230,8 +223,11 @@ pub mod cz {
     // ── LCD Idle Timeout (`dark_time` synced with M5 CardputerZero config.json) ──
 
     pub const TIMEOUT_STEPS: [u32; 7] = [0, 10, 30, 60, 120, 300, 600];
-    const CZ_CONFIG_JSON: &str = "/home/kali/.config/cardputerzero/config.json";
     const FALLBACK_TIMEOUT_FILE: &str = "/var/lib/flipctl/lcd-timeout";
+
+    fn cz_config_json_path() -> PathBuf {
+        crate::xdg::config_dir().join("cardputerzero/config.json")
+    }
 
     pub fn parse_dark_time_json(json: &str) -> Option<u32> {
         let key_pos = json.find("\"dark_time\"")?;
@@ -289,7 +285,7 @@ pub mod cz {
     fn timeout_cache() -> &'static Mutex<u32> {
         static TIMEOUT: OnceLock<Mutex<u32>> = OnceLock::new();
         TIMEOUT.get_or_init(|| {
-            let initial = std::fs::read_to_string(CZ_CONFIG_JSON)
+            let initial = std::fs::read_to_string(cz_config_json_path())
                 .ok()
                 .and_then(|s| parse_dark_time_json(&s))
                 .or_else(|| {
@@ -333,13 +329,13 @@ pub mod cz {
             *g = secs;
         }
         thread::spawn(move || {
-            let cfg_path = Path::new(CZ_CONFIG_JSON);
+            let cfg_path = cz_config_json_path();
             if let Some(parent) = cfg_path.parent() {
-                if parent.exists() || Path::new("/home/kali").exists() {
+                if parent.exists() || crate::xdg::user_home().is_dir() {
                     let _ = std::fs::create_dir_all(parent);
-                    let existing = std::fs::read_to_string(cfg_path).unwrap_or_default();
+                    let existing = std::fs::read_to_string(&cfg_path).unwrap_or_default();
                     let updated = update_dark_time_json(&existing, secs);
-                    if std::fs::write(cfg_path, &updated).is_ok() {
+                    if std::fs::write(&cfg_path, &updated).is_ok() {
                         return;
                     }
                 }
@@ -437,15 +433,15 @@ pub mod cz {
         matches!(usb_gadget_mode(), "net" | "combo" | "mtp")
     }
 
+    fn gadget_tool() -> Option<PathBuf> {
+        crate::xdg::cz_bin("cz-flipper-gadget").or_else(|| crate::xdg::cz_bin("cz-usb-gadget"))
+    }
+
     /// Enable USB Ethernet gadget (`net`, or `combo` if HID was active) so `10.55.0.1` comes up.
     pub fn enable_usb_gadget_net() -> bool {
         let cur = usb_gadget_mode();
         let mode: &'static str = if cur == "hid" { "combo" } else { "net" };
-        let tool = if Path::new("/usr/local/bin/cz-flipper-gadget").exists() {
-            "/usr/local/bin/cz-flipper-gadget"
-        } else if Path::new("/usr/local/bin/cz-usb-gadget").exists() {
-            "/usr/local/bin/cz-usb-gadget"
-        } else {
+        let Some(tool) = gadget_tool() else {
             return false;
         };
         if let Ok(mut guard) = pending_gadget().lock() {
@@ -466,11 +462,7 @@ pub mod cz {
             (idx + GADGET_MODES.len() - 1) % GADGET_MODES.len()
         };
         let mode = GADGET_MODES[next];
-        let tool = if Path::new("/usr/local/bin/cz-flipper-gadget").exists() {
-            "/usr/local/bin/cz-flipper-gadget"
-        } else if Path::new("/usr/local/bin/cz-usb-gadget").exists() {
-            "/usr/local/bin/cz-usb-gadget"
-        } else {
+        let Some(tool) = gadget_tool() else {
             return false;
         };
         if let Ok(mut guard) = pending_gadget().lock() {
@@ -518,9 +510,9 @@ pub mod cz {
     }
 
     pub fn step_hdmi_mode(forward: bool) -> bool {
-        if !Path::new("/usr/local/bin/cz-hdmi-hotplug").exists() {
+        let Some(tool) = crate::xdg::cz_bin("cz-hdmi-hotplug") else {
             return false;
-        }
+        };
         let cur = hdmi_mode();
         let idx = HDMI_MODES.iter().position(|&m| m == cur).unwrap_or(0);
         let next = if forward {
@@ -533,9 +525,7 @@ pub mod cz {
             *guard = Some((mode, std::time::Instant::now() + std::time::Duration::from_millis(2500)));
         }
         thread::spawn(move || {
-            let _ = Command::new("sudo")
-                .args(["-n", "/usr/local/bin/cz-hdmi-hotplug", mode])
-                .status();
+            let _ = Command::new("sudo").arg("-n").arg(tool).arg(mode).status();
         });
         true
     }
@@ -571,18 +561,16 @@ pub mod cz {
     }
 
     pub fn toggle_stealth() -> bool {
-        if !Path::new("/usr/local/bin/cz-stealth").exists() {
+        let Some(tool) = crate::xdg::cz_bin("cz-stealth") else {
             return false;
-        }
+        };
         let next = !stealth_enabled();
         if let Ok(mut guard) = pending_stealth().lock() {
             *guard = Some((next, std::time::Instant::now() + std::time::Duration::from_millis(2500)));
         }
         let arg = if next { "on" } else { "off" };
         thread::spawn(move || {
-            let _ = Command::new("sudo")
-                .args(["-n", "/usr/local/bin/cz-stealth", arg])
-                .status();
+            let _ = Command::new("sudo").arg("-n").arg(tool).arg(arg).status();
         });
         true
     }
@@ -614,13 +602,10 @@ pub mod cz {
         }
     }
 
-    fn flipctl_config_dir() -> PathBuf {
-        crate::app::xdg_home("XDG_CONFIG_HOME", ".config").join("flipctl")
-    }
-
     pub fn web_kvm_mode() -> WebKvmMode {
-        let p = flipctl_config_dir().join("web_kvm_mode");
-        std::fs::read_to_string(p).map(|s| WebKvmMode::parse(&s)).unwrap_or(WebKvmMode::Off)
+        crate::xdg::read_pref("web_kvm_mode")
+            .map(|s| WebKvmMode::parse(&s))
+            .unwrap_or(WebKvmMode::Off)
     }
 
     pub fn step_web_kvm_mode(forward: bool) -> WebKvmMode {
@@ -632,9 +617,7 @@ pub mod cz {
             (idx + WebKvmMode::ALL.len() - 1) % WebKvmMode::ALL.len()
         };
         let next = WebKvmMode::ALL[next_idx];
-        let dir = flipctl_config_dir();
-        let _ = std::fs::create_dir_all(&dir);
-        let _ = std::fs::write(dir.join("web_kvm_mode"), format!("{}\n", next.as_str()));
+        let _ = crate::xdg::write_pref("web_kvm_mode", &format!("{}\n", next.as_str()));
         if next != WebKvmMode::Off {
             let _ = web_kvm_pin();
         }
@@ -644,9 +627,7 @@ pub mod cz {
     pub fn web_kvm_pin() -> String {
         use std::io::Read;
         use std::os::unix::fs::OpenOptionsExt;
-        let dir = flipctl_config_dir();
-        let path = dir.join("remote_pin");
-        if let Ok(existing) = std::fs::read_to_string(&path) {
+        if let Some(existing) = crate::xdg::read_pref("remote_pin") {
             let trimmed = existing.trim();
             if trimmed.len() == 6 && trimmed.chars().all(|c| c.is_ascii_digit()) {
                 return trimmed.to_string();
@@ -658,16 +639,20 @@ pub mod cz {
         }
         let num = 100_000 + (u32::from_le_bytes(bytes) % 900_000);
         let pin = format!("{num:06}");
-        let _ = std::fs::create_dir_all(&dir);
-        if let Ok(mut f) = std::fs::OpenOptions::new()
-            .create(true)
-            .write(true)
-            .truncate(true)
-            .mode(0o600)
-            .open(&path)
-        {
-            use std::io::Write;
-            let _ = writeln!(f, "{pin}");
+        let base = crate::xdg::config_dir();
+        for ns in ["czctl", "flipctl"] {
+            let dir = base.join(ns);
+            let _ = std::fs::create_dir_all(&dir);
+            if let Ok(mut f) = std::fs::OpenOptions::new()
+                .create(true)
+                .write(true)
+                .truncate(true)
+                .mode(0o600)
+                .open(dir.join("remote_pin"))
+            {
+                use std::io::Write;
+                let _ = writeln!(f, "{pin}");
+            }
         }
         pin
     }
@@ -711,12 +696,14 @@ pub mod cz {
     }
 
     pub fn set_cap_uart(on: bool) -> bool {
-        if !Path::new("/usr/local/bin/cz-cap-uart").exists() {
+        let Some(tool) = crate::xdg::cz_bin("cz-cap-uart") else {
             return false;
-        }
+        };
         let arg = if on { "on" } else { "off" };
         Command::new("sudo")
-            .args(["-n", "/usr/local/bin/cz-cap-uart", arg])
+            .arg("-n")
+            .arg(tool)
+            .arg(arg)
             .status()
             .is_ok_and(|s| s.success())
     }

@@ -1,6 +1,6 @@
 //! Onboard ES8389 / PipeWire audio volume & mute controls for CardputerZero.
 //!
-//! Queries PipeWire/WirePlumber (`wpctl` against `/run/user/1000`, falling back to
+//! Queries PipeWire/WirePlumber (`wpctl` against `$XDG_RUNTIME_DIR`, falling back to
 //! ALSA `amixer -c 0`) off the render thread so menu redraws stay lock-step at 60 fps.
 
 use std::path::Path;
@@ -30,16 +30,7 @@ fn cache() -> &'static Mutex<AudioSnapshot> {
 }
 
 fn runtime_dir() -> String {
-    if let Ok(dir) = std::env::var("XDG_RUNTIME_DIR") {
-        if !dir.is_empty() && Path::new(&dir).is_dir() {
-            return dir;
-        }
-    }
-    if Path::new("/run/user/1000").is_dir() {
-        return "/run/user/1000".into();
-    }
-    let uid = unsafe { libc::getuid() };
-    format!("/run/user/{uid}")
+    crate::xdg::runtime_dir().to_string_lossy().into_owned()
 }
 
 /// Parse `wpctl get-volume @DEFAULT_AUDIO_SINK@` output, e.g.:

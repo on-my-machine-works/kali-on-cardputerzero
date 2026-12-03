@@ -2763,16 +2763,9 @@ mod wifi {
 
     impl QrScanner {
         pub fn spawn() -> Self {
-            let preview_dir = if std::path::Path::new("/run").is_dir()
-                && std::fs::metadata("/run").is_ok()
-                && unsafe { libc_geteuid_is_root() }
-            {
-                std::path::PathBuf::from("/run")
-            } else {
-                std::path::PathBuf::from("/tmp")
-            };
-            let preview_path = preview_dir.join("cz_wifi_qr.shm");
-            let cancel_path = std::path::PathBuf::from("/tmp/cz_wifi_qr_cancel");
+            let rt_dir = flipper_ui::xdg::czctl_runtime_dir();
+            let preview_path = rt_dir.join("cz_wifi_qr.shm");
+            let cancel_path = rt_dir.join("cz_wifi_qr_cancel");
             let _ = std::fs::remove_file(&preview_path);
             let _ = std::fs::remove_file(&cancel_path);
 
@@ -2905,13 +2898,6 @@ mod wifi {
                 let _ = std::fs::write(&self.cancel_path, b"1");
             }
         }
-    }
-
-    unsafe fn libc_geteuid_is_root() -> bool {
-        extern "C" {
-            fn geteuid() -> u32;
-        }
-        unsafe { geteuid() == 0 }
     }
 
     pub struct QrScan {
@@ -3383,11 +3369,7 @@ fn run_fb_app(
         cmd.current_dir(dir);
     } else if needs_applaunch_cwd && Path::new("/usr/share/APPLaunch").is_dir() {
         cmd.current_dir("/usr/share/APPLaunch");
-    } else if let Some(home) = std::env::var_os("HOME")
-        .map(std::path::PathBuf::from)
-        .filter(|p| p.is_dir())
-        .or_else(|| Some(std::path::PathBuf::from("/home/kali")).filter(|p| p.is_dir()))
-    {
+    } else if let Some(home) = Some(flipper_ui::xdg::user_home()).filter(|p| p.is_dir()) {
         cmd.current_dir(home);
     }
 

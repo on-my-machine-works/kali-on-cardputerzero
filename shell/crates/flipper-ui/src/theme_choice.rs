@@ -4,11 +4,10 @@
 //! `[palette.og_flipper]`, `[palette.flipper_mono]`) and are compiled by
 //! `flipper-tokens` into `theme::palette::*` and `apply_slint_palette!`.
 //!
-//! The chosen theme is persisted to `~/.config/flipctl/theme` (falling back to
-//! `/tmp/flipctl-theme`) so both `flipctl` and hosted Wayland `flipctl-app`
+//! The chosen theme is persisted to `$XDG_CONFIG_HOME/czctl/theme` (mirrored to
+//! `flipctl/theme`) so both `czctl` and hosted Wayland `flipctl-app`
 //! clients stay in sync live without restarting services.
 
-use std::path::PathBuf;
 use std::sync::atomic::{AtomicU8, Ordering};
 
 use crate::pixel::Gray8;
@@ -76,10 +75,6 @@ impl ThemeChoice {
 
 static CURRENT: AtomicU8 = AtomicU8::new(0);
 
-fn state_path() -> PathBuf {
-    crate::app::xdg_home("XDG_CONFIG_HOME", ".config").join("flipctl/theme")
-}
-
 /// Load the saved theme from disk (or `FLIPCTL_THEME` env override) and cache it.
 pub fn load() -> ThemeChoice {
     if let Ok(env_val) = std::env::var("FLIPCTL_THEME") {
@@ -88,12 +83,16 @@ pub fn load() -> ThemeChoice {
             return choice;
         }
     }
-    for path in [state_path(), PathBuf::from("/tmp/flipctl-theme")] {
-        if let Ok(text) = std::fs::read_to_string(&path) {
-            if let Some(choice) = ThemeChoice::parse(&text) {
-                CURRENT.store(choice as u8, Ordering::Relaxed);
-                return choice;
-            }
+    if let Some(text) = crate::xdg::read_pref("theme") {
+        if let Some(choice) = ThemeChoice::parse(&text) {
+            CURRENT.store(choice as u8, Ordering::Relaxed);
+            return choice;
+        }
+    }
+    if let Ok(text) = std::fs::read_to_string(crate::xdg::czctl_runtime_dir().join("theme")) {
+        if let Some(choice) = ThemeChoice::parse(&text) {
+            CURRENT.store(choice as u8, Ordering::Relaxed);
+            return choice;
         }
     }
     ThemeChoice::from_u8(CURRENT.load(Ordering::Relaxed))
@@ -112,12 +111,9 @@ pub fn set_ephemeral(choice: ThemeChoice) {
 /// Persist `choice` to disk and update the in-process cache.
 pub fn save(choice: ThemeChoice) {
     CURRENT.store(choice as u8, Ordering::Relaxed);
-    let primary = state_path();
-    if let Some(parent) = primary.parent() {
-        let _ = std::fs::create_dir_all(parent);
-    }
-    if std::fs::write(&primary, format!("{}\n", choice.slug())).is_err() {
-        let _ = std::fs::write("/tmp/flipctl-theme", format!("{}\n", choice.slug()));
+    let body = format!("{}\n", choice.slug());
+    if crate::xdg::write_pref("theme", &body).is_err() {
+        let _ = std::fs::write(crate::xdg::czctl_runtime_dir().join("theme"), &body);
     }
 }
 

@@ -20,7 +20,9 @@ ACTION!="remove", SUBSYSTEM=="input", KERNEL=="event*", \
   GROUP="input", MODE="0660"
 
 ACTION!="remove", SUBSYSTEM=="backlight", KERNEL=="backlight", \
-  RUN+="/bin/chgrp video /sys%p/brightness", \
-  RUN+="/bin/chmod g+w /sys%p/brightness"
+  RUN+="/bin/sh -c 'chgrp video /sys%p/brightness /sys%p/bl_power 2>/dev/null; chmod g+w /sys%p/brightness /sys%p/bl_power 2>/dev/null || true'"
+
+ACTION!="remove", SUBSYSTEM=="leds", KERNEL=="ext_5v_out|grove_5v_out|grove_fun|ext_usb_gpio_fun", \
+  RUN+="/bin/sh -c 'chgrp plugdev /sys%p/brightness 2>/dev/null; chmod g+w /sys%p/brightness 2>/dev/null || true'"
 
 KERNEL=="uinput", SUBSYSTEM=="misc", GROUP="input", MODE="0660"

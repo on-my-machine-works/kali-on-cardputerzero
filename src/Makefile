@@ -9,7 +9,7 @@ else
 ARCH_CFLAGS :=
 endif
 
-PREFIX  ?= /usr/local
+PREFIX  ?= /usr
 BINDIR  ?= $(PREFIX)/bin
 LIBDIR  ?= /usr/lib/cz-kali
 
@@ -57,14 +57,12 @@ install-shim: $(SHIM)
 	install -m 755 $(SHIM) "$(DESTDIR)$(LIBDIR)/$(SHIM)"
 
 install-apps: $(APPS) $(TERM_APP)
-	install -d -m 755 "$(DESTDIR)$(BINDIR)"
+	install -d -m 755 "$(DESTDIR)$(BINDIR)" "$(DESTDIR)/usr/local/bin"
 	install -m 755 $(APPS) $(TERM_APP) "$(DESTDIR)$(BINDIR)/"
 	ln -sfn cz-term "$(DESTDIR)$(BINDIR)/cz-flipper-term"
-	if [ -d "$(DESTDIR)/usr/bin" ] || [ -n "$(DESTDIR)" ]; then \
-		install -d -m 755 "$(DESTDIR)/usr/bin"; \
-		install -m 755 $(TERM_APP) "$(DESTDIR)/usr/bin/cz-term"; \
-		ln -sfn cz-term "$(DESTDIR)/usr/bin/cz-flipper-term"; \
-	fi
+	for b in $(APPS) $(TERM_APP) cz-flipper-term; do \
+		ln -sfn "../../bin/$$b" "$(DESTDIR)/usr/local/bin/$$b"; \
+	done
 
 clean:
 	rm -f $(APPS) $(TERM_APP) $(SHIM) *.o

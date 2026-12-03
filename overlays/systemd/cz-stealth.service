@@ -8,7 +8,7 @@ Wants=network-pre.target
 [Service]
 Type=oneshot
 RemainAfterExit=yes
-ExecStart=/usr/local/bin/cz-stealth apply
+ExecStart=/usr/bin/cz-stealth apply
 
 [Install]
 WantedBy=multi-user.target
