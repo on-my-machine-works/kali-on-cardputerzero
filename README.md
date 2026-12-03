@@ -4,11 +4,11 @@
 [![Image Release](https://github.com/on-my-machine-works/kali-on-cardputerzero/actions/workflows/build.yml/badge.svg)](https://github.com/on-my-machine-works/kali-on-cardputerzero/actions/workflows/build.yml)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 
-Cyberdeck Edition brings together the best of three worlds: **[Kali Linux](https://www.kali.org/)**'s full `arm64` security toolset, the handheld Linux UI foundation from **[Flipper One](https://docs.flipper.net/one)** ([`flipctl-slint`](https://github.com/flipperdevices/flipctl-slint)), and **[M5Stack CardputerZero](https://docs.m5stack.com/en/CardputerZero)**'s pocket hardware (Cardputer Zero, Raspberry Pi Compute Module Zero Lite / `RP3A0`, 512 MB LPDDR2, hardware rev `v5`).
+Cyberdeck Edition is an opinionated [Kali Linux](https://www.kali.org/) remix built for the [M5Stack CardputerZero](https://docs.m5stack.com/en/CardputerZero) handheld (`RP3A0`, 512 MB RAM). Most ARM images put a desktop OS onto a small board. This remix builds a pocket cyberdeck OS around the 1.9" display, 46-key keyboard, and onboard I/Os.
 
-**Why this exists:** While looking forward to Flipper One, pairing its handheld UI ideas with full Kali Linux on the CardputerZero hardware I already carry turned out to be a great fit, turning three separate ecosystems into one pocket cyberdeck.
+My CardputerZero arrived after a long wait from its Kickstarter campaign. Once I held it, I saw that the hardware fit this kind of system well. While also waiting for [Flipper One](https://docs.flipper.net/one), I combined its handheld UI ([`flipctl-slint`](https://github.com/flipperdevices/flipctl-slint)), `arm64` Kali tools, and M5Stack drivers.
 
-Instead of treating the 1.9" SPI screen as a small status display, the image boots straight into a native **`320x170` RGB565 DRM/KMS shell (`czctl`)** built with [Slint](https://github.com/slint-ui/slint). It pairs `czctl` with a built-in **`:8899` Browser Web KVM**, **unified category-sorted `Apps`** (9 built-in Wayland cyberdeck apps + M5 CardputerZero apps + **[Flipper App Store](https://github.com/flipperdevices/flipctl-apps)** bundles managed from **`Settings -> App Manager`**), a **[ProFont](https://tobiasjung.name/profont/) multi-zoom terminal (`cz-term`)**, and a **composite USB-C OTG Arsenal**. At the same time, it keeps full M5Stack hardware and Cap support, the stock **[`APPLaunch`](https://github.com/CardputerZero/launcher) M5 Launcher** (`Menu -> M5 Launcher`) whenever you want the original carousel, and an on-demand **Kali Desktop** over HDMI or VNC within ~105-118 MiB idle RAM.
+At boot, the system starts the `320x170` handheld shell (`czctl`) and keeps idle memory near 110 MiB. You get pixel terminals (`cz-term`), hardware switches, and Kali, M5, and [Flipper App Store](https://github.com/flipperdevices/flipctl-apps) apps. To use the stock M5 carousel, open [`APPLaunch`](https://github.com/CardputerZero/launcher) from `Menu -> M5 Launcher`. When you connect an HDMI monitor or VNC client, a tiling Kali Desktop starts on demand.
 
 <p align="center">
   <img src="docs/media/czctl-demo.gif" width="662" alt="Animated walkthrough of Kali Linux Cyberdeck Edition on CardputerZero" />
@@ -27,14 +27,19 @@ Instead of treating the 1.9" SPI screen as a small status display, the image boo
   </tr>
 </table>
 
-## What Defines Cyberdeck Edition
+## Built Around the Pocket Screen and I/Os
 
-- **`czctl` `320x170` DRM/KMS Shell**: tear-free RGB565 interface in a Kali Dark palette (with live theme switching), battery/thermal/power/IP home dashboard, `1:1` softkeys over physical keys `4`-`8`, visual `Tab` App Switcher, `Hold Tab` screen lock (`0 mA` backlight off), and `Hold Esc` hardware rescue.
-- **`:8899` Browser Web KVM (PIN-Protected, Off by Default)**: turn it on from `Network -> Web KVM (:8899)` (`USB` for cable-only or `LAN` for Wi-Fi/Ethernet), then open `http://10.55.0.1:8899/` (or your LAN IP) and enter the 6-digit PIN shown on screen for a live display stream, clickable softkeys, full QWERTY `/dev/uinput` keyboard forwarding, and `/apps` bundle uploads.
-- **Hostile-Network Stealth Mode (`cz-stealth`)**: one toggle in `Network -> Stealth mode` (or `sudo cz-stealth on`) silently drops incoming traffic and pings on Wi-Fi and Ethernet while keeping outgoing recon tools and the USB-C `10.55.0.1` management link working, randomizes your MAC address per connection, and never sends your device hostname over DHCP.
-- **Unified `Apps` Menu + `App Manager` (M5 Store & Flipper Store)**: `Menu -> Apps` groups all 9 built-in Wayland cyberdeck apps (`kali-usb-deck`), installed M5 CardputerZero apps (`m5` tag, with `14x14` icons), and downloaded Flipper bundles into clean category folders (`Media`, `Network`, `System`, `Tools`, `USB`, `Wireless`, `Games`). Open **`Menu -> Settings -> App Manager`** to view or uninstall installed apps, launch **`M5 Store`** (`[6]`), or browse and install community apps from [`flipperdevices/flipctl-apps`](https://github.com/flipperdevices/flipctl-apps) (`[7] Flipper`).
-- **Composite USB-C OTG Arsenal**: run non-routing `usb0` Ethernet (`10.55.0.1/24`, keeping your laptop's Wi-Fi internet working) *at the same time* as DuckyScript BadUSB HID injection (`cz-badusb`), [`uMTP-Responder`](https://github.com/Viveris/uMTP-Responder) (`umtprd`) `/home/kali` file sharing, read-only bootable `.iso` drives, or read-write FAT32 loot `.img` drives.
-- **Full CardputerZero Hardware & Stock M5 Launcher**: `IMX219` CSI camera (Raspberry Pi [`libcamera`](https://github.com/raspberrypi/libcamera) ISP), `ES8389` [PipeWire](https://pipewire.org/) audio, `GPIO12/13` IR TX/RX, `BQ27220` fuel gauge, `RX8130CE` RTC, `BMI270`+`BMM150` IMU, `M5IOE1` 5V Grove/EXT rails, 14-pin `SX1262` LoRa/GNSS and `CC1101`/NFC Caps, on-demand **Kali Desktop** (`Menu -> Kali Desktop` over HDMI or `:5900` VNC), and stock M5 `APPLaunch` (`Menu -> M5 Launcher`) so you can run M5 AppStore apps anytime without wasting battery in the background when closed.
+Every part of the system fits the handheld screen, thumb keyboard, and hardware ports:
+
+- The `czctl` `320x170` shell maps keys `4` through `8` to on-screen buttons and includes a `Tab` app switcher, `Hold Tab` lock, and `Hold Esc` rescue.
+- The [ProFont](https://tobiasjung.name/profont/) terminal (`cz-term`) draws clear pixel text on the 1.9" display and switches font sizes with `Ctrl+Alt+F`.
+- Built-in menus control Wi-Fi (with QR scan and share), Bluetooth, infrared, audio, the 8 MP camera, 5V Grove/EXT rails, and 14-pin Caps.
+- One USB-C cable runs private Ethernet (`10.55.0.1`) alongside BadUSB keystrokes (`cz-badusb`), [MTP](https://github.com/Viveris/uMTP-Responder) files, `.iso` images, or FAT32 drives.
+- `Stealth mode` randomizes your MAC address, hides your hostname, and drops incoming Wi-Fi and Ethernet traffic while keeping your tools and USB-C link active.
+- The `:8899` browser Web KVM stays off by default. When you enable it, a 6-digit PIN protects the live screen stream and remote keyboard.
+- `Menu -> Apps` groups Kali, M5, and [Flipper App Store](https://github.com/flipperdevices/flipctl-apps) apps by category, and `Settings -> App Manager` installs or removes packages from both stores.
+- No desktop runs in handheld mode. When you plug in HDMI or enable `:5900` VNC, the Kali tiling desktop starts and takes CardputerZero keyboard and mouse input.
+- When you flip the physical power switch off, the kernel blanks the LCD, flushes writes, and remounts `/` and `/boot/firmware` read-only before cutoff.
 
 ---
 
@@ -95,7 +100,7 @@ Because a cyberdeck is often plugged into unknown or hostile Wi-Fi and Ethernet 
 
 You do not need to clone this repository or re-flash your microSD card to update the Cyberdeck shell, apps, or scripts:
 
-- **Update from the screen**: open **`Menu -> Settings -> Update Kali CZ`** and press **`Update`**. It checks GitHub Releases for a newer Ed25519-signed bundle, verifies its signature and SHA-256 checksum, saves a rollback copy of your previous build, updates `czctl` and all built-in apps/scripts in place without touching `/home/kali` or your `apt` packages, and restarts the shell automatically (with an 8-second health check that rolls back if the new UI fails to start).
+- Update from the screen: Open `Menu -> Settings -> Update Kali CZ` and press `Update`. The updater downloads the latest Ed25519-signed bundle from GitHub Releases and saves a rollback backup. It updates the shell, Sway runtime, and board drivers (`powerfail_suo.ko`) while keeping `/home/kali` and your installed Kali tools intact. If the new shell fails its 8-second startup test, `cz-ota` restores the backup automatically.
 - **Update or roll back from a terminal**:
   ```bash
   cz-ota status                                       # Show installed version and rollback backup
@@ -159,18 +164,18 @@ You do not need to clone this repository or re-flash your microSD card to update
 | Keys / Gesture | In `czctl` & Hosted Apps | In Text Inputs & Terminals |
 | :--- | :--- | :--- |
 | **`4` `5` `6` `7` `8`** | **1:1 bezel-aligned softkeys** (`WiFi`, `Menu`, `Term`, `SysMon`, `Kali` on Idle) | Digits `'4'`-`'8'` |
-| **`F` / `Z` / `X` / `C`** *(or `,`/`/`/`;`/`.`)* | **Thumb D-Pad** (`Up` / `Left` / `Down` / `Right`) with hold repeat | Literal characters |
-| **`Enter` / `` ` `` (`Esc`)** | Confirm (`OK`) / Back | `Enter` / `Escape` |
-| **`Shift` / `Sym` / `Fn`** | Full 46-key + 32-symbol `TCA8418` hardware layers | Full punctuation & symbols |
-| **Tap `Tab`** | Open live **App Switcher** across running Wayland apps | `Tab` completion |
-| **`Ctrl+K`** *(in hosted apps)* | Toggle **Direct Keyboard (`KBD`)** mode for full 46-key QWERTY typing (`Esc` returns to Flipper pad) | N/A |
-| **Hold `Tab` (`1.2s`)** | **Lock Screen** (locks keypad + turns off LCD PWM backlight) | N/A |
-| **Hold `Esc` (`2.8s`)** | **Hardware Rescue** (force-closes hung foreground app & reclaims LCD) | Hold `Esc` `1.2s` or `Ctrl+Alt+Q` exits `cz-term` / `cz-term80` |
+| `F / Z / X / C` (or `W / A / S / D`, `H / J / K / L`, `, / / / ; / .`) | Thumb D-Pad (`Up` / `Left` / `Down` / `Right`) with hold repeat | Literal characters |
+| `Enter / Space` and `Esc / Backspace / Q` | Confirm (`OK`) and step back (`Back`) | `Enter` / `Space` / `Escape` / `Backspace` / `'q'` |
+| `Shift` / `Sym` / `Fn` | Full 46-key and 32-symbol `TCA8418` hardware layers | Full punctuation and symbols |
+| Tap `Tab` | Open live App Switcher across running Wayland apps (`[4] Kill` closes an app) | `Tab` completion |
+| `Ctrl+K` (or Flipper on-screen keyboard) | Flipper text prompts accept physical typing automatically, and `Ctrl+K` toggles `KBD` mode (`Esc` exits) | N/A |
+| Hold `Tab` (`1.2s`) | Lock keypad and turn off LCD PWM backlight | N/A |
+| Hold `Esc` (`2.8s`) | Force-close a hung `/dev/fb_lcd` app (`M5 Launcher`, `M5 Store`, `Camera`) and reclaim the LCD | Hold `Esc` `1.2s` or `Ctrl+Alt+Q` exits `cz-term` / `cz-term80` |
 
 ### Built-In Menus, Terminals & App Stores
 
 - **Kali Arsenal (`[8]` from Idle)**:
-  - **Hosted Wayland Deck (`kali-usb-deck`)**: `USB Arsenal`, `Wi-Fi Recon`, `Bluetooth & BLE`, `IR Arsenal` (`/dev/lirc0` TX + `/dev/lirc1` RX + `~/ir/*.ir` IR parser), `Net Matrix`, `LAN Recon`, `Packet Capture`, `System Monitor`.
+  - Hosted Wayland Deck (`kali-usb-deck`): `USB Arsenal`, `Wi-Fi Recon`, `Bluetooth & BLE`, `IR Arsenal`, `Net Matrix`, `LAN Recon`, `Packet Capture`, and `System Monitor`. `Menu -> Apps -> USB` also includes `BT/USB HID Pad`.
   - **Terminals & TUIs**: `Terminal (Zsh)` (`cz-term` ProFont `53x14` / `45x11` / `53x15` / `80x24` from [`u8g2`](https://github.com/olikraus/u8g2) BDF glyphs with live `Ctrl+Alt+F` font zoom), `Term 80x24 (Dense)`, `Kali QuickMenu` (`cz-kali-menu`), `BadUSB & ISOs` (`cz-badusb --menu`), and `Kali Packages` (`cz-kali-pkgs`).
 - **Kali Desktop (`Menu -> Kali Desktop`)**:
   - Control your HDMI or VNC desktop right from the 1.9" screen: enter **`Input (Kbd + Mouse)`** to type and move the desktop mouse with the Cardputer keyboard, check **`Desktop info`**, switch workspaces/layouts/resolution, toggle **`Speaker <-> HDMI`** audio, launch apps, or enable **`Remote VNC (:5900)`** (`USB` or `LAN`).
@@ -179,7 +184,9 @@ You do not need to clone this repository or re-flash your microSD card to update
   - **`Settings -> App Manager`**: single place to check app sizes, uninstall apps you added, open **`[6] M5 Store`**, or browse **`[7] Flipper`** apps.
 - **Cardputer HW (`Menu -> Cardputer HW`)**:
   - Dedicated strictly to hardware controls and power rails: `Audio Volume`, `LCD Backlight`, `LCD Timeout` (synced with `~/.config/cardputerzero/config.json`), `USB OTG Gadget`, `HDMI Desktop`, `EXT 5V Rail`, `Grove 5V Out`, `Grove Pin Mode`, `USB-C OTG Mux`, and `14P Cap UART` (`cz-cap-uart on|off|status` to switch `/dev/ttyS0` between 14-pin serial Cap mode and 150 MHz idle battery-save mode).
-- **Try M5 Apps with the Stock M5 Launcher (`Menu -> M5 Launcher`)**:
+- Settings (`Menu -> Settings`):
+  - Cycle `UI Theme` (`Kali Dark`, `OG Flipper`, `Flipper Mono`) and `App Scaling` (`Reflow`, `Fit`, `Center` for `256x144` Flipper apps). You can also open `Update Kali CZ`, `App Manager`, system/battery/disk pages, `Lock Screen`, `Reboot`, and `Shutdown`.
+- Try M5 Apps with the Stock M5 Launcher (`Menu -> M5 Launcher`):
   - Opens the unmodified M5 `APPLaunch` carousel (`STORE`, `ZClaw`, built-in M5 apps, and community `.deb` apps) only when you ask for it, so it uses zero CPU or battery while you are in Kali.
   - Pick the **`Kali Cyberdeck`** card inside M5 Launcher (or hold **`Esc`** for `2.8s`) to close it and jump right back to Kali:
   ```bash
@@ -241,15 +248,19 @@ cz-badusb --menu
   ```bash
   sudo cz-kali-pkgs install wireless   # kali-tools-802-11 + bluetooth + rfid (~2 GB)
   sudo cz-kali-pkgs install top10      # kali-tools-top10 (~3 GB)
+  sudo cz-kali-pkgs install sniff      # kali-tools-sniffing-spoofing (~2 GB)
+  sudo cz-kali-pkgs install hardware   # kali-tools-hardware (~2 GB)
+  sudo cz-kali-pkgs install webpass    # kali-tools-web + kali-tools-passwords (~6 GB)
   sudo cz-kali-pkgs install headless   # kali-linux-headless (~10 GB, 32 GB+ SD)
   sudo cz-kali-pkgs install default    # kali-linux-default (~15 GB, 32 GB+ SD)
-  sudo cz-kali-pkgs install zero2zero  # Flipper Zero BLE companion (~140 KB, SHA-256 verified)
+  sudo cz-kali-pkgs install zero2zero  # Flipper Zero BLE companion (~1 MB, SHA-256 verified)
+  sudo cz-kali-pkgs upgrade            # Safe apt full-upgrade (keeps CM0 holds, disables heavy boot daemons)
   ```
-  Running `sudo apt update && sudo apt full-upgrade` is safe: the Raspberry Pi CM0 kernel, `raspi-firmware`, and wireless firmware are APT-pinned and held so upgrades never break out-of-tree M5Stack drivers.
+  `sudo cz-kali-pkgs upgrade` (or `sudo apt full-upgrade`) keeps APT holds on the Raspberry Pi CM0 kernel and wireless firmware so upgrades do not break M5Stack drivers. It also disables heavy server daemons (`apache2`, `mariadb`, `postgresql`) at boot.
 
 ### Kali Desktop over HDMI or VNC (`Menu -> Kali Desktop`)
 
-Plug in an HDMI monitor and the Kali tiling desktop starts automatically (and stops cleanly when unplugged so it uses zero RAM when idle). You can also use the full desktop without a monitor over VNC:
+No desktop runs in handheld mode, which saves battery and RAM for pocket tools. When you connect an HDMI monitor, the Kali tiling desktop starts automatically. When you unplug the monitor, the desktop stops. You can also run the desktop without a monitor over VNC:
 
 <table>
   <tr>
@@ -341,7 +352,7 @@ sudo DEPLOY_SSH_DEV=/dev/sdX DEPLOY_SSH_PUBKEY=~/.ssh/id_ed25519.pub ./build-kal
 
 # Run UI token checks, Rust workspace tests, and standalone C/installer checks:
 sh shell/ci/no-raw-colours.sh
-CARGO_PROFILE_TEST_DEBUG=0 cargo test --manifest-path shell/Cargo.toml --workspace --features flipctl/device,flipctl/slint,flipctl/remote,flipctl/wayland
+CARGO_PROFILE_DEV_DEBUG=0 CARGO_PROFILE_TEST_DEBUG=0 CARGO_BUILD_JOBS=2 cargo test --manifest-path shell/Cargo.toml --workspace --features flipctl/device,flipctl/slint,flipctl/remote,flipctl/wayland
 ./scripts/build-cz-shell.sh
 make -C src && make -C src check
 make -C kali-cyberdeck-installer check
@@ -356,7 +367,7 @@ make -C kali-cyberdeck-installer check
 - [`shell/`](shell/): slimmed Rust and Slint workspace building two binaries: `czctl` (shell, `:8899` Web KVM, headless `sway` Wayland host, and Flipper App Store client) and `kali-usb-deck` (unified 9-app Wayland deck).
 - [`overlays/`](overlays/): 9 Wayland `.fap.sh` app launchers (`apps/`), Kali Desktop configs (`desktop/`), BadUSB `.duck` & IR `.ir` payloads (`payloads/`), Ed25519 OTA public key (`ota/ota-pub.pem`), `umtprd.conf` (`etc/umtprd/`), and systemd services & udev rules (`systemd/`).
 - [`src/`](src/): `320x170` C/C++ utilities (`cz-term.c` ProFont terminal, `cz-term80.c`, `cz-sysmon.c`, `cz-qr-scan.cpp` 30 FPS `libcamera` + `ZBar` QR scanner), `libcz_fb_lcd.c` framebuffer shim, and `powerfail_suo.c` synchronous power-switch cutoff driver.
-- [`scripts/`](scripts/): Cortex-A53 shell builder (`build-cz-shell.sh`), signed OTA bundle builder (`build-ota-bundle.sh`), upstream lockfile resolver (`resolve-upstream.py` + `upstream.lock.json`), `APPLaunch` return-card helper (`configure-kali-launcher.py`), splash & wallpaper generators (`gen-kali-splash.py`, `gen-kali-wallpaper.py`), live SSH deployer (`deploy-live.sh`), and on-device tools (`cz-ota`, `cz-stealth`, `cz-cap-uart`, `cz-ui-mode`, `cz-usb-gadget`, `cz-flipper-gadget`, `cz-badusb`, `cz-kali-menu`, `cz-kali-pkgs`, `cz-hdmi-hotplug`, `cz-desktop-ctl`, `cz-tiling-tutorial`, `cz-hw-status`).
+- [`scripts/`](scripts/): Build, OTA, upstream sync, and deploy tools (`build-cz-shell.sh`, `build-ota-bundle.sh`, `resolve-upstream.py`, `sync-flipctl.py`, `deploy-live.sh`). On-device scripts include `cz-ota`, `cz-stealth`, `cz-cap-uart`, `cz-ui-mode`, `cz-usb-gadget`, `cz-badusb`, `cz-kali-menu`, `cz-kali-pkgs`, and `cz-desktop-ctl`.
 
 ## Shout-Out
 
@@ -368,5 +379,5 @@ Big shout-out to the **Flipper One** project at Flipper Devices for building a c
 - **Compiled `czctl` & `kali-usb-deck` Binaries (`GPL-3.0-only`)**: prebuilt binaries statically link Slint under the **GPL-3.0-only** arm of Slint's license ([`shell/LICENSES/GPL-3.0-only.txt`](shell/LICENSES/GPL-3.0-only.txt); crate notices in [`shell/THIRD-PARTY-LICENSES.md`](shell/THIRD-PARTY-LICENSES.md)).
 - **Pixel & Terminal Fonts**:
   - **HaxrCorp 4090 (FlipCTL)** (`title.rs`, adapted from [HaxrCorp 4089](https://fontstruct.com/fontstructions/show/192981/haxrcorp_4089) by `sahwar` and Flipper Devices): `CC-BY-SA-3.0` ([`shell/third_party/flipctl-fonts/HaxrCorp4090-FlipCTL/LICENSE`](shell/third_party/flipctl-fonts/HaxrCorp4090-FlipCTL/LICENSE)).
-  - **Busy9px** (`MIT`), **Born2bSportyV2** (`Unlicense`), and **ProFont** (`MIT`, [`src/fonts/LICENSE-ProFont.txt`](src/fonts/LICENSE-ProFont.txt)).
+  - `Busy9px` (`MIT`), `Born2bSportyV2` (`Unlicense`), `helvb08` (`X11 / Adobe-DEC`, [`shell/third_party/flipctl-fonts/helvb08-FlipCTL/LICENSE`](shell/third_party/flipctl-fonts/helvb08-FlipCTL/LICENSE)), and `ProFont` (`MIT`, [`src/fonts/LICENSE-ProFont.txt`](src/fonts/LICENSE-ProFont.txt)).
 - **System Image Packages & Firmware**: built microSD images combine packages, kernel modules, and firmware from Kali Linux, Debian, Raspberry Pi, and M5Stack under their respective upstream licenses (`GPL-2.0`, `GPL-3.0`, `LGPL-2.1`, `BSD-3-Clause`, `MIT`, `Unlicense`, and hardware firmware redistribution terms).
