@@ -182,7 +182,6 @@ cp "$REPO_ROOT/src/Makefile" \
    "$REPO_ROOT/src/libcz_fb_lcd.c" \
    "$REPO_ROOT/src/cz_ui.h" \
    "$REPO_ROOT/src/flipper_term_fonts.h" \
-   "$REPO_ROOT/src/cz-sysmon.c" \
    "$REPO_ROOT/src/cz-term.c" \
    "$REPO_ROOT/src/cz-term80.c" \
    "$CSRC/"
@@ -190,7 +189,6 @@ cp "$REPO_ROOT/src/Makefile" \
 make -C "$CSRC" CC="$CC_ARM" DESTDIR="$PAYLOAD" install >/dev/null
 "$STRIP_ARM" --strip-unneeded \
     "$PAYLOAD/usr/lib/cz-kali/libcz_fb_lcd.so" \
-    "$PAYLOAD/usr/bin/cz-sysmon" \
     "$PAYLOAD/usr/bin/cz-term" \
     "$PAYLOAD/usr/bin/cz-term80"
 
@@ -452,6 +450,7 @@ fi
 rm -f /usr/bin/flipctl-sysmon /usr/bin/flipctl-recorder /usr/bin/flipctl-radio \
       /usr/bin/flipctl-disk-bench /usr/bin/flipctl-bt-hid \
       /usr/bin/cz-boot-menu /usr/bin/flipper-boot-menu \
+      /usr/bin/cz-sysmon /usr/local/bin/cz-sysmon \
       /usr/local/bin/cz-wifiscan /usr/local/bin/cz-lanscan \
       /usr/local/bin/cz-pktsniff /usr/local/bin/cz-usbgadget \
       /usr/share/czctl/apps/*.fap.sh

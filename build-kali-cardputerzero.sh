@@ -1174,7 +1174,6 @@ stage_launcher() {
     cp -f "$SCRIPT_DIR/src/Makefile" \
           "$SCRIPT_DIR/src/cz_ui.h" \
           "$SCRIPT_DIR/src/flipper_term_fonts.h" \
-          "$SCRIPT_DIR/src/cz-sysmon.c" \
           "$SCRIPT_DIR/src/cz-term.c" \
           "$SCRIPT_DIR/src/cz-term80.c" \
           "$MNT_ROOT/usr/src/cz-kali/"
@@ -1505,11 +1504,11 @@ fi
 if ldd /usr/lib/cz-kali/libcz_fb_lcd.so | grep -q 'not found'; then
     echo "LDD_FAIL:libcz_fb_lcd.so"
 fi
-for app in cz-sysmon cz-term80; do
-    if ldd "/usr/local/bin/$app" | grep -q 'not found'; then
+for app in cz-term80; do
+    if ldd "/usr/bin/$app" | grep -q 'not found'; then
         echo "LDD_FAIL:$app"
     fi
-    CZ_DUMP_PPM=/tmp/cz_verify.ppm "/usr/local/bin/$app"
+    CZ_DUMP_PPM=/tmp/cz_verify.ppm "/usr/bin/$app"
     if ! head -n 2 /tmp/cz_verify.ppm | tr '\n' ' ' | grep -q '^P6 320 170 ' || [ "$(stat -c '%s' /tmp/cz_verify.ppm)" != "163215" ]; then
         echo "RENDER_FAIL:$app"
     fi
@@ -1706,7 +1705,7 @@ CHROOT
     vcheck "dpkg_installed sway && dpkg_installed foot && dpkg_installed fuzzel && dpkg_installed xwayland && dpkg_installed wayvnc && dpkg_installed seatd && dpkg_installed earlyoom && dpkg_installed umtp-responder && dpkg_installed usbip && dpkg_installed fuse3 && dpkg_installed iperf3 && dpkg_installed zstd" "Missing sway/foot/fuzzel/xwayland/wayvnc/seatd/earlyoom/umtp-responder/usbip/fuse3/iperf3/zstd"
     vcheck "dpkg_installed python3-requests && dpkg_installed kali-tweaks" "Missing python3-requests or kali-tweaks"
     vcheck "[[ -f '$MNT_ROOT/etc/sudoers.d/czctl-helpers' ]]" "Missing /etc/sudoers.d/czctl-helpers allowlist"
-    for kbin in cz-sysmon cz-term cz-term80 cz-kali-menu cz-kali-pkgs cz-usb-gadget cz-flipper-gadget cz-badusb cz-ui-mode cz-hw-status cz-hdmi-hotplug cz-desktop-session cz-desktop-ctl cz-desktop-bar cz-desktop-deps cz-tiling-tutorial gen-kali-wallpaper.py cz-stealth cz-ota cz-cap-uart monstart monstop; do
+    for kbin in cz-term cz-term80 cz-kali-menu cz-kali-pkgs cz-usb-gadget cz-flipper-gadget cz-badusb cz-ui-mode cz-hw-status cz-hdmi-hotplug cz-desktop-session cz-desktop-ctl cz-desktop-bar cz-desktop-deps cz-tiling-tutorial gen-kali-wallpaper.py cz-stealth cz-ota cz-cap-uart monstart monstop; do
         vcheck "[[ -x '$MNT_ROOT/usr/bin/$kbin' && -x '$MNT_ROOT/usr/local/bin/$kbin' ]]" "Missing helper binary/script: /usr/bin/$kbin"
     done
     for leg_dt in kali-wifi.desktop kali-term80.desktop kali-zsh.desktop kali-menu.desktop kali-btop.desktop kali-lanscan.desktop kali-pktsniff.desktop kali-usbgadget.desktop kali-pkgs.desktop; do

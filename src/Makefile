@@ -14,7 +14,6 @@ BINDIR  ?= $(PREFIX)/bin
 LIBDIR  ?= /usr/lib/cz-kali
 
 APPS := \
-	cz-sysmon \
 	cz-term80
 
 TERM_APP := cz-term

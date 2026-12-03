@@ -150,16 +150,22 @@ while true; do
             pause_key
             ;;
         y|Y)
-            /usr/local/bin/cz-sysmon || true
+            rt_sock="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}/flipctl.sock"
+            if [[ -S "$rt_sock" ]] && XDG_RUNTIME_DIR="$(dirname "$rt_sock")" /usr/bin/czctl open /usr/share/czctl/apps/System/sysmon.fap.sh >/dev/null 2>&1; then
+                echo "Opened System Monitor on the 320x170 panel."
+                sleep 1
+            else
+                /usr/bin/cz-term80 htop || htop || top || true
+            fi
             ;;
         b|B)
-            /usr/local/bin/cz-term80 btop || btop || true
+            /usr/bin/cz-term80 btop || btop || true
             ;;
         p|P)
-            /usr/local/bin/cz-kali-pkgs || true
+            /usr/bin/cz-kali-pkgs || true
             ;;
         h|H)
-            /usr/local/bin/cz-term80 htop || htop || true
+            /usr/bin/cz-term80 htop || htop || true
             ;;
         s|S)
             clear
