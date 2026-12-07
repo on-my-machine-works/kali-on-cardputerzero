@@ -15,6 +15,7 @@ Environment=HOME=/home/kali
 Environment=USER=kali
 Environment=LOGNAME=kali
 Environment=XDG_RUNTIME_DIR=/run/user/1000
+Environment=WLR_RENDERER=pixman
 Environment=LV_LINUX_FBDEV_DEVICE=/dev/fb_lcd
 Environment=PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:/usr/games
 UnsetEnvironment=DISPLAY WAYLAND_DISPLAY XAUTHORITY

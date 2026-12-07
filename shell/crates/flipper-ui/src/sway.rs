@@ -130,6 +130,7 @@ impl Host {
             .arg(&config)
             .env("XDG_RUNTIME_DIR", &dir)
             .env("WLR_BACKENDS", "headless")
+            .env("WLR_RENDERER", "pixman")
             .env("WLR_LIBINPUT_NO_DEVICES", "1")
             .env_remove("WAYLAND_DISPLAY")
             .env_remove("WAYLAND_SOCKET")
