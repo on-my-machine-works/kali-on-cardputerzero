@@ -1,0 +1,102 @@
+# cz-deck app developer guide
+
+This guide is the contract between the shared foundation (`crates/`) and the
+apps (`apps/`). Read it before you change an app. Do not edit `crates/`
+from an app branch. If the foundation is missing something, write it in
+your app crate, or report it to the integrator.
+
+## 1. Budgets (non-negotiable)
+
+| Budget | Limit | How it is enforced |
+|---|---|---|
+| Frontend RSS | < 18 MiB idle, < 25 MiB under 15 Hz stream load | One runner thread, glyphs embedded at build time, only the visible rows go to Slint |
+| CLI worker memory | `MemoryMax=96M`, `CPUQuota=80%` | `cz_runner::spawn` wraps tools in `systemd-run --user --scope` |
+| Startup | < 400 ms on CM0 | No subprocess and no blocking I/O before the first frame. Probes start after `ui.show()` |
+| Exit | child groups gone ≤ 300 ms after Esc at root or SIGTERM | `cz_kit::shutdown` + `cz_runner::shutdown` |
+| Geometry | exactly 320×170: the shell's 13 px status bar, a breadcrumb at y=15, a 128 px body from y=28, and 14 px soft tabs at y=156 | `DeckScaffold`. The body is clipped |
+| Input | keyboard only | `cz_kit::keys::map` |
+
+## 2. Crate layout of an app
+
+```
+apps/cz-foo/
+├── Cargo.toml        # bin + lib. Deps: cz-kit (hub), cz-hub, cz-runner, slint, serde(_json)
+├── build.rs          # cz_kit::build::compile("ui/app.slint");
+├── ui/app.slint      # AppWindow inherits DeckScaffold; must `export { FlipperTheme, PanelStatus, DeckChrome, DeckView }`
+├── src/main.rs       # fn main() { cz_foo::run() }
+├── src/lib.rs        # slint::include_modules!(); App::new(); run()
+├── src/parse*.rs     # pure parsers: &str -> structs. Unit-tested against fixtures/
+└── tests/screens.rs  # headless 320x170 renders of every view (cz_kit::shot)
+```
+
+Put the parsers and the state machine in the library, and keep them free of
+Slint where possible. Then `cargo test` can cover them without a window.
+
+## 3. Foundation API summary
+
+### cz-kit (`use cz_kit::...`)
+
+* Slint: `import { DeckScaffold, DeckTable, DeckDetail, DeckSpark, DeckTabs, DeckBanner, DeckTheme, DeckCol, DeckRow, DeckKv, DeckSoftkey, DeckChip, FlipperTheme, PanelStatus } from "@cz-kit/kit.slint";`. cz-kit is built on the shell's own widget library (`@flipctl`: `StatusBar`, `SoftButton`, `SelectorFrame`, `Scrollbar`, the panel fonts) and its tokens (`FlipperTheme`), so a cz-deck app looks like czctl and the other hosted apps. `DeckTheme` is only a set of names derived from `FlipperTheme`.
+  * `DeckScaffold` is the window (inherit it). Its chrome state lives in the `DeckChrome` global, reached from Rust with `ui.global::<DeckChrome>()` (re-export it next to `FlipperTheme` and `PanelStatus`). `DeckChrome` properties: `app-title` (the launcher name, e.g. `Net Map`), `view-title` (the breadcrumb reads `> App > View`, elided), `iface-label` (`[eth0 10.0.1.42]`, right of the breadcrumb), `chips: [DeckChip]` (right of the breadcrumb), `busy` (spinner), `progress` (for example `37%`), `softkeys: [DeckSoftkey]` (5 soft tabs over keys 4–8; an empty label leaves the slot clear), `pressed-slot` (set by the scaffold for the press flash), `toast` (temporary text in place of the chips), `input-active`, `input-prompt`, `input-text`. Callbacks: `deck-key(text, ctrl, shift, input-focused) -> bool`, `input-accepted(string)`, `input-cancelled()`, `input-edited(string)`. Functions: `focus-input()`, `focus-keys()`.
+  * `DeckTable`: a 13 px header + rule and either **5 single-line rows of 22 px** (`compact: true`, `ListNav::compact_table()`) or **4 two-line rows of 28 px** (`compact: false`, `ListNav::table()`), using natural 16 px glyph box heights so descenders (`g, p, q, y, j`) never clip. Properties: `columns`, `rows` (**visible window only**), `compact`, `selected`, `total`, `top`, `empty-text`, `header-text`, `badge-x/badge-w`, `bar-x/bar-w`.
+  * `DeckDetail`: a 13 px heading + rule and **9 key/value lines of 12 px** starting at `y = 15px`. Properties: `heading`, `items` (visible window), `selected`, `total`, `top`, `key-w`.
+  * `DeckSpark` (1 px columns, values 0..1), `DeckTabs` (13 px tab line), `DeckBanner` (one 13 px line, for example a command preview).
+  * You can stack small widgets in the body, for example a `DeckSpark` inside the 12 px header band. The total body height must stay at 128 px.
+* Rust:
+  * `keys::map(text, ctrl, KeyCtx{input_focused, search_view}) -> Option<DeckKey>`. `DeckKey` values: `Up`, `Down`, `Left`, `Right`, `PageUp`, `PageDown`, `Enter`, `Back`, `Esc`, `Soft(0..=4)`, `Search`, `TypeChar(char)`.
+  * `nav::ListNav`: `table()` (4 two-line rows), `compact_table()` (5 single-line rows), or `detail()` (9 lines). Methods: `set_len`, `up`, `down`, `page_*`, `select`, `visible()`, `window(&items)`, `sel_in_window()`, `selected(&items)`. This is the `ensure-row-visible` contract: always pass `nav.window(..)` rows plus `sel_in_window()`.
+  * `model::{Row, Kv, Softkey, Chip, Tone}` and `model::iface_label()`. Softkeys: `Softkey::new`, `::close(back)` (`Back` inside drilldowns, `Close` on root pickers), `::none()` (an empty slot), `::disabled`, `::probe(label, stealth)` (shows `[LOCKED]` when stealth is on), `.active(bool)`, and `.usable()` (check this before you act on a key).
+  * Macros that convert Rust models to generated Slint types: `slint_rows!(DeckRow, &rows)`, `slint_kvs!(DeckKv, &kvs)`, `slint_softkeys!(DeckSoftkey, &keys)`, `slint_chips!(DeckChip, &chips)`, `slint_cols!(DeckCol, &[("Title", x, w, right)])`, `apply_theme!(ui, FlipperTheme)`, and `attach_panel!(&ui, PanelStatus, FlipperTheme)`, which fills the shell's status bar and follows the palette chosen in czctl (keep the returned timer). Also `model::floats(&[f32])` and `model::strings(&[..])`.
+  * `screen::{Screen, Body, Table, Detail}` + `apply_screen!(ui, &screen)`: render the state machine to a plain `Screen` (title, chips, softkeys, busy, progress, toast, and a table or detail body), then push it in one call. The `.slint` only needs `DeckBody {}` in the window, and it must re-export `DeckView` next to `DeckChrome`. `Table::windowed(cols, &nav, |i| row)` builds only the visible rows. `Screen::text()` flattens the body so tests can assert on what is shown.
+  * `geometry::{fit_px, fit_title_px, row_px, title_px, fit, pad, cols, fits, human_bytes, human_rate}`. Rows use the panel font `Busy9px` (proportional) and titles use `HaxrCorp 4090`: call `fit_px(text, col_w_px)` on every cell so text is trimmed to exact pixel widths. The scaffold embeds `Δ → ← ↑ ↓ … × · — – ✓ ✗` alongside Latin-1.
+  * `system::{stealth_active, remote_viewers, ipv4_addrs, iface_ipv4, default_route, interfaces, link, sys_attr, iface_counter, captures_dir, stamp_now, rfc3339, network_cidr}`.
+  * `shutdown::{install, on_exit, quit, cleanup, exiting}`.
+  * `picker::TargetPicker` (feature `hub`): the cz-targets.json MRU list, presets, a filter, and typed input. Also `picker::local_cidr_presets()`.
+  * `shot` (dev feature `shot`): `install()`, `capture() -> Frame`, `press(window, DeckKey)`, `type_text`, `press_ctrl`, `Frame::assert_chrome()`, `Frame::save_png(shot_dir().join("cz-foo_view.png"))`.
+
+### cz-hub
+
+* `Hub::open()`: opens the bus at `$CZ_HUB_PATH`, then `/run/user/<uid>/cz-targets.json` (the login session, shared by every hosted app even though each runs with a private `$XDG_RUNTIME_DIR`), then `$XDG_RUNTIME_DIR/cz-targets.json`. Methods: `read()`, `push(Target)`, `push_many(Vec<Target>)`, `set_active_interface`, `watch(cb) -> Watcher` (keep the Watcher alive).
+* `Target::new(Kind::{Cidr,Ip,Fqdn,Mac}, value, source_app, label)` and `Target::parse(text, source, label)`.
+* `classify(&str)` returns the kind of a string. `extract(&str)` returns every IP, CIDR, MAC, and FQDN token in a piece of text, which feeds `[7] Pivot`.
+* `store` (feature `store`, cz-netmap only) opens SQLite: `open(name)`, `open_at`, `open_memory`, `migrate(conn, &steps)`, `data_dir()`.
+
+### cz-runner
+
+* `Spec::new("dig").args([..]).fixture("lookglass/dig_kali.org_A.txt")`. Set a fixture on **every** spec. In fixture mode, a spec without a fixture fails with exit code 127.
+* `spawn(spec, |Event| ..) -> Job`. Events: `Started{pid,scoped}`, `Line`, `Stderr`, `Exit(code)`. Callbacks run on the runner thread, never on the UI thread. Job methods: `.kill()` (300 ms budget), `.signal(sig)`, `.is_running()`, `.command()`. Dropping a `Job` kills it.
+* `collect(spec, |Collected| ..)` collects all output of a short command. `job::collect_blocking` exists for tests only.
+* `JsonLinesReader<T>`, `XmlIncrementalReader::new(&["host","taskprogress"])` (`feed_line` returns complete fragments), and `XmlNode::parse(fragment)` (`attr`, `child`, `children_named`, `descendants`).
+* `Throttle::to_event_loop(move |batch: Vec<T>| { /* on the UI thread */ })` delivers batches at no more than 15 Hz. Use it for any stream that can burst, such as tshark, mtr --raw, or nmap.
+* `register_temp(path)` deletes the path at shutdown. `rt::spawn`/`rt::after` run async work or timers on the runner thread.
+* `fixture::read_fixture(name)` reads a fixture file in parser unit tests.
+
+To get an update from the runner thread to the UI, call
+`slint::invoke_from_event_loop(move || { let ui = weak.upgrade()?; ... })`
+with a `slint::Weak<AppWindow>`, or use a `Throttle`. Keep app state in
+`Rc<RefCell<State>>` on the UI thread. Runner callbacks send owned data over,
+and they never touch the state directly.
+
+## 4. Behaviour rules
+
+1. **Keys**: route everything through `on_deck_key`. Esc at root depth calls `cz_kit::shutdown::quit()`. Otherwise Esc does the same as Backspace (up one level). The scaffold handles the first Esc while the input bar is focused (`input-cancelled`). Keys 4–8 (forwarded as `z x c v b` / `F1..F5` by `czctl`) trigger the 5 softkey slots directly without moving focus; view/tab/lens/step cycling works via both `[6]` and `Left/Right`. Space is OK (Enter), Q is Back.
+2. **Passive by default**: an app that touches interfaces starts in observation mode and transmits nothing. Active probes run only when the user presses a softkey. When `cz_kit::system::stealth_active()` is true, build active-probe softkeys with `Softkey::probe(label, true)`. They render `[LOCKED]` and do nothing. Read the stealth state again about once a second (a cheap file read).
+3. **No modals or overlays**: a picker, a pivot sheet, or a confirmation replaces the body view (as a drilldown level). It never draws over the body.
+4. **Every cell is fit to its column** with `geometry::fit`. Do not use horizontal scrollbars. Show long values in full in a detail drilldown (Enter).
+5. **Hub**: publish findings with `Target` values that set `source` to the app name and a short label. Watch the hub so the picker refreshes when another app writes to it.
+6. **Files**: write to `~/captures/<app>/` (`system::captures_dir`). Write temp files to `/tmp/cz-<app>*`, and `register_temp` them.
+7. **Errors**: show a tool failure on screen (empty-text or toast), for example `dig: not installed`. Do not panic.
+
+## 5. Tests you must ship
+
+* Parser unit tests against `fixtures/` (`cz_runner::fixture::read_fixture`).
+* A state-machine test that drives `DeckKey`s through the controller.
+* `tests/screens.rs`: for every view, set `CZ_FIXTURE_DIR`, a temp `CZ_HUB_PATH`, and a temp `CZ_CAPTURES_DIR`. Build `App`, drive keys with `shot::press`, then pump the event loop until the data arrives (see `cz_kit::shot` and the reference tests). Then call `capture()`, `assert_chrome()`, and `save_png(shot_dir().join("<app>_<view>.png"))`. Look at the PNGs to confirm that no text overlaps and no glyph is clipped.
+* Everything must pass offline: `cargo test -p <app>`.
+
+### Pumping the event loop in headless tests
+
+Runner callbacks use `slint::invoke_from_event_loop`. Under the headless
+`shot` platform, nothing runs those closures until the test drives the loop.
+Call `cz_kit::shot::pump_until(|| condition, timeout)`. It processes queued
+closures and timers until the condition holds.
