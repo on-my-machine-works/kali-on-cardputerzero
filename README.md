@@ -264,12 +264,14 @@ No desktop runs in handheld mode, which saves battery and RAM for pocket tools. 
 
 <table>
   <tr>
-    <td width="50%" align="center">
-      <img src="docs/media/desktop-sway-tiling.png" alt="Kali Sway Tiling Desktop with foot terminal and Interactive Tiling Guide" /><br />
+    <td colspan="2" align="center">
+      <img src="docs/media/desktop-sway-tiling.png" width="100%" alt="Kali Sway Tiling Desktop with foot terminal and Interactive Tiling Guide" /><br />
       <sub><b>Sway Tiling Desktop + Tiling Guide</b>: <code>foot</code> terminal, live status bar, and interactive tutorial (~170 MiB RAM)</sub>
     </td>
-    <td width="50%" align="center">
-      <img src="docs/media/desktop-app-launcher.png" alt="Kali Cyberdeck Wallpaper and fuzzel App Launcher" /><br />
+  </tr>
+  <tr>
+    <td colspan="2" align="center">
+      <img src="docs/media/desktop-app-launcher.png" width="100%" alt="Kali Cyberdeck Wallpaper and fuzzel App Launcher" /><br />
       <sub><b><code>fuzzel</code> App Launcher (<code>Opt + Space</code>)</b>: searchable Kali app menu and desktop shortcut reference</sub>
     </td>
   </tr>
