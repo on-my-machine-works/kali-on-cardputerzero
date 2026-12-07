@@ -251,10 +251,10 @@
       ],
       "asset_regex": "^m5cardputerzero-cap-lora-1262_[^/]+_m5stack1_arm64\\.deb$",
       "locked": {
-        "tag": "v1.0.4",
-        "filename": "m5cardputerzero-cap-lora-1262_1.0.4_m5stack1_arm64.deb",
-        "url": "https://github.com/CardputerZero/Cap-LoRa-1262/releases/download/v1.0.4/m5cardputerzero-cap-lora-1262_1.0.4_m5stack1_arm64.deb",
-        "sha256": "f567ffc70c5aeaeaa1dd8d07dec584c351902b629d8dbfd38162bd36156973ef"
+        "tag": "v1.0.5",
+        "filename": "m5cardputerzero-cap-lora-1262_1.0.5_m5stack1_arm64.deb",
+        "url": "https://github.com/CardputerZero/Cap-LoRa-1262/releases/download/v1.0.5/m5cardputerzero-cap-lora-1262_1.0.5_m5stack1_arm64.deb",
+        "sha256": "b076565343dcfc2631cdaa69843cbe043d0eb01ccc5959e973aa783b45486126"
       }
     },
     {
