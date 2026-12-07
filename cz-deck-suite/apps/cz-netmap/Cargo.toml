@@ -1,0 +1,27 @@
+[package]
+name = "cz-netmap"
+description = "Subnet host/service inventory and baseline diff browser"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "cz-netmap"
+path = "src/main.rs"
+
+[dependencies]
+cz-kit = { workspace = true, features = ["hub"] }
+cz-hub = { workspace = true, features = ["store"] }
+cz-runner = { workspace = true }
+slint = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+libc = { workspace = true }
+
+[build-dependencies]
+cz-kit = { workspace = true, features = ["build"] }
+
+[dev-dependencies]
+cz-kit = { workspace = true, features = ["shot", "hub"] }
