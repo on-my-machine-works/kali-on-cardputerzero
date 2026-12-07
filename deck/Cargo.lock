@@ -868,6 +868,18 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "f27ae1dd37df86211c42e150270f82743308803d90a6f6e6651cd730d5e1732f"
 
 [[package]]
+name = "cz-deck"
+version = "0.1.0"
+dependencies = [
+ "cz-jack",
+ "cz-lookglass",
+ "cz-netmap",
+ "cz-pktlens",
+ "cz-spiflash",
+ "slint",
+]
+
+[[package]]
 name = "cz-hub"
 version = "0.1.0"
 dependencies = [

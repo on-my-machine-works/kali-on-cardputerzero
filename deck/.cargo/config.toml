@@ -6,8 +6,8 @@
 # `gcc-aarch64-linux-gnu` and `rustup target add aarch64-unknown-linux-gnu`.
 [target.aarch64-unknown-linux-gnu]
 linker = "aarch64-linux-gnu-gcc"
-# Cortex-A53 is ARMv8.0: no LSE atomics (the image's verify step rejects them).
-rustflags = ["-C", "target-cpu=cortex-a53"]
+# Cortex-A53 (RP3A0 / BCM2710A1) is ARMv8.0 without LSE atomics or ARMv8 crypto extensions.
+rustflags = ["-C", "target-cpu=cortex-a53", "-C", "target-feature=-lse,-aes,-sha2,-sha3,-sm4,+crc"]
 
 [env]
 # Deterministic, offline test runs: every screen replays recorded CLI output.

@@ -22,7 +22,7 @@ OUT=$HERE/target/appimage
 ALL=(cz-lookglass cz-jack cz-netmap cz-pktlens cz-spiflash)
 RUNTIME_URL=https://github.com/AppImage/type2-runtime/releases/download/20251108/runtime-aarch64
 RUNTIME_SHA=00cbdfcf917cc6c0ff6d3347d59e0ca1f7f45a6df1a428a0d6d8a78664d87444
-RUNTIME=${CZ_APPIMAGE_RUNTIME:-$OUT/runtime-aarch64}
+RUNTIME=${CZ_APPIMAGE_RUNTIME:-$HERE/../cache/deck/runtime-aarch64}
 
 APPS_DIR=${CZ_APPS_DIR:-$HOME/Apps}
 INSTALL=1
@@ -223,6 +223,8 @@ cargo_bin=${CARGO:-/usr/bin/cargo}
 cargo_args=(build --release --locked)
 bindir=$HERE/target/release
 strip_tool=strip
+export CARGO_PROFILE_RELEASE_DEBUG=${CARGO_PROFILE_RELEASE_DEBUG:-0}
+export RUSTFLAGS="${RUSTFLAGS:-} -C target-cpu=cortex-a53 -C target-feature=-lse,-aes,-sha2,-sha3,-sm4,+crc"
 if [ "$(uname -m)" != aarch64 ]; then
     cargo_args+=(--target aarch64-unknown-linux-gnu)
     bindir=$HERE/target/aarch64-unknown-linux-gnu/release

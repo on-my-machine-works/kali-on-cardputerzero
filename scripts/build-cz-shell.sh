@@ -37,16 +37,26 @@ fi
 echo "[1/4] Checking token & panel-dimension guardrails (shell/ci/no-raw-colours.sh) ..."
 sh "$SHELL_SRC/ci/no-raw-colours.sh"
 
-echo "[2/4] Compiling czctl, kali-usb-deck, cz-term & Flipper Zero Unleashed for Cortex-A53 ..."
+echo "[2/4] Compiling czctl, kali-usb-deck, cz-term, Deck Suite & Flipper Zero Unleashed for Cortex-A53 ..."
 (
     cd "$SHELL_SRC"
     CARGO_PROFILE_RELEASE_DEBUG=0 \
     CFLAGS="${CFLAGS:-} -march=armv8-a+crc" \
     CXXFLAGS="${CXXFLAGS:-} -march=armv8-a+crc" \
-    RUSTFLAGS="${RUSTFLAGS:-} -C target-cpu=cortex-a53" \
+    RUSTFLAGS="${RUSTFLAGS:-} -C target-cpu=cortex-a53 -C target-feature=-lse,-aes,-sha2,-sha3,-sm4,+crc" \
         cargo build --release "${CARGO_TARGET_ARGS[@]}" \
             -p flipctl --features flipctl/device,flipctl/slint,flipctl/remote,flipctl/wayland \
             -p kali-usb-deck
+)
+
+DECK_SRC="$REPO_ROOT/deck"
+(
+    cd "$DECK_SRC"
+    CARGO_PROFILE_RELEASE_DEBUG=0 \
+    CFLAGS="${CFLAGS:-} -march=armv8-a+crc" \
+    CXXFLAGS="${CXXFLAGS:-} -march=armv8-a+crc" \
+    RUSTFLAGS="${RUSTFLAGS:-} -C target-cpu=cortex-a53 -C target-feature=-lse,-aes,-sha2,-sha3,-sm4,+crc" \
+        cargo build --release --locked "${CARGO_TARGET_ARGS[@]}" -p cz-deck
 )
 
 UNLEASHED_SRC="$REPO_ROOT/emulation/cz-unleashed"
@@ -107,6 +117,7 @@ fi
 BIN_MAP=(
     "$SHELL_SRC/target/$RELEASE_SUBDIR/flipctl:czctl"
     "$SHELL_SRC/target/$RELEASE_SUBDIR/kali-usb-deck:kali-usb-deck"
+    "$DECK_SRC/target/$RELEASE_SUBDIR/cz-deck:cz-deck"
     "$SHELL_SRC/target/$RELEASE_SUBDIR/cz-term:cz-term"
     "$SHELL_SRC/target/$RELEASE_SUBDIR/cz-qr-scan:cz-qr-scan"
 )
@@ -114,6 +125,7 @@ BIN_MAP=(
 AUDIT_BINS=(
     "$SHELL_SRC/target/$RELEASE_SUBDIR/flipctl"
     "$SHELL_SRC/target/$RELEASE_SUBDIR/kali-usb-deck"
+    "$DECK_SRC/target/$RELEASE_SUBDIR/cz-deck"
     "$SHELL_SRC/target/$RELEASE_SUBDIR/cz-term"
     "$SHELL_SRC/target/$RELEASE_SUBDIR/cz-qr-scan"
     "$UNLEASHED_SRC/target/$RELEASE_SUBDIR/panel"
@@ -127,7 +139,7 @@ for BIN in "${AUDIT_BINS[@]}"; do
     fi
 done
 
-echo "[3/4] Auditing all 6 binaries for unguarded ARMv8.1+ LSE atomic instructions ..."
+echo "[3/4] Auditing all 7 binaries for unguarded ARMv8.1+ LSE atomic instructions ..."
 if command -v "$OBJDUMP_ARM" >/dev/null 2>&1; then
     for BIN in "${AUDIT_BINS[@]}"; do
         # libgcc's outline-atomics helpers check `__aarch64_have_lse_atomics` via `cbz w16, <fallback>`
@@ -171,6 +183,7 @@ for pair in "${BIN_MAP[@]}"; do
 done
 
 install -m 755 "$UNLEASHED_SRC/packaging/cz-unleashed" "$PREBUILT_DIR/bin/cz-unleashed"
+install -m 755 "$DECK_SRC/apps/cz-jack/helper/cz-jack-guard" "$PREBUILT_DIR/bin/cz-jack-guard"
 install -m 755 "$UNLEASHED_SRC/target/$RELEASE_SUBDIR/panel" "$PREBUILT_DIR/lib/cz-unleashed/panel"
 install -m 755 "$UNLEASHED_CACHE/prebuilt/qemu-system-arm" "$PREBUILT_DIR/lib/cz-unleashed/qemu-system-arm"
 if command -v "$STRIP_ARM" >/dev/null 2>&1; then

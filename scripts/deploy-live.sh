@@ -52,7 +52,7 @@ if [[ -z "$TARGET" ]]; then
 fi
 
 need_build="$REBUILD"
-for sb in czctl kali-usb-deck cz-term cz-qr-scan cz-unleashed; do
+for sb in czctl kali-usb-deck cz-deck cz-term cz-qr-scan cz-unleashed cz-jack-guard; do
     [[ -x "$PREBUILT_DIR/bin/$sb" ]] || need_build=1
 done
 for ub in panel qemu-system-arm; do
@@ -116,8 +116,8 @@ cp -a "$PREBUILT_DIR/share/doc/cz-unleashed/." "$TMP_BUNDLE/usr/share/doc/cz-unl
 [[ -f "$REPO_ROOT/docs/flipper-zero-unleashed.md" ]] && \
     install -m 644 "$REPO_ROOT/docs/flipper-zero-unleashed.md" "$TMP_BUNDLE/usr/share/doc/cz-unleashed/README.md"
 cp -a "$PREBUILT_DIR/share/czctl/assets/remote" "$TMP_BUNDLE/usr/share/czctl/assets/remote"
-cp -a "$REPO_ROOT/overlays/apps/." "$TMP_BUNDLE/usr/share/czctl/apps/"
-find "$TMP_BUNDLE/usr/share/czctl/apps" -type f -name '*.fap.sh' -exec chmod 0755 {} +
+cp -a "$PREBUILT_DIR/share/czctl/apps/." "$TMP_BUNDLE/usr/share/czctl/apps/"
+find "$TMP_BUNDLE/usr/share/czctl/apps" -type f \( -name '*.fap.sh' -o -name '*.AppImage' \) -exec chmod 0755 {} +
 cp -a "$REPO_ROOT/overlays/payloads/"* "$TMP_BUNDLE/usr/share/czctl/payloads/"
 cp -a "$REPO_ROOT/overlays/ota/ota-pub.pem" "$TMP_BUNDLE/usr/share/czctl/ota-pub.pem"
 mkdir -p "$TMP_BUNDLE/usr/share/czctl/ota-tools" "$TMP_BUNDLE/etc"
@@ -335,13 +335,22 @@ cp -a usr/share/czctl/assets/remote /usr/share/czctl/assets/remote
 cp -a usr/share/czctl/apps/. /usr/share/czctl/apps/
 chown -R 0:0 /usr/share/czctl
 chmod -R go-w /usr/share/czctl
-find /usr/share/czctl/apps -type f -name '*.fap.sh' -exec chmod 0755 {} +
+find /usr/share/czctl/apps -type f \( -name '*.fap.sh' -o -name '*.AppImage' \) -exec chmod 0755 {} +
 if [[ -f /home/kali/Apps/boot-stock-os.fap.sh ]]; then
-    mkdir -p /home/kali/Apps/System
+    mkdir -p -m 755 /home/kali/Apps/System
     mv -f /home/kali/Apps/boot-stock-os.fap.sh /home/kali/Apps/System/boot-stock-os.fap.sh
     sed -i '/^# folder = /d' /home/kali/Apps/System/boot-stock-os.fap.sh 2>/dev/null || true
     chown -R kali:kali /home/kali/Apps/System 2>/dev/null || true
 fi
+rm -rf /home/kali/Apps/System/unleashed.fap.sh /home/kali/Apps/System/.cz-unleashed \
+       /etc/systemd/system/czctl.service.d/pixman.conf /etc/sudoers.d/cz-jack \
+       /home/kali/Apps/Network/cz-lookglass-aarch64.fap.AppImage \
+       /home/kali/Apps/Network/cz-jack-aarch64.fap.AppImage \
+       /home/kali/Apps/Network/cz-netmap-aarch64.fap.AppImage \
+       /home/kali/Apps/Network/cz-pktlens-aarch64.fap.AppImage \
+       /home/kali/Apps/Tools/cz-spiflash-aarch64.fap.AppImage
+rmdir /home/kali/Apps/Network /home/kali/Apps/Tools 2>/dev/null || true
+[[ -d /home/kali/Apps/System ]] && chmod 0755 /home/kali/Apps/System || true
 install -m 644 usr/share/czctl/payloads/* /usr/share/czctl/payloads/
 install -m 644 usr/share/czctl/ota-pub.pem /usr/share/czctl/ota-pub.pem
 install -m 755 usr/share/czctl/ota-tools/*.py /usr/share/czctl/ota-tools/
@@ -536,6 +545,14 @@ if [[ -x /usr/lib/apt/methods/https && -s /etc/ssl/certs/ca-certificates.crt ]];
         [[ -f "\$apt_src" ]] || continue
         sed -i -E 's#http://(http\.kali\.org|kali\.download)/kali#https://\1/kali#g' "\$apt_src"
     done
+fi
+if [[ -x /usr/bin/dumpcap ]]; then
+    getent group wireshark >/dev/null && chgrp wireshark /usr/bin/dumpcap && chmod 0750 /usr/bin/dumpcap
+    setcap cap_net_raw,cap_net_admin=eip /usr/bin/dumpcap 2>/dev/null || true
+fi
+if [[ -x /usr/bin/nmap ]]; then
+    _nmap_bin="\$(readlink -f /usr/bin/nmap)"
+    [[ -x "\$_nmap_bin" ]] && setcap cap_net_raw,cap_net_admin,cap_net_bind_service=eip "\$_nmap_bin" 2>/dev/null || true
 fi
 rm -f /etc/chromium.d/50-cz-lowram /etc/chromium.d/99-cz-lowram /etc/systemd/journald.conf.d/persist.conf
 install -m 644 rootfs-overlay/etc/chromium.d/zz-cz-lowram /etc/chromium.d/zz-cz-lowram

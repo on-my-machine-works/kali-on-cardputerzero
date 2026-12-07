@@ -1,0 +1,20 @@
+[package]
+name = "cz-deck"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "Unified multicall Wayland launcher for Kali Cyberdeck field apps"
+
+[[bin]]
+name = "cz-deck"
+path = "src/main.rs"
+
+[dependencies]
+slint.workspace = true
+cz-lookglass = { path = "../cz-lookglass" }
+cz-jack = { path = "../cz-jack" }
+cz-netmap = { path = "../cz-netmap" }
+cz-pktlens = { path = "../cz-pktlens" }
+cz-spiflash = { path = "../cz-spiflash" }

@@ -53,7 +53,7 @@ ARCHIVE_NAME="kali-cz-ota-${OTA_VERSION}-arm64.tar.xz"
 OTA_DOWNLOAD_URL="${OTA_DOWNLOAD_URL:-https://github.com/${OTA_REPO}/releases/download/${OTA_VERSION}/${ARCHIVE_NAME}}"
 
 need_build="$REBUILD"
-for sb in czctl kali-usb-deck cz-term cz-qr-scan cz-unleashed; do
+for sb in czctl kali-usb-deck cz-deck cz-term cz-qr-scan cz-unleashed cz-jack-guard; do
     [[ -x "$PREBUILT_DIR/bin/$sb" ]] || need_build=1
 done
 for ub in panel qemu-system-arm; do
@@ -199,7 +199,7 @@ make -C "$CSRC" CC="$CC_ARM" DESTDIR="$PAYLOAD" install >/dev/null
     "$PAYLOAD/usr/bin/cz-term80"
 
 echo "[2/4] Staging Cortex-A53 binaries, apps, scripts & configs ..."
-for sb in czctl kali-usb-deck cz-term cz-qr-scan cz-unleashed; do
+for sb in czctl kali-usb-deck cz-deck cz-term cz-qr-scan cz-unleashed cz-jack-guard; do
     install -m 755 "$PREBUILT_DIR/bin/$sb" "$PAYLOAD/usr/bin/$sb"
     [[ "$sb" == cz-* ]] && ln -sfn "../../bin/$sb" "$PAYLOAD/usr/local/bin/$sb"
 done
@@ -236,8 +236,8 @@ python3 "$REPO_ROOT/scripts/gen-kali-wallpaper.py" \
     "$PAYLOAD/usr/share/czctl/assets/startpage.html"
 
 cp -a "$PREBUILT_DIR/share/czctl/assets/remote" "$PAYLOAD/usr/share/czctl/assets/remote"
-cp -a "$REPO_ROOT/overlays/apps/." "$PAYLOAD/usr/share/czctl/apps/"
-find "$PAYLOAD/usr/share/czctl/apps" -type f -name '*.fap.sh' -exec chmod 0755 {} +
+cp -a "$PREBUILT_DIR/share/czctl/apps/." "$PAYLOAD/usr/share/czctl/apps/"
+find "$PAYLOAD/usr/share/czctl/apps" -type f \( -name '*.fap.sh' -o -name '*.AppImage' \) -exec chmod 0755 {} +
 install -m 644 "$REPO_ROOT/overlays/payloads/"* "$PAYLOAD/usr/share/czctl/payloads/"
 install -m 644 "$PUBKEY_FILE" "$PAYLOAD/usr/share/czctl/ota-pub.pem"
 ln -sfn czctl "$PAYLOAD/usr/share/flipctl"
@@ -488,16 +488,27 @@ rm -f /usr/bin/flipctl-sysmon /usr/bin/flipctl-recorder /usr/bin/flipctl-radio \
       /usr/bin/cz-sysmon /usr/local/bin/cz-sysmon \
       /usr/local/bin/cz-wifiscan /usr/local/bin/cz-lanscan \
       /usr/local/bin/cz-pktsniff /usr/local/bin/cz-usbgadget \
-      /usr/share/czctl/apps/*.fap.sh
+      /usr/share/czctl/apps/*.fap.sh \
+      /usr/share/czctl/apps/Network/cz-*-aarch64.fap.AppImage \
+      /usr/share/czctl/apps/Tools/cz-*-aarch64.fap.AppImage
 if [[ -f /home/kali/Apps/boot-stock-os.fap.sh ]]; then
     mkdir -p /home/kali/Apps/System
     mv -f /home/kali/Apps/boot-stock-os.fap.sh /home/kali/Apps/System/boot-stock-os.fap.sh
     sed -i '/^# folder = /d' /home/kali/Apps/System/boot-stock-os.fap.sh 2>/dev/null || true
     chown -R 1000:1000 /home/kali/Apps/System 2>/dev/null || true
 fi
-# Retire standalone user-dir Unleashed wrapper now that Flipper Zero Unleashed ships in /usr/lib/cz-unleashed
-# (leaves /home/kali/.local/share/cz-unleashed/profile user firmware, SD card & BLE bonds untouched!)
-rm -rf /home/kali/Apps/System/unleashed.fap.sh /home/kali/Apps/System/.cz-unleashed /etc/systemd/system/czctl.service.d/pixman.conf
+# Retire standalone user-dir Unleashed & pre-merge Deck Suite AppImages now shipped in /usr
+# (leaves /home/kali/.local/share/cz-unleashed/profile and any user-installed apps untouched!)
+rm -rf /home/kali/Apps/System/unleashed.fap.sh /home/kali/Apps/System/.cz-unleashed \
+       /etc/systemd/system/czctl.service.d/pixman.conf /etc/sudoers.d/cz-jack \
+       /home/kali/Apps/Network/cz-lookglass-aarch64.fap.AppImage \
+       /home/kali/Apps/Network/cz-jack-aarch64.fap.AppImage \
+       /home/kali/Apps/Network/cz-netmap-aarch64.fap.AppImage \
+       /home/kali/Apps/Network/cz-pktlens-aarch64.fap.AppImage \
+       /home/kali/Apps/Tools/cz-spiflash-aarch64.fap.AppImage
+rmdir /home/kali/Apps/Network /home/kali/Apps/Tools 2>/dev/null || true
+[[ -d /home/kali/Apps/System ]] && chmod 0755 /home/kali/Apps/System || true
+[[ -d /usr/share/czctl ]] && chown -R 0:0 /usr/share/czctl && chmod -R go-w /usr/share/czctl || true
 if [[ -f /etc/bluetooth/main.conf ]]; then
     if grep -qE '^#?[[:space:]]*DeviceID[[:space:]]*=' /etc/bluetooth/main.conf; then
         sed -i -E 's/^#?[[:space:]]*DeviceID[[:space:]]*=.*/DeviceID = false/' /etc/bluetooth/main.conf
@@ -512,6 +523,14 @@ if [[ -x /usr/lib/apt/methods/https && -s /etc/ssl/certs/ca-certificates.crt ]];
         [[ -f "$apt_src" ]] || continue
         sed -i -E 's#http://(http\.kali\.org|kali\.download)/kali#https://\1/kali#g' "$apt_src"
     done
+fi
+if [[ -x /usr/bin/dumpcap ]]; then
+    getent group wireshark >/dev/null && chgrp wireshark /usr/bin/dumpcap && chmod 0750 /usr/bin/dumpcap
+    setcap cap_net_raw,cap_net_admin=eip /usr/bin/dumpcap 2>/dev/null || true
+fi
+if [[ -x /usr/bin/nmap ]]; then
+    _nmap_bin="$(readlink -f /usr/bin/nmap)"
+    [[ -x "$_nmap_bin" ]] && setcap cap_net_raw,cap_net_admin,cap_net_bind_service=eip "$_nmap_bin" 2>/dev/null || true
 fi
 
 ln -sfn /etc/systemd/system/czctl.service /etc/systemd/system/flipctl.service

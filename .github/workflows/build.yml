@@ -127,9 +127,8 @@ jobs:
           shellcheck -S error "${shell_files[@]}"
           CARGO_PROFILE_TEST_DEBUG=0 cargo test --manifest-path shell/Cargo.toml --workspace --features flipctl/device,flipctl/slint,flipctl/remote,flipctl/wayland
           CZ_FIXTURE_DIR="$PWD/deck/fixtures" CARGO_PROFILE_TEST_DEBUG=0 cargo test --manifest-path deck/Cargo.toml --workspace --locked
-          rm -rf deck/target
           ./scripts/build-cz-shell.sh
-          rm -rf shell/target
+          rm -rf deck/target shell/target
 
       - name: Build & verify Kali Cyberdeck Installer (.deb)
         run: |
@@ -215,7 +214,7 @@ jobs:
           {
             echo "## Kali Linux Cyberdeck Edition (\`arm64\`) for M5Stack CardputerZero (\`${tag}\`)"
             echo ""
-            echo "Kali Rolling (\`arm64\`) microSD image (\`ext4\`), signed on-device OTA bundle, and Stock OS No-PC / Dual-Boot installer (\`.deb\`) for M5Stack CardputerZero (\`v5\` / CM0) with Linux \`${kver}\`, native \`320x170\` Kali Cyberdeck Shell (\`czctl\`), PIN-protected \`:8899\` Web KVM, Hostile-Network Stealth Mode (\`cz-stealth\`), signed OTA updater (\`cz-ota\`), 9 built-in handheld apps + Flipper App Store, composite USB-C OTG Arsenal, and full M5Stack hardware & \`APPLaunch\` support."
+            echo "Kali Rolling (\`arm64\`) microSD image (\`ext4\`), signed on-device OTA bundle, and Stock OS No-PC / Dual-Boot installer (\`.deb\`) for M5Stack CardputerZero (\`v5\` / CM0) with Linux \`${kver}\`, native \`320x170\` Kali Cyberdeck Shell (\`czctl\`), PIN-protected \`:8899\` Web KVM, Hostile-Network Stealth Mode (\`cz-stealth\`), signed OTA updater (\`cz-ota\`), 15 built-in handheld apps + Flipper App Store, composite USB-C OTG Arsenal, and full M5Stack hardware & \`APPLaunch\` support."
             if [[ -n "${RELEASE_SUMMARY}" ]]; then
               echo ""
               summary_expanded="${RELEASE_SUMMARY//\\n/$'\n'}"

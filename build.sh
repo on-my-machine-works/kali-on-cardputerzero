@@ -261,7 +261,7 @@ Install on Debian/Ubuntu/Kali with:
 
     # Build Cortex-A53 czctl shell & Wayland apps as invoking user before entering root stages
     local need_shell=0
-    local req_shell_bins=(czctl kali-usb-deck cz-term cz-qr-scan cz-unleashed)
+    local req_shell_bins=(czctl kali-usb-deck cz-deck cz-term cz-qr-scan cz-unleashed cz-jack-guard)
     [[ "${FORCE_SHELL_BUILD:-0}" == "1" ]] && need_shell=1
     for sb in "${req_shell_bins[@]}"; do
         [[ -x "$PREBUILT_SHELL_DIR/bin/$sb" ]] || need_shell=1
@@ -808,6 +808,9 @@ eatmydata apt-get install -y --no-install-recommends \
     bettercap \
     bettercap-caplets \
     nmap \
+    bind9-dnsutils \
+    mtr-tiny \
+    isc-dhcp-client \
     arp-scan \
     tcpdump \
     tshark \
@@ -827,6 +830,7 @@ eatmydata apt-get install -y --no-install-recommends \
     rtl-sdr \
     rtl-433 \
     flashrom \
+    binwalk \
     qrencode \
     libzbar0t64 \
     firmware-atheros \
@@ -913,6 +917,16 @@ install -d -m 700 -o 1000 -g 1000 /home/kali/.ssh
 if [ -f /etc/skel/.zshrc ]; then
     cp -f /etc/skel/.zshrc /home/kali/.zshrc
     chown 1000:1000 /home/kali/.zshrc
+fi
+
+# Narrow unprivileged packet-capture capabilities for Deck Suite (cz-pktlens, cz-jack, cz-netmap)
+if [ -x /usr/bin/dumpcap ]; then
+    getent group wireshark >/dev/null && chgrp wireshark /usr/bin/dumpcap && chmod 0750 /usr/bin/dumpcap
+    setcap cap_net_raw,cap_net_admin=eip /usr/bin/dumpcap 2>/dev/null || true
+fi
+if [ -x /usr/bin/nmap ]; then
+    _nmap_bin="$(readlink -f /usr/bin/nmap)"
+    [ -x "$_nmap_bin" ] && setcap cap_net_raw,cap_net_admin,cap_net_bind_service=eip "$_nmap_bin" 2>/dev/null || true
 fi
 
 # Set locales & wireless regdb
@@ -1238,11 +1252,11 @@ rm -rf /usr/src/cz-kali
 CHROOT
 
     # Install Cortex-A53 prebuilt binaries + Flipper Zero Unleashed runtime + compatibility symlinks
-    local shell_bins=(czctl kali-usb-deck cz-term cz-qr-scan cz-unleashed)
+    local shell_bins=(czctl kali-usb-deck cz-deck cz-term cz-qr-scan cz-unleashed cz-jack-guard)
     for sb in "${shell_bins[@]}"; do
         install -m 755 "$PREBUILT_SHELL_DIR/bin/$sb" "$MNT_ROOT/usr/bin/$sb"
+        [[ "$sb" == cz-* ]] && ln -sfn "../../bin/$sb" "$MNT_ROOT/usr/local/bin/$sb"
     done
-    ln -sfn ../../bin/cz-unleashed "$MNT_ROOT/usr/local/bin/cz-unleashed"
     install -d -m 755 "$MNT_ROOT/usr/lib/cz-unleashed" "$MNT_ROOT/usr/share/doc/cz-unleashed"
     install -m 755 "$PREBUILT_SHELL_DIR/lib/cz-unleashed/panel" "$MNT_ROOT/usr/lib/cz-unleashed/panel"
     install -m 755 "$PREBUILT_SHELL_DIR/lib/cz-unleashed/qemu-system-arm" "$MNT_ROOT/usr/lib/cz-unleashed/qemu-system-arm"
@@ -1258,10 +1272,10 @@ CHROOT
     rm -rf "$MNT_ROOT/usr/share/czctl/assets/remote" "$MNT_ROOT/usr/share/czctl/apps" "$MNT_ROOT/usr/share/flipctl"
     install -d -m 755 -o 0 -g 0 "$MNT_ROOT/usr/share/czctl" "$MNT_ROOT/usr/share/czctl/apps"
     cp -a --no-preserve=ownership "$PREBUILT_SHELL_DIR/share/czctl/assets/remote" "$MNT_ROOT/usr/share/czctl/assets/remote"
-    cp -a --no-preserve=ownership "$SCRIPT_DIR/overlays/apps/." "$MNT_ROOT/usr/share/czctl/apps/"
+    cp -a --no-preserve=ownership "$PREBUILT_SHELL_DIR/share/czctl/apps/." "$MNT_ROOT/usr/share/czctl/apps/"
     chown -R 0:0 "$MNT_ROOT/usr/share/czctl"
     chmod -R go-w "$MNT_ROOT/usr/share/czctl"
-    find "$MNT_ROOT/usr/share/czctl/apps" -type f -name '*.fap.sh' -exec chmod 0755 {} +
+    find "$MNT_ROOT/usr/share/czctl/apps" -type f \( -name '*.fap.sh' -o -name '*.AppImage' \) -exec chmod 0755 {} +
     install -m 644 "$SCRIPT_DIR/overlays/payloads/"* "$MNT_ROOT/usr/share/czctl/payloads/"
     install -m 644 "$SCRIPT_DIR/overlays/ota/ota-pub.pem" "$MNT_ROOT/usr/share/czctl/ota-pub.pem"
     install -d -m 755 "$MNT_ROOT/usr/share/czctl/ota-tools"
@@ -1587,7 +1601,7 @@ for app in cz-term80; do
     fi
     rm -f /tmp/cz_verify.ppm
 done
-for sb in czctl kali-usb-deck cz-term; do
+for sb in czctl kali-usb-deck cz-deck cz-term; do
     if ldd "/usr/bin/$sb" | grep -q 'not found'; then
         echo "LDD_FAIL:$sb"
     fi
@@ -1766,7 +1780,7 @@ CHROOT
     # Cortex-A53 czctl shell, ARMv8.0 binaries (unguarded LSE gate), 9 Wayland apps & :8899 Web KVM
     local objdump_bin="objdump"
     [[ "$HOST_ARCH" != "aarch64" ]] && objdump_bin="aarch64-linux-gnu-objdump"
-    local verify_bins=(/usr/bin/czctl /usr/bin/kali-usb-deck /usr/bin/cz-term /usr/lib/cz-unleashed/panel /usr/lib/cz-unleashed/qemu-system-arm)
+    local verify_bins=(/usr/bin/czctl /usr/bin/kali-usb-deck /usr/bin/cz-deck /usr/bin/cz-term /usr/lib/cz-unleashed/panel /usr/lib/cz-unleashed/qemu-system-arm)
     for sb in "${verify_bins[@]}"; do
         vcheck "[[ -x '$MNT_ROOT$sb' ]]" "Missing Cortex-A53 binary: $sb"
         local bad_lse=""
@@ -1784,6 +1798,8 @@ CHROOT
     done
     vcheck "[[ -L '$MNT_ROOT/usr/bin/flipctl' && -L '$MNT_ROOT/usr/bin/cz-flipper-term' && -L '$MNT_ROOT/usr/share/flipctl' ]]" "Missing compatibility symlinks for czctl/cz-term"
     for fap in Network/lan-scan.fap.sh Network/net-matrix.fap.sh Network/pkt-sniff.fap.sh \
+               Network/lookglass.fap.sh Network/jack.fap.sh Network/netmap.fap.sh Network/pktlens.fap.sh \
+               Tools/spiflash.fap.sh \
                System/sysmon.fap.sh System/flipper-unleashed.fap.sh USB/bt-hid-remote.fap.sh USB/usb-arsenal.fap.sh \
                Wireless/bt-arsenal.fap.sh Wireless/ir-arsenal.fap.sh Wireless/wifi-recon.fap.sh; do
         vcheck "[[ -x '$MNT_ROOT/usr/share/czctl/apps/$fap' ]]" "Missing Wayland app bundle: /usr/share/czctl/apps/$fap"
@@ -1795,7 +1811,7 @@ CHROOT
     vcheck "[[ -f '$MNT_ROOT/etc/systemd/system/czctl.service' && -f '$MNT_ROOT/etc/udev/rules.d/72-seat-cardputer-czctl.rules' ]] && ! grep -q -- '--remote' '$MNT_ROOT/etc/systemd/system/czctl.service'" "Missing czctl.service / seat rule, or czctl.service exposes unauthenticated --remote at boot"
     vcheck "[[ -f '$MNT_ROOT/etc/systemd/system/cz-stealth.service' && -f '$MNT_ROOT/etc/default/cz-stealth' && -f '$MNT_ROOT/etc/NetworkManager/conf.d/25-cz-privacy.conf' ]]" "Missing cz-stealth.service, /etc/default/cz-stealth, or 25-cz-privacy.conf"
     vcheck "[[ -f '$MNT_ROOT/etc/cz-release' && -f '$MNT_ROOT/usr/share/czctl/ota-pub.pem' ]]" "Missing /etc/cz-release or /usr/share/czctl/ota-pub.pem"
-    vcheck "[[ -f '$MNT_ROOT/etc/sysctl.d/50-cz-network.conf' ]] && getcap '$MNT_ROOT/usr/bin/ping' | grep -q 'cap_net_raw'" "Missing 50-cz-network.conf ping_group_range or cap_net_raw on /usr/bin/ping"
+    vcheck "[[ -f '$MNT_ROOT/etc/sysctl.d/50-cz-network.conf' ]] && getcap '$MNT_ROOT/usr/bin/ping' | grep -q 'cap_net_raw' && getcap '$MNT_ROOT/usr/bin/dumpcap' | grep -q 'cap_net_raw'" "Missing 50-cz-network.conf ping_group_range or cap_net_raw on ping/dumpcap"
     vcheck "grep -qx 'uinput' '$MNT_ROOT/etc/modules-load.d/cardputerzero.conf' && grep -q 'KERNEL==\"uinput\"' '$MNT_ROOT/etc/udev/rules.d/70-cardputerzero-peripherals.rules'" "Missing uinput autoload or udev rule"
     vcheck "dpkg_installed sway && dpkg_installed foot && dpkg_installed fuzzel && dpkg_installed xwayland && dpkg_installed wayvnc && dpkg_installed seatd && dpkg_installed earlyoom && dpkg_installed umtp-responder && dpkg_installed usbip && dpkg_installed fuse3 && dpkg_installed iperf3 && dpkg_installed zstd" "Missing sway/foot/fuzzel/xwayland/wayvnc/seatd/earlyoom/umtp-responder/usbip/fuse3/iperf3/zstd"
     vcheck "dpkg_installed python3-requests && dpkg_installed kali-tweaks" "Missing python3-requests or kali-tweaks"
@@ -1803,7 +1819,7 @@ CHROOT
     vcheck "grep -qxF 'deb https://http.kali.org/kali kali-rolling main contrib non-free non-free-firmware' '$MNT_ROOT/etc/apt/sources.list' && ! grep -qE '^[[:space:]]*deb(-src)?[[:space:]]+http://' '$MNT_ROOT/etc/apt/sources.list' '$MNT_ROOT/etc/apt/sources.list.d/'* 2>/dev/null" "Unencrypted http:// APT mirror entry found"
     vcheck "[[ -f '$MNT_ROOT/etc/sudoers.d/czctl-helpers' ]]" "Missing /etc/sudoers.d/czctl-helpers allowlist"
     vcheck "[[ \"\$(stat -c '%u:%g:%a' '$MNT_ROOT' '$MNT_ROOT/etc' '$MNT_ROOT/usr/share/czctl' | tr '\n' ' ')\" == '0:0:755 0:0:755 0:0:755 ' ]]" "Root, /etc, or /usr/share/czctl ownership/permissions corrupted"
-    for kbin in cz-term cz-term80 cz-unleashed cz-kali-menu cz-kali-pkgs cz-usb-gadget cz-flipper-gadget cz-badusb cz-ui-mode cz-hw-status cz-hdmi-hotplug cz-desktop-session cz-desktop-ctl cz-desktop-bar cz-desktop-deps cz-tiling-tutorial gen-kali-wallpaper.py cz-stealth cz-ota cz-cap-uart monstart monstop; do
+    for kbin in cz-deck cz-term cz-term80 cz-unleashed cz-jack-guard cz-kali-menu cz-kali-pkgs cz-usb-gadget cz-flipper-gadget cz-badusb cz-ui-mode cz-hw-status cz-hdmi-hotplug cz-desktop-session cz-desktop-ctl cz-desktop-bar cz-desktop-deps cz-tiling-tutorial gen-kali-wallpaper.py cz-stealth cz-ota cz-cap-uart monstart monstop; do
         vcheck "[[ -x '$MNT_ROOT/usr/bin/$kbin' && -x '$MNT_ROOT/usr/local/bin/$kbin' ]]" "Missing helper binary/script: /usr/bin/$kbin"
     done
     for leg_dt in kali-wifi.desktop kali-term80.desktop kali-zsh.desktop kali-menu.desktop kali-btop.desktop kali-lanscan.desktop kali-pktsniff.desktop kali-usbgadget.desktop kali-pkgs.desktop; do
