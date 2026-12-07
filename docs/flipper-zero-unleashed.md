@@ -1,6 +1,12 @@
-# Flipper Zero Unleashed on CardputerZero
+# Flipper Zero Unleashed on CardputerZero (Experimental)
 
 `Flipper Zero Unleashed` runs Flipper Zero `F7` firmware inside a virtual `STM32WB55` microcontroller on Kali Linux Cyberdeck Edition. The operating system includes only the `9.6 MiB` host wrapper and a trimmed `qemu-system-arm` engine. No third-party firmware or virtual SD card image ships inside the Kali image.
+
+## Why Emulate Flipper Zero Here?
+
+This experimental feature tests a new direction for [`zero2zero`](https://github.com/on-my-machine-works/zero2zero). Instead of linking two separate devices, it emulates the Flipper system on the CardputerZero and uses the onboard hardware directly. The `QEMU` engine uses extra battery power while active, so `czctl` freezes it at `0%` CPU whenever you switch away or exit.
+
+The Flipper community already maintains a rich collection of field tools and protocols. Future updates plan to bridge hardware expansion modules such as the `CC1101 + NFC` Cap so those Flipper tools work directly on CardputerZero.
 
 When you open the app for the first time, it connects to [`DarkFlippers/unleashed-firmware`](https://github.com/DarkFlippers/unleashed-firmware) on GitHub over HTTPS. It downloads the latest Extra (`e`) update archive and makes sure that the SHA-256 digest matches the release metadata. It then writes the firmware to virtual flash and formats a `256 MiB` FAT32 virtual SD card in user space.
 

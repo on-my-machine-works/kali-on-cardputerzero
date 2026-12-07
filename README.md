@@ -175,7 +175,7 @@ You do not need to clone this repository or re-flash your microSD card to update
 ### Built-In Menus, Terminals & App Stores
 
 - **Kali Arsenal (`[8]` from Idle)**:
-  - Hosted Wayland Deck (`kali-usb-deck` & `cz-unleashed`): [`Flipper Zero Unleashed`](docs/flipper-zero-unleashed.md), `USB Arsenal`, `Wi-Fi Recon`, `Bluetooth & BLE`, `IR Arsenal`, `Net Matrix`, `LAN Recon`, `Packet Capture`, and `System Monitor`. `Menu -> Apps -> USB` also includes `BT/USB HID Pad`.
+  - Hosted Wayland Deck (`cz-deck`, `kali-usb-deck`, and `cz-unleashed`): `Looking Glass`, `Jack Profiler`, `Net Map`, `Packet Lens`, `SPI Flash`, `USB Arsenal`, `Wi-Fi Recon`, `Bluetooth & BLE`, `IR Arsenal`, `Net Matrix`, `LAN Recon`, `Packet Capture`, `System Monitor`, and [`Flipper Zero Unleashed`](docs/flipper-zero-unleashed.md). `Menu -> Apps -> USB` also includes `BT/USB HID Pad`.
   - **Terminals & TUIs**: `Terminal (Zsh)` (`cz-term` ProFont `53x14` / `45x11` / `53x15` / `80x24` from [`u8g2`](https://github.com/olikraus/u8g2) BDF glyphs with live `Ctrl+Alt+F` font zoom), `Term 80x24 (Dense)`, `Kali QuickMenu` (`cz-kali-menu`), `BadUSB & ISOs` (`cz-badusb --menu`), and `Kali Packages` (`cz-kali-pkgs`).
 - **Kali Desktop (`Menu -> Kali Desktop`)**:
   - Control your HDMI or VNC desktop right from the 1.9" screen: enter **`Input (Kbd + Mouse)`** to type and move the desktop mouse with the Cardputer keyboard, check **`Desktop info`**, switch workspaces/layouts/resolution, toggle **`Speaker <-> HDMI`** audio, launch apps, or enable **`Remote VNC (:5900)`** (`USB` or `LAN`).
@@ -213,9 +213,11 @@ To install new apps or remove ones you no longer want, open **`Menu -> Settings 
   2. Press **`7`** (**`Run`**) to launch it, or **`8`** (**`Uninstall`**) to remove any M5 Store `.deb` app or Flipper app you installed. Preinstalled system apps do not show `Uninstall`, so you cannot remove core image tools by mistake.
   3. *(Optional)* When Web KVM (`:8899`) is turned on, you can also open `http://10.55.0.1:8899/apps` in your browser to view, launch, install, or uninstall apps from a computer.
 
-### Flipper Zero Unleashed (`Kali Arsenal` / `Menu -> Apps -> System`)
+### Flipper Zero Unleashed (Experimental, `Kali Arsenal` / `Menu -> Apps -> System`)
 
-`Flipper Zero Unleashed` runs a virtual `STM32WB55` Flipper Zero inside a pure-Rust Wayland `wl_shm` wrapper and a trimmed `7.7 MiB` `qemu-system-arm` engine. It adds `2.45 MiB` to the compressed image, uses `0 B` of idle RAM or CPU when closed, and adds zero extra APT packages. No third-party firmware ships in the image:
+`Flipper Zero Unleashed` is an experiment that builds on [`zero2zero`](https://github.com/on-my-machine-works/zero2zero). Instead of pairing two separate handhelds, it emulates the Flipper system on the CardputerZero and maps virtual peripherals to real hardware. This brings the existing Flipper software library to CardputerZero, with `CC1101 + NFC` Cap support planned next.
+
+The `QEMU` `STM32WB55` engine draws extra battery power while running, so `czctl` freezes it at `0%` CPU when you background or close it. The `9.6 MiB` runtime uses `0 B` of idle RAM when closed and ships no third-party firmware in the image:
 
 - First-run download: On first launch, the app queries [`DarkFlippers/unleashed-firmware`](https://github.com/DarkFlippers/unleashed-firmware) on GitHub over HTTPS and compares the SHA-256 digest of the Extra (`e`) archive. It then flashes the virtual `STM32WB55` and formats a `256 MiB` FAT32 virtual SD card in user space.
 - On-device lifecycle: Press key `8` (`Info`) inside the app to run `Update`, `Reinstall` (keeps Bluetooth bonds and saved SD files), `Reset`, or `Uninstall`.
@@ -422,7 +424,7 @@ This remix builds on open-source work from several hardware, firmware, and Linux
 Each component in this repository and in the built system image ships under its upstream open-source license. Full license files install on the root filesystem under `/usr/share/doc/czctl/` and `/usr/share/doc/cz-unleashed/`. Review the list below for the license of each part:
 
 - Repository source code (`MIT`): scripts, C tools, `shell/`, `overlays/`, and [`emulation/cz-unleashed/`](emulation/cz-unleashed/) use MIT ([`LICENSE`](LICENSE), [`shell/LICENSE`](shell/LICENSE), and [`emulation/cz-unleashed/LICENSE`](emulation/cz-unleashed/LICENSE)). Portions adapt [`flipctl-slint`](https://github.com/flipperdevices/flipctl-slint) (`MIT`).
-- Compiled `czctl` and `kali-usb-deck` binaries (`GPL-3.0-only`): prebuilt shell binaries link Slint statically under the `GPL-3.0-only` license ([`shell/LICENSES/GPL-3.0-only.txt`](shell/LICENSES/GPL-3.0-only.txt) and [`shell/THIRD-PARTY-LICENSES.md`](shell/THIRD-PARTY-LICENSES.md)).
+- Compiled `czctl`, `kali-usb-deck`, and `cz-deck` binaries (`GPL-3.0-only`): prebuilt shell and Deck binaries link Slint statically under the `GPL-3.0-only` license ([`shell/LICENSES/GPL-3.0-only.txt`](shell/LICENSES/GPL-3.0-only.txt) and [`shell/THIRD-PARTY-LICENSES.md`](shell/THIRD-PARTY-LICENSES.md)).
 - `Flipper Zero Unleashed` host wrapper (`/usr/lib/cz-unleashed/panel`, `MIT`): runs as a separate pure-Rust executable (`libc` and `libgcc_s` only) over pipes and Unix sockets. Crate and font notices live in [`emulation/cz-unleashed/THIRD-PARTY-LICENSES.md`](emulation/cz-unleashed/THIRD-PARTY-LICENSES.md).
 - `Flipper Zero Unleashed` virtual machine (`/usr/lib/cz-unleashed/qemu-system-arm`, `GPL-2.0`): built from [QEMU 11.1.3](https://www.qemu.org/) (`GPL-2.0` and `LGPL-2.1`) and `libfdt` (`BSD-2-Clause`). It integrates `STM32WB55` board sources from [`KaraZajac/FlipperZeroEmu`](https://github.com/KaraZajac/FlipperZeroEmu) (`BSD-3-Clause`, [`FlipperZeroEmu.LICENSE`](emulation/cz-unleashed/qemu-flipper/FlipperZeroEmu.LICENSE)), built by [`build-qemu.sh`](emulation/cz-unleashed/tools/build-qemu.sh). Each GitHub Release hosts the exact `GPL-2.0` corresponding source archives alongside the binary assets.
 - Guest Flipper firmware (`GPL-3.0`, not bundled): no Flipper or Unleashed firmware or third-party Sub-GHz keystore ships in this repository, `.img.xz` images, or `cz-ota` bundles. Users download Unleashed directly from [`DarkFlippers/unleashed-firmware`](https://github.com/DarkFlippers/unleashed-firmware) on first launch.
