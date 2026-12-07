@@ -49,13 +49,13 @@ if [[ -n "$bad_local_bin" ]]; then
 fi
 
 # 3. No ownership-preserving `cp -a` from host-owned repo/work dirs into $MNT_ROOT
-bad_cp_a="$(grep -n 'cp -a ' build-kali-cardputerzero.sh \
+bad_cp_a="$(grep -n 'cp -a ' build.sh \
     | grep '\$MNT_ROOT' \
     | grep -v '\-\-no-preserve=ownership' \
     | grep -v '\$tmpfw/' \
     || true)"
 if [[ -n "$bad_cp_a" ]]; then
-    err "Unsafe cp -a into \$MNT_ROOT without --no-preserve=ownership in build-kali-cardputerzero.sh:"
+    err "Unsafe cp -a into \$MNT_ROOT without --no-preserve=ownership in build.sh:"
     echo "$bad_cp_a" >&2
 fi
 

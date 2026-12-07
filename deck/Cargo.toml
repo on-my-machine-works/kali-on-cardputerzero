@@ -1,4 +1,4 @@
-# cz-deck-suite: Batch 1 handheld GUI apps for Kali on CardputerZero.
+# deck: Handheld diagnostic & hardware GUI apps for Kali on CardputerZero.
 #
 # Every app is a Wayland client of czctl drawn by Slint's software renderer at a
 # fixed 320x170, sharing one chrome (cz-kit), one target bus (cz-hub) and one

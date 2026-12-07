@@ -3,21 +3,18 @@
 /work/
 /output/
 /shell/target/
+/deck/target/
 
 # Python bytecode
 __pycache__/
 *.py[cod]
 
-# Local C build artifacts, signing keys & OS metadata
+# Local C/C++ build artifacts, signing keys & OS metadata
 *.private.pem
 ota-signing*.pem
 *.o
 *.so
-/src/cz-sysmon
 /src/cz-term
 /src/cz-term80
-/src/cz-wifiscan
-/src/cz-lanscan
-/src/cz-pktsniff
-/src/cz-usbgadget
+/src/cz-qr-scan
 .DS_Store

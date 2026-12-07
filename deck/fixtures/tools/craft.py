@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Craft deterministic Ethernet frames for cz-deck-suite fixtures.
+"""Craft deterministic Ethernet frames for deck fixtures.
 
 usage: craft.py passive OUT.pcap
        craft.py crafted OUT.pcap BASE_EPOCH

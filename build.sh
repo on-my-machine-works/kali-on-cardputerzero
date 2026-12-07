@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # ==============================================================================
-# build-kali-cardputerzero.sh
+# build.sh
 #
 # Custom Kali Linux Cyberdeck Edition ARM64 Image Builder for M5Stack CardputerZero (v5/CM0)
 #
@@ -15,10 +15,10 @@
 #       run automated verification, zerofree & compress.
 #
 # Usage:
-#   sudo ./build-kali-cardputerzero.sh                 # Run full pipeline (ext4)
-#   sudo ./build-kali-cardputerzero.sh verify          # Run verification suite
-#   sudo FLASH_DEV=/dev/sdX ./build-kali-cardputerzero.sh flash
-#   sudo DEPLOY_SSH_DEV=/dev/sdX ./build-kali-cardputerzero.sh deploy-ssh
+#   sudo ./build.sh                                    # Run full pipeline (ext4)
+#   sudo ./build.sh verify                             # Run verification suite
+#   sudo FLASH_DEV=/dev/sdX ./build.sh flash
+#   sudo DEPLOY_SSH_DEV=/dev/sdX ./build.sh deploy-ssh
 # ==============================================================================
 
 set -euo pipefail

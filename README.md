@@ -55,7 +55,7 @@ If your device is already running Stock CardputerZero OS, you can install **Kali
    curl -fsSLO https://github.com/on-my-machine-works/kali-on-cardputerzero/releases/latest/download/kali-cyberdeck-installer-arm64.deb
    sudo apt install ./kali-cyberdeck-installer-arm64.deb
    ```
-3. Open **`Kali Cyberdeck`** from the launcher and pick **Dual-Boot** or **Full Replace** (downloads resume automatically if Wi-Fi drops, and offline `.img.xz` files also work — see [`kali-cyberdeck-installer/README.md`](kali-cyberdeck-installer/README.md)).
+3. Open **`Kali Cyberdeck`** from the launcher and pick **Dual-Boot** or **Full Replace** (downloads resume automatically if Wi-Fi drops, and offline `.img.xz` files also work — see [`installer/README.md`](installer/README.md)).
 
 ### Option B — Flash Prebuilt Image from a PC
 
@@ -334,18 +334,18 @@ sudo apt install -y qemu-user-static binfmt-support arch-test \
 rustup target add aarch64-unknown-linux-gnu   # if using rustup
 
 # Build ext4 image (zerofree-compacted) -> output/kali-cardputerzero-arm64.img.xz:
-sudo ./build-kali-cardputerzero.sh
+sudo ./build.sh
 
 # Optional: strict lockfile mode (skip auto-checking newer M5 packages):
-sudo M5_UPDATE_MODE=locked ./build-kali-cardputerzero.sh
+sudo M5_UPDATE_MODE=locked ./build.sh
 ```
 
 ### Flash, Pre-Seed SSH Key, or Deploy Live Over SSH
 
 ```bash
 # Flash directly with root-disk safety checks, and optionally pre-seed an SSH key:
-sudo FLASH_DEV=/dev/sdX ./build-kali-cardputerzero.sh flash
-sudo DEPLOY_SSH_DEV=/dev/sdX DEPLOY_SSH_PUBKEY=~/.ssh/id_ed25519.pub ./build-kali-cardputerzero.sh deploy-ssh
+sudo FLASH_DEV=/dev/sdX ./build.sh flash
+sudo DEPLOY_SSH_DEV=/dev/sdX DEPLOY_SSH_PUBKEY=~/.ssh/id_ed25519.pub ./build.sh deploy-ssh
 
 # Deploy czctl, Wayland apps, C utilities, OTG tools & camera fix live to a running unit:
 ./scripts/deploy-live.sh kali@<cardputer-ip>
@@ -353,9 +353,10 @@ sudo DEPLOY_SSH_DEV=/dev/sdX DEPLOY_SSH_PUBKEY=~/.ssh/id_ed25519.pub ./build-kal
 # Run UI token checks, Rust workspace tests, and standalone C/installer checks:
 sh shell/ci/no-raw-colours.sh
 CARGO_PROFILE_DEV_DEBUG=0 CARGO_PROFILE_TEST_DEBUG=0 CARGO_BUILD_JOBS=2 cargo test --manifest-path shell/Cargo.toml --workspace --features flipctl/device,flipctl/slint,flipctl/remote,flipctl/wayland
+CZ_FIXTURE_DIR="$PWD/deck/fixtures" CARGO_PROFILE_TEST_DEBUG=0 cargo test --manifest-path deck/Cargo.toml --workspace --locked
 ./scripts/build-cz-shell.sh
 make -C src && make -C src check
-make -C kali-cyberdeck-installer check
+make -C installer check
 ```
 
 ### Test a Running Device
@@ -385,9 +386,10 @@ If the CardputerZero uses password login without SSH keys, set `CZ_SSH_PASSWORD=
 
 ## Repository Layout
 
-- [`build-kali-cardputerzero.sh`](build-kali-cardputerzero.sh): stage-resumable ARM64 `ext4` image builder, hardware and LSE verifier, SD flasher, and SSH key installer.
-- [`kali-cyberdeck-installer/`](kali-cyberdeck-installer/): CardputerZero Store app (`share_code: KALI`) that installs or dual-boots Kali Cyberdeck Edition from Stock OS with no PC.
+- [`build.sh`](build.sh): stage-resumable ARM64 `ext4` image builder, hardware and LSE verifier, SD flasher, and SSH key installer.
+- [`installer/`](installer/): CardputerZero Store app (`share_code: KALI`) that installs or dual-boots Kali Cyberdeck Edition from Stock OS with no PC.
 - [`shell/`](shell/): Rust and Slint workspace for `czctl` (launcher, `:8899` Web KVM, headless `sway` host, and `cz/` modules) and `kali-usb-deck` (per-app Wayland deck).
+- [`deck/`](deck/): handheld diagnostic & hardware GUI suite (`cz-lookglass`, `cz-jack`, `cz-netmap`, `cz-pktlens`, `cz-spiflash`) + shared `cz-kit`, `cz-hub`, and `cz-runner` crates packaged for `~/Apps`.
 - [`overlays/`](overlays/): `/etc` rootfs drop-ins (`rootfs/`), boot configuration (`boot/`), sudoers (`etc/`), 9 `.fap.sh` launchers, desktop files, payloads, and systemd units.
 - [`src/`](src/): `320x170` C and C++ tools (`cz-term.c`, `cz-term80.c`, `cz-qr-scan.cpp`), `libcz_fb_lcd.c` framebuffer shim, and `powerfail_suo.c` power-switch cutoff driver.
 - [`scripts/`](scripts/): build, OTA, sync, lint, deploy, and live-test tools (`build-cz-shell.sh`, `build-ota-bundle.sh`, `lint-linux-policy.sh`, `sync-flipctl.py`, `deploy-live.sh`, `test-live-device.py`), plus `/usr/bin/cz-*` helpers.

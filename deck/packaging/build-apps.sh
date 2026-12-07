@@ -1,5 +1,5 @@
 #!/bin/bash
-# Build the cz-deck-suite apps as panel AppImages and install them under
+# Build the deck apps as panel AppImages and install them under
 # ~/Apps/{Network,Tools} for czctl Menu -> Apps.
 #
 #   packaging/build-apps.sh [options] [app...]        default: every app

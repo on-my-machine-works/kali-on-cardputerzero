@@ -4,12 +4,12 @@ on:
   push:
     branches: [main]
     paths:
-      - 'kali-cyberdeck-installer/**'
+      - 'installer/**'
       - '.github/workflows/installer-deb.yml'
   pull_request:
     branches: [main]
     paths:
-      - 'kali-cyberdeck-installer/**'
+      - 'installer/**'
       - '.github/workflows/installer-deb.yml'
   workflow_dispatch:
     inputs:
@@ -28,7 +28,7 @@ jobs:
     runs-on: ubuntu-24.04-arm
     defaults:
       run:
-        working-directory: kali-cyberdeck-installer
+        working-directory: installer
     steps:
       - name: Checkout repository
         uses: actions/checkout@v7
@@ -59,10 +59,10 @@ jobs:
         with:
           name: kali-cyberdeck-installer-deb
           path: |
-            kali-cyberdeck-installer/build/*.deb
-            kali-cyberdeck-installer/build/*.deb.sha256
-            kali-cyberdeck-installer/dist/kali-cyberdeck-installer-arm64.deb
-            kali-cyberdeck-installer/dist/kali-cyberdeck-installer-arm64.deb.sha256
+            installer/build/*.deb
+            installer/build/*.deb.sha256
+            installer/dist/kali-cyberdeck-installer-arm64.deb
+            installer/dist/kali-cyberdeck-installer-arm64.deb.sha256
 
   upload-latest-release:
     name: Attach DEB to Latest GitHub Release

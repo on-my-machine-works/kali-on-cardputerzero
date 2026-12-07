@@ -121,18 +121,20 @@ jobs:
           sh shell/ci/no-raw-colours.sh
           chmod +x scripts/lint-linux-policy.sh
           ./scripts/lint-linux-policy.sh
-          shell_files=(build-kali-cardputerzero.sh overlays/rootfs/etc/kernel/postinst.d/zz-cz-firmware-sync overlays/rootfs/etc/initramfs/post-update.d/zz-cz-firmware-sync)
+          shell_files=(build.sh overlays/rootfs/etc/kernel/postinst.d/zz-cz-firmware-sync overlays/rootfs/etc/initramfs/post-update.d/zz-cz-firmware-sync)
           for f in scripts/*; do [[ -f "$f" ]] && head -n1 "$f" | grep -qE '^#!.*(ba)?sh' && shell_files+=("$f") || true; done
           shellcheck -S error "${shell_files[@]}"
           CARGO_PROFILE_TEST_DEBUG=0 cargo test --manifest-path shell/Cargo.toml --workspace --features flipctl/device,flipctl/slint,flipctl/remote,flipctl/wayland
+          CZ_FIXTURE_DIR="$PWD/deck/fixtures" CARGO_PROFILE_TEST_DEBUG=0 cargo test --manifest-path deck/Cargo.toml --workspace --locked
+          rm -rf deck/target
           ./scripts/build-cz-shell.sh
           rm -rf shell/target
 
       - name: Build & verify Kali Cyberdeck Installer (.deb)
         run: |
-          chmod +x kali-cyberdeck-installer/packaging/build-deb.sh kali-cyberdeck-installer/libexec/* kali-cyberdeck-installer/tests/*.sh
-          make -C kali-cyberdeck-installer clean check
-          ls -lh kali-cyberdeck-installer/build/ kali-cyberdeck-installer/dist/
+          chmod +x installer/packaging/build-deb.sh installer/libexec/* installer/tests/*.sh
+          make -C installer clean check
+          ls -lh installer/build/ installer/dist/
 
       - name: Build, verify, finalize and compress image
         env:
@@ -140,9 +142,9 @@ jobs:
           CZ_VERSION: ${{ steps.meta.outputs.tag }}
           CZ_BUILD_NUM: ${{ steps.meta.outputs.build_num }}
         run: |
-          sudo -E ./build-kali-cardputerzero.sh fetch rootfs image
+          sudo -E ./build.sh fetch rootfs image
           sudo rm -rf work/rootfs
-          sudo -E ./build-kali-cardputerzero.sh kernel drivers packages apps launcher boot configs tweaks verify finalize compress
+          sudo -E ./build.sh kernel drivers packages apps launcher boot configs tweaks verify finalize compress
           sudo chown -R "$(id -u):$(id -g)" output work cache upstream.lock.json
           ls -lh output/
 
@@ -191,7 +193,7 @@ jobs:
           xz_sha="$(awk '{print $1}' output/kali-cardputerzero-arm64.img.xz.sha256)"
           raw_sha="$(awk '/kali-cardputerzero-arm64\.img$/{print $1}' output/kali-cardputerzero-arm64.img.sha256)"
           xz_size="$(du -h output/kali-cardputerzero-arm64.img.xz | awk '{print $1}')"
-          deb_file="kali-cyberdeck-installer/dist/kali-cyberdeck-installer-arm64.deb"
+          deb_file="installer/dist/kali-cyberdeck-installer-arm64.deb"
           deb_sha="$(awk '{print $1}' "${deb_file}.sha256")"
           deb_size="$(du -h "$deb_file" | awk '{print $1}')"
 

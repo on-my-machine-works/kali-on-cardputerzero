@@ -8,7 +8,7 @@ resolve-upstream.py — Upstream package, firmware, and driver resolver.
 2. Resolves M5Stack CardputerZero upstream components (pi-gen kernel manifest
    and configs, m5stack-linux-dtoverlays, APPLaunch, and hardware app .debs)
    with validation and per-component fallback to upstream.lock.json.
-3. Emits resolved-env.sh and resolved-lock.json for build-kali-cardputerzero.sh.
+3. Emits resolved-env.sh and resolved-lock.json for build.sh.
 """
 
 import argparse
