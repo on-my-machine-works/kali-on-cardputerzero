@@ -1,0 +1,100 @@
+# Flipper Zero Unleashed on CardputerZero
+
+`Flipper Zero Unleashed` runs Flipper Zero `F7` firmware inside a virtual `STM32WB55` microcontroller on Kali Linux Cyberdeck Edition. The operating system includes only the `9.6 MiB` host wrapper and a trimmed `qemu-system-arm` engine. No third-party firmware or virtual SD card image ships inside the Kali image.
+
+When you open the app for the first time, it connects to [`DarkFlippers/unleashed-firmware`](https://github.com/DarkFlippers/unleashed-firmware) on GitHub over HTTPS. It downloads the latest Extra (`e`) update archive and makes sure that the SHA-256 digest matches the release metadata. It then writes the firmware to virtual flash and formats a `256 MiB` FAT32 virtual SD card in user space.
+
+## Where to Open the App
+
+`czctl` registers `Flipper Zero Unleashed` in two menus and exposes a command-line launcher. Use any of these three paths to start it:
+
+1. Press key `8` (`Kali`) on the idle home screen, select `Flipper Zero Unleashed`, and press `Enter`.
+2. Open `Menu -> Apps -> System`, select `Flipper Zero Unleashed`, and press `Enter`.
+3. Over SSH or in `cz-term`, run `czctl open /usr/share/czctl/apps/System/flipper-unleashed.fap.sh`.
+
+## First-Run Firmware Download
+
+Before you install the firmware, make sure that the CardputerZero has an active Wi-Fi, Ethernet, or USB network route to GitHub. The downloaded images live in `~/.local/share/cz-unleashed/profile/`. Follow these steps on first launch:
+
+1. Open `Flipper Zero Unleashed` from `Kali Arsenal` or `Menu -> Apps -> System`.
+2. Wait for the setup card to read the latest Extra release metadata from GitHub.
+3. Press `Enter` or key `5` (`Install`) to start the archive download.
+4. Wait for the SHA-256 comparison, flash write, and FAT32 file extraction to reach `100%`.
+
+When extraction finishes, the virtual `STM32WB55` boots straight into Unleashed. If Wi-Fi drops during download, open the app again and press key `5` (`Retry`). If a complete archive is already on disk with a matching SHA-256 digest, the installer reuses it without downloading again.
+
+## Controls and Theme Sync
+
+By default, the `128x64` Flipper LCD palette tracks your active `czctl` UI theme (`Kali Dark`, `OG Flipper`, or `Flipper Mono`). When you press `Tab` to switch apps, `czctl` freezes the emulator process group at `0%` CPU until you focus it again. Physical keys `4` through `8` map to the five bottom softkeys:
+
+1. Press the arrow keys (or `W`, `A`, `S`, `D`) to move across Flipper menus.
+2. Press `Enter` or `Space` to send `OK` to the Flipper.
+3. Press `Esc` or `Backspace` to send `Back` to the Flipper.
+4. Press key `4` (`Exit`) to stop the virtual machine and return to `czctl`.
+5. Press key `5` (`LCD:Kali`, `LCD:Mono`, or `LCD:OG`) to cycle the LCD palette.
+6. Press key `6` (`Pause` or `Resume`) to freeze or resume the guest CPU at `0%`.
+7. Press key `7` (`Mute` or `Unmute`) to mute or unmute the `ES8389` piezo speaker output.
+8. Press key `8` (`Info`) to open hardware bridge status and firmware management controls.
+
+If you cycle key `5` back to the palette that matches your active `czctl` theme, automatic theme tracking resumes.
+
+## Upgrade, Reinstall, Reset, and Uninstall
+
+You can upgrade, repair, or remove the installed firmware from the CardputerZero keyboard without SSH. Destructive actions require a second press on `Confirm` or `Enter` before any file changes on disk. Press key `8` (`Info`) inside the app to use these softkey actions:
+
+1. If a newer Extra release exists on GitHub, press `Enter` or key `5` (`Update`) to upgrade in place.
+2. To repair the current version, press key `5` (`Reinstall`), then press `Enter` or key `5` (`Confirm`).
+3. To wipe all guest data and start fresh, press key `6` (`Reset`), then press `Enter` or key `6` (`Confirm`).
+4. To remove the firmware and SD image, press key `7` (`Uninstall`), then press `Enter` or key `7` (`Confirm`).
+
+`Update` and `Reinstall` preserve internal `/int` Bluetooth bonds and saved SD files. During `Reset`, the app downloads and hashes the archive before it deletes `flash.img` and `sd.img`. If a bad firmware build halts the virtual CPU or fails to boot within `20` seconds, the window stays open at `0%` CPU. Press key `8` (`Recover`) to reinstall, reset, or uninstall from the keyboard.
+
+## Hardware Bridges on CardputerZero
+
+The host wrapper connects virtual Flipper peripherals to physical CardputerZero hardware on demand. Unused bridges stay closed so idle sessions consume minimal power.
+
+| Flipper Peripheral | CardputerZero Hardware | Runtime Behavior |
+| :--- | :--- | :--- |
+| `128x64` LCD, RGB LED, Vibro | `320x170` Wayland `wl_shm` panel | Integer `2x` (`256x128`) LCD scaling with duplicate-frame deduplication and side status pills |
+| Bluetooth LE (`STM32WB55` HCI) | `BCM4343A2` (`hci0`) via `BlueZ` D-Bus | Lazy pure-Rust `zbus` daemon (`0 B` when Flipper Bluetooth is off) for Mobile App RPC, `0x1812` BLE HID, Extra Beacons, and 6-digit pairing |
+| Infrared TX and RX | `GPIO12` (`/dev/lirc0`) and `GPIO13` (`/dev/lirc1`) | Transmits carrier waveforms on `/dev/lirc0` and streams `MODE2` pulses from `/dev/lirc1` into the virtual IR receiver |
+| Piezo Speaker (`TIM16` PWM) | `ES8389` (`PipeWire` / `libpulse-simple`) | Opens an audio stream only while a tone plays and closes `250 ms` after silence (`0%` idle audio CPU) |
+| USB BadUSB HID and CDC CLI | `dwc2` USB-C OTG (`/dev/hidg0`, `/dev/ttyGS0`) | Keeps the virtual USB cable detached on battery for `FreeRTOS` `WFI` sleep and forwards boot keyboard reports during BadUSB |
+| Battery Gauge (`BQ27520`) | `TI BQ27220` (`/sys/class/power_supply/`) | Syncs real charge percentage, voltage, current, charging state, and temperature every `15` seconds |
+
+To pair the Flipper Mobile App over Bluetooth LE, follow these four steps:
+
+1. Open `Settings -> Bluetooth` inside the Flipper menu and turn Bluetooth `ON`.
+2. Start pairing to your Flipper from the Flipper Mobile App on your phone.
+3. Make sure that the 6-digit passkey on the Flipper LCD matches the code on your phone.
+4. Press `Enter` on the CardputerZero and accept the prompt on your phone.
+
+To send BadUSB keystrokes over USB-C, flip the left-side USB switch on the CardputerZero to `SLAVE`. Connect a USB data cable to `USB-C2` on the right side, and enable `combo` or `hid` mode in `Menu -> Network -> USB OTG Gadget`.
+
+## Command-Line Usage
+
+You can manage firmware images or talk to a running Flipper session from `cz-term` or SSH with `/usr/bin/cz-unleashed`. Update commands acquire a file lock on `~/.local/share/cz-unleashed/session.lock` so two processes cannot write to `sd.img` at the same time. The `--cli` flag attaches the virtual USB cable for the command and detaches it on exit so `FreeRTOS` sleep resumes:
+
+```bash
+cz-unleashed --check-update                 # Compare installed firmware against GitHub latest Extra
+cz-unleashed --update                       # Install or upgrade non-destructively from GitHub
+cz-unleashed --update ~/custom-f7.tgz       # Install or downgrade from a local F7 .tgz archive
+cz-unleashed --reinstall                    # Reflash current Extra release while keeping user data
+cz-unleashed --reset                        # Clean factory wipe and fresh install from GitHub
+cz-unleashed --uninstall-firmware           # Delete flash.img and sd.img (~257 MiB logical)
+cz-unleashed --cli "info device"            # Run a Flipper CLI command over virtual USB CDC
+cz-unleashed --hmp "info power"             # Query the private QEMU HMP monitor socket
+```
+
+## Resource Footprint and Licensing
+
+The preinstalled wrapper adds `2.45 MiB` to the compressed `.img.xz` image and `cz-ota` bundle (`9.63 MiB` uncompressed on `/`). Every shared library used by `panel` and `qemu-system-arm` is already present in the base system, so it pulls in zero extra APT packages. When the app is closed, it uses `0 B` of RAM, `0.0%` CPU, and zero background services:
+
+- Compressed `.img.xz` and `cz-ota` size delta: `+2.45 MiB`
+- Uncompressed rootfs files (`/usr/lib/cz-unleashed/` and `/usr/bin/cz-unleashed`): `9.63 MiB`
+- Active emulator memory (`panel` + trimmed `qemu-system-arm`): `~29 MiB` PSS (`~45 MiB` total including headless `sway` `pixman` host and active `zbus` BLE daemon)
+- Host wrapper license (`/usr/lib/cz-unleashed/panel`): `MIT` ([`LICENSE`](../emulation/cz-unleashed/LICENSE) and [`THIRD-PARTY-LICENSES.md`](../emulation/cz-unleashed/THIRD-PARTY-LICENSES.md))
+- Virtual machine license (`/usr/lib/cz-unleashed/qemu-system-arm`): `GPL-2.0` ([QEMU](https://www.qemu.org/)) with `BSD-3-Clause` board sources from [`KaraZajac/FlipperZeroEmu`](https://github.com/KaraZajac/FlipperZeroEmu), with corresponding source archives hosted on each GitHub Release
+- Downloaded guest firmware (`~/.local/share/cz-unleashed/profile/`): `GPL-3.0`, downloaded by the user at runtime from [`DarkFlippers/unleashed-firmware`](https://github.com/DarkFlippers/unleashed-firmware)
+
+`Flipper Zero Unleashed` is an independent open-source project. It is not affiliated with or endorsed by Flipper Devices Inc., OffSec Services Limited, M5Stack, or the Unleashed Firmware maintainers. `Kali Linux`, `Flipper Zero`, `M5Stack`, `CardputerZero`, `Raspberry Pi`, and `Bluetooth` are trademarks of their respective owners.

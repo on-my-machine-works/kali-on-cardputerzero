@@ -1,9 +1,15 @@
 Kali Linux Cyberdeck Edition Shell (czctl) & Hosted Wayland Apps
 Source repository: https://github.com/on-my-machine-works/kali-on-cardputerzero
 
-- Repository scripts, C utilities, and shell/ Rust source code: MIT License (see LICENSE)
+- Repository scripts, C utilities, shell/, and emulation/cz-unleashed/ host Rust source code: MIT License (see LICENSE)
   Adapted in part from https://github.com/flipperdevices/flipctl-slint (MIT)
 - Compiled czctl and hosted Slint Wayland binaries: GPL-3.0-only (links Slint; see /usr/share/common-licenses/GPL-3)
+- Flipper Zero Unleashed host wrapper (/usr/lib/cz-unleashed/panel): MIT License (separate process over pipes and Unix sockets; crate and font notices in /usr/share/doc/cz-unleashed/THIRD-PARTY-LICENSES.md)
+- Flipper Zero Unleashed virtual machine (/usr/lib/cz-unleashed/qemu-system-arm): GPL-2.0 (QEMU 11.1.3) + BSD-3-Clause (FlipperZeroEmu STM32WB55 machine by Kara Zajac, https://github.com/KaraZajac/FlipperZeroEmu) + BSD-2-Clause (libfdt); see /usr/share/doc/cz-unleashed/ and corresponding source archives on GitHub Releases
+- Unleashed / Flipper Zero firmware (GPL-3.0): Not bundled; downloaded by the user on demand from https://github.com/DarkFlippers/unleashed-firmware
 - HaxrCorp 4090 font & title glyph table: CC-BY-SA-3.0 (sahwar & Flipper Devices; https://fontstruct.com/fontstructions/show/192981/haxrcorp_4089)
 - Busy9px font & ProFont terminal bitmaps: MIT License
 - Born2bSportyV2 font: The Unlicense (Public Domain)
+
+Trademark Notice:
+Independent open-source community project; not affiliated with or endorsed by OffSec Services Limited (Kali Linux), Flipper Devices Inc. (Flipper Zero, Flipper One), M5Stack (CardputerZero), Raspberry Pi Ltd (Raspberry Pi), or Bluetooth SIG, Inc.

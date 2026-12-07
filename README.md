@@ -175,7 +175,7 @@ You do not need to clone this repository or re-flash your microSD card to update
 ### Built-In Menus, Terminals & App Stores
 
 - **Kali Arsenal (`[8]` from Idle)**:
-  - Hosted Wayland Deck (`kali-usb-deck`): `USB Arsenal`, `Wi-Fi Recon`, `Bluetooth & BLE`, `IR Arsenal`, `Net Matrix`, `LAN Recon`, `Packet Capture`, and `System Monitor`. `Menu -> Apps -> USB` also includes `BT/USB HID Pad`.
+  - Hosted Wayland Deck (`kali-usb-deck` & `cz-unleashed`): [`Flipper Zero Unleashed`](docs/flipper-zero-unleashed.md), `USB Arsenal`, `Wi-Fi Recon`, `Bluetooth & BLE`, `IR Arsenal`, `Net Matrix`, `LAN Recon`, `Packet Capture`, and `System Monitor`. `Menu -> Apps -> USB` also includes `BT/USB HID Pad`.
   - **Terminals & TUIs**: `Terminal (Zsh)` (`cz-term` ProFont `53x14` / `45x11` / `53x15` / `80x24` from [`u8g2`](https://github.com/olikraus/u8g2) BDF glyphs with live `Ctrl+Alt+F` font zoom), `Term 80x24 (Dense)`, `Kali QuickMenu` (`cz-kali-menu`), `BadUSB & ISOs` (`cz-badusb --menu`), and `Kali Packages` (`cz-kali-pkgs`).
 - **Kali Desktop (`Menu -> Kali Desktop`)**:
   - Control your HDMI or VNC desktop right from the 1.9" screen: enter **`Input (Kbd + Mouse)`** to type and move the desktop mouse with the Cardputer keyboard, check **`Desktop info`**, switch workspaces/layouts/resolution, toggle **`Speaker <-> HDMI`** audio, launch apps, or enable **`Remote VNC (:5900)`** (`USB` or `LAN`).
@@ -212,6 +212,14 @@ To install new apps or remove ones you no longer want, open **`Menu -> Settings 
   1. On the **`Installed`** list in `App Manager`, highlight an app and press **`Enter`** (or **`8`** / **`View`**) to see its type, location, and disk space used.
   2. Press **`7`** (**`Run`**) to launch it, or **`8`** (**`Uninstall`**) to remove any M5 Store `.deb` app or Flipper app you installed. Preinstalled system apps do not show `Uninstall`, so you cannot remove core image tools by mistake.
   3. *(Optional)* When Web KVM (`:8899`) is turned on, you can also open `http://10.55.0.1:8899/apps` in your browser to view, launch, install, or uninstall apps from a computer.
+
+### Flipper Zero Unleashed (`Kali Arsenal` / `Menu -> Apps -> System`)
+
+`Flipper Zero Unleashed` runs a virtual `STM32WB55` Flipper Zero inside a pure-Rust Wayland `wl_shm` wrapper and a trimmed `7.7 MiB` `qemu-system-arm` engine. It adds `2.45 MiB` to the compressed image, uses `0 B` of idle RAM or CPU when closed, and adds zero extra APT packages. No third-party firmware ships in the image:
+
+- First-run download: On first launch, the app queries [`DarkFlippers/unleashed-firmware`](https://github.com/DarkFlippers/unleashed-firmware) on GitHub over HTTPS and compares the SHA-256 digest of the Extra (`e`) archive. It then flashes the virtual `STM32WB55` and formats a `256 MiB` FAT32 virtual SD card in user space.
+- On-device lifecycle: Press key `8` (`Info`) inside the app to run `Update`, `Reinstall` (keeps Bluetooth bonds and saved SD files), `Reset`, or `Uninstall`.
+- Hardware bridges: Connects the virtual Flipper on demand to `BCM4343A2` Bluetooth LE, `GPIO12` and `GPIO13` LIRC infrared, and `/dev/hidg0` BadUSB HID. It also bridges `ES8389` piezo audio and `TI BQ27220` battery telemetry. Read [`docs/flipper-zero-unleashed.md`](docs/flipper-zero-unleashed.md) for full controls and CLI commands.
 
 ---
 
@@ -327,7 +335,8 @@ Building follows the [Kali custom Raspberry Pi image](https://www.kali.org/docs/
 sudo apt update && sudo apt install -y \
   parted dosfstools e2fsprogs util-linux rsync xz-utils zstd binutils \
   dpkg curl git ca-certificates device-tree-compiler python3 mmdebstrap debootstrap \
-  zerofree build-essential pkg-config cargo rustc \
+  zerofree build-essential pkg-config ninja-build python3-venv cargo rustc \
+  libglib2.0-dev libpixman-1-dev zlib1g-dev \
   libudev-dev libdrm-dev libgbm-dev libwayland-dev libxkbcommon-dev libfontconfig1-dev
 
 # Only needed when cross-building on x86_64:
@@ -356,6 +365,7 @@ sudo DEPLOY_SSH_DEV=/dev/sdX DEPLOY_SSH_PUBKEY=~/.ssh/id_ed25519.pub ./build.sh 
 sh shell/ci/no-raw-colours.sh
 CARGO_PROFILE_DEV_DEBUG=0 CARGO_PROFILE_TEST_DEBUG=0 CARGO_BUILD_JOBS=2 cargo test --manifest-path shell/Cargo.toml --workspace --features flipctl/device,flipctl/slint,flipctl/remote,flipctl/wayland
 CZ_FIXTURE_DIR="$PWD/deck/fixtures" CARGO_PROFILE_TEST_DEBUG=0 cargo test --manifest-path deck/Cargo.toml --workspace --locked
+CARGO_PROFILE_TEST_DEBUG=0 cargo test --manifest-path emulation/cz-unleashed/Cargo.toml
 ./scripts/build-cz-shell.sh
 make -C src && make -C src check
 make -C installer check
@@ -392,19 +402,40 @@ If the CardputerZero uses password login without SSH keys, set `CZ_SSH_PASSWORD=
 - [`installer/`](installer/): CardputerZero Store app (`share_code: KALI`) that installs or dual-boots Kali Cyberdeck Edition from Stock OS with no PC.
 - [`shell/`](shell/): Rust and Slint workspace for `czctl` (launcher, `:8899` Web KVM, headless `sway` host, and `cz/` modules) and `kali-usb-deck` (per-app Wayland deck).
 - [`deck/`](deck/): handheld diagnostic & hardware GUI suite (`cz-lookglass`, `cz-jack`, `cz-netmap`, `cz-pktlens`, `cz-spiflash`) + shared `cz-kit`, `cz-hub`, and `cz-runner` crates packaged for `~/Apps`.
-- [`overlays/`](overlays/): `/etc` rootfs drop-ins (`rootfs/`), boot configuration (`boot/`), sudoers (`etc/`), 9 `.fap.sh` launchers, desktop files, payloads, and systemd units.
+- [`emulation/cz-unleashed/`](emulation/cz-unleashed/): pure-Rust Wayland `wl_shm` host wrapper, GitHub Extra firmware installer, hardware bridges, and trimmed `STM32WB55` QEMU overlay for [`Flipper Zero Unleashed`](docs/flipper-zero-unleashed.md).
+- [`overlays/`](overlays/): `/etc` rootfs drop-ins (`rootfs/`), boot configuration (`boot/`), sudoers (`etc/`), 10 `.fap.sh` launchers, desktop files, payloads, and systemd units.
 - [`src/`](src/): `320x170` C and C++ tools (`cz-term.c`, `cz-term80.c`, `cz-qr-scan.cpp`), `libcz_fb_lcd.c` framebuffer shim, and `powerfail_suo.c` power-switch cutoff driver.
 - [`scripts/`](scripts/): build, OTA, sync, lint, deploy, and live-test tools (`build-cz-shell.sh`, `build-ota-bundle.sh`, `lint-linux-policy.sh`, `sync-flipctl.py`, `deploy-live.sh`, `test-live-device.py`), plus `/usr/bin/cz-*` helpers.
 
 ## Shout-Out
 
-Big shout-out to the **Flipper One** project at Flipper Devices for building a clean handheld Linux foundation (`flipctl-slint` and `flipctl-apps`). Its token-driven panel UI, `:8899` browser KVM design, Wayland app hosting model, AppImage catalogue, and pixel fonts made `czctl` on the CardputerZero possible, alongside the work of the M5Stack / CardputerZero, Kali Linux, and Raspberry Pi communities.
+This remix builds on open-source work from several hardware, firmware, and Linux projects. Thank you to the maintainers and contributors behind each project below:
 
-## License & Attribution
+- [Flipper One](https://docs.flipper.net/one) at Flipper Devices ([`flipctl-slint`](https://github.com/flipperdevices/flipctl-slint) and [`flipctl-apps`](https://github.com/flipperdevices/flipctl-apps)): handheld Linux UI tokens, `:8899` Web KVM design, Wayland app hosting model, AppImage catalog, and pixel fonts.
+- [Unleashed Firmware](https://github.com/DarkFlippers/unleashed-firmware) and [Flipper Zero Firmware](https://github.com/flipperdevices/flipperzero-firmware): open-source `STM32WB55` firmware and Extra application packages that users download and run inside [`Flipper Zero Unleashed`](docs/flipper-zero-unleashed.md).
+- [FlipperZeroEmu](https://github.com/KaraZajac/FlipperZeroEmu) by Kara Zajac and [QEMU](https://www.qemu.org/): `STM32WB55RG` `flipper-zero` machine model, radio and enclave peripherals, and ARM Cortex-M translation engine.
+- [M5Stack](https://github.com/m5stack/m5stack-linux-dtoverlays) and the [CardputerZero](https://github.com/CardputerZero) community ([`APPLaunch`](https://github.com/CardputerZero/launcher) and [`pi-gen`](https://github.com/CardputerZero/pi-gen)): board Device Tree overlays, kernel modules, audio configuration, and stock launcher integration.
+- [Kali Linux](https://www.kali.org/), [Raspberry Pi](https://github.com/raspberrypi/linux), and [Sway / wlroots](https://swaywm.org/): rolling `arm64` security packages, `BCM2710` Linux kernel, and low-memory Wayland compositor.
 
-- **Repository Source Code (`MIT`)**: build scripts, C utilities, and `shell/` / `overlays/` source files are licensed under the MIT License ([`LICENSE`](LICENSE) and [`shell/LICENSE`](shell/LICENSE)), with portions adapted from [`flipctl-slint`](https://github.com/flipperdevices/flipctl-slint) (Copyright 2026 Flipper Devices).
-- **Compiled `czctl` & `kali-usb-deck` Binaries (`GPL-3.0-only`)**: prebuilt binaries statically link Slint under the **GPL-3.0-only** arm of Slint's license ([`shell/LICENSES/GPL-3.0-only.txt`](shell/LICENSES/GPL-3.0-only.txt); crate notices in [`shell/THIRD-PARTY-LICENSES.md`](shell/THIRD-PARTY-LICENSES.md)).
-- **Pixel & Terminal Fonts**:
-  - **HaxrCorp 4090 (FlipCTL)** (`title.rs`, adapted from [HaxrCorp 4089](https://fontstruct.com/fontstructions/show/192981/haxrcorp_4089) by `sahwar` and Flipper Devices): `CC-BY-SA-3.0` ([`shell/third_party/flipctl-fonts/HaxrCorp4090-FlipCTL/LICENSE`](shell/third_party/flipctl-fonts/HaxrCorp4090-FlipCTL/LICENSE)).
-  - `Busy9px` (`MIT`), `Born2bSportyV2` (`Unlicense`), `helvb08` (`X11 / Adobe-DEC`, [`shell/third_party/flipctl-fonts/helvb08-FlipCTL/LICENSE`](shell/third_party/flipctl-fonts/helvb08-FlipCTL/LICENSE)), and `ProFont` (`MIT`, [`src/fonts/LICENSE-ProFont.txt`](src/fonts/LICENSE-ProFont.txt)).
-- **System Image Packages & Firmware**: built microSD images combine packages, kernel modules, and firmware from Kali Linux, Debian, Raspberry Pi, and M5Stack under their respective upstream licenses (`GPL-2.0`, `GPL-3.0`, `LGPL-2.1`, `BSD-3-Clause`, `MIT`, `Unlicense`, and hardware firmware redistribution terms).
+## License and Attribution
+
+Each component in this repository and in the built system image ships under its upstream open-source license. Full license files install on the root filesystem under `/usr/share/doc/czctl/` and `/usr/share/doc/cz-unleashed/`. Review the list below for the license of each part:
+
+- Repository source code (`MIT`): scripts, C tools, `shell/`, `overlays/`, and [`emulation/cz-unleashed/`](emulation/cz-unleashed/) use MIT ([`LICENSE`](LICENSE), [`shell/LICENSE`](shell/LICENSE), and [`emulation/cz-unleashed/LICENSE`](emulation/cz-unleashed/LICENSE)). Portions adapt [`flipctl-slint`](https://github.com/flipperdevices/flipctl-slint) (`MIT`).
+- Compiled `czctl` and `kali-usb-deck` binaries (`GPL-3.0-only`): prebuilt shell binaries link Slint statically under the `GPL-3.0-only` license ([`shell/LICENSES/GPL-3.0-only.txt`](shell/LICENSES/GPL-3.0-only.txt) and [`shell/THIRD-PARTY-LICENSES.md`](shell/THIRD-PARTY-LICENSES.md)).
+- `Flipper Zero Unleashed` host wrapper (`/usr/lib/cz-unleashed/panel`, `MIT`): runs as a separate pure-Rust executable (`libc` and `libgcc_s` only) over pipes and Unix sockets. Crate and font notices live in [`emulation/cz-unleashed/THIRD-PARTY-LICENSES.md`](emulation/cz-unleashed/THIRD-PARTY-LICENSES.md).
+- `Flipper Zero Unleashed` virtual machine (`/usr/lib/cz-unleashed/qemu-system-arm`, `GPL-2.0`): built from [QEMU 11.1.3](https://www.qemu.org/) (`GPL-2.0` and `LGPL-2.1`) and `libfdt` (`BSD-2-Clause`). It integrates `STM32WB55` board sources from [`KaraZajac/FlipperZeroEmu`](https://github.com/KaraZajac/FlipperZeroEmu) (`BSD-3-Clause`, [`FlipperZeroEmu.LICENSE`](emulation/cz-unleashed/qemu-flipper/FlipperZeroEmu.LICENSE)), built by [`build-qemu.sh`](emulation/cz-unleashed/tools/build-qemu.sh). Each GitHub Release hosts the exact `GPL-2.0` corresponding source archives alongside the binary assets.
+- Guest Flipper firmware (`GPL-3.0`, not bundled): no Flipper or Unleashed firmware or third-party Sub-GHz keystore ships in this repository, `.img.xz` images, or `cz-ota` bundles. Users download Unleashed directly from [`DarkFlippers/unleashed-firmware`](https://github.com/DarkFlippers/unleashed-firmware) on first launch.
+- Pixel and terminal fonts: `HaxrCorp 4090 (FlipCTL)` uses `CC-BY-SA-3.0` (adapted from [HaxrCorp 4089](https://fontstruct.com/fontstructions/show/192981/haxrcorp_4089) by `sahwar` and Flipper Devices, [`shell/third_party/flipctl-fonts/HaxrCorp4090-FlipCTL/LICENSE`](shell/third_party/flipctl-fonts/HaxrCorp4090-FlipCTL/LICENSE)). `Busy9px` and `ProFont` ([`src/fonts/LICENSE-ProFont.txt`](src/fonts/LICENSE-ProFont.txt)) use `MIT`, `Born2bSportyV2` uses `Unlicense`, and `helvb08` uses `X11 / Adobe-DEC` ([`shell/third_party/flipctl-fonts/helvb08-FlipCTL/LICENSE`](shell/third_party/flipctl-fonts/helvb08-FlipCTL/LICENSE)).
+- System image packages and hardware firmware: built microSD images include packages, kernel modules, and radio firmware from Kali Linux, Debian, Raspberry Pi, and M5Stack. Each package remains under its upstream open-source or vendor redistribution license.
+
+### Trademark Notice
+
+This repository is an independent open-source community project. It is not an official release of OffSec Services Limited, Flipper Devices Inc., M5Stack, or Raspberry Pi Ltd. None of those organizations endorse or sponsor this project.
+
+- `Kali Linux` and `OffSec` are trademarks of OffSec Services Limited.
+- `Flipper Zero` and `Flipper One` are trademarks of Flipper Devices Inc.
+- `M5Stack`, `Cardputer`, and `CardputerZero` are trademarks of M5Stack (Shenzhen MingZhan Information Technology Co., Ltd.).
+- `Raspberry Pi` is a trademark of Raspberry Pi Ltd.
+- `Bluetooth` is a registered trademark of Bluetooth SIG, Inc.
+- All other product names identify compatible hardware or software and belong to their respective owners.
