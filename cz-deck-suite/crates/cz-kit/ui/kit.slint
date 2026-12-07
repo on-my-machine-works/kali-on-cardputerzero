@@ -1,0 +1,11 @@
+// cz-kit's public Slint surface. Apps import from "@cz-kit/kit.slint" and must
+// re-export FlipperTheme, PanelStatus and DeckChrome from their entry file so
+// Rust can reach them (`cz_kit::attach_panel!`, `ui.global::<DeckChrome>()`):
+//
+//   import { DeckScaffold, DeckBody, FlipperTheme, PanelStatus, DeckChrome, DeckView } from "@cz-kit/kit.slint";
+//   export { FlipperTheme, PanelStatus, DeckChrome, DeckView }
+//   export component AppWindow inherits DeckScaffold { DeckBody {} }
+export { DeckTheme, DeckGeom, FlipperTheme, PanelFonts } from "theme.slint";
+export { DeckScaffold, DeckChrome, DeckSoftkey, DeckChip, PanelStatus } from "scaffold.slint";
+export { DeckTable, DeckDetail, DeckSpark, DeckTabs, DeckBanner, DeckCol, DeckRow, DeckKv } from "widgets.slint";
+export { DeckBody, DeckView } from "view.slint";

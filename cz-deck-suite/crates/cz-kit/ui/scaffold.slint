@@ -1,0 +1,286 @@
+// DeckScaffold: the window every cz-deck app inherits, drawn with the shell's
+// own widgets so a cz-deck app looks like czctl and its other hosted apps.
+//
+//   0px   +----------------------------------------------+
+//         | wifi  eth                             94% [] |  13px StatusBar
+//   15px  | > App > View         [eth0 10.0.1.42] [PASS] |  breadcrumb + chips
+//   28px  +----------------------------------------------+
+//         |  @children (the app's body views)            |  128px body (clipped)
+//   156px |  [Query] [Rslvr] [ View ] [Pivot ] [Export]  |  14px soft tabs (4..8)
+//   170px +----------------------------------------------+
+//
+// The soft tabs sit over the physical keys 4..8 (x centres 48..272).
+// Esc / Backspace steps up one drilldown level or exits cleanly at root depth.
+import { DeckTheme, DeckGeom, FlipperTheme, PanelFonts } from "theme.slint";
+import { StatusBar, PanelStatus } from "@flipctl/statusbar.slint";
+import { SoftButton } from "@flipctl/frame.slint";
+
+export { PanelStatus }
+
+export struct DeckSoftkey {
+    label: string,
+    enabled: bool,
+    locked: bool,
+    active: bool,
+}
+
+export struct DeckChip {
+    text: string,
+    tone: int,
+}
+
+export global DeckChrome {
+    in-out property <string> app-title: "cz-deck";
+    in-out property <string> view-title;
+    in-out property <string> iface-label;
+    in-out property <[DeckChip]> chips;
+    in-out property <bool> busy;
+    in-out property <string> progress;
+    in-out property <[DeckSoftkey]> softkeys: [
+        { label: "", enabled: false },
+        { label: "", enabled: false },
+        { label: "", enabled: false },
+        { label: "", enabled: false },
+        { label: "", enabled: false },
+    ];
+    // Transient notice, shown at the right of the breadcrumb line in place of
+    // the chips.
+    in-out property <string> toast;
+    // The soft tab drawn pressed, or -1: set by the key that hit it and
+    // cleared by the scaffold after the panel's press flash.
+    in-out property <int> pressed-slot: -1;
+
+    // Compact input bar (Ctrl+K or / on search views). Setting input-active
+    // moves keyboard focus into the bar; clearing it moves focus back.
+    in-out property <bool> input-active;
+    in-out property <string> input-prompt: "Target>";
+    in-out property <string> input-text;
+    in-out property <bool> input-has-focus;
+
+    callback deck-key(/* text */ string, /* ctrl */ bool, /* shift */ bool, /* input-focused */ bool) -> bool;
+    callback input-accepted(string);
+    callback input-cancelled();
+    callback input-edited(string);
+}
+
+export component DeckScaffold inherits Window {
+    width: 320px;
+    height: 170px;
+    background: FlipperTheme.white;
+    default-font-family: PanelFonts.title;
+    default-font-size: 16px;
+    title: DeckChrome.app-title;
+    forward-focus: keys;
+
+    property <int> spin-phase;
+    spinner := Timer {
+        interval: 125ms;
+        running: DeckChrome.busy;
+        triggered => {
+            root.spin-phase = Math.mod(root.spin-phase + 1, 4);
+        }
+    }
+    flash := Timer {
+        interval: 120ms;
+        running: DeckChrome.pressed-slot >= 0;
+        triggered => {
+            DeckChrome.pressed-slot = -1;
+        }
+    }
+
+    // Glyph charset. The software renderer only embeds glyphs for ASCII and
+    // characters that appear in .slint string literals, so text built at
+    // runtime (`301 → 200`, `[ΔPORT]`, Latin-1 vendor names) would render as
+    // blanks. Naming the charset once per face embeds every needed glyph.
+    for face in [PanelFonts.title, PanelFonts.row, PanelFonts.row_active]: Text {
+        visible: false;
+        width: 0;
+        height: 0;
+        font-family: face;
+        text: " !\"#$%&'()*+,-./0123456789:;<=>?@ABCDEFGHIJKLMNOPQRSTUVWXYZ[\\]^_`abcdefghijklmnopqrstuvwxyz{|}~ ¡¢£¤¥¦§¨©ª«¬­®¯°±²³´µ¶·¸¹º»¼½¾¿ÀÁÂÃÄÅÆÇÈÉÊËÌÍÎÏÐÑÒÓÔÕÖ×ØÙÚÛÜÝÞßàáâãäåæçèéêëìíîïðñòóôõö÷øùúûüýþÿΔ•…←→↑↓—–✓✗";
+    }
+
+    property <bool> want-input: DeckChrome.input-active;
+    changed want-input => {
+        if (self.want-input) {
+            input.focus();
+        } else {
+            keys.focus();
+        }
+    }
+
+    // The soft slot a key press lands on, -1 otherwise. Hosted under czctl the
+    // panel's keys 4..8 arrive as z x c v b (F1..F5 with Fn); the digits are
+    // what a desktop keyboard sends. Same contract as cz_kit::keys::map.
+    pure function slot-of(text: string) -> int {
+        if (text == "4" || text == "z" || text == "Z" || text == Key.F1) { return 0; }
+        if (text == "5" || text == "x" || text == "X" || text == Key.F2) { return 1; }
+        if (text == "6" || text == "c" || text == "C" || text == Key.F3) { return 2; }
+        if (text == "7" || text == "v" || text == "V" || text == Key.F4) { return 3; }
+        if (text == "8" || text == "b" || text == "B" || text == Key.F5) { return 4; }
+        return -1;
+    }
+
+    keys := FocusScope {
+        x: 0;
+        y: 0;
+        width: 320px;
+        height: 170px;
+        // Arrows/Esc are routed before the TextInput sees them, so list
+        // navigation keeps working while typing a filter.
+        capture-key-pressed(event) => {
+            if (input.has-focus) {
+                if (event.text == Key.Escape) {
+                    DeckChrome.input-cancelled();
+                    return accept;
+                }
+                if (event.text == Key.UpArrow || event.text == Key.DownArrow) {
+                    if (DeckChrome.deck-key(event.text, event.modifiers.control, event.modifiers.shift, true)) {
+                        return accept;
+                    }
+                }
+            }
+            return reject;
+        }
+        key-pressed(event) => {
+            if (!input.has-focus && !event.modifiers.control) {
+                let slot = root.slot-of(event.text);
+                if (slot >= 0 && DeckChrome.softkeys[slot].label != "") {
+                    DeckChrome.pressed-slot = slot;
+                }
+            }
+            if (DeckChrome.deck-key(event.text, event.modifiers.control, event.modifiers.shift, input.has-focus)) {
+                return accept;
+            }
+            return reject;
+        }
+
+        StatusBar {
+            x: 0;
+            y: 0;
+            battery: PanelStatus.battery;
+            charging: PanelStatus.charging;
+            wifi_connected: PanelStatus.wifi_connected;
+            wifi_quality: PanelStatus.wifi_quality;
+            ethernet: PanelStatus.ethernet;
+            recording: PanelStatus.recording;
+            modem_available: PanelStatus.modem_available;
+            access_tech: PanelStatus.access_tech;
+            modem_quality: PanelStatus.modem_quality;
+        }
+
+        // ---- breadcrumb line: "> App > View" left, chips / toast right ----
+        // Natural 16px glyph box height so descenders (g, p, q, y, j) never clip!
+        right := HorizontalLayout {
+            x: 316px - self.width;
+            width: self.preferred-width;
+            alignment: end;
+            y: DeckGeom.crumb-y;
+            height: 16px;
+            spacing: 4px;
+            if DeckChrome.toast != "": Text {
+                text: DeckChrome.toast;
+                color: DeckTheme.warn;
+            }
+            if DeckChrome.toast == "" && DeckChrome.iface-label != "": Text {
+                text: DeckChrome.iface-label;
+                color: DeckTheme.dim;
+            }
+            if DeckChrome.toast == "": HorizontalLayout {
+                spacing: 4px;
+                for chip in DeckChrome.chips: Text {
+                    text: chip.text;
+                    color: DeckTheme.tone(chip.tone);
+                }
+            }
+            if DeckChrome.progress != "": Text {
+                text: DeckChrome.progress;
+                color: DeckTheme.accent;
+            }
+            if DeckChrome.busy: Text {
+                width: 6px;
+                text: root.spin-phase == 0 ? "|" : root.spin-phase == 1 ? "/" : root.spin-phase == 2 ? "-" : "\\";
+                color: DeckTheme.accent;
+            }
+        }
+        Text {
+            x: FlipperTheme.breadcrumb_x;
+            y: DeckGeom.crumb-y;
+            width: Math.max(0px, right.x - self.x - 5px);
+            height: 16px;
+            text: "> " + DeckChrome.app-title + (DeckChrome.view-title != "" ? " > " + DeckChrome.view-title : "");
+            color: FlipperTheme.accent;
+            overflow: elide;
+        }
+
+        // ---- body viewport ----
+        body := Rectangle {
+            x: 0;
+            y: DeckGeom.body-y;
+            width: 320px;
+            height: DeckGeom.body-h;
+            clip: true;
+            @children
+        }
+
+        // Input bar: replaces the body's 13px header band, never overlays rows.
+        inbar := Rectangle {
+            x: 0;
+            y: DeckGeom.body-y;
+            width: 320px;
+            height: 14px;
+            visible: DeckChrome.input-active;
+            background: DeckTheme.sel-bg;
+            Rectangle {
+                x: 0;
+                y: 13px;
+                width: 320px;
+                height: 1px;
+                background: FlipperTheme.sel_edge;
+            }
+            prompt := Text {
+                x: FlipperTheme.margin_h - 2px;
+                y: 0;
+                height: 16px;
+                text: DeckChrome.input-prompt;
+                color: DeckTheme.accent;
+            }
+            input := TextInput {
+                x: prompt.x + prompt.preferred-width + 4px;
+                y: -1px;
+                width: 312px - self.x;
+                height: 16px;
+                single-line: true;
+                font-family: PanelFonts.row;
+                text <=> DeckChrome.input-text;
+                color: DeckTheme.fg;
+                selection-background-color: FlipperTheme.press_bg;
+                selection-foreground-color: FlipperTheme.press_fg;
+                enabled: DeckChrome.input-active;
+                changed has-focus => {
+                    DeckChrome.input-has-focus = self.has-focus;
+                }
+                accepted => {
+                    DeckChrome.input-accepted(self.text);
+                }
+                edited => {
+                    DeckChrome.input-edited(self.text);
+                }
+            }
+        }
+
+        // ---- soft tabs over keys 4..8 ----
+        for sk[i] in DeckChrome.softkeys: Rectangle {
+            x: FlipperTheme.soft_bar_x + i * (FlipperTheme.button_w + FlipperTheme.button_gap);
+            y: DeckGeom.soft-y;
+            width: FlipperTheme.button_w;
+            height: FlipperTheme.button_h;
+            if sk.label != "": SoftButton {
+                width: parent.width;
+                label: sk.locked ? "[LOCKED]" : sk.label;
+                pressed: i == DeckChrome.pressed-slot || (sk.active && sk.enabled && !sk.locked);
+                disabled: !sk.enabled || sk.locked;
+            }
+        }
+    }
+}

@@ -1,0 +1,53 @@
+// Widget gallery: the chrome plus every body widget, for cz-kit's own
+// geometry tests and screenshots (tests/gallery.rs). Not shipped.
+import { DeckBody, DeckView, DeckScaffold, DeckTable, DeckDetail, DeckSpark, DeckTabs, DeckBanner, DeckTheme, DeckCol, DeckRow, DeckKv, DeckSoftkey, DeckChip, DeckChrome, FlipperTheme, PanelStatus } from "kit.slint";
+export { DeckTheme, DeckChrome, DeckView, FlipperTheme, PanelStatus }
+
+export component Gallery inherits DeckScaffold {
+    in property <int> page;
+    in property <[DeckCol]> columns;
+    in property <[DeckRow]> rows;
+    in property <int> selected;
+    in property <int> total;
+    in property <int> top;
+    in property <[DeckKv]> items;
+    in property <[float]> spark;
+    in property <[string]> tabs;
+    in-out property <string> last-key;
+
+    if root.page == 0: DeckTable {
+        columns: root.columns;
+        rows: root.rows;
+        selected: root.selected;
+        total: root.total;
+        top: root.top;
+        badge-x: 254px;
+        badge-w: 60px;
+        bar-x: 200px;
+        bar-w: 40px;
+    }
+    if root.page == 1: DeckDetail {
+        heading: "TLS & HTTP  example.com:443";
+        items: root.items;
+        selected: 2;
+    }
+    if root.page == 2: Rectangle {
+        DeckTabs {
+            y: 0;
+            tabs: root.tabs;
+            active: 1;
+        }
+        DeckSpark {
+            y: 14px;
+            x: 0;
+            width: 320px;
+            height: 20px;
+            values: root.spark;
+        }
+        DeckBanner {
+            y: 36px;
+            text: "nmap -sn -oX - --stats-every 1s 10.0.20.0/24";
+        }
+    }
+    if root.page == 3: DeckBody { }
+}

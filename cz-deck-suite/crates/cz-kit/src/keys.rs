@@ -1,0 +1,226 @@
+//! The cz-deck keyboard contract, shared by every app.
+//!
+//! A cz-deck app runs hosted under czctl, which forwards the panel's buttons by
+//! the shell's wire contract (`flipper_ui::key`, read back by
+//! `flipctl_app::Key::from_slint`), AND also supports `czctl` `Ctrl+K` Direct
+//! Keyboard mode (`direct_kbd`) and `:8899` Web KVM / desktop Wayland input:
+//!
+//! * D-pad and F/Z/X/C arrive as arrow keys from czctl (or letters directly on
+//!   desktop); soft keys 4..8 arrive as `z x c v b` (`F1..F5` with Fn) from
+//!   czctl or digits `4..8` directly on desktop.
+//! * On a search/picker view (`KeyCtx::search_view == true`), pressing
+//!   `Ctrl+K` or `/` returns [`DeckKey::Search`], and typing any non-wire
+//!   target character in `czctl` `Ctrl+K` KBD mode (where czctl itself consumed
+//!   `Ctrl+K` to toggle KBD mode) returns [`DeckKey::TypeChar`] so the inline
+//!   input bar activates on the very first keystroke.
+
+use slint::platform::Key;
+
+/// One normalised deck action.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DeckKey {
+    Up,
+    Down,
+    Left,
+    Right,
+    PageUp,
+    PageDown,
+    Enter,
+    Back,
+    Esc,
+    /// Softkey slot 0..=4 (keys 4..=8).
+    Soft(u8),
+    /// Focus the input bar (Ctrl+K, or `/` on a search view).
+    Search,
+    /// First character typed on a search view while `czctl` KBD mode is active.
+    TypeChar(char),
+}
+
+/// What the focused screen is, as far as key mapping cares.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct KeyCtx {
+    /// The compact input bar has keyboard focus: letters and digits are text.
+    pub input_focused: bool,
+    /// The current view is a search/filter view, so `/` or KBD typing opens input.
+    pub search_view: bool,
+}
+
+fn is(text: &str, key: Key) -> bool {
+    let c: char = key.into();
+    let mut it = text.chars();
+    it.next() == Some(c) && it.next().is_none()
+}
+
+fn is_target_lead(c: char) -> bool {
+    c.is_ascii_alphanumeric() || matches!(c, '.' | ':' | '-' | '_')
+}
+
+/// Map one Slint key event to a [`DeckKey`]. `None` means "not ours": let the
+/// event continue (to the input bar's TextInput, typically).
+pub fn map(text: &str, ctrl: bool, ctx: KeyCtx) -> Option<DeckKey> {
+    if is(text, Key::UpArrow) {
+        return Some(DeckKey::Up);
+    }
+    if is(text, Key::DownArrow) {
+        return Some(DeckKey::Down);
+    }
+    if is(text, Key::Escape) {
+        return Some(DeckKey::Esc);
+    }
+    if ctrl && text.eq_ignore_ascii_case("k") {
+        return Some(DeckKey::Search);
+    }
+    if ctx.input_focused {
+        // Everything else is text for the input bar (Enter -> `accepted`).
+        return None;
+    }
+    if ctrl {
+        return None;
+    }
+    if is(text, Key::LeftArrow) {
+        return Some(DeckKey::Left);
+    }
+    if is(text, Key::RightArrow) {
+        return Some(DeckKey::Right);
+    }
+    if is(text, Key::PageUp) {
+        return Some(DeckKey::PageUp);
+    }
+    if is(text, Key::PageDown) {
+        return Some(DeckKey::PageDown);
+    }
+    if text == "\r" {
+        return Some(DeckKey::Enter);
+    }
+    if is(text, Key::Backspace) {
+        return Some(DeckKey::Back);
+    }
+    if text == "/" && ctx.search_view {
+        return Some(DeckKey::Search);
+    }
+    use flipctl_app::Key as P;
+    if let Some(panel_key) = P::from_slint(text) {
+        return match panel_key {
+            P::Up => Some(DeckKey::Up),
+            P::Down => Some(DeckKey::Down),
+            P::Left => Some(DeckKey::Left),
+            P::Right => Some(DeckKey::Right),
+            P::Ok => Some(DeckKey::Enter),
+            P::Back => Some(DeckKey::Back),
+            P::Ptt => None,
+            soft => soft.soft_slot().map(|n| DeckKey::Soft(n as u8)),
+        };
+    }
+    if ctx.search_view {
+        let mut chars = text.chars();
+        if let (Some(c), None) = (chars.next(), chars.next()) {
+            if is_target_lead(c) {
+                return Some(DeckKey::TypeChar(c));
+            }
+        }
+    }
+    None
+}
+
+/// The Slint text of a key, for tests and for synthesising events.
+pub fn text_of(key: DeckKey) -> String {
+    let k = |k: Key| -> String { char::from(k).to_string() };
+    match key {
+        DeckKey::Up => k(Key::UpArrow),
+        DeckKey::Down => k(Key::DownArrow),
+        DeckKey::Left => k(Key::LeftArrow),
+        DeckKey::Right => k(Key::RightArrow),
+        DeckKey::PageUp => k(Key::PageUp),
+        DeckKey::PageDown => k(Key::PageDown),
+        DeckKey::Enter => k(Key::Return),
+        DeckKey::Back => k(Key::Backspace),
+        DeckKey::Esc => k(Key::Escape),
+        DeckKey::Soft(n) => ((b'4' + n.min(4)) as char).to_string(),
+        DeckKey::Search => "k".into(),
+        DeckKey::TypeChar(c) => c.to_string(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const IDLE: KeyCtx = KeyCtx { input_focused: false, search_view: false };
+    const SEARCH: KeyCtx = KeyCtx { input_focused: false, search_view: true };
+    const TYPING: KeyCtx = KeyCtx { input_focused: true, search_view: true };
+
+    #[test]
+    fn panel_letters_navigate_when_idle() {
+        for (t, k) in [("f", DeckKey::Up), ("k", DeckKey::Up), ("w", DeckKey::Up), ("j", DeckKey::Down), ("s", DeckKey::Down)] {
+            assert_eq!(map(t, false, IDLE), Some(k), "{t}");
+        }
+        for (t, k) in [("h", DeckKey::Left), ("d", DeckKey::Right), ("l", DeckKey::Right)] {
+            assert_eq!(map(t, false, IDLE), Some(k), "{t}");
+        }
+    }
+
+    /// czctl forwards the panel's soft keys 4..8 as `z x c v b`: they must hit
+    /// the slots under the hints, never move the selection.
+    #[test]
+    fn hosted_soft_keys_are_letters() {
+        for (n, t) in ["z", "x", "c", "v", "b"].into_iter().enumerate() {
+            assert_eq!(map(t, false, IDLE), Some(DeckKey::Soft(n as u8)), "{t}");
+            assert_eq!(map(&t.to_uppercase(), false, IDLE), Some(DeckKey::Soft(n as u8)), "{t}");
+        }
+        let f = |k: Key| char::from(k).to_string();
+        for (n, k) in [Key::F1, Key::F2, Key::F3, Key::F4, Key::F5].into_iter().enumerate() {
+            assert_eq!(map(&f(k), false, IDLE), Some(DeckKey::Soft(n as u8)), "{k:?}");
+        }
+        assert_eq!(map("a", false, IDLE), None, "push-to-talk is not a deck key");
+    }
+
+    #[test]
+    fn arrows_and_specials() {
+        for key in [
+            DeckKey::Up,
+            DeckKey::Down,
+            DeckKey::Left,
+            DeckKey::Right,
+            DeckKey::Enter,
+            DeckKey::Back,
+            DeckKey::Esc,
+            DeckKey::PageUp,
+            DeckKey::PageDown,
+        ] {
+            assert_eq!(map(&text_of(key), false, IDLE), Some(key), "{key:?}");
+        }
+    }
+
+    #[test]
+    fn softkeys_4_to_8() {
+        for n in 0..5u8 {
+            assert_eq!(map(&text_of(DeckKey::Soft(n)), false, IDLE), Some(DeckKey::Soft(n)));
+        }
+        assert_eq!(map(" ", false, IDLE), Some(DeckKey::Enter));
+        assert_eq!(map("q", false, IDLE), Some(DeckKey::Back));
+        assert_eq!(map("q", false, TYPING), None);
+        assert_eq!(map("3", false, IDLE), None);
+        assert_eq!(map("9", false, IDLE), None);
+    }
+
+    #[test]
+    fn search_shortcuts_and_direct_kbd_lead_char() {
+        assert_eq!(map("k", true, IDLE), Some(DeckKey::Search));
+        assert_eq!(map("/", false, IDLE), None);
+        assert_eq!(map("/", false, SEARCH), Some(DeckKey::Search));
+        assert_eq!(map("1", false, SEARCH), Some(DeckKey::TypeChar('1')));
+        assert_eq!(map("g", false, SEARCH), Some(DeckKey::TypeChar('g')));
+        assert_eq!(map("4", false, SEARCH), Some(DeckKey::Soft(0)), "softkeys still work on search view");
+    }
+
+    #[test]
+    fn typing_keeps_letters_and_digits_as_text() {
+        for t in ["f", "x", "k", "j", "z", "c", "4", "8", "/"] {
+            assert_eq!(map(t, false, TYPING), None, "{t}");
+        }
+        assert_eq!(map(&text_of(DeckKey::Up), false, TYPING), Some(DeckKey::Up));
+        assert_eq!(map(&text_of(DeckKey::Esc), false, TYPING), Some(DeckKey::Esc));
+        assert_eq!(map(&text_of(DeckKey::Back), false, TYPING), None);
+        assert_eq!(map(&text_of(DeckKey::Left), false, TYPING), None);
+    }
+}

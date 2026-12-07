@@ -1,0 +1,19 @@
+[package]
+name = "cz-hub"
+description = "Cross-app target bus (/run/user/1000/cz-targets.json) and SQLite store helpers for cz-deck apps"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[features]
+default = []
+# SQLite helpers (~/.local/share/cz-deck/*.db); only cz-netmap links SQLite.
+store = ["dep:rusqlite"]
+
+[dependencies]
+serde = { workspace = true }
+serde_json = { workspace = true }
+libc = { workspace = true }
+rusqlite = { workspace = true, optional = true }

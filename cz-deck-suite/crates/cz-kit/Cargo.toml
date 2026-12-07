@@ -1,0 +1,34 @@
+[package]
+name = "cz-kit"
+description = "Shared 320x170 Slint chrome, theme tokens, keymap and focus helpers for cz-deck apps"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[features]
+default = []
+# Build-script half: `cz_kit::build::compile("ui/app.slint")` from an app's build.rs.
+build = ["dep:slint-build", "flipctl-app/build"]
+# Headless 320x170 software-renderer screenshots for app tests.
+shot = ["dep:png"]
+# Target picker view-model over cz-hub (cz-targets.json MRU + presets).
+hub = ["dep:cz-hub"]
+
+[dependencies]
+flipctl-app = { workspace = true }
+slint = { workspace = true }
+i-slint-common = { workspace = true }
+libc = { workspace = true }
+signal-hook = { workspace = true }
+slint-build = { workspace = true, optional = true }
+png = { workspace = true, optional = true }
+cz-hub = { workspace = true, optional = true }
+
+[build-dependencies]
+flipctl-app = { workspace = true, features = ["build"] }
+
+[dev-dependencies]
+png = { workspace = true }
+cz-kit = { path = ".", features = ["shot", "hub"] }

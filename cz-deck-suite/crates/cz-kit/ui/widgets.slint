@@ -1,0 +1,375 @@
+// Body widgets for the 320x128 viewport, drawn like the shell's own detail and
+// menu screens: Busy9px rows with natural 16px glyph box height (so descenders
+// g/p/q/y/j never clip!), the stair-edged SelectorFrame on the selected row,
+// faint Flipper row rules, and the dotted Scrollbar at x316.
+//
+// Two clean table pitches:
+//   * compact = true  -> 5 single-line rows @ 22px (y14..124)
+//   * compact = false -> 4 two-line rich rows @ 28px (y14..126)
+import { DeckTheme, DeckGeom, FlipperTheme, PanelFonts } from "theme.slint";
+import { SelectorFrame, Scrollbar } from "@flipctl/frame.slint";
+
+// A column: title in the 12px header, cells at x..x+w.
+export struct DeckCol {
+    title: string,
+    x: length,
+    w: length,
+    right: bool,
+}
+
+// One table row. `cells` line up with the table's columns; a non-empty `sub`
+// adds a dim second line in 28px mode. `tone`/`badge-tone` index DeckTheme.tone().
+export struct DeckRow {
+    cells: [string],
+    sub: string,
+    tone: int,
+    badge: string,
+    badge-tone: int,
+    bar: float,
+    bar2: float,
+}
+
+// One 12px key/value line.
+export struct DeckKv {
+    key: string,
+    value: string,
+    tone: int,
+}
+
+export component DeckTable inherits Rectangle {
+    width: 320px;
+    height: DeckGeom.body-h;
+    in property <[DeckCol]> columns;
+    in property <[DeckRow]> rows;
+    in property <bool> compact: false;
+    in property <int> selected: -1;
+    in property <int> total;
+    in property <int> top;
+    in property <string> empty-text: "No data";
+    in property <string> header-text;
+    // Badge slot (e.g. [+NEW]) and inline pixel bar slot (e.g. MTR avg/worst).
+    in property <length> badge-x: 0px;
+    in property <length> badge-w: 0px;
+    in property <length> bar-x: 0px;
+    in property <length> bar-w: 0px;
+
+    property <length> pitch: root.compact ? DeckGeom.compact-row-h : DeckGeom.row-h;
+
+    if root.header-text != "": Text {
+        x: 6px;
+        y: -1px;
+        width: 306px;
+        height: 16px;
+        text: root.header-text;
+        font-family: PanelFonts.title;
+        color: DeckTheme.dim;
+        overflow: elide;
+    }
+    if root.header-text == "": Rectangle {
+        for c in root.columns: Text {
+            x: c.x;
+            y: -1px;
+            width: c.w;
+            height: 16px;
+            text: c.title;
+            font-family: PanelFonts.title;
+            color: DeckTheme.dim;
+            horizontal-alignment: c.right ? right : left;
+            overflow: elide;
+        }
+    }
+    Rectangle {
+        x: 4px;
+        y: 12px;
+        width: 310px;
+        height: 1px;
+        background: DeckTheme.rule;
+    }
+
+    for r[i] in root.rows: row_box := Rectangle {
+        x: 0;
+        y: DeckGeom.rows-y + i * root.pitch;
+        width: 320px;
+        height: root.pitch;
+        property <bool> sel: i == root.selected;
+        property <bool> has-sub: !root.compact && r.sub != "";
+        property <bool> has-badge: root.badge-w > 0 && r.badge != "";
+        property <bool> has-bar: root.bar-w > 0 && (r.bar > 0 || r.bar2 > 0);
+        // Clamp right-hand cells clear of any active badge or inline bar on this row.
+        property <length> right-limit: self.has-bar && self.has-badge
+            ? Math.min(root.bar-x / 1px, root.badge-x / 1px) * 1px - 4px
+            : self.has-bar
+                ? root.bar-x - 4px
+                : self.has-badge
+                    ? root.badge-x - 4px
+                    : 311px;
+        property <length> line-y: root.compact ? 2px : (self.has-sub ? 0px : 5px);
+
+        // Subtle row separator between unselected rows, matching czctl menus.
+        if !row_box.sel && (i + 1 != root.selected) && (i + 1 < root.rows.length): Rectangle {
+            x: 6px;
+            y: root.pitch - 1px;
+            width: 304px;
+            height: 1px;
+            background: DeckTheme.rule-faint;
+        }
+
+        if i == root.selected: SelectorFrame {
+            x: 2px;
+            y: root.compact ? 1px : (row_box.has-sub ? 0px : 3px);
+            frame_w: 311px;
+            frame_h: root.compact ? 19px : (row_box.has-sub ? 26px : 20px);
+            filled: true;
+            shadow: root.compact || !row_box.has-sub;
+        }
+
+        for c[j] in root.columns: Text {
+            property <length> max-end: Math.min((c.x + c.w) / 1px, row_box.right-limit / 1px) * 1px;
+            property <length> eff-w: Math.max(0px, self.max-end - c.x);
+            visible: self.eff-w >= 6px;
+            x: c.x;
+            y: row_box.line-y;
+            width: self.eff-w;
+            height: 16px;
+            text: r.cells[j];
+            font-family: PanelFonts.row;
+            color: row_box.sel && r.tone == 0 ? DeckTheme.sel-fg : DeckTheme.tone(r.tone);
+            horizontal-alignment: c.right ? right : left;
+            overflow: elide;
+        }
+
+        if row_box.has-sub: Text {
+            x: root.columns.length > 0 ? root.columns[0].x : 6px;
+            y: 11px;
+            width: 308px - self.x;
+            height: 16px;
+            text: r.sub;
+            font-family: PanelFonts.row;
+            color: DeckTheme.dim;
+            overflow: elide;
+        }
+
+        if row_box.has-badge: Text {
+            x: root.badge-x;
+            y: row_box.line-y;
+            width: Math.min(root.badge-w / 1px, (310px - root.badge-x) / 1px) * 1px;
+            height: 16px;
+            text: r.badge;
+            font-family: PanelFonts.row;
+            color: DeckTheme.tone(r.badge-tone);
+            horizontal-alignment: right;
+            overflow: elide;
+        }
+
+        if row_box.has-bar: Rectangle {
+            x: root.bar-x;
+            y: row_box.line-y + 4px;
+            width: root.bar-w;
+            height: 7px;
+            background: DeckTheme.header-bg;
+            Rectangle {
+                x: 0;
+                y: 0;
+                width: parent.width;
+                height: 1px;
+                background: DeckTheme.rule;
+            }
+            Rectangle {
+                x: 0;
+                y: parent.height - 1px;
+                width: parent.width;
+                height: 1px;
+                background: DeckTheme.rule;
+            }
+            // worst (warn/dim behind) then avg (accent front): crisp 1px-aligned bars
+            Rectangle {
+                x: 0;
+                y: 1px;
+                width: Math.round(Math.clamp(r.bar2, 0, 1) * root.bar-w / 1px) * 1px;
+                height: 5px;
+                background: DeckTheme.warn;
+            }
+            Rectangle {
+                x: 0;
+                y: 2px;
+                width: Math.round(Math.clamp(r.bar, 0, 1) * root.bar-w / 1px) * 1px;
+                height: 3px;
+                background: DeckTheme.accent;
+            }
+        }
+    }
+
+    if root.rows.length == 0: Text {
+        x: 6px;
+        y: 52px;
+        width: 308px;
+        height: 16px;
+        horizontal-alignment: center;
+        text: root.empty-text;
+        font-family: PanelFonts.row;
+        color: DeckTheme.dim;
+        overflow: elide;
+    }
+
+    if root.total > root.rows.length && root.total > 0: Scrollbar {
+        x: FlipperTheme.scrollbar_x - 1px;
+        y: DeckGeom.rows-y;
+        height: root.compact ? 5 * 22px : 4 * 28px;
+        total: root.total;
+        visible_extent: root.rows.length;
+        offset: root.top;
+    }
+}
+
+// Heading line + up to 9 key/value lines @ 12px = 124px.
+export component DeckDetail inherits Rectangle {
+    width: 320px;
+    height: DeckGeom.body-h;
+    in property <string> heading;
+    in property <[DeckKv]> items;
+    in property <int> selected: -1;
+    in property <int> total;
+    in property <int> top;
+    in property <length> key-w: 84px;
+    in property <string> empty-text: "No data";
+
+    Text {
+        x: 6px;
+        y: -1px;
+        width: 306px;
+        height: 16px;
+        text: root.heading;
+        font-family: PanelFonts.title;
+        color: DeckTheme.dim;
+        overflow: elide;
+    }
+    Rectangle {
+        x: 4px;
+        y: 12px;
+        width: 310px;
+        height: 1px;
+        background: DeckTheme.rule;
+    }
+    for kv[i] in root.items: Rectangle {
+        x: 0;
+        y: 15px + i * 12px;
+        width: 320px;
+        height: 12px;
+        property <bool> sel: i == root.selected;
+        if i == root.selected: SelectorFrame {
+            x: 2px;
+            y: 0px;
+            frame_w: 311px;
+            frame_h: 14px;
+            filled: true;
+            shadow: false;
+        }
+        Text {
+            x: FlipperTheme.margin_h;
+            y: -1px;
+            width: root.key-w - self.x - 3px;
+            height: 16px;
+            text: kv.key;
+            font-family: PanelFonts.row;
+            color: parent.sel ? DeckTheme.accent : DeckTheme.dim;
+            overflow: elide;
+        }
+        Text {
+            x: root.key-w;
+            y: -1px;
+            width: 310px - root.key-w;
+            height: 16px;
+            text: kv.value;
+            font-family: PanelFonts.row;
+            color: parent.sel && kv.tone == 0 ? DeckTheme.sel-fg : DeckTheme.tone(kv.tone);
+            overflow: elide;
+        }
+    }
+    if root.items.length == 0: Text {
+        x: 6px;
+        y: 52px;
+        width: 308px;
+        height: 16px;
+        horizontal-alignment: center;
+        text: root.empty-text;
+        font-family: PanelFonts.row;
+        color: DeckTheme.dim;
+        overflow: elide;
+    }
+    if root.total > root.items.length && root.total > 0: Scrollbar {
+        x: FlipperTheme.scrollbar_x - 1px;
+        y: 15px;
+        height: 9 * 12px;
+        total: root.total;
+        visible_extent: root.items.length;
+        offset: root.top;
+    }
+}
+
+// A 1px-column sparkline (values 0..1), e.g. RX/TX rate history. Up to w/1px
+// samples; newest on the right.
+export component DeckSpark inherits Rectangle {
+    in property <[float]> values;
+    in property <[float]> values2;
+    in property <color> ink: DeckTheme.accent;
+    in property <color> ink2: DeckTheme.warn;
+    clip: true;
+    for v[i] in root.values: Rectangle {
+        x: root.width - (root.values.length - i) * 1px;
+        width: 1px;
+        height: Math.max(0, Math.round(Math.clamp(v, 0, 1) * root.height / 1px)) * 1px;
+        y: root.height - self.height;
+        background: root.ink;
+    }
+    for v[i] in root.values2: Rectangle {
+        x: root.width - (root.values2.length - i) * 1px;
+        width: 1px;
+        height: 1px;
+        y: root.height - Math.max(1, Math.round(Math.clamp(v, 0, 1) * root.height / 1px)) * 1px;
+        background: root.ink2;
+    }
+}
+
+// A 12px tab line: "1:Bus  2:Probe  3:Read  4:Map", the active tab inverted.
+export component DeckTabs inherits Rectangle {
+    width: 320px;
+    height: 13px;
+    in property <[string]> tabs;
+    in property <int> active;
+    HorizontalLayout {
+        x: 4px;
+        spacing: 4px;
+        alignment: start;
+        for t[i] in root.tabs: Rectangle {
+            width: label.preferred-width + 8px;
+            height: 12px;
+            background: i == root.active ? FlipperTheme.press_bg : transparent;
+            label := Text {
+                x: 4px;
+                y: -1px;
+                height: 16px;
+                text: t;
+                font-family: PanelFonts.title;
+                color: i == root.active ? FlipperTheme.press_fg : DeckTheme.dim;
+            }
+        }
+    }
+}
+
+// One 12px banner line (e.g. the exact nmap or flashrom command preview).
+export component DeckBanner inherits Rectangle {
+    width: 320px;
+    height: 13px;
+    in property <string> text;
+    in property <int> tone: 2;
+    Text {
+        x: 6px;
+        y: -1px;
+        width: 306px;
+        height: 16px;
+        text: root.text;
+        font-family: PanelFonts.row;
+        color: DeckTheme.tone(root.tone);
+        overflow: elide;
+    }
+}

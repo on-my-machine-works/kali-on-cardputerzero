@@ -1,0 +1,58 @@
+// DeckBody: one body that shows either a DeckTable or a DeckDetail, driven by
+// the DeckView global. Apps fill it from Rust with `cz_kit::apply_screen!`
+// (a `cz_kit::screen::Screen` value), so app windows share one tested layout:
+//
+//   export component AppWindow inherits DeckScaffold { DeckBody {} }
+import { DeckTable, DeckDetail, DeckCol, DeckRow, DeckKv } from "widgets.slint";
+import { DeckGeom } from "theme.slint";
+
+export global DeckView {
+    // 0 = table, 1 = detail.
+    in-out property <int> page;
+    // Table.
+    in-out property <[DeckCol]> columns;
+    in-out property <[DeckRow]> rows;
+    in-out property <bool> compact;
+    in-out property <string> header-text;
+    in-out property <length> badge-x;
+    in-out property <length> badge-w;
+    in-out property <length> bar-x;
+    in-out property <length> bar-w;
+    // Detail.
+    in-out property <string> heading;
+    in-out property <[DeckKv]> items;
+    in-out property <length> key-w: 84px;
+    // Both.
+    in-out property <int> selected: -1;
+    in-out property <int> total;
+    in-out property <int> top;
+    in-out property <string> empty-text;
+}
+
+export component DeckBody inherits Rectangle {
+    width: 320px;
+    height: DeckGeom.body-h;
+    if DeckView.page == 0: DeckTable {
+        columns: DeckView.columns;
+        rows: DeckView.rows;
+        compact: DeckView.compact;
+        selected: DeckView.selected;
+        total: DeckView.total;
+        top: DeckView.top;
+        header-text: DeckView.header-text;
+        empty-text: DeckView.empty-text;
+        badge-x: DeckView.badge-x;
+        badge-w: DeckView.badge-w;
+        bar-x: DeckView.bar-x;
+        bar-w: DeckView.bar-w;
+    }
+    if DeckView.page == 1: DeckDetail {
+        heading: DeckView.heading;
+        items: DeckView.items;
+        selected: DeckView.selected;
+        total: DeckView.total;
+        top: DeckView.top;
+        key-w: DeckView.key-w;
+        empty-text: DeckView.empty-text;
+    }
+}

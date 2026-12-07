@@ -1,0 +1,67 @@
+// cz-kit theme: everything is derived from the shell's own tokens
+// (`FlipperTheme`, crates/flipper-ui/tokens.toml), so a cz-deck app follows the
+// palette czctl has active (Kali Dark, OG Flipper, Flipper Mono) exactly like
+// czctl's screens and the other hosted apps. `cz_kit::attach_panel!` keeps
+// `FlipperTheme` in step with the user's choice.
+//
+// Fonts are the panel's pixel fonts, which are exact at 16px only:
+//   HaxrCorp 4090  breadcrumb, column titles, soft keys (the "title" face)
+//   Busy9px        table cells and detail lines (the "row" face)
+//   Born2bSportyV2 the bold face, for emphasis
+import { FlipperTheme } from "@theme";
+import { PanelFonts } from "@flipctl/fonts.slint";
+
+export { FlipperTheme, PanelFonts }
+
+export global DeckTheme {
+    out property <color> bg: FlipperTheme.white;
+    out property <color> fg: FlipperTheme.black;
+    out property <color> dim: FlipperTheme.status_dim;
+    out property <color> disabled: FlipperTheme.disabled_fg;
+    out property <color> accent: FlipperTheme.accent;
+    out property <color> accent2: FlipperTheme.chevron_bar;
+    // The status colours equal the ground in OG Flipper and Flipper Mono, where
+    // the panel is two-tone: there, text in them falls back to the ink.
+    out property <color> ok: FlipperTheme.kali_green == FlipperTheme.white ? FlipperTheme.black : FlipperTheme.kali_green;
+    out property <color> warn: FlipperTheme.kali_yellow == FlipperTheme.white ? FlipperTheme.black : FlipperTheme.kali_yellow;
+    out property <color> bad: FlipperTheme.kali_red == FlipperTheme.white ? FlipperTheme.black : FlipperTheme.kali_red;
+    out property <color> header-bg: FlipperTheme.disabled_bg;
+    out property <color> sel-bg: FlipperTheme.sel_bg;
+    out property <color> sel-fg: FlipperTheme.black;
+    out property <color> rule: FlipperTheme.divider;
+    out property <color> rule-faint: FlipperTheme.rule_faint;
+    out property <string> font: PanelFonts.row;
+    out property <string> title-font: PanelFonts.title;
+    out property <string> bold-font: PanelFonts.row_active;
+
+    // Tone index -> colour: 0 fg, 1 dim, 2 accent, 3 accent2, 4 ok, 5 warn, 6 bad, 7 disabled.
+    public pure function tone(t: int) -> color {
+        if (t == 1) { return root.dim; }
+        if (t == 2) { return root.accent; }
+        if (t == 3) { return root.accent2; }
+        if (t == 4) { return root.ok; }
+        if (t == 5) { return root.warn; }
+        if (t == 6) { return root.bad; }
+        if (t == 7) { return root.disabled; }
+        return root.fg;
+    }
+}
+
+// The 320x170 vertical budget, from the shell's metrics: the 13px status bar,
+// the breadcrumb at y15, the 128px body from y28 and the 14px soft tabs at y156.
+export global DeckGeom {
+    out property <length> width: 320px;
+    out property <length> height: 170px;
+    out property <length> status-h: FlipperTheme.status_bar_h;
+    out property <length> crumb-y: 15px;
+    out property <length> body-y: 28px;
+    out property <length> body-h: 128px;
+    out property <length> soft-y: 156px;
+    out property <length> soft-h: FlipperTheme.button_h;
+    out property <length> header-h: 12px;
+    out property <length> rows-y: 14px;
+    out property <length> row-h: 28px;
+    out property <length> compact-row-h: 22px;
+    out property <length> line-h: 12px;
+    out property <length> text-h: 16px;
+}

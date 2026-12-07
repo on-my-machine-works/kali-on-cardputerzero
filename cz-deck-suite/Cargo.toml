@@ -1,0 +1,80 @@
+# cz-deck-suite: Batch 1 handheld GUI apps for Kali on CardputerZero.
+#
+# Every app is a Wayland client of czctl drawn by Slint's software renderer at a
+# fixed 320x170, sharing one chrome (cz-kit), one target bus (cz-hub) and one
+# cgroup-bounded subprocess supervisor (cz-runner).
+[workspace]
+resolver = "2"
+members = [
+    "crates/cz-kit",
+    "crates/cz-hub",
+    "crates/cz-runner",
+]
+
+[workspace.package]
+version = "0.1.0"
+# Rust edition. (The brief's `edition = "1.19"` is the Slint language level: we
+# pin `slint = "1.19"` below; Cargo only accepts Rust editions here.)
+edition = "2021"
+rust-version = "1.88"
+license = "GPL-3.0-only"
+repository = "https://github.com/on-my-machine-works/kali-on-cardputerzero"
+publish = false
+
+[workspace.dependencies]
+cz-kit = { path = "crates/cz-kit" }
+cz-hub = { path = "crates/cz-hub" }
+cz-runner = { path = "crates/cz-runner" }
+# The shell's app framework: its widgets, tokens, panel fonts, status bar and
+# live palette, so cz-deck apps draw the same interface as czctl's own screens.
+flipctl-app = { path = "../shell/crates/flipctl-app", default-features = false }
+
+# Software renderer + winit/Wayland only: no Qt, GTK, femtovg, skia, or Mesa.
+# Pinned to the 1.17 line the czctl shell (shell/) ships: Slint 1.19 needs
+# rustc 1.95, newer than the image builder's distro toolchain (1.93).
+slint = { version = "=1.17.1", default-features = false, features = [
+    "std",
+    "compat-1-2",
+    "backend-winit-wayland",
+    "renderer-software",
+] }
+slint-build = "=1.17.1"
+# fontique's fontconfig lookup is dlopen'ed at runtime instead of linked: no
+# libfontconfig-dev at build time, and with glyphs embedded for the software
+# renderer it is never even opened on the device.
+i-slint-common = { version = "=1.17.1", features = ["fontconfig-dlopen"] }
+
+tokio = { version = "1", default-features = false, features = [
+    "rt",
+    "process",
+    "io-util",
+    "time",
+    "sync",
+    "macros",
+    "fs",
+] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+quick-xml = "0.41"
+libc = "0.2"
+signal-hook = { version = "0.3", default-features = false, features = ["iterator"] }
+rusqlite = { version = "0.37", features = ["bundled"] }
+sha2 = "0.10"
+png = "0.17"
+
+[profile.release]
+opt-level = "s"
+lto = "thin"
+codegen-units = 1
+panic = "abort"
+strip = "symbols"
+debug = false
+
+# Tests and dev builds: no debuginfo keeps target/ small on the 13 GB dev disk.
+[profile.dev]
+debug = 0
+incremental = false
+
+[profile.test]
+debug = 0
+incremental = false

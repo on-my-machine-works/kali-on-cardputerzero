@@ -1,0 +1,25 @@
+[package]
+name = "cz-runner"
+description = "Cgroup-bounded async subprocess supervisor with JSON/XML stream readers and fixture replay for cz-deck apps"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[features]
+default = ["slint"]
+# `Throttle::to_event_loop`: deliver batches via slint::invoke_from_event_loop.
+slint = ["dep:slint", "dep:i-slint-common"]
+
+[dependencies]
+tokio = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+quick-xml = { workspace = true }
+libc = { workspace = true }
+slint = { workspace = true, optional = true }
+i-slint-common = { workspace = true, optional = true }
+
+[dev-dependencies]
+libc = { workspace = true }
