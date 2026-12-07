@@ -1,0 +1,1168 @@
+//! cz-lookglass state machine: keys in, [`Effect`]s out, results applied back,
+//! and a [`Screen`] rendered from it. No Slint here, so it is unit-testable.
+
+use cz_hub::{HubFile, Kind, Target};
+use cz_kit::geometry::{fit_px, row_px};
+use cz_kit::keys::DeckKey;
+use cz_kit::picker::TargetPicker;
+use cz_kit::screen::{Body, Col, Detail, Screen, Table};
+use cz_kit::{Chip, Kv, ListNav, Row, Softkey, Tone};
+use serde::Serialize;
+
+use crate::parse::{self, DnsResult, Hop, HttpResponse, MtrTrace, TlsInfo};
+
+pub const APP: &str = "cz-lookglass";
+/// The name the panel shows in the breadcrumb, as on the launcher.
+pub const TITLE: &str = "Looking Glass";
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+pub enum View {
+    Dns,
+    Mtr,
+    Tls,
+}
+
+impl View {
+    pub const ALL: [View; 3] = [View::Dns, View::Mtr, View::Tls];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            View::Dns => "DNS",
+            View::Mtr => "MTR",
+            View::Tls => "TLS",
+        }
+    }
+
+    fn step(self, d: i32) -> View {
+        let i = Self::ALL.iter().position(|v| *v == self).unwrap_or(0) as i32;
+        Self::ALL[(i + d).rem_euclid(3) as usize]
+    }
+}
+
+/// One drilldown level. The bottom of the stack is the root.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Level {
+    Picker,
+    Results,
+    ItemDetail,
+    Pivot,
+}
+
+/// A resolver choice for `[5] Rslvr`: label and `@server` (None = system).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Resolver {
+    pub label: String,
+    pub server: Option<String>,
+}
+
+/// Default resolver cycle: System, LAN DHCP (when known), 1.1.1.1, 9.9.9.9.
+pub fn resolvers(lan: Option<String>) -> Vec<Resolver> {
+    let mut v = vec![Resolver { label: "System".into(), server: None }];
+    if let Some(ip) = lan {
+        v.push(Resolver { label: "LAN DHCP".into(), server: Some(ip) });
+    }
+    v.push(Resolver { label: "1.1.1.1".into(), server: Some("1.1.1.1".into()) });
+    v.push(Resolver { label: "9.9.9.9".into(), server: Some("9.9.9.9".into()) });
+    v
+}
+
+/// The first non-loopback `nameserver` in resolv.conf text (what DHCP gave).
+pub fn lan_resolver(resolv_conf: &str) -> Option<String> {
+    resolv_conf
+        .lines()
+        .filter_map(|l| l.trim().strip_prefix("nameserver"))
+        .map(str::trim)
+        .find(|ip| !ip.starts_with("127.") && *ip != "::1")
+        .map(str::to_string)
+}
+
+/// Side effects the glue performs.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Effect {
+    Dig { gen: u64, target: String, server: Option<String> },
+    Mtr { gen: u64, target: String },
+    StopMtr,
+    Tls { gen: u64, target: String },
+    Publish(Vec<Target>),
+    Save { name: String, json: String },
+    FocusInput { prompt: String, initial: String },
+    Quit,
+}
+
+/// Results coming back from the glue.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Msg {
+    Dns { gen: u64, result: DnsResult },
+    DnsFailed { gen: u64, error: String },
+    MtrLines { gen: u64, lines: Vec<String> },
+    MtrDone { gen: u64, error: Option<String> },
+    Http { gen: u64, chain: Vec<HttpResponse>, error: Option<String> },
+    TlsSession { gen: u64, text: String },
+    X509 { gen: u64, text: String },
+    TlsPartFailed { gen: u64, error: String },
+    Saved(Result<String, String>),
+}
+
+/// The JSON report `[8] Export` writes.
+#[derive(Serialize)]
+struct Report<'a> {
+    app: &'static str,
+    target: &'a str,
+    resolver: &'a str,
+    generated_at: String,
+    dns: Option<&'a DnsResult>,
+    mtr: Vec<Hop>,
+    http: &'a [HttpResponse],
+    tls: Option<&'a TlsInfo>,
+}
+
+pub struct Model {
+    pub target: Option<Target>,
+    pub view: View,
+    pub stack: Vec<Level>,
+    pub picker: TargetPicker,
+    pub resolvers: Vec<Resolver>,
+    pub resolver: usize,
+    pub stealth: bool,
+    pub toast: String,
+    pub now_unix: u64,
+    gen: u64,
+
+    dns: Option<DnsResult>,
+    dns_err: Option<String>,
+    dns_gen: u64,
+    dns_busy: bool,
+    dns_nav: ListNav,
+
+    mtr: MtrTrace,
+    mtr_gen: u64,
+    mtr_running: bool,
+    mtr_started: bool,
+    mtr_err: Option<String>,
+    mtr_nav: ListNav,
+
+    http: Vec<HttpResponse>,
+    tls: TlsInfo,
+    tls_gen: u64,
+    tls_pending: u8,
+    tls_errs: Vec<String>,
+    tls_started: bool,
+    tls_nav: ListNav,
+
+    detail_heading: String,
+    detail_items: Vec<Kv>,
+    detail_nav: ListNav,
+
+    pivot: Vec<(Kind, String)>,
+    pivot_nav: ListNav,
+}
+
+/// Wrap long RDATA / descriptions to fit inside a detail value cell (`max_px`).
+fn wrap_px(text: &str, max_px: u32) -> Vec<String> {
+    if text.is_empty() {
+        return vec!["-".into()];
+    }
+    let mut lines = Vec::new();
+    let mut cur = String::new();
+    for ch in text.chars() {
+        let clean = if ch.is_control() { ' ' } else { ch };
+        let mut probe = cur.clone();
+        probe.push(clean);
+        if row_px(&probe) > max_px && !cur.is_empty() {
+            lines.push(cur);
+            cur = clean.to_string();
+        } else {
+            cur = probe;
+        }
+    }
+    if !cur.is_empty() {
+        lines.push(cur);
+    }
+    lines
+}
+
+impl Model {
+    pub fn new(resolvers: Vec<Resolver>, stealth: bool, now_unix: u64) -> Self {
+        Self {
+            target: None,
+            view: View::Dns,
+            stack: vec![Level::Picker],
+            picker: TargetPicker::new(&[Kind::Fqdn, Kind::Ip]),
+            resolvers,
+            resolver: 0,
+            stealth,
+            toast: String::new(),
+            now_unix,
+            gen: 0,
+            dns: None,
+            dns_err: None,
+            dns_gen: 0,
+            dns_busy: false,
+            dns_nav: ListNav::compact_table(),
+            mtr: MtrTrace::default(),
+            mtr_gen: 0,
+            mtr_running: false,
+            mtr_started: false,
+            mtr_err: None,
+            mtr_nav: ListNav::compact_table(),
+            http: Vec::new(),
+            tls: TlsInfo::default(),
+            tls_gen: 0,
+            tls_pending: 0,
+            tls_errs: Vec::new(),
+            tls_started: false,
+            tls_nav: ListNav::detail(),
+            detail_heading: String::new(),
+            detail_items: Vec::new(),
+            detail_nav: ListNav::detail(),
+            pivot: Vec::new(),
+            pivot_nav: ListNav::compact_table(),
+        }
+    }
+
+    pub fn level(&self) -> Level {
+        *self.stack.last().unwrap_or(&Level::Picker)
+    }
+
+    pub fn busy(&self) -> bool {
+        self.dns_busy || self.mtr_running || self.tls_pending > 0
+    }
+
+    pub fn refresh_hub(&mut self, file: &HubFile) {
+        self.picker.refresh(file);
+    }
+
+    fn next_gen(&mut self) -> u64 {
+        self.gen += 1;
+        self.gen
+    }
+
+    fn toast(&mut self, t: impl Into<String>) {
+        self.toast = t.into();
+    }
+
+    fn resolver_label(&self) -> &str {
+        self.resolvers.get(self.resolver).map(|r| r.label.as_str()).unwrap_or("System")
+    }
+
+    /// Choose a new target, forget old results, and fetch the current view.
+    pub fn set_target(&mut self, t: Target, out: &mut Vec<Effect>) {
+        if self.mtr_running {
+            out.push(Effect::StopMtr);
+        }
+        self.target = Some(t);
+        self.dns = None;
+        self.dns_err = None;
+        self.dns_busy = false;
+        self.mtr = MtrTrace::default();
+        self.mtr_running = false;
+        self.mtr_started = false;
+        self.mtr_err = None;
+        self.http.clear();
+        self.tls = TlsInfo::default();
+        self.tls_pending = 0;
+        self.tls_errs.clear();
+        self.tls_started = false;
+        for n in [&mut self.dns_nav, &mut self.mtr_nav, &mut self.tls_nav] {
+            n.set_len(0);
+        }
+        self.stack = vec![Level::Results];
+        self.fetch_view(true, out);
+    }
+
+    /// Run the probe behind the current view (if it has not run yet, or `force`).
+    fn fetch_view(&mut self, force: bool, out: &mut Vec<Effect>) {
+        let Some(t) = self.target.as_ref().map(|t| t.value.clone()) else { return };
+        if self.stealth {
+            self.toast("Stealth: probes locked");
+            return;
+        }
+        match self.view {
+            View::Dns if force || (self.dns.is_none() && !self.dns_busy && self.dns_err.is_none()) => {
+                let gen = self.next_gen();
+                self.dns_gen = gen;
+                self.dns_busy = true;
+                self.dns_err = None;
+                let server = self.resolvers.get(self.resolver).and_then(|r| r.server.clone());
+                out.push(Effect::Dig { gen, target: t, server });
+            }
+            View::Mtr if force || !self.mtr_started => {
+                if self.mtr_running {
+                    out.push(Effect::StopMtr);
+                }
+                let gen = self.next_gen();
+                self.mtr_gen = gen;
+                self.mtr = MtrTrace::default();
+                self.mtr_running = true;
+                self.mtr_started = true;
+                self.mtr_err = None;
+                out.push(Effect::Mtr { gen, target: t });
+            }
+            View::Tls if force || !self.tls_started => {
+                let gen = self.next_gen();
+                self.tls_gen = gen;
+                self.http.clear();
+                self.tls = TlsInfo::default();
+                self.tls_errs.clear();
+                self.tls_pending = 3;
+                self.tls_started = true;
+                out.push(Effect::Tls { gen, target: t });
+            }
+            _ => {}
+        }
+    }
+
+    fn open_picker(&mut self, initial: Option<String>, out: &mut Vec<Effect>) {
+        if self.level() != Level::Picker {
+            self.stack.push(Level::Picker);
+        }
+        if let Some(init) = initial {
+            out.push(Effect::FocusInput { prompt: "Target>".into(), initial: init });
+        }
+    }
+
+    fn pop(&mut self) -> bool {
+        if self.stack.len() > 1 {
+            self.stack.pop();
+            true
+        } else {
+            false
+        }
+    }
+
+    /// Text tokens of the selected item, for the pivot sheet.
+    fn selected_tokens(&self) -> Vec<(Kind, String)> {
+        let text = match self.view {
+            View::Dns => self
+                .dns
+                .as_ref()
+                .and_then(|d| self.dns_nav.selected(&d.records))
+                .map(|r| format!("{} {}", r.name, parse::value_cell(r))),
+            View::Mtr => {
+                let hops = self.mtr.hops();
+                self.mtr_nav
+                    .selected(&hops)
+                    .map(|h| format!("{} {}", h.ip.clone().unwrap_or_default(), h.name.clone().unwrap_or_default()))
+            }
+            View::Tls => {
+                let items = self.tls_items();
+                self.tls_nav.selected(&items).map(|kv| kv.value.replace("*.", ""))
+            }
+        };
+        let mut toks: Vec<(Kind, String)> = Vec::new();
+        for (k, v) in cz_hub::extract(&text.unwrap_or_default()) {
+            if !toks.iter().any(|(_, x)| x.eq_ignore_ascii_case(&v)) {
+                toks.push((k, v));
+            }
+        }
+        toks
+    }
+
+    fn open_pivot(&mut self) {
+        self.pivot = self.selected_tokens();
+        if self.pivot.is_empty() {
+            self.toast("Nothing to pivot on");
+            return;
+        }
+        self.pivot_nav.set_len(self.pivot.len());
+        self.pivot_nav.home();
+        if self.level() != Level::Pivot {
+            self.stack.push(Level::Pivot);
+        }
+    }
+
+    /// Drill into the selected DNS record or MTR hop so long TXT/SOA values and
+    /// full hop latency stats can be read without truncation.
+    fn open_item_detail(&mut self) {
+        match self.view {
+            View::Dns => {
+                let Some(d) = &self.dns else { return };
+                let Some(r) = self.dns_nav.selected(&d.records) else { return };
+                let ty = parse::type_cell(r);
+                let val = parse::value_cell(r);
+                let mut items = vec![
+                    Kv::new("Name", r.name.clone()).tone(Tone::Accent),
+                    Kv::new("Type", ty.clone()).tone(Tone::Ok),
+                    Kv::new("TTL", format!("{}s", r.ttl)),
+                ];
+                if let Some(srv) = &d.server {
+                    items.push(Kv::new("Resolver", srv.clone()));
+                }
+                for (idx, line) in wrap_px(&val, 224).into_iter().enumerate() {
+                    items.push(Kv::new(if idx == 0 { "Value" } else { "" }, line));
+                }
+                let toks = self.selected_tokens();
+                if !toks.is_empty() {
+                    items.push(Kv::new("Pivot", format!("{} token(s) — Enter/[7]", toks.len())).tone(Tone::Accent));
+                }
+                self.detail_heading = format!("{}  {}", r.name, ty);
+                self.detail_items = items;
+                self.detail_nav = ListNav::detail();
+                self.detail_nav.set_len(self.detail_items.len());
+                self.stack.push(Level::ItemDetail);
+            }
+            View::Mtr => {
+                let hops = self.mtr.hops();
+                let Some(h) = self.mtr_nav.selected(&hops) else { return };
+                let fmt = |v: Option<f32>| v.map(|x| format!("{x:.1} ms")).unwrap_or_else(|| "--".into());
+                let loss = h.loss_pct();
+                let loss_tone = if h.ip.is_none() || loss >= 100.0 {
+                    Tone::Bad
+                } else if loss > 0.0 {
+                    Tone::Warn
+                } else {
+                    Tone::Ok
+                };
+                let mut items = vec![
+                    Kv::new("Hop", format!("#{}", h.idx + 1)).tone(Tone::Accent),
+                    Kv::new("Host", h.name.clone().unwrap_or_else(|| "-".into())),
+                    Kv::new("IP", h.ip.clone().unwrap_or_else(|| "??? (no reply)".into())),
+                    Kv::new("Loss", format!("{loss:.0}%  ({} sent, {} recv)", h.sent, h.recv)).tone(loss_tone),
+                    Kv::new("Last", fmt((h.recv > 0).then(|| h.last_us as f32 / 1000.0))),
+                    Kv::new("Best", fmt((h.recv > 0).then(|| h.best_us as f32 / 1000.0))),
+                    Kv::new("Avg", fmt(h.avg_ms())),
+                    Kv::new("Worst", fmt(h.worst_ms())),
+                ];
+                let toks = self.selected_tokens();
+                if !toks.is_empty() {
+                    items.push(Kv::new("Pivot", "Enter / [7] Pivot").tone(Tone::Accent));
+                }
+                self.detail_heading = format!("Hop #{}  {}", h.idx + 1, h.host());
+                self.detail_items = items;
+                self.detail_nav = ListNav::detail();
+                self.detail_nav.set_len(self.detail_items.len());
+                self.stack.push(Level::ItemDetail);
+            }
+            View::Tls => self.open_pivot(),
+        }
+    }
+
+    fn current_nav(&mut self) -> &mut ListNav {
+        match self.level() {
+            Level::Picker => &mut self.picker.nav,
+            Level::ItemDetail => &mut self.detail_nav,
+            Level::Pivot => &mut self.pivot_nav,
+            Level::Results => match self.view {
+                View::Dns => &mut self.dns_nav,
+                View::Mtr => &mut self.mtr_nav,
+                View::Tls => &mut self.tls_nav,
+            },
+        }
+    }
+
+    fn save(&mut self, out: &mut Vec<Effect>) {
+        let Some(t) = self.target.as_ref() else {
+            self.toast("Nothing to export");
+            return;
+        };
+        let report = Report {
+            app: APP,
+            target: &t.value,
+            resolver: self.resolver_label(),
+            generated_at: cz_kit::system::rfc3339(self.now_unix),
+            dns: self.dns.as_ref(),
+            mtr: self.mtr.hops(),
+            http: &self.http,
+            tls: self.tls_started.then_some(&self.tls),
+        };
+        let json = serde_json::to_string_pretty(&report).unwrap_or_default();
+        let safe: String = t.value.chars().map(|c| if c.is_ascii_alphanumeric() || c == '.' || c == '-' { c } else { '_' }).collect();
+        out.push(Effect::Save { name: format!("{safe}_{}.json", cz_kit::system::stamp(self.now_unix)), json });
+    }
+
+    fn cycle_resolver(&mut self, out: &mut Vec<Effect>) {
+        self.resolver = (self.resolver + 1) % self.resolvers.len().max(1);
+        let label = self.resolver_label().to_string();
+        self.toast(format!("Resolver {label}"));
+        if self.target.is_some() && self.view == View::Dns && self.level() == Level::Results {
+            self.fetch_view(true, out);
+        }
+    }
+
+    fn cycle_view(&mut self, d: i32, out: &mut Vec<Effect>) {
+        self.view = self.view.step(d);
+        self.fetch_view(false, out);
+    }
+
+    /// Handle one key. Returns whether the screen may have changed.
+    pub fn key(&mut self, k: DeckKey, out: &mut Vec<Effect>) -> bool {
+        self.toast.clear();
+        match k {
+            DeckKey::Up => {
+                self.current_nav().up();
+            }
+            DeckKey::Down => {
+                self.current_nav().down();
+            }
+            DeckKey::PageUp => {
+                self.current_nav().page_up();
+            }
+            DeckKey::PageDown => {
+                self.current_nav().page_down();
+            }
+            DeckKey::Search => self.open_picker(Some(String::new()), out),
+            DeckKey::TypeChar(c) if self.level() == Level::Picker => {
+                self.open_picker(Some(c.to_string()), out);
+            }
+            DeckKey::Esc | DeckKey::Back => {
+                if !self.pop() && k == DeckKey::Esc {
+                    out.push(Effect::Quit);
+                }
+            }
+            DeckKey::Left | DeckKey::Right if self.level() == Level::Results => {
+                self.cycle_view(if k == DeckKey::Left { -1 } else { 1 }, out);
+            }
+            DeckKey::Enter => match self.level() {
+                Level::Picker => match self.picker.selected().cloned() {
+                    Some(t) => self.set_target(t, out),
+                    None => self.open_picker(Some(String::new()), out),
+                },
+                Level::Results => self.open_item_detail(),
+                Level::ItemDetail => self.open_pivot(),
+                Level::Pivot => self.query_selected_pivot(out),
+            },
+            DeckKey::Soft(n) => {
+                let keys = self.softkeys();
+                if !keys.get(n as usize).map(Softkey::usable).unwrap_or(false) {
+                    if keys.get(n as usize).map(|s| s.locked).unwrap_or(false) {
+                        self.toast("Stealth: probes locked");
+                    }
+                    return true;
+                }
+                self.soft(n, out);
+            }
+            _ => return false,
+        }
+        true
+    }
+
+    fn query_selected_pivot(&mut self, out: &mut Vec<Effect>) {
+        if let Some((kind, v)) = self.pivot_nav.selected(&self.pivot).cloned() {
+            if matches!(kind, Kind::Ip | Kind::Fqdn) {
+                self.set_target(Target::new(kind, v, APP, "pivot"), out);
+            } else {
+                out.push(Effect::Publish(vec![Target::new(kind, v, APP, "pivot")]));
+                self.toast("Sent to hub");
+            }
+        }
+    }
+
+    fn soft(&mut self, n: u8, out: &mut Vec<Effect>) {
+        match (self.level(), n) {
+            // Results: [4] Query | [5] Rslvr | [6] View | [7] Pivot | [8] Export
+            (Level::Results, 0) => self.open_picker(None, out),
+            (Level::Results, 1) => self.cycle_resolver(out),
+            (Level::Results, 2) => self.cycle_view(1, out),
+            (Level::Results, 3) => self.open_pivot(),
+            (Level::Results, 4) => self.save(out),
+
+            // Picker: [4] Back/Close | [5] Type | [6] Rslvr | [7] Clear | [8] Go
+            (Level::Picker, 0) => {
+                if !self.pop() {
+                    out.push(Effect::Quit);
+                }
+            }
+            (Level::Picker, 1) => self.open_picker(Some(String::new()), out),
+            (Level::Picker, 2) => self.cycle_resolver(out),
+            (Level::Picker, 3) => self.picker.set_filter(""),
+            (Level::Picker, 4) => {
+                if let Some(t) = self.picker.selected().cloned() {
+                    self.set_target(t, out);
+                }
+            }
+
+            // ItemDetail: [4] Back | [5] Query | [6] View | [7] Pivot | [8] Export
+            (Level::ItemDetail, 0) => {
+                self.pop();
+            }
+            (Level::ItemDetail, 1) => self.open_picker(None, out),
+            (Level::ItemDetail, 2) => {
+                self.pop();
+                self.cycle_view(1, out);
+            }
+            (Level::ItemDetail, 3) => self.open_pivot(),
+            (Level::ItemDetail, 4) => self.save(out),
+
+            // Pivot: [4] Back | [5] Query | [6] Rslvr | [7] ToHub | [8] Export
+            (Level::Pivot, 0) => {
+                self.pop();
+            }
+            (Level::Pivot, 1) => self.query_selected_pivot(out),
+            (Level::Pivot, 2) => self.cycle_resolver(out),
+            (Level::Pivot, 3) => {
+                if let Some((kind, v)) = self.pivot_nav.selected(&self.pivot).cloned() {
+                    out.push(Effect::Publish(vec![Target::new(kind, v, APP, self.view.name())]));
+                    self.toast("Sent to hub");
+                }
+            }
+            (Level::Pivot, 4) => self.save(out),
+            _ => {}
+        }
+    }
+
+    /// Text accepted from the Ctrl+K bar.
+    pub fn input_accepted(&mut self, text: &str, out: &mut Vec<Effect>) {
+        self.picker.set_filter("");
+        match self.picker.typed(text, APP) {
+            Some(mut t) => {
+                t.label = "query".into();
+                out.push(Effect::Publish(vec![t.clone()]));
+                self.set_target(t, out);
+            }
+            None if text.trim().is_empty() => {}
+            None => self.toast("Not an IP or hostname"),
+        }
+    }
+
+    /// Live filter while typing in the picker.
+    pub fn input_edited(&mut self, text: &str) {
+        if self.level() == Level::Picker {
+            self.picker.set_filter(text);
+        }
+    }
+
+    pub fn input_cancelled(&mut self) {
+        self.picker.set_filter("");
+    }
+
+    /// Apply a result. Stale generations are ignored.
+    pub fn apply(&mut self, m: Msg) {
+        match m {
+            Msg::Dns { gen, result } if gen == self.dns_gen => {
+                self.dns_busy = false;
+                self.dns_err = result.error.clone();
+                self.dns_nav.set_len(result.records.len());
+                self.dns = Some(result);
+            }
+            Msg::DnsFailed { gen, error } if gen == self.dns_gen => {
+                self.dns_busy = false;
+                self.dns_err = Some(error);
+            }
+            Msg::MtrLines { gen, lines } if gen == self.mtr_gen => {
+                for l in &lines {
+                    self.mtr.feed(l);
+                }
+                self.mtr_nav.set_len(self.mtr.hops().len());
+            }
+            Msg::MtrDone { gen, error } if gen == self.mtr_gen => {
+                self.mtr_running = false;
+                if self.mtr.hops().is_empty() {
+                    self.mtr_err = error.or(Some("mtr: no hops".into()));
+                }
+            }
+            Msg::Http { gen, chain, error } if gen == self.tls_gen => {
+                self.http = chain;
+                if let Some(e) = error {
+                    self.tls_errs.push(e);
+                }
+                self.tls_done_part();
+            }
+            Msg::TlsSession { gen, text } if gen == self.tls_gen => {
+                parse::parse_openssl_brief(&text, &mut self.tls);
+                self.tls_done_part();
+            }
+            Msg::X509 { gen, text } if gen == self.tls_gen => {
+                parse::parse_x509(&text, &mut self.tls);
+                self.tls_done_part();
+            }
+            Msg::TlsPartFailed { gen, error } if gen == self.tls_gen => {
+                self.tls_errs.push(error);
+                self.tls_done_part();
+            }
+            Msg::Saved(r) => match r {
+                Ok(path) => self.toast(format!("Saved {}", path.rsplit('/').next().unwrap_or(&path))),
+                Err(e) => self.toast(format!("Save failed: {e}")),
+            },
+            _ => {}
+        }
+    }
+
+    fn tls_done_part(&mut self) {
+        self.tls_pending = self.tls_pending.saturating_sub(1);
+        let n = self.tls_items().len();
+        self.tls_nav.set_len(n);
+    }
+
+    /// Brief softkey contract on Results:
+    /// `[4] Query | [5] Rslvr | [6] View | [7] Pivot | [8] Export`.
+    pub fn softkeys(&self) -> Vec<Softkey> {
+        let has = self.target.is_some();
+        match self.level() {
+            Level::Results => vec![
+                Softkey::probe("Query", self.stealth),
+                Softkey::new("Rslvr"),
+                Softkey::new("View"),
+                Softkey::new("Pivot").enabled(has),
+                Softkey::new("Export").enabled(has),
+            ],
+            Level::Picker => vec![
+                Softkey::close(self.stack.len() > 1),
+                Softkey::new("Type"),
+                Softkey::new("Rslvr"),
+                Softkey::new("Clear").enabled(!self.picker.filter.is_empty()),
+                Softkey::probe("Go", self.stealth).enabled(self.picker.selected().is_some()),
+            ],
+            Level::ItemDetail => vec![
+                Softkey::close(true),
+                Softkey::probe("Query", self.stealth),
+                Softkey::new("View"),
+                Softkey::new("Pivot").enabled(!self.selected_tokens().is_empty()),
+                Softkey::new("Export").enabled(has),
+            ],
+            Level::Pivot => vec![
+                Softkey::close(true),
+                Softkey::probe("Query", self.stealth),
+                Softkey::new("Rslvr"),
+                Softkey::new("ToHub"),
+                Softkey::new("Export").enabled(has),
+            ],
+        }
+    }
+
+    fn tls_items(&self) -> Vec<Kv> {
+        let mut v = Vec::new();
+        for e in &self.tls_errs {
+            v.push(Kv::new("Error", e.clone()).tone(Tone::Bad));
+        }
+        if !self.http.is_empty() {
+            let last = self.http.last().map(|r| r.status).unwrap_or(0);
+            let tone = match last {
+                200..=299 => Tone::Ok,
+                300..=399 => Tone::Warn,
+                _ => Tone::Bad,
+            };
+            v.push(Kv::new("Status", parse::status_chain(&self.http)).tone(tone));
+            for r in &self.http {
+                if let Some(loc) = r.header("location") {
+                    v.push(Kv::new(format!("{} →", r.status), loc));
+                }
+            }
+            let fin = self.http.last().unwrap();
+            if let Some(s) = fin.header("server") {
+                v.push(Kv::new("Server", s));
+            }
+            for (key, h) in [
+                ("HSTS", "strict-transport-security"),
+                ("CSP", "content-security-policy"),
+                ("X-Frame", "x-frame-options"),
+                ("X-CType", "x-content-type-options"),
+                ("Referrer", "referrer-policy"),
+            ] {
+                match fin.header(h) {
+                    Some(val) => v.push(Kv::new(key, val).tone(Tone::Ok)),
+                    None => v.push(Kv::new(key, "missing").tone(Tone::Warn)),
+                }
+            }
+        }
+        let t = &self.tls;
+        if let Some(p) = &t.protocol {
+            let tone = if p == "TLSv1.3" || p == "TLSv1.2" { Tone::Ok } else { Tone::Bad };
+            v.push(Kv::new("TLS", p.clone()).tone(tone));
+        }
+        if let Some(c) = &t.cipher {
+            v.push(Kv::new("Cipher", c.clone()));
+        }
+        if let Some(g) = &t.group {
+            v.push(Kv::new("Group", g.clone()));
+        }
+        if let Some(x) = &t.verification {
+            v.push(Kv::new("Verify", x.clone()).tone(if x == "OK" { Tone::Ok } else { Tone::Bad }));
+        }
+        if let Some(s) = &t.subject {
+            v.push(Kv::new("Subject", parse::common_name(s)));
+        }
+        if let Some(s) = &t.issuer {
+            v.push(Kv::new("Issuer", parse::common_name(s)));
+        }
+        if let Some(na) = &t.not_after {
+            let (text, tone) = match parse::days_left(na, self.now_unix) {
+                Some(d) if d < 0 => (format!("EXPIRED {}d ago", -d), Tone::Bad),
+                Some(d) if d < 14 => (format!("in {d} days"), Tone::Bad),
+                Some(d) if d < 30 => (format!("in {d} days"), Tone::Warn),
+                Some(d) => (format!("in {d} days"), Tone::Ok),
+                None => (na.clone(), Tone::Fg),
+            };
+            v.push(Kv::new(
+                "Expires",
+                format!(
+                    "{text}  {}",
+                    na.split_whitespace().take(4).filter(|p| !p.contains(':')).collect::<Vec<_>>().join(" ")
+                ),
+            )
+            .tone(tone));
+        }
+        for (i, s) in t.sans.iter().enumerate() {
+            v.push(Kv::new(if i == 0 { format!("SAN ({})", t.sans.len()) } else { String::new() }, s.clone()));
+        }
+        v
+    }
+
+    fn chips(&self) -> Vec<Chip> {
+        if self.stealth {
+            vec![Chip::new("[STEALTH]", Tone::Warn)]
+        } else if self.busy() {
+            vec![Chip::new("[ACTIVE]", Tone::Warn)]
+        } else {
+            vec![Chip::new("[PASSIVE]", Tone::Ok)]
+        }
+    }
+
+    const DNS_COLS: &'static [Col] =
+        &[("Name", 6, 98, false), ("Type", 108, 38, false), ("Value", 150, 122, false), ("TTL", 276, 32, true)];
+    const MTR_COLS: &'static [Col] = &[
+        ("#", 6, 18, true),
+        ("Host / IP", 28, 136, false),
+        ("Loss", 168, 34, true),
+        ("Avg", 206, 48, true),
+        ("Avg|Wst", 262, 44, false),
+    ];
+    const PIVOT_COLS: &'static [Col] = &[("Token", 6, 236, false), ("Kind", 248, 56, false)];
+
+    pub fn render(&self) -> Screen {
+        let target = self.target.as_ref().map(|t| t.value.as_str()).unwrap_or("");
+        let (title, body, progress) = match self.level() {
+            Level::Picker => {
+                let empty = if self.picker.filter.is_empty() {
+                    "No targets: [5] Type or Ctrl+K"
+                } else {
+                    "Enter: query typed target"
+                };
+                let mut t = Table::windowed(TargetPicker::COLUMNS, &self.picker.nav, |_| Row::default())
+                    .header(format!("Resolver: {}   [5] Type / Ctrl+K", self.resolver_label()))
+                    .empty(empty);
+                t.rows = self.picker.visible_rows();
+                ("Pick target".to_string(), Body::Table(t), String::new())
+            }
+            Level::ItemDetail => {
+                let d = Detail::windowed(&self.detail_heading, &self.detail_nav, &self.detail_items);
+                (format!("{} Detail", self.view.name()), Body::Detail(d), String::new())
+            }
+            Level::Pivot => {
+                let t = Table::windowed(Self::PIVOT_COLS, &self.pivot_nav, |i| {
+                    let (k, v) = &self.pivot[i];
+                    Row::new([fit_px(v, 236), k.as_str().to_string()])
+                })
+                .header("Enter/[5] Query   [7] ToHub");
+                ("Pivot".to_string(), Body::Table(t), String::new())
+            }
+            Level::Results => match self.view {
+                View::Dns => (format!("DNS {target}"), Body::Table(self.dns_table(target)), String::new()),
+                View::Mtr => {
+                    let p = if self.mtr_running { format!("{}/5", self.mtr.cycles().min(5)) } else { String::new() };
+                    (format!("MTR {target}"), Body::Table(self.mtr_table(target)), p)
+                }
+                View::Tls => {
+                    let items = self.tls_items();
+                    let heading = if self.http.is_empty() {
+                        format!("{target}:443")
+                    } else {
+                        format!("{target}:443  {}", parse::status_chain(&self.http))
+                    };
+                    let empty = if self.tls_pending > 0 { format!("Connecting to {target}:443…") } else { "No TLS/HTTP data".into() };
+                    let d = Detail::windowed(heading, &self.tls_nav, &items).empty(empty);
+                    (format!("TLS {target}"), Body::Detail(d), String::new())
+                }
+            },
+        };
+        Screen {
+            title,
+            chips: self.chips(),
+            softkeys: self.softkeys(),
+            busy: self.busy(),
+            progress,
+            toast: self.toast.clone(),
+            body,
+        }
+    }
+
+    fn dns_table(&self, target: &str) -> Table {
+        let res = self.resolver_label();
+        let Some(d) = &self.dns else {
+            let empty = if self.dns_busy {
+                format!("Querying {target} @{res}…")
+            } else if let Some(e) = &self.dns_err {
+                e.clone()
+            } else {
+                "[4] Query to pick a target".into()
+            };
+            return Table::windowed(Self::DNS_COLS, &self.dns_nav, |_| Row::default()).empty(empty);
+        };
+        let server = d.server.clone().unwrap_or_else(|| res.to_string());
+        let ms = d.latency_ms().map(|m| format!("{m}ms")).unwrap_or_default();
+        let header = format!("@{server}  {ms}  {}  {} rr  (Enter: detail)", d.status(), d.records.len());
+        let empty = match (&d.error, d.status()) {
+            (Some(e), _) => format!("dig: {e}"),
+            (None, "NXDOMAIN") => format!("NXDOMAIN: {target}"),
+            (None, s) if !s.is_empty() && s != "NOERROR" => format!("{s}: {target}"),
+            _ => "No records".into(),
+        };
+        Table::windowed(Self::DNS_COLS, &self.dns_nav, |i| {
+            let r = &d.records[i];
+            let value = parse::value_cell(r);
+            let row = Row::new([
+                fit_px(&r.name, 98),
+                fit_px(&parse::type_cell(r), 38),
+                fit_px(&value, 122),
+                fit_px(&r.ttl.to_string(), 32),
+            ]);
+            if self.busy() && self.dns_busy {
+                row.tone(Tone::Dim)
+            } else {
+                row
+            }
+        })
+        .header(header)
+        .empty(empty)
+    }
+
+    fn mtr_table(&self, target: &str) -> Table {
+        let hops = self.mtr.hops();
+        let max = hops.iter().filter_map(Hop::worst_ms).fold(1.0f32, f32::max);
+        let empty = match &self.mtr_err {
+            Some(e) => e.clone(),
+            None if self.mtr_running => format!("Tracing {target}…"),
+            None => "No path yet".into(),
+        };
+        Table::windowed(Self::MTR_COLS, &self.mtr_nav, |i| {
+            let h = &hops[i];
+            let loss = h.loss_pct();
+            let avg = h.avg_ms().map(|a| format!("{a:.1}ms")).unwrap_or_else(|| "--".into());
+            let row = Row::new([
+                (h.idx + 1).to_string(),
+                fit_px(h.host(), 136),
+                format!("{loss:.0}%"),
+                fit_px(&avg, 48),
+                String::new(),
+            ])
+            .bars(h.avg_ms().unwrap_or(0.0) / max, h.worst_ms().unwrap_or(0.0) / max);
+            if h.ip.is_none() || loss >= 100.0 {
+                row.tone(Tone::Bad)
+            } else if loss > 0.0 {
+                row.tone(Tone::Warn)
+            } else {
+                row
+            }
+        })
+        .bar(264, 42)
+        .empty(empty)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use cz_runner::fixture::read_fixture;
+
+    fn fx(name: &str) -> String {
+        read_fixture(&format!("lookglass/{name}")).unwrap()
+    }
+
+    fn model() -> Model {
+        let mut m = Model::new(resolvers(Some("192.168.1.1".into())), false, 1_796_342_400);
+        let mut f = HubFile::default();
+        f.push_front([
+            Target::new(Kind::Cidr, "10.0.20.0/24", "cz-jack", "VLAN 20"),
+            Target::new(Kind::Fqdn, "kali.org", "cz-pktlens", "DNS"),
+        ]);
+        m.refresh_hub(&f);
+        m
+    }
+
+    fn press(m: &mut Model, k: DeckKey) -> Vec<Effect> {
+        let mut out = Vec::new();
+        m.key(k, &mut out);
+        out
+    }
+
+    #[test]
+    fn lan_resolver_skips_stub() {
+        assert_eq!(lan_resolver("nameserver 127.0.0.53\nnameserver 10.0.20.1\n").as_deref(), Some("10.0.20.1"));
+        assert_eq!(lan_resolver("# x\n"), None);
+        assert_eq!(resolvers(None).len(), 3);
+    }
+
+    #[test]
+    fn picker_to_dns_detail_and_pivot() {
+        let mut m = model();
+        assert_eq!(m.level(), Level::Picker);
+        // CIDRs are filtered out of lookglass's picker.
+        assert_eq!(m.picker.shown().len(), 1);
+        let fx_ = press(&mut m, DeckKey::Enter);
+        let gen = match &fx_[..] {
+            [Effect::Dig { gen, target, server: None }] if target == "kali.org" => *gen,
+            other => panic!("{other:?}"),
+        };
+        assert!(m.render().busy);
+        m.apply(Msg::Dns { gen, result: parse::parse_dig(&fx("dig_kali.org.txt")) });
+        let s = m.render();
+        assert_eq!(s.title, "DNS kali.org");
+        // Exact brief softkeys: [4] Query | [5] Rslvr | [6] View | [7] Pivot | [8] Export.
+        let labels: Vec<&str> = s.softkeys.iter().map(|k| k.label.as_str()).collect();
+        assert_eq!(labels, ["Query", "Rslvr", "View", "Pivot", "Export"]);
+        let t = s.table().unwrap();
+        assert!(t.header.starts_with("@1.1.1.1"), "{}", t.header);
+        assert_eq!(t.rows.len(), 5);
+        assert_eq!(t.total, 16);
+
+        // Long TXT values are shown completely in the Enter detail drilldown.
+        for _ in 0..14 {
+            press(&mut m, DeckKey::Down);
+        }
+        assert!(press(&mut m, DeckKey::Enter).is_empty());
+        assert_eq!(m.level(), Level::ItemDetail);
+        assert!(m.render().text().contains("v=spf1"), "{}", m.render().text());
+        press(&mut m, DeckKey::Back);
+        assert_eq!(m.level(), Level::Results);
+
+        // Back to an A record, [7] Pivot opens the pivot sheet directly.
+        for _ in 0..20 {
+            press(&mut m, DeckKey::Up);
+        }
+        assert!(press(&mut m, DeckKey::Soft(3)).is_empty());
+        assert_eq!(m.level(), Level::Pivot);
+        let s = m.render();
+        assert!(s.text().contains("104.18."), "{}", s.text());
+        // [7] in the pivot sheet publishes the token.
+        press(&mut m, DeckKey::Down);
+        let out = press(&mut m, DeckKey::Soft(3));
+        assert!(matches!(&out[..], [Effect::Publish(t)] if t[0].kind == Kind::Ip && t[0].source == APP));
+        // Enter queries it.
+        let out = press(&mut m, DeckKey::Enter);
+        assert!(matches!(&out[..], [Effect::Dig { target, .. }] if target.starts_with("104.18.")));
+        assert_eq!(m.stack, vec![Level::Results]);
+    }
+
+    #[test]
+    fn views_cycle_via_softkey_6_and_arrows() {
+        let mut m = model();
+        let mut out = Vec::new();
+        m.set_target(Target::new(Kind::Fqdn, "kali.org", "x", ""), &mut out);
+        let Effect::Dig { gen, .. } = out[0].clone() else { panic!() };
+        m.apply(Msg::Dns { gen, result: parse::parse_dig(&fx("dig_kali.org.txt")) });
+        // [6] View cycles DNS -> MTR!
+        let out = press(&mut m, DeckKey::Soft(2));
+        let gen = match &out[..] {
+            [Effect::Mtr { gen, .. }] => *gen,
+            o => panic!("{o:?}"),
+        };
+        let lines: Vec<String> = fx("mtr_raw_kali.org.txt").lines().map(String::from).collect();
+        m.apply(Msg::MtrLines { gen, lines });
+        let s = m.render();
+        assert_eq!(s.title, "MTR kali.org");
+        assert_eq!(s.progress, "3/5");
+        let t = s.table().unwrap();
+        assert_eq!(t.rows.len(), 5, "MTR shows 5 hops per viewport");
+        assert_eq!(t.total, 9);
+        assert!(t.rows[0].cells[1].contains("_gateway"));
+        assert!(t.rows.iter().all(|r| (0.0..=1.0).contains(&r.bar) && (0.0..=1.0).contains(&r.bar2)));
+        m.apply(Msg::MtrDone { gen, error: None });
+        assert!(m.render().progress.is_empty());
+
+        let out = press(&mut m, DeckKey::Right);
+        let gen = match &out[..] {
+            [Effect::Tls { gen, target }] if target == "kali.org" => *gen,
+            o => panic!("{o:?}"),
+        };
+        m.apply(Msg::Http { gen, chain: parse::parse_curl_head(&fx("curl_head_kali.org.txt")), error: None });
+        m.apply(Msg::TlsSession { gen, text: fx("openssl_kali.org.txt") });
+        m.apply(Msg::X509 { gen, text: fx("openssl_x509_kali.org.txt") });
+        let s = m.render();
+        let text = s.text();
+        assert!(!s.busy);
+        assert!(text.contains("Status: 301 → 200"), "{text}");
+        assert!(text.contains("HSTS: max-age=2592000"), "{text}");
+        assert!(text.contains("CSP: missing"), "{text}");
+        for _ in 0..30 {
+            press(&mut m, DeckKey::Down);
+        }
+        let text = m.render().text();
+        assert!(text.contains("Expires: in 65 days  Feb 7 2027"), "{text}");
+        assert!(text.contains("*.kali.org"), "{text}");
+
+        // Cycling back to DNS does not re-query (already fetched).
+        assert!(press(&mut m, DeckKey::Soft(2)).is_empty());
+        assert_eq!(m.view, View::Dns);
+    }
+
+    #[test]
+    fn resolver_cycle_requeries_dns() {
+        let mut m = model();
+        let mut out = Vec::new();
+        m.set_target(Target::new(Kind::Fqdn, "kali.org", "x", ""), &mut out);
+        // [5] Rslvr is slot 1.
+        let out = press(&mut m, DeckKey::Soft(1));
+        assert!(matches!(&out[..], [Effect::Dig { server: Some(s), .. }] if s == "192.168.1.1"));
+        assert_eq!(m.render().toast, "Resolver LAN DHCP");
+        let out = press(&mut m, DeckKey::Soft(1));
+        assert!(matches!(&out[..], [Effect::Dig { server: Some(s), .. }] if s == "1.1.1.1"));
+    }
+
+    #[test]
+    fn stale_results_are_ignored() {
+        let mut m = model();
+        let mut out = Vec::new();
+        m.set_target(Target::new(Kind::Fqdn, "kali.org", "x", ""), &mut out);
+        m.apply(Msg::Dns { gen: 999, result: parse::parse_dig(&fx("dig_kali.org.txt")) });
+        assert!(m.render().table().unwrap().rows.is_empty());
+    }
+
+    #[test]
+    fn nxdomain_is_shown() {
+        let mut m = model();
+        let mut out = Vec::new();
+        m.set_target(Target::new(Kind::Fqdn, "cz-deck.invalid", "x", ""), &mut out);
+        let Effect::Dig { gen, .. } = out[0].clone() else { panic!() };
+        m.apply(Msg::Dns { gen, result: parse::parse_dig(&fx("dig_cz-deck.invalid.txt")) });
+        let t = m.render();
+        assert!(t.text().contains("NXDOMAIN: cz-deck.invalid"), "{}", t.text());
+    }
+
+    #[test]
+    fn stealth_locks_probes() {
+        let mut m = Model::new(resolvers(None), true, 0);
+        let mut out = Vec::new();
+        m.set_target(Target::new(Kind::Fqdn, "kali.org", "x", ""), &mut out);
+        assert!(out.is_empty(), "no packets under stealth: {out:?}");
+        let s = m.render();
+        assert!(s.softkeys[0].locked);
+        assert_eq!(s.chips[0].text, "[STEALTH]");
+        assert!(press(&mut m, DeckKey::Soft(0)).is_empty());
+        assert_eq!(m.level(), Level::Results);
+        assert_eq!(m.render().toast, "Stealth: probes locked");
+        assert!(press(&mut m, DeckKey::Right).is_empty());
+    }
+
+    #[test]
+    fn typed_input_and_exit() {
+        let mut m = model();
+        let out = press(&mut m, DeckKey::Search);
+        assert!(matches!(&out[..], [Effect::FocusInput { .. }]));
+        let out = press(&mut m, DeckKey::TypeChar('1'));
+        assert!(matches!(&out[..], [Effect::FocusInput { initial, .. }] if initial == "1"));
+        let mut out = Vec::new();
+        m.input_accepted("example.com", &mut out);
+        assert!(matches!(&out[0], Effect::Publish(t) if t[0].value == "example.com"));
+        assert!(matches!(&out[1], Effect::Dig { target, .. } if target == "example.com"));
+        let mut out = Vec::new();
+        m.input_accepted("not a target!", &mut out);
+        assert!(out.is_empty());
+        // Results is root now: Backspace stays, Esc quits.
+        assert!(press(&mut m, DeckKey::Back).is_empty());
+        assert_eq!(press(&mut m, DeckKey::Esc), vec![Effect::Quit]);
+    }
+
+    #[test]
+    fn save_report() {
+        let mut m = model();
+        let mut out = Vec::new();
+        m.set_target(Target::new(Kind::Fqdn, "kali.org", "x", ""), &mut out);
+        let Effect::Dig { gen, .. } = out[0].clone() else { panic!() };
+        m.apply(Msg::Dns { gen, result: parse::parse_dig(&fx("dig_kali.org.txt")) });
+        let out = press(&mut m, DeckKey::Soft(4));
+        let [Effect::Save { name, json }] = &out[..] else { panic!("{out:?}") };
+        assert!(name.starts_with("kali.org_20261204-") && name.ends_with(".json"), "{name}");
+        let v: serde_json::Value = serde_json::from_str(json).unwrap();
+        assert_eq!(v["target"], "kali.org");
+        assert_eq!(v["dns"]["records"].as_array().unwrap().len(), 16);
+    }
+}
