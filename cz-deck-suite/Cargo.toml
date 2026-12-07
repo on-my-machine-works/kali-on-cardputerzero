@@ -12,6 +12,7 @@ members = [
     "apps/cz-lookglass",
     "apps/cz-jack",
     "apps/cz-netmap",
+    "apps/cz-pktlens",
 ]
 
 [workspace.package]

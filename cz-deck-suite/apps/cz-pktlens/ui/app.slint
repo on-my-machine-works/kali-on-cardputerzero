@@ -1,0 +1,21 @@
+// cz-pktlens: four live lenses over passive capture. The body is a DeckBody
+// filled from Rust; Top Talkers adds a 1px-per-second RX/TX sparkline in the
+// right part of the 12px header line (the header text stays left of it).
+import { DeckScaffold, DeckBody, DeckSpark, DeckTheme, DeckChrome, DeckView, FlipperTheme, PanelStatus } from "@cz-kit/kit.slint";
+export { FlipperTheme, PanelStatus, DeckChrome, DeckView }
+
+export component AppWindow inherits DeckScaffold {
+    in property <bool> show-spark;
+    in property <[float]> spark-rx;
+    in property <[float]> spark-tx;
+
+    DeckBody { }
+    if root.show-spark: DeckSpark {
+        x: 200px;
+        y: 1px;
+        width: 116px;
+        height: 10px;
+        values: root.spark-rx;
+        values2: root.spark-tx;
+    }
+}
