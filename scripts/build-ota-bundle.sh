@@ -348,7 +348,7 @@ mkdir -p "$PAYLOAD/opt/rpi-libcamera"
 for cdeb in "$CAM_CACHE_DIR/"*.deb; do
     [[ -f "$cdeb" ]] && dpkg-deb -x "$cdeb" "$PAYLOAD/opt/rpi-libcamera"
 done
-rm -rf "$PAYLOAD/opt/rpi-libcamera/usr/share/doc" "$PAYLOAD/opt/rpi-libcamera/usr/share/lintian"
+rm -rf "$PAYLOAD/opt/rpi-libcamera/usr/share/doc" "$PAYLOAD/opt/rpi-libcamera/usr/share/lintian" "$PAYLOAD/opt/rpi-libcamera/usr/share/locale"
 
 CAM_UNPACK="$STAGE_TMP/cam-app-unpack"
 mkdir -p "$CAM_UNPACK"
@@ -371,21 +371,34 @@ SHIM_STAGE="$STAGE_TMP/cz-rpi-libcamera-shim"
 mkdir -p "$SHIM_STAGE/DEBIAN" "$SHIM_STAGE/usr/share/doc/cz-rpi-libcamera"
 cat > "$SHIM_STAGE/DEBIAN/control" <<SHIMEOF
 Package: cz-rpi-libcamera
-Version: ${SONAME_VER}-2
+Version: ${SONAME_VER}-3
 Section: libs
 Priority: optional
 Architecture: arm64
 Maintainer: Kali Cyberdeck Edition <noreply@kali.org>
 Depends: libc6, libdw1t64, libgcc-s1, libgnutls30t64, liblttng-ust1t64, libstdc++6, libudev1, libyaml-0-2
-Provides: libcamera${ABI_XY} (= ${SONAME_VER}), libcamera0.8 (= 0.8.0), libcamera0.7 (= 0.7.2), libcamera-ipa (= ${SONAME_VER})
-Description: Isolated Raspberry Pi libcamera runtime virtual provider
- Satisfies M5 CameraApp libcamera0.x dpkg dependencies via /opt/rpi-libcamera
- without conflicting with Kali Rolling system Boost, Abseil, or libcamera packages.
+Provides: libcamera${ABI_XY} (= ${SONAME_VER}), libcamera0.8 (= 0.8.0), libcamera0.7 (= 0.7.2), libcamera-ipa (= ${SONAME_VER}), librpicam-app1 (= 1.15.0), rpicam-apps-core (= 1.15.0), rpicam-apps-lite (= 1.15.0), libcamera-apps-lite (= 1.15.0)
+Description: Isolated Raspberry Pi libcamera & rpicam-apps runtime virtual provider
+ Satisfies M5 CameraApp and rpicam-apps-lite dpkg dependencies via /opt/rpi-libcamera
+ without conflicting with Kali Rolling system Boost, Abseil, FFmpeg, or libcamera packages.
 SHIMEOF
 printf 'Isolated Raspberry Pi libcamera runtime (/opt/rpi-libcamera).\n' > "$SHIM_STAGE/usr/share/doc/cz-rpi-libcamera/README"
 dpkg-deb --root-owner-group -Zxz --build "$SHIM_STAGE" "$PAYLOAD/usr/share/czctl/ota-tools/cz-rpi-libcamera.deb" >/dev/null
 
 install -m 755 "$REPO_ROOT/scripts/camera_app.wrapper" "$PAYLOAD/usr/bin/camera_app"
+if [[ -x "$PAYLOAD/opt/rpi-libcamera/usr/bin/rpicam-hello" ]]; then
+    install -m 755 "$REPO_ROOT/scripts/rpicam.wrapper" "$PAYLOAD/usr/bin/rpicam-hello"
+    for rctool in still vid jpeg raw detect; do
+        ln -sfn rpicam-hello "$PAYLOAD/usr/bin/rpicam-$rctool"
+    done
+    for rctool in hello still vid jpeg raw detect; do
+        ln -sfn "rpicam-$rctool" "$PAYLOAD/usr/bin/libcamera-$rctool"
+    done
+    install -d -m 755 "$PAYLOAD/usr/lib/aarch64-linux-gnu" "$PAYLOAD/usr/share"
+    ln -sfn /opt/rpi-libcamera/usr/lib/aarch64-linux-gnu/rpicam-apps-preview "$PAYLOAD/usr/lib/aarch64-linux-gnu/rpicam-apps-preview"
+    ln -sfn /opt/rpi-libcamera/usr/lib/aarch64-linux-gnu/rpicam-apps-postproc "$PAYLOAD/usr/lib/aarch64-linux-gnu/rpicam-apps-postproc"
+    ln -sfn /opt/rpi-libcamera/usr/share/rpi-camera-assets "$PAYLOAD/usr/share/rpi-camera-assets"
+fi
 
 cat > "$PAYLOAD/usr/share/czctl/ota-tools/postinstall.sh" <<'POSTEOF'
 #!/usr/bin/env bash
@@ -447,6 +460,11 @@ exec /usr/lib/cz-kali/camera_app.real "$@"
 WRAPEOF
         chmod 755 /usr/bin/camera_app
     fi
+fi
+if [[ -d /opt/rpi-libcamera/usr/lib/aarch64-linux-gnu/rpicam-apps-preview ]]; then
+    ln -sfn /opt/rpi-libcamera/usr/lib/aarch64-linux-gnu/rpicam-apps-preview /usr/lib/aarch64-linux-gnu/rpicam-apps-preview
+    ln -sfn /opt/rpi-libcamera/usr/lib/aarch64-linux-gnu/rpicam-apps-postproc /usr/lib/aarch64-linux-gnu/rpicam-apps-postproc
+    ln -sfn /opt/rpi-libcamera/usr/share/rpi-camera-assets /usr/share/rpi-camera-assets
 fi
 
 # Remove retired standalone app binaries, superseded C tools, and unused Btrfs helpers from pre-slimming installs

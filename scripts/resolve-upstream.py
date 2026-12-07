@@ -46,11 +46,14 @@ RPI_BSP_PKGS = [
 CAMERA_TRANSITIVE_PREFIXES = (
     "libcamera",
     "libpisp",
+    "librpicam-app",
+    "rpicam-apps-core",
     "libtensorflow-lite",
     "libboost-",
     "libabsl",
     "libcpuinfo",
     "libfarmhash",
+    "libexif",
 )
 
 # Known SHA-256 digests for Raspberry Pi pool packages pruned from Packages.xz when
@@ -429,6 +432,11 @@ def resolve_camera_runtime_debs(root_pkg: str, rpi_pkgs: dict[str, dict], deb_pk
 
     selected: dict[str, dict] = {}
     queue = [root_pkg, "libcamera-ipa"]
+    # Bundle official Raspberry Pi CLI camera tools (rpicam-hello/still/vid/jpeg/raw)
+    # whenever their rpicam-apps-core build matches root_pkg's libcamera0.x ABI.
+    rpicam_core = rpi_pkgs.get("rpicam-apps-core")
+    if rpicam_core and re.search(rf"\b{re.escape(root_pkg)}\b", rpicam_core.get("Depends", "")):
+        queue.extend(["rpicam-apps-core", "librpicam-app1"])
     while queue:
         pkg = queue.pop(0)
         if pkg in selected:

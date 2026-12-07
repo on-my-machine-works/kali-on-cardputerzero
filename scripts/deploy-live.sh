@@ -170,22 +170,23 @@ SHIM_STAGE="$TMP_BUNDLE/cz-rpi-libcamera-shim"
 mkdir -p "$SHIM_STAGE/DEBIAN" "$SHIM_STAGE/usr/share/doc/cz-rpi-libcamera"
 cat > "$SHIM_STAGE/DEBIAN/control" <<SHIMEOF
 Package: cz-rpi-libcamera
-Version: ${SONAME_VER}-2
+Version: ${SONAME_VER}-3
 Section: libs
 Priority: optional
 Architecture: arm64
 Maintainer: Kali Cyberdeck Edition <noreply@kali.org>
 Depends: libc6, libdw1t64, libgcc-s1, libgnutls30t64, liblttng-ust1t64, libstdc++6, libudev1, libyaml-0-2
-Provides: libcamera${ABI_XY} (= ${SONAME_VER}), libcamera0.8 (= 0.8.0), libcamera0.7 (= 0.7.2), libcamera-ipa (= ${SONAME_VER})
-Description: Isolated Raspberry Pi libcamera runtime virtual provider
- Satisfies M5 CameraApp libcamera0.x dpkg dependencies via /opt/rpi-libcamera
- without conflicting with Kali Rolling system Boost, Abseil, or libcamera packages.
+Provides: libcamera${ABI_XY} (= ${SONAME_VER}), libcamera0.8 (= 0.8.0), libcamera0.7 (= 0.7.2), libcamera-ipa (= ${SONAME_VER}), librpicam-app1 (= 1.15.0), rpicam-apps-core (= 1.15.0), rpicam-apps-lite (= 1.15.0), libcamera-apps-lite (= 1.15.0)
+Description: Isolated Raspberry Pi libcamera & rpicam-apps runtime virtual provider
+ Satisfies M5 CameraApp and rpicam-apps-lite dpkg dependencies via /opt/rpi-libcamera
+ without conflicting with Kali Rolling system Boost, Abseil, FFmpeg, or libcamera packages.
 SHIMEOF
 printf 'Isolated Raspberry Pi libcamera runtime (/opt/rpi-libcamera).\n' > "$SHIM_STAGE/usr/share/doc/cz-rpi-libcamera/README"
 dpkg-deb --root-owner-group -Zxz --build "$SHIM_STAGE" "$TMP_BUNDLE/camera-debs/cz-rpi-libcamera.deb" >/dev/null
 rm -rf "$SHIM_STAGE"
 
 cp -a "$REPO_ROOT/scripts/camera_app.wrapper" "$TMP_BUNDLE/camera-debs/camera_app.wrapper"
+cp -a "$REPO_ROOT/scripts/rpicam.wrapper" "$TMP_BUNDLE/camera-debs/rpicam.wrapper"
 
 cat > "$TMP_BUNDLE/_deploy_remote.sh" <<REMOTE
 #!/usr/bin/env bash
@@ -460,7 +461,7 @@ if [[ -d camera-debs/runtime ]]; then
     for d in camera-debs/runtime/*.deb; do
         [[ -f "\$d" ]] && dpkg-deb -x "\$d" /opt/rpi-libcamera
     done
-    rm -rf /opt/rpi-libcamera/usr/share/doc /opt/rpi-libcamera/usr/share/lintian
+    rm -rf /opt/rpi-libcamera/usr/share/doc /opt/rpi-libcamera/usr/share/lintian /opt/rpi-libcamera/usr/share/locale
     if [[ -f camera-debs/cz-rpi-libcamera.deb ]]; then
         DEBIAN_FRONTEND=noninteractive dpkg -i camera-debs/cz-rpi-libcamera.deb >/dev/null
     fi
@@ -474,6 +475,18 @@ if [[ -d camera-debs/runtime ]]; then
         DEBIAN_FRONTEND=noninteractive dpkg -i --force-overwrite camera-debs/camera-app.deb >/dev/null
     fi
     install -m 755 camera-debs/camera_app.wrapper /usr/bin/camera_app
+    if [[ -x /opt/rpi-libcamera/usr/bin/rpicam-hello && -f camera-debs/rpicam.wrapper ]]; then
+        install -m 755 camera-debs/rpicam.wrapper /usr/bin/rpicam-hello
+        for rctool in still vid jpeg raw detect; do
+            ln -sfn rpicam-hello "/usr/bin/rpicam-\$rctool"
+        done
+        for rctool in hello still vid jpeg raw detect; do
+            ln -sfn "rpicam-\$rctool" "/usr/bin/libcamera-\$rctool"
+        done
+        ln -sfn /opt/rpi-libcamera/usr/lib/aarch64-linux-gnu/rpicam-apps-preview /usr/lib/aarch64-linux-gnu/rpicam-apps-preview
+        ln -sfn /opt/rpi-libcamera/usr/lib/aarch64-linux-gnu/rpicam-apps-postproc /usr/lib/aarch64-linux-gnu/rpicam-apps-postproc
+        ln -sfn /opt/rpi-libcamera/usr/share/rpi-camera-assets /usr/share/rpi-camera-assets
+    fi
 fi
 
 # 8. Idle power, RAM/CPU hygiene & on-demand HDMI hotplug sync

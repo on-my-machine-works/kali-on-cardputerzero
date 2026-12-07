@@ -720,6 +720,7 @@ eatmydata apt-get install -y --no-install-recommends \
     ethtool \
     usb-modeswitch \
     v4l-utils \
+    libexif12 \
     i2c-tools \
     spi-tools \
     gpiod \
@@ -950,7 +951,7 @@ stage_apps() {
 rm -rf "$RPI_LIBCAMERA_DIR"
 mkdir -p "$RPI_LIBCAMERA_DIR" /usr/lib/cz-kali
 for d in "$@"; do dpkg-deb -x "$d" "$RPI_LIBCAMERA_DIR"; done
-rm -rf "$RPI_LIBCAMERA_DIR/usr/share/doc" "$RPI_LIBCAMERA_DIR/usr/share/lintian" /var/cache/cz-build/camera
+rm -rf "$RPI_LIBCAMERA_DIR/usr/share/doc" "$RPI_LIBCAMERA_DIR/usr/share/lintian" "$RPI_LIBCAMERA_DIR/usr/share/locale" /var/cache/cz-build/camera
 
 # Build & install cz-rpi-libcamera virtual provider so M5 CameraApp's libcamera0.x
 # dpkg dependency is satisfied cleanly without conflicting with Kali system libraries
@@ -961,16 +962,16 @@ shim_dir="$(mktemp -d)"
 mkdir -p "$shim_dir/DEBIAN" "$shim_dir/usr/share/doc/cz-rpi-libcamera"
 cat > "$shim_dir/DEBIAN/control" <<EOF
 Package: cz-rpi-libcamera
-Version: ${soname_ver}-2
+Version: ${soname_ver}-3
 Section: libs
 Priority: optional
 Architecture: arm64
 Maintainer: Kali Cyberdeck Edition <noreply@kali.org>
 Depends: libc6, libdw1t64, libgcc-s1, libgnutls30t64, liblttng-ust1t64, libstdc++6, libudev1, libyaml-0-2
-Provides: libcamera${abi_xy} (= ${soname_ver}), libcamera0.8 (= 0.8.0), libcamera0.7 (= 0.7.2), libcamera-ipa (= ${soname_ver})
-Description: Isolated Raspberry Pi libcamera runtime virtual provider
- Satisfies M5 CameraApp libcamera0.x dpkg dependencies via /opt/rpi-libcamera
- without conflicting with Kali Rolling system Boost, Abseil, or libcamera packages.
+Provides: libcamera${abi_xy} (= ${soname_ver}), libcamera0.8 (= 0.8.0), libcamera0.7 (= 0.7.2), libcamera-ipa (= ${soname_ver}), librpicam-app1 (= 1.15.0), rpicam-apps-core (= 1.15.0), rpicam-apps-lite (= 1.15.0), libcamera-apps-lite (= 1.15.0)
+Description: Isolated Raspberry Pi libcamera & rpicam-apps runtime virtual provider
+ Satisfies M5 CameraApp and rpicam-apps-lite dpkg dependencies via /opt/rpi-libcamera
+ without conflicting with Kali Rolling system Boost, Abseil, FFmpeg, or libcamera packages.
 EOF
 printf 'Isolated Raspberry Pi libcamera runtime (%s).\n' "$RPI_LIBCAMERA_DIR" > "$shim_dir/usr/share/doc/cz-rpi-libcamera/README"
 dpkg-deb --root-owner-group -Zxz --build "$shim_dir" /tmp/cz-rpi-libcamera.deb >/dev/null
@@ -1126,7 +1127,9 @@ CHROOT
                 fi
                 [[ "$(sha256sum "$CACHE_DIR/camera/$d" | awk '{print $1}')" == "$s" ]] || err "SHA256 mismatch for $d"
             done
-            rm -f "$MNT_ROOT$RPI_LIBCAMERA_DIR/usr/lib/aarch64-linux-gnu/libcamera"*.so.0.8*
+            rm -f "$MNT_ROOT$RPI_LIBCAMERA_DIR/usr/lib/aarch64-linux-gnu/libcamera"*.so.0.8* \
+                  "$MNT_ROOT$RPI_LIBCAMERA_DIR/usr/bin/rpicam-"* \
+                  "$MNT_ROOT$RPI_LIBCAMERA_DIR/usr/lib/aarch64-linux-gnu/librpicam_app.so"*
             dpkg-deb -x "$CACHE_DIR/camera/$deb07" "$MNT_ROOT$RPI_LIBCAMERA_DIR"
             dpkg-deb -x "$CACHE_DIR/camera/$ipa07" "$MNT_ROOT$RPI_LIBCAMERA_DIR"
             rm -rf "$MNT_ROOT$RPI_LIBCAMERA_DIR/usr/share/doc" "$MNT_ROOT$RPI_LIBCAMERA_DIR/usr/share/lintian"
@@ -1134,6 +1137,19 @@ CHROOT
     fi
 
     install -m 755 "$SCRIPT_DIR/scripts/camera_app.wrapper" "$MNT_ROOT/usr/bin/camera_app"
+    if [[ -x "$MNT_ROOT$RPI_LIBCAMERA_DIR/usr/bin/rpicam-hello" ]]; then
+        install -m 755 "$SCRIPT_DIR/scripts/rpicam.wrapper" "$MNT_ROOT/usr/bin/rpicam-hello"
+        local rctool
+        for rctool in still vid jpeg raw detect; do
+            ln -sfn rpicam-hello "$MNT_ROOT/usr/bin/rpicam-$rctool"
+        done
+        for rctool in hello still vid jpeg raw detect; do
+            ln -sfn "rpicam-$rctool" "$MNT_ROOT/usr/bin/libcamera-$rctool"
+        done
+        ln -sfn "$RPI_LIBCAMERA_DIR/usr/lib/aarch64-linux-gnu/rpicam-apps-preview" "$MNT_ROOT/usr/lib/aarch64-linux-gnu/rpicam-apps-preview"
+        ln -sfn "$RPI_LIBCAMERA_DIR/usr/lib/aarch64-linux-gnu/rpicam-apps-postproc" "$MNT_ROOT/usr/lib/aarch64-linux-gnu/rpicam-apps-postproc"
+        ln -sfn "$RPI_LIBCAMERA_DIR/usr/share/rpi-camera-assets" "$MNT_ROOT/usr/share/rpi-camera-assets"
+    fi
 
     # Install LCD -> HDMI mirror tool
     install -m 755 "$CACHE_DIR/pigen/fb-mirror.py"      "$MNT_ROOT/usr/bin/fb-mirror.py"
@@ -1679,6 +1695,10 @@ CHROOT
     cam_needed="$(readelf -d "$MNT_ROOT/usr/lib/cz-kali/camera_app.real" 2>/dev/null | grep -oE 'libcamera\.so\.[0-9]+\.[0-9]+' | head -n1 || true)"
     ipa_needed="$(readelf -d "$MNT_ROOT$RPI_LIBCAMERA_DIR/usr/lib/aarch64-linux-gnu/libcamera/ipa/ipa_rpi_vc4.so" 2>/dev/null | grep -oE 'libcamera\.so\.[0-9]+\.[0-9]+' | head -n1 || true)"
     vcheck "[[ -n '$cam_needed' && '$cam_needed' == '$ipa_needed' ]]" "Camera IPA SONAME mismatch (camera_app.real=$cam_needed vs ipa_rpi_vc4.so=$ipa_needed)"
+    if [[ -x "$MNT_ROOT$RPI_LIBCAMERA_DIR/usr/bin/rpicam-hello" ]]; then
+        vcheck "[[ -x '$MNT_ROOT/usr/bin/rpicam-hello' && -L '$MNT_ROOT/usr/bin/rpicam-still' && -L '$MNT_ROOT/usr/bin/rpicam-vid' && -L '$MNT_ROOT/usr/bin/libcamera-still' ]]" "Missing rpicam-*/libcamera-* CLI wrappers"
+        vcheck "[[ -L '$MNT_ROOT/usr/lib/aarch64-linux-gnu/rpicam-apps-preview' && -L '$MNT_ROOT/usr/lib/aarch64-linux-gnu/rpicam-apps-postproc' && -L '$MNT_ROOT/usr/share/rpi-camera-assets' ]]" "Missing rpicam-apps plugin/asset symlinks"
+    fi
 
     # Cortex-A53 czctl shell, ARMv8.0 binaries (unguarded LSE gate), 9 Wayland apps & :8899 Web KVM
     local objdump_bin="objdump"

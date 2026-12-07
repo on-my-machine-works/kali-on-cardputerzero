@@ -277,6 +277,14 @@ def stage_hardware() -> None:
     cam_nodes = glob.glob("/dev/media*")
     check(st, len(cam_nodes) >= 1, f"CSI camera media controller node(s) present ({len(cam_nodes)})")
 
+    rpicam_list = sh("/usr/bin/rpicam-hello --list-cameras 2>&1")
+    check(
+        st,
+        rpicam_list.returncode == 0 and "imx219" in rpicam_list.stdout.lower(),
+        "rpicam-hello enumerates 8 MP IMX219 CSI sensor via /opt/rpi-libcamera",
+        f"rpicam-hello --list-cameras failed (rc={rpicam_list.returncode}): {rpicam_list.stdout.strip()}",
+    )
+
 
 # ── Stage 3: Cortex-A53 Binary & Shared Library Gate ─────────────────────────
 def stage_binaries() -> None:
@@ -307,6 +315,18 @@ def stage_binaries() -> None:
         "not found" not in ldd_out and "libcamera.so.0.8" in ldd_out,
         "cz-qr-scan resolves SONAME-matched /opt/rpi-libcamera libraries",
         f"ldd /usr/bin/cz-qr-scan error:\n{ldd_out}",
+    )
+
+    rpicam_ok = all(
+        os.path.exists(f"/usr/bin/{cmd}")
+        for cmd in ("rpicam-hello", "rpicam-still", "rpicam-vid", "rpicam-jpeg", "rpicam-raw", "libcamera-still", "libcamera-vid")
+    )
+    rpicam_ldd = sh("LD_LIBRARY_PATH=/opt/rpi-libcamera/usr/lib/aarch64-linux-gnu ldd -r /opt/rpi-libcamera/usr/bin/rpicam-still /opt/rpi-libcamera/usr/bin/rpicam-vid 2>&1").stdout
+    check(
+        st,
+        rpicam_ok and "not found" not in rpicam_ldd and "undefined symbol" not in rpicam_ldd,
+        "rpicam-{hello,still,vid,jpeg,raw} & libcamera-* CLI wrappers and SONAME symbols verified",
+        f"rpicam CLI check failed:\n{rpicam_ldd}",
     )
 
     fhs_bins = ("cz-ota", "cz-stealth", "cz-hdmi-hotplug", "cz-term80")
