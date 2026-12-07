@@ -1,0 +1,9 @@
+[target.aarch64-unknown-linux-gnu]
+# Broadcom RP3A0 (BCM2710A1 Cortex-A53) exposes ONLY: fp asimd evtstrm crc32 cpuid.
+# LLVM's generic cortex-a53 target enables optional ARMv8 Crypto (+aes/+pmull/+sha2) by
+# default, which causes SIGILL on RP3A0 when crc32fast/sha2 emit `pmull v0.1q` or `sha256h`.
+rustflags = [
+    "-C", "target-cpu=cortex-a53",
+    "-C", "target-feature=-lse,-aes,-sha2,-sha3,-sm4,+crc",
+    "-C", "link-arg=-Wl,-z,relro,-z,now",
+]

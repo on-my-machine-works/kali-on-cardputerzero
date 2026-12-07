@@ -4,6 +4,7 @@
 /output/
 /shell/target/
 /deck/target/
+/emulation/cz-unleashed/target/
 
 # Python bytecode
 __pycache__/
