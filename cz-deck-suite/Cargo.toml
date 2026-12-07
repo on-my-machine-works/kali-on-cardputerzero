@@ -10,6 +10,7 @@ members = [
     "crates/cz-hub",
     "crates/cz-runner",
     "apps/cz-lookglass",
+    "apps/cz-jack",
 ]
 
 [workspace.package]

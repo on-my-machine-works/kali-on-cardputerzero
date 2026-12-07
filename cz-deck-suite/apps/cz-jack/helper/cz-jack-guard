@@ -1,0 +1,59 @@
+#!/bin/sh
+# cz-jack-guard: keep an Ethernet port silent while cz-jack listens.
+#   cz-jack-guard on|off|lease IFACE
+# Runs as root via a narrow sudoers rule (see packaging/sudoers.d/cz-jack).
+#   on    remember the interface state, then disable IPv6 (no RS/DAD/MLD)
+#         and take it away from NetworkManager (no DHCP client, no ARP probes)
+#   off   restore what `on` saved
+#   lease the explicit active mode: one DHCPv4 lease, prints the address
+set -eu
+PATH=/usr/sbin:/usr/bin:/sbin:/bin
+cmd=${1:-}; ifc=${2:-}
+case "$ifc" in
+  ''|*[!A-Za-z0-9_.-]*) echo "cz-jack-guard: bad interface name" >&2; exit 2 ;;
+esac
+[ -d "/sys/class/net/$ifc" ] || { echo "cz-jack-guard: no interface $ifc" >&2; exit 2; }
+state=/run/cz-jack-guard; mkdir -p "$state"; chmod 700 "$state"
+saved="$state/$ifc"
+v6=/proc/sys/net/ipv6/conf/$ifc/disable_ipv6
+have() { command -v "$1" >/dev/null 2>&1; }
+
+case "$cmd" in
+on)
+  # Wireless STA interfaces require NetworkManager/wpa_supplicant association to
+  # receive frames at all; unmanaging wlan* would drop the active Wi-Fi link.
+  if [ -d "/sys/class/net/$ifc/wireless" ] || [ -d "/sys/class/net/$ifc/phy80211" ]; then
+    echo wireless
+    exit 0
+  fi
+  if [ ! -e "$saved" ]; then
+    managed=no
+    if have nmcli && nmcli -t -f DEVICE,STATE device 2>/dev/null | grep -q "^$ifc:" \
+       && ! nmcli -t -f DEVICE,STATE device | grep -q "^$ifc:unmanaged"; then managed=yes; fi
+    { echo "old_v6=$(cat "$v6" 2>/dev/null || echo 0)"; echo "old_managed=$managed"; } > "$saved"
+  fi
+  if have nmcli; then nmcli device set "$ifc" managed no >/dev/null 2>&1 || true; fi
+  pkill -f "dhclient.*[[:space:]]$ifc\$" 2>/dev/null || true
+  if [ -w "$v6" ]; then echo 1 > "$v6"; fi
+  # Link must be up to receive; with no address the kernel originates nothing.
+  ip link set dev "$ifc" up
+  echo guarded
+  ;;
+off)
+  [ -e "$saved" ] || { echo "not guarded"; exit 0; }
+  old_v6=$(sed -n 's/^old_v6=\([01]\)$/\1/p' "$saved"); old_managed=$(sed -n 's/^old_managed=//p' "$saved")
+  if [ -w "$v6" ]; then echo "${old_v6:-0}" > "$v6"; fi
+  rm -f "$saved"
+  if [ "$old_managed" = yes ] && have nmcli; then
+    nohup nmcli device set "$ifc" managed yes >/dev/null 2>&1 </dev/null &
+  fi
+  echo restored
+  ;;
+lease)
+  if have dhcpcd; then timeout 25 dhcpcd -1 -4 -t 20 "$ifc" >&2
+  elif have dhclient; then timeout 25 dhclient -1 -4 "$ifc" >&2
+  else echo "cz-jack-guard: no DHCP client" >&2; exit 3; fi
+  ip -4 -o addr show dev "$ifc" | awk '{split($4,a,"/"); print a[1]; exit}'
+  ;;
+*) echo "usage: cz-jack-guard on|off|lease IFACE" >&2; exit 2 ;;
+esac

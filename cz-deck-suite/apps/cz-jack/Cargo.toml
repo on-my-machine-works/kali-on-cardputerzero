@@ -1,0 +1,26 @@
+[package]
+name = "cz-jack"
+description = "Passive Ethernet link, LLDP/CDP and VLAN port profiler"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "cz-jack"
+path = "src/main.rs"
+
+[dependencies]
+cz-kit = { workspace = true, features = ["hub"] }
+cz-hub = { workspace = true }
+cz-runner = { workspace = true }
+slint = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+
+[build-dependencies]
+cz-kit = { workspace = true, features = ["build"] }
+
+[dev-dependencies]
+cz-kit = { workspace = true, features = ["shot", "hub"] }
