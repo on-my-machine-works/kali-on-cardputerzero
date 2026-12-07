@@ -49,6 +49,8 @@ IMG_NAME="${IMG_NAME:-kali-cardputerzero-arm64.img}"
 OUT_IMG="$OUT_DIR/$IMG_NAME"
 IMG_SIZE="${IMG_SIZE:-7G}"
 BOOT_MB="${BOOT_MB:-512}"
+AUTO_SHRINK="${AUTO_SHRINK:-1}"
+SHRINK_HEADROOM_MB="${SHRINK_HEADROOM_MB:-384}"
 CZ_HOSTNAME="${CZ_HOSTNAME:-kali-cardputerzero}"
 WIFI_REGDOM="${WIFI_REGDOM:-US}"
 
@@ -236,8 +238,8 @@ stage_check() {
     fi
 
     log "Checking host build tools (Host arch: $HOST_ARCH)"
-    local req=(parted partprobe losetup mkfs.vfat mkfs.ext4 e2fsck resize2fs blkid
-               rsync xz zstd ar tar dpkg-deb curl git sha256sum dtc strings python3
+    local req=(parted partprobe sfdisk losetup mkfs.vfat mkfs.ext4 e2fsck resize2fs dumpe2fs blkid
+               numfmt truncate rsync xz zstd ar tar dpkg-deb curl git sha256sum dtc strings python3
                objdump readelf cargo rustc pkg-config)
     local missing=()
     for c in "${req[@]}"; do command -v "$c" >/dev/null 2>&1 || missing+=("$c"); done
@@ -414,9 +416,23 @@ stage_mount() {
         return 0
     fi
     mkdir -p "$MNT_ROOT" "$MNT_BOOT"
-    LOOP_DEV="$(losetup -fP --show "$OUT_IMG")"
-    partprobe "$LOOP_DEV" || true
-    udevadm settle 2>/dev/null || sleep 1
+    local cur_img_bytes want_img_bytes
+    cur_img_bytes="$(stat -c '%s' "$OUT_IMG")"
+    want_img_bytes="$(numfmt --from=iec "$IMG_SIZE")"
+    if (( cur_img_bytes < want_img_bytes )); then
+        log "Re-expanding previously shrunk $OUT_IMG ($((cur_img_bytes / 1048576)) MiB -> $IMG_SIZE) for incremental build"
+        truncate -s "$IMG_SIZE" "$OUT_IMG"
+        echo ", +" | sfdisk --no-reread -N 2 "$OUT_IMG" >/dev/null
+        LOOP_DEV="$(losetup -fP --show "$OUT_IMG")"
+        partprobe "$LOOP_DEV" || true
+        udevadm settle 2>/dev/null || sleep 1
+        e2fsck -f -y "${LOOP_DEV}p2" >/dev/null 2>&1 || true
+        resize2fs "${LOOP_DEV}p2" >/dev/null
+    else
+        LOOP_DEV="$(losetup -fP --show "$OUT_IMG")"
+        partprobe "$LOOP_DEV" || true
+        udevadm settle 2>/dev/null || sleep 1
+    fi
     mount -o noatime "${LOOP_DEV}p2" "$MNT_ROOT"
     mkdir -p "$MNT_ROOT/boot/firmware"
     mount "${LOOP_DEV}p1" "$MNT_BOOT"
@@ -1854,14 +1870,91 @@ EOF
     rm -f "$MNT_BOOT/.zero"
 
     sync
+    local boot_part="${LOOP_DEV}p1"
     local root_part="${LOOP_DEV}p2"
+    local orig_boot_puuid orig_root_puuid
+    orig_boot_puuid="$(blkid -s PARTUUID -o value "$boot_part")"
+    orig_root_puuid="$(blkid -s PARTUUID -o value "$root_part")"
     umount "$MNT_BOOT"
     umount "$MNT_ROOT"
-    e2fsck -f -y "$root_part" || true
+
+    local e2_rc=0
+    e2fsck -f -y "$root_part" >/dev/null 2>&1 || e2_rc=$?
+    (( e2_rc <= 2 )) || err "Pre-finalize e2fsck failed on $root_part (rc=$e2_rc)"
+
+    local shrink_target_sectors=0 p2_start_sectors=0 cur_p2_sectors=0
+    if [[ "${AUTO_SHRINK}" == "1" ]]; then
+        local fs_blk_sz min_blks headroom_bytes target_p2_bytes target_p2_mib target_fs_k
+        fs_blk_sz="$(dumpe2fs -h "$root_part" 2>/dev/null | awk -F: '/^Block size:/{gsub(/[[:space:]]/,"",$2); print $2}')"
+        fs_blk_sz="${fs_blk_sz:-4096}"
+        min_blks="$(resize2fs -P "$root_part" 2>/dev/null | awk -F: '/minimum size/{gsub(/[^0-9]/,"",$2); print $2}')"
+        if [[ -n "$min_blks" && "$min_blks" -gt 0 ]]; then
+            headroom_bytes=$(( SHRINK_HEADROOM_MB * 1024 * 1024 ))
+            target_p2_bytes=$(( min_blks * fs_blk_sz + headroom_bytes ))
+            # Align partition 2 length to a 4 MiB boundary
+            target_p2_mib=$(( ((target_p2_bytes + 1048575) / 1048576 + 3) / 4 * 4 ))
+            shrink_target_sectors=$(( target_p2_mib * 2048 ))
+
+            read -r p2_start_sectors cur_p2_sectors < <(
+                sfdisk -d "$LOOP_DEV" | awk -v p="$root_part" '
+                    $1 == p {
+                        s = $0; sub(/.*start=[[:space:]]*/, "", s); s += 0;
+                        z = $0; sub(/.*size=[[:space:]]*/, "", z);  z += 0;
+                        printf "%d %d\n", s, z;
+                    }
+                '
+            )
+            if (( p2_start_sectors > 0 && shrink_target_sectors > 0 && shrink_target_sectors + 65536 < cur_p2_sectors )); then
+                target_fs_k=$(( shrink_target_sectors / 2 ))
+                log "Auto-shrinking ext4 rootfs ($((cur_p2_sectors / 2048)) MiB -> ${target_p2_mib} MiB, +${SHRINK_HEADROOM_MB} MiB free headroom)"
+                if ! resize2fs "$root_part" "${target_fs_k}K"; then
+                    warn "Estimated shrink target rejected by resize2fs; falling back to resize2fs -M"
+                    resize2fs -M "$root_part"
+                fi
+                local actual_blks actual_bytes
+                actual_blks="$(dumpe2fs -h "$root_part" 2>/dev/null | awk -F: '/^Block count:/{gsub(/[[:space:]]/,"",$2); print $2}')"
+                actual_bytes=$(( actual_blks * fs_blk_sz ))
+                if (( actual_bytes > shrink_target_sectors * 512 )); then
+                    target_p2_mib=$(( ((actual_bytes + 1048575) / 1048576 + 3) / 4 * 4 ))
+                    shrink_target_sectors=$(( target_p2_mib * 2048 ))
+                fi
+                e2_rc=0
+                e2fsck -f -y "$root_part" >/dev/null 2>&1 || e2_rc=$?
+                (( e2_rc <= 2 )) || err "Post-shrink e2fsck failed on $root_part (rc=$e2_rc)"
+            else
+                shrink_target_sectors=0
+            fi
+        fi
+    fi
+
     if command -v zerofree >/dev/null 2>&1; then
         zerofree "$root_part" || true
     fi
     unmount_image
+
+    if (( shrink_target_sectors > 0 && p2_start_sectors > 0 )); then
+        local final_end_sectors final_img_bytes verify_loop new_boot_puuid new_root_puuid
+        echo ", ${shrink_target_sectors}" | sfdisk --no-reread -N 2 "$OUT_IMG" >/dev/null
+        final_end_sectors=$(( p2_start_sectors + shrink_target_sectors ))
+        final_img_bytes=$(( ((final_end_sectors * 512 + 4194303) / 4194304) * 4194304 ))
+        truncate -s "$final_img_bytes" "$OUT_IMG"
+
+        verify_loop="$(losetup -fP --show -r "$OUT_IMG")"
+        partprobe "$verify_loop" 2>/dev/null || true
+        udevadm settle 2>/dev/null || sleep 1
+        new_boot_puuid="$(blkid -s PARTUUID -o value "${verify_loop}p1")"
+        new_root_puuid="$(blkid -s PARTUUID -o value "${verify_loop}p2")"
+        if [[ "$new_boot_puuid" != "$orig_boot_puuid" || "$new_root_puuid" != "$orig_root_puuid" ]]; then
+            losetup -d "$verify_loop" 2>/dev/null || true
+            err "PARTUUID changed during auto-shrink ($orig_boot_puuid/$orig_root_puuid -> $new_boot_puuid/$new_root_puuid)"
+        fi
+        if ! e2fsck -n -f "${verify_loop}p2" >/dev/null 2>&1; then
+            losetup -d "$verify_loop" 2>/dev/null || true
+            err "Truncated image failed read-only e2fsck verification"
+        fi
+        losetup -d "$verify_loop" 2>/dev/null || true
+        ok "Auto-shrunk raw image to $(du -h --apparent-size "$OUT_IMG" | awk '{print $1}') (PARTUUID=$new_root_puuid verified)"
+    fi
     ok "Image finalized (ext4) & cleanly unmounted: $OUT_IMG"
 }
 
