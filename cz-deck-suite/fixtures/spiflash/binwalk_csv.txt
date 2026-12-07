@@ -1,0 +1,5 @@
+DECIMAL,HEXADECIMAL,DESCRIPTION
+0,0,"uImage header, header size: 64 bytes, header CRC: 0xCD64BA8C, created: 2026-12-03 16:00:00, image size: 1692 bytes, Data Address: 0x40080000, Entry Point: 0x40080000, data CRC: 0x32262D74, OS: Linux, image type: OS Kernel Image, compression type: gzip, image name: ""CZ Linux-6.6.0"""
+64,64,"gzip compressed data, maximum compression, from Unix, last modified: 1970-01-01 00:00:00 (null date)"
+65536,65536,"Squashfs filesystem, little endian, version 4.0, compression:xz, size: 664 bytes, 8 inodes, blocksize: 131072 bytes, created: 2026-12-03 16:00:00"
+262144,262144,"JFFS2 filesystem, little endian"

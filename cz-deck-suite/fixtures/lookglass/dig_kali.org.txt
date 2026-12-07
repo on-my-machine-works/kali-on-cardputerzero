@@ -1,0 +1,105 @@
+;; Got answer:
+;; ->>HEADER<<- opcode: QUERY, status: NOERROR, id: 13506
+;; flags: qr rd ra; QUERY: 1, ANSWER: 2, AUTHORITY: 0, ADDITIONAL: 1
+
+;; OPT PSEUDOSECTION:
+; EDNS: version: 0, flags:; udp: 1232
+;; ANSWER SECTION:
+kali.org.		300	IN	A	104.18.4.159
+kali.org.		300	IN	A	104.18.5.159
+
+;; Query time: 230 msec
+;; SERVER: 1.1.1.1#53(1.1.1.1) (UDP)
+;; WHEN: Fri Dec 04 01:03:24 +08 2026
+;; MSG SIZE  rcvd: 69
+
+;; Got answer:
+;; ->>HEADER<<- opcode: QUERY, status: NOERROR, id: 62715
+;; flags: qr rd ra; QUERY: 1, ANSWER: 2, AUTHORITY: 0, ADDITIONAL: 1
+
+;; OPT PSEUDOSECTION:
+; EDNS: version: 0, flags:; udp: 1232
+;; ANSWER SECTION:
+kali.org.		300	IN	AAAA	2606:4700::6812:49f
+kali.org.		300	IN	AAAA	2606:4700::6812:59f
+
+;; Query time: 223 msec
+;; SERVER: 1.1.1.1#53(1.1.1.1) (UDP)
+;; WHEN: Fri Dec 04 01:03:25 +08 2026
+;; MSG SIZE  rcvd: 93
+
+;; Got answer:
+;; ->>HEADER<<- opcode: QUERY, status: NOERROR, id: 31476
+;; flags: qr rd ra; QUERY: 1, ANSWER: 0, AUTHORITY: 1, ADDITIONAL: 1
+
+;; OPT PSEUDOSECTION:
+; EDNS: version: 0, flags:; udp: 1232
+;; Query time: 227 msec
+;; SERVER: 1.1.1.1#53(1.1.1.1) (UDP)
+;; WHEN: Fri Dec 04 01:03:25 +08 2026
+;; MSG SIZE  rcvd: 99
+
+;; Got answer:
+;; ->>HEADER<<- opcode: QUERY, status: NOERROR, id: 2510
+;; flags: qr rd ra; QUERY: 1, ANSWER: 5, AUTHORITY: 0, ADDITIONAL: 1
+
+;; OPT PSEUDOSECTION:
+; EDNS: version: 0, flags:; udp: 1232
+;; ANSWER SECTION:
+kali.org.		1800	IN	MX	10 alt1.aspmx.l.google.com.
+kali.org.		1800	IN	MX	15 alt2.aspmx.l.google.com.
+kali.org.		1800	IN	MX	20 alt3.aspmx.l.google.com.
+kali.org.		1800	IN	MX	25 alt4.aspmx.l.google.com.
+kali.org.		1800	IN	MX	5 aspmx.l.google.com.
+
+;; Query time: 231 msec
+;; SERVER: 1.1.1.1#53(1.1.1.1) (UDP)
+;; WHEN: Fri Dec 04 01:03:25 +08 2026
+;; MSG SIZE  rcvd: 155
+
+;; Got answer:
+;; ->>HEADER<<- opcode: QUERY, status: NOERROR, id: 55593
+;; flags: qr rd ra; QUERY: 1, ANSWER: 2, AUTHORITY: 0, ADDITIONAL: 1
+
+;; OPT PSEUDOSECTION:
+; EDNS: version: 0, flags:; udp: 1232
+;; ANSWER SECTION:
+kali.org.		86400	IN	NS	nash.ns.cloudflare.com.
+kali.org.		86400	IN	NS	nina.ns.cloudflare.com.
+
+;; Query time: 234 msec
+;; SERVER: 1.1.1.1#53(1.1.1.1) (UDP)
+;; WHEN: Fri Dec 04 01:03:25 +08 2026
+;; MSG SIZE  rcvd: 92
+
+;; Got answer:
+;; ->>HEADER<<- opcode: QUERY, status: NOERROR, id: 20576
+;; flags: qr rd ra; QUERY: 1, ANSWER: 4, AUTHORITY: 0, ADDITIONAL: 1
+
+;; OPT PSEUDOSECTION:
+; EDNS: version: 0, flags:; udp: 1232
+;; ANSWER SECTION:
+kali.org.		300	IN	TXT	"MS=2F24AAB1EA3933DA8A05BF4B28C70033E0001820"
+kali.org.		300	IN	TXT	"google-site-verification=QO0m_WIzc81XaujadDfsFymI53IwsX4sCt-Tin9ugoI"
+kali.org.		300	IN	TXT	"mjb3j7d41a5qd3i4qo8j8d9q7g"
+kali.org.		300	IN	TXT	"v=spf1 a ip4:208.88.127.98 ip4:52.44.83.41 include:_spf.google.com include:sendgrid.net ~all"
+
+;; Query time: 238 msec
+;; SERVER: 1.1.1.1#53(1.1.1.1) (UDP)
+;; WHEN: Fri Dec 04 01:03:26 +08 2026
+;; MSG SIZE  rcvd: 318
+
+;; Got answer:
+;; ->>HEADER<<- opcode: QUERY, status: NOERROR, id: 45907
+;; flags: qr rd ra; QUERY: 1, ANSWER: 1, AUTHORITY: 0, ADDITIONAL: 1
+
+;; OPT PSEUDOSECTION:
+; EDNS: version: 0, flags:; udp: 1232
+;; ANSWER SECTION:
+kali.org.		1800	IN	SOA	nash.ns.cloudflare.com. dns.cloudflare.com. 2420304074 10000 2400 604800 1800
+
+;; Query time: 225 msec
+;; SERVER: 1.1.1.1#53(1.1.1.1) (UDP)
+;; WHEN: Fri Dec 04 01:03:26 +08 2026
+;; MSG SIZE  rcvd: 99
+

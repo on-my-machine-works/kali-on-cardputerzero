@@ -1,0 +1,36 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE nmaprun>
+<?xml-stylesheet href="file:///usr/bin/../share/nmap/nmap.xsl" type="text/xsl"?>
+<!-- Nmap 7.98 scan initiated Fri Dec  4 00:17:52 2026 as: nmap -sV -&#45;version-light -p 22,53,80,443,8080 -oX - -&#45;stats-every 1s 127.0.0.1 -->
+<nmaprun scanner="nmap" args="nmap -sV -&#45;version-light -p 22,53,80,443,8080 -oX - -&#45;stats-every 1s 127.0.0.1" start="1796314672" startstr="Fri Dec  4 00:17:52 2026" version="7.98" xmloutputversion="1.05">
+<scaninfo type="connect" protocol="tcp" numservices="5" services="22,53,80,443,8080"/>
+<verbose level="0"/>
+<debugging level="0"/>
+<hosthint><status state="up" reason="unknown-response" reason_ttl="0"/>
+<address addr="127.0.0.1" addrtype="ipv4"/>
+<hostnames>
+</hostnames>
+</hosthint>
+<taskprogress task="Service scan" time="1796314678" percent="33.33" remaining="12" etc="1796314690"/>
+<taskprogress task="Service scan" time="1796314684" percent="66.67" remaining="6" etc="1796314690"/>
+<taskprogress task="Service scan" time="1796314689" percent="66.67" remaining="9" etc="1796314698"/>
+<taskprogress task="Service scan" time="1796314694" percent="66.67" remaining="12" etc="1796314705"/>
+<taskprogress task="Service scan" time="1796314699" percent="66.67" remaining="14" etc="1796314713"/>
+<taskprogress task="Service scan" time="1796314704" percent="66.67" remaining="16" etc="1796314720"/>
+<taskprogress task="Service scan" time="1796314710" percent="100.00" remaining="0" etc="1796314710"/>
+<host starttime="1796314672" endtime="1796314710"><status state="up" reason="conn-refused" reason_ttl="0"/>
+<address addr="127.0.0.1" addrtype="ipv4"/>
+<hostnames>
+<hostname name="localhost" type="PTR"/>
+</hostnames>
+<ports><port protocol="tcp" portid="22"><state state="open" reason="syn-ack" reason_ttl="0"/><service name="ssh" product="OpenSSH" version="10.2p1 Ubuntu 2ubuntu3.8" extrainfo="Ubuntu Linux; protocol 2.0" ostype="Linux" method="probed" conf="10"><cpe>cpe:/a:openbsd:openssh:10.2p1</cpe><cpe>cpe:/o:linux:linux_kernel</cpe></service></port>
+<port protocol="tcp" portid="53"><state state="closed" reason="conn-refused" reason_ttl="0"/><service name="domain" method="table" conf="3"/></port>
+<port protocol="tcp" portid="80"><state state="closed" reason="conn-refused" reason_ttl="0"/><service name="http" method="table" conf="3"/></port>
+<port protocol="tcp" portid="443"><state state="open" reason="syn-ack" reason_ttl="0"/><service name="https" servicefp="SF-Port443-TCP:V=7.98%T=SSL%I=2%D=12/4%Time=6B11963C%P=aarch64-unknown-linux-gnu%r(GetRequest,151F,&quot;HTTP/1\.0\x20200\x20ok\r\nContent-type:\x20text/html\r\n\r\n&lt;HTML&gt;&lt;BODY\x20BGCOLOR=\&quot;#ffffff\&quot;&gt;\n&lt;pre&gt;\n\ns_server\x20-quiet\x20-accept\x20127\.0\.0\.1:443\x20-cert\x20c\.pem\x20-key\x20k\.pem\x20-www\x20\nThis\x20TLS\x20version\x20forbids\x20renegotiation\.\nCiphers\x20supported\x20in\x20s_server\x20binary\nTLSv1\.3\x20\x20\x20\x20:TLS_AES_256_GCM_SHA384\x20\x20\x20\x20TLSv1\.3\x20\x20\x20\x20:TLS_CHACHA20_POLY1305_SHA256\x20\nTLSv1\.3\x20\x20\x20\x20:TLS_AES_128_GCM_SHA256\x20\x20\x20\x20TLSv1\.2\x20\x20\x20\x20:ECDHE-ECDSA-AES256-GCM-SHA384\x20\nTLSv1\.2\x20\x20\x20\x20:ECDHE-RSA-AES256-GCM-SHA384\x20TLSv1\.2\x20\x20\x20\x20:DHE-RSA-AES256-GCM-SHA384\x20\nTLSv1\.2\x20\x20\x20\x20:ECDHE-ECDSA-CHACHA20-POLY1305\x20TLSv1\.2\x20\x20\x20\x20:ECDHE-RSA-CHACHA20-POLY1305\x20\nTLSv1\.2\x20\x20\x20\x20:DHE-RSA-CHACHA20-POLY1305\x20TLSv1\.2\x20\x20\x20\x20:ECDHE-ECDSA-AES128-GCM-SHA256\x20\nTLSv1\.2\x20\x20\x20\x20:ECDHE-RSA-AES128-GCM-SHA256\x20TLSv1\.2\x20\x20\x20\x20:DHE-RSA-AES128-GCM-SHA256\x20\nTLSv1\.2\x20\x20\x20\x20:ECDHE-ECDSA-AES256-SHA384\x20TLSv1\.2\x20\x20\x20\x20:ECDHE-RSA-AES256-SHA384\x20\x20\x20\nTLSv1\.2\x20\x20\x20\x20:DHE-RSA-AES256-SHA256\x20\x20\x20\x20\x20TLSv1\.2\x20\x20\x20\x20:ECDHE-ECDSA-AES128-SHA256\x20\nTLSv1\.2\x20\x20\x20\x20:ECDHE-RSA-AES128-SHA256\x20\x20&quot;)%r(FourOhFourRequest,151F,&quot;HTTP/1\.0\x20200\x20ok\r\nContent-type:\x20text/html\r\n\r\n&lt;HTML&gt;&lt;BODY\x20BGCOLOR=\&quot;#ffffff\&quot;&gt;\n&lt;pre&gt;\n\ns_server\x20-quiet\x20-accept\x20127\.0\.0\.1:443\x20-cert\x20c\.pem\x20-key\x20k\.pem\x20-www\x20\nThis\x20TLS\x20version\x20forbids\x20renegotiation\.\nCiphers\x20supported\x20in\x20s_server\x20binary\nTLSv1\.3\x20\x20\x20\x20:TLS_AES_256_GCM_SHA384\x20\x20\x20\x20TLSv1\.3\x20\x20\x20\x20:TLS_CHACHA20_POLY1305_SHA256\x20\nTLSv1\.3\x20\x20\x20\x20:TLS_AES_128_GCM_SHA256\x20\x20\x20\x20TLSv1\.2\x20\x20\x20\x20:ECDHE-ECDSA-AES256-GCM-SHA384\x20\nTLSv1\.2\x20\x20\x20\x20:ECDHE-RSA-AES256-GCM-SHA384\x20TLSv1\.2\x20\x20\x20\x20:DHE-RSA-AES256-GCM-SHA384\x20\nTLSv1\.2\x20\x20\x20\x20:ECDHE-ECDSA-CHACHA20-POLY1305\x20TLSv1\.2\x20\x20\x20\x20:ECDHE-RSA-CHACHA20-POLY1305\x20\nTLSv1\.2\x20\x20\x20\x20:DHE-RSA-CHACHA20-POLY1305\x20TLSv1\.2\x20\x20\x20\x20:ECDHE-ECDSA-AES128-GCM-SHA256\x20\nTLSv1\.2\x20\x20\x20\x20:ECDHE-RSA-AES128-GCM-SHA256\x20TLSv1\.2\x20\x20\x20\x20:DHE-RSA-AES128-GCM-SHA256\x20\nTLSv1\.2\x20\x20\x20\x20:ECDHE-ECDSA-AES256-SHA384\x20TLSv1\.2\x20\x20\x20\x20:ECDHE-RSA-AES256-SHA384\x20\x20\x20\nTLSv1\.2\x20\x20\x20\x20:DHE-RSA-AES256-SHA256\x20\x20\x20\x20\x20TLSv1\.2\x20\x20\x20\x20:ECDHE-ECDSA-AES128-SHA256\x20\nTLSv1\.2\x20\x20\x20\x20:ECDHE-RSA-AES128-SHA256\x20\x20&quot;);" tunnel="ssl" method="table" conf="3"/></port>
+<port protocol="tcp" portid="8080"><state state="open" reason="syn-ack" reason_ttl="0"/><service name="http" product="SimpleHTTPServer" version="0.6" extrainfo="Python 3.14.4" method="probed" conf="10"><cpe>cpe:/a:python:simplehttpserver:0.6</cpe></service></port>
+</ports>
+<times srtt="23" rttvar="1195" to="100000"/>
+</host>
+<runstats><finished time="1796314710" timestr="Fri Dec  4 00:18:30 2026" summary="Nmap done at Fri Dec  4 00:18:30 2026; 1 IP address (1 host up) scanned in 37.25 seconds" elapsed="37.25" exit="success"/><hosts up="1" down="0" total="1"/>
+</runstats>
+</nmaprun>

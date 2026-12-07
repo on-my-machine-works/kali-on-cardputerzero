@@ -1,0 +1,70 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE nmaprun>
+<?xml-stylesheet href="file:///usr/bin/../share/nmap/nmap.xsl" type="text/xsl"?>
+<!-- Nmap 7.98 scan initiated Fri Dec  4 09:00:00 2026 as: nmap -F -oX - -&#45;stats-every 1s 10.0.20.0/24 -->
+<nmaprun scanner="nmap" args="nmap -F -oX - -&#45;stats-every 1s 10.0.20.0/24" start="1796346000" startstr="Fri Dec  4 09:00:00 2026" version="7.98" xmloutputversion="1.05">
+<scaninfo type="syn" protocol="tcp" numservices="100" services="7,9,13,21-23,25-26,37,53,79-81,88,106,110-111,113,119,135,139,143-144,179,199,389,427,443-445,465,513-515,543-544,548,554,587,631,646,873,990,993,995,1025-1029,1110,1433,1720,1723,1755,1900,2000-2001,2049,2121,2717,3000,3128,3306,3389,3986,4899,5000,5009,5051,5060,5101,5190,5357,5432,5631,5666,5800,5900,6000-6001,6646,7070,8000,8008-8009,8080-8081,8443,8888,9100,9999-10000,32768,49152-49157"/>
+<verbose level="0"/>
+<debugging level="0"/>
+<taskprogress task="ARP Ping Scan" time="1796346001" percent="61.33" remaining="1" etc="1796346002"/>
+<taskprogress task="SYN Stealth Scan" time="1796346003" percent="48.50" remaining="2" etc="1796346005"/>
+<host starttime="1796346002" endtime="1796346004"><status state="up" reason="arp-response" reason_ttl="0"/>
+<address addr="10.0.20.1" addrtype="ipv4"/>
+<address addr="00:1A:2B:3C:4D:01" addrtype="mac" vendor="Ayecom Technology"/>
+<hostnames>
+<hostname name="gw.corp.lan" type="PTR"/>
+</hostnames>
+<ports><extraports state="closed" count="97">
+<extrareasons reason="reset" count="97" proto="tcp" ports="7,9,13,21-23,25-26,37,79,81,88,106,110-111,113,119,135,139,143-144,179,199,389,427,444-445,465,513-515,543-544,548,554,587,631,646,873,990,993,995,1025-1029,1110,1433,1720,1723,1755,1900,2000-2001,2049,2121,2717,3000,3128,3306,3389,3986,4899,5000,5009,5051,5060,5101,5190,5357,5432,5631,5666,5800,5900,6000-6001,6646,7070,8000,8008-8009,8080-8081,8443,8888,9100,9999-10000,32768,49152-49157"/>
+</extraports>
+<port protocol="tcp" portid="53"><state state="open" reason="syn-ack" reason_ttl="64"/><service name="domain" method="table" conf="3"/></port>
+<port protocol="tcp" portid="80"><state state="open" reason="syn-ack" reason_ttl="64"/><service name="http" method="table" conf="3"/></port>
+<port protocol="tcp" portid="443"><state state="open" reason="syn-ack" reason_ttl="64"/><service name="https" method="table" conf="3"/></port>
+</ports>
+<times srtt="1204" rttvar="380" to="100000"/>
+</host>
+<host starttime="1796346002" endtime="1796346004"><status state="up" reason="arp-response" reason_ttl="0"/>
+<address addr="10.0.20.15" addrtype="ipv4"/>
+<address addr="3C:22:FB:11:22:33" addrtype="mac" vendor="Apple"/>
+<hostnames>
+<hostname name="mbp-alice.corp.lan" type="PTR"/>
+</hostnames>
+<ports><extraports state="closed" count="99">
+<extrareasons reason="reset" count="99" proto="tcp" ports="7,9,13,21,23,25-26,37,53,79-81,88,106,110-111,113,119,135,139,143-144,179,199,389,427,443-445,465,513-515,543-544,548,554,587,631,646,873,990,993,995,1025-1029,1110,1433,1720,1723,1755,1900,2000-2001,2049,2121,2717,3000,3128,3306,3389,3986,4899,5000,5009,5051,5060,5101,5190,5357,5432,5631,5666,5800,5900,6000-6001,6646,7070,8000,8008-8009,8080-8081,8443,8888,9100,9999-10000,32768,49152-49157"/>
+</extraports>
+<port protocol="tcp" portid="22"><state state="open" reason="syn-ack" reason_ttl="64"/><service name="ssh" method="table" conf="3"/></port>
+</ports>
+<times srtt="3410" rttvar="1520" to="100000"/>
+</host>
+<host starttime="1796346002" endtime="1796346004"><status state="up" reason="arp-response" reason_ttl="0"/>
+<address addr="10.0.20.23" addrtype="ipv4"/>
+<address addr="00:1B:A9:5E:23:23" addrtype="mac" vendor="Brother Industries"/>
+<hostnames>
+<hostname name="printer-2f.corp.lan" type="PTR"/>
+</hostnames>
+<ports><extraports state="closed" count="97">
+<extrareasons reason="reset" count="97" proto="tcp" ports="7,9,13,21-23,25-26,37,53,79,81,88,106,110-111,113,119,135,139,143-144,179,199,389,427,443-445,465,513-515,543-544,548,554,587,646,873,990,993,995,1025-1029,1110,1433,1720,1723,1755,1900,2000-2001,2049,2121,2717,3000,3128,3306,3389,3986,4899,5000,5009,5051,5060,5101,5190,5357,5432,5631,5666,5800,5900,6000-6001,6646,7070,8000,8008-8009,8080-8081,8443,8888,9999-10000,32768,49152-49157"/>
+</extraports>
+<port protocol="tcp" portid="80"><state state="open" reason="syn-ack" reason_ttl="64"/><service name="http" method="table" conf="3"/></port>
+<port protocol="tcp" portid="631"><state state="open" reason="syn-ack" reason_ttl="64"/><service name="ipp" method="table" conf="3"/></port>
+<port protocol="tcp" portid="9100"><state state="open" reason="syn-ack" reason_ttl="64"/><service name="jetdirect" method="table" conf="3"/></port>
+</ports>
+<times srtt="5120" rttvar="2210" to="100000"/>
+</host>
+<host starttime="1796346002" endtime="1796346004"><status state="up" reason="arp-response" reason_ttl="0"/>
+<address addr="10.0.20.40" addrtype="ipv4"/>
+<address addr="00:15:5D:14:28:40" addrtype="mac" vendor="Microsoft"/>
+<hostnames>
+<hostname name="fs01.corp.lan" type="PTR"/>
+</hostnames>
+<ports><extraports state="filtered" count="98">
+<extrareasons reason="no-response" count="98" proto="tcp" ports="7,9,13,21-23,25-26,37,53,79-81,88,106,110-111,113,119,135,139,143-144,179,199,389,427,443-444,465,513-515,543-544,548,554,587,631,646,873,990,993,995,1025-1029,1110,1433,1720,1723,1755,1900,2000-2001,2049,2121,2717,3000,3128,3306,3986,4899,5000,5009,5051,5060,5101,5190,5357,5432,5631,5666,5800,5900,6000-6001,6646,7070,8000,8008-8009,8080-8081,8443,8888,9100,9999-10000,32768,49152-49157"/>
+</extraports>
+<port protocol="tcp" portid="445"><state state="open" reason="syn-ack" reason_ttl="128"/><service name="microsoft-ds" method="table" conf="3"/></port>
+<port protocol="tcp" portid="3389"><state state="open" reason="syn-ack" reason_ttl="128"/><service name="ms-wbt-server" method="table" conf="3"/></port>
+</ports>
+<times srtt="2890" rttvar="1105" to="100000"/>
+</host>
+<runstats><finished time="1796346006" timestr="Fri Dec  4 09:00:06 2026" summary="Nmap done at Fri Dec  4 09:00:06 2026; 256 IP addresses (4 hosts up) scanned in 6.12 seconds" elapsed="6.12" exit="success"/><hosts up="4" down="252" total="256"/>
+</runstats>
+</nmaprun>

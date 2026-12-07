@@ -1,0 +1,9 @@
+kali.org.		300	IN	TXT	"MS=2F24AAB1EA3933DA8A05BF4B28C70033E0001820"
+kali.org.		300	IN	TXT	"google-site-verification=QO0m_WIzc81XaujadDfsFymI53IwsX4sCt-Tin9ugoI"
+kali.org.		300	IN	TXT	"mjb3j7d41a5qd3i4qo8j8d9q7g"
+kali.org.		300	IN	TXT	"v=spf1 a ip4:208.88.127.98 ip4:52.44.83.41 include:_spf.google.com include:sendgrid.net ~all"
+;; Query time: 234 msec
+;; SERVER: 1.1.1.1#53(1.1.1.1) (UDP)
+;; WHEN: Fri Dec 04 00:11:43 +08 2026
+;; MSG SIZE  rcvd: 318
+

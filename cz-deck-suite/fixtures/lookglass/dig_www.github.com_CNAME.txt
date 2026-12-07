@@ -1,0 +1,6 @@
+www.github.com.		3600	IN	CNAME	github.com.
+;; Query time: 238 msec
+;; SERVER: 1.1.1.1#53(1.1.1.1) (UDP)
+;; WHEN: Fri Dec 04 00:12:01 +08 2026
+;; MSG SIZE  rcvd: 57
+

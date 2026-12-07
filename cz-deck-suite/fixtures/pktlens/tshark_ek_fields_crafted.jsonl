@@ -1,0 +1,16 @@
+{"index":{"_index":"packets-2026-12-04"}}
+{"timestamp":"1796314553000","layers":{"frame_len":["73"],"ip_src":["10.0.20.15"],"ip_dst":["224.0.0.251"],"dns_qry_name":["printer.local"],"frame_time_epoch":["1796314553.000000000"],"frame_protocols":["eth:ethertype:ip:udp:mdns"],"eth_src":["3c:22:fb:11:22:33"],"eth_dst":["01:00:5e:00:00:fb"],"udp_srcport":["5353"],"udp_dstport":["5353"]}}
+{"index":{"_index":"packets-2026-12-04"}}
+{"timestamp":"1796314553500","layers":{"frame_len":["75"],"ip_src":["10.0.20.15"],"ip_dst":["224.0.0.251"],"dns_qry_name":["_ipp._tcp.local"],"frame_time_epoch":["1796314553.500000000"],"frame_protocols":["eth:ethertype:ip:udp:mdns"],"eth_src":["3c:22:fb:11:22:33"],"eth_dst":["01:00:5e:00:00:fb"],"udp_srcport":["5353"],"udp_dstport":["5353"]}}
+{"index":{"_index":"packets-2026-12-04"}}
+{"timestamp":"1796314554000","layers":{"frame_len":["95"],"dns_qry_name":["_ipp._tcp.local"],"frame_time_epoch":["1796314554.000000000"],"frame_protocols":["eth:ethertype:ipv6:udp:mdns"],"eth_src":["3c:22:fb:11:22:33"],"eth_dst":["33:33:00:00:00:fb"],"ipv6_src":["fe80::3e22:fbff:fe11:2233"],"ipv6_dst":["ff02::fb"],"udp_srcport":["5353"],"udp_dstport":["5353"]}}
+{"index":{"_index":"packets-2026-12-04"}}
+{"timestamp":"1796314554500","layers":{"frame_len":["70"],"ip_src":["10.0.20.15"],"ip_dst":["224.0.0.252"],"dns_qry_name":["fileserver"],"frame_time_epoch":["1796314554.500000000"],"frame_protocols":["eth:ethertype:ip:udp:llmnr"],"eth_src":["3c:22:fb:11:22:33"],"eth_dst":["01:00:5e:00:00:fc"],"udp_srcport":["54011"],"udp_dstport":["5355"]}}
+{"index":{"_index":"packets-2026-12-04"}}
+{"timestamp":"1796314555000","layers":{"frame_len":["42"],"arp_src_proto_ipv4":["10.0.20.50"],"frame_time_epoch":["1796314555.000000000"],"frame_protocols":["eth:ethertype:arp"],"eth_src":["00:11:22:33:44:55"],"eth_dst":["ff:ff:ff:ff:ff:ff"],"arp_src_hw_mac":["00:11:22:33:44:55"],"arp_dst_proto_ipv4":["10.0.20.50"],"arp_opcode":["1"],"arp_isgratuitous":["True"]}}
+{"index":{"_index":"packets-2026-12-04"}}
+{"timestamp":"1796314555500","layers":{"frame_len":["42"],"arp_src_proto_ipv4":["10.0.20.15"],"frame_time_epoch":["1796314555.500000000"],"frame_protocols":["eth:ethertype:arp"],"eth_src":["3c:22:fb:11:22:33"],"eth_dst":["00:1a:2b:3c:4d:01"],"arp_src_hw_mac":["3c:22:fb:11:22:33"],"arp_dst_proto_ipv4":["10.0.20.1"],"arp_opcode":["2"]}}
+{"index":{"_index":"packets-2026-12-04"}}
+{"timestamp":"1796314556000","layers":{"frame_len":["42"],"arp_src_proto_ipv4":["10.0.20.15"],"frame_time_epoch":["1796314556.000000000"],"frame_protocols":["eth:ethertype:arp"],"eth_src":["de:ad:be:ef:00:15"],"eth_dst":["00:1a:2b:3c:4d:01"],"arp_src_hw_mac":["de:ad:be:ef:00:15"],"arp_dst_proto_ipv4":["10.0.20.1"],"arp_opcode":["2"],"arp_duplicate-address-detected":["1"]}}
+{"index":{"_index":"packets-2026-12-04"}}
+{"timestamp":"1796314556500","layers":{"frame_len":["326"],"ip_src":["10.0.20.1"],"ip_dst":["255.255.255.255"],"frame_time_epoch":["1796314556.500000000"],"frame_protocols":["eth:ethertype:ip:udp:dhcp"],"eth_src":["00:1a:2b:3c:4d:01"],"eth_dst":["ff:ff:ff:ff:ff:ff"],"udp_srcport":["67"],"udp_dstport":["68"],"dhcp_option_dhcp":["5"],"dhcp_ip_your":["10.0.20.77"]}}

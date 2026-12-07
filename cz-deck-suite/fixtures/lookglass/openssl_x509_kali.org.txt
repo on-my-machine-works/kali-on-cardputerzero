@@ -1,0 +1,6 @@
+subject=CN=kali.org
+issuer=C=US, O=Google Trust Services, CN=WE1
+notBefore=Nov  9 16:42:35 2026 GMT
+notAfter=Feb  7 17:42:25 2027 GMT
+X509v3 Subject Alternative Name: 
+    DNS:kali.org, DNS:*.kali.org

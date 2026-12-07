@@ -1,0 +1,10 @@
+kali.org.		1800	IN	MX	10 alt1.aspmx.l.google.com.
+kali.org.		1800	IN	MX	15 alt2.aspmx.l.google.com.
+kali.org.		1800	IN	MX	20 alt3.aspmx.l.google.com.
+kali.org.		1800	IN	MX	25 alt4.aspmx.l.google.com.
+kali.org.		1800	IN	MX	5 aspmx.l.google.com.
+;; Query time: 229 msec
+;; SERVER: 1.1.1.1#53(1.1.1.1) (UDP)
+;; WHEN: Fri Dec 04 00:11:43 +08 2026
+;; MSG SIZE  rcvd: 155
+

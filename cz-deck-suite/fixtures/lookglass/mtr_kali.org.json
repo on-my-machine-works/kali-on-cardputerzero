@@ -1,0 +1,113 @@
+{
+    "report": {
+        "mtr": {
+            "src": "kali-builder",
+            "dst": "kali.org",
+            "tos": 0,
+            "tests": 5,
+            "psize": "64",
+            "bitpattern": "0x00"
+        },
+        "hubs": [
+            {
+                "count": 1,
+                "host": "_gateway",
+                "Loss%": 0.0,
+                "Snt": 5,
+                "Last": 0.356,
+                "Avg": 0.429,
+                "Best": 0.356,
+                "Wrst": 0.528,
+                "StDev": 0.066
+            },
+            {
+                "count": 2,
+                "host": "110.110.7.218",
+                "Loss%": 20.0,
+                "Snt": 5,
+                "Last": 233.12,
+                "Avg": 229.88,
+                "Best": 222.54,
+                "Wrst": 233.12,
+                "StDev": 4.926
+            },
+            {
+                "count": 3,
+                "host": "110.110.7.217",
+                "Loss%": 0.0,
+                "Snt": 5,
+                "Last": 226.1,
+                "Avg": 230.49,
+                "Best": 223.07,
+                "Wrst": 238.13,
+                "StDev": 5.964
+            },
+            {
+                "count": 4,
+                "host": "unn-89-187-183-124.cdn77.com",
+                "Loss%": 20.0,
+                "Snt": 5,
+                "Last": 229.69,
+                "Avg": 229.59,
+                "Best": 222.99,
+                "Wrst": 233.16,
+                "StDev": 4.649
+            },
+            {
+                "count": 5,
+                "host": "vl221.chi-cs1-core-1.cdn77.com",
+                "Loss%": 0.0,
+                "Snt": 5,
+                "Last": 223.04,
+                "Avg": 226.55,
+                "Best": 222.6,
+                "Wrst": 232.37,
+                "StDev": 5.015
+            },
+            {
+                "count": 6,
+                "host": "vl211.chi-eq2-bbcore-1.cdn77.com",
+                "Loss%": 0.0,
+                "Snt": 5,
+                "Last": 223.57,
+                "Avg": 227.02,
+                "Best": 222.82,
+                "Wrst": 232.56,
+                "StDev": 4.495
+            },
+            {
+                "count": 7,
+                "host": "141.101.73.4",
+                "Loss%": 0.0,
+                "Snt": 5,
+                "Last": 234.25,
+                "Avg": 228.21,
+                "Best": 221.75,
+                "Wrst": 236.69,
+                "StDev": 6.773
+            },
+            {
+                "count": 8,
+                "host": "141.101.73.163",
+                "Loss%": 20.0,
+                "Snt": 5,
+                "Last": 234.12,
+                "Avg": 228.34,
+                "Best": 222.87,
+                "Wrst": 234.12,
+                "StDev": 5.842
+            },
+            {
+                "count": 9,
+                "host": "104.18.4.159",
+                "Loss%": 20.0,
+                "Snt": 5,
+                "Last": 234.75,
+                "Avg": 232.4,
+                "Best": 224.21,
+                "Wrst": 236.68,
+                "StDev": 5.581
+            }
+        ]
+    }
+}

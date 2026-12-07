@@ -1,0 +1,7 @@
+kali.org.		253	IN	A	104.18.5.159
+kali.org.		253	IN	A	104.18.4.159
+;; Query time: 236 msec
+;; SERVER: 1.1.1.1#53(1.1.1.1) (UDP)
+;; WHEN: Fri Dec 04 00:11:42 +08 2026
+;; MSG SIZE  rcvd: 69
+

@@ -1,0 +1,7 @@
+kali.org.		300	IN	AAAA	2606:4700::6812:59f
+kali.org.		300	IN	AAAA	2606:4700::6812:49f
+;; Query time: 226 msec
+;; SERVER: 1.1.1.1#53(1.1.1.1) (UDP)
+;; WHEN: Fri Dec 04 00:11:43 +08 2026
+;; MSG SIZE  rcvd: 93
+

@@ -1,0 +1,57 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE nmaprun>
+<?xml-stylesheet href="file:///usr/bin/../share/nmap/nmap.xsl" type="text/xsl"?>
+<!-- Nmap 7.98 scan initiated Fri Dec  4 00:18:53 2026 as: nmap -sn -oX - -&#45;stats-every 1s -&#45;max-rate 1 127.0.0.1-6 -->
+<nmaprun scanner="nmap" args="nmap -sn -oX - -&#45;stats-every 1s -&#45;max-rate 1 127.0.0.1-6" start="1796314733" startstr="Fri Dec  4 00:18:53 2026" version="7.98" xmloutputversion="1.05">
+<verbose level="0"/>
+<debugging level="0"/>
+<taskprogress task="Ping Scan" time="1796314734" percent="16.67" remaining="6" etc="1796314739"/>
+<taskprogress task="Ping Scan" time="1796314735" percent="33.33" remaining="4" etc="1796314739"/>
+<taskprogress task="Ping Scan" time="1796314736" percent="50.00" remaining="4" etc="1796314739"/>
+<taskprogress task="Ping Scan" time="1796314737" percent="66.67" remaining="2" etc="1796314739"/>
+<taskprogress task="Ping Scan" time="1796314738" percent="83.33" remaining="2" etc="1796314739"/>
+<host><status state="up" reason="conn-refused" reason_ttl="0"/>
+<address addr="127.0.0.1" addrtype="ipv4"/>
+<hostnames>
+<hostname name="localhost" type="PTR"/>
+</hostnames>
+<times srtt="12" rttvar="5000" to="100000"/>
+</host>
+<host><status state="up" reason="conn-refused" reason_ttl="0"/>
+<address addr="127.0.0.2" addrtype="ipv4"/>
+<hostnames>
+<hostname name="localhost" type="PTR"/>
+</hostnames>
+<times srtt="5" rttvar="5000" to="100000"/>
+</host>
+<host><status state="up" reason="conn-refused" reason_ttl="0"/>
+<address addr="127.0.0.3" addrtype="ipv4"/>
+<hostnames>
+<hostname name="localhost" type="PTR"/>
+</hostnames>
+<times srtt="16" rttvar="5000" to="100000"/>
+</host>
+<host><status state="up" reason="conn-refused" reason_ttl="0"/>
+<address addr="127.0.0.4" addrtype="ipv4"/>
+<hostnames>
+<hostname name="localhost" type="PTR"/>
+</hostnames>
+<times srtt="14" rttvar="5000" to="100000"/>
+</host>
+<host><status state="up" reason="conn-refused" reason_ttl="0"/>
+<address addr="127.0.0.5" addrtype="ipv4"/>
+<hostnames>
+<hostname name="localhost" type="PTR"/>
+</hostnames>
+<times srtt="15" rttvar="5000" to="100000"/>
+</host>
+<host><status state="up" reason="conn-refused" reason_ttl="0"/>
+<address addr="127.0.0.6" addrtype="ipv4"/>
+<hostnames>
+<hostname name="localhost" type="PTR"/>
+</hostnames>
+<times srtt="18" rttvar="5000" to="100000"/>
+</host>
+<runstats><finished time="1796314738" timestr="Fri Dec  4 00:18:58 2026" summary="Nmap done at Fri Dec  4 00:18:58 2026; 6 IP addresses (6 hosts up) scanned in 5.00 seconds" elapsed="5.00" exit="success"/><hosts up="6" down="0" total="6"/>
+</runstats>
+</nmaprun>

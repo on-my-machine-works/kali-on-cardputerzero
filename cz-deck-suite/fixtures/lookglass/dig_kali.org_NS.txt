@@ -1,0 +1,7 @@
+kali.org.		86400	IN	NS	nash.ns.cloudflare.com.
+kali.org.		86400	IN	NS	nina.ns.cloudflare.com.
+;; Query time: 239 msec
+;; SERVER: 1.1.1.1#53(1.1.1.1) (UDP)
+;; WHEN: Fri Dec 04 00:11:43 +08 2026
+;; MSG SIZE  rcvd: 92
+

@@ -1,0 +1,5 @@
+flashrom v1.6.0 on Linux 7.0.0-43-generic (aarch64)
+flashrom is free software, get the source code at https://flashrom.org
+
+Found Winbond flash chip "W25Q128.V" (16384 kB, SPI) on dummy.
+vendor="Winbond" name="W25Q128.V"

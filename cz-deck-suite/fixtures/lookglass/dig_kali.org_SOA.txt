@@ -1,0 +1,6 @@
+kali.org.		1800	IN	SOA	nash.ns.cloudflare.com. dns.cloudflare.com. 2420304074 10000 2400 604800 1800
+;; Query time: 229 msec
+;; SERVER: 1.1.1.1#53(1.1.1.1) (UDP)
+;; WHEN: Fri Dec 04 00:11:44 +08 2026
+;; MSG SIZE  rcvd: 99
+

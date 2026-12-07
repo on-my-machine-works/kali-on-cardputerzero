@@ -1,0 +1,5 @@
+flashrom v1.6.0 on Linux 7.0.0-43-generic (aarch64)
+flashrom is free software, get the source code at https://flashrom.org
+
+No EEPROM/flash device found.
+Note: flashrom can never write if the flash chip isn't found automatically.
