@@ -659,6 +659,17 @@ pub mod build {
     /// import { FlipperTheme } from "@theme";
     /// ```
     pub fn compile(entry: &str) {
+        compile_with(entry, &[]);
+    }
+
+    /// [`compile`], with more `@name` library paths beside `@theme`, `@flipctl`
+    /// and `@app`: for a suite whose apps share a component library of their own
+    /// built on flipctl's widgets.
+    ///
+    /// ```ignore
+    /// flipctl_app::build::compile_with("ui/app.slint", &[("cz-kit", "/path/to/cz-kit/ui".into())]);
+    /// ```
+    pub fn compile_with(entry: &str, extra: &[(&str, PathBuf)]) {
         let out = PathBuf::from(std::env::var_os("OUT_DIR").expect("OUT_DIR"));
         let tokens = PathBuf::from(env!("FLIPCTL_TOKENS"));
         let ui = PathBuf::from(env!("FLIPCTL_UI_DIR"));
@@ -676,11 +687,15 @@ pub mod build {
         // other size.
         std::env::set_var("SLINT_FONT_SIZES", "16");
 
-        let libs = HashMap::from([
+        let mut libs = HashMap::from([
             ("theme".to_string(), theme),
             ("flipctl".to_string(), ui),
             ("app".to_string(), PathBuf::from(env!("FLIPCTL_APP_DIR"))),
         ]);
+        for (name, dir) in extra {
+            println!("cargo:rerun-if-changed={}", dir.display());
+            libs.insert(name.to_string(), dir.clone());
+        }
         let config = slint_build::CompilerConfiguration::new()
             .embed_resources(slint_build::EmbedResourcesKind::EmbedForSoftwareRenderer)
             .with_library_paths(libs);
