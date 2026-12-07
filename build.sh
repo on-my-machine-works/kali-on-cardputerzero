@@ -1130,9 +1130,12 @@ CHROOT
                 fi
                 [[ "$(sha256sum "$CACHE_DIR/camera/$d" | awk '{print $1}')" == "$s" ]] || err "SHA256 mismatch for $d"
             done
-            rm -f "$MNT_ROOT$RPI_LIBCAMERA_DIR/usr/lib/aarch64-linux-gnu/libcamera"*.so.0.8* \
-                  "$MNT_ROOT$RPI_LIBCAMERA_DIR/usr/bin/rpicam-"* \
-                  "$MNT_ROOT$RPI_LIBCAMERA_DIR/usr/lib/aarch64-linux-gnu/librpicam_app.so"*
+            rm -rf "$MNT_ROOT$RPI_LIBCAMERA_DIR/usr/lib/aarch64-linux-gnu/libcamera"*.so.0.8* \
+                   "$MNT_ROOT$RPI_LIBCAMERA_DIR/usr/bin/rpicam-"* \
+                   "$MNT_ROOT$RPI_LIBCAMERA_DIR/usr/lib/aarch64-linux-gnu/librpicam_app.so"* \
+                   "$MNT_ROOT$RPI_LIBCAMERA_DIR/usr/lib/aarch64-linux-gnu/rpicam-apps-preview" \
+                   "$MNT_ROOT$RPI_LIBCAMERA_DIR/usr/lib/aarch64-linux-gnu/rpicam-apps-postproc" \
+                   "$MNT_ROOT$RPI_LIBCAMERA_DIR/usr/share/rpi-camera-assets"
             dpkg-deb -x "$CACHE_DIR/camera/$deb07" "$MNT_ROOT$RPI_LIBCAMERA_DIR"
             dpkg-deb -x "$CACHE_DIR/camera/$ipa07" "$MNT_ROOT$RPI_LIBCAMERA_DIR"
             rm -rf "$MNT_ROOT$RPI_LIBCAMERA_DIR/usr/share/doc" "$MNT_ROOT$RPI_LIBCAMERA_DIR/usr/share/lintian"
@@ -1578,19 +1581,32 @@ rm -f /tmp/cz_fake_lcd
 if [ "$redir_out" != "LCD_REDIRECT_OK:CLEAN" ]; then
     echo "FB_REDIRECT_FAIL:$redir_out"
 fi
-# 4. Check CameraApp + every ELF and dlopen'd IPA module inside /opt/rpi-libcamera + dpkg dependency health
+# 4. Check CameraApp + every ELF and dlopen'd IPA/rpicam plugin inside /opt/rpi-libcamera + dpkg dependency health
 RPI_L="$RPI_LIBCAMERA_DIR/usr/lib/aarch64-linux-gnu"
 if LD_LIBRARY_PATH="$RPI_L" ldd -r /usr/lib/cz-kali/camera_app.real 2>&1 | grep -qE 'not found|undefined symbol'; then
     echo "LDD_FAIL:camera_app.real"
 fi
 while IFS= read -r -d '' rpi_elf; do
     if file "$rpi_elf" | grep -q 'ELF 64-bit'; then
-        if LD_LIBRARY_PATH="$RPI_L" ldd -r "$rpi_elf" 2>&1 | grep -qE 'not found|undefined symbol'; then
+        rpi_ldd_out=""
+        case "$rpi_elf" in
+            */rpicam-apps-preview/*.so|*/rpicam-apps-postproc/*.so)
+                if [ -f "$RPI_L/librpicam_app.so.1" ]; then
+                    rpi_ldd_out="$(LD_LIBRARY_PATH="$RPI_L" LD_PRELOAD="$RPI_L/librpicam_app.so.1" ldd -r "$rpi_elf" 2>&1 || true)"
+                else
+                    rpi_ldd_out="$(LD_LIBRARY_PATH="$RPI_L" ldd -r "$rpi_elf" 2>&1 || true)"
+                fi
+                ;;
+            *)
+                rpi_ldd_out="$(LD_LIBRARY_PATH="$RPI_L" ldd -r "$rpi_elf" 2>&1 || true)"
+                ;;
+        esac
+        if printf '%s\n' "$rpi_ldd_out" | grep -qE 'not found|undefined symbol'; then
             echo "LDD_FAIL:$rpi_elf"
         fi
     fi
 done < <(find "$RPI_LIBCAMERA_DIR" -type f -print0)
-if ! LD_LIBRARY_PATH="$RPI_L" python3 -c "import ctypes, glob; L='$RPI_L'; [ctypes.CDLL(p, mode=ctypes.RTLD_GLOBAL) for p in sorted(glob.glob(L+'/libcamera-base.so.*')) + sorted(glob.glob(L+'/libcamera.so.*')) + [L+'/libcamera/ipa/ipa_rpi_vc4.so']]"; then
+if ! LD_LIBRARY_PATH="$RPI_L" python3 -c "import ctypes, glob; L='$RPI_L'; [ctypes.CDLL(p, mode=ctypes.RTLD_GLOBAL) for p in sorted(glob.glob(L+'/libcamera-base.so.*')) + sorted(glob.glob(L+'/libcamera.so.*')) + [L+'/libcamera/ipa/ipa_rpi_vc4.so'] + sorted(glob.glob(L+'/librpicam_app.so.*')) + sorted(glob.glob(L+'/rpicam-apps-preview/*.so')) + sorted(glob.glob(L+'/rpicam-apps-postproc/*.so'))]"; then
     echo "LDD_FAIL:dlopen_ipa_rpi_vc4"
 fi
 if ! apt-get check >/dev/null 2>&1; then
