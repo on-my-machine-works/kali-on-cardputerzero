@@ -337,7 +337,7 @@ stage_rootfs() {
         cp --remove-destination "$keyring" "$ROOTFS_STAGE_DIR/etc/apt/trusted.gpg.d/kali-archive-keyring.gpg"
     fi
     cat > "$ROOTFS_STAGE_DIR/etc/apt/sources.list" <<EOF
-deb http://http.kali.org/kali kali-rolling main contrib non-free non-free-firmware
+deb https://http.kali.org/kali kali-rolling main contrib non-free non-free-firmware
 EOF
 
     mkdir -p "$ROOTFS_STAGE_DIR/etc/initramfs-tools/conf.d"
@@ -444,7 +444,7 @@ stage_kernel() {
 
         run_chroot <<'CHROOT'
 export APT_LISTCHANGES_FRONTEND=none
-# Use fast mirror during build, restore http.kali.org at finalize
+# Use fast Cloudflare mirror during build, restore https://http.kali.org/kali before verify/finalize
 echo "deb https://kali.download/kali kali-rolling main contrib non-free non-free-firmware" > /etc/apt/sources.list
 apt-get update -qq
 
@@ -680,6 +680,8 @@ dpkg --configure -a || true
 eatmydata apt-get install -y --no-install-recommends \
     -o Dpkg::Options::="--force-confdef" \
     -o Dpkg::Options::="--force-confold" \
+    apt-transport-https \
+    ca-certificates \
     kali-defaults \
     kali-menu \
     kali-themes-common \
@@ -1514,6 +1516,11 @@ EOF
     : > "$MNT_ROOT/etc/skel/.hushlogin"
     install -m 644 -o 1000 -g 1000 "$MNT_ROOT/etc/skel/.hushlogin" "$MNT_ROOT/home/kali/.hushlogin"
 
+    # Point shipped APT configuration to official HTTPS GeoIP load-balanced mirror
+    cat > "$MNT_ROOT/etc/apt/sources.list" <<'EOF'
+deb https://http.kali.org/kali kali-rolling main contrib non-free non-free-firmware
+EOF
+
     # Restore critical directory permissions defensively
     chmod 755 "$MNT_ROOT" "$MNT_ROOT/usr" "$MNT_ROOT/usr/bin" "$MNT_ROOT/usr/sbin" \
               "$MNT_ROOT/usr/lib" "$MNT_ROOT/etc" "$MNT_ROOT/var" "$MNT_ROOT/var/lib" \
@@ -1776,6 +1783,8 @@ CHROOT
     vcheck "grep -qx 'uinput' '$MNT_ROOT/etc/modules-load.d/cardputerzero.conf' && grep -q 'KERNEL==\"uinput\"' '$MNT_ROOT/etc/udev/rules.d/70-cardputerzero-peripherals.rules'" "Missing uinput autoload or udev rule"
     vcheck "dpkg_installed sway && dpkg_installed foot && dpkg_installed fuzzel && dpkg_installed xwayland && dpkg_installed wayvnc && dpkg_installed seatd && dpkg_installed earlyoom && dpkg_installed umtp-responder && dpkg_installed usbip && dpkg_installed fuse3 && dpkg_installed iperf3 && dpkg_installed zstd" "Missing sway/foot/fuzzel/xwayland/wayvnc/seatd/earlyoom/umtp-responder/usbip/fuse3/iperf3/zstd"
     vcheck "dpkg_installed python3-requests && dpkg_installed kali-tweaks" "Missing python3-requests or kali-tweaks"
+    vcheck "dpkg_installed ca-certificates && dpkg_installed apt-transport-https && [[ -x '$MNT_ROOT/usr/lib/apt/methods/https' && -s '$MNT_ROOT/etc/ssl/certs/ca-certificates.crt' ]]" "Missing APT HTTPS transport or CA certificates bundle"
+    vcheck "grep -qxF 'deb https://http.kali.org/kali kali-rolling main contrib non-free non-free-firmware' '$MNT_ROOT/etc/apt/sources.list' && ! grep -qE '^[[:space:]]*deb(-src)?[[:space:]]+http://' '$MNT_ROOT/etc/apt/sources.list' '$MNT_ROOT/etc/apt/sources.list.d/'* 2>/dev/null" "Unencrypted http:// APT mirror entry found"
     vcheck "[[ -f '$MNT_ROOT/etc/sudoers.d/czctl-helpers' ]]" "Missing /etc/sudoers.d/czctl-helpers allowlist"
     vcheck "[[ \"\$(stat -c '%u:%g:%a' '$MNT_ROOT' '$MNT_ROOT/etc' '$MNT_ROOT/usr/share/czctl' | tr '\n' ' ')\" == '0:0:755 0:0:755 0:0:755 ' ]]" "Root, /etc, or /usr/share/czctl ownership/permissions corrupted"
     for kbin in cz-term cz-term80 cz-unleashed cz-kali-menu cz-kali-pkgs cz-usb-gadget cz-flipper-gadget cz-badusb cz-ui-mode cz-hw-status cz-hdmi-hotplug cz-desktop-session cz-desktop-ctl cz-desktop-bar cz-desktop-deps cz-tiling-tutorial gen-kali-wallpaper.py cz-stealth cz-ota cz-cap-uart monstart monstop; do
@@ -1824,9 +1833,9 @@ stage_finalize() {
     log "Finalizing rootfs for clean first-boot distribution"
     chroot_down
 
-    # Point APT back to canonical GeoIP load-balanced http.kali.org mirror
+    # Point APT back to canonical HTTPS GeoIP load-balanced http.kali.org mirror
     cat > "$MNT_ROOT/etc/apt/sources.list" <<'EOF'
-deb http://http.kali.org/kali kali-rolling main contrib non-free non-free-firmware
+deb https://http.kali.org/kali kali-rolling main contrib non-free non-free-firmware
 EOF
 
     # Remove build-time caches, apt lists, host-specific resolv.conf backup & SSH host keys

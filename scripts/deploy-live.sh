@@ -531,6 +531,12 @@ rm -f /etc/systemd/system/multi-user.target.wants/ModemManager.service \
 
 # Stage declarative journald, NetworkManager, sysctl & Chromium low-RAM drop-ins
 install -d -m 755 /etc/systemd/journald.conf.d /etc/NetworkManager/conf.d /etc/sysctl.d /etc/chromium.d
+if [[ -x /usr/lib/apt/methods/https && -s /etc/ssl/certs/ca-certificates.crt ]]; then
+    for apt_src in /etc/apt/sources.list /etc/apt/sources.list.d/*.list /etc/apt/sources.list.d/*.sources; do
+        [[ -f "\$apt_src" ]] || continue
+        sed -i -E 's#http://(http\.kali\.org|kali\.download)/kali#https://\1/kali#g' "\$apt_src"
+    done
+fi
 rm -f /etc/chromium.d/50-cz-lowram /etc/chromium.d/99-cz-lowram /etc/systemd/journald.conf.d/persist.conf
 install -m 644 rootfs-overlay/etc/chromium.d/zz-cz-lowram /etc/chromium.d/zz-cz-lowram
 install -m 644 rootfs-overlay/etc/sysctl.d/50-cz-network.conf /etc/sysctl.d/50-cz-network.conf

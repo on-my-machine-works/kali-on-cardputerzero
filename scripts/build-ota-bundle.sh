@@ -507,6 +507,12 @@ if [[ -f /etc/bluetooth/main.conf ]]; then
         printf '\n[General]\nDeviceID = false\n' >> /etc/bluetooth/main.conf
     fi
 fi
+if [[ -x /usr/lib/apt/methods/https && -s /etc/ssl/certs/ca-certificates.crt ]]; then
+    for apt_src in /etc/apt/sources.list /etc/apt/sources.list.d/*.list /etc/apt/sources.list.d/*.sources; do
+        [[ -f "$apt_src" ]] || continue
+        sed -i -E 's#http://(http\.kali\.org|kali\.download)/kali#https://\1/kali#g' "$apt_src"
+    done
+fi
 
 ln -sfn /etc/systemd/system/czctl.service /etc/systemd/system/flipctl.service
 [[ -f /etc/systemd/system/cz-stealth.service ]] && \
