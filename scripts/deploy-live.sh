@@ -52,8 +52,11 @@ if [[ -z "$TARGET" ]]; then
 fi
 
 need_build="$REBUILD"
-for sb in czctl kali-usb-deck cz-term cz-qr-scan; do
+for sb in czctl kali-usb-deck cz-term cz-qr-scan cz-unleashed; do
     [[ -x "$PREBUILT_DIR/bin/$sb" ]] || need_build=1
+done
+for ub in panel qemu-system-arm; do
+    [[ -x "$PREBUILT_DIR/lib/cz-unleashed/$ub" ]] || need_build=1
 done
 if [[ "$need_build" -eq 1 ]]; then
     PREBUILT_SHELL_DIR="$PREBUILT_DIR" "$REPO_ROOT/scripts/build-cz-shell.sh"
@@ -77,6 +80,8 @@ trap 'rm -rf "$TMP_BUNDLE"' EXIT
 mkdir -p "$TMP_BUNDLE/c-src" \
          "$TMP_BUNDLE/usr/bin" \
          "$TMP_BUNDLE/usr/local/bin" \
+         "$TMP_BUNDLE/usr/lib/cz-unleashed" \
+         "$TMP_BUNDLE/usr/share/doc/cz-unleashed" \
          "$TMP_BUNDLE/usr/share/applications" \
          "$TMP_BUNDLE/usr/share/czctl/assets" \
          "$TMP_BUNDLE/usr/share/czctl/apps" \
@@ -102,6 +107,14 @@ cp "$REPO_ROOT/scripts/gen-kali-splash.py" \
    "$TMP_BUNDLE/"
 
 cp -a "$PREBUILT_DIR/bin/"* "$TMP_BUNDLE/usr/bin/"
+for sb in "$PREBUILT_DIR/bin/"*; do
+    sb_name="$(basename "$sb")"
+    [[ "$sb_name" == cz-* ]] && ln -sfn "../../bin/$sb_name" "$TMP_BUNDLE/usr/local/bin/$sb_name"
+done
+cp -a "$PREBUILT_DIR/lib/cz-unleashed/." "$TMP_BUNDLE/usr/lib/cz-unleashed/"
+cp -a "$PREBUILT_DIR/share/doc/cz-unleashed/." "$TMP_BUNDLE/usr/share/doc/cz-unleashed/"
+[[ -f "$REPO_ROOT/docs/flipper-zero-unleashed.md" ]] && \
+    install -m 644 "$REPO_ROOT/docs/flipper-zero-unleashed.md" "$TMP_BUNDLE/usr/share/doc/cz-unleashed/README.md"
 cp -a "$PREBUILT_DIR/share/czctl/assets/remote" "$TMP_BUNDLE/usr/share/czctl/assets/remote"
 cp -a "$REPO_ROOT/overlays/apps/." "$TMP_BUNDLE/usr/share/czctl/apps/"
 find "$TMP_BUNDLE/usr/share/czctl/apps" -type f -name '*.fap.sh' -exec chmod 0755 {} +
@@ -266,6 +279,20 @@ for f in usr/bin/*; do
 done
 ln -sfn czctl /usr/bin/flipctl
 ln -sfn cz-term /usr/bin/cz-flipper-term
+install -d -m 755 -o 0 -g 0 /usr/lib/cz-unleashed /usr/share/doc/cz-unleashed
+install -m 755 usr/lib/cz-unleashed/panel /usr/lib/cz-unleashed/panel
+install -m 755 usr/lib/cz-unleashed/qemu-system-arm /usr/lib/cz-unleashed/qemu-system-arm
+install -m 644 usr/share/doc/cz-unleashed/* /usr/share/doc/cz-unleashed/
+rm -rf /home/kali/Apps/System/unleashed.fap.sh /home/kali/Apps/System/.cz-unleashed /etc/systemd/system/czctl.service.d/pixman.conf
+if [[ -f /etc/bluetooth/main.conf ]]; then
+    if grep -qE '^#?[[:space:]]*DeviceID[[:space:]]*=' /etc/bluetooth/main.conf; then
+        sed -i -E 's/^#?[[:space:]]*DeviceID[[:space:]]*=.*/DeviceID = false/' /etc/bluetooth/main.conf
+    elif grep -q '^\[General\]' /etc/bluetooth/main.conf; then
+        sed -i '/^\[General\]/a DeviceID = false' /etc/bluetooth/main.conf
+    else
+        printf '\n[General]\nDeviceID = false\n' >> /etc/bluetooth/main.conf
+    fi
+fi
 
 for f in usr/local/bin/*; do
     base="\$(basename "\$f")"

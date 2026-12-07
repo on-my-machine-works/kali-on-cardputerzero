@@ -282,6 +282,7 @@ pub static KALI: Menu = Menu {
     title: "Kali Arsenal",
     rows: &[
         Row { label: "Terminal (Zsh)", icon: 16, frames: 1, stat: Stat::None, act: Act::FbApp { prog: "/usr/bin/cz-flipper-term", args: &[], check_bin: None } },
+        Row { label: "Flipper Zero Unleashed", icon: 2, frames: 1, stat: Stat::None, act: Act::HostApp("flipper-unleashed") },
         Row { label: "USB Arsenal", icon: 13, frames: 1, stat: Stat::UsbGadget, act: Act::HostApp("usb-arsenal") },
         Row { label: "Wi-Fi Recon", icon: 12, frames: 1, stat: Stat::None, act: Act::HostApp("wifi-recon") },
         Row { label: "Bluetooth & BLE", icon: 11, frames: 1, stat: Stat::Bluetooth, act: Act::HostApp("bt-arsenal") },

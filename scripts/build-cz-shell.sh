@@ -37,7 +37,7 @@ fi
 echo "[1/4] Checking token & panel-dimension guardrails (shell/ci/no-raw-colours.sh) ..."
 sh "$SHELL_SRC/ci/no-raw-colours.sh"
 
-echo "[2/4] Compiling czctl, kali-usb-deck & cz-term for Cortex-A53 ..."
+echo "[2/4] Compiling czctl, kali-usb-deck, cz-term & Flipper Zero Unleashed for Cortex-A53 ..."
 (
     cd "$SHELL_SRC"
     CARGO_PROFILE_RELEASE_DEBUG=0 \
@@ -48,6 +48,16 @@ echo "[2/4] Compiling czctl, kali-usb-deck & cz-term for Cortex-A53 ..."
             -p flipctl --features flipctl/device,flipctl/slint,flipctl/remote,flipctl/wayland \
             -p kali-usb-deck
 )
+
+UNLEASHED_SRC="$REPO_ROOT/emulation/cz-unleashed"
+UNLEASHED_CACHE="${CZ_UNLEASHED_CACHE_DIR:-$REPO_ROOT/cache/unleashed}"
+(
+    cd "$UNLEASHED_SRC"
+    CARGO_PROFILE_RELEASE_DEBUG=0 \
+    RUSTFLAGS="${RUSTFLAGS:-} -C target-cpu=cortex-a53 -C target-feature=-lse,-aes,-sha2,-sha3,-sm4,+crc -C link-arg=-Wl,-z,relro,-z,now" \
+        cargo build --release "${CARGO_TARGET_ARGS[@]}"
+)
+CZ_UNLEASHED_CACHE_DIR="$UNLEASHED_CACHE" "$UNLEASHED_SRC/tools/build-qemu.sh" "$UNLEASHED_CACHE/prebuilt"
 
 mkdir -p "$SHELL_SRC/target/$RELEASE_SUBDIR"
 "$CC_ARM" -O2 -Wall -Wextra -march=armv8-a+crc \
@@ -101,18 +111,25 @@ BIN_MAP=(
     "$SHELL_SRC/target/$RELEASE_SUBDIR/cz-qr-scan:cz-qr-scan"
 )
 
-for pair in "${BIN_MAP[@]}"; do
-    BIN="${pair%%:*}"
+AUDIT_BINS=(
+    "$SHELL_SRC/target/$RELEASE_SUBDIR/flipctl"
+    "$SHELL_SRC/target/$RELEASE_SUBDIR/kali-usb-deck"
+    "$SHELL_SRC/target/$RELEASE_SUBDIR/cz-term"
+    "$SHELL_SRC/target/$RELEASE_SUBDIR/cz-qr-scan"
+    "$UNLEASHED_SRC/target/$RELEASE_SUBDIR/panel"
+    "$UNLEASHED_CACHE/prebuilt/qemu-system-arm"
+)
+
+for BIN in "${AUDIT_BINS[@]}"; do
     if [[ ! -x "$BIN" ]]; then
         echo "ERROR: Expected release binary not found at $BIN" >&2
         exit 1
     fi
 done
 
-echo "[3/4] Auditing all 3 binaries for unguarded ARMv8.1+ LSE atomic instructions ..."
+echo "[3/4] Auditing all 6 binaries for unguarded ARMv8.1+ LSE atomic instructions ..."
 if command -v "$OBJDUMP_ARM" >/dev/null 2>&1; then
-    for pair in "${BIN_MAP[@]}"; do
-        BIN="${pair%%:*}"
+    for BIN in "${AUDIT_BINS[@]}"; do
         # libgcc's outline-atomics helpers check `__aarch64_have_lse_atomics` via `cbz w16, <fallback>`
         # immediately before an LSE instruction and fall back to ARMv8.0 `ldxr/stxr` on Cortex-A53.
         # Any LSE instruction NOT preceded by `cbz w16,` is an unguarded inline LSE emission and is fatal.
@@ -138,6 +155,8 @@ fi
 echo "[4/4] Staging prebuilt Cortex-A53 binaries & assets into $PREBUILT_DIR ..."
 rm -rf "$PREBUILT_DIR"
 install -d -m 755 "$PREBUILT_DIR/bin" \
+                  "$PREBUILT_DIR/lib/cz-unleashed" \
+                  "$PREBUILT_DIR/share/doc/cz-unleashed" \
                   "$PREBUILT_DIR/share/czctl/assets" \
                   "$PREBUILT_DIR/share/czctl/apps" \
                   "$PREBUILT_DIR/share/czctl/payloads"
@@ -150,6 +169,24 @@ for pair in "${BIN_MAP[@]}"; do
         "$STRIP_ARM" --strip-unneeded "$PREBUILT_DIR/bin/$dst_name"
     fi
 done
+
+install -m 755 "$UNLEASHED_SRC/packaging/cz-unleashed" "$PREBUILT_DIR/bin/cz-unleashed"
+install -m 755 "$UNLEASHED_SRC/target/$RELEASE_SUBDIR/panel" "$PREBUILT_DIR/lib/cz-unleashed/panel"
+install -m 755 "$UNLEASHED_CACHE/prebuilt/qemu-system-arm" "$PREBUILT_DIR/lib/cz-unleashed/qemu-system-arm"
+if command -v "$STRIP_ARM" >/dev/null 2>&1; then
+    "$STRIP_ARM" --strip-unneeded \
+        "$PREBUILT_DIR/lib/cz-unleashed/panel" \
+        "$PREBUILT_DIR/lib/cz-unleashed/qemu-system-arm"
+fi
+for doc_f in "$UNLEASHED_CACHE/prebuilt/doc/"*; do
+    [[ -f "$doc_f" ]] && install -m 644 "$doc_f" "$PREBUILT_DIR/share/doc/cz-unleashed/$(basename "$doc_f")"
+done
+if [[ -f "$UNLEASHED_SRC/THIRD-PARTY-LICENSES.md" ]]; then
+    install -m 644 "$UNLEASHED_SRC/THIRD-PARTY-LICENSES.md" "$PREBUILT_DIR/share/doc/cz-unleashed/THIRD-PARTY-LICENSES.md"
+fi
+if [[ -f "$REPO_ROOT/docs/flipper-zero-unleashed.md" ]]; then
+    install -m 644 "$REPO_ROOT/docs/flipper-zero-unleashed.md" "$PREBUILT_DIR/share/doc/cz-unleashed/README.md"
+fi
 
 # Compatibility symlinks for existing .fap.sh bundles and AppRun scripts
 ln -sfn czctl "$PREBUILT_DIR/bin/flipctl"
@@ -176,3 +213,5 @@ for pair in "${BIN_MAP[@]}"; do
     b="${pair##*:}"
     echo "    - $PREBUILT_DIR/bin/$b ($(du -h "$PREBUILT_DIR/bin/$b" | awk '{print $1}'))"
 done
+echo "    - $PREBUILT_DIR/lib/cz-unleashed/panel ($(du -h "$PREBUILT_DIR/lib/cz-unleashed/panel" | awk '{print $1}'))"
+echo "    - $PREBUILT_DIR/lib/cz-unleashed/qemu-system-arm ($(du -h "$PREBUILT_DIR/lib/cz-unleashed/qemu-system-arm" | awk '{print $1}'))"

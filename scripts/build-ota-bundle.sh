@@ -53,8 +53,11 @@ ARCHIVE_NAME="kali-cz-ota-${OTA_VERSION}-arm64.tar.xz"
 OTA_DOWNLOAD_URL="${OTA_DOWNLOAD_URL:-https://github.com/${OTA_REPO}/releases/download/${OTA_VERSION}/${ARCHIVE_NAME}}"
 
 need_build="$REBUILD"
-for sb in czctl kali-usb-deck cz-term cz-qr-scan; do
+for sb in czctl kali-usb-deck cz-term cz-qr-scan cz-unleashed; do
     [[ -x "$PREBUILT_DIR/bin/$sb" ]] || need_build=1
+done
+for ub in panel qemu-system-arm; do
+    [[ -x "$PREBUILT_DIR/lib/cz-unleashed/$ub" ]] || need_build=1
 done
 if (( need_build )); then
     PREBUILT_SHELL_DIR="$PREBUILT_DIR" "$REPO_ROOT/scripts/build-cz-shell.sh"
@@ -163,6 +166,8 @@ CSRC="$STAGE_TMP/c-src"
 mkdir -p "$PAYLOAD/usr/bin" \
          "$PAYLOAD/usr/local/bin" \
          "$PAYLOAD/usr/lib/cz-kali" \
+         "$PAYLOAD/usr/lib/cz-unleashed" \
+         "$PAYLOAD/usr/share/doc/cz-unleashed" \
          "$PAYLOAD/usr/share/applications" \
          "$PAYLOAD/usr/share/czctl/assets" \
          "$PAYLOAD/usr/share/czctl/apps" \
@@ -194,9 +199,17 @@ make -C "$CSRC" CC="$CC_ARM" DESTDIR="$PAYLOAD" install >/dev/null
     "$PAYLOAD/usr/bin/cz-term80"
 
 echo "[2/4] Staging Cortex-A53 binaries, apps, scripts & configs ..."
-for sb in czctl kali-usb-deck cz-term cz-qr-scan; do
+for sb in czctl kali-usb-deck cz-term cz-qr-scan cz-unleashed; do
     install -m 755 "$PREBUILT_DIR/bin/$sb" "$PAYLOAD/usr/bin/$sb"
+    [[ "$sb" == cz-* ]] && ln -sfn "../../bin/$sb" "$PAYLOAD/usr/local/bin/$sb"
 done
+install -m 755 "$PREBUILT_DIR/lib/cz-unleashed/panel" "$PAYLOAD/usr/lib/cz-unleashed/panel"
+install -m 755 "$PREBUILT_DIR/lib/cz-unleashed/qemu-system-arm" "$PAYLOAD/usr/lib/cz-unleashed/qemu-system-arm"
+for udoc in "$PREBUILT_DIR/share/doc/cz-unleashed/"*; do
+    [[ -f "$udoc" ]] && install -m 644 "$udoc" "$PAYLOAD/usr/share/doc/cz-unleashed/$(basename "$udoc")"
+done
+[[ -f "$REPO_ROOT/docs/flipper-zero-unleashed.md" ]] && \
+    install -m 644 "$REPO_ROOT/docs/flipper-zero-unleashed.md" "$PAYLOAD/usr/share/doc/cz-unleashed/README.md"
 ln -sfn czctl "$PAYLOAD/usr/bin/flipctl"
 ln -sfn cz-term "$PAYLOAD/usr/bin/cz-flipper-term"
 
@@ -481,6 +494,18 @@ if [[ -f /home/kali/Apps/boot-stock-os.fap.sh ]]; then
     mv -f /home/kali/Apps/boot-stock-os.fap.sh /home/kali/Apps/System/boot-stock-os.fap.sh
     sed -i '/^# folder = /d' /home/kali/Apps/System/boot-stock-os.fap.sh 2>/dev/null || true
     chown -R 1000:1000 /home/kali/Apps/System 2>/dev/null || true
+fi
+# Retire standalone user-dir Unleashed wrapper now that Flipper Zero Unleashed ships in /usr/lib/cz-unleashed
+# (leaves /home/kali/.local/share/cz-unleashed/profile user firmware, SD card & BLE bonds untouched!)
+rm -rf /home/kali/Apps/System/unleashed.fap.sh /home/kali/Apps/System/.cz-unleashed /etc/systemd/system/czctl.service.d/pixman.conf
+if [[ -f /etc/bluetooth/main.conf ]]; then
+    if grep -qE '^#?[[:space:]]*DeviceID[[:space:]]*=' /etc/bluetooth/main.conf; then
+        sed -i -E 's/^#?[[:space:]]*DeviceID[[:space:]]*=.*/DeviceID = false/' /etc/bluetooth/main.conf
+    elif grep -q '^\[General\]' /etc/bluetooth/main.conf; then
+        sed -i '/^\[General\]/a DeviceID = false' /etc/bluetooth/main.conf
+    else
+        printf '\n[General]\nDeviceID = false\n' >> /etc/bluetooth/main.conf
+    fi
 fi
 
 ln -sfn /etc/systemd/system/czctl.service /etc/systemd/system/flipctl.service

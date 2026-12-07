@@ -259,10 +259,13 @@ Install on Debian/Ubuntu/Kali with:
 
     # Build Cortex-A53 czctl shell & Wayland apps as invoking user before entering root stages
     local need_shell=0
-    local req_shell_bins=(czctl kali-usb-deck cz-term cz-qr-scan)
+    local req_shell_bins=(czctl kali-usb-deck cz-term cz-qr-scan cz-unleashed)
     [[ "${FORCE_SHELL_BUILD:-0}" == "1" ]] && need_shell=1
     for sb in "${req_shell_bins[@]}"; do
         [[ -x "$PREBUILT_SHELL_DIR/bin/$sb" ]] || need_shell=1
+    done
+    for ub in panel qemu-system-arm; do
+        [[ -x "$PREBUILT_SHELL_DIR/lib/cz-unleashed/$ub" ]] || need_shell=1
     done
     if (( need_shell )); then
         log "Building Cortex-A53 czctl shell, kali-usb-deck & cz-term into $PREBUILT_SHELL_DIR"
@@ -1213,11 +1216,20 @@ make -C /usr/src/cz-kali install-apps
 rm -rf /usr/src/cz-kali
 CHROOT
 
-    # Install Cortex-A53 prebuilt binaries + compatibility symlinks
-    local shell_bins=(czctl kali-usb-deck cz-term cz-qr-scan)
+    # Install Cortex-A53 prebuilt binaries + Flipper Zero Unleashed runtime + compatibility symlinks
+    local shell_bins=(czctl kali-usb-deck cz-term cz-qr-scan cz-unleashed)
     for sb in "${shell_bins[@]}"; do
         install -m 755 "$PREBUILT_SHELL_DIR/bin/$sb" "$MNT_ROOT/usr/bin/$sb"
     done
+    ln -sfn ../../bin/cz-unleashed "$MNT_ROOT/usr/local/bin/cz-unleashed"
+    install -d -m 755 "$MNT_ROOT/usr/lib/cz-unleashed" "$MNT_ROOT/usr/share/doc/cz-unleashed"
+    install -m 755 "$PREBUILT_SHELL_DIR/lib/cz-unleashed/panel" "$MNT_ROOT/usr/lib/cz-unleashed/panel"
+    install -m 755 "$PREBUILT_SHELL_DIR/lib/cz-unleashed/qemu-system-arm" "$MNT_ROOT/usr/lib/cz-unleashed/qemu-system-arm"
+    for udoc in "$PREBUILT_SHELL_DIR/share/doc/cz-unleashed/"*; do
+        [[ -f "$udoc" ]] && install -m 644 "$udoc" "$MNT_ROOT/usr/share/doc/cz-unleashed/$(basename "$udoc")"
+    done
+    [[ -f "$SCRIPT_DIR/docs/flipper-zero-unleashed.md" ]] && \
+        install -m 644 "$SCRIPT_DIR/docs/flipper-zero-unleashed.md" "$MNT_ROOT/usr/share/doc/cz-unleashed/README.md"
     ln -sfn czctl "$MNT_ROOT/usr/bin/flipctl"
     ln -sfn cz-term "$MNT_ROOT/usr/bin/cz-flipper-term"
 
@@ -1449,9 +1461,16 @@ CHROOT
         else
             printf '\n[Policy]\nAutoEnable=false\n' >> "$MNT_ROOT/etc/bluetooth/main.conf"
         fi
+        if grep -qE '^#?[[:space:]]*DeviceID[[:space:]]*=' "$MNT_ROOT/etc/bluetooth/main.conf"; then
+            sed -i -E 's/^#?[[:space:]]*DeviceID[[:space:]]*=.*/DeviceID = false/' "$MNT_ROOT/etc/bluetooth/main.conf"
+        elif grep -q '^\[General\]' "$MNT_ROOT/etc/bluetooth/main.conf"; then
+            sed -i '/^\[General\]/a DeviceID = false' "$MNT_ROOT/etc/bluetooth/main.conf"
+        else
+            printf '\n[General]\nDeviceID = false\n' >> "$MNT_ROOT/etc/bluetooth/main.conf"
+        fi
     else
         install -d "$MNT_ROOT/etc/bluetooth"
-        printf '[Policy]\nAutoEnable=false\n' > "$MNT_ROOT/etc/bluetooth/main.conf"
+        printf '[General]\nDeviceID = false\n\n[Policy]\nAutoEnable=false\n' > "$MNT_ROOT/etc/bluetooth/main.conf"
     fi
 
     ok "All hardware, audio, display, low-RAM & peripheral configs staged"
@@ -1545,6 +1564,11 @@ done
 for sb in czctl kali-usb-deck cz-term; do
     if ldd "/usr/bin/$sb" | grep -q 'not found'; then
         echo "LDD_FAIL:$sb"
+    fi
+done
+for ub in /usr/lib/cz-unleashed/panel /usr/lib/cz-unleashed/qemu-system-arm; do
+    if ldd "$ub" | grep -q 'not found'; then
+        echo "LDD_FAIL:$ub"
     fi
 done
 echo "LCD_REDIRECT_OK" > /tmp/cz_fake_lcd
@@ -1703,12 +1727,12 @@ CHROOT
     # Cortex-A53 czctl shell, ARMv8.0 binaries (unguarded LSE gate), 9 Wayland apps & :8899 Web KVM
     local objdump_bin="objdump"
     [[ "$HOST_ARCH" != "aarch64" ]] && objdump_bin="aarch64-linux-gnu-objdump"
-    local verify_bins=(czctl kali-usb-deck cz-term)
+    local verify_bins=(/usr/bin/czctl /usr/bin/kali-usb-deck /usr/bin/cz-term /usr/lib/cz-unleashed/panel /usr/lib/cz-unleashed/qemu-system-arm)
     for sb in "${verify_bins[@]}"; do
-        vcheck "[[ -x '$MNT_ROOT/usr/bin/$sb' ]]" "Missing Cortex-A53 binary: /usr/bin/$sb"
+        vcheck "[[ -x '$MNT_ROOT$sb' ]]" "Missing Cortex-A53 binary: $sb"
         local bad_lse=""
-        if [[ -x "$MNT_ROOT/usr/bin/$sb" ]]; then
-            bad_lse="$("$objdump_bin" -d "$MNT_ROOT/usr/bin/$sb" | awk '
+        if [[ -x "$MNT_ROOT$sb" ]]; then
+            bad_lse="$("$objdump_bin" -d "$MNT_ROOT$sb" | awk '
                 {
                     if ($3 ~ /^(ldadd|ldclr|ldeor|ldset|swp|cas)[a-z]*$/ && prev !~ /cbz[[:space:]]+w16,/) {
                         print $0
@@ -1717,11 +1741,11 @@ CHROOT
                 }
             ' | head -n 3)"
         fi
-        vcheck "[[ -z '$bad_lse' ]]" "Unguarded ARMv8.1+ LSE atomic instruction in /usr/bin/$sb"
+        vcheck "[[ -z '$bad_lse' ]]" "Unguarded ARMv8.1+ LSE atomic instruction in $sb"
     done
     vcheck "[[ -L '$MNT_ROOT/usr/bin/flipctl' && -L '$MNT_ROOT/usr/bin/cz-flipper-term' && -L '$MNT_ROOT/usr/share/flipctl' ]]" "Missing compatibility symlinks for czctl/cz-term"
     for fap in Network/lan-scan.fap.sh Network/net-matrix.fap.sh Network/pkt-sniff.fap.sh \
-               System/sysmon.fap.sh USB/bt-hid-remote.fap.sh USB/usb-arsenal.fap.sh \
+               System/sysmon.fap.sh System/flipper-unleashed.fap.sh USB/bt-hid-remote.fap.sh USB/usb-arsenal.fap.sh \
                Wireless/bt-arsenal.fap.sh Wireless/ir-arsenal.fap.sh Wireless/wifi-recon.fap.sh; do
         vcheck "[[ -x '$MNT_ROOT/usr/share/czctl/apps/$fap' ]]" "Missing Wayland app bundle: /usr/share/czctl/apps/$fap"
     done
@@ -1738,7 +1762,7 @@ CHROOT
     vcheck "dpkg_installed python3-requests && dpkg_installed kali-tweaks" "Missing python3-requests or kali-tweaks"
     vcheck "[[ -f '$MNT_ROOT/etc/sudoers.d/czctl-helpers' ]]" "Missing /etc/sudoers.d/czctl-helpers allowlist"
     vcheck "[[ \"\$(stat -c '%u:%g:%a' '$MNT_ROOT' '$MNT_ROOT/etc' '$MNT_ROOT/usr/share/czctl' | tr '\n' ' ')\" == '0:0:755 0:0:755 0:0:755 ' ]]" "Root, /etc, or /usr/share/czctl ownership/permissions corrupted"
-    for kbin in cz-term cz-term80 cz-kali-menu cz-kali-pkgs cz-usb-gadget cz-flipper-gadget cz-badusb cz-ui-mode cz-hw-status cz-hdmi-hotplug cz-desktop-session cz-desktop-ctl cz-desktop-bar cz-desktop-deps cz-tiling-tutorial gen-kali-wallpaper.py cz-stealth cz-ota cz-cap-uart monstart monstop; do
+    for kbin in cz-term cz-term80 cz-unleashed cz-kali-menu cz-kali-pkgs cz-usb-gadget cz-flipper-gadget cz-badusb cz-ui-mode cz-hw-status cz-hdmi-hotplug cz-desktop-session cz-desktop-ctl cz-desktop-bar cz-desktop-deps cz-tiling-tutorial gen-kali-wallpaper.py cz-stealth cz-ota cz-cap-uart monstart monstop; do
         vcheck "[[ -x '$MNT_ROOT/usr/bin/$kbin' && -x '$MNT_ROOT/usr/local/bin/$kbin' ]]" "Missing helper binary/script: /usr/bin/$kbin"
     done
     for leg_dt in kali-wifi.desktop kali-term80.desktop kali-zsh.desktop kali-menu.desktop kali-btop.desktop kali-lanscan.desktop kali-pktsniff.desktop kali-usbgadget.desktop kali-pkgs.desktop; do
