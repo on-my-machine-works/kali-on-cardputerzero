@@ -108,7 +108,22 @@ static void parse_status_file(const char *path, struct initrd_status *st)
     fclose(fp);
 }
 
-static void render_status_frame(const struct initrd_status *st)
+static void format_eta_suffix(char *out, size_t out_sz,
+                              unsigned long long done_b, unsigned long long tot_b,
+                              double dt, double spd_mib)
+{
+    out[0] = '\0';
+    if (dt < 0.8 || spd_mib < 0.1 || tot_b <= done_b)
+        return;
+    double rem_mib = (double)(tot_b - done_b) / (1024.0 * 1024.0);
+    int rem_s = (int)(rem_mib / spd_mib + 0.5);
+    if (rem_s >= 60)
+        snprintf(out, out_sz, ", ETA %dm%02ds", rem_s / 60, rem_s % 60);
+    else if (rem_s >= 1)
+        snprintf(out, out_sz, ", ETA %ds", rem_s);
+}
+
+static void render_status_frame(const struct initrd_status *st, int anim_tick, int elapsed_sec)
 {
     int is_err = (strcmp(st->state, "ERROR") == 0);
     int is_done = (strcmp(st->state, "DONE") == 0);
@@ -124,30 +139,41 @@ static void render_status_frame(const struct initrd_status *st)
     const char *badge_txt = is_err ? "INSTALL ERROR" : (is_done ? "COMPLETE" : "ACTIVE STAGE");
     draw_badge(12, 26, badge_txt, badge_bg, badge_fg, badge_fg);
 
-    char pct_txt[16];
-    snprintf(pct_txt, sizeof(pct_txt), "%3d%%", st->pct);
-    draw_str_2x(LCD_W - 62, 24, pct_txt, is_err ? COL_RED : (is_done ? COL_GREEN : COL_WHITE));
-
-    draw_str_clip(12, 46, st->phase, 47, COL_WHITE);
-    if (is_err) {
-        int used = kci_draw_wrapped(12, 62, 47, 3, 12, st->detail, rgb565(255, 196, 200));
-        if (st->subdetail[0] && used < 4)
-            draw_str_clip(12, 62 + used * 12 + 4, st->subdetail, 47, COL_DIM);
-    } else {
-        draw_bar(12, 60, LCD_W - 24, 16, st->pct, is_done ? COL_GREEN : COL_TAB_ACT);
-        draw_str_clip(12, 84, st->detail, 47, COL_CYAN);
-        if (st->subdetail[0])
-            draw_str_clip(12, 96, st->subdetail, 47, COL_DIM);
+    if (!is_err && !is_done && (anim_tick >= 0 || elapsed_sec > 0)) {
+        char el_buf[24];
+        snprintf(el_buf, sizeof(el_buf), "[%c] %02d:%02d",
+                 kci_spinner_char(anim_tick), elapsed_sec / 60, elapsed_sec % 60);
+        int ex = 12 + kci_badge_width(badge_txt) + 8;
+        kci_draw_mono_px(ex, 27, el_buf, 110, COL_DIM);
     }
 
-    fill_rect(6, 132, LCD_W - 12, 16, is_err ? COL_RED_DARK : rgb565(34, 26, 12));
-    draw_rect(6, 132, LCD_W - 12, 16, is_err ? COL_RED : COL_YELLOW);
+    kci_draw_big_pct(LCD_W - 12, 25, st->pct, is_err ? COL_RED : (is_done ? COL_GREEN : COL_WHITE));
+
+    kci_draw_bold_px(12, 45, st->phase, LCD_W - 24, COL_WHITE);
     if (is_err) {
-        draw_str(12, 136, "Safe boot restored; rebooting in 8 seconds...", COL_TEXT);
-    } else if (is_done) {
-        draw_str(12, 136, "Sync complete! Rebooting into Kali Cyberdeck", COL_GREEN);
+        int used = kci_draw_wrapped_font(&KCI_FONT_UI, 12, 62, LCD_W - 24, 3, 13,
+                                         st->detail, rgb565(255, 196, 200));
+        if (st->subdetail[0] && used < 4)
+            kci_draw_ui_px(12, 62 + used * 13 + 3, st->subdetail, LCD_W - 24, COL_DIM);
     } else {
-        draw_str(12, 136, "DO NOT POWER OFF OR REMOVE MICROSD CARD", COL_YELLOW);
+        draw_bar_active(12, 62, LCD_W - 24, 16, st->pct,
+                        is_done ? COL_GREEN : COL_TAB_ACT, is_done ? -1 : anim_tick);
+        kci_draw_mono_px(12, 84, st->detail, LCD_W - 24, COL_CYAN);
+        if (st->subdetail[0])
+            kci_draw_ui_px(12, 98, st->subdetail, LCD_W - 24, COL_DIM);
+    }
+
+    fill_rect(6, 131, LCD_W - 12, 17, is_err ? COL_RED_DARK : rgb565(34, 26, 12));
+    draw_rect(6, 131, LCD_W - 12, 17, is_err ? COL_RED : COL_YELLOW);
+    if (is_err) {
+        kci_draw_font_center(&KCI_FONT_UI, LCD_W / 2, 135,
+                             "Safe boot restored; rebooting in 8 seconds...", LCD_W - 20, COL_TEXT);
+    } else if (is_done) {
+        kci_draw_font_center(&KCI_FONT_UI, LCD_W / 2, 135,
+                             "Sync complete! Rebooting into Kali Cyberdeck", LCD_W - 20, COL_GREEN);
+    } else {
+        kci_draw_font_center(&KCI_FONT_UI, LCD_W / 2, 135,
+                             "DO NOT POWER OFF OR REMOVE MICROSD CARD", LCD_W - 20, COL_YELLOW);
     }
 
     kci_draw_softkeys("", "", (is_done || is_err) ? "REBOOT" : "WORKING", "", "", -1);
@@ -252,12 +278,14 @@ static int cmd_stream_write(const char *dest_path, unsigned long long skip_bytes
             double mib = (double)written / (1024.0 * 1024.0);
             double spd = (dt > 0.05) ? (mib / dt) : 0.0;
             int pct = 50;
-            char detail[64], sub[64];
+            char detail[80], sub[64], eta[24];
             if (count_bytes > 0) {
                 double tot_mib = (double)count_bytes / (1024.0 * 1024.0);
                 /* Map stream progress smoothly across 40%..92% of overall job */
                 pct = 40 + (int)((written * 52ULL) / count_bytes);
-                snprintf(detail, sizeof(detail), "%.0f / %.0f MiB (%.1f MiB/s)", mib, tot_mib, spd);
+                format_eta_suffix(eta, sizeof(eta), written, count_bytes, dt, spd);
+                snprintf(detail, sizeof(detail), "%.0f / %.0f MiB (%.1f MiB/s%s)",
+                         mib, tot_mib, spd, eta);
             } else {
                 snprintf(detail, sizeof(detail), "%.0f MiB written (%.1f MiB/s)", mib, spd);
             }
@@ -387,11 +415,13 @@ static int cmd_stream_copy(const char *src_path, const char *dest_path,
             double mib = (double)copied / (1024.0 * 1024.0);
             double spd = (dt > 0.05) ? (mib / dt) : 0.0;
             int pct = 20;
-            char detail[64], sub[64];
+            char detail[80], sub[64], eta[24];
             if (total_bytes > 0) {
                 double tot_mib = (double)total_bytes / (1024.0 * 1024.0);
                 pct = 18 + (int)((copied * 17ULL) / total_bytes); /* 18%..35% */
-                snprintf(detail, sizeof(detail), "%.0f / %.0f MiB (%.1f MiB/s)", mib, tot_mib, spd);
+                format_eta_suffix(eta, sizeof(eta), copied, total_bytes, dt, spd);
+                snprintf(detail, sizeof(detail), "%.0f / %.0f MiB (%.1f MiB/s%s)",
+                         mib, tot_mib, spd, eta);
             } else {
                 snprintf(detail, sizeof(detail), "%.0f MiB staged (%.1f MiB/s)", mib, spd);
             }
@@ -489,9 +519,12 @@ static int cmd_render_loop(const char *status_path)
     }
 
     struct initrd_status st;
+    double loop_t0 = kci_mono_sec();
+    int tick = 0;
     while (!g_stop) {
         parse_status_file(status_path, &st);
-        render_status_frame(&st);
+        int elapsed = (int)(kci_mono_sec() - loop_t0);
+        render_status_frame(&st, tick++, elapsed);
         if (drm.fd >= 0) {
             kci_drm_blit(&drm);
             wake_backlight();
@@ -522,7 +555,7 @@ int main(int argc, char **argv)
     if (env_ppm && *env_ppm) {
         struct initrd_status st;
         parse_status_file(argc > 1 ? argv[1] : NULL, &st);
-        render_status_frame(&st);
+        render_status_frame(&st, -1, 0);
         return kci_dump_ppm(env_ppm);
     }
 
@@ -539,7 +572,7 @@ int main(int argc, char **argv)
     if (argc >= 3 && strcmp(argv[1], "--dump-ppm") == 0) {
         struct initrd_status st;
         parse_status_file(argc >= 4 ? argv[3] : NULL, &st);
-        render_status_frame(&st);
+        render_status_frame(&st, -1, 0);
         return kci_dump_ppm(argv[2]);
     }
 

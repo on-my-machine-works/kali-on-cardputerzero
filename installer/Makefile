@@ -23,10 +23,10 @@ BINS := src/kali-cyberdeck-installer src/kali-cz-initrd-ui
 
 all: $(BINS)
 
-src/kali-cyberdeck-installer: src/kali-cyberdeck-installer.c include/kci_ui.h app-builder.json
+src/kali-cyberdeck-installer: src/kali-cyberdeck-installer.c include/kci_ui.h include/kci_fonts.h app-builder.json
 	$(CC) $(CFLAGS) $(ARCH_CFLAGS) -DKCI_VERSION=\"$(VERSION)\" -Iinclude $< -o $@ $(LDFLAGS)
 
-src/kali-cz-initrd-ui: src/kali-cz-initrd-ui.c include/kci_ui.h
+src/kali-cz-initrd-ui: src/kali-cz-initrd-ui.c include/kci_ui.h include/kci_fonts.h
 	$(CC) $(CFLAGS) $(ARCH_CFLAGS) -Iinclude $< -o $@ $(LDFLAGS)
 
 assets: all

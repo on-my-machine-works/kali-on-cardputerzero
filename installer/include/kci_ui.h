@@ -38,6 +38,8 @@
 #include <time.h>
 #include <unistd.h>
 
+#include "kci_fonts.h"
+
 #define LCD_W 320
 #define LCD_H 170
 #define KCI_MAX_INPUT_FDS 12
@@ -70,43 +72,7 @@ static inline uint16_t rgb565(uint8_t r, uint8_t g, uint8_t b)
 #define COL_BLACK      rgb565(0, 0, 0)
 
 /* Physical softkey centers aligned to '4', '5', '6', '7', '8' below the 320px LCD */
-static const int KCI_SOFTKEY_X[5] = { 49, 105, 161, 217, 273 };
-
-/* Compact 5x7 ASCII font (0x20..0x7E), 5 columns per glyph, LSB = top row */
-static const uint8_t KCI_FONT5X7[95][5] = {
-    {0x00,0x00,0x00,0x00,0x00}, {0x00,0x00,0x5F,0x00,0x00}, {0x00,0x07,0x00,0x07,0x00},
-    {0x14,0x7F,0x14,0x7F,0x14}, {0x24,0x2A,0x7F,0x2A,0x12}, {0x23,0x13,0x08,0x64,0x62},
-    {0x36,0x49,0x55,0x22,0x50}, {0x00,0x05,0x03,0x00,0x00}, {0x00,0x1C,0x22,0x41,0x00},
-    {0x00,0x41,0x22,0x1C,0x00}, {0x14,0x08,0x3E,0x08,0x14}, {0x08,0x08,0x3E,0x08,0x08},
-    {0x00,0x50,0x30,0x00,0x00}, {0x08,0x08,0x08,0x08,0x08}, {0x00,0x60,0x60,0x00,0x00},
-    {0x20,0x10,0x08,0x04,0x02}, {0x3E,0x51,0x49,0x45,0x3E}, {0x00,0x42,0x7F,0x40,0x00},
-    {0x42,0x61,0x51,0x49,0x46}, {0x21,0x41,0x45,0x4B,0x31}, {0x18,0x14,0x12,0x7F,0x10},
-    {0x27,0x45,0x45,0x45,0x39}, {0x3C,0x4A,0x49,0x49,0x30}, {0x01,0x71,0x09,0x05,0x03},
-    {0x36,0x49,0x49,0x49,0x36}, {0x06,0x49,0x49,0x29,0x1E}, {0x00,0x36,0x36,0x00,0x00},
-    {0x00,0x56,0x36,0x00,0x00}, {0x08,0x14,0x22,0x41,0x00}, {0x14,0x14,0x14,0x14,0x14},
-    {0x00,0x41,0x22,0x14,0x08}, {0x02,0x01,0x51,0x09,0x06}, {0x32,0x49,0x79,0x41,0x3E},
-    {0x7E,0x11,0x11,0x11,0x7E}, {0x7F,0x49,0x49,0x49,0x36}, {0x3E,0x41,0x41,0x41,0x22},
-    {0x7F,0x41,0x41,0x22,0x1C}, {0x7F,0x49,0x49,0x49,0x41}, {0x7F,0x09,0x09,0x09,0x01},
-    {0x3E,0x41,0x49,0x49,0x7A}, {0x7F,0x08,0x08,0x08,0x7F}, {0x00,0x41,0x7F,0x41,0x00},
-    {0x20,0x40,0x41,0x3F,0x01}, {0x7F,0x08,0x14,0x22,0x41}, {0x7F,0x40,0x40,0x40,0x40},
-    {0x7F,0x02,0x0C,0x02,0x7F}, {0x7F,0x04,0x08,0x10,0x7F}, {0x3E,0x41,0x41,0x41,0x3E},
-    {0x7F,0x09,0x09,0x09,0x06}, {0x3E,0x41,0x51,0x21,0x5E}, {0x7F,0x09,0x19,0x29,0x46},
-    {0x46,0x49,0x49,0x49,0x31}, {0x01,0x01,0x7F,0x01,0x01}, {0x3F,0x40,0x40,0x40,0x3F},
-    {0x1F,0x20,0x40,0x20,0x1F}, {0x3F,0x40,0x38,0x40,0x3F}, {0x63,0x14,0x08,0x14,0x63},
-    {0x07,0x08,0x70,0x08,0x07}, {0x61,0x51,0x49,0x45,0x43}, {0x00,0x7F,0x41,0x41,0x00},
-    {0x02,0x04,0x08,0x10,0x20}, {0x00,0x41,0x41,0x7F,0x00}, {0x04,0x02,0x01,0x02,0x04},
-    {0x40,0x40,0x40,0x40,0x40}, {0x00,0x01,0x02,0x04,0x00}, {0x20,0x54,0x54,0x54,0x78},
-    {0x7F,0x48,0x44,0x44,0x38}, {0x38,0x44,0x44,0x44,0x20}, {0x38,0x44,0x44,0x48,0x7F},
-    {0x38,0x54,0x54,0x54,0x18}, {0x08,0x7E,0x09,0x01,0x02}, {0x0C,0x52,0x52,0x52,0x3E},
-    {0x7F,0x08,0x04,0x04,0x78}, {0x00,0x44,0x7D,0x40,0x00}, {0x20,0x40,0x44,0x3D,0x00},
-    {0x7F,0x10,0x28,0x44,0x00}, {0x00,0x41,0x7F,0x40,0x00}, {0x7C,0x04,0x18,0x04,0x78},
-    {0x7C,0x08,0x04,0x04,0x78}, {0x38,0x44,0x44,0x44,0x38}, {0x7C,0x14,0x14,0x14,0x08},
-    {0x08,0x14,0x14,0x18,0x7C}, {0x7C,0x08,0x04,0x04,0x08}, {0x48,0x54,0x54,0x54,0x20},
-    {0x04,0x3F,0x44,0x40,0x20}, {0x3C,0x40,0x40,0x20,0x7C}, {0x1C,0x20,0x40,0x20,0x1C},
-    {0x3C,0x40,0x30,0x40,0x3C}, {0x44,0x28,0x10,0x28,0x44}, {0x0C,0x50,0x50,0x50,0x3C},
-    {0x44,0x64,0x54,0x4C,0x44}, {0x00,0x08,0x36,0x41,0x00}, {0x00,0x00,0x7F,0x00,0x00},
-    {0x00,0x41,0x36,0x08,0x00}, {0x08,0x04,0x08,0x10,0x08},
-};
+static const int KCI_SOFTKEY_X[5] = { 48, 104, 160, 216, 272 };
 
 static uint16_t g_buf[LCD_H * LCD_W];
 
@@ -131,110 +97,310 @@ static inline void draw_rect(int x, int y, int w, int h, uint16_t col)
     fill_rect(x + w - 1, y, 1, h, col);
 }
 
-static inline void draw_str_clip(int x, int y, const char *s, int max_chars, uint16_t col)
+static inline const struct kci_glyph *kci_glyph_for(const struct kci_font *f, unsigned char uc)
 {
-    if (!s || max_chars <= 0) return;
-    for (int i = 0; *s && i < max_chars; s++, i++, x += 6) {
-        if (x > LCD_W - 5) break;
-        unsigned char uc = (unsigned char)*s;
-        if (uc < 32 || uc > 126) uc = '?';
-        const uint8_t *g = KCI_FONT5X7[uc - 32];
-        for (int cx = 0; cx < 5; cx++) {
-            uint8_t bits = g[cx];
-            int px = x + cx;
-            if (px < 0 || px >= LCD_W) continue;
-            for (int cy = 0; cy < 7; cy++) {
-                if ((bits >> cy) & 1) {
-                    int py = y + cy;
-                    if (py >= 0 && py < LCD_H)
-                        g_buf[py * LCD_W + px] = col;
+    unsigned int idx = (uc >= 32 && uc <= 126) ? (unsigned int)(uc - 32)
+                                               : (unsigned int)('?' - 32);
+    return &f->glyphs[idx];
+}
+
+static inline int kci_text_adv_sum(const struct kci_font *f, const char *s, size_t max_n)
+{
+    if (!f || !s) return 0;
+    int sum = 0;
+    for (size_t i = 0; i < max_n && s[i]; i++) {
+        sum += (int)kci_glyph_for(f, (unsigned char)s[i])->advance;
+    }
+    return sum;
+}
+
+static inline int kci_text_width_n(const struct kci_font *f, const char *s, size_t max_n)
+{
+    int sum = kci_text_adv_sum(f, s, max_n);
+    return (sum > 0) ? (sum - 1) : 0;
+}
+
+static inline int kci_text_width(const struct kci_font *f, const char *s)
+{
+    return s ? kci_text_width_n(f, s, strlen(s)) : 0;
+}
+
+static inline void kci_plot_glyph(const struct kci_font *f, const struct kci_glyph *g,
+                                  int x, int y, int scale, uint16_t col)
+{
+    for (int r = 0; r < (int)f->height; r++) {
+        uint16_t bits = g->rows[r];
+        if (!bits) continue;
+        if (scale <= 1) {
+            int py = y + r;
+            if (py < 0 || py >= LCD_H) continue;
+            uint16_t *dst = &g_buf[py * LCD_W];
+            for (int c = 0; c < 16; c++) {
+                if (bits & (uint16_t)(1U << (15 - c))) {
+                    int px = x + c;
+                    if (px >= 0 && px < LCD_W)
+                        dst[px] = col;
                 }
+            }
+        } else {
+            for (int c = 0; c < 16; c++) {
+                if (bits & (uint16_t)(1U << (15 - c)))
+                    fill_rect(x + c * scale, y + r * scale, scale, scale, col);
             }
         }
     }
 }
 
-static inline void draw_str(int x, int y, const char *s, uint16_t col)
+static inline int kci_draw_font_n(const struct kci_font *f, int x, int y,
+                                  const char *s, size_t n, uint16_t col)
 {
-    if (!s) return;
-    draw_str_clip(x, y, s, 64, col);
+    if (!f || !s || n == 0) return 0;
+    int cx = x;
+    for (size_t i = 0; i < n && s[i]; i++) {
+        const struct kci_glyph *g = kci_glyph_for(f, (unsigned char)s[i]);
+        kci_plot_glyph(f, g, cx, y, 1, col);
+        cx += (int)g->advance;
+    }
+    return (cx > x) ? (cx - x - 1) : 0;
 }
 
-static inline int kci_draw_wrapped(int x, int y, int max_cols, int max_lines,
-                                   int line_h, const char *text, uint16_t col)
+static inline int kci_draw_font_px(const struct kci_font *f, int x, int y,
+                                   const char *s, int max_w_px, int ellipsis, uint16_t col)
 {
-    if (!text || !*text) return 0;
+    if (!f || !s || !*s || max_w_px == 0) return 0;
+    int budget = (max_w_px > 0) ? max_w_px : (LCD_W - x);
+    if (budget <= 0) return 0;
+
+    size_t len = strlen(s);
+    int full_w = kci_text_width_n(f, s, len);
+    if (full_w <= budget)
+        return kci_draw_font_n(f, x, y, s, len, col);
+
+    if (ellipsis) {
+        int dot_adv = (int)kci_glyph_for(f, '.')->advance;
+        int dots_w = dot_adv * 2 - 1;
+        if (budget >= dots_w) {
+            size_t take = 0;
+            int prefix_adv = 0;
+            while (take < len) {
+                int a = (int)kci_glyph_for(f, (unsigned char)s[take])->advance;
+                if (prefix_adv + a + dots_w > budget)
+                    break;
+                prefix_adv += a;
+                take++;
+            }
+            kci_draw_font_n(f, x, y, s, take, col);
+            kci_draw_font_n(f, x + prefix_adv, y, "..", 2, col);
+            return prefix_adv + dots_w;
+        }
+    }
+
+    size_t take = 0;
+    int sum = 0;
+    while (take < len) {
+        int a = (int)kci_glyph_for(f, (unsigned char)s[take])->advance;
+        if (sum + a - 1 > budget)
+            break;
+        sum += a;
+        take++;
+    }
+    return kci_draw_font_n(f, x, y, s, take, col);
+}
+
+static inline int kci_draw_bold_px(int x, int y, const char *s, int max_w_px, uint16_t col)
+{
+    return kci_draw_font_px(&KCI_FONT_BOLD, x, y, s, max_w_px, 1, col);
+}
+
+static inline int kci_draw_ui_px(int x, int y, const char *s, int max_w_px, uint16_t col)
+{
+    return kci_draw_font_px(&KCI_FONT_UI, x, y, s, max_w_px, 1, col);
+}
+
+static inline int kci_draw_mono_px(int x, int y, const char *s, int max_w_px, uint16_t col)
+{
+    return kci_draw_font_px(&KCI_FONT_MONO, x, y, s, max_w_px, 1, col);
+}
+
+static inline void kci_draw_font_center(const struct kci_font *f, int cx, int y,
+                                        const char *s, int max_w_px, uint16_t col)
+{
+    if (!f || !s || !*s) return;
+    int w = kci_text_width(f, s);
+    if (max_w_px > 0 && w > max_w_px) w = max_w_px;
+    kci_draw_font_px(f, cx - w / 2, y, s, max_w_px, 1, col);
+}
+
+static inline int kci_draw_wrapped_font(const struct kci_font *f, int x, int y,
+                                        int max_w_px, int max_lines, int line_h,
+                                        const char *text, uint16_t col)
+{
+    if (!f || !text || !*text || max_w_px <= 0 || max_lines <= 0) return 0;
     const char *p = text;
     int drawn = 0;
+
     for (int ln = 0; ln < max_lines && *p; ln++) {
         while (*p == ' ') p++;
         if (!*p) break;
-        int len = (int)strlen(p);
-        int take = len;
-        if (take > max_cols) {
-            take = max_cols;
-            for (int k = max_cols; k > max_cols / 2; k--) {
-                if (p[k] == ' ') {
-                    take = k;
-                    break;
-                }
-            }
+
+        if (ln == max_lines - 1) {
+            kci_draw_font_px(f, x, y + ln * line_h, p, max_w_px, 1, col);
+            drawn++;
+            break;
         }
-        char buf[80];
-        if (take > (int)sizeof(buf) - 1) take = (int)sizeof(buf) - 1;
-        memcpy(buf, p, (size_t)take);
-        buf[take] = '\0';
-        draw_str_clip(x, y + ln * line_h, buf, max_cols, col);
+
+        size_t rem = strlen(p);
+        if (kci_text_width_n(f, p, rem) <= max_w_px) {
+            kci_draw_font_n(f, x, y + ln * line_h, p, rem, col);
+            drawn++;
+            break;
+        }
+
+        size_t fit = 0;
+        size_t last_space = 0;
+        int adv_sum = 0;
+        while (fit < rem) {
+            if (p[fit] == ' ')
+                last_space = fit;
+            int a = (int)kci_glyph_for(f, (unsigned char)p[fit])->advance;
+            if (adv_sum + a - 1 > max_w_px && fit > 0)
+                break;
+            adv_sum += a;
+            fit++;
+        }
+
+        size_t take = (last_space > 0) ? last_space : fit;
+        if (take == 0) take = 1;
+        kci_draw_font_n(f, x, y + ln * line_h, p, take, col);
         p += take;
         drawn++;
     }
     return drawn;
 }
 
-static inline void draw_str_2x(int x, int y, const char *s, uint16_t col)
+/* Crisp 2x Born2bSportyV2 display counter (20px cap height), right-aligned to right_x */
+static inline void kci_draw_big_pct(int right_x, int y, int pct, uint16_t col)
+{
+    char s[16];
+    snprintf(s, sizeof(s), "%d%%", pct);
+    int adv_sum = kci_text_adv_sum(&KCI_FONT_BOLD, s, strlen(s));
+    int w = (adv_sum > 0) ? (adv_sum * 2 - 2) : 0;
+    int cx = right_x - w;
+    for (const char *p = s; *p; p++) {
+        const struct kci_glyph *g = kci_glyph_for(&KCI_FONT_BOLD, (unsigned char)*p);
+        kci_plot_glyph(&KCI_FONT_BOLD, g, cx, y, 2, col);
+        cx += (int)g->advance * 2;
+    }
+}
+
+/* Legacy monospace wrappers mapped to ProFont11 (6x11) */
+static inline void draw_str_clip(int x, int y, const char *s, int max_chars, uint16_t col)
+{
+    if (!s || max_chars <= 0) return;
+    size_t len = strlen(s);
+    if (len > (size_t)max_chars) len = (size_t)max_chars;
+    kci_draw_font_n(&KCI_FONT_MONO, x, y, s, len, col);
+}
+
+static inline void draw_str(int x, int y, const char *s, uint16_t col)
 {
     if (!s) return;
-    for (; *s; s++, x += 12) {
-        if (x > LCD_W - 10) break;
-        unsigned char uc = (unsigned char)*s;
-        if (uc < 32 || uc > 126) uc = '?';
-        const uint8_t *g = KCI_FONT5X7[uc - 32];
-        for (int cx = 0; cx < 5; cx++) {
-            uint8_t bits = g[cx];
-            for (int cy = 0; cy < 7; cy++) {
-                if ((bits >> cy) & 1) {
-                    fill_rect(x + cx * 2, y + cy * 2, 2, 2, col);
-                }
-            }
-        }
-    }
+    kci_draw_font_px(&KCI_FONT_MONO, x, y, s, LCD_W - x, 0, col);
+}
+
+static inline int kci_draw_wrapped(int x, int y, int max_cols, int max_lines,
+                                   int line_h, const char *text, uint16_t col)
+{
+    return kci_draw_wrapped_font(&KCI_FONT_UI, x, y, max_cols * 6, max_lines, line_h, text, col);
+}
+
+static inline int kci_badge_width(const char *s)
+{
+    /* 1px border + 3px pad + exact glyph ink width (tw) + 3px pad + 1px border */
+    return kci_text_width(&KCI_FONT_MONO, s ? s : "") + 8;
+}
+
+static inline void draw_badge_ex(int x, int y, int h, int force_ty_off,
+                                 const char *s, uint16_t bg, uint16_t fg, uint16_t brd)
+{
+    if (!s) s = "";
+    int w = kci_badge_width(s);
+    fill_rect(x, y, w, h, bg);
+    draw_rect(x, y, w, h, brd);
+    int has_desc = (strpbrk(s, "gjpqy,;") != NULL);
+    int ty = y + ((force_ty_off >= 0) ? force_ty_off : (has_desc ? 0 : 1));
+    kci_draw_font_n(&KCI_FONT_MONO, x + 4, ty, s, strlen(s), fg);
 }
 
 static inline void draw_badge(int x, int y, const char *s, uint16_t bg, uint16_t fg, uint16_t brd)
 {
-    int len = s ? (int)strlen(s) : 0;
-    int w = len * 6 + 6;
-    fill_rect(x, y, w, 11, bg);
-    draw_rect(x, y, w, 11, brd);
-    draw_str(x + 3, y + 2, s, fg);
+    draw_badge_ex(x, y, 13, -1, s, bg, fg, brd);
 }
 
 static inline void draw_badge_right(int right_x, int y, const char *s,
                                     uint16_t bg, uint16_t fg, uint16_t brd)
 {
-    int len = s ? (int)strlen(s) : 0;
-    int w = len * 6 + 6;
-    draw_badge(right_x - w, y, s, bg, fg, brd);
+    int w = kci_badge_width(s);
+    draw_badge_ex(right_x - w, y, 13, -1, s, bg, fg, brd);
 }
 
-static inline void draw_bar(int x, int y, int w, int h, int pct, uint16_t fg)
+/* 5x5 rounded pixel LED indicator dot */
+static inline void kci_draw_dot(int x, int y, uint16_t col)
+{
+    fill_rect(x + 1, y,     3, 1, col);
+    fill_rect(x,     y + 1, 5, 3, col);
+    fill_rect(x + 1, y + 4, 3, 1, col);
+}
+
+static inline char kci_spinner_char(int tick)
+{
+    static const char frames[4] = { '|', '/', '-', '\\' };
+    return frames[(tick >= 0 ? tick : 0) & 3];
+}
+
+/* Fixed-width 22px monospaced spinner ("[|]" + 4px gap) so trailing proportional text never jitters */
+static inline int kci_draw_spinner(int x, int y, int tick, uint16_t col)
+{
+    char s[4] = { '[', kci_spinner_char(tick), ']', '\0' };
+    kci_draw_font_n(&KCI_FONT_MONO, x, y, s, 3, col);
+    return 22;
+}
+
+static inline void draw_bar_active(int x, int y, int w, int h, int pct, uint16_t fg, int anim_tick)
 {
     if (pct < 0) pct = 0;
     if (pct > 100) pct = 100;
     fill_rect(x, y, w, h, COL_BAR_BG);
     int fw = (w * pct) / 100;
     if (fw > 0) fill_rect(x, y, fw, h, fg);
+
+    if (anim_tick >= 0 && pct < 100 && w > 12 && h > 4) {
+        if (fw >= 14) {
+            int band = 12;
+            int span = fw + band;
+            int pos = ((anim_tick * 7) % span) - band;
+            int sx = x + (pos < 1 ? 1 : pos);
+            int ex = x + pos + band;
+            if (ex > x + fw - 1) ex = x + fw - 1;
+            if (ex > sx)
+                fill_rect(sx, y + 1, ex - sx, h - 2, (fg == COL_TAB_ACT) ? COL_CYAN : COL_WHITE);
+        } else {
+            int shuttle = 16;
+            int span = (w - 2) - shuttle;
+            if (span > 0) {
+                int cycle = span * 2;
+                int step = (anim_tick * 6) % cycle;
+                int off = (step < span) ? step : (cycle - step);
+                fill_rect(x + 1 + off, y + 1, shuttle, h - 2, COL_SEL_BG);
+            }
+        }
+    }
     draw_rect(x, y, w, h, COL_BORDER);
+}
+
+static inline void draw_bar(int x, int y, int w, int h, int pct, uint16_t fg)
+{
+    draw_bar_active(x, y, w, h, pct, fg, -1);
 }
 
 static inline int kci_read_str_file(const char *path, char *buf, size_t sz)
@@ -278,7 +444,8 @@ static inline int kci_battery_info(int *charging_out)
             pct = (int)v;
         snprintf(p, sizeof(p), "/sys/class/power_supply/%.64s/status", de->d_name);
         if (kci_read_str_file(p, buf, sizeof(buf)) == 0) {
-            if (strcmp(buf, "Charging") == 0 && charging_out) *charging_out = 1;
+            if ((strcmp(buf, "Charging") == 0 || strcmp(buf, "Full") == 0) && charging_out)
+                *charging_out = 1;
         }
     }
     closedir(d);
@@ -287,12 +454,12 @@ static inline int kci_battery_info(int *charging_out)
 
 static inline void kci_draw_topbar(const char *title, const char *subtitle)
 {
-    fill_rect(0, 0, LCD_W, 15, COL_HDR_BG);
-    fill_rect(0, 14, LCD_W, 1, COL_BORDER);
+    fill_rect(0, 0, LCD_W, 16, COL_HDR_BG);
+    fill_rect(0, 15, LCD_W, 1, COL_BORDER);
 
-    fill_rect(3, 2, 28, 10, COL_TAB_ACT);
-    draw_str(5, 4, "KALI", COL_WHITE);
-    draw_str_clip(35, 4, title ? title : "", 24, COL_TEXT);
+    /* KALI brand badge (y = 2..12 -> 11px tall, ProFont11 caps at y = 4..10) */
+    fill_rect(3, 2, 29, 11, COL_TAB_ACT);
+    kci_draw_font_n(&KCI_FONT_MONO, 6, 2, "KALI", 4, COL_WHITE);
 
     int chg = 0;
     int bat = kci_battery_info(&chg);
@@ -307,22 +474,30 @@ static inline void kci_draw_topbar(const char *title, const char *subtitle)
         snprintf(clk, sizeof(clk), "%02d:%02d", tmv.tm_hour, tmv.tm_min);
     }
 
-    char right[32];
-    if (bat >= 0) {
-        snprintf(right, sizeof(right), "%s%d%% %s", chg ? "+" : "", bat, clk);
-    } else {
-        snprintf(right, sizeof(right), "%s", clk);
-    }
-    int rx = LCD_W - (int)strlen(right) * 6 - 3;
-    draw_str(rx, 4, right, (bat >= 0 && bat <= 20 && !chg) ? COL_RED : COL_DIM);
+    int cw = kci_text_width(&KCI_FONT_MONO, clk);
+    int cx = LCD_W - cw - 4;
+    kci_draw_font_n(&KCI_FONT_MONO, cx, 2, clk, strlen(clk), COL_DIM);
 
-    if (subtitle && *subtitle) {
-        int tlen = (int)strlen(title ? title : "");
-        if (tlen > 24) tlen = 24;
-        int tx = 35 + tlen * 6 + 6;
-        int max_sub = (rx - 6 - tx) / 6;
-        if (max_sub > 0)
-            draw_str_clip(tx, 4, subtitle, max_sub, COL_CYAN);
+    int rx = cx;
+    if (bat >= 0) {
+        char bat_s[16];
+        snprintf(bat_s, sizeof(bat_s), "%s%d%%", chg ? "+" : "", bat);
+        int bw = kci_text_width(&KCI_FONT_MONO, bat_s);
+        rx = cx - 6 - bw;
+        uint16_t bcol = chg ? COL_GREEN
+                            : (bat <= 15 ? COL_RED : (bat <= 30 ? COL_YELLOW : COL_TEXT));
+        kci_draw_font_n(&KCI_FONT_MONO, rx, 2, bat_s, strlen(bat_s), bcol);
+    }
+
+    /* Title in Born2bSportyV2 (baseline y = 11) + subtitle in Busy9px (baseline y = 11) */
+    int max_title_w = rx - 6 - 36;
+    int tw = kci_draw_bold_px(36, 2, title ? title : "", max_title_w, COL_TEXT);
+
+    if (subtitle && *subtitle && tw > 0) {
+        int sx = 36 + tw + 6;
+        int sub_budget = rx - 6 - sx;
+        if (sub_budget >= 18)
+            kci_draw_ui_px(sx, 3, subtitle, sub_budget, COL_CYAN);
     }
 }
 
@@ -336,27 +511,32 @@ static inline void kci_draw_softkeys(const char *k4, const char *k5, const char 
     for (int i = 0; i < 5; i++) {
         if (!labels[i] || !*labels[i]) continue;
         int cx = KCI_SOFTKEY_X[i];
-        int bw = 52;
+        /* Odd 53px width ([cx-26..cx+26]) centers odd (6*N - 1) ProFont11 labels to the exact pixel */
+        int bw = 53;
         int bx = cx - bw / 2;
         int is_act = (i == active_slot);
-        int is_danger = (strcmp(labels[i], "EXIT") == 0 ||
+        int is_sure = (strcmp(labels[i], "SURE?") == 0);
+        int is_danger = is_sure ||
+                        (strcmp(labels[i], "EXIT") == 0 ||
                          strcmp(labels[i], "CANCEL") == 0 ||
                          strcmp(labels[i], "WIPE!") == 0);
 
-        uint16_t bg = is_act ? COL_TAB_ACT : (is_danger ? COL_RED_DARK : COL_TAB_IDLE);
-        uint16_t brd = is_act ? COL_CYAN : (is_danger ? COL_RED : COL_BORDER);
-        uint16_t fg = is_act ? COL_WHITE : (is_danger ? rgb565(255, 190, 196) : COL_TEXT);
+        uint16_t bg = is_sure ? COL_RED : (is_act ? COL_TAB_ACT : (is_danger ? COL_RED_DARK : COL_TAB_IDLE));
+        uint16_t brd = is_sure ? COL_YELLOW : (is_act ? COL_CYAN : (is_danger ? COL_RED : COL_BORDER));
+        uint16_t fg = (is_act || is_sure) ? COL_WHITE : (is_danger ? rgb565(255, 190, 196) : COL_TEXT);
 
-        fill_rect(bx, 154, bw, 12, bg);
-        draw_rect(bx, 154, bw, 12, brd);
+        /* 13px button height (y = 154..166) gives 2px top + 7px caps + 2px bottom */
+        fill_rect(bx, 154, bw, 13, bg);
+        draw_rect(bx, 154, bw, 13, brd);
 
-        int len = (int)strlen(labels[i]);
-        if (len > 8) len = 8;
-        int tx = cx - (len * 6 - 1) / 2;
-        draw_str_clip(tx, 157, labels[i], 8, fg);
+        int tw = kci_text_width(&KCI_FONT_MONO, labels[i]);
+        if (tw > bw - 6)
+            kci_draw_font_center(&KCI_FONT_MONO, cx, 155, labels[i], bw - 6, fg);
+        else
+            kci_draw_font_n(&KCI_FONT_MONO, cx - tw / 2, 155, labels[i], strlen(labels[i]), fg);
 
-        /* Downward alignment tick pointing at physical key 4..8 */
-        fill_rect(cx - 1, 167, 2, 3, is_act ? COL_CYAN : COL_DIM);
+        /* Centered 3px downward alignment tick pointing at physical key 4..8 */
+        fill_rect(cx - 1, 167, 3, 3, is_sure ? COL_YELLOW : (is_act ? COL_CYAN : COL_DIM));
     }
 }
 

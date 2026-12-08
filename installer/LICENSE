@@ -19,3 +19,26 @@ AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
 LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
+
+-------------------------------------------------------------------------------
+Embedded Third-Party Bitmap Fonts
+-------------------------------------------------------------------------------
+
+1. Busy9px (FlipCTL) — MIT License
+   Copyright (c) 2026 Flipper Devices Inc. (https://flipperdevices.com)
+   Busy9px by Yana Odobesku and Lunev Mikhail.
+   Permission is hereby granted, free of charge, to any person obtaining a copy
+   of this font software and associated documentation files (the "Software"),
+   to deal in the Software without restriction, subject to the MIT conditions
+   above.
+
+2. ProFont (profont11 / u8g2_font_profont11_mr) — MIT License
+   Copyright (c) Carl Osterwald, Stephen Gilardi, Andrew Welch, Tobias Jung.
+   Permission is hereby granted, free of charge, to any person obtaining a copy
+   of this software and associated documentation files (the "Software"), to
+   deal in the Software without restriction, subject to the MIT conditions
+   above.
+
+3. Born2bSportyV2 (FlipCTL) — Public Domain (The Unlicense)
+   Based on "Born2bSportyV2" by JapanYoshi, released into the Public Domain
+   via BitFontMaker2 and The Unlicense (<https://unlicense.org/>).
