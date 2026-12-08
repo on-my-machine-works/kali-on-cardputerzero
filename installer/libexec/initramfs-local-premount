@@ -124,6 +124,7 @@ if [ "${INSTALL_MODE:-}" = "dualboot" ]; then
         --xz-rel "${INSTALL_XZ_REL}" \
         --sha256 "${INSTALL_SHA256}" \
         --stock-mb "${INSTALL_STOCK_MB:-0}" \
+        --tag "${INSTALL_TAG:-}" \
         --status "$STATUS_FILE" \
         --stream-bin /usr/lib/kali-cyberdeck-installer/kali-cz-initrd-ui \
         2>"$ENGINE_LOG"

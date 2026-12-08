@@ -71,6 +71,7 @@ echo "SPLASH_MOCK" > "$WORK/kali_p1/splash.bmp"
 mkdir -p "$WORK/kali_p2/etc" "$WORK/kali_p2/home/kali" "$WORK/kali_p2/usr/share/APPLaunch/applications" \
          "$WORK/kali_p2/etc/kernel/postinst.d" "$WORK/kali_p2/etc/initramfs/post-update.d"
 echo "KALI_CYBERDECK_ROOTFS_OK" > "$WORK/kali_p2/etc/kali-cyberdeck-marker"
+echo 'CZ_VERSION="v0.8.0-test"' > "$WORK/kali_p2/etc/cz-release"
 echo "cp -f /boot/vmlinuz /boot/firmware/kernel8.img" > "$WORK/kali_p2/etc/kernel/postinst.d/zz-cz-firmware-sync"
 echo "cp -f /boot/initrd /boot/firmware/initramfs8" > "$WORK/kali_p2/etc/initramfs/post-update.d/zz-cz-firmware-sync"
 cat > "$WORK/kali_p2/etc/fstab" <<'EOF'
@@ -185,7 +186,10 @@ grep -q "root=PARTUUID=${P3_PUUID}" "$WORK/mnt_p1/kali/cmdline.txt" || { echo "F
 grep -q "PARTUUID=${P3_PUUID}" "$WORK/mnt_p3/etc/fstab" || { echo "FAIL: Kali fstab missing p3 PARTUUID"; exit 1; }
 grep -q "/boot/firmware/kali/kernel8.img" "$WORK/mnt_p3/etc/kernel/postinst.d/zz-cz-firmware-sync" || { echo "FAIL: kernel sync hook not isolated to kali/"; exit 1; }
 grep -q "/boot/firmware/kali/initramfs8" "$WORK/mnt_p3/etc/initramfs/post-update.d/zz-cz-firmware-sync" || { echo "FAIL: initramfs sync hook not isolated to kali/"; exit 1; }
-[[ -x "$WORK/mnt_p3/usr/local/bin/cz-boot-stock" ]] || { echo "FAIL: cz-boot-stock missing"; exit 1; }
+[[ -x "$WORK/mnt_p3/usr/bin/cz-boot-stock" ]] || { echo "FAIL: /usr/bin/cz-boot-stock missing"; exit 1; }
+[[ -x "$WORK/mnt_p3/usr/local/bin/cz-boot-stock" ]] || { echo "FAIL: cz-boot-stock symlink missing"; exit 1; }
+[[ -f "$WORK/mnt_p3/etc/sudoers.d/cz-boot-stock" ]] || { echo "FAIL: cz-boot-stock sudoers missing"; exit 1; }
+grep -qxF "KALI_TAG=v0.8.0-test" "$WORK/mnt_p1/kali-dualboot.state" || { echo "FAIL: kali-dualboot.state missing KALI_TAG"; exit 1; }
 [[ -x "$WORK/mnt_p3/home/kali/Apps/System/boot-stock-os.fap.sh" ]] || { echo "FAIL: czctl System/boot-stock-os.fap.sh missing"; exit 1; }
 [[ -f "$WORK/mnt_p3/usr/share/APPLaunch/applications/kali-boot-stock.desktop" ]] || { echo "FAIL: APPLaunch desktop switcher missing"; exit 1; }
 

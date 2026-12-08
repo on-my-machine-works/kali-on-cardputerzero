@@ -173,6 +173,7 @@ run_dualboot() {
     XZ_FILE=""
     EXPECTED_SHA=""
     STOCK_MB="0"
+    INSTALL_TAG_ARG="${INSTALL_TAG:-}"
     STREAM_BIN_ARG=""
 
     while [ $# -gt 0 ]; do
@@ -182,6 +183,7 @@ run_dualboot() {
             --xz-file)    XZ_FILE="$2"; shift 2 ;;
             --sha256)     EXPECTED_SHA="$2"; shift 2 ;;
             --stock-mb)   STOCK_MB="$2"; shift 2 ;;
+            --tag)        INSTALL_TAG_ARG="$2"; shift 2 ;;
             --status)     STATUS_FILE="$2"; shift 2 ;;
             --stream-bin) STREAM_BIN_ARG="$2"; shift 2 ;;
             *) echo "Unknown dualboot arg: $1" >&2; return 2 ;;
@@ -456,8 +458,8 @@ EOF
         > "$WORK/kali_root/etc/default/raspi-firmware"
 
     # 4. Install 1-key "Boot Stock OS" switcher inside Kali (CLI + czctl Apps + APPLaunch card)
-    mkdir -p "$WORK/kali_root/usr/local/bin"
-    cat > "$WORK/kali_root/usr/local/bin/cz-boot-stock" <<'EOF'
+    mkdir -p "$WORK/kali_root/usr/bin" "$WORK/kali_root/usr/local/bin"
+    cat > "$WORK/kali_root/usr/bin/cz-boot-stock" <<'EOF'
 #!/usr/bin/env bash
 set -euo pipefail
 if [[ $EUID -ne 0 ]]; then
@@ -481,7 +483,14 @@ if [[ "${1:-}" != "--no-reboot" ]]; then
     systemctl reboot 2>/dev/null || reboot
 fi
 EOF
-    chmod 0755 "$WORK/kali_root/usr/local/bin/cz-boot-stock"
+    chmod 0755 "$WORK/kali_root/usr/bin/cz-boot-stock"
+    ln -sf ../../bin/cz-boot-stock "$WORK/kali_root/usr/local/bin/cz-boot-stock"
+
+    mkdir -p "$WORK/kali_root/etc/sudoers.d"
+    cat > "$WORK/kali_root/etc/sudoers.d/cz-boot-stock" <<'EOF'
+%sudo ALL=(root) NOPASSWD: /usr/bin/cz-boot-stock, /usr/local/bin/cz-boot-stock
+EOF
+    chmod 0440 "$WORK/kali_root/etc/sudoers.d/cz-boot-stock"
 
     mkdir -p "$WORK/kali_root/home/kali/Apps/System"
     rm -f "$WORK/kali_root/home/kali/Apps/boot-stock-os.fap.sh"
@@ -492,7 +501,7 @@ EOF
 # icon = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAA4AAAAOCAYAAAAfSC3RAAAAT0lEQVR42pWSSQoAIBDD+v9Px4sXD10UBMGJZqqSxJ1u4GoIMGZdYRKUYMzNUZsAWG0NgVnlZNI30nOtSqSeGFO2QDtQa6qs2iohff3bBz7J30y0EhsXMgAAAABJRU5ErkJggg=="
 # runtime = ""
 # ///
-exec sudo -n /usr/local/bin/cz-boot-stock
+exec sudo -n /usr/bin/cz-boot-stock
 EOF
     chmod 0755 "$WORK/kali_root/home/kali/Apps/System/boot-stock-os.fap.sh"
     chown -R 1000:1000 "$WORK/kali_root/home/kali/Apps" 2>/dev/null || true
@@ -503,11 +512,20 @@ EOF
 Type=Application
 Name=Stock CP0 OS
 Comment=Reboot into Stock CardputerZero OS
-Exec=/usr/local/bin/cz-boot-stock
+Exec=/usr/bin/cz-boot-stock
 Icon=share/images/kali_czctl_100.png
 Terminal=false
 StartupNotify=false
 EOF
+    fi
+
+    # Detect installed Kali version from rootfs /etc/cz-release when tag is unset or "local"
+    DETECTED_KALI_TAG="$INSTALL_TAG_ARG"
+    if [ -z "$DETECTED_KALI_TAG" ] || [ "$DETECTED_KALI_TAG" = "local" ]; then
+        if [ -f "$WORK/kali_root/etc/cz-release" ]; then
+            rt_ver="$(awk -F= '/^CZ_VERSION=/{gsub(/["'\'']/,"",$2); print $2}' "$WORK/kali_root/etc/cz-release" | head -n1)"
+            [ -n "$rt_ver" ] && DETECTED_KALI_TAG="$rt_ver"
+        fi
     fi
 
     # 4b. Carry over existing Wi-Fi NetworkManager profiles from p2 so p3 joins Wi-Fi on first boot
@@ -555,6 +573,7 @@ DUALBOOT=1
 STOCK_PART=${P2_DEV}
 KALI_PART=${P3_DEV}
 KALI_PARTUUID=${KALI_PUUID}
+KALI_TAG=${DETECTED_KALI_TAG}
 EOF
     sync
     mv -f "$WORK/boot_fw/config.txt.tmp" "$WORK/boot_fw/config.txt"

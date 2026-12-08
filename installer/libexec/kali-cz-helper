@@ -129,8 +129,21 @@ cmd_probe() {
         fi
     fi
 
-    local net_ip=""
-    net_ip="$(hostname -I 2>/dev/null | awk '{print $1}' || true)"
+    local net_ip="" net_iface="" has_route=0 route_line=""
+    route_line="$(ip -4 route get 1.1.1.1 2>/dev/null | head -n1 || true)"
+    if [[ -n "$route_line" ]]; then
+        net_iface="$(awk '{for(i=1;i<=NF;i++) if($i=="dev") {print $(i+1); exit}}' <<<"$route_line")"
+        net_ip="$(awk '{for(i=1;i<=NF;i++) if($i=="src") {print $(i+1); exit}}' <<<"$route_line")"
+        if [[ -n "$net_ip" ]]; then
+            has_route=1
+        fi
+    fi
+    if [[ -z "$net_ip" ]]; then
+        read -r net_iface net_ip < <(
+            ip -4 -o addr show scope global up 2>/dev/null \
+                | awk 'NR==1 {sub(/\/.*/,"",$4); print $2, $4}'
+        ) || true
+    fi
 
     local sudo_nopass=0
     if [[ $EUID -eq 0 ]] || sudo -n true 2>/dev/null; then
@@ -140,12 +153,20 @@ cmd_probe() {
     local local_xz=""
     local_xz="$(find_local_xz)"
 
-    local cached_tag="" cached_sha=""
+    local cached_tag="" cached_sha="" dualboot_tag=""
     if [[ -f "$WORK_CACHE_DIR/release.meta" ]]; then
         # shellcheck disable=SC1090
         source "$WORK_CACHE_DIR/release.meta" || true
         cached_tag="${REL_TAG:-}"
         cached_sha="${REL_XZ_SHA256:-}"
+    fi
+    if (( dualboot == 1 )); then
+        if [[ -r "$BOOT_DIR/kali-dualboot.state" ]]; then
+            dualboot_tag="$(awk -F= '/^KALI_TAG=/{print $2}' "$BOOT_DIR/kali-dualboot.state" 2>/dev/null | head -n1 || true)"
+        fi
+        if [[ -z "$dualboot_tag" && -n "$cached_tag" ]]; then
+            dualboot_tag="$cached_tag"
+        fi
     fi
 
     cat <<EOF
@@ -157,8 +178,11 @@ ROOT_USED_MB=${root_used_mb:-0}
 ROOT_FREE_MB=${root_free_mb:-0}
 DUALBOOT_INSTALLED=${dualboot}
 DUALBOOT_KALI_MB=${kali_mb}
+DUALBOOT_TAG=${dualboot_tag}
 ACTIVE_BOOT=${active_boot}
 NET_IP=${net_ip}
+NET_IFACE=${net_iface}
+NET_HAS_ROUTE=${has_route}
 SUDO_NOPASSWD=${sudo_nopass}
 LOCAL_XZ=${local_xz}
 CACHED_TAG=${cached_tag}
@@ -172,7 +196,7 @@ cmd_check_release() {
         return 0
     fi
 
-    python3 - "$GITHUB_REPO" "$PUBKEY_PEM" <<'PY'
+    python3 - "$GITHUB_REPO" "$PUBKEY_PEM" "${KCI_CHECK_VERBOSE:-0}" <<'PY'
 import json
 import os
 import subprocess
@@ -181,9 +205,13 @@ import tempfile
 import urllib.error
 import urllib.request
 
-repo, pubkey = sys.argv[1], sys.argv[2]
+repo, pubkey, verbose = sys.argv[1], sys.argv[2], (sys.argv[3] == "1")
 
-def get(url, timeout=15):
+def status(msg):
+    if verbose:
+        print(f"STATUS\t{msg}", flush=True)
+
+def get(url, timeout=12):
     req = urllib.request.Request(
         url,
         headers={
@@ -195,6 +223,7 @@ def get(url, timeout=15):
         return r.read()
 
 try:
+    status("Querying api.github.com/releases/latest...")
     rel = json.loads(get(f"https://api.github.com/repos/{repo}/releases/latest").decode("utf-8"))
 except urllib.error.HTTPError as e:
     if e.code == 403:
@@ -225,11 +254,13 @@ if not xz_asset or not sha_asset:
     print("ERROR\tLatest release missing kali-cardputerzero-arm64.img.xz")
     sys.exit(1)
 
+status(f"Fetching {tag} SHA-256 checksum...")
 sha_txt = get(sha_asset["browser_download_url"]).decode("utf-8", "replace").strip()
 xz_sha = sha_txt.split()[0].lower() if sha_txt else ""
 
 sig_valid = 0
 if man_asset and sig_asset and os.path.isfile(pubkey):
+    status(f"Verifying {tag} Ed25519 signature...")
     with tempfile.TemporaryDirectory() as td:
         mp = os.path.join(td, "ota-manifest.json")
         sp = os.path.join(td, "ota-manifest.json.sig")
@@ -392,34 +423,56 @@ EOF
                 fi
 
                 LAST_STDERR_FILE="$(mktemp /tmp/kci-curl-err.XXXXXX)"
-                emit_prog 10 "Downloading Kali ${REL_TAG}" "0 / $((REL_XZ_BYTES / 1048576)) MiB (resumable)"
+                emit_prog 10 "Downloading Kali ${REL_TAG}" "$((have_bytes / 1048576)) / $((REL_XZ_BYTES / 1048576)) MiB (connecting...)"
                 curl -fSL --retry 5 --retry-delay 2 --connect-timeout 15 \
                     -C - -o "${target_xz}.part" "$REL_XZ_URL" >/dev/null 2>"$LAST_STDERR_FILE" &
                 local curl_pid=$!
-                local t0 prev_b prev_t
-                t0="$(date +%s)"
-                prev_t="$t0"
+                local prev_b prev_t ema_bps="0" spd_txt=""
+                prev_t="${EPOCHREALTIME:-$(date +%s.%N)}"
                 prev_b="$have_bytes"
 
                 while kill -0 "$curl_pid" 2>/dev/null; do
                     sleep 0.4
-                    local now_b=0 now_t spd_txt=""
+                    local now_b=0 now_t
                     if [[ -f "${target_xz}.part" ]]; then
                         now_b="$(stat -c '%s' "${target_xz}.part" 2>/dev/null || echo 0)"
                     fi
-                    now_t="$(date +%s)"
-                    if (( now_t > prev_t && now_b >= prev_b )); then
-                        local bps=$(( (now_b - prev_b) / (now_t - prev_t) ))
-                        spd_txt="$(awk -v b="$bps" 'BEGIN { printf "%.1f MiB/s", b / 1048576.0 }')"
-                        prev_b="$now_b"
-                        prev_t="$now_t"
-                    fi
+                    now_t="${EPOCHREALTIME:-$(date +%s.%N)}"
+                    read -r ema_bps spd_txt < <(
+                        LC_ALL=C awk -v nb="$now_b" -v pb="$prev_b" -v nt="$now_t" -v pt="$prev_t" \
+                            -v ema="$ema_bps" -v tot="$REL_XZ_BYTES" 'BEGIN {
+                            dt = nt - pt;
+                            if (dt >= 0.25 && nb >= pb) {
+                                inst = (nb - pb) / dt;
+                                if (inst > 0)
+                                    ema = (ema > 0) ? (ema * 0.65 + inst * 0.35) : inst;
+                                else if (dt >= 2.0)
+                                    ema = ema * 0.5;
+                            }
+                            if (ema >= 10240) {
+                                mbs = ema / 1048576.0;
+                                rem = (tot > nb) ? ((tot - nb) / ema) : 0;
+                                if (rem >= 60) {
+                                    m = int(rem / 60); s = int(rem - m * 60);
+                                    printf "%.0f (%.1f MiB/s, ETA %dm%02ds)\n", ema, mbs, m, s;
+                                } else if (rem >= 1) {
+                                    printf "%.0f (%.1f MiB/s, ETA %ds)\n", ema, mbs, int(rem + 0.5);
+                                } else {
+                                    printf "%.0f (%.1f MiB/s)\n", ema, mbs;
+                                }
+                            } else {
+                                printf "%.0f\n", ema;
+                            }
+                        }'
+                    ) || true
+                    prev_b="$now_b"
+                    prev_t="$now_t"
                     local dl_pct=$(( 10 + (now_b * 65 / (REL_XZ_BYTES > 0 ? REL_XZ_BYTES : 1)) ))
                     if (( dl_pct > 75 )); then
                         dl_pct=75
                     fi
                     emit_prog "$dl_pct" "Downloading Kali ${REL_TAG}" \
-                        "$((now_b / 1048576)) / $((REL_XZ_BYTES / 1048576)) MiB ${spd_txt:+(${spd_txt})}"
+                        "$((now_b / 1048576)) / $((REL_XZ_BYTES / 1048576)) MiB${spd_txt:+ ${spd_txt}}"
                 done
 
                 local curl_rc=0
@@ -441,9 +494,49 @@ EOF
         fi
     fi
 
-    emit_prog 78 "Verifying SHA-256 & MBR" "Checking full archive integrity..."
-    local got_sha
-    got_sha="$(sha256sum "$target_xz" | awk '{print $1}')"
+    emit_prog 76 "Verifying SHA-256 & MBR" "Checking full archive integrity..."
+    local got_sha sha_tmp
+    sha_tmp="$(mktemp /tmp/kci-sha.XXXXXX)"
+    python3 - "$target_xz" "$sha_tmp" <<'PY'
+import hashlib
+import os
+import sys
+import time
+
+path, out_path = sys.argv[1], sys.argv[2]
+tot = os.path.getsize(path)
+h = hashlib.sha256()
+done = 0
+last_emit = 0
+t0 = time.monotonic()
+buf = bytearray(4 * 1024 * 1024)
+mv = memoryview(buf)
+
+with open(path, "rb", buffering=0) as f:
+    while True:
+        n = f.readinto(mv)
+        if not n:
+            break
+        h.update(mv[:n])
+        done += n
+        if done - last_emit >= 32 * 1024 * 1024 or done == tot:
+            last_emit = done
+            dt = max(0.05, time.monotonic() - t0)
+            mbs = (done / 1048576.0) / dt
+            pct = 76 + int((done * 10) // max(1, tot))
+            if pct > 86:
+                pct = 86
+            print(
+                f"PROGRESS\t{pct}\tVerifying SHA-256 & MBR\t"
+                f"{done // 1048576} / {tot // 1048576} MiB ({mbs:.0f} MiB/s)",
+                flush=True,
+            )
+
+with open(out_path, "w", encoding="utf-8") as out_f:
+    out_f.write(h.hexdigest())
+PY
+    got_sha="$(cat "$sha_tmp" 2>/dev/null || true)"
+    rm -f "$sha_tmp"
     if [[ -n "$expected_sha" && "$got_sha" != "$expected_sha" ]]; then
         rm -f "$target_xz"
         emit_err "SHA-256 verification failed! Expected ${expected_sha:0:12}..., got ${got_sha:0:12}..."
@@ -506,7 +599,31 @@ EOF
 
     install -m 0755 "$SELF_DIR/initramfs-hook" "$hook_dst"
     install -m 0755 "$SELF_DIR/initramfs-local-premount" "$premount_dst"
-    mkinitramfs -o "$BOOT_DIR/initramfs-kali-installer.tmp" "$kver" >/dev/null
+    LAST_STDERR_FILE="$(mktemp /tmp/kci-mkinitrd-err.XXXXXX)"
+    mkinitramfs -o "$BOOT_DIR/initramfs-kali-installer.tmp" "$kver" >/dev/null 2>"$LAST_STDERR_FILE" &
+    local mk_pid=$!
+    local mk_sec=0
+    while kill -0 "$mk_pid" 2>/dev/null; do
+        sleep 1
+        mk_sec=$(( mk_sec + 1 ))
+        local mk_pct=$(( 88 + (mk_sec < 7 ? mk_sec : 7) ))
+        emit_prog "$mk_pct" "Building RAMdisk installer" \
+            "Packing LCD UI & partition tools... (${mk_sec}s)"
+    done
+    local mk_rc=0
+    set +e
+    wait "$mk_pid"
+    mk_rc=$?
+    set -e
+    if (( mk_rc != 0 )); then
+        local mk_err=""
+        if [[ -s "$LAST_STDERR_FILE" ]]; then
+            mk_err="$(tail -n 2 "$LAST_STDERR_FILE" | tr '\t\r\n' '   ')"
+        fi
+        cleanup_hooks
+        emit_err "mkinitramfs failed (rc=${mk_rc}): ${mk_err:-unable to build staging RAMdisk}"
+    fi
+    cleanup_helper_tmp
     mv -f "$BOOT_DIR/initramfs-kali-installer.tmp" "$BOOT_DIR/initramfs-kali-installer"
     cleanup_hooks
     trap - EXIT
