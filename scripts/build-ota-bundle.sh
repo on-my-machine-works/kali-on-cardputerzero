@@ -53,7 +53,7 @@ ARCHIVE_NAME="kali-cz-ota-${OTA_VERSION}-arm64.tar.xz"
 OTA_DOWNLOAD_URL="${OTA_DOWNLOAD_URL:-https://github.com/${OTA_REPO}/releases/download/${OTA_VERSION}/${ARCHIVE_NAME}}"
 
 need_build="$REBUILD"
-for sb in czctl kali-usb-deck cz-deck cz-term cz-qr-scan cz-unleashed cz-jack-guard; do
+for sb in czctl kali-usb-deck cz-deck cz-term cz-qr-scan cz-unleashed cz-jack-guard ov; do
     [[ -x "$PREBUILT_DIR/bin/$sb" ]] || need_build=1
 done
 for ub in panel qemu-system-arm; do
@@ -199,7 +199,7 @@ make -C "$CSRC" CC="$CC_ARM" DESTDIR="$PAYLOAD" install >/dev/null
     "$PAYLOAD/usr/bin/cz-term80"
 
 echo "[2/4] Staging Cortex-A53 binaries, apps, scripts & configs ..."
-for sb in czctl kali-usb-deck cz-deck cz-term cz-qr-scan cz-unleashed cz-jack-guard; do
+for sb in czctl kali-usb-deck cz-deck cz-term cz-qr-scan cz-unleashed cz-jack-guard ov; do
     install -m 755 "$PREBUILT_DIR/bin/$sb" "$PAYLOAD/usr/bin/$sb"
     [[ "$sb" == cz-* ]] && ln -sfn "../../bin/$sb" "$PAYLOAD/usr/local/bin/$sb"
 done
@@ -217,7 +217,7 @@ install -m 440 "$REPO_ROOT/overlays/etc/sudoers.d/czctl-helpers" "$PAYLOAD/etc/s
 for s in cz-kali-menu cz-kali-pkgs cz-usb-gadget cz-flipper-gadget cz-badusb \
          cz-ui-mode cz-hw-status cz-hdmi-hotplug cz-desktop-session cz-desktop-ctl \
          cz-desktop-bar cz-desktop-deps cz-tiling-tutorial gen-kali-wallpaper.py \
-         cz-stealth cz-ota cz-cap-uart; do
+         cz-stealth cz-ota cz-cap-uart cz-ov; do
     install -m 755 "$REPO_ROOT/scripts/$s" "$PAYLOAD/usr/bin/$s"
     ln -sfn "../../bin/$s" "$PAYLOAD/usr/local/bin/$s"
 done
@@ -619,6 +619,12 @@ if [[ -x /usr/bin/ping ]] && command -v setcap >/dev/null 2>&1; then
     setcap cap_net_raw+ep /usr/bin/ping 2>/dev/null || true
 fi
 
+for _rc in /etc/zsh/zshrc /etc/bash.bashrc; do
+    if [[ -f "$_rc" ]] && ! grep -qF '/etc/czctl/shell-integration.sh' "$_rc"; then
+        printf '\n# CardputerZero CLI QoL (OSC 133 semantic prompts & cz-ov pager)\n[ -r /etc/czctl/shell-integration.sh ] && . /etc/czctl/shell-integration.sh\n' >> "$_rc"
+    fi
+done
+
 if [[ -x /usr/share/czctl/ota-tools/update-powerfail-kmod.sh ]]; then
     /usr/share/czctl/ota-tools/update-powerfail-kmod.sh --fast-or-bg || true
 fi
@@ -642,7 +648,15 @@ for s in monstart monstop; do
     install -m 755 "$REPO_ROOT/scripts/$s" "$PAYLOAD/usr/bin/$s"
     ln -sfn "../../bin/$s" "$PAYLOAD/usr/local/bin/$s"
 done
-mkdir -p "$PAYLOAD/etc/chromium.d" "$PAYLOAD/etc/systemd/journald.conf.d"
+mkdir -p "$PAYLOAD/etc/chromium.d" "$PAYLOAD/etc/systemd/journald.conf.d" "$PAYLOAD/etc/profile.d" "$PAYLOAD/usr/share/doc/ov"
+install -m 644 "$REPO_ROOT/overlays/rootfs/etc/czctl/ov-config.yaml" \
+    "$PAYLOAD/etc/czctl/ov-config.yaml"
+install -m 644 "$REPO_ROOT/overlays/rootfs/etc/czctl/shell-integration.sh" \
+    "$PAYLOAD/etc/czctl/shell-integration.sh"
+install -m 644 "$REPO_ROOT/overlays/rootfs/etc/profile.d/cz-cli-qol.sh" \
+    "$PAYLOAD/etc/profile.d/cz-cli-qol.sh"
+install -m 644 "$REPO_ROOT/overlays/rootfs/usr/share/doc/ov/copyright" \
+    "$PAYLOAD/usr/share/doc/ov/copyright"
 install -m 644 "$REPO_ROOT/overlays/rootfs/etc/udev/rules.d/70-cardputerzero-peripherals.rules" \
     "$PAYLOAD/etc/udev/rules.d/70-cardputerzero-peripherals.rules"
 install -m 644 "$REPO_ROOT/overlays/rootfs/etc/NetworkManager/conf.d/20-wifi-powersave.conf" \
@@ -670,6 +684,13 @@ EOF
 # (Linux arm64 .ko modules use runtime CPU-feature ALTERNATIVE tables rather than glibc cbz w16)
 while IFS= read -r -d '' elf; do
     file "$elf" | grep -q 'ELF 64-bit' || continue
+    if [[ "$(basename "$elf")" == "ov" ]]; then
+        if ! { "$OBJDUMP_ARM" -d "$elf" 2>/dev/null || true; } | grep -qE '[[:space:]]ldaxr[[:space:]]'; then
+            echo "ERROR: ov binary in OTA payload is missing ARMv8.0 ldaxr fallback instructions" >&2
+            exit 1
+        fi
+        continue
+    fi
     bad_lse="$("$OBJDUMP_ARM" -d "$elf" | awk '
         {
             if ($3 ~ /^(ldadd|ldclr|ldeor|ldset|swp|cas)[a-z]*$/ && prev !~ /cbz[[:space:]]+w16,/) {

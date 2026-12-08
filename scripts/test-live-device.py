@@ -296,6 +296,7 @@ def stage_binaries() -> None:
         ("/usr/bin/kali-usb-deck", "--help"),
         ("/usr/bin/cz-term", "--help"),
         ("/usr/bin/cz-qr-scan", "--help"),
+        ("/usr/bin/ov", "--version"),
     ):
         if not os.path.isfile(path):
             fail(st, f"Missing binary: {path}")
@@ -329,7 +330,7 @@ def stage_binaries() -> None:
         f"rpicam CLI check failed:\n{rpicam_ldd}",
     )
 
-    fhs_bins = ("cz-ota", "cz-stealth", "cz-hdmi-hotplug", "cz-term80")
+    fhs_bins = ("cz-ota", "cz-stealth", "cz-hdmi-hotplug", "cz-term80", "cz-ov")
     fhs_ok = (
         all(
             os.path.isfile(f"/usr/bin/{b}")

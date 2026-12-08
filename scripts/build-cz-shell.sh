@@ -114,12 +114,39 @@ fi
     -lcamera -lcamera-base -ldl -pthread \
     -o "$SHELL_SRC/target/$RELEASE_SUBDIR/cz-qr-scan"
 
+# Fetch & verify SHA256-pinned `ov` ARM64 section pager (GOARM64=v8.0 HWCAP-guarded for Cortex-A53)
+OV_CACHE_DIR="$REPO_ROOT/cache/tools"
+OV_WORK_DIR="$REPO_ROOT/work/ov-unpack"
+mkdir -p "$OV_CACHE_DIR" "$OV_WORK_DIR"
+read -r OV_DEB_NAME OV_DEB_URL OV_DEB_SHA < <(
+    python3 -c '
+import json, sys
+d = json.load(open(sys.argv[1]))["tools"]["ov"]
+print(d["filename"], d["url"], d["sha256"])
+' "$REPO_ROOT/upstream.lock.json"
+)
+OV_DEB_PATH="$OV_CACHE_DIR/$OV_DEB_NAME"
+if [[ ! -f "$OV_DEB_PATH" ]] || [[ "$(sha256sum "$OV_DEB_PATH" | awk '{print $1}')" != "$OV_DEB_SHA" ]]; then
+    curl -fsSL --retry 3 --connect-timeout 15 "$OV_DEB_URL" -o "$OV_DEB_PATH.part"
+    echo "${OV_DEB_SHA}  ${OV_DEB_PATH}.part" | sha256sum -c - >/dev/null
+    mv "$OV_DEB_PATH.part" "$OV_DEB_PATH"
+fi
+rm -rf "$OV_WORK_DIR/root"
+mkdir -p "$OV_WORK_DIR/root"
+dpkg-deb -x "$OV_DEB_PATH" "$OV_WORK_DIR/root"
+if [[ ! -x "$OV_WORK_DIR/root/usr/bin/ov" ]]; then
+    echo "ERROR: Extracted ov binary missing at $OV_WORK_DIR/root/usr/bin/ov" >&2
+    exit 1
+fi
+cp -a "$OV_WORK_DIR/root/usr/bin/ov" "$SHELL_SRC/target/$RELEASE_SUBDIR/ov"
+
 BIN_MAP=(
     "$SHELL_SRC/target/$RELEASE_SUBDIR/flipctl:czctl"
     "$SHELL_SRC/target/$RELEASE_SUBDIR/kali-usb-deck:kali-usb-deck"
     "$DECK_SRC/target/$RELEASE_SUBDIR/cz-deck:cz-deck"
     "$SHELL_SRC/target/$RELEASE_SUBDIR/cz-term:cz-term"
     "$SHELL_SRC/target/$RELEASE_SUBDIR/cz-qr-scan:cz-qr-scan"
+    "$SHELL_SRC/target/$RELEASE_SUBDIR/ov:ov"
 )
 
 AUDIT_BINS=(
@@ -159,6 +186,11 @@ if command -v "$OBJDUMP_ARM" >/dev/null 2>&1; then
             exit 1
         fi
     done
+    # Verify Go `ov` binary retains ARMv8.0 `ldaxr` fallback paths (`GOARM64=v8.0` runtime HWCAP guard)
+    if ! { "$OBJDUMP_ARM" -d "$SHELL_SRC/target/$RELEASE_SUBDIR/ov" 2>/dev/null || true; } | grep -qE '[[:space:]]ldaxr[[:space:]]'; then
+        echo "ERROR: ov binary is missing ARMv8.0 ldaxr fallback instructions (likely built with GOARM64>=v8.1)" >&2
+        exit 1
+    fi
 else
     echo "ERROR: $OBJDUMP_ARM not found; cannot verify ARMv8.0 LSE safety" >&2
     exit 1
