@@ -8,7 +8,7 @@ Cyberdeck Edition is an opinionated [Kali Linux](https://www.kali.org/) remix bu
 
 My CardputerZero arrived after a long wait from its Kickstarter campaign. Once I held it, I saw that the hardware fit this kind of system well. While also waiting for [Flipper One](https://docs.flipper.net/one), I combined its handheld UI ([`flipctl-slint`](https://github.com/flipperdevices/flipctl-slint)), `arm64` Kali tools, and M5Stack drivers.
 
-At boot, the system starts the `320x170` handheld shell (`czctl`) and keeps idle memory near 110 MiB. You get pixel terminals (`cz-term`), hardware switches, and Kali, M5, and [Flipper App Store](https://github.com/flipperdevices/flipctl-apps) apps. To use the stock M5 carousel, open [`APPLaunch`](https://github.com/CardputerZero/launcher) from `Menu -> M5 Launcher`. When you connect an HDMI monitor or VNC client, a tiling Kali Desktop starts on demand.
+At boot, the LCD wakes in under 10 seconds and the `320x170` handheld shell (`czctl`) is ready in about 13 seconds from flipping the power switch, using about 105 MiB of RAM at idle. You get pixel terminals (`cz-term`), hardware switches, and Kali, M5, and [Flipper App Store](https://github.com/flipperdevices/flipctl-apps) apps. To use the stock M5 carousel, open [`APPLaunch`](https://github.com/CardputerZero/launcher) from `Menu -> M5 Launcher`. When you connect an HDMI monitor or VNC client, a tiling Kali Desktop starts on demand.
 
 <p align="center">
   <img src="docs/media/czctl-demo.gif" width="662" alt="Animated walkthrough of Kali Linux Cyberdeck Edition on CardputerZero" />
@@ -31,8 +31,8 @@ At boot, the system starts the `320x170` handheld shell (`czctl`) and keeps idle
 
 Every part of the system fits the handheld screen, thumb keyboard, and hardware ports:
 
-- The `czctl` `320x170` shell maps keys `4` through `8` to on-screen buttons and includes a `Tab` app switcher, `Hold Tab` lock, and `Hold Esc` rescue.
-- The [ProFont](https://tobiasjung.name/profont/) terminal (`cz-term`) draws clear pixel text on the 1.9" display and switches font sizes with `Ctrl+Alt+F`.
+- The `czctl` `320x170` shell maps keys `4` through `8` to on-screen buttons, shows a loading spinner during app handoff, and includes a `Tab` app switcher.
+- The [ProFont](https://tobiasjung.name/profont/) terminal (`cz-term`) switches between four font sizes, tracks command history with `OSC 133`, and includes [`ov`](https://github.com/noborus/ov) and offline [`tldr`](https://github.com/tealdeer-rs/tealdeer) pages.
 - Built-in menus control Wi-Fi (with QR scan and share), Bluetooth, infrared, audio, the 8 MP camera, 5V Grove/EXT rails, and 14-pin Caps.
 - One USB-C cable runs private Ethernet (`10.55.0.1`) alongside BadUSB keystrokes (`cz-badusb`), [MTP](https://github.com/Viveris/uMTP-Responder) files, `.iso` images, or FAT32 drives.
 - `Stealth mode` randomizes your MAC address, hides your hostname, and drops incoming Wi-Fi and Ethernet traffic while keeping your tools and USB-C link active.
@@ -40,6 +40,19 @@ Every part of the system fits the handheld screen, thumb keyboard, and hardware 
 - `Menu -> Apps` groups Kali, M5, and [Flipper App Store](https://github.com/flipperdevices/flipctl-apps) apps by category, and `Settings -> App Manager` installs or removes packages from both stores.
 - No desktop runs in handheld mode. When you plug in HDMI or enable `:5900` VNC, the Kali tiling desktop starts and takes CardputerZero keyboard and mouse input.
 - When you flip the physical power switch off, the kernel blanks the LCD, flushes writes, and remounts `/` and `/boot/firmware` read-only before cutoff.
+
+## Boot Time, Memory, and Disk Footprint
+
+The CardputerZero pairs a quad-core Cortex-A53 processor with 512 MB of LPDDR2 RAM and a 64 MiB video carveout. Linux starts with 414 MiB of usable RAM on this board. ZRAM is a compressed swap block that lives in RAM. The system enables 311 MiB of ZRAM and stops unused desktop and server services at boot. RSS is the physical memory that a running process holds. The table below lists measured timings and sizes on a CardputerZero running Linux `6.18.39+rpt-rpi-v8`:
+
+| Metric | Measured Value | Notes |
+| :--- | :--- | :--- |
+| Cold power-switch boot | ~9.6 s backlight / ~13.0 s to live `czctl` UI | `4.7 s` VideoCore firmware + `8.3 s` Linux to Frame 1 (`systemd-analyze`: `2.6 s` kernel + `10.5 s` userspace) |
+| Idle handheld RAM | ~105 MiB used (~308 MiB available) | `czctl` holds ~10 to 12 MiB RSS (`seatd` 1.6 MiB, `earlyoom` 1.6 MiB, `sshd` 3.0 MiB) |
+| Active Sway desktop RAM | ~120 to 150 MiB used (~270 to 298 MiB available) | Starts on HDMI connect or VNC start, then stops on disconnect |
+| Installed rootfs (`/`) | ~3.1 GiB (`871` packages) | Fits 16 GB cards and leaves ~15 GiB free on a 20 GiB Dual-Boot partition |
+| Boot partition (`/boot/firmware`) | ~106 MiB used (`512 MiB` FAT32) | Leaves ~399 MiB free and isolates Kali files under `os_prefix=kali/` on Dual-Boot cards |
+| Flashable image and OTA bundle | ~0.95 GiB `.img.xz` / ~27 MiB `cz-ota` `.tar.xz` | `zerofree` sparse `ext4` image and Ed25519-signed incremental update archive |
 
 ---
 
@@ -59,7 +72,7 @@ If your device is already running Stock CardputerZero OS, you can install **Kali
 
 ### Option B — Flash Prebuilt Image from a PC
 
-1. Download `kali-cardputerzero-arm64.img.xz` (~1.0 GiB) and `kali-cardputerzero-arm64.img.xz.sha256` from the latest GitHub Release (linked in the `release` badge above).
+1. Download `kali-cardputerzero-arm64.img.xz` (~0.95 GiB) and `kali-cardputerzero-arm64.img.xz.sha256` from the latest GitHub Release (linked in the `release` badge above).
 2. Write the image to a 16 GB+ microSD card:
    - **Raspberry Pi Imager / BalenaEtcher**: select *Use custom* and skip OS customization so `config.txt` and `cmdline.txt` are not overwritten.
    - **Linux / macOS CLI**:
@@ -100,7 +113,7 @@ Because a cyberdeck is often plugged into unknown or hostile Wi-Fi and Ethernet 
 
 You do not need to clone this repository or re-flash your microSD card to update the Cyberdeck shell, apps, or scripts:
 
-- Update from the screen: Open `Menu -> Settings -> Update Kali CZ` and press `Update`. The updater downloads the latest Ed25519-signed bundle from GitHub Releases and saves a rollback backup. It updates the shell, Sway runtime, and board drivers (`powerfail_suo.ko`) while keeping `/home/kali` and your installed Kali tools intact. If the new shell fails its 8-second startup test, `cz-ota` restores the backup automatically.
+- Update from the screen: Open `Menu -> Settings -> Update Kali CZ` and press `Update`. The updater downloads the latest Ed25519-signed bundle (~27 MiB) from GitHub Releases and saves a rollback backup. It updates the shell, Sway runtime, CLI tools, and board drivers (`powerfail_suo.ko`) and keeps `/home/kali` and your installed Kali tools intact. If the new shell fails its 8-second startup test, `cz-ota` restores the backup automatically.
 - **Update or roll back from a terminal**:
   ```bash
   cz-ota status                                       # Show installed version and rollback backup
@@ -204,7 +217,7 @@ In live typing mode, keys `4` through `8` always type digits `4` through `8`. `F
 - Open help and configuration: Press `Fn + H` (`[HELP]`), `Ctrl + F8`, or `Opt + F8` to open `?HLP`.
 - Jump to the previous command: Press `Fn + W`, `Ctrl + F4`, or `Opt + F4` (`<CMD`).
 - Open the last output in `ov`: Press `Fn + E`, `Ctrl + F5`, or `Opt + F5` (`->OV`).
-- Change the font size: Press `Ctrl + F6` or `Opt + F6` (`F9` for `80x24`, `F11` for `PF12`, `F12` for `PF15`).
+- Change the font size: Press `Ctrl + F6` or `Opt + F6` (`F9` for `80x24`, `F11` for `PF12`, `F12` for `PF15`). From a shell script, `cz-term80` also opens `cz-term --80`.
 - Change the bar layout: Press `Ctrl + F2` or `Opt + F2` to cycle `Bottom HUD`, `Top+Bottom`, and `Fullscreen`.
 - Change the color theme: Press `Ctrl + F3` or `Opt + F3` to cycle themes.
 - Pause and review history: Press `Fn + Q`, `Ctrl + F7`, or `Opt + F7` to enter `DECK` mode.
@@ -227,8 +240,9 @@ In live typing mode, keys `4` through `8` always type digits `4` through `8`. `F
 
 `tldr` (`tealdeer`) is also preinstalled with an offline cache of Linux and common command examples. It uses a compact layout so examples fit on the `320x170` screen without internet access:
 
-- Look up examples for a tool: Run `tldr nmap`, `tldr ip`, or `tldr tcpdump` (press `Fn + E` to browse long pages in `ov`, or run `tldr --pager nmap`).
-- Refresh the offline cache when online: Run `tldr --update`.
+- Look up examples for a tool: Run `tldr nmap`, `tldr ip`, or `tldr tcpdump`.
+- Open a long page in `ov`: Press `Fn + E` in `cz-term`, or run `tldr --pager nmap`.
+- Refresh the offline cache: If the device is online, run `tldr --update`.
 
 ### How to Use `App Manager` & the Two App Stores
 
@@ -311,7 +325,7 @@ No desktop runs in handheld mode, which saves battery and RAM for pocket tools. 
   <tr>
     <td colspan="2" align="center">
       <img src="docs/media/desktop-sway-tiling.png" width="100%" alt="Kali Sway Tiling Desktop with foot terminal and Interactive Tiling Guide" /><br />
-      <sub><b>Sway Tiling Desktop + Tiling Guide</b>: <code>foot</code> terminal, live status bar, and interactive tutorial (~170 MiB RAM)</sub>
+      <sub><b>Sway Tiling Desktop + Tiling Guide</b>: <code>foot</code> terminal, live status bar, and interactive tutorial (~120-150 MiB RAM)</sub>
     </td>
   </tr>
   <tr>
@@ -410,13 +424,13 @@ make -C installer check
 
 ### Test a Running Device
 
-You can run [`scripts/test-live-device.py`](scripts/test-live-device.py) from your computer over SSH or on the CardputerZero with `--local`. The script runs 43 tests across six stages and restores temporary configuration files for Web KVM and VNC before exit. It does not change network interfaces, radio states, or files in `/boot/firmware`.
+You can run [`scripts/test-live-device.py`](scripts/test-live-device.py) from your computer over SSH or on the CardputerZero with `--local`. The script runs 49 tests across six stages. Before exit, it restores temporary configuration files for Web KVM and VNC. It does not change network interfaces, radio states, or files in `/boot/firmware`.
 
 The six stages make sure that each layer of the OS works on hardware:
 
 1. Boot and security: `/etc/cz-release` matches `uname -r`, mounts are read-write, `zram` and APT holds are active, system paths are `0:0`, and `visudo` passes.
 2. Hardware drivers: display, `seat1` keypad, battery gauge, `powerfail_suo`, audio, RTC, IMU, IR, and camera nodes exist, and backlight and `M5IOE1` rails are writable.
-3. Cortex-A53 binaries: `czctl`, `kali-usb-deck`, `cz-term`, and `cz-qr-scan` run without `SIGILL`, `/usr/bin` FHS links match, and `/opt/rpi-libcamera` resolves.
+3. Cortex-A53 binaries: `czctl`, `kali-usb-deck`, `cz-term`, `cz-qr-scan`, `ov`, and `tldr` run without `SIGILL`, `/usr/bin` FHS links match, and `/opt/rpi-libcamera` resolves.
 4. Shell and themes: `czctl.service` stays within its memory limit, `flipctl.sock` answers `/status` and `czctl reload`, and seven screens render across three themes.
 5. Live UI and Wayland: `:8899` loopback KVM requires PIN login, streams `320x170` frames, steps through menus with softkeys, and runs `System Monitor`.
 6. Desktop and OTA: `cz-ota status` reads `/usr/share/czctl/ota-pub.pem`, and `cz-desktop.service` starts Sway, answers `swaymsg`, and stops.
@@ -424,7 +438,7 @@ The six stages make sure that each layer of the OS works on hardware:
 Run the test suite from your host computer or on the CardputerZero:
 
 ```bash
-./scripts/test-live-device.py kali@<cardputer-ip>          # Full 43-test suite over SSH (~28s)
+./scripts/test-live-device.py kali@<cardputer-ip>          # Full 49-test suite over SSH (~29s)
 ./scripts/test-live-device.py kali@<cardputer-ip> --fast   # Skip Wayland app and Sway desktop stages (~12s)
 ./scripts/test-live-device.py --local                      # Run on the CardputerZero
 ```
@@ -438,9 +452,9 @@ If the CardputerZero uses password login without SSH keys, set `CZ_SSH_PASSWORD=
 - [`build.sh`](build.sh): stage-resumable ARM64 `ext4` image builder, hardware and LSE verifier, SD flasher, and SSH key installer.
 - [`installer/`](installer/): CardputerZero Store app (`share_code: KALI`) that installs or dual-boots Kali Cyberdeck Edition from Stock OS with no PC.
 - [`shell/`](shell/): Rust and Slint workspace for `czctl` (launcher, `:8899` Web KVM, headless `sway` host, and `cz/` modules) and `kali-usb-deck` (per-app Wayland deck).
-- [`deck/`](deck/): handheld diagnostic & hardware GUI suite (`cz-lookglass`, `cz-jack`, `cz-netmap`, `cz-pktlens`, `cz-spiflash`) + shared `cz-kit`, `cz-hub`, and `cz-runner` crates packaged for `~/Apps`.
+- [`deck/`](deck/): handheld diagnostic and hardware GUI suite (`cz-lookglass`, `cz-jack`, `cz-netmap`, `cz-pktlens`, `cz-spiflash`) and shared `cz-kit`, `cz-hub`, and `cz-runner` crates installed under `/usr/share/czctl/apps/`.
 - [`emulation/cz-unleashed/`](emulation/cz-unleashed/): pure-Rust Wayland `wl_shm` host wrapper, GitHub Extra firmware installer, hardware bridges, and trimmed `STM32WB55` QEMU overlay for [`Flipper Zero Unleashed`](docs/flipper-zero-unleashed.md).
-- [`overlays/`](overlays/): `/etc` rootfs drop-ins (`rootfs/`), boot configuration (`boot/`), sudoers (`etc/`), 10 `.fap.sh` launchers, desktop files, payloads, and systemd units.
+- [`overlays/`](overlays/): `/etc` rootfs drop-ins (`rootfs/`), boot configuration (`boot/`), sudoers (`etc/`), 15 `.fap.sh` launchers, Sway and GTK3 configuration files, payloads, and systemd units.
 - [`src/`](src/): `320x170` C and C++ tools (`cz-term.c`, `cz-qr-scan.cpp`), `libcz_fb_lcd.c` framebuffer shim, and `powerfail_suo.c` power-switch cutoff driver.
 - [`scripts/`](scripts/): build, OTA, sync, lint, deploy, and live-test tools (`build-cz-shell.sh`, `build-ota-bundle.sh`, `lint-linux-policy.sh`, `sync-flipctl.py`, `deploy-live.sh`, `test-live-device.py`), plus `/usr/bin/cz-*` helpers.
 
@@ -464,6 +478,7 @@ Each component in this repository and in the built system image ships under its 
 - `Flipper Zero Unleashed` virtual machine (`/usr/lib/cz-unleashed/qemu-system-arm`, `GPL-2.0`): built from [QEMU 11.1.3](https://www.qemu.org/) (`GPL-2.0` and `LGPL-2.1`) and `libfdt` (`BSD-2-Clause`). It integrates `STM32WB55` board sources from [`KaraZajac/FlipperZeroEmu`](https://github.com/KaraZajac/FlipperZeroEmu) (`BSD-3-Clause`, [`FlipperZeroEmu.LICENSE`](emulation/cz-unleashed/qemu-flipper/FlipperZeroEmu.LICENSE)), built by [`build-qemu.sh`](emulation/cz-unleashed/tools/build-qemu.sh). Each GitHub Release hosts the exact `GPL-2.0` corresponding source archives alongside the binary assets.
 - Guest Flipper firmware (`GPL-3.0`, not bundled): no Flipper or Unleashed firmware or third-party Sub-GHz keystore ships in this repository, `.img.xz` images, or `cz-ota` bundles. Users download Unleashed directly from [`DarkFlippers/unleashed-firmware`](https://github.com/DarkFlippers/unleashed-firmware) on first launch.
 - Pixel and terminal fonts: `HaxrCorp 4090 (FlipCTL)` uses `CC-BY-SA-3.0` (adapted from [HaxrCorp 4089](https://fontstruct.com/fontstructions/show/192981/haxrcorp_4089) by `sahwar` and Flipper Devices, [`shell/third_party/flipctl-fonts/HaxrCorp4090-FlipCTL/LICENSE`](shell/third_party/flipctl-fonts/HaxrCorp4090-FlipCTL/LICENSE)). `Busy9px` and `ProFont` ([`src/fonts/LICENSE-ProFont.txt`](src/fonts/LICENSE-ProFont.txt)) use `MIT`, `Born2bSportyV2` uses `Unlicense`, and `helvb08` uses `X11 / Adobe-DEC` ([`shell/third_party/flipctl-fonts/helvb08-FlipCTL/LICENSE`](shell/third_party/flipctl-fonts/helvb08-FlipCTL/LICENSE)).
+- Bundled CLI pager and boot emblem: [`ov`](https://github.com/noborus/ov) ships under `MIT` ([`overlays/rootfs/usr/share/doc/ov/copyright`](overlays/rootfs/usr/share/doc/ov/copyright)), and the Kali Dragon boot splash emblem (`emblem-kali.png`, from `kali-themes`) ships under `GPL-3.0+`.
 - System image packages and hardware firmware: built microSD images include packages, kernel modules, and radio firmware from Kali Linux, Debian, Raspberry Pi, and M5Stack. Each package remains under its upstream open-source or vendor redistribution license.
 
 ### Trademark Notice
