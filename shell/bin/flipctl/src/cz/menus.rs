@@ -299,7 +299,6 @@ pub static KALI: Menu = Menu {
         Row { label: "Kali QuickMenu", icon: 6, frames: 9, stat: Stat::None, act: Act::FbApp { prog: "/usr/bin/cz-flipper-term", args: &["/usr/bin/cz-kali-menu"], check_bin: None } },
         Row { label: "BadUSB & ISOs", icon: 18, frames: 1, stat: Stat::None, act: Act::FbApp { prog: "/usr/bin/cz-flipper-term", args: &["/usr/bin/cz-badusb", "--menu"], check_bin: None } },
         Row { label: "Kali Packages", icon: 4, frames: 10, stat: Stat::None, act: Act::FbApp { prog: "/usr/bin/cz-flipper-term", args: &["/usr/bin/cz-kali-pkgs"], check_bin: None } },
-        Row { label: "Term 80x24 (Dense)", icon: 16, frames: 1, stat: Stat::None, act: Act::FbApp { prog: "/usr/bin/cz-flipper-term", args: &["--80"], check_bin: None } },
     ],
 };
 

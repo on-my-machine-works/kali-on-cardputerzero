@@ -1247,7 +1247,6 @@ stage_launcher() {
           "$SCRIPT_DIR/src/cz_ui.h" \
           "$SCRIPT_DIR/src/flipper_term_fonts.h" \
           "$SCRIPT_DIR/src/cz-term.c" \
-          "$SCRIPT_DIR/src/cz-term80.c" \
           "$MNT_ROOT/usr/src/cz-kali/"
 
     run_chroot <<'CHROOT'
@@ -1596,7 +1595,7 @@ fi
 if ldd /usr/lib/cz-kali/libcz_fb_lcd.so | grep -q 'not found'; then
     echo "LDD_FAIL:libcz_fb_lcd.so"
 fi
-for app in cz-term80; do
+for app in cz-term; do
     if ldd "/usr/bin/$app" | grep -q 'not found'; then
         echo "LDD_FAIL:$app"
     fi
@@ -1826,7 +1825,7 @@ CHROOT
     vcheck "grep -qxF 'deb https://http.kali.org/kali kali-rolling main contrib non-free non-free-firmware' '$MNT_ROOT/etc/apt/sources.list' && ! grep -qE '^[[:space:]]*deb(-src)?[[:space:]]+http://' '$MNT_ROOT/etc/apt/sources.list' '$MNT_ROOT/etc/apt/sources.list.d/'* 2>/dev/null" "Unencrypted http:// APT mirror entry found"
     vcheck "[[ -f '$MNT_ROOT/etc/sudoers.d/czctl-helpers' ]]" "Missing /etc/sudoers.d/czctl-helpers allowlist"
     vcheck "[[ \"\$(stat -c '%u:%g:%a' '$MNT_ROOT' '$MNT_ROOT/etc' '$MNT_ROOT/usr/share/czctl' | tr '\n' ' ')\" == '0:0:755 0:0:755 0:0:755 ' ]]" "Root, /etc, or /usr/share/czctl ownership/permissions corrupted"
-    for kbin in cz-deck cz-term cz-term80 cz-ov cz-unleashed cz-jack-guard cz-kali-menu cz-kali-pkgs cz-usb-gadget cz-flipper-gadget cz-badusb cz-ui-mode cz-hw-status cz-hdmi-hotplug cz-desktop-session cz-desktop-ctl cz-desktop-bar cz-desktop-deps cz-tiling-tutorial gen-kali-wallpaper.py cz-stealth cz-ota cz-cap-uart monstart monstop; do
+    for kbin in cz-deck cz-term cz-ov cz-unleashed cz-jack-guard cz-kali-menu cz-kali-pkgs cz-usb-gadget cz-flipper-gadget cz-badusb cz-ui-mode cz-hw-status cz-hdmi-hotplug cz-desktop-session cz-desktop-ctl cz-desktop-bar cz-desktop-deps cz-tiling-tutorial gen-kali-wallpaper.py cz-stealth cz-ota cz-cap-uart monstart monstop; do
         vcheck "[[ -x '$MNT_ROOT/usr/bin/$kbin' && -x '$MNT_ROOT/usr/local/bin/$kbin' ]]" "Missing helper binary/script: /usr/bin/$kbin"
     done
     for leg_dt in kali-wifi.desktop kali-term80.desktop kali-zsh.desktop kali-menu.desktop kali-btop.desktop kali-lanscan.desktop kali-pktsniff.desktop kali-usbgadget.desktop kali-pkgs.desktop; do

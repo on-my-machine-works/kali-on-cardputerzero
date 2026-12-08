@@ -170,13 +170,13 @@ You do not need to clone this repository or re-flash your microSD card to update
 | Tap `Tab` | Open live App Switcher across running Wayland apps (`[4] Kill` closes an app) | `Tab` completion |
 | `Ctrl+K` (or Flipper on-screen keyboard) | Flipper text prompts accept physical typing automatically, and `Ctrl+K` toggles `KBD` mode (`Esc` exits) | N/A |
 | Hold `Tab` (`1.2s`) | Lock keypad and turn off LCD PWM backlight | N/A |
-| Hold `Esc` (`2.8s`) | Force-close a hung `/dev/fb_lcd` app (`M5 Launcher`, `M5 Store`, `Camera`) and reclaim the LCD | Hold `Esc` `1.2s` or `Ctrl/Opt+F10` closes `ov` overlay or exits `cz-term` / `cz-term80` |
+| Hold `Esc` (`2.8s`) | Force-close a hung `/dev/fb_lcd` app (`M5 Launcher`, `M5 Store`, `Camera`) and reclaim the LCD | Hold `Esc` `1.2s` or `Ctrl/Opt+F10` closes `ov` overlay or exits `cz-term` |
 
 ### Built-In Menus, Terminals & App Stores
 
 - **Kali Arsenal (`[8]` from Idle)**:
   - Hosted Wayland Deck (`cz-deck`, `kali-usb-deck`, and `cz-unleashed`): `Looking Glass`, `Jack Profiler`, `Net Map`, `Packet Lens`, `SPI Flash`, `USB Arsenal`, `Wi-Fi Recon`, `Bluetooth & BLE`, `IR Arsenal`, `Net Matrix`, `LAN Recon`, `Packet Capture`, `System Monitor`, and [`Flipper Zero Unleashed`](docs/flipper-zero-unleashed.md). `Menu -> Apps -> USB` also includes `BT/USB HID Pad`.
-  - **Terminals & TUIs**: `Terminal (Zsh)` (`cz-term` ProFont `53x14`, `45x11`, `53x15`, and `80x24` from [`u8g2`](https://github.com/olikraus/u8g2) BDF glyphs) and `Term 80x24 (Dense)` (`cz-term80`). Also includes [`ov`](https://github.com/noborus/ov) (`cz-ov`), `Kali QuickMenu` (`cz-kali-menu`), `BadUSB & ISOs` (`cz-badusb --menu`), and `Kali Packages` (`cz-kali-pkgs`).
+  - **Terminals & TUIs**: `Terminal (Zsh)` (`cz-term` ProFont `53x14`, `45x11`, `53x15`, and `80x24` from [`u8g2`](https://github.com/olikraus/u8g2) BDF glyphs), [`ov`](https://github.com/noborus/ov) (`cz-ov`), `Kali QuickMenu` (`cz-kali-menu`), `BadUSB & ISOs` (`cz-badusb --menu`), and `Kali Packages` (`cz-kali-pkgs`).
 - **Kali Desktop (`Menu -> Kali Desktop`)**:
   - Control your HDMI or VNC desktop right from the 1.9" screen: enter **`Input (Kbd + Mouse)`** to type and move the desktop mouse with the Cardputer keyboard, check **`Desktop info`**, switch workspaces/layouts/resolution, toggle **`Speaker <-> HDMI`** audio, launch apps, or enable **`Remote VNC (:5900)`** (`USB` or `LAN`).
 - **Unified `Apps` (`Menu -> Apps`) & `App Manager` (`Settings -> App Manager`)**:
@@ -197,7 +197,7 @@ You do not need to clone this repository or re-flash your microSD card to update
 
 ### Reading Long CLI Output in `cz-term` and `ov`
 
-`cz-term` and `cz-term80` keep a 2,048-line scrollback buffer so long command outputs remain readable on the `320x170` screen. `OSC 133` is a protocol that marks command boundaries. Interactive Zsh and Bash sessions send `OSC 133` marks by default. `cz-term` draws a thin color bar next to each command (green for exit `0` and red for errors).
+`cz-term` keeps a 2,048-line scrollback buffer so long command outputs remain readable on the `320x170` screen. `OSC 133` is a protocol that marks command boundaries. Interactive Zsh and Bash sessions send `OSC 133` marks by default. `cz-term` draws a thin color bar next to each command (green for exit `0` and red for errors).
 
 In live typing mode, keys `4` through `8` always type digits `4` through `8`. `Fn` is a sticky layer key on the keypad. To run a bottom bar action, tap `Fn`, hold `Ctrl` or `Opt`, and press `4` through `8`:
 
@@ -436,7 +436,7 @@ If the CardputerZero uses password login without SSH keys, set `CZ_SSH_PASSWORD=
 - [`deck/`](deck/): handheld diagnostic & hardware GUI suite (`cz-lookglass`, `cz-jack`, `cz-netmap`, `cz-pktlens`, `cz-spiflash`) + shared `cz-kit`, `cz-hub`, and `cz-runner` crates packaged for `~/Apps`.
 - [`emulation/cz-unleashed/`](emulation/cz-unleashed/): pure-Rust Wayland `wl_shm` host wrapper, GitHub Extra firmware installer, hardware bridges, and trimmed `STM32WB55` QEMU overlay for [`Flipper Zero Unleashed`](docs/flipper-zero-unleashed.md).
 - [`overlays/`](overlays/): `/etc` rootfs drop-ins (`rootfs/`), boot configuration (`boot/`), sudoers (`etc/`), 10 `.fap.sh` launchers, desktop files, payloads, and systemd units.
-- [`src/`](src/): `320x170` C and C++ tools (`cz-term.c`, `cz-term80.c`, `cz-qr-scan.cpp`), `libcz_fb_lcd.c` framebuffer shim, and `powerfail_suo.c` power-switch cutoff driver.
+- [`src/`](src/): `320x170` C and C++ tools (`cz-term.c`, `cz-qr-scan.cpp`), `libcz_fb_lcd.c` framebuffer shim, and `powerfail_suo.c` power-switch cutoff driver.
 - [`scripts/`](scripts/): build, OTA, sync, lint, deploy, and live-test tools (`build-cz-shell.sh`, `build-ota-bundle.sh`, `lint-linux-policy.sh`, `sync-flipctl.py`, `deploy-live.sh`, `test-live-device.py`), plus `/usr/bin/cz-*` helpers.
 
 ## Shout-Out

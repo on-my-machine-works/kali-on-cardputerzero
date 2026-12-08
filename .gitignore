@@ -16,6 +16,5 @@ ota-signing*.pem
 *.o
 *.so
 /src/cz-term
-/src/cz-term80
 /src/cz-qr-scan
 .DS_Store

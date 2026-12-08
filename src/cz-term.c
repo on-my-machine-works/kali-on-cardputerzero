@@ -2830,17 +2830,7 @@ int main(int argc, char **argv)
     signal(SIGTERM, on_sigterm);
     signal(SIGCHLD, on_sigchld);
 
-#ifdef CZ_TERM_DEFAULT_80
-    enum font_mode def_fm = FONT_DENSE_4X7;
-#else
     enum font_mode def_fm = FONT_PROFONT12;
-#endif
-    if (argc > 0 && argv[0]) {
-        const char *bn = strrchr(argv[0], '/');
-        bn = bn ? (bn + 1) : argv[0];
-        if (strstr(bn, "80") != NULL)
-            def_fm = FONT_DENSE_4X7;
-    }
 
     int font_overridden = 0;
     int chrome_overridden = -1;

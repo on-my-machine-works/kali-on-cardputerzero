@@ -330,7 +330,7 @@ def stage_binaries() -> None:
         f"rpicam CLI check failed:\n{rpicam_ldd}",
     )
 
-    fhs_bins = ("cz-ota", "cz-stealth", "cz-hdmi-hotplug", "cz-term80", "cz-ov")
+    fhs_bins = ("cz-ota", "cz-stealth", "cz-hdmi-hotplug", "cz-ov")
     fhs_ok = (
         all(
             os.path.isfile(f"/usr/bin/{b}")
@@ -341,11 +341,13 @@ def stage_binaries() -> None:
         )
         and not os.path.lexists("/usr/bin/cz-sysmon")
         and not os.path.lexists("/usr/local/bin/cz-sysmon")
+        and not os.path.lexists("/usr/bin/cz-term80")
+        and not os.path.lexists("/usr/local/bin/cz-term80")
     )
     check(
         st,
         fhs_ok,
-        "FHS /usr/bin binaries, relative /usr/local/bin symlinks, and retired cz-sysmon verified",
+        "FHS /usr/bin binaries, relative /usr/local/bin symlinks, and retired cz-sysmon/cz-term80 verified",
     )
 
 

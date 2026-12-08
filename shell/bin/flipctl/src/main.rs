@@ -9173,10 +9173,8 @@ fn panel(
                         FlipperKey::Power => {
                             let term_bin = if std::path::Path::new("/usr/bin/cz-term").exists() {
                                 "/usr/bin/cz-term"
-                            } else if std::path::Path::new("/usr/bin/cz-flipper-term").exists() {
-                                "/usr/bin/cz-flipper-term"
                             } else {
-                                "/usr/bin/cz-term80"
+                                "/usr/bin/cz-flipper-term"
                             };
                             let res = run_fb_app(
                                 "Terminal",

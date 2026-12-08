@@ -5,7 +5,7 @@
 #   1. Cortex-A53 ARM64 `czctl` shell (with `flipctl` symlink), unified `kali-usb-deck`,
 #      and `cz-term` (`cz-flipper-term`)
 #   2. 9 Wayland `.fap.sh` bundles, `:8899` Web KVM assets, `.duck` & `.ir` payloads, `umtprd.conf`
-#   3. Native `320x170` C framebuffer utilities (`cz-term`, `cz-term80`, `libcz_fb_lcd.so`),
+#   3. Native `320x170` C framebuffer utilities (`cz-term`, `libcz_fb_lcd.so`),
 #      Kali boot splash, and stock on-demand M5 `APPLaunch` (`0.6.111+` + `Kali Cyberdeck` return card)
 #   4. Composite USB-C OTG Arsenal (`cz-usb-gadget`, `cz-flipper-gadget`, `cz-badusb`) & `cz-ui-mode`
 #   5. IMX219 camera `/opt/rpi-libcamera` `0.7.2` SONAME alignment & `/usr/bin/camera_app` fix
@@ -99,7 +99,6 @@ cp "$REPO_ROOT/src/Makefile" \
    "$REPO_ROOT/src/cz_ui.h" \
    "$REPO_ROOT/src/flipper_term_fonts.h" \
    "$REPO_ROOT/src/cz-term.c" \
-   "$REPO_ROOT/src/cz-term80.c" \
    "$TMP_BUNDLE/c-src/"
 
 cp "$REPO_ROOT/scripts/gen-kali-splash.py" \
@@ -308,6 +307,7 @@ rm -rf /tmp/flipctl-* /tmp/cz_*
 rm -f /usr/bin/flipctl-sysmon /usr/bin/flipctl-recorder /usr/bin/flipctl-radio \
       /usr/bin/flipctl-disk-bench /usr/bin/flipctl-bt-hid \
       /usr/bin/cz-sysmon /usr/local/bin/cz-sysmon \
+      /usr/bin/cz-term80 /usr/local/bin/cz-term80 \
       /usr/local/bin/cz-wifiscan /usr/local/bin/cz-lanscan \
       /usr/local/bin/cz-pktsniff /usr/local/bin/cz-usbgadget \
       /usr/bin/cz-boot-menu /usr/bin/flipper-boot-menu \

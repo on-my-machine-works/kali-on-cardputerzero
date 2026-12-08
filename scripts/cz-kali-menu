@@ -155,17 +155,17 @@ while true; do
                 echo "Opened System Monitor on the 320x170 panel."
                 sleep 1
             else
-                /usr/bin/cz-term80 htop || htop || top || true
+                /usr/bin/cz-term --80 htop || htop || top || true
             fi
             ;;
         b|B)
-            /usr/bin/cz-term80 btop || btop || true
+            /usr/bin/cz-term --80 btop || btop || true
             ;;
         p|P)
             /usr/bin/cz-kali-pkgs || true
             ;;
         h|H)
-            /usr/bin/cz-term80 htop || htop || true
+            /usr/bin/cz-term --80 htop || htop || true
             ;;
         s|S)
             clear

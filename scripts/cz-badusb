@@ -6,7 +6,7 @@ Features:
   - Drives `/dev/hidg0` directly with USB Boot Keyboard 8-byte HID reports.
   - Auto-enables `cz-flipper-gadget combo` (USB Ethernet 10.55.0.1 + HID Keyboard)
     when `/dev/hidg0` is absent so SSH and `:8899` Web Remote stay alive during injection.
-  - `--menu` provides a 45x10 LCD-friendly interactive terminal UI for `cz-term80`
+  - `--menu` provides a 45x10 LCD-friendly interactive terminal UI for `cz-term`
     to fire BadUSB payloads, mount bootable `.iso`/`.img` files, create FAT32 loot
     images, or toggle MTP / Combo / Host modes.
 """

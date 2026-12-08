@@ -33,9 +33,11 @@ bad_local_bin="$(grep -rn '/usr/local/bin/cz-' shell/bin shell/crates overlays s
     | grep -v '^scripts/lint-linux-policy\.sh:' \
     | grep -v '^scripts/deploy-live\.sh:.*rm -f' \
     | grep -v '^scripts/deploy-live\.sh:.*cz-sysmon' \
+    | grep -v '^scripts/deploy-live\.sh:.*cz-term80' \
     | grep -v '^scripts/deploy-live\.sh:.*cz-wifiscan' \
     | grep -v '^scripts/deploy-live\.sh:.*cz-pktsniff' \
     | grep -v '^scripts/build-ota-bundle\.sh:.*cz-sysmon' \
+    | grep -v '^scripts/build-ota-bundle\.sh:.*cz-term80' \
     | grep -v '^scripts/build-ota-bundle\.sh:.*cz-wifiscan' \
     | grep -v '^scripts/build-ota-bundle\.sh:.*cz-pktsniff' \
     | grep -v '^scripts/test-live-device\.py:' \

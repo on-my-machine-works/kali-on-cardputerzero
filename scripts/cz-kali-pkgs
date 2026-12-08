@@ -202,8 +202,8 @@ launch_kali_tweaks() {
     fi
     local cols
     cols="$(tput cols 2>/dev/null || echo 45)"
-    if (( cols < 75 )) && [[ -z "${DISPLAY:-}" && -x /usr/bin/cz-term80 && -e /dev/fb_lcd ]]; then
-        /usr/bin/cz-term80 kali-tweaks || kali-tweaks
+    if (( cols < 75 )) && [[ -z "${DISPLAY:-}" && -x /usr/bin/cz-term && -e /dev/fb_lcd ]]; then
+        /usr/bin/cz-term --80 kali-tweaks || kali-tweaks
     else
         kali-tweaks
     fi

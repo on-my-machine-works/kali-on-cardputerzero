@@ -1,5 +1,5 @@
 //! DRM master detach/reclaim and `/dev/fb_lcd` browser mirroring for direct
-//! framebuffer apps (`cz-term`, `cz-term80`, `camera_app`, `M5CardputerZero-*`, `APPLaunch`).
+//! framebuffer apps (`cz-term`, `camera_app`, `M5CardputerZero-*`, `APPLaunch`).
 
 pub enum PanelOut {
     Kms(flipper_ui::kms::KmsSink),
@@ -209,9 +209,7 @@ pub fn run_fb_app(
     #[cfg(feature = "remote")]
     let mut remote_esc_since: Option<Instant> = None;
 
-    let is_term = prog.ends_with("cz-term")
-        || prog.ends_with("cz-flipper-term")
-        || prog.ends_with("cz-term80");
+    let is_term = prog.ends_with("cz-term") || prog.ends_with("cz-flipper-term");
     loop {
         match child.try_wait() {
             Ok(Some(_)) => break,
