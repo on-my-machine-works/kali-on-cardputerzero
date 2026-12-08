@@ -30,24 +30,23 @@ shim: $(SHIM)
 $(SHIM): libcz_fb_lcd.c
 	$(CC) -O2 -Wall -Wextra $(ARCH_CFLAGS) -shared -fPIC $(LDFLAGS) $< -o $@ -ldl
 
-cz-term80: cz-term80.c cz_ui.h
+cz-term80: cz-term80.c cz-term.c flipper_term_fonts.h
 	$(CC) $(CFLAGS) $(ARCH_CFLAGS) -I. $< -o $@ $(LDFLAGS) -lutil
 
 cz-term: cz-term.c flipper_term_fonts.h
-	$(CC) -O2 -Wall -Wextra $(ARCH_CFLAGS) -I. $< -o $@ $(LDFLAGS) -lutil
-
-cz-%: cz-%.c cz_ui.h
-	$(CC) $(CFLAGS) $(ARCH_CFLAGS) -I. $< -o $@ $(LDFLAGS)
+	$(CC) $(CFLAGS) $(ARCH_CFLAGS) -I. $< -o $@ $(LDFLAGS) -lutil
 
 check: apps
 	@set -e; \
 	tmp=$$(mktemp); \
 	trap 'rm -f "$$tmp"' EXIT; \
-	for app in $(APPS); do \
-		CZ_DUMP_PPM="$$tmp" "./$$app"; \
-		test "$$(wc -c < "$$tmp")" -eq 163215; \
+	for app in $(APPS) $(TERM_APP); do \
+		for mode in live deck help; do \
+			CZ_DUMP_MODE="$$mode" CZ_DUMP_PPM="$$tmp" "./$$app"; \
+			test "$$(wc -c < "$$tmp")" -eq 163215; \
+		done; \
 	done; \
-	echo "[OK] All 320x170 apps rendered valid PPM frames (plus $(TERM_APP) compiled)"
+	echo "[OK] All 320x170 apps rendered valid PPM frames across live/deck/help modes"
 
 install: install-shim install-apps
 

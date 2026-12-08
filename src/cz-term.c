@@ -1,27 +1,31 @@
 /*
  * cz-term.c — Monospace ProFont & Multi-Theme Framebuffer Terminal
- *             for Kali Cyberdeck Edition on M5Stack CardputerZero (320x170)
+ *             with OSC 133 Command-Aware Scrollback, Softkey HUD, Quick Help,
+ *             and Overlay-PTY `ov` Section Pager for M5Stack CardputerZero (320x170)
  *
- * Uses ProFont (`u8g2_font_profont*` — Flipper's official `FontKeyboard` monospace
- * pixel font family from `applications/services/gui/canvas.c`):
+ * Font modes (`u8g2_font_profont*` + 80x24 micro-font):
+ *   0 (--std, default): ProFont12  (6x12 cell -> 53 cols x 14 rows full / 13 rows HUD)
+ *   1 (--large)       : ProFont15  (7x15 cell -> 45 cols x 11 rows full / 10 rows HUD)
+ *   2 (--11)          : ProFont11  (6x11 cell -> 53 cols x 15 rows full / 14 rows HUD)
+ *   3 (--80)          : Micro 3x6  (4x7  cell -> 80 cols x 24 rows full / 22 rows HUD)
  *
- *   0 (--std, default): ProFont12  (6x12 monospaced cell -> 53 cols x 14 rows)
- *   1 (--large)       : ProFont15  (7x15 monospaced cell -> 45 cols x 11 rows)
- *   2 (--11)          : ProFont11  (6x11 monospaced cell -> 53 cols x 15 rows, exact Flipper FontKeyboard)
- *   3 (--80)          : Micro 3x6  (4x7  monospaced cell -> 80 cols x 24 rows, dense mode)
- *
- * Live font zoom shortcuts inside terminal:
- *   - Ctrl+Alt+F : Cycle font sizes (53x14 -> 45x11 -> 53x15 -> 80x24) with SIGWINCH
- *   - Ctrl+Alt+= : Jump to Large ProFont15 (45x11)
- *   - Ctrl+Alt+- : Jump to Dense 80x24
- *   - Ctrl+Alt+0 : Reset to Standard ProFont12 (53x14)
- *
- * Exit shortcuts:
- *   - Exit shell/program normally (`exit` / Ctrl+D)
- *   - Hold ESC for ~1.2 seconds, or press Ctrl+Alt+Q
+ * Live shortcuts (`Fn` is sticky on CardputerZero; pair with `Ctrl` or `Opt` + `1..0/O/P` = `F1..F12`):
+ *   - Fn+H ([HELP])          : Toggle Quick Help & Live Toggles modal (?HLP) anywhere
+ *   - Fn+Q / W / E           : Toggle DECK Review (Play/Pause) / Prev Cmd (<CMD) / ->OV (or Next Cmd)
+ *   - Ctrl/Opt + F4 (Fn+4)   : Jump into DECK Review Mode at previous OSC 133 command (<CMD)
+ *   - Ctrl/Opt + F5 (Fn+5)   : Inspect last command output in `ov` overlay PTY (->OV)
+ *   - Ctrl/Opt + F6 (Fn+6)   : Cycle font sizes (PF12 -> PF15 -> PF11 -> 80x24)
+ *   - Ctrl/Opt + F7 (Fn+7)   : Toggle DECK (Command Review & Scrollback) Mode
+ *   - Ctrl/Opt + F8 / F1     : Toggle Quick Help & Live Toggles modal (?HLP)
+ *   - Ctrl/Opt + F2 / F3     : Cycle chrome bars (HUD/Bars/Full) / Cycle color theme
+ *   - Ctrl/Opt + F9/F11/F12  : Jump to Dense 80x24 / Standard PF12 / Large PF15
+ *   - Ctrl/Opt + F10 or Hold ESC 1.2s : Close `ov` overlay if active, else exit terminal
  */
 
+#ifndef _GNU_SOURCE
 #define _GNU_SOURCE
+#endif
+
 #include <ctype.h>
 #include <dirent.h>
 #include <errno.h>
@@ -50,14 +54,58 @@
 #define LCD_H 170
 #define MAX_COLS 80
 #define MAX_ROWS 24
+#define SB_CAP 2048
+#define CMD_CAP 64
+
+#define TOP_BAR_H 12
+#define BOT_BAR_H 14
+
 #define CZ_MAX_INPUT_FDS 12
 #define CZ_TCA8418_KEYMAP_PATH "/usr/share/keymaps/tca8418_keypad_m5stack_keymap.map"
 #define CZ_TCA8418_SYM_MAX 256
+
+static const int CZ_SOFTKEY_X[5] = { 48, 104, 160, 216, 272 };
 
 static inline uint16_t rgb565(uint8_t r, uint8_t g, uint8_t b)
 {
     return (uint16_t)(((r >> 3) << 11) | ((g >> 2) << 5) | (b >> 3));
 }
+
+/* Compact 5x7 ASCII UI chrome font (0x20..0x7E, 5 columns per glyph, LSB = top row) */
+static const uint8_t UI_FONT5X7[95][5] = {
+    {0x00,0x00,0x00,0x00,0x00}, {0x00,0x00,0x5F,0x00,0x00}, {0x00,0x07,0x00,0x07,0x00},
+    {0x14,0x7F,0x14,0x7F,0x14}, {0x24,0x2A,0x7F,0x2A,0x12}, {0x23,0x13,0x08,0x64,0x62},
+    {0x36,0x49,0x55,0x22,0x50}, {0x00,0x05,0x03,0x00,0x00}, {0x00,0x1C,0x22,0x41,0x00},
+    {0x00,0x41,0x22,0x1C,0x00}, {0x14,0x08,0x3E,0x08,0x14}, {0x08,0x08,0x3E,0x08,0x08},
+    {0x00,0x50,0x30,0x00,0x00}, {0x08,0x08,0x08,0x08,0x08}, {0x00,0x60,0x60,0x00,0x00},
+    {0x20,0x10,0x08,0x04,0x02}, {0x3E,0x51,0x49,0x45,0x3E}, {0x00,0x42,0x7F,0x40,0x00},
+    {0x42,0x61,0x51,0x49,0x46}, {0x21,0x41,0x45,0x4B,0x31}, {0x18,0x14,0x12,0x7F,0x10},
+    {0x27,0x45,0x45,0x45,0x39}, {0x3C,0x4A,0x49,0x49,0x30}, {0x01,0x71,0x09,0x05,0x03},
+    {0x36,0x49,0x49,0x49,0x36}, {0x06,0x49,0x49,0x29,0x1E}, {0x00,0x36,0x36,0x00,0x00},
+    {0x00,0x56,0x36,0x00,0x00}, {0x08,0x14,0x22,0x41,0x00}, {0x14,0x14,0x14,0x14,0x14},
+    {0x00,0x41,0x22,0x14,0x08}, {0x02,0x01,0x51,0x09,0x06}, {0x32,0x49,0x79,0x41,0x3E},
+    {0x7E,0x11,0x11,0x11,0x7E}, {0x7F,0x49,0x49,0x49,0x36}, {0x3E,0x41,0x41,0x41,0x22},
+    {0x7F,0x41,0x41,0x22,0x1C}, {0x7F,0x49,0x49,0x49,0x41}, {0x7F,0x09,0x09,0x09,0x01},
+    {0x3E,0x41,0x49,0x49,0x7A}, {0x7F,0x08,0x08,0x08,0x7F}, {0x00,0x41,0x7F,0x41,0x00},
+    {0x20,0x40,0x41,0x3F,0x01}, {0x7F,0x08,0x14,0x22,0x41}, {0x7F,0x40,0x40,0x40,0x40},
+    {0x7F,0x02,0x0C,0x02,0x7F}, {0x7F,0x04,0x08,0x10,0x7F}, {0x3E,0x41,0x41,0x41,0x3E},
+    {0x7F,0x09,0x09,0x09,0x06}, {0x3E,0x41,0x51,0x21,0x5E}, {0x7F,0x09,0x19,0x29,0x46},
+    {0x46,0x49,0x49,0x49,0x31}, {0x01,0x01,0x7F,0x01,0x01}, {0x3F,0x40,0x40,0x40,0x3F},
+    {0x1F,0x20,0x40,0x20,0x1F}, {0x3F,0x40,0x38,0x40,0x3F}, {0x63,0x14,0x08,0x14,0x63},
+    {0x07,0x08,0x70,0x08,0x07}, {0x61,0x51,0x49,0x45,0x43}, {0x00,0x7F,0x41,0x41,0x00},
+    {0x02,0x04,0x08,0x10,0x20}, {0x00,0x41,0x41,0x7F,0x00}, {0x04,0x02,0x01,0x02,0x04},
+    {0x40,0x40,0x40,0x40,0x40}, {0x00,0x01,0x02,0x04,0x00}, {0x20,0x54,0x54,0x54,0x78},
+    {0x7F,0x48,0x44,0x44,0x38}, {0x38,0x44,0x44,0x44,0x20}, {0x38,0x44,0x44,0x48,0x7F},
+    {0x38,0x54,0x54,0x54,0x18}, {0x08,0x7E,0x09,0x01,0x02}, {0x0C,0x52,0x52,0x52,0x3E},
+    {0x7F,0x08,0x04,0x04,0x78}, {0x00,0x44,0x7D,0x40,0x00}, {0x20,0x40,0x44,0x3D,0x00},
+    {0x7F,0x10,0x28,0x44,0x00}, {0x00,0x41,0x7F,0x40,0x00}, {0x7C,0x04,0x18,0x04,0x78},
+    {0x7C,0x08,0x04,0x04,0x78}, {0x38,0x44,0x44,0x44,0x38}, {0x7C,0x14,0x14,0x14,0x08},
+    {0x08,0x14,0x14,0x18,0x7C}, {0x7C,0x08,0x04,0x04,0x08}, {0x48,0x54,0x54,0x54,0x20},
+    {0x04,0x3F,0x44,0x40,0x20}, {0x3C,0x40,0x40,0x20,0x7C}, {0x1C,0x20,0x40,0x20,0x1C},
+    {0x3C,0x40,0x30,0x40,0x3C}, {0x44,0x28,0x10,0x28,0x44}, {0x0C,0x50,0x50,0x50,0x3C},
+    {0x44,0x64,0x54,0x4C,0x44}, {0x00,0x08,0x36,0x41,0x00}, {0x00,0x00,0x7F,0x00,0x00},
+    {0x00,0x41,0x36,0x08,0x00}, {0x08,0x04,0x08,0x10,0x08},
+};
 
 /* Dense 80x24 opt-in 3x6 micro-font */
 static const uint8_t FONT3X6[95][6] = {
@@ -85,29 +133,87 @@ enum theme_id {
     THEME_FLIPPER_MONO = 2,
 };
 
+enum theme_pref {
+    TPREF_AUTO = 0,
+    TPREF_KALI_DARK = 1,
+    TPREF_OG_FLIPPER = 2,
+    TPREF_FLIPPER_MONO = 3,
+    TPREF_COUNT = 4
+};
+
 enum font_mode {
-    FONT_PROFONT12 = 0, /* 6x12 -> 53x14 (default) */
-    FONT_PROFONT15 = 1, /* 7x15 -> 45x11 (--large) */
-    FONT_PROFONT11 = 2, /* 6x11 -> 53x15 (--11, exact Flipper Zero FontKeyboard) */
-    FONT_DENSE_4X7 = 3, /* 4x7  -> 80x24 (--80) */
+    FONT_PROFONT12 = 0, /* 6x12 -> 53x14 full / 53x13 HUD */
+    FONT_PROFONT15 = 1, /* 7x15 -> 45x11 full / 45x10 HUD */
+    FONT_PROFONT11 = 2, /* 6x11 -> 53x15 full / 53x14 HUD */
+    FONT_DENSE_4X7 = 3, /* 4x7  -> 80x24 full / 80x22 HUD */
     FONT_MODE_COUNT = 4
 };
 
-struct font_geom {
+enum chrome_mode {
+    CHROME_HUD  = 0, /* 14px bottom bezel softkeys (default in shell) */
+    CHROME_BARS = 1, /* 12px top status + 14px bottom softkeys        */
+    CHROME_FULL = 2, /* 0px chrome (full 320x170 terminal grid)       */
+    CHROME_COUNT = 3
+};
+
+enum ov_preset {
+    OV_PRESET_CLI   = 0, /* --cli (section navigation) */
+    OV_PRESET_TABLE = 1, /* --table (2D pan + pinned header) */
+    OV_PRESET_RAW   = 2, /* --raw */
+    OV_PRESET_COUNT = 3
+};
+
+enum ui_mode {
+    UI_LIVE = 0,
+    UI_DECK = 1,
+    UI_HELP = 2,
+};
+
+struct font_cell_spec {
+    int cols;
+    int cw;
+    int ch;
+    int xpad;
+    const char *short_name;
+};
+
+static const struct font_cell_spec FONT_SPECS[FONT_MODE_COUNT] = {
+    { 53, 6, 12, 2, "PF12" },
+    { 45, 7, 15, 3, "PF15" },
+    { 53, 6, 11, 2, "PF11" },
+    { 80, 4,  7, 0, "80c"  },
+};
+
+struct view_geom {
     int cols;
     int rows;
     int cw;
     int ch;
     int xpad;
-    int ypad;
+    int y0;
+    int show_top;
+    int show_bot;
 };
 
-static const struct font_geom GEOMS[FONT_MODE_COUNT] = {
-    { 53, 14, 6, 12, 1, 1 }, /* 53*6=318 (+2 -> pad 1), 14*12=168 (+2 -> pad 1) */
-    { 45, 11, 7, 15, 2, 2 }, /* 45*7=315 (+5 -> pad 2), 11*15=165 (+5 -> pad 2) */
-    { 53, 15, 6, 11, 1, 2 }, /* 53*6=318 (+2 -> pad 1), 15*11=165 (+5 -> pad 2) */
-    { 80, 24, 4,  7, 0, 1 }, /* 80*4=320,               24*7 =168 (+2 -> pad 1) */
-};
+static struct view_geom calc_geom(enum font_mode fm, int show_top, int show_bot)
+{
+    struct view_geom g;
+    g.cols = FONT_SPECS[fm].cols;
+    g.cw = FONT_SPECS[fm].cw;
+    g.ch = FONT_SPECS[fm].ch;
+    g.xpad = FONT_SPECS[fm].xpad;
+    g.show_top = show_top ? 1 : 0;
+    g.show_bot = show_bot ? 1 : 0;
+    int top_px = g.show_top ? TOP_BAR_H : 0;
+    int bot_px = g.show_bot ? BOT_BAR_H : 0;
+    int avail_h = LCD_H - top_px - bot_px;
+    int rows = avail_h / g.ch;
+    if (rows < 1) rows = 1;
+    if (rows > MAX_ROWS) rows = MAX_ROWS;
+    g.rows = rows;
+    g.y0 = top_px + (avail_h - rows * g.ch) / 2;
+    return g;
+}
 
 #define CSPEC_DEF_BG 0x0000U
 #define CSPEC_DEF_FG 0x0001U
@@ -116,10 +222,10 @@ static const struct font_geom GEOMS[FONT_MODE_COUNT] = {
 
 static uint16_t g_buf[LCD_H * LCD_W];
 static volatile sig_atomic_t g_running = 1;
-static volatile sig_atomic_t g_child_dead = 0;
+static volatile sig_atomic_t g_sigchld = 0;
 
 static void on_sigterm(int sig) { (void)sig; g_running = 0; }
-static void on_sigchld(int sig) { (void)sig; g_child_dead = 1; }
+static void on_sigchld(int sig) { (void)sig; g_sigchld = 1; }
 
 static inline double mono_sec(void)
 {
@@ -128,7 +234,105 @@ static inline double mono_sec(void)
     return (double)ts.tv_sec + (double)ts.tv_nsec * 1e-9;
 }
 
-static enum theme_id detect_theme(void)
+static const char *resolve_user_home(void)
+{
+    const char *home = getenv("HOME");
+    if (home && *home) return home;
+    struct passwd *pw = getpwuid(geteuid());
+    if (pw && pw->pw_dir && *pw->pw_dir) return pw->pw_dir;
+    return NULL;
+}
+
+static void get_term_conf_path(char *out, size_t sz)
+{
+    out[0] = '\0';
+    const char *xdg = getenv("XDG_CONFIG_HOME");
+    if (xdg && *xdg) {
+        snprintf(out, sz, "%s/czctl/term.conf", xdg);
+        return;
+    }
+    const char *home = resolve_user_home();
+    if (home && *home)
+        snprintf(out, sz, "%s/.config/czctl/term.conf", home);
+}
+
+struct term_prefs {
+    enum chrome_mode chrome;
+    int auto_full_tui;
+    enum font_mode font;
+    int show_marks;
+    enum ov_preset ov_mode;
+    enum theme_pref theme_pref;
+};
+
+static void prefs_load(struct term_prefs *p, enum font_mode default_fm, int explicit_cmd)
+{
+    p->chrome = explicit_cmd ? CHROME_FULL : CHROME_HUD;
+    p->auto_full_tui = 1;
+    p->font = default_fm;
+    p->show_marks = 1;
+    p->ov_mode = OV_PRESET_CLI;
+    p->theme_pref = TPREF_AUTO;
+
+    char path[320];
+    get_term_conf_path(path, sizeof(path));
+    if (!path[0]) return;
+    FILE *fp = fopen(path, "r");
+    if (!fp) return;
+    char line[128];
+    while (fgets(line, sizeof(line), fp)) {
+        char *eq = strchr(line, '=');
+        if (!eq) continue;
+        *eq++ = '\0';
+        for (char *s = eq; *s; s++)
+            if (*s == '\r' || *s == '\n' || isspace((unsigned char)*s)) { *s = '\0'; break; }
+        int val = atoi(eq);
+        if (!explicit_cmd && strcmp(line, "chrome") == 0 && val >= 0 && val < CHROME_COUNT)
+            p->chrome = (enum chrome_mode)val;
+        else if (strcmp(line, "auto_full_tui") == 0)
+            p->auto_full_tui = (val != 0);
+        else if (strcmp(line, "font") == 0 && val >= 0 && val < FONT_MODE_COUNT)
+            p->font = (enum font_mode)val;
+        else if (strcmp(line, "show_marks") == 0)
+            p->show_marks = (val != 0);
+        else if (strcmp(line, "ov_mode") == 0 && val >= 0 && val < OV_PRESET_COUNT)
+            p->ov_mode = (enum ov_preset)val;
+        else if (strcmp(line, "theme_pref") == 0 && val >= 0 && val < TPREF_COUNT)
+            p->theme_pref = (enum theme_pref)val;
+    }
+    fclose(fp);
+}
+
+static void prefs_save(const struct term_prefs *p)
+{
+    char path[320];
+    get_term_conf_path(path, sizeof(path));
+    if (!path[0]) return;
+    char dir1[320], dir2[320];
+    snprintf(dir2, sizeof(dir2), "%s", path);
+    char *slash = strrchr(dir2, '/');
+    if (slash) {
+        *slash = '\0';
+        snprintf(dir1, sizeof(dir1), "%s", dir2);
+        char *s2 = strrchr(dir1, '/');
+        if (s2 && s2 != dir1) { *s2 = '\0'; (void)mkdir(dir1, 0755); }
+        (void)mkdir(dir2, 0755);
+    }
+    FILE *fp = fopen(path, "w");
+    if (!fp) return;
+    fprintf(fp,
+            "chrome=%d\n"
+            "auto_full_tui=%d\n"
+            "font=%d\n"
+            "show_marks=%d\n"
+            "ov_mode=%d\n"
+            "theme_pref=%d\n",
+            (int)p->chrome, p->auto_full_tui, (int)p->font,
+            p->show_marks, (int)p->ov_mode, (int)p->theme_pref);
+    fclose(fp);
+}
+
+static enum theme_id detect_system_theme(void)
 {
     char buf[64] = "";
     const char *env = getenv("FLIPCTL_THEME");
@@ -143,11 +347,7 @@ static enum theme_id detect_theme(void)
             snprintf(p_xdg_cz, sizeof(p_xdg_cz), "%s/czctl/theme", xdg);
             snprintf(p_xdg_fl, sizeof(p_xdg_fl), "%s/flipctl/theme", xdg);
         }
-        const char *home = getenv("HOME");
-        if (!home || !*home) {
-            struct passwd *pw = getpwuid(geteuid());
-            if (pw && pw->pw_dir) home = pw->pw_dir;
-        }
+        const char *home = resolve_user_home();
         if (home && *home) {
             snprintf(p_home_cz, sizeof(p_home_cz), "%s/.config/czctl/theme", home);
             snprintf(p_home_fl, sizeof(p_home_fl), "%s/.config/flipctl/theme", home);
@@ -178,6 +378,16 @@ static enum theme_id detect_theme(void)
     if (strstr(buf, "og") != NULL) return THEME_OG_FLIPPER;
     if (strstr(buf, "mono") != NULL) return THEME_FLIPPER_MONO;
     return THEME_KALI_DARK;
+}
+
+static enum theme_id active_theme(const struct term_prefs *p, enum theme_id sys_th)
+{
+    switch (p->theme_pref) {
+        case TPREF_KALI_DARK:    return THEME_KALI_DARK;
+        case TPREF_OG_FLIPPER:   return THEME_OG_FLIPPER;
+        case TPREF_FLIPPER_MONO: return THEME_FLIPPER_MONO;
+        default:                 return sys_th;
+    }
 }
 
 static uint16_t theme_bg(enum theme_id th)
@@ -254,7 +464,7 @@ static uint16_t resolve_ansi16(enum theme_id th, int idx, int is_bg)
 static uint16_t resolve_cspec(enum theme_id th, uint16_t spec, int is_bg, int bold)
 {
     if (spec == CSPEC_DEF_BG) return is_bg ? theme_bg(th) : theme_fg(th);
-    if (spec == CSPEC_DEF_FG) return is_bg ? theme_fg(th) : theme_fg(th);
+    if (spec == CSPEC_DEF_FG) return theme_fg(th);
     if ((spec & 0xFF00U) == 0x0100U) {
         int idx = (int)(spec & 0xFFU);
         if (idx < 16) {
@@ -303,6 +513,101 @@ static inline void fill_rect(int x, int y, int w, int h, uint16_t col)
     }
 }
 
+static inline void draw_rect(int x, int y, int w, int h, uint16_t col)
+{
+    fill_rect(x, y, w, 1, col);
+    fill_rect(x, y + h - 1, w, 1, col);
+    fill_rect(x, y, 1, h, col);
+    fill_rect(x + w - 1, y, 1, h, col);
+}
+
+static void ui_draw_str_clip(int x, int y, const char *s, int max_chars, uint16_t col)
+{
+    if (!s || max_chars <= 0) return;
+    for (int i = 0; *s && i < max_chars; s++, i++, x += 6) {
+        if (x > LCD_W - 5) break;
+        unsigned char uc = (unsigned char)*s;
+        if (uc < 32 || uc > 126) uc = '?';
+        const uint8_t *g = UI_FONT5X7[uc - 32];
+        for (int cx = 0; cx < 5; cx++) {
+            uint8_t bits = g[cx];
+            int px = x + cx;
+            if (px < 0 || px >= LCD_W) continue;
+            for (int cy = 0; cy < 7; cy++) {
+                if ((bits >> cy) & 1) {
+                    int py = y + cy;
+                    if (py >= 0 && py < LCD_H)
+                        g_buf[py * LCD_W + px] = col;
+                }
+            }
+        }
+    }
+}
+
+static inline void ui_draw_str(int x, int y, const char *s, uint16_t col)
+{
+    ui_draw_str_clip(x, y, s, 64, col);
+}
+
+static void step_lcd_backlight(int up)
+{
+    DIR *d = opendir("/sys/class/backlight");
+    if (!d) return;
+    struct dirent *de;
+    while ((de = readdir(d))) {
+        if (de->d_name[0] == '.') continue;
+        char p_cur[320], p_max[320];
+        snprintf(p_cur, sizeof(p_cur), "/sys/class/backlight/%.64s/brightness", de->d_name);
+        snprintf(p_max, sizeof(p_max), "/sys/class/backlight/%.64s/max_brightness", de->d_name);
+        FILE * fm = fopen(p_max, "r");
+        FILE * fc = fopen(p_cur, "r");
+        long cur = -1, mx = -1;
+        if (fm) { if (fscanf(fm, "%ld", &mx) != 1) mx = -1; fclose(fm); }
+        if (fc) { if (fscanf(fc, "%ld", &cur) != 1) cur = -1; fclose(fc); }
+        if (mx > 0 && cur >= 0) {
+            long step = mx / 10;
+            if (step < 1) step = 1;
+            long next = up ? (cur + step) : (cur - step);
+            long min_on = mx / 20 > 0 ? mx / 20 : 1;
+            if (next < min_on) next = min_on;
+            if (next > mx) next = mx;
+            FILE *fw = fopen(p_cur, "w");
+            if (fw) { fprintf(fw, "%ld\n", next); fclose(fw); }
+            break;
+        }
+    }
+    closedir(d);
+}
+
+static int read_battery_pct(int *charging_out)
+{
+    int pct = -1;
+    if (charging_out) *charging_out = 0;
+    DIR *d = opendir("/sys/class/power_supply");
+    if (!d) return -1;
+    struct dirent *de;
+    while ((de = readdir(d))) {
+        if (de->d_name[0] == '.') continue;
+        char p[320], buf[64];
+        snprintf(p, sizeof(p), "/sys/class/power_supply/%.64s/capacity", de->d_name);
+        FILE *fp = fopen(p, "r");
+        if (fp) {
+            long v = -1;
+            if (fscanf(fp, "%ld", &v) == 1 && v >= 0 && v <= 100) pct = (int)v;
+            fclose(fp);
+        }
+        snprintf(p, sizeof(p), "/sys/class/power_supply/%.64s/status", de->d_name);
+        fp = fopen(p, "r");
+        if (fp) {
+            if (fgets(buf, sizeof(buf), fp) && strncmp(buf, "Charging", 8) == 0 && charging_out)
+                *charging_out = 1;
+            fclose(fp);
+        }
+    }
+    closedir(d);
+    return pct;
+}
+
 struct cell {
     uint32_t ch;
     uint16_t fg_spec;
@@ -314,9 +619,54 @@ struct cell {
 #define ATTR_REV   2
 #define ATTR_ULINE 4
 
+#define MARK_PROMPT 1
+#define MARK_INPUT  2
+#define MARK_OUTPUT 4
+#define MARK_DONE   8
+
+#define CMD_STATE_PROMPT  0
+#define CMD_STATE_RUNNING 1
+#define CMD_STATE_DONE    2
+
+struct sb_row {
+    struct cell cells[MAX_COLS];
+    uint8_t cols_used;
+    uint8_t wrapped;
+    uint8_t marks;
+    int16_t cmd_id;
+};
+
+struct cmd_block {
+    int id;
+    uint64_t prompt_abs;
+    uint64_t input_abs;
+    uint64_t output_abs;
+    uint64_t end_abs;
+    int input_col;
+    int has_output;
+    int state;
+    int exit_code;
+    char preview[36];
+};
+
 struct term_state {
     struct cell grid[MAX_ROWS][MAX_COLS];
     struct cell alt_grid[MAX_ROWS][MAX_COLS];
+    uint8_t row_wrapped[MAX_ROWS];
+    uint8_t row_marks[MAX_ROWS];
+    int16_t row_cmd_id[MAX_ROWS];
+
+    struct sb_row sb[SB_CAP];
+    int sb_head;
+    int sb_count;
+    uint64_t sb_base_abs;
+
+    struct cmd_block cmds[CMD_CAP];
+    int cmd_head;
+    int cmd_count;
+    int next_cmd_id;
+    int active_cmd_id;
+
     int cols, rows;
     int cx, cy;
     int saved_cx, saved_cy;
@@ -329,11 +679,15 @@ struct term_state {
     int autowrap;
     int wrap_pending;
     int in_alt;
+    int alt_changed;
     int g0_acs;
 
     int state;
     char csi_buf[64];
     int csi_len;
+    char osc_buf[160];
+    int osc_len;
+    char title[48];
     uint32_t utf8_cp;
     int utf8_rem;
 };
@@ -348,6 +702,97 @@ static struct cell blank_cell(const struct term_state *t)
     return c;
 }
 
+static uint64_t term_cur_abs_row(const struct term_state *t, int grid_r)
+{
+    return t->sb_base_abs + (uint64_t)t->sb_count + (uint64_t)grid_r;
+}
+
+static uint8_t row_trimmed_len(const struct cell *row, int max_c)
+{
+    int last = -1;
+    for (int c = 0; c < max_c && c < MAX_COLS; c++) {
+        if (row[c].ch != ' ' && row[c].ch != 0)
+            last = c;
+    }
+    return (uint8_t)(last + 1);
+}
+
+static void sb_push_grid_row(struct term_state *t, int r)
+{
+    if (t->in_alt || r < 0 || r >= MAX_ROWS) return;
+    int slot;
+    if (t->sb_count < SB_CAP) {
+        slot = (t->sb_head + t->sb_count) % SB_CAP;
+        t->sb_count++;
+    } else {
+        slot = t->sb_head;
+        t->sb_head = (t->sb_head + 1) % SB_CAP;
+        t->sb_base_abs++;
+    }
+    memcpy(t->sb[slot].cells, t->grid[r], sizeof(t->grid[r]));
+    t->sb[slot].cols_used = row_trimmed_len(t->grid[r], t->cols);
+    t->sb[slot].wrapped = t->row_wrapped[r];
+    t->sb[slot].marks = t->row_marks[r];
+    t->sb[slot].cmd_id = t->row_cmd_id[r];
+}
+
+static const struct cell *term_get_vrow(const struct term_state *t, int vrow,
+                                        uint8_t *wrapped_out, uint8_t *marks_out,
+                                        int16_t *cmd_id_out, int *max_cols_out)
+{
+    if (vrow < 0) return NULL;
+    if (!t->in_alt && vrow < t->sb_count) {
+        const struct sb_row *sr = &t->sb[(t->sb_head + vrow) % SB_CAP];
+        if (wrapped_out) *wrapped_out = sr->wrapped;
+        if (marks_out) *marks_out = sr->marks;
+        if (cmd_id_out) *cmd_id_out = sr->cmd_id;
+        if (max_cols_out) *max_cols_out = MAX_COLS;
+        return sr->cells;
+    }
+    int gr = t->in_alt ? vrow : (vrow - t->sb_count);
+    if (gr < 0 || gr >= t->rows) return NULL;
+    if (wrapped_out) *wrapped_out = t->in_alt ? 0 : t->row_wrapped[gr];
+    if (marks_out) *marks_out = t->in_alt ? 0 : t->row_marks[gr];
+    if (cmd_id_out) *cmd_id_out = t->in_alt ? -1 : t->row_cmd_id[gr];
+    if (max_cols_out) *max_cols_out = t->cols;
+    return t->grid[gr];
+}
+
+static int term_total_vrows(const struct term_state *t)
+{
+    return t->in_alt ? t->rows : (t->sb_count + t->rows);
+}
+
+static struct cmd_block *cmd_find_by_id(struct term_state *t, int id)
+{
+    if (id <= 0) return NULL;
+    for (int i = 0; i < t->cmd_count; i++) {
+        struct cmd_block *b = &t->cmds[(t->cmd_head + i) % CMD_CAP];
+        if (b->id == id) return b;
+    }
+    return NULL;
+}
+
+static const struct cmd_block *cmd_find_by_id_const(const struct term_state *t, int id)
+{
+    if (id <= 0) return NULL;
+    for (int i = 0; i < t->cmd_count; i++) {
+        const struct cmd_block *b = &t->cmds[(t->cmd_head + i) % CMD_CAP];
+        if (b->id == id) return b;
+    }
+    return NULL;
+}
+
+static const struct cmd_block *cmd_latest_finished(const struct term_state *t)
+{
+    for (int i = t->cmd_count - 1; i >= 0; i--) {
+        const struct cmd_block *b = &t->cmds[(t->cmd_head + i) % CMD_CAP];
+        if (b->has_output && b->state == CMD_STATE_DONE)
+            return b;
+    }
+    return NULL;
+}
+
 static void term_clear_region(struct term_state *t, int r0, int c0, int r1, int c1)
 {
     struct cell bl = blank_cell(t);
@@ -358,6 +803,11 @@ static void term_clear_region(struct term_state *t, int r0, int c0, int r1, int 
         for (int c = sc; c <= ec; c++) {
             if (c >= 0 && c < t->cols) t->grid[r][c] = bl;
         }
+        if (sc == 0 && ec >= t->cols - 1 && !t->in_alt) {
+            t->row_wrapped[r] = 0;
+            t->row_marks[r] = 0;
+            t->row_cmd_id[r] = (int16_t)t->active_cmd_id;
+        }
     }
 }
 
@@ -367,11 +817,29 @@ static void term_scroll_up(struct term_state *t, int top, int bot, int n)
     if (bot >= t->rows) bot = t->rows - 1;
     if (n <= 0 || top > bot) return;
     if (n > bot - top + 1) n = bot - top + 1;
-    for (int r = top; r <= bot - n; r++)
+
+    if (!t->in_alt && top == 0 && bot == t->rows - 1) {
+        for (int i = 0; i < n; i++)
+            sb_push_grid_row(t, i);
+    }
+
+    for (int r = top; r <= bot - n; r++) {
         memcpy(t->grid[r], t->grid[r + n], sizeof(t->grid[0]));
+        if (!t->in_alt) {
+            t->row_wrapped[r] = t->row_wrapped[r + n];
+            t->row_marks[r] = t->row_marks[r + n];
+            t->row_cmd_id[r] = t->row_cmd_id[r + n];
+        }
+    }
     struct cell bl = blank_cell(t);
-    for (int r = bot - n + 1; r <= bot; r++)
+    for (int r = bot - n + 1; r <= bot; r++) {
         for (int c = 0; c < MAX_COLS; c++) t->grid[r][c] = bl;
+        if (!t->in_alt) {
+            t->row_wrapped[r] = 0;
+            t->row_marks[r] = 0;
+            t->row_cmd_id[r] = (int16_t)t->active_cmd_id;
+        }
+    }
 }
 
 static void term_scroll_down(struct term_state *t, int top, int bot, int n)
@@ -380,11 +848,23 @@ static void term_scroll_down(struct term_state *t, int top, int bot, int n)
     if (bot >= t->rows) bot = t->rows - 1;
     if (n <= 0 || top > bot) return;
     if (n > bot - top + 1) n = bot - top + 1;
-    for (int r = bot; r >= top + n; r--)
+    for (int r = bot; r >= top + n; r--) {
         memcpy(t->grid[r], t->grid[r - n], sizeof(t->grid[0]));
+        if (!t->in_alt) {
+            t->row_wrapped[r] = t->row_wrapped[r - n];
+            t->row_marks[r] = t->row_marks[r - n];
+            t->row_cmd_id[r] = t->row_cmd_id[r - n];
+        }
+    }
     struct cell bl = blank_cell(t);
-    for (int r = top; r < top + n; r++)
+    for (int r = top; r < top + n; r++) {
         for (int c = 0; c < MAX_COLS; c++) t->grid[r][c] = bl;
+        if (!t->in_alt) {
+            t->row_wrapped[r] = 0;
+            t->row_marks[r] = 0;
+            t->row_cmd_id[r] = (int16_t)t->active_cmd_id;
+        }
+    }
 }
 
 static void term_init(struct term_state *t, int cols, int rows)
@@ -398,21 +878,53 @@ static void term_init(struct term_state *t, int cols, int rows)
     t->scroll_bot = rows - 1;
     t->cursor_vis = 1;
     t->autowrap = 1;
+    t->next_cmd_id = 1;
+    t->active_cmd_id = -1;
     struct cell bl = blank_cell(t);
-    for (int r = 0; r < MAX_ROWS; r++)
+    for (int r = 0; r < MAX_ROWS; r++) {
+        t->row_cmd_id[r] = -1;
         for (int c = 0; c < MAX_COLS; c++)
             t->grid[r][c] = t->alt_grid[r][c] = bl;
+    }
+}
+
+static void term_soft_reset(struct term_state *t)
+{
+    t->cx = t->cy = 0;
+    t->saved_cx = t->saved_cy = 0;
+    t->cur_fg = CSPEC_DEF_FG;
+    t->cur_bg = CSPEC_DEF_BG;
+    t->cur_attr = 0;
+    t->scroll_top = 0;
+    t->scroll_bot = t->rows - 1;
+    t->cursor_vis = 1;
+    t->app_cursor = 0;
+    t->autowrap = 1;
+    t->wrap_pending = 0;
+    t->in_alt = 0;
+    t->g0_acs = 0;
+    term_clear_region(t, 0, 0, t->rows - 1, MAX_COLS - 1);
 }
 
 static void term_resize(struct term_state *t, int new_cols, int new_rows, int master_fd, pid_t child_pid)
 {
     if (new_cols > MAX_COLS) new_cols = MAX_COLS;
     if (new_rows > MAX_ROWS) new_rows = MAX_ROWS;
+    if (new_cols == t->cols && new_rows == t->rows) return;
+
     int old_rows = t->rows;
     if (t->cy >= new_rows) {
         int shift = t->cy - (new_rows - 1);
         term_scroll_up(t, 0, old_rows - 1, shift);
         t->cy = new_rows - 1;
+    } else if (new_rows > old_rows) {
+        struct cell bl = blank_cell(t);
+        for (int r = old_rows; r < new_rows; r++) {
+            for (int c = 0; c < MAX_COLS; c++) t->grid[r][c] = bl;
+            t->row_wrapped[r] = 0;
+            t->row_marks[r] = 0;
+            t->row_cmd_id[r] = (int16_t)t->active_cmd_id;
+        }
     }
     if (t->cx >= new_cols) t->cx = new_cols - 1;
     t->cols = new_cols;
@@ -460,6 +972,8 @@ static void term_put_cp(struct term_state *t, uint32_t cp)
 
     if (t->wrap_pending) {
         if (t->autowrap) {
+            if (!t->in_alt && t->cy >= 0 && t->cy < MAX_ROWS)
+                t->row_wrapped[t->cy] = 1;
             t->cx = 0;
             if (t->cy == t->scroll_bot)
                 term_scroll_up(t, t->scroll_top, t->scroll_bot, 1);
@@ -473,6 +987,8 @@ static void term_put_cp(struct term_state *t, uint32_t cp)
     t->grid[t->cy][t->cx].fg_spec = t->cur_fg;
     t->grid[t->cy][t->cx].bg_spec = t->cur_bg;
     t->grid[t->cy][t->cx].attr = t->cur_attr;
+    if (!t->in_alt && t->active_cmd_id > 0 && t->row_cmd_id[t->cy] <= 0)
+        t->row_cmd_id[t->cy] = (int16_t)t->active_cmd_id;
 
     if (t->cx < t->cols - 1)
         t->cx++;
@@ -528,21 +1044,159 @@ static void term_enter_alt(struct term_state *t, int enter)
         t->alt_saved_cx = t->cx;
         t->alt_saved_cy = t->cy;
         t->in_alt = 1;
-        term_clear_region(t, 0, 0, t->rows - 1, t->cols - 1);
+        t->alt_changed = 1;
+        term_clear_region(t, 0, 0, MAX_ROWS - 1, MAX_COLS - 1);
         t->cx = t->cy = 0;
     } else if (!enter && t->in_alt) {
         memcpy(t->grid, t->alt_grid, sizeof(t->grid));
         t->cx = t->alt_saved_cx < t->cols ? t->alt_saved_cx : t->cols - 1;
         t->cy = t->alt_saved_cy < t->rows ? t->alt_saved_cy : t->rows - 1;
         t->in_alt = 0;
+        t->alt_changed = 1;
     }
     t->wrap_pending = 0;
+}
+
+static void capture_cmd_preview(struct term_state *t, struct cmd_block *blk)
+{
+    blk->preview[0] = '\0';
+    if (blk->input_abs < t->sb_base_abs) return;
+    int vrow = (int)(blk->input_abs - t->sb_base_abs);
+    int max_c = 0;
+    const struct cell *cells = term_get_vrow(t, vrow, NULL, NULL, NULL, &max_c);
+    if (!cells) return;
+    int start_c = blk->input_col;
+    if (start_c < 0 || start_c >= max_c) start_c = 0;
+    int out = 0;
+    int started = 0;
+    for (int c = start_c; c < max_c && out < (int)sizeof(blk->preview) - 1; c++) {
+        uint32_t cp = cells[c].ch;
+        if (cp < 0x20 || cp > 0x7E) cp = ' ';
+        if (!started && cp == ' ') continue;
+        started = 1;
+        blk->preview[out++] = (char)cp;
+    }
+    while (out > 0 && blk->preview[out - 1] == ' ') out--;
+    blk->preview[out] = '\0';
+}
+
+static void term_exec_osc(struct term_state *t)
+{
+    t->osc_buf[t->osc_len] = '\0';
+    if ((strncmp(t->osc_buf, "0;", 2) == 0 || strncmp(t->osc_buf, "2;", 2) == 0)) {
+        const char * src = t->osc_buf + 2;
+        size_t j = 0;
+        for (; *src && j + 1 < sizeof(t->title); src++) {
+            if ((unsigned char)*src >= 0x20 && (unsigned char)*src <= 0x7E)
+                t->title[j++] = *src;
+        }
+        t->title[j] = '\0';
+        return;
+    }
+    if (t->in_alt || strncmp(t->osc_buf, "133;", 4) != 0)
+        return;
+
+    const char *arg = t->osc_buf + 4;
+    char kind = arg[0];
+    uint64_t cur_abs = term_cur_abs_row(t, t->cy);
+
+    if (kind == 'A') {
+        struct cmd_block *blk = NULL;
+        if (t->cmd_count > 0) {
+            struct cmd_block *last = &t->cmds[(t->cmd_head + t->cmd_count - 1) % CMD_CAP];
+            if (!last->has_output && last->state == CMD_STATE_PROMPT)
+                blk = last;
+            else if (last->state == CMD_STATE_RUNNING) {
+                last->state = CMD_STATE_DONE;
+                last->end_abs = (cur_abs > last->output_abs) ? (cur_abs - 1) : last->output_abs;
+            }
+        }
+        if (!blk) {
+            int slot;
+            if (t->cmd_count < CMD_CAP) {
+                slot = (t->cmd_head + t->cmd_count) % CMD_CAP;
+                t->cmd_count++;
+            } else {
+                slot = t->cmd_head;
+                t->cmd_head = (t->cmd_head + 1) % CMD_CAP;
+            }
+            blk = &t->cmds[slot];
+            memset(blk, 0, sizeof(*blk));
+            blk->id = t->next_cmd_id++;
+            if (t->next_cmd_id > 30000) t->next_cmd_id = 1;
+        }
+        blk->prompt_abs = cur_abs;
+        blk->input_abs = cur_abs;
+        blk->output_abs = cur_abs;
+        blk->end_abs = cur_abs;
+        blk->input_col = t->cx;
+        blk->has_output = 0;
+        blk->state = CMD_STATE_PROMPT;
+        blk->exit_code = 0;
+        blk->preview[0] = '\0';
+        t->active_cmd_id = blk->id;
+        t->row_marks[t->cy] |= MARK_PROMPT;
+        t->row_cmd_id[t->cy] = (int16_t)blk->id;
+    } else if (kind == 'B') {
+        struct cmd_block *blk = cmd_find_by_id(t, t->active_cmd_id);
+        if (blk) {
+            blk->input_abs = cur_abs;
+            blk->input_col = t->cx;
+            t->row_marks[t->cy] |= MARK_INPUT;
+            t->row_cmd_id[t->cy] = (int16_t)blk->id;
+        }
+    } else if (kind == 'C') {
+        struct cmd_block *blk = cmd_find_by_id(t, t->active_cmd_id);
+        if (!blk) {
+            int slot = (t->cmd_count < CMD_CAP) ? ((t->cmd_head + t->cmd_count++) % CMD_CAP)
+                                                : (t->cmd_head = (t->cmd_head + 1) % CMD_CAP, (t->cmd_head + CMD_CAP - 1) % CMD_CAP);
+            blk = &t->cmds[slot];
+            memset(blk, 0, sizeof(*blk));
+            blk->id = t->next_cmd_id++;
+            blk->prompt_abs = cur_abs;
+            blk->input_abs = cur_abs;
+            t->active_cmd_id = blk->id;
+        }
+        capture_cmd_preview(t, blk);
+        blk->output_abs = (cur_abs == blk->input_abs && t->cx > 0) ? (cur_abs + 1) : cur_abs;
+        blk->end_abs = blk->output_abs;
+        blk->has_output = 1;
+        blk->state = CMD_STATE_RUNNING;
+        t->row_marks[t->cy] |= MARK_OUTPUT;
+        t->row_cmd_id[t->cy] = (int16_t)blk->id;
+    } else if (kind == 'D') {
+        int ec = 0;
+        if (arg[1] == ';') ec = atoi(arg + 2);
+        struct cmd_block *blk = cmd_find_by_id(t, t->active_cmd_id);
+        if (blk) {
+            blk->exit_code = ec;
+            blk->state = CMD_STATE_DONE;
+            uint64_t end_r = (t->cx == 0 && cur_abs > blk->output_abs) ? (cur_abs - 1) : cur_abs;
+            if (end_r < blk->output_abs) end_r = blk->output_abs;
+            blk->end_abs = end_r;
+            t->row_marks[t->cy] |= MARK_DONE;
+        }
+    }
 }
 
 static void term_exec_csi(struct term_state *t, char final, int pty_fd)
 {
     t->csi_buf[t->csi_len] = '\0';
-    int priv = (t->csi_buf[0] == '?');
+    char lead = t->csi_buf[0];
+    int priv = (lead == '?');
+    if (lead == '>' || lead == '=' || lead == '<') {
+        if (lead == '>' && final == 'c' && pty_fd >= 0) {
+            ssize_t wr = write(pty_fd, "\x1b[>0;10;1c", 10);
+            (void)wr;
+        }
+        return;
+    }
+    /* Ignore CSI sequences carrying intermediate bytes (' ', '$', '"', '\'', '*', '+') */
+    for (int i = 0; i < t->csi_len; i++) {
+        unsigned char ch = (unsigned char)t->csi_buf[i];
+        if (ch >= 0x20 && ch <= 0x2F)
+            return;
+    }
     const char *s = priv ? (t->csi_buf + 1) : t->csi_buf;
 
     int params[16] = {0};
@@ -600,7 +1254,11 @@ static void term_exec_csi(struct term_state *t, char final, int pty_fd)
             break;
         case 'J': {
             int mode = (np >= 1) ? params[0] : 0;
-            if (mode == 0) term_clear_region(t, t->cy, t->cx, t->rows - 1, t->cols - 1);
+            if (mode == 3 && !t->in_alt) {
+                t->sb_base_abs += (uint64_t)t->sb_count;
+                t->sb_head = 0;
+                t->sb_count = 0;
+            } else if (mode == 0) term_clear_region(t, t->cy, t->cx, t->rows - 1, t->cols - 1);
             else if (mode == 1) term_clear_region(t, 0, 0, t->cy, t->cx);
             else term_clear_region(t, 0, 0, t->rows - 1, t->cols - 1);
             break;
@@ -680,12 +1338,23 @@ static void term_feed(struct term_state *t, const uint8_t *buf, size_t len, int 
     for (size_t i = 0; i < len; i++) {
         uint8_t b = buf[i];
         if (t->state == 3) {
-            if (b == 0x07) t->state = 0;
-            else if (b == 0x1B) t->state = 4;
+            if (b == 0x07) {
+                term_exec_osc(t);
+                t->state = 0;
+            } else if (b == 0x1B) {
+                t->state = 4;
+            } else if (t->osc_len < (int)sizeof(t->osc_buf) - 1) {
+                t->osc_buf[t->osc_len++] = (char)b;
+            }
             continue;
         }
         if (t->state == 4) {
-            t->state = (b == '\\') ? 0 : 3;
+            if (b == '\\') {
+                term_exec_osc(t);
+                t->state = 0;
+            } else {
+                t->state = 3;
+            }
             continue;
         }
         if (b == 0x1B) {
@@ -696,7 +1365,7 @@ static void term_feed(struct term_state *t, const uint8_t *buf, size_t len, int 
         if (t->state == 1) {
             t->state = 0;
             if (b == '[') { t->state = 2; t->csi_len = 0; }
-            else if (b == ']') { t->state = 3; }
+            else if (b == ']') { t->state = 3; t->osc_len = 0; }
             else if (b == '(') { t->state = 5; }
             else if (b == ')' || b == '*' || b == '+') { t->state = 6; }
             else if (b == '7') { t->saved_cx = t->cx; t->saved_cy = t->cy; }
@@ -708,11 +1377,12 @@ static void term_feed(struct term_state *t, const uint8_t *buf, size_t len, int 
                 if (t->cy == t->scroll_top) term_scroll_down(t, t->scroll_top, t->scroll_bot, 1);
                 else if (t->cy > 0) t->cy--;
             } else if (b == 'E') {
+                if (!t->in_alt) t->row_wrapped[t->cy] = 0;
                 t->cx = 0;
                 if (t->cy == t->scroll_bot) term_scroll_up(t, t->scroll_top, t->scroll_bot, 1);
                 else if (t->cy < t->rows - 1) t->cy++;
             } else if (b == 'c') {
-                term_init(t, t->cols, t->rows);
+                term_soft_reset(t);
             }
             continue;
         }
@@ -730,9 +1400,13 @@ static void term_feed(struct term_state *t, const uint8_t *buf, size_t len, int 
 
         if (b == '\r') { t->cx = 0; t->wrap_pending = 0; continue; }
         if (b == '\n' || b == '\v' || b == '\f') {
+            if (!t->in_alt && t->cy >= 0 && t->cy < MAX_ROWS)
+                t->row_wrapped[t->cy] = 0;
             t->wrap_pending = 0;
             if (t->cy == t->scroll_bot) term_scroll_up(t, t->scroll_top, t->scroll_bot, 1);
             else if (t->cy < t->rows - 1) t->cy++;
+            if (!t->in_alt && t->active_cmd_id > 0 && t->row_cmd_id[t->cy] <= 0)
+                t->row_cmd_id[t->cy] = (int16_t)t->active_cmd_id;
             continue;
         }
         if (b == '\b' || b == 0x7F) {
@@ -780,8 +1454,8 @@ static void term_feed(struct term_state *t, const uint8_t *buf, size_t len, int 
 
 static void draw_cell(int px, int py, enum font_mode fm, enum theme_id th, const struct cell *c, int is_cursor)
 {
-    int cw = GEOMS[fm].cw;
-    int ch = GEOMS[fm].ch;
+    int cw = FONT_SPECS[fm].cw;
+    int ch = FONT_SPECS[fm].ch;
     int bold = (c->attr & ATTR_BOLD) != 0;
     uint16_t fg = resolve_cspec(th, c->fg_spec, 0, bold);
     uint16_t bg = resolve_cspec(th, c->bg_spec, 1, 0);
@@ -892,17 +1566,808 @@ static void draw_cell(int px, int py, enum font_mode fm, enum theme_id th, const
         fill_rect(px, py + ch - 2, cw - 1, 1, fg);
 }
 
-static void render_term(const struct term_state *t, enum font_mode fm, enum theme_id th)
+struct chrome_palette {
+    uint16_t bar_bg;
+    uint16_t border;
+    uint16_t pill_idle;
+    uint16_t pill_act;
+    uint16_t text;
+    uint16_t dim;
+    uint16_t accent;
+    uint16_t ok;
+    uint16_t err;
+    uint16_t panel;
+};
+
+static struct chrome_palette get_chrome_pal(enum theme_id th)
 {
-    fill_rect(0, 0, LCD_W, LCD_H, theme_bg(th));
-    int cw = GEOMS[fm].cw, ch = GEOMS[fm].ch;
-    int xpad = GEOMS[fm].xpad, ypad = GEOMS[fm].ypad;
-    for (int r = 0; r < t->rows; r++) {
-        int py = ypad + r * ch;
-        for (int c = 0; c < t->cols; c++) {
-            int is_cur = t->cursor_vis && (r == t->cy && c == t->cx);
-            draw_cell(xpad + c * cw, py, fm, th, &t->grid[r][c], is_cur);
+    struct chrome_palette p;
+    if (th == THEME_OG_FLIPPER) {
+        p.bar_bg = rgb565(0xd8, 0x66, 0x00);
+        p.border = rgb565(0x00, 0x00, 0x00);
+        p.pill_idle = rgb565(0xff, 0x82, 0x00);
+        p.pill_act = rgb565(0x00, 0x00, 0x00);
+        p.text = rgb565(0x00, 0x00, 0x00);
+        p.dim = rgb565(0x3a, 0x1a, 0x00);
+        p.accent = rgb565(0x00, 0x00, 0x00);
+        p.ok = rgb565(0x00, 0x44, 0x14);
+        p.err = rgb565(0x78, 0x00, 0x00);
+        p.panel = rgb565(0xf2, 0x78, 0x00);
+    } else if (th == THEME_FLIPPER_MONO) {
+        p.bar_bg = rgb565(0xe4, 0xe4, 0xe4);
+        p.border = rgb565(0x00, 0x00, 0x00);
+        p.pill_idle = rgb565(0xff, 0xff, 0xff);
+        p.pill_act = rgb565(0x00, 0x00, 0x00);
+        p.text = rgb565(0x00, 0x00, 0x00);
+        p.dim = rgb565(0x48, 0x48, 0x48);
+        p.accent = rgb565(0x00, 0x00, 0x00);
+        p.ok = rgb565(0x00, 0x00, 0x00);
+        p.err = rgb565(0x00, 0x00, 0x00);
+        p.panel = rgb565(0xf4, 0xf4, 0xf4);
+    } else {
+        p.bar_bg = rgb565(12, 24, 48);
+        p.border = rgb565(36, 62, 102);
+        p.pill_idle = rgb565(18, 34, 62);
+        p.pill_act = rgb565(40, 126, 238);
+        p.text = rgb565(235, 243, 255);
+        p.dim = rgb565(126, 152, 188);
+        p.accent = rgb565(56, 196, 255);
+        p.ok = rgb565(42, 218, 132);
+        p.err = rgb565(248, 82, 96);
+        p.panel = rgb565(14, 22, 38);
+    }
+    return p;
+}
+
+static void draw_softkey_bar(enum theme_id th, const char *labels[5], int active_slot, int live_hint)
+{
+    struct chrome_palette cp = get_chrome_pal(th);
+    int y0 = LCD_H - BOT_BAR_H;
+    fill_rect(0, y0, LCD_W, BOT_BAR_H, cp.bar_bg);
+    fill_rect(0, y0, LCD_W, 1, cp.border);
+
+    if (live_hint) {
+        /* Left-edge modifier cue: sticky Fn + Ctrl/Opt + 4..8 triggers F4..F8 bezel actions */
+        ui_draw_str(2, y0 + 3, "^Fn", cp.accent);
+    }
+
+    for (int i = 0; i < 5; i++) {
+        if (!labels[i] || !*labels[i]) continue;
+        int cx = CZ_SOFTKEY_X[i];
+        int bw = 50;
+        int bx = cx - bw / 2;
+        int is_act = (i == active_slot);
+
+        uint16_t bg = is_act ? cp.pill_act : cp.pill_idle;
+        uint16_t brd = is_act ? cp.accent : cp.border;
+        uint16_t fg = is_act ? ((th == THEME_KALI_DARK) ? rgb565(255, 255, 255) : theme_bg(th)) : cp.text;
+
+        fill_rect(bx, y0 + 2, bw, 10, bg);
+        draw_rect(bx, y0 + 2, bw, 10, brd);
+
+        int len = (int)strlen(labels[i]);
+        if (len > 8) len = 8;
+        int tx = cx - (len * 6 - 1) / 2;
+        ui_draw_str_clip(tx, y0 + 3, labels[i], 8, fg);
+
+        /* Bezel alignment tick pointing directly to physical keys 4..8 */
+        fill_rect(cx - 1, LCD_H - 2, 2, 2, is_act ? cp.accent : cp.dim);
+    }
+}
+
+struct deck_state {
+    enum ui_mode mode;
+    enum ui_mode prev_mode;
+    int scroll_off;       /* 0 = bottom; >0 = rows above bottom */
+    int unwrap;           /* 0 = wrapped view, 1 = 2D unwrapped pan */
+    int pan_x;            /* horizontal char pan when unwrap == 1 */
+    int focused_cmd_idx;  /* index 0..cmd_count-1, or -1 */
+    int help_tab;         /* 0 = Toggles, 1 = Term Keys, 2 = ov Keys */
+    int help_sel;         /* 0..5 toggle index */
+    int cached_bat;
+    int cached_chg;
+    double last_hw_poll;
+};
+
+static const struct cmd_block *deck_focused_cmd(const struct term_state *t, const struct deck_state *d)
+{
+    if (t->cmd_count <= 0) return NULL;
+    if (d->focused_cmd_idx >= 0 && d->focused_cmd_idx < t->cmd_count)
+        return &t->cmds[(t->cmd_head + d->focused_cmd_idx) % CMD_CAP];
+
+    /* Infer command from top visible virtual row */
+    int total = term_total_vrows(t);
+    int top_v = total - t->rows - d->scroll_off;
+    if (top_v < 0) top_v = 0;
+    uint64_t top_abs = t->sb_base_abs + (uint64_t)top_v;
+    const struct cmd_block *best = NULL;
+    for (int i = 0; i < t->cmd_count; i++) {
+        const struct cmd_block *b = &t->cmds[(t->cmd_head + i) % CMD_CAP];
+        if (b->prompt_abs <= top_abs + 1)
+            best = b;
+    }
+    return best ? best : cmd_latest_finished(t);
+}
+
+static void draw_top_statusbar(const struct term_state *t, const struct term_prefs *prefs,
+                               const struct deck_state *d, enum theme_id th, int vis_rows)
+{
+    struct chrome_palette cp = get_chrome_pal(th);
+    fill_rect(0, 0, LCD_W, TOP_BAR_H, cp.bar_bg);
+    fill_rect(0, TOP_BAR_H - 1, LCD_W, 1, cp.border);
+
+    int is_deck = (d->mode == UI_DECK);
+    uint16_t badge_bg = is_deck ? cp.pill_act : cp.pill_idle;
+    uint16_t badge_fg = is_deck ? ((th == THEME_KALI_DARK) ? rgb565(255, 255, 255) : theme_bg(th)) : cp.accent;
+    fill_rect(2, 1, 28, 9, badge_bg);
+    if (!is_deck) draw_rect(2, 1, 28, 9, cp.border);
+    ui_draw_str(4, 2, is_deck ? "DECK" : "TERM", badge_fg);
+
+    char mid[64] = "";
+    uint16_t mid_col = cp.text;
+    if (is_deck) {
+        const struct cmd_block *fc = deck_focused_cmd(t, d);
+        if (fc && fc->has_output) {
+            if (fc->state == CMD_STATE_DONE)
+                mid_col = (fc->exit_code == 0) ? cp.ok : cp.err;
+            if (d->unwrap)
+                snprintf(mid, sizeof(mid), "#%d[%d] x+%d %.14s",
+                         fc->id, fc->exit_code, d->pan_x, fc->preview[0] ? fc->preview : "cmd");
+            else
+                snprintf(mid, sizeof(mid), "#%d[%s%d] -%dL %.15s",
+                         fc->id, fc->exit_code == 0 ? "ok:" : "er:", fc->exit_code,
+                         d->scroll_off, fc->preview[0] ? fc->preview : "cmd");
+        } else {
+            snprintf(mid, sizeof(mid), "Scroll -%d/%d %s",
+                     d->scroll_off, t->sb_count, d->unwrap ? "PAN" : "WRP");
         }
+    } else {
+        const struct cmd_block *last = cmd_latest_finished(t);
+        if (last) {
+            mid_col = (last->exit_code == 0) ? cp.ok : cp.err;
+            snprintf(mid, sizeof(mid), "%dx%d #%d:%s%d %.12s",
+                     FONT_SPECS[prefs->font].cols, vis_rows, last->id,
+                     last->exit_code == 0 ? "ok" : "E", last->exit_code,
+                     last->preview[0] ? last->preview : (t->title[0] ? t->title : ""));
+        } else {
+            snprintf(mid, sizeof(mid), "%s %dx%d %s",
+                     FONT_SPECS[prefs->font].short_name, FONT_SPECS[prefs->font].cols, vis_rows,
+                     t->title[0] ? t->title : "zsh");
+        }
+    }
+    ui_draw_str_clip(33, 2, mid, 33, mid_col);
+
+    time_t now = time(NULL);
+    struct tm tmv;
+    localtime_r(&now, &tmv);
+    char right[24];
+    if (d->cached_bat >= 0)
+        snprintf(right, sizeof(right), "%s%d%% %02d:%02d",
+                 d->cached_chg ? "+" : "", d->cached_bat, tmv.tm_hour, tmv.tm_min);
+    else
+        snprintf(right, sizeof(right), "%02d:%02d", tmv.tm_hour, tmv.tm_min);
+    int rx = LCD_W - (int)strlen(right) * 6 - 2;
+    uint16_t rcol = (d->cached_bat >= 0 && d->cached_bat <= 15 && !d->cached_chg) ? cp.err : cp.dim;
+    ui_draw_str(rx, 2, right, rcol);
+}
+
+/* Reconstruct one logical unwrapped line starting at `start_vrow` into `out_cells` (returns next vrow) */
+static int build_logical_line(const struct term_state *t, int start_vrow,
+                              struct cell *out_cells, int max_out, int *out_len,
+                              uint8_t *marks_out, int16_t *cmd_id_out)
+{
+    int total = term_total_vrows(t);
+    int len = 0;
+    int v = start_vrow;
+    uint8_t agg_marks = 0;
+    int16_t cid = -1;
+
+    while (v < total) {
+        uint8_t wr = 0, mk = 0;
+        int16_t rc = -1;
+        int row_cols = 0;
+        const struct cell *rcells = term_get_vrow(t, v, &wr, &mk, &rc, &row_cols);
+        if (!rcells) break;
+        agg_marks |= mk;
+        if (cid <= 0 && rc > 0) cid = rc;
+
+        int copy_n = wr ? row_cols : (int)row_trimmed_len(rcells, row_cols);
+        for (int c = 0; c < copy_n && len < max_out; c++)
+            out_cells[len++] = rcells[c];
+        v++;
+        if (!wr || (v - start_vrow) >= 32)
+            break;
+    }
+    if (out_len) *out_len = len;
+    if (marks_out) *marks_out = agg_marks;
+    if (cmd_id_out) *cmd_id_out = cid;
+    return v;
+}
+
+static void draw_cmd_gutter(int py, int ch, enum font_mode fm, enum theme_id th,
+                            const struct term_state *t, uint8_t marks, int16_t cmd_id)
+{
+    if (cmd_id <= 0 && !marks) return;
+    struct chrome_palette cp = get_chrome_pal(th);
+    const struct cmd_block *blk = cmd_find_by_id_const(t, cmd_id);
+    if (!blk && !(marks & (MARK_PROMPT | MARK_OUTPUT))) return;
+
+    uint16_t col = cp.accent;
+    if (blk) {
+        if (blk->state == CMD_STATE_DONE)
+            col = (blk->exit_code == 0) ? cp.ok : cp.err;
+        else if (blk->state == CMD_STATE_PROMPT && !blk->has_output)
+            col = cp.dim;
+    }
+    /* In 80-col 4x7 mode (xpad=0), draw on right spare column x=319 so col 0 glyphs stay crisp */
+    int gx = (fm == FONT_DENSE_4X7) ? (LCD_W - 1) : 0;
+    int gw = (fm == FONT_DENSE_4X7) ? 1 : ((marks & (MARK_PROMPT | MARK_OUTPUT)) ? 2 : 1);
+    if ((marks & (MARK_PROMPT | MARK_OUTPUT)) || (blk && blk->has_output))
+        fill_rect(gx, py, gw, ch, col);
+}
+
+static void render_help_modal(const struct term_prefs *prefs, const struct deck_state *d, enum theme_id th)
+{
+    struct chrome_palette cp = get_chrome_pal(th);
+    fill_rect(0, 0, LCD_W, LCD_H, theme_bg(th));
+
+    /* Header */
+    fill_rect(0, 0, LCD_W, 13, cp.bar_bg);
+    fill_rect(0, 12, LCD_W, 1, cp.border);
+    fill_rect(3, 2, 28, 9, cp.pill_act);
+    ui_draw_str(5, 3, "?HLP", (th == THEME_KALI_DARK) ? rgb565(255, 255, 255) : theme_bg(th));
+
+    const char *tab_titles[3] = {
+        "Cardputer Term Toggles",
+        "cz-term & DECK Shortcuts",
+        "ov Section & Table Keys"
+    };
+    ui_draw_str(36, 3, tab_titles[d->help_tab % 3], cp.text);
+
+    if (d->help_tab == 0) {
+        static const char *chrome_names[3] = { "Bottom HUD (14px)", "Top+Bottom Bars", "Fullscreen (0px)" };
+        static const char *font_names[4]   = { "ProFont12 (53c)", "ProFont15 (45c)", "ProFont11 (53c)", "Dense 4x7 (80c)" };
+        static const char *ov_names[3]     = { "CLI Sections", "Table 2D Pan", "Raw Pager" };
+        static const char *th_names[4]     = { "Auto (czctl)", "Kali Dark", "OG Flipper", "Flipper Mono" };
+
+        const char *keys[6] = {
+            "Chrome Layout",
+            "Auto-Full TUI",
+            "Font Size",
+            "OSC 133 Marks",
+            "->OV Preset",
+            "Color Theme"
+        };
+        const char *vals[6] = {
+            chrome_names[prefs->chrome % 3],
+            prefs->auto_full_tui ? "ON (1049h)" : "OFF",
+            font_names[prefs->font % 4],
+            prefs->show_marks ? "ON (2px bar)" : "OFF",
+            ov_names[prefs->ov_mode % 3],
+            th_names[prefs->theme_pref % 4]
+        };
+
+        for (int i = 0; i < 6; i++) {
+            int ry = 16 + i * 22;
+            int sel = (i == d->help_sel);
+            fill_rect(6, ry, LCD_W - 12, 20, sel ? cp.pill_act : cp.panel);
+            draw_rect(6, ry, LCD_W - 12, 20, sel ? cp.accent : cp.border);
+            uint16_t kcol = sel ? ((th == THEME_KALI_DARK) ? rgb565(255, 255, 255) : theme_bg(th)) : cp.text;
+            uint16_t vcol = sel ? kcol : cp.accent;
+            ui_draw_str(12, ry + 6, keys[i], kcol);
+            char vbuf[32];
+            snprintf(vbuf, sizeof(vbuf), "< %s >", vals[i]);
+            int vx = LCD_W - 12 - (int)strlen(vbuf) * 6;
+            ui_draw_str(vx, ry + 6, vbuf, vcol);
+        }
+    } else if (d->help_tab == 1) {
+        static const char *lines[] = {
+            "LIVE MODE (tap sticky Fn, then Ctrl or Opt):",
+            " Fn+H / ^F1 / ^F8  Open/Close Help & Toggles",
+            " ^F4..^F8 (Fn+4-8) <CMD / ->OV / Font / DECK / ?HLP",
+            " ^F2 / ^F3         Cycle Bars / Cycle Theme",
+            " ^F9 / ^F11 / ^F12 80x24 / Std PF12 / Lrg PF15",
+            " Fn+Q / W / E      1-tap DECK / <CMD / ->OV",
+            " ^F10 / Hold ESC   Close ov overlay, or exit term",
+            "DECK REVIEW MODE (1-tap bezel keys 4..8):",
+            " [4] / [5]         Prev / Next OSC 133 Command",
+            " [6] / Enter / o   Open Cmd in ov (Shift: All)",
+            " [7] / w           Toggle 2D Pan/Wrap (v: Font)",
+            " [8] / Esc / q     Return to Live Prompt"
+        };
+        for (size_t i = 0; i < sizeof(lines) / sizeof(lines[0]); i++) {
+            int hdr = (i == 0 || i == 7);
+            ui_draw_str_clip(6, 17 + (int)i * 11, lines[i], 51, hdr ? cp.accent : cp.text);
+        }
+    } else {
+        static const char *lines[] = {
+            "ov SECTION & 2D TABLE NAVIGATION:",
+            " Space / ]       Jump to Next Section",
+            " [     / ^       Jump to Previous Section",
+            " S (Shift+s)     Open Interactive Sections List",
+            " z               Fold / Hide Other Sections",
+            " w               Toggle Line Wrap / 2D Pan",
+            " Arrows          2D Scroll (Ctrl+L/R: Half-Pan)",
+            " H / c / a       Pin Header / Columns / Align",
+            " p               Switch Mode (cli/man/table/git)",
+            " / or ?  (n/N)   Incremental Regex Search",
+            " &               Filter Matching Lines (K: Clear)",
+            " q or Esc        Exit ov back to cz-term"
+        };
+        for (size_t i = 0; i < sizeof(lines) / sizeof(lines[0]); i++) {
+            int hdr = (i == 0);
+            ui_draw_str_clip(6, 17 + (int)i * 11, lines[i], 51, hdr ? cp.accent : cp.text);
+        }
+    }
+
+    const char *sk[5] = { "Toggles", "TermKey", "ov Keys", "->OV All", "Close" };
+    draw_softkey_bar(th, sk, d->help_tab, 0);
+}
+
+static struct view_geom effective_live_geom(const struct term_state *t, const struct term_prefs *prefs)
+{
+    if (t->in_alt && prefs->auto_full_tui)
+        return calc_geom(prefs->font, 0, 0);
+    int top = (prefs->chrome == CHROME_BARS) ? 1 : 0;
+    int bot = (prefs->chrome == CHROME_HUD || prefs->chrome == CHROME_BARS) ? 1 : 0;
+    return calc_geom(prefs->font, top, bot);
+}
+
+static void render_ui(const struct term_state *t, const struct term_prefs *prefs,
+                      const struct deck_state *d, enum theme_id th)
+{
+    if (d->mode == UI_HELP) {
+        render_help_modal(prefs, d, th);
+        return;
+    }
+
+    fill_rect(0, 0, LCD_W, LCD_H, theme_bg(th));
+    int is_deck = (d->mode == UI_DECK) && !t->in_alt;
+    struct view_geom g = is_deck ? calc_geom(prefs->font, 1, 1)
+                                 : effective_live_geom(t, prefs);
+
+    struct cell bl = blank_cell(t);
+    int total = term_total_vrows(t);
+
+    if (is_deck && d->unwrap) {
+        /* 2D horizontal pan across reconstructed logical lines */
+        int end_v = total - d->scroll_off;
+        if (end_v > total) end_v = total;
+        if (end_v < 1) end_v = 1;
+
+        /* Walk backward to find up to g.rows logical line starts ending <= end_v */
+        int starts[MAX_ROWS];
+        int n_starts = 0;
+        int cur = end_v - 1;
+        while (cur >= 0 && n_starts < g.rows) {
+            int s = cur;
+            while (s > 0) {
+                uint8_t prev_wr = 0;
+                if (!term_get_vrow(t, s - 1, &prev_wr, NULL, NULL, NULL) || !prev_wr)
+                    break;
+                s--;
+            }
+            starts[n_starts++] = s;
+            cur = s - 1;
+        }
+
+        struct cell lbuf[MAX_COLS * 16];
+        for (int r = 0; r < g.rows; r++) {
+            int py = g.y0 + r * g.ch;
+            int idx = n_starts - 1 - r;
+            if (idx < 0) {
+                for (int c = 0; c < g.cols; c++)
+                    draw_cell(g.xpad + c * g.cw, py, prefs->font, th, &bl, 0);
+                continue;
+            }
+            int llen = 0;
+            uint8_t mk = 0;
+            int16_t cid = -1;
+            build_logical_line(t, starts[idx], lbuf, (int)(sizeof(lbuf) / sizeof(lbuf[0])), &llen, &mk, &cid);
+            for (int c = 0; c < g.cols; c++) {
+                int sc = d->pan_x + c;
+                const struct cell *cellp = (sc < llen) ? &lbuf[sc] : &bl;
+                draw_cell(g.xpad + c * g.cw, py, prefs->font, th, cellp, 0);
+            }
+            if (llen > d->pan_x + g.cols) {
+                struct chrome_palette cp = get_chrome_pal(th);
+                fill_rect(LCD_W - 2, py + 1, 2, g.ch - 2, cp.accent);
+            }
+            if (prefs->show_marks)
+                draw_cmd_gutter(py, g.ch, prefs->font, th, t, mk, cid);
+        }
+    } else {
+        int off = is_deck ? d->scroll_off : 0;
+        int start_v = total - g.rows - off;
+        for (int r = 0; r < g.rows; r++) {
+            int py = g.y0 + r * g.ch;
+            int vrow = start_v + r;
+            uint8_t wr = 0, mk = 0;
+            int16_t cid = -1;
+            int rcols = 0;
+            const struct cell *rcells = term_get_vrow(t, vrow, &wr, &mk, &cid, &rcols);
+            int live_gr = t->in_alt ? vrow : (vrow - t->sb_count);
+            for (int c = 0; c < g.cols; c++) {
+                const struct cell *cellp = (rcells && c < rcols) ? &rcells[c] : &bl;
+                int is_cur = (!is_deck) && t->cursor_vis && (live_gr == t->cy && c == t->cx);
+                draw_cell(g.xpad + c * g.cw, py, prefs->font, th, cellp, is_cur);
+            }
+            if (prefs->show_marks && !t->in_alt && rcells)
+                draw_cmd_gutter(py, g.ch, prefs->font, th, t, mk, cid);
+        }
+    }
+
+    if (g.show_top)
+        draw_top_statusbar(t, prefs, d, th, g.rows);
+
+    if (g.show_bot) {
+        if (is_deck) {
+            const char *sk[5] = {
+                "<CMD",
+                "CMD>",
+                "->OV",
+                d->unwrap ? "WRAP" : "2D PAN",
+                "LIVE"
+            };
+            draw_softkey_bar(th, sk, d->unwrap ? 3 : -1, 0);
+        } else {
+            char deck_lbl[12] = "DECK";
+            const struct cmd_block *last = cmd_latest_finished(t);
+            if (last) {
+                if (last->exit_code == 0) snprintf(deck_lbl, sizeof(deck_lbl), "DECK:OK");
+                else snprintf(deck_lbl, sizeof(deck_lbl), "DECK:!%d", last->exit_code % 100);
+            }
+            const char *sk[5] = {
+                "<CMD",
+                "->OV",
+                FONT_SPECS[prefs->font].short_name,
+                deck_lbl,
+                "?HLP"
+            };
+            draw_softkey_bar(th, sk, -1, 1);
+        }
+    }
+}
+
+/* UTF-8 & ANSI SGR exporter for `->OV` overlay PTY */
+struct str_buf {
+    char *data;
+    size_t len;
+    size_t cap;
+};
+
+static void sb_append(struct str_buf *b, const char *s, size_t n)
+{
+    if (n == 0) return;
+    if (b->len + n + 1 > b->cap) {
+        size_t ncap = b->cap ? b->cap * 2 : 8192;
+        while (ncap < b->len + n + 1) ncap *= 2;
+        char *nd = realloc(b->data, ncap);
+        if (!nd) return;
+        b->data = nd;
+        b->cap = ncap;
+    }
+    memcpy(b->data + b->len, s, n);
+    b->len += n;
+    b->data[b->len] = '\0';
+}
+
+static void sb_append_utf8(struct str_buf *b, uint32_t cp)
+{
+    char u[4];
+    if (cp < 0x80) {
+        u[0] = (char)cp;
+        sb_append(b, u, 1);
+    } else if (cp < 0x800) {
+        u[0] = (char)(0xC0 | (cp >> 6));
+        u[1] = (char)(0x80 | (cp & 0x3F));
+        sb_append(b, u, 2);
+    } else if (cp < 0x10000) {
+        u[0] = (char)(0xE0 | (cp >> 12));
+        u[1] = (char)(0x80 | ((cp >> 6) & 0x3F));
+        u[2] = (char)(0x80 | (cp & 0x3F));
+        sb_append(b, u, 3);
+    } else {
+        u[0] = (char)(0xF0 | (cp >> 18));
+        u[1] = (char)(0x80 | ((cp >> 12) & 0x3F));
+        u[2] = (char)(0x80 | ((cp >> 6) & 0x3F));
+        u[3] = (char)(0x80 | (cp & 0x3F));
+        sb_append(b, u, 4);
+    }
+}
+
+static void sb_append_sgr(struct str_buf *b, uint16_t fg, uint16_t bg, uint8_t attr)
+{
+    char seq[64];
+    int n = snprintf(seq, sizeof(seq), "\x1b[0");
+    if (attr & ATTR_BOLD)  n += snprintf(seq + n, sizeof(seq) - (size_t)n, ";1");
+    if (attr & ATTR_ULINE) n += snprintf(seq + n, sizeof(seq) - (size_t)n, ";4");
+    if (attr & ATTR_REV)   n += snprintf(seq + n, sizeof(seq) - (size_t)n, ";7");
+
+    if ((fg & 0xFF00U) == 0x0100U) {
+        int idx = fg & 0xFFU;
+        if (idx < 8) n += snprintf(seq + n, sizeof(seq) - (size_t)n, ";%d", 30 + idx);
+        else if (idx < 16) n += snprintf(seq + n, sizeof(seq) - (size_t)n, ";%d", 90 + idx - 8);
+        else n += snprintf(seq + n, sizeof(seq) - (size_t)n, ";38;5;%d", idx);
+    } else if (fg & 0x8000U) {
+        int r = ((fg >> 10) & 0x1F) * 255 / 31;
+        int g = ((fg >> 5) & 0x1F) * 255 / 31;
+        int bl = (fg & 0x1F) * 255 / 31;
+        n += snprintf(seq + n, sizeof(seq) - (size_t)n, ";38;2;%d;%d;%d", r, g, bl);
+    }
+
+    if ((bg & 0xFF00U) == 0x0100U) {
+        int idx = bg & 0xFFU;
+        if (idx < 8) n += snprintf(seq + n, sizeof(seq) - (size_t)n, ";%d", 40 + idx);
+        else if (idx < 16) n += snprintf(seq + n, sizeof(seq) - (size_t)n, ";%d", 100 + idx - 8);
+        else n += snprintf(seq + n, sizeof(seq) - (size_t)n, ";48;5;%d", idx);
+    } else if (bg & 0x8000U) {
+        int r = ((bg >> 10) & 0x1F) * 255 / 31;
+        int g = ((bg >> 5) & 0x1F) * 255 / 31;
+        int bl = (bg & 0x1F) * 255 / 31;
+        n += snprintf(seq + n, sizeof(seq) - (size_t)n, ";48;2;%d;%d;%d", r, g, bl);
+    }
+
+    seq[n++] = 'm';
+    sb_append(b, seq, (size_t)n);
+}
+
+static int create_anon_buffer_fd(const char *data, size_t len)
+{
+    int fd = -1;
+#ifdef MFD_CLOEXEC
+    fd = memfd_create("cz-ov-buf", MFD_CLOEXEC);
+#endif
+    if (fd < 0) {
+        const char *rt = getenv("XDG_RUNTIME_DIR");
+        if (rt && *rt) {
+            char tmpl[320];
+            snprintf(tmpl, sizeof(tmpl), "%s/cz-ov-XXXXXX", rt);
+            fd = mkstemp(tmpl);
+            if (fd >= 0) {
+                (void)unlink(tmpl);
+                int fl = fcntl(fd, F_GETFD, 0);
+                if (fl >= 0) (void)fcntl(fd, F_SETFD, fl | FD_CLOEXEC);
+            }
+        }
+    }
+    if (fd < 0) return -1;
+    size_t off = 0;
+    while (off < len) {
+        ssize_t wr = write(fd, data + off, len - off);
+        if (wr <= 0) {
+            if (errno == EINTR) continue;
+            close(fd);
+            return -1;
+        }
+        off += (size_t)wr;
+    }
+    (void)lseek(fd, 0, SEEK_SET);
+    return fd;
+}
+
+static int export_vrows_to_fd(const struct term_state *t, int v_start, int v_end, char *caption_out, size_t cap_sz)
+{
+    int total = term_total_vrows(t);
+    if (v_start < 0) v_start = 0;
+    if (v_end >= total) v_end = total - 1;
+    if (v_start > v_end) return -1;
+
+    /* Trim trailing completely blank live rows */
+    while (v_end > v_start) {
+        int rcols = 0;
+        uint8_t wr = 0;
+        const struct cell *rc = term_get_vrow(t, v_end, &wr, NULL, NULL, &rcols);
+        if (rc && (wr || row_trimmed_len(rc, rcols) > 0)) break;
+        v_end--;
+    }
+
+    struct str_buf out = { NULL, 0, 0 };
+    struct cell lbuf[MAX_COLS * 16];
+    int v = v_start;
+    int line_count = 0;
+
+    while (v <= v_end) {
+        int llen = 0;
+        int next_v = build_logical_line(t, v, lbuf, (int)(sizeof(lbuf) / sizeof(lbuf[0])), &llen, NULL, NULL);
+        if (next_v <= v) next_v = v + 1;
+        v = next_v;
+
+        uint16_t cur_fg = CSPEC_DEF_FG, cur_bg = CSPEC_DEF_BG;
+        uint8_t cur_attr = 0;
+        for (int c = 0; c < llen; c++) {
+            const struct cell *cl = &lbuf[c];
+            if (cl->fg_spec != cur_fg || cl->bg_spec != cur_bg || cl->attr != cur_attr) {
+                cur_fg = cl->fg_spec;
+                cur_bg = cl->bg_spec;
+                cur_attr = cl->attr;
+                sb_append_sgr(&out, cur_fg, cur_bg, cur_attr);
+            }
+            uint32_t cp = cl->ch ? cl->ch : ' ';
+            sb_append_utf8(&out, cp);
+        }
+        if (cur_fg != CSPEC_DEF_FG || cur_bg != CSPEC_DEF_BG || cur_attr != 0)
+            sb_append(&out, "\x1b[0m", 4);
+        sb_append(&out, "\n", 1);
+        line_count++;
+    }
+
+    if (out.len == 0)
+        sb_append(&out, "(empty command output)\n", 23);
+    if (caption_out && cap_sz > 0 && !caption_out[0])
+        snprintf(caption_out, cap_sz, "[Scrollback %dL]", line_count);
+
+    int fd = create_anon_buffer_fd(out.data, out.len);
+    free(out.data);
+    return fd;
+}
+
+static int export_cmd_or_all_to_fd(const struct term_state *t, const struct deck_state *d,
+                                   int export_all, char *caption_out, size_t cap_sz)
+{
+    if (caption_out && cap_sz > 0) caption_out[0] = '\0';
+    int total = term_total_vrows(t);
+    if (export_all)
+        return export_vrows_to_fd(t, 0, total - 1, caption_out, cap_sz);
+
+    const struct cmd_block *blk = (d->mode == UI_DECK) ? deck_focused_cmd(t, d) : cmd_latest_finished(t);
+    if (!blk && t->cmd_count > 0) {
+        /* Fall back to most recent command with output (even if still running) */
+        for (int i = t->cmd_count - 1; i >= 0; i--) {
+            const struct cmd_block *b = &t->cmds[(t->cmd_head + i) % CMD_CAP];
+            if (b->has_output) { blk = b; break; }
+        }
+    }
+
+    if (blk && blk->has_output) {
+        uint64_t a0 = (blk->output_abs > t->sb_base_abs) ? blk->output_abs : t->sb_base_abs;
+        uint64_t a1 = (blk->state == CMD_STATE_DONE) ? blk->end_abs : (t->sb_base_abs + (uint64_t)total - 1);
+        if (a1 < a0) a1 = a0;
+        int v0 = (int)(a0 - t->sb_base_abs);
+        int v1 = (int)(a1 - t->sb_base_abs);
+        if (caption_out && cap_sz > 0) {
+            if (blk->state == CMD_STATE_DONE)
+                snprintf(caption_out, cap_sz, "[#%d exit:%d] %s",
+                         blk->id, blk->exit_code, blk->preview[0] ? blk->preview : "cmd");
+            else
+                snprintf(caption_out, cap_sz, "[#%d live] %s",
+                         blk->id, blk->preview[0] ? blk->preview : "cmd");
+        }
+        return export_vrows_to_fd(t, v0, v1, caption_out, cap_sz);
+    }
+
+    return export_vrows_to_fd(t, 0, total - 1, caption_out, cap_sz);
+}
+
+static pid_t spawn_ov_overlay(int buf_fd, const char *caption, const struct term_prefs *prefs,
+                              struct term_state *ov_ts, int *ov_master_out)
+{
+    const char *env_ov = getenv("CZ_OV_BIN");
+    const char *ov_prog = (env_ov && *env_ov) ? env_ov : "/usr/bin/cz-ov";
+    int use_wrapper = (strstr(ov_prog, "cz-ov") != NULL) && (access(ov_prog, X_OK) == 0);
+    if (!use_wrapper && (!env_ov || !*env_ov || access(ov_prog, X_OK) != 0)) {
+        ov_prog = "/usr/bin/ov";
+        if (access(ov_prog, X_OK) != 0)
+            ov_prog = "/usr/bin/less";
+    }
+
+    struct view_geom fg = calc_geom(prefs->font, 0, 0);
+    term_init(ov_ts, fg.cols, fg.rows);
+
+    struct winsize ws = {
+        .ws_row = (unsigned short)fg.rows,
+        .ws_col = (unsigned short)fg.cols,
+        .ws_xpixel = LCD_W,
+        .ws_ypixel = LCD_H,
+    };
+
+    int mfd = -1;
+    pid_t pid = forkpty(&mfd, NULL, NULL, &ws);
+    if (pid < 0) {
+        close(buf_fd);
+        return -1;
+    }
+    if (pid == 0) {
+        char cols_s[16], rows_s[16];
+        snprintf(cols_s, sizeof(cols_s), "%d", fg.cols);
+        snprintf(rows_s, sizeof(rows_s), "%d", fg.rows);
+        setenv("TERM", "xterm-256color", 1);
+        setenv("COLORTERM", "truecolor", 1);
+        setenv("COLUMNS", cols_s, 1);
+        setenv("LINES", rows_s, 1);
+        unsetenv("LD_PRELOAD");
+
+        if (dup2(buf_fd, STDIN_FILENO) < 0) _exit(127);
+        if (buf_fd > 2) close(buf_fd);
+
+        if (use_wrapper) {
+            const char *mode_flag = "--cli";
+            if (prefs->ov_mode == OV_PRESET_TABLE) mode_flag = "--table";
+            else if (prefs->ov_mode == OV_PRESET_RAW) mode_flag = "--raw";
+            execl(ov_prog, "cz-ov", "--no-quit", mode_flag,
+                  "--caption", (caption && *caption) ? caption : "[cz-term]", (char *)NULL);
+        } else if (strstr(ov_prog, "/ov") != NULL) {
+            execl(ov_prog, "ov", "--quit-if-one-screen=false",
+                  "--caption", (caption && *caption) ? caption : "[cz-term]", (char *)NULL);
+        } else {
+            execl(ov_prog, "less", "-R", (char *)NULL);
+        }
+        _exit(127);
+    }
+
+    close(buf_fd);
+    int fl = fcntl(mfd, F_GETFL, 0);
+    if (fl >= 0) (void)fcntl(mfd, F_SETFL, fl | O_NONBLOCK);
+    *ov_master_out = mfd;
+    return pid;
+}
+
+/* Scrollback & OSC 133 Command Jump Helpers */
+static void deck_clamp_scroll(const struct term_state *t, const struct term_prefs *prefs, struct deck_state *d)
+{
+    struct view_geom g = calc_geom(prefs->font, 1, 1);
+    int max_off = term_total_vrows(t) - g.rows;
+    if (max_off < 0) max_off = 0;
+    if (d->scroll_off < 0) d->scroll_off = 0;
+    if (d->scroll_off > max_off) d->scroll_off = max_off;
+    if (d->pan_x < 0) d->pan_x = 0;
+    if (d->pan_x > MAX_COLS * 15) d->pan_x = MAX_COLS * 15;
+}
+
+static void deck_scroll_to_cmd(const struct term_state *t, const struct term_prefs *prefs,
+                               struct deck_state *d, int cmd_idx)
+{
+    if (cmd_idx < 0 || cmd_idx >= t->cmd_count) return;
+    const struct cmd_block *b = &t->cmds[(t->cmd_head + cmd_idx) % CMD_CAP];
+    struct view_geom g = calc_geom(prefs->font, 1, 1);
+    int total = term_total_vrows(t);
+    uint64_t target_abs = b->prompt_abs;
+    if (target_abs < t->sb_base_abs) target_abs = t->sb_base_abs;
+    int target_v = (int)(target_abs - t->sb_base_abs);
+    d->scroll_off = total - g.rows - target_v;
+    d->focused_cmd_idx = cmd_idx;
+    deck_clamp_scroll(t, prefs, d);
+}
+
+static void deck_jump_cmd(const struct term_state *t, const struct term_prefs *prefs,
+                          struct deck_state *d, int dir)
+{
+    struct view_geom g = calc_geom(prefs->font, 1, 1);
+    if (t->cmd_count <= 0) {
+        d->scroll_off += (dir < 0) ? (g.rows / 2 + 1) : -(g.rows / 2 + 1);
+        deck_clamp_scroll(t, prefs, d);
+        return;
+    }
+
+    int cur = d->focused_cmd_idx;
+    if (cur < 0 || cur >= t->cmd_count) {
+        /* Locate command nearest current top of viewport */
+        int total = term_total_vrows(t);
+        int top_v = total - g.rows - d->scroll_off;
+        if (top_v < 0) top_v = 0;
+        uint64_t top_abs = t->sb_base_abs + (uint64_t)top_v;
+        cur = t->cmd_count;
+        for (int i = t->cmd_count - 1; i >= 0; i--) {
+            const struct cmd_block *b = &t->cmds[(t->cmd_head + i) % CMD_CAP];
+            if (b->prompt_abs <= top_abs) { cur = i; break; }
+        }
+    }
+
+    int idx = cur + dir;
+    while (idx >= 0 && idx < t->cmd_count) {
+        const struct cmd_block *b = &t->cmds[(t->cmd_head + idx) % CMD_CAP];
+        if (b->has_output || idx == 0) {
+            deck_scroll_to_cmd(t, prefs, d, idx);
+            return;
+        }
+        idx += dir;
+    }
+
+    if (dir > 0) {
+        d->focused_cmd_idx = -1;
+        d->scroll_off = 0;
+    } else if (t->cmd_count > 0) {
+        deck_scroll_to_cmd(t, prefs, d, 0);
     }
 }
 
@@ -918,8 +2383,9 @@ static int cz_fb_open(struct cz_fb *fb)
 {
     memset(fb, 0, sizeof(*fb));
     fb->fd = -1;
-    const char *devs[] = { "/dev/fb_lcd", "/dev/fb0", "/dev/fb1", NULL };
-    for (int i = 0; devs[i]; i++) {
+    const char *devs[] = { getenv("LV_LINUX_FBDEV_DEVICE"), "/dev/fb_lcd", "/dev/fb0", "/dev/fb1", NULL };
+    for (int i = 0; i < 4; i++) {
+        if (!devs[i] || !*devs[i]) continue;
         int fd = open(devs[i], O_RDWR | O_CLOEXEC);
         if (fd < 0) continue;
         if (ioctl(fd, FBIOGET_FSCREENINFO, &fb->fix) == 0 &&
@@ -1025,6 +2491,29 @@ static int inputs_open(int *fds, int max_fds)
     return n;
 }
 
+static int test_evdev_bit(const unsigned long *bits, unsigned int bit)
+{
+    unsigned int bpl = (unsigned int)(sizeof(unsigned long) * 8);
+    return (int)((bits[bit / bpl] >> (bit % bpl)) & 1UL);
+}
+
+static void inputs_sync_modifiers(const int *fds, int n, int *shift_out, int *ctrl_out, int *alt_out)
+{
+    int sh = 0, ct = 0, al = 0;
+    for (int i = 0; i < n; i++) {
+        unsigned long kbits[(KEY_MAX + 1) / (sizeof(unsigned long) * 8) + 1];
+        memset(kbits, 0, sizeof(kbits));
+        if (fds[i] >= 0 && ioctl(fds[i], EVIOCGKEY(sizeof(kbits)), kbits) >= 0) {
+            if (test_evdev_bit(kbits, KEY_LEFTSHIFT) || test_evdev_bit(kbits, KEY_RIGHTSHIFT)) sh = 1;
+            if (test_evdev_bit(kbits, KEY_LEFTCTRL) || test_evdev_bit(kbits, KEY_RIGHTCTRL))   ct = 1;
+            if (test_evdev_bit(kbits, KEY_LEFTALT) || test_evdev_bit(kbits, KEY_RIGHTALT))     al = 1;
+        }
+    }
+    if (shift_out) *shift_out = sh;
+    if (ctrl_out)  *ctrl_out  = ct;
+    if (alt_out)   *alt_out   = al;
+}
+
 static void tca8418_sym_defaults(char sym_map[CZ_TCA8418_SYM_MAX])
 {
     memset(sym_map, 0, CZ_TCA8418_SYM_MAX);
@@ -1093,6 +2582,27 @@ static int is_tca8418_fd(int fd)
     return 0;
 }
 
+/* Map physical keys 4..8 to softkey slot 0..4 (for DECK / ?HLP & Ctrl+Alt+4..8) */
+static int softkey_slot(int code, int is_tca8418)
+{
+    switch (code) {
+        case KEY_4: case KEY_F4: return 0;
+        case KEY_5: case KEY_F5: return 1;
+        case KEY_6: case KEY_F6: return 2;
+        case KEY_7: case KEY_F7: return 3;
+        case KEY_8: case KEY_F8: return 4;
+        default:
+            if (is_tca8418) {
+                if (code == 40) return 0;
+                if (code == 41) return 1;
+                if (code == 43) return 2;
+                if (code == 51) return 3;
+                if (code == 52) return 4;
+            }
+            return -1;
+    }
+}
+
 static int us_qwerty_to_ascii(int code, int shift)
 {
     switch (code) {
@@ -1131,26 +2641,111 @@ static void send_key_to_pty(int pty_fd, const struct term_state *t,
     char seq[16];
     int slen = 0;
     char pfx = t->app_cursor ? 'O' : '[';
+    int xmod = 1 + (shift ? 1 : 0) + (alt ? 2 : 0) + (ctrl ? 4 : 0);
 
     switch (code) {
         case KEY_ENTER:
-        case KEY_KPENTER: seq[0] = '\r'; slen = 1; break;
-        case KEY_BACKSPACE: seq[0] = 0x7F; slen = 1; break;
+        case KEY_KPENTER:
+            if (alt) { seq[0] = 0x1B; seq[1] = '\r'; slen = 2; }
+            else { seq[0] = '\r'; slen = 1; }
+            break;
+        case KEY_BACKSPACE:
+            if (alt) { seq[0] = 0x1B; seq[1] = 0x7F; slen = 2; }
+            else { seq[0] = ctrl ? 0x08 : 0x7F; slen = 1; }
+            break;
         case KEY_TAB:
             if (shift) { memcpy(seq, "\x1b[Z", 3); slen = 3; }
             else { seq[0] = '\t'; slen = 1; }
             break;
         case KEY_ESC: seq[0] = 0x1B; slen = 1; break;
-        case KEY_UP:    slen = snprintf(seq, sizeof(seq), "\x1b%cA", pfx); break;
-        case KEY_DOWN:  slen = snprintf(seq, sizeof(seq), "\x1b%cB", pfx); break;
-        case KEY_RIGHT: slen = snprintf(seq, sizeof(seq), "\x1b%cC", pfx); break;
-        case KEY_LEFT:  slen = snprintf(seq, sizeof(seq), "\x1b%cD", pfx); break;
-        case KEY_HOME:  memcpy(seq, "\x1b[H", 3); slen = 3; break;
-        case KEY_END:   memcpy(seq, "\x1b[F", 3); slen = 3; break;
-        case KEY_INSERT:   memcpy(seq, "\x1b[2~", 4); slen = 4; break;
-        case KEY_DELETE:   memcpy(seq, "\x1b[3~", 4); slen = 4; break;
-        case KEY_PAGEUP:   memcpy(seq, "\x1b[5~", 4); slen = 4; break;
-        case KEY_PAGEDOWN: memcpy(seq, "\x1b[6~", 4); slen = 4; break;
+        case KEY_UP:
+            slen = (xmod > 1) ? snprintf(seq, sizeof(seq), "\x1b[1;%dA", xmod)
+                              : snprintf(seq, sizeof(seq), "\x1b%cA", pfx);
+            break;
+        case KEY_DOWN:
+            slen = (xmod > 1) ? snprintf(seq, sizeof(seq), "\x1b[1;%dB", xmod)
+                              : snprintf(seq, sizeof(seq), "\x1b%cB", pfx);
+            break;
+        case KEY_RIGHT:
+            slen = (xmod > 1) ? snprintf(seq, sizeof(seq), "\x1b[1;%dC", xmod)
+                              : snprintf(seq, sizeof(seq), "\x1b%cC", pfx);
+            break;
+        case KEY_LEFT:
+            slen = (xmod > 1) ? snprintf(seq, sizeof(seq), "\x1b[1;%dD", xmod)
+                              : snprintf(seq, sizeof(seq), "\x1b%cD", pfx);
+            break;
+        case KEY_HOME:
+            slen = (xmod > 1) ? snprintf(seq, sizeof(seq), "\x1b[1;%dH", xmod)
+                              : (memcpy(seq, "\x1b[H", 3), 3);
+            break;
+        case KEY_END:
+            slen = (xmod > 1) ? snprintf(seq, sizeof(seq), "\x1b[1;%dF", xmod)
+                              : (memcpy(seq, "\x1b[F", 3), 3);
+            break;
+        case KEY_INSERT:
+            slen = (xmod > 1) ? snprintf(seq, sizeof(seq), "\x1b[2;%d~", xmod)
+                              : (memcpy(seq, "\x1b[2~", 4), 4);
+            break;
+        case KEY_DELETE:
+            slen = (xmod > 1) ? snprintf(seq, sizeof(seq), "\x1b[3;%d~", xmod)
+                              : (memcpy(seq, "\x1b[3~", 4), 4);
+            break;
+        case KEY_PAGEUP:
+            slen = (xmod > 1) ? snprintf(seq, sizeof(seq), "\x1b[5;%d~", xmod)
+                              : (memcpy(seq, "\x1b[5~", 4), 4);
+            break;
+        case KEY_PAGEDOWN:
+            slen = (xmod > 1) ? snprintf(seq, sizeof(seq), "\x1b[6;%d~", xmod)
+                              : (memcpy(seq, "\x1b[6~", 4), 4);
+            break;
+        case KEY_F1:
+            slen = (xmod > 1) ? snprintf(seq, sizeof(seq), "\x1b[1;%dP", xmod)
+                              : (memcpy(seq, "\x1bOP", 3), 3);
+            break;
+        case KEY_F2:
+            slen = (xmod > 1) ? snprintf(seq, sizeof(seq), "\x1b[1;%dQ", xmod)
+                              : (memcpy(seq, "\x1bOQ", 3), 3);
+            break;
+        case KEY_F3:
+            slen = (xmod > 1) ? snprintf(seq, sizeof(seq), "\x1b[1;%dR", xmod)
+                              : (memcpy(seq, "\x1bOR", 3), 3);
+            break;
+        case KEY_F4:
+            slen = (xmod > 1) ? snprintf(seq, sizeof(seq), "\x1b[1;%dS", xmod)
+                              : (memcpy(seq, "\x1bOS", 3), 3);
+            break;
+        case KEY_F5:
+            slen = (xmod > 1) ? snprintf(seq, sizeof(seq), "\x1b[15;%d~", xmod)
+                              : (memcpy(seq, "\x1b[15~", 5), 5);
+            break;
+        case KEY_F6:
+            slen = (xmod > 1) ? snprintf(seq, sizeof(seq), "\x1b[17;%d~", xmod)
+                              : (memcpy(seq, "\x1b[17~", 5), 5);
+            break;
+        case KEY_F7:
+            slen = (xmod > 1) ? snprintf(seq, sizeof(seq), "\x1b[18;%d~", xmod)
+                              : (memcpy(seq, "\x1b[18~", 5), 5);
+            break;
+        case KEY_F8:
+            slen = (xmod > 1) ? snprintf(seq, sizeof(seq), "\x1b[19;%d~", xmod)
+                              : (memcpy(seq, "\x1b[19~", 5), 5);
+            break;
+        case KEY_F9:
+            slen = (xmod > 1) ? snprintf(seq, sizeof(seq), "\x1b[20;%d~", xmod)
+                              : (memcpy(seq, "\x1b[20~", 5), 5);
+            break;
+        case KEY_F10:
+            slen = (xmod > 1) ? snprintf(seq, sizeof(seq), "\x1b[21;%d~", xmod)
+                              : (memcpy(seq, "\x1b[21~", 5), 5);
+            break;
+        case KEY_F11:
+            slen = (xmod > 1) ? snprintf(seq, sizeof(seq), "\x1b[23;%d~", xmod)
+                              : (memcpy(seq, "\x1b[23~", 5), 5);
+            break;
+        case KEY_F12:
+            slen = (xmod > 1) ? snprintf(seq, sizeof(seq), "\x1b[24;%d~", xmod)
+                              : (memcpy(seq, "\x1b[24~", 5), 5);
+            break;
         default: {
             int ch = (is_tca8418 && code >= 0 && code < CZ_TCA8418_SYM_MAX && sym_map[code] != 0)
                    ? (unsigned char)sym_map[code]
@@ -1179,43 +2774,139 @@ static void send_key_to_pty(int pty_fd, const struct term_state *t,
     }
 }
 
+static void sync_live_pty_geom(struct term_state *ts, const struct term_prefs *prefs,
+                               int master_fd, pid_t main_pid)
+{
+    struct view_geom g = effective_live_geom(ts, prefs);
+    term_resize(ts, g.cols, g.rows, master_fd, main_pid);
+}
+
+static void toggle_help_setting(struct term_prefs *prefs, int sel, int dir,
+                                struct term_state *ts, int master_fd, pid_t main_pid)
+{
+    int step = (dir < 0) ? -1 : 1;
+    switch (sel) {
+        case 0:
+            prefs->chrome = (enum chrome_mode)((prefs->chrome + CHROME_COUNT + step) % CHROME_COUNT);
+            sync_live_pty_geom(ts, prefs, master_fd, main_pid);
+            break;
+        case 1:
+            prefs->auto_full_tui = !prefs->auto_full_tui;
+            sync_live_pty_geom(ts, prefs, master_fd, main_pid);
+            break;
+        case 2:
+            prefs->font = (enum font_mode)((prefs->font + FONT_MODE_COUNT + step) % FONT_MODE_COUNT);
+            sync_live_pty_geom(ts, prefs, master_fd, main_pid);
+            break;
+        case 3:
+            prefs->show_marks = !prefs->show_marks;
+            break;
+        case 4:
+            prefs->ov_mode = (enum ov_preset)((prefs->ov_mode + OV_PRESET_COUNT + step) % OV_PRESET_COUNT);
+            break;
+        case 5:
+            prefs->theme_pref = (enum theme_pref)((prefs->theme_pref + TPREF_COUNT + step) % TPREF_COUNT);
+            break;
+    }
+    prefs_save(prefs);
+}
+
 int main(int argc, char **argv)
 {
     signal(SIGINT, on_sigterm);
     signal(SIGTERM, on_sigterm);
     signal(SIGCHLD, on_sigchld);
 
-    enum font_mode fm = FONT_PROFONT12;
+#ifdef CZ_TERM_DEFAULT_80
+    enum font_mode def_fm = FONT_DENSE_4X7;
+#else
+    enum font_mode def_fm = FONT_PROFONT12;
+#endif
+    if (argc > 0 && argv[0]) {
+        const char *bn = strrchr(argv[0], '/');
+        bn = bn ? (bn + 1) : argv[0];
+        if (strstr(bn, "80") != NULL)
+            def_fm = FONT_DENSE_4X7;
+    }
+
+    int font_overridden = 0;
+    int chrome_overridden = -1;
     int keep_cwd = 0;
     int argi = 1;
     while (argi < argc && argv[argi][0] == '-') {
-        if (strcmp(argv[argi], "--std") == 0) { fm = FONT_PROFONT12; argi++; }
-        else if (strcmp(argv[argi], "--large") == 0) { fm = FONT_PROFONT15; argi++; }
-        else if (strcmp(argv[argi], "--11") == 0) { fm = FONT_PROFONT11; argi++; }
-        else if (strcmp(argv[argi], "--80") == 0) { fm = FONT_DENSE_4X7; argi++; }
+        if (strcmp(argv[argi], "--std") == 0)   { def_fm = FONT_PROFONT12; font_overridden = 1; argi++; }
+        else if (strcmp(argv[argi], "--large") == 0) { def_fm = FONT_PROFONT15; font_overridden = 1; argi++; }
+        else if (strcmp(argv[argi], "--11") == 0)    { def_fm = FONT_PROFONT11; font_overridden = 1; argi++; }
+        else if (strcmp(argv[argi], "--80") == 0)    { def_fm = FONT_DENSE_4X7; font_overridden = 1; argi++; }
+        else if (strcmp(argv[argi], "--hud") == 0)   { chrome_overridden = CHROME_HUD; argi++; }
+        else if (strcmp(argv[argi], "--bars") == 0)  { chrome_overridden = CHROME_BARS; argi++; }
+        else if (strcmp(argv[argi], "--full") == 0)  { chrome_overridden = CHROME_FULL; argi++; }
         else if (strcmp(argv[argi], "--keep-cwd") == 0) { keep_cwd = 1; argi++; }
-        else if (strcmp(argv[argi], "--") == 0) { argi++; break; }
+        else if (strcmp(argv[argi], "-v") == 0 || strcmp(argv[argi], "--version") == 0) {
+            puts("cz-term 2.0 (CardputerZero OSC 133 + DECK + ov)");
+            return 0;
+        } else if (strcmp(argv[argi], "-h") == 0 || strcmp(argv[argi], "--help") == 0) {
+            puts("Usage: cz-term [--std|--large|--11|--80] [--hud|--bars|--full] [--keep-cwd] [-- CMD ARGS...]\n"
+                 "CardputerZero shortcuts: Fn+H (?HLP), Ctrl/Opt+F4..F8 (<CMD/->OV/Font/DECK/?HLP), Ctrl/Opt+F2 (Bars), Ctrl/Opt+F10 or Hold ESC (Exit)");
+            return 0;
+        } else if (strcmp(argv[argi], "--") == 0) { argi++; break; }
         else break;
     }
 
-    enum theme_id th = detect_theme();
+    int explicit_cmd = (argi < argc);
+    struct term_prefs prefs;
+    prefs_load(&prefs, def_fm, explicit_cmd);
+    if (font_overridden || def_fm == FONT_DENSE_4X7)
+        prefs.font = def_fm;
+    if (chrome_overridden >= 0)
+        prefs.chrome = (enum chrome_mode)chrome_overridden;
+
+    enum theme_id sys_th = detect_system_theme();
+    enum theme_id th = active_theme(&prefs, sys_th);
+
     struct term_state *ts = calloc(1, sizeof(*ts));
     if (!ts) return 1;
-    term_init(ts, GEOMS[fm].cols, GEOMS[fm].rows);
+
+    struct deck_state deck;
+    memset(&deck, 0, sizeof(deck));
+    deck.mode = UI_LIVE;
+    deck.prev_mode = UI_LIVE;
+    deck.focused_cmd_idx = -1;
+    deck.cached_bat = read_battery_pct(&deck.cached_chg);
+    deck.last_hw_poll = mono_sec();
+
+    struct view_geom init_g = calc_geom(prefs.font,
+                                        prefs.chrome == CHROME_BARS,
+                                        prefs.chrome == CHROME_HUD || prefs.chrome == CHROME_BARS);
+    term_init(ts, init_g.cols, init_g.rows);
 
     const char *dump_path = getenv("CZ_DUMP_PPM");
     if (dump_path) {
         const char *demo =
-            "\x1b[1;36m┌─ Kali Cyberdeck Term (ProFont Mono) ──────┐\x1b[0m\r\n"
-            "\x1b[1;32mkali@cardputerzero\x1b[0m:\x1b[1;34m~\x1b[0m$ ip -br -4 a\r\n"
-            "wlan0  UP  192.168.1.42/24\r\n"
+            "\x1b]133;A\x07\x1b[1;32mkali@cz\x1b[0m:\x1b[1;34m~\x1b[0m$ \x1b]133;B\x07ip -br -4 a\r\n"
+            "\x1b]133;C\x07wlan0  UP  192.168.1.42/24\r\n"
             "usb0   UP  10.55.0.1/24  (OTG Net+HID)\r\n"
-            "\x1b[1;32mkali@cardputerzero\x1b[0m:\x1b[1;34m~\x1b[0m$ uname -sr\r\n"
-            "Linux 6.18.39+rpt-rpi-v8\r\n"
-            "\x1b[1;33m[Ctrl+Alt+F]\x1b[0m Font  \x1b[1;33m[Hold ESC]\x1b[0m Exit\r\n"
-            "\x1b[1;32mkali@cardputerzero\x1b[0m:\x1b[1;34m~\x1b[0m$ ";
+            "\x1b]133;D;0\x07"
+            "\x1b]133;A\x07\x1b[1;32mkali@cz\x1b[0m:\x1b[1;34m~\x1b[0m$ \x1b]133;B\x07nmap -F 10.55.0.2\r\n"
+            "\x1b]133;C\x07PORT   STATE SERVICE\r\n"
+            "22/tcp open  ssh\r\n"
+            "\x1b]133;D;0\x07"
+            "\x1b]133;A\x07\x1b[1;32mkali@cz\x1b[0m:\x1b[1;34m~\x1b[0m$ \x1b]133;B\x07";
         term_feed(ts, (const uint8_t *)demo, strlen(demo), -1);
-        render_term(ts, fm, th);
+        const char *dmode = getenv("CZ_DUMP_MODE");
+        if (dmode && strcmp(dmode, "deck") == 0) {
+            deck.mode = UI_DECK;
+            deck_jump_cmd(ts, &prefs, &deck, -1);
+        } else if (dmode && strcmp(dmode, "help") == 0) {
+            deck.mode = UI_HELP;
+        } else if (dmode && strcmp(dmode, "help1") == 0) {
+            deck.mode = UI_HELP;
+            deck.help_tab = 1;
+        } else if (dmode && strcmp(dmode, "help2") == 0) {
+            deck.mode = UI_HELP;
+            deck.help_tab = 2;
+        }
+        render_ui(ts, &prefs, &deck, th);
         int rc = dump_ppm(dump_path);
         free(ts);
         return rc == 0 ? 0 : 1;
@@ -1229,8 +2920,8 @@ int main(int argc, char **argv)
     }
 
     struct winsize ws = {
-        .ws_row = (unsigned short)GEOMS[fm].rows,
-        .ws_col = (unsigned short)GEOMS[fm].cols,
+        .ws_row = (unsigned short)init_g.rows,
+        .ws_col = (unsigned short)init_g.cols,
         .ws_xpixel = LCD_W,
         .ws_ypixel = LCD_H,
     };
@@ -1244,19 +2935,16 @@ int main(int argc, char **argv)
     }
     if (pid == 0) {
         char cols_s[16], rows_s[16];
-        snprintf(cols_s, sizeof(cols_s), "%d", GEOMS[fm].cols);
-        snprintf(rows_s, sizeof(rows_s), "%d", GEOMS[fm].rows);
+        snprintf(cols_s, sizeof(cols_s), "%d", init_g.cols);
+        snprintf(rows_s, sizeof(rows_s), "%d", init_g.rows);
         setenv("TERM", "xterm-256color", 1);
         setenv("COLORTERM", "truecolor", 1);
         setenv("COLUMNS", cols_s, 1);
         setenv("LINES", rows_s, 1);
         unsetenv("LD_PRELOAD");
         if (!keep_cwd) {
-            const char *home = getenv("HOME");
-            if (!home || !*home) {
-                struct passwd *pw = getpwuid(geteuid());
-                home = (pw && pw->pw_dir) ? pw->pw_dir : "/";
-            }
+            const char *home = resolve_user_home();
+            if (!home) home = "/";
             if (chdir(home) == 0)
                 setenv("PWD", home, 1);
         }
@@ -1273,7 +2961,7 @@ int main(int argc, char **argv)
     }
 
     int flags = fcntl(master_fd, F_GETFL, 0);
-    if (flags >= 0) fcntl(master_fd, F_SETFL, flags | O_NONBLOCK);
+    if (flags >= 0) (void)fcntl(master_fd, F_SETFL, flags | O_NONBLOCK);
 
     int in_fds[CZ_MAX_INPUT_FDS];
     int in_tca8418[CZ_MAX_INPUT_FDS];
@@ -1284,57 +2972,176 @@ int main(int argc, char **argv)
     for (int i = 0; i < n_in; i++) in_tca8418[i] = is_tca8418_fd(in_fds[i]);
 
     int shift = 0, ctrl = 0, alt = 0;
+    inputs_sync_modifiers(in_fds, n_in, &shift, &ctrl, &alt);
+
+    struct term_state *ov_ts = calloc(1, sizeof(*ov_ts));
+    if (!ov_ts) {
+        kill(pid, SIGHUP);
+        for (int i = 0; i < n_in; i++) if (in_fds[i] >= 0) close(in_fds[i]);
+        close(master_fd);
+        cz_fb_close(&fb);
+        free(ts);
+        return 1;
+    }
+    pid_t ov_pid = -1;
+    int ov_master_fd = -1;
+
     double esc_down_at = 0.0;
     double last_theme_check = mono_sec();
+    int main_dead = 0;
     int dirty = 1;
 
-    while (g_running && !g_child_dead) {
+    while (g_running && !main_dead) {
+        if (g_sigchld) {
+            g_sigchld = 0;
+            int status = 0;
+            pid_t reaped;
+            while ((reaped = waitpid(-1, &status, WNOHANG)) > 0) {
+                if (reaped == pid) {
+                    main_dead = 1;
+                } else if (reaped == ov_pid) {
+                    ov_pid = -1;
+                    if (ov_master_fd >= 0) { close(ov_master_fd); ov_master_fd = -1; }
+                    inputs_sync_modifiers(in_fds, n_in, &shift, &ctrl, &alt);
+                    dirty = 1;
+                }
+            }
+            if (main_dead) break;
+        }
+
         double now = mono_sec();
-        if (now - last_theme_check >= 1.0) {
+        if (now - last_theme_check >= 1.5) {
             last_theme_check = now;
-            enum theme_id next_th = detect_theme();
+            sys_th = detect_system_theme();
+            enum theme_id next_th = active_theme(&prefs, sys_th);
             if (next_th != th) {
                 th = next_th;
                 dirty = 1;
             }
         }
+        if (now - deck.last_hw_poll >= 10.0) {
+            deck.last_hw_poll = now;
+            int nchg = 0;
+            int nbat = read_battery_pct(&nchg);
+            if (nbat != deck.cached_bat || nchg != deck.cached_chg) {
+                deck.cached_bat = nbat;
+                deck.cached_chg = nchg;
+                if (deck.mode == UI_DECK || prefs.chrome == CHROME_BARS)
+                    dirty = 1;
+            }
+        }
+
         if (dirty) {
-            render_term(ts, fm, th);
+            th = active_theme(&prefs, sys_th);
+            if (deck.mode == UI_HELP) {
+                render_help_modal(&prefs, &deck, th);
+            } else if (ov_pid > 0) {
+                /* Render embedded `ov` overlay PTY fullscreen */
+                fill_rect(0, 0, LCD_W, LCD_H, theme_bg(th));
+                struct view_geom og = calc_geom(prefs.font, 0, 0);
+                for (int r = 0; r < ov_ts->rows; r++) {
+                    int py = og.y0 + r * og.ch;
+                    for (int c = 0; c < ov_ts->cols; c++) {
+                        int is_cur = ov_ts->cursor_vis && (r == ov_ts->cy && c == ov_ts->cx);
+                        draw_cell(og.xpad + c * og.cw, py, prefs.font, th, &ov_ts->grid[r][c], is_cur);
+                    }
+                }
+            } else {
+                render_ui(ts, &prefs, &deck, th);
+            }
             cz_fb_blit(&fb);
             dirty = 0;
         }
 
-        struct pollfd pfds[CZ_MAX_INPUT_FDS + 1];
-        pfds[0].fd = master_fd;
-        pfds[0].events = POLLIN;
-        pfds[0].revents = 0;
-        for (int i = 0; i < n_in; i++) {
-            pfds[i + 1].fd = in_fds[i];
-            pfds[i + 1].events = POLLIN;
-            pfds[i + 1].revents = 0;
+        struct pollfd pfds[CZ_MAX_INPUT_FDS + 2];
+        nfds_t nfds = 0;
+        pfds[nfds].fd = master_fd;
+        pfds[nfds].events = POLLIN;
+        pfds[nfds].revents = 0;
+        nfds++;
+
+        int ov_pfd_idx = -1;
+        if (ov_pid > 0 && ov_master_fd >= 0) {
+            ov_pfd_idx = (int)nfds;
+            pfds[nfds].fd = ov_master_fd;
+            pfds[nfds].events = POLLIN;
+            pfds[nfds].revents = 0;
+            nfds++;
         }
 
-        int prc = poll(pfds, (nfds_t)(n_in + 1), 40);
+        int in_base = (int)nfds;
+        for (int i = 0; i < n_in; i++) {
+            pfds[nfds].fd = in_fds[i];
+            pfds[nfds].events = POLLIN;
+            pfds[nfds].revents = 0;
+            nfds++;
+        }
+
+        int prc = poll(pfds, nfds, 40);
         if (esc_down_at > 0.0 && (mono_sec() - esc_down_at) >= 1.2) {
-            g_running = 0;
-            break;
+            esc_down_at = 0.0;
+            if (ov_pid > 0) {
+                kill(-ov_pid, SIGTERM);
+                kill(ov_pid, SIGTERM);
+            } else {
+                g_running = 0;
+                break;
+            }
         }
         if (prc <= 0) continue;
 
+        /* Drain primary shell PTY */
         if (pfds[0].revents & (POLLIN | POLLHUP | POLLERR)) {
             uint8_t rbuf[4096];
             ssize_t rd;
             int got = 0;
+            int prev_sb = ts->sb_count;
             while ((rd = read(master_fd, rbuf, sizeof(rbuf))) > 0) {
                 term_feed(ts, rbuf, (size_t)rd, master_fd);
                 got = 1;
             }
-            if (got) dirty = 1;
+            if (ts->alt_changed) {
+                ts->alt_changed = 0;
+                if (ts->in_alt && deck.mode == UI_DECK) {
+                    deck.mode = UI_LIVE;
+                    deck.scroll_off = 0;
+                }
+                sync_live_pty_geom(ts, &prefs, master_fd, pid);
+                got = 1;
+            }
+            if (got) {
+                if (deck.mode == UI_DECK && deck.scroll_off > 0 && ts->sb_count > prev_sb) {
+                    deck.scroll_off += (ts->sb_count - prev_sb);
+                    deck_clamp_scroll(ts, &prefs, &deck);
+                }
+                if (ov_pid <= 0) dirty = 1;
+            }
             if ((pfds[0].revents & (POLLHUP | POLLERR)) && !got) break;
         }
 
+        /* Drain `ov` overlay PTY when active */
+        if (ov_pfd_idx >= 0 && (pfds[ov_pfd_idx].revents & (POLLIN | POLLHUP | POLLERR))) {
+            uint8_t rbuf[4096];
+            ssize_t rd;
+            int got = 0;
+            while ((rd = read(ov_master_fd, rbuf, sizeof(rbuf))) > 0) {
+                term_feed(ov_ts, rbuf, (size_t)rd, ov_master_fd);
+                got = 1;
+            }
+            if (got) dirty = 1;
+            if ((pfds[ov_pfd_idx].revents & (POLLHUP | POLLERR)) && !got) {
+                (void)waitpid(ov_pid, NULL, WNOHANG);
+                ov_pid = -1;
+                close(ov_master_fd);
+                ov_master_fd = -1;
+                inputs_sync_modifiers(in_fds, n_in, &shift, &ctrl, &alt);
+                dirty = 1;
+            }
+        }
+
+        /* Process keyboard evdev events */
         for (int i = 0; i < n_in; i++) {
-            if (!(pfds[i + 1].revents & POLLIN)) continue;
+            if (!(pfds[in_base + i].revents & POLLIN)) continue;
             struct input_event ev;
             while (read(in_fds[i], &ev, sizeof(ev)) == (ssize_t)sizeof(ev)) {
                 if (ev.type != EV_KEY) continue;
@@ -1346,27 +3153,351 @@ int main(int argc, char **argv)
                     else if (ev.value == 0) esc_down_at = 0.0;
                 }
                 if (ev.value != 1 && ev.value != 2) continue;
-                if (ctrl && alt && ev.code == KEY_Q) {
-                    g_running = 0;
+
+                int mod_fn = (ctrl || alt);
+
+                /* Hardware Fn+U / Fn+I backlight adjustment */
+                if (ev.code == KEY_BRIGHTNESSDOWN || ev.code == KEY_BRIGHTNESSUP) {
+                    step_lcd_backlight(ev.code == KEY_BRIGHTNESSUP);
+                    continue;
+                }
+
+                /* Universal Ctrl/Opt + F10 quit (closes ov overlay first if active) */
+                if (mod_fn && ev.code == KEY_F10 && ev.value == 1) {
+                    if (ov_pid > 0) {
+                        kill(-ov_pid, SIGTERM);
+                        kill(ov_pid, SIGTERM);
+                    } else {
+                        g_running = 0;
+                    }
                     break;
                 }
-                if (ctrl && alt && ev.value == 1 &&
-                    (ev.code == KEY_F || ev.code == KEY_EQUAL || ev.code == KEY_MINUS || ev.code == KEY_0)) {
-                    if (ev.code == KEY_0) fm = FONT_PROFONT12;
-                    else if (ev.code == KEY_EQUAL) fm = FONT_PROFONT15;
-                    else if (ev.code == KEY_MINUS) fm = FONT_DENSE_4X7;
-                    else fm = (enum font_mode)((fm + 1) % FONT_MODE_COUNT);
-                    term_resize(ts, GEOMS[fm].cols, GEOMS[fm].rows, master_fd, pid);
+
+                /* Universal Ctrl/Opt + F6/F9/F11/F12 font zoom (resizes both shell & ov overlay!) */
+                if (mod_fn && ev.value == 1 &&
+                    (ev.code == KEY_F6 || ev.code == KEY_F9 || ev.code == KEY_F11 || ev.code == KEY_F12)) {
+                    if (ev.code == KEY_F11) prefs.font = FONT_PROFONT12;
+                    else if (ev.code == KEY_F12) prefs.font = FONT_PROFONT15;
+                    else if (ev.code == KEY_F9)  prefs.font = FONT_DENSE_4X7;
+                    else prefs.font = (enum font_mode)((prefs.font + 1) % FONT_MODE_COUNT);
+                    prefs_save(&prefs);
+                    sync_live_pty_geom(ts, &prefs, master_fd, pid);
+                    if (ov_pid > 0 && ov_master_fd >= 0) {
+                        struct view_geom og = calc_geom(prefs.font, 0, 0);
+                        term_resize(ov_ts, og.cols, og.rows, ov_master_fd, ov_pid);
+                    }
                     dirty = 1;
                     continue;
                 }
+
+                /* Universal Ctrl/Opt + F3 theme cycle */
+                if (mod_fn && ev.code == KEY_F3 && ev.value == 1) {
+                    prefs.theme_pref = (enum theme_pref)((prefs.theme_pref + 1) % TPREF_COUNT);
+                    prefs_save(&prefs);
+                    dirty = 1;
+                    continue;
+                }
+
+                int sk = softkey_slot(ev.code, in_tca8418[i]);
+
+                /* Universal Fn+H ([HELP]) or Ctrl/Opt + F1 / F8 toggles Quick Help & Toggles anywhere */
+                if (ev.value == 1 && (ev.code == KEY_HELP || (mod_fn && (ev.code == KEY_F1 || ev.code == KEY_F8)))) {
+                    if (deck.mode == UI_HELP) {
+                        deck.mode = deck.prev_mode;
+                    } else {
+                        deck.prev_mode = deck.mode;
+                        deck.mode = UI_HELP;
+                        if (ov_pid > 0 || ts->in_alt)
+                            deck.help_tab = 2; /* open directly on `ov Keys` when viewing a pager/TUI */
+                    }
+                    dirty = 1;
+                    continue;
+                }
+
+                /* 1. Quick Help & Toggles Modal (`UI_HELP`) */
+                if (deck.mode == UI_HELP) {
+                    if (ev.value == 1 && (ev.code == KEY_ESC || ev.code == KEY_Q ||
+                        ev.code == KEY_BACKSPACE || (!mod_fn && sk == 4))) {
+                        deck.mode = deck.prev_mode;
+                        dirty = 1;
+                        continue;
+                    }
+                    if (ev.value == 1 && !mod_fn && sk >= 0 && sk <= 2) {
+                        deck.help_tab = sk;
+                        dirty = 1;
+                        continue;
+                    }
+                    if (ev.value == 1 && !mod_fn && sk == 3) {
+                        /* [7] ->OV All */
+                        if (ov_pid <= 0) {
+                            char cap[64] = "[All Scrollback]";
+                            int bfd = export_cmd_or_all_to_fd(ts, &deck, 1, cap, sizeof(cap));
+                            if (bfd >= 0) {
+                                deck.mode = deck.prev_mode;
+                                ov_pid = spawn_ov_overlay(bfd, cap, &prefs, ov_ts, &ov_master_fd);
+                            }
+                        } else {
+                            deck.mode = deck.prev_mode;
+                        }
+                        dirty = 1;
+                        continue;
+                    }
+                    if (deck.help_tab == 0) {
+                        if (ev.code == KEY_UP || ev.code == KEY_K || ev.code == KEY_W || ev.code == KEY_F) {
+                            deck.help_sel = (deck.help_sel + 5) % 6;
+                            dirty = 1;
+                        } else if (ev.code == KEY_DOWN || ev.code == KEY_J || ev.code == KEY_S || ev.code == KEY_X) {
+                            deck.help_sel = (deck.help_sel + 1) % 6;
+                            dirty = 1;
+                        } else if (ev.value == 1 && (ev.code == KEY_LEFT || ev.code == KEY_H || ev.code == KEY_A || ev.code == KEY_Z)) {
+                            toggle_help_setting(&prefs, deck.help_sel, -1, ts, master_fd, pid);
+                            if (ov_pid > 0 && ov_master_fd >= 0 && deck.help_sel == 2) {
+                                struct view_geom og = calc_geom(prefs.font, 0, 0);
+                                term_resize(ov_ts, og.cols, og.rows, ov_master_fd, ov_pid);
+                            }
+                            dirty = 1;
+                        } else if (ev.value == 1 && (ev.code == KEY_RIGHT || ev.code == KEY_L || ev.code == KEY_D ||
+                                   ev.code == KEY_C || ev.code == KEY_ENTER || ev.code == KEY_KPENTER || ev.code == KEY_SPACE)) {
+                            toggle_help_setting(&prefs, deck.help_sel, +1, ts, master_fd, pid);
+                            if (ov_pid > 0 && ov_master_fd >= 0 && deck.help_sel == 2) {
+                                struct view_geom og = calc_geom(prefs.font, 0, 0);
+                                term_resize(ov_ts, og.cols, og.rows, ov_master_fd, ov_pid);
+                            }
+                            dirty = 1;
+                        }
+                    } else if (ev.value == 1 && (ev.code == KEY_LEFT || ev.code == KEY_RIGHT || ev.code == KEY_TAB)) {
+                        int step = (ev.code == KEY_LEFT) ? 2 : 1;
+                        deck.help_tab = (deck.help_tab + step) % 3;
+                        dirty = 1;
+                    }
+                    continue;
+                }
+
+                /* 2. If `ov` overlay PTY is active, route all remaining keys to `ov` */
+                if (ov_pid > 0 && ov_master_fd >= 0) {
+                    send_key_to_pty(ov_master_fd, ov_ts, tca_sym_map, in_tca8418[i], ev.code, shift, ctrl, alt);
+                    continue;
+                }
+
+                /* 2b. Single-tap `Fn` media keys (`Fn+Q` Play/Pause, `Fn+W` Prev, `Fn+E` Next) */
+                if (ev.value == 1 && !ts->in_alt) {
+                    if (ev.code == KEY_PLAYPAUSE) {
+                        if (deck.mode == UI_DECK) {
+                            deck.mode = UI_LIVE;
+                            deck.scroll_off = 0;
+                            deck.focused_cmd_idx = -1;
+                        } else {
+                            deck.mode = UI_DECK;
+                            deck.focused_cmd_idx = -1;
+                            deck_clamp_scroll(ts, &prefs, &deck);
+                        }
+                        dirty = 1;
+                        continue;
+                    }
+                    if (ev.code == KEY_PREVIOUSSONG) {
+                        deck.mode = UI_DECK;
+                        deck.focused_cmd_idx = -1;
+                        deck_jump_cmd(ts, &prefs, &deck, -1);
+                        dirty = 1;
+                        continue;
+                    }
+                    if (ev.code == KEY_NEXTSONG) {
+                        if (deck.mode == UI_DECK) {
+                            deck_jump_cmd(ts, &prefs, &deck, +1);
+                        } else {
+                            char cap[64] = "";
+                            int bfd = export_cmd_or_all_to_fd(ts, &deck, shift, cap, sizeof(cap));
+                            if (bfd >= 0)
+                                ov_pid = spawn_ov_overlay(bfd, cap, &prefs, ov_ts, &ov_master_fd);
+                        }
+                        dirty = 1;
+                        continue;
+                    }
+                }
+
+                /* 3. Sticky `Fn` + `Ctrl` or `Opt` + F2/F4/F5/F7 Cardputer Chrome & Bezel Actions */
+                if (mod_fn && ev.value == 1) {
+                    if (ev.code == KEY_F2) {
+                        prefs.chrome = (enum chrome_mode)((prefs.chrome + 1) % CHROME_COUNT);
+                        prefs_save(&prefs);
+                        sync_live_pty_geom(ts, &prefs, master_fd, pid);
+                        dirty = 1;
+                        continue;
+                    }
+                    if (ev.code == KEY_F5) {
+                        /* Ctrl/Opt + F5: Inspect command output in `ov` */
+                        char cap[64] = "";
+                        int bfd = export_cmd_or_all_to_fd(ts, &deck, shift, cap, sizeof(cap));
+                        if (bfd >= 0)
+                            ov_pid = spawn_ov_overlay(bfd, cap, &prefs, ov_ts, &ov_master_fd);
+                        dirty = 1;
+                        continue;
+                    }
+                    if (!ts->in_alt && ev.code == KEY_F4) {
+                        /* Ctrl/Opt + F4: Enter DECK & jump to previous OSC 133 command */
+                        deck.mode = UI_DECK;
+                        deck.focused_cmd_idx = -1;
+                        deck_jump_cmd(ts, &prefs, &deck, -1);
+                        dirty = 1;
+                        continue;
+                    }
+                    if (!ts->in_alt && ev.code == KEY_F7) {
+                        /* Ctrl/Opt + F7: Toggle DECK Review Mode */
+                        if (deck.mode == UI_DECK) {
+                            deck.mode = UI_LIVE;
+                            deck.scroll_off = 0;
+                            deck.focused_cmd_idx = -1;
+                        } else {
+                            deck.mode = UI_DECK;
+                            deck.focused_cmd_idx = -1;
+                            deck_clamp_scroll(ts, &prefs, &deck);
+                        }
+                        dirty = 1;
+                        continue;
+                    }
+                }
+
+                /* 4. DECK Scrollback & Command Review Mode (`UI_DECK`) */
+                if (deck.mode == UI_DECK) {
+                    struct view_geom dg = calc_geom(prefs.font, 1, 1);
+                    int half = (dg.rows / 2 > 0) ? (dg.rows / 2) : 1;
+                    int ascii_ch = (in_tca8418[i] && (unsigned int)ev.code < CZ_TCA8418_SYM_MAX && tca_sym_map[ev.code] != 0)
+                                 ? (unsigned char)tca_sym_map[ev.code]
+                                 : us_qwerty_to_ascii(ev.code, shift);
+
+                    if (ev.value == 1 && (sk == 4 || ev.code == KEY_ESC || ev.code == KEY_Q || ev.code == KEY_BACKSPACE)) {
+                        deck.mode = UI_LIVE;
+                        deck.scroll_off = 0;
+                        deck.focused_cmd_idx = -1;
+                        dirty = 1;
+                        continue;
+                    }
+                    if (ev.value == 1 && (sk == 0 || ascii_ch == '[' || ev.code == KEY_P)) {
+                        deck_jump_cmd(ts, &prefs, &deck, -1);
+                        dirty = 1;
+                        continue;
+                    }
+                    if (ev.value == 1 && (sk == 1 || ascii_ch == ']' || ev.code == KEY_N)) {
+                        deck_jump_cmd(ts, &prefs, &deck, +1);
+                        dirty = 1;
+                        continue;
+                    }
+                    if (ev.value == 1 && (sk == 2 || ev.code == KEY_ENTER || ev.code == KEY_KPENTER || ev.code == KEY_O)) {
+                        char cap[64] = "";
+                        int bfd = export_cmd_or_all_to_fd(ts, &deck, shift || ascii_ch == 'O', cap, sizeof(cap));
+                        if (bfd >= 0)
+                            ov_pid = spawn_ov_overlay(bfd, cap, &prefs, ov_ts, &ov_master_fd);
+                        dirty = 1;
+                        continue;
+                    }
+                    if (ev.value == 1 && (sk == 3 || ascii_ch == 'w' || ascii_ch == 'W')) {
+                        deck.unwrap = !deck.unwrap;
+                        if (!deck.unwrap) deck.pan_x = 0;
+                        dirty = 1;
+                        continue;
+                    }
+                    if (ev.value == 1 && (ascii_ch == '?' || ascii_ch == '/' || ev.code == KEY_F1)) {
+                        deck.prev_mode = UI_DECK;
+                        deck.mode = UI_HELP;
+                        dirty = 1;
+                        continue;
+                    }
+                    if (ev.value == 1 && (ascii_ch == 'v' || ascii_ch == 'V')) {
+                        prefs.font = (enum font_mode)((prefs.font + 1) % FONT_MODE_COUNT);
+                        prefs_save(&prefs);
+                        sync_live_pty_geom(ts, &prefs, master_fd, pid);
+                        deck_clamp_scroll(ts, &prefs, &deck);
+                        dirty = 1;
+                        continue;
+                    }
+                    if (ev.code == KEY_UP || ev.code == KEY_K || ev.code == KEY_F) {
+                        deck.focused_cmd_idx = -1;
+                        deck.scroll_off++;
+                        deck_clamp_scroll(ts, &prefs, &deck);
+                        dirty = 1;
+                        continue;
+                    }
+                    if (ev.code == KEY_DOWN || ev.code == KEY_J || ev.code == KEY_S || ev.code == KEY_X) {
+                        deck.focused_cmd_idx = -1;
+                        deck.scroll_off--;
+                        deck_clamp_scroll(ts, &prefs, &deck);
+                        dirty = 1;
+                        continue;
+                    }
+                    if (ev.code == KEY_LEFT || ev.code == KEY_H || ev.code == KEY_A || ev.code == KEY_Z) {
+                        if (deck.unwrap) deck.pan_x -= shift ? 16 : 4;
+                        else { deck.focused_cmd_idx = -1; deck.scroll_off += half; }
+                        deck_clamp_scroll(ts, &prefs, &deck);
+                        dirty = 1;
+                        continue;
+                    }
+                    if (ev.code == KEY_RIGHT || ev.code == KEY_L || ev.code == KEY_D || ev.code == KEY_C) {
+                        if (deck.unwrap) deck.pan_x += shift ? 16 : 4;
+                        else { deck.focused_cmd_idx = -1; deck.scroll_off -= half; }
+                        deck_clamp_scroll(ts, &prefs, &deck);
+                        dirty = 1;
+                        continue;
+                    }
+                    if (ev.code == KEY_PAGEUP || ev.code == KEY_U || ev.code == KEY_B) {
+                        deck.focused_cmd_idx = -1;
+                        deck.scroll_off += half;
+                        deck_clamp_scroll(ts, &prefs, &deck);
+                        dirty = 1;
+                        continue;
+                    }
+                    if (ev.code == KEY_PAGEDOWN || ev.code == KEY_SPACE) {
+                        deck.focused_cmd_idx = -1;
+                        deck.scroll_off -= half;
+                        deck_clamp_scroll(ts, &prefs, &deck);
+                        dirty = 1;
+                        continue;
+                    }
+                    if (ev.code == KEY_HOME || ascii_ch == 'g' || ascii_ch == '0') {
+                        if (ascii_ch == '0' && deck.unwrap) {
+                            deck.pan_x = 0;
+                        } else {
+                            deck.focused_cmd_idx = -1;
+                            deck.scroll_off = SB_CAP + MAX_ROWS;
+                            deck_clamp_scroll(ts, &prefs, &deck);
+                        }
+                        dirty = 1;
+                        continue;
+                    }
+                    if (ev.code == KEY_END || ascii_ch == 'G') {
+                        deck.focused_cmd_idx = -1;
+                        deck.scroll_off = 0;
+                        dirty = 1;
+                        continue;
+                    }
+                    continue;
+                }
+
+                /* 5. Standard Shift+PageUp enters DECK scrollback when on primary screen */
+                if (!ts->in_alt && shift && !ctrl && !alt && ev.code == KEY_PAGEUP) {
+                    struct view_geom dg = calc_geom(prefs.font, 1, 1);
+                    deck.mode = UI_DECK;
+                    deck.scroll_off = (dg.rows / 2 > 0) ? (dg.rows / 2) : 1;
+                    deck_clamp_scroll(ts, &prefs, &deck);
+                    dirty = 1;
+                    continue;
+                }
+
+                /* 6. Normal LIVE Terminal Mode -> pass untouched to primary shell PTY */
                 send_key_to_pty(master_fd, ts, tca_sym_map, in_tca8418[i], ev.code, shift, ctrl, alt);
             }
         }
     }
 
+    if (ov_pid > 0) {
+        kill(-ov_pid, SIGHUP);
+        kill(ov_pid, SIGHUP);
+        (void)waitpid(ov_pid, NULL, WNOHANG);
+    }
+    if (ov_master_fd >= 0) close(ov_master_fd);
+    free(ov_ts);
+
     kill(pid, SIGHUP);
-    waitpid(pid, NULL, WNOHANG);
+    (void)waitpid(pid, NULL, WNOHANG);
     for (int i = 0; i < n_in; i++) if (in_fds[i] >= 0) close(in_fds[i]);
     close(master_fd);
     cz_fb_close(&fb);
