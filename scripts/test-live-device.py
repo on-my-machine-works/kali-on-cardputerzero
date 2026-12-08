@@ -352,11 +352,36 @@ def stage_binaries() -> None:
         and not os.path.lexists("/usr/local/bin/cz-sysmon")
         and not os.path.lexists("/usr/bin/cz-term80")
         and not os.path.lexists("/usr/local/bin/cz-term80")
+        and not os.path.lexists("/usr/bin/fb-mirror.py")
+        and not os.path.lexists("/usr/share/applications/fb-mirror.desktop")
+        and not os.path.lexists("/boot/firmware/kernel_2712.img")
     )
     check(
         st,
         fhs_ok,
-        "FHS /usr/bin binaries, relative /usr/local/bin symlinks, and retired cz-sysmon/cz-term80 verified",
+        "FHS /usr/bin binaries, relative /usr/local/bin symlinks, and retired cz-sysmon/cz-term80/fb-mirror/kernel_2712 verified",
+    )
+
+    retired_pkgs = (
+        "kali-themes-common",
+        "kali-menu",
+        "mousepad",
+        "gpsd-clients",
+        "linux-image-rpi-2712",
+    )
+    still_present = [
+        p for p in retired_pkgs
+        if sh(f"dpkg-query -W -f='${{Status}}' {p}").stdout.strip() == "install ok installed"
+    ]
+    kept_ok = (
+        sh("dpkg-query -W -f='${Status}' gpsd-tools").stdout.strip() == "install ok installed"
+        and sh("python3 -c 'import gi; gi.require_version(\"Gtk\", \"3.0\"); from gi.repository import Gtk'").returncode == 0
+    )
+    check(
+        st,
+        not still_present and kept_ok,
+        "Retired Xfce/X11/Pi5 bloat packages purged while gpsd-tools & Sway GTK3 tutorial deps intact",
+        f"Bloat check failed: still_present={still_present}, kept_ok={kept_ok}",
     )
 
 

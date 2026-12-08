@@ -613,7 +613,7 @@ def cmd_resolve(args: argparse.Namespace) -> int:
                 kdebs = []
                 for line in kmanifest.splitlines():
                     parts = line.split()
-                    if len(parts) == 2:
+                    if len(parts) == 2 and "rpi-2712" not in parts[1]:
                         kdebs.append({"filename": parts[1], "sha256": parts[0].lower()})
                 if not kdebs:
                     raise RuntimeError("Empty kernel-packages.sha256 in pi-gen")

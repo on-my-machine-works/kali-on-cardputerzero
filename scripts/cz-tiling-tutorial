@@ -178,7 +178,7 @@ LESSONS = [
         "body": (
             "Keep tasks organized across <b>5 clean Workspaces</b> (shown at the top-left of the bar):\n\n"
             "• Press <b>Opt + Space</b> (or click <b>[Apps]</b> in the top bar) to open <b>fuzzel</b> — "
-            "start typing any app name (<i>Terminal, NetSurf, Mousepad, Wireshark</i>) and press <b>Enter</b>.\n"
+            "start typing any app name (<i>Foot, NetSurf, Vim, btop</i>) and press <b>Enter</b>.\n"
             "• Press <b>Opt + 2</b> to jump to clean <b>Workspace 2</b>, and <b>Opt + 1</b> to come right back here!\n"
             "• Press <b>Opt + Shift + 2</b> to send the focused window to Workspace 2."
         ),

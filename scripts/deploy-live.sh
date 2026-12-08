@@ -245,7 +245,7 @@ if [[ "$SKIP_APT" -eq 0 ]]; then
     command -v mkfs.vfat >/dev/null 2>&1 || missing_pkgs+=(dosfstools)
     command -v fusermount3 >/dev/null 2>&1 || missing_pkgs+=(fuse3)
     command -v usbip >/dev/null 2>&1 || missing_pkgs+=(usbip)
-    for pkg in python3-requests python3-scapy kali-tweaks tealdeer swaybg foot fuzzel xwayland wayvnc grim wl-clipboard seatd netsurf-gtk mousepad earlyoom libzbar0t64; do
+    for pkg in python3-requests python3-scapy kali-tweaks tealdeer gpsd-tools python3-gi gir1.2-gtk-3.0 swaybg foot fuzzel xwayland wayvnc grim wl-clipboard seatd netsurf-gtk earlyoom libzbar0t64; do
         dpkg -s "\$pkg" >/dev/null 2>&1 || missing_pkgs+=("\$pkg")
     done
     if dpkg -s chromium >/dev/null 2>&1 && ! dpkg -s chromium-headless-shell >/dev/null 2>&1; then
@@ -312,6 +312,8 @@ rm -f /usr/bin/flipctl-sysmon /usr/bin/flipctl-recorder /usr/bin/flipctl-radio \
       /usr/bin/flipctl-disk-bench /usr/bin/flipctl-bt-hid \
       /usr/bin/cz-sysmon /usr/local/bin/cz-sysmon \
       /usr/bin/cz-term80 /usr/local/bin/cz-term80 \
+      /usr/bin/fb-mirror.py /usr/share/applications/fb-mirror.desktop \
+      /boot/firmware/kernel_2712.img /boot/firmware/initramfs_2712 \
       /usr/local/bin/cz-wifiscan /usr/local/bin/cz-lanscan \
       /usr/local/bin/cz-pktsniff /usr/local/bin/cz-usbgadget \
       /usr/bin/cz-boot-menu /usr/bin/flipper-boot-menu \
@@ -542,6 +544,30 @@ if [[ -d camera-debs/runtime ]]; then
         ln -sfn /opt/rpi-libcamera/usr/lib/aarch64-linux-gnu/rpicam-apps-postproc /usr/lib/aarch64-linux-gnu/rpicam-apps-postproc
         ln -sfn /opt/rpi-libcamera/usr/share/rpi-camera-assets /usr/share/rpi-camera-assets
     fi
+fi
+
+# Purge retired X11/Xfce/matplotlib/Pi5-2712 bloat (~380 MiB) on upgraded live devices
+keep_manual=()
+for kp in gpsd-tools python3-gi gir1.2-gtk-3.0; do
+    dpkg-query -W -f='\${Status}' "\$kp" 2>/dev/null | grep -qx 'install ok installed' && keep_manual+=("\$kp")
+done
+(( \${#keep_manual[@]} > 0 )) && apt-mark manual "\${keep_manual[@]}" >/dev/null 2>&1 || true
+
+purge_list=()
+for bp in kali-menu kali-themes-common kali-wallpapers-2024 kali-wallpapers-2026 \
+          python3-gi-cairo gpsd-clients python3-matplotlib python3-sympy python3-fonttools \
+          python3-tk python3.14-tk libtk8.6 mousepad libgtksourceview-4-0 \
+          libgtksourceview-4-common libxfce4ui-2-0 libxfce4ui-common xfconf \
+          linux-image-rpi-2712 linux-headers-rpi-2712 linux-base-rpi-2712; do
+    dpkg-query -W -f='\${Status}' "\$bp" 2>/dev/null | grep -qx 'install ok installed' && purge_list+=("\$bp")
+done
+while read -r k2712; do
+    [[ -n "\$k2712" ]] && purge_list+=("\$k2712")
+done < <(dpkg-query -W -f='\${Package}\t\${Status}\n' 'linux-*+rpt-rpi-2712' 2>/dev/null | awk -F'\t' '\$2 == "install ok installed" {print \$1}')
+if (( \${#purge_list[@]} > 0 )); then
+    echo "[*] Purging retired desktop/Pi5 bloat (\${purge_list[*]}) ..."
+    DEBIAN_FRONTEND=noninteractive apt-get purge -y --autoremove --allow-change-held-packages "\${purge_list[@]}" || true
+    apt-get clean || true
 fi
 
 # 8. Idle power, RAM/CPU hygiene & on-demand HDMI hotplug sync

@@ -489,6 +489,8 @@ rm -f /usr/bin/flipctl-sysmon /usr/bin/flipctl-recorder /usr/bin/flipctl-radio \
       /usr/bin/cz-boot-menu /usr/bin/flipper-boot-menu \
       /usr/bin/cz-sysmon /usr/local/bin/cz-sysmon \
       /usr/bin/cz-term80 /usr/local/bin/cz-term80 \
+      /usr/bin/fb-mirror.py /usr/share/applications/fb-mirror.desktop \
+      /boot/firmware/kernel_2712.img /boot/firmware/initramfs_2712 \
       /usr/local/bin/cz-wifiscan /usr/local/bin/cz-lanscan \
       /usr/local/bin/cz-pktsniff /usr/local/bin/cz-usbgadget \
       /usr/share/czctl/apps/*.fap.sh \
@@ -633,6 +635,45 @@ done
 
 if [[ -x /usr/share/czctl/ota-tools/update-powerfail-kmod.sh ]]; then
     /usr/share/czctl/ota-tools/update-powerfail-kmod.sh --fast-or-bg || true
+fi
+
+# Asynchronously purge retired X11/Xfce/matplotlib/Pi5-2712 bloat (~380 MiB) on upgraded installs
+cat > /run/cz-ota-slim.sh <<'SLIMEOF'
+#!/usr/bin/env bash
+set -euo pipefail
+rm -f /usr/bin/fb-mirror.py /usr/share/applications/fb-mirror.desktop \
+      /boot/firmware/kernel_2712.img /boot/firmware/initramfs_2712
+keep_manual=()
+for kp in gpsd-tools python3-gi gir1.2-gtk-3.0; do
+    dpkg-query -W -f='${Status}' "$kp" 2>/dev/null | grep -qx 'install ok installed' && keep_manual+=("$kp")
+done
+(( ${#keep_manual[@]} > 0 )) && apt-mark manual "${keep_manual[@]}" >/dev/null 2>&1 || true
+
+purge_list=()
+for bp in kali-menu kali-themes-common kali-wallpapers-2024 kali-wallpapers-2026 \
+          python3-gi-cairo gpsd-clients python3-matplotlib python3-sympy python3-fonttools \
+          python3-tk python3.14-tk libtk8.6 mousepad libgtksourceview-4-0 \
+          libgtksourceview-4-common libxfce4ui-2-0 libxfce4ui-common xfconf \
+          linux-image-rpi-2712 linux-headers-rpi-2712 linux-base-rpi-2712; do
+    dpkg-query -W -f='${Status}' "$bp" 2>/dev/null | grep -qx 'install ok installed' && purge_list+=("$bp")
+done
+while read -r k2712; do
+    [[ -n "$k2712" ]] && purge_list+=("$k2712")
+done < <(dpkg-query -W -f='${Package}\t${Status}\n' 'linux-*+rpt-rpi-2712' 2>/dev/null | awk -F'\t' '$2 == "install ok installed" {print $1}')
+
+if (( ${#purge_list[@]} > 0 )); then
+    DEBIAN_FRONTEND=noninteractive apt-get -o DPkg::Lock::Timeout=120 purge -y \
+        --autoremove --allow-change-held-packages "${purge_list[@]}" >/dev/null 2>&1 || true
+    apt-get clean >/dev/null 2>&1 || true
+fi
+rm -f /run/cz-ota-slim.sh
+SLIMEOF
+chmod 700 /run/cz-ota-slim.sh
+if command -v systemd-run >/dev/null 2>&1; then
+    systemctl reset-failed cz-ota-slim.service 2>/dev/null || true
+    systemd-run --no-block --collect --unit=cz-ota-slim /run/cz-ota-slim.sh >/dev/null 2>&1 || /run/cz-ota-slim.sh || true
+else
+    /run/cz-ota-slim.sh || true
 fi
 POSTEOF
 chmod 755 "$PAYLOAD/usr/share/czctl/ota-tools/postinstall.sh"

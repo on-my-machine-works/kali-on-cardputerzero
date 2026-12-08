@@ -474,6 +474,7 @@ eatmydata apt-get install -y --no-install-recommends \
 # Populate /boot/firmware with RPi GPU bootloader (bootcode.bin, start*.elf, fixup*.dat)
 if [ -d /usr/lib/raspi-firmware ]; then
     cp -a /usr/lib/raspi-firmware/* /boot/firmware/
+    rm -f /boot/firmware/kernel_2712.img /boot/firmware/initramfs_2712
 fi
 
 # Populate kernel8.img, initramfs8, all Broadcom DTBs (incl. bcm2710-rpi-cm0.dtb) & overlays
@@ -699,9 +700,6 @@ eatmydata apt-get install -y --no-install-recommends \
     apt-transport-https \
     ca-certificates \
     kali-defaults \
-    kali-menu \
-    kali-themes-common \
-    kali-wallpapers-2024 \
     zsh-autosuggestions \
     zsh-syntax-highlighting \
     openssh-server \
@@ -748,7 +746,6 @@ eatmydata apt-get install -y --no-install-recommends \
     python3 \
     python-is-python3 \
     python3-gi \
-    python3-gi-cairo \
     gir1.2-gtk-3.0 \
     python3-spidev \
     python3-smbus2 \
@@ -777,7 +774,6 @@ eatmydata apt-get install -y --no-install-recommends \
     wl-clipboard \
     seatd \
     netsurf-gtk \
-    mousepad \
     earlyoom \
     polkitd \
     libdw1t64 \
@@ -794,7 +790,7 @@ eatmydata apt-get install -y --no-install-recommends \
     libpng16-16t64 \
     libjpeg62-turbo \
     gpsd \
-    gpsd-clients \
+    gpsd-tools \
     kali-tweaks \
     tealdeer \
     python3-requests \
@@ -1195,9 +1191,8 @@ CHROOT
         ln -sfn "$RPI_LIBCAMERA_DIR/usr/share/rpi-camera-assets" "$MNT_ROOT/usr/share/rpi-camera-assets"
     fi
 
-    # Install LCD -> HDMI mirror tool
-    install -m 755 "$CACHE_DIR/pigen/fb-mirror.py"      "$MNT_ROOT/usr/bin/fb-mirror.py"
-    install -m 644 "$CACHE_DIR/pigen/fb-mirror.desktop" "$MNT_ROOT/usr/share/applications/fb-mirror.desktop"
+    # Remove retired pi-gen X11 fb-mirror launcher if present from older cache/rootfs
+    rm -f "$MNT_ROOT/usr/bin/fb-mirror.py" "$MNT_ROOT/usr/share/applications/fb-mirror.desktop"
 
     # Optional M5Stack CardputerZero community APT repository reference
     install -d "$MNT_ROOT/etc/apt/sources.list.d"
@@ -1700,7 +1695,8 @@ CHROOT
     for p in $KERNEL_HOLD_PKGS raspi-firmware; do
         vcheck "dpkg_held '$p'" "Package not installed+held: $p"
     done
-    vcheck "! dpkg_installed brcmfmac-nexmon-dkms" "brcmfmac-nexmon-dkms must not be installed"
+    vcheck "! dpkg_installed brcmfmac-nexmon-dkms && ! dpkg_installed linux-image-rpi-2712 && [[ ! -e '$MNT_BOOT/kernel_2712.img' ]]" "Forbidden brcmfmac-nexmon-dkms or unused Pi 5 rpi-2712 kernel present"
+    vcheck "dpkg_installed gpsd-tools && ! dpkg_installed kali-themes-common && ! dpkg_installed kali-menu && ! dpkg_installed mousepad && ! dpkg_installed gpsd-clients && [[ ! -e '$MNT_ROOT/usr/bin/fb-mirror.py' && ! -e '$MNT_ROOT/usr/share/applications/fb-mirror.desktop' ]]" "Retired X11/Xfce/fb-mirror bloat still present or gpsd-tools missing"
 
     # Boot config.txt & cmdline.txt
     for line in "dtparam=i2c_arm=on" "dtparam=i2s=on" "dtparam=spi=on" "dtparam=audio=off" \
