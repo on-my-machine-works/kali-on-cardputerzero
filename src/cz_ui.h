@@ -32,6 +32,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/file.h>
 #include <sys/ioctl.h>
 #include <sys/mman.h>
 #include <sys/stat.h>
@@ -346,6 +347,7 @@ static inline int cz_fb_open(struct cz_fb *fb)
                                            : (size_t)fb->fix.line_length * fb->var.yres_virtual;
             void *m = mmap(NULL, fb->map_len, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
             if (m != MAP_FAILED) {
+                (void)flock(fd, LOCK_SH);
                 fb->fd = fd;
                 fb->map = (uint8_t *)m;
                 return 0;

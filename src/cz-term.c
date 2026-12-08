@@ -40,6 +40,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/file.h>
 #include <sys/ioctl.h>
 #include <sys/mman.h>
 #include <sys/stat.h>
@@ -715,6 +716,17 @@ static uint8_t row_trimmed_len(const struct cell *row, int max_c)
             last = c;
     }
     return (uint8_t)(last + 1);
+}
+
+static int term_has_visible_content(const struct term_state *t)
+{
+    if (t->in_alt || t->sb_count > 0)
+        return 1;
+    for (int r = 0; r < t->rows && r < MAX_ROWS; r++) {
+        if (row_trimmed_len(t->grid[r], t->cols) > 0)
+            return 1;
+    }
+    return 0;
 }
 
 static void sb_push_grid_row(struct term_state *t, int r)
@@ -2393,6 +2405,7 @@ static int cz_fb_open(struct cz_fb *fb)
             fb->fix.smem_len > 0) {
             void *m = mmap(NULL, fb->fix.smem_len, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
             if (m != MAP_FAILED) {
+                (void)flock(fd, LOCK_SH);
                 fb->fd = fd;
                 fb->map = (uint8_t *)m;
                 fb->map_len = fb->fix.smem_len;
@@ -2912,13 +2925,6 @@ int main(int argc, char **argv)
         return rc == 0 ? 0 : 1;
     }
 
-    struct cz_fb fb;
-    if (cz_fb_open(&fb) != 0) {
-        fprintf(stderr, "cz-term: cannot open /dev/fb_lcd\n");
-        free(ts);
-        return 1;
-    }
-
     struct winsize ws = {
         .ws_row = (unsigned short)init_g.rows,
         .ws_col = (unsigned short)init_g.cols,
@@ -2929,7 +2935,6 @@ int main(int argc, char **argv)
     int master_fd = -1;
     pid_t pid = forkpty(&master_fd, NULL, NULL, &ws);
     if (pid < 0) {
-        cz_fb_close(&fb);
         free(ts);
         return 1;
     }
@@ -2979,7 +2984,6 @@ int main(int argc, char **argv)
         kill(pid, SIGHUP);
         for (int i = 0; i < n_in; i++) if (in_fds[i] >= 0) close(in_fds[i]);
         close(master_fd);
-        cz_fb_close(&fb);
         free(ts);
         return 1;
     }
@@ -2990,6 +2994,73 @@ int main(int argc, char **argv)
     double last_theme_check = mono_sec();
     int main_dead = 0;
     int dirty = 1;
+
+    /*
+     * Pre-drain the shell's initial prompt burst (up to ~380ms) before our very
+     * first `/dev/fb_lcd` blit so login shells (`zsh -l`, ~290ms on Cortex-A53)
+     * transition directly from `czctl` into a populated terminal prompt without
+     * flashing an empty dark grid first.
+     */
+    {
+        double start_deadline = mono_sec() + 0.38;
+        while (!g_sigchld && !term_has_visible_content(ts)) {
+            double rem = start_deadline - mono_sec();
+            if (rem <= 0.0)
+                break;
+            int wait_ms = (int)(rem * 1000.0);
+            if (wait_ms < 1)
+                wait_ms = 1;
+            struct pollfd spfd = { .fd = master_fd, .events = POLLIN, .revents = 0 };
+            int sprc = poll(&spfd, 1, wait_ms);
+            if (sprc <= 0)
+                break;
+            if (spfd.revents & (POLLIN | POLLHUP | POLLERR)) {
+                uint8_t rbuf[4096];
+                ssize_t rd;
+                int got = 0;
+                while ((rd = read(master_fd, rbuf, sizeof(rbuf))) > 0) {
+                    term_feed(ts, rbuf, (size_t)rd, master_fd);
+                    got = 1;
+                }
+                if (ts->alt_changed) {
+                    ts->alt_changed = 0;
+                    sync_live_pty_geom(ts, &prefs, master_fd, pid);
+                }
+                if ((spfd.revents & (POLLHUP | POLLERR)) && !got)
+                    break;
+            }
+        }
+        /* Coalesce remainder of multi-line prompt burst (e.g. 2nd line of Kali prompt) */
+        if (!g_sigchld && term_has_visible_content(ts)) {
+            struct pollfd spfd = { .fd = master_fd, .events = POLLIN, .revents = 0 };
+            if (poll(&spfd, 1, 16) > 0 && (spfd.revents & POLLIN)) {
+                uint8_t rbuf[4096];
+                ssize_t rd;
+                while ((rd = read(master_fd, rbuf, sizeof(rbuf))) > 0)
+                    term_feed(ts, rbuf, (size_t)rd, master_fd);
+                if (ts->alt_changed) {
+                    ts->alt_changed = 0;
+                    sync_live_pty_geom(ts, &prefs, master_fd, pid);
+                }
+            }
+        }
+    }
+
+    /*
+     * Open `/dev/fb_lcd` (and take its shared `flock`) right when our first
+     * populated prompt frame is ready to blit, allowing `czctl`'s native
+     * `app_starting` wash + animated spinner to spin cleanly during shell init.
+     */
+    struct cz_fb fb;
+    if (cz_fb_open(&fb) != 0) {
+        fprintf(stderr, "cz-term: cannot open /dev/fb_lcd\n");
+        kill(pid, SIGHUP);
+        for (int i = 0; i < n_in; i++) if (in_fds[i] >= 0) close(in_fds[i]);
+        close(master_fd);
+        free(ov_ts);
+        free(ts);
+        return 1;
+    }
 
     while (g_running && !main_dead) {
         if (g_sigchld) {
