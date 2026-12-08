@@ -271,5 +271,15 @@
         "sha256": "4da7984c97effa75c36ee6d4fd93e0ee49f251781586d5dc4542b09b0b88eaa7"
       }
     }
-  ]
+  ],
+  "tools": {
+    "ov": {
+      "repo": "noborus/ov",
+      "tag": "v0.55.0",
+      "filename": "ov_0.55.0_arm64.deb",
+      "url": "https://github.com/noborus/ov/releases/download/v0.55.0/ov_0.55.0_arm64.deb",
+      "sha256": "59d1018caf04da4771417e43a3bdd60fa2a8c0130eb7e3c1401090837323f964",
+      "license": "MIT"
+    }
+  }
 }

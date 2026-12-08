@@ -1,0 +1,206 @@
+# CardputerZero 320x170 (53x14 / 45x11 / 80x24) tuned ov pager configuration
+QuitSmall: true
+IsWriteOriginal: false
+SmartCaseSensitive: true
+Incsearch: true
+MemoryLimitFile: 100
+SetTerminalTitle: false
+
+General:
+  TabWidth: 4
+  Header: 0
+  AlternateRows: false
+  ColumnMode: false
+  LineNumMode: false
+  Wrap: "character"
+  BreakIndent: "1"
+  SignMode: 1
+  BreakSign: ">"
+  ContinueSign: "+"
+  TruncSign: "~"
+  ColumnDelimiter: ","
+  MarkStyleWidth: 1
+  HScrollWidth: 25%
+  SectionDelimiter: "^[^[:space:]]"
+  SectionHeader: false
+  Prompt:
+    Normal:
+      ShowFilename: true
+      InvertColor: true
+      ProcessOfCount: false
+  Style:
+    Header:
+      Foreground: "cyan"
+      Bold: true
+    SectionLine:
+      Foreground: "aqua"
+      Background: "#162848"
+      Bold: true
+    SearchHighlight:
+      Reverse: true
+      Bold: true
+    ColumnHighlight:
+      Reverse: true
+    MarkLine:
+      Background: "#3d2f08"
+    Alternate:
+      Background: "#101828"
+    Ruler:
+      Background: "#142038"
+      Foreground: "#9ec4ff"
+      Bold: true
+
+StyleOverStrike:
+  Bold: true
+StyleOverLine:
+  Underline: true
+
+KeyBind:
+  exit:
+    - "Escape"
+    - "q"
+  down:
+    - "Enter"
+    - "Down"
+    - "j"
+    - "ctrl+n"
+  up:
+    - "Up"
+    - "k"
+    - "ctrl+p"
+  jump_target:
+    - "J"
+  left:
+    - "left"
+  right:
+    - "right"
+  half_left:
+    - "ctrl+left"
+  half_right:
+    - "ctrl+right"
+  page_down:
+    - "PageDown"
+    - "f"
+    - "ctrl+v"
+  page_up:
+    - "PageUp"
+    - "b"
+    - "ctrl+b"
+  page_half_down:
+    - "ctrl+d"
+    - "d"
+  page_half_up:
+    - "ctrl+u"
+    - "u"
+  delimiter:
+    - "D"
+  next_section:
+    - "space"
+    - "]"
+  previous_section:
+    - "["
+    - "^"
+  last_section:
+    - "9"
+  hide_other:
+    - "z"
+    - "alt+-"
+  sidebar_sections:
+    - "S"
+    - "alt+u"
+  section_delimiter:
+    - "alt+d"
+  header:
+    - "H"
+  wrap_mode:
+    - "w"
+    - "W"
+  column_mode:
+    - "c"
+  column_width:
+    - "alt+o"
+  align_format:
+    - "a"
+    - "alt+f"
+  alter_rows_mode:
+    - "C"
+  line_number_mode:
+    - "alt+n"
+  set_view_mode:
+    - "p"
+    - "P"
+  search:
+    - "/"
+  backsearch:
+    - "?"
+  next_search:
+    - "n"
+  next_backsearch:
+    - "N"
+  filter:
+    - "&"
+  close_all_filter:
+    - "K"
+  top:
+    - "Home"
+    - "g"
+  goto:
+    - ":"
+  bottom:
+    - "End"
+    - "G"
+  help:
+    - "h"
+    - "F1"
+  next_doc:
+    - "alt+]"
+  previous_doc:
+    - "alt+["
+  save_buffer:
+    - "ctrl+s"
+  skip_lines:
+    - "alt+k"
+  status_line:
+    - "ctrl+F10"
+
+Mode:
+  cli:
+    SectionDelimiter: "^[^[:space:]]"
+    SectionHeader: true
+    SectionHeaderNum: 1
+    Wrap: "character"
+  man:
+    SectionDelimiter: "^[A-Z][A-Z0-9 _()-]+$"
+    SectionHeader: true
+    SectionHeaderNum: 1
+    Wrap: "word"
+  git:
+    SectionDelimiter: "^(diff --git |commit [0-9a-f]{7,}|@@ )"
+    SectionHeader: true
+    SectionHeaderNum: 1
+    Wrap: "none"
+  nmap:
+    SectionDelimiter: "^(Nmap scan report for |PORT[[:space:]]+STATE|Host script results:)"
+    SectionHeader: true
+    SectionHeaderNum: 1
+    Wrap: "character"
+  table:
+    Header: 1
+    Wrap: "none"
+    AlternateRows: true
+    ColumnMode: true
+    ColumnWidth: true
+  log:
+    SectionDelimiter: "^[0-9]{4}-[0-9]{2}-[0-9]{2}|^[A-Z][a-z]{2}[[:space:]]+[0-9]+"
+    Wrap: "character"
+  markdown:
+    SectionDelimiter: "^#"
+    SectionHeader: true
+    SectionHeaderNum: 1
+    Wrap: "word"
+  ps:
+    Header: 1
+    ColumnMode: true
+    ColumnRainbow: true
+    ColumnWidth: true
+    Wrap: "none"

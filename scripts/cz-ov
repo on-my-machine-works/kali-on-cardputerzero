@@ -1,0 +1,106 @@
+#!/usr/bin/env bash
+# cz-ov — CardputerZero-tuned `ov` section & 2D table pager wrapper
+#
+# Profiles:
+#   cz-ov --cli     Section-aware CLI output (^[^[:space:]], sticky section header)
+#   cz-ov --man     Manpage section navigation (^[A-Z]..., word wrap)
+#   cz-ov --git     Git diff / log section navigation
+#   cz-ov --nmap    Nmap host/port section navigation
+#   cz-ov --table   2D horizontal pan + pinned header row + column alignment
+#   cz-ov --raw     Plain unwrapped/character-wrapped output without forced mode
+#   cz-ov --no-quit Always stay open even when output fits on one screen (used by cz-term ->OV)
+
+set -euo pipefail
+
+OV_BIN="/usr/bin/ov"
+if [[ ! -x "$OV_BIN" ]]; then
+    OV_BIN="$(command -v ov 2>/dev/null || true)"
+fi
+if [[ -z "$OV_BIN" || ! -x "$OV_BIN" ]]; then
+    exec "${PAGER_FALLBACK:-less}" -R "$@"
+fi
+
+CFG_ARGS=()
+USER_CFG="${XDG_CONFIG_HOME:-${HOME:-/root}/.config}/ov/config.yaml"
+SYS_CFG="${CZ_OV_CONFIG:-/etc/czctl/ov-config.yaml}"
+if [[ ! -f "$USER_CFG" && -f "$SYS_CFG" ]]; then
+    CFG_ARGS=(--config "$SYS_CFG")
+fi
+
+EXTRA_ARGS=()
+PASS_ARGS=()
+HAS_CONFIG=0
+NO_QUIT=0
+
+while (($# > 0)); do
+    case "$1" in
+        --cli)
+            EXTRA_ARGS+=(-m cli)
+            shift
+            ;;
+        --man)
+            # Strip backspace/overstrike sequences cleanly while preserving ANSI colors
+            EXTRA_ARGS+=(-m man)
+            shift
+            ;;
+        --git)
+            EXTRA_ARGS+=(-m git)
+            shift
+            ;;
+        --nmap)
+            EXTRA_ARGS+=(-m nmap)
+            shift
+            ;;
+        --table)
+            EXTRA_ARGS+=(-m table)
+            shift
+            ;;
+        --log)
+            EXTRA_ARGS+=(-m log)
+            shift
+            ;;
+        --raw)
+            EXTRA_ARGS+=(--section-header=false -w char)
+            shift
+            ;;
+        --no-quit)
+            NO_QUIT=1
+            shift
+            ;;
+        --config|--config=*)
+            HAS_CONFIG=1
+            PASS_ARGS+=("$1")
+            if [[ "$1" == "--config" && $# -ge 2 ]]; then
+                PASS_ARGS+=("$2")
+                shift
+            fi
+            shift
+            ;;
+        --)
+            PASS_ARGS+=("--")
+            shift
+            PASS_ARGS+=("$@")
+            break
+            ;;
+        *)
+            PASS_ARGS+=("$1")
+            shift
+            ;;
+    esac
+done
+
+FINAL_ARGS=()
+if (( ! HAS_CONFIG )) && ((${#CFG_ARGS[@]} > 0)); then
+    FINAL_ARGS+=("${CFG_ARGS[@]}")
+fi
+if (( NO_QUIT )); then
+    FINAL_ARGS+=(--quit-if-one-screen=false)
+fi
+if ((${#EXTRA_ARGS[@]} > 0)); then
+    FINAL_ARGS+=("${EXTRA_ARGS[@]}")
+fi
+if ((${#PASS_ARGS[@]} > 0)); then
+    FINAL_ARGS+=("${PASS_ARGS[@]}")
+fi
+
+exec "$OV_BIN" "${FINAL_ARGS[@]}"
