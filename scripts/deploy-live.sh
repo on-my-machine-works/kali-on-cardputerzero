@@ -139,6 +139,10 @@ CZ_IMAGE_EPOCH="1"
 CZ_KERNEL_ABI="${DEPLOY_KABI}"
 CZREL
 
+mkdir -p "$REPO_ROOT/cache/tools"
+python3 "$REPO_ROOT/scripts/fetch-tldr-cache.py" "$REPO_ROOT/cache/tools/tldr-pages-linux.tar.xz"
+cp -a "$REPO_ROOT/cache/tools/tldr-pages-linux.tar.xz" "$TMP_BUNDLE/tldr-pages-linux.tar.xz"
+
 cp -a "$REPO_ROOT/overlays/rootfs" "$TMP_BUNDLE/rootfs-overlay"
 cp -a "$REPO_ROOT/overlays/defaults" "$TMP_BUNDLE/defaults-overlay"
 cp -a "$REPO_ROOT/overlays/etc/sudoers.d/czctl-helpers" "$TMP_BUNDLE/etc/sudoers.d/czctl-helpers"
@@ -241,7 +245,7 @@ if [[ "$SKIP_APT" -eq 0 ]]; then
     command -v mkfs.vfat >/dev/null 2>&1 || missing_pkgs+=(dosfstools)
     command -v fusermount3 >/dev/null 2>&1 || missing_pkgs+=(fuse3)
     command -v usbip >/dev/null 2>&1 || missing_pkgs+=(usbip)
-    for pkg in python3-requests python3-scapy kali-tweaks swaybg foot fuzzel xwayland wayvnc grim wl-clipboard seatd netsurf-gtk mousepad earlyoom libzbar0t64; do
+    for pkg in python3-requests python3-scapy kali-tweaks tealdeer swaybg foot fuzzel xwayland wayvnc grim wl-clipboard seatd netsurf-gtk mousepad earlyoom libzbar0t64; do
         dpkg -s "\$pkg" >/dev/null 2>&1 || missing_pkgs+=("\$pkg")
     done
     if dpkg -s chromium >/dev/null 2>&1 && ! dpkg -s chromium-headless-shell >/dev/null 2>&1; then
@@ -398,9 +402,15 @@ fi
 ln -sfn czctl /usr/share/flipctl
 install -m 644 etc/umtprd/umtprd.conf /etc/umtprd/umtprd.conf
 install -m 644 etc/cz-release /etc/cz-release
-install -d -m 755 /etc/czctl/desktop /usr/share/applications /etc/default /etc/profile.d /usr/share/doc/ov
+install -d -m 755 /etc/czctl/desktop /etc/czctl/tealdeer /usr/share/applications /etc/default /etc/profile.d /usr/share/doc/ov
 install -m 644 rootfs-overlay/etc/czctl/ov-config.yaml /etc/czctl/ov-config.yaml
+install -m 644 rootfs-overlay/etc/czctl/tealdeer/config.toml /etc/czctl/tealdeer/config.toml
 install -m 644 rootfs-overlay/etc/czctl/shell-integration.sh /etc/czctl/shell-integration.sh
+if [[ -f tldr-pages-linux.tar.xz && ! -d /var/cache/tealdeer/tldr-pages/pages.en/linux ]]; then
+    install -d -m 755 /var/cache/tealdeer
+    tar -C /var/cache/tealdeer -xJf tldr-pages-linux.tar.xz
+    id kali >/dev/null 2>&1 && chown -R kali:kali /var/cache/tealdeer 2>/dev/null || true
+fi
 install -m 644 rootfs-overlay/etc/profile.d/cz-cli-qol.sh /etc/profile.d/cz-cli-qol.sh
 install -m 644 rootfs-overlay/usr/share/doc/ov/copyright /usr/share/doc/ov/copyright
 for _rc in /etc/zsh/zshrc /etc/bash.bashrc; do

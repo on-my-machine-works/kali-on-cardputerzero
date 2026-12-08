@@ -9,6 +9,12 @@ if [ -x /usr/bin/cz-ov ] && [ -x /usr/bin/ov ]; then
     export PAGER MANPAGER GIT_PAGER SYSTEMD_PAGER
 fi
 
+if [ -z "${TEALDEER_CONFIG_DIR:-}" ] \
+    && [ ! -f "${XDG_CONFIG_HOME:-${HOME:-/root}/.config}/tealdeer/config.toml" ] \
+    && [ -f /etc/czctl/tealdeer/config.toml ]; then
+    export TEALDEER_CONFIG_DIR=/etc/czctl/tealdeer
+fi
+
 # Only install interactive aliases & OSC 133 hooks in interactive TTY shells
 case "$-" in
     *i*) ;;

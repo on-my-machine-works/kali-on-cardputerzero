@@ -176,7 +176,7 @@ You do not need to clone this repository or re-flash your microSD card to update
 
 - **Kali Arsenal (`[8]` from Idle)**:
   - Hosted Wayland Deck (`cz-deck`, `kali-usb-deck`, and `cz-unleashed`): `Looking Glass`, `Jack Profiler`, `Net Map`, `Packet Lens`, `SPI Flash`, `USB Arsenal`, `Wi-Fi Recon`, `Bluetooth & BLE`, `IR Arsenal`, `Net Matrix`, `LAN Recon`, `Packet Capture`, `System Monitor`, and [`Flipper Zero Unleashed`](docs/flipper-zero-unleashed.md). `Menu -> Apps -> USB` also includes `BT/USB HID Pad`.
-  - **Terminals & TUIs**: `Terminal (Zsh)` (`cz-term` ProFont `53x14`, `45x11`, `53x15`, and `80x24` from [`u8g2`](https://github.com/olikraus/u8g2) BDF glyphs), [`ov`](https://github.com/noborus/ov) (`cz-ov`), `Kali QuickMenu` (`cz-kali-menu`), `BadUSB & ISOs` (`cz-badusb --menu`), and `Kali Packages` (`cz-kali-pkgs`).
+  - **Terminals & TUIs**: `Terminal (Zsh)` (`cz-term` ProFont `53x14`, `45x11`, `53x15`, and `80x24` from [`u8g2`](https://github.com/olikraus/u8g2) BDF glyphs), [`ov`](https://github.com/noborus/ov) (`cz-ov`), [`tealdeer`](https://github.com/tealdeer-rs/tealdeer) (`tldr` offline CLI cheatsheets), `Kali QuickMenu` (`cz-kali-menu`), `BadUSB & ISOs` (`cz-badusb --menu`), and `Kali Packages` (`cz-kali-pkgs`).
 - **Kali Desktop (`Menu -> Kali Desktop`)**:
   - Control your HDMI or VNC desktop right from the 1.9" screen: enter **`Input (Kbd + Mouse)`** to type and move the desktop mouse with the Cardputer keyboard, check **`Desktop info`**, switch workspaces/layouts/resolution, toggle **`Speaker <-> HDMI`** audio, launch apps, or enable **`Remote VNC (:5900)`** (`USB` or `LAN`).
 - **Unified `Apps` (`Menu -> Apps`) & `App Manager` (`Settings -> App Manager`)**:
@@ -224,6 +224,11 @@ In live typing mode, keys `4` through `8` always type digits `4` through `8`. `F
 - Read wide tables: Press `w` to toggle line wrap, `H` to pin headers, or `a` to align columns.
 - Switch view modes or search: Press `p` to pick a preset (`cli`, `man`, `table`, `nmap`, `git`), or `/` to search.
 - Close `ov`: Press `q` or `Esc` to return to `cz-term` (or hold `Esc` for `1.2s`).
+
+`tldr` (`tealdeer`) is also preinstalled with an offline cache of Linux and common command examples. It uses a compact layout so examples fit on the `320x170` screen without internet access:
+
+- Look up examples for a tool: Run `tldr nmap`, `tldr ip`, or `tldr tcpdump` (press `Fn + E` to browse long pages in `ov`, or run `tldr --pager nmap`).
+- Refresh the offline cache when online: Run `tldr --update`.
 
 ### How to Use `App Manager` & the Two App Stores
 
