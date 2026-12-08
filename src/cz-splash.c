@@ -120,6 +120,32 @@ static int open_st7789_fb(void)
     return -1;
 }
 
+static int dump_ppm_frame(const char *path)
+{
+    FILE *fp = fopen(path, "wb");
+    if (!fp)
+        return -1;
+    if (fprintf(fp, "P6\n%d %d\n255\n", SPLASH_W, SPLASH_H) < 0) {
+        fclose(fp);
+        return -1;
+    }
+    uint8_t row[SPLASH_W * 3];
+    for (int y = 0; y < SPLASH_H; y++) {
+        const uint16_t *src = &g_pixels[y * SPLASH_W];
+        for (int x = 0; x < SPLASH_W; x++) {
+            uint16_t p = src[x];
+            row[x * 3 + 0] = (uint8_t)(((p >> 11) & 0x1FU) * 255U / 31U);
+            row[x * 3 + 1] = (uint8_t)(((p >> 5) & 0x3FU) * 255U / 63U);
+            row[x * 3 + 2] = (uint8_t)((p & 0x1FU) * 255U / 31U);
+        }
+        if (fwrite(row, 1, sizeof(row), fp) != sizeof(row)) {
+            fclose(fp);
+            return -1;
+        }
+    }
+    return fclose(fp) == 0 ? 0 : -1;
+}
+
 int main(int argc, char **argv)
 {
     int force = 0;
@@ -134,6 +160,14 @@ int main(int argc, char **argv)
         } else if (argv[i][0] != '-') {
             splash_path = argv[i];
         }
+    }
+
+    const char *dump_ppm = getenv("CZ_DUMP_PPM");
+    if (dump_ppm && *dump_ppm) {
+        ssize_t got = 0;
+        if (read_file_bytes(splash_path, g_pixels, SPLASH_BYTES, &got) != 0 || got != SPLASH_BYTES)
+            memset(g_pixels, 0, sizeof(g_pixels));
+        return dump_ppm_frame(dump_ppm) == 0 ? 0 : 1;
     }
 
     int lock_fd = open(SPLASH_LOCK_PATH, O_CREAT | O_RDWR | O_CLOEXEC, 0644);

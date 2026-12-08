@@ -44,7 +44,9 @@ check: apps
 	done; \
 	CZ_DUMP_MODE="live" CZ_DUMP_PPM="$$tmp" "./$(TERM_APP)" --80; \
 	test "$$(wc -c < "$$tmp")" -eq 163215; \
-	echo "[OK] $(TERM_APP) rendered valid 320x170 PPM frames across live/deck/help/80x24 modes"
+	CZ_DUMP_PPM="$$tmp" "./$(SPLASH_APP)"; \
+	test "$$(wc -c < "$$tmp")" -eq 163215; \
+	echo "[OK] $(TERM_APP) and $(SPLASH_APP) rendered valid 320x170 PPM frames"
 
 install: install-shim install-apps
 

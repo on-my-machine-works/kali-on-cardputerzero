@@ -1258,6 +1258,7 @@ stage_launcher() {
           "$SCRIPT_DIR/src/cz_ui.h" \
           "$SCRIPT_DIR/src/flipper_term_fonts.h" \
           "$SCRIPT_DIR/src/cz-term.c" \
+          "$SCRIPT_DIR/src/cz-splash.c" \
           "$MNT_ROOT/usr/src/cz-kali/"
 
     run_chroot <<'CHROOT'
