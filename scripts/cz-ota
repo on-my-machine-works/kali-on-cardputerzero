@@ -342,13 +342,19 @@ restore_rollback_files() {
     fi
     rm -rf "$rstage" "$ROLLBACK_DIR/prev.tar.gz" "$ROLLBACK_DIR/prev.cz-release" "$ROLLBACK_DIR/prev.installed.list"
     udevadm control --reload-rules 2>/dev/null || true
+    # Remove sysinit.target symlink if rolling back to a pre-sysinit czctl.service without DefaultDependencies=no
+    if [[ -L /etc/systemd/system/sysinit.target.wants/czctl.service ]] && ! grep -qx 'DefaultDependencies=no' /etc/systemd/system/czctl.service 2>/dev/null; then
+        rm -f /etc/systemd/system/sysinit.target.wants/czctl.service
+    fi
     systemctl daemon-reload 2>/dev/null || true
     # If rolling back to a pre-Sway release that used LightDM on-demand drop-in, restore display-manager link
     if [[ ! -f /etc/systemd/system/cz-desktop.service && -f /etc/systemd/system/lightdm.service.d/hdmi-on-demand.conf && -f /lib/systemd/system/lightdm.service ]]; then
         ln -sfn /lib/systemd/system/lightdm.service /etc/systemd/system/display-manager.service
         systemctl enable lightdm.service 2>/dev/null || true
     fi
-    [[ -x /usr/local/bin/cz-stealth ]] && /usr/local/bin/cz-stealth apply >/dev/null 2>&1 || true
+    if [[ -x /usr/bin/cz-stealth ]]; then
+        /usr/bin/cz-stealth apply >/dev/null 2>&1 || true
+    elif [[ -x /usr/local/bin/cz-stealth ]]; then /usr/local/bin/cz-stealth apply >/dev/null 2>&1 || true; fi
 }
 
 commit_staged_internal() {

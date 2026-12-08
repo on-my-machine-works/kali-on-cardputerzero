@@ -41,7 +41,7 @@ bad_local_bin="$(grep -rn '/usr/local/bin/cz-' shell/bin shell/crates overlays s
     | grep -v '^scripts/test-live-device\.py:' \
     | grep -v '^scripts/cz-badusb:.*else "/usr/local/bin/cz-flipper-gadget"' \
     | grep -v '^scripts/cz-usb-gadget:' \
-    | grep -v '^scripts/cz-ota:351:' \
+    | grep -v '^scripts/cz-ota:.*cz-stealth apply' \
     || true)"
 if [[ -n "$bad_local_bin" ]]; then
     err "Direct /usr/local/bin/cz-* reference found (use /usr/bin/cz-* primary path):"
