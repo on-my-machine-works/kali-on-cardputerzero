@@ -99,6 +99,7 @@ cp "$REPO_ROOT/src/Makefile" \
    "$REPO_ROOT/src/cz_ui.h" \
    "$REPO_ROOT/src/flipper_term_fonts.h" \
    "$REPO_ROOT/src/cz-term.c" \
+   "$REPO_ROOT/src/cz-splash.c" \
    "$TMP_BUNDLE/c-src/"
 
 cp "$REPO_ROOT/scripts/gen-kali-splash.py" \
@@ -165,6 +166,7 @@ cp -a "$REPO_ROOT/overlays/systemd/cz-desktop-deps.service" "$TMP_BUNDLE/etc/sys
 cp -a "$REPO_ROOT/overlays/systemd/cz-hdmi-hotplug.service" "$TMP_BUNDLE/etc/systemd/system/cz-hdmi-hotplug.service"
 cp -a "$REPO_ROOT/overlays/systemd/cz-stealth.service" "$TMP_BUNDLE/etc/systemd/system/cz-stealth.service"
 cp -a "$REPO_ROOT/overlays/systemd/cz-ui-ensure.service" "$TMP_BUNDLE/etc/systemd/system/cz-ui-ensure.service"
+cp -a "$REPO_ROOT/overlays/systemd/cz-splash.service" "$TMP_BUNDLE/etc/systemd/system/cz-splash.service"
 cp -a "$REPO_ROOT/overlays/systemd/72-seat-cardputer-czctl.rules" "$TMP_BUNDLE/etc/udev/rules.d/72-seat-cardputer-czctl.rules"
 cp -a "$REPO_ROOT/overlays/systemd/91-cz-hdmi-hotplug.rules" "$TMP_BUNDLE/etc/udev/rules.d/91-cz-hdmi-hotplug.rules"
 
@@ -466,9 +468,11 @@ install -m 644 etc/systemd/system/cz-desktop-deps.service /etc/systemd/system/cz
 install -m 644 etc/systemd/system/cz-hdmi-hotplug.service /etc/systemd/system/cz-hdmi-hotplug.service
 install -m 644 etc/systemd/system/cz-stealth.service /etc/systemd/system/cz-stealth.service
 install -m 644 etc/systemd/system/cz-ui-ensure.service /etc/systemd/system/cz-ui-ensure.service
+install -m 644 etc/systemd/system/cz-splash.service /etc/systemd/system/cz-splash.service
 ln -sfn /etc/systemd/system/czctl.service /etc/systemd/system/flipctl.service
 install -d -m 755 /etc/systemd/system/sysinit.target.wants /etc/systemd/system/multi-user.target.wants /etc/systemd/system/graphical.target.wants
 rm -f /etc/systemd/system/sysinit.target.wants/fb_load.service
+ln -sfn /etc/systemd/system/cz-splash.service /etc/systemd/system/sysinit.target.wants/cz-splash.service
 ln -sfn /etc/systemd/system/czctl.service /etc/systemd/system/sysinit.target.wants/czctl.service
 ln -sfn /etc/systemd/system/cz-stealth.service /etc/systemd/system/multi-user.target.wants/cz-stealth.service
 ln -sfn /etc/systemd/system/cz-ui-ensure.service /etc/systemd/system/multi-user.target.wants/cz-ui-ensure.service
@@ -562,7 +566,9 @@ if [[ -d /usr/share/APPLaunch ]]; then
         /etc/systemd/user/APPLaunch.service.d/wait-for-udev.conf
     python3 gen-kali-splash.py \
         --emblem /usr/share/czctl/assets/emblem-kali.png \
-        --bmp /usr/share/czctl/assets/splash.bmp
+        --bmp /usr/share/czctl/assets/splash.bmp \
+        --rgb565 /usr/share/czctl/assets/splash.rgb565
+    chmod 644 /usr/share/czctl/assets/splash.bmp /usr/share/czctl/assets/splash.rgb565
     install -m 644 /usr/share/czctl/assets/splash.bmp "\$_kali_boot/splash.bmp" 2>/dev/null || true
     if [[ "\$_kali_boot" != "/boot/firmware" && -f /boot/firmware/splash.bmp ]]; then
         install -m 644 /usr/share/czctl/assets/splash.bmp /boot/firmware/splash.bmp 2>/dev/null || true

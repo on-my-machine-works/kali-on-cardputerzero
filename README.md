@@ -47,7 +47,7 @@ The CardputerZero pairs a quad-core Cortex-A53 processor with 512 MB of LPDDR2 R
 
 | Metric | Measured Value | Notes |
 | :--- | :--- | :--- |
-| Cold power-switch boot | ~9.6 s backlight / ~13.0 s to live `czctl` UI | `4.7 s` VideoCore firmware + `8.3 s` Linux to Frame 1 (`systemd-analyze`: `2.6 s` kernel + `10.5 s` userspace) |
+| Cold power-switch boot | ~9.6 s backlight and splash / ~13.0 s to live `czctl` UI | `4.7 s` VideoCore firmware + `8.3 s` Linux to Frame 1 (`systemd-analyze`: `2.6 s` kernel + `10.5 s` userspace) |
 | Idle handheld RAM | ~105 MiB used (~308 MiB available) | `czctl` holds ~10 to 12 MiB RSS (`seatd` 1.6 MiB, `earlyoom` 1.6 MiB, `sshd` 3.0 MiB) |
 | Active Sway desktop RAM | ~120 to 150 MiB used (~270 to 298 MiB available) | Starts on HDMI connect or VNC start, then stops on disconnect |
 | Installed rootfs (`/`) | ~3.1 GiB (`871` packages) | Fits 16 GB cards and leaves ~15 GiB free on a 20 GiB Dual-Boot partition |

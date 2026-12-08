@@ -1042,7 +1042,7 @@ CHROOT
     local stage="$MNT_ROOT/var/cache/cz-build/apps"
     rm -rf "$stage"
     mkdir -p "$stage/active" "$stage/locked" "$MNT_ROOT/usr/src/cz-kali"
-    cp -f "$SCRIPT_DIR/src/Makefile" "$SCRIPT_DIR/src/libcz_fb_lcd.c" "$MNT_ROOT/usr/src/cz-kali/"
+    cp -f "$SCRIPT_DIR/src/Makefile" "$SCRIPT_DIR/src/libcz_fb_lcd.c" "$SCRIPT_DIR/src/cz-splash.c" "$MNT_ROOT/usr/src/cz-kali/"
 
     local bsp_install=()
     for pkg in raspi-utils-core raspi-utils-dt libgpiolib0 libdtovl0; do
@@ -1131,8 +1131,8 @@ if ! dpkg-divert --list /usr/bin/camera_app | grep -q '/usr/bin/camera_app'; the
     dpkg-divert --local --rename --divert /usr/lib/cz-kali/camera_app.real --add /usr/bin/camera_app
 fi
 
-# Build libcz_fb_lcd.so framebuffer redirect helper
-make -C /usr/src/cz-kali install-shim
+# Build libcz_fb_lcd.so framebuffer redirect helper and early C splash binary
+make -C /usr/src/cz-kali install-shim install-splash
 
 # Keep ADB off by default at boot (can be toggled in APPLaunch -> Settings -> ADB)
 systemctl disable cardputer-adb-hotplug.service adbd.service 2>/dev/null || true
@@ -1334,6 +1334,7 @@ CHROOT
     install -m 644 "$SCRIPT_DIR/overlays/systemd/cz-desktop-deps.service" "$MNT_ROOT/etc/systemd/system/cz-desktop-deps.service"
     install -m 644 "$SCRIPT_DIR/overlays/systemd/cz-stealth.service" "$MNT_ROOT/etc/systemd/system/cz-stealth.service"
     install -m 644 "$SCRIPT_DIR/overlays/systemd/cz-ui-ensure.service" "$MNT_ROOT/etc/systemd/system/cz-ui-ensure.service"
+    install -m 644 "$SCRIPT_DIR/overlays/systemd/cz-splash.service" "$MNT_ROOT/etc/systemd/system/cz-splash.service"
     ln -sfn /etc/systemd/system/czctl.service "$MNT_ROOT/etc/systemd/system/flipctl.service"
     ln -sfn /etc/systemd/system/cz-desktop.service "$MNT_ROOT/etc/systemd/system/graphical.target.wants/cz-desktop.service"
     ln -sfn /etc/systemd/system/cz-desktop-deps.service "$MNT_ROOT/etc/systemd/system/multi-user.target.wants/cz-desktop-deps.service"
@@ -1365,6 +1366,7 @@ EOF
     rm -f "$MNT_ROOT/home/kali/.config/systemd/user/default.target.wants/APPLaunch.service" \
           "$MNT_ROOT/etc/systemd/user/default.target.wants/APPLaunch.service" \
           "$MNT_ROOT/etc/systemd/system/sysinit.target.wants/fb_load.service"
+    ln -sfn /etc/systemd/system/cz-splash.service "$MNT_ROOT/etc/systemd/system/sysinit.target.wants/cz-splash.service"
     ln -sfn /etc/systemd/system/czctl.service "$MNT_ROOT/etc/systemd/system/sysinit.target.wants/czctl.service"
     ln -sfn /etc/systemd/system/czctl.service "$MNT_ROOT/etc/systemd/system/multi-user.target.wants/czctl.service"
     ln -sfn /etc/systemd/system/czctl.service "$MNT_ROOT/etc/systemd/system/graphical.target.wants/czctl.service"
@@ -1386,11 +1388,12 @@ EOF
 stage_boot() {
     log "Writing /boot/firmware/config.txt, cmdline.txt & Kali Linux LCD boot splash"
 
+    install -d -m 755 "$MNT_ROOT/usr/share/czctl/assets"
     python3 "$SCRIPT_DIR/scripts/gen-kali-splash.py" \
         --emblem "$SCRIPT_DIR/overlays/rootfs/usr/share/czctl/assets/emblem-kali.png" \
-        --bmp "$MNT_BOOT/splash.bmp"
-    chmod 644 "$MNT_BOOT/splash.bmp"
-    install -d -m 755 "$MNT_ROOT/usr/share/czctl/assets"
+        --bmp "$MNT_BOOT/splash.bmp" \
+        --rgb565 "$MNT_ROOT/usr/share/czctl/assets/splash.rgb565"
+    chmod 644 "$MNT_BOOT/splash.bmp" "$MNT_ROOT/usr/share/czctl/assets/splash.rgb565"
     install -m 644 "$MNT_BOOT/splash.bmp" "$MNT_ROOT/usr/share/czctl/assets/splash.bmp"
 
     # Ensure fb_load.service renders /boot/firmware/splash.bmp onto /dev/dri/cardputer-zero-internal
@@ -1616,7 +1619,7 @@ fi
 if ldd /usr/lib/cz-kali/libcz_fb_lcd.so | grep -q 'not found'; then
     echo "LDD_FAIL:libcz_fb_lcd.so"
 fi
-for app in cz-term; do
+for app in cz-term cz-splash; do
     if ldd "/usr/bin/$app" | grep -q 'not found'; then
         echo "LDD_FAIL:$app"
     fi
@@ -1866,6 +1869,7 @@ CHROOT
     [[ -f "$CACHE_DIR/pigen/splash.bmp" ]] && m5_splash_sha="$(sha256sum "$CACHE_DIR/pigen/splash.bmp" | awk '{print $1}')"
     vcheck "[[ \"\$(stat -c '%s' '$MNT_BOOT/splash.bmp')\" == '108866' ]] && [[ \"\$(sha256sum '$MNT_BOOT/splash.bmp' | awk '{print \$1}')\" != '$m5_splash_sha' ]]" "Kali splash.bmp invalid"
     vcheck "grep -q '/usr/share/czctl/assets/splash.bmp /dev/dri/cardputer-zero-internal' '$MNT_ROOT/etc/systemd/system/fb_load.service.d/kali-splash.conf' && [[ -f '$MNT_ROOT/usr/share/czctl/assets/splash.bmp' ]]" "fb_load.service missing Kali splash override"
+    vcheck "[[ \"\$(stat -c '%s' '$MNT_ROOT/usr/share/czctl/assets/splash.rgb565')\" == '108800' && -x '$MNT_ROOT/usr/bin/cz-splash' && -L '$MNT_ROOT/etc/systemd/system/sysinit.target.wants/cz-splash.service' ]]" "Early cz-splash binary/unit or splash.rgb565 missing"
     vcheck "[[ -f '$MNT_ROOT/usr/share/APPLaunch/share/images/logo_lcd.png' && ! -e '$MNT_ROOT/usr/lib/cz-kali/logo_lcd.png.m5' ]]" "Stock APPLaunch logo_lcd.png missing or still diverted"
     vcheck "[[ ! -e '$MNT_ROOT/usr/sbin/policy-rc.d' ]]" "policy-rc.d left behind in rootfs"
 

@@ -190,12 +190,14 @@ cp "$REPO_ROOT/src/Makefile" \
    "$REPO_ROOT/src/cz_ui.h" \
    "$REPO_ROOT/src/flipper_term_fonts.h" \
    "$REPO_ROOT/src/cz-term.c" \
+   "$REPO_ROOT/src/cz-splash.c" \
    "$CSRC/"
 
 make -C "$CSRC" CC="$CC_ARM" DESTDIR="$PAYLOAD" install >/dev/null
 "$STRIP_ARM" --strip-unneeded \
     "$PAYLOAD/usr/lib/cz-kali/libcz_fb_lcd.so" \
-    "$PAYLOAD/usr/bin/cz-term"
+    "$PAYLOAD/usr/bin/cz-term" \
+    "$PAYLOAD/usr/bin/cz-splash"
 
 echo "[2/4] Staging Cortex-A53 binaries, apps, scripts & configs ..."
 for sb in czctl kali-usb-deck cz-deck cz-term cz-qr-scan cz-unleashed cz-jack-guard ov; do
@@ -241,7 +243,9 @@ install -m 644 "$REPO_ROOT/overlays/rootfs/usr/share/doc/czctl/copyright" \
     "$PAYLOAD/usr/share/doc/czctl/copyright"
 python3 "$REPO_ROOT/scripts/gen-kali-splash.py" \
     --emblem "$REPO_ROOT/overlays/rootfs/usr/share/czctl/assets/emblem-kali.png" \
-    --bmp "$PAYLOAD/usr/share/czctl/assets/splash.bmp"
+    --bmp "$PAYLOAD/usr/share/czctl/assets/splash.bmp" \
+    --rgb565 "$PAYLOAD/usr/share/czctl/assets/splash.rgb565"
+chmod 644 "$PAYLOAD/usr/share/czctl/assets/splash.bmp" "$PAYLOAD/usr/share/czctl/assets/splash.rgb565"
 python3 "$REPO_ROOT/scripts/gen-kali-wallpaper.py" \
     "$PAYLOAD/usr/share/czctl/assets/kali-sway-wallpaper.png" \
     "$PAYLOAD/usr/share/czctl/assets/startpage.html"
@@ -601,6 +605,8 @@ fi
 
 install -d -m 755 /etc/systemd/system/sysinit.target.wants /etc/systemd/system/graphical.target.wants /etc/systemd/system/multi-user.target.wants
 rm -f /etc/systemd/system/sysinit.target.wants/fb_load.service
+[[ -f /etc/systemd/system/cz-splash.service ]] && \
+    ln -sfn /etc/systemd/system/cz-splash.service /etc/systemd/system/sysinit.target.wants/cz-splash.service
 ln -sfn /etc/systemd/system/czctl.service /etc/systemd/system/sysinit.target.wants/czctl.service
 ln -sfn /etc/systemd/system/czctl.service /etc/systemd/system/multi-user.target.wants/czctl.service
 ln -sfn /etc/systemd/system/czctl.service /etc/systemd/system/graphical.target.wants/czctl.service
@@ -762,7 +768,9 @@ install -d -m 755 "$PAYLOAD/usr/share/czctl/ota-tools/defaults"
 install -m 644 "$REPO_ROOT/overlays/defaults/"* "$PAYLOAD/usr/share/czctl/ota-tools/defaults/"
 install -m 644 "$REPO_ROOT/overlays/etc/umtprd/umtprd.conf" "$PAYLOAD/etc/umtprd/umtprd.conf"
 install -m 644 "$REPO_ROOT/overlays/systemd/czctl.service" "$PAYLOAD/etc/systemd/system/czctl.service"
+install -m 644 "$REPO_ROOT/overlays/systemd/cz-splash.service" "$PAYLOAD/etc/systemd/system/cz-splash.service"
 install -d -m 755 "$PAYLOAD/etc/systemd/system/sysinit.target.wants"
+ln -sfn "../cz-splash.service" "$PAYLOAD/etc/systemd/system/sysinit.target.wants/cz-splash.service"
 ln -sfn "../czctl.service" "$PAYLOAD/etc/systemd/system/sysinit.target.wants/czctl.service"
 install -m 644 "$REPO_ROOT/overlays/systemd/cz-desktop.service" "$PAYLOAD/etc/systemd/system/cz-desktop.service"
 install -m 644 "$REPO_ROOT/overlays/systemd/cz-desktop-vnc.service" "$PAYLOAD/etc/systemd/system/cz-desktop-vnc.service"

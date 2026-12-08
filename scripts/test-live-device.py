@@ -212,10 +212,18 @@ def stage_hardware() -> None:
     st = "2/6 Hardware"
     print(f"\n=== [{st}] Kernel Drivers, Sensors & Hardware I/Os ===", flush=True)
 
+    splash_rgb = "/usr/share/czctl/assets/splash.rgb565"
+    splash_ok = (
+        os.path.isfile(splash_rgb)
+        and os.path.getsize(splash_rgb) == 108800
+        and os.access("/usr/bin/cz-splash", os.X_OK)
+        and os.path.islink("/etc/systemd/system/sysinit.target.wants/cz-splash.service")
+    )
     check(
         st,
-        os.path.exists("/dev/dri/cardputer-zero-internal") and os.path.exists("/dev/fb_lcd"),
-        "ST7789v3 DRM (/dev/dri/cardputer-zero-internal) and /dev/fb_lcd present",
+        os.path.exists("/dev/dri/cardputer-zero-internal") and os.path.exists("/dev/fb_lcd") and splash_ok,
+        "ST7789v3 DRM (/dev/dri/cardputer-zero-internal), /dev/fb_lcd, and early 320x170 splash ready",
+        f"Display/splash missing: drm={os.path.exists('/dev/dri/cardputer-zero-internal')}, fb={os.path.exists('/dev/fb_lcd')}, splash={splash_ok}",
     )
 
     bl_dirs = glob.glob("/sys/class/backlight/*")

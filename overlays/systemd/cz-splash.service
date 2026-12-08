@@ -1,0 +1,19 @@
+[Unit]
+Description=Kali Cyberdeck Early Framebuffer Splash on ST7789v3 LCD
+DefaultDependencies=no
+After=systemd-modules-load.service
+Before=czctl.service shutdown.target
+Conflicts=shutdown.target
+ConditionPathExists=/usr/bin/cz-splash
+ConditionPathExists=/usr/share/czctl/assets/splash.rgb565
+ConditionPathExists=!/run/cz-splash.done
+ConditionVirtualization=!container
+IgnoreOnIsolate=true
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/bin/cz-splash
+
+[Install]
+WantedBy=sysinit.target

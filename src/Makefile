@@ -14,13 +14,14 @@ BINDIR  ?= $(PREFIX)/bin
 LIBDIR  ?= /usr/lib/cz-kali
 
 TERM_APP := cz-term
+SPLASH_APP := cz-splash
 SHIM := libcz_fb_lcd.so
 
-.PHONY: all apps shim check install install-apps install-shim clean
+.PHONY: all apps shim check install install-apps install-splash install-shim clean
 
 all: shim apps
 
-apps: $(TERM_APP)
+apps: $(TERM_APP) $(SPLASH_APP)
 
 shim: $(SHIM)
 
@@ -29,6 +30,9 @@ $(SHIM): libcz_fb_lcd.c
 
 cz-term: cz-term.c flipper_term_fonts.h
 	$(CC) $(CFLAGS) $(ARCH_CFLAGS) -I. $< -o $@ $(LDFLAGS) -lutil
+
+cz-splash: cz-splash.c
+	$(CC) $(CFLAGS) $(ARCH_CFLAGS) $< -o $@ $(LDFLAGS)
 
 check: apps
 	@set -e; \
@@ -48,13 +52,17 @@ install-shim: $(SHIM)
 	install -d -m 755 "$(DESTDIR)$(LIBDIR)"
 	install -m 755 $(SHIM) "$(DESTDIR)$(LIBDIR)/$(SHIM)"
 
-install-apps: $(TERM_APP)
+install-splash: $(SPLASH_APP)
+	install -d -m 755 "$(DESTDIR)$(BINDIR)"
+	install -m 755 $(SPLASH_APP) "$(DESTDIR)$(BINDIR)/"
+
+install-apps: $(TERM_APP) $(SPLASH_APP)
 	install -d -m 755 "$(DESTDIR)$(BINDIR)" "$(DESTDIR)/usr/local/bin"
-	install -m 755 $(TERM_APP) "$(DESTDIR)$(BINDIR)/"
+	install -m 755 $(TERM_APP) $(SPLASH_APP) "$(DESTDIR)$(BINDIR)/"
 	ln -sfn cz-term "$(DESTDIR)$(BINDIR)/cz-flipper-term"
 	for b in $(TERM_APP) cz-flipper-term; do \
 		ln -sfn "../../bin/$$b" "$(DESTDIR)/usr/local/bin/$$b"; \
 	done
 
 clean:
-	rm -f $(TERM_APP) $(SHIM) *.o
+	rm -f $(TERM_APP) $(SPLASH_APP) $(SHIM) *.o

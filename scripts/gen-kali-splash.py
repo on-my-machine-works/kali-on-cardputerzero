@@ -6,6 +6,7 @@ for the M5Stack CardputerZero 1.9" ST7789v3 LCD (320x170 RGB565).
 Outputs:
   --emblem    Path to official Kali dragon PNG (256x256 RGBA/RGB PNG)
   --bmp       Output 170x320 16-bit BI_BITFIELDS RGB565 BMP transposed for fb_load
+  --rgb565    Output 320x170 raw little-endian RGB565 frame (108,800 bytes) for /dev/fb_lcd
   --logo-png  Output 320x170 8-bit RGB PNG for APPLaunch (logo_lcd.png)
   --lock-png  Output 320x150 8-bit RGB PNG for APPLaunch (lockscreen.png)
 """
@@ -410,6 +411,20 @@ def write_fbload_bmp(path, landscape_canvas):
         f.write(pixel_bytes)
 
 
+def write_raw_rgb565(path, landscape_canvas):
+    """Write 320x170 row-major little-endian RGB565 pixels (108,800 bytes) for /dev/fb_lcd."""
+    h = len(landscape_canvas)
+    w = len(landscape_canvas[0])
+    buf = bytearray(w * h * 2)
+    off = 0
+    for row in landscape_canvas:
+        for r, g, b in row:
+            struct.pack_into("<H", buf, off, rgb888_to_rgb565(r, g, b))
+            off += 2
+    with open(path, "wb") as f:
+        f.write(buf)
+
+
 def main():
     import os
     from pathlib import Path
@@ -417,6 +432,7 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--emblem", required=False, default="/usr/share/czctl/assets/emblem-kali.png")
     ap.add_argument("--bmp", required=True)
+    ap.add_argument("--rgb565", required=False, default="")
     ap.add_argument("--logo-png", required=False, default="")
     ap.add_argument("--lock-png", required=False, default="")
     args = ap.parse_args()
@@ -436,6 +452,8 @@ def main():
     ew, eh, ergba = decode_png_rgba(emblem_path)
     splash = render_splash_canvas(ew, eh, ergba)
     write_fbload_bmp(args.bmp, splash)
+    if args.rgb565:
+        write_raw_rgb565(args.rgb565, splash)
     if args.logo_png:
         write_png_rgb(args.logo_png, splash)
 
