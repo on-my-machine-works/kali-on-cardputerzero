@@ -87,13 +87,16 @@ wake_lcd_backlight() {
 }
 
 enable_czctl_links() {
-    install -d -m 755 /etc/systemd/system/multi-user.target.wants \
+    install -d -m 755 /etc/systemd/system/sysinit.target.wants \
+                      /etc/systemd/system/multi-user.target.wants \
                       /etc/systemd/system/graphical.target.wants
     if [[ -f /etc/systemd/system/flipctl.service && ! -L /etc/systemd/system/flipctl.service ]]; then
         systemctl disable --now flipctl.service 2>/dev/null || true
         rm -f /etc/systemd/system/flipctl.service
     fi
+    rm -f /etc/systemd/system/sysinit.target.wants/fb_load.service
     ln -sfn /etc/systemd/system/czctl.service /etc/systemd/system/flipctl.service
+    ln -sfn /etc/systemd/system/czctl.service /etc/systemd/system/sysinit.target.wants/czctl.service
     ln -sfn /etc/systemd/system/czctl.service /etc/systemd/system/multi-user.target.wants/czctl.service
     ln -sfn /etc/systemd/system/czctl.service /etc/systemd/system/graphical.target.wants/czctl.service
 }
@@ -104,6 +107,7 @@ disable_applaunch_links() {
 }
 
 czctl_is_enabled() {
+    [[ -L /etc/systemd/system/sysinit.target.wants/czctl.service ]] || \
     [[ -L /etc/systemd/system/multi-user.target.wants/czctl.service ]] || \
     [[ -L /etc/systemd/system/graphical.target.wants/czctl.service ]]
 }
@@ -251,6 +255,12 @@ case "$cmd" in
         launch_applaunch_session
         ;;
     sanitize)
+        if [[ ! -L /home/kali/.config/systemd/user/default.target.wants/APPLaunch.service && \
+              ! -L /etc/systemd/user/default.target.wants/APPLaunch.service && \
+              ! -S /run/user/1000/bus ]] && \
+           { [[ ! -d /usr/share/APPLaunch ]] || [[ -f /usr/share/APPLaunch/applications/kali-czctl.desktop ]]; }; then
+            exit 0
+        fi
         require_root "$@"
         sanitize_applaunch_service
         ;;

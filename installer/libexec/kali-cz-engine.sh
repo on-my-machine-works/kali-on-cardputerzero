@@ -429,10 +429,15 @@ EOF
     #    so Stock OS splash, kernel8.img, and initramfs8 stay 100% untouched
     if [ -d "$WORK/kali_root/etc/systemd/system" ]; then
         mkdir -p "$WORK/kali_root/etc/systemd/system/fb_load.service.d"
-        cat > "$WORK/kali_root/etc/systemd/system/fb_load.service.d/kali-splash.conf" <<'EOF'
+        if [ -f "$WORK/kali_root/usr/share/czctl/assets/splash.bmp" ]; then
+            splash_target="/usr/share/czctl/assets/splash.bmp"
+        else
+            splash_target="/boot/firmware/kali/splash.bmp"
+        fi
+        cat > "$WORK/kali_root/etc/systemd/system/fb_load.service.d/kali-splash.conf" <<EOF
 [Service]
 ExecStart=
-ExecStart=/usr/sbin/fb_load --keep-open /boot/firmware/kali/splash.bmp /dev/dri/cardputer-zero-internal
+ExecStart=/usr/sbin/fb_load --keep-open ${splash_target} /dev/dri/cardputer-zero-internal
 EOF
     fi
     for sync_hook in \
@@ -446,6 +451,9 @@ EOF
             mv -f "${sync_hook}.new" "$sync_hook"
         fi
     done
+    mkdir -p "$WORK/kali_root/etc/default"
+    printf '# Dual-boot os_prefix=kali/ isolation (zz-cz-firmware-sync manages /boot/firmware/kali)\nKERNEL=no\nINITRAMFS=no\n' \
+        > "$WORK/kali_root/etc/default/raspi-firmware"
 
     # 4. Install 1-key "Boot Stock OS" switcher inside Kali (CLI + czctl Apps + APPLaunch card)
     mkdir -p "$WORK/kali_root/usr/local/bin"
@@ -526,7 +534,7 @@ EOF
             "$WORK/boot_fw/kali/cmdline.txt" > "$WORK/boot_fw/kali/cmdline.txt.new"
         mv -f "$WORK/boot_fw/kali/cmdline.txt.new" "$WORK/boot_fw/kali/cmdline.txt"
     else
-        printf 'console=tty1 root=PARTUUID=%s rootfstype=ext4 fsck.repair=yes rootwait quiet fbcon=map:99 consoleblank=0 modules-load=dwc2 cfg80211.ieee80211_regdom=US\n' \
+        printf 'console=tty1 root=PARTUUID=%s rootfstype=ext4 fsck.repair=yes rootwait quiet loglevel=3 logo.nologo vt.global_cursor_default=0 fbcon=map:99 consoleblank=0 modules-load=dwc2 cfg80211.ieee80211_regdom=US\n' \
             "$KALI_PUUID" > "$WORK/boot_fw/kali/cmdline.txt"
     fi
 
@@ -536,7 +544,7 @@ EOF
         echo "arm_64bit=1"
         echo "os_prefix=kali/"
         echo ""
-        grep -v -E '^[[:space:]]*(os_prefix=|initramfs |auto_initramfs=0)' \
+        grep -v -E '^[[:space:]]*(os_prefix=|initramfs )' \
             "$WORK/boot_fw/kali/config.txt" 2>/dev/null || true
     } > "$WORK/boot_fw/config.kali.txt"
 

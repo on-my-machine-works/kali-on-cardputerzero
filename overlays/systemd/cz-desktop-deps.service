@@ -1,8 +1,7 @@
 [Unit]
 Description=Complete Kali Sway Desktop Packages After OTA Upgrade
 ConditionPathExists=!/var/lib/cz-ota/sway-desktop-deps.ok
-After=network-online.target
-Wants=network-online.target
+After=NetworkManager.service
 
 [Service]
 Type=simple

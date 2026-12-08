@@ -1,8 +1,9 @@
 [Unit]
 Description=Kali Cyberdeck Shell (czctl) on M5Stack CardputerZero 320x170 LCD
-After=systemd-udev-settle.service systemd-logind.service NetworkManager.service
-Wants=systemd-udev-settle.service systemd-logind.service
-Before=lightdm.service display-manager.service
+DefaultDependencies=no
+After=systemd-remount-fs.service systemd-udevd.service systemd-modules-load.service
+Conflicts=shutdown.target
+Before=shutdown.target lightdm.service display-manager.service
 
 [Service]
 Type=simple
@@ -20,11 +21,12 @@ Environment=LV_LINUX_FBDEV_DEVICE=/dev/fb_lcd
 Environment=PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:/usr/games
 UnsetEnvironment=DISPLAY WAYLAND_DISPLAY XAUTHORITY
 
-# Wait up to 10s for CardputerZero SPI0 ST7789v3 DRM node & I2C1 TCA8418 keypad,
-# ensure APPLaunch.service is stopped/disabled, and release boot splash (fb_load).
+# Mount /run/user/1000 idempotently, prioritize display/keypad udev rules ahead of slow radio/camera coldplug,
+# ensure APPLaunch stays on-demand, and wait in 50ms steps for LCD DRM, TCA8418 keypad, and uinput permissions.
+ExecStartPre=+/bin/sh -c 'install -d -m 0755 /run/user /dev/dri /dev/input && install -d -m 0700 -o 1000 -g 1000 /run/user/1000 && (mountpoint -q /run/user/1000 || mount -t tmpfs -o nosuid,nodev,relatime,size=42472k,nr_inodes=10618,mode=700,uid=1000,gid=1000 tmpfs /run/user/1000); [ -e /dev/uinput ] && chgrp input /dev/uinput && chmod 0660 /dev/uinput; for c in /sys/class/drm/card[0-9]; do grep -qa st7789v "$c/device/of_node/compatible" 2>/dev/null || continue; bn=$(basename "$c"); chgrp video "/dev/dri/$bn" && chmod 0660 "/dev/dri/$bn" && [ -e /dev/dri/cardputer-zero-internal ] || ln -s "$bn" /dev/dri/cardputer-zero-internal; done; for f in /sys/class/graphics/fb[0-9]; do grep -qa st7789v "$f/device/of_node/compatible" 2>/dev/null || continue; bn=$(basename "$f"); chgrp video "/dev/$bn" && chmod 0660 "/dev/$bn" && [ -e /dev/fb_lcd ] || ln -s "$bn" /dev/fb_lcd; done; for e in /sys/class/input/event[0-9]*; do grep -qi tca8418 "$e/device/name" 2>/dev/null || continue; bn=$(basename "$e"); chgrp input "/dev/input/$bn" && chmod 0660 "/dev/input/$bn" && [ -e /dev/input/cardputer-zero-internal ] || ln -s "$bn" /dev/input/cardputer-zero-internal; done; exit 0'
 ExecStartPre=-+/usr/bin/cz-ui-mode sanitize
-ExecStartPre=/bin/sh -c 'for i in 1 2 3 4 5 6 7 8 9 10; do [ -e /dev/dri/cardputer-zero-internal ] && [ -e /dev/input/cardputer-zero-internal ] && break; sleep 1; done; exit 0'
-ExecStartPre=-+/usr/bin/systemctl stop fb_load.service
+ExecStartPre=/bin/sh -c 'i=0; while [ "$i" -lt 200 ]; do [ -r /dev/dri/cardputer-zero-internal ] && [ -w /dev/dri/cardputer-zero-internal ] && [ -r /dev/input/cardputer-zero-internal ] && [ -w /dev/uinput ] && break; sleep 0.05; i=$((i+1)); done; exit 0'
+ExecStartPre=-+/bin/sh -c '/usr/bin/systemctl is-active --quiet fb_load.service && /usr/bin/systemctl stop fb_load.service || true'
 
 WorkingDirectory=/home/kali
 StandardOutput=journal
@@ -33,11 +35,12 @@ ExecStart=/usr/bin/czctl --panel \
     --kms-device /dev/dri/cardputer-zero-internal \
     --assets /usr/share/czctl/assets/remote
 
-ExecStopPost=-/usr/bin/pkill -f 'sway -c .*/sway\.conf$'
+ExecStopPost=-/usr/bin/pkill -f 'sway -c .*/sway\\.conf$'
 Restart=on-failure
 RestartSec=2
 
 [Install]
 Alias=flipctl.service
+WantedBy=sysinit.target
 WantedBy=multi-user.target
 WantedBy=graphical.target

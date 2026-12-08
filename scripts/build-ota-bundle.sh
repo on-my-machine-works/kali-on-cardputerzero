@@ -239,6 +239,9 @@ install -m 644 "$REPO_ROOT/overlays/rootfs/usr/share/czctl/assets/emblem-kali.pn
     "$PAYLOAD/usr/share/czctl/assets/emblem-kali.png"
 install -m 644 "$REPO_ROOT/overlays/rootfs/usr/share/doc/czctl/copyright" \
     "$PAYLOAD/usr/share/doc/czctl/copyright"
+python3 "$REPO_ROOT/scripts/gen-kali-splash.py" \
+    --emblem "$REPO_ROOT/overlays/rootfs/usr/share/czctl/assets/emblem-kali.png" \
+    --bmp "$PAYLOAD/usr/share/czctl/assets/splash.bmp"
 python3 "$REPO_ROOT/scripts/gen-kali-wallpaper.py" \
     "$PAYLOAD/usr/share/czctl/assets/kali-sway-wallpaper.png" \
     "$PAYLOAD/usr/share/czctl/assets/startpage.html"
@@ -252,6 +255,7 @@ ln -sfn czctl "$PAYLOAD/usr/share/flipctl"
 
 install -m 755 "$REPO_ROOT/scripts/configure-kali-launcher.py" "$PAYLOAD/usr/share/czctl/ota-tools/configure-kali-launcher.py"
 install -m 755 "$REPO_ROOT/scripts/gen-kali-splash.py" "$PAYLOAD/usr/share/czctl/ota-tools/gen-kali-splash.py"
+install -m 755 "$REPO_ROOT/overlays/rootfs/etc/kernel/postinst.d/zz-cz-firmware-sync" "$PAYLOAD/usr/share/czctl/ota-tools/zz-cz-firmware-sync"
 install -m 644 "$REPO_ROOT/src/powerfail_suo.c" "$PAYLOAD/usr/share/czctl/ota-tools/powerfail_suo.c"
 
 # Stage prebuilt powerfail_suo.ko (when built earlier in the release pipeline) & 150 ms DT overlay
@@ -505,6 +509,8 @@ rm -f /usr/bin/flipctl-sysmon /usr/bin/flipctl-recorder /usr/bin/flipctl-radio \
 _kali_boot="/boot/firmware"
 if [[ -d /boot/firmware/kali ]] && grep -q '^os_prefix=kali/' /boot/firmware/config.txt /boot/firmware/config.kali.txt 2>/dev/null; then
     _kali_boot="/boot/firmware/kali"
+    install -d -m 755 /etc/default
+    printf '# Dual-boot os_prefix=kali/ isolation (zz-cz-firmware-sync manages /boot/firmware/kali)\nKERNEL=no\nINITRAMFS=no\n' > /etc/default/raspi-firmware
 fi
 rm -f "$_kali_boot/kernel_2712.img" "$_kali_boot/initramfs_2712"
 
@@ -593,7 +599,9 @@ if [[ -d /usr/share/APPLaunch && -f /usr/share/czctl/ota-tools/configure-kali-la
     id kali >/dev/null 2>&1 && chown -R kali:kali /home/kali/.config 2>/dev/null || true
 fi
 
-install -d -m 755 /etc/systemd/system/graphical.target.wants /etc/systemd/system/multi-user.target.wants
+install -d -m 755 /etc/systemd/system/sysinit.target.wants /etc/systemd/system/graphical.target.wants /etc/systemd/system/multi-user.target.wants
+rm -f /etc/systemd/system/sysinit.target.wants/fb_load.service
+ln -sfn /etc/systemd/system/czctl.service /etc/systemd/system/sysinit.target.wants/czctl.service
 ln -sfn /etc/systemd/system/czctl.service /etc/systemd/system/multi-user.target.wants/czctl.service
 ln -sfn /etc/systemd/system/czctl.service /etc/systemd/system/graphical.target.wants/czctl.service
 [[ -f /etc/systemd/system/cz-desktop.service ]] && \
@@ -663,7 +671,42 @@ if [[ -x /usr/share/czctl/ota-tools/update-powerfail-kmod.sh ]]; then
     /usr/share/czctl/ota-tools/update-powerfail-kmod.sh --fast-or-bg || true
 fi
 
-# Asynchronously purge retired X11/Xfce/matplotlib/Pi5-2712 bloat (~380 MiB) on upgraded installs
+for _bcfg in /boot/firmware/config.txt /boot/firmware/config.kali.txt /boot/firmware/kali/config.txt; do
+    [[ -f "$_bcfg" && -w "$_bcfg" ]] || continue
+    for _kv in "auto_initramfs=0" "display_auto_detect=0" "ignore_lcd=1" "force_eeprom_read=0" "disable_splash=1" "boot_delay=0" "disable_poe_fan=1" "initial_turbo=20"; do
+        _k="${_kv%%=*}"
+        if grep -qE "^${_k}=" "$_bcfg"; then
+            sed -i "s|^${_k}=.*|${_kv}|" "$_bcfg"
+        else
+            sed -i "/^disable_overscan=1$/a ${_kv}" "$_bcfg"
+        fi
+    done
+done
+if [[ -f "$_kali_boot/cmdline.txt" && -w "$_kali_boot/cmdline.txt" ]]; then
+    _cmd_line="$(tr -d '\r\n' < "$_kali_boot/cmdline.txt")"
+    _cmd_changed=0
+    for _ctok in "loglevel=3" "logo.nologo" "vt.global_cursor_default=0"; do
+        if [[ " $_cmd_line " != *" $_ctok "* ]]; then
+            _cmd_line="$_cmd_line $_ctok"
+            _cmd_changed=1
+        fi
+    done
+    (( _cmd_changed )) && printf '%s\n' "$_cmd_line" > "$_kali_boot/cmdline.txt"
+fi
+if [[ -f "$_kali_boot/kernel8.img" ]] && command -v gzip >/dev/null 2>&1 && gzip -t "$_kali_boot/kernel8.img" 2>/dev/null; then
+    if gzip -dc "$_kali_boot/kernel8.img" > "$_kali_boot/kernel8.img.raw" 2>/dev/null && [[ -s "$_kali_boot/kernel8.img.raw" ]]; then
+        mv -f "$_kali_boot/kernel8.img.raw" "$_kali_boot/kernel8.img"
+    else
+        rm -f "$_kali_boot/kernel8.img.raw"
+    fi
+fi
+if [[ -f /usr/share/czctl/ota-tools/zz-cz-firmware-sync ]]; then
+    install -d -m 755 /etc/kernel/postinst.d
+    sed "s|/boot/firmware/|${_kali_boot}/|g" /usr/share/czctl/ota-tools/zz-cz-firmware-sync > /etc/kernel/postinst.d/zz-cz-firmware-sync
+    chmod 755 /etc/kernel/postinst.d/zz-cz-firmware-sync
+fi
+
+# Asynchronously purge retired X11/Xfce/matplotlib/Pi5-2712 bloat (~380 MiB) & slim initramfs8 on upgraded installs
 cat > /run/cz-ota-slim.sh <<'SLIMEOF'
 #!/usr/bin/env bash
 set -euo pipefail
@@ -696,6 +739,13 @@ if (( ${#purge_list[@]} > 0 )); then
         --autoremove --allow-change-held-packages "${purge_list[@]}" >/dev/null 2>&1 || true
     apt-get clean >/dev/null 2>&1 || true
 fi
+if [[ -f "$_kali_boot/initramfs8" && -x /etc/initramfs-tools/hooks/zz-cz-slim ]] && command -v update-initramfs >/dev/null 2>&1; then
+    _ird_sz="$(stat -c '%s' "$_kali_boot/initramfs8" 2>/dev/null || echo 0)"
+    if (( _ird_sz > 12582912 )); then
+        update-initramfs -u -k "$(uname -r)" >/dev/null 2>&1 || true
+        [[ -f "/boot/initrd.img-$(uname -r)" ]] && cp -f "/boot/initrd.img-$(uname -r)" "$_kali_boot/initramfs8" 2>/dev/null || true
+    fi
+fi
 rm -f /run/cz-ota-slim.sh
 SLIMEOF
 chmod 700 /run/cz-ota-slim.sh
@@ -725,7 +775,17 @@ for s in monstart monstop; do
     install -m 755 "$REPO_ROOT/scripts/$s" "$PAYLOAD/usr/bin/$s"
     ln -sfn "../../bin/$s" "$PAYLOAD/usr/local/bin/$s"
 done
-mkdir -p "$PAYLOAD/etc/chromium.d" "$PAYLOAD/etc/systemd/journald.conf.d" "$PAYLOAD/etc/profile.d" "$PAYLOAD/etc/czctl/tealdeer" "$PAYLOAD/etc/gtk-3.0" "$PAYLOAD/etc/xdg" "$PAYLOAD/usr/share/doc/ov"
+mkdir -p "$PAYLOAD/etc/chromium.d" "$PAYLOAD/etc/systemd/journald.conf.d" "$PAYLOAD/etc/systemd/system/fb_load.service.d" "$PAYLOAD/etc/profile.d" "$PAYLOAD/etc/czctl/tealdeer" "$PAYLOAD/etc/gtk-3.0" "$PAYLOAD/etc/xdg" "$PAYLOAD/etc/modules-load.d" "$PAYLOAD/etc/initramfs-tools/conf.d" "$PAYLOAD/etc/initramfs-tools/hooks" "$PAYLOAD/usr/share/doc/ov"
+install -m 644 "$REPO_ROOT/overlays/rootfs/etc/systemd/system/fb_load.service.d/kali-splash.conf" \
+    "$PAYLOAD/etc/systemd/system/fb_load.service.d/kali-splash.conf"
+install -m 644 "$REPO_ROOT/overlays/rootfs/etc/modules-load.d/cardputerzero.conf" \
+    "$PAYLOAD/etc/modules-load.d/cardputerzero.conf"
+install -m 644 "$REPO_ROOT/overlays/rootfs/etc/initramfs-tools/conf.d/cz-slim.conf" \
+    "$PAYLOAD/etc/initramfs-tools/conf.d/cz-slim.conf"
+install -m 644 "$REPO_ROOT/overlays/rootfs/etc/initramfs-tools/modules" \
+    "$PAYLOAD/etc/initramfs-tools/modules"
+install -m 755 "$REPO_ROOT/overlays/rootfs/etc/initramfs-tools/hooks/zz-cz-slim" \
+    "$PAYLOAD/etc/initramfs-tools/hooks/zz-cz-slim"
 install -m 644 "$REPO_ROOT/overlays/rootfs/etc/gtk-3.0/settings.ini" \
     "$PAYLOAD/etc/gtk-3.0/settings.ini"
 install -m 644 "$REPO_ROOT/overlays/rootfs/etc/xdg/mimeapps.list" \

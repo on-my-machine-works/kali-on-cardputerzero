@@ -1,0 +1,5 @@
+#!/bin/sh
+# Drop 14 MB human-readable PCI/USB vendor string hwdb from early initramfs
+[ "$1" = "prereqs" ] && exit 0
+rm -f "${DESTDIR}/usr/lib/udev/hwdb.bin" "${DESTDIR}/lib/udev/hwdb.bin"
+exit 0

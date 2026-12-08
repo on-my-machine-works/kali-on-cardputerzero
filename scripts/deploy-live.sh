@@ -308,7 +308,7 @@ for f in usr/local/bin/*; do
 done
 
 # Remove retired standalone app binaries, superseded C tools & legacy Btrfs helpers
-rm -rf /tmp/flipctl-* /tmp/cz_*
+rm -rf /tmp/flipctl-* /tmp/cz_* /tmp/test-initrd
 rm -f /usr/bin/flipctl-sysmon /usr/bin/flipctl-recorder /usr/bin/flipctl-radio \
       /usr/bin/flipctl-disk-bench /usr/bin/flipctl-bt-hid \
       /usr/bin/cz-sysmon /usr/local/bin/cz-sysmon \
@@ -337,6 +337,8 @@ rm -f /usr/bin/flipctl-sysmon /usr/bin/flipctl-recorder /usr/bin/flipctl-radio \
 _kali_boot="/boot/firmware"
 if [[ -d /boot/firmware/kali ]] && grep -q '^os_prefix=kali/' /boot/firmware/config.txt /boot/firmware/config.kali.txt 2>/dev/null; then
     _kali_boot="/boot/firmware/kali"
+    install -d -m 755 /etc/default
+    printf '# Dual-boot os_prefix=kali/ isolation (zz-cz-firmware-sync manages /boot/firmware/kali)\nKERNEL=no\nINITRAMFS=no\n' > /etc/default/raspi-firmware
 fi
 rm -f "\$_kali_boot/kernel_2712.img" "\$_kali_boot/initramfs_2712"
 
@@ -460,10 +462,14 @@ rm -f /etc/systemd/system/flipctl.service \
 install -m 644 etc/systemd/system/czctl.service /etc/systemd/system/czctl.service
 install -m 644 etc/systemd/system/cz-desktop.service /etc/systemd/system/cz-desktop.service
 install -m 644 etc/systemd/system/cz-desktop-vnc.service /etc/systemd/system/cz-desktop-vnc.service
+install -m 644 etc/systemd/system/cz-desktop-deps.service /etc/systemd/system/cz-desktop-deps.service
+install -m 644 etc/systemd/system/cz-hdmi-hotplug.service /etc/systemd/system/cz-hdmi-hotplug.service
 install -m 644 etc/systemd/system/cz-stealth.service /etc/systemd/system/cz-stealth.service
 install -m 644 etc/systemd/system/cz-ui-ensure.service /etc/systemd/system/cz-ui-ensure.service
 ln -sfn /etc/systemd/system/czctl.service /etc/systemd/system/flipctl.service
-install -d -m 755 /etc/systemd/system/multi-user.target.wants /etc/systemd/system/graphical.target.wants
+install -d -m 755 /etc/systemd/system/sysinit.target.wants /etc/systemd/system/multi-user.target.wants /etc/systemd/system/graphical.target.wants
+rm -f /etc/systemd/system/sysinit.target.wants/fb_load.service
+ln -sfn /etc/systemd/system/czctl.service /etc/systemd/system/sysinit.target.wants/czctl.service
 ln -sfn /etc/systemd/system/cz-stealth.service /etc/systemd/system/multi-user.target.wants/cz-stealth.service
 ln -sfn /etc/systemd/system/cz-ui-ensure.service /etc/systemd/system/multi-user.target.wants/cz-ui-ensure.service
 ln -sfn /etc/systemd/system/cz-desktop.service /etc/systemd/system/graphical.target.wants/cz-desktop.service
@@ -475,9 +481,31 @@ install -m 644 -o 0 -g 0 etc/udev/rules.d/72-seat-cardputer-czctl.rules /etc/ude
 install -m 644 -o 0 -g 0 rootfs-overlay/etc/udev/rules.d/70-cardputerzero-peripherals.rules /etc/udev/rules.d/70-cardputerzero-peripherals.rules
 
 modprobe uinput 2>/dev/null || true
-install -d /etc/modules-load.d
-if ! grep -qx 'uinput' /etc/modules-load.d/cardputerzero.conf 2>/dev/null; then
-    echo "uinput" >> /etc/modules-load.d/cardputerzero.conf
+install -d -m 755 /etc/modules-load.d /etc/initramfs-tools/conf.d /etc/initramfs-tools/hooks
+install -m 644 -o 0 -g 0 rootfs-overlay/etc/modules-load.d/cardputerzero.conf /etc/modules-load.d/cardputerzero.conf
+install -m 644 -o 0 -g 0 rootfs-overlay/etc/initramfs-tools/conf.d/cz-slim.conf /etc/initramfs-tools/conf.d/cz-slim.conf
+install -m 644 -o 0 -g 0 rootfs-overlay/etc/initramfs-tools/modules /etc/initramfs-tools/modules
+install -m 755 -o 0 -g 0 rootfs-overlay/etc/initramfs-tools/hooks/zz-cz-slim /etc/initramfs-tools/hooks/zz-cz-slim
+if [[ -f "\$_kali_boot/kernel8.img" ]] && command -v gzip >/dev/null 2>&1 && gzip -t "\$_kali_boot/kernel8.img" 2>/dev/null; then
+    echo "[*] Uncompressing \$_kali_boot/kernel8.img to skip 2.5s VideoCore VPU gunzip ..."
+    if gzip -dc "\$_kali_boot/kernel8.img" > "\$_kali_boot/kernel8.img.raw" && [[ -s "\$_kali_boot/kernel8.img.raw" ]]; then
+        mv -f "\$_kali_boot/kernel8.img.raw" "\$_kali_boot/kernel8.img"
+    else
+        rm -f "\$_kali_boot/kernel8.img.raw"
+    fi
+fi
+if [[ -f rootfs-overlay/etc/kernel/postinst.d/zz-cz-firmware-sync ]]; then
+    install -d -m 755 /etc/kernel/postinst.d
+    sed "s|/boot/firmware/|\${_kali_boot}/|g" rootfs-overlay/etc/kernel/postinst.d/zz-cz-firmware-sync > /etc/kernel/postinst.d/zz-cz-firmware-sync
+    chmod 755 /etc/kernel/postinst.d/zz-cz-firmware-sync
+fi
+if [[ -f "\$_kali_boot/initramfs8" ]] && command -v update-initramfs >/dev/null 2>&1; then
+    _ird_sz="\$(stat -c '%s' "\$_kali_boot/initramfs8" 2>/dev/null || echo 0)"
+    if (( _ird_sz > 12582912 )); then
+        echo "[*] Rebuilding slim initramfs8 for \$(uname -r) into \$_kali_boot/initramfs8 ..."
+        update-initramfs -u -k "\$(uname -r)" >/dev/null
+        [[ -f "/boot/initrd.img-\$(uname -r)" ]] && cp -f "/boot/initrd.img-\$(uname -r)" "\$_kali_boot/initramfs8"
+    fi
 fi
 
 # 6. Seed kali user directories, BadUSB .duck & IR .ir files, launcher layout & splash
@@ -534,9 +562,10 @@ if [[ -d /usr/share/APPLaunch ]]; then
         /etc/systemd/user/APPLaunch.service.d/wait-for-udev.conf
     python3 gen-kali-splash.py \
         --emblem /usr/share/czctl/assets/emblem-kali.png \
-        --bmp "\$_kali_boot/splash.bmp"
+        --bmp /usr/share/czctl/assets/splash.bmp
+    install -m 644 /usr/share/czctl/assets/splash.bmp "\$_kali_boot/splash.bmp" 2>/dev/null || true
     if [[ "\$_kali_boot" != "/boot/firmware" && -f /boot/firmware/splash.bmp ]]; then
-        install -m 644 "\$_kali_boot/splash.bmp" /boot/firmware/splash.bmp 2>/dev/null || true
+        install -m 644 /usr/share/czctl/assets/splash.bmp /boot/firmware/splash.bmp 2>/dev/null || true
     fi
 fi
 
@@ -648,26 +677,41 @@ if [[ ! -f /etc/default/cz-cap-uart ]]; then
         printf '# CardputerZero 14-pin Cap UART (/dev/ttyS0 for LoRa/GNSS GPS): on | off\nCAP_UART_MODE=off\n' > /etc/default/cz-cap-uart
     fi
 fi
-if [[ -f /boot/firmware/config.txt && -w /boot/firmware/config.txt ]]; then
-    sed -i '/^arm_boost=1$/d' /boot/firmware/config.txt
-    if ! grep -qxF 'dtparam=act_led_trigger=mmc0' /boot/firmware/config.txt; then
-        sed -i '/^dtparam=audio=off$/a dtparam=act_led_trigger=mmc0' /boot/firmware/config.txt
+for _bcfg in /boot/firmware/config.txt /boot/firmware/config.kali.txt /boot/firmware/kali/config.txt; do
+    [[ -f "\$_bcfg" && -w "\$_bcfg" ]] || continue
+    sed -i '/^arm_boost=1$/d' "\$_bcfg"
+    if ! grep -qxF 'dtparam=act_led_trigger=mmc0' "\$_bcfg"; then
+        sed -i '/^dtparam=audio=off$/a dtparam=act_led_trigger=mmc0' "\$_bcfg"
     fi
-    sed -i '/^arm_freq_min=/d' /boot/firmware/config.txt
-    for kv in "enable_tvout=0" "initial_turbo=15" "arm_freq=1000" \
+    sed -i '/^arm_freq_min=/d' "\$_bcfg"
+    for kv in "auto_initramfs=0" "display_auto_detect=0" "ignore_lcd=1" "force_eeprom_read=0" "disable_splash=1" \
+              "enable_tvout=0" "boot_delay=0" "disable_poe_fan=1" "initial_turbo=20" "arm_freq=1000" \
               "gpu_freq_min=150" "sdram_freq_min=250" "over_voltage_min=-2"; do
         k="\${kv%%=*}"
-        if grep -qE "^\${k}=" /boot/firmware/config.txt; then
-            sed -i "s|^\${k}=.*|\${kv}|" /boot/firmware/config.txt
+        if grep -qE "^\${k}=" "\$_bcfg"; then
+            sed -i "s|^\${k}=.*|\${kv}|" "\$_bcfg"
         else
-            sed -i "/^disable_overscan=1$/a \${kv}" /boot/firmware/config.txt
+            sed -i "/^disable_overscan=1$/a \${kv}" "\$_bcfg"
         fi
     done
+done
+if [[ -f /boot/firmware/config.txt && -w /boot/firmware/config.txt ]]; then
     if grep -q '^CAP_UART_MODE=.*on' /etc/default/cz-cap-uart 2>/dev/null; then
         /usr/bin/cz-cap-uart on >/dev/null 2>&1 || true
     else
         /usr/bin/cz-cap-uart off >/dev/null 2>&1 || true
     fi
+fi
+if [[ -f "\$_kali_boot/cmdline.txt" && -w "\$_kali_boot/cmdline.txt" ]]; then
+    _cmd_line="\$(tr -d '\r\n' < "\$_kali_boot/cmdline.txt")"
+    _cmd_changed=0
+    for _ctok in "loglevel=3" "logo.nologo" "vt.global_cursor_default=0"; do
+        if [[ " \$_cmd_line " != *" \$_ctok "* ]]; then
+            _cmd_line="\$_cmd_line \$_ctok"
+            _cmd_changed=1
+        fi
+    done
+    (( _cmd_changed )) && printf '%s\n' "\$_cmd_line" > "\$_kali_boot/cmdline.txt"
 fi
 [[ -w /sys/class/leds/ACT/trigger ]] && echo mmc0 > /sys/class/leds/ACT/trigger 2>/dev/null || true
 

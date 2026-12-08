@@ -11,24 +11,29 @@ dtparam=audio=off
 # Blink CM0 green ACT LED only on SD card I/O instead of solid-on (actpwr)
 dtparam=act_led_trigger=mmc0
 
-# Sony IMX219 8MP CSI Camera (explicit overlay rather than firmware auto-probe)
+# Sony IMX219 8MP CSI Camera (explicit overlay; skip CSI, MIPI-DSI, and I2C0 HAT EEPROM auto-probes)
 camera_auto_detect=0
 dtoverlay=imx219
-display_auto_detect=1
+display_auto_detect=0
+ignore_lcd=1
+force_eeprom_read=0
+disable_splash=1
 
-# 64-bit kernel + initramfs + VC4 KMS (64MiB CMA tuned for 512MB LPDDR2 RAM)
+# 64-bit uncompressed kernel + direct PARTUUID root mount + VC4 KMS (64MiB CMA tuned for 512MB LPDDR2 RAM)
 arm_64bit=1
-auto_initramfs=1
+auto_initramfs=0
 dtoverlay=vc4-kms-v3d,cma-64
 max_framebuffers=2
 disable_fw_kms_setup=1
 disable_overscan=1
 enable_tvout=0
+boot_delay=0
+disable_poe_fan=1
 
 # RP3A0 (CM0) dynamic idle DVFS floors:
 # - Full 1000 MHz @ 1.2563V turbo on load; 600 MHz ARM / 150 MHz VPU @ 1.2000V at idle
 # - Shorten RPi boot turbo lock from 60s default to 15s so idle voltage drops right after boot
-initial_turbo=15
+initial_turbo=20
 arm_freq=1000
 core_freq_min=150
 gpu_freq_min=150

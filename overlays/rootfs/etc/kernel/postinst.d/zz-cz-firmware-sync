@@ -7,6 +7,11 @@ if [ -n "$img" ] && [ -f "$img" ] && [ "$img" != "/boot/vmlinuz-$ver" ]; then
     cmp -s "$img" "/boot/vmlinuz-$ver" 2>/dev/null || cp -f "$img" "/boot/vmlinuz-$ver"
 fi
 if [ -f "/boot/vmlinuz-$ver" ] && [ -f /boot/firmware/config.txt ] && [ -w /boot/firmware ]; then
-    cmp -s "/boot/vmlinuz-$ver" /boot/firmware/kernel8.img 2>/dev/null || cp -f "/boot/vmlinuz-$ver" /boot/firmware/kernel8.img
+    if gzip -dc "/boot/vmlinuz-$ver" > /boot/firmware/kernel8.img.tmp 2>/dev/null; then
+        mv -f /boot/firmware/kernel8.img.tmp /boot/firmware/kernel8.img
+    else
+        rm -f /boot/firmware/kernel8.img.tmp
+        cmp -s "/boot/vmlinuz-$ver" /boot/firmware/kernel8.img 2>/dev/null || cp -f "/boot/vmlinuz-$ver" /boot/firmware/kernel8.img
+    fi
 fi
 exit 0

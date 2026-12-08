@@ -1,6 +1,6 @@
 [Unit]
 Description=Kali Cyberdeck Wayland Desktop (sway) on CardputerZero
-After=systemd-udev-settle.service seatd.service NetworkManager.service
+After=systemd-udevd.service seatd.service NetworkManager.service
 Wants=seatd.service
 ConditionPathExists=/usr/bin/sway
 

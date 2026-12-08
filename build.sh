@@ -457,6 +457,13 @@ stage_kernel() {
         install -m 644 "$CACHE_DIR/pigen/kernel.pref" "$MNT_ROOT/etc/apt/preferences.d/cardputerzero-kernel"
 
         install -m 644 "$SCRIPT_DIR/overlays/rootfs/etc/kernel-img.conf" "$MNT_ROOT/etc/kernel-img.conf"
+        install -d -m 755 "$MNT_ROOT/etc/initramfs-tools/conf.d" "$MNT_ROOT/etc/initramfs-tools/hooks"
+        install -m 644 "$SCRIPT_DIR/overlays/rootfs/etc/initramfs-tools/conf.d/cz-slim.conf" \
+            "$MNT_ROOT/etc/initramfs-tools/conf.d/cz-slim.conf"
+        install -m 644 "$SCRIPT_DIR/overlays/rootfs/etc/initramfs-tools/modules" \
+            "$MNT_ROOT/etc/initramfs-tools/modules"
+        install -m 755 "$SCRIPT_DIR/overlays/rootfs/etc/initramfs-tools/hooks/zz-cz-slim" \
+            "$MNT_ROOT/etc/initramfs-tools/hooks/zz-cz-slim"
 
         run_chroot <<'CHROOT'
 export APT_LISTCHANGES_FRONTEND=none
@@ -477,8 +484,8 @@ if [ -d /usr/lib/raspi-firmware ]; then
     rm -f /boot/firmware/kernel_2712.img /boot/firmware/initramfs_2712
 fi
 
-# Populate kernel8.img, initramfs8, all Broadcom DTBs (incl. bcm2710-rpi-cm0.dtb) & overlays
-cp -f "/boot/vmlinuz-$KVER" /boot/firmware/kernel8.img
+# Populate uncompressed kernel8.img (skips 2.5s of 250 MHz VideoCore VPU gunzip), initramfs8 fallback, DTBs & overlays
+gzip -dc "/boot/vmlinuz-$KVER" > /boot/firmware/kernel8.img 2>/dev/null || cp -f "/boot/vmlinuz-$KVER" /boot/firmware/kernel8.img
 cp -f /usr/lib/modules/"$KVER"/dtb/broadcom/*.dtb /boot/firmware/
 mkdir -p /boot/firmware/overlays
 cp -f /usr/lib/modules/"$KVER"/dtb/overlays/*.dtbo /boot/firmware/overlays/
@@ -644,11 +651,12 @@ stage_drivers() {
     install -m 644 "$SCRIPT_DIR/overlays/rootfs/etc/modules-load.d/cardputerzero.conf" \
         "$MNT_ROOT/etc/modules-load.d/cardputerzero.conf"
 
-    # Ensure fb_load splash service is linked into sysinit.target.wants and loads Kali splash.bmp
+    # Install fb_load Kali splash override without enabling fb_load.service at boot
+    # (early sysinit.target czctl.service paints the live panel directly with zero DRM handoff delay)
     if [[ -f "$MNT_ROOT/etc/systemd/system/fb_load.service" ]]; then
         install -d "$MNT_ROOT/etc/systemd/system/sysinit.target.wants" \
                    "$MNT_ROOT/etc/systemd/system/fb_load.service.d"
-        ln -sfn ../fb_load.service "$MNT_ROOT/etc/systemd/system/sysinit.target.wants/fb_load.service"
+        rm -f "$MNT_ROOT/etc/systemd/system/sysinit.target.wants/fb_load.service"
         install -m 644 "$SCRIPT_DIR/overlays/rootfs/etc/systemd/system/fb_load.service.d/kali-splash.conf" \
             "$MNT_ROOT/etc/systemd/system/fb_load.service.d/kali-splash.conf"
     fi
@@ -1353,8 +1361,11 @@ CZ_BUILD_DATE="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
 CZ_IMAGE_EPOCH="1"
 CZ_KERNEL_ABI="${LOCKED_KVER:-6.18.39+rpt-rpi-v8}"
 EOF
+    install -d -m 755 "$MNT_ROOT/etc/systemd/system/sysinit.target.wants"
     rm -f "$MNT_ROOT/home/kali/.config/systemd/user/default.target.wants/APPLaunch.service" \
-          "$MNT_ROOT/etc/systemd/user/default.target.wants/APPLaunch.service"
+          "$MNT_ROOT/etc/systemd/user/default.target.wants/APPLaunch.service" \
+          "$MNT_ROOT/etc/systemd/system/sysinit.target.wants/fb_load.service"
+    ln -sfn /etc/systemd/system/czctl.service "$MNT_ROOT/etc/systemd/system/sysinit.target.wants/czctl.service"
     ln -sfn /etc/systemd/system/czctl.service "$MNT_ROOT/etc/systemd/system/multi-user.target.wants/czctl.service"
     ln -sfn /etc/systemd/system/czctl.service "$MNT_ROOT/etc/systemd/system/graphical.target.wants/czctl.service"
 
@@ -1379,6 +1390,8 @@ stage_boot() {
         --emblem "$SCRIPT_DIR/overlays/rootfs/usr/share/czctl/assets/emblem-kali.png" \
         --bmp "$MNT_BOOT/splash.bmp"
     chmod 644 "$MNT_BOOT/splash.bmp"
+    install -d -m 755 "$MNT_ROOT/usr/share/czctl/assets"
+    install -m 644 "$MNT_BOOT/splash.bmp" "$MNT_ROOT/usr/share/czctl/assets/splash.bmp"
 
     # Ensure fb_load.service renders /boot/firmware/splash.bmp onto /dev/dri/cardputer-zero-internal
     install -d "$MNT_ROOT/etc/systemd/system/fb_load.service.d"
@@ -1392,7 +1405,7 @@ stage_boot() {
     # - NO console=serial0,115200 / console=ttyS0: keeps /dev/ttyS0 free for the LoRa+GNSS Cap
     # - fbcon=map:99: keeps kernel fbcon off /dev/fb_lcd so czctl / APPLaunch owns LCD cleanly
     cat > "$MNT_BOOT/cmdline.txt" <<EOF
-console=tty1 root=PARTUUID=${root_puuid} rootfstype=ext4 fsck.repair=yes rootwait quiet fbcon=map:99 consoleblank=0 modules-load=dwc2 cfg80211.ieee80211_regdom=${WIFI_REGDOM}
+console=tty1 root=PARTUUID=${root_puuid} rootfstype=ext4 fsck.repair=yes rootwait quiet loglevel=3 logo.nologo vt.global_cursor_default=0 fbcon=map:99 consoleblank=0 modules-load=dwc2 cfg80211.ieee80211_regdom=${WIFI_REGDOM}
 EOF
 
     for f in config.txt cmdline.txt; do
@@ -1706,8 +1719,9 @@ CHROOT
 
     # Boot config.txt & cmdline.txt
     for line in "dtparam=i2c_arm=on" "dtparam=i2s=on" "dtparam=spi=on" "dtparam=audio=off" \
-                "dtparam=act_led_trigger=mmc0" \
-                "enable_tvout=0" "initial_turbo=15" "core_freq_min=150" "over_voltage_min=-2" \
+                "dtparam=act_led_trigger=mmc0" "auto_initramfs=0" \
+                "display_auto_detect=0" "ignore_lcd=1" "force_eeprom_read=0" "disable_splash=1" \
+                "enable_tvout=0" "boot_delay=0" "disable_poe_fan=1" "initial_turbo=20" "core_freq_min=150" "over_voltage_min=-2" \
                 "dtoverlay=imx219" "dtoverlay=vc4-kms-v3d,cma-64" "enable_uart=0" "dtoverlay=dwc2" \
                 "dtoverlay=cardputerzero-v5-overlay" "dtoverlay=bq27220_v5" "dtoverlay=bmi270_bmm150_overlay" \
                 "dtoverlay=gpio-ir,gpio_pin=13,gpio_pull=up" "dtoverlay=gpio-ir-tx,gpio_pin=12"; do
@@ -1851,7 +1865,7 @@ CHROOT
     local m5_splash_sha=""
     [[ -f "$CACHE_DIR/pigen/splash.bmp" ]] && m5_splash_sha="$(sha256sum "$CACHE_DIR/pigen/splash.bmp" | awk '{print $1}')"
     vcheck "[[ \"\$(stat -c '%s' '$MNT_BOOT/splash.bmp')\" == '108866' ]] && [[ \"\$(sha256sum '$MNT_BOOT/splash.bmp' | awk '{print \$1}')\" != '$m5_splash_sha' ]]" "Kali splash.bmp invalid"
-    vcheck "grep -q '/boot/firmware/splash.bmp /dev/dri/cardputer-zero-internal' '$MNT_ROOT/etc/systemd/system/fb_load.service.d/kali-splash.conf'" "fb_load.service missing Kali splash override"
+    vcheck "grep -q '/usr/share/czctl/assets/splash.bmp /dev/dri/cardputer-zero-internal' '$MNT_ROOT/etc/systemd/system/fb_load.service.d/kali-splash.conf' && [[ -f '$MNT_ROOT/usr/share/czctl/assets/splash.bmp' ]]" "fb_load.service missing Kali splash override"
     vcheck "[[ -f '$MNT_ROOT/usr/share/APPLaunch/share/images/logo_lcd.png' && ! -e '$MNT_ROOT/usr/lib/cz-kali/logo_lcd.png.m5' ]]" "Stock APPLaunch logo_lcd.png missing or still diverted"
     vcheck "[[ ! -e '$MNT_ROOT/usr/sbin/policy-rc.d' ]]" "policy-rc.d left behind in rootfs"
 

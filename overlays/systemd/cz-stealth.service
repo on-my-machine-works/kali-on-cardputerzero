@@ -1,7 +1,7 @@
 [Unit]
 Description=CardputerZero Hostile-Network Stealth Firewall & MAC Privacy
 DefaultDependencies=no
-After=systemd-sysctl.service
+After=systemd-remount-fs.service systemd-sysctl.service
 Before=network-pre.target NetworkManager.service
 Wants=network-pre.target
 
