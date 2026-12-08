@@ -2,7 +2,7 @@
   "app_name": "Kali Cyberdeck",
   "package_name": "kali-cyberdeck-installer",
   "bin_name": "kali-cyberdeck-installer",
-  "version": "0.1.13",
+  "version": "0.1.14",
   "description": "Install Kali Linux Cyberdeck Edition (Dual-Boot or Full Replace) with no PC",
 
   "store": {

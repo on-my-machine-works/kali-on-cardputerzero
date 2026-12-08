@@ -40,6 +40,7 @@ sudo apt install ./kali-cyberdeck-installer-arm64.deb
 - **Easy switching between systems**:
   - **From Kali**: Open **`Menu -> Apps -> System -> Boot Stock OS`** (or run `sudo cz-boot-stock`).
   - **From Stock OS**: Open **`Kali Cyberdeck`** and press **`[7] BOOT`**.
+  - The CardputerZero remembers the OS that you shut down from across power-offs and reboots until you switch.
 - **Remove Kali anytime**: Pick **`Remove Kali & Reclaim SD`** inside the app on Stock OS to delete Kali and give 100% of your SD card space back to Stock OS right away without rebooting.
 
 ### 2. Full Replace (`Kali Only`) — *Works on 16 GB+ microSD cards*
@@ -58,7 +59,7 @@ Copy `kali-cardputerzero-arm64.img.xz` into `~/Downloads` or onto a USB drive (`
 | **`F` / `X`** *(or Up/Down)* | Move up / down |
 | **`Z` / `C`** *(or Left/Right)* | Change how much SD space each OS gets (`-1 GB` / `+1 GB`) |
 | **`4` `5` `6` `7` `8`** | Bottom screen buttons (`CHECK`, `SOURCE`, `SPLIT`, `NEXT`/`INSTALL`, `EXIT`) |
-| **`H`** | Open Help & About |
+| **`H` / `Fn+H`** | Open Help & About |
 | **`Enter` / `Esc`** | Select / Go back (hold `Esc` for 2 seconds to exit from any screen) |
 
 ---
