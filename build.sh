@@ -747,6 +747,7 @@ eatmydata apt-get install -y --no-install-recommends \
     python-is-python3 \
     python3-gi \
     gir1.2-gtk-3.0 \
+    python3-pil \
     python3-spidev \
     python3-smbus2 \
     python3-libgpiod \
@@ -791,6 +792,7 @@ eatmydata apt-get install -y --no-install-recommends \
     libjpeg62-turbo \
     gpsd \
     gpsd-tools \
+    python3-gps \
     kali-tweaks \
     tealdeer \
     python3-requests \
@@ -937,6 +939,10 @@ locale-gen en_US.UTF-8
 update-locale LANG=en_US.UTF-8
 update-alternatives --set regulatory.db /lib/firmware/regulatory.db-upstream 2>/dev/null || true
 update-alternatives --set x-terminal-emulator /usr/bin/foot 2>/dev/null || true
+if [ -x /usr/bin/netsurf-gtk ]; then
+    update-alternatives --install /usr/bin/x-www-browser x-www-browser /usr/bin/netsurf-gtk 50 2>/dev/null || true
+    update-alternatives --install /usr/bin/gnome-www-browser gnome-www-browser /usr/bin/netsurf-gtk 50 2>/dev/null || true
+fi
 
 # Do not let dnsmasq/hostapd/ModemManager/iio-sensor-proxy auto-start at boot (saves idle RAM & CPU/I2C/USB wakeups)
 systemctl disable dnsmasq.service hostapd.service ModemManager.service iio-sensor-proxy.service 2>/dev/null || true
@@ -1234,10 +1240,11 @@ stage_launcher() {
     for s in cz-usb-gadget cz-flipper-gadget cz-badusb cz-ui-mode cz-hw-status \
              cz-hdmi-hotplug cz-desktop-session cz-desktop-ctl cz-desktop-bar \
              cz-desktop-deps cz-tiling-tutorial gen-kali-wallpaper.py \
-             cz-stealth cz-ota cz-cap-uart cz-kali-menu cz-kali-pkgs cz-ov; do
+             cz-stealth cz-ota cz-cap-uart cz-kali-menu cz-kali-pkgs cz-ov cz-term80; do
         install -m 755 "$SCRIPT_DIR/scripts/$s" "$MNT_ROOT/usr/bin/$s"
         ln -sfn "../../bin/$s" "$MNT_ROOT/usr/local/bin/$s"
     done
+    install -m 755 "$SCRIPT_DIR/scripts/gpspipe" "$MNT_ROOT/usr/local/bin/gpspipe"
 
     cp -f "$SCRIPT_DIR/src/Makefile" \
           "$SCRIPT_DIR/src/cz_ui.h" \
@@ -1369,7 +1376,7 @@ stage_boot() {
     log "Writing /boot/firmware/config.txt, cmdline.txt & Kali Linux LCD boot splash"
 
     python3 "$SCRIPT_DIR/scripts/gen-kali-splash.py" \
-        --emblem "$MNT_ROOT/usr/share/icons/desktop-base/256x256/emblems/emblem-kali.png" \
+        --emblem "$SCRIPT_DIR/overlays/rootfs/usr/share/czctl/assets/emblem-kali.png" \
         --bmp "$MNT_BOOT/splash.bmp"
     chmod 644 "$MNT_BOOT/splash.bmp"
 
@@ -1472,8 +1479,7 @@ stage_configs() {
     fi
 
     run_chroot <<'CHROOT'
-for f in $(ls /usr/share/thumbnailers/glycin-*.thumbnailer 2>/dev/null) \
-         $(ls /usr/share/glycin-loaders/*/conf.d/glycin-svg.conf 2>/dev/null); do
+for f in $(ls /usr/share/thumbnailers/glycin-*.thumbnailer 2>/dev/null); do
     [ -e "$f" ] && dpkg-divert --rename --divert "$f.disabled" --add "$f" || true
 done
 
@@ -1696,7 +1702,7 @@ CHROOT
         vcheck "dpkg_held '$p'" "Package not installed+held: $p"
     done
     vcheck "! dpkg_installed brcmfmac-nexmon-dkms && ! dpkg_installed linux-image-rpi-2712 && [[ ! -e '$MNT_BOOT/kernel_2712.img' ]]" "Forbidden brcmfmac-nexmon-dkms or unused Pi 5 rpi-2712 kernel present"
-    vcheck "dpkg_installed gpsd-tools && ! dpkg_installed kali-themes-common && ! dpkg_installed kali-menu && ! dpkg_installed mousepad && ! dpkg_installed gpsd-clients && [[ ! -e '$MNT_ROOT/usr/bin/fb-mirror.py' && ! -e '$MNT_ROOT/usr/share/applications/fb-mirror.desktop' ]]" "Retired X11/Xfce/fb-mirror bloat still present or gpsd-tools missing"
+    vcheck "dpkg_installed gpsd-tools && dpkg_installed python3-gps && dpkg_installed python3-pil && ! dpkg_installed kali-themes-common && ! dpkg_installed kali-menu && ! dpkg_installed mousepad && ! dpkg_installed gpsd-clients && [[ -x '$MNT_ROOT/usr/bin/cz-term80' && -x '$MNT_ROOT/usr/local/bin/gpspipe' && -f '$MNT_ROOT/etc/gtk-3.0/settings.ini' && ! -e '$MNT_ROOT/usr/bin/fb-mirror.py' && ! -e '$MNT_ROOT/usr/share/applications/fb-mirror.desktop' ]]" "Retired X11/Xfce/fb-mirror bloat still present or headless shims/GTK3 dark config missing"
 
     # Boot config.txt & cmdline.txt
     for line in "dtparam=i2c_arm=on" "dtparam=i2s=on" "dtparam=spi=on" "dtparam=audio=off" \

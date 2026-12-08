@@ -10,6 +10,7 @@ Source repository: https://github.com/on-my-machine-works/kali-on-cardputerzero
 - HaxrCorp 4090 font & title glyph table: CC-BY-SA-3.0 (sahwar & Flipper Devices; https://fontstruct.com/fontstructions/show/192981/haxrcorp_4089)
 - Busy9px font & ProFont terminal bitmaps: MIT License
 - Born2bSportyV2 font: The Unlicense (Public Domain)
+- Kali Dragon boot splash emblem (/usr/share/czctl/assets/emblem-kali.png): GPL-3.0+ (Copyright 2015-2019 Offensive Security, from kali-themes; see /usr/share/common-licenses/GPL-3 and https://www.kali.org/trademark-policy/)
 
 Trademark Notice:
 Independent open-source community project; not affiliated with or endorsed by OffSec Services Limited (Kali Linux), Flipper Devices Inc. (Flipper Zero, Flipper One), M5Stack (CardputerZero), Raspberry Pi Ltd (Raspberry Pi), or Bluetooth SIG, Inc.

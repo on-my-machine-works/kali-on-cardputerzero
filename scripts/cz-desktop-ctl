@@ -24,6 +24,7 @@ load_desktop_env() {
     export WAYLAND_DISPLAY="${WAYLAND_DISPLAY:-wayland-1}"
     export GDK_BACKEND="wayland,x11"
     export QT_QPA_PLATFORM="wayland;xcb"
+    export GLYCIN_SANDBOX_MECHANISM="${GLYCIN_SANDBOX_MECHANISM:-not-sandboxed}"
 }
 
 run_as_kali() {

@@ -1,0 +1,128 @@
+#!/usr/bin/env python3
+"""Lightweight headless gpspipe fallback when X11 gpsd-clients is not installed."""
+import json
+import os
+import socket
+import sys
+import time
+
+if os.path.isfile("/usr/bin/gpspipe") and os.access("/usr/bin/gpspipe", os.X_OK):
+    os.execv("/usr/bin/gpspipe", ["/usr/bin/gpspipe", *sys.argv[1:]])
+
+
+def usage(code: int = 0) -> None:
+    out = sys.stdout if code == 0 else sys.stderr
+    out.write(
+        "Usage: gpspipe [-w | -r | -R] [-n count] [-x sec] [-o file] [-V] [server[:port[:device]]]\n"
+        "  -w         Output native gpsd JSON sentences\n"
+        "  -r         Output raw NMEA sentences\n"
+        "  -R         Output super-raw binary/NMEA data\n"
+        "  -n count   Exit after count sentences\n"
+        "  -x sec     Exit after sec seconds\n"
+        "  -o file    Write output to file\n"
+        "  -V         Print version and exit\n"
+    )
+    sys.exit(code)
+
+
+def main() -> int:
+    mode = ""
+    count = 0
+    timeout_s = 0.0
+    outfile = ""
+    target = "127.0.0.1:2947"
+
+    args = sys.argv[1:]
+    i = 0
+    while i < len(args):
+        a = args[i]
+        if a in ("-h", "--help"):
+            usage(0)
+        elif a in ("-V", "--version"):
+            print("gpspipe: 3.27.5 (cz-headless)")
+            return 0
+        elif a == "-w":
+            mode = "json"
+        elif a == "-r":
+            mode = "nmea"
+        elif a == "-R":
+            mode = "raw"
+        elif a == "-n" and i + 1 < len(args):
+            i += 1
+            count = int(args[i])
+        elif a == "-x" and i + 1 < len(args):
+            i += 1
+            timeout_s = float(args[i])
+        elif a == "-o" and i + 1 < len(args):
+            i += 1
+            outfile = args[i]
+        elif a.startswith("-"):
+            # Ignore benign formatting flags (-t, -T, -u, -p, -2, -v, -d) for script compatibility
+            pass
+        else:
+            target = a
+        i += 1
+
+    if not mode:
+        sys.stderr.write("gpspipe: must specify at least one of -w, -r, or -R\n")
+        return 1
+
+    parts = target.split(":", 2)
+    host = parts[0] or "127.0.0.1"
+    port = int(parts[1]) if len(parts) >= 2 and parts[1] else 2947
+    device = parts[2] if len(parts) == 3 and parts[2] else ""
+
+    watch: dict[str, object] = {"enable": True}
+    if mode == "json":
+        watch["json"] = True
+    elif mode == "nmea":
+        watch["nmea"] = True
+    elif mode == "raw":
+        watch["raw"] = 2
+    if device:
+        watch["device"] = device
+
+    out_fp = open(outfile, "w", encoding="utf-8", errors="replace") if outfile else sys.stdout
+    deadline = (time.monotonic() + timeout_s) if timeout_s > 0 else 0.0
+    seen = 0
+
+    try:
+        with socket.create_connection((host, port), timeout=5.0) as sock:
+            sock.sendall(f"?WATCH={json.dumps(watch)};\n".encode("ascii"))
+            sock.settimeout(1.0)
+            buf = b""
+            while True:
+                if deadline and time.monotonic() >= deadline:
+                    break
+                try:
+                    chunk = sock.recv(4096)
+                except socket.timeout:
+                    continue
+                if not chunk:
+                    break
+                buf += chunk
+                while b"\n" in buf:
+                    line_b, buf = buf.split(b"\n", 1)
+                    line = line_b.decode("utf-8", errors="replace").rstrip("\r")
+                    if not line:
+                        continue
+                    if mode == "nmea" and line.startswith("{"):
+                        continue
+                    out_fp.write(line + "\n")
+                    out_fp.flush()
+                    seen += 1
+                    if count > 0 and seen >= count:
+                        return 0
+    except KeyboardInterrupt:
+        return 0
+    except OSError as exc:
+        sys.stderr.write(f"gpspipe: could not connect to {host}:{port}: {exc}\n")
+        return 1
+    finally:
+        if outfile and out_fp is not sys.stdout:
+            out_fp.close()
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

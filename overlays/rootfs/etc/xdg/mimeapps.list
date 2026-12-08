@@ -1,0 +1,5 @@
+[Default Applications]
+text/html=netsurf-gtk.desktop
+application/xhtml+xml=netsurf-gtk.desktop
+x-scheme-handler/http=netsurf-gtk.desktop
+x-scheme-handler/https=netsurf-gtk.desktop

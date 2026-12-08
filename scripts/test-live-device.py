@@ -339,7 +339,16 @@ def stage_binaries() -> None:
         f"rpicam CLI check failed:\n{rpicam_ldd}",
     )
 
-    fhs_bins = ("cz-ota", "cz-stealth", "cz-hdmi-hotplug", "cz-ov")
+    fhs_bins = ("cz-ota", "cz-stealth", "cz-hdmi-hotplug", "cz-ov", "cz-term80")
+    kali_boot = "/boot/firmware"
+    for cfg_p in ("/boot/firmware/config.txt", "/boot/firmware/config.kali.txt"):
+        if os.path.isdir("/boot/firmware/kali") and os.path.isfile(cfg_p):
+            try:
+                if any(ln.strip() == "os_prefix=kali/" for ln in open(cfg_p, encoding="utf-8", errors="ignore")):
+                    kali_boot = "/boot/firmware/kali"
+                    break
+            except OSError:
+                pass
     fhs_ok = (
         all(
             os.path.isfile(f"/usr/bin/{b}")
@@ -348,18 +357,19 @@ def stage_binaries() -> None:
             and os.readlink(f"/usr/local/bin/{b}") == f"../../bin/{b}"
             for b in fhs_bins
         )
+        and os.path.isfile("/usr/local/bin/gpspipe")
+        and os.access("/usr/local/bin/gpspipe", os.X_OK)
         and not os.path.lexists("/usr/bin/cz-sysmon")
         and not os.path.lexists("/usr/local/bin/cz-sysmon")
-        and not os.path.lexists("/usr/bin/cz-term80")
-        and not os.path.lexists("/usr/local/bin/cz-term80")
         and not os.path.lexists("/usr/bin/fb-mirror.py")
         and not os.path.lexists("/usr/share/applications/fb-mirror.desktop")
-        and not os.path.lexists("/boot/firmware/kernel_2712.img")
+        and not os.path.lexists(f"{kali_boot}/kernel_2712.img")
+        and not os.path.lexists(f"{kali_boot}/initramfs_2712")
     )
     check(
         st,
         fhs_ok,
-        "FHS /usr/bin binaries, relative /usr/local/bin symlinks, and retired cz-sysmon/cz-term80/fb-mirror/kernel_2712 verified",
+        f"FHS /usr/bin binaries, /usr/local/bin shims (cz-term80, gpspipe), and retired fb-mirror/kernel_2712 ({kali_boot}) verified",
     )
 
     retired_pkgs = (
@@ -375,13 +385,18 @@ def stage_binaries() -> None:
     ]
     kept_ok = (
         sh("dpkg-query -W -f='${Status}' gpsd-tools").stdout.strip() == "install ok installed"
-        and sh("python3 -c 'import gi; gi.require_version(\"Gtk\", \"3.0\"); from gi.repository import Gtk'").returncode == 0
+        and sh("python3 -c 'import gps; from PIL import Image; import gi; gi.require_version(\"Gtk\", \"3.0\"); from gi.repository import Gtk'").returncode == 0
+        and sh("/usr/local/bin/gpspipe -V").returncode == 0
+        and os.path.isfile("/etc/gtk-3.0/settings.ini")
+        and "gtk-application-prefer-dark-theme=1" in open("/etc/gtk-3.0/settings.ini", encoding="utf-8", errors="ignore").read()
+        and bool(glob.glob("/usr/share/glycin-loaders/*/conf.d/glycin-svg.conf"))
+        and os.path.lexists("/usr/bin/x-www-browser")
     )
     check(
         st,
         not still_present and kept_ok,
-        "Retired Xfce/X11/Pi5 bloat packages purged while gpsd-tools & Sway GTK3 tutorial deps intact",
-        f"Bloat check failed: still_present={still_present}, kept_ok={kept_ok}",
+        "Retired bloat purged while gpsd-tools, python3-gps, Pillow, GTK3 Adwaita:dark + SVG loader & x-www-browser intact",
+        f"Bloat/compat check failed: still_present={still_present}, kept_ok={kept_ok}",
     )
 
 

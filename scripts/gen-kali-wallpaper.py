@@ -155,6 +155,66 @@ def write_cairo_wallpaper(path: str, w: int = 1280, h: int = 720) -> bool:
     return True
 
 
+def write_pillow_wallpaper(path: str, w: int = 1280, h: int = 720) -> bool:
+    try:
+        from PIL import Image, ImageDraw, ImageFont
+    except ImportError:
+        return False
+
+    img = Image.new("RGB", (w, h), (11, 15, 23))
+    draw = ImageDraw.Draw(img, "RGBA")
+
+    # Vertical gradient + blueprint grid
+    for y in range(h):
+        t = y / max(h - 1, 1)
+        r = int(10 + 4 * (1.0 - abs(2.0 * t - 1.0)))
+        g = int(14 + 7 * (1.0 - abs(2.0 * t - 1.0)))
+        b = int(23 + 12 * (1.0 - abs(2.0 * t - 1.0)))
+        draw.line([(0, y), (w - 1, y)], fill=(r, g, b, 255))
+    for x in range(0, w, 40):
+        draw.line([(x, 0), (x, h - 1)], fill=(56, 92, 148, 24))
+    for y in range(0, h, 40):
+        draw.line([(0, y), (w - 1, y)], fill=(56, 92, 148, 24))
+
+    bold_p = "/usr/share/fonts/truetype/dejavu/DejaVuSansMono-Bold.ttf"
+    reg_p = "/usr/share/fonts/truetype/dejavu/DejaVuSansMono.ttf"
+    f_title = ImageFont.truetype(bold_p, 26) if os.path.isfile(bold_p) else ImageFont.load_default()
+    f_sub = ImageFont.truetype(reg_p, 14) if os.path.isfile(reg_p) else ImageFont.load_default()
+    f_hdr = ImageFont.truetype(bold_p, 13) if os.path.isfile(bold_p) else ImageFont.load_default()
+    f_row = ImageFont.truetype(reg_p, 12) if os.path.isfile(reg_p) else ImageFont.load_default()
+
+    draw.text((56, h - 120), "KALI LINUX // CYBERDECK EDITION", fill=(79, 161, 255, 220), font=f_title)
+    draw.text(
+        (56, h - 84),
+        "M5Stack CardputerZero  •  Sway Wayland Desktop  •  Use 1.9\" Quick Panel or Keyboard",
+        fill=(158, 181, 214, 185),
+        font=f_sub,
+    )
+
+    cw, ch = 430, 214
+    cx, cy = w - cw - 36, h - ch - 36
+    draw.rectangle([cx, cy, cx + cw, cy + ch], fill=(14, 21, 34, 225), outline=(54, 123, 240, 170), width=2)
+    draw.text((cx + 16, cy + 14), "QUICK SHORTCUTS  (Cardputer Opt = Alt)", fill=(125, 240, 220, 242), font=f_hdr)
+
+    rows = [
+        ("Opt + Enter", "Open Terminal (foot)"),
+        ("Opt + Space", "App Launcher (fuzzel)"),
+        ("Fn + H / Opt + /", "Interactive Tiling Guide"),
+        ("Opt + Arrows", "Switch Window Focus"),
+        ("Opt + T / E", "Tabbed / Split Layout"),
+        ("Opt + 1..5", "Switch Workspace 1..5"),
+        ("Opt + Shift + Q", "Close Focused Window"),
+    ]
+    ry = cy + 38
+    for key, desc in rows:
+        draw.text((cx + 16, ry), key, fill=(99, 166, 255, 242), font=f_row)
+        draw.text((cx + 166, ry), desc, fill=(214, 224, 240, 225), font=f_row)
+        ry += 22
+
+    img.save(path, format="PNG", optimize=True)
+    return True
+
+
 def write_fallback_png(path: str, w: int = 640, h: int = 360) -> None:
     raw = bytearray()
     for y in range(h):
@@ -180,7 +240,7 @@ def main() -> None:
     sp = sys.argv[2] if len(sys.argv) > 2 else STARTPAGE_OUT
     os.makedirs(os.path.dirname(wp), exist_ok=True)
     os.makedirs(os.path.dirname(sp), exist_ok=True)
-    if not write_cairo_wallpaper(wp):
+    if not write_cairo_wallpaper(wp) and not write_pillow_wallpaper(wp):
         write_fallback_png(wp)
     with open(sp, "w", encoding="utf-8") as f:
         f.write(STARTPAGE_HTML)

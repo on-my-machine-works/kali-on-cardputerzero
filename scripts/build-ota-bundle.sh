@@ -167,6 +167,7 @@ mkdir -p "$PAYLOAD/usr/bin" \
          "$PAYLOAD/usr/local/bin" \
          "$PAYLOAD/usr/lib/cz-kali" \
          "$PAYLOAD/usr/lib/cz-unleashed" \
+         "$PAYLOAD/usr/share/doc/czctl" \
          "$PAYLOAD/usr/share/doc/cz-unleashed" \
          "$PAYLOAD/usr/share/applications" \
          "$PAYLOAD/usr/share/czctl/assets" \
@@ -215,10 +216,11 @@ install -m 440 "$REPO_ROOT/overlays/etc/sudoers.d/czctl-helpers" "$PAYLOAD/etc/s
 for s in cz-kali-menu cz-kali-pkgs cz-usb-gadget cz-flipper-gadget cz-badusb \
          cz-ui-mode cz-hw-status cz-hdmi-hotplug cz-desktop-session cz-desktop-ctl \
          cz-desktop-bar cz-desktop-deps cz-tiling-tutorial gen-kali-wallpaper.py \
-         cz-stealth cz-ota cz-cap-uart cz-ov; do
+         cz-stealth cz-ota cz-cap-uart cz-ov cz-term80; do
     install -m 755 "$REPO_ROOT/scripts/$s" "$PAYLOAD/usr/bin/$s"
     ln -sfn "../../bin/$s" "$PAYLOAD/usr/local/bin/$s"
 done
+install -m 755 "$REPO_ROOT/scripts/gpspipe" "$PAYLOAD/usr/local/bin/gpspipe"
 
 mkdir -p "$REPO_ROOT/cache/tools" "$PAYLOAD/var/cache/tealdeer"
 python3 "$REPO_ROOT/scripts/fetch-tldr-cache.py" "$REPO_ROOT/cache/tools/tldr-pages-linux.tar.xz"
@@ -233,6 +235,10 @@ install -m 644 "$REPO_ROOT/overlays/desktop/foot.ini" "$PAYLOAD/etc/czctl/deskto
 install -m 644 "$REPO_ROOT/overlays/desktop/fuzzel.ini" "$PAYLOAD/etc/czctl/desktop/fuzzel.ini"
 install -m 644 "$REPO_ROOT/overlays/desktop/earlyoom.default" "$PAYLOAD/etc/default/earlyoom"
 install -m 644 "$REPO_ROOT/overlays/desktop/cz-tiling-tutorial.desktop" "$PAYLOAD/usr/share/applications/cz-tiling-tutorial.desktop"
+install -m 644 "$REPO_ROOT/overlays/rootfs/usr/share/czctl/assets/emblem-kali.png" \
+    "$PAYLOAD/usr/share/czctl/assets/emblem-kali.png"
+install -m 644 "$REPO_ROOT/overlays/rootfs/usr/share/doc/czctl/copyright" \
+    "$PAYLOAD/usr/share/doc/czctl/copyright"
 python3 "$REPO_ROOT/scripts/gen-kali-wallpaper.py" \
     "$PAYLOAD/usr/share/czctl/assets/kali-sway-wallpaper.png" \
     "$PAYLOAD/usr/share/czctl/assets/startpage.html"
@@ -488,14 +494,34 @@ rm -f /usr/bin/flipctl-sysmon /usr/bin/flipctl-recorder /usr/bin/flipctl-radio \
       /usr/bin/flipctl-disk-bench /usr/bin/flipctl-bt-hid \
       /usr/bin/cz-boot-menu /usr/bin/flipper-boot-menu \
       /usr/bin/cz-sysmon /usr/local/bin/cz-sysmon \
-      /usr/bin/cz-term80 /usr/local/bin/cz-term80 \
       /usr/bin/fb-mirror.py /usr/share/applications/fb-mirror.desktop \
-      /boot/firmware/kernel_2712.img /boot/firmware/initramfs_2712 \
       /usr/local/bin/cz-wifiscan /usr/local/bin/cz-lanscan \
       /usr/local/bin/cz-pktsniff /usr/local/bin/cz-usbgadget \
       /usr/share/czctl/apps/*.fap.sh \
       /usr/share/czctl/apps/Network/cz-*-aarch64.fap.AppImage \
       /usr/share/czctl/apps/Tools/cz-*-aarch64.fap.AppImage
+
+# Clean unused Pi 5 BCM2712 kernel only from Kali's own boot directory (never Stock OS root on dual-boot)
+_kali_boot="/boot/firmware"
+if [[ -d /boot/firmware/kali ]] && grep -q '^os_prefix=kali/' /boot/firmware/config.txt /boot/firmware/config.kali.txt 2>/dev/null; then
+    _kali_boot="/boot/firmware/kali"
+fi
+rm -f "$_kali_boot/kernel_2712.img" "$_kali_boot/initramfs_2712"
+
+# Restore glycin SVG loader for Adwaita GTK3 icons & register netsurf-gtk default browser
+for _gsvg in /usr/share/glycin-loaders/*/conf.d/glycin-svg.conf.disabled; do
+    [[ -e "$_gsvg" ]] || continue
+    _orig_gsvg="${_gsvg%.disabled}"
+    if dpkg-divert --list "$_orig_gsvg" 2>/dev/null | grep -qF "$_orig_gsvg"; then
+        dpkg-divert --rename --remove "$_orig_gsvg" >/dev/null 2>&1 || true
+    elif [[ ! -e "$_orig_gsvg" ]]; then
+        mv -f "$_gsvg" "$_orig_gsvg" 2>/dev/null || true
+    fi
+done
+if [[ -x /usr/bin/netsurf-gtk ]]; then
+    update-alternatives --install /usr/bin/x-www-browser x-www-browser /usr/bin/netsurf-gtk 50 >/dev/null 2>&1 || true
+    update-alternatives --install /usr/bin/gnome-www-browser gnome-www-browser /usr/bin/netsurf-gtk 50 >/dev/null 2>&1 || true
+fi
 if [[ -f /home/kali/Apps/boot-stock-os.fap.sh ]]; then
     mkdir -p /home/kali/Apps/System
     mv -f /home/kali/Apps/boot-stock-os.fap.sh /home/kali/Apps/System/boot-stock-os.fap.sh
@@ -641,10 +667,14 @@ fi
 cat > /run/cz-ota-slim.sh <<'SLIMEOF'
 #!/usr/bin/env bash
 set -euo pipefail
+_kali_boot="/boot/firmware"
+if [[ -d /boot/firmware/kali ]] && grep -q '^os_prefix=kali/' /boot/firmware/config.txt /boot/firmware/config.kali.txt 2>/dev/null; then
+    _kali_boot="/boot/firmware/kali"
+fi
 rm -f /usr/bin/fb-mirror.py /usr/share/applications/fb-mirror.desktop \
-      /boot/firmware/kernel_2712.img /boot/firmware/initramfs_2712
+      "$_kali_boot/kernel_2712.img" "$_kali_boot/initramfs_2712"
 keep_manual=()
-for kp in gpsd-tools python3-gi gir1.2-gtk-3.0; do
+for kp in gpsd-tools python3-gps python3-pil python3-gi gir1.2-gtk-3.0; do
     dpkg-query -W -f='${Status}' "$kp" 2>/dev/null | grep -qx 'install ok installed' && keep_manual+=("$kp")
 done
 (( ${#keep_manual[@]} > 0 )) && apt-mark manual "${keep_manual[@]}" >/dev/null 2>&1 || true
@@ -695,7 +725,11 @@ for s in monstart monstop; do
     install -m 755 "$REPO_ROOT/scripts/$s" "$PAYLOAD/usr/bin/$s"
     ln -sfn "../../bin/$s" "$PAYLOAD/usr/local/bin/$s"
 done
-mkdir -p "$PAYLOAD/etc/chromium.d" "$PAYLOAD/etc/systemd/journald.conf.d" "$PAYLOAD/etc/profile.d" "$PAYLOAD/etc/czctl/tealdeer" "$PAYLOAD/usr/share/doc/ov"
+mkdir -p "$PAYLOAD/etc/chromium.d" "$PAYLOAD/etc/systemd/journald.conf.d" "$PAYLOAD/etc/profile.d" "$PAYLOAD/etc/czctl/tealdeer" "$PAYLOAD/etc/gtk-3.0" "$PAYLOAD/etc/xdg" "$PAYLOAD/usr/share/doc/ov"
+install -m 644 "$REPO_ROOT/overlays/rootfs/etc/gtk-3.0/settings.ini" \
+    "$PAYLOAD/etc/gtk-3.0/settings.ini"
+install -m 644 "$REPO_ROOT/overlays/rootfs/etc/xdg/mimeapps.list" \
+    "$PAYLOAD/etc/xdg/mimeapps.list"
 install -m 644 "$REPO_ROOT/overlays/rootfs/etc/czctl/ov-config.yaml" \
     "$PAYLOAD/etc/czctl/ov-config.yaml"
 install -m 644 "$REPO_ROOT/overlays/rootfs/etc/czctl/tealdeer/config.toml" \

@@ -411,14 +411,29 @@ def write_fbload_bmp(path, landscape_canvas):
 
 
 def main():
+    import os
+    from pathlib import Path
+
     ap = argparse.ArgumentParser()
-    ap.add_argument("--emblem", required=True)
+    ap.add_argument("--emblem", required=False, default="/usr/share/czctl/assets/emblem-kali.png")
     ap.add_argument("--bmp", required=True)
     ap.add_argument("--logo-png", required=False, default="")
     ap.add_argument("--lock-png", required=False, default="")
     args = ap.parse_args()
 
-    ew, eh, ergba = decode_png_rgba(args.emblem)
+    repo_emblem = str(Path(__file__).resolve().parent.parent / "overlays/rootfs/usr/share/czctl/assets/emblem-kali.png")
+    emblem_path = args.emblem
+    if not os.path.isfile(emblem_path):
+        for cand in (
+            "/usr/share/czctl/assets/emblem-kali.png",
+            "/usr/share/icons/desktop-base/256x256/emblems/emblem-kali.png",
+            repo_emblem,
+        ):
+            if os.path.isfile(cand):
+                emblem_path = cand
+                break
+
+    ew, eh, ergba = decode_png_rgba(emblem_path)
     splash = render_splash_canvas(ew, eh, ergba)
     write_fbload_bmp(args.bmp, splash)
     if args.logo_png:

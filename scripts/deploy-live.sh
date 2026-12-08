@@ -146,10 +146,11 @@ cp -a "$REPO_ROOT/cache/tools/tldr-pages-linux.tar.xz" "$TMP_BUNDLE/tldr-pages-l
 cp -a "$REPO_ROOT/overlays/rootfs" "$TMP_BUNDLE/rootfs-overlay"
 cp -a "$REPO_ROOT/overlays/defaults" "$TMP_BUNDLE/defaults-overlay"
 cp -a "$REPO_ROOT/overlays/etc/sudoers.d/czctl-helpers" "$TMP_BUNDLE/etc/sudoers.d/czctl-helpers"
-for s in cz-kali-menu cz-kali-pkgs cz-usb-gadget cz-flipper-gadget cz-badusb cz-ui-mode cz-hw-status cz-hdmi-hotplug cz-desktop-session cz-desktop-ctl cz-desktop-bar cz-desktop-deps cz-tiling-tutorial gen-kali-wallpaper.py cz-stealth cz-ota cz-cap-uart monstart monstop cz-ov; do
+for s in cz-kali-menu cz-kali-pkgs cz-usb-gadget cz-flipper-gadget cz-badusb cz-ui-mode cz-hw-status cz-hdmi-hotplug cz-desktop-session cz-desktop-ctl cz-desktop-bar cz-desktop-deps cz-tiling-tutorial gen-kali-wallpaper.py cz-stealth cz-ota cz-cap-uart monstart monstop cz-ov cz-term80; do
     cp -a "$REPO_ROOT/scripts/$s" "$TMP_BUNDLE/usr/bin/$s"
     ln -sfn "../../bin/$s" "$TMP_BUNDLE/usr/local/bin/$s"
 done
+cp -a "$REPO_ROOT/scripts/gpspipe" "$TMP_BUNDLE/usr/local/bin/gpspipe"
 
 cp -a "$REPO_ROOT/overlays/desktop/sway-config" "$TMP_BUNDLE/etc/czctl/desktop/sway-config"
 cp -a "$REPO_ROOT/overlays/desktop/foot.ini" "$TMP_BUNDLE/etc/czctl/desktop/foot.ini"
@@ -245,7 +246,7 @@ if [[ "$SKIP_APT" -eq 0 ]]; then
     command -v mkfs.vfat >/dev/null 2>&1 || missing_pkgs+=(dosfstools)
     command -v fusermount3 >/dev/null 2>&1 || missing_pkgs+=(fuse3)
     command -v usbip >/dev/null 2>&1 || missing_pkgs+=(usbip)
-    for pkg in python3-requests python3-scapy kali-tweaks tealdeer gpsd-tools python3-gi gir1.2-gtk-3.0 swaybg foot fuzzel xwayland wayvnc grim wl-clipboard seatd netsurf-gtk earlyoom libzbar0t64; do
+    for pkg in python3-requests python3-scapy kali-tweaks tealdeer gpsd-tools python3-gps python3-pil python3-gi gir1.2-gtk-3.0 swaybg foot fuzzel xwayland wayvnc grim wl-clipboard seatd netsurf-gtk earlyoom libzbar0t64; do
         dpkg -s "\$pkg" >/dev/null 2>&1 || missing_pkgs+=("\$pkg")
     done
     if dpkg -s chromium >/dev/null 2>&1 && ! dpkg -s chromium-headless-shell >/dev/null 2>&1; then
@@ -311,9 +312,7 @@ rm -rf /tmp/flipctl-* /tmp/cz_*
 rm -f /usr/bin/flipctl-sysmon /usr/bin/flipctl-recorder /usr/bin/flipctl-radio \
       /usr/bin/flipctl-disk-bench /usr/bin/flipctl-bt-hid \
       /usr/bin/cz-sysmon /usr/local/bin/cz-sysmon \
-      /usr/bin/cz-term80 /usr/local/bin/cz-term80 \
       /usr/bin/fb-mirror.py /usr/share/applications/fb-mirror.desktop \
-      /boot/firmware/kernel_2712.img /boot/firmware/initramfs_2712 \
       /usr/local/bin/cz-wifiscan /usr/local/bin/cz-lanscan \
       /usr/local/bin/cz-pktsniff /usr/local/bin/cz-usbgadget \
       /usr/bin/cz-boot-menu /usr/bin/flipper-boot-menu \
@@ -333,6 +332,28 @@ rm -f /usr/bin/flipctl-sysmon /usr/bin/flipctl-recorder /usr/bin/flipctl-radio \
       /etc/apt/apt.conf.d/80-flipper-apt-backup \
       /etc/initramfs-tools/hooks/flipper-boot-menu \
       /etc/initramfs-tools/scripts/local-top/flipper-boot-menu
+
+# Clean unused Pi 5 BCM2712 kernel only from Kali's own boot directory (never Stock OS root on dual-boot)
+_kali_boot="/boot/firmware"
+if [[ -d /boot/firmware/kali ]] && grep -q '^os_prefix=kali/' /boot/firmware/config.txt /boot/firmware/config.kali.txt 2>/dev/null; then
+    _kali_boot="/boot/firmware/kali"
+fi
+rm -f "\$_kali_boot/kernel_2712.img" "\$_kali_boot/initramfs_2712"
+
+# Restore glycin SVG loader for Adwaita GTK3 icons & register netsurf-gtk default browser
+for _gsvg in /usr/share/glycin-loaders/*/conf.d/glycin-svg.conf.disabled; do
+    [[ -e "\$_gsvg" ]] || continue
+    _orig_gsvg="\${_gsvg%.disabled}"
+    if dpkg-divert --list "\$_orig_gsvg" 2>/dev/null | grep -qF "\$_orig_gsvg"; then
+        dpkg-divert --rename --remove "\$_orig_gsvg" >/dev/null 2>&1 || true
+    elif [[ ! -e "\$_orig_gsvg" ]]; then
+        mv -f "\$_gsvg" "\$_orig_gsvg" 2>/dev/null || true
+    fi
+done
+if [[ -x /usr/bin/netsurf-gtk ]]; then
+    update-alternatives --install /usr/bin/x-www-browser x-www-browser /usr/bin/netsurf-gtk 50 >/dev/null 2>&1 || true
+    update-alternatives --install /usr/bin/gnome-www-browser gnome-www-browser /usr/bin/netsurf-gtk 50 >/dev/null 2>&1 || true
+fi
 
 # 5. Install /usr/share/czctl (+ /usr/share/flipctl symlink), umtprd.conf, systemd & udev rules
 rm -rf /usr/share/flipctl /usr/share/czctl/assets/remote /usr/share/czctl/apps
@@ -404,7 +425,9 @@ fi
 ln -sfn czctl /usr/share/flipctl
 install -m 644 etc/umtprd/umtprd.conf /etc/umtprd/umtprd.conf
 install -m 644 etc/cz-release /etc/cz-release
-install -d -m 755 /etc/czctl/desktop /etc/czctl/tealdeer /usr/share/applications /etc/default /etc/profile.d /usr/share/doc/ov
+install -d -m 755 /etc/czctl/desktop /etc/czctl/tealdeer /etc/gtk-3.0 /etc/xdg /usr/share/applications /etc/default /etc/profile.d /usr/share/doc/ov
+install -m 644 rootfs-overlay/etc/gtk-3.0/settings.ini /etc/gtk-3.0/settings.ini
+install -m 644 rootfs-overlay/etc/xdg/mimeapps.list /etc/xdg/mimeapps.list
 install -m 644 rootfs-overlay/etc/czctl/ov-config.yaml /etc/czctl/ov-config.yaml
 install -m 644 rootfs-overlay/etc/czctl/tealdeer/config.toml /etc/czctl/tealdeer/config.toml
 install -m 644 rootfs-overlay/etc/czctl/shell-integration.sh /etc/czctl/shell-integration.sh
@@ -425,6 +448,9 @@ install -m 644 etc/czctl/desktop/foot.ini /etc/czctl/desktop/foot.ini
 install -m 644 etc/czctl/desktop/fuzzel.ini /etc/czctl/desktop/fuzzel.ini
 install -m 644 etc/default/earlyoom /etc/default/earlyoom
 install -m 644 -o 0 -g 0 usr/share/applications/cz-tiling-tutorial.desktop /usr/share/applications/cz-tiling-tutorial.desktop
+install -m 644 rootfs-overlay/usr/share/czctl/assets/emblem-kali.png /usr/share/czctl/assets/emblem-kali.png
+install -d -m 755 /usr/share/doc/czctl
+install -m 644 rootfs-overlay/usr/share/doc/czctl/copyright /usr/share/doc/czctl/copyright
 /usr/bin/gen-kali-wallpaper.py >/dev/null 2>&1 || true
 
 rm -f /etc/systemd/system/flipctl.service \
@@ -507,8 +533,11 @@ if [[ -d /usr/share/APPLaunch ]]; then
     install -m 644 rootfs-overlay/etc/systemd/user/APPLaunch.service.d/wait-for-udev.conf \
         /etc/systemd/user/APPLaunch.service.d/wait-for-udev.conf
     python3 gen-kali-splash.py \
-        --emblem /usr/share/icons/desktop-base/256x256/emblems/emblem-kali.png \
-        --bmp /boot/firmware/splash.bmp
+        --emblem /usr/share/czctl/assets/emblem-kali.png \
+        --bmp "\$_kali_boot/splash.bmp"
+    if [[ "\$_kali_boot" != "/boot/firmware" && -f /boot/firmware/splash.bmp ]]; then
+        install -m 644 "\$_kali_boot/splash.bmp" /boot/firmware/splash.bmp 2>/dev/null || true
+    fi
 fi
 
 # 7. Install isolated /opt/rpi-libcamera 0.8 runtime, cz-rpi-libcamera shim, CameraApp 1.0.4+ & wrapper
@@ -548,7 +577,7 @@ fi
 
 # Purge retired X11/Xfce/matplotlib/Pi5-2712 bloat (~380 MiB) on upgraded live devices
 keep_manual=()
-for kp in gpsd-tools python3-gi gir1.2-gtk-3.0; do
+for kp in gpsd-tools python3-gps python3-pil python3-gi gir1.2-gtk-3.0; do
     dpkg-query -W -f='\${Status}' "\$kp" 2>/dev/null | grep -qx 'install ok installed' && keep_manual+=("\$kp")
 done
 (( \${#keep_manual[@]} > 0 )) && apt-mark manual "\${keep_manual[@]}" >/dev/null 2>&1 || true

@@ -1,0 +1,3 @@
+#!/bin/sh
+# Backwards-compatibility CLI wrapper for the 80x24 terminal preset (no menu clutter)
+exec /usr/bin/cz-term --80 "$@"

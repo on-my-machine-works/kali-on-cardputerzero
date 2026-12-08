@@ -17,6 +17,7 @@ export XDG_CURRENT_DESKTOP=sway
 export XDG_SESSION_TYPE=wayland
 export WLR_RENDERER=pixman
 export WLR_NO_HARDWARE_CURSORS=1
+export GLYCIN_SANDBOX_MECHANISM="${GLYCIN_SANDBOX_MECHANISM:-not-sandboxed}"
 
 # Prefer lightweight `seatd` backend when active so sway never depends on active VT switching
 if [[ -S /run/seatd.sock ]]; then

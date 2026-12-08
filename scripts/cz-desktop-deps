@@ -44,6 +44,16 @@ collect_missing() {
 }
 
 finalize_services() {
+    local gsvg orig_gsvg
+    for gsvg in /usr/share/glycin-loaders/*/conf.d/glycin-svg.conf.disabled; do
+        [[ -e "$gsvg" ]] || continue
+        orig_gsvg="${gsvg%.disabled}"
+        if dpkg-divert --list "$orig_gsvg" 2>/dev/null | grep -qF "$orig_gsvg"; then
+            dpkg-divert --rename --remove "$orig_gsvg" >/dev/null 2>&1 || true
+        elif [[ ! -e "$orig_gsvg" ]]; then
+            mv -f "$gsvg" "$orig_gsvg" 2>/dev/null || true
+        fi
+    done
     if [[ -f /lib/systemd/system/seatd.service || -f /usr/lib/systemd/system/seatd.service ]]; then
         systemctl enable --now seatd.service >/dev/null 2>&1 || true
     fi
@@ -52,6 +62,10 @@ finalize_services() {
     fi
     if [[ -x /usr/bin/foot ]]; then
         update-alternatives --set x-terminal-emulator /usr/bin/foot >/dev/null 2>&1 || true
+    fi
+    if [[ -x /usr/bin/netsurf-gtk ]]; then
+        update-alternatives --install /usr/bin/x-www-browser x-www-browser /usr/bin/netsurf-gtk 50 >/dev/null 2>&1 || true
+        update-alternatives --install /usr/bin/gnome-www-browser gnome-www-browser /usr/bin/netsurf-gtk 50 >/dev/null 2>&1 || true
     fi
 }
 
