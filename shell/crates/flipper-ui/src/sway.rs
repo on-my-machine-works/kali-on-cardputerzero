@@ -195,8 +195,12 @@ impl Host {
     /// a workspace the last time this was built.
     pub fn place(&mut self, w: u32, h: u32) -> io::Result<Placement> {
         if let Some(again) = self.free.pop() {
+            let _ = self.close(&again);
             self.run(&format!("output {} mode {w}x{h}@{}Hz", again.output, Attention::Front.hz()))?;
             self.run(&format!("workspace {}", again.workspace))?;
+            // Wait one 63Hz frame while the recycled workspace is empty so sway
+            // overwrites any retired client buffer before wlr-screencopy attaches.
+            std::thread::sleep(Duration::from_millis(18));
             return Ok(again);
         }
         let workspace = self.outputs;
@@ -227,9 +231,20 @@ impl Host {
 
     /// Give a place back, for the next app to take.
     ///
-    /// Its output stays at a crawl until then: an output with nothing on it costs
-    /// nothing to composite, but there is no reason for it to tick at 63Hz.
+    /// Clears any lingering container on the workspace, waits briefly for sway to unmap
+    /// it and composite a clean empty frame at front rate, then throttles the output to
+    /// 1Hz until the next app reclaims it.
     pub fn release(&mut self, at: Placement, w: u32, h: u32) {
+        let _ = self.close(&at);
+        let deadline = Instant::now() + Duration::from_millis(96);
+        while Instant::now() < deadline {
+            if !self.occupied(&at).unwrap_or(false) {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(8));
+        }
+        let _ = self.attend(&at, Attention::Front, w, h);
+        std::thread::sleep(Duration::from_millis(18));
         let _ = self.attend(&at, Attention::Idle, w, h);
         self.free.push(at);
     }

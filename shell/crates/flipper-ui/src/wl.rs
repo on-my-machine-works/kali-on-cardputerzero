@@ -1087,6 +1087,7 @@ fn read_frames(mut grab: Grab, frames: Arc<Frames>) {
     // re-copied without waiting for damage.
     let mut drew_yet = false;
     let mut held_back = 0u32;
+    let mut blank_since: Option<Instant> = None;
     let mut last_scale = crate::scale::current_mode();
     let mut last_theme = crate::theme_choice::current();
     #[cfg(feature = "gpu")]
@@ -1215,6 +1216,17 @@ fn read_frames(mut grab: Grab, frames: Arc<Frames>) {
                     let lit = next.iter().filter(|b| **b != 0).count();
                     eprintln!("wl: first frame has {lit} lit bytes, {held_back} blank held back");
                     drew_yet = true;
+                } else if next.iter().all(|&b| b == 0) {
+                    // When an app exits, its Wayland surface unmaps ~5-60ms before its
+                    // process finishes exiting, causing sway to damage the output back
+                    // to solid zero. Hold back sudden 100%-zero frames briefly so a
+                    // quitting client never flashes a black screen over SPI before reap.
+                    let since = *blank_since.get_or_insert_with(Instant::now);
+                    if since.elapsed() < Duration::from_millis(160) {
+                        continue;
+                    }
+                } else {
+                    blank_since = None;
                 }
                 frames.vkb_active.store(grab.last_vkb, Ordering::Relaxed);
                 // Is there a picture in it at all? Counted only when asked for, since

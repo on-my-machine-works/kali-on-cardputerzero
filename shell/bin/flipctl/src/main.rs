@@ -2699,15 +2699,17 @@ fn start_hosted(
             .or_else(|| needs_heavy_ram.then_some(0).filter(|&i| i < running.len()));
         let Some(pos) = pos else { break };
         let evicted = running.remove(pos);
+        let (evicted_name, evicted_place, evicted_size) =
+            (evicted.name.clone(), evicted.place.clone(), evicted.size);
         eprintln!(
             "app            evicted background {} (MemAvailable={} MiB, resident={})",
-            evicted.name,
+            evicted_name,
             avail,
             non_audio_cnt
         );
-        recents.close(&evicted.name);
-        let _ = host.close(&evicted.place);
-        host.release(evicted.place, evicted.size.0, evicted.size.1);
+        recents.close(&evicted_name);
+        drop(evicted);
+        host.release(evicted_place, evicted_size.0, evicted_size.1);
     }
 
     // Its own size if it insists on one; otherwise upstream Flipper `.AppImage`
@@ -4893,6 +4895,9 @@ fn panel(
                             run_prog,
                             &arg_refs,
                             fb.work_dir.as_deref(),
+                            &screen,
+                            &window,
+                            &mut frame,
                             &mut sink,
                             &mut input,
                             &mut cz.uinput,
@@ -5703,13 +5708,16 @@ fn panel(
                         act: DialogAct::None,
                     });
                 }
+                let (gone_name, gone_place, gone_size) =
+                    (gone.name.clone(), gone.place.clone(), gone.size);
+                drop(gone);
                 if let Some(host) = host.as_mut() {
-                    host.release(gone.place.clone(), gone.size.0, gone.size.1);
+                    host.release(gone_place, gone_size.0, gone_size.1);
                 }
-                attention.remove(&gone.name);
-                recents.close(&gone.name);
+                attention.remove(&gone_name);
+                recents.close(&gone_name);
                 if let Some(sw) = switcher.as_mut() {
-                    if sw.drop_card(&gone.name) {
+                    if sw.drop_card(&gone_name) {
                         switch_dirty = true;
                         if sw.is_empty() {
                             switcher = None;
@@ -5717,8 +5725,9 @@ fn panel(
                         }
                     }
                 }
-                if wl_front.as_deref() == Some(gone.name.as_str()) {
+                if wl_front.as_deref() == Some(gone_name.as_str()) {
                     wl_front = None;
+                    was_app_panel = true;
                     screen.set_screen(launched_from);
                     window.request_redraw();
                 }
@@ -5806,15 +5815,17 @@ fn panel(
                     .position(|a| wl_front.as_deref() != Some(a.name.as_str()) && !a.audio)
                 {
                     let evicted = wl_apps.remove(pos);
+                    let (evicted_name, evicted_place, evicted_size) =
+                        (evicted.name.clone(), evicted.place.clone(), evicted.size);
                     eprintln!(
                         "app            mem-guard evicted background {} (MemAvailable={} MiB, SwapFree={} MiB)",
-                        evicted.name, avail, swap_free
+                        evicted_name, avail, swap_free
                     );
-                    attention.remove(&evicted.name);
-                    recents.close(&evicted.name);
+                    attention.remove(&evicted_name);
+                    recents.close(&evicted_name);
+                    drop(evicted);
                     if let Some(h) = host.as_mut() {
-                        let _ = h.close(&evicted.place);
-                        h.release(evicted.place, evicted.size.0, evicted.size.1);
+                        h.release(evicted_place, evicted_size.0, evicted_size.1);
                     }
                 } else if avail < 32 || (avail < 55 && swap_free < 64) {
                     if let Some(pos) = wl_apps
@@ -5822,20 +5833,23 @@ fn panel(
                         .position(|a| wl_front.as_deref() == Some(a.name.as_str()))
                     {
                         let gone = wl_apps.remove(pos);
+                        let (gone_name, gone_place, gone_size) =
+                            (gone.name.clone(), gone.place.clone(), gone.size);
                         eprintln!(
                             "app            mem-guard closed runaway {} (MemAvailable={} MiB, SwapFree={} MiB)",
-                            gone.name, avail, swap_free
+                            gone_name, avail, swap_free
                         );
-                        attention.remove(&gone.name);
-                        recents.close(&gone.name);
+                        attention.remove(&gone_name);
+                        recents.close(&gone_name);
+                        drop(gone);
                         if let Some(h) = host.as_mut() {
-                            let _ = h.close(&gone.place);
-                            h.release(gone.place, gone.size.0, gone.size.1);
+                            h.release(gone_place, gone_size.0, gone_size.1);
                         }
                         wl_front = None;
+                        was_app_panel = true;
                         dialog = Some(Dialog {
                             lines: vec![
-                                gone.name,
+                                gone_name,
                                 "Closed (low memory)".into(),
                                 "512 MB RAM guard".into(),
                             ],
@@ -6612,159 +6626,10 @@ fn panel(
                 }
             }
 
-            // Read, fit, commit. The app draws into its own compositor, we take the
-            // frame, scale it to the panel and put it there ourselves, which is what
-            // makes chrome over an app, a transition between two of them and a live
-            // card for one in the background all possible at all.
-            for app in wl_apps.iter_mut() {
-                let on = app.name == front && (!cz.lcd_asleep || active_viewers > 0);
-                app.session.stream(on);
-            }
-
-            if let Some(app) = wl_apps.iter_mut().find(|a| a.name == front) {
-                let read = Instant::now();
-                // Read on the app's own thread, so the next frame is being fetched
-                // while this one goes out over SPI. The first frame after coming to
-                // the front is taken as it is: an app that is not changing is still
-                // what should be on the panel.
-                let taken = if wl_fresh { app.session.latest() } else { app.session.fresh() };
-                if let Some(bytes) = taken {
-                    let captured = read.elapsed();
-                    wl_fresh = false;
-                    // Nothing to convert and nothing to scale: the reader hands over a
-                    // panel-sized greyscale frame, which is exactly what the sink takes.
-                    // An app that asked for the status bar gets a copy with our own top
-                    // rows painted in, which is the one case worth 36KB.
-                    let (wants_status, turn, show_kbd_badge) =
-                        (app.status, app.rotate, app.direct_kbd);
-                    let ready: &[flipper_ui::pixel::Gray8] = if wants_status || show_kbd_badge {
-                        app_view.copy_from_slice(flipper_ui::pixel::from_bytes(&bytes));
-                        if wants_status {
-                            paint_status(&mut app_view, &status_strip, status_long, turn);
-                        }
-                        if show_kbd_badge {
-                            paint_direct_kbd_badge(&mut app_view);
-                        }
-                        &app_view
-                    } else {
-                        flipper_ui::pixel::from_bytes(&bytes)
-                    };
-                    let put = Instant::now();
-                    let all = flipper_ui::pixel::Rect::new(0, 0, PANEL_W, PANEL_H);
-                    if let Some(sink) = sink.as_mut() {
-                        if let Err(e) =
-                            sink.commit(flipper_ui::Frame::new(ready, PANEL_W, PANEL_H), all)
-                        {
-                            eprintln!("app            frame not shown: {e}");
-                        }
-                    }
-                    if let Some(tap) = rec_tap.as_mut() {
-                        tap.frame(Some(&front), ready, PANEL_W, PANEL_H);
-                    }
-                    // The browser view shows the panel, so it gets the same frame, and
-                    // only while somebody is looking.
-                    #[cfg(feature = "remote")]
-                    if let Some(view) = web.as_mut() {
-                        if view.viewers() > 0 {
-                            let _ =
-                                view.commit(flipper_ui::Frame::new(ready, PANEL_W, PANEL_H), all);
-                        }
-                    }
-                    // Kept for a viewer who has not connected yet. Only while the
-                    // browser view is up at all, since it is a panel-sized copy.
-                    #[cfg(feature = "remote")]
-                    if web.is_some() {
-                        app_frame_seen.clear();
-                        app_frame_seen.extend_from_slice(ready);
-                    }
-                    app_frames += 1;
-                    app_capture += captured;
-                    app_commit += put.elapsed();
-                    wl_drawn = true;
-                    // Its card is the frame itself, shared rather than copied.
-                    if front_carded.elapsed() >= Duration::from_secs(1) {
-                        front_carded = Instant::now();
-                        recents.snapshot(&front, bytes.clone());
-                        switch_dirty = true;
-                    }
-                }
-            }
-
-            // The status bar the app is borrowing, refreshed once a second. Rendered
-            // from flipctl's own scene rather than assembled here, so it is the same
-            // bar, in the same font, saying the same things as everywhere else. The
-            // app draws nothing and has nothing to ask for: it loses its top 13 pixels
-            // and gains a clock, a battery and the radios.
-            // Lifted when the status has actually moved, not on a clock. The bar has
-            // no seconds hand: it shows the battery, the radios and the modem, and the
-            // poller says when any of those changed. A second's worth of rendering a
-            // frame of our own to copy thirteen rows out of it, every second an app is
-            // in front, bought nothing.
-            if let Some(turn) = wl_apps
-                .iter()
-                .find(|a| a.name == front && a.status)
-                .map(|a| a.rotate)
-                .filter(|turn| strip_for.as_ref() != Some(&(front.clone(), *turn)))
-            {
-                // Recorded only once there is a strip to show for it, so a render
-                // that failed is tried again on the next turn rather than leaving the
-                // app wearing whatever the last app's bar said.
-                let lifted = if turn == flipper_ui::Rotate::None {
-                    // Landscape: flipctl's own bar, taken from its own scene, so it is
-                    // the same bar in the same font rather than a copy of the idea.
-                    window.request_redraw();
-                    render_into(&window, &mut frame).is_some() && {
-                        let rows =
-                            usize::from(PANEL_W) * flipper_ui::theme::metric::STATUS_BAR_H as usize;
-                        status_long = PANEL_W;
-                        // Rebuilt rather than truncated: a turned app leaves a strip as
-                        // long as the panel's height, and truncate cannot grow it back
-                        // to the panel's width for a landscape one.
-                        status_strip.clear();
-                        status_strip.extend_from_slice(&frame[..rows]);
-                        true
-                    }
-                } else {
-                    // Turned: the bar has to be drawn to the length it will occupy,
-                    // which is the panel's height, so the rendered one cannot be reused.
-                    // Nothing is replaced when the render fails, so the pair stays whole
-                    // and the next turn tries again.
-                    match portrait_status(&window, &screen, PANEL_H) {
-                        Some(strip) => {
-                            status_long = PANEL_H;
-                            status_strip = strip;
-                            true
-                        }
-                        None => false,
-                    }
-                };
-                if lifted {
-                    strip_for = Some((front.clone(), turn));
-                }
-            }
-
-            // What hosting costs, once a second, because it is the number that decides
-            // whether compositing every app is the right trade. Counted always and
-            // said only when asked: the counters are cheap and the line is not.
-            if app_frames > 0 && app_counted.elapsed() >= Duration::from_secs(1) {
-                let secs = app_counted.elapsed().as_secs_f32();
-                if perflog {
-                    eprintln!(
-                        "app            {front} {:.1} fps, capture {:.1} ms, fit and commit {:.1} ms",
-                        app_frames as f32 / secs,
-                        app_capture.as_secs_f32() * 1000.0 / app_frames as f32,
-                        app_commit.as_secs_f32() * 1000.0 / app_frames as f32,
-                    );
-                }
-                app_frames = 0;
-                app_capture = Duration::ZERO;
-                app_commit = Duration::ZERO;
-                app_counted = Instant::now();
-            }
-
             // An app that has gone, or one that has shown nothing at all since it
-            // started, must not keep the panel: flipctl would go on committing the
-            // last frame with no way back.
+            // started, must relinquish the panel BEFORE we pull or commit another
+            // frame from its session, so a dying app never flashes a final black
+            // unmap frame onto the physical LCD.
             let alive =
                 wl_apps.iter_mut().find(|a| a.name == front).is_some_and(|a| a.session.alive());
             let silent = !wl_drawn && wl_since.elapsed() > Duration::from_secs(10);
@@ -6787,26 +6652,154 @@ fn panel(
                                 act: DialogAct::None,
                             });
                         }
+                        let (gone_name, gone_place, gone_size) =
+                            (gone.name.clone(), gone.place.clone(), gone.size);
+                        drop(gone);
                         if let Some(host) = host.as_mut() {
-                            host.release(gone.place.clone(), gone.size.0, gone.size.1);
+                            host.release(gone_place, gone_size.0, gone_size.1);
                         }
-                        attention.remove(&gone.name);
-                        // And its card, which the reaper further up would have closed
-                        // had it still been in wl_apps: this branch takes it out first,
-                        // so an app that ended while it was in front used to leave a
-                        // card behind that led nowhere.
-                        recents.close(&gone.name);
+                        attention.remove(&gone_name);
+                        recents.close(&gone_name);
                     }
                 }
                 wl_front = None;
+                was_app_panel = true;
                 screen.set_screen(launched_from);
                 window.request_redraw();
+            } else {
+                // Read, fit, commit. The app draws into its own compositor, we take the
+                // frame, scale it to the panel and put it there ourselves, which is what
+                // makes chrome over an app, a transition between two of them and a live
+                // card for one in the background all possible at all.
+                for app in wl_apps.iter_mut() {
+                    let on = app.name == front && (!cz.lcd_asleep || active_viewers > 0);
+                    app.session.stream(on);
+                }
+
+                if let Some(app) = wl_apps.iter_mut().find(|a| a.name == front) {
+                    let read = Instant::now();
+                    // Read on the app's own thread, so the next frame is being fetched
+                    // while this one goes out over SPI. The first frame after coming to
+                    // the front is taken as it is: an app that is not changing is still
+                    // what should be on the panel.
+                    let taken = if wl_fresh { app.session.latest() } else { app.session.fresh() };
+                    if let Some(bytes) = taken {
+                        let captured = read.elapsed();
+                        wl_fresh = false;
+                        // Nothing to convert and nothing to scale: the reader hands over a
+                        // panel-sized greyscale frame, which is exactly what the sink takes.
+                        // An app that asked for the status bar gets a copy with our own top
+                        // rows painted in, which is the one case worth 36KB.
+                        let (wants_status, turn, show_kbd_badge) =
+                            (app.status, app.rotate, app.direct_kbd);
+                        let ready: &[flipper_ui::pixel::Gray8] = if wants_status || show_kbd_badge {
+                            app_view.copy_from_slice(flipper_ui::pixel::from_bytes(&bytes));
+                            if wants_status {
+                                paint_status(&mut app_view, &status_strip, status_long, turn);
+                            }
+                            if show_kbd_badge {
+                                paint_direct_kbd_badge(&mut app_view);
+                            }
+                            &app_view
+                        } else {
+                            flipper_ui::pixel::from_bytes(&bytes)
+                        };
+                        let put = Instant::now();
+                        let all = flipper_ui::pixel::Rect::new(0, 0, PANEL_W, PANEL_H);
+                        if let Some(sink) = sink.as_mut() {
+                            if let Err(e) =
+                                sink.commit(flipper_ui::Frame::new(ready, PANEL_W, PANEL_H), all)
+                            {
+                                eprintln!("app            frame not shown: {e}");
+                            }
+                        }
+                        if let Some(tap) = rec_tap.as_mut() {
+                            tap.frame(Some(&front), ready, PANEL_W, PANEL_H);
+                        }
+                        // The browser view shows the panel, so it gets the same frame, and
+                        // only while somebody is looking.
+                        #[cfg(feature = "remote")]
+                        if let Some(view) = web.as_mut() {
+                            if view.viewers() > 0 {
+                                let _ = view
+                                    .commit(flipper_ui::Frame::new(ready, PANEL_W, PANEL_H), all);
+                            }
+                        }
+                        // Kept for a viewer who has not connected yet. Only while the
+                        // browser view is up at all, since it is a panel-sized copy.
+                        #[cfg(feature = "remote")]
+                        if web.is_some() {
+                            app_frame_seen.clear();
+                            app_frame_seen.extend_from_slice(ready);
+                        }
+                        app_frames += 1;
+                        app_capture += captured;
+                        app_commit += put.elapsed();
+                        wl_drawn = true;
+                        was_app_panel = true;
+                        // Its card is the frame itself, shared rather than copied.
+                        if front_carded.elapsed() >= Duration::from_secs(1) {
+                            front_carded = Instant::now();
+                            recents.snapshot(&front, bytes.clone());
+                            switch_dirty = true;
+                        }
+                    }
+                }
+
+                // The status bar the app is borrowing, refreshed when status changes.
+                if let Some(turn) = wl_apps
+                    .iter()
+                    .find(|a| a.name == front && a.status)
+                    .map(|a| a.rotate)
+                    .filter(|turn| strip_for.as_ref() != Some(&(front.clone(), *turn)))
+                {
+                    let lifted = if turn == flipper_ui::Rotate::None {
+                        window.request_redraw();
+                        render_into(&window, &mut frame).is_some() && {
+                            let rows = usize::from(PANEL_W)
+                                * flipper_ui::theme::metric::STATUS_BAR_H as usize;
+                            status_long = PANEL_W;
+                            status_strip.clear();
+                            status_strip.extend_from_slice(&frame[..rows]);
+                            true
+                        }
+                    } else {
+                        match portrait_status(&window, &screen, PANEL_H) {
+                            Some(strip) => {
+                                status_long = PANEL_H;
+                                status_strip = strip;
+                                true
+                            }
+                            None => false,
+                        }
+                    };
+                    if lifted {
+                        strip_for = Some((front.clone(), turn));
+                    }
+                }
+
+                if app_frames > 0 && app_counted.elapsed() >= Duration::from_secs(1) {
+                    let secs = app_counted.elapsed().as_secs_f32();
+                    if perflog {
+                        eprintln!(
+                            "app            {front} {:.1} fps, capture {:.1} ms, fit and commit {:.1} ms",
+                            app_frames as f32 / secs,
+                            app_capture.as_secs_f32() * 1000.0 / app_frames as f32,
+                            app_commit.as_secs_f32() * 1000.0 / app_frames as f32,
+                        );
+                    }
+                    app_frames = 0;
+                    app_capture = Duration::ZERO;
+                    app_commit = Duration::ZERO;
+                    app_counted = Instant::now();
+                }
             }
 
             if let Some(away) = leave {
                 // Left running, not stopped: an app in the background is the point of
                 // a switcher, and its output keeps drawing for its card.
                 eprintln!("app            {front} to the background");
+                was_app_panel = true;
                 // Released before it goes: the Back it asked to leave on is usually
                 // still down, and a release that came to us instead would leave the
                 // key held in the app, which its client repeats.
@@ -7108,17 +7101,20 @@ fn panel(
                             #[cfg(feature = "wayland")]
                             if let Some(at) = wl_apps.iter().position(|a| a.name == name) {
                                 let gone = wl_apps.remove(at);
+                                let (gone_name, gone_place, gone_size) =
+                                    (gone.name.clone(), gone.place.clone(), gone.size);
+                                drop(gone);
                                 // The output goes back to the host rather than being
                                 // abandoned: sway can create an output and cannot destroy
                                 // one, so an afternoon of launching and killing would climb
                                 // to HEADLESS-40.
                                 if let Some(host) = host.as_mut() {
-                                    host.release(gone.place.clone(), gone.size.0, gone.size.1);
+                                    host.release(gone_place, gone_size.0, gone_size.1);
                                 }
-                                attention.remove(&gone.name);
-                                drop(gone);
+                                attention.remove(&gone_name);
                                 if wl_front.as_deref() == Some(name.as_str()) {
                                     wl_front = None;
+                                    was_app_panel = true;
                                     screen.set_screen(launched_from);
                                     window.request_redraw();
                                 }
@@ -9078,6 +9074,9 @@ fn panel(
                         flipper_ui::m5::APPSTORE_BIN,
                         &[],
                         Some(std::path::Path::new(flipper_ui::m5::APPLAUNCH_ROOT)),
+                        &screen,
+                        &window,
+                        &mut frame,
                         &mut sink,
                         &mut input,
                         &mut cz.uinput,
@@ -9184,6 +9183,9 @@ fn panel(
                                 term_bin,
                                 &[],
                                 None,
+                                &screen,
+                                &window,
+                                &mut frame,
                                 &mut sink,
                                 &mut input,
                                 &mut cz.uinput,
@@ -9199,6 +9201,10 @@ fn panel(
                                 });
                             }
                             was_app_panel = true;
+                            drop_pending = true;
+                            last_activity = Instant::now();
+                            cz.lcd_asleep = false;
+                            let _ = flipper_ui::leds::cz::wake_backlight();
                             window.request_redraw();
                         }
                         FlipperKey::Edit => {
@@ -9399,6 +9405,9 @@ fn panel(
                                 prog,
                                 args,
                                 None,
+                                &screen,
+                                &window,
+                                &mut frame,
                                 &mut sink,
                                 &mut input,
                                 &mut cz.uinput,
@@ -9418,6 +9427,7 @@ fn panel(
                                 });
                             }
                             was_app_panel = true;
+                            drop_pending = true;
                             last_activity = Instant::now();
                             cz.lcd_asleep = false;
                             let _ = flipper_ui::leds::cz::wake_backlight();
@@ -9628,13 +9638,16 @@ fn panel(
                     #[cfg(feature = "wayland")]
                     if let Some(at) = wl_apps.iter().position(|a| a.name == name) {
                         let gone = wl_apps.remove(at);
-                        if let Some(host) = host.as_mut() {
-                            host.release(gone.place.clone(), gone.size.0, gone.size.1);
-                        }
-                        attention.remove(&gone.name);
+                        let (gone_name, gone_place, gone_size) =
+                            (gone.name.clone(), gone.place.clone(), gone.size);
                         drop(gone);
+                        if let Some(host) = host.as_mut() {
+                            host.release(gone_place, gone_size.0, gone_size.1);
+                        }
+                        attention.remove(&gone_name);
                         if wl_front.as_deref() == Some(name.as_str()) {
                             wl_front = None;
+                            was_app_panel = true;
                             screen.set_screen(launched_from);
                             window.request_redraw();
                         }

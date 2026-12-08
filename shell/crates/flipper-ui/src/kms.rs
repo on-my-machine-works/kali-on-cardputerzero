@@ -66,6 +66,7 @@ struct KmsActive {
     buffer: DumbBuffer,
     rgb565: bool,
     fb: framebuffer::Handle,
+    fbdev_fb: Option<framebuffer::Handle>,
     modeset_done: bool,
     flush: Flush,
 }
@@ -75,6 +76,7 @@ pub struct KmsSink {
     size: (u16, u16),
     rgb565: bool,
     last_flush: Flush,
+    fbdev_fb: Option<framebuffer::Handle>,
     active: Option<KmsActive>,
 }
 
@@ -94,11 +96,13 @@ impl KmsSink {
         let active = Self::open_active(&path, explicit.is_some(), MASTER_WAIT)?;
         let size = active.mode.size();
         let rgb565 = active.rgb565;
+        let fbdev_fb = active.fbdev_fb;
         Ok(Self {
             path,
             size,
             rgb565,
             last_flush: active.flush,
+            fbdev_fb,
             active: Some(active),
         })
     }
@@ -125,6 +129,12 @@ impl KmsSink {
             .ok_or_else(|| std::io::Error::other("no connected connector with a mode"))?;
 
         let crtc = *resources.crtcs().first().ok_or_else(|| std::io::Error::other("no CRTC"))?;
+        let prior_fb = card.get_crtc(crtc).ok().and_then(|info| info.framebuffer()).or_else(|| {
+            card.plane_handles()
+                .ok()?
+                .into_iter()
+                .find_map(|p| card.get_plane(p).ok()?.framebuffer())
+        });
 
         let (w, h) = mode.size();
 
@@ -167,6 +177,7 @@ impl KmsSink {
             mode,
             buffer,
             fb,
+            fbdev_fb: prior_fb.filter(|&h| h != fb),
             rgb565,
             modeset_done: false,
             flush: Flush::Probe,
@@ -236,12 +247,16 @@ impl FrameSink for KmsSink {
             )));
         }
 
-        let damage = Rect::new(
-            damage.x.min(w),
-            damage.y.min(h),
-            damage.w.min(w.saturating_sub(damage.x.min(w))),
-            damage.h.min(h.saturating_sub(damage.y.min(h))),
-        );
+        let damage = if !active.modeset_done {
+            Rect::new(0, 0, w, h)
+        } else {
+            Rect::new(
+                damage.x.min(w),
+                damage.y.min(h),
+                damage.w.min(w.saturating_sub(damage.x.min(w))),
+                damage.h.min(h.saturating_sub(damage.y.min(h))),
+            )
+        };
         if damage.is_empty() && active.modeset_done {
             return Ok(());
         }
@@ -298,17 +313,87 @@ impl FrameSink for KmsSink {
 }
 
 impl KmsSink {
-    /// Completely close our DRM fd + dumb buffer and force-restore `/dev/fb_lcd`
-    /// onto the ST7789v3 CRTC so Kali `cz-*` and M5 LVGL apps render immediately.
+    /// Completely close our DRM fd + dumb buffer and hand the ST7789v3 CRTC back
+    /// to `/dev/fb_lcd` without disabling the MIPI-DBI pipe.
+    ///
+    /// On `panel-mipi-dbi`, destroying or releasing the active CRTC framebuffer
+    /// triggers `atomic_remove_fb` -> `mipi_dbi_pipe_disable` -> `mipi_dbi_blank()`,
+    /// which clocks a full 320x170 all-black (`0x0000`) frame out over SPI. To avoid
+    /// that blanking pulse, we pre-seed `/dev/fb_lcd` with our current `RGB565` pixels
+    /// and flip the CRTC directly onto `fbdev`'s permanent kernel DRM framebuffer
+    /// (`set_crtc`) while still DRM master, keeping `crtc_state->active = true` across
+    /// the entire handoff.
     pub fn detach(&mut self) -> std::io::Result<()> {
-        if let Some(active) = self.active.take() {
+        let mut seed_rgb565: Option<(usize, usize, Vec<u8>)> = None;
+        let mut handed_to_fbdev = false;
+        if let Some(mut active) = self.active.take() {
             self.last_flush = active.flush;
+            if let Some(h) = active.fbdev_fb {
+                self.fbdev_fb = Some(h);
+            }
+            let (w, h) = active.mode.size();
+            let (w, h) = (usize::from(w), usize::from(h));
+            let pitch = active.buffer.pitch() as usize;
+            if let Ok(map) = active.card.map_dumb_buffer(&mut active.buffer) {
+                let src: &[u8] = map.as_ref();
+                let mut rgb = vec![0u8; w * h * 2];
+                if active.rgb565 {
+                    for row in 0..h {
+                        let s0 = row * pitch;
+                        let d0 = row * w * 2;
+                        if s0 + w * 2 <= src.len() {
+                            rgb[d0..d0 + w * 2].copy_from_slice(&src[s0..s0 + w * 2]);
+                        }
+                    }
+                } else {
+                    for row in 0..h {
+                        let s0 = row * pitch;
+                        let d0 = row * w * 2;
+                        for col in 0..w {
+                            let p = s0 + col * 4;
+                            if p + 3 <= src.len() {
+                                let b = u16::from(src[p]);
+                                let g = u16::from(src[p + 1]);
+                                let r = u16::from(src[p + 2]);
+                                let px = ((r >> 3) << 11) | ((g >> 2) << 5) | (b >> 3);
+                                let out = px.to_le_bytes();
+                                rgb[d0 + col * 2] = out[0];
+                                rgb[d0 + col * 2 + 1] = out[1];
+                            }
+                        }
+                    }
+                }
+                seed_rgb565 = Some((w, h, rgb));
+            }
+            if let Some((w, h, ref rgb)) = seed_rgb565 {
+                seed_fbdev_rgb565(w, h, rgb);
+            }
+            if let Some(fbdev_fb) = active.fbdev_fb.or(self.fbdev_fb) {
+                if let Some((w, h, ref rgb)) = seed_rgb565 {
+                    seed_fbdev_gem_rgb565(&active.card, fbdev_fb, w, h, rgb);
+                }
+                if active
+                    .card
+                    .set_crtc(
+                        active.crtc,
+                        Some(fbdev_fb),
+                        (0, 0),
+                        &[active.connector],
+                        Some(active.mode),
+                    )
+                    .is_ok()
+                {
+                    handed_to_fbdev = true;
+                }
+            }
             let _ = active.card.destroy_framebuffer(active.fb);
             let _ = active.card.destroy_dumb_buffer(active.buffer);
             let _ = active.card.release_master_lock();
             drop(active.card);
         }
-        force_restore_fbdev();
+        if !handed_to_fbdev {
+            force_restore_fbdev(seed_rgb565.as_ref().map(|(w, h, rgb)| (*w, *h, rgb.as_slice())));
+        }
         Ok(())
     }
 
@@ -367,6 +452,9 @@ impl KmsSink {
         }
         let began = Instant::now();
         let active = Self::open_active(&self.path, true, ATTACH_WAIT)?;
+        if let Some(h) = active.fbdev_fb {
+            self.fbdev_fb = Some(h);
+        }
         self.rgb565 = active.rgb565;
         self.active = Some(active);
         eprintln!("panel          reclaimed DRM node in {}ms", began.elapsed().as_millis());
@@ -409,25 +497,207 @@ fn is_drm_master(card: &Card) -> bool {
     err == libc::EINVAL
 }
 
+#[repr(C)]
+struct DrmModeFbCmd {
+    fb_id: u32,
+    width: u32,
+    height: u32,
+    pitch: u32,
+    bpp: u32,
+    depth: u32,
+    handle: u32,
+}
+
+#[repr(C)]
+struct DrmModeMapDumb {
+    handle: u32,
+    pad: u32,
+    offset: u64,
+}
+
+#[repr(C)]
+struct DrmGemClose {
+    handle: u32,
+    pad: u32,
+}
+
+/// Write `czctl`'s last RGB565 frame directly into `fbdev_fb`'s underlying GEM DMA
+/// object before `set_crtc(Some(fbdev_fb))`.
+///
+/// On `drm_fbdev_dma` with `fb_deferred_io` (`panel-mipi-dbi`), `/dev/fb_lcd` is a
+/// `vzalloc` shadow buffer (`smem_start == 0`), and `drm_fb_helper_damage_work` ignores
+/// shadow-to-GEM copies while another process holds DRM master. Mapping `fbdev_fb`'s
+/// GEM buffer directly via `DRM_IOCTL_MODE_GETFB` + `DRM_IOCTL_MODE_MAP_DUMB` ensures
+/// the hardware GEM buffer already holds `czctl`'s current UI frame (instead of a
+/// previous `/dev/fb_lcd` app's exit frame) at the exact instant `set_crtc` flips to it.
+fn seed_fbdev_gem_rgb565(
+    card: &Card,
+    fbdev_fb: framebuffer::Handle,
+    w: usize,
+    h: usize,
+    rgb565: &[u8],
+) {
+    const DRM_IOCTL_MODE_GETFB: libc::c_ulong = 0xC01C_64AD;
+    const DRM_IOCTL_MODE_MAP_DUMB: libc::c_ulong = 0xC010_64B3;
+    const DRM_IOCTL_GEM_CLOSE: libc::c_ulong = 0x4008_6409;
+
+    let fd = card.0.as_raw_fd();
+    let mut fb_cmd = DrmModeFbCmd {
+        fb_id: u32::from(fbdev_fb),
+        width: 0,
+        height: 0,
+        pitch: 0,
+        bpp: 0,
+        depth: 0,
+        handle: 0,
+    };
+    if unsafe { libc::ioctl(fd, DRM_IOCTL_MODE_GETFB, &mut fb_cmd) } != 0 || fb_cmd.handle == 0 {
+        return;
+    }
+
+    let mut map_req = DrmModeMapDumb {
+        handle: fb_cmd.handle,
+        pad: 0,
+        offset: 0,
+    };
+    let pitch = fb_cmd.pitch as usize;
+    let map_h = (fb_cmd.height as usize).max(h);
+    let map_len = pitch.saturating_mul(map_h);
+
+    if map_len > 0 && unsafe { libc::ioctl(fd, DRM_IOCTL_MODE_MAP_DUMB, &mut map_req) } == 0 {
+        let ptr = unsafe {
+            libc::mmap(
+                std::ptr::null_mut(),
+                map_len,
+                libc::PROT_READ | libc::PROT_WRITE,
+                libc::MAP_SHARED,
+                fd,
+                map_req.offset as libc::off_t,
+            )
+        };
+        if ptr != libc::MAP_FAILED && !ptr.is_null() {
+            let dst = unsafe { std::slice::from_raw_parts_mut(ptr.cast::<u8>(), map_len) };
+            let rows = h.min(fb_cmd.height as usize);
+            let cols = w.min(fb_cmd.width as usize);
+            if fb_cmd.bpp == 16 && pitch >= cols * 2 {
+                for row in 0..rows {
+                    let s0 = row * w * 2;
+                    let d0 = row * pitch;
+                    if s0 + cols * 2 <= rgb565.len() && d0 + cols * 2 <= dst.len() {
+                        dst[d0..d0 + cols * 2].copy_from_slice(&rgb565[s0..s0 + cols * 2]);
+                    }
+                }
+            } else if fb_cmd.bpp == 32 && pitch >= cols * 4 {
+                for row in 0..rows {
+                    let s0 = row * w * 2;
+                    let d0 = row * pitch;
+                    for col in 0..cols {
+                        let si = s0 + col * 2;
+                        let di = d0 + col * 4;
+                        if si + 2 <= rgb565.len() && di + 4 <= dst.len() {
+                            let px = u16::from_le_bytes([rgb565[si], rgb565[si + 1]]);
+                            let r = (((px >> 11) & 0x1f) as u32 * 255) / 31;
+                            let g = (((px >> 5) & 0x3f) as u32 * 255) / 63;
+                            let b = ((px & 0x1f) as u32 * 255) / 31;
+                            let xrgb = (0xff << 24) | (r << 16) | (g << 8) | b;
+                            dst[di..di + 4].copy_from_slice(&xrgb.to_le_bytes());
+                        }
+                    }
+                }
+            }
+            unsafe {
+                let _ = libc::munmap(ptr, map_len);
+            }
+        }
+    }
+
+    let close_req = DrmGemClose {
+        handle: fb_cmd.handle,
+        pad: 0,
+    };
+    unsafe {
+        let _ = libc::ioctl(fd, DRM_IOCTL_GEM_CLOSE, &close_req);
+    }
+}
+
+#[repr(C)]
+struct FbFixScreeninfo {
+    id: [u8; 16],
+    smem_start: libc::c_ulong,
+    smem_len: u32,
+    fb_type: u32,
+    type_aux: u32,
+    visual: u32,
+    xpanstep: u16,
+    ypanstep: u16,
+    ywrapstep: u16,
+    line_length: u32,
+    mmio_start: libc::c_ulong,
+    mmio_len: u32,
+    accel: u32,
+    capabilities: u16,
+    reserved: [u16; 2],
+}
+
+/// Copy `czctl`'s last RGB565 frame into `/dev/fb_lcd` so switching the CRTC back to
+/// `drm_fb_helper` holds the exact current UI frame instead of flashing a dead buffer.
+fn seed_fbdev_rgb565(w: usize, h: usize, rgb565: &[u8]) {
+    use std::io::{Seek, SeekFrom, Write};
+    const FBIOGET_FSCREENINFO: libc::c_ulong = 0x4602;
+    const FBIOGET_VSCREENINFO: libc::c_ulong = 0x4600;
+
+    let Ok(mut fb) = OpenOptions::new().read(true).write(true).open("/dev/fb_lcd") else {
+        return;
+    };
+    let fd = fb.as_raw_fd();
+    let mut var = [0u32; 40]; // 160 bytes == sizeof(struct fb_var_screeninfo)
+    let mut fix: FbFixScreeninfo = unsafe { std::mem::zeroed() };
+    let (bpp, line_len) = unsafe {
+        let v_ok = libc::ioctl(fd, FBIOGET_VSCREENINFO, var.as_mut_ptr()) == 0;
+        let f_ok = libc::ioctl(fd, FBIOGET_FSCREENINFO, &mut fix) == 0;
+        if v_ok && f_ok {
+            // In struct fb_var_screeninfo, bits_per_pixel is at u32 index 6 (byte offset 24).
+            (var[6], fix.line_length as usize)
+        } else {
+            (16, w * 2)
+        }
+    };
+
+    if bpp == 16 && line_len == w * 2 {
+        let _ = fb.seek(SeekFrom::Start(0));
+        let _ = fb.write_all(rgb565);
+    } else if bpp == 16 && line_len >= w * 2 {
+        for row in 0..h {
+            if fb.seek(SeekFrom::Start((row * line_len) as u64)).is_ok() {
+                let s0 = row * w * 2;
+                let _ = fb.write_all(&rgb565[s0..s0 + w * 2]);
+            }
+        }
+    }
+}
+
 /// Explicitly force `drm_fb_helper_set_par` on `/dev/fb_lcd` via `FBIOPUT_VSCREENINFO`
 /// with `FB_ACTIVATE_FORCE` (`0x80`) so `/dev/fb_lcd` immediately re-binds to the
 /// ST7789v3 CRTC when `flipctl` detaches.
-fn force_restore_fbdev() {
+fn force_restore_fbdev(seed: Option<(usize, usize, &[u8])>) {
     const FBIOGET_VSCREENINFO: libc::c_ulong = 0x4600;
     const FBIOPUT_VSCREENINFO: libc::c_ulong = 0x4601;
     const FBIOBLANK: libc::c_ulong = 0x4611;
     const FB_ACTIVATE_FORCE: u32 = 0x80;
 
+    if let Some((w, h, rgb)) = seed {
+        seed_fbdev_rgb565(w, h, rgb);
+    }
     let Ok(fb) = OpenOptions::new().read(true).write(true).open("/dev/fb_lcd") else {
         return;
     };
     let fd = fb.as_raw_fd();
-    let mut var = [0u32; 40]; // 160 bytes == sizeof(struct fb_var_screeninfo) on LP64
+    let mut var = [0u32; 40]; // 160 bytes == sizeof(struct fb_var_screeninfo)
     unsafe {
         let _ = libc::ioctl(fd, FBIOBLANK, 0 as libc::c_ulong);
         if libc::ioctl(fd, FBIOGET_VSCREENINFO, var.as_mut_ptr()) == 0 {
-            // `activate` is at byte offset 24 (`var[6]`) in `struct fb_var_screeninfo`.
-            var[6] |= FB_ACTIVATE_FORCE;
+            // In struct fb_var_screeninfo, activate is at u32 index 21 (byte offset 84).
+            var[21] |= FB_ACTIVATE_FORCE;
             let _ = libc::ioctl(fd, FBIOPUT_VSCREENINFO, var.as_ptr());
         }
     }

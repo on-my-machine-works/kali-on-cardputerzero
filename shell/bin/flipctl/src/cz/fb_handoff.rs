@@ -67,24 +67,29 @@ impl PanelOut {
 }
 
 /// Run a foreground `/dev/fb_lcd` CardputerZero / Kali utility (`cz-*`, `camera_app`,
-/// `M5CardputerZero-*`, or `M5 APPLaunch`) with clean DRM master handover, live `:8899`
-/// RGB565 `/dev/fb_lcd` browser mirroring, and a 2.8s hold-`ESC` rescue shortcut.
+/// `M5CardputerZero-*`, or `M5 APPLaunch`) with `czctl`'s native `app_starting`
+/// wash + animated spinner, clean DRM master handover, live `:8899` RGB565
+/// `/dev/fb_lcd` browser mirroring, and a 2.8s hold-`ESC` rescue shortcut.
 #[allow(clippy::too_many_arguments)]
 pub fn run_fb_app(
     label: &str,
     prog: &str,
     args: &[&str],
     work_dir: Option<&std::path::Path>,
+    screen: &flipper_ui::ui::Root,
+    window: &std::rc::Rc<slint::platform::software_renderer::MinimalSoftwareWindow>,
+    frame: &mut Vec<flipper_ui::pixel::Gray8>,
     sink: &mut Option<PanelOut>,
     input: &mut Option<flipper_ui::evdev::EvdevSource>,
     uinput: &mut Option<flipper_ui::uinput::UinputInjector>,
     #[cfg(feature = "remote")] web: &mut Option<flipper_ui::remote::RemoteView>,
 ) -> Result<(), String> {
-    use std::io::{Read, Seek, SeekFrom};
+    use std::io::{Read, Seek, SeekFrom, Write};
+    use std::os::fd::AsRawFd;
     use std::os::unix::process::CommandExt;
     use std::path::Path;
     use std::process::{Command, Stdio};
-    use std::time::Duration;
+    use std::time::{Duration, Instant};
 
     if !Path::new(prog).exists() {
         return Err(format!("{prog} is not installed"));
@@ -96,6 +101,41 @@ pub fn run_fb_app(
     }
 
     eprintln!("fb-app         launching {label}: {prog} {args:?}");
+
+    // Paint the same translucent wash + spinner overlay used by Wayland launches
+    // onto our KMS dumb buffer right before detaching, so the user gets immediate
+    // visual feedback (<10ms) and `KmsSink::detach()` seeds that loading frame
+    // seamlessly into `/dev/fb_lcd` and `fbdev`'s GEM DMA buffer.
+    let mut loading_bytes: Option<Vec<u8>> = None;
+    let spin_started = Instant::now();
+    let mut last_spin_step: i32 = 0;
+    screen.set_app_spin(0);
+    screen.set_app_starting(true);
+    window.request_redraw();
+    slint::platform::update_timers_and_animations();
+    if flipper_ui::slint_render::render_into(window, frame).is_some() {
+        let all = flipper_ui::Rect::new(0, 0, flipper_ui::PANEL_W, flipper_ui::PANEL_H);
+        let composed = flipper_ui::Frame::new(frame, flipper_ui::PANEL_W, flipper_ui::PANEL_H);
+        if let Some(s) = sink.as_mut() {
+            let _ = s.commit(composed, all);
+        }
+        #[cfg(feature = "remote")]
+        if let Some(view) = web.as_mut() {
+            use flipper_ui::FrameSink;
+            let _ = view.commit(composed, all);
+        }
+        loading_bytes = Some(flipper_ui::pixel::as_bytes(frame).to_vec());
+    }
+
+    let clear_loading_overlay =
+        |screen: &flipper_ui::ui::Root,
+         window: &std::rc::Rc<slint::platform::software_renderer::MinimalSoftwareWindow>| {
+            screen.set_app_starting(false);
+            screen.set_app_spin(0);
+            window.request_redraw();
+            slint::platform::update_timers_and_animations();
+        };
+
     if let Some(s) = sink.as_mut() {
         if let Err(e) = s.detach() {
             eprintln!("fb-app         DRM detach warning: {e}");
@@ -149,12 +189,16 @@ pub fn run_fb_app(
     let mut child = match cmd.spawn() {
         Ok(c) => c,
         Err(e) => {
+            clear_loading_overlay(screen, window);
             if let Some(s) = sink.as_mut() {
                 let _ = s.attach();
             }
             return Err(format!("could not spawn {label}: {e}"));
         }
     };
+
+    let mut spin_probe_buf =
+        vec![0u8; usize::from(flipper_ui::PANEL_W) * usize::from(flipper_ui::PANEL_H) * 2];
 
     #[cfg(feature = "remote")]
     let mut fb_file: Option<std::fs::File> = None;
@@ -163,7 +207,7 @@ pub fn run_fb_app(
         vec![0u8; usize::from(flipper_ui::PANEL_W) * usize::from(flipper_ui::PANEL_H) * 2];
 
     #[cfg(feature = "remote")]
-    let mut remote_esc_since: Option<std::time::Instant> = None;
+    let mut remote_esc_since: Option<Instant> = None;
 
     let is_term = prog.ends_with("cz-term")
         || prog.ends_with("cz-flipper-term")
@@ -173,6 +217,49 @@ pub fn run_fb_app(
             Ok(Some(_)) => break,
             Ok(None) => {}
             Err(_) => break,
+        }
+
+        // Turn the loading spinner on `/dev/fb_lcd` until the child either takes
+        // the shared `flock` (`cz-term`) or paints its first non-spinner pixels.
+        if loading_bytes.is_some() && spin_started.elapsed() < Duration::from_millis(2500) {
+            let spin_ms = flipper_ui::theme::timing::SPIN_FRAME_MS.max(1) as u128;
+            let n_frames = flipper_ui::theme::metric::SPIN_FRAMES.max(1) as u128;
+            let step = ((spin_started.elapsed().as_millis() / spin_ms) % n_frames) as i32;
+            if step != last_spin_step {
+                if let Ok(mut f) =
+                    std::fs::OpenOptions::new().read(true).write(true).open("/dev/fb_lcd")
+                {
+                    let locked =
+                        unsafe { libc::flock(f.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) == 0 };
+                    if !locked {
+                        loading_bytes = None;
+                    } else {
+                        let untouched = f.read_exact(&mut spin_probe_buf).is_ok()
+                            && Some(spin_probe_buf.as_slice()) == loading_bytes.as_deref();
+                        if !untouched {
+                            loading_bytes = None;
+                        } else {
+                            last_spin_step = step;
+                            screen.set_app_spin(step);
+                            window.request_redraw();
+                            slint::platform::update_timers_and_animations();
+                            if flipper_ui::slint_render::render_into(window, frame).is_some() {
+                                let raw = flipper_ui::pixel::as_bytes(frame);
+                                if f.seek(SeekFrom::Start(0)).is_ok() && f.write_all(raw).is_ok() {
+                                    loading_bytes = Some(raw.to_vec());
+                                }
+                            }
+                        }
+                        unsafe {
+                            let _ = libc::flock(f.as_raw_fd(), libc::LOCK_UN);
+                        }
+                    }
+                } else {
+                    loading_bytes = None;
+                }
+            }
+        } else {
+            loading_bytes = None;
         }
 
         if !is_term {
@@ -200,7 +287,7 @@ pub fn run_fb_app(
             use flipper_ui::{FrameSink, InputSource};
             while let Some(ev) = view.poll() {
                 if ev.key == flipper_ui::FlipperKey::Back {
-                    remote_esc_since = ev.down.then(std::time::Instant::now);
+                    remote_esc_since = ev.down.then(Instant::now);
                 }
                 if let Some(ui) = uinput.as_mut() {
                     ui.send_flipper_key(ev.key, ev.down);
@@ -208,7 +295,7 @@ pub fn run_fb_app(
             }
             while let Some(raw) = view.poll_raw() {
                 if raw.evdev == flipper_ui::key::code::KEY_ESC {
-                    remote_esc_since = raw.down.then(std::time::Instant::now);
+                    remote_esc_since = raw.down.then(Instant::now);
                 }
                 if let Some(ui) = uinput.as_mut() {
                     ui.send_code(raw.evdev, raw.down);
@@ -234,11 +321,12 @@ pub fn run_fb_app(
             }
         }
 
-        std::thread::sleep(Duration::from_millis(35));
+        std::thread::sleep(Duration::from_millis(25));
     }
 
     #[cfg(feature = "remote")]
     drop(fb_file);
+    clear_loading_overlay(screen, window);
     flipper_ui::app::stop_group(child.id());
     if prog.ends_with("M5CardputerZero-APPLaunch") || prog.ends_with("M5CardputerZero-AppStore") {
         let ui_mode = flipper_ui::xdg::cz_bin_str("cz-ui-mode");
@@ -248,7 +336,6 @@ pub fn run_fb_app(
         ui.release_all();
     }
 
-    std::thread::sleep(Duration::from_millis(40));
     if let Some(inp) = input.as_mut() {
         inp.clear_queues();
     }
