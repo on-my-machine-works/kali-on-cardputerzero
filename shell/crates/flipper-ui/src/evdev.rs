@@ -73,6 +73,7 @@ pub struct RawKeyEvent {
 
 struct DevEntry {
     file: File,
+    rdev: u64,
     is_tca8418: bool,
 }
 
@@ -87,6 +88,8 @@ pub struct EvdevSource {
     ctrl: bool,
     alt: bool,
     esc_down_since: Option<Instant>,
+    input_dir_mtime: Option<std::time::SystemTime>,
+    last_hotplug_check: Instant,
     buf: [u8; EVENT_SIZE * 32],
 }
 
@@ -103,6 +106,9 @@ impl EvdevSource {
         // already isolates TCA8418 from tty1/Sway, and shared non-exclusive reads
         // let `czctl` watch `Hold Esc` rescue while `raw_keyboard` / `/dev/fb_lcd`
         // child apps read the 46-key keypad directly.
+        let input_dir_mtime = std::fs::metadata("/dev/input")
+            .and_then(|m| m.modified())
+            .ok();
         let mut seen_rdev = Vec::new();
         let mut devices = Vec::new();
         for (path, is_tca8418) in candidates {
@@ -110,14 +116,15 @@ impl EvdevSource {
             else {
                 continue;
             };
+            let mut rdev = 0;
             if let Ok(meta) = file.metadata() {
-                let rdev = meta.rdev();
+                rdev = meta.rdev();
                 if rdev != 0 && seen_rdev.contains(&rdev) {
                     continue;
                 }
                 seen_rdev.push(rdev);
             }
-            devices.push(DevEntry { file, is_tca8418 });
+            devices.push(DevEntry { file, rdev, is_tca8418 });
         }
 
         if devices.is_empty() {
@@ -137,6 +144,8 @@ impl EvdevSource {
             ctrl: false,
             alt: false,
             esc_down_since: None,
+            input_dir_mtime,
+            last_hotplug_check: Instant::now(),
             buf: [0; EVENT_SIZE * 32],
         })
     }
@@ -208,14 +217,62 @@ impl EvdevSource {
         Ok(found)
     }
 
+    fn refresh_hotplug(&mut self) {
+        if self.last_hotplug_check.elapsed() < Duration::from_millis(1500) {
+            return;
+        }
+        self.last_hotplug_check = Instant::now();
+        if std::env::var_os("FLIPCTL_INPUT_DEVICE").is_some() {
+            return;
+        }
+        let mtime = std::fs::metadata("/dev/input")
+            .and_then(|m| m.modified())
+            .ok();
+        if mtime == self.input_dir_mtime && !self.devices.is_empty() {
+            return;
+        }
+        self.input_dir_mtime = mtime;
+        let Ok(candidates) = Self::find_devices() else {
+            return;
+        };
+        for (path, is_tca8418) in candidates {
+            let Ok(file) = OpenOptions::new()
+                .read(true)
+                .custom_flags(libc_o_nonblock())
+                .open(&path)
+            else {
+                continue;
+            };
+            let Ok(meta) = file.metadata() else {
+                continue;
+            };
+            let rdev = meta.rdev();
+            if rdev != 0 && self.devices.iter().any(|d| d.rdev == rdev) {
+                continue;
+            }
+            self.devices.push(DevEntry {
+                file,
+                rdev,
+                is_tca8418,
+            });
+        }
+    }
+
     fn drain(&mut self) {
+        self.refresh_hotplug();
+        let mut dead: Vec<usize> = Vec::new();
         for i in 0..self.devices.len() {
             let is_tca8418 = self.devices[i].is_tca8418;
             loop {
                 let read = match self.devices[i].file.read(&mut self.buf) {
                     Ok(0) => break,
                     Ok(n) => n,
-                    Err(_) => break,
+                    Err(e) => {
+                        if e.raw_os_error() == Some(libc::ENODEV) {
+                            dead.push(i);
+                        }
+                        break;
+                    }
                 };
                 for chunk in self.buf[..read].chunks_exact(EVENT_SIZE) {
                     let kind = u16::from_ne_bytes([chunk[16], chunk[17]]);
@@ -362,6 +419,9 @@ impl EvdevSource {
                     break;
                 }
             }
+        }
+        for idx in dead.into_iter().rev() {
+            self.devices.swap_remove(idx);
         }
     }
 

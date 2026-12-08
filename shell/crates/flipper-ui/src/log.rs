@@ -22,64 +22,61 @@
 use std::fs::OpenOptions;
 use std::io::Write;
 use std::process::{Child, Command, Stdio};
-use std::sync::{Mutex, OnceLock};
+use std::sync::{mpsc, OnceLock};
 
-/// Where a line goes: the node itself where we may write it, else one long-lived `sudo` that
-/// may, else nowhere.
-///
-/// The node is root-only, and flipctl runs as `user`, so opening it directly is exactly the
-/// case that used to end here in silence. sudo is how everything else privileged in this
-/// crate gets done -- `boot::tool` puts every profile tool behind it -- so the log does the
-/// same rather than asking for the node's permissions to be changed for it.
-///
-/// One child for the life of the program, not one per line: `cat` writes each read straight
-/// through, and our writes are a line each, so a line still arrives as one record, which is
-/// the rule `/dev/kmsg` imposes. A process per line would also turn a log call into
-/// something slow enough to matter in a boot path.
 enum Sink {
     Node(std::fs::File),
     Sudo(Child),
 }
 
-fn sink() -> Option<&'static Mutex<Sink>> {
-    static SINK: OnceLock<Option<Mutex<Sink>>> = OnceLock::new();
-    SINK.get_or_init(|| {
-        if let Ok(f) = OpenOptions::new().write(true).open("/dev/kmsg") {
-            return Some(Mutex::new(Sink::Node(f)));
-        }
-        // -n, because sudo reads a password from /dev/tty rather than from the stdin
-        // it was handed. On the device this is the passwordless sudo the profile tools
-        // already rely on and the flag changes nothing; anywhere else the prompt takes
-        // the terminal, which now that a front end draws on one means taking it from a
-        // screen mid-frame. Failing fast is silence, which is what the rest of this
-        // module does with an error.
-        Command::new("sudo")
-            .args(["-n", "sh", "-c", "cat > /dev/kmsg"])
-            .stdin(Stdio::piped())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .spawn()
-            .ok()
-            .map(|child| Mutex::new(Sink::Sudo(child)))
-    })
-    .as_ref()
+fn open_sink() -> Option<Sink> {
+    if let Ok(f) = OpenOptions::new().write(true).open("/dev/kmsg") {
+        return Some(Sink::Node(f));
+    }
+    Command::new("sudo")
+        .args(["-n", "sh", "-c", "cat > /dev/kmsg"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .ok()
+        .map(Sink::Sudo)
 }
 
-/// Write one line, as one write.
+fn sender() -> &'static mpsc::Sender<String> {
+    static TX: OnceLock<mpsc::Sender<String>> = OnceLock::new();
+    TX.get_or_init(|| {
+        let (tx, rx) = mpsc::channel::<String>();
+        let _ = std::thread::Builder::new()
+            .name("kmsg-log".into())
+            .spawn(move || {
+                // Wait for the first queued log line before spawning sudo/PAM,
+                // keeping UI startup completely non-blocking during cold boot.
+                let Ok(first) = rx.recv() else { return };
+                let Some(mut sink) = open_sink() else { return };
+                let mut write_one = |mut line: String| {
+                    line.push('\n');
+                    let bytes = line.as_bytes();
+                    let _ = match &mut sink {
+                        Sink::Node(f) => f.write_all(bytes),
+                        Sink::Sudo(child) => match child.stdin.as_mut() {
+                            Some(pipe) => pipe.write_all(bytes).and_then(|()| pipe.flush()),
+                            None => Ok(()),
+                        },
+                    };
+                };
+                write_one(first);
+                while let Ok(line) = rx.recv() {
+                    write_one(line);
+                }
+            });
+        tx
+    })
+}
+
+/// Queue one line for `/dev/kmsg` without blocking the caller on `sudo` PAM startup.
 pub fn write_line(text: &str) {
-    let Some(sink) = sink() else { return };
-    let Ok(mut sink) = sink.lock() else { return };
-    let mut line = String::with_capacity(text.len() + 1);
-    line.push_str(text);
-    line.push('\n');
-    let bytes = line.as_bytes();
-    let _ = match &mut *sink {
-        Sink::Node(f) => f.write_all(bytes),
-        Sink::Sudo(child) => match child.stdin.as_mut() {
-            Some(pipe) => pipe.write_all(bytes).and_then(|()| pipe.flush()),
-            None => Ok(()),
-        },
-    };
+    let _ = sender().send(text.to_owned());
 }
 
 /// `eprintln!`, but as a single write, to the kernel log, and unable to panic.

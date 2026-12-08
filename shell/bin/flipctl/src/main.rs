@@ -4163,12 +4163,19 @@ fn panel(
     // so a file copied onto the device shows up without restarting this. Discovery
     // is a directory listing and a stat per bundle, which is nothing next to opening
     // a menu: a bundle is opened only the first time it is seen.
-    let mut apps = flipper_ui::bundle::discover_all(&flipper_ui::bundle::roots());
-    eprintln!(
-        "apps           {} found: {:?}",
-        apps.len(),
-        apps.iter().map(|a| &a.name).collect::<Vec<_>>()
-    );
+    let defer_boot_apps = !bench && max_frames.is_none();
+    let mut apps = if defer_boot_apps {
+        Vec::new()
+    } else {
+        let list = flipper_ui::bundle::discover_all(&flipper_ui::bundle::roots());
+        eprintln!(
+            "apps           {} found: {:?}",
+            list.len(),
+            list.iter().map(|a| &a.name).collect::<Vec<_>>()
+        );
+        list
+    };
+    let mut boot_apps_pending = defer_boot_apps;
     let mut app_selected = 0i32;
     // The folder the app list is showing, empty at the top. Apps live in folders
     // under apps/ and the list browses them, so this is where Back goes to.
@@ -10354,6 +10361,17 @@ fn panel(
                 // worth timestamping against the driver messages around it. The boot
                 // menu logs its own progress the same way.
                 flipper_ui::logline!("flipctl        first frame on the panel");
+                if boot_apps_pending {
+                    boot_apps_pending = false;
+                    apps = flipper_ui::bundle::discover_all(&flipper_ui::bundle::roots());
+                    eprintln!(
+                        "apps           {} found: {:?}",
+                        apps.len(),
+                        apps.iter().map(|a| &a.name).collect::<Vec<_>>()
+                    );
+                    apps_dirty = true;
+                    mgr_dirty = true;
+                }
             }
             if let Some(t) = key_at.take() {
                 eprintln!(
