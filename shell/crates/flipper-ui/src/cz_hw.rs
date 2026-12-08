@@ -180,6 +180,20 @@ pub mod cz {
         true
     }
 
+    /// Whether the ST7789v3 PWM backlight is currently turned off (`brightness == 0`
+    /// or `bl_power != 0`). Returns `false` when no sysfs backlight node exists.
+    pub fn backlight_is_off() -> bool {
+        let Some(dir) = backlight_dir() else { return false };
+        let Ok(cur_txt) = std::fs::read_to_string(dir.join("brightness")) else { return false };
+        let cur = cur_txt.trim().parse::<u32>().unwrap_or(0);
+        if cur == 0 {
+            return true;
+        }
+        std::fs::read_to_string(dir.join("bl_power"))
+            .ok()
+            .is_some_and(|s| s.trim() != "0")
+    }
+
     /// Turn off the ST7789v3 PWM backlight (`brightness = 0`), remembering the working level
     /// both in memory and in `$XDG_RUNTIME_DIR/czctl/saved-backlight` across service/OTA restarts.
     pub fn sleep_backlight() -> bool {

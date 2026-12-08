@@ -550,6 +550,54 @@ static inline void ui_draw_str(int x, int y, const char *s, uint16_t col)
     ui_draw_str_clip(x, y, s, 64, col);
 }
 
+static int wake_lcd_backlight_if_off(void)
+{
+    DIR *d = opendir("/sys/class/backlight");
+    if (!d) return 0;
+    int woke = 0;
+    struct dirent *de;
+    while ((de = readdir(d))) {
+        if (de->d_name[0] == '.') continue;
+        char p_cur[320], p_max[320], p_pwr[320];
+        snprintf(p_cur, sizeof(p_cur), "/sys/class/backlight/%.64s/brightness", de->d_name);
+        snprintf(p_max, sizeof(p_max), "/sys/class/backlight/%.64s/max_brightness", de->d_name);
+        snprintf(p_pwr, sizeof(p_pwr), "/sys/class/backlight/%.64s/bl_power", de->d_name);
+        FILE *fm = fopen(p_max, "r");
+        FILE *fc = fopen(p_cur, "r");
+        FILE *fp = fopen(p_pwr, "r");
+        long cur = -1, mx = -1, pwr = 0;
+        if (fm) { if (fscanf(fm, "%ld", &mx) != 1) mx = -1; fclose(fm); }
+        if (fc) { if (fscanf(fc, "%ld", &cur) != 1) cur = -1; fclose(fc); }
+        if (fp) { if (fscanf(fp, "%ld", &pwr) != 1) pwr = 0; fclose(fp); }
+        if (mx > 0 && (cur == 0 || pwr != 0)) {
+            long restore = (mx * 60 + 50) / 100;
+            const char *xdg = getenv("XDG_RUNTIME_DIR");
+            if (xdg && *xdg) {
+                char sp[320];
+                snprintf(sp, sizeof(sp), "%.240s/czctl/saved-backlight", xdg);
+                FILE *fs = fopen(sp, "r");
+                if (fs) {
+                    long sv = 0;
+                    if (fscanf(fs, "%ld", &sv) == 1 && sv > 0 && sv <= mx) restore = sv;
+                    fclose(fs);
+                }
+            }
+            if (cur > 0) restore = cur;
+            if (restore < 1) restore = 1;
+            if (pwr != 0) {
+                FILE *fw_p = fopen(p_pwr, "w");
+                if (fw_p) { fprintf(fw_p, "0\n"); fclose(fw_p); }
+            }
+            FILE *fw = fopen(p_cur, "w");
+            if (fw) { fprintf(fw, "%ld\n", restore); fclose(fw); }
+            woke = 1;
+        }
+        break;
+    }
+    closedir(d);
+    return woke;
+}
+
 static void step_lcd_backlight(int up)
 {
     DIR *d = opendir("/sys/class/backlight");
@@ -3201,11 +3249,26 @@ int main(int argc, char **argv)
         }
 
         /* Process keyboard evdev events */
+        static int wake_swallow_code = -1;
         for (int i = 0; i < n_in; i++) {
             if (!(pfds[in_base + i].revents & POLLIN)) continue;
             struct input_event ev;
             while (read(in_fds[i], &ev, sizeof(ev)) == (ssize_t)sizeof(ev)) {
                 if (ev.type != EV_KEY) continue;
+                if (ev.value == 0) {
+                    if (ev.code == KEY_LEFTSHIFT || ev.code == KEY_RIGHTSHIFT) shift = 0;
+                    if (ev.code == KEY_LEFTCTRL || ev.code == KEY_RIGHTCTRL)   ctrl  = 0;
+                    if (ev.code == KEY_LEFTALT || ev.code == KEY_RIGHTALT)     alt   = 0;
+                    if (ev.code == KEY_ESC) esc_down_at = 0.0;
+                    if ((int)ev.code == wake_swallow_code) { wake_swallow_code = -1; continue; }
+                }
+                if ((int)ev.code == wake_swallow_code) continue;
+                if (ev.value == 1 && wake_lcd_backlight_if_off()) {
+                    wake_swallow_code = (int)ev.code;
+                    esc_down_at = 0.0;
+                    dirty = 1;
+                    continue;
+                }
                 if (ev.code == KEY_LEFTSHIFT || ev.code == KEY_RIGHTSHIFT) { shift = (ev.value != 0); continue; }
                 if (ev.code == KEY_LEFTCTRL || ev.code == KEY_RIGHTCTRL)   { ctrl  = (ev.value != 0); continue; }
                 if (ev.code == KEY_LEFTALT || ev.code == KEY_RIGHTALT)     { alt   = (ev.value != 0); continue; }

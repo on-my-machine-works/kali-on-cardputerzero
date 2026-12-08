@@ -662,10 +662,30 @@ def stage_live_ui_and_wayland() -> None:
             kvm_tap("back", cookie, wait_s=0.18)
         f_idle = reader.drain_latest(0.35) or initial
 
-        # [5] View -> opens Main Menu
+        def diff_px16(a: bytes, b: bytes) -> int:
+            return sum(1 for i in range(0, min(len(a), len(b)), 2) if a[i:i + 2] != b[i:i + 2])
+
+        # Verify dark backlight wake swallows first interaction key ([5] View)
+        bl_bright = "/sys/class/backlight/backlight/brightness"
+        woke_only_ok = True
+        if os.path.isfile(bl_bright):
+            open(bl_bright, "w", encoding="utf-8").write("0\n")
+            time.sleep(0.08)
+            kvm_tap("view", cookie, wait_s=0.25)
+            f_woke = reader.drain_latest(0.30) or f_idle
+            bl_restored = int(open(bl_bright, encoding="utf-8").read().strip() or "0")
+            woke_only_ok = bl_restored > 0 and diff_px16(f_idle, f_woke) < 4000
+            f_idle = f_woke
+
+        # [5] View while awake -> opens Main Menu
         kvm_tap("view", cookie, wait_s=0.25)
         f_main = reader.drain_latest(0.35)
-        check(st, f_main is not None and f_main != f_idle, "Key [5] (Menu) transitioned Idle -> Main Menu")
+        check(
+            st,
+            woke_only_ok and f_main is not None and diff_px16(f_idle, f_main) > 5000,
+            "Key [5] woke dark backlight without interaction, then opened Main Menu on second tap",
+            f"Wake/Menu check failed: woke_only_ok={woke_only_ok}, menu_diff={diff_px16(f_idle, f_main) if f_main else 0}",
+        )
 
         # Enter -> opens Kali Arsenal submenu
         kvm_tap("ok", cookie, wait_s=0.25)

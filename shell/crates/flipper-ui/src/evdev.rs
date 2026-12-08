@@ -88,6 +88,9 @@ pub struct EvdevSource {
     ctrl: bool,
     alt: bool,
     esc_down_since: Option<Instant>,
+    held_codes: Vec<u16>,
+    swallowed_codes: Vec<u16>,
+    had_key_press: bool,
     input_dir_mtime: Option<std::time::SystemTime>,
     last_hotplug_check: Instant,
     buf: [u8; EVENT_SIZE * 32],
@@ -144,6 +147,9 @@ impl EvdevSource {
             ctrl: false,
             alt: false,
             esc_down_since: None,
+            held_codes: Vec::new(),
+            swallowed_codes: Vec::new(),
+            had_key_press: false,
             input_dir_mtime,
             last_hotplug_check: Instant::now(),
             buf: [0; EVENT_SIZE * 32],
@@ -258,8 +264,176 @@ impl EvdevSource {
         }
     }
 
+    fn process_ev_key(&mut self, is_tca8418: bool, code: u16, value: i32, bl_off: bool) {
+        if value == 1 {
+            if !self.held_codes.contains(&code) {
+                self.held_codes.push(code);
+            }
+        } else if value == 0 {
+            self.held_codes.retain(|&c| c != code);
+        }
+
+        // Always keep modifier release state synchronized even while a wake key is swallowed.
+        if value == 0 {
+            match code {
+                KEY_LEFTSHIFT | KEY_RIGHTSHIFT => self.shift = false,
+                KEY_LEFTCTRL | KEY_RIGHTCTRL => self.ctrl = false,
+                KEY_LEFTALT | KEY_RIGHTALT => self.alt = false,
+                KEY_ESC => self.esc_down_since = None,
+                _ => {}
+            }
+        }
+
+        if let Some(pos) = self.swallowed_codes.iter().position(|&c| c == code) {
+            if value == 0 {
+                self.swallowed_codes.swap_remove(pos);
+            }
+            return;
+        }
+
+        if value == 1 {
+            self.had_key_press = true;
+        }
+
+        let sym_ascii = if is_tca8418 && usize::from(code) < SYM_MAX {
+            let b = self.sym_map[usize::from(code)];
+            (b != 0).then_some(b)
+        } else {
+            None
+        };
+        if self.raw_mode
+            && !bl_off
+            && matches!(value, 0..=2)
+            && !matches!(
+                code,
+                KEY_BRIGHTNESSDOWN
+                    | KEY_BRIGHTNESSUP
+                    | KEY_VOLUMEDOWN
+                    | KEY_VOLUMEUP
+                    | KEY_MUTE
+            )
+        {
+            self.raw_keys.push_back(RawKeyEvent { code, value, sym_ascii });
+            if self.raw_keys.len() > 128 {
+                self.raw_keys.pop_front();
+            }
+        }
+
+        match code {
+            KEY_LEFTSHIFT | KEY_RIGHTSHIFT => {
+                self.shift = value != 0;
+                return;
+            }
+            KEY_LEFTCTRL | KEY_RIGHTCTRL => {
+                self.ctrl = value != 0;
+                return;
+            }
+            KEY_LEFTALT | KEY_RIGHTALT => {
+                self.alt = value != 0;
+                return;
+            }
+            KEY_ESC => {
+                if value == 1 && !bl_off {
+                    self.esc_down_since = Some(Instant::now());
+                } else if value == 0 {
+                    self.esc_down_since = None;
+                }
+            }
+            KEY_BRIGHTNESSDOWN | KEY_BRIGHTNESSUP if value == 1 || value == 2 => {
+                if !bl_off {
+                    let _ = crate::leds::cz::step_backlight(code == KEY_BRIGHTNESSUP);
+                }
+                return;
+            }
+            KEY_VOLUMEDOWN | KEY_VOLUMEUP if value == 1 || value == 2 => {
+                if !bl_off {
+                    let _ = crate::audio::step_volume(code == KEY_VOLUMEUP);
+                }
+                return;
+            }
+            KEY_MUTE if value == 1 => {
+                if !bl_off {
+                    let _ = crate::audio::toggle_mute();
+                }
+                return;
+            }
+            _ => {}
+        }
+
+        // Track physical character & editing keys (including auto-repeat value == 2).
+        if (value == 1 || value == 2) && !self.alt {
+            if self.ctrl {
+                if value == 1 {
+                    if let Some(ch) = evdev_to_ascii(&self.sym_map, is_tca8418, code, false) {
+                        self.typed
+                            .push_back(TypedEvent::CtrlChar(ch.to_ascii_lowercase()));
+                    }
+                }
+            } else {
+                match code {
+                    KEY_ESC if value == 1 => self.typed.push_back(TypedEvent::Esc),
+                    KEY_BACKSPACE => self.typed.push_back(TypedEvent::Backspace),
+                    111 => self.typed.push_back(TypedEvent::Delete),
+                    28 | 96 if value == 1 => self.typed.push_back(TypedEvent::Enter),
+                    105 => self.typed.push_back(TypedEvent::Left),
+                    106 => self.typed.push_back(TypedEvent::Right),
+                    103 | 104 => self.typed.push_back(TypedEvent::Up),
+                    108 | 109 => self.typed.push_back(TypedEvent::Down),
+                    102 => self.typed.push_back(TypedEvent::Home),
+                    107 => self.typed.push_back(TypedEvent::End),
+                    64 if value == 1 => self.typed.push_back(TypedEvent::F6),
+                    66 if value == 1 => self.typed.push_back(TypedEvent::F8),
+                    _ => {
+                        if let Some(ch) =
+                            evdev_to_ascii(&self.sym_map, is_tca8418, code, self.shift)
+                        {
+                            self.typed.push_back(TypedEvent::Char(ch));
+                        }
+                    }
+                }
+            }
+            if self.typed.len() > 64 {
+                self.typed.pop_front();
+            }
+        }
+
+        // On TCA8418, if `Sym` (`linux,keymap1`) is latched, physical keys `4..8`
+        // emit keycodes 40, 41, 43, 51, 52; map them to `SOFT_ROW` so `4..8`
+        // always work as softkeys in menus regardless of `Fn` or `Sym` LED state!
+        let mapped = if is_tca8418 {
+            match code {
+                40 => Some(FlipperKey::Escape),
+                41 => Some(FlipperKey::View),
+                43 => Some(FlipperKey::Power),
+                51 => Some(FlipperKey::Edit),
+                52 => Some(FlipperKey::Run),
+                _ => FlipperKey::from_evdev(code),
+            }
+        } else {
+            FlipperKey::from_evdev(code)
+        };
+
+        if let Some(key) = mapped {
+            if value != 0 && (self.ctrl || self.alt) {
+                return;
+            }
+            let is_nav = matches!(
+                key,
+                FlipperKey::Up | FlipperKey::Down | FlipperKey::Left | FlipperKey::Right
+            );
+            let down = match value {
+                0 => false,
+                1 => true,
+                2 if is_nav => true,
+                _ => return,
+            };
+            self.queue.push_back(KeyEvent { key, down });
+        }
+    }
+
     fn drain(&mut self) {
         self.refresh_hotplug();
+        let bl_off = crate::leds::cz::backlight_is_off();
         let mut dead: Vec<usize> = Vec::new();
         for i in 0..self.devices.len() {
             let is_tca8418 = self.devices[i].is_tca8418;
@@ -274,145 +448,20 @@ impl EvdevSource {
                         break;
                     }
                 };
-                for chunk in self.buf[..read].chunks_exact(EVENT_SIZE) {
-                    let kind = u16::from_ne_bytes([chunk[16], chunk[17]]);
-                    let code = u16::from_ne_bytes([chunk[18], chunk[19]]);
-                    let value = i32::from_ne_bytes([chunk[20], chunk[21], chunk[22], chunk[23]]);
-                    if kind != EV_KEY {
-                        continue;
+                for idx in (0..read).step_by(EVENT_SIZE) {
+                    if idx + EVENT_SIZE > read {
+                        break;
                     }
-
-                    let sym_ascii = if is_tca8418 && usize::from(code) < SYM_MAX {
-                        let b = self.sym_map[usize::from(code)];
-                        (b != 0).then_some(b)
-                    } else {
-                        None
-                    };
-                    if self.raw_mode
-                        && matches!(value, 0..=2)
-                        && !matches!(
-                            code,
-                            KEY_BRIGHTNESSDOWN
-                                | KEY_BRIGHTNESSUP
-                                | KEY_VOLUMEDOWN
-                                | KEY_VOLUMEUP
-                                | KEY_MUTE
-                        )
-                    {
-                        self.raw_keys.push_back(RawKeyEvent { code, value, sym_ascii });
-                        if self.raw_keys.len() > 128 {
-                            self.raw_keys.pop_front();
-                        }
-                    }
-
-                    match code {
-                        KEY_LEFTSHIFT | KEY_RIGHTSHIFT => {
-                            self.shift = value != 0;
-                            continue;
-                        }
-                        KEY_LEFTCTRL | KEY_RIGHTCTRL => {
-                            self.ctrl = value != 0;
-                            continue;
-                        }
-                        KEY_LEFTALT | KEY_RIGHTALT => {
-                            self.alt = value != 0;
-                            continue;
-                        }
-                        KEY_ESC => {
-                            if value == 1 {
-                                self.esc_down_since = Some(Instant::now());
-                            } else if value == 0 {
-                                self.esc_down_since = None;
-                            }
-                        }
-                        KEY_BRIGHTNESSDOWN | KEY_BRIGHTNESSUP if value == 1 || value == 2 => {
-                            let _ = crate::leds::cz::step_backlight(code == KEY_BRIGHTNESSUP);
-                            continue;
-                        }
-                        KEY_VOLUMEDOWN | KEY_VOLUMEUP if value == 1 || value == 2 => {
-                            let _ = crate::audio::step_volume(code == KEY_VOLUMEUP);
-                            continue;
-                        }
-                        KEY_MUTE if value == 1 => {
-                            let _ = crate::audio::toggle_mute();
-                            continue;
-                        }
-                        _ => {}
-                    }
-
-                    // Track physical character & editing keys (including auto-repeat value == 2).
-                    if (value == 1 || value == 2) && !self.alt {
-                        if self.ctrl {
-                            if value == 1 {
-                                if let Some(ch) =
-                                    evdev_to_ascii(&self.sym_map, is_tca8418, code, false)
-                                {
-                                    self.typed
-                                        .push_back(TypedEvent::CtrlChar(ch.to_ascii_lowercase()));
-                                }
-                            }
-                        } else {
-                            match code {
-                                KEY_ESC if value == 1 => self.typed.push_back(TypedEvent::Esc),
-                                KEY_BACKSPACE => self.typed.push_back(TypedEvent::Backspace),
-                                111 => self.typed.push_back(TypedEvent::Delete),
-                                28 | 96 if value == 1 => self.typed.push_back(TypedEvent::Enter),
-                                105 => self.typed.push_back(TypedEvent::Left),
-                                106 => self.typed.push_back(TypedEvent::Right),
-                                103 | 104 => self.typed.push_back(TypedEvent::Up),
-                                108 | 109 => self.typed.push_back(TypedEvent::Down),
-                                102 => self.typed.push_back(TypedEvent::Home),
-                                107 => self.typed.push_back(TypedEvent::End),
-                                64 if value == 1 => self.typed.push_back(TypedEvent::F6),
-                                66 if value == 1 => self.typed.push_back(TypedEvent::F8),
-                                _ => {
-                                    if let Some(ch) =
-                                        evdev_to_ascii(&self.sym_map, is_tca8418, code, self.shift)
-                                    {
-                                        self.typed.push_back(TypedEvent::Char(ch));
-                                    }
-                                }
-                            }
-                        }
-                        if self.typed.len() > 64 {
-                            self.typed.pop_front();
-                        }
-                    }
-
-                    // On TCA8418, if `Sym` (`linux,keymap1`) is latched, physical keys `4..8`
-                    // emit keycodes 40, 41, 43, 51, 52; map them to `SOFT_ROW` so `4..8`
-                    // always work as softkeys in menus regardless of `Fn` or `Sym` LED state!
-                    let mapped = if is_tca8418 {
-                        match code {
-                            40 => Some(FlipperKey::Escape),
-                            41 => Some(FlipperKey::View),
-                            43 => Some(FlipperKey::Power),
-                            51 => Some(FlipperKey::Edit),
-                            52 => Some(FlipperKey::Run),
-                            _ => FlipperKey::from_evdev(code),
-                        }
-                    } else {
-                        FlipperKey::from_evdev(code)
-                    };
-
-                    if let Some(key) = mapped {
-                        if value != 0 && (self.ctrl || self.alt) {
-                            continue;
-                        }
-                        let is_nav = matches!(
-                            key,
-                            FlipperKey::Up
-                                | FlipperKey::Down
-                                | FlipperKey::Left
-                                | FlipperKey::Right
-                        );
-                        let down = match value {
-                            0 => false,
-                            1 => true,
-                            2 if is_nav => true,
-                            _ => continue,
-                        };
-                        self.queue.push_back(KeyEvent { key, down });
+                    let kind = u16::from_ne_bytes([self.buf[idx + 16], self.buf[idx + 17]]);
+                    let code = u16::from_ne_bytes([self.buf[idx + 18], self.buf[idx + 19]]);
+                    let value = i32::from_ne_bytes([
+                        self.buf[idx + 20],
+                        self.buf[idx + 21],
+                        self.buf[idx + 22],
+                        self.buf[idx + 23],
+                    ]);
+                    if kind == EV_KEY {
+                        self.process_ev_key(is_tca8418, code, value, bl_off);
                     }
                 }
                 if read < EVENT_SIZE {
@@ -470,6 +519,45 @@ impl EvdevSource {
         self.typed.clear();
         self.raw_keys.clear();
         self.esc_down_since = None;
+        self.had_key_press = false;
+    }
+
+    /// Whether any physical `EV_KEY` key-down (`value == 1`) arrived since the last check,
+    /// including non-navigation keys (`Space`, `A..Z`, `0..3`, `9`, modifiers, brightness/volume).
+    pub fn take_key_activity(&mut self) -> bool {
+        if !self.had_key_press && self.queue.is_empty() && self.typed.is_empty() {
+            self.drain();
+        }
+        std::mem::take(&mut self.had_key_press)
+    }
+
+    /// Consume all queued input that woke a dark LCD and mark any currently held
+    /// physical keys so their auto-repeats (`value == 2`) and release (`value == 0`)
+    /// are silently discarded until lifted.
+    pub fn swallow_wake_and_clear(&mut self) {
+        self.drain();
+        for &code in &self.held_codes {
+            if !self.swallowed_codes.contains(&code) {
+                self.swallowed_codes.push(code);
+            }
+        }
+        self.queue.clear();
+        self.typed.clear();
+        self.raw_keys.clear();
+        self.esc_down_since = None;
+        self.had_key_press = false;
+    }
+
+    /// If the physical LCD backlight is off, consume any pending/held wake key events
+    /// and return `true` so callers do not forward blind keystrokes while waking.
+    pub fn swallow_if_backlight_off(&mut self) -> bool {
+        if !crate::leds::cz::backlight_is_off() {
+            return false;
+        }
+        if self.take_key_activity() {
+            self.swallow_wake_and_clear();
+        }
+        true
     }
 
     /// Pump non-blocking reads and check whether physical `ESC` has been held for `limit`.
@@ -808,4 +896,84 @@ impl TouchpadSource {
 /// `O_NONBLOCK`, without taking a dependency on libc for one constant.
 const fn libc_o_nonblock() -> i32 {
     0o4000
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn dummy_source() -> EvdevSource {
+        EvdevSource {
+            devices: Vec::new(),
+            queue: VecDeque::new(),
+            typed: VecDeque::new(),
+            raw_keys: VecDeque::new(),
+            raw_mode: false,
+            sym_map: [0; SYM_MAX],
+            shift: false,
+            ctrl: false,
+            alt: false,
+            esc_down_since: None,
+            held_codes: Vec::new(),
+            swallowed_codes: Vec::new(),
+            had_key_press: false,
+            input_dir_mtime: None,
+            last_hotplug_check: Instant::now(),
+            buf: [0; EVENT_SIZE * 32],
+        }
+    }
+
+    #[test]
+    fn wake_swallow_drops_held_repeats_and_release_then_passes_next_press() {
+        let mut ev = dummy_source();
+        // Press KEY_DOWN (108) while backlight is off
+        ev.process_ev_key(true, 108, 1, true);
+        assert!(ev.take_key_activity());
+        ev.swallow_wake_and_clear();
+        assert!(ev.queue.is_empty());
+        assert!(ev.typed.is_empty());
+
+        // Auto-repeat (value == 2) and release (value == 0) of the wake key must be swallowed
+        ev.process_ev_key(true, 108, 2, false);
+        ev.process_ev_key(true, 108, 0, false);
+        assert!(ev.queue.is_empty());
+        assert!(ev.typed.is_empty());
+        assert!(!ev.take_key_activity());
+
+        // Subsequent intentional press while screen is on works normally
+        ev.process_ev_key(true, 108, 1, false);
+        assert_eq!(ev.queue.pop_front(), Some(KeyEvent { key: FlipperKey::Down, down: true }));
+    }
+
+    #[test]
+    fn fast_tap_completed_before_wake_clear_does_not_poison_next_release() {
+        let mut ev = dummy_source();
+        // Fast tap of KEY_5 (code 6 -> FlipperKey::View): press + release in same batch
+        ev.process_ev_key(true, 6, 1, true);
+        ev.process_ev_key(true, 6, 0, true);
+        assert!(ev.take_key_activity());
+        ev.swallow_wake_and_clear();
+        assert!(ev.swallowed_codes.is_empty());
+
+        // Next tap after screen wakes delivers both press and release intact
+        ev.process_ev_key(true, 6, 1, false);
+        ev.process_ev_key(true, 6, 0, false);
+        assert_eq!(ev.queue.pop_front(), Some(KeyEvent { key: FlipperKey::View, down: true }));
+        assert_eq!(ev.queue.pop_front(), Some(KeyEvent { key: FlipperKey::View, down: false }));
+    }
+
+    #[test]
+    fn non_flipper_letter_key_signals_wake_activity_and_is_swallowed() {
+        let mut ev = dummy_source();
+        // KEY_T (20) has no FlipperKey mapping, yet must report wake activity and clear typed
+        ev.process_ev_key(true, 20, 1, true);
+        assert!(ev.queue.is_empty());
+        assert_eq!(ev.typed.len(), 1);
+        assert!(ev.take_key_activity());
+        ev.swallow_wake_and_clear();
+        assert!(ev.typed.is_empty());
+        ev.process_ev_key(true, 20, 2, false);
+        ev.process_ev_key(true, 20, 0, false);
+        assert!(ev.typed.is_empty());
+    }
 }

@@ -271,6 +271,9 @@ impl State {
     }
 
     fn poll(&mut self) -> (bool, bool) {
+        if self.ev.as_mut().is_some_and(EvdevSource::swallow_if_backlight_off) {
+            return (true, false);
+        }
         let mut alive = true;
         let mut changed = false;
         while let Some(tev) = self.ev.as_mut().and_then(EvdevSource::poll_typed) {

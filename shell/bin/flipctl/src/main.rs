@@ -4680,6 +4680,7 @@ fn panel(
     let mut lock_prev_dialog: Option<Dialog> = None;
     let mut tab_down_since: Option<Instant> = None;
     let mut swallow_wake_keys: Vec<FlipperKey> = Vec::new();
+    let mut wake_grace_until: Option<Instant> = None;
     let keylog = std::env::var_os("FLIPCTL_KEYLOG").is_some();
     // The per-second cost probes. Off by default: they are how hosting was measured
     // and they are worth having, but a line a second for as long as an app is in
@@ -5415,6 +5416,87 @@ fn panel(
         }
 
         // ── Screen Lock (Hold TAB >= 1.2s) & Idle LCD Timeout (`dark_time`) ──────
+        let phys_key_down = input.as_mut().is_some_and(|ev| ev.take_key_activity());
+        #[cfg(feature = "remote")]
+        let has_raw = !pending_remote_raw.is_empty();
+        #[cfg(not(feature = "remote"))]
+        let has_raw = false;
+        #[cfg(feature = "remote")]
+        let remote_key_down =
+            pending_remote.iter().any(|e| e.down) || pending_remote_raw.iter().any(|e| e.down);
+        #[cfg(not(feature = "remote"))]
+        let remote_key_down = pending_remote.iter().any(|e| e.down);
+        let any_key_down =
+            phys_key_down || pending_input.iter().any(|e| e.down) || remote_key_down;
+        let any_input =
+            phys_key_down || !pending_input.is_empty() || !pending_remote.is_empty() || has_raw;
+
+        let in_wake_grace = wake_grace_until.is_some_and(|u| Instant::now() < u);
+        if in_wake_grace && any_input {
+            last_activity = Instant::now();
+            for ev in pending_input.drain(..).chain(pending_remote.drain(..)) {
+                if ev.down {
+                    if !swallow_wake_keys.contains(&ev.key) {
+                        swallow_wake_keys.push(ev.key);
+                    }
+                } else if let Some(pos) = swallow_wake_keys.iter().position(|k| *k == ev.key) {
+                    swallow_wake_keys.swap_remove(pos);
+                }
+            }
+            #[cfg(feature = "remote")]
+            pending_remote_raw.clear();
+            if let Some(ev_src) = input.as_mut() {
+                ev_src.swallow_wake_and_clear();
+            }
+            tab_down_since = None;
+        } else if any_key_down {
+            let woke_hw = !bench && flipper_ui::leds::cz::wake_backlight();
+            if cz.lcd_asleep || woke_hw {
+                cz.lcd_asleep = false;
+                last_activity = Instant::now();
+                wake_grace_until = Some(Instant::now() + Duration::from_millis(140));
+                tab_down_since = None;
+                if locked {
+                    lock_awake_until = Some(Instant::now() + Duration::from_secs(4));
+                }
+                #[cfg(feature = "wayland")]
+                if wl_front.is_some() {
+                    wl_fresh = true;
+                }
+                for ev in pending_input.drain(..).chain(pending_remote.drain(..)) {
+                    if ev.down {
+                        if !swallow_wake_keys.contains(&ev.key) {
+                            swallow_wake_keys.push(ev.key);
+                        }
+                    } else if let Some(pos) = swallow_wake_keys.iter().position(|k| *k == ev.key) {
+                        swallow_wake_keys.swap_remove(pos);
+                    }
+                }
+                #[cfg(feature = "remote")]
+                pending_remote_raw.clear();
+                if let Some(ev_src) = input.as_mut() {
+                    ev_src.swallow_wake_and_clear();
+                }
+                press.cancel();
+                window.request_redraw();
+                eprintln!("display        woke LCD backlight (wake key swallowed)");
+            }
+        }
+
+        if !swallow_wake_keys.is_empty() {
+            let mut drop_swallowed = |ev: &flipper_ui::KeyEvent| -> bool {
+                if let Some(pos) = swallow_wake_keys.iter().position(|k| *k == ev.key) {
+                    if !ev.down {
+                        swallow_wake_keys.swap_remove(pos);
+                    }
+                    return false;
+                }
+                true
+            };
+            pending_input.retain(&mut drop_swallowed);
+            pending_remote.retain(&mut drop_swallowed);
+        }
+
         if locked {
             if let Some(ev_src) = input.as_mut() {
                 while ev_src.poll_typed().is_some() {}
@@ -5435,6 +5517,19 @@ fn panel(
                 lock_events.push((mapped, raw.down));
             }
 
+            let mut held_in_lock: Vec<FlipperKey> = Vec::new();
+            for &(mkey, down) in &lock_events {
+                if let Some(k) = mkey {
+                    if down {
+                        if !held_in_lock.contains(&k) {
+                            held_in_lock.push(k);
+                        }
+                    } else {
+                        held_in_lock.retain(|&x| x != k);
+                    }
+                }
+            }
+
             let mut do_unlock = false;
             for (mkey, down) in lock_events {
                 if lock_wait_tab_release {
@@ -5452,12 +5547,7 @@ fn panel(
                         mkey,
                         Some(FlipperKey::AppSwitch | FlipperKey::Ok | FlipperKey::Run)
                     );
-                    if cz.lcd_asleep {
-                        let _ = flipper_ui::leds::cz::wake_backlight();
-                        cz.lcd_asleep = false;
-                        lock_awake_until = Some(Instant::now() + Duration::from_secs(4));
-                        window.request_redraw();
-                    } else if is_unlock_key {
+                    if is_unlock_key {
                         do_unlock = true;
                         break;
                     } else {
@@ -5469,6 +5559,9 @@ fn panel(
                 && !lock_wait_tab_release
                 && tab_down_since.is_some_and(|t| t.elapsed() >= TAB_LOCK_HOLD)
             {
+                if !held_in_lock.contains(&FlipperKey::AppSwitch) {
+                    held_in_lock.push(FlipperKey::AppSwitch);
+                }
                 do_unlock = true;
             }
 
@@ -5489,11 +5582,14 @@ fn panel(
                         wl_drawn = false;
                     }
                 }
-                swallow_wake_keys.extend([
-                    FlipperKey::AppSwitch,
-                    FlipperKey::Ok,
-                    FlipperKey::Run,
-                ]);
+                for k in held_in_lock {
+                    if !swallow_wake_keys.contains(&k) {
+                        swallow_wake_keys.push(k);
+                    }
+                }
+                if let Some(ev_src) = input.as_mut() {
+                    ev_src.swallow_wake_and_clear();
+                }
                 press.cancel();
                 window.request_redraw();
                 eprintln!("lock           screen unlocked");
@@ -5505,50 +5601,8 @@ fn panel(
                 eprintln!("lock           backlight off");
             }
         } else {
-            #[cfg(feature = "remote")]
-            let has_raw = !pending_remote_raw.is_empty();
-            #[cfg(not(feature = "remote"))]
-            let has_raw = false;
-            let any_input = !pending_input.is_empty() || !pending_remote.is_empty() || has_raw;
             if any_input {
                 last_activity = Instant::now();
-                let woke_hw = flipper_ui::leds::cz::wake_backlight();
-                if cz.lcd_asleep || woke_hw {
-                    cz.lcd_asleep = false;
-                    for ev in pending_input.drain(..).chain(pending_remote.drain(..)) {
-                        if ev.down {
-                            swallow_wake_keys.push(ev.key);
-                        }
-                    }
-                    #[cfg(feature = "remote")]
-                    pending_remote_raw.clear();
-                    if let Some(ev_src) = input.as_mut() {
-                        while ev_src.poll_typed().is_some() {}
-                    }
-                    window.request_redraw();
-                    eprintln!("display        woke LCD backlight");
-                }
-            }
-
-            if !swallow_wake_keys.is_empty() {
-                pending_input.retain(|ev| {
-                    if !ev.down {
-                        if let Some(pos) = swallow_wake_keys.iter().position(|k| *k == ev.key) {
-                            swallow_wake_keys.swap_remove(pos);
-                            return false;
-                        }
-                    }
-                    true
-                });
-                pending_remote.retain(|ev| {
-                    if !ev.down {
-                        if let Some(pos) = swallow_wake_keys.iter().position(|k| *k == ev.key) {
-                            swallow_wake_keys.swap_remove(pos);
-                            return false;
-                        }
-                    }
-                    true
-                });
             }
 
             // Distinguish a short `TAB` tap (opens App Switcher on release) from a
