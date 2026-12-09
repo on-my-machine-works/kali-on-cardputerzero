@@ -53,6 +53,9 @@
  * comes back as the card's.  The machine is stopped meanwhile, the virtual
  * clock with it, so however long the answer takes over a socket or USB,
  * the firmware sees it within its frame waiting time.
+ * CardputerZero: each poll also says how long the firmware's no-response
+ * timer would wait ("nrt=" µs, 0: not set), so that a bridge that is a real
+ * ST25R3916 waits as long for the real card.
  *
  * Copyright (c) 2026, Kara Zajac
  * SPDX-License-Identifier: BSD-3-Clause
@@ -642,6 +645,15 @@ static int hex_get(const char *p, uint8_t *b, int max)
     return n;
 }
 
+/* what the no-response timer is set to, in µs (rounded up; 0: not set) */
+static uint64_t st25_nrt_us(St25r3916State *s)
+{
+    uint32_t nrt = s->rega[REG_NRT1] << 8 | s->rega[REG_NRT2];
+    uint64_t step = (s->rega[REG_TIMER_EMV] & 1) ? 4096 : 64;
+
+    return DIV_ROUND_UP((uint64_t)nrt * step * 1000000, 13560000);
+}
+
 /* the frame just sent goes out on the link; the machine waits for the card */
 static void st25_link_poll(St25r3916State *s)
 {
@@ -659,7 +671,8 @@ static void st25_link_poll(St25r3916State *s)
     hex_put(line, data, (nbits + 7) / 8);
     g_string_append_c(line, ' ');
     hex_put(line, par, (nbits / 8 + 7) / 8);
-    g_string_append_printf(line, " mode=%s\n", mode ? mode : "other");
+    g_string_append_printf(line, " mode=%s nrt=%" PRIu64 "\n",
+                           mode ? mode : "other", st25_nrt_us(s));
     flipper_link_send(&s->lk, "%s", line->str);
     s->stage = STAGE_LINK;
     timer_mod(s->link_timeout,
