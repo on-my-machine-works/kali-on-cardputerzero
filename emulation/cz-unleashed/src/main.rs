@@ -9,7 +9,9 @@ mod firmware;
 mod hw;
 mod ir;
 mod launcher;
+mod nfc;
 mod protocol;
+mod st25;
 mod subghz;
 mod usb;
 mod wayland;
@@ -106,6 +108,8 @@ fn launch_qemu(qemu_exe: &Path) -> Result<(libc::pid_t, RawFd, RawFd), String> {
         "ble.status",
         "subghz.sock",
         "cap.status",
+        "nfc.sock",
+        "nfc.status",
     ] {
         let _ = fs::remove_file(f);
     }
@@ -149,6 +153,10 @@ fn launch_qemu(qemu_exe: &Path) -> Result<(libc::pid_t, RawFd, RawFd), String> {
         "socket,id=subghz,path=subghz.sock,server=on,wait=off",
         "-global",
         "cc1101.link=subghz",
+        "-chardev",
+        "socket,id=nfc,path=nfc.sock,server=on,wait=off",
+        "-global",
+        "st25r3916.link=nfc",
         "-serial",
         "file:uart.log",
         "-chardev",
@@ -2001,6 +2009,8 @@ fn run_single_vm_session(
         "ble.status",
         "subghz.sock",
         "cap.status",
+        "nfc.sock",
+        "nfc.status",
     ] {
         let _ = fs::remove_file(f);
     }
@@ -2026,6 +2036,10 @@ fn main() {
     if args.len() == 3 && args[0] == "--cap-bridge" {
         let pid = args[2].parse::<i32>().unwrap_or(0);
         std::process::exit(subghz::run_cap_bridge(Path::new(&args[1]), pid));
+    }
+    // 1c. Cap NFC self-test (`panel --cap-nfc-probe`): WUPA + CL1 on the real chip
+    if args.len() == 1 && args[0] == "--cap-nfc-probe" {
+        std::process::exit(nfc::probe());
     }
 
     // 2. Direct / legacy invocation (`panel /path/to/qemu-system-arm [--smoke-test]`)

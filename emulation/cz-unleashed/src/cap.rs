@@ -173,6 +173,7 @@ pub struct GpioLine {
 pub enum LineMode {
     Input,
     InputBothEdges,
+    InputRising,
     Output(bool),
 }
 
@@ -201,6 +202,9 @@ impl GpioLine {
                 // the kernel's cap (16 x lines is the default: far too few for
                 // a 4 kHz OOK burst between two reads)
                 req.event_buffer_size = 1024;
+            }
+            LineMode::InputRising => {
+                req.config.flags = GPIO_V2_LINE_FLAG_INPUT | GPIO_V2_LINE_FLAG_EDGE_RISING;
             }
             LineMode::Output(v) => {
                 req.config.flags = GPIO_V2_LINE_FLAG_OUTPUT;

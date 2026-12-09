@@ -61,6 +61,11 @@ extern "C" fn on_quit(_: libc::c_int) {
     QUIT.store(true, Ordering::Relaxed);
 }
 
+/// SIGTERM/INT/HUP came: every part of the bridge winds down.
+pub(crate) fn quitting() -> bool {
+    QUIT.load(Ordering::Relaxed)
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct RadioCfg {
     pub epoch: u32,
@@ -375,7 +380,7 @@ struct TxSession {
     player: Option<thread::JoinHandle<(GpioLine, TxStats)>>,
 }
 
-fn engine_state(pid: i32) -> Option<char> {
+pub(crate) fn engine_state(pid: i32) -> Option<char> {
     let stat = fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
     let after = &stat[stat.rfind(')')? + 1..];
     after.trim_start().chars().next()
@@ -808,6 +813,11 @@ pub fn run_cap_bridge(dir: &Path, engine_pid: i32) -> i32 {
         }
     }
     write_status("IDLE");
+    // the Cap's NFC reader, on its own link and thread (its own SPI device)
+    let nfc = thread::Builder::new()
+        .name("cz-cap-nfc".into())
+        .spawn(move || crate::nfc::run(engine_pid))
+        .ok();
     let mut power = None;
     let mut chip = None;
     while !QUIT.load(Ordering::Relaxed) {
@@ -842,6 +852,10 @@ pub fn run_cap_bridge(dir: &Path, engine_pid: i32) -> i32 {
     }
     drop(chip); // (sleeps the chip, hands RF_SW0 back)
     let _ = fs::remove_file("cap.status");
+    QUIT.store(true, Ordering::Relaxed); // (the NFC thread too)
+    if let Some(h) = nfc {
+        let _ = h.join();
+    }
     0
 }
 
