@@ -2345,7 +2345,13 @@ bool flipper_board_keeps(void)
  * image: not done here (the launcher takes none).
  */
 #define IDLE_ROM_BASE (WB55_FLASH_BASE + WB55_FLASH_SIZE)
-#define IDLE_ROM_SIZE 0x100
+/*
+ * A whole page (or more) of it: TCG keeps translated code only from regions
+ * that fill their target page.  At 0x100 every pass through the trampoline
+ * was translated afresh, one instruction at a time, and the throwaway code
+ * filled the code buffer: a flush of every translation now and then.
+ */
+#define IDLE_ROM_SIZE 0x1000
 
 /* the trampoline's ROM: what the firmware writes there is dropped */
 static uint64_t idle_rom_read(void *opaque, hwaddr addr, unsigned size)
