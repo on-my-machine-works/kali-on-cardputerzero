@@ -216,12 +216,28 @@ static void cc1101_set_rx(Object *obj, const char *value, Error **errp)
  * frequency and bandwidth, as the frequency analyzer and the hopper sweep.
  * The epoch drops whatever was still on its way for an earlier set-up.
  * Every transmission also goes out ("tx freq=... raw=+d,-d,...").
+ *
+ * CardputerZero: the announcement also carries every configuration
+ * register ("regs=" 0x00-0x2E, hex) and the PATABLE ("pa=", 8 bytes), so a
+ * bridge that is itself a CC1101 can take the firmware's preset as it is.
+ * Such a bridge says "sync rssi": from then on, each set-up announced in RX
+ * stops the machine's time until the bridge's "rssi EPOCH DBM" for it (or
+ * RSSI_WAIT_MS of host time), so that the firmware's RSSI read after a
+ * retune -- the frequency analyzer's, the hopper's -- is the real one.
+ * And "sync tx": a transmission is streamed as it goes ("txd ID +high -low
+ * ...", every TX_FLUSH_NS of the machine's time), "txend ID" at its end,
+ * and the machine's time stops there until "txdone ID" (or TX_WAIT_MS of
+ * host time): the bridge plays it a little behind, and the firmware, which
+ * goes back to receiving next, waits until the real radio is done.
  */
 
 #define LIVE_MAX       (1 << 16)            /* durations queued */
 #define LIVE_DELAY_NS  (60 * SCALE_MS)      /* jitter buffer before playing */
 #define SPEC_MAX       8192
 #define SPEC_FRESH_NS  (1500 * SCALE_MS)
+#define RSSI_WAIT_MS   100                  /* host time for a bridge's RSSI */
+#define TX_FLUSH_NS    (10 * SCALE_MS)      /* a transmission streams so often */
+#define TX_WAIT_MS     2000                 /* host time for the rest to play */
 
 static const char *cc1101_mod_name(Cc1101State *s)
 {
@@ -312,6 +328,77 @@ static void cc1101_live_stop(Cc1101State *s)
     }
 }
 
+/*
+ * ---- waiting for a real CC1101 ("sync rssi", "sync tx"): its first RSSI at
+ * a new set-up, the end of a transmission on the air
+ */
+
+static void cc1101_wait_stop_bh(void *opaque)
+{
+    Cc1101State *s = opaque;
+
+    if (s->wait_held && !s->wait_paused) {
+        s->wait_paused = flipper_vm_hold();
+    }
+}
+
+/* nothing more is waited for, or will come: the machine goes on */
+static void cc1101_wait_go(Cc1101State *s)
+{
+    if (s->want_rssi || s->want_txdone) {
+        return;
+    }
+    timer_del(s->wait_timeout);
+    if (s->wait_held) {
+        s->wait_held = false;
+        wb55_own_clock_hold(false);
+    }
+    if (s->wait_paused) {
+        s->wait_paused = false;
+        flipper_vm_release();
+    }
+}
+
+/* (from a virtual-clock timer or a device access, maybe on the CPU's
+ * thread: as cc1101_live_wait) */
+static void cc1101_wait(Cc1101State *s, int ms)
+{
+    int64_t until = qemu_clock_get_ms(QEMU_CLOCK_REALTIME) + ms;
+
+    if (!s->wait_held) {
+        s->wait_held = true;
+        s->wait_until = 0;
+        wb55_own_clock_hold(true);
+        qemu_bh_schedule(s->wait_stop);
+    }
+    if (until > s->wait_until) {        /* (the longer of two waits) */
+        s->wait_until = until;
+        timer_mod(s->wait_timeout, until);
+    }
+}
+
+static void cc1101_wait_timeout(void *opaque)
+{
+    Cc1101State *s = opaque;
+
+    if (s->want_rssi) {
+        warn_report_once("flipper-zero: Sub-GHz link: no RSSI in %d ms",
+                         RSSI_WAIT_MS);
+    }
+    if (s->want_txdone) {
+        warn_report_once("flipper-zero: Sub-GHz link: a transmission not "
+                         "done in %d ms", TX_WAIT_MS);
+    }
+    s->want_rssi = s->want_txdone = false;
+    cc1101_wait_go(s);
+}
+
+static void cc1101_wait_cancel(Cc1101State *s)
+{
+    s->want_rssi = s->want_txdone = false;
+    cc1101_wait_go(s);
+}
+
 static void cc1101_link_check(Cc1101State *s);
 
 static void cc1101_link_announce(void *opaque)
@@ -322,6 +409,11 @@ static void cc1101_link_announce(void *opaque)
         cc1101_link_check(s);
     }
     flipper_link_send(&s->lk, "cc1101 epoch=%u %s\n", s->link_epoch, s->link_cfg);
+    if (s->lk.open && s->rssi_sync && s->state == MARC_RX &&
+        !(s->rssi_valid && s->rssi_epoch == s->link_epoch)) {
+        s->want_rssi = true;
+        cc1101_wait(s, RSSI_WAIT_MS);
+    }
 }
 
 /* after a register write or a state change: has the receive set-up changed? */
@@ -333,15 +425,26 @@ static void cc1101_link_check(Cc1101State *s)
     };
     /* AGCCTRL0.FILTER_LENGTH, for ASK/OOK: the decision boundary below the
      * peak, 4/8/12/16 dB (the Flipper's OOK presets: 8) */
-    g_autofree char *cfg = g_strdup_printf(
-        "state=%s freq=%u mod=%s bw=%u rate=%u dev=%u boundary=%u",
+    char regs[2 * sizeof(s->regs) + 1], pa[2 * sizeof(s->patable) + 1];
+    g_autofree char *cfg = NULL;
+
+    for (size_t i = 0; i < sizeof(s->regs); i++) {
+        snprintf(regs + 2 * i, 3, "%02X", s->regs[i]);
+    }
+    for (size_t i = 0; i < sizeof(s->patable); i++) {
+        snprintf(pa + 2 * i, 3, "%02X", s->patable[i]);
+    }
+    cfg = g_strdup_printf(
+        "state=%s freq=%u mod=%s bw=%u rate=%u dev=%u boundary=%u regs=%s pa=%s",
         s->state < ARRAY_SIZE(names) && names[s->state] ? names[s->state] : "idle",
         cc1101_freq_hz(s), cc1101_mod_name(s), cc1101_bw_hz(s),
-        cc1101_rate_baud(s), cc1101_dev_hz(s), 4u * (1 + (s->regs[0x1B] & 3)));
+        cc1101_rate_baud(s), cc1101_dev_hz(s), 4u * (1 + (s->regs[0x1B] & 3)),
+        regs, pa);
 
     if (s->link_cfg && !strcmp(cfg, s->link_cfg)) {
         return;
     }
+    s->rssi_valid = false;              /* a measurement was for the old one */
     g_free(s->link_cfg);
     s->link_cfg = g_steal_pointer(&cfg);
     s->link_epoch++;
@@ -473,6 +576,32 @@ static void cc1101_link_line(void *opaque, char *line)
         cc1101_link_rx(s, line + 3);
     } else if (g_str_has_prefix(line, "spectrum ")) {
         cc1101_link_spectrum(s, line + 9);
+    } else if (g_str_has_prefix(line, "rssi ")) {
+        char *end;
+        unsigned long epoch = strtoul(line + 5, &end, 10);
+        double dbm;
+
+        if (end == line + 5 || epoch != s->link_epoch) {
+            return;                     /* for an earlier set-up */
+        }
+        dbm = strtod(end, &end);
+        if (!isfinite(dbm) || dbm < -140 || dbm > 20) {
+            return;
+        }
+        s->rssi_val = dbm;
+        s->rssi_epoch = epoch;
+        s->rssi_valid = true;
+        s->want_rssi = false;
+        cc1101_wait_go(s);
+    } else if (g_str_has_prefix(line, "txdone ")) {
+        if (strtoul(line + 7, NULL, 10) == s->tx_id && s->want_txdone) {
+            s->want_txdone = false;
+            cc1101_wait_go(s);
+        }
+    } else if (!strcmp(line, "sync rssi")) {
+        s->rssi_sync = true;
+    } else if (!strcmp(line, "sync tx")) {
+        s->tx_sync = true;
     } else if (!strcmp(line, "air file")) {
         s->live_file = true;            /* a recording: time waits for it */
     } else if (!strcmp(line, "air live") || !strcmp(line, "air end")) {
@@ -489,6 +618,10 @@ static void cc1101_link_opened(void *opaque, bool open)
     Cc1101State *s = opaque;
 
     s->live_file = false;               /* (a new bridge says what it has) */
+    s->rssi_sync = false;               /* ... and whether it measures */
+    s->rssi_valid = false;
+    s->tx_sync = false;
+    cc1101_wait_cancel(s);
     if (open) {
         cc1101_live_stop(s);            /* (what one before left: gone) */
         flipper_link_send(&s->lk, "hello flipperemu subghz 1\n");
@@ -512,6 +645,10 @@ static double cc1101_rssi_dbm(Cc1101State *s)
 
     if (cc1101_hears(s) && s->air) {
         return -40;                     /* the one-shot air: strong */
+    }
+    if (s->lk.open && s->state == MARC_RX && s->rssi_valid &&
+        s->rssi_epoch == s->link_epoch) {
+        return s->rssi_val;             /* a real chip's, at this set-up */
     }
     if (s->spec_n && now - s->spec_ns < SPEC_FRESH_NS) {
         double f = cc1101_freq_hz(s), bw = cc1101_bw_hz(s), p = 0;
@@ -557,6 +694,35 @@ void cc1101_tx_data(Cc1101State *s, bool level, int64_t when)
     s->tx_level = level;
 }
 
+/* what of the transmission the bridge has not had yet ("sync tx") */
+static void cc1101_tx_flush(Cc1101State *s)
+{
+    g_autoptr(GString) line = NULL;
+    const int32_t *d = (const int32_t *)s->tx->data;
+
+    if (!s->lk.open || !s->tx_sync || s->tx_sent >= s->tx->len) {
+        return;
+    }
+    line = g_string_new(NULL);
+    g_string_printf(line, "txd %u", s->tx_id);
+    for (; s->tx_sent < s->tx->len; s->tx_sent++) {
+        g_string_append_printf(line, " %+d", d[s->tx_sent]);
+    }
+    g_string_append_c(line, '\n');
+    flipper_link_send(&s->lk, "%s", line->str);
+}
+
+static void cc1101_tx_flush_timer(void *opaque)
+{
+    Cc1101State *s = opaque;
+
+    if (s->tx_active) {
+        cc1101_tx_flush(s);
+        timer_mod(s->tx_flush, qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL) +
+                               TX_FLUSH_NS);
+    }
+}
+
 static void cc1101_tx_begin(Cc1101State *s)
 {
     if (s->tx_active) {
@@ -565,6 +731,9 @@ static void cc1101_tx_begin(Cc1101State *s)
     s->tx_active = true;
     s->tx = g_array_new(false, false, sizeof(int32_t));
     s->tx_edge_ns = qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL);
+    s->tx_id++;
+    s->tx_sent = 0;
+    timer_mod(s->tx_flush, s->tx_edge_ns + TX_FLUSH_NS);
 }
 
 /* the registers Flipper presets set, as .sub Custom_preset_data */
@@ -603,6 +772,13 @@ static void cc1101_tx_end(Cc1101State *s)
     cc1101_tx_data(s, !level, qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL));
     s->tx_level = level;
     s->tx_active = false;
+    timer_del(s->tx_flush);
+    if (s->lk.open && s->tx_sync) {
+        cc1101_tx_flush(s);
+        flipper_link_send(&s->lk, "txend %u\n", s->tx_id);
+        s->want_txdone = true;
+        cc1101_wait(s, TX_WAIT_MS);
+    }
     d = (int32_t *)s->tx->data;
     n = s->tx->len;
     while (first < n && d[first] < 0) {
@@ -629,9 +805,12 @@ static void cc1101_tx_end(Cc1101State *s)
         g_string_append_c(sub, '\n');
         g_free(s->tx_last);
         s->tx_last = g_strdup(last->str);
-        flipper_link_send(&s->lk, "tx freq=%u mod=%s rate=%u dev=%u raw=%s\n", freq,
-                         cc1101_mod_name(s), cc1101_rate_baud(s),
-                         cc1101_dev_hz(s), strchr(last->str, ',') + 1);
+        if (!s->tx_sync) {              /* (a "sync tx" bridge had it all) */
+            flipper_link_send(&s->lk, "tx freq=%u mod=%s rate=%u dev=%u "
+                              "raw=%s\n", freq, cc1101_mod_name(s),
+                              cc1101_rate_baud(s), cc1101_dev_hz(s),
+                              strchr(last->str, ',') + 1);
+        }
         if (s->tx_dir) {
             g_autoptr(GError) err = NULL;
             g_autofree char *path = NULL;
@@ -740,6 +919,7 @@ static uint32_t cc1101_transfer(SSIPeripheral *dev, uint32_t val)
             ret = s->patable[s->pa_idx & 7];
         } else {
             s->patable[s->pa_idx & 7] = b;
+            cc1101_link_check(s);       /* (the regs= / pa= a bridge takes) */
         }
         s->pa_idx++;
     } else if (s->addr == 0x3F) {       /* FIFO: nothing in, everything lost */
@@ -754,10 +934,7 @@ static uint32_t cc1101_transfer(SSIPeripheral *dev, uint32_t val)
             if (s->addr == 0x00 || s->addr == 0x02) {
                 cc1101_update_gdo(s);
             }
-            if ((s->addr >= 0x0D && s->addr <= 0x12) || s->addr == 0x15 ||
-                s->addr == 0x1B) {      /* FREQ, MDMCFG4-2, DEVIATN, AGCCTRL0 */
-                cc1101_link_check(s);
-            }
+            cc1101_link_check(s);       /* any register: regs= has them all */
         }
         if (s->burst && s->addr < 0x2E) {
             s->addr++;
@@ -791,6 +968,9 @@ static void cc1101_realize(SSIPeripheral *d, Error **errp)
     s->link_timer = timer_new_ns(QEMU_CLOCK_VIRTUAL, cc1101_link_announce, s);
     s->live = g_new0(int32_t, LIVE_MAX);
     s->live_stop = qemu_bh_new(cc1101_live_stop_bh, s);
+    s->wait_stop = qemu_bh_new(cc1101_wait_stop_bh, s);
+    s->wait_timeout = timer_new_ms(QEMU_CLOCK_REALTIME, cc1101_wait_timeout, s);
+    s->tx_flush = timer_new_ns(QEMU_CLOCK_VIRTUAL, cc1101_tx_flush_timer, s);
     flipper_link_init(&s->lk, &s->link, "Sub-GHz", cc1101_link_line,
                       cc1101_link_opened, s);
 }
@@ -886,6 +1066,7 @@ static int cc1101_post_load(void *opaque, int version_id)
         g_array_free(s->tx, true);
         s->tx = NULL;
         s->tx_active = false;
+        timer_del(s->tx_flush);
     }
     g_free(s->link_cfg);                /* the set-up is the loaded one: */
     s->link_cfg = NULL;                 /* a bridge is told, its air dropped */

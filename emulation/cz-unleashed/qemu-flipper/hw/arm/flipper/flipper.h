@@ -194,6 +194,26 @@ struct Cc1101State {
     int spec_n;
     double spec_f0, spec_step;   /* bin 0's frequency, the bin spacing (Hz) */
     int64_t spec_ns;             /* when it came */
+    /* a bridge that is a real CC1101 ("sync rssi"): it measures the RSSI at
+     * each receive set-up, and the machine waits for the first measurement */
+    bool rssi_sync;              /* the bridge said it would */
+    bool rssi_valid;             /* rssi_val is for rssi_epoch */
+    uint32_t rssi_epoch;
+    double rssi_val;             /* dBm */
+    /* ... and transmits ("sync tx"): a transmission streams to it as it
+     * goes ("txd ID +high -low ..."), and at its end ("txend ID") the
+     * machine waits until the bridge has put it all on the air */
+    bool tx_sync;
+    uint32_t tx_id;              /* the transmission being streamed */
+    guint tx_sent;               /* ... levels of it sent so far */
+    QEMUTimer *tx_flush;
+    /* what the machine waits for: wb55_own_clock_hold, then stopped */
+    bool want_rssi, want_txdone;
+    bool wait_held;
+    bool wait_paused;            /* ... and the machine stopped */
+    int64_t wait_until;          /* host ms: then it goes on anyway */
+    QEMUBH *wait_stop;
+    QEMUTimer *wait_timeout;     /* (host time) a bridge that never answers */
 };
 void cc1101_tx_data(Cc1101State *s, bool level, int64_t when);
 /* a loaded machine runs for the first time: GDO0, a transmission's capture */
