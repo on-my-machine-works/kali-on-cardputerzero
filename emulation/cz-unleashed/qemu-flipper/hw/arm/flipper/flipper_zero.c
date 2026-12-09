@@ -216,6 +216,8 @@ struct FlipperZeroState {
     bool clock_meter;            /* how late timers are run: counted */
     bool cpu_timers;             /* the CPU's thread runs due timers */
     bool cpu_nap;                /* ... and stays awake through a short sleep */
+    bool idle_wfi;               /* the idle task's short waits: WFI */
+    MemoryRegion idle_rom;       /* ... its trampoline, past the flash */
     int log_level;               /* the firmware's, to start with; -1: as is */
     bool usb_cable;              /* plugged in from the start */
     QemuInputHandlerState *input;
@@ -2320,6 +2322,130 @@ bool flipper_board_keeps(void)
  * what they were doing, until the firmware's start resets each of them.
  * A saved state's load resets everything, and the state comes after it.
  */
+/*
+ * ---- the idle task's short waits (CardputerZero)
+ *
+ * FreeRTOS's idle task with tickless idle sleeps only when the next task is
+ * at least configEXPECTED_IDLE_TIME_BEFORE_SLEEP (4) ticks away; nearer than
+ * that it turns in its loop, which costs a real MCU nothing.  Here it costs a
+ * host core: a worker that waits 10 ticks at a time (SubGhzWorker in every
+ * Sub-GHz scene) has the CPU's thread busy for a third of the time or more.
+ *
+ * So the loop's "cmp r0, #3; bls loop" becomes a call to a trampoline in a
+ * small ROM just past the flash, "cmp r0, #3; bhi 1f; cbz r0, 0f; wfi; 0:
+ * b.w loop; 1: bx lr": the same test, and a WFI before going round again.
+ * The idle task runs only when no task is ready, and only an interrupt can
+ * make one so, which ends the WFI too: the firmware sees nothing else
+ * change.  No WFI when the answer is 0: another task of the idle priority
+ * is ready (or one above), and the loop's top yields to it.  (The task
+ * never returns: LR is free.)  Only the memory is patched, never the image,
+ * and only where the loop is found as FreeRTOS's idle task compiles in
+ * Unleashed (unique, both calls to prvGetExpectedIdleTime the same).  A
+ * snapshot would carry the patch, and a load writes the whole flash to the
+ * image: not done here (the launcher takes none).
+ */
+#define IDLE_ROM_BASE (WB55_FLASH_BASE + WB55_FLASH_SIZE)
+#define IDLE_ROM_SIZE 0x100
+
+/* the trampoline's ROM: what the firmware writes there is dropped */
+static uint64_t idle_rom_read(void *opaque, hwaddr addr, unsigned size)
+{
+    return 0;
+}
+
+static void idle_rom_write(void *opaque, hwaddr addr, uint64_t v, unsigned size)
+{
+}
+
+static const MemoryRegionOps idle_rom_ops = {
+    .read = idle_rom_read,
+    .write = idle_rom_write,
+    .endianness = DEVICE_LITTLE_ENDIAN,
+};
+
+static bool thumb_is_bl(uint16_t h1, uint16_t h2)
+{
+    return (h1 & 0xF800) == 0xF000 && (h2 & 0xD000) == 0xD000;
+}
+
+static uint32_t thumb_bl_target(uint32_t addr, uint16_t h1, uint16_t h2)
+{
+    uint32_t s = (h1 >> 10) & 1, j1 = (h2 >> 13) & 1, j2 = (h2 >> 11) & 1;
+    uint32_t i1 = !(j1 ^ s), i2 = !(j2 ^ s);
+    int32_t off = (s << 24) | (i1 << 23) | (i2 << 22) | ((h1 & 0x3FF) << 12) |
+                  ((h2 & 0x7FF) << 1);
+
+    if (s) {
+        off -= 1 << 25;
+    }
+    return addr + 4 + off;
+}
+
+/* BL (link) or B.W (no link) from addr to target, as two halfwords */
+static void thumb_branch(uint16_t *h, uint32_t addr, uint32_t target, bool link)
+{
+    int32_t off = (int32_t)(target - (addr + 4));
+    uint32_t s = off < 0, i1 = (off >> 23) & 1, i2 = (off >> 22) & 1;
+
+    h[0] = 0xF000 | (s << 10) | ((off >> 12) & 0x3FF);
+    h[1] = (link ? 0xD000 : 0x9000) | ((!i1 ^ s) << 13) | ((!i2 ^ s) << 11) |
+           ((off >> 1) & 0x7FF);
+}
+
+static void flipper_idle_wfi_patch(FlipperZeroState *s)
+{
+    uint8_t *flash = memory_region_get_ram_ptr(&s->soc.flash.flash);
+    uint8_t *rom = memory_region_get_ram_ptr(&s->idle_rom);
+    uint32_t n = WB55_FLASH_SIZE / 2, site = 0, loop = 0;
+    uint16_t h[2], tramp[7];
+    int found = 0;
+
+#define HW(i) lduw_le_p(flash + 2 * (i))
+    for (uint32_t i = 2; i + 13 < n; i++) {
+        uint32_t a = WB55_FLASH_BASE + 2 * i;
+
+        if (HW(i) != 0x2803 || (HW(i + 1) & 0xFF80) != 0xD980 ||
+            HW(i + 6) != 0x2803 || HW(i + 7) != 0xD901 ||
+            (HW(i + 12) & 0xF800) != 0xE000 ||
+            !thumb_is_bl(HW(i - 2), HW(i - 1)) ||
+            !thumb_is_bl(HW(i + 2), HW(i + 3)) ||
+            !thumb_is_bl(HW(i + 4), HW(i + 5)) ||
+            !thumb_is_bl(HW(i + 8), HW(i + 9)) ||
+            !thumb_is_bl(HW(i + 10), HW(i + 11)) ||
+            thumb_bl_target(a - 4, HW(i - 2), HW(i - 1)) !=
+            thumb_bl_target(a + 8, HW(i + 4), HW(i + 5))) {
+            continue;
+        }
+        found++;
+        site = a;
+        loop = a + 2 + 4 + (int8_t)(HW(i + 1) & 0xFF) * 2;
+    }
+#undef HW
+    if (found != 1) {
+        if (found) {
+            warn_report("flipper-zero: idle-wfi: %d candidate loops, none patched",
+                        found);
+        }
+        return;                         /* (or already patched: a warm reset) */
+    }
+    tramp[0] = 0x2803;                  /* 0: cmp r0, #3 */
+    tramp[1] = 0xD803;                  /* 2: bhi 12 */
+    tramp[2] = 0xB100;                  /* 4: cbz r0, 8 */
+    tramp[3] = 0xBF30;                  /* 6: wfi */
+    thumb_branch(&tramp[4], IDLE_ROM_BASE + 8, loop, false);   /* 8: b.w */
+    tramp[6] = 0x4770;                  /* 12: bx lr */
+    for (int k = 0; k < 7; k++) {
+        stw_le_p(rom + 2 * k, tramp[k]);
+    }
+    memory_region_flush_rom_device(&s->idle_rom, 0, sizeof(tramp));
+    thumb_branch(h, site, IDLE_ROM_BASE, true);
+    stw_le_p(flash + (site - WB55_FLASH_BASE), h[0]);
+    stw_le_p(flash + (site - WB55_FLASH_BASE) + 2, h[1]);
+    /* (translated code only: unlike flash_commit, the image is not written) */
+    memory_region_flush_rom_device(&s->soc.flash.flash, site - WB55_FLASH_BASE, 4);
+    info_report("flipper-zero: idle task's short waits at 0x%08x: WFI", site);
+}
+
 static void flipper_zero_reset(MachineState *machine, ResetType type)
 {
     FlipperZeroState *s = FLIPPER_ZERO(machine);
@@ -2334,6 +2460,9 @@ static void flipper_zero_reset(MachineState *machine, ResetType type)
     s->powered = true;
     flipper_drive_pins(s);
     wb55_soc_sync_pins(&s->soc);
+    if (s->idle_wfi) {
+        flipper_idle_wfi_patch(s);
+    }
 }
 
 /*
@@ -2758,6 +2887,13 @@ static void flipper_zero_init(MachineState *machine)
     }
     armv7m_load_kernel(s->soc.armv7m.cpu, machine->kernel_filename,
                        WB55_FLASH_BASE, WB55_FLASH_SIZE);
+    /* (owned by the SoC: its RAM is registered for migration under a
+     * device's name, and the machine is none) */
+    memory_region_init_rom_device(&s->idle_rom, OBJECT(&s->soc), &idle_rom_ops,
+                                  s, "flipper.idle-wfi", IDLE_ROM_SIZE,
+                                  &error_fatal);
+    memory_region_add_subregion(get_system_memory(), IDLE_ROM_BASE,
+                                &s->idle_rom);
 
     s->hdr_rx_end[0] = timer_new_ns(QEMU_CLOCK_VIRTUAL,
                                     flipper_usart_pulse_end, s);
@@ -2955,6 +3091,16 @@ static void flipper_set_cpu_timers(Object *obj, bool v, Error **errp)
     FLIPPER_ZERO(obj)->cpu_timers = v;
 }
 
+static bool flipper_get_idle_wfi(Object *obj, Error **errp)
+{
+    return FLIPPER_ZERO(obj)->idle_wfi;
+}
+
+static void flipper_set_idle_wfi(Object *obj, bool v, Error **errp)
+{
+    FLIPPER_ZERO(obj)->idle_wfi = v;     /* (from the next reset) */
+}
+
 static bool flipper_get_cpu_nap(Object *obj, Error **errp)
 {
     return FLIPPER_ZERO(obj)->cpu_nap;
@@ -3079,6 +3225,7 @@ static void flipper_zero_instance_init(Object *obj)
     s->sd_in = true;
     s->cpu_timers = true;
     s->cpu_nap = true;
+    s->idle_wfi = true;
     object_property_add_uint32_ptr(obj, "lcd-scale", &s->scale,
                                    OBJ_PROP_FLAG_READWRITE);
     object_property_add_uint32_ptr(obj, "region", &s->region,
@@ -3121,6 +3268,13 @@ static void flipper_zero_instance_init(Object *obj)
         "runs without any), and asleep the clock waits for the main loop: "
         "the timers are on time beside a busy host too.  Off: the main loop "
         "alone runs them (not with host-clock=on)");
+    object_property_add_bool(obj, "idle-wfi", flipper_get_idle_wfi,
+                             flipper_set_idle_wfi);
+    object_property_set_description(obj, "idle-wfi",
+        "The FreeRTOS idle task's short waits (next task fewer than four "
+        "ticks away), which turn a real MCU's loop, end in WFI here, so the "
+        "host's core sleeps too (patched in memory at reset; the image is "
+        "not changed).  Off: the firmware as it is");
     object_property_add_bool(obj, "cpu-nap", flipper_get_cpu_nap,
                              flipper_set_cpu_nap);
     object_property_set_description(obj, "cpu-nap",
