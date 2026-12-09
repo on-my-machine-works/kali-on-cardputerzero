@@ -3,12 +3,14 @@
 mod assets;
 mod audio;
 mod ble;
+mod cap;
 mod draw;
 mod firmware;
 mod hw;
 mod ir;
 mod launcher;
 mod protocol;
+mod subghz;
 mod usb;
 mod wayland;
 
@@ -20,7 +22,7 @@ use std::os::unix::fs::OpenOptionsExt;
 use std::os::unix::io::{FromRawFd, RawFd};
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU64, Ordering};
 use std::sync::{mpsc, Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -102,6 +104,8 @@ fn launch_qemu(qemu_exe: &Path) -> Result<(libc::pid_t, RawFd, RawFd), String> {
         "usbip.sock",
         "ble.sock",
         "ble.status",
+        "subghz.sock",
+        "cap.status",
     ] {
         let _ = fs::remove_file(f);
     }
@@ -141,6 +145,10 @@ fn launch_qemu(qemu_exe: &Path) -> Result<(libc::pid_t, RawFd, RawFd), String> {
         "stm32wb55-ipcc.ble-link=ble",
         "-global",
         "flipper-ir.tx-dir=ir-tx",
+        "-chardev",
+        "socket,id=subghz,path=subghz.sock,server=on,wait=off",
+        "-global",
+        "cc1101.link=subghz",
         "-serial",
         "file:uart.log",
         "-chardev",
@@ -213,6 +221,52 @@ fn spawn_ble_daemon_child(self_exe: &Path) -> Option<libc::pid_t> {
     if pid == 0 {
         unsafe {
             if libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGKILL) != 0 || libc::getppid() != parent
+            {
+                libc::_exit(126);
+            }
+            let cnull = CString::new("/dev/null").unwrap();
+            let nfd = libc::open(cnull.as_ptr(), libc::O_RDONLY);
+            if nfd >= 0 {
+                libc::dup2(nfd, 0);
+                libc::close(nfd);
+            }
+            let clog = CString::new("engine.log").unwrap();
+            let lfd = libc::open(
+                clog.as_ptr(),
+                libc::O_CREAT | libc::O_WRONLY | libc::O_APPEND,
+                0o600,
+            );
+            if lfd >= 0 {
+                libc::dup2(lfd, 1);
+                libc::dup2(lfd, 2);
+                libc::close(lfd);
+            }
+            libc::execv(c_exe.as_ptr(), argv.as_ptr());
+            libc::_exit(127);
+        }
+    }
+    Some(pid)
+}
+
+/// The CC1101 + NFC Cap bridge (`panel --cap-bridge . ENGINE_PID`). It puts
+/// itself in a session of its own, out of reach of czctl's group `SIGSTOP`, and
+/// takes `SIGTERM` (not `SIGKILL`) when the panel dies, so it can always put
+/// the radio to sleep first.
+fn spawn_cap_bridge_child(self_exe: &Path, engine_pid: libc::pid_t) -> Option<libc::pid_t> {
+    let c_exe = CString::new(self_exe.to_string_lossy().as_bytes()).ok()?;
+    let a1 = CString::new("--cap-bridge").unwrap();
+    let a2 = CString::new(".").unwrap();
+    let a3 = CString::new(engine_pid.to_string()).unwrap();
+    let argv = [c_exe.as_ptr(), a1.as_ptr(), a2.as_ptr(), a3.as_ptr(), std::ptr::null()];
+
+    let parent = unsafe { libc::getpid() };
+    let pid = unsafe { libc::fork() };
+    if pid < 0 {
+        return None;
+    }
+    if pid == 0 {
+        unsafe {
+            if libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGTERM) != 0 || libc::getppid() != parent
             {
                 libc::_exit(126);
             }
@@ -470,6 +524,7 @@ fn run_wayland_first_run_setup(
                 wifi_quality: hs.wifi_quality,
                 ethernet: hs.ethernet,
                 ble_state: "OFF",
+                cap_state: "",
                 ir_tx_node,
                 ir_rx_node,
             };
@@ -670,6 +725,7 @@ fn execute_wayland_download_and_flash(
                         wifi_quality: hs.wifi_quality,
                         ethernet: hs.ethernet,
                         ble_state: "OFF",
+                        cap_state: "",
                         ir_tx_node,
                         ir_rx_node,
                     };
@@ -715,6 +771,7 @@ fn execute_wayland_download_and_flash(
                 wifi_quality: hs.wifi_quality,
                 ethernet: hs.ethernet,
                 ble_state: "OFF",
+                cap_state: "",
                 ir_tx_node,
                 ir_rx_node,
             };
@@ -960,6 +1017,15 @@ fn run_single_vm_session(
         }
     };
 
+    let cap_wanted = !smoke_test
+        && env::var_os("CZ_UNLEASHED_NO_CAP").is_none()
+        && cap::spi_nodes_present();
+    let cap_bridge_pid = Arc::new(AtomicI32::new(if cap_wanted {
+        spawn_cap_bridge_child(self_exe, engine_pid).unwrap_or(0)
+    } else {
+        0
+    }));
+
     let audio = Arc::new(PiezoEngine::new(smoke_test));
     let boot_instant = Instant::now();
     let ir_flash_until_ms = Arc::new(AtomicU64::new(0));
@@ -1067,6 +1133,8 @@ fn run_single_vm_session(
     let hw_handle = {
         let st = Arc::clone(&shared);
         let ir_tx_dev = ir_tx_node.to_string();
+        let cap_pid = Arc::clone(&cap_bridge_pid);
+        let cap_exe = self_exe.to_path_buf();
         thread::Builder::new()
             .name("cz-hw".into())
             .spawn(move || {
@@ -1074,6 +1142,8 @@ fn run_single_vm_session(
                 let mut last_status = Instant::now() - Duration::from_secs(60);
                 let mut bat_synced_once = false;
                 let mut force_status = true;
+                let mut cap_respawns = 0u32;
+                let mut cap_died_at: Option<Instant> = None;
 
                 loop {
                     if !PAUSED_FLAG.load(Ordering::Relaxed)
@@ -1117,6 +1187,30 @@ fn run_single_vm_session(
                         drain_fd(hw_wake_r);
                         force_status = true;
                     }
+
+                    // The Cap bridge ended on its own (a crash, a kill): bring it
+                    // back a few seconds later, a few times at most.
+                    let pid = cap_pid.load(Ordering::Relaxed);
+                    if pid > 0 {
+                        let mut status: libc::c_int = 0;
+                        if unsafe { libc::waitpid(pid, &mut status, libc::WNOHANG) } == pid {
+                            eprintln!("cz-unleashed: Cap bridge exited (status {status})");
+                            cap_pid.store(0, Ordering::Relaxed);
+                            cap_died_at = Some(Instant::now());
+                        }
+                    } else if let Some(t) = cap_died_at {
+                        if cap_respawns < 5
+                            && t.elapsed() >= Duration::from_secs(2)
+                            && !QUITTING.load(Ordering::Relaxed)
+                        {
+                            cap_respawns += 1;
+                            cap_died_at = None;
+                            if let Some(p) = spawn_cap_bridge_child(&cap_exe, engine_pid) {
+                                cap_pid.store(p, Ordering::Relaxed);
+                            }
+                        }
+                    }
+
                     if PAUSED_FLAG.load(Ordering::Relaxed) {
                         continue;
                     }
@@ -1270,6 +1364,7 @@ fn run_single_vm_session(
 
     let hosted = env::var_os("FLIPCTL_HOSTED").is_some();
     let mut ble_status = String::from("OFF");
+    let mut cap_status = String::new();
     let mut keys_down = [false; 6];
     let key_names = ["up", "down", "left", "right", "ok", "back"];
 
@@ -1396,6 +1491,13 @@ fn run_single_vm_session(
                     }
                 } else if ble_status != "OFF" {
                     ble_status = "OFF".to_string();
+                    dirty = true;
+                }
+                let next_cap = fs::read_to_string("cap.status")
+                    .map(|s| s.trim().to_string())
+                    .unwrap_or_default();
+                if next_cap != cap_status {
+                    cap_status = next_cap;
                     dirty = true;
                 }
             }
@@ -1713,6 +1815,7 @@ fn run_single_vm_session(
                 wifi_quality: hs.wifi_quality,
                 ethernet: hs.ethernet,
                 ble_state: &ble_status,
+                cap_state: &cap_status,
                 ir_tx_node,
                 ir_rx_node,
             };
@@ -1858,6 +1961,8 @@ fn run_single_vm_session(
     if let Some(h) = ir_handle {
         let _ = h.join();
     }
+    // the radio sleeps before the engine goes
+    let _ = finish_process(cap_bridge_pid.swap(0, Ordering::Relaxed), 1500);
     let bpid = *ble_child_pid.lock().unwrap();
     if bpid > 0 {
         let _ = finish_process(bpid, 1500);
@@ -1894,6 +1999,8 @@ fn run_single_vm_session(
         "usbip.sock",
         "ble.sock",
         "ble.status",
+        "subghz.sock",
+        "cap.status",
     ] {
         let _ = fs::remove_file(f);
     }
@@ -1913,6 +2020,12 @@ fn main() {
     // 1. Internal BLE daemon worker (`panel --ble-daemon <dir>`)
     if args.len() == 2 && args[0] == "--ble-daemon" {
         std::process::exit(ble::run_ble_daemon(Path::new(&args[1])));
+    }
+
+    // 1b. Internal CC1101 + NFC Cap bridge (`panel --cap-bridge <dir> <engine_pid>`)
+    if args.len() == 3 && args[0] == "--cap-bridge" {
+        let pid = args[2].parse::<i32>().unwrap_or(0);
+        std::process::exit(subghz::run_cap_bridge(Path::new(&args[1]), pid));
     }
 
     // 2. Direct / legacy invocation (`panel /path/to/qemu-system-arm [--smoke-test]`)
@@ -2182,6 +2295,7 @@ mod tests {
                         wifi_quality: 74,
                         ethernet: 2,
                         ble_state: "BLE ON",
+                        cap_state: "",
                         ir_tx_node: "/dev/lirc0",
                         ir_rx_node: "/dev/lirc1",
                     };

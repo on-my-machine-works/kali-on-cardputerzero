@@ -1,0 +1,562 @@
+// SPDX-License-Identifier: MIT
+//! CardputerZero `CC1101 + NFC` Cap: raw hardware access.
+//!
+//! The Cap carries the same two radios as a Flipper Zero, on the 14-pin header:
+//!
+//! | Part        | Bus                                   | Lines (`/dev/gpiochip0`)               |
+//! |-------------|---------------------------------------|----------------------------------------|
+//! | `CC1101`    | `/dev/spidev0.1` (SPI0 CE1), mode 0   | GDO0 = 15, RF_SW0 = 14 (RF_SW1 = GDO2) |
+//! | `ST25R3916` | `/dev/spidev0.2` (CS2 = GPIO22), mode 1 | IRQ = 23 (rising)                    |
+//!
+//! Power: `GPIO26` (POWER_EN, also on the LCD's shared SPI bus, so never driven
+//! low here) and the M5IOE1 `ext_5v_out` rail. The M5IOE1 `ext_usb_gpio_fun`
+//! mux routes the header's P0/P1 to GPIO26/GPIO23 only at `0`: in USB-C device
+//! mode (`1`) the Cap has no power at all.
+//!
+//! Everything here is plain `ioctl(2)`s on `spidev` and the GPIO character
+//! device (uAPI v2), so the panel needs no extra crate or library.
+
+use std::fs::{self, File, OpenOptions};
+use std::io::{self, Read};
+use std::os::unix::io::AsRawFd;
+use std::path::Path;
+use std::thread;
+use std::time::{Duration, Instant};
+
+pub const CC1101_SPI: &str = "/dev/spidev0.1";
+pub const GPIOCHIP: &str = "/dev/gpiochip0";
+pub const GPIO_RF_SW0: u32 = 14;
+pub const GPIO_GDO0: u32 = 15;
+pub const GPIO_POWER_EN: u32 = 26;
+const LED_EXT5V: &str = "/sys/class/leds/ext_5v_out/brightness";
+const LED_USB_MUX: &str = "/sys/class/leds/ext_usb_gpio_fun/brightness";
+
+// ── spidev ──────────────────────────────────────────────────────────────────
+
+#[repr(C)]
+#[derive(Default)]
+struct SpiIocTransfer {
+    tx_buf: u64,
+    rx_buf: u64,
+    len: u32,
+    speed_hz: u32,
+    delay_usecs: u16,
+    bits_per_word: u8,
+    cs_change: u8,
+    tx_nbits: u8,
+    rx_nbits: u8,
+    word_delay_usecs: u8,
+    pad: u8,
+}
+const _: () = assert!(std::mem::size_of::<SpiIocTransfer>() == 32);
+
+const SPI_IOC_MESSAGE_1: libc::c_ulong = 0x4020_6B00; // _IOW('k', 0, char[32])
+const SPI_IOC_WR_MODE: libc::c_ulong = 0x4001_6B01;
+const SPI_IOC_WR_BITS_PER_WORD: libc::c_ulong = 0x4001_6B03;
+const SPI_IOC_WR_MAX_SPEED_HZ: libc::c_ulong = 0x4004_6B04;
+
+pub struct Spi {
+    file: File,
+    speed_hz: u32,
+}
+
+impl Spi {
+    pub fn open(path: &str, mode: u8, speed_hz: u32) -> io::Result<Spi> {
+        let file = OpenOptions::new().read(true).write(true).open(path)?;
+        let fd = file.as_raw_fd();
+        let bits: u8 = 8;
+        unsafe {
+            if libc::ioctl(fd, SPI_IOC_WR_MODE, &mode as *const u8) < 0
+                || libc::ioctl(fd, SPI_IOC_WR_BITS_PER_WORD, &bits as *const u8) < 0
+                || libc::ioctl(fd, SPI_IOC_WR_MAX_SPEED_HZ, &speed_hz as *const u32) < 0
+            {
+                return Err(io::Error::last_os_error());
+            }
+        }
+        Ok(Spi { file, speed_hz })
+    }
+
+    /// One full-duplex transfer with chip select held: `buf` is sent and
+    /// replaced by what came back.
+    pub fn xfer(&self, buf: &mut [u8]) -> io::Result<()> {
+        let tr = SpiIocTransfer {
+            tx_buf: buf.as_ptr() as u64,
+            rx_buf: buf.as_mut_ptr() as u64,
+            len: buf.len() as u32,
+            speed_hz: self.speed_hz,
+            bits_per_word: 8,
+            ..Default::default()
+        };
+        let rc = unsafe { libc::ioctl(self.file.as_raw_fd(), SPI_IOC_MESSAGE_1, &tr) };
+        if rc < 0 {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(())
+    }
+}
+
+// ── GPIO character device, uAPI v2 ─────────────────────────────────────────
+
+#[repr(C)]
+#[derive(Clone, Copy, Default)]
+struct GpioV2LineAttribute {
+    id: u32,
+    padding: u32,
+    value: u64, // union: flags / values / debounce_period_us
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Default)]
+struct GpioV2LineConfigAttribute {
+    attr: GpioV2LineAttribute,
+    mask: u64,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Default)]
+struct GpioV2LineConfig {
+    flags: u64,
+    num_attrs: u32,
+    padding: [u32; 5],
+    attrs: [GpioV2LineConfigAttribute; 10],
+}
+
+#[repr(C)]
+struct GpioV2LineRequest {
+    offsets: [u32; 64],
+    consumer: [u8; 32],
+    config: GpioV2LineConfig,
+    num_lines: u32,
+    event_buffer_size: u32,
+    padding: [u32; 5],
+    fd: i32,
+}
+
+#[repr(C)]
+#[derive(Default)]
+struct GpioV2LineValues {
+    bits: u64,
+    mask: u64,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Default)]
+pub struct GpioV2LineEvent {
+    pub timestamp_ns: u64,
+    pub id: u32, // 1 = rising, 2 = falling
+    pub offset: u32,
+    pub seqno: u32,
+    pub line_seqno: u32,
+    padding: [u32; 6],
+}
+
+const _: () = assert!(std::mem::size_of::<GpioV2LineConfig>() == 272);
+const _: () = assert!(std::mem::size_of::<GpioV2LineRequest>() == 592);
+const _: () = assert!(std::mem::size_of::<GpioV2LineEvent>() == 48);
+
+const GPIO_V2_GET_LINE_IOCTL: libc::c_ulong = 0xC250_B407;
+const GPIO_V2_LINE_GET_VALUES_IOCTL: libc::c_ulong = 0xC010_B40E;
+const GPIO_V2_LINE_SET_VALUES_IOCTL: libc::c_ulong = 0xC010_B40F;
+const GPIO_V2_LINE_FLAG_INPUT: u64 = 1 << 2;
+const GPIO_V2_LINE_FLAG_OUTPUT: u64 = 1 << 3;
+const GPIO_V2_LINE_FLAG_EDGE_RISING: u64 = 1 << 4;
+const GPIO_V2_LINE_FLAG_EDGE_FALLING: u64 = 1 << 5;
+const GPIO_V2_LINE_ATTR_ID_OUTPUT_VALUES: u32 = 2;
+pub const GPIO_EVENT_RISING: u32 = 1;
+
+/// One requested GPIO line. Dropping it releases the line; on this BSP a
+/// released output keeps its level and direction.
+pub struct GpioLine {
+    file: File,
+}
+
+pub enum LineMode {
+    Input,
+    InputBothEdges,
+    Output(bool),
+}
+
+impl GpioLine {
+    pub fn request(offset: u32, mode: LineMode, consumer: &str) -> io::Result<GpioLine> {
+        let chip = OpenOptions::new().read(true).write(true).open(GPIOCHIP)?;
+        let mut req = GpioV2LineRequest {
+            offsets: [0; 64],
+            consumer: [0; 32],
+            config: GpioV2LineConfig::default(),
+            num_lines: 1,
+            event_buffer_size: 0,
+            padding: [0; 5],
+            fd: -1,
+        };
+        req.offsets[0] = offset;
+        for (d, s) in req.consumer.iter_mut().zip(consumer.bytes().take(31)) {
+            *d = s;
+        }
+        match mode {
+            LineMode::Input => req.config.flags = GPIO_V2_LINE_FLAG_INPUT,
+            LineMode::InputBothEdges => {
+                req.config.flags = GPIO_V2_LINE_FLAG_INPUT
+                    | GPIO_V2_LINE_FLAG_EDGE_RISING
+                    | GPIO_V2_LINE_FLAG_EDGE_FALLING;
+                // the kernel's cap (16 x lines is the default: far too few for
+                // a 4 kHz OOK burst between two reads)
+                req.event_buffer_size = 1024;
+            }
+            LineMode::Output(v) => {
+                req.config.flags = GPIO_V2_LINE_FLAG_OUTPUT;
+                req.config.num_attrs = 1;
+                req.config.attrs[0] = GpioV2LineConfigAttribute {
+                    attr: GpioV2LineAttribute {
+                        id: GPIO_V2_LINE_ATTR_ID_OUTPUT_VALUES,
+                        padding: 0,
+                        value: v as u64,
+                    },
+                    mask: 1,
+                };
+            }
+        }
+        let rc = unsafe { libc::ioctl(chip.as_raw_fd(), GPIO_V2_GET_LINE_IOCTL, &mut req) };
+        if rc < 0 || req.fd < 0 {
+            return Err(io::Error::last_os_error());
+        }
+        let file = unsafe { <File as std::os::unix::io::FromRawFd>::from_raw_fd(req.fd) };
+        Ok(GpioLine { file })
+    }
+
+    pub fn fd(&self) -> i32 {
+        self.file.as_raw_fd()
+    }
+
+    pub fn get(&self) -> io::Result<bool> {
+        let mut v = GpioV2LineValues { bits: 0, mask: 1 };
+        let rc = unsafe { libc::ioctl(self.fd(), GPIO_V2_LINE_GET_VALUES_IOCTL, &mut v) };
+        if rc < 0 {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(v.bits & 1 != 0)
+    }
+
+    pub fn set(&self, level: bool) -> io::Result<()> {
+        let mut v = GpioV2LineValues {
+            bits: level as u64,
+            mask: 1,
+        };
+        let rc = unsafe { libc::ioctl(self.fd(), GPIO_V2_LINE_SET_VALUES_IOCTL, &mut v) };
+        if rc < 0 {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(())
+    }
+
+    /// Edge events queued so far (non-blocking: the fd is polled by the caller).
+    pub fn read_events(&mut self, out: &mut Vec<GpioV2LineEvent>) -> io::Result<usize> {
+        let mut raw = [GpioV2LineEvent::default(); 64];
+        let bytes = unsafe {
+            std::slice::from_raw_parts_mut(
+                raw.as_mut_ptr() as *mut u8,
+                std::mem::size_of_val(&raw),
+            )
+        };
+        let n = self.file.read(bytes)?;
+        let k = n / std::mem::size_of::<GpioV2LineEvent>();
+        out.extend_from_slice(&raw[..k]);
+        Ok(k)
+    }
+}
+
+/// Hand a line back as an input (a released output would keep driving).
+pub fn release_as_input(offset: u32) {
+    drop(GpioLine::request(offset, LineMode::Input, "cz-cap-release"));
+}
+
+pub fn monotonic_ns() -> u64 {
+    let mut ts = libc::timespec {
+        tv_sec: 0,
+        tv_nsec: 0,
+    };
+    unsafe {
+        libc::clock_gettime(libc::CLOCK_MONOTONIC, &mut ts);
+    }
+    ts.tv_sec as u64 * 1_000_000_000 + ts.tv_nsec as u64
+}
+
+// ── Power and the M5IOE1 muxes ──────────────────────────────────────────────
+
+fn led_on(path: &str) -> Option<bool> {
+    fs::read_to_string(path)
+        .ok()
+        .and_then(|s| s.trim().parse::<u32>().ok())
+        .map(|v| v != 0)
+}
+
+/// USB-C in device mode: the Cap's POWER_EN is not routed to GPIO26.
+pub fn usb_device_mode() -> bool {
+    led_on(LED_USB_MUX).unwrap_or(false)
+}
+
+/// Turn the 5 V rail on if it is off (it is left on: the LCD's bus shares it).
+pub fn ensure_ext5v() {
+    if led_on(LED_EXT5V) == Some(false) {
+        let _ = fs::write(LED_EXT5V, "1");
+        thread::sleep(Duration::from_millis(20));
+    }
+}
+
+/// Drive POWER_EN high. Only called when the CC1101 does not answer: a
+/// request as an input would turn the pin around and cut the Cap's rail.
+pub fn assert_power_en() -> Option<GpioLine> {
+    let l = GpioLine::request(GPIO_POWER_EN, LineMode::Output(true), "cz-cap-power").ok()?;
+    thread::sleep(Duration::from_millis(30));
+    Some(l)
+}
+
+pub fn spi_nodes_present() -> bool {
+    Path::new(CC1101_SPI).exists()
+}
+
+// ── CC1101 ──────────────────────────────────────────────────────────────────
+
+pub const MARC_IDLE: u8 = 0x01;
+pub const MARC_RX: u8 = 0x0D;
+pub const MARC_TX: u8 = 0x13;
+const SRES: u8 = 0x30;
+const SCAL: u8 = 0x33;
+const SRX: u8 = 0x34;
+const STX: u8 = 0x35;
+const SIDLE: u8 = 0x36;
+const SPWD: u8 = 0x39;
+const SFRX: u8 = 0x3A;
+const SFTX: u8 = 0x3B;
+const SNOP: u8 = 0x3D;
+const REG_IOCFG2: usize = 0x00;
+const REG_IOCFG0: usize = 0x02;
+const REG_PKTCTRL0: usize = 0x08;
+const IOCFG_HIGH_Z: u8 = 0x2E;
+pub const CC1101_NREGS: usize = 0x2F;
+
+pub struct Cc1101 {
+    spi: Spi,
+    rf_sw0: Option<GpioLine>,
+    pub version: u8,
+}
+
+/// The Cap's (and the Flipper's) antenna path for a frequency:
+/// RF_SW0 on GPIO14, RF_SW1 on the chip's own GDO2.
+pub fn antenna_path(freq_hz: u32) -> (bool, u8) {
+    if freq_hz < 374_000_000 {
+        (false, 0x6F)
+    } else if freq_hz < 650_500_000 {
+        (true, 0x2F)
+    } else {
+        (true, 0x6F)
+    }
+}
+
+/// The CC1101's own bands (datasheet: 300-348, 387-464, 779-928 MHz). What
+/// a region allows is the firmware's to decide, as on a Flipper.
+pub fn in_cc1101_band(freq_hz: u32) -> bool {
+    matches!(freq_hz, 299_000_000..=348_000_000 | 386_000_000..=464_000_000 | 778_000_000..=928_000_000)
+}
+
+/// PKTCTRL0.PKT_FORMAT = 3: asynchronous serial, TX data on GDO0 (how the
+/// Flipper transmits; a packet-mode set-up uses the FIFO, not bridged).
+pub fn is_async_serial(regs: &[u8; CC1101_NREGS]) -> bool {
+    (regs[REG_PKTCTRL0] >> 4) & 3 == 3
+}
+
+impl Cc1101 {
+    /// Open the chip and check it is one (PARTNUM 0x00, a non-zero VERSION:
+    /// a Cap with no power reads all zeros).
+    pub fn open() -> io::Result<Cc1101> {
+        let spi = Spi::open(CC1101_SPI, 0, 4_000_000)?;
+        let mut c = Cc1101 {
+            spi,
+            rf_sw0: None,
+            version: 0,
+        };
+        c.version = c.probe();
+        if c.version == 0 {
+            return Err(io::Error::new(io::ErrorKind::NotFound, "no CC1101 answers"));
+        }
+        Ok(c)
+    }
+
+    /// PARTNUM/VERSION: the VERSION, or 0 when the part does not answer.
+    pub fn probe(&self) -> u8 {
+        let _ = self.strobe(SNOP); // (wakes it from SLEEP)
+        thread::sleep(Duration::from_micros(300));
+        let part = self.status_reg(0x30);
+        let ver = self.status_reg(0x31);
+        if part == 0x00 && ver != 0x00 && ver != 0xFF {
+            ver
+        } else {
+            0
+        }
+    }
+
+    fn strobe(&self, cmd: u8) -> u8 {
+        let mut b = [cmd];
+        let _ = self.spi.xfer(&mut b);
+        b[0]
+    }
+
+    fn status_reg(&self, addr: u8) -> u8 {
+        let mut b = [0xC0 | addr, 0];
+        let _ = self.spi.xfer(&mut b);
+        b[1]
+    }
+
+    fn write_burst(&self, addr: u8, data: &[u8]) {
+        let mut b = Vec::with_capacity(data.len() + 1);
+        b.push(0x40 | addr);
+        b.extend_from_slice(data);
+        let _ = self.spi.xfer(&mut b);
+    }
+
+    pub fn marcstate(&self) -> u8 {
+        self.status_reg(0x35) & 0x1F
+    }
+
+    /// SPI's CHIP_RDYn: wait for the crystal after SLEEP.
+    fn wait_ready(&self) -> bool {
+        for _ in 0..40 {
+            if self.strobe(SNOP) & 0x80 == 0 {
+                return true;
+            }
+            thread::sleep(Duration::from_micros(250));
+        }
+        false
+    }
+
+    fn wait_state(&self, want: u8, max: Duration) -> bool {
+        let t0 = Instant::now();
+        loop {
+            if self.marcstate() == want {
+                return true;
+            }
+            if t0.elapsed() > max {
+                return false;
+            }
+            thread::sleep(Duration::from_micros(100));
+        }
+    }
+
+    pub fn reset(&self) {
+        self.wait_ready();
+        self.strobe(SRES);
+        thread::sleep(Duration::from_millis(1));
+        self.wait_ready();
+    }
+
+    fn set_rf_switch(&mut self, sw0: bool) {
+        if self.rf_sw0.is_none() {
+            self.rf_sw0 = GpioLine::request(GPIO_RF_SW0, LineMode::Output(sw0), "cz-cap-rfsw").ok();
+        }
+        if let Some(l) = &self.rf_sw0 {
+            let _ = l.set(sw0);
+        }
+    }
+
+    /// Take the firmware's receive set-up as it is, with GDO0 as the
+    /// asynchronous data output and the Cap's antenna path for `freq_hz`,
+    /// then calibrate and enter RX. False if the chip did not reach RX.
+    pub fn start_rx(&mut self, regs: &[u8; CC1101_NREGS], pa: &[u8; 8], freq_hz: u32) -> bool {
+        self.wait_ready();
+        self.strobe(SIDLE);
+        self.wait_state(MARC_IDLE, Duration::from_millis(5));
+        let (sw0, iocfg2) = antenna_path(freq_hz);
+        let mut r = *regs;
+        r[REG_IOCFG2] = iocfg2;
+        r[REG_IOCFG0] = 0x0D;
+        // 0x00-0x28, then TEST2-0; FSTEST/PTEST/AGCTEST (0x29-0x2B) are not
+        // to be written
+        self.write_burst(0x00, &r[..0x29]);
+        self.write_burst(0x2C, &r[0x2C..CC1101_NREGS]);
+        self.write_burst(0x3E, pa);
+        self.set_rf_switch(sw0);
+        self.strobe(SCAL);
+        self.wait_state(MARC_IDLE, Duration::from_millis(5));
+        self.strobe(SFRX);
+        self.strobe(SRX);
+        self.wait_state(MARC_RX, Duration::from_millis(5))
+    }
+
+    /// Take the firmware's transmit set-up as it is, in IDLE, with GDO0
+    /// tri-stated (in asynchronous TX it is the chip's data input: the
+    /// caller drives it once this returns) and the antenna path for
+    /// `freq_hz`, then calibrate. `enter_tx` starts the carrier.
+    pub fn load_tx(&mut self, regs: &[u8; CC1101_NREGS], pa: &[u8; 8], freq_hz: u32) -> bool {
+        self.wait_ready();
+        self.strobe(SIDLE);
+        self.wait_state(MARC_IDLE, Duration::from_millis(5));
+        let (sw0, iocfg2) = antenna_path(freq_hz);
+        let mut r = *regs;
+        r[REG_IOCFG2] = iocfg2;
+        r[REG_IOCFG0] = IOCFG_HIGH_Z;
+        self.write_burst(0x00, &r[..0x29]);
+        self.write_burst(0x2C, &r[0x2C..CC1101_NREGS]);
+        self.write_burst(0x3E, pa);
+        self.set_rf_switch(sw0);
+        self.strobe(SFTX); // (in IDLE only: before the calibration)
+        self.strobe(SCAL);
+        self.wait_state(MARC_IDLE, Duration::from_millis(5))
+    }
+
+    pub fn enter_tx(&self) -> bool {
+        self.strobe(STX);
+        self.wait_state(MARC_TX, Duration::from_millis(5))
+    }
+
+    /// Carrier off at once (TX or RX to IDLE).
+    pub fn idle(&self) {
+        self.strobe(SIDLE);
+        self.wait_state(MARC_IDLE, Duration::from_millis(5));
+    }
+
+    /// Idle, then power down (registers kept; GDO0 low).
+    pub fn sleep(&self) {
+        self.strobe(SIDLE);
+        self.wait_state(MARC_IDLE, Duration::from_millis(5));
+        self.strobe(SPWD);
+    }
+
+    /// RSSI in dBm (datasheet: value/2 - offset, 74 dB for these presets).
+    pub fn rssi_dbm(&self) -> f64 {
+        let raw = self.status_reg(0x34) as i8 as f64;
+        raw / 2.0 - 74.0
+    }
+}
+
+impl Drop for Cc1101 {
+    fn drop(&mut self) {
+        self.sleep();
+        if self.rf_sw0.take().is_some() {
+            release_as_input(GPIO_RF_SW0);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn antenna_path_matches_flipper_bands() {
+        assert_eq!(antenna_path(315_000_000), (false, 0x6F));
+        assert_eq!(antenna_path(433_920_000), (true, 0x2F));
+        assert_eq!(antenna_path(868_350_000), (true, 0x6F));
+        assert_eq!(antenna_path(915_000_000), (true, 0x6F));
+    }
+
+    #[test]
+    fn bands_and_async_mode() {
+        assert!(in_cc1101_band(315_000_000) && in_cc1101_band(433_920_000));
+        assert!(in_cc1101_band(868_350_000) && in_cc1101_band(915_000_000));
+        assert!(!in_cc1101_band(370_000_000) && !in_cc1101_band(2_400_000_000));
+        let mut r = [0u8; CC1101_NREGS];
+        r[REG_PKTCTRL0] = 0x32; // the Flipper presets'
+        assert!(is_async_serial(&r));
+        r[REG_PKTCTRL0] = 0x05; // packet mode, variable length, CRC
+        assert!(!is_async_serial(&r));
+    }
+}

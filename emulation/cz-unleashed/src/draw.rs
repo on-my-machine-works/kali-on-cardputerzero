@@ -55,6 +55,7 @@ pub struct CzUiState<'a> {
     pub wifi_quality: i32,
     pub ethernet: i32,
     pub ble_state: &'a str,
+    pub cap_state: &'a str, // `cap.status` from the CC1101 + NFC Cap bridge
     pub ir_tx_node: &'a str,
     pub ir_rx_node: &'a str,
 }
@@ -722,19 +723,9 @@ impl Framebuffer {
         self.text(vx, ry, usb_desc, v_col);
         ry += 13;
 
-        let sh_name = match ui.os_theme {
-            CZ_THEME_OG_FLIPPER => "OG Flipper",
-            CZ_THEME_FLIPPER_MONO => "Flipper Mono",
-            _ => "Kali Dark",
-        };
-        let lc_name = match ui.lcd_mode {
-            CZ_LCD_KALI => "Kali Cyan",
-            CZ_LCD_MONO => "Mono Paper",
-            _ => "Classic Orange",
-        };
-        let th_desc = format!("Shell: {sh_name}  /  LCD: {lc_name}");
-        self.text(lx, ry, "Palette", k_col);
-        self.text(vx, ry, &th_desc, v_col);
+        let cap_desc = cap_state_desc(ui.cap_state);
+        self.text(lx, ry, "RF Cap", k_col);
+        self.text(vx, ry, &cap_desc, v_col);
         ry += 14;
 
         self.rect(mx + 6, ry, mw - 12, 1, th.rule_light);
@@ -1022,5 +1013,27 @@ pub fn lcd_colors(lcd_mode: usize, light: u32) -> (u32, u32) {
         let g = 102 + (l * 28) / 255;
         let b = if l > 220 { 0 } else { 12 - (l * 12) / 220 };
         ((r << 16) | (g << 8) | b, 0x181811)
+    }
+}
+
+/// The Info modal's line for the CC1101 + NFC Cap bridge's `cap.status`.
+pub fn cap_state_desc(st: &str) -> String {
+    match st {
+        "" => "Not connected".to_string(),
+        "IDLE" => "CC1101 + NFC Cap: radios asleep".to_string(),
+        "PAUSED" => "Radios asleep while paused".to_string(),
+        "USB" => "No power: USB-C is in device mode".to_string(),
+        "NONE" => "No Cap answers on /dev/spidev0.1".to_string(),
+        "BUSY" => "GDO0 (GPIO15) busy: Cap UART on?".to_string(),
+        "ERR" => "CC1101 did not enter RX/TX".to_string(),
+        s => {
+            if let Some(mhz) = s.strip_prefix("RX ") {
+                format!("Sub-GHz RX  {mhz} MHz (CC1101)")
+            } else if let Some(mhz) = s.strip_prefix("TX ") {
+                format!("Sub-GHz TX  {mhz} MHz (CC1101)")
+            } else {
+                s.to_string()
+            }
+        }
     }
 }
