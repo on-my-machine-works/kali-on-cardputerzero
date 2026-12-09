@@ -239,6 +239,8 @@ struct St25r3916State {
     unsigned pt_pos;
     bool pt_read;
     QEMUTimer *timer;
+    QEMUTimer *irq_kick;         /* the IRQ pin's edge again (see the .c) */
+    bool irq_pin;                /* what the pin is (not in transparent mode) */
     int stage;                   /* what the timer ends: TX, RX start/end */
     uint8_t tx[NFC_AIR_MAX], rx[NFC_AIR_MAX];   /* frames on the air */
     int ntx, nrx;                /* their lengths in bits */

@@ -126,19 +126,64 @@
 enum { STAGE_IDLE, STAGE_TX, STAGE_RXS, STAGE_RXE, STAGE_NRT, STAGE_LINK };
 #define LINK_ANSWER_MS 1000             /* host time for a card on the link */
 
-static void st25_update_irq(St25r3916State *s)
+/*
+ * The MCU takes the IRQ pin on its rising edge, and the firmware reads the
+ * interrupts when its thread hears of that edge.  The firmware can miss
+ * one: furi_hal_nfc_wait_event_common() clears a timer's flag with
+ * furi_thread_flags_clear(), which reads the thread's flags and writes them
+ * back, and an IRQ whose flag is set between the two is gone, while the
+ * pin stays high with it (no edge again).  The worker then waits for ever
+ * for the end of a frame that has ended.  A real chip's edge rarely falls
+ * into those few instructions; here frames end on the virtual clock's own
+ * schedule, right after a timer of the firmware's, and a card that comes
+ * into the field (an answer, then none, then one) did it within seconds.
+ * So a pin that stays high, with nothing of it read for IRQ_KICK_NS of the
+ * machine's time, falls and rises again: an edge that the firmware does not
+ * need costs it a read of the interrupts, which it does in microseconds.
+ */
+#define IRQ_KICK_NS (2 * SCALE_MS)
+
+static bool st25_irq_pending(St25r3916State *s)
 {
     bool pending = false;
 
     for (int i = 0; i < 4; i++) {
         pending |= s->irq_status[i] & ~s->irq_mask[i];
     }
+    return pending;
+}
+
+static void st25_update_irq(St25r3916State *s)
+{
+    bool pending = st25_irq_pending(s);
+
     if (s->tm) {
         /* transparent mode: the pin has the receiver's signal, not this */
+        timer_del(s->irq_kick);
+        s->irq_pin = false;
         qemu_set_irq(s->irq, s->v_level);
         return;
     }
+    if (pending && !s->irq_pin) {
+        timer_mod(s->irq_kick, qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL) +
+                               IRQ_KICK_NS);
+    } else if (!pending) {
+        timer_del(s->irq_kick);
+    }
+    s->irq_pin = pending;
     qemu_set_irq(s->irq, pending);
+}
+
+static void st25_irq_kick(void *opaque)
+{
+    St25r3916State *s = opaque;
+
+    if (s->irq_pin && !s->tm && st25_irq_pending(s)) {
+        qemu_set_irq(s->irq, 0);
+        qemu_set_irq(s->irq, 1);
+        timer_mod(s->irq_kick, qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL) +
+                               IRQ_KICK_NS);
+    }
 }
 
 static void st25_raise(St25r3916State *s, int reg, uint8_t bits)
@@ -873,6 +918,10 @@ static uint8_t st25_read_reg(St25r3916State *s, uint8_t a, bool b)
         uint8_t v = s->irq_status[a - REG_IRQ_MAIN];
 
         s->irq_status[a - REG_IRQ_MAIN] = 0;    /* read clears */
+        if (s->irq_pin) {
+            timer_mod(s->irq_kick, qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL) +
+                                   IRQ_KICK_NS);    /* (the firmware heard) */
+        }
         st25_update_irq(s);
         return v;
     }
@@ -2015,6 +2064,7 @@ static void st25_realize(SSIPeripheral *d, Error **errp)
 
     qdev_init_gpio_out_named(DEVICE(d), &s->irq, "irq", 1);
     s->timer = timer_new_ns(QEMU_CLOCK_VIRTUAL, st25_timer, s);
+    s->irq_kick = timer_new_ns(QEMU_CLOCK_VIRTUAL, st25_irq_kick, s);
     s->rd_timer = timer_new_ns(QEMU_CLOCK_VIRTUAL, st25_rd_timer, s);
     s->tm_idle = timer_new_ns(QEMU_CLOCK_VIRTUAL, st25_tm_idle, s);
     s->v_timer = timer_new_ns(QEMU_CLOCK_VIRTUAL, st25_v_play, s);
@@ -2177,6 +2227,8 @@ static int st25_pre_load(void *opaque)
 static int st25_post_load(void *opaque, int version_id)
 {
     St25r3916State *s = opaque;
+
+    s->irq_pin = false;                 /* (the next look at the pin arms it) */
 
     if (s->card_str_len) {
         s->card_str[s->card_str_len - 1] = '\0';
