@@ -217,6 +217,7 @@ struct FlipperZeroState {
     bool cpu_timers;             /* the CPU's thread runs due timers */
     bool cpu_nap;                /* ... and stays awake through a short sleep */
     bool idle_wfi;               /* the idle task's short waits: WFI */
+    bool sd_status;              /* FatFs's status check asks the card */
     MemoryRegion idle_rom;       /* ... its trampoline, past the flash */
     int log_level;               /* the firmware's, to start with; -1: as is */
     bool usb_cable;              /* plugged in from the start */
@@ -2452,6 +2453,90 @@ static void flipper_idle_wfi_patch(FlipperZeroState *s)
     info_report("flipper-zero: idle task's short waits at 0x%08x: WFI", site);
 }
 
+/*
+ * ---- FatFs's status check (CardputerZero)
+ *
+ * FatFs checks the drive before every call on a file or directory
+ * (validate(), find_volume(): disk_status()), and the firmware's driver
+ * answers it from the card: it takes the SPI bus (SPI and DMA set up anew),
+ * selects the card, sends CMD13, reads the answer and gives the bus back.
+ * On silicon that is some tens of microseconds; emulated it is the most
+ * of the SD card's traffic, and on a slow host the most of its time: 7900
+ * of the 9500 commands and 7 of the 17 s of the NFC app's first Read (its
+ * parser plugins), on the CardputerZero's Cortex-A53.
+ *
+ * So the driver's status says "ready" without asking: its call becomes
+ * "movs r0, #0".  The card that QEMU emulates has no state that CMD13
+ * would report and the next command would not; a card taken out is told
+ * by its detect pin, which the storage service watches, and a read or a
+ * write of a card that is not there fails as before.  Only where
+ * driver_status() is found as user_diskio.c compiles it ("push {r3, lr};
+ * bl get_card_state; subs r0, #0; it ne; movne r0, #1; pop {r3, pc}")
+ * calling furi_hal_sd_get_card_state(), which is told by the function
+ * that it calls after taking the bus: one that sends command 13 at once
+ * (sd_spi_get_card_state(): "movs r1, #13" in its first instructions).
+ * Only the memory is patched, as for the idle task's waits.
+ */
+static void flipper_sd_status_patch(FlipperZeroState *s)
+{
+    uint8_t *flash = memory_region_get_ram_ptr(&s->soc.flash.flash);
+    uint32_t n = WB55_FLASH_SIZE / 2, site = 0;
+    int found = 0;
+
+#define HW(i) lduw_le_p(flash + 2 * (i))
+    for (uint32_t i = 1; i + 5 < n; i++) {
+        uint32_t a = WB55_FLASH_BASE + 2 * i, t, ti, k;
+        bool cmd13 = false;
+
+        if (HW(i - 1) != 0xB508 || HW(i + 2) != 0x3800 ||
+            HW(i + 3) != 0xBF18 || HW(i + 4) != 0x2001 ||
+            HW(i + 5) != 0xBD08 || !thumb_is_bl(HW(i), HW(i + 1))) {
+            continue;
+        }
+        t = thumb_bl_target(a, HW(i), HW(i + 1));
+        if (t < WB55_FLASH_BASE || t >= WB55_FLASH_BASE + WB55_FLASH_SIZE - 64) {
+            continue;
+        }
+        ti = (t - WB55_FLASH_BASE) / 2;
+        for (k = ti; k < ti + 16 && !cmd13; k++) {   /* its calls ... */
+            uint32_t b, bi;
+
+            if (!thumb_is_bl(HW(k), HW(k + 1))) {
+                continue;
+            }
+            b = thumb_bl_target(WB55_FLASH_BASE + 2 * k, HW(k), HW(k + 1));
+            if (b < WB55_FLASH_BASE ||
+                b >= WB55_FLASH_BASE + WB55_FLASH_SIZE - 32) {
+                continue;
+            }
+            bi = (b - WB55_FLASH_BASE) / 2;
+            for (uint32_t j = bi; j < bi + 8; j++) {  /* ... one: CMD13 */
+                if (HW(j) == 0x210D) {
+                    cmd13 = true;
+                    break;
+                }
+            }
+            k++;
+        }
+        if (cmd13) {
+            found++;
+            site = a;
+        }
+    }
+#undef HW
+    if (found != 1) {
+        if (found) {
+            warn_report("flipper-zero: sd-status: %d candidates, none patched",
+                        found);
+        }
+        return;                         /* (or already patched: a warm reset) */
+    }
+    stw_le_p(flash + (site - WB55_FLASH_BASE), 0x2000);       /* movs r0, #0 */
+    stw_le_p(flash + (site - WB55_FLASH_BASE) + 2, 0xBF00);   /* nop */
+    memory_region_flush_rom_device(&s->soc.flash.flash, site - WB55_FLASH_BASE, 4);
+    info_report("flipper-zero: FatFs's status check at 0x%08x: ready", site);
+}
+
 static void flipper_zero_reset(MachineState *machine, ResetType type)
 {
     FlipperZeroState *s = FLIPPER_ZERO(machine);
@@ -2468,6 +2553,9 @@ static void flipper_zero_reset(MachineState *machine, ResetType type)
     wb55_soc_sync_pins(&s->soc);
     if (s->idle_wfi) {
         flipper_idle_wfi_patch(s);
+    }
+    if (s->sd_status) {
+        flipper_sd_status_patch(s);
     }
 }
 
@@ -3107,6 +3195,16 @@ static void flipper_set_idle_wfi(Object *obj, bool v, Error **errp)
     FLIPPER_ZERO(obj)->idle_wfi = v;     /* (from the next reset) */
 }
 
+static bool flipper_get_sd_status(Object *obj, Error **errp)
+{
+    return FLIPPER_ZERO(obj)->sd_status;
+}
+
+static void flipper_set_sd_status(Object *obj, bool v, Error **errp)
+{
+    FLIPPER_ZERO(obj)->sd_status = v;    /* (from the next reset) */
+}
+
 static bool flipper_get_cpu_nap(Object *obj, Error **errp)
 {
     return FLIPPER_ZERO(obj)->cpu_nap;
@@ -3232,6 +3330,7 @@ static void flipper_zero_instance_init(Object *obj)
     s->cpu_timers = true;
     s->cpu_nap = true;
     s->idle_wfi = true;
+    s->sd_status = true;
     object_property_add_uint32_ptr(obj, "lcd-scale", &s->scale,
                                    OBJ_PROP_FLAG_READWRITE);
     object_property_add_uint32_ptr(obj, "region", &s->region,
@@ -3281,6 +3380,13 @@ static void flipper_zero_instance_init(Object *obj)
         "ticks away), which turn a real MCU's loop, end in WFI here, so the "
         "host's core sleeps too (patched in memory at reset; the image is "
         "not changed).  Off: the firmware as it is");
+    object_property_add_bool(obj, "sd-status", flipper_get_sd_status,
+                             flipper_set_sd_status);
+    object_property_set_description(obj, "sd-status",
+        "FatFs's status check before every file call says \"ready\" "
+        "without sending the card CMD13 (patched in memory at reset; the "
+        "image is not changed): most of the SD card's traffic, and on a slow "
+        "host most of its time.  Off: the firmware as it is");
     object_property_add_bool(obj, "cpu-nap", flipper_get_cpu_nap,
                              flipper_set_cpu_nap);
     object_property_set_description(obj, "cpu-nap",
