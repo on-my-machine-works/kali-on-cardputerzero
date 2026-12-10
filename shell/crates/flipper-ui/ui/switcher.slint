@@ -202,9 +202,10 @@ component Card inherits Rectangle {
             fill: transparent;
         }
 
-        // Every card wears its name on a black bar: the focused one a tall bar,
-        // a background card a shorter one, so its strip is mostly the app. The bar
-        // is what makes a strip legible as a card rather than a sliver of pixels.
+        // Every card wears its name on a bar in the status bar's colours: the
+        // focused one a tall bar, a background card a shorter one, so its strip is
+        // mostly the app. The bar is what makes a strip legible as a card rather
+        // than a sliver of pixels.
         if !root.card.deep: Rectangle {
             width: 100%;
             height: 100%;
@@ -225,7 +226,7 @@ component Card inherits Rectangle {
                     text: root.card.name;
                     font-size: 16px;
                     font-family: "Born2bSportyV2";
-                    color: FlipperTheme.black;
+                    color: FlipperTheme.bar_fg;
                 }
             }
             CardStroke {
