@@ -67,6 +67,18 @@ if [[ ! -f /usr/share/czctl/assets/kali-sway-wallpaper.png ]] && [[ -x /usr/bin/
     /usr/bin/gen-kali-wallpaper.py >/dev/null 2>&1 || true
 fi
 
+# External keyboards type in the system layout (`dpkg-reconfigure keyboard-configuration`
+# or `localectl set-x11-keymap` write it); sway reads XKB_DEFAULT_* for every keyboard
+# its config does not name. The keypad's bridge is pinned to US in the config.
+if [[ -r /etc/default/keyboard ]]; then
+    # shellcheck disable=SC1091
+    . /etc/default/keyboard
+    [[ -n "${XKBMODEL:-}" ]] && export XKB_DEFAULT_MODEL="$XKBMODEL"
+    [[ -n "${XKBLAYOUT:-}" ]] && export XKB_DEFAULT_LAYOUT="$XKBLAYOUT"
+    [[ -n "${XKBVARIANT:-}" ]] && export XKB_DEFAULT_VARIANT="$XKBVARIANT"
+    [[ -n "${XKBOPTIONS:-}" ]] && export XKB_DEFAULT_OPTIONS="$XKBOPTIONS"
+fi
+
 rm -f "$XDG_RUNTIME_DIR/cz-desktop-sway.sock" "$XDG_RUNTIME_DIR/cz-desktop-env"
 unset WAYLAND_DISPLAY WAYLAND_SOCKET DISPLAY SWAYSOCK
 

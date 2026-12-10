@@ -34,6 +34,11 @@ output HEADLESS-1 mode 1280x720@30Hz
 input "*flipctl-remote-kbd*" events disabled
 input "*tca8418*" events disabled
 input "*gpio_ir*" events disabled
+# The keypad's bridge sends US positions to match its legends; external keyboards
+# take the system layout (XKB_DEFAULT_* from /etc/default/keyboard). While the
+# desktop is not on a screen, czctl gives external keyboards to the handheld and
+# disables them here, keeping the bridge enabled.
+input "7531:261:czctl-desktop-hid" xkb_layout us
 input "type:pointer" accel_profile adaptive
 
 # Enable lazy Xwayland (0 MiB RAM until an X11-only GUI tool is launched)
