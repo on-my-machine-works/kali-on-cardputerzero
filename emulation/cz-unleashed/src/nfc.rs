@@ -169,6 +169,20 @@ pub fn ats_fwt_us(ats: &[u8]) -> u64 {
     ((4096u64 << fwi) * 1_000_000).div_ceil(13_560_000) + 1_000
 }
 
+/// Whether an ST25R3916 answers, said in `nfc.status` ("IDLE", "NONE", or
+/// "USB" without the Cap's power), before the firmware first uses it. Its
+/// identity is read only: the chip stays off till then.
+fn probe_status() -> bool {
+    if cap::usb_device_mode() {
+        write_status("USB");
+        return false;
+    }
+    cap::ensure_ext5v();
+    let ok = St25::open().is_ok();
+    write_status(if ok { "IDLE" } else { "NONE" });
+    ok
+}
+
 fn write_status(s: &str) {
     if fs::read_to_string("nfc.status").ok().as_deref() != Some(s) {
         let _ = fs::write("nfc.status", s);
@@ -275,6 +289,8 @@ struct NfcBridge {
     next_open: Instant,
     frozen: bool,
     answered: u64,
+    /// a chip answered when last asked (the panel's NFC pill)
+    present: bool,
     /// the firmware listens as this card (the chip follows unless frozen)
     listen: Option<Listen>,
     /// a real reader's field is on ("reader on" said)
@@ -295,6 +311,7 @@ impl NfcBridge {
     fn chip(&mut self) -> Option<&mut St25> {
         if cap::usb_device_mode() {
             self.chip = None;
+            self.present = false;
             write_status("USB");
             return None;
         }
@@ -304,11 +321,13 @@ impl NfcBridge {
                 Ok(c) => {
                     eprintln!("cz-cap: ST25R3916 identity 0x{:02X} on {}", c.identity, crate::st25::ST25_SPI);
                     self.chip = Some(c);
+                    self.present = true;
                     write_status("IDLE");
                 }
                 Err(e) => {
                     eprintln!("cz-cap: ST25R3916: {e}");
                     self.next_open = Instant::now() + RETRY_OPEN;
+                    self.present = false;
                     write_status("NONE");
                 }
             }
@@ -406,6 +425,8 @@ impl NfcBridge {
                 if let Err(e) = c.init() {
                     eprintln!("cz-cap: ST25R3916: {e}");
                     self.chip = None;
+                    self.present = false;
+                    write_status("NONE");
                     return;
                 }
                 write_status("IDLE");
@@ -608,15 +629,22 @@ impl NfcBridge {
             self.frozen = true;
             self.field_off();
             self.listen_stop(); // (no card for a reader while nothing answers)
-            write_status("PAUSED");
+            if self.present {
+                write_status("PAUSED");
+            }
         } else if !stopped && self.frozen {
             self.frozen = false;
-            write_status(if self.chip.is_some() { "IDLE" } else { "" });
+            if self.chip.is_some() {
+                write_status("IDLE");
+            } else {
+                self.present = probe_status();
+            }
             self.listen_apply();
         }
         if self.chip.is_some() && cap::usb_device_mode() {
             eprintln!("cz-cap: the Cap lost power (NFC)");
             self.chip = None;
+            self.present = false;
             self.reader = false;
             self.active = false;
             write_status("USB");
@@ -683,6 +711,7 @@ impl NfcBridge {
 /// gone or the bridge quits.
 pub fn run(engine_pid: i32) {
     let mut chip: Option<St25> = None;
+    let mut present = probe_status();
     while !quitting() {
         if engine_state(engine_pid).is_none_or(|s| s == 'Z') {
             break;
@@ -700,6 +729,7 @@ pub fn run(engine_pid: i32) {
             next_open: Instant::now(),
             frozen: false,
             answered: 0,
+            present,
             listen: None,
             reader: false,
             active: false,
@@ -718,6 +748,7 @@ pub fn run(engine_pid: i32) {
         b.reader = false; // (no one to tell)
         b.listen_stop();
         chip = b.chip.take();
+        present = b.present;
         if !again {
             break;
         }

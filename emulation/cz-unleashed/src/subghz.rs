@@ -386,6 +386,21 @@ pub(crate) fn engine_state(pid: i32) -> Option<char> {
     after.trim_start().chars().next()
 }
 
+/// The CC1101, reset, if one answers: with the 5 V rail on, and POWER_EN
+/// driven high (kept in `power`) if it does not answer without.
+fn open_cc1101(power: &mut Option<GpioLine>) -> Option<Cc1101> {
+    cap::ensure_ext5v();
+    let chip = Cc1101::open().ok().or_else(|| {
+        if power.is_none() {
+            *power = cap::assert_power_en();
+        }
+        Cc1101::open().ok()
+    })?;
+    eprintln!("cz-cap: CC1101 VERSION=0x{:02X} on {}", chip.version, cap::CC1101_SPI);
+    chip.reset();
+    Some(chip)
+}
+
 fn write_status(s: &str) {
     if fs::read_to_string("cap.status").ok().as_deref() != Some(s) {
         let _ = fs::write("cap.status", s);
@@ -421,22 +436,30 @@ impl Bridge {
 
     fn chip(&mut self) -> Option<&mut Cc1101> {
         if self.chip.is_none() {
-            cap::ensure_ext5v();
-            match Cc1101::open() {
-                Ok(c) => self.chip = Some(c),
-                Err(_) => {
-                    if self._power.is_none() {
-                        self._power = cap::assert_power_en();
-                    }
-                    self.chip = Cc1101::open().ok();
-                }
-            }
-            if let Some(c) = &self.chip {
-                eprintln!("cz-cap: CC1101 VERSION=0x{:02X} on {}", c.version, cap::CC1101_SPI);
-                c.reset();
-            }
+            self.chip = open_cc1101(&mut self._power);
         }
         self.chip.as_mut()
+    }
+
+    /// The radio is idle: "IDLE" if a CC1101 answers (asleep), else why
+    /// not, so that the panel's SUB pill is grey without a Cap.
+    fn write_idle(&mut self) {
+        if cap::usb_device_mode() {
+            self.chip = None;
+            write_status("USB");
+        } else if let Some(c) = self.chip() {
+            c.sleep();
+            write_status("IDLE");
+        } else {
+            write_status("NONE");
+        }
+    }
+
+    /// Paused: said only of a chip that is there.
+    fn write_paused(&self) {
+        if self.chip.is_some() {
+            write_status("PAUSED");
+        }
     }
 
     /// Out of RX: what was heard goes out, the chip sleeps.
@@ -468,7 +491,7 @@ impl Bridge {
                 "cz-cap: not transmitting at {} Hz (PKTCTRL0=0x{:02X}): outside the CC1101's bands or not asynchronous serial",
                 cfg.freq, cfg.regs[0x08]
             );
-            write_status("IDLE");
+            self.write_idle();
             return;
         }
         let Some(chip) = self.chip() else {
@@ -585,7 +608,7 @@ impl Bridge {
             self.tx_done_epoch = self.want.as_ref().filter(|w| w.state == "tx").map(|w| w.epoch);
         }
         if self.frozen {
-            write_status("PAUSED");
+            self.write_paused();
         } else {
             self.apply();
         }
@@ -596,14 +619,19 @@ impl Bridge {
     }
 
     fn apply(&mut self) {
-        let Some(cfg) = self.want.clone() else { return };
+        let Some(cfg) = self.want.clone() else {
+            if !self.frozen && self.tx.is_none() {
+                self.write_idle(); // (no set-up yet: after a pause, say so)
+            }
+            return;
+        };
         if self.tx.is_some() {
             return; // (what comes after the transmission waits for its end)
         }
         if cfg.state == "tx" {
             if self.tx_done_epoch == Some(cfg.epoch) {
                 self.stop_rx(); // (sleeps the chip)
-                write_status("IDLE");
+                self.write_idle();
             } else {
                 self.start_tx(&cfg);
             }
@@ -611,7 +639,7 @@ impl Bridge {
         }
         if cfg.state != "rx" {
             self.stop_rx();
-            write_status("IDLE");
+            self.write_idle();
             return;
         }
         if self.frozen {
@@ -666,7 +694,7 @@ impl Bridge {
             self.frozen = true;
             self.finish_tx(true);
             self.stop_rx();
-            write_status("PAUSED");
+            self.write_paused();
         } else if !stopped && self.frozen {
             self.frozen = false;
             self.apply();
@@ -812,14 +840,25 @@ pub fn run_cap_bridge(dir: &Path, engine_pid: i32) -> i32 {
             libc::signal(sig, on_quit as *const () as libc::sighandler_t);
         }
     }
-    write_status("IDLE");
+    // Is a Cap there? Asked now for the panel's pills (the chip then sleeps
+    // till the firmware uses it), and before the NFC thread starts, which
+    // needs the Cap's power on too.
+    let mut power = None;
+    let mut chip = None;
+    if cap::usb_device_mode() {
+        write_status("USB");
+    } else {
+        chip = open_cc1101(&mut power);
+        if let Some(c) = &chip {
+            c.sleep();
+        }
+        write_status(if chip.is_some() { "IDLE" } else { "NONE" });
+    }
     // the Cap's NFC reader, on its own link and thread (its own SPI device)
     let nfc = thread::Builder::new()
         .name("cz-cap-nfc".into())
         .spawn(move || crate::nfc::run(engine_pid))
         .ok();
-    let mut power = None;
-    let mut chip = None;
     while !QUIT.load(Ordering::Relaxed) {
         if engine_state(engine_pid).is_none_or(|s| s == 'Z') {
             break;
