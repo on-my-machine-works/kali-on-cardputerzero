@@ -4832,6 +4832,10 @@ fn panel(
     // never got leaves the key held there, and its client repeats it.
     #[cfg(feature = "wayland")]
     let mut wl_held: Vec<FlipperKey> = Vec::new();
+    // Whether the app on the panel was taking external keyboards as they are on the
+    // last turn: set before this turn's keys are read, so they are read that way.
+    #[cfg(feature = "wayland")]
+    let mut ext_to_app = false;
 
     let report = |frames: u64,
                   started: &Instant,
@@ -5410,6 +5414,8 @@ fn panel(
             }
         }
         if let Some(input) = input.as_mut() {
+            #[cfg(feature = "wayland")]
+            input.set_ext_passthrough(std::mem::take(&mut ext_to_app));
             while let Some(event) = input.poll() {
                 pending_input.push(event);
             }
@@ -6477,6 +6483,28 @@ fn panel(
                 .unwrap_or((false, false, false));
             let mut leave = asked_leave.map(|home| if home { Away::Home } else { Away::Back });
             let takes_back = wl_apps.iter().any(|a| a.name == front && a.takes_back);
+            // An external keyboard is a keyboard: an app that is not reading the keypad
+            // itself, and not showing its own on-screen keyboard, gets its keys as they
+            // were typed, in the system layout.
+            ext_to_app = !front_raw_kbd && !front_vkb;
+            if ext_to_app {
+                if let Some(ev_src) = input.as_mut() {
+                    let mut raws = Vec::new();
+                    while let Some(raw) = ev_src.poll_ext_key() {
+                        raws.push(raw);
+                    }
+                    if let Some(app) = wl_apps
+                        .iter_mut()
+                        .find(|a| a.name == front)
+                        .filter(|_| !raws.is_empty())
+                    {
+                        for raw in raws {
+                            app.session.ext_key(u32::from(raw.code), raw.value != 0);
+                        }
+                        app.session.stir();
+                    }
+                }
+            }
             if front_raw_kbd {
                 if let Some(ev_src) = input.as_mut() {
                     while let Some(tev) = ev_src.poll_typed() {
@@ -6868,6 +6896,7 @@ fn panel(
                     for key in wl_held.drain(..) {
                         app.session.key(u32::from(key.to_evdev()), false);
                     }
+                    app.session.release_ext();
                 }
                 wl_front = None;
                 window.request_redraw();

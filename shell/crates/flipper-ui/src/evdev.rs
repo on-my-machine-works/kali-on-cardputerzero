@@ -75,6 +75,8 @@ struct DevEntry {
     file: File,
     rdev: u64,
     is_tca8418: bool,
+    /// A keyboard of its own (USB, Bluetooth), not the keypad or Flipper buttons.
+    external: bool,
 }
 
 pub struct EvdevSource {
@@ -94,6 +96,68 @@ pub struct EvdevSource {
     input_dir_mtime: Option<std::time::SystemTime>,
     last_hotplug_check: Instant,
     buf: [u8; EVENT_SIZE * 32],
+    ext: External,
+}
+
+/// External keyboards are keyboards, not the keypad: their keys type what the
+/// system layout says, and only the keys an external keyboard has for the purpose
+/// (arrows, `Enter`, `Esc`) move through the shell. Nothing on them is a softkey.
+#[derive(Default)]
+struct External {
+    /// The system layout, or `None` to type US QWERTY.
+    xkb: Option<crate::xkb::Keymap>,
+    layout_mtime: Option<std::time::SystemTime>,
+    layout_read: bool,
+    shift: bool,
+    ctrl: bool,
+    alt: bool,
+    /// Hand keys to the front app as they are (`poll_ext_key`) rather than as
+    /// typing and buttons.
+    passthrough: bool,
+    keys: VecDeque<RawKeyEvent>,
+    /// Keys sent on as buttons while passing through, so their release follows.
+    nav_down: Vec<u16>,
+    /// The HDMI desktop has external keyboards: the shell ignores them.
+    desktop_owns: bool,
+    /// What the desktop's sway was last told, while it runs.
+    desktop_told: Option<bool>,
+    owner_checked: Option<Instant>,
+}
+
+/// The desktop's own seat gets external keyboards from libinput. While it is on a
+/// screen it keeps them; otherwise the shell has them, and the desktop is told to
+/// leave them alone except for the keypad's bridge.
+const DESKTOP_HID_IDENT: &str = "7531:261:czctl-desktop-hid";
+
+/// Exists while the HDMI desktop owns external keyboards, so `/dev/fb_lcd` apps
+/// that read them directly (`cz-term`) leave them alone too.
+pub fn desktop_owns_flag() -> PathBuf {
+    crate::xdg::runtime_dir().join("czctl/external-keyboard-on-desktop")
+}
+
+fn hdmi_connected() -> bool {
+    let Ok(entries) = std::fs::read_dir("/sys/class/drm") else {
+        return false;
+    };
+    entries.flatten().any(|e| {
+        e.file_name().to_str().is_some_and(|n| n.contains("-HDMI-A-"))
+            && std::fs::read_to_string(e.path().join("status"))
+                .is_ok_and(|s| s.trim() == "connected")
+    })
+}
+
+/// The keys of an external keyboard that move through the shell.
+fn external_nav(code: u16) -> Option<FlipperKey> {
+    use crate::key::code;
+    Some(match code {
+        code::KEY_UP => FlipperKey::Up,
+        code::KEY_DOWN => FlipperKey::Down,
+        code::KEY_LEFT => FlipperKey::Left,
+        code::KEY_RIGHT => FlipperKey::Right,
+        code::KEY_ENTER | code::KEY_KPENTER => FlipperKey::Ok,
+        code::KEY_ESC => FlipperKey::Back,
+        _ => return None,
+    })
 }
 
 impl EvdevSource {
@@ -114,7 +178,7 @@ impl EvdevSource {
             .ok();
         let mut seen_rdev = Vec::new();
         let mut devices = Vec::new();
-        for (path, is_tca8418) in candidates {
+        for (path, is_tca8418, external) in candidates {
             let Ok(file) = OpenOptions::new().read(true).custom_flags(libc_o_nonblock()).open(&path)
             else {
                 continue;
@@ -127,7 +191,7 @@ impl EvdevSource {
                 }
                 seen_rdev.push(rdev);
             }
-            devices.push(DevEntry { file, rdev, is_tca8418 });
+            devices.push(DevEntry { file, rdev, is_tca8418, external });
         }
 
         if devices.is_empty() {
@@ -153,16 +217,87 @@ impl EvdevSource {
             input_dir_mtime,
             last_hotplug_check: Instant::now(),
             buf: [0; EVENT_SIZE * 32],
+            ext: External::default(),
         })
     }
 
-    fn find_devices() -> std::io::Result<Vec<(PathBuf, bool)>> {
+    /// Compile the system layout again if `/etc/default/keyboard` has changed.
+    fn refresh_layout(&mut self) {
+        let mtime = std::fs::metadata(crate::xkb::KEYBOARD_CONF)
+            .and_then(|m| m.modified())
+            .ok();
+        if self.ext.layout_read && mtime == self.ext.layout_mtime {
+            return;
+        }
+        self.ext.layout_read = true;
+        self.ext.layout_mtime = mtime;
+        self.ext.xkb = crate::xkb::Keymap::system();
+        match &self.ext.xkb {
+            Some(map) => eprintln!("keyboard       external layout {}", map.names().layout),
+            None => eprintln!("keyboard       external layout US (no libxkbcommon or unknown layout)"),
+        }
+    }
+
+    /// Decide who has external keyboards: the HDMI desktop while it is on a screen
+    /// or being driven from the keypad, the shell otherwise.
+    fn refresh_owner(&mut self, force: bool) {
+        if !force
+            && self
+                .ext
+                .owner_checked
+                .is_some_and(|t| t.elapsed() < Duration::from_millis(1000))
+        {
+            return;
+        }
+        self.ext.owner_checked = Some(Instant::now());
+        let live = crate::desktop::socket_live();
+        let owns = live && (self.raw_mode || hdmi_connected());
+        if owns != self.ext.desktop_owns {
+            self.ext.desktop_owns = owns;
+            eprintln!(
+                "keyboard       external keyboards to the {}",
+                if owns { "HDMI desktop" } else { "handheld" }
+            );
+            let flag = desktop_owns_flag();
+            if owns {
+                let _ = std::fs::write(&flag, b"");
+            } else {
+                let _ = std::fs::remove_file(&flag);
+            }
+            // What was held goes with them.
+            self.ext.keys.clear();
+            self.ext.nav_down.clear();
+            if let Some(map) = self.ext.xkb.as_mut() {
+                map.reset();
+            }
+            self.ext.shift = false;
+            self.ext.ctrl = false;
+            self.ext.alt = false;
+        }
+        if !live {
+            self.ext.desktop_told = None;
+        } else if self.ext.desktop_told != Some(owns) {
+            let cmd = if owns {
+                "input type:keyboard events enabled".to_string()
+            } else {
+                format!(
+                    "input type:keyboard events disabled; input {DESKTOP_HID_IDENT} events enabled"
+                )
+            };
+            if crate::desktop::sway_command(&cmd) {
+                self.ext.desktop_told = Some(owns);
+            }
+        }
+    }
+
+    /// `(node, is the TCA8418 keypad, is an external keyboard)`.
+    fn find_devices() -> std::io::Result<Vec<(PathBuf, bool, bool)>> {
         let mut found = Vec::new();
 
         if let Ok(explicit) = std::env::var("FLIPCTL_INPUT_DEVICE") {
             let p = PathBuf::from(&explicit);
             if p.exists() {
-                found.push((p, explicit.contains("cardputer") || explicit.contains("3f804000")));
+                found.push((p, explicit.contains("cardputer") || explicit.contains("3f804000"), false));
                 return Ok(found);
             }
         }
@@ -173,12 +308,12 @@ impl EvdevSource {
         ] {
             let p = Path::new(primary);
             if p.exists() {
-                found.push((p.to_path_buf(), true));
+                found.push((p.to_path_buf(), true, false));
             }
         }
 
         if let Ok(entries) = std::fs::read_dir("/sys/class/input") {
-            let mut sys_nodes: Vec<(PathBuf, bool)> = Vec::new();
+            let mut sys_nodes: Vec<(PathBuf, bool, bool)> = Vec::new();
             for entry in entries.flatten() {
                 let node = entry.file_name();
                 let Some(node) = node.to_str() else { continue };
@@ -213,7 +348,11 @@ impl EvdevSource {
                     .is_some_and(|caps| has_key_bit(&caps, 28));
 
                 if is_tca || is_flipper || is_kbd || has_enter {
-                    sys_nodes.push((PathBuf::from("/dev/input").join(node), is_tca));
+                    sys_nodes.push((
+                        PathBuf::from("/dev/input").join(node),
+                        is_tca,
+                        !is_tca && !is_flipper,
+                    ));
                 }
             }
             sys_nodes.sort_by(|a, b| a.0.cmp(&b.0));
@@ -228,6 +367,7 @@ impl EvdevSource {
             return;
         }
         self.last_hotplug_check = Instant::now();
+        self.refresh_layout();
         if std::env::var_os("FLIPCTL_INPUT_DEVICE").is_some() {
             return;
         }
@@ -241,7 +381,7 @@ impl EvdevSource {
         let Ok(candidates) = Self::find_devices() else {
             return;
         };
-        for (path, is_tca8418) in candidates {
+        for (path, is_tca8418, external) in candidates {
             let Ok(file) = OpenOptions::new()
                 .read(true)
                 .custom_flags(libc_o_nonblock())
@@ -260,6 +400,7 @@ impl EvdevSource {
                 file,
                 rdev,
                 is_tca8418,
+                external,
             });
         }
     }
@@ -433,10 +574,12 @@ impl EvdevSource {
 
     fn drain(&mut self) {
         self.refresh_hotplug();
+        self.refresh_owner(false);
         let bl_off = crate::leds::cz::backlight_is_off();
         let mut dead: Vec<usize> = Vec::new();
         for i in 0..self.devices.len() {
             let is_tca8418 = self.devices[i].is_tca8418;
+            let external = self.devices[i].external;
             loop {
                 let read = match self.devices[i].file.read(&mut self.buf) {
                     Ok(0) => break,
@@ -461,7 +604,11 @@ impl EvdevSource {
                         self.buf[idx + 23],
                     ]);
                     if kind == EV_KEY {
-                        self.process_ev_key(is_tca8418, code, value, bl_off);
+                        if external {
+                            self.process_external_key(code, value, bl_off);
+                        } else {
+                            self.process_ev_key(is_tca8418, code, value, bl_off);
+                        }
                     }
                 }
                 if read < EVENT_SIZE {
@@ -470,7 +617,178 @@ impl EvdevSource {
             }
         }
         for idx in dead.into_iter().rev() {
-            self.devices.swap_remove(idx);
+            let gone = self.devices.swap_remove(idx);
+            if gone.external {
+                // Its held keys will never come up.
+                if let Some(map) = self.ext.xkb.as_mut() {
+                    map.reset();
+                }
+                self.ext.shift = false;
+                self.ext.ctrl = false;
+                self.ext.alt = false;
+            }
+        }
+    }
+
+    /// One key of an external keyboard.
+    fn process_external_key(&mut self, code: u16, value: i32, bl_off: bool) {
+        if value == 1 {
+            if !self.held_codes.contains(&code) {
+                self.held_codes.push(code);
+            }
+        } else if value == 0 {
+            self.held_codes.retain(|&c| c != code);
+        }
+        if matches!(value, 0 | 1) {
+            if let Some(map) = self.ext.xkb.as_mut() {
+                map.update(code, value == 1);
+            }
+            match code {
+                KEY_LEFTSHIFT | KEY_RIGHTSHIFT => self.ext.shift = value == 1,
+                KEY_LEFTCTRL | KEY_RIGHTCTRL => self.ext.ctrl = value == 1,
+                // Right Alt is AltGr on most layouts: a level, not a modifier.
+                KEY_LEFTALT => self.ext.alt = value == 1,
+                KEY_ESC if value == 0 => self.esc_down_since = None,
+                _ => {}
+            }
+        }
+        if self.ext.desktop_owns {
+            return;
+        }
+
+        if let Some(pos) = self.swallowed_codes.iter().position(|&c| c == code) {
+            if value == 0 {
+                self.swallowed_codes.swap_remove(pos);
+            }
+            return;
+        }
+        if value == 1 {
+            self.had_key_press = true;
+        }
+
+        match code {
+            KEY_BRIGHTNESSDOWN | KEY_BRIGHTNESSUP if value == 1 || value == 2 => {
+                if !bl_off {
+                    let _ = crate::leds::cz::step_backlight(code == KEY_BRIGHTNESSUP);
+                }
+                return;
+            }
+            KEY_VOLUMEDOWN | KEY_VOLUMEUP if value == 1 || value == 2 => {
+                if !bl_off {
+                    let _ = crate::audio::step_volume(code == KEY_VOLUMEUP);
+                }
+                return;
+            }
+            KEY_MUTE if value == 1 => {
+                if !bl_off {
+                    let _ = crate::audio::toggle_mute();
+                }
+                return;
+            }
+            KEY_ESC if value == 1 && !bl_off => self.esc_down_since = Some(Instant::now()),
+            _ => {}
+        }
+
+        let (ctrl, alt) = match &self.ext.xkb {
+            Some(map) => (map.ctrl(), map.alt()),
+            None => (self.ext.ctrl, self.ext.alt),
+        };
+        let modified = match &self.ext.xkb {
+            Some(map) => map.modifiers().0 != 0,
+            None => self.ext.shift || self.ext.ctrl || self.ext.alt,
+        };
+        let nav = external_nav(code);
+        let is_arrow = matches!(
+            nav,
+            Some(FlipperKey::Up | FlipperKey::Down | FlipperKey::Left | FlipperKey::Right)
+        );
+
+        if self.ext.passthrough {
+            // Unmodified arrows, Enter and Esc still go as buttons, so a portrait app
+            // gets its arrows turned and Esc leaves an app that does not take Back,
+            // as the keypad's do. Everything else reaches the app as it was typed.
+            let sent_as_button = self.ext.nav_down.contains(&code);
+            match (nav, value) {
+                (Some(key), 1) if !modified => {
+                    self.ext.nav_down.push(code);
+                    self.queue.push_back(KeyEvent { key, down: true });
+                }
+                (Some(key), 2) if sent_as_button => {
+                    if is_arrow {
+                        self.queue.push_back(KeyEvent { key, down: true });
+                    }
+                }
+                (Some(key), 0) if sent_as_button => {
+                    self.ext.nav_down.retain(|&c| c != code);
+                    self.queue.push_back(KeyEvent { key, down: false });
+                }
+                // The app's own client repeats held keys.
+                (_, 2) => {}
+                (_, 0 | 1) => {
+                    self.ext.keys.push_back(RawKeyEvent { code, value, sym_ascii: None });
+                    if self.ext.keys.len() > 128 {
+                        self.ext.keys.pop_front();
+                    }
+                }
+                _ => {}
+            }
+            return;
+        }
+
+        if (value == 1 || value == 2) && !alt {
+            if ctrl {
+                if value == 1 {
+                    let ch = match &self.ext.xkb {
+                        // Control turns letters into control characters: turn them back.
+                        Some(map) => map.char_for(code).map(|c| match c as u32 {
+                            1..=26 => char::from(b'a' + (c as u8) - 1),
+                            _ => c.to_ascii_lowercase(),
+                        }),
+                        None => evdev_to_ascii(&self.sym_map, false, code, false),
+                    };
+                    if let Some(ch) = ch.filter(|c| !c.is_control()) {
+                        self.typed.push_back(TypedEvent::CtrlChar(ch));
+                    }
+                }
+            } else {
+                let edit = match code {
+                    KEY_ESC if value == 1 => Some(TypedEvent::Esc),
+                    KEY_BACKSPACE => Some(TypedEvent::Backspace),
+                    111 => Some(TypedEvent::Delete),
+                    28 | 96 if value == 1 => Some(TypedEvent::Enter),
+                    105 => Some(TypedEvent::Left),
+                    106 => Some(TypedEvent::Right),
+                    103 => Some(TypedEvent::Up),
+                    108 => Some(TypedEvent::Down),
+                    102 => Some(TypedEvent::Home),
+                    107 => Some(TypedEvent::End),
+                    KEY_ESC | 28 | 96 => None,
+                    _ => match &self.ext.xkb {
+                        Some(map) => map.char_for(code).filter(|c| !c.is_control()),
+                        None => evdev_to_ascii(&self.sym_map, false, code, self.ext.shift),
+                    }
+                    .map(TypedEvent::Char),
+                };
+                if let Some(tev) = edit {
+                    self.typed.push_back(tev);
+                }
+            }
+            if self.typed.len() > 64 {
+                self.typed.pop_front();
+            }
+        }
+
+        if let Some(key) = nav {
+            if value != 0 && (ctrl || alt) {
+                return;
+            }
+            let down = match value {
+                0 => false,
+                1 => true,
+                2 if is_arrow => true,
+                _ => return,
+            };
+            self.queue.push_back(KeyEvent { key, down });
         }
     }
 
@@ -494,10 +812,33 @@ impl EvdevSource {
     /// never accumulates unconsumed events on normal menus/screens (which would keep
     /// `wait()` from sleeping in `poll(2)`!).
     pub fn set_raw_mode(&mut self, enabled: bool) {
+        let changed = self.raw_mode != enabled;
         self.raw_mode = enabled;
         if !enabled {
             self.raw_keys.clear();
         }
+        // Driving the desktop from the keypad gives it external keyboards too, now
+        // rather than a second later.
+        if changed {
+            self.refresh_owner(true);
+        }
+    }
+
+    /// Pass external keyboards' keys to the front app as they are (`poll_ext_key`)
+    /// rather than as typing and buttons. Off again whenever no app has the panel.
+    pub fn set_ext_passthrough(&mut self, enabled: bool) {
+        if !enabled {
+            self.ext.keys.clear();
+        }
+        self.ext.passthrough = enabled;
+    }
+
+    /// Pop the next external keyboard key for the front app (`set_ext_passthrough`).
+    pub fn poll_ext_key(&mut self) -> Option<RawKeyEvent> {
+        if self.ext.keys.is_empty() {
+            self.drain();
+        }
+        self.ext.keys.pop_front()
     }
 
     /// Clear queued semantic & typed events while consuming `poll_raw_key` directly.
@@ -518,6 +859,7 @@ impl EvdevSource {
         self.queue.clear();
         self.typed.clear();
         self.raw_keys.clear();
+        self.ext.keys.clear();
         self.esc_down_since = None;
         self.had_key_press = false;
     }
@@ -544,6 +886,7 @@ impl EvdevSource {
         self.queue.clear();
         self.typed.clear();
         self.raw_keys.clear();
+        self.ext.keys.clear();
         self.esc_down_since = None;
         self.had_key_press = false;
     }
@@ -566,6 +909,7 @@ impl EvdevSource {
         self.queue.clear();
         self.typed.clear();
         self.raw_keys.clear();
+        self.ext.keys.clear();
         self.esc_down_since.is_some_and(|t| t.elapsed() >= limit)
     }
 
@@ -597,6 +941,7 @@ impl EvdevSource {
         use std::os::fd::AsRawFd;
         if !self.queue.is_empty()
             || !self.typed.is_empty()
+            || !self.ext.keys.is_empty()
             || (self.raw_mode && !self.raw_keys.is_empty())
         {
             return;
@@ -920,6 +1265,7 @@ mod tests {
             input_dir_mtime: None,
             last_hotplug_check: Instant::now(),
             buf: [0; EVENT_SIZE * 32],
+            ext: External { owner_checked: Some(Instant::now()), ..External::default() },
         }
     }
 
@@ -975,5 +1321,91 @@ mod tests {
         ev.process_ev_key(true, 20, 2, false);
         ev.process_ev_key(true, 20, 0, false);
         assert!(ev.typed.is_empty());
+    }
+
+    #[test]
+    fn external_keyboard_types_instead_of_pressing_softkeys() {
+        let mut ev = dummy_source();
+        // `5`, `x`, `q`, Space, Tab and F8 are buttons on the keypad, not here.
+        for code in [6u16, 45, 16, 57, 15, 66] {
+            ev.process_external_key(code, 1, false);
+            ev.process_external_key(code, 0, false);
+        }
+        assert!(ev.queue.is_empty(), "{:?}", ev.queue);
+        let typed: Vec<_> = ev.typed.drain(..).collect();
+        assert_eq!(
+            typed,
+            vec![
+                TypedEvent::Char('5'),
+                TypedEvent::Char('x'),
+                TypedEvent::Char('q'),
+                TypedEvent::Char(' '),
+            ]
+        );
+        // The keypad still has them.
+        ev.process_ev_key(true, 6, 1, false);
+        assert_eq!(ev.queue.pop_front(), Some(KeyEvent { key: FlipperKey::View, down: true }));
+    }
+
+    #[test]
+    fn external_arrows_enter_and_esc_move_through_the_shell() {
+        let mut ev = dummy_source();
+        for (code, key) in [
+            (108u16, FlipperKey::Down),
+            (28, FlipperKey::Ok),
+            (1, FlipperKey::Back),
+        ] {
+            ev.process_external_key(code, 1, false);
+            ev.process_external_key(code, 0, false);
+            assert_eq!(ev.queue.pop_front(), Some(KeyEvent { key, down: true }));
+            assert_eq!(ev.queue.pop_front(), Some(KeyEvent { key, down: false }));
+        }
+    }
+
+    #[test]
+    fn passthrough_hands_the_app_raw_keys_and_keeps_arrows_as_buttons() {
+        let mut ev = dummy_source();
+        ev.set_ext_passthrough(true);
+        ev.process_external_key(45, 1, false); // x
+        ev.process_external_key(45, 2, false);
+        ev.process_external_key(45, 0, false);
+        assert!(ev.queue.is_empty());
+        assert!(ev.typed.is_empty());
+        let raw: Vec<_> = ev.ext.keys.drain(..).map(|r| (r.code, r.value)).collect();
+        assert_eq!(raw, vec![(45, 1), (45, 0)]);
+
+        ev.process_external_key(103, 1, false); // Up
+        ev.process_external_key(103, 0, false);
+        assert_eq!(ev.queue.pop_front(), Some(KeyEvent { key: FlipperKey::Up, down: true }));
+        assert_eq!(ev.queue.pop_front(), Some(KeyEvent { key: FlipperKey::Up, down: false }));
+        assert!(ev.ext.keys.is_empty());
+
+        // Shift+Up is the app's, all of it.
+        ev.process_external_key(KEY_LEFTSHIFT, 1, false);
+        ev.process_external_key(103, 1, false);
+        ev.process_external_key(103, 0, false);
+        ev.process_external_key(KEY_LEFTSHIFT, 0, false);
+        assert!(ev.queue.is_empty());
+        let raw: Vec<_> = ev.ext.keys.drain(..).map(|r| r.code).collect();
+        assert_eq!(raw, vec![KEY_LEFTSHIFT, 103, 103, KEY_LEFTSHIFT]);
+
+        ev.set_ext_passthrough(false);
+        ev.process_external_key(45, 1, false);
+        assert!(ev.ext.keys.is_empty());
+        assert_eq!(ev.typed.pop_front(), Some(TypedEvent::Char('x')));
+    }
+
+    #[test]
+    fn external_keys_belong_to_the_desktop_while_it_has_them() {
+        let mut ev = dummy_source();
+        ev.ext.desktop_owns = true;
+        ev.process_external_key(108, 1, false);
+        ev.process_external_key(30, 1, false);
+        assert!(ev.queue.is_empty());
+        assert!(ev.typed.is_empty());
+        assert!(!ev.take_key_activity());
+        // The keypad is still the handheld's.
+        ev.process_ev_key(true, 108, 1, false);
+        assert_eq!(ev.queue.pop_front(), Some(KeyEvent { key: FlipperKey::Down, down: true }));
     }
 }

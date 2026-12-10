@@ -276,6 +276,17 @@ pub struct Session {
     paused: bool,
     /// Active XKB depressed modifier mask (`1 = Shift`, `4 = Control`, `8 = Mod1`).
     mods: u32,
+    /// External keyboards' own virtual keyboard, with the system layout. `None`
+    /// without libxkbcommon: their keys then go on `keyboard`, as US QWERTY.
+    external: Option<ExternalKeyboard>,
+}
+
+/// The keypad's keymap is US and fixed, to match its legends; an external keyboard
+/// types what its layout says, so it has a keyboard of its own on the same seat.
+struct ExternalKeyboard {
+    keyboard: ZwpVirtualKeyboardV1,
+    map: crate::xkb::Keymap,
+    held: Vec<u32>,
 }
 
 /// The handover between the thread that reads frames and the loop that shows them.
@@ -682,6 +693,14 @@ impl Session {
         let keyboard = manager.create_virtual_keyboard(&seat, &qh, ());
         let keymap = memfd("flipctl-keymap", KEYMAP.as_bytes())?;
         keyboard.keymap(1, keymap.as_fd(), KEYMAP.len() as u32);
+        let external = crate::xkb::Keymap::system().and_then(|map| {
+            let mut text = map.text()?.into_bytes();
+            text.push(0);
+            let fd = memfd("flipctl-external-keymap", &text).ok()?;
+            let keyboard = manager.create_virtual_keyboard(&seat, &qh, ());
+            keyboard.keymap(1, fd.as_fd(), text.len() as u32);
+            Some(ExternalKeyboard { keyboard, map, held: Vec::new() })
+        });
 
         conn.roundtrip().map_err(io::Error::other)?;
         queue.roundtrip(&mut state).map_err(io::Error::other)?;
@@ -798,7 +817,42 @@ impl Session {
             streaming: false,
             paused: false,
             mods: 0,
+            external,
         })
+    }
+
+    /// Press or release an external keyboard's key, by evdev code, as it is: the
+    /// system layout decides what it types.
+    pub fn ext_key(&mut self, code: u32, down: bool) {
+        let Some(ext) = self.external.as_mut() else {
+            self.key(code, down);
+            return;
+        };
+        if down {
+            if !ext.held.contains(&code) {
+                ext.held.push(code);
+            }
+        } else {
+            ext.held.retain(|&c| c != code);
+        }
+        let ms = self.started.elapsed().as_millis() as u32;
+        ext.keyboard.key(ms, code, u32::from(down));
+        if let Ok(code) = u16::try_from(code) {
+            ext.map.update(code, down);
+        }
+        let (depressed, latched, locked, group) = ext.map.modifiers();
+        ext.keyboard.modifiers(depressed, latched, locked, group);
+        let _ = self.conn.flush();
+    }
+
+    /// Let go of every external key still held, as the app loses the panel: a release
+    /// that comes to the shell instead would leave the key held, and repeating, in
+    /// the app.
+    pub fn release_ext(&mut self) {
+        let held = self.external.as_mut().map(|e| std::mem::take(&mut e.held));
+        for code in held.unwrap_or_default() {
+            self.ext_key(code, false);
+        }
     }
 
     /// Freeze or resume the hosted app's process group (`SIGSTOP` / `SIGCONT`).
