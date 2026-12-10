@@ -2,7 +2,7 @@
 //!
 //! An external keyboard's keys are only positions; which character each one types
 //! depends on the layout printed on it. That is `/etc/default/keyboard` (`XKBLAYOUT`
-//! and friends, what `dpkg-reconfigure keyboard-configuration` and `localectl` write),
+//! and friends, what `cz-keyboard-layout set` writes),
 //! compiled with libxkbcommon. The library is loaded when first needed, not linked,
 //! so a system without it falls back to US QWERTY rather than failing to start.
 //!
