@@ -1,12 +1,17 @@
 # Flipper Zero Unleashed on CardputerZero (Experimental)
 
+<p align="center">
+  <img src="media/screen-flipper-unleashed.png" width="380" alt="Flipper Zero Unleashed running on CardputerZero" /><br />
+  <sub><b>Flipper Zero Unleashed</b>: the Flipper desktop with the <code>CC1101 + NFC</code> Cap on the <code>SUB</code> and <code>NFC</code> rails</sub>
+</p>
+
 `Flipper Zero Unleashed` runs Flipper Zero `F7` firmware inside a virtual `STM32WB55` microcontroller on Kali Linux Cyberdeck Edition. The operating system includes only the `9.6 MiB` host wrapper and a trimmed `qemu-system-arm` engine. No third-party firmware or virtual SD card image ships inside the Kali image.
 
 ## Why Emulate Flipper Zero Here?
 
 This experimental feature tests a new direction for [`zero2zero`](https://github.com/on-my-machine-works/zero2zero). Instead of linking two separate devices, it emulates the Flipper system on the CardputerZero and uses the onboard hardware directly. The `QEMU` engine uses extra battery power while active, so `czctl` freezes it at `0%` CPU whenever you switch away or exit.
 
-The Flipper community already maintains a rich collection of field tools and protocols. Future updates plan to bridge hardware expansion modules such as the `CC1101 + NFC` Cap so those Flipper tools work directly on CardputerZero.
+The Flipper community already maintains a rich collection of field tools and protocols. With the `CC1101 + NFC` Cap, the Flipper Sub-GHz and NFC apps use real radios on the CardputerZero. This support works only in part (see [CC1101 + NFC Cap (Partial)](#cc1101--nfc-cap-partial)).
 
 When you open the app for the first time, it connects to [`DarkFlippers/unleashed-firmware`](https://github.com/DarkFlippers/unleashed-firmware) on GitHub over HTTPS. It downloads the latest Extra (`e`) update archive and makes sure that the SHA-256 digest matches the release metadata. It then writes the firmware to virtual flash and formats a `256 MiB` FAT32 virtual SD card in user space.
 
@@ -67,6 +72,8 @@ The host wrapper connects virtual Flipper peripherals to physical CardputerZero 
 | Piezo Speaker (`TIM16` PWM) | `ES8389` (`PipeWire` / `libpulse-simple`) | Opens an audio stream only while a tone plays and closes `250 ms` after silence (`0%` idle audio CPU) |
 | USB BadUSB HID and CDC CLI | `dwc2` USB-C OTG (`/dev/hidg0`, `/dev/ttyGS0`) | Keeps the virtual USB cable detached on battery for `FreeRTOS` `WFI` sleep and forwards boot keyboard reports during BadUSB |
 | Battery Gauge (`BQ27520`) | `TI BQ27220` (`/sys/class/power_supply/`) | Syncs real charge percentage, voltage, current, charging state, and temperature every `15` seconds |
+| Sub-GHz radio (`CC1101`) | `CC1101 + NFC` Cap (`/dev/spidev0.1`, `GDO0` on `GPIO15`) | Opens the Cap only while a Sub-GHz app uses the radio. Receives and transmits through the real chip (partial, see below) |
+| NFC (`ST25R3916`) | `CC1101 + NFC` Cap (`/dev/spidev0.2`, `IRQ` on `GPIO23`) | Loads the `spi0-spidev2-gpio22` overlay when the Cap answers. Reads cards through the real chip (partial, see below) |
 
 To pair the Flipper Mobile App over Bluetooth LE, follow these four steps:
 
@@ -76,6 +83,30 @@ To pair the Flipper Mobile App over Bluetooth LE, follow these four steps:
 4. Press `Enter` on the CardputerZero and accept the prompt on your phone.
 
 To send BadUSB keystrokes over USB-C, flip the left-side USB switch on the CardputerZero to `SLAVE`. Connect a USB data cable to `USB-C2` on the right side, and enable `combo` or `hid` mode in `Menu -> Network -> USB OTG Gadget`.
+
+## CC1101 + NFC Cap (Partial)
+
+The `CC1101 + NFC` Cap has the same two radio chips as a Flipper Zero. When the Cap is on the 14-pin header, the Flipper Sub-GHz and NFC apps use these chips. This support is experimental, and only some functions work:
+
+| Function | Status | Limits |
+| :--- | :--- | :--- |
+| Sub-GHz `Read` | Works | |
+| Sub-GHz transmit (`Send` a saved signal) | Works | The timing of each pulse can be late by up to `20 µs` |
+| Sub-GHz `Frequency Analyzer` | Not tested | |
+| NFC `Read` | Works, slow | Tested with `NTAG215`. A read takes about `4` seconds (about `1` second on a real Flipper). The first read after the NFC app opens takes about `15` seconds |
+| NFC card emulation (`Emulate`) | Partial | A reader sees the card ID. Most readers stop before the emulated firmware answers a data request |
+
+The emulated firmware runs about four times slower than a real Flipper. This speed causes the slow NFC reads and the emulation limit.
+
+The side rails of the app show two status pills. Press key `8` (`Info`) to read the full status of each chip:
+
+- `SUB`: gray when no Cap answers, lit when the `CC1101` is ready, green while it receives, yellow while it transmits, and red on an error.
+- `NFC`: gray when no Cap answers, lit when the `ST25R3916` is ready, yellow while the field is on, and green while it reads a card or talks to a reader.
+
+The Cap shares pins with two other functions. Do not use them at the same time as the Cap:
+
+1. If USB-C is in device mode (BadUSB, `USB OTG Gadget`), the Cap has no power. `Info` shows `No power: USB-C is in device mode`.
+2. If the header UART (`cz-cap-uart`) is on, it uses `GPIO14` and `GPIO15`. `Info` shows `GDO0 (GPIO15) busy: Cap UART on?`.
 
 ## Command-Line Usage
 

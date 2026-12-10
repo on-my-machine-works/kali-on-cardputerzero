@@ -264,7 +264,12 @@ To install new apps or remove ones you no longer want, open **`Menu -> Settings 
 
 ### Flipper Zero Unleashed (Experimental, `Kali Arsenal` / `Menu -> Apps -> System`)
 
-`Flipper Zero Unleashed` is an experiment that builds on [`zero2zero`](https://github.com/on-my-machine-works/zero2zero). Instead of pairing two separate handhelds, it emulates the Flipper system on the CardputerZero and maps virtual peripherals to real hardware. This brings the existing Flipper software library to CardputerZero, with `CC1101 + NFC` Cap support planned next.
+<p align="center">
+  <img src="docs/media/screen-flipper-unleashed.png" width="380" alt="Flipper Zero Unleashed running on CardputerZero" /><br />
+  <sub><b>Flipper Zero Unleashed</b>: the Flipper desktop with the <code>CC1101 + NFC</code> Cap on the <code>SUB</code> and <code>NFC</code> rails</sub>
+</p>
+
+`Flipper Zero Unleashed` is an experiment that builds on [`zero2zero`](https://github.com/on-my-machine-works/zero2zero). Instead of pairing two separate handhelds, it emulates the Flipper system on the CardputerZero and maps virtual peripherals to real hardware. This brings the existing Flipper software library to CardputerZero. With the `CC1101 + NFC` Cap, Sub-GHz and NFC work in part (see [`docs/flipper-zero-unleashed.md`](docs/flipper-zero-unleashed.md#cc1101--nfc-cap-partial)).
 
 The `QEMU` `STM32WB55` engine draws extra battery power while running, so `czctl` freezes it at `0%` CPU when you background or close it. The `9.6 MiB` runtime uses `0 B` of idle RAM when closed and ships no third-party firmware in the image:
 
