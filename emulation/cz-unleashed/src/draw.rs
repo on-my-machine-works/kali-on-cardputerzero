@@ -845,6 +845,13 @@ impl Framebuffer {
             let (paper, ink) = lcd_colors(ui.lcd_mode, p.light);
             let paper_argb = (paper & 0x00ff_ffff) | 0xff00_0000;
             let ink_argb = (ink & 0x00ff_ffff) | 0xff00_0000;
+            // a 1 px ring of paper inside the bezel: ink on the LCD's edge
+            // would otherwise touch the bezel's dark fill (its chamfered
+            // corner pixels are kept)
+            self.rect(32, 20, 256, 1, paper);
+            self.rect(32, 149, 256, 1, paper);
+            self.rect(31, 21, 1, 128, paper);
+            self.rect(288, 21, 1, 128, paper);
             for y in 0..64usize {
                 let r0 = 21 + 2 * y;
                 let r1 = r0 + 1;
@@ -1076,6 +1083,61 @@ pub fn nfc_pill(st: &str, th: &CzTheme) -> (bool, bool, u32) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn ui_for(theme: usize, lcd_mode: usize) -> CzUiState<'static> {
+        CzUiState {
+            fw_badge: "097e",
+            fw_full: "unlshd-097e",
+            update_hint: "",
+            can_trigger_upgrade: false,
+            info_confirm: InfoConfirm::None,
+            guest_fault: false,
+            setup_card: SetupCard::None,
+            paused: false,
+            muted: false,
+            ir_active: false,
+            show_info: false,
+            lcd_mode,
+            os_theme: theme,
+            pressed_slot: None,
+            battery: -1,
+            charging: false,
+            wifi_connected: false,
+            wifi_quality: 0,
+            ethernet: 0,
+            ble_state: "OFF",
+            cap_state: "",
+            nfc_state: "",
+            ir_tx_node: "",
+            ir_rx_node: "",
+        }
+    }
+
+    #[test]
+    fn lcd_has_a_paper_ring_inside_the_bezel() {
+        let mut p = PanelState::default();
+        p.lit = true;
+        p.light = 255;
+        p.lcd = [0xff; 1024]; // all ink, its edges included
+        let mut fb = Framebuffer::default();
+        for th in 0..3 {
+            for lm in 0..3 {
+                fb.draw_cyberdeck(&p, &ui_for(th, lm));
+                let (paper, ink) = lcd_colors(lm, 255);
+                let px = |x, y| fb.get(x, y) & 0x00ff_ffff;
+                for (x, y) in [(31, 21), (31, 148), (288, 21), (288, 148), (32, 20), (287, 20), (32, 149), (287, 149), (160, 20), (31, 85)] {
+                    assert_eq!(px(x, y), paper, "ring at ({x},{y})");
+                }
+                for (x, y) in [(32, 21), (287, 148)] {
+                    assert_eq!(px(x, y), ink, "LCD at ({x},{y})");
+                }
+                // the bezel's chamfered corners are kept
+                for (x, y) in [(31, 20), (288, 20), (31, 149), (288, 149)] {
+                    assert_ne!(px(x, y), paper, "corner at ({x},{y})");
+                }
+            }
+        }
+    }
 
     #[test]
     fn side_pills_follow_cap_and_nfc_status() {
