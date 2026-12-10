@@ -31,6 +31,7 @@ typedef struct FlipperLink {
     GString *in, *out;           /* a partial line in; bytes not yet sent */
     guint watch;
     bool open;                   /* a program is connected */
+    char *peer;                  /* what it said it is ("hello ..."), or NULL */
     void (*on_line)(void *opaque, char *line);
     void (*on_open)(void *opaque, bool open);
     void *opaque;
@@ -240,6 +241,7 @@ struct St25r3916State {
     bool pt_read;
     QEMUTimer *timer;
     QEMUTimer *irq_kick;         /* the IRQ pin's edge again (see the .c) */
+    QEMUTimer *link_stop_late;   /* a real chip's answer that takes long */
     bool irq_pin;                /* what the pin is (not in transparent mode) */
     int stage;                   /* what the timer ends: TX, RX start/end */
     uint8_t tx[NFC_AIR_MAX], rx[NFC_AIR_MAX];   /* frames on the air */

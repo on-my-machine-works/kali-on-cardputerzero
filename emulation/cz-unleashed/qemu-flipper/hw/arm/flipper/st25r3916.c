@@ -53,7 +53,12 @@
  * comes back as the card's.  The machine is stopped meanwhile, the virtual
  * clock with it, so however long the answer takes over a socket or USB,
  * the firmware sees it within its frame waiting time.
- * CardputerZero: each poll also says how long the firmware's no-response
+ * CardputerZero: when the link's card is behind a real ST25R3916 (the Cap
+ * bridge's hello: "cz-cap"), a frame and its answer took their time on the
+ * real air while the machine stood still, so here they take next to none
+ * (REAL_AIR_NS), and the machine stops only for an answer that is long in
+ * coming (its clock stands still at once all the same).
+ * Each poll also says how long the firmware's no-response
  * timer would wait ("nrt=" µs, 0: not set), so that a bridge that is a real
  * ST25R3916 waits as long for the real card.
  *
@@ -125,6 +130,8 @@
 
 enum { STAGE_IDLE, STAGE_TX, STAGE_RXS, STAGE_RXE, STAGE_NRT, STAGE_LINK };
 #define LINK_ANSWER_MS 1000             /* host time for a card on the link */
+#define REAL_AIR_NS (2 * BIT_NS)        /* a frame's time there, on real air */
+#define LINK_STOP_MS 20                 /* ... the machine stops after this */
 
 /*
  * The MCU takes the IRQ pin on its rising edge, and the firmware reads the
@@ -598,6 +605,22 @@ static void st25_silence(St25r3916State *s, int64_t now);
 static void st25_link_reader(St25r3916State *s, char *line);
 static void st25_link_rd_end(St25r3916State *s);
 
+/* the card is on the link (st25_tx_end's test) */
+static bool st25_link_card(St25r3916State *s)
+{
+    return !s->card && s->lk.open && s->field_on &&
+           (s->rega[REG_OP_CONTROL] & OP_RX_EN) &&
+           !(s->rega[REG_MODE] & MODE_TARG) &&
+           MODE_OM(s->rega[REG_MODE]) == OM_ISO14443A;
+}
+
+/* ... and behind a real chip, on real air */
+static bool st25_real_air(St25r3916State *s)
+{
+    return s->lk.peer && g_str_has_prefix(s->lk.peer, "cz-cap") &&
+           st25_link_card(s);
+}
+
 /* the transmission is over: hand it to the card, schedule its answer */
 static void st25_tx_end(St25r3916State *s, int64_t now)
 {
@@ -657,7 +680,8 @@ static void st25_timer(void *opaque)
     case STAGE_RXS:
         st25_raise(s, I_RXS);
         s->stage = STAGE_RXE;
-        timer_mod(s->timer, now + (int64_t)(s->nrx + 1) * BIT_NS);
+        timer_mod(s->timer, now + (st25_real_air(s) ? REAL_AIR_NS
+                                   : (int64_t)(s->nrx + 1) * BIT_NS));
         break;
     case STAGE_RXE:
         s->stage = STAGE_IDLE;
@@ -732,7 +756,14 @@ static void st25_link_poll(St25r3916State *s)
         s->link_held = true;
         wb55_own_clock_hold(true);
     }
-    qemu_bh_schedule(s->link_stop);
+    if (st25_real_air(s)) {
+        /* a real chip answers in a few ms: the clock stands still, and
+         * stopping and starting the machine would cost more than that */
+        timer_mod(s->link_stop_late,
+                  qemu_clock_get_ms(QEMU_CLOCK_REALTIME) + LINK_STOP_MS);
+    } else {
+        qemu_bh_schedule(s->link_stop);
+    }
 }
 
 /* time stands still till the card answers (if it has not already) */
@@ -745,9 +776,17 @@ static void st25_link_stop(void *opaque)
     }
 }
 
+static void st25_link_stop_late(void *opaque)
+{
+    St25r3916State *s = opaque;
+
+    qemu_bh_schedule(s->link_stop);     /* (from the main loop, as above) */
+}
+
 static void st25_link_resume(St25r3916State *s)
 {
     timer_del(s->link_timeout);
+    timer_del(s->link_stop_late);
     if (s->link_held) {
         s->link_held = false;
         wb55_own_clock_hold(false);
@@ -885,7 +924,8 @@ static void st25_transmit(St25r3916State *s, uint8_t cmd)
     st25_fifo_clear(s);
     s->stage = STAGE_TX;
     timer_mod(s->timer, qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL) +
-                        (int64_t)(s->ntx + 2) * BIT_NS);
+                        (st25_real_air(s) ? REAL_AIR_NS
+                                          : (int64_t)(s->ntx + 2) * BIT_NS));
     if (s->rega[REG_MODE] & MODE_TARG) {
         st25_rd_answer(s);              /* listening: this answers the reader */
     }
@@ -2071,6 +2111,7 @@ static void st25_realize(SSIPeripheral *d, Error **errp)
     s->rec_flush = timer_new_ms(QEMU_CLOCK_REALTIME, st25_rec_flush, s);
     s->link_timeout = timer_new_ms(QEMU_CLOCK_REALTIME, st25_link_timeout, s);
     s->link_stop = qemu_bh_new(st25_link_stop, s);
+    s->link_stop_late = timer_new_ms(QEMU_CLOCK_REALTIME, st25_link_stop_late, s);
     flipper_link_init(&s->lk, &s->link, "NFC", st25_link_line,
                       st25_link_opened, s);
 }
@@ -2326,6 +2367,9 @@ static void st25_reset_hold(Object *obj, ResetType type)
     }
     s->phase = PH_CMD;
     s->prefix_b = false;
+    if (s->irq_kick) {
+        timer_del(s->irq_kick);
+    }
     s->tm = false;
     s->tm_n = 0;
     s->v_n = s->v_at = 0;

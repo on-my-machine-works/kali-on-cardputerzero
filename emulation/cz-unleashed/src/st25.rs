@@ -89,7 +89,18 @@ pub const I_CAT: u32 = 0x0002_0000;
 
 const FC_HZ: u64 = 13_560_000;
 
+/// Where the last `transceive_raw` spent its time (µs): the set-up and the
+/// frame's load over SPI, from TRANSMIT to the answer's (or the timeout's)
+/// interrupt, and the answer's read back.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct TxTiming {
+    pub setup_us: u64,
+    pub air_us: u64,
+    pub fetch_us: u64,
+}
+
 pub struct St25 {
+    pub last: TxTiming,
     spi: Spi,
     irq: Option<GpioLine>,
     pending: u32,
@@ -135,6 +146,7 @@ impl St25 {
     pub fn open() -> io::Result<St25> {
         let spi = Spi::open(ST25_SPI, 1, SPI_HZ)?;
         let mut c = St25 {
+            last: TxTiming::default(),
             spi,
             irq: None,
             pending: 0,
@@ -334,6 +346,8 @@ impl St25 {
         if nbits == 0 || nbits > 512 * 8 || air.len() < nbits.div_ceil(8) {
             return None;
         }
+        let t0 = Instant::now();
+        self.last = TxTiming::default();
         self.cmd(CMD_STOP_ALL);
         self.cmd(CMD_RESET_RX_GAIN);
         let (nrt, slow) = nrt_value(nrt_us);
@@ -354,10 +368,14 @@ impl St25 {
         let num = ((nbits / 8) as u16) << 3 | (nbits % 8) as u16;
         self.wr_n(REG_NUM_TX1, &num.to_be_bytes());
         self.cmd(CMD_TRANSMIT_WITHOUT_CRC);
+        let t1 = Instant::now();
+        self.last.setup_us = (t1 - t0).as_micros() as u64;
 
         // (the frame's own time, then the card's wait, then its answer)
         let budget = Duration::from_micros(nrt_us + nbits as u64 * 10 + 20_000);
         let hit = self.wait_irq(I_RXE | I_NRE, budget);
+        let t2 = Instant::now();
+        self.last.air_us = (t2 - t1).as_micros() as u64;
         if hit & I_RXE == 0 {
             return None;
         }
@@ -373,6 +391,7 @@ impl St25 {
         self.xfer(&mut rd);
         rd.remove(0);
         let bits = if last_bits == 0 { bytes * 8 } else { (bytes - 1) * 8 + last_bits };
+        self.last.fetch_us = t2.elapsed().as_micros() as u64;
         Some((rd, bits))
     }
 }

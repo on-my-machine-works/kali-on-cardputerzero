@@ -26,8 +26,12 @@ use crate::subghz::{engine_state, quitting};
 const CHECK_MS: u64 = 250;
 /// No answer from a short frame (REQA/WUPA) after this: no card.
 const SHORT_NRT_US: u64 = 1_000;
-/// ... from any other frame whose timeout the firmware keeps to itself.
-const DEFAULT_NRT_US: u64 = 100_000;
+/// ... from any other frame whose timeout the firmware keeps to itself (its
+/// MCU timer, started after the frame is out: the poll cannot say it). An
+/// ISO14443-3 card answers ~0.1 ms after a frame, or after an EEPROM write
+/// (an NTAG's ~4 ms); waiting longer costs every frame that gets none
+/// (HLTA, RATS to an NTAG, a wrong MIFARE Classic key) its time in full.
+const DEFAULT_NRT_US: u64 = 6_000;
 /// The emulator takes silence after 1 s of host time: stay well inside.
 const MAX_NRT_US: u64 = 800_000;
 const RETRY_OPEN: Duration = Duration::from_secs(3);
@@ -126,20 +130,78 @@ pub fn parse_poll(line: &str) -> Option<Poll> {
     })
 }
 
-/// How long the real chip waits for the card.
-pub fn wait_us(p: &Poll) -> u64 {
+/// How long the real chip waits for the card: the firmware's no-response
+/// time if it set one; else 1 ms for a short frame and for HLTA (never
+/// answered); after RATS the frame waiting time the card's ATS gave
+/// (`iso_dep_us`); else DEFAULT_NRT_US.
+pub fn wait_us(p: &Poll, iso_dep_us: u64) -> u64 {
     if p.nrt_us > 0 {
         (p.nrt_us + 500).min(MAX_NRT_US)
-    } else if p.nbits < 8 {
+    } else if p.nbits < 8 || p.data.starts_with(&[0x50, 0x00]) {
         SHORT_NRT_US
+    } else if iso_dep_us > 0 {
+        iso_dep_us.min(MAX_NRT_US)
     } else {
         DEFAULT_NRT_US
     }
 }
 
+/// An ATS (`TL T0 [TA] [TB] [TC] ...`): its frame waiting time in µs (FWI
+/// in TB, 4 without it: 256 x 16 x 2^FWI carrier cycles), plus a margin.
+pub fn ats_fwt_us(ats: &[u8]) -> u64 {
+    let fwi = match ats {
+        [_, t0, rest @ ..] if t0 & 0x20 != 0 => {
+            let tb = rest.get(usize::from(t0 & 0x10 != 0)).copied().unwrap_or(0x40);
+            u32::from((tb >> 4).min(14))
+        }
+        _ => 4,
+    };
+    ((4096u64 << fwi) * 1_000_000).div_ceil(13_560_000) + 1_000
+}
+
 fn write_status(s: &str) {
     if fs::read_to_string("nfc.status").ok().as_deref() != Some(s) {
         let _ = fs::write("nfc.status", s);
+    }
+}
+
+/// One field session of the firmware as a reader: where its frames' time went.
+#[derive(Default)]
+struct PollStats {
+    frames: u32,
+    answered: u32,
+    chip_us: u64,
+    setup_us: u64,
+    air_us: u64,
+    fetch_us: u64,
+    max_us: u64,
+    /// from an answer to the firmware's next frame: the emulator's own time
+    emu_us: u64,
+    start: Option<Instant>,
+    last_end: Option<Instant>,
+}
+
+impl PollStats {
+    fn log(&self) {
+        if self.answered == 0 {
+            return;
+        }
+        let n = self.frames as f64;
+        let ms = |us: u64| us as f64 / 1000.0;
+        eprintln!(
+            "cz-cap: NFC read: {} frames ({} answered) in {:.0} ms: chip {:.0} ms (each {:.2}: set-up {:.2}, air {:.2}, read-back {:.2}; max {:.1}), emulator between frames {:.0} ms (each {:.2})",
+            self.frames,
+            self.answered,
+            self.start.map_or(0.0, |t| t.elapsed().as_secs_f64() * 1000.0),
+            ms(self.chip_us),
+            ms(self.chip_us) / n,
+            ms(self.setup_us) / n,
+            ms(self.air_us) / n,
+            ms(self.fetch_us) / n,
+            ms(self.max_us),
+            ms(self.emu_us),
+            ms(self.emu_us) / (n - 1.0).max(1.0)
+        );
     }
 }
 
@@ -149,6 +211,9 @@ struct NfcBridge {
     next_open: Instant,
     frozen: bool,
     answered: u64,
+    polls: PollStats,
+    /// ISO14443-4 is on (RATS answered): its frame waiting time, µs
+    iso_dep_us: u64,
 }
 
 impl NfcBridge {
@@ -192,6 +257,7 @@ impl NfcBridge {
         if p.mode != "a" || self.frozen {
             return "silence\n".into();
         }
+        let wait = wait_us(&p, self.iso_dep_us);
         let Some(chip) = self.chip() else {
             return "silence\n".into();
         };
@@ -200,10 +266,30 @@ impl NfcBridge {
             return "silence\n".into();
         }
         let (air, abits) = air_join(&p.data, p.nbits, &p.par);
-        match chip.transceive_raw(&air, abits, wait_us(&p)) {
+        let t0 = Instant::now();
+        let r = chip.transceive_raw(&air, abits, wait);
+        let tm = chip.last;
+        let st = &mut self.polls;
+        let us = t0.elapsed().as_micros() as u64;
+        if let Some(e) = st.last_end {
+            st.emu_us += (t0 - e).as_micros() as u64;
+        }
+        st.start.get_or_insert(t0);
+        st.frames += 1;
+        st.chip_us += us;
+        st.max_us = st.max_us.max(us);
+        st.setup_us += tm.setup_us;
+        st.air_us += tm.air_us;
+        st.fetch_us += tm.fetch_us;
+        st.last_end = Some(Instant::now());
+        match r {
             Some((rx, rbits)) => {
                 let (data, dbits, par) = air_split(&rx, rbits);
                 self.answered += 1;
+                self.polls.answered += 1;
+                if p.data.first() == Some(&0xE0) && p.nbits == 32 {
+                    self.iso_dep_us = ats_fwt_us(&data); // (RATS: the card's ATS)
+                }
                 write_status("CARD");
                 format!("answer {dbits} {} {}\n", hex(&data), hex(&par))
             }
@@ -219,6 +305,8 @@ impl NfcBridge {
             let reply = self.poll(p);
             self.send(&reply);
         } else if text == "field off" {
+            std::mem::take(&mut self.polls).log();
+            self.iso_dep_us = 0;
             self.field_off();
             if self.chip.is_some() {
                 write_status("IDLE");
@@ -309,6 +397,8 @@ pub fn run(engine_pid: i32) {
             next_open: Instant::now(),
             frozen: false,
             answered: 0,
+            polls: PollStats::default(),
+            iso_dep_us: 0,
         };
         let again = match b.session(engine_pid) {
             Ok(again) => again,
@@ -328,8 +418,34 @@ pub fn run(engine_pid: i32) {
     let _ = fs::remove_file("nfc.status");
 }
 
-/// `panel --cap-nfc-probe`: bring the ST25R3916 up, field on, WUPA and the
-/// first cascade level through the same raw path the bridge uses, field off.
+/// ISO14443A CRC_A of `d`, low byte first.
+pub fn crc_a(d: &[u8]) -> [u8; 2] {
+    let mut c: u16 = 0x6363;
+    for &b in d {
+        let mut x = b ^ c as u8;
+        x ^= x << 4;
+        c = (c >> 8) ^ (x as u16) << 8 ^ (x as u16) << 3 ^ (x as u16) >> 4;
+    }
+    c.to_le_bytes()
+}
+
+/// Odd parity bits of whole bytes, one bit each, LSB first.
+pub fn odd_parity(d: &[u8]) -> Vec<u8> {
+    let mut p = vec![0u8; d.len().div_ceil(8)];
+    for (i, b) in d.iter().enumerate() {
+        if b.count_ones() % 2 == 0 {
+            p[i / 8] |= 1 << (i % 8);
+        }
+    }
+    p
+}
+
+/// One bit at 106 kbit/s (128 carrier cycles), in µs.
+const BIT_US: f64 = 128.0 / 13.56;
+
+/// `panel --cap-nfc-probe`: bring the ST25R3916 up, field on, select the card
+/// through the same raw path the bridge uses, and time a read of an
+/// NTAG215's 135 pages (34 READs) on the chip alone; field off.
 pub fn probe() -> i32 {
     cap::ensure_ext5v();
     let mut c = match St25::open().and_then(|mut c| c.init().map(|_| c)) {
@@ -345,36 +461,86 @@ pub fn probe() -> i32 {
         return 1;
     }
     println!("field: on");
-    let tx = |c: &mut St25, data: &[u8], nbits: usize, par: &[u8], what: &str| {
-        let (air, n) = air_join(data, nbits, par);
-        let t0 = Instant::now();
-        let r = c.transceive_raw(&air, n, if nbits < 8 { SHORT_NRT_US } else { 5_000 });
-        let us = t0.elapsed().as_micros();
-        match r {
-            Some((rx, rbits)) => {
-                let (d, dbits, p) = air_split(&rx, rbits);
-                println!("{what}: answer {dbits} bits {} parity {} ({us} us)", hex(&d), hex(&p));
-                Some(d)
-            }
-            None => {
-                println!("{what}: silence ({us} us)");
-                None
-            }
+    // a frame: whole bytes with odd parity (a CRC added if asked), or a short one
+    let tx = |c: &mut St25, data: &[u8], nbits: usize, crc: bool, nrt_us: u64| {
+        let mut d = data.to_vec();
+        if crc {
+            d.extend_from_slice(&crc_a(data));
         }
+        let n = if crc { d.len() * 8 } else { nbits };
+        let (air, an) = air_join(&d, n, &odd_parity(&d));
+        c.transceive_raw(&air, an, nrt_us).map(|(rx, rbits)| air_split(&rx, rbits))
     };
-    let mut ok = 0;
+    let mut atqa = None;
     for _ in 0..3 {
-        if tx(&mut c, &[0x52], 7, &[], "WUPA").is_some() {
-            ok += 1;
-            // SEL CL1, NVB 0x20: odd parity of 0x93 is 1, of 0x20 is 0
-            tx(&mut c, &[0x93, 0x20], 16, &[0b01], "SEL CL1 anticollision");
+        atqa = tx(&mut c, &[0x52], 7, false, SHORT_NRT_US);
+        if atqa.is_some() {
             break;
         }
         thread::sleep(Duration::from_millis(20));
     }
+    let Some((a, _, _)) = atqa else {
+        println!("WUPA: silence (no card)");
+        c.field_off();
+        return 2;
+    };
+    println!("WUPA: ATQA {}", hex(&a));
+    // anticollision and SELECT, cascade level by level
+    let mut uid = Vec::new();
+    let mut sak = 0;
+    for sel in [0x93u8, 0x95, 0x97] {
+        let Some((u, 40, _)) = tx(&mut c, &[sel, 0x20], 16, false, 5_000) else {
+            println!("SEL {sel:02X}: no UID");
+            c.field_off();
+            return 2;
+        };
+        let mut cmd = vec![sel, 0x70];
+        cmd.extend_from_slice(&u[..5]);
+        let Some((s, _, _)) = tx(&mut c, &cmd, 0, true, 5_000) else {
+            println!("SEL {sel:02X}: no SAK");
+            c.field_off();
+            return 2;
+        };
+        sak = s[0];
+        uid.extend_from_slice(if u[0] == 0x88 { &u[1..4] } else { &u[..4] });
+        if sak & 0x04 == 0 {
+            break;
+        }
+    }
+    println!("UID {} SAK {sak:02X}", hex(&uid));
+
+    let (mut n, mut ok) = (0u32, 0u32);
+    let (mut setup, mut air, mut fetch, mut total, mut worst) = (0u64, 0u64, 0u64, 0u64, 0u64);
+    let t_all = Instant::now();
+    for pg in (0u8..135).step_by(4) {
+        let t = Instant::now();
+        let r = tx(&mut c, &[0x30, pg], 0, true, 5_000);
+        let us = t.elapsed().as_micros() as u64;
+        n += 1;
+        ok += u32::from(r.as_ref().is_some_and(|(_, bits, _)| *bits == 144));
+        setup += c.last.setup_us;
+        air += c.last.air_us;
+        fetch += c.last.fetch_us;
+        total += us;
+        worst = worst.max(us);
+    }
+    let all_ms = t_all.elapsed().as_secs_f64() * 1000.0;
     c.field_off();
     println!("field: off");
-    if ok > 0 { 0 } else { 2 }
+    // READ on the air: 4 bytes and 18 back, a parity bit each, SOF/EOF, and the
+    // card's frame delay (1236 carrier cycles: 91 µs)
+    let frame_us = (4.0 * 9.0 + 2.0) * BIT_US + 1236.0 / 13.56 + (18.0 * 9.0 + 2.0) * BIT_US;
+    let nf = n as f64;
+    println!(
+        "READ x{n} ({ok} answered): {all_ms:.1} ms; each avg {:.2} ms (SPI set-up {:.2}, TRANSMIT to answer {:.2}, read-back {:.2}), max {:.2} ms",
+        total as f64 / nf / 1000.0,
+        setup as f64 / nf / 1000.0,
+        air as f64 / nf / 1000.0,
+        fetch as f64 / nf / 1000.0,
+        worst as f64 / 1000.0
+    );
+    println!("READ on the air by ISO14443A: {:.2} ms each, {:.1} ms for all {n}", frame_us / 1000.0, frame_us * nf / 1000.0);
+    if ok == n { 0 } else { 2 }
 }
 
 #[cfg(test)]
@@ -399,12 +565,26 @@ mod tests {
     fn parses_polls() {
         let p = parse_poll("poll 7 52  mode=a nrt=0").unwrap();
         assert_eq!((p.nbits, p.data.clone(), p.par.len(), p.mode.as_str()), (7, vec![0x52], 0, "a"));
-        assert_eq!(wait_us(&p), SHORT_NRT_US);
+        assert_eq!(wait_us(&p, 0), SHORT_NRT_US);
         let p = parse_poll("poll 16 9320 01 mode=a nrt=2000").unwrap();
         assert_eq!((p.par.clone(), p.nrt_us), (vec![0x01], 2000));
-        assert_eq!(wait_us(&p), 2500);
+        assert_eq!(wait_us(&p, 0), 2500);
         let p = parse_poll("poll 32 30040000 0B mode=a").unwrap();
-        assert_eq!(wait_us(&p), DEFAULT_NRT_US);
+        assert_eq!(wait_us(&p, 0), DEFAULT_NRT_US);
+        assert_eq!(wait_us(&p, 40_000), 40_000);
+        let p = parse_poll("poll 32 500057CD 0B mode=a").unwrap(); // HLTA
+        assert_eq!(wait_us(&p, 40_000), SHORT_NRT_US);
+        // ATS 05 78 80 70 02: TB 0x70 -> FWI 7 (38.7 ms); no TB -> FWI 4 (4.8 ms)
+        assert_eq!(ats_fwt_us(&[0x05, 0x78, 0x80, 0x70, 0x02]), 38_665 + 1_000);
+        assert_eq!(ats_fwt_us(&[0x02, 0x00]), 4_834 + 1_000);
         assert!(parse_poll("poll 16 93 01 mode=a").is_none());
+    }
+
+    #[test]
+    fn crc_and_parity() {
+        // READ 0: 30 00 02 A8 (a known NTAG frame)
+        assert_eq!(crc_a(&[0x30, 0x00]), [0x02, 0xA8]);
+        // SEL CL1 93 20: parity 1 then 0
+        assert_eq!(odd_parity(&[0x93, 0x20]), vec![0b01]);
     }
 }

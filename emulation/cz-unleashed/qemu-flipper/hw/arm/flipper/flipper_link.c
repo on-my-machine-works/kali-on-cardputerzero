@@ -92,6 +92,8 @@ static void flipper_link_lines(FlipperLink *l)
         if (g_str_has_prefix(l->in->str, "hello ")) {
             info_report("flipper-zero: %s link: %s", l->name,
                         g_strstrip(l->in->str + 6));
+            g_free(l->peer);
+            l->peer = g_strdup(l->in->str + 6);
         } else {
             l->on_line(l->opaque, l->in->str);
         }
@@ -127,6 +129,8 @@ static void flipper_link_event(void *opaque, QEMUChrEvent event)
 
     switch (event) {
     case CHR_EVENT_OPENED:
+        g_free(l->peer);
+        l->peer = NULL;
         l->open = true;
         l->held = false;
         g_string_truncate(l->in, 0);
@@ -134,6 +138,8 @@ static void flipper_link_event(void *opaque, QEMUChrEvent event)
         l->on_open(l->opaque, true);
         break;
     case CHR_EVENT_CLOSED:
+        g_free(l->peer);
+        l->peer = NULL;
         l->open = false;
         l->held = false;
         g_string_truncate(l->in, 0);
