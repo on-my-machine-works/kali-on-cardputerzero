@@ -28,6 +28,7 @@
 
 #include <ctype.h>
 #include <dirent.h>
+#include <dlfcn.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <linux/fb.h>
@@ -2643,9 +2644,96 @@ static int is_tca8418_fd(int fd)
     return 0;
 }
 
+/*
+ * External keyboards type in the system layout (/etc/default/keyboard), compiled
+ * by libxkbcommon. The library is loaded at runtime, so without it they type US
+ * QWERTY as before. The keypad keeps its own US + Sym tables: they match its legends.
+ */
+struct xkb_rule_names_c {
+    const char *rules, *model, *layout, *variant, *options;
+};
+
+static struct {
+    void *state;
+    int (*update_key)(void *, uint32_t, int);
+    int (*get_utf8)(void *, uint32_t, char *, size_t);
+} ext_xkb;
+
+static void ext_xkb_load(void)
+{
+    char model[64] = "pc105", layout[64] = "us", variant[64] = "", options[128] = "";
+    FILE *fp = fopen("/etc/default/keyboard", "r");
+    if (fp) {
+        char line[256];
+        while (fgets(line, sizeof(line), fp)) {
+            char *eq = strchr(line, '=');
+            if (!eq) continue;
+            *eq = 0;
+            char *v = eq + 1;
+            v[strcspn(v, "\r\n")] = 0;
+            size_t vl = strlen(v);
+            if (vl >= 2 && (v[0] == '"' || v[0] == '\'') && v[vl - 1] == v[0]) {
+                v[vl - 1] = 0;
+                v++;
+            }
+            char *k = line;
+            while (*k == ' ' || *k == '\t') k++;
+            if (!strcmp(k, "XKBMODEL") && *v) snprintf(model, sizeof(model), "%s", v);
+            else if (!strcmp(k, "XKBLAYOUT") && *v) snprintf(layout, sizeof(layout), "%s", v);
+            else if (!strcmp(k, "XKBVARIANT")) snprintf(variant, sizeof(variant), "%s", v);
+            else if (!strcmp(k, "XKBOPTIONS")) snprintf(options, sizeof(options), "%s", v);
+        }
+        fclose(fp);
+    }
+
+    void *lib = dlopen("libxkbcommon.so.0", RTLD_NOW | RTLD_LOCAL);
+    if (!lib) return;
+    void *(*context_new)(int) = (void *(*)(int))dlsym(lib, "xkb_context_new");
+    void *(*keymap_new)(void *, const struct xkb_rule_names_c *, int) =
+        (void *(*)(void *, const struct xkb_rule_names_c *, int))dlsym(lib, "xkb_keymap_new_from_names");
+    void *(*state_new)(void *) = (void *(*)(void *))dlsym(lib, "xkb_state_new");
+    ext_xkb.update_key = (int (*)(void *, uint32_t, int))dlsym(lib, "xkb_state_update_key");
+    ext_xkb.get_utf8 = (int (*)(void *, uint32_t, char *, size_t))dlsym(lib, "xkb_state_key_get_utf8");
+    if (!context_new || !keymap_new || !state_new || !ext_xkb.update_key || !ext_xkb.get_utf8) return;
+
+    /* XKB_CONTEXT_NO_ENVIRONMENT_NAMES: the file is the setting. */
+    void *ctx = context_new(1 << 1);
+    if (!ctx) return;
+    struct xkb_rule_names_c names = { "evdev", model, layout, variant, options };
+    void *keymap = keymap_new(ctx, &names, 0);
+    if (!keymap) return;
+    ext_xkb.state = state_new(keymap);
+}
+
+/* Feed a press (1) or release (0) of an external keyboard's key. */
+static void ext_xkb_update(int code, int down)
+{
+    if (ext_xkb.state) ext_xkb.update_key(ext_xkb.state, (uint32_t)code + 8, down ? 1 : 0);
+}
+
+/* UTF-8 an external key types now, Ctrl applied; 0 bytes if none or no layout. */
+static int ext_xkb_utf8(int code, char *buf, size_t len)
+{
+    if (!ext_xkb.state) return 0;
+    int n = ext_xkb.get_utf8(ext_xkb.state, (uint32_t)code + 8, buf, len);
+    return (n > 0 && (size_t)n < len) ? n : 0;
+}
+
+/* While the HDMI desktop has external keyboards, czctl leaves this flag. */
+static int ext_keyboards_on_desktop(void)
+{
+    char p[256];
+    const char *rt = getenv("XDG_RUNTIME_DIR");
+    if (rt && *rt) snprintf(p, sizeof(p), "%s/czctl/external-keyboard-on-desktop", rt);
+    else snprintf(p, sizeof(p), "/run/user/%u/czctl/external-keyboard-on-desktop", (unsigned)getuid());
+    return access(p, F_OK) == 0;
+}
+
 /* Map physical keys 4..8 to softkey slot 0..4 (for DECK / ?HLP & Ctrl+Alt+4..8) */
 static int softkey_slot(int code, int is_tca8418)
 {
+    /* An external keyboard has no softkeys: its 4..8 and F4..F8 are keys. */
+    if (!is_tca8418) return -1;
     switch (code) {
         case KEY_4: case KEY_F4: return 0;
         case KEY_5: case KEY_F5: return 1;
@@ -2808,6 +2896,17 @@ static void send_key_to_pty(int pty_fd, const struct term_state *t,
                               : (memcpy(seq, "\x1b[24~", 5), 5);
             break;
         default: {
+            if (!is_tca8418) {
+                char u[8];
+                int n = ext_xkb_utf8(code, u, sizeof(u));
+                if (n > 0) {
+                    /* Ctrl is already applied; Alt is ESC first, as below. */
+                    if (alt && n < (int)sizeof(seq) - 1) { seq[0] = 0x1B; memcpy(seq + 1, u, (size_t)n); slen = n + 1; }
+                    else { memcpy(seq, u, (size_t)n); slen = n; }
+                    break;
+                }
+                if (ext_xkb.state) break; /* a dead key, or one that types nothing */
+            }
             int ch = (is_tca8418 && code >= 0 && code < CZ_TCA8418_SYM_MAX && sym_map[code] != 0)
                    ? (unsigned char)sym_map[code]
                    : us_qwerty_to_ascii(code, shift);
@@ -3013,6 +3112,7 @@ int main(int argc, char **argv)
     char tca_sym_map[CZ_TCA8418_SYM_MAX];
     tca8418_keymap_load(CZ_TCA8418_KEYMAP_PATH, tca_sym_map);
     for (int i = 0; i < n_in; i++) in_tca8418[i] = is_tca8418_fd(in_fds[i]);
+    ext_xkb_load();
 
     int shift = 0, ctrl = 0, alt = 0;
     inputs_sync_modifiers(in_fds, n_in, &shift, &ctrl, &alt);
@@ -3250,11 +3350,19 @@ int main(int argc, char **argv)
 
         /* Process keyboard evdev events */
         static int wake_swallow_code = -1;
+        int ext_on_desktop = -1;
         for (int i = 0; i < n_in; i++) {
             if (!(pfds[in_base + i].revents & POLLIN)) continue;
             struct input_event ev;
             while (read(in_fds[i], &ev, sizeof(ev)) == (ssize_t)sizeof(ev)) {
                 if (ev.type != EV_KEY) continue;
+                if (!in_tca8418[i]) {
+                    if (ev.value != 2) ext_xkb_update(ev.code, ev.value);
+                    if (ext_on_desktop < 0) ext_on_desktop = ext_keyboards_on_desktop();
+                    if (ext_on_desktop) continue;
+                    /* AltGr picks a level; it is not Alt. */
+                    if (ev.code == KEY_RIGHTALT && ext_xkb.state) continue;
+                }
                 if (ev.value == 0) {
                     if (ev.code == KEY_LEFTSHIFT || ev.code == KEY_RIGHTSHIFT) shift = 0;
                     if (ev.code == KEY_LEFTCTRL || ev.code == KEY_RIGHTCTRL)   ctrl  = 0;
