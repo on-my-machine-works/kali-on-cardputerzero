@@ -533,6 +533,7 @@ fn run_wayland_first_run_setup(
                 ethernet: hs.ethernet,
                 ble_state: "OFF",
                 cap_state: "",
+                nfc_state: "",
                 ir_tx_node,
                 ir_rx_node,
             };
@@ -734,6 +735,7 @@ fn execute_wayland_download_and_flash(
                         ethernet: hs.ethernet,
                         ble_state: "OFF",
                         cap_state: "",
+                        nfc_state: "",
                         ir_tx_node,
                         ir_rx_node,
                     };
@@ -780,6 +782,7 @@ fn execute_wayland_download_and_flash(
                 ethernet: hs.ethernet,
                 ble_state: "OFF",
                 cap_state: "",
+                nfc_state: "",
                 ir_tx_node,
                 ir_rx_node,
             };
@@ -1373,6 +1376,7 @@ fn run_single_vm_session(
     let hosted = env::var_os("FLIPCTL_HOSTED").is_some();
     let mut ble_status = String::from("OFF");
     let mut cap_status = String::new();
+    let mut nfc_status = String::new();
     let mut keys_down = [false; 6];
     let key_names = ["up", "down", "left", "right", "ok", "back"];
 
@@ -1506,6 +1510,13 @@ fn run_single_vm_session(
                     .unwrap_or_default();
                 if next_cap != cap_status {
                     cap_status = next_cap;
+                    dirty = true;
+                }
+                let next_nfc = fs::read_to_string("nfc.status")
+                    .map(|s| s.trim().to_string())
+                    .unwrap_or_default();
+                if next_nfc != nfc_status {
+                    nfc_status = next_nfc;
                     dirty = true;
                 }
             }
@@ -1824,6 +1835,7 @@ fn run_single_vm_session(
                 ethernet: hs.ethernet,
                 ble_state: &ble_status,
                 cap_state: &cap_status,
+                nfc_state: &nfc_status,
                 ir_tx_node,
                 ir_rx_node,
             };
@@ -2310,6 +2322,7 @@ mod tests {
                         ethernet: 2,
                         ble_state: "BLE ON",
                         cap_state: "",
+                        nfc_state: "",
                         ir_tx_node: "/dev/lirc0",
                         ir_rx_node: "/dev/lirc1",
                     };

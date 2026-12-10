@@ -55,7 +55,8 @@ pub struct CzUiState<'a> {
     pub wifi_quality: i32,
     pub ethernet: i32,
     pub ble_state: &'a str,
-    pub cap_state: &'a str, // `cap.status` from the CC1101 + NFC Cap bridge
+    pub cap_state: &'a str, // `cap.status`: the Cap bridge's CC1101 (Sub-GHz)
+    pub nfc_state: &'a str, // `nfc.status`: the Cap bridge's ST25R3916 (NFC)
     pub ir_tx_node: &'a str,
     pub ir_rx_node: &'a str,
 }
@@ -400,7 +401,7 @@ impl Framebuffer {
     fn draw_side_rails(&mut self, p: &PanelState, ui: &CzUiState<'_>, th: &CzTheme) {
         let dark = th.white == 0x080c16;
 
-        self.chamfer_frame(3, 20, 24, 52, 3, true, th.disabled_bg, th.divider, false);
+        self.chamfer_frame(3, 20, 24, 30, 3, true, th.disabled_bg, th.divider, false);
         let lw = text_width("LED");
         self.text(
             3 + (24 - lw) / 2,
@@ -420,17 +421,17 @@ impl Framebuffer {
         } else {
             th.divider
         };
-        self.chamfer_frame(9, 41, 12, 12, 2, true, led_rgb, led_ring, false);
+        self.chamfer_frame(8, 38, 14, 8, 2, true, led_rgb, led_ring, false);
         if p.led != 0 {
-            self.rect(12, 44, 2, 2, 0xffffff);
+            self.rect(10, 40, 2, 2, 0xffffff);
         }
 
         let vib_on = p.vibro && !ui.paused;
         self.draw_side_pill(
             3,
-            77,
+            54,
             24,
-            33,
+            30,
             "VIB",
             vib_on,
             true,
@@ -438,21 +439,10 @@ impl Framebuffer {
             th,
         );
 
-        let lcd_tag = match ui.lcd_mode {
-            CZ_LCD_KALI => "KLI",
-            CZ_LCD_MONO => "MNO",
-            _ => "ORG",
-        };
-        self.chamfer_frame(3, 115, 24, 35, 3, true, th.disabled_bg, th.divider, false);
-        let sw = text_width("LCD");
-        self.text(3 + (24 - sw) / 2, 118, "LCD", th.status_dim);
-        let mw = text_width(lcd_tag);
-        self.text(
-            3 + (24 - mw) / 2,
-            132,
-            lcd_tag,
-            if dark { th.accent } else { th.black },
-        );
+        let (sub_on, sub_hi, sub_c) = cap_pill(ui.cap_state, th);
+        self.draw_side_pill(3, 88, 24, 30, "SUB", sub_on, sub_hi, if dark { sub_c } else { th.black }, th);
+        let (nfc_on, nfc_hi, nfc_c) = nfc_pill(ui.nfc_state, th);
+        self.draw_side_pill(3, 121, 24, 29, "NFC", nfc_on, nfc_hi, if dark { nfc_c } else { th.black }, th);
 
         let bs = if ui.ble_state.is_empty() { "OFF" } else { ui.ble_state };
         let ble_pin = bs.starts_with("PIN ");
@@ -681,7 +671,7 @@ impl Framebuffer {
         };
         self.text(lx, ry, "Bluetooth", k_col);
         self.text(vx, ry, ble_desc, v_col);
-        ry += 13;
+        ry += 12;
 
         let tx_short = ui
             .ir_tx_node
@@ -698,7 +688,7 @@ impl Framebuffer {
         let ir_desc = format!("TX: {tx_short}   /   RX: {rx_short}");
         self.text(lx, ry, "Infrared", k_col);
         self.text(vx, ry, &ir_desc, v_col);
-        ry += 13;
+        ry += 12;
 
         let aud_desc = if ui.muted {
             "Muted"
@@ -709,7 +699,7 @@ impl Framebuffer {
         };
         self.text(lx, ry, "Audio", k_col);
         self.text(vx, ry, aud_desc, v_col);
-        ry += 13;
+        ry += 12;
 
         let is_hid = p.usb_dev.contains("HID") || p.usb_dev == "usbip";
         let usb_desc = if !p.usb_attached {
@@ -721,12 +711,14 @@ impl Framebuffer {
         };
         self.text(lx, ry, "USB Port", k_col);
         self.text(vx, ry, usb_desc, v_col);
-        ry += 13;
+        ry += 12;
 
-        let cap_desc = cap_state_desc(ui.cap_state);
-        self.text(lx, ry, "RF Cap", k_col);
-        self.text(vx, ry, &cap_desc, v_col);
-        ry += 14;
+        self.text(lx, ry, "Sub-GHz", k_col);
+        self.text(vx, ry, &cap_state_desc(ui.cap_state), v_col);
+        ry += 12;
+        self.text(lx, ry, "NFC", k_col);
+        self.text(vx, ry, nfc_state_desc(ui.nfc_state), v_col);
+        ry += 13;
 
         self.rect(mx + 6, ry, mw - 12, 1, th.rule_light);
         ry += 4;
@@ -1016,24 +1008,121 @@ pub fn lcd_colors(lcd_mode: usize, light: u32) -> (u32, u32) {
     }
 }
 
-/// The Info modal's line for the CC1101 + NFC Cap bridge's `cap.status`.
+/// The Info modal's Sub-GHz line, from the Cap bridge's `cap.status`.
 pub fn cap_state_desc(st: &str) -> String {
     match st {
         "" => "Not connected".to_string(),
-        "IDLE" => "CC1101 + NFC Cap: radios asleep".to_string(),
-        "PAUSED" => "Radios asleep while paused".to_string(),
+        "IDLE" => "CC1101 idle".to_string(),
+        "PAUSED" => "CC1101 asleep while paused".to_string(),
         "USB" => "No power: USB-C is in device mode".to_string(),
         "NONE" => "No Cap answers on /dev/spidev0.1".to_string(),
         "BUSY" => "GDO0 (GPIO15) busy: Cap UART on?".to_string(),
         "ERR" => "CC1101 did not enter RX/TX".to_string(),
         s => {
             if let Some(mhz) = s.strip_prefix("RX ") {
-                format!("Sub-GHz RX  {mhz} MHz (CC1101)")
+                format!("Receiving  {mhz} MHz (CC1101)")
             } else if let Some(mhz) = s.strip_prefix("TX ") {
-                format!("Sub-GHz TX  {mhz} MHz (CC1101)")
+                format!("Transmitting  {mhz} MHz (CC1101)")
             } else {
                 s.to_string()
             }
         }
+    }
+}
+
+/// The Info modal's NFC line, from the Cap bridge's `nfc.status`.
+pub fn nfc_state_desc(st: &str) -> &str {
+    match st {
+        "" => "Not connected",
+        "IDLE" => "ST25R3916 idle",
+        "PAUSED" => "ST25R3916 off while paused",
+        "USB" => "No power: USB-C is in device mode",
+        "NONE" => "No ST25R3916 on /dev/spidev0.2",
+        "FIELD" => "Reading: field on, no card yet",
+        "FIELD?" => "No field: another reader nearby?",
+        "CARD" => "Reading a card (ST25R3916)",
+        "LISTEN" => "Emulating a card, no reader yet",
+        "READER" => "Emulating a card to a reader",
+        s => s,
+    }
+}
+
+/// The SUB pill (`cap.status`): (lit, highlighted, its colour). Grey when
+/// no Cap answers or it has no power; lit while the CC1101 is there;
+/// green receiving, yellow transmitting, red when it fails.
+pub fn cap_pill(st: &str, th: &CzTheme) -> (bool, bool, u32) {
+    match st {
+        "" | "NONE" | "USB" => (false, false, th.accent),
+        "BUSY" | "ERR" => (true, true, th.status_low),
+        s if s.starts_with("RX ") => (true, true, th.ok_green),
+        s if s.starts_with("TX ") => (true, true, th.warn_yellow),
+        _ => (true, false, th.accent),
+    }
+}
+
+/// The NFC pill (`nfc.status`): grey without the chip; lit while it is
+/// there; yellow with the field on, green with a card read or a reader
+/// talking to the emulated card, highlighted while emulating.
+pub fn nfc_pill(st: &str, th: &CzTheme) -> (bool, bool, u32) {
+    match st {
+        "" | "NONE" | "USB" => (false, false, th.accent),
+        "FIELD" => (true, true, th.warn_yellow),
+        "CARD" | "READER" => (true, true, th.ok_green),
+        "LISTEN" => (true, true, th.accent),
+        _ => (true, false, th.accent),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn side_pills_follow_cap_and_nfc_status() {
+        let p = PanelState::default();
+        let th = &CZ_THEMES[CZ_THEME_KALI_DARK];
+        let cases = [
+            ("", "", th.divider, th.divider),
+            ("NONE", "USB", th.divider, th.divider),
+            ("IDLE", "IDLE", th.accent, th.accent),
+            ("RX 433.92", "CARD", th.ok_green, th.ok_green),
+            ("TX 433.92", "FIELD", th.warn_yellow, th.warn_yellow),
+            ("ERR", "READER", th.status_low, th.ok_green),
+        ];
+        let mut fb = Framebuffer::default();
+        for (cap, nfc, sub_bar, nfc_bar) in cases {
+            let ui = CzUiState {
+                fw_badge: "097e",
+                fw_full: "unlshd-097e",
+                update_hint: "",
+                can_trigger_upgrade: false,
+                info_confirm: InfoConfirm::None,
+                guest_fault: false,
+                setup_card: SetupCard::None,
+                paused: false,
+                muted: false,
+                ir_active: false,
+                show_info: false,
+                lcd_mode: CZ_LCD_KALI,
+                os_theme: CZ_THEME_KALI_DARK,
+                pressed_slot: None,
+                battery: -1,
+                charging: false,
+                wifi_connected: false,
+                wifi_quality: 0,
+                ethernet: 0,
+                ble_state: "OFF",
+                cap_state: cap,
+                nfc_state: nfc,
+                ir_tx_node: "",
+                ir_rx_node: "",
+            };
+            fb.draw_cyberdeck(&p, &ui);
+            // each pill's bar: 6 px above its bottom edge
+            assert_eq!(fb.get(15, 88 + 30 - 6) & 0x00ff_ffff, sub_bar, "SUB for {cap:?}");
+            assert_eq!(fb.get(15, 121 + 29 - 6) & 0x00ff_ffff, nfc_bar, "NFC for {nfc:?}");
+        }
+        assert_eq!(nfc_state_desc("LISTEN"), "Emulating a card, no reader yet");
+        assert_eq!(cap_state_desc("RX 433.92"), "Receiving  433.92 MHz (CC1101)");
     }
 }
