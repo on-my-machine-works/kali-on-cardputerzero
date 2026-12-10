@@ -308,7 +308,7 @@ cz-badusb --menu
 
 - **Onboard `wlan0` (2.4 GHz)**: join networks from `Idle -> [4] WiFi` (including **`Scan Wi-Fi QR code`** via the 30 FPS `IMX219` camera viewfinder and **`Share Wi-Fi QR`** for saved profiles), `nmtui`, or `nmcli dev wifi connect "<SSID>" password "<PASS>"`.
 - **External USB Wi-Fi Monitor/Injection (`wlan1`)**: plug a supported adapter (`RTL8812AU`/`RTL8821AU` via [`rtl8812au`](https://github.com/aircrack-ng/rtl8812au) `88XXau.ko`, `MT7612U`, `AR9271`) into USB-A and open `Wi-Fi Recon` or run `sudo monstart` / `sudo wifite` / `sudo monstop`.
-- **Kali Metapackages & [`zero2zero`](https://github.com/on-my-machine-works/zero2zero) (`cz-kali-pkgs`)**:
+- **Kali Metapackages (`cz-kali-pkgs`)**:
   ```bash
   sudo cz-kali-pkgs install wireless   # kali-tools-802-11 + bluetooth + rfid (~2 GB)
   sudo cz-kali-pkgs install top10      # kali-tools-top10 (~3 GB)
@@ -317,7 +317,6 @@ cz-badusb --menu
   sudo cz-kali-pkgs install webpass    # kali-tools-web + kali-tools-passwords (~6 GB)
   sudo cz-kali-pkgs install headless   # kali-linux-headless (~10 GB, 32 GB+ SD)
   sudo cz-kali-pkgs install default    # kali-linux-default (~15 GB, 32 GB+ SD)
-  sudo cz-kali-pkgs install zero2zero  # Flipper Zero BLE companion (~1 MB, SHA-256 verified)
   sudo cz-kali-pkgs upgrade            # Safe apt full-upgrade (keeps CM0 holds, disables heavy boot daemons)
   ```
   `sudo cz-kali-pkgs upgrade` (or `sudo apt full-upgrade`) keeps APT holds on the Raspberry Pi CM0 kernel and wireless firmware so upgrades do not break M5Stack drivers. It also disables heavy server daemons (`apache2`, `mariadb`, `postgresql`) at boot.
