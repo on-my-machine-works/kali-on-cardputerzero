@@ -8,6 +8,10 @@
 //! | `CC1101`    | `/dev/spidev0.1` (SPI0 CE1), mode 0   | GDO0 = 15, RF_SW0 = 14 (RF_SW1 = GDO2) |
 //! | `ST25R3916` | `/dev/spidev0.2` (CS2 = GPIO22), mode 1 | IRQ = 23 (rising)                    |
 //!
+//! `/dev/spidev0.2` is not in the boot config: its overlay
+//! (`spi0-spidev2-gpio22-overlay`) is loaded once a CC1101 has answered, so
+//! GPIO22 stays free for other Caps (see `ensure_nfc_spidev`).
+//!
 //! Power: `GPIO26` (POWER_EN, also on the LCD's shared SPI bus, so never driven
 //! low here) and the M5IOE1 `ext_5v_out` rail. The M5IOE1 `ext_usb_gpio_fun`
 //! mux routes the header's P0/P1 to GPIO26/GPIO23 only at `0`: in USB-C device
@@ -20,6 +24,8 @@ use std::fs::{self, File, OpenOptions};
 use std::io::{self, Read};
 use std::os::unix::io::AsRawFd;
 use std::path::Path;
+use std::process::{Command, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -316,6 +322,49 @@ pub fn assert_power_en() -> Option<GpioLine> {
 
 pub fn spi_nodes_present() -> bool {
     Path::new(CC1101_SPI).exists()
+}
+
+/// A CC1101 has answered: this is the CC1101 + NFC Cap.
+static CAP_SEEN: AtomicBool = AtomicBool::new(false);
+static NFC_OVERLAY_TRIED: AtomicBool = AtomicBool::new(false);
+pub const NFC_SPI: &str = "/dev/spidev0.2";
+const NFC_OVERLAY: &str = "spi0-spidev2-gpio22-overlay";
+
+pub fn cap_seen() {
+    CAP_SEEN.store(true, Ordering::Relaxed);
+}
+
+/// The ST25R3916's `spidev`: with the Cap seen and no node yet, load its
+/// overlay (once: `sudo -n dtoverlay`, allowed by czctl-helpers) and wait for
+/// udev to give the node to the `spi` group. True if it can be opened.
+pub fn ensure_nfc_spidev() -> bool {
+    let usable = || OpenOptions::new().read(true).write(true).open(NFC_SPI).is_ok();
+    if Path::new(NFC_SPI).exists() || !CAP_SEEN.load(Ordering::Relaxed) {
+        return usable();
+    }
+    if NFC_OVERLAY_TRIED.swap(true, Ordering::Relaxed) {
+        return false;
+    }
+    let loaded = Command::new("sudo")
+        .args(["-n", "/usr/bin/dtoverlay", NFC_OVERLAY])
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .is_ok_and(|s| s.success());
+    if !loaded {
+        eprintln!("cz-cap: could not load the {NFC_OVERLAY} overlay for {NFC_SPI}");
+        return false;
+    }
+    let t0 = Instant::now();
+    while t0.elapsed() < Duration::from_secs(3) {
+        if usable() {
+            eprintln!("cz-cap: {NFC_SPI} from the {NFC_OVERLAY} overlay");
+            return true;
+        }
+        thread::sleep(Duration::from_millis(50));
+    }
+    eprintln!("cz-cap: {NFC_SPI} not usable after loading {NFC_OVERLAY}");
+    false
 }
 
 // ── CC1101 ──────────────────────────────────────────────────────────────────

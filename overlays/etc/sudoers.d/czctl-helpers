@@ -12,6 +12,7 @@ Cmnd_Alias CZ_ADMIN_HELPERS = \
     /usr/bin/cz-ota, /usr/local/bin/cz-ota, \
     /usr/bin/cz-jack-guard on *, /usr/bin/cz-jack-guard off *, /usr/bin/cz-jack-guard lease *, \
     /usr/local/bin/cz-jack-guard on *, /usr/local/bin/cz-jack-guard off *, /usr/local/bin/cz-jack-guard lease *, \
+    /usr/bin/dtoverlay spi0-spidev2-gpio22-overlay, \
     /usr/bin/systemctl start bluetooth, \
     /usr/bin/systemctl start cz-desktop-vnc.service, \
     /usr/bin/systemctl stop cz-desktop-vnc.service, \

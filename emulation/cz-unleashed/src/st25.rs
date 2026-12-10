@@ -27,7 +27,7 @@ use std::time::{Duration, Instant};
 
 use crate::cap::{GpioLine, GpioV2LineEvent, LineMode, Spi};
 
-pub const ST25_SPI: &str = "/dev/spidev0.2";
+pub const ST25_SPI: &str = crate::cap::NFC_SPI;
 pub const GPIO_NFC_IRQ: u32 = 23;
 const SPI_HZ: u32 = 5_000_000;
 

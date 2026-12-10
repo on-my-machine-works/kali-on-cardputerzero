@@ -178,7 +178,7 @@ fn probe_status() -> bool {
         return false;
     }
     cap::ensure_ext5v();
-    let ok = St25::open().is_ok();
+    let ok = cap::ensure_nfc_spidev() && St25::open().is_ok();
     write_status(if ok { "IDLE" } else { "NONE" });
     ok
 }
@@ -317,6 +317,7 @@ impl NfcBridge {
         }
         if self.chip.is_none() && Instant::now() >= self.next_open {
             cap::ensure_ext5v();
+            cap::ensure_nfc_spidev();
             match St25::open().and_then(|mut c| c.init().map(|_| c)) {
                 Ok(c) => {
                     eprintln!("cz-cap: ST25R3916 identity 0x{:02X} on {}", c.identity, crate::st25::ST25_SPI);

@@ -397,6 +397,7 @@ fn open_cc1101(power: &mut Option<GpioLine>) -> Option<Cc1101> {
         Cc1101::open().ok()
     })?;
     eprintln!("cz-cap: CC1101 VERSION=0x{:02X} on {}", chip.version, cap::CC1101_SPI);
+    cap::cap_seen();
     chip.reset();
     Some(chip)
 }
