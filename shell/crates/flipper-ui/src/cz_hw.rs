@@ -560,6 +560,172 @@ pub mod cz {
         true
     }
 
+    // ── External keyboard layout (`/etc/default/keyboard`, `cz-keyboard-layout`) ──
+
+    /// The common layouts the Settings row cycles through: `(XKB layout, name shown)`.
+    pub const KBD_LAYOUTS: [(&str, &str); 8] = [
+        ("us", "US"),
+        ("gb", "UK"),
+        ("de", "German"),
+        ("fr", "French"),
+        ("es", "Spanish"),
+        ("it", "Italian"),
+        ("se", "Swedish"),
+        ("jp", "Japanese"),
+    ];
+
+    /// The picker `More...` opens: searches every layout and variant in a terminal.
+    pub const KBD_PICKER: (&str, &[&str]) =
+        ("/usr/bin/cz-flipper-term", &["/usr/bin/cz-keyboard-layout", "guided"]);
+
+    /// The last layout set from the picker that is not a common one, kept as an item
+    /// of its own until the picker sets another: `layout` or `layout(variant)`.
+    const KBD_CUSTOM_PREF: &str = "kbd_layout_custom";
+
+    /// `(layout, variant)`; the variant is empty for the layout itself.
+    pub(crate) type KbdLayout = (String, String);
+
+    #[derive(Clone, Debug, PartialEq, Eq)]
+    pub(crate) enum KbdItem {
+        Layout(KbdLayout),
+        More,
+    }
+
+    fn pending_kbd() -> &'static Mutex<Option<(KbdLayout, std::time::Instant)>> {
+        static PENDING: OnceLock<Mutex<Option<(KbdLayout, std::time::Instant)>>> =
+            OnceLock::new();
+        PENDING.get_or_init(|| Mutex::new(None))
+    }
+
+    /// The row rests on `More...`: nothing is applied until it is opened.
+    static KBD_ON_MORE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+    pub fn kbd_on_more() -> bool {
+        KBD_ON_MORE.load(std::sync::atomic::Ordering::Relaxed)
+    }
+
+    /// Back to showing the layout, as when the picker opens: whatever it saves, or
+    /// nothing if it is left, is what the row shows next.
+    pub fn kbd_leave_more() {
+        KBD_ON_MORE.store(false, std::sync::atomic::Ordering::Relaxed);
+    }
+
+    fn is_common(layout: &KbdLayout) -> bool {
+        layout.1.is_empty() && KBD_LAYOUTS.iter().any(|(code, _)| *code == layout.0)
+    }
+
+    pub(crate) fn parse_kbd_custom(text: &str) -> Option<KbdLayout> {
+        let text = text.trim();
+        let (layout, variant) = match text.split_once('(') {
+            Some((l, v)) => (l, v.strip_suffix(')')?),
+            None => (text, ""),
+        };
+        let ok = |s: &str| s.chars().all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-');
+        (!layout.is_empty() && ok(layout) && ok(variant))
+            .then(|| (layout.to_string(), variant.to_string()))
+            .filter(|l| !is_common(l))
+    }
+
+    fn kbd_custom() -> Option<KbdLayout> {
+        crate::xdg::read_pref(KBD_CUSTOM_PREF).and_then(|t| parse_kbd_custom(&t))
+    }
+
+    /// The layout as set, or as just asked for while the helper writes it. One that
+    /// is not common becomes the custom item.
+    fn kbd_layout() -> KbdLayout {
+        if let Ok(mut guard) = pending_kbd().lock() {
+            if let Some((layout, until)) = guard.clone() {
+                if std::time::Instant::now() < until {
+                    return layout;
+                }
+                *guard = None;
+            }
+        }
+        let names = crate::xkb::Names::system();
+        let current = (names.layout, names.variant);
+        if !is_common(&current) && kbd_custom().as_ref() != Some(&current) {
+            let text = if current.1.is_empty() {
+                format!("{}\n", current.0)
+            } else {
+                format!("{}({})\n", current.0, current.1)
+            };
+            let _ = crate::xdg::write_pref(KBD_CUSTOM_PREF, &text);
+        }
+        current
+    }
+
+    pub(crate) fn kbd_items(custom: Option<KbdLayout>) -> Vec<KbdItem> {
+        let mut items: Vec<KbdItem> = KBD_LAYOUTS
+            .iter()
+            .map(|(code, _)| KbdItem::Layout((code.to_string(), String::new())))
+            .collect();
+        items.extend(custom.filter(|c| !is_common(c)).map(KbdItem::Layout));
+        items.push(KbdItem::More);
+        items
+    }
+
+    pub(crate) fn kbd_label(item: &KbdItem) -> String {
+        match item {
+            KbdItem::More => "More...".into(),
+            KbdItem::Layout((layout, variant)) => {
+                match KBD_LAYOUTS.iter().find(|(code, _)| code == layout) {
+                    Some((_, name)) if variant.is_empty() => (*name).to_string(),
+                    _ if variant.is_empty() => layout.clone(),
+                    _ => format!("{layout} ({variant})"),
+                }
+            }
+        }
+    }
+
+    /// The item after (or before) `at`. A layout no longer among the items steps
+    /// to an end.
+    pub(crate) fn kbd_next(items: &[KbdItem], at: &KbdItem, forward: bool) -> KbdItem {
+        let n = items.len();
+        let next = match (items.iter().position(|i| i == at), forward) {
+            (Some(i), true) => (i + 1) % n,
+            (Some(i), false) => (i + n - 1) % n,
+            (None, true) => 0,
+            (None, false) => n - 1,
+        };
+        items[next].clone()
+    }
+
+    pub fn kbd_layout_status() -> String {
+        let item = if kbd_on_more() { KbdItem::More } else { KbdItem::Layout(kbd_layout()) };
+        format!("< {} >", kbd_label(&item))
+    }
+
+    pub fn step_kbd_layout(forward: bool) -> bool {
+        let Some(tool) = crate::xdg::cz_bin("cz-keyboard-layout") else {
+            return false;
+        };
+        let current = kbd_layout();
+        let at = if kbd_on_more() { KbdItem::More } else { KbdItem::Layout(current) };
+        let layout = match kbd_next(&kbd_items(kbd_custom()), &at, forward) {
+            KbdItem::More => {
+                KBD_ON_MORE.store(true, std::sync::atomic::Ordering::Relaxed);
+                return true;
+            }
+            KbdItem::Layout(layout) => layout,
+        };
+        kbd_leave_more();
+        if let Ok(mut guard) = pending_kbd().lock() {
+            *guard = Some((
+                layout.clone(),
+                std::time::Instant::now() + std::time::Duration::from_millis(2500),
+            ));
+        }
+        thread::spawn(move || {
+            let mut cmd = Command::new("sudo");
+            cmd.arg("-n").arg(tool).arg("set").arg(&layout.0);
+            if !layout.1.is_empty() {
+                cmd.arg(&layout.1);
+            }
+            let _ = cmd.status();
+        });
+        true
+    }
+
     // ── Hostile-Network Stealth Mode (`cz-stealth`) & `:8899` Web KVM Policy ──
 
     fn pending_stealth() -> &'static Mutex<Option<(bool, std::time::Instant)>> {
@@ -731,6 +897,39 @@ pub mod cz {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn keyboard_layout_row_cycles_common_custom_and_more() {
+        use super::cz::*;
+        let l = |a: &str, v: &str| KbdItem::Layout((a.to_string(), v.to_string()));
+
+        assert_eq!(kbd_label(&l("gb", "")), "UK");
+        assert_eq!(kbd_label(&l("pl", "")), "pl");
+        assert_eq!(kbd_label(&l("de", "nodeadkeys")), "de (nodeadkeys)");
+        assert_eq!(kbd_label(&KbdItem::More), "More...");
+
+        // No custom layout yet: the common ones, then More.
+        let items = kbd_items(None);
+        assert_eq!(items.len(), 9);
+        assert_eq!(kbd_next(&items, &l("us", ""), true), l("gb", ""));
+        assert_eq!(kbd_next(&items, &l("us", ""), false), KbdItem::More);
+        assert_eq!(kbd_next(&items, &l("jp", ""), true), KbdItem::More);
+        assert_eq!(kbd_next(&items, &KbdItem::More, true), l("us", ""));
+
+        // One from the picker sits between them, and stays when another is chosen.
+        let custom = parse_kbd_custom("de(nodeadkeys)\n");
+        assert_eq!(custom, Some(("de".into(), "nodeadkeys".into())));
+        let items = kbd_items(custom);
+        assert_eq!(kbd_next(&items, &l("jp", ""), true), l("de", "nodeadkeys"));
+        assert_eq!(kbd_next(&items, &l("de", "nodeadkeys"), true), KbdItem::More);
+        assert_eq!(kbd_next(&items, &KbdItem::More, false), l("de", "nodeadkeys"));
+
+        // A common layout is never the custom one; junk is not one at all.
+        assert_eq!(parse_kbd_custom("gb"), None);
+        assert_eq!(parse_kbd_custom("pl"), Some(("pl".into(), String::new())));
+        assert_eq!(parse_kbd_custom("../x"), None);
+        assert_eq!(parse_kbd_custom("de(bad"), None);
+    }
+
     use super::*;
 
     #[test]

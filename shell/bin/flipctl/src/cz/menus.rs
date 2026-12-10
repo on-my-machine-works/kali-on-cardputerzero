@@ -189,6 +189,7 @@ pub enum Act {
     Rail(cz::Rail),
     UsbGadget,
     HdmiMode,
+    KbdLayout,
     DesktopInput,
     DesktopVnc,
     DesktopWs,
@@ -250,6 +251,7 @@ pub enum Stat {
     Rail(cz::Rail),
     UsbGadget,
     HdmiMode,
+    KbdLayout,
     DesktopMain,
     DesktopVnc,
     DesktopWs,
@@ -374,6 +376,7 @@ pub static SETTINGS: Menu = Menu {
     rows: &[
         Row { label: "UI Theme", icon: 22, frames: 1, stat: Stat::Theme, act: Act::Theme },
         Row { label: "App Scaling", icon: 22, frames: 1, stat: Stat::AppScale, act: Act::AppScale },
+        Row { label: "Ext. Kbd Layout", icon: 15, frames: 1, stat: Stat::KbdLayout, act: Act::KbdLayout },
         Row { label: "Update Kali CZ", icon: 2, frames: 1, stat: Stat::None, act: Act::Detail(Detail::Profile) },
         Row { label: "App Manager", icon: 4, frames: 10, stat: Stat::None, act: Act::Manager },
         Row { label: "System info", icon: 10, frames: 1, stat: Stat::None, act: Act::Detail(Detail::System) },
@@ -440,6 +443,7 @@ pub fn row_status(stat: &Stat, net: &flipper_ui::net::Net) -> String {
         Stat::Rail(rail) => rail.status(),
         Stat::UsbGadget => cz::usb_gadget_status(),
         Stat::HdmiMode => cz::hdmi_status(),
+        Stat::KbdLayout => cz::kbd_layout_status(),
         Stat::DesktopMain => flipper_ui::desktop::main_menu_status(),
         Stat::DesktopVnc => flipper_ui::desktop::vnc_status(),
         Stat::DesktopWs => flipper_ui::desktop::workspace_status(),
@@ -471,6 +475,8 @@ pub fn menu_buttons(menu: &'static Menu, selected: i32) -> [&'static str; 5] {
         .map(|r| match r.act {
             Act::Airplane | Act::Rail(_) | Act::Stealth | Act::CapUart => "Toggle",
             Act::DesktopAudioSink => "Switch",
+            // On `More...` it opens the picker rather than stepping on.
+            Act::KbdLayout if cz::kbd_on_more() => "Search",
             Act::Audio => "Mute",
             Act::Theme
             | Act::AppScale
@@ -478,6 +484,7 @@ pub fn menu_buttons(menu: &'static Menu, selected: i32) -> [&'static str; 5] {
             | Act::LcdTimeout
             | Act::UsbGadget
             | Act::HdmiMode
+            | Act::KbdLayout
             | Act::DesktopVnc
             | Act::DesktopWs
             | Act::DesktopLayout

@@ -1,0 +1,174 @@
+#!/usr/bin/env bash
+# cz-keyboard-layout — Layout of external USB / Bluetooth keyboards (/etc/default/keyboard)
+#
+#   cz-keyboard-layout get                     Print the layout, and its variant in brackets
+#   sudo cz-keyboard-layout set CODE [VARIANT] Switch to an XKB layout (us, gb, de, ...)
+#   cz-keyboard-layout guided                  Search every layout and variant in the terminal
+#
+# czctl, cz-term and hosted apps read the file; czctl picks a change up within
+# 2 s, the others when they next start. The HDMI desktop takes it at its next
+# start. The built-in keypad always stays US to match its legends.
+
+set -euo pipefail
+export PATH="/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+
+CONF="${CZ_KEYBOARD_CONF:-/etc/default/keyboard}"
+SYMBOLS="${CZ_XKB_SYMBOLS:-/usr/share/X11/xkb/symbols}"
+RULES_LST="${CZ_XKB_RULES_LST:-/usr/share/X11/xkb/rules/evdev.lst}"
+
+conf_value() {
+    local key="$1"
+    [[ -r "$CONF" ]] || return 0
+    sed -n "s/^[[:space:]]*${key}=[\"']\{0,1\}\([^\"']*\)[\"']\{0,1\}[[:space:]]*$/\1/p" "$CONF" | tail -n1
+}
+
+cmd_get() {
+    local layout variant
+    layout="$(conf_value XKBLAYOUT)"
+    variant="$(conf_value XKBVARIANT)"
+    printf '%s' "${layout:-us}"
+    [[ -n "$variant" ]] && printf ' (%s)' "$variant"
+    printf '\n'
+}
+
+# Every layout and variant evdev.lst knows, one a line: layout, variant (empty for
+# the layout itself) and description, split by US (\037): not whitespace, so an
+# empty variant survives `read`.
+SEP=$'\037'
+catalogue() {
+    awk '
+        /^! / { section = $2; next }
+        section == "layout" && NF >= 2 {
+            code = $1; $1 = ""; sub(/^ +/, "")
+            printf "%s\037\037%s\n", code, $0
+        }
+        section == "variant" && NF >= 3 && $2 ~ /:$/ {
+            variant = $1; layout = $2; sub(/:$/, "", layout); $1 = ""; $2 = ""; sub(/^ +/, "")
+            printf "%s\037%s\037%s\n", layout, variant, $0
+        }
+    ' "$RULES_LST"
+}
+
+cmd_set() {
+    local code="${1:-}" variant="${2:-}"
+    if [[ ! "$code" =~ ^[a-z][a-z0-9_-]{0,15}$ || ! -f "$SYMBOLS/$code" ]]; then
+        echo "Unknown keyboard layout: ${code:-<none>}" >&2
+        exit 2
+    fi
+    if [[ -n "$variant" ]]; then
+        if [[ ! "$variant" =~ ^[A-Za-z0-9_-]{1,32}$ ]] || \
+           ! catalogue | awk -F'\037' -v l="$code" -v v="$variant" '$1 == l && $2 == v { found = 1 } END { exit !found }'; then
+            echo "Unknown variant of $code: $variant" >&2
+            exit 2
+        fi
+    fi
+    (( EUID == 0 )) || exec sudo -n "$0" set "$code" ${variant:+"$variant"}
+
+    local tmp
+    tmp="$(mktemp "${CONF}.XXXXXX")"
+    if [[ -f "$CONF" ]]; then
+        # Keep the model, options and anything else.
+        awk -v layout="$code" -v variant="$variant" '
+            /^[[:space:]]*XKBLAYOUT=/  { print "XKBLAYOUT=\"" layout "\""; seen_l = 1; next }
+            /^[[:space:]]*XKBVARIANT=/ { print "XKBVARIANT=\"" variant "\""; seen_v = 1; next }
+            { print }
+            END {
+                if (!seen_l) print "XKBLAYOUT=\"" layout "\""
+                if (!seen_v) print "XKBVARIANT=\"" variant "\""
+            }
+        ' "$CONF" > "$tmp"
+    else
+        cat > "$tmp" <<EOF
+# KEYBOARD CONFIGURATION FILE
+
+# Consult the keyboard(5) manual page.
+
+XKBMODEL="pc105"
+XKBLAYOUT="$code"
+XKBVARIANT="$variant"
+XKBOPTIONS=""
+
+BACKSPACE="guess"
+EOF
+    fi
+    chmod 644 "$tmp"
+    mv -f "$tmp" "$CONF"
+    echo "External keyboard layout: $(cmd_get)"
+}
+
+cmd_guided() {
+    if [[ ! -r "$RULES_LST" ]]; then
+        echo "No layout list ($RULES_LST): is xkb-data installed?" >&2
+        read -r -p "Press Enter to close. " _ || true
+        exit 1
+    fi
+    local all rows cols page
+    all="$(catalogue)"
+    read -r rows cols < <(stty size 2>/dev/null || echo "14 45")
+    page=$(( rows > 8 ? rows - 5 : 4 ))
+
+    echo "External keyboard: $(cmd_get)"
+    echo "Search a layout or variant by name, code"
+    echo "or word (german, fr, dvorak). Enter alone"
+    echo "lists every layout; q quits."
+
+    local query="" matches="" count=0 start=0 answer
+    read -r -p "Search: " query || exit 0
+    while true; do
+        [[ "$query" == q ]] && exit 0
+        if [[ -z "$query" ]]; then
+            # Layouts only: variants are what searching is for.
+            matches="$(awk -F"$SEP" '$2 == ""' <<<"$all")"
+        else
+            matches="$(awk -F"$SEP" -v q="${query,,}" \
+                'index(tolower($1 " " $2 " " $1 "(" $2 ") " $3), q)' <<<"$all")"
+        fi
+        count="$(grep -c . <<<"$matches" || true)"
+        start=0
+        if (( count == 0 )); then
+            read -r -p "Nothing matches \"$query\". Search: " query || exit 0
+            continue
+        fi
+
+        while true; do
+            local i=0 layout variant line
+            while IFS="$SEP" read -r layout variant line; do
+                i=$((i + 1))
+                (( i > start && i <= start + page )) || continue
+                printf '%3d %-14s %s\n' "$i" "$layout${variant:+($variant)}" "$line" | cut -c1-"$cols"
+            done <<<"$matches"
+            local more=""
+            (( start + page < count )) && more="n: more, "
+            read -r -p "Number, ${more}or search: " answer || exit 0
+            if [[ "$answer" == n && -n "$more" ]]; then
+                start=$(( start + page ))
+            elif [[ "$answer" =~ ^[0-9]+$ ]] && (( answer >= 1 && answer <= count )); then
+                IFS="$SEP" read -r layout variant line < <(sed -n "${answer}p" <<<"$matches")
+                echo
+                if "$0" set "$layout" ${variant:+"$variant"}; then
+                    echo "$line"
+                    echo "czctl uses it now; terminals, apps and"
+                    echo "the HDMI desktop when they next start."
+                fi
+                read -r -p "Press Enter to close. " _ || true
+                exit 0
+            else
+                query="$answer"
+                break
+            fi
+        done
+    done
+}
+
+case "${1:-get}" in
+    get)    cmd_get ;;
+    set)    cmd_set "${2:-}" "${3:-}" ;;
+    guided) cmd_guided ;;
+    -h|--help|help)
+        sed -n '2,10p' "$0" | sed 's/^# \{0,1\}//'
+        ;;
+    *)
+        sed -n '2,10p' "$0" | sed 's/^# \{0,1\}//' >&2
+        exit 1
+        ;;
+esac

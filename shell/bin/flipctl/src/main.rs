@@ -8154,6 +8154,7 @@ fn panel(
                     | demo::Act::Audio
                     | demo::Act::UsbGadget
                     | demo::Act::HdmiMode
+                    | demo::Act::KbdLayout
                     | demo::Act::DesktopVnc
                     | demo::Act::DesktopWs
                     | demo::Act::DesktopLayout
@@ -8244,6 +8245,7 @@ fn panel(
                         demo::Act::Audio => flipper_ui::audio::step_volume(right),
                         demo::Act::UsbGadget => flipper_ui::leds::cz::step_usb_gadget(right),
                         demo::Act::HdmiMode => flipper_ui::leds::cz::step_hdmi_mode(right),
+                        demo::Act::KbdLayout => flipper_ui::leds::cz::step_kbd_layout(right),
                         demo::Act::DesktopVnc => {
                             if let Some(next) = flipper_ui::desktop::step_vnc(right) {
                                 cz.last_vnc_shown = next;
@@ -8288,7 +8290,12 @@ fn panel(
                         demo::apply_menu(&screen, stack.last().unwrap().0, &net_now);
                     }
                 }
-                (true, FlipperKey::Ok) | (true, FlipperKey::Run) if is_step => {
+                // Enter on the layout row's `More...` opens the picker, below.
+                (true, FlipperKey::Ok) | (true, FlipperKey::Run)
+                    if is_step
+                        && !(matches!(row.act, demo::Act::KbdLayout)
+                            && flipper_ui::leds::cz::kbd_on_more()) =>
+                {
                     let moved = match row.act {
                         demo::Act::Theme => {
                             let next = flipper_ui::theme_choice::step_and_save(true);
@@ -8308,6 +8315,7 @@ fn panel(
                         demo::Act::Audio => flipper_ui::audio::toggle_mute(),
                         demo::Act::UsbGadget => flipper_ui::leds::cz::step_usb_gadget(true),
                         demo::Act::HdmiMode => flipper_ui::leds::cz::step_hdmi_mode(true),
+                        demo::Act::KbdLayout => flipper_ui::leds::cz::step_kbd_layout(true),
                         demo::Act::DesktopVnc => {
                             if let Some(next) = flipper_ui::desktop::step_vnc(true) {
                                 cz.last_vnc_shown = next;
@@ -9469,7 +9477,14 @@ fn panel(
                                 });
                             }
                         }
-                        demo::Act::FbApp { prog, args, .. } => {
+                        demo::Act::FbApp { .. } | demo::Act::KbdLayout => {
+                            let (prog, args) = match row.act {
+                                demo::Act::FbApp { prog, args, .. } => (prog, args),
+                                _ => {
+                                    flipper_ui::leds::cz::kbd_leave_more();
+                                    flipper_ui::leds::cz::KBD_PICKER
+                                }
+                            };
                             if row.label == "GPS (LoRa Cap)"
                                 && !flipper_ui::leds::cz::cap_uart_live()
                             {

@@ -9,6 +9,7 @@ Cmnd_Alias CZ_ADMIN_HELPERS = \
     /usr/bin/cz-desktop-deps, /usr/local/bin/cz-desktop-deps, \
     /usr/bin/cz-cap-uart, /usr/local/bin/cz-cap-uart, \
     /usr/bin/cz-ui-mode, /usr/local/bin/cz-ui-mode, \
+    /usr/bin/cz-keyboard-layout, /usr/local/bin/cz-keyboard-layout, \
     /usr/bin/cz-ota, /usr/local/bin/cz-ota, \
     /usr/bin/cz-jack-guard on *, /usr/bin/cz-jack-guard off *, /usr/bin/cz-jack-guard lease *, \
     /usr/local/bin/cz-jack-guard on *, /usr/local/bin/cz-jack-guard off *, /usr/local/bin/cz-jack-guard lease *, \
