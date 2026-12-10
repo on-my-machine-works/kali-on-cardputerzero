@@ -10,11 +10,18 @@
 //! (`src/nfc/st25r3916_driver.cpp`, MIT, (c) 2025 M5Stack Technology CO LTD),
 //! which is tuned to this antenna.
 //!
+//! It can also listen as an NFC-A card (target mode), as the Flipper's own
+//! firmware sets the chip up for it: the chip answers anticollision by
+//! itself from the passive-target memory (UID, ATQA, SAK), then hands each
+//! reader frame over (data and CRC, parity checked) and sends the answers
+//! it is given, with their own parity bits.
+//!
 //! Wiring: `/dev/spidev0.2` (SPI0, CS2 = GPIO22 by the `spi0-spidev2-gpio22`
 //! overlay), mode 1; IRQ on GPIO23 (active high while an unmasked interrupt is
 //! pending; reading the interrupt registers clears them).
 
 use std::io;
+use std::os::unix::io::RawFd;
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -33,6 +40,7 @@ const REG_ISO14443A: u8 = 0x05;
 const REG_PASSIVE_TARGET: u8 = 0x08;
 const REG_AUX: u8 = 0x0A;
 const REG_RX_CONF1: u8 = 0x0B;
+const REG_MASK_RX_TIMER: u8 = 0x0F;
 const REG_NRT1: u8 = 0x10;
 const REG_TIMER_EMV: u8 = 0x12;
 const REG_IRQ_MASK_MAIN: u8 = 0x16;
@@ -51,12 +59,16 @@ const REGB_EMD_SUPPRESSION: u8 = 0x05;
 const REGB_FIELD_ON_GT: u8 = 0x15; // (space A 0x15 is PPON2)
 const REGB_CORR_CONF1: u8 = 0x0C;
 const REGB_RES_AM_MOD: u8 = 0x2A;
+const REGB_AUX_MOD: u8 = 0x28;
 const REGB_OVERSHOOT1: u8 = 0x30;
 
 const CMD_SET_DEFAULT: u8 = 0xC1;
 const CMD_STOP_ALL: u8 = 0xC2;
 const CMD_TRANSMIT_WITHOUT_CRC: u8 = 0xC5;
 const CMD_INITIAL_FIELD_ON: u8 = 0xC8;
+const CMD_GOTO_SENSE: u8 = 0xCD;
+const CMD_GOTO_SLEEP: u8 = 0xCE;
+const CMD_UNMASK_RECEIVE_DATA: u8 = 0xD1;
 const CMD_RESET_RX_GAIN: u8 = 0xD5;
 const CMD_ADJUST_REGULATORS: u8 = 0xD6;
 const CMD_CLEAR_FIFO: u8 = 0xDB;
@@ -65,6 +77,7 @@ const CMD_TEST_ACCESS: u8 = 0xFC;
 const OP_READ: u8 = 0x40;
 const OP_FIFO_LOAD: u8 = 0x80;
 const OP_FIFO_READ: u8 = 0x9F;
+const OP_PT_A_LOAD: u8 = 0xA0;
 
 const OP_EN: u8 = 0x80;
 const OP_RX_EN: u8 = 0x40;
@@ -72,6 +85,16 @@ const OP_TX_EN: u8 = 0x08;
 const OP_WU: u8 = 0x04;
 const OP_EN_FD_MASK: u8 = 0x03;
 const OP_EN_FD_CA: u8 = 0x01;
+const OP_EN_FD_AUTO: u8 = 0x03;
+const MODE_TARGET_A: u8 = 0x88; // target, NFC-A (om0)
+// fdel 5 (the firmware's), no AP2P, no 212/424 kbit/s; bit 0: no automatic
+// anticollision (set once active, as the firmware does)
+const PT_LISTEN: u8 = 0x5C;
+const PT_D_106_AC_A: u8 = 0x01;
+const AUX_NFC_ID_MASK: u8 = 0x30;
+const AUX_NFC_ID_7: u8 = 0x10;
+const AUX_MOD_LM: u8 = 0x30; // load modulation: external (LM pin) and the drivers
+const AUX_DISPLAY_EFD_O: u8 = 0x40;
 const ISO14443A_NO_TX_PAR: u8 = 0x80;
 const ISO14443A_NO_RX_PAR: u8 = 0x40;
 const AUX_NO_CRC_RX: u8 = 0x80;
@@ -83,6 +106,10 @@ const TIMER_NRT_EMV: u8 = 0x02;
 // interrupts, as one word: main << 24 | timer << 16 | error << 8 | target
 pub const I_OSC: u32 = 0x8000_0000;
 pub const I_RXE: u32 = 0x1000_0000;
+pub const I_EON: u32 = 0x0010_0000;
+pub const I_EOF: u32 = 0x0008_0000;
+pub const I_WU_A: u32 = 0x0000_0001;
+pub const I_WU_A_X: u32 = 0x0000_0002; // (from SLEEP, by a WUPA)
 pub const I_NRE: u32 = 0x0040_0000;
 pub const I_CAC: u32 = 0x0004_0000;
 pub const I_CAT: u32 = 0x0002_0000;
@@ -106,6 +133,7 @@ pub struct St25 {
     pending: u32,
     pub identity: u8,
     field: bool,
+    listening: bool,
 }
 
 /// No-response timer: (value, slow step) for a wait of `us`.
@@ -152,6 +180,7 @@ impl St25 {
             pending: 0,
             identity: 0,
             field: false,
+            listening: false,
         };
         for _ in 0..5 {
             c.identity = c.rd(REG_IC_IDENTITY);
@@ -197,6 +226,12 @@ impl St25 {
 
     fn wr_b(&self, reg: u8, v: u8) {
         self.xfer(&mut [CMD_SPACE_B, reg & 0x3F, v]);
+    }
+
+    fn rd_b(&self, reg: u8) -> u8 {
+        let mut b = [CMD_SPACE_B, OP_READ | (reg & 0x3F), 0];
+        self.xfer(&mut b);
+        b[2]
     }
 
     fn cmd(&self, c: u8) {
@@ -300,6 +335,7 @@ impl St25 {
         self.cmd(CMD_RESET_RX_GAIN);
         self.clear_irqs();
         self.field = false;
+        self.listening = false;
         Ok(())
     }
 
@@ -393,6 +429,126 @@ impl St25 {
         let bits = if last_bits == 0 { bytes * 8 } else { (bytes - 1) * 8 + last_bits };
         self.last.fetch_us = t2.elapsed().as_micros() as u64;
         Some((rd, bits))
+    }
+}
+
+/// Listening as an NFC-A card.
+impl St25 {
+    pub fn listening(&self) -> bool {
+        self.listening
+    }
+
+    /// The IRQ line's fd, to wait on with others (readable: an edge).
+    pub fn irq_fd(&self) -> Option<RawFd> {
+        self.irq.as_ref().map(|l| l.fd())
+    }
+
+    /// The interrupts since the last call (read: cleared), the line's
+    /// edges taken.
+    pub fn take_irqs(&mut self) -> u32 {
+        if let Some(l) = self.irq.as_mut() {
+            drain_events(l, 0);
+        }
+        let v = self.pending | self.read_irqs();
+        self.pending = 0;
+        v
+    }
+
+    /// Read the interrupts but keep them for `take_irqs`.
+    pub fn peek_irqs(&mut self) -> u32 {
+        self.pending |= self.read_irqs();
+        self.pending
+    }
+
+    /// Target mode as the firmware's ISO14443A listener sets it up (field
+    /// off, field detection automatic, its receiver settings); then
+    /// `listen_load` and `listen_goto`. True if a reader's field is there.
+    pub fn listen_start(&mut self) -> bool {
+        self.cmd(CMD_STOP_ALL);
+        self.field = false;
+        self.wr(REG_OP_CONTROL, OP_EN | OP_RX_EN | OP_EN_FD_AUTO);
+        self.wr(REG_MODE, MODE_TARGET_A);
+        self.wr(REG_BIT_RATE, 0x00);
+        self.wr(REG_ISO14443A, 0x00);
+        self.wr(REG_PASSIVE_TARGET, PT_LISTEN);
+        self.wr(REG_PT_MOD, 0x0F); // least resistance when modulating
+        let aux_mod = self.rd_b(REGB_AUX_MOD);
+        self.wr_b(REGB_AUX_MOD, aux_mod | AUX_MOD_LM);
+        self.wr(REG_MASK_RX_TIMER, 0x02);
+        self.modify(REG_AUX, 0, AUX_NO_CRC_RX);
+        self.wr_n(REG_RX_CONF1, &[0x08, 0x2D, 0x00, 0x00]);
+        self.xfer(&mut [CMD_SPACE_B, REGB_CORR_CONF1, 0x51, 0x00]);
+        // interrupts: RXE; EON, EOF; CRC, PAR, ERR1, ERR2; WU_A, WU_A_X
+        self.wr_n(REG_IRQ_MASK_MAIN, &[!0x10, !0x18, !0xF0, !0x03]);
+        self.clear_irqs();
+        self.listening = true;
+        self.rd(REG_AUX_DISPLAY) & AUX_DISPLAY_EFD_O != 0
+    }
+
+    /// The card the chip answers anticollision as: the UID's length, and
+    /// the passive-target memory (UID, ATQA, SAK per cascade level).
+    pub fn listen_load(&mut self, id7: bool, pt: &[u8; 15]) {
+        self.modify(REG_AUX, if id7 { AUX_NFC_ID_7 } else { 0 }, AUX_NFC_ID_MASK);
+        let mut b = [0u8; 16];
+        b[0] = OP_PT_A_LOAD;
+        b[1..].copy_from_slice(pt);
+        self.xfer(&mut b);
+    }
+
+    /// The card to SENSE (IDLE: answers REQA and WUPA) or SLEEP (HALT:
+    /// WUPA only), anticollision automatic again.
+    pub fn listen_goto(&mut self, sleep: bool) {
+        self.wr(REG_ISO14443A, 0x00);
+        self.modify(REG_AUX, 0, AUX_NO_CRC_RX);
+        self.modify(REG_PASSIVE_TARGET, 0, PT_D_106_AC_A);
+        self.cmd(CMD_STOP_ALL);
+        self.cmd(if sleep { CMD_GOTO_SLEEP } else { CMD_GOTO_SENSE });
+    }
+
+    /// Selected (WU_A): every frame now goes to the FIFO, and answers go
+    /// out with the parity bits given.
+    pub fn listen_active(&mut self) {
+        self.modify(REG_PASSIVE_TARGET, PT_D_106_AC_A, 0);
+        self.wr(REG_ISO14443A, ISO14443A_NO_TX_PAR);
+        self.modify(REG_AUX, AUX_NO_CRC_RX, 0);
+    }
+
+    /// The reader's frame in the FIFO: (bytes, CRC included; bits).
+    pub fn listen_rx(&mut self) -> Option<(Vec<u8>, usize)> {
+        let mut st = [0u8; 2];
+        self.rd_n(REG_FIFO_STATUS1, &mut st);
+        let bytes = st[0] as usize | ((st[1] as usize & 0xC0) << 2);
+        let last_bits = ((st[1] >> 1) & 7) as usize;
+        if bytes == 0 {
+            return None;
+        }
+        let mut rd = vec![0u8; bytes + 1];
+        rd[0] = OP_FIFO_READ;
+        self.xfer(&mut rd);
+        rd.remove(0);
+        let bits = if last_bits == 0 { bytes * 8 } else { (bytes - 1) * 8 + last_bits };
+        Some((rd, bits))
+    }
+
+    /// An answer as bits on the air (`air`: each full byte followed by its
+    /// parity bit, the CRC in it).
+    pub fn listen_tx(&mut self, air: &[u8], nbits: usize) {
+        if nbits == 0 || nbits > 512 * 8 || air.len() < nbits.div_ceil(8) {
+            return;
+        }
+        self.cmd(CMD_CLEAR_FIFO);
+        let mut load = Vec::with_capacity(nbits.div_ceil(8) + 1);
+        load.push(OP_FIFO_LOAD);
+        load.extend_from_slice(&air[..nbits.div_ceil(8)]);
+        self.xfer(&mut load);
+        let num = ((nbits / 8) as u16) << 3 | (nbits % 8) as u16;
+        self.wr_n(REG_NUM_TX1, &num.to_be_bytes());
+        self.cmd(CMD_TRANSMIT_WITHOUT_CRC);
+    }
+
+    /// No answer: on to the reader's next frame.
+    pub fn listen_unmask_rx(&mut self) {
+        self.cmd(CMD_UNMASK_RECEIVE_DATA);
     }
 }
 

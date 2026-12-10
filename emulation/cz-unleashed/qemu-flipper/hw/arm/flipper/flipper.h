@@ -243,6 +243,11 @@ struct St25r3916State {
     QEMUTimer *irq_kick;         /* the IRQ pin's edge again (see the .c) */
     QEMUTimer *link_stop_late;   /* a real chip's answer that takes long */
     bool irq_pin;                /* what the pin is (not in transparent mode) */
+    char *listen_line;           /* the last "listen" said on the link */
+    char *rd_defer;              /* a link reader's frame, held for the gap */
+    int64_t rd_tx_end;           /* when the last answer to it ended */
+    int64_t rd_txe_read;         /* ... when the firmware read its TXE */
+    bool rd_txe_unread;          /* ... not yet */
     int stage;                   /* what the timer ends: TX, RX start/end */
     uint8_t tx[NFC_AIR_MAX], rx[NFC_AIR_MAX];   /* frames on the air */
     int ntx, nrx;                /* their lengths in bits */

@@ -10,7 +10,17 @@
 //! real field is switched on at the first frame (the firmware also turns it on
 //! for the technologies the link does not carry), and off at once.
 //!
-//! While the engine is frozen or the Cap has no power, the field stays off.
+//! When the firmware emulates a card, the model says so (`listen a
+//! sense|sleep 4|7 PT`: the passive-target memory it loaded, `listen off`):
+//! the real chip then listens as that card, answers anticollision by itself
+//! as the Flipper's own chip does, and is a reader on the link for the
+//! firmware (`reader on`, `reader activate`, `reader send NBITS DATA`, then
+//! `reader answer ...` sent back out on the air, or `reader silence`;
+//! `reader off`). How fast the firmware answers decides which real readers
+//! accept the card: phones wait long, some readers only a few ms.
+//!
+//! While the engine is frozen or the Cap has no power, the field stays off
+//! and nothing answers a reader.
 
 use std::fs;
 use std::io::{self, Read, Write};
@@ -20,7 +30,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use crate::cap;
-use crate::st25::St25;
+use crate::st25::{St25, I_EOF, I_EON, I_RXE, I_WU_A, I_WU_A_X};
 use crate::subghz::{engine_state, quitting};
 
 const CHECK_MS: u64 = 250;
@@ -165,6 +175,58 @@ fn write_status(s: &str) {
     }
 }
 
+/// What the firmware listens as (`listen a sense|sleep 4|7 PT`).
+#[derive(Clone, Debug, PartialEq)]
+pub struct Listen {
+    pub sleep: bool,
+    pub id7: bool,
+    pub pt: [u8; 15],
+}
+
+pub fn parse_listen(line: &str) -> Option<Listen> {
+    let mut it = line.strip_prefix("listen a ")?.split_ascii_whitespace();
+    let sleep = match it.next()? {
+        "sense" => false,
+        "sleep" => true,
+        _ => return None,
+    };
+    let id7 = match it.next()? {
+        "4" => false,
+        "7" => true,
+        _ => return None,
+    };
+    let pt: [u8; 15] = unhex(it.next()?)?.try_into().ok()?;
+    Some(Listen { sleep, id7, pt })
+}
+
+/// `reader answer NBITS DATA [PARITY]` -> (data, bits, parity)
+pub fn parse_answer(line: &str) -> Option<(Vec<u8>, usize, Vec<u8>)> {
+    let mut it = line.strip_prefix("reader answer ")?.split_ascii_whitespace();
+    let nbits: usize = it.next()?.parse().ok()?;
+    let data = unhex(it.next()?)?;
+    let par = it.next().and_then(unhex).unwrap_or_default();
+    if nbits == 0 || data.len() < nbits.div_ceil(8) {
+        return None;
+    }
+    Some((data, nbits, par))
+}
+
+/// The firmware's answer to a real reader's frame: the emulator gives
+/// silence after 250 ms of machine time; this is the host's limit.
+const REPLY_MS: u64 = 1_000;
+/// While listening, the interrupts are also read this often (a lost edge).
+const LISTEN_POLL_MS: u64 = 100;
+
+#[derive(Default)]
+struct ReaderStats {
+    frames: u32,
+    shown: Vec<String>,
+    answered: u32,
+    late: u32,
+    sum_us: u64,
+    max_us: u64,
+}
+
 /// One field session of the firmware as a reader: where its frames' time went.
 #[derive(Default)]
 struct PollStats {
@@ -207,10 +269,19 @@ impl PollStats {
 
 struct NfcBridge {
     sock: UnixStream,
+    inbuf: Vec<u8>,
+    closed: bool,
     chip: Option<St25>,
     next_open: Instant,
     frozen: bool,
     answered: u64,
+    /// the firmware listens as this card (the chip follows unless frozen)
+    listen: Option<Listen>,
+    /// a real reader's field is on ("reader on" said)
+    reader: bool,
+    /// it selected the card ("reader activate" said)
+    active: bool,
+    stats: ReaderStats,
     polls: PollStats,
     /// ISO14443-4 is on (RATS answered): its frame waiting time, µs
     iso_dep_us: u64,
@@ -257,6 +328,9 @@ impl NfcBridge {
         if p.mode != "a" || self.frozen {
             return "silence\n".into();
         }
+        if self.chip.as_ref().is_some_and(|c| c.listening()) {
+            self.listen_stop(); // (a reader again, with no "listen off")
+        }
         let wait = wait_us(&p, self.iso_dep_us);
         let Some(chip) = self.chip() else {
             return "silence\n".into();
@@ -300,6 +374,205 @@ impl NfcBridge {
         }
     }
 
+    // ------------------------------------------------- the firmware listens
+
+    /// Load the card the firmware listens as into the real chip, and send it
+    /// to SENSE or SLEEP as the firmware did.
+    fn listen_apply(&mut self) {
+        let Some(l) = self.listen.clone() else {
+            return;
+        };
+        if self.frozen {
+            return;
+        }
+        let Some(chip) = self.chip() else {
+            return;
+        };
+        let field = !chip.listening() && chip.listen_start();
+        chip.listen_load(l.id7, &l.pt);
+        chip.listen_goto(l.sleep);
+        self.active = false;
+        if field && !self.reader {
+            self.reader_on();
+        }
+        write_status(if self.reader { "READER" } else { "LISTEN" });
+    }
+
+    /// The chip back to a reader's set-up; a real reader's session ends.
+    fn listen_stop(&mut self) {
+        self.reader_off();
+        if let Some(c) = self.chip.as_mut() {
+            if c.listening() {
+                if let Err(e) = c.init() {
+                    eprintln!("cz-cap: ST25R3916: {e}");
+                    self.chip = None;
+                    return;
+                }
+                write_status("IDLE");
+            }
+        }
+    }
+
+    fn reader_on(&mut self) {
+        self.reader = true;
+        self.stats = ReaderStats::default();
+        self.send("reader on\n");
+        write_status("READER");
+    }
+
+    fn reader_off(&mut self) {
+        self.active = false;
+        if !self.reader {
+            return;
+        }
+        self.reader = false;
+        self.send("reader off\n");
+        let st = &self.stats;
+        for f in &st.shown {
+            eprintln!("cz-cap: NFC reader frame {f}");
+        }
+        if st.frames > 0 {
+            eprintln!(
+                "cz-cap: NFC reader gone: {} frames, {} answered, {} too late; firmware answers avg {:.1} ms, max {:.1} ms",
+                st.frames,
+                st.answered,
+                st.late,
+                st.sum_us as f64 / st.frames as f64 / 1000.0,
+                st.max_us as f64 / 1000.0
+            );
+        }
+        if self.listen.is_some() && !self.frozen {
+            write_status("LISTEN");
+        }
+    }
+
+    /// What the chip's interrupts say: a reader's field, its selection of
+    /// the card, its frames, its field gone.
+    fn on_chip(&mut self) {
+        for _ in 0..8 {
+            let Some(c) = self.chip.as_mut().filter(|c| c.listening()) else {
+                return;
+            };
+            let irqs = c.take_irqs();
+            if irqs == 0 {
+                return;
+            }
+            if irqs & I_EON != 0 && !self.reader {
+                self.reader_on();
+            }
+            if irqs & (I_WU_A | I_WU_A_X) != 0 {
+                if !self.reader {
+                    self.reader_on();
+                }
+                if let Some(c) = self.chip.as_mut() {
+                    c.listen_active();
+                }
+                self.active = true;
+                self.send("reader activate\n");
+            }
+            if irqs & I_RXE != 0 && irqs & I_EOF == 0 && self.active {
+                self.exchange();
+            }
+            if irqs & I_EOF != 0 {
+                self.reader_off();
+            }
+        }
+    }
+
+    /// A frame from the real reader to the firmware, and its answer back.
+    fn exchange(&mut self) {
+        let Some((data, nbits)) = self.chip.as_mut().and_then(|c| c.listen_rx()) else {
+            if let Some(c) = self.chip.as_mut() {
+                c.listen_unmask_rx();
+            }
+            return;
+        };
+        let t0 = Instant::now();
+        self.send(&format!("reader send {nbits} {}\n", hex(&data[..nbits.div_ceil(8)])));
+        let reply = self.await_reply(Duration::from_millis(REPLY_MS));
+        let us = t0.elapsed().as_micros() as u64;
+        if self.stats.shown.len() < 6 {
+            // the session's first frames go to the log with the bridge's summary
+            let what = match reply.as_deref() {
+                Some(r) => r.strip_prefix("reader ").unwrap_or(r).to_string(),
+                None => "nothing".into(),
+            };
+            self.stats.shown.push(format!("{} {} -> {what} ({:.1} ms)", nbits, hex(&data), us as f64 / 1000.0));
+        }
+        self.stats.frames += 1;
+        self.stats.sum_us += us;
+        self.stats.max_us = self.stats.max_us.max(us);
+        if !self.active {
+            return; // (the firmware sent the card to SENSE or SLEEP, or the field went)
+        }
+        let Some(c) = self.chip.as_mut().filter(|c| c.listening()) else {
+            return;
+        };
+        match reply.as_deref().and_then(parse_answer) {
+            Some((d, n, p)) => {
+                if c.peek_irqs() & (I_RXE | I_EOF) != 0 {
+                    self.stats.late += 1; // a newer frame already, or no field
+                    return;
+                }
+                let (air, an) = air_join(&d, n, &p);
+                c.listen_tx(&air, an);
+                self.stats.answered += 1;
+            }
+            None => c.listen_unmask_rx(),
+        }
+    }
+
+    // ------------------------------------------------------------ the link
+
+    /// Read what the link has; false when it closed.
+    fn read_sock(&mut self) -> io::Result<bool> {
+        let mut chunk = [0u8; 4096];
+        let n = self.sock.read(&mut chunk)?;
+        if n == 0 {
+            self.closed = true;
+            return Ok(false);
+        }
+        self.inbuf.extend_from_slice(&chunk[..n]);
+        Ok(true)
+    }
+
+    fn next_line(&mut self) -> Option<String> {
+        let i = self.inbuf.iter().position(|&b| b == b'\n')?;
+        let line: Vec<u8> = self.inbuf.drain(..=i).collect();
+        Some(String::from_utf8_lossy(&line).trim_end().to_string())
+    }
+
+    /// Wait for "reader answer" or "reader silence"; other lines are
+    /// handled meanwhile (a "listen" the firmware sends first).
+    fn await_reply(&mut self, timeout: Duration) -> Option<String> {
+        let end = Instant::now() + timeout;
+        loop {
+            while let Some(l) = self.next_line() {
+                if l.starts_with("reader answer") || l.starts_with("reader silence") {
+                    return Some(l);
+                }
+                if l.starts_with("reader error") {
+                    eprintln!("cz-cap: NFC link: {l}");
+                    return None;
+                }
+                self.line(&l);
+            }
+            let left = end.saturating_duration_since(Instant::now());
+            if left.is_zero() || self.closed {
+                return None;
+            }
+            let mut p = libc::pollfd {
+                fd: self.sock.as_raw_fd(),
+                events: libc::POLLIN,
+                revents: 0,
+            };
+            let ms = left.as_millis().clamp(1, i32::MAX as u128) as i32;
+            if unsafe { libc::poll(&mut p, 1, ms) } > 0 && self.read_sock().is_err() {
+                self.closed = true;
+            }
+        }
+    }
+
     fn line(&mut self, text: &str) {
         if let Some(p) = parse_poll(text) {
             let reply = self.poll(p);
@@ -308,11 +581,20 @@ impl NfcBridge {
             std::mem::take(&mut self.polls).log();
             self.iso_dep_us = 0;
             self.field_off();
-            if self.chip.is_some() {
+            if self.chip.as_ref().is_some_and(|c| !c.listening()) {
                 write_status("IDLE");
             }
+        } else if let Some(l) = parse_listen(text) {
+            self.listen = Some(l);
+            self.listen_apply();
+        } else if text == "listen off" {
+            self.listen = None;
+            self.listen_stop();
+        } else if text.starts_with("reader error") {
+            eprintln!("cz-cap: NFC link: {text}");
         }
-        // ("field on": the first frame turns it on)
+        // ("field on": the first frame turns it on; "reader field ...",
+        // "reader target ...": what was asked; an answer too late: dropped)
     }
 
     /// False: the engine is gone.
@@ -325,46 +607,65 @@ impl NfcBridge {
         if stopped && !self.frozen {
             self.frozen = true;
             self.field_off();
+            self.listen_stop(); // (no card for a reader while nothing answers)
             write_status("PAUSED");
         } else if !stopped && self.frozen {
             self.frozen = false;
             write_status(if self.chip.is_some() { "IDLE" } else { "" });
+            self.listen_apply();
         }
         if self.chip.is_some() && cap::usb_device_mode() {
             eprintln!("cz-cap: the Cap lost power (NFC)");
             self.chip = None;
+            self.reader = false;
+            self.active = false;
             write_status("USB");
         }
         true
     }
 
     fn session(&mut self, engine_pid: i32) -> io::Result<bool> {
-        self.send("hello cz-cap st25r3916 1\n");
-        let mut inbuf: Vec<u8> = Vec::with_capacity(4096);
-        let mut chunk = [0u8; 4096];
+        self.send("hello cz-cap st25r3916 2\n");
         let mut next_check = Instant::now();
+        let mut next_irq_read = Instant::now();
         while !quitting() {
-            let ms = next_check.saturating_duration_since(Instant::now()).as_millis() as i32;
-            let mut p = libc::pollfd {
-                fd: self.sock.as_raw_fd(),
-                events: libc::POLLIN,
-                revents: 0,
-            };
-            let rc = unsafe { libc::poll(&mut p, 1, ms.max(1)) };
+            let listening = self.chip.as_ref().is_some_and(|c| c.listening());
+            let irq_fd = if listening { self.chip.as_ref().and_then(|c| c.irq_fd()) } else { None };
+            let mut wake = next_check;
+            if listening {
+                wake = wake.min(next_irq_read);
+            }
+            let ms = wake.saturating_duration_since(Instant::now()).as_millis() as i32;
+            let mut fds = [
+                libc::pollfd {
+                    fd: self.sock.as_raw_fd(),
+                    events: libc::POLLIN,
+                    revents: 0,
+                },
+                libc::pollfd {
+                    fd: irq_fd.unwrap_or(-1),
+                    events: libc::POLLIN,
+                    revents: 0,
+                },
+            ];
+            let rc = unsafe { libc::poll(fds.as_mut_ptr(), 2, ms.max(1)) };
             if rc < 0 && io::Error::last_os_error().kind() != io::ErrorKind::Interrupted {
                 return Err(io::Error::last_os_error());
             }
-            if p.revents & (libc::POLLIN | libc::POLLHUP | libc::POLLERR) != 0 {
-                let n = self.sock.read(&mut chunk)?;
-                if n == 0 {
+            if fds[0].revents & (libc::POLLIN | libc::POLLHUP | libc::POLLERR) != 0 {
+                if !self.read_sock()? {
                     return Ok(true);
                 }
-                inbuf.extend_from_slice(&chunk[..n]);
-                while let Some(i) = inbuf.iter().position(|&b| b == b'\n') {
-                    let line: Vec<u8> = inbuf.drain(..=i).collect();
-                    let text = String::from_utf8_lossy(&line);
-                    self.line(text.trim_end());
+                while let Some(l) = self.next_line() {
+                    self.line(&l);
                 }
+            }
+            if listening && (fds[1].revents & libc::POLLIN != 0 || Instant::now() >= next_irq_read) {
+                next_irq_read = Instant::now() + Duration::from_millis(LISTEN_POLL_MS);
+                self.on_chip();
+            }
+            if self.closed {
+                return Ok(true);
             }
             if Instant::now() >= next_check {
                 next_check = Instant::now() + Duration::from_millis(CHECK_MS);
@@ -393,10 +694,16 @@ pub fn run(engine_pid: i32) {
         let _ = sock.set_write_timeout(Some(Duration::from_millis(250)));
         let mut b = NfcBridge {
             sock,
+            inbuf: Vec::with_capacity(4096),
+            closed: false,
             chip: chip.take(),
             next_open: Instant::now(),
             frozen: false,
             answered: 0,
+            listen: None,
+            reader: false,
+            active: false,
+            stats: ReaderStats::default(),
             polls: PollStats::default(),
             iso_dep_us: 0,
         };
@@ -408,6 +715,8 @@ pub fn run(engine_pid: i32) {
             }
         };
         b.field_off();
+        b.reader = false; // (no one to tell)
+        b.listen_stop();
         chip = b.chip.take();
         if !again {
             break;
@@ -586,5 +895,19 @@ mod tests {
         assert_eq!(crc_a(&[0x30, 0x00]), [0x02, 0xA8]);
         // SEL CL1 93 20: parity 1 then 0
         assert_eq!(odd_parity(&[0x93, 0x20]), vec![0b01]);
+    }
+
+    #[test]
+    fn parses_listen_and_answers() {
+        let l = parse_listen("listen a sense 7 04C7D763D32A810000004400040000").unwrap();
+        assert!(!l.sleep && l.id7);
+        assert_eq!((l.pt[0], l.pt[10], l.pt[11], l.pt[12]), (0x04, 0x44, 0x00, 0x04));
+        assert!(parse_listen("listen a sleep 4 000000000000000000000000000000").unwrap().sleep);
+        assert!(parse_listen("listen a sense 7 0000").is_none());
+        assert!(parse_listen("listen off").is_none());
+        let (d, n, p) = parse_answer("reader answer 80 0004040201001103019E E100").unwrap();
+        assert_eq!((d.len(), n, p), (10, 80, vec![0xE1, 0x00]));
+        // a 4-bit ACK: no parity at all
+        assert_eq!(parse_answer("reader answer 4 0A ").unwrap(), (vec![0x0A], 4, vec![]));
     }
 }

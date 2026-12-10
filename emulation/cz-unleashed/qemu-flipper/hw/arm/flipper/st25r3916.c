@@ -60,7 +60,11 @@
  * coming (its clock stands still at once all the same).
  * Each poll also says how long the firmware's no-response
  * timer would wait ("nrt=" µs, 0: not set), so that a bridge that is a real
- * ST25R3916 waits as long for the real card.
+ * ST25R3916 waits as long for the real card.  And a bridge whose real chip
+ * listens for the firmware hears when it listens, and as which NFC-A card
+ * ("listen a sense|sleep 4|7 PT", or "listen off": see st25_listen_report);
+ * it is then a reader on the link, and the Flipper's answer to it goes out
+ * as soon as the firmware transmits it.
  *
  * Copyright (c) 2026, Kara Zajac
  * SPDX-License-Identifier: BSD-3-Clause
@@ -70,6 +74,7 @@
 #include "qemu/main-loop.h"
 #include "qemu/error-report.h"
 #include "qapi/error.h"
+#include "hw/core/cpu.h"
 #include "hw/core/irq.h"
 #include "hw/core/qdev-properties.h"
 #include "hw/core/qdev-properties-system.h"
@@ -493,6 +498,45 @@ static void st25_field_changed(St25r3916State *s)
     }
 }
 
+static void hex_put(GString *out, const uint8_t *b, int n);
+
+/*
+ * CardputerZero: the firmware listens as an NFC-A card (target mode, om
+ * ISO14443A, the oscillator on): "listen a STATE ID PT" with STATE sense or
+ * sleep (GOTO_SENSE, or GOTO_SLEEP after a HLTA), ID the UID's length (4 or
+ * 7, AUX.nfc_id) and PT the 15 bytes of passive-target memory (UID, ATQA,
+ * SAK per cascade level) the chip answers anticollision from.  A real
+ * ST25R3916 loaded with them does that part itself, as this one does for a
+ * reader on the link.  "listen off" when it stops.  Said when it changes,
+ * and again at each GOTO (force), which the bridge's chip must follow.
+ */
+static void st25_listen_report(St25r3916State *s, bool force)
+{
+    bool on = (s->rega[REG_MODE] & MODE_TARG) &&
+              MODE_OM(s->rega[REG_MODE]) == OM_ISO14443A &&
+              (s->rega[REG_OP_CONTROL] & OP_EN);
+    g_autoptr(GString) line = g_string_new(NULL);
+
+    if (!on) {
+        if (s->listen_line) {
+            g_free(s->listen_line);
+            s->listen_line = NULL;
+            flipper_link_send(&s->lk, "listen off\n");
+        }
+        return;
+    }
+    g_string_printf(line, "listen a %s %d ", s->pt_sleep ? "sleep" : "sense",
+                    (s->rega[REG_AUX] & 0x30) ? 7 : 4);
+    hex_put(line, s->pt_mem, 15);
+    g_string_append_c(line, '\n');
+    if (!force && !g_strcmp0(line->str, s->listen_line)) {
+        return;
+    }
+    g_free(s->listen_line);
+    s->listen_line = g_strdup(line->str);
+    flipper_link_send(&s->lk, "%s", line->str);
+}
+
 static void st25_fifo_clear(St25r3916State *s)
 {
     s->fifo_len = s->fifo_rd = 0;
@@ -628,6 +672,8 @@ static void st25_tx_end(St25r3916State *s, int64_t now)
     s->nrx = 0;
     if (s->rega[REG_MODE] & MODE_TARG) {
         s->stage = STAGE_IDLE;          /* the virtual reader has it already */
+        s->rd_tx_end = now;
+        s->rd_txe_unread = true;
         return;
     }
     if (s->card && s->field_on && (s->rega[REG_OP_CONTROL] & OP_RX_EN)) {
@@ -874,6 +920,9 @@ static void st25_link_opened(void *opaque, bool open)
         s->link_late = false;
         flipper_link_send(&s->lk, "hello flipperemu nfc 1\nfield %s\n",
                           s->field_on ? "on" : "off");
+        g_free(s->listen_line);         /* (news to this one) */
+        s->listen_line = NULL;
+        st25_listen_report(s, false);
     } else {
         st25_link_rd_end(s);            /* a reader on it: gone with it */
         if (s->stage == STAGE_LINK) {
@@ -885,6 +934,7 @@ static void st25_link_opened(void *opaque, bool open)
 }
 
 static void st25_rd_answer(St25r3916State *s);
+static bool st25_rd_on_link(St25r3916State *s);
 
 /* TRANSMIT_*: build the frame on the air, end it after its own duration */
 static void st25_transmit(St25r3916State *s, uint8_t cmd)
@@ -957,6 +1007,10 @@ static uint8_t st25_read_reg(St25r3916State *s, uint8_t a, bool b)
     if (a >= REG_IRQ_MAIN && a < REG_IRQ_MAIN + 4) {
         uint8_t v = s->irq_status[a - REG_IRQ_MAIN];
 
+        if (a == REG_IRQ_MAIN && (v & 0x08) && s->rd_txe_unread) {
+            s->rd_txe_unread = false;   /* (I_TXE: a link reader's turn) */
+            s->rd_txe_read = qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL);
+        }
         s->irq_status[a - REG_IRQ_MAIN] = 0;    /* read clears */
         if (s->irq_pin) {
             timer_mod(s->irq_kick, qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL) +
@@ -1002,10 +1056,22 @@ static void st25_write_reg(St25r3916State *s, uint8_t a, bool b, uint8_t v)
             st25_raise(s, I_OSC);       /* oscillator stable */
         }
         st25_field_changed(s);
+        st25_listen_report(s, false);
         return;
     }
     }
     s->rega[a & 0x3F] = v;
+    if (a == REG_MODE) {
+        st25_listen_report(s, false);
+    }
+}
+
+/* the firmware will not answer the link reader's frame: say so now */
+static void st25_link_rd_no_answer(St25r3916State *s)
+{
+    if (st25_rd_on_link(s) && s->rd_waiting && !s->tm) {
+        timer_mod(s->rd_timer, qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL));
+    }
 }
 
 static void st25_direct(St25r3916State *s, uint8_t cmd)
@@ -1015,6 +1081,7 @@ static void st25_direct(St25r3916State *s, uint8_t cmd)
         st25_defaults(s);
         st25_field_changed(s);
         st25_update_irq(s);
+        st25_listen_report(s, false);
         break;
     case 0xC2:                          /* STOP: all activity, and the FIFO */
         st25_stop(s);
@@ -1029,6 +1096,11 @@ static void st25_direct(St25r3916State *s, uint8_t cmd)
         break;
     case 0xCD:                          /* GOTO_SENSE */
         s->pt_sleep = false;
+        st25_listen_report(s, true);
+        st25_link_rd_no_answer(s);
+        break;
+    case 0xD1:                          /* UNMASK_RECEIVE_DATA: on to the next */
+        st25_link_rd_no_answer(s);
         break;
     case 0xDC:                          /* TRANSPARENT_MODE, till selected */
         s->tm = true;
@@ -1038,6 +1110,8 @@ static void st25_direct(St25r3916State *s, uint8_t cmd)
         break;
     case 0xCE:                          /* GOTO_SLEEP (after HLTA) */
         s->pt_sleep = true;
+        st25_listen_report(s, true);
+        st25_link_rd_no_answer(s);
         break;
     case 0xE8:                          /* STOP_NRT */
         if (s->stage == STAGE_NRT) {
@@ -1084,6 +1158,8 @@ static void st25_ext_field(St25r3916State *s, bool session, bool standing)
                                          * has no second and third send of
                                          * its own before it hears "silence" */
 #define RD_GAP_NS    (1 * SCALE_MS)     /* an answer to the next command */
+#define RD_LINK_GAP_NS (50 * SCALE_US)  /* a link reader's frame: looks */
+#define RD_LINK_TXE_NS (5 * SCALE_MS)   /* ... for a TXE read, a CPU asleep */
 #define RD_LATE_NS   (5 * SCALE_MS)     /* an answer that has begun: wait on, */
 #define RD_LATE_MAX  40                 /* ... so often at most */
 #define RD_TRIES     3                  /* sends of one command, at most */
@@ -1147,6 +1223,12 @@ static void st25_rd_answer(St25r3916State *s)
     }
     st25_rd_recorded(s, true);
     s->rd_waiting = false;
+    if (st25_rd_on_link(s) && !s->tm) {
+        /* a real reader waits on the far side of the link: it hears the
+         * answer now, the machine's time for its bits does not help it */
+        timer_mod(s->rd_timer, qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL));
+        return;
+    }
     timer_mod(s->rd_timer, qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL) +
                            (int64_t)(s->ntx + 2) * BIT_NS + RD_GAP_NS);
 }
@@ -1548,6 +1630,8 @@ static void st25_link_rd_end(St25r3916State *s)
     timer_del(s->rd_timer);
     s->rd_waiting = false;
     s->rd_ans_bits = -1;
+    g_free(s->rd_defer);
+    s->rd_defer = NULL;
     g_free(s->rd_prog);
     s->rd_prog = NULL;
     st25_ext_field(s, false, s->ext_field);
@@ -1558,6 +1642,13 @@ static void st25_link_rd_timer(St25r3916State *s)
 {
     g_autoptr(GString) line = g_string_new(NULL);
 
+    if (s->rd_defer) {                  /* a frame held for the gap */
+        g_autofree char *held = s->rd_defer;
+
+        s->rd_defer = NULL;
+        st25_link_reader(s, held);
+        return;
+    }
     if (s->rd_waiting || s->rd_ans_bits <= 0) {
         st25_rd_recorded(s, false);
         s->rd_waiting = false;
@@ -1615,7 +1706,7 @@ static void st25_link_reader(St25r3916State *s, char *line)
         flipper_link_send(&s->lk, "reader error no field: reader on\n");
         return;
     }
-    if (s->rd_waiting || s->rd_ans_bits >= 0) {
+    if (s->rd_waiting || s->rd_ans_bits >= 0 || s->rd_defer) {
         flipper_link_send(&s->lk, "reader error an answer is due\n");
         return;
     }
@@ -1668,6 +1759,34 @@ static void st25_link_reader(St25r3916State *s, char *line)
     if (!g_str_has_prefix(line, "send ")) {
         flipper_link_send(&s->lk, "reader error on, off, activate or send\n");
         return;
+    }
+    if (listening && !s->tm) {
+        /*
+         * The answer went to the link at once (st25_rd_answer), while its
+         * bits still go out on the machine's time, and the firmware reads
+         * every interrupt as it waits for that TXE: a frame received meanwhile
+         * would be lost, which a real reader cannot do (it hears the whole
+         * answer first).  So the frame waits until the firmware has read
+         * the TXE and has gone back to waiting: the CPU sleeps (however
+         * slowly the host runs it).  At most RD_LINK_TXE_NS for each.
+         */
+        int64_t now = qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL);
+        CPUState *cpu = first_cpu;
+        bool asleep = cpu && qatomic_read(&cpu->halted) && !cpu_has_work(cpu);
+        int64_t at = now;
+
+        if (s->stage == STAGE_TX || s->rd_txe_unread) {
+            if (now < s->rd_tx_end + RD_LINK_TXE_NS || s->stage == STAGE_TX) {
+                at = now + RD_LINK_GAP_NS;          /* (look again) */
+            }
+        } else if (!asleep && now < s->rd_txe_read + RD_LINK_TXE_NS) {
+            at = now + RD_LINK_GAP_NS;
+        }
+        if (now < at) {
+            s->rd_defer = g_strdup(line);
+            timer_mod(s->rd_timer, at);
+            return;
+        }
     }
     nbits = strtol(line + 5, &end, 10);
     if (end == line + 5 || nbits <= 0 || nbits > (long)sizeof(data) * 8) {
@@ -2036,6 +2155,9 @@ static uint32_t st25_transfer(SSIPeripheral *dev, uint32_t val)
                 ret = s->pt_mem[s->pt_pos];
             } else {
                 s->pt_mem[s->pt_pos] = b;
+                if (s->pt_pos == 14) {
+                    st25_listen_report(s, false);   /* the NFC-A part's end */
+                }
             }
             s->pt_pos++;
         }
@@ -2270,6 +2392,8 @@ static int st25_post_load(void *opaque, int version_id)
     St25r3916State *s = opaque;
 
     s->irq_pin = false;                 /* (the next look at the pin arms it) */
+    g_free(s->listen_line);             /* (said again when it changes) */
+    s->listen_line = NULL;
 
     if (s->card_str_len) {
         s->card_str[s->card_str_len - 1] = '\0';
@@ -2386,6 +2510,7 @@ static void st25_reset_exit(Object *obj, ResetType type)
 
     st25_field_changed(s);
     st25_update_irq(s);
+    st25_listen_report(s, false);
 }
 
 static void st25_class_init(ObjectClass *klass, const void *data)
