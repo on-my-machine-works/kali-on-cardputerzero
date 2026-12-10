@@ -1260,10 +1260,7 @@ fn read_frames(mut grab: Grab, frames: Arc<Frames>) {
                 // until the app has drawn once; after that anything goes out, because
                 // an app is allowed to draw black.
                 if !drew_yet {
-                    let pixels = crate::pixel::from_bytes(&next);
-                    let first = pixels.first().copied().unwrap_or(crate::pixel::Gray8(0));
-                    let uniform = pixels.iter().all(|&p| p == first);
-                    if first.0 == 0 || (uniform && held_back < 25) {
+                    if not_drawn_yet(crate::pixel::from_bytes(&next), held_back) {
                         held_back += 1;
                         continue;
                     }
@@ -1318,6 +1315,20 @@ fn read_frames(mut grab: Grab, frames: Arc<Frames>) {
             }
         }
     }
+}
+
+/// Whether a just-started app's frame is still the compositor's empty output rather
+/// than anything the app drew. That output is one colour: black, or the app's ground
+/// for the moment before its content lands, which is let through after 25 frames.
+///
+/// Only a frame of one colour counts. A frame that merely starts with a black pixel
+/// is a picture: the OG Flipper and Mono themes draw the app bar black, so every
+/// hosted app's top-left pixel is black, and holding those back kept the app off the
+/// panel until it was given up for having drawn nothing.
+fn not_drawn_yet(pixels: &[crate::pixel::Gray8], held_back: u32) -> bool {
+    let first = pixels.first().copied().unwrap_or(crate::pixel::Gray8(0));
+    let uniform = pixels.iter().all(|&p| p == first);
+    uniform && (first.0 == 0 || held_back < 25)
 }
 
 /// The panel's own speaker, by name.
@@ -1539,8 +1550,26 @@ fn fit_turn(turn: Rotate) -> Option<bool> {
 
 #[cfg(test)]
 mod tests {
-    use super::fit_turn;
+    use super::{fit_turn, not_drawn_yet};
+    use crate::pixel::Gray8;
     use crate::Rotate;
+
+    /// An app whose theme draws a black app bar has drawn: issue #8, where the OG
+    /// Flipper and Mono themes kept every hosted app off the panel.
+    #[test]
+    fn a_frame_starting_black_is_drawn_unless_it_is_all_black() {
+        let orange = Gray8(0xfc10);
+        let mut frame = vec![orange; 320 * 170];
+        frame[..320 * 16].fill(Gray8(0));
+        assert!(!not_drawn_yet(&frame, 0));
+
+        // The empty output is held back however long the app takes.
+        assert!(not_drawn_yet(&vec![Gray8(0); 320 * 170], 0));
+        assert!(not_drawn_yet(&vec![Gray8(0); 320 * 170], 1000));
+        // One colour that is not black is its ground, let through after a while.
+        assert!(not_drawn_yet(&vec![orange; 320 * 170], 0));
+        assert!(!not_drawn_yet(&vec![orange; 320 * 170], 25));
+    }
 
     /// The fit has to turn when the app asked for a turn.
     ///
