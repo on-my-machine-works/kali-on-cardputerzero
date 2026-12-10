@@ -1344,6 +1344,7 @@ dependencies = [
  "flipper-tokens",
  "libc",
  "png 0.17.16",
+ "xkbcommon-dl",
 ]
 
 [[package]]

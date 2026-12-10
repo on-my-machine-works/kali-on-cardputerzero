@@ -55,6 +55,7 @@ pub mod uinput;
 pub mod watch;
 pub mod wifi;
 pub mod xdg;
+pub mod xkb;
 #[cfg(feature = "wayland")]
 pub mod wl;
 #[cfg(feature = "wayland")]

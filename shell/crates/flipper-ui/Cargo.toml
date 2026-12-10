@@ -36,6 +36,7 @@ wayland-client = { version = "0.31", optional = true }
 wayland-protocols = { version = "0.32", features = ["client"], optional = true }
 wayland-protocols-wlr = { version = "0.3", features = ["client"], optional = true }
 wayland-protocols-misc = { version = "0.3", features = ["client"], optional = true }
+xkbcommon-dl = "0.4"
 
 [dependencies.i-slint-common]
 version = "=1.17.1"
