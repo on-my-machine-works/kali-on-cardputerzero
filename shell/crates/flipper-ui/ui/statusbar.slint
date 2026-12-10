@@ -167,13 +167,23 @@ export component StatusBar inherits Rectangle {
         background: root.bat_tone;
     }
 
-    // Three-tone bolt, flush with the glyph's top-left. Not colorized: dark stays
-    // dark and light stays light so the battery shows through around it.
+    // The bolt, flush with the glyph's top-left: an edge in the bar's ground that
+    // cuts it out of the charge level, filled in the bar's ink, so it is the bar's
+    // own two colours in every theme.
     if root.has_battery && root.charging: Image {
         x: root.battery_x;
         y: root.top - 1px;
         width: 16px;
         height: 9px;
-        source: @image-url("../assets/icons/charging_status_bar.png");
+        source: @image-url("../assets/icons/charging_status_bar_edge.png");
+        colorize: root.ground;
+    }
+    if root.has_battery && root.charging: Image {
+        x: root.battery_x;
+        y: root.top - 1px;
+        width: 16px;
+        height: 9px;
+        source: @image-url("../assets/icons/charging_status_bar_fill.png");
+        colorize: root.ink;
     }
 }

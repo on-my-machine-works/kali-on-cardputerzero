@@ -10,7 +10,9 @@ and black elsewhere.
 
 `charging_status_bar` is the exception: the prototype draws it with
 `drawSpriteLiteral`, keeping each pixel's own value and treating grey 63 as
-transparent, so it becomes a real greyscale RGBA image and is not colorized.
+transparent, so it becomes a real greyscale RGBA image. The shell splits that into
+`charging_status_bar_edge.png` and `_fill.png`, colorized with the bar's ground and
+ink, so the bolt follows the theme.
 
 Usage: js-sprite-to-png.py <icons.js|sprites.js> <outdir> <name> [name...]
        js-sprite-to-png.py --literal <file> <outdir> <name>
