@@ -2512,6 +2512,8 @@ use cz::desktop_hud::desktop_input_hud_rows;
 use cz::desktop_hud::run_desktop_input;
 #[cfg(all(feature = "device", feature = "slint"))]
 use cz::fb_handoff::{run_fb_app, PanelOut};
+#[cfg(all(feature = "device", feature = "slint"))]
+use cz::lock::{LockKey, TAB_LOCK_HOLD};
 
 /// An app running as a client of the host compositor.
 ///
@@ -4690,24 +4692,16 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
     let mut pending_remote: Vec<flipper_ui::KeyEvent> = Vec::new();
     #[cfg(feature = "remote")]
     let mut pending_remote_raw: Vec<flipper_ui::remote::RawKeyEvent> = Vec::new();
-    const TAB_LOCK_HOLD: Duration = Duration::from_millis(1200);
-    const LOCK_BANNER_SECS: u64 = 3;
     let mut last_activity = Instant::now();
     if !bench && flipper_ui::leds::cz::wake_backlight() {
         eprintln!("display        restored LCD backlight on startup");
     }
-    let mut locked = false;
-    let mut want_lock_now = false;
-    let mut lock_wait_tab_release = false;
-    // Whether the Tab being held on the lock screen is the Web KVM's.
-    let mut lock_tab_remote = false;
-    let mut lock_awake_until: Option<Instant> = None;
+    let mut lock = cz::lock::Lock::default();
+    // What the lock banner covers, put back by the unlock: the app in front and the
+    // dialog.
     #[cfg(feature = "wayland")]
     let mut lock_prev_wl: Option<String> = None;
     let mut lock_prev_dialog: Option<Dialog> = None;
-    let mut tab_down_since: Option<Instant> = None;
-    let mut swallow_wake_keys: Vec<FlipperKey> = Vec::new();
-    let mut wake_grace_until: Option<Instant> = None;
     let keylog = std::env::var_os("FLIPCTL_KEYLOG").is_some();
     // The per-second cost probes. Off by default: they are how hosting was measured
     // and they are worth having, but a line a second for as long as an app is in
@@ -5466,55 +5460,25 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
         let any_input =
             phys_key_down || !pending_input.is_empty() || !pending_remote.is_empty() || has_raw;
 
-        let in_wake_grace = wake_grace_until.is_some_and(|u| Instant::now() < u);
-        if in_wake_grace && any_input {
+        if lock.in_wake_grace(Instant::now()) && any_input {
             last_activity = Instant::now();
-            // The device's keys are the input reader's to swallow, below: it sees every
-            // release. The list is for the Web KVM's, which the reader never sees.
-            // Both holding a device key left its release with the reader, and the list
-            // kept the key and ate its next press.
-            pending_input.clear();
-            for ev in pending_remote.drain(..) {
-                if ev.down {
-                    if !swallow_wake_keys.contains(&ev.key) {
-                        swallow_wake_keys.push(ev.key);
-                    }
-                } else if let Some(pos) = swallow_wake_keys.iter().position(|k| *k == ev.key) {
-                    swallow_wake_keys.swap_remove(pos);
-                }
-            }
+            lock.spend_on_wake(&mut pending_input, &mut pending_remote);
             #[cfg(feature = "remote")]
             pending_remote_raw.clear();
             if let Some(ev_src) = input.as_mut() {
                 ev_src.swallow_wake_and_clear();
             }
-            tab_down_since = None;
         } else if any_key_down {
             let woke_hw = !bench && flipper_ui::leds::cz::wake_backlight();
             if cz.lcd_asleep || woke_hw {
                 cz.lcd_asleep = false;
                 last_activity = Instant::now();
-                wake_grace_until = Some(Instant::now() + Duration::from_millis(140));
-                tab_down_since = None;
-                if locked {
-                    lock_awake_until = Some(Instant::now() + Duration::from_secs(4));
-                }
+                lock.woke(Instant::now());
                 #[cfg(feature = "wayland")]
                 if wl_front.is_some() {
                     wl_fresh = true;
                 }
-                // The device's keys are the input reader's to swallow, below; the Web
-                // KVM's are the list's.
-                pending_input.clear();
-                for ev in pending_remote.drain(..) {
-                    if ev.down {
-                        if !swallow_wake_keys.contains(&ev.key) {
-                            swallow_wake_keys.push(ev.key);
-                        }
-                    } else if let Some(pos) = swallow_wake_keys.iter().position(|k| *k == ev.key) {
-                        swallow_wake_keys.swap_remove(pos);
-                    }
-                }
+                lock.spend_on_wake(&mut pending_input, &mut pending_remote);
                 #[cfg(feature = "remote")]
                 pending_remote_raw.clear();
                 if let Some(ev_src) = input.as_mut() {
@@ -5526,30 +5490,18 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
             }
         }
 
-        if !swallow_wake_keys.is_empty() {
-            let mut drop_swallowed = |ev: &flipper_ui::KeyEvent| -> bool {
-                if let Some(pos) = swallow_wake_keys.iter().position(|k| *k == ev.key) {
-                    if !ev.down {
-                        swallow_wake_keys.swap_remove(pos);
-                    }
-                    return false;
-                }
-                true
-            };
-            pending_remote.retain(&mut drop_swallowed);
-        }
+        lock.drop_spent(&mut pending_remote);
 
-        if locked {
+        if lock.locked {
             if let Some(ev_src) = input.as_mut() {
                 while ev_src.poll_typed().is_some() {}
             }
-            // (key, down, from the Web KVM)
-            let mut lock_events: Vec<(Option<FlipperKey>, bool, bool)> = Vec::new();
+            let mut lock_events: Vec<LockKey> = Vec::new();
             for ev in pending_input.drain(..) {
-                lock_events.push((Some(ev.key), ev.down, false));
+                lock_events.push(LockKey { key: Some(ev.key), down: ev.down, remote: false });
             }
             for ev in pending_remote.drain(..) {
-                lock_events.push((Some(ev.key), ev.down, true));
+                lock_events.push(LockKey { key: Some(ev.key), down: ev.down, remote: true });
             }
             #[cfg(feature = "remote")]
             for raw in pending_remote_raw.drain(..) {
@@ -5560,65 +5512,10 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
                     }
                     _ => FlipperKey::from_evdev(raw.evdev),
                 };
-                lock_events.push((mapped, raw.down, true));
+                lock_events.push(LockKey { key: mapped, down: raw.down, remote: true });
             }
 
-            // The Web KVM's keys still held when it unlocks: their releases belong to
-            // nobody. The device's are the input reader's, which drains them.
-            let mut held_in_lock: Vec<FlipperKey> = Vec::new();
-            for &(mkey, down, remote) in &lock_events {
-                if let (Some(k), true) = (mkey, remote) {
-                    if down {
-                        if !held_in_lock.contains(&k) {
-                            held_in_lock.push(k);
-                        }
-                    } else {
-                        held_in_lock.retain(|&x| x != k);
-                    }
-                }
-            }
-
-            let mut do_unlock = false;
-            for (mkey, down, remote) in lock_events {
-                if lock_wait_tab_release {
-                    if mkey == Some(FlipperKey::AppSwitch) && !down {
-                        lock_wait_tab_release = false;
-                        tab_down_since = None;
-                    }
-                    continue;
-                }
-                if mkey == Some(FlipperKey::AppSwitch) {
-                    tab_down_since = if down { Some(Instant::now()) } else { None };
-                    lock_tab_remote = remote;
-                }
-                if down {
-                    let is_unlock_key = matches!(
-                        mkey,
-                        Some(FlipperKey::AppSwitch | FlipperKey::Ok | FlipperKey::Run)
-                    );
-                    if is_unlock_key {
-                        do_unlock = true;
-                        break;
-                    } else {
-                        lock_awake_until = Some(Instant::now() + Duration::from_secs(4));
-                    }
-                }
-            }
-            if !do_unlock
-                && !lock_wait_tab_release
-                && tab_down_since.is_some_and(|t| t.elapsed() >= TAB_LOCK_HOLD)
-            {
-                if lock_tab_remote && !held_in_lock.contains(&FlipperKey::AppSwitch) {
-                    held_in_lock.push(FlipperKey::AppSwitch);
-                }
-                do_unlock = true;
-            }
-
-            if do_unlock {
-                locked = false;
-                lock_wait_tab_release = false;
-                lock_awake_until = None;
-                tab_down_since = None;
+            if lock.feed(lock_events, Instant::now()) {
                 last_activity = Instant::now();
                 let _ = flipper_ui::leds::cz::wake_backlight();
                 cz.lcd_asleep = false;
@@ -5631,20 +5528,13 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
                         wl_drawn = false;
                     }
                 }
-                for k in held_in_lock {
-                    if !swallow_wake_keys.contains(&k) {
-                        swallow_wake_keys.push(k);
-                    }
-                }
                 if let Some(ev_src) = input.as_mut() {
                     ev_src.swallow_wake_and_clear();
                 }
                 press.cancel();
                 window.request_redraw();
                 eprintln!("lock           screen unlocked");
-            } else if !cz.lcd_asleep
-                && lock_awake_until.is_some_and(|until| Instant::now() >= until)
-            {
+            } else if !cz.lcd_asleep && lock.dark_due(Instant::now()) {
                 let _ = flipper_ui::leds::cz::sleep_backlight();
                 cz.lcd_asleep = true;
                 eprintln!("lock           backlight off");
@@ -5658,55 +5548,31 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
             // >= 1.2s `TAB` hold (locks screen + turns off backlight).
             let mut tap_switch_released = false;
             let sw_open = switcher.is_some();
-            let mut filter_tab = |ev: &flipper_ui::KeyEvent| -> bool {
-                if ev.key != FlipperKey::AppSwitch {
-                    return true;
-                }
-                if ev.down {
+            let tab_down_since = &mut lock.tab_down_since;
+            let mut tab_edge = |down: bool| -> bool {
+                if down {
                     if tab_down_since.is_none() {
-                        tab_down_since = Some(Instant::now());
+                        *tab_down_since = Some(Instant::now());
                     }
-                    sw_open
-                } else {
-                    if let Some(since) = tab_down_since.take() {
-                        if !sw_open && since.elapsed() < TAB_LOCK_HOLD {
-                            tap_switch_released = true;
-                        }
+                } else if let Some(since) = tab_down_since.take() {
+                    if !sw_open && since.elapsed() < TAB_LOCK_HOLD {
+                        tap_switch_released = true;
                     }
-                    sw_open
                 }
+                sw_open
             };
-            pending_input.retain(&mut filter_tab);
-            pending_remote.retain(&mut filter_tab);
+            pending_input.retain(|ev| ev.key != FlipperKey::AppSwitch || tab_edge(ev.down));
+            pending_remote.retain(|ev| ev.key != FlipperKey::AppSwitch || tab_edge(ev.down));
             #[cfg(feature = "remote")]
-            pending_remote_raw.retain(|raw| {
-                if raw.evdev != flipper_ui::key::code::KEY_TAB {
-                    return true;
-                }
-                if raw.down {
-                    if tab_down_since.is_none() {
-                        tab_down_since = Some(Instant::now());
-                    }
-                    sw_open
-                } else {
-                    if let Some(since) = tab_down_since.take() {
-                        if !sw_open && since.elapsed() < TAB_LOCK_HOLD {
-                            tap_switch_released = true;
-                        }
-                    }
-                    sw_open
-                }
-            });
+            pending_remote_raw
+                .retain(|raw| raw.evdev != flipper_ui::key::code::KEY_TAB || tab_edge(raw.down));
             if tap_switch_released {
                 pending_input.push(flipper_ui::KeyEvent { key: FlipperKey::AppSwitch, down: true });
             }
 
-            if want_lock_now || tab_down_since.is_some_and(|t| t.elapsed() >= TAB_LOCK_HOLD) {
-                let from_tab = tab_down_since.is_some();
-                want_lock_now = false;
-                locked = true;
-                lock_wait_tab_release = from_tab;
-                tab_down_since = None;
+            if lock.want_now || lock.tab_held(Instant::now()) {
+                let from_tab = lock.tab_down_since.is_some();
+                lock.lock(from_tab, Instant::now());
                 if switcher.is_some() {
                     switcher = None;
                     screen.set_screen(before_switcher);
@@ -5726,7 +5592,6 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
                     right: "Unlock",
                     act: DialogAct::None,
                 });
-                lock_awake_until = Some(Instant::now() + Duration::from_secs(LOCK_BANNER_SECS));
                 pending_input.clear();
                 pending_remote.clear();
                 #[cfg(feature = "remote")]
@@ -9547,7 +9412,7 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
                             window.request_redraw();
                         }
                         demo::Act::LockScreen => {
-                            want_lock_now = true;
+                            lock.want_now = true;
                         }
                         demo::Act::DesktopInput => {
                             stack.last_mut().unwrap().1 = selected;
@@ -10535,7 +10400,7 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
             || wifi_op.is_some()
             || !matches!(shop, Shop::Closed | Shop::Open(_) | Shop::Shut)
             || (screen.get_screen() == Screen::Wifi && !matches!(wifi_modal, wifi::Modal::None))
-            || tab_down_since.is_some()
+            || lock.tab_down_since.is_some()
             || auto;
         let cam_qr_live = screen.get_screen() == Screen::Wifi
             && matches!(&wifi_modal, wifi::Modal::ScanQr(s) if s.scanner.is_some());
@@ -10553,7 +10418,7 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
             || switcher.is_some()
             || live.is_some()
             || notice.is_some()
-            || lock_awake_until.is_some()
+            || lock.awake_until.is_some()
         {
             Duration::from_millis(50)
         } else {

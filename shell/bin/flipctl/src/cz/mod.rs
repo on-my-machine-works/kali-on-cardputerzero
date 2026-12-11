@@ -7,6 +7,8 @@ pub mod desktop_hud;
 pub mod direct_kbd;
 #[cfg(all(feature = "device", feature = "slint"))]
 pub mod fb_handoff;
+#[cfg(all(feature = "device", feature = "slint"))]
+pub mod lock;
 #[cfg(feature = "slint")]
 pub mod menus;
 #[cfg(feature = "slint")]
