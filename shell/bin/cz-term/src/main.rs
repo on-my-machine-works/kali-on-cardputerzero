@@ -379,8 +379,9 @@ impl App {
         let press = ev.value == 1;
         let mod_fn = self.mods.ctrl || self.mods.alt;
 
+        // Fn+U / Fn+I: czctl steps the backlight for these at all times, so they are
+        // only kept from the program here (stepping too moved it two steps a press).
         if code == key::BRIGHTNESSDOWN || code == key::BRIGHTNESSUP {
-            sys::step_backlight(code == key::BRIGHTNESSUP);
             return true;
         }
         if mod_fn && press && code == key::F10 {

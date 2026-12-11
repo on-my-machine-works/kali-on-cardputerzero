@@ -221,26 +221,6 @@ pub fn wake_backlight_if_off() -> bool {
     true
 }
 
-/// One step (a tenth) up or down, never fully off.
-pub fn step_backlight(up: bool) {
-    let Ok(entries) = std::fs::read_dir("/sys/class/backlight") else { return };
-    for e in entries.flatten() {
-        if e.file_name().to_string_lossy().starts_with('.') {
-            continue;
-        }
-        let dir = e.path();
-        let mx = read_long(&dir.join("max_brightness")).unwrap_or(-1);
-        let cur = read_long(&dir.join("brightness")).unwrap_or(-1);
-        if mx > 0 && cur >= 0 {
-            let step = (mx / 10).max(1);
-            let min_on = (mx / 20).max(1);
-            let next = (if up { cur + step } else { cur - step }).clamp(min_on, mx);
-            let _ = std::fs::write(dir.join("brightness"), format!("{next}\n"));
-            return;
-        }
-    }
-}
-
 /// Battery percent and whether any supply is charging.
 pub fn battery() -> (Option<u8>, bool) {
     let mut pct = None;
