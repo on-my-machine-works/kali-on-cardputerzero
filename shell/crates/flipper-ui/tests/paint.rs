@@ -58,10 +58,10 @@ fn selector_frame_has_a_drop_shadow_outside_its_bounds() {
     s.clear(Gray8::WHITE);
     s.selector_frame(0, 0, i32::from(w), i32::from(h), r, Corners::default(), None, INK);
 
-    for x in u16::from(r as u16)..w - r as u16 {
+    for x in (r as u16)..w - r as u16 {
         assert_eq!(s.get(x, h), INK, "shadow row missing at x={x}, y={h}");
     }
-    for y in u16::from(r as u16)..h - r as u16 {
+    for y in (r as u16)..h - r as u16 {
         assert_eq!(s.get(w, y), INK, "shadow column missing at x={w}, y={y}");
     }
     assert_eq!(s.get(w - 2, h - 1), INK, "bottom-right weight pixel");

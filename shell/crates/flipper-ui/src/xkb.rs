@@ -181,20 +181,19 @@ impl Keymap {
     /// characters come out as they are (`Ctrl+K` is `'\u{b}'`); keys that type nothing,
     /// and dead keys, are `None`.
     pub fn char_for(&self, code: u16) -> Option<char> {
-        let mut buf = [0 as c_char; 8];
+        let mut buf = [0u8; 8];
         let n = unsafe {
             (self.lib.xkb_state_key_get_utf8)(
                 self.state,
                 u32::from(code) + 8,
-                buf.as_mut_ptr(),
+                buf.as_mut_ptr().cast::<c_char>(),
                 buf.len(),
             )
         };
         if n <= 0 || n as usize >= buf.len() {
             return None;
         }
-        let bytes: Vec<u8> = buf[..n as usize].iter().map(|&b| b as u8).collect();
-        let s = std::str::from_utf8(&bytes).ok()?;
+        let s = std::str::from_utf8(&buf[..n as usize]).ok()?;
         let mut chars = s.chars();
         let ch = chars.next()?;
         chars.next().is_none().then_some(ch)

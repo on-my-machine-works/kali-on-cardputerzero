@@ -231,6 +231,9 @@ impl Surface {
     /// and one column right of itself plus two hand-placed pixels weighting the
     /// bottom-right. `border-radius` cannot express any of that, which is why
     /// this is built from primitives.
+    // Eight arguments, and each a property of the frame itself: a struct for them would
+    // be built at every call only to be taken apart again here.
+    #[allow(clippy::too_many_arguments)]
     pub fn selector_frame(
         &mut self,
         x: i32,

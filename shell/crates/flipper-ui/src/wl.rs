@@ -533,7 +533,7 @@ impl Grab {
         }
         frame.destroy();
 
-        self.to_panel(out);
+        self.fill_panel(out);
         Ok(true)
     }
 
@@ -571,7 +571,7 @@ impl Grab {
     /// second pass, expanded back to 32-bit for the dumb buffer and reduced again by
     /// the driver. The luma is the kernel's own, so a frame we grey and a frame
     /// `drm_fb_xrgb8888_to_gray8` greys agree.
-    fn to_panel(&mut self, out: &mut [u8]) {
+    fn fill_panel(&mut self, out: &mut [u8]) {
         let Some(shm) = self.shm.as_ref() else { return };
         let bgr = matches!(shm.format, wl_shm::Format::Xrgb8888 | wl_shm::Format::Argb8888);
         let src = unsafe { std::slice::from_raw_parts(shm.map, shm.len) };

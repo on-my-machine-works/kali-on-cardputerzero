@@ -269,7 +269,7 @@ fn pin_auth_gates_stream_and_input_blocks_csrf_and_unbinds_on_drop() {
     // 1. Unauthenticated `/` serves the PIN login gate, not the KVM canvas.
     let (status, body) = request(addr, &format!("GET / HTTP/1.1\r\nHost: {host}\r\n\r\n"));
     assert!(status.contains("200"), "login gate status: {status}");
-    let html = String::from_utf8_lossy(&page_slice(&body));
+    let html = String::from_utf8_lossy(page_slice(&body));
     assert!(html.contains("Web KVM Locked"), "should serve PIN login gate");
     assert!(!html.contains("<canvas id=\"panel\""), "must not leak KVM page before login");
 

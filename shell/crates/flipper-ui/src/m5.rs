@@ -760,7 +760,7 @@ pub fn write_cached_icon_14(src: &Path, dst: &Path) -> Option<()> {
     let raw = &buf[..info.buffer_size()];
 
     // Already a 14px-wide icon or animated strip: copy as-is.
-    if w == ICON_SIDE && h >= ICON_SIDE && h % ICON_SIDE == 0 {
+    if w == ICON_SIDE && h >= ICON_SIDE && h.is_multiple_of(ICON_SIDE) {
         if let Some(parent) = dst.parent() {
             let _ = fs::create_dir_all(parent);
         }

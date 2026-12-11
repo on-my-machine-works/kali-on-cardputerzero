@@ -895,6 +895,8 @@ pub mod cz {
     }
 }
 
+pub use cz::*;
+
 #[cfg(test)]
 mod tests {
     #[test]
@@ -967,5 +969,3 @@ mod tests {
         let _ = std::fs::remove_dir_all(&td);
     }
 }
-
-pub use cz::*;

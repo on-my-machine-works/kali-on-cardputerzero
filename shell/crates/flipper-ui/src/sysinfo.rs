@@ -297,10 +297,7 @@ pub fn battery() -> Battery {
         capacity: num("capacity").map(|v| v as i32),
         voltage: v,
         current: i,
-        power: micro("power_now").or_else(|| micro("power_avg")).or_else(|| match (v, i) {
-            (Some(v), Some(i)) => Some(v * i),
-            _ => None,
-        }),
+        power: micro("power_now").or_else(|| micro("power_avg")).or(v.zip(i).map(|(v, i)| v * i)),
         charge_now: micro("charge_now"),
         charge_full: micro("charge_full"),
         charge_design: micro("charge_full_design"),
@@ -518,7 +515,7 @@ fn ipv4_methods() -> Vec<(String, String)> {
     out
 }
 
-/// Addresses, gateways and resolvers for one interface, from
+/// The IPv4 gateway and the resolvers of one interface, from
 /// `nmcli -t device show <name>`.
 ///
 /// This has to come from NetworkManager rather than the system: on a
@@ -526,13 +523,12 @@ fn ipv4_methods() -> Vec<(String, String)> {
 /// the servers actually in use, so reading it reports the wrong DNS. NM knows the
 /// real ones per interface, which is why the prototype asks it.
 ///
-/// Returns (state, ipv4, ipv6, gateway4, dns). Addresses arrive with a prefix
-/// length attached and are stripped, as `stripCidr` does.
-fn nmcli_device(name: &str) -> Option<(String, Vec<String>, Vec<String>, String, Vec<String>)> {
+/// The gateway arrives with a prefix length attached and is stripped, as
+/// `stripCidr` does.
+fn nmcli_device(name: &str) -> Option<(String, Vec<String>)> {
     let text = output(&["nmcli", "-t", "device", "show", name])?;
-    let mut state = String::new();
-    let (mut v4, mut v6, mut dns) = (Vec::new(), Vec::new(), Vec::new());
     let mut gw4 = String::new();
+    let mut dns = Vec::new();
     for line in text.lines() {
         // A value may itself contain a colon (an IPv6 address does), so split once
         // and keep the rest.
@@ -543,17 +539,13 @@ fn nmcli_device(name: &str) -> Option<(String, Vec<String>, Vec<String>, String,
         if val.is_empty() {
             continue;
         }
-        let bare = || val.split('/').next().unwrap_or(val).to_string();
         match key {
-            "GENERAL.STATE" => state = val.to_string(),
-            "IP4.GATEWAY" => gw4 = bare(),
-            k if k.starts_with("IP4.ADDRESS") => v4.push(bare()),
-            k if k.starts_with("IP6.ADDRESS") => v6.push(bare()),
+            "IP4.GATEWAY" => gw4 = val.split('/').next().unwrap_or(val).to_string(),
             k if k.starts_with("IP4.DNS") || k.starts_with("IP6.DNS") => dns.push(val.to_string()),
             _ => {}
         }
     }
-    Some((state, v4, v6, gw4, dns))
+    Some((gw4, dns))
 }
 
 /// What only NetworkManager knows, kept for a while.
@@ -585,7 +577,7 @@ fn nm_facts() -> NmFacts {
     let methods = ipv4_methods();
     let mut facts = NmFacts::new();
     for name in eth_ifaces() {
-        let (_, _, _, gateway, dns) = nmcli_device(&name).unwrap_or_default();
+        let (gateway, dns) = nmcli_device(&name).unwrap_or_default();
         let method = methods
             .iter()
             .find(|(dev, _)| *dev == name)
@@ -870,7 +862,7 @@ fn dt_string(name: &str) -> String {
 /// `brcm,bcm2837` / Raspberry Pi CM0 RP3A0 SiP).
 fn soc() -> String {
     let compatible = dt_string("compatible");
-    let Some((vendor, part)) = compatible.split('\0').last().and_then(|c| c.split_once(',')) else {
+    let Some((vendor, part)) = compatible.split('\0').next_back().and_then(|c| c.split_once(',')) else {
         return String::new();
     };
     if vendor == "brcm" && part == "bcm2837" && dt_string("model").contains("Compute Module 0") {
@@ -1235,11 +1227,15 @@ pub fn sd_oem(id: u32) -> String {
 
 /// The family a capacity puts a card in: SDHC up to 32GB, SDXC up to 2TB.
 pub fn sd_kind(bytes: u64) -> &'static str {
-    match bytes {
-        0..=2_147_483_648 => "SD",
-        ..=34_359_738_368 => "SDHC",
-        ..=2_199_023_255_552 => "SDXC",
-        _ => "SDUC",
+    const GIB: u64 = 1 << 30;
+    if bytes <= 2 * GIB {
+        "SD"
+    } else if bytes <= 32 * GIB {
+        "SDHC"
+    } else if bytes <= 2048 * GIB {
+        "SDXC"
+    } else {
+        "SDUC"
     }
 }
 
@@ -1457,7 +1453,7 @@ pub fn sd_switch_of(status: &[u8; 64]) -> SdSwitch {
         // Bit 15 is set in every group and names no function.
         let supported = u16::from_be_bytes([status[14 - 2 * g], status[15 - 2 * g]]) & 0x7fff;
         let nibble = status[16 - (g - 1) / 2];
-        let selected = if g % 2 == 0 { nibble >> 4 } else { nibble & 0x0f } as usize;
+        let selected = if g.is_multiple_of(2) { nibble >> 4 } else { nibble & 0x0f } as usize;
         // A lone function is selected by having no other: no brackets for it.
         let choice = supported.count_ones() > 1;
         (0..15)
@@ -1882,7 +1878,7 @@ mod system_tests {
     /// a card rated C10 U3 V30 A2.
     #[test]
     fn an_sd_cards_ratings_come_from_its_status_register() {
-        let mut ssr = vec![0u8; 64];
+        let mut ssr = [0u8; 64];
         ssr[8] = 4;
         ssr[14] = 0x30;
         ssr[15] = 30;
@@ -1914,7 +1910,7 @@ mod system_tests {
     /// FULE.
     #[test]
     fn an_sd_cards_features_come_from_its_status_register() {
-        let mut ssr = vec![0u8; 64];
+        let mut ssr = [0u8; 64];
         ssr[10] = 0x10;
         ssr[14] = 0x09;
         ssr[22] = 0xfc;

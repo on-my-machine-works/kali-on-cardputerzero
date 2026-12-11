@@ -183,6 +183,8 @@ fn flush(w: &'static Writer) {
     }
 }
 
+pub use crate::cz_hw::cz;
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -217,5 +219,3 @@ mod tests {
         }
     }
 }
-
-pub use crate::cz_hw::cz;

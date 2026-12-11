@@ -1430,7 +1430,7 @@ mod tests {
     #[test]
     fn a_capture_packs_rgb565() {
         let (r, g, b) = (200u8, 100u8, 50u8);
-        let src: Vec<u8> = std::iter::repeat([b, g, r, 0]).take(4).flatten().collect();
+        let src: Vec<u8> = std::iter::repeat_n([b, g, r, 0], 4).flatten().collect();
         let mut dst = vec![Gray8(0); 4];
         scale_from_xrgb(&src, 8, true, 2, 2, &mut dst, 2, 2, AppScaleMode::Fill);
         let want = Gray8::from_rgb(r, g, b);

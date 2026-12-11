@@ -347,7 +347,7 @@ fn lirc_transmit(dev: &str, carrier_hz: u32, duty: u32, pulses: &[u32]) -> Resul
         .copied()
         .map(|d| d.clamp(1, LIRC_VAL_MASK))
         .collect();
-    if clean.len() % 2 == 0 {
+    if clean.len().is_multiple_of(2) {
         clean.pop();
     }
     if clean.is_empty() {
@@ -447,7 +447,7 @@ fn lirc_capture_raw(dev: &str, timeout: Duration) -> Result<Vec<u32>, String> {
             }
             match kind {
                 LIRC_MODE2_PULSE => {
-                    if pulses.len() % 2 == 0 {
+                    if pulses.len().is_multiple_of(2) {
                         pulses.push(dur);
                     } else if let Some(last) = pulses.last_mut() {
                         // Consecutive pulse -> merge
@@ -476,7 +476,7 @@ fn lirc_capture_raw(dev: &str, timeout: Duration) -> Result<Vec<u32>, String> {
         }
     }
 
-    if pulses.len() % 2 == 0 {
+    if pulses.len().is_multiple_of(2) {
         pulses.pop();
     }
     if pulses.len() < 5 {
@@ -547,7 +547,7 @@ pub(crate) fn parse_flipper_ir(text: &str) -> Vec<IrSignal> {
             continue;
         }
         if kind == "raw" && !raw_data.is_empty() {
-            if raw_data.len() % 2 == 0 {
+            if raw_data.len().is_multiple_of(2) {
                 raw_data.pop();
             }
             if !raw_data.is_empty() {

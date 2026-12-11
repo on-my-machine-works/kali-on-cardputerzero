@@ -20,11 +20,15 @@ struct BtDevice {
     uuids: usize,
 }
 
+/// A scan's result once it lands, shared with the thread running it: whether the
+/// adapter is powered, and the devices it found.
+type ScanResult = Arc<Mutex<Option<(bool, Vec<BtDevice>)>>>;
+
 pub struct BtArsenal {
     powered: bool,
     scanning: Arc<Mutex<bool>>,
     devices: Vec<BtDevice>,
-    found: Arc<Mutex<Option<(bool, Vec<BtDevice>)>>>,
+    found: ScanResult,
     detail: Option<usize>,
     note: String,
 }

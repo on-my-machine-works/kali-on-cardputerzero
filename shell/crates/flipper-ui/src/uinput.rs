@@ -436,7 +436,7 @@ mod tests {
     fn maps_every_flipper_key_to_valid_cardputer_evdev() {
         for k in FlipperKey::ALL {
             let ev = fb_evdev_for_flipper(k);
-            assert!(ev >= 1 && ev <= MAX_KEYCODE, "invalid keycode {ev} for {k:?}");
+            assert!((1..=MAX_KEYCODE).contains(&ev), "invalid keycode {ev} for {k:?}");
         }
         assert_eq!(fb_evdev_for_flipper(FlipperKey::Back), code::KEY_ESC);
         assert_eq!(fb_evdev_for_flipper(FlipperKey::Ok), code::KEY_ENTER);

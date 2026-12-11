@@ -57,17 +57,17 @@ fn main() -> ExitCode {
 
     let result = if has("--panel") || has("--headless") || has("--wayland") {
         let frames = value("--frames").and_then(|v| v.parse::<u64>().ok());
-        panel(
-            value("--kms-device").as_deref(),
-            frames,
-            has("--auto") || has("--bench"),
-            has("--bench"),
-            value("--remote"),
-            value("--assets"),
-            has("--headless"),
-            value("--peer"),
-            has("--wayland"),
-        )
+        panel(PanelArgs {
+            kms_device: value("--kms-device"),
+            max_frames: frames,
+            auto: has("--auto") || has("--bench"),
+            bench: has("--bench"),
+            remote: value("--remote"),
+            assets: value("--assets"),
+            headless: has("--headless"),
+            peer: value("--peer"),
+            wayland: has("--wayland"),
+        })
     } else if let Some(path) = value("--png") {
         png(
             &path,
@@ -503,8 +503,8 @@ mod detail {
         Disk(Watch<Disks>),
         Battery(Watch<Battery>),
         /// Not a poller: ModemManager says when something changes. See `mm`.
-        Modem(ModemScreen),
-        Update(UpdateScreen),
+        Modem(Box<ModemScreen>),
+        Update(Box<UpdateScreen>),
         Revisions(sysinfo::Install),
     }
 
@@ -1157,7 +1157,7 @@ mod detail {
     impl Live {
         /// The 5G Modem app for the modem in port `key`, on its main page.
         pub fn modem(key: String) -> Self {
-            Live::Modem(ModemScreen {
+            Live::Modem(Box::new(ModemScreen {
                 key,
                 page: flipper_ui::modem::Page::Main,
                 selected: 0,
@@ -1169,7 +1169,7 @@ mod detail {
                 antennas: Default::default(),
                 switching: Default::default(),
                 last_physdev: Default::default(),
-            })
+            }))
         }
 
         /// The row the cursor is on, for a page that has one, or -1.
@@ -1241,7 +1241,7 @@ mod detail {
                     flipper_ui::desktop::probe_live,
                 )),
                 Detail::Modem => Live::modem(super::demo::modem_key(&[], 0)),
-                Detail::Update => Live::Update(UpdateScreen::open()),
+                Detail::Update => Live::Update(Box::new(UpdateScreen::open())),
                 Detail::Revisions => Live::Revisions(sysinfo::install()),
             }
         }
@@ -2458,9 +2458,6 @@ fn launch_card(
     screen.set_screen(Screen::Menu);
 }
 
-/// This decides both what gets photographed and where the switcher's focus starts,
-/// and those two have to agree or the stack lies about what you were doing.
-#[cfg(feature = "slint")]
 /// The card name for one of our own screens, when that is where the user is.
 #[cfg(feature = "slint")]
 fn open_screen(
@@ -2488,6 +2485,9 @@ fn open_screen(
 /// An app whose question is on screen first, then one of our tracked screens. The
 /// apps themselves are hosted, and the one in front is known where the sessions
 /// are.
+///
+/// This decides both what gets photographed and where the switcher's focus starts,
+/// and those two have to agree or the stack lies about what you were doing.
 #[cfg(feature = "slint")]
 fn front_card(pending: Option<&str>, screen_card: Option<&'static str>) -> Option<String> {
     if let Some(name) = pending {
@@ -2798,14 +2798,6 @@ fn start_hosted(
         }
     }
 }
-
-/// The size a hosted app draws at, and what its output is made.
-///
-/// The panel's own shape unless the app asks for one. A portrait app asks for nothing
-/// and gets the panel transposed: its page is 144 across and 256 down, read with the
-/// device turned, so the output is that shape and the capture is turned onto the glass.
-/// An app that names a size gets exactly that, rotation or not -- it has said what it
-/// draws and is taken at its word.
 
 /// Where the portrait bar sits in flipctl's own scene, in panel coordinates.
 ///
@@ -3514,7 +3506,19 @@ fn apply_idle(
     scroll
 }
 
-/// Copy a status reading into the screen's properties.
+/// What the Wi-Fi modal shows this frame besides its rows.
+#[cfg(feature = "slint")]
+struct WifiModalState<'a> {
+    /// The spinner's frame.
+    spin: i32,
+    /// A message over the modal, or empty.
+    toast: &'a str,
+    /// An nmcli write is out.
+    busy: bool,
+    /// The row flashing under a press, or -1.
+    pressed: i32,
+}
+
 /// Hand the Wi-Fi page, and whichever modal is over it, to the window.
 ///
 /// Every modal is sized around its own content, so this is where the measuring
@@ -3527,12 +3531,10 @@ fn apply_wifi(
     selected: i32,
     modal: &wifi::Modal,
     live: Option<&wifi::Live>,
-    spin: i32,
-    toast: &str,
-    busy: bool,
-    pressed: i32,
+    state: WifiModalState<'_>,
 ) {
     use flipper_ui::theme::metric as m;
+    let WifiModalState { spin, toast, busy, pressed } = state;
 
     let page = wifi::page_rows(net);
     screen.set_wifi_rows(wifi::row_model(&page));
@@ -4015,18 +4017,16 @@ fn png(
     Err(std::io::Error::other("rebuild with --features slint"))
 }
 
+/// A dialog as it was last handed to the screen: its lines and its two buttons.
 #[cfg(all(feature = "device", feature = "slint"))]
-fn panel(
-    kms_device: Option<&str>,
-    max_frames: Option<u64>,
-    auto: bool,
-    bench: bool,
-    remote: Option<String>,
-    #[cfg_attr(not(feature = "remote"), allow(unused_variables))] assets: Option<String>,
-    headless: bool,
-    #[cfg_attr(not(feature = "remote"), allow(unused_variables))] peer: Option<String>,
-    wayland: bool,
-) -> std::io::Result<()> {
+type DialogShown = (Vec<String>, &'static str, &'static str);
+
+#[cfg(all(feature = "device", feature = "slint"))]
+fn panel(args: PanelArgs) -> std::io::Result<()> {
+    #[cfg_attr(not(feature = "remote"), allow(unused_variables))]
+    let PanelArgs { kms_device, max_frames, auto, bench, remote, assets, headless, peer, wayland } =
+        args;
+    let kms_device = kms_device.as_deref();
     use std::time::{Duration, Instant};
 
     use flipper_ui::evdev::EvdevSource;
@@ -4050,7 +4050,7 @@ fn panel(
         {
             let sink = flipper_ui::wl_sink::WlSink::new(PANEL_W, PANEL_H)?;
             eprintln!("surface        {PANEL_W}x{PANEL_H} on the compositor");
-            Some(PanelOut::Wl(sink))
+            Some(PanelOut::Wl(Box::new(sink)))
         }
         #[cfg(not(feature = "wayland"))]
         return Err(std::io::Error::other("rebuild with --features wayland"));
@@ -4075,7 +4075,7 @@ fn panel(
                         "panel reports {w}x{h}, this build is compiled for {PANEL_W}x{PANEL_H}"
                     )));
                 }
-                Some(PanelOut::Kms(sink))
+                Some(PanelOut::Kms(Box::new(sink)))
             }
         }
     };
@@ -4382,7 +4382,7 @@ fn panel(
     // The dialog as it was last handed over, plus whether anything is covering
     // it: the switcher's cards, or an app in front. Both hide the question
     // without answering it, and uncovering has to bring it back.
-    let mut last_dialog: (bool, Option<(Vec<String>, &'static str, &'static str)>) = (false, None);
+    let mut last_dialog: (bool, Option<DialogShown>) = (false, None);
     let mut last_menu_buttons: [&'static str; 5] = demo::SOFT_LABELS;
 
     // Which chevron of a selected toggle row is flashing, and until when.
@@ -5891,11 +5891,10 @@ fn panel(
                 } else {
                     flipper_ui::sway::Attention::Idle
                 };
-                if attention.get(&app.name) != Some(&want) {
-                    if host.attend(&app.place, want, app.size.0, app.size.1).is_ok() {
+                if attention.get(&app.name) != Some(&want)
+                    && host.attend(&app.place, want, app.size.0, app.size.1).is_ok() {
                         attention.insert(app.name.clone(), want);
                     }
-                }
             }
         }
         // Proactive 512 MB LPDDR2 RAM watchdog: before Chromium or another heavy bundle
@@ -7500,18 +7499,14 @@ fn panel(
             // A dialog owns every key while it is open, exactly as the
             // prototype's modal does: `handleInput` returns before the scene sees
             // anything. Both buttons flash for 30ms before acting.
-            if dialog.is_some() {
+            if let Some(d) = dialog.as_ref() {
                 match event.key {
                     // Not with no button to say so: that is a download showing its
                     // progress, and it is still running.
-                    FlipperKey::Escape | FlipperKey::Back
-                        if !dialog.as_ref().unwrap().left.is_empty() =>
-                    {
+                    FlipperKey::Escape | FlipperKey::Back if !d.left.is_empty() => {
                         press.button(FlipperKey::Escape, 0, Instant::now() + flash);
                     }
-                    FlipperKey::Ok | FlipperKey::Run
-                        if !dialog.as_ref().unwrap().right.is_empty() =>
-                    {
+                    FlipperKey::Ok | FlipperKey::Run if !d.right.is_empty() => {
                         press.button(FlipperKey::Run, 4, Instant::now() + flash);
                     }
                     // A dialog with one button is telling you something rather than
@@ -7521,10 +7516,7 @@ fn panel(
                     // A dialog with no buttons at all is not one of those: a
                     // download reports its progress in this frame, and Ok there
                     // would dismiss the transfer's own display while it ran.
-                    FlipperKey::Ok
-                        if dialog.as_ref().unwrap().right.is_empty()
-                            && !dialog.as_ref().unwrap().left.is_empty() =>
-                    {
+                    FlipperKey::Ok if d.right.is_empty() && !d.left.is_empty() => {
                         press.button(FlipperKey::Escape, 0, Instant::now() + flash);
                     }
                     _ => {}
@@ -10185,19 +10177,23 @@ fn panel(
                     wifi_selected,
                     &wifi_modal,
                     wifi_live.as_ref(),
-                    wifi_spin,
-                    wifi_toast.as_ref().map(|(t, _)| t.as_str()).unwrap_or(""),
-                    wifi_op.is_some(),
-                    if press.row_pressed() {
-                        match &wifi_modal {
-                            wifi::Modal::Visible(list) | wifi::Modal::Saved(list) => list.selected,
-                            wifi::Modal::Details(d) => d.selected,
-                            wifi::Modal::None
-                            | wifi::Modal::ScanQr(_)
-                            | wifi::Modal::ShareQr(_) => -1,
-                        }
-                    } else {
-                        -1
+                    WifiModalState {
+                        spin: wifi_spin,
+                        toast: wifi_toast.as_ref().map(|(t, _)| t.as_str()).unwrap_or(""),
+                        busy: wifi_op.is_some(),
+                        pressed: if press.row_pressed() {
+                            match &wifi_modal {
+                                wifi::Modal::Visible(list) | wifi::Modal::Saved(list) => {
+                                    list.selected
+                                }
+                                wifi::Modal::Details(d) => d.selected,
+                                wifi::Modal::None
+                                | wifi::Modal::ScanQr(_)
+                                | wifi::Modal::ShareQr(_) => -1,
+                            }
+                        } else {
+                            -1
+                        },
                     },
                 );
             }
@@ -10568,17 +10564,29 @@ fn panel(
 #[cfg(feature = "remote")]
 use cz::sync_managed_web_kvm;
 
+/// How `--panel`, `--headless` and `--wayland` were asked to run.
+struct PanelArgs {
+    /// The DRM device, when not the one the panel is usually on.
+    kms_device: Option<String>,
+    /// Stop after this many frames.
+    max_frames: Option<u64>,
+    /// Press keys by itself, as `--auto` and `--bench` do.
+    auto: bool,
+    /// Report the per-frame cost.
+    bench: bool,
+    /// Where the browser view listens.
+    remote: Option<String>,
+    /// Where the browser view's assets are.
+    assets: Option<String>,
+    /// No panel and no buttons: the browser view only.
+    headless: bool,
+    /// A peer to compare frames with.
+    peer: Option<String>,
+    /// Draw into the host compositor rather than onto the panel.
+    wayland: bool,
+}
+
 #[cfg(not(all(feature = "device", feature = "slint")))]
-fn panel(
-    _kms_device: Option<&str>,
-    _max_frames: Option<u64>,
-    _auto: bool,
-    _bench: bool,
-    _remote: Option<String>,
-    _assets: Option<String>,
-    _headless: bool,
-    _peer: Option<String>,
-    _wayland: bool,
-) -> std::io::Result<()> {
+fn panel(_args: PanelArgs) -> std::io::Result<()> {
     Err(std::io::Error::other("rebuild with --features device,slint"))
 }

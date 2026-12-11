@@ -51,7 +51,7 @@ pub struct Line {
 /// Build a row on a chip `chip_w` wide.
 ///
 /// A row's chip is not always the panel's width. A window narrower than the panel
-/// - a portrait screen laid out 144 across - needs a narrower chip, and the value
+/// (a portrait screen laid out 144 across) needs a narrower chip, and the value
 /// has to be fitted and centred in that and not in the panel's.
 pub fn line_in(
     chip_w: i32,

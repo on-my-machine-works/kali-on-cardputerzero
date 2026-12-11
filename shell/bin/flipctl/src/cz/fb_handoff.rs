@@ -2,9 +2,9 @@
 //! framebuffer apps (`cz-term`, `camera_app`, `M5CardputerZero-*`, `APPLaunch`).
 
 pub enum PanelOut {
-    Kms(flipper_ui::kms::KmsSink),
+    Kms(Box<flipper_ui::kms::KmsSink>),
     #[cfg(feature = "wayland")]
-    Wl(flipper_ui::wl_sink::WlSink),
+    Wl(Box<flipper_ui::wl_sink::WlSink>),
 }
 
 impl PanelOut {

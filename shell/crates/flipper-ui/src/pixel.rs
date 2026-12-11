@@ -43,7 +43,7 @@ impl Gray8 {
     /// Pack 8-bit RGB into 16-bit RGB565 (`cz_ui.h` `rgb565(r, g, b)`).
     #[inline]
     pub const fn from_rgb(r: u8, g: u8, b: u8) -> Self {
-        Self((((r as u16 >> 3) << 11) | ((g as u16 >> 2) << 5) | (b as u16 >> 3)) as u16)
+        Self(((r as u16 >> 3) << 11) | ((g as u16 >> 2) << 5) | (b as u16 >> 3))
     }
 
     /// Expand 16-bit RGB565 back to 8-bit `(r, g, b)`.
