@@ -3691,7 +3691,13 @@ fn png(
         };
         if name != "idle" {
             demo::apply_menu(&screen, menu, &net);
-            screen.set_selected(select.unwrap_or(0));
+            let at = select.unwrap_or(0);
+            // Scrolled as the run loop scrolls, so a row below the fold is in view, with
+            // that row's soft keys.
+            let visible = flipper_ui::theme::count::LIST_VISIBLE_ROWS;
+            screen.set_selected(at);
+            screen.set_scroll((at - visible + 1).max(0));
+            screen.set_menu_buttons(demo::labels(&demo::menu_buttons(menu, at)));
             screen.set_screen(Screen::Menu);
         }
     }
