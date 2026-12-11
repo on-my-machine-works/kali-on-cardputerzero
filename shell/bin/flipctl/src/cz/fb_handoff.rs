@@ -344,3 +344,78 @@ pub fn run_fb_app(
     eprintln!("fb-app         {label} exited, flipctl reclaimed LCD");
     Ok(())
 }
+
+/// The terminal a `Terminal=true` app runs in.
+pub const TERMINAL: &str = "/usr/bin/cz-flipper-term";
+
+/// The program and arguments for a framebuffer app: inside [`TERMINAL`] when its
+/// `.desktop` file asks for a terminal and there is one, as itself otherwise.
+pub fn command(fb: &flipper_ui::app::FbdevExec, terminal_exists: bool) -> (String, Vec<String>) {
+    if fb.terminal && terminal_exists {
+        let args = std::iter::once(fb.prog.clone()).chain(fb.args.iter().cloned()).collect();
+        (TERMINAL.into(), args)
+    } else {
+        (fb.prog.clone(), fb.args.clone())
+    }
+}
+
+/// Whether the app reads the LoRa Cap's GPS, which is on the 14-pin Cap UART: the
+/// port has to be switched on, and that takes a reboot.
+pub fn needs_cap_uart(fb: &flipper_ui::app::FbdevExec) -> bool {
+    const GPS: &str = "Cap-LoRa-1262-GPS";
+    fb.prog.contains(GPS) || fb.args.iter().any(|a| a.contains(GPS))
+}
+
+/// What the dialog says when the Cap UART is not up: switched on but waiting for the
+/// reboot, or off.
+pub fn cap_uart_lines(configured: bool) -> Vec<String> {
+    let state =
+        if configured { "14P Cap UART awaits reboot" } else { "14P Cap UART (/dev/ttyS0) is OFF" };
+    vec![state.into(), "Enable 14P Cap UART & reboot?".into()]
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use flipper_ui::app::FbdevExec;
+
+    fn fb(prog: &str, args: &[&str], terminal: bool) -> FbdevExec {
+        FbdevExec {
+            prog: prog.into(),
+            args: args.iter().map(|a| a.to_string()).collect(),
+            terminal,
+            work_dir: None,
+        }
+    }
+
+    #[test]
+    fn a_terminal_app_runs_inside_the_terminal() {
+        let app = fb("/usr/bin/htop", &["-d", "10"], true);
+        assert_eq!(
+            command(&app, true),
+            (TERMINAL.into(), vec!["/usr/bin/htop".into(), "-d".into(), "10".into()])
+        );
+    }
+
+    #[test]
+    fn without_a_terminal_an_app_runs_as_itself() {
+        let app = fb("/usr/bin/htop", &["-d"], true);
+        assert_eq!(command(&app, false), ("/usr/bin/htop".into(), vec!["-d".into()]));
+        let plain = fb("/usr/bin/camera_app", &[], false);
+        assert_eq!(command(&plain, true), ("/usr/bin/camera_app".into(), vec![]));
+    }
+
+    #[test]
+    fn the_gps_app_needs_the_cap_uart() {
+        assert!(needs_cap_uart(&fb("/opt/m5/M5CardputerZero-Cap-LoRa-1262-GPS", &[], false)));
+        assert!(needs_cap_uart(&fb("/usr/bin/sudo", &["/opt/m5/Cap-LoRa-1262-GPS"], false)));
+        assert!(!needs_cap_uart(&fb("/usr/bin/camera_app", &["--gps"], false)));
+    }
+
+    #[test]
+    fn the_cap_uart_dialog_says_whether_a_reboot_is_all_that_is_left() {
+        assert_eq!(cap_uart_lines(true)[0], "14P Cap UART awaits reboot");
+        assert_eq!(cap_uart_lines(false)[0], "14P Cap UART (/dev/ttyS0) is OFF");
+        assert_eq!(cap_uart_lines(false)[1], "Enable 14P Cap UART & reboot?");
+    }
+}

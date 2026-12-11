@@ -4779,38 +4779,25 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
                 dialog = Some(Dialog { lines, left: "Back", right: "", act: DialogAct::None });
             } else if let Some(entry) = apps.get(at as usize).cloned() {
                 if let Some(fb) = entry.fbdev.clone() {
-                    let is_gps = fb.prog.contains("Cap-LoRa-1262-GPS")
-                        || fb.args.iter().any(|a| a.contains("Cap-LoRa-1262-GPS"));
-                    if is_gps && !flipper_ui::leds::cz::cap_uart_live() {
+                    if cz::fb_handoff::needs_cap_uart(&fb) && !flipper_ui::leds::cz::cap_uart_live()
+                    {
                         dialog = Some(Dialog {
-                            lines: vec![
-                                if flipper_ui::leds::cz::cap_uart_configured() {
-                                    "14P Cap UART awaits reboot".into()
-                                } else {
-                                    "14P Cap UART (/dev/ttyS0) is OFF".into()
-                                },
-                                "Enable 14P Cap UART & reboot?".into(),
-                            ],
+                            lines: cz::fb_handoff::cap_uart_lines(
+                                flipper_ui::leds::cz::cap_uart_configured(),
+                            ),
                             left: "Back",
                             right: "Reboot",
                             act: DialogAct::EnableCapUartAndReboot,
                         });
                     } else {
-                        let term_bin = "/usr/bin/cz-flipper-term";
-                        let use_term = fb.terminal && std::path::Path::new(term_bin).exists();
-                        let mut full_args: Vec<String> = Vec::new();
-                        let run_prog = if use_term {
-                            full_args.push(fb.prog.clone());
-                            full_args.extend(fb.args.iter().cloned());
-                            term_bin
-                        } else {
-                            full_args.extend(fb.args.iter().cloned());
-                            fb.prog.as_str()
-                        };
+                        let (run_prog, full_args) = cz::fb_handoff::command(
+                            &fb,
+                            std::path::Path::new(cz::fb_handoff::TERMINAL).exists(),
+                        );
                         let arg_refs: Vec<&str> = full_args.iter().map(String::as_str).collect();
                         let res = run_fb_app(
                             &entry.name,
-                            run_prog,
+                            &run_prog,
                             &arg_refs,
                             fb.work_dir.as_deref(),
                             &screen,
