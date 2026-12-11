@@ -13,6 +13,8 @@ pub mod fb_handoff;
 pub mod idle;
 #[cfg(all(feature = "device", feature = "slint"))]
 pub mod lock;
+#[cfg(all(feature = "device", feature = "slint", feature = "wayland"))]
+pub mod mem_guard;
 #[cfg(feature = "slint")]
 pub mod menus;
 #[cfg(feature = "slint")]

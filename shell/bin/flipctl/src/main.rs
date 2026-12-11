@@ -2559,30 +2559,6 @@ struct WlApp {
 }
 
 #[cfg(all(feature = "device", feature = "slint", feature = "wayland"))]
-fn mem_and_swap_free_mib() -> (u64, u64) {
-    let Ok(text) = std::fs::read_to_string("/proc/meminfo") else { return (u64::MAX, u64::MAX) };
-    let mut avail = u64::MAX;
-    let mut swap_free = u64::MAX;
-    for line in text.lines() {
-        if let Some(rest) = line.strip_prefix("MemAvailable:") {
-            if let Some(kib) = rest.split_whitespace().next().and_then(|v| v.parse::<u64>().ok()) {
-                avail = kib / 1024;
-            }
-        } else if let Some(rest) = line.strip_prefix("SwapFree:") {
-            if let Some(kib) = rest.split_whitespace().next().and_then(|v| v.parse::<u64>().ok()) {
-                swap_free = kib / 1024;
-            }
-        }
-    }
-    (avail, swap_free)
-}
-
-#[cfg(all(feature = "device", feature = "slint", feature = "wayland"))]
-fn mem_available_mib() -> u64 {
-    mem_and_swap_free_mib().0
-}
-
-#[cfg(all(feature = "device", feature = "slint", feature = "wayland"))]
 use cz::direct_kbd::paint_direct_kbd_badge;
 
 /// Where flipctl goes when the app in front goes to the background.
@@ -2686,21 +2662,15 @@ fn start_hosted(
     }
     let host = host.as_mut()?;
 
-    // Guard 512 MB LPDDR2 RAM: Chromium-based apps (`Browser`) clear all background
-    // apps first so Chromium gets maximum headroom; other launches evict oldest
-    // non-audio backgrounded apps when `MemAvailable < 130 MiB` or `>= 2` are resident.
-    let needs_heavy_ram = entry.apt.iter().any(|p| p == "chromium");
+    // Room first, on 512 MB: see cz::mem_guard for which apps a launch closes.
+    let needs_heavy_ram = cz::mem_guard::heavy(&entry.apt);
     loop {
-        let avail = mem_available_mib();
-        let non_audio_cnt = running.iter().filter(|a| !a.audio).count();
-        if !needs_heavy_ram && avail >= 130 && non_audio_cnt < 2 {
+        let avail = cz::mem_guard::read().0;
+        let audio: Vec<bool> = running.iter().map(|a| a.audio).collect();
+        let non_audio_cnt = audio.iter().filter(|a| !**a).count();
+        let Some(pos) = cz::mem_guard::launch_evicts(avail, &audio, needs_heavy_ram) else {
             break;
-        }
-        let pos = running
-            .iter()
-            .position(|a| !a.audio)
-            .or_else(|| needs_heavy_ram.then_some(0).filter(|&i| i < running.len()));
-        let Some(pos) = pos else { break };
+        };
         let evicted = running.remove(pos);
         let (evicted_name, evicted_place, evicted_size) =
             (evicted.name.clone(), evicted.place.clone(), evicted.size);
@@ -5726,18 +5696,21 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
                 }
             }
         }
-        // Proactive 512 MB LPDDR2 RAM watchdog: before Chromium or another heavy bundle
-        // can push Linux into zram swap-thrash livelock, evict background apps below
-        // 120 MiB and emergency-close a runaway front app below 65 MiB.
+        // The 512 MB watchdog, before zram thrashing stops everything: see
+        // cz::mem_guard for which app it closes.
         #[cfg(feature = "wayland")]
         if !wl_apps.is_empty() && last_mem_guard.elapsed() >= Duration::from_secs(1) {
             last_mem_guard = Instant::now();
-            let (avail, swap_free) = mem_and_swap_free_mib();
-            if avail < 100 {
-                if let Some(pos) = wl_apps
-                    .iter()
-                    .position(|a| wl_front.as_deref() != Some(a.name.as_str()) && !a.audio)
-                {
+            let (avail, swap_free) = cz::mem_guard::read();
+            let seen: Vec<cz::mem_guard::Running> = wl_apps
+                .iter()
+                .map(|a| cz::mem_guard::Running {
+                    front: wl_front.as_deref() == Some(a.name.as_str()),
+                    audio: a.audio,
+                })
+                .collect();
+            match cz::mem_guard::watchdog(avail, swap_free, &seen) {
+                Some(cz::mem_guard::Close::Background(pos)) => {
                     let evicted = wl_apps.remove(pos);
                     let (evicted_name, evicted_place, evicted_size) =
                         (evicted.name.clone(), evicted.place.clone(), evicted.size);
@@ -5751,39 +5724,37 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
                     if let Some(h) = host.as_mut() {
                         h.release(evicted_place, evicted_size.0, evicted_size.1);
                     }
-                } else if avail < 32 || (avail < 55 && swap_free < 64) {
-                    if let Some(pos) =
-                        wl_apps.iter().position(|a| wl_front.as_deref() == Some(a.name.as_str()))
-                    {
-                        let gone = wl_apps.remove(pos);
-                        let (gone_name, gone_place, gone_size) =
-                            (gone.name.clone(), gone.place.clone(), gone.size);
-                        eprintln!(
+                }
+                Some(cz::mem_guard::Close::Front(pos)) => {
+                    let gone = wl_apps.remove(pos);
+                    let (gone_name, gone_place, gone_size) =
+                        (gone.name.clone(), gone.place.clone(), gone.size);
+                    eprintln!(
                             "app            mem-guard closed runaway {} (MemAvailable={} MiB, SwapFree={} MiB)",
                             gone_name, avail, swap_free
                         );
-                        attention.remove(&gone_name);
-                        recents.close(&gone_name);
-                        drop(gone);
-                        if let Some(h) = host.as_mut() {
-                            h.release(gone_place, gone_size.0, gone_size.1);
-                        }
-                        wl_front = None;
-                        was_app_panel = true;
-                        dialog = Some(Dialog {
-                            lines: vec![
-                                gone_name,
-                                "Closed (low memory)".into(),
-                                "512 MB RAM guard".into(),
-                            ],
-                            left: "Back",
-                            right: "",
-                            act: DialogAct::None,
-                        });
-                        screen.set_screen(launched_from);
-                        window.request_redraw();
+                    attention.remove(&gone_name);
+                    recents.close(&gone_name);
+                    drop(gone);
+                    if let Some(h) = host.as_mut() {
+                        h.release(gone_place, gone_size.0, gone_size.1);
                     }
+                    wl_front = None;
+                    was_app_panel = true;
+                    dialog = Some(Dialog {
+                        lines: vec![
+                            gone_name,
+                            "Closed (low memory)".into(),
+                            "512 MB RAM guard".into(),
+                        ],
+                        left: "Back",
+                        right: "",
+                        act: DialogAct::None,
+                    });
+                    screen.set_screen(launched_from);
+                    window.request_redraw();
                 }
+                None => {}
             }
         }
         #[cfg(feature = "wayland")]
