@@ -340,6 +340,20 @@ mod tests {
     }
 
     #[test]
+    fn wrapped_lines_in_the_scrollback_join_without_gaps() {
+        let mut t = Term::new(10, 3);
+        let line: String = (0..35).map(|i| char::from(b'a' + (i % 26) as u8)).collect();
+        t.feed(line.as_bytes());
+        t.feed(b"\r\nx\r\ny\r\nz");
+        assert!(t.sb_count() >= 4, "the whole line is in the scrollback");
+        let l = logical_line(&t, 0);
+        let s: String = l.cells.iter().map(|c| char::from_u32(c.ch).unwrap()).collect();
+        assert_eq!(s, line);
+        let (buf, _) = export_rows(&t, 0, 3).unwrap();
+        assert_eq!(String::from_utf8(buf).unwrap(), format!("{line}\n"));
+    }
+
+    #[test]
     fn logical_lines_join_wrapped_rows() {
         let mut t = Term::new(4, 3);
         t.feed(b"abcdefgh\r\nxy");

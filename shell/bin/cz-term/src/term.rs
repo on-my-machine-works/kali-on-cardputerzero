@@ -49,6 +49,9 @@ pub type Row = [Cell; MAX_COLS];
 #[derive(Clone)]
 pub struct SbRow {
     pub cells: Row,
+    /// The terminal's width when the row scrolled off: a wrapped row is full up to
+    /// it, and the cells after it are not part of the line.
+    pub cols: u8,
     pub wrapped: bool,
     pub marks: u8,
     pub cmd_id: i16,
@@ -221,6 +224,7 @@ impl Term {
         }
         self.sb.push_back(SbRow {
             cells: self.grid[r],
+            cols: self.cols as u8,
             wrapped: self.row_wrapped[r],
             marks: self.row_marks[r],
             cmd_id: self.row_cmd_id[r],
@@ -242,7 +246,7 @@ impl Term {
         if !self.in_alt && v < self.sb.len() {
             let r = &self.sb[v];
             return Some(VRow {
-                cells: &r.cells[..],
+                cells: &r.cells[..(r.cols as usize).clamp(1, MAX_COLS)],
                 wrapped: r.wrapped,
                 marks: r.marks,
                 cmd_id: r.cmd_id,
