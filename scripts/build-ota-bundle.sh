@@ -791,6 +791,8 @@ install -m 644 "$REPO_ROOT/overlays/systemd/cz-stealth.service" "$PAYLOAD/etc/sy
 install -m 644 "$REPO_ROOT/overlays/systemd/cz-ui-ensure.service" "$PAYLOAD/etc/systemd/system/cz-ui-ensure.service"
 install -m 644 "$REPO_ROOT/overlays/systemd/72-seat-cardputer-czctl.rules" "$PAYLOAD/etc/udev/rules.d/72-seat-cardputer-czctl.rules"
 install -m 644 "$REPO_ROOT/overlays/systemd/91-cz-hdmi-hotplug.rules" "$PAYLOAD/etc/udev/rules.d/91-cz-hdmi-hotplug.rules"
+install -d "$PAYLOAD/etc/systemd/network"
+install -m 644 "$REPO_ROOT/overlays/systemd/10-cz-lan0.link" "$PAYLOAD/etc/systemd/network/10-cz-lan0.link"
 
 for s in monstart monstop; do
     install -m 755 "$REPO_ROOT/scripts/$s" "$PAYLOAD/usr/bin/$s"

@@ -169,6 +169,7 @@ cp -a "$REPO_ROOT/overlays/systemd/cz-ui-ensure.service" "$TMP_BUNDLE/etc/system
 cp -a "$REPO_ROOT/overlays/systemd/cz-splash.service" "$TMP_BUNDLE/etc/systemd/system/cz-splash.service"
 cp -a "$REPO_ROOT/overlays/systemd/72-seat-cardputer-czctl.rules" "$TMP_BUNDLE/etc/udev/rules.d/72-seat-cardputer-czctl.rules"
 cp -a "$REPO_ROOT/overlays/systemd/91-cz-hdmi-hotplug.rules" "$TMP_BUNDLE/etc/udev/rules.d/91-cz-hdmi-hotplug.rules"
+cp -a "$REPO_ROOT/overlays/systemd/10-cz-lan0.link" "$TMP_BUNDLE/10-cz-lan0.link"
 
 mkdir -p "$TMP_BUNDLE/camera-debs/runtime"
 cp -a "$CAM_CACHE_DIR/"*.deb "$TMP_BUNDLE/camera-debs/runtime/"
@@ -482,6 +483,8 @@ systemctl disable lightdm.service 2>/dev/null || true
 systemctl enable seatd.service earlyoom.service 2>/dev/null || true
 systemctl restart seatd.service earlyoom.service 2>/dev/null || true
 install -m 644 -o 0 -g 0 etc/udev/rules.d/72-seat-cardputer-czctl.rules /etc/udev/rules.d/72-seat-cardputer-czctl.rules
+# Takes effect when the port next registers: at the next boot.
+install -D -m 644 -o 0 -g 0 10-cz-lan0.link /etc/systemd/network/10-cz-lan0.link
 install -m 644 -o 0 -g 0 rootfs-overlay/etc/udev/rules.d/70-cardputerzero-peripherals.rules /etc/udev/rules.d/70-cardputerzero-peripherals.rules
 
 modprobe uinput 2>/dev/null || true

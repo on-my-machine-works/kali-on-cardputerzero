@@ -648,6 +648,9 @@ stage_drivers() {
         "$MNT_ROOT/etc/udev/rules.d/70-cardputerzero-peripherals.rules"
     install -m 644 "$SCRIPT_DIR/overlays/systemd/72-seat-cardputer-czctl.rules" \
         "$MNT_ROOT/etc/udev/rules.d/72-seat-cardputer-czctl.rules"
+    # The built-in Ethernet port is lan0 whatever else is plugged in at boot.
+    install -d "$MNT_ROOT/etc/systemd/network"
+    install -m 644 "$SCRIPT_DIR/overlays/systemd/10-cz-lan0.link" "$MNT_ROOT/etc/systemd/network/10-cz-lan0.link"
     install -m 644 "$SCRIPT_DIR/overlays/rootfs/etc/modules-load.d/cardputerzero.conf" \
         "$MNT_ROOT/etc/modules-load.d/cardputerzero.conf"
 
@@ -1841,6 +1844,7 @@ CHROOT
     for asset in page.html apps.html compare.html login.html remote.js; do
         vcheck "[[ -f '$MNT_ROOT/usr/share/czctl/assets/remote/$asset' ]]" "Missing :8899 Web KVM asset: $asset"
     done
+    vcheck "[[ -f '$MNT_ROOT/etc/systemd/network/10-cz-lan0.link' ]]" "Missing 10-cz-lan0.link: the built-in Ethernet port would take whatever ethN is free"
     vcheck "[[ -f '$MNT_ROOT/home/kali/ir/tv-universal.ir' && -f '$MNT_ROOT/etc/umtprd/umtprd.conf' ]]" "Missing tv-universal.ir or /etc/umtprd/umtprd.conf"
     vcheck "[[ -f '$MNT_ROOT/etc/systemd/system/czctl.service' && -f '$MNT_ROOT/etc/udev/rules.d/72-seat-cardputer-czctl.rules' ]] && ! grep -q -- '--remote' '$MNT_ROOT/etc/systemd/system/czctl.service'" "Missing czctl.service / seat rule, or czctl.service exposes unauthenticated --remote at boot"
     vcheck "[[ -f '$MNT_ROOT/etc/systemd/system/cz-stealth.service' && -f '$MNT_ROOT/etc/default/cz-stealth' && -f '$MNT_ROOT/etc/NetworkManager/conf.d/25-cz-privacy.conf' ]]" "Missing cz-stealth.service, /etc/default/cz-stealth, or 25-cz-privacy.conf"

@@ -1,0 +1,20 @@
+# The CardputerZero's built-in Ethernet port is always lan0.
+#
+# The port is a CoreChips USB LAN chip soldered to port 1 of the internal hub.
+# At boot it registers once as cdc_ether, then resets and registers again as
+# r8152. A USB network adapter on the USB-A port (1-1.2) can take eth0 in that
+# gap, and then the built-in port comes up as eth1. NetworkManager profiles,
+# firewall rules and the tools you type names into then point at the wrong port.
+#
+# lan0 is a name the kernel never gives, so no other interface can take it.
+# Plugged-in adapters keep the kernel's eth0, eth1, and so on.
+#
+# Both registrations sit at the same hub port, so the path matches either one.
+# This file sorts before 73-usb-net-by-mac.link and 99-default.link, which the
+# base image masks: the first .link file that matches is the one udev uses.
+
+[Match]
+Path=platform-3f980000.usb-usb-0:1.1:*
+
+[Link]
+Name=lan0
