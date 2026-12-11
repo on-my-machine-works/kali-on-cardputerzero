@@ -1,7 +1,7 @@
 #!/bin/sh
 # The checks the shell workspace keeps to: formatting, clippy with every warning an
-# error, the tests, the colour tokens, and cz-ota's install plan. Run from anywhere;
-# exits non-zero on the first that fails.
+# error, the tests, a build without the device, the colour tokens, and cz-ota's
+# install plan. Run from anywhere; exits non-zero on the first that fails.
 #
 # The features are the device build's, so the code behind them is checked too: the
 # default build leaves out the whole Slint shell. Debug info and incremental caches
@@ -23,6 +23,11 @@ cargo clippy --workspace --all-targets --features "$features" -- -D warnings
 
 echo "== tests"
 cargo test --workspace --features "$features"
+
+echo "== build without the device"
+# The Slint shell alone, as a desktop preview builds it: nothing that reads the
+# keypad may leak in. Upstream's own code warns here, so only errors count.
+cargo check -p flipctl --all-targets --features flipctl/slint
 
 echo "== colour tokens"
 sh ci/no-raw-colours.sh

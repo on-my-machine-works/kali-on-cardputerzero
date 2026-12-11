@@ -5,7 +5,7 @@
 pub mod backlight;
 #[cfg(feature = "slint")]
 pub mod desktop_hud;
-#[cfg(feature = "slint")]
+#[cfg(all(feature = "device", feature = "slint"))]
 pub mod direct_kbd;
 #[cfg(all(feature = "device", feature = "slint"))]
 pub mod fb_handoff;
