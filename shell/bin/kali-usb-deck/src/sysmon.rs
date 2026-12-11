@@ -32,11 +32,8 @@ fn read_cpu() -> Cpu {
         if !line.starts_with("cpu") {
             break;
         }
-        let fields: Vec<u64> = line
-            .split_whitespace()
-            .skip(1)
-            .filter_map(|f| f.parse().ok())
-            .collect();
+        let fields: Vec<u64> =
+            line.split_whitespace().skip(1).filter_map(|f| f.parse().ok()).collect();
         if fields.len() < 5 {
             continue;
         }
@@ -102,18 +99,13 @@ fn temperatures() -> Vec<(String, i32)> {
         .filter_map(Result::ok)
         .map(|e| e.path())
         .filter(|p| {
-            p.file_name()
-                .and_then(|n| n.to_str())
-                .is_some_and(|n| n.starts_with("thermal_zone"))
+            p.file_name().and_then(|n| n.to_str()).is_some_and(|n| n.starts_with("thermal_zone"))
         })
         .collect();
     zones.sort();
     for zone in zones {
         let name = read(&zone.join("type").to_string_lossy()).trim().to_string();
-        let milli: i32 = read(&zone.join("temp").to_string_lossy())
-            .trim()
-            .parse()
-            .unwrap_or(0);
+        let milli: i32 = read(&zone.join("temp").to_string_lossy()).trim().parse().unwrap_or(0);
         if !name.is_empty() && milli != 0 {
             out.push((name, milli / 1000));
         }
@@ -135,11 +127,7 @@ fn processes() -> Vec<Proc> {
     };
     let mut out = Vec::new();
     for entry in entries.filter_map(Result::ok) {
-        let Some(pid) = entry
-            .file_name()
-            .to_str()
-            .and_then(|n| n.parse::<u32>().ok())
-        else {
+        let Some(pid) = entry.file_name().to_str().and_then(|n| n.parse::<u32>().ok()) else {
             continue;
         };
         let stat = read(&format!("/proc/{pid}/stat"));
@@ -158,12 +146,7 @@ fn processes() -> Vec<Proc> {
         let utime: u64 = rest[11].parse().unwrap_or(0);
         let stime: u64 = rest[12].parse().unwrap_or(0);
         let rss_pages: u64 = rest[21].parse().unwrap_or(0);
-        out.push(Proc {
-            pid,
-            name,
-            jiffies: utime + stime,
-            rss_kb: rss_pages * 4,
-        });
+        out.push(Proc { pid, name, jiffies: utime + stime, rss_kb: rss_pages * 4 });
     }
     out
 }
@@ -265,15 +248,9 @@ impl Monitor {
         let total = field(&self.mem, "MemTotal");
         let available = field(&self.mem, "MemAvailable");
         let used = total.saturating_sub(available);
-        let mem_pct = if total > 0 {
-            (used * 100 / total) as i32
-        } else {
-            0
-        };
-        for (history, value) in [
-            (&mut self.cpu_history, cpu_now),
-            (&mut self.mem_history, mem_pct),
-        ] {
+        let mem_pct = if total > 0 { (used * 100 / total) as i32 } else { 0 };
+        for (history, value) in [(&mut self.cpu_history, cpu_now), (&mut self.mem_history, mem_pct)]
+        {
             history.push(value);
             if history.len() > HISTORY {
                 let excess = history.len() - HISTORY;
@@ -482,9 +459,7 @@ fn draw(ui: &SysmonWindow, m: &mut Monitor) {
     let offset = m.scroll;
     ui.set_heading(title.into());
     ui.set_offset(offset as i32);
-    ui.set_rows(ModelRc::new(VecModel::from(
-        rows.iter().map(Row::placed).collect::<Vec<_>>(),
-    )));
+    ui.set_rows(ModelRc::new(VecModel::from(rows.iter().map(Row::placed).collect::<Vec<_>>())));
 }
 
 pub fn run() -> Result<(), slint::PlatformError> {

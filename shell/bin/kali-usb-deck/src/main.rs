@@ -84,8 +84,8 @@ fn main() -> Result<(), slint::PlatformError> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::path::PathBuf;
     use ir_arsenal::parse_flipper_ir;
+    use std::path::PathBuf;
     use wifi_recon::parse_iw_scan;
 
     #[test]

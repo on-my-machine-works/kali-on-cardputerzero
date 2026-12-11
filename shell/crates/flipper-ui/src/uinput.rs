@@ -78,10 +78,8 @@ pub struct UinputInjector {
 
 impl UinputInjector {
     pub fn open() -> std::io::Result<Self> {
-        let file = OpenOptions::new()
-            .write(true)
-            .custom_flags(O_NONBLOCK_OCT)
-            .open("/dev/uinput")?;
+        let file =
+            OpenOptions::new().write(true).custom_flags(O_NONBLOCK_OCT).open("/dev/uinput")?;
         let fd = file.as_raw_fd();
 
         unsafe {
@@ -96,12 +94,7 @@ impl UinputInjector {
             }
 
             let mut setup = UinputSetup {
-                id: InputId {
-                    bustype: BUS_VIRTUAL,
-                    vendor: 0x1d6b,
-                    product: 0x0104,
-                    version: 1,
-                },
+                id: InputId { bustype: BUS_VIRTUAL, vendor: 0x1d6b, product: 0x0104, version: 1 },
                 name: [0u8; 80],
                 ff_effects_max: 0,
             };
@@ -117,20 +110,11 @@ impl UinputInjector {
             }
         }
 
-        Ok(Self {
-            file,
-            held: Vec::with_capacity(8),
-        })
+        Ok(Self { file, held: Vec::with_capacity(8) })
     }
 
     fn write_event(&mut self, kind: u16, code: u16, value: i32) {
-        let ev = RawInputEvent {
-            tv_sec: 0,
-            tv_usec: 0,
-            kind,
-            code,
-            value,
-        };
+        let ev = RawInputEvent { tv_sec: 0, tv_usec: 0, kind, code, value };
         let bytes = unsafe {
             std::slice::from_raw_parts(
                 (&ev as *const RawInputEvent).cast::<u8>(),
@@ -261,10 +245,8 @@ pub struct DesktopHidInjector {
 
 impl DesktopHidInjector {
     pub fn open() -> std::io::Result<Self> {
-        let file = OpenOptions::new()
-            .write(true)
-            .custom_flags(O_NONBLOCK_OCT)
-            .open("/dev/uinput")?;
+        let file =
+            OpenOptions::new().write(true).custom_flags(O_NONBLOCK_OCT).open("/dev/uinput")?;
         let fd = file.as_raw_fd();
 
         unsafe {
@@ -284,12 +266,7 @@ impl DesktopHidInjector {
             }
 
             let mut setup = UinputSetup {
-                id: InputId {
-                    bustype: BUS_VIRTUAL,
-                    vendor: 0x1d6b,
-                    product: 0x0105,
-                    version: 1,
-                },
+                id: InputId { bustype: BUS_VIRTUAL, vendor: 0x1d6b, product: 0x0105, version: 1 },
                 name: [0u8; 80],
                 ff_effects_max: 0,
             };
@@ -305,21 +282,11 @@ impl DesktopHidInjector {
             }
         }
 
-        Ok(Self {
-            file,
-            held: Vec::with_capacity(12),
-            active_sym: Vec::with_capacity(4),
-        })
+        Ok(Self { file, held: Vec::with_capacity(12), active_sym: Vec::with_capacity(4) })
     }
 
     fn write_event(&mut self, kind: u16, code: u16, value: i32) {
-        let ev = RawInputEvent {
-            tv_sec: 0,
-            tv_usec: 0,
-            kind,
-            code,
-            value,
-        };
+        let ev = RawInputEvent { tv_sec: 0, tv_usec: 0, kind, code, value };
         let bytes = unsafe {
             std::slice::from_raw_parts(
                 (&ev as *const RawInputEvent).cast::<u8>(),
@@ -330,8 +297,7 @@ impl DesktopHidInjector {
     }
 
     fn valid_code(code: u16) -> bool {
-        (1..=MAX_KEYCODE).contains(&code)
-            || matches!(code, BTN_LEFT | BTN_RIGHT | BTN_MIDDLE)
+        (1..=MAX_KEYCODE).contains(&code) || matches!(code, BTN_LEFT | BTN_RIGHT | BTN_MIDDLE)
     }
 
     pub fn is_held(&self, code: u16) -> bool {

@@ -138,11 +138,8 @@ pub const LAYOUTS: [(&str, &str); 4] = [
     ("Full", "fullscreen toggle"),
 ];
 
-pub const RESOLUTIONS: [(&str, &str); 3] = [
-    ("Auto", "preferred"),
-    ("1080p", "1920x1080"),
-    ("720p", "1280x720"),
-];
+pub const RESOLUTIONS: [(&str, &str); 3] =
+    [("Auto", "preferred"), ("1080p", "1920x1080"), ("720p", "1280x720")];
 
 pub const VNC_MODES: [&str; 3] = ["off", "usb", "lan"];
 
@@ -246,9 +243,13 @@ pub fn parse_tree_summary(json: &str) -> (u8, Option<String>) {
         }
         let is_focused = chunk.contains("\"focused\":true") || chunk.contains("\"focused\": true");
         if is_focused && title.is_none() {
-            if let Some(n) = name.filter(|n| !n.is_empty() && n != "root" && !n.starts_with("HEADLESS-")) {
+            if let Some(n) =
+                name.filter(|n| !n.is_empty() && n != "root" && !n.starts_with("HEADLESS-"))
+            {
                 title = Some(truncate_chars(&n, 24));
-            } else if let Some(app_id) = extract_json_str(chunk, "\"app_id\":").filter(|a| !a.is_empty()) {
+            } else if let Some(app_id) =
+                extract_json_str(chunk, "\"app_id\":").filter(|a| !a.is_empty())
+            {
                 title = Some(truncate_chars(&app_id, 24));
             }
         }
@@ -271,10 +272,9 @@ pub fn parse_output_details(json: &str) -> (Option<String>, Option<String>) {
             }
         }
         if mode.is_none() {
-            if let (Some(w), Some(h)) = (
-                extract_json_u32(chunk, "\"width\":"),
-                extract_json_u32(chunk, "\"height\":"),
-            ) {
+            if let (Some(w), Some(h)) =
+                (extract_json_u32(chunk, "\"width\":"), extract_json_u32(chunk, "\"height\":"))
+            {
                 if w >= 400 && h >= 200 {
                     if let Some(mhz) = extract_json_u32(chunk, "\"refresh\":") {
                         let hz = (mhz + 500) / 1000;
@@ -361,11 +361,8 @@ fn read_cpu_pct() -> i32 {
     static PREV: OnceLock<Mutex<(u64, u64, i32, Instant)>> = OnceLock::new();
     let Ok(txt) = std::fs::read_to_string("/proc/stat") else { return 0 };
     let Some(first) = txt.lines().next() else { return 0 };
-    let vals: Vec<u64> = first
-        .split_whitespace()
-        .skip(1)
-        .filter_map(|t| t.parse::<u64>().ok())
-        .collect();
+    let vals: Vec<u64> =
+        first.split_whitespace().skip(1).filter_map(|t| t.parse::<u64>().ok()).collect();
     if vals.len() < 4 {
         return 0;
     }
@@ -434,10 +431,8 @@ fn read_audio_hdmi() -> bool {
     }
     static LAST_SEED: OnceLock<Mutex<Option<Instant>>> = OnceLock::new();
     let should_seed = {
-        let mut g = LAST_SEED
-            .get_or_init(|| Mutex::new(None))
-            .lock()
-            .unwrap_or_else(|e| e.into_inner());
+        let mut g =
+            LAST_SEED.get_or_init(|| Mutex::new(None)).lock().unwrap_or_else(|e| e.into_inner());
         if g.is_none_or(|t| t.elapsed() >= Duration::from_secs(30)) {
             *g = Some(Instant::now());
             true
@@ -522,7 +517,8 @@ pub fn probe_live() -> DesktopSnap {
                         .get_or_init(|| Mutex::new((String::new(), String::new(), None)))
                         .lock()
                         .unwrap_or_else(|e| e.into_inner());
-                    *g = (snap.output_label.clone(), snap.output_mode.clone(), Some(Instant::now()));
+                    *g =
+                        (snap.output_label.clone(), snap.output_mode.clone(), Some(Instant::now()));
                 }
             }
 
@@ -573,13 +569,14 @@ pub fn idle_extra_links(primary_v4: Option<&str>) -> Vec<crate::status::Link> {
     if vnc != "off" {
         let addr = match vnc {
             "usb" => "10.55.0.1".to_string(),
-            _ => primary_v4
-                .filter(|s| !s.is_empty())
-                .map(str::to_string)
-                .unwrap_or_else(|| {
-                    let ip = snapshot().primary_ip;
-                    if ip.is_empty() { "0.0.0.0".into() } else { ip }
-                }),
+            _ => primary_v4.filter(|s| !s.is_empty()).map(str::to_string).unwrap_or_else(|| {
+                let ip = snapshot().primary_ip;
+                if ip.is_empty() {
+                    "0.0.0.0".into()
+                } else {
+                    ip
+                }
+            }),
         };
         extras.push(crate::status::Link {
             name: "VNC".into(),
@@ -635,7 +632,11 @@ pub fn step_workspace(forward: bool) -> bool {
     let cur = {
         let mut g = cache().lock().unwrap_or_else(|e| e.into_inner());
         let next = if forward {
-            if g.workspace >= 5 { 1 } else { g.workspace + 1 }
+            if g.workspace >= 5 {
+                1
+            } else {
+                g.workspace + 1
+            }
         } else if g.workspace <= 1 {
             5
         } else {
@@ -760,11 +761,7 @@ pub fn launch_desktop_action(subcmd: &'static str) -> bool {
     thread::spawn(move || {
         if !socket_live() {
             if let Some(hotplug) = crate::xdg::cz_bin("cz-hdmi-hotplug") {
-                let _ = Command::new("sudo")
-                    .arg("-n")
-                    .arg(hotplug)
-                    .arg("always")
-                    .status();
+                let _ = Command::new("sudo").arg("-n").arg(hotplug).arg("always").status();
                 for _ in 0..25 {
                     if socket_live() {
                         break;

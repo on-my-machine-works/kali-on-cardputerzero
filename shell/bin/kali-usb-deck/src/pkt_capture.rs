@@ -5,8 +5,8 @@ use std::process::{Command, Stdio};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use flipctl_app::{heading, item, pair, redraw, rule, text, App, Item, Key, Page, Row, Ui};
 use crate::net_util::*;
+use flipctl_app::{heading, item, pair, redraw, rule, text, App, Item, Key, Page, Row, Ui};
 
 const BPF_PRESETS: &[(&str, &str)] = &[
     ("ALL", ""),
@@ -62,7 +62,8 @@ impl PktCapture {
     fn stop_stream(&mut self) {
         if let Ok(mut g) = self.child_pid.lock() {
             if let Some(pid) = g.take() {
-                let _ = Command::new("sudo").args(["-n", "kill", "-TERM", &pid.to_string()]).status();
+                let _ =
+                    Command::new("sudo").args(["-n", "kill", "-TERM", &pid.to_string()]).status();
             }
         }
     }

@@ -104,8 +104,12 @@ pub fn rust_theme(doc: &toml::Value) -> String {
     );
     for (name, hex, (r, g, b)) in &cols {
         writeln!(s, "    /// `{hex}`").unwrap();
-        writeln!(s, "    pub const {}: Gray8 = Gray8::from_rgb({r}, {g}, {b});", name.to_uppercase())
-            .unwrap();
+        writeln!(
+            s,
+            "    pub const {}: Gray8 = Gray8::from_rgb({r}, {g}, {b});",
+            name.to_uppercase()
+        )
+        .unwrap();
     }
     s.push_str("}\n\n");
 
@@ -133,9 +137,8 @@ pub fn rust_theme(doc: &toml::Value) -> String {
         let mut pkeys: Vec<_> = palettes.iter().collect();
         pkeys.sort_by_key(|(k, _)| (*k).clone());
         for (pname, pval) in pkeys {
-            let ptable = pval
-                .as_table()
-                .unwrap_or_else(|| panic!("[palette.{pname}] must be a table"));
+            let ptable =
+                pval.as_table().unwrap_or_else(|| panic!("[palette.{pname}] must be a table"));
             writeln!(s, "\n    pub const {}: Palette = Palette {{", pname.to_uppercase()).unwrap();
             for (name, _, def_rgb) in &cols {
                 let (r, g, b) = match ptable.get(name) {

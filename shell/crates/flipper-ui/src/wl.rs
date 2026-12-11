@@ -575,7 +575,8 @@ impl Grab {
         let Some(shm) = self.shm.as_ref() else { return };
         let bgr = matches!(shm.format, wl_shm::Format::Xrgb8888 | wl_shm::Format::Argb8888);
         let src = unsafe { std::slice::from_raw_parts(shm.map, shm.len) };
-        self.last_vkb = crate::scale::detect_upstream_vkb_xrgb(src, shm.stride, bgr, self.w, self.h);
+        self.last_vkb =
+            crate::scale::detect_upstream_vkb_xrgb(src, shm.stride, bgr, self.w, self.h);
         if self.turn != Rotate::None && self.w == self.dh && self.h == self.dw {
             crate::scale::turn_from_xrgb(
                 src,
@@ -912,8 +913,8 @@ impl Session {
     /// physical or Web KVM modifier key (`Shift`, `Ctrl`, `Alt`) transitions.
     pub fn key(&mut self, code: u32, down: bool) {
         let mod_bit = match code {
-            42 | 54 => 1u32, // Shift
-            29 | 97 => 4u32, // Control
+            42 | 54 => 1u32,  // Shift
+            29 | 97 => 4u32,  // Control
             56 | 100 => 8u32, // Mod1 (Alt)
             _ => 0,
         };
@@ -937,8 +938,9 @@ impl Session {
         use crate::evdev::TypedEvent;
         let mapped: Option<(u32, bool, bool)> = match tev {
             TypedEvent::Char(ch) => ascii_to_evdev(ch).map(|(c, sh)| (c, sh, false)),
-            TypedEvent::CtrlChar(ch) => ascii_to_evdev(ch.to_ascii_lowercase())
-                .map(|(c, _)| (c, false, true)),
+            TypedEvent::CtrlChar(ch) => {
+                ascii_to_evdev(ch.to_ascii_lowercase()).map(|(c, _)| (c, false, true))
+            }
             TypedEvent::Backspace => Some((14, false, false)),
             TypedEvent::Delete => Some((111, false, false)),
             TypedEvent::Enter => Some((28, false, false)),

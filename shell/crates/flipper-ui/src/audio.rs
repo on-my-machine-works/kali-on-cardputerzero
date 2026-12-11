@@ -20,12 +20,7 @@ struct AudioSnapshot {
 fn cache() -> &'static Mutex<AudioSnapshot> {
     static CACHE: OnceLock<Mutex<AudioSnapshot>> = OnceLock::new();
     CACHE.get_or_init(|| {
-        Mutex::new(AudioSnapshot {
-            percent: 60,
-            muted: false,
-            at: None,
-            inflight: false,
-        })
+        Mutex::new(AudioSnapshot { percent: 60, muted: false, at: None, inflight: false })
     })
 }
 
@@ -81,7 +76,8 @@ fn query_live() -> Option<(u8, bool)> {
         }
     }
     if Path::new("/usr/bin/amixer").exists() {
-        if let Ok(out) = Command::new("/usr/bin/amixer").args(["-c", "0", "sget", "Master"]).output()
+        if let Ok(out) =
+            Command::new("/usr/bin/amixer").args(["-c", "0", "sget", "Master"]).output()
         {
             if out.status.success() {
                 if let Some(parsed) = parse_amixer_volume(&String::from_utf8_lossy(&out.stdout)) {

@@ -137,9 +137,7 @@ pub fn status_text() -> String {
 fn target_box(sw: u32, sh: u32, dw: u32, dh: u32, mode: AppScaleMode) -> (u32, u32, u32, u32) {
     match mode {
         AppScaleMode::Reflow | AppScaleMode::Fill if sw >= sh => (dw, dh, 0, 0),
-        AppScaleMode::Pixel1x if sw <= dw && sh <= dh => {
-            (sw, sh, (dw - sw) / 2, (dh - sh) / 2)
-        }
+        AppScaleMode::Pixel1x if sw <= dw && sh <= dh => (sw, sh, (dw - sw) / 2, (dh - sh) / 2),
         _ => {
             let (w, h) = if sw * dh > dw * sh {
                 (dw, (sh * dw / sw).max(1))
@@ -326,7 +324,11 @@ pub fn fit_from_xrgb(
         };
         let (ox, oy) = ((dw - w) / 2, (dh - h) / 2);
         let sample = |ix: u32, iy: u32| -> (u32, u32) {
-            if left { (sw - 1 - iy, ix) } else { (iy, sh - 1 - ix) }
+            if left {
+                (sw - 1 - iy, ix)
+            } else {
+                (iy, sh - 1 - ix)
+            }
         };
         for y in 0..h {
             let y0 = y * turned_h / h;
@@ -364,26 +366,14 @@ pub fn fit_from_xrgb(
 /// Detect whether a `256x144` XRGB/XBGR Wayland frame is currently displaying
 /// upstream Flipper One's `TextInputBody` on-screen virtual keyboard (`StatusBar` +
 /// centred field + 3-sided container border + 3 stacked rows of 11–13 `KeyCap` cells).
-pub fn detect_upstream_vkb_xrgb(
-    src: &[u8],
-    stride: u32,
-    bgr: bool,
-    sw: u32,
-    sh: u32,
-) -> bool {
-    if sw as usize != SRC_W
-        || sh as usize != SRC_H
-        || src.len() < (stride * sh) as usize
-    {
+pub fn detect_upstream_vkb_xrgb(src: &[u8], stride: u32, bgr: bool, sw: u32, sh: u32) -> bool {
+    if sw as usize != SRC_W || sh as usize != SRC_H || src.len() < (stride * sh) as usize {
         return false;
     }
     let px_g = |x: usize, y: usize| -> Option<u8> {
         let p = y * stride as usize + x * 4;
-        let (r, g, b) = if bgr {
-            (src[p + 2], src[p + 1], src[p])
-        } else {
-            (src[p], src[p + 1], src[p + 2])
-        };
+        let (r, g, b) =
+            if bgr { (src[p + 2], src[p + 1], src[p]) } else { (src[p], src[p + 1], src[p + 2]) };
         if r.max(g).max(b) - r.min(g).min(b) > 8 {
             None
         } else {
@@ -416,12 +406,8 @@ pub fn detect_upstream_vkb_xrgb(
     }
 
     // 3. 3-sided black `kb_container` horizontal top edge at some `cy in 52..86`.
-    let container_cy = (52..86usize).find(|&y| {
-        (8..SRC_W - 8)
-            .filter(|&x| px_g(x, y).is_some_and(|g| g < 60))
-            .count()
-            >= 175
-    });
+    let container_cy = (52..86usize)
+        .find(|&y| (8..SRC_W - 8).filter(|&x| px_g(x, y).is_some_and(|g| g < 60)).count() >= 175);
     let Some(cy) = container_cy else {
         return false;
     };
@@ -699,13 +685,12 @@ fn reflow_monochrome_ui(
     //    immediately above it at `sy = 129` (so narrow virtual-keyboard corner tabs like
     //    `Browser`'s `[123]`/`[Bksp]` are never mistaken for 5-slot softkeys).
     let gaps_clear = [48usize, 100, 152, 204].into_iter().all(|gap_x| {
-        (SRC_BODY_Y1..SRC_H)
-            .all(|sy| (gap_x..gap_x + 4).all(|sx| luma[sy * SRC_W + sx] >= 180))
+        (SRC_BODY_Y1..SRC_H).all(|sy| (gap_x..gap_x + 4).all(|sx| luma[sy * SRC_W + sx] >= 180))
     });
     let slots_valid = (0..5usize).all(|slot| {
         let sx0 = slot * 52;
-        let has_ink = (SRC_BODY_Y1..SRC_H)
-            .any(|sy| (sx0..sx0 + 48).any(|sx| luma[sy * SRC_W + sx] < 140));
+        let has_ink =
+            (SRC_BODY_Y1..SRC_H).any(|sy| (sx0..sx0 + 48).any(|sx| luma[sy * SRC_W + sx] < 140));
         if !has_ink {
             return true;
         }
@@ -782,7 +767,13 @@ fn reflow_monochrome_ui(
     let mut b0 = 0usize;
     while b0 < src_body_h {
         if is_sep_row[b0] {
-            reflow_band_horizontal(luma, SRC_BODY_Y0 + b0, SRC_BODY_Y0 + b0 + 1, &mut body_rows[b0..b0 + 1], pal);
+            reflow_band_horizontal(
+                luma,
+                SRC_BODY_Y0 + b0,
+                SRC_BODY_Y0 + b0 + 1,
+                &mut body_rows[b0..b0 + 1],
+                pal,
+            );
             b0 += 1;
             continue;
         }
@@ -790,7 +781,13 @@ fn reflow_monochrome_ui(
         while b1 < src_body_h && !is_sep_row[b1] {
             b1 += 1;
         }
-        reflow_band_horizontal(luma, SRC_BODY_Y0 + b0, SRC_BODY_Y0 + b1, &mut body_rows[b0..b1], pal);
+        reflow_band_horizontal(
+            luma,
+            SRC_BODY_Y0 + b0,
+            SRC_BODY_Y0 + b1,
+            &mut body_rows[b0..b1],
+            pal,
+        );
         b0 = b1;
     }
 
@@ -807,7 +804,8 @@ fn reflow_monochrome_ui(
     while r + 1 < src_body_h {
         if is_v_stretch_row(r) && is_v_stretch_row(r + 1) && body_rows[r] == body_rows[r + 1] {
             let start = r;
-            while r + 1 < src_body_h && is_v_stretch_row(r + 1) && body_rows[r] == body_rows[r + 1] {
+            while r + 1 < src_body_h && is_v_stretch_row(r + 1) && body_rows[r] == body_rows[r + 1]
+            {
                 r += 1;
             }
             v_runs.push((start, r - start + 1));
@@ -864,23 +862,20 @@ fn reflow_monochrome_ui(
     for slot in 0..5usize {
         let sx0 = slot * 52;
         let dx0 = crate::layout::soft_slot_x(slot) as usize; // 22, 78, 134, 190, 246
-        let top_dark = (sx0 + 6..sx0 + 42)
-            .filter(|&sx| luma[SRC_BODY_Y1 * SRC_W + sx] < 200)
-            .count();
+        let top_dark =
+            (sx0 + 6..sx0 + 42).filter(|&sx| luma[SRC_BODY_Y1 * SRC_W + sx] < 200).count();
         if top_dark < 20 {
             continue; // Empty softkey slot: leave clean canvas!
         }
 
         // Row `sy = 132` (`rel_y = 2`) sits inside the button above the 7px label caps:
         // dark (< 128) means momentarily pressed/inverted; light means unpressed.
-        let interior_sum: u32 = (sx0 + 6..sx0 + 42)
-            .map(|sx| u32::from(luma[(SRC_BODY_Y1 + 2) * SRC_W + sx]))
-            .sum();
+        let interior_sum: u32 =
+            (sx0 + 6..sx0 + 42).map(|sx| u32::from(luma[(SRC_BODY_Y1 + 2) * SRC_W + sx])).sum();
         let pressed = interior_sum / 36 < 128;
-        let border_avg: u32 = (sx0 + 6..sx0 + 42)
-            .map(|sx| u32::from(luma[SRC_BODY_Y1 * SRC_W + sx]))
-            .sum::<u32>()
-            / 36;
+        let border_avg: u32 =
+            (sx0 + 6..sx0 + 42).map(|sx| u32::from(luma[SRC_BODY_Y1 * SRC_W + sx])).sum::<u32>()
+                / 36;
         let disabled = !pressed && border_avg > 80;
 
         let (bg_rgb, edge_rgb, ink_rgb) = if pressed {
@@ -1134,26 +1129,26 @@ fn reflow_band_horizontal(
                 let want_dark = (EXTRA * fill_w + c_w / 2) / c_w;
                 let want_light = EXTRA - want_dark;
                 let mid_x = (c_x0 + c_x1) / 2;
-                let left_r: Vec<ColRun> = chip_runs
-                    .iter()
-                    .copied()
-                    .filter(|r| r.start + r.len <= mid_x + 4)
-                    .collect();
+                let left_r: Vec<ColRun> =
+                    chip_runs.iter().copied().filter(|r| r.start + r.len <= mid_x + 4).collect();
                 let right_r: Vec<ColRun> = chip_runs
                     .iter()
                     .copied()
-                    .filter(|r| {
-                        r.start >= mid_x.saturating_sub(4) && r.start + r.len > mid_x + 4
-                    })
+                    .filter(|r| r.start >= mid_x.saturating_sub(4) && r.start + r.len > mid_x + 4)
                     .collect();
 
                 if !left_r.is_empty() && !right_r.is_empty() {
-                    let left_dark = left_r.iter().copied().filter(|r| r.solid_bar).max_by_key(|r| r.len);
-                    let right_dark = right_r.iter().copied().filter(|r| r.solid_bar).max_by_key(|r| r.len);
-                    let left_light = left_r.iter().copied().filter(|r| !r.solid_bar).max_by_key(|r| r.len);
-                    let right_light = right_r.iter().copied().filter(|r| !r.solid_bar).max_by_key(|r| r.len);
+                    let left_dark =
+                        left_r.iter().copied().filter(|r| r.solid_bar).max_by_key(|r| r.len);
+                    let right_dark =
+                        right_r.iter().copied().filter(|r| r.solid_bar).max_by_key(|r| r.len);
+                    let left_light =
+                        left_r.iter().copied().filter(|r| !r.solid_bar).max_by_key(|r| r.len);
+                    let right_light =
+                        right_r.iter().copied().filter(|r| !r.solid_bar).max_by_key(|r| r.len);
 
-                    let d_left = if right_dark.is_some() { want_dark.min(EXTRA / 2) } else { want_dark };
+                    let d_left =
+                        if right_dark.is_some() { want_dark.min(EXTRA / 2) } else { want_dark };
                     let d_right = want_dark - d_left;
                     let l_left = if left_light.is_some() {
                         (EXTRA / 2).saturating_sub(d_left).min(want_light)
@@ -1179,8 +1174,18 @@ fn reflow_band_horizontal(
                         }
                     }
                 } else {
-                    let rd = chip_runs.iter().copied().filter(|r| r.solid_bar).max_by_key(|r| r.len).unwrap();
-                    let rl = chip_runs.iter().copied().filter(|r| !r.solid_bar).max_by_key(|r| r.len).unwrap();
+                    let rd = chip_runs
+                        .iter()
+                        .copied()
+                        .filter(|r| r.solid_bar)
+                        .max_by_key(|r| r.len)
+                        .unwrap();
+                    let rl = chip_runs
+                        .iter()
+                        .copied()
+                        .filter(|r| !r.solid_bar)
+                        .max_by_key(|r| r.len)
+                        .unwrap();
                     col_repeats[rd.mid()] += want_dark;
                     col_repeats[rl.mid()] += want_light;
                 }
@@ -1239,7 +1244,8 @@ fn reflow_band_horizontal(
 
         if let (Some(lm), Some(rm)) = (left_margin, right_margin) {
             if lm.start < rm.start
-                && (max_interior < 24 || (lm.len >= 16 && rm.len >= 16 && lm.len.abs_diff(rm.len) <= 28))
+                && (max_interior < 24
+                    || (lm.len >= 16 && rm.len >= 16 && lm.len.abs_diff(rm.len) <= 28))
             {
                 col_repeats[lm.mid()] += EXTRA / 2;
                 col_repeats[rm.mid()] += EXTRA - EXTRA / 2;
@@ -1265,11 +1271,8 @@ fn reflow_band_horizontal(
             let anchor = best.mid().clamp(2, SRC_W - 3);
             col_repeats[anchor] += EXTRA;
             applied = true;
-        } else if let Some(best) = runs
-            .iter()
-            .copied()
-            .filter(|r| r.solid_bar && r.len >= 64)
-            .max_by_key(|r| r.len)
+        } else if let Some(best) =
+            runs.iter().copied().filter(|r| r.solid_bar && r.len >= 64).max_by_key(|r| r.len)
         {
             col_repeats[best.mid()] += EXTRA;
             applied = true;
@@ -1515,12 +1518,22 @@ mod tests {
         // 2. Both Row 1 and Row 3 (`SelectorFrame`) must keep their centred label at `dx = 193`
         //    (`161 + 32`) and expand `SelectorFrame` full width (`dx = 3..316`).
         let row1_dy = (13..60usize).find(|&dy| dst[dy * pw as usize + 8] == want_ink).unwrap();
-        assert_eq!(dst[row1_dy * pw as usize + 193], want_ink, "Row 1 chip label centred at dx=193");
+        assert_eq!(
+            dst[row1_dy * pw as usize + 193],
+            want_ink,
+            "Row 1 chip label centred at dx=193"
+        );
 
         let sel_mid_dy = (85..115usize)
-            .find(|&dy| dst[dy * pw as usize + 3] == want_ink && dst[dy * pw as usize + 193] == want_ink)
+            .find(|&dy| {
+                dst[dy * pw as usize + 3] == want_ink && dst[dy * pw as usize + 193] == want_ink
+            })
             .expect("SelectorFrame left border stay at dx=3 and inner label centred at dx=193");
-        assert_eq!(dst[sel_mid_dy * pw as usize + 316], want_ink, "SelectorFrame right border expands to dx=316");
+        assert_eq!(
+            dst[sel_mid_dy * pw as usize + 316],
+            want_ink,
+            "SelectorFrame right border expands to dx=316"
+        );
     }
 
     fn grey(vals: &[u8]) -> Vec<Gray8> {
@@ -1546,7 +1559,11 @@ mod tests {
         let pal = crate::theme_choice::current().palette();
         let want_ink = Gray8::from_rgb(pal.black.0, pal.black.1, pal.black.2);
         // 1:1 centred at `(ox = 32, oy = 13)`: `sy = 128, sx = 10` lands at `(42, 141)`.
-        assert_eq!(dst[141 * pw as usize + 42], want_ink, "virtual keyboard corner tab stays 1:1 intact");
+        assert_eq!(
+            dst[141 * pw as usize + 42],
+            want_ink,
+            "virtual keyboard corner tab stays 1:1 intact"
+        );
 
         // 2. Continuous-tone greyscale image (`Tone Lab`): dark `Fl0` stays dark, bright `Ce255` stays bright!
         let mut tone = vec![white; uw * uh];
@@ -1559,8 +1576,16 @@ mod tests {
         tone[30 * uw + 20] = black;
         tone[30 * uw + 21] = white;
         scale_gray8(&tone, uw as u32, uh as u32, &mut dst, pw, ph, AppScaleMode::Reflow);
-        assert_eq!(dst[43 * pw as usize + 52], black, "continuous-tone black stays black (not inverted)");
-        assert_eq!(dst[43 * pw as usize + 53], white, "continuous-tone white stays white (not inverted)");
+        assert_eq!(
+            dst[43 * pw as usize + 52],
+            black,
+            "continuous-tone black stays black (not inverted)"
+        );
+        assert_eq!(
+            dst[43 * pw as usize + 53],
+            white,
+            "continuous-tone white stays white (not inverted)"
+        );
     }
 
     #[test]
@@ -1679,7 +1704,13 @@ mod tests {
                 set_px(&mut xrgb, uw, x, y, 196);
             }
         }
-        assert!(!super::detect_upstream_vkb_xrgb(&xrgb, (uw * 4) as u32, false, uw as u32, uh as u32));
+        assert!(!super::detect_upstream_vkb_xrgb(
+            &xrgb,
+            (uw * 4) as u32,
+            false,
+            uw as u32,
+            uh as u32
+        ));
 
         // 3. `kb_container` top edge at `y = 75` (`x = 6..250`) + subtle 13-key rows (`g = 232` borders).
         for x in 6..250 {
@@ -1694,6 +1725,12 @@ mod tests {
                 }
             }
         }
-        assert!(super::detect_upstream_vkb_xrgb(&xrgb, (uw * 4) as u32, false, uw as u32, uh as u32));
+        assert!(super::detect_upstream_vkb_xrgb(
+            &xrgb,
+            (uw * 4) as u32,
+            false,
+            uw as u32,
+            uh as u32
+        ));
     }
 }

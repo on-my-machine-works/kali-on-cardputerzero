@@ -1610,7 +1610,8 @@ impl UpstreamVkb {
                     self.col = grid.closest_col(0, x);
                 }
                 FlipperKey::Ok if self.focus == Focus::Tab123 => {
-                    self.layout = if self.layout == Layout::Abc { Layout::Sym } else { Layout::Abc };
+                    self.layout =
+                        if self.layout == Layout::Abc { Layout::Sym } else { Layout::Abc };
                     let next_grid = Grid::new(self.layout);
                     self.row = self.row.min(next_grid.rows.len().saturating_sub(1));
                     self.col = self.col.min(next_grid.rows[self.row].len().saturating_sub(1));

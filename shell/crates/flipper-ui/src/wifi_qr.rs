@@ -1,8 +1,8 @@
 //! Wi-Fi `WIFI:...;;` QR code parser, encoder, modal layout, and `nmcli` join helper.
 
+use super::wifi::{place, run, saved, saved_match, Layout};
 use crate::sysinfo::output;
 use crate::theme::metric;
-use super::wifi::{Layout, place, run, saved, saved_match};
 
 /// Decoded standard `WIFI:S:...;T:...;P:...;H:...;;` QR code payload.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -28,14 +28,7 @@ pub fn connect_qr(qr: &WifiQr) -> Result<(), String> {
             ])?;
         }
         if qr.hidden {
-            let _ = run(&[
-                "nmcli",
-                "connection",
-                "modify",
-                &name,
-                "802-11-wireless.hidden",
-                "yes",
-            ]);
+            let _ = run(&["nmcli", "connection", "modify", &name, "802-11-wireless.hidden", "yes"]);
         }
         return run(&["nmcli", "connection", "up", &name]);
     }
@@ -154,7 +147,7 @@ pub fn qr_layout() -> Layout {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::wifi::{DetailAct, Details, Family, detail_rows};
+    use crate::wifi::{detail_rows, DetailAct, Details, Family};
 
     fn sample_details() -> Details {
         Details {
@@ -203,5 +196,4 @@ mod tests {
         let ql = qr_layout();
         assert!(ql.frame_y - metric::WIFI_TAB_H >= metric::STATUS_BAR_H);
     }
-
 }

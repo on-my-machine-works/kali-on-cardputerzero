@@ -81,7 +81,11 @@ impl FlipperSlintPlatform {
         Self::install_with(RepaintBufferType::NewBuffer, width, height)
     }
 
-    fn install_with(buffer_type: RepaintBufferType, width: u32, height: u32) -> Rc<MinimalSoftwareWindow> {
+    fn install_with(
+        buffer_type: RepaintBufferType,
+        width: u32,
+        height: u32,
+    ) -> Rc<MinimalSoftwareWindow> {
         let window = MinimalSoftwareWindow::new(buffer_type);
         window.set_size(PhysicalSize::new(width, height));
 

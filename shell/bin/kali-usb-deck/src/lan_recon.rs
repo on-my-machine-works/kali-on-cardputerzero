@@ -5,8 +5,8 @@ use std::process::{Command, Stdio};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use flipctl_app::{heading, item, pair, redraw, rule, text, App, Item, Key, Page, Row, Ui};
 use crate::net_util::*;
+use flipctl_app::{heading, item, pair, redraw, rule, text, App, Item, Key, Page, Row, Ui};
 
 struct LanHost {
     ip: String,
@@ -134,11 +134,7 @@ impl App for LanRecon {
     fn page(&self) -> Page {
         if let Some(idx) = self.detail_idx.filter(|&i| i < self.hosts.len()) {
             let h = &self.hosts[idx];
-            let mut rows = vec![
-                heading("Host", &h.ip),
-                pair("MAC", &h.mac),
-                rule(),
-            ];
+            let mut rows = vec![heading("Host", &h.ip), pair("MAC", &h.mac), rule()];
             for p in &h.ports {
                 rows.push(text(p));
             }
@@ -152,7 +148,7 @@ impl App for LanRecon {
             .map(|(n, c)| format!("{n} {c}"))
             .unwrap_or_else(|| "no active IPv4".into());
         let mut items = vec![
-            item(if busy { "Sweeping subnet.." } else { "Active Interface" }).status(iface_hdr),
+            item(if busy { "Sweeping subnet.." } else { "Active Interface" }).status(iface_hdr)
         ];
         if self.hosts.is_empty() {
             items.push(item("Press Sweep (Key 5)").status("ARP empty").dim());

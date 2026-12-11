@@ -413,9 +413,15 @@ pub fn has_raw_gadget() -> bool {
     }
     let Ok(uts) = std::fs::read_to_string("/proc/sys/kernel/osrelease") else { return false };
     let mod_dir = Path::new("/lib/modules").join(uts.trim()).join("kernel/drivers/usb/gadget");
-    ["raw_gadget.ko", "raw_gadget.ko.xz", "raw_gadget.ko.zst", "legacy/raw_gadget.ko", "legacy/raw_gadget.ko.xz"]
-        .iter()
-        .any(|rel| mod_dir.join(rel).exists())
+    [
+        "raw_gadget.ko",
+        "raw_gadget.ko.xz",
+        "raw_gadget.ko.zst",
+        "legacy/raw_gadget.ko",
+        "legacy/raw_gadget.ko.xz",
+    ]
+    .iter()
+    .any(|rel| mod_dir.join(rel).exists())
 }
 
 /// Strict Debian package name check (`[a-z0-9][a-z0-9.+-]+`).
@@ -732,8 +738,7 @@ pub fn ancestors(pid: u32) -> Vec<u32> {
 /// render loop.
 pub fn missing(entry: &AppEntry) -> Missing {
     let mut pkgs = entry.apt.clone();
-    if pkgs.iter().any(|p| p == "chromium")
-        && !pkgs.iter().any(|p| p == "chromium-headless-shell")
+    if pkgs.iter().any(|p| p == "chromium") && !pkgs.iter().any(|p| p == "chromium-headless-shell")
     {
         pkgs.push("chromium-headless-shell".into());
     }

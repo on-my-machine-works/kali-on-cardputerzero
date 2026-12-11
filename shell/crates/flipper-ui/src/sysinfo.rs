@@ -329,10 +329,9 @@ pub fn modem_present() -> bool {
     if Path::new("/dev/cdc-wdm0").exists() {
         return true;
     }
-    if fs::read_dir("/sys/class/usbmisc")
-        .ok()
-        .is_some_and(|d| d.flatten().any(|e| e.file_name().to_string_lossy().starts_with("cdc-wdm")))
-    {
+    if fs::read_dir("/sys/class/usbmisc").ok().is_some_and(|d| {
+        d.flatten().any(|e| e.file_name().to_string_lossy().starts_with("cdc-wdm"))
+    }) {
         return true;
     }
     fs::read_dir("/sys/class/net")
@@ -788,16 +787,14 @@ pub struct Ufs {
 pub fn system() -> System {
     let release = read_str("/etc/os-release").unwrap_or_default();
     let cz_rel = read_str("/etc/cz-release").unwrap_or_default();
-    let cz_version = match (
-        os_release_value(&cz_rel, "CZ_VERSION"),
-        os_release_value(&cz_rel, "CZ_COMMIT"),
-    ) {
-        (Some(v), Some(c)) if !v.is_empty() && !c.is_empty() && c != "unknown" => {
-            format!("{v} ({})", c.get(..7).unwrap_or(&c))
-        }
-        (Some(v), _) => v,
-        _ => String::new(),
-    };
+    let cz_version =
+        match (os_release_value(&cz_rel, "CZ_VERSION"), os_release_value(&cz_rel, "CZ_COMMIT")) {
+            (Some(v), Some(c)) if !v.is_empty() && !c.is_empty() && c != "unknown" => {
+                format!("{v} ({})", c.get(..7).unwrap_or(&c))
+            }
+            (Some(v), _) => v,
+            _ => String::new(),
+        };
     let (mem_total, mem_used) = memory();
     System {
         model: dt_string("model"),
@@ -862,7 +859,8 @@ fn dt_string(name: &str) -> String {
 /// `brcm,bcm2837` / Raspberry Pi CM0 RP3A0 SiP).
 fn soc() -> String {
     let compatible = dt_string("compatible");
-    let Some((vendor, part)) = compatible.split('\0').next_back().and_then(|c| c.split_once(',')) else {
+    let Some((vendor, part)) = compatible.split('\0').next_back().and_then(|c| c.split_once(','))
+    else {
         return String::new();
     };
     if vendor == "brcm" && part == "bcm2837" && dt_string("model").contains("Compute Module 0") {
@@ -1023,13 +1021,10 @@ fn memory() -> (u64, u64) {
 /// Decode physical DRAM fitted on Raspberry Pi boards from OTP `Revision` (`bit 23 == 1`,
 /// `bits 22:20` = `256 MiB << code`), where VideoCore carves GPU RAM out of DT `memory/reg`.
 fn rpi_revision_ram() -> Option<u64> {
-    let rev_hex = read_str("/proc/cpuinfo")
-        .unwrap_or_default()
-        .lines()
-        .find_map(|l| {
-            let (k, v) = l.split_once(':')?;
-            (k.trim() == "Revision").then(|| v.trim().trim_start_matches("0x").to_string())
-        })?;
+    let rev_hex = read_str("/proc/cpuinfo").unwrap_or_default().lines().find_map(|l| {
+        let (k, v) = l.split_once(':')?;
+        (k.trim() == "Revision").then(|| v.trim().trim_start_matches("0x").to_string())
+    })?;
     let rev = u32::from_str_radix(&rev_hex, 16).ok()?;
     if (rev >> 23) & 1 == 0 {
         return None;

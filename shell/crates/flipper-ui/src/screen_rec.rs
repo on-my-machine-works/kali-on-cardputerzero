@@ -152,7 +152,8 @@ impl Tap {
                 .iter()
                 .map(|px| {
                     let (r, g, b) = px.to_rgb8();
-                    ((u32::from(r) * 299 + u32::from(g) * 587 + u32::from(b) * 114 + 500) / 1000) as u8
+                    ((u32::from(r) * 299 + u32::from(g) * 587 + u32::from(b) * 114 + 500) / 1000)
+                        as u8
                 })
                 .collect();
             self.send(encode(now_us(), width, height, &luma));

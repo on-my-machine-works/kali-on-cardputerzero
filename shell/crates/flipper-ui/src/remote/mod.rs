@@ -278,9 +278,9 @@ impl RemoteView {
             let assets = assets.clone();
             let peer = peer.clone();
             let auth = auth.clone();
-            std::thread::Builder::new().name("remote-accept".into()).spawn(move || {
-                accept_loop(listener, shared, tx, raw_tx, assets, peer, auth)
-            })?;
+            std::thread::Builder::new()
+                .name("remote-accept".into())
+                .spawn(move || accept_loop(listener, shared, tx, raw_tx, assets, peer, auth))?;
         }
 
         Ok(Self { shared, events, raw_events, addr: local, bound_addrs, last_viewers: 0 })
@@ -411,7 +411,8 @@ fn accept_loop(
 fn is_usb_or_loopback_peer(addr: std::net::SocketAddr) -> bool {
     match addr.ip() {
         std::net::IpAddr::V4(v4) => {
-            v4.is_loopback() || (v4.octets()[0] == 10 && v4.octets()[1] == 55 && v4.octets()[2] == 0)
+            v4.is_loopback()
+                || (v4.octets()[0] == 10 && v4.octets()[1] == 55 && v4.octets()[2] == 0)
         }
         std::net::IpAddr::V6(v6) => {
             if v6.is_loopback() {
@@ -435,7 +436,9 @@ fn strip_port(host: &str) -> &str {
         return h;
     }
     match h.rsplit_once(':') {
-        Some((base, port)) if !base.contains(':') && port.chars().all(|c| c.is_ascii_digit()) => base,
+        Some((base, port)) if !base.contains(':') && port.chars().all(|c| c.is_ascii_digit()) => {
+            base
+        }
         _ => h,
     }
 }
@@ -492,7 +495,12 @@ fn serve(
         if cfg.usb_only {
             let Ok(peer_addr) = stream.peer_addr() else { return Ok(()) };
             if !is_usb_or_loopback_peer(peer_addr) {
-                return write_response(&mut stream, "403 Forbidden", "text/plain", b"usb/local only");
+                return write_response(
+                    &mut stream,
+                    "403 Forbidden",
+                    "text/plain",
+                    b"usb/local only",
+                );
             }
         }
     }
@@ -553,7 +561,9 @@ fn serve(
                 b"forbidden host header",
             );
         }
-        if method == "POST" && !origin_hdr.is_empty() && !origin_matches_host(&origin_hdr, &host_hdr)
+        if method == "POST"
+            && !origin_hdr.is_empty()
+            && !origin_matches_host(&origin_hdr, &host_hdr)
         {
             return write_response(
                 &mut stream,

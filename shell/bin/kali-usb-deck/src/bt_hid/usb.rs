@@ -69,7 +69,8 @@ impl Usb {
         for _ in 0..2 {
             match dev.write(report) {
                 Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
-                    let mut fd = libc::pollfd { fd: dev.as_raw_fd(), events: libc::POLLOUT, revents: 0 };
+                    let mut fd =
+                        libc::pollfd { fd: dev.as_raw_fd(), events: libc::POLLOUT, revents: 0 };
                     if unsafe { libc::poll(&mut fd, 1, WRITE_WAIT_MS) } <= 0 {
                         return;
                     }

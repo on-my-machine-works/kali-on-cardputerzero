@@ -132,5 +132,8 @@ pub fn status_text() -> String {
 /// Active canvas ground and primary ink as `Gray8` RGB565 (for QR codes & `sway.conf`).
 pub fn ground_and_ink() -> (Gray8, Gray8) {
     let p = current().palette();
-    (Gray8::from_rgb(p.white.0, p.white.1, p.white.2), Gray8::from_rgb(p.black.0, p.black.1, p.black.2))
+    (
+        Gray8::from_rgb(p.white.0, p.white.1, p.white.2),
+        Gray8::from_rgb(p.black.0, p.black.1, p.black.2),
+    )
 }

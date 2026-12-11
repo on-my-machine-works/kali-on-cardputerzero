@@ -5,8 +5,8 @@ use std::process::{Command, Stdio};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use flipctl_app::{heading, item, pair, redraw, rule, text, App, Item, Key, Page, Row, Ui};
 use crate::net_util::*;
+use flipctl_app::{heading, item, pair, redraw, rule, text, App, Item, Key, Page, Row, Ui};
 
 // ── Bluetooth & BLE Manager (`--bt-deck`) ──────────────────────────────────
 
@@ -53,7 +53,8 @@ impl BtArsenal {
         std::thread::spawn(move || {
             if next {
                 let _ = Command::new("rfkill").args(["unblock", "bluetooth"]).status();
-                let _ = Command::new("sudo").args(["-n", "systemctl", "start", "bluetooth"]).status();
+                let _ =
+                    Command::new("sudo").args(["-n", "systemctl", "start", "bluetooth"]).status();
                 let _ = Command::new("bluetoothctl").args(["power", "on"]).status();
             } else {
                 let _ = Command::new("bluetoothctl").args(["power", "off"]).status();
@@ -141,11 +142,14 @@ impl App for BtArsenal {
                 heading("Device", &d.name),
                 pair("MAC", &d.mac),
                 pair("Signal", if d.rssi.is_empty() { "-" } else { &d.rssi }),
-                pair("State", match (d.connected, d.paired) {
-                    (true, _) => "Connected",
-                    (false, true) => "Paired",
-                    _ => "Discovered",
-                }),
+                pair(
+                    "State",
+                    match (d.connected, d.paired) {
+                        (true, _) => "Connected",
+                        (false, true) => "Paired",
+                        _ => "Discovered",
+                    },
+                ),
                 pair("Service UUIDs", d.uuids.to_string()),
             ];
             if !self.note.is_empty() {
@@ -316,14 +320,7 @@ fn read_bt_snapshot() -> (bool, Vec<BtDevice>) {
                 rssi = format!("{dbm}dBm").replace(" dBmdBm", "dBm");
             }
         }
-        devs.push(BtDevice {
-            mac,
-            name: name.trim().to_string(),
-            rssi,
-            paired,
-            connected,
-            uuids,
-        });
+        devs.push(BtDevice { mac, name: name.trim().to_string(), rssi, paired, connected, uuids });
     }
     (powered, devs)
 }

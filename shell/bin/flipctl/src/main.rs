@@ -603,8 +603,7 @@ mod detail {
                         }
                         Err(std::sync::mpsc::TryRecvError::Empty) => {}
                         Err(_) => {
-                            *self.listing.borrow_mut() =
-                                Some(Err("cz-ota did not answer".into()));
+                            *self.listing.borrow_mut() = Some(Err("cz-ota did not answer".into()));
                             *loading = None;
                             self.dirty.set(true);
                         }
@@ -671,13 +670,9 @@ mod detail {
             *self.heading.borrow_mut() = ("Updating to".into(), to);
             let n = which.strip_prefix("update-run").and_then(|n| n.parse().ok()).unwrap_or(5);
             let at = n.clamp(1, steps.len()) - 1;
-            let (percent, detail) = [
-                (38, "12 / 27 MB"),
-                (68, ""),
-                (80, "9 of 7431 files"),
-                (86, ""),
-                (95, "9 files"),
-            ][at];
+            let (percent, detail) =
+                [(38, "12 / 27 MB"), (68, ""), (80, "9 of 7431 files"), (86, ""), (95, "9 files")]
+                    [at];
             let now = Progress { percent, steps: steps.to_vec(), at, detail: detail.into() };
             *self.last.borrow_mut() = now.clone();
             let done = which == "update-done";
@@ -815,11 +810,7 @@ mod detail {
         /// Run `job` on a thread, its reports going to this screen.
         fn spawn(&self, job: impl FnOnce(&std::sync::mpsc::Sender<Step>) + Send + 'static) {
             let (tx, rx) = std::sync::mpsc::channel();
-            if std::thread::Builder::new()
-                .name("ota-run".into())
-                .spawn(move || job(&tx))
-                .is_ok()
-            {
+            if std::thread::Builder::new().name("ota-run".into()).spawn(move || job(&tx)).is_ok() {
                 *self.step.borrow_mut() = Some(Step::Working(Progress::single("Starting")));
                 *self.last.borrow_mut() = Progress::default();
                 self.ended.set(None);
@@ -1788,10 +1779,7 @@ mod detail {
             ]);
         }
         out.push(("OS".into(), s.os.clone()));
-        out.extend([
-            ("Kernel".into(), s.kernel.clone()),
-            ("czctl".into(), COMMIT.into()),
-        ]);
+        out.extend([("Kernel".into(), s.kernel.clone()), ("czctl".into(), COMMIT.into())]);
         // The builds and not their sources: those are a line of ninety characters
         // each, and the code has to stay small enough for the panel to show.
         out.extend(builds(&s.install).into_iter().map(|(k, v, _)| (k.into(), v)));
@@ -2146,10 +2134,10 @@ mod detail {
 mod wifi {
     pub use flipper_ui::wifi::{
         connect_qr, detail_layout, detail_rows, ensure_visible, fit_password, format_wifi_qr,
-        keep_row_visible, next_selectable, one_line, page_rows, passphrase_warning,
-        qr_layout, reason, saved_content_h, saved_layout, saved_match, saved_names, saved_rows,
-        selectable, visible_layout, visible_rows, whole, Act, DetailAct, DetailView, Layout,
-        SAVED_TAB, SCAN_QR_TAB, SHARE_QR_TAB, VISIBLE_TAB,
+        keep_row_visible, next_selectable, one_line, page_rows, passphrase_warning, qr_layout,
+        reason, saved_content_h, saved_layout, saved_match, saved_names, saved_rows, selectable,
+        visible_layout, visible_rows, whole, Act, DetailAct, DetailView, Layout, SAVED_TAB,
+        SCAN_QR_TAB, SHARE_QR_TAB, VISIBLE_TAB,
     };
     use flipper_ui::wifi::{DetailRow, Details, NetRow, Row, Saved};
 
@@ -2716,9 +2704,7 @@ fn start_hosted(
             (evicted.name.clone(), evicted.place.clone(), evicted.size);
         eprintln!(
             "app            evicted background {} (MemAvailable={} MiB, resident={})",
-            evicted_name,
-            avail,
-            non_audio_cnt
+            evicted_name, avail, non_audio_cnt
         );
         recents.close(&evicted_name);
         drop(evicted);
@@ -3667,12 +3653,7 @@ fn apply_wifi(
             } else {
                 (
                     "Point at Wi-Fi QR".into(),
-                    [
-                        "Phone Share Wi-Fi",
-                        "or router sticker.",
-                        "WPA2/3 & Hidden",
-                        "[Esc] Cancel",
-                    ],
+                    ["Phone Share Wi-Fi", "or router sticker.", "WPA2/3 & Hidden", "[Esc] Cancel"],
                 )
             };
             screen.set_wifi_qr_title(title.into());
@@ -3830,7 +3811,8 @@ fn png(
             snap.focused_title = "kali@cardputerzero: ~".into();
         }
         let pad = name == "desktop-input-pad";
-        let mods = if name == "desktop-input-wins" { (true, false, false) } else { (false, false, false) };
+        let mods =
+            if name == "desktop-input-wins" { (true, false, false) } else { (false, false, false) };
         let rows = desktop_input_hud_rows(&snap, pad, false, mods);
         screen.set_breadcrumb("".into());
         screen.set_detail_rows(slint::ModelRc::new(slint::VecModel::from(rows)));
@@ -4129,13 +4111,7 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
         }
         None => {
             let mut managed = None;
-            sync_managed_web_kvm(
-                &mut managed,
-                &mut cz.active_kvm_cfg,
-                &assets_dir,
-                &peer,
-                false,
-            );
+            sync_managed_web_kvm(&mut managed, &mut cz.active_kvm_cfg, &assets_dir, &peer, false);
             managed
         }
     };
@@ -4939,8 +4915,7 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
                             &mut web,
                         );
                         if let Err(why) = res {
-                            let words: Vec<String> =
-                                why.split(' ').map(str::to_string).collect();
+                            let words: Vec<String> = why.split(' ').map(str::to_string).collect();
                             let mut lines = vec![entry.name.clone()];
                             lines.extend(dialog_wrap(&words));
                             dialog = Some(Dialog {
@@ -5074,10 +5049,7 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
             let which: demo::Detail = $which;
             // A `5G Modem` entry opens its own modem.
             live = Some(if which == demo::Detail::Modem {
-                detail::Live::modem(demo::modem_key(
-                    &demo::rows(stack.last().unwrap().0),
-                    selected,
-                ))
+                detail::Live::modem(demo::modem_key(&demo::rows(stack.last().unwrap().0), selected))
             } else {
                 detail::Live::open(which)
             });
@@ -5461,8 +5433,7 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
             pending_remote.iter().any(|e| e.down) || pending_remote_raw.iter().any(|e| e.down);
         #[cfg(not(feature = "remote"))]
         let remote_key_down = pending_remote.iter().any(|e| e.down);
-        let any_key_down =
-            phys_key_down || pending_input.iter().any(|e| e.down) || remote_key_down;
+        let any_key_down = phys_key_down || pending_input.iter().any(|e| e.down) || remote_key_down;
         let any_input =
             phys_key_down || !pending_input.is_empty() || !pending_remote.is_empty() || has_raw;
 
@@ -5684,10 +5655,7 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
                 }
             });
             if tap_switch_released {
-                pending_input.push(flipper_ui::KeyEvent {
-                    key: FlipperKey::AppSwitch,
-                    down: true,
-                });
+                pending_input.push(flipper_ui::KeyEvent { key: FlipperKey::AppSwitch, down: true });
             }
 
             if want_lock_now || tab_down_since.is_some_and(|t| t.elapsed() >= TAB_LOCK_HOLD) {
@@ -5892,9 +5860,10 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
                     flipper_ui::sway::Attention::Idle
                 };
                 if attention.get(&app.name) != Some(&want)
-                    && host.attend(&app.place, want, app.size.0, app.size.1).is_ok() {
-                        attention.insert(app.name.clone(), want);
-                    }
+                    && host.attend(&app.place, want, app.size.0, app.size.1).is_ok()
+                {
+                    attention.insert(app.name.clone(), want);
+                }
             }
         }
         // Proactive 512 MB LPDDR2 RAM watchdog: before Chromium or another heavy bundle
@@ -5923,9 +5892,8 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
                         h.release(evicted_place, evicted_size.0, evicted_size.1);
                     }
                 } else if avail < 32 || (avail < 55 && swap_free < 64) {
-                    if let Some(pos) = wl_apps
-                        .iter()
-                        .position(|a| wl_front.as_deref() == Some(a.name.as_str()))
+                    if let Some(pos) =
+                        wl_apps.iter().position(|a| wl_front.as_deref() == Some(a.name.as_str()))
                     {
                         let gone = wl_apps.remove(pos);
                         let (gone_name, gone_place, gone_size) =
@@ -6064,9 +6032,10 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
                 }
             }
         } else {
-            let need_usb_upgrade = cz.active_kvm_cfg.as_ref().is_some_and(|(m, _, cnt)| {
-                *m == flipper_ui::leds::cz::WebKvmMode::Usb && *cnt < 2
-            }) && rebind.elapsed() >= Duration::from_secs(5);
+            let need_usb_upgrade =
+                cz.active_kvm_cfg.as_ref().is_some_and(|(m, _, cnt)| {
+                    *m == flipper_ui::leds::cz::WebKvmMode::Usb && *cnt < 2
+                }) && rebind.elapsed() >= Duration::from_secs(5);
             if cz.kvm_sync_now || fs_changed || need_usb_upgrade {
                 let try_usb = need_usb_upgrade && !cz.kvm_sync_now && !fs_changed;
                 cz.kvm_sync_now = false;
@@ -6491,9 +6460,7 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
         // itself when it has no step left to go back.
         // Not while the USB-C question is up: it has the panel and the keys.
         #[cfg(feature = "wayland")]
-        if let Some(front) =
-            wl_front.clone().filter(|_| !matches!(kb_for, KbFor::App { .. }))
-        {
+        if let Some(front) = wl_front.clone().filter(|_| !matches!(kb_for, KbFor::App { .. })) {
             let (front_raw_kbd, mut front_direct_kbd, front_vkb) = wl_apps
                 .iter_mut()
                 .find(|a| a.name == front)
@@ -6521,10 +6488,8 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
                     while let Some(raw) = ev_src.poll_ext_key() {
                         raws.push(raw);
                     }
-                    if let Some(app) = wl_apps
-                        .iter_mut()
-                        .find(|a| a.name == front)
-                        .filter(|_| !raws.is_empty())
+                    if let Some(app) =
+                        wl_apps.iter_mut().find(|a| a.name == front).filter(|_| !raws.is_empty())
                     {
                         for raw in raws {
                             app.session.ext_key(u32::from(raw.code), raw.value != 0);
@@ -7023,10 +6988,7 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
         // `4`..`8`, `Shift`, `Sym`, `Backspace`, `Enter`, `Esc`) directly so typing a
         // Wi-Fi passphrase with digits `4`..`8` never collides with softkey slots,
         // while keeping `Fn+Arrows` and `:8899` Web Remote softkeys active!
-        if screen.get_screen() == Screen::TextInput
-            && dialog.is_none()
-            && switcher.is_none()
-        {
+        if screen.get_screen() == Screen::TextInput && dialog.is_none() && switcher.is_none() {
             let (typed_batch, had_phys_typed) = cz::direct_kbd::collect_typed_batch(
                 &mut input,
                 #[cfg(feature = "remote")]
@@ -7036,9 +6998,7 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
                 let Some(kb_in) = kb.as_mut() else { break };
                 let before_text = kb_in.text.clone();
                 let saveable = match &kb_for {
-                    KbFor::Passphrase { .. } => {
-                        wifi::passphrase_warning(&kb_in.text).is_empty()
-                    }
+                    KbFor::Passphrase { .. } => wifi::passphrase_warning(&kb_in.text).is_empty(),
                     #[cfg(feature = "wayland")]
                     KbFor::App { .. } => true,
                 };
@@ -7290,8 +7250,7 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
             } else {
                 demo::SOFT_LABELS
             };
-            let labels: &[&str; 5] =
-                if on_menu_now { &cur_menu_btns } else { &demo::IDLE_LABELS };
+            let labels: &[&str; 5] = if on_menu_now { &cur_menu_btns } else { &demo::IDLE_LABELS };
             let slot = FlipperKey::SOFT_ROW.iter().position(|k| *k == event.key);
             match slot {
                 Some(i) if labels[i].is_empty() => {
@@ -7814,9 +7773,9 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
                 && matches!(event.key, FlipperKey::Up | FlipperKey::Down)
             {
                 let primary_v4 = idle.links.iter().find_map(|l| l.v4.first().map(String::as_str));
-    let mut combined_links = idle.links.clone();
-    combined_links.extend(flipper_ui::desktop::idle_extra_links(primary_v4));
-    let lines = flipper_ui::status::idle_lines(&combined_links);
+                let mut combined_links = idle.links.clone();
+                combined_links.extend(flipper_ui::desktop::idle_extra_links(primary_v4));
+                let lines = flipper_ui::status::idle_lines(&combined_links);
                 let last = flipper_ui::status::idle_scroll_max(&lines, screen.get_links_h() as i32);
                 link_scroll = match event.key {
                     FlipperKey::Down => (link_scroll + 1).min(last),
@@ -7952,9 +7911,7 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
                         press.soft(FlipperKey::Escape, 0, Instant::now() + flash);
                     }
                     // M5 Store on [6] (`Power`) from the Installed tab.
-                    FlipperKey::Power
-                        if !mgr_install && flipper_ui::m5::appstore_available() =>
-                    {
+                    FlipperKey::Power if !mgr_install && flipper_ui::m5::appstore_available() => {
                         press.soft(FlipperKey::Power, 2, Instant::now() + flash);
                     }
                     // Symmetric tab switch on [7] (`Edit`): Installed <-> Flipper.
@@ -8305,8 +8262,7 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
                     if moved {
                         arrow = Some((
                             if right { 2 } else { 1 },
-                            Instant::now()
-                                + Duration::from_millis(timing::CHEVRON_FLASH_MS as u64),
+                            Instant::now() + Duration::from_millis(timing::CHEVRON_FLASH_MS as u64),
                         ));
                         demo::apply_menu(&screen, stack.last().unwrap().0, &net_now);
                     }
@@ -8375,8 +8331,7 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
                     if moved {
                         arrow = Some((
                             2,
-                            Instant::now()
-                                + Duration::from_millis(timing::CHEVRON_FLASH_MS as u64),
+                            Instant::now() + Duration::from_millis(timing::CHEVRON_FLASH_MS as u64),
                         ));
                         demo::apply_menu(&screen, stack.last().unwrap().0, &net_now);
                     }
@@ -8880,8 +8835,8 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
                         // Not while an update runs: it cannot be stopped, and the
                         // screen is the only place its progress is shown. Nor while
                         // the shell waits to be restarted onto the new build.
-                        FlipperKey::Escape
-                            if matches!(&live, Some(detail::Live::Update(p)) if p.locked()) => {}
+                        FlipperKey::Escape if matches!(&live, Some(detail::Live::Update(p)) if p.locked()) =>
+                            {}
                         // Back to the menu that opened this screen. Dropping the
                         // watch stops its poller.
                         FlipperKey::Escape if detail_qr => {
@@ -9039,9 +8994,9 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
                         }
                         // Rollback deletes the newer build, so it asks first.
                         FlipperKey::Edit
-                            if live.as_ref().is_some_and(|l| {
-                                l.buttons(detail_offset)[3] == "Rollback"
-                            }) =>
+                            if live
+                                .as_ref()
+                                .is_some_and(|l| l.buttons(detail_offset)[3] == "Rollback") =>
                         {
                             if let Some(kept_lbl) = match &live {
                                 Some(detail::Live::Update(p)) => p.kept().map(|k| k.shown()),
@@ -10418,9 +10373,7 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
         // is damage, which would put the Apps list on top of a running game for a
         // frame every second.
         #[cfg(feature = "wayland")]
-        let app_owns_panel = wl_front.is_some()
-            && wl_drawn
-            && !matches!(kb_for, KbFor::App { .. });
+        let app_owns_panel = wl_front.is_some() && wl_drawn && !matches!(kb_for, KbFor::App { .. });
         #[cfg(not(feature = "wayland"))]
         let app_owns_panel = false;
 
@@ -10552,7 +10505,12 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
             Duration::from_millis(30)
         } else if cz.lcd_asleep {
             Duration::from_millis(500)
-        } else if animates_icon || switcher.is_some() || live.is_some() || notice.is_some() || lock_awake_until.is_some() {
+        } else if animates_icon
+            || switcher.is_some()
+            || live.is_some()
+            || notice.is_some()
+            || lock_awake_until.is_some()
+        {
             Duration::from_millis(50)
         } else {
             Duration::from_millis(250)

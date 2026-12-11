@@ -148,11 +148,8 @@ impl State {
                 TypedEvent::Char(ch) => {
                     if let Some((mods, keycode)) = hid::usage(ch) {
                         self.tap_key(mods, keycode);
-                        self.last_sent = if ch == ' ' {
-                            "Sent: Space".into()
-                        } else {
-                            format!("Sent: '{ch}'")
-                        };
+                        self.last_sent =
+                            if ch == ' ' { "Sent: Space".into() } else { format!("Sent: '{ch}'") };
                     }
                 }
                 TypedEvent::CtrlChar(ch) => {
@@ -258,8 +255,7 @@ impl State {
             }
             return false;
         }
-        let tap =
-            self.stroke.take().is_some_and(|s| s.at.elapsed() < TAP && s.travel < TAP_TRAVEL);
+        let tap = self.stroke.take().is_some_and(|s| s.at.elapsed() < TAP && s.travel < TAP_TRAVEL);
         self.pointer.reset();
         if tap {
             self.send(&hid::mouse(1, 0, 0, 0));

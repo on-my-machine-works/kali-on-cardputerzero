@@ -5,9 +5,9 @@ use std::process::{Command, Stdio};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use flipctl_app::{heading, item, pair, redraw, rule, text, App, Item, Key, Page, Row, Ui};
 use crate::net_util::*;
 use crate::usb_arsenal::UsbArsenal;
+use flipctl_app::{heading, item, pair, redraw, rule, text, App, Item, Key, Page, Row, Ui};
 
 pub struct NetMatrix {
     rows: Vec<Row>,
@@ -69,17 +69,13 @@ impl App for NetMatrix {
             }
             Key::Power => {
                 let bin = flipctl_app::xdg::cz_bin_str("cz-flipper-gadget");
-                let _ = Command::new("sudo")
-                    .args(["-n", &bin, "net"])
-                    .status();
+                let _ = Command::new("sudo").args(["-n", &bin, "net"]).status();
                 self.refresh();
                 true
             }
             Key::Edit => {
                 let bin = flipctl_app::xdg::cz_bin_str("cz-flipper-gadget");
-                let _ = Command::new("sudo")
-                    .args(["-n", &bin, "combo"])
-                    .status();
+                let _ = Command::new("sudo").args(["-n", &bin, "combo"]).status();
                 self.refresh();
                 true
             }

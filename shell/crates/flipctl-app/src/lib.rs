@@ -462,7 +462,10 @@ macro_rules! pages {
                     let prev = $crate::theme_choice::current();
                     let next = $crate::theme_choice::load();
                     if next != prev {
-                        $crate::apply_slint_palette!(self.page.global::<FlipperTheme>(), next.palette());
+                        $crate::apply_slint_palette!(
+                            self.page.global::<FlipperTheme>(),
+                            next.palette()
+                        );
                     }
                     $crate::apply_status!(&self.page, PanelStatus, *status);
                 }

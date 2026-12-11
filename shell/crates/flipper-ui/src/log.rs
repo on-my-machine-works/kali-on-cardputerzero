@@ -47,29 +47,27 @@ fn sender() -> &'static mpsc::Sender<String> {
     static TX: OnceLock<mpsc::Sender<String>> = OnceLock::new();
     TX.get_or_init(|| {
         let (tx, rx) = mpsc::channel::<String>();
-        let _ = std::thread::Builder::new()
-            .name("kmsg-log".into())
-            .spawn(move || {
-                // Wait for the first queued log line before spawning sudo/PAM,
-                // keeping UI startup completely non-blocking during cold boot.
-                let Ok(first) = rx.recv() else { return };
-                let Some(mut sink) = open_sink() else { return };
-                let mut write_one = |mut line: String| {
-                    line.push('\n');
-                    let bytes = line.as_bytes();
-                    let _ = match &mut sink {
-                        Sink::Node(f) => f.write_all(bytes),
-                        Sink::Sudo(child) => match child.stdin.as_mut() {
-                            Some(pipe) => pipe.write_all(bytes).and_then(|()| pipe.flush()),
-                            None => Ok(()),
-                        },
-                    };
+        let _ = std::thread::Builder::new().name("kmsg-log".into()).spawn(move || {
+            // Wait for the first queued log line before spawning sudo/PAM,
+            // keeping UI startup completely non-blocking during cold boot.
+            let Ok(first) = rx.recv() else { return };
+            let Some(mut sink) = open_sink() else { return };
+            let mut write_one = |mut line: String| {
+                line.push('\n');
+                let bytes = line.as_bytes();
+                let _ = match &mut sink {
+                    Sink::Node(f) => f.write_all(bytes),
+                    Sink::Sudo(child) => match child.stdin.as_mut() {
+                        Some(pipe) => pipe.write_all(bytes).and_then(|()| pipe.flush()),
+                        None => Ok(()),
+                    },
                 };
-                write_one(first);
-                while let Ok(line) = rx.recv() {
-                    write_one(line);
-                }
-            });
+            };
+            write_one(first);
+            while let Ok(line) = rx.recv() {
+                write_one(line);
+            }
+        });
         tx
     })
 }

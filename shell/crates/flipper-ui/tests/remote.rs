@@ -312,7 +312,8 @@ fn pin_auth_gates_stream_and_input_blocks_csrf_and_unbinds_on_drop() {
         if ht.is_empty() {
             break;
         }
-        if let Some((_, v)) = ht.split_once(':').filter(|(k, _)| k.eq_ignore_ascii_case("set-cookie"))
+        if let Some((_, v)) =
+            ht.split_once(':').filter(|(k, _)| k.eq_ignore_ascii_case("set-cookie"))
         {
             cookie = v.split(';').next().unwrap_or("").trim().to_string();
             assert!(v.contains("HttpOnly") && v.contains("SameSite=Strict"));

@@ -156,11 +156,8 @@ impl Keymap {
     /// Feed a press or release of evdev key `code`. Autorepeats are not fed: they
     /// change nothing.
     pub fn update(&mut self, code: u16, down: bool) {
-        let dir = if down {
-            xkb_key_direction::XKB_KEY_DOWN
-        } else {
-            xkb_key_direction::XKB_KEY_UP
-        };
+        let dir =
+            if down { xkb_key_direction::XKB_KEY_DOWN } else { xkb_key_direction::XKB_KEY_UP };
         unsafe {
             (self.lib.xkb_state_update_key)(self.state, u32::from(code) + 8, dir);
         }

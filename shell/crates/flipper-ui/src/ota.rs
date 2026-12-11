@@ -52,7 +52,11 @@ pub struct Build {
 impl Build {
     /// How the screen names it: the label, or the number when there is none.
     pub fn shown(&self) -> String {
-        if self.label.is_empty() { self.number.to_string() } else { self.label.clone() }
+        if self.label.is_empty() {
+            self.number.to_string()
+        } else {
+            self.label.clone()
+        }
     }
 }
 
@@ -114,7 +118,8 @@ pub fn parse_list(text: &str) -> Result<Listing, String> {
                 installed = Some(Build { number, label: rest.join(" ") });
             }
             ["kept", number, rest @ ..] => {
-                out.kept = number.parse().ok().map(|number| Build { number, label: rest.join(" ") });
+                out.kept =
+                    number.parse().ok().map(|number| Build { number, label: rest.join(" ") });
             }
             ["build", number, branch, bytes, _kinds, rest @ ..] => {
                 if let (Ok(number), Ok(bytes)) = (number.parse(), bytes.parse()) {

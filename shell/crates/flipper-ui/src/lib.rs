@@ -7,6 +7,7 @@ pub mod battery;
 pub mod bundle;
 pub mod catalogue;
 pub mod claim;
+pub mod cz_hw;
 pub mod desktop;
 pub mod dropdown;
 #[cfg(feature = "device")]
@@ -21,20 +22,18 @@ pub mod kms;
 pub mod layout;
 pub mod leds;
 pub mod log;
-pub mod cz_hw;
 pub mod m5;
 pub mod mascot;
 pub mod mm;
 pub mod modem;
-pub mod wifi_qr;
 pub mod net;
 pub mod net_leds;
 pub mod netlink;
 pub mod nl80211;
+pub mod ota;
 pub mod paint;
 pub mod pixel;
 pub mod platform;
-pub mod ota;
 #[cfg(feature = "remote")]
 pub mod remote;
 pub mod route_watch;
@@ -56,12 +55,13 @@ pub mod theme_choice;
 pub mod uinput;
 pub mod watch;
 pub mod wifi;
-pub mod xdg;
-pub mod xkb;
+pub mod wifi_qr;
 #[cfg(feature = "wayland")]
 pub mod wl;
 #[cfg(feature = "wayland")]
 pub mod wl_sink;
+pub mod xdg;
+pub mod xkb;
 
 /// The compiled .slint components.
 #[cfg(feature = "screens")]

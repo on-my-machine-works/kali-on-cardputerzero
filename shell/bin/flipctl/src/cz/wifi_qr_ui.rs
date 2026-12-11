@@ -63,11 +63,7 @@ impl QrScanner {
                         Some(4) | Some(130) => Ok(None),
                         _ => {
                             let err = String::from_utf8_lossy(&out.stderr).trim().to_string();
-                            Err(if err.is_empty() {
-                                "Camera QR scan failed".into()
-                            } else {
-                                err
-                            })
+                            Err(if err.is_empty() { "Camera QR scan failed".into() } else { err })
                         }
                     },
                     Err(e) => Err(format!("cz-qr-scan: {e}")),
@@ -76,13 +72,7 @@ impl QrScanner {
             })
             .ok();
 
-        Self {
-            rx,
-            preview_path,
-            cancel_path,
-            finished: false,
-            seq: 0,
-        }
+        Self { rx, preview_path, cancel_path, finished: false, seq: 0 }
     }
 
     pub fn poll_frame(&mut self) -> Option<slint::Image> {
@@ -165,12 +155,7 @@ pub struct QrScan {
 
 impl QrScan {
     pub fn open() -> Self {
-        Self {
-            scanner: Some(QrScanner::spawn()),
-            frame: None,
-            joining_ssid: None,
-            error: None,
-        }
+        Self { scanner: Some(QrScanner::spawn()), frame: None, joining_ssid: None, error: None }
     }
 }
 

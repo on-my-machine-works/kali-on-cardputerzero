@@ -63,11 +63,7 @@ pub mod cz {
         if primary.exists() {
             return Some(primary.to_path_buf());
         }
-        std::fs::read_dir("/sys/class/backlight")
-            .ok()?
-            .flatten()
-            .map(|e| e.path())
-            .next()
+        std::fs::read_dir("/sys/class/backlight").ok()?.flatten().map(|e| e.path()).next()
     }
 
     fn saved_backlight_raw() -> &'static Mutex<Option<u32>> {
@@ -131,10 +127,7 @@ pub mod cz {
     fn write_backlight_raw(dir: &Path, raw_val: u32) {
         if raw_val > 0 {
             let bl_power = dir.join("bl_power");
-            if std::fs::read_to_string(&bl_power)
-                .ok()
-                .is_some_and(|s| s.trim() != "0")
-            {
+            if std::fs::read_to_string(&bl_power).ok().is_some_and(|s| s.trim() != "0") {
                 let _ = std::fs::write(&bl_power, "0");
             }
         }
@@ -189,9 +182,7 @@ pub mod cz {
         if cur == 0 {
             return true;
         }
-        std::fs::read_to_string(dir.join("bl_power"))
-            .ok()
-            .is_some_and(|s| s.trim() != "0")
+        std::fs::read_to_string(dir.join("bl_power")).ok().is_some_and(|s| s.trim() != "0")
     }
 
     /// Turn off the ST7789v3 PWM backlight (`brightness = 0`), remembering the working level
@@ -212,9 +203,8 @@ pub mod cz {
         let Some(dir) = backlight_dir() else { return false };
         let Ok(cur_txt) = std::fs::read_to_string(dir.join("brightness")) else { return false };
         let cur = cur_txt.trim().parse::<u32>().unwrap_or(0);
-        let bl_off = std::fs::read_to_string(dir.join("bl_power"))
-            .ok()
-            .is_some_and(|s| s.trim() != "0");
+        let bl_off =
+            std::fs::read_to_string(dir.join("bl_power")).ok().is_some_and(|s| s.trim() != "0");
         if cur > 0 && !bl_off {
             return false;
         }
@@ -226,9 +216,7 @@ pub mod cz {
         let restore = if cur > 0 {
             cur
         } else {
-            load_saved_backlight()
-                .unwrap_or_else(|| (60 * max + 50) / 100)
-                .clamp(1, max)
+            load_saved_backlight().unwrap_or_else(|| (60 * max + 50) / 100).clamp(1, max)
         };
         write_backlight_raw(&dir, restore);
         true
@@ -288,12 +276,7 @@ pub mod cz {
         if raw == 0 {
             return 0;
         }
-        TIMEOUT_STEPS
-            .iter()
-            .copied()
-            .skip(1)
-            .min_by_key(|&s| s.abs_diff(raw))
-            .unwrap_or(120)
+        TIMEOUT_STEPS.iter().copied().skip(1).min_by_key(|&s| s.abs_diff(raw)).unwrap_or(120)
     }
 
     pub(super) fn read_lcd_timeout_from_paths(cfg_json: &Path, fallback: &Path) -> u32 {
@@ -301,9 +284,7 @@ pub mod cz {
             .ok()
             .and_then(|s| parse_dark_time_json(&s))
             .or_else(|| {
-                std::fs::read_to_string(fallback)
-                    .ok()
-                    .and_then(|s| s.trim().parse::<u32>().ok())
+                std::fs::read_to_string(fallback).ok().and_then(|s| s.trim().parse::<u32>().ok())
             })
             .map(normalize_timeout)
             .unwrap_or(120)
@@ -436,7 +417,10 @@ pub mod cz {
             for e in entries.flatten() {
                 let s = e.file_name();
                 let name = s.to_string_lossy();
-                if name.starts_with("ncm.") || name.starts_with("ecm.") || name.starts_with("rndis.") {
+                if name.starts_with("ncm.")
+                    || name.starts_with("ecm.")
+                    || name.starts_with("rndis.")
+                {
                     has_net = true;
                 } else if name.starts_with("hid.") {
                     has_hid = true;
@@ -475,7 +459,8 @@ pub mod cz {
             return false;
         };
         if let Ok(mut guard) = pending_gadget().lock() {
-            *guard = Some((mode, std::time::Instant::now() + std::time::Duration::from_millis(3000)));
+            *guard =
+                Some((mode, std::time::Instant::now() + std::time::Duration::from_millis(3000)));
         }
         thread::spawn(move || {
             let _ = Command::new("sudo").arg("-n").arg(tool).arg(mode).status();
@@ -496,7 +481,8 @@ pub mod cz {
             return false;
         };
         if let Ok(mut guard) = pending_gadget().lock() {
-            *guard = Some((mode, std::time::Instant::now() + std::time::Duration::from_millis(2500)));
+            *guard =
+                Some((mode, std::time::Instant::now() + std::time::Duration::from_millis(2500)));
         }
         thread::spawn(move || {
             let _ = Command::new("sudo").arg("-n").arg(tool).arg(mode).status();
@@ -552,7 +538,8 @@ pub mod cz {
         };
         let mode = HDMI_MODES[next];
         if let Ok(mut guard) = pending_hdmi().lock() {
-            *guard = Some((mode, std::time::Instant::now() + std::time::Duration::from_millis(2500)));
+            *guard =
+                Some((mode, std::time::Instant::now() + std::time::Duration::from_millis(2500)));
         }
         thread::spawn(move || {
             let _ = Command::new("sudo").arg("-n").arg(tool).arg(mode).status();
@@ -592,8 +579,7 @@ pub mod cz {
     }
 
     fn pending_kbd() -> &'static Mutex<Option<(KbdLayout, std::time::Instant)>> {
-        static PENDING: OnceLock<Mutex<Option<(KbdLayout, std::time::Instant)>>> =
-            OnceLock::new();
+        static PENDING: OnceLock<Mutex<Option<(KbdLayout, std::time::Instant)>>> = OnceLock::new();
         PENDING.get_or_init(|| Mutex::new(None))
     }
 
@@ -753,7 +739,11 @@ pub mod cz {
     }
 
     pub fn stealth_status() -> String {
-        if stealth_enabled() { "< ON >".into() } else { "< OFF >".into() }
+        if stealth_enabled() {
+            "< ON >".into()
+        } else {
+            "< OFF >".into()
+        }
     }
 
     pub fn toggle_stealth() -> bool {
@@ -762,7 +752,8 @@ pub mod cz {
         };
         let next = !stealth_enabled();
         if let Ok(mut guard) = pending_stealth().lock() {
-            *guard = Some((next, std::time::Instant::now() + std::time::Duration::from_millis(2500)));
+            *guard =
+                Some((next, std::time::Instant::now() + std::time::Duration::from_millis(2500)));
         }
         let arg = if next { "on" } else { "off" };
         thread::spawn(move || {
@@ -881,12 +872,7 @@ pub mod cz {
             return false;
         };
         let arg = if on { "on" } else { "off" };
-        Command::new("sudo")
-            .arg("-n")
-            .arg(tool)
-            .arg(arg)
-            .status()
-            .is_ok_and(|s| s.success())
+        Command::new("sudo").arg("-n").arg(tool).arg(arg).status().is_ok_and(|s| s.success())
     }
 
     pub fn toggle_cap_uart() -> Option<bool> {

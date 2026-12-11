@@ -560,20 +560,18 @@ fn battery_temp() -> Option<i32> {
 /// littlecore, gpu, npu and ddr zones, plus a `bq28x610-0` zone that duplicates
 /// the battery.
 fn cpu_temp() -> Option<i32> {
-    zone_temp("cpu-thermal")
-        .or_else(|| zone_temp("package-thermal"))
-        .or_else(|| {
-            let entries = std::fs::read_dir("/sys/class/thermal").ok()?;
-            for entry in entries.flatten() {
-                let dir = entry.path();
-                if let Some(kind) = read(dir.join("type")) {
-                    if kind.contains("cpu") || kind.contains("package") || kind.contains("bcm2835") {
-                        return Some(tenths_from_milli(read(dir.join("temp"))?.parse().ok()?));
-                    }
+    zone_temp("cpu-thermal").or_else(|| zone_temp("package-thermal")).or_else(|| {
+        let entries = std::fs::read_dir("/sys/class/thermal").ok()?;
+        for entry in entries.flatten() {
+            let dir = entry.path();
+            if let Some(kind) = read(dir.join("type")) {
+                if kind.contains("cpu") || kind.contains("package") || kind.contains("bcm2835") {
+                    return Some(tenths_from_milli(read(dir.join("temp"))?.parse().ok()?));
                 }
             }
-            Some(tenths_from_milli(read("/sys/class/thermal/thermal_zone0/temp")?.parse().ok()?))
-        })
+        }
+        Some(tenths_from_milli(read("/sys/class/thermal/thermal_zone0/temp")?.parse().ok()?))
+    })
 }
 
 /// Power into or out of the battery, in milliwatts, from CardputerZero's BQ27220
@@ -591,7 +589,9 @@ pub fn charger_power_mw() -> Option<i32> {
     if let Some(mw) = crate::battery::live_power_mw() {
         return Some(quantize_10mw(mw));
     }
-    if let (Some(i), Some(v)) = (crate::battery::num("current_now"), crate::battery::num("voltage_now")) {
+    if let (Some(i), Some(v)) =
+        (crate::battery::num("current_now"), crate::battery::num("voltage_now"))
+    {
         return Some(quantize_10mw(((i * v) / 1_000_000_000) as i32));
     }
     crate::battery::num("power_avg").map(|uw| quantize_10mw((uw / 1_000) as i32))

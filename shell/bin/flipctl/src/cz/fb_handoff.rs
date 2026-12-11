@@ -261,9 +261,8 @@ pub fn run_fb_app(
         }
 
         if !is_term {
-            let phys_held = input
-                .as_mut()
-                .is_some_and(|inp| inp.poll_esc_held(Duration::from_millis(2800)));
+            let phys_held =
+                input.as_mut().is_some_and(|inp| inp.poll_esc_held(Duration::from_millis(2800)));
             #[cfg(feature = "remote")]
             let rem_held =
                 remote_esc_since.is_some_and(|t| t.elapsed() >= Duration::from_millis(2800));

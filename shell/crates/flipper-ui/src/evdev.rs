@@ -173,13 +173,12 @@ impl EvdevSource {
         // already isolates TCA8418 from tty1/Sway, and shared non-exclusive reads
         // let `czctl` watch `Hold Esc` rescue while `raw_keyboard` / `/dev/fb_lcd`
         // child apps read the 46-key keypad directly.
-        let input_dir_mtime = std::fs::metadata("/dev/input")
-            .and_then(|m| m.modified())
-            .ok();
+        let input_dir_mtime = std::fs::metadata("/dev/input").and_then(|m| m.modified()).ok();
         let mut seen_rdev = Vec::new();
         let mut devices = Vec::new();
         for (path, is_tca8418, external) in candidates {
-            let Ok(file) = OpenOptions::new().read(true).custom_flags(libc_o_nonblock()).open(&path)
+            let Ok(file) =
+                OpenOptions::new().read(true).custom_flags(libc_o_nonblock()).open(&path)
             else {
                 continue;
             };
@@ -223,9 +222,7 @@ impl EvdevSource {
 
     /// Compile the system layout again if `/etc/default/keyboard` has changed.
     fn refresh_layout(&mut self) {
-        let mtime = std::fs::metadata(crate::xkb::KEYBOARD_CONF)
-            .and_then(|m| m.modified())
-            .ok();
+        let mtime = std::fs::metadata(crate::xkb::KEYBOARD_CONF).and_then(|m| m.modified()).ok();
         if self.ext.layout_read && mtime == self.ext.layout_mtime {
             return;
         }
@@ -234,7 +231,9 @@ impl EvdevSource {
         self.ext.xkb = crate::xkb::Keymap::system();
         match &self.ext.xkb {
             Some(map) => eprintln!("keyboard       external layout {}", map.names().layout),
-            None => eprintln!("keyboard       external layout US (no libxkbcommon or unknown layout)"),
+            None => {
+                eprintln!("keyboard       external layout US (no libxkbcommon or unknown layout)")
+            }
         }
     }
 
@@ -242,10 +241,7 @@ impl EvdevSource {
     /// or being driven from the keypad, the shell otherwise.
     fn refresh_owner(&mut self, force: bool) {
         if !force
-            && self
-                .ext
-                .owner_checked
-                .is_some_and(|t| t.elapsed() < Duration::from_millis(1000))
+            && self.ext.owner_checked.is_some_and(|t| t.elapsed() < Duration::from_millis(1000))
         {
             return;
         }
@@ -297,15 +293,18 @@ impl EvdevSource {
         if let Ok(explicit) = std::env::var("FLIPCTL_INPUT_DEVICE") {
             let p = PathBuf::from(&explicit);
             if p.exists() {
-                found.push((p, explicit.contains("cardputer") || explicit.contains("3f804000"), false));
+                found.push((
+                    p,
+                    explicit.contains("cardputer") || explicit.contains("3f804000"),
+                    false,
+                ));
                 return Ok(found);
             }
         }
 
-        for primary in [
-            "/dev/input/cardputer-zero-internal",
-            "/dev/input/by-path/platform-3f804000.i2c-event",
-        ] {
+        for primary in
+            ["/dev/input/cardputer-zero-internal", "/dev/input/by-path/platform-3f804000.i2c-event"]
+        {
             let p = Path::new(primary);
             if p.exists() {
                 found.push((p.to_path_buf(), true, false));
@@ -320,8 +319,8 @@ impl EvdevSource {
                 if !node.starts_with("event") {
                     continue;
                 }
-                let name = std::fs::read_to_string(entry.path().join("device/name"))
-                    .unwrap_or_default();
+                let name =
+                    std::fs::read_to_string(entry.path().join("device/name")).unwrap_or_default();
                 let name = name.trim();
                 let lower = name.to_ascii_lowercase();
 
@@ -340,12 +339,14 @@ impl EvdevSource {
 
                 let is_tca = lower.contains("tca8418") || lower.contains("cardputer");
                 let is_flipper = name.starts_with("Flipper One") && name.ends_with("Buttons");
-                let is_kbd = lower.contains("keyboard") || lower.contains("kbd") || lower.contains("hid");
+                let is_kbd =
+                    lower.contains("keyboard") || lower.contains("kbd") || lower.contains("hid");
 
                 // Check capabilities/key bitmap for KEY_ENTER (bit 28) to catch generic USB keyboards.
-                let has_enter = std::fs::read_to_string(entry.path().join("device/capabilities/key"))
-                    .ok()
-                    .is_some_and(|caps| has_key_bit(&caps, 28));
+                let has_enter =
+                    std::fs::read_to_string(entry.path().join("device/capabilities/key"))
+                        .ok()
+                        .is_some_and(|caps| has_key_bit(&caps, 28));
 
                 if is_tca || is_flipper || is_kbd || has_enter {
                     sys_nodes.push((
@@ -371,9 +372,7 @@ impl EvdevSource {
         if std::env::var_os("FLIPCTL_INPUT_DEVICE").is_some() {
             return;
         }
-        let mtime = std::fs::metadata("/dev/input")
-            .and_then(|m| m.modified())
-            .ok();
+        let mtime = std::fs::metadata("/dev/input").and_then(|m| m.modified()).ok();
         if mtime == self.input_dir_mtime && !self.devices.is_empty() {
             return;
         }
@@ -382,10 +381,8 @@ impl EvdevSource {
             return;
         };
         for (path, is_tca8418, external) in candidates {
-            let Ok(file) = OpenOptions::new()
-                .read(true)
-                .custom_flags(libc_o_nonblock())
-                .open(&path)
+            let Ok(file) =
+                OpenOptions::new().read(true).custom_flags(libc_o_nonblock()).open(&path)
             else {
                 continue;
             };
@@ -396,12 +393,7 @@ impl EvdevSource {
             if rdev != 0 && self.devices.iter().any(|d| d.rdev == rdev) {
                 continue;
             }
-            self.devices.push(DevEntry {
-                file,
-                rdev,
-                is_tca8418,
-                external,
-            });
+            self.devices.push(DevEntry { file, rdev, is_tca8418, external });
         }
     }
 
@@ -447,11 +439,7 @@ impl EvdevSource {
             && matches!(value, 0..=2)
             && !matches!(
                 code,
-                KEY_BRIGHTNESSDOWN
-                    | KEY_BRIGHTNESSUP
-                    | KEY_VOLUMEDOWN
-                    | KEY_VOLUMEUP
-                    | KEY_MUTE
+                KEY_BRIGHTNESSDOWN | KEY_BRIGHTNESSUP | KEY_VOLUMEDOWN | KEY_VOLUMEUP | KEY_MUTE
             )
         {
             self.raw_keys.push_back(RawKeyEvent { code, value, sym_ascii });
@@ -506,8 +494,7 @@ impl EvdevSource {
             if self.ctrl {
                 if value == 1 {
                     if let Some(ch) = evdev_to_ascii(&self.sym_map, is_tca8418, code, false) {
-                        self.typed
-                            .push_back(TypedEvent::CtrlChar(ch.to_ascii_lowercase()));
+                        self.typed.push_back(TypedEvent::CtrlChar(ch.to_ascii_lowercase()));
                     }
                 }
             } else {
@@ -949,11 +936,7 @@ impl EvdevSource {
         let mut pfds: Vec<libc::pollfd> = self
             .devices
             .iter()
-            .map(|d| libc::pollfd {
-                fd: d.file.as_raw_fd(),
-                events: libc::POLLIN,
-                revents: 0,
-            })
+            .map(|d| libc::pollfd { fd: d.file.as_raw_fd(), events: libc::POLLIN, revents: 0 })
             .collect();
         if pfds.is_empty() {
             std::thread::sleep(timeout);
@@ -976,10 +959,8 @@ impl InputSource for EvdevSource {
 }
 
 fn has_key_bit(caps: &str, bit: usize) -> bool {
-    let words: Vec<u64> = caps
-        .split_whitespace()
-        .filter_map(|w| u64::from_str_radix(w, 16).ok())
-        .collect();
+    let words: Vec<u64> =
+        caps.split_whitespace().filter_map(|w| u64::from_str_radix(w, 16).ok()).collect();
     if words.is_empty() {
         return false;
     }
@@ -1089,59 +1070,346 @@ fn keysym_to_ascii(name: &str) -> Option<u8> {
     })
 }
 
-fn evdev_to_ascii(sym_map: &[u8; SYM_MAX], is_tca8418: bool, code: u16, shift: bool) -> Option<char> {
+fn evdev_to_ascii(
+    sym_map: &[u8; SYM_MAX],
+    is_tca8418: bool,
+    code: u16,
+    shift: bool,
+) -> Option<char> {
     let idx = usize::from(code);
     if is_tca8418 && idx < SYM_MAX && sym_map[idx] != 0 {
         return Some(sym_map[idx] as char);
     }
     let ch = match code {
-        30 => if shift { 'A' } else { 'a' },
-        48 => if shift { 'B' } else { 'b' },
-        46 => if shift { 'C' } else { 'c' },
-        32 => if shift { 'D' } else { 'd' },
-        18 => if shift { 'E' } else { 'e' },
-        33 => if shift { 'F' } else { 'f' },
-        34 => if shift { 'G' } else { 'g' },
-        35 => if shift { 'H' } else { 'h' },
-        23 => if shift { 'I' } else { 'i' },
-        36 => if shift { 'J' } else { 'j' },
-        37 => if shift { 'K' } else { 'k' },
-        38 => if shift { 'L' } else { 'l' },
-        50 => if shift { 'M' } else { 'm' },
-        49 => if shift { 'N' } else { 'n' },
-        24 => if shift { 'O' } else { 'o' },
-        25 => if shift { 'P' } else { 'p' },
-        16 => if shift { 'Q' } else { 'q' },
-        19 => if shift { 'R' } else { 'r' },
-        31 => if shift { 'S' } else { 's' },
-        20 => if shift { 'T' } else { 't' },
-        22 => if shift { 'U' } else { 'u' },
-        47 => if shift { 'V' } else { 'v' },
-        17 => if shift { 'W' } else { 'w' },
-        45 => if shift { 'X' } else { 'x' },
-        21 => if shift { 'Y' } else { 'y' },
-        44 => if shift { 'Z' } else { 'z' },
-        2 => if shift { '!' } else { '1' },
-        3 => if shift { '@' } else { '2' },
-        4 => if shift { '#' } else { '3' },
-        5 => if shift { '$' } else { '4' },
-        6 => if shift { '%' } else { '5' },
-        7 => if shift { '^' } else { '6' },
-        8 => if shift { '&' } else { '7' },
-        9 => if shift { '*' } else { '8' },
-        10 => if shift { '(' } else { '9' },
-        11 => if shift { ')' } else { '0' },
-        12 => if shift { '_' } else { '-' },
-        13 => if shift { '+' } else { '=' },
-        26 => if shift { '{' } else { '[' },
-        27 => if shift { '}' } else { ']' },
-        43 => if shift { '|' } else { '\\' },
-        39 => if shift { ':' } else { ';' },
-        40 => if shift { '"' } else { '\'' },
-        41 => if shift { '~' } else { '`' },
-        51 => if shift { '<' } else { ',' },
-        52 => if shift { '>' } else { '.' },
-        53 => if shift { '?' } else { '/' },
+        30 => {
+            if shift {
+                'A'
+            } else {
+                'a'
+            }
+        }
+        48 => {
+            if shift {
+                'B'
+            } else {
+                'b'
+            }
+        }
+        46 => {
+            if shift {
+                'C'
+            } else {
+                'c'
+            }
+        }
+        32 => {
+            if shift {
+                'D'
+            } else {
+                'd'
+            }
+        }
+        18 => {
+            if shift {
+                'E'
+            } else {
+                'e'
+            }
+        }
+        33 => {
+            if shift {
+                'F'
+            } else {
+                'f'
+            }
+        }
+        34 => {
+            if shift {
+                'G'
+            } else {
+                'g'
+            }
+        }
+        35 => {
+            if shift {
+                'H'
+            } else {
+                'h'
+            }
+        }
+        23 => {
+            if shift {
+                'I'
+            } else {
+                'i'
+            }
+        }
+        36 => {
+            if shift {
+                'J'
+            } else {
+                'j'
+            }
+        }
+        37 => {
+            if shift {
+                'K'
+            } else {
+                'k'
+            }
+        }
+        38 => {
+            if shift {
+                'L'
+            } else {
+                'l'
+            }
+        }
+        50 => {
+            if shift {
+                'M'
+            } else {
+                'm'
+            }
+        }
+        49 => {
+            if shift {
+                'N'
+            } else {
+                'n'
+            }
+        }
+        24 => {
+            if shift {
+                'O'
+            } else {
+                'o'
+            }
+        }
+        25 => {
+            if shift {
+                'P'
+            } else {
+                'p'
+            }
+        }
+        16 => {
+            if shift {
+                'Q'
+            } else {
+                'q'
+            }
+        }
+        19 => {
+            if shift {
+                'R'
+            } else {
+                'r'
+            }
+        }
+        31 => {
+            if shift {
+                'S'
+            } else {
+                's'
+            }
+        }
+        20 => {
+            if shift {
+                'T'
+            } else {
+                't'
+            }
+        }
+        22 => {
+            if shift {
+                'U'
+            } else {
+                'u'
+            }
+        }
+        47 => {
+            if shift {
+                'V'
+            } else {
+                'v'
+            }
+        }
+        17 => {
+            if shift {
+                'W'
+            } else {
+                'w'
+            }
+        }
+        45 => {
+            if shift {
+                'X'
+            } else {
+                'x'
+            }
+        }
+        21 => {
+            if shift {
+                'Y'
+            } else {
+                'y'
+            }
+        }
+        44 => {
+            if shift {
+                'Z'
+            } else {
+                'z'
+            }
+        }
+        2 => {
+            if shift {
+                '!'
+            } else {
+                '1'
+            }
+        }
+        3 => {
+            if shift {
+                '@'
+            } else {
+                '2'
+            }
+        }
+        4 => {
+            if shift {
+                '#'
+            } else {
+                '3'
+            }
+        }
+        5 => {
+            if shift {
+                '$'
+            } else {
+                '4'
+            }
+        }
+        6 => {
+            if shift {
+                '%'
+            } else {
+                '5'
+            }
+        }
+        7 => {
+            if shift {
+                '^'
+            } else {
+                '6'
+            }
+        }
+        8 => {
+            if shift {
+                '&'
+            } else {
+                '7'
+            }
+        }
+        9 => {
+            if shift {
+                '*'
+            } else {
+                '8'
+            }
+        }
+        10 => {
+            if shift {
+                '('
+            } else {
+                '9'
+            }
+        }
+        11 => {
+            if shift {
+                ')'
+            } else {
+                '0'
+            }
+        }
+        12 => {
+            if shift {
+                '_'
+            } else {
+                '-'
+            }
+        }
+        13 => {
+            if shift {
+                '+'
+            } else {
+                '='
+            }
+        }
+        26 => {
+            if shift {
+                '{'
+            } else {
+                '['
+            }
+        }
+        27 => {
+            if shift {
+                '}'
+            } else {
+                ']'
+            }
+        }
+        43 => {
+            if shift {
+                '|'
+            } else {
+                '\\'
+            }
+        }
+        39 => {
+            if shift {
+                ':'
+            } else {
+                ';'
+            }
+        }
+        40 => {
+            if shift {
+                '"'
+            } else {
+                '\''
+            }
+        }
+        41 => {
+            if shift {
+                '~'
+            } else {
+                '`'
+            }
+        }
+        51 => {
+            if shift {
+                '<'
+            } else {
+                ','
+            }
+        }
+        52 => {
+            if shift {
+                '>'
+            } else {
+                '.'
+            }
+        }
+        53 => {
+            if shift {
+                '?'
+            } else {
+                '/'
+            }
+        }
         57 => ' ',
         _ => return None,
     };
@@ -1350,11 +1618,8 @@ mod tests {
     #[test]
     fn external_arrows_enter_and_esc_move_through_the_shell() {
         let mut ev = dummy_source();
-        for (code, key) in [
-            (108u16, FlipperKey::Down),
-            (28, FlipperKey::Ok),
-            (1, FlipperKey::Back),
-        ] {
+        for (code, key) in [(108u16, FlipperKey::Down), (28, FlipperKey::Ok), (1, FlipperKey::Back)]
+        {
             ev.process_external_key(code, 1, false);
             ev.process_external_key(code, 0, false);
             assert_eq!(ev.queue.pop_front(), Some(KeyEvent { key, down: true }));

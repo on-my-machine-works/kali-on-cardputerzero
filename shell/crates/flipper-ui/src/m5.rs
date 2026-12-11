@@ -378,12 +378,7 @@ pub fn resolve_category(
     }
 
     // Tier 3: Debian package `Section:` fallback.
-    let sec = dpkg_section
-        .trim()
-        .rsplit('/')
-        .next()
-        .unwrap_or("")
-        .to_ascii_lowercase();
+    let sec = dpkg_section.trim().rsplit('/').next().unwrap_or("").to_ascii_lowercase();
     match sec.as_str() {
         "games" => return "Games",
         "sound" | "video" => return "Media",
@@ -411,14 +406,8 @@ fn map_store_categories(cats: &[String]) -> Option<&'static str> {
     for cat in cats {
         match cat.trim().to_ascii_lowercase().as_str() {
             "system tools" | "system" => return Some("System"),
-            "hardware & iot"
-            | "ai"
-            | "creative & office"
-            | "development"
-            | "education"
-            | "lifestyle"
-            | "other"
-            | "tools" => return Some("Tools"),
+            "hardware & iot" | "ai" | "creative & office" | "development" | "education"
+            | "lifestyle" | "other" | "tools" => return Some("Tools"),
             _ => {}
         }
     }
@@ -470,10 +459,7 @@ impl CachedPkgMeta {
 }
 
 fn mtime_nanos(meta: &fs::Metadata) -> u128 {
-    meta.modified()
-        .ok()
-        .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
-        .map_or(0, |d| d.as_nanos())
+    meta.modified().ok().and_then(|t| t.duration_since(UNIX_EPOCH).ok()).map_or(0, |d| d.as_nanos())
 }
 
 fn query_dpkg_owner(path: &Path) -> (String, String, u64) {
@@ -918,8 +904,8 @@ pub fn load_store_categories() -> HashMap<String, Vec<String>> {
     let mut out = HashMap::new();
     let mut files = Vec::new();
 
-    let installed =
-        app::xdg_home("XDG_DATA_HOME", ".local/share").join("cardputerzero-appstore/installed.json");
+    let installed = app::xdg_home("XDG_DATA_HOME", ".local/share")
+        .join("cardputerzero-appstore/installed.json");
     if installed.is_file() {
         files.push(installed);
     }
@@ -990,9 +976,8 @@ pub fn parse_store_registry_json(src: &str, out: &mut HashMap<String, Vec<String
 }
 
 fn index_store_object(obj: &str, out: &mut HashMap<String, Vec<String>>) {
-    let cats = json_string_array(obj, "categories").unwrap_or_else(|| {
-        json_string_field(obj, "category").into_iter().collect()
-    });
+    let cats = json_string_array(obj, "categories")
+        .unwrap_or_else(|| json_string_field(obj, "category").into_iter().collect());
     if cats.is_empty() {
         return;
     }
@@ -1095,10 +1080,7 @@ Exec=/bin/false
         assert_eq!(spec.icon, "share/images/camera1.png");
         assert_eq!(spec.categories, vec!["Utility", "Photography"]);
         assert!(!spec.terminal);
-        assert_eq!(
-            parse_exec_tokens(&spec.exec),
-            Some(("/usr/bin/camera_app".into(), Vec::new()))
-        );
+        assert_eq!(parse_exec_tokens(&spec.exec), Some(("/usr/bin/camera_app".into(), Vec::new())));
 
         let sudo_cap = "Exec=/usr/bin/sudo -n -- \"/usr/share/APPLaunch/bin/Cap App\" %F";
         let (_, val) = sudo_cap.split_once('=').unwrap();
@@ -1189,8 +1171,14 @@ Exec=/bin/false
         );
 
         // Tier 3: Debian dpkg Section fallback
-        assert_eq!(resolve_category("rogue", "rogue", "Rogue", &[], "universe/games", &empty), "Games");
-        assert_eq!(resolve_category("minicom", "minicom", "Minicom", &[], "comm", &empty), "Wireless");
+        assert_eq!(
+            resolve_category("rogue", "rogue", "Rogue", &[], "universe/games", &empty),
+            "Games"
+        );
+        assert_eq!(
+            resolve_category("minicom", "minicom", "Minicom", &[], "comm", &empty),
+            "Wireless"
+        );
         assert_eq!(resolve_category("htop", "htop", "Htop", &[], "admin", &empty), "System");
     }
 

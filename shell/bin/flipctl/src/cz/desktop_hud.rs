@@ -24,13 +24,8 @@ pub fn desktop_input_hud_rows(
         percent: 0,
         dim,
     };
-    let mk_div = || DetailRow {
-        kind: 1,
-        label: "".into(),
-        value: "".into(),
-        percent: 0,
-        dim: false,
-    };
+    let mk_div =
+        || DetailRow { kind: 1, label: "".into(), value: "".into(), percent: 0, dim: false };
 
     let mut mode_str = if !trackpad {
         String::from("KBD")
@@ -49,11 +44,7 @@ pub fn desktop_input_hud_rows(
         mode_str.push_str(" [CTL]");
     }
 
-    let ws_str = if snap.active {
-        snap.workspace_strip()
-    } else {
-        String::from("Starting..")
-    };
+    let ws_str = if snap.active { snap.workspace_strip() } else { String::from("Starting..") };
 
     let focus_str = if !snap.active {
         String::from("Launching Sway..")
@@ -76,13 +67,7 @@ pub fn desktop_input_hud_rows(
     };
 
     let mut rows = vec![
-        DetailRow {
-            kind: 5,
-            label: mode_str.into(),
-            value: ws_str.into(),
-            percent: 0,
-            dim: false,
-        },
+        DetailRow { kind: 5, label: mode_str.into(), value: ws_str.into(), percent: 0, dim: false },
         mk_row("Focus", &focus_str, false),
         DetailRow {
             kind: 2,
@@ -142,9 +127,9 @@ pub fn run_desktop_input(
 ) -> Result<(), String> {
     use flipper_ui::ui::Screen;
     use flipper_ui::uinput::{BTN_LEFT, BTN_RIGHT};
-    use flipper_ui::{Frame, PANEL_H, PANEL_W};
     #[cfg(feature = "remote")]
     use flipper_ui::FrameSink;
+    use flipper_ui::{Frame, PANEL_H, PANEL_W};
     use std::process::Command;
     use std::time::{Duration, Instant};
 

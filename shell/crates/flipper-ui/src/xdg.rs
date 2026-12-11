@@ -12,9 +12,7 @@ fn passwd_home(uid: libc::uid_t) -> Option<PathBuf> {
     let mut pwd = unsafe { std::mem::zeroed::<libc::passwd>() };
     let mut result: *mut libc::passwd = std::ptr::null_mut();
     let mut buf = vec![0 as libc::c_char; 4096];
-    let rc = unsafe {
-        libc::getpwuid_r(uid, &mut pwd, buf.as_mut_ptr(), buf.len(), &mut result)
-    };
+    let rc = unsafe { libc::getpwuid_r(uid, &mut pwd, buf.as_mut_ptr(), buf.len(), &mut result) };
     if rc != 0 || result.is_null() || pwd.pw_dir.is_null() {
         return None;
     }
@@ -55,11 +53,7 @@ fn ensure_private_dir(path: &Path) -> bool {
     if path.is_dir() {
         return true;
     }
-    std::fs::DirBuilder::new()
-        .recursive(true)
-        .mode(0o700)
-        .create(path)
-        .is_ok()
+    std::fs::DirBuilder::new().recursive(true).mode(0o700).create(path).is_ok()
 }
 
 /// Per-user runtime directory (`$XDG_RUNTIME_DIR` or `/run/user/$UID`, mode `0700`).

@@ -68,9 +68,7 @@ pub fn rows(menu: &'static Menu) -> Vec<&'static Row> {
         .filter(|r| match r.act {
             Act::Detail(Detail::Update) => flipper_ui::ota::available(),
             Act::Apps | Act::Manager | Act::HostApp(_) => can_host_apps(),
-            Act::FbApp { check_bin: Some(p), .. }
-                if Path::new("/usr/share/APPLaunch").exists() =>
-            {
+            Act::FbApp { check_bin: Some(p), .. } if Path::new("/usr/share/APPLaunch").exists() => {
                 Path::new(p).exists()
             }
             Act::Detail(Detail::Modem) => {
@@ -98,10 +96,8 @@ pub fn modem_entries() -> Vec<flipper_ui::modem::Entry> {
             entries.clone()
         }
         _ => {
-            let entries = flipper_ui::modem::entries(
-                &flipper_ui::mm::modems(),
-                flipper_ui::mm::m2_blocked(),
-            );
+            let entries =
+                flipper_ui::modem::entries(&flipper_ui::mm::modems(), flipper_ui::mm::m2_blocked());
             *held = Some((generation, std::time::Instant::now(), entries.clone()));
             entries
         }
@@ -200,11 +196,7 @@ pub enum Act {
     Stealth,
     WebKvm,
     CapUart,
-    FbApp {
-        prog: &'static str,
-        args: &'static [&'static str],
-        check_bin: Option<&'static str>,
-    },
+    FbApp { prog: &'static str, args: &'static [&'static str], check_bin: Option<&'static str> },
     Nothing,
 }
 
@@ -365,9 +357,7 @@ pub fn is_card_menu(menu: &'static Menu) -> bool {
 }
 
 pub fn card_menu(title: &str) -> Option<&'static Menu> {
-    [&KALI, &DESKTOP, &HARDWARE, &NETWORK, &SETTINGS]
-        .into_iter()
-        .find(|menu| menu.title == title)
+    [&KALI, &DESKTOP, &HARDWARE, &NETWORK, &SETTINGS].into_iter().find(|menu| menu.title == title)
 }
 
 #[rustfmt::skip]

@@ -5,8 +5,8 @@ use std::process::{Command, Stdio};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use flipctl_app::{heading, item, pair, redraw, rule, text, App, Item, Key, Page, Row, Ui};
 use crate::net_util::*;
+use flipctl_app::{heading, item, pair, redraw, rule, text, App, Item, Key, Page, Row, Ui};
 
 // ── Wi-Fi Survey & Channel Map (`--wifi-recon`) ────────────────────────────
 
@@ -120,10 +120,9 @@ impl App for WifiRecon {
             }
             _ => {
                 let busy = self.scanning.lock().map(|b| *b).unwrap_or(false);
-                let mut items = vec![
-                    item(if busy { "Scanning RF.." } else { "Wireless Interface" })
-                        .status(format!("{} ({})", self.iface(), self.aps.len())),
-                ];
+                let mut items =
+                    vec![item(if busy { "Scanning RF.." } else { "Wireless Interface" })
+                        .status(format!("{} ({})", self.iface(), self.aps.len()))];
                 if self.aps.is_empty() {
                     items.push(item("Press Scan (Key 5)").status("iw scan").dim());
                 } else {
@@ -272,12 +271,7 @@ pub(crate) fn parse_iw_scan(text: &str) -> Vec<WifiBss> {
             has_sae = false;
             has_wps = false;
             has_priv = false;
-            let bssid = rest
-                .split(['(', ' '])
-                .next()
-                .unwrap_or_default()
-                .trim()
-                .to_uppercase();
+            let bssid = rest.split(['(', ' ']).next().unwrap_or_default().trim().to_uppercase();
             if !bssid.is_empty() {
                 cur = Some(WifiBss {
                     bssid,

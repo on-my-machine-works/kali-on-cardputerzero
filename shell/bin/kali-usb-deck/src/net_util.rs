@@ -46,11 +46,7 @@ pub(crate) fn ipv4_of(iface: &str) -> String {
     if !out.status.success() {
         return String::new();
     }
-    String::from_utf8_lossy(&out.stdout)
-        .split_whitespace()
-        .nth(2)
-        .unwrap_or_default()
-        .to_string()
+    String::from_utf8_lossy(&out.stdout).split_whitespace().nth(2).unwrap_or_default().to_string()
 }
 
 pub(crate) fn default_gateway() -> String {
@@ -88,4 +84,3 @@ pub(crate) unsafe fn libc_euid() -> u32 {
     }
     geteuid()
 }
-

@@ -97,14 +97,7 @@ impl KmsSink {
         let size = active.mode.size();
         let rgb565 = active.rgb565;
         let fbdev_fb = active.fbdev_fb;
-        Ok(Self {
-            path,
-            size,
-            rgb565,
-            last_flush: active.flush,
-            fbdev_fb,
-            active: Some(active),
-        })
+        Ok(Self { path, size, rgb565, last_flush: active.flush, fbdev_fb, active: Some(active) })
     }
 
     fn open_active(path: &Path, explicit: bool, wait: Duration) -> std::io::Result<KmsActive> {
@@ -210,10 +203,7 @@ impl KmsSink {
 
         Err(std::io::Error::new(
             std::io::ErrorKind::NotFound,
-            format!(
-                "no /dev/dri/card* is driven by {DRIVERS:?} (tried {})",
-                candidates.len()
-            ),
+            format!("no /dev/dri/card* is driven by {DRIVERS:?} (tried {})", candidates.len()),
         ))
     }
 
@@ -555,11 +545,7 @@ fn seed_fbdev_gem_rgb565(
         return;
     }
 
-    let mut map_req = DrmModeMapDumb {
-        handle: fb_cmd.handle,
-        pad: 0,
-        offset: 0,
-    };
+    let mut map_req = DrmModeMapDumb { handle: fb_cmd.handle, pad: 0, offset: 0 };
     let pitch = fb_cmd.pitch as usize;
     let map_h = (fb_cmd.height as usize).max(h);
     let map_len = pitch.saturating_mul(map_h);
@@ -611,10 +597,7 @@ fn seed_fbdev_gem_rgb565(
         }
     }
 
-    let close_req = DrmGemClose {
-        handle: fb_cmd.handle,
-        pad: 0,
-    };
+    let close_req = DrmGemClose { handle: fb_cmd.handle, pad: 0 };
     unsafe {
         let _ = libc::ioctl(fd, DRM_IOCTL_GEM_CLOSE, &close_req);
     }

@@ -102,7 +102,7 @@ pub struct Details {
     pub known: bool,
 }
 
-pub use crate::wifi_qr::{WifiQr, connect_qr, format_wifi_qr, parse_wifi_qr, qr_layout};
+pub use crate::wifi_qr::{connect_qr, format_wifi_qr, parse_wifi_qr, qr_layout, WifiQr};
 
 // ── Parsing nmcli's terse output ───────────────────────────────────────────
 
@@ -1625,5 +1625,4 @@ mod tests {
         assert!(passphrase_warning(&"x".repeat(63)).is_empty());
         assert!(!passphrase_warning(&"x".repeat(64)).is_empty());
     }
-
 }

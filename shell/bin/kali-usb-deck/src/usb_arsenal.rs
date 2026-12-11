@@ -5,8 +5,8 @@ use std::process::{Command, Stdio};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use flipctl_app::{heading, item, pair, redraw, rule, text, App, Item, Key, Page, Row, Ui};
 use crate::net_util::*;
+use flipctl_app::{heading, item, pair, redraw, rule, text, App, Item, Key, Page, Row, Ui};
 
 #[derive(Copy, Clone, PartialEq, Eq)]
 enum Tab {
@@ -57,10 +57,7 @@ impl UsbArsenal {
         let home = flipctl_app::xdg::user_home();
         let home_isos = home.join("isos").to_string_lossy().into_owned();
         let home_payloads = home.join("payloads").to_string_lossy().into_owned();
-        self.isos = scan_files(
-            &[&home_isos, "/root/isos"],
-            &["iso", "img"],
-        );
+        self.isos = scan_files(&[&home_isos, "/root/isos"], &["iso", "img"]);
         self.payloads = scan_files(
             &[&home_payloads, "/usr/share/czctl/payloads", "/usr/share/flipctl/payloads"],
             &["duck", "txt"],
@@ -244,11 +241,7 @@ impl App for UsbArsenal {
                     .iter()
                     .enumerate()
                     .map(|(idx, (label, desc, _))| {
-                        let st = if idx == 0 {
-                            active.as_str()
-                        } else {
-                            *desc
-                        };
+                        let st = if idx == 0 { active.as_str() } else { *desc };
                         item(*label).status(st)
                     })
                     .collect();

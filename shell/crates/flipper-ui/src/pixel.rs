@@ -52,11 +52,7 @@ impl Gray8 {
         let r5 = ((self.0 >> 11) & 0x1f) as u32;
         let g6 = ((self.0 >> 5) & 0x3f) as u32;
         let b5 = (self.0 & 0x1f) as u32;
-        (
-            ((r5 * 255 + 15) / 31) as u8,
-            ((g6 * 255 + 31) / 63) as u8,
-            ((b5 * 255 + 15) / 31) as u8,
-        )
+        (((r5 * 255 + 15) / 31) as u8, ((g6 * 255 + 31) / 63) as u8, ((b5 * 255 + 15) / 31) as u8)
     }
 
     /// Expand to little-endian `XRGB8888` (`0x00RRGGBB`) for fallback KMS / Wayland sinks.

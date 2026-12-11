@@ -113,11 +113,10 @@ fn pack_dir() -> Option<PathBuf> {
             return cached.clone();
         }
     }
-    let found = std::fs::read_dir(SUPPLIES)
-        .ok()?
-        .flatten()
-        .map(|e| e.path())
-        .find(|dir| std::fs::read_to_string(dir.join("type")).is_ok_and(|t| t.trim() == "Battery"));
+    let found =
+        std::fs::read_dir(SUPPLIES).ok()?.flatten().map(|e| e.path()).find(|dir| {
+            std::fs::read_to_string(dir.join("type")).is_ok_and(|t| t.trim() == "Battery")
+        });
     if found.is_some() {
         let _ = DIR.set(found.clone());
     }

@@ -5,8 +5,8 @@ use std::process::{Command, Stdio};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use flipctl_app::{heading, item, pair, redraw, rule, text, App, Item, Key, Page, Row, Ui};
 use crate::net_util::*;
+use flipctl_app::{heading, item, pair, redraw, rule, text, App, Item, Key, Page, Row, Ui};
 
 // ── LIRC Infrared Remote & Learner (`--ir-deck`) ───────────────────────────
 
@@ -49,7 +49,10 @@ impl IrArsenal {
 
     fn rescan(&mut self) {
         let home_ir = flipctl_app::xdg::user_home().join("ir").to_string_lossy().into_owned();
-        self.files = scan_files(&[&home_ir, "/usr/share/czctl/payloads", "/usr/share/flipctl/payloads"], &["ir"]);
+        self.files = scan_files(
+            &[&home_ir, "/usr/share/czctl/payloads", "/usr/share/flipctl/payloads"],
+            &["ir"],
+        );
         if self.file_idx >= self.files.len() {
             self.file_idx = 0;
         }
@@ -131,10 +134,7 @@ impl IrArsenal {
                     // Prepend newest learned signal so Row 1 (`signals[0]`) is always the latest capture!
                     let saved = if out_path.exists() {
                         let prev = std::fs::read_to_string(&out_path).unwrap_or_default();
-                        let body = prev
-                            .strip_prefix(hdr)
-                            .unwrap_or(&prev)
-                            .trim_start_matches('\n');
+                        let body = prev.strip_prefix(hdr).unwrap_or(&prev).trim_start_matches('\n');
                         std::fs::write(&out_path, format!("{hdr}{block}{body}"))
                     } else {
                         std::fs::write(&out_path, format!("{hdr}{block}"))
@@ -206,7 +206,8 @@ impl App for IrArsenal {
     }
 
     fn tick(&mut self, _: &mut Ui) {
-        let need = self.reload.lock().map(|mut r| std::mem::replace(&mut *r, false)).unwrap_or(false);
+        let need =
+            self.reload.lock().map(|mut r| std::mem::replace(&mut *r, false)).unwrap_or(false);
         if need {
             self.rescan();
             if let Some(pos) = self.files.iter().position(|p| file_label(p) == "learned.ir") {
@@ -283,7 +284,8 @@ fn lirc_query_features(path: &str) -> Option<u32> {
             continue;
         };
         let mut feat: u32 = 0;
-        let rc = unsafe { libc::ioctl(file.as_raw_fd(), LIRC_GET_FEATURES as _, &mut feat as *mut u32) };
+        let rc =
+            unsafe { libc::ioctl(file.as_raw_fd(), LIRC_GET_FEATURES as _, &mut feat as *mut u32) };
         if rc == 0 {
             return Some(feat);
         }
@@ -313,7 +315,9 @@ fn discover_lirc_nodes() -> (Option<String>, Option<String>) {
         }
         let uevent = format!("/sys/class/lirc/lirc{idx}/device/uevent");
         let text = std::fs::read_to_string(&uevent)
-            .or_else(|_| std::fs::read_to_string(format!("/sys/class/rc/rc{idx}/lirc{idx}/device/uevent")))
+            .or_else(|_| {
+                std::fs::read_to_string(format!("/sys/class/rc/rc{idx}/lirc{idx}/device/uevent"))
+            })
             .unwrap_or_default();
         if text.contains("gpio-ir-tx") || text.contains("ir-tx") {
             tx = Some(node);
@@ -342,11 +346,7 @@ fn lirc_transmit(dev: &str, carrier_hz: u32, duty: u32, pulses: &[u32]) -> Resul
     }
     // Sanitize and clamp durations to LIRC's 24-bit microsecond limit (`0x00ff_ffff`),
     // ensuring an odd sample count (starts & ends with a pulse).
-    let mut clean: Vec<u32> = pulses
-        .iter()
-        .copied()
-        .map(|d| d.clamp(1, LIRC_VAL_MASK))
-        .collect();
+    let mut clean: Vec<u32> = pulses.iter().copied().map(|d| d.clamp(1, LIRC_VAL_MASK)).collect();
     if clean.len().is_multiple_of(2) {
         clean.pop();
     }
