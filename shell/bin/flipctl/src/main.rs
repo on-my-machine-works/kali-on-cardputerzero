@@ -6378,89 +6378,18 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
                     }
                 }
                 #[cfg(feature = "remote")]
-                for raw in pending_remote_raw.drain(..) {
-                    if !raw.down {
-                        continue;
-                    }
-                    match raw.evdev {
-                        flipper_ui::key::code::KEY_TAB => leave = Some(Away::Deck),
-                        flipper_ui::key::code::KEY_ESC => {
-                            typed_events.push(flipper_ui::evdev::TypedEvent::Esc);
-                        }
-                        flipper_ui::key::code::KEY_BACKSPACE => {
-                            typed_events.push(flipper_ui::evdev::TypedEvent::Backspace);
-                        }
-                        111 => typed_events.push(flipper_ui::evdev::TypedEvent::Delete),
-                        flipper_ui::key::code::KEY_ENTER | flipper_ui::key::code::KEY_KPENTER => {
-                            typed_events.push(flipper_ui::evdev::TypedEvent::Enter);
-                        }
-                        flipper_ui::key::code::KEY_LEFT => {
-                            typed_events.push(flipper_ui::evdev::TypedEvent::Left);
-                        }
-                        flipper_ui::key::code::KEY_RIGHT => {
-                            typed_events.push(flipper_ui::evdev::TypedEvent::Right);
-                        }
-                        flipper_ui::key::code::KEY_UP => {
-                            typed_events.push(flipper_ui::evdev::TypedEvent::Up);
-                        }
-                        flipper_ui::key::code::KEY_DOWN => {
-                            typed_events.push(flipper_ui::evdev::TypedEvent::Down);
-                        }
-                        _ => {
-                            if let Some(ch) = raw.ch.filter(|c| !c.is_control()) {
-                                typed_events.push(flipper_ui::evdev::TypedEvent::Char(ch));
-                            }
-                        }
+                for raw in pending_remote_raw.drain(..).filter(|r| r.down) {
+                    match cz::vkb::from_remote(raw.evdev, raw.ch) {
+                        Some(Ok(tev)) => typed_events.push(tev),
+                        Some(Err(cz::vkb::Leave)) => leave = Some(Away::Deck),
+                        None => {}
                     }
                 }
                 if let Some(app) = wl_apps.iter_mut().find(|a| a.name == front) {
                     for tev in typed_events {
-                        use flipper_ui::evdev::TypedEvent;
-                        match tev {
-                            TypedEvent::Char(ch) => {
-                                let seq = app.vkb_state.type_char(ch);
-                                app.session.tap_flipper_keys(&seq);
-                                app.session.stir();
-                            }
-                            TypedEvent::Backspace | TypedEvent::Delete => {
-                                let seq = app.vkb_state.backspace_n(1);
-                                app.session.tap_flipper_keys(&seq);
-                                app.session.stir();
-                            }
-                            TypedEvent::CtrlChar('u') => {
-                                let seq = app.vkb_state.backspace_n(80);
-                                app.session.tap_flipper_keys(&seq);
-                                app.session.stir();
-                            }
-                            TypedEvent::Enter => {
-                                app.session.tap_flipper_keys(&[FlipperKey::Run]);
-                                app.session.stir();
-                            }
-                            TypedEvent::Esc => {
-                                app.session.tap_flipper_keys(&[FlipperKey::Escape]);
-                                app.session.stir();
-                            }
-                            TypedEvent::Up => {
-                                app.vkb_state.observe_manual_key(FlipperKey::Up);
-                                app.session.tap_flipper_keys(&[FlipperKey::Up]);
-                                app.session.stir();
-                            }
-                            TypedEvent::Down => {
-                                app.vkb_state.observe_manual_key(FlipperKey::Down);
-                                app.session.tap_flipper_keys(&[FlipperKey::Down]);
-                                app.session.stir();
-                            }
-                            TypedEvent::Left => {
-                                app.vkb_state.observe_manual_key(FlipperKey::Left);
-                                app.session.tap_flipper_keys(&[FlipperKey::Left]);
-                                app.session.stir();
-                            }
-                            TypedEvent::Right => {
-                                app.vkb_state.observe_manual_key(FlipperKey::Right);
-                                app.session.tap_flipper_keys(&[FlipperKey::Right]);
-                                app.session.stir();
-                            }
-                            _ => {}
+                        if let Some(keys) = app.vkb_state.keys_for(tev) {
+                            app.session.tap_flipper_keys(&keys);
+                            app.session.stir();
                         }
                     }
                 }

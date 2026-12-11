@@ -3,6 +3,7 @@
 //! character is turned into the moves that pick it on that keyboard; a copy of the
 //! keyboard's state here says where its cursor is.
 
+use flipper_ui::evdev::TypedEvent;
 use flipper_ui::key::FlipperKey;
 use flipper_ui::keyboard::{Focus, Grid, Kind, Layout, Shift};
 
@@ -309,6 +310,60 @@ impl UpstreamVkb {
     }
 }
 
+/// A Web KVM key, while an app shows its own keyboard: typed into it, or Tab, which
+/// leaves the app for the deck. `None` for a key that does nothing here.
+#[cfg(feature = "remote")]
+pub fn from_remote(evdev: u16, ch: Option<char>) -> Option<Result<TypedEvent, Leave>> {
+    use flipper_ui::key::code;
+    Some(Ok(match evdev {
+        code::KEY_TAB => return Some(Err(Leave)),
+        code::KEY_ESC => TypedEvent::Esc,
+        code::KEY_BACKSPACE => TypedEvent::Backspace,
+        KEY_DELETE => TypedEvent::Delete,
+        code::KEY_ENTER | code::KEY_KPENTER => TypedEvent::Enter,
+        code::KEY_LEFT => TypedEvent::Left,
+        code::KEY_RIGHT => TypedEvent::Right,
+        code::KEY_UP => TypedEvent::Up,
+        code::KEY_DOWN => TypedEvent::Down,
+        _ => TypedEvent::Char(ch.filter(|c| !c.is_control())?),
+    }))
+}
+
+/// Tab from the Web KVM: the app goes to the deck.
+#[cfg(feature = "remote")]
+#[derive(Debug, PartialEq, Eq)]
+pub struct Leave;
+
+/// The Linux key code for Delete.
+#[cfg(feature = "remote")]
+const KEY_DELETE: u16 = 111;
+
+impl UpstreamVkb {
+    /// The keys to tap on the app's keyboard for one typed event, and the copy kept
+    /// in step with them. `None` for an event the keyboard has no use for.
+    pub fn keys_for(&mut self, typed: TypedEvent) -> Option<Vec<FlipperKey>> {
+        Some(match typed {
+            TypedEvent::Char(ch) => self.type_char(ch),
+            TypedEvent::Backspace | TypedEvent::Delete => self.backspace_n(1),
+            // Ctrl+U clears the line: more backspaces than the field holds.
+            TypedEvent::CtrlChar('u') => self.backspace_n(80),
+            TypedEvent::Enter => vec![FlipperKey::Run],
+            TypedEvent::Esc => vec![FlipperKey::Escape],
+            TypedEvent::Up | TypedEvent::Down | TypedEvent::Left | TypedEvent::Right => {
+                let key = match typed {
+                    TypedEvent::Up => FlipperKey::Up,
+                    TypedEvent::Down => FlipperKey::Down,
+                    TypedEvent::Left => FlipperKey::Left,
+                    _ => FlipperKey::Right,
+                };
+                self.observe_manual_key(key);
+                vec![key]
+            }
+            _ => return None,
+        })
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -340,5 +395,69 @@ mod tests {
             }
         }
         assert_eq!(acc, "https://10.0.0.1:8080/Kali_Test?q=A+B&x=[1]#ok");
+    }
+
+    /// Typing through `keys_for` gives what the app's keyboard would have typed,
+    /// arrows moved by hand on the way included: the copy follows them.
+    #[test]
+    fn typed_events_type_into_the_apps_keyboard() {
+        let mut target = TextInput::keys("Address");
+        let mut vkb = UpstreamVkb::new();
+        let mut tap = |vkb: &mut UpstreamVkb, t: TypedEvent| {
+            for k in vkb.keys_for(t).expect("used") {
+                target.key(k, true);
+            }
+        };
+        for ch in "ab".chars() {
+            tap(&mut vkb, TypedEvent::Char(ch));
+        }
+        tap(&mut vkb, TypedEvent::Down);
+        tap(&mut vkb, TypedEvent::Right);
+        tap(&mut vkb, TypedEvent::Char('Z'));
+        tap(&mut vkb, TypedEvent::Char('9'));
+        tap(&mut vkb, TypedEvent::Delete);
+        tap(&mut vkb, TypedEvent::Char('!'));
+        let mut acc = String::new();
+        for ev in target.take_typed() {
+            match ev {
+                Typed::Text(s) => acc.push_str(&s),
+                Typed::Backspace => {
+                    acc.pop();
+                }
+                _ => {}
+            }
+        }
+        assert_eq!(acc, "abZ!");
+    }
+
+    #[test]
+    fn enter_and_escape_are_the_apps_own_keys() {
+        let mut vkb = UpstreamVkb::new();
+        assert_eq!(vkb.keys_for(TypedEvent::Enter), Some(vec![FlipperKey::Run]));
+        assert_eq!(vkb.keys_for(TypedEvent::Esc), Some(vec![FlipperKey::Escape]));
+        assert_eq!(vkb.keys_for(TypedEvent::Home), None);
+        assert_eq!(vkb.keys_for(TypedEvent::CtrlChar('k')), None);
+    }
+
+    #[test]
+    fn ctrl_u_clears_the_line() {
+        let mut vkb = UpstreamVkb::new();
+        let keys = vkb.keys_for(TypedEvent::CtrlChar('u')).unwrap();
+        assert_eq!(keys.iter().filter(|k| **k == FlipperKey::Ok).count(), 80);
+    }
+
+    #[cfg(feature = "remote")]
+    #[test]
+    fn web_kvm_keys_map_to_typed_events() {
+        use flipper_ui::key::code;
+        assert_eq!(from_remote(code::KEY_TAB, None), Some(Err(Leave)));
+        assert_eq!(from_remote(code::KEY_ESC, None), Some(Ok(TypedEvent::Esc)));
+        assert_eq!(from_remote(code::KEY_BACKSPACE, None), Some(Ok(TypedEvent::Backspace)));
+        assert_eq!(from_remote(KEY_DELETE, None), Some(Ok(TypedEvent::Delete)));
+        assert_eq!(from_remote(code::KEY_KPENTER, None), Some(Ok(TypedEvent::Enter)));
+        assert_eq!(from_remote(code::KEY_UP, None), Some(Ok(TypedEvent::Up)));
+        assert_eq!(from_remote(30, Some('a')), Some(Ok(TypedEvent::Char('a'))));
+        assert_eq!(from_remote(30, Some('\u{7}')), None, "a control character is not typed");
+        assert_eq!(from_remote(58, None), None, "Caps Lock types nothing");
     }
 }
