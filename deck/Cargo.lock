@@ -908,6 +908,7 @@ dependencies = [
  "cz-hub",
  "cz-kit",
  "flipctl-app",
+ "flipper-tokens",
  "i-slint-common",
  "libc",
  "png 0.17.16",
@@ -1326,7 +1327,6 @@ dependencies = [
  "flipper-ui",
  "i-slint-common",
  "slint",
- "slint-build",
 ]
 
 [[package]]

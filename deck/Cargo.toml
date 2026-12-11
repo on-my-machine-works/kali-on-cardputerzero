@@ -34,6 +34,8 @@ cz-runner = { path = "crates/cz-runner" }
 # The shell's app framework: its widgets, tokens, panel fonts, status bar and
 # live palette, so cz-deck apps draw the same interface as czctl's own screens.
 flipctl-app = { path = "../shell/crates/flipctl-app", default-features = false }
+# The tokens parser, for cz-kit's copy of flipctl-app's build step.
+flipper-tokens = { path = "../shell/crates/flipper-tokens" }
 
 # Software renderer + winit/Wayland only: no Qt, GTK, femtovg, skia, or Mesa.
 # Pinned to the 1.17 line the czctl shell (shell/) ships: Slint 1.19 needs
