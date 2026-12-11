@@ -1022,9 +1022,19 @@ case "$subcmd" in
         manifests_json="$(fetch_remote_manifests)"
         python3 - "$manifests_json" "$CUR_BUILD_NUM" "$WANT_CH" <<'PY'
 import json
+import re
 import sys
 
 items, cur_b, want_ch = json.loads(sys.argv[1]), int(sys.argv[2]), sys.argv[3]
+
+def plain(note):
+    """A release note as a terminal shows it: the release page's Markdown without its
+    marks, and each link as its text with the address after it."""
+    s = " ".join(str(note).split())
+    s = re.sub(r"\[([^\]]+)\]\(([^)]*)\)", r"\1 (\2)", s)
+    s = re.sub(r"(\*\*|__)(.+?)\1", r"\2", s)
+    return s.replace("`", "").strip()
+
 if want_ch:
     items = [m for m in items if m.get("channel") == want_ch or m.get("branch") == want_ch]
 newer = [m for m in items if int(m.get("build_num", 0)) > cur_b]
@@ -1035,7 +1045,7 @@ top = newer[0]
 mb = int(top.get("size_bytes", 0)) / 1048576.0
 print(f"Available : {top['version']} ({top.get('commit','')[:7]}, build {top['build_num']}, {mb:.1f} MB)")
 for n in top.get("notes") or []:
-    print(f"  - {n}")
+    print(f"  - {plain(n)}")
 print("Run 'sudo cz-ota update' (or open Settings -> Update Kali CZ) to install.")
 PY
         ;;
