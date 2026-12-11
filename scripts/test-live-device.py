@@ -347,7 +347,7 @@ def stage_binaries() -> None:
         f"rpicam CLI check failed:\n{rpicam_ldd}",
     )
 
-    fhs_bins = ("cz-ota", "cz-stealth", "cz-hdmi-hotplug", "cz-ov", "cz-term80")
+    fhs_bins = ("cz-ota", "cz-stealth", "cz-share", "cz-hdmi-hotplug", "cz-ov", "cz-term80")
     kali_boot = "/boot/firmware"
     for cfg_p in ("/boot/firmware/config.txt", "/boot/firmware/config.kali.txt"):
         if os.path.isdir("/boot/firmware/kali") and os.path.isfile(cfg_p):

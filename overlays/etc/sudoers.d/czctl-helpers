@@ -3,6 +3,7 @@
 # when blanket kali-nopasswd is removed.
 Cmnd_Alias CZ_ADMIN_HELPERS = \
     /usr/bin/cz-stealth, /usr/local/bin/cz-stealth, \
+    /usr/bin/cz-share, /usr/local/bin/cz-share, \
     /usr/bin/cz-usb-gadget, /usr/local/bin/cz-usb-gadget, \
     /usr/bin/cz-flipper-gadget, /usr/local/bin/cz-flipper-gadget, \
     /usr/bin/cz-hdmi-hotplug, /usr/local/bin/cz-hdmi-hotplug, \

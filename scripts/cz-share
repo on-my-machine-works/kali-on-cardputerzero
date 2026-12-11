@@ -1,0 +1,481 @@
+#!/usr/bin/env bash
+# cz-share - Share one network link over another on CardputerZero
+#
+# Usage:
+#   sudo cz-share hotspot       # Wi-Fi hotspot (WPA2) that shares Ethernet, USB-C or modem
+#   sudo cz-share lan           # DHCP and NAT on lan0 that share the Wi-Fi (or another link)
+#   sudo cz-share off           # Stop sharing: Wi-Fi and Ethernet go back to normal
+#   cz-share status             # Mode, shared port, upstream, hotspot name and clients
+#   sudo cz-share psk           # Print the hotspot password
+#   sudo cz-share set-ssid NAME # Hotspot name (1-32 characters)
+#   sudo cz-share set-psk PASS  # Hotspot password (8-63 characters)
+#   sudo cz-share new-psk       # New random hotspot password
+#
+# Sharing is never saved. The NetworkManager profile lives in memory and the state in
+# /run/cz-share, so the device always starts with sharing off. The lan mode runs a DHCP
+# server on the Ethernet port: it refuses to start when another DHCP server answers there,
+# and it stops if one answers later or the cable is unplugged.
+#
+# Devices on the shared side get addresses (DHCP), names (DNS) and ping from the device,
+# and nothing else: SSH, the Web KVM and other services stay closed to them unless
+# SHARE_ALLOW_SSH=yes in /etc/default/cz-share opens SSH.
+
+set -euo pipefail
+
+CONF_FILE="/etc/default/cz-share"
+RUN_DIR="/run/cz-share"
+STATE_FILE="$RUN_DIR/state"
+CLIENTS_FILE="$RUN_DIR/clients"
+CON="cz-share"
+CHAIN="CZ_SHARE"
+STEALTH_CHAIN="CZ_STEALTH"
+WATCH_UNIT="cz-share-watch"
+SELF="$(readlink -f "$0")"
+
+require_root() {
+    if [[ $EUID -ne 0 ]]; then
+        exec sudo "$SELF" "$@"
+    fi
+}
+
+# ── Settings ─────────────────────────────────────────────────────────────────
+
+conf_get() {
+    [[ -r "$CONF_FILE" ]] || return 0
+    awk -F= -v k="$1" '$1==k{v=substr($0, length(k) + 2); gsub(/^"|"$/, "", v); print v}' \
+        "$CONF_FILE" | tail -n1
+}
+
+conf_set() {
+    local key="$1" val="$2" tmp
+    install -d -m 755 "$(dirname "$CONF_FILE")"
+    tmp="$(mktemp)"
+    if [[ -f "$CONF_FILE" ]]; then
+        grep -v "^${key}=" "$CONF_FILE" > "$tmp" || true
+    else
+        echo "# CardputerZero network sharing (cz-share). Root only: it holds the hotspot password." > "$tmp"
+    fi
+    printf '%s="%s"\n' "$key" "$val" >> "$tmp"
+    install -m 600 "$tmp" "$CONF_FILE"
+    rm -f "$tmp"
+}
+
+random_psk() {
+    python3 -c 'import secrets; a = "abcdefghjkmnpqrstuvwxyz23456789"; print("".join(secrets.choice(a) for _ in range(12)))'
+}
+
+# Create the hotspot name and password the first time they are needed.
+ensure_conf() {
+    if [[ -z "$(conf_get SHARE_SSID)" ]]; then
+        conf_set SHARE_SSID "CZ-$(python3 -c 'import secrets; print(secrets.token_hex(2))')"
+    fi
+    if [[ -z "$(conf_get SHARE_PSK)" ]]; then
+        conf_set SHARE_PSK "$(random_psk)"
+    fi
+}
+
+valid_ssid() { [[ ${#1} -ge 1 && ${#1} -le 32 && "$1" != *[$'\n\r"']* ]]; }
+valid_psk() { [[ ${#1} -ge 8 && ${#1} -le 63 && "$1" != *[$'\n\r"']* ]]; }
+valid_iface() { [[ "$1" =~ ^[A-Za-z0-9_.-]{1,15}$ ]]; }
+
+lan_iface() { local v; v="$(conf_get SHARE_LAN_IFACE)"; echo "${v:-lan0}"; }
+wifi_iface() { local v; v="$(conf_get SHARE_WIFI_IFACE)"; echo "${v:-wlan0}"; }
+share_addr() { local v; v="$(conf_get SHARE_ADDR)"; echo "${v:-10.42.0.1/24}"; }
+share_channel() { local v; v="$(conf_get SHARE_CHANNEL)"; echo "${v:-6}"; }
+
+# ── State in /run (world-readable, no secrets) ──────────────────────────────
+
+state_get() {
+    [[ -r "$STATE_FILE" ]] || return 0
+    awk -F= -v k="$1" '$1==k{print substr($0, length(k) + 2)}' "$STATE_FILE" | tail -n1
+}
+
+write_state() {
+    local mode="$1" iface="$2" reason="$3" ssid="${4:-}" tmp
+    install -d -m 755 "$RUN_DIR"
+    tmp="$(mktemp "$RUN_DIR/.state.XXXXXX")"
+    {
+        echo "MODE=$mode"
+        echo "IFACE=$iface"
+        echo "REASON=$reason"
+        echo "SSID=$ssid"
+        echo "ADDR=$([[ "$mode" == off ]] || share_addr)"
+        echo "SINCE=$(date +%s)"
+    } > "$tmp"
+    chmod 644 "$tmp"
+    mv -f "$tmp" "$STATE_FILE"
+}
+
+notify_czctl() {
+    local sock rt_dir uid_num
+    for sock in /run/user/*/flipctl.sock; do
+        [[ -S "$sock" ]] || continue
+        rt_dir="$(dirname "$sock")"
+        uid_num="$(basename "$rt_dir")"
+        sudo -u "#$uid_num" XDG_RUNTIME_DIR="$rt_dir" /usr/bin/czctl reload >/dev/null 2>&1 || true
+    done
+}
+
+# ── Firewall: the shared side reaches DHCP, DNS and ping on the device, no more ──
+
+firewall_off() {
+    local ipt rule
+    for ipt in iptables ip6tables; do
+        command -v "$ipt" >/dev/null 2>&1 || continue
+        while read -r rule; do
+            [[ -n "$rule" ]] && "$ipt" ${rule/#-A/-D} 2>/dev/null || true
+        done < <("$ipt" -S INPUT 2>/dev/null | grep -E -- "-j $CHAIN\$" || true)
+        while read -r rule; do
+            [[ -n "$rule" ]] && "$ipt" ${rule/#-A/-D} 2>/dev/null || true
+        done < <("$ipt" -S "$STEALTH_CHAIN" 2>/dev/null | grep -E -- "^-A $STEALTH_CHAIN -i [^ ]+ -j RETURN\$" || true)
+        "$ipt" -F "$CHAIN" 2>/dev/null || true
+        "$ipt" -X "$CHAIN" 2>/dev/null || true
+    done
+}
+
+firewall_on() {
+    local iface="$1" ssh
+    ssh="$(conf_get SHARE_ALLOW_SSH)"
+    firewall_off
+    if command -v iptables >/dev/null 2>&1; then
+        iptables -N "$CHAIN"
+        iptables -A "$CHAIN" -m conntrack --ctstate ESTABLISHED,RELATED -j ACCEPT
+        iptables -A "$CHAIN" -p udp --dport 67 -j ACCEPT
+        iptables -A "$CHAIN" -p udp --dport 53 -j ACCEPT
+        iptables -A "$CHAIN" -p tcp --dport 53 -j ACCEPT
+        iptables -A "$CHAIN" -p icmp -j ACCEPT
+        [[ "$ssh" == yes ]] && iptables -A "$CHAIN" -p tcp --dport 22 -j ACCEPT
+        iptables -A "$CHAIN" -j DROP
+        iptables -I INPUT 1 -i "$iface" -j "$CHAIN"
+        # Stealth Mode drops everything on Wi-Fi and Ethernet; the shared port is ours.
+        iptables -I "$STEALTH_CHAIN" 1 -i "$iface" -j RETURN 2>/dev/null || true
+    fi
+    if command -v ip6tables >/dev/null 2>&1; then
+        ip6tables -N "$CHAIN"
+        ip6tables -A "$CHAIN" -m conntrack --ctstate ESTABLISHED,RELATED -j ACCEPT
+        ip6tables -A "$CHAIN" -p ipv6-icmp -j ACCEPT
+        [[ "$ssh" == yes ]] && ip6tables -A "$CHAIN" -p tcp --dport 22 -j ACCEPT
+        ip6tables -A "$CHAIN" -j DROP
+        ip6tables -I INPUT 1 -i "$iface" -j "$CHAIN"
+        ip6tables -I "$STEALTH_CHAIN" 1 -i "$iface" -j RETURN 2>/dev/null || true
+    fi
+}
+
+# ── Checks ───────────────────────────────────────────────────────────────────
+
+carrier() { cat "/sys/class/net/$1/carrier" 2>/dev/null || echo 0; }
+
+# The first default route that does not leave through the shared port.
+upstream() {
+    ip -4 route show default 2>/dev/null |
+        awk -v s="$1" '{for (i = 1; i < NF; i++) if ($i == "dev" && $(i + 1) != s) {print $(i + 1); exit}}'
+}
+
+# DHCP servers that answer a DHCPDISCOVER on the port within `wait` seconds, one address a
+# line, leaving out the ones given. A DISCOVER takes no lease, and the packet socket leaves
+# NetworkManager's own DHCP client alone. dnsmasq pings an address for 3 s before it offers
+# it to a client it does not know, so the wait is 6 s.
+dhcp_servers() {
+    local iface="$1" wait="$2"
+    shift 2
+    python3 - "$iface" "$wait" "$@" <<'PY' 2>/dev/null || true
+import os, socket, struct, sys, time
+
+iface, wait = sys.argv[1], float(sys.argv[2])
+own = set(sys.argv[3:])
+mac = bytes.fromhex(open(f"/sys/class/net/{iface}/address").read().strip().replace(":", ""))
+xid = os.urandom(4)
+
+
+def csum(b):
+    s = sum(struct.unpack(f"!{len(b) // 2}H", b))
+    s = (s >> 16) + (s & 0xFFFF)
+    return ~(s + (s >> 16)) & 0xFFFF
+
+
+opts = bytes([53, 1, 1, 55, 3, 1, 3, 6, 255])
+bootp = (
+    bytes([1, 1, 6, 0]) + xid + struct.pack("!HH", 0, 0x8000) + bytes(16)
+    + mac + bytes(10) + bytes(192) + b"\x63\x82\x53\x63" + opts
+)
+udp = struct.pack("!HHHH", 68, 67, 8 + len(bootp), 0) + bootp
+ip = struct.pack("!BBHHHBBH4s4s", 0x45, 0, 20 + len(udp), 0, 0, 64, 17, 0,
+                 bytes(4), b"\xff" * 4)
+ip = ip[:10] + struct.pack("!H", csum(ip)) + ip[12:]
+frame = b"\xff" * 6 + mac + b"\x08\x00" + ip + udp
+
+s = socket.socket(socket.AF_PACKET, socket.SOCK_RAW, socket.htons(0x0800))
+s.bind((iface, 0x0800))
+s.send(frame)
+end, seen = time.monotonic() + wait, set()
+while (left := end - time.monotonic()) > 0:
+    s.settimeout(left)
+    try:
+        data, addr = s.recvfrom(2048)
+    except socket.timeout:
+        break
+    if addr[2] == socket.PACKET_OUTGOING or len(data) < 14 + 20 + 8 + 240:
+        continue
+    ihl = (data[14] & 0x0F) * 4
+    if data[23] != 17:
+        continue
+    u = 14 + ihl
+    if struct.unpack("!H", data[u + 2:u + 4])[0] != 68:
+        continue
+    b = data[u + 8:]
+    if b[0] != 2 or b[4:8] != xid or b[236:240] != b"\x63\x82\x53\x63":
+        continue
+    server, kind, i = socket.inet_ntoa(data[26:30]), 0, 240
+    while i < len(b) and b[i] != 255:
+        if b[i] == 0:
+            i += 1
+            continue
+        code, n = b[i], b[i + 1]
+        if code == 53:
+            kind = b[i + 2]
+        elif code == 54 and n == 4:
+            server = socket.inet_ntoa(b[i + 2:i + 6])
+        i += 2 + n
+    if kind == 2 and server not in own and server not in seen:
+        seen.add(server)
+        print(server)
+PY
+}
+
+con_active() {
+    nmcli -g GENERAL.STATE connection show "$CON" 2>/dev/null | grep -q activated
+}
+
+# The devices on the shared side now, as "address name" lines for the shell to read: the
+# stations on the hotspot, or the live neighbours on the Ethernet port, each named from
+# NetworkManager's dnsmasq leases. The lease file alone also lists devices long gone.
+write_clients() {
+    local iface="$1" tmp macs leases="/var/lib/NetworkManager/dnsmasq-$1.leases"
+    if [[ "$(state_get MODE)" == hotspot ]]; then
+        macs="$(iw dev "$iface" station dump 2>/dev/null | awk '/^Station/{print tolower($2)}')"
+    else
+        macs="$(ip neigh show dev "$iface" 2>/dev/null |
+            awk '/lladdr/ && !/FAILED|INCOMPLETE/{for (i = 1; i < NF; i++) if ($i == "lladdr") print tolower($(i + 1))}')"
+    fi
+    install -d -m 755 "$RUN_DIR"
+    tmp="$(mktemp "$RUN_DIR/.clients.XXXXXX")"
+    if [[ -n "$macs" ]]; then
+        cat "$leases" 2>/dev/null | awk -v macs="$macs" '
+            BEGIN { n = split(macs, m, "\n"); for (i = 1; i <= n; i++) want[m[i]] = 1 }
+            (tolower($2) in want) && !(tolower($2) in seen) {
+                print $3, ($4 == "*" ? "-" : $4); seen[tolower($2)] = 1
+            }
+            END { for (k in want) if (!(k in seen)) print "-", k }' > "$tmp" || true
+    fi
+    chmod 644 "$tmp"
+    mv -f "$tmp" "$CLIENTS_FILE"
+}
+
+# ── Start and stop ───────────────────────────────────────────────────────────
+
+refuse() {
+    local reason="$1" iface="$2" msg="$3"
+    write_state off "$iface" "$reason"
+    notify_czctl
+    echo "cz-share: $msg" >&2
+    exit 2
+}
+
+stop_sharing() {
+    local reason="${1:-}" iface was
+    iface="$(state_get IFACE)"
+    was="$(state_get MODE)"
+    if [[ "${CZ_SHARE_WATCH:-0}" != 1 ]]; then
+        systemctl stop "$WATCH_UNIT.service" >/dev/null 2>&1 || true
+    fi
+    nmcli connection delete "$CON" >/dev/null 2>&1 || true
+    firewall_off
+    rm -f "$CLIENTS_FILE"
+    write_state off "$iface" "$reason"
+    # Give the port back to its usual profile (the Wi-Fi network, or DHCP on Ethernet).
+    if [[ "$was" == hotspot || "$was" == lan ]] && valid_iface "$iface"; then
+        nmcli --wait 0 device connect "$iface" >/dev/null 2>&1 || true
+    fi
+}
+
+start_watch() {
+    systemctl stop "$WATCH_UNIT.service" >/dev/null 2>&1 || true
+    systemctl reset-failed "$WATCH_UNIT.service" >/dev/null 2>&1 || true
+    systemd-run --quiet --collect --unit="$WATCH_UNIT" \
+        --setenv=CZ_SHARE_WATCH=1 "$SELF" _watch >/dev/null
+}
+
+# The shared profile is up: open the firewall, record the state and start the watcher.
+started() {
+    local mode="$1" iface="$2" ssid="${3:-}"
+    firewall_on "$iface"
+    write_state "$mode" "$iface" "" "$ssid"
+    write_clients "$iface"
+    start_watch
+    notify_czctl
+}
+
+start_hotspot() {
+    local iface ssid psk
+    iface="$(wifi_iface)"
+    valid_iface "$iface" || refuse no-iface "$iface" "bad Wi-Fi port name: $iface"
+    [[ -e "/sys/class/net/$iface" ]] || refuse no-iface "$iface" "no Wi-Fi port $iface"
+    if [[ "$(nmcli radio wifi 2>/dev/null)" != enabled ]]; then
+        refuse wifi-off "$iface" "Wi-Fi is off (Airplane mode?). Turn it on first."
+    fi
+    ensure_conf
+    ssid="$(conf_get SHARE_SSID)"
+    psk="$(conf_get SHARE_PSK)"
+    valid_ssid "$ssid" || refuse failed "$iface" "bad SHARE_SSID in $CONF_FILE"
+    valid_psk "$psk" || refuse failed "$iface" "bad SHARE_PSK in $CONF_FILE"
+    write_state starting-hotspot "$iface" "" "$ssid"
+    if ! nmcli connection add save no type wifi ifname "$iface" con-name "$CON" \
+            autoconnect no ssid "$ssid" \
+            802-11-wireless.mode ap 802-11-wireless.band bg \
+            802-11-wireless.channel "$(share_channel)" \
+            wifi-sec.key-mgmt wpa-psk wifi-sec.psk "$psk" wifi-sec.proto rsn \
+            wifi-sec.pairwise ccmp wifi-sec.group ccmp wifi-sec.pmf disable \
+            ipv4.method shared ipv4.addresses "$(share_addr)" \
+            ipv6.method disabled >/dev/null ||
+        ! nmcli --wait 30 connection up "$CON" >/dev/null; then
+        nmcli connection delete "$CON" >/dev/null 2>&1 || true
+        refuse failed "$iface" "NetworkManager could not start the hotspot"
+    fi
+    started hotspot "$iface" "$ssid"
+    echo "Sharing: HOTSPOT \"$ssid\" on $iface ($(share_addr)), upstream: $(upstream "$iface")"
+    [[ -n "$(upstream "$iface")" ]] || echo "No upstream yet: plug in Ethernet, USB-C or a modem." >&2
+}
+
+start_lan() {
+    local iface servers
+    iface="$(lan_iface)"
+    valid_iface "$iface" || refuse no-iface "$iface" "bad Ethernet port name: $iface"
+    [[ -e "/sys/class/net/$iface" ]] || refuse no-iface "$iface" "no Ethernet port $iface"
+    [[ "$(carrier "$iface")" == 1 ]] ||
+        refuse no-cable "$iface" "no cable on $iface. Plug in the device to share with first."
+    # A lease on the port, or an answer to a DISCOVER, means a network with its own DHCP
+    # server: a second one there hands out wrong addresses to everyone on it.
+    servers="$(nmcli -g DHCP4.OPTION device show "$iface" 2>/dev/null | tr '|' '\n' |
+        awk -F' = ' '/dhcp_server_identifier/{gsub(/ /, "", $2); print $2}')"
+    [[ -n "$servers" ]] || servers="$(dhcp_servers "$iface" 6)"
+    if [[ -n "$servers" ]]; then
+        refuse dhcp-found "$iface" "$iface is on a network with a DHCP server ($(echo $servers)). Sharing there would disturb it."
+    fi
+    write_state starting-lan "$iface" ""
+    if ! nmcli connection add save no type ethernet ifname "$iface" con-name "$CON" \
+            autoconnect no ipv4.method shared ipv4.addresses "$(share_addr)" \
+            ipv6.method disabled >/dev/null ||
+        ! nmcli --wait 30 connection up "$CON" >/dev/null; then
+        nmcli connection delete "$CON" >/dev/null 2>&1 || true
+        nmcli device connect "$iface" >/dev/null 2>&1 || true
+        refuse failed "$iface" "NetworkManager could not share on $iface"
+    fi
+    started lan "$iface"
+    echo "Sharing: LAN on $iface ($(share_addr)), upstream: $(upstream "$iface")"
+    [[ -n "$(upstream "$iface")" ]] || echo "No upstream yet: connect Wi-Fi, USB-C or a modem." >&2
+}
+
+# Runs as cz-share-watch while sharing is on: ends sharing that NetworkManager dropped or
+# that was unplugged, keeps the client list fresh, and in lan mode looks for another DHCP
+# server on the port once a minute.
+watch_loop() {
+    local mode iface tick=0 own servers
+    while sleep 5; do
+        mode="$(state_get MODE)"
+        iface="$(state_get IFACE)"
+        [[ "$mode" == hotspot || "$mode" == lan ]] || exit 0
+        if ! con_active; then
+            if [[ "$mode" == lan && "$(carrier "$iface")" != 1 ]]; then
+                stop_sharing unplugged
+            else
+                stop_sharing stopped
+            fi
+            notify_czctl
+            exit 0
+        fi
+        write_clients "$iface"
+        if [[ "$mode" == lan ]] && (( ++tick % 12 == 0 )); then
+            own="$(share_addr)"
+            servers="$(dhcp_servers "$iface" 6 "${own%/*}")"
+            if [[ -n "$servers" ]]; then
+                logger -t cz-share "another DHCP server on $iface ($servers): sharing stopped"
+                stop_sharing dhcp-found
+                notify_czctl
+                exit 0
+            fi
+        fi
+    done
+}
+
+show_status() {
+    local mode iface reason ssid up n
+    mode="$(state_get MODE)"
+    mode="${mode:-off}"
+    iface="$(state_get IFACE)"
+    reason="$(state_get REASON)"
+    ssid="$(state_get SSID)"
+    case "$mode" in
+        hotspot) echo "Sharing   : HOTSPOT (Ethernet -> Wi-Fi)" ;;
+        lan) echo "Sharing   : LAN (Wi-Fi -> Ethernet)" ;;
+        starting-*) echo "Sharing   : STARTING ${mode#starting-}" ;;
+        *) echo "Sharing   : OFF${reason:+ ($reason)}" ;;
+    esac
+    [[ "$mode" == off ]] && return 0
+    up="$(upstream "$iface")"
+    echo "Shared on : $iface ($(state_get ADDR))"
+    echo "Upstream  : ${up:-none}"
+    [[ -n "$ssid" ]] && echo "Hotspot   : $ssid (password: sudo cz-share psk)"
+    n=0
+    [[ -r "$CLIENTS_FILE" ]] && n="$(grep -c . "$CLIENTS_FILE" || true)"
+    echo "Clients   : $n"
+    [[ "$n" -gt 0 ]] && sed 's/^/            /' "$CLIENTS_FILE"
+    return 0
+}
+
+cmd="${1:-status}"
+case "$cmd" in
+    hotspot | lan)
+        require_root "$@"
+        stop_sharing ""
+        if [[ "$cmd" == hotspot ]]; then start_hotspot; else start_lan; fi
+        ;;
+    off)
+        require_root "$@"
+        stop_sharing ""
+        notify_czctl
+        echo "Sharing: OFF"
+        ;;
+    status)
+        show_status
+        ;;
+    psk)
+        require_root "$@"
+        ensure_conf
+        conf_get SHARE_PSK
+        ;;
+    set-ssid)
+        require_root "$@"
+        valid_ssid "${2:-}" || { echo "cz-share: the name must be 1-32 characters" >&2; exit 1; }
+        conf_set SHARE_SSID "$2"
+        echo "Hotspot name set. It applies the next time the hotspot starts."
+        ;;
+    set-psk)
+        require_root "$@"
+        valid_psk "${2:-}" || { echo "cz-share: the password must be 8-63 characters" >&2; exit 1; }
+        conf_set SHARE_PSK "$2"
+        echo "Hotspot password set. It applies the next time the hotspot starts."
+        ;;
+    new-psk)
+        require_root "$@"
+        conf_set SHARE_PSK "$(random_psk)"
+        echo "New hotspot password: $(conf_get SHARE_PSK)"
+        ;;
+    _watch)
+        [[ $EUID -eq 0 ]] || exit 1
+        watch_loop
+        ;;
+    *)
+        echo "Usage: $0 {hotspot|lan|off|status|psk|set-ssid NAME|set-psk PASS|new-psk}" >&2
+        exit 1
+        ;;
+esac
