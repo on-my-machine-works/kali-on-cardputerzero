@@ -9057,10 +9057,7 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
                         FlipperKey::Edit => {
                             apps = flipper_ui::bundle::discover_all(&flipper_ui::bundle::roots());
                             apps_dirty = true;
-                            if let Some(at) = apps.iter().position(|a| {
-                                a.key == "sysmon"
-                                    || a.bundle.file_name().is_some_and(|n| n == "sysmon.fap.sh")
-                            }) {
+                            if let Some(at) = demo::find_host_app(&apps, "sysmon") {
                                 let _ = begin_app!(at as i32);
                             } else {
                                 live = Some(detail::Live::open(demo::Detail::System));
@@ -9208,15 +9205,7 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
                         demo::Act::HostApp(bundle_key) => {
                             apps = flipper_ui::bundle::discover_all(&flipper_ui::bundle::roots());
                             apps_dirty = true;
-                            let want_fap = format!("{bundle_key}.fap.sh");
-                            let want_suffix = format!("-{bundle_key}");
-                            if let Some(at) = apps.iter().position(|a| {
-                                a.key == *bundle_key
-                                    || a.key.ends_with(&want_suffix)
-                                    || a.bundle
-                                        .file_name()
-                                        .is_some_and(|n| n == *bundle_key || n == want_fap.as_str())
-                            }) {
+                            if let Some(at) = demo::find_host_app(&apps, bundle_key) {
                                 press.cancel();
                                 let _ = begin_app!(at as i32);
                             } else {

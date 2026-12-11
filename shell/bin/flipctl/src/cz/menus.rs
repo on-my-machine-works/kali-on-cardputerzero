@@ -164,6 +164,18 @@ pub fn apply_menu(screen: &Root, menu: &'static Menu, net: &flipper_ui::net::Net
 ///   [4] Wi-Fi  [5] Menu  [6] Term (Flipper 45x14)  [7] SysMon  [8] Kali Arsenal
 pub const IDLE_LABELS: [&str; 5] = ["WiFi", "Menu", "Term", "SysMon", "Kali"];
 
+/// The app a [`Act::HostApp`] row names, among those found: by its key, a key
+/// that ends in `-name` (the app sits in a folder), or its bundle's file name.
+pub fn find_host_app(apps: &[flipper_ui::app::AppEntry], name: &str) -> Option<usize> {
+    let fap = format!("{name}.fap.sh");
+    let suffix = format!("-{name}");
+    apps.iter().position(|a| {
+        a.key == name
+            || a.key.ends_with(&suffix)
+            || a.bundle.file_name().is_some_and(|n| n == name || n == fap.as_str())
+    })
+}
+
 #[allow(dead_code)]
 pub enum Act {
     Sub(&'static Menu),
@@ -494,6 +506,26 @@ pub fn menu_buttons(menu: &'static Menu, selected: i32) -> [&'static str; 5] {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_host_app_is_found_by_key_folder_or_file() {
+        use flipper_ui::app::AppEntry;
+        let app = |key: &str, file: &str| AppEntry {
+            key: key.into(),
+            bundle: std::path::PathBuf::from("/apps").join(file),
+            ..Default::default()
+        };
+        let apps = [
+            app("doom", "doom.AppImage"),
+            app("tools-sysmon", "x.fap.sh"),
+            app("other", "sysmon.fap.sh"),
+        ];
+        assert_eq!(find_host_app(&apps, "doom"), Some(0), "by key");
+        assert_eq!(find_host_app(&apps, "sysmon"), Some(1), "in a folder: the first match");
+        assert_eq!(find_host_app(&apps[2..], "sysmon"), Some(0), "by file name");
+        assert_eq!(find_host_app(&apps, "mon"), None, "not part of a name");
+        assert_eq!(find_host_app(&[], "sysmon"), None);
+    }
 
     #[test]
     fn chevrons_parse_toggle_and_cycle_values() {
