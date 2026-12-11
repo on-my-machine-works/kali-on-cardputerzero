@@ -1,6 +1,8 @@
 //! CardputerZero-specific extensions for `czctl` (`flipctl`), isolated from
 //! upstream `flipctl-slint` event-loop code so 3-way merges stay clean.
 
+#[cfg(all(feature = "device", feature = "slint"))]
+pub mod backlight;
 #[cfg(feature = "slint")]
 pub mod desktop_hud;
 #[cfg(feature = "slint")]
@@ -30,8 +32,7 @@ pub struct CzState {
     pub last_vnc_shown: &'static str,
     pub cfg_watch: flipper_ui::xdg::ConfigWatch,
     pub cfg_dirty: bool,
-    pub lcd_asleep: bool,
-    pub was_lcd_asleep: bool,
+    pub backlight: backlight::Backlight,
 }
 
 #[cfg(all(feature = "device", feature = "slint"))]
@@ -63,8 +64,7 @@ impl CzState {
             last_vnc_shown: flipper_ui::desktop::vnc_mode(),
             cfg_watch: flipper_ui::xdg::ConfigWatch::new(),
             cfg_dirty: false,
-            lcd_asleep: false,
-            was_lcd_asleep: false,
+            backlight: backlight::Backlight::new(backlight::Lcd, std::time::Instant::now()),
         }
     }
 }

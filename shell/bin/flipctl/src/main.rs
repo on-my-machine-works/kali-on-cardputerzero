@@ -4668,7 +4668,6 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
     let mut pending_remote: Vec<flipper_ui::KeyEvent> = Vec::new();
     #[cfg(feature = "remote")]
     let mut pending_remote_raw: Vec<flipper_ui::remote::RawKeyEvent> = Vec::new();
-    let mut last_activity = Instant::now();
     if !bench && flipper_ui::leds::cz::wake_backlight() {
         eprintln!("display        restored LCD backlight on startup");
     }
@@ -4928,9 +4927,7 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
                         }
                         was_app_panel = true;
                         drop_pending = true;
-                        last_activity = Instant::now();
-                        cz.lcd_asleep = false;
-                        let _ = flipper_ui::leds::cz::wake_backlight();
+                        cz.backlight.wake(Instant::now());
                         apps_dirty = true;
                         if matches!(screen.get_screen(), Screen::Manager | Screen::ManagerInfo) {
                             mgr_dirty = true;
@@ -5328,10 +5325,7 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
                 },
             };
             let name = apps[at].name.clone();
-            last_activity = Instant::now();
-            if cz.lcd_asleep {
-                let _ = flipper_ui::leds::cz::wake_backlight();
-                cz.lcd_asleep = false;
+            if cz.backlight.wake_if_asleep(Instant::now()) {
                 window.request_redraw();
             }
             match open_app!(at, "from a desktop") {
@@ -5437,33 +5431,28 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
             phys_key_down || !pending_input.is_empty() || !pending_remote.is_empty() || has_raw;
 
         if lock.in_wake_grace(Instant::now()) && any_input {
-            last_activity = Instant::now();
+            cz.backlight.touch(Instant::now());
             lock.spend_on_wake(&mut pending_input, &mut pending_remote);
             #[cfg(feature = "remote")]
             pending_remote_raw.clear();
             if let Some(ev_src) = input.as_mut() {
                 ev_src.swallow_wake_and_clear();
             }
-        } else if any_key_down {
-            let woke_hw = !bench && flipper_ui::leds::cz::wake_backlight();
-            if cz.lcd_asleep || woke_hw {
-                cz.lcd_asleep = false;
-                last_activity = Instant::now();
-                lock.woke(Instant::now());
-                #[cfg(feature = "wayland")]
-                if wl_front.is_some() {
-                    wl_fresh = true;
-                }
-                lock.spend_on_wake(&mut pending_input, &mut pending_remote);
-                #[cfg(feature = "remote")]
-                pending_remote_raw.clear();
-                if let Some(ev_src) = input.as_mut() {
-                    ev_src.swallow_wake_and_clear();
-                }
-                press.cancel();
-                window.request_redraw();
-                eprintln!("display        woke LCD backlight (wake key swallowed)");
+        } else if any_key_down && cz.backlight.wake_for_key(Instant::now(), bench) {
+            lock.woke(Instant::now());
+            #[cfg(feature = "wayland")]
+            if wl_front.is_some() {
+                wl_fresh = true;
             }
+            lock.spend_on_wake(&mut pending_input, &mut pending_remote);
+            #[cfg(feature = "remote")]
+            pending_remote_raw.clear();
+            if let Some(ev_src) = input.as_mut() {
+                ev_src.swallow_wake_and_clear();
+            }
+            press.cancel();
+            window.request_redraw();
+            eprintln!("display        woke LCD backlight (wake key swallowed)");
         }
 
         lock.drop_spent(&mut pending_remote);
@@ -5492,9 +5481,7 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
             }
 
             if lock.feed(lock_events, Instant::now()) {
-                last_activity = Instant::now();
-                let _ = flipper_ui::leds::cz::wake_backlight();
-                cz.lcd_asleep = false;
+                cz.backlight.wake(Instant::now());
                 dialog = lock_prev_dialog.take();
                 #[cfg(feature = "wayland")]
                 {
@@ -5510,14 +5497,13 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
                 press.cancel();
                 window.request_redraw();
                 eprintln!("lock           screen unlocked");
-            } else if !cz.lcd_asleep && lock.dark_due(Instant::now()) {
-                let _ = flipper_ui::leds::cz::sleep_backlight();
-                cz.lcd_asleep = true;
+            } else if !cz.backlight.asleep() && lock.dark_due(Instant::now()) {
+                cz.backlight.sleep();
                 eprintln!("lock           backlight off");
             }
         } else {
             if any_input {
-                last_activity = Instant::now();
+                cz.backlight.touch(Instant::now());
             }
 
             // Distinguish a short `TAB` tap (opens App Switcher on release) from a
@@ -5581,23 +5567,13 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
             } else {
                 let update_in_progress =
                     matches!(live.as_ref(), Some(detail::Live::Update(p)) if p.locked());
-                if update_in_progress {
-                    last_activity = Instant::now();
-                    if cz.lcd_asleep {
-                        let _ = flipper_ui::leds::cz::wake_backlight();
-                        cz.lcd_asleep = false;
-                        window.request_redraw();
-                    }
+                if update_in_progress && cz.backlight.wake_if_asleep(Instant::now()) {
+                    window.request_redraw();
                 }
-                let timeout_s = flipper_ui::leds::cz::lcd_timeout_secs();
-                if !cz.lcd_asleep
-                    && !bench
-                    && !update_in_progress
-                    && timeout_s > 0
-                    && last_activity.elapsed() >= Duration::from_secs(u64::from(timeout_s))
+                if let Some(timeout_s) =
+                    cz.backlight.idle_due(Instant::now(), bench, update_in_progress)
                 {
-                    let _ = flipper_ui::leds::cz::sleep_backlight();
-                    cz.lcd_asleep = true;
+                    cz.backlight.sleep();
                     eprintln!("display        LCD idle timeout ({timeout_s}s) -> backlight off");
                 }
             }
@@ -5722,13 +5698,13 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
                 let typing = matches!(kb_for, KbFor::App { .. });
                 let in_front = wl_front.as_deref() == Some(app.name.as_str());
                 let in_deck = watched.iter().any(|name| name == &app.name);
-                let visible = !cz.lcd_asleep && (in_front || in_deck);
+                let visible = !cz.backlight.asleep() && (in_front || in_deck);
                 // Freeze placed non-audio background apps via SIGSTOP so idle monitors
                 // and terminals burn 0.0% CPU while hidden or while the LCD is asleep,
                 // resuming immediately via SIGCONT when focused or shown in the deck.
                 app.session.set_paused(app.placed && !app.audio && !app.is_bundle && !visible);
 
-                let want = if in_front && !typing && !cz.lcd_asleep {
+                let want = if in_front && !typing && !cz.backlight.asleep() {
                     // An app in front that has drawn the same picture for a while is
                     // not worth sixty repaints a second. Half a second of stillness at
                     // the front rate, so a pause between frames is not mistaken for an
@@ -5738,7 +5714,7 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
                     } else {
                         flipper_ui::sway::Attention::Front
                     }
-                } else if in_deck && !cz.lcd_asleep {
+                } else if in_deck && !cz.backlight.asleep() {
                     flipper_ui::sway::Attention::Card
                 } else {
                     flipper_ui::sway::Attention::Idle
@@ -5822,8 +5798,7 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
         let active_viewers = web.as_ref().map_or(0, |v| v.viewers());
         #[cfg(not(feature = "remote"))]
         let active_viewers = 0usize;
-        let just_woke_lcd = cz.was_lcd_asleep && !cz.lcd_asleep;
-        cz.was_lcd_asleep = cz.lcd_asleep;
+        let just_woke_lcd = cz.backlight.take_just_woke();
 
         // A launch on the last turn means everything still queued predates the app that
         // now has the panel: dropped rather than delivered, because Back and AppSwitch
@@ -5843,7 +5818,7 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
         // the borrowed bar was lifted once at launch and then said the same thing for
         // as long as the app was in front. Skipped while the LCD is asleep with nobody
         // watching remotely so `nl80211` and sysfs sleep undisturbed.
-        if !cz.lcd_asleep || active_viewers > 0 || just_woke_lcd {
+        if !cz.backlight.asleep() || active_viewers > 0 || just_woke_lcd {
             if let Some(now) = status.poll() {
                 #[cfg(feature = "wayland")]
                 {
@@ -6638,7 +6613,7 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
                 // makes chrome over an app, a transition between two of them and a live
                 // card for one in the background all possible at all.
                 for app in wl_apps.iter_mut() {
-                    let on = app.name == front && (!cz.lcd_asleep || active_viewers > 0);
+                    let on = app.name == front && (!cz.backlight.asleep() || active_viewers > 0);
                     app.session.stream(on);
                 }
 
@@ -6840,7 +6815,7 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
                 if bench {
                     continue;
                 }
-                if cz.lcd_asleep && active_viewers == 0 {
+                if cz.backlight.asleep() && active_viewers == 0 {
                     pace(
                         bench,
                         input.as_ref(),
@@ -8400,7 +8375,7 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
                         }
                         was_app_panel = true;
                         drop_pending = true;
-                        last_activity = Instant::now();
+                        cz.backlight.touch(Instant::now());
                         window.request_redraw();
                     } else if slot == Some(4) && d.act == DialogAct::ClearAirplane {
                         net.set_airplane(false);
@@ -8808,7 +8783,7 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
                             detail_dirty = true;
                             was_app_panel = true;
                             drop_pending = true;
-                            last_activity = Instant::now();
+                            cz.backlight.touch(Instant::now());
                             window.request_redraw();
                         }
                         // Software Revisions, over System info, when there is a record
@@ -9054,9 +9029,7 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
                     );
                     was_app_panel = true;
                     drop_pending = true;
-                    last_activity = Instant::now();
-                    cz.lcd_asleep = false;
-                    let _ = flipper_ui::leds::cz::wake_backlight();
+                    cz.backlight.wake(Instant::now());
                     window.request_redraw();
                 } else if key == FlipperKey::Escape && screen.get_screen() == Screen::Manager {
                     // Close, which is the one that takes the card with it. Back
@@ -9145,9 +9118,7 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
                             }
                             was_app_panel = true;
                             drop_pending = true;
-                            last_activity = Instant::now();
-                            cz.lcd_asleep = false;
-                            let _ = flipper_ui::leds::cz::wake_backlight();
+                            cz.backlight.wake(Instant::now());
                             window.request_redraw();
                         }
                         FlipperKey::Edit => {
@@ -9378,9 +9349,7 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
                             }
                             was_app_panel = true;
                             drop_pending = true;
-                            last_activity = Instant::now();
-                            cz.lcd_asleep = false;
-                            let _ = flipper_ui::leds::cz::wake_backlight();
+                            cz.backlight.wake(Instant::now());
                             demo::apply_menu(&screen, stack.last().unwrap().0, &net_now);
                             window.request_redraw();
                         }
@@ -9412,7 +9381,7 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
                             menu_again!();
                             was_app_panel = true;
                             drop_pending = true;
-                            last_activity = Instant::now();
+                            cz.backlight.touch(Instant::now());
                             window.request_redraw();
                         }
                         demo::Act::DesktopLaunch(subcmd) => {
@@ -9525,7 +9494,7 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
         // Stash the front screen's buffer only when a new frame was actually committed,
         // avoiding a 54 KB allocation + memcpy every second on a static screen.
         if switcher.is_none()
-            && !cz.lcd_asleep
+            && !cz.backlight.asleep()
             && frames != last_stashed_frame
             && card_stash.elapsed() >= Duration::from_secs(1)
         {
@@ -10072,9 +10041,7 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
                     && !app_busy
                     && matches!(screen.get_screen(), Screen::Idle | Screen::Menu)
                 {
-                    cz.lcd_asleep = false;
-                    last_activity = Instant::now();
-                    let _ = flipper_ui::leds::cz::wake_backlight();
+                    cz.backlight.wake(Instant::now());
                     dialog = Some(Dialog {
                         lines: vec![
                             "Kali Desktop is active".into(),
@@ -10089,7 +10056,7 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
             }
         }
 
-        if cz.lcd_asleep && active_viewers == 0 {
+        if cz.backlight.asleep() && active_viewers == 0 {
             power_live = None;
         } else {
             if sensor_poll.elapsed() >= Duration::from_secs(5) {
@@ -10385,7 +10352,7 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
             Duration::from_millis(16)
         } else if active_viewers > 0 {
             Duration::from_millis(30)
-        } else if cz.lcd_asleep {
+        } else if cz.backlight.asleep() {
             Duration::from_millis(500)
         } else if animates_icon
             || switcher.is_some()
