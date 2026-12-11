@@ -63,7 +63,21 @@ flush_firewall() {
     done
 }
 
+# The port cz-share serves while sharing is on. Its own CZ_SHARE chain lets DHCP and DNS in
+# there and drops the rest, so Stealth Mode passes it on rather than dropping it.
+shared_iface() {
+    local f=/run/cz-share/state mode iface
+    [[ -r "$f" ]] || return 0
+    mode="$(awk -F= '$1=="MODE"{print $2}' "$f" | tail -n1)"
+    iface="$(awk -F= '$1=="IFACE"{print $2}' "$f" | tail -n1)"
+    if [[ "$mode" == hotspot || "$mode" == lan ]] && [[ "$iface" =~ ^[A-Za-z0-9_.-]{1,15}$ ]]; then
+        echo "$iface"
+    fi
+}
+
 apply_firewall() {
+    local shared
+    shared="$(shared_iface)"
     flush_firewall
 
     if command -v iptables >/dev/null 2>&1; then
@@ -72,6 +86,7 @@ apply_firewall() {
         iptables -A "$CHAIN" -i usb+ -j ACCEPT
         iptables -A "$CHAIN" -m conntrack --ctstate ESTABLISHED,RELATED -j ACCEPT
         iptables -A "$CHAIN" -p udp --sport 67 --dport 68 -j ACCEPT
+        [[ -n "$shared" ]] && iptables -A "$CHAIN" -i "$shared" -j RETURN
         iptables -A "$CHAIN" -i wlan+ -j DROP
         iptables -A "$CHAIN" -i wlx+ -j DROP
         iptables -A "$CHAIN" -i lan+ -j DROP
@@ -89,6 +104,7 @@ apply_firewall() {
         ip6tables -A "$CHAIN" -i usb+ -j ACCEPT
         ip6tables -A "$CHAIN" -m conntrack --ctstate ESTABLISHED,RELATED -j ACCEPT
         ip6tables -A "$CHAIN" -p udp --sport 547 --dport 546 -j ACCEPT
+        [[ -n "$shared" ]] && ip6tables -A "$CHAIN" -i "$shared" -j RETURN
         ip6tables -A "$CHAIN" -p ipv6-icmp --icmpv6-type router-advertisement -j ACCEPT
         ip6tables -A "$CHAIN" -p ipv6-icmp --icmpv6-type neighbor-solicitation -j ACCEPT
         ip6tables -A "$CHAIN" -p ipv6-icmp --icmpv6-type neighbor-advertisement -j ACCEPT
