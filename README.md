@@ -53,7 +53,7 @@ The CardputerZero pairs a quad-core Cortex-A53 processor with 512 MB of LPDDR2 R
 | Active Sway desktop RAM | ~150 MiB used | Starts on HDMI connect or VNC start, then stops on disconnect |
 | Installed system (`/`) | 3 to 4 GiB, about 900 packages | Fits 16 GB cards |
 | Boot partition (`/boot/firmware`) | ~110 MiB used of 512 MiB | Kali files sit under `os_prefix=kali/` on Dual-Boot cards |
-| Battery life (1,750 mAh) | ~9 h idle with the screen on, ~11 h with it off, ~2 h with all four cores busy | Estimated from the battery gauge's current draw with Wi-Fi connected. HDMI, USB devices, and busy radios shorten it |
+| Battery life (1,750 mAh) | ~9.5 h idle with the screen on, ~11.5 h with it off, ~2.5 h with all four cores busy | Measured with the battery gauge, default settings, Wi-Fi connected. HDMI, USB devices, and busy radios shorten it. See [Battery Life](docs/hardware.md#battery-life) |
 | Download sizes | ~800 MiB image (`.img.xz`), ~25 MiB update (`cz-ota`) | Sparse `ext4` image, Ed25519-signed update bundle |
 
 ---

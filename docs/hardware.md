@@ -29,3 +29,37 @@ Board support combines [Raspberry Pi Linux](https://github.com/raspberrypi/linux
 - **Grove and the 14-pin Cap share one UART**: in UART mode, the Grove port uses `GPIO14`/`GPIO15`, the same pins as the Cap UART (`/dev/ttyS0`). You cannot use a Grove UART device and a serial Cap at the same time.
 - **To use a Grove UART device**: run `sudo cz-cap-uart on` and reboot. Then set `Grove Pin Mode` to `UART` and `Grove 5V Out` to `ON` in `Menu -> Cardputer HW`. The UART locks the VideoCore clock at 250 MHz, so turn it off again (`sudo cz-cap-uart off`) when you are done to save battery.
 - **Cellular modules on Grove**: Linux can use a serial modem as a network link only if the modem supports PPP dial-up. The M5Stack Cat-1 unit (China Mobile `ML307R`) does not: its dial-up modes (RNDIS and ECM) need the module's USB lines, and the Grove cable carries only the UART. You can still drive its internal TCP/IP stack with AT commands.
+
+## Battery Life
+
+The battery is rated at 1,750 mAh. The numbers below come from the battery gauge (`bq27220`) on a CardputerZero with v0.9.0, on battery at about 4.05 V. Wi-Fi was connected, with no HDMI, USB devices, or Cap module. Each state ran for 15 s to settle, then the gauge was read once per second for 45 s. The runtime is the full charge that the gauge reported (1,685 mAh on this unit) divided by the draw.
+
+Default settings:
+
+- `LCD Backlight`: 60%.
+- `LCD Timeout`: 120 s. The backlight turns off after 2 minutes with no key press.
+- Wi-Fi power save: on.
+- CPU: `ondemand` governor, 600 to 1000 MHz. The CPU stays at 600 MHz when idle.
+- Kali Desktop and VNC: off.
+
+| State | Draw | Runtime |
+| :--- | :---: | :---: |
+| Idle, backlight off (**default** after 2 minutes with no key press) | 146 mA | ~11.5 h |
+| Idle, backlight at 60% (**default** while you use the device) | 177 mA | ~9.5 h |
+| Idle, backlight at 100% | 196 mA | ~8.5 h |
+| Idle, backlight off, Wi-Fi power save off | 148 mA | ~11.5 h |
+| Kali Desktop and VNC on, no viewer connected, backlight off | 151 mA | ~11 h |
+| One CPU core busy (1000 MHz) | 284 mA | ~6 h |
+| All four CPU cores busy (1000 MHz, CPU at 58 °C) | 643 mA | ~2.5 h |
+| All four CPU cores busy, CPU limited to 600 MHz | 391 mA | ~4.3 h |
+
+What to expect:
+
+- **Light use**: The device is idle most of the time. With the default settings, the battery lasts from about 9.5 h (screen always on) to 11.5 h (screen mostly off).
+- **Heavy CPU work**: Password cracking or compiling on all four cores uses about 4 times the idle draw. The battery lasts about 2.5 h.
+- **The backlight**: The backlight is the largest cost at idle. At 60%, it adds about 30 mA (20%). A shorter `LCD Timeout` or a lower `LCD Backlight` gives the most extra time.
+- **A lower CPU speed**: At 600 MHz, the draw is 39% lower, but a job takes 1.67 times as long. The energy for one job is almost the same, so the system has no CPU power profiles.
+- **Not measured**: Wi-Fi with heavy traffic, Bluetooth, a connected VNC viewer, HDMI, USB devices, Cap modules, and modems. Each of these shortens the runtime.
+- **Battery age**: A battery holds less charge as it gets older. The gauge reports the current full charge in `charge_full`.
+
+To read the draw on your device, run `cat /sys/class/power_supply/bq27220-0/current_now`. The value is in µA, and it is negative when the device runs on battery.
