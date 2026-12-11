@@ -3295,30 +3295,6 @@ fn offer_notice(say: &str) -> Vec<AppLabel> {
     }]
 }
 
-/// The soft keys the screen showing has on it, as drawn: `None` for a screen with no
-/// soft bar of its own (Ethernet, Wi-Fi and the switcher), or one that labels its
-/// keys another way (the keyboard, whose tabs sit over View and Edit).
-///
-/// What is drawn is what a soft key may do: one whose slot is empty is not passed on,
-/// so a key cannot act without saying so.
-#[cfg(feature = "slint")]
-fn shown_soft_labels(screen: &flipper_ui::ui::Root) -> Option<[String; 5]> {
-    use flipper_ui::ui::Screen;
-    use slint::Model as _;
-    let model = match screen.get_screen() {
-        Screen::Idle => screen.get_idle_buttons(),
-        Screen::Menu => screen.get_menu_buttons(),
-        Screen::Apps | Screen::Manager | Screen::AppLog => screen.get_app_buttons(),
-        // The QR code covers the whole panel, bar and all: the key that closes it is
-        // the page's to know.
-        Screen::Detail if screen.get_detail_qr().size().width > 0 => return None,
-        Screen::Detail | Screen::ManagerInfo => screen.get_detail_buttons(),
-        Screen::Modem => screen.get_modem_buttons(),
-        Screen::Ethernet | Screen::Wifi | Screen::Switcher | Screen::TextInput => return None,
-    };
-    Some(std::array::from_fn(|i| model.row_data(i).map(|l| l.to_string()).unwrap_or_default()))
-}
-
 /// Draw the manager's list body: the Install tab with what the catalogue offers, or
 /// the View tab with every app. Run is offered only where there is something to run.
 #[cfg(feature = "slint")]
@@ -7153,7 +7129,7 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
             // there, so the log proves the labels line up with the hardware
             // instead of us assuming it.
             let on_menu_now = screen.get_screen() == Screen::Menu;
-            let shown = shown_soft_labels(&screen);
+            let shown = cz::soft_keys::shown(&screen);
             let slot = FlipperKey::SOFT_ROW.iter().position(|k| *k == event.key);
             let label = slot.and_then(|i| shown.as_ref().map(|l| l[i].as_str()));
             match (slot, label) {
@@ -7224,16 +7200,13 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
                 continue;
             }
 
-            // A soft key the bar has no word for does nothing, on every screen that
-            // has a bar: the key would otherwise act with nothing on screen saying
-            // it would. Back is the first slot's own key, and goes with it: with
-            // nothing there, as while an update runs, there is no way back either.
-            // A dialog labels its own two keys, and owns them below.
-            let gated = slot.or((event.key == FlipperKey::Back).then_some(0));
-            if dialog.is_none()
-                && gated.is_some_and(|i| shown.as_ref().is_some_and(|l| l[i].is_empty()))
+            // A soft key with no word over it does nothing, and Back goes with the
+            // first slot (see cz::soft_keys). A dialog labels its own two keys, and
+            // owns them below.
+            if let Some(i) =
+                cz::soft_keys::unlabelled(shown.as_ref(), event.key).filter(|_| dialog.is_none())
             {
-                eprintln!("  ignored      no label over slot {}", gated.unwrap_or_default());
+                eprintln!("  ignored      no label over slot {i}");
                 continue;
             }
 

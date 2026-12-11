@@ -12,6 +12,8 @@ pub mod lock;
 #[cfg(feature = "slint")]
 pub mod menus;
 #[cfg(feature = "slint")]
+pub mod soft_keys;
+#[cfg(feature = "slint")]
 pub mod wifi_qr_ui;
 
 /// CardputerZero hardware, XDG inotify watcher, and Web KVM runtime state held by `panel()`.

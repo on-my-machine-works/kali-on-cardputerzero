@@ -1,0 +1,113 @@
+//! Which soft keys may act: the ones the screen showing has a word over. A soft key
+//! whose slot is empty is not passed on, so no key acts without the screen saying it
+//! would.
+
+use flipper_ui::ui::{Root, Screen};
+use flipper_ui::FlipperKey;
+
+/// The soft bars the panel draws, each from a model of its own.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Bar {
+    Idle,
+    Menu,
+    App,
+    Detail,
+    Modem,
+}
+
+/// The bar a screen draws: `None` for a screen with no soft bar of its own
+/// (Ethernet, Wi-Fi and the switcher), one that labels its keys another way (the
+/// keyboard, whose tabs sit over View and Edit), or a detail screen the Wi-Fi QR code
+/// covers, bar and all, whose closing key is the page's to know.
+pub fn bar_for(screen: Screen, qr_shown: bool) -> Option<Bar> {
+    match screen {
+        Screen::Idle => Some(Bar::Idle),
+        Screen::Menu => Some(Bar::Menu),
+        Screen::Apps | Screen::Manager | Screen::AppLog => Some(Bar::App),
+        Screen::Detail if qr_shown => None,
+        Screen::Detail | Screen::ManagerInfo => Some(Bar::Detail),
+        Screen::Modem => Some(Bar::Modem),
+        Screen::Ethernet | Screen::Wifi | Screen::Switcher | Screen::TextInput => None,
+    }
+}
+
+/// The soft keys the screen showing has on it, as drawn. `None` as [`bar_for`].
+pub fn shown(screen: &Root) -> Option<[String; 5]> {
+    use slint::Model as _;
+    let qr_shown = screen.get_detail_qr().size().width > 0;
+    let model = match bar_for(screen.get_screen(), qr_shown)? {
+        Bar::Idle => screen.get_idle_buttons(),
+        Bar::Menu => screen.get_menu_buttons(),
+        Bar::App => screen.get_app_buttons(),
+        Bar::Detail => screen.get_detail_buttons(),
+        Bar::Modem => screen.get_modem_buttons(),
+    };
+    Some(std::array::from_fn(|i| model.row_data(i).map(|l| l.to_string()).unwrap_or_default()))
+}
+
+/// The slot of a key that must not act because the bar has no word over it: a soft
+/// key's own slot, and Back's, which is the first slot's key. With nothing there, as
+/// while an update runs, there is no way back either. `None` when the key may act, or
+/// the screen has no bar to ask.
+pub fn unlabelled(shown: Option<&[String; 5]>, key: FlipperKey) -> Option<usize> {
+    let slot = FlipperKey::SOFT_ROW.iter().position(|k| *k == key);
+    let slot = slot.or((key == FlipperKey::Back).then_some(0))?;
+    shown?[slot].is_empty().then_some(slot)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn bar(labels: [&str; 5]) -> [String; 5] {
+        labels.map(String::from)
+    }
+
+    #[test]
+    fn a_soft_key_under_a_word_acts() {
+        let shown = bar(["Back", "", "", "", "Open"]);
+        assert_eq!(unlabelled(Some(&shown), FlipperKey::Escape), None);
+        assert_eq!(unlabelled(Some(&shown), FlipperKey::Run), None);
+    }
+
+    #[test]
+    fn a_soft_key_under_nothing_does_not() {
+        let shown = bar(["Back", "", "", "", "Open"]);
+        assert_eq!(unlabelled(Some(&shown), FlipperKey::View), Some(1));
+        assert_eq!(unlabelled(Some(&shown), FlipperKey::Edit), Some(3));
+    }
+
+    #[test]
+    fn back_goes_with_the_first_slot() {
+        // While an update runs, the bar is empty: neither key leaves the screen.
+        let running = bar(["", "", "", "", ""]);
+        assert_eq!(unlabelled(Some(&running), FlipperKey::Back), Some(0));
+        assert_eq!(unlabelled(Some(&running), FlipperKey::Escape), Some(0));
+        let offering = bar(["Back", "", "", "", "Update"]);
+        assert_eq!(unlabelled(Some(&offering), FlipperKey::Back), None);
+    }
+
+    #[test]
+    fn other_keys_and_screens_without_a_bar_pass() {
+        let empty = bar(["", "", "", "", ""]);
+        assert_eq!(unlabelled(Some(&empty), FlipperKey::Ok), None);
+        assert_eq!(unlabelled(Some(&empty), FlipperKey::Down), None);
+        assert_eq!(unlabelled(None, FlipperKey::View), None);
+    }
+
+    #[test]
+    fn the_qr_code_hides_the_detail_bar() {
+        assert_eq!(bar_for(Screen::Detail, false), Some(Bar::Detail));
+        assert_eq!(bar_for(Screen::Detail, true), None, "its closing key is the page's");
+        assert_eq!(bar_for(Screen::ManagerInfo, true), Some(Bar::Detail));
+    }
+
+    #[test]
+    fn screens_that_label_keys_their_own_way_have_no_bar() {
+        for s in [Screen::Ethernet, Screen::Wifi, Screen::Switcher, Screen::TextInput] {
+            assert_eq!(bar_for(s, false), None, "{s:?}");
+        }
+        assert_eq!(bar_for(Screen::Apps, false), Some(Bar::App));
+        assert_eq!(bar_for(Screen::AppLog, false), Some(Bar::App));
+    }
+}
