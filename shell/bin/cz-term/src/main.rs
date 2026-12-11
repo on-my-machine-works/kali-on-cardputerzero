@@ -94,13 +94,15 @@ fn cstr(s: impl AsRef<[u8]>) -> CString {
 }
 
 /// The environment every child gets.
-fn child_env(cols: usize, rows: usize) -> Vec<(CString, CString)> {
-    vec![
-        (cstr("TERM"), cstr("xterm-256color")),
-        (cstr("COLORTERM"), cstr("truecolor")),
-        (cstr("COLUMNS"), cstr(cols.to_string())),
-        (cstr("LINES"), cstr(rows.to_string())),
-    ]
+fn child_env() -> Vec<(CString, CString)> {
+    vec![(cstr("TERM"), cstr("xterm-256color")), (cstr("COLORTERM"), cstr("truecolor"))]
+}
+
+/// What every child must not inherit. The PTY carries the size: with `LINES` and
+/// `COLUMNS` set, ncurses would keep that size through every resize (a TUI would
+/// not grow when Auto-Full TUI hides the bars), and a shell exports them on.
+fn child_unset() -> Vec<CString> {
+    ["LD_PRELOAD", "LINES", "COLUMNS"].iter().map(cstr).collect()
 }
 
 const DEMO: &str =
@@ -245,8 +247,8 @@ impl App {
         let g = calc_geom(self.prefs.font, false, false);
         let spawn = Spawn {
             programs: vec![(cstr(&prog), argv)],
-            env: child_env(g.cols, g.rows),
-            unset: vec![cstr("LD_PRELOAD")],
+            env: child_env(),
+            unset: child_unset(),
             chdir: None,
             stdin_fd: Some(fd.as_raw_fd()),
         };
@@ -699,13 +701,7 @@ fn run(args: Args, prefs: Prefs, sys_theme: Theme) -> i32 {
     } else {
         Some(prefs::user_home().map_or_else(|| cstr("/"), |h| cstr(h.as_os_str().as_bytes())))
     };
-    let spawn = Spawn {
-        programs,
-        env: child_env(g.cols, g.rows),
-        unset: vec![cstr("LD_PRELOAD")],
-        chdir,
-        stdin_fd: None,
-    };
+    let spawn = Spawn { programs, env: child_env(), unset: child_unset(), chdir, stdin_fd: None };
     let Some(pty) = Pty::spawn(g.cols, g.rows, &spawn) else { return 1 };
 
     let inputs = input::open_inputs();
