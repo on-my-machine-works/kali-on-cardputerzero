@@ -25,7 +25,10 @@ export struct DetailRow {
     // cell between: 7 right-aligned against the right column, 6 a cell that wraps,
     // starting one gap after its own label, and 8 that cell's next line, its label
     // measured to find the same edge but not drawn. 10 `value` centred across the
-    // screen. 11 an action: `label`, framed when it is the `selected` row.
+    // screen. 11 an action: `label`, framed when it is the `selected` row. 12 a step
+    // of a run: a mark, `label` after it and `value` right-aligned, with `percent`
+    // saying which mark: 0 a dot (still to come), 1 the spinner (under way), 2 a
+    // check (done).
     kind: int,
     label: string,
     value: string,
@@ -70,6 +73,8 @@ export component DetailBody inherits Rectangle {
     // -1 on every screen without one. It inverts while Ok's press is shown.
     in property <int> selected: -1;
     in property <bool> row_pressed;
+    // Which frame of spinner_9x9px.png a kind 12 row under way shows.
+    in property <int> spin_frame;
 
     in property <int> battery: PanelStatus.battery;
     in property <bool> charging: PanelStatus.charging;
@@ -241,6 +246,7 @@ export component DetailBody inherits Rectangle {
             arrow_pressed: root.arrow_pressed;
             at_start: root.at_start;
             at_end: root.at_end;
+            flush_at_end: true;
         }
 
         // A group separator, drawn on the row's centre line so the rows above and
@@ -304,6 +310,51 @@ export component DetailBody inherits Rectangle {
                 height: FlipperTheme.gauge_h;
                 background: parent.ink;
             }
+        }
+
+        // A step of a run. Its mark sits on the text's ink band, the label after it.
+        if row.kind == 12 && row.percent == 0: Rectangle {
+            x: root.left + (FlipperTheme.step_mark - FlipperTheme.step_dot) / 2;
+            y: FlipperTheme.text_ink_top + (FlipperTheme.step_mark - FlipperTheme.step_dot) / 2;
+            width: FlipperTheme.step_dot;
+            height: FlipperTheme.step_dot;
+            background: FlipperTheme.status_dim;
+        }
+        if row.kind == 12 && row.percent == 1: Image {
+            x: root.left;
+            y: FlipperTheme.text_ink_top;
+            width: FlipperTheme.step_mark;
+            height: FlipperTheme.step_mark;
+            source: @image-url("../assets/icons/spinner_9x9px.png");
+            colorize: FlipperTheme.accent;
+            source-clip-x: 0;
+            source-clip-y: root.spin_frame * (FlipperTheme.step_mark / 1px);
+            source-clip-width: FlipperTheme.step_mark / 1px;
+            source-clip-height: FlipperTheme.step_mark / 1px;
+        }
+        if row.kind == 12 && row.percent == 2: Image {
+            x: root.left;
+            y: FlipperTheme.text_ink_top;
+            width: FlipperTheme.step_mark;
+            height: FlipperTheme.step_mark;
+            source: @image-url("../assets/icons/check_9x9px.png");
+            colorize: parent.ink;
+        }
+        if row.kind == 12: Text {
+            x: root.left + FlipperTheme.step_mark + FlipperTheme.step_mark_gap;
+            y: 0;
+            text: row.label;
+            font-size: 16px;
+            font-family: "Busy9px";
+            color: parent.ink;
+        }
+        if row.kind == 12: Text {
+            x: root.right - (self.width - 1px);
+            y: 0;
+            text: row.value;
+            font-size: 16px;
+            font-family: "Busy9px";
+            color: parent.ink;
         }
 
         // A message alone on the screen, centred across it. Rust puts it on the

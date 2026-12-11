@@ -163,9 +163,13 @@ fn open_bundle(path: Option<&str>) -> ExitCode {
     }
 }
 
-/// The app list and an app form supply their own soft labels; the list has none.
+/// The app list's soft keys: Back, which leaves a folder or the list, and Open, which
+/// walks into a folder or starts an app, when there is a row to press it on.
 #[cfg(feature = "slint")]
-const EMPTY_BUTTONS: [String; 0] = [];
+fn app_list_buttons(rows: usize) -> Vec<String> {
+    let open = if rows > 0 { "Open" } else { "" };
+    ["Back", "", "", "", open].iter().map(|s| s.to_string()).collect()
+}
 
 const USAGE: &str = "\
 Kali Cyberdeck Shell for M5Stack CardputerZero (320x170 RGB565 + :8899 Web KVM)
@@ -199,7 +203,8 @@ usage: czctl [--panel [--kms-device PATH]] [--png PATH]
   --png PATH     render one frame headlessly and write a PNG
   --screen NAME  with --png, render a menu level (main, kali, hardware, network,
                  settings), a detail screen (system, ethernet, routing, disk,
-                 battery, profile), or manager / manager-info / manager-install
+                 battery, update, update-run1..5, update-done), or manager /
+                 manager-info / manager-install
   --select N     with --screen, which row is selected
   --modal        with --png, draw a sample modal dialog over the screen
   --press SLOT   with --png, draw soft slot SLOT in its pressed state. The real
@@ -223,7 +228,7 @@ use cz::menus as demo;
 mod detail {
     use std::time::Duration;
 
-    use flipper_ui::profile_update::{self, Channel, Listing, Offer, Profile, Step};
+    use flipper_ui::ota::{self, Build, Channel, Listing, Offer, Progress, Step};
     use flipper_ui::sysinfo::{self, Battery, Disk, Route, System};
     use flipper_ui::ui::DetailRow;
     use flipper_ui::watch::Watch;
@@ -252,6 +257,18 @@ mod detail {
         DetailRow { kind: 3, ..row(label, "") }
     }
 
+    /// One step of a run, marked as still to come, under way (the spinner) or done.
+    #[derive(Copy, Clone, PartialEq, Eq)]
+    enum Mark {
+        ToCome = 0,
+        Now = 1,
+        Done = 2,
+    }
+
+    fn step_row(label: &str, value: &str, mark: Mark) -> DetailRow {
+        DetailRow { kind: 12, percent: mark as i32, dim: mark == Mark::ToCome, ..row(label, value) }
+    }
+
     /// A label and its value, or, when the two do not fit on one row, the label on
     /// its own and the value wrapped onto full-width lines under it: tokens.toml's
     /// rule is that long text wraps on a detail screen rather than being cut. An
@@ -273,9 +290,33 @@ mod detail {
     /// Text on full-width lines, broken between words, and inside a word only when
     /// the word alone is wider than a line: a hash has no space to break at.
     fn wrapped(value: &str) -> Vec<DetailRow> {
-        use flipper_ui::font::ROW;
         use flipper_ui::theme::metric::MARGIN_H;
         let room = i32::from(flipper_ui::PANEL_W) - 2 * MARGIN_H;
+        word_lines(value, room).iter().map(|line| text(line)).collect()
+    }
+
+    /// One item of a list: a dash, then the text wrapped onto lines that all start
+    /// where its first word does. The table's wrapping cell, with the dash for its
+    /// label and no right column.
+    fn list_item(value: &str) -> Vec<DetailRow> {
+        use flipper_ui::font::ROW;
+        use flipper_ui::theme::metric::{MARGIN_H, TABLE_GAP};
+        const DASH: &str = "-";
+        let room = i32::from(flipper_ui::PANEL_W)
+            - 2 * MARGIN_H
+            - i32::from(ROW.text_width(DASH))
+            - TABLE_GAP;
+        word_lines(value, room)
+            .iter()
+            .enumerate()
+            .map(|(i, line)| DetailRow { kind: if i == 0 { 6 } else { 8 }, ..row(DASH, line) })
+            .collect()
+    }
+
+    /// `value` in lines no wider than `room` pixels of the row face, broken between
+    /// words, and inside a word only when the word alone is wider than a line.
+    fn word_lines(value: &str, room: i32) -> Vec<String> {
+        use flipper_ui::font::ROW;
         let width = |t: &str| i32::from(ROW.text_width(t));
         let mut out = Vec::new();
         let mut line = String::new();
@@ -286,19 +327,17 @@ mod detail {
                 continue;
             }
             if !line.is_empty() {
-                out.push(text(&line));
-                line.clear();
+                out.push(std::mem::take(&mut line));
             }
             for c in word.chars() {
                 if width(&format!("{line}{c}")) > room && !line.is_empty() {
-                    out.push(text(&line));
-                    line.clear();
+                    out.push(std::mem::take(&mut line));
                 }
                 line.push(c);
             }
         }
         if !line.is_empty() {
-            out.push(text(&line));
+            out.push(line);
         }
         out
     }
@@ -465,44 +504,54 @@ mod detail {
         Battery(Watch<Battery>),
         /// Not a poller: ModemManager says when something changes. See `mm`.
         Modem(ModemScreen),
-        Profile(ProfileScreen),
+        Update(UpdateScreen),
         Revisions(sysinfo::Install),
     }
 
     /// The Update Kali CZ screen (`cz-ota`).
-    pub struct ProfileScreen {
+    pub struct UpdateScreen {
         pub channel: std::cell::Cell<Channel>,
         /// Which of `offers()` is chosen, an index into that filtered list.
-        pub at: usize,
+        at: std::cell::Cell<usize>,
         listing: std::cell::RefCell<Option<Result<Listing, String>>>,
         loading: std::cell::RefCell<Option<std::sync::mpsc::Receiver<Result<Listing, String>>>>,
         /// The newest report of the run started here, if one was.
         step: std::cell::RefCell<Option<Step>>,
-        /// What a rollback started here does, said the way the screen says it once it
-        /// has: the tool's own line names subvolumes and says to reboot.
-        goal: std::cell::RefCell<String>,
+        /// The last progress the run reported, kept once it ends: the finished
+        /// screen still lists its steps.
+        last: std::cell::RefCell<Progress>,
+        /// Where the run goes: "Updating to" and the build, or "Rolling back to".
+        heading: std::cell::RefCell<(String, String)>,
+        /// When the run ended, and whether RESTART_GRACE has run out since: a run
+        /// that ended well is waiting for the shell to be restarted onto it.
+        ended: std::cell::Cell<Option<std::time::Instant>>,
+        grace_over: std::cell::Cell<bool>,
         running: std::cell::RefCell<Option<std::sync::mpsc::Receiver<Step>>>,
-        /// Modified profiles, unlocked for a forced update by five PTT taps.
+        /// Every build offered, whatever the channel, and installed whether or not it
+        /// is newer: unlocked by five PTT taps.
         force: std::cell::Cell<bool>,
-        /// Unlocked, the one profile the update is narrowed to; `None` is every one.
-        only: Option<String>,
         /// PTT taps so far, and when the first of them was.
         taps: std::cell::Cell<(u8, Option<std::time::Instant>)>,
         dirty: std::cell::Cell<bool>,
     }
 
+    /// How long a finished run waits for the shell to be restarted onto it with
+    /// nothing to press. The restart comes seconds after; this is for one that never
+    /// does, which would otherwise leave the screen with no way out.
+    const RESTART_GRACE: Duration = Duration::from_secs(90);
+
     /// PTT taps that unlock a forced update, and the time they must fall within.
     const FORCE_TAPS: u8 = 5;
     const FORCE_WINDOW: Duration = Duration::from_secs(3);
 
-    impl ProfileScreen {
+    impl UpdateScreen {
         /// Read the listing on a thread: the newer builds, or with `all` every one.
         fn spawn_list(all: bool) -> Option<std::sync::mpsc::Receiver<Result<Listing, String>>> {
             let (tx, rx) = std::sync::mpsc::channel();
             std::thread::Builder::new()
-                .name("profile-list".into())
+                .name("ota-list".into())
                 .spawn(move || {
-                    let _ = tx.send(profile_update::list(all));
+                    let _ = tx.send(ota::list(all));
                 })
                 .ok()
                 .map(|_| rx)
@@ -511,27 +560,28 @@ mod detail {
         fn open() -> Self {
             let listing = Self::spawn_list(false);
             let started = listing.is_some();
-            let default_channel = if flipper_ui::profile_update::ota_mode() {
-                let is_nightly = std::fs::read_to_string("/etc/cz-release")
-                    .ok()
-                    .and_then(|s| sysinfo::os_release_value(&s, "CZ_CHANNEL"))
-                    .is_some_and(|c| c == "nightly" || c == "dev");
-                if is_nightly { Channel::Nightly } else { Channel::Release }
-            } else {
-                Channel::default()
-            };
+            let nightly = std::fs::read_to_string("/etc/cz-release")
+                .ok()
+                .and_then(|s| sysinfo::os_release_value(&s, "CZ_CHANNEL"))
+                .is_some_and(|c| c == "nightly" || c == "dev");
             Self {
-                channel: std::cell::Cell::new(default_channel),
-                at: 0,
+                channel: std::cell::Cell::new(if nightly {
+                    Channel::Nightly
+                } else {
+                    Channel::Release
+                }),
+                at: std::cell::Cell::new(0),
                 listing: std::cell::RefCell::new(
-                    (!started).then(|| Err("cannot ask update-profile".to_string())),
+                    (!started).then(|| Err("cannot start cz-ota".to_string())),
                 ),
                 loading: std::cell::RefCell::new(listing),
                 step: std::cell::RefCell::new(None),
-                goal: std::cell::RefCell::new(String::new()),
+                last: std::cell::RefCell::new(Progress::default()),
+                heading: std::cell::RefCell::new((String::new(), String::new())),
+                ended: std::cell::Cell::new(None),
+                grace_over: std::cell::Cell::new(false),
                 running: std::cell::RefCell::new(None),
                 force: std::cell::Cell::new(false),
-                only: None,
                 taps: std::cell::Cell::new((0, None)),
                 dirty: std::cell::Cell::new(true),
             }
@@ -554,42 +604,49 @@ mod detail {
                         Err(std::sync::mpsc::TryRecvError::Empty) => {}
                         Err(_) => {
                             *self.listing.borrow_mut() =
-                                Some(Err("update-profile did not answer".into()));
+                                Some(Err("cz-ota did not answer".into()));
                             *loading = None;
                             self.dirty.set(true);
                         }
                     }
                 }
             }
-            if switched_initial
-                && flipper_ui::profile_update::ota_mode()
-                && !self.forced()
-                && self.offers().is_empty()
-            {
+            // Nothing newer on the channel the device is on, but something on the
+            // other: open on that one rather than on an empty offer.
+            if switched_initial && !self.forced() && self.offers().is_empty() {
                 let cur = self.channel.get();
-                let other = cur.step(true);
-                self.channel.set(other);
+                self.channel.set(cur.step(true));
                 if self.offers().is_empty() {
                     self.channel.set(cur);
                 }
+            }
+            if !self.grace_over.get()
+                && self.ended.get().is_some_and(|t| t.elapsed() >= RESTART_GRACE)
+            {
+                self.grace_over.set(true);
+                self.dirty.set(true);
             }
             let mut running = self.running.borrow_mut();
             let Some(rx) = running.as_ref() else { return };
             loop {
                 match rx.try_recv() {
                     Ok(step) => {
+                        if let Step::Working(now) = &step {
+                            *self.last.borrow_mut() = now.clone();
+                        }
                         let end = !matches!(step, Step::Working(..));
                         *self.step.borrow_mut() = Some(step);
                         self.dirty.set(true);
                         if end {
                             *running = None;
+                            self.ended.set(Some(std::time::Instant::now()));
                             return;
                         }
                     }
                     Err(std::sync::mpsc::TryRecvError::Empty) => return,
                     Err(_) => {
                         *self.step.borrow_mut() =
-                            Some(Step::Failed("update-profile stopped without a word".into()));
+                            Some(Step::Failed("cz-ota stopped without a word".into()));
                         *running = None;
                         self.dirty.set(true);
                         return;
@@ -602,6 +659,58 @@ mod detail {
             self.loading.borrow().is_some()
         }
 
+        /// A sample run in place of a real one, for `--png --screen update-runN`
+        /// (step N under way) and `update-done`: cz-ota's steps, made-up details.
+        pub fn sample_run(&self, which: &str) {
+            let steps = ["Download", "Verify", "Unpack", "Back up", "Install"].map(String::from);
+            let to = self
+                .offers()
+                .first()
+                .map(|o| o.build.shown())
+                .unwrap_or_else(|| "v0.8.3 (0000000)".into());
+            *self.heading.borrow_mut() = ("Updating to".into(), to);
+            let n = which.strip_prefix("update-run").and_then(|n| n.parse().ok()).unwrap_or(5);
+            let at = n.clamp(1, steps.len()) - 1;
+            let (percent, detail) = [
+                (38, "12 / 27 MB"),
+                (68, ""),
+                (80, "9 of 7431 files"),
+                (86, ""),
+                (95, "9 files"),
+            ][at];
+            let now = Progress { percent, steps: steps.to_vec(), at, detail: detail.into() };
+            *self.last.borrow_mut() = now.clone();
+            let done = which == "update-done";
+            *self.step.borrow_mut() = Some(if done { Step::Done } else { Step::Working(now) });
+            if done {
+                self.ended.set(Some(std::time::Instant::now()));
+            } else {
+                // A run under way holds its channel, and that is what locks the screen.
+                // Nothing will ever arrive on this one.
+                let (tx, rx) = std::sync::mpsc::channel();
+                std::mem::forget(tx);
+                *self.running.borrow_mut() = Some(rx);
+            }
+            self.dirty.set(true);
+        }
+
+        /// A finished run, waiting for the shell to be restarted onto it.
+        pub fn restarting(&self) -> bool {
+            matches!(self.finished(), Some(Step::Done)) && !self.grace_over.get()
+        }
+
+        /// The screen may not be left: a run is under way, or the shell is about to
+        /// be restarted under it.
+        pub fn locked(&self) -> bool {
+            self.busy() || self.restarting()
+        }
+
+        /// Something on the screen is turning: the check for updates, a run, or a
+        /// finished run waiting for the shell to restart onto it.
+        pub fn spinning(&self) -> bool {
+            self.loading() || self.locked()
+        }
+
         /// A run is under way, which the screen may not be left during.
         pub fn busy(&self) -> bool {
             self.running.borrow().is_some()
@@ -612,74 +721,31 @@ mod detail {
             self.step.borrow().clone().filter(|s| !matches!(s, Step::Working(..)))
         }
 
-        /// The tool will update some profile as it is.
-        fn updatable(&self) -> bool {
-            self.listing()
-                .is_some_and(|l| l.profiles.iter().any(|p| profile_update::updatable(&p.state)))
-        }
-
-        /// Some profile the update covers is changed beyond what an update carries.
-        pub fn modified(&self) -> bool {
-            self.listing().is_some_and(|l| {
-                l.profiles
-                    .iter()
-                    .filter(|p| self.only.as_ref().is_none_or(|o| &p.name == o))
-                    .any(|p| !profile_update::updatable(&p.state))
-            })
+        /// Neither under way nor finished: the screen is offering builds.
+        pub fn idle(&self) -> bool {
+            !self.busy() && self.finished().is_none()
         }
 
         fn listing(&self) -> Option<Listing> {
             self.listing.borrow().as_ref().and_then(|l| l.as_ref().ok()).cloned()
         }
 
-        /// The builds on the channel showing, newest first; when forced, every one
-        /// the profile it is narrowed to has a stock in.
+        /// The builds on the channel showing, newest first; when forced, every one.
         fn offers(&self) -> Vec<Offer> {
             let branch = self.channel.get().branch();
             let forced = self.forced();
-            let only = self.only_profile();
             self.listing().map_or_else(Vec::new, |l| {
-                l.offers
-                    .into_iter()
-                    .filter(|o| forced || o.branch == branch)
-                    .filter(|o| only.as_ref().is_none_or(|p| o.kinds.contains(&p.kind)))
-                    .collect()
+                l.offers.into_iter().filter(|o| forced || o.branch == branch).collect()
             })
         }
 
-        /// The one profile the update is narrowed to, if it is.
-        fn only_profile(&self) -> Option<Profile> {
-            let name = self.only.as_ref()?;
-            self.listing()?.profiles.into_iter().find(|p| &p.name == name)
-        }
-
-        /// The profiles the chosen build would update.
-        fn going(&self, listing: &Listing, offer: &Offer) -> usize {
-            listing.going(offer, self.forced(), self.only.as_deref()).len()
-        }
-
-        /// Unlocked, the next of: every profile, then each one alone.
-        pub fn step_only(&mut self) {
-            let Some(listing) = self.listing() else { return };
-            let names: Vec<String> = listing.profiles.into_iter().map(|p| p.name).collect();
-            let next = self
-                .only
-                .as_ref()
-                .map_or(0, |n| names.iter().position(|x| x == n).map_or(names.len(), |i| i + 1));
-            self.only = names.get(next).cloned();
-            self.at = 0;
-            self.dirty.set(true);
-        }
-
-        /// The build the screen is offering, when some profile would move to it.
+        /// The build the screen is offering.
         fn chosen(&self) -> Option<Offer> {
-            let listing = self.listing()?;
-            let offer = self.offers().get(self.at).cloned()?;
-            (self.going(&listing, &offer) > 0).then_some(offer)
+            self.offers().get(self.at.get()).cloned()
         }
 
-        /// Unlocked by PTT: any build may be chosen, and Update forces it, whatever
-        /// the profile's state.
+        /// Unlocked by PTT: any build may be chosen, and Update installs it whether or
+        /// not it is newer.
         pub fn forced(&self) -> bool {
             self.force.get()
         }
@@ -688,7 +754,7 @@ mod detail {
         /// reads the listing again with every build in it; returns whether this tap
         /// did.
         pub fn ptt(&self, now: std::time::Instant) -> bool {
-            if self.loading() || self.force.get() || self.busy() || self.finished().is_some() {
+            if self.loading() || self.force.get() || !self.idle() {
                 return false;
             }
             let (n, first) = match self.taps.get() {
@@ -703,6 +769,7 @@ mod detail {
             let Some(rx) = Self::spawn_list(true) else { return false };
             *self.loading.borrow_mut() = Some(rx);
             self.force.set(true);
+            self.at.set(0);
             self.dirty.set(true);
             true
         }
@@ -713,80 +780,69 @@ mod detail {
         }
 
         pub fn chosen_label(&self) -> Option<String> {
-            self.chosen().map(|o| if o.label.is_empty() { o.number.to_string() } else { o.label })
+            self.chosen().map(|o| o.build.shown())
         }
 
         /// The build there is to go back to.
-        pub fn kept(&self) -> Option<u32> {
+        pub fn kept(&self) -> Option<Build> {
             self.listing()?.kept
         }
 
-        pub fn kept_display(&self) -> Option<String> {
-            let l = self.listing()?;
-            l.kept.map(|k| l.kept_label.unwrap_or_else(|| format!("build {k}")))
-        }
-
         pub fn step_version(&mut self, forward: bool) -> bool {
-            let next = step_index(self.at, self.offers().len(), forward);
-            let moved = next != self.at;
-            self.at = next;
+            let next = step_index(self.at.get(), self.offers().len(), forward);
+            let moved = next != self.at.get();
+            self.at.set(next);
             self.dirty.set(true);
             moved
         }
 
         pub fn step_channel(&mut self) {
             self.channel.set(self.channel.get().step(true));
-            self.at = 0;
+            self.at.set(0);
             self.dirty.set(true);
         }
 
         /// At the oldest build, where the left chevron goes out.
         pub fn at_start(&self) -> bool {
-            self.at + 1 >= self.offers().len()
+            self.at.get() + 1 >= self.offers().len()
         }
 
         /// At the newest build, where the right chevron goes out.
         pub fn at_end(&self) -> bool {
-            self.at == 0
+            self.at.get() == 0
         }
 
         /// Run `job` on a thread, its reports going to this screen.
         fn spawn(&self, job: impl FnOnce(&std::sync::mpsc::Sender<Step>) + Send + 'static) {
             let (tx, rx) = std::sync::mpsc::channel();
             if std::thread::Builder::new()
-                .name("profile-update".into())
+                .name("ota-run".into())
                 .spawn(move || job(&tx))
                 .is_ok()
             {
-                *self.step.borrow_mut() = Some(Step::Working(0, "Starting".into()));
+                *self.step.borrow_mut() = Some(Step::Working(Progress::single("Starting")));
+                *self.last.borrow_mut() = Progress::default();
+                self.ended.set(None);
+                self.grace_over.set(false);
                 *self.running.borrow_mut() = Some(rx);
                 self.dirty.set(true);
             }
         }
 
-        /// Update every profile that goes to the chosen build, or the one it is
-        /// narrowed to. Nothing happens while a run is under way.
+        /// Install the chosen build. Nothing happens while a run is under way.
         pub fn start_update(&self) -> bool {
             let Some(offer) = self.chosen().filter(|_| !self.busy()) else { return false };
-            self.goal.borrow_mut().clear();
+            *self.heading.borrow_mut() = ("Updating to".into(), offer.build.shown());
             let force = self.forced();
-            let only = self.only_profile();
-            self.spawn(move |tx| profile_update::update(offer.number, force, only.as_ref(), tx));
+            self.spawn(move |tx| ota::update(offer.build.number, force, tx));
             true
         }
 
-        /// Put the booted profile's kept build back. Asked for through a dialog first.
+        /// Put the kept build back. Asked for through a dialog first.
         pub fn start_rollback(&self) -> bool {
-            let (Some(booted), Some(kept)) = (self.listing().and_then(|l| l.booted), self.kept())
-            else {
-                return false;
-            };
-            if self.busy() {
-                return false;
-            }
-            *self.goal.borrow_mut() =
-                format!("{} is back at build {kept}", profile_update::display_name(&booted));
-            self.spawn(profile_update::rollback);
+            let Some(kept) = self.kept().filter(|_| !self.busy()) else { return false };
+            *self.heading.borrow_mut() = ("Rolling back to".into(), kept.shown());
+            self.spawn(ota::rollback);
             true
         }
     }
@@ -955,13 +1011,13 @@ mod detail {
         pub fn buttons(&self) -> [&'static str; 5] {
             use flipper_ui::modem::Page;
             if self.page != Page::Main {
-                return ["", "", "", "", ""];
+                return ["Back", "", "", "", ""];
             }
             let items = self.items();
             let info = items.get(self.selected).is_some_and(|w| w.has_info());
             // Nothing to configure while there is no modem, or one restarting.
             let config = if items.is_empty() { "" } else { "Config" };
-            ["", if info { "Info" } else { "" }, "", config, ""]
+            ["Back", if info { "Info" } else { "" }, "", config, ""]
         }
 
         /// The open page's rows, for the detail screen.
@@ -1185,7 +1241,7 @@ mod detail {
                     flipper_ui::desktop::probe_live,
                 )),
                 Detail::Modem => Live::modem(super::demo::modem_key(&[], 0)),
-                Detail::Profile => Live::Profile(ProfileScreen::open()),
+                Detail::Update => Live::Update(UpdateScreen::open()),
                 Detail::Revisions => Live::Revisions(sysinfo::install()),
             }
         }
@@ -1199,7 +1255,7 @@ mod detail {
                 Live::Disk(w) => w.take_dirty(),
                 Live::Battery(w) => w.take_dirty(),
                 Live::Modem(m) => m.take_dirty(),
-                Live::Profile(p) => {
+                Live::Update(p) => {
                     p.collect();
                     p.dirty.replace(false)
                 }
@@ -1217,7 +1273,7 @@ mod detail {
                 Live::Disk(w) => disk_rows(&w.get()),
                 Live::Battery(w) => battery_rows(&w.get()),
                 Live::Modem(m) => m.rows(),
-                Live::Profile(p) => profile_rows(p),
+                Live::Update(p) => update_rows(p),
                 Live::Revisions(i) => joined(revisions_sections(i)),
             }
         }
@@ -1234,34 +1290,21 @@ mod detail {
         /// Soft-key labels, for the page scrolled to `offset`.
         pub fn buttons(&self, offset: i32) -> [&'static str; 5] {
             match self {
-                Live::Profile(p) if p.busy() => ["", "", "", "", ""],
-                Live::Profile(p) if p.finished().is_some() => {
-                    let reboot = if matches!(p.finished(), Some(Step::Done(_)))
-                        && !flipper_ui::profile_update::ota_mode()
-                    {
-                        "Reboot"
-                    } else {
-                        ""
-                    };
-                    ["Back", "", "", "", reboot]
-                }
-                Live::Profile(p) if !p.loading() => {
-                    let channel = match (p.forced(), &p.only) {
-                        (true, None) => "All",
-                        (true, Some(_)) => "Profile",
-                        (false, _) if p.updatable() => "Channel",
-                        _ => "",
-                    };
+                Live::Update(p) if p.locked() => ["", "", "", "", ""],
+                Live::Update(p) if p.finished().is_some() => ["Back", "", "", "", ""],
+                Live::Update(p) if !p.loading() => {
+                    // Forced, every build is offered whatever its channel.
+                    let channel = if p.forced() { "" } else { "Channel" };
                     let rollback = if p.kept().is_some() { "Rollback" } else { "" };
-                    let update = if p.chosen().is_some() { "Update" } else { "" };
-                    ["", channel, "", rollback, update]
+                    let update = if p.chosen_label().is_some() { "Update" } else { "" };
+                    ["Back", channel, "", rollback, update]
                 }
                 Live::System(w) => {
                     let revisions = if w.get().install.is_empty() { "" } else { "Revisions" };
-                    ["", revisions, "", "QR", self.next_stop(offset).map_or("", |s| s.1)]
+                    ["Back", revisions, "", "QR", self.next_stop(offset).map_or("", |s| s.1)]
                 }
                 Live::Revisions(_) => {
-                    ["", "", "", "QR", self.next_stop(offset).map_or("", |s| s.1)]
+                    ["Back", "", "", "QR", self.next_stop(offset).map_or("", |s| s.1)]
                 }
                 Live::Desktop(_) => ["Back", "", "", "", "Input"],
                 Live::Modem(m) => m.buttons(),
@@ -1293,7 +1336,7 @@ mod detail {
         /// Whether the chevron row, if this screen has one, is at either end.
         pub fn chevron_ends(&self) -> (bool, bool) {
             match self {
-                Live::Profile(p) => (p.at_start(), p.at_end()),
+                Live::Update(p) => (p.at_start(), p.at_end()),
                 _ => (false, false),
             }
         }
@@ -1301,7 +1344,7 @@ mod detail {
         /// Move along the versions, if this is the screen that has any.
         pub fn step_version(&mut self, forward: bool) -> bool {
             match self {
-                Live::Profile(p) if !p.busy() && p.finished().is_none() => p.step_version(forward),
+                Live::Update(p) if p.idle() => p.step_version(forward),
                 _ => false,
             }
         }
@@ -1309,12 +1352,8 @@ mod detail {
         /// Next channel, if this is the screen that has one.
         pub fn step_channel(&mut self) -> bool {
             match self {
-                Live::Profile(p) if !p.busy() && p.finished().is_none() => {
-                    if p.forced() {
-                        p.step_only()
-                    } else {
-                        p.step_channel()
-                    }
+                Live::Update(p) if p.idle() && !p.forced() => {
+                    p.step_channel();
                     true
                 }
                 _ => false,
@@ -2001,21 +2040,61 @@ mod detail {
         (out, top)
     }
 
-    /// check-profile's word, as the screen says it.
-    fn status_text(word: &str) -> &'static str {
-        match word {
-            "pristine" => "Pristine",
-            "booted" => "Booted",
-            "customized" => "Customized",
-            "packages" => "Packages changed",
-            "system" => "System files changed",
-            _ => "Unknown",
+    /// A run: where it goes, then each of its steps marked, then the bar under
+    /// them. Finished, the bar gives way to the shell restarting onto the new build.
+    fn run_rows(heading: &(String, String), now: &Progress, end: RunEnd) -> Vec<DetailRow> {
+        let mut out = long(&heading.0, &heading.1);
+        out.push(divider());
+        for (i, name) in now.steps.iter().enumerate() {
+            let mark = match end {
+                RunEnd::Done => Mark::Done,
+                _ if i < now.at => Mark::Done,
+                RunEnd::Running if i == now.at => Mark::Now,
+                _ => Mark::ToCome,
+            };
+            let value = if mark == Mark::Now { now.detail.as_str() } else { "" };
+            out.push(step_row(name, value, mark));
         }
+        match end {
+            RunEnd::Running => {
+                out.push(gauge(&format!("{}%", now.percent), i32::from(now.percent)));
+                out.push(text("Do not power off"));
+            }
+            RunEnd::Done => out.push(step_row("Restarting the shell", "", Mark::Now)),
+            RunEnd::Failed => {}
+        }
+        out
     }
 
-    fn profile_rows(p: &ProfileScreen) -> Vec<DetailRow> {
+    #[derive(Copy, Clone, PartialEq, Eq)]
+    enum RunEnd {
+        Running,
+        Done,
+        Failed,
+    }
+
+    fn update_rows(p: &UpdateScreen) -> Vec<DetailRow> {
         if p.loading() {
-            return vec![text("Checking the build server...")];
+            return vec![step_row("Checking for updates", "", Mark::Now)];
+        }
+        let heading = p.heading.borrow();
+        match p.step.borrow().clone() {
+            Some(Step::Working(now)) => return run_rows(&heading, &now, RunEnd::Running),
+            Some(Step::Done) => return run_rows(&heading, &p.last.borrow(), RunEnd::Done),
+            Some(Step::Failed(e)) => {
+                // Steps when cz-ota got as far as naming them; a run that could not
+                // start has none, and is the failure alone.
+                let last = p.last.borrow();
+                let mut out = if last.steps.is_empty() {
+                    Vec::new()
+                } else {
+                    run_rows(&heading, &last, RunEnd::Failed)
+                };
+                out.push(row("Update failed", ""));
+                out.extend(wrapped(&e));
+                return out;
+            }
+            None => {}
         }
         let listing = match p.listing.borrow().clone() {
             Some(Ok(l)) => l,
@@ -2026,100 +2105,31 @@ mod detail {
             }
             None => return Vec::new(),
         };
-        let (free, held): (Vec<_>, Vec<_>) =
-            listing.profiles.iter().partition(|p| profile_update::updatable(&p.state));
-        let mut out = Vec::new();
-        let is_ota = flipper_ui::profile_update::ota_mode();
-        if is_ota {
-            if let Some(cur) = listing.profiles.first() {
-                let ver = if cur.label.is_empty() { cur.build.to_string() } else { cur.label.clone() };
-                out.push(row("Installed", &ver));
-            }
-        } else {
-            for (heading, group) in [
-                ("Updated automatically", &free),
-                (if p.forced() { "Changes dropped" } else { "Blocked" }, &held),
-            ] {
-                if group.is_empty() {
-                    continue;
-                }
-                out.push(row(heading, ""));
-                for profile in group {
-                    out.push(row(
-                        &format!("{} {}", profile_update::display_name(&profile.name), profile.build),
-                        status_text(&profile.state),
-                    ));
-                }
-            }
-        }
-        if let Some(kept) = listing.kept {
-            let prev = listing.kept_label.as_deref().map(String::from).unwrap_or_else(|| kept.to_string());
-            out.push(row("Previous", &prev));
+        let mut out = vec![row("Installed", &listing.installed.shown())];
+        if let Some(kept) = &listing.kept {
+            out.push(row("Previous", &kept.shown()));
         }
         out.push(divider());
-        match p.step.borrow().clone() {
-            Some(Step::Working(pct, step)) => {
-                out.push(row(&step, ""));
-                out.push(gauge(&format!("{pct}%"), i32::from(pct)));
-                out.push(text("Do not power off"));
+        let Some(offer) = p.chosen() else {
+            if p.forced() {
+                out.push(text("no build to install"));
+            } else {
+                out.push(row("Channel", p.channel.get().name()));
+                out.push(text(&format!("no newer {} build", p.channel.get().name())));
             }
-            Some(Step::Done(results)) => {
-                out.push(row("Done", ""));
-                out.extend(wrapped(&p.goal.borrow()));
-                for said in &results {
-                    out.extend(wrapped(said));
-                }
-                if is_ota {
-                    out.push(text("Shell restarting onto updated build..."));
-                } else {
-                    out.push(text("Reboot to use it"));
-                }
-            }
-            Some(Step::Failed(e)) => {
-                out.push(row("Update failed", ""));
-                out.extend(wrapped(&e));
-            }
-            None if free.is_empty() && !p.forced() => {}
-            None => {
-                if p.forced() && !is_ota {
-                    let only = p.only_profile().map(|o| profile_update::display_name(&o.name));
-                    out.push(row("Profiles", only.as_deref().unwrap_or("All")));
-                }
-                match p.offers().get(p.at) {
-                    Some(offer) => {
-                        let ver_txt = if offer.label.is_empty() {
-                            offer.number.to_string()
-                        } else {
-                            offer.label.clone()
-                        };
-                        out.push(chevron("Version", &ver_txt));
-                        let channel = if p.forced() {
-                            offer.branch.as_str()
-                        } else {
-                            p.channel.get().name()
-                        };
-                        out.push(row("Channel", channel));
-                        out.push(row("Download", &profile_update::megabytes(offer.bytes)));
-                        if !is_ota {
-                            let going = p.going(&listing, offer);
-                            let of = listing.profiles.len();
-                            out.push(text(&format!("Updates {going} of {of} profiles")));
-                        }
-                        for note in &offer.notes {
-                            out.extend(wrapped(note));
-                        }
-                        if p.forced() && p.modified() && !is_ota {
-                            out.push(text("Package and system changes are dropped"));
-                            out.push(text("These keep a copy to go back to"));
-                        }
-                    }
-                    None if p.forced() => out.push(text("no build for these profiles")),
-                    None => {
-                        out.push(row("Channel", p.channel.get().name()));
-                        let none = format!("no newer {} build", p.channel.get().name());
-                        out.push(text(&none));
-                    }
-                }
+            return out;
+        };
+        out.push(chevron("Version", &offer.build.shown()));
+        // Forced, the builds of both channels are offered together, so the row
+        // names the one this build is on.
+        let channel = if p.forced() { offer.branch.as_str() } else { p.channel.get().name() };
+        out.push(row("Channel", channel));
+        out.push(row("Download", &ota::megabytes(offer.bytes)));
+        if !offer.notes.is_empty() {
+            out.push(divider());
+            out.push(DetailRow { kind: 5, ..row("What's new", "") });
+            for note in &offer.notes {
+                out.extend(list_item(note));
             }
         }
         out
@@ -3799,7 +3809,7 @@ fn png(
                 let rows = manager_info_rows(app);
                 screen.set_detail_rows(slint::ModelRc::new(slint::VecModel::from(rows)));
                 let remove = if app.shipped() { "" } else { "Uninstall" };
-                screen.set_detail_buttons(demo::labels(&["", "", "", "Run", remove]));
+                screen.set_detail_buttons(demo::labels(&["Back", "", "", "Run", remove]));
                 screen.set_breadcrumb(manager_info_trail(app).as_str().into());
                 screen.set_screen(Screen::ManagerInfo);
             }
@@ -3840,7 +3850,8 @@ fn png(
             "battery" => Some(demo::Detail::Battery),
             "modem" | "modem-device" | "modem-sim" | "modem-signal" | "modem-network"
             | "modem-config" => Some(demo::Detail::Modem),
-            "profile" => Some(demo::Detail::Profile),
+            "update" | "update-run1" | "update-run2" | "update-run3" | "update-run4"
+            | "update-run5" | "update-done" => Some(demo::Detail::Update),
             _ => None,
         };
         if let Some(want) = want {
@@ -3879,13 +3890,19 @@ fn png(
                 screen.set_screen(Screen::Ethernet);
             }
             let loading = |open: &detail::Live| match open {
-                detail::Live::Profile(p) => p.loading(),
+                detail::Live::Update(p) => p.loading(),
                 _ => false,
             };
             let until = std::time::Instant::now() + Duration::from_secs(30);
             while loading(&open) && std::time::Instant::now() < until {
                 std::thread::sleep(Duration::from_millis(50));
                 open.take_dirty();
+            }
+            if let detail::Live::Update(p) = &open {
+                if name != "update" {
+                    p.sample_run(name);
+                    screen.set_detail_spin(2);
+                }
             }
             let rows = open.rows();
             if name.ends_with("-qr") {
@@ -4542,6 +4559,8 @@ fn panel(
     let mut eth_scroll = 0.0f32;
     let mut eth_content_h = 0.0f32;
     let mut detail_dirty = true;
+    // The frame the Update screen's step spinner is on.
+    let mut detail_spin = 0i32;
     // Animated icons advance while a row is selected. Driven here rather than by
     // Slint's animation-tick so the loop knows a repaint is due.
     let mut tick = 0i32;
@@ -5008,7 +5027,7 @@ fn panel(
                 &screen,
                 &app_labels(&apps, &rows, &app_path),
                 app_selected,
-                &EMPTY_BUTTONS,
+                &app_list_buttons(rows.len()),
                 app_scroll,
                 &app_path,
             );
@@ -5055,7 +5074,10 @@ fn panel(
             let which: demo::Detail = $which;
             // A `5G Modem` entry opens its own modem.
             live = Some(if which == demo::Detail::Modem {
-                detail::Live::modem(demo::modem_key(&demo::rows(stack.last().unwrap().0), selected))
+                detail::Live::modem(demo::modem_key(
+                    &demo::rows(stack.last().unwrap().0),
+                    selected,
+                ))
             } else {
                 detail::Live::open(which)
             });
@@ -5706,7 +5728,7 @@ fn panel(
                 eprintln!("lock           screen locked");
             } else {
                 let update_in_progress =
-                    matches!(live.as_ref(), Some(detail::Live::Profile(p)) if p.busy());
+                    matches!(live.as_ref(), Some(detail::Live::Update(p)) if p.locked());
                 if update_in_progress {
                     last_activity = Instant::now();
                     if cz.lcd_asleep {
@@ -6442,7 +6464,7 @@ fn panel(
                 &screen,
                 &app_labels(&apps, &rows, &app_path),
                 app_selected,
-                &EMPTY_BUTTONS,
+                &app_list_buttons(rows.len()),
                 app_scroll,
                 &app_path,
             );
@@ -7857,11 +7879,11 @@ fn panel(
                 }
                 let total = open.rows().len() as i32;
                 let max = (total - flipper_ui::theme::count::DETAIL_VISIBLE_ROWS).max(0);
-                if let detail::Live::Profile(p) = open {
+                if let detail::Live::Update(p) = open {
                     if event.key != FlipperKey::Ptt {
                         p.reset_taps();
                     } else if event.down && p.ptt(Instant::now()) {
-                        eprintln!("action         profile update unlocked for --force");
+                        eprintln!("action         update unlocked for --force");
                         detail_dirty = true;
                     }
                 }
@@ -8079,7 +8101,7 @@ fn panel(
                     &screen,
                     &app_labels(&apps, &rows, &app_path),
                     app_selected,
-                    &EMPTY_BUTTONS,
+                    &app_list_buttons(rows.len()),
                     app_scroll,
                     &app_path,
                 );
@@ -8457,11 +8479,11 @@ fn panel(
                             }
                         }
                     } else if d.act == DialogAct::ForceUpdate {
-                        if let Some(detail::Live::Profile(p)) =
+                        if let Some(detail::Live::Update(p)) =
                             live.as_ref().filter(|_| slot == Some(4))
                         {
                             if p.start_update() {
-                                eprintln!("action         forced profile update starting");
+                                eprintln!("action         forced update starting");
                                 detail_dirty = true;
                             }
                         }
@@ -8494,11 +8516,11 @@ fn panel(
                             }
                         }
                     } else if d.act == DialogAct::Rollback {
-                        if let Some(detail::Live::Profile(p)) =
+                        if let Some(detail::Live::Update(p)) =
                             live.as_ref().filter(|_| slot == Some(4))
                         {
                             if p.start_rollback() {
-                                eprintln!("action         profile rollback starting");
+                                eprintln!("action         rollback starting");
                                 detail_dirty = true;
                             }
                         }
@@ -8863,10 +8885,11 @@ fn panel(
                     }
                 } else if matches!(screen.get_screen(), Screen::Detail | Screen::Ethernet) {
                     match key {
-                        // Not while a profile update runs: it cannot be stopped, and
-                        // the screen is the only place its progress is shown.
-                        FlipperKey::Escape if matches!(&live, Some(detail::Live::Profile(p)) if p.busy()) =>
-                            {}
+                        // Not while an update runs: it cannot be stopped, and the
+                        // screen is the only place its progress is shown. Nor while
+                        // the shell waits to be restarted onto the new build.
+                        FlipperKey::Escape
+                            if matches!(&live, Some(detail::Live::Update(p)) if p.locked()) => {}
                         // Back to the menu that opened this screen. Dropping the
                         // watch stops its poller.
                         FlipperKey::Escape if detail_qr => {
@@ -9002,38 +9025,22 @@ fn panel(
                                 detail_dirty = true;
                             }
                         }
-                        // Update, or once one has finished, Reboot into it.
-                        FlipperKey::Run if matches!(live, Some(detail::Live::Profile(_))) => {
-                            if let Some(detail::Live::Profile(p)) = live.as_ref() {
-                                if matches!(
-                                    p.finished(),
-                                    Some(flipper_ui::profile_update::Step::Done(_))
-                                ) {
-                                    if !flipper_ui::profile_update::ota_mode() {
-                                        eprintln!("action         reboot after profile update");
-                                        flipper_ui::system::reboot();
-                                    }
+                        // Update. A forced one asks first: it may install an older
+                        // build, or the same one again.
+                        FlipperKey::Run if matches!(live, Some(detail::Live::Update(_))) => {
+                            if let Some(detail::Live::Update(p)) = live.as_ref() {
+                                if !p.idle() {
                                 } else if p.forced() {
                                     if let Some(lbl) = p.chosen_label() {
                                         dialog = Some(Dialog {
-                                            lines: std::iter::once(format!(
-                                                "Reinstall {lbl}?"
-                                            ))
-                                            .chain(
-                                                (p.modified()
-                                                    && !flipper_ui::profile_update::ota_mode())
-                                                .then(|| {
-                                                    "Package and system changes are dropped".into()
-                                                }),
-                                            )
-                                            .collect(),
+                                            lines: vec![format!("Reinstall {lbl}?")],
                                             left: "Back",
                                             right: "Update",
                                             act: DialogAct::ForceUpdate,
                                         });
                                     }
                                 } else if p.start_update() {
-                                    eprintln!("action         profile update starting");
+                                    eprintln!("action         update starting");
                                     detail_dirty = true;
                                 }
                             }
@@ -9045,7 +9052,7 @@ fn panel(
                             }) =>
                         {
                             if let Some(kept_lbl) = match &live {
-                                Some(detail::Live::Profile(p)) => p.kept_display(),
+                                Some(detail::Live::Update(p)) => p.kept().map(|k| k.shown()),
                                 _ => None,
                             } {
                                 dialog = Some(Dialog {
@@ -9079,7 +9086,7 @@ fn panel(
                             &screen,
                             &app_labels(&apps, &rows, &app_path),
                             app_selected,
-                            &EMPTY_BUTTONS,
+                            &app_list_buttons(rows.len()),
                             app_scroll,
                             &app_path,
                         );
@@ -9169,7 +9176,7 @@ fn panel(
                         screen.set_detail_at_start(false);
                         screen.set_detail_at_end(false);
                         let remove = if app.shipped() { "" } else { "Uninstall" };
-                        screen.set_detail_buttons(demo::labels(&["", "", "", "Run", remove]));
+                        screen.set_detail_buttons(demo::labels(&["Back", "", "", "Run", remove]));
                         screen.set_breadcrumb(manager_info_trail(app).as_str().into());
                         screen.set_screen(Screen::ManagerInfo);
                         eprintln!("screen         app manager: {}", app.name);
@@ -9410,7 +9417,7 @@ fn panel(
                                 &screen,
                                 &app_labels(&apps, &rows, &app_path),
                                 app_selected,
-                                &EMPTY_BUTTONS,
+                                &app_list_buttons(rows.len()),
                                 app_scroll,
                                 &app_path,
                             );
@@ -9856,12 +9863,14 @@ fn panel(
             // A failed install offers the same key it was started with, and the same
             // word: Install again, not something called Retry.
             let again = matches!(&deps, Some(Deps::Done(_, Err(_)))) && deps_missing.is_some();
+            // Back leaves the log in every state but the first check, which takes no keys.
+            let back = if matches!(deps, Some(Deps::Checking(..))) { "" } else { "Back" };
             screen.set_app_buttons(demo::labels(&if done {
-                ["", "", "", "", "Run"]
+                [back, "", "", "", "Run"]
             } else if again {
-                ["", "", "", "", "Install"]
+                [back, "", "", "", "Install"]
             } else {
-                ["", "", "", "", ""]
+                [back, "", "", "", ""]
             }));
             screen.set_screen(Screen::AppLog);
         }
@@ -9916,6 +9925,21 @@ fn panel(
                 let (at_start, at_end) = open.chevron_ends();
                 screen.set_detail_at_start(at_start);
                 screen.set_detail_at_end(at_end);
+            }
+        }
+
+        // The Update screen's step mark turns while it checks, runs, or waits for the
+        // shell to restart. Like the wifi spinner, the frame index is what says it moved.
+        if let Some(detail::Live::Update(p)) = live.as_ref() {
+            if p.spinning() {
+                let frame = (started.elapsed().as_millis() / timing::SPIN_FRAME_MS.max(1) as u128)
+                    as i32
+                    % flipper_ui::theme::metric::SPIN_FRAMES;
+                if frame != detail_spin {
+                    detail_spin = frame;
+                    screen.set_detail_spin(frame);
+                    window.request_redraw();
+                }
             }
         }
 

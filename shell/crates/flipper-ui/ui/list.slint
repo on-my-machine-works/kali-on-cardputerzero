@@ -109,6 +109,10 @@ export component ChevronStatus inherits Rectangle {
     in property <bool> at_start;
     in property <bool> at_end;
     in property <color> ink;
+    // At the end, the value moves into the room the missing `>` leaves, so it ends
+    // on the same line as plain values above and below it. A detail screen wants
+    // that; a menu, whose values line up on their chevrons, does not.
+    in property <bool> flush_at_end;
 
     background: transparent;
     height: FlipperTheme.menu_line_h;
@@ -131,7 +135,8 @@ export component ChevronStatus inherits Rectangle {
         ? FlipperTheme.toggle_spacing
         : FlipperTheme.value_spacing;
 
-    property <length> right_x: root.width - FlipperTheme.status_pad_r;
+    property <length> right_x: root.width - FlipperTheme.status_pad_r
+        + (root.flush_at_end && root.at_end ? root.gt_w + root.spacing : 0px);
     property <length> gt_x: root.right_x - root.gt_w;
     property <length> lt_x: root.gt_x - root.spacing - root.slot_w - root.spacing - root.lt_w;
     // Centred in the slot, floored as the prototype does. With a measured slot the

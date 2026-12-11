@@ -519,6 +519,12 @@ text_ink_h          = 9
 gauge_h             = 7
 gauge_col           = 34
 gauge_label_gap     = 4
+# A step of the Update screen's run: a 9x9 mark on the text's ink band (a check
+# when done, spinner_9x9px.png's turning frames while under way, a dot while still
+# to come), then the step's name.
+step_mark           = 9
+step_mark_gap       = 4
+step_dot            = 3
 # The 5G Modem screen's signal block: six bars on a 6px pitch, rising by two pixels
 # each from 2 to 12, sharing the row's bottom edge so the tallest is the row. A lit
 # bar is solid ink, an unlit one its 1px outline, so the six read as six whatever

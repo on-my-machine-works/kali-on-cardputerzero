@@ -34,7 +34,7 @@ pub mod nl80211;
 pub mod paint;
 pub mod pixel;
 pub mod platform;
-pub mod profile_update;
+pub mod ota;
 #[cfg(feature = "remote")]
 pub mod remote;
 pub mod route_watch;

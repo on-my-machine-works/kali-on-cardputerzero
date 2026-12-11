@@ -131,6 +131,8 @@ export component Root inherits Window {
 
     // Detail screens behind Settings and Network.
     in property <[DetailRow]> detail_rows;
+    // The frame a detail screen's turning step mark is on (DetailBody.spin_frame).
+    in property <int> detail_spin;
     in property <[string]> detail_asides;
     in property <int> detail_offset;
     in property <[string]> detail_buttons;
@@ -351,6 +353,7 @@ export component Root inherits Window {
         pressed_slot: root.detail_pressed_slot;
         selected: root.screen == Screen.detail ? root.detail_selected : -1;
         row_pressed: root.detail_row_pressed;
+        spin_frame: root.detail_spin;
     }
 
     // The whole panel, status bar and soft keys included: every row of height is

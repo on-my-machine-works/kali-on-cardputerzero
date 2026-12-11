@@ -66,7 +66,7 @@ pub fn rows(menu: &'static Menu) -> Vec<&'static Row> {
     menu.rows
         .iter()
         .filter(|r| match r.act {
-            Act::Detail(Detail::Profile) => flipper_ui::profile_update::available(),
+            Act::Detail(Detail::Update) => flipper_ui::ota::available(),
             Act::Apps | Act::Manager | Act::HostApp(_) => can_host_apps(),
             Act::FbApp { check_bin: Some(p), .. }
                 if Path::new("/usr/share/APPLaunch").exists() =>
@@ -217,7 +217,7 @@ pub enum Detail {
     Disk,
     Battery,
     Modem,
-    Profile,
+    Update,
     Revisions,
 }
 
@@ -230,7 +230,7 @@ impl Detail {
             Detail::Routing => "Routing info",
             Detail::Disk => "Disk info",
             Detail::Battery => "Battery info",
-            Detail::Profile => "Update Kali CZ",
+            Detail::Update => "Update Kali CZ",
             Detail::Modem => "5G Modem",
             Detail::Revisions => "Software Revisions",
         }
@@ -377,7 +377,7 @@ pub static SETTINGS: Menu = Menu {
         Row { label: "UI Theme", icon: 22, frames: 1, stat: Stat::Theme, act: Act::Theme },
         Row { label: "App Scaling", icon: 22, frames: 1, stat: Stat::AppScale, act: Act::AppScale },
         Row { label: "Ext. Kbd Layout", icon: 15, frames: 1, stat: Stat::KbdLayout, act: Act::KbdLayout },
-        Row { label: "Update Kali CZ", icon: 2, frames: 1, stat: Stat::None, act: Act::Detail(Detail::Profile) },
+        Row { label: "Update Kali CZ", icon: 2, frames: 1, stat: Stat::None, act: Act::Detail(Detail::Update) },
         Row { label: "App Manager", icon: 4, frames: 10, stat: Stat::None, act: Act::Manager },
         Row { label: "System info", icon: 10, frames: 1, stat: Stat::None, act: Act::Detail(Detail::System) },
         Row { label: "Battery info", icon: 20, frames: 1, stat: Stat::None, act: Act::Detail(Detail::Battery) },
