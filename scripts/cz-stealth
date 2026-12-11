@@ -74,8 +74,11 @@ apply_firewall() {
         iptables -A "$CHAIN" -p udp --sport 67 --dport 68 -j ACCEPT
         iptables -A "$CHAIN" -i wlan+ -j DROP
         iptables -A "$CHAIN" -i wlx+ -j DROP
+        iptables -A "$CHAIN" -i lan+ -j DROP
         iptables -A "$CHAIN" -i eth+ -j DROP
-        iptables -A "$CHAIN" -i enx+ -j DROP
+        iptables -A "$CHAIN" -i en+ -j DROP
+        iptables -A "$CHAIN" -i ppp+ -j DROP
+        iptables -A "$CHAIN" -i wwan+ -j DROP
         iptables -A "$CHAIN" -j RETURN
         iptables -I INPUT 1 -j "$CHAIN"
     fi
@@ -91,8 +94,11 @@ apply_firewall() {
         ip6tables -A "$CHAIN" -p ipv6-icmp --icmpv6-type neighbor-advertisement -j ACCEPT
         ip6tables -A "$CHAIN" -i wlan+ -j DROP
         ip6tables -A "$CHAIN" -i wlx+ -j DROP
+        ip6tables -A "$CHAIN" -i lan+ -j DROP
         ip6tables -A "$CHAIN" -i eth+ -j DROP
-        ip6tables -A "$CHAIN" -i enx+ -j DROP
+        ip6tables -A "$CHAIN" -i en+ -j DROP
+        ip6tables -A "$CHAIN" -i ppp+ -j DROP
+        ip6tables -A "$CHAIN" -i wwan+ -j DROP
         ip6tables -A "$CHAIN" -j RETURN
         ip6tables -I INPUT 1 -j "$CHAIN"
     fi
@@ -173,7 +179,7 @@ case "$cmd" in
         mode="$(read_mode)"
         fw="inactive"
         if command -v iptables >/dev/null 2>&1 && sudo -n iptables -C INPUT -j "$CHAIN" 2>/dev/null; then
-            fw="active (DROP unsolicited on wlan+/eth+)"
+            fw="active (DROP unsolicited on Wi-Fi, Ethernet and modem)"
         fi
         icmp="$(cat /proc/sys/net/ipv4/icmp_echo_ignore_all 2>/dev/null || echo 0)"
         echo "Stealth Mode      : ${mode^^}"
