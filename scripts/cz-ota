@@ -27,6 +27,10 @@ MANIFEST_CACHE_DIR="$CACHE_DIR/manifests"
 STATE_DIR="/var/lib/cz-ota"
 STAGING_DIR="$STATE_DIR/staging"
 ROLLBACK_DIR="$STATE_DIR/rollback"
+PLAN_DIR="$STATE_DIR/plan"
+# What the last update installed: the bundle's FILEHASH.txt lines plus each file's size and
+# mtime right after it was written, so the next update can skip the files that did not change.
+INSTALLED_FILES="$STATE_DIR/installed.files"
 MIN_FREE_MB=150
 
 read_current_release() {
@@ -166,6 +170,12 @@ def verify_and_store(mbytes, sbytes):
             shutil.copyfile(sp, out_s)
         return data
 
+def _safe(fn, arg):
+    try:
+        return fn(arg)
+    except Exception:
+        return None
+
 manifests = []
 try:
     if override_url:
@@ -180,6 +190,9 @@ try:
             if d:
                 manifests.append(d)
     else:
+        # (manifest url, sig url, key): the key names the uploaded assets, so a
+        # release's pair already fetched is read from the cache, and an asset
+        # uploaded again under the same name is fetched again.
         pairs = []
         try:
             rel_raw = http_get(f"https://api.github.com/repos/{repo}/releases?per_page=10")
@@ -187,23 +200,82 @@ try:
             for rel in releases:
                 if rel.get("draft"):
                     continue
-                assets = {a.get("name"): a.get("browser_download_url") for a in rel.get("assets", [])}
-                if "ota-manifest.json" in assets:
-                    pairs.append((assets["ota-manifest.json"], assets.get("ota-manifest.json.sig")))
+                assets = {a.get("name"): a for a in rel.get("assets", [])}
+                m, sg = assets.get("ota-manifest.json"), assets.get("ota-manifest.json.sig")
+                if m:
+                    key = "-".join(
+                        f"{a.get('id')}@{a.get('updated_at')}" for a in (m, sg) if a
+                    )
+                    pairs.append((m.get("browser_download_url"),
+                                  sg.get("browser_download_url") if sg else None, key))
         except Exception:
             # Rate-limit / CDN fallback: direct latest release asset URL
             base = f"https://github.com/{repo}/releases/latest/download/ota-manifest.json"
-            pairs.append((base, base + ".sig"))
+            pairs.append((base, base + ".sig", None))
 
-        for murl, surl in pairs:
+        index_path = os.path.join(cache_dir, "assets.json")
+        try:
+            with open(index_path, encoding="utf-8") as f:
+                index = json.load(f)
+        except Exception:
+            index = {}
+
+        def cached(key):
+            name = index.get(key) if key else None
+            if not name:
+                return None
             try:
-                mbytes = http_get(murl)
-                sbytes = http_get(surl) if surl else None
-                d = verify_and_store(mbytes, sbytes)
-                if d:
-                    manifests.append(d)
-            except Exception:
+                with open(os.path.join(cache_dir, name), "rb") as f:
+                    mbytes = f.read()
+                sp = os.path.join(cache_dir, name + ".sig")
+                sbytes = open(sp, "rb").read() if os.path.isfile(sp) else None
+                return mbytes, sbytes
+            except OSError:
+                return None
+
+        def fetch(pair):
+            murl, surl, key = pair
+            got = cached(key)
+            if got is None:
+                got = (http_get(murl), http_get(surl) if surl else None)
+            return key, got
+
+        # Each fetch is two HTTPS requests through GitHub's redirect: done one after
+        # another, ten releases took most of a minute on the device.
+        from concurrent.futures import ThreadPoolExecutor
+        with ThreadPoolExecutor(max_workers=6) as pool:
+            results = list(pool.map(lambda p: _safe(fetch, p), pairs))
+        for res in results:
+            if res is None:
                 continue
+            key, (mbytes, sbytes) = res
+            # Checked every time, cached or not: the cache is only where it came from.
+            d = verify_and_store(mbytes, sbytes)
+            if d and key:
+                index[key] = f"{int(d['build_num'])}.json"
+            if d:
+                manifests.append(d)
+        # A full listing names every release still offered: what it does not name is
+        # gone from the server, so its cached pair goes too. Not after the fallback,
+        # which names only the latest release.
+        if pairs and all(key for _, _, key in pairs):
+            listed = {key for _, _, key in pairs}
+            index = {k: v for k, v in index.items() if k in listed}
+            keep = set(index.values()) | {f"{int(d['build_num'])}.json" for d in manifests}
+            for name in os.listdir(cache_dir):
+                base = name[:-4] if name.endswith(".sig") else name
+                if base.endswith(".json") and base != "assets.json" and base not in keep:
+                    try:
+                        os.remove(os.path.join(cache_dir, name))
+                    except OSError:
+                        pass
+        try:
+            tmp = index_path + ".tmp"
+            with open(tmp, "w", encoding="utf-8") as f:
+                json.dump(index, f)
+            os.replace(tmp, index_path)
+        except OSError:
+            pass
 except Exception as e:
     sys.stderr.write(f"Failed to query update server: {e}\n")
     sys.exit(1)
@@ -233,11 +305,20 @@ emit_ui_list() {
 
     python3 - "$json_list" "$CUR_BUILD_NUM" "$show_all" <<'PY'
 import json
+import re
 import sys
 
 items = json.loads(sys.argv[1])
 cur_build = int(sys.argv[2])
 show_all = sys.argv[3] == "1"
+
+def plain(note):
+    """A release note as the panel can show it: the notes are written in Markdown for
+    the GitHub release page, and the panel's fonts have no backtick and no links."""
+    s = " ".join(str(note).split())
+    s = re.sub(r"\[([^\]]+)\]\([^)]*\)", r"\1", s)
+    s = re.sub(r"(\*\*|__)(.+?)\1", r"\2", s)
+    return s.replace("`", "").strip()
 
 for m in items:
     bnum = int(m.get("build_num", 0))
@@ -249,8 +330,8 @@ for m in items:
     commit = (m.get("commit") or "")[:7]
     label = f"{ver} ({commit})" if commit else ver
     print(f"build {bnum} {branch} {size_b} Kali {label}")
-    for note in (m.get("notes") or [])[:4]:
-        clean = " ".join(str(note).split())
+    for note in (m.get("notes") or [])[:12]:
+        clean = plain(note)
         if clean:
             print(f"note {bnum} {clean}")
 PY
@@ -305,15 +386,130 @@ for rel in rel_paths:
 PY
 }
 
+tar_stream() {
+    local archive="$1"
+    case "$archive" in
+        *.tar.xz|*.txz)   xz -dc "$archive" ;;
+        *.tar.gz|*.tgz)   gzip -dc "$archive" ;;
+        *.tar.zst|*.tzst) zstd -dc "$archive" ;;
+        *)                cat "$archive" ;;
+    esac
+}
+
+# Extract the whole bundle, or with a list file only the members it names (./path per line).
 extract_tar_archive() {
     local archive="$1"
     local dest_dir="$2"
-    case "$archive" in
-        *.tar.xz|*.txz)   xz -dc "$archive" | tar -xf - -C "$dest_dir" ;;
-        *.tar.gz|*.tgz)   gzip -dc "$archive" | tar -xf - -C "$dest_dir" ;;
-        *.tar.zst|*.tzst) zstd -dc "$archive" | tar -xf - -C "$dest_dir" ;;
-        *)                tar -xf "$archive" -C "$dest_dir" ;;
-    esac
+    local only_list="${3:-}"
+    if [[ -s "$only_list" ]]; then
+        tar_stream "$archive" | tar -xf - -C "$dest_dir" --verbatim-files-from -T "$only_list"
+    else
+        tar_stream "$archive" | tar -xf - -C "$dest_dir"
+    fi
+}
+
+# Extract only FILELIST.txt and FILEHASH.txt. They sort first in the bundle, so tar stops
+# near the start of the stream; a bundle from before FILEHASH.txt is read to the end.
+extract_bundle_index() {
+    local archive="$1"
+    local dest_dir="$2"
+    { tar_stream "$archive" | tar -xf - -C "$dest_dir" --occurrence=1 ./FILEHASH.txt ./FILELIST.txt; } 2>/dev/null || true
+}
+
+# Decide which files this update writes, from the new FILEHASH.txt and the record of what the
+# last update installed. A file is unchanged only if its hash and mode are the same and the
+# copy on disk still has the size and mtime recorded when it was written: a file changed on
+# the device since is written again. CZ_OTA_FULL=1 writes every file. Writes to PLAN_DIR:
+#   extract.list  members to extract (./path); empty means the whole bundle
+#   present.list  paths that will be replaced or pruned and exist now (the rollback backup)
+#   added.list    paths that will be written and do not exist now
+# Prints "<files to write> <files in bundle>".
+plan_staged_update() {
+    python3 - "$STAGING_DIR" "$INSTALLED_FILES" "$STATE_DIR/installed.list" "$PLAN_DIR" "${CZ_OTA_FULL:-0}" <<'PY'
+import hashlib, os, stat, sys
+
+staging, installed_files, installed_list, plan_dir, full = sys.argv[1:6]
+
+def lines(path):
+    try:
+        with open(path, encoding="utf-8") as f:
+            return [l.rstrip("\n") for l in f if l.strip()]
+    except FileNotFoundError:
+        return []
+
+new_list = [l.strip().lstrip("/") for l in lines(os.path.join(staging, "FILELIST.txt"))]
+new_hash = {}
+for l in lines(os.path.join(staging, "FILEHASH.txt")):
+    kind, mode, digest, rel = l.split("\t", 3)
+    new_hash[rel] = (kind, mode, digest)
+old = {}
+if full != "1" and set(new_hash) == set(new_list):
+    for l in lines(installed_files):
+        kind, mode, digest, size, mtime, rel = l.split("\t", 5)
+        old[rel] = ((kind, mode, digest), int(size), int(mtime))
+
+def unchanged(rel):
+    want, had = new_hash.get(rel), old.get(rel)
+    if want is None or had is None or had[0] != want:
+        return False
+    try:
+        st = os.lstat("/" + rel)
+    except OSError:
+        return False
+    if want[0] == "l":
+        return stat.S_ISLNK(st.st_mode) and \
+            hashlib.sha256(os.fsencode(os.readlink("/" + rel))).hexdigest() == want[2]
+    return stat.S_ISREG(st.st_mode) and f"{stat.S_IMODE(st.st_mode):04o}" == want[1] \
+        and st.st_size == had[1] and st.st_mtime_ns == had[2]
+
+def exists(rel):
+    return os.path.lexists("/" + rel) and not os.path.isdir("/" + rel)
+
+changed = [rel for rel in new_list if not unchanged(rel)]
+pruned = sorted({l.strip().lstrip("/") for l in lines(installed_list)} - set(new_list))
+
+os.makedirs(plan_dir, exist_ok=True)
+with open(os.path.join(plan_dir, "extract.list"), "w", encoding="utf-8") as f:
+    # tar matches each member against the whole name list, which is slow for a long list:
+    # past half the files, extracting everything is quicker.
+    if len(changed) * 2 < len(new_list):
+        for rel in ["FILELIST.txt", "FILEHASH.txt"] + changed:
+            f.write(f"./{rel}\n")
+with open(os.path.join(plan_dir, "present.list"), "w", encoding="utf-8") as f:
+    for rel in sorted(set(changed) | set(pruned)):
+        if exists(rel):
+            f.write(rel + "\n")
+with open(os.path.join(plan_dir, "added.list"), "w", encoding="utf-8") as f:
+    for rel in changed:
+        if not exists(rel):
+            f.write(rel + "\n")
+print(len(changed), len(new_list))
+PY
+}
+
+# Record what was just installed, for plan_staged_update on the next update.
+record_installed_files() {
+    if [[ ! -f "$STAGING_DIR/FILEHASH.txt" ]]; then
+        rm -f "$INSTALLED_FILES"
+        return 0
+    fi
+    python3 - "$STAGING_DIR/FILEHASH.txt" "$INSTALLED_FILES" <<'PY'
+import os, sys
+src, dest = sys.argv[1:3]
+tmp = dest + ".tmp"
+with open(src, encoding="utf-8") as f, open(tmp, "w", encoding="utf-8") as out:
+    for l in f:
+        l = l.rstrip("\n")
+        if not l:
+            continue
+        kind, mode, digest, rel = l.split("\t", 3)
+        try:
+            st = os.lstat("/" + rel)
+        except OSError:
+            continue
+        out.write(f"{kind}\t{mode}\t{digest}\t{st.st_size}\t{st.st_mtime_ns}\t{rel}\n")
+os.replace(tmp, dest)
+PY
 }
 
 restore_rollback_files() {
@@ -341,6 +537,8 @@ restore_rollback_files() {
         install -m 644 "$ROLLBACK_DIR/prev.installed.list" "$STATE_DIR/installed.list"
     fi
     rm -rf "$rstage" "$ROLLBACK_DIR/prev.tar.gz" "$ROLLBACK_DIR/prev.cz-release" "$ROLLBACK_DIR/prev.installed.list"
+    # The record describes the release rolled away from: the next update writes every file.
+    rm -f "$INSTALLED_FILES"
     udevadm control --reload-rules 2>/dev/null || true
     # Remove sysinit.target symlink if rolling back to a pre-sysinit czctl.service without DefaultDependencies=no
     if [[ -L /etc/systemd/system/sysinit.target.wants/czctl.service ]] && ! grep -qx 'DefaultDependencies=no' /etc/systemd/system/czctl.service 2>/dev/null; then
@@ -385,8 +583,10 @@ for obsolete in sorted(old_set - new_set - never_prune):
 PY
     fi
 
+    # Staging holds only the files plan_staged_update picked; atomic_install_tree skips the rest.
     atomic_install_tree "$STAGING_DIR" "$STAGING_DIR/FILELIST.txt"
     install -m 644 "$STAGING_DIR/FILELIST.txt" "$STATE_DIR/installed.list"
+    record_installed_files
 
     # Run signed bundle's postinstall.sh hook so multi-version jumps pick up future migrations
     if [[ -x /usr/share/czctl/ota-tools/postinstall.sh ]]; then
@@ -408,16 +608,7 @@ PY
         done
     fi
 
-    if [[ -d /usr/share/APPLaunch && -f /usr/share/czctl/ota-tools/configure-kali-launcher.py ]]; then
-        local cur_lsha prev_lsha=""
-        cur_lsha="$(sha256sum /usr/share/czctl/ota-tools/configure-kali-launcher.py | awk '{print $1}')"
-        [[ -f "$STATE_DIR/launcher.sha256" ]] && prev_lsha="$(cat "$STATE_DIR/launcher.sha256" 2>/dev/null || true)"
-        if [[ "$cur_lsha" != "$prev_lsha" ]]; then
-            python3 /usr/share/czctl/ota-tools/configure-kali-launcher.py / >/dev/null 2>&1 || true
-            id kali >/dev/null 2>&1 && chown -R kali:kali /home/kali/.config 2>/dev/null || true
-            echo "$cur_lsha" > "$STATE_DIR/launcher.sha256"
-        fi
-    fi
+    # postinstall.sh above configures the APPLaunch return card.
 
     ln -sfn /etc/systemd/system/czctl.service /etc/systemd/system/flipctl.service
     install -d -m 755 /etc/systemd/system/multi-user.target.wants
@@ -493,16 +684,18 @@ stage_and_apply_bundle() {
     local progress_mode="$5"
     local from_ui="$6"
 
+    # say_prog PERCENT STEP "what a terminal shows" ["what the screen shows beside the step"]
+    # STEP counts from 1 along the @steps line run_remote_update gave the screen.
     say_prog() {
-        local pct="$1"; shift
         if (( progress_mode )); then
-            echo "@progress $pct $*"
+            echo "@step $2"
+            echo "@progress $1 ${4:-}"
         else
-            echo "[${pct}%] $*"
+            echo "[${1}%] $3"
         fi
     }
 
-    say_prog 68 "Verifying Ed25519 signature & SHA-256"
+    say_prog 68 2 "Verifying Ed25519 signature & SHA-256"
     if [[ -n "$manifest_path" && -f "$manifest_path" ]]; then
         verify_manifest_sig "$manifest_path" "$sig_path" "$allow_unsigned"
         local want_sha
@@ -525,16 +718,24 @@ stage_and_apply_bundle() {
         exit 1
     fi
 
-    say_prog 76 "Extracting & checking binary ABI"
-    rm -rf "$STAGING_DIR"
+    say_prog 76 3 "Extracting & checking binary ABI"
+    rm -rf "$STAGING_DIR" "$PLAN_DIR"
     mkdir -p "$STAGING_DIR" "$ROLLBACK_DIR"
-    extract_tar_archive "$archive_path" "$STAGING_DIR"
-
+    extract_bundle_index "$archive_path" "$STAGING_DIR"
     if [[ ! -f "$STAGING_DIR/FILELIST.txt" ]]; then
         echo "Invalid OTA bundle: missing FILELIST.txt" >&2
         rm -rf "$STAGING_DIR"
         exit 1
     fi
+    local plan writing total
+    plan="$(plan_staged_update)"
+    read -r writing total <<< "$plan"
+    if (( progress_mode )); then
+        echo "@progress 80 ${writing} of ${total} files"
+    else
+        echo "[i] ${writing} of ${total} files changed"
+    fi
+    extract_tar_archive "$archive_path" "$STAGING_DIR" "$PLAN_DIR/extract.list"
 
     for check_elf in "$STAGING_DIR/usr/bin/czctl" "$STAGING_DIR/usr/lib/cz-kali/libcz_fb_lcd.so"; do
         if [[ -e "$check_elf" ]] && ldd "$check_elf" 2>/dev/null | grep -q 'not found'; then
@@ -545,27 +746,19 @@ stage_and_apply_bundle() {
         fi
     done
 
-    say_prog 86 "Saving rollback backup"
+    say_prog 86 4 "Saving rollback backup"
     read_current_release
+    # Only the files this update replaces or prunes, read straight from / by one tar.
+    # restore_rollback_files puts FILELIST.present back and deletes NEWLY_ADDED.list.
     local rpack="$STATE_DIR/rollback-stage"
     rm -rf "$rpack"
     mkdir -p "$rpack"
-    : > "$rpack/FILELIST.present"
-    : > "$rpack/NEWLY_ADDED.list"
-    while IFS= read -r rel; do
-        [[ -n "$rel" ]] || continue
-        rel="${rel#/}"
-        if [[ -e "/$rel" || -L "/$rel" ]]; then
-            mkdir -p "$rpack/$(dirname "$rel")"
-            cp -a "/$rel" "$rpack/$rel"
-            echo "$rel" >> "$rpack/FILELIST.present"
-        else
-            echo "$rel" >> "$rpack/NEWLY_ADDED.list"
-        fi
-    done < <(cat "$STAGING_DIR/FILELIST.txt" "$STATE_DIR/installed.list" 2>/dev/null | LC_ALL=C sort -u)
-
-    tar --sort=name -cf - -C "$rpack" . | gzip -1 > "$ROLLBACK_DIR/prev.tar.gz.tmp"
-    rm -rf "$rpack"
+    cp "$PLAN_DIR/present.list" "$rpack/FILELIST.present"
+    cp "$PLAN_DIR/added.list" "$rpack/NEWLY_ADDED.list"
+    tar -cf - -C "$rpack" FILELIST.present NEWLY_ADDED.list \
+        -C / --no-recursion --verbatim-files-from -T "$rpack/FILELIST.present" \
+        | gzip -1 > "$ROLLBACK_DIR/prev.tar.gz.tmp"
+    rm -rf "$rpack" "$PLAN_DIR"
     [[ -f "$STATE_DIR/installed.list" ]] && cp -a "$STATE_DIR/installed.list" "$ROLLBACK_DIR/prev.installed.list" || rm -f "$ROLLBACK_DIR/prev.installed.list"
     if [[ -f "$CZ_RELEASE_FILE" ]]; then
         cp -a "$CZ_RELEASE_FILE" "$ROLLBACK_DIR/prev.cz-release.tmp"
@@ -582,12 +775,15 @@ EOF
     mv -f "$ROLLBACK_DIR/prev.tar.gz.tmp" "$ROLLBACK_DIR/prev.tar.gz"
     mv -f "$ROLLBACK_DIR/prev.cz-release.tmp" "$ROLLBACK_DIR/prev.cz-release"
 
+    # etc/cz-release is only staged when it changed; otherwise the installed one still holds.
+    local new_release="$STAGING_DIR/etc/cz-release"
+    [[ -f "$new_release" ]] || new_release="$CZ_RELEASE_FILE"
     local new_ver
-    new_ver="$(awk -F= '/^CZ_VERSION=/{gsub(/"/,"",$2); print $2}' "$STAGING_DIR/etc/cz-release" 2>/dev/null || echo updated)"
+    new_ver="$(awk -F= '/^CZ_VERSION=/{gsub(/"/,"",$2); print $2}' "$new_release" 2>/dev/null || echo updated)"
     local new_num
-    new_num="$(awk -F= '/^CZ_BUILD_NUM=/{gsub(/"/,"",$2); print $2}' "$STAGING_DIR/etc/cz-release" 2>/dev/null || echo "$CUR_BUILD_NUM")"
+    new_num="$(awk -F= '/^CZ_BUILD_NUM=/{gsub(/"/,"",$2); print $2}' "$new_release" 2>/dev/null || echo "$CUR_BUILD_NUM")"
 
-    say_prog 95 "Installing & restarting shell"
+    say_prog 95 5 "Installing & restarting shell" "${writing} files"
     systemctl reset-failed cz-ota-commit.service 2>/dev/null || true
     if (( from_ui )); then
         systemd-run --no-block --collect --unit=cz-ota-commit \
@@ -609,8 +805,7 @@ EOF
     fi
 
     if (( progress_mode )); then
-        echo "@progress 100 Installed ${new_ver}"
-        echo "result @Kali updated ${CUR_BUILD_NUM} ${new_num}"
+        echo "@progress 100"
     else
         echo "[OK] Updated Kali Cyberdeck Edition: ${CUR_VERSION} -> ${new_ver}"
     fi
@@ -637,7 +832,7 @@ download_with_progress() {
             local got_mb=$(( got / 1048576 ))
             local tot_mb=$(( (total_bytes + 1048575) / 1048576 ))
             if (( progress_mode )); then
-                echo "@progress ${pct} Downloading (${got_mb}/${tot_mb} MB)"
+                echo "@progress ${pct} ${got_mb} / ${tot_mb} MB"
             fi
         fi
         sleep 0.3
@@ -662,8 +857,10 @@ run_remote_update() {
     read_current_release
 
     if (( progress_mode )); then
-        echo "@profile @Kali"
-        echo "@progress 5 Checking release manifest"
+        # The steps the screen lists, in order; "@step N" says which one is under way.
+        echo "@steps Download|Verify|Unpack|Back up|Install"
+        echo "@step 1"
+        echo "@progress 5"
     else
         echo "[*] Querying signed OTA releases from ${OTA_REPO} ..."
     fi
@@ -701,8 +898,9 @@ PY
         local rc=$?
         if [[ $rc -eq 3 ]]; then
             if (( progress_mode )); then
-                echo "result @Kali current ${CUR_BUILD_NUM}"
-                exit 0
+                # Not a success: the screen takes one as the shell about to restart.
+                echo "Already at ${CUR_VERSION}" >&2
+                exit 1
             fi
             echo "Already up to date (${CUR_VERSION}, build ${CUR_BUILD_NUM}). Pass --force to reinstall."
             exit 0

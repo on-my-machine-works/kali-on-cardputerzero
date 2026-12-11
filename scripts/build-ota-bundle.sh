@@ -598,9 +598,16 @@ for leg_pair in \
         rm -f "$div_p"
     fi
 done
+# Rendering the return card takes ~7 s on the device: only when the script changed or the card is gone.
 if [[ -d /usr/share/APPLaunch && -f /usr/share/czctl/ota-tools/configure-kali-launcher.py ]]; then
-    python3 /usr/share/czctl/ota-tools/configure-kali-launcher.py / >/dev/null 2>&1 || true
-    id kali >/dev/null 2>&1 && chown -R kali:kali /home/kali/.config 2>/dev/null || true
+    _lsha="$(sha256sum /usr/share/czctl/ota-tools/configure-kali-launcher.py | awk '{print $1}')"
+    if [[ ! -f /usr/share/APPLaunch/applications/kali-czctl.desktop ]] || \
+       [[ "$_lsha" != "$(cat /var/lib/cz-ota/launcher.sha256 2>/dev/null || true)" ]]; then
+        python3 /usr/share/czctl/ota-tools/configure-kali-launcher.py / >/dev/null 2>&1 || true
+        id kali >/dev/null 2>&1 && chown -R kali:kali /home/kali/.config 2>/dev/null || true
+        install -d -m 755 /var/lib/cz-ota
+        echo "$_lsha" > /var/lib/cz-ota/launcher.sha256
+    fi
 fi
 
 install -d -m 755 /etc/systemd/system/sysinit.target.wants /etc/systemd/system/graphical.target.wants /etc/systemd/system/multi-user.target.wants
@@ -653,10 +660,13 @@ fi
 udevadm control --reload-rules 2>/dev/null || true
 udevadm trigger --subsystem-match=backlight --subsystem-match=leds --subsystem-match=misc 2>/dev/null || true
 systemctl daemon-reload 2>/dev/null || true
-[[ -f /lib/systemd/system/seatd.service || -f /usr/lib/systemd/system/seatd.service ]] && \
-    systemctl enable --now seatd.service >/dev/null 2>&1 || true
-[[ -f /lib/systemd/system/earlyoom.service || -f /usr/lib/systemd/system/earlyoom.service ]] && \
-    systemctl enable --now earlyoom.service >/dev/null 2>&1 || true
+# "enable --now" reloads systemd (~1 s each) even when the unit is already on.
+for _unit in seatd earlyoom; do
+    [[ -f /lib/systemd/system/$_unit.service || -f /usr/lib/systemd/system/$_unit.service ]] || continue
+    if ! systemctl is-enabled --quiet "$_unit.service" 2>/dev/null || ! systemctl is-active --quiet "$_unit.service" 2>/dev/null; then
+        systemctl enable --now "$_unit.service" >/dev/null 2>&1 || true
+    fi
+done
 [[ -x /usr/bin/gen-kali-wallpaper.py ]] && \
     /usr/bin/gen-kali-wallpaper.py >/dev/null 2>&1 || true
 [[ -x /usr/bin/cz-ui-mode ]] && /usr/bin/cz-ui-mode sanitize >/dev/null 2>&1 || true
@@ -770,8 +780,9 @@ install -m 644 "$REPO_ROOT/overlays/etc/umtprd/umtprd.conf" "$PAYLOAD/etc/umtprd
 install -m 644 "$REPO_ROOT/overlays/systemd/czctl.service" "$PAYLOAD/etc/systemd/system/czctl.service"
 install -m 644 "$REPO_ROOT/overlays/systemd/cz-splash.service" "$PAYLOAD/etc/systemd/system/cz-splash.service"
 install -d -m 755 "$PAYLOAD/etc/systemd/system/sysinit.target.wants"
-ln -sfn "../cz-splash.service" "$PAYLOAD/etc/systemd/system/sysinit.target.wants/cz-splash.service"
-ln -sfn "../czctl.service" "$PAYLOAD/etc/systemd/system/sysinit.target.wants/czctl.service"
+# Absolute, as postinstall.sh and cz-ui-mode write them, so an update finds them unchanged.
+ln -sfn "/etc/systemd/system/cz-splash.service" "$PAYLOAD/etc/systemd/system/sysinit.target.wants/cz-splash.service"
+ln -sfn "/etc/systemd/system/czctl.service" "$PAYLOAD/etc/systemd/system/sysinit.target.wants/czctl.service"
 install -m 644 "$REPO_ROOT/overlays/systemd/cz-desktop.service" "$PAYLOAD/etc/systemd/system/cz-desktop.service"
 install -m 644 "$REPO_ROOT/overlays/systemd/cz-desktop-vnc.service" "$PAYLOAD/etc/systemd/system/cz-desktop-vnc.service"
 install -m 644 "$REPO_ROOT/overlays/systemd/cz-desktop-deps.service" "$PAYLOAD/etc/systemd/system/cz-desktop-deps.service"
@@ -859,12 +870,37 @@ while IFS= read -r -d '' elf; do
     fi
 done < <(find "$PAYLOAD" -type f ! -name '*.ko' -print0)
 
-(cd "$PAYLOAD" && find . \( -type f -o -type l \) ! -name 'FILELIST.txt' | sed 's|^\./||' | LC_ALL=C sort) > "$PAYLOAD/FILELIST.txt"
+(cd "$PAYLOAD" && find . \( -type f -o -type l \) ! -name 'FILELIST.txt' ! -name 'FILEHASH.txt' | sed 's|^\./||' | LC_ALL=C sort) > "$PAYLOAD/FILELIST.txt"
 
 echo "[3/4] Compressing OTA payload ($ARCHIVE_NAME) ..."
 mkdir -p "$OUT_DIR"
 chmod -R go-w "$PAYLOAD"
 chmod 0440 "$PAYLOAD/etc/sudoers.d/czctl-helpers"
+
+# FILEHASH.txt: what each FILELIST.txt path holds, so cz-ota can tell from the
+# installed release's copy which files changed without reading the device's own.
+# Tab-separated: "f <mode> <sha256 of contents> <path>" or "l - <sha256 of target> <path>".
+# Written after the chmods above, because the mode is part of what changed.
+python3 - "$PAYLOAD" <<'PY'
+import hashlib, os, stat, sys
+root = sys.argv[1]
+with open(os.path.join(root, "FILELIST.txt"), encoding="utf-8") as f:
+    rels = [l.strip() for l in f if l.strip()]
+with open(os.path.join(root, "FILEHASH.txt"), "w", encoding="utf-8") as out:
+    for rel in rels:
+        p = os.path.join(root, rel)
+        st = os.lstat(p)
+        if stat.S_ISLNK(st.st_mode):
+            digest = hashlib.sha256(os.fsencode(os.readlink(p))).hexdigest()
+            out.write(f"l\t-\t{digest}\t{rel}\n")
+            continue
+        h = hashlib.sha256()
+        with open(p, "rb") as f:
+            for chunk in iter(lambda: f.read(1 << 20), b""):
+                h.update(chunk)
+        out.write(f"f\t{stat.S_IMODE(st.st_mode):04o}\t{h.hexdigest()}\t{rel}\n")
+PY
+chmod 0644 "$PAYLOAD/FILEHASH.txt"
 tar --sort=name --owner=0 --group=0 --numeric-owner -cf - -C "$PAYLOAD" . | xz -6 -T0 > "$OUT_DIR/$ARCHIVE_NAME"
 
 # Security gate: every non-symlink entry in the OTA archive must be 0/0, non-group/world-writable,
@@ -929,7 +965,7 @@ manifest = {
     "size_bytes": int(size_b),
     "sha256": sha256,
     "download_url": url,
-    "notes": notes[:4],
+    "notes": notes[:12],
 }
 with open(out_path, "w", encoding="utf-8") as f:
     json.dump(manifest, f, indent=2)
