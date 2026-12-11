@@ -5,7 +5,9 @@ use crate::deck::{logical_line, Deck, Mode};
 use crate::fonts::{PROFONT_6X11, PROFONT_6X12, PROFONT_7X15};
 use crate::prefs::{calc_geom, Font, Prefs, BOT_BAR_H, LCD_H, LCD_W, TOP_BAR_H};
 use crate::term::{
-    Cell, CmdState, Term, ATTR_BOLD, ATTR_REV, ATTR_ULINE, MARK_OUTPUT, MARK_PROMPT,
+    Cell, CmdState, Term, ATTR_BOLD, ATTR_DIM, ATTR_INVIS, ATTR_ITALIC, ATTR_OVERLINE, ATTR_REV,
+    ATTR_STRIKE, ATTR_ULINE, ATTR_ULINE_CURLY, ATTR_ULINE_DOTTED, ATTR_ULINE_DOUBLE, MARK_OUTPUT,
+    MARK_PROMPT,
 };
 use crate::theme::Theme;
 use crate::uifont::{FONT3X6, UI_FONT5X7};
@@ -90,11 +92,19 @@ impl Canvas {
         if c.attr & ATTR_REV != 0 {
             std::mem::swap(&mut fg, &mut bg);
         }
+        if c.attr & ATTR_DIM != 0 {
+            fg = mix565(fg, bg, 160);
+        }
         if cursor {
             fg = th.cursor_fg();
             bg = th.cursor_bg();
         }
         self.fill_rect(px, py, cw, ch, bg);
+        if c.attr & ATTR_INVIS != 0 {
+            return;
+        }
+        // Italic leans the top half of a bitmap glyph one pixel to the right.
+        let lean = |ry: i32| if c.attr & ATTR_ITALIC != 0 && ry < ch / 2 { 1 } else { 0 };
         let cp = c.ch;
         let glyph_rows: Option<&[u8]> = match (font, cp) {
             (Font::Dense, 0x20..=0x7E) => Some(&FONT3X6[(cp - 0x20) as usize][..]),
@@ -113,9 +123,10 @@ impl Canvas {
         if let Some(rows) = glyph_rows {
             let gw = if font == Font::Dense { 3 } else { cw };
             for (ry, bits) in rows.iter().enumerate() {
+                let dx = lean(ry as i32);
                 for rx in 0..gw {
                     if bits & (1 << (gw - 1 - rx)) != 0 {
-                        self.set(px + rx, py + ry as i32, fg);
+                        self.set(px + rx + dx, py + ry as i32, fg);
                     }
                 }
             }
@@ -191,8 +202,35 @@ impl Canvas {
         } else if cp > 0x7E {
             self.fill_rect(px + cw / 2 - 1, py + ch / 2 - 1, 2, 2, fg);
         }
-        if c.attr & ATTR_ULINE != 0 {
-            self.fill_rect(px, py + ch - 2, cw - 1, 1, fg);
+        self.decorations(px, py, cw, ch, c.attr, fg);
+    }
+
+    /// Underline (single, double, curly, dotted), strike-through and overline.
+    fn decorations(&mut self, px: i32, py: i32, cw: i32, ch: i32, attr: u16, fg: u16) {
+        if attr & ATTR_ULINE != 0 {
+            if attr & ATTR_ULINE_DOUBLE != 0 {
+                self.fill_rect(px, py + ch - 1, cw, 1, fg);
+                self.fill_rect(px, py + ch - 3, cw, 1, fg);
+            } else if attr & ATTR_ULINE_CURLY != 0 {
+                // The wave follows the screen x, so it joins up across cells.
+                for x in px..px + cw {
+                    self.set(x, py + ch - 1 - ((x >> 1) & 1), fg);
+                }
+            } else if attr & ATTR_ULINE_DOTTED != 0 {
+                for x in px..px + cw {
+                    if x & 1 == 0 {
+                        self.set(x, py + ch - 2, fg);
+                    }
+                }
+            } else {
+                self.fill_rect(px, py + ch - 2, cw - 1, 1, fg);
+            }
+        }
+        if attr & ATTR_STRIKE != 0 {
+            self.fill_rect(px, py + ch * 9 / 16, cw, 1, fg);
+        }
+        if attr & ATTR_OVERLINE != 0 {
+            self.fill_rect(px, py, cw, 1, fg);
         }
     }
 
@@ -572,6 +610,19 @@ impl Canvas {
             }
         }
     }
+}
+
+/// The parts `mix565` weighs two colours in.
+pub const MIX_PARTS: u32 = 256; // not-a-panel-dimension
+
+/// `a` mixed into `b`: `wa` of `MIX_PARTS` parts are `a`.
+pub fn mix565(a: u16, b: u16, wa: u32) -> u16 {
+    let ch = |v: u16, shift: u16, mask: u16| ((v >> shift) & mask) as u32;
+    let mix = |shift: u16, mask: u16| {
+        let v = (ch(a, shift, mask) * wa + ch(b, shift, mask) * (MIX_PARTS - wa)) / MIX_PARTS;
+        (v as u16 & mask) << shift
+    };
+    mix(11, 0x1F) | mix(5, 0x3F) | mix(0, 0x1F)
 }
 
 pub fn rgb_of(p: u16) -> (u8, u8, u8) {

@@ -3,8 +3,9 @@
 
 use crate::prefs::{calc_geom, Prefs};
 use crate::term::{
-    trimmed_len, Cell, CmdBlock, CmdState, Term, ATTR_BOLD, ATTR_REV, ATTR_ULINE, CSPEC_DEF_BG,
-    CSPEC_DEF_FG, MAX_COLS, MAX_ROWS, SB_CAP,
+    trimmed_len, Cell, CmdBlock, CmdState, Term, ATTR_BOLD, ATTR_DIM, ATTR_INVIS, ATTR_ITALIC,
+    ATTR_OVERLINE, ATTR_REV, ATTR_STRIKE, ATTR_ULINE, CSPEC_DEF_BG, CSPEC_DEF_FG, MAX_COLS,
+    MAX_ROWS, SB_CAP,
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -187,16 +188,21 @@ fn push_utf8(out: &mut Vec<u8>, cp: u32) {
     out.extend_from_slice(ch.encode_utf8(&mut b).as_bytes());
 }
 
-fn sgr_for(fg: u16, bg: u16, attr: u8) -> String {
+fn sgr_for(fg: u16, bg: u16, attr: u16) -> String {
     let mut s = String::from("\x1b[0");
-    if attr & ATTR_BOLD != 0 {
-        s.push_str(";1");
-    }
-    if attr & ATTR_ULINE != 0 {
-        s.push_str(";4");
-    }
-    if attr & ATTR_REV != 0 {
-        s.push_str(";7");
+    for (bit, code) in [
+        (ATTR_BOLD, ";1"),
+        (ATTR_DIM, ";2"),
+        (ATTR_ITALIC, ";3"),
+        (ATTR_ULINE, ";4"),
+        (ATTR_REV, ";7"),
+        (ATTR_INVIS, ";8"),
+        (ATTR_STRIKE, ";9"),
+        (ATTR_OVERLINE, ";53"),
+    ] {
+        if attr & bit != 0 {
+            s.push_str(code);
+        }
     }
     let rgb = |c: u16| {
         let ch = |v: u16| (v & 0x1F) as u32 * 255 / 31;
@@ -243,7 +249,7 @@ pub fn export_rows(t: &Term, v_start: usize, v_end: usize) -> Option<(Vec<u8>, u
     while v <= v_end {
         let line = logical_line(t, v);
         v = line.next.max(v + 1);
-        let (mut fg, mut bg, mut attr) = (CSPEC_DEF_FG, CSPEC_DEF_BG, 0u8);
+        let (mut fg, mut bg, mut attr) = (CSPEC_DEF_FG, CSPEC_DEF_BG, 0u16);
         for c in &line.cells {
             if c.fg != fg || c.bg != bg || c.attr != attr {
                 fg = c.fg;

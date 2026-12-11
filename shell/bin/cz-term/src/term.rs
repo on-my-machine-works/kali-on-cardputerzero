@@ -22,9 +22,19 @@ pub const fn cspec_rgb(r: u8, g: u8, b: u8) -> u16 {
     0x8000 | ((r as u16 >> 3) << 10) | ((g as u16 >> 3) << 5) | (b as u16 >> 3)
 }
 
-pub const ATTR_BOLD: u8 = 1;
-pub const ATTR_REV: u8 = 2;
-pub const ATTR_ULINE: u8 = 4;
+pub const ATTR_BOLD: u16 = 1 << 0;
+pub const ATTR_REV: u16 = 1 << 1;
+/// Any underline. The style bits below pick double, curly or dotted; none is single.
+pub const ATTR_ULINE: u16 = 1 << 2;
+pub const ATTR_DIM: u16 = 1 << 3;
+pub const ATTR_ITALIC: u16 = 1 << 4;
+pub const ATTR_STRIKE: u16 = 1 << 5;
+pub const ATTR_OVERLINE: u16 = 1 << 6;
+pub const ATTR_INVIS: u16 = 1 << 7;
+pub const ATTR_ULINE_DOUBLE: u16 = 1 << 8;
+pub const ATTR_ULINE_CURLY: u16 = 1 << 9;
+pub const ATTR_ULINE_DOTTED: u16 = 1 << 10;
+const ULINE_ALL: u16 = ATTR_ULINE | ATTR_ULINE_DOUBLE | ATTR_ULINE_CURLY | ATTR_ULINE_DOTTED;
 
 pub const MARK_PROMPT: u8 = 1;
 pub const MARK_INPUT: u8 = 2;
@@ -36,7 +46,7 @@ pub struct Cell {
     pub ch: u32,
     pub fg: u16,
     pub bg: u16,
-    pub attr: u8,
+    pub attr: u16,
 }
 
 impl Cell {
@@ -128,7 +138,7 @@ pub struct Term {
     scroll_bot: usize,
     cur_fg: u16,
     cur_bg: u16,
-    cur_attr: u8,
+    cur_attr: u16,
     pub cursor_vis: bool,
     pub app_cursor: bool,
     autowrap: bool,
@@ -435,16 +445,12 @@ impl Term {
         }
     }
 
-    fn sgr(&mut self, p: &[i32]) {
-        if p.is_empty() {
-            self.cur_fg = CSPEC_DEF_FG;
-            self.cur_bg = CSPEC_DEF_BG;
-            self.cur_attr = 0;
-            return;
-        }
+    fn sgr(&mut self, buf: &[u8]) {
+        let p = sgr_params(buf);
         let mut i = 0;
         while i < p.len() {
-            let v = p[i];
+            let g = &p[i];
+            let v = g[0];
             match v {
                 0 => {
                     self.cur_fg = CSPEC_DEF_FG;
@@ -452,39 +458,56 @@ impl Term {
                     self.cur_attr = 0;
                 }
                 1 => self.cur_attr |= ATTR_BOLD,
-                4 => self.cur_attr |= ATTR_ULINE,
+                2 => self.cur_attr |= ATTR_DIM,
+                3 => self.cur_attr |= ATTR_ITALIC,
+                4 => {
+                    self.cur_attr &= !ULINE_ALL;
+                    self.cur_attr |= match g.get(1).copied().unwrap_or(1) {
+                        0 => 0,
+                        2 => ATTR_ULINE | ATTR_ULINE_DOUBLE,
+                        3 => ATTR_ULINE | ATTR_ULINE_CURLY,
+                        4 | 5 => ATTR_ULINE | ATTR_ULINE_DOTTED,
+                        _ => ATTR_ULINE,
+                    };
+                }
                 7 => self.cur_attr |= ATTR_REV,
-                22 => self.cur_attr &= !ATTR_BOLD,
-                24 => self.cur_attr &= !ATTR_ULINE,
+                8 => self.cur_attr |= ATTR_INVIS,
+                9 => self.cur_attr |= ATTR_STRIKE,
+                21 => self.cur_attr = (self.cur_attr & !ULINE_ALL) | ATTR_ULINE | ATTR_ULINE_DOUBLE,
+                22 => self.cur_attr &= !(ATTR_BOLD | ATTR_DIM),
+                23 => self.cur_attr &= !ATTR_ITALIC,
+                24 => self.cur_attr &= !ULINE_ALL,
                 27 => self.cur_attr &= !ATTR_REV,
+                28 => self.cur_attr &= !ATTR_INVIS,
+                29 => self.cur_attr &= !ATTR_STRIKE,
+                53 => self.cur_attr |= ATTR_OVERLINE,
+                55 => self.cur_attr &= !ATTR_OVERLINE,
                 30..=37 => self.cur_fg = cspec_idx((v - 30) as u8),
                 39 => self.cur_fg = CSPEC_DEF_FG,
                 40..=47 => self.cur_bg = cspec_idx((v - 40) as u8),
                 49 => self.cur_bg = CSPEC_DEF_BG,
                 90..=97 => self.cur_fg = cspec_idx((v - 90 + 8) as u8),
                 100..=107 => self.cur_bg = cspec_idx((v - 100 + 8) as u8),
-                38 | 48 if i + 1 < p.len() => {
-                    let is_fg = v == 38;
-                    let color = if p[i + 1] == 5 && i + 2 < p.len() {
-                        let c = cspec_idx((p[i + 2] & 0xFF) as u8);
-                        i += 2;
-                        Some(c)
-                    } else if p[i + 1] == 2 && i + 4 < p.len() {
-                        let c = cspec_rgb(
-                            (p[i + 2] & 0xFF) as u8,
-                            (p[i + 3] & 0xFF) as u8,
-                            (p[i + 4] & 0xFF) as u8,
-                        );
-                        i += 4;
-                        Some(c)
+                // 58 is the underline colour: parsed so its numbers are skipped, not drawn.
+                38 | 48 | 58 => {
+                    let (color, used) = if g.len() > 1 {
+                        (ext_color(&g[1..], true), 0)
                     } else {
-                        None
+                        let rest: Vec<i32> = p[i + 1..].iter().map(|g| g[0]).collect();
+                        let c = ext_color(&rest, false);
+                        let used = match rest.first() {
+                            Some(5) if rest.len() >= 2 => 2,
+                            Some(2) if rest.len() >= 4 => 4,
+                            _ => 0,
+                        };
+                        (c, used)
                     };
+                    i += used;
                     if let Some(c) = color {
-                        if is_fg {
-                            self.cur_fg = c;
-                        } else {
-                            self.cur_bg = c;
+                        match v {
+                            38 => self.cur_fg = c,
+                            48 => self.cur_bg = c,
+                            _ => {}
                         }
                     }
                 }
@@ -825,7 +848,7 @@ impl Term {
                 self.cy = self.saved_cy.min(rows - 1);
                 self.wrap_pending = false;
             }
-            b'm' => self.sgr(&params),
+            b'm' => self.sgr(buf),
             b'n' => {
                 if params.first() == Some(&6) {
                     let rep = format!("\x1b[{};{}R", self.cy + 1, self.cx + 1);
@@ -1065,6 +1088,59 @@ fn parse_params(s: &[u8]) -> Vec<i32> {
     out
 }
 
+/// SGR parameters: `;` splits parameters and `:` splits one into sub-parameters
+/// (`4:3`, `38:2::r:g:b`). An empty field is 0, and a trailing `;` adds nothing.
+/// Every parameter has at least one number; at most 32 parameters.
+fn sgr_params(s: &[u8]) -> Vec<Vec<i32>> {
+    let mut out: Vec<Vec<i32>> = vec![Vec::new()];
+    let mut cur: Option<i64> = None;
+    for &b in s {
+        match b {
+            b'0'..=b'9' => {
+                cur = Some((cur.unwrap_or(0) * 10 + (b - b'0') as i64).min(i32::MAX as i64));
+            }
+            b':' => {
+                let last = out.last_mut().expect("never empty");
+                last.push(cur.take().unwrap_or(0) as i32);
+            }
+            b';' => {
+                out.last_mut().expect("never empty").push(cur.take().unwrap_or(0) as i32);
+                if out.len() >= 32 {
+                    return out;
+                }
+                out.push(Vec::new());
+            }
+            _ => {}
+        }
+    }
+    let only = out.len() == 1;
+    let last = out.last_mut().expect("never empty");
+    if let Some(v) = cur {
+        last.push(v as i32);
+    } else if !last.is_empty() || only {
+        last.push(0);
+    }
+    if out.len() > 1 && out.last().is_some_and(|g| g.is_empty()) {
+        out.pop();
+    }
+    out
+}
+
+/// The colour after 38, 48 or 58: `5;n` or `2;r;g;b`. With sub-parameters
+/// (`colon`), `2` may carry a colour space id first: `2:id:r:g:b`.
+fn ext_color(p: &[i32], colon: bool) -> Option<u16> {
+    let byte = |v: i32| (v & 0xFF) as u8;
+    match p.first() {
+        Some(5) if p.len() >= 2 => Some(cspec_idx(byte(p[1]))),
+        Some(2) if colon && p.len() >= 5 => {
+            let rgb = &p[p.len() - 3..];
+            Some(cspec_rgb(byte(rgb[0]), byte(rgb[1]), byte(rgb[2])))
+        }
+        Some(2) if p.len() >= 4 => Some(cspec_rgb(byte(p[1]), byte(p[2]), byte(p[3]))),
+        _ => None,
+    }
+}
+
 /// Leading decimal number like C `atoi` (sign allowed, stops at the first non-digit).
 fn atoi(s: &[u8]) -> i32 {
     let mut i = 0;
@@ -1141,6 +1217,23 @@ mod tests {
         assert_eq!(t.grid[0][1].fg, cspec_idx(200));
         assert_eq!(t.grid[0][2].bg, cspec_rgb(255, 0, 0));
         assert_eq!(t.grid[0][3], Cell { ch: 'D' as u32, ..Cell::BLANK });
+    }
+
+    #[test]
+    fn text_styles_and_sub_parameters() {
+        let mut t = Term::new(10, 1);
+        t.feed(b"\x1b[2;3;9;53mA\x1b[22;23;29;55;4:3mB\x1b[4:0;21mC\x1b[24;8mD");
+        assert_eq!(t.grid[0][0].attr, ATTR_DIM | ATTR_ITALIC | ATTR_STRIKE | ATTR_OVERLINE);
+        assert_eq!(t.grid[0][1].attr, ATTR_ULINE | ATTR_ULINE_CURLY);
+        assert_eq!(t.grid[0][2].attr, ATTR_ULINE | ATTR_ULINE_DOUBLE);
+        assert_eq!(t.grid[0][3].attr, ATTR_INVIS);
+        // Colon colours, with and without a colour space id; 58 is skipped whole.
+        t.feed(b"\x1b[0;38:2::1:2:3;48:5:9mE\x1b[38:2:4:5:6;58;5;7;1mF");
+        assert_eq!((t.grid[0][4].fg, t.grid[0][4].bg), (cspec_rgb(1, 2, 3), cspec_idx(9)));
+        assert_eq!((t.grid[0][5].fg, t.grid[0][5].attr), (cspec_rgb(4, 5, 6), ATTR_BOLD));
+        // `4;3` is underline then italic, not a curly underline.
+        t.feed(b"\x1b[0;4;3mG");
+        assert_eq!(t.grid[0][6].attr, ATTR_ULINE | ATTR_ITALIC);
     }
 
     #[test]
