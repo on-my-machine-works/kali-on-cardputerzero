@@ -735,18 +735,21 @@ pub struct Install {
     pub bundle: Option<Installed>,
     /// A custom install's components, in [`PARTS`] order.
     pub parts: Vec<Installed>,
+    /// What has been written to a part since, the latest of each, in [`PARTS`]
+    /// order. The install record itself is never changed.
+    pub updates: Vec<Installed>,
 }
 
 impl Install {
     /// Whether there is a record at all.
     pub fn is_empty(&self) -> bool {
-        self.bundle.is_none() && self.parts.is_empty()
+        self.bundle.is_none() && self.parts.is_empty() && self.updates.is_empty()
     }
 }
 
 /// The components of a custom install, in the order they are shown: the system
 /// first, then what boots it.
-pub const PARTS: [&str; 4] = ["rootfs", "u-boot", "boot-menu", "recovery"];
+pub const PARTS: [&str; 5] = ["rootfs", "u-boot", "boot-menu", "recovery", "mcu-firmware"];
 
 /// A build the installer wrote and the sources it was made from.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -757,6 +760,11 @@ pub struct Installed {
     /// When it was built, as the build server stamps it: `2026-10-10T02:19:12Z`.
     pub built: String,
     pub sources: Vec<Source>,
+    /// An update from the update directory: its channel, version and file's sha256.
+    /// Empty for a build off the build server, which has a number instead.
+    pub channel: String,
+    pub version: String,
+    pub sha256: String,
 }
 
 /// One codebase a build was made from.
@@ -1571,6 +1579,18 @@ fn ufs_data_lun(host: &std::path::Path) -> Option<(String, u64)> {
             Some((e.file_name().to_string_lossy().into_owned(), read_u64(e.path().join("size"))?))
         })
         .max_by_key(|(_, size)| *size)
+}
+
+/// The disk the UFS host serves as data LUN `lun`, e.g. `/dev/sdd` for the recovery
+/// LU. The SCSI device is named `host:channel:target:lun`.
+pub fn ufs_lun_disk(lun: u32) -> Option<String> {
+    let host = fs::canonicalize(ufs_host()?).ok()?;
+    fs::read_dir("/sys/block").ok()?.flatten().find_map(|e| {
+        let dev = fs::canonicalize(e.path().join("device")).ok()?;
+        let name = dev.file_name()?.to_string_lossy().into_owned();
+        (dev.starts_with(&host) && name.rsplit(':').next()? == lun.to_string())
+            .then(|| format!("/dev/{}", e.file_name().to_string_lossy()))
+    })
 }
 
 /// The block name of the mmc device whose `type` is `kind`.

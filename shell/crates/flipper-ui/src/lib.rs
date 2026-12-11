@@ -1,5 +1,6 @@
 //! Shared UI component library for the CardputerZero 320x170 SPI panel (`czctl` & `flipctl-app`).
 
+pub mod anim;
 pub mod app;
 pub mod audio;
 pub mod battery;
@@ -22,6 +23,7 @@ pub mod leds;
 pub mod log;
 pub mod cz_hw;
 pub mod m5;
+pub mod mascot;
 pub mod mm;
 pub mod modem;
 pub mod wifi_qr;

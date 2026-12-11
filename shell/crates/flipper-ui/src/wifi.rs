@@ -1023,8 +1023,8 @@ pub enum DetailAct {
     Password,
     /// Render a scannable `WIFI:...;;` QR code for this saved/connected profile.
     ShareQr,
-    /// A card. Selectable, and pressing it flashes and does nothing: the
-    /// prototype leaves the address editor for later and this is its handle.
+    /// A card. Selectable, and pressing it says Not implemented: the prototype
+    /// leaves the address editor for later and this is its handle.
     Card,
 }
 

@@ -957,8 +957,11 @@ mod detail {
             if self.page != Page::Main {
                 return ["", "", "", "", ""];
             }
-            let info = self.items().get(self.selected).is_some_and(|w| w.has_info());
-            ["", if info { "Info" } else { "" }, "", "Config", ""]
+            let items = self.items();
+            let info = items.get(self.selected).is_some_and(|w| w.has_info());
+            // Nothing to configure while there is no modem, or one restarting.
+            let config = if items.is_empty() { "" } else { "Config" };
+            ["", if info { "Info" } else { "" }, "", config, ""]
         }
 
         /// The open page's rows, for the detail screen.
@@ -5078,12 +5081,15 @@ fn panel(
         }};
     }
 
-    // Flip a toggle row. Debug Mode adds or drops Testing in the main menu, so each
-    // level of the stack is pointed back at the row it had selected.
+    // Flip a toggle row. Debug Mode adds or drops rows above it and in the main menu,
+    // so each level of the stack, the open one included, is pointed back at the row
+    // it had selected.
     macro_rules! toggle {
         ($row:expr) => {{
             match $row.act {
                 demo::Act::DebugMode => {
+                    let top = stack.last_mut().unwrap();
+                    (top.1, top.2) = (selected, scroll);
                     let held: Vec<_> = stack
                         .iter()
                         .map(|(menu, sel, _)| demo::rows(menu).get(*sel as usize).copied())
@@ -5101,6 +5107,7 @@ fn panel(
                             *scroll = (*scroll + moved).max(0);
                         }
                     }
+                    (_, selected, scroll) = *stack.last().unwrap();
                     demo::apply_menu(&screen, stack.last().unwrap().0, &net_now);
                 }
                 _ => {
@@ -8787,9 +8794,12 @@ fn panel(
                     }
                 } else if screen.get_screen() == Screen::Modem {
                     use flipper_ui::modem::{Page, What};
-                    let (what, open) = match live.as_ref() {
-                        Some(detail::Live::Modem(m)) => (m.items().get(m.selected).copied(), true),
-                        _ => (None, false),
+                    let (what, config, open) = match live.as_ref() {
+                        Some(detail::Live::Modem(m)) => {
+                            let items = m.items();
+                            (items.get(m.selected).copied(), !items.is_empty(), true)
+                        }
+                        _ => (None, false, false),
                     };
                     let next = match (key, what) {
                         (FlipperKey::Escape, _) => None,
@@ -8797,7 +8807,8 @@ fn panel(
                         (FlipperKey::View, Some(What::Radio)) => Some(Page::Device),
                         (FlipperKey::Ok, Some(What::Signal)) => Some(Page::Signal),
                         (FlipperKey::Ok, Some(What::Network)) => Some(Page::Network),
-                        (FlipperKey::Edit, _) => Some(Page::Config),
+                        // Only with a modem on screen, as buttons() shows it.
+                        (FlipperKey::Edit, _) if config => Some(Page::Config),
                         // The radio switch: the M.2 slot's rfkill line, where there is
                         // one. The screen follows from sysfs on the redraw.
                         (FlipperKey::Ok, Some(What::Radio)) => {

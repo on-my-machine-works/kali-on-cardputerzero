@@ -59,7 +59,7 @@
   "flipctl": {
     "repo": "flipperdevices/flipctl-slint",
     "branch": "dev",
-    "commit": "b069ab15d8268dc5363061997f3e5ffa99dfa45e",
+    "commit": "288e976f1ade212418a92dcda1d63edd7781f81c",
     "synced_prefixes": [
       "crates/flipper-tokens/",
       "crates/flipper-ui/",
@@ -86,7 +86,15 @@
       "crates/flipper-ui/tests/wifi.rs",
       "crates/flipper-ui/tests/portrait_ui.rs",
       "crates/flipper-ui/tests/portrait_row.slint",
-      "crates/flipper-ui/tests/golden/"
+      "crates/flipper-ui/tests/golden/",
+      "crates/flipper-ui/src/charging/",
+      "crates/flipper-ui/src/component.rs",
+      "crates/flipper-ui/src/profile_update.rs",
+      "crates/flipper-ui/src/usb_pd.rs",
+      "crates/flipper-ui/tests/boot.rs",
+      "crates/flipper-ui/tests/render.rs",
+      "crates/flipper-ui/tests/support/",
+      "crates/flipper-ui/assets/icons/sdcard.png"
     ]
   },
   "apps": [
