@@ -233,12 +233,12 @@ impl App {
         let ui = AppWindow::new()?;
         let panel = cz_kit::attach_panel!(&ui, PanelStatus, FlipperTheme);
         ui.global::<DeckChrome>().set_app_title(TITLE.into());
-        let ifaces: Vec<String> = cz_kit::system::interfaces().into_iter().filter(|i| i != "lo").collect();
+        let ifaces = cz_kit::system::wired_first(cz_kit::system::interfaces());
         let iface = std::env::var("CZ_PKTLENS_IFACE")
             .ok()
             .or_else(|| cz_kit::system::default_route().map(|(i, _)| i))
             .or_else(|| ifaces.first().cloned())
-            .unwrap_or_else(|| "eth0".into());
+            .unwrap_or_else(|| cz_kit::system::LAN.into());
         let local: Vec<String> = cz_kit::system::ipv4_addrs().into_iter().map(|a| a.addr.to_string()).collect();
         let model = Model::new(iface, ifaces, local, cz_kit::system::remote_viewers().any());
         INNER.with(|c| {

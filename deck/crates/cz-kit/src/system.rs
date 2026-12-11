@@ -193,6 +193,25 @@ pub fn interfaces() -> Vec<String> {
     v
 }
 
+/// The built-in Ethernet port. The image names it with
+/// `/etc/systemd/network/10-cz-lan0.link`, so a USB adapter plugged in at boot
+/// cannot take its name.
+pub const LAN: &str = "lan0";
+
+/// `names` in the order a wired tool offers them: the built-in port, other wired
+/// ports (`eth*`, `en*`), the USB gadget, Wi-Fi, then the rest. The sort is
+/// stable, so each group keeps its own order.
+pub fn wired_first(mut names: Vec<String>) -> Vec<String> {
+    names.sort_by_key(|n| match n.as_str() {
+        LAN => 0,
+        n if n.starts_with("lan") || n.starts_with("eth") || n.starts_with("en") => 1,
+        n if n.starts_with("usb") => 2,
+        n if n.starts_with("wl") => 3,
+        _ => 4,
+    });
+    names
+}
+
 fn sys_net() -> PathBuf {
     std::env::var_os("CZ_SYS_NET").map(PathBuf::from).unwrap_or_else(|| PathBuf::from("/sys/class/net"))
 }
@@ -333,6 +352,14 @@ mod tests {
         assert_eq!(rfc3339(1_796_311_800), "2026-12-03T15:30:00Z");
         assert_eq!(stamp(1_796_311_800), "20261203-153000");
         assert_eq!(rfc3339(951_782_400), "2000-02-29T00:00:00Z");
+    }
+
+    #[test]
+    fn wired_ports_come_first() {
+        let names = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        let got = wired_first(names(&["eth0", "lan0", "ppp0", "usb0", "wlan0", "enx001122334455"]));
+        assert_eq!(got, names(&["lan0", "eth0", "enx001122334455", "usb0", "wlan0", "ppp0"]));
+        assert_eq!(wired_first(names(&["wlan0", "usb0"])), names(&["usb0", "wlan0"]));
     }
 
     #[test]

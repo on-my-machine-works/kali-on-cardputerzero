@@ -15,7 +15,7 @@ fn every_lens_renders_inside_chrome() {
     std::env::set_var("CZ_HUB_PATH", dir.join("cz-targets.json"));
     std::env::set_var("CZ_CAPTURES_DIR", dir.join("captures"));
     std::env::set_var("CZ_PKTLENS_DIR", dir.join("ring"));
-    std::env::set_var("CZ_PKTLENS_IFACE", "eth0");
+    std::env::set_var("CZ_PKTLENS_IFACE", "lan0");
     std::env::set_var("CZ_REMOTE", "on");
     assert!(cz_runner::fixture_mode());
 

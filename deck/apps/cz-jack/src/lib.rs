@@ -275,13 +275,8 @@ impl App {
         let panel = cz_kit::attach_panel!(&ui, PanelStatus, FlipperTheme);
         ui.global::<DeckChrome>().set_app_title(TITLE.into());
         let present = cz_kit::system::interfaces();
-        let mut ifaces: Vec<String> = ["eth0", "usb0", "wlan0"].iter().filter(|i| present.iter().any(|p| p == *i)).map(|s| s.to_string()).collect();
-        for p in &present {
-            if p != "lo" && !ifaces.contains(p) {
-                ifaces.push(p.clone());
-            }
-        }
-        let iface = std::env::var("CZ_JACK_IFACE").ok().or_else(|| ifaces.first().cloned()).unwrap_or_else(|| "eth0".into());
+        let ifaces = cz_kit::system::wired_first(present);
+        let iface = std::env::var("CZ_JACK_IFACE").ok().or_else(|| ifaces.first().cloned()).unwrap_or_else(|| cz_kit::system::LAN.into());
         let model = Model::new(iface, ifaces, cz_kit::system::stealth_active(), cz_hub::time::now_unix());
         INNER.with(|c| {
             *c.borrow_mut() = Some(Inner {

@@ -15,7 +15,7 @@ fn every_view_renders_inside_chrome() {
     std::env::set_var("CZ_HUB_PATH", dir.join("cz-targets.json"));
     std::env::set_var("CZ_CAPTURES_DIR", dir.join("captures"));
     std::env::set_var("CZ_JACK_DIR", dir.join("snip"));
-    std::env::set_var("CZ_JACK_IFACE", "eth0");
+    std::env::set_var("CZ_JACK_IFACE", "lan0");
     std::env::set_var("CZ_STEALTH", "off");
     assert!(cz_runner::fixture_mode());
 
@@ -54,7 +54,7 @@ fn every_view_renders_inside_chrome() {
     save("lease");
 
     shot::press(w, DeckKey::Soft(4));
-    assert!(app.inspect(|m| m.toast.starts_with("Saved jack_eth0_")).unwrap());
+    assert!(app.inspect(|m| m.toast.starts_with("Saved jack_lan0_")).unwrap());
     assert_eq!(std::fs::read_dir(dir.join("captures/jack")).unwrap().count(), 1);
 
     shot::press(w, DeckKey::Esc);

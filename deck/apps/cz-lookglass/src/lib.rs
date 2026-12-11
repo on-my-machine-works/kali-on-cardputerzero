@@ -249,7 +249,7 @@ impl App {
     pub fn new() -> Result<Self, slint::PlatformError> {
         let ui = AppWindow::new()?;
         let panel = cz_kit::attach_panel!(&ui, PanelStatus, FlipperTheme);
-        let iface = cz_kit::system::default_route().map(|(i, _)| i).unwrap_or_else(|| "eth0".into());
+        let iface = cz_kit::system::default_route().map(|(i, _)| i).unwrap_or_else(|| cz_kit::system::LAN.into());
         let ip = cz_kit::system::iface_ipv4(&iface).map(|a| a.addr.to_string());
         let chrome = ui.global::<DeckChrome>();
         chrome.set_app_title(TITLE.into());
@@ -348,7 +348,7 @@ impl App {
         with(|i| {
             let stealth = cz_kit::system::stealth_active();
             i.model.now_unix = cz_hub::time::now_unix();
-            let iface = cz_kit::system::default_route().map(|(n, _)| n).unwrap_or_else(|| "eth0".into());
+            let iface = cz_kit::system::default_route().map(|(n, _)| n).unwrap_or_else(|| cz_kit::system::LAN.into());
             let ip = cz_kit::system::iface_ipv4(&iface).map(|a| a.addr.to_string());
             let label = cz_kit::model::iface_label(&iface, ip.as_deref());
             if let Some(ui) = i.ui.upgrade() {
