@@ -1,10 +1,13 @@
 # GitHub Pages builds the site from this branch's root: README.md is the home page
-# and every other Markdown file is a page. The repository's description is the
-# site's default description. The defaults below give each docs page a description
-# of its own for search results, and every page a photo for link previews, without
-# front matter in the Markdown files (GitHub shows front matter as a table).
+# and every other Markdown file is a page. The defaults below give each docs page a
+# description of its own for search results, and every page a photo for link
+# previews, without front matter in the Markdown files (GitHub shows front matter
+# as a table).
 
 title: Kali Cyberdeck for CardputerZero
+# The home page's description, as search results show it. It names the device the way
+# people often search for it too, with a space.
+description: Pocket Kali Linux cyberdeck for the M5Stack CardputerZero (Cardputer Zero). Installs from Stock OS with no PC. BadUSB, Stealth Mode, Flipper Zero emulation.
 
 plugins:
   - jekyll-sitemap
