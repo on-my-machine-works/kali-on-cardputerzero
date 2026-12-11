@@ -15,6 +15,8 @@ pub mod lock;
 pub mod menus;
 #[cfg(feature = "slint")]
 pub mod soft_keys;
+#[cfg(feature = "wayland")]
+pub mod vkb;
 #[cfg(feature = "slint")]
 pub mod wifi_qr_ui;
 

@@ -2553,7 +2553,7 @@ struct WlApp {
     /// Whether the app's `256x144` surface was showing upstream's virtual keyboard last turn.
     vkb_prev: bool,
     /// Shadow state machine translating physical 46-key typing into upstream virtual-keyboard steps.
-    vkb_state: flipper_ui::keyboard::UpstreamVkb,
+    vkb_state: cz::vkb::UpstreamVkb,
     /// Whether Back goes to the app, which asks for the background itself.
     takes_back: bool,
 }
@@ -2774,7 +2774,7 @@ fn start_hosted(
                 raw_keyboard: entry.raw_keyboard,
                 rotate: entry.rotate,
                 vkb_prev: false,
-                vkb_state: flipper_ui::keyboard::UpstreamVkb::new(),
+                vkb_state: cz::vkb::UpstreamVkb::new(),
                 takes_back: entry.takes_back(via),
             });
             Some(entry.name.clone())
