@@ -9001,18 +9001,14 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
                         });
                     }
                 } else if screen.get_screen() == Screen::Idle {
-                    // Idle softkeys aligned to physical keys 4..8 (pure Flipper style + standard font):
-                    //   [0 / KEY_4 / Escape] Native Flipper Wi-Fi
-                    //   [1 / KEY_5 / View  ] Main Menu
-                    //   [2 / KEY_6 / Power ] Terminal (Flipper 45x14 standard font)
-                    //   [3 / KEY_7 / Edit  ] Native Flipper System Monitor
-                    //   [4 / KEY_8 / Run   ] Kali Arsenal Menu
-                    match key {
-                        FlipperKey::View => {
+                    // The idle soft keys: see cz::idle for which key opens what.
+                    use cz::idle::Act;
+                    match cz::idle::act(key) {
+                        Some(Act::Menu) => {
                             screen.set_screen(Screen::Menu);
                             eprintln!("screen         menu");
                         }
-                        FlipperKey::Escape => {
+                        Some(Act::Wifi) => {
                             wifi_live = Some(wifi::Live::open());
                             wifi_selected = 0;
                             wifi_modal = wifi::Modal::None;
@@ -9021,12 +9017,8 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
                             screen.set_breadcrumb("> Wi-Fi".into());
                             screen.set_screen(Screen::Wifi);
                         }
-                        FlipperKey::Power => {
-                            let term_bin = if std::path::Path::new("/usr/bin/cz-term").exists() {
-                                "/usr/bin/cz-term"
-                            } else {
-                                "/usr/bin/cz-flipper-term"
-                            };
+                        Some(Act::Terminal) => {
+                            let term_bin = cz::idle::terminal(|p| std::path::Path::new(p).exists());
                             let res = run_fb_app(
                                 "Terminal",
                                 term_bin,
@@ -9054,7 +9046,7 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
                             cz.backlight.wake(Instant::now());
                             window.request_redraw();
                         }
-                        FlipperKey::Edit => {
+                        Some(Act::SysMon) => {
                             apps = flipper_ui::bundle::discover_all(&flipper_ui::bundle::roots());
                             apps_dirty = true;
                             if let Some(at) = demo::find_host_app(&apps, "sysmon") {
@@ -9068,7 +9060,7 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
                                 screen.set_screen(Screen::Detail);
                             }
                         }
-                        FlipperKey::Run => {
+                        Some(Act::Kali) => {
                             stack.clear();
                             stack.push((&demo::MAIN, 0, 0));
                             stack.push((&demo::KALI, 0, 0));
@@ -9078,7 +9070,7 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
                             demo::apply_menu(&screen, &demo::KALI, &net_now);
                             screen.set_screen(Screen::Menu);
                         }
-                        _ => {}
+                        None => {}
                     }
                 } else if (key == FlipperKey::Ok || key == FlipperKey::Run)
                     && screen.get_screen() == Screen::Menu

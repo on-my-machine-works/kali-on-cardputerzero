@@ -22,7 +22,7 @@ pub fn build() -> Root {
     );
     apply_menu(&screen, &MAIN, &flipper_ui::net::Net::default());
     screen.set_real_frame(true);
-    screen.set_idle_buttons(labels(&IDLE_LABELS));
+    screen.set_idle_buttons(labels(&super::idle::labels()));
     screen.set_menu_buttons(labels(&SOFT_LABELS));
     screen
 }
@@ -162,8 +162,6 @@ pub fn apply_menu(screen: &Root, menu: &'static Menu, net: &flipper_ui::net::Net
 
 /// Idle dashboard softkeys aligned 1:1 over physical keys `4`, `5`, `6`, `7`, `8`:
 ///   [4] Wi-Fi  [5] Menu  [6] Term (Flipper 45x14)  [7] SysMon  [8] Kali Arsenal
-pub const IDLE_LABELS: [&str; 5] = ["WiFi", "Menu", "Term", "SysMon", "Kali"];
-
 /// The app a [`Act::HostApp`] row names, among those found: by its key, a key
 /// that ends in `-name` (the app sits in a folder), or its bundle's file name.
 pub fn find_host_app(apps: &[flipper_ui::app::AppEntry], name: &str) -> Option<usize> {
