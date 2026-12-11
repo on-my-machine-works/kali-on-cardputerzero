@@ -99,7 +99,7 @@ pub fn rows(s: &Snap) -> Vec<DetailRow> {
     let mut out = Vec::new();
     let Some(mode) = st.active() else {
         let starting = st.starting().map(|m| format!("Starting {}", m.label()));
-        out.push(row("Mode", starting.as_deref().unwrap_or("Off")));
+        out.push(row("Mode", starting.as_deref().unwrap_or("OFF")));
         if let Some(why) = st.reason_long() {
             out.push(divider());
             out.extend(wrapped(&why));
@@ -279,7 +279,7 @@ mod tests {
     fn off_page_says_why_sharing_stopped() {
         let s = snap("MODE=off\nIFACE=lan0\nREASON=no-cable\n", None);
         let rows = rows(&s);
-        assert_eq!(rows[0].value.as_str(), "Off");
+        assert_eq!(rows[0].value.as_str(), "OFF");
         let text: Vec<String> = rows.iter().map(|r| r.label.to_string()).collect();
         assert!(text.join(" ").contains("No cable on lan0."), "{text:?}");
     }

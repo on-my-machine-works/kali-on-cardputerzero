@@ -16,7 +16,7 @@ The CardputerZero can share one network link over another. It works as a pocket 
 3. Open `Sharing info`. It shows the hotspot name and password, the upstream link, and the devices that are connected.
 4. On the hotspot, press `QR` in `Sharing info`. Scan the code with a phone camera to join the hotspot.
 
-To stop sharing, set `Net Sharing` to `Off`.
+To stop sharing, set `Net Sharing` to `OFF`.
 
 From a terminal:
 
@@ -56,10 +56,10 @@ The `Net Sharing` row shows why sharing stopped, and `Sharing info` gives the fu
 
 | The row shows | Cause | Do this |
 | :--- | :--- | :--- |
-| `Off (No Cable)` | `To LAN` needs a cable in `lan0`. | Connect the wired device, then select `To LAN` again. |
-| `Off (DHCP Found)` | `lan0` is on a network with its own router or DHCP server. | Use that network directly, or connect only the device that you share with. |
-| `Off (Wi-Fi Off)` | Airplane mode is on. | Turn off `Airplane mode`, then select `Hotspot` again. |
-| `Off (Unplugged)` | The cable was disconnected while `To LAN` was on. | Connect the cable, then select `To LAN` again. |
-| `Off (Stopped)` | NetworkManager stopped the shared link. | Select the mode again. If it stops again, read `journalctl -u NetworkManager -b`. |
-| `Off (Failed)` | NetworkManager could not start the shared link. | Read `journalctl -u NetworkManager -b`. |
+| `OFF (No Cable)` | `To LAN` needs a cable in `lan0`. | Connect the wired device, then select `To LAN` again. |
+| `OFF (DHCP Found)` | `lan0` is on a network with its own router or DHCP server. | Use that network directly, or connect only the device that you share with. |
+| `OFF (Wi-Fi OFF)` | Airplane mode is on. | Turn off `Airplane mode`, then select `Hotspot` again. |
+| `OFF (Unplugged)` | The cable was disconnected while `To LAN` was on. | Connect the cable, then select `To LAN` again. |
+| `OFF (Stopped)` | NetworkManager stopped the shared link. | Select the mode again. If it stops again, read `journalctl -u NetworkManager -b`. |
+| `OFF (Failed)` | NetworkManager could not start the shared link. | Read `journalctl -u NetworkManager -b`. |
 | `Upstream: None yet` in `Sharing info` | The device has no link to share. | For `Hotspot`, connect Ethernet, USB-C, or a modem. For `To LAN`, connect to Wi-Fi. |

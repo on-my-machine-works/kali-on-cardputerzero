@@ -855,11 +855,11 @@ pub mod cz {
 
     pub fn web_kvm_status() -> String {
         match web_kvm_mode() {
-            WebKvmMode::Off => "< Off >".into(),
+            WebKvmMode::Off => "< OFF >".into(),
             WebKvmMode::Usb => format!("< USB: {} >", web_kvm_pin()),
             WebKvmMode::Lan => {
                 if stealth_enabled() {
-                    "< Off (Stealth) >".into()
+                    "< OFF (Stealth) >".into()
                 } else {
                     format!("< LAN: {} >", web_kvm_pin())
                 }
@@ -892,7 +892,7 @@ pub mod cz {
 
         pub fn label(self) -> &'static str {
             match self {
-                Self::Off => "Off",
+                Self::Off => "OFF",
                 Self::Hotspot => "Hotspot",
                 Self::Lan => "To LAN",
             }
@@ -957,7 +957,7 @@ pub mod cz {
                 "no-cable" => "No Cable",
                 "dhcp-found" => "DHCP Found",
                 "unplugged" => "Unplugged",
-                "wifi-off" => "Wi-Fi Off",
+                "wifi-off" => "Wi-Fi OFF",
                 "no-iface" => "No Port",
                 "failed" => "Failed",
                 "stopped" => "Stopped",
@@ -1019,14 +1019,14 @@ pub mod cz {
 
     pub(crate) fn share_label(pending: Option<ShareMode>, st: &ShareState) -> String {
         match pending.or(st.starting()) {
-            Some(ShareMode::Off) => return "< Off >".into(),
+            Some(ShareMode::Off) => return "< OFF >".into(),
             Some(mode) => return format!("< {}... >", mode.label()),
             None => {}
         }
         match (st.active(), st.reason_short()) {
             (Some(mode), _) => format!("< {} >", mode.label()),
-            (None, Some(why)) => format!("< Off ({why}) >"),
-            (None, None) => "< Off >".into(),
+            (None, Some(why)) => format!("< OFF ({why}) >"),
+            (None, None) => "< OFF >".into(),
         }
     }
 
@@ -1146,7 +1146,7 @@ mod tests {
 
         let refused = ShareState::parse("MODE=off\nIFACE=lan0\nREASON=dhcp-found\n");
         assert_eq!(refused.active(), None);
-        assert_eq!(share_label(None, &refused), "< Off (DHCP Found) >");
+        assert_eq!(share_label(None, &refused), "< OFF (DHCP Found) >");
         assert!(refused.reason_long().unwrap().starts_with("lan0 is on a network"));
 
         let starting = ShareState::parse("MODE=starting-lan\nIFACE=lan0\n");
@@ -1154,8 +1154,8 @@ mod tests {
         assert_eq!(share_label(None, &starting), "< To LAN... >");
 
         assert_eq!(share_label(Some(ShareMode::Hotspot), &refused), "< Hotspot... >");
-        assert_eq!(share_label(Some(ShareMode::Off), &up), "< Off >");
-        assert_eq!(share_label(None, &ShareState::default()), "< Off >");
+        assert_eq!(share_label(Some(ShareMode::Off), &up), "< OFF >");
+        assert_eq!(share_label(None, &ShareState::default()), "< OFF >");
         assert_eq!(ShareState::parse("MODE=off\nREASON=new-word\n").reason_short(), None);
         assert_eq!(ShareState::parse("MODE=bogus\n").active(), None);
     }
