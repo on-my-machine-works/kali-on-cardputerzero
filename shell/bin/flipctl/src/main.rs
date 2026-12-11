@@ -9115,24 +9115,6 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
                                     flipper_ui::leds::cz::KBD_PICKER
                                 }
                             };
-                            if row.label == "GPS (LoRa Cap)"
-                                && !flipper_ui::leds::cz::cap_uart_live()
-                            {
-                                dialog = Some(Dialog {
-                                    lines: vec![
-                                        if flipper_ui::leds::cz::cap_uart_configured() {
-                                            "14P Cap UART awaits reboot".into()
-                                        } else {
-                                            "14P Cap UART (/dev/ttyS0) is OFF".into()
-                                        },
-                                        "Enable 14P Cap UART & reboot?".into(),
-                                    ],
-                                    left: "Back",
-                                    right: "Reboot",
-                                    act: DialogAct::EnableCapUartAndReboot,
-                                });
-                                continue;
-                            }
                             let res = run_fb_app(
                                 row.label,
                                 prog,
