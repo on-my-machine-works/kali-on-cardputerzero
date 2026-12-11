@@ -277,18 +277,20 @@ pub struct Spawn {
     pub stdin_fd: Option<RawFd>,
 }
 
-pub fn winsize(cols: usize, rows: usize) -> libc::winsize {
+/// The grid size, in cells and in pixels (`cell` is the cell's width and height), so
+/// programs can size images to it.
+pub fn winsize(cols: usize, rows: usize, cell: (usize, usize)) -> libc::winsize {
     libc::winsize {
         ws_row: rows as u16,
         ws_col: cols as u16,
-        ws_xpixel: LCD_W as u16,
-        ws_ypixel: LCD_H as u16,
+        ws_xpixel: (cols * cell.0) as u16,
+        ws_ypixel: (rows * cell.1) as u16,
     }
 }
 
 impl Pty {
-    pub fn spawn(cols: usize, rows: usize, s: &Spawn) -> Option<Pty> {
-        let ws = winsize(cols, rows);
+    pub fn spawn(cols: usize, rows: usize, cell: (usize, usize), s: &Spawn) -> Option<Pty> {
+        let ws = winsize(cols, rows, cell);
         let mut master: libc::c_int = -1;
         let programs: Vec<(&CString, Vec<*const libc::c_char>)> = s
             .programs
@@ -348,8 +350,8 @@ impl Pty {
         Some(Pty { master, pid })
     }
 
-    pub fn resize(&self, cols: usize, rows: usize) {
-        let ws = winsize(cols, rows);
+    pub fn resize(&self, cols: usize, rows: usize, cell: (usize, usize)) {
+        let ws = winsize(cols, rows, cell);
         // SAFETY: TIOCSWINSZ reads the winsize struct; kill only sends a signal.
         unsafe {
             libc::ioctl(self.master.as_raw_fd(), libc::TIOCSWINSZ, &ws);

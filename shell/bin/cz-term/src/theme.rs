@@ -1,7 +1,7 @@
 //! Colour themes: Kali Dark, OG Flipper and Flipper Mono. Colours are RGB565, the
 //! LCD's own format.
 
-use crate::term::{CSPEC_DEF_BG, CSPEC_DEF_FG};
+use crate::term::{cspec_idx, Colors, CSPEC_DEF_BG, CSPEC_DEF_FG};
 
 pub const fn rgb565(r: u8, g: u8, b: u8) -> u16 {
     ((r as u16 >> 3) << 11) | ((g as u16 >> 2) << 5) | (b as u16 >> 3)
@@ -148,6 +148,20 @@ impl Theme {
                     rgb565(0, 0, 0)
                 }
             }
+        }
+    }
+
+    /// The colours programs can ask for (OSC 4/10/11/12).
+    pub fn colors(self) -> Colors {
+        let rgb = |c: u16| {
+            let (r, g, b) = crate::render::rgb_of(c);
+            [r, g, b]
+        };
+        Colors {
+            fg: rgb(self.fg()),
+            bg: rgb(self.bg()),
+            cursor: rgb(self.cursor_bg()),
+            ansi: std::array::from_fn(|i| rgb(self.resolve(cspec_idx(i as u8), false, false))),
         }
     }
 

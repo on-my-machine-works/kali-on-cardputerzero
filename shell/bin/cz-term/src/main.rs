@@ -42,7 +42,9 @@ extern "C" fn on_child(_: libc::c_int) {
     CHILD_EXITED.store(true, Ordering::SeqCst);
 }
 
-const VERSION: &str = "cz-term 3.0 (CardputerZero OSC 133 + DECK + ov, Rust)";
+/// The version number in XTVERSION replies.
+pub const VERSION_NUM: &str = "3.1";
+const VERSION: &str = "cz-term 3.1 (CardputerZero OSC 133 + DECK + ov, Rust)";
 const USAGE: &str = "Usage: cz-term [--std|--large|--11|--80] [--hud|--bars|--full] [--keep-cwd] [-- CMD ARGS...]\n\
 CardputerZero shortcuts: Fn+H (?HLP), Ctrl/Opt+F4..F8 (<CMD/->OV/Font/DECK/?HLP), Ctrl/Opt+F2 (Bars), Ctrl/Opt+F10 or Hold ESC (Exit)";
 
@@ -123,6 +125,8 @@ usb0   UP  10.55.0.1/24  (OTG Net+HID)\r\n\
 fn dump_demo(path: &str, prefs: &Prefs, th: Theme) -> i32 {
     let g = prefs.live_geom(false);
     let mut t = Term::new(g.cols, g.rows);
+    t.cell = (g.cw, g.ch);
+    *t.colors = th.colors();
     // CZ_DUMP_INPUT=file feeds that file instead of the demo text.
     match std::env::var_os("CZ_DUMP_INPUT") {
         Some(p) => t.feed(&std::fs::read(p).unwrap_or_default()),
@@ -159,6 +163,8 @@ struct App {
     prefs: Prefs,
     deck: Deck,
     sys_theme: Theme,
+    /// The theme `term.colors` was last filled from.
+    colors_of: Option<Theme>,
     pty: Pty,
     ov: Option<Overlay>,
     inputs: Vec<InputDev>,
@@ -176,6 +182,15 @@ impl App {
         theme::from_pref(self.prefs.theme_pref, self.sys_theme)
     }
 
+    /// Keeps the colours programs can query in step with the theme.
+    fn sync_colors(&mut self) {
+        let th = self.theme();
+        if self.colors_of != Some(th) {
+            self.colors_of = Some(th);
+            *self.term.colors = th.colors();
+        }
+    }
+
     fn flush_replies(&mut self) {
         if !self.term.replies.is_empty() {
             self.pty.write(&self.term.replies);
@@ -188,24 +203,31 @@ impl App {
         let mut buf = Vec::new();
         let r = self.pty.read_all(&mut buf);
         if !buf.is_empty() {
+            self.sync_colors();
             self.term.feed(&buf);
             self.flush_replies();
         }
         r.map(|n| n > 0)
     }
 
+    /// Resizes the grid to the layout. A new font with the same grid size still
+    /// changes the pixel size, which programs that draw images need to hear about.
     fn sync_live_geom(&mut self) {
         let g = self.prefs.live_geom(self.term.in_alt);
-        if self.term.resize(g.cols, g.rows) {
-            self.pty.resize(self.term.cols, self.term.rows);
+        let cell_changed = self.term.cell != (g.cw, g.ch);
+        self.term.cell = (g.cw, g.ch);
+        if self.term.resize(g.cols, g.rows) || cell_changed {
+            self.pty.resize(self.term.cols, self.term.rows, self.term.cell);
         }
     }
 
     fn resize_overlay(&mut self) {
         let g = calc_geom(self.prefs.font, false, false);
         if let Some(ov) = &mut self.ov {
-            if ov.term.resize(g.cols, g.rows) {
-                ov.pty.resize(ov.term.cols, ov.term.rows);
+            let cell_changed = ov.term.cell != (g.cw, g.ch);
+            ov.term.cell = (g.cw, g.ch);
+            if ov.term.resize(g.cols, g.rows) || cell_changed {
+                ov.pty.resize(ov.term.cols, ov.term.rows, ov.term.cell);
             }
         }
     }
@@ -253,8 +275,10 @@ impl App {
             chdir: None,
             stdin_fd: Some(fd.as_raw_fd()),
         };
-        if let Some(pty) = Pty::spawn(g.cols, g.rows, &spawn) {
-            self.ov = Some(Overlay { pty, term: Term::new(g.cols, g.rows) });
+        if let Some(pty) = Pty::spawn(g.cols, g.rows, (g.cw, g.ch), &spawn) {
+            let mut term = Term::new(g.cols, g.rows);
+            term.cell = (g.cw, g.ch);
+            self.ov = Some(Overlay { pty, term });
         }
         drop(fd);
         true
@@ -704,13 +728,16 @@ fn run(args: Args, prefs: Prefs, sys_theme: Theme) -> i32 {
         Some(prefs::user_home().map_or_else(|| cstr("/"), |h| cstr(h.as_os_str().as_bytes())))
     };
     let spawn = Spawn { programs, env: child_env(), unset: child_unset(), chdir, stdin_fd: None };
-    let Some(pty) = Pty::spawn(g.cols, g.rows, &spawn) else { return 1 };
+    let Some(pty) = Pty::spawn(g.cols, g.rows, (g.cw, g.ch), &spawn) else { return 1 };
 
     let inputs = input::open_inputs();
     let (shift, ctrl, alt) = input::sync_modifiers(&inputs);
     let (battery, charging) = sys::battery();
+    let mut term = Term::new(g.cols, g.rows);
+    term.cell = (g.cw, g.ch);
     let mut app = App {
-        term: Term::new(g.cols, g.rows),
+        term,
+        colors_of: None,
         prefs,
         deck: Deck { battery, charging, ..Deck::default() },
         sys_theme,

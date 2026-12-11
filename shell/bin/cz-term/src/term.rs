@@ -105,12 +105,36 @@ enum State {
     CharsetG0,
     /// After `ESC )`, `ESC *` or `ESC +`: the next byte is skipped.
     CharsetOther,
-    /// Inside a DCS, SOS, PM or APC string, which is skipped up to its ST.
+    /// After `ESC P`: the DCS parameters, up to the byte that names the string.
+    DcsEntry,
+    /// Inside a DCS, SOS, PM or APC string, up to its ST; `str_kind` says what it
+    /// is for.
     Str,
     StrEsc,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum StrKind {
+    Skip,
+    /// `DCS + q`: XTGETTCAP, a terminfo capability query.
+    Tcap,
+}
+
+/// Colours a program can ask for with OSC 4, 10, 11 and 12, as 8-bit RGB.
+#[derive(Clone)]
+pub struct Colors {
+    pub fg: [u8; 3],
+    pub bg: [u8; 3],
+    pub cursor: [u8; 3],
+    pub ansi: [[u8; 3]; PALETTE],
+}
+
+/// Colours in the xterm palette, and sixel colour registers.
+pub const PALETTE: usize = 256; // not-a-panel-dimension
+
 const CSI_MAX: usize = 63;
+const DCS_HEAD_MAX: usize = 32;
+const TCAP_MAX: usize = 512;
 const OSC_MAX: usize = 159;
 const TITLE_MAX: usize = 47;
 const PREVIEW_MAX: usize = 35;
@@ -156,9 +180,19 @@ pub struct Term {
     state: State,
     csi: Vec<u8>,
     osc: Vec<u8>,
+    /// OSC ended with BEL, so the reply ends with BEL too.
+    osc_bel: bool,
     pub title: String,
     utf8_cp: u32,
     utf8_rem: u8,
+    dcs_head: Vec<u8>,
+    str_kind: StrKind,
+    str_buf: Vec<u8>,
+
+    /// Pixel size of a cell, for the size reports (`CSI 14 t`, `CSI 16 t`).
+    pub cell: (usize, usize),
+    /// The theme's colours, for OSC 4/10/11/12 queries.
+    pub colors: Box<Colors>,
 
     /// Bytes to write back to the program, such as a cursor position report.
     pub replies: Vec<u8>,
@@ -202,9 +236,15 @@ impl Term {
             state: State::Ground,
             csi: Vec::with_capacity(CSI_MAX),
             osc: Vec::with_capacity(OSC_MAX),
+            osc_bel: false,
             title: String::new(),
             utf8_cp: 0,
             utf8_rem: 0,
+            dcs_head: Vec::new(),
+            str_kind: StrKind::Skip,
+            str_buf: Vec::new(),
+            cell: (6, 12),
+            colors: Box::new(crate::theme::Theme::KaliDark.colors()),
             replies: Vec::new(),
         }
     }
@@ -641,7 +681,53 @@ impl Term {
         self.osc.clear();
     }
 
+    fn color_reply(&mut self, what: &str, rgb: [u8; 3]) {
+        let [r, g, b] = rgb.map(|v| v as u32 * 257);
+        let end = if self.osc_bel { "\x07" } else { "\x1b\\" };
+        let rep = format!("\x1b]{what};rgb:{r:04x}/{g:04x}/{b:04x}{end}");
+        self.replies.extend_from_slice(rep.as_bytes());
+    }
+
+    /// OSC 4 (`4;n;?;m;?`), 10, 11 and 12 queries. Setting colours is not supported.
+    fn color_query(&mut self, osc: &[u8]) -> bool {
+        let text = String::from_utf8_lossy(osc);
+        let mut parts = text.split(';');
+        match parts.next() {
+            Some("4") => {
+                let rest: Vec<&str> = parts.collect();
+                for pair in rest.chunks(2) {
+                    if let [idx, "?"] = pair {
+                        if let Ok(i) = idx.parse::<u8>() {
+                            self.color_reply(&format!("4;{i}"), self.colors.ansi[i as usize]);
+                        }
+                    }
+                }
+                true
+            }
+            Some(n @ ("10" | "11" | "12")) => {
+                // `10;?;?` asks for 10 and then 11, and so on.
+                let mut code: u32 = n.parse().unwrap_or(10);
+                for q in parts {
+                    if q == "?" && code <= 12 {
+                        let rgb = match code {
+                            10 => self.colors.fg,
+                            11 => self.colors.bg,
+                            _ => self.colors.cursor,
+                        };
+                        self.color_reply(&code.to_string(), rgb);
+                    }
+                    code += 1;
+                }
+                true
+            }
+            _ => false,
+        }
+    }
+
     fn exec_osc_bytes(&mut self, osc: &[u8]) {
+        if self.color_query(osc) {
+            return;
+        }
         if osc.starts_with(b"0;") || osc.starts_with(b"2;") {
             self.title = osc[2..]
                 .iter()
@@ -751,6 +837,9 @@ impl Term {
         if matches!(lead, b'>' | b'=' | b'<') {
             if lead == b'>' && fin == b'c' {
                 self.replies.extend_from_slice(b"\x1b[>0;10;1c");
+            } else if lead == b'>' && fin == b'q' && matches!(&buf[1..], b"" | b"0") {
+                let rep = format!("\x1bP>|cz-term({})\x1b\\", crate::VERSION_NUM);
+                self.replies.extend_from_slice(rep.as_bytes());
             }
             return;
         }
@@ -905,7 +994,21 @@ impl Term {
                     self.replies.extend_from_slice(rep.as_bytes());
                 }
             }
-            b'c' => self.replies.extend_from_slice(b"\x1b[?1;2c"),
+            // VT220 with ANSI colour.
+            b'c' if params.first().is_none_or(|&p| p == 0) => {
+                self.replies.extend_from_slice(b"\x1b[?62;22c")
+            }
+            b't' => {
+                let (cw, ch) = self.cell;
+                let rep = match params.first() {
+                    Some(14) => format!("\x1b[4;{};{}t", rows * ch, cols * cw),
+                    Some(16) => format!("\x1b[6;{ch};{cw}t"),
+                    Some(18) => format!("\x1b[8;{rows};{cols}t"),
+                    Some(19) => format!("\x1b[9;{rows};{cols}t"),
+                    _ => String::new(),
+                };
+                self.replies.extend_from_slice(rep.as_bytes());
+            }
             _ => {}
         }
     }
@@ -929,7 +1032,11 @@ impl Term {
                 self.state = State::Osc;
                 self.osc.clear();
             }
-            b'P' | b'X' | b'^' | b'_' => self.state = State::Str,
+            b'P' => {
+                self.state = State::DcsEntry;
+                self.dcs_head.clear();
+            }
+            b'X' | b'^' | b'_' => self.begin_str(StrKind::Skip),
             b'(' => self.state = State::CharsetG0,
             b')' | b'*' | b'+' => self.state = State::CharsetOther,
             b'7' => {
@@ -963,136 +1070,220 @@ impl Term {
 
     /// Feeds bytes from the program.
     pub fn feed(&mut self, buf: &[u8]) {
-        for &b in buf {
-            match self.state {
-                State::Osc => {
-                    if b == 0x07 {
-                        self.exec_osc();
-                        self.state = State::Ground;
-                    } else if b == 0x1B {
-                        self.state = State::OscEsc;
-                    } else if self.osc.len() < OSC_MAX {
-                        self.osc.push(b);
-                    }
+        let mut i = 0;
+        while i < buf.len() {
+            if self.state == State::Str {
+                // String data goes in whole runs, up to the next ESC or BEL.
+                let rest = &buf[i..];
+                let n = rest.iter().position(|&b| b == 0x1B || b == 0x07).unwrap_or(rest.len());
+                if n > 0 {
+                    self.str_data(&rest[..n]);
+                    i += n;
                     continue;
                 }
-                State::OscEsc => {
-                    if b == b'\\' {
-                        self.exec_osc();
-                        self.state = State::Ground;
-                    } else {
-                        self.state = State::Osc;
-                    }
-                    continue;
-                }
-                State::Str => {
-                    if b == 0x1B {
-                        self.state = State::StrEsc;
-                    } else if b == 0x07 {
-                        self.state = State::Ground;
-                    }
-                    continue;
-                }
-                State::StrEsc => {
-                    self.state = if b == b'\\' { State::Ground } else { State::Str };
-                    continue;
-                }
-                _ => {}
             }
-            if b == 0x1B {
-                self.state = State::Esc;
-                self.utf8_rem = 0;
-                continue;
+            self.step(buf[i]);
+            i += 1;
+        }
+    }
+
+    fn begin_str(&mut self, kind: StrKind) {
+        self.state = State::Str;
+        self.str_kind = kind;
+        self.str_buf.clear();
+    }
+
+    fn str_data(&mut self, data: &[u8]) {
+        let cap = match self.str_kind {
+            StrKind::Skip => 0,
+            StrKind::Tcap => TCAP_MAX,
+        };
+        let room = cap.saturating_sub(self.str_buf.len());
+        self.str_buf.extend_from_slice(&data[..data.len().min(room)]);
+    }
+
+    fn end_str(&mut self) {
+        self.state = State::Ground;
+        let data = std::mem::take(&mut self.str_buf);
+        if self.str_kind == StrKind::Tcap {
+            self.xtgettcap(&data);
+        }
+        self.str_buf = data;
+        self.str_buf.clear();
+    }
+
+    /// XTGETTCAP: names in hex, split by `;`. Only a few capabilities are known.
+    fn xtgettcap(&mut self, data: &[u8]) {
+        for hex in data.split(|&b| b == b';').filter(|h| !h.is_empty()) {
+            let name = unhex(hex);
+            let value = match name.as_deref() {
+                Some(b"RGB" | b"rgb") => Some("8/8/8"),
+                Some(b"Co" | b"colors") => Some("256"), // PALETTE; not-a-panel-dimension
+                _ => None,
+            };
+            let hex = String::from_utf8_lossy(hex);
+            let rep = match value {
+                Some(v) => {
+                    let v: String = v.bytes().map(|b| format!("{b:02X}")).collect();
+                    format!("\x1bP1+r{hex}={v}\x1b\\")
+                }
+                None => format!("\x1bP0+r{hex}\x1b\\"),
+            };
+            self.replies.extend_from_slice(rep.as_bytes());
+        }
+    }
+
+    fn step(&mut self, b: u8) {
+        match self.state {
+            State::Osc => {
+                if b == 0x07 {
+                    self.osc_bel = true;
+                    self.exec_osc();
+                    self.state = State::Ground;
+                } else if b == 0x1B {
+                    self.state = State::OscEsc;
+                } else if self.osc.len() < OSC_MAX {
+                    self.osc.push(b);
+                }
+                return;
             }
-            match self.state {
-                State::Esc => {
+            State::OscEsc => {
+                if b == b'\\' {
+                    self.osc_bel = false;
+                    self.exec_osc();
+                    self.state = State::Ground;
+                } else {
+                    self.state = State::Osc;
+                }
+                return;
+            }
+            State::Str => {
+                if b == 0x1B {
+                    self.state = State::StrEsc;
+                } else if b == 0x07 {
+                    self.end_str();
+                } else {
+                    self.str_data(&[b]);
+                }
+                return;
+            }
+            State::StrEsc => {
+                // ST ends the string; any other ESC ends it and starts a new sequence.
+                self.end_str();
+                if b != b'\\' {
                     self.exec_esc(b);
-                    continue;
                 }
-                State::CharsetG0 => {
-                    self.g0_acs = b == b'0';
+                return;
+            }
+            _ => {}
+        }
+        if b == 0x1B {
+            self.state = State::Esc;
+            self.utf8_rem = 0;
+            return;
+        }
+        match self.state {
+            State::Esc => {
+                self.exec_esc(b);
+                return;
+            }
+            State::CharsetG0 => {
+                self.g0_acs = b == b'0';
+                self.state = State::Ground;
+                return;
+            }
+            State::CharsetOther => {
+                self.state = State::Ground;
+                return;
+            }
+            State::DcsEntry => {
+                match b {
+                    0x20..=0x3F if self.dcs_head.len() < DCS_HEAD_MAX => self.dcs_head.push(b),
+                    0x40..=0x7E => {
+                        let kind = match (self.dcs_head.as_slice(), b) {
+                            (b"+", b'q') => StrKind::Tcap,
+                            _ => StrKind::Skip,
+                        };
+                        self.begin_str(kind);
+                    }
+                    _ => {}
+                }
+                return;
+            }
+            State::Csi => {
+                if (0x40..=0x7E).contains(&b) {
+                    self.exec_csi(b);
                     self.state = State::Ground;
-                    continue;
+                } else if self.csi.len() < CSI_MAX {
+                    self.csi.push(b);
                 }
-                State::CharsetOther => {
-                    self.state = State::Ground;
-                    continue;
-                }
-                State::Csi => {
-                    if (0x40..=0x7E).contains(&b) {
-                        self.exec_csi(b);
-                        self.state = State::Ground;
-                    } else if self.csi.len() < CSI_MAX {
-                        self.csi.push(b);
-                    }
-                    continue;
-                }
-                _ => {}
+                return;
             }
+            _ => {}
+        }
 
-            match b {
-                b'\r' => {
-                    self.cx = 0;
-                    self.wrap_pending = false;
-                    continue;
-                }
-                b'\n' | 0x0B | 0x0C => {
-                    if !self.in_alt {
-                        self.row_wrapped[self.cy] = false;
-                    }
-                    self.wrap_pending = false;
-                    self.index_down();
-                    let cy = self.cy;
-                    if !self.in_alt && self.active_cmd_id > 0 && self.row_cmd_id[cy] <= 0 {
-                        self.row_cmd_id[cy] = self.active_cmd_id as i16;
-                    }
-                    continue;
-                }
-                0x08 | 0x7F => {
-                    self.cx = self.cx.saturating_sub(1);
-                    self.wrap_pending = false;
-                    continue;
-                }
-                b'\t' => {
-                    self.cx = ((self.cx + 8) & !7).min(self.cols - 1);
-                    self.wrap_pending = false;
-                    continue;
-                }
-                0x0E => {
-                    self.g0_acs = true;
-                    continue;
-                }
-                0x0F => {
-                    self.g0_acs = false;
-                    continue;
-                }
-                _ if b < 0x20 => continue,
-                _ => {}
+        match b {
+            b'\r' => {
+                self.cx = 0;
+                self.wrap_pending = false;
+                return;
             }
+            b'\n' | 0x0B | 0x0C => {
+                if !self.in_alt {
+                    self.row_wrapped[self.cy] = false;
+                }
+                self.wrap_pending = false;
+                self.index_down();
+                let cy = self.cy;
+                if !self.in_alt && self.active_cmd_id > 0 && self.row_cmd_id[cy] <= 0 {
+                    self.row_cmd_id[cy] = self.active_cmd_id as i16;
+                }
+                return;
+            }
+            0x08 | 0x7F => {
+                self.cx = self.cx.saturating_sub(1);
+                self.wrap_pending = false;
+                return;
+            }
+            b'\t' => {
+                self.cx = ((self.cx + 8) & !7).min(self.cols - 1);
+                self.wrap_pending = false;
+                return;
+            }
+            0x0E => {
+                self.g0_acs = true;
+                return;
+            }
+            0x0F => {
+                self.g0_acs = false;
+                return;
+            }
+            _ if b < 0x20 => return,
+            _ => {}
+        }
 
-            if self.utf8_rem > 0 {
-                if b & 0xC0 == 0x80 {
-                    self.utf8_cp = (self.utf8_cp << 6) | (b & 0x3F) as u32;
-                    self.utf8_rem -= 1;
-                    if self.utf8_rem == 0 {
-                        self.put_cp(self.utf8_cp);
-                    }
-                    continue;
+        if self.utf8_rem > 0 {
+            if b & 0xC0 == 0x80 {
+                self.utf8_cp = (self.utf8_cp << 6) | (b & 0x3F) as u32;
+                self.utf8_rem -= 1;
+                if self.utf8_rem == 0 {
+                    self.put_cp(self.utf8_cp);
                 }
-                self.utf8_rem = 0;
+                return;
             }
-            if b & 0x80 == 0 {
-                self.put_cp(b as u32);
-            } else if b & 0xE0 == 0xC0 {
-                self.utf8_cp = (b & 0x1F) as u32;
-                self.utf8_rem = 1;
-            } else if b & 0xF0 == 0xE0 {
-                self.utf8_cp = (b & 0x0F) as u32;
-                self.utf8_rem = 2;
-            } else if b & 0xF8 == 0xF0 {
-                self.utf8_cp = (b & 0x07) as u32;
-                self.utf8_rem = 3;
-            }
+            self.utf8_rem = 0;
+        }
+        if b & 0x80 == 0 {
+            self.put_cp(b as u32);
+        } else if b & 0xE0 == 0xC0 {
+            self.utf8_cp = (b & 0x1F) as u32;
+            self.utf8_rem = 1;
+        } else if b & 0xF0 == 0xE0 {
+            self.utf8_cp = (b & 0x0F) as u32;
+            self.utf8_rem = 2;
+        } else if b & 0xF8 == 0xF0 {
+            self.utf8_cp = (b & 0x07) as u32;
+            self.utf8_rem = 3;
         }
     }
 }
@@ -1186,6 +1377,16 @@ fn ext_color(p: &[i32], colon: bool) -> Option<u16> {
         Some(2) if p.len() >= 4 => Some(cspec_rgb(byte(p[1]), byte(p[2]), byte(p[3]))),
         _ => None,
     }
+}
+
+/// Hex text to bytes; `None` when it is not hex.
+fn unhex(hex: &[u8]) -> Option<Vec<u8>> {
+    if !hex.len().is_multiple_of(2) {
+        return None;
+    }
+    hex.chunks(2)
+        .map(|p| std::str::from_utf8(p).ok().and_then(|t| u8::from_str_radix(t, 16).ok()))
+        .collect()
 }
 
 /// Leading decimal number like C `atoi` (sign allowed, stops at the first non-digit).
@@ -1325,7 +1526,33 @@ mod tests {
     fn replies_to_status_and_attribute_queries() {
         let mut t = Term::new(10, 3);
         t.feed(b"ab\x1b[6n\x1b[c\x1b[>c");
-        assert_eq!(t.replies, b"\x1b[1;3R\x1b[?1;2c\x1b[>0;10;1c");
+        assert_eq!(t.replies, b"\x1b[1;3R\x1b[?62;22c\x1b[>0;10;1c");
+    }
+
+    #[test]
+    fn replies_to_size_colour_and_version_queries() {
+        let mut t = Term::new(53, 12);
+        t.cell = (6, 12);
+        t.feed(b"\x1b[14t\x1b[16t\x1b[18t\x1b[22t");
+        let px = b"\x1b[4;144;318t"; // 12 rows of 12 px; not-a-panel-dimension
+        assert_eq!(t.replies, [&px[..], b"\x1b[6;12;6t\x1b[8;12;53t"].concat());
+        t.replies.clear();
+        t.colors.fg = [0xeb, 0xf3, 0xff];
+        t.colors.ansi[1] = [1, 2, 3];
+        t.feed(b"\x1b]10;?\x1b\\\x1b]4;1;?;300;?\x07");
+        assert_eq!(
+            String::from_utf8_lossy(&t.replies),
+            "\x1b]10;rgb:ebeb/f3f3/ffff\x1b\\\x1b]4;1;rgb:0101/0202/0303\x07"
+        );
+        t.replies.clear();
+        t.feed(b"\x1b[>q\x1bP+q726762;544e\x1b\\");
+        assert_eq!(
+            String::from_utf8_lossy(&t.replies),
+            format!(
+                "\x1bP>|cz-term({})\x1b\\\x1bP1+r726762=382F382F38\x1b\\\x1bP0+r544e\x1b\\",
+                crate::VERSION_NUM
+            )
+        );
     }
 
     #[test]
@@ -1348,8 +1575,11 @@ mod tests {
     #[test]
     fn device_control_strings_are_skipped() {
         let mut t = Term::new(10, 1);
-        t.feed(b"a\x1bPq#0;2;0;0;0~~\x1b\\b\x1b_Gf=32;AAAA\x1b\\c");
+        t.feed(b"a\x1bPz#0;2;0;0;0~~\x1b\\b\x1b^private\x1b\\c");
         assert_eq!(text(&t, 0), "abc");
+        // An ESC that is not ST ends the string and starts a new sequence.
+        t.feed(b"\x1bPzjunk\x1b[1;5Hd");
+        assert_eq!(text(&t, 0), "abc d");
     }
 
     #[test]
