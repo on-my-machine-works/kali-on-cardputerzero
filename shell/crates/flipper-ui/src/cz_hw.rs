@@ -4,7 +4,8 @@
 //! and its M5IOE1 I2C GPIO/power muxes under `/sys/class/leds/`:
 //!   - `ext_5v_out`       : External 5V power rail (`0` = OFF, `1` = ON)
 //!   - `grove_5v_out`     : HY2.0-4P Grove 5V rail (`0` = OFF, `1` = ON)
-//!   - `grove_fun`        : Grove pin mux (`0` = I2C, `1` = UART)
+//!   - `grove_fun`        : Grove pin mux (`0` = UART on GPIO14/15, `1` = I2C1 on GPIO2/3,
+//!     as M5Stack documents it and as a UART modem on the port confirms)
 //!   - `ext_usb_gpio_fun` : USB-C OTG mux (`0` = Host, `1` = Device/OTG)
 
 use std::path::{Path, PathBuf};
@@ -39,11 +40,34 @@ pub mod cz {
             let Ok(text) = std::fs::read_to_string(self.path()) else {
                 return "N/A".into();
             };
-            let on = text.trim().parse::<u32>().unwrap_or(0) != 0;
+            self.label(text.trim().parse::<u32>().unwrap_or(0) != 0).into()
+        }
+
+        /// What the rail's value means, for a value that is set (`on`) or `0`.
+        pub(crate) fn label(self, on: bool) -> &'static str {
             match self {
-                Rail::Ext5v | Rail::Grove5v => if on { "< ON >" } else { "< OFF >" }.into(),
-                Rail::GroveMode => if on { "< UART >" } else { "< I2C >" }.into(),
-                Rail::UsbMux => if on { "< OTG >" } else { "< Host >" }.into(),
+                Rail::Ext5v | Rail::Grove5v => {
+                    if on {
+                        "< ON >"
+                    } else {
+                        "< OFF >"
+                    }
+                }
+                // Low routes the Grove pins to the UART and high to I2C1.
+                Rail::GroveMode => {
+                    if on {
+                        "< I2C >"
+                    } else {
+                        "< UART >"
+                    }
+                }
+                Rail::UsbMux => {
+                    if on {
+                        "< OTG >"
+                    } else {
+                        "< Host >"
+                    }
+                }
             }
         }
 
@@ -885,6 +909,17 @@ pub use cz::*;
 
 #[cfg(test)]
 mod tests {
+    /// The Grove mux reads low as UART: a modem on the Grove port answers only with
+    /// `grove_fun` at 0. Reading it the other way round sends the user to the
+    /// wrong setting.
+    #[test]
+    fn grove_mode_reads_low_as_uart() {
+        use super::cz::Rail;
+        assert_eq!(Rail::GroveMode.label(false), "< UART >");
+        assert_eq!(Rail::GroveMode.label(true), "< I2C >");
+        assert_eq!(Rail::Grove5v.label(true), "< ON >");
+    }
+
     #[test]
     fn keyboard_layout_row_cycles_common_custom_and_more() {
         use super::cz::*;
