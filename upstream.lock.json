@@ -94,7 +94,8 @@
       "crates/flipper-ui/tests/boot.rs",
       "crates/flipper-ui/tests/render.rs",
       "crates/flipper-ui/tests/support/",
-      "crates/flipper-ui/assets/icons/sdcard.png"
+      "crates/flipper-ui/assets/icons/sdcard.png",
+      "ci/test.sh"
     ]
   },
   "apps": [

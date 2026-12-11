@@ -1,0 +1,30 @@
+#!/bin/sh
+# The checks the shell workspace keeps to: formatting, clippy with every warning an
+# error, the tests, and the colour tokens. Run from anywhere; exits non-zero on the
+# first that fails.
+#
+# The features are the device build's, so the code behind them is checked too: the
+# default build leaves out the whole Slint shell. Debug info and incremental caches
+# are off because nothing here needs them, and with them the target directory runs
+# to several gigabytes per feature set.
+set -eu
+
+root=$(cd "$(dirname "$0")/.." && pwd)
+cd "$root"
+
+features="flipctl/device,flipctl/slint,flipctl/remote,flipctl/wayland"
+export CARGO_INCREMENTAL=0 CARGO_PROFILE_DEV_DEBUG=0 CARGO_PROFILE_TEST_DEBUG=0
+
+echo "== rustfmt"
+cargo fmt --all --check
+
+echo "== clippy"
+cargo clippy --workspace --all-targets --features "$features" -- -D warnings
+
+echo "== tests"
+cargo test --workspace --features "$features"
+
+echo "== colour tokens"
+sh ci/no-raw-colours.sh
+
+echo "== all passed"
