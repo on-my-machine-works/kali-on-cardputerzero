@@ -3,9 +3,25 @@
 //! character is turned into the moves that pick it on that keyboard; a copy of the
 //! keyboard's state here says where its cursor is.
 
+use std::collections::VecDeque;
+use std::time::{Duration, Instant};
+
 use flipper_ui::evdev::TypedEvent;
 use flipper_ui::key::FlipperKey;
 use flipper_ui::keyboard::{Focus, Grid, Kind, Layout, Shift};
+
+/// Two Shift taps closer than the keyboard's double tap lock the capitals, so a
+/// second Shift waits this long after the first was sent.
+const SHIFT_GAP: Duration =
+    Duration::from_millis(flipper_ui::theme::timing::KB_DOUBLE_MS as u64 + 15);
+
+/// One key to tap on the app's keyboard.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+enum Step {
+    Key(FlipperKey),
+    /// Ok on the Shift cell, which waits out [`SHIFT_GAP`] after the last one.
+    Shift,
+}
 
 /// A cell's centre, in halves of a pixel, as the keyboard itself measures it to snap
 /// Up and Down to the nearest column.
@@ -25,7 +41,12 @@ pub struct UpstreamVkb {
     focus: Focus,
     row: usize,
     col: usize,
-    last_shift_tap: Option<std::time::Instant>,
+    /// What is still to be tapped, in order: a Shift too soon after the last one
+    /// holds back everything after it. Waiting here, not in a sleep, keeps the
+    /// shell drawing and reading keys meanwhile.
+    queue: VecDeque<Step>,
+    /// When the last Shift was sent to the app.
+    shift_sent: Option<Instant>,
 }
 
 impl Default for UpstreamVkb {
@@ -42,7 +63,8 @@ impl UpstreamVkb {
             focus: Focus::Keys,
             row: 1,
             col: 0,
-            last_shift_tap: None,
+            queue: VecDeque::new(),
+            shift_sent: None,
         }
     }
 
@@ -156,7 +178,18 @@ impl UpstreamVkb {
     }
 
     /// Emit synchronous `FlipperKey` steps to type `ch` into an upstream virtual keyboard.
-    pub fn type_char(&mut self, ch: char) -> Vec<FlipperKey> {
+    /// The steps that type `ch`, the Ok that taps Shift marked as such.
+    fn type_char(&mut self, ch: char) -> Vec<Step> {
+        let mut shift_at = None;
+        let keys = self.plan_char(ch, &mut shift_at);
+        keys.into_iter()
+            .enumerate()
+            .map(|(i, k)| if Some(i) == shift_at { Step::Shift } else { Step::Key(k) })
+            .collect()
+    }
+
+    /// The keys that type `ch`, and in `shift_at` which of them taps Shift.
+    fn plan_char(&mut self, ch: char, shift_at: &mut Option<usize>) -> Vec<FlipperKey> {
         let mut out = Vec::new();
         if ch == ' ' {
             self.switch_layout(Layout::Abc, &mut out);
@@ -171,30 +204,14 @@ impl UpstreamVkb {
             let s = lower.encode_utf8(&mut buf);
             self.switch_layout(Layout::Abc, &mut out);
             if want_upper && self.shift == Shift::Off {
-                if let Some(prev) = self.last_shift_tap {
-                    let guard = std::time::Duration::from_millis(
-                        u64::from(flipper_ui::theme::timing::KB_DOUBLE_MS as u32) + 15,
-                    );
-                    if let Some(rem) = guard.checked_sub(prev.elapsed()) {
-                        std::thread::sleep(rem);
-                    }
-                }
                 self.move_to_cell(3, 0, &mut out);
+                *shift_at = Some(out.len());
                 out.push(FlipperKey::Ok);
-                self.last_shift_tap = Some(std::time::Instant::now());
                 self.shift = Shift::Once;
             } else if !want_upper && self.shift != Shift::Off {
-                if let Some(prev) = self.last_shift_tap {
-                    let guard = std::time::Duration::from_millis(
-                        u64::from(flipper_ui::theme::timing::KB_DOUBLE_MS as u32) + 15,
-                    );
-                    if let Some(rem) = guard.checked_sub(prev.elapsed()) {
-                        std::thread::sleep(rem);
-                    }
-                }
                 self.move_to_cell(3, 0, &mut out);
+                *shift_at = Some(out.len());
                 out.push(FlipperKey::Ok);
-                self.last_shift_tap = Some(std::time::Instant::now());
                 self.shift = Shift::Off;
             }
             if let Some((r, c)) = Self::find_in_layout(Layout::Abc, s) {
@@ -226,7 +243,7 @@ impl UpstreamVkb {
     }
 
     /// Emit synchronous `FlipperKey` steps to delete `count` characters via `TabBackspace`.
-    pub fn backspace_n(&mut self, count: usize) -> Vec<FlipperKey> {
+    fn backspace_n(&mut self, count: usize) -> Vec<FlipperKey> {
         if count == 0 {
             return Vec::new();
         }
@@ -243,7 +260,7 @@ impl UpstreamVkb {
     }
 
     /// Keep shadow state in sync when the user also presses manual D-pad arrows.
-    pub fn observe_manual_key(&mut self, key: FlipperKey) {
+    fn observe_manual_key(&mut self, key: FlipperKey) {
         let grid = Grid::new(self.layout);
         match self.focus {
             Focus::Field => {
@@ -339,11 +356,15 @@ pub struct Leave;
 const KEY_DELETE: u16 = 111;
 
 impl UpstreamVkb {
-    /// The keys to tap on the app's keyboard for one typed event, and the copy kept
-    /// in step with them. `None` for an event the keyboard has no use for.
-    pub fn keys_for(&mut self, typed: TypedEvent) -> Option<Vec<FlipperKey>> {
-        Some(match typed {
-            TypedEvent::Char(ch) => self.type_char(ch),
+    /// Queue what one typed event taps on the app's keyboard, and keep the copy in
+    /// step with it. False for an event the keyboard has no use for.
+    pub fn type_event(&mut self, typed: TypedEvent) -> bool {
+        let keys = match typed {
+            TypedEvent::Char(ch) => {
+                let steps = self.type_char(ch);
+                self.queue.extend(steps);
+                return true;
+            }
             TypedEvent::Backspace | TypedEvent::Delete => self.backspace_n(1),
             // Ctrl+U clears the line: more backspaces than the field holds.
             TypedEvent::CtrlChar('u') => self.backspace_n(80),
@@ -359,8 +380,30 @@ impl UpstreamVkb {
                 self.observe_manual_key(key);
                 vec![key]
             }
-            _ => return None,
-        })
+            _ => return false,
+        };
+        self.queue.extend(keys.into_iter().map(Step::Key));
+        true
+    }
+
+    /// The queued keys that can be tapped at `now`: all of them, or those before a
+    /// Shift that has to wait. Asked again on a later turn for the rest.
+    pub fn ready(&mut self, now: Instant) -> Vec<FlipperKey> {
+        let mut out = Vec::new();
+        while let Some(&step) = self.queue.front() {
+            match step {
+                Step::Key(k) => out.push(k),
+                Step::Shift => {
+                    if self.shift_sent.is_some_and(|t| now < t + SHIFT_GAP) {
+                        break;
+                    }
+                    self.shift_sent = Some(now);
+                    out.push(FlipperKey::Ok);
+                }
+            }
+            self.queue.pop_front();
+        }
+        out
     }
 }
 
@@ -369,81 +412,144 @@ mod tests {
     use super::*;
     use flipper_ui::keyboard::{TextInput, Typed};
 
+    /// Tap everything queued on `target` as the shell would, a turn every few ms,
+    /// and give back the text it typed.
+    fn send_all(vkb: &mut UpstreamVkb, target: &mut TextInput) -> String {
+        while !vkb.queue.is_empty() {
+            for k in vkb.ready(Instant::now()) {
+                target.key(k, true);
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        let mut acc = String::new();
+        for ev in target.take_typed() {
+            match ev {
+                Typed::Text(s) => acc.push_str(&s),
+                Typed::Backspace => {
+                    acc.pop();
+                }
+                _ => {}
+            }
+        }
+        acc
+    }
+
     #[test]
     fn upstream_vkb_translator_types_urls_symbols_digits_caps_and_backspaces_exact() {
         let mut target = TextInput::keys("Address");
         let mut vkb = UpstreamVkb::new();
         let sample = "https://10.0.0.1:8080/Kali_Test?q=A+B&x=[1]#okX";
-
         for ch in sample.chars() {
-            for k in vkb.type_char(ch) {
-                target.key(k, true);
-            }
+            assert!(vkb.type_event(TypedEvent::Char(ch)));
         }
-        for k in vkb.backspace_n(1) {
-            target.key(k, true);
-        }
-
-        let mut acc = String::new();
-        for ev in target.take_typed() {
-            match ev {
-                Typed::Text(s) => acc.push_str(&s),
-                Typed::Backspace => {
-                    acc.pop();
-                }
-                _ => {}
-            }
-        }
-        assert_eq!(acc, "https://10.0.0.1:8080/Kali_Test?q=A+B&x=[1]#ok");
+        assert!(vkb.type_event(TypedEvent::Backspace));
+        assert_eq!(
+            send_all(&mut vkb, &mut target),
+            "https://10.0.0.1:8080/Kali_Test?q=A+B&x=[1]#ok"
+        );
     }
 
-    /// Typing through `keys_for` gives what the app's keyboard would have typed,
+    /// Capitals one after another: each takes a Shift, and the second is held back
+    /// rather than sent at once, which the app would read as a double tap and lock
+    /// the capitals.
+    #[test]
+    fn capitals_in_a_row_type_as_capitals() {
+        let mut target = TextInput::keys("Address");
+        let mut vkb = UpstreamVkb::new();
+        for ch in "ABCd".chars() {
+            vkb.type_event(TypedEvent::Char(ch));
+        }
+        assert_eq!(send_all(&mut vkb, &mut target), "ABCd");
+    }
+
+    /// Typing never waits: a second Shift too soon stays queued, and goes once the
+    /// double tap is over, counted from when the first was sent.
+    #[test]
+    fn a_shift_too_soon_waits_in_the_queue_not_the_shell() {
+        let mut vkb = UpstreamVkb::new();
+        let started = Instant::now();
+        for ch in "ABAB".chars() {
+            vkb.type_event(TypedEvent::Char(ch));
+        }
+        assert!(started.elapsed() < Duration::from_millis(50), "queued without a wait");
+
+        let t = Instant::now() + Duration::from_secs(5);
+        let first = vkb.ready(t);
+        assert!(first.contains(&FlipperKey::Ok), "the first capital goes at once");
+        assert!(!vkb.queue.is_empty(), "the second Shift waits");
+        assert!(vkb.ready(t + SHIFT_GAP - Duration::from_millis(1)).is_empty());
+        assert!(!vkb.ready(t + SHIFT_GAP).is_empty(), "and goes when the gap is over");
+        // The third waits from when the second went, not the first.
+        let second = t + SHIFT_GAP;
+        assert!(vkb.ready(second + SHIFT_GAP - Duration::from_millis(1)).is_empty());
+        assert!(!vkb.ready(second + SHIFT_GAP).is_empty());
+    }
+
+    /// What comes after a waiting Shift waits with it, arrows and Enter included:
+    /// the keys reach the app in the order they were typed.
+    #[test]
+    fn keys_after_a_waiting_shift_keep_their_order() {
+        let mut vkb = UpstreamVkb::new();
+        let t = Instant::now() + Duration::from_secs(5);
+        vkb.type_event(TypedEvent::Char('A'));
+        vkb.ready(t);
+        vkb.type_event(TypedEvent::Char('B'));
+        vkb.type_event(TypedEvent::Enter);
+        let early = vkb.ready(t);
+        assert!(!early.contains(&FlipperKey::Run), "Enter does not pass the Shift");
+        let rest = vkb.ready(t + SHIFT_GAP);
+        assert_eq!(rest.last(), Some(&FlipperKey::Run));
+        assert!(vkb.queue.is_empty());
+    }
+
+    /// Typing through `type_event` gives what the app's keyboard would have typed,
     /// arrows moved by hand on the way included: the copy follows them.
     #[test]
     fn typed_events_type_into_the_apps_keyboard() {
         let mut target = TextInput::keys("Address");
         let mut vkb = UpstreamVkb::new();
-        let mut tap = |vkb: &mut UpstreamVkb, t: TypedEvent| {
-            for k in vkb.keys_for(t).expect("used") {
-                target.key(k, true);
-            }
-        };
-        for ch in "ab".chars() {
-            tap(&mut vkb, TypedEvent::Char(ch));
+        for t in [
+            TypedEvent::Char('a'),
+            TypedEvent::Char('b'),
+            TypedEvent::Down,
+            TypedEvent::Right,
+            TypedEvent::Char('Z'),
+            TypedEvent::Char('9'),
+            TypedEvent::Delete,
+            TypedEvent::Char('!'),
+        ] {
+            assert!(vkb.type_event(t), "{t:?} used");
         }
-        tap(&mut vkb, TypedEvent::Down);
-        tap(&mut vkb, TypedEvent::Right);
-        tap(&mut vkb, TypedEvent::Char('Z'));
-        tap(&mut vkb, TypedEvent::Char('9'));
-        tap(&mut vkb, TypedEvent::Delete);
-        tap(&mut vkb, TypedEvent::Char('!'));
-        let mut acc = String::new();
-        for ev in target.take_typed() {
-            match ev {
-                Typed::Text(s) => acc.push_str(&s),
-                Typed::Backspace => {
-                    acc.pop();
-                }
-                _ => {}
-            }
-        }
-        assert_eq!(acc, "abZ!");
+        assert_eq!(send_all(&mut vkb, &mut target), "abZ!");
     }
 
     #[test]
     fn enter_and_escape_are_the_apps_own_keys() {
         let mut vkb = UpstreamVkb::new();
-        assert_eq!(vkb.keys_for(TypedEvent::Enter), Some(vec![FlipperKey::Run]));
-        assert_eq!(vkb.keys_for(TypedEvent::Esc), Some(vec![FlipperKey::Escape]));
-        assert_eq!(vkb.keys_for(TypedEvent::Home), None);
-        assert_eq!(vkb.keys_for(TypedEvent::CtrlChar('k')), None);
+        let now = Instant::now();
+        assert!(vkb.type_event(TypedEvent::Enter));
+        assert_eq!(vkb.ready(now), [FlipperKey::Run]);
+        assert!(vkb.type_event(TypedEvent::Esc));
+        assert_eq!(vkb.ready(now), [FlipperKey::Escape]);
+        assert!(!vkb.type_event(TypedEvent::Home));
+        assert!(!vkb.type_event(TypedEvent::CtrlChar('k')));
+        assert!(vkb.ready(now).is_empty());
     }
 
     #[test]
     fn ctrl_u_clears_the_line() {
         let mut vkb = UpstreamVkb::new();
-        let keys = vkb.keys_for(TypedEvent::CtrlChar('u')).unwrap();
+        assert!(vkb.type_event(TypedEvent::CtrlChar('u')));
+        let keys = vkb.ready(Instant::now());
         assert_eq!(keys.iter().filter(|k| **k == FlipperKey::Ok).count(), 80);
+    }
+
+    #[test]
+    fn a_reset_drops_what_is_queued() {
+        let mut vkb = UpstreamVkb::new();
+        vkb.type_event(TypedEvent::Char('x'));
+        vkb.reset();
+        assert!(vkb.ready(Instant::now()).is_empty());
     }
 
     #[cfg(feature = "remote")]

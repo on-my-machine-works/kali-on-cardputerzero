@@ -6387,10 +6387,14 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
                 }
                 if let Some(app) = wl_apps.iter_mut().find(|a| a.name == front) {
                     for tev in typed_events {
-                        if let Some(keys) = app.vkb_state.keys_for(tev) {
-                            app.session.tap_flipper_keys(&keys);
-                            app.session.stir();
-                        }
+                        app.vkb_state.type_event(tev);
+                    }
+                    // A Shift too soon after the last one is held for a later turn, so
+                    // the app does not read the two as a double tap.
+                    let keys = app.vkb_state.ready(Instant::now());
+                    if !keys.is_empty() {
+                        app.session.tap_flipper_keys(&keys);
+                        app.session.stir();
                     }
                 }
                 for event in pending_input.drain(..).chain(pending_remote.drain(..)) {
