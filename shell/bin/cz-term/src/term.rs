@@ -34,6 +34,10 @@ pub const ATTR_INVIS: u16 = 1 << 7;
 pub const ATTR_ULINE_DOUBLE: u16 = 1 << 8;
 pub const ATTR_ULINE_CURLY: u16 = 1 << 9;
 pub const ATTR_ULINE_DOTTED: u16 = 1 << 10;
+/// The left half of a double-width character; the next cell is its spacer.
+pub const ATTR_WIDE: u16 = 1 << 11;
+/// The right half of a double-width character: a blank the left half draws over.
+pub const ATTR_SPACER: u16 = 1 << 12;
 const ULINE_ALL: u16 = ATTR_ULINE | ATTR_ULINE_DOUBLE | ATTR_ULINE_CURLY | ATTR_ULINE_DOTTED;
 
 pub const MARK_PROMPT: u8 = 1;
@@ -417,30 +421,76 @@ impl Term {
         true
     }
 
+    /// Blanks the other half of a double-width character at (`r`, `c`), which is
+    /// about to be overwritten.
+    fn break_wide(&mut self, r: usize, c: usize) {
+        let attr = self.grid[r][c].attr;
+        if attr & ATTR_SPACER != 0 && c > 0 {
+            self.grid[r][c - 1] = Cell { ch: b' ' as u32, attr: 0, ..self.grid[r][c - 1] };
+        } else if attr & ATTR_WIDE != 0 && c + 1 < MAX_COLS {
+            self.grid[r][c + 1] = Cell { ch: b' ' as u32, attr: 0, ..self.grid[r][c + 1] };
+        }
+    }
+
+    fn wrap_now(&mut self) {
+        if !self.in_alt {
+            self.row_wrapped[self.cy] = true;
+        }
+        self.cx = 0;
+        if self.cy == self.scroll_bot {
+            self.scroll_up(self.scroll_top, self.scroll_bot, 1);
+        } else if self.cy < self.rows - 1 {
+            self.cy += 1;
+        }
+    }
+
     fn put_cp(&mut self, cp: u32) {
         let cp = if self.g0_acs && (0x5F..=0x7E).contains(&cp) { map_acs(cp) } else { cp };
+        let width = if cp < 0x7F {
+            1
+        } else {
+            match char::from_u32(cp).map(unicode_width::UnicodeWidthChar::width) {
+                // Combining marks and other zero-width characters have no cell to go in.
+                Some(Some(0)) | Some(None) => return,
+                Some(Some(w)) => w.min(2),
+                None => 1,
+            }
+        };
+        let width = if self.cols < 2 { 1 } else { width };
         if self.wrap_pending {
             if self.autowrap {
-                if !self.in_alt {
-                    self.row_wrapped[self.cy] = true;
-                }
-                self.cx = 0;
-                if self.cy == self.scroll_bot {
-                    self.scroll_up(self.scroll_top, self.scroll_bot, 1);
-                } else if self.cy < self.rows - 1 {
-                    self.cy += 1;
-                }
+                self.wrap_now();
             }
             self.wrap_pending = false;
         }
+        if width == 2 && self.cx + 1 >= self.cols {
+            // No room for both halves: wrap first, as xterm does.
+            if self.autowrap {
+                self.wrap_now();
+            } else {
+                self.cx = self.cols - 2;
+            }
+        }
         let (cy, cx) = (self.cy.min(MAX_ROWS - 1), self.cx.min(MAX_COLS - 1));
-        self.grid[cy][cx] = Cell { ch: cp, fg: self.cur_fg, bg: self.cur_bg, attr: self.cur_attr };
+        self.break_wide(cy, cx);
+        let attr = if width == 2 { self.cur_attr | ATTR_WIDE } else { self.cur_attr };
+        self.grid[cy][cx] = Cell { ch: cp, fg: self.cur_fg, bg: self.cur_bg, attr };
+        if width == 2 {
+            self.break_wide(cy, cx + 1);
+            self.grid[cy][cx + 1] = Cell {
+                ch: b' ' as u32,
+                fg: self.cur_fg,
+                bg: self.cur_bg,
+                attr: self.cur_attr | ATTR_SPACER,
+            };
+        }
         if !self.in_alt && self.active_cmd_id > 0 && self.row_cmd_id[cy] <= 0 {
             self.row_cmd_id[cy] = self.active_cmd_id as i16;
         }
-        if self.cx < self.cols - 1 {
-            self.cx += 1;
+        if self.cx + width < self.cols {
+            self.cx += width;
         } else {
+            self.cx = self.cols - 1;
             self.wrap_pending = true;
         }
     }
@@ -1025,10 +1075,7 @@ impl Term {
                     self.utf8_cp = (self.utf8_cp << 6) | (b & 0x3F) as u32;
                     self.utf8_rem -= 1;
                     if self.utf8_rem == 0 {
-                        let cp = self.utf8_cp;
-                        if !(0x0300..=0x036F).contains(&cp) && cp != 0xFE0F && cp != 0x200B {
-                            self.put_cp(cp);
-                        }
+                        self.put_cp(self.utf8_cp);
                     }
                     continue;
                 }
@@ -1234,6 +1281,25 @@ mod tests {
         // `4;3` is underline then italic, not a curly underline.
         t.feed(b"\x1b[0;4;3mG");
         assert_eq!(t.grid[0][6].attr, ATTR_ULINE | ATTR_ITALIC);
+    }
+
+    #[test]
+    fn wide_characters_take_two_cells() {
+        let mut t = Term::new(5, 2);
+        t.feed("a中b文".as_bytes());
+        assert_eq!(t.grid[0][1].ch, 0x4E2D);
+        assert_eq!(t.grid[0][1].attr, ATTR_WIDE);
+        assert_eq!(t.grid[0][2].attr, ATTR_SPACER);
+        // 文 does not fit in the last column, so it wraps.
+        assert_eq!(text(&t, 0), "a中 b");
+        assert_eq!(t.grid[1][0].ch, 0x6587);
+        assert_eq!((t.cx, t.cy), (2, 1));
+        // Writing over one half blanks the other.
+        t.feed(b"\x1b[1;3Hx");
+        assert_eq!((t.grid[0][1].ch, t.grid[0][1].attr), (b' ' as u32, 0));
+        // Zero-width characters are dropped.
+        t.feed("\x1b[2;1H\u{200d}\u{fe0f}".as_bytes());
+        assert_eq!(t.grid[1][0].ch, 0x6587);
     }
 
     #[test]

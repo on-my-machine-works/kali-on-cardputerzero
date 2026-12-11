@@ -3,11 +3,12 @@
 
 use crate::deck::{logical_line, Deck, Mode};
 use crate::fonts::{PROFONT_6X11, PROFONT_6X12, PROFONT_7X15};
+use crate::glyphs::{Fallback, Mask};
 use crate::prefs::{calc_geom, Font, Prefs, BOT_BAR_H, LCD_H, LCD_W, TOP_BAR_H};
 use crate::term::{
     Cell, CmdState, Term, ATTR_BOLD, ATTR_DIM, ATTR_INVIS, ATTR_ITALIC, ATTR_OVERLINE, ATTR_REV,
-    ATTR_STRIKE, ATTR_ULINE, ATTR_ULINE_CURLY, ATTR_ULINE_DOTTED, ATTR_ULINE_DOUBLE, MARK_OUTPUT,
-    MARK_PROMPT,
+    ATTR_SPACER, ATTR_STRIKE, ATTR_ULINE, ATTR_ULINE_CURLY, ATTR_ULINE_DOTTED, ATTR_ULINE_DOUBLE,
+    ATTR_WIDE, MARK_OUTPUT, MARK_PROMPT,
 };
 use crate::theme::Theme;
 use crate::uifont::{FONT3X6, UI_FONT5X7};
@@ -16,11 +17,12 @@ const SOFTKEY_X: [i32; 5] = [48, 104, 160, 216, 272];
 
 pub struct Canvas {
     pub buf: Vec<u16>,
+    glyphs: Fallback,
 }
 
 impl Default for Canvas {
     fn default() -> Self {
-        Canvas { buf: vec![0; LCD_W * LCD_H] }
+        Canvas { buf: vec![0; LCD_W * LCD_H], glyphs: Fallback::default() }
     }
 }
 
@@ -82,8 +84,53 @@ impl Canvas {
         out
     }
 
-    /// One cell at pixel (`px`, `py`).
-    pub fn draw_cell(&mut self, px: i32, py: i32, font: Font, th: Theme, c: &Cell, cursor: bool) {
+    /// `count` cells of a row from pixel (`x0`, `py`); cells past the end of `cells`
+    /// are blank. A double-width character draws over its spacer; a half whose other
+    /// half is gone (or off the view) draws as a blank.
+    #[allow(clippy::too_many_arguments)]
+    pub fn draw_row(
+        &mut self,
+        x0: i32,
+        py: i32,
+        font: Font,
+        th: Theme,
+        cells: &[Cell],
+        count: usize,
+        cursor: Option<usize>,
+    ) {
+        let cw = font.spec().cw as i32;
+        let mut c = 0;
+        while c < count {
+            let cell = cells.get(c).copied().unwrap_or(Cell::BLANK);
+            let x = x0 + c as i32 * cw;
+            if cell.attr & ATTR_SPACER != 0 {
+                let blank = Cell { ch: b' ' as u32, attr: cell.attr & !ATTR_SPACER, ..cell };
+                self.draw_cell(x, py, font, th, &blank, cursor == Some(c), 1);
+                c += 1;
+                continue;
+            }
+            let pair = cell.attr & ATTR_WIDE != 0
+                && c + 1 < count
+                && cells.get(c + 1).is_some_and(|n| n.attr & ATTR_SPACER != 0);
+            let span = if pair { 2 } else { 1 };
+            let on_cursor = cursor == Some(c) || (pair && cursor == Some(c + 1));
+            self.draw_cell(x, py, font, th, &cell, on_cursor, span);
+            c += span as usize;
+        }
+    }
+
+    /// One cell at pixel (`px`, `py`), `span` cells wide (2 for a double-width pair).
+    #[allow(clippy::too_many_arguments)]
+    pub fn draw_cell(
+        &mut self,
+        px: i32,
+        py: i32,
+        font: Font,
+        th: Theme,
+        c: &Cell,
+        cursor: bool,
+        span: i32,
+    ) {
         let s = font.spec();
         let (cw, ch) = (s.cw as i32, s.ch as i32);
         let bold = c.attr & ATTR_BOLD != 0;
@@ -99,7 +146,7 @@ impl Canvas {
             fg = th.cursor_fg();
             bg = th.cursor_bg();
         }
-        self.fill_rect(px, py, cw, ch, bg);
+        self.fill_rect(px, py, cw * span, ch, bg);
         if c.attr & ATTR_INVIS != 0 {
             return;
         }
@@ -200,9 +247,40 @@ impl Canvas {
                 self.set(px + x1, py + dy[3], fg);
             }
         } else if cp > 0x7E {
-            self.fill_rect(px + cw / 2 - 1, py + ch / 2 - 1, 2, 2, fg);
+            let cells = if c.attr & ATTR_WIDE != 0 { 2 } else { 1 };
+            match self.glyphs.get(cp, cw as usize, ch as usize, cells) {
+                Some(m) => self.draw_mask(px, py, &m, cw * span, fg, c.attr),
+                // No font has it: an empty box, as other terminals draw.
+                None => self.draw_rect(px + 1, py + 2, cw * span - 2, ch - 4, fg),
+            }
         }
-        self.decorations(px, py, cw, ch, c.attr, fg);
+        self.decorations(px, py, cw * span, ch, c.attr, fg);
+    }
+
+    /// A fallback glyph, blended over what is there, at most `clip_w` pixels wide.
+    /// Bold thickens it by one pixel; italic leans its top half.
+    fn draw_mask(&mut self, px: i32, py: i32, m: &Mask, clip_w: i32, fg: u16, attr: u16) {
+        let bold = attr & ATTR_BOLD != 0;
+        let italic = attr & ATTR_ITALIC != 0;
+        let w = (m.w as i32).min(clip_w);
+        for y in 0..m.h as i32 {
+            let dx = if italic && y < m.h as i32 / 2 { 1 } else { 0 };
+            let row = &m.a[y as usize * m.w..(y as usize + 1) * m.w];
+            for x in 0..w {
+                let mut a = row[x as usize] as u32;
+                if bold && x > 0 {
+                    a = a.max(row[x as usize - 1] as u32);
+                }
+                let (sx, sy) = (px + x + dx, py + y);
+                if a == 0 || sx < px || sx >= px + clip_w {
+                    continue;
+                }
+                if sx >= 0 && sy >= 0 && (sx as usize) < LCD_W && (sy as usize) < LCD_H {
+                    let i = sy as usize * LCD_W + sx as usize;
+                    self.buf[i] = mix565(fg, self.buf[i], a + (a >> 7));
+                }
+            }
+        }
     }
 
     /// Underline (single, double, curly, dotted), strike-through and overline.
@@ -509,9 +587,8 @@ impl Canvas {
         self.fill_rect(0, 0, LCD_W as i32, LCD_H as i32, th.bg());
         let is_deck = d.mode == Mode::Deck && !t.in_alt;
         let g = if is_deck { calc_geom(prefs.font, true, true) } else { prefs.live_geom(t.in_alt) };
-        let blank = Cell::BLANK;
         let total = t.total_vrows();
-        let (cw, ch, xpad) = (g.cw as i32, g.ch as i32, g.xpad as i32);
+        let (ch, xpad) = (g.ch as i32, g.xpad as i32);
 
         if is_deck && d.unwrap {
             let end_v = total.saturating_sub(d.scroll_off).clamp(1, total.max(1));
@@ -528,16 +605,12 @@ impl Canvas {
             for r in 0..g.rows {
                 let py = g.y0 as i32 + r as i32 * ch;
                 let Some(&start) = (starts.len() > r).then(|| &starts[starts.len() - 1 - r]) else {
-                    for c in 0..g.cols {
-                        self.draw_cell(xpad + c as i32 * cw, py, prefs.font, th, &blank, false);
-                    }
+                    self.draw_row(xpad, py, prefs.font, th, &[], g.cols, None);
                     continue;
                 };
                 let line = logical_line(t, start);
-                for c in 0..g.cols {
-                    let cell = line.cells.get(d.pan_x + c).unwrap_or(&blank);
-                    self.draw_cell(xpad + c as i32 * cw, py, prefs.font, th, cell, false);
-                }
+                let from = d.pan_x.min(line.cells.len());
+                self.draw_row(xpad, py, prefs.font, th, &line.cells[from..], g.cols, None);
                 if line.cells.len() > d.pan_x + g.cols {
                     self.fill_rect(LCD_W as i32 - 2, py + 1, 2, ch - 2, th.chrome().accent);
                 }
@@ -553,11 +626,9 @@ impl Canvas {
                 let vrow = start_v + r as isize;
                 let row = if vrow >= 0 { t.vrow(vrow as usize) } else { None };
                 let live_gr = if t.in_alt { vrow } else { vrow - t.sb_count() as isize };
-                for c in 0..g.cols {
-                    let cell = row.as_ref().and_then(|rw| rw.cells.get(c)).unwrap_or(&blank);
-                    let cursor = !is_deck && t.cursor_vis && live_gr == t.cy as isize && c == t.cx;
-                    self.draw_cell(xpad + c as i32 * cw, py, prefs.font, th, cell, cursor);
-                }
+                let cursor = (!is_deck && t.cursor_vis && live_gr == t.cy as isize).then_some(t.cx);
+                let cells = row.as_ref().map_or(&[][..], |rw| rw.cells);
+                self.draw_row(xpad, py, prefs.font, th, cells, g.cols, cursor);
                 if let Some(rw) = row.filter(|_| prefs.show_marks && !t.in_alt) {
                     self.cmd_gutter(py, ch, prefs.font, th, t, rw.marks, rw.cmd_id);
                 }
@@ -597,17 +668,16 @@ impl Canvas {
         let g = calc_geom(prefs.font, false, false);
         for r in 0..ov.rows {
             let py = g.y0 as i32 + r as i32 * g.ch as i32;
-            for c in 0..ov.cols {
-                let cursor = ov.cursor_vis && r == ov.cy && c == ov.cx;
-                self.draw_cell(
-                    g.xpad as i32 + c as i32 * g.cw as i32,
-                    py,
-                    prefs.font,
-                    th,
-                    &ov.grid[r][c],
-                    cursor,
-                );
-            }
+            let cursor = (ov.cursor_vis && r == ov.cy).then_some(ov.cx);
+            self.draw_row(
+                g.xpad as i32,
+                py,
+                prefs.font,
+                th,
+                &ov.grid[r][..ov.cols],
+                ov.cols,
+                cursor,
+            );
         }
     }
 }

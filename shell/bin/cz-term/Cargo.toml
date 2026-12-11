@@ -11,4 +11,6 @@ name = "cz-term"
 path = "src/main.rs"
 
 [dependencies]
+ab_glyph = { version = "0.2.32", default-features = false, features = ["std"] }
 libc = "0.2.189"
+unicode-width = { version = "0.2.2", default-features = false }

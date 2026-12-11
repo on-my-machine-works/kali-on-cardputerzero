@@ -9,6 +9,7 @@
 
 mod deck;
 mod fonts;
+mod glyphs;
 mod input;
 mod prefs;
 mod render;

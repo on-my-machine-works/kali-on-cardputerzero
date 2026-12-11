@@ -4,8 +4,8 @@
 use crate::prefs::{calc_geom, Prefs};
 use crate::term::{
     trimmed_len, Cell, CmdBlock, CmdState, Term, ATTR_BOLD, ATTR_DIM, ATTR_INVIS, ATTR_ITALIC,
-    ATTR_OVERLINE, ATTR_REV, ATTR_STRIKE, ATTR_ULINE, CSPEC_DEF_BG, CSPEC_DEF_FG, MAX_COLS,
-    MAX_ROWS, SB_CAP,
+    ATTR_OVERLINE, ATTR_REV, ATTR_SPACER, ATTR_STRIKE, ATTR_ULINE, CSPEC_DEF_BG, CSPEC_DEF_FG,
+    MAX_COLS, MAX_ROWS, SB_CAP,
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -250,7 +250,7 @@ pub fn export_rows(t: &Term, v_start: usize, v_end: usize) -> Option<(Vec<u8>, u
         let line = logical_line(t, v);
         v = line.next.max(v + 1);
         let (mut fg, mut bg, mut attr) = (CSPEC_DEF_FG, CSPEC_DEF_BG, 0u16);
-        for c in &line.cells {
+        for c in line.cells.iter().filter(|c| c.attr & ATTR_SPACER == 0) {
             if c.fg != fg || c.bg != bg || c.attr != attr {
                 fg = c.fg;
                 bg = c.bg;
