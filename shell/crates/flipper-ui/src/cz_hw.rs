@@ -867,6 +867,217 @@ pub mod cz {
         }
     }
 
+    // ── Net Sharing (`cz-share`): Ethernet to a Wi-Fi hotspot, or Wi-Fi to lan0 ──
+
+    #[derive(Copy, Clone, PartialEq, Eq, Debug)]
+    pub enum ShareMode {
+        Off,
+        /// A Wi-Fi hotspot that shares Ethernet, USB-C or a modem.
+        Hotspot,
+        /// DHCP and NAT on `lan0` that share the Wi-Fi.
+        Lan,
+    }
+
+    impl ShareMode {
+        pub const ALL: [Self; 3] = [Self::Off, Self::Hotspot, Self::Lan];
+
+        /// `cz-share`'s word for it.
+        pub fn arg(self) -> &'static str {
+            match self {
+                Self::Off => "off",
+                Self::Hotspot => "hotspot",
+                Self::Lan => "lan",
+            }
+        }
+
+        pub fn label(self) -> &'static str {
+            match self {
+                Self::Off => "Off",
+                Self::Hotspot => "Hotspot",
+                Self::Lan => "To LAN",
+            }
+        }
+
+        fn parse(s: &str) -> Option<Self> {
+            Self::ALL.into_iter().find(|m| m.arg() == s)
+        }
+    }
+
+    const SHARE_STATE: &str = "/run/cz-share/state";
+    /// The devices on the shared side, as `cz-share` lists them: "address name" lines.
+    pub const SHARE_CLIENTS: &str = "/run/cz-share/clients";
+
+    /// `/run/cz-share/state`: what is shared, where, and why sharing last stopped.
+    /// World-readable, and it holds no password.
+    #[derive(Clone, Default, PartialEq, Eq, Debug)]
+    pub struct ShareState {
+        /// `off`, `hotspot`, `lan`, or `starting-` and the mode on the way.
+        pub mode: String,
+        pub iface: String,
+        pub reason: String,
+        pub ssid: String,
+        pub addr: String,
+    }
+
+    impl ShareState {
+        pub fn parse(text: &str) -> Self {
+            let mut st = Self::default();
+            for line in text.lines() {
+                let Some((key, val)) = line.split_once('=') else { continue };
+                let val = val.trim().to_string();
+                match key.trim() {
+                    "MODE" => st.mode = val,
+                    "IFACE" => st.iface = val,
+                    "REASON" => st.reason = val,
+                    "SSID" => st.ssid = val,
+                    "ADDR" => st.addr = val,
+                    _ => {}
+                }
+            }
+            st
+        }
+
+        pub fn read() -> Self {
+            std::fs::read_to_string(SHARE_STATE).map(|t| Self::parse(&t)).unwrap_or_default()
+        }
+
+        /// The mode that is up.
+        pub fn active(&self) -> Option<ShareMode> {
+            ShareMode::parse(&self.mode).filter(|&m| m != ShareMode::Off)
+        }
+
+        /// The mode `cz-share` is starting.
+        pub fn starting(&self) -> Option<ShareMode> {
+            self.mode.strip_prefix("starting-").and_then(ShareMode::parse)
+        }
+
+        /// Why sharing stopped or was refused, short enough for the menu row.
+        pub fn reason_short(&self) -> Option<&'static str> {
+            Some(match self.reason.as_str() {
+                "no-cable" => "No Cable",
+                "dhcp-found" => "DHCP Found",
+                "unplugged" => "Unplugged",
+                "wifi-off" => "Wi-Fi Off",
+                "no-iface" => "No Port",
+                "failed" => "Failed",
+                "stopped" => "Stopped",
+                _ => return None,
+            })
+        }
+
+        /// Why sharing stopped or was refused, in full, for Sharing info.
+        pub fn reason_long(&self) -> Option<String> {
+            let port = if self.iface.is_empty() { "the port" } else { self.iface.as_str() };
+            Some(match self.reason.as_str() {
+                "no-cable" => format!("No cable on {port}. Plug in the device to share with."),
+                "dhcp-found" => format!(
+                    "{port} is on a network with its own DHCP server. Sharing there \
+                     would disturb that network."
+                ),
+                "unplugged" => format!("The cable on {port} was unplugged."),
+                "wifi-off" => "Wi-Fi is off. Turn off Airplane mode first.".into(),
+                "no-iface" => format!("{port} was not found."),
+                "failed" => "NetworkManager could not start it.".into(),
+                "stopped" => format!("The link on {port} went down."),
+                _ => return None,
+            })
+        }
+    }
+
+    /// The live devices on the shared side, as "address name".
+    pub fn share_clients() -> Vec<String> {
+        std::fs::read_to_string(SHARE_CLIENTS)
+            .map(|t| t.lines().map(str::trim).filter(|l| !l.is_empty()).map(String::from).collect())
+            .unwrap_or_default()
+    }
+
+    /// The mode a step of the row asked for, and which step, while `cz-share` has yet
+    /// to finish it.
+    fn pending_share() -> &'static Mutex<Option<(ShareMode, u64)>> {
+        static PENDING: OnceLock<Mutex<Option<(ShareMode, u64)>>> = OnceLock::new();
+        PENDING.get_or_init(|| Mutex::new(None))
+    }
+
+    /// How long the row rests on a mode before `cz-share` runs: stepping past Hotspot
+    /// on the way to To LAN must not start the hotspot.
+    const SHARE_SETTLE: std::time::Duration = std::time::Duration::from_millis(1500);
+
+    /// The mode the row shows: the one asked for, until `cz-share` has finished it.
+    pub fn share_mode_shown() -> ShareMode {
+        if let Some((mode, _)) = pending_share().lock().ok().and_then(|g| *g) {
+            return mode;
+        }
+        let st = ShareState::read();
+        st.active().or(st.starting()).unwrap_or(ShareMode::Off)
+    }
+
+    pub fn share_status() -> String {
+        let pending = pending_share().lock().ok().and_then(|g| *g).map(|(m, _)| m);
+        let st = ShareState::read();
+        share_label(pending, &st)
+    }
+
+    pub(crate) fn share_label(pending: Option<ShareMode>, st: &ShareState) -> String {
+        match pending.or(st.starting()) {
+            Some(ShareMode::Off) => return "< Off >".into(),
+            Some(mode) => return format!("< {}... >", mode.label()),
+            None => {}
+        }
+        match (st.active(), st.reason_short()) {
+            (Some(mode), _) => format!("< {} >", mode.label()),
+            (None, Some(why)) => format!("< Off ({why}) >"),
+            (None, None) => "< Off >".into(),
+        }
+    }
+
+    /// Step the row. `cz-share` runs once the row has rested for [`SHARE_SETTLE`], and
+    /// not at all when the mode chosen is the one already up.
+    pub fn step_share(forward: bool) -> ShareMode {
+        static STEPS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let cur = share_mode_shown();
+        let idx = ShareMode::ALL.iter().position(|&m| m == cur).unwrap_or(0);
+        let n = ShareMode::ALL.len();
+        let next = ShareMode::ALL[if forward { (idx + 1) % n } else { (idx + n - 1) % n }];
+        let step = STEPS.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
+        if let Ok(mut guard) = pending_share().lock() {
+            *guard = Some((next, step));
+        }
+        thread::spawn(move || {
+            thread::sleep(SHARE_SETTLE);
+            let still = |g: &Option<(ShareMode, u64)>| g.is_some_and(|(_, s)| s == step);
+            if !pending_share().lock().is_ok_and(|g| still(&g)) {
+                return;
+            }
+            let st = ShareState::read();
+            let up = st.active().unwrap_or(ShareMode::Off);
+            if up != next {
+                if let Some(tool) = crate::xdg::cz_bin("cz-share") {
+                    let _ = Command::new("sudo")
+                        .arg("-n")
+                        .arg(tool)
+                        .arg(next.arg())
+                        .stdout(std::process::Stdio::null())
+                        .stderr(std::process::Stdio::null())
+                        .status();
+                }
+            }
+            if let Ok(mut guard) = pending_share().lock() {
+                if still(&guard) {
+                    *guard = None;
+                }
+            }
+        });
+        next
+    }
+
+    /// The hotspot password, from `cz-share psk` (the settings file is root's).
+    pub fn share_psk() -> Option<String> {
+        let tool = crate::xdg::cz_bin("cz-share")?;
+        let out = Command::new("sudo").arg("-n").arg(tool).arg("psk").output().ok()?;
+        let psk = String::from_utf8_lossy(&out.stdout).trim().to_string();
+        (out.status.success() && !psk.is_empty()).then_some(psk)
+    }
+
     // ── 14-Pin Cap Header UART (`/dev/ttyS0` for LoRa/GNSS GPS) ───────────────
 
     pub fn cap_uart_configured() -> bool {
@@ -918,6 +1129,35 @@ mod tests {
         assert_eq!(Rail::GroveMode.label(false), "< UART >");
         assert_eq!(Rail::GroveMode.label(true), "< I2C >");
         assert_eq!(Rail::Grove5v.label(true), "< ON >");
+    }
+
+    /// The Net Sharing row reads `cz-share`'s state file: the mode that is up, the one
+    /// on its way, and why sharing stopped. A step just asked for shows before any of
+    /// them, since `cz-share` has yet to run.
+    #[test]
+    fn sharing_row_reads_cz_share_state() {
+        use super::cz::*;
+        let up = ShareState::parse(
+            "MODE=hotspot\nIFACE=wlan0\nREASON=\nSSID=CZ-1a2b\nADDR=10.42.0.1/24\n",
+        );
+        assert_eq!(up.active(), Some(ShareMode::Hotspot));
+        assert_eq!((up.ssid.as_str(), up.addr.as_str()), ("CZ-1a2b", "10.42.0.1/24"));
+        assert_eq!(share_label(None, &up), "< Hotspot >");
+
+        let refused = ShareState::parse("MODE=off\nIFACE=lan0\nREASON=dhcp-found\n");
+        assert_eq!(refused.active(), None);
+        assert_eq!(share_label(None, &refused), "< Off (DHCP Found) >");
+        assert!(refused.reason_long().unwrap().starts_with("lan0 is on a network"));
+
+        let starting = ShareState::parse("MODE=starting-lan\nIFACE=lan0\n");
+        assert_eq!((starting.active(), starting.starting()), (None, Some(ShareMode::Lan)));
+        assert_eq!(share_label(None, &starting), "< To LAN... >");
+
+        assert_eq!(share_label(Some(ShareMode::Hotspot), &refused), "< Hotspot... >");
+        assert_eq!(share_label(Some(ShareMode::Off), &up), "< Off >");
+        assert_eq!(share_label(None, &ShareState::default()), "< Off >");
+        assert_eq!(ShareState::parse("MODE=off\nREASON=new-word\n").reason_short(), None);
+        assert_eq!(ShareState::parse("MODE=bogus\n").active(), None);
     }
 
     #[test]

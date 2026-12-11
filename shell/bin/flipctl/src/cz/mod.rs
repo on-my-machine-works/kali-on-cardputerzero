@@ -18,6 +18,8 @@ pub mod mem_guard;
 #[cfg(feature = "slint")]
 pub mod menus;
 #[cfg(feature = "slint")]
+pub mod net_share;
+#[cfg(feature = "slint")]
 pub mod soft_keys;
 #[cfg(feature = "wayland")]
 pub mod vkb;

@@ -506,6 +506,7 @@ mod detail {
         Modem(Box<ModemScreen>),
         Update(Box<UpdateScreen>),
         Revisions(sysinfo::Install),
+        Sharing(Watch<crate::cz::net_share::Snap>),
     }
 
     /// The Update Kali CZ screen (`cz-ota`).
@@ -1234,6 +1235,7 @@ mod detail {
                 Detail::Modem => Live::modem(super::demo::modem_key(&[], 0)),
                 Detail::Update => Live::Update(Box::new(UpdateScreen::open())),
                 Detail::Revisions => Live::Revisions(sysinfo::install()),
+                Detail::Sharing => Live::Sharing(crate::cz::net_share::watch()),
             }
         }
 
@@ -1251,6 +1253,7 @@ mod detail {
                     p.dirty.replace(false)
                 }
                 Live::Revisions(_) => false,
+                Live::Sharing(w) => w.take_dirty(),
             }
         }
 
@@ -1266,6 +1269,7 @@ mod detail {
                 Live::Modem(m) => m.rows(),
                 Live::Update(p) => update_rows(p),
                 Live::Revisions(i) => joined(revisions_sections(i)),
+                Live::Sharing(w) => crate::cz::net_share::rows(&w.get()),
             }
         }
 
@@ -1299,6 +1303,7 @@ mod detail {
                 }
                 Live::Desktop(_) => ["Back", "", "", "", "Input"],
                 Live::Modem(m) => m.buttons(),
+                Live::Sharing(w) => crate::cz::net_share::buttons(&w.get()),
                 _ => ["Back", "", "", "", ""],
             }
         }
@@ -1308,7 +1313,18 @@ mod detail {
             match self {
                 Live::System(w) => Some(system_qr(&w.get())),
                 Live::Revisions(i) => Some(revisions_qr(i)),
+                Live::Sharing(w) => crate::cz::net_share::qr_lines(&w.get()),
                 _ => None,
+            }
+        }
+
+        /// The page's QR code as drawn. The hotspot's join code is a small code at several
+        /// pixels a module, which a phone reads from arm's length; every other page's
+        /// text is as large a code as the panel holds.
+        pub fn qr(&self) -> Option<slint::Image> {
+            match self {
+                Live::Sharing(_) => crate::cz::net_share::join_qr_image(self.qr_lines()?.first()?),
+                _ => self.qr_lines().and_then(|l| qr_image(&l)),
             }
         }
 
@@ -3745,6 +3761,7 @@ fn png(
             "revisions" | "revisions-qr" => Some(demo::Detail::Revisions),
             "ethernet" => Some(demo::Detail::Ethernet),
             "routing" => Some(demo::Detail::Routing),
+            "sharing" | "sharing-qr" => Some(demo::Detail::Sharing),
             "disk" => Some(demo::Detail::Disk),
             "battery" => Some(demo::Detail::Battery),
             "modem" | "modem-device" | "modem-sim" | "modem-signal" | "modem-network"
@@ -3805,9 +3822,7 @@ fn png(
             }
             let rows = open.rows();
             if name.ends_with("-qr") {
-                screen.set_detail_qr(
-                    open.qr_lines().and_then(|l| detail::qr_image(&l)).unwrap_or_default(),
-                );
+                screen.set_detail_qr(open.qr().unwrap_or_default());
                 screen.set_detail_buttons(demo::labels(&["", "", "", "", ""]));
             } else {
                 screen.set_detail_buttons(demo::labels(&open.buttons(select.unwrap_or(0))));
@@ -3820,7 +3835,7 @@ fn png(
             screen.set_detail_at_start(at_start);
             screen.set_detail_at_end(at_end);
             let parent = match want {
-                demo::Detail::Routing | demo::Detail::Ethernet => "Network",
+                demo::Detail::Routing | demo::Detail::Ethernet | demo::Detail::Sharing => "Network",
                 _ => "Settings",
             };
             let leaf = match want {
@@ -4234,6 +4249,9 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
     // ModemManager says redraws the menu only when an entry reads differently: the
     // signal moving every few seconds is not one.
     let mut modem_entries = demo::modem_entries();
+    // The Net Sharing row as last drawn, and when it was last read: `cz-share` starts,
+    // refuses and stops sharing on its own, with no key pressed.
+    let mut share_shown = (flipper_ui::leds::cz::share_status(), Instant::now());
 
     // The blocking dialog, when one is open. `right` is what the run key does; the
     // left key always just closes.
@@ -7832,6 +7850,7 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
                     | demo::Act::DesktopAudioSink
                     | demo::Act::DesktopRes
                     | demo::Act::WebKvm
+                    | demo::Act::Sharing
             );
 
             match (on_menu_now, event.key) {
@@ -7950,6 +7969,10 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
                             }
                             true
                         }
+                        demo::Act::Sharing => {
+                            flipper_ui::leds::cz::step_share(right);
+                            true
+                        }
                         _ => false,
                     };
                     if moved {
@@ -8017,6 +8040,10 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
                             {
                                 cz.kvm_sync_now = true;
                             }
+                            true
+                        }
+                        demo::Act::Sharing => {
+                            flipper_ui::leds::cz::step_share(true);
                             true
                         }
                         _ => false,
@@ -8584,7 +8611,8 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
                             if matches!(
                                 live,
                                 Some(detail::Live::System(_) | detail::Live::Revisions(_))
-                            ) =>
+                            ) || matches!(&live, Some(l @ detail::Live::Sharing(_))
+                                if l.qr_lines().is_some()) =>
                         {
                             detail_qr = true;
                             detail_dirty = true;
@@ -9204,6 +9232,7 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
                         | demo::Act::DesktopRes
                         | demo::Act::Stealth
                         | demo::Act::WebKvm
+                        | demo::Act::Sharing
                         | demo::Act::CapUart => {}
                     }
                 }
@@ -9501,7 +9530,7 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
                     (rows.len() as i32 - flipper_ui::theme::count::DETAIL_VISIBLE_ROWS).max(0);
                 detail_offset = detail_offset.clamp(0, max);
                 screen.set_detail_qr(if detail_qr {
-                    open.qr_lines().and_then(|l| detail::qr_image(&l)).unwrap_or_default()
+                    open.qr().unwrap_or_default()
                 } else {
                     slint::Image::default()
                 });
@@ -9566,6 +9595,14 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
             if fresh != modem_entries {
                 modem_entries = fresh;
                 demo::apply_menu(&screen, &demo::NETWORK, &net_now);
+            }
+            if share_shown.1.elapsed() >= Duration::from_millis(500) {
+                let fresh = flipper_ui::leds::cz::share_status();
+                share_shown.1 = Instant::now();
+                if fresh != share_shown.0 {
+                    share_shown.0 = fresh;
+                    demo::apply_menu(&screen, &demo::NETWORK, &net_now);
+                }
             }
         }
 

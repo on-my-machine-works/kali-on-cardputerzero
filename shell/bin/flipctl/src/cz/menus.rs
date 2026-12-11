@@ -205,6 +205,7 @@ pub enum Act {
     DesktopLaunch(&'static str),
     Stealth,
     WebKvm,
+    Sharing,
     CapUart,
     FbApp { prog: &'static str, args: &'static [&'static str], check_bin: Option<&'static str> },
     Nothing,
@@ -221,6 +222,7 @@ pub enum Detail {
     Modem,
     Update,
     Revisions,
+    Sharing,
 }
 
 impl Detail {
@@ -235,6 +237,7 @@ impl Detail {
             Detail::Update => "Update Kali CZ",
             Detail::Modem => "5G Modem",
             Detail::Revisions => "Software Revisions",
+            Detail::Sharing => "Sharing info",
         }
     }
 }
@@ -262,6 +265,7 @@ pub enum Stat {
     DesktopRes,
     Stealth,
     WebKvm,
+    Sharing,
     CapUart,
     Ethernet,
     Modem,
@@ -333,6 +337,8 @@ pub static NETWORK: Menu = Menu {
         Row { label: "Wi-Fi", icon: 12, frames: 1, stat: Stat::Wifi, act: Act::Wifi },
         Row { label: "Bluetooth", icon: 11, frames: 1, stat: Stat::Bluetooth, act: Act::HostApp("bt-arsenal") },
         Row { label: "Ethernet / OTG", icon: 13, frames: 1, stat: Stat::Ethernet, act: Act::Detail(Detail::Ethernet) },
+        Row { label: "Net Sharing", icon: 12, frames: 1, stat: Stat::Sharing, act: Act::Sharing },
+        Row { label: "Sharing info", icon: 17, frames: 1, stat: Stat::None, act: Act::Detail(Detail::Sharing) },
         Row { label: "5G Modem", icon: 11, frames: 1, stat: Stat::Modem, act: Act::Detail(Detail::Modem) },
         Row { label: "Routing info", icon: 17, frames: 1, stat: Stat::None, act: Act::Detail(Detail::Routing) },
         Row { label: "USB OTG Gadget", icon: 13, frames: 1, stat: Stat::UsbGadget, act: Act::UsbGadget },
@@ -452,6 +458,7 @@ pub fn row_status(stat: &Stat, net: &flipper_ui::net::Net) -> String {
         Stat::DesktopRes => flipper_ui::desktop::resolution_status(),
         Stat::Stealth => cz::stealth_status(),
         Stat::WebKvm => cz::web_kvm_status(),
+        Stat::Sharing => cz::share_status(),
         Stat::CapUart => cz::cap_uart_status(),
         Stat::Modem => String::new(),
     }
@@ -489,7 +496,8 @@ pub fn menu_buttons(menu: &'static Menu, selected: i32) -> [&'static str; 5] {
             | Act::DesktopWs
             | Act::DesktopLayout
             | Act::DesktopRes
-            | Act::WebKvm => "Cycle",
+            | Act::WebKvm
+            | Act::Sharing => "Cycle",
             Act::DesktopLaunch(_) => "Launch",
             Act::LockScreen => "Lock",
             Act::Reboot => "Reboot",
