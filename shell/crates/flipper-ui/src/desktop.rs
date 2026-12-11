@@ -747,8 +747,10 @@ pub fn step_vnc(forward: bool) -> Option<&'static str> {
         let _ = std::fs::create_dir_all(parent);
         let _ = std::fs::write(&vnc_path, format!("{next}\n"));
     }
+    // The file is written here in key order; `apply` reads it under a lock, so quick
+    // presses end on the last choice even when their runs finish out of order.
     thread::spawn(move || {
-        let _ = Command::new(ctl).args(["vnc", next]).status();
+        let _ = Command::new(ctl).args(["vnc", "apply"]).status();
     });
     Some(next)
 }

@@ -77,22 +77,36 @@ set_vnc_mode() {
     install -d -m 0755 -o 1000 -g 1000 "$CFG_DIR"
     printf "%s\n" "$m" > "$VNC_MODE_FILE"
     chown 1000:1000 "$VNC_MODE_FILE" 2>/dev/null || true
+    apply_vnc_mode
+}
 
-    if [[ "$(id -u)" -eq 0 ]]; then
-        /usr/bin/cz-hdmi-hotplug sync || true
+as_root() {
+    if [[ "$(id -u)" -eq 0 ]]; then "$@"; else sudo -n "$@"; fi
+}
+
+# Makes the VNC service match the mode file. Quick key presses start one run each, and
+# each run waits seconds for the HDMI sync. So the runs take turns, and each one applies
+# the file as it is now, not the mode it was started for: the last run applies the
+# latest choice, and an older "off" can no longer stop the server after a newer "lan".
+apply_vnc_mode() {
+    local lock="/run/user/1000/cz-desktop-vnc.lock" applied="/run/user/1000/cz-desktop-vnc.mode"
+    [[ -d /run/user/1000 ]] || { lock="/tmp/cz-desktop-vnc.lock"; applied="/tmp/cz-desktop-vnc.mode"; }
+    (
+        flock -w 30 9 || { echo "cz-desktop-ctl: VNC is busy, try again" >&2; exit 1; }
+        local m
+        m="$(vnc_mode)"
+        as_root /usr/bin/cz-hdmi-hotplug sync || true
         if [[ "$m" == "off" ]]; then
-            systemctl stop cz-desktop-vnc.service 2>/dev/null || true
+            as_root systemctl stop cz-desktop-vnc.service 2>/dev/null || true
+        elif systemctl is-active --quiet cz-desktop-vnc.service && \
+             [[ "$(cat "$applied" 2>/dev/null)" == "$m" ]]; then
+            : # Already serving this mode: a restart only drops the viewers.
         else
-            systemctl restart cz-desktop-vnc.service 2>/dev/null || true
+            as_root systemctl restart cz-desktop-vnc.service 2>/dev/null || true
         fi
-    else
-        sudo -n /usr/bin/cz-hdmi-hotplug sync || true
-        if [[ "$m" == "off" ]]; then
-            sudo -n systemctl stop cz-desktop-vnc.service 2>/dev/null || true
-        else
-            sudo -n systemctl restart cz-desktop-vnc.service 2>/dev/null || true
-        fi
-    fi
+        printf "%s\n" "$m" > "$applied" 2>/dev/null || true
+    ) 9>>"$lock"
+    chown 1000:1000 "$lock" "$applied" 2>/dev/null || true
     notify_czctl
 }
 
@@ -240,6 +254,11 @@ case "$cmd" in
                 set_vnc_mode "$sub"
                 printf "%s\n" "$(vnc_mode)"
                 ;;
+            apply)
+                # The mode file is already written (the shell writes it in key order).
+                apply_vnc_mode
+                printf "%s\n" "$(vnc_mode)"
+                ;;
             step)
                 cur="$(vnc_mode)"
                 case "$cur" in
@@ -251,7 +270,7 @@ case "$cmd" in
                 printf "%s\n" "$next"
                 ;;
             *)
-                echo "Usage: cz-desktop-ctl vnc {status|off|usb|lan|step}" >&2
+                echo "Usage: cz-desktop-ctl vnc {status|off|usb|lan|step|apply}" >&2
                 exit 2
                 ;;
         esac
