@@ -26,7 +26,7 @@
   - **`Menu -> Apps`**: sorts built-in Kali Wayland apps, official and Store-installed [CardputerZero](https://github.com/CardputerZero) M5 apps (`Camera`, `Recorder`, `Files`, `Calculator`, `Compass`, `ZClaw`, `IR Remote`, `IR Chat`, `LoRa`, `GPS`, `NFC`, `SubG Chat`), and Flipper apps into shared category folders (`Media`, `Network`, `System`, `Tools`, `USB`, `Wireless`, `Games`).
   - **`Settings -> App Manager`**: single place to check app sizes, uninstall apps you added, open **`[6] M5 Store`**, or browse **`[7] Flipper`** apps.
 - **Network (`Menu -> Network`)**:
-  - `Stealth mode` and `Web KVM (:8899)` (see [Stealth Mode and Web KVM Security](security.md)), `Airplane mode`, `Wi-Fi`, `Bluetooth`, `Ethernet / OTG` (the built-in `lan0` port, USB adapters, and the USB-C `usb0` link), `Routing info`, and `USB OTG Gadget`.
+  - `Stealth mode` and `Web KVM (:8899)` (see [Stealth Mode and Web KVM Security](security.md)), `Airplane mode`, `Wi-Fi`, `Bluetooth`, `Ethernet / OTG` (the built-in `lan0` port, USB adapters, and the USB-C `usb0` link), `Net Sharing` and `Sharing info` (see [Hotspot and Network Sharing](sharing.md)), `Routing info`, and `USB OTG Gadget`.
 - **Cardputer HW (`Menu -> Cardputer HW`)**:
   - Dedicated strictly to hardware controls and power rails: `Audio Volume`, `LCD Backlight`, `LCD Timeout` (synced with `~/.config/cardputerzero/config.json`), `USB OTG Gadget`, `HDMI Desktop`, `EXT 5V Rail`, `Grove 5V Out`, `Grove Pin Mode` (`UART` or `I2C`), `USB-C OTG Mux`, and `14P Cap UART` (`cz-cap-uart on|off|status` to switch `/dev/ttyS0` between 14-pin serial Cap mode and 150 MHz idle battery-save mode).
 - Settings (`Menu -> Settings`):

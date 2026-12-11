@@ -15,6 +15,7 @@ These pages explain how to install, use, and build Kali Linux Cyberdeck Edition 
 ## Hardware, Connectivity and Desktop
 
 - [USB-C OTG Gadget, BadUSB and Wireless](usb-and-wireless.md): `usb0` Ethernet, BadUSB, MTP, bootable ISOs, monitor mode, and Kali metapackages.
+- [Hotspot and Network Sharing](sharing.md): share Ethernet as a Wi-Fi hotspot, or share Wi-Fi with a wired device on `lan0`.
 - [Kali Desktop over HDMI or VNC](desktop.md): the on-demand Sway desktop and how to drive it from the CardputerZero keyboard.
 - [Hardware Support](hardware.md): every subsystem with its chip, driver, and user-space tools, plus notes on the Ethernet, Grove, and Cap ports.
 - [Flipper Zero Unleashed](flipper-zero-unleashed.md): the experimental Flipper Zero system emulator and its hardware bridges.

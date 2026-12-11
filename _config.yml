@@ -46,6 +46,10 @@ defaults:
     values:
       description: Use the CardputerZero USB-C port for Ethernet, BadUSB, MTP, and bootable ISOs, plus Wi-Fi monitor mode and Kali metapackages.
   - scope:
+      path: docs/sharing.md
+    values:
+      description: Use the CardputerZero as a pocket travel router. Share Ethernet as a Wi-Fi hotspot, or share Wi-Fi with a wired device on its Ethernet port.
+  - scope:
       path: docs/desktop.md
     values:
       description: An on-demand Kali Sway desktop over HDMI or VNC, driven from the CardputerZero keyboard and controlled from its 1.9-inch screen.
