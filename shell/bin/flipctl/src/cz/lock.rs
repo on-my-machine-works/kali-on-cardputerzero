@@ -38,10 +38,8 @@ pub struct Lock {
     wait_tab_release: bool,
     /// When a locked panel goes dark again.
     pub awake_until: Option<Instant>,
-    /// When Tab went down, while it is down.
+    /// Unlocked: when Tab went down, while it is down. Held long enough, it locks.
     pub tab_down_since: Option<Instant>,
-    /// Whether that Tab is the Web KVM's rather than the device's.
-    tab_remote: bool,
     /// Web KVM keys whose press woke the panel or unlocked it: they and their
     /// releases are dropped, so waking does not also act.
     swallow: Vec<FlipperKey>,
@@ -106,14 +104,14 @@ impl Lock {
         self.awake_until = Some(now + LOCK_BANNER);
     }
 
-    /// Whether Tab has been held long enough to lock or unlock.
+    /// Whether Tab has been held long enough to lock.
     pub fn tab_held(&self, now: Instant) -> bool {
         self.tab_down_since.is_some_and(|t| now.duration_since(t) >= TAB_LOCK_HOLD)
     }
 
-    /// The keys pressed on the lock screen. Tab, Ok or Run unlock, and so does
-    /// holding Tab; any other key only lights the panel again for a while. True when
-    /// it unlocks. The Web KVM keys still held then are spent: their releases belong
+    /// The keys pressed on the lock screen. Tab, Ok or Run unlock as they go down,
+    /// as the lock screen says; any other key only lights the panel again for a
+    /// while. True when it unlocks. The Web KVM keys still held then are spent: their releases belong
     /// to nobody.
     pub fn feed(&mut self, events: Vec<LockKey>, now: Instant) -> bool {
         let mut held: Vec<FlipperKey> = Vec::new();
@@ -129,17 +127,13 @@ impl Lock {
             }
         }
         let mut unlock = false;
-        for LockKey { key, down, remote } in events {
+        for LockKey { key, down, .. } in events {
             if self.wait_tab_release {
                 if key == Some(FlipperKey::AppSwitch) && !down {
                     self.wait_tab_release = false;
                     self.tab_down_since = None;
                 }
                 continue;
-            }
-            if key == Some(FlipperKey::AppSwitch) {
-                self.tab_down_since = down.then_some(now);
-                self.tab_remote = remote;
             }
             if down {
                 if matches!(key, Some(FlipperKey::AppSwitch | FlipperKey::Ok | FlipperKey::Run)) {
@@ -148,12 +142,6 @@ impl Lock {
                 }
                 self.awake_until = Some(now + LOCK_AWAKE);
             }
-        }
-        if !unlock && !self.wait_tab_release && self.tab_held(now) {
-            if self.tab_remote && !held.contains(&FlipperKey::AppSwitch) {
-                held.push(FlipperKey::AppSwitch);
-            }
-            unlock = true;
         }
         if !unlock {
             return false;
@@ -268,20 +256,15 @@ mod tests {
         assert!(lock.feed(vec![pad(FlipperKey::AppSwitch, true)], now));
     }
 
+    /// Tab unlocks as it goes down, so no hold is started: still held, it does not
+    /// count towards locking again.
     #[test]
-    fn holding_tab_unlocks() {
-        let then = Instant::now();
-        let mut lock = Lock { tab_down_since: Some(then), tab_remote: true, ..locked() };
-        assert!(!lock.feed(Vec::new(), then + TAB_LOCK_HOLD / 2));
-        assert!(lock.feed(Vec::new(), then + TAB_LOCK_HOLD));
-        let mut remote = vec![ev(FlipperKey::AppSwitch, false)];
-        lock.drop_spent(&mut remote);
-        assert!(remote.is_empty(), "the Web KVM's Tab was still down: its release is spent");
-
-        let mut lock = Lock { tab_down_since: Some(then), ..locked() };
-        assert!(lock.feed(Vec::new(), then + TAB_LOCK_HOLD));
-        let mut remote = vec![ev(FlipperKey::AppSwitch, false)];
-        lock.drop_spent(&mut remote);
-        assert_eq!(remote.len(), 1, "the device's Tab is the reader's to swallow");
+    fn a_tab_press_unlocks_at_once_and_starts_no_hold() {
+        let mut lock = locked();
+        let now = Instant::now();
+        assert!(lock.feed(vec![pad(FlipperKey::AppSwitch, true)], now));
+        assert!(!lock.locked);
+        assert_eq!(lock.tab_down_since, None);
+        assert!(!lock.tab_held(now + TAB_LOCK_HOLD * 2));
     }
 }
