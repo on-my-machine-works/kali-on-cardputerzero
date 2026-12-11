@@ -1,6 +1,85 @@
 //! Companion 1.9" LCD HUD and `/dev/uinput` keyboard + 60 Hz trackpad bridge
 //! for `Kali Desktop` (`Sway` on HDMI / headless VNC).
 
+use flipper_ui::ui::DetailRow;
+
+// The rows of a detail page, built as `mod detail` builds its own.
+fn row(label: &str, value: &str) -> DetailRow {
+    DetailRow { kind: 0, label: label.into(), value: value.into(), percent: 0, dim: false }
+}
+
+fn dim(label: &str, value: &str) -> DetailRow {
+    DetailRow { dim: true, ..row(label, value) }
+}
+
+fn divider() -> DetailRow {
+    DetailRow { kind: 1, ..row("", "") }
+}
+
+fn gauge(label: &str, percent: i32) -> DetailRow {
+    DetailRow { kind: 2, percent: percent.clamp(0, 100), ..row(label, "") }
+}
+
+/// Live Kali Sway Desktop overview (`Kali Desktop -> Desktop info`).
+pub fn desktop_info_rows(snap: &flipper_ui::desktop::DesktopSnap) -> Vec<DetailRow> {
+    let state_str = if snap.active {
+        if snap.output_label.is_empty() {
+            "Active".to_string()
+        } else {
+            format!("Active ({})", snap.output_label)
+        }
+    } else {
+        "Stopped".to_string()
+    };
+    let out_str = if snap.active && !snap.output_mode.is_empty() {
+        snap.output_mode.clone()
+    } else if snap.active && !snap.output_label.is_empty() {
+        snap.output_label.clone()
+    } else {
+        "--".to_string()
+    };
+    let focus_str = if !snap.active {
+        "--".to_string()
+    } else if snap.focused_title.is_empty() {
+        format!("Empty ({} win)", snap.window_count)
+    } else {
+        snap.focused_title.clone()
+    };
+    let vnc_addr = match snap.vnc {
+        "usb" => "10.55.0.1:5900".to_string(),
+        "lan" => {
+            if snap.primary_ip.is_empty() {
+                "0.0.0.0:5900".to_string()
+            } else {
+                format!("{}:5900", snap.primary_ip)
+            }
+        }
+        _ => "OFF".to_string(),
+    };
+    let vnc_creds = if snap.vnc == "off" { "Enable in menu" } else { "kali / kali" };
+    let audio_str = if snap.audio_hdmi { "HDMI Audio" } else { "Speaker / 3.5mm" };
+    let mem_detail = if snap.zram_used_mb > 0 {
+        format!("{}/{}M (+{}M zram)", snap.ram_used_mb, snap.ram_total_mb, snap.zram_used_mb)
+    } else {
+        format!("{}/{}M", snap.ram_used_mb, snap.ram_total_mb)
+    };
+
+    vec![
+        row("State", &state_str),
+        row("Display", &out_str),
+        row("Workspaces", &snap.workspace_strip()),
+        row("Focused", &focus_str),
+        divider(),
+        row("Remote VNC", &vnc_addr),
+        dim("VNC Login", vnc_creds),
+        row("Audio Out", audio_str),
+        divider(),
+        gauge("CPU", snap.cpu_pct),
+        gauge("RAM", snap.ram_pct),
+        dim("Memory", &mem_detail),
+    ]
+}
+
 /// Build the 10-row `Input (Kbd + Mouse)` Companion HUD for the 1.9" LCD.
 pub fn desktop_input_hud_rows(
     snap: &flipper_ui::desktop::DesktopSnap,
@@ -8,8 +87,6 @@ pub fn desktop_input_hud_rows(
     drag_lock: bool,
     mods: (bool, bool, bool),
 ) -> Vec<flipper_ui::ui::DetailRow> {
-    use flipper_ui::ui::DetailRow;
-
     let mk_row = |label: &str, value: &str, dim: bool| DetailRow {
         kind: 0,
         label: label.into(),
@@ -398,6 +475,73 @@ pub fn run_desktop_input(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn shown(rows: &[DetailRow]) -> Vec<(String, String)> {
+        rows.iter().map(|r| (r.label.to_string(), r.value.to_string())).collect()
+    }
+
+    fn value(rows: &[DetailRow], label: &str) -> String {
+        let r = rows.iter().find(|r| r.label == label).unwrap_or_else(|| panic!("{label}"));
+        r.value.to_string()
+    }
+
+    #[test]
+    fn a_stopped_desktop_shows_dashes() {
+        let rows = desktop_info_rows(&flipper_ui::desktop::DesktopSnap::default());
+        assert_eq!(value(&rows, "State"), "Stopped");
+        assert_eq!(value(&rows, "Display"), "--");
+        assert_eq!(value(&rows, "Focused"), "--");
+        assert_eq!(rows.len(), 12, "{:?}", shown(&rows));
+    }
+
+    #[test]
+    fn a_running_desktop_names_its_output_and_window() {
+        let snap = flipper_ui::desktop::DesktopSnap {
+            active: true,
+            output_label: "HDMI-A-1".into(),
+            output_mode: "1920x1080".into(),
+            window_count: 2,
+            ..Default::default()
+        };
+        let rows = desktop_info_rows(&snap);
+        assert_eq!(value(&rows, "State"), "Active (HDMI-A-1)");
+        assert_eq!(value(&rows, "Display"), "1920x1080");
+        assert_eq!(value(&rows, "Focused"), "Empty (2 win)");
+        let named = flipper_ui::desktop::DesktopSnap { focused_title: "zsh".into(), ..snap };
+        assert_eq!(value(&desktop_info_rows(&named), "Focused"), "zsh");
+    }
+
+    #[test]
+    fn vnc_shows_where_to_connect() {
+        let with = |vnc: &'static str, ip: &str| {
+            let snap = flipper_ui::desktop::DesktopSnap {
+                vnc,
+                primary_ip: ip.into(),
+                ..Default::default()
+            };
+            let rows = desktop_info_rows(&snap);
+            (value(&rows, "Remote VNC"), value(&rows, "VNC Login"))
+        };
+        assert_eq!(with("usb", ""), ("10.55.0.1:5900".into(), "kali / kali".into()));
+        assert_eq!(with("lan", "192.168.1.9"), ("192.168.1.9:5900".into(), "kali / kali".into()));
+        assert_eq!(with("lan", ""), ("0.0.0.0:5900".into(), "kali / kali".into()));
+        assert_eq!(with("off", ""), ("OFF".into(), "Enable in menu".into()));
+    }
+
+    #[test]
+    fn memory_counts_zram_only_when_used() {
+        let mut snap = flipper_ui::desktop::DesktopSnap {
+            ram_used_mb: 300,
+            ram_total_mb: 455,
+            ram_pct: 140,
+            ..Default::default()
+        };
+        assert_eq!(value(&desktop_info_rows(&snap), "Memory"), "300/455M");
+        snap.zram_used_mb = 80;
+        let rows = desktop_info_rows(&snap);
+        assert_eq!(value(&rows, "Memory"), "300/455M (+80M zram)");
+        assert_eq!(rows.iter().find(|r| r.label == "RAM").unwrap().percent, 100, "clamped");
+    }
 
     #[test]
     fn hud_rows_reflect_kbd_and_mouse_modes() {

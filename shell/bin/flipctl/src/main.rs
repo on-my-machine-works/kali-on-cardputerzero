@@ -1259,7 +1259,7 @@ mod detail {
             match self {
                 Live::Ethernet(_) => Vec::new(),
                 Live::System(w) => system_rows(&w.get()),
-                Live::Desktop(w) => desktop_rows(&w.get()),
+                Live::Desktop(w) => crate::cz::desktop_hud::desktop_info_rows(&w.get()),
                 Live::Routing(w) => routing_rows(&w.get()),
                 Live::Disk(w) => disk_rows(&w.get()),
                 Live::Battery(w) => battery_rows(&w.get()),
@@ -1350,66 +1350,6 @@ mod detail {
                 _ => false,
             }
         }
-    }
-
-    /// Live Kali Sway Desktop overview (`Kali Desktop -> Desktop info`).
-    fn desktop_rows(snap: &flipper_ui::desktop::DesktopSnap) -> Vec<DetailRow> {
-        let state_str = if snap.active {
-            if snap.output_label.is_empty() {
-                "Active".to_string()
-            } else {
-                format!("Active ({})", snap.output_label)
-            }
-        } else {
-            "Stopped".to_string()
-        };
-        let out_str = if snap.active && !snap.output_mode.is_empty() {
-            snap.output_mode.clone()
-        } else if snap.active && !snap.output_label.is_empty() {
-            snap.output_label.clone()
-        } else {
-            "--".to_string()
-        };
-        let focus_str = if !snap.active {
-            "--".to_string()
-        } else if snap.focused_title.is_empty() {
-            format!("Empty ({} win)", snap.window_count)
-        } else {
-            snap.focused_title.clone()
-        };
-        let vnc_addr = match snap.vnc {
-            "usb" => "10.55.0.1:5900".to_string(),
-            "lan" => {
-                if snap.primary_ip.is_empty() {
-                    "0.0.0.0:5900".to_string()
-                } else {
-                    format!("{}:5900", snap.primary_ip)
-                }
-            }
-            _ => "OFF".to_string(),
-        };
-        let vnc_creds = if snap.vnc == "off" { "Enable in menu" } else { "kali / kali" };
-        let audio_str = if snap.audio_hdmi { "HDMI Audio" } else { "Speaker / 3.5mm" };
-        let mem_detail = if snap.zram_used_mb > 0 {
-            format!("{}/{}M (+{}M zram)", snap.ram_used_mb, snap.ram_total_mb, snap.zram_used_mb)
-        } else {
-            format!("{}/{}M", snap.ram_used_mb, snap.ram_total_mb)
-        };
-
-        vec![
-            row("State", &state_str),
-            row("Display", &out_str),
-            row("Workspaces", &snap.workspace_strip()),
-            row("Focused", &focus_str),
-            divider(),
-            row("Remote VNC", &vnc_addr),
-            dim("VNC Login", vnc_creds),
-            row("Audio Out", audio_str),
-            divider(),
-            gauge("CPU", snap.cpu_pct),
-            gauge("RAM", snap.ram_pct),
-            dim("Memory", &mem_detail),
-        ]
     }
 
     /// routing.js: a "Default gateways:" heading, then one line per route.
