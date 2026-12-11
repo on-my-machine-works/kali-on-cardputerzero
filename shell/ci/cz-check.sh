@@ -1,7 +1,7 @@
 #!/bin/sh
 # The checks the shell workspace keeps to: formatting, clippy with every warning an
-# error, the tests, and the colour tokens. Run from anywhere; exits non-zero on the
-# first that fails.
+# error, the tests, the colour tokens, and cz-ota's install plan. Run from anywhere;
+# exits non-zero on the first that fails.
 #
 # The features are the device build's, so the code behind them is checked too: the
 # default build leaves out the whole Slint shell. Debug info and incremental caches
@@ -26,5 +26,8 @@ cargo test --workspace --features "$features"
 
 echo "== colour tokens"
 sh ci/no-raw-colours.sh
+
+echo "== OTA install plan"
+python3 -I -m unittest discover -q -s "$root/../scripts/tests"
 
 echo "== all passed"
