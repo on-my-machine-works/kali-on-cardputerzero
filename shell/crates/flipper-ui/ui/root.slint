@@ -138,6 +138,9 @@ export component Root inherits Window {
     in property <[string]> detail_buttons;
     // A detail page as a QR code, drawn over its rows while set. Empty otherwise.
     in property <image> detail_qr;
+    // The detail QR is the hotspot's join code: the router icon in its middle, at twice
+    // its size, rather than the System info chip.
+    in property <bool> detail_qr_hotspot;
     in property <int> detail_pressed_slot: -1;
     // Whether the chevron row's value is at either end of its range, so that chevron
     // is not drawn. One pair for the screen: a detail screen has at most one such row.
@@ -375,9 +378,10 @@ export component Root inherits Window {
         }
         // In the square the code leaves white for it.
         Image {
-            source: @image-url("../assets/icons/system_info.png");
-            width: self.source.width * 1px;
-            height: self.source.height * 1px;
+            property <int> scale: root.detail_qr_hotspot ? 2 : 1;
+            source: root.detail_qr_hotspot ? @image-url("../assets/icons/router.png") : @image-url("../assets/icons/system_info.png");
+            width: self.source.width * self.scale * 1px;
+            height: self.source.height * self.scale * 1px;
             x: qr.x + Math.floor((qr.width - self.width) / 2px) * 1px;
             y: qr.y + Math.floor((qr.height - self.height) / 2px) * 1px;
             image-rendering: pixelated;

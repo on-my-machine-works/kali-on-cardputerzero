@@ -3829,6 +3829,7 @@ fn png(
             let rows = open.rows();
             if name.ends_with("-qr") {
                 screen.set_detail_qr(open.qr().unwrap_or_default());
+                screen.set_detail_qr_hotspot(matches!(open, detail::Live::Sharing(_)));
                 screen.set_detail_buttons(demo::labels(&["", "", "", "", ""]));
             } else {
                 screen.set_detail_buttons(demo::labels(&open.buttons(select.unwrap_or(0))));
@@ -9540,6 +9541,7 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
                 } else {
                     slint::Image::default()
                 });
+                screen.set_detail_qr_hotspot(matches!(open, detail::Live::Sharing(_)));
                 screen.set_detail_rows(slint::ModelRc::new(slint::VecModel::from(rows)));
                 screen.set_detail_selected(open.selected_row());
                 screen.set_detail_asides(open.asides());

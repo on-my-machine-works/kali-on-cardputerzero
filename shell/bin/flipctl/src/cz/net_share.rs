@@ -151,9 +151,9 @@ pub fn qr_lines(s: &Snap) -> Option<Vec<String>> {
 /// The hotspot's join code, drawn for a phone camera rather than packed full: the
 /// smallest code at level H, dark on light whatever the theme, as many pixels a module
 /// as the panel holds with the light quiet zone of four modules the standard asks for,
-/// and the square in the middle left light for the icon `root.slint` draws there. Level
-/// H rebuilds about a third of the codewords, against the square's tenth or so and a
-/// blurred photo.
+/// and the square in the middle left light for the router icon `root.slint` draws there
+/// at twice its size. Level H rebuilds about a third of the codewords, against the
+/// square's tenth or so and a blurred photo.
 pub fn join_qr_image(payload: &str) -> Option<slint::Image> {
     use qrcodegen::{QrCode, QrCodeEcc, QrSegment, Version};
     let segs = [QrSegment::make_bytes(payload.as_bytes())];
@@ -269,6 +269,8 @@ mod tests {
         for n in (21..=57).step_by(4) {
             let (scale, from, blank) = join_qr_layout(n);
             assert!(blank * scale >= flipper_ui::theme::metric::QR_ICON, "n {n}");
+            // root.slint draws the 14-pixel router icon at twice its size there.
+            assert!(blank * scale >= 2 * 14, "n {n}");
             assert_eq!(from * 2 + blank, n, "centred, n {n}");
             assert!((n + 2 * QUIET) * scale <= i32::from(flipper_ui::PANEL_H), "n {n}");
             assert!(scale >= 2, "a phone needs more than a pixel a module, n {n}");
