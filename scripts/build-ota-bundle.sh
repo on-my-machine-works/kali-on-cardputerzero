@@ -926,6 +926,7 @@ python3 - "$OUT_DIR/ota-manifest.json" \
     "$OTA_BUILD_DATE" "$OTA_IMAGE_EPOCH" "$OTA_KERNEL_ABI" \
     "$ARCHIVE_NAME" "$SIZE_BYTES" "$SHA256" "$OTA_DOWNLOAD_URL" "${OTA_NOTES:-}" <<'PY'
 import json
+import re
 import subprocess
 import sys
 
@@ -937,7 +938,8 @@ import sys
 notes = []
 if raw_notes.strip():
     for line in raw_notes.replace("\\n", "\n").splitlines():
-        clean = line.strip().lstrip("-* ").strip()
+        # Drop the list marker only: a note can open with **bold**, which the device strips.
+        clean = re.sub(r"^[-*+]\s+", "", line.strip()).strip()
         if clean:
             notes.append(clean)
 else:
