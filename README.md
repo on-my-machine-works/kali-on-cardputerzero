@@ -41,7 +41,7 @@ Every part of the system fits the handheld screen, thumb keyboard, and hardware 
 - No desktop runs in handheld mode. When you plug in HDMI or enable `:5900` VNC, the Kali tiling desktop starts and takes CardputerZero keyboard and mouse input.
 - When you flip the physical power switch off, the kernel blanks the LCD, flushes writes, and remounts `/` and `/boot/firmware` read-only before cutoff.
 
-## Boot Time, Memory, and Disk Footprint
+## Boot Time, Memory, Disk, and Battery Life
 
 The CardputerZero pairs a quad-core Cortex-A53 processor with 512 MB of LPDDR2 RAM and a 64 MiB video carveout. Linux gets about 414 MiB of that RAM. The system adds about 310 MiB of ZRAM (compressed swap that lives in RAM) and stops unused desktop and server services at boot. The numbers below are rounded from measurements on a CardputerZero. They change a little from release to release:
 
@@ -52,6 +52,7 @@ The CardputerZero pairs a quad-core Cortex-A53 processor with 512 MB of LPDDR2 R
 | Active Sway desktop RAM | ~150 MiB used | Starts on HDMI connect or VNC start, then stops on disconnect |
 | Installed system (`/`) | 3 to 4 GiB, about 900 packages | Fits 16 GB cards |
 | Boot partition (`/boot/firmware`) | ~110 MiB used of 512 MiB | Kali files sit under `os_prefix=kali/` on Dual-Boot cards |
+| Battery life (1,750 mAh) | ~9 h idle with the screen on, ~11 h with it off, ~2 h with all four cores busy | Estimated from the battery gauge's current draw with Wi-Fi connected. HDMI, USB devices, and busy radios shorten it |
 | Download sizes | ~800 MiB image (`.img.xz`), ~25 MiB update (`cz-ota`) | Sparse `ext4` image, Ed25519-signed update bundle |
 
 ---
