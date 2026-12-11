@@ -3293,6 +3293,30 @@ fn offer_notice(say: &str) -> Vec<AppLabel> {
     }]
 }
 
+/// The soft keys the screen showing has on it, as drawn: `None` for a screen with no
+/// soft bar of its own (Ethernet, Wi-Fi and the switcher), or one that labels its
+/// keys another way (the keyboard, whose tabs sit over View and Edit).
+///
+/// What is drawn is what a soft key may do: one whose slot is empty is not passed on,
+/// so a key cannot act without saying so.
+#[cfg(feature = "slint")]
+fn shown_soft_labels(screen: &flipper_ui::ui::Root) -> Option<[String; 5]> {
+    use flipper_ui::ui::Screen;
+    use slint::Model as _;
+    let model = match screen.get_screen() {
+        Screen::Idle => screen.get_idle_buttons(),
+        Screen::Menu => screen.get_menu_buttons(),
+        Screen::Apps | Screen::Manager | Screen::AppLog => screen.get_app_buttons(),
+        // The QR code covers the whole panel, bar and all: the key that closes it is
+        // the page's to know.
+        Screen::Detail if screen.get_detail_qr().size().width > 0 => return None,
+        Screen::Detail | Screen::ManagerInfo => screen.get_detail_buttons(),
+        Screen::Modem => screen.get_modem_buttons(),
+        Screen::Ethernet | Screen::Wifi | Screen::Switcher | Screen::TextInput => return None,
+    };
+    Some(std::array::from_fn(|i| model.row_data(i).map(|l| l.to_string()).unwrap_or_default()))
+}
+
 /// Draw the manager's list body: the Install tab with what the catalogue offers, or
 /// the View tab with every app. Run is offered only where there is something to run.
 #[cfg(feature = "slint")]
@@ -3316,11 +3340,14 @@ fn apply_manager(
     // not on. On Install there is nothing left to switch to, so the word changes
     // job: it moves to the last slot and becomes the action, the same one Ok does
     // on the selected row. Which list you are on is the trail's business, above.
+    // The last slot only when there is a row to act on: a notice on Install is not
+    // one, and neither is an empty list.
     let m5_store = if flipper_ui::m5::appstore_available() { "M5 Store" } else { "" };
+    let any = if install { pickable && !offers.is_empty() } else { !apps.is_empty() };
     let buttons: Vec<String> = if install {
-        ["Close", "", "", "Installed", "Install"]
+        ["Close", "", "", "Installed", if any { "Install" } else { "" }]
     } else {
-        ["Close", "", m5_store, "Flipper", "View"]
+        ["Close", "", m5_store, "Flipper", if any { "View" } else { "" }]
     }
     .iter()
     .map(|s| s.to_string())
@@ -7241,25 +7268,18 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
             }
 
             key_at = Some(Instant::now());
-            // Report which on-screen slot a soft key sits under, so the log
-            // proves the labels line up with the hardware instead of us
-            // assuming it.
+            // Report which on-screen slot a soft key sits under, and what it says
+            // there, so the log proves the labels line up with the hardware
+            // instead of us assuming it.
             let on_menu_now = screen.get_screen() == Screen::Menu;
-            let cur_menu_btns = if on_menu_now {
-                demo::menu_buttons(stack.last().unwrap().0, selected)
-            } else {
-                demo::SOFT_LABELS
-            };
-            let labels: &[&str; 5] = if on_menu_now { &cur_menu_btns } else { &demo::IDLE_LABELS };
+            let shown = shown_soft_labels(&screen);
             let slot = FlipperKey::SOFT_ROW.iter().position(|k| *k == event.key);
-            match slot {
-                Some(i) if labels[i].is_empty() => {
-                    eprintln!("key {} -> slot {i}, no label", event.key.name())
-                }
-                Some(i) => {
-                    eprintln!("key {} -> slot {i} \"{}\"", event.key.name(), labels[i])
-                }
-                None => eprintln!("key {}", event.key.name()),
+            let label = slot.and_then(|i| shown.as_ref().map(|l| l[i].as_str()));
+            match (slot, label) {
+                (Some(i), Some("")) => eprintln!("key {} -> slot {i}, no label", event.key.name()),
+                (Some(i), Some(l)) => eprintln!("key {} -> slot {i} \"{l}\"", event.key.name()),
+                (Some(i), None) => eprintln!("key {} -> slot {i}", event.key.name()),
+                (None, _) => eprintln!("key {}", event.key.name()),
             }
             eprintln!(
                 "  handled on   screen={:?} switcher={} stack={}",
@@ -7269,7 +7289,7 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
             );
 
             // A labelled soft key must do something, or the label is a lie.
-            let labelled_soft = slot.is_some_and(|i| !labels[i].is_empty());
+            let labelled_soft = label.is_some_and(|l| !l.is_empty());
 
             // Tab belongs to the system, not to whatever is in front. It is
             // handled before the focused app is offered the key, which is what
@@ -7320,6 +7340,19 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
                 switch_dirty = true;
                 press.cancel();
                 screen.set_screen(Screen::Switcher);
+                continue;
+            }
+
+            // A soft key the bar has no word for does nothing, on every screen that
+            // has a bar: the key would otherwise act with nothing on screen saying
+            // it would. Back is the first slot's own key, and goes with it: with
+            // nothing there, as while an update runs, there is no way back either.
+            // A dialog labels its own two keys, and owns them below.
+            let gated = slot.or((event.key == FlipperKey::Back).then_some(0));
+            if dialog.is_none()
+                && gated.is_some_and(|i| shown.as_ref().is_some_and(|l| l[i].is_empty()))
+            {
+                eprintln!("  ignored      no label over slot {}", gated.unwrap_or_default());
                 continue;
             }
 
@@ -8832,11 +8865,6 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
                     }
                 } else if matches!(screen.get_screen(), Screen::Detail | Screen::Ethernet) {
                     match key {
-                        // Not while an update runs: it cannot be stopped, and the
-                        // screen is the only place its progress is shown. Nor while
-                        // the shell waits to be restarted onto the new build.
-                        FlipperKey::Escape if matches!(&live, Some(detail::Live::Update(p)) if p.locked()) =>
-                            {}
                         // Back to the menu that opened this screen. Dropping the
                         // watch stops its poller.
                         FlipperKey::Escape if detail_qr => {
