@@ -1,0 +1,583 @@
+//! Drawing into a 320x170 RGB565 frame: cells, the bars and soft keys, Quick Help,
+//! DECK views, and the `ov` overlay.
+
+use crate::deck::{logical_line, Deck, Mode};
+use crate::fonts::{PROFONT_6X11, PROFONT_6X12, PROFONT_7X15};
+use crate::prefs::{calc_geom, Font, Prefs, BOT_BAR_H, LCD_H, LCD_W, TOP_BAR_H};
+use crate::term::{
+    Cell, CmdState, Term, ATTR_BOLD, ATTR_REV, ATTR_ULINE, MARK_OUTPUT, MARK_PROMPT,
+};
+use crate::theme::Theme;
+use crate::uifont::{FONT3X6, UI_FONT5X7};
+
+const SOFTKEY_X: [i32; 5] = [48, 104, 160, 216, 272];
+
+pub struct Canvas {
+    pub buf: Vec<u16>,
+}
+
+impl Default for Canvas {
+    fn default() -> Self {
+        Canvas { buf: vec![0; LCD_W * LCD_H] }
+    }
+}
+
+impl Canvas {
+    pub fn set(&mut self, x: i32, y: i32, col: u16) {
+        if x >= 0 && y >= 0 && (x as usize) < LCD_W && (y as usize) < LCD_H {
+            self.buf[y as usize * LCD_W + x as usize] = col;
+        }
+    }
+
+    pub fn fill_rect(&mut self, x: i32, y: i32, w: i32, h: i32, col: u16) {
+        let (x0, y0) = (x.max(0), y.max(0));
+        let (x1, y1) = ((x + w).min(LCD_W as i32), (y + h).min(LCD_H as i32));
+        if x1 <= x0 || y1 <= y0 {
+            return;
+        }
+        for r in y0..y1 {
+            let base = r as usize * LCD_W;
+            self.buf[base + x0 as usize..base + x1 as usize].fill(col);
+        }
+    }
+
+    fn draw_rect(&mut self, x: i32, y: i32, w: i32, h: i32, col: u16) {
+        self.fill_rect(x, y, w, 1, col);
+        self.fill_rect(x, y + h - 1, w, 1, col);
+        self.fill_rect(x, y, 1, h, col);
+        self.fill_rect(x + w - 1, y, 1, h, col);
+    }
+
+    /// Chrome text in the 5x7 font, 6 px per character, at most `max_chars`.
+    fn ui_str_clip(&mut self, mut x: i32, y: i32, s: &str, max_chars: usize, col: u16) {
+        for b in s.bytes().take(max_chars) {
+            if x > LCD_W as i32 - 5 {
+                break;
+            }
+            let b = if (32..=126).contains(&b) { b } else { b'?' };
+            let g = &UI_FONT5X7[(b - 32) as usize];
+            for (cx, bits) in g.iter().enumerate() {
+                for cy in 0..7 {
+                    if (bits >> cy) & 1 != 0 {
+                        self.set(x + cx as i32, y + cy, col);
+                    }
+                }
+            }
+            x += 6;
+        }
+    }
+
+    fn ui_str(&mut self, x: i32, y: i32, s: &str, col: u16) {
+        self.ui_str_clip(x, y, s, 64, col);
+    }
+
+    pub fn to_ppm(&self) -> Vec<u8> {
+        let mut out = format!("P6\n{LCD_W} {LCD_H}\n255\n").into_bytes();
+        for &p in &self.buf {
+            let (r, g, b) = rgb_of(p);
+            out.extend_from_slice(&[r, g, b]);
+        }
+        out
+    }
+
+    /// One cell at pixel (`px`, `py`).
+    pub fn draw_cell(&mut self, px: i32, py: i32, font: Font, th: Theme, c: &Cell, cursor: bool) {
+        let s = font.spec();
+        let (cw, ch) = (s.cw as i32, s.ch as i32);
+        let bold = c.attr & ATTR_BOLD != 0;
+        let mut fg = th.resolve(c.fg, false, bold);
+        let mut bg = th.resolve(c.bg, true, false);
+        if c.attr & ATTR_REV != 0 {
+            std::mem::swap(&mut fg, &mut bg);
+        }
+        if cursor {
+            fg = th.cursor_fg();
+            bg = th.cursor_bg();
+        }
+        self.fill_rect(px, py, cw, ch, bg);
+        let cp = c.ch;
+        let glyph_rows: Option<&[u8]> = match (font, cp) {
+            (Font::Dense, 0x20..=0x7E) => Some(&FONT3X6[(cp - 0x20) as usize][..]),
+            (Font::Dense, _) => None,
+            (Font::Pf12, 0x20..=0x7E | 0xA0..=0xFF) => {
+                Some(&PROFONT_6X12[(cp - 0x20) as usize][..])
+            }
+            (Font::Pf15, 0x20..=0x7E | 0xA0..=0xFF) => {
+                Some(&PROFONT_7X15[(cp - 0x20) as usize][..])
+            }
+            (Font::Pf11, 0x20..=0x7E | 0xA0..=0xFF) => {
+                Some(&PROFONT_6X11[(cp - 0x20) as usize][..])
+            }
+            _ => None,
+        };
+        if let Some(rows) = glyph_rows {
+            let gw = if font == Font::Dense { 3 } else { cw };
+            for (ry, bits) in rows.iter().enumerate() {
+                for rx in 0..gw {
+                    if bits & (1 << (gw - 1 - rx)) != 0 {
+                        self.set(px + rx, py + ry as i32, fg);
+                    }
+                }
+            }
+        } else if (0x2500..=0x257F).contains(&cp) {
+            let (hl, hr, vu, vd) = match cp {
+                0x2500 | 0x2501 | 0x254C | 0x2550 => (true, true, false, false),
+                0x2502 | 0x2503 | 0x254E | 0x2551 => (false, false, true, true),
+                0x250C | 0x250F | 0x2554 | 0x256D => (false, true, false, true),
+                0x2510 | 0x2513 | 0x2557 | 0x256E => (true, false, false, true),
+                0x2514 | 0x2517 | 0x255A | 0x2570 => (false, true, true, false),
+                0x2518 | 0x251B | 0x255D | 0x256F => (true, false, true, false),
+                0x251C | 0x2523 | 0x2560 => (false, true, true, true),
+                0x2524 | 0x252B | 0x2563 => (true, false, true, true),
+                0x252C | 0x2533 | 0x2566 => (true, true, false, true),
+                0x2534 | 0x253B | 0x2569 => (true, true, true, false),
+                _ => (true, true, true, true),
+            };
+            let (mx, my) = (cw / 2, ch / 2);
+            if hl {
+                self.fill_rect(px, py + my, mx + 1, 1, fg);
+            }
+            if hr {
+                self.fill_rect(px + mx, py + my, cw - mx, 1, fg);
+            }
+            if vu {
+                self.fill_rect(px + mx, py, 1, my + 1, fg);
+            }
+            if vd {
+                self.fill_rect(px + mx, py + my, 1, ch - my, fg);
+            }
+        } else if (0x2580..=0x259F).contains(&cp) {
+            match cp {
+                0x2580 => self.fill_rect(px, py, cw, ch / 2, fg),
+                0x2581..=0x2588 => {
+                    let h = (((cp - 0x2580) as i32 * ch + 4) / 8).max(1);
+                    self.fill_rect(px, py + ch - h, cw, h, fg);
+                }
+                0x2589..=0x258F => {
+                    let w = (((0x2590 - cp) as i32 * cw + 4) / 8).max(1);
+                    self.fill_rect(px, py, w, ch, fg);
+                }
+                0x2590 => self.fill_rect(px + cw / 2, py, cw - cw / 2, ch, fg),
+                0x2591..=0x2593 => {
+                    let step = if cp == 0x2591 { 3 } else { 2 };
+                    for ry in 0..ch {
+                        for rx in 0..cw {
+                            if (rx + ry) % step == 0 {
+                                self.set(px + rx, py + ry, fg);
+                            }
+                        }
+                    }
+                }
+                _ => self.fill_rect(px, py, cw, ch, fg),
+            }
+        } else if (0x2800..=0x28FF).contains(&cp) {
+            let br = (cp - 0x2800) as u8;
+            let (x0, x1) = (cw / 4, (cw * 3) / 4);
+            let dy = [ch / 8, (ch * 3) / 8, (ch * 5) / 8, (ch * 7) / 8];
+            for (row, &y) in dy.iter().take(3).enumerate() {
+                if br & (1 << row) != 0 {
+                    self.set(px + x0, py + y, fg);
+                }
+                if br & (1 << (row + 3)) != 0 {
+                    self.set(px + x1, py + y, fg);
+                }
+            }
+            if br & 0x40 != 0 {
+                self.set(px + x0, py + dy[3], fg);
+            }
+            if br & 0x80 != 0 {
+                self.set(px + x1, py + dy[3], fg);
+            }
+        } else if cp > 0x7E {
+            self.fill_rect(px + cw / 2 - 1, py + ch / 2 - 1, 2, 2, fg);
+        }
+        if c.attr & ATTR_ULINE != 0 {
+            self.fill_rect(px, py + ch - 2, cw - 1, 1, fg);
+        }
+    }
+
+    /// The five soft keys over the bezel keys 4..8.
+    pub fn softkey_bar(
+        &mut self,
+        th: Theme,
+        labels: [&str; 5],
+        active: Option<usize>,
+        live_hint: bool,
+    ) {
+        let cp = th.chrome();
+        let y0 = (LCD_H - BOT_BAR_H) as i32;
+        self.fill_rect(0, y0, LCD_W as i32, BOT_BAR_H as i32, cp.bar_bg);
+        self.fill_rect(0, y0, LCD_W as i32, 1, cp.border);
+        if live_hint {
+            self.ui_str(2, y0 + 3, "^Fn", cp.accent);
+        }
+        for (i, label) in labels.iter().enumerate() {
+            if label.is_empty() {
+                continue;
+            }
+            let cx = SOFTKEY_X[i];
+            let bw = 50;
+            let bx = cx - bw / 2;
+            let act = active == Some(i);
+            let bg = if act { cp.pill_act } else { cp.pill_idle };
+            let brd = if act { cp.accent } else { cp.border };
+            let fg = if act { th.on_active() } else { cp.text };
+            self.fill_rect(bx, y0 + 2, bw, 10, bg);
+            self.draw_rect(bx, y0 + 2, bw, 10, brd);
+            let len = label.len().min(8) as i32;
+            let tx = cx - (len * 6 - 1) / 2;
+            self.ui_str_clip(tx, y0 + 3, label, 8, fg);
+            self.fill_rect(cx - 1, LCD_H as i32 - 2, 2, 2, if act { cp.accent } else { cp.dim });
+        }
+    }
+
+    fn top_statusbar(
+        &mut self,
+        t: &Term,
+        prefs: &Prefs,
+        d: &Deck,
+        th: Theme,
+        vis_rows: usize,
+        clock: (u32, u32),
+    ) {
+        let cp = th.chrome();
+        self.fill_rect(0, 0, LCD_W as i32, TOP_BAR_H as i32, cp.bar_bg);
+        self.fill_rect(0, TOP_BAR_H as i32 - 1, LCD_W as i32, 1, cp.border);
+        let is_deck = d.mode == Mode::Deck;
+        let badge_bg = if is_deck { cp.pill_act } else { cp.pill_idle };
+        let badge_fg = if is_deck { th.on_active() } else { cp.accent };
+        self.fill_rect(2, 1, 28, 9, badge_bg);
+        if !is_deck {
+            self.draw_rect(2, 1, 28, 9, cp.border);
+        }
+        self.ui_str(4, 2, if is_deck { "DECK" } else { "TERM" }, badge_fg);
+
+        let spec = prefs.font.spec();
+        let clip = |s: &str, n: usize| s.chars().take(n).collect::<String>();
+        let mut mid_col = cp.text;
+        let mid = if is_deck {
+            match d.focused_cmd(t).filter(|b| b.has_output) {
+                Some(fc) => {
+                    if fc.state == CmdState::Done {
+                        mid_col = if fc.exit_code == 0 { cp.ok } else { cp.err };
+                    }
+                    let pv = if fc.preview.is_empty() { "cmd" } else { &fc.preview };
+                    if d.unwrap {
+                        format!("#{}[{}] x+{} {}", fc.id, fc.exit_code, d.pan_x, clip(pv, 14))
+                    } else {
+                        format!(
+                            "#{}[{}{}] -{}L {}",
+                            fc.id,
+                            if fc.exit_code == 0 { "ok:" } else { "er:" },
+                            fc.exit_code,
+                            d.scroll_off,
+                            clip(pv, 15)
+                        )
+                    }
+                }
+                None => format!(
+                    "Scroll -{}/{} {}",
+                    d.scroll_off,
+                    t.sb_count(),
+                    if d.unwrap { "PAN" } else { "WRP" }
+                ),
+            }
+        } else if let Some(last) = t.latest_finished() {
+            mid_col = if last.exit_code == 0 { cp.ok } else { cp.err };
+            let pv =
+                if !last.preview.is_empty() { last.preview.as_str() } else { t.title.as_str() };
+            format!(
+                "{}x{} #{}:{}{} {}",
+                spec.cols,
+                vis_rows,
+                last.id,
+                if last.exit_code == 0 { "ok" } else { "E" },
+                last.exit_code,
+                clip(pv, 12)
+            )
+        } else {
+            format!(
+                "{} {}x{} {}",
+                spec.short_name,
+                spec.cols,
+                vis_rows,
+                if t.title.is_empty() { "zsh" } else { &t.title }
+            )
+        };
+        self.ui_str_clip(33, 2, &clip(&mid, 63), 33, mid_col);
+
+        let right = match d.battery {
+            Some(b) => {
+                format!("{}{}% {:02}:{:02}", if d.charging { "+" } else { "" }, b, clock.0, clock.1)
+            }
+            None => format!("{:02}:{:02}", clock.0, clock.1),
+        };
+        let rx = LCD_W as i32 - right.len() as i32 * 6 - 2;
+        let low = matches!(d.battery, Some(b) if b <= 15) && !d.charging;
+        self.ui_str(rx, 2, &right, if low { cp.err } else { cp.dim });
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn cmd_gutter(
+        &mut self,
+        py: i32,
+        ch: i32,
+        font: Font,
+        th: Theme,
+        t: &Term,
+        marks: u8,
+        cmd_id: i16,
+    ) {
+        if cmd_id <= 0 && marks == 0 {
+            return;
+        }
+        let cp = th.chrome();
+        let blk = t.cmd_by_id(cmd_id as i32);
+        let marked = marks & (MARK_PROMPT | MARK_OUTPUT) != 0;
+        if blk.is_none() && !marked {
+            return;
+        }
+        let mut col = cp.accent;
+        if let Some(b) = blk {
+            if b.state == CmdState::Done {
+                col = if b.exit_code == 0 { cp.ok } else { cp.err };
+            } else if b.state == CmdState::Prompt && !b.has_output {
+                col = cp.dim;
+            }
+        }
+        // In the 80-column font the bar goes on the spare right column, so column 0
+        // stays readable.
+        let dense = font == Font::Dense;
+        let gx = if dense { LCD_W as i32 - 1 } else { 0 };
+        let gw = if dense {
+            1
+        } else if marked {
+            2
+        } else {
+            1
+        };
+        if marked || blk.is_some_and(|b| b.has_output) {
+            self.fill_rect(gx, py, gw, ch, col);
+        }
+    }
+
+    pub fn help_modal(&mut self, prefs: &Prefs, d: &Deck, th: Theme) {
+        let cp = th.chrome();
+        self.fill_rect(0, 0, LCD_W as i32, LCD_H as i32, th.bg());
+        self.fill_rect(0, 0, LCD_W as i32, 13, cp.bar_bg);
+        self.fill_rect(0, 12, LCD_W as i32, 1, cp.border);
+        self.fill_rect(3, 2, 28, 9, cp.pill_act);
+        self.ui_str(5, 3, "?HLP", th.on_active());
+        const TITLES: [&str; 3] =
+            ["Cardputer Term Toggles", "cz-term & DECK Shortcuts", "ov Section & Table Keys"];
+        self.ui_str(36, 3, TITLES[d.help_tab % 3], cp.text);
+
+        if d.help_tab == 0 {
+            const CHROME: [&str; 3] = ["Bottom HUD (14px)", "Top+Bottom Bars", "Fullscreen (0px)"];
+            const FONTS: [&str; 4] =
+                ["ProFont12 (53c)", "ProFont15 (45c)", "ProFont11 (53c)", "Dense 4x7 (80c)"];
+            const OV: [&str; 3] = ["CLI Sections", "Table 2D Pan", "Raw Pager"];
+            const THEMES: [&str; 4] = ["Auto (czctl)", "Kali Dark", "OG Flipper", "Flipper Mono"];
+            let keys = [
+                "Chrome Layout",
+                "Auto-Full TUI",
+                "Font Size",
+                "OSC 133 Marks",
+                "->OV Preset",
+                "Color Theme",
+            ];
+            let vals = [
+                CHROME[prefs.chrome as usize % 3],
+                if prefs.auto_full_tui { "ON (1049h)" } else { "OFF" },
+                FONTS[prefs.font as usize % 4],
+                if prefs.show_marks { "ON (2px bar)" } else { "OFF" },
+                OV[prefs.ov_mode as usize % 3],
+                THEMES[prefs.theme_pref as usize % 4],
+            ];
+            for i in 0..6 {
+                let ry = 16 + i as i32 * 22;
+                let sel = i == d.help_sel;
+                self.fill_rect(
+                    6,
+                    ry,
+                    LCD_W as i32 - 12,
+                    20,
+                    if sel { cp.pill_act } else { cp.panel },
+                );
+                self.draw_rect(
+                    6,
+                    ry,
+                    LCD_W as i32 - 12,
+                    20,
+                    if sel { cp.accent } else { cp.border },
+                );
+                let kcol = if sel { th.on_active() } else { cp.text };
+                let vcol = if sel { kcol } else { cp.accent };
+                self.ui_str(12, ry + 6, keys[i], kcol);
+                let v: String = format!("< {} >", vals[i]).chars().take(31).collect();
+                let vx = LCD_W as i32 - 12 - v.len() as i32 * 6;
+                self.ui_str(vx, ry + 6, &v, vcol);
+            }
+        } else {
+            const TERM_KEYS: [&str; 12] = [
+                "LIVE MODE (tap sticky Fn, then Ctrl or Opt):",
+                " Fn+H / ^F1 / ^F8  Open/Close Help & Toggles",
+                " ^F4..^F8 (Fn+4-8) <CMD / ->OV / Font / DECK / ?HLP",
+                " ^F2 / ^F3         Cycle Bars / Cycle Theme",
+                " ^F9 / ^F11 / ^F12 80x24 / Std PF12 / Lrg PF15",
+                " Fn+Q / W / E      1-tap DECK / <CMD / ->OV",
+                " ^F10 / Hold ESC   Close ov overlay, or exit term",
+                "DECK REVIEW MODE (1-tap bezel keys 4..8):",
+                " [4] / [5]         Prev / Next OSC 133 Command",
+                " [6] / Enter / o   Open Cmd in ov (Shift: All)",
+                " [7] / w           Toggle 2D Pan/Wrap (v: Font)",
+                " [8] / Esc / q     Return to Live Prompt",
+            ];
+            const OV_KEYS: [&str; 12] = [
+                "ov SECTION & 2D TABLE NAVIGATION:",
+                " Space / ]       Jump to Next Section",
+                " [     / ^       Jump to Previous Section",
+                " S (Shift+s)     Open Interactive Sections List",
+                " z               Fold / Hide Other Sections",
+                " w               Toggle Line Wrap / 2D Pan",
+                " Arrows          2D Scroll (Ctrl+L/R: Half-Pan)",
+                " H / c / a       Pin Header / Columns / Align",
+                " p               Switch Mode (cli/man/table/git)",
+                " / or ?  (n/N)   Incremental Regex Search",
+                " &               Filter Matching Lines (K: Clear)",
+                " q or Esc        Exit ov back to cz-term",
+            ];
+            let (lines, headers): (&[&str], &[usize]) =
+                if d.help_tab == 1 { (&TERM_KEYS, &[0, 7]) } else { (&OV_KEYS, &[0]) };
+            for (i, line) in lines.iter().enumerate() {
+                let col = if headers.contains(&i) { cp.accent } else { cp.text };
+                self.ui_str_clip(6, 17 + i as i32 * 11, line, 51, col);
+            }
+        }
+        self.softkey_bar(
+            th,
+            ["Toggles", "TermKey", "ov Keys", "->OV All", "Close"],
+            Some(d.help_tab),
+            false,
+        );
+    }
+
+    /// The main view: the live grid or DECK, plus the bars the layout shows.
+    pub fn render_ui(&mut self, t: &Term, prefs: &Prefs, d: &Deck, th: Theme, clock: (u32, u32)) {
+        if d.mode == Mode::Help {
+            self.help_modal(prefs, d, th);
+            return;
+        }
+        self.fill_rect(0, 0, LCD_W as i32, LCD_H as i32, th.bg());
+        let is_deck = d.mode == Mode::Deck && !t.in_alt;
+        let g = if is_deck { calc_geom(prefs.font, true, true) } else { prefs.live_geom(t.in_alt) };
+        let blank = Cell::BLANK;
+        let total = t.total_vrows();
+        let (cw, ch, xpad) = (g.cw as i32, g.ch as i32, g.xpad as i32);
+
+        if is_deck && d.unwrap {
+            let end_v = total.saturating_sub(d.scroll_off).clamp(1, total.max(1));
+            let mut starts = Vec::with_capacity(g.rows);
+            let mut cur = end_v as isize - 1;
+            while cur >= 0 && starts.len() < g.rows {
+                let mut s = cur as usize;
+                while s > 0 && t.vrow(s - 1).is_some_and(|r| r.wrapped) {
+                    s -= 1;
+                }
+                starts.push(s);
+                cur = s as isize - 1;
+            }
+            for r in 0..g.rows {
+                let py = g.y0 as i32 + r as i32 * ch;
+                let Some(&start) = (starts.len() > r).then(|| &starts[starts.len() - 1 - r]) else {
+                    for c in 0..g.cols {
+                        self.draw_cell(xpad + c as i32 * cw, py, prefs.font, th, &blank, false);
+                    }
+                    continue;
+                };
+                let line = logical_line(t, start);
+                for c in 0..g.cols {
+                    let cell = line.cells.get(d.pan_x + c).unwrap_or(&blank);
+                    self.draw_cell(xpad + c as i32 * cw, py, prefs.font, th, cell, false);
+                }
+                if line.cells.len() > d.pan_x + g.cols {
+                    self.fill_rect(LCD_W as i32 - 2, py + 1, 2, ch - 2, th.chrome().accent);
+                }
+                if prefs.show_marks {
+                    self.cmd_gutter(py, ch, prefs.font, th, t, line.marks, line.cmd_id);
+                }
+            }
+        } else {
+            let off = if is_deck { d.scroll_off as isize } else { 0 };
+            let start_v = total as isize - g.rows as isize - off;
+            for r in 0..g.rows {
+                let py = g.y0 as i32 + r as i32 * ch;
+                let vrow = start_v + r as isize;
+                let row = if vrow >= 0 { t.vrow(vrow as usize) } else { None };
+                let live_gr = if t.in_alt { vrow } else { vrow - t.sb_count() as isize };
+                for c in 0..g.cols {
+                    let cell = row.as_ref().and_then(|rw| rw.cells.get(c)).unwrap_or(&blank);
+                    let cursor = !is_deck && t.cursor_vis && live_gr == t.cy as isize && c == t.cx;
+                    self.draw_cell(xpad + c as i32 * cw, py, prefs.font, th, cell, cursor);
+                }
+                if let Some(rw) = row.filter(|_| prefs.show_marks && !t.in_alt) {
+                    self.cmd_gutter(py, ch, prefs.font, th, t, rw.marks, rw.cmd_id);
+                }
+            }
+        }
+
+        if g.show_top {
+            self.top_statusbar(t, prefs, d, th, g.rows, clock);
+        }
+        if g.show_bot {
+            if is_deck {
+                self.softkey_bar(
+                    th,
+                    ["<CMD", "CMD>", "->OV", if d.unwrap { "WRAP" } else { "2D PAN" }, "LIVE"],
+                    if d.unwrap { Some(3) } else { None },
+                    false,
+                );
+            } else {
+                let deck_lbl = match t.latest_finished() {
+                    Some(l) if l.exit_code == 0 => "DECK:OK".to_string(),
+                    Some(l) => format!("DECK:!{}", l.exit_code % 100),
+                    None => "DECK".to_string(),
+                };
+                self.softkey_bar(
+                    th,
+                    ["<CMD", "->OV", prefs.font.spec().short_name, &deck_lbl, "?HLP"],
+                    None,
+                    true,
+                );
+            }
+        }
+    }
+
+    /// The `ov` pager, full screen.
+    pub fn render_overlay(&mut self, ov: &Term, prefs: &Prefs, th: Theme) {
+        self.fill_rect(0, 0, LCD_W as i32, LCD_H as i32, th.bg());
+        let g = calc_geom(prefs.font, false, false);
+        for r in 0..ov.rows {
+            let py = g.y0 as i32 + r as i32 * g.ch as i32;
+            for c in 0..ov.cols {
+                let cursor = ov.cursor_vis && r == ov.cy && c == ov.cx;
+                self.draw_cell(
+                    g.xpad as i32 + c as i32 * g.cw as i32,
+                    py,
+                    prefs.font,
+                    th,
+                    &ov.grid[r][c],
+                    cursor,
+                );
+            }
+        }
+    }
+}
+
+pub fn rgb_of(p: u16) -> (u8, u8, u8) {
+    (
+        (((p >> 11) & 0x1F) as u32 * 255 / 31) as u8,
+        (((p >> 5) & 0x3F) as u32 * 255 / 63) as u8,
+        ((p & 0x1F) as u32 * 255 / 31) as u8,
+    )
+}

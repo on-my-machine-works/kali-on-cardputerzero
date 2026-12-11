@@ -1,0 +1,14 @@
+[package]
+name = "cz-term"
+description = "ProFont framebuffer terminal for the CardputerZero 320x170 LCD, with OSC 133 command review"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[[bin]]
+name = "cz-term"
+path = "src/main.rs"
+
+[dependencies]
+libc = "0.2.189"

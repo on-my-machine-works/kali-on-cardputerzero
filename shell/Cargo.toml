@@ -6,6 +6,7 @@ members = [
     "crates/flipctl-app",
     "bin/flipctl",
     "bin/kali-usb-deck",
+    "bin/cz-term",
 ]
 
 [workspace.package]

@@ -1,0 +1,350 @@
+//! DECK review mode: scrolling back through output, jumping between OSC 133
+//! commands, the 2D pan view, and exporting output (with colours) for `ov`.
+
+use crate::prefs::{calc_geom, Prefs};
+use crate::term::{
+    trimmed_len, Cell, CmdBlock, CmdState, Term, ATTR_BOLD, ATTR_REV, ATTR_ULINE, CSPEC_DEF_BG,
+    CSPEC_DEF_FG, MAX_COLS, MAX_ROWS, SB_CAP,
+};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Mode {
+    Live,
+    Deck,
+    Help,
+}
+
+#[derive(Clone, Debug)]
+pub struct Deck {
+    pub mode: Mode,
+    pub prev_mode: Mode,
+    /// Rows above the bottom; 0 is the live end.
+    pub scroll_off: usize,
+    /// 2D pan over whole logical lines instead of wrapped rows.
+    pub unwrap: bool,
+    pub pan_x: usize,
+    /// Index into the command list, or None to follow the scroll position.
+    pub focused: Option<usize>,
+    /// 0 Toggles, 1 terminal keys, 2 ov keys.
+    pub help_tab: usize,
+    pub help_sel: usize,
+    pub battery: Option<u8>,
+    pub charging: bool,
+}
+
+impl Default for Deck {
+    fn default() -> Self {
+        Deck {
+            mode: Mode::Live,
+            prev_mode: Mode::Live,
+            scroll_off: 0,
+            unwrap: false,
+            pan_x: 0,
+            focused: None,
+            help_tab: 0,
+            help_sel: 0,
+            battery: None,
+            charging: false,
+        }
+    }
+}
+
+/// The most cells one logical line can hold (16 screen widths), and the most rows it
+/// is rebuilt from.
+pub const LINE_CAP: usize = MAX_COLS * 16;
+const LINE_ROWS: usize = 32;
+
+/// One logical line, joined from rows that wrapped into each other.
+pub struct LogicalLine {
+    pub cells: Vec<Cell>,
+    pub marks: u8,
+    pub cmd_id: i16,
+    /// The row after this line.
+    pub next: usize,
+}
+
+pub fn logical_line(t: &Term, start: usize) -> LogicalLine {
+    let total = t.total_vrows();
+    let mut cells = Vec::new();
+    let mut marks = 0u8;
+    let mut cmd_id: i16 = -1;
+    let mut v = start;
+    while v < total {
+        let Some(row) = t.vrow(v) else { break };
+        marks |= row.marks;
+        if cmd_id <= 0 && row.cmd_id > 0 {
+            cmd_id = row.cmd_id;
+        }
+        let n = if row.wrapped { row.cells.len() } else { trimmed_len(row.cells, row.cells.len()) };
+        for c in &row.cells[..n] {
+            if cells.len() < LINE_CAP {
+                cells.push(*c);
+            }
+        }
+        v += 1;
+        if !row.wrapped || v - start >= LINE_ROWS {
+            break;
+        }
+    }
+    LogicalLine { cells, marks, cmd_id, next: v }
+}
+
+impl Deck {
+    pub fn deck_geom_rows(prefs: &Prefs) -> usize {
+        calc_geom(prefs.font, true, true).rows
+    }
+
+    pub fn clamp(&mut self, t: &Term, prefs: &Prefs) {
+        let max_off = t.total_vrows().saturating_sub(Self::deck_geom_rows(prefs));
+        self.scroll_off = self.scroll_off.min(max_off);
+        self.pan_x = self.pan_x.min(MAX_COLS * 15);
+    }
+
+    pub fn scroll_by(&mut self, t: &Term, prefs: &Prefs, delta: isize) {
+        self.scroll_off = self.scroll_off.saturating_add_signed(delta);
+        self.clamp(t, prefs);
+    }
+
+    pub fn pan_by(&mut self, t: &Term, prefs: &Prefs, delta: isize) {
+        self.pan_x = self.pan_x.saturating_add_signed(delta);
+        self.clamp(t, prefs);
+    }
+
+    fn top_abs(&self, t: &Term, rows: usize) -> u64 {
+        let top_v = t.total_vrows().saturating_sub(rows).saturating_sub(self.scroll_off);
+        t.sb_base_abs + top_v as u64
+    }
+
+    /// The command the view is on: the focused one, else the last one whose prompt is
+    /// at or above the top row, else the last finished one.
+    pub fn focused_cmd<'a>(&self, t: &'a Term) -> Option<&'a CmdBlock> {
+        if t.cmds.is_empty() {
+            return None;
+        }
+        if let Some(i) = self.focused.filter(|&i| i < t.cmds.len()) {
+            return t.cmds.get(i);
+        }
+        let top_abs = self.top_abs(t, t.rows);
+        t.cmds.iter().rev().find(|b| b.prompt_abs <= top_abs + 1).or_else(|| t.latest_finished())
+    }
+
+    fn scroll_to_cmd(&mut self, t: &Term, prefs: &Prefs, idx: usize) {
+        let Some(b) = t.cmds.get(idx) else { return };
+        let rows = Self::deck_geom_rows(prefs) as i64;
+        let target_v = (b.prompt_abs.max(t.sb_base_abs) - t.sb_base_abs) as i64;
+        self.scroll_off = (t.total_vrows() as i64 - rows - target_v).max(0) as usize;
+        self.focused = Some(idx);
+        self.clamp(t, prefs);
+    }
+
+    /// Moves to the previous (`dir` < 0) or next command with output. Without any
+    /// commands it scrolls half a page.
+    pub fn jump_cmd(&mut self, t: &Term, prefs: &Prefs, dir: isize) {
+        let rows = Self::deck_geom_rows(prefs);
+        if t.cmds.is_empty() {
+            let step = (rows / 2 + 1) as isize;
+            self.scroll_by(t, prefs, if dir < 0 { step } else { -step });
+            return;
+        }
+        let n = t.cmds.len();
+        let cur = match self.focused.filter(|&i| i < n) {
+            Some(i) => i as isize,
+            None => {
+                let top_abs = self.top_abs(t, rows);
+                t.cmds
+                    .iter()
+                    .rposition(|b| b.prompt_abs <= top_abs)
+                    .map_or(n as isize, |i| i as isize)
+            }
+        };
+        let mut idx = cur + dir;
+        while idx >= 0 && (idx as usize) < n {
+            let b = &t.cmds[idx as usize];
+            if b.has_output || idx == 0 {
+                self.scroll_to_cmd(t, prefs, idx as usize);
+                return;
+            }
+            idx += dir;
+        }
+        if dir > 0 {
+            self.focused = None;
+            self.scroll_off = 0;
+        } else {
+            self.scroll_to_cmd(t, prefs, 0);
+        }
+    }
+
+    pub fn go_top(&mut self, t: &Term, prefs: &Prefs) {
+        self.focused = None;
+        self.scroll_off = SB_CAP + MAX_ROWS;
+        self.clamp(t, prefs);
+    }
+}
+
+fn push_utf8(out: &mut Vec<u8>, cp: u32) {
+    let ch = char::from_u32(cp).unwrap_or('\u{FFFD}');
+    let mut b = [0u8; 4];
+    out.extend_from_slice(ch.encode_utf8(&mut b).as_bytes());
+}
+
+fn sgr_for(fg: u16, bg: u16, attr: u8) -> String {
+    let mut s = String::from("\x1b[0");
+    if attr & ATTR_BOLD != 0 {
+        s.push_str(";1");
+    }
+    if attr & ATTR_ULINE != 0 {
+        s.push_str(";4");
+    }
+    if attr & ATTR_REV != 0 {
+        s.push_str(";7");
+    }
+    let rgb = |c: u16| {
+        let ch = |v: u16| (v & 0x1F) as u32 * 255 / 31;
+        (ch(c >> 10), ch(c >> 5), ch(c))
+    };
+    for (spec, base, bright, ext) in [(fg, 30, 90, 38), (bg, 40, 100, 48)] {
+        if spec & 0xFF00 == 0x0100 {
+            let idx = (spec & 0xFF) as u32;
+            if idx < 8 {
+                s.push_str(&format!(";{}", base + idx));
+            } else if idx < 16 {
+                s.push_str(&format!(";{}", bright + idx - 8));
+            } else {
+                s.push_str(&format!(";{ext};5;{idx}"));
+            }
+        } else if spec & 0x8000 != 0 {
+            let (r, g, b) = rgb(spec);
+            s.push_str(&format!(";{ext};2;{r};{g};{b}"));
+        }
+    }
+    s.push('m');
+    s
+}
+
+/// Rows `v_start..=v_end` as UTF-8 with SGR colours, one logical line per line.
+pub fn export_rows(t: &Term, v_start: usize, v_end: usize) -> Option<(Vec<u8>, usize)> {
+    let total = t.total_vrows();
+    if total == 0 {
+        return None;
+    }
+    let mut v_end = v_end.min(total - 1);
+    if v_start > v_end {
+        return None;
+    }
+    while v_end > v_start {
+        match t.vrow(v_end) {
+            Some(r) if r.wrapped || trimmed_len(r.cells, r.cells.len()) > 0 => break,
+            _ => v_end -= 1,
+        }
+    }
+    let mut out = Vec::new();
+    let mut lines = 0;
+    let mut v = v_start;
+    while v <= v_end {
+        let line = logical_line(t, v);
+        v = line.next.max(v + 1);
+        let (mut fg, mut bg, mut attr) = (CSPEC_DEF_FG, CSPEC_DEF_BG, 0u8);
+        for c in &line.cells {
+            if c.fg != fg || c.bg != bg || c.attr != attr {
+                fg = c.fg;
+                bg = c.bg;
+                attr = c.attr;
+                out.extend_from_slice(sgr_for(fg, bg, attr).as_bytes());
+            }
+            push_utf8(&mut out, if c.ch == 0 { b' ' as u32 } else { c.ch });
+        }
+        if fg != CSPEC_DEF_FG || bg != CSPEC_DEF_BG || attr != 0 {
+            out.extend_from_slice(b"\x1b[0m");
+        }
+        out.push(b'\n');
+        lines += 1;
+    }
+    if out.is_empty() {
+        out.extend_from_slice(b"(empty command output)\n");
+    }
+    Some((out, lines))
+}
+
+/// The output to open in `ov` and its caption: all scrollback, or the focused command
+/// in DECK, or the last finished command (or the last one with output) in LIVE.
+pub fn export_cmd_or_all(t: &Term, deck: &Deck, all: bool) -> Option<(Vec<u8>, String)> {
+    let total = t.total_vrows();
+    let whole = || {
+        export_rows(t, 0, total.saturating_sub(1))
+            .map(|(buf, lines)| (buf, format!("[Scrollback {lines}L]")))
+    };
+    if all {
+        return whole();
+    }
+    let blk = if deck.mode == Mode::Deck { deck.focused_cmd(t) } else { t.latest_finished() }
+        .or_else(|| t.cmds.iter().rev().find(|b| b.has_output));
+    if let Some(b) = blk.filter(|b| b.has_output) {
+        let a0 = b.output_abs.max(t.sb_base_abs);
+        let mut a1 =
+            if b.state == CmdState::Done { b.end_abs } else { t.sb_base_abs + total as u64 - 1 };
+        if a1 < a0 {
+            a1 = a0;
+        }
+        let cap = if b.state == CmdState::Done {
+            format!(
+                "[#{} exit:{}] {}",
+                b.id,
+                b.exit_code,
+                if b.preview.is_empty() { "cmd" } else { &b.preview }
+            )
+        } else {
+            format!("[#{} live] {}", b.id, if b.preview.is_empty() { "cmd" } else { &b.preview })
+        };
+        let v0 = (a0 - t.sb_base_abs) as usize;
+        let v1 = (a1 - t.sb_base_abs) as usize;
+        return export_rows(t, v0, v1).map(|(buf, _)| (buf, cap));
+    }
+    whole()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::prefs::Font;
+
+    fn session() -> Term {
+        let mut t = Term::new(20, 5);
+        for i in 0..20 {
+            t.feed(format!("\x1b]133;A\x07$ \x1b]133;B\x07cmd{i}\r\n\x1b]133;C\x07").as_bytes());
+            t.feed(format!("\x1b[31mout{i}\x1b[0m\r\n\x1b]133;D;{}\x07", i % 2).as_bytes());
+        }
+        t.feed(b"\x1b]133;A\x07$ ");
+        t
+    }
+
+    #[test]
+    fn exports_the_last_command_with_colours() {
+        let t = session();
+        let (buf, cap) = export_cmd_or_all(&t, &Deck::default(), false).unwrap();
+        assert_eq!(cap, "[#20 exit:1] cmd19");
+        assert_eq!(String::from_utf8(buf).unwrap(), "\x1b[0;31mout19\x1b[0m\n");
+    }
+
+    #[test]
+    fn jumps_between_commands() {
+        let t = session();
+        let prefs = Prefs::defaults(Font::Pf12, false);
+        let mut d = Deck { mode: Mode::Deck, ..Deck::default() };
+        d.jump_cmd(&t, &prefs, -1);
+        let first = d.focused;
+        assert!(first.is_some());
+        d.jump_cmd(&t, &prefs, -1);
+        assert!(d.focused < first);
+        d.go_top(&t, &prefs);
+        assert_eq!(d.scroll_off, t.total_vrows() - Deck::deck_geom_rows(&prefs));
+    }
+
+    #[test]
+    fn logical_lines_join_wrapped_rows() {
+        let mut t = Term::new(4, 3);
+        t.feed(b"abcdefgh\r\nxy");
+        let l = logical_line(&t, 0);
+        let s: String = l.cells.iter().map(|c| char::from_u32(c.ch).unwrap()).collect();
+        assert_eq!((s.as_str(), l.next), ("abcdefgh", 2));
+    }
+}

@@ -1,0 +1,480 @@
+//! The Linux side: the framebuffer, backlight and battery files, PTYs, and the
+//! child processes. All `unsafe` code of the terminal is in this file.
+
+use std::ffi::CString;
+use std::fs::File;
+use std::io::{Read, Write};
+use std::os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd};
+use std::path::Path;
+
+use crate::prefs::{LCD_H, LCD_W};
+use crate::render::rgb_of;
+
+const FBIOGET_VSCREENINFO: libc::c_ulong = 0x4600;
+const FBIOGET_FSCREENINFO: libc::c_ulong = 0x4602;
+
+#[repr(C)]
+#[derive(Default)]
+struct FbBitfield {
+    offset: u32,
+    length: u32,
+    msb_right: u32,
+}
+
+#[repr(C)]
+#[derive(Default)]
+struct FbVarScreeninfo {
+    xres: u32,
+    yres: u32,
+    xres_virtual: u32,
+    yres_virtual: u32,
+    xoffset: u32,
+    yoffset: u32,
+    bits_per_pixel: u32,
+    grayscale: u32,
+    red: FbBitfield,
+    green: FbBitfield,
+    blue: FbBitfield,
+    transp: FbBitfield,
+    nonstd: u32,
+    activate: u32,
+    height: u32,
+    width: u32,
+    accel_flags: u32,
+    pixclock: u32,
+    left_margin: u32,
+    right_margin: u32,
+    upper_margin: u32,
+    lower_margin: u32,
+    hsync_len: u32,
+    vsync_len: u32,
+    sync: u32,
+    vmode: u32,
+    rotate: u32,
+    colorspace: u32,
+    reserved: [u32; 4],
+}
+
+#[repr(C)]
+#[derive(Default)]
+struct FbFixScreeninfo {
+    id: [u8; 16],
+    smem_start: libc::c_ulong,
+    smem_len: u32,
+    type_: u32,
+    type_aux: u32,
+    visual: u32,
+    xpanstep: u16,
+    ypanstep: u16,
+    ywrapstep: u16,
+    line_length: u32,
+    mmio_start: libc::c_ulong,
+    mmio_len: u32,
+    accel: u32,
+    capabilities: u16,
+    reserved: [u16; 2],
+}
+
+/// The LCD framebuffer, mapped into memory and held with a shared `flock` so that
+/// `czctl` knows an app owns the screen.
+pub struct Framebuffer {
+    _file: File,
+    map: *mut u8,
+    map_len: usize,
+    line_length: usize,
+    bpp: usize,
+    xoffset: usize,
+    yoffset: usize,
+    xres: usize,
+    yres: usize,
+}
+
+impl Framebuffer {
+    pub fn open() -> Option<Framebuffer> {
+        let env = std::env::var("LV_LINUX_FBDEV_DEVICE").ok().filter(|s| !s.is_empty());
+        let devs = env.into_iter().chain(["/dev/fb_lcd", "/dev/fb0", "/dev/fb1"].map(String::from));
+        for dev in devs {
+            let Ok(file) = std::fs::OpenOptions::new().read(true).write(true).open(&dev) else {
+                continue;
+            };
+            let fd = file.as_raw_fd();
+            let mut fix = FbFixScreeninfo::default();
+            let mut var = FbVarScreeninfo::default();
+            // SAFETY: the ioctls fill structs laid out as in <linux/fb.h>; the mapping
+            // is the size the driver reports and is unmapped in Drop.
+            unsafe {
+                if libc::ioctl(fd, FBIOGET_FSCREENINFO as _, &mut fix) != 0
+                    || libc::ioctl(fd, FBIOGET_VSCREENINFO as _, &mut var) != 0
+                    || fix.smem_len == 0
+                {
+                    continue;
+                }
+                let len = fix.smem_len as usize;
+                let m = libc::mmap(
+                    std::ptr::null_mut(),
+                    len,
+                    libc::PROT_READ | libc::PROT_WRITE,
+                    libc::MAP_SHARED,
+                    fd,
+                    0,
+                );
+                if m == libc::MAP_FAILED {
+                    continue;
+                }
+                libc::flock(fd, libc::LOCK_SH);
+                return Some(Framebuffer {
+                    _file: file,
+                    map: m as *mut u8,
+                    map_len: len,
+                    line_length: fix.line_length as usize,
+                    bpp: (var.bits_per_pixel / 8) as usize,
+                    xoffset: var.xoffset as usize,
+                    yoffset: var.yoffset as usize,
+                    xres: var.xres as usize,
+                    yres: var.yres as usize,
+                });
+            }
+        }
+        None
+    }
+
+    /// Copies a 320x170 RGB565 frame to the screen (16 bpp as is, 32 bpp as XRGB).
+    pub fn blit(&mut self, frame: &[u16]) {
+        let w = self.xres.min(LCD_W);
+        let h = self.yres.min(LCD_H);
+        // SAFETY: the map is valid for map_len bytes; every row write is checked to
+        // end inside it.
+        let map = unsafe { std::slice::from_raw_parts_mut(self.map, self.map_len) };
+        for y in 0..h {
+            let start = (y + self.yoffset) * self.line_length + self.xoffset * self.bpp;
+            let src = &frame[y * LCD_W..y * LCD_W + w];
+            match self.bpp {
+                2 => {
+                    let Some(dst) = map.get_mut(start..start + w * 2) else { return };
+                    for (d, &p) in dst.chunks_exact_mut(2).zip(src) {
+                        d.copy_from_slice(&p.to_ne_bytes());
+                    }
+                }
+                4 => {
+                    let Some(dst) = map.get_mut(start..start + w * 4) else { return };
+                    for (d, &p) in dst.chunks_exact_mut(4).zip(src) {
+                        let (r, g, b) = rgb_of(p);
+                        let v = 0xFF00_0000u32 | (r as u32) << 16 | (g as u32) << 8 | b as u32;
+                        d.copy_from_slice(&v.to_ne_bytes());
+                    }
+                }
+                _ => return,
+            }
+        }
+    }
+}
+
+impl Drop for Framebuffer {
+    fn drop(&mut self) {
+        // SAFETY: map and map_len come from the successful mmap in open().
+        unsafe {
+            libc::munmap(self.map as *mut libc::c_void, self.map_len);
+        }
+    }
+}
+
+fn read_long(p: &Path) -> Option<i64> {
+    std::fs::read_to_string(p).ok()?.split_whitespace().next()?.parse().ok()
+}
+
+fn first_backlight() -> Option<std::path::PathBuf> {
+    std::fs::read_dir("/sys/class/backlight")
+        .ok()?
+        .flatten()
+        .find(|e| !e.file_name().to_string_lossy().starts_with('.'))
+        .map(|e| e.path())
+}
+
+/// Turns the backlight back on when it is off. Returns true when it did, so the key
+/// that woke the screen is not typed.
+pub fn wake_backlight_if_off() -> bool {
+    let Some(dir) = first_backlight() else { return false };
+    let mx = read_long(&dir.join("max_brightness")).unwrap_or(-1);
+    let cur = read_long(&dir.join("brightness")).unwrap_or(-1);
+    let pwr = read_long(&dir.join("bl_power")).unwrap_or(0);
+    if mx <= 0 || !(cur == 0 || pwr != 0) {
+        return false;
+    }
+    let mut restore = (mx * 60 + 50) / 100;
+    if let Ok(rt) = std::env::var("XDG_RUNTIME_DIR") {
+        if !rt.is_empty() {
+            if let Some(sv) = read_long(&Path::new(&rt).join("czctl/saved-backlight")) {
+                if sv > 0 && sv <= mx {
+                    restore = sv;
+                }
+            }
+        }
+    }
+    if cur > 0 {
+        restore = cur;
+    }
+    let restore = restore.max(1);
+    if pwr != 0 {
+        let _ = std::fs::write(dir.join("bl_power"), "0\n");
+    }
+    let _ = std::fs::write(dir.join("brightness"), format!("{restore}\n"));
+    true
+}
+
+/// One step (a tenth) up or down, never fully off.
+pub fn step_backlight(up: bool) {
+    let Ok(entries) = std::fs::read_dir("/sys/class/backlight") else { return };
+    for e in entries.flatten() {
+        if e.file_name().to_string_lossy().starts_with('.') {
+            continue;
+        }
+        let dir = e.path();
+        let mx = read_long(&dir.join("max_brightness")).unwrap_or(-1);
+        let cur = read_long(&dir.join("brightness")).unwrap_or(-1);
+        if mx > 0 && cur >= 0 {
+            let step = (mx / 10).max(1);
+            let min_on = (mx / 20).max(1);
+            let next = (if up { cur + step } else { cur - step }).clamp(min_on, mx);
+            let _ = std::fs::write(dir.join("brightness"), format!("{next}\n"));
+            return;
+        }
+    }
+}
+
+/// Battery percent and whether any supply is charging.
+pub fn battery() -> (Option<u8>, bool) {
+    let mut pct = None;
+    let mut charging = false;
+    let Ok(entries) = std::fs::read_dir("/sys/class/power_supply") else { return (None, false) };
+    for e in entries.flatten() {
+        if e.file_name().to_string_lossy().starts_with('.') {
+            continue;
+        }
+        if let Some(v) = read_long(&e.path().join("capacity")).filter(|v| (0..=100).contains(v)) {
+            pct = Some(v as u8);
+        }
+        if std::fs::read_to_string(e.path().join("status")).is_ok_and(|s| s.starts_with("Charging"))
+        {
+            charging = true;
+        }
+    }
+    (pct, charging)
+}
+
+pub fn local_hm() -> (u32, u32) {
+    // SAFETY: localtime_r writes only into the given struct.
+    unsafe {
+        let now = libc::time(std::ptr::null_mut());
+        let mut tm: libc::tm = std::mem::zeroed();
+        libc::localtime_r(&now, &mut tm);
+        (tm.tm_hour as u32, tm.tm_min as u32)
+    }
+}
+
+pub fn monotonic() -> f64 {
+    // SAFETY: clock_gettime writes only into the given struct.
+    unsafe {
+        let mut ts: libc::timespec = std::mem::zeroed();
+        libc::clock_gettime(libc::CLOCK_MONOTONIC, &mut ts);
+        ts.tv_sec as f64 + ts.tv_nsec as f64 * 1e-9
+    }
+}
+
+/// A child on a PTY: the master end and the child's pid (also its process group).
+pub struct Pty {
+    pub master: OwnedFd,
+    pub pid: libc::pid_t,
+}
+
+/// What a PTY child runs, prepared before the fork so the child does not allocate.
+pub struct Spawn {
+    /// Programs to try in order: the path for `execvp` and the argv. The first that
+    /// starts runs; if none does, the child exits with 127.
+    pub programs: Vec<(CString, Vec<CString>)>,
+    pub env: Vec<(CString, CString)>,
+    pub unset: Vec<CString>,
+    pub chdir: Option<CString>,
+    pub stdin_fd: Option<RawFd>,
+}
+
+pub fn winsize(cols: usize, rows: usize) -> libc::winsize {
+    libc::winsize {
+        ws_row: rows as u16,
+        ws_col: cols as u16,
+        ws_xpixel: LCD_W as u16,
+        ws_ypixel: LCD_H as u16,
+    }
+}
+
+impl Pty {
+    pub fn spawn(cols: usize, rows: usize, s: &Spawn) -> Option<Pty> {
+        let ws = winsize(cols, rows);
+        let mut master: libc::c_int = -1;
+        let programs: Vec<(&CString, Vec<*const libc::c_char>)> = s
+            .programs
+            .iter()
+            .filter(|(_, argv)| !argv.is_empty())
+            .map(|(path, argv)| {
+                (
+                    path,
+                    argv.iter()
+                        .map(|c| c.as_ptr())
+                        .chain(std::iter::once(std::ptr::null()))
+                        .collect(),
+                )
+            })
+            .collect();
+        // SAFETY: forkpty creates the PTY and the child. The child only calls
+        // async-signal-safe functions on data prepared before the fork, then execs or
+        // exits.
+        let pid =
+            unsafe { libc::forkpty(&mut master, std::ptr::null_mut(), std::ptr::null(), &ws) };
+        if pid < 0 {
+            return None;
+        }
+        if pid == 0 {
+            unsafe {
+                for (k, v) in &s.env {
+                    libc::setenv(k.as_ptr(), v.as_ptr(), 1);
+                }
+                for k in &s.unset {
+                    libc::unsetenv(k.as_ptr());
+                }
+                if let Some(dir) = &s.chdir {
+                    if libc::chdir(dir.as_ptr()) == 0 {
+                        libc::setenv(c"PWD".as_ptr(), dir.as_ptr(), 1);
+                    }
+                }
+                if let Some(fd) = s.stdin_fd {
+                    if libc::dup2(fd, 0) < 0 {
+                        libc::_exit(127);
+                    }
+                    if fd > 2 {
+                        libc::close(fd);
+                    }
+                }
+                // Rust ignores SIGPIPE, and an ignored signal stays ignored across
+                // exec: give the shell the default, so `yes | head` ends quietly.
+                libc::signal(libc::SIGPIPE, libc::SIG_DFL);
+                for (path, argv) in &programs {
+                    libc::execvp(path.as_ptr(), argv.as_ptr());
+                }
+                libc::_exit(127);
+            }
+        }
+        // SAFETY: forkpty returned a new descriptor that nothing else owns.
+        let master = unsafe { OwnedFd::from_raw_fd(master) };
+        set_nonblocking(master.as_raw_fd());
+        Some(Pty { master, pid })
+    }
+
+    pub fn resize(&self, cols: usize, rows: usize) {
+        let ws = winsize(cols, rows);
+        // SAFETY: TIOCSWINSZ reads the winsize struct; kill only sends a signal.
+        unsafe {
+            libc::ioctl(self.master.as_raw_fd(), libc::TIOCSWINSZ, &ws);
+            if self.pid > 0 {
+                libc::kill(-self.pid, libc::SIGWINCH);
+            }
+        }
+    }
+
+    /// Everything readable now. `None` once the PTY is closed and empty.
+    pub fn read_all(&self, out: &mut Vec<u8>) -> Option<usize> {
+        let mut f =
+            std::mem::ManuallyDrop::new(unsafe { File::from_raw_fd(self.master.as_raw_fd()) });
+        let mut buf = [0u8; 4096];
+        let mut got = 0;
+        loop {
+            match f.read(&mut buf) {
+                Ok(0) => return if got > 0 { Some(got) } else { None },
+                Ok(n) => {
+                    out.extend_from_slice(&buf[..n]);
+                    got += n;
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => return Some(got),
+                Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+                Err(_) => return if got > 0 { Some(got) } else { None },
+            }
+        }
+    }
+
+    pub fn write(&self, data: &[u8]) {
+        if data.is_empty() {
+            return;
+        }
+        let mut f =
+            std::mem::ManuallyDrop::new(unsafe { File::from_raw_fd(self.master.as_raw_fd()) });
+        let _ = f.write_all(data);
+    }
+
+    pub fn signal(&self, sig: libc::c_int, group: bool) {
+        // SAFETY: kill only sends a signal.
+        unsafe {
+            if group {
+                libc::kill(-self.pid, sig);
+            }
+            libc::kill(self.pid, sig);
+        }
+    }
+}
+
+pub fn set_nonblocking(fd: RawFd) {
+    // SAFETY: fcntl on a descriptor this process owns.
+    unsafe {
+        let fl = libc::fcntl(fd, libc::F_GETFL, 0);
+        if fl >= 0 {
+            libc::fcntl(fd, libc::F_SETFL, fl | libc::O_NONBLOCK);
+        }
+    }
+}
+
+/// A file with `data`, read from the start, that disappears when closed: a memfd, or
+/// an unlinked file in XDG_RUNTIME_DIR.
+pub fn anon_buffer(data: &[u8]) -> Option<OwnedFd> {
+    // SAFETY: memfd_create and mkstemp return new descriptors owned here.
+    let fd = unsafe {
+        let fd = libc::memfd_create(c"cz-ov-buf".as_ptr(), libc::MFD_CLOEXEC);
+        if fd >= 0 {
+            OwnedFd::from_raw_fd(fd)
+        } else {
+            let rt = std::env::var("XDG_RUNTIME_DIR").ok().filter(|s| !s.is_empty())?;
+            let tmpl = CString::new(format!("{rt}/cz-ov-XXXXXX")).ok()?;
+            let raw = tmpl.into_raw();
+            let fd = libc::mkstemp(raw);
+            let tmpl = CString::from_raw(raw);
+            if fd < 0 {
+                return None;
+            }
+            libc::unlink(tmpl.as_ptr());
+            libc::fcntl(fd, libc::F_SETFD, libc::FD_CLOEXEC);
+            OwnedFd::from_raw_fd(fd)
+        }
+    };
+    let mut f = File::from(fd);
+    f.write_all(data).ok()?;
+    // SAFETY: lseek on the descriptor just written.
+    unsafe {
+        libc::lseek(f.as_raw_fd(), 0, libc::SEEK_SET);
+    }
+    Some(OwnedFd::from(f))
+}
+
+/// Reaps finished children; returns their pids.
+pub fn reap() -> Vec<libc::pid_t> {
+    let mut out = Vec::new();
+    loop {
+        let mut status = 0;
+        // SAFETY: waitpid writes the status only.
+        let pid = unsafe { libc::waitpid(-1, &mut status, libc::WNOHANG) };
+        if pid <= 0 {
+            break;
+        }
+        out.push(pid);
+    }
+    out
+}
+
+pub fn executable(p: &str) -> bool {
+    CString::new(p).is_ok_and(|c| unsafe { libc::access(c.as_ptr(), libc::X_OK) == 0 })
+}

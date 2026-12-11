@@ -1,0 +1,1245 @@
+//! The terminal: screen grid, alternate screen, scrollback, OSC 133 command blocks,
+//! and the byte parser. Nothing here touches the screen or the PTY; replies the
+//! program asks for (cursor position, device attributes) are queued in `replies`.
+
+use std::collections::VecDeque;
+
+pub const MAX_COLS: usize = 80;
+pub const MAX_ROWS: usize = 24;
+pub const SB_CAP: usize = 2048;
+pub const CMD_CAP: usize = 64;
+
+/// Colour of a cell, packed in 16 bits: default background, default foreground, a
+/// palette index (`0x01nn`), or 24-bit colour kept as RGB555 (`0x8000`).
+pub const CSPEC_DEF_BG: u16 = 0x0000;
+pub const CSPEC_DEF_FG: u16 = 0x0001;
+
+pub const fn cspec_idx(i: u8) -> u16 {
+    0x0100 | i as u16
+}
+
+pub const fn cspec_rgb(r: u8, g: u8, b: u8) -> u16 {
+    0x8000 | ((r as u16 >> 3) << 10) | ((g as u16 >> 3) << 5) | (b as u16 >> 3)
+}
+
+pub const ATTR_BOLD: u8 = 1;
+pub const ATTR_REV: u8 = 2;
+pub const ATTR_ULINE: u8 = 4;
+
+pub const MARK_PROMPT: u8 = 1;
+pub const MARK_INPUT: u8 = 2;
+pub const MARK_OUTPUT: u8 = 4;
+pub const MARK_DONE: u8 = 8;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Cell {
+    pub ch: u32,
+    pub fg: u16,
+    pub bg: u16,
+    pub attr: u8,
+}
+
+impl Cell {
+    pub const BLANK: Cell = Cell { ch: b' ' as u32, fg: CSPEC_DEF_FG, bg: CSPEC_DEF_BG, attr: 0 };
+}
+
+pub type Row = [Cell; MAX_COLS];
+
+/// A row that scrolled off the top of the main screen.
+#[derive(Clone)]
+pub struct SbRow {
+    pub cells: Row,
+    pub wrapped: bool,
+    pub marks: u8,
+    pub cmd_id: i16,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CmdState {
+    Prompt,
+    Running,
+    Done,
+}
+
+/// One shell command, as OSC 133 marked it. Rows are absolute: they count every row
+/// that ever entered the scrollback, so they stay valid while old rows drop out.
+#[derive(Clone, Debug)]
+pub struct CmdBlock {
+    pub id: i32,
+    pub prompt_abs: u64,
+    pub input_abs: u64,
+    pub output_abs: u64,
+    pub end_abs: u64,
+    pub input_col: usize,
+    pub has_output: bool,
+    pub state: CmdState,
+    pub exit_code: i32,
+    pub preview: String,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum State {
+    Ground,
+    Esc,
+    Csi,
+    Osc,
+    OscEsc,
+    /// After `ESC (`: the next byte picks the G0 character set.
+    CharsetG0,
+    /// After `ESC )`, `ESC *` or `ESC +`: the next byte is skipped.
+    CharsetOther,
+    /// Inside a DCS, SOS, PM or APC string, which is skipped up to its ST.
+    Str,
+    StrEsc,
+}
+
+const CSI_MAX: usize = 63;
+const OSC_MAX: usize = 159;
+const TITLE_MAX: usize = 47;
+const PREVIEW_MAX: usize = 35;
+
+pub struct Term {
+    pub grid: Box<[Row; MAX_ROWS]>,
+    alt_grid: Box<[Row; MAX_ROWS]>,
+    pub row_wrapped: [bool; MAX_ROWS],
+    pub row_marks: [u8; MAX_ROWS],
+    pub row_cmd_id: [i16; MAX_ROWS],
+
+    sb: VecDeque<SbRow>,
+    /// Absolute number of the oldest row still in the scrollback.
+    pub sb_base_abs: u64,
+
+    pub cmds: VecDeque<CmdBlock>,
+    next_cmd_id: i32,
+    active_cmd_id: i32,
+
+    pub cols: usize,
+    pub rows: usize,
+    pub cx: usize,
+    pub cy: usize,
+    saved_cx: usize,
+    saved_cy: usize,
+    alt_saved_cx: usize,
+    alt_saved_cy: usize,
+    scroll_top: usize,
+    scroll_bot: usize,
+    cur_fg: u16,
+    cur_bg: u16,
+    cur_attr: u8,
+    pub cursor_vis: bool,
+    pub app_cursor: bool,
+    autowrap: bool,
+    wrap_pending: bool,
+    pub in_alt: bool,
+    /// Set when the program enters or leaves the alternate screen; the caller resizes
+    /// the PTY (alternate-screen apps can use the whole LCD) and clears it.
+    pub alt_changed: bool,
+    g0_acs: bool,
+
+    state: State,
+    csi: Vec<u8>,
+    osc: Vec<u8>,
+    pub title: String,
+    utf8_cp: u32,
+    utf8_rem: u8,
+
+    /// Bytes to write back to the program, such as a cursor position report.
+    pub replies: Vec<u8>,
+}
+
+impl Term {
+    pub fn new(cols: usize, rows: usize) -> Self {
+        let cols = cols.clamp(1, MAX_COLS);
+        let rows = rows.clamp(1, MAX_ROWS);
+        Term {
+            grid: Box::new([[Cell::BLANK; MAX_COLS]; MAX_ROWS]),
+            alt_grid: Box::new([[Cell::BLANK; MAX_COLS]; MAX_ROWS]),
+            row_wrapped: [false; MAX_ROWS],
+            row_marks: [0; MAX_ROWS],
+            row_cmd_id: [-1; MAX_ROWS],
+            sb: VecDeque::new(),
+            sb_base_abs: 0,
+            cmds: VecDeque::new(),
+            next_cmd_id: 1,
+            active_cmd_id: -1,
+            cols,
+            rows,
+            cx: 0,
+            cy: 0,
+            saved_cx: 0,
+            saved_cy: 0,
+            alt_saved_cx: 0,
+            alt_saved_cy: 0,
+            scroll_top: 0,
+            scroll_bot: rows - 1,
+            cur_fg: CSPEC_DEF_FG,
+            cur_bg: CSPEC_DEF_BG,
+            cur_attr: 0,
+            cursor_vis: true,
+            app_cursor: false,
+            autowrap: true,
+            wrap_pending: false,
+            in_alt: false,
+            alt_changed: false,
+            g0_acs: false,
+            state: State::Ground,
+            csi: Vec::with_capacity(CSI_MAX),
+            osc: Vec::with_capacity(OSC_MAX),
+            title: String::new(),
+            utf8_cp: 0,
+            utf8_rem: 0,
+            replies: Vec::new(),
+        }
+    }
+
+    fn blank(&self) -> Cell {
+        Cell { ch: b' ' as u32, fg: self.cur_fg, bg: self.cur_bg, attr: 0 }
+    }
+
+    pub fn sb_count(&self) -> usize {
+        self.sb.len()
+    }
+
+    fn cur_abs_row(&self, grid_r: usize) -> u64 {
+        self.sb_base_abs + self.sb.len() as u64 + grid_r as u64
+    }
+
+    pub fn has_visible_content(&self) -> bool {
+        if self.in_alt || !self.sb.is_empty() {
+            return true;
+        }
+        (0..self.rows).any(|r| trimmed_len(&self.grid[r], self.cols) > 0)
+    }
+
+    fn sb_push_grid_row(&mut self, r: usize) {
+        if self.in_alt || r >= MAX_ROWS {
+            return;
+        }
+        if self.sb.len() >= SB_CAP {
+            self.sb.pop_front();
+            self.sb_base_abs += 1;
+        }
+        self.sb.push_back(SbRow {
+            cells: self.grid[r],
+            wrapped: self.row_wrapped[r],
+            marks: self.row_marks[r],
+            cmd_id: self.row_cmd_id[r],
+        });
+    }
+
+    /// Rows of the whole view: the scrollback then the screen, or only the screen on
+    /// the alternate screen.
+    pub fn total_vrows(&self) -> usize {
+        if self.in_alt {
+            self.rows
+        } else {
+            self.sb.len() + self.rows
+        }
+    }
+
+    /// One row of the whole view, with the number of columns it holds.
+    pub fn vrow(&self, v: usize) -> Option<VRow<'_>> {
+        if !self.in_alt && v < self.sb.len() {
+            let r = &self.sb[v];
+            return Some(VRow {
+                cells: &r.cells[..],
+                wrapped: r.wrapped,
+                marks: r.marks,
+                cmd_id: r.cmd_id,
+            });
+        }
+        let gr = if self.in_alt { v } else { v - self.sb.len() };
+        if gr >= self.rows {
+            return None;
+        }
+        Some(VRow {
+            cells: &self.grid[gr][..self.cols],
+            wrapped: !self.in_alt && self.row_wrapped[gr],
+            marks: if self.in_alt { 0 } else { self.row_marks[gr] },
+            cmd_id: if self.in_alt { -1 } else { self.row_cmd_id[gr] },
+        })
+    }
+
+    pub fn cmd_by_id(&self, id: i32) -> Option<&CmdBlock> {
+        if id <= 0 {
+            return None;
+        }
+        self.cmds.iter().find(|b| b.id == id)
+    }
+
+    fn cmd_by_id_mut(&mut self, id: i32) -> Option<&mut CmdBlock> {
+        if id <= 0 {
+            return None;
+        }
+        self.cmds.iter_mut().find(|b| b.id == id)
+    }
+
+    pub fn latest_finished(&self) -> Option<&CmdBlock> {
+        self.cmds.iter().rev().find(|b| b.has_output && b.state == CmdState::Done)
+    }
+
+    fn clear_region(&mut self, r0: usize, c0: usize, r1: usize, c1: usize) {
+        let bl = self.blank();
+        for r in r0..=r1 {
+            if r >= self.rows {
+                continue;
+            }
+            let sc = if r == r0 { c0 } else { 0 };
+            let ec = if r == r1 { c1 } else { self.cols - 1 };
+            for c in sc..=ec.min(self.cols - 1) {
+                self.grid[r][c] = bl;
+            }
+            if sc == 0 && ec >= self.cols - 1 && !self.in_alt {
+                self.row_wrapped[r] = false;
+                self.row_marks[r] = 0;
+                self.row_cmd_id[r] = self.active_cmd_id as i16;
+            }
+        }
+    }
+
+    fn blank_row(&mut self, r: usize) {
+        let bl = self.blank();
+        self.grid[r] = [bl; MAX_COLS];
+        if !self.in_alt {
+            self.row_wrapped[r] = false;
+            self.row_marks[r] = 0;
+            self.row_cmd_id[r] = self.active_cmd_id as i16;
+        }
+    }
+
+    fn copy_row(&mut self, from: usize, to: usize) {
+        self.grid[to] = self.grid[from];
+        if !self.in_alt {
+            self.row_wrapped[to] = self.row_wrapped[from];
+            self.row_marks[to] = self.row_marks[from];
+            self.row_cmd_id[to] = self.row_cmd_id[from];
+        }
+    }
+
+    fn scroll_up(&mut self, top: usize, bot: usize, n: usize) {
+        let bot = bot.min(self.rows - 1);
+        if n == 0 || top > bot {
+            return;
+        }
+        let n = n.min(bot - top + 1);
+        if !self.in_alt && top == 0 && bot == self.rows - 1 {
+            for i in 0..n {
+                self.sb_push_grid_row(i);
+            }
+        }
+        // n <= bot - top + 1, so bot + 1 - n >= top: no underflow.
+        for r in top..bot + 1 - n {
+            self.copy_row(r + n, r);
+        }
+        for r in bot + 1 - n..=bot {
+            self.blank_row(r);
+        }
+    }
+
+    fn scroll_down(&mut self, top: usize, bot: usize, n: usize) {
+        let bot = bot.min(self.rows - 1);
+        if n == 0 || top > bot {
+            return;
+        }
+        let n = n.min(bot - top + 1);
+        let mut r = bot;
+        while r >= top + n {
+            self.copy_row(r - n, r);
+            r -= 1;
+        }
+        for r in top..top + n {
+            self.blank_row(r);
+        }
+    }
+
+    fn soft_reset(&mut self) {
+        self.cx = 0;
+        self.cy = 0;
+        self.saved_cx = 0;
+        self.saved_cy = 0;
+        self.cur_fg = CSPEC_DEF_FG;
+        self.cur_bg = CSPEC_DEF_BG;
+        self.cur_attr = 0;
+        self.scroll_top = 0;
+        self.scroll_bot = self.rows - 1;
+        self.cursor_vis = true;
+        self.app_cursor = false;
+        self.autowrap = true;
+        self.wrap_pending = false;
+        self.in_alt = false;
+        self.g0_acs = false;
+        self.clear_region(0, 0, self.rows - 1, MAX_COLS - 1);
+    }
+
+    /// Changes the grid size. Rows that no longer fit move into the scrollback.
+    pub fn resize(&mut self, cols: usize, rows: usize) -> bool {
+        let cols = cols.clamp(1, MAX_COLS);
+        let rows = rows.clamp(1, MAX_ROWS);
+        if cols == self.cols && rows == self.rows {
+            return false;
+        }
+        let old_rows = self.rows;
+        if self.cy >= rows {
+            let shift = self.cy - (rows - 1);
+            self.scroll_up(0, old_rows - 1, shift);
+            self.cy = rows - 1;
+        } else if rows > old_rows {
+            let bl = self.blank();
+            for r in old_rows..rows {
+                self.grid[r] = [bl; MAX_COLS];
+                self.row_wrapped[r] = false;
+                self.row_marks[r] = 0;
+                self.row_cmd_id[r] = self.active_cmd_id as i16;
+            }
+        }
+        if self.cx >= cols {
+            self.cx = cols - 1;
+        }
+        self.cols = cols;
+        self.rows = rows;
+        self.scroll_top = 0;
+        self.scroll_bot = rows - 1;
+        self.wrap_pending = false;
+        true
+    }
+
+    fn put_cp(&mut self, cp: u32) {
+        let cp = if self.g0_acs && (0x5F..=0x7E).contains(&cp) { map_acs(cp) } else { cp };
+        if self.wrap_pending {
+            if self.autowrap {
+                if !self.in_alt {
+                    self.row_wrapped[self.cy] = true;
+                }
+                self.cx = 0;
+                if self.cy == self.scroll_bot {
+                    self.scroll_up(self.scroll_top, self.scroll_bot, 1);
+                } else if self.cy < self.rows - 1 {
+                    self.cy += 1;
+                }
+            }
+            self.wrap_pending = false;
+        }
+        let (cy, cx) = (self.cy.min(MAX_ROWS - 1), self.cx.min(MAX_COLS - 1));
+        self.grid[cy][cx] = Cell { ch: cp, fg: self.cur_fg, bg: self.cur_bg, attr: self.cur_attr };
+        if !self.in_alt && self.active_cmd_id > 0 && self.row_cmd_id[cy] <= 0 {
+            self.row_cmd_id[cy] = self.active_cmd_id as i16;
+        }
+        if self.cx < self.cols - 1 {
+            self.cx += 1;
+        } else {
+            self.wrap_pending = true;
+        }
+    }
+
+    fn sgr(&mut self, p: &[i32]) {
+        if p.is_empty() {
+            self.cur_fg = CSPEC_DEF_FG;
+            self.cur_bg = CSPEC_DEF_BG;
+            self.cur_attr = 0;
+            return;
+        }
+        let mut i = 0;
+        while i < p.len() {
+            let v = p[i];
+            match v {
+                0 => {
+                    self.cur_fg = CSPEC_DEF_FG;
+                    self.cur_bg = CSPEC_DEF_BG;
+                    self.cur_attr = 0;
+                }
+                1 => self.cur_attr |= ATTR_BOLD,
+                4 => self.cur_attr |= ATTR_ULINE,
+                7 => self.cur_attr |= ATTR_REV,
+                22 => self.cur_attr &= !ATTR_BOLD,
+                24 => self.cur_attr &= !ATTR_ULINE,
+                27 => self.cur_attr &= !ATTR_REV,
+                30..=37 => self.cur_fg = cspec_idx((v - 30) as u8),
+                39 => self.cur_fg = CSPEC_DEF_FG,
+                40..=47 => self.cur_bg = cspec_idx((v - 40) as u8),
+                49 => self.cur_bg = CSPEC_DEF_BG,
+                90..=97 => self.cur_fg = cspec_idx((v - 90 + 8) as u8),
+                100..=107 => self.cur_bg = cspec_idx((v - 100 + 8) as u8),
+                38 | 48 if i + 1 < p.len() => {
+                    let is_fg = v == 38;
+                    let color = if p[i + 1] == 5 && i + 2 < p.len() {
+                        let c = cspec_idx((p[i + 2] & 0xFF) as u8);
+                        i += 2;
+                        Some(c)
+                    } else if p[i + 1] == 2 && i + 4 < p.len() {
+                        let c = cspec_rgb(
+                            (p[i + 2] & 0xFF) as u8,
+                            (p[i + 3] & 0xFF) as u8,
+                            (p[i + 4] & 0xFF) as u8,
+                        );
+                        i += 4;
+                        Some(c)
+                    } else {
+                        None
+                    };
+                    if let Some(c) = color {
+                        if is_fg {
+                            self.cur_fg = c;
+                        } else {
+                            self.cur_bg = c;
+                        }
+                    }
+                }
+                _ => {}
+            }
+            i += 1;
+        }
+    }
+
+    fn enter_alt(&mut self, enter: bool) {
+        if enter && !self.in_alt {
+            *self.alt_grid = *self.grid;
+            self.alt_saved_cx = self.cx;
+            self.alt_saved_cy = self.cy;
+            self.in_alt = true;
+            self.alt_changed = true;
+            self.clear_region(0, 0, MAX_ROWS - 1, MAX_COLS - 1);
+            self.cx = 0;
+            self.cy = 0;
+        } else if !enter && self.in_alt {
+            *self.grid = *self.alt_grid;
+            self.cx = self.alt_saved_cx.min(self.cols - 1);
+            self.cy = self.alt_saved_cy.min(self.rows - 1);
+            self.in_alt = false;
+            self.alt_changed = true;
+        }
+        self.wrap_pending = false;
+    }
+
+    fn capture_preview(&self, input_abs: u64, input_col: usize) -> String {
+        if input_abs < self.sb_base_abs {
+            return String::new();
+        }
+        let Some(row) = self.vrow((input_abs - self.sb_base_abs) as usize) else {
+            return String::new();
+        };
+        let start = if input_col < row.cells.len() { input_col } else { 0 };
+        let mut out = String::new();
+        for c in &row.cells[start..] {
+            if out.len() >= PREVIEW_MAX {
+                break;
+            }
+            let ch = if (0x20..=0x7E).contains(&c.ch) { c.ch as u8 as char } else { ' ' };
+            if out.is_empty() && ch == ' ' {
+                continue;
+            }
+            out.push(ch);
+        }
+        out.truncate(out.trim_end_matches(' ').len());
+        out
+    }
+
+    fn new_cmd(&mut self) -> usize {
+        if self.cmds.len() >= CMD_CAP {
+            self.cmds.pop_front();
+        }
+        let id = self.next_cmd_id;
+        self.next_cmd_id += 1;
+        if self.next_cmd_id > 30000 {
+            self.next_cmd_id = 1;
+        }
+        self.cmds.push_back(CmdBlock {
+            id,
+            prompt_abs: 0,
+            input_abs: 0,
+            output_abs: 0,
+            end_abs: 0,
+            input_col: 0,
+            has_output: false,
+            state: CmdState::Prompt,
+            exit_code: 0,
+            preview: String::new(),
+        });
+        self.cmds.len() - 1
+    }
+
+    fn exec_osc(&mut self) {
+        let osc = std::mem::take(&mut self.osc);
+        self.exec_osc_bytes(&osc);
+        self.osc = osc;
+        self.osc.clear();
+    }
+
+    fn exec_osc_bytes(&mut self, osc: &[u8]) {
+        if osc.starts_with(b"0;") || osc.starts_with(b"2;") {
+            self.title = osc[2..]
+                .iter()
+                .filter(|b| (0x20..=0x7E).contains(*b))
+                .take(TITLE_MAX)
+                .map(|&b| b as char)
+                .collect();
+            return;
+        }
+        if self.in_alt || !osc.starts_with(b"133;") {
+            return;
+        }
+        let arg = &osc[4..];
+        let cur_abs = self.cur_abs_row(self.cy);
+        let cy = self.cy.min(MAX_ROWS - 1);
+        match arg.first() {
+            Some(b'A') => {
+                let mut reuse = false;
+                if let Some(last) = self.cmds.back_mut() {
+                    if !last.has_output && last.state == CmdState::Prompt {
+                        reuse = true;
+                    } else if last.state == CmdState::Running {
+                        last.state = CmdState::Done;
+                        last.end_abs =
+                            if cur_abs > last.output_abs { cur_abs - 1 } else { last.output_abs };
+                    }
+                }
+                let idx = if reuse { self.cmds.len() - 1 } else { self.new_cmd() };
+                let cx = self.cx;
+                let b = &mut self.cmds[idx];
+                b.prompt_abs = cur_abs;
+                b.input_abs = cur_abs;
+                b.output_abs = cur_abs;
+                b.end_abs = cur_abs;
+                b.input_col = cx;
+                b.has_output = false;
+                b.state = CmdState::Prompt;
+                b.exit_code = 0;
+                b.preview.clear();
+                let id = b.id;
+                self.active_cmd_id = id;
+                self.row_marks[cy] |= MARK_PROMPT;
+                self.row_cmd_id[cy] = id as i16;
+            }
+            Some(b'B') => {
+                let cx = self.cx;
+                if let Some(b) = self.cmd_by_id_mut(self.active_cmd_id) {
+                    b.input_abs = cur_abs;
+                    b.input_col = cx;
+                    let id = b.id;
+                    self.row_marks[cy] |= MARK_INPUT;
+                    self.row_cmd_id[cy] = id as i16;
+                }
+            }
+            Some(b'C') => {
+                if self.cmd_by_id(self.active_cmd_id).is_none() {
+                    let idx = self.new_cmd();
+                    let b = &mut self.cmds[idx];
+                    b.prompt_abs = cur_abs;
+                    b.input_abs = cur_abs;
+                    self.active_cmd_id = b.id;
+                }
+                let Some(pos) = self.cmds.iter().position(|b| b.id == self.active_cmd_id) else {
+                    return;
+                };
+                let preview =
+                    self.capture_preview(self.cmds[pos].input_abs, self.cmds[pos].input_col);
+                let cx = self.cx;
+                let b = &mut self.cmds[pos];
+                b.preview = preview;
+                b.output_abs = if cur_abs == b.input_abs && cx > 0 { cur_abs + 1 } else { cur_abs };
+                b.end_abs = b.output_abs;
+                b.has_output = true;
+                b.state = CmdState::Running;
+                let id = b.id;
+                self.row_marks[cy] |= MARK_OUTPUT;
+                self.row_cmd_id[cy] = id as i16;
+            }
+            Some(b'D') => {
+                let ec = if arg.get(1) == Some(&b';') { atoi(&arg[2..]) } else { 0 };
+                let cx = self.cx;
+                if let Some(b) = self.cmd_by_id_mut(self.active_cmd_id) {
+                    b.exit_code = ec;
+                    b.state = CmdState::Done;
+                    let mut end_r =
+                        if cx == 0 && cur_abs > b.output_abs { cur_abs - 1 } else { cur_abs };
+                    if end_r < b.output_abs {
+                        end_r = b.output_abs;
+                    }
+                    b.end_abs = end_r;
+                    self.row_marks[cy] |= MARK_DONE;
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn exec_csi(&mut self, fin: u8) {
+        let csi = std::mem::take(&mut self.csi);
+        self.exec_csi_bytes(&csi, fin);
+        self.csi = csi;
+        self.csi.clear();
+    }
+
+    fn exec_csi_bytes(&mut self, buf: &[u8], fin: u8) {
+        let lead = buf.first().copied().unwrap_or(0);
+        if matches!(lead, b'>' | b'=' | b'<') {
+            if lead == b'>' && fin == b'c' {
+                self.replies.extend_from_slice(b"\x1b[>0;10;1c");
+            }
+            return;
+        }
+        // Sequences with intermediate bytes (' ', '$', '"', '\'', '*', '+') are ignored.
+        if buf.iter().any(|b| (0x20..=0x2F).contains(b)) {
+            return;
+        }
+        let private = lead == b'?';
+        let params = parse_params(if private { &buf[1..] } else { buf });
+        let np = params.len();
+        let p0 = if np >= 1 && params[0] > 0 { params[0] as usize } else { 1 };
+        let p1 = if np >= 2 && params[1] > 0 { params[1] as usize } else { 1 };
+
+        if private {
+            if fin == b'h' || fin == b'l' {
+                let set = fin == b'h';
+                for &p in &params {
+                    match p {
+                        1 => self.app_cursor = set,
+                        7 => self.autowrap = set,
+                        25 => self.cursor_vis = set,
+                        47 | 1047 | 1049 => self.enter_alt(set),
+                        _ => {}
+                    }
+                }
+            }
+            return;
+        }
+
+        let (rows, cols) = (self.rows, self.cols);
+        match fin {
+            b'A' => {
+                self.cy = self.cy.saturating_sub(p0);
+                self.wrap_pending = false;
+            }
+            b'B' => {
+                self.cy = (self.cy + p0).min(rows - 1);
+                self.wrap_pending = false;
+            }
+            b'C' => {
+                self.cx = (self.cx + p0).min(cols - 1);
+                self.wrap_pending = false;
+            }
+            b'D' => {
+                self.cx = self.cx.saturating_sub(p0);
+                self.wrap_pending = false;
+            }
+            b'E' => {
+                self.cy = (self.cy + p0).min(rows - 1);
+                self.cx = 0;
+                self.wrap_pending = false;
+            }
+            b'F' => {
+                self.cy = self.cy.saturating_sub(p0);
+                self.cx = 0;
+                self.wrap_pending = false;
+            }
+            b'G' => {
+                self.cx = (p0 - 1).min(cols - 1);
+                self.wrap_pending = false;
+            }
+            b'd' => {
+                self.cy = (p0 - 1).min(rows - 1);
+                self.wrap_pending = false;
+            }
+            b'H' | b'f' => {
+                self.cy = (p0 - 1).min(rows - 1);
+                self.cx = (p1 - 1).min(cols - 1);
+                self.wrap_pending = false;
+            }
+            b'J' => {
+                let mode = params.first().copied().unwrap_or(0);
+                if mode == 3 && !self.in_alt {
+                    self.sb_base_abs += self.sb.len() as u64;
+                    self.sb.clear();
+                } else if mode == 0 {
+                    self.clear_region(self.cy, self.cx, rows - 1, cols - 1);
+                } else if mode == 1 {
+                    self.clear_region(0, 0, self.cy, self.cx);
+                } else {
+                    self.clear_region(0, 0, rows - 1, cols - 1);
+                }
+            }
+            b'K' => {
+                let mode = params.first().copied().unwrap_or(0);
+                let cy = self.cy;
+                if mode == 0 {
+                    self.clear_region(cy, self.cx, cy, cols - 1);
+                } else if mode == 1 {
+                    self.clear_region(cy, 0, cy, self.cx);
+                } else {
+                    self.clear_region(cy, 0, cy, cols - 1);
+                }
+            }
+            b'X' => {
+                let end = (self.cx + p0 - 1).min(cols - 1);
+                let cy = self.cy;
+                self.clear_region(cy, self.cx, cy, end);
+            }
+            b'L' => {
+                if self.cy >= self.scroll_top && self.cy <= self.scroll_bot {
+                    self.scroll_down(self.cy, self.scroll_bot, p0);
+                }
+            }
+            b'M' => {
+                if self.cy >= self.scroll_top && self.cy <= self.scroll_bot {
+                    self.scroll_up(self.cy, self.scroll_bot, p0);
+                }
+            }
+            b'@' => {
+                let cx = self.cx.min(cols - 1);
+                let n = p0.min(cols - cx);
+                let row = &mut self.grid[self.cy.min(MAX_ROWS - 1)];
+                row.copy_within(cx..cols - n, cx + n);
+                let cy = self.cy;
+                self.clear_region(cy, cx, cy, cx + n - 1);
+            }
+            b'P' => {
+                let cx = self.cx.min(cols - 1);
+                let n = p0.min(cols - cx);
+                let row = &mut self.grid[self.cy.min(MAX_ROWS - 1)];
+                row.copy_within(cx + n..cols, cx);
+                let cy = self.cy;
+                self.clear_region(cy, cols - n, cy, cols - 1);
+            }
+            b'S' => self.scroll_up(self.scroll_top, self.scroll_bot, p0),
+            b'T' => self.scroll_down(self.scroll_top, self.scroll_bot, p0),
+            b'r' => {
+                let top = if np >= 1 && params[0] > 0 { params[0] as usize - 1 } else { 0 };
+                let bot = if np >= 2 && params[1] > 0 { params[1] as usize - 1 } else { rows - 1 };
+                if bot < rows && top < bot {
+                    self.scroll_top = top;
+                    self.scroll_bot = bot;
+                    self.cx = 0;
+                    self.cy = 0;
+                    self.wrap_pending = false;
+                }
+            }
+            b's' => {
+                self.saved_cx = self.cx;
+                self.saved_cy = self.cy;
+            }
+            b'u' => {
+                self.cx = self.saved_cx.min(cols - 1);
+                self.cy = self.saved_cy.min(rows - 1);
+                self.wrap_pending = false;
+            }
+            b'm' => self.sgr(&params),
+            b'n' => {
+                if params.first() == Some(&6) {
+                    let rep = format!("\x1b[{};{}R", self.cy + 1, self.cx + 1);
+                    self.replies.extend_from_slice(rep.as_bytes());
+                }
+            }
+            b'c' => self.replies.extend_from_slice(b"\x1b[?1;2c"),
+            _ => {}
+        }
+    }
+
+    fn index_down(&mut self) {
+        if self.cy == self.scroll_bot {
+            self.scroll_up(self.scroll_top, self.scroll_bot, 1);
+        } else if self.cy < self.rows - 1 {
+            self.cy += 1;
+        }
+    }
+
+    fn exec_esc(&mut self, b: u8) {
+        self.state = State::Ground;
+        match b {
+            b'[' => {
+                self.state = State::Csi;
+                self.csi.clear();
+            }
+            b']' => {
+                self.state = State::Osc;
+                self.osc.clear();
+            }
+            b'P' | b'X' | b'^' | b'_' => self.state = State::Str,
+            b'(' => self.state = State::CharsetG0,
+            b')' | b'*' | b'+' => self.state = State::CharsetOther,
+            b'7' => {
+                self.saved_cx = self.cx;
+                self.saved_cy = self.cy;
+            }
+            b'8' => {
+                self.cx = self.saved_cx.min(self.cols - 1);
+                self.cy = self.saved_cy.min(self.rows - 1);
+                self.wrap_pending = false;
+            }
+            b'D' => self.index_down(),
+            b'M' => {
+                if self.cy == self.scroll_top {
+                    self.scroll_down(self.scroll_top, self.scroll_bot, 1);
+                } else if self.cy > 0 {
+                    self.cy -= 1;
+                }
+            }
+            b'E' => {
+                if !self.in_alt {
+                    self.row_wrapped[self.cy] = false;
+                }
+                self.cx = 0;
+                self.index_down();
+            }
+            b'c' => self.soft_reset(),
+            _ => {}
+        }
+    }
+
+    /// Feeds bytes from the program.
+    pub fn feed(&mut self, buf: &[u8]) {
+        for &b in buf {
+            match self.state {
+                State::Osc => {
+                    if b == 0x07 {
+                        self.exec_osc();
+                        self.state = State::Ground;
+                    } else if b == 0x1B {
+                        self.state = State::OscEsc;
+                    } else if self.osc.len() < OSC_MAX {
+                        self.osc.push(b);
+                    }
+                    continue;
+                }
+                State::OscEsc => {
+                    if b == b'\\' {
+                        self.exec_osc();
+                        self.state = State::Ground;
+                    } else {
+                        self.state = State::Osc;
+                    }
+                    continue;
+                }
+                State::Str => {
+                    if b == 0x1B {
+                        self.state = State::StrEsc;
+                    } else if b == 0x07 {
+                        self.state = State::Ground;
+                    }
+                    continue;
+                }
+                State::StrEsc => {
+                    self.state = if b == b'\\' { State::Ground } else { State::Str };
+                    continue;
+                }
+                _ => {}
+            }
+            if b == 0x1B {
+                self.state = State::Esc;
+                self.utf8_rem = 0;
+                continue;
+            }
+            match self.state {
+                State::Esc => {
+                    self.exec_esc(b);
+                    continue;
+                }
+                State::CharsetG0 => {
+                    self.g0_acs = b == b'0';
+                    self.state = State::Ground;
+                    continue;
+                }
+                State::CharsetOther => {
+                    self.state = State::Ground;
+                    continue;
+                }
+                State::Csi => {
+                    if (0x40..=0x7E).contains(&b) {
+                        self.exec_csi(b);
+                        self.state = State::Ground;
+                    } else if self.csi.len() < CSI_MAX {
+                        self.csi.push(b);
+                    }
+                    continue;
+                }
+                _ => {}
+            }
+
+            match b {
+                b'\r' => {
+                    self.cx = 0;
+                    self.wrap_pending = false;
+                    continue;
+                }
+                b'\n' | 0x0B | 0x0C => {
+                    if !self.in_alt {
+                        self.row_wrapped[self.cy] = false;
+                    }
+                    self.wrap_pending = false;
+                    self.index_down();
+                    let cy = self.cy;
+                    if !self.in_alt && self.active_cmd_id > 0 && self.row_cmd_id[cy] <= 0 {
+                        self.row_cmd_id[cy] = self.active_cmd_id as i16;
+                    }
+                    continue;
+                }
+                0x08 | 0x7F => {
+                    self.cx = self.cx.saturating_sub(1);
+                    self.wrap_pending = false;
+                    continue;
+                }
+                b'\t' => {
+                    self.cx = ((self.cx + 8) & !7).min(self.cols - 1);
+                    self.wrap_pending = false;
+                    continue;
+                }
+                0x0E => {
+                    self.g0_acs = true;
+                    continue;
+                }
+                0x0F => {
+                    self.g0_acs = false;
+                    continue;
+                }
+                _ if b < 0x20 => continue,
+                _ => {}
+            }
+
+            if self.utf8_rem > 0 {
+                if b & 0xC0 == 0x80 {
+                    self.utf8_cp = (self.utf8_cp << 6) | (b & 0x3F) as u32;
+                    self.utf8_rem -= 1;
+                    if self.utf8_rem == 0 {
+                        let cp = self.utf8_cp;
+                        if !(0x0300..=0x036F).contains(&cp) && cp != 0xFE0F && cp != 0x200B {
+                            self.put_cp(cp);
+                        }
+                    }
+                    continue;
+                }
+                self.utf8_rem = 0;
+            }
+            if b & 0x80 == 0 {
+                self.put_cp(b as u32);
+            } else if b & 0xE0 == 0xC0 {
+                self.utf8_cp = (b & 0x1F) as u32;
+                self.utf8_rem = 1;
+            } else if b & 0xF0 == 0xE0 {
+                self.utf8_cp = (b & 0x0F) as u32;
+                self.utf8_rem = 2;
+            } else if b & 0xF8 == 0xF0 {
+                self.utf8_cp = (b & 0x07) as u32;
+                self.utf8_rem = 3;
+            }
+        }
+    }
+}
+
+/// A row of the whole view (scrollback or screen).
+pub struct VRow<'a> {
+    pub cells: &'a [Cell],
+    pub wrapped: bool,
+    pub marks: u8,
+    pub cmd_id: i16,
+}
+
+pub fn trimmed_len(row: &[Cell], max_c: usize) -> usize {
+    row.iter().take(max_c).rposition(|c| c.ch != b' ' as u32 && c.ch != 0).map_or(0, |i| i + 1)
+}
+
+/// CSI parameters: numbers split by `;` or `:`, an empty field is 0, a trailing
+/// separator adds nothing, other bytes are skipped; at most 16.
+fn parse_params(s: &[u8]) -> Vec<i32> {
+    let mut out = Vec::new();
+    let mut i = 0;
+    while i < s.len() && out.len() < 16 {
+        if s[i].is_ascii_digit() {
+            let mut v: i64 = 0;
+            while i < s.len() && s[i].is_ascii_digit() {
+                v = (v * 10 + (s[i] - b'0') as i64).min(i32::MAX as i64);
+                i += 1;
+            }
+            out.push(v as i32);
+            if i < s.len() && (s[i] == b';' || s[i] == b':') {
+                i += 1;
+            }
+        } else if s[i] == b';' || s[i] == b':' {
+            out.push(0);
+            i += 1;
+        } else {
+            i += 1;
+        }
+    }
+    out
+}
+
+/// Leading decimal number like C `atoi` (sign allowed, stops at the first non-digit).
+fn atoi(s: &[u8]) -> i32 {
+    let mut i = 0;
+    while i < s.len() && s[i].is_ascii_whitespace() {
+        i += 1;
+    }
+    let neg = match s.get(i) {
+        Some(b'-') => {
+            i += 1;
+            true
+        }
+        Some(b'+') => {
+            i += 1;
+            false
+        }
+        _ => false,
+    };
+    let mut v: i64 = 0;
+    while i < s.len() && s[i].is_ascii_digit() {
+        v = (v * 10 + (s[i] - b'0') as i64).min(i32::MAX as i64);
+        i += 1;
+    }
+    (if neg { -v } else { v }) as i32
+}
+
+fn map_acs(ch: u32) -> u32 {
+    match ch as u8 {
+        b'j' => 0x2518,
+        b'k' => 0x2510,
+        b'l' => 0x250C,
+        b'm' => 0x2514,
+        b'n' => 0x253C,
+        b'q' => 0x2500,
+        b't' => 0x251C,
+        b'u' => 0x2524,
+        b'v' => 0x2534,
+        b'w' => 0x252C,
+        b'x' => 0x2502,
+        b'a' => 0x2592,
+        b'`' | b'+' | b'-' | b'.' => b'*' as u32,
+        _ => ch,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn text(t: &Term, r: usize) -> String {
+        t.grid[r][..t.cols]
+            .iter()
+            .map(|c| char::from_u32(c.ch).unwrap_or('?'))
+            .collect::<String>()
+            .trim_end()
+            .to_string()
+    }
+
+    #[test]
+    fn prints_wraps_and_scrolls_into_the_scrollback() {
+        let mut t = Term::new(5, 2);
+        t.feed(b"abcdefg\r\nxy");
+        assert_eq!(t.sb_count(), 1);
+        assert_eq!(text(&t, 0), "fg");
+        assert_eq!(text(&t, 1), "xy");
+        assert!(t.vrow(0).unwrap().wrapped);
+    }
+
+    #[test]
+    fn colours_and_attributes() {
+        let mut t = Term::new(10, 2);
+        t.feed(b"\x1b[1;31mA\x1b[38;5;200mB\x1b[48;2;255;0;0mC\x1b[0mD");
+        assert_eq!(t.grid[0][0].fg, cspec_idx(1));
+        assert_eq!(t.grid[0][0].attr, ATTR_BOLD);
+        assert_eq!(t.grid[0][1].fg, cspec_idx(200));
+        assert_eq!(t.grid[0][2].bg, cspec_rgb(255, 0, 0));
+        assert_eq!(t.grid[0][3], Cell { ch: 'D' as u32, ..Cell::BLANK });
+    }
+
+    #[test]
+    fn osc133_blocks_track_commands_and_exit_codes() {
+        let mut t = Term::new(40, 6);
+        t.feed(b"\x1b]133;A\x07$ \x1b]133;B\x07ls -l\r\n\x1b]133;C\x07out\r\n\x1b]133;D;2\x07");
+        t.feed(b"\x1b]133;A\x07$ ");
+        let b = t.latest_finished().unwrap();
+        assert_eq!((b.exit_code, b.preview.as_str(), b.state), (2, "ls -l", CmdState::Done));
+        assert_eq!(t.cmds.len(), 2);
+    }
+
+    #[test]
+    fn alternate_screen_restores_the_main_screen() {
+        let mut t = Term::new(10, 3);
+        t.feed(b"main\x1b[?1049hALT\x1b[?1049l");
+        assert_eq!(text(&t, 0), "main");
+        assert_eq!((t.cx, t.cy), (4, 0));
+        assert!(t.alt_changed);
+    }
+
+    #[test]
+    fn replies_to_status_and_attribute_queries() {
+        let mut t = Term::new(10, 3);
+        t.feed(b"ab\x1b[6n\x1b[c\x1b[>c");
+        assert_eq!(t.replies, b"\x1b[1;3R\x1b[?1;2c\x1b[>0;10;1c");
+    }
+
+    #[test]
+    fn insert_and_delete_characters() {
+        let mut t = Term::new(6, 1);
+        t.feed(b"abcdef\x1b[1G\x1b[2@");
+        assert_eq!(text(&t, 0), "  abcd");
+        t.feed(b"\x1b[1G\x1b[3P");
+        assert_eq!(text(&t, 0), "bcd");
+    }
+
+    #[test]
+    fn line_drawing_and_dropped_marks() {
+        let mut t = Term::new(6, 1);
+        t.feed(b"\x1b(0qx\x1b(Be\xcc\x81!");
+        let row: Vec<u32> = t.grid[0][..4].iter().map(|c| c.ch).collect();
+        assert_eq!(row, vec![0x2500, 0x2502, 'e' as u32, '!' as u32]);
+    }
+
+    #[test]
+    fn device_control_strings_are_skipped() {
+        let mut t = Term::new(10, 1);
+        t.feed(b"a\x1bPq#0;2;0;0;0~~\x1b\\b\x1b_Gf=32;AAAA\x1b\\c");
+        assert_eq!(text(&t, 0), "abc");
+    }
+
+    #[test]
+    fn params_split_on_separators() {
+        assert_eq!(parse_params(b"1;;3"), vec![1, 0, 3]);
+        assert_eq!(parse_params(b"1;"), vec![1]);
+        assert_eq!(parse_params(b";"), vec![0]);
+        assert_eq!(parse_params(b"38:2:1:2:3"), vec![38, 2, 1, 2, 3]);
+        assert_eq!(parse_params(b"99999999999"), vec![i32::MAX]);
+    }
+
+    /// Random bytes, sizes and resizes must never panic.
+    #[test]
+    fn random_input_never_panics() {
+        let mut seed: u64 = 0x2545_F491_4F6C_DD1D;
+        let mut next = move || {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            seed
+        };
+        let pieces: [&[u8]; 12] = [
+            b"\x1b[",
+            b"\x1b]133;",
+            b"\x1b[?1049h",
+            b"\x1b[?1049l",
+            b";",
+            b"\r\n",
+            b"\x1b(0",
+            b"\x1bP",
+            b"\x1b\\",
+            b"\xe2\x94",
+            b"\x1b[3J",
+            b"\x07",
+        ];
+        for round in 0..300 {
+            let mut t = Term::new(1 + (next() % 80) as usize, 1 + (next() % 24) as usize);
+            for _ in 0..200 {
+                let r = next();
+                if r % 5 == 0 {
+                    t.feed(pieces[(r >> 8) as usize % pieces.len()]);
+                } else {
+                    let bytes: Vec<u8> = (0..(r % 24)).map(|_| next() as u8).collect();
+                    t.feed(&bytes);
+                }
+                if r % 97 == 0 {
+                    t.resize(1 + (next() % 80) as usize, 1 + (next() % 24) as usize);
+                }
+            }
+            let _ = (round, t.total_vrows());
+            for v in 0..t.total_vrows() {
+                assert!(t.vrow(v).is_some());
+            }
+        }
+    }
+}
