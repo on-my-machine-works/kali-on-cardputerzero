@@ -1,6 +1,6 @@
-[Kali Cyberdeck Edition](../README.md) / [Docs](README.md) / Stealth Mode and Web KVM Security
-
 # Stealth Mode and Web KVM Security
+
+[Kali Cyberdeck Edition](../README.md) / [Docs](README.md) / Stealth Mode and Web KVM Security
 
 Because a cyberdeck is often plugged into unknown or hostile Wi-Fi and Ethernet networks, you can lock down incoming access in seconds:
 

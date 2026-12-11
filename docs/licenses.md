@@ -1,6 +1,6 @@
-[Kali Cyberdeck Edition](../README.md) / [Docs](README.md) / Licenses and Attribution
-
 # Licenses and Attribution
+
+[Kali Cyberdeck Edition](../README.md) / [Docs](README.md) / Licenses and Attribution
 
 Each component in this repository and in the built system image ships under its upstream open-source license. Full license files install on the root filesystem under `/usr/share/doc/czctl/` and `/usr/share/doc/cz-unleashed/`. Review the list below for the license of each part:
 

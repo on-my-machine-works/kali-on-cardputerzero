@@ -1,6 +1,6 @@
-[Kali Cyberdeck Edition](../README.md) / [Docs](README.md) / USB-C OTG Gadget, BadUSB and Wireless
-
 # USB-C OTG Gadget, BadUSB and Wireless
+
+[Kali Cyberdeck Edition](../README.md) / [Docs](README.md) / USB-C OTG Gadget, BadUSB and Wireless
 
 ## USB-C OTG Gadget & BadUSB (`cz-usb-gadget` / `cz-badusb`)
 

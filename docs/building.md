@@ -1,6 +1,6 @@
-[Kali Cyberdeck Edition](../README.md) / [Docs](README.md) / Build, Deploy and Test
-
 # Build, Deploy and Test
+
+[Kali Cyberdeck Edition](../README.md) / [Docs](README.md) / Build, Deploy and Test
 
 Building follows the [Kali custom Raspberry Pi image](https://www.kali.org/docs/development/custom-raspberry-pi-image/) layout on a Debian, Ubuntu, or Kali host (~15 GB free disk space). APT indices and M5Stack sources are checked against PGP `InRelease` metadata and [`upstream.lock.json`](../upstream.lock.json), and every Cortex-A53 binary is checked with `objdump -d` to reject unguarded ARMv8.1+ LSE instructions.
 

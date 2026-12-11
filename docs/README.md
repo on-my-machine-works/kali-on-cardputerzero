@@ -1,6 +1,6 @@
-[Kali Cyberdeck Edition](../README.md) / Docs
-
 # Kali Cyberdeck Edition Documentation
+
+[Kali Cyberdeck Edition](../README.md) / Docs
 
 These pages explain how to install, use, and build Kali Linux Cyberdeck Edition for the M5Stack CardputerZero. The [project README](../README.md) gives the overview, screenshots, and measured numbers.
 

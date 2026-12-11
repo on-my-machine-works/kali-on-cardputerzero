@@ -1,6 +1,6 @@
-[Kali Cyberdeck Edition](../README.md) / [Docs](README.md) / Controls, Menus and App Stores
-
 # Controls, Menus and App Stores
+
+[Kali Cyberdeck Edition](../README.md) / [Docs](README.md) / Controls, Menus and App Stores
 
 ## Physical Keymap & Gestures
 

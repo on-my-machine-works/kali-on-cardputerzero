@@ -1,0 +1,64 @@
+# GitHub Pages builds the site from this branch's root: README.md is the home page
+# and every other Markdown file is a page. The repository's description is the
+# site's default description. The defaults below give each docs page a description
+# of its own for search results, and every page a photo for link previews, without
+# front matter in the Markdown files (GitHub shows front matter as a table).
+
+title: Kali Cyberdeck for CardputerZero
+
+plugins:
+  - jekyll-sitemap
+
+defaults:
+  - scope:
+      path: ""
+    values:
+      image: /docs/media/cardputer-angle.png
+  - scope:
+      path: docs/README.md
+    values:
+      description: Documentation for Kali Linux Cyberdeck Edition on the M5Stack CardputerZero, from install to hardware support and building the image.
+  - scope:
+      path: docs/install.md
+    values:
+      description: Install Kali Linux on the M5Stack CardputerZero from Stock OS with no PC (Dual-Boot or Full Replace), or flash the image from a computer.
+  - scope:
+      path: docs/controls.md
+    values:
+      description: The CardputerZero keymap, built-in menus, M5 Launcher, and App Manager for M5 and Flipper apps in Kali Cyberdeck Edition.
+  - scope:
+      path: docs/terminal.md
+    values:
+      description: Read long command output on a 320x170 screen with cz-term scrollback, OSC 133 command marks, DECK mode, the ov pager, and offline tldr.
+  - scope:
+      path: docs/security.md
+    values:
+      description: Stealth Mode blocks incoming connections and randomizes the MAC address on hostile networks. The Web KVM is off by default and PIN-protected.
+  - scope:
+      path: docs/updates.md
+    values:
+      description: Update Kali Cyberdeck Edition over the air with Ed25519-signed cz-ota bundles, install updates offline, and roll back.
+  - scope:
+      path: docs/usb-and-wireless.md
+    values:
+      description: Use the CardputerZero USB-C port for Ethernet, BadUSB, MTP, and bootable ISOs, plus Wi-Fi monitor mode and Kali metapackages.
+  - scope:
+      path: docs/desktop.md
+    values:
+      description: An on-demand Kali Sway desktop over HDMI or VNC, driven from the CardputerZero keyboard and controlled from its 1.9-inch screen.
+  - scope:
+      path: docs/hardware.md
+    values:
+      description: Every CardputerZero subsystem under Kali Linux with its chip, kernel driver, and tools, plus notes on the Ethernet, Grove, and Cap ports.
+  - scope:
+      path: docs/flipper-zero-unleashed.md
+    values:
+      description: Run Flipper Zero Unleashed firmware on the CardputerZero in an emulator bridged to real Bluetooth, infrared, BadUSB, Sub-GHz, and NFC hardware.
+  - scope:
+      path: docs/building.md
+    values:
+      description: Build the Kali Cyberdeck Edition image for the CardputerZero, deploy to a running device over SSH, and run the checks.
+  - scope:
+      path: docs/licenses.md
+    values:
+      description: The license of each component in Kali Cyberdeck Edition and its system image, from the MIT source to GPL binaries and fonts.

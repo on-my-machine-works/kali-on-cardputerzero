@@ -1,6 +1,6 @@
-[Kali Cyberdeck Edition](../README.md) / [Docs](README.md) / Kali Desktop over HDMI or VNC
-
 # Kali Desktop over HDMI or VNC
+
+[Kali Cyberdeck Edition](../README.md) / [Docs](README.md) / Kali Desktop over HDMI or VNC
 
 No desktop runs in handheld mode, which saves battery and RAM for pocket tools. When you connect an HDMI monitor, the Kali tiling desktop starts automatically. When you unplug the monitor, the desktop stops. You can also run the desktop without a monitor over VNC:
 

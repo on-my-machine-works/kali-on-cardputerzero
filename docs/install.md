@@ -1,6 +1,6 @@
-[Kali Cyberdeck Edition](../README.md) / [Docs](README.md) / Install and First Boot
-
 # Install and First Boot
+
+[Kali Cyberdeck Edition](../README.md) / [Docs](README.md) / Install and First Boot
 
 You can install Kali Cyberdeck Edition from Stock CardputerZero OS with no PC, or flash the image from a computer.
 

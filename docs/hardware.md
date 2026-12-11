@@ -1,6 +1,6 @@
-[Kali Cyberdeck Edition](../README.md) / [Docs](README.md) / Hardware Support
-
 # Hardware Support
+
+[Kali Cyberdeck Edition](../README.md) / [Docs](README.md) / Hardware Support
 
 Board support combines [Raspberry Pi Linux](https://github.com/raspberrypi/linux) (`6.18.39+rpt-rpi-v8`), out-of-tree drivers and Device Tree overlays from [`m5stack-linux-dtoverlays`](https://github.com/m5stack/m5stack-linux-dtoverlays), and audio/display/APT configuration from [`CardputerZero/pi-gen`](https://github.com/CardputerZero/pi-gen):
 

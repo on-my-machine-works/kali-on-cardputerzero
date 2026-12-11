@@ -1,6 +1,6 @@
-[Kali Cyberdeck Edition](../README.md) / [Docs](README.md) / Over-the-Air and Offline Updates (`cz-ota`)
-
 # Over-the-Air and Offline Updates (`cz-ota`)
+
+[Kali Cyberdeck Edition](../README.md) / [Docs](README.md) / Over-the-Air and Offline Updates (`cz-ota`)
 
 You do not need to clone this repository or re-flash your microSD card to update the Cyberdeck shell, apps, or scripts:
 

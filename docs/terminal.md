@@ -1,6 +1,6 @@
-[Kali Cyberdeck Edition](../README.md) / [Docs](README.md) / Reading Long CLI Output in `cz-term` and `ov`
-
 # Reading Long CLI Output in `cz-term` and `ov`
+
+[Kali Cyberdeck Edition](../README.md) / [Docs](README.md) / Reading Long CLI Output in `cz-term` and `ov`
 
 `cz-term` keeps a 2,048-line scrollback buffer so long command outputs remain readable on the `320x170` screen. `OSC 133` is a protocol that marks command boundaries. Interactive Zsh and Bash sessions send `OSC 133` marks by default. `cz-term` draws a thin color bar next to each command (green for exit `0` and red for errors).
 
