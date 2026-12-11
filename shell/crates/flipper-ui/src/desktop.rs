@@ -408,8 +408,7 @@ fn read_net_line() -> (String, String) {
         let Some(ip) = addrs.into_iter().find(|a| !a.is_empty() && !a.starts_with("127.")) else {
             continue;
         };
-        let prio = if iface.starts_with("wl") || iface.starts_with("en") || iface.starts_with("eth")
-        {
+        let prio = if ["wl", "lan", "en", "eth"].iter().any(|p| iface.starts_with(p)) {
             0
         } else if iface.starts_with("usb") {
             2

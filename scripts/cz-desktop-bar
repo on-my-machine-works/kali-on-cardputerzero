@@ -126,7 +126,7 @@ def net_pill() -> tuple[str, str]:
         ifaces = [n for n in os.listdir("/sys/class/net") if n != "lo"]
         ifaces.sort(
             key=lambda n: (
-                0 if n.startswith(("wl", "en", "eth")) else (2 if n.startswith("usb") else 1),
+                0 if n.startswith(("wl", "lan", "en", "eth")) else (2 if n.startswith("usb") else 1),
                 n,
             )
         )

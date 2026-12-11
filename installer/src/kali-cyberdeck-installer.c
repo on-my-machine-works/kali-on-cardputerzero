@@ -397,7 +397,8 @@ static void refresh_local_network(struct app_state *st, int allow_spawn)
                 snprintf(new_if, sizeof(new_if), "%.22s", p->ifa_name);
                 break;
             }
-            int prio = (strncmp(p->ifa_name, "wl", 2) == 0 || strncmp(p->ifa_name, "eth", 3) == 0) ? 2 : 1;
+            int prio = (strncmp(p->ifa_name, "wl", 2) == 0 || strncmp(p->ifa_name, "eth", 3) == 0 ||
+                        strncmp(p->ifa_name, "en", 2) == 0 || strncmp(p->ifa_name, "lan", 3) == 0) ? 2 : 1;
             if (prio > fallback_prio) {
                 fallback_prio = prio;
                 snprintf(fallback_ip, sizeof(fallback_ip), "%s", cand);
