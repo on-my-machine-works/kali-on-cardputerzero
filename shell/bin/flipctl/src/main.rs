@@ -4699,6 +4699,8 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
     let mut locked = false;
     let mut want_lock_now = false;
     let mut lock_wait_tab_release = false;
+    // Whether the Tab being held on the lock screen is the Web KVM's.
+    let mut lock_tab_remote = false;
     let mut lock_awake_until: Option<Instant> = None;
     #[cfg(feature = "wayland")]
     let mut lock_prev_wl: Option<String> = None;
@@ -5467,7 +5469,12 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
         let in_wake_grace = wake_grace_until.is_some_and(|u| Instant::now() < u);
         if in_wake_grace && any_input {
             last_activity = Instant::now();
-            for ev in pending_input.drain(..).chain(pending_remote.drain(..)) {
+            // The device's keys are the input reader's to swallow, below: it sees every
+            // release. The list is for the Web KVM's, which the reader never sees.
+            // Both holding a device key left its release with the reader, and the list
+            // kept the key and ate its next press.
+            pending_input.clear();
+            for ev in pending_remote.drain(..) {
                 if ev.down {
                     if !swallow_wake_keys.contains(&ev.key) {
                         swallow_wake_keys.push(ev.key);
@@ -5496,7 +5503,10 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
                 if wl_front.is_some() {
                     wl_fresh = true;
                 }
-                for ev in pending_input.drain(..).chain(pending_remote.drain(..)) {
+                // The device's keys are the input reader's to swallow, below; the Web
+                // KVM's are the list's.
+                pending_input.clear();
+                for ev in pending_remote.drain(..) {
                     if ev.down {
                         if !swallow_wake_keys.contains(&ev.key) {
                             swallow_wake_keys.push(ev.key);
@@ -5526,7 +5536,6 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
                 }
                 true
             };
-            pending_input.retain(&mut drop_swallowed);
             pending_remote.retain(&mut drop_swallowed);
         }
 
@@ -5534,9 +5543,13 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
             if let Some(ev_src) = input.as_mut() {
                 while ev_src.poll_typed().is_some() {}
             }
-            let mut lock_events: Vec<(Option<FlipperKey>, bool)> = Vec::new();
-            for ev in pending_input.drain(..).chain(pending_remote.drain(..)) {
-                lock_events.push((Some(ev.key), ev.down));
+            // (key, down, from the Web KVM)
+            let mut lock_events: Vec<(Option<FlipperKey>, bool, bool)> = Vec::new();
+            for ev in pending_input.drain(..) {
+                lock_events.push((Some(ev.key), ev.down, false));
+            }
+            for ev in pending_remote.drain(..) {
+                lock_events.push((Some(ev.key), ev.down, true));
             }
             #[cfg(feature = "remote")]
             for raw in pending_remote_raw.drain(..) {
@@ -5547,12 +5560,14 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
                     }
                     _ => FlipperKey::from_evdev(raw.evdev),
                 };
-                lock_events.push((mapped, raw.down));
+                lock_events.push((mapped, raw.down, true));
             }
 
+            // The Web KVM's keys still held when it unlocks: their releases belong to
+            // nobody. The device's are the input reader's, which drains them.
             let mut held_in_lock: Vec<FlipperKey> = Vec::new();
-            for &(mkey, down) in &lock_events {
-                if let Some(k) = mkey {
+            for &(mkey, down, remote) in &lock_events {
+                if let (Some(k), true) = (mkey, remote) {
                     if down {
                         if !held_in_lock.contains(&k) {
                             held_in_lock.push(k);
@@ -5564,7 +5579,7 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
             }
 
             let mut do_unlock = false;
-            for (mkey, down) in lock_events {
+            for (mkey, down, remote) in lock_events {
                 if lock_wait_tab_release {
                     if mkey == Some(FlipperKey::AppSwitch) && !down {
                         lock_wait_tab_release = false;
@@ -5574,6 +5589,7 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
                 }
                 if mkey == Some(FlipperKey::AppSwitch) {
                     tab_down_since = if down { Some(Instant::now()) } else { None };
+                    lock_tab_remote = remote;
                 }
                 if down {
                     let is_unlock_key = matches!(
@@ -5592,7 +5608,7 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
                 && !lock_wait_tab_release
                 && tab_down_since.is_some_and(|t| t.elapsed() >= TAB_LOCK_HOLD)
             {
-                if !held_in_lock.contains(&FlipperKey::AppSwitch) {
+                if lock_tab_remote && !held_in_lock.contains(&FlipperKey::AppSwitch) {
                     held_in_lock.push(FlipperKey::AppSwitch);
                 }
                 do_unlock = true;
