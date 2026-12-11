@@ -872,6 +872,8 @@ version = "0.1.0"
 dependencies = [
  "ab_glyph",
  "libc",
+ "miniz_oxide",
+ "png 0.17.16",
  "unicode-width",
 ]
 

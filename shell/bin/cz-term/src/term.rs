@@ -4,6 +4,8 @@
 
 use std::collections::VecDeque;
 
+use crate::gfx::{self, Gfx};
+
 pub const MAX_COLS: usize = 80;
 pub const MAX_ROWS: usize = 24;
 pub const SB_CAP: usize = 2048;
@@ -118,6 +120,8 @@ enum StrKind {
     Skip,
     /// `DCS + q`: XTGETTCAP, a terminfo capability query.
     Tcap,
+    /// APC: kitty graphics commands start with `G`.
+    Apc,
 }
 
 /// Colours a program can ask for with OSC 4, 10, 11 and 12, as 8-bit RGB.
@@ -193,6 +197,8 @@ pub struct Term {
     pub cell: (usize, usize),
     /// The theme's colours, for OSC 4/10/11/12 queries.
     pub colors: Box<Colors>,
+    /// Images and where they are placed.
+    pub gfx: Gfx,
 
     /// Bytes to write back to the program, such as a cursor position report.
     pub replies: Vec<u8>,
@@ -245,6 +251,7 @@ impl Term {
             str_buf: Vec::new(),
             cell: (6, 12),
             colors: Box::new(crate::theme::Theme::KaliDark.colors()),
+            gfx: Gfx::default(),
             replies: Vec::new(),
         }
     }
@@ -261,6 +268,16 @@ impl Term {
         self.sb_base_abs + self.sb.len() as u64 + grid_r as u64
     }
 
+    /// The image placement row of grid row 0: absolute on the main screen, 0 on the
+    /// alternate screen.
+    pub fn screen_top(&self) -> i64 {
+        if self.in_alt {
+            0
+        } else {
+            self.cur_abs_row(0) as i64
+        }
+    }
+
     pub fn has_visible_content(&self) -> bool {
         if self.in_alt || !self.sb.is_empty() {
             return true;
@@ -275,6 +292,9 @@ impl Term {
         if self.sb.len() >= SB_CAP {
             self.sb.pop_front();
             self.sb_base_abs += 1;
+            if !self.gfx.main.is_empty() {
+                self.gfx.prune(self.sb_base_abs as i64, self.cell);
+            }
         }
         self.sb.push_back(SbRow {
             cells: self.grid[r],
@@ -381,9 +401,14 @@ impl Term {
         }
         let n = n.min(bot - top + 1);
         if !self.in_alt && top == 0 && bot == self.rows - 1 {
+            // Rows go to the scrollback and keep their absolute numbers, and so do
+            // the images on them.
             for i in 0..n {
                 self.sb_push_grid_row(i);
             }
+        } else if !self.gfx.placements(self.in_alt).is_empty() {
+            let t0 = self.screen_top();
+            self.gfx.scroll(self.in_alt, t0 + top as i64, t0 + bot as i64, -(n as i64), self.cell);
         }
         // n <= bot - top + 1, so bot + 1 - n >= top: no underflow.
         for r in top..bot + 1 - n {
@@ -400,6 +425,10 @@ impl Term {
             return;
         }
         let n = n.min(bot - top + 1);
+        if !self.gfx.placements(self.in_alt).is_empty() {
+            let t0 = self.screen_top();
+            self.gfx.scroll(self.in_alt, t0 + top as i64, t0 + bot as i64, n as i64, self.cell);
+        }
         let mut r = bot;
         while r >= top + n {
             self.copy_row(r - n, r);
@@ -426,6 +455,7 @@ impl Term {
         self.wrap_pending = false;
         self.in_alt = false;
         self.g0_acs = false;
+        self.gfx.reset();
         self.clear_region(0, 0, self.rows - 1, MAX_COLS - 1);
     }
 
@@ -614,6 +644,7 @@ impl Term {
             self.alt_saved_cy = self.cy;
             self.in_alt = true;
             self.alt_changed = true;
+            self.gfx.alt.clear();
             self.clear_region(0, 0, MAX_ROWS - 1, MAX_COLS - 1);
             self.cx = 0;
             self.cy = 0;
@@ -623,6 +654,7 @@ impl Term {
             self.cy = self.alt_saved_cy.min(self.rows - 1);
             self.in_alt = false;
             self.alt_changed = true;
+            self.gfx.alt.clear();
         }
         self.wrap_pending = false;
     }
@@ -915,11 +947,15 @@ impl Term {
                 if mode == 3 && !self.in_alt {
                     self.sb_base_abs += self.sb.len() as u64;
                     self.sb.clear();
+                    self.gfx.prune(self.screen_top(), self.cell);
                 } else if mode == 0 {
                     self.clear_region(self.cy, self.cx, rows - 1, cols - 1);
                 } else if mode == 1 {
                     self.clear_region(0, 0, self.cy, self.cx);
                 } else {
+                    // As in kitty, clearing the screen removes the images on it.
+                    let t0 = self.screen_top();
+                    self.gfx.clear_rows(self.in_alt, t0, t0 + rows as i64 - 1);
                     self.clear_region(0, 0, rows - 1, cols - 1);
                 }
             }
@@ -1036,7 +1072,8 @@ impl Term {
                 self.state = State::DcsEntry;
                 self.dcs_head.clear();
             }
-            b'X' | b'^' | b'_' => self.begin_str(StrKind::Skip),
+            b'_' => self.begin_str(StrKind::Apc),
+            b'X' | b'^' => self.begin_str(StrKind::Skip),
             b'(' => self.state = State::CharsetG0,
             b')' | b'*' | b'+' => self.state = State::CharsetOther,
             b'7' => {
@@ -1097,6 +1134,7 @@ impl Term {
         let cap = match self.str_kind {
             StrKind::Skip => 0,
             StrKind::Tcap => TCAP_MAX,
+            StrKind::Apc => gfx::MAX_DATA,
         };
         let room = cap.saturating_sub(self.str_buf.len());
         self.str_buf.extend_from_slice(&data[..data.len().min(room)]);
@@ -1105,11 +1143,41 @@ impl Term {
     fn end_str(&mut self) {
         self.state = State::Ground;
         let data = std::mem::take(&mut self.str_buf);
-        if self.str_kind == StrKind::Tcap {
-            self.xtgettcap(&data);
+        match self.str_kind {
+            StrKind::Tcap => self.xtgettcap(&data),
+            StrKind::Apc if data.first() == Some(&b'G') => self.kitty(&data[1..]),
+            _ => {}
         }
-        self.str_buf = data;
-        self.str_buf.clear();
+        // Keep a small buffer; image data can be megabytes.
+        if data.capacity() <= 4096 {
+            self.str_buf = data;
+            self.str_buf.clear();
+        }
+    }
+
+    fn kitty(&mut self, body: &[u8]) {
+        let ctx = gfx::Ctx {
+            cx: self.cx,
+            cy: self.cy,
+            cell: self.cell,
+            top: self.screen_top(),
+            alt: self.in_alt,
+        };
+        let out = self.gfx.kitty(body, &ctx);
+        self.replies.extend_from_slice(&out.reply);
+        // After an image the cursor goes to the cell right of its bottom-right
+        // corner, as in kitty.
+        if let Some((cols, rows)) = out.cursor {
+            for _ in 1..rows {
+                self.index_down();
+            }
+            self.cx += cols;
+            if self.cx >= self.cols {
+                self.cx = 0;
+                self.index_down();
+            }
+            self.wrap_pending = false;
+        }
     }
 
     /// XTGETTCAP: names in hex, split by `;`. Only a few capabilities are known.

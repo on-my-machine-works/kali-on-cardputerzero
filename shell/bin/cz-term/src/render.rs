@@ -4,13 +4,13 @@
 use crate::deck::{logical_line, Deck, Mode};
 use crate::fonts::{PROFONT_6X11, PROFONT_6X12, PROFONT_7X15};
 use crate::glyphs::{Fallback, Mask};
-use crate::prefs::{calc_geom, Font, Prefs, BOT_BAR_H, LCD_H, LCD_W, TOP_BAR_H};
+use crate::prefs::{calc_geom, Font, Geom, Prefs, BOT_BAR_H, LCD_H, LCD_W, TOP_BAR_H};
 use crate::term::{
     Cell, CmdState, Term, ATTR_BOLD, ATTR_DIM, ATTR_INVIS, ATTR_ITALIC, ATTR_OVERLINE, ATTR_REV,
     ATTR_SPACER, ATTR_STRIKE, ATTR_ULINE, ATTR_ULINE_CURLY, ATTR_ULINE_DOTTED, ATTR_ULINE_DOUBLE,
     ATTR_WIDE, MARK_OUTPUT, MARK_PROMPT,
 };
-use crate::theme::Theme;
+use crate::theme::{rgb565, Theme};
 use crate::uifont::{FONT3X6, UI_FONT5X7};
 
 const SOFTKEY_X: [i32; 5] = [48, 104, 160, 216, 272];
@@ -633,6 +633,7 @@ impl Canvas {
                     self.cmd_gutter(py, ch, prefs.font, th, t, rw.marks, rw.cmd_id);
                 }
             }
+            self.draw_images(t, &g, start_v);
         }
 
         if g.show_top {
@@ -658,6 +659,49 @@ impl Canvas {
                     None,
                     true,
                 );
+            }
+        }
+    }
+
+    /// Kitty images over the text area, lowest `z` first. `start_v` is the view row
+    /// at the top; nothing is drawn outside the text area.
+    fn draw_images(&mut self, t: &Term, g: &Geom, start_v: isize) {
+        let list = t.gfx.placements(t.in_alt);
+        if list.is_empty() {
+            return;
+        }
+        let (cw, ch) = (g.cw as i64, g.ch as i64);
+        let (clip_x0, clip_y0) = (g.xpad as i64, g.y0 as i64);
+        let (clip_x1, clip_y1) = (clip_x0 + g.cols as i64 * cw, clip_y0 + g.rows as i64 * ch);
+        let mut order: Vec<_> = list.iter().collect();
+        order.sort_by_key(|p| p.z);
+        for p in order {
+            let Some(img) = t.gfx.images.get(&p.image) else { continue };
+            let vrow = if t.in_alt { p.row } else { p.row - t.sb_base_abs as i64 };
+            let x0 = clip_x0 + p.col as i64 * cw + p.off.0 as i64;
+            let y0 = clip_y0 + (vrow - start_v as i64) * ch + p.off.1 as i64;
+            let (dw, dh) = p.dest_px(img, (g.cw, g.ch));
+            let (sx, sy, sw, sh) = p.src_rect(img);
+            if dw == 0 || dh == 0 || sw == 0 || sh == 0 {
+                continue;
+            }
+            let (xs, xe) = (x0.max(clip_x0), (x0 + dw as i64).min(clip_x1));
+            let (ys, ye) = (y0.max(clip_y0), (y0 + dh as i64).min(clip_y1));
+            for y in ys..ye {
+                let iy = sy as usize + ((y - y0) as u64 * sh as u64 / dh as u64) as usize;
+                let row = &img.rgba[iy * img.w as usize * 4..(iy + 1) * img.w as usize * 4];
+                for x in xs..xe {
+                    let ix = sx as usize + ((x - x0) as u64 * sw as u64 / dw as u64) as usize;
+                    let [r, gr, b, a] =
+                        [row[ix * 4], row[ix * 4 + 1], row[ix * 4 + 2], row[ix * 4 + 3]];
+                    if a == 0 {
+                        continue;
+                    }
+                    let c = rgb565(r, gr, b);
+                    let i = y as usize * LCD_W + x as usize;
+                    let a = a as u32;
+                    self.buf[i] = if a == 255 { c } else { mix565(c, self.buf[i], a + (a >> 7)) };
+                }
             }
         }
     }
