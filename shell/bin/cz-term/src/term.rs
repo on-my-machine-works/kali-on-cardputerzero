@@ -179,6 +179,10 @@ pub struct Term {
     /// Set when the program enters or leaves the alternate screen; the caller resizes
     /// the PTY (alternate-screen apps can use the whole LCD) and clears it.
     pub alt_changed: bool,
+    /// Grid sizes (columns, rows) for the main and the alternate screen. The grid
+    /// takes the new size as soon as the screen changes, because programs often ask
+    /// for the size in the same write.
+    pub screen_sizes: Option<[(usize, usize); 2]>,
     g0_acs: bool,
 
     state: State,
@@ -238,6 +242,7 @@ impl Term {
             wrap_pending: false,
             in_alt: false,
             alt_changed: false,
+            screen_sizes: None,
             g0_acs: false,
             state: State::Ground,
             csi: Vec::with_capacity(CSI_MAX),
@@ -655,6 +660,10 @@ impl Term {
             self.in_alt = false;
             self.alt_changed = true;
             self.gfx.alt.clear();
+        }
+        if let Some(sizes) = self.screen_sizes {
+            let (cols, rows) = sizes[self.in_alt as usize];
+            self.resize(cols, rows);
         }
         self.wrap_pending = false;
     }
@@ -1588,6 +1597,16 @@ mod tests {
         assert_eq!(text(&t, 0), "main");
         assert_eq!((t.cx, t.cy), (4, 0));
         assert!(t.alt_changed);
+    }
+
+    #[test]
+    fn the_alternate_screen_size_applies_before_the_next_query() {
+        let mut t = Term::new(53, 12);
+        t.screen_sizes = Some([(53, 12), (53, 14)]);
+        t.feed(b"\x1b[?1049h\x1b[9999;9999H\x1b[6n");
+        assert_eq!(t.replies, b"\x1b[14;53R");
+        t.feed(b"\x1b[?1049l");
+        assert_eq!((t.cols, t.rows), (53, 12));
     }
 
     #[test]

@@ -166,6 +166,8 @@ struct App {
     sys_theme: Theme,
     /// The theme `term.colors` was last filled from.
     colors_of: Option<Theme>,
+    /// The size the PTY was last given: columns, rows and cell pixels.
+    pty_dims: (usize, usize, (usize, usize)),
     pty: Pty,
     ov: Option<Overlay>,
     inputs: Vec<InputDev>,
@@ -211,14 +213,19 @@ impl App {
         r.map(|n| n > 0)
     }
 
-    /// Resizes the grid to the layout. A new font with the same grid size still
-    /// changes the pixel size, which programs that draw images need to hear about.
+    /// Resizes the grid to the layout, and tells the PTY when its size changed. A
+    /// new font with the same grid size still changes the pixel size, which
+    /// programs that draw images need to hear about.
     fn sync_live_geom(&mut self) {
-        let g = self.prefs.live_geom(self.term.in_alt);
-        let cell_changed = self.term.cell != (g.cw, g.ch);
+        let (main_g, alt_g) = (self.prefs.live_geom(false), self.prefs.live_geom(true));
+        self.term.screen_sizes = Some([(main_g.cols, main_g.rows), (alt_g.cols, alt_g.rows)]);
+        let g = if self.term.in_alt { alt_g } else { main_g };
         self.term.cell = (g.cw, g.ch);
-        if self.term.resize(g.cols, g.rows) || cell_changed {
-            self.pty.resize(self.term.cols, self.term.rows, self.term.cell);
+        self.term.resize(g.cols, g.rows);
+        let dims = (self.term.cols, self.term.rows, self.term.cell);
+        if dims != self.pty_dims {
+            self.pty_dims = dims;
+            self.pty.resize(dims.0, dims.1, dims.2);
         }
     }
 
@@ -739,6 +746,7 @@ fn run(args: Args, prefs: Prefs, sys_theme: Theme) -> i32 {
     let mut app = App {
         term,
         colors_of: None,
+        pty_dims: (g.cols, g.rows, (g.cw, g.ch)),
         prefs,
         deck: Deck { battery, charging, ..Deck::default() },
         sys_theme,
@@ -752,6 +760,8 @@ fn run(args: Args, prefs: Prefs, sys_theme: Theme) -> i32 {
         wake_swallow: None,
         dirty: true,
     };
+    // Gives the grid its alternate-screen size before the first output.
+    app.sync_live_geom();
 
     // Wait up to 380 ms for the shell's first prompt before taking the LCD, so czctl's
     // spinner stays up instead of an empty grid flashing.
