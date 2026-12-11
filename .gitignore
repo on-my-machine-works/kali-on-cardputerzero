@@ -15,7 +15,6 @@ __pycache__/
 ota-signing*.pem
 *.o
 *.so
-/src/cz-term
 /src/cz-splash
 /src/cz-qr-scan
 .DS_Store

@@ -72,9 +72,9 @@ If the CardputerZero uses password login without SSH keys, set `CZ_SSH_PASSWORD=
 
 - [`build.sh`](../build.sh): stage-resumable ARM64 `ext4` image builder, hardware and LSE verifier, SD flasher, and SSH key installer.
 - [`installer/`](../installer/): CardputerZero Store app (`share_code: KALI`) that installs or dual-boots Kali Cyberdeck Edition from Stock OS with no PC.
-- [`shell/`](../shell/): Rust and Slint workspace for `czctl` (launcher, `:8899` Web KVM, headless `sway` host, and `cz/` modules) and `kali-usb-deck` (per-app Wayland deck).
+- [`shell/`](../shell/): Rust and Slint workspace for `czctl` (launcher, `:8899` Web KVM, headless `sway` host, and `cz/` modules), `kali-usb-deck` (per-app Wayland deck), and `cz-term` (framebuffer terminal).
 - [`deck/`](../deck/): handheld diagnostic and hardware GUI suite (`cz-lookglass`, `cz-jack`, `cz-netmap`, `cz-pktlens`, `cz-spiflash`) and shared `cz-kit`, `cz-hub`, and `cz-runner` crates installed under `/usr/share/czctl/apps/`.
 - [`emulation/cz-unleashed/`](../emulation/cz-unleashed/): pure-Rust Wayland `wl_shm` host wrapper, GitHub Extra firmware installer, hardware bridges, and trimmed `STM32WB55` QEMU overlay for [`Flipper Zero Unleashed`](flipper-zero-unleashed.md).
 - [`overlays/`](../overlays/): `/etc` rootfs drop-ins (`rootfs/`), boot configuration (`boot/`), sudoers (`etc/`), 15 `.fap.sh` launchers, Sway and GTK3 configuration files, payloads, and systemd units.
-- [`src/`](../src/): `320x170` C and C++ tools (`cz-term.c`, `cz-qr-scan.cpp`), `libcz_fb_lcd.c` framebuffer shim, and `powerfail_suo.c` power-switch cutoff driver.
+- [`src/`](../src/): `320x170` C and C++ tools (`cz-splash.c`, `cz-qr-scan.cpp`), `libcz_fb_lcd.c` framebuffer shim, and `powerfail_suo.c` power-switch cutoff driver.
 - [`scripts/`](../scripts/): build, OTA, sync, lint, deploy, and live-test tools (`build-cz-shell.sh`, `build-ota-bundle.sh`, `lint-linux-policy.sh`, `sync-flipctl.py`, `deploy-live.sh`, `test-live-device.py`), plus `/usr/bin/cz-*` helpers.

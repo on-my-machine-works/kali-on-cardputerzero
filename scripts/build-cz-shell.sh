@@ -17,7 +17,6 @@ PREBUILT_DIR="${PREBUILT_SHELL_DIR:-$REPO_ROOT/work/prebuilt-shell}"
 HOST_ARCH="$(uname -m)"
 CARGO_TARGET_ARGS=()
 RELEASE_SUBDIR="release"
-CC_ARM="gcc"
 CXX_ARM="g++"
 OBJDUMP_ARM="objdump"
 STRIP_ARM="strip"
@@ -25,7 +24,6 @@ STRIP_ARM="strip"
 if [[ "$HOST_ARCH" != "aarch64" ]]; then
     CARGO_TARGET_ARGS=(--target aarch64-unknown-linux-gnu)
     RELEASE_SUBDIR="aarch64-unknown-linux-gnu/release"
-    CC_ARM="aarch64-linux-gnu-gcc"
     CXX_ARM="aarch64-linux-gnu-g++"
     OBJDUMP_ARM="aarch64-linux-gnu-objdump"
     STRIP_ARM="aarch64-linux-gnu-strip"
@@ -46,7 +44,8 @@ echo "[2/4] Compiling czctl, kali-usb-deck, cz-term, Deck Suite & Flipper Zero U
     RUSTFLAGS="${RUSTFLAGS:-} -C target-cpu=cortex-a53 -C target-feature=-lse,-aes,-sha2,-sha3,-sm4,+crc" \
         cargo build --release "${CARGO_TARGET_ARGS[@]}" \
             -p flipctl --features flipctl/device,flipctl/slint,flipctl/remote,flipctl/wayland \
-            -p kali-usb-deck
+            -p kali-usb-deck \
+            -p cz-term
 )
 
 DECK_SRC="$REPO_ROOT/deck"
@@ -70,11 +69,6 @@ UNLEASHED_CACHE="${CZ_UNLEASHED_CACHE_DIR:-$REPO_ROOT/cache/unleashed}"
 CZ_UNLEASHED_CACHE_DIR="$UNLEASHED_CACHE" "$UNLEASHED_SRC/tools/build-qemu.sh" "$UNLEASHED_CACHE/prebuilt"
 
 mkdir -p "$SHELL_SRC/target/$RELEASE_SUBDIR"
-"$CC_ARM" -O2 -Wall -Wextra -march=armv8-a+crc \
-    -I"$REPO_ROOT/src" \
-    "$REPO_ROOT/src/cz-term.c" \
-    -o "$SHELL_SRC/target/$RELEASE_SUBDIR/cz-term" \
-    -lutil
 
 # Build 30 FPS IMX219 QR/barcode helper (`cz-qr-scan`) against SHA256-verified RPi libcamera 0.8
 RPI_CAM_WORK="$REPO_ROOT/work/rpi-libcamera-dev"

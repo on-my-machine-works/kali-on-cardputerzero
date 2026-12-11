@@ -5,7 +5,7 @@
 #   1. Cortex-A53 ARM64 `czctl` shell (with `flipctl` symlink), unified `kali-usb-deck`,
 #      and `cz-term` (`cz-flipper-term`)
 #   2. 9 Wayland `.fap.sh` bundles, `:8899` Web KVM assets, `.duck` & `.ir` payloads, `umtprd.conf`
-#   3. Native `320x170` C framebuffer utilities (`cz-term`, `libcz_fb_lcd.so`),
+#   3. Native `320x170` C framebuffer utilities (`libcz_fb_lcd.so`),
 #      Kali boot splash, and stock on-demand M5 `APPLaunch` (`0.6.111+` + `Kali Cyberdeck` return card)
 #   4. Composite USB-C OTG Arsenal (`cz-usb-gadget`, `cz-flipper-gadget`, `cz-badusb`) & `cz-ui-mode`
 #   5. IMX219 camera `/opt/rpi-libcamera` `0.7.2` SONAME alignment & `/usr/bin/camera_app` fix
@@ -97,8 +97,6 @@ mkdir -p "$TMP_BUNDLE/c-src" \
 cp "$REPO_ROOT/src/Makefile" \
    "$REPO_ROOT/src/libcz_fb_lcd.c" \
    "$REPO_ROOT/src/cz_ui.h" \
-   "$REPO_ROOT/src/flipper_term_fonts.h" \
-   "$REPO_ROOT/src/cz-term.c" \
    "$REPO_ROOT/src/cz-splash.c" \
    "$TMP_BUNDLE/c-src/"
 
