@@ -215,7 +215,7 @@ install -m 440 "$REPO_ROOT/overlays/etc/sudoers.d/czctl-helpers" "$PAYLOAD/etc/s
 for s in cz-kali-menu cz-kali-pkgs cz-usb-gadget cz-flipper-gadget cz-badusb \
          cz-ui-mode cz-hw-status cz-hdmi-hotplug cz-desktop-session cz-desktop-ctl \
          cz-desktop-bar cz-desktop-deps cz-tiling-tutorial gen-kali-wallpaper.py \
-         cz-stealth cz-share cz-ota cz-cap-uart cz-ov cz-term80 cz-keyboard-layout; do
+         cz-stealth cz-share cz-ota cz-cap-uart cz-ov cz-term80 cz-keyboard-layout cz-browser; do
     install -m 755 "$REPO_ROOT/scripts/$s" "$PAYLOAD/usr/bin/$s"
     ln -sfn "../../bin/$s" "$PAYLOAD/usr/local/bin/$s"
 done
@@ -795,7 +795,7 @@ for s in monstart monstop; do
     install -m 755 "$REPO_ROOT/scripts/$s" "$PAYLOAD/usr/bin/$s"
     ln -sfn "../../bin/$s" "$PAYLOAD/usr/local/bin/$s"
 done
-mkdir -p "$PAYLOAD/etc/chromium.d" "$PAYLOAD/etc/systemd/journald.conf.d" "$PAYLOAD/etc/systemd/system/fb_load.service.d" "$PAYLOAD/etc/profile.d" "$PAYLOAD/etc/czctl/tealdeer" "$PAYLOAD/etc/gtk-3.0" "$PAYLOAD/etc/xdg" "$PAYLOAD/etc/modules-load.d" "$PAYLOAD/etc/initramfs-tools/conf.d" "$PAYLOAD/etc/initramfs-tools/hooks" "$PAYLOAD/usr/share/doc/ov"
+mkdir -p "$PAYLOAD/etc/chromium.d" "$PAYLOAD/etc/systemd/journald.conf.d" "$PAYLOAD/etc/systemd/system/fb_load.service.d" "$PAYLOAD/etc/profile.d" "$PAYLOAD/etc/czctl/tealdeer" "$PAYLOAD/etc/czctl/chawan" "$PAYLOAD/usr/share/czctl/browser" "$PAYLOAD/etc/gtk-3.0" "$PAYLOAD/etc/xdg" "$PAYLOAD/etc/modules-load.d" "$PAYLOAD/etc/initramfs-tools/conf.d" "$PAYLOAD/etc/initramfs-tools/hooks" "$PAYLOAD/usr/share/doc/ov"
 install -m 644 "$REPO_ROOT/overlays/rootfs/etc/systemd/system/fb_load.service.d/kali-splash.conf" \
     "$PAYLOAD/etc/systemd/system/fb_load.service.d/kali-splash.conf"
 install -m 644 "$REPO_ROOT/overlays/rootfs/etc/modules-load.d/cardputerzero.conf" \
@@ -814,6 +814,12 @@ install -m 644 "$REPO_ROOT/overlays/rootfs/etc/czctl/ov-config.yaml" \
     "$PAYLOAD/etc/czctl/ov-config.yaml"
 install -m 644 "$REPO_ROOT/overlays/rootfs/etc/czctl/tealdeer/config.toml" \
     "$PAYLOAD/etc/czctl/tealdeer/config.toml"
+# Chawan comes with the image (OTA cannot add packages); its settings and start
+# page come here too, for when it is installed.
+install -m 644 "$REPO_ROOT/overlays/rootfs/etc/czctl/chawan/config.toml" \
+    "$PAYLOAD/etc/czctl/chawan/config.toml"
+install -m 644 "$REPO_ROOT/overlays/rootfs/usr/share/czctl/browser/start.html" \
+    "$PAYLOAD/usr/share/czctl/browser/start.html"
 install -m 644 "$REPO_ROOT/overlays/rootfs/etc/czctl/shell-integration.sh" \
     "$PAYLOAD/etc/czctl/shell-integration.sh"
 install -m 644 "$REPO_ROOT/overlays/rootfs/etc/profile.d/cz-cli-qol.sh" \

@@ -1,0 +1,29 @@
+# Chawan web browser settings
+#
+# Changes apply the next time the browser
+# starts. For all options, see:
+#   man cha-config
+#
+# Defaults: /etc/czctl/chawan/config.toml
+# Your copy: ~/.config/chawan/config.toml
+# To reset, delete your copy. The browser
+# copies the defaults again at the next
+# start.
+
+[start]
+# The page that the browser opens first.
+visual-home = "file:///usr/share/czctl/browser/start.html"
+
+[buffer]
+# Show images in pages. Set to false to use
+# less data and memory.
+images = true
+
+# JavaScript is off by default. Most pages
+# work without it, and it uses much memory.
+# To turn it on, remove the "#" below.
+#scripting = true
+
+[page]
+# Ctrl+K: search with DuckDuckGo Lite.
+'C-k' = '() => pager.load("ddg:")'

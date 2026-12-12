@@ -786,6 +786,7 @@ eatmydata apt-get install -y --no-install-recommends \
     wl-clipboard \
     seatd \
     netsurf-gtk \
+    chawan \
     earlyoom \
     polkitd \
     libdw1t64 \
@@ -1251,7 +1252,7 @@ stage_launcher() {
     for s in cz-usb-gadget cz-flipper-gadget cz-badusb cz-ui-mode cz-hw-status \
              cz-hdmi-hotplug cz-desktop-session cz-desktop-ctl cz-desktop-bar \
              cz-desktop-deps cz-tiling-tutorial gen-kali-wallpaper.py \
-             cz-stealth cz-share cz-ota cz-cap-uart cz-kali-menu cz-kali-pkgs cz-ov cz-term80 \
+             cz-stealth cz-share cz-ota cz-cap-uart cz-kali-menu cz-kali-pkgs cz-ov cz-term80 cz-browser \
              cz-keyboard-layout; do
         install -m 755 "$SCRIPT_DIR/scripts/$s" "$MNT_ROOT/usr/bin/$s"
         ln -sfn "../../bin/$s" "$MNT_ROOT/usr/local/bin/$s"
@@ -1831,6 +1832,7 @@ CHROOT
     done
     vcheck "[[ -x '$MNT_ROOT/usr/bin/ov' ]] && { '$objdump_bin' -d '$MNT_ROOT/usr/bin/ov' 2>/dev/null || true; } | grep -qE '[[:space:]]ldaxr[[:space:]]'" "Missing /usr/bin/ov or ARMv8.0 ldaxr fallback in ov"
     vcheck "[[ -f '$MNT_ROOT/etc/czctl/ov-config.yaml' && -f '$MNT_ROOT/etc/czctl/tealdeer/config.toml' && -f '$MNT_ROOT/etc/czctl/shell-integration.sh' && -f '$MNT_ROOT/etc/profile.d/cz-cli-qol.sh' ]]" "Missing Cardputer ov/tealdeer config or OSC 133 shell integration"
+    vcheck "[[ -x '$MNT_ROOT/usr/bin/cha' && -f '$MNT_ROOT/etc/czctl/chawan/config.toml' && -f '$MNT_ROOT/usr/share/czctl/browser/start.html' ]]" "Missing Chawan (cha) or its Cardputer config and start page"
     vcheck "[[ -L '$MNT_ROOT/usr/bin/flipctl' && -L '$MNT_ROOT/usr/bin/cz-flipper-term' && -L '$MNT_ROOT/usr/share/flipctl' ]]" "Missing compatibility symlinks for czctl/cz-term"
     for fap in Network/lan-scan.fap.sh Network/net-matrix.fap.sh Network/pkt-sniff.fap.sh \
                Network/lookglass.fap.sh Network/jack.fap.sh Network/netmap.fap.sh Network/pktlens.fap.sh \
@@ -1855,7 +1857,7 @@ CHROOT
     vcheck "grep -qxF 'deb https://http.kali.org/kali kali-rolling main contrib non-free non-free-firmware' '$MNT_ROOT/etc/apt/sources.list' && ! grep -qE '^[[:space:]]*deb(-src)?[[:space:]]+http://' '$MNT_ROOT/etc/apt/sources.list' '$MNT_ROOT/etc/apt/sources.list.d/'* 2>/dev/null" "Unencrypted http:// APT mirror entry found"
     vcheck "[[ -f '$MNT_ROOT/etc/sudoers.d/czctl-helpers' ]]" "Missing /etc/sudoers.d/czctl-helpers allowlist"
     vcheck "[[ \"\$(stat -c '%u:%g:%a' '$MNT_ROOT' '$MNT_ROOT/etc' '$MNT_ROOT/usr/share/czctl' | tr '\n' ' ')\" == '0:0:755 0:0:755 0:0:755 ' ]]" "Root, /etc, or /usr/share/czctl ownership/permissions corrupted"
-    for kbin in cz-deck cz-term cz-ov cz-unleashed cz-jack-guard cz-kali-menu cz-kali-pkgs cz-usb-gadget cz-flipper-gadget cz-badusb cz-ui-mode cz-hw-status cz-hdmi-hotplug cz-desktop-session cz-desktop-ctl cz-desktop-bar cz-desktop-deps cz-tiling-tutorial gen-kali-wallpaper.py cz-stealth cz-share cz-ota cz-cap-uart cz-keyboard-layout monstart monstop; do
+    for kbin in cz-deck cz-term cz-ov cz-unleashed cz-jack-guard cz-kali-menu cz-kali-pkgs cz-usb-gadget cz-flipper-gadget cz-badusb cz-ui-mode cz-hw-status cz-hdmi-hotplug cz-desktop-session cz-desktop-ctl cz-desktop-bar cz-desktop-deps cz-tiling-tutorial gen-kali-wallpaper.py cz-stealth cz-share cz-ota cz-cap-uart cz-keyboard-layout cz-browser monstart monstop; do
         vcheck "[[ -x '$MNT_ROOT/usr/bin/$kbin' && -x '$MNT_ROOT/usr/local/bin/$kbin' ]]" "Missing helper binary/script: /usr/bin/$kbin"
     done
     for leg_dt in kali-wifi.desktop kali-term80.desktop kali-zsh.desktop kali-menu.desktop kali-btop.desktop kali-lanscan.desktop kali-pktsniff.desktop kali-usbgadget.desktop kali-pkgs.desktop; do

@@ -1,0 +1,42 @@
+#!/bin/sh
+# cz-browser — Chawan, the text web browser, with the CardputerZero settings.
+#
+#   cz-browser [cha options] [URL...]   open Chawan (the start page when no URL is given)
+#   cz-browser --bookmarks              the bookmarks
+#   cz-browser --settings               edit the Chawan settings
+#
+# On first use it copies /etc/czctl/chawan/config.toml to ~/.config/chawan/, so the
+# settings are the user's own file. While Chawan is in front, cz-term's soft keys
+# (^F4..^F7) are Back, URL, Links and Search.
+
+conf_dir="${XDG_CONFIG_HOME:-$HOME/.config}/chawan"
+if [ -z "${CHA_DIR:-}" ] && [ ! -f "$conf_dir/config.toml" ] \
+    && [ ! -f "$HOME/.chawan/config.toml" ] && [ -f /etc/czctl/chawan/config.toml ]; then
+    mkdir -p "$conf_dir" && cp /etc/czctl/chawan/config.toml "$conf_dir/config.toml"
+fi
+
+# A message in cz-term goes away with the terminal, so wait for a key first.
+fail() {
+    printf 'cz-browser: %s\n\nPress Enter to close.' "$1" >&2
+    read -r _ || true
+    exit 1
+}
+
+if [ "${1:-}" = "--settings" ]; then
+    # Chawan's own order: $CHA_DIR, then ~/.config/chawan, then ~/.chawan.
+    conf="$conf_dir/config.toml"
+    [ -f "$conf" ] || [ ! -f "$HOME/.chawan/config.toml" ] || conf="$HOME/.chawan/config.toml"
+    [ -z "${CHA_DIR:-}" ] || conf="$CHA_DIR/config.toml"
+    # VISUAL and EDITOR can carry options, so they are split on purpose.
+    # shellcheck disable=SC2086
+    exec ${VISUAL:-${EDITOR:-sensible-editor}} "$conf"
+fi
+
+command -v cha >/dev/null 2>&1 || fail "Chawan is not installed (sudo apt install chawan)."
+case "${1:-}" in
+    # The start-up script runs before the start page loads. The short wait puts
+    # the bookmarks in front, with the start page behind them for Back.
+    --bookmarks) set -- -V -o 'start.startup-script="setTimeout(() => cmd.openBookmarks(), 300)"' ;;
+    "") set -- -V ;;
+esac
+exec cha "$@"

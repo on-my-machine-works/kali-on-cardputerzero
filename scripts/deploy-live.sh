@@ -145,7 +145,7 @@ cp -a "$REPO_ROOT/cache/tools/tldr-pages-linux.tar.xz" "$TMP_BUNDLE/tldr-pages-l
 cp -a "$REPO_ROOT/overlays/rootfs" "$TMP_BUNDLE/rootfs-overlay"
 cp -a "$REPO_ROOT/overlays/defaults" "$TMP_BUNDLE/defaults-overlay"
 cp -a "$REPO_ROOT/overlays/etc/sudoers.d/czctl-helpers" "$TMP_BUNDLE/etc/sudoers.d/czctl-helpers"
-for s in cz-kali-menu cz-kali-pkgs cz-usb-gadget cz-flipper-gadget cz-badusb cz-ui-mode cz-hw-status cz-hdmi-hotplug cz-desktop-session cz-desktop-ctl cz-desktop-bar cz-desktop-deps cz-tiling-tutorial gen-kali-wallpaper.py cz-stealth cz-share cz-ota cz-cap-uart monstart monstop cz-ov cz-term80; do
+for s in cz-kali-menu cz-kali-pkgs cz-usb-gadget cz-flipper-gadget cz-badusb cz-ui-mode cz-hw-status cz-hdmi-hotplug cz-desktop-session cz-desktop-ctl cz-desktop-bar cz-desktop-deps cz-tiling-tutorial gen-kali-wallpaper.py cz-stealth cz-share cz-ota cz-cap-uart monstart monstop cz-ov cz-term80 cz-browser; do
     cp -a "$REPO_ROOT/scripts/$s" "$TMP_BUNDLE/usr/bin/$s"
     ln -sfn "../../bin/$s" "$TMP_BUNDLE/usr/local/bin/$s"
 done
@@ -247,7 +247,7 @@ if [[ "$SKIP_APT" -eq 0 ]]; then
     command -v mkfs.vfat >/dev/null 2>&1 || missing_pkgs+=(dosfstools)
     command -v fusermount3 >/dev/null 2>&1 || missing_pkgs+=(fuse3)
     command -v usbip >/dev/null 2>&1 || missing_pkgs+=(usbip)
-    for pkg in python3-requests python3-scapy kali-tweaks tealdeer gpsd-tools python3-gps python3-pil python3-gi gir1.2-gtk-3.0 swaybg foot fuzzel xwayland wayvnc grim wl-clipboard seatd netsurf-gtk earlyoom libzbar0t64; do
+    for pkg in python3-requests python3-scapy kali-tweaks tealdeer gpsd-tools python3-gps python3-pil python3-gi gir1.2-gtk-3.0 swaybg foot fuzzel xwayland wayvnc grim wl-clipboard seatd netsurf-gtk chawan earlyoom libzbar0t64; do
         dpkg -s "\$pkg" >/dev/null 2>&1 || missing_pkgs+=("\$pkg")
     done
     if dpkg -s chromium >/dev/null 2>&1 && ! dpkg -s chromium-headless-shell >/dev/null 2>&1; then
@@ -433,6 +433,9 @@ install -m 644 rootfs-overlay/etc/gtk-3.0/settings.ini /etc/gtk-3.0/settings.ini
 install -m 644 rootfs-overlay/etc/xdg/mimeapps.list /etc/xdg/mimeapps.list
 install -m 644 rootfs-overlay/etc/czctl/ov-config.yaml /etc/czctl/ov-config.yaml
 install -m 644 rootfs-overlay/etc/czctl/tealdeer/config.toml /etc/czctl/tealdeer/config.toml
+install -d -m 755 /etc/czctl/chawan /usr/share/czctl/browser
+install -m 644 rootfs-overlay/etc/czctl/chawan/config.toml /etc/czctl/chawan/config.toml
+install -m 644 rootfs-overlay/usr/share/czctl/browser/start.html /usr/share/czctl/browser/start.html
 install -m 644 rootfs-overlay/etc/czctl/shell-integration.sh /etc/czctl/shell-integration.sh
 if [[ -f tldr-pages-linux.tar.xz && ! -d /var/cache/tealdeer/tldr-pages/pages.en/linux ]]; then
     install -d -m 755 /var/cache/tealdeer
