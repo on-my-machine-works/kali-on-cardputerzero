@@ -63,18 +63,24 @@
   .link .dot { flex: none; width: 9px; height: 9px; border-radius: 50%; background: #26da84; }
   body.waiting .link .dot { background: #38bcff; }
   body.nosignal .link .dot { background: #f84e5c; }
+  /* Leave full screen: a key cap of the device's own style, beside its top right
+     corner. fit() keeps room for it on both sides, so the device stays centered. */
   #unfull {
     display: none; position: absolute; z-index: 5;
-    right: 0.2%; top: 0.3%; width: 4%; aspect-ratio: 1; min-width: 26px;
-    border-radius: 50%; border: 1px solid #22385c; cursor: pointer;
-    background: rgba(20, 34, 58, .85); color: #8098b9; font: 600 14px system-ui, sans-serif;
+    left: calc(100% + 10px); top: 8px; width: 44px; height: 44px; padding: 0;
+    align-items: center; justify-content: center; cursor: pointer;
+    border-radius: 13px; border: 1.75px solid #5687b6; color: #38bcff;
+    background: #0c1727; box-shadow: 0 0 0 2px #0a1422, 0 0 0 3px #233a55;
+    touch-action: manipulation;
   }
+  #unfull:hover { border-color: #38bcff; }
+  #unfull:active { background: #2c84f5; border-color: #8fd0ff; color: #fff; }
   body.full { overflow: hidden; touch-action: none; overscroll-behavior: none; background: #000; padding-top: 0; }
   body.full nav.tabs, body.full .hint { display: none; }
   body.full main { position: fixed; inset: 0; padding: 0; justify-content: center; }
   body.full #device { min-width: 0; flex: none; }
   body.full.turned #device { transform: rotate(90deg); }
-  body.full #unfull { display: block; }
+  body.full #unfull { display: flex; }
   .hint { color: #526888; font: 11px monospace; text-align: center; max-width: 96vw; }
   .hint b { color: #8098b9; font-weight: 600; }
 </style>
@@ -83,7 +89,7 @@
 
 <main>
   <div id="device">
-    <button type="button" id="unfull" title="Leave full screen">&#x2715;</button>
+    <button type="button" id="unfull" title="Leave full screen" aria-label="Leave full screen"><svg viewBox="0 0 16 16" width="20" height="20" aria-hidden="true"><path fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" d="M6 2v4H2M10 2v4h4M6 14v-4H2M10 14v-4h4"/></svg></button>
     <svg id="dev" xmlns="http://www.w3.org/2000/svg" viewBox="245 441 1109 718" role="img" aria-label="CardputerZero keyboard">
     <path fill="#101b2a" stroke="#2787fa" stroke-width="2.65" stroke-linejoin="round" stroke-linecap="round" d="M 274 447 L 1323 447 L 1348 472 L 1348 1115 Q 1348 1132 1336 1143 Q 1326 1153 1310 1153 L 281 1153 Q 270 1153 260 1143 Q 251 1134 251 1124 L 251 471 Z" /><path fill="none" stroke="#233a55" stroke-width="1.2" stroke-linejoin="round" stroke-linecap="round" d="M 276 453 L 1320 453 L 1341 475 L 1341 1114 Q 1341 1145 1308 1147 L 283 1147 Q 267 1146 259 1131 M 257 1120 L 257 474 L 274 457" />
     <g>
@@ -947,6 +953,8 @@ for (const g of document.querySelectorAll('#dev g.key, #dev g.ctl')) {
 // window and turns the device itself while the phone is held upright.
 const device = document.getElementById('device');
 const RATIO = 1109 / 718;
+// Room on each side of the device for the leave button: its 44 px and margins.
+const GUTTER = 64;
 function fit() {
   if (!document.body.classList.contains('full')) {
     device.style.width = '';
@@ -955,7 +963,9 @@ function fit() {
   const w = innerWidth, h = innerHeight;
   const turned = h > w;
   document.body.classList.toggle('turned', turned);
-  device.style.width = (turned ? Math.min(h, w * RATIO) : Math.min(w, h * RATIO)) + 'px';
+  // Turned, the device's width runs along the window's height.
+  const along = turned ? h : w, across = turned ? w : h;
+  device.style.width = Math.min(along - 2 * GUTTER, across * RATIO) + 'px';
 }
 // In the browser's full screen, Esc belongs to the browser: it leaves full
 // screen and the page never sees it. Chrome and Edge can hand all keys to the
