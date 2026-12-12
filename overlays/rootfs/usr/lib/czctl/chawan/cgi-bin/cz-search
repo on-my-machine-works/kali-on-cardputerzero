@@ -1,0 +1,88 @@
+#!/bin/sh
+# cz-search — a Chawan local CGI script for web searches with the engine chosen
+# in the Flipper UI: Web Browser > Search Engine.
+#
+#   cgi-bin:cz-search            the start page, with a search box for the engine
+#   cgi-bin:cz-search?q=WORDS    a search: the SEARCH soft key (Ctrl+K) and words
+#                                typed in the URL bar come here
+#
+# The start page's search box sends to the engine itself. Chawan asks "Open
+# pop-up?" when a typed-in form goes to a cgi-bin: address, so it does not.
+#
+# The choice is in ~/.config/czctl/search_engine: ddg (the default), bing, brave,
+# marginalia, or custom. For custom, put an address in ~/.config/czctl/search_url
+# with %s for the words, for example: https://searx.example/search?q=%s
+
+conf="${XDG_CONFIG_HOME:-$HOME/.config}/czctl"
+engine=$(head -n 1 "$conf/search_engine" 2>/dev/null)
+
+ddg='https://lite.duckduckgo.com/lite/?kp=-1&kd=-1&q=%s'
+case "$engine" in
+    bing) name=Bing url='https://www.bing.com/search?q=%s' ;;
+    brave) name=Brave url='https://search.brave.com/search?q=%s' ;;
+    marginalia) name=Marginalia url='https://old-search.marginalia.nu/search?query=%s' ;;
+    custom) name=Custom url=$(head -n 1 "$conf/search_url" 2>/dev/null | tr -d '\r') ;;
+    *) url=$ddg ;;
+esac
+case "$url" in
+    *%s*) ;;
+    *) url=$ddg name= ;;
+esac
+[ -n "$name" ] || name=DuckDuckGo
+
+case "&${QUERY_STRING:-}" in
+    *'&q='*)
+        # The words stay percent-encoded, as the URL bar sent them.
+        q=
+        rest="${QUERY_STRING}&"
+        while [ -n "$rest" ]; do
+            pair=${rest%%&*}
+            rest=${rest#*&}
+            case "$pair" in
+                q=*) q=${pair#q=} ;;
+            esac
+        done
+        # Control characters would break the header.
+        q=$(printf '%s' "$q" | tr -d '\000-\037\177')
+        printf 'Status: 302\r\nLocation: %s%s%s\r\n\r\n' "${url%%"%s"*}" "$q" "${url#*"%s"}"
+        exit 0
+        ;;
+esac
+
+# The start page. The search box becomes a form for the engine: the address
+# without its query is the action, the parameter with %s is the box, and the
+# other parameters go along as hidden fields. An address with %s outside its
+# query cannot be a form, so that box stays on cgi-bin:cz-search.
+html() {
+    printf '%s' "$1" | sed 's/&/\&amp;/g; s/"/\&quot;/g; s/</\&lt;/g; s/>/\&gt;/g'
+}
+action=cgi-bin:cz-search field=q hidden=
+case "$url" in
+    *'?'*)
+        query=${url#*\?}
+        case "&$query&" in
+            *'=%s&'*)
+                action=$(html "${url%%\?*}") field=
+                rest="$query&"
+                while [ -n "$rest" ]; do
+                    pair=${rest%%&*}
+                    rest=${rest#*&}
+                    case "$pair" in
+                        '') ;;
+                        *=%s) field=$(html "${pair%%=*}") ;;
+                        *) hidden="$hidden<input type=\"hidden\" name=\"$(html "${pair%%=*}")\" value=\"$(html "${pair#*=}")\">" ;;
+                    esac
+                done
+                ;;
+        esac
+        ;;
+esac
+# For sed: the values are HTML-escaped already; escape \, | and & as well.
+sedq() {
+    printf '%s' "$1" | sed 's/[\\|&]/\\&/g'
+}
+printf 'Content-Type: text/html; charset=utf-8\r\n\r\n'
+sed -e "s|<form action=\"cgi-bin:cz-search\" method=\"get\">|<form action=\"$(sedq "$action")\" method=\"get\">$(sedq "$hidden")|" \
+    -e "s|name=\"q\"|name=\"$(sedq "$field")\"|" \
+    -e "s|<p>Search:|<p>Search with $(sedq "$(html "$name")"):|" \
+    /usr/share/czctl/browser/start.html

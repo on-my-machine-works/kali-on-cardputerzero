@@ -795,7 +795,7 @@ for s in monstart monstop; do
     install -m 755 "$REPO_ROOT/scripts/$s" "$PAYLOAD/usr/bin/$s"
     ln -sfn "../../bin/$s" "$PAYLOAD/usr/local/bin/$s"
 done
-mkdir -p "$PAYLOAD/etc/chromium.d" "$PAYLOAD/etc/systemd/journald.conf.d" "$PAYLOAD/etc/systemd/system/fb_load.service.d" "$PAYLOAD/etc/profile.d" "$PAYLOAD/etc/czctl/tealdeer" "$PAYLOAD/etc/czctl/chawan" "$PAYLOAD/usr/share/czctl/browser" "$PAYLOAD/etc/gtk-3.0" "$PAYLOAD/etc/xdg" "$PAYLOAD/etc/modules-load.d" "$PAYLOAD/etc/initramfs-tools/conf.d" "$PAYLOAD/etc/initramfs-tools/hooks" "$PAYLOAD/usr/share/doc/ov"
+mkdir -p "$PAYLOAD/etc/chromium.d" "$PAYLOAD/etc/systemd/journald.conf.d" "$PAYLOAD/etc/systemd/system/fb_load.service.d" "$PAYLOAD/etc/profile.d" "$PAYLOAD/etc/czctl/tealdeer" "$PAYLOAD/etc/czctl/chawan" "$PAYLOAD/usr/share/czctl/browser" "$PAYLOAD/usr/lib/czctl/chawan/cgi-bin" "$PAYLOAD/etc/gtk-3.0" "$PAYLOAD/etc/xdg" "$PAYLOAD/etc/modules-load.d" "$PAYLOAD/etc/initramfs-tools/conf.d" "$PAYLOAD/etc/initramfs-tools/hooks" "$PAYLOAD/usr/share/doc/ov"
 install -m 644 "$REPO_ROOT/overlays/rootfs/etc/systemd/system/fb_load.service.d/kali-splash.conf" \
     "$PAYLOAD/etc/systemd/system/fb_load.service.d/kali-splash.conf"
 install -m 644 "$REPO_ROOT/overlays/rootfs/etc/modules-load.d/cardputerzero.conf" \
@@ -820,6 +820,8 @@ install -m 644 "$REPO_ROOT/overlays/rootfs/etc/czctl/chawan/config.toml" \
     "$PAYLOAD/etc/czctl/chawan/config.toml"
 install -m 644 "$REPO_ROOT/overlays/rootfs/usr/share/czctl/browser/start.html" \
     "$PAYLOAD/usr/share/czctl/browser/start.html"
+install -m 755 "$REPO_ROOT/overlays/rootfs/usr/lib/czctl/chawan/cgi-bin/cz-search" \
+    "$PAYLOAD/usr/lib/czctl/chawan/cgi-bin/cz-search"
 install -m 644 "$REPO_ROOT/overlays/rootfs/etc/czctl/shell-integration.sh" \
     "$PAYLOAD/etc/czctl/shell-integration.sh"
 install -m 644 "$REPO_ROOT/overlays/rootfs/etc/profile.d/cz-cli-qol.sh" \

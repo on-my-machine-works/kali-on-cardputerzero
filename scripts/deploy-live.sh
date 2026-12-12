@@ -433,9 +433,10 @@ install -m 644 rootfs-overlay/etc/gtk-3.0/settings.ini /etc/gtk-3.0/settings.ini
 install -m 644 rootfs-overlay/etc/xdg/mimeapps.list /etc/xdg/mimeapps.list
 install -m 644 rootfs-overlay/etc/czctl/ov-config.yaml /etc/czctl/ov-config.yaml
 install -m 644 rootfs-overlay/etc/czctl/tealdeer/config.toml /etc/czctl/tealdeer/config.toml
-install -d -m 755 /etc/czctl/chawan /usr/share/czctl/browser
+install -d -m 755 /etc/czctl/chawan /usr/share/czctl/browser /usr/lib/czctl/chawan/cgi-bin
 install -m 644 rootfs-overlay/etc/czctl/chawan/config.toml /etc/czctl/chawan/config.toml
 install -m 644 rootfs-overlay/usr/share/czctl/browser/start.html /usr/share/czctl/browser/start.html
+install -m 755 rootfs-overlay/usr/lib/czctl/chawan/cgi-bin/cz-search /usr/lib/czctl/chawan/cgi-bin/cz-search
 install -m 644 rootfs-overlay/etc/czctl/shell-integration.sh /etc/czctl/shell-integration.sh
 if [[ -f tldr-pages-linux.tar.xz && ! -d /var/cache/tealdeer/tldr-pages/pages.en/linux ]]; then
     install -d -m 755 /var/cache/tealdeer

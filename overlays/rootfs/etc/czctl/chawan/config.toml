@@ -11,8 +11,10 @@
 # start.
 
 [start]
-# The page that the browser opens first.
-visual-home = "file:///usr/share/czctl/browser/start.html"
+# The page that the browser opens first:
+# /usr/share/czctl/browser/start.html, with
+# a search box for your search engine.
+visual-home = "cgi-bin:cz-search"
 
 [buffer]
 # Show images in pages. Set to false to use
@@ -24,6 +26,39 @@ images = true
 # To turn it on, remove the "#" below.
 #scripting = true
 
+[external]
+# cz-search sends web searches to the
+# engine that you choose in the Flipper UI:
+# Web Browser > Search Engine.
+cgi-dir = [
+  "$CHA_DIR/cgi-bin",
+  "/usr/lib/czctl/chawan/cgi-bin",
+  "$CHA_LIBEXEC_DIR/cgi-bin",
+]
+
+# Words in the URL bar search the web. One
+# word with a dot, ":" or "/" in it opens as
+# an address. So does "localhost".
+[omnirule.cz-words]
+match = '^[^\s:/]*\s'
+substitute-url = '''(x) =>
+  "cgi-bin:cz-search?q=" +
+  encodeURIComponent(x.trim())'''
+
+[omnirule.cz-word]
+match = '^(?!localhost$)[^\s:/.]+$'
+substitute-url = '''(x) =>
+  "cgi-bin:cz-search?q=" +
+  encodeURIComponent(x)'''
+
+# Ctrl+K and the SEARCH soft key open the
+# URL bar with "search:". All text after it
+# is searched, also an address.
+[omnirule.cz-search]
+match = '^search:'
+substitute-url = '''(x) =>
+  "cgi-bin:cz-search?q=" +
+  encodeURIComponent(x.slice(7))'''
+
 [page]
-# Ctrl+K: search with DuckDuckGo Lite.
-'C-k' = '() => pager.load("ddg:")'
+'C-k' = '() => pager.load("search:")'

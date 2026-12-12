@@ -7,7 +7,8 @@
 #
 # On first use it copies /etc/czctl/chawan/config.toml to ~/.config/chawan/, so the
 # settings are the user's own file. While Chawan is in front, cz-term's soft keys
-# (^F4..^F7) are Back, URL, Links and Search.
+# (^F4..^F7) are Back, URL, Links and Search. Searches go through cz-search
+# (/usr/lib/czctl/chawan/cgi-bin), to the engine chosen in the Flipper UI.
 
 conf_dir="${XDG_CONFIG_HOME:-$HOME/.config}/chawan"
 if [ -z "${CHA_DIR:-}" ] && [ ! -f "$conf_dir/config.toml" ] \
