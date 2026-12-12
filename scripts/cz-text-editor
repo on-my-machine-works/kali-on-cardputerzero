@@ -1,0 +1,57 @@
+#!/bin/sh
+# cz-text-editor — install a text editor and make it the one that terminal
+# programs open. The Flipper UI runs it from Settings > Text Editor.
+#
+#   cz-text-editor install nano|neovim|micro|hx|vim
+#
+# The choice goes in ~/.selected_editor, as Debian's select-editor writes it.
+# sensible-editor reads it, and new shells take EDITOR and VISUAL from it
+# (/etc/profile.d/cz-editor.sh).
+
+# A message in cz-term goes away with the terminal, so wait for a key first.
+done_wait() {
+    printf '\nPress Enter to close.'
+    read -r _ || true
+    exit "$1"
+}
+
+case "${2:-}" in
+    nano) name=nano prog=/usr/bin/nano ;;
+    neovim) name=Neovim prog=/usr/bin/nvim ;;
+    micro) name=micro prog=/usr/bin/micro ;;
+    hx) name=Helix prog=/usr/bin/hx ;;
+    vim) name=vim prog=/usr/bin/vim ;;
+    *) name= ;;
+esac
+if [ "${1:-}" != install ] || [ -z "$name" ]; then
+    sed -n '2,6p' "$0" | sed 's/^# \{0,1\}//' >&2
+    exit 1
+fi
+pkg=$2
+
+if [ ! -x "$prog" ]; then
+    echo "Installing $name ($pkg)."
+    echo
+    # Old package lists name files that the mirror no longer has: update them
+    # once and try again.
+    if ! sudo DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends "$pkg"; then
+        echo
+        echo "Updating the package lists, then trying again."
+        sudo apt-get update && sudo DEBIAN_FRONTEND=noninteractive \
+            apt-get install -y --no-install-recommends "$pkg"
+    fi
+    if [ ! -x "$prog" ]; then
+        echo
+        echo "$name did not install. Make sure that the"
+        echo "CardputerZero has a network connection,"
+        echo "then try again."
+        done_wait 1
+    fi
+fi
+
+printf '# Set in the Flipper UI: Settings > Text Editor.\nSELECTED_EDITOR="%s"\n' "$prog" \
+    >"$HOME/.selected_editor" || done_wait 1
+echo
+echo "$name is your text editor now. New"
+echo "terminals use it."
+done_wait 0

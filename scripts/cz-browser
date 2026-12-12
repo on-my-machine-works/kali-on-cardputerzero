@@ -37,9 +37,14 @@ if [ "${1:-}" = "--settings" ]; then
     conf="$conf_dir/config.toml"
     [ -f "$conf" ] || [ ! -f "$HOME/.chawan/config.toml" ] || conf="$HOME/.chawan/config.toml"
     [ -z "${CHA_DIR:-}" ] || conf="$CHA_DIR/config.toml"
-    # VISUAL and EDITOR can carry options, so they are split on purpose.
+    # The editor from Settings > Text Editor (~/.selected_editor, which
+    # sensible-editor reads). With no choice yet, the system editor: sensible-editor
+    # would first ask the user to pick one. VISUAL and EDITOR can carry options,
+    # so they are split on purpose.
+    ed=editor
+    [ ! -r "$HOME/.selected_editor" ] || ed=sensible-editor
     # shellcheck disable=SC2086
-    exec ${VISUAL:-${EDITOR:-sensible-editor}} "$conf"
+    exec ${VISUAL:-${EDITOR:-$ed}} "$conf"
 fi
 
 command -v cha >/dev/null 2>&1 || fail "Chawan is not installed (sudo apt install chawan)."

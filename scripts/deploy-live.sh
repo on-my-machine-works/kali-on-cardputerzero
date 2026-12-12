@@ -145,7 +145,7 @@ cp -a "$REPO_ROOT/cache/tools/tldr-pages-linux.tar.xz" "$TMP_BUNDLE/tldr-pages-l
 cp -a "$REPO_ROOT/overlays/rootfs" "$TMP_BUNDLE/rootfs-overlay"
 cp -a "$REPO_ROOT/overlays/defaults" "$TMP_BUNDLE/defaults-overlay"
 cp -a "$REPO_ROOT/overlays/etc/sudoers.d/czctl-helpers" "$TMP_BUNDLE/etc/sudoers.d/czctl-helpers"
-for s in cz-kali-menu cz-kali-pkgs cz-usb-gadget cz-flipper-gadget cz-badusb cz-ui-mode cz-hw-status cz-hdmi-hotplug cz-desktop-session cz-desktop-ctl cz-desktop-bar cz-desktop-deps cz-tiling-tutorial gen-kali-wallpaper.py cz-stealth cz-share cz-ota cz-cap-uart monstart monstop cz-ov cz-term80 cz-browser; do
+for s in cz-kali-menu cz-kali-pkgs cz-usb-gadget cz-flipper-gadget cz-badusb cz-ui-mode cz-hw-status cz-hdmi-hotplug cz-desktop-session cz-desktop-ctl cz-desktop-bar cz-desktop-deps cz-tiling-tutorial gen-kali-wallpaper.py cz-stealth cz-share cz-ota cz-cap-uart monstart monstop cz-ov cz-term80 cz-browser cz-text-editor; do
     cp -a "$REPO_ROOT/scripts/$s" "$TMP_BUNDLE/usr/bin/$s"
     ln -sfn "../../bin/$s" "$TMP_BUNDLE/usr/local/bin/$s"
 done
@@ -444,6 +444,7 @@ if [[ -f tldr-pages-linux.tar.xz && ! -d /var/cache/tealdeer/tldr-pages/pages.en
     id kali >/dev/null 2>&1 && chown -R kali:kali /var/cache/tealdeer 2>/dev/null || true
 fi
 install -m 644 rootfs-overlay/etc/profile.d/cz-cli-qol.sh /etc/profile.d/cz-cli-qol.sh
+install -m 644 rootfs-overlay/etc/profile.d/cz-editor.sh /etc/profile.d/cz-editor.sh
 install -m 644 rootfs-overlay/usr/share/doc/ov/copyright /usr/share/doc/ov/copyright
 for _rc in /etc/zsh/zshrc /etc/bash.bashrc; do
     if [[ -f "\$_rc" ]] && ! grep -qF '/etc/czctl/shell-integration.sh' "\$_rc"; then

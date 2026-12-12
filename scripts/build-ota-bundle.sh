@@ -215,7 +215,7 @@ install -m 440 "$REPO_ROOT/overlays/etc/sudoers.d/czctl-helpers" "$PAYLOAD/etc/s
 for s in cz-kali-menu cz-kali-pkgs cz-usb-gadget cz-flipper-gadget cz-badusb \
          cz-ui-mode cz-hw-status cz-hdmi-hotplug cz-desktop-session cz-desktop-ctl \
          cz-desktop-bar cz-desktop-deps cz-tiling-tutorial gen-kali-wallpaper.py \
-         cz-stealth cz-share cz-ota cz-cap-uart cz-ov cz-term80 cz-keyboard-layout cz-browser; do
+         cz-stealth cz-share cz-ota cz-cap-uart cz-ov cz-term80 cz-keyboard-layout cz-browser cz-text-editor; do
     install -m 755 "$REPO_ROOT/scripts/$s" "$PAYLOAD/usr/bin/$s"
     ln -sfn "../../bin/$s" "$PAYLOAD/usr/local/bin/$s"
 done
@@ -826,6 +826,8 @@ install -m 644 "$REPO_ROOT/overlays/rootfs/etc/czctl/shell-integration.sh" \
     "$PAYLOAD/etc/czctl/shell-integration.sh"
 install -m 644 "$REPO_ROOT/overlays/rootfs/etc/profile.d/cz-cli-qol.sh" \
     "$PAYLOAD/etc/profile.d/cz-cli-qol.sh"
+install -m 644 "$REPO_ROOT/overlays/rootfs/etc/profile.d/cz-editor.sh" \
+    "$PAYLOAD/etc/profile.d/cz-editor.sh"
 install -m 644 "$REPO_ROOT/overlays/rootfs/usr/share/doc/ov/copyright" \
     "$PAYLOAD/usr/share/doc/ov/copyright"
 install -m 644 "$REPO_ROOT/overlays/rootfs/etc/udev/rules.d/70-cardputerzero-peripherals.rules" \
