@@ -121,6 +121,16 @@ Download `kali-cardputerzero-arm64.img.xz` from the [latest release](https://git
   </tr>
   <tr>
     <td width="50%" align="center">
+      <img src="docs/media/screen-profont-term.png" width="380" alt="cz-term Command Deck" /><br />
+      <sub><b><code>cz-term</code> Command Deck</b>: <code>OSC 133</code> marks let you jump between commands and their output</sub>
+    </td>
+    <td width="50%" align="center">
+      <img src="docs/media/screen-web-browser.png" width="380" alt="Chawan showing xkcd.com in cz-term" /><br />
+      <sub><b>Web Browser (Chawan)</b>: page layouts, colors, and pictures in the terminal, with JavaScript off (<a href="https://xkcd.com/">xkcd</a>)</sub>
+    </td>
+  </tr>
+  <tr>
+    <td width="50%" align="center">
       <img src="docs/media/screen-wifi-recon.png" width="380" alt="Wi-Fi Recon Hosted App" /><br />
       <sub><b>Wi-Fi Recon</b>: RSSI/channel/security scanner + one-key USB monitor mode</sub>
     </td>
@@ -141,12 +151,12 @@ Download `kali-cardputerzero-arm64.img.xz` from the [latest release](https://git
   </tr>
   <tr>
     <td width="50%" align="center">
-      <img src="docs/media/screen-ota-update.png" width="380" alt="Signed On-Device OTA Updater" /><br />
-      <sub><b>Update Kali CZ (<code>cz-ota</code>)</b>: Ed25519-signed GitHub Release updates + rollback</sub>
+      <img src="docs/media/screen-extra-packages.png" width="380" alt="Extra Packages Menu" /><br />
+      <sub><b>Extra Packages</b>: get the browser, man and <code>tldr</code> pages, Git, and build tools when you want them</sub>
     </td>
     <td width="50%" align="center">
-      <img src="docs/media/screen-profont-term.png" width="380" alt="ProFont Terminal and Kali QuickMenu" /><br />
-      <sub><b><code>cz-term</code> (ProFont)</b>: crisp bitmap terminal with live <code>Ctrl/Opt+F6</code> font zoom &amp; <code>OSC 133</code> command deck</sub>
+      <img src="docs/media/screen-ota-update.png" width="380" alt="Signed On-Device OTA Updater" /><br />
+      <sub><b>Update Kali CZ (<code>cz-ota</code>)</b>: Ed25519-signed GitHub Release updates + rollback</sub>
     </td>
   </tr>
 </table>

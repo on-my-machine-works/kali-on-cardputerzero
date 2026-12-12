@@ -50,6 +50,10 @@ In live typing mode, keys `4` through `8` always type digits `4` through `8`. `F
 
 [Chawan](https://chawan.net/) (`cha`) is a text web browser that uses these features. It shows page layouts, colors, and images in the terminal:
 
+<p align="center">
+  <img src="media/screen-web-browser.png" width="380" alt="Chawan showing xkcd.com in cz-term" />
+</p>
+
 - Install it: Go to `Menu -> Web Browser -> Install Browser`, or `Menu -> Settings -> Extra Packages -> Web Browser`. It needs a network connection, and the menu shows how much disk it takes.
 - Open it from the handheld shell: Go to `Menu -> Web Browser`, then select `Start Page`, `Bookmarks`, `Browser Help`, or `Browser Settings`.
 - Open it from a shell: Run `cz-browser` for the start page, or `cz-browser URL` for a page.
