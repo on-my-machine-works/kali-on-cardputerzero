@@ -169,6 +169,8 @@ struct App {
     colors_of: Option<Theme>,
     /// The size the PTY was last given: columns, rows and cell pixels.
     pty_dims: (usize, usize, (usize, usize)),
+    /// When the foreground program was last looked at.
+    fg_checked: f64,
     pty: Pty,
     ov: Option<Overlay>,
     inputs: Vec<InputDev>,
@@ -202,11 +204,37 @@ impl App {
         }
     }
 
+    /// Notices Chawan coming to the front or leaving it. Output is checked at
+    /// most every 250 ms, and always before a screen switch, so the size is
+    /// right from the program's first query.
+    fn sync_browser(&mut self, out: &[u8]) {
+        let switch = out.windows(7).any(|w| w == b"\x1b[?1049" || w == b"\x1b[?1047");
+        self.check_browser(switch);
+    }
+
+    /// Looks at the foreground program, at most every 250 ms unless `force`.
+    /// Chawan leaves the alternate screen before it exits, so while the browser
+    /// keys show, the main loop keeps asking until the shell is back.
+    fn check_browser(&mut self, force: bool) {
+        let now = sys::monotonic();
+        if !force && now - self.fg_checked < 0.25 {
+            return;
+        }
+        self.fg_checked = now;
+        let browser = self.pty.foreground().as_deref() == Some("cha");
+        if browser != self.deck.browser {
+            self.deck.browser = browser;
+            self.sync_live_geom();
+            self.dirty = true;
+        }
+    }
+
     /// Feeds the main PTY; returns false when it is closed.
     fn drain_main(&mut self) -> Option<bool> {
         let mut buf = Vec::new();
         let r = self.pty.read_all(&mut buf);
         if !buf.is_empty() {
+            self.sync_browser(&buf);
             self.sync_colors();
             self.term.feed(&buf);
             self.flush_replies();
@@ -218,7 +246,9 @@ impl App {
     /// new font with the same grid size still changes the pixel size, which
     /// programs that draw images need to hear about.
     fn sync_live_geom(&mut self) {
-        let (main_g, alt_g) = (self.prefs.live_geom(false), self.prefs.live_geom(true));
+        // Chawan keeps the user's bars, so its soft keys show.
+        let alt_full = !self.deck.browser;
+        let (main_g, alt_g) = (self.prefs.live_geom(false), self.prefs.live_geom(alt_full));
         self.term.screen_sizes = Some([(main_g.cols, main_g.rows), (alt_g.cols, alt_g.rows)]);
         let g = if self.term.in_alt { alt_g } else { main_g };
         self.term.cell = (g.cw, g.ch);
@@ -424,6 +454,29 @@ impl App {
                 None => RUNNING.store(false, Ordering::SeqCst),
             }
             return false;
+        }
+        // With Chawan in front, ^F4..^F7 are Back, URL bar, link hints and web
+        // search; ^F8 stays Help. The program is looked at again first, so a key
+        // never goes to the shell Chawan has just handed back to.
+        let browser_key: Option<&[u8]> = match code {
+            key::F4 => Some(b","),
+            key::F5 => Some(b"\x0c"),
+            key::F6 => Some(b"f"),
+            key::F7 => Some(b"\x0b"),
+            _ => None,
+        };
+        if let Some(k) = browser_key.filter(|_| {
+            mod_fn
+                && press
+                && self.deck.browser
+                && self.deck.mode == Mode::Live
+                && self.ov.is_none()
+        }) {
+            self.check_browser(true);
+            if self.deck.browser {
+                self.pty.write(k);
+                return true;
+            }
         }
         if mod_fn && press && matches!(code, key::F6 | key::F9 | key::F11 | key::F12) {
             self.prefs.font = match code {
@@ -748,6 +801,7 @@ fn run(args: Args, prefs: Prefs, sys_theme: Theme) -> i32 {
         term,
         colors_of: None,
         pty_dims: (g.cols, g.rows, (g.cw, g.ch)),
+        fg_checked: 0.0,
         prefs,
         deck: Deck { battery, charging, ..Deck::default() },
         sys_theme,
@@ -876,6 +930,9 @@ fn run(args: Args, prefs: Prefs, sys_theme: Theme) -> i32 {
                     None => break,
                 }
             }
+        }
+        if app.deck.browser {
+            app.check_browser(false);
         }
         if prc <= 0 {
             continue;

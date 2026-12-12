@@ -572,10 +572,16 @@ impl Canvas {
                 self.ui_str(vx, ry + 6, &v, vcol);
             }
         } else {
-            const TERM_KEYS: [&str; 12] = [
+            // While Chawan is in front, the soft keys drive it instead.
+            let soft_keys = if d.browser {
+                " ^F4..^F8 (Fn+4-8) Back/URL/Links/Search/?HLP"
+            } else {
+                " ^F4..^F8 (Fn+4-8) <CMD / ->OV / Font / DECK / ?HLP"
+            };
+            let term_keys: [&str; 12] = [
                 "LIVE MODE (tap sticky Fn, then Ctrl or Opt):",
                 " Fn+H / ^F1 / ^F8  Open/Close Help & Toggles",
-                " ^F4..^F8 (Fn+4-8) <CMD / ->OV / Font / DECK / ?HLP",
+                soft_keys,
                 " ^F2 / ^F3         Cycle Bars / Cycle Theme",
                 " ^F9 / ^F11 / ^F12 80x24 / Std PF12 / Lrg PF15",
                 " Fn+Q / W / E      1-tap DECK / <CMD / ->OV",
@@ -601,7 +607,7 @@ impl Canvas {
                 " q or Esc        Exit ov back to cz-term",
             ];
             let (lines, headers): (&[&str], &[usize]) =
-                if d.help_tab == 1 { (&TERM_KEYS, &[0, 7]) } else { (&OV_KEYS, &[0]) };
+                if d.help_tab == 1 { (&term_keys, &[0, 7]) } else { (&OV_KEYS, &[0]) };
             for (i, line) in lines.iter().enumerate() {
                 let col = if headers.contains(&i) { cp.accent } else { cp.text };
                 self.ui_str_clip(6, 17 + i as i32 * 11, line, 51, col);
@@ -623,7 +629,11 @@ impl Canvas {
         }
         self.fill_rect(0, 0, LCD_W as i32, LCD_H as i32, th.bg());
         let is_deck = d.mode == Mode::Deck && !t.in_alt;
-        let g = if is_deck { calc_geom(prefs.font, true, true) } else { prefs.live_geom(t.in_alt) };
+        let g = if is_deck {
+            calc_geom(prefs.font, true, true)
+        } else {
+            prefs.live_geom(t.in_alt && !d.browser)
+        };
         let total = t.total_vrows();
         let (ch, xpad) = (g.ch as i32, g.xpad as i32);
 
@@ -685,6 +695,8 @@ impl Canvas {
                     if d.unwrap { Some(3) } else { None },
                     false,
                 );
+            } else if d.browser {
+                self.softkey_bar(th, ["BACK", "URL", "LINKS", "SEARCH", "?HLP"], None, true);
             } else {
                 let deck_lbl = match t.latest_finished() {
                     Some(l) if l.exit_code == 0 => "DECK:OK".to_string(),

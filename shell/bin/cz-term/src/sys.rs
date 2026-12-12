@@ -390,6 +390,17 @@ impl Pty {
         let _ = f.write_all(data);
     }
 
+    /// The name of the PTY's foreground process group leader, such as `cha`.
+    pub fn foreground(&self) -> Option<String> {
+        // SAFETY: tcgetpgrp only reads the terminal's foreground group.
+        let pg = unsafe { libc::tcgetpgrp(self.master.as_raw_fd()) };
+        if pg <= 0 {
+            return None;
+        }
+        let comm = std::fs::read_to_string(format!("/proc/{pg}/comm")).ok()?;
+        Some(comm.trim_end().to_string())
+    }
+
     pub fn signal(&self, sig: libc::c_int, group: bool) {
         // SAFETY: kill only sends a signal.
         unsafe {
@@ -459,4 +470,35 @@ pub fn reap() -> Vec<libc::pid_t> {
 
 pub fn executable(p: &str) -> bool {
     CString::new(p).is_ok_and(|c| unsafe { libc::access(c.as_ptr(), libc::X_OK) == 0 })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_foreground_program_is_named() {
+        let c = |s: &str| CString::new(s).unwrap();
+        let spawn = Spawn {
+            programs: vec![(c("sleep"), vec![c("sleep"), c("5")])],
+            env: Vec::new(),
+            unset: Vec::new(),
+            chdir: None,
+            stdin_fd: None,
+        };
+        let pty = Pty::spawn(80, 24, (6, 12), &spawn).expect("forkpty");
+        // The child is the test binary until its exec lands.
+        let mut name = None;
+        for _ in 0..200 {
+            name = pty.foreground();
+            if name.as_deref() == Some("sleep") {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        pty.signal(libc::SIGKILL, false);
+        // SAFETY: waitpid on the child this test started.
+        unsafe { libc::waitpid(pty.pid, std::ptr::null_mut(), 0) };
+        assert_eq!(name.as_deref(), Some("sleep"));
+    }
 }
