@@ -1308,7 +1308,7 @@ CHROOT
     install -m 644 "$SCRIPT_DIR/shell/THIRD-PARTY-LICENSES.md" "$MNT_ROOT/usr/share/doc/czctl/THIRD-PARTY-LICENSES.md"
     install -m 644 "$SCRIPT_DIR/shell/third_party/flipctl-fonts/HaxrCorp4090-FlipCTL/LICENSE" \
         "$MNT_ROOT/usr/share/doc/czctl/LICENSE-HaxrCorp4090-CC-BY-SA-3.0.txt"
-    install -m 644 "$SCRIPT_DIR/src/fonts/LICENSE-ProFont.txt" "$MNT_ROOT/usr/share/doc/czctl/LICENSE-ProFont.txt"
+    install -m 644 "$SCRIPT_DIR/shell/bin/cz-term/fonts/LICENSE-ProFont.txt" "$MNT_ROOT/usr/share/doc/czctl/LICENSE-ProFont.txt"
     install -m 644 "$SCRIPT_DIR/overlays/rootfs/usr/share/doc/czctl/copyright" \
         "$MNT_ROOT/usr/share/doc/czctl/copyright"
 
