@@ -219,7 +219,13 @@ pub enum Act {
     Sharing,
     CapUart,
     SearchEngine,
-    FbApp { prog: &'static str, args: &'static [&'static str], check_bin: Option<&'static str> },
+    /// A row of the Text Editor menu: select the editor, or offer to install it.
+    Editor(usize),
+    FbApp {
+        prog: &'static str,
+        args: &'static [&'static str],
+        check_bin: Option<&'static str>,
+    },
     Nothing,
 }
 
@@ -281,6 +287,8 @@ pub enum Stat {
     CapUart,
     Ethernet,
     SearchEngine,
+    TextEditor,
+    Editor(usize),
     Modem,
     DebugMode,
 }
@@ -391,6 +399,19 @@ pub static BROWSER: Menu = Menu {
     ],
 };
 
+/// The editors that terminal programs can open. Their order is `text_editor::EDITORS`.
+#[rustfmt::skip]
+pub static EDITORS: Menu = Menu {
+    title: "Text Editor",
+    rows: &[
+        Row { label: "vim", icon: 16, frames: 1, stat: Stat::Editor(0), act: Act::Editor(0) },
+        Row { label: "nano", icon: 16, frames: 1, stat: Stat::Editor(1), act: Act::Editor(1) },
+        Row { label: "Neovim", icon: 16, frames: 1, stat: Stat::Editor(2), act: Act::Editor(2) },
+        Row { label: "micro", icon: 16, frames: 1, stat: Stat::Editor(3), act: Act::Editor(3) },
+        Row { label: "Helix", icon: 16, frames: 1, stat: Stat::Editor(4), act: Act::Editor(4) },
+    ],
+};
+
 pub fn is_card_menu(menu: &'static Menu) -> bool {
     std::ptr::eq(menu, &KALI)
         || std::ptr::eq(menu, &DESKTOP)
@@ -413,6 +434,7 @@ pub static SETTINGS: Menu = Menu {
         Row { label: "UI Theme", icon: 22, frames: 1, stat: Stat::Theme, act: Act::Theme },
         Row { label: "App Scaling", icon: 22, frames: 1, stat: Stat::AppScale, act: Act::AppScale },
         Row { label: "Ext. Kbd Layout", icon: 15, frames: 1, stat: Stat::KbdLayout, act: Act::KbdLayout },
+        Row { label: "Text Editor", icon: 16, frames: 1, stat: Stat::TextEditor, act: Act::Sub(&EDITORS) },
         Row { label: "Update Kali CZ", icon: 2, frames: 1, stat: Stat::None, act: Act::Detail(Detail::Update) },
         Row { label: "App Manager", icon: 4, frames: 10, stat: Stat::None, act: Act::Manager },
         Row { label: "System info", icon: 10, frames: 1, stat: Stat::None, act: Act::Detail(Detail::System) },
@@ -492,6 +514,8 @@ pub fn row_status(stat: &Stat, net: &flipper_ui::net::Net) -> String {
         Stat::Sharing => cz::share_status(),
         Stat::CapUart => cz::cap_uart_status(),
         Stat::SearchEngine => super::search_engine::status(),
+        Stat::TextEditor => super::text_editor::status(),
+        Stat::Editor(i) => super::text_editor::row_status(*i),
         Stat::Modem => String::new(),
     }
 }
@@ -531,6 +555,8 @@ pub fn menu_buttons(menu: &'static Menu, selected: i32) -> [&'static str; 5] {
             | Act::WebKvm
             | Act::Sharing
             | Act::SearchEngine => "Cycle",
+            Act::Editor(i) if super::text_editor::installed(i) => "Select",
+            Act::Editor(_) => "Install",
             Act::DesktopLaunch(_) => "Launch",
             Act::LockScreen => "Lock",
             Act::Reboot => "Reboot",

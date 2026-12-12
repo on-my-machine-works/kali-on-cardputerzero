@@ -23,6 +23,8 @@ pub mod net_share;
 pub mod search_engine;
 #[cfg(feature = "slint")]
 pub mod soft_keys;
+#[cfg(feature = "slint")]
+pub mod text_editor;
 #[cfg(feature = "wayland")]
 pub mod vkb;
 #[cfg(feature = "slint")]

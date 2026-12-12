@@ -3683,6 +3683,7 @@ fn png(
             "hardware" | "hw" => &demo::HARDWARE,
             "network" => &demo::NETWORK,
             "browser" => &demo::BROWSER,
+            "editors" => &demo::EDITORS,
             "settings" => &demo::SETTINGS,
             "idle" => {
                 screen.set_screen(Screen::Idle);
@@ -4287,6 +4288,8 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
         /// Move the M.2 modem to the other SIM card and restart it.
         SimSwitch,
         ClearAirplane,
+        /// Install `text_editor::EDITORS[i]` in a terminal, which then selects it.
+        InstallEditor(usize),
     }
     let mut dialog: Option<Dialog> = None;
     // A dialog that only reports, and when it closes by itself: the lines it was
@@ -8246,6 +8249,37 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
                         drop_pending = true;
                         cz.backlight.touch(Instant::now());
                         window.request_redraw();
+                    } else if let (Some(4), DialogAct::InstallEditor(i)) = (slot, &d.act) {
+                        // cz-text-editor shows apt at work, selects the editor
+                        // when it is in, and waits for Enter.
+                        let (prog, args) = cz::text_editor::installer(*i);
+                        let res = run_fb_app(
+                            cz::text_editor::EDITORS[*i].name,
+                            prog,
+                            &args,
+                            None,
+                            &screen,
+                            &window,
+                            &mut frame,
+                            &mut sink,
+                            &mut input,
+                            &mut cz.uinput,
+                            #[cfg(feature = "remote")]
+                            &mut web,
+                        );
+                        if let Err(why) = res {
+                            dialog = Some(Dialog {
+                                lines: vec!["Text Editor".into(), why],
+                                left: "Back",
+                                right: "",
+                                act: DialogAct::None,
+                            });
+                        }
+                        was_app_panel = true;
+                        drop_pending = true;
+                        cz.backlight.wake(Instant::now());
+                        menu_again!();
+                        window.request_redraw();
                     } else if slot == Some(4) && d.act == DialogAct::ClearAirplane {
                         net.set_airplane(false);
                         flipper_ui::mm::reset_all_after(flipper_ui::mm::RADIO_SETTLE);
@@ -9122,6 +9156,28 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
                             // would land on whichever row is selected on arrival.
                             press.cancel();
                             eprintln!("screen         wi-fi");
+                        }
+                        demo::Act::Editor(i) => {
+                            let ed = &cz::text_editor::EDITORS[*i];
+                            if cz::text_editor::installed(*i) {
+                                if cz::text_editor::select(*i) {
+                                    eprintln!("action         text editor {}", ed.name);
+                                }
+                                demo::apply_menu(&screen, stack.last().unwrap().0, &net_now);
+                            } else {
+                                // Name what is being agreed to: its size, and that
+                                // it comes over the network.
+                                dialog = Some(Dialog {
+                                    lines: vec![
+                                        format!("Install {}?", ed.name),
+                                        format!("It takes about {} MB, and", ed.mb),
+                                        "it needs a network connection.".into(),
+                                    ],
+                                    left: "Cancel",
+                                    right: "Install",
+                                    act: DialogAct::InstallEditor(*i),
+                                });
+                            }
                         }
                         demo::Act::Reboot => {
                             eprintln!("action         reboot");
