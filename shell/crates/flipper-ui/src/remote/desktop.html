@@ -148,7 +148,7 @@ async function connect() {
 }
 
 // ── Fit window ───────────────────────────────────────────────────────────────
-// Off by default: the desktop keeps its size from Kali Desktop -> Resolution.
+// Off by default: the desktop keeps its size from Kali Desktop -> Display Mode.
 // The browser keeps the choice.
 let fit = localStorage.getItem('cz-desktop-fit') === '1';
 fitBtn.setAttribute('aria-pressed', String(fit));

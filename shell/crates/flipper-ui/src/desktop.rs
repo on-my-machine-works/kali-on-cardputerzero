@@ -693,7 +693,7 @@ pub fn step_resolution(forward: bool) -> bool {
 }
 
 /// Give the headless desktop (VNC and the Web KVM Desktop tab) the size from
-/// Kali Desktop -> Resolution again, after a browser resized it to its window.
+/// Kali Desktop -> Display Mode again, after a browser resized it to its window.
 /// Auto means the size in the sway config.
 pub fn reset_headless_size() -> bool {
     let mode = match RESOLUTIONS[snapshot().res_idx % RESOLUTIONS.len()].1 {
