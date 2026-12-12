@@ -7859,6 +7859,7 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
                     | demo::Act::DesktopRes
                     | demo::Act::WebKvm
                     | demo::Act::Sharing
+                    | demo::Act::SearchEngine
             );
 
             match (on_menu_now, event.key) {
@@ -7981,6 +7982,7 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
                             flipper_ui::leds::cz::step_share(right);
                             true
                         }
+                        demo::Act::SearchEngine => cz::search_engine::step(right),
                         _ => false,
                     };
                     if moved {
@@ -8054,6 +8056,7 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
                             flipper_ui::leds::cz::step_share(true);
                             true
                         }
+                        demo::Act::SearchEngine => cz::search_engine::step(true),
                         _ => false,
                     };
                     if moved {
@@ -9241,6 +9244,7 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
                         | demo::Act::Stealth
                         | demo::Act::WebKvm
                         | demo::Act::Sharing
+                        | demo::Act::SearchEngine
                         | demo::Act::CapUart => {}
                     }
                 }

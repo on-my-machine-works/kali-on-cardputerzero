@@ -71,12 +71,14 @@ pub fn rows(menu: &'static Menu) -> Vec<&'static Row> {
             Act::FbApp { check_bin: Some(p), .. } if Path::new("/usr/share/APPLaunch").exists() => {
                 Path::new(p).exists()
             }
+            Act::SearchEngine if Path::new("/usr/share/APPLaunch").exists() => {
+                Path::new("/usr/bin/cha").exists()
+            }
             // A submenu made only of programs this machine lacks would open empty.
             Act::Sub(sub)
-                if sub
-                    .rows
-                    .iter()
-                    .all(|r| matches!(r.act, Act::FbApp { check_bin: Some(_), .. })) =>
+                if sub.rows.iter().all(|r| {
+                    matches!(r.act, Act::FbApp { check_bin: Some(_), .. } | Act::SearchEngine)
+                }) =>
             {
                 !rows(sub).is_empty()
             }
@@ -216,6 +218,7 @@ pub enum Act {
     WebKvm,
     Sharing,
     CapUart,
+    SearchEngine,
     FbApp { prog: &'static str, args: &'static [&'static str], check_bin: Option<&'static str> },
     Nothing,
 }
@@ -277,6 +280,7 @@ pub enum Stat {
     Sharing,
     CapUart,
     Ethernet,
+    SearchEngine,
     Modem,
     DebugMode,
 }
@@ -381,6 +385,7 @@ pub static BROWSER: Menu = Menu {
     rows: &[
         Row { label: "Start Page", icon: 23, frames: 1, stat: Stat::None, act: Act::FbApp { prog: "/usr/bin/cz-flipper-term", args: &["--hud", "/usr/bin/cz-browser"], check_bin: Some("/usr/bin/cha") } },
         Row { label: "Bookmarks", icon: 14, frames: 1, stat: Stat::None, act: Act::FbApp { prog: "/usr/bin/cz-flipper-term", args: &["--hud", "/usr/bin/cz-browser", "--bookmarks"], check_bin: Some("/usr/bin/cha") } },
+        Row { label: "Search Engine", icon: 24, frames: 1, stat: Stat::SearchEngine, act: Act::SearchEngine },
         Row { label: "Browser Help", icon: 10, frames: 1, stat: Stat::None, act: Act::FbApp { prog: "/usr/bin/cz-flipper-term", args: &["--hud", "/usr/bin/cz-browser", "about:chawan"], check_bin: Some("/usr/bin/cha") } },
         Row { label: "Browser Settings", icon: 22, frames: 1, stat: Stat::None, act: Act::FbApp { prog: "/usr/bin/cz-flipper-term", args: &["/usr/bin/cz-browser", "--settings"], check_bin: Some("/usr/bin/cha") } },
     ],
@@ -486,6 +491,7 @@ pub fn row_status(stat: &Stat, net: &flipper_ui::net::Net) -> String {
         Stat::WebKvm => cz::web_kvm_status(),
         Stat::Sharing => cz::share_status(),
         Stat::CapUart => cz::cap_uart_status(),
+        Stat::SearchEngine => super::search_engine::status(),
         Stat::Modem => String::new(),
     }
 }
@@ -523,7 +529,8 @@ pub fn menu_buttons(menu: &'static Menu, selected: i32) -> [&'static str; 5] {
             | Act::DesktopLayout
             | Act::DesktopRes
             | Act::WebKvm
-            | Act::Sharing => "Cycle",
+            | Act::Sharing
+            | Act::SearchEngine => "Cycle",
             Act::DesktopLaunch(_) => "Launch",
             Act::LockScreen => "Lock",
             Act::Reboot => "Reboot",
