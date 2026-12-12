@@ -13,6 +13,7 @@ In live typing mode, keys `4` through `8` always type digits `4` through `8`. `F
 - Change the bar layout: Press `Ctrl + F2` or `Opt + F2` to cycle `Bottom HUD`, `Top+Bottom`, and `Fullscreen`.
 - Change the color theme: Press `Ctrl + F3` or `Opt + F3` to cycle themes.
 - Pause and review history: Press `Fn + Q`, `Ctrl + F7`, or `Opt + F7` to enter `DECK` mode.
+- Switch to another app: Press `Opt + Tab`. The terminal goes behind the App Switcher, and the programs in it keep running. Select its card to come back to it. `Tab` alone stays with the shell for completion.
 
 `DECK` mode is a pause mode for command history. In `DECK` mode, keys `4` through `8` work with one tap:
 

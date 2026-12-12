@@ -49,7 +49,7 @@ If you want a more graphical general-purpose system, where you seldom need a ter
 
 Every part of the system fits the handheld screen, thumb keyboard, and hardware ports:
 
-- The `czctl` `320x170` shell maps keys `4` through `8` to on-screen buttons, shows a loading spinner during app handoff, and includes a `Tab` app switcher.
+- The `czctl` `320x170` shell maps keys `4` through `8` to on-screen buttons, shows a loading spinner during app handoff, and includes a `Tab` app switcher (`Opt+Tab` in the terminal and the browser).
 - The [ProFont](https://tobiasjung.name/profont/) terminal (`cz-term`) switches between four font sizes, tracks command history with `OSC 133`, and includes the [`ov`](https://github.com/noborus/ov) pager. `Settings -> Extra Packages` installs more tools when you want them, such as [`tldr`](https://github.com/tealdeer-rs/tealdeer) pages, `man`, and `git`.
 - `cz-term` shows pictures (kitty graphics and sixel) and Chinese, Japanese, and Korean text. `Menu -> Web Browser` installs and opens [Chawan](https://chawan.net/), a text web browser that shows page layouts and images, with `BACK`, `URL`, `LINKS`, and `SEARCH` keys on the bottom bar.
 - Built-in menus control Wi-Fi (with QR scan and share), Bluetooth, infrared, audio, the 8 MP camera, 5V Grove/EXT rails, and 14-pin Caps.
