@@ -44,6 +44,20 @@ extern "C" fn on_child(_: libc::c_int) {
     CHILD_EXITED.store(true, Ordering::SeqCst);
 }
 
+/// czctl's app switcher hides the terminal with `SIGUSR1` and brings it back with
+/// `SIGUSR2`. Hidden, it keeps reading the programs' output, so they run on, but it
+/// neither draws nor takes keys: the screen and the keypad are czctl's.
+static HIDE: AtomicBool = AtomicBool::new(false);
+static SHOW: AtomicBool = AtomicBool::new(false);
+
+extern "C" fn on_hide(_: libc::c_int) {
+    HIDE.store(true, Ordering::SeqCst);
+}
+
+extern "C" fn on_show(_: libc::c_int) {
+    SHOW.store(true, Ordering::SeqCst);
+}
+
 /// The version number in XTVERSION replies.
 pub const VERSION_NUM: &str = "3.1";
 const VERSION: &str = "cz-term 3.1 (CardputerZero OSC 133 + DECK + ov, Rust)";
@@ -180,6 +194,8 @@ struct App {
     esc_down_at: Option<f64>,
     /// A key that woke the backlight is not typed until it is released.
     wake_swallow: Option<u16>,
+    /// Behind czctl's switcher (`SIGUSR1`): nothing is drawn and keys are dropped.
+    hidden: bool,
     dirty: bool,
 }
 
@@ -269,6 +285,19 @@ impl App {
                 ov.pty.resize(ov.term.cols, ov.term.rows, ov.term.cell);
             }
         }
+    }
+
+    /// Back from czctl's switcher: what was typed there was czctl's, the modifiers
+    /// may have changed, and the screen holds czctl's last frame.
+    fn show_again(&mut self) {
+        self.hidden = false;
+        for d in &mut self.inputs {
+            d.read_keys();
+        }
+        (self.mods.shift, self.mods.ctrl, self.mods.alt) = input::sync_modifiers(&self.inputs);
+        self.esc_down_at = None;
+        self.wake_swallow = None;
+        self.dirty = true;
     }
 
     fn close_overlay(&mut self) {
@@ -442,6 +471,12 @@ impl App {
         }
         let press = ev.value == 1;
         let mod_fn = self.mods.ctrl || self.mods.alt;
+
+        // Opt+Tab is czctl's: it opens the app switcher, which hides this terminal.
+        // Programs do not get it, so `Tab` alone stays theirs.
+        if code == key::TAB && self.mods.alt && !self.mods.ctrl {
+            return true;
+        }
 
         // Fn+U / Fn+I: czctl steps the backlight for these at all times, so they are
         // only kept from the program here (stepping too moved it two steps a press).
@@ -747,6 +782,8 @@ fn main() {
         libc::signal(libc::SIGINT, on_stop as *const () as libc::sighandler_t);
         libc::signal(libc::SIGTERM, on_stop as *const () as libc::sighandler_t);
         libc::signal(libc::SIGCHLD, on_child as *const () as libc::sighandler_t);
+        libc::signal(libc::SIGUSR1, on_hide as *const () as libc::sighandler_t);
+        libc::signal(libc::SIGUSR2, on_show as *const () as libc::sighandler_t);
     }
     let args = match parse_args(std::env::args_os().skip(1).collect()) {
         Ok(a) => a,
@@ -813,6 +850,7 @@ fn run(args: Args, prefs: Prefs, sys_theme: Theme) -> i32 {
         mods: Mods { shift, ctrl, alt },
         esc_down_at: None,
         wake_swallow: None,
+        hidden: false,
         dirty: true,
     };
     // Gives the grid its alternate-screen size before the first output.
@@ -871,6 +909,13 @@ fn run(args: Args, prefs: Prefs, sys_theme: Theme) -> i32 {
                 break;
             }
         }
+        if HIDE.swap(false, Ordering::SeqCst) {
+            app.hidden = true;
+            app.esc_down_at = None;
+        }
+        if SHOW.swap(false, Ordering::SeqCst) {
+            app.show_again();
+        }
         let now = sys::monotonic();
         if now - last_theme_check >= 1.5 {
             last_theme_check = now;
@@ -892,7 +937,7 @@ fn run(args: Args, prefs: Prefs, sys_theme: Theme) -> i32 {
             }
         }
 
-        if app.dirty {
+        if app.dirty && !app.hidden {
             let th = app.theme();
             if app.deck.mode == Mode::Help {
                 canvas.help_modal(&app.prefs, &app.deck, th);
@@ -999,7 +1044,11 @@ fn run(args: Args, prefs: Prefs, sys_theme: Theme) -> i32 {
             if fds[in_base + di].revents & libc::POLLIN == 0 {
                 continue;
             }
-            for ev in app.inputs[di].read_keys() {
+            let keys = app.inputs[di].read_keys();
+            if app.hidden {
+                continue;
+            }
+            for ev in keys {
                 if !app.handle_key(di, ev, &mut ext_on_desktop) {
                     break;
                 }
