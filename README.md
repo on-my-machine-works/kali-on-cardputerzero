@@ -56,9 +56,9 @@ Every part of the system fits the handheld screen, thumb keyboard, and hardware 
 - One USB-C cable runs private Ethernet (`10.55.0.1`) alongside BadUSB keystrokes (`cz-badusb`), [MTP](https://github.com/Viveris/uMTP-Responder) files, `.iso` images, or FAT32 drives.
 - `Net Sharing` turns the device into a pocket travel router: it shares Ethernet as a WPA2 Wi-Fi hotspot, or shares Wi-Fi with a wired device on the Ethernet port.
 - `Stealth mode` randomizes your MAC address, hides your hostname, and drops incoming Wi-Fi, Ethernet, and modem traffic while keeping your tools and USB-C link active.
-- The `:8899` browser Web KVM stays off by default. When you enable it, a 6-digit PIN protects the live screen stream and remote keyboard.
+- The `:8899` browser Web KVM stays off by default. When you enable it, a PIN protects the live screen, the remote keyboard, and the Kali desktop in a browser tab.
 - `Menu -> Apps` groups Kali, M5, and [Flipper App Store](https://github.com/flipperdevices/flipctl-apps) apps by category, and `Settings -> App Manager` installs or removes packages from both stores.
-- No desktop runs in handheld mode. When you plug in HDMI or enable `:5900` VNC, the Kali tiling desktop starts and takes CardputerZero keyboard and mouse input.
+- No desktop runs in handheld mode. When you plug in HDMI, enable `:5900` VNC, or open the Web KVM `Desktop` page, the Kali tiling desktop starts and takes CardputerZero keyboard and mouse input.
 - When you flip the physical power switch off, the kernel blanks the LCD, flushes writes, and remounts `/` and `/boot/firmware` read-only before cutoff.
 
 ## Boot Time, Memory, Disk, and Battery Life
@@ -146,7 +146,7 @@ Download `kali-cardputerzero-arm64.img.xz` from the [latest release](https://git
     </td>
     <td width="50%" align="center">
       <img src="docs/media/screen-network-security.png" width="380" alt="Stealth Mode and PIN-Protected Web KVM" /><br />
-      <sub><b>Network Security</b>: one-toggle Stealth Mode + 6-digit PIN Web KVM (<code>:8899</code>)</sub>
+      <sub><b>Network Security</b>: one-toggle Stealth Mode + PIN-protected Web KVM (<code>:8899</code>)</sub>
     </td>
   </tr>
   <tr>
@@ -183,11 +183,12 @@ Board support combines [Raspberry Pi Linux](https://github.com/raspberrypi/linux
 | [Install and First Boot](docs/install.md) | Dual-Boot or Full Replace from Stock OS, flashing from a PC, default access |
 | [Controls, Menus and App Stores](docs/controls.md) | Physical keymap, built-in menus, M5 Launcher, `App Manager` for M5 and Flipper apps |
 | [`cz-term` and `ov`](docs/terminal.md) | Scrollback, `OSC 133` command marks, `DECK` mode, the `ov` pager, `tldr`, pictures, the Chawan web browser |
-| [Stealth Mode and Web KVM](docs/security.md) | Lock down incoming access, PIN-protected `:8899` Web KVM |
+| [Web KVM in a Browser](docs/web-kvm.md) | The device, the Kali desktop, and the App Deck from a browser on a computer or phone |
+| [Stealth Mode and Web KVM](docs/security.md) | Lock down incoming access, choose and protect the Web KVM PIN |
 | [OTA Updates](docs/updates.md) | Ed25519-signed `cz-ota` updates, offline install, rollback |
 | [USB-C OTG, BadUSB and Wireless](docs/usb-and-wireless.md) | `usb0` Ethernet, BadUSB, MTP, bootable ISOs, monitor mode, Kali metapackages |
 | [Hotspot and Network Sharing](docs/sharing.md) | Ethernet to a Wi-Fi hotspot, or Wi-Fi to a wired device on `lan0` |
-| [Kali Desktop over HDMI or VNC](docs/desktop.md) | On-demand Sway desktop driven from the CardputerZero keyboard |
+| [Kali Desktop over HDMI or VNC](docs/desktop.md) | On-demand Sway desktop over HDMI, VNC, or a browser tab |
 | [Hardware Support](docs/hardware.md) | Every subsystem with its chip, driver, and tools, plus port notes |
 | [Flipper Zero Unleashed](docs/flipper-zero-unleashed.md) | The experimental Flipper Zero emulator and its hardware bridges |
 | [Build, Deploy and Test](docs/building.md) | Build the image, deploy live, run the checks, repository layout |

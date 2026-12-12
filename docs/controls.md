@@ -61,4 +61,4 @@ To install new apps or remove ones you no longer want, open **`Menu -> Settings 
 - **Check size, run, or uninstall an app (`[8] View` or `Enter`)**:
   1. On the **`Installed`** list in `App Manager`, highlight an app and press **`Enter`** (or **`8`** / **`View`**) to see its type, location, and disk space used.
   2. Press **`7`** (**`Run`**) to launch it, or **`8`** (**`Uninstall`**) to remove any M5 Store `.deb` app or Flipper app you installed. Preinstalled system apps do not show `Uninstall`, so you cannot remove core image tools by mistake.
-  3. *(Optional)* When Web KVM (`:8899`) is turned on, you can also open `http://10.55.0.1:8899/apps` in your browser to view, launch, install, or uninstall apps from a computer.
+  3. *(Optional)* When Web KVM (`:8899`) is turned on, you can also open the [App Deck](web-kvm.md#app-deck) at `http://10.55.0.1:8899/apps` in your browser to view, run, install, or uninstall apps from a computer.

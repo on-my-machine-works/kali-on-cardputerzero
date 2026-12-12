@@ -2,7 +2,7 @@
 
 [Kali Cyberdeck Edition](../README.md) / [Docs](README.md) / Kali Desktop over HDMI or VNC
 
-No desktop runs in handheld mode, which saves battery and RAM for pocket tools. When you connect an HDMI monitor, the Kali tiling desktop starts automatically. When you unplug the monitor, the desktop stops. You can also run the desktop without a monitor over VNC:
+No desktop runs in handheld mode, which saves battery and RAM for pocket tools. When you connect an HDMI monitor, the Kali tiling desktop starts automatically. When you unplug the monitor, the desktop stops. You can also run the desktop without a monitor over VNC, or in a browser tab:
 
 <table>
   <tr>
@@ -33,4 +33,5 @@ No desktop runs in handheld mode, which saves battery and RAM for pocket tools. 
 - **Connect over VNC (`:5900`)**:
   - **Over USB cable (`USB`)**: flip the **left-side USB switch** up to **`SLAVE`**, plug a USB data cable into **`USB-C2` on the right side**, set **`Menu -> Kali Desktop -> Remote VNC (:5900)`** to **`< USB >`** (confirm turning on USB Gadget if prompted), and connect your VNC viewer to **`10.55.0.1:5900`** (`kali` / `kali`).
   - **Over Wi-Fi / Ethernet (`LAN`)**: set **`Remote VNC (:5900)`** to **`< LAN >`** and connect to **`<device-ip>:5900`** (`kali` / `kali`).
+- **Open the desktop in a browser**: turn on the [Web KVM](web-kvm.md) and open its **`Desktop`** page. The page starts the desktop and logs in for you, with no VNC viewer to install. It works also when `Remote VNC (:5900)` is `Off`. On a phone, the device asks to be the keyboard and mouse. [Web KVM in a Browser](web-kvm.md#desktop) tells more.
 - **Built-in Tiling Guide**: press **`Fn + H`** (`[HELP]`) or click **`[? Guide]`** in the top bar anytime for a quick interactive guide and shortcut cheat-sheet.
