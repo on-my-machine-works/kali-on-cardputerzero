@@ -35,3 +35,23 @@ In live typing mode, keys `4` through `8` always type digits `4` through `8`. `F
 - Look up examples for a tool: Run `tldr nmap`, `tldr ip`, or `tldr tcpdump`.
 - Open a long page in `ov`: Press `Fn + E` in `cz-term`, or run `tldr --pager nmap`.
 - Refresh the offline cache: If the device is online, run `tldr --update`.
+
+## Pictures, Wide Characters, and the Web Browser
+
+`cz-term` shows more than plain text:
+
+- Text styles: bold, dim, italic, underline (single, double, curly, and dotted), strikethrough, overline, and 256 or 24-bit colors.
+- Wide characters: Chinese, Japanese, Korean, and other characters that ProFont does not have come from Noto Sans CJK and DejaVu. The `LANG` setting picks the Chinese, Japanese, or Korean glyph style.
+- Pictures: programs can show images with the kitty graphics protocol or with sixel. Pictures move with the text when it scrolls.
+- Queries: `cz-term` tells programs its size in cells and pixels, its colors, and its version, so programs can size their images to fit.
+
+[Chawan](https://chawan.net/) (`cha`) is a preinstalled text web browser that uses these features. It shows page layouts, colors, and images in the terminal:
+
+- Open it from the handheld shell: Go to `Menu -> Web Browser`, then select `Start Page`, `Bookmarks`, `Browser Help`, or `Browser Settings`.
+- Open it from a shell: Run `cz-browser` for the start page, or `cz-browser URL` for a page.
+- While Chawan runs, the bottom bar changes to browser keys. Tap `Fn`, hold `Ctrl` or `Opt`, and press `4` (`BACK`), `5` (`URL`), `6` (`LINKS`), or `7` (`SEARCH`). Key `8` still opens `?HLP`. The `Web Browser` menu opens Chawan with this bar. In a terminal that has no bar, press `Ctrl + F2` to show it.
+- `LINKS` puts a letter on each link. Type the letters of a link to go to it.
+- `SEARCH` searches with DuckDuckGo Lite. You can also press `Ctrl + K`.
+- Move with the arrow keys or `h`, `j`, `k`, `l`. Press `Enter` to follow a link, `,` and `.` to go back and forward, and `q` to quit. `about:chawan` lists all keys.
+
+On first use, `cz-browser` copies `/etc/czctl/chawan/config.toml` to `~/.config/chawan/config.toml`. Edit that copy to change the browser. For example, set `images = false` to save data and memory. JavaScript is off, as in Chawan's default settings. `man cha-config` lists all options.
