@@ -85,7 +85,7 @@ CAMERA_APP_DEB="$REPO_ROOT/cache/apps/active/$WANT_CAM_DEB"
 DESKTOP_OTA_CACHE="$REPO_ROOT/cache/desktop-ota"
 mkdir -p "$DESKTOP_OTA_CACHE"
 need_desktop_debs=0
-for dpkg_name in seatd swaybg grim wl-clipboard earlyoom libzbar0t64 tealdeer; do
+for dpkg_name in seatd swaybg grim wl-clipboard earlyoom libzbar0t64; do
     compgen -G "$DESKTOP_OTA_CACHE/${dpkg_name}_*.deb" >/dev/null || need_desktop_debs=1
 done
 if (( need_desktop_debs )); then
@@ -98,7 +98,7 @@ import sys
 import urllib.request
 
 out_dir = sys.argv[1]
-want = {"seatd", "swaybg", "grim", "wl-clipboard", "earlyoom", "libzbar0t64", "tealdeer"}
+want = {"seatd", "swaybg", "grim", "wl-clipboard", "earlyoom", "libzbar0t64"}
 mirror = "https://http.kali.org/kali"
 idx_url = f"{mirror}/dists/kali-rolling/main/binary-arm64/Packages.gz"
 
@@ -220,10 +220,6 @@ for s in cz-kali-menu cz-kali-pkgs cz-usb-gadget cz-flipper-gadget cz-badusb \
     ln -sfn "../../bin/$s" "$PAYLOAD/usr/local/bin/$s"
 done
 install -m 755 "$REPO_ROOT/scripts/gpspipe" "$PAYLOAD/usr/local/bin/gpspipe"
-
-mkdir -p "$REPO_ROOT/cache/tools" "$PAYLOAD/var/cache/tealdeer"
-python3 "$REPO_ROOT/scripts/fetch-tldr-cache.py" "$REPO_ROOT/cache/tools/tldr-pages-linux.tar.xz"
-tar -C "$PAYLOAD/var/cache/tealdeer" -xJf "$REPO_ROOT/cache/tools/tldr-pages-linux.tar.xz"
 
 for ddeb in "$DESKTOP_OTA_CACHE/"*.deb; do
     [[ -f "$ddeb" ]] && install -m 644 "$ddeb" "$PAYLOAD/usr/share/czctl/ota-tools/desktop-debs/$(basename "$ddeb")"
@@ -634,9 +630,6 @@ if [[ -d /usr/share/czctl/ota-tools/desktop-debs ]]; then
         DEBIAN_FRONTEND=noninteractive dpkg -i --force-confold "${need_offline_debs[@]}" >/dev/null 2>&1 || true
     fi
 fi
-if [[ -d /var/cache/tealdeer ]] && id kali >/dev/null 2>&1; then
-    chown -R kali:kali /var/cache/tealdeer 2>/dev/null || true
-fi
 
 # Retire LightDM + display-manager symlink + legacy LXDE/Xorg configs so LightDM never steals HDMI on boot
 systemctl stop lightdm.service 2>/dev/null || true
@@ -812,10 +805,10 @@ install -m 644 "$REPO_ROOT/overlays/rootfs/etc/xdg/mimeapps.list" \
     "$PAYLOAD/etc/xdg/mimeapps.list"
 install -m 644 "$REPO_ROOT/overlays/rootfs/etc/czctl/ov-config.yaml" \
     "$PAYLOAD/etc/czctl/ov-config.yaml"
+# Chawan and tealdeer are extra packages, from Settings > Extra Packages: their
+# settings, start page and search helper come here for when they are installed.
 install -m 644 "$REPO_ROOT/overlays/rootfs/etc/czctl/tealdeer/config.toml" \
     "$PAYLOAD/etc/czctl/tealdeer/config.toml"
-# Chawan comes with the image (OTA cannot add packages); its settings and start
-# page come here too, for when it is installed.
 install -m 644 "$REPO_ROOT/overlays/rootfs/etc/czctl/chawan/config.toml" \
     "$PAYLOAD/etc/czctl/chawan/config.toml"
 install -m 644 "$REPO_ROOT/overlays/rootfs/usr/share/czctl/browser/start.html" \

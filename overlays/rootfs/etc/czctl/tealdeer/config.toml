@@ -42,6 +42,9 @@ command = 3
 [updates]
 auto_update = false
 auto_update_interval_hours = 720
+# English pages only. With LANG=en_US, tealdeer also asks for an en_US archive,
+# which tldr-pages does not publish.
+download_languages = ["en"]
 
 [directories]
 cache_dir = "/var/cache/tealdeer"

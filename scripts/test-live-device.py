@@ -305,7 +305,6 @@ def stage_binaries() -> None:
         ("/usr/bin/cz-term", "--help"),
         ("/usr/bin/cz-qr-scan", "--help"),
         ("/usr/bin/ov", "--version"),
-        ("/usr/bin/tldr", "--version"),
     ):
         if not os.path.isfile(path):
             fail(st, f"Missing binary: {path}")
@@ -318,14 +317,6 @@ def stage_binaries() -> None:
             f"{os.path.basename(path)} {flag} ran cleanly on Cortex-A53 (rc={r.returncode})",
             f"{path} {flag} crashed with rc={r.returncode}: {r.stderr.strip()}",
         )
-
-    tldr_offline = sh("TEALDEER_CONFIG_DIR=/etc/czctl/tealdeer /usr/bin/tldr --no-auto-update nmap")
-    check(
-        st,
-        tldr_offline.returncode == 0 and "nmap" in tldr_offline.stdout,
-        "tealdeer (tldr) pre-seeded offline cheatsheet cache verified (tldr nmap)",
-        f"tldr offline lookup failed (rc={tldr_offline.returncode}): {tldr_offline.stderr.strip()}",
-    )
 
     ldd_out = sh("ldd /usr/bin/cz-qr-scan").stdout
     check(

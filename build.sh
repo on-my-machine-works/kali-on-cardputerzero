@@ -786,8 +786,6 @@ eatmydata apt-get install -y --no-install-recommends \
     wl-clipboard \
     seatd \
     netsurf-gtk \
-    chawan \
-    man-db \
     earlyoom \
     polkitd \
     libdw1t64 \
@@ -807,7 +805,6 @@ eatmydata apt-get install -y --no-install-recommends \
     gpsd-tools \
     python3-gps \
     kali-tweaks \
-    tealdeer \
     python3-requests \
     python3-scapy \
     aircrack-ng \
@@ -1459,12 +1456,6 @@ stage_configs() {
            "$MNT_ROOT/etc/modules-load.d/rtw88xxau.conf"
     install_rootfs_overlay "$SCRIPT_DIR/overlays/rootfs" "$MNT_ROOT"
 
-    # Pre-seed offline Linux & common tldr cheatsheets for tealdeer (/var/cache/tealdeer)
-    mkdir -p "$CACHE_DIR/tools" "$MNT_ROOT/var/cache/tealdeer"
-    python3 "$SCRIPT_DIR/scripts/fetch-tldr-cache.py" "$CACHE_DIR/tools/tldr-pages-linux.tar.xz"
-    tar -C "$MNT_ROOT/var/cache/tealdeer" -xJf "$CACHE_DIR/tools/tldr-pages-linux.tar.xz"
-    chown -R 1000:1000 "$MNT_ROOT/var/cache/tealdeer"
-
     install -d "$MNT_ROOT/etc/wireplumber/wireplumber.conf.d"
     install -m 644 "$CACHE_DIR/pigen/50-cardputerzero-default-volume.conf" \
         "$MNT_ROOT/etc/wireplumber/wireplumber.conf.d/50-cardputerzero-default-volume.conf"
@@ -1833,7 +1824,7 @@ CHROOT
     done
     vcheck "[[ -x '$MNT_ROOT/usr/bin/ov' ]] && { '$objdump_bin' -d '$MNT_ROOT/usr/bin/ov' 2>/dev/null || true; } | grep -qE '[[:space:]]ldaxr[[:space:]]'" "Missing /usr/bin/ov or ARMv8.0 ldaxr fallback in ov"
     vcheck "[[ -f '$MNT_ROOT/etc/czctl/ov-config.yaml' && -f '$MNT_ROOT/etc/czctl/tealdeer/config.toml' && -f '$MNT_ROOT/etc/czctl/shell-integration.sh' && -f '$MNT_ROOT/etc/profile.d/cz-cli-qol.sh' && -f '$MNT_ROOT/etc/profile.d/cz-editor.sh' ]]" "Missing Cardputer ov/tealdeer config, OSC 133 shell integration, or the editor choice"
-    vcheck "[[ -x '$MNT_ROOT/usr/bin/cha' && -f '$MNT_ROOT/etc/czctl/chawan/config.toml' && -f '$MNT_ROOT/usr/share/czctl/browser/start.html' && -x '$MNT_ROOT/usr/lib/czctl/chawan/cgi-bin/cz-search' && -x '$MNT_ROOT/usr/bin/man' ]]" "Missing Chawan (cha), its Cardputer config, start page or search helper, or man"
+    vcheck "[[ -f '$MNT_ROOT/etc/czctl/chawan/config.toml' && -f '$MNT_ROOT/usr/share/czctl/browser/start.html' && -x '$MNT_ROOT/usr/lib/czctl/chawan/cgi-bin/cz-search' && -x '$MNT_ROOT/usr/bin/cz-pkg' ]]" "Missing the Chawan config, start page or search helper, or cz-pkg (Settings > Extra Packages)"
     vcheck "[[ -L '$MNT_ROOT/usr/bin/flipctl' && -L '$MNT_ROOT/usr/bin/cz-flipper-term' && -L '$MNT_ROOT/usr/share/flipctl' ]]" "Missing compatibility symlinks for czctl/cz-term"
     for fap in Network/lan-scan.fap.sh Network/net-matrix.fap.sh Network/pkt-sniff.fap.sh \
                Network/lookglass.fap.sh Network/jack.fap.sh Network/netmap.fap.sh Network/pktlens.fap.sh \
@@ -1853,7 +1844,7 @@ CHROOT
     vcheck "[[ -f '$MNT_ROOT/etc/sysctl.d/50-cz-network.conf' ]] && getcap '$MNT_ROOT/usr/bin/ping' | grep -q 'cap_net_raw' && getcap '$MNT_ROOT/usr/bin/dumpcap' | grep -q 'cap_net_raw'" "Missing 50-cz-network.conf ping_group_range or cap_net_raw on ping/dumpcap"
     vcheck "grep -qx 'uinput' '$MNT_ROOT/etc/modules-load.d/cardputerzero.conf' && grep -q 'KERNEL==\"uinput\"' '$MNT_ROOT/etc/udev/rules.d/70-cardputerzero-peripherals.rules'" "Missing uinput autoload or udev rule"
     vcheck "dpkg_installed sway && dpkg_installed foot && dpkg_installed fuzzel && dpkg_installed xwayland && dpkg_installed wayvnc && dpkg_installed seatd && dpkg_installed earlyoom && dpkg_installed umtp-responder && dpkg_installed usbip && dpkg_installed fuse3 && dpkg_installed iperf3 && dpkg_installed zstd" "Missing sway/foot/fuzzel/xwayland/wayvnc/seatd/earlyoom/umtp-responder/usbip/fuse3/iperf3/zstd"
-    vcheck "dpkg_installed python3-requests && dpkg_installed kali-tweaks && dpkg_installed tealdeer && [[ -d '$MNT_ROOT/var/cache/tealdeer/tldr-pages/pages.en/linux' ]]" "Missing python3-requests, kali-tweaks, tealdeer, or offline tldr cache"
+    vcheck "dpkg_installed python3-requests && dpkg_installed kali-tweaks" "Missing python3-requests or kali-tweaks"
     vcheck "dpkg_installed ca-certificates && dpkg_installed apt-transport-https && [[ -x '$MNT_ROOT/usr/lib/apt/methods/https' && -s '$MNT_ROOT/etc/ssl/certs/ca-certificates.crt' ]]" "Missing APT HTTPS transport or CA certificates bundle"
     vcheck "grep -qxF 'deb https://http.kali.org/kali kali-rolling main contrib non-free non-free-firmware' '$MNT_ROOT/etc/apt/sources.list' && ! grep -qE '^[[:space:]]*deb(-src)?[[:space:]]+http://' '$MNT_ROOT/etc/apt/sources.list' '$MNT_ROOT/etc/apt/sources.list.d/'* 2>/dev/null" "Unencrypted http:// APT mirror entry found"
     vcheck "[[ -f '$MNT_ROOT/etc/sudoers.d/czctl-helpers' ]]" "Missing /etc/sudoers.d/czctl-helpers allowlist"
