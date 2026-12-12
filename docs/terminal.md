@@ -49,6 +49,7 @@ In live typing mode, keys `4` through `8` always type digits `4` through `8`. `F
 
 - Open it from the handheld shell: Go to `Menu -> Web Browser`, then select `Start Page`, `Bookmarks`, `Browser Help`, or `Browser Settings`.
 - Open it from a shell: Run `cz-browser` for the start page, or `cz-browser URL` for a page.
+- The start page has a search box and your bookmarks. To add the open page to your bookmarks, press `Opt + A`. To see them all, press `Opt + B`. The bookmarks are in `~/.local/share/chawan/bookmark.md`.
 - While Chawan runs, the bottom bar changes to browser keys. Tap `Fn`, hold `Ctrl` or `Opt`, and press `4` (`BACK`), `5` (`URL`), `6` (`LINKS`), or `7` (`SEARCH`). Key `8` still opens `?HLP`. The `Web Browser` menu opens Chawan with this bar. In a terminal that has no bar, press `Ctrl + F2` to show it.
 - `LINKS` puts a letter on each link. Type the letters of a link to go to it.
 - `SEARCH` opens the URL bar with `search:`. Type words after it to search the web. You can also press `Ctrl + K`.
