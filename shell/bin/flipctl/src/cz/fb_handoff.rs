@@ -83,13 +83,46 @@ pub fn run_fb_app(
     input: &mut Option<flipper_ui::evdev::EvdevSource>,
     uinput: &mut Option<flipper_ui::uinput::UinputInjector>,
     #[cfg(feature = "remote")] web: &mut Option<flipper_ui::remote::RemoteView>,
-) -> Result<(), String> {
-    use std::io::{Read, Seek, SeekFrom, Write};
-    use std::os::fd::AsRawFd;
+) -> Result<Ran, String> {
     use std::os::unix::process::CommandExt;
     use std::path::Path;
     use std::process::{Command, Stdio};
-    use std::time::{Duration, Instant};
+
+    // A terminal hidden behind the switcher comes back as it was, rather than a
+    // second one starting beside it.
+    if let Some(child) = take_hidden(label) {
+        eprintln!("fb-app         {label} back from the switcher");
+        if let Some(s) = sink.as_mut() {
+            if let Err(e) = s.detach() {
+                eprintln!("fb-app         DRM detach warning: {e}");
+            }
+        }
+        if let Some(inp) = input.as_mut() {
+            inp.clear_queues();
+            inp.take_alt_tab();
+        }
+        if let Some(ui) = uinput.as_mut() {
+            ui.release_all();
+        }
+        // SAFETY: a signal to our own child. Only to cz-term itself: its shell is in
+        // a session of its own, and SIGUSR2 would end it.
+        unsafe { libc::kill(child.id() as i32, libc::SIGUSR2) };
+        return watch(
+            label,
+            child,
+            true,
+            false,
+            None,
+            screen,
+            window,
+            frame,
+            sink,
+            input,
+            uinput,
+            #[cfg(feature = "remote")]
+            web,
+        );
+    }
 
     if !Path::new(prog).exists() {
         return Err(format!("{prog} is not installed"));
@@ -107,8 +140,6 @@ pub fn run_fb_app(
     // visual feedback (<10ms) and `KmsSink::detach()` seeds that loading frame
     // seamlessly into `/dev/fb_lcd` and `fbdev`'s GEM DMA buffer.
     let mut loading_bytes: Option<Vec<u8>> = None;
-    let spin_started = Instant::now();
-    let mut last_spin_step: i32 = 0;
     screen.set_app_spin(0);
     screen.set_app_starting(true);
     window.request_redraw();
@@ -143,6 +174,7 @@ pub fn run_fb_app(
     }
     if let Some(inp) = input.as_mut() {
         inp.clear_queues();
+        inp.take_alt_tab();
     }
     if let Some(ui) = uinput.as_mut() {
         ui.release_all();
@@ -186,7 +218,7 @@ pub fn run_fb_app(
         cmd.current_dir(home);
     }
 
-    let mut child = match cmd.spawn() {
+    let child = match cmd.spawn() {
         Ok(c) => c,
         Err(e) => {
             clear_loading_overlay(screen, window);
@@ -196,6 +228,128 @@ pub fn run_fb_app(
             return Err(format!("could not spawn {label}: {e}"));
         }
     };
+    let is_term = prog.ends_with("cz-term") || prog.ends_with("cz-flipper-term");
+    let m5_ui =
+        prog.ends_with("M5CardputerZero-APPLaunch") || prog.ends_with("M5CardputerZero-AppStore");
+    watch(
+        label,
+        child,
+        is_term,
+        m5_ui,
+        loading_bytes,
+        screen,
+        window,
+        frame,
+        sink,
+        input,
+        uinput,
+        #[cfg(feature = "remote")]
+        web,
+    )
+}
+
+/// How an app left the panel.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Ran {
+    Exited,
+    /// A terminal hidden behind the switcher with `Opt+Tab`: still running, and kept
+    /// in the hidden list until it is picked again or killed.
+    Hidden,
+}
+
+/// A terminal behind the switcher, with its last frame for its card.
+struct Hidden {
+    label: String,
+    child: std::process::Child,
+}
+
+thread_local! {
+    static HIDDEN: std::cell::RefCell<Vec<Hidden>> = const { std::cell::RefCell::new(Vec::new()) };
+    /// The terminal that was just hidden and its last frame: the switcher opens on it.
+    static ASKED: std::cell::RefCell<Option<(String, Vec<u8>)>> = const { std::cell::RefCell::new(None) };
+}
+
+fn take_hidden(label: &str) -> Option<std::process::Child> {
+    HIDDEN.with(|h| {
+        let mut h = h.borrow_mut();
+        let at = h.iter().position(|e| e.label == label)?;
+        Some(h.remove(at).child)
+    })
+}
+
+/// Whether `label` is a terminal behind the switcher.
+pub fn is_hidden(label: &str) -> bool {
+    HIDDEN.with(|h| h.borrow().iter().any(|e| e.label == label))
+}
+
+/// The terminal that was just hidden, for the switcher to open on: its name and
+/// its last frame (RGB565, the panel's size).
+pub fn take_switch_ask() -> Option<(String, Vec<u8>)> {
+    ASKED.with(|a| a.borrow_mut().take())
+}
+
+/// Whether a terminal was just hidden and the switcher has yet to open on it, so the
+/// loop does not sleep first.
+pub fn switch_asked() -> bool {
+    ASKED.with(|a| a.borrow().is_some())
+}
+
+/// Stops a hidden terminal and the programs in it. False when `label` is not one.
+pub fn kill_hidden(label: &str) -> bool {
+    let Some(mut child) = take_hidden(label) else { return false };
+    flipper_ui::app::stop_group(child.id());
+    let _ = child.kill();
+    let _ = child.wait();
+    eprintln!("fb-app         {label} killed from the switcher");
+    true
+}
+
+/// The hidden terminals that have exited on their own since the last look.
+pub fn reap_hidden() -> Vec<String> {
+    HIDDEN.with(|h| {
+        let mut gone = Vec::new();
+        h.borrow_mut().retain_mut(|e| match e.child.try_wait() {
+            Ok(None) => true,
+            _ => {
+                gone.push(e.label.clone());
+                false
+            }
+        });
+        gone
+    })
+}
+
+/// Runs the panel for `child` until it exits, or until a terminal is hidden.
+#[allow(clippy::too_many_arguments)]
+fn watch(
+    label: &str,
+    mut child: std::process::Child,
+    is_term: bool,
+    m5_ui: bool,
+    mut loading_bytes: Option<Vec<u8>>,
+    screen: &flipper_ui::ui::Root,
+    window: &std::rc::Rc<slint::platform::software_renderer::MinimalSoftwareWindow>,
+    frame: &mut Vec<flipper_ui::pixel::Gray8>,
+    sink: &mut Option<PanelOut>,
+    input: &mut Option<flipper_ui::evdev::EvdevSource>,
+    uinput: &mut Option<flipper_ui::uinput::UinputInjector>,
+    #[cfg(feature = "remote")] web: &mut Option<flipper_ui::remote::RemoteView>,
+) -> Result<Ran, String> {
+    use std::io::{Read, Seek, SeekFrom, Write};
+    use std::os::fd::AsRawFd;
+    use std::process::Command;
+    use std::time::{Duration, Instant};
+
+    let spin_started = Instant::now();
+    let mut last_spin_step: i32 = 0;
+    let clear_loading_overlay =
+        |screen: &flipper_ui::ui::Root,
+         window: &std::rc::Rc<slint::platform::software_renderer::MinimalSoftwareWindow>| {
+            screen.set_app_starting(false);
+            screen.set_app_spin(0);
+            window.request_redraw();
+            slint::platform::update_timers_and_animations();
+        };
 
     let mut spin_probe_buf =
         vec![0u8; usize::from(flipper_ui::PANEL_W) * usize::from(flipper_ui::PANEL_H) * 2];
@@ -208,8 +362,11 @@ pub fn run_fb_app(
 
     #[cfg(feature = "remote")]
     let mut remote_esc_since: Option<Instant> = None;
+    #[cfg(feature = "remote")]
+    let mut remote_alt = false;
+    // Opt+Tab in a terminal: hide it and open the switcher.
+    let mut hide = false;
 
-    let is_term = prog.ends_with("cz-term") || prog.ends_with("cz-flipper-term");
     loop {
         match child.try_wait() {
             Ok(Some(_)) => break,
@@ -276,6 +433,7 @@ pub fn run_fb_app(
                 break;
             }
         } else if let Some(inp) = input.as_mut() {
+            hide |= inp.take_alt_tab();
             inp.clear_queues();
         }
 
@@ -293,6 +451,14 @@ pub fn run_fb_app(
             while let Some(raw) = view.poll_raw() {
                 if raw.evdev == flipper_ui::key::code::KEY_ESC {
                     remote_esc_since = raw.down.then(Instant::now);
+                }
+                // KEY_LEFTALT and KEY_RIGHTALT.
+                if matches!(raw.evdev, 56 | 100) {
+                    remote_alt = raw.down;
+                }
+                if is_term && remote_alt && raw.down && raw.evdev == flipper_ui::key::code::KEY_TAB
+                {
+                    hide = true;
                 }
                 if let Some(ui) = uinput.as_mut() {
                     ui.send_code(raw.evdev, raw.down);
@@ -318,14 +484,45 @@ pub fn run_fb_app(
             }
         }
 
+        if hide {
+            break;
+        }
         std::thread::sleep(Duration::from_millis(25));
     }
 
     #[cfg(feature = "remote")]
     drop(fb_file);
     clear_loading_overlay(screen, window);
+    if hide {
+        // SAFETY: a signal to our own child, cz-term itself and not its group.
+        unsafe { libc::kill(child.id() as i32, libc::SIGUSR1) };
+        // It looks at its signals at least every 40 ms. Its last frame is taken once
+        // it has stopped drawing, and the panel is taken back after that.
+        std::thread::sleep(Duration::from_millis(80));
+        let mut last =
+            vec![0u8; usize::from(flipper_ui::PANEL_W) * usize::from(flipper_ui::PANEL_H) * 2];
+        let got =
+            std::fs::File::open("/dev/fb_lcd").and_then(|mut f| f.read_exact(&mut last)).is_ok();
+        if let Some(ui) = uinput.as_mut() {
+            ui.release_all();
+        }
+        if let Some(inp) = input.as_mut() {
+            inp.clear_queues();
+        }
+        if let Some(s) = sink.as_mut() {
+            if let Err(e) = s.attach() {
+                eprintln!("fb-app         DRM attach warning: {e}");
+            }
+        }
+        HIDDEN.with(|h| h.borrow_mut().push(Hidden { label: label.to_string(), child }));
+        ASKED.with(|a| {
+            *a.borrow_mut() = Some((label.to_string(), if got { last } else { Vec::new() }))
+        });
+        eprintln!("fb-app         {label} hidden behind the switcher");
+        return Ok(Ran::Hidden);
+    }
     flipper_ui::app::stop_group(child.id());
-    if prog.ends_with("M5CardputerZero-APPLaunch") || prog.ends_with("M5CardputerZero-AppStore") {
+    if m5_ui {
         let ui_mode = flipper_ui::xdg::cz_bin_str("cz-ui-mode");
         let _ = Command::new("sudo").args(["-n", &ui_mode, "sanitize"]).status();
     }
@@ -342,7 +539,7 @@ pub fn run_fb_app(
         }
     }
     eprintln!("fb-app         {label} exited, flipctl reclaimed LCD");
-    Ok(())
+    Ok(Ran::Exited)
 }
 
 /// The terminal a `Terminal=true` app runs in.

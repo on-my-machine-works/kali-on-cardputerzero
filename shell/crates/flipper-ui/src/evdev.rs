@@ -27,6 +27,7 @@ const SYM_MAX: usize = 256; // not-a-panel-dimension
 
 const KEY_ESC: u16 = 1;
 const KEY_BACKSPACE: u16 = 14;
+const KEY_TAB: u16 = 15;
 const KEY_LEFTSHIFT: u16 = 42;
 const KEY_RIGHTSHIFT: u16 = 54;
 const KEY_LEFTCTRL: u16 = 29;
@@ -93,6 +94,8 @@ pub struct EvdevSource {
     held_codes: Vec<u16>,
     swallowed_codes: Vec<u16>,
     had_key_press: bool,
+    /// `Opt+Tab` was pressed: the switcher's key in a terminal, which keeps `Tab`.
+    alt_tab: bool,
     input_dir_mtime: Option<std::time::SystemTime>,
     last_hotplug_check: Instant,
     buf: [u8; EVENT_SIZE * 32],
@@ -213,6 +216,7 @@ impl EvdevSource {
             held_codes: Vec::new(),
             swallowed_codes: Vec::new(),
             had_key_press: false,
+            alt_tab: false,
             input_dir_mtime,
             last_hotplug_check: Instant::now(),
             buf: [0; EVENT_SIZE * 32],
@@ -489,6 +493,10 @@ impl EvdevSource {
             _ => {}
         }
 
+        if code == KEY_TAB && value == 1 && self.alt {
+            self.alt_tab = true;
+        }
+
         // Track physical character & editing keys (including auto-repeat value == 2).
         if (value == 1 || value == 2) && !self.alt {
             if self.ctrl {
@@ -542,7 +550,9 @@ impl EvdevSource {
         };
 
         if let Some(key) = mapped {
-            if value != 0 && (self.ctrl || self.alt) {
+            // Opt+Tab is the switcher's key everywhere, so it opens it here too.
+            let opt_tab = key == FlipperKey::AppSwitch && self.alt && !self.ctrl;
+            if value != 0 && (self.ctrl || self.alt) && !opt_tab {
                 return;
             }
             let is_nav = matches!(
@@ -684,6 +694,9 @@ impl EvdevSource {
             Some(map) => map.modifiers().0 != 0,
             None => self.ext.shift || self.ext.ctrl || self.ext.alt,
         };
+        if code == KEY_TAB && value == 1 && alt {
+            self.alt_tab = true;
+        }
         let nav = external_nav(code);
         let is_arrow = matches!(
             nav,
@@ -888,6 +901,13 @@ impl EvdevSource {
             self.swallow_wake_and_clear();
         }
         true
+    }
+
+    /// Whether `Opt+Tab` was pressed since the last call. A terminal keeps `Tab` for
+    /// itself, so this is how one asks for the switcher.
+    pub fn take_alt_tab(&mut self) -> bool {
+        self.drain();
+        std::mem::take(&mut self.alt_tab)
     }
 
     /// Pump non-blocking reads and check whether physical `ESC` has been held for `limit`.
@@ -1530,11 +1550,40 @@ mod tests {
             held_codes: Vec::new(),
             swallowed_codes: Vec::new(),
             had_key_press: false,
+            alt_tab: false,
             input_dir_mtime: None,
             last_hotplug_check: Instant::now(),
             buf: [0; EVENT_SIZE * 32],
             ext: External { owner_checked: Some(Instant::now()), ..External::default() },
         }
+    }
+
+    #[test]
+    fn opt_tab_asks_for_the_switcher_and_tab_alone_does_not() {
+        let mut ev = dummy_source();
+        ev.process_ev_key(true, KEY_TAB, 1, false);
+        ev.process_ev_key(true, KEY_TAB, 0, false);
+        assert!(!ev.alt_tab);
+        assert_eq!(
+            ev.queue.drain(..).map(|k| (k.key, k.down)).collect::<Vec<_>>(),
+            [(FlipperKey::AppSwitch, true), (FlipperKey::AppSwitch, false)]
+        );
+
+        // Opt+Tab: noted for a terminal, and still the switcher's key in our screens.
+        ev.process_ev_key(true, KEY_LEFTALT, 1, false);
+        ev.process_ev_key(true, KEY_TAB, 1, false);
+        ev.process_ev_key(true, KEY_TAB, 0, false);
+        ev.process_ev_key(true, KEY_LEFTALT, 0, false);
+        assert!(std::mem::take(&mut ev.alt_tab));
+        assert_eq!(ev.queue.len(), 2);
+        assert!(ev.typed.is_empty());
+
+        // Ctrl+Opt+Tab is neither.
+        ev.queue.clear();
+        ev.process_ev_key(true, KEY_LEFTCTRL, 1, false);
+        ev.process_ev_key(true, KEY_LEFTALT, 1, false);
+        ev.process_ev_key(true, KEY_TAB, 1, false);
+        assert!(ev.queue.is_empty());
     }
 
     #[test]

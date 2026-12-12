@@ -4137,6 +4137,9 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
     // session itself while it is open.
     let mut recents = flipper_ui::switcher::Recents::default();
     let mut switcher: Option<flipper_ui::switcher::Switcher> = None;
+    // A terminal just hidden with Opt+Tab: the card in front when the switcher opens,
+    // with the picture it was given then rather than the panel's.
+    let mut fb_front: Option<String> = None;
 
     // Snapshots turned into images, keyed by the buffer they came from: an
     // animation asks for the same four images thirty times a second, and building
@@ -5757,6 +5760,18 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
             pending_remote_raw.clear();
         }
 
+        // A terminal hidden with Opt+Tab: the switcher opens over it at once, as a Tab
+        // tapped over an app would. Below the clearing just above, which a launch asks
+        // for and which would drop it.
+        if let Some((name, last)) = cz::fb_handoff::take_switch_ask() {
+            recents.open(&name, flipper_ui::switcher::Kind::App);
+            if !last.is_empty() {
+                recents.snapshot(&name, std::sync::Arc::new(last));
+            }
+            fb_front = Some(name);
+            pending_input.push(flipper_ui::KeyEvent { key: FlipperKey::AppSwitch, down: true });
+        }
+
         // The battery, the radios and the modem. Above the front-app block, because
         // an app that borrows the status bar wears what this reads: polled below it,
         // the borrowed bar was lifted once at launch and then said the same thing for
@@ -6897,6 +6912,32 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
                         }
                         Some(flipper_ui::switcher::Action::Launch(name, kind)) => {
                             switcher = None;
+                            // A terminal hidden with Opt+Tab gets the panel back as it was.
+                            if cz::fb_handoff::is_hidden(&name) {
+                                recents.open(&name, kind);
+                                screen.set_screen(before_switcher);
+                                let res = run_fb_app(
+                                    &name,
+                                    "",
+                                    &[],
+                                    None,
+                                    &screen,
+                                    &window,
+                                    &mut frame,
+                                    &mut sink,
+                                    &mut input,
+                                    &mut cz.uinput,
+                                    #[cfg(feature = "remote")]
+                                    &mut web,
+                                );
+                                if !matches!(res, Ok(cz::fb_handoff::Ran::Hidden)) {
+                                    recents.close(&name);
+                                }
+                                was_app_panel = true;
+                                cz.backlight.wake(Instant::now());
+                                window.request_redraw();
+                                continue;
+                            }
                             // A card for an app that is still being installed has nothing to
                             // launch: what it leads back to is the log.
                             if deps.is_some() && pending_app!() == Some(name.as_str()) {
@@ -6908,6 +6949,10 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
                             mgr_dirty |= name == MANAGER_TITLE;
                         }
                         Some(flipper_ui::switcher::Action::Kill(name, _)) => {
+                            if cz::fb_handoff::kill_hidden(&name) {
+                                recents.close(&name);
+                                continue;
+                            }
                             // Dropping the session signals the app's process group, so a
                             // game and the shell that launched it go together. The host
                             // compositor stays up for the other apps, so its output and
@@ -7018,8 +7063,12 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
                 let inside_app = matches!(screen.get_screen(), Screen::AppLog);
                 // What the user is looking at is the top card when it is a focused
                 // app or one of our tracked screens, and either way that is what
-                // the panel is showing right now.
-                let front = front_card(pending_front!(), open_screen(screen.get_screen(), &stack));
+                // the panel is showing right now. A terminal just hidden is what
+                // the user was looking at, and its card already has its picture.
+                let hidden_front = fb_front.take();
+                let front = hidden_front.clone().or_else(|| {
+                    front_card(pending_front!(), open_screen(screen.get_screen(), &stack))
+                });
                 // Something of ours in front means the focus starts one below it,
                 // which is what makes Tab twice a switch to the previous app. An
                 // app waiting on a question counts: it is what the user is looking
@@ -7033,7 +7082,9 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
                     let kind = recents.kind(name).unwrap_or(flipper_ui::switcher::Kind::App);
                     recents.open(name, kind);
                 }
-                stash_front(&mut recents, front, &frame);
+                if hidden_front.is_none() {
+                    stash_front(&mut recents, front, &frame);
+                }
                 // Where dismissing the deck lands: the last screen of ours the user
                 // was on, which is never an app and never the deck itself. Recording
                 // the screen as it stands sent Back into the app the deck had been
@@ -9444,6 +9495,17 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
             stash_front(&mut recents, front, &frame);
         }
 
+        // A hidden terminal whose shell has gone has no card any more.
+        for gone in cz::fb_handoff::reap_hidden() {
+            eprintln!("fb-app         {gone} exited while hidden");
+            recents.close(&gone);
+            if let Some(sw) = switcher.as_mut() {
+                if sw.refresh_from(&recents) {
+                    switch_dirty = true;
+                }
+            }
+        }
+
         // The switcher, while it is open. Its cards are rebuilt on every frame of
         // an animation, which is what an animation is; at rest nothing changes and
         // the loop settles.
@@ -9451,6 +9513,32 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
             match sw.tick() {
                 Some(flipper_ui::switcher::Action::Launch(name, kind)) => {
                     switcher = None;
+                    // A terminal hidden with Opt+Tab gets the panel back as it was.
+                    if cz::fb_handoff::is_hidden(&name) {
+                        recents.open(&name, kind);
+                        screen.set_screen(before_switcher);
+                        let res = run_fb_app(
+                            &name,
+                            "",
+                            &[],
+                            None,
+                            &screen,
+                            &window,
+                            &mut frame,
+                            &mut sink,
+                            &mut input,
+                            &mut cz.uinput,
+                            #[cfg(feature = "remote")]
+                            &mut web,
+                        );
+                        if !matches!(res, Ok(cz::fb_handoff::Ran::Hidden)) {
+                            recents.close(&name);
+                        }
+                        was_app_panel = true;
+                        cz.backlight.wake(Instant::now());
+                        window.request_redraw();
+                        continue;
+                    }
                     // A hosted app has been drawing all along on its own output, so
                     // bringing it back is naming it: the next turn of the loop reads
                     // its frame and puts it on the panel.
@@ -9491,6 +9579,10 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
                     });
                 }
                 Some(flipper_ui::switcher::Action::Kill(name, _)) => {
+                    if cz::fb_handoff::kill_hidden(&name) {
+                        recents.close(&name);
+                        continue;
+                    }
                     // Dropping the session signals the app's process group, so a game
                     // and the shell that launched it go together. The host compositor
                     // stays up, and its output is released just below.
@@ -10313,7 +10405,12 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
         } else {
             Duration::from_millis(250)
         };
-        pace(bench, input.as_ref(), wait_for, !pending_input.is_empty());
+        pace(
+            bench,
+            input.as_ref(),
+            wait_for,
+            !pending_input.is_empty() || cz::fb_handoff::switch_asked(),
+        );
     }
 }
 
