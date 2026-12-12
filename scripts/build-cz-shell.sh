@@ -233,7 +233,7 @@ ln -sfn cz-term "$PREBUILT_DIR/bin/cz-flipper-term"
 ln -sfn czctl "$PREBUILT_DIR/share/flipctl"
 
 cp -a "$SHELL_SRC/crates/flipper-ui/src/remote" "$PREBUILT_DIR/share/czctl/assets/remote"
-rm -f "$PREBUILT_DIR/share/czctl/assets/remote/mod.rs"
+rm -f "$PREBUILT_DIR/share/czctl/assets/remote/"*.rs
 
 if [[ -d "$REPO_ROOT/overlays/apps" ]]; then
     rm -rf "$PREBUILT_DIR/share/czctl/apps"

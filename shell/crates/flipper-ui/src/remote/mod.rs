@@ -23,6 +23,8 @@ use std::time::Duration;
 use crate::pixel::Gray8;
 use crate::pixel::Rect;
 use crate::platform::{Frame, FrameSink, InputSource};
+
+pub mod vnc;
 use crate::{FlipperKey, KeyEvent};
 
 /// Frames per second the stream is allowed to push.
@@ -277,6 +279,8 @@ impl RemoteView {
         assets: PathBuf,
         auth: Option<AuthConfig>,
     ) -> std::io::Result<Self> {
+        // A Desktop tab left open by an earlier czctl has nobody serving it now.
+        vnc::reset();
         let mut listeners = Vec::new();
         let mut last_err = None;
         for addr in addrs {
@@ -518,7 +522,7 @@ fn serve(
     shared: &Arc<Shared>,
     tx: &Sender<KeyEvent>,
     raw_tx: &Sender<RawKeyEvent>,
-    _assets: &PathBuf,
+    assets: &std::path::Path,
     auth: Option<&AuthConfig>,
 ) -> std::io::Result<()> {
     if shared.stopped.load(Ordering::SeqCst) {
@@ -554,6 +558,8 @@ fn serve(
     let mut host_hdr = String::new();
     let mut origin_hdr = String::new();
     let mut cookie_hdr = String::new();
+    let mut ws_key = String::new();
+    let mut ws_protocols = String::new();
     loop {
         let mut line = String::new();
         if reader.read_line(&mut line)? == 0 {
@@ -571,6 +577,10 @@ fn serve(
                 host_hdr = v.to_string();
             } else if k.eq_ignore_ascii_case("origin") {
                 origin_hdr = v.to_string();
+            } else if k.eq_ignore_ascii_case("sec-websocket-key") {
+                ws_key = v.to_string();
+            } else if k.eq_ignore_ascii_case("sec-websocket-protocol") {
+                ws_protocols = v.to_string();
             } else if k.eq_ignore_ascii_case("cookie") {
                 if !cookie_hdr.is_empty() {
                     cookie_hdr.push_str("; ");
@@ -594,7 +604,8 @@ fn serve(
                 b"forbidden host header",
             );
         }
-        if method == "POST"
+        // A WebSocket is a GET that carries input, so it is held to the same rule.
+        if (method == "POST" || !ws_key.is_empty())
             && !origin_hdr.is_empty()
             && !origin_matches_host(&origin_hdr, &host_hdr)
         {
@@ -650,7 +661,10 @@ fn serve(
         if !has_valid_cookie(&cookie_hdr, &cfg.session_token) {
             let login_page = include_str!("login.html");
             if method == "GET"
-                && matches!(path, "/" | "/index.html" | "/device" | "/apps" | "/apps.html")
+                && matches!(
+                    path,
+                    "/" | "/index.html" | "/device" | "/apps" | "/apps.html" | "/desktop"
+                )
             {
                 return write_response(
                     &mut stream,
@@ -679,6 +693,7 @@ fn serve(
     let shared_js = include_str!("remote.js");
     let device_page = include_str!("page.html");
     let apps_page = include_str!("apps.html");
+    let desktop_page = include_str!("desktop.html");
 
     match (method.as_str(), path) {
         // The screen in the device picture is the default view. /device is kept as
@@ -730,6 +745,38 @@ fn serve(
             }
         }
         ("GET", "/stream") => stream_frames(stream, shared),
+        // The Kali desktop in the browser: the page, its login, noVNC, and the
+        // WebSocket that carries noVNC to wayvnc.
+        ("GET", "/desktop") => write_response(
+            &mut stream,
+            "200 OK",
+            "text/html; charset=utf-8",
+            desktop_page.as_bytes(),
+        ),
+        ("GET", "/vnc") if !ws_key.is_empty() => {
+            let keyboard =
+                target.split_once('?').is_some_and(|(_, q)| q.split('&').any(|p| p == "kbd=1"));
+            vnc::bridge(stream, &ws_key, &ws_protocols, keyboard)
+        }
+        ("GET", "/vnc/login") => write_response(
+            &mut stream,
+            "200 OK",
+            "application/json; charset=utf-8",
+            vnc::login_json().as_bytes(),
+        ),
+        // The Desktop tab stopped fitting the desktop to its window.
+        ("POST", "/vnc/size") => {
+            crate::desktop::reset_headless_size();
+            write_response(&mut stream, "204 No Content", "text/plain", b"")
+        }
+        ("GET", path) if path.starts_with(&format!("/{}/", vnc::NOVNC_DIR)) => {
+            let rel = &path[vnc::NOVNC_DIR.len() + 2..];
+            match vnc::novnc_file(assets, rel) {
+                // A year: the folder name changes with the noVNC version.
+                Some(js) => write_cached(&mut stream, "text/javascript", &js, 31_536_000),
+                None => write_response(&mut stream, "404 Not Found", "text/plain", b"not found"),
+            }
+        }
         // Install and remove, each naming one app and answering when it is done.
         //
         // Synchronous, on this connection's thread: an install is a download the

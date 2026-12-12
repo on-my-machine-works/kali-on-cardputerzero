@@ -40,7 +40,9 @@ vnc_wanted() {
     if [[ -r "$VNC_MODE_FILE" ]]; then
         m="$(tr -d '[:space:]' < "$VNC_MODE_FILE" 2>/dev/null || echo "off")"
     fi
-    [[ "$m" == "usb" || "$m" == "lan" ]]
+    [[ "$m" == "usb" || "$m" == "lan" ]] && return 0
+    # A Desktop tab in the Web KVM wants it too.
+    [[ -e /run/user/1000/cz-desktop-web ]]
 }
 
 hdmi_connected() {

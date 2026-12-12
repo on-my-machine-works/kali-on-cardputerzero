@@ -1,0 +1,245 @@
+<!doctype html>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Kali Cyberdeck Desktop</title>
+<link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect x='1.5' y='3.5' width='29' height='25' rx='4' fill='%23101b2a' stroke='%232787fa' stroke-width='2'/%3E%3Crect x='7' y='6.5' width='18' height='10' rx='1.2' fill='%232c84f5'/%3E%3Cpath d='M10 9.5l3 2-3 2' fill='none' stroke='%23fff' stroke-width='1.4' stroke-linecap='round' stroke-linejoin='round'/%3E%3Crect x='14.5' y='12.6' width='5' height='1.4' fill='%23fff'/%3E%3Cg fill='%238fd0ff'%3E%3Crect x='5.0' y='19.5' width='3.4' height='2.6' rx='1'/%3E%3Crect x='9.6' y='19.5' width='3.4' height='2.6' rx='1'/%3E%3Crect x='14.2' y='19.5' width='3.4' height='2.6' rx='1'/%3E%3Crect x='18.8' y='19.5' width='3.4' height='2.6' rx='1'/%3E%3Crect x='23.4' y='19.5' width='3.4' height='2.6' rx='1'/%3E%3Crect x='5.0' y='23.5' width='3.4' height='2.6' rx='1'/%3E%3Crect x='9.6' y='23.5' width='3.4' height='2.6' rx='1'/%3E%3Crect x='14.2' y='23.5' width='3.4' height='2.6' rx='1'/%3E%3Crect x='18.8' y='23.5' width='3.4' height='2.6' rx='1'/%3E%3Crect x='23.4' y='23.5' width='3.4' height='2.6' rx='1'/%3E%3C/g%3E%3C/svg%3E">
+<style>
+  html, body {
+    margin: 0; height: 100%; overflow: hidden;
+    background: #060911; color: #ebf3ff;
+    font: 13px system-ui, -apple-system, sans-serif;
+  }
+  /* The desktop fills what the top bar and the key bar leave. */
+  #view { position: fixed; left: 0; right: 0; top: 48px; bottom: 0; background: #000; }
+  body.touch #view { bottom: 52px; }
+  body.full #view { top: 0; }
+  body.full nav.tabs { display: none; }
+  #msg {
+    position: fixed; left: 0; right: 0; top: 48px; bottom: 0;
+    display: flex; flex-direction: column; align-items: center; justify-content: center;
+    gap: 8px; padding: 20px; text-align: center; pointer-events: none;
+    font: 600 15px system-ui, sans-serif; color: #38bcff;
+  }
+  #msg small { color: #8098b9; font-weight: 400; font-size: 12px; max-width: 420px; }
+  #msg.bad { color: #f84e5c; }
+  body.live #msg { display: none; }
+  .link { display: inline-flex; align-items: center; gap: 6px; }
+  .link .dot { flex: none; width: 9px; height: 9px; border-radius: 50%; background: #38bcff; }
+  body.live .link .dot { background: #26da84; }
+  body.lost .link .dot { background: #f84e5c; }
+  /* Keys a phone keyboard does not have, under the desktop. */
+  #keys {
+    display: none; position: fixed; left: 0; right: 0; bottom: 0; height: 52px;
+    align-items: center; gap: 5px; padding: 0 6px; box-sizing: border-box;
+    background: #0c1c3a; border-top: 1px solid #22385c;
+    overflow-x: auto; touch-action: pan-x;
+  }
+  body.touch #keys { display: flex; }
+  #keys button {
+    flex: none; min-width: 42px; height: 40px; padding: 0 8px;
+    font: 600 13px system-ui, sans-serif; color: #ebf3ff;
+    background: #14223a; border: 1px solid #22385c; border-radius: 6px;
+    touch-action: manipulation; -webkit-user-select: none; user-select: none;
+  }
+  #keys button.on { background: #2c84f5; border-color: #8fd0ff; }
+  #typer { position: fixed; left: -9999px; top: 0; width: 1px; height: 1px; opacity: 0; }
+  #unfull {
+    display: none; position: fixed; z-index: 5; right: 8px; top: 8px;
+    width: 32px; height: 32px; border-radius: 50%; cursor: pointer;
+    border: 1px solid #22385c; background: rgba(20, 34, 58, .85);
+    color: #8098b9; font: 600 14px system-ui, sans-serif;
+  }
+  body.full #unfull { display: block; }
+</style>
+
+<div id="side"><span class="link" title="Link to the desktop"><i class="dot"></i><span class="wide" id="stat">starting</span></span></div>
+<div id="view"></div>
+<div id="msg"><span id="msg-text">Starting the Kali desktop</span><small id="msg-more">The first start takes a few seconds.</small></div>
+<div id="keys">
+  <button type="button" data-sym="65307">Esc</button>
+  <button type="button" data-sym="65289">Tab</button>
+  <button type="button" data-mod="65507">Ctrl</button>
+  <button type="button" data-mod="65513">Alt</button>
+  <button type="button" data-mod="65515">Super</button>
+  <button type="button" data-sym="65361" aria-label="Left">&#x2190;</button>
+  <button type="button" data-sym="65362" aria-label="Up">&#x2191;</button>
+  <button type="button" data-sym="65364" aria-label="Down">&#x2193;</button>
+  <button type="button" data-sym="65363" aria-label="Right">&#x2192;</button>
+  <button type="button" id="kbd" aria-label="Keyboard">&#x2328;&#xFE0E; Type</button>
+</div>
+<input id="typer" type="text" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" aria-label="Type on the desktop">
+<button type="button" id="unfull" title="Leave full screen">&#x2715;</button>
+
+<script src="remote.js"></script>
+<script type="module">
+import RFB from './novnc-1.6.0/core/rfb.js';
+
+flipperTabs(document.getElementById('side'));
+const side = document.getElementById('side');
+const fullBtn = flipperNavButton('full', 'full', 'Full screen');
+side.insertBefore(fullBtn, side.querySelector('.nav-btn'));
+const fitBtn = flipperNavButton('fit', 'fit', 'Fit window');
+fitBtn.title = 'Make the desktop the size of this window';
+side.insertBefore(fitBtn, fullBtn);
+
+const view = document.getElementById('view');
+const stat = document.getElementById('stat');
+const msgText = document.getElementById('msg-text');
+const msgMore = document.getElementById('msg-more');
+const touch = matchMedia('(pointer: coarse)').matches;
+document.body.classList.toggle('touch', touch);
+
+function say(text, more, bad) {
+  msgText.textContent = text;
+  msgMore.textContent = more || '';
+  document.getElementById('msg').classList.toggle('bad', Boolean(bad));
+}
+
+// ── The connection ───────────────────────────────────────────────────────────
+// The device starts the desktop when this page connects, and stops it a while
+// after the last Desktop tab closes. The login is the desktop's VNC login,
+// which the device gives only to a browser that has entered the PIN.
+let rfb = null;
+let retry = true;
+async function connect() {
+  let credentials = {};
+  try {
+    credentials = await (await fetch('vnc/login', { cache: 'no-store' })).json();
+  } catch (e) {
+    // The device did not answer: the WebSocket below fails too, and says so.
+  }
+  // Tell the device if this is a computer, with its own keyboard. Some phones
+  // also have a fine pointer, such as a stylus, so only the main one counts.
+  const kbd = touch ? '0' : '1';
+  const url = (location.protocol === 'https:' ? 'wss://' : 'ws://') + location.host + '/vnc?kbd=' + kbd;
+  rfb = new RFB(view, url, { credentials, wsProtocols: ['binary'] });
+  // The page scales the desktop to the window. With Fit window on, the desktop
+  // also changes its size to match the window.
+  rfb.scaleViewport = true;
+  rfb.resizeSession = fit;
+  rfb.background = '#000';
+  rfb.addEventListener('connect', () => {
+    document.body.classList.add('live');
+    document.body.classList.remove('lost');
+    stat.textContent = 'connected';
+    if (!fit) resetSize();
+    rfb.focus();
+  });
+  rfb.addEventListener('disconnect', () => {
+    document.body.classList.remove('live');
+    document.body.classList.add('lost');
+    stat.textContent = 'no signal';
+    rfb = null;
+    if (retry) {
+      say('Connecting to the Kali desktop', 'The desktop closed or the link dropped. Trying again.');
+      setTimeout(connect, 2000);
+    }
+  });
+  rfb.addEventListener('credentialsrequired', () => {
+    retry = false;
+    say('The desktop did not accept its VNC login',
+        'Look at the username and password in ~/.config/czctl/wayvnc/config on the device.', true);
+    rfb.disconnect();
+  });
+  rfb.addEventListener('securityfailure', (e) => {
+    retry = false;
+    say('The desktop refused the login', e.detail.reason || '', true);
+  });
+}
+
+// ── Fit window ───────────────────────────────────────────────────────────────
+// Off by default: the desktop keeps its size from Kali Desktop -> Resolution.
+// The browser keeps the choice.
+let fit = localStorage.getItem('cz-desktop-fit') === '1';
+fitBtn.setAttribute('aria-pressed', String(fit));
+function resetSize() {
+  fetch('vnc/size', { method: 'POST' }).catch(() => {});
+}
+fitBtn.addEventListener('click', () => {
+  fit = !fit;
+  localStorage.setItem('cz-desktop-fit', fit ? '1' : '0');
+  fitBtn.setAttribute('aria-pressed', String(fit));
+  if (rfb) rfb.resizeSession = fit;
+  if (!fit) resetSize();
+  if (rfb) rfb.focus();
+});
+
+connect();
+
+// ── Keys for a touch screen ──────────────────────────────────────────────────
+// A phone keyboard has no Esc, Tab, Ctrl, Alt, Super, or arrows. Ctrl, Alt and
+// Super stay lit for the next key, from this bar or the phone keyboard.
+const latched = new Set();
+function buzz(ms) { if (navigator.vibrate) navigator.vibrate(ms); }
+function press(keysym) {
+  if (!rfb) return;
+  const mods = [...latched];
+  for (const m of mods) rfb.sendKey(m, null, true);
+  rfb.sendKey(keysym, null, true);
+  rfb.sendKey(keysym, null, false);
+  for (const m of mods.reverse()) rfb.sendKey(m, null, false);
+  latched.clear();
+  for (const b of document.querySelectorAll('#keys button.on')) b.classList.remove('on');
+}
+for (const b of document.querySelectorAll('#keys button')) {
+  // The desktop keeps the keyboard focus: a tap on the bar does not take it.
+  b.addEventListener('pointerdown', (e) => { e.preventDefault(); buzz(12); });
+  b.addEventListener('click', () => {
+    if (b.dataset.mod) {
+      const m = Number(b.dataset.mod);
+      if (latched.delete(m)) b.classList.remove('on');
+      else { latched.add(m); b.classList.add('on'); }
+    } else if (b.dataset.sym) {
+      press(Number(b.dataset.sym));
+    }
+  });
+}
+
+// The phone keyboard types into a hidden field, and each character goes on to
+// the desktop as its keysym.
+const typer = document.getElementById('typer');
+document.getElementById('kbd').addEventListener('click', () => {
+  if (document.activeElement === typer) typer.blur(); else typer.focus();
+});
+const keysymOf = (ch) => {
+  const c = ch.codePointAt(0);
+  if (c === 10) return 0xff0d;
+  return c < 0x100 ? c : 0x01000000 | c;
+};
+typer.addEventListener('beforeinput', (e) => {
+  e.preventDefault();
+  if (e.inputType === 'insertText' || e.inputType === 'insertReplacementText') {
+    for (const ch of e.data || '') press(keysymOf(ch));
+  } else if (e.inputType === 'deleteContentBackward') {
+    press(0xff08);
+  } else if (e.inputType === 'insertLineBreak' || e.inputType === 'insertParagraph') {
+    press(0xff0d);
+  }
+});
+typer.addEventListener('input', () => { typer.value = ''; });
+
+// ── Full screen ──────────────────────────────────────────────────────────────
+// As on the Screen page, which says why.
+const canLockKeys = Boolean(navigator.keyboard && navigator.keyboard.lock);
+async function full(on) {
+  document.body.classList.toggle('full', on);
+  try {
+    if (on && (canLockKeys || touch) && document.documentElement.requestFullscreen
+        && !document.fullscreenElement) {
+      await document.documentElement.requestFullscreen({ navigationUI: 'hide' });
+      if (canLockKeys) await navigator.keyboard.lock();
+    } else if (!on && document.fullscreenElement) {
+      if (canLockKeys) navigator.keyboard.unlock();
+      await document.exitFullscreen();
+    }
+  } catch (e) {
+    // No full screen here: the page still fills the window.
+  }
+  if (rfb) rfb.focus();
+}
+fullBtn.addEventListener('click', () => full(true));
+document.getElementById('unfull').addEventListener('click', () => full(false));
+document.addEventListener('fullscreenchange', () => {
+  if (!document.fullscreenElement && document.body.classList.contains('full')) full(false);
+});
+</script>

@@ -1833,7 +1833,7 @@ CHROOT
                Wireless/bt-arsenal.fap.sh Wireless/ir-arsenal.fap.sh Wireless/wifi-recon.fap.sh; do
         vcheck "[[ -x '$MNT_ROOT/usr/share/czctl/apps/$fap' ]]" "Missing Wayland app bundle: /usr/share/czctl/apps/$fap"
     done
-    for asset in page.html apps.html login.html remote.js; do
+    for asset in page.html apps.html desktop.html login.html remote.js novnc-1.6.0/core/rfb.js; do
         vcheck "[[ -f '$MNT_ROOT/usr/share/czctl/assets/remote/$asset' ]]" "Missing :8899 Web KVM asset: $asset"
     done
     vcheck "[[ -f '$MNT_ROOT/etc/systemd/network/10-cz-lan0.link' ]]" "Missing 10-cz-lan0.link: the built-in Ethernet port would take whatever ethN is free"

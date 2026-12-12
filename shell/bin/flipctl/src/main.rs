@@ -10103,6 +10103,10 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
             last_auto = Instant::now();
         }
 
+        // Offer the Cardputer as keyboard and mouse when the desktop comes up, or
+        // when a phone opens the Desktop tab in the Web KVM. Not for a Web KVM tab
+        // on a computer: that brings its own keyboard.
+        let mut offer_input = false;
         if cz.cfg_dirty {
             cz.cfg_dirty = false;
             let now_live = flipper_ui::desktop::socket_live();
@@ -10115,29 +10119,45 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
                 if screen.get_screen() == Screen::Menu {
                     demo::apply_menu(&screen, stack.last().unwrap().0, &net_now);
                 }
-                #[cfg(feature = "wayland")]
-                let app_busy = wl_front.is_some();
-                #[cfg(not(feature = "wayland"))]
-                let app_busy = false;
-                let on_desktop_menu = screen.get_screen() == Screen::Menu
-                    && stack.last().is_some_and(|(m, _, _)| m.title == "Kali Desktop");
-                if rising
-                    && !on_desktop_menu
-                    && dialog.is_none()
-                    && !app_busy
-                    && matches!(screen.get_screen(), Screen::Idle | Screen::Menu)
-                {
-                    cz.backlight.wake(Instant::now());
-                    dialog = Some(Dialog {
-                        lines: vec![
-                            "Kali Desktop is active".into(),
-                            "Use Cardputer as keyboard & mouse?".into(),
-                        ],
-                        left: "Back",
-                        right: "Use Input",
-                        act: DialogAct::EnterDesktopInput,
-                    });
+                #[cfg(feature = "remote")]
+                let web_keyboard = flipper_ui::remote::vnc::keyboard_tab_open();
+                #[cfg(not(feature = "remote"))]
+                let web_keyboard = false;
+                if rising && web_keyboard {
+                    eprintln!(
+                        "desktop        up for a Web KVM tab with a keyboard: no input offer"
+                    );
                 }
+                offer_input = rising && !web_keyboard;
+                window.request_redraw();
+            }
+        }
+        #[cfg(feature = "remote")]
+        if cz.was_desktop_live && flipper_ui::remote::vnc::take_touch_tab() {
+            offer_input = true;
+        }
+        if offer_input {
+            #[cfg(feature = "wayland")]
+            let app_busy = wl_front.is_some();
+            #[cfg(not(feature = "wayland"))]
+            let app_busy = false;
+            let on_desktop_menu = screen.get_screen() == Screen::Menu
+                && stack.last().is_some_and(|(m, _, _)| m.title == "Kali Desktop");
+            if !on_desktop_menu
+                && dialog.is_none()
+                && !app_busy
+                && matches!(screen.get_screen(), Screen::Idle | Screen::Menu)
+            {
+                cz.backlight.wake(Instant::now());
+                dialog = Some(Dialog {
+                    lines: vec![
+                        "Kali Desktop is active".into(),
+                        "Use Cardputer as keyboard & mouse?".into(),
+                    ],
+                    left: "Back",
+                    right: "Use Input",
+                    act: DialogAct::EnterDesktopInput,
+                });
                 window.request_redraw();
             }
         }

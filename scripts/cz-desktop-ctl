@@ -9,6 +9,8 @@ ENV_FILE="$XDG_RUNTIME_DIR/cz-desktop-env"
 AUDIO_STATE_FILE="$XDG_RUNTIME_DIR/cz-desktop-audio"
 CFG_DIR="/home/kali/.config/czctl"
 VNC_MODE_FILE="$CFG_DIR/desktop_vnc_mode"
+# Left by czctl while a Web KVM Desktop tab is open.
+WEB_FLAG="$XDG_RUNTIME_DIR/cz-desktop-web"
 
 load_desktop_env() {
     export HOME="/home/kali"
@@ -64,6 +66,17 @@ vnc_mode() {
     esac
 }
 
+# What VNC serves: the saved mode, or "web" while a Desktop tab is open with the
+# mode off. "web" listens on 127.0.0.1 only, for czctl to carry to the browser.
+served_mode() {
+    local m
+    m="$(vnc_mode)"
+    if [[ "$m" == "off" && -e "$WEB_FLAG" ]]; then
+        m="web"
+    fi
+    printf "%s" "$m"
+}
+
 notify_czctl() {
     if [[ "$(id -u)" -eq 0 ]]; then
         run_as_kali env XDG_RUNTIME_DIR=/run/user/1000 /usr/bin/czctl reload >/dev/null 2>&1 || true
@@ -94,7 +107,7 @@ apply_vnc_mode() {
     (
         flock -w 30 9 || { echo "cz-desktop-ctl: VNC is busy, try again" >&2; exit 1; }
         local m
-        m="$(vnc_mode)"
+        m="$(served_mode)"
         as_root /usr/bin/cz-hdmi-hotplug sync || true
         if [[ "$m" == "off" ]]; then
             as_root systemctl stop cz-desktop-vnc.service 2>/dev/null || true
@@ -160,7 +173,7 @@ case "$cmd" in
         systemctl --user import-environment WAYLAND_DISPLAY SWAYSOCK DISPLAY XDG_CURRENT_DESKTOP XDG_SESSION_TYPE 2>/dev/null || true
         IFS='|' read -r _es _hdmi _cur <<<"$(find_sink_ids)"
         write_audio_state "${_cur:-speaker}"
-        if [[ "$(vnc_mode)" != "off" ]]; then
+        if [[ "$(served_mode)" != "off" ]]; then
             sudo -n systemctl start cz-desktop-vnc.service 2>/dev/null || true
         fi
         ;;
@@ -279,6 +292,19 @@ case "$cmd" in
         esac
         ;;
 
+    web-vnc)
+        # A Desktop tab in the Web KVM opened or closed. czctl asks for this.
+        case "${1:-}" in
+            on) : > "$WEB_FLAG" ;;
+            off) rm -f "$WEB_FLAG" ;;
+            *)
+                echo "Usage: cz-desktop-ctl web-vnc {on|off}" >&2
+                exit 2
+                ;;
+        esac
+        apply_vnc_mode
+        ;;
+
     run-vnc)
         # Wait up to 8s for sway Wayland socket to come up
         for _i in {1..40}; do
@@ -286,7 +312,7 @@ case "$cmd" in
             sleep 0.2
         done
         load_desktop_env
-        mode="$(vnc_mode)"
+        mode="$(served_mode)"
         if [[ "$mode" == "off" ]]; then
             exit 0
         fi
@@ -333,7 +359,7 @@ VNCEOF
         bind_addr="10.55.0.1"
         if [[ "$mode" == "lan" ]]; then
             bind_addr="0.0.0.0"
-        elif ! ip -4 addr show 2>/dev/null | grep -q '10\.55\.0\.1'; then
+        elif [[ "$mode" == "web" ]] || ! ip -4 addr show 2>/dev/null | grep -q '10\.55\.0\.1'; then
             bind_addr="127.0.0.1"
         fi
         rm -f "$XDG_RUNTIME_DIR/wayvncctl"
