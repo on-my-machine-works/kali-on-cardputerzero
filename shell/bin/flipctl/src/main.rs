@@ -3682,6 +3682,7 @@ fn png(
             "desktop" => &demo::DESKTOP,
             "hardware" | "hw" => &demo::HARDWARE,
             "network" => &demo::NETWORK,
+            "browser" => &demo::BROWSER,
             "settings" => &demo::SETTINGS,
             "idle" => {
                 screen.set_screen(Screen::Idle);

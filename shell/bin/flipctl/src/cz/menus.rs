@@ -71,6 +71,15 @@ pub fn rows(menu: &'static Menu) -> Vec<&'static Row> {
             Act::FbApp { check_bin: Some(p), .. } if Path::new("/usr/share/APPLaunch").exists() => {
                 Path::new(p).exists()
             }
+            // A submenu made only of programs this machine lacks would open empty.
+            Act::Sub(sub)
+                if sub
+                    .rows
+                    .iter()
+                    .all(|r| matches!(r.act, Act::FbApp { check_bin: Some(_), .. })) =>
+            {
+                !rows(sub).is_empty()
+            }
             Act::Detail(Detail::Modem) => {
                 !modem_entries().is_empty() && !flipper_ui::mm::modems().is_empty()
             }
@@ -364,16 +373,32 @@ pub static DESKTOP: Menu = Menu {
     ],
 };
 
+/// Chawan, the text web browser, in cz-term. Its soft keys there are Back, URL,
+/// Links and Search; `--hud` shows them, as apps from the menu open full screen.
+#[rustfmt::skip]
+pub static BROWSER: Menu = Menu {
+    title: "Web Browser",
+    rows: &[
+        Row { label: "Start Page", icon: 23, frames: 1, stat: Stat::None, act: Act::FbApp { prog: "/usr/bin/cz-flipper-term", args: &["--hud", "/usr/bin/cz-browser"], check_bin: Some("/usr/bin/cha") } },
+        Row { label: "Bookmarks", icon: 14, frames: 1, stat: Stat::None, act: Act::FbApp { prog: "/usr/bin/cz-flipper-term", args: &["--hud", "/usr/bin/cz-browser", "--bookmarks"], check_bin: Some("/usr/bin/cha") } },
+        Row { label: "Browser Help", icon: 10, frames: 1, stat: Stat::None, act: Act::FbApp { prog: "/usr/bin/cz-flipper-term", args: &["--hud", "/usr/bin/cz-browser", "about:chawan"], check_bin: Some("/usr/bin/cha") } },
+        Row { label: "Browser Settings", icon: 22, frames: 1, stat: Stat::None, act: Act::FbApp { prog: "/usr/bin/cz-flipper-term", args: &["/usr/bin/cz-browser", "--settings"], check_bin: Some("/usr/bin/cha") } },
+    ],
+};
+
 pub fn is_card_menu(menu: &'static Menu) -> bool {
     std::ptr::eq(menu, &KALI)
         || std::ptr::eq(menu, &DESKTOP)
         || std::ptr::eq(menu, &HARDWARE)
         || std::ptr::eq(menu, &NETWORK)
+        || std::ptr::eq(menu, &BROWSER)
         || std::ptr::eq(menu, &SETTINGS)
 }
 
 pub fn card_menu(title: &str) -> Option<&'static Menu> {
-    [&KALI, &DESKTOP, &HARDWARE, &NETWORK, &SETTINGS].into_iter().find(|menu| menu.title == title)
+    [&KALI, &DESKTOP, &HARDWARE, &NETWORK, &BROWSER, &SETTINGS]
+        .into_iter()
+        .find(|menu| menu.title == title)
 }
 
 #[rustfmt::skip]
@@ -411,6 +436,7 @@ pub static MAIN: Menu = Menu {
         Row { label: "Kali Desktop", icon: 8, frames: 1, stat: Stat::DesktopMain, act: Act::Sub(&DESKTOP) },
         Row { label: "Cardputer HW", icon: 15, frames: 1, stat: Stat::None, act: Act::Sub(&HARDWARE) },
         Row { label: "Network", icon: 5, frames: 10, stat: Stat::None, act: Act::Sub(&NETWORK) },
+        Row { label: "Web Browser", icon: 23, frames: 1, stat: Stat::None, act: Act::Sub(&BROWSER) },
         Row { label: "Apps", icon: 3, frames: 9, stat: Stat::None, act: Act::Apps },
         Row { label: "M5 Launcher", icon: 2, frames: 1, stat: Stat::None, act: Act::FbApp { prog: "/usr/share/APPLaunch/bin/M5CardputerZero-APPLaunch", args: &[], check_bin: Some("/usr/share/APPLaunch/bin/M5CardputerZero-APPLaunch") } },
         Row { label: "Settings", icon: 7, frames: 10, stat: Stat::None, act: Act::Sub(&SETTINGS) },
@@ -543,7 +569,7 @@ mod tests {
 
     #[test]
     fn card_menus_round_trip_by_title() {
-        for m in [&KALI, &DESKTOP, &HARDWARE, &NETWORK, &SETTINGS] {
+        for m in [&KALI, &DESKTOP, &HARDWARE, &NETWORK, &BROWSER, &SETTINGS] {
             assert!(is_card_menu(m));
             assert!(std::ptr::eq(card_menu(m.title).expect("card menu"), m));
         }
