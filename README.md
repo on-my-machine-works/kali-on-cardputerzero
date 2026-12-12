@@ -43,7 +43,7 @@ It still fits in with what the device already has:
 - M5 apps run too. `Menu -> Apps` lists them next to the Kali tools, and `Menu -> M5 Launcher` opens the stock M5 carousel.
 - Kali can share the SD card with Stock CardputerZero OS. With Dual-Boot, the installer keeps Stock OS, its files and apps, and your Wi-Fi settings. To switch, open `Menu -> Apps -> System -> Boot Stock OS` in Kali, or press `[7] BOOT` in the `Kali Cyberdeck` app on Stock OS. The same app can remove Kali later and give the space back.
 
-If you want a general-purpose system with full web pages, Stock OS is one switch away.
+If you want a more graphical general-purpose system, where you seldom need a terminal, [Gh0st OS](https://github.com/therezor/CardPuterZeroOS) and Stock CardputerZero OS are both good choices.
 
 ## Built Around the Pocket Screen and I/Os
 
