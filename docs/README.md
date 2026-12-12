@@ -8,7 +8,7 @@ These pages explain how to install, use, and build Kali Linux Cyberdeck Edition 
 
 - [Install and First Boot](install.md): install from Stock CardputerZero OS with no PC (Dual-Boot or Full Replace), or flash the image from a computer. Default login and SSH access.
 - [Controls, Menus and App Stores](controls.md): the physical keymap, every built-in menu, the M5 Launcher, and the `App Manager` for M5 and Flipper apps.
-- [Reading Long CLI Output in `cz-term` and `ov`](terminal.md): scrollback, command marks, `DECK` mode, the `ov` pager, offline `tldr` pages, pictures, and the Chawan web browser.
+- [Reading Long CLI Output in `cz-term` and `ov`](terminal.md): scrollback, command marks, `DECK` mode, the `ov` pager, `tldr` pages, pictures, and the Chawan web browser.
 - [Stealth Mode and Web KVM Security](security.md): lock down incoming access on hostile networks, and use the PIN-protected `:8899` Web KVM.
 - [Over-the-Air and Offline Updates](updates.md): signed `cz-ota` updates and rollback.
 

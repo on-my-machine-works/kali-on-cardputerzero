@@ -30,11 +30,14 @@ In live typing mode, keys `4` through `8` always type digits `4` through `8`. `F
 - Switch view modes or search: Press `p` to pick a preset (`cli`, `man`, `table`, `nmap`, `git`), or `/` to search.
 - Close `ov`: Press `q` or `Esc` to return to `cz-term` (or hold `Esc` for `1.2s`).
 
-`tldr` (`tealdeer`) is also preinstalled with an offline cache of Linux and common command examples. It uses a compact layout so examples fit on the `320x170` screen without internet access:
+`tldr` (`tealdeer`) shows short examples of how to use a command. It uses a compact layout so examples fit on the `320x170` screen:
 
+- Install it: Go to `Menu -> Settings -> Extra Packages -> tldr Pages`. The install downloads the English pages from GitHub, so the device must be able to reach `github.com`. After that, `tldr` works without internet access.
 - Look up examples for a tool: Run `tldr nmap`, `tldr ip`, or `tldr tcpdump`.
 - Open a long page in `ov`: Press `Fn + E` in `cz-term`, or run `tldr --pager nmap`.
-- Refresh the offline cache: If the device is online, run `tldr --update`.
+- Get new pages: If the device is online, run `tldr --update`.
+
+`man` pages are an extra package too: install `Man Pages` from the same list. When you run a command from `Extra Packages` that is not installed, such as `man`, `git`, or `rg`, the shell tells you which row installs it.
 
 ## Pictures, Wide Characters, and the Web Browser
 
@@ -45,8 +48,9 @@ In live typing mode, keys `4` through `8` always type digits `4` through `8`. `F
 - Pictures: programs can show images with the kitty graphics protocol or with sixel. Pictures move with the text when it scrolls.
 - Queries: `cz-term` tells programs its size in cells and pixels, its colors, and its version, so programs can size their images to fit.
 
-[Chawan](https://chawan.net/) (`cha`) is a preinstalled text web browser that uses these features. It shows page layouts, colors, and images in the terminal:
+[Chawan](https://chawan.net/) (`cha`) is a text web browser that uses these features. It shows page layouts, colors, and images in the terminal:
 
+- Install it: Go to `Menu -> Web Browser -> Install Browser`, or `Menu -> Settings -> Extra Packages -> Web Browser`. It takes about 7 MB and needs a network connection.
 - Open it from the handheld shell: Go to `Menu -> Web Browser`, then select `Start Page`, `Bookmarks`, `Browser Help`, or `Browser Settings`.
 - Open it from a shell: Run `cz-browser` for the start page, or `cz-browser URL` for a page.
 - The start page has a search box and your bookmarks. To add the open page to your bookmarks, press `Opt + A`. To see them all, press `Opt + B`. The bookmarks are in `~/.local/share/chawan/bookmark.md`.
@@ -58,4 +62,4 @@ In live typing mode, keys `4` through `8` always type digits `4` through `8`. `F
 
 Web searches use DuckDuckGo Lite by default. To use a different search engine, go to `Menu -> Web Browser -> Search Engine` and select `DuckDuckGo`, `Bing`, `Brave`, or `Marginalia`. Some networks block some engines. For example, if DuckDuckGo does not load, try Bing. To use another engine, such as a SearXNG server, put its search address in `~/.config/czctl/search_url`, with `%s` for the words. Then select `Custom`. The start page, the `SEARCH` key, and the URL bar all use the selected engine.
 
-On first use, `cz-browser` copies `/etc/czctl/chawan/config.toml` to `~/.config/chawan/config.toml`. Edit that copy to change the browser. For example, set `images = false` to save data and memory. JavaScript is off, as in Chawan's default settings. `man cha-config` lists all options.
+On first use, `cz-browser` copies `/etc/czctl/chawan/config.toml` to `~/.config/chawan/config.toml`. Edit that copy to change the browser. For example, set `images = false` to save data and memory. JavaScript is off, as in Chawan's default settings. With `Man Pages` installed, `man cha-config` lists all options.

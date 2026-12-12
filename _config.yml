@@ -32,7 +32,7 @@ defaults:
   - scope:
       path: docs/terminal.md
     values:
-      description: Read long command output on a 320x170 screen with cz-term scrollback, OSC 133 command marks, DECK mode, the ov pager, and offline tldr.
+      description: Read long command output on a 320x170 screen with cz-term scrollback, OSC 133 command marks, DECK mode, the ov pager, tldr, and the Chawan web browser.
   - scope:
       path: docs/security.md
     values:

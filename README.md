@@ -32,7 +32,7 @@ At boot, the LCD wakes in under 10 seconds and the `320x170` handheld shell (`cz
 Every part of the system fits the handheld screen, thumb keyboard, and hardware ports:
 
 - The `czctl` `320x170` shell maps keys `4` through `8` to on-screen buttons, shows a loading spinner during app handoff, and includes a `Tab` app switcher.
-- The [ProFont](https://tobiasjung.name/profont/) terminal (`cz-term`) switches between four font sizes, tracks command history with `OSC 133`, and includes [`ov`](https://github.com/noborus/ov) and offline [`tldr`](https://github.com/tealdeer-rs/tealdeer) pages.
+- The [ProFont](https://tobiasjung.name/profont/) terminal (`cz-term`) switches between four font sizes, tracks command history with `OSC 133`, and includes the [`ov`](https://github.com/noborus/ov) pager. `Settings -> Extra Packages` installs more tools when you want them, such as [`tldr`](https://github.com/tealdeer-rs/tealdeer) pages, `man`, and `git`.
 - `cz-term` shows pictures (kitty graphics and sixel) and Chinese, Japanese, and Korean text. `Menu -> Web Browser` opens [Chawan](https://chawan.net/), a text web browser that shows page layouts and images, with `BACK`, `URL`, `LINKS`, and `SEARCH` keys on the bottom bar.
 - Built-in menus control Wi-Fi (with QR scan and share), Bluetooth, infrared, audio, the 8 MP camera, 5V Grove/EXT rails, and 14-pin Caps.
 - One USB-C cable runs private Ethernet (`10.55.0.1`) alongside BadUSB keystrokes (`cz-badusb`), [MTP](https://github.com/Viveris/uMTP-Responder) files, `.iso` images, or FAT32 drives.
@@ -154,7 +154,7 @@ Board support combines [Raspberry Pi Linux](https://github.com/raspberrypi/linux
 | :--- | :--- |
 | [Install and First Boot](docs/install.md) | Dual-Boot or Full Replace from Stock OS, flashing from a PC, default access |
 | [Controls, Menus and App Stores](docs/controls.md) | Physical keymap, built-in menus, M5 Launcher, `App Manager` for M5 and Flipper apps |
-| [`cz-term` and `ov`](docs/terminal.md) | Scrollback, `OSC 133` command marks, `DECK` mode, the `ov` pager, offline `tldr`, pictures, the Chawan web browser |
+| [`cz-term` and `ov`](docs/terminal.md) | Scrollback, `OSC 133` command marks, `DECK` mode, the `ov` pager, `tldr`, pictures, the Chawan web browser |
 | [Stealth Mode and Web KVM](docs/security.md) | Lock down incoming access, PIN-protected `:8899` Web KVM |
 | [OTA Updates](docs/updates.md) | Ed25519-signed `cz-ota` updates, offline install, rollback |
 | [USB-C OTG, BadUSB and Wireless](docs/usb-and-wireless.md) | `usb0` Ethernet, BadUSB, MTP, bootable ISOs, monitor mode, Kali metapackages |
