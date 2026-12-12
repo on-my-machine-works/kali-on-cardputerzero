@@ -787,6 +787,7 @@ eatmydata apt-get install -y --no-install-recommends \
     seatd \
     netsurf-gtk \
     chawan \
+    man-db \
     earlyoom \
     polkitd \
     libdw1t64 \
@@ -1832,7 +1833,7 @@ CHROOT
     done
     vcheck "[[ -x '$MNT_ROOT/usr/bin/ov' ]] && { '$objdump_bin' -d '$MNT_ROOT/usr/bin/ov' 2>/dev/null || true; } | grep -qE '[[:space:]]ldaxr[[:space:]]'" "Missing /usr/bin/ov or ARMv8.0 ldaxr fallback in ov"
     vcheck "[[ -f '$MNT_ROOT/etc/czctl/ov-config.yaml' && -f '$MNT_ROOT/etc/czctl/tealdeer/config.toml' && -f '$MNT_ROOT/etc/czctl/shell-integration.sh' && -f '$MNT_ROOT/etc/profile.d/cz-cli-qol.sh' ]]" "Missing Cardputer ov/tealdeer config or OSC 133 shell integration"
-    vcheck "[[ -x '$MNT_ROOT/usr/bin/cha' && -f '$MNT_ROOT/etc/czctl/chawan/config.toml' && -f '$MNT_ROOT/usr/share/czctl/browser/start.html' ]]" "Missing Chawan (cha) or its Cardputer config and start page"
+    vcheck "[[ -x '$MNT_ROOT/usr/bin/cha' && -f '$MNT_ROOT/etc/czctl/chawan/config.toml' && -f '$MNT_ROOT/usr/share/czctl/browser/start.html' && -x '$MNT_ROOT/usr/bin/man' ]]" "Missing Chawan (cha), its Cardputer config and start page, or man"
     vcheck "[[ -L '$MNT_ROOT/usr/bin/flipctl' && -L '$MNT_ROOT/usr/bin/cz-flipper-term' && -L '$MNT_ROOT/usr/share/flipctl' ]]" "Missing compatibility symlinks for czctl/cz-term"
     for fap in Network/lan-scan.fap.sh Network/net-matrix.fap.sh Network/pkt-sniff.fap.sh \
                Network/lookglass.fap.sh Network/jack.fap.sh Network/netmap.fap.sh Network/pktlens.fap.sh \
