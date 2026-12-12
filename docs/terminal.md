@@ -51,7 +51,10 @@ In live typing mode, keys `4` through `8` always type digits `4` through `8`. `F
 - Open it from a shell: Run `cz-browser` for the start page, or `cz-browser URL` for a page.
 - While Chawan runs, the bottom bar changes to browser keys. Tap `Fn`, hold `Ctrl` or `Opt`, and press `4` (`BACK`), `5` (`URL`), `6` (`LINKS`), or `7` (`SEARCH`). Key `8` still opens `?HLP`. The `Web Browser` menu opens Chawan with this bar. In a terminal that has no bar, press `Ctrl + F2` to show it.
 - `LINKS` puts a letter on each link. Type the letters of a link to go to it.
-- `SEARCH` searches with DuckDuckGo Lite. You can also press `Ctrl + K`.
+- `SEARCH` opens the URL bar with `search:`. Type words after it to search the web. You can also press `Ctrl + K`.
+- In the URL bar, an address opens the page, and words search the web. One word without a dot, `:`, or `/` is a search too, except `localhost`. To open a host name like `router`, type `http://router`.
 - Move with the arrow keys or `h`, `j`, `k`, `l`. Press `Enter` to follow a link, `,` and `.` to go back and forward, and `q` to quit. `about:chawan` lists all keys.
+
+Web searches use DuckDuckGo Lite by default. To use a different search engine, go to `Menu -> Web Browser -> Search Engine` and select `DuckDuckGo`, `Bing`, `Brave`, or `Marginalia`. Some networks block some engines. For example, if DuckDuckGo does not load, try Bing. To use another engine, such as a SearXNG server, put its search address in `~/.config/czctl/search_url`, with `%s` for the words. Then select `Custom`. The start page, the `SEARCH` key, and the URL bar all use the selected engine.
 
 On first use, `cz-browser` copies `/etc/czctl/chawan/config.toml` to `~/.config/chawan/config.toml`. Edit that copy to change the browser. For example, set `images = false` to save data and memory. JavaScript is off, as in Chawan's default settings. `man cha-config` lists all options.
