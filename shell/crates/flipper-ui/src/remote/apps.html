@@ -37,6 +37,10 @@
     border-bottom: 1px solid var(--line); font-weight: 600;
   }
   h2 .count { color: var(--ink); font-weight: 400; text-transform: none; letter-spacing: 0; }
+  h2 .sub {
+    display: block; margin-top: 2px; color: var(--dim); font-size: 11px;
+    font-weight: 400; text-transform: none; letter-spacing: 0;
+  }
   ul { list-style: none; margin: 0; padding: 0; }
   li {
     display: flex; align-items: center; gap: 10px;
@@ -106,7 +110,8 @@
     <ul id="installed"></ul>
   </section>
   <section>
-    <h2>Available <span class="count" id="n-offered"></span>
+    <h2>Flipper One Apps <span class="count" id="n-offered"></span>
+      <span class="sub">From the Flipper App Store. Made for Flipper One, they also run here.</span>
       <input class="find" id="find-offered" type="search" placeholder="Filter" autocomplete="off">
     </h2>
     <ul id="offered"></ul>
