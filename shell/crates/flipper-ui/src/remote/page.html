@@ -1,57 +1,39 @@
 <!doctype html>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>Kali CardputerZero — Web KVM</title>
+<title>Kali Cyberdeck Web KVM</title>
+<link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect x='1.5' y='3.5' width='29' height='25' rx='4' fill='%23101b2a' stroke='%232787fa' stroke-width='2'/%3E%3Crect x='7' y='6.5' width='18' height='10' rx='1.2' fill='%232c84f5'/%3E%3Cpath d='M10 9.5l3 2-3 2' fill='none' stroke='%23fff' stroke-width='1.4' stroke-linecap='round' stroke-linejoin='round'/%3E%3Crect x='14.5' y='12.6' width='5' height='1.4' fill='%23fff'/%3E%3Cg fill='%238fd0ff'%3E%3Crect x='5.0' y='19.5' width='3.4' height='2.6' rx='1'/%3E%3Crect x='9.6' y='19.5' width='3.4' height='2.6' rx='1'/%3E%3Crect x='14.2' y='19.5' width='3.4' height='2.6' rx='1'/%3E%3Crect x='18.8' y='19.5' width='3.4' height='2.6' rx='1'/%3E%3Crect x='23.4' y='19.5' width='3.4' height='2.6' rx='1'/%3E%3Crect x='5.0' y='23.5' width='3.4' height='2.6' rx='1'/%3E%3Crect x='9.6' y='23.5' width='3.4' height='2.6' rx='1'/%3E%3Crect x='14.2' y='23.5' width='3.4' height='2.6' rx='1'/%3E%3Crect x='18.8' y='23.5' width='3.4' height='2.6' rx='1'/%3E%3Crect x='23.4' y='23.5' width='3.4' height='2.6' rx='1'/%3E%3C/g%3E%3C/svg%3E">
 <style>
   html, body {
     margin: 0; min-height: 100%;
     background: #060911;
     color: #ebf3ff;
     font: 13px system-ui, -apple-system, sans-serif;
-    display: flex; flex-direction: column; align-items: center; justify-content: center;
   }
-  .deck {
-    background: linear-gradient(180deg, #0f1626 0%, #090e1a 100%);
-    border: 1px solid #22385c;
-    border-radius: 16px;
-    padding: 20px 24px 22px;
-    box-shadow: 0 22px 60px rgba(0, 0, 0, .65), inset 0 1px 0 rgba(56, 188, 255, .15);
-    display: flex; flex-direction: column; align-items: center; gap: 14px;
-    max-width: 96vw;
+  main {
+    display: flex; flex-direction: column; align-items: center;
+    gap: 10px; padding: 14px 0 18px;
   }
-  .deck-hdr {
-    width: 100%; display: flex; align-items: center; justify-content: space-between;
-    gap: 12px; color: #8098b9; font-size: 12px;
-  }
-  .deck-hdr strong { color: #38bcff; font-family: monospace; letter-spacing: .04em; }
-  .status-pill {
-    padding: 3px 10px; border-radius: 999px; font: 600 11px monospace;
-    background: #14223a; border: 1px solid #22385c; color: #26da84;
-  }
-  .hdr-right { display: flex; align-items: center; gap: 8px; }
-  .kbd-toggle {
-    padding: 3px 10px; border-radius: 999px; font: 600 11px monospace; cursor: pointer;
-    background: #14223a; border: 1px solid #22385c; color: #8098b9; user-select: none;
-  }
-  .kbd-toggle:hover { border-color: #38bcff; color: #ebf3ff; }
-  .kbd-toggle.active { background: #2c84f5; border-color: #38bcff; color: #fff; }
-  body.nosignal .status-pill { color: #f84e5c; border-color: #f84e5c; }
-  #bezel {
+  /* The device keeps its own proportions, sized to fit both the width and the
+     height of the window. */
+  #device {
     position: relative;
-    width: 640px; height: 340px;
-    max-width: 90vw;
-    aspect-ratio: 320 / 170;
-    background: #080c16;
-    border: 2px solid #22385c;
-    border-radius: 8px;
-    overflow: hidden;
-    box-shadow: 0 0 0 4px #050811, 0 8px 24px rgba(0,0,0,.6);
+    width: min(96vw, 1000px, calc((100vh - 120px) * 1109 / 718));
+    min-width: 320px;
   }
-  #panel {
-    width: 100%; height: 100%;
-    display: block;
-    image-rendering: pixelated;
+  #dev {
+    display: block; width: 100%; height: auto;
+    user-select: none; -webkit-user-select: none; -webkit-touch-callout: none;
   }
+  /* The live screen sits on the LCD glass of the picture: x 519..1078, y 483..780
+     in the picture's own units, inside its viewBox of 245 441 1109 718. */
+  #screen {
+    position: absolute;
+    left: calc(274 / 1109 * 100%); top: calc(42 / 718 * 100%);
+    width: calc(559 / 1109 * 100%); height: calc(297 / 718 * 100%);
+    overflow: hidden; border-radius: 3px;
+  }
+  #panel { width: 100%; height: 100%; display: block; image-rendering: pixelated; }
   #nosignal {
     position: absolute; inset: 0; display: none;
     align-items: center; justify-content: center;
@@ -64,144 +46,951 @@
   body.waiting #nosignal, body.nosignal #nosignal { display: flex; }
   body.waiting #nosignal .wait { display: inline; }
   body.waiting #nosignal .lost { display: none; }
-  /* The dots step in over a width kept for all three, so the word does not move. */
   #nosignal .dots { display: inline-block; width: 3ch; text-align: left; }
   #nosignal .dots::after {
     content: '...'; display: inline-block; overflow: hidden; vertical-align: bottom;
     width: 0; animation: dots 1.2s steps(4, end) infinite;
   }
   @keyframes dots { to { width: 4ch; } }
-  /* Softkey row aligned to CardputerZero physical keys 4, 5, 6, 7, 8 (centers 48, 104, 160, 216, 272 / 320) */
-  .soft-strip {
-    position: relative;
-    width: 640px; max-width: 90vw; height: 38px;
+  /* A key that is down: the keycap lights as in the docs pictures. */
+  #dev g.key, #dev g.ctl { cursor: pointer; }
+  #dev { touch-action: manipulation; -webkit-tap-highlight-color: transparent; }
+  #dev g.lit > rect:nth-of-type(2) { fill: #207dce; stroke: #8fd0ff; }
+  /* Full screen: only the device, as large as the window allows. On a phone held
+     upright it turns sideways, as a landscape screen would show it. */
+  /* The link in the top bar: a dot, with the word beside it where there is room. */
+  .link { display: inline-flex; align-items: center; gap: 6px; }
+  .link .dot { flex: none; width: 9px; height: 9px; border-radius: 50%; background: #26da84; }
+  body.waiting .link .dot { background: #38bcff; }
+  body.nosignal .link .dot { background: #f84e5c; }
+  #unfull {
+    display: none; position: absolute; z-index: 5;
+    right: 0.2%; top: 0.3%; width: 4%; aspect-ratio: 1; min-width: 26px;
+    border-radius: 50%; border: 1px solid #22385c; cursor: pointer;
+    background: rgba(20, 34, 58, .85); color: #8098b9; font: 600 14px system-ui, sans-serif;
   }
-  .zone {
-    box-sizing: border-box;
-    cursor: pointer; touch-action: none; user-select: none;
-    background: #14223a; color: #ebf3ff;
-    border: 1px solid #22385c; border-radius: 6px;
-    font: 600 12px monospace;
-    display: inline-flex; align-items: center; justify-content: center; gap: 5px;
-    transition: background .08s, border-color .08s, transform .05s;
-  }
-  .zone small { color: #38bcff; font-size: 11px; }
-  .zone:hover { border-color: #38bcff; background: #1c3258; }
-  .zone.down { background: #2c84f5; border-color: #38bcff; color: #fff; transform: translateY(1px); }
-  .zone.down small { color: #fff; }
-  .soft-strip .zone {
-    position: absolute; top: 0; height: 36px; width: 16.25%;
-  }
-  .controls-grid {
-    width: 640px; max-width: 90vw;
-    display: flex; align-items: center; justify-content: space-between; gap: 16px;
-    padding-top: 4px; border-top: 1px solid #162642;
-  }
-  .sys-keys { display: flex; flex-wrap: wrap; gap: 8px; }
-  .sys-keys .zone { padding: 8px 14px; }
-  .dpad {
-    display: grid;
-    grid-template-columns: repeat(3, 46px);
-    grid-template-rows: repeat(3, 34px);
-    gap: 5px;
-  }
-  .hint { color: #526888; font-size: 11px; font-family: monospace; }
+  body.full { overflow: hidden; touch-action: none; overscroll-behavior: none; background: #000; padding-top: 0; }
+  body.full nav.tabs, body.full .hint { display: none; }
+  body.full main { position: fixed; inset: 0; padding: 0; justify-content: center; }
+  body.full #device { min-width: 0; flex: none; }
+  body.full.turned #device { transform: rotate(90deg); }
+  body.full #unfull { display: block; }
+  .hint { color: #526888; font: 11px monospace; text-align: center; max-width: 96vw; }
+  .hint b { color: #8098b9; font-weight: 600; }
 </style>
 
-<div class="deck">
-  <div class="deck-hdr">
-    <div><strong>ST7789v3 320&times;170 RGB565</strong> &middot; Kali Cyberdeck Shell (czctl)</div>
-    <div class="hdr-right">
-      <button type="button" class="kbd-toggle" id="kbdmode" title="Forward full PC QWERTY keystrokes directly to Terminal, TextInput &amp; apps">KBD: OFF</button>
-      <div class="status-pill">LINK: <span id="stat">connecting</span></div>
+<div id="side"><span class="link" title="Link to the device"><i class="dot"></i><span class="wide" id="stat">connecting</span></span></div>
+
+<main>
+  <div id="device">
+    <button type="button" id="unfull" title="Leave full screen">&#x2715;</button>
+    <svg id="dev" xmlns="http://www.w3.org/2000/svg" viewBox="245 441 1109 718" role="img" aria-label="CardputerZero keyboard">
+    <path fill="#101b2a" stroke="#2787fa" stroke-width="2.65" stroke-linejoin="round" stroke-linecap="round" d="M 274 447 L 1323 447 L 1348 472 L 1348 1115 Q 1348 1132 1336 1143 Q 1326 1153 1310 1153 L 281 1153 Q 270 1153 260 1143 Q 251 1134 251 1124 L 251 471 Z" /><path fill="none" stroke="#233a55" stroke-width="1.2" stroke-linejoin="round" stroke-linecap="round" d="M 276 453 L 1320 453 L 1341 475 L 1341 1114 Q 1341 1145 1308 1147 L 283 1147 Q 267 1146 259 1131 M 257 1120 L 257 474 L 274 457" />
+    <g>
+          <rect x="509" y="474" width="580" height="315" fill="#0a1422" stroke="#233a55" stroke-width="1.4" stroke-linejoin="round" stroke-linecap="round" rx="7" />
+          <rect x="515" y="479" width="567" height="305" fill="#152b43" stroke="#527da3" stroke-width="1.5" stroke-linejoin="round" stroke-linecap="round" rx="6" />
+          <path fill="#080c10" stroke="#2787fa" stroke-width="1.8" stroke-linejoin="round" stroke-linecap="round" id="lcd-glass" d="M 522.383 482 L 1074.617 482 C 1077.038 482 1079 483.969 1079 486.397 L 1079 776.603 C 1079 779.031 1077.038 781 1074.617 781 L 522.383 781 C 519.962 781 518 779.031 518 776.603 L 518 486.397 C 518 483.969 519.962 482 522.383 482 Z" />
+        </g>
+    <g id="key-esc">
+          <rect x="273.8" y="748.3" width="65.4" height="39.4" fill="#0a1422" stroke="#233a55" stroke-width="1" stroke-linejoin="round" stroke-linecap="round" rx="19.7" />
+          <rect x="275.5" y="750" width="62" height="36" fill="#0c1727" stroke="#5687b6" stroke-width="1.75" stroke-linejoin="round" stroke-linecap="round" rx="18" />
+          <path fill="none" stroke="#345473" stroke-width="1" stroke-linejoin="round" stroke-linecap="round" d="M 280.5 770 C 279.5 761 284.5 754 292.5 754 L 321.5 754 Q 328.5 754 331.5 761" />
+          <path fill="none" stroke="#233a55" stroke-width="1" stroke-linejoin="round" stroke-linecap="round" d="M 285.5 780 Q 288.5 782 293.5 782 L 320.5 782" />
+          
+        </g>
+    <g id="key-tab">
+          <rect x="1257.8" y="748.3" width="65.4" height="39.4" fill="#0a1422" stroke="#233a55" stroke-width="1" stroke-linejoin="round" stroke-linecap="round" rx="19.7" />
+          <rect x="1259.5" y="750" width="62" height="36" fill="#0c1727" stroke="#5687b6" stroke-width="1.75" stroke-linejoin="round" stroke-linecap="round" rx="18" />
+          <path fill="none" stroke="#345473" stroke-width="1" stroke-linejoin="round" stroke-linecap="round" d="M 1264.5 770 C 1263.5 761 1268.5 754 1276.5 754 L 1305.5 754 Q 1312.5 754 1315.5 761" />
+          <path fill="none" stroke="#233a55" stroke-width="1" stroke-linejoin="round" stroke-linecap="round" d="M 1269.5 780 Q 1272.5 782 1277.5 782 L 1304.5 782" />
+        </g>
+    <g>
+        <g>
+          <rect x="262" y="796" width="1073" height="33.5" fill="#102239" stroke="#345473" stroke-width="1.25" stroke-linejoin="round" stroke-linecap="round" rx="0.8" />
+          <path fill="none" stroke="#233a55" stroke-width="0.85" stroke-linejoin="round" stroke-linecap="round" d="M 356 802 L 356 823.5" />
+          <path fill="none" stroke="#233a55" stroke-width="0.85" stroke-linejoin="round" stroke-linecap="round" d="M 454.75 802 L 454.75 823.5" />
+          <path fill="none" stroke="#233a55" stroke-width="0.85" stroke-linejoin="round" stroke-linecap="round" d="M 553.25 802 L 553.25 823.5" />
+          <path fill="none" stroke="#233a55" stroke-width="0.85" stroke-linejoin="round" stroke-linecap="round" d="M 651.75 802 L 651.75 823.5" />
+          <path fill="none" stroke="#233a55" stroke-width="0.85" stroke-linejoin="round" stroke-linecap="round" d="M 750.25 802 L 750.25 823.5" />
+          <path fill="none" stroke="#233a55" stroke-width="0.85" stroke-linejoin="round" stroke-linecap="round" d="M 848.75 802 L 848.75 823.5" />
+          <path fill="none" stroke="#233a55" stroke-width="0.85" stroke-linejoin="round" stroke-linecap="round" d="M 947.25 802 L 947.25 823.5" />
+          <path fill="none" stroke="#233a55" stroke-width="0.85" stroke-linejoin="round" stroke-linecap="round" d="M 1045.5 802 L 1045.5 823.5" />
+          <path fill="none" stroke="#233a55" stroke-width="0.85" stroke-linejoin="round" stroke-linecap="round" d="M 1143.5 802 L 1143.5 823.5" />
+          <path fill="none" stroke="#233a55" stroke-width="0.85" stroke-linejoin="round" stroke-linecap="round" d="M 1241.5 802 L 1241.5 823.5" />
+          <g id="key-1">
+            <rect x="273.8" y="834.3" width="65.4" height="39.4" fill="#0a1422" stroke="#233a55" stroke-width="1" stroke-linejoin="round" stroke-linecap="round" rx="19.7" />
+            <rect x="275.5" y="836" width="62" height="36" fill="#0c1727" stroke="#5687b6" stroke-width="1.75" stroke-linejoin="round" stroke-linecap="round" rx="18" />
+            <path fill="none" stroke="#345473" stroke-width="1" stroke-linejoin="round" stroke-linecap="round" d="M 280.5 856 C 279.5 847 284.5 840 292.5 840 L 321.5 840 Q 328.5 840 331.5 847" />
+            <path fill="none" stroke="#233a55" stroke-width="1" stroke-linejoin="round" stroke-linecap="round" d="M 285.5 866 Q 288.5 868 293.5 868 L 320.5 868" />
+            <text font-family="Menlo, Consolas, 'Liberation Mono', monospace" font-size="14.5" font-weight="700" text-anchor="middle" fill="#35bfff" x="282.5" y="821">F1</text>
+            <text font-family="Menlo, Consolas, 'Liberation Mono', monospace" font-size="28.5" font-weight="700" text-anchor="middle" fill="#edf4ff" x="306.5" y="822">1</text>
+            <text font-family="Menlo, Consolas, 'Liberation Mono', monospace" font-size="22" font-weight="700" text-anchor="middle" fill="#a3c6e6" x="331.5" y="820.5">!</text>
+          </g>
+          <g id="key-2">
+            <rect x="372.8" y="834.3" width="65.4" height="39.4" fill="#0a1422" stroke="#233a55" stroke-width="1" stroke-linejoin="round" stroke-linecap="round" rx="19.7" />
+            <rect x="374.5" y="836" width="62" height="36" fill="#0c1727" stroke="#5687b6" stroke-width="1.75" stroke-linejoin="round" stroke-linecap="round" rx="18" />
+            <path fill="none" stroke="#345473" stroke-width="1" stroke-linejoin="round" stroke-linecap="round" d="M 379.5 856 C 378.5 847 383.5 840 391.5 840 L 420.5 840 Q 427.5 840 430.5 847" />
+            <path fill="none" stroke="#233a55" stroke-width="1" stroke-linejoin="round" stroke-linecap="round" d="M 384.5 866 Q 387.5 868 392.5 868 L 419.5 868" />
+            <text font-family="Menlo, Consolas, 'Liberation Mono', monospace" font-size="14.5" font-weight="700" text-anchor="middle" fill="#35bfff" x="381.5" y="821">F2</text>
+            <text font-family="Menlo, Consolas, 'Liberation Mono', monospace" font-size="28.5" font-weight="700" text-anchor="middle" fill="#edf4ff" x="405.5" y="822">2</text>
+            <text font-family="Menlo, Consolas, 'Liberation Mono', monospace" font-size="22" font-weight="700" text-anchor="middle" fill="#a3c6e6" x="430.5" y="820.5">@</text>
+          </g>
+          <g id="key-3">
+            <rect x="471.3" y="834.3" width="65.4" height="39.4" fill="#0a1422" stroke="#233a55" stroke-width="1" stroke-linejoin="round" stroke-linecap="round" rx="19.7" />
+            <rect x="473" y="836" width="62" height="36" fill="#0c1727" stroke="#5687b6" stroke-width="1.75" stroke-linejoin="round" stroke-linecap="round" rx="18" />
+            <path fill="none" stroke="#345473" stroke-width="1" stroke-linejoin="round" stroke-linecap="round" d="M 478 856 C 477 847 482 840 490 840 L 519 840 Q 526 840 529 847" />
+            <path fill="none" stroke="#233a55" stroke-width="1" stroke-linejoin="round" stroke-linecap="round" d="M 483 866 Q 486 868 491 868 L 518 868" />
+            <text font-family="Menlo, Consolas, 'Liberation Mono', monospace" font-size="14.5" font-weight="700" text-anchor="middle" fill="#35bfff" x="480" y="821">F3</text>
+            <text font-family="Menlo, Consolas, 'Liberation Mono', monospace" font-size="28.5" font-weight="700" text-anchor="middle" fill="#edf4ff" x="504" y="822">3</text>
+            <text font-family="Menlo, Consolas, 'Liberation Mono', monospace" font-size="22" font-weight="700" text-anchor="middle" fill="#a3c6e6" x="529" y="820.5">#</text>
+          </g>
+          <g id="key-4">
+            <rect x="569.8" y="834.3" width="65.4" height="39.4" fill="#0a1422" stroke="#233a55" stroke-width="1" stroke-linejoin="round" stroke-linecap="round" rx="19.7" />
+            <rect x="571.5" y="836" width="62" height="36" fill="#0c1727" stroke="#5687b6" stroke-width="1.75" stroke-linejoin="round" stroke-linecap="round" rx="18" />
+            <path fill="none" stroke="#345473" stroke-width="1" stroke-linejoin="round" stroke-linecap="round" d="M 576.5 856 C 575.5 847 580.5 840 588.5 840 L 617.5 840 Q 624.5 840 627.5 847" />
+            <path fill="none" stroke="#233a55" stroke-width="1" stroke-linejoin="round" stroke-linecap="round" d="M 581.5 866 Q 584.5 868 589.5 868 L 616.5 868" />
+            <text font-family="Menlo, Consolas, 'Liberation Mono', monospace" font-size="14.5" font-weight="700" text-anchor="middle" fill="#35bfff" x="578.5" y="821">F4</text>
+            <text font-family="Menlo, Consolas, 'Liberation Mono', monospace" font-size="28.5" font-weight="700" text-anchor="middle" fill="#edf4ff" x="602.5" y="822">4</text>
+            <text font-family="Menlo, Consolas, 'Liberation Mono', monospace" font-size="22" font-weight="700" text-anchor="middle" fill="#a3c6e6" x="627.5" y="820.5">$</text>
+          </g>
+          <g id="key-5">
+            <rect x="668.3" y="834.3" width="65.4" height="39.4" fill="#0a1422" stroke="#233a55" stroke-width="1" stroke-linejoin="round" stroke-linecap="round" rx="19.7" />
+            <rect x="670" y="836" width="62" height="36" fill="#0c1727" stroke="#5687b6" stroke-width="1.75" stroke-linejoin="round" stroke-linecap="round" rx="18" />
+            <path fill="none" stroke="#345473" stroke-width="1" stroke-linejoin="round" stroke-linecap="round" d="M 675 856 C 674 847 679 840 687 840 L 716 840 Q 723 840 726 847" />
+            <path fill="none" stroke="#233a55" stroke-width="1" stroke-linejoin="round" stroke-linecap="round" d="M 680 866 Q 683 868 688 868 L 715 868" />
+            <text font-family="Menlo, Consolas, 'Liberation Mono', monospace" font-size="14.5" font-weight="700" text-anchor="middle" fill="#35bfff" x="677" y="821">F5</text>
+            <text font-family="Menlo, Consolas, 'Liberation Mono', monospace" font-size="28.5" font-weight="700" text-anchor="middle" fill="#edf4ff" x="701" y="822">5</text>
+            <text font-family="Menlo, Consolas, 'Liberation Mono', monospace" font-size="22" font-weight="700" text-anchor="middle" fill="#a3c6e6" x="726" y="820.5">%</text>
+          </g>
+          <g id="key-6">
+            <rect x="766.8" y="834.3" width="65.4" height="39.4" fill="#0a1422" stroke="#233a55" stroke-width="1" stroke-linejoin="round" stroke-linecap="round" rx="19.7" />
+            <rect x="768.5" y="836" width="62" height="36" fill="#0c1727" stroke="#5687b6" stroke-width="1.75" stroke-linejoin="round" stroke-linecap="round" rx="18" />
+            <path fill="none" stroke="#345473" stroke-width="1" stroke-linejoin="round" stroke-linecap="round" d="M 773.5 856 C 772.5 847 777.5 840 785.5 840 L 814.5 840 Q 821.5 840 824.5 847" />
+            <path fill="none" stroke="#233a55" stroke-width="1" stroke-linejoin="round" stroke-linecap="round" d="M 778.5 866 Q 781.5 868 786.5 868 L 813.5 868" />
+            <text font-family="Menlo, Consolas, 'Liberation Mono', monospace" font-size="14.5" font-weight="700" text-anchor="middle" fill="#35bfff" x="775.5" y="821">F6</text>
+            <text font-family="Menlo, Consolas, 'Liberation Mono', monospace" font-size="28.5" font-weight="700" text-anchor="middle" fill="#edf4ff" x="799.5" y="822">6</text>
+            <text font-family="Menlo, Consolas, 'Liberation Mono', monospace" font-size="22" font-weight="700" text-anchor="middle" fill="#a3c6e6" x="824.5" y="820.5">^</text>
+          </g>
+          <g id="key-7">
+            <rect x="865.3" y="834.3" width="65.4" height="39.4" fill="#0a1422" stroke="#233a55" stroke-width="1" stroke-linejoin="round" stroke-linecap="round" rx="19.7" />
+            <rect x="867" y="836" width="62" height="36" fill="#0c1727" stroke="#5687b6" stroke-width="1.75" stroke-linejoin="round" stroke-linecap="round" rx="18" />
+            <path fill="none" stroke="#345473" stroke-width="1" stroke-linejoin="round" stroke-linecap="round" d="M 872 856 C 871 847 876 840 884 840 L 913 840 Q 920 840 923 847" />
+            <path fill="none" stroke="#233a55" stroke-width="1" stroke-linejoin="round" stroke-linecap="round" d="M 877 866 Q 880 868 885 868 L 912 868" />
+            <text font-family="Menlo, Consolas, 'Liberation Mono', monospace" font-size="14.5" font-weight="700" text-anchor="middle" fill="#35bfff" x="874" y="821">F7</text>
+            <text font-family="Menlo, Consolas, 'Liberation Mono', monospace" font-size="28.5" font-weight="700" text-anchor="middle" fill="#edf4ff" x="898" y="822">7</text>
+            <text font-family="Menlo, Consolas, 'Liberation Mono', monospace" font-size="22" font-weight="700" text-anchor="middle" fill="#a3c6e6" x="923" y="820.5">&amp;</text>
+          </g>
+          <g id="key-8">
+            <rect x="963.8" y="834.3" width="65.4" height="39.4" fill="#0a1422" stroke="#233a55" stroke-width="1" stroke-linejoin="round" stroke-linecap="round" rx="19.7" />
+            <rect x="965.5" y="836" width="62" height="36" fill="#0c1727" stroke="#5687b6" stroke-width="1.75" stroke-linejoin="round" stroke-linecap="round" rx="18" />
+            <path fill="none" stroke="#345473" stroke-width="1" stroke-linejoin="round" stroke-linecap="round" d="M 970.5 856 C 969.5 847 974.5 840 982.5 840 L 1011.5 840 Q 1018.5 840 1021.5 847" />
+            <path fill="none" stroke="#233a55" stroke-width="1" stroke-linejoin="round" stroke-linecap="round" d="M 975.5 866 Q 978.5 868 983.5 868 L 1010.5 868" />
+            <text font-family="Menlo, Consolas, 'Liberation Mono', monospace" font-size="14.5" font-weight="700" text-anchor="middle" fill="#35bfff" x="972.5" y="821">F8</text>
+            <text font-family="Menlo, Consolas, 'Liberation Mono', monospace" font-size="28.5" font-weight="700" text-anchor="middle" fill="#edf4ff" x="996.5" y="822">8</text>
+            <text font-family="Menlo, Consolas, 'Liberation Mono', monospace" font-size="22" font-weight="700" text-anchor="middle" fill="#a3c6e6" x="1021.5" y="820.5">*</text>
+          </g>
+          <g id="key-9">
+            <rect x="1061.8" y="834.3" width="65.4" height="39.4" fill="#0a1422" stroke="#233a55" stroke-width="1" stroke-linejoin="round" stroke-linecap="round" rx="19.7" />
+            <rect x="1063.5" y="836" width="62" height="36" fill="#0c1727" stroke="#5687b6" stroke-width="1.75" stroke-linejoin="round" stroke-linecap="round" rx="18" />
+            <path fill="none" stroke="#345473" stroke-width="1" stroke-linejoin="round" stroke-linecap="round" d="M 1068.5 856 C 1067.5 847 1072.5 840 1080.5 840 L 1109.5 840 Q 1116.5 840 1119.5 847" />
+            <path fill="none" stroke="#233a55" stroke-width="1" stroke-linejoin="round" stroke-linecap="round" d="M 1073.5 866 Q 1076.5 868 1081.5 868 L 1108.5 868" />
+            <text font-family="Menlo, Consolas, 'Liberation Mono', monospace" font-size="14.5" font-weight="700" text-anchor="middle" fill="#35bfff" x="1070.5" y="821">F9</text>
+            <text font-family="Menlo, Consolas, 'Liberation Mono', monospace" font-size="28.5" font-weight="700" text-anchor="middle" fill="#edf4ff" x="1094.5" y="822">9</text>
+            <text font-family="Menlo, Consolas, 'Liberation Mono', monospace" font-size="22" font-weight="700" text-anchor="middle" fill="#a3c6e6" x="1119.5" y="820.5">(</text>
+          </g>
+          <g id="key-0">
+            <rect x="1159.8" y="834.3" width="65.4" height="39.4" fill="#0a1422" stroke="#233a55" stroke-width="1" stroke-linejoin="round" stroke-linecap="round" rx="19.7" />
+            <rect x="1161.5" y="836" width="62" height="36" fill="#0c1727" stroke="#5687b6" stroke-width="1.75" stroke-linejoin="round" stroke-linecap="round" rx="18" />
+            <path fill="none" stroke="#345473" stroke-width="1" stroke-linejoin="round" stroke-linecap="round" d="M 1166.5 856 C 1165.5 847 1170.5 840 1178.5 840 L 1207.5 840 Q 1214.5 840 1217.5 847" />
+            <path fill="none" stroke="#233a55" stroke-width="1" stroke-linejoin="round" stroke-linecap="round" d="M 1171.5 866 Q 1174.5 868 1179.5 868 L 1206.5 868" />
+            <text font-family="Menlo, Consolas, 'Liberation Mono', monospace" font-size="12.4" font-weight="700" text-anchor="middle" fill="#35bfff" x="1165.5" y="821">F10</text>
+            <text font-family="Menlo, Consolas, 'Liberation Mono', monospace" font-size="28.5" font-weight="700" text-anchor="middle" fill="#edf4ff" x="1192.5" y="822">0</text>
+            <text font-family="Menlo, Consolas, 'Liberation Mono', monospace" font-size="22" font-weight="700" text-anchor="middle" fill="#a3c6e6" x="1217.5" y="820.5">)</text>
+          </g>
+          <g id="key-del">
+            <rect x="1257.8" y="834.3" width="65.4" height="39.4" fill="#0a1422" stroke="#233a55" stroke-width="1" stroke-linejoin="round" stroke-linecap="round" rx="19.7" />
+            <rect x="1259.5" y="836" width="62" height="36" fill="#0c1727" stroke="#5687b6" stroke-width="1.75" stroke-linejoin="round" stroke-linecap="round" rx="18" />
+            <path fill="none" stroke="#345473" stroke-width="1" stroke-linejoin="round" stroke-linecap="round" d="M 1264.5 856 C 1263.5 847 1268.5 840 1276.5 840 L 1305.5 840 Q 1312.5 840 1315.5 847" />
+            <path fill="none" stroke="#233a55" stroke-width="1" stroke-linejoin="round" stroke-linecap="round" d="M 1269.5 866 Q 1272.5 868 1277.5 868 L 1304.5 868" />
+            <text font-family="Menlo, Consolas, 'Liberation Mono', monospace" font-size="15" font-weight="700" text-anchor="middle" fill="#35bfff" x="1273.5" y="820">DEL</text>
+            <path fill="#edf4ff" d="M 1293.5 812 L 1306.5 802 L 1306.5 807 L 1321.5 807 L 1321.5 817 L 1306.5 817 L 1306.5 822 Z" />
+          </g>
+        </g>
+        <g>
+          <rect x="262" y="882" width="1073" height="33.5" fill="#102239" stroke="#345473" stroke-width="1.25" stroke-linejoin="round" stroke-linecap="round" rx="0.8" />
+          <path fill="none" stroke="#233a55" stroke-width="0.85" stroke-linejoin="round" stroke-linecap="round" d="M 356 888 L 356 909.5" />
+          <path fill="none" stroke="#233a55" stroke-width="0.85" stroke-linejoin="round" stroke-linecap="round" d="M 454.75 888 L 454.75 909.5" />
+          <path fill="none" stroke="#233a55" stroke-width="0.85" stroke-linejoin="round" stroke-linecap="round" d="M 553.25 888 L 553.25 909.5" />
+          <path fill="none" stroke="#233a55" stroke-width="0.85" stroke-linejoin="round" stroke-linecap="round" d="M 651.75 888 L 651.75 909.5" />
+          <path fill="none" stroke="#233a55" stroke-width="0.85" stroke-linejoin="round" stroke-linecap="round" d="M 750.25 888 L 750.25 909.5" />
+          <path fill="none" stroke="#233a55" stroke-width="0.85" stroke-linejoin="round" stroke-linecap="round" d="M 848.75 888 L 848.75 909.5" />
+          <path fill="none" stroke="#233a55" stroke-width="0.85" stroke-linejoin="round" stroke-linecap="round" d="M 947.25 888 L 947.25 909.5" />
+          <path fill="none" stroke="#233a55" stroke-width="0.85" stroke-linejoin="round" stroke-linecap="round" d="M 1045.5 888 L 1045.5 909.5" />
+          <path fill="none" stroke="#233a55" stroke-width="0.85" stroke-linejoin="round" stroke-linecap="round" d="M 1143.5 888 L 1143.5 909.5" />
+          <path fill="none" stroke="#233a55" stroke-width="0.85" stroke-linejoin="round" stroke-linecap="round" d="M 1241.5 888 L 1241.5 909.5" />
+          <g id="key-sym">
+            <rect x="273.8" y="919.3" width="65.4" height="39.4" fill="#0a1422" stroke="#233a55" stroke-width="1" stroke-linejoin="round" stroke-linecap="round" rx="19.7" />
+            <rect x="275.5" y="921" width="62" height="36" fill="#0c1727" stroke="#5687b6" stroke-width="1.75" stroke-linejoin="round" stroke-linecap="round" rx="18" />
+            <path fill="none" stroke="#345473" stroke-width="1" stroke-linejoin="round" stroke-linecap="round" d="M 280.5 941 C 279.5 932 284.5 925 292.5 925 L 321.5 925 Q 328.5 925 331.5 932" />
+            <path fill="none" stroke="#233a55" stroke-width="1" stroke-linejoin="round" stroke-linecap="round" d="M 285.5 951 Q 288.5 953 293.5 953 L 320.5 953" />
+            <rect x="275.5" y="884.2" width="62" height="29.1" fill="#152b43" stroke="#527da3" stroke-width="0.95" stroke-linejoin="round" stroke-linecap="round" rx="1" />
+            <text font-family="Menlo, Consolas, 'Liberation Mono', monospace" font-size="20" font-weight="700" text-anchor="middle" fill="#35bfff" x="306.5" y="905.6" letter-spacing="0.25">sym</text>
+          </g>
+          <g id="key-q">
+            <rect x="372.8" y="919.3" width="65.4" height="39.4" fill="#0a1422" stroke="#233a55" stroke-width="1" stroke-linejoin="round" stroke-linecap="round" rx="19.7" />
+            <rect x="374.5" y="921" width="62" height="36" fill="#0c1727" stroke="#5687b6" stroke-width="1.75" stroke-linejoin="round" stroke-linecap="round" rx="18" />
+            <path fill="none" stroke="#345473" stroke-width="1" stroke-linejoin="round" stroke-linecap="round" d="M 379.5 941 C 378.5 932 383.5 925 391.5 925 L 420.5 925 Q 427.5 925 430.5 932" />
+            <path fill="none" stroke="#233a55" stroke-width="1" stroke-linejoin="round" stroke-linecap="round" d="M 384.5 951 Q 387.5 953 392.5 953 L 419.5 953" />
+            <path fill="#35bfff" d="M 364.5 890 L 373.5 898 L 364.5 906 Z" />
+            <rect x="376.5" y="890" width="2.7" height="16" fill="#35bfff" />
+            <rect x="381.5" y="890" width="2.7" height="16" fill="#35bfff" />
+            <text font-family="Menlo, Consolas, 'Liberation Mono', monospace" font-size="28.5" font-weight="700" text-anchor="middle" fill="#edf4ff" x="405.5" y="908">Q</text>
+            <text font-family="Menlo, Consolas, 'Liberation Mono', monospace" font-size="22" font-weight="700" text-anchor="middle" fill="#a3c6e6" x="430.5" y="906.5">~</text>
+          </g>
+          <g id="key-w">
+            <rect x="471.3" y="919.3" width="65.4" height="39.4" fill="#0a1422" stroke="#233a55" stroke-width="1" stroke-linejoin="round" stroke-linecap="round" rx="19.7" />
+            <rect x="473" y="921" width="62" height="36" fill="#0c1727" stroke="#5687b6" stroke-width="1.75" stroke-linejoin="round" stroke-linecap="round" rx="18" />
+            <path fill="none" stroke="#345473" stroke-width="1" stroke-linejoin="round" stroke-linecap="round" d="M 478 941 C 477 932 482 925 490 925 L 519 925 Q 526 925 529 932" />
+            <path fill="none" stroke="#233a55" stroke-width="1" stroke-linejoin="round" stroke-linecap="round" d="M 483 951 Q 486 953 491 953 L 518 953" />
+            <path fill="#35bfff" d="M 485 890 L 476 898 L 485 906 Z" />
+            <path fill="#35bfff" d="M 476 890 L 467 898 L 476 906 Z" />
+            <text font-family="Menlo, Consolas, 'Liberation Mono', monospace" font-size="28.5" font-weight="700" text-anchor="middle" fill="#edf4ff" x="504" y="908">W</text>
+            <text font-family="Menlo, Consolas, 'Liberation Mono', monospace" font-size="22" font-weight="700" text-anchor="middle" fill="#a3c6e6" x="529" y="906.5">`</text>
+          </g>
+          <g id="key-e">
+            <rect x="569.8" y="919.3" width="65.4" height="39.4" fill="#0a1422" stroke="#233a55" stroke-width="1" stroke-linejoin="round" stroke-linecap="round" rx="19.7" />
+            <rect x="571.5" y="921" width="62" height="36" fill="#0c1727" stroke="#5687b6" stroke-width="1.75" stroke-linejoin="round" stroke-linecap="round" rx="18" />
+            <path fill="none" stroke="#345473" stroke-width="1" stroke-linejoin="round" stroke-linecap="round" d="M 576.5 941 C 575.5 932 580.5 925 588.5 925 L 617.5 925 Q 624.5 925 627.5 932" />
+            <path fill="none" stroke="#233a55" stroke-width="1" stroke-linejoin="round" stroke-linecap="round" d="M 581.5 951 Q 584.5 953 589.5 953 L 616.5 953" />
+            <path fill="#35bfff" d="M 561.5 890 L 570.5 898 L 561.5 906 Z" />
+            <path fill="#35bfff" d="M 570.5 890 L 579.5 898 L 570.5 906 Z" />
+            <text font-family="Menlo, Consolas, 'Liberation Mono', monospace" font-size="28.5" font-weight="700" text-anchor="middle" fill="#edf4ff" x="602.5" y="908">E</text>
+            <text font-family="Menlo, Consolas, 'Liberation Mono', monospace" font-size="22" font-weight="700" text-anchor="middle" fill="#a3c6e6" x="627.5" y="906.5">_</text>
+          </g>
+          <g id="key-r">
+            <rect x="668.3" y="919.3" width="65.4" height="39.4" fill="#0a1422" stroke="#233a55" stroke-width="1" stroke-linejoin="round" stroke-linecap="round" rx="19.7" />
+            <rect x="670" y="921" width="62" height="36" fill="#0c1727" stroke="#5687b6" stroke-width="1.75" stroke-linejoin="round" stroke-linecap="round" rx="18" />
+            <path fill="none" stroke="#345473" stroke-width="1" stroke-linejoin="round" stroke-linecap="round" d="M 675 941 C 674 932 679 925 687 925 L 716 925 Q 723 925 726 932" />
+            <path fill="none" stroke="#233a55" stroke-width="1" stroke-linejoin="round" stroke-linecap="round" d="M 680 951 Q 683 953 688 953 L 715 953" />
+            <text font-family="Menlo, Consolas, 'Liberation Mono', monospace" font-size="28.5" font-weight="700" text-anchor="middle" fill="#edf4ff" x="701" y="908">R</text>
+            <text font-family="Menlo, Consolas, 'Liberation Mono', monospace" font-size="22" font-weight="700" text-anchor="middle" fill="#a3c6e6" x="726" y="906.5">−</text>
+          </g>
+          <g id="key-t">
+            <rect x="766.8" y="919.3" width="65.4" height="39.4" fill="#0a1422" stroke="#233a55" stroke-width="1" stroke-linejoin="round" stroke-linecap="round" rx="19.7" />
+            <rect x="768.5" y="921" width="62" height="36" fill="#0c1727" stroke="#5687b6" stroke-width="1.75" stroke-linejoin="round" stroke-linecap="round" rx="18" />
+            <path fill="none" stroke="#345473" stroke-width="1" stroke-linejoin="round" stroke-linecap="round" d="M 773.5 941 C 772.5 932 777.5 925 785.5 925 L 814.5 925 Q 821.5 925 824.5 932" />
+            <path fill="none" stroke="#233a55" stroke-width="1" stroke-linejoin="round" stroke-linecap="round" d="M 778.5 951 Q 781.5 953 786.5 953 L 813.5 953" />
+            <text font-family="Menlo, Consolas, 'Liberation Mono', monospace" font-size="28.5" font-weight="700" text-anchor="middle" fill="#edf4ff" x="799.5" y="908">T</text>
+            <text font-family="Menlo, Consolas, 'Liberation Mono', monospace" font-size="22" font-weight="700" text-anchor="middle" fill="#a3c6e6" x="824.5" y="906.5">+</text>
+          </g>
+          <g id="key-y">
+            <rect x="865.3" y="919.3" width="65.4" height="39.4" fill="#0a1422" stroke="#233a55" stroke-width="1" stroke-linejoin="round" stroke-linecap="round" rx="19.7" />
+            <rect x="867" y="921" width="62" height="36" fill="#0c1727" stroke="#5687b6" stroke-width="1.75" stroke-linejoin="round" stroke-linecap="round" rx="18" />
+            <path fill="none" stroke="#345473" stroke-width="1" stroke-linejoin="round" stroke-linecap="round" d="M 872 941 C 871 932 876 925 884 925 L 913 925 Q 920 925 923 932" />
+            <path fill="none" stroke="#233a55" stroke-width="1" stroke-linejoin="round" stroke-linecap="round" d="M 877 951 Q 880 953 885 953 L 912 953" />
+            <text font-family="Menlo, Consolas, 'Liberation Mono', monospace" font-size="28.5" font-weight="700" text-anchor="middle" fill="#edf4ff" x="898" y="908">Y</text>
+            <text font-family="Menlo, Consolas, 'Liberation Mono', monospace" font-size="22" font-weight="700" text-anchor="middle" fill="#a3c6e6" x="923" y="906.5">=</text>
+          </g>
+          <g id="key-u">
+            <rect x="963.8" y="919.3" width="65.4" height="39.4" fill="#0a1422" stroke="#233a55" stroke-width="1" stroke-linejoin="round" stroke-linecap="round" rx="19.7" />
+            <rect x="965.5" y="921" width="62" height="36" fill="#0c1727" stroke="#5687b6" stroke-width="1.75" stroke-linejoin="round" stroke-linecap="round" rx="18" />
+            <path fill="none" stroke="#345473" stroke-width="1" stroke-linejoin="round" stroke-linecap="round" d="M 970.5 941 C 969.5 932 974.5 925 982.5 925 L 1011.5 925 Q 1018.5 925 1021.5 932" />
+            <path fill="none" stroke="#233a55" stroke-width="1" stroke-linejoin="round" stroke-linecap="round" d="M 975.5 951 Q 978.5 953 983.5 953 L 1010.5 953" />
+            <circle cx="966.5" cy="898" r="5.3" fill="none" stroke="#35bfff" stroke-width="1.7" stroke-linejoin="round" stroke-linecap="round" />
+            <path fill="none" stroke="#35bfff" stroke-width="1.45" stroke-linejoin="round" stroke-linecap="round" d="M 974.5 898 L 977 898" />
+            <path fill="none" stroke="#35bfff" stroke-width="1.45" stroke-linejoin="round" stroke-linecap="round" d="M 972.157 903.657 L 973.925 905.425" />
+            <path fill="none" stroke="#35bfff" stroke-width="1.45" stroke-linejoin="round" stroke-linecap="round" d="M 966.5 906 L 966.5 908.5" />
+            <path fill="none" stroke="#35bfff" stroke-width="1.45" stroke-linejoin="round" stroke-linecap="round" d="M 960.843 903.657 L 959.075 905.425" />
+            <path fill="none" stroke="#35bfff" stroke-width="1.45" stroke-linejoin="round" stroke-linecap="round" d="M 958.5 898 L 956 898" />
+            <path fill="none" stroke="#35bfff" stroke-width="1.45" stroke-linejoin="round" stroke-linecap="round" d="M 960.843 892.343 L 959.075 890.575" />
+            <path fill="none" stroke="#35bfff" stroke-width="1.45" stroke-linejoin="round" stroke-linecap="round" d="M 966.5 890 L 966.5 887.5" />
+            <path fill="none" stroke="#35bfff" stroke-width="1.45" stroke-linejoin="round" stroke-linecap="round" d="M 972.157 892.343 L 973.925 890.575" />
+            <text font-family="Menlo, Consolas, 'Liberation Mono', monospace" font-size="28.5" font-weight="700" text-anchor="middle" fill="#edf4ff" x="996.5" y="908">U</text>
+            <text font-family="Menlo, Consolas, 'Liberation Mono', monospace" font-size="22" font-weight="700" text-anchor="middle" fill="#a3c6e6" x="1021.5" y="906.5">[</text>
+          </g>
+          <g id="key-i">
+            <rect x="1061.8" y="919.3" width="65.4" height="39.4" fill="#0a1422" stroke="#233a55" stroke-width="1" stroke-linejoin="round" stroke-linecap="round" rx="19.7" />
+            <rect x="1063.5" y="921" width="62" height="36" fill="#0c1727" stroke="#5687b6" stroke-width="1.75" stroke-linejoin="round" stroke-linecap="round" rx="18" />
+            <path fill="none" stroke="#345473" stroke-width="1" stroke-linejoin="round" stroke-linecap="round" d="M 1068.5 941 C 1067.5 932 1072.5 925 1080.5 925 L 1109.5 925 Q 1116.5 925 1119.5 932" />
+            <path fill="none" stroke="#233a55" stroke-width="1" stroke-linejoin="round" stroke-linecap="round" d="M 1073.5 951 Q 1076.5 953 1081.5 953 L 1108.5 953" />
+            <circle cx="1064.5" cy="898" r="5.3" fill="none" stroke="#35bfff" stroke-width="1.7" stroke-linejoin="round" stroke-linecap="round" />
+            <path fill="none" stroke="#35bfff" stroke-width="1.45" stroke-linejoin="round" stroke-linecap="round" d="M 1072.5 898 L 1075 898" />
+            <path fill="none" stroke="#35bfff" stroke-width="1.45" stroke-linejoin="round" stroke-linecap="round" d="M 1070.157 903.657 L 1071.925 905.425" />
+            <path fill="none" stroke="#35bfff" stroke-width="1.45" stroke-linejoin="round" stroke-linecap="round" d="M 1064.5 906 L 1064.5 908.5" />
+            <path fill="none" stroke="#35bfff" stroke-width="1.45" stroke-linejoin="round" stroke-linecap="round" d="M 1058.843 903.657 L 1057.075 905.425" />
+            <path fill="none" stroke="#35bfff" stroke-width="1.45" stroke-linejoin="round" stroke-linecap="round" d="M 1056.5 898 L 1054 898" />
+            <path fill="none" stroke="#35bfff" stroke-width="1.45" stroke-linejoin="round" stroke-linecap="round" d="M 1058.843 892.343 L 1057.075 890.575" />
+            <path fill="none" stroke="#35bfff" stroke-width="1.45" stroke-linejoin="round" stroke-linecap="round" d="M 1064.5 890 L 1064.5 887.5" />
+            <path fill="none" stroke="#35bfff" stroke-width="1.45" stroke-linejoin="round" stroke-linecap="round" d="M 1070.157 892.343 L 1071.925 890.575" />
+            <text font-family="Menlo, Consolas, 'Liberation Mono', monospace" font-size="28.5" font-weight="700" text-anchor="middle" fill="#edf4ff" x="1094.5" y="908">I</text>
+            <text font-family="Menlo, Consolas, 'Liberation Mono', monospace" font-size="22" font-weight="700" text-anchor="middle" fill="#a3c6e6" x="1119.5" y="906.5">]</text>
+          </g>
+          <g id="key-o">
+            <rect x="1159.8" y="919.3" width="65.4" height="39.4" fill="#0a1422" stroke="#233a55" stroke-width="1" stroke-linejoin="round" stroke-linecap="round" rx="19.7" />
+            <rect x="1161.5" y="921" width="62" height="36" fill="#0c1727" stroke="#5687b6" stroke-width="1.75" stroke-linejoin="round" stroke-linecap="round" rx="18" />
+            <path fill="none" stroke="#345473" stroke-width="1" stroke-linejoin="round" stroke-linecap="round" d="M 1166.5 941 C 1165.5 932 1170.5 925 1178.5 925 L 1207.5 925 Q 1214.5 925 1217.5 932" />
+            <path fill="none" stroke="#233a55" stroke-width="1" stroke-linejoin="round" stroke-linecap="round" d="M 1171.5 951 Q 1174.5 953 1179.5 953 L 1206.5 953" />
+            <text font-family="Menlo, Consolas, 'Liberation Mono', monospace" font-size="12.4" font-weight="700" text-anchor="middle" fill="#35bfff" x="1165.5" y="907">F11</text>
+            <text font-family="Menlo, Consolas, 'Liberation Mono', monospace" font-size="28.5" font-weight="700" text-anchor="middle" fill="#edf4ff" x="1192.5" y="908">O</text>
+            <text font-family="Menlo, Consolas, 'Liberation Mono', monospace" font-size="22" font-weight="700" text-anchor="middle" fill="#a3c6e6" x="1217.5" y="906.5">{</text>
+          </g>
+          <g id="key-p">
+            <rect x="1257.8" y="919.3" width="65.4" height="39.4" fill="#0a1422" stroke="#233a55" stroke-width="1" stroke-linejoin="round" stroke-linecap="round" rx="19.7" />
+            <rect x="1259.5" y="921" width="62" height="36" fill="#0c1727" stroke="#5687b6" stroke-width="1.75" stroke-linejoin="round" stroke-linecap="round" rx="18" />
+            <path fill="none" stroke="#345473" stroke-width="1" stroke-linejoin="round" stroke-linecap="round" d="M 1264.5 941 C 1263.5 932 1268.5 925 1276.5 925 L 1305.5 925 Q 1312.5 925 1315.5 932" />
+            <path fill="none" stroke="#233a55" stroke-width="1" stroke-linejoin="round" stroke-linecap="round" d="M 1269.5 951 Q 1272.5 953 1277.5 953 L 1304.5 953" />
+            <text font-family="Menlo, Consolas, 'Liberation Mono', monospace" font-size="12.4" font-weight="700" text-anchor="middle" fill="#35bfff" x="1263.5" y="907">F12</text>
+            <text font-family="Menlo, Consolas, 'Liberation Mono', monospace" font-size="28.5" font-weight="700" text-anchor="middle" fill="#edf4ff" x="1290.5" y="908">P</text>
+            <text font-family="Menlo, Consolas, 'Liberation Mono', monospace" font-size="22" font-weight="700" text-anchor="middle" fill="#a3c6e6" x="1315.5" y="906.5">}</text>
+          </g>
+        </g>
+        <g>
+          <rect x="262" y="967" width="1073" height="33.5" fill="#102239" stroke="#345473" stroke-width="1.25" stroke-linejoin="round" stroke-linecap="round" rx="0.8" />
+          <path fill="none" stroke="#233a55" stroke-width="0.85" stroke-linejoin="round" stroke-linecap="round" d="M 356 973 L 356 994.5" />
+          <path fill="none" stroke="#233a55" stroke-width="0.85" stroke-linejoin="round" stroke-linecap="round" d="M 454.75 973 L 454.75 994.5" />
+          <path fill="none" stroke="#233a55" stroke-width="0.85" stroke-linejoin="round" stroke-linecap="round" d="M 553.25 973 L 553.25 994.5" />
+          <path fill="none" stroke="#233a55" stroke-width="0.85" stroke-linejoin="round" stroke-linecap="round" d="M 651.75 973 L 651.75 994.5" />
+          <path fill="none" stroke="#233a55" stroke-width="0.85" stroke-linejoin="round" stroke-linecap="round" d="M 750.25 973 L 750.25 994.5" />
+          <path fill="none" stroke="#233a55" stroke-width="0.85" stroke-linejoin="round" stroke-linecap="round" d="M 848.75 973 L 848.75 994.5" />
+          <path fill="none" stroke="#233a55" stroke-width="0.85" stroke-linejoin="round" stroke-linecap="round" d="M 947.25 973 L 947.25 994.5" />
+          <path fill="none" stroke="#233a55" stroke-width="0.85" stroke-linejoin="round" stroke-linecap="round" d="M 1045.5 973 L 1045.5 994.5" />
+          <path fill="none" stroke="#233a55" stroke-width="0.85" stroke-linejoin="round" stroke-linecap="round" d="M 1143.5 973 L 1143.5 994.5" />
+          <path fill="none" stroke="#233a55" stroke-width="0.85" stroke-linejoin="round" stroke-linecap="round" d="M 1241.5 973 L 1241.5 994.5" />
+          <g id="key-shift">
+            <rect x="273.8" y="1004.8" width="65.4" height="39.4" fill="#0a1422" stroke="#233a55" stroke-width="1" stroke-linejoin="round" stroke-linecap="round" rx="19.7" />
+            <rect x="275.5" y="1006.5" width="62" height="36" fill="#0c1727" stroke="#5687b6" stroke-width="1.75" stroke-linejoin="round" stroke-linecap="round" rx="18" />
+            <path fill="none" stroke="#345473" stroke-width="1" stroke-linejoin="round" stroke-linecap="round" d="M 280.5 1026.5 C 279.5 1017.5 284.5 1010.5 292.5 1010.5 L 321.5 1010.5 Q 328.5 1010.5 331.5 1017.5" />
+            <path fill="none" stroke="#233a55" stroke-width="1" stroke-linejoin="round" stroke-linecap="round" d="M 285.5 1036.5 Q 288.5 1038.5 293.5 1038.5 L 320.5 1038.5" />
+            <rect x="275.5" y="969.2" width="62" height="29.1" fill="#152b43" stroke="#527da3" stroke-width="0.95" stroke-linejoin="round" stroke-linecap="round" rx="1" />
+            <text font-family="Menlo, Consolas, 'Liberation Mono', monospace" font-size="19" font-weight="700" text-anchor="middle" fill="#35bfff" x="306.5" y="990.6" letter-spacing="0.25">shift</text>
+          </g>
+          <g id="key-a">
+            <rect x="372.8" y="1004.8" width="65.4" height="39.4" fill="#0a1422" stroke="#233a55" stroke-width="1" stroke-linejoin="round" stroke-linecap="round" rx="19.7" />
+            <rect x="374.5" y="1006.5" width="62" height="36" fill="#0c1727" stroke="#5687b6" stroke-width="1.75" stroke-linejoin="round" stroke-linecap="round" rx="18" />
+            <path fill="none" stroke="#345473" stroke-width="1" stroke-linejoin="round" stroke-linecap="round" d="M 379.5 1026.5 C 378.5 1017.5 383.5 1010.5 391.5 1010.5 L 420.5 1010.5 Q 427.5 1010.5 430.5 1017.5" />
+            <path fill="none" stroke="#233a55" stroke-width="1" stroke-linejoin="round" stroke-linecap="round" d="M 384.5 1036.5 Q 387.5 1038.5 392.5 1038.5 L 419.5 1038.5" />
+            <path fill="#35bfff" d="M 361.5 979 L 366.5 979 L 372.5 973 L 372.5 993 L 366.5 987 L 361.5 987 Z" />
+            <path fill="none" stroke="#35bfff" stroke-width="1.7" stroke-linejoin="round" stroke-linecap="round" d="M 376.5 978 L 385.5 988" />
+            <path fill="none" stroke="#35bfff" stroke-width="1.7" stroke-linejoin="round" stroke-linecap="round" d="M 385.5 978 L 376.5 988" />
+            <text font-family="Menlo, Consolas, 'Liberation Mono', monospace" font-size="28.5" font-weight="700" text-anchor="middle" fill="#edf4ff" x="405.5" y="993">A</text>
+            <text font-family="Menlo, Consolas, 'Liberation Mono', monospace" font-size="22" font-weight="700" text-anchor="middle" fill="#a3c6e6" x="430.5" y="991.5">;</text>
+          </g>
+          <g id="key-s">
+            <rect x="471.3" y="1004.8" width="65.4" height="39.4" fill="#0a1422" stroke="#233a55" stroke-width="1" stroke-linejoin="round" stroke-linecap="round" rx="19.7" />
+            <rect x="473" y="1006.5" width="62" height="36" fill="#0c1727" stroke="#5687b6" stroke-width="1.75" stroke-linejoin="round" stroke-linecap="round" rx="18" />
+            <path fill="none" stroke="#345473" stroke-width="1" stroke-linejoin="round" stroke-linecap="round" d="M 478 1026.5 C 477 1017.5 482 1010.5 490 1010.5 L 519 1010.5 Q 526 1010.5 529 1017.5" />
+            <path fill="none" stroke="#233a55" stroke-width="1" stroke-linejoin="round" stroke-linecap="round" d="M 483 1036.5 Q 486 1038.5 491 1038.5 L 518 1038.5" />
+            <path fill="#35bfff" d="M 460 979 L 465 979 L 471 973 L 471 993 L 465 987 L 460 987 Z" />
+            <path fill="none" stroke="#35bfff" stroke-width="1.5" stroke-linejoin="round" stroke-linecap="round" d="M 475 979 Q 481 983 475 987" />
+            <text font-family="Menlo, Consolas, 'Liberation Mono', monospace" font-size="28.5" font-weight="700" text-anchor="middle" fill="#edf4ff" x="504" y="993">S</text>
+            <text font-family="Menlo, Consolas, 'Liberation Mono', monospace" font-size="22" font-weight="700" text-anchor="middle" fill="#a3c6e6" x="529" y="991.5">:</text>
+          </g>
+          <g id="key-d">
+            <rect x="569.8" y="1004.8" width="65.4" height="39.4" fill="#0a1422" stroke="#233a55" stroke-width="1" stroke-linejoin="round" stroke-linecap="round" rx="19.7" />
+            <rect x="571.5" y="1006.5" width="62" height="36" fill="#0c1727" stroke="#5687b6" stroke-width="1.75" stroke-linejoin="round" stroke-linecap="round" rx="18" />
+            <path fill="none" stroke="#345473" stroke-width="1" stroke-linejoin="round" stroke-linecap="round" d="M 576.5 1026.5 C 575.5 1017.5 580.5 1010.5 588.5 1010.5 L 617.5 1010.5 Q 624.5 1010.5 627.5 1017.5" />
+            <path fill="none" stroke="#233a55" stroke-width="1" stroke-linejoin="round" stroke-linecap="round" d="M 581.5 1036.5 Q 584.5 1038.5 589.5 1038.5 L 616.5 1038.5" />
+            <path fill="#35bfff" d="M 558.5 979 L 563.5 979 L 569.5 973 L 569.5 993 L 563.5 987 L 558.5 987 Z" />
+            <path fill="none" stroke="#35bfff" stroke-width="1.5" stroke-linejoin="round" stroke-linecap="round" d="M 573.5 979 Q 579.5 983 573.5 987" />
+            <path fill="none" stroke="#35bfff" stroke-width="1.6" stroke-linejoin="round" stroke-linecap="round" d="M 576.5 975 Q 586.5 983 576.5 991" />
+            <text font-family="Menlo, Consolas, 'Liberation Mono', monospace" font-size="28.5" font-weight="700" text-anchor="middle" fill="#edf4ff" x="602.5" y="993">D</text>
+            <text font-family="Menlo, Consolas, 'Liberation Mono', monospace" font-size="22" font-weight="700" text-anchor="middle" fill="#a3c6e6" x="627.5" y="991.5">'</text>
+          </g>
+          <g id="key-f">
+            <rect x="668.3" y="1004.8" width="65.4" height="39.4" fill="#0a1422" stroke="#233a55" stroke-width="1" stroke-linejoin="round" stroke-linecap="round" rx="19.7" />
+            <rect x="670" y="1006.5" width="62" height="36" fill="#0c1727" stroke="#5687b6" stroke-width="1.75" stroke-linejoin="round" stroke-linecap="round" rx="18" />
+            <path fill="none" stroke="#345473" stroke-width="1" stroke-linejoin="round" stroke-linecap="round" d="M 675 1026.5 C 674 1017.5 679 1010.5 687 1010.5 L 716 1010.5 Q 723 1010.5 726 1017.5" />
+            <path fill="none" stroke="#233a55" stroke-width="1" stroke-linejoin="round" stroke-linecap="round" d="M 680 1036.5 Q 683 1038.5 688 1038.5 L 715 1038.5" />
+            <path fill="#35bfff" d="M 661 990 L 681 990 L 671 976 Z" />
+            <text font-family="Menlo, Consolas, 'Liberation Mono', monospace" font-size="28.5" font-weight="700" text-anchor="middle" fill="#edf4ff" x="701" y="993">F</text>
+          </g>
+          <g id="key-g">
+            <rect x="766.8" y="1004.8" width="65.4" height="39.4" fill="#0a1422" stroke="#233a55" stroke-width="1" stroke-linejoin="round" stroke-linecap="round" rx="19.7" />
+            <rect x="768.5" y="1006.5" width="62" height="36" fill="#0c1727" stroke="#5687b6" stroke-width="1.75" stroke-linejoin="round" stroke-linecap="round" rx="18" />
+            <path fill="none" stroke="#345473" stroke-width="1" stroke-linejoin="round" stroke-linecap="round" d="M 773.5 1026.5 C 772.5 1017.5 777.5 1010.5 785.5 1010.5 L 814.5 1010.5 Q 821.5 1010.5 824.5 1017.5" />
+            <path fill="none" stroke="#233a55" stroke-width="1" stroke-linejoin="round" stroke-linecap="round" d="M 778.5 1036.5 Q 781.5 1038.5 786.5 1038.5 L 813.5 1038.5" />
+            <text font-family="Menlo, Consolas, 'Liberation Mono', monospace" font-size="28.5" font-weight="700" text-anchor="middle" fill="#edf4ff" x="799.5" y="993">G</text>
+            <text font-family="Menlo, Consolas, 'Liberation Mono', monospace" font-size="22" font-weight="700" text-anchor="middle" fill="#a3c6e6" x="824.5" y="991.5">"</text>
+          </g>
+          <g id="key-h">
+            <rect x="865.3" y="1004.8" width="65.4" height="39.4" fill="#0a1422" stroke="#233a55" stroke-width="1" stroke-linejoin="round" stroke-linecap="round" rx="19.7" />
+            <rect x="867" y="1006.5" width="62" height="36" fill="#0c1727" stroke="#5687b6" stroke-width="1.75" stroke-linejoin="round" stroke-linecap="round" rx="18" />
+            <path fill="none" stroke="#345473" stroke-width="1" stroke-linejoin="round" stroke-linecap="round" d="M 872 1026.5 C 871 1017.5 876 1010.5 884 1010.5 L 913 1010.5 Q 920 1010.5 923 1017.5" />
+            <path fill="none" stroke="#233a55" stroke-width="1" stroke-linejoin="round" stroke-linecap="round" d="M 877 1036.5 Q 880 1038.5 885 1038.5 L 912 1038.5" />
+            <text font-family="Menlo, Consolas, 'Liberation Mono', monospace" font-size="11.5" font-weight="700" text-anchor="middle" fill="#35bfff" x="871" y="982">HE</text>
+            <text font-family="Menlo, Consolas, 'Liberation Mono', monospace" font-size="11.5" font-weight="700" text-anchor="middle" fill="#35bfff" x="871" y="994">LP</text>
+            <text font-family="Menlo, Consolas, 'Liberation Mono', monospace" font-size="28.5" font-weight="700" text-anchor="middle" fill="#edf4ff" x="898" y="993">H</text>
+            <text font-family="Menlo, Consolas, 'Liberation Mono', monospace" font-size="22" font-weight="700" text-anchor="middle" fill="#a3c6e6" x="923" y="991.5">&lt;</text>
+          </g>
+          <g id="key-j">
+            <rect x="963.8" y="1004.8" width="65.4" height="39.4" fill="#0a1422" stroke="#233a55" stroke-width="1" stroke-linejoin="round" stroke-linecap="round" rx="19.7" />
+            <rect x="965.5" y="1006.5" width="62" height="36" fill="#0c1727" stroke="#5687b6" stroke-width="1.75" stroke-linejoin="round" stroke-linecap="round" rx="18" />
+            <path fill="none" stroke="#345473" stroke-width="1" stroke-linejoin="round" stroke-linecap="round" d="M 970.5 1026.5 C 969.5 1017.5 974.5 1010.5 982.5 1010.5 L 1011.5 1010.5 Q 1018.5 1010.5 1021.5 1017.5" />
+            <path fill="none" stroke="#233a55" stroke-width="1" stroke-linejoin="round" stroke-linecap="round" d="M 975.5 1036.5 Q 978.5 1038.5 983.5 1038.5 L 1010.5 1038.5" />
+            <rect x="954.5" y="974" width="24" height="9" fill="none" stroke="#35bfff" stroke-width="1.1" stroke-linejoin="round" stroke-linecap="round" rx="1" />
+            <path fill="none" stroke="#35bfff" stroke-width="1" stroke-linejoin="round" stroke-linecap="round" d="M 973.5 976 L 977.5 980" />
+            <path fill="none" stroke="#35bfff" stroke-width="1" stroke-linejoin="round" stroke-linecap="round" d="M 977.5 976 L 973.5 980" />
+            <text font-family="Menlo, Consolas, 'Liberation Mono', monospace" font-size="9" font-weight="700" text-anchor="middle" fill="#35bfff" x="966.5" y="993">PRSC</text>
+            <text font-family="Menlo, Consolas, 'Liberation Mono', monospace" font-size="28.5" font-weight="700" text-anchor="middle" fill="#edf4ff" x="996.5" y="993">J</text>
+            <text font-family="Menlo, Consolas, 'Liberation Mono', monospace" font-size="22" font-weight="700" text-anchor="middle" fill="#a3c6e6" x="1021.5" y="991.5">&gt;</text>
+          </g>
+          <g id="key-k">
+            <rect x="1061.8" y="1004.8" width="65.4" height="39.4" fill="#0a1422" stroke="#233a55" stroke-width="1" stroke-linejoin="round" stroke-linecap="round" rx="19.7" />
+            <rect x="1063.5" y="1006.5" width="62" height="36" fill="#0c1727" stroke="#5687b6" stroke-width="1.75" stroke-linejoin="round" stroke-linecap="round" rx="18" />
+            <path fill="none" stroke="#345473" stroke-width="1" stroke-linejoin="round" stroke-linecap="round" d="M 1068.5 1026.5 C 1067.5 1017.5 1072.5 1010.5 1080.5 1010.5 L 1109.5 1010.5 Q 1116.5 1010.5 1119.5 1017.5" />
+            <path fill="none" stroke="#233a55" stroke-width="1" stroke-linejoin="round" stroke-linecap="round" d="M 1073.5 1036.5 Q 1076.5 1038.5 1081.5 1038.5 L 1108.5 1038.5" />
+            <text font-family="Menlo, Consolas, 'Liberation Mono', monospace" font-size="11.5" font-weight="700" text-anchor="middle" fill="#35bfff" x="1067.5" y="982">HO</text>
+            <text font-family="Menlo, Consolas, 'Liberation Mono', monospace" font-size="11.5" font-weight="700" text-anchor="middle" fill="#35bfff" x="1067.5" y="994">ME</text>
+            <text font-family="Menlo, Consolas, 'Liberation Mono', monospace" font-size="28.5" font-weight="700" text-anchor="middle" fill="#edf4ff" x="1094.5" y="993">K</text>
+            <text font-family="Menlo, Consolas, 'Liberation Mono', monospace" font-size="22" font-weight="700" text-anchor="middle" fill="#a3c6e6" x="1119.5" y="991.5">\</text>
+          </g>
+          <g id="key-l">
+            <rect x="1159.8" y="1004.8" width="65.4" height="39.4" fill="#0a1422" stroke="#233a55" stroke-width="1" stroke-linejoin="round" stroke-linecap="round" rx="19.7" />
+            <rect x="1161.5" y="1006.5" width="62" height="36" fill="#0c1727" stroke="#5687b6" stroke-width="1.75" stroke-linejoin="round" stroke-linecap="round" rx="18" />
+            <path fill="none" stroke="#345473" stroke-width="1" stroke-linejoin="round" stroke-linecap="round" d="M 1166.5 1026.5 C 1165.5 1017.5 1170.5 1010.5 1178.5 1010.5 L 1207.5 1010.5 Q 1214.5 1010.5 1217.5 1017.5" />
+            <path fill="none" stroke="#233a55" stroke-width="1" stroke-linejoin="round" stroke-linecap="round" d="M 1171.5 1036.5 Q 1174.5 1038.5 1179.5 1038.5 L 1206.5 1038.5" />
+            <text font-family="Menlo, Consolas, 'Liberation Mono', monospace" font-size="11.5" font-weight="700" text-anchor="middle" fill="#35bfff" x="1165.5" y="982">PG</text>
+            <text font-family="Menlo, Consolas, 'Liberation Mono', monospace" font-size="11.5" font-weight="700" text-anchor="middle" fill="#35bfff" x="1165.5" y="994">UP</text>
+            <text font-family="Menlo, Consolas, 'Liberation Mono', monospace" font-size="28.5" font-weight="700" text-anchor="middle" fill="#edf4ff" x="1192.5" y="993">L</text>
+            <text font-family="Menlo, Consolas, 'Liberation Mono', monospace" font-size="22" font-weight="700" text-anchor="middle" fill="#a3c6e6" x="1217.5" y="991.5">|</text>
+          </g>
+          <g id="key-ok">
+            <rect x="1257.8" y="1004.8" width="65.4" height="39.4" fill="#0a1422" stroke="#233a55" stroke-width="1" stroke-linejoin="round" stroke-linecap="round" rx="19.7" />
+            <rect x="1259.5" y="1006.5" width="62" height="36" fill="#0c1727" stroke="#5687b6" stroke-width="1.75" stroke-linejoin="round" stroke-linecap="round" rx="18" />
+            <path fill="none" stroke="#345473" stroke-width="1" stroke-linejoin="round" stroke-linecap="round" d="M 1264.5 1026.5 C 1263.5 1017.5 1268.5 1010.5 1276.5 1010.5 L 1305.5 1010.5 Q 1312.5 1010.5 1315.5 1017.5" />
+            <path fill="none" stroke="#233a55" stroke-width="1" stroke-linejoin="round" stroke-linecap="round" d="M 1269.5 1036.5 Q 1272.5 1038.5 1277.5 1038.5 L 1304.5 1038.5" />
+            <path fill="#edf4ff" d="M 1288.5 975 L 1288.5 986 L 1276.5 986 L 1276.5 991 L 1264.5 983 L 1276.5 975 L 1276.5 980 L 1282.5 980 L 1282.5 975 Z" />
+            <text font-family="Menlo, Consolas, 'Liberation Mono', monospace" font-size="18" font-weight="700" text-anchor="middle" fill="#edf4ff" x="1307.5" y="990.5">OK</text>
+          </g>
+        </g>
+        <g>
+          <rect x="262" y="1052" width="1073" height="33.5" fill="#102239" stroke="#345473" stroke-width="1.25" stroke-linejoin="round" stroke-linecap="round" rx="0.8" />
+          <path fill="none" stroke="#233a55" stroke-width="0.85" stroke-linejoin="round" stroke-linecap="round" d="M 356 1058 L 356 1079.5" />
+          <path fill="none" stroke="#233a55" stroke-width="0.85" stroke-linejoin="round" stroke-linecap="round" d="M 454.75 1058 L 454.75 1079.5" />
+          <path fill="none" stroke="#233a55" stroke-width="0.85" stroke-linejoin="round" stroke-linecap="round" d="M 553.25 1058 L 553.25 1079.5" />
+          <path fill="none" stroke="#233a55" stroke-width="0.85" stroke-linejoin="round" stroke-linecap="round" d="M 651.75 1058 L 651.75 1079.5" />
+          <path fill="none" stroke="#233a55" stroke-width="0.85" stroke-linejoin="round" stroke-linecap="round" d="M 750.25 1058 L 750.25 1079.5" />
+          <path fill="none" stroke="#233a55" stroke-width="0.85" stroke-linejoin="round" stroke-linecap="round" d="M 848.75 1058 L 848.75 1079.5" />
+          <path fill="none" stroke="#233a55" stroke-width="0.85" stroke-linejoin="round" stroke-linecap="round" d="M 947.25 1058 L 947.25 1079.5" />
+          <path fill="none" stroke="#233a55" stroke-width="0.85" stroke-linejoin="round" stroke-linecap="round" d="M 1045.5 1058 L 1045.5 1079.5" />
+          <path fill="none" stroke="#233a55" stroke-width="0.85" stroke-linejoin="round" stroke-linecap="round" d="M 1143.5 1058 L 1143.5 1079.5" />
+          <path fill="none" stroke="#233a55" stroke-width="0.85" stroke-linejoin="round" stroke-linecap="round" d="M 1241.5 1058 L 1241.5 1079.5" />
+          <g id="key-fn">
+            <rect x="273.8" y="1089.8" width="65.4" height="39.4" fill="#0a1422" stroke="#233a55" stroke-width="1" stroke-linejoin="round" stroke-linecap="round" rx="19.7" />
+            <rect x="275.5" y="1091.5" width="62" height="36" fill="#0c1727" stroke="#5687b6" stroke-width="1.75" stroke-linejoin="round" stroke-linecap="round" rx="18" />
+            <path fill="none" stroke="#345473" stroke-width="1" stroke-linejoin="round" stroke-linecap="round" d="M 280.5 1111.5 C 279.5 1102.5 284.5 1095.5 292.5 1095.5 L 321.5 1095.5 Q 328.5 1095.5 331.5 1102.5" />
+            <path fill="none" stroke="#233a55" stroke-width="1" stroke-linejoin="round" stroke-linecap="round" d="M 285.5 1121.5 Q 288.5 1123.5 293.5 1123.5 L 320.5 1123.5" />
+            <rect x="275.5" y="1054.2" width="62" height="29.1" fill="#152b43" stroke="#527da3" stroke-width="0.95" stroke-linejoin="round" stroke-linecap="round" rx="1" />
+            <text font-family="Menlo, Consolas, 'Liberation Mono', monospace" font-size="20" font-weight="700" text-anchor="middle" fill="#35bfff" x="306.5" y="1075.6" letter-spacing="0.25">fn</text>
+          </g>
+          <g id="key-ctrl">
+            <rect x="372.8" y="1089.8" width="65.4" height="39.4" fill="#0a1422" stroke="#233a55" stroke-width="1" stroke-linejoin="round" stroke-linecap="round" rx="19.7" />
+            <rect x="374.5" y="1091.5" width="62" height="36" fill="#0c1727" stroke="#5687b6" stroke-width="1.75" stroke-linejoin="round" stroke-linecap="round" rx="18" />
+            <path fill="none" stroke="#345473" stroke-width="1" stroke-linejoin="round" stroke-linecap="round" d="M 379.5 1111.5 C 378.5 1102.5 383.5 1095.5 391.5 1095.5 L 420.5 1095.5 Q 427.5 1095.5 430.5 1102.5" />
+            <path fill="none" stroke="#233a55" stroke-width="1" stroke-linejoin="round" stroke-linecap="round" d="M 384.5 1121.5 Q 387.5 1123.5 392.5 1123.5 L 419.5 1123.5" />
+            <rect x="374.5" y="1054.2" width="62" height="29.1" fill="#152b43" stroke="#527da3" stroke-width="0.95" stroke-linejoin="round" stroke-linecap="round" rx="1" />
+            <text font-family="Menlo, Consolas, 'Liberation Mono', monospace" font-size="20" font-weight="700" text-anchor="middle" fill="#35bfff" x="405.5" y="1075.6" letter-spacing="0.25">ctrl</text>
+          </g>
+          <g id="key-alt">
+            <rect x="471.3" y="1089.8" width="65.4" height="39.4" fill="#0a1422" stroke="#233a55" stroke-width="1" stroke-linejoin="round" stroke-linecap="round" rx="19.7" />
+            <rect x="473" y="1091.5" width="62" height="36" fill="#0c1727" stroke="#5687b6" stroke-width="1.75" stroke-linejoin="round" stroke-linecap="round" rx="18" />
+            <path fill="none" stroke="#345473" stroke-width="1" stroke-linejoin="round" stroke-linecap="round" d="M 478 1111.5 C 477 1102.5 482 1095.5 490 1095.5 L 519 1095.5 Q 526 1095.5 529 1102.5" />
+            <path fill="none" stroke="#233a55" stroke-width="1" stroke-linejoin="round" stroke-linecap="round" d="M 483 1121.5 Q 486 1123.5 491 1123.5 L 518 1123.5" />
+            <rect x="473" y="1054.2" width="62" height="29.1" fill="#152b43" stroke="#527da3" stroke-width="0.95" stroke-linejoin="round" stroke-linecap="round" rx="1" />
+            <text font-family="Menlo, Consolas, 'Liberation Mono', monospace" font-size="20" font-weight="700" text-anchor="middle" fill="#35bfff" x="504" y="1075.6" letter-spacing="0.25">alt</text>
+          </g>
+          <g id="key-z">
+            <rect x="569.8" y="1089.8" width="65.4" height="39.4" fill="#0a1422" stroke="#233a55" stroke-width="1" stroke-linejoin="round" stroke-linecap="round" rx="19.7" />
+            <rect x="571.5" y="1091.5" width="62" height="36" fill="#0c1727" stroke="#5687b6" stroke-width="1.75" stroke-linejoin="round" stroke-linecap="round" rx="18" />
+            <path fill="none" stroke="#345473" stroke-width="1" stroke-linejoin="round" stroke-linecap="round" d="M 576.5 1111.5 C 575.5 1102.5 580.5 1095.5 588.5 1095.5 L 617.5 1095.5 Q 624.5 1095.5 627.5 1102.5" />
+            <path fill="none" stroke="#233a55" stroke-width="1" stroke-linejoin="round" stroke-linecap="round" d="M 581.5 1121.5 Q 584.5 1123.5 589.5 1123.5 L 616.5 1123.5" />
+            <path fill="#35bfff" d="M 579.5 1059 L 564.5 1068 L 579.5 1077 Z" />
+            <text font-family="Menlo, Consolas, 'Liberation Mono', monospace" font-size="28.5" font-weight="700" text-anchor="middle" fill="#edf4ff" x="602.5" y="1078">Z</text>
+          </g>
+          <g id="key-x">
+            <rect x="668.3" y="1089.8" width="65.4" height="39.4" fill="#0a1422" stroke="#233a55" stroke-width="1" stroke-linejoin="round" stroke-linecap="round" rx="19.7" />
+            <rect x="670" y="1091.5" width="62" height="36" fill="#0c1727" stroke="#5687b6" stroke-width="1.75" stroke-linejoin="round" stroke-linecap="round" rx="18" />
+            <path fill="none" stroke="#345473" stroke-width="1" stroke-linejoin="round" stroke-linecap="round" d="M 675 1111.5 C 674 1102.5 679 1095.5 687 1095.5 L 716 1095.5 Q 723 1095.5 726 1102.5" />
+            <path fill="none" stroke="#233a55" stroke-width="1" stroke-linejoin="round" stroke-linecap="round" d="M 680 1121.5 Q 683 1123.5 688 1123.5 L 715 1123.5" />
+            <path fill="#35bfff" d="M 661 1062 L 681 1062 L 671 1076 Z" />
+            <text font-family="Menlo, Consolas, 'Liberation Mono', monospace" font-size="28.5" font-weight="700" text-anchor="middle" fill="#edf4ff" x="701" y="1078">X</text>
+          </g>
+          <g id="key-c">
+            <rect x="766.8" y="1089.8" width="65.4" height="39.4" fill="#0a1422" stroke="#233a55" stroke-width="1" stroke-linejoin="round" stroke-linecap="round" rx="19.7" />
+            <rect x="768.5" y="1091.5" width="62" height="36" fill="#0c1727" stroke="#5687b6" stroke-width="1.75" stroke-linejoin="round" stroke-linecap="round" rx="18" />
+            <path fill="none" stroke="#345473" stroke-width="1" stroke-linejoin="round" stroke-linecap="round" d="M 773.5 1111.5 C 772.5 1102.5 777.5 1095.5 785.5 1095.5 L 814.5 1095.5 Q 821.5 1095.5 824.5 1102.5" />
+            <path fill="none" stroke="#233a55" stroke-width="1" stroke-linejoin="round" stroke-linecap="round" d="M 778.5 1121.5 Q 781.5 1123.5 786.5 1123.5 L 813.5 1123.5" />
+            <path fill="#35bfff" d="M 763.5 1059 L 778.5 1068 L 763.5 1077 Z" />
+            <text font-family="Menlo, Consolas, 'Liberation Mono', monospace" font-size="28.5" font-weight="700" text-anchor="middle" fill="#edf4ff" x="799.5" y="1078">C</text>
+          </g>
+          <g id="key-v">
+            <rect x="865.3" y="1089.8" width="65.4" height="39.4" fill="#0a1422" stroke="#233a55" stroke-width="1" stroke-linejoin="round" stroke-linecap="round" rx="19.7" />
+            <rect x="867" y="1091.5" width="62" height="36" fill="#0c1727" stroke="#5687b6" stroke-width="1.75" stroke-linejoin="round" stroke-linecap="round" rx="18" />
+            <path fill="none" stroke="#345473" stroke-width="1" stroke-linejoin="round" stroke-linecap="round" d="M 872 1111.5 C 871 1102.5 876 1095.5 884 1095.5 L 913 1095.5 Q 920 1095.5 923 1102.5" />
+            <path fill="none" stroke="#233a55" stroke-width="1" stroke-linejoin="round" stroke-linecap="round" d="M 877 1121.5 Q 880 1123.5 885 1123.5 L 912 1123.5" />
+            <text font-family="Menlo, Consolas, 'Liberation Mono', monospace" font-size="28.5" font-weight="700" text-anchor="middle" fill="#edf4ff" x="898" y="1078">V</text>
+            <text font-family="Menlo, Consolas, 'Liberation Mono', monospace" font-size="22" font-weight="700" text-anchor="middle" fill="#a3c6e6" x="923" y="1076.5">,</text>
+          </g>
+          <g id="key-b">
+            <rect x="963.8" y="1089.8" width="65.4" height="39.4" fill="#0a1422" stroke="#233a55" stroke-width="1" stroke-linejoin="round" stroke-linecap="round" rx="19.7" />
+            <rect x="965.5" y="1091.5" width="62" height="36" fill="#0c1727" stroke="#5687b6" stroke-width="1.75" stroke-linejoin="round" stroke-linecap="round" rx="18" />
+            <path fill="none" stroke="#345473" stroke-width="1" stroke-linejoin="round" stroke-linecap="round" d="M 970.5 1111.5 C 969.5 1102.5 974.5 1095.5 982.5 1095.5 L 1011.5 1095.5 Q 1018.5 1095.5 1021.5 1102.5" />
+            <path fill="none" stroke="#233a55" stroke-width="1" stroke-linejoin="round" stroke-linecap="round" d="M 975.5 1121.5 Q 978.5 1123.5 983.5 1123.5 L 1010.5 1123.5" />
+            <text font-family="Menlo, Consolas, 'Liberation Mono', monospace" font-size="12.4" font-weight="700" text-anchor="middle" fill="#35bfff" x="969.5" y="1077">INS</text>
+            <text font-family="Menlo, Consolas, 'Liberation Mono', monospace" font-size="28.5" font-weight="700" text-anchor="middle" fill="#edf4ff" x="996.5" y="1078">B</text>
+            <text font-family="Menlo, Consolas, 'Liberation Mono', monospace" font-size="22" font-weight="700" text-anchor="middle" fill="#a3c6e6" x="1021.5" y="1076.5">.</text>
+          </g>
+          <g id="key-n">
+            <rect x="1061.8" y="1089.8" width="65.4" height="39.4" fill="#0a1422" stroke="#233a55" stroke-width="1" stroke-linejoin="round" stroke-linecap="round" rx="19.7" />
+            <rect x="1063.5" y="1091.5" width="62" height="36" fill="#0c1727" stroke="#5687b6" stroke-width="1.75" stroke-linejoin="round" stroke-linecap="round" rx="18" />
+            <path fill="none" stroke="#345473" stroke-width="1" stroke-linejoin="round" stroke-linecap="round" d="M 1068.5 1111.5 C 1067.5 1102.5 1072.5 1095.5 1080.5 1095.5 L 1109.5 1095.5 Q 1116.5 1095.5 1119.5 1102.5" />
+            <path fill="none" stroke="#233a55" stroke-width="1" stroke-linejoin="round" stroke-linecap="round" d="M 1073.5 1121.5 Q 1076.5 1123.5 1081.5 1123.5 L 1108.5 1123.5" />
+            <text font-family="Menlo, Consolas, 'Liberation Mono', monospace" font-size="12.4" font-weight="700" text-anchor="middle" fill="#35bfff" x="1067.5" y="1077">END</text>
+            <text font-family="Menlo, Consolas, 'Liberation Mono', monospace" font-size="28.5" font-weight="700" text-anchor="middle" fill="#edf4ff" x="1094.5" y="1078">N</text>
+            <text font-family="Menlo, Consolas, 'Liberation Mono', monospace" font-size="22" font-weight="700" text-anchor="middle" fill="#a3c6e6" x="1119.5" y="1076.5">/</text>
+          </g>
+          <g id="key-m">
+            <rect x="1159.8" y="1089.8" width="65.4" height="39.4" fill="#0a1422" stroke="#233a55" stroke-width="1" stroke-linejoin="round" stroke-linecap="round" rx="19.7" />
+            <rect x="1161.5" y="1091.5" width="62" height="36" fill="#0c1727" stroke="#5687b6" stroke-width="1.75" stroke-linejoin="round" stroke-linecap="round" rx="18" />
+            <path fill="none" stroke="#345473" stroke-width="1" stroke-linejoin="round" stroke-linecap="round" d="M 1166.5 1111.5 C 1165.5 1102.5 1170.5 1095.5 1178.5 1095.5 L 1207.5 1095.5 Q 1214.5 1095.5 1217.5 1102.5" />
+            <path fill="none" stroke="#233a55" stroke-width="1" stroke-linejoin="round" stroke-linecap="round" d="M 1171.5 1121.5 Q 1174.5 1123.5 1179.5 1123.5 L 1206.5 1123.5" />
+            <text font-family="Menlo, Consolas, 'Liberation Mono', monospace" font-size="11.5" font-weight="700" text-anchor="middle" fill="#35bfff" x="1165.5" y="1067">PG</text>
+            <text font-family="Menlo, Consolas, 'Liberation Mono', monospace" font-size="11.5" font-weight="700" text-anchor="middle" fill="#35bfff" x="1165.5" y="1079">DN</text>
+            <text font-family="Menlo, Consolas, 'Liberation Mono', monospace" font-size="28.5" font-weight="700" text-anchor="middle" fill="#edf4ff" x="1192.5" y="1078">M</text>
+            <text font-family="Menlo, Consolas, 'Liberation Mono', monospace" font-size="22" font-weight="700" text-anchor="middle" fill="#a3c6e6" x="1217.5" y="1076.5">?</text>
+          </g>
+          <g id="key-space">
+            <rect x="1257.8" y="1089.8" width="65.4" height="39.4" fill="#0a1422" stroke="#233a55" stroke-width="1" stroke-linejoin="round" stroke-linecap="round" rx="19.7" />
+            <rect x="1259.5" y="1091.5" width="62" height="36" fill="#0c1727" stroke="#5687b6" stroke-width="1.75" stroke-linejoin="round" stroke-linecap="round" rx="18" />
+            <path fill="none" stroke="#345473" stroke-width="1" stroke-linejoin="round" stroke-linecap="round" d="M 1264.5 1111.5 C 1263.5 1102.5 1268.5 1095.5 1276.5 1095.5 L 1305.5 1095.5 Q 1312.5 1095.5 1315.5 1102.5" />
+            <path fill="none" stroke="#233a55" stroke-width="1" stroke-linejoin="round" stroke-linecap="round" d="M 1269.5 1121.5 Q 1272.5 1123.5 1277.5 1123.5 L 1304.5 1123.5" />
+            <path fill="none" stroke="#edf4ff" stroke-width="3.1" stroke-linejoin="round" stroke-linecap="round" d="M 1270.5 1069 L 1270.5 1076 L 1310.5 1076 L 1310.5 1069" />
+          </g>
+        </g>
+      </g>
+    <text x="306.5" y="740" font-family="Menlo, Consolas, 'Liberation Mono', monospace" font-size="20" font-weight="700" text-anchor="middle" fill="#35bfff">ESC</text>
+    <text x="1290.5" y="740" font-family="Menlo, Consolas, 'Liberation Mono', monospace" font-size="20" font-weight="700" text-anchor="middle" fill="#35bfff">TAB</text>
+    <!-- The page's own buttons, beside the screen: they are not keys of the device. -->
+    <rect x="264" y="470" width="238" height="246" rx="16" fill="none" stroke="#233a55" stroke-width="1.2" stroke-dasharray="5 5"/>
+    <rect x="1096" y="470" width="238" height="246" rx="16" fill="none" stroke="#233a55" stroke-width="1.2" stroke-dasharray="5 5"/>
+    <g id="ctl-up" class="ctl" data-ev="103"><rect x="345.3" y="477.3" width="75.4" height="75.4" rx="33.7" fill="#0a1422" stroke="#233a55" stroke-width="1"/><rect x="347.0" y="479.0" width="72" height="72" rx="32.0" fill="#0c1727" stroke="#5687b6" stroke-width="1.75"/><path fill="#35bfff" d="M 383.0 500.0 L 398.0 525.5 L 368.0 525.5 Z"/></g>
+    <g id="ctl-down" class="ctl" data-ev="108"><rect x="345.3" y="633.3" width="75.4" height="75.4" rx="33.7" fill="#0a1422" stroke="#233a55" stroke-width="1"/><rect x="347.0" y="635.0" width="72" height="72" rx="32.0" fill="#0c1727" stroke="#5687b6" stroke-width="1.75"/><path fill="#35bfff" d="M 383.0 686.0 L 398.0 660.5 L 368.0 660.5 Z"/></g>
+    <g id="ctl-left" class="ctl" data-ev="105"><rect x="267.3" y="555.3" width="75.4" height="75.4" rx="33.7" fill="#0a1422" stroke="#233a55" stroke-width="1"/><rect x="269.0" y="557.0" width="72" height="72" rx="32.0" fill="#0c1727" stroke="#5687b6" stroke-width="1.75"/><path fill="#35bfff" d="M 290.0 593.0 L 315.5 578.0 L 315.5 608.0 Z"/></g>
+    <g id="ctl-right" class="ctl" data-ev="106"><rect x="423.3" y="555.3" width="75.4" height="75.4" rx="33.7" fill="#0a1422" stroke="#233a55" stroke-width="1"/><rect x="425.0" y="557.0" width="72" height="72" rx="32.0" fill="#0c1727" stroke="#5687b6" stroke-width="1.75"/><path fill="#35bfff" d="M 476.0 593.0 L 450.5 578.0 L 450.5 608.0 Z"/></g>
+    <g id="ctl-ok" class="ctl" data-ev="28"><rect x="345.3" y="555.3" width="75.4" height="75.4" rx="33.7" fill="#0a1422" stroke="#233a55" stroke-width="1"/><rect x="347.0" y="557.0" width="72" height="72" rx="32.0" fill="#0c1727" stroke="#5687b6" stroke-width="1.75"/><text font-family="Menlo, Consolas, 'Liberation Mono', monospace" font-weight="700" text-anchor="middle" font-size="22" fill="#edf4ff" x="383" y="600.9">OK</text></g>
+    <g id="ctl-apps" class="ctl" data-ev="15" data-mod="56"><rect x="1106.3" y="480.3" width="217.4" height="71.4" rx="31.7" fill="#0a1422" stroke="#233a55" stroke-width="1"/><rect x="1108.0" y="482" width="214" height="68" rx="30.0" fill="#0c1727" stroke="#5687b6" stroke-width="1.75"/><text font-family="Menlo, Consolas, 'Liberation Mono', monospace" font-weight="700" text-anchor="middle" font-size="24" fill="#edf4ff" x="1215" y="524.6">Apps</text></g>
+    <g id="ctl-enter" class="ctl" data-ev="28"><rect x="1106.3" y="557.3" width="217.4" height="71.4" rx="31.7" fill="#0a1422" stroke="#233a55" stroke-width="1"/><rect x="1108.0" y="559" width="214" height="68" rx="30.0" fill="#0c1727" stroke="#5687b6" stroke-width="1.75"/><text font-family="Menlo, Consolas, 'Liberation Mono', monospace" font-weight="700" text-anchor="middle" font-size="24" fill="#edf4ff" x="1215" y="601.6">Enter</text></g>
+    <g id="ctl-esc" class="ctl" data-ev="1"><rect x="1106.3" y="634.3" width="217.4" height="71.4" rx="31.7" fill="#0a1422" stroke="#233a55" stroke-width="1"/><rect x="1108.0" y="636" width="214" height="68" rx="30.0" fill="#0c1727" stroke="#5687b6" stroke-width="1.75"/><text font-family="Menlo, Consolas, 'Liberation Mono', monospace" font-weight="700" text-anchor="middle" font-size="24" fill="#edf4ff" x="1215" y="678.6">Esc</text></g>
+    </svg>
+    <div id="screen">
+      <canvas id="panel" width="320" height="170"></canvas>
+      <div id="nosignal"><span class="lost">NO SIGNAL</span><span class="wait">CONNECTING<span class="dots"></span></span></div>
     </div>
   </div>
-
-  <div id="bezel">
-    <canvas id="panel" width="320" height="170"></canvas>
-    <div id="nosignal"><span class="lost">NO SIGNAL</span><span class="wait">CONNECTING<span class="dots"></span></span></div>
+  <div class="hint">
+    Type on your keyboard as usual: each key goes to the CardputerZero, and the keys it stands for light up.
+    You can paste text here. <b>Hold Esc</b> leaves the terminal. You can also click or tap the keys: a modifier such as shift, sym, or fn stays lit for the next key.
   </div>
-
-  <div class="soft-strip" id="softrow"></div>
-
-  <div class="controls-grid">
-    <div class="sys-keys" id="syskeys"></div>
-    <div class="hint" id="kbdhint">Keys: 4 5 6 7 8 &middot; Arrows / F Z X C &middot; Enter &middot; Esc &middot; Tab</div>
-    <div class="dpad" id="dpad"></div>
-  </div>
-</div>
+</main>
 
 <script src="remote.js"></script>
 <script>
-flipperTabs();
+flipperTabs(document.getElementById('side'));
+const fullBtn = flipperNavButton('full', 'full', 'Full screen');
+document.getElementById('side').insertBefore(fullBtn, document.querySelector('#side .nav-btn'));
 document.body.classList.add('waiting');
 
-// Wire names kept 1:1 with FlipperKey::ALL ('esc','view','power','edit','run','up','down','left','right','ok','back','appsw','ptt')
-const SOFT_ZONES = [
-  { a: 'esc',   k: '4', sub: 'ESC',  leftPct: (22 / 320) * 100 },
-  { a: 'view',  k: '5', sub: 'VIEW', leftPct: (78 / 320) * 100 },
-  { a: 'power', k: '6', sub: 'ACT',  leftPct: (134 / 320) * 100 },
-  { a: 'edit',  k: '7', sub: 'EDIT', leftPct: (190 / 320) * 100 },
-  { a: 'run',   k: '8', sub: 'RUN',  leftPct: (246 / 320) * 100 },
-];
-
-const SYS_ZONES = [
-  { a: 'back',  k: 'Esc',  sub: 'Back' },
-  { a: 'appsw', k: 'Tab',  sub: 'Deck' },
-  { a: 'ptt',   k: '~',    sub: 'Aux' },
-];
-
-const DPAD_ZONES = [
-  null,                         { a: 'up',    k: '\u2191' }, null,
-  { a: 'left',  k: '\u2190' },  { a: 'ok',    k: 'OK' },     { a: 'right', k: '\u2192' },
-  null,                         { a: 'down',  k: '\u2193' }, null,
-];
-
-function makeBtn(z) {
-  const el = document.createElement('button');
-  el.className = 'zone';
-  el.dataset.k = z.a;
-  el.innerHTML = z.sub ? `<span>${z.k}</span><small>${z.sub}</small>` : `<span>${z.k}</span>`;
-  return el;
-}
-
-const softrow = document.getElementById('softrow');
-for (const z of SOFT_ZONES) {
-  const b = makeBtn(z);
-  b.style.left = z.leftPct.toFixed(3) + '%';
-  softrow.appendChild(b);
-}
-
-const syskeys = document.getElementById('syskeys');
-for (const z of SYS_ZONES) syskeys.appendChild(makeBtn(z));
-
-const dpad = document.getElementById('dpad');
-for (const cell of DPAD_ZONES) {
-  if (!cell) {
-    dpad.appendChild(document.createElement('div'));
-  } else {
-    dpad.appendChild(makeBtn(cell));
-  }
-}
-
-flipperWireInput('.zone');
-
-const kbdBtn = document.getElementById('kbdmode');
-const kbdHint = document.getElementById('kbdhint');
-if (kbdBtn) {
-  kbdBtn.addEventListener('click', () => {
-    const on = flipperSetDirectKbd(!flipperDirectKbd());
-    kbdBtn.classList.toggle('active', on);
-    kbdBtn.textContent = on ? 'KBD: FULL QWERTY' : 'KBD: OFF';
-    if (kbdHint) {
-      kbdHint.textContent = on
-        ? 'Direct QWERTY active (Terminal / TextInput / Ctrl+C / Hold Esc)'
-        : 'Keys: 4 5 6 7 8 \u00b7 Arrows / F Z X C \u00b7 Enter \u00b7 Esc \u00b7 Tab';
+// ── Sending ──────────────────────────────────────────────────────────────────
+// Each key is one request, and the device answers each on a new connection, so
+// requests sent together can arrive in any order. Shift around a capital, or a
+// key and its release, must arrive in order: the queue sends one at a time.
+const queue = [];
+let sending = false;
+async function pump() {
+  if (sending) return;
+  sending = true;
+  while (queue.length) {
+    const body = queue.shift();
+    try {
+      await fetch('input', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(body),
+      });
+    } catch (e) {
+      // The stream shows the lost link. Keys typed meanwhile are dropped.
+      queue.length = 0;
     }
-    kbdBtn.blur();
-  });
+  }
+  sending = false;
+}
+function send(evdev, down, ch) {
+  queue.push(ch ? { evdev, down, ch } : { evdev, down });
+  pump();
 }
 
+// ── Keys as a US keyboard sends them ─────────────────────────────────────────
+// The device reads the Web KVM as a US keyboard. A character is sent as the US
+// key that types it, with Shift as that key needs, so every keyboard layout
+// types what its keys show.
+const SHIFT = 42, CTRL = 29, ALT = 56, ALTGR = 100;
+const US = {};
+'1234567890'.split('').forEach((c, i) => { US[c] = [2 + i, false]; });
+')!@#$%^&*('.split('').forEach((c, i) => { US[c] = [i === 0 ? 11 : 1 + i, true]; });
+const LETTERS = { q:16, w:17, e:18, r:19, t:20, y:21, u:22, i:23, o:24, p:25,
+  a:30, s:31, d:32, f:33, g:34, h:35, j:36, k:37, l:38,
+  z:44, x:45, c:46, v:47, b:48, n:49, m:50 };
+for (const [c, ev] of Object.entries(LETTERS)) { US[c] = [ev, false]; US[c.toUpperCase()] = [ev, true]; }
+for (const [lo, hi, ev] of [['-', '_', 12], ['=', '+', 13], ['[', '{', 26], [']', '}', 27],
+  [';', ':', 39], ["'", '"', 40], ['`', '~', 41], ['\\', '|', 43], [',', '<', 51],
+  ['.', '>', 52], ['/', '?', 53]]) { US[lo] = [ev, false]; US[hi] = [ev, true]; }
+US[' '] = [57, false];
+
+// Keys that type no character, by KeyboardEvent.code.
+const NAMED = {
+  Escape: 1, Backspace: 14, Tab: 15, Enter: 28, NumpadEnter: 96, Space: 57,
+  ShiftLeft: SHIFT, ShiftRight: 54, ControlLeft: CTRL, ControlRight: 97,
+  AltLeft: ALT, AltRight: ALTGR,
+  F1: 59, F2: 60, F3: 61, F4: 62, F5: 63, F6: 64, F7: 65, F8: 66, F9: 67, F10: 68, F11: 87, F12: 88,
+  Home: 102, ArrowUp: 103, PageUp: 104, ArrowLeft: 105, ArrowRight: 106,
+  End: 107, ArrowDown: 108, PageDown: 109, Insert: 110, Delete: 111,
+};
+// The same keys by position, for Ctrl and Alt shortcuts on a key that is not a letter.
+const BY_CODE = {
+  Minus: 12, Equal: 13, BracketLeft: 26, BracketRight: 27, Semicolon: 39, Quote: 40,
+  Backquote: 41, Backslash: 43, Comma: 51, Period: 52, Slash: 53,
+};
+for (let i = 0; i < 10; i++) BY_CODE['Digit' + i] = i === 0 ? 11 : i + 1;
+for (const [c, ev] of Object.entries(LETTERS)) BY_CODE['Key' + c.toUpperCase()] = ev;
+
+const held = new Set();       // modifiers the device has down: SHIFT, CTRL, ALT, ALTGR
+let altGraph = false;         // the key being typed came with AltGr
+const sentFor = new Map();    // KeyboardEvent.code -> evdev sent down for it
+
+// One character: Shift set as the US key needs, the key pressed, Shift put back.
+// AltGr is let go for the press, since the character already carries it.
+function typeChar(code, ch, release) {
+  const us = US[ch];
+  const lifted = [CTRL, ALT, ALTGR].filter((m) => held.has(m) && altGraph);
+  for (const m of lifted) send(m, false);
+  if (!us) {
+    // No US key types it, such as é. A text field still takes the character, and
+    // KEY_UNKNOWN types nothing anywhere else.
+    const ev = 240;
+    send(ev, true, ch);
+    if (release) send(ev, false); else sentFor.set(code, ev);
+  } else {
+    const [ev, shift] = us;
+    const shiftDown = held.has(SHIFT);
+    if (shift !== shiftDown) send(SHIFT, shift);
+    send(ev, true, ch);
+    if (release) send(ev, false); else sentFor.set(code, ev);
+    if (shift !== shiftDown) send(SHIFT, shiftDown);
+  }
+  for (const m of lifted) send(m, true);
+}
+
+// ── The picture ──────────────────────────────────────────────────────────────
+// Which CardputerZero keys a key stands for, so the picture shows how the same
+// thing is typed on the device: Shift for capitals, sym for symbols, fn for
+// arrows, F keys and paging.
+const SYM = { '!':'1', '@':'2', '#':'3', '$':'4', '%':'5', '^':'6', '&':'7', '*':'8', '(':'9', ')':'0',
+  '~':'q', '`':'w', '_':'e', '-':'r', '+':'t', '=':'y', '[':'u', ']':'i', '{':'o', '}':'p',
+  ';':'a', ':':'s', "'":'d', '"':'g', '<':'h', '>':'j', '\\':'k', '|':'l',
+  ',':'v', '.':'b', '/':'n', '?':'m' };
+const FN = { ArrowUp:'f', ArrowLeft:'z', ArrowDown:'x', ArrowRight:'c', Home:'k', End:'n',
+  PageUp:'l', PageDown:'m', Insert:'b', Delete:'del', F11:'o', F12:'p' };
+for (let i = 1; i <= 10; i++) FN['F' + i] = String(i % 10);
+const PLAIN = { Escape:'esc', Tab:'tab', Enter:'ok', NumpadEnter:'ok', Backspace:'del', Space:'space',
+  ShiftLeft:'shift', ShiftRight:'shift', ControlLeft:'ctrl', ControlRight:'ctrl',
+  AltLeft:'alt', AltRight:'alt' };
+
+function capsFor(code, key) {
+  if (PLAIN[code]) return [PLAIN[code]];
+  if (FN[code]) return ['fn', FN[code]];
+  if (key && key.length === 1) {
+    const lo = key.toLowerCase();
+    if (/[a-z0-9]/.test(lo)) return key !== lo ? ['shift', lo] : [lo];
+    if (SYM[key]) return ['sym', SYM[key]];
+  }
+  return [];
+}
+const lit = new Map();  // KeyboardEvent.code -> caps lit for it
+function light(code, caps) {
+  lit.set(code, caps);
+  for (const c of caps) document.getElementById('key-' + c)?.classList.add('lit');
+}
+function unlight(code) {
+  const caps = lit.get(code);
+  lit.delete(code);
+  if (!caps) return;
+  const still = new Set([...lit.values()].flat());
+  for (const c of caps) if (!still.has(c)) document.getElementById('key-' + c)?.classList.remove('lit');
+}
+
+// ── Your keyboard ────────────────────────────────────────────────────────────
+addEventListener('keydown', (e) => {
+  if (e.metaKey || e.isComposing || e.key === 'Dead') return;  // the computer's own shortcuts, accents
+  if (e.ctrlKey && !e.altKey && e.key.toLowerCase() === 'v') return;  // paste, below
+  altGraph = e.getModifierState && e.getModifierState('AltGraph');
+  e.preventDefault();
+  if (e.repeat) return;                                 // held keys stay down on the device
+  light(e.code, capsFor(e.code, e.key));
+  const named = NAMED[e.code];
+  const printable = e.key.length === 1;
+  if (named && !printable) {
+    if ([SHIFT, 54].includes(named)) held.add(SHIFT);
+    if ([CTRL, 97].includes(named)) held.add(CTRL);
+    if (named === ALT) held.add(ALT);
+    if (named === ALTGR) held.add(ALTGR);
+    send(named, true);
+    sentFor.set(e.code, named);
+    return;
+  }
+  if (printable && (!(e.ctrlKey || e.altKey) || altGraph)) {
+    typeChar(e.code, e.key, false);
+    return;
+  }
+  // A shortcut, such as Ctrl+C or Opt+B: the letter the key shows, else its place.
+  const lo = e.key.toLowerCase();
+  const ev = (lo.length === 1 && LETTERS[lo]) || BY_CODE[e.code] || named;
+  if (ev) {
+    send(ev, true);
+    sentFor.set(e.code, ev);
+  }
+});
+
+addEventListener('keyup', (e) => {
+  unlight(e.code);
+  const ev = sentFor.get(e.code);
+  if (ev === undefined) return;
+  e.preventDefault();
+  sentFor.delete(e.code);
+  if (ev === SHIFT || ev === 54) held.delete(SHIFT);
+  if (ev === CTRL || ev === 97) held.delete(CTRL);
+  if (ev === ALT) held.delete(ALT);
+  if (ev === ALTGR) held.delete(ALTGR);
+  send(ev, false);
+});
+
+// Leaving the page lets go of everything, so no key stays down on the device.
+addEventListener('blur', () => {
+  for (const code of [...lit.keys()]) unlight(code);
+  for (const ev of sentFor.values()) send(ev, false);
+  sentFor.clear();
+  held.clear();
+});
+
+// Pasted text is typed key by key. Line breaks press Enter.
+addEventListener('paste', (e) => {
+  const text = (e.clipboardData && e.clipboardData.getData('text')) || '';
+  e.preventDefault();
+  const shiftDown = held.has(SHIFT);
+  if (shiftDown) send(SHIFT, false);
+  held.delete(SHIFT);
+  for (const ch of text.slice(0, 4000).replace(/\r\n?/g, '\n')) {
+    if (ch === '\n') { send(28, true); send(28, false); }
+    else if (ch === '\t') { send(15, true); send(15, false); }
+    else if (ch >= ' ') typeChar('', ch, true);
+  }
+});
+
+// Clicks and taps on the picture press that key of the CardputerZero, for a
+// mouse or a touch screen. A click cannot hold one key while you click the
+// next, so a clicked modifier stays lit for the next key, as on the device:
+// sym+Q types ~, fn+F is the up arrow, and Shift+A types A. A second click on a
+// lit modifier lets it go.
+const CLICK = { esc: 1, tab: 15, ok: 28, del: 14, space: 57 };
+const SYM_OF = {};
+for (const [ch, cap] of Object.entries(SYM)) SYM_OF[cap] = ch;
+const FN_OF = {};
+for (const [code, cap] of Object.entries(FN)) FN_OF[cap] = NAMED[code];
+const MODS = ['shift', 'ctrl', 'alt', 'sym', 'fn'];
+const latched = new Set();
+const capEl = (cap) => document.getElementById('key-' + cap);
+function unlatch() {
+  for (const m of latched) if (![...lit.values()].flat().includes(m)) capEl(m)?.classList.remove('lit');
+  latched.clear();
+}
+
+// What a click on a key sends with the latched modifiers: the key, the
+// character it types, and the modifiers to hold around it.
+function clicked(cap) {
+  if (latched.has('sym') && SYM_OF[cap]) {
+    const ch = SYM_OF[cap];
+    const [ev, shift] = US[ch];
+    return { ev, ch, mods: shift ? [SHIFT] : [] };
+  }
+  if (latched.has('fn') && FN_OF[cap]) return { ev: FN_OF[cap], ch: '', mods: [] };
+  const ev = CLICK[cap] || LETTERS[cap] || (/^[0-9]$/.test(cap) ? (cap === '0' ? 11 : 1 + Number(cap)) : 0);
+  if (!ev) return null;
+  const shift = latched.has('shift');
+  let ch = cap === 'space' ? ' ' : cap.length === 1 ? cap : '';
+  if (shift && LETTERS[cap]) ch = ch.toUpperCase();
+  if (latched.has('ctrl') || latched.has('alt')) ch = '';  // a shortcut types nothing
+  const mods = [];
+  if (latched.has('ctrl')) mods.push(CTRL);
+  if (latched.has('alt')) mods.push(ALT);
+  if (shift) mods.push(SHIFT);
+  return { ev, ch, mods };
+}
+
+// A short buzz under the finger: when a key goes down, and again when it comes
+// up after a long press, so a held key is felt letting go. Touch only, and
+// only where the browser can vibrate (Android, not iPhone).
+const LONG_PRESS_MS = 400;
+function buzz(e, ms) {
+  if (e.pointerType === 'touch' && navigator.vibrate) navigator.vibrate(ms);
+}
+// Remembers a press, and answers on its release whether it was a long one.
+function pressTimer() {
+  let at = 0, touch = false;
+  return {
+    start(e) { at = performance.now(); touch = e.pointerType === 'touch'; buzz(e, 12); },
+    end() {
+      if (touch && performance.now() - at >= LONG_PRESS_MS) buzz({ pointerType: 'touch' }, 8);
+      touch = false;
+    },
+  };
+}
+
+for (const g of document.querySelectorAll('#dev g[id^="key-"]')) {
+  const cap = g.id.slice(4);
+  g.classList.add('key');
+  if (MODS.includes(cap)) {
+    g.addEventListener('pointerdown', (e) => {
+      e.preventDefault();
+      buzz(e, 12);
+      if (latched.delete(cap)) g.classList.remove('lit');
+      else { latched.add(cap); g.classList.add('lit'); }
+    });
+    continue;
+  }
+  let down = null;  // what the press sent, released when the pointer lets go
+  const timer = pressTimer();
+  const up = () => {
+    if (!down) return;
+    timer.end();
+    g.classList.remove('lit');
+    send(down.ev, false);
+    for (const m of down.mods.slice().reverse()) if (!held.has(m)) send(m, false);
+    down = null;
+  };
+  g.addEventListener('pointerdown', (e) => {
+    e.preventDefault();
+    down = clicked(cap);
+    unlatch();
+    if (!down) return;
+    timer.start(e);
+    g.classList.add('lit');
+    for (const m of down.mods) if (!held.has(m)) send(m, true);
+    send(down.ev, true, down.ch);
+  });
+  g.addEventListener('pointerup', up);
+  g.addEventListener('pointerleave', up);
+  g.addEventListener('pointercancel', up);
+}
+
+// The buttons beside the screen: arrows, OK, Enter, Esc, and Apps, which sends
+// Opt+Tab so the App Switcher opens from the terminal and the browser too.
+for (const g of document.querySelectorAll('#dev g.ctl')) {
+  const ev = Number(g.dataset.ev);
+  const mod = Number(g.dataset.mod || 0);
+  let down = false;
+  const timer = pressTimer();
+  const up = () => {
+    if (!down) return;
+    down = false;
+    timer.end();
+    g.classList.remove('lit');
+    send(ev, false);
+    if (mod) send(mod, false);
+  };
+  g.addEventListener('pointerdown', (e) => {
+    e.preventDefault();
+    unlatch();
+    down = true;
+    timer.start(e);
+    g.classList.add('lit');
+    if (mod) send(mod, true);
+    send(ev, true);
+  });
+  g.addEventListener('pointerup', up);
+  g.addEventListener('pointerleave', up);
+  g.addEventListener('pointercancel', up);
+}
+
+// A key answers anywhere in its cell, its label included, not only where it
+// is drawn: a finger is wider than the gap between a label and its keycap.
+//
+// A touch on a key is ours alone. Left to the browser, holding a key is a long
+// press: Chrome on Android buzzes and reaches for a menu or a text selection,
+// whatever the key itself does. Cancelling the touch start stops that, and the
+// pointer events above still arrive. Touches beside the keys still scroll.
+for (const g of document.querySelectorAll('#dev g.key, #dev g.ctl')) {
+  g.addEventListener('touchstart', (e) => e.preventDefault(), { passive: false });
+  g.addEventListener('contextmenu', (e) => e.preventDefault());
+  const b = g.getBBox();
+  const hit = document.createElementNS('http://www.w3.org/2000/svg', 'rect');
+  const pad = g.classList.contains('ctl') ? 3 : 10;
+  hit.setAttribute('x', b.x - pad);
+  hit.setAttribute('y', b.y - 3);
+  hit.setAttribute('width', b.width + 2 * pad);
+  hit.setAttribute('height', b.height + 6);
+  hit.setAttribute('fill', 'transparent');
+  g.appendChild(hit);
+}
+
+// ── Full screen ──────────────────────────────────────────────────────────────
+// The browser's full screen where it has one, turned to landscape where it lets
+// the page do that. Elsewhere, such as Safari on an iPhone, the page fills the
+// window and turns the device itself while the phone is held upright.
+const device = document.getElementById('device');
+const RATIO = 1109 / 718;
+function fit() {
+  if (!document.body.classList.contains('full')) {
+    device.style.width = '';
+    return;
+  }
+  const w = innerWidth, h = innerHeight;
+  const turned = h > w;
+  document.body.classList.toggle('turned', turned);
+  device.style.width = (turned ? Math.min(h, w * RATIO) : Math.min(w, h * RATIO)) + 'px';
+}
+// In the browser's full screen, Esc belongs to the browser: it leaves full
+// screen and the page never sees it. Chrome and Edge can hand all keys to the
+// page there (Keyboard Lock), so Esc, Alt+Tab and Ctrl+W reach the device and
+// holding Esc leaves. A desktop browser without that fills the window instead,
+// so Esc still reaches the device. A touch screen has no Esc key to lose.
+const canLockKeys = Boolean(navigator.keyboard && navigator.keyboard.lock);
+const touchFirst = matchMedia('(pointer: coarse)').matches;
+async function full(on) {
+  document.body.classList.toggle('full', on);
+  fit();
+  try {
+    if (on && (canLockKeys || touchFirst) && document.documentElement.requestFullscreen
+        && !document.fullscreenElement) {
+      await document.documentElement.requestFullscreen({ navigationUI: 'hide' });
+      if (canLockKeys) await navigator.keyboard.lock();
+      await screen.orientation.lock('landscape');
+    } else if (!on && document.fullscreenElement) {
+      if (canLockKeys) navigator.keyboard.unlock();
+      await document.exitFullscreen();
+    }
+  } catch (e) {
+    // No full screen or no turning here: the page still fills the window.
+  }
+  fit();
+}
+fullBtn.addEventListener('click', () => full(true));
+document.getElementById('unfull').addEventListener('click', () => full(false));
+// Leaving the browser's full screen, with its own gesture or key, leaves ours too.
+document.addEventListener('fullscreenchange', () => {
+  if (!document.fullscreenElement && document.body.classList.contains('full')) full(false);
+});
+addEventListener('resize', fit);
+
+// ── The screen ───────────────────────────────────────────────────────────────
 const panel = document.getElementById('panel');
 const stat = document.getElementById('stat');
 const blitter = new GreyBlitter(panel.getContext('2d'), 320, 170);

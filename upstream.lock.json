@@ -78,6 +78,7 @@
       "crates/flipper-ui/src/desktop.rs",
       "crates/flipper-ui/src/m5.rs",
       "crates/flipper-ui/src/remote/compare.html",
+      "crates/flipper-ui/src/remote/page.html",
       "crates/flipper-ui/src/theme_choice.rs",
       "crates/flipper-ui/src/uinput.rs",
       "crates/flipper-ui/src/wifi_qr.rs",

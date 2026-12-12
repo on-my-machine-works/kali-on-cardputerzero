@@ -49,14 +49,17 @@ fn serves_the_page_and_the_device_photo() {
     assert!(status.contains("200"), "page status: {status}");
     let page = String::from_utf8_lossy(&body);
     assert!(page.contains("<canvas id=\"panel\""), "page has the panel canvas");
-    // The hitmap's wire names must be names the device actually accepts.
-    for key in FlipperKey::ALL {
-        assert!(
-            page.contains(&format!("'{}'", key.name())),
-            "the page has no zone or keybinding for {}",
-            key.name()
-        );
+    // Every key of the CardputerZero keyboard is drawn, and clickable by its id,
+    // and so are the buttons beside the screen.
+    let keys = "1 2 3 4 5 6 7 8 9 0 del sym q w e r t y u i o p shift a s d f g h j k l ok \
+                fn ctrl alt z x c v b n m space esc tab";
+    for key in keys.split_whitespace() {
+        assert!(page.contains(&format!("id=\"key-{key}\"")), "the page has no key-{key}");
     }
+    for ctl in ["up", "down", "left", "right", "ok", "apps", "enter", "esc"] {
+        assert!(page.contains(&format!("id=\"ctl-{ctl}\"")), "the page has no ctl-{ctl}");
+    }
+    assert!(page.contains("fetch('input'"), "the page sends keys to /input");
 }
 
 /// With nobody watching, a commit must do no work. That is what lets the view be

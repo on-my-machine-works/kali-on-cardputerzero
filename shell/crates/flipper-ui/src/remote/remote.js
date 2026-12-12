@@ -85,161 +85,75 @@ function flipperStream(onFrame, onStatus) {
   })();
 }
 
-function flipperSend(key, down) {
-  fetch('input', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ key, down }),
-  }).catch(() => {});
-}
-
-function flipperSendRaw(evdev, down, ch) {
-  const payload = ch ? { evdev, down, ch } : { evdev, down };
-  fetch('input', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify(payload),
-  }).catch(() => {});
-}
-
-let FLIPPER_DIRECT_KBD = false;
-function flipperDirectKbd() { return FLIPPER_DIRECT_KBD; }
-function flipperSetDirectKbd(on) { FLIPPER_DIRECT_KBD = Boolean(on); return FLIPPER_DIRECT_KBD; }
-
-// Browser KeyboardEvent.code -> Linux <linux/input-event-codes.h> evdev keycode.
-const EVDEV_CODES = {
-  Escape: 1, Digit1: 2, Digit2: 3, Digit3: 4, Digit4: 5, Digit5: 6,
-  Digit6: 7, Digit7: 8, Digit8: 9, Digit9: 10, Digit0: 11, Minus: 12, Equal: 13,
-  Backspace: 14, Tab: 15,
-  KeyQ: 16, KeyW: 17, KeyE: 18, KeyR: 19, KeyT: 20, KeyY: 21, KeyU: 22, KeyI: 23, KeyO: 24, KeyP: 25,
-  BracketLeft: 26, BracketRight: 27, Enter: 28, NumpadEnter: 96, ControlLeft: 29, ControlRight: 97,
-  KeyA: 30, KeyS: 31, KeyD: 32, KeyF: 33, KeyG: 34, KeyH: 35, KeyJ: 36, KeyK: 37, KeyL: 38,
-  Semicolon: 39, Quote: 40, Backquote: 41, ShiftLeft: 42, Backslash: 43,
-  KeyZ: 44, KeyX: 45, KeyC: 46, KeyV: 47, KeyB: 48, KeyN: 49, KeyM: 50,
-  Comma: 51, Period: 52, Slash: 53, ShiftRight: 54, AltLeft: 56, AltRight: 100, Space: 57,
-  F1: 59, F2: 60, F3: 61, F4: 62, F5: 63, F6: 64, F7: 65, F8: 66, F9: 67, F10: 68, F11: 87, F12: 88,
-  Home: 102, ArrowUp: 103, PageUp: 104, ArrowLeft: 105, ArrowRight: 106,
-  End: 107, ArrowDown: 108, PageDown: 109, Insert: 110, Delete: 111,
+// Icons for the top bar, drawn in the text colour so they follow its hover tone.
+const FLIPPER_ICONS = {
+  full: '<svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true"><path fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" d="M2 6V2h4M10 2h4v4M14 10v4h-4M6 14H2v-4"/></svg>',
+  out: '<svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true"><path fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" d="M6 2H3v12h3M10 4.5 13.5 8 10 11.5M13.5 8H6"/></svg>',
+  screen: '<svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true"><g fill="none" stroke="currentColor" stroke-width="1.6"><rect x="1.8" y="2.3" width="12.4" height="11.4" rx="1.6"/><rect x="4.6" y="4.6" width="6.8" height="3.8"/></g><path fill="currentColor" d="M4 10.5h2v1.4H4zM7 10.5h2v1.4H7zM10 10.5h2v1.4h-2z"/></svg>',
+  apps: '<svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true"><g fill="currentColor"><rect x="2" y="2" width="5" height="5" rx="1"/><rect x="9" y="2" width="5" height="5" rx="1"/><rect x="2" y="9" width="5" height="5" rx="1"/><rect x="9" y="9" width="5" height="5" rx="1"/></g></svg>',
 };
 
-// CardputerZero physical keys ('4'..'8') + arrows + unmodified F/Z/X/C D-pad + Enter/Esc/Tab.
-const FLIPPER_KEYS = {
-  ArrowUp: 'up', ArrowDown: 'down', ArrowLeft: 'left', ArrowRight: 'right',
-  f: 'up', F: 'up', x: 'down', X: 'down', z: 'left', Z: 'left', c: 'right', C: 'right',
-  w: 'up', W: 'up', s: 'down', S: 'down', a: 'left', A: 'left', d: 'right', D: 'right',
-  Enter: 'ok', ' ': 'ok', Escape: 'back', Backspace: 'back', q: 'back', Q: 'back', Tab: 'appsw',
-  '4': 'esc', '5': 'view', '6': 'power', '7': 'edit', '8': 'run',
-  F1: 'esc', F2: 'view', F3: 'power', F4: 'edit', F5: 'run',
-  '`': 'ptt', '~': 'ptt',
-};
-
-function flipperWireInput(selector) {
-  const held = key => document.querySelector(`${selector}[data-k="${key}"]`);
-  for (const el of document.querySelectorAll(selector)) {
-    const key = el.dataset.k;
-    const press = down => {
-      el.classList.toggle('down', down);
-      flipperSend(key, down);
-    };
-    el.addEventListener('pointerdown', e => { e.preventDefault(); press(true); });
-    el.addEventListener('pointerup', () => press(false));
-    el.addEventListener('pointercancel', () => press(false));
-    el.addEventListener('pointerleave', () => { if (el.classList.contains('down')) press(false); });
-    el.addEventListener('keydown', e => { if (e.key === ' ') { e.preventDefault(); press(true); } });
-    el.addEventListener('keyup', e => { if (e.key === ' ') { e.preventDefault(); press(false); } });
-  }
-  const down = new Set();
-  const rawDown = new Set();
-  const send = (k, isDown) => {
-    if (isDown) down.add(k); else down.delete(k);
-    const el = held(k);
-    if (el) el.classList.toggle('down', isDown);
-    flipperSend(k, isDown);
-  };
-  const sendRaw = (ev, isDown, ch) => {
-    if (isDown) rawDown.add(ev); else rawDown.delete(ev);
-    flipperSendRaw(ev, isDown, ch);
-  };
-  const notControl = e =>
-    e.target.tagName !== 'BUTTON' && e.target.tagName !== 'SELECT' && e.target.tagName !== 'INPUT';
-  const ours = e => !e.altKey && !e.ctrlKey && !e.metaKey && notControl(e);
-
-  addEventListener('keydown', e => {
-    if (!notControl(e) || e.metaKey) return;
-    if (FLIPPER_DIRECT_KBD) {
-      const ev = EVDEV_CODES[e.code];
-      if (ev) {
-        e.preventDefault();
-        if (!e.repeat) {
-          const ch = (!e.ctrlKey && !e.altKey && e.key && e.key.length === 1) ? e.key : '';
-          sendRaw(ev, true, ch);
-        }
-      }
-      return;
-    }
-    if (!ours(e)) return;
-    const k = FLIPPER_KEYS[e.key];
-    if (k && !e.repeat) {
-      e.preventDefault();
-      send(k, true);
-    } else if (!e.repeat && e.key && e.key.length === 1 && EVDEV_CODES[e.code]) {
-      // Unmapped printable characters still forward raw ch/evdev so typing in TextInput/Terminal works seamlessly.
-      e.preventDefault();
-      sendRaw(EVDEV_CODES[e.code], true, e.key);
-    }
-  });
-  addEventListener('keyup', e => {
-    if (!notControl(e)) return;
-    const ev = EVDEV_CODES[e.code];
-    if (ev && rawDown.has(ev)) {
-      e.preventDefault();
-      sendRaw(ev, false, '');
-      return;
-    }
-    if (!ours(e)) return;
-    const k = FLIPPER_KEYS[e.key];
-    if (k) {
-      e.preventDefault();
-      send(k, false);
-    }
-  });
-  addEventListener('blur', () => {
-    for (const k of [...down]) send(k, false);
-    for (const ev of [...rawDown]) sendRaw(ev, false, '');
-  });
+// A top-bar button: an icon, and a label that a phone leaves out.
+function flipperNavButton(id, icon, label) {
+  const b = document.createElement('button');
+  b.type = 'button';
+  b.className = 'nav-btn';
+  if (id) b.id = id;
+  b.title = label;
+  b.setAttribute('aria-label', label);
+  b.innerHTML = `${FLIPPER_ICONS[icon]}<span class="wide">${label}</span>`;
+  return b;
 }
 
-function flipperCoalesce(fn) {
-  let queued = false;
-  return () => {
-    if (queued) return;
-    queued = true;
-    requestAnimationFrame(() => { queued = false; fn(); });
-  };
-}
-
+// The top bar: the name, the pages, and on the right whatever the page
+// passes in `side`, then Log out. On a phone the labels fold to icons, so the
+// buttons keep their size and stay easy to tap.
 function flipperTabs(side) {
   const style = document.createElement('style');
   style.textContent = `
     nav.tabs {
       position: fixed; top: 0; left: 0; right: 0; z-index: 10; height: 48px;
-      display: flex; align-items: center; gap: 10px; padding: 0 16px;
+      display: flex; align-items: center; gap: 8px; padding: 0 12px;
       background: #0c1c3a; border-bottom: 1px solid #22385c;
       font: 600 14px system-ui, sans-serif; user-select: none; box-sizing: border-box;
     }
+    /* The name and the tabs stand as tall as the buttons on the right. */
     nav.tabs .kali-pill {
-      background: #2c84f5; color: #fff; padding: 3px 8px; border-radius: 4px;
-      font: 700 12px monospace; letter-spacing: .06em;
+      flex: none; display: inline-flex; align-items: center; height: 34px;
+      padding: 0 12px; box-sizing: border-box; border: 1px solid #38bcff; border-radius: 6px;
+      background: #2c84f5; color: #fff;
+      font: 700 12px monospace; letter-spacing: .06em; white-space: nowrap;
     }
     nav.tabs > a {
-      padding: 6px 12px; border-radius: 6px;
-      color: #8098b9; text-decoration: none;
+      flex: none; display: inline-flex; align-items: center; gap: 6px; height: 34px;
+      padding: 0 10px; box-sizing: border-box; border-radius: 6px; white-space: nowrap;
+      color: #8098b9; text-decoration: none; border: 1px solid transparent;
     }
     nav.tabs > a:hover { background: rgba(56, 188, 255, .14); color: #ebf3ff; }
-    nav.tabs > a.here, nav.tabs > a.here:hover { background: #1c4280; color: #38bcff; border: 1px solid #2c84f5; }
+    nav.tabs > a.here, nav.tabs > a.here:hover { background: #1c4280; color: #38bcff; border-color: #2c84f5; }
     nav.tabs > .tabs-side {
-      margin-left: auto; display: flex; align-items: center; gap: 12px;
-      min-width: 0; white-space: nowrap; overflow: hidden;
+      margin-left: auto; display: flex; align-items: center; gap: 8px;
+      min-width: 0; flex: 0 1 auto; color: #8098b9; font-size: 12px; font-weight: 400;
+    }
+    /* Text in the side may shrink and end in dots; its buttons may not. */
+    nav.tabs > .tabs-side > :not(.nav-btn) {
+      min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+    }
+    nav.tabs .nav-btn {
+      flex: none; display: inline-flex; align-items: center; justify-content: center; gap: 6px;
+      min-width: 36px; height: 34px; padding: 0 10px; box-sizing: border-box;
+      font: 600 12px system-ui, sans-serif; color: #ebf3ff; cursor: pointer;
+      background: #14223a; border: 1px solid #22385c; border-radius: 6px;
+      touch-action: manipulation;
+    }
+    nav.tabs .nav-btn:hover { border-color: #38bcff; color: #38bcff; }
+    nav.tabs > a svg { flex: none; }
+    @media (max-width: 640px) {
+      nav.tabs { gap: 6px; padding: 0 8px; }
+      nav.tabs .wide { display: none; }
+      nav.tabs > a { padding: 0; width: 36px; justify-content: center; }
+      nav.tabs .kali-pill { padding: 0 8px; }
+      nav.tabs .nav-btn { padding: 0; width: 36px; }
     }
     body { padding-top: 48px; box-sizing: border-box; }
   `;
@@ -249,19 +163,32 @@ function flipperTabs(side) {
   nav.className = 'tabs';
   const badge = document.createElement('span');
   badge.className = 'kali-pill';
-  badge.textContent = 'KALI x CARDPUTERZERO';
+  badge.innerHTML = 'KALI<span class="wide">&nbsp;CYBERDECK</span>';
+  badge.title = 'Kali Cyberdeck on CardputerZero';
   nav.appendChild(badge);
-  const apps = /\/apps(\.html)?$/.test(location.pathname);
-  for (const [href, label, here] of [['./', 'Live LCD Deck (320x170)', !apps], ['apps', 'App Deck', apps]]) {
+  const at = location.pathname.replace(/\.html$/, '');
+  const pages = [
+    ['./', 'screen', 'Screen', !/\/apps$/.test(at)],
+    ['apps', 'apps', 'App Deck', /\/apps$/.test(at)],
+  ];
+  for (const [href, icon, label, here] of pages) {
     const a = document.createElement('a');
     a.href = href;
-    a.textContent = label;
+    a.title = label;
+    a.setAttribute('aria-label', label);
+    a.innerHTML = `${FLIPPER_ICONS[icon]}<span class="wide">${label}</span>`;
     if (here) a.className = 'here';
     nav.appendChild(a);
   }
-  if (side) {
-    side.classList.add('tabs-side');
-    nav.appendChild(side);
-  }
+  if (!side) side = document.createElement('div');
+  side.classList.add('tabs-side');
+  // Log out ends this browser's login. The PIN stays as it is.
+  const out = flipperNavButton('', 'out', 'Log out');
+  out.addEventListener('click', async () => {
+    try { await fetch('logout', { method: 'POST' }); } catch (e) { /* reloads anyway */ }
+    location.reload();
+  });
+  side.appendChild(out);
+  nav.appendChild(side);
   document.body.prepend(nav);
 }
