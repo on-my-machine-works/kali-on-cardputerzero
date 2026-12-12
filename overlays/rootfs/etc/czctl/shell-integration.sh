@@ -28,6 +28,48 @@ if [ -x /usr/bin/cz-ov ]; then
     alias ovl='cz-ov --log'
 fi
 
+# A command from Settings > Extra Packages that is not installed: say where to
+# get it. Debian's command-not-found, when installed, takes over.
+_cz_extra_pkg() {
+    case $1 in
+        cha) echo "Web Browser|chawan" ;;
+        man | apropos | whatis | mandb) echo "Man Pages|man-db" ;;
+        tldr) echo "tldr Pages|tealdeer" ;;
+        git) echo "Git|git" ;;
+        make | gcc | g++ | cc | c++) echo "Build Tools|build-essential" ;;
+        rg) echo "Search Tools|ripgrep" ;;
+        fd | fdfind) echo "Search Tools|fd-find" ;;
+        bat | batcat) echo "Search Tools|bat" ;;
+        pip | pip3) echo "Python Dev|python3-pip" ;;
+        *) return 1 ;;
+    esac
+}
+
+_cz_not_found() {
+    case $1 in
+        fd) [ -x /usr/bin/fdfind ] && { echo "fd is named fdfind here." >&2; return; } ;;
+        bat) [ -x /usr/bin/batcat ] && { echo "bat is named batcat here." >&2; return; } ;;
+    esac
+    _cz_set=$(_cz_extra_pkg "$1") || return
+    printf 'To get it, open Settings > Extra Packages\n> %s, or run:\n  sudo apt install %s\n' \
+        "${_cz_set%%|*}" "${_cz_set#*|}" >&2
+    unset _cz_set
+}
+
+if [ -n "${ZSH_VERSION:-}" ] && ! typeset -f command_not_found_handler >/dev/null 2>&1; then
+    command_not_found_handler() {
+        echo "zsh: command not found: $1" >&2
+        _cz_not_found "$1"
+        return 127
+    }
+elif [ -n "${BASH_VERSION:-}" ] && ! declare -F command_not_found_handle >/dev/null 2>&1; then
+    command_not_found_handle() {
+        echo "bash: $1: command not found" >&2
+        _cz_not_found "$1"
+        return 127
+    }
+fi
+
 if [ "${TERM:-dumb}" = "dumb" ] || [ -n "${CZ_OSC133_LOADED:-}" ]; then
     return 0 2>/dev/null || true
 fi
