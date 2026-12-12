@@ -4,6 +4,8 @@
 
 These pages explain how to install, use, and build Kali Linux Cyberdeck Edition for the M5Stack CardputerZero. The [project README](../README.md) gives the overview, screenshots, and measured numbers.
 
+Cyberdeck Edition is text-first and keyboard-driven. It supports the CardputerZero hardware and can dual-boot with Stock OS. [Who It Is For](../README.md#who-it-is-for) explains more.
+
 ## Use the Device
 
 - [Install and First Boot](install.md): install from Stock CardputerZero OS with no PC (Dual-Boot or Full Replace), or flash the image from a computer. Default login and SSH access.

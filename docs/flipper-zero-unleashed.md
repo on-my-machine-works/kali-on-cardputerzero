@@ -125,11 +125,11 @@ cz-unleashed --hmp "info power"             # Query the private QEMU HMP monitor
 
 ## Resource Footprint and Licensing
 
-The preinstalled wrapper adds `2.45 MiB` to the compressed `.img.xz` image and `cz-ota` bundle (`9.63 MiB` uncompressed on `/`). Every shared library used by `panel` and `qemu-system-arm` is already present in the base system, so it pulls in zero extra APT packages. When the app is closed, it uses `0 B` of RAM, `0.0%` CPU, and zero background services:
+The preinstalled wrapper adds about 2.5 MiB to the compressed `.img.xz` image and `cz-ota` bundle (about 10 MiB uncompressed on `/`). Every shared library used by `panel` and `qemu-system-arm` is already present in the base system, so it pulls in zero extra APT packages. When the app is closed, it uses `0 B` of RAM, `0.0%` CPU, and zero background services:
 
-- Compressed `.img.xz` and `cz-ota` size delta: `+2.45 MiB`
-- Uncompressed rootfs files (`/usr/lib/cz-unleashed/` and `/usr/bin/cz-unleashed`): `9.63 MiB`
-- Active emulator memory (`panel` + trimmed `qemu-system-arm`): `~29 MiB` PSS (`~45 MiB` total including headless `sway` `pixman` host and active `zbus` BLE daemon)
+- Compressed `.img.xz` and `cz-ota` size delta: about 2.5 MiB
+- Uncompressed rootfs files (`/usr/lib/cz-unleashed/` and `/usr/bin/cz-unleashed`): about 10 MiB
+- Active emulator memory (`panel` + trimmed `qemu-system-arm`): about 30 MiB PSS (about 45 MiB with the headless `sway` `pixman` host and the active `zbus` BLE daemon)
 - Host wrapper license (`/usr/lib/cz-unleashed/panel`): `MIT` ([`LICENSE`](../emulation/cz-unleashed/LICENSE) and [`THIRD-PARTY-LICENSES.md`](../emulation/cz-unleashed/THIRD-PARTY-LICENSES.md))
 - Virtual machine license (`/usr/lib/cz-unleashed/qemu-system-arm`): `GPL-2.0` ([QEMU](https://www.qemu.org/)) with `BSD-3-Clause` board sources from [`KaraZajac/FlipperZeroEmu`](https://github.com/KaraZajac/FlipperZeroEmu), with corresponding source archives hosted on each GitHub Release
 - Downloaded guest firmware (`~/.local/share/cz-unleashed/profile/`): `GPL-3.0`, downloaded by the user at runtime from [`DarkFlippers/unleashed-firmware`](https://github.com/DarkFlippers/unleashed-firmware)

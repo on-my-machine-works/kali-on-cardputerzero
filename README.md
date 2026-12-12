@@ -4,7 +4,7 @@
 [![Image Release](https://github.com/on-my-machine-works/kali-on-cardputerzero/actions/workflows/build.yml/badge.svg)](https://github.com/on-my-machine-works/kali-on-cardputerzero/actions/workflows/build.yml)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 
-Cyberdeck Edition is an opinionated [Kali Linux](https://www.kali.org/) remix built for the [M5Stack CardputerZero](https://docs.m5stack.com/en/CardputerZero) handheld (Cardputer Zero; `RP3A0`, 512 MB RAM). Most ARM images put a desktop OS onto a small board. This remix builds a pocket cyberdeck OS around the 1.9" display, 46-key keyboard, and onboard I/Os.
+Cyberdeck Edition is an opinionated [Kali Linux](https://www.kali.org/) remix built for the [M5Stack CardputerZero](https://docs.m5stack.com/en/CardputerZero) handheld (Cardputer Zero; `RP3A0`, 512 MB RAM). Most ARM images put a desktop OS onto a small board. This remix builds a text-first pocket cyberdeck OS around the 1.9" display, 46-key keyboard, and onboard I/Os.
 
 My CardputerZero arrived after a long wait from its Kickstarter campaign. Once I held it, I saw that the hardware fit this kind of system well. While also waiting for [Flipper One](https://docs.flipper.net/one), I combined its handheld UI ([`flipctl-slint`](https://github.com/flipperdevices/flipctl-slint)), `arm64` Kali tools, and M5Stack drivers.
 
@@ -27,13 +27,31 @@ At boot, the LCD wakes in under 10 seconds and the `320x170` handheld shell (`cz
   </tr>
 </table>
 
+## Who It Is For
+
+Cyberdeck Edition is opinionated, and a bit geeky. I made it for how I like to use a pocket computer: with the keyboard, in the terminal. It runs on the CardputerZero only, and it expects you to work mostly with text:
+
+- You drive the handheld shell with the keyboard, through menus sized for the `320x170` screen.
+- Most work happens in a terminal. The web browser, Chawan, shows pages as text with simple images, and JavaScript is off.
+- Help is text too: `tldr` examples and `man` pages, from `Settings -> Extra Packages`.
+- The system keeps only what the device needs. You add tools such as `git`, compilers, and Python tools from `Extra Packages`, or with `apt`, when you want them.
+- A graphical desktop starts only when you connect HDMI or VNC. It is a tiling desktop (Sway) that you drive from the keyboard, with the NetSurf web browser.
+
+It still fits in with what the device already has:
+
+- The hardware works in Kali: the screen, keyboard, audio, camera, Wi-Fi, Bluetooth, infrared, battery gauge, motion sensors, clock, and the Grove and 14-pin Cap ports. Menus control most of them. [Hardware Support](docs/hardware.md) lists each part with its chip and driver.
+- M5 apps run too. `Menu -> Apps` lists them next to the Kali tools, and `Menu -> M5 Launcher` opens the stock M5 carousel.
+- Kali can share the SD card with Stock CardputerZero OS. With Dual-Boot, the installer keeps Stock OS, its files and apps, and your Wi-Fi settings. To switch, open `Menu -> Apps -> System -> Boot Stock OS` in Kali, or press `[7] BOOT` in the `Kali Cyberdeck` app on Stock OS. The same app can remove Kali later and give the space back.
+
+If you want a general-purpose system with full web pages, Stock OS is one switch away.
+
 ## Built Around the Pocket Screen and I/Os
 
 Every part of the system fits the handheld screen, thumb keyboard, and hardware ports:
 
 - The `czctl` `320x170` shell maps keys `4` through `8` to on-screen buttons, shows a loading spinner during app handoff, and includes a `Tab` app switcher.
 - The [ProFont](https://tobiasjung.name/profont/) terminal (`cz-term`) switches between four font sizes, tracks command history with `OSC 133`, and includes the [`ov`](https://github.com/noborus/ov) pager. `Settings -> Extra Packages` installs more tools when you want them, such as [`tldr`](https://github.com/tealdeer-rs/tealdeer) pages, `man`, and `git`.
-- `cz-term` shows pictures (kitty graphics and sixel) and Chinese, Japanese, and Korean text. `Menu -> Web Browser` opens [Chawan](https://chawan.net/), a text web browser that shows page layouts and images, with `BACK`, `URL`, `LINKS`, and `SEARCH` keys on the bottom bar.
+- `cz-term` shows pictures (kitty graphics and sixel) and Chinese, Japanese, and Korean text. `Menu -> Web Browser` installs and opens [Chawan](https://chawan.net/), a text web browser that shows page layouts and images, with `BACK`, `URL`, `LINKS`, and `SEARCH` keys on the bottom bar.
 - Built-in menus control Wi-Fi (with QR scan and share), Bluetooth, infrared, audio, the 8 MP camera, 5V Grove/EXT rails, and 14-pin Caps.
 - One USB-C cable runs private Ethernet (`10.55.0.1`) alongside BadUSB keystrokes (`cz-badusb`), [MTP](https://github.com/Viveris/uMTP-Responder) files, `.iso` images, or FAT32 drives.
 - `Net Sharing` turns the device into a pocket travel router: it shares Ethernet as a WPA2 Wi-Fi hotspot, or shares Wi-Fi with a wired device on the Ethernet port.

@@ -2,7 +2,7 @@
 # build-ota-bundle.sh - Build & sign ARM64 Cortex-A53 OTA bundle for CardputerZero
 #
 # Produces in $OUT_DIR (default: output/ota):
-#   - kali-cz-ota-<version>-arm64.tar.xz    (~16-22 MB solid xz archive)
+#   - kali-cz-ota-<version>-arm64.tar.xz    (a few dozen MB, solid xz archive)
 #   - kali-cz-ota-<version>-arm64.tar.xz.sha256
 #   - ota-manifest.json
 #   - ota-manifest.json.sig                 (when OTA_SIGNING_KEY or OTA_SIGNING_KEY_FILE is set)

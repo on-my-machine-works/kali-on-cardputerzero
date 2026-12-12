@@ -41,7 +41,7 @@ sh shell/ci/cz-check.sh
 CZ_FIXTURE_DIR="$PWD/deck/fixtures" CARGO_PROFILE_TEST_DEBUG=0 cargo test --manifest-path deck/Cargo.toml --workspace --locked
 CARGO_PROFILE_TEST_DEBUG=0 cargo test --manifest-path emulation/cz-unleashed/Cargo.toml
 ./scripts/build-cz-shell.sh
-make -C src && make -C src check
+make -C src
 make -C installer check
 ```
 
