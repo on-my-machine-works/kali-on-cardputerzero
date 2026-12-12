@@ -3,6 +3,7 @@
 
 use crate::deck::{logical_line, Deck, Mode};
 use crate::fonts::{PROFONT_6X11, PROFONT_6X12, PROFONT_7X15};
+use crate::gfx::{Gfx, Tile};
 use crate::glyphs::{Fallback, Mask};
 use crate::prefs::{calc_geom, Font, Geom, Prefs, BOT_BAR_H, LCD_H, LCD_W, TOP_BAR_H};
 use crate::term::{
@@ -86,9 +87,45 @@ impl Canvas {
 
     /// `count` cells of a row from pixel (`x0`, `py`); cells past the end of `cells`
     /// are blank. A double-width character draws over its spacer; a half whose other
-    /// half is gone (or off the view) draws as a blank.
+    /// half is gone (or off the view) draws as a blank. Sixel tiles from `gfx` go
+    /// over their cells.
     #[allow(clippy::too_many_arguments)]
     pub fn draw_row(
+        &mut self,
+        x0: i32,
+        py: i32,
+        font: Font,
+        th: Theme,
+        cells: &[Cell],
+        count: usize,
+        cursor: Option<usize>,
+        gfx: Option<&Gfx>,
+    ) {
+        self.draw_row_text(x0, py, font, th, cells, count, cursor);
+        let Some(gfx) = gfx.filter(|g| !g.tiles.is_empty()) else { return };
+        let s = font.spec();
+        for (c, cell) in cells.iter().take(count).enumerate() {
+            if let Some(tile) = gfx.tiles.get(&cell.img).filter(|_| cell.img != 0) {
+                self.draw_tile(x0 + (c * s.cw) as i32, py, (s.cw as i32, s.ch as i32), tile);
+            }
+        }
+    }
+
+    /// A sixel tile over a cell, cut to the cell if the font changed since.
+    fn draw_tile(&mut self, px: i32, py: i32, (cw, ch): (i32, i32), tile: &Tile) {
+        let (tw, th) = (tile.w as i32, tile.h as i32);
+        for y in 0..th.min(ch) {
+            for x in 0..tw.min(cw) {
+                let p = tile.px[(y * tw + x) as usize];
+                if p >> 24 != 0 {
+                    self.set(px + x, py + y, rgb565((p >> 16) as u8, (p >> 8) as u8, p as u8));
+                }
+            }
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn draw_row_text(
         &mut self,
         x0: i32,
         py: i32,
@@ -605,12 +642,13 @@ impl Canvas {
             for r in 0..g.rows {
                 let py = g.y0 as i32 + r as i32 * ch;
                 let Some(&start) = (starts.len() > r).then(|| &starts[starts.len() - 1 - r]) else {
-                    self.draw_row(xpad, py, prefs.font, th, &[], g.cols, None);
+                    self.draw_row(xpad, py, prefs.font, th, &[], g.cols, None, None);
                     continue;
                 };
                 let line = logical_line(t, start);
                 let from = d.pan_x.min(line.cells.len());
-                self.draw_row(xpad, py, prefs.font, th, &line.cells[from..], g.cols, None);
+                let cells = &line.cells[from..];
+                self.draw_row(xpad, py, prefs.font, th, cells, g.cols, None, Some(&t.gfx));
                 if line.cells.len() > d.pan_x + g.cols {
                     self.fill_rect(LCD_W as i32 - 2, py + 1, 2, ch - 2, th.chrome().accent);
                 }
@@ -628,7 +666,7 @@ impl Canvas {
                 let live_gr = if t.in_alt { vrow } else { vrow - t.sb_count() as isize };
                 let cursor = (!is_deck && t.cursor_vis && live_gr == t.cy as isize).then_some(t.cx);
                 let cells = row.as_ref().map_or(&[][..], |rw| rw.cells);
-                self.draw_row(xpad, py, prefs.font, th, cells, g.cols, cursor);
+                self.draw_row(xpad, py, prefs.font, th, cells, g.cols, cursor, Some(&t.gfx));
                 if let Some(rw) = row.filter(|_| prefs.show_marks && !t.in_alt) {
                     self.cmd_gutter(py, ch, prefs.font, th, t, rw.marks, rw.cmd_id);
                 }
@@ -721,6 +759,7 @@ impl Canvas {
                 &ov.grid[r][..ov.cols],
                 ov.cols,
                 cursor,
+                Some(&ov.gfx),
             );
         }
     }

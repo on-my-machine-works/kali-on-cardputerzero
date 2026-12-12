@@ -4,7 +4,8 @@
 
 use std::collections::VecDeque;
 
-use crate::gfx::{self, Gfx};
+use crate::gfx::{self, Gfx, Tile};
+use crate::sixel::Sixel;
 
 pub const MAX_COLS: usize = 80;
 pub const MAX_ROWS: usize = 24;
@@ -53,10 +54,13 @@ pub struct Cell {
     pub fg: u16,
     pub bg: u16,
     pub attr: u16,
+    /// The sixel tile drawn over the cell (an id in `Gfx::tiles`), or 0.
+    pub img: u32,
 }
 
 impl Cell {
-    pub const BLANK: Cell = Cell { ch: b' ' as u32, fg: CSPEC_DEF_FG, bg: CSPEC_DEF_BG, attr: 0 };
+    pub const BLANK: Cell =
+        Cell { ch: b' ' as u32, fg: CSPEC_DEF_FG, bg: CSPEC_DEF_BG, attr: 0, img: 0 };
 }
 
 pub type Row = [Cell; MAX_COLS];
@@ -122,6 +126,8 @@ enum StrKind {
     Tcap,
     /// APC: kitty graphics commands start with `G`.
     Apc,
+    /// `DCS q`: a sixel picture.
+    Sixel,
 }
 
 /// Colours a program can ask for with OSC 4, 10, 11 and 12, as 8-bit RGB.
@@ -203,6 +209,7 @@ pub struct Term {
     pub colors: Box<Colors>,
     /// Images and where they are placed.
     pub gfx: Gfx,
+    sixel: Option<Box<Sixel>>,
 
     /// Bytes to write back to the program, such as a cursor position report.
     pub replies: Vec<u8>,
@@ -257,12 +264,13 @@ impl Term {
             cell: (6, 12),
             colors: Box::new(crate::theme::Theme::KaliDark.colors()),
             gfx: Gfx::default(),
+            sixel: None,
             replies: Vec::new(),
         }
     }
 
     fn blank(&self) -> Cell {
-        Cell { ch: b' ' as u32, fg: self.cur_fg, bg: self.cur_bg, attr: 0 }
+        Cell { ch: b' ' as u32, fg: self.cur_fg, bg: self.cur_bg, attr: 0, img: 0 }
     }
 
     pub fn sb_count(&self) -> usize {
@@ -549,7 +557,7 @@ impl Term {
         let (cy, cx) = (self.cy.min(MAX_ROWS - 1), self.cx.min(MAX_COLS - 1));
         self.break_wide(cy, cx);
         let attr = if width == 2 { self.cur_attr | ATTR_WIDE } else { self.cur_attr };
-        self.grid[cy][cx] = Cell { ch: cp, fg: self.cur_fg, bg: self.cur_bg, attr };
+        self.grid[cy][cx] = Cell { ch: cp, fg: self.cur_fg, bg: self.cur_bg, attr, img: 0 };
         if width == 2 {
             self.break_wide(cy, cx + 1);
             self.grid[cy][cx + 1] = Cell {
@@ -557,6 +565,7 @@ impl Term {
                 fg: self.cur_fg,
                 bg: self.cur_bg,
                 attr: self.cur_attr | ATTR_SPACER,
+                img: 0,
             };
         }
         if !self.in_alt && self.active_cmd_id > 0 && self.row_cmd_id[cy] <= 0 {
@@ -895,6 +904,9 @@ impl Term {
         let p1 = if np >= 2 && params[1] > 0 { params[1] as usize } else { 1 };
 
         if private {
+            if fin == b'S' && np >= 2 {
+                self.xtsmgraphics(params[0], params[1]);
+            }
             if fin == b'h' || fin == b'l' {
                 let set = fin == b'h';
                 for &p in &params {
@@ -1041,7 +1053,7 @@ impl Term {
             }
             // VT220 with ANSI colour.
             b'c' if params.first().is_none_or(|&p| p == 0) => {
-                self.replies.extend_from_slice(b"\x1b[?62;22c")
+                self.replies.extend_from_slice(b"\x1b[?62;4;22c")
             }
             b't' => {
                 let (cw, ch) = self.cell;
@@ -1056,6 +1068,20 @@ impl Term {
             }
             _ => {}
         }
+    }
+
+    /// XTSMGRAPHICS: sixel colour registers (item 1) and the largest picture
+    /// (item 2, the grid in pixels). Only reads are supported; a set gets the same
+    /// answer back.
+    fn xtsmgraphics(&mut self, item: i32, action: i32) {
+        let (cw, ch) = self.cell;
+        let rep = match (item, action) {
+            (1, 1..=4) => "\x1b[?1;0;256S".to_string(),
+            (2, 1..=4) => format!("\x1b[?2;0;{};{}S", self.cols * cw, self.rows * ch),
+            (2, _) | (1, _) => format!("\x1b[?{item};2;0S"),
+            _ => format!("\x1b[?{item};1;0S"),
+        };
+        self.replies.extend_from_slice(rep.as_bytes());
     }
 
     fn index_down(&mut self) {
@@ -1140,8 +1166,12 @@ impl Term {
     }
 
     fn str_data(&mut self, data: &[u8]) {
+        if let (StrKind::Sixel, Some(s)) = (self.str_kind, self.sixel.as_mut()) {
+            s.feed(data);
+            return;
+        }
         let cap = match self.str_kind {
-            StrKind::Skip => 0,
+            StrKind::Skip | StrKind::Sixel => 0,
             StrKind::Tcap => TCAP_MAX,
             StrKind::Apc => gfx::MAX_DATA,
         };
@@ -1155,12 +1185,70 @@ impl Term {
         match self.str_kind {
             StrKind::Tcap => self.xtgettcap(&data),
             StrKind::Apc if data.first() == Some(&b'G') => self.kitty(&data[1..]),
+            StrKind::Sixel => {
+                if let Some(pic) = self.sixel.take().and_then(|s| s.finish()) {
+                    self.place_sixel(pic);
+                }
+            }
             _ => {}
         }
         // Keep a small buffer; image data can be megabytes.
         if data.capacity() <= 4096 {
             self.str_buf = data;
             self.str_buf.clear();
+        }
+    }
+
+    /// Cuts a sixel picture into cell tiles from the cursor down, scrolling at the
+    /// bottom. Text written over a cell later replaces its tile, as in xterm. The
+    /// cursor ends on the line below the picture.
+    fn place_sixel(&mut self, (w, h, px): (usize, usize, Vec<u32>)) {
+        let (cw, ch) = (self.cell.0.max(1), self.cell.1.max(1));
+        let start = self.cx;
+        let (ncols, nrows) = (w.div_ceil(cw), h.div_ceil(ch));
+        for r in 0..nrows {
+            if r > 0 {
+                self.index_down();
+            }
+            let cy = self.cy.min(MAX_ROWS - 1);
+            for c in 0..ncols.min(self.cols.saturating_sub(start)) {
+                let mut tile = vec![0u32; cw * ch];
+                for ty in 0..ch {
+                    let y = r * ch + ty;
+                    if y >= h {
+                        break;
+                    }
+                    let (x0, x1) = (c * cw, (c * cw + cw).min(w));
+                    tile[ty * cw..ty * cw + (x1 - x0)].copy_from_slice(&px[y * w + x0..y * w + x1]);
+                }
+                if tile.iter().all(|&p| p >> 24 == 0) {
+                    continue;
+                }
+                // Clear pixels show the picture that was there before.
+                let old = self.grid[cy][start + c].img;
+                if let Some(prev) = self.gfx.tiles.get(&old).filter(|t| t.px.len() == tile.len()) {
+                    for (p, &q) in tile.iter_mut().zip(prev.px.iter()) {
+                        if *p >> 24 == 0 {
+                            *p = q;
+                        }
+                    }
+                }
+                let id = self.gfx.add_tile(Tile { w: cw as u16, h: ch as u16, px: tile });
+                self.grid[cy][start + c].img = id;
+            }
+        }
+        self.index_down();
+        self.cx = start.min(self.cols - 1);
+        self.wrap_pending = false;
+        if self.gfx.tiles_full() {
+            let mut used = std::collections::HashSet::new();
+            let grids = self.grid.iter().chain(self.alt_grid.iter());
+            for c in grids.flatten().chain(self.sb.iter().flat_map(|r| r.cells.iter())) {
+                if c.img != 0 {
+                    used.insert(c.img);
+                }
+            }
+            self.gfx.keep_tiles(&used);
         }
     }
 
@@ -1277,8 +1365,13 @@ impl Term {
                 match b {
                     0x20..=0x3F if self.dcs_head.len() < DCS_HEAD_MAX => self.dcs_head.push(b),
                     0x40..=0x7E => {
-                        let kind = match (self.dcs_head.as_slice(), b) {
+                        let head = self.dcs_head.as_slice();
+                        let kind = match (head, b) {
                             (b"+", b'q') => StrKind::Tcap,
+                            (_, b'q') if head.iter().all(|c| c.is_ascii_digit() || *c == b';') => {
+                                self.sixel = Some(Box::new(Sixel::new()));
+                                StrKind::Sixel
+                            }
                             _ => StrKind::Skip,
                         };
                         self.begin_str(kind);
@@ -1610,10 +1703,27 @@ mod tests {
     }
 
     #[test]
+    fn sixel_pictures_become_cell_tiles() {
+        let mut t = Term::new(10, 5);
+        t.cell = (2, 2);
+        t.feed(b"\x1bPq\"1;1;4;6#1;2;100;0;0!4~\x1b\\");
+        let tiles: Vec<bool> = (0..3).map(|r| t.grid[r][1].img != 0).collect();
+        assert_eq!(tiles, vec![true; 3]);
+        assert_eq!(t.grid[0][2].img, 0);
+        assert_eq!((t.cx, t.cy), (0, 3));
+        assert_eq!(t.gfx.tiles[&t.grid[0][0].img].px[0], 0xFFFF_0000);
+        // Text over a cell replaces its piece of the picture.
+        t.feed(b"\x1b[1;1Hx");
+        assert_eq!((t.grid[0][0].img, t.grid[0][1].img != 0), (0, true));
+        t.feed(b"\x1b[?1;1;0S\x1b[?2;1;0S");
+        assert_eq!(t.replies, b"\x1b[?1;0;256S\x1b[?2;0;20;10S");
+    }
+
+    #[test]
     fn replies_to_status_and_attribute_queries() {
         let mut t = Term::new(10, 3);
         t.feed(b"ab\x1b[6n\x1b[c\x1b[>c");
-        assert_eq!(t.replies, b"\x1b[1;3R\x1b[?62;22c\x1b[>0;10;1c");
+        assert_eq!(t.replies, b"\x1b[1;3R\x1b[?62;4;22c\x1b[>0;10;1c");
     }
 
     #[test]

@@ -14,6 +14,7 @@ mod glyphs;
 mod input;
 mod prefs;
 mod render;
+mod sixel;
 mod sys;
 mod term;
 mod theme;

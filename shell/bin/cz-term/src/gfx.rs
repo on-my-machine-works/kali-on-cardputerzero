@@ -13,6 +13,16 @@ const MAX_SIDE: u32 = 10_000;
 /// Encoded data of one transmission, all chunks together.
 pub const MAX_DATA: usize = 32 << 20;
 const MAX_PLACEMENTS: usize = 256; // not-a-panel-dimension
+/// Sixel tiles kept; past it the ones no cell shows go, then the oldest.
+const TILE_CAP: usize = 16384;
+
+/// A cell's piece of a sixel picture: `w` x `h` ARGB pixels, alpha 0 where the
+/// cell shows through.
+pub struct Tile {
+    pub w: u16,
+    pub h: u16,
+    pub px: Vec<u32>,
+}
 
 pub struct Image {
     pub w: u32,
@@ -222,6 +232,8 @@ pub struct Gfx {
     pending: Option<Pending>,
     seq: u64,
     next_id: u32,
+    pub tiles: HashMap<u32, Tile>,
+    next_tile: u32,
 }
 
 impl Gfx {
@@ -484,8 +496,39 @@ impl Gfx {
         });
     }
 
+    /// Kitty state goes; sixel tiles stay, as scrollback cells may show them.
     pub fn reset(&mut self) {
-        *self = Gfx { next_id: self.next_id, ..Gfx::default() };
+        let tiles = std::mem::take(&mut self.tiles);
+        *self = Gfx { next_id: self.next_id, next_tile: self.next_tile, tiles, ..Gfx::default() };
+    }
+
+    pub fn add_tile(&mut self, tile: Tile) -> u32 {
+        loop {
+            self.next_tile = self.next_tile.wrapping_add(1);
+            if self.next_tile != 0 && !self.tiles.contains_key(&self.next_tile) {
+                break;
+            }
+        }
+        self.tiles.insert(self.next_tile, tile);
+        self.next_tile
+    }
+
+    pub fn tiles_full(&self) -> bool {
+        self.tiles.len() > TILE_CAP
+    }
+
+    /// Keeps the tiles in `used`; when that is still too many, the oldest go.
+    pub fn keep_tiles(&mut self, used: &HashSet<u32>) {
+        self.tiles.retain(|id, _| used.contains(id));
+        if self.tiles.len() > TILE_CAP * 3 / 4 {
+            // Ids count up from the newest backwards, wrapping past zero.
+            let newest = self.next_tile;
+            let mut ids: Vec<u32> = self.tiles.keys().copied().collect();
+            ids.sort_by_key(|&id| std::cmp::Reverse(newest.wrapping_sub(id)));
+            for id in &ids[..ids.len() - TILE_CAP * 3 / 4] {
+                self.tiles.remove(id);
+            }
+        }
     }
 }
 
