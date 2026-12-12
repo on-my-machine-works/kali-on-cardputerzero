@@ -259,7 +259,6 @@ fn pin_auth_gates_stream_and_input_blocks_csrf_and_unbinds_on_drop() {
     let mut view = RemoteView::bind_secured(
         &["127.0.0.1:0"],
         std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("assets/remote"),
-        None,
         Some(AuthConfig::new("654321".into(), true)),
     )
     .expect("bind secured");

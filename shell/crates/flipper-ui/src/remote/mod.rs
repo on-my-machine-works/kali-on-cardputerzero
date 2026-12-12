@@ -221,23 +221,13 @@ impl Drop for RemoteView {
 impl RemoteView {
     /// Bind and start serving (unauthenticated; used by local tests and explicit `--remote`).
     pub fn bind(addr: &str, assets: PathBuf) -> std::io::Result<Self> {
-        Self::bind_with_peer(addr, assets, None)
-    }
-
-    /// As `bind`, plus an optional `host:port` peer.
-    pub fn bind_with_peer(
-        addr: &str,
-        assets: PathBuf,
-        peer: Option<String>,
-    ) -> std::io::Result<Self> {
-        Self::bind_secured(&[addr], assets, peer, None)
+        Self::bind_secured(&[addr], assets, None)
     }
 
     /// Bind one or more addresses with optional PIN/cookie authentication and USB-only filtering.
     pub fn bind_secured(
         addrs: &[&str],
         assets: PathBuf,
-        peer: Option<String>,
         auth: Option<AuthConfig>,
     ) -> std::io::Result<Self> {
         let mut listeners = Vec::new();
@@ -276,11 +266,10 @@ impl RemoteView {
             let tx = tx.clone();
             let raw_tx = raw_tx.clone();
             let assets = assets.clone();
-            let peer = peer.clone();
             let auth = auth.clone();
             std::thread::Builder::new()
                 .name("remote-accept".into())
-                .spawn(move || accept_loop(listener, shared, tx, raw_tx, assets, peer, auth))?;
+                .spawn(move || accept_loop(listener, shared, tx, raw_tx, assets, auth))?;
         }
 
         Ok(Self { shared, events, raw_events, addr: local, bound_addrs, last_viewers: 0 })
@@ -382,7 +371,6 @@ fn accept_loop(
     tx: Sender<KeyEvent>,
     raw_tx: Sender<RawKeyEvent>,
     assets: PathBuf,
-    peer: Option<String>,
     auth: Option<AuthConfig>,
 ) {
     for stream in listener.incoming() {
@@ -397,13 +385,12 @@ fn accept_loop(
         let tx = tx.clone();
         let raw_tx = raw_tx.clone();
         let assets = assets.clone();
-        let peer = peer.clone();
         let auth = auth.clone();
         // One thread per connection. A viewer holds its /stream open, so this is
         // one long-lived thread per browser tab plus short-lived ones for the
         // page, the photo and each key press.
         let _ = std::thread::Builder::new().name("remote-conn".into()).spawn(move || {
-            let _ = serve(stream, &shared, &tx, &raw_tx, &assets, peer.as_deref(), auth.as_ref());
+            let _ = serve(stream, &shared, &tx, &raw_tx, &assets, auth.as_ref());
         });
     }
 }
@@ -485,7 +472,6 @@ fn serve(
     tx: &Sender<KeyEvent>,
     raw_tx: &Sender<RawKeyEvent>,
     _assets: &PathBuf,
-    peer: Option<&str>,
     auth: Option<&AuthConfig>,
 ) -> std::io::Result<()> {
     if shared.stopped.load(Ordering::SeqCst) {
@@ -608,10 +594,7 @@ fn serve(
         if !has_valid_cookie(&cookie_hdr, &cfg.session_token) {
             let login_page = include_str!("login.html");
             if method == "GET"
-                && matches!(
-                    path,
-                    "/" | "/index.html" | "/device" | "/apps" | "/apps.html" | "/diff" | "/compare"
-                )
+                && matches!(path, "/" | "/index.html" | "/device" | "/apps" | "/apps.html")
             {
                 return write_response(
                     &mut stream,
@@ -639,13 +622,11 @@ fn serve(
     // cache entry for a different version.
     let shared_js = include_str!("remote.js");
     let device_page = include_str!("page.html");
-    let compare_page = include_str!("compare.html");
     let apps_page = include_str!("apps.html");
 
     match (method.as_str(), path) {
-        // The panel in its device photo is the default view; the side-by-side
-        // comparison lives at /diff. /device and /compare are kept as aliases so
-        // older links do not break.
+        // The screen in the device picture is the default view. /device is kept as
+        // an alias so older links do not break.
         ("GET", "/") | ("GET", "/index.html") | ("GET", "/device") => write_response(
             &mut stream,
             "200 OK",
@@ -692,29 +673,6 @@ fn serve(
                 None => write_response(&mut stream, "404 Not Found", "text/plain", b"no icon"),
             }
         }
-        ("GET", "/diff") | ("GET", "/compare") => write_response(
-            &mut stream,
-            "200 OK",
-            "text/html; charset=utf-8",
-            compare_page.as_bytes(),
-        ),
-        ("GET", "/peer.png") => match peer {
-            Some(peer) => match fetch_peer_screen(peer) {
-                Ok(Some(bytes)) => write_response(&mut stream, "200 OK", "image/png", &bytes),
-                // 204: the prototype has no frame yet. The page keeps whatever it
-                // last drew rather than flashing.
-                Ok(None) => write_response(&mut stream, "204 No Content", "image/png", b""),
-                Err(e) => write_response(
-                    &mut stream,
-                    "502 Bad Gateway",
-                    "text/plain",
-                    e.to_string().as_bytes(),
-                ),
-            },
-            None => {
-                write_response(&mut stream, "404 Not Found", "text/plain", b"no --peer configured")
-            }
-        },
         ("GET", "/stream") => stream_frames(stream, shared),
         // Install and remove, each naming one app and answering when it is done.
         //
@@ -961,37 +919,6 @@ fn escape(s: &str) -> String {
         }
     }
     out
-}
-
-/// Fetch the prototype's current screen.
-///
-/// A deliberately small HTTP/1.0 client: one request, `Connection: close`, read
-/// to EOF, so there is no keep-alive or chunked decoding to get wrong. Returns
-/// `None` for the prototype's 204, which is what it answers before cog has
-/// uploaded anything.
-fn fetch_peer_screen(peer: &str) -> std::io::Result<Option<Vec<u8>>> {
-    let mut stream = TcpStream::connect(peer)?;
-    stream.set_read_timeout(Some(Duration::from_secs(3)))?;
-    write!(stream, "GET /api/screen HTTP/1.0\r\nHost: {peer}\r\nConnection: close\r\n\r\n")?;
-    stream.flush()?;
-
-    let mut raw = Vec::new();
-    stream.read_to_end(&mut raw)?;
-
-    let split = raw
-        .windows(4)
-        .position(|w| w == b"\r\n\r\n")
-        .ok_or_else(|| std::io::Error::other("peer sent no header terminator"))?;
-    let head = String::from_utf8_lossy(&raw[..split]);
-    let status = head.lines().next().unwrap_or_default();
-
-    if status.contains(" 204") {
-        return Ok(None);
-    }
-    if !status.contains(" 200") {
-        return Err(std::io::Error::other(format!("peer answered {status:?}")));
-    }
-    Ok(Some(raw[split + 4..].to_vec()))
 }
 
 /// Minimal parse of `{"key":"up","down":true}`. Deliberately not a JSON parser:

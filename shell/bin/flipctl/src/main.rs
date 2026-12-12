@@ -65,7 +65,6 @@ fn main() -> ExitCode {
             remote: value("--remote"),
             assets: value("--assets"),
             headless: has("--headless"),
-            peer: value("--peer"),
             wayland: has("--wayland"),
         })
     } else if let Some(path) = value("--png") {
@@ -198,7 +197,6 @@ usage: czctl [--panel [--kms-device PATH]] [--png PATH]
   --bench        redraw as fast as the panel accepts, to measure the ceiling
   --remote ADDR  also serve the browser Web KVM, e.g. [::]:8899
   --headless     serve the browser view only: no KMS, no hardware buttons
-  --peer H:P     a host:port peer for side-by-side frame comparison (/compare)
   --assets DIR   where remote Web KVM assets live (/usr/share/czctl/assets/remote)
   --png PATH     render one frame headlessly and write a PNG
   --screen NAME  with --png, render a menu level (main, kali, hardware, network,
@@ -3960,8 +3958,7 @@ type DialogShown = (Vec<String>, &'static str, &'static str);
 #[cfg(all(feature = "device", feature = "slint"))]
 fn panel(args: PanelArgs) -> std::io::Result<()> {
     #[cfg_attr(not(feature = "remote"), allow(unused_variables))]
-    let PanelArgs { kms_device, max_frames, auto, bench, remote, assets, headless, peer, wayland } =
-        args;
+    let PanelArgs { kms_device, max_frames, auto, bench, remote, assets, headless, wayland } = args;
     let kms_device = kms_device.as_deref();
     use std::time::{Duration, Instant};
 
@@ -4049,12 +4046,9 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
     let mut web = match remote.clone() {
         Some(addr) => {
             let dir = assets_dir.clone();
-            match flipper_ui::remote::RemoteView::bind_with_peer(&addr, dir, peer.clone()) {
+            match flipper_ui::remote::RemoteView::bind(&addr, dir) {
                 Ok(view) => {
                     eprintln!("remote view    http://{}/", view.addr());
-                    if peer.is_some() {
-                        eprintln!("comparison     /diff");
-                    }
                     Some(view)
                 }
                 Err(e) => {
@@ -4065,7 +4059,7 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
         }
         None => {
             let mut managed = None;
-            sync_managed_web_kvm(&mut managed, &mut cz.active_kvm_cfg, &assets_dir, &peer, false);
+            sync_managed_web_kvm(&mut managed, &mut cz.active_kvm_cfg, &assets_dir, false);
             managed
         }
     };
@@ -5842,9 +5836,7 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
                 rebind = Instant::now();
                 let addr = remote.clone().unwrap_or_default();
                 let dir = assets_dir.clone();
-                if let Ok(view) =
-                    flipper_ui::remote::RemoteView::bind_with_peer(&addr, dir, peer.clone())
-                {
+                if let Ok(view) = flipper_ui::remote::RemoteView::bind(&addr, dir) {
                     eprintln!("remote view    http://{}/ (bound on retry)", view.addr());
                     web = Some(view);
                 }
@@ -5858,7 +5850,7 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
                 let try_usb = need_usb_upgrade && !cz.kvm_sync_now && !fs_changed;
                 cz.kvm_sync_now = false;
                 rebind = Instant::now();
-                sync_managed_web_kvm(&mut web, &mut cz.active_kvm_cfg, &assets_dir, &peer, try_usb);
+                sync_managed_web_kvm(&mut web, &mut cz.active_kvm_cfg, &assets_dir, try_usb);
                 if web.is_none() {
                     app_frame_seen.clear();
                 }
@@ -10433,8 +10425,6 @@ struct PanelArgs {
     assets: Option<String>,
     /// No panel and no buttons: the browser view only.
     headless: bool,
-    /// A peer to compare frames with.
-    peer: Option<String>,
     /// Draw into the host compositor rather than onto the panel.
     wayland: bool,
 }

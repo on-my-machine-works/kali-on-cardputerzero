@@ -90,7 +90,6 @@ pub fn sync_managed_web_kvm(
     web: &mut Option<flipper_ui::remote::RemoteView>,
     active_cfg: &mut Option<(flipper_ui::leds::cz::WebKvmMode, String, usize)>,
     assets_dir: &std::path::Path,
-    peer: &Option<String>,
     try_usb_upgrade: bool,
 ) {
     use flipper_ui::leds::cz::{self, WebKvmMode};
@@ -138,7 +137,7 @@ pub fn sync_managed_web_kvm(
         WebKvmMode::Off => unreachable!(),
     };
     let auth = AuthConfig::new(pin.clone(), usb_only);
-    match RemoteView::bind_secured(addrs, assets_dir.to_path_buf(), peer.clone(), Some(auth)) {
+    match RemoteView::bind_secured(addrs, assets_dir.to_path_buf(), Some(auth)) {
         Ok(view) => {
             let cnt = view.bound_count();
             eprintln!(
