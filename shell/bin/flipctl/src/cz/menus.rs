@@ -220,6 +220,12 @@ pub enum Act {
     DesktopLaunch(&'static str),
     Stealth,
     WebKvm,
+    /// Type your own Web KVM PIN.
+    KvmPinSet,
+    /// Whether turning the Web KVM on makes a new PIN.
+    KvmPinRotate,
+    /// A new Web KVM PIN now.
+    KvmPinNew,
     Sharing,
     CapUart,
     SearchEngine,
@@ -289,6 +295,9 @@ pub enum Stat {
     DesktopRes,
     Stealth,
     WebKvm,
+    KvmPin,
+    KvmPinRotate,
+    KvmPinMenu,
     Sharing,
     CapUart,
     Ethernet,
@@ -356,11 +365,22 @@ pub static HARDWARE: Menu = Menu {
 };
 
 #[rustfmt::skip]
+pub static KVM_PIN: Menu = Menu {
+    title: "Web KVM PIN",
+    rows: &[
+        Row { label: "PIN", icon: 19, frames: 1, stat: Stat::KvmPin, act: Act::KvmPinSet },
+        Row { label: "New PIN", icon: 19, frames: 1, stat: Stat::KvmPinRotate, act: Act::KvmPinRotate },
+        Row { label: "Make a new PIN", icon: 19, frames: 1, stat: Stat::None, act: Act::KvmPinNew },
+    ],
+};
+
+#[rustfmt::skip]
 pub static NETWORK: Menu = Menu {
     title: "Network",
     rows: &[
         Row { label: "Stealth mode", icon: 19, frames: 1, stat: Stat::Stealth, act: Act::Stealth },
         Row { label: "Web KVM (:8899)", icon: 1, frames: 1, stat: Stat::WebKvm, act: Act::WebKvm },
+        Row { label: "Web KVM PIN", icon: 19, frames: 1, stat: Stat::KvmPinMenu, act: Act::Sub(&KVM_PIN) },
         Row { label: "Airplane mode", icon: 9, frames: 10, stat: Stat::Airplane, act: Act::Airplane },
         Row { label: "Wi-Fi", icon: 12, frames: 1, stat: Stat::Wifi, act: Act::Wifi },
         Row { label: "Bluetooth", icon: 11, frames: 1, stat: Stat::Bluetooth, act: Act::HostApp("bt-arsenal") },
@@ -473,6 +493,7 @@ pub static SETTINGS: Menu = Menu {
         Row { label: "Lock Screen", icon: 19, frames: 1, stat: Stat::None, act: Act::LockScreen },
         Row { label: "Stealth mode", icon: 19, frames: 1, stat: Stat::Stealth, act: Act::Stealth },
         Row { label: "Web KVM (:8899)", icon: 1, frames: 1, stat: Stat::WebKvm, act: Act::WebKvm },
+        Row { label: "Web KVM PIN", icon: 19, frames: 1, stat: Stat::KvmPinMenu, act: Act::Sub(&KVM_PIN) },
         Row { label: "HDMI Desktop", icon: 8, frames: 1, stat: Stat::HdmiMode, act: Act::HdmiMode },
         Row { label: "USB OTG Gadget", icon: 13, frames: 1, stat: Stat::UsbGadget, act: Act::UsbGadget },
         Row { label: "Open M5 Launcher", icon: 2, frames: 1, stat: Stat::None, act: Act::FbApp { prog: "/usr/share/APPLaunch/bin/M5CardputerZero-APPLaunch", args: &[], check_bin: Some("/usr/share/APPLaunch/bin/M5CardputerZero-APPLaunch") } },
@@ -541,6 +562,9 @@ pub fn row_status(stat: &Stat, net: &flipper_ui::net::Net) -> String {
         Stat::DesktopRes => flipper_ui::desktop::resolution_status(),
         Stat::Stealth => cz::stealth_status(),
         Stat::WebKvm => cz::web_kvm_status(),
+        Stat::KvmPin => super::kvm_pin::pin_status(),
+        Stat::KvmPinRotate => super::kvm_pin::rotate_status(),
+        Stat::KvmPinMenu => super::kvm_pin::menu_status(),
         Stat::Sharing => cz::share_status(),
         Stat::CapUart => cz::cap_uart_status(),
         Stat::SearchEngine => super::search_engine::status(),
@@ -584,8 +608,11 @@ pub fn menu_buttons(menu: &'static Menu, selected: i32) -> [&'static str; 5] {
             | Act::DesktopLayout
             | Act::DesktopRes
             | Act::WebKvm
+            | Act::KvmPinRotate
             | Act::Sharing
             | Act::SearchEngine => "Cycle",
+            Act::KvmPinSet => "Edit",
+            Act::KvmPinNew => "New",
             Act::Editor(i) if super::text_editor::installed(i) => "Select",
             Act::Editor(_) => "Install",
             Act::Package(i) if super::packages::installed(i) => "",

@@ -11,6 +11,8 @@ pub mod direct_kbd;
 pub mod fb_handoff;
 #[cfg(feature = "slint")]
 pub mod idle;
+#[cfg(feature = "slint")]
+pub mod kvm_pin;
 #[cfg(all(feature = "device", feature = "slint"))]
 pub mod lock;
 #[cfg(all(feature = "device", feature = "slint", feature = "wayland"))]

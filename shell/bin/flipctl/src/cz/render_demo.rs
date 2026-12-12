@@ -65,6 +65,7 @@ pub fn net() -> Net {
 pub fn row_status(stat: &Stat) -> Option<String> {
     match stat {
         Stat::WebKvm if on() => Some("< USB: 482910 >".into()),
+        Stat::KvmPin if on() => Some("482910".into()),
         Stat::Ethernet if on() => Some("Connected (USB)".into()),
         _ => None,
     }

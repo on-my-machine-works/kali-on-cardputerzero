@@ -829,20 +829,34 @@ pub mod cz {
         };
         let next = WebKvmMode::ALL[next_idx];
         let _ = crate::xdg::write_pref("web_kvm_mode", &format!("{}\n", next.as_str()));
-        if next != WebKvmMode::Off {
+        if cur == WebKvmMode::Off && next != WebKvmMode::Off && web_kvm_pin_rotates() {
+            // Turned on: a new PIN, so whoever saw the last one is locked out.
+            let _ = new_web_kvm_pin();
+        } else if next != WebKvmMode::Off {
             let _ = web_kvm_pin();
         }
         next
     }
 
+    /// A PIN the Web KVM accepts: 6 to 12 digits.
+    pub fn valid_web_kvm_pin(pin: &str) -> bool {
+        (6..=12).contains(&pin.len()) && pin.chars().all(|c| c.is_ascii_digit())
+    }
+
+    /// The Web KVM PIN, made the first time it is asked for.
     pub fn web_kvm_pin() -> String {
-        use std::io::Read;
         if let Some(existing) = crate::xdg::read_pref("remote_pin") {
             let trimmed = existing.trim();
-            if trimmed.len() == 6 && trimmed.chars().all(|c| c.is_ascii_digit()) {
+            if valid_web_kvm_pin(trimmed) {
                 return trimmed.to_string();
             }
         }
+        new_web_kvm_pin()
+    }
+
+    /// A new random 6-digit PIN, saved in place of the last one.
+    pub fn new_web_kvm_pin() -> String {
+        use std::io::Read;
         let mut bytes = [0u8; 4];
         if let Ok(mut f) = std::fs::File::open("/dev/urandom") {
             let _ = f.read_exact(&mut bytes);
@@ -851,6 +865,24 @@ pub mod cz {
         let pin = format!("{num:06}");
         let _ = crate::xdg::write_pref("remote_pin", &format!("{pin}\n"));
         pin
+    }
+
+    /// Keep a PIN you chose. Returns false, and changes nothing, for one that is
+    /// not 6 to 12 digits.
+    pub fn set_web_kvm_pin(pin: &str) -> bool {
+        if !valid_web_kvm_pin(pin) {
+            return false;
+        }
+        crate::xdg::write_pref("remote_pin", &format!("{pin}\n")).is_ok()
+    }
+
+    /// Whether turning the Web KVM on makes a new PIN. On unless turned off.
+    pub fn web_kvm_pin_rotates() -> bool {
+        crate::xdg::read_pref("remote_pin_rotate").is_none_or(|s| s.trim() != "off")
+    }
+
+    pub fn set_web_kvm_pin_rotates(on: bool) {
+        let _ = crate::xdg::write_pref("remote_pin_rotate", if on { "on\n" } else { "off\n" });
     }
 
     pub fn web_kvm_status() -> String {

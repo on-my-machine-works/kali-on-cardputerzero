@@ -40,7 +40,7 @@
 <div class="card">
   <div class="badge">KALI CYBERDECK KVM</div>
   <h1>Web KVM Locked</h1>
-  <p>Enter the 6-digit PIN shown on CardputerZero under <b>Network &rarr; Web KVM</b>.</p>
+  <p>Enter the PIN shown on the CardputerZero in <b>Menu &rarr; Network &rarr; Web KVM PIN</b>.</p>
   <form id="f">
     <input id="pin" type="password" inputmode="numeric" autocomplete="one-time-code" maxlength="16" placeholder="••••••" autofocus required>
     <button type="submit">Unlock KVM</button>
@@ -62,8 +62,11 @@
       });
       if (res.ok) {
         location.reload();
+      } else if (res.status === 429) {
+        err.textContent = await res.text();
+        pin.value = '';
       } else {
-        err.textContent = 'Invalid PIN. Check Network -> Web KVM on device.';
+        err.textContent = 'Wrong PIN. Find it in Menu -> Network -> Web KVM PIN on the device.';
         pin.value = '';
         pin.focus();
       }

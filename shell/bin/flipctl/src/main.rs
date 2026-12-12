@@ -3696,6 +3696,7 @@ fn png(
             "network" => &demo::NETWORK,
             "browser" => &demo::BROWSER,
             "editors" => &demo::EDITORS,
+            "kvm-pin" => &demo::KVM_PIN,
             "packages" => &demo::PACKAGES,
             "settings" => &demo::SETTINGS,
             "idle" => {
@@ -4380,6 +4381,8 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
             asked: flipper_ui::ipc::Pending,
             over: Screen,
         },
+        /// `Web KVM PIN -> PIN`: a PIN of your own.
+        KvmPin,
     }
     let mut kb_for = KbFor::Passphrase { ssid: String::new(), error: String::new() };
     let mut kb_dirty = false;
@@ -4481,6 +4484,7 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
             match &kb_for {
                 KbFor::Passphrase { error, .. } if !error.is_empty() => error.clone(),
                 KbFor::Passphrase { .. } => wifi::passphrase_warning(&$input.text).into(),
+                KbFor::KvmPin => cz::kvm_pin::warning(&$input.text).into(),
                 #[cfg(feature = "wayland")]
                 KbFor::App { .. } => String::new(),
             }
@@ -6742,6 +6746,7 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
                 let before_text = kb_in.text.clone();
                 let saveable = match &kb_for {
                     KbFor::Passphrase { .. } => wifi::passphrase_warning(&kb_in.text).is_empty(),
+                    KbFor::KvmPin => cz::kvm_pin::warning(&kb_in.text).is_empty(),
                     #[cfg(feature = "wayland")]
                     KbFor::App { .. } => true,
                 };
@@ -6781,6 +6786,17 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
                             #[cfg(feature = "wayland")]
                             KbFor::App { .. } => {
                                 app_kb_done!(res);
+                            }
+                            KbFor::KvmPin => {
+                                if res.is_some_and(|pin| cz::kvm_pin::save(&pin)) {
+                                    #[cfg(feature = "remote")]
+                                    {
+                                        cz.kvm_sync_now = true;
+                                    }
+                                }
+                                kb = None;
+                                press.cancel();
+                                menu_again!();
                             }
                         }
                         break;
@@ -7853,6 +7869,7 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
                         KbFor::Passphrase { .. } => {
                             wifi::passphrase_warning(&input.text).is_empty()
                         }
+                        KbFor::KvmPin => cz::kvm_pin::warning(&input.text).is_empty(),
                         #[cfg(feature = "wayland")]
                         KbFor::App { .. } => true,
                     };
@@ -7887,6 +7904,17 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
                         }
                         #[cfg(feature = "wayland")]
                         (Some(_), KbFor::App { .. }) => {}
+                        (Some(text), KbFor::KvmPin) => {
+                            if text.is_some_and(|pin| cz::kvm_pin::save(&pin)) {
+                                #[cfg(feature = "remote")]
+                                {
+                                    cz.kvm_sync_now = true;
+                                }
+                            }
+                            kb = None;
+                            press.cancel();
+                            menu_again!();
+                        }
                     }
                 }
                 continue;
@@ -7921,6 +7949,7 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
                     | demo::Act::DesktopAudioSink
                     | demo::Act::DesktopRes
                     | demo::Act::WebKvm
+                    | demo::Act::KvmPinRotate
                     | demo::Act::Sharing
                     | demo::Act::SearchEngine
             );
@@ -8041,6 +8070,10 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
                             }
                             true
                         }
+                        demo::Act::KvmPinRotate => {
+                            cz::kvm_pin::step_rotate();
+                            true
+                        }
                         demo::Act::Sharing => {
                             flipper_ui::leds::cz::step_share(right);
                             true
@@ -8113,6 +8146,10 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
                             {
                                 cz.kvm_sync_now = true;
                             }
+                            true
+                        }
+                        demo::Act::KvmPinRotate => {
+                            cz::kvm_pin::step_rotate();
                             true
                         }
                         demo::Act::Sharing => {
@@ -9234,6 +9271,21 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
                             press.cancel();
                             eprintln!("screen         wi-fi");
                         }
+                        demo::Act::KvmPinSet => {
+                            kb = Some(flipper_ui::keyboard::TextInput::new(cz::kvm_pin::TITLE, ""));
+                            kb_for = KbFor::KvmPin;
+                            kb_dirty = true;
+                            screen.set_screen(Screen::TextInput);
+                            press.cancel();
+                        }
+                        demo::Act::KvmPinNew => {
+                            cz::kvm_pin::renew();
+                            #[cfg(feature = "remote")]
+                            {
+                                cz.kvm_sync_now = true;
+                            }
+                            demo::apply_menu(&screen, stack.last().unwrap().0, &net_now);
+                        }
                         demo::Act::Editor(i) => {
                             let ed = &cz::text_editor::EDITORS[*i];
                             if cz::text_editor::installed(*i) {
@@ -9389,6 +9441,7 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
                         | demo::Act::DesktopRes
                         | demo::Act::Stealth
                         | demo::Act::WebKvm
+                        | demo::Act::KvmPinRotate
                         | demo::Act::Sharing
                         | demo::Act::SearchEngine
                         // Installed: the set has nothing more to offer.

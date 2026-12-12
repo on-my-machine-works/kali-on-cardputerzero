@@ -158,6 +158,53 @@ fn random_hex_token() -> String {
     out
 }
 
+/// Wrong PINs, counted across every connection.
+struct Guesses {
+    wrong: u32,
+    locked_until: Option<std::time::Instant>,
+}
+
+static GUESSES: Mutex<Guesses> = Mutex::new(Guesses { wrong: 0, locked_until: None });
+
+/// A wrong PIN costs a second, for every connection at once.
+const WRONG_PIN_WAIT: Duration = Duration::from_secs(1);
+/// This many wrong PINs in a row stop all logins for `LOCKOUT`.
+const WRONG_PINS_ALLOWED: u32 = 10;
+const LOCKOUT: Duration = Duration::from_secs(5 * 60);
+
+#[derive(Debug, PartialEq, Eq)]
+enum Login {
+    Ok,
+    Wrong,
+    /// Too many wrong PINs: logins stop for this many more seconds.
+    Locked(u64),
+}
+
+/// Check a PIN, one attempt at a time across all connections. The lock is held
+/// through the wait after a wrong PIN, so parallel connections cannot guess faster.
+fn try_pin(submitted: &str, pin: &str, wait: Duration) -> Login {
+    let mut g = GUESSES.lock().unwrap_or_else(|e| e.into_inner());
+    let now = std::time::Instant::now();
+    if let Some(until) = g.locked_until {
+        if now < until {
+            return Login::Locked((until - now).as_secs() + 1);
+        }
+        g.locked_until = None;
+    }
+    if ct_eq(submitted, pin) {
+        g.wrong = 0;
+        return Login::Ok;
+    }
+    g.wrong += 1;
+    if g.wrong >= WRONG_PINS_ALLOWED {
+        g.wrong = 0;
+        g.locked_until = Some(now + LOCKOUT);
+        eprintln!("remote view    {WRONG_PINS_ALLOWED} wrong PINs: logins stopped for 5 minutes");
+    }
+    std::thread::sleep(wait);
+    Login::Wrong
+}
+
 fn ct_eq(a: &str, b: &str) -> bool {
     let ab = a.as_bytes();
     let bb = b.as_bytes();
@@ -566,7 +613,17 @@ fn serve(
             let submitted = field(&text, "pin")
                 .or_else(|| text.trim().strip_prefix("pin=").map(|s| s.trim().to_string()))
                 .unwrap_or_default();
-            if ct_eq(submitted.trim(), &cfg.pin) {
+            let login = try_pin(submitted.trim(), &cfg.pin, WRONG_PIN_WAIT);
+            if let Login::Locked(secs) = login {
+                let said = format!("Too many wrong PINs. Try again in {} min.", secs.div_ceil(60));
+                return write_response(
+                    &mut stream,
+                    "429 Too Many Requests",
+                    "text/plain",
+                    said.as_bytes(),
+                );
+            }
+            if login == Login::Ok {
                 write!(
                     stream,
                     "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n\
@@ -577,7 +634,6 @@ fn serve(
                 )?;
                 return stream.flush();
             }
-            std::thread::sleep(Duration::from_millis(250));
             return write_response(&mut stream, "401 Unauthorized", "text/plain", b"invalid pin");
         }
 
@@ -1129,6 +1185,23 @@ fn pump(
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn ten_wrong_pins_stop_logins_even_with_the_right_one() {
+        *GUESSES.lock().unwrap() = Guesses { wrong: 0, locked_until: None };
+        let none = Duration::ZERO;
+        assert_eq!(try_pin("482910", "482910", none), Login::Ok);
+        for _ in 0..WRONG_PINS_ALLOWED - 1 {
+            assert_eq!(try_pin("000000", "482910", none), Login::Wrong);
+        }
+        // A right PIN before the limit starts the count again.
+        assert_eq!(try_pin("482910", "482910", none), Login::Ok);
+        for _ in 0..WRONG_PINS_ALLOWED {
+            assert_eq!(try_pin("000000", "482910", none), Login::Wrong);
+        }
+        assert_eq!(try_pin("482910", "482910", none), Login::Locked(300));
+        *GUESSES.lock().unwrap() = Guesses { wrong: 0, locked_until: None };
+    }
     use super::*;
 
     #[test]
