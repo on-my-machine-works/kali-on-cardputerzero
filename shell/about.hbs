@@ -1,10 +1,12 @@
 # Third-party licenses
 
-This binary statically links the Rust crates listed below. Our own source is
-MIT-licensed, but because the binary links the [Slint](https://slint.dev) GUI
-toolkit under the GNU General Public License v3.0 (we hold no separate Slint
-license agreement), **the distributed binary as a whole is licensed under
-GPL-3.0-only**. All sources remain publicly buildable.
+The shell's binaries (`czctl`, `kali-usb-deck` and `cz-term`) statically link
+the Rust crates listed below. Our own source is MIT-licensed, but because
+`czctl` and `kali-usb-deck` link the [Slint](https://slint.dev) GUI toolkit
+under the GNU General Public License v3.0 (we hold no separate Slint license
+agreement), **those two distributed binaries as a whole are licensed under
+GPL-3.0-only**. `cz-term` does not link Slint. All sources remain publicly
+buildable.
 
 The panel's three pixel fonts are not crates and are not covered here: they live
 in `third_party/flipctl-fonts`, each with its own license, and HaxrCorp 4090 in
