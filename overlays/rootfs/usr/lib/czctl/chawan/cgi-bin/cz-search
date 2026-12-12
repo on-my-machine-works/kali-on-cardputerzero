@@ -3,6 +3,7 @@
 # in the Flipper UI: Web Browser > Search Engine.
 #
 #   cgi-bin:cz-search            the start page, with a search box for the engine
+#                                and the bookmarks
 #   cgi-bin:cz-search?q=WORDS    a search: the SEARCH soft key (Ctrl+K) and words
 #                                typed in the URL bar come here
 #
@@ -81,8 +82,46 @@ esac
 sedq() {
     printf '%s' "$1" | sed 's/[\\|&]/\\&/g'
 }
-printf 'Content-Type: text/html; charset=utf-8\r\n\r\n'
-sed -e "s|<form action=\"cgi-bin:cz-search\" method=\"get\">|<form action=\"$(sedq "$action")\" method=\"get\">$(sedq "$hidden")|" \
+page=$(sed -e "s|<form action=\"cgi-bin:cz-search\" method=\"get\">|<form action=\"$(sedq "$action")\" method=\"get\">$(sedq "$hidden")|" \
     -e "s|name=\"q\"|name=\"$(sedq "$field")\"|" \
     -e "s|<p>Search:|<p>Search with $(sedq "$(html "$name")"):|" \
-    /usr/share/czctl/browser/start.html
+    /usr/share/czctl/browser/start.html)
+
+# The bookmarks, from the file that Opt+A (M-a, Chawan's chabookmark) writes:
+# "## Section" lines, each with "* [Title](URL)" lines under it.
+bookmarks() {
+    awk '
+        function esc(s) {
+            gsub(/&/, "\\&amp;", s); gsub(/"/, "\\&quot;", s)
+            gsub(/</, "\\&lt;", s); gsub(/>/, "\\&gt;", s)
+            return s
+        }
+        # Lines are kept until the end: with one section, its heading is left out.
+        function put(s) { out[++lines] = s }
+        function close_list() { if (open) put("</ul>"); open = 0 }
+        /^## / { close_list(); head = esc(substr($0, 4)); next }
+        /^[*-] \[.*\]\(.*\)[ \t]*$/ {
+            if (!match($0, /\]\([^()]*\)[ \t]*$/)) next
+            title = substr($0, 4, RSTART - 4)
+            link = substr($0, RSTART + 2)
+            sub(/\)[ \t]*$/, "", link)
+            if (head != "") { close_list(); put("<h3>" head "</h3>"); heads++; head = "" }
+            if (!open) put("<ul>")
+            open = 1; n++
+            put("<li><a href=\"" esc(link) "\">" esc(title) "</a></li>")
+        }
+        END {
+            close_list()
+            if (!n) print "<p>No bookmarks yet. On a page, Opt+A adds it.</p>"
+            for (i = 1; i <= lines; i++)
+                if (heads > 1 || out[i] !~ /^<h3>/) print out[i]
+        }
+    ' "${CHA_BOOKMARK:-${CHA_DATA_DIR:-$HOME/.chawan}/bookmark.md}" 2>/dev/null ||
+        echo "<p>No bookmarks yet. On a page, Opt+A adds it.</p>"
+}
+
+printf 'Content-Type: text/html; charset=utf-8\r\n\r\n'
+printf '%s\n' "$page" | sed '/<!-- bookmarks/,$d'
+echo "<h2>Bookmarks</h2>"
+bookmarks
+printf '%s\n' "$page" | sed '1,/<!-- bookmarks/d'

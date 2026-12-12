@@ -6,7 +6,7 @@
 #   cz-browser --settings               edit the Chawan settings
 #
 # On first use it copies /etc/czctl/chawan/config.toml to ~/.config/chawan/, so the
-# settings are the user's own file. While Chawan is in front, cz-term's soft keys
+# settings are the user's own file, and makes an empty bookmark file. While Chawan is in front, cz-term's soft keys
 # (^F4..^F7) are Back, URL, Links and Search. Searches go through cz-search
 # (/usr/lib/czctl/chawan/cgi-bin), to the engine chosen in the Flipper UI.
 
@@ -14,6 +14,15 @@ conf_dir="${XDG_CONFIG_HOME:-$HOME/.config}/chawan"
 if [ -z "${CHA_DIR:-}" ] && [ ! -f "$conf_dir/config.toml" ] \
     && [ ! -f "$HOME/.chawan/config.toml" ] && [ -f /etc/czctl/chawan/config.toml ]; then
     mkdir -p "$conf_dir" && cp /etc/czctl/chawan/config.toml "$conf_dir/config.toml"
+fi
+
+# An empty bookmark file, as Chawan makes it, with one section: with no section,
+# Chawan's "add this page" (Opt+A) stops until the user types a section name.
+data_dir="${XDG_DATA_HOME:-$HOME/.local/share}/chawan"
+if [ -z "${CHA_DIR:-}" ] && [ -f "$conf_dir/config.toml" ] && [ ! -e "$data_dir/bookmark.md" ]; then
+    mkdir -p "$data_dir" && printf '%s\n' '<title>' 'Bookmarks' '</title>' '<style>' \
+        'a.heading { display: none }' '</style>' '' '# Bookmarks' '' '## Saved' '' \
+        >"$data_dir/bookmark.md"
 fi
 
 # A message in cz-term goes away with the terminal, so wait for a key first.
