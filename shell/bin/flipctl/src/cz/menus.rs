@@ -74,6 +74,10 @@ pub fn rows(menu: &'static Menu) -> Vec<&'static Row> {
             Act::SearchEngine if Path::new("/usr/share/APPLaunch").exists() => {
                 Path::new("/usr/bin/cha").exists()
             }
+            // In a menu that uses the set, the offer goes once the set is in.
+            Act::Package(i) if std::ptr::eq(menu, &BROWSER) => {
+                Path::new("/usr/share/APPLaunch").exists() && !super::packages::installed(i)
+            }
             // A submenu made only of programs this machine lacks would open empty.
             Act::Sub(sub)
                 if sub.rows.iter().all(|r| {
@@ -221,6 +225,8 @@ pub enum Act {
     SearchEngine,
     /// A row of the Text Editor menu: select the editor, or offer to install it.
     Editor(usize),
+    /// Offer to install `packages::PACKAGES[i]`. Installed, it does nothing.
+    Package(usize),
     FbApp {
         prog: &'static str,
         args: &'static [&'static str],
@@ -289,6 +295,7 @@ pub enum Stat {
     SearchEngine,
     TextEditor,
     Editor(usize),
+    Package(usize),
     Modem,
     DebugMode,
 }
@@ -391,6 +398,7 @@ pub static DESKTOP: Menu = Menu {
 pub static BROWSER: Menu = Menu {
     title: "Web Browser",
     rows: &[
+        Row { label: "Install Browser", icon: 23, frames: 1, stat: Stat::Package(super::packages::BROWSER), act: Act::Package(super::packages::BROWSER) },
         Row { label: "Start Page", icon: 23, frames: 1, stat: Stat::None, act: Act::FbApp { prog: "/usr/bin/cz-flipper-term", args: &["--hud", "/usr/bin/cz-browser"], check_bin: Some("/usr/bin/cha") } },
         Row { label: "Bookmarks", icon: 14, frames: 1, stat: Stat::None, act: Act::FbApp { prog: "/usr/bin/cz-flipper-term", args: &["--hud", "/usr/bin/cz-browser", "--bookmarks"], check_bin: Some("/usr/bin/cha") } },
         Row { label: "Search Engine", icon: 24, frames: 1, stat: Stat::SearchEngine, act: Act::SearchEngine },
@@ -409,6 +417,24 @@ pub static EDITORS: Menu = Menu {
         Row { label: "Neovim", icon: 16, frames: 1, stat: Stat::Editor(2), act: Act::Editor(2) },
         Row { label: "micro", icon: 16, frames: 1, stat: Stat::Editor(3), act: Act::Editor(3) },
         Row { label: "Helix", icon: 16, frames: 1, stat: Stat::Editor(4), act: Act::Editor(4) },
+    ],
+};
+
+/// Software the system does not need, to install by choice. The first rows are
+/// `packages::PACKAGES`, in its order.
+#[rustfmt::skip]
+pub static PACKAGES: Menu = Menu {
+    title: "Extra Packages",
+    rows: &[
+        Row { label: "Web Browser", icon: 23, frames: 1, stat: Stat::Package(0), act: Act::Package(0) },
+        Row { label: "Man Pages", icon: 10, frames: 1, stat: Stat::Package(1), act: Act::Package(1) },
+        Row { label: "tldr Pages", icon: 10, frames: 1, stat: Stat::Package(2), act: Act::Package(2) },
+        Row { label: "Git", icon: 16, frames: 1, stat: Stat::Package(3), act: Act::Package(3) },
+        Row { label: "Build Tools", icon: 16, frames: 1, stat: Stat::Package(4), act: Act::Package(4) },
+        Row { label: "Search Tools", icon: 24, frames: 1, stat: Stat::Package(5), act: Act::Package(5) },
+        Row { label: "Python Dev", icon: 16, frames: 1, stat: Stat::Package(6), act: Act::Package(6) },
+        Row { label: "Text Editors", icon: 16, frames: 1, stat: Stat::TextEditor, act: Act::Sub(&EDITORS) },
+        Row { label: "Kali Packages", icon: 4, frames: 10, stat: Stat::None, act: Act::FbApp { prog: "/usr/bin/cz-flipper-term", args: &["/usr/bin/cz-kali-pkgs"], check_bin: None } },
     ],
 };
 
@@ -435,6 +461,7 @@ pub static SETTINGS: Menu = Menu {
         Row { label: "App Scaling", icon: 22, frames: 1, stat: Stat::AppScale, act: Act::AppScale },
         Row { label: "Ext. Kbd Layout", icon: 15, frames: 1, stat: Stat::KbdLayout, act: Act::KbdLayout },
         Row { label: "Text Editor", icon: 16, frames: 1, stat: Stat::TextEditor, act: Act::Sub(&EDITORS) },
+        Row { label: "Extra Packages", icon: 4, frames: 10, stat: Stat::None, act: Act::Sub(&PACKAGES) },
         Row { label: "Update Kali CZ", icon: 2, frames: 1, stat: Stat::None, act: Act::Detail(Detail::Update) },
         Row { label: "App Manager", icon: 4, frames: 10, stat: Stat::None, act: Act::Manager },
         Row { label: "System info", icon: 10, frames: 1, stat: Stat::None, act: Act::Detail(Detail::System) },
@@ -516,6 +543,7 @@ pub fn row_status(stat: &Stat, net: &flipper_ui::net::Net) -> String {
         Stat::SearchEngine => super::search_engine::status(),
         Stat::TextEditor => super::text_editor::status(),
         Stat::Editor(i) => super::text_editor::row_status(*i),
+        Stat::Package(i) => super::packages::row_status(*i),
         Stat::Modem => String::new(),
     }
 }
@@ -557,6 +585,8 @@ pub fn menu_buttons(menu: &'static Menu, selected: i32) -> [&'static str; 5] {
             | Act::SearchEngine => "Cycle",
             Act::Editor(i) if super::text_editor::installed(i) => "Select",
             Act::Editor(_) => "Install",
+            Act::Package(i) if super::packages::installed(i) => "",
+            Act::Package(_) => "Install",
             Act::DesktopLaunch(_) => "Launch",
             Act::LockScreen => "Lock",
             Act::Reboot => "Reboot",
@@ -608,5 +638,18 @@ mod tests {
         }
         assert!(!is_card_menu(&MAIN));
         assert!(card_menu("").is_none());
+    }
+
+    #[test]
+    fn package_rows_follow_the_package_list() {
+        use super::super::packages::{BROWSER as CHAWAN, PACKAGES as SETS};
+        for (i, set) in SETS.iter().enumerate() {
+            let row = &PACKAGES.rows[i];
+            assert_eq!(row.label, set.name);
+            assert!(
+                matches!((&row.act, &row.stat), (Act::Package(a), Stat::Package(b)) if *a == i && *b == i)
+            );
+        }
+        assert!(matches!(BROWSER.rows[0].act, Act::Package(i) if i == CHAWAN));
     }
 }

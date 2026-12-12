@@ -4,14 +4,14 @@
 //! writes and `sensible-editor` reads. New shells also take `EDITOR` and `VISUAL`
 //! from it (`/etc/profile.d/cz-editor.sh`). With no choice, the system `editor`
 //! is used: vim in the image. An editor that is not installed is installed by
-//! `cz-text-editor`, in a terminal, after the user agrees.
+//! `cz-pkg`, in a terminal, after the user agrees, and then selected.
 
 use std::path::{Path, PathBuf};
 
 pub struct Editor {
     pub name: &'static str,
     pub prog: &'static str,
-    /// The Debian package, which `cz-text-editor install` takes.
+    /// The Debian package, which `cz-pkg install` takes.
     pub pkg: &'static str,
     /// About how much disk the package and what it needs take.
     pub mb: u32,
@@ -26,9 +26,9 @@ pub const EDITORS: [Editor; 5] = [
     Editor { name: "Helix", prog: "/usr/bin/hx", pkg: "hx", mb: 19 },
 ];
 
-/// The terminal and arguments that install `EDITORS[i]` and select it.
-pub fn installer(i: usize) -> (&'static str, [&'static str; 3]) {
-    ("/usr/bin/cz-flipper-term", ["/usr/bin/cz-text-editor", "install", EDITORS[i].pkg])
+/// The terminal and arguments that install `EDITORS[i]`.
+pub fn installer(i: usize) -> (&'static str, Vec<&'static str>) {
+    super::packages::installer(EDITORS[i].name, &[EDITORS[i].pkg])
 }
 
 fn file() -> PathBuf {
@@ -122,6 +122,6 @@ mod tests {
     fn the_installer_names_the_package() {
         let (prog, args) = installer(2);
         assert_eq!(prog, "/usr/bin/cz-flipper-term");
-        assert_eq!(args, ["/usr/bin/cz-text-editor", "install", "neovim"]);
+        assert_eq!(args, [super::super::packages::CZ_PKG, "install", "Neovim", "neovim"]);
     }
 }

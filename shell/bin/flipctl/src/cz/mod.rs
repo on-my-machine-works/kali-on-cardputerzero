@@ -20,6 +20,8 @@ pub mod menus;
 #[cfg(feature = "slint")]
 pub mod net_share;
 #[cfg(feature = "slint")]
+pub mod packages;
+#[cfg(feature = "slint")]
 pub mod search_engine;
 #[cfg(feature = "slint")]
 pub mod soft_keys;

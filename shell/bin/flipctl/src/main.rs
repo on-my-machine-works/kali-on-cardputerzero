@@ -3684,6 +3684,7 @@ fn png(
             "network" => &demo::NETWORK,
             "browser" => &demo::BROWSER,
             "editors" => &demo::EDITORS,
+            "packages" => &demo::PACKAGES,
             "settings" => &demo::SETTINGS,
             "idle" => {
                 screen.set_screen(Screen::Idle);
@@ -4288,8 +4289,10 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
         /// Move the M.2 modem to the other SIM card and restart it.
         SimSwitch,
         ClearAirplane,
-        /// Install `text_editor::EDITORS[i]` in a terminal, which then selects it.
+        /// Install `text_editor::EDITORS[i]` in a terminal, then select it.
         InstallEditor(usize),
+        /// Install `packages::PACKAGES[i]` in a terminal.
+        InstallPackage(usize),
     }
     let mut dialog: Option<Dialog> = None;
     // A dialog that only reports, and when it closes by itself: the lines it was
@@ -8249,12 +8252,24 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
                         drop_pending = true;
                         cz.backlight.touch(Instant::now());
                         window.request_redraw();
-                    } else if let (Some(4), DialogAct::InstallEditor(i)) = (slot, &d.act) {
-                        // cz-text-editor shows apt at work, selects the editor
-                        // when it is in, and waits for Enter.
-                        let (prog, args) = cz::text_editor::installer(*i);
+                    } else if let (
+                        Some(4),
+                        DialogAct::InstallEditor(_) | DialogAct::InstallPackage(_),
+                    ) = (slot, &d.act)
+                    {
+                        // cz-pkg shows apt at work and waits for Enter.
+                        let (name, (prog, args)) = match d.act {
+                            DialogAct::InstallEditor(i) => {
+                                (cz::text_editor::EDITORS[i].name, cz::text_editor::installer(i))
+                            }
+                            DialogAct::InstallPackage(i) => {
+                                let set = &cz::packages::PACKAGES[i];
+                                (set.name, cz::packages::installer(set.name, set.debs))
+                            }
+                            _ => unreachable!("matched above"),
+                        };
                         let res = run_fb_app(
-                            cz::text_editor::EDITORS[*i].name,
+                            name,
                             prog,
                             &args,
                             None,
@@ -8269,11 +8284,16 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
                         );
                         if let Err(why) = res {
                             dialog = Some(Dialog {
-                                lines: vec!["Text Editor".into(), why],
+                                lines: vec![name.into(), why],
                                 left: "Back",
                                 right: "",
                                 act: DialogAct::None,
                             });
+                        } else if let DialogAct::InstallEditor(i) = d.act {
+                            // An editor that went in is the one the user asked for.
+                            if cz::text_editor::installed(i) && cz::text_editor::select(i) {
+                                eprintln!("action         text editor {name}");
+                            }
                         }
                         was_app_panel = true;
                         drop_pending = true;
@@ -9179,6 +9199,19 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
                                 });
                             }
                         }
+                        demo::Act::Package(i) if !cz::packages::installed(*i) => {
+                            let set = &cz::packages::PACKAGES[*i];
+                            dialog = Some(Dialog {
+                                lines: vec![
+                                    format!("Install {}?", set.name),
+                                    format!("It takes about {} MB, and", set.mb),
+                                    "it needs a network connection.".into(),
+                                ],
+                                left: "Cancel",
+                                right: "Install",
+                                act: DialogAct::InstallPackage(*i),
+                            });
+                        }
                         demo::Act::Reboot => {
                             eprintln!("action         reboot");
                             flipper_ui::system::reboot();
@@ -9301,6 +9334,8 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
                         | demo::Act::WebKvm
                         | demo::Act::Sharing
                         | demo::Act::SearchEngine
+                        // Installed: the set has nothing more to offer.
+                        | demo::Act::Package(_)
                         | demo::Act::CapUart => {}
                     }
                 }

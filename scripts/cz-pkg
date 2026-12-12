@@ -1,0 +1,82 @@
+#!/bin/sh
+# cz-pkg — install software that the system does not need, in a terminal. The
+# Flipper UI runs it from Settings > Extra Packages, Settings > Text Editor, and
+# the menus that need a package, such as Web Browser > Install Browser.
+#
+#   cz-pkg install NAME PACKAGE...
+#
+# NAME is what the messages call the set, for example "Man Pages".
+
+# A message in cz-term goes away with the terminal, so wait for a key first.
+done_wait() {
+    printf '\nPress Enter to close.'
+    read -r _ || true
+    exit "$1"
+}
+
+usage() {
+    sed -n '6p' "$0" | sed 's/^# \{0,1\}//' >&2
+    exit 1
+}
+
+[ "${1:-}" = install ] && [ $# -ge 3 ] || usage
+name=$2
+shift 2
+for pkg in "$@"; do
+    case $pkg in
+        -* | *[!a-z0-9.+-]*) usage ;;
+    esac
+done
+
+installed() {
+    for pkg in "$@"; do
+        [ "$(dpkg-query -W -f='${Status}' "$pkg" 2>/dev/null)" = "install ok installed" ] ||
+            return 1
+    done
+}
+
+if ! installed "$@"; then
+    echo "Installing $name ($*)."
+    echo
+    # Old package lists name files that the mirror no longer has: update them
+    # once and try again.
+    if ! sudo DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends "$@"; then
+        echo
+        echo "Updating the package lists, then trying again."
+        sudo apt-get update && sudo DEBIAN_FRONTEND=noninteractive \
+            apt-get install -y --no-install-recommends "$@"
+    fi
+    if ! installed "$@"; then
+        echo
+        echo "$name did not install. Make sure that the"
+        echo "CardputerZero has a network connection,"
+        echo "then try again."
+        done_wait 1
+    fi
+fi
+
+# tealdeer comes without pages. They download from GitHub to the cache that
+# /etc/czctl/tealdeer/config.toml names, unless the user has a config of their own.
+case " $* " in
+    *" tealdeer "*)
+        # shellcheck source=/dev/null
+        [ -r /etc/czctl/shell-integration.sh ] && . /etc/czctl/shell-integration.sh
+        if [ "${TEALDEER_CONFIG_DIR:-}" = /etc/czctl/tealdeer ]; then
+            sudo install -d -o "$(id -u)" -g "$(id -g)" /var/cache/tealdeer
+        fi
+        pages=$(tldr --show-paths 2>/dev/null | sed -n 's/^Pages dir: *//p')
+        if [ -n "$pages" ] && [ -d "${pages%/}/pages.en" ]; then
+            :
+        elif ! { echo; echo "Downloading the tldr pages."; tldr --update; }; then
+            echo
+            echo "The tldr pages did not download. Make"
+            echo "sure that the CardputerZero can reach"
+            echo "github.com, then run: tldr --update"
+            done_wait 1
+        fi
+        ;;
+esac
+
+echo
+echo "$name is installed."
+done_wait 0
