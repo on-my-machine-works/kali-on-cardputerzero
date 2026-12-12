@@ -214,14 +214,23 @@ jobs:
           {
             echo "## Kali Linux Cyberdeck Edition (\`arm64\`) for M5Stack CardputerZero (\`${tag}\`)"
             echo ""
-            echo "Kali Rolling (\`arm64\`) microSD image (\`ext4\`), signed on-device OTA bundle, and Stock OS No-PC / Dual-Boot installer (\`.deb\`) for M5Stack CardputerZero (\`v5\` / CM0) with Linux \`${kver}\`, native \`320x170\` Kali Cyberdeck Shell (\`czctl\`), PIN-protected \`:8899\` Web KVM, Hostile-Network Stealth Mode (\`cz-stealth\`), signed OTA updater (\`cz-ota\`), 15 built-in handheld apps + Flipper App Store, composite USB-C OTG Arsenal, and full M5Stack hardware & \`APPLaunch\` support."
+            echo "Kali Rolling (\`arm64\`) for the M5Stack CardputerZero (\`v5\` / CM0), with Linux \`${kver}\`. Use it three ways:"
+            echo ""
+            echo "- **Cyberdeck**: the \`320x170\` handheld shell and pixel terminal, ready about 13 seconds after power-on. It uses about 110 MiB of RAM at idle, and the battery lasts about 9.5 to 11.5 hours."
+            echo "- **Desktop**: the Kali tiling desktop over HDMI or VNC, with the built-in keyboard or a USB keyboard and mouse. It runs only while you use it."
+            echo "- **Remote**: the PIN-protected Web KVM, VNC, and SSH, over Wi-Fi, Ethernet, or one USB-C cable."
+            echo ""
+            echo "**No PC needed**: install **Kali Cyberdeck** from the [CardputerZero AppStore](https://cardputer.cc/#/apps/KALI) on Stock OS. In the AppStore, press \`5\` (\`Share Code\`) and enter \`KALI\`. It installs Kali next to Stock OS (Dual-Boot) or in its place. Each release also has a microSD image to flash from a PC, and a signed OTA bundle for devices that already run Kali Cyberdeck."
             if [[ -n "${RELEASE_SUMMARY}" ]]; then
+              # The summary is also the OTA notes, which the device shows line by
+              # line: the heading is printed here, so it stays out of the notes.
+              echo ""
+              echo "### What's New"
               echo ""
               summary_expanded="${RELEASE_SUMMARY//\\n/$'\n'}"
               if [[ "$summary_expanded" == "#"* || "$summary_expanded" == "- "* ]]; then
                 printf '%s\n' "$summary_expanded"
               else
-                echo "### Changes"
                 echo "- ${summary_expanded}"
               fi
             fi
