@@ -498,6 +498,9 @@ pub static MAIN: Menu = Menu {
 };
 
 pub fn row_status(stat: &Stat, net: &flipper_ui::net::Net) -> String {
+    if let Some(shown) = super::render_demo::row_status(stat) {
+        return shown;
+    }
     match stat {
         Stat::None => String::new(),
         Stat::Airplane => if net.airplane { "< ON >" } else { "< OFF >" }.into(),

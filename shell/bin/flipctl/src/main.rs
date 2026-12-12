@@ -206,6 +206,8 @@ usage: czctl [--panel [--kms-device PATH]] [--png PATH]
                  battery, update, update-run1..5, update-done), or manager /
                  manager-info / manager-install
   --select N     with --screen, which row is selected
+  --demo         with --png, show made-up values in place of this device's
+                 addresses, network name, PIN and sensor readings
   --modal        with --png, draw a sample modal dialog over the screen
   --press SLOT   with --png, draw soft slot SLOT in its pressed state. The real
                  flash is 30ms, too brief to catch over the remote view
@@ -3655,11 +3657,19 @@ fn png(
     // Root defaults to the idle screen, which is what a headless render shows.
     let screen = demo::build();
     screen.show().expect("show");
-    let mut status = flipper_ui::StatusSource::new(Duration::from_millis(0));
-    if let Some(now) = status.poll() {
-        apply_status(&screen, now);
+    // `--demo`: made-up values in place of this device's, for screenshots.
+    let made_up = std::env::args().any(|a| a == "--demo");
+    if made_up {
+        cz::render_demo::enable();
+        apply_status(&screen, cz::render_demo::status());
+        apply_idle(&screen, &cz::render_demo::idle(), 0);
+    } else {
+        let mut status = flipper_ui::StatusSource::new(Duration::from_millis(0));
+        if let Some(now) = status.poll() {
+            apply_status(&screen, now);
+        }
+        apply_idle(&screen, &flipper_ui::status::Idle::read_all(), 0);
     }
-    apply_idle(&screen, &flipper_ui::status::Idle::read_all(), 0);
     if let Some(slot) = press {
         screen.set_idle_pressed_slot(slot);
     }
@@ -3667,7 +3677,11 @@ fn png(
     // Any menu level can be rendered on its own, which is the only way to check a
     // submenu's geometry without a device in front of you.
     if let Some(name) = which.as_deref() {
-        let net = flipper_ui::net::NetSource::spawn().get();
+        let net = if made_up {
+            cz::render_demo::net()
+        } else {
+            flipper_ui::net::NetSource::spawn().get()
+        };
         // The Network menu's 5G Modem entries come from ModemManager, which the
         // watcher reads on a thread of its own: give it its first reading.
         if name == "network" {
