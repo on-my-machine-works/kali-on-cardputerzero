@@ -27,6 +27,36 @@ At boot, the LCD wakes in under 10 seconds and the `320x170` handheld shell (`cz
   </tr>
 </table>
 
+## Three Ways to Use It
+
+<table>
+  <tr>
+    <td width="33%" align="center" valign="top">
+      <img src="docs/media/screen-profont-term.png" width="100%" alt="cz-term pixel terminal on the CardputerZero screen" /><br />
+      <b>Cyberdeck</b><br />
+      <sub>The <code>320x170</code> handheld shell and pixel terminal. About 110 MiB of RAM at idle, and 9.5 to 11.5 hours on battery.</sub>
+    </td>
+    <td width="33%" align="center" valign="top">
+      <img src="docs/media/desktop-sway-tiling.png" width="100%" alt="Kali Sway tiling desktop" /><br />
+      <b>Desktop</b><br />
+      <sub>The Kali tiling desktop over HDMI or VNC, with the built-in keyboard or a USB keyboard and mouse. It runs only while you use it.</sub>
+    </td>
+    <td width="33%" align="center" valign="top">
+      <img src="docs/media/web-kvm-phone-upright.png" width="100%" alt="Web KVM in a phone browser" /><br />
+      <b>Remote</b><br />
+      <sub>The Web KVM, VNC, and SSH, over Wi-Fi, Ethernet, or one USB-C cable.</sub>
+    </td>
+  </tr>
+</table>
+
+| Remote access | Port | What you get |
+| :--- | :--- | :--- |
+| [Web KVM](docs/web-kvm.md) | `:8899` | The device screen, the Kali desktop, and the App Deck in a browser on a computer or phone. Off by default, and protected by a PIN. |
+| [VNC](docs/desktop.md) | `:5900` | The Kali desktop in any VNC viewer. Off by default. |
+| SSH | `:22` | A shell, as on any Kali system. |
+
+All three work over Wi-Fi or Ethernet. Over [one USB-C cable](docs/usb-and-wireless.md), the device is also a USB network adapter at `10.55.0.1`, so they work with no network at all.
+
 ## Who It Is For
 
 Cyberdeck Edition is opinionated, and a bit geeky. I made it for how I like to use a pocket computer: with the keyboard, in the terminal. It runs on the CardputerZero only, and it expects you to work mostly with text:
