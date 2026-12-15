@@ -149,6 +149,7 @@ pub mod cz {
     }
 
     fn write_backlight_raw(dir: &Path, raw_val: u32) {
+        ensure_m5ioe1_backlight_off_level();
         if raw_val > 0 {
             let bl_power = dir.join("bl_power");
             if std::fs::read_to_string(&bl_power).ok().is_some_and(|s| s.trim() != "0") {
@@ -157,6 +158,155 @@ pub mod cz {
         }
         let _ = std::fs::write(dir.join("brightness"), raw_val.to_string());
     }
+
+    // ── M5IOE1 line-9 (IO9 / PWM3 pad) off-state polarity fix ─────────────────
+    //
+    // On CardputerZero v5, ST7789v3 PWM backlight (`PWM3`) shares physical pad `IO9`
+    // on the M5IOE1 I2C co-processor (`0x4f`). When `brightness == 0`, `pwm_bl_m5stack`
+    // disables PWM (`state.enabled = false`), causing `m5ioe1` to clear `M5IOE1_PWM_EN_BIT`
+    // and fall back to `IO9`'s underlying GPIO register state. At power-on reset `IO9`
+    // floats/pulls HIGH (100% full brightness!). Driving `m5ioe1` GPIO line 9 output-low
+    // once latches `GPIO_M_H` / `GPIO_O_H` to `0V` so `brightness == 0` blanks the panel.
+
+    const GPIO_V2_LINES_MAX: usize = 64;
+    const GPIO_V2_LINE_NUM_ATTRS_MAX: usize = 10;
+    const GPIO_V2_LINE_FLAG_OUTPUT: u64 = 1 << 3;
+    const GPIO_V2_LINE_ATTR_ID_OUTPUT_VALUES: u32 = 2;
+    const M5IOE1_BACKLIGHT_LINE: u32 = 9;
+
+    #[repr(C)]
+    struct GpioChipInfo {
+        name: [u8; 32],
+        label: [u8; 32],
+        lines: u32,
+    }
+
+    #[repr(C)]
+    #[derive(Clone, Copy, Default)]
+    struct GpioLineAttribute {
+        id: u32,
+        padding: u32,
+        value: u64,
+    }
+
+    #[repr(C)]
+    #[derive(Clone, Copy, Default)]
+    struct GpioConfigAttribute {
+        attr: GpioLineAttribute,
+        mask: u64,
+    }
+
+    #[repr(C)]
+    struct GpioLineConfig {
+        flags: u64,
+        num_attrs: u32,
+        padding: [u32; 5],
+        attrs: [GpioConfigAttribute; GPIO_V2_LINE_NUM_ATTRS_MAX],
+    }
+
+    #[repr(C)]
+    struct GpioLineRequest {
+        offsets: [u32; GPIO_V2_LINES_MAX],
+        consumer: [u8; 32],
+        config: GpioLineConfig,
+        num_lines: u32,
+        event_buffer_size: u32,
+        padding: [u32; 5],
+        fd: i32,
+    }
+
+    #[repr(C)]
+    #[derive(Default)]
+    struct GpioLineValues {
+        bits: u64,
+        mask: u64,
+    }
+
+    const fn gpio_ior(nr: u64, size: usize) -> u64 {
+        (2 << 30) | ((size as u64) << 16) | (0xB4 << 8) | nr
+    }
+    const fn gpio_iowr(nr: u64, size: usize) -> u64 {
+        (3 << 30) | ((size as u64) << 16) | (0xB4 << 8) | nr
+    }
+    pub(super) const GPIO_GET_CHIPINFO_IOCTL: u64 =
+        gpio_ior(0x01, std::mem::size_of::<GpioChipInfo>());
+    pub(super) const GPIO_V2_GET_LINE_IOCTL: u64 =
+        gpio_iowr(0x07, std::mem::size_of::<GpioLineRequest>());
+    pub(super) const GPIO_V2_LINE_SET_VALUES_IOCTL: u64 =
+        gpio_iowr(0x0F, std::mem::size_of::<GpioLineValues>());
+
+    #[cfg(target_os = "linux")]
+    fn ensure_m5ioe1_backlight_off_level() {
+        use std::os::fd::AsRawFd;
+        use std::sync::atomic::{AtomicBool, Ordering};
+
+        static DONE: AtomicBool = AtomicBool::new(false);
+        if DONE.load(Ordering::Relaxed) {
+            return;
+        }
+        let Ok(entries) = std::fs::read_dir("/dev") else { return };
+        for entry in entries.flatten() {
+            let fname = entry.file_name();
+            if !fname.to_string_lossy().starts_with("gpiochip") {
+                continue;
+            }
+            let Ok(chip) = std::fs::File::open(entry.path()) else { continue };
+            let mut info = GpioChipInfo { name: [0; 32], label: [0; 32], lines: 0 };
+            // SAFETY: `GpioChipInfo` matches `<linux/gpio.h>` `struct gpiochip_info` (68 bytes).
+            if unsafe { libc::ioctl(chip.as_raw_fd(), GPIO_GET_CHIPINFO_IOCTL as _, &mut info) } < 0
+            {
+                continue;
+            }
+            let lbl_end = info.label.iter().position(|&b| b == 0).unwrap_or(info.label.len());
+            if &info.label[..lbl_end] != b"m5ioe1" {
+                continue;
+            }
+            let mut consumer = [0u8; 32];
+            consumer[..12].copy_from_slice(b"czctl-bl-off");
+            let mut attrs: [GpioConfigAttribute; GPIO_V2_LINE_NUM_ATTRS_MAX] = Default::default();
+            attrs[0] = GpioConfigAttribute {
+                attr: GpioLineAttribute {
+                    id: GPIO_V2_LINE_ATTR_ID_OUTPUT_VALUES,
+                    padding: 0,
+                    value: 0,
+                },
+                mask: 1,
+            };
+            let mut offsets = [0u32; GPIO_V2_LINES_MAX];
+            offsets[0] = M5IOE1_BACKLIGHT_LINE;
+            let mut req = GpioLineRequest {
+                offsets,
+                consumer,
+                config: GpioLineConfig {
+                    flags: GPIO_V2_LINE_FLAG_OUTPUT,
+                    num_attrs: 1,
+                    padding: [0; 5],
+                    attrs,
+                },
+                num_lines: 1,
+                event_buffer_size: 0,
+                padding: [0; 5],
+                fd: -1,
+            };
+            // SAFETY: `GpioLineRequest` matches `<linux/gpio.h>` `struct gpio_v2_line_request` (592 bytes).
+            if unsafe { libc::ioctl(chip.as_raw_fd(), GPIO_V2_GET_LINE_IOCTL as _, &mut req) } == 0
+                && req.fd >= 0
+            {
+                let mut vals = GpioLineValues { bits: 0, mask: 1 };
+                // SAFETY: `req.fd` is a valid GPIO v2 line handle returned by the kernel.
+                let _ =
+                    unsafe { libc::ioctl(req.fd, GPIO_V2_LINE_SET_VALUES_IOCTL as _, &mut vals) };
+                unsafe {
+                    libc::close(req.fd);
+                }
+                DONE.store(true, Ordering::Relaxed);
+            }
+            break;
+        }
+    }
+
+    #[cfg(not(target_os = "linux"))]
+    fn ensure_m5ioe1_backlight_off_level() {}
 
     pub fn step_backlight(up: bool) -> bool {
         let Some(dir) = backlight_dir() else { return false };
@@ -224,6 +374,7 @@ pub mod cz {
 
     /// Restore the ST7789v3 PWM backlight after sleep, screen lock, or service restart.
     pub fn wake_backlight() -> bool {
+        ensure_m5ioe1_backlight_off_level();
         let Some(dir) = backlight_dir() else { return false };
         let Ok(cur_txt) = std::fs::read_to_string(dir.join("brightness")) else { return false };
         let cur = cur_txt.trim().parse::<u32>().unwrap_or(0);
@@ -1261,5 +1412,12 @@ mod tests {
         assert_eq!(cz::lcd_timeout_secs(), 300);
 
         let _ = std::fs::remove_dir_all(&td);
+    }
+
+    #[test]
+    fn m5ioe1_gpio_v2_ioctl_layouts_match_linux_uapi() {
+        assert_eq!(cz::GPIO_GET_CHIPINFO_IOCTL, 0x8044_B401);
+        assert_eq!(cz::GPIO_V2_GET_LINE_IOCTL, 0xC250_B407);
+        assert_eq!(cz::GPIO_V2_LINE_SET_VALUES_IOCTL, 0xC010_B40F);
     }
 }

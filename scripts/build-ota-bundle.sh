@@ -653,7 +653,7 @@ if [[ -f /etc/skel/.xsession ]] && grep -qx 'exec startlxde' /etc/skel/.xsession
 fi
 
 udevadm control --reload-rules 2>/dev/null || true
-udevadm trigger --subsystem-match=backlight --subsystem-match=leds --subsystem-match=misc 2>/dev/null || true
+udevadm trigger --subsystem-match=backlight --subsystem-match=leds --subsystem-match=gpio --subsystem-match=misc 2>/dev/null || true
 systemctl daemon-reload 2>/dev/null || true
 # Update inherited power saving without reactivating the link carrying the OTA.
 nmcli general reload conf 2>/dev/null || true
@@ -841,6 +841,8 @@ install -m 644 "$REPO_ROOT/overlays/rootfs/usr/share/doc/ov/copyright" \
     "$PAYLOAD/usr/share/doc/ov/copyright"
 install -m 644 "$REPO_ROOT/overlays/rootfs/etc/udev/rules.d/70-cardputerzero-peripherals.rules" \
     "$PAYLOAD/etc/udev/rules.d/70-cardputerzero-peripherals.rules"
+install -D -m 755 "$REPO_ROOT/overlays/rootfs/usr/lib/systemd/system-shutdown/cz-cyw43439-reset" \
+    "$PAYLOAD/usr/lib/systemd/system-shutdown/cz-cyw43439-reset"
 install -m 644 "$REPO_ROOT/overlays/rootfs/etc/NetworkManager/conf.d/20-wifi-powersave.conf" \
     "$PAYLOAD/etc/NetworkManager/conf.d/20-wifi-powersave.conf"
 install -m 644 "$REPO_ROOT/overlays/rootfs/etc/NetworkManager/conf.d/25-cz-privacy.conf" \

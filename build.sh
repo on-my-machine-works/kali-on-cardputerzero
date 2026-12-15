@@ -653,6 +653,9 @@ stage_drivers() {
     install -m 644 "$SCRIPT_DIR/overlays/systemd/10-cz-lan0.link" "$MNT_ROOT/etc/systemd/network/10-cz-lan0.link"
     install -m 644 "$SCRIPT_DIR/overlays/rootfs/etc/modules-load.d/cardputerzero.conf" \
         "$MNT_ROOT/etc/modules-load.d/cardputerzero.conf"
+    install -d "$MNT_ROOT/usr/lib/systemd/system-shutdown"
+    install -m 755 "$SCRIPT_DIR/overlays/rootfs/usr/lib/systemd/system-shutdown/cz-cyw43439-reset" \
+        "$MNT_ROOT/usr/lib/systemd/system-shutdown/cz-cyw43439-reset"
 
     # Install fb_load Kali splash override without enabling fb_load.service at boot
     # (early sysinit.target czctl.service paints the live panel directly with zero DRM handoff delay)

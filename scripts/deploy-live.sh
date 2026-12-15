@@ -489,6 +489,7 @@ install -m 644 -o 0 -g 0 etc/udev/rules.d/72-seat-cardputer-czctl.rules /etc/ude
 # Takes effect when the port next registers: at the next boot.
 install -D -m 644 -o 0 -g 0 10-cz-lan0.link /etc/systemd/network/10-cz-lan0.link
 install -m 644 -o 0 -g 0 rootfs-overlay/etc/udev/rules.d/70-cardputerzero-peripherals.rules /etc/udev/rules.d/70-cardputerzero-peripherals.rules
+install -D -m 755 -o 0 -g 0 rootfs-overlay/usr/lib/systemd/system-shutdown/cz-cyw43439-reset /usr/lib/systemd/system-shutdown/cz-cyw43439-reset
 
 modprobe uinput 2>/dev/null || true
 install -d -m 755 /etc/modules-load.d /etc/initramfs-tools/conf.d /etc/initramfs-tools/hooks
@@ -740,7 +741,7 @@ install -m 644 rootfs-overlay/etc/systemd/system/fb_load.service.d/kali-splash.c
     /etc/systemd/system/fb_load.service.d/kali-splash.conf
 
 udevadm control --reload-rules 2>/dev/null || true
-udevadm trigger --subsystem-match=drm --subsystem-match=graphics --subsystem-match=input --subsystem-match=backlight --subsystem-match=leds --subsystem-match=misc --subsystem-match=usb 2>/dev/null || true
+udevadm trigger --subsystem-match=drm --subsystem-match=graphics --subsystem-match=input --subsystem-match=backlight --subsystem-match=leds --subsystem-match=gpio --subsystem-match=misc --subsystem-match=usb 2>/dev/null || true
 for udev_dir in /sys/bus/usb/devices/*; do
     [[ -f "\$udev_dir/idVendor" && -f "\$udev_dir/idProduct" ]] || continue
     vid="\$(cat "\$udev_dir/idVendor" 2>/dev/null || true)"

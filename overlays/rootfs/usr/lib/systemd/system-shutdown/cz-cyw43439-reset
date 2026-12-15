@@ -1,0 +1,31 @@
+#!/bin/sh
+# Hardware-reset CYW43439 SDIO WLAN (WL_ON = GPIO41) on warm reboot so the next
+# OS (Stock OS or Kali) never hits brcmf_sdio_verifymemory / SDHCI inhibit stalls.
+PATH=/usr/sbin:/usr/bin:/sbin:/bin
+export PATH
+
+case "${1:-}" in
+    reboot|kexec) ;;
+    *) exit 0 ;;
+esac
+
+if [ -d /sys/bus/sdio/drivers/brcmfmac ]; then
+    for fn in /sys/bus/sdio/drivers/brcmfmac/mmc*:0001:*; do
+        [ -L "$fn" ] || continue
+        printf '%s' "${fn##*/}" > /sys/bus/sdio/drivers/brcmfmac/unbind 2>/dev/null || true
+    done
+fi
+
+for host in /sys/bus/platform/drivers/mmc-bcm2835/*.mmcnr; do
+    [ -L "$host" ] || continue
+    printf '%s' "${host##*/}" > /sys/bus/platform/drivers/mmc-bcm2835/unbind 2>/dev/null || true
+done
+
+if [ -x /usr/bin/pinctrl ] && /usr/bin/pinctrl get 41 2>/dev/null | grep -q 'WL_ON'; then
+    /usr/bin/pinctrl set 41 op dl >/dev/null 2>&1 || true
+    sleep 0.15 2>/dev/null || sleep 1
+    /usr/bin/pinctrl set 41 op dh >/dev/null 2>&1 || true
+    sleep 0.05 2>/dev/null || true
+fi
+
+exit 0
