@@ -1,80 +1,84 @@
-# Kali Cyberdeck Installer for M5Stack CardputerZero (`arm64`)
+# Kali Cyberdeck Installer for M5Stack CardputerZero
 
-Install **[Kali Linux Cyberdeck Edition](https://github.com/on-my-machine-works/kali-on-cardputerzero)** right on your **M5Stack CardputerZero** over Wi-Fi or from a saved `.img.xz` file. **You do not need a computer or an SD card reader.**
+Kali Cyberdeck Installer writes [Kali Linux Cyberdeck Edition](https://github.com/on-my-machine-works/kali-on-cardputerzero) onto your M5Stack CardputerZero over Wi-Fi or Ethernet, or from a local `.img.xz` file. You do not need a computer or an SD card reader. You can share the microSD card with Stock CardputerZero OS in Dual-Boot mode, or replace Stock OS with Kali across the full card.
 
 <p align="center">
-  <img src="screenshots/01-home.png" width="320" alt="Home Screen — Dual-Boot vs Full Replace" />
+  <img src="screenshots/01-home.png" width="320" alt="Home Screen: Dual-Boot and Full Replace" />
   <img src="screenshots/02-dualboot-split.png" width="320" alt="Dual-Boot Space Split" />
 </p>
 <p align="center">
-  <img src="screenshots/03-downloading.png" width="320" alt="Download Progress and Verification" />
+  <img src="screenshots/03-downloading.png" width="320" alt="Download Progress" />
   <img src="screenshots/05-dualboot-ready.png" width="320" alt="Switch Between Stock OS and Kali" />
 </p>
 
----
-
 ## Install on Stock CardputerZero OS
 
-### Option A: CardputerZero AppStore (Share Code: `KALI`)
-View the store page at [cardputer.cc/#/apps/KALI](https://cardputer.cc/#/apps/KALI), or install on the device:
-1. Connect to Wi-Fi in Stock OS (`SETTING -> Wi-Fi`).
-2. Open `STORE`, press `5` (`Share Code`), type `KALI`, and press `Enter`.
-3. Open `Kali Cyberdeck` from the home screen.
+You can install the app on Stock CardputerZero OS from the CardputerZero AppStore or from the terminal. Both methods install the `Kali Cyberdeck` launcher entry on the Stock OS home screen. Connect the CardputerZero to Wi-Fi or Ethernet before you start.
 
-### Option B — Two Commands in the `CLI` App
-Open **`CLI`** on Stock CardputerZero OS and run:
+### Install from the CardputerZero AppStore
+
+View the store page at [cardputer.cc/#/apps/KALI](https://cardputer.cc/#/apps/KALI), or install the app directly on Stock CardputerZero OS:
+
+1. Connect to Wi-Fi on Stock CardputerZero OS in `SETTING -> Wi-Fi`, or plug in an Ethernet cable.
+2. Open `STORE` from the Stock OS launcher, press `5` (`Share Code`), type `KALI`, and press `Enter`.
+3. Open `Kali Cyberdeck` from the Stock OS launcher.
+
+### Install from the Stock OS Terminal
+
+You can also install the Debian package from the built-in `CLI` app on Stock CardputerZero OS. Make sure that the device has an active internet connection first. Open `CLI` on Stock CardputerZero OS and run these commands:
+
 ```bash
 curl -fsSLO https://github.com/on-my-machine-works/kali-on-cardputerzero/releases/latest/download/kali-cyberdeck-installer-arm64.deb
 sudo apt install ./kali-cyberdeck-installer-arm64.deb
 ```
 
----
+## Installation Modes
 
-## Two Ways to Install
+The Home screen offers Dual-Boot and Full In-Place Replace. Both modes show an estimated flash time for your microSD card before you start. You can also switch the image source to a local file for offline installation.
 
-### 1. Dual-Boot (`Keep Stock OS + Kali`) — *Best for 32 GB+ microSD cards*
-- **Keeps your Stock OS safe**: Your existing Stock CardputerZero OS, files, and apps stay untouched, and your Wi-Fi settings carry over to Kali automatically.
-- **How it works**:
-  1. Downloads the latest Kali Cyberdeck image (resuming automatically if Wi-Fi drops) and checks its digital signature and checksum.
-  2. Restarts once into a small helper screen in memory to resize the SD card safely and write Kali into its own partition with a live progress bar.
-- **Easy switching between systems**:
-  - **From Kali**: Open **`Menu -> Apps -> System -> Boot Stock OS`** (or run `sudo cz-boot-stock`).
-  - **From Stock OS**: Open **`Kali Cyberdeck`** and press **`[7] BOOT`**.
-  - The CardputerZero remembers the OS that you shut down from across power-offs and reboots until you switch.
-- **Remove Kali anytime**: Pick **`Remove Kali & Reclaim SD`** inside the app on Stock OS to delete Kali and give 100% of your SD card space back to Stock OS right away without rebooting.
+### Dual-Boot (Keep Stock OS and Kali)
 
-### 2. Full Replace (`Kali Only`) — *Works on 16 GB+ microSD cards*
-- Turns the whole microSD card into a clean Kali Linux Cyberdeck Edition system, just like flashing the image from a PC.
-- **Two-step safety lock**: Asks you to press **`[5] ARM`** and then **`[7] WIPE!`** before erasing anything, and restores your Stock boot files automatically if canceled before writing starts.
+Dual-Boot keeps Stock CardputerZero OS, its files, and its apps intact, and copies your saved Wi-Fi network configuration into Kali. The installer downloads the release archive (resuming if the connection drops) and uses Ed25519 signatures and SHA-256 hashes to make sure that the download is authentic. It then reboots into a RAMdisk (a temporary system in memory) to shrink Stock OS. After the shrink, the RAMdisk writes Kali onto a new partition (a separate section of the microSD card). On large cards, the installer moves temporary `.img.xz` downloads to unused space at the end of the card before the shrink begins.
+
+Do not cut power while the RAMdisk shrinks the Stock OS partition. Power loss during an in-place filesystem shrink corrupts Stock OS. If a card requires a long shrink, the installer requires a USB-C power cable or sufficient battery charge before you can arm the operation. If a card is larger than 512 GiB, Dual-Boot blocks on-device shrinking so that you flash from a computer instead. A card that big was probably on its way to a camera and got lost.
+
+After installation, the CardputerZero boots into the last OS that you used until you switch or remove Kali:
+
+- If you are in Kali, open `Menu -> Apps -> System -> Boot Stock OS` or run `sudo cz-boot-stock` to boot Stock OS.
+- If you are in Stock OS, open `Kali Cyberdeck` and press `7` (`BOOT`) to boot Kali.
+- To remove Kali, select `Remove Kali & Reclaim SD` in `Kali Cyberdeck` on Stock OS to reclaim the card online.
+
+### Full In-Place Replace (Single OS)
+
+Full In-Place Replace erases Stock CardputerZero OS and writes Kali Linux Cyberdeck Edition across the entire microSD card. In the RAMdisk, the installer copies the `.img.xz` archive to the end of the card first. It then uses a SHA-256 hash to make sure that every byte matches before overwriting sector zero. A two-step safety lock requires you to press `5` (`ARM`) and then `7` (`WIPE!`) before staging begins. If you cancel or reboot before the disk write starts, the installer restores your Stock OS boot files.
 
 ### Install Offline from a Local File
-Copy `kali-cardputerzero-arm64.img.xz` into `~/Downloads` or onto a USB drive (`/media`), then press **`[5] SOURCE`** on the Home screen to switch from `GitHub` to `Local`.
 
----
+You can install Kali without internet access from a saved `kali-cardputerzero-arm64.img.xz` archive. Copy `kali-cardputerzero-arm64.img.xz` into `~/Downloads` on Stock OS or onto a USB drive mounted under `/media`. Open `Kali Cyberdeck` on Stock OS and press `5` (`SOURCE`) on the Home screen to switch the source from `GitHub` to `Local`.
 
-## Keys
+## Controls and Live Log
 
-| Key | What it does |
+The footer maps keys `4` through `8` on the CardputerZero keyboard to five on-screen buttons. While a job runs, press `5` (`LOG`) to open a live scrollable log. Press `4` (`BACK`) to return from the log to the progress bar. On the Dual-Boot split screen, the installer picks 1 GB, 2 GB, or 4 GB steps by card size. If you hold `Shift` on the split screen, `Z` and `C` adjust the split in 1 GB steps.
+
+| Key | Action |
 | :--- | :--- |
-| **`F` / `X`** *(or Up/Down)* | Move up / down |
-| **`Z` / `C`** *(or Left/Right)* | Change how much SD space each OS gets (`-1 GB` / `+1 GB`) |
-| **`4` `5` `6` `7` `8`** | Bottom screen buttons (`CHECK`, `SOURCE`, `SPLIT`, `NEXT`/`INSTALL`, `EXIT`) |
-| **`H` / `Fn+H`** | Open Help & About |
-| **`Enter` / `Esc`** | Select / Go back (hold `Esc` for 2 seconds to exit from any screen) |
+| `F` / `X` (or Up / Down) | Move selection up or down |
+| `Z` / `C` (or Left / Right) | Adjust Dual-Boot space split by 1 GB, 2 GB, or 4 GB |
+| `Shift+Z` / `Shift+C` | Fine-tune Dual-Boot space split by 1 GB |
+| `4` `5` `6` `7` `8` | Activate bottom bar buttons (such as `SOURCE`, `LOG`, `SPLIT`, `NEXT`, `EXIT`) |
+| `H` / `Fn+H` | Open Help and About |
+| `Enter` / `Esc` | Select item or go back (hold `Esc` for 2 seconds to exit) |
 
----
+## Build and Test from Source
 
-## Build & Test from Source
+You can build the ARM64 binaries, icons, screenshots, and Debian package from the `installer/` directory on Linux. The test suite runs CardputerZero Store policy gates and Cortex-A53 instruction gates on the built package. It also tests Dual-Boot, OS switching, online removal, Full Replace, and 200 GB sparse SD images on loop devices. Why 200 GB? There is a 200 GB SanDisk Ultra in my drawer, and it never learned its powers of two. Run these commands in `installer/`:
 
 ```bash
 make deb          # Build ARM64 binaries, icons, screenshots, and .deb package
-make check        # Run CardputerZero Store policy and Cortex-A53 CPU checks
-sudo make test    # Test Dual-Boot, OS switching, removal, and Full Replace on loop images
-
-# Publish to the CardputerZero Store with CardputerZero/AppBuilder:
-/path/to/AppBuilder/czdev publish
+make check        # Run CardputerZero Store policy and Cortex-A53 ABI gates
+sudo make test    # Run end-to-end loop tests (Dual-Boot, switch, removal, Replace, 200 GB SD)
 ```
 
 ## License
 
-MIT License — see [`LICENSE`](LICENSE). Only use Kali Linux security tools on devices and networks you own or have permission to test.
+This installer is available under the MIT License. Read [`LICENSE`](../LICENSE) in the repository root for the full license terms. Use Kali Linux security tools only on devices and networks that you own or have permission to test.
