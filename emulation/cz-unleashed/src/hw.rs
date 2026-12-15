@@ -184,6 +184,7 @@ pub fn parse_theme_slug(raw: &str) -> Option<usize> {
         "kali" | "kali-dark" | "kali_dark" | "dark" => Some(0),
         "og" | "og-flipper" | "og_flipper" | "orange" | "flipper-zero" => Some(1),
         "mono" | "light" | "flipper-mono" | "flipper_mono" | "paper" => Some(2),
+        "catppuccin" | "catppuccin-mocha" | "catppuccin_mocha" | "mocha" => Some(3),
         _ => None,
     }
 }
@@ -230,13 +231,15 @@ pub fn load_os_theme() -> usize {
 }
 
 use crate::assets::{
-    CZ_LCD_KALI, CZ_LCD_MONO, CZ_LCD_ORANGE, CZ_THEME_FLIPPER_MONO, CZ_THEME_OG_FLIPPER,
+    CZ_LCD_KALI, CZ_LCD_MOCHA, CZ_LCD_MONO, CZ_LCD_ORANGE, CZ_THEME_CATPPUCCIN_MOCHA,
+    CZ_THEME_FLIPPER_MONO, CZ_THEME_OG_FLIPPER,
 };
 
 pub fn os_theme_to_lcd_mode(os_theme: usize) -> usize {
     match os_theme {
         CZ_THEME_OG_FLIPPER => CZ_LCD_ORANGE,
         CZ_THEME_FLIPPER_MONO => CZ_LCD_MONO,
+        CZ_THEME_CATPPUCCIN_MOCHA => CZ_LCD_MOCHA,
         _ => CZ_LCD_KALI,
     }
 }
@@ -246,6 +249,7 @@ pub fn load_lcd_override() -> Option<usize> {
         Some("orange") | Some("og") => Some(CZ_LCD_ORANGE),
         Some("kali") => Some(CZ_LCD_KALI),
         Some("mono") => Some(CZ_LCD_MONO),
+        Some("mocha") => Some(CZ_LCD_MOCHA),
         _ => None, // Default / "auto": follow active Cyberdeck OS theme
     }
 }
@@ -255,6 +259,7 @@ pub fn save_lcd_override(mode: Option<usize>) {
         Some(CZ_LCD_ORANGE) => "orange\n",
         Some(CZ_LCD_KALI) => "kali\n",
         Some(CZ_LCD_MONO) => "mono\n",
+        Some(CZ_LCD_MOCHA) => "mocha\n",
         _ => "auto\n",
     };
     if fs::write("lcd.theme.tmp", slug).is_ok() {

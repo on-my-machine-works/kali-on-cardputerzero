@@ -284,7 +284,7 @@ impl Framebuffer {
 
         self.text(lx, 1, "Unleashed", th.bar_fg);
         lx += text_width("Unleashed") + 4;
-        let ver_c = if ui.os_theme == CZ_THEME_KALI_DARK {
+        let ver_c = if is_dark(th) {
             th.accent
         } else {
             th.bar_fg
@@ -318,7 +318,7 @@ impl Framebuffer {
             if !st.is_empty() {
                 let sc = if p.halted {
                     th.status_low
-                } else if ui.os_theme == CZ_THEME_KALI_DARK {
+                } else if is_dark(th) {
                     th.status_dim
                 } else {
                     th.bar_fg
@@ -330,7 +330,7 @@ impl Framebuffer {
         if ui.battery >= 0 {
             let bat_x = 320 - 2 - 16;
             let low = !ui.charging && ui.battery <= 15;
-            let bat_tone = if low && ui.os_theme == CZ_THEME_KALI_DARK {
+            let bat_tone = if low && is_dark(th) {
                 th.status_low
             } else {
                 th.bar_fg
@@ -371,7 +371,7 @@ impl Framebuffer {
         active_col: u32,
         th: &CzTheme,
     ) {
-        let dark = th.white == 0x080c16;
+        let dark = is_dark(th);
         let fill = if active {
             if dark { th.pill } else { th.sel_bg }
         } else {
@@ -399,7 +399,7 @@ impl Framebuffer {
     }
 
     fn draw_side_rails(&mut self, p: &PanelState, ui: &CzUiState<'_>, th: &CzTheme) {
-        let dark = th.white == 0x080c16;
+        let dark = is_dark(th);
 
         self.chamfer_frame(3, 20, 24, 30, 3, true, th.disabled_bg, th.divider, false);
         let lw = text_width("LED");
@@ -525,7 +525,7 @@ impl Framebuffer {
     }
 
     fn draw_setup_or_progress_modal(&mut self, card: &SetupCard<'_>, th: &CzTheme) {
-        let dark = th.white == 0x080c16;
+        let dark = is_dark(th);
         self.scrim_band(13, 155, th.overlay, 210);
         let (mx, my, mw, mh) = (16, 26, 288, 116);
         self.chamfer_frame(mx, my, mw, mh, 4, true, th.white, th.sel_edge, true);
@@ -624,7 +624,7 @@ impl Framebuffer {
     }
 
     fn draw_info_modal(&mut self, p: &PanelState, ui: &CzUiState<'_>, th: &CzTheme) {
-        let dark = th.white == 0x080c16;
+        let dark = is_dark(th);
         self.scrim_band(13, 155, th.overlay, 204);
 
         let (mx, my, mw, mh) = (12, 16, 296, 136);
@@ -813,14 +813,13 @@ impl Framebuffer {
     }
 
     pub fn draw_cyberdeck(&mut self, p: &PanelState, ui: &CzUiState<'_>) {
-        let theme_idx = if ui.os_theme <= 2 { ui.os_theme } else { 0 };
-        let th = &CZ_THEMES[theme_idx];
+        let th = CZ_THEMES.get(ui.os_theme).unwrap_or(&CZ_THEMES[CZ_THEME_KALI_DARK]);
 
         self.rect(0, 13, 320, 157, th.white);
         self.draw_status_bar(p, ui, th);
         self.draw_side_rails(p, ui, th);
 
-        let bezel_edge = if theme_idx == CZ_THEME_KALI_DARK {
+        let bezel_edge = if is_dark(th) {
             th.divider
         } else {
             th.black
@@ -832,8 +831,8 @@ impl Framebuffer {
             132,
             3,
             true,
-            if theme_idx == CZ_THEME_KALI_DARK {
-                0x050811
+            if is_dark(th) {
+                th.overlay
             } else {
                 0x000000
             },
@@ -889,6 +888,7 @@ impl Framebuffer {
         let lcd_lbl = match ui.lcd_mode {
             CZ_LCD_KALI => "LCD:Kali",
             CZ_LCD_MONO => "LCD:Mono",
+            CZ_LCD_MOCHA => "LCD:Mocha",
             _ => "LCD:OG",
         };
         let btns: [&str; 5] = match &ui.setup_card {
@@ -994,6 +994,13 @@ pub fn text_width(s: &str) -> i32 {
     (sum - 1).max(0)
 }
 
+/// Kali Dark and Catppuccin Mocha: light ink on a dark ground, with colour accents.
+/// OG Flipper and Flipper Mono are two-tone.
+fn is_dark(th: &CzTheme) -> bool {
+    let sum = |c: u32| ((c >> 16) & 0xff) + ((c >> 8) & 0xff) + (c & 0xff);
+    sum(th.white) < sum(th.black)
+}
+
 #[inline]
 pub fn lcd_colors(lcd_mode: usize, light: u32) -> (u32, u32) {
     let l = light.min(255);
@@ -1007,6 +1014,12 @@ pub fn lcd_colors(lcd_mode: usize, light: u32) -> (u32, u32) {
         let v_g = 196 + (l * 42) / 255;
         let v_b = 192 + (l * 42) / 255;
         ((v_r << 16) | (v_g << 8) | v_b, 0x181811)
+    } else if lcd_mode == CZ_LCD_MOCHA {
+        // Catppuccin Mocha: Base ink on a Mauve (#cba6f7) backlight at full light.
+        let m_r = 152 + (l * 51) / 255;
+        let m_g = 124 + (l * 42) / 255;
+        let m_b = 185 + (l * 62) / 255;
+        ((m_r << 16) | (m_g << 8) | m_b, 0x1e1e2e)
     } else {
         let r = 198 + (l * 57) / 255;
         let g = 102 + (l * 28) / 255;
@@ -1120,8 +1133,8 @@ mod tests {
         p.light = 255;
         p.lcd = [0xff; 1024]; // all ink, its edges included
         let mut fb = Framebuffer::default();
-        for th in 0..3 {
-            for lm in 0..3 {
+        for th in 0..CZ_THEMES.len() {
+            for lm in 0..CZ_LCD_MODES {
                 fb.draw_cyberdeck(&p, &ui_for(th, lm));
                 let (paper, ink) = lcd_colors(lm, 255);
                 let px = |x, y| fb.get(x, y) & 0x00ff_ffff;

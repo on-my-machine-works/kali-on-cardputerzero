@@ -1627,7 +1627,7 @@ fn run_single_vm_session(
                                         let cur_os = shared.lock().unwrap().host_status.os_theme;
                                         let default_lcd = os_theme_to_lcd_mode(cur_os);
                                         let cur_lcd = lcd_override.unwrap_or(default_lcd);
-                                        let next_lcd = (cur_lcd + 1) % 3;
+                                        let next_lcd = (cur_lcd + 1) % crate::assets::CZ_LCD_MODES;
                                         *lcd_override = if next_lcd == default_lcd {
                                             None
                                         } else {
@@ -2243,7 +2243,7 @@ fn main() {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::assets::CZ_THEMES;
+    use crate::assets::{CZ_LCD_MODES, CZ_THEMES};
     use crate::ble::*;
     use crate::draw::lcd_colors;
     use flate2::write::GzEncoder;
@@ -2275,7 +2275,7 @@ mod tests {
         let (ok2, dirty2) = consume(&mut p, &msg);
         assert!(ok2 && !dirty2 && p.frames == 2);
 
-        for lm in 0..3 {
+        for lm in 0..CZ_LCD_MODES {
             let (paper, ink) = lcd_colors(lm, 255);
             let p_lum = ((paper >> 16) & 0xff) * 3 + ((paper >> 8) & 0xff) * 6 + (paper & 0xff);
             let i_lum = ((ink >> 16) & 0xff) * 3 + ((ink >> 8) & 0xff) * 6 + (ink & 0xff);
@@ -2285,10 +2285,15 @@ mod tests {
         assert_eq!(os_theme_to_lcd_mode(0), 1); // Kali Dark -> LCD:Kali
         assert_eq!(os_theme_to_lcd_mode(1), 0); // OG Flipper -> LCD:OG
         assert_eq!(os_theme_to_lcd_mode(2), 2); // Flipper Mono -> LCD:Mono
+        assert_eq!(os_theme_to_lcd_mode(3), 3); // Catppuccin Mocha -> LCD:Mocha
+        assert_eq!(lcd_colors(3, 255), (0xcba6f7, 0x1e1e2e)); // Base on Mauve
+        for slug in ["catppuccin-mocha\n", "catppuccin_mocha", "Mocha"] {
+            assert_eq!(crate::hw::parse_theme_slug(slug), Some(3), "{slug:?}");
+        }
 
         let mut fb = Framebuffer::default();
-        for th in 0..3 {
-            for lm in 0..3 {
+        for th in 0..CZ_THEMES.len() {
+            for lm in 0..CZ_LCD_MODES {
                 for cf in [
                     InfoConfirm::None,
                     InfoConfirm::ReinstallKeepData,

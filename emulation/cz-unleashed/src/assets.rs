@@ -30,12 +30,15 @@ pub struct CzTheme {
 pub const CZ_THEME_KALI_DARK: usize = 0;
 pub const CZ_THEME_OG_FLIPPER: usize = 1;
 pub const CZ_THEME_FLIPPER_MONO: usize = 2;
+pub const CZ_THEME_CATPPUCCIN_MOCHA: usize = 3;
 
 pub const CZ_LCD_ORANGE: usize = 0;
 pub const CZ_LCD_KALI: usize = 1;
 pub const CZ_LCD_MONO: usize = 2;
+pub const CZ_LCD_MOCHA: usize = 3;
+pub const CZ_LCD_MODES: usize = 4;
 
-pub const CZ_THEMES: [CzTheme; 3] = [
+pub const CZ_THEMES: [CzTheme; 4] = [
     CzTheme {
         white: 0x080c16,
         black: 0xebf3ff,
@@ -107,6 +110,33 @@ pub const CZ_THEMES: [CzTheme; 3] = [
         status_low: 0xffffff,
         ok_green: 0x000000,
         warn_yellow: 0x000000,
+    },
+    // Catppuccin Mocha, added by hand: cz_assets.h is not in this repository. Each value is
+    // `[palette.catppuccin_mocha]` in shell/crates/flipper-ui/tokens.toml under the same key
+    // (ok_green and warn_yellow are its kali_green and kali_yellow, as for Kali Dark).
+    CzTheme {
+        white: 0x1e1e2e,
+        black: 0xcdd6f4,
+        divider: 0x45475a,
+        disabled_bg: 0x181825,
+        disabled_fg: 0x6c7086,
+        status_dim: 0xa6adc8,
+        pill: 0x313244,
+        rule_light: 0x313244,
+        bar_bg: 0x11111b,
+        bar_fg: 0xcdd6f4,
+        header_bg: 0x181825,
+        overlay: 0x11111b,
+        sel_bg: 0x313244,
+        sel_edge: 0xb4befe,
+        soft_bg: 0x181825,
+        soft_edge: 0xcba6f7,
+        press_bg: 0xcba6f7,
+        press_fg: 0x11111b,
+        accent: 0xcba6f7,
+        status_low: 0xf38ba8,
+        ok_green: 0xa6e3a1,
+        warn_yellow: 0xf9e2af,
     },
 ];
 
