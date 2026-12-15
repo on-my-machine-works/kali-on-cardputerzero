@@ -17,13 +17,21 @@ set -eu
 STATUS_FILE=""
 MODE_LABEL="INSTALL"
 
+log_info() {
+    printf '[INFO] %s\n' "$1" >&2
+}
+
 update_status() {
     st_state="$1"
     st_pct="$2"
     st_phase="$3"
     st_detail="${4:-}"
     st_sub="${5:-}"
-    echo "[$MODE_LABEL $st_pct%] $st_phase — $st_detail" >&2
+    if [ -n "$st_detail" ]; then
+        echo "[$MODE_LABEL $st_pct%] $st_phase - $st_detail" >&2
+    else
+        echo "[$MODE_LABEL $st_pct%] $st_phase" >&2
+    fi
     if [ -n "$STATUS_FILE" ]; then
         cat > "${STATUS_FILE}.tmp" <<EOF
 STATE=${st_state}
@@ -105,6 +113,148 @@ parse_mbr_file() {
     }'
 }
 
+# Configure M5IOE1 GPIO line 9 (IO9 / PWM3 pad) output-low at boot on flashed Kali rootfs.
+# When pwm_bl_m5stack blanks the backlight (brightness=0 -> state.enabled=false), m5ioe1
+# clears M5IOE1_PWM_EN_BIT and falls back to IO9's GPIO state; without driving IO9 low,
+# IO9 pulls high and drives the LCD backlight to 100% brightness during screen sleep.
+install_m5ioe1_backlight_fix() {
+    kr="$1"
+    [ -d "$kr/etc/systemd/system" ] || return 0
+
+    mkdir -p "$kr/usr/lib/czctl" "$kr/etc/systemd/system/czctl.service.d"
+    cat > "$kr/usr/lib/czctl/m5ioe1-bl-init.py" <<'EOF'
+#!/usr/bin/env python3
+"""Drive M5IOE1 GPIO line 9 (IO9 / PWM3) output-low so PWM disable blanks the LCD."""
+import fcntl
+import glob
+import os
+import struct
+import time
+
+GPIO_GET_CHIPINFO_IOCTL = 0x8044B401
+GPIO_V2_GET_LINE_IOCTL = 0xC250B407
+GPIO_V2_LINE_SET_VALUES_IOCTL = 0xC010B40F
+GPIO_V2_LINE_FLAG_OUTPUT = 1 << 3
+GPIO_V2_LINE_ATTR_ID_OUTPUT_VALUES = 2
+BACKLIGHT_LINE = 9
+
+
+def try_init_m5ioe1() -> bool:
+    for path in sorted(glob.glob("/dev/gpiochip*")):
+        try:
+            fd = os.open(path, os.O_RDONLY | os.O_CLOEXEC)
+        except OSError:
+            continue
+        try:
+            info = bytearray(68)
+            fcntl.ioctl(fd, GPIO_GET_CHIPINFO_IOCTL, info)
+            label = bytes(info[32:64]).split(b"\0", 1)[0]
+            if label != b"m5ioe1":
+                continue
+            req = bytearray(592)
+            struct.pack_into("<I", req, 0, BACKLIGHT_LINE)
+            struct.pack_into("<32s", req, 256, b"czctl-bl-off")
+            struct.pack_into("<QI", req, 288, GPIO_V2_LINE_FLAG_OUTPUT, 1)
+            struct.pack_into("<IIQQ", req, 320, GPIO_V2_LINE_ATTR_ID_OUTPUT_VALUES, 0, 0, 1)
+            struct.pack_into("<I", req, 560, 1)
+            fcntl.ioctl(fd, GPIO_V2_GET_LINE_IOCTL, req)
+            line_fd = struct.unpack_from("<i", req, 588)[0]
+            if line_fd >= 0:
+                try:
+                    vals = bytearray(struct.pack("<QQ", 0, 1))
+                    fcntl.ioctl(line_fd, GPIO_V2_LINE_SET_VALUES_IOCTL, vals)
+                finally:
+                    os.close(line_fd)
+            return True
+        except OSError:
+            continue
+        finally:
+            os.close(fd)
+    return False
+
+
+for _ in range(30):
+    if try_init_m5ioe1():
+        break
+    time.sleep(0.1)
+EOF
+    chmod 0755 "$kr/usr/lib/czctl/m5ioe1-bl-init.py"
+
+    cat > "$kr/etc/systemd/system/czctl.service.d/10-m5ioe1-backlight.conf" <<'EOF'
+[Service]
+ExecStartPre=-+/usr/bin/python3 /usr/lib/czctl/m5ioe1-bl-init.py
+EOF
+}
+
+install_cyw43439_reboot_fix() {
+    kr="$1"
+    [ -d "$kr/usr/lib/systemd" ] || [ -d "$kr/etc/systemd" ] || return 0
+
+    mkdir -p "$kr/usr/lib/systemd/system-shutdown"
+    cat > "$kr/usr/lib/systemd/system-shutdown/cz-cyw43439-reset" <<'EOF'
+#!/bin/sh
+# Hardware-reset CYW43439 SDIO WLAN (WL_ON = GPIO41) on warm reboot so the next
+# OS (Stock OS or Kali) never hits brcmf_sdio_verifymemory / SDHCI inhibit stalls.
+PATH=/usr/sbin:/usr/bin:/sbin:/bin
+export PATH
+
+case "${1:-}" in
+    reboot|kexec) ;;
+    *) exit 0 ;;
+esac
+
+if [ -d /sys/bus/sdio/drivers/brcmfmac ]; then
+    for fn in /sys/bus/sdio/drivers/brcmfmac/mmc*:0001:*; do
+        [ -L "$fn" ] || continue
+        printf '%s' "${fn##*/}" > /sys/bus/sdio/drivers/brcmfmac/unbind 2>/dev/null || true
+    done
+fi
+
+for host in /sys/bus/platform/drivers/mmc-bcm2835/*.mmcnr; do
+    [ -L "$host" ] || continue
+    printf '%s' "${host##*/}" > /sys/bus/platform/drivers/mmc-bcm2835/unbind 2>/dev/null || true
+done
+
+if [ -x /usr/bin/pinctrl ] && /usr/bin/pinctrl get 41 2>/dev/null | grep -q 'WL_ON'; then
+    /usr/bin/pinctrl set 41 op dl >/dev/null 2>&1 || true
+    sleep 0.15 2>/dev/null || sleep 1
+    /usr/bin/pinctrl set 41 op dh >/dev/null 2>&1 || true
+    sleep 0.05 2>/dev/null || true
+fi
+
+exit 0
+EOF
+    chmod 0755 "$kr/usr/lib/systemd/system-shutdown/cz-cyw43439-reset"
+}
+
+enable_ext4_noinit_itable() {
+    fstab_p="$1"
+    [ -f "$fstab_p" ] || return 0
+    awk '
+        /^[[:space:]]*#/ || NF < 4 { print; next }
+        $2 == "/" && $3 == "ext4" && $4 !~ /(^|,)noinit_itable(,|$)/ && $4 !~ /(^|,)init_itable=/ {
+            $4 = $4 ",noinit_itable"
+            printf "%s\t%s\t%s\t%s\t%s\t%s\n", $1, $2, $3, $4, (NF>=5?$5:"0"), (NF>=6?$6:"1")
+            next
+        }
+        { print }
+    ' "$fstab_p" > "${fstab_p}.tmp" && chmod 0644 "${fstab_p}.tmp" && mv -f "${fstab_p}.tmp" "$fstab_p"
+}
+
+stamp_firstboot_caches() {
+    kr="$1"
+    sbin_ui="$2"
+    [ -d "$kr/usr" ] || return 0
+    if [ -x "$kr/usr/sbin/ldconfig" ]; then
+        "$kr/usr/sbin/ldconfig" -X -r "$kr" 2>/dev/null || true
+    elif [ -x "$kr/sbin/ldconfig" ]; then
+        "$kr/sbin/ldconfig" -X -r "$kr" 2>/dev/null || true
+    fi
+    if [ -n "$sbin_ui" ] && [ -x "$sbin_ui" ]; then
+        "$sbin_ui" --stamp-systemd-updated "$kr" 2>/dev/null || true
+    fi
+}
+
 restore_stock_boot_on_p1() {
     p1_dev="$1"
     work_dir="$2"
@@ -141,6 +291,28 @@ make_work_dir() {
 
 file_size_bytes() {
     wc -c < "$1" | awk '{print $1}'
+}
+
+file_link_count() {
+    ls -ldn "$1" 2>/dev/null | awk '{print $2 + 0}'
+}
+
+run_e2fsck_checked() {
+    e2_bin="$1"
+    e2_dev="$2"
+    e2_p0="$3"
+    e2_p1="$4"
+    e2_phase="$5"
+    e2_sub="$6"
+    set +e
+    "$e2_bin" --run-e2fsck "$STATUS_FILE" "$e2_p0" "$e2_p1" "$e2_phase" "$e2_sub" "$e2_dev"
+    e2_rc=$?
+    set -e
+    if [ "$e2_rc" -gt 2 ]; then
+        echo "e2fsck failed on $e2_dev (rc=$e2_rc)" >&2
+        return 1
+    fi
+    return 0
 }
 
 find_stream_bin() {
@@ -231,22 +403,31 @@ run_dualboot() {
     # First restore Stock boot files on p1 so any pre-partition abort boots Stock cleanly
     restore_stock_boot_on_p1 "$P1_DEV" "$WORK"
 
-    # Inspect archive on p2 (or external XZ_FILE)
-    mkdir -p "$WORK/src_p2"
+    # Inspect archive on p2 (or external XZ_FILE) and capture existing Wi-Fi profiles early
+    mkdir -p "$WORK/src_p2" "$WORK/saved_wifi"
     SRC_XZ="$XZ_FILE"
+    SRC_XZ_NLINK=1
     if [ -n "$XZ_REL" ]; then
         mount -t ext4 -o ro "$P2_DEV" "$WORK/src_p2"
         SRC_XZ="$WORK/src_p2/${XZ_REL#/}"
+        if [ -d "$WORK/src_p2/etc/NetworkManager/system-connections" ]; then
+            for nmf in "$WORK/src_p2/etc/NetworkManager/system-connections/"*.nmconnection; do
+                [ -f "$nmf" ] || continue
+                nmb="${nmf##*/}"
+                case "$nmb" in
+                    wifi-router*|router-*|usb0-*) continue ;;
+                esac
+                if grep -q '\[wifi\]' "$nmf" 2>/dev/null; then
+                    (umask 077 && cat "$nmf" > "$WORK/saved_wifi/$nmb") 2>/dev/null || true
+                fi
+            done
+        fi
     fi
     [ -f "$SRC_XZ" ] || { echo "Archive not found: $SRC_XZ" >&2; exit 1; }
-
-    if [ -n "$EXPECTED_SHA" ]; then
-        update_status "RUNNING" 8 "Verifying SHA-256 checksum" "Checking compressed Kali image..." ""
-        got_sha="$(sha256sum "$SRC_XZ" | awk '{print $1}')"
-        if [ "$got_sha" != "$EXPECTED_SHA" ]; then
-            echo "SHA-256 mismatch: expected $EXPECTED_SHA, got $got_sha" >&2
-            exit 1
-        fi
+    SRC_XZ_BYTES="$(file_size_bytes "$SRC_XZ")"
+    if [ -n "$XZ_REL" ]; then
+        SRC_XZ_NLINK="$(file_link_count "$SRC_XZ")"
+        [ -n "$SRC_XZ_NLINK" ] && [ "$SRC_XZ_NLINK" -ge 1 ] || SRC_XZ_NLINK=1
     fi
 
     # Extract first 512 bytes of uncompressed image to inspect MBR geometry
@@ -257,16 +438,12 @@ run_dualboot() {
         exit 1
     fi
 
-    if [ -n "$XZ_REL" ]; then
-        umount "$WORK/src_p2"
-    fi
-
     # Read current disk geometry & MBR label-id so Stock PARTUUIDs never change!
+    # Use %.0f in awk so >1 TB SDXC sector counts (>2^31) never truncate in 32-bit mawk %d.
+    DISK_BYTES="$(blockdev --getsize64 "$DISK")"
     TOTAL_SECTORS="$(blockdev --getsz "$DISK")"
     SFDISK_DUMP="$(sfdisk -d "$DISK")"
     LABEL_ID="$(printf '%s\n' "$SFDISK_DUMP" | awk '/^label-id:/{print $2}')"
-    CUR_P1_START="$(printf '%s\n' "$SFDISK_DUMP" | awk -v p="$P1_DEV" '$1==p {for(i=1;i<=NF;i++) if($i ~ /^start=/) {gsub(/[^0-9]/,"",$(i+1)); v=$(i); gsub(/[^0-9]/,"",v); print (v!=""?v:$(i+1))}}')"
-    # Reliable parser for sfdisk -d start= and size= fields:
     eval "$(printf '%s\n' "$SFDISK_DUMP" | awk -v p1="$P1_DEV" -v p2="$P2_DEV" '
         $1 == p1 {
             line = $0;
@@ -281,19 +458,121 @@ run_dualboot() {
             sub(/.*size=[[:space:]]*/, "", line);  p2z = line + 0;
         }
         END {
-            printf "DISK_P1_START=%d\nDISK_P1_SIZE=%d\nDISK_P2_START=%d\nDISK_P2_SIZE=%d\n", p1s, p1z, p2s, p2z;
+            printf "DISK_P1_START=%.0f\nDISK_P1_SIZE=%.0f\nDISK_P2_START=%.0f\nDISK_P2_SIZE=%.0f\n", p1s, p1z, p2s, p2z;
         }
     ')"
 
     [ "$DISK_P1_SIZE" -gt 0 ] && [ "$DISK_P2_SIZE" -gt 0 ] || { echo "Unexpected Stock partition table" >&2; exit 1; }
+    log_info "Disk $DISK: $((DISK_BYTES / 1048576)) MiB (id=${LABEL_ID:-dos}), xz=$((SRC_XZ_BYTES / 1048576)) MiB"
 
-    update_status "RUNNING" 14 "Checking Stock OS filesystem (p2)" "Running e2fsck before shrink..." "$P2_DEV"
-    e2fsck -fy "$P2_DEV" >/dev/null 2>&1 || {
-        rc=$?
-        [ "$rc" -le 2 ] || { echo "e2fsck failed on $P2_DEV (rc=$rc)" >&2; exit 1; }
-    }
+    # Decide whether we can evacuate temporary SRC_XZ to the unallocated SD tail BEFORE
+    # shrinking p2 so resize2fs does not waste 10-25+ minutes relocating 1.1+ GiB of high-LBA
+    # archive blocks on large SD cards only to delete them afterward.
+    MIB=1048576
+    STAGED_IN_TAIL=0
+    SHA_VERIFIED=0
+    TAIL_START_MIB=0
+    TAIL_OFFSET_BYTES=0
+    if [ -n "$XZ_REL" ] && [ "$SRC_XZ_NLINK" -eq 1 ]; then
+        XZ_MIB_CEIL=$(( (SRC_XZ_BYTES + MIB - 1) / MIB ))
+        TAIL_START_MIB=$(( ((DISK_BYTES / MIB) - XZ_MIB_CEIL - 8) / 4 * 4 ))
+        if [ "$TAIL_START_MIB" -gt 0 ]; then
+            TAIL_OFFSET_BYTES=$(( TAIL_START_MIB * MIB ))
+        fi
+    fi
 
-    # Query minimum safe ext4 blocks on p2
+    if [ "$TAIL_OFFSET_BYTES" -gt 0 ]; then
+        if [ -z "$EXPECTED_SHA" ]; then
+            update_status "RUNNING" 6 "Computing SHA-256 checksum" "Hashing compressed Kali image..." ""
+            EXPECTED_SHA="$(sha256sum "$SRC_XZ" | awk '{print $1}')"
+            SHA_VERIFIED=1
+        fi
+        umount "$WORK/src_p2"
+
+        FS_BLK_SZ="$(dumpe2fs -h "$P2_DEV" 2>/dev/null | awk -F: '/^Block size:/{gsub(/[[:space:]]/,"",$2); print $2}')"
+        [ -n "$FS_BLK_SZ" ] || FS_BLK_SZ=4096
+        PRE_MIN_BLKS="$(resize2fs -P "$P2_DEV" 2>/dev/null | awk -F: '/minimum size/{gsub(/[^0-9]/,"",$2); print $2}')"
+        [ -n "$PRE_MIN_BLKS" ] || PRE_MIN_BLKS=0
+        PRE_MIN_BYTES=$(( PRE_MIN_BLKS * FS_BLK_SZ + 536870912 ))
+        PRE_MIN_SECTORS=$(( ((PRE_MIN_BYTES + 1048575) / 1048576) * 2048 ))
+        if [ "$STOCK_MB" -gt 0 ]; then
+            EST_P2_SECTORS=$(( STOCK_MB * 2048 ))
+        else
+            EST_P2_SECTORS=$(( PRE_MIN_SECTORS + 3145728 ))
+        fi
+        if [ "$EST_P2_SECTORS" -lt "$PRE_MIN_SECTORS" ]; then
+            EST_P2_SECTORS="$PRE_MIN_SECTORS"
+        fi
+        MAX_RAW_PART_S="$IMG_P2_SECTORS"
+        if [ "$IMG_P1_SECTORS" -gt "$MAX_RAW_PART_S" ]; then
+            MAX_RAW_PART_S="$IMG_P1_SECTORS"
+        fi
+        MIN_SAFE_TAIL_B=$(( (DISK_P2_START + EST_P2_SECTORS + MAX_RAW_PART_S) * 512 + 33554432 ))
+        SHRINK_DELTA_B=$(( (DISK_P2_SIZE - EST_P2_SECTORS) * 512 ))
+
+        if [ "$TAIL_OFFSET_BYTES" -ge "$MIN_SAFE_TAIL_B" ] && [ "$SHRINK_DELTA_B" -gt $(( SRC_XZ_BYTES * 2 )) ]; then
+            run_e2fsck_checked "$STREAM_BIN" "$P2_DEV" 6 10 "Checking Stock OS filesystem (p2)" "$P2_DEV"
+            P2_END_BYTES=$(( (DISK_P2_START + DISK_P2_SIZE) * 512 ))
+            if [ "$P2_END_BYTES" -gt "$TAIL_OFFSET_BYTES" ]; then
+                MAX_P2_BYTES=$(( TAIL_OFFSET_BYTES - (DISK_P2_START * 512) - 4194304 ))
+                MAX_P2_K=$(( MAX_P2_BYTES / 1024 ))
+                "$STREAM_BIN" --run-resize2fs "$STATUS_FILE" 10 12 \
+                    "Clearing SD tail staging zone" "Reserving ${XZ_MIB_CEIL} MiB at SD tail" \
+                    "$P2_DEV" "${MAX_P2_K}K"
+            fi
+
+            mount -t ext4 -o ro "$P2_DEV" "$WORK/src_p2"
+            SRC_XZ="$WORK/src_p2/${XZ_REL#/}"
+            update_status "RUNNING" 13 "Evacuating archive to SD tail" "Offset: ${TAIL_START_MIB} MiB (${XZ_MIB_CEIL} MiB)" "$DISK"
+            "$STREAM_BIN" --stream-copy "$SRC_XZ" "$DISK" "$TAIL_OFFSET_BYTES" "$STATUS_FILE" "Evacuating archive to SD tail"
+            umount "$WORK/src_p2"
+
+            update_status "RUNNING" 18 "Verifying staged tail SHA-256" "Confirming integrity before unlink..." ""
+            TAIL_SHA="$("$STREAM_BIN" --stream-read "$DISK" "$TAIL_OFFSET_BYTES" "$SRC_XZ_BYTES" | sha256sum | awk '{print $1}')"
+            if [ "$TAIL_SHA" != "$EXPECTED_SHA" ]; then
+                echo "Staged tail SHA-256 mismatch: expected $EXPECTED_SHA, got $TAIL_SHA" >&2
+                exit 1
+            fi
+
+            # Safe to remove temporary .img.xz from p2 BEFORE shrinking p2!
+            log_info "Tail SHA-256 verified; unlinking p2 cache before shrink"
+            mount -t ext4 "$P2_DEV" "$WORK/src_p2"
+            rm -f "$WORK/src_p2/${XZ_REL#/}" "$WORK/src_p2/${XZ_REL#/}.part"
+            sync
+            umount "$WORK/src_p2"
+            STAGED_IN_TAIL=1
+            SHA_VERIFIED=1
+        fi
+    else
+        if [ -n "$EXPECTED_SHA" ]; then
+            update_status "RUNNING" 8 "Verifying SHA-256 checksum" "Checking compressed Kali image..." ""
+            got_sha="$(sha256sum "$SRC_XZ" | awk '{print $1}')"
+            if [ "$got_sha" != "$EXPECTED_SHA" ]; then
+                echo "SHA-256 mismatch: expected $EXPECTED_SHA, got $got_sha" >&2
+                exit 1
+            fi
+            SHA_VERIFIED=1
+        fi
+        if [ -n "$XZ_REL" ]; then
+            umount "$WORK/src_p2"
+        fi
+    fi
+
+    if [ "$STAGED_IN_TAIL" -eq 0 ] && [ "$SHA_VERIFIED" -eq 0 ] && [ -n "$EXPECTED_SHA" ] && [ -n "$XZ_REL" ]; then
+        mount -t ext4 -o ro "$P2_DEV" "$WORK/src_p2"
+        SRC_XZ="$WORK/src_p2/${XZ_REL#/}"
+        update_status "RUNNING" 10 "Verifying SHA-256 checksum" "Checking compressed Kali image..." ""
+        got_sha="$(sha256sum "$SRC_XZ" | awk '{print $1}')"
+        umount "$WORK/src_p2"
+        if [ "$got_sha" != "$EXPECTED_SHA" ]; then
+            echo "SHA-256 mismatch: expected $EXPECTED_SHA, got $got_sha" >&2
+            exit 1
+        fi
+    fi
+
+    run_e2fsck_checked "$STREAM_BIN" "$P2_DEV" 19 21 "Checking Stock OS filesystem (p2)" "$P2_DEV"
+
+    # Query minimum safe ext4 blocks on p2 (now 1.1+ GiB smaller when STAGED_IN_TAIL=1!)
     FS_BLK_SZ="$(dumpe2fs -h "$P2_DEV" 2>/dev/null | awk -F: '/^Block size:/{gsub(/[[:space:]]/,"",$2); print $2}')"
     [ -n "$FS_BLK_SZ" ] || FS_BLK_SZ=4096
     MIN_FS_BLKS="$(resize2fs -P "$P2_DEV" 2>/dev/null | awk -F: '/minimum size/{gsub(/[^0-9]/,"",$2); print $2}')"
@@ -321,12 +600,21 @@ run_dualboot() {
         echo "Not enough space for Dual-Boot p3 (have $P3_SECTORS sectors, need >= $MIN_KALI_SECTORS)" >&2
         exit 1
     fi
+    if [ "$STAGED_IN_TAIL" -eq 1 ]; then
+        P3_RAW_END_B=$(( (P3_START + IMG_P2_SECTORS) * 512 + 16777216 ))
+        if [ "$TAIL_OFFSET_BYTES" -lt "$P3_RAW_END_B" ]; then
+            echo "Tail staging overlap guard triggered (tail=$TAIL_OFFSET_BYTES < p3_end=$P3_RAW_END_B)" >&2
+            exit 1
+        fi
+    fi
 
     TARGET_P2_K=$(( TARGET_P2_SECTORS / 2 ))
-    update_status "RUNNING" 22 "Shrinking Stock OS (p2)" "Resizing ext4 to $((TARGET_P2_SECTORS / 2048)) MiB..." "$P2_DEV"
-    resize2fs "$P2_DEV" "${TARGET_P2_K}K"
+    log_info "Split plan: Stock p2=$((TARGET_P2_SECTORS / 2048)) MiB, Kali p3=$((P3_SECTORS / 2048)) MiB"
+    "$STREAM_BIN" --run-resize2fs "$STATUS_FILE" 21 30 \
+        "Shrinking Stock OS (p2)" "Target: $((TARGET_P2_SECTORS / 2048)) MiB ($P2_DEV)" \
+        "$P2_DEV" "${TARGET_P2_K}K"
 
-    update_status "RUNNING" 30 "Creating Kali partition (p3)" "Preserving Stock PARTUUIDs..." "$P3_DEV"
+    update_status "RUNNING" 31 "Creating Kali partition (p3)" "Preserving Stock PARTUUIDs..." "$P3_DEV"
     SAFE_TO_ROLLBACK=1
     {
         echo "label: dos"
@@ -341,31 +629,24 @@ run_dualboot() {
     refresh_parts "$DISK"
     [ -b "$P3_DEV" ] || { echo "Partition node $P3_DEV did not appear" >&2; exit 1; }
 
-    # Mount Stock p2 read-only to stream from SRC_XZ (and capture existing Wi-Fi profiles)
-    mkdir -p "$WORK/saved_wifi"
-    if [ -n "$XZ_REL" ]; then
+    # Mount Stock p2 read-only only if SRC_XZ was not already evacuated to the SD tail
+    STREAM_SRC_PATH="$SRC_XZ"
+    STREAM_SRC_OFF=0
+    if [ "$STAGED_IN_TAIL" -eq 1 ]; then
+        STREAM_SRC_PATH="$DISK"
+        STREAM_SRC_OFF="$TAIL_OFFSET_BYTES"
+    elif [ -n "$XZ_REL" ]; then
         mount -t ext4 -o ro "$P2_DEV" "$WORK/src_p2"
         SRC_XZ="$WORK/src_p2/${XZ_REL#/}"
-        if [ -d "$WORK/src_p2/etc/NetworkManager/system-connections" ]; then
-            for nmf in "$WORK/src_p2/etc/NetworkManager/system-connections/"*.nmconnection; do
-                [ -f "$nmf" ] || continue
-                nmb="${nmf##*/}"
-                case "$nmb" in
-                    wifi-router*|router-*|usb0-*) continue ;;
-                esac
-                if grep -q '\[wifi\]' "$nmf" 2>/dev/null; then
-                    (umask 077 && cat "$nmf" > "$WORK/saved_wifi/$nmb") 2>/dev/null || true
-                fi
-            done
-        fi
+        STREAM_SRC_PATH="$SRC_XZ"
+        STREAM_SRC_OFF=0
     fi
-    SRC_XZ_BYTES="$(file_size_bytes "$SRC_XZ")"
 
     # Step A: Use $P3_DEV as zero-RAM block scratch to extract Kali's FAT32 boot partition (p1)
     P1_OFF_B=$(( IMG_P1_START * 512 ))
     P1_LEN_B=$(( IMG_P1_SECTORS * 512 ))
     update_status "RUNNING" 36 "Extracting Kali boot firmware" "Staging boot tree via $P3_DEV..." ""
-    ("$STREAM_BIN" --stream-read "$SRC_XZ" 0 "$SRC_XZ_BYTES" | xz -dc 2>/dev/null || true) | \
+    ("$STREAM_BIN" --stream-read "$STREAM_SRC_PATH" "$STREAM_SRC_OFF" "$SRC_XZ_BYTES" | xz -dc 2>/dev/null || true) | \
         "$STREAM_BIN" --stream-write "$P3_DEV" "$P1_OFF_B" "$P1_LEN_B" "" "Extracting Kali boot"
 
     mkdir -p "$WORK/kali_boot_src" "$WORK/boot_fw"
@@ -385,28 +666,32 @@ run_dualboot() {
     sync
     umount "$WORK/kali_boot_src"
     umount "$WORK/boot_fw"
+    log_info "Installed isolated Kali firmware in /boot/firmware/kali/"
 
     # Step B: Stream Kali's root partition (p2 in image) directly into $P3_DEV via 32 MiB burst reads
     P2_OFF_B=$(( IMG_P2_START * 512 ))
     P2_LEN_B=$(( IMG_P2_SECTORS * 512 ))
-    update_status "RUNNING" 42 "Writing Kali Cyberdeck Rootfs (p3)" "Streaming ext4 rootfs..." "$P3_DEV"
-    ("$STREAM_BIN" --stream-read "$SRC_XZ" 0 "$SRC_XZ_BYTES" | xz -dc 2>/dev/null || true) | \
+    update_status "RUNNING" 40 "Writing Kali Cyberdeck Rootfs (p3)" "Streaming ext4 rootfs..." "$P3_DEV"
+    ("$STREAM_BIN" --stream-read "$STREAM_SRC_PATH" "$STREAM_SRC_OFF" "$SRC_XZ_BYTES" | xz -dc 2>/dev/null || true) | \
         "$STREAM_BIN" --stream-write "$P3_DEV" "$P2_OFF_B" "$P2_LEN_B" "$STATUS_FILE" "Writing Kali Cyberdeck Rootfs (p3)"
 
-    # Release & remove temporary .img.xz from Stock p2 to reclaim space
-    if [ -n "$XZ_REL" ]; then
+    if [ "$STAGED_IN_TAIL" -eq 1 ]; then
+        # Wipe tail staging header cleanly before growing p3 across the full partition
+        dd if=/dev/zero of="$DISK" bs=1M seek="$TAIL_START_MIB" count=4 conv=fsync 2>/dev/null || true
+    elif [ -n "$XZ_REL" ]; then
         umount "$WORK/src_p2"
-        if mount -t ext4 "$P2_DEV" "$WORK/src_p2" 2>/dev/null; then
-            rm -f "$WORK/src_p2/${XZ_REL#/}"
+        if [ "$SRC_XZ_NLINK" -eq 1 ] && mount -t ext4 "$P2_DEV" "$WORK/src_p2" 2>/dev/null; then
+            rm -f "$WORK/src_p2/${XZ_REL#/}" "$WORK/src_p2/${XZ_REL#/}.part"
             sync
             umount "$WORK/src_p2"
         fi
     fi
 
-    update_status "RUNNING" 88 "Expanding Kali filesystem on p3" "Assigning unique UUID & growing ext4..." "$P3_DEV"
-    e2fsck -fy "$P3_DEV" >/dev/null 2>&1 || true
+    run_e2fsck_checked "$STREAM_BIN" "$P3_DEV" 92 93 "Checking Kali filesystem (p3)" "$P3_DEV"
+    update_status "RUNNING" 93 "Expanding Kali filesystem on p3" "Assigning unique UUID & growing ext4..." "$P3_DEV"
     tune2fs -U random "$P3_DEV" >/dev/null 2>&1 || true
-    resize2fs "$P3_DEV" >/dev/null 2>&1 || true
+    "$STREAM_BIN" --run-resize2fs "$STATUS_FILE" 93 95 \
+        "Expanding Kali filesystem on p3" "Growing ext4 across $P3_DEV" "$P3_DEV" || true
 
     BOOT_PUUID="$(blkid -s PARTUUID -o value "$P1_DEV")"
     KALI_PUUID="$(blkid -s PARTUUID -o value "$P3_DEV")"
@@ -417,10 +702,11 @@ run_dualboot() {
     mount -t ext4 -o noatime "$P3_DEV" "$WORK/kali_root"
 
     # 1. Update Kali /etc/fstab to mount p1 (/boot/firmware) and p3 (/)
+    #    noinit_itable skips multi-GiB background [ext4lazyinit] zero-writes & SD wear
     cat > "$WORK/kali_root/etc/fstab" <<EOF
 proc            /proc           proc    defaults          0       0
 PARTUUID=${BOOT_PUUID}  /boot/firmware  vfat    defaults          0       2
-PARTUUID=${KALI_PUUID}  /               ext4    defaults,noatime  0       1
+PARTUUID=${KALI_PUUID}  /               ext4    defaults,noatime,noinit_itable  0       1
 EOF
 
     # 2. Mark first-boot resize sentinel (already expanded above)
@@ -456,6 +742,11 @@ EOF
     mkdir -p "$WORK/kali_root/etc/default"
     printf '# Dual-boot os_prefix=kali/ isolation (zz-cz-firmware-sync manages /boot/firmware/kali)\nKERNEL=no\nINITRAMFS=no\n' \
         > "$WORK/kali_root/etc/default/raspi-firmware"
+
+    # 3b. Ensure M5IOE1 line 9 (PWM3 pad) is driven output-low so screen sleep blanks cleanly,
+    #     and CYW43439 WL_ON (GPIO41) is hardware-reset on warm reboot back to Stock OS
+    install_m5ioe1_backlight_fix "$WORK/kali_root"
+    install_cyw43439_reboot_fix "$WORK/kali_root"
 
     # 4. Install 1-key "Boot Stock OS" switcher inside Kali (CLI + czctl Apps + APPLaunch card)
     mkdir -p "$WORK/kali_root/usr/bin" "$WORK/kali_root/usr/local/bin"
@@ -539,6 +830,10 @@ EOF
         fi
     done
 
+    # 4c. Refresh ld.so.cache & pre-stamp /etc/.updated + /var/.updated so first boot
+    #     skips 24s of redundant ConditionNeedsUpdate rebuilds (ldconfig/sysusers/catalog)
+    stamp_firstboot_caches "$WORK/kali_root" "$STREAM_BIN"
+
     sync
     umount "$WORK/kali_root"
 
@@ -580,6 +875,7 @@ EOF
     sync
     SAFE_TO_ROLLBACK=0
     umount "$WORK/boot_fw"
+    log_info "Activated os_prefix=kali/ (root=PARTUUID=${KALI_PUUID}, ${DETECTED_KALI_TAG:-kali})"
 
     update_status "DONE" 100 "Dual-Boot installed!" "Booting Kali Cyberdeck (Stock OS preserved)" ""
 }
@@ -618,6 +914,7 @@ run_replace() {
         rc=$?
         set +e
         if [ -n "$WORK" ]; then
+            umount "$WORK/kali_root" 2>/dev/null || true
             umount "$WORK/src_p2" 2>/dev/null || true
             umount "$WORK/rescue_p1" 2>/dev/null || true
         fi
@@ -675,6 +972,7 @@ run_replace() {
         echo "Disk too small for tail-staged in-place replace (disk=${DISK_BYTES}B, raw=${RAW_IMG_BYTES}B, xz=${XZ_BYTES}B)" >&2
         exit 1
     fi
+    log_info "Disk $DISK: $((DISK_BYTES / MIB)) MiB, raw=$((RAW_IMG_BYTES / MIB)) MiB, tail @ ${TAIL_START_MIB} MiB"
 
     if [ -n "$XZ_REL" ]; then
         umount "$WORK/src_p2"
@@ -685,15 +983,16 @@ run_replace() {
                 line = $0; sub(/.*start=[[:space:]]*/, "", line); p2s = line + 0;
                 line = $0; sub(/.*size=[[:space:]]*/, "", line);  p2z = line + 0;
             }
-            END { printf "P2_START_S=%d\nP2_SIZE_S=%d\n", p2s, p2z; }
+            END { printf "P2_START_S=%.0f\nP2_SIZE_S=%.0f\n", p2s, p2z; }
         ')"
         P2_END_BYTES=$(( (P2_START_S + P2_SIZE_S) * 512 ))
         if [ "$P2_END_BYTES" -gt "$TAIL_OFFSET_BYTES" ]; then
             MAX_P2_BYTES=$(( TAIL_OFFSET_BYTES - (P2_START_S * 512) - 4194304 ))
             MAX_P2_K=$(( MAX_P2_BYTES / 1024 ))
-            update_status "RUNNING" 15 "Clearing SD tail staging zone" "Shrinking p2 below ${TAIL_START_MIB} MiB..." ""
-            e2fsck -fy "$P2_DEV" >/dev/null 2>&1 || true
-            resize2fs "$P2_DEV" "${MAX_P2_K}K"
+            run_e2fsck_checked "$STREAM_BIN" "$P2_DEV" 11 14 "Checking Stock OS filesystem (p2)" "$P2_DEV"
+            "$STREAM_BIN" --run-resize2fs "$STATUS_FILE" 14 17 \
+                "Clearing SD tail staging zone" "Shrinking p2 below ${TAIL_START_MIB} MiB" \
+                "$P2_DEV" "${MAX_P2_K}K"
         fi
         mount -t ext4 -o ro "$P2_DEV" "$WORK/src_p2"
         SRC_XZ="$WORK/src_p2/${XZ_REL#/}"
@@ -712,6 +1011,7 @@ run_replace() {
         echo "Staged tail SHA-256 mismatch ($TAIL_SHA != $EXPECTED_SHA); aborting safely!" >&2
         exit 1
     fi
+    log_info "Tail SHA-256 verified (${TAIL_SHA%${TAIL_SHA#????????????}}...); starting flash"
 
     # Point of no return: staged compressed image is 100% verified in non-overlapping tail sectors!
     SAFE_TO_ROLLBACK=0
@@ -723,6 +1023,18 @@ run_replace() {
     dd if=/dev/zero of="$DISK" bs=1M seek="$TAIL_START_MIB" count=4 conv=fsync 2>/dev/null || true
     sync
     refresh_parts "$DISK"
+
+    # Ensure M5IOE1 line 9 (PWM3 pad), CYW43439 WL_ON warm-reboot reset, noinit_itable,
+    # and pre-stamped ConditionNeedsUpdate caches are installed on Kali rootfs
+    mkdir -p "$WORK/kali_root"
+    if [ -b "$P2_DEV" ] && mount -o noatime "$P2_DEV" "$WORK/kali_root" 2>/dev/null; then
+        enable_ext4_noinit_itable "$WORK/kali_root/etc/fstab"
+        install_m5ioe1_backlight_fix "$WORK/kali_root"
+        install_cyw43439_reboot_fix "$WORK/kali_root"
+        stamp_firstboot_caches "$WORK/kali_root" "$STREAM_BIN"
+        sync
+        umount "$WORK/kali_root" 2>/dev/null || true
+    fi
 
     update_status "DONE" 100 "Kali Cyberdeck flashed!" "Rebooting into Kali Linux Cyberdeck Edition" ""
 }
@@ -811,7 +1123,7 @@ run_remove_dualboot() {
         $1 == p2 {
             line = $0; sub(/.*start=[[:space:]]*/, "", line); p2s = line + 0;
         }
-        END { printf "DISK_P1_START=%d\nDISK_P1_SIZE=%d\nDISK_P2_START=%d\n", p1s, p1z, p2s; }
+        END { printf "DISK_P1_START=%.0f\nDISK_P1_SIZE=%.0f\nDISK_P2_START=%.0f\n", p1s, p1z, p2s; }
     ')"
     NEW_P2_SECTORS=$(( ((TOTAL_SECTORS - DISK_P2_START) / 2048) * 2048 ))
     {

@@ -963,6 +963,21 @@ static inline int kci_dump_ppm(const char *path)
 
 static inline int kci_inputs_open(int *fds, int max_fds)
 {
+    if (geteuid() == 0) {
+        (void)mkdir("/dev/input", 0755);
+        for (int i = 0; i < 16; i++) {
+            char spath[64], dpath[64], mm[32];
+            snprintf(dpath, sizeof(dpath), "/dev/input/event%d", i);
+            if (access(dpath, F_OK) == 0) continue;
+            snprintf(spath, sizeof(spath), "/sys/class/input/event%d/dev", i);
+            if (kci_read_str_file(spath, mm, sizeof(mm)) == 0) {
+                unsigned int maj = 0, min = 0;
+                if (sscanf(mm, "%u:%u", &maj, &min) == 2 && maj > 0)
+                    (void)mknod(dpath, S_IFCHR | 0660, makedev(maj, min));
+            }
+        }
+    }
+
     dev_t seen[KCI_MAX_INPUT_FDS];
     int n = 0;
     const char *primary = "/dev/input/by-path/platform-3f804000.i2c-event";
@@ -1115,6 +1130,40 @@ static inline int kci_evdev_to_ascii(const char sym_map[KCI_TCA8418_SYM_MAX],
     if (is_tca8418 && sym_map && code >= 0 && code < KCI_TCA8418_SYM_MAX && sym_map[code] != 0)
         return (unsigned char)sym_map[code];
     return kci_us_qwerty_to_ascii(code, shift);
+}
+
+/* Normalize Fn-latched (F4..F8, Help, Del), Sym-latched (TCA8418 keymap1), and WASD/JK/Space keys in menus */
+static inline int kci_normalize_menu_key(int code, int is_tca8418)
+{
+    switch (code) {
+        case KEY_F4: return KEY_4;
+        case KEY_F5: return KEY_5;
+        case KEY_F6: return KEY_6;
+        case KEY_F7: return KEY_7;
+        case KEY_F8: return KEY_8;
+        case KEY_HELP: return KEY_H;
+        case KEY_DELETE: return KEY_BACKSPACE;
+        case KEY_W:
+        case KEY_K:  return KEY_UP;
+        case KEY_S:
+        case KEY_J:  return KEY_DOWN;
+        case KEY_A:  return KEY_LEFT;
+        case KEY_D:  return KEY_RIGHT;
+        case KEY_KPENTER:
+        case KEY_SPACE: return KEY_ENTER;
+        default: break;
+    }
+    if (is_tca8418) {
+        switch (code) {
+            case 40: return KEY_4;
+            case 41: return KEY_5;
+            case 43: return KEY_6;
+            case 51: return KEY_7;
+            case 52: return KEY_8;
+            default: break;
+        }
+    }
+    return code;
 }
 
 static inline double kci_mono_sec(void)

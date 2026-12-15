@@ -118,6 +118,129 @@ cmd_probe() {
         df -BM / 2>/dev/null | awk 'NR==2 {gsub("M","",$2); gsub("M","",$3); gsub("M","",$4); print $2, $3, $4}'
     ) || true
 
+    local root_total_inodes=0 root_used_inodes=0
+    read -r root_total_inodes root_used_inodes < <(
+        df -Pi / 2>/dev/null | awk 'NR==2 {print $2+0, $3+0}'
+    ) || true
+
+    local cache_xz_bytes=0 cache_xz_mb=0 cf
+    for cf in "$WORK_CACHE_DIR/kali-cardputerzero-arm64.img.xz" \
+              "$WORK_CACHE_DIR/kali-cardputerzero-arm64.img.xz.part"; do
+        if [[ -f "$cf" ]]; then
+            local c_nlink c_sz
+            c_nlink="$(stat -c '%h' "$cf" 2>/dev/null || echo 1)"
+            if (( c_nlink == 1 )); then
+                c_sz="$(stat -c '%s' "$cf" 2>/dev/null || echo 0)"
+                cache_xz_bytes=$(( cache_xz_bytes + c_sz ))
+            fi
+        fi
+    done
+    cache_xz_mb=$(( cache_xz_bytes / 1048576 ))
+
+    local root_src root_bname ext4_errors_count=0
+    root_src="$(findmnt -no SOURCE / 2>/dev/null || printf '%s' "$p2")"
+    root_bname="$(basename "${root_src%%\[*}")"
+    if [[ -r "/sys/fs/ext4/${root_bname}/errors_count" ]]; then
+        ext4_errors_count="$(awk '{print $1+0}' "/sys/fs/ext4/${root_bname}/errors_count" 2>/dev/null || echo 0)"
+    fi
+
+    local mbg_valid=0 mbg_span_mb=0 mbg_buckets=""
+    if [[ -r "/proc/fs/ext4/${root_bname}/mb_groups" ]]; then
+        local mbg_out=""
+        mbg_out="$(python3 - "$root_bname" "$WORK_CACHE_DIR/kali-cardputerzero-arm64.img.xz" <<'PY' 2>/dev/null || true
+import fcntl
+import os
+import struct
+import sys
+
+bname, xz_path = sys.argv[1], sys.argv[2]
+
+def is_pow(n, p):
+    while n > 1 and n % p == 0:
+        n //= p
+    return n == 1
+
+def is_sparse_super(g):
+    return g in (0, 1) or is_pow(g, 3) or is_pow(g, 5) or is_pow(g, 7)
+
+xz_grp_blks = {}
+for cand in (xz_path, xz_path + ".part"):
+    try:
+        st = os.stat(cand)
+    except OSError:
+        continue
+    if st.st_nlink != 1 or st.st_size <= 0:
+        continue
+    FS_IOC_FIEMAP = 0xC020660B
+    try:
+        with open(cand, "rb") as f:
+            log_start = 0
+            for _ in range(128):
+                buf = bytearray(32 + 32 * 56)
+                struct.pack_into("=QQIIII", buf, 0, log_start, (1 << 63) - 1, 1, 0, 32, 0)
+                fcntl.ioctl(f.fileno(), FS_IOC_FIEMAP, buf)
+                _, _, _, mapped, _, _ = struct.unpack_from("=QQIIII", buf, 0)
+                if mapped == 0:
+                    break
+                last = False
+                for i in range(mapped):
+                    off = 32 + i * 56
+                    fe_log, fe_phys, fe_len, _, _, fe_flags = struct.unpack_from("=QQQQII", buf, off)
+                    b0 = fe_phys // 4096
+                    b1 = (fe_phys + fe_len + 4095) // 4096
+                    g0, g1 = b0 // 32768, max(b0 // 32768, (b1 - 1) // 32768)
+                    for g in range(g0, g1 + 1):
+                        lo = max(b0, g * 32768)
+                        hi = min(b1, (g + 1) * 32768)
+                        if hi > lo:
+                            xz_grp_blks[g] = xz_grp_blks.get(g, 0) + (hi - lo)
+                    log_start = fe_log + fe_len
+                    if fe_flags & 1:
+                        last = True
+                        break
+                if last:
+                    break
+    except OSError:
+        pass
+
+groups = []
+with open(f"/proc/fs/ext4/{bname}/mb_groups", "r", encoding="utf-8", errors="replace") as f:
+    for line in f:
+        if not line.startswith("#") or line.startswith("#group"):
+            continue
+        parts = line.split(":", 1)
+        if len(parts) != 2:
+            continue
+        g = int(parts[0][1:].strip())
+        free = int(parts[1].split()[0])
+        groups.append((g, free))
+
+ng = len(groups)
+if ng >= 4:
+    buckets = [0.0] * 64
+    for idx, (g, free) in enumerate(groups):
+        if idx == ng - 1:
+            continue
+        used_raw = 32768 - free
+        if g % 16 == 0:
+            meta = 8224 + (1028 if is_sparse_super(g) else 0)
+        else:
+            meta = 1028 if is_sparse_super(g) else 0
+            if used_raw - meta <= 600:
+                meta = used_raw
+        used_data = used_raw - meta - xz_grp_blks.get(g, 0)
+        if used_data > 0:
+            b = min(63, (g * 64) // ng)
+            buckets[b] += (used_data * 4096.0) / 1048576.0
+    ib = [str(int(x + 0.5)) for x in buckets]
+    print(f"1\t{ng * 128}\t{','.join(ib)}")
+PY
+)"
+        if [[ -n "$mbg_out" ]]; then
+            IFS=$'\t' read -r mbg_valid mbg_span_mb mbg_buckets <<<"$mbg_out"
+        fi
+    fi
+
     local dualboot=0 active_boot="stock"
     if [[ -b "$p3" && -f "$BOOT_DIR/config.kali.txt" ]]; then
         dualboot=1
@@ -176,6 +299,13 @@ ROOT_DEV=${p2}
 ROOT_TOTAL_MB=${root_total_mb:-0}
 ROOT_USED_MB=${root_used_mb:-0}
 ROOT_FREE_MB=${root_free_mb:-0}
+CACHE_XZ_MB=${cache_xz_mb:-0}
+ROOT_USED_INODES=${root_used_inodes:-0}
+ROOT_TOTAL_INODES=${root_total_inodes:-0}
+EXT4_ERRORS_COUNT=${ext4_errors_count:-0}
+MBG_VALID=${mbg_valid:-0}
+MBG_SPAN_MB=${mbg_span_mb:-0}
+MBG_BUCKETS=${mbg_buckets}
 DUALBOOT_INSTALLED=${dualboot}
 DUALBOOT_KALI_MB=${kali_mb}
 DUALBOOT_TAG=${dualboot_tag}
@@ -235,7 +365,7 @@ except urllib.error.URLError as e:
     reason = str(getattr(e, "reason", e))
     if "CERTIFICATE_VERIFY_FAILED" in reason or "SSL" in reason:
         import time as _t
-        print(f"ERROR\tTLS certificate check failed (device clock is {_t.strftime('%Y-%m-%d')}); sync Wi-Fi NTP time or use Local source.")
+        print(f"ERROR\tTLS certificate check failed (device clock is {_t.strftime('%Y-%m-%d')}); sync the clock over the network or use Local source.")
     else:
         print(f"ERROR\tNetwork/DNS error reaching api.github.com: {reason}")
     sys.exit(1)
@@ -293,6 +423,7 @@ check_battery_safe() {
     if [[ "${KCI_ALLOW_LOW_BATTERY:-0}" == "1" ]]; then
         return 0
     fi
+    local req_cap="${1:-35}" require_charger="${2:-0}" reason="${3:-install}"
     local cap=-1 charging=0
     local ps
     for ps in /sys/class/power_supply/*; do
@@ -304,8 +435,108 @@ check_battery_safe() {
             charging=1
         fi
     done
-    if (( cap >= 0 && cap < 30 && charging == 0 )); then
-        emit_err "Battery too low (${cap}%). Plug in right-side USB-C charger or charge >=30%."
+    if (( cap >= 0 )); then
+        if (( require_charger == 1 && charging == 0 )); then
+            emit_err "External USB-C power required for ${reason} (non-recoverable if battery dies; currently ${cap}% unplugged)."
+        fi
+        if (( cap < req_cap && charging == 0 )); then
+            emit_err "Battery too low (${cap}%) for ${reason}. Plug in USB-C charger or charge >=${req_cap}%."
+        fi
+    fi
+}
+
+estimate_dualboot_reloc_mb() {
+    local target_stock_mb="$1" disk_mb="$2" net_used_mb="$3"
+    local root_src root_bname
+    root_src="$(findmnt -no SOURCE / 2>/dev/null || true)"
+    root_bname="$(basename "${root_src%%\[*}")"
+    if [[ -n "$root_bname" && -r "/proc/fs/ext4/${root_bname}/mb_groups" ]]; then
+        local exact_mb=""
+        exact_mb="$(python3 - "$root_bname" "$WORK_CACHE_DIR/kali-cardputerzero-arm64.img.xz" "$target_stock_mb" <<'PY' 2>/dev/null || true
+import fcntl, os, struct, sys
+
+bname, xz_path, split_mb = sys.argv[1], sys.argv[2], int(sys.argv[3])
+cutoff_grp = max(1, split_mb // 128)
+
+def is_pow(n, p):
+    while n > 1 and n % p == 0:
+        n //= p
+    return n == 1
+
+def is_sparse_super(g):
+    return g in (0, 1) or is_pow(g, 3) or is_pow(g, 5) or is_pow(g, 7)
+
+xz_grp_blks = {}
+for cand in (xz_path, xz_path + ".part"):
+    try:
+        st = os.stat(cand)
+    except OSError:
+        continue
+    if st.st_nlink != 1 or st.st_size <= 0:
+        continue
+    try:
+        with open(cand, "rb") as f:
+            log_start = 0
+            for _ in range(128):
+                buf = bytearray(32 + 32 * 56)
+                struct.pack_into("=QQIIII", buf, 0, log_start, (1 << 63) - 1, 1, 0, 32, 0)
+                fcntl.ioctl(f.fileno(), 0xC020660B, buf)
+                _, _, _, mapped, _, _ = struct.unpack_from("=QQIIII", buf, 0)
+                if mapped == 0:
+                    break
+                last = False
+                for i in range(mapped):
+                    off = 32 + i * 56
+                    fe_log, fe_phys, fe_len, _, _, fe_flags = struct.unpack_from("=QQQQII", buf, off)
+                    b0, b1 = fe_phys // 4096, (fe_phys + fe_len + 4095) // 4096
+                    for g in range(b0 // 32768, max(b0 // 32768, (b1 - 1) // 32768) + 1):
+                        lo, hi = max(b0, g * 32768), min(b1, (g + 1) * 32768)
+                        if hi > lo:
+                            xz_grp_blks[g] = xz_grp_blks.get(g, 0) + (hi - lo)
+                    log_start = fe_log + fe_len
+                    if fe_flags & 1:
+                        last = True
+                        break
+                if last:
+                    break
+    except OSError:
+        pass
+
+reloc_blks = 0
+lines = open(f"/proc/fs/ext4/{bname}/mb_groups", "r", encoding="utf-8", errors="replace").readlines()
+groups = []
+for line in lines:
+    if line.startswith("#") and not line.startswith("#group"):
+        p = line.split(":", 1)
+        if len(p) == 2:
+            groups.append((int(p[0][1:].strip()), int(p[1].split()[0])))
+ng = len(groups)
+for idx, (g, free) in enumerate(groups):
+    if idx == ng - 1 or g < cutoff_grp:
+        continue
+    used_raw = 32768 - free
+    if g % 16 == 0:
+        meta = 8224 + (1028 if is_sparse_super(g) else 0)
+    else:
+        meta = 1028 if is_sparse_super(g) else 0
+        if used_raw - meta <= 600:
+            meta = used_raw
+    used_data = used_raw - meta - xz_grp_blks.get(g, 0)
+    if used_data > 0:
+        reloc_blks += used_data
+print((reloc_blks * 4096) // 1048576)
+PY
+)"
+        if [[ -n "$exact_mb" ]]; then
+            printf '%s\n' "$exact_mb"
+            return 0
+        fi
+    fi
+    # Conservative fallback if mb_groups is unavailable
+    if (( disk_mb > target_stock_mb && net_used_mb > 4096 )); then
+        printf '%d\n' $(( (net_used_mb - 4096) * (disk_mb - target_stock_mb) / (disk_mb > 0 ? disk_mb : 1) ))
+    else
+        printf '0\n'
     fi
 }
 
@@ -324,13 +555,37 @@ cmd_download_and_stage() {
     done
 
     [[ "$mode" == "dualboot" || "$mode" == "replace" ]] || emit_err "Invalid --mode: $mode"
-    check_battery_safe
+    check_battery_safe 35 0 "staging installer"
 
     local disk p1 p2
     disk="$(detect_root_disk)"
     p1="$(part_dev "$disk" 1)"
     p2="$(part_dev "$disk" 2)"
     [[ -b "$disk" && -b "$p1" && -b "$p2" ]] || emit_err "Root SD block device ($disk) not found"
+
+    # Early OOM & filesystem corruption preflight gates before downloading 1.1 GiB
+    local pre_disk_bytes pre_disk_mb root_src root_bname ext4_errs=0 used_inodes=0
+    pre_disk_bytes="$(blockdev --getsize64 "$disk" 2>/dev/null || echo 0)"
+    pre_disk_mb=$(( pre_disk_bytes / 1048576 ))
+    root_src="$(findmnt -no SOURCE / 2>/dev/null || printf '%s' "$p2")"
+    root_bname="$(basename "${root_src%%\[*}")"
+    if [[ -r "/sys/fs/ext4/${root_bname}/errors_count" ]]; then
+        ext4_errs="$(awk '{print $1+0}' "/sys/fs/ext4/${root_bname}/errors_count" 2>/dev/null || echo 0)"
+    fi
+    used_inodes="$(df -Pi / 2>/dev/null | awk 'NR==2 {print $3+0}' || echo 0)"
+    emit_log "Target ${disk} ($((pre_disk_mb / 1024)) GiB), inodes=${used_inodes}, ext4_err=${ext4_errs}"
+
+    if [[ "$mode" == "dualboot" && "${KCI_FORCE_UNSAFE:-0}" != "1" ]]; then
+        if (( ext4_errs > 0 )); then
+            emit_err "Stock OS ext4 has recorded filesystem errors (${ext4_errs}). Back up your data and flash from a PC instead of shrinking in-place."
+        fi
+        if (( pre_disk_mb > 532480 )); then
+            emit_err "SD card is $((pre_disk_mb / 1024)) GiB (>512 GiB). In-place Dual-Boot shrink risks 512 MB RAMdisk OOM; please flash from a PC instead."
+        fi
+        if (( used_inodes > 850000 )); then
+            emit_err "Stock OS has ${used_inodes} files/inodes (>850k), risking 512 MB RAMdisk OOM during shrink. Back up & flash from a PC instead."
+        fi
+    fi
 
     mkdir -p "$WORK_CACHE_DIR"
     local target_xz="$WORK_CACHE_DIR/kali-cardputerzero-arm64.img.xz"
@@ -341,7 +596,15 @@ cmd_download_and_stage() {
         [[ -n "$local_xz" && -f "$local_xz" ]] || emit_err "No local kali-cardputerzero*.img.xz found"
         emit_prog 10 "Checking local image" "$(basename "$local_xz")"
         if [[ "$(realpath "$local_xz")" != "$(realpath "$target_xz" 2>/dev/null || echo '')" ]]; then
-            cp -f "$local_xz" "$target_xz"
+            rm -f "$target_xz"
+            if ln -f "$local_xz" "$target_xz" 2>/dev/null; then
+                emit_log "Zero-copy hardlinked $(basename "$local_xz")"
+            else
+                cp -f "$local_xz" "$target_xz"
+                emit_log "Copied local archive $(basename "$local_xz")"
+            fi
+        else
+            emit_log "Using cached archive $(basename "$local_xz")"
         fi
         if [[ -f "${local_xz}.sha256" ]]; then
             expected_sha="$(awk '{print $1}' "${local_xz}.sha256" | tr '[:upper:]' '[:lower:]')"
@@ -385,6 +648,7 @@ cmd_download_and_stage() {
             fi
             expected_sha="$REL_XZ_SHA256"
             rel_tag="$REL_TAG"
+            emit_log "Release ${REL_TAG} ($((REL_XZ_BYTES / 1048576)) MiB, Ed25519 OK, sha=${expected_sha:0:12})"
 
             cat > "$WORK_CACHE_DIR/release.meta" <<EOF
 REL_TAG=${REL_TAG}
@@ -558,6 +822,7 @@ PY
         }')"
     rm -f "$mbr_tmp"
     (( MBR_VALID == 1 && IMG_END_SECTORS > 0 )) || emit_err "Invalid MBR partition table inside .img.xz"
+    emit_log "SHA-256 OK (${got_sha:0:12}...), MBR raw=$((IMG_END_SECTORS / 2048)) MiB"
 
     # Pre-check disk size before staging initramfs
     local disk_bytes xz_bytes raw_bytes
@@ -569,17 +834,39 @@ PY
         if (( disk_bytes < raw_bytes + xz_bytes + 67108864 )); then
             emit_err "SD card too small for Full Replace (need >= $(( (raw_bytes + xz_bytes + 67108864) / 1048576 )) MiB)"
         fi
+        if (( pre_disk_mb >= 128000 )); then
+            check_battery_safe 50 0 "large-SD Full Replace"
+        fi
     else
-        local root_used_mb
+        local root_used_mb xz_mb xz_nlink net_used_mb
         root_used_mb="$(df -BM / | awk 'NR==2 {gsub("M","",$3); print $3}')"
-        local min_stock_mb=$(( root_used_mb + 1200 ))
+        xz_mb=$(( xz_bytes / 1048576 ))
+        xz_nlink="$(stat -c '%h' "$target_xz" 2>/dev/null || echo 1)"
+        net_used_mb="$root_used_mb"
+        # Subtract target_xz from net_used_mb when run_dualboot will evacuate it to the SD tail before shrinking p2
+        local min_kali_mb=$(( (IMG_P2_SECTORS / 2048) + 64 ))
+        if (( xz_nlink == 1 && (disk_bytes / 1048576) - 513 - (root_used_mb - xz_mb + 1200) >= min_kali_mb + xz_mb + 64 )); then
+            if (( net_used_mb > xz_mb + 512 )); then
+                net_used_mb=$(( net_used_mb - xz_mb ))
+            fi
+        fi
+        local min_stock_mb=$(( net_used_mb + 1200 ))
         if (( stock_mb < min_stock_mb )); then
             stock_mb="$min_stock_mb"
         fi
         local avail_p3_mb=$(( (disk_bytes / 1048576) - 513 - stock_mb ))
-        local min_kali_mb=$(( (IMG_P2_SECTORS / 2048) + 64 ))
         if (( avail_p3_mb < min_kali_mb )); then
             emit_err "Not enough space for Dual-Boot (Kali needs >=${min_kali_mb} MiB; free after Stock=${avail_p3_mb} MiB)"
+        fi
+
+        local reloc_mb est_high_min
+        reloc_mb="$(estimate_dualboot_reloc_mb "$stock_mb" "$pre_disk_mb" "$net_used_mb")"
+        emit_log "Dual-Boot plan: Stock=${stock_mb}M, Kali=${avail_p3_mb}M, reloc~${reloc_mb}M"
+        est_high_min=$(( 9 + (pre_disk_mb / 200000) + (reloc_mb / 120) + (used_inodes / 200000) ))
+        if (( reloc_mb > 16384 || est_high_min > 30 )); then
+            check_battery_safe 60 1 "heavy Dual-Boot SD shrink (~${est_high_min}m, $((reloc_mb / 1024)) GiB move)"
+        elif (( reloc_mb >= 6144 || est_high_min > 15 || pre_disk_mb >= 120000 )); then
+            check_battery_safe 60 0 "large-SD Dual-Boot shrink"
         fi
     fi
 
@@ -625,6 +912,7 @@ PY
     fi
     cleanup_helper_tmp
     mv -f "$BOOT_DIR/initramfs-kali-installer.tmp" "$BOOT_DIR/initramfs-kali-installer"
+    emit_log "Built RAMdisk initramfs (kernel ${kver}, ${mk_sec}s)"
     cleanup_hooks
     trap - EXIT
 
@@ -664,7 +952,7 @@ EOF
     mv -f "$BOOT_DIR/cmdline.txt.tmp" "$BOOT_DIR/cmdline.txt"
     sync
 
-    printf 'DONE\t100\tInstaller staged! Rebooting into RAMdisk...\n'
+    printf 'DONE\t100\tStaged! Rebooting to RAMdisk...\n'
     if (( no_reboot == 0 )); then
         nohup sh -c 'sleep 1; systemctl reboot 2>/dev/null || reboot' </dev/null >/dev/null 2>&1 &
     fi
@@ -685,11 +973,15 @@ cmd_boot_kali() {
 
 cmd_remove_dualboot() {
     require_root
-    local disk
+    local disk before_free_mb=0 after_free_mb=0
     disk="$(detect_root_disk)"
+    before_free_mb="$(df -BM / 2>/dev/null | awk 'NR==2 {gsub("M","",$4); print $4+0}' || echo 0)"
+    emit_log "Removing Kali p3 on ${disk} (Stock p2 free before: ${before_free_mb} MiB)"
     emit_prog 25 "Removing Kali partition (p3)" "Restoring Stock boot & expanding p2..."
     "$ENGINE_SH" remove-dualboot --disk "$disk" --boot-dir "$BOOT_DIR"
-    printf 'DONE\t100\tRemoved Kali Dual-Boot & reclaimed full SD card!\n'
+    after_free_mb="$(df -BM / 2>/dev/null | awk 'NR==2 {gsub("M","",$4); print $4+0}' || echo 0)"
+    emit_log "Stock p2 expanded online (free: ${before_free_mb}M -> ${after_free_mb}M, no reboot)"
+    printf 'DONE\t100\tKali Dual-Boot removed!\n'
 }
 
 cmd_cancel_stage() {

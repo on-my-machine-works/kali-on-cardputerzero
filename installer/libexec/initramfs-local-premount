@@ -111,11 +111,11 @@ DETAIL=Target disk: ${INSTALL_DISK:-/dev/mmcblk0}
 SUBDETAIL=Release: ${INSTALL_TAG:-latest}
 EOF
 
-/usr/lib/kali-cyberdeck-installer/kali-cz-initrd-ui --render-loop "$STATUS_FILE" &
-UI_PID=$!
-
 ENGINE_LOG="/run/kali-engine.log"
 : > "$ENGINE_LOG"
+
+/usr/lib/kali-cyberdeck-installer/kali-cz-initrd-ui --render-loop "$STATUS_FILE" "$ENGINE_LOG" &
+UI_PID=$!
 
 set +e
 if [ "${INSTALL_MODE:-}" = "dualboot" ]; then
@@ -127,7 +127,7 @@ if [ "${INSTALL_MODE:-}" = "dualboot" ]; then
         --tag "${INSTALL_TAG:-}" \
         --status "$STATUS_FILE" \
         --stream-bin /usr/lib/kali-cyberdeck-installer/kali-cz-initrd-ui \
-        2>"$ENGINE_LOG"
+        2>>"$ENGINE_LOG"
     RC=$?
 elif [ "${INSTALL_MODE:-}" = "replace" ]; then
     /usr/lib/kali-cyberdeck-installer/kali-cz-engine.sh replace \
@@ -136,7 +136,7 @@ elif [ "${INSTALL_MODE:-}" = "replace" ]; then
         --sha256 "${INSTALL_SHA256}" \
         --status "$STATUS_FILE" \
         --stream-bin /usr/lib/kali-cyberdeck-installer/kali-cz-initrd-ui \
-        2>"$ENGINE_LOG"
+        2>>"$ENGINE_LOG"
     RC=$?
 else
     RC=1
@@ -144,10 +144,10 @@ fi
 set -e
 
 if [ "$RC" -ne 0 ]; then
-    ERR_L1="$(grep -v '^\[.*%\]' "$ENGINE_LOG" 2>/dev/null | tail -n 2 | head -n 1)"
-    ERR_L2="$(grep -v '^\[.*%\]' "$ENGINE_LOG" 2>/dev/null | tail -n 1)"
+    ERR_L1="$(grep -v -E '^\[(INFO|.*%)\]' "$ENGINE_LOG" 2>/dev/null | tail -n 2 | head -n 1)"
+    ERR_L2="$(grep -v -E '^\[(INFO|.*%)\]' "$ENGINE_LOG" 2>/dev/null | tail -n 1)"
     [ -n "$ERR_L1" ] || ERR_L1="Engine exited with rc=${RC} (Stock OS safe)"
-    [ "$ERR_L2" != "$ERR_L1" ] || ERR_L2="Rebooting back to previous OS in 8s..."
+    [ "$ERR_L2" != "$ERR_L1" ] || ERR_L2="Press [5] LOG for details; auto-rebooting..."
     cat > "${STATUS_FILE}.tmp" <<EOF
 STATE=ERROR
 MODE=${INSTALL_MODE:-INSTALL}
@@ -157,7 +157,11 @@ DETAIL=${ERR_L1}
 SUBDETAIL=${ERR_L2}
 EOF
     mv -f "${STATUS_FILE}.tmp" "$STATUS_FILE"
-    sleep 8
+    w=0
+    while [ "$w" -lt 90 ] && kill -0 "$UI_PID" 2>/dev/null; do
+        sleep 1
+        w=$((w + 1))
+    done
 else
     sleep 1
 fi
