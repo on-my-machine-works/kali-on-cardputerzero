@@ -53,6 +53,11 @@ fn main() -> ExitCode {
     if args.first().map(String::as_str) == Some("sim-sel") {
         return sim_sel(args.get(1).map(String::as_str));
     }
+    if has("--warm-bundles") {
+        let list = flipper_ui::bundle::discover_all(&flipper_ui::bundle::roots());
+        eprintln!("apps           warmed {} bundle cache entries", list.len());
+        return ExitCode::SUCCESS;
+    }
 
     if let Some(raw_theme) = value("--theme") {
         if let Some(choice) = flipper_ui::theme_choice::ThemeChoice::parse(&raw_theme) {
@@ -4630,6 +4635,65 @@ fn png(
 #[cfg(all(feature = "device", feature = "slint"))]
 type DialogShown = (Vec<String>, &'static str, &'static str);
 
+/// Background first-boot bundle scanner so Frame 1 never blocks the panel UI loop
+/// while SquashFS `.fap.AppImage` manifests/icons populate `~/.cache/flipctl/bundles`.
+#[cfg(all(feature = "device", feature = "slint"))]
+struct BootAppsScan {
+    ready: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    handle: Option<std::thread::JoinHandle<Vec<flipper_ui::app::AppEntry>>>,
+}
+
+#[cfg(all(feature = "device", feature = "slint"))]
+impl BootAppsScan {
+    fn none() -> Self {
+        Self {
+            ready: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            handle: None,
+        }
+    }
+
+    fn in_flight(&self) -> bool {
+        self.handle.is_some()
+    }
+
+    fn spawn(&mut self) {
+        self.ready.store(false, std::sync::atomic::Ordering::Release);
+        let ready = std::sync::Arc::clone(&self.ready);
+        if let Ok(h) = std::thread::Builder::new().name("boot-apps".into()).spawn(move || {
+            let list = flipper_ui::bundle::discover_all(&flipper_ui::bundle::roots());
+            ready.store(true, std::sync::atomic::Ordering::Release);
+            list
+        }) {
+            self.handle = Some(h);
+        }
+    }
+
+    fn poll(&mut self) -> Option<Vec<flipper_ui::app::AppEntry>> {
+        if self.ready.load(std::sync::atomic::Ordering::Acquire) {
+            self.ready.store(false, std::sync::atomic::Ordering::Release);
+            if let Some(h) = self.handle.take() {
+                return h.join().ok();
+            }
+        }
+        None
+    }
+
+    fn discover_now(&mut self) -> Vec<flipper_ui::app::AppEntry> {
+        self.ready.store(false, std::sync::atomic::Ordering::Release);
+        if let Some(h) = self.handle.take() {
+            if let Ok(list) = h.join() {
+                eprintln!(
+                    "apps           {} found: {:?}",
+                    list.len(),
+                    list.iter().map(|a| &a.name).collect::<Vec<_>>()
+                );
+                return list;
+            }
+        }
+        flipper_ui::bundle::discover_all(&flipper_ui::bundle::roots())
+    }
+}
+
 #[cfg(all(feature = "device", feature = "slint"))]
 fn panel(args: PanelArgs) -> std::io::Result<()> {
     #[cfg_attr(not(feature = "remote"), allow(unused_variables))]
@@ -4795,6 +4859,7 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
         list
     };
     let mut boot_apps_pending = defer_boot_apps;
+    let mut boot_apps = BootAppsScan::none();
     let mut app_selected = 0i32;
     // The folder the app list is showing, empty at the top. Apps live in folders
     // under apps/ and the list browses them, so this is where Back goes to.
@@ -6348,6 +6413,7 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
                 continue;
             }
             // A file copied a second ago is listed too.
+            let _ = boot_apps.discover_now();
             apps = flipper_ui::bundle::discover_all(&flipper_ui::bundle::roots());
             apps_dirty = true;
             let canon = std::fs::canonicalize(&path).ok();
@@ -7258,6 +7324,17 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
             other => deps = other,
         }
 
+        if let Some(list) = boot_apps.poll() {
+            eprintln!(
+                "apps           {} found: {:?}",
+                list.len(),
+                list.iter().map(|a| &a.name).collect::<Vec<_>>()
+            );
+            apps = list;
+            apps_dirty = true;
+            mgr_dirty = true;
+        }
+
         // The browser page can install and remove too, and it is a different thread
         // with no idea what is on the panel. It is told what is running, so it
         // refuses to delete one of those, and it says when it has changed the
@@ -7269,6 +7346,7 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
             #[cfg(not(feature = "wayland"))]
             view.set_running(Vec::new());
             if view.take_apps_changed() {
+                let _ = boot_apps.discover_now();
                 apps = flipper_ui::bundle::discover_all(&flipper_ui::bundle::roots());
                 apps_dirty = true;
                 if let Shop::Open(offers) = &shop {
@@ -7287,6 +7365,11 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
         {
             let from_page = web.as_ref().and_then(|view| view.take_launch());
             if let Some(key) = from_page {
+                if boot_apps.in_flight() {
+                    apps = boot_apps.discover_now();
+                    apps_dirty = true;
+                    mgr_dirty = true;
+                }
                 match apps.iter().position(|a| a.key == key) {
                     Some(at) => {
                         eprintln!("apps           starting {key} from the page");
@@ -7389,6 +7472,7 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
                     // Whatever happened, something may now be on disk that was not
                     // before: a queue can fail on its second file with its first one
                     // installed, so the lists are rebuilt either way.
+                    let _ = boot_apps.discover_now();
                     apps = flipper_ui::bundle::discover_all(&flipper_ui::bundle::roots());
                     apps_dirty = true;
                     if let Shop::Open(offers) = &shop {
@@ -7540,6 +7624,7 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
                     Ok(()) => {
                         eprintln!("apps           {name} uninstalled");
                         recents.close(&name);
+                        let _ = boot_apps.discover_now();
                         apps = flipper_ui::bundle::discover_all(&flipper_ui::bundle::roots());
                         apps_dirty = true;
                         if let Shop::Open(offers) = &shop {
@@ -10573,6 +10658,7 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
                         dialog =
                             Some(Dialog { lines, left: "Back", right: "", act: DialogAct::None });
                     }
+                    let _ = boot_apps.discover_now();
                     apps = flipper_ui::bundle::discover_all(&flipper_ui::bundle::roots());
                     apps_dirty = true;
                     mgr_selected = mgr_selected.min((apps.len() as i32 - 1).max(0));
@@ -10677,7 +10763,7 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
                             window.request_redraw();
                         }
                         Some(Act::SysMon) => {
-                            apps = flipper_ui::bundle::discover_all(&flipper_ui::bundle::roots());
+                            apps = boot_apps.discover_now();
                             apps_dirty = true;
                             if let Some(at) = demo::find_host_app(&apps, "sysmon") {
                                 let _ = begin_app!(at as i32);
@@ -10728,7 +10814,7 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
                         }
                         demo::Act::Manager => {
                             recents.open(MANAGER_TITLE, flipper_ui::switcher::Kind::Screen);
-                            apps = flipper_ui::bundle::discover_all(&flipper_ui::bundle::roots());
+                            apps = boot_apps.discover_now();
                             apps_dirty = true;
                             mgr_install = false;
                             mgr_selected = 0;
@@ -10751,7 +10837,7 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
                             // Read the folder again: a bundle copied onto the
                             // device between two visits belongs in this list.
                             let scan = Instant::now();
-                            apps = flipper_ui::bundle::discover_all(&flipper_ui::bundle::roots());
+                            apps = boot_apps.discover_now();
                             apps_dirty = true;
                             eprintln!(
                                 "apps           {} found in {:.1}ms",
@@ -10906,7 +10992,7 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
                             if power.is_none() { power = Some(flipper_ui::system::power(true)); }
                         }
                         demo::Act::HostApp(bundle_key) => {
-                            apps = flipper_ui::bundle::discover_all(&flipper_ui::bundle::roots());
+                            apps = boot_apps.discover_now();
                             apps_dirty = true;
                             if let Some(at) = demo::find_host_app(&apps, bundle_key) {
                                 press.cancel();
@@ -11503,7 +11589,7 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
             // over.
             #[cfg(feature = "wayland")]
             if net_now.portal && !was {
-                apps = flipper_ui::bundle::discover_all(&flipper_ui::bundle::roots());
+                apps = boot_apps.discover_now();
                 apps_dirty = true;
                 let browser = apps
                     .iter()
@@ -12081,14 +12167,7 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
                 flipper_ui::logline!("flipctl        first frame on the panel");
                 if boot_apps_pending {
                     boot_apps_pending = false;
-                    apps = flipper_ui::bundle::discover_all(&flipper_ui::bundle::roots());
-                    eprintln!(
-                        "apps           {} found: {:?}",
-                        apps.len(),
-                        apps.iter().map(|a| &a.name).collect::<Vec<_>>()
-                    );
-                    apps_dirty = true;
-                    mgr_dirty = true;
+                    boot_apps.spawn();
                 }
             }
             if let Some(t) = key_at.take() {

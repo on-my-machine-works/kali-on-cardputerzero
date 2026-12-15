@@ -395,7 +395,7 @@ stage_image() {
     cat > "$MNT_ROOT/etc/fstab" <<EOF
 proc            /proc           proc    defaults          0       0
 PARTUUID=${boot_puuid}  /boot/firmware  vfat    defaults          0       2
-PARTUUID=${root_puuid}  /               ext4    defaults,noatime  0       1
+PARTUUID=${root_puuid}  /               ext4    defaults,noatime,noinit_itable  0       1
 EOF
 
     if [[ ! -L "$MNT_ROOT/boot/overlays" ]]; then
@@ -1901,6 +1901,13 @@ CHROOT
 # ─── Stage 13: Finalize Image & Compress (.img.xz + .sha256) ─────────────────
 stage_finalize() {
     log "Finalizing rootfs for clean first-boot distribution"
+    # Refresh ld.so.cache & pre-warm Kali user's SquashFS bundle cache before unmounting chroot
+    run_chroot <<'CHROOT'
+ldconfig -X
+if [ -x /usr/bin/czctl ] && id -u kali >/dev/null 2>&1; then
+    su -s /bin/sh kali -c 'HOME=/home/kali /usr/bin/czctl --warm-bundles' >/dev/null 2>&1 || true
+fi
+CHROOT
     chroot_down
 
     # Point APT back to canonical HTTPS GeoIP load-balanced http.kali.org mirror
@@ -1918,6 +1925,28 @@ EOF
     rm -f "$MNT_ROOT/etc/resolv.conf"
     echo "nameserver 1.1.1.1" > "$MNT_ROOT/etc/resolv.conf"
     echo "uninitialized" > "$MNT_ROOT/etc/machine-id"
+
+    # Pre-stamp /etc/.updated & /var/.updated to /usr's exact TIMESTAMP_NSEC so
+    # first boot skips 24s of redundant ConditionNeedsUpdate rebuilds (ldconfig/sysusers/catalog)
+    python3 - "$MNT_ROOT" <<'PY'
+import os, sys
+kr = sys.argv[1]
+usr = os.path.join(kr, "usr")
+if os.path.isdir(usr):
+    st = os.stat(usr)
+    body = (
+        "# Pre-stamped by build.sh stage_finalize after ldconfig sync.\n"
+        f"TIMESTAMP_NSEC={st.st_mtime_ns}\n"
+    ).encode()
+    for sub in ("etc", "var"):
+        d = os.path.join(kr, sub)
+        if os.path.isdir(d):
+            p = os.path.join(d, ".updated")
+            with open(p, "wb") as f:
+                f.write(body)
+            os.chmod(p, 0o644)
+            os.utime(p, ns=(st.st_atime_ns, st.st_mtime_ns))
+PY
 
     # Zero free blocks inside FAT32 boot filesystem for optimal xz compression
     dd if=/dev/zero of="$MNT_BOOT/.zero" bs=1M 2>/dev/null || true

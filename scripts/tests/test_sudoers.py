@@ -1,5 +1,6 @@
 """Check the CZ grant in isolation. Never execute an allowed command."""
 import json
+import os
 from pathlib import Path
 import re
 import shutil
@@ -136,6 +137,34 @@ class Updates(unittest.TestCase):
             self.assertEqual(rule.stat().st_mode & 0o777, 0o440)
             migrate()
             self.assertEqual(rule.read_text(), BOOT_RULE)
+
+    def test_migrate_ext4_noinit_itable_preserves_custom_and_existing_mounts(self):
+        hook = ROOT / "scripts/migrate-ext4-noinit-itable.sh"
+        with tempfile.TemporaryDirectory() as directory:
+            fstab = Path(directory) / "fstab"
+            orig = (
+                "# CardputerZero fstab\n"
+                "proc            /proc           proc    defaults          0       0\n"
+                "PARTUUID=abcd-01  /boot/firmware  vfat    defaults          0       2\n"
+                "PARTUUID=abcd-03  /               ext4    defaults,noatime  0       1\n"
+            )
+            fstab.write_text(orig)
+            env = {**os.environ, "CZ_FSTAB_PATH": str(fstab)}
+            subprocess.run(["bash", str(hook)], env=env, check=True)
+            updated = fstab.read_text()
+            self.assertIn("defaults,noatime,noinit_itable", updated)
+            self.assertIn("/boot/firmware  vfat    defaults", updated)
+            self.assertEqual(fstab.stat().st_mode & 0o777, 0o644)
+
+            # Idempotent second run does not duplicate noinit_itable
+            subprocess.run(["bash", str(hook)], env=env, check=True)
+            self.assertEqual(fstab.read_text(), updated)
+
+            # Respects explicit user init_itable=N tuning
+            custom = orig.replace("defaults,noatime", "defaults,noatime,init_itable=100")
+            fstab.write_text(custom)
+            subprocess.run(["bash", str(hook)], env=env, check=True)
+            self.assertEqual(fstab.read_text(), custom)
 
     def test_panel_requires_signed_ota(self):
         # Exercise the real flag parser with a development default, stopping
