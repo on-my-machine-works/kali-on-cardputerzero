@@ -36,13 +36,13 @@ When extraction finishes, the virtual `STM32WB55` boots straight into Unleashed.
 
 ## Controls and Theme Sync
 
-By default, the `128x64` Flipper LCD palette tracks your active `czctl` UI theme (`Kali Dark`, `OG Flipper`, or `Flipper Mono`). When you press `Tab` to switch apps, `czctl` freezes the emulator process group at `0%` CPU until you focus it again. Physical keys `4` through `8` map to the five bottom softkeys:
+By default, the `128x64` Flipper LCD palette tracks your active `czctl` UI theme (`Kali Dark`, `OG Flipper`, `Flipper Mono`, or `Catppuccin Mocha`). When you press `Tab` to switch apps, `czctl` freezes the emulator process group at `0%` CPU until you focus it again. Physical keys `4` through `8` map to the five bottom softkeys:
 
 1. Press the arrow keys (or `W`, `A`, `S`, `D`) to move across Flipper menus.
 2. Press `Enter` or `Space` to send `OK` to the Flipper.
 3. Press `Esc` or `Backspace` to send `Back` to the Flipper.
 4. Press key `4` (`Exit`) to stop the virtual machine and return to `czctl`.
-5. Press key `5` (`LCD:Kali`, `LCD:Mono`, or `LCD:OG`) to cycle the LCD palette.
+5. Press key `5` (`LCD:Kali`, `LCD:Mono`, `LCD:Mocha`, or `LCD:OG`) to cycle the LCD palette.
 6. Press key `6` (`Pause` or `Resume`) to freeze or resume the guest CPU at `0%`.
 7. Press key `7` (`Mute` or `Unmute`) to mute or unmute the `ES8389` piezo speaker output.
 8. Press key `8` (`Info`) to open hardware bridge status and firmware management controls.

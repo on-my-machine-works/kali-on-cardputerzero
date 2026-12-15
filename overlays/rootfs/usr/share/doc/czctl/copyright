@@ -14,7 +14,7 @@ Source repository: https://github.com/on-my-machine-works/kali-on-cardputerzero
   - Flipper One flipctl-slint UI & app icons (https://github.com/flipperdevices/flipctl-slint): MIT License (Copyright Flipper Devices Inc.)
   - Flipper One MCU icons auto_off.png and power_button.png (https://github.com/flipperdevices/flipperone-mcu-firmware): CC-BY-SA-4.0 (Copyright 2024-2026 Flipper FZCO; see /usr/share/doc/czctl/LICENSE-CC-BY-SA-4.0.txt)
   - Flipper Zero icons key.png, ssh_key.png, undo.png, and update.png (https://github.com/flipperdevices/flipperzero-firmware): GPL-3.0-only (Copyright Flipper Devices Inc.; see /usr/share/common-licenses/GPL-3)
-- Catppuccin Mocha theme colours (UI and cz-term palettes): MIT License (Copyright 2021 Catppuccin; https://github.com/catppuccin/catppuccin)
+- Catppuccin Mocha theme colours (UI, cz-term and Flipper Zero Unleashed LCD palettes): MIT License (Copyright 2021 Catppuccin; https://github.com/catppuccin/catppuccin)
 - Kali Dragon boot splash emblem (/usr/share/czctl/assets/emblem-kali.png): GPL-3.0+ (Copyright 2015-2019 Offensive Security, from kali-themes; see /usr/share/common-licenses/GPL-3 and https://www.kali.org/trademark-policy/)
 
 Trademark Notice:
