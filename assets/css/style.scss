@@ -3,28 +3,73 @@
 
 @import "jekyll-theme-primer";
 
+:root {
+  --accent: #047857;
+}
+
+a {
+  color: var(--accent);
+
+  &:hover {
+    text-decoration: underline;
+  }
+}
+
+.markdown-body {
+  --frame-color: #dfe2e5;
+
+  img {
+    background-color: transparent;
+  }
+
+  img:not(.emoji):not([src*="shields.io/"]):not([src*="/badge.svg"]) {
+    box-sizing: border-box;
+    border: 1px solid var(--frame-color);
+  }
+
+  blockquote {
+    padding: 0.75em 1em;
+    background-color: #f6f8fa;
+    border-left-color: var(--accent);
+  }
+
+  .markdown-alert {
+    color: #24292e;
+    border-left-color: var(--alert-color);
+  }
+
+  .markdown-alert-title {
+    margin-bottom: 0.5em;
+    color: var(--alert-color);
+    font-weight: 600;
+  }
+
+  .markdown-alert-note { --alert-color: #0366d6; }
+  .markdown-alert-tip { --alert-color: #116329; }
+  .markdown-alert-important { --alert-color: #6639ba; }
+  .markdown-alert-warning { --alert-color: #805400; }
+  .markdown-alert-caution { --alert-color: #b31d28; }
+}
+
 @media (prefers-color-scheme: dark) {
   $canvas: #0c0c0e;
   $surface: #141418;
   $border: #27272a;
   $text: #e4e4e7;
   $muted: #a1a1aa;
-  $link: #34d399;
+
+  :root {
+    --accent: #34d399;
+  }
 
   html, body {
     background-color: $canvas;
     color: $text;
   }
 
-  a {
-    color: $link;
-
-    &:hover {
-      text-decoration: underline;
-    }
-  }
-
   .markdown-body {
+    --frame-color: #{$border};
+
     h1, h2, h3, h4, h5, h6, strong, b {
       color: #fafafa;
       border-color: $border;
@@ -57,27 +102,17 @@
       td { background-color: transparent; }
     }
 
-    img {
-      background-color: transparent;
-    }
-
-    img:not(.emoji):not([src*="shields.io/"]):not([src*="/badge.svg"]) {
-      box-sizing: border-box;
-      border: 1px solid $border;
-    }
-
-    blockquote, .markdown-alert {
-      padding: 0.75em 1em;
+    blockquote {
       color: $muted;
       background-color: $surface;
-      border-left: 0.25em solid $link;
     }
 
     .markdown-alert { color: $text; }
-    .markdown-alert-note { border-left-color: #58a6ff; }
-    .markdown-alert-important { border-left-color: #d2a8ff; }
-    .markdown-alert-warning { border-left-color: #e3b341; }
-    .markdown-alert-caution { border-left-color: #ff7b72; }
+    .markdown-alert-note { --alert-color: #58a6ff; }
+    .markdown-alert-tip { --alert-color: #7ee787; }
+    .markdown-alert-important { --alert-color: #d2a8ff; }
+    .markdown-alert-warning { --alert-color: #e3b341; }
+    .markdown-alert-caution { --alert-color: #ff7b72; }
 
     code, tt {
       background-color: rgba(255, 255, 255, 0.08);
@@ -97,7 +132,6 @@
       background-color: transparent;
     }
 
-    // Rouge tokens, including shell prompts and diff backgrounds.
     .highlight {
       span {
         color: inherit;

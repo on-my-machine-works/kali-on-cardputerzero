@@ -1,0 +1,12 @@
+{% comment %}Kramdown leaves GitHub alert markers in plain blockquotes.{% endcomment %}
+{% assign rendered = content %}
+{% assign alert_types = "NOTE,TIP,IMPORTANT,WARNING,CAUTION" | split: "," %}
+{% for type in alert_types %}
+  {% capture marker %}<blockquote>
+  <p>[!{{ type }}]{% endcapture %}
+  {% capture opening %}<blockquote class="markdown-alert markdown-alert-{{ type | downcase }}">
+  <p class="markdown-alert-title">{{ type | capitalize }}</p>
+  <p>{% endcapture %}
+  {% assign rendered = rendered | replace: marker, opening %}
+{% endfor %}
+{{ rendered }}
