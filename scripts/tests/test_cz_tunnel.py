@@ -16,6 +16,7 @@ Covers:
 
 from __future__ import annotations
 
+import errno
 import http.server
 import importlib.machinery
 import importlib.util
@@ -3585,6 +3586,161 @@ _cz_tunnel_precmd
         self.assertTrue(example_flags)
         self.assertEqual(example_flags - cli_help_flags, set(), f"Doc flags missing from CLI --help: {example_flags - cli_help_flags}")
         self.assertEqual(example_flags - table_flags, set(), f"Doc example flags missing from reference table: {example_flags - table_flags}")
+
+    def test_portal_grace_enospc_transactional_never_fails_open(self) -> None:
+        net_state_file = self.base / "fake_net_portal_enospc.json"
+        net_state_file.write_text(
+            json.dumps(
+                {
+                    "ifaces": {
+                        "lo": {"addrs": ["127.0.0.1/8"], "up": True},
+                        "wlan0": {"addrs": ["192.168.1.50/24"], "up": True},
+                        "usb0": {"addrs": ["10.55.0.1/24"], "up": True},
+                    },
+                    "rules": {"-4": [], "-6": []},
+                    "routes": {"-4": {"main": {}}, "-6": {"main": {}}},
+                    "nft_table": None,
+                    "ip_forward": "0",
+                }
+            ),
+            encoding="utf-8",
+        )
+        fake_resolv = self.base / "etc-resolv-enospc.conf"
+        fake_resolv.write_text("nameserver 192.168.1.1\n", encoding="utf-8")
+        base_env = {
+            "CZ_TUNNEL_FAKE_NET_STATE": str(net_state_file),
+            "CZ_TUNNEL_RESOLV_CONF": str(fake_resolv),
+            "CZ_TUNNEL_FAKE_SPAWN_WATCHER": "1",
+            "CZ_TUNNEL_PORTAL_POLL_INTERVAL": "0.2",
+            "CZ_TUNNEL_PORTAL_MIN_WAIT": "999",
+        }
+
+        self.run_cli(
+            "import",
+            "--from",
+            "stdin",
+            "--name",
+            "enospc-wg",
+            "--storage",
+            "persistent",
+            stdin_text=self._sample_wg_conf(),
+            extra_env=base_env,
+        )
+        self.assertEqual(
+            self.run_cli("up", "--scene", "shield", "--profile", "enospc-wg", extra_env=base_env).returncode,
+            0,
+        )
+
+        def assert_strict_up_intact(context: str) -> None:
+            st = json.loads((self.run_dir / "state.json").read_text(encoding="utf-8"))
+            self.assertTrue(st["active"], f"{context}: state unexpectedly inactive: {st}")
+            self.assertEqual(st["status"], "up", f"{context}: status not 'up': {st}")
+            self.assertEqual(st["badge"], "WG", f"{context}: badge not 'WG': {st}")
+            self.assertIsNone(st["portal_grace_until"], f"{context}: grace deadline leaked: {st}")
+            self.assertEqual(st["switches"]["dns"], "tunnel-strict", f"{context}: dns mode not strict: {st}")
+
+            nft_txt = (self.run_dir / "nftables.conf").read_text(encoding="utf-8")
+            out_rules = CZ_MOD.extract_nft_chain_rules(nft_txt, "output_guard")
+            self.assertTrue(any('oifname { "lo", "usb0" } accept' in r for r in out_rules), f"{context}: {out_rules}")
+            self.assertTrue(any("ip daddr 10.55.0.0/24 accept" in r for r in out_rules), f"{context}: {out_rules}")
+            self.assertTrue(any("dport { 53, 853 } drop" in r for r in out_rules), f"{context}: {out_rules}")
+            self.assertTrue(
+                any('oifname { "wlan*", "wlx*", "lan*", "eth*", "en*", "ppp*", "wwan*" } drop' in r for r in out_rules),
+                f"{context}: {out_rules}",
+            )
+
+            fn_st = json.loads(net_state_file.read_text(encoding="utf-8"))
+            prios_v4 = [int(r["priority"]) for r in fn_st["rules"]["-4"]]
+            self.assertIn(155, prios_v4, f"{context}: tunnel default rule prio 155 missing: {prios_v4}")
+            self.assertIn("nameserver 1.1.1.1", fake_resolv.read_text(encoding="utf-8"), context)
+            self.assertFalse(
+                (self.run_dir / ".fake-portal-watcher.pid").exists(),
+                f"{context}: portal watcher PID left behind",
+            )
+
+        assert_strict_up_intact("baseline")
+
+        # Boundaries A/B/C: Simulate /run ENOSPC at every atomic_write step during `cz-tunnel portal-grace`:
+        #   budget=0 -> fails at initial deadline write_state (before watcher or any dataplane relaxation)
+        #   budget=1 -> fails while spawning watcher PID file
+        #   budget=2 -> fails while staging portal-grace nftables.conf
+        #   budget=3 -> fails at final post-relaxation write_state AFTER routing, DNS, and nftables relaxed!
+        for budget in ("0", "1", "2", "3"):
+            r_fail = self.run_cli(
+                "portal-grace",
+                "--seconds",
+                "120",
+                extra_env={**base_env, "CZ_TUNNEL_FAKE_ENOSPC_AFTER": budget},
+            )
+            self.assertNotEqual(r_fail.returncode, 0, f"budget={budget} unexpectedly succeeded")
+            self.assertIn("cz-tunnel:", r_fail.stderr)
+            self.assertNotIn("Traceback", r_fail.stderr)
+            assert_strict_up_intact(f"budget={budget}")
+
+        # Boundary D: Post-relaxation ENOSPC + foreign rule conflict blocking prio 155 restoration
+        # MUST fail closed into verified KILL (never fail open!), even while /run remains full!
+        r_double_fault = self.run_cli(
+            "portal-grace",
+            "--seconds",
+            "120",
+            extra_env={
+                **base_env,
+                "CZ_TUNNEL_FAKE_ENOSPC_AFTER": "3",
+                "CZ_TUNNEL_FOREIGN_RULE_PRIOS": "155",
+            },
+        )
+        self.assertNotEqual(r_double_fault.returncode, 0)
+        st_kill = json.loads((self.run_dir / "state.json").read_text(encoding="utf-8"))
+        self.assertFalse(st_kill["active"])
+        self.assertEqual(st_kill["status"], "killswitch-hold")
+        self.assertEqual(st_kill["badge"], "KILL")
+        self.assertIsNone(st_kill["portal_grace_until"])
+        nft_kill = (self.run_dir / "nftables.conf").read_text(encoding="utf-8")
+        out_kill = CZ_MOD.extract_nft_chain_rules(nft_kill, "output_guard")
+        self.assertTrue(any('oifname { "lo", "usb0" } accept' in r for r in out_kill))
+        self.assertTrue(any("dport { 53, 853 } drop" in r for r in out_kill))
+        self.assertTrue(any('oifname { "wlan*", "wlx*", "lan*", "eth*", "en*", "ppp*", "wwan*" } drop' in r for r in out_kill))
+
+        # Boundary E: If /run fills up AFTER portal-grace was cleanly entered, expiration still re-locks strict tunnel!
+        self.assertEqual(self.run_cli("up", "--scene", "shield", "--profile", "enospc-wg", extra_env=base_env).returncode, 0)
+        self.assertEqual(self.run_cli("portal-grace", "--seconds", "60", extra_env=base_env).returncode, 0)
+        self.assertEqual(self.run_cli("status", "--badge", extra_env=base_env).stdout.strip(), "PORTAL")
+        st_pg = json.loads((self.run_dir / "state.json").read_text(encoding="utf-8"))
+        st_pg["portal_grace_until"] = int(time.time()) - 2
+        (self.run_dir / "state.json").write_text(json.dumps(st_pg), encoding="utf-8")
+
+        r_exp = self.run_cli(
+            "_portal-grace-watch",
+            extra_env={**base_env, "CZ_TUNNEL_FAKE_ENOSPC_AFTER": "0"},
+        )
+        self.assertEqual(r_exp.returncode, 0, r_exp.stderr)
+        w_deadline = time.monotonic() + 1.5
+        while (self.run_dir / ".fake-portal-watcher.pid").exists() and time.monotonic() < w_deadline:
+            time.sleep(0.05)
+        assert_strict_up_intact("expire-under-enospc")
+        self.run_cli("down", extra_env=base_env)
+
+        # Boundary F: Direct stdin `nft -f -` fallback when nftables.conf cannot be created on disk at all
+        env_f = self.env(base_env)
+        with patch_env(env_f):
+            (self.run_dir / "nftables.conf").unlink(missing_ok=True)
+            orig_ew = CZ_MOD.emergency_write
+
+            def fail_nft_conf(path: Path, content: str, mode: int = 0o644) -> None:
+                if path.name == "nftables.conf":
+                    raise OSError(errno.ENOSPC, "No space left on device")
+                return orig_ew(path, content, mode=mode)
+
+            CZ_MOD.emergency_write = fail_nft_conf
+            try:
+                CZ_MOD.apply_nftables(
+                    switches=dict(CZ_MOD.SCENE_PRESETS["shield"]),
+                    status="killswitch-hold",
+                    emergency_stdin=True,
+                )
+                CZ_MOD._verify_killswitch_hold_firewall()
+            finally:
+                CZ_MOD.emergency_write = orig_ew
 
 
 class patch_env:

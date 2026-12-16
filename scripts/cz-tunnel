@@ -13,6 +13,7 @@ from __future__ import annotations
 import argparse
 import base64
 import copy
+import errno
 import fcntl
 import glob
 import http.server
@@ -398,10 +399,57 @@ class StateLock:
                 self._fd = None
 
 
+_FAKE_ENOSPC_WRITE_COUNT = 0
+
+
+def _is_enospc_error(exc: BaseException) -> bool:
+    if not isinstance(exc, OSError):
+        return False
+    codes = {errno.ENOSPC}
+    if hasattr(errno, "EDQUOT"):
+        codes.add(errno.EDQUOT)
+    return exc.errno in codes
+
+
+def _inplace_overwrite_existing(path: Path, content: str, mode: int | None = None) -> None:
+    """Overwrite an existing regular file in place without allocating a temporary inode/page."""
+    raw = content.encode("utf-8")
+    fd = os.open(str(path), os.O_WRONLY | os.O_CLOEXEC)
+    try:
+        view = memoryview(raw)
+        offset = 0
+        while offset < len(raw):
+            written = os.write(fd, view[offset:])
+            if written <= 0:
+                raise OSError(errno.EIO, f"short write on {path}")
+            offset += written
+        os.ftruncate(fd, len(raw))
+        os.fsync(fd)
+        if mode is not None:
+            try:
+                os.fchmod(fd, mode)
+            except OSError:
+                pass
+    finally:
+        os.close(fd)
+
+
 def atomic_write(path: Path, content: str, mode: int = 0o644, group: str | None = None) -> None:
+    global _FAKE_ENOSPC_WRITE_COUNT
     if not path.parent.is_dir():
         parent_mode = 0o700 if (mode & 0o077) == 0 else 0o755
         ensure_dir(path.parent, parent_mode)
+    if is_test_sandbox():
+        raw_budget = os.environ.get("CZ_TUNNEL_FAKE_ENOSPC_AFTER", "").strip()
+        if raw_budget.lstrip("-").isdigit():
+            try:
+                in_run = path.resolve().is_relative_to(run_dir().resolve())
+            except OSError:
+                in_run = str(path).startswith(str(run_dir()))
+            if in_run:
+                if _FAKE_ENOSPC_WRITE_COUNT >= int(raw_budget):
+                    raise OSError(errno.ENOSPC, "No space left on device (simulated /run full)")
+                _FAKE_ENOSPC_WRITE_COUNT += 1
     fd, tmp_name = tempfile.mkstemp(prefix=f".{path.name}.", dir=str(path.parent))
     tmp = Path(tmp_name)
     try:
@@ -422,6 +470,37 @@ def atomic_write(path: Path, content: str, mode: int = 0o644, group: str | None 
     except Exception:
         tmp.unlink(missing_ok=True)
         raise
+
+
+def emergency_write(path: Path, content: str, mode: int = 0o644) -> None:
+    """Persist critical rollback/fail-closed state even when /run has 0 free blocks or inodes."""
+    try:
+        atomic_write(path, content, mode=mode)
+        return
+    except OSError as exc:
+        if not _is_enospc_error(exc):
+            raise
+        if path.is_file() and not os.path.islink(path):
+            _inplace_overwrite_existing(path, content, mode=mode)
+            return
+        ensure_dir(path.parent, 0o700 if (mode & 0o077) == 0 else 0o755)
+        fd = os.open(str(path), os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_CLOEXEC, mode)
+        try:
+            raw = content.encode("utf-8")
+            view = memoryview(raw)
+            offset = 0
+            while offset < len(raw):
+                written = os.write(fd, view[offset:])
+                if written <= 0:
+                    raise OSError(errno.EIO, f"short write on {path}")
+                offset += written
+            os.fsync(fd)
+            try:
+                os.fchmod(fd, mode)
+            except OSError:
+                pass
+        finally:
+            os.close(fd)
 
 
 def notify_czctl() -> None:
@@ -462,6 +541,9 @@ def _fake_net_state_path() -> Path | None:
     return Path(raw) if raw else None
 
 
+_FAKE_NFT_STDIN_CACHE: str | None = None
+
+
 def _default_fake_net_state() -> dict[str, Any]:
     return {
         "ifaces": {},
@@ -491,7 +573,10 @@ def _save_fake_net_state(state: dict[str, Any]) -> None:
     sp = _fake_net_state_path()
     if sp is None:
         return
-    atomic_write(sp, json.dumps(state, indent=2, sort_keys=True) + "\n", mode=0o644)
+    try:
+        emergency_write(sp, json.dumps(state, indent=2, sort_keys=True) + "\n", mode=0o644)
+    except OSError:
+        pass
 
 
 def _extract_route_table_and_tokens(tokens: list[str]) -> tuple[str, list[str]]:
@@ -508,12 +593,24 @@ def _extract_route_table_and_tokens(tokens: list[str]) -> tuple[str, list[str]]:
     return tbl, cleaned
 
 
-def _apply_fake_net_mutation(argv: list[str]) -> None:
-    if _fake_net_state_path() is None or not argv:
+def _apply_fake_net_mutation(argv: list[str], input_text: str | None = None) -> None:
+    global _FAKE_NFT_STDIN_CACHE
+    if not argv:
         return
-    st = _load_fake_net_state()
     exe = os.path.basename(argv[0])
     rest = argv[1:]
+    if exe == "nft" and rest:
+        if rest[0] == "-f" and len(rest) >= 2:
+            if rest[1] == "-" and input_text is not None:
+                _FAKE_NFT_STDIN_CACHE = input_text
+            elif Path(rest[1]).is_file():
+                _FAKE_NFT_STDIN_CACHE = None
+        elif rest[:4] == ["delete", "table", "inet", "cz_tunnel"]:
+            _FAKE_NFT_STDIN_CACHE = None
+
+    if _fake_net_state_path() is None:
+        return
+    st = _load_fake_net_state()
 
     if exe == "ip" and rest:
         fam = "-4"
@@ -578,10 +675,16 @@ def _apply_fake_net_mutation(argv: list[str]) -> None:
         elif len(rest) >= 4 and rest[0] == "route" and rest[1] == "flush" and rest[2] == "table":
             st["routes"].setdefault(fam, {}).pop(rest[3], None)
     elif exe == "nft" and rest:
-        if rest[0] == "-f" and len(rest) >= 2 and Path(rest[1]).is_file():
-            st["nft_table"] = Path(rest[1]).read_text(encoding="utf-8")
+        if rest[0] == "-f" and len(rest) >= 2:
+            if rest[1] == "-" and input_text is not None:
+                st["nft_table"] = input_text
+                st["nft_stdin_only"] = True
+            elif Path(rest[1]).is_file():
+                st["nft_table"] = Path(rest[1]).read_text(encoding="utf-8")
+                st.pop("nft_stdin_only", None)
         elif rest[:4] == ["delete", "table", "inet", "cz_tunnel"]:
             st["nft_table"] = None
+            st.pop("nft_stdin_only", None)
     elif exe == "sysctl" and rest:
         for arg in rest:
             if arg.startswith("net.ipv4.ip_forward="):
@@ -598,7 +701,10 @@ def net_exec(
 ) -> subprocess.CompletedProcess[str]:
     """Execute ip/nft/wg/sysctl/nmcli or record to .net_ops.jsonl in sandbox mode."""
     if is_fake_net():
-        ensure_dir(run_dir(), 0o755)
+        try:
+            ensure_dir(run_dir(), 0o755)
+        except OSError:
+            pass
         fail_raw = os.environ.get("CZ_TUNNEL_FAKE_NET_FAIL_MATCH", "").strip()
         fail_patterns = [p.strip() for p in fail_raw.split("||") if p.strip()] if fail_raw else []
         cmd_str = " ".join(argv)
@@ -606,7 +712,10 @@ def net_exec(
         once_marker = run_dir() / ".fake_net_failed_once"
         if any(pat in cmd_str for pat in fail_patterns) and (not once_flag or not once_marker.exists()):
             if once_flag:
-                once_marker.write_text("1\n", encoding="utf-8")
+                try:
+                    once_marker.write_text("1\n", encoding="utf-8")
+                except OSError:
+                    pass
             if check:
                 raise TunnelError(f"Command failed ({cmd_str}): simulated failure", exit_code=2)
             return subprocess.CompletedProcess(args=argv, returncode=1, stdout="", stderr="simulated failure")
@@ -629,9 +738,12 @@ def net_exec(
                             # Real `wg setconf` resolves non-numeric Endpoint hostnames via libc DNS
                             resolve_host_ip(ep_u.hostname, None)
         rec = {"argv": argv, "ts": time.time()}
-        with net_ops_log_path().open("a", encoding="utf-8") as f:
-            f.write(json.dumps(rec) + "\n")
-        _apply_fake_net_mutation(argv)
+        try:
+            with net_ops_log_path().open("a", encoding="utf-8") as f:
+                f.write(json.dumps(rec) + "\n")
+        except OSError:
+            pass
+        _apply_fake_net_mutation(argv, input_text=input_text)
         return subprocess.CompletedProcess(args=argv, returncode=0, stdout="", stderr="")
 
     res = subprocess.run(
@@ -972,14 +1084,18 @@ def read_state() -> dict[str, Any]:
     return default_off_state()
 
 
-def write_state(state: dict[str, Any]) -> dict[str, Any]:
+def write_state(state: dict[str, Any], *, emergency_inplace_ok: bool = False) -> dict[str, Any]:
     now = int(time.time())
     payload = default_off_state()
     payload.update(state)
     payload["schema"] = SCHEMA_VERSION
     payload["updated_at"] = now
     payload["upstream"] = redact_endpoint(payload.get("upstream"))
-    atomic_write(state_path(), json.dumps(payload, indent=2, sort_keys=False) + "\n", mode=0o644)
+    rendered = json.dumps(payload, indent=2, sort_keys=False) + "\n"
+    if emergency_inplace_ok:
+        emergency_write(state_path(), rendered, mode=0o644)
+    else:
+        atomic_write(state_path(), rendered, mode=0o644)
     return payload
 
 
@@ -2792,6 +2908,7 @@ def apply_nftables(
     upstream_allow: dict[str, Any] | None = None,
     share_info: dict[str, str] | None = None,
     bypass_uid: int | None = None,
+    emergency_stdin: bool = False,
 ) -> Path:
     ruleset = render_nftables_ruleset(
         switches=switches,
@@ -2802,8 +2919,30 @@ def apply_nftables(
         bypass_uid=bypass_uid,
     )
     conf = nftables_conf_path()
-    atomic_write(conf, ruleset, mode=0o600)
-    net_exec(["/usr/sbin/nft", "-f", str(conf)])
+    if not emergency_stdin:
+        atomic_write(conf, ruleset, mode=0o600)
+        net_exec(["/usr/sbin/nft", "-f", str(conf)])
+        return conf
+
+    wrote_conf = False
+    try:
+        emergency_write(conf, ruleset, mode=0o600)
+        wrote_conf = True
+    except OSError:
+        wrote_conf = False
+
+    if wrote_conf:
+        net_exec(["/usr/sbin/nft", "-f", str(conf)])
+    else:
+        try:
+            conf.unlink(missing_ok=True)
+        except OSError:
+            pass
+        net_exec(["/usr/sbin/nft", "-f", "-"], input_text=ruleset)
+        try:
+            emergency_write(conf, ruleset, mode=0o600)
+        except OSError:
+            pass
     return conf
 
 
@@ -3443,12 +3582,20 @@ def system_resolv_target(storage: str) -> Path | None:
     return Path("/etc/resolv.conf")
 
 
-def apply_tunnel_dns(dns_servers: list[str], storage: str) -> bool:
+def apply_tunnel_dns(
+    dns_servers: list[str],
+    storage: str,
+    *,
+    emergency_run_inplace: bool = False,
+) -> bool:
     servers = dns_servers or ["1.1.1.1", "9.9.9.9"]
     content = "# Generated by cz-tunnel (--dns tunnel-strict)\n" + "".join(
         f"nameserver {s}\n" for s in servers
     )
-    atomic_write(tunnel_resolv_path(), content, mode=0o644)
+    if emergency_run_inplace:
+        emergency_write(tunnel_resolv_path(), content, mode=0o644)
+    else:
+        atomic_write(tunnel_resolv_path(), content, mode=0o644)
 
     target = system_resolv_target(storage)
     if target is None:
@@ -3465,7 +3612,10 @@ def apply_tunnel_dns(dns_servers: list[str], storage: str) -> bool:
             atomic_write(meta_p, json.dumps({"kind": "file", "mode": fmode}) + "\n", mode=0o600)
         else:
             atomic_write(meta_p, json.dumps({"kind": "missing"}) + "\n", mode=0o600)
-    atomic_write(target, content, mode=0o644)
+    if emergency_run_inplace:
+        emergency_write(target, content, mode=0o644)
+    else:
+        atomic_write(target, content, mode=0o644)
     return True
 
 
@@ -4841,6 +4991,7 @@ def teardown_locked(
             tunnel_dns=[],
             upstream_allow=None,
             share_info=read_share_info(),
+            emergency_stdin=True,
         )
         held_owned = default_owned_resources()
         held_owned["nft_table"] = True
@@ -4864,21 +5015,27 @@ def teardown_locked(
                 "owned": held_owned,
                 "since": prev.get("since") or int(time.time()),
                 "detail": f"Tunnel down ({reason}); strict kill-switch held",
-            }
+            },
+            emergency_inplace_ok=True,
         )
     else:
         if owned.get("nft_table") or nftables_conf_path().is_file() or prev.get("status") == "killswitch-hold":
             remove_nftables()
-        next_state = write_state(
-            {
-                "active": False,
-                "status": "off",
-                "badge": "",
-                "badge_tone": "off",
-                "owned": default_owned_resources(),
-                "detail": f"Stopped ({reason})",
-            }
-        )
+        off_payload = {
+            "active": False,
+            "status": "off",
+            "badge": "",
+            "badge_tone": "off",
+            "owned": default_owned_resources(),
+            "detail": f"Stopped ({reason})",
+        }
+        try:
+            next_state = write_state(off_payload, emergency_inplace_ok=True)
+        except OSError as exc:
+            if not _is_enospc_error(exc):
+                raise
+            state_path().unlink(missing_ok=True)
+            next_state = {**default_off_state(), **off_payload}
     if notify:
         notify_czctl()
     return next_state
@@ -4913,6 +5070,7 @@ def enter_killswitch_hold_on_failure_locked(st: dict[str, Any], failure_reason: 
         tunnel_dns=[],
         upstream_allow=None,
         share_info=read_share_info(),
+        emergency_stdin=True,
     )
     held_owned = default_owned_resources()
     held_owned["nft_table"] = True
@@ -4937,7 +5095,8 @@ def enter_killswitch_hold_on_failure_locked(st: dict[str, Any], failure_reason: 
             "owned": held_owned,
             "since": st.get("since") or int(time.time()),
             "detail": f"Tunnel worker failed ({failure_reason}); strict kill-switch held",
-        }
+        },
+        emergency_inplace_ok=True,
     )
     notify_czctl()
     return next_state
@@ -5082,6 +5241,7 @@ def rollback_failed_activation_locked(
     except Exception as restore_exc:
         if prev_was_strict:
             enter_killswitch_hold_on_failure_locked(prev, f"rollback failed: {restore_exc}")
+            _verify_killswitch_hold_firewall()
         else:
             _release_owned_resources(
                 owned=dict(prev.get("owned") or default_owned_resources()),
@@ -5093,16 +5253,22 @@ def rollback_failed_activation_locked(
             )
             cleanup_worker_files()
             remove_nftables()
-            write_state(
-                {
-                    "active": False,
-                    "status": "off",
-                    "badge": "",
-                    "badge_tone": "off",
-                    "owned": default_owned_resources(),
-                    "detail": f"Activation rolled back ({restore_exc})",
-                }
-            )
+            try:
+                write_state(
+                    {
+                        "active": False,
+                        "status": "off",
+                        "badge": "",
+                        "badge_tone": "off",
+                        "owned": default_owned_resources(),
+                        "detail": f"Activation rolled back ({restore_exc})",
+                    },
+                    emergency_inplace_ok=True,
+                )
+            except OSError as exc:
+                if not _is_enospc_error(exc):
+                    raise
+                state_path().unlink(missing_ok=True)
     notify_czctl()
 
 
@@ -6046,6 +6212,7 @@ def end_portal_grace_locked(reason: str = "timer-expired") -> dict[str, Any]:
             upstream_allow=st.get("upstream_allow"),
             share_info=share,
             bypass_uid=st.get("bypass_uid"),
+            emergency_stdin=True,
         )
         owned["nft_table"] = True
 
@@ -6067,7 +6234,25 @@ def end_portal_grace_locked(reason: str = "timer-expired") -> dict[str, Any]:
             owned["dns_modified"] = apply_tunnel_dns(
                 st.get("tunnel_dns") or ["1.1.1.1"],
                 sw.get("storage", "persistent"),
+                emergency_run_inplace=True,
             )
+
+        badge, tone = compute_badge(scene, sw, status=next_status)
+        updated = write_state(
+            {
+                **st,
+                "status": next_status,
+                "badge": badge,
+                "badge_tone": tone,
+                "switches": sw,
+                "pinned_routes": routing_owned["pinned_routes"],
+                "portal_grace_until": None,
+                "portal_grace_prev_dns": None,
+                "owned": owned,
+                "detail": f"Re-engaged strict tunnel + DNS after portal-grace ({reason})",
+            },
+            emergency_inplace_ok=True,
+        )
     except Exception as exc:
         failed_state = {
             **st,
@@ -6089,21 +6274,6 @@ def end_portal_grace_locked(reason: str = "timer-expired") -> dict[str, Any]:
             state_override=failed_state,
         )
 
-    badge, tone = compute_badge(scene, sw, status=next_status)
-    updated = write_state(
-        {
-            **st,
-            "status": next_status,
-            "badge": badge,
-            "badge_tone": tone,
-            "switches": sw,
-            "pinned_routes": routing_owned["pinned_routes"],
-            "portal_grace_until": None,
-            "portal_grace_prev_dns": None,
-            "owned": owned,
-            "detail": f"Re-engaged strict tunnel + DNS after portal-grace ({reason})",
-        }
-    )
     stop_worker_unit(PORTAL_WATCHER_UNIT)
     notify_czctl()
     return updated
@@ -6180,9 +6350,15 @@ def read_active_nft_table() -> tuple[bool, str, bool]:
         if not is_effectively_privileged() and "nft" in _fake_perm_denied_set():
             return False, "", True
         conf = nftables_conf_path()
-        if not conf.is_file():
-            return False, "", False
-        return True, conf.read_text(encoding="utf-8"), False
+        if conf.is_file():
+            return True, conf.read_text(encoding="utf-8"), False
+        if _fake_net_state_path() is not None and _fake_net_state_path().is_file():
+            fn_st = _load_fake_net_state()
+            if fn_st.get("nft_stdin_only") and isinstance(fn_st.get("nft_table"), str) and fn_st["nft_table"]:
+                return True, fn_st["nft_table"], False
+        if _FAKE_NFT_STDIN_CACHE:
+            return True, _FAKE_NFT_STDIN_CACHE, False
+        return False, "", False
     res = subprocess.run(
         ["/usr/sbin/nft", "list", "table", "inet", "cz_tunnel"],
         capture_output=True,
@@ -7161,6 +7337,109 @@ def cmd_import(args: argparse.Namespace) -> int:
     return 0
 
 
+def _rollback_failed_portal_grace_entry_locked(
+    *,
+    prev_state: dict[str, Any],
+    prev_sw: dict[str, str],
+    current_owned: dict[str, Any],
+    share: dict[str, str],
+    tun_iface: str,
+    pin_host: str | None,
+    conf_staged: bool,
+    dataplane_relaxed: bool,
+) -> None:
+    """Restore strict protection after a mid-entry failure in `cz-tunnel portal-grace`."""
+    stop_worker_unit(PORTAL_WATCHER_UNIT)
+
+    prev_was_grace = (
+        prev_state.get("status") == "portal-grace"
+        or isinstance(prev_state.get("portal_grace_until"), int)
+        or str(prev_sw.get("dns", "")).startswith("portal-grace")
+    )
+    strict_sw = copy.deepcopy(prev_sw)
+    if prev_was_grace:
+        strict_sw["dns"] = str(prev_state.get("portal_grace_prev_dns") or "tunnel-strict")
+
+    scene = prev_state.get("scene") or "shield"
+    still_waiting_lan = prev_state.get("status") == "wait-lan" and not lan0_is_present()
+    strict_status = "wait-lan" if still_waiting_lan else "up"
+    restored_owned = copy.deepcopy(current_owned)
+
+    try:
+        if conf_staged or dataplane_relaxed or prev_was_grace:
+            # 1. Reinstate strict kernel firewall FIRST (uses stdin fallback if /run is 100% full).
+            apply_nftables(
+                switches=strict_sw,
+                status=strict_status,
+                tunnel_dns=prev_state.get("tunnel_dns") or [],
+                upstream_allow=prev_state.get("upstream_allow"),
+                share_info=share,
+                bypass_uid=prev_state.get("bypass_uid"),
+                emergency_stdin=True,
+            )
+            restored_owned["nft_table"] = True
+
+        if dataplane_relaxed or prev_was_grace:
+            # 2. Restore strict policy routing and tunnel DNS.
+            routing_owned = install_device_policy_routing(
+                tun_iface=tun_iface,
+                switches=strict_sw,
+                in_portal_grace=False,
+                has_ipv6_tun=bool(prev_state.get("has_ipv6_tun")),
+                share_subnet=share.get("subnet") if scene == "travel-router" else None,
+                pin_usb_host=pin_host,
+                bypass_uid=prev_state.get("bypass_uid"),
+                prev_owned=restored_owned,
+                owned_sink=restored_owned,
+            )
+            sync_routing_owned(restored_owned, routing_owned)
+            if strict_sw.get("dns") == "tunnel-strict":
+                restored_owned["dns_modified"] = apply_tunnel_dns(
+                    prev_state.get("tunnel_dns") or ["1.1.1.1"],
+                    strict_sw.get("storage", "persistent"),
+                    emergency_run_inplace=True,
+                )
+            badge, tone = compute_badge(scene, strict_sw, status=strict_status)
+            write_state(
+                {
+                    **prev_state,
+                    "status": strict_status,
+                    "badge": badge,
+                    "badge_tone": tone,
+                    "switches": strict_sw,
+                    "pinned_routes": routing_owned["pinned_routes"],
+                    "portal_grace_until": None,
+                    "portal_grace_prev_dns": None,
+                    "owned": restored_owned,
+                },
+                emergency_inplace_ok=True,
+            )
+        else:
+            write_state(prev_state, emergency_inplace_ok=True)
+    except Exception as restore_exc:
+        failed_state = {
+            **prev_state,
+            "switches": strict_sw,
+            "owned": restored_owned,
+            "portal_grace_until": None,
+            "portal_grace_prev_dns": None,
+        }
+        if strict_sw.get("killswitch") == "strict":
+            enter_killswitch_hold_on_failure_locked(
+                failed_state,
+                f"portal-grace rollback failed ({restore_exc})",
+            )
+            _verify_killswitch_hold_firewall()
+        else:
+            teardown_locked(
+                keep_killswitch=False,
+                reason=f"portal-grace-rollback-failed: {restore_exc}",
+                state_override=failed_state,
+            )
+    finally:
+        notify_czctl()
+
+
 def cmd_portal_grace(args: argparse.Namespace) -> int:
     require_root()
     seconds = args.seconds
@@ -7175,6 +7454,10 @@ def cmd_portal_grace(args: argparse.Namespace) -> int:
         if scope not in ("global-tun", "gateway-share"):
             raise TunnelError(f"portal-grace applies to shield/travel-router TUN scenes (active scope: {scope})")
 
+        prev_state = copy.deepcopy(st)
+        prev_sw = copy.deepcopy(dict(st.get("switches") or {}))
+        prev_owned = copy.deepcopy(dict(st.get("owned") or default_owned_resources()))
+
         prev_dns = str(sw.get("dns", "tunnel-strict"))
         if prev_dns.startswith("portal-grace"):
             prev_dns = str(st.get("portal_grace_prev_dns") or "tunnel-strict")
@@ -7182,31 +7465,29 @@ def cmd_portal_grace(args: argparse.Namespace) -> int:
         sw["dns"] = f"portal-grace={seconds}"
         scene = st.get("scene") or "shield"
         share = read_share_info() if scene == "travel-router" else {}
-        owned = dict(st.get("owned") or default_owned_resources())
+        owned = copy.deepcopy(prev_owned)
         tun_iface = st.get("tun_iface") or st.get("interface") or "wg0"
         pin_host = None
         for pr in owned.get("pinned_routes") or st.get("pinned_routes") or []:
             if len(pr) == 2 and pr[1] == "usb0":
                 pin_host = str(pr[0]).split("/", 1)[0]
 
-        next_status = "wait-lan" if (st.get("status") == "wait-lan" and not lan0_is_present()) else "portal-grace"
-        badge, tone = compute_badge(scene, sw, status=next_status)
-
-        # Suspend prio 155 default tunnel route, restore local DHCP DNS, and open unshielded portal ruleset
-        routing_owned = install_device_policy_routing(
-            tun_iface=tun_iface,
-            switches=sw,
+        needed_v4, needed_v6 = compute_needed_device_rule_prios(
+            sw,
             in_portal_grace=True,
             has_ipv6_tun=bool(st.get("has_ipv6_tun")),
             share_subnet=share.get("subnet") if scene == "travel-router" else None,
-            pin_usb_host=pin_host,
             bypass_uid=st.get("bypass_uid"),
-            prev_owned=owned,
-            owned_sink=owned,
         )
-        sync_routing_owned(owned, routing_owned)
-        restore_tunnel_dns(keep_backup=True)
-        apply_nftables(
+        assert_rule_priorities_available(needed_v4, needed_v6, prev_owned=prev_owned)
+        assert_table_default_available("-4", ROUTE_TABLE_TUNNEL, prev_owned=prev_owned)
+        if st.get("has_ipv6_tun"):
+            assert_table_default_available("-6", ROUTE_TABLE_TUNNEL, prev_owned=prev_owned)
+
+        next_status = "wait-lan" if (st.get("status") == "wait-lan" and not lan0_is_present()) else "portal-grace"
+        badge, tone = compute_badge(scene, sw, status=next_status)
+
+        portal_ruleset = render_nftables_ruleset(
             switches=sw,
             status="portal-grace",
             tunnel_dns=st.get("tunnel_dns") or [],
@@ -7216,27 +7497,80 @@ def cmd_portal_grace(args: argparse.Namespace) -> int:
         )
         owned["nft_table"] = True
 
-        updated = write_state(
-            {
-                **st,
-                "status": next_status,
-                "badge": badge,
-                "badge_tone": tone,
-                "switches": sw,
-                "pinned_routes": routing_owned["pinned_routes"],
-                "portal_grace_until": until,
-                "portal_grace_prev_dns": prev_dns,
-                "owned": owned,
-                "detail": f"Captive-portal grace window active ({seconds}s)",
-            }
-        )
+        # 1. Persist grace deadline to state.json BEFORE relaxing any protection.
+        #    If /run is full (ENOSPC), write_state fails here while strict kernel protection and
+        #    the existing state.json remain completely intact.
         try:
-            start_and_verify_portal_grace_watcher()
-        except Exception as exc:
-            end_portal_grace_locked(reason="watcher-start-failed")
+            updated = write_state(
+                {
+                    **st,
+                    "status": next_status,
+                    "badge": badge,
+                    "badge_tone": tone,
+                    "switches": sw,
+                    "portal_grace_until": until,
+                    "portal_grace_prev_dns": prev_dns,
+                    "owned": owned,
+                    "detail": f"Captive-portal grace window active ({seconds}s)",
+                }
+            )
+        except OSError as exc:
             raise TunnelError(
-                f"Failed to start portal-grace expiration watcher; strict tunnel protection kept active ({exc})",
+                f"Failed to enter portal-grace; strict tunnel protection kept active ({exc})",
                 exit_code=2,
+            ) from exc
+
+        conf_staged = False
+        dataplane_relaxed = False
+        try:
+            # 2. Start and verify expiration watcher BEFORE relaxing firewall/DNS/routing.
+            start_and_verify_portal_grace_watcher()
+
+            # 3. Stage nftables.conf BEFORE modifying routing/DNS/kernel firewall.
+            conf_path = nftables_conf_path()
+            atomic_write(conf_path, portal_ruleset, mode=0o600)
+            conf_staged = True
+
+            # 4. Suspend prio 155 default tunnel route, restore local DHCP DNS, and load portal ruleset.
+            dataplane_relaxed = True
+            routing_owned = install_device_policy_routing(
+                tun_iface=tun_iface,
+                switches=sw,
+                in_portal_grace=True,
+                has_ipv6_tun=bool(st.get("has_ipv6_tun")),
+                share_subnet=share.get("subnet") if scene == "travel-router" else None,
+                pin_usb_host=pin_host,
+                bypass_uid=st.get("bypass_uid"),
+                prev_owned=owned,
+                owned_sink=owned,
+            )
+            sync_routing_owned(owned, routing_owned)
+            restore_tunnel_dns(keep_backup=True)
+            net_exec(["/usr/sbin/nft", "-f", str(conf_path)])
+
+            # 5. Publish updated owned rule list atomically; any failure rolls back strict protection.
+            updated = write_state(
+                {
+                    **updated,
+                    "pinned_routes": routing_owned["pinned_routes"],
+                    "owned": owned,
+                }
+            )
+        except BaseException as exc:
+            _rollback_failed_portal_grace_entry_locked(
+                prev_state=prev_state,
+                prev_sw=prev_sw,
+                current_owned=owned,
+                share=share,
+                tun_iface=tun_iface,
+                pin_host=pin_host,
+                conf_staged=conf_staged,
+                dataplane_relaxed=dataplane_relaxed,
+            )
+            code = exc.exit_code if isinstance(exc, TunnelError) else 2
+            raise TunnelError(
+                f"Failed to enter portal-grace; strict tunnel protection kept active ({exc})",
+                exit_code=code,
             ) from exc
 
     notify_czctl()
@@ -7362,9 +7696,13 @@ def cmd_refresh_share(_args: argparse.Namespace) -> int:
             upstream_allow=st.get("upstream_allow"),
             share_info=share,
             bypass_uid=st.get("bypass_uid"),
+            emergency_stdin=not in_grace,
         )
         owned["nft_table"] = True
-        write_state({**st, "owned": owned, "pinned_routes": routing_owned["pinned_routes"]})
+        write_state(
+            {**st, "owned": owned, "pinned_routes": routing_owned["pinned_routes"]},
+            emergency_inplace_ok=True,
+        )
     return 0
 
 
@@ -7426,6 +7764,7 @@ def _resume_iot_tap_lan0_locked(st: dict[str, Any]) -> dict[str, Any]:
         status="up",
         tunnel_dns=[HEV_MAPDNS_IPV4] if sw.get("engine") == "hev" else [],
         upstream_allow=st.get("upstream_allow"),
+        emergency_stdin=True,
     )
     owned["nft_table"] = True
     badge, tone = compute_badge("iot-tap", sw, status="up")
@@ -7439,7 +7778,8 @@ def _resume_iot_tap_lan0_locked(st: dict[str, Any]) -> dict[str, Any]:
             "lan0_unmanaged": True,
             "owned": owned,
             "detail": f"Resumed iot-tap on {IOT_TAP_IFACE} ({IOT_TAP_CIDR})",
-        }
+        },
+        emergency_inplace_ok=True,
     )
 
 
@@ -7495,7 +7835,8 @@ def cmd_usb_event(args: argparse.Namespace) -> int:
                         "badge": "WAIT-LAN",
                         "badge_tone": "warn",
                         "detail": f"Paused waiting for lan0 ({st.get('scene')})",
-                    }
+                    },
+                    emergency_inplace_ok=True,
                 )
                 notify_czctl()
             elif lan_restored and cur_status == "wait-lan":
@@ -7516,29 +7857,29 @@ def cmd_usb_event(args: argparse.Namespace) -> int:
                             end_portal_grace_locked(reason="timer-expired")
                         else:
                             share = read_share_info() if st.get("scene") == "travel-router" else {}
-                            apply_nftables(
-                                switches=sw,
-                                status="portal-grace",
-                                tunnel_dns=st.get("tunnel_dns") or [],
-                                upstream_allow=st.get("upstream_allow"),
-                                share_info=share,
-                                bypass_uid=st.get("bypass_uid"),
-                            )
                             badge, tone = compute_badge(st.get("scene") or "", sw, status="portal-grace")
-                            write_state(
-                                {
-                                    **st,
-                                    "status": "portal-grace",
-                                    "badge": badge,
-                                    "badge_tone": tone,
-                                    "detail": f"Resumed {st.get('scene')} on lan0 (portal-grace active)",
-                                }
-                            )
                             try:
+                                write_state(
+                                    {
+                                        **st,
+                                        "status": "portal-grace",
+                                        "badge": badge,
+                                        "badge_tone": tone,
+                                        "detail": f"Resumed {st.get('scene')} on lan0 (portal-grace active)",
+                                    }
+                                )
                                 if not worker_is_active(PORTAL_WATCHER_UNIT):
                                     start_and_verify_portal_grace_watcher()
+                                apply_nftables(
+                                    switches=sw,
+                                    status="portal-grace",
+                                    tunnel_dns=st.get("tunnel_dns") or [],
+                                    upstream_allow=st.get("upstream_allow"),
+                                    share_info=share,
+                                    bypass_uid=st.get("bypass_uid"),
+                                )
                             except Exception:
-                                end_portal_grace_locked(reason="watcher-start-failed")
+                                end_portal_grace_locked(reason="usb-resume-portal-failed")
                     else:
                         badge, tone = compute_badge(st.get("scene") or "", sw, status="up")
                         write_state(
@@ -7548,7 +7889,8 @@ def cmd_usb_event(args: argparse.Namespace) -> int:
                                 "badge": badge,
                                 "badge_tone": tone,
                                 "detail": f"Resumed {st.get('scene')} on lan0",
-                            }
+                            },
+                            emergency_inplace_ok=True,
                         )
                 notify_czctl()
     return 0
