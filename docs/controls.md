@@ -22,15 +22,27 @@ If the panel asks for your login password, press `Enter` to approve or `Esc` to 
 ## Built-In Menus, Terminals & App Stores
 
 - **Kali Arsenal (`[8]` from Idle)**:
-  - Hosted Wayland Deck (`cz-deck`, `kali-usb-deck`, and `cz-unleashed`): `Looking Glass`, `Jack Profiler`, `Net Map`, `Packet Lens`, `SPI Flash`, `USB Arsenal`, `Wi-Fi Recon`, `Bluetooth & BLE`, `IR Arsenal`, `Net Matrix`, `Tunnel / VPN` (see [Proxy, Tunnel and VPN](tunnel.md)), `LAN Recon`, `Packet Capture`, `System Monitor`, and [`Flipper Zero Unleashed`](flipper-zero-unleashed.md). `Menu -> Apps -> USB` also includes `BT/USB HID Pad`.
-  - **Terminals & TUIs**: `Terminal (Zsh)` (`cz-term` ProFont `53x14`, `45x11`, `53x15`, and `80x24` from [`u8g2`](https://github.com/olikraus/u8g2) BDF glyphs), [`ov`](https://github.com/noborus/ov) (`cz-ov`), [`tealdeer`](https://github.com/tealdeer-rs/tealdeer) (`tldr` examples, from `Extra Packages`), `Kali QuickMenu` (`cz-kali-menu`), `BadUSB & ISOs` (`cz-badusb --menu`), and `Kali Packages` (`cz-kali-pkgs`).
+  - Six rows fit on one screen without scrolling:
+    - **`Recon & Mapping`**: `Looking Glass`, `Net Map`, `Jack Profiler`, `Net Matrix`, and `LAN Recon`.
+    - **`Packets & Tunnels`**: `Packet Lens`, `Packet Capture`, and `Tunnel / VPN` (see [Proxy, Tunnel and VPN](tunnel.md)).
+    - **`Wireless & RF`**: `Wi-Fi Recon`, `Bluetooth & BLE`, and `IR Arsenal`.
+    - **`USB & Hardware`**: `USB Arsenal`, `BT/USB HID Pad`, `SPI Flash`, and `BadUSB & ISOs` (`cz-badusb --menu`).
+    - **`CLI Toolsets`**: `Kali QuickMenu` (`cz-kali-menu`) and `Kali Packages` (`cz-kali-pkgs`).
+    - **[`Flipper Zero Unleashed`](flipper-zero-unleashed.md)**: direct entry at the bottom of the list.
+  - **Terminal & Pagers**: press `[6] Term` on Idle or open `Menu -> Apps -> System -> Terminal` for `cz-term` (ProFont `53x14`, `45x11`, `53x15`, and `80x24` from [`u8g2`](https://github.com/olikraus/u8g2) BDF glyphs), [`ov`](https://github.com/noborus/ov) (`cz-ov`), and [`tealdeer`](https://github.com/tealdeer-rs/tealdeer) (`tldr` examples, from `Extra Packages`).
 - **Kali Desktop (`Menu -> Kali Desktop`)**:
   - Control your HDMI or VNC desktop right from the 1.9" screen: enter **`Input (Kbd + Mouse)`** to type and move the desktop mouse with the Cardputer keyboard, check **`Desktop info`**, switch workspaces/layouts/resolution, switch **`Audio Output`** between the speaker and HDMI, launch apps, or enable **`Remote VNC (:5900)`** (`USB` or `LAN`).
 - **Unified `Apps` (`Menu -> Apps`) & `App Manager` (`Settings -> Apps & Updates -> App Manager`)**:
   - **`Menu -> Apps`**: sorts built-in Kali Wayland apps, official and Store-installed [CardputerZero](https://github.com/CardputerZero) M5 apps (`Camera`, `Recorder`, `Files`, `Calculator`, `Compass`, `ZClaw`, `IR Remote`, `IR Chat`, `LoRa`, `GPS`, `NFC`, `SubG Chat`), and Flipper apps into shared category folders (`Media`, `Network`, `System`, `Tools`, `USB`, `Wireless`, `Games`).
   - **`Settings -> Apps & Updates -> App Manager`**: single place to check app sizes, uninstall apps you added, open **`[6] M5 Store`**, or browse **`[7] Flipper`** apps.
 - **Network (`Menu -> Network`)**:
-  - `Stealth mode` and `Web KVM` (see [Stealth Mode and Web KVM](security.md#stealth-mode-and-web-kvm)), `Tunnel / VPN` and `Uplink` (see [Proxy, Tunnel and VPN](tunnel.md)), `Airplane mode`, `Wi-Fi`, `Bluetooth`, `Ethernet / OTG` (the built-in `lan0` port, USB adapters, and the USB-C `usb0` link), `Net Sharing` and `Sharing info` (see [Hotspot and Network Sharing](sharing.md)), `Routing info`, and `USB OTG Gadget`.
+  - Six rows fit on one screen without scrolling:
+    - **`Wi-Fi`**: scan networks, join with a QR code, or edit profile addresses.
+    - **`Links & Radios`**: `Airplane mode`, `Ethernet / OTG` (the built-in `lan0` port, USB adapters, and the USB-C `usb0` link), `Bluetooth`, `5G Modem` (when attached), `USB OTG Gadget`, and `Routing info`.
+    - **`Net Sharing`**: `Mode`, `Uplink`, and `Sharing info` (see [Hotspot and Network Sharing](sharing.md)).
+    - **`Tunnel / VPN`**: six-row VPN and proxy scene controller (see [Proxy, Tunnel and VPN](tunnel.md)).
+    - **`Web KVM`**: mode, PIN, and HTTPS controls for `:8899` (see [Stealth Mode and Web KVM](security.md#stealth-mode-and-web-kvm)).
+    - **`Stealth mode`**: direct toggle at the bottom of the screen.
 - **Cardputer HW (`Menu -> Cardputer HW`)**:
   - Dedicated strictly to hardware controls and power rails: `Audio Volume`, `LCD Backlight`, `LCD Timeout` (synced with `~/.config/cardputerzero/config.json`), `USB OTG Gadget`, `HDMI Desktop`, `EXT 5V Rail`, `Grove 5V Out`, `Grove Pin Mode` (`UART` or `I2C`), `USB-C OTG Mux`, and `14P Cap UART` (`cz-cap-uart on|off|status` to switch `/dev/ttyS0` between 14-pin serial Cap mode and 150 MHz idle battery-save mode).
 - **Web Browser (`Menu -> Web Browser`)**:

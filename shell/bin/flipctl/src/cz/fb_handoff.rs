@@ -565,6 +565,11 @@ pub fn command(fb: &flipper_ui::app::FbdevExec, terminal_exists: bool) -> (Strin
     if fb.terminal && terminal_exists {
         let args = std::iter::once(fb.prog.clone()).chain(fb.args.iter().cloned()).collect();
         (TERMINAL.into(), args)
+    } else if fb.prog == "/usr/bin/cz-term"
+        && !std::path::Path::new("/usr/bin/cz-term").exists()
+        && terminal_exists
+    {
+        (TERMINAL.into(), fb.args.clone())
     } else {
         (fb.prog.clone(), fb.args.clone())
     }

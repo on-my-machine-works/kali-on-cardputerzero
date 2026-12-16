@@ -23,7 +23,7 @@ Instead of long protocol forms on a `320x170` screen, `cz-tunnel` provides six s
 
 ## Control `Tunnel / VPN` on the Screen
 
-Open `Menu -> Network -> Tunnel / VPN` or `Menu -> Kali Arsenal -> Tunnel / VPN`. All six controls fit on one screen without scrolling. While a scene runs, the top status bar and the Sway desktop bar show its badge pill.
+Open `Menu -> Network -> Tunnel / VPN` or `Menu -> Kali Arsenal -> Packets & Tunnels -> Tunnel / VPN`. All six controls fit on one screen without scrolling. While a scene runs, the top status bar and the Sway desktop bar show its badge pill.
 
 <table>
   <tr>
@@ -49,8 +49,8 @@ Use the six rows on the `Tunnel / VPN` screen to import profiles and run scenes:
 
 Three other screens also connect to `cz-tunnel`:
 
-- `Menu -> Kali Arsenal -> USB Arsenal` (and `Net Matrix`): includes a one-step `Borrow Host Proxy` toggle for `sidekick` over `usb0`.
-- `Menu -> Network -> Uplink`: opens a dropdown that switches [Net Sharing](sharing.md) between `Direct` and `Tunneled (<profile>)`.
+- `Menu -> Kali Arsenal -> USB & Hardware -> USB Arsenal` (and `Recon & Mapping -> Net Matrix`): includes a one-step `Borrow Host Proxy` toggle for `sidekick` over `usb0`.
+- `Menu -> Network -> Net Sharing -> Uplink`: opens a dropdown that switches [Net Sharing](sharing.md) between `Direct` and `Tunneled (<profile>)`.
 - `:8899` [Web KVM](web-kvm.md): includes a `Tunnel` button in the top bar. Paste a URI or WireGuard text, or upload a `.conf` or `.json` file from your browser.
 
 ## Import Profiles from QR, URIs, or Files

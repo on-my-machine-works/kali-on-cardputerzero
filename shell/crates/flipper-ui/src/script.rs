@@ -242,4 +242,16 @@ mod tests {
         let liar = AppEntry { comment: "REM".into(), ..Default::default() };
         assert!(!markers(&[liar]).contains(&"REM".to_string()));
     }
+
+    #[test]
+    fn shipped_terminal_script_declares_fbdev_handoff() {
+        let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../../overlays/apps/System/terminal.fap.sh");
+        let app =
+            read(&path, "System-terminal", &["System".into()], &markers(&[])).expect("terminal");
+        assert_eq!(app.name, "Terminal");
+        assert_eq!(app.group, ["System"]);
+        assert_eq!(app.runtime, "");
+        assert_eq!(app.fbdev.as_ref().map(|f| f.prog.as_str()), Some("/usr/bin/cz-term"));
+    }
 }

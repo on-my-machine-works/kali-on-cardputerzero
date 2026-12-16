@@ -8,7 +8,7 @@ To connect CardputerZero to a computer as a USB device (for USB Ethernet `10.55.
 
 1. Flip the **physical USB switch on the left side** up to **`SLAVE`** (Device mode). *(Flip it back down to **`HOST`** when using USB-A or left-side `USB-C1` peripherals.)*
 2. Plug a **USB data cable** *(not a charge-only cable)* into **`USB-C2` on the right side** (the charging port — it charges the battery and carries USB data at the same time; if you flipped the switch while already plugged in, unplug and replug the cable once).
-3. Enable a gadget mode from **`Menu -> Network -> USB OTG Gadget`** (or CLI below). Composite modes keep `usb0` (`10.55.0.1/24`, handing your computer `10.55.0.2` without touching its Wi-Fi internet) online alongside HID, MTP, or storage:
+3. Enable a gadget mode from **`Menu -> Network -> Links & Radios -> USB OTG Gadget`** (or CLI below). Composite modes keep `usb0` (`10.55.0.1/24`, handing your computer `10.55.0.2` without touching its Wi-Fi internet) online alongside HID, MTP, or storage:
 
 ```bash
 sudo cz-usb-gadget combo                            # usb0 (10.55.0.1/24) + /dev/hidg0 BadUSB HID

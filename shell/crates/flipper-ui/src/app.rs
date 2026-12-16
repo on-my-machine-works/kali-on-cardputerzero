@@ -207,7 +207,7 @@ impl AppEntry {
     pub fn tag(&self) -> &str {
         if !self.runtime.is_empty() {
             &self.runtime
-        } else if self.fbdev.is_some() {
+        } else if self.fbdev.is_some() && !crate::bundle::shipped(&self.bundle) {
             "m5"
         } else if self
             .bundle
@@ -632,7 +632,12 @@ pub fn parse_manifest(
         runtime: py_string(src, "runtime").unwrap_or_default(),
         provides: py_string(src, "provides").unwrap_or_default(),
         comment: py_string(src, "comment").unwrap_or_default(),
-        fbdev: None,
+        fbdev: py_string(src, "fbdev").filter(|s| !s.is_empty()).map(|prog| FbdevExec {
+            prog,
+            args: py_list(src, "fbdev_args"),
+            terminal: false,
+            work_dir: None,
+        }),
         deb_pkg: None,
         group: group.to_vec(),
         dir,
@@ -955,6 +960,13 @@ mod tests {
             ..Default::default()
         };
         assert_eq!(launcher.tag(), "");
+        let shipped_fbdev = AppEntry {
+            bundle: PathBuf::from("/usr/share/czctl/apps/System/terminal.fap.sh"),
+            fbdev: Some(FbdevExec { prog: "/usr/bin/cz-term".into(), ..Default::default() }),
+            ..Default::default()
+        };
+        assert_eq!(shipped_fbdev.tag(), "");
+        assert!(shipped_fbdev.shipped());
         let m5 = AppEntry {
             fbdev: Some(FbdevExec { prog: "/usr/bin/camera_app".into(), ..Default::default() }),
             deb_pkg: Some(DebMeta {

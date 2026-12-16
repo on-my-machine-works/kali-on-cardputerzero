@@ -3851,7 +3851,7 @@ fn manager_info_rows(app: &flipper_ui::AppEntry) -> Vec<flipper_ui::ui::DetailRo
         percent: 0,
         dim,
     };
-    let kind = if app.fbdev.is_some() {
+    let kind = if app.fbdev.is_some() && !flipper_ui::bundle::shipped(&app.bundle) {
         "M5 App".to_string()
     } else if app.runtime.is_empty() {
         "AppImage".to_string()
@@ -4247,7 +4247,7 @@ fn png(
         };
         // The Network menu's 5G Modem entries come from ModemManager, which the
         // watcher reads on a thread of its own: give it its first reading.
-        if name == "network" {
+        if matches!(name, "network" | "network-links") {
             let until = std::time::Instant::now() + Duration::from_secs(3);
             let _ = flipper_ui::mm::modems();
             while flipper_ui::mm::generation() == 0 && std::time::Instant::now() < until {
@@ -4256,9 +4256,16 @@ fn png(
         }
         let menu = match name {
             "kali" => &demo::KALI,
+            "kali-recon" => &demo::KALI_RECON,
+            "kali-packets" => &demo::KALI_PACKETS,
+            "kali-wireless" => &demo::KALI_WIRELESS,
+            "kali-usb" => &demo::KALI_USB_HW,
+            "kali-cli" => &demo::KALI_CLI,
             "desktop" => &demo::DESKTOP,
             "hardware" | "hw" => &demo::HARDWARE,
             "network" => &demo::NETWORK,
+            "network-links" => &demo::NETWORK_LINKS,
+            "net-sharing" => &demo::NET_SHARING,
             "browser" => &demo::BROWSER,
             "editors" => &demo::EDITORS,
             "web-kvm" | "kvm-pin" | "kvm-pin-edit" | "kvm-https" => &demo::WEB_KVM,
@@ -4455,10 +4462,10 @@ fn png(
             screen.set_detail_at_start(at_start);
             screen.set_detail_at_end(at_end);
             let parent = match want {
-                demo::Detail::Routing
-                | demo::Detail::Ethernet
-                | demo::Detail::Sharing
-                | demo::Detail::Modem => "Network",
+                demo::Detail::Routing | demo::Detail::Ethernet | demo::Detail::Modem => {
+                    "Network > Links & Radios"
+                }
+                demo::Detail::Sharing => "Network > Net Sharing",
                 demo::Detail::Desktop => "Kali Desktop",
                 demo::Detail::Update => "Settings > Apps & Updates",
                 demo::Detail::System
@@ -5000,6 +5007,7 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
             flipper_ui::leds::cz::share_status(),
             cz::tunnel::share_uplink_status(),
             cz::tunnel::summary_status(),
+            flipper_ui::leds::cz::usb_gadget_mode(),
         ),
         Instant::now(),
     );
@@ -5842,6 +5850,9 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
                             #[cfg(feature = "remote")]
                             &mut web,
                         );
+                        if !matches!(res, Ok(cz::fb_handoff::Ran::Hidden)) {
+                            recents.close(&entry.name);
+                        }
                         if let Err(why) = res {
                             let words: Vec<String> = why.split(' ').map(str::to_string).collect();
                             let mut lines = vec![entry.name.clone()];
@@ -6820,9 +6831,7 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
             tunnel_seen = tun_gen;
             let current = stack.last().unwrap().0;
             if screen.get_screen() == Screen::Menu
-                && (std::ptr::eq(current, &demo::TUNNEL_VPN)
-                    || std::ptr::eq(current, &demo::NETWORK)
-                    || std::ptr::eq(current, &demo::KALI))
+                && (demo::is_network_menu(current) || demo::is_kali_menu(current))
             {
                 demo::apply_stack(&screen, &stack, &net_now);
                 screen.set_menu_buttons(demo::labels(&demo::menu_buttons(current, selected)));
@@ -7091,10 +7100,10 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
                     strip_for = None;
                 }
                 apply_status(&screen, now);
-                if std::ptr::eq(stack.last().unwrap().0, &demo::NETWORK)
+                if demo::is_network_menu(stack.last().unwrap().0)
                     && screen.get_screen() == Screen::Menu
                 {
-                    demo::apply_menu(&screen, &demo::NETWORK, &net_now);
+                    demo::apply_stack(&screen, &stack, &net_now);
                 }
                 let log_key = (
                     now.battery,
@@ -10919,6 +10928,9 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
                                 #[cfg(feature = "remote")]
                                 &mut web,
                             );
+                            if !matches!(res, Ok(cz::fb_handoff::Ran::Hidden)) {
+                                recents.close("Terminal");
+                            }
                             if let Err(why) = res {
                                 dialog = Some(Dialog {
                                     lines: vec!["Terminal".into(), why],
@@ -11763,25 +11775,36 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
             wifi_modal = wifi::Modal::None;
         }
 
-        // A modem came, went, or its entry says something new.
-        if std::ptr::eq(stack.last().unwrap().0, &demo::NETWORK)
+        // A modem came, went, or a network/gadget summary says something new.
+        let current_menu = stack.last().unwrap().0;
+        if (demo::is_network_menu(current_menu) || demo::is_kali_menu(current_menu))
             && screen.get_screen() == Screen::Menu
         {
             let fresh = demo::modem_entries();
             if fresh != modem_entries {
                 modem_entries = fresh;
-                demo::apply_menu(&screen, &demo::NETWORK, &net_now);
+                let count = demo::rows(current_menu).len();
+                selected = selected.clamp(0, (count as i32 - 1).max(0));
+                scroll = clamp_menu_scroll(
+                    scroll,
+                    selected,
+                    count,
+                    flipper_ui::theme::count::LIST_VISIBLE_ROWS,
+                );
+                demo::apply_stack(&screen, &stack, &net_now);
+                screen.set_menu_buttons(demo::labels(&demo::menu_buttons(current_menu, selected)));
             }
             if share_shown.1.elapsed() >= Duration::from_millis(500) {
                 let fresh = (
                     flipper_ui::leds::cz::share_status(),
                     cz::tunnel::share_uplink_status(),
                     cz::tunnel::summary_status(),
+                    flipper_ui::leds::cz::usb_gadget_mode(),
                 );
                 share_shown.1 = Instant::now();
                 if fresh != share_shown.0 {
                     share_shown.0 = fresh;
-                    demo::apply_menu(&screen, &demo::NETWORK, &net_now);
+                    demo::apply_stack(&screen, &stack, &net_now);
                 }
             }
         }

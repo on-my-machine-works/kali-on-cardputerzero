@@ -99,29 +99,28 @@ pub fn stack_trail(stack: &[(&'static Menu, i32, i32)]) -> String {
     fit_trail(&parts)
 }
 
-/// Canonical breadcrumb trail from `MAIN` down to `menu`, e.g.
-/// `"> Settings > Security > Device Lock"`.
+/// Canonical (shortest) breadcrumb trail from `MAIN` down to `menu`, e.g.
+/// `"> Settings > Security > Device Lock"` or `"> Network > Tunnel / VPN"`.
 pub fn menu_trail(menu: &'static Menu) -> String {
-    fn path(from: &'static Menu, to: &'static Menu, out: &mut Vec<&'static str>) -> bool {
-        if std::ptr::eq(from, to) {
-            return true;
+    if menu.title.is_empty() {
+        return String::new();
+    }
+    let mut queue: std::collections::VecDeque<(&'static Menu, Vec<&'static str>)> =
+        std::collections::VecDeque::new();
+    queue.push_back((&MAIN, Vec::new()));
+    while let Some((cur, trail)) = queue.pop_front() {
+        if std::ptr::eq(cur, menu) {
+            return if trail.is_empty() { fit_trail(&[menu.title]) } else { fit_trail(&trail) };
         }
-        for row in from.rows {
+        for row in cur.rows {
             if let Act::Sub(next) = row.act {
-                out.push(next.title);
-                if path(next, to, out) {
-                    return true;
-                }
-                out.pop();
+                let mut next_trail = trail.clone();
+                next_trail.push(next.title);
+                queue.push_back((next, next_trail));
             }
         }
-        false
     }
-    let mut parts = Vec::new();
-    if menu.title.is_empty() || !path(&MAIN, menu, &mut parts) {
-        return if menu.title.is_empty() { String::new() } else { fit_trail(&[menu.title]) };
-    }
-    fit_trail(&parts)
+    fit_trail(&[menu.title])
 }
 
 pub fn can_host_apps() -> bool {
@@ -163,12 +162,8 @@ pub fn rows(menu: &'static Menu) -> Vec<&'static Row> {
                     Path::new("/usr/share/APPLaunch").exists() && !super::packages::installed(i)
                 }
             }
-            // A submenu made only of programs this machine lacks would open empty.
-            Act::Sub(sub)
-                if sub.rows.iter().all(|r| {
-                    matches!(r.act, Act::FbApp { check_bin: Some(_), .. } | Act::SearchEngine)
-                }) =>
-            {
+            // A submenu made only of programs or hosted apps this machine lacks would open empty.
+            Act::Sub(sub) if !std::ptr::eq(sub, &WEB_KVM) && !sub.rows.is_empty() => {
                 !rows(sub).is_empty()
             }
             Act::Detail(Detail::Modem) => {
@@ -399,6 +394,7 @@ pub enum Stat {
     Bluetooth,
     Rail(cz::Rail),
     UsbGadget,
+    UsbSummary,
     HdmiMode,
     KbdLayout,
     DesktopMain,
@@ -417,7 +413,9 @@ pub enum Stat {
     #[cfg(feature = "remote")]
     KvmCertificate,
     Sharing,
+    SharingSummary,
     ShareUplink,
+    LinksSummary,
     TunnelSummary,
     TunnelRow(super::tunnel::TunnelRow),
     CapUart,
@@ -450,29 +448,80 @@ pub struct Menu {
     pub rows: &'static [Row],
 }
 
+/// Network reconnaissance, topology discovery, and live interface matrix
+/// (`Kali Arsenal -> Recon & Mapping`).
+#[rustfmt::skip]
+pub static KALI_RECON: Menu = Menu {
+    title: "Recon & Mapping",
+    rows: &[
+        Row { label: "Looking Glass", icon: 23, frames: 1, stat: Stat::None, act: Act::HostApp("lookglass") },
+        Row { label: "Net Map", icon: 56, frames: 1, stat: Stat::None, act: Act::HostApp("netmap") },
+        Row { label: "Jack Profiler", icon: 13, frames: 1, stat: Stat::None, act: Act::HostApp("jack") },
+        Row { label: "Net Matrix", icon: 5, frames: 10, stat: Stat::None, act: Act::HostApp("net-matrix") },
+        Row { label: "LAN Recon", icon: 24, frames: 1, stat: Stat::None, act: Act::HostApp("lan-scan") },
+    ],
+};
+
+/// Packet inspection, `.pcap` capture, and VPN/proxy pivoting
+/// (`Kali Arsenal -> Packets & Tunnels`).
+#[rustfmt::skip]
+pub static KALI_PACKETS: Menu = Menu {
+    title: "Packets & Tunnels",
+    rows: &[
+        Row { label: "Packet Lens", icon: 24, frames: 1, stat: Stat::None, act: Act::HostApp("pktlens") },
+        Row { label: "Packet Capture", icon: 50, frames: 1, stat: Stat::None, act: Act::HostApp("pkt-sniff") },
+        TUNNEL_VPN_ENTRY,
+    ],
+};
+
+/// 802.11, Bluetooth/BLE, and LIRC infrared offensive tools
+/// (`Kali Arsenal -> Wireless & RF`).
+#[rustfmt::skip]
+pub static KALI_WIRELESS: Menu = Menu {
+    title: "Wireless & RF",
+    rows: &[
+        Row { label: "Wi-Fi Recon", icon: 12, frames: 1, stat: Stat::None, act: Act::HostApp("wifi-recon") },
+        Row { label: "Bluetooth & BLE", icon: 58, frames: 1, stat: Stat::Bluetooth, act: Act::HostApp("bt-arsenal") },
+        Row { label: "IR Arsenal", icon: 59, frames: 1, stat: Stat::None, act: Act::HostApp("ir-arsenal") },
+    ],
+};
+
+/// Composite USB-C OTG attacks, live BT/USB HID injection, and SPI flash analysis
+/// (`Kali Arsenal -> USB & Hardware`).
+#[rustfmt::skip]
+pub static KALI_USB_HW: Menu = Menu {
+    title: "USB & Hardware",
+    rows: &[
+        Row { label: "USB Arsenal", icon: 37, frames: 1, stat: Stat::UsbSummary, act: Act::HostApp("usb-arsenal") },
+        Row { label: "BT/USB HID Pad", icon: 38, frames: 1, stat: Stat::None, act: Act::HostApp("bt-hid-remote") },
+        Row { label: "SPI Flash", icon: 35, frames: 1, stat: Stat::None, act: Act::HostApp("spiflash") },
+        Row { label: "BadUSB & ISOs", icon: 18, frames: 1, stat: Stat::None, act: Act::FbApp { prog: "/usr/bin/cz-flipper-term", args: &["/usr/bin/cz-badusb", "--menu"], check_bin: None } },
+    ],
+};
+
+/// Terminal quick-launchers and Kali metapackage installer
+/// (`Kali Arsenal -> CLI Toolsets`).
+#[rustfmt::skip]
+pub static KALI_CLI: Menu = Menu {
+    title: "CLI Toolsets",
+    rows: &[
+        Row { label: "Kali QuickMenu", icon: 6, frames: 9, stat: Stat::None, act: Act::FbApp { prog: "/usr/bin/cz-flipper-term", args: &["/usr/bin/cz-kali-menu"], check_bin: None } },
+        Row { label: "Kali Packages", icon: 4, frames: 10, stat: Stat::None, act: Act::FbApp { prog: "/usr/bin/cz-flipper-term", args: &["/usr/bin/cz-kali-pkgs"], check_bin: None } },
+    ],
+};
+
+/// Single-screen 6-row `Kali Arsenal` hub (`LIST_VISIBLE_ROWS = 6`, zero scrolling),
+/// with five focused offensive categories and `Flipper Zero Unleashed` at the bottom.
 #[rustfmt::skip]
 pub static KALI: Menu = Menu {
     title: "Kali Arsenal",
     rows: &[
-        Row { label: "Terminal (Zsh)", icon: 16, frames: 1, stat: Stat::None, act: Act::FbApp { prog: "/usr/bin/cz-flipper-term", args: &[], check_bin: None } },
-        Row { label: "Looking Glass", icon: 17, frames: 1, stat: Stat::None, act: Act::HostApp("lookglass") },
-        Row { label: "Jack Profiler", icon: 13, frames: 1, stat: Stat::None, act: Act::HostApp("jack") },
-        Row { label: "Net Map", icon: 17, frames: 1, stat: Stat::None, act: Act::HostApp("netmap") },
-        Row { label: "Packet Lens", icon: 5, frames: 10, stat: Stat::None, act: Act::HostApp("pktlens") },
-        Row { label: "SPI Flash", icon: 18, frames: 1, stat: Stat::None, act: Act::HostApp("spiflash") },
-        Row { label: "USB Arsenal", icon: 37, frames: 1, stat: Stat::UsbGadget, act: Act::HostApp("usb-arsenal") },
-        Row { label: "Wi-Fi Recon", icon: 12, frames: 1, stat: Stat::None, act: Act::HostApp("wifi-recon") },
-        Row { label: "Bluetooth & BLE", icon: 11, frames: 1, stat: Stat::Bluetooth, act: Act::HostApp("bt-arsenal") },
-        Row { label: "IR Arsenal", icon: 11, frames: 1, stat: Stat::None, act: Act::HostApp("ir-arsenal") },
-        Row { label: "Net Matrix", icon: 5, frames: 10, stat: Stat::None, act: Act::HostApp("net-matrix") },
-        TUNNEL_VPN_ENTRY,
-        Row { label: "LAN Recon", icon: 17, frames: 1, stat: Stat::None, act: Act::HostApp("lan-scan") },
-        Row { label: "Packet Capture", icon: 13, frames: 1, stat: Stat::None, act: Act::HostApp("pkt-sniff") },
-        Row { label: "System Monitor", icon: 20, frames: 1, stat: Stat::None, act: Act::HostApp("sysmon") },
+        Row { label: "Recon & Mapping", icon: 5, frames: 10, stat: Stat::None, act: Act::Sub(&KALI_RECON) },
+        Row { label: "Packets & Tunnels", icon: 49, frames: 1, stat: Stat::TunnelSummary, act: Act::Sub(&KALI_PACKETS) },
+        Row { label: "Wireless & RF", icon: 12, frames: 1, stat: Stat::None, act: Act::Sub(&KALI_WIRELESS) },
+        Row { label: "USB & Hardware", icon: 37, frames: 1, stat: Stat::UsbSummary, act: Act::Sub(&KALI_USB_HW) },
+        Row { label: "CLI Toolsets", icon: 16, frames: 1, stat: Stat::None, act: Act::Sub(&KALI_CLI) },
         Row { label: "Flipper Zero Unleashed", icon: 2, frames: 1, stat: Stat::None, act: Act::HostApp("flipper-unleashed") },
-        Row { label: "Kali QuickMenu", icon: 6, frames: 9, stat: Stat::None, act: Act::FbApp { prog: "/usr/bin/cz-flipper-term", args: &["/usr/bin/cz-kali-menu"], check_bin: None } },
-        Row { label: "BadUSB & ISOs", icon: 18, frames: 1, stat: Stat::None, act: Act::FbApp { prog: "/usr/bin/cz-flipper-term", args: &["/usr/bin/cz-badusb", "--menu"], check_bin: None } },
-        Row { label: "Kali Packages", icon: 4, frames: 10, stat: Stat::None, act: Act::FbApp { prog: "/usr/bin/cz-flipper-term", args: &["/usr/bin/cz-kali-pkgs"], check_bin: None } },
     ],
 };
 
@@ -571,23 +620,45 @@ const TUNNEL_VPN_ENTRY: Row = Row {
     act: Act::Sub(&TUNNEL_VPN),
 };
 
+/// Wired Ethernet/OTG, Bluetooth, cellular modem, USB gadget, airplane kill-switch,
+/// and routing diagnostics (`Network -> Links & Radios`).
+#[rustfmt::skip]
+pub static NETWORK_LINKS: Menu = Menu {
+    title: "Links & Radios",
+    rows: &[
+        Row { label: "Airplane mode", icon: 9, frames: 10, stat: Stat::Airplane, act: Act::Airplane },
+        Row { label: "Ethernet / OTG", icon: 13, frames: 1, stat: Stat::Ethernet, act: Act::Detail(Detail::Ethernet) },
+        Row { label: "Bluetooth", icon: 58, frames: 1, stat: Stat::Bluetooth, act: Act::HostApp("bt-arsenal") },
+        Row { label: "5G Modem", icon: 11, frames: 1, stat: Stat::Modem, act: Act::Detail(Detail::Modem) },
+        Row { label: "USB OTG Gadget", icon: 37, frames: 1, stat: Stat::UsbGadget, act: Act::UsbGadget },
+        Row { label: "Routing info", icon: 55, frames: 1, stat: Stat::None, act: Act::Detail(Detail::Routing) },
+    ],
+};
+
+/// Wi-Fi hotspot / LAN connection sharing, uplink routing, and connected clients / QR
+/// (`Network -> Net Sharing`).
+#[rustfmt::skip]
+pub static NET_SHARING: Menu = Menu {
+    title: "Net Sharing",
+    rows: &[
+        Row { label: "Mode", icon: 17, frames: 1, stat: Stat::Sharing, act: Act::Sharing },
+        Row { label: "Uplink", icon: 53, frames: 1, stat: Stat::ShareUplink, act: Act::ShareUplink },
+        Row { label: "Sharing info", icon: 10, frames: 1, stat: Stat::None, act: Act::Detail(Detail::Sharing) },
+    ],
+};
+
+/// Single-screen 6-row `Network` hub (`LIST_VISIBLE_ROWS = 6`, zero scrolling),
+/// keeping `Wi-Fi` and `Stealth mode` direct at top and bottom.
 #[rustfmt::skip]
 pub static NETWORK: Menu = Menu {
     title: "Network",
     rows: &[
-        Row { label: "Stealth mode", icon: 48, frames: 1, stat: Stat::Stealth, act: Act::Stealth },
+        Row { label: "Wi-Fi", icon: 12, frames: 1, stat: Stat::Wifi, act: Act::Wifi },
+        Row { label: "Links & Radios", icon: 13, frames: 1, stat: Stat::LinksSummary, act: Act::Sub(&NETWORK_LINKS) },
+        Row { label: "Net Sharing", icon: 17, frames: 1, stat: Stat::SharingSummary, act: Act::Sub(&NET_SHARING) },
         TUNNEL_VPN_ENTRY,
         WEB_KVM_ENTRY,
-        Row { label: "Airplane mode", icon: 9, frames: 10, stat: Stat::Airplane, act: Act::Airplane },
-        Row { label: "Wi-Fi", icon: 12, frames: 1, stat: Stat::Wifi, act: Act::Wifi },
-        Row { label: "Bluetooth", icon: 11, frames: 1, stat: Stat::Bluetooth, act: Act::HostApp("bt-arsenal") },
-        Row { label: "Ethernet / OTG", icon: 13, frames: 1, stat: Stat::Ethernet, act: Act::Detail(Detail::Ethernet) },
-        Row { label: "Net Sharing", icon: 12, frames: 1, stat: Stat::Sharing, act: Act::Sharing },
-        Row { label: "Uplink", icon: 53, frames: 1, stat: Stat::ShareUplink, act: Act::ShareUplink },
-        Row { label: "Sharing info", icon: 17, frames: 1, stat: Stat::None, act: Act::Detail(Detail::Sharing) },
-        Row { label: "5G Modem", icon: 11, frames: 1, stat: Stat::Modem, act: Act::Detail(Detail::Modem) },
-        Row { label: "Routing info", icon: 17, frames: 1, stat: Stat::None, act: Act::Detail(Detail::Routing) },
-        Row { label: "USB OTG Gadget", icon: 37, frames: 1, stat: Stat::UsbGadget, act: Act::UsbGadget },
+        Row { label: "Stealth mode", icon: 48, frames: 1, stat: Stat::Stealth, act: Act::Stealth },
     ],
 };
 
@@ -729,6 +800,23 @@ pub fn is_security_menu(menu: &'static Menu) -> bool {
         || std::ptr::eq(menu, &SECURITY_HARDEN)
 }
 
+pub fn is_network_menu(menu: &'static Menu) -> bool {
+    std::ptr::eq(menu, &NETWORK)
+        || std::ptr::eq(menu, &NETWORK_LINKS)
+        || std::ptr::eq(menu, &NET_SHARING)
+        || std::ptr::eq(menu, &TUNNEL_VPN)
+        || std::ptr::eq(menu, &WEB_KVM)
+}
+
+pub fn is_kali_menu(menu: &'static Menu) -> bool {
+    std::ptr::eq(menu, &KALI)
+        || std::ptr::eq(menu, &KALI_RECON)
+        || std::ptr::eq(menu, &KALI_PACKETS)
+        || std::ptr::eq(menu, &KALI_WIRELESS)
+        || std::ptr::eq(menu, &KALI_USB_HW)
+        || std::ptr::eq(menu, &KALI_CLI)
+}
+
 pub fn is_card_menu(menu: &'static Menu) -> bool {
     std::ptr::eq(menu, &KALI)
         || std::ptr::eq(menu, &DESKTOP)
@@ -850,6 +938,46 @@ pub(super) fn kvm_summary(mode: &str) -> String {
     mode.into()
 }
 
+fn sharing_summary_status() -> String {
+    let raw = cz::share_status();
+    let mode = raw.trim_matches(['<', '>', ' ']);
+    if matches!(mode, "Hotspot" | "To LAN")
+        && super::tunnel::current_share_uplink_target() != "direct"
+    {
+        format!("{mode} + VPN")
+    } else {
+        mode.to_string()
+    }
+}
+
+fn links_summary_status(net: &flipper_ui::net::Net) -> String {
+    if net.airplane {
+        return "Airplane".into();
+    }
+    let mut active = Vec::new();
+    match flipper_ui::status::ethernet() {
+        flipper_ui::Ethernet::Real => {
+            active.push("ETH");
+            if cz::usb_gadget_mode() != "off" {
+                active.push("USB");
+            }
+        }
+        flipper_ui::Ethernet::Usb => active.push("USB"),
+        flipper_ui::Ethernet::Down => {
+            if cz::usb_gadget_mode() != "off" {
+                active.push("USB");
+            }
+        }
+    }
+    if modem_entries().iter().any(|e| e.status == "Connected") {
+        active.push("5G");
+    }
+    if flipper_ui::audio::bluetooth_status() != "OFF" {
+        active.push("BT");
+    }
+    active.join(" + ")
+}
+
 pub fn row_status(stat: &Stat, net: &flipper_ui::net::Net) -> String {
     if let Some(shown) = super::render_demo::row_status(stat) {
         return shown;
@@ -884,6 +1012,7 @@ pub fn row_status(stat: &Stat, net: &flipper_ui::net::Net) -> String {
         Stat::Bluetooth => flipper_ui::audio::bluetooth_status(),
         Stat::Rail(rail) => rail.status(),
         Stat::UsbGadget => cz::usb_gadget_status(),
+        Stat::UsbSummary => cz::usb_gadget_mode().to_uppercase(),
         Stat::HdmiMode => cz::hdmi_status(),
         Stat::KbdLayout => cz::kbd_layout_status(),
         Stat::DesktopMain => flipper_ui::desktop::main_menu_status(),
@@ -917,7 +1046,9 @@ pub fn row_status(stat: &Stat, net: &flipper_ui::net::Net) -> String {
         Stat::KvmPin => super::kvm_pin::pin_status(),
         Stat::KvmPinRotate => super::kvm_pin::rotate_status(),
         Stat::Sharing => cz::share_status(),
+        Stat::SharingSummary => sharing_summary_status(),
         Stat::ShareUplink => super::tunnel::share_uplink_status(),
+        Stat::LinksSummary => links_summary_status(net),
         Stat::TunnelSummary => super::tunnel::summary_status(),
         Stat::TunnelRow(row) => super::tunnel::row_status(*row),
         Stat::CapUart => cz::cap_uart_status(),
@@ -1090,7 +1221,7 @@ mod tests {
             dropdown_of(&TUNNEL_VPN.rows[1].act),
             Some(super::super::dropdown::Choice::TunnelProfile)
         );
-        for parent in [&NETWORK, &KALI] {
+        for parent in [&NETWORK, &KALI_PACKETS] {
             let mut entries = parent.rows.iter().filter(|row| row.label == "Tunnel / VPN");
             let row = entries.next().expect("Tunnel / VPN entry");
             assert!(matches!(row.act, Act::Sub(menu) if std::ptr::eq(menu, &TUNNEL_VPN)));
@@ -1100,11 +1231,76 @@ mod tests {
         // Every row in Tunnel / VPN and the four tunnel Extra Packages entries has a distinct icon.
         let tun_icons: Vec<i32> = TUNNEL_VPN.rows.iter().map(|r| r.icon).collect();
         assert_eq!(tun_icons, vec![50, 42, 51, 18, 47, 52]);
-        assert!(NETWORK.rows.iter().any(|row| row.label == "Uplink"
+        assert!(NET_SHARING.rows.iter().any(|row| row.label == "Uplink"
             && row.icon == 53
             && dropdown_of(&row.act) == Some(super::super::dropdown::Choice::ShareUplink)));
         let extra_tun_icons: Vec<i32> = PACKAGES.rows[7..11].iter().map(|r| r.icon).collect();
         assert_eq!(extra_tun_icons, vec![54, 55, 56, 57]);
+    }
+
+    #[test]
+    fn network_and_kali_arsenal_fit_on_one_screen_with_distinct_icons() {
+        let max_visible = flipper_ui::theme::count::LIST_VISIBLE_ROWS as usize;
+
+        assert_eq!(
+            NETWORK.rows.iter().map(|r| r.label).collect::<Vec<_>>(),
+            ["Wi-Fi", "Links & Radios", "Net Sharing", "Tunnel / VPN", "Web KVM", "Stealth mode"]
+        );
+        assert_eq!(
+            KALI.rows.iter().map(|r| r.label).collect::<Vec<_>>(),
+            [
+                "Recon & Mapping",
+                "Packets & Tunnels",
+                "Wireless & RF",
+                "USB & Hardware",
+                "CLI Toolsets",
+                "Flipper Zero Unleashed",
+            ]
+        );
+        assert!(!KALI.rows.iter().any(|r| r.label.contains("Terminal")));
+        assert!(!KALI.rows.iter().any(|r| r.label == "System Monitor"));
+
+        for menu in [
+            &NETWORK,
+            &NETWORK_LINKS,
+            &NET_SHARING,
+            &KALI,
+            &KALI_RECON,
+            &KALI_PACKETS,
+            &KALI_WIRELESS,
+            &KALI_USB_HW,
+            &KALI_CLI,
+        ] {
+            assert!(
+                menu.rows.len() <= max_visible,
+                "{} has {} rows, exceeding {} visible rows",
+                menu.title,
+                menu.rows.len(),
+                max_visible
+            );
+            let mut icons: Vec<i32> = menu.rows.iter().map(|r| r.icon).collect();
+            let total = icons.len();
+            icons.sort_unstable();
+            icons.dedup();
+            assert_eq!(icons.len(), total, "{} has duplicate icons", menu.title);
+        }
+
+        for menu in [&NETWORK, &NETWORK_LINKS, &NET_SHARING, &TUNNEL_VPN, &WEB_KVM] {
+            assert!(is_network_menu(menu), "{} should be tracked as network", menu.title);
+        }
+        for menu in [&KALI, &KALI_RECON, &KALI_PACKETS, &KALI_WIRELESS, &KALI_USB_HW, &KALI_CLI] {
+            assert!(is_kali_menu(menu), "{} should be tracked as kali", menu.title);
+        }
+
+        assert_eq!(menu_trail(&NETWORK_LINKS), "> Network > Links & Radios");
+        assert_eq!(menu_trail(&NET_SHARING), "> Network > Net Sharing");
+        assert_eq!(menu_trail(&TUNNEL_VPN), "> Network > Tunnel / VPN");
+        assert_eq!(menu_trail(&WEB_KVM), "> Network > Web KVM (:8899)");
+        assert_eq!(menu_trail(&KALI_RECON), "> Kali Arsenal > Recon & Mapping");
+        assert_eq!(menu_trail(&KALI_PACKETS), "> Kali Arsenal > Packets & Tunnels");
+        assert_eq!(menu_trail(&KALI_WIRELESS), "> Kali Arsenal > Wireless & RF");
+        assert_eq!(menu_trail(&KALI_USB_HW), "> Kali Arsenal > USB & Hardware");
+        assert_eq!(menu_trail(&KALI_CLI), "> Kali Arsenal > CLI Toolsets");
     }
 
     #[cfg(feature = "remote")]

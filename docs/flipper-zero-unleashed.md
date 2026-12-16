@@ -82,7 +82,7 @@ To pair the Flipper Mobile App over Bluetooth LE, follow these four steps:
 3. Make sure that the 6-digit passkey on the Flipper LCD matches the code on your phone.
 4. Press `Enter` on the CardputerZero and accept the prompt on your phone.
 
-To send BadUSB keystrokes over USB-C, flip the left-side USB switch on the CardputerZero to `SLAVE`. Connect a USB data cable to `USB-C2` on the right side, and enable `combo` or `hid` mode in `Menu -> Network -> USB OTG Gadget`.
+To send BadUSB keystrokes over USB-C, flip the left-side USB switch on the CardputerZero to `SLAVE`. Connect a USB data cable to `USB-C2` on the right side, and enable `combo` or `hid` mode in `Menu -> Network -> Links & Radios -> USB OTG Gadget`.
 
 ## CC1101 + NFC Cap (Partial)
 

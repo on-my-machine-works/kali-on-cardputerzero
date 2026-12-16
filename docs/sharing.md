@@ -12,11 +12,11 @@ The CardputerZero can share one network link over another. It works as a pocket 
 ## Turn Sharing On
 
 1. Open `Menu -> Network -> Net Sharing`.
-2. Press `Left` or `Right` to select `Hotspot` or `To LAN`. The device starts the mode when the row stays on it for 1.5 seconds, so you can step past `Hotspot` to `To LAN`.
+2. Select `Mode`, and press `Left` or `Right` to choose `Hotspot` or `To LAN`. The device starts the mode when the row stays on it for 1.5 seconds, so you can step past `Hotspot` to `To LAN`.
 3. Open `Sharing info`. It shows the hotspot name and password, the upstream link, and the devices that are connected.
 4. On the hotspot, press `QR` in `Sharing info`. Scan the code with a phone camera to join the hotspot.
 
-To stop sharing, set `Net Sharing` to `OFF`.
+To stop sharing, set `Mode` in `Net Sharing` to `OFF`.
 
 From a terminal:
 
@@ -35,7 +35,7 @@ sudo cz-share set-uplink direct    # Return shared traffic to the direct upstrea
 
 ## Tunneled Uplink (VPN Travel Router)
 
-By default, `Uplink` in `Menu -> Network` is `Direct`, so connected devices use your normal Ethernet, Wi-Fi, USB-C, or modem link. To route connected hotspot or `lan0` devices through a VPN or proxy, open `Menu -> Network -> Uplink`. Select an imported `cz-tunnel` profile from the dropdown list.
+By default, `Uplink` in `Menu -> Network -> Net Sharing` is `Direct`, so connected devices use your normal Ethernet, Wi-Fi, USB-C, or modem link. To route connected hotspot or `lan0` devices through a VPN or proxy, open `Menu -> Network -> Net Sharing -> Uplink`. Select an imported `cz-tunnel` profile from the dropdown list.
 
 With a tunneled uplink, `cz-tunnel` runs `travel-router` (`GW` badge), forwards traffic into `wg0` or `tun0`, clamps TCP MSS, and blocks physical leaks. If a hotel network shows a login page, run `Captive Portal Login (2m)` in `Menu -> Network -> Tunnel / VPN`. The first phone or laptop on your hotspot can then complete the login page. [Proxy, Tunnel and VPN](tunnel.md) covers profile import, QR scanning, and kill-switch behavior.
 

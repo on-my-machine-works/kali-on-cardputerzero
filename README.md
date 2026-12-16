@@ -150,7 +150,7 @@ Download `kali-cardputerzero-arm64.img.xz` from the [latest release](https://git
     </td>
     <td width="50%" align="center">
       <img src="docs/media/screen-kali-arsenal.png" width="380" alt="Kali Arsenal Menu" /><br />
-      <sub><b>Kali Arsenal (<code>[8]</code>)</b>: hosted Wayland offensive apps, BadUSB, and terminals</sub>
+      <sub><b>Kali Arsenal (<code>[8]</code>)</b>: five offensive categories and Flipper Zero Unleashed on one screen</sub>
     </td>
   </tr>
   <tr>
