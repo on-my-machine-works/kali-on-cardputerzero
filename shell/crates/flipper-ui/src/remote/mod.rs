@@ -55,6 +55,9 @@ const MAX_INPUT_BODY: usize = 256; // not-a-panel-dimension
 /// folder, so larger than a key event and still nothing worth allocating for.
 const MAX_ACTION_BODY: usize = 1024; // not-a-panel-dimension
 
+/// Cap on a POST /tunnel/import body (WireGuard .conf, sing-box JSON, or proxy URI).
+const MAX_TUNNEL_BODY: usize = 32 * 1024;
+
 const HEADER: usize = 8;
 
 /// How long a still screen goes without sending anything before a heartbeat does.
@@ -877,6 +880,40 @@ fn serve(
                 answer.as_bytes(),
             )
         }
+        ("GET", "/tunnel/status") => write_response(
+            &mut stream,
+            "200 OK",
+            "application/json; charset=utf-8",
+            tunnel_status_json().as_bytes(),
+        ),
+        ("POST", "/tunnel/import") => {
+            if !secure || auth.is_none() {
+                return write_response(
+                    &mut stream,
+                    "403 Forbidden",
+                    "application/json; charset=utf-8",
+                    b"{\"ok\":false,\"said\":\"HTTPS login required to import tunnel profiles\"}",
+                );
+            }
+            if content_length > MAX_TUNNEL_BODY {
+                return write_response(
+                    &mut stream,
+                    "413 Payload Too Large",
+                    "application/json; charset=utf-8",
+                    b"{\"ok\":false,\"said\":\"profile exceeds 32 KB limit\"}",
+                );
+            }
+            let mut body = vec![0; content_length];
+            reader.read_exact(&mut body)?;
+            let said = String::from_utf8_lossy(&body);
+            let answer = tunnel_import_json(&said);
+            write_response(
+                &mut stream,
+                "200 OK",
+                "application/json; charset=utf-8",
+                answer.as_bytes(),
+            )
+        }
         ("POST", "/input") => {
             let mut body = vec![0; content_length.min(MAX_INPUT_BODY)];
             reader.read_exact(&mut body)?;
@@ -1047,6 +1084,119 @@ fn run_one(shared: &Arc<Shared>, key: &str) -> Result<String, String> {
             Ok(format!("{} starting", app.name))
         }
         Err(_) => Err("the panel is not listening".to_string()),
+    }
+}
+
+fn is_valid_tunnel_profile_name(name: &str) -> bool {
+    let bytes = name.as_bytes();
+    if bytes.is_empty() || bytes.len() > 64 {
+        return false;
+    }
+    let first_ok = bytes[0].is_ascii_alphanumeric() || bytes[0] == b'_';
+    first_ok && bytes.iter().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'.' | b'-'))
+}
+
+fn run_cz_tunnel(args: &[&str], stdin_payload: Option<&[u8]>) -> Result<String, String> {
+    use std::process::{Command, Stdio};
+
+    let (mut cmd, display) =
+        if let Some(override_bin) = std::env::var_os("CZ_TUNNEL_BIN").filter(|v| !v.is_empty()) {
+            let p = PathBuf::from(override_bin);
+            let d = p.to_string_lossy().into_owned();
+            let mut c = Command::new(p);
+            c.args(args);
+            (c, d)
+        } else {
+            let Some(tool) = crate::xdg::cz_bin("cz-tunnel") else {
+                return Err("cz-tunnel helper is not installed".into());
+            };
+            let d = tool.to_string_lossy().into_owned();
+            if unsafe { libc::geteuid() } == 0 {
+                let mut c = Command::new(tool);
+                c.args(args);
+                (c, d)
+            } else {
+                let mut c = Command::new("sudo");
+                c.arg("-n").arg(tool).args(args);
+                (c, d)
+            }
+        };
+
+    cmd.stdin(if stdin_payload.is_some() { Stdio::piped() } else { Stdio::null() })
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+
+    let mut child = cmd.spawn().map_err(|e| format!("{display}: {e}"))?;
+    if let Some(payload) = stdin_payload {
+        if let Some(mut stdin) = child.stdin.take() {
+            let _ = stdin.write_all(payload);
+        }
+    }
+    let out = child.wait_with_output().map_err(|e| format!("{display}: {e}"))?;
+    if out.status.success() {
+        Ok(String::from_utf8_lossy(&out.stdout).into_owned())
+    } else {
+        let err = String::from_utf8_lossy(&out.stderr);
+        let msg = err.trim();
+        if !msg.is_empty() {
+            Err(msg.strip_prefix("cz-tunnel: ").unwrap_or(msg).to_string())
+        } else {
+            let out_msg = String::from_utf8_lossy(&out.stdout);
+            let trimmed = out_msg.trim();
+            Err(if trimmed.is_empty() {
+                "cz-tunnel command failed".into()
+            } else {
+                trimmed.to_string()
+            })
+        }
+    }
+}
+
+fn tunnel_status_json() -> String {
+    let run_dir = std::env::var_os("CZ_TUNNEL_RUN_DIR")
+        .filter(|v| !v.is_empty())
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from("/run/cz-tunnel"));
+    let state_raw = std::fs::read_to_string(run_dir.join("state.json"))
+        .ok()
+        .filter(|s| s.trim_start().starts_with('{'))
+        .unwrap_or_else(|| {
+            String::from("{\"active\":false,\"status\":\"off\",\"badge\":\"\",\"scene\":null}")
+        });
+    let profiles_raw = run_cz_tunnel(&["list-profiles", "--json"], None)
+        .ok()
+        .filter(|s| s.trim_start().starts_with('['))
+        .unwrap_or_else(|| String::from("[]"));
+    format!("{{\"state\":{},\"profiles\":{}}}", state_raw.trim(), profiles_raw.trim())
+}
+
+fn tunnel_import_json(body: &str) -> String {
+    let payload = field(body, "payload").unwrap_or_default();
+    if payload.trim().is_empty() {
+        return String::from("{\"ok\":false,\"said\":\"paste a URI or drop a config file first\"}");
+    }
+    let name = field(body, "name").map(|s| s.trim().to_string()).unwrap_or_default();
+    if !name.is_empty() && !is_valid_tunnel_profile_name(&name) {
+        return String::from(
+            "{\"ok\":false,\"said\":\"invalid profile name (use letters, digits, '_', '.', '-')\"}",
+        );
+    }
+    let storage = match field(body, "storage").as_deref() {
+        Some("persistent") => "persistent",
+        _ => "ephemeral",
+    };
+
+    let mut args = vec!["import", "--from", "stdin"];
+    if !name.is_empty() {
+        args.push("--name");
+        args.push(&name);
+    }
+    args.extend_from_slice(&["--storage", storage, "--json"]);
+
+    match run_cz_tunnel(&args, Some(payload.as_bytes())) {
+        Ok(json_out) if json_out.trim_start().starts_with('{') => json_out,
+        Ok(said) => format!("{{\"ok\":true,\"said\":\"{}\"}}", escape(said.trim())),
+        Err(why) => format!("{{\"ok\":false,\"said\":\"{}\"}}", escape(&why)),
     }
 }
 

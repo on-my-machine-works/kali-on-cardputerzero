@@ -93,6 +93,7 @@ const FLIPPER_ICONS = {
   desktop: '<svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true"><g fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><rect x="1.5" y="2.3" width="13" height="8.7" rx="1.2"/><path d="M5.5 14h5M8 11.2V14"/></g></svg>',
   fit: '<svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true"><path fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" d="M2 6V2h4M2 2l4 4M14 10v4h-4M14 14l-4-4M10 2h4v4M14 2l-4 4M6 14H2v-4M2 14l4-4"/></svg>',
   apps: '<svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true"><g fill="currentColor"><rect x="2" y="2" width="5" height="5" rx="1"/><rect x="9" y="2" width="5" height="5" rx="1"/><rect x="2" y="9" width="5" height="5" rx="1"/><rect x="9" y="9" width="5" height="5" rx="1"/></g></svg>',
+  tunnel: '<svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true"><g fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M8 1.8 13.2 4v4.1c0 3.2-2.2 5.3-5.2 6.1-3-.8-5.2-2.9-5.2-6.1V4Z"/><path d="M5.8 8.2 7.4 9.8 10.5 6.5"/></g></svg>',
 };
 
 // A top-bar button: an icon, and a label that a phone leaves out.
@@ -309,4 +310,177 @@ function flipperApprovals(releaseKeys) {
   box.oncancel = event => { event.preventDefault(); answer(true); };
   cancel.onclick = () => answer(true);
   return () => box.open || performance.now() < blockUntil;
+}
+
+// Tunnel / VPN profile paste & .conf/.json/.yml dropzone for tethered Web KVM users.
+function flipperTunnelDropzone(releaseKeys) {
+  const box = document.createElement('dialog');
+  box.id = 'cz-tunnel-dlg';
+  box.setAttribute('aria-labelledby', 'cz-tunnel-title');
+  box.innerHTML = `
+    <style>
+      #cz-tunnel-dlg { box-sizing:border-box; width:min(440px,94vw); padding:18px; border:1px solid #354965;
+        color:#ebf3ff; background:#0d1626; border-radius:14px; box-shadow:0 12px 50px #0008;
+        font:13px/1.4 system-ui,sans-serif; color-scheme:dark; }
+      #cz-tunnel-dlg::backdrop { background:#030712bc }
+      #cz-tunnel-dlg h2 { margin:0 0 4px; color:#fff; font:700 17px system-ui }
+      #cz-tunnel-dlg .tz-sub { margin:0 0 10px; color:#8fa8c7; font-size:12px }
+      #cz-tunnel-dlg .tz-state { margin:0 0 10px; padding:7px 10px; background:#08101d; border:1px solid #22385c;
+        border-radius:7px; font:600 12px monospace; color:#8fd0ff; white-space:nowrap; overflow:hidden; text-overflow:ellipsis }
+      #cz-tunnel-dlg .tz-drop { display:block; margin:0 0 10px; padding:10px 12px; text-align:center;
+        border:1.5px dashed #3e5b82; border-radius:8px; background:#091220; color:#b6cae3; cursor:pointer }
+      #cz-tunnel-dlg .tz-drop.over, #cz-tunnel-dlg .tz-drop:hover { border-color:#38bcff; color:#fff; background:#10203a }
+      #cz-tunnel-dlg .tz-drop input { display:none }
+      #cz-tunnel-dlg textarea { box-sizing:border-box; width:100%; height:108px; margin:0 0 10px; padding:9px 10px;
+        background:#060b14; color:#ebf3ff; border:1px solid #415777; border-radius:7px;
+        font:12px/1.35 ui-monospace,SFMono-Regular,Consolas,monospace; resize:vertical }
+      #cz-tunnel-dlg .tz-row { display:flex; align-items:center; gap:10px; margin:0 0 10px; flex-wrap:wrap }
+      #cz-tunnel-dlg .tz-name { flex:1 1 160px; box-sizing:border-box; padding:7px 10px;
+        background:#060b14; color:#fff; border:1px solid #415777; border-radius:7px; font:13px system-ui }
+      #cz-tunnel-dlg .tz-ram { display:inline-flex; align-items:center; gap:6px; color:#c8daf0; cursor:pointer; user-select:none }
+      #cz-tunnel-dlg textarea:focus, #cz-tunnel-dlg .tz-name:focus { outline:2px solid #38bcff; outline-offset:1px }
+      #cz-tunnel-dlg .tz-msg { min-height:18px; margin:0 0 10px; font-size:12px; color:#7ee2a8 }
+      #cz-tunnel-dlg .tz-msg.problem { color:#ff8793 }
+      #cz-tunnel-dlg footer { display:flex; justify-content:end; gap:10px }
+      #cz-tunnel-dlg button { padding:8px 14px; font:600 13px system-ui; border-radius:7px; cursor:pointer;
+        background:transparent; color:#dfeaff; border:1px solid #415777 }
+      #cz-tunnel-dlg button[type=submit] { background:#38bcff; border-color:#38bcff; color:#031327 }
+      #cz-tunnel-dlg button:disabled { opacity:.55 }
+    </style>
+    <form method="dialog" autocomplete="off">
+      <h2 id="cz-tunnel-title">Tunnel / VPN Profile Import</h2>
+      <p class="tz-sub">Drop a WireGuard <code>.conf</code>, sing-box <code>.json</code>, or hev <code>.yml</code>, or paste a proxy/VPN URI.</p>
+      <div class="tz-state" id="tz-state">Tunnel: checking…</div>
+      <label class="tz-drop" id="tz-drop">
+        <span>Drop <b>.conf / .json / .yml</b> here or click to choose file</span>
+        <input type="file" id="tz-file" accept=".conf,.json,.yml,.yaml,.txt">
+      </label>
+      <textarea id="tz-payload" spellcheck="false" autocapitalize="off"
+        placeholder="Paste [Interface]/[Peer], socks5://, http://, ssh://, ss://, vless://, trojan://, hy2://, ligolo://, or tailscale://"></textarea>
+      <div class="tz-row">
+        <input type="text" class="tz-name" id="tz-name" maxlength="64" spellcheck="false"
+          placeholder="Profile name (optional, e.g. hotel-wg)">
+        <label class="tz-ram"><input type="checkbox" id="tz-ram" checked> RAM-Only (ephemeral)</label>
+      </div>
+      <p class="tz-msg" id="tz-msg" role="status"></p>
+      <footer>
+        <button type="button" id="tz-close">Close</button>
+        <button type="submit" id="tz-submit">Import Profile</button>
+      </footer>
+    </form>`;
+  document.body.append(box);
+  const stateEl = box.querySelector('#tz-state');
+  const dropEl = box.querySelector('#tz-drop');
+  const fileEl = box.querySelector('#tz-file');
+  const payloadEl = box.querySelector('#tz-payload');
+  const nameEl = box.querySelector('#tz-name');
+  const ramEl = box.querySelector('#tz-ram');
+  const msgEl = box.querySelector('#tz-msg');
+  const closeBtn = box.querySelector('#tz-close');
+  const submitBtn = box.querySelector('#tz-submit');
+  let blockUntil = 0;
+
+  const say = (text, bad = false) => {
+    msgEl.textContent = text;
+    msgEl.classList.toggle('problem', bad);
+  };
+  const close = () => {
+    if (box.open) {
+      box.close();
+      blockUntil = performance.now() + 250;
+    }
+  };
+  async function refreshStatus() {
+    try {
+      const r = await fetch('tunnel/status', { cache: 'no-store' });
+      if (!r.ok) return;
+      const data = await r.json();
+      const st = data.state || {};
+      const profs = Array.isArray(data.profiles) ? data.profiles : [];
+      const activeTxt = st.active
+        ? `ACTIVE [${st.badge || st.scene}] (${st.scene || '-'})`
+        : (st.badge === 'KILL' ? 'KILL-SWITCH HELD' : 'OFF');
+      stateEl.textContent = `Tunnel: ${activeTxt} · Profiles: ${profs.length}`;
+    } catch {
+      stateEl.textContent = 'Tunnel: status unavailable';
+    }
+  }
+  function loadFile(file) {
+    if (!file) return;
+    if (file.size > 24576) {
+      say('File exceeds 24 KB limit.', true);
+      return;
+    }
+    const reader = new FileReader();
+    reader.onload = () => {
+      payloadEl.value = String(reader.result || '');
+      if (!nameEl.value.trim()) {
+        const stem = file.name.replace(/\.[^.]+$/, '').replace(/[^A-Za-z0-9_.-]+/g, '-').replace(/^[-.]+|[-.]+$/g, '');
+        if (stem) nameEl.value = stem.slice(0, 64);
+      }
+      say(`Loaded ${file.name} (${file.size} B).`);
+    };
+    reader.readAsText(file);
+  }
+  dropEl.addEventListener('dragover', e => { e.preventDefault(); dropEl.classList.add('over'); });
+  dropEl.addEventListener('dragleave', () => dropEl.classList.remove('over'));
+  dropEl.addEventListener('drop', e => {
+    e.preventDefault();
+    dropEl.classList.remove('over');
+    if (e.dataTransfer && e.dataTransfer.files && e.dataTransfer.files[0]) loadFile(e.dataTransfer.files[0]);
+  });
+  fileEl.addEventListener('change', () => {
+    if (fileEl.files && fileEl.files[0]) loadFile(fileEl.files[0]);
+    fileEl.value = '';
+  });
+  box.querySelector('form').onsubmit = async e => {
+    e.preventDefault();
+    if (location.protocol !== 'https:') {
+      say('Enable HTTPS in Web KVM before uploading tunnel credentials.', true);
+      return;
+    }
+    const payload = payloadEl.value.trim();
+    if (!payload) {
+      say('Paste a URI or drop a config file first.', true);
+      return;
+    }
+    submitBtn.disabled = true;
+    say('Importing profile…');
+    try {
+      const r = await fetch('tunnel/import', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          payload,
+          name: nameEl.value.trim(),
+          storage: ramEl.checked ? 'ephemeral' : 'persistent',
+        }),
+        cache: 'no-store',
+      });
+      const res = await r.json();
+      if (res.ok) {
+        payloadEl.value = '';
+        say(`Imported '${res.name}' (${res.storage}, engine=${res.engine || '-'}).`);
+        await refreshStatus();
+      } else {
+        say(res.said || 'Import failed.', true);
+      }
+    } catch {
+      say('Network error while importing profile.', true);
+    } finally {
+      submitBtn.disabled = false;
+    }
+  };
+  closeBtn.onclick = close;
+  box.oncancel = e => { e.preventDefault(); close(); };
+  return {
+    open() {
+      if (releaseKeys) releaseKeys();
+      say('');
+      if (!box.open) box.showModal();
+      refreshStatus();
+      payloadEl.focus();
+    },
+    isOpen: () => box.open || performance.now() < blockUntil,
+  };
 }

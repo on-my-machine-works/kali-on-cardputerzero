@@ -507,3 +507,231 @@ fn https_approval_requires_pin_origin_and_one_live_request() {
         other => panic!("stale approval stream: {other:?}"),
     }
 }
+
+#[test]
+fn tunnel_dropzone_imports_ephemeral_profiles_and_honours_pin_auth() {
+    use flipper_ui::remote::AuthConfig;
+    use rustls::{
+        pki_types::{pem::PemObject, CertificateDer},
+        ClientConfig, ClientConnection, RootCertStore, StreamOwned,
+    };
+    use std::os::unix::fs::PermissionsExt;
+    use std::process::Command;
+    use std::sync::Arc;
+
+    let td = std::env::temp_dir().join(format!("cz-kvm-tunnel-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&td);
+    let run_dir = td.join("run");
+    let etc_dir = td.join("etc");
+    let cert_dir = td.join("cert");
+    std::fs::create_dir_all(&cert_dir).unwrap();
+
+    let repo_root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .and_then(|p| p.parent())
+        .and_then(|p| p.parent())
+        .expect("repo root");
+    let cz_tunnel = repo_root.join("scripts/cz-tunnel");
+    assert!(cz_tunnel.is_file(), "missing scripts/cz-tunnel");
+
+    std::env::set_var("CZ_TUNNEL_BIN", &cz_tunnel);
+    std::env::set_var("CZ_TUNNEL_RUN_DIR", &run_dir);
+    std::env::set_var("CZ_TUNNEL_ETC_DIR", &etc_dir);
+
+    // 1. Plaintext HTTP Web KVM MUST reject /tunnel/import even after PIN login.
+    let http_view = RemoteView::bind_secured(
+        &["127.0.0.1:0"],
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("assets/remote"),
+        Some(AuthConfig::new("246810".into(), true)),
+    )
+    .expect("bind http secured");
+    let http_addr = http_view.addr();
+    let http_host = format!("127.0.0.1:{}", http_addr.port());
+    let login_body = "{\"pin\":\"246810\"}";
+    let mut http_login = TcpStream::connect(http_addr).expect("connect http login");
+    write!(
+        http_login,
+        "POST /login HTTP/1.1\r\nHost: {http_host}\r\nOrigin: http://{http_host}\r\nContent-Length: {}\r\n\r\n{login_body}",
+        login_body.len()
+    )
+    .expect("write http login");
+    let mut http_login_reader = BufReader::new(http_login);
+    let mut http_cookie = String::new();
+    loop {
+        let mut h = String::new();
+        http_login_reader.read_line(&mut h).expect("hdr");
+        let ht = h.trim_end();
+        if ht.is_empty() {
+            break;
+        }
+        if let Some((_, v)) =
+            ht.split_once(':').filter(|(k, _)| k.eq_ignore_ascii_case("set-cookie"))
+        {
+            http_cookie = format!("Cookie: {}\r\n", v.split(';').next().unwrap_or("").trim());
+        }
+    }
+    assert!(http_cookie.contains("cz_kvm="));
+    let plain_imp_body =
+        "{\"payload\":\"socks5://10.55.0.2:1080\",\"name\":\"plain\",\"storage\":\"ephemeral\"}";
+    let (plain_imp_st, plain_imp_bytes) = request(
+        http_addr,
+        &format!(
+            "POST /tunnel/import HTTP/1.1\r\nHost: {http_host}\r\n{http_cookie}Origin: http://{http_host}\r\nContent-Length: {}\r\n\r\n{plain_imp_body}",
+            plain_imp_body.len()
+        ),
+    );
+    assert!(plain_imp_st.contains("403"), "HTTP import must be forbidden: {plain_imp_st}");
+    assert!(
+        String::from_utf8_lossy(&plain_imp_bytes).contains("HTTPS login required"),
+        "expected HTTPS requirement message"
+    );
+    drop(http_view);
+
+    // 2. HTTPS Web KVM with PIN authentication allows validated 0600 profile uploads.
+    let cert_out = Command::new("openssl")
+        .current_dir(&cert_dir)
+        .args([
+            "req",
+            "-x509",
+            "-newkey",
+            "ec",
+            "-pkeyopt",
+            "ec_paramgen_curve:prime256v1",
+            "-nodes",
+            "-days",
+            "1",
+            "-subj",
+            "/CN=localhost",
+            "-addext",
+            "subjectAltName=DNS:localhost",
+            "-addext",
+            "basicConstraints=critical,CA:FALSE",
+            "-keyout",
+            "privkey.pem",
+            "-out",
+            "fullchain.pem",
+        ])
+        .output()
+        .expect("openssl cert");
+    assert!(cert_out.status.success(), "{}", String::from_utf8_lossy(&cert_out.stderr));
+
+    let mut roots = RootCertStore::empty();
+    roots.add(CertificateDer::from_pem_file(cert_dir.join("fullchain.pem")).unwrap()).unwrap();
+    let tls_client =
+        Arc::new(ClientConfig::builder().with_root_certificates(roots).with_no_client_auth());
+    let tls_auth = AuthConfig::new("246810".into(), true).with_tls(&cert_dir).expect("tls auth");
+
+    let view = RemoteView::bind_secured(
+        &["127.0.0.1:0"],
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("assets/remote"),
+        Some(tls_auth),
+    )
+    .expect("bind https secured");
+    let addr = view.addr();
+    let host = format!("localhost:{}", addr.port());
+
+    let https_req = |req_line: &str,
+                     extra_headers: &str,
+                     body: &str|
+     -> (String, String, Vec<u8>) {
+        let tcp = TcpStream::connect(addr).expect("connect tls");
+        tcp.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+        let conn =
+            ClientConnection::new(tls_client.clone(), "localhost".try_into().unwrap()).unwrap();
+        let mut stream = StreamOwned::new(conn, tcp);
+        write!(
+            stream,
+            "{req_line} HTTP/1.1\r\nHost: {host}\r\n{extra_headers}Content-Length: {}\r\n\r\n{body}",
+            body.len()
+        )
+        .expect("tls write");
+        let mut reader = BufReader::new(stream);
+        let mut status = String::new();
+        reader.read_line(&mut status).expect("tls status");
+        let mut set_cookie = String::new();
+        let mut content_len = 0usize;
+        loop {
+            let mut h = String::new();
+            reader.read_line(&mut h).expect("tls hdr");
+            let ht = h.trim_end();
+            if ht.is_empty() {
+                break;
+            }
+            if let Some((k, v)) = ht.split_once(':') {
+                let v = v.trim();
+                if k.eq_ignore_ascii_case("set-cookie") {
+                    set_cookie = v.split(';').next().unwrap_or("").trim().to_string();
+                } else if k.eq_ignore_ascii_case("content-length") {
+                    content_len = v.parse().unwrap_or(0);
+                }
+            }
+        }
+        let mut resp_body = vec![0; content_len];
+        if content_len > 0 {
+            reader.read_exact(&mut resp_body).expect("tls body");
+        }
+        (status, set_cookie, resp_body)
+    };
+
+    // Unauthenticated callers cannot read tunnel status or import profiles over HTTPS either.
+    let (unauth_st, _, _) = https_req("GET /tunnel/status", "", "");
+    assert!(unauth_st.contains("401"), "unauthenticated status: {unauth_st}");
+    let (unauth_imp, _, _) =
+        https_req("POST /tunnel/import", &format!("Origin: https://{host}\r\n"), "{}");
+    assert!(unauth_imp.contains("401"), "unauthenticated import: {unauth_imp}");
+
+    // Authenticate with PIN over HTTPS to obtain `__Host-cz_kvm` Secure session cookie.
+    let (login_status, session_kv, _) =
+        https_req("POST /login", &format!("Origin: https://{host}\r\n"), login_body);
+    assert!(login_status.contains("200"), "{login_status}");
+    assert!(session_kv.starts_with("__Host-cz_kvm="), "expected __Host- cookie, got {session_kv}");
+    let cookie = format!("Cookie: {session_kv}\r\n");
+    let valid_hdrs = format!("{cookie}Origin: https://{host}\r\n");
+
+    // Authenticated page & shared JS expose the dropzone button and HTTPS transport guard.
+    let (_, _, page_bytes) = https_req("GET /", &cookie, "");
+    let page = String::from_utf8_lossy(&page_bytes);
+    assert!(page.contains("flipperTunnelDropzone") && page.contains("modalOpen()"));
+    let (_, _, js_bytes) = https_req("GET /remote.js", &cookie, "");
+    let js = String::from_utf8_lossy(&js_bytes);
+    assert!(js.contains("tunnel/import") && js.contains("cz-tunnel-dlg"));
+
+    // Cross-origin POST is rejected by CSRF check even with a valid session cookie.
+    let (csrf_st, _, _) = https_req(
+        "POST /tunnel/import",
+        &format!("{cookie}Origin: https://evil.invalid\r\n"),
+        "{}",
+    );
+    assert!(csrf_st.contains("403"), "cross-origin import: {csrf_st}");
+
+    // Valid VLESS import over HTTPS Web KVM writes a 0600 sing-box JSON profile in ephemeral /run only.
+    let vless_body = "{\"payload\":\"vless://b831381d-6324-4d53-ad4f-8cda98b3f811@kvm.example.com:443?security=tls&sni=kvm.example.com#kvm-vless\",\"name\":\"\",\"storage\":\"ephemeral\"}";
+    let (imp_st, _, imp_bytes) = https_req("POST /tunnel/import", &valid_hdrs, vless_body);
+    assert!(imp_st.contains("200"), "import status: {imp_st}");
+    let imp_txt = String::from_utf8_lossy(&imp_bytes);
+    assert!(imp_txt.contains("\"ok\": true") || imp_txt.contains("\"ok\":true"), "{imp_txt}");
+    assert!(imp_txt.contains("\"engine\": \"sing-box\""), "{imp_txt}");
+
+    let prof_file = run_dir.join("profiles/kvm-vless.json");
+    assert!(prof_file.is_file(), "expected 0600 profile in ephemeral run_dir");
+    assert_eq!(std::fs::metadata(&prof_file).unwrap().permissions().mode() & 0o777, 0o600);
+    assert!(!etc_dir.exists(), "ephemeral Web KVM import touched persistent etc_dir");
+
+    // Path-traversal profile name is rejected cleanly.
+    let bad_body = "{\"payload\":\"socks5://10.55.0.2:1080\",\"name\":\"../escape\",\"storage\":\"ephemeral\"}";
+    let (_, _, bad_bytes) = https_req("POST /tunnel/import", &valid_hdrs, bad_body);
+    let bad_txt = String::from_utf8_lossy(&bad_bytes);
+    assert!(bad_txt.contains("\"ok\":false"), "{bad_txt}");
+
+    // GET /tunnel/status lists the imported profile with secrets redacted.
+    let (st_hdr, _, st_bytes) = https_req("GET /tunnel/status", &cookie, "");
+    assert!(st_hdr.contains("200"));
+    let st_txt = String::from_utf8_lossy(&st_bytes);
+    assert!(st_txt.contains("\"kvm-vless\""), "{st_txt}");
+    assert!(!st_txt.contains("b831381d"), "UUID leaked in /tunnel/status: {st_txt}");
+
+    std::env::remove_var("CZ_TUNNEL_BIN");
+    std::env::remove_var("CZ_TUNNEL_RUN_DIR");
+    std::env::remove_var("CZ_TUNNEL_ETC_DIR");
+    let _ = std::fs::remove_dir_all(&td);
+}
