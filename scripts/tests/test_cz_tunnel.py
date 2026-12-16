@@ -3551,6 +3551,41 @@ _cz_tunnel_precmd
         self.assertEqual(res.returncode, 0, f"stdout={res.stdout}\nstderr={res.stderr}")
         self.run_cli("down")
 
+    def test_audit_docs_tunnel_cli_flags_match_help_and_switch_table(self) -> None:
+        doc_path = REPO_ROOT / "docs" / "tunnel.md"
+        doc_txt = doc_path.read_text(encoding="utf-8")
+
+        # 1. Collect every flag advertised by `cz-tunnel --help` and all public subcommand `--help` outputs
+        help_blobs = [self.run_cli("--help").stdout]
+        for subcmd in ("up", "down", "status", "verify", "import", "list-profiles", "portal-grace"):
+            r_h = self.run_cli(subcmd, "--help")
+            self.assertEqual(r_h.returncode, 0, r_h.stderr)
+            help_blobs.append(r_h.stdout)
+        cli_help_flags = set(re.findall(r"--[a-z][a-z0-9-]*", "\n".join(help_blobs)))
+
+        # 2. Extract the Command-Line Reference and Switches table from docs/tunnel.md
+        ref_sec = doc_txt.split("## Command-Line Reference and Switches", 1)[1].split("\n## ", 1)[0]
+        table_lines = [ln for ln in ref_sec.splitlines() if ln.strip().startswith("|")]
+        table_flags = set(re.findall(r"--[a-z][a-z0-9-]*", "\n".join(table_lines)))
+        self.assertTrue(table_flags, "No flags parsed from Command-Line Reference and Switches table")
+
+        # Every flag documented in the switch table must exist in cz-tunnel --help
+        self.assertEqual(table_flags - cli_help_flags, set())
+
+        # 3. Every flag used on a `cz-tunnel` invocation inside docs/tunnel.md must exist in both --help and the table
+        example_flags: set[str] = set()
+        for block in re.findall(r"```bash\n(.*?)```", doc_txt, flags=re.S):
+            for ln in block.splitlines():
+                stripped = ln.strip()
+                if stripped.startswith("#") or "cz-tunnel" not in stripped:
+                    continue
+                after_cmd = stripped.split("cz-tunnel", 1)[1]
+                for fl in re.findall(r"--[a-z][a-z0-9-]*", after_cmd):
+                    example_flags.add(fl)
+        self.assertTrue(example_flags)
+        self.assertEqual(example_flags - cli_help_flags, set(), f"Doc flags missing from CLI --help: {example_flags - cli_help_flags}")
+        self.assertEqual(example_flags - table_flags, set(), f"Doc example flags missing from reference table: {example_flags - table_flags}")
+
 
 class patch_env:
     def __init__(self, new_env: dict[str, str]) -> None:

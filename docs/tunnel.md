@@ -57,13 +57,18 @@ Three other screens also connect to `cz-tunnel`:
 
 `cz-tunnel` accepts standard WireGuard `.conf` files and proxy URIs (`socks5://`, `socks5h://`, `socks4://`, `http://`, `https://`, `ss://`, `vless://`, `trojan://`, and `hy2://`). You can also import a `sing-box` outbound JSON file. Every profile file uses `0600` permissions, and `list-profiles` masks passwords and tokens in its output.
 
+Do not pass secret tokens or passwords directly in shell arguments when you want zero disk trace. Interactive shells record command arguments in `~/.zsh_history` on the microSD card even when `--storage ephemeral` is active. Instead, scan a QR code, use the Web KVM `Tunnel` drawer, or pipe the URI into `sudo cz-tunnel import --from stdin --storage ephemeral`.
+
 Run these commands in a terminal to import and list profiles:
 
 ```bash
 # Scan a WireGuard or proxy QR code from the rear camera into RAM:
 sudo cz-tunnel import --from qr --name hotel-wg --storage ephemeral
 
-# Import a proxy URI or save a profile on disk across reboots:
+# Read a secret URI from standard input into RAM so nothing enters ~/.zsh_history:
+sudo cz-tunnel import --from stdin --name c2-ts --storage ephemeral
+
+# Import a local proxy URI or save a profile on disk across reboots:
 sudo cz-tunnel import --from uri "socks5h://10.55.0.2:1080" --name laptop-s5 --storage ephemeral
 sudo cz-tunnel import --from uri "http://192.0.2.20:8080" --name lab-http --storage persistent
 sudo cz-tunnel import --from file ~/wg0.conf --name office-wg --storage persistent
@@ -85,7 +90,7 @@ Use `sidekick` when the CardputerZero connects to your computer over one USB-C c
 2. On your computer, bind your HTTP or SOCKS5 proxy to `10.55.0.2` (or open an SSH reverse SOCKS tunnel with `ssh -R 1080 kali@10.55.0.1`).
 3. On the CardputerZero, select `Sidekick` in `Tunnel / VPN -> Scene`, or run `sudo cz-tunnel up --scene sidekick`.
 
-Without `--upstream`, `sidekick` probes `10.55.0.2` on ports `1080`, `7890`, `10808`, and `8080`, plus `127.0.0.1:1080`, with a 250 ms timeout. It writes `/run/cz-tunnel/proxy.env` (loaded by new shells and `cz-term`) and `/run/cz-tunnel/apt-proxy.conf` (loaded by `apt`). If you unplug USB-C or switch USB to `HOST`, a `udev` rule deletes both files within one second. Terminal commands then do not hang.
+Without `--upstream`, `sidekick` probes `10.55.0.2` on ports `1080`, `7890`, `10808`, and `8080`, plus `127.0.0.1:1080`, with a 250 ms timeout. It writes `/run/cz-tunnel/proxy.env` and `/run/cz-tunnel/apt-proxy.conf` (loaded by `apt`). A prompt hook in `/etc/profile.d/cz-tunnel.sh` loads `proxy.env` in open Zsh and Bash shells and unsets all `*_PROXY` variables at the next prompt when `proxy.env` disappears. If you unplug USB-C or switch USB to `HOST`, a `udev` rule deletes both files within one second. Terminal commands then do not hang.
 
 If you run tools that ignore proxy environment variables, pass `--scope global-tun --engine hev` to route full Layer 3 traffic over `usb0` through `hev-socks5-tunnel`:
 
@@ -95,7 +100,7 @@ sudo cz-tunnel up --scene sidekick --upstream http://10.55.0.2:7890
 sudo cz-tunnel up --scene sidekick --scope global-tun --engine hev --upstream socks5://10.55.0.2:1080
 ```
 
-### Scene 2: `shield` and `travel-router` (Full-Device VPN and Pocket Router)
+### Scenes 2 and 3: `shield` and `travel-router` (Full-Device VPN and Pocket Router)
 
 `shield` routes traffic from the CardputerZero itself through a WireGuard, SOCKS5 TUN (`hev`), `sing-box`, or `tor` interface. `travel-router` forwards [Net Sharing](sharing.md) traffic (`Hotspot` or `To LAN`) into the tunnel. It also clamps TCP MSS values to match the tunnel MTU.
 
@@ -117,7 +122,7 @@ sudo cz-tunnel portal-grace --seconds 120
 
 During `portal-grace`, the status badge shows `PORTAL`. On `travel-router`, the first phone or laptop on your CardputerZero hotspot can complete the hotel splash login directly. As soon as an HTTP `204` connectivity probe succeeds, or when the timer ends, `cz-tunnel` restores strict DNS and kill-switch protection. If restoring routes or DNS fails at expiration under `--killswitch strict`, `cz-tunnel` enters `KILL` (`killswitch-hold`) so traffic cannot leak in the clear.
 
-### Scene 3: `surgical` and `px` (Per-Command Proxy Wrapping)
+### Scene 4: `surgical` and `px` (Per-Command Proxy Wrapping)
 
 Use `surgical` when you run local subnet tools (`nmap`, `arp-scan`, `bettercap`) directly and route only chosen commands through a proxy. Selected commands (`curl`, `ffuf`, `git`, `cha`) can exit through SSH, SOCKS5, HTTP, `sing-box`, or Tor. `surgical` never alters the kernel routing table or `/etc/resolv.conf`.
 
@@ -135,29 +140,32 @@ px curl -s https://ifconfig.me
 px git clone https://github.com/example/repo.git
 ```
 
-### Scene 4: `dropbox` (Headless Reverse Pivot)
+### Scene 5: `dropbox` (Headless Reverse Pivot)
 
 Use `dropbox` when you leave the CardputerZero on USB-C wall power in `HOST` mode with `lan0` plugged into a switch. The CardputerZero keeps its `lan0` DHCP default gateway for local VLANs and your external server. An outbound worker calls home with automatic retry backoff.
 
 `dropbox` turns on `--stealth-couple on` and `--storage ephemeral` by default. Incoming packets to ports `22`, `5900`, and `8899` on `lan0` and `wlan0` drop at the firewall. SSH and Web KVM stay reachable over the tunnel interface (`wg0` or `tailscale0`) and over USB-C (`usb0`).
 
+For `--engine ssh`, the worker runs non-interactively with `BatchMode=yes` and `ExitOnForwardFailure=yes`. You can pass `--ssh-key` and `--ssh-known-hosts` explicitly. Without `--ssh-key`, `cz-tunnel` finds keys in the calling `sudo` user directory (`/home/kali/.ssh/`) or `/root/.ssh/` and stages them in `/run/cz-tunnel/workers/` with `0600` permissions.
+
 ```bash
 # Reverse WireGuard call-home (adds PersistentKeepalive = 25 automatically):
 sudo cz-tunnel up --scene dropbox --engine wg --profile c2-wg
 
-# Reverse SSH port forward (-R 2222:127.0.0.1:22 and -R 1080):
-sudo cz-tunnel up --scene dropbox --engine ssh --upstream ssh://op@203.0.113.50:22
+# Reverse SSH port forward (-R 2222:127.0.0.1:22 and -R 1080) with a pinned host key:
+sudo cz-tunnel up --scene dropbox --engine ssh --upstream ssh://op@203.0.113.50:22 --ssh-key ~/.ssh/id_ed25519 --ssh-known-hosts ~/c2_known_hosts
 
-# Ligolo-ng TLS agent or Tailscale subnet router (install from Extra Packages first):
+# Ligolo-ng TLS agent or Tailscale subnet router (import tokens via stdin first):
 sudo cz-tunnel up --scene dropbox --engine ligolo --upstream ligolo://203.0.113.50:443?fingerprint=<sha256>
-sudo cz-tunnel up --scene dropbox --engine tailscale --upstream tailscale://tskey-auth-xxxx
+sudo cz-tunnel import --from stdin --name c2-ts --storage ephemeral
+sudo cz-tunnel up --scene dropbox --profile c2-ts
 ```
 
-### Scene 5: `iot-tap` (`lan0` Quarantine and Remote MITM Forwarder)
+### Scene 6: `iot-tap` (`lan0` Quarantine and Remote MITM Forwarder)
 
 Use `iot-tap` to inspect an IoT device on `lan0` without running heavy Java or Python proxies in the 414 MiB RAM. Connect `wlan0` (or a VPN) to your lab network, set the physical USB switch to `HOST`, and plug the target device into `lan0`.
 
-`cz-tunnel` assigns `10.66.0.1/24` to `lan0` and starts a scoped `dnsmasq` DHCP pool (`10.66.0.10` through `10.66.0.50`). Firewall rules in `inet cz_tunnel` block target access to CardputerZero ports except DHCP, redirected DNS, and optional port `8088`. The firewall also drops packets from `lan0` toward private lab subnets (`10.0.0.0/8`, `172.16.0.0/12`, `192.168.0.0/16`). Policy routing forwards TCP and DNS from `lan0` to your workstation listener (`hev` for SOCKS5, or `redsocks` for Burp Suite and `mitmproxy`).
+`cz-tunnel` assigns `10.66.0.1/24` to `lan0` and starts a scoped `dnsmasq` DHCP pool (`10.66.0.10` through `10.66.0.50`). Firewall rules in `inet cz_tunnel` accept DHCP (`:67`), redirected DNS (`:53`), and optional port `8088` on `10.66.0.1`, while blocking all other CardputerZero ports. The firewall rejects QUIC (`udp/443`) and encrypted DNS (`:853`) so targets fall back to TCP `:443`. It also drops packets from `lan0` toward private lab subnets (`10.0.0.0/8`, `172.16.0.0/12`, `192.168.0.0/16`, `169.254.0.0/16`). Policy routing forwards TCP and DNS from `lan0` to your workstation listener (`hev` for SOCKS5, or `redsocks` `http-connect` for Burp Suite and `mitmproxy`).
 
 If you pass `--ca-cert`, `cz-tunnel` serves the public certificate file at `http://10.66.0.1:8088/ca.crt` so you can install it on the target device:
 
@@ -195,10 +203,20 @@ sudo cz-tunnel portal-grace [--seconds 120]
 | `--stealth-couple` | `on`, `off` | `on` drops unsolicited inbound `:22`, `:5900`, and `:8899` on physical interfaces while allowing `usb0` and tunnel interfaces. |
 | `--storage` | `ephemeral`, `persistent` | `ephemeral` writes only to `/run/cz-tunnel/` in RAM. `persistent` saves profiles to `/etc/cz-tunnel/profiles/`. |
 | `--on-usb-flip` | `auto-teardown`, `pause-wait`, `ignore` | Controls what happens when the physical USB switch toggles between `SLAVE` (`usb0`) and `HOST` (`lan0` and USB-A). |
+| `--import` | `host-auto` | Probes `10.55.0.2` and `127.0.0.1:1080` for an open host proxy during `sidekick` bring-up. |
+| `--share-mode` | `hotspot`, `lan`, `to-lan` | Selects the [Net Sharing](sharing.md) mode when `travel-router` starts downstream sharing automatically. |
+| `--ca-cert` | `<path>` | Serves a public MITM CA certificate file at `http://10.66.0.1:8088/ca.crt` in `iot-tap`. |
+| `--ssh-key` | `<path>` | Stages an SSH private key file into `/run/cz-tunnel/workers/` (`0600`) for `--engine ssh`. |
+| `--ssh-known-hosts` | `<path>` | Pins an SSH `known_hosts` file with `StrictHostKeyChecking=yes` for `--engine ssh`. |
+| `--keep-killswitch` | Flag on `down` | Stops tunnel workers while holding the strict `inet cz_tunnel` kill-switch (`KILL` badge). |
+| `--from` | `qr`, `uri`, `file`, `stdin`, `host-auto` | Selects the input source for `cz-tunnel import`. |
+| `--name` | `<id>` | Sets the profile name during `cz-tunnel import`. |
+| `--seconds` | `5`..`3600` (default `120`) | Sets the captive portal login window duration for `cz-tunnel portal-grace`. |
+| `--json` / `--badge` | Output flags | `--json` prints machine-readable JSON on `status`, `verify`, `import`, and `list-profiles`. `--badge` prints the compact HUD token on `status`. |
 
 ## Base Engines and Extra Packages
 
-The base image includes `wireguard-tools`, `hev-socks5-tunnel`, `redsocks`, `proxychains4`, `openssh-client`, `nftables`, and the `IMX219` QR scanner (`cz-qr-scan`). These packages add less than 2 MiB to the base root filesystem and use 0 MiB of RAM when no tunnel is active.
+The base image includes `wireguard-tools`, `hev-socks5-tunnel`, `redsocks`, `proxychains4`, `nftables`, and the `IMX219` QR scanner (`cz-qr-scan`). These packages add less than 2 MiB to the base root filesystem and use 0 MiB of RAM when no tunnel is active. If `/usr/bin/ssh` is not installed for `--engine ssh`, `cz-tunnel` prompts you to run `sudo apt install openssh-client`.
 
 Four optional engines live in `Menu -> Settings -> Apps & Updates -> Extra Packages` (or `sudo cz-pkg install <Name> <pkg>`):
 
