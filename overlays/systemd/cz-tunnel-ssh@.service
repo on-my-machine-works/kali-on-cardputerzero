@@ -7,7 +7,7 @@ ConditionPathExists=/run/cz-tunnel/workers/ssh-%i.config
 
 [Service]
 Type=simple
-ExecStart=/usr/bin/ssh -NT -F /run/cz-tunnel/workers/ssh-%i.config tunnel-target
+ExecStart=/usr/bin/ssh -NT -o BatchMode=yes -o ServerAliveInterval=20 -o ServerAliveCountMax=3 -o ExitOnForwardFailure=yes -F /run/cz-tunnel/workers/ssh-%i.config tunnel-target
 Restart=always
 RestartSec=5s
 RestartSteps=4

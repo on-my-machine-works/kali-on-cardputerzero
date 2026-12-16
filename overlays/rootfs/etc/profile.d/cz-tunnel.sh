@@ -5,11 +5,23 @@
 _cz_tunnel_sync_env() {
     _cz_pe="${CZ_TUNNEL_RUN_DIR:-/run/cz-tunnel}/proxy.env"
     if [ -r "$_cz_pe" ]; then
-        # shellcheck source=/dev/null
-        . "$_cz_pe"
-        _CZ_TUNNEL_ENV_ACTIVE=1
-    elif [ "${_CZ_TUNNEL_ENV_ACTIVE:-0}" = "1" ]; then
-        unset ALL_PROXY HTTPS_PROXY HTTP_PROXY all_proxy https_proxy http_proxy NO_PROXY no_proxy _CZ_TUNNEL_ENV_ACTIVE
+        _cz_sig=""
+        while IFS= read -r _cz_ln; do
+            case "$_cz_ln" in
+                export\ ALL_PROXY=*) _cz_sig="$_cz_ln"; break ;;
+            esac
+        done < "$_cz_pe"
+        if [ "${CZ_TUNNEL_ENV_ACTIVE:-0}" != "1" ] || [ "${_CZ_TUNNEL_ENV_SIG:-}" != "$_cz_sig" ]; then
+            # shellcheck source=/dev/null
+            . "$_cz_pe"
+            CZ_TUNNEL_ENV_ACTIVE=1
+            export CZ_TUNNEL_ENV_ACTIVE
+            _CZ_TUNNEL_ENV_ACTIVE=1
+            _CZ_TUNNEL_ENV_SIG="$_cz_sig"
+        fi
+        unset _cz_sig _cz_ln
+    elif [ "${CZ_TUNNEL_ENV_ACTIVE:-0}" = "1" ] || [ "${_CZ_TUNNEL_ENV_ACTIVE:-0}" = "1" ]; then
+        unset HTTP_PROXY HTTPS_PROXY ALL_PROXY http_proxy https_proxy all_proxy NO_PROXY no_proxy CZ_TUNNEL_ENV_ACTIVE _CZ_TUNNEL_ENV_ACTIVE _CZ_TUNNEL_ENV_SIG
     fi
     unset _cz_pe
 }
@@ -18,7 +30,7 @@ _cz_tunnel_sync_env
 
 case "$-" in
     *i*) ;;
-    *) return 0 ;;
+    *) return 0 2>/dev/null || exit 0 ;;
 esac
 
 if [ -n "${ZSH_VERSION:-}" ] && [ -z "${_CZ_TUNNEL_HOOK_LOADED:-}" ]; then

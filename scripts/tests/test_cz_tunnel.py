@@ -19,9 +19,11 @@ from __future__ import annotations
 import http.server
 import importlib.machinery
 import importlib.util
+import ipaddress
 import json
 import os
 from pathlib import Path
+import re
 import shutil
 import socket
 import socketserver
@@ -971,7 +973,7 @@ class CzTunnelPhase1Tests(unittest.TestCase):
         self.assertIn("dhcp-range=10.66.0.10,10.66.0.50,255.255.255.0,1h", dnsmasq_txt)
 
         nft_hev = (self.run_dir / "nftables.conf").read_text(encoding="utf-8")
-        self.assertIn('iifname "lan0" ip daddr { 10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16 } drop', nft_hev)
+        self.assertIn('iifname "lan0" ip daddr { 10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16, 169.254.0.0/16 } drop', nft_hev)
         self.assertIn('iifname "lan0" meta l4proto { tcp, udp } meta mark set 0x66', nft_hev)
         self.assertIn('iifname "lan0" meta l4proto { tcp, udp } th dport 53 dnat ip to 198.18.0.2:53', nft_hev)
         self.assertIn('iifname "lan0" drop', nft_hev)
@@ -3372,6 +3374,182 @@ class CzTunnelPhase1Tests(unittest.TestCase):
         self.assertIn("type = http-connect;", rs_conf)
         self.assertIn("ip = 192.0.2.20;", rs_conf)
         self.assertEqual(self.run_cli("down").returncode, 0)
+
+    def test_audit_iot_tap_quic_reject_gateway_ordering_and_redsocks_http_connect(self) -> None:
+        (self.sys_net / "lan0").mkdir(exist_ok=True)
+        ca_file = self.base / "mitm-ca.crt"
+        ca_file.write_text("-----BEGIN CERTIFICATE-----\nMIIB\n-----END CERTIFICATE-----\n", encoding="utf-8")
+
+        for eng, upstream in (("hev", "socks5://192.0.2.50:1080"), ("redsocks", "http://192.0.2.50:8080")):
+            r_up = self.run_cli(
+                "up",
+                "--scene",
+                "iot-tap",
+                "--engine",
+                eng,
+                "--upstream",
+                upstream,
+                "--ca-cert",
+                str(ca_file),
+            )
+            self.assertEqual(r_up.returncode, 0, r_up.stderr)
+            nft_txt = (self.run_dir / "nftables.conf").read_text(encoding="utf-8")
+
+            mangle_rules = CZ_MOD.extract_nft_chain_rules(nft_txt, "prerouting_mangle")
+            idx_dhcp = next(i for i, r in enumerate(mangle_rules) if "udp dport 67 accept" in r)
+            idx_ca = next(i for i, r in enumerate(mangle_rules) if "tcp dport 8088 accept" in r)
+            idx_dns = next(i for i, r in enumerate(mangle_rules) if "th dport 53" in r and "accept" in r)
+            idx_gw = next(i for i, r in enumerate(mangle_rules) if "ip daddr 10.66.0.1 accept" in r)
+            idx_rfc1918 = next(
+                i for i, r in enumerate(mangle_rules) if "10.0.0.0/8" in r and "169.254.0.0/16" in r and "drop" in r
+            )
+            self.assertLess(idx_dhcp, idx_rfc1918)
+            self.assertLess(idx_ca, idx_rfc1918)
+            self.assertLess(idx_dns, idx_rfc1918)
+            self.assertLess(idx_gw, idx_rfc1918)
+            if eng == "hev":
+                self.assertIn("meta mark set 0x66 accept", mangle_rules[idx_dns])
+
+            in_rules = CZ_MOD.extract_nft_chain_rules(nft_txt, "input_guard")
+            self.assertTrue(
+                any('iifname "lan0" udp dport { 443, 853 } reject with icmpx type port-unreachable' in r for r in in_rules)
+            )
+            fwd_rules = CZ_MOD.extract_nft_chain_rules(nft_txt, "forward_guard")
+            idx_quic = next(
+                i
+                for i, r in enumerate(fwd_rules)
+                if 'iifname "lan0" udp dport { 443, 853 } reject with icmpx type port-unreachable' in r
+            )
+            idx_fwd_rfc = next(
+                i
+                for i, r in enumerate(fwd_rules)
+                if 'iifname "lan0"' in r and "10.0.0.0/8" in r and "169.254.0.0/16" in r and "drop" in r
+            )
+            if eng == "hev":
+                idx_tun66 = next(i for i, r in enumerate(fwd_rules) if 'iifname "lan0" oifname "tun66" accept' in r)
+                self.assertLess(idx_quic, idx_tun66)
+                self.assertLess(idx_fwd_rfc, idx_tun66)
+                # Ensure virtual mapdns 198.18.0.2 is NOT inside the dropped RFC1918/link-local blocks
+                mapdns_ip = ipaddress.ip_address(CZ_MOD.HEV_MAPDNS_IPV4)
+                for cidr in ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "169.254.0.0/16"):
+                    self.assertNotIn(mapdns_ip, ipaddress.ip_network(cidr))
+            else:
+                rs_txt = (self.run_dir / "workers" / "redsocks-iot-tap.conf").read_text(encoding="utf-8")
+                self.assertIn("type = http-connect;", rs_txt)
+                self.assertNotIn("http-relay", rs_txt)
+                dstnat_rules = CZ_MOD.extract_nft_chain_rules(nft_txt, "prerouting_dstnat")
+                self.assertTrue(any("th dport 53 dnat ip to 10.66.0.1:53" in r for r in dstnat_rules))
+
+            self.assertEqual(self.run_cli("down").returncode, 0)
+
+    def test_audit_dropbox_ssh_headless_key_staging_known_hosts_and_unit_flags(self) -> None:
+        ssh_unit = (REPO_ROOT / "overlays" / "systemd" / "cz-tunnel-ssh@.service").read_text(encoding="utf-8")
+        for opt in (
+            "-NT",
+            "-o BatchMode=yes",
+            "-o ServerAliveInterval=20",
+            "-o ServerAliveCountMax=3",
+            "-o ExitOnForwardFailure=yes",
+        ):
+            self.assertIn(opt, ssh_unit)
+
+        fake_root = self.base / "fake-root"
+        fake_kali = self.base / "fake-kali"
+        (fake_root / ".ssh").mkdir(parents=True, mode=0o700)
+        (fake_kali / ".ssh").mkdir(parents=True, mode=0o700)
+        sample_key = "-----BEGIN OPENSSH PRIVATE KEY-----\nb3BlbnNzaC1rZXktdjEAAAA=\n-----END OPENSSH PRIVATE KEY-----\n"
+        (fake_kali / ".ssh" / "id_ed25519").write_text(sample_key, encoding="utf-8")
+        (fake_kali / ".ssh" / "id_ed25519").chmod(0o600)
+        (fake_kali / ".ssh" / "known_hosts").write_text("203.0.113.50 ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAA\n", encoding="utf-8")
+
+        # 1. Empty /root/.ssh falls back to /home/kali/.ssh, stages 0600 key & writable known_hosts into /run/cz-tunnel/workers
+        ssh_env = {"CZ_TUNNEL_SSH_SEARCH_HOMES": f"{fake_root}:{fake_kali}"}
+        r_db = self.run_cli(
+            "up",
+            "--scene",
+            "dropbox",
+            "--engine",
+            "ssh",
+            "--upstream",
+            "ssh://op@203.0.113.50:22",
+            "--storage",
+            "persistent",
+            extra_env=ssh_env,
+        )
+        self.assertEqual(r_db.returncode, 0, r_db.stderr)
+        ssh_cfg = (self.run_dir / "workers" / "ssh-dropbox.config").read_text(encoding="utf-8")
+        staged_key = self.run_dir / "workers" / "ssh-dropbox-id_0.key"
+        staged_kh = self.run_dir / "workers" / "known_hosts"
+        self.assertTrue(staged_key.is_file())
+        self.assertEqual(staged_key.stat().st_mode & 0o777, 0o600)
+        self.assertIn(f"IdentityFile {staged_key}", ssh_cfg)
+        self.assertIn("IdentitiesOnly yes", ssh_cfg)
+        self.assertIn(f"UserKnownHostsFile {staged_kh}", ssh_cfg)
+        self.assertIn("StrictHostKeyChecking accept-new", ssh_cfg)
+        self.assertIn("203.0.113.50 ssh-ed25519", staged_kh.read_text(encoding="utf-8"))
+
+        # 2. Explicit --ssh-key and --ssh-known-hosts enforce StrictHostKeyChecking yes
+        explicit_key = self.base / "custom_c2_key"
+        explicit_kh = self.base / "custom_c2_kh"
+        explicit_key.write_text(sample_key, encoding="utf-8")
+        explicit_key.chmod(0o600)
+        explicit_kh.write_text("198.51.100.77 ssh-ed25519 AAAAC3NzaC1lZDI1NTE5BBBB\n", encoding="utf-8")
+        r_pin = self.run_cli(
+            "up",
+            "--scene",
+            "dropbox",
+            "--engine",
+            "ssh",
+            "--upstream",
+            "ssh://op@198.51.100.77:2222",
+            "--ssh-key",
+            str(explicit_key),
+            "--ssh-known-hosts",
+            str(explicit_kh),
+        )
+        self.assertEqual(r_pin.returncode, 0, r_pin.stderr)
+        pin_cfg = (self.run_dir / "workers" / "ssh-dropbox.config").read_text(encoding="utf-8")
+        self.assertIn("StrictHostKeyChecking yes", pin_cfg)
+        self.assertIn(f"IdentityFile {self.run_dir / 'workers' / 'ssh-dropbox.key'}", pin_cfg)
+        self.assertEqual(self.run_cli("down").returncode, 0)
+
+    def test_audit_sidekick_live_env_sync_and_subshell_unset(self) -> None:
+        shell_env = {
+            "PATH": os.environ.get("PATH", "/usr/bin:/bin"),
+            "CZ_TUNNEL_RUN_DIR": str(self.run_dir),
+            "HOME": str(self.base),
+        }
+        pe = self.run_dir / "proxy.env"
+        self.run_dir.mkdir(parents=True, exist_ok=True)
+        # Write proxy.env via real sidekick activation, verify interactive bash & inherited child shell auto-sync and auto-unset
+        (self.sys_net / "usb0").mkdir(exist_ok=True)
+        self.assertEqual(
+            self.run_cli("up", "--scene", "sidekick", "--upstream", "http://10.55.0.2:7890").returncode,
+            0,
+        )
+        self.assertTrue(pe.is_file())
+        script = f"""
+set -e
+. "{PROFILE_D_SH}"
+_cz_tunnel_precmd
+[ "$HTTP_PROXY" = "http://10.55.0.2:7890" ]
+[ "$HTTPS_PROXY" = "http://10.55.0.2:7890" ]
+[ "$ALL_PROXY" = "http://10.55.0.2:7890" ]
+[ "$CZ_TUNNEL_ENV_ACTIVE" = "1" ]
+rm -f "{pe}"
+# Even a child shell that only inherited HTTP_PROXY + CZ_TUNNEL_ENV_ACTIVE clears stale proxy vars immediately:
+bash -c '. "{PROFILE_D_SH}"; [ -z "${{HTTP_PROXY:-}}" ] && [ -z "${{ALL_PROXY:-}}" ] && [ -z "${{CZ_TUNNEL_ENV_ACTIVE:-}}" ]'
+_cz_tunnel_precmd
+[ -z "${{HTTP_PROXY:-}}" ]
+[ -z "${{HTTPS_PROXY:-}}" ]
+[ -z "${{ALL_PROXY:-}}" ]
+[ -z "${{http_proxy:-}}" ]
+[ -z "${{NO_PROXY:-}}" ]
+[ -z "${{CZ_TUNNEL_ENV_ACTIVE:-}}" ]
+"""
+        res = subprocess.run(["/bin/bash", "-i", "-c", script], env=shell_env, capture_output=True, text=True, check=False)
+        self.assertEqual(res.returncode, 0, f"stdout={res.stdout}\nstderr={res.stderr}")
+        self.run_cli("down")
 
 
 class patch_env:
