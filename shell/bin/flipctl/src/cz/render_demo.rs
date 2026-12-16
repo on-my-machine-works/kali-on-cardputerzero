@@ -30,6 +30,8 @@ pub fn status() -> Status {
         modem_available: false,
         access_tech: "",
         modem_quality: 0,
+        tunnel_badge: "",
+        tunnel_tone: 0,
     }
 }
 
@@ -100,6 +102,8 @@ pub fn row_status(stat: &Stat) -> Option<String> {
             .into(),
         ),
         Stat::UsbGadget if on() => Some("< NET >".into()),
+        Stat::TunnelSummary if on() => Some("OFF".into()),
+        Stat::ShareUplink if on() => Some("Direct".into()),
         _ => None,
     }
 }

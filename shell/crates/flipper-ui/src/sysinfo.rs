@@ -183,10 +183,7 @@ pub fn disk_at(point: &str) -> Disk {
 }
 
 fn unescape_mount_path(raw: &str) -> String {
-    raw.replace("\\040", " ")
-        .replace("\\011", "\t")
-        .replace("\\012", "\n")
-        .replace("\\134", "\\")
+    raw.replace("\\040", " ").replace("\\011", "\t").replace("\\012", "\n").replace("\\134", "\\")
 }
 
 /// Resolve the kernel block device (`/dev/mmcblk0p3`, ...) backing `point` via
@@ -259,12 +256,7 @@ fn mount_point_in(
 /// path so `/` beats bind mounts.
 pub fn mount_point(device: &str) -> Option<String> {
     let mounts = fs::read_to_string("/proc/mounts").ok()?;
-    mount_point_in(
-        &mounts,
-        device,
-        block_device_by_stat,
-        |p| fs::canonicalize(p).ok(),
-    )
+    mount_point_in(&mounts, device, block_device_by_stat, |p| fs::canonicalize(p).ok())
 }
 
 /// The largest partition of `disk`, which is the data partition on a card whose
@@ -359,13 +351,7 @@ pub fn disk_partitions(disk: &str) -> Vec<BlockPartition> {
             }
             None => Disk { device: dev, total_gb: size_gb, ..Default::default() },
         };
-        out.push(BlockPartition {
-            name,
-            number: num as u32,
-            size_gb,
-            mount_point: mp,
-            usage,
-        });
+        out.push(BlockPartition { name, number: num as u32, size_gb, mount_point: mp, usage });
     }
     out.sort_by_key(|p| p.number);
     out
@@ -2118,12 +2104,8 @@ mod system_tests {
 /dev/root / ext4 rw,noatime 0 0
 /dev/disk/by-label/BOOT /media/kali/My\\040Card\\134Boot vfat rw 0 0
 ";
-        let root_mp = mount_point_in(
-            sample,
-            "/dev/mmcblk0p3",
-            |_| Some("/dev/mmcblk0p3".into()),
-            |_| None,
-        );
+        let root_mp =
+            mount_point_in(sample, "/dev/mmcblk0p3", |_| Some("/dev/mmcblk0p3".into()), |_| None);
         assert_eq!(root_mp.as_deref(), Some("/"));
 
         let symlink_mp = mount_point_in(

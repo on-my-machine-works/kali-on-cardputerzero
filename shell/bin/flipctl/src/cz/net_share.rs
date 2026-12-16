@@ -100,6 +100,7 @@ pub fn rows(s: &Snap) -> Vec<DetailRow> {
     let Some(mode) = st.active() else {
         let starting = st.starting().map(|m| format!("Starting {}", m.label()));
         out.push(row("Mode", starting.as_deref().unwrap_or("OFF")));
+        out.push(row("Uplink", &super::tunnel::share_uplink_plain()));
         if let Some(why) = st.reason_long() {
             out.push(divider());
             out.extend(wrapped(&why));
@@ -117,6 +118,7 @@ pub fn rows(s: &Snap) -> Vec<DetailRow> {
     out.push(row("Mode", mode.label()));
     out.push(row("Shared on", &st.iface));
     out.push(row("Address", &st.addr));
+    out.push(row("Uplink", &super::tunnel::share_uplink_plain()));
     out.push(row("Upstream", if s.upstream.is_empty() { "None yet" } else { &s.upstream }));
     if mode == ShareMode::Hotspot {
         out.push(row("Network", &st.ssid));

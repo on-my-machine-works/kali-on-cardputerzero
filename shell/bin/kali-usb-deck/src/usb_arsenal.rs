@@ -31,13 +31,20 @@ pub struct UsbArsenal {
     job: Arc<Mutex<JobState>>,
 }
 
-const MODES: &[(&str, &str, &[&str])] = &[
-    ("Combo (Net+HID)", "10.55.0.1 + hidg0", &["combo"]),
-    ("MTP + Serial", "$HOME + ttyGS0", &["mtp"]),
-    ("USB Net Only", "10.55.0.1/24", &["net"]),
-    ("Router LAN", "usb0 -> br-lan", &["router-lan"]),
-    ("Make 64M Loot", "FAT32 .img", &["create-loot", "64"]),
-    ("Disable (Host)", "OTG off", &["off"]),
+#[derive(Copy, Clone)]
+enum ModeAction {
+    Gadget(&'static [&'static str]),
+    BorrowHostProxy,
+}
+
+const MODES: &[(&str, &str, ModeAction)] = &[
+    ("Combo (Net+HID)", "10.55.0.1 + hidg0", ModeAction::Gadget(&["combo"])),
+    ("Borrow Host Proxy", "10.55.0.2", ModeAction::BorrowHostProxy),
+    ("MTP + Serial", "$HOME + ttyGS0", ModeAction::Gadget(&["mtp"])),
+    ("USB Net Only", "10.55.0.1/24", ModeAction::Gadget(&["net"])),
+    ("Router LAN", "usb0 -> br-lan", ModeAction::Gadget(&["router-lan"])),
+    ("Make 64M Loot", "FAT32 .img", ModeAction::Gadget(&["create-loot", "64"])),
+    ("Disable (Host)", "OTG off", ModeAction::Gadget(&["off"])),
 ];
 
 impl UsbArsenal {
@@ -189,9 +196,18 @@ impl UsbArsenal {
         let badusb_bin = flipctl_app::xdg::cz_bin_str("cz-badusb");
         match self.tab {
             Tab::Modes => {
-                if let Some((label, _, args)) = MODES.get(sel) {
-                    let vec_args = args.iter().map(|s| (*s).to_string()).collect();
-                    self.spawn_job(*label, &gadget_bin, vec_args);
+                if let Some((label, _, action)) = MODES.get(sel) {
+                    match action {
+                        ModeAction::Gadget(args) => {
+                            let vec_args = args.iter().map(|s| (*s).to_string()).collect();
+                            self.spawn_job(*label, &gadget_bin, vec_args);
+                        }
+                        ModeAction::BorrowHostProxy => {
+                            let tun_bin = flipctl_app::xdg::cz_bin_str("cz-tunnel");
+                            let (title, vec_args) = toggle_sidekick_args(&read_tunnel_snap());
+                            self.spawn_job(title, &tun_bin, vec_args);
+                        }
+                    }
                 }
             }
             Tab::Isos => {
@@ -254,11 +270,16 @@ impl App for UsbArsenal {
         match self.tab {
             Tab::Modes => {
                 let active = Self::active_gadget_summary();
+                let sidekick_st = read_tunnel_snap().sidekick_status();
                 let items: Vec<Item> = MODES
                     .iter()
                     .enumerate()
-                    .map(|(idx, (label, desc, _))| {
-                        let st = if idx == 0 { active.as_str() } else { *desc };
+                    .map(|(idx, (label, desc, action))| {
+                        let st = match action {
+                            ModeAction::BorrowHostProxy => sidekick_st.as_str(),
+                            ModeAction::Gadget(_) if idx == 0 => active.as_str(),
+                            ModeAction::Gadget(_) => *desc,
+                        };
                         item(*label).status(st)
                     })
                     .collect();
@@ -411,10 +432,9 @@ impl ImageIssue {
                 "Copy or move the real .iso/.img file".into(),
                 "directly into ~/isos.".into(),
             ],
-            Self::NotRegular => vec![
-                format!("Cannot mount {name}:"),
-                "Not a regular disk image file.".into(),
-            ],
+            Self::NotRegular => {
+                vec![format!("Cannot mount {name}:"), "Not a regular disk image file.".into()]
+            }
             Self::WrongOwner => vec![
                 format!("Cannot mount {name}:"),
                 "The file belongs to another user.".into(),
@@ -549,7 +569,10 @@ mod image_rules {
         }
 
         let valid_meta = std::fs::symlink_metadata(&valid).unwrap();
-        assert_eq!(image_issue(&valid, &valid_meta, false, uid.wrapping_add(1)), Some(ImageIssue::WrongOwner));
+        assert_eq!(
+            image_issue(&valid, &valid_meta, false, uid.wrapping_add(1)),
+            Some(ImageIssue::WrongOwner)
+        );
 
         let dir_link = dir.with_extension("link");
         let _ = std::fs::remove_file(&dir_link);

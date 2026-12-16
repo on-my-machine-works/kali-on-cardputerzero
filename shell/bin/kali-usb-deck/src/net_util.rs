@@ -84,3 +84,114 @@ pub(crate) unsafe fn libc_euid() -> u32 {
     }
     geteuid()
 }
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct TunnelSnap {
+    pub active: bool,
+    pub scene: String,
+    pub badge: String,
+}
+
+impl TunnelSnap {
+    pub(crate) fn is_sidekick(&self) -> bool {
+        self.active && self.scene == "sidekick"
+    }
+
+    pub(crate) fn sidekick_status(&self) -> String {
+        if self.is_sidekick() {
+            let tag = if self.badge.is_empty() { "HPRX" } else { self.badge.as_str() };
+            format!("ON [{tag}]")
+        } else {
+            "10.55.0.2".into()
+        }
+    }
+
+    pub(crate) fn matrix_summary(&self) -> String {
+        if self.active {
+            let tag = if self.badge.is_empty() { "UP" } else { self.badge.as_str() };
+            let sc = if self.scene.is_empty() { "active" } else { self.scene.as_str() };
+            format!("[{tag}] {sc}")
+        } else if self.badge == "KILL" {
+            "[KILL] strict".into()
+        } else {
+            "OFF".into()
+        }
+    }
+}
+
+fn json_str_field(raw: &str, key: &str) -> Option<String> {
+    let needle = format!("\"{key}\"");
+    let at = raw.find(&needle)? + needle.len();
+    let rest = raw[at..].trim_start().strip_prefix(':')?.trim_start();
+    if rest.starts_with("null") {
+        return None;
+    }
+    let inner = rest.strip_prefix('"')?;
+    let end = inner.find('"')?;
+    Some(inner[..end].to_string())
+}
+
+fn json_bool_field(raw: &str, key: &str) -> bool {
+    let needle = format!("\"{key}\"");
+    let Some(at) = raw.find(&needle) else {
+        return false;
+    };
+    let Some(val) = raw[at + needle.len()..].trim_start().strip_prefix(':') else {
+        return false;
+    };
+    val.trim_start().starts_with("true")
+}
+
+pub(crate) fn parse_tunnel_snap(raw: &str) -> TunnelSnap {
+    let raw = raw.trim();
+    if !raw.starts_with('{') {
+        return TunnelSnap::default();
+    }
+    TunnelSnap {
+        active: json_bool_field(raw, "active"),
+        scene: json_str_field(raw, "scene").unwrap_or_default(),
+        badge: json_str_field(raw, "badge").unwrap_or_default(),
+    }
+}
+
+pub(crate) fn read_tunnel_snap() -> TunnelSnap {
+    let dir = std::env::var_os("CZ_TUNNEL_RUN_DIR")
+        .filter(|v| !v.is_empty())
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from("/run/cz-tunnel"));
+    let raw = std::fs::read_to_string(dir.join("state.json")).unwrap_or_default();
+    parse_tunnel_snap(&raw)
+}
+
+pub(crate) fn toggle_sidekick_args(snap: &TunnelSnap) -> (&'static str, Vec<String>) {
+    if snap.is_sidekick() {
+        ("Stop Host Proxy", vec!["down".into()])
+    } else {
+        ("Borrow Host Proxy (10.55.0.2)", vec!["up".into(), "--scene".into(), "sidekick".into()])
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn tunnel_snap_parses_sidekick_and_toggle_args() {
+        let off = parse_tunnel_snap("");
+        assert!(!off.is_sidekick());
+        assert_eq!(off.sidekick_status(), "10.55.0.2");
+        assert_eq!(off.matrix_summary(), "OFF");
+        assert_eq!(
+            toggle_sidekick_args(&off).1,
+            vec!["up".to_string(), "--scene".to_string(), "sidekick".to_string()]
+        );
+
+        let on = parse_tunnel_snap(
+            r#"{"active": true, "scene": "sidekick", "badge": "HPRX", "status": "up"}"#,
+        );
+        assert!(on.is_sidekick());
+        assert_eq!(on.sidekick_status(), "ON [HPRX]");
+        assert_eq!(on.matrix_summary(), "[HPRX] sidekick");
+        assert_eq!(toggle_sidekick_args(&on).1, vec!["down".to_string()]);
+    }
+}

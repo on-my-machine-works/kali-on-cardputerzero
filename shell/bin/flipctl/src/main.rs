@@ -517,12 +517,7 @@ mod detail {
                 (
                     prio,
                     p.number,
-                    SdPartition {
-                        label,
-                        size_gb: p.size_gb,
-                        dual_boot_stock,
-                        usage: p.usage,
-                    },
+                    SdPartition { label, size_gb: p.size_gb, dual_boot_stock, usage: p.usage },
                 )
             })
             .collect();
@@ -572,11 +567,7 @@ mod detail {
             ];
             let (sd_card_summary, sd_partitions) =
                 format_sd_partitions(Some(31.3), None, parts, true);
-            return Disks {
-                sd_card_summary,
-                sd_partitions,
-                ..Default::default()
-            };
+            return Disks { sd_card_summary, sd_partitions, ..Default::default() };
         }
         let usage = |disk: Option<String>| {
             disk.and_then(|d| sysinfo::largest_partition(&d))
@@ -594,10 +585,8 @@ mod detail {
             },
             None => {
                 let root_dev = sysinfo::device_at("/");
-                let root_on_sd = root_dev
-                    .as_deref()
-                    .zip(sd_dev.as_deref())
-                    .is_some_and(|(r, s)| {
+                let root_on_sd =
+                    root_dev.as_deref().zip(sd_dev.as_deref()).is_some_and(|(r, s)| {
                         r == s
                             || r.strip_prefix(s).is_some_and(|rest| {
                                 rest.starts_with('p')
@@ -621,11 +610,7 @@ mod detail {
                             parts,
                             has_stock_cfg,
                         );
-                        return Disks {
-                            sd_card_summary,
-                            sd_partitions,
-                            ..Default::default()
-                        };
+                        return Disks { sd_card_summary, sd_partitions, ..Default::default() };
                     }
                     return Disks {
                         internal: sysinfo::disk_at("/"),
@@ -2320,9 +2305,8 @@ mod detail {
                 })
             };
             let version = field("CZ_VERSION").unwrap_or_default();
-            let commit = field("CZ_COMMIT")
-                .filter(|c| c != "unknown")
-                .unwrap_or_else(|| COMMIT.to_string());
+            let commit =
+                field("CZ_COMMIT").filter(|c| c != "unknown").unwrap_or_else(|| COMMIT.to_string());
             let channel = field("CZ_CHANNEL").unwrap_or_default();
             let built = field("CZ_BUILD_DATE")
                 .map(|d| {
@@ -2342,9 +2326,7 @@ mod detail {
             if !clean.is_empty()
                 && clean != "unknown"
                 && clean != "main"
-                && clean
-                    .chars()
-                    .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-'))
+                && clean.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-'))
             {
                 format!("cgi-bin:cz-help?ref={clean}")
             } else {
@@ -2434,10 +2416,7 @@ CZ_BUILD_DATE=\"2026-12-14T13:00:00Z\"
             assert!(!rows.iter().any(|r| r.label.contains("Handheld Kali Linux shell")));
             assert_eq!(info.docs_url(), "cgi-bin:cz-help?ref=3d11f20");
             let qr = about_qr(&info);
-            assert_eq!(
-                qr,
-                ["https://github.com/on-my-machine-works/kali-on-cardputerzero"]
-            );
+            assert_eq!(qr, ["https://github.com/on-my-machine-works/kali-on-cardputerzero"]);
         }
 
         #[test]
@@ -2504,18 +2483,14 @@ CZ_BUILD_DATE=\"2026-12-14T13:00:00Z\"
                 sd_partitions.iter().map(|p| p.label.as_str()).collect::<Vec<_>>(),
                 ["Kali Root (p3)", "Boot (p1)", "Stock OS (p2)"]
             );
-            let rows = disk_rows(&Disks {
-                sd_card_summary,
-                sd_partitions,
-                ..Default::default()
-            });
+            let rows = disk_rows(&Disks { sd_card_summary, sd_partitions, ..Default::default() });
             assert_eq!(rows.len(), 9, "fits on 9-row detail viewport without scrolling");
             assert!(rows.iter().any(|r| r.label == "microSD" && r.value == "31.3 GB"));
             assert!(rows.iter().any(|r| r.label == "Kali Root (p3)" && r.value == "5.6/20.4 GB"));
             assert!(rows.iter().any(|r| r.label == "Boot (p1)" && r.value == "0.1/0.5 GB"));
-            assert!(
-                rows.iter().any(|r| r.label == "Stock OS (p2)" && r.value == "9.9 GB (Dual-Boot)")
-            );
+            assert!(rows
+                .iter()
+                .any(|r| r.label == "Stock OS (p2)" && r.value == "9.9 GB (Dual-Boot)"));
         }
 
         #[test]
@@ -2692,6 +2667,7 @@ mod wifi {
         }
     }
 
+    #[allow(clippy::large_enum_variant)]
     pub enum Modal {
         None,
         Visible(List),
@@ -3724,12 +3700,7 @@ const MANAGER_TITLE: &str = "App Manager";
 /// The trail over the manager's info page, under Settings -> Apps & Updates.
 #[cfg(feature = "slint")]
 fn manager_info_trail(app: &flipper_ui::AppEntry) -> String {
-    demo::fit_trail(&[
-        demo::SETTINGS.title,
-        demo::SETTINGS_APPS.title,
-        MANAGER_TITLE,
-        &app.name,
-    ])
+    demo::fit_trail(&[demo::SETTINGS.title, demo::SETTINGS_APPS.title, MANAGER_TITLE, &app.name])
 }
 
 /// The manager's list: every installed app, flat, whatever folder it sits in, with
@@ -4225,6 +4196,9 @@ fn apply_status(screen: &flipper_ui::ui::Root, s: flipper_ui::Status) {
     screen.set_modem_available(s.modem_available);
     screen.set_access_tech(s.access_tech.into());
     screen.set_modem_quality(s.modem_quality);
+    let bar = screen.global::<flipper_ui::ui::PanelStatus>();
+    bar.set_tunnel_badge(s.tunnel_badge.into());
+    bar.set_tunnel_tone(i32::from(s.tunnel_tone));
 }
 
 #[cfg(feature = "slint")]
@@ -4288,6 +4262,7 @@ fn png(
             "browser" => &demo::BROWSER,
             "editors" => &demo::EDITORS,
             "web-kvm" | "kvm-pin" | "kvm-pin-edit" | "kvm-https" => &demo::WEB_KVM,
+            "tunnel" | "tunnel-vpn" | "tunnel-qr" | "tunnel-drop" => &demo::TUNNEL_VPN,
             "packages" => &demo::PACKAGES,
             "settings" => &demo::SETTINGS,
             "settings-display" => &demo::SETTINGS_DISPLAY,
@@ -4317,12 +4292,16 @@ fn png(
             screen.set_menu_buttons(demo::labels(&demo::menu_buttons(menu, at)));
             screen.set_screen(Screen::Menu);
             // The selected row's dropdown, open.
-            if matches!(name, "security-drop" | "security-access-drop") {
+            if matches!(name, "security-drop" | "security-access-drop" | "tunnel-drop") {
                 let row = &demo::rows(menu)[at.max(0) as usize];
                 if let Some(choice) = demo::dropdown_of(&row.act) {
                     let open = cz::dropdown::Open::new(choice, at as usize);
                     cz::dropdown::show(&screen, open.as_ref());
                 }
+            }
+            if name == "tunnel-qr" {
+                let demo_qr = cz::tunnel::demo_qr_session();
+                cz::qr_scanner::QrScanSession::apply(&screen, Some(&demo_qr));
             }
         }
     }
@@ -4646,10 +4625,7 @@ struct BootAppsScan {
 #[cfg(all(feature = "device", feature = "slint"))]
 impl BootAppsScan {
     fn none() -> Self {
-        Self {
-            ready: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
-            handle: None,
-        }
+        Self { ready: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)), handle: None }
     }
 
     fn in_flight(&self) -> bool {
@@ -5019,7 +4995,18 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
     let mut modem_entries = demo::modem_entries();
     // The Net Sharing row as last drawn, and when it was last read: `cz-share` starts,
     // refuses and stops sharing on its own, with no key pressed.
-    let mut share_shown = (flipper_ui::leds::cz::share_status(), Instant::now());
+    let mut share_shown = (
+        (
+            flipper_ui::leds::cz::share_status(),
+            cz::tunnel::share_uplink_status(),
+            cz::tunnel::summary_status(),
+        ),
+        Instant::now(),
+    );
+    let mut tunnel_live_shown = (
+        (cz::tunnel::scene_status(), cz::tunnel::row_status(cz::tunnel::TunnelRow::PortalGrace)),
+        Instant::now(),
+    );
 
     // The blocking dialog, when one is open. `right` is what the run key does; the
     // left key always just closes.
@@ -5619,13 +5606,17 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
     // A dialog whose lines are found on a thread: what Harden would do, or the SSH
     // keys. Shown when they are.
     let mut dialog_soon: Option<std::sync::mpsc::Receiver<Dialog>> = None;
+    let mut dialog_soon_since: Option<Instant> = None;
+    // Shared live 30 FPS IMX219 camera QR viewfinder session over menu screens.
+    let mut qr_session: Option<cz::qr_scanner::QrScanSession> = None;
     // A Security change running as root: what came of it.
     let mut harden: Option<cz::security::Job> = None;
     // A dropdown open over a menu row, and the one last put on the screen.
     let mut dropdown: Option<cz::dropdown::Open> = None;
     let mut last_drop: Option<cz::dropdown::Open> = None;
-    // The Security menu's status lines, drawn again when a fresh look comes in.
+    // The Security and Tunnel menus' status lines, drawn again when an async look comes in.
     let mut security_seen = cz::security::audit_generation();
+    let mut tunnel_seen = cz::tunnel::generation();
     // What the lock banner covers, put back by the unlock: the app in front and the
     // dialog.
     #[cfg(feature = "wayland")]
@@ -5764,10 +5755,8 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
     // must not keep the panel, and "nothing yet" is not the same as "never".
     #[cfg(feature = "wayland")]
     let mut wl_drawn = false;
-    // The spinner shown while an app starts, and which frame of it is up.
-    #[cfg(feature = "wayland")]
+    // The spinner shown while an app or background action starts, and which frame of it is up.
     let mut app_starting = false;
-    #[cfg(feature = "wayland")]
     let mut app_spin = 0i32;
     // Whether an app had the panel on the previous turn, so the turn it stops having
     // it can be committed in full.
@@ -6145,7 +6134,6 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
                 // An app that asks before its first frame has the starting spinner up,
                 // which is drawn over everything: the prompt goes over the app instead.
                 // The spinner comes back on the next turn if the app has still not drawn.
-                #[cfg(feature = "wayland")]
                 if app_starting {
                     app_starting = false;
                     screen.set_app_starting(false);
@@ -6616,7 +6604,7 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
         let alt = input.as_mut().map(|ev| ev.take_alt(focused, now)).unwrap_or_default();
         #[cfg(feature = "remote")]
         let alt = {
-            if !focused || !web.as_ref().is_some_and(|view| view.viewers() > 0) {
+            if !focused || web.as_ref().is_none_or(|view| view.viewers() == 0) {
                 remote_keys = Default::default();
             } else {
                 for raw in &pending_remote_raw {
@@ -6822,6 +6810,22 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
             let current = stack.last().unwrap().0;
             if screen.get_screen() == Screen::Menu && demo::is_security_menu(current) {
                 demo::apply_stack(&screen, &stack, &net_now);
+                window.request_redraw();
+            }
+        }
+
+        // Async tunnel profile discovery or background transition finished.
+        let tun_gen = cz::tunnel::generation();
+        if tun_gen != tunnel_seen {
+            tunnel_seen = tun_gen;
+            let current = stack.last().unwrap().0;
+            if screen.get_screen() == Screen::Menu
+                && (std::ptr::eq(current, &demo::TUNNEL_VPN)
+                    || std::ptr::eq(current, &demo::NETWORK)
+                    || std::ptr::eq(current, &demo::KALI))
+            {
+                demo::apply_stack(&screen, &stack, &net_now);
+                screen.set_menu_buttons(demo::labels(&demo::menu_buttons(current, selected)));
                 window.request_redraw();
             }
         }
@@ -7131,6 +7135,16 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
         let fs_changed = cz.cfg_watch.poll_changed();
         if fs_changed {
             cz.cfg_dirty = true;
+            if let Some(now) = status.refresh_now() {
+                #[cfg(feature = "wayland")]
+                {
+                    strip_for = None;
+                }
+                apply_status(&screen, now);
+                if screen.get_screen() == Screen::Menu {
+                    demo::apply_stack(&screen, &stack, &net_now);
+                }
+            }
         }
         if cz.cfg_dirty {
             flipper_ui::theme_choice::load();
@@ -7513,14 +7527,66 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
             match rx.try_recv() {
                 Ok(found) => {
                     dialog_soon = None;
+                    dialog_soon_since = None;
+                    if let Some(now) = status.refresh_now() {
+                        apply_status(&screen, now);
+                    }
                     // Only where it was asked for: a menu with no other dialog up.
                     if dialog.is_none() && screen.get_screen() == Screen::Menu {
+                        demo::apply_stack(&screen, &stack, &net_now);
+                        screen.set_menu_buttons(demo::labels(&demo::menu_buttons(
+                            stack.last().unwrap().0,
+                            selected,
+                        )));
                         dialog = Some(found);
                         window.request_redraw();
                     }
                 }
-                Err(std::sync::mpsc::TryRecvError::Disconnected) => dialog_soon = None,
+                Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                    dialog_soon = None;
+                    dialog_soon_since = None;
+                    if let Some(now) = status.refresh_now() {
+                        apply_status(&screen, now);
+                    }
+                    if screen.get_screen() == Screen::Menu {
+                        demo::apply_stack(&screen, &stack, &net_now);
+                        screen.set_menu_buttons(demo::labels(&demo::menu_buttons(
+                            stack.last().unwrap().0,
+                            selected,
+                        )));
+                        window.request_redraw();
+                    }
+                }
                 Err(std::sync::mpsc::TryRecvError::Empty) => {}
+            }
+        }
+
+        if qr_session.is_some() && screen.get_screen() != Screen::Menu {
+            qr_session = None;
+            cz::qr_scanner::QrScanSession::apply(&screen, None);
+            window.request_redraw();
+        }
+        if let Some(session) = qr_session.as_mut() {
+            match session.poll(timing::SPIN_FRAME_MS) {
+                cz::qr_scanner::SessionPoll::Unchanged => {}
+                cz::qr_scanner::SessionPoll::Redraw => {
+                    cz::qr_scanner::QrScanSession::apply(&screen, qr_session.as_ref());
+                    window.request_redraw();
+                }
+                cz::qr_scanner::SessionPoll::Closed(lines) => {
+                    qr_session = None;
+                    cz::qr_scanner::QrScanSession::apply(&screen, None);
+                    if let Some(lines) = lines {
+                        demo::apply_stack(&screen, &stack, &net_now);
+                        screen.set_menu_buttons(demo::labels(&demo::menu_buttons(
+                            stack.last().unwrap().0,
+                            selected,
+                        )));
+                        dialog =
+                            Some(Dialog { lines, left: "OK", right: "", act: DialogAct::None });
+                    }
+                    window.request_redraw();
+                }
             }
         }
 
@@ -8726,6 +8792,81 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
                                 }
                                 demo::apply_stack(&screen, &stack, &net_now);
                             }
+                            Some((cz::dropdown::Choice::TunnelScene, at)) => {
+                                dropdown = None;
+                                if dialog_soon.is_some() || qr_session.is_some() {
+                                    dialog = Some(busy_dialog());
+                                } else if let Some(&target) = cz::tunnel::SceneChoice::ALL.get(at) {
+                                    if let Some(job) = cz::tunnel::pick_scene(target) {
+                                        let (tx, rx) = std::sync::mpsc::channel();
+                                        std::thread::spawn(move || {
+                                            if let Some(lines) = job() {
+                                                let _ = tx.send(Dialog {
+                                                    lines,
+                                                    left: "OK",
+                                                    right: "",
+                                                    act: DialogAct::None,
+                                                });
+                                            }
+                                        });
+                                        dialog_soon = Some(rx);
+                                        dialog_soon_since = Some(Instant::now());
+                                    }
+                                }
+                                demo::apply_stack(&screen, &stack, &net_now);
+                                window.request_redraw();
+                            }
+                            Some((cz::dropdown::Choice::TunnelProfile, at)) => {
+                                let chosen = open.values.get(at).cloned().filter(|v| !v.is_empty());
+                                dropdown = None;
+                                if dialog_soon.is_some() || qr_session.is_some() {
+                                    dialog = Some(busy_dialog());
+                                } else if let Some(job) = cz::tunnel::pick_profile(chosen) {
+                                    let (tx, rx) = std::sync::mpsc::channel();
+                                    std::thread::spawn(move || {
+                                        if let Some(lines) = job() {
+                                            let _ = tx.send(Dialog {
+                                                lines,
+                                                left: "OK",
+                                                right: "",
+                                                act: DialogAct::None,
+                                            });
+                                        }
+                                    });
+                                    dialog_soon = Some(rx);
+                                    dialog_soon_since = Some(Instant::now());
+                                }
+                                demo::apply_stack(&screen, &stack, &net_now);
+                                window.request_redraw();
+                            }
+                            Some((cz::dropdown::Choice::ShareUplink, at)) => {
+                                let target = open
+                                    .values
+                                    .get(at)
+                                    .cloned()
+                                    .unwrap_or_else(|| String::from("direct"));
+                                dropdown = None;
+                                if dialog_soon.is_some() || qr_session.is_some() {
+                                    dialog = Some(busy_dialog());
+                                } else {
+                                    let job = cz::tunnel::pick_share_uplink(target);
+                                    let (tx, rx) = std::sync::mpsc::channel();
+                                    std::thread::spawn(move || {
+                                        if let Some(lines) = job() {
+                                            let _ = tx.send(Dialog {
+                                                lines,
+                                                left: "OK",
+                                                right: "",
+                                                act: DialogAct::None,
+                                            });
+                                        }
+                                    });
+                                    dialog_soon = Some(rx);
+                                    dialog_soon_since = Some(Instant::now());
+                                }
+                                demo::apply_stack(&screen, &stack, &net_now);
+                                window.request_redraw();
+                            }
                             None => dropdown = None,
                         }
                     }
@@ -9350,6 +9491,24 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
                 continue;
             }
 
+            if screen.get_screen() == Screen::Menu && qr_session.is_some() {
+                if let Some(session) = qr_session.as_mut() {
+                    match session.on_key(event.key) {
+                        cz::qr_scanner::KeyAction::Close => {
+                            qr_session = None;
+                            cz::qr_scanner::QrScanSession::apply(&screen, None);
+                            window.request_redraw();
+                        }
+                        cz::qr_scanner::KeyAction::Redraw => {
+                            cz::qr_scanner::QrScanSession::apply(&screen, qr_session.as_ref());
+                            window.request_redraw();
+                        }
+                        cz::qr_scanner::KeyAction::Consumed => {}
+                    }
+                }
+                continue;
+            }
+
             let visible = demo::rows(stack.last().unwrap().0);
             let rows = visible.len() as i32;
             let Some(row) = visible.get(selected as usize).copied() else {
@@ -9383,6 +9542,7 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
                     | demo::Act::WebKvm
                     | demo::Act::KvmPinRotate
                     | demo::Act::Sharing
+                    | demo::Act::TunnelRow(cz::tunnel::TunnelRow::Storage)
                     | demo::Act::SearchEngine
             );
 
@@ -9411,10 +9571,18 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
                     if demo::dropdown_of(&row.act).is_some() =>
                 {
                     let choice = demo::dropdown_of(&row.act).unwrap();
-                    let runs_job =
+                    let runs_security_job =
                         matches!(choice, cz::dropdown::Choice::Ssh | cz::dropdown::Choice::Sudo);
-                    // Not while the row still says Checking.
-                    dropdown = if runs_job && harden.is_some() {
+                    let runs_tunnel_job = matches!(
+                        choice,
+                        cz::dropdown::Choice::TunnelScene
+                            | cz::dropdown::Choice::TunnelProfile
+                            | cz::dropdown::Choice::ShareUplink
+                    );
+                    // Not while the row still says Checking, or an async change is already running.
+                    dropdown = if (runs_security_job && harden.is_some())
+                        || (runs_tunnel_job && (dialog_soon.is_some() || qr_session.is_some()))
+                    {
                         dialog = Some(busy_dialog());
                         None
                     } else {
@@ -9538,6 +9706,7 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
                             flipper_ui::leds::cz::step_share(right);
                             true
                         }
+                        demo::Act::TunnelRow(trow) => cz::tunnel::step_row(trow, right),
                         demo::Act::SearchEngine => cz::search_engine::step(right),
                         _ => false,
                     };
@@ -9617,6 +9786,7 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
                             flipper_ui::leds::cz::step_share(true);
                             true
                         }
+                        demo::Act::TunnelRow(trow) => cz::tunnel::step_row(trow, true),
                         demo::Act::SearchEngine => cz::search_engine::step(true),
                         _ => false,
                     };
@@ -10804,6 +10974,9 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
                             if demo::is_card_menu(next) {
                                 recents.open(next.title, flipper_ui::switcher::Kind::Screen);
                             }
+                            if std::ptr::eq(*next, &demo::TUNNEL_VPN) {
+                                cz::tunnel::sync_from_live();
+                            }
                             stack.last_mut().unwrap().1 = selected;
                             stack.last_mut().unwrap().2 = scroll;
                             stack.push((next, 0, 0));
@@ -11140,6 +11313,37 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
                             ));
                             window.request_redraw();
                         }
+                        demo::Act::TunnelRow(trow) => {
+                            if dialog_soon.is_some() || qr_session.is_some() {
+                                dialog = Some(busy_dialog());
+                            } else if let Some(ram_only) = cz::tunnel::qr_scan_ram_only(*trow) {
+                                let session = cz::tunnel::open_qr_session(ram_only);
+                                cz::qr_scanner::QrScanSession::apply(&screen, Some(&session));
+                                qr_session = Some(session);
+                                window.request_redraw();
+                            } else if let Some(job) = cz::tunnel::activate_row(*trow) {
+                                let (tx, rx) = std::sync::mpsc::channel();
+                                std::thread::spawn(move || {
+                                    if let Some(lines) = job() {
+                                        let _ = tx.send(Dialog {
+                                            lines,
+                                            left: "OK",
+                                            right: "",
+                                            act: DialogAct::None,
+                                        });
+                                    }
+                                });
+                                dialog_soon = Some(rx);
+                                dialog_soon_since = Some(Instant::now());
+                            } else {
+                                demo::apply_stack(&screen, &stack, &net_now);
+                                screen.set_menu_buttons(demo::labels(&demo::menu_buttons(
+                                    stack.last().unwrap().0,
+                                    selected,
+                                )));
+                                window.request_redraw();
+                            }
+                        }
                         demo::Act::Nothing
                         | demo::Act::Airplane
                         | demo::Act::DebugMode
@@ -11165,6 +11369,7 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
                         | demo::Act::WebKvm
                         | demo::Act::KvmPinRotate
                         | demo::Act::Sharing
+                        | demo::Act::ShareUplink
                         | demo::Act::SearchEngine
                         // Installed: the set has nothing more to offer.
                         | demo::Act::Package(_)
@@ -11568,12 +11773,30 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
                 demo::apply_menu(&screen, &demo::NETWORK, &net_now);
             }
             if share_shown.1.elapsed() >= Duration::from_millis(500) {
-                let fresh = flipper_ui::leds::cz::share_status();
+                let fresh = (
+                    flipper_ui::leds::cz::share_status(),
+                    cz::tunnel::share_uplink_status(),
+                    cz::tunnel::summary_status(),
+                );
                 share_shown.1 = Instant::now();
                 if fresh != share_shown.0 {
                     share_shown.0 = fresh;
                     demo::apply_menu(&screen, &demo::NETWORK, &net_now);
                 }
+            }
+        }
+        if std::ptr::eq(stack.last().unwrap().0, &demo::TUNNEL_VPN)
+            && screen.get_screen() == Screen::Menu
+            && tunnel_live_shown.1.elapsed() >= Duration::from_millis(500)
+        {
+            let fresh = (
+                cz::tunnel::scene_status(),
+                cz::tunnel::row_status(cz::tunnel::TunnelRow::PortalGrace),
+            );
+            tunnel_live_shown.1 = Instant::now();
+            if fresh != tunnel_live_shown.0 {
+                tunnel_live_shown.0 = fresh;
+                demo::apply_stack(&screen, &stack, &net_now);
             }
         }
 
@@ -11933,12 +12156,8 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
         // Keep the selection inside the viewport. Navigation wraps, so jumping
         // from the last row to the first has to scroll all the way back.
         let visible = flipper_ui::theme::count::LIST_VISIBLE_ROWS;
-        scroll = clamp_menu_scroll(
-            scroll,
-            selected,
-            demo::rows(stack.last().unwrap().0).len(),
-            visible,
-        );
+        scroll =
+            clamp_menu_scroll(scroll, selected, demo::rows(stack.last().unwrap().0).len(), visible);
 
         if screen.get_screen() == Screen::Menu {
             let want_btns = demo::menu_buttons(stack.last().unwrap().0, selected);
@@ -12064,17 +12283,16 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
         }
         slint::platform::update_timers_and_animations();
 
-        // An app that has been started and has not drawn yet. Starting one costs about
-        // a second for an interpreter with a runtime to mount and a drawing stack to
-        // import, and the panel would otherwise sit on the screen it was opened from
-        // with nothing to say it is working.
-        #[cfg(feature = "wayland")]
+        // An app or background command that has been started and has not finished yet.
         {
-            let starting = wl_front.is_some() && !wl_drawn;
-            if starting {
-                // Phase from the launch, not from the process, so the first turn of
-                // the spinner is the moment the app was asked for.
-                let step = wl_since.elapsed().as_millis() / timing::SPIN_FRAME_MS.max(1) as u128;
+            #[cfg(feature = "wayland")]
+            let wl_wait = (wl_front.is_some() && !wl_drawn).then_some(wl_since);
+            #[cfg(not(feature = "wayland"))]
+            let wl_wait: Option<Instant> = None;
+            let spin_since = wl_wait.or_else(|| dialog_soon.as_ref().and(dialog_soon_since));
+            let starting = spin_since.is_some();
+            if let Some(since) = spin_since {
+                let step = since.elapsed().as_millis() / timing::SPIN_FRAME_MS.max(1) as u128;
                 let frame = (step % flipper_ui::theme::metric::SPIN_FRAMES.max(1) as u128) as i32;
                 if frame != app_spin {
                     app_spin = frame;
@@ -12208,12 +12426,16 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
             || modem_change.is_some()
             || deps.is_some()
             || wifi_op.is_some()
+            || dialog_soon.is_some()
+            || qr_session.is_some()
             || !matches!(shop, Shop::Closed | Shop::Open(_) | Shop::Shut)
             || (screen.get_screen() == Screen::Wifi && !matches!(wifi_modal, wifi::Modal::None))
             || lock.tab_down_since.is_some()
             || auto;
-        let cam_qr_live = screen.get_screen() == Screen::Wifi
-            && matches!(&wifi_modal, wifi::Modal::ScanQr(s) if s.scanner.is_some());
+        let cam_qr_live = (screen.get_screen() == Screen::Wifi
+            && matches!(&wifi_modal, wifi::Modal::ScanQr(s) if s.scanner.is_some()))
+            || (screen.get_screen() == Screen::Menu
+                && qr_session.as_ref().is_some_and(|s| s.is_camera_streaming()));
         let wait_for = if fast_ui {
             Duration::from_millis(2)
         } else if cam_qr_live {
@@ -12293,11 +12515,8 @@ mod switcher_settings_tests {
     #[test]
     fn open_screen_attributes_settings_submenus_to_settings_card() {
         use flipper_ui::ui::Screen;
-        let stack = vec![
-            (&demo::MAIN, 7, 2),
-            (&demo::SETTINGS, 4, 0),
-            (&demo::SETTINGS_INFO, 2, 0),
-        ];
+        let stack =
+            vec![(&demo::MAIN, 7, 2), (&demo::SETTINGS, 4, 0), (&demo::SETTINGS_INFO, 2, 0)];
         assert_eq!(open_screen(Screen::Menu, &stack), Some("Settings"));
         assert_eq!(open_screen(Screen::Manager, &stack), Some(MANAGER_TITLE));
         assert_eq!(open_screen(Screen::Detail, &stack), None);

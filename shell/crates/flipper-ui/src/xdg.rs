@@ -165,9 +165,11 @@ pub fn cz_bin_str(name: &str) -> String {
         .unwrap_or_else(|| format!("/usr/bin/{name}"))
 }
 
-/// Non-blocking Linux `inotify` watcher for XDG config, runtime socket, and `/etc/default` updates.
+/// Non-blocking Linux `inotify` watcher for XDG config, runtime socket, `/run/cz-tunnel`, and `/etc/default` updates.
 pub struct ConfigWatch {
     fd: i32,
+    tunnel_dir: Option<PathBuf>,
+    tunnel_watched: bool,
 }
 
 impl ConfigWatch {
@@ -177,13 +179,27 @@ impl ConfigWatch {
         let _ = std::fs::create_dir_all(base.join("flipctl"));
         let _ = std::fs::create_dir_all(base.join("cardputerzero"));
         let rt = runtime_dir();
-        Self::watch_dirs(&[
+        let tun_dir = std::env::var_os("CZ_TUNNEL_RUN_DIR")
+            .filter(|v| !v.is_empty())
+            .map(PathBuf::from)
+            .unwrap_or_else(|| PathBuf::from("/run/cz-tunnel"));
+        let mut dirs = vec![
             base.join("czctl"),
             base.join("flipctl"),
             base.join("cardputerzero"),
             rt,
             PathBuf::from("/etc/default"),
-        ])
+            tun_dir.clone(),
+        ];
+        if !tun_dir.is_dir() {
+            if let Some(parent) = tun_dir.parent() {
+                dirs.push(parent.to_path_buf());
+            }
+        }
+        let mut w = Self::watch_dirs(&dirs);
+        w.tunnel_watched = tun_dir.is_dir();
+        w.tunnel_dir = Some(tun_dir);
+        w
     }
 
     pub fn watch_dirs(dirs: &[PathBuf]) -> Self {
@@ -202,7 +218,7 @@ impl ConfigWatch {
                 }
             }
         }
-        Self { fd }
+        Self { fd, tunnel_dir: None, tunnel_watched: false }
     }
 
     /// Drain all queued `inotify` events; returns `true` if any watched file changed.
@@ -218,6 +234,24 @@ impl ConfigWatch {
                 changed = true;
             } else {
                 break;
+            }
+        }
+        if changed && !self.tunnel_watched {
+            if let Some(tun_dir) = &self.tunnel_dir {
+                if tun_dir.is_dir() {
+                    let mask = libc::IN_CLOSE_WRITE
+                        | libc::IN_MOVED_TO
+                        | libc::IN_CREATE
+                        | libc::IN_DELETE
+                        | libc::IN_ATTRIB;
+                    if let Ok(cstr) = std::ffi::CString::new(tun_dir.as_os_str().as_encoded_bytes())
+                    {
+                        let wd = unsafe { libc::inotify_add_watch(self.fd, cstr.as_ptr(), mask) };
+                        if wd >= 0 {
+                            self.tunnel_watched = true;
+                        }
+                    }
+                }
             }
         }
         changed

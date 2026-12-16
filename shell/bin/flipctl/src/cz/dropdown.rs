@@ -9,6 +9,9 @@ use flipper_ui::font::tw;
 use flipper_ui::theme::{count, metric, PANEL_H};
 use flipper_ui::ui::{MenuDropItem, Root};
 
+/// Maximum options shown at once inside `MenuDrop` so tall lists fit cleanly on 320x170.
+pub const MAX_VISIBLE: usize = 7;
+
 /// What the dropdown chooses. Each has its own options, and its own way of taking
 /// one: the caller acts on [`Open::pick`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -19,6 +22,12 @@ pub enum Choice {
     Ssh,
     /// Settings > Security > sudo.
     Sudo,
+    /// Network / Kali Arsenal > Tunnel / VPN > Scene.
+    TunnelScene,
+    /// Network / Kali Arsenal > Tunnel / VPN > Profile.
+    TunnelProfile,
+    /// Network > Uplink.
+    ShareUplink,
 }
 
 /// What each SSH entry sets, in the order of [`Choice::options`].
@@ -26,6 +35,15 @@ pub const SSH_AT: [super::security::Ssh; 3] =
     [super::security::Ssh::Password, super::security::Ssh::Keys, super::security::Ssh::Off];
 /// Whether each sudo entry needs no password, in the order of [`Choice::options`].
 pub const SUDO_OPEN_AT: [bool; 2] = [true, false];
+
+fn clamp_option_label(raw: &str, max_chars: usize) -> String {
+    if raw.chars().count() <= max_chars {
+        return raw.to_string();
+    }
+    let mut out: String = raw.chars().take(max_chars.saturating_sub(3)).collect();
+    out.push_str("...");
+    out
+}
 
 impl Choice {
     pub fn options(self) -> &'static [&'static str] {
@@ -35,11 +53,69 @@ impl Choice {
             // As the Security status puts it.
             Choice::Ssh => &["Password login", "Keys only", "OFF"],
             Choice::Sudo => &["No password", "Asks password"],
+            Choice::TunnelScene => {
+                &["OFF", "Sidekick", "Shield", "Router", "Surgical", "Dropbox", "IoT-Tap"]
+            }
+            Choice::TunnelProfile | Choice::ShareUplink => &[],
+        }
+    }
+
+    /// Dynamic `(display_labels, raw_values, active_index, initial_cursor)` for this dropdown.
+    /// Returns `None` while an async background query is still finding the current state.
+    pub fn resolved(self) -> Option<(Vec<String>, Vec<String>, usize, usize)> {
+        match self {
+            Choice::Unlock | Choice::Ssh | Choice::Sudo => {
+                let cur = self.current()?;
+                let opts: Vec<String> = self.options().iter().map(|s| (*s).to_string()).collect();
+                let vals = opts.clone();
+                Some((opts, vals, cur, cur))
+            }
+            Choice::TunnelScene => {
+                let opts: Vec<String> = self.options().iter().map(|s| (*s).to_string()).collect();
+                let vals = opts.clone();
+                let (was, cursor) = super::tunnel::scene_dropdown_indices();
+                Some((opts, vals, was, cursor))
+            }
+            Choice::TunnelProfile => {
+                let profiles = super::tunnel::profiles()?;
+                let selected = super::tunnel::selected_profile_for_dropdown(&profiles);
+                let mut opts = vec![String::from("Auto")];
+                let mut vals = vec![String::new()];
+                let mut cur = 0;
+                for (i, p) in profiles.iter().enumerate() {
+                    if selected.as_deref() == Some(p.as_str()) {
+                        cur = i + 1;
+                    }
+                    opts.push(clamp_option_label(p, 24));
+                    vals.push(p.clone());
+                }
+                Some((opts, vals, cur, cur))
+            }
+            Choice::ShareUplink => {
+                let profiles = super::tunnel::profiles()?;
+                let target = super::tunnel::current_share_uplink_target();
+                let mut opts = vec![String::from("Direct")];
+                let mut vals = vec![String::from("direct")];
+                let mut cur = 0;
+                for p in &profiles {
+                    if target == *p {
+                        cur = vals.len();
+                    }
+                    opts.push(clamp_option_label(p, 24));
+                    vals.push(p.clone());
+                }
+                if cur == 0 && target != "direct" {
+                    cur = vals.len();
+                    opts.push(clamp_option_label(&target, 24));
+                    vals.push(target);
+                }
+                Some((opts, vals, cur, cur))
+            }
         }
     }
 
     /// The option in use now. `None` while the device is still being looked at:
-    /// SSH and sudo are found on a thread, and found again after each change.
+    /// SSH, sudo, and tunnel profiles are found on a thread, and found again after each change.
     pub fn current(self) -> Option<usize> {
         use super::security::audit;
         match self {
@@ -53,12 +129,20 @@ impl Choice {
             Choice::Sudo => audit()
                 .and_then(|a| a.sudo_open)
                 .and_then(|open| SUDO_OPEN_AT.iter().position(|&at| at == open)),
+            Choice::TunnelScene | Choice::TunnelProfile | Choice::ShareUplink => self
+                .resolved()
+                .map(|(_, _, was, cursor)| if was == usize::MAX { cursor } else { was }),
         }
     }
 
     /// The row's value, as its chip shows it.
     pub fn status(self) -> String {
-        self.current().map_or("Checking", |at| self.options()[at]).to_string()
+        match self {
+            Choice::TunnelScene => super::tunnel::scene_status(),
+            Choice::TunnelProfile => super::tunnel::profile_status(),
+            Choice::ShareUplink => super::tunnel::share_uplink_status(),
+            _ => self.current().map_or("Checking", |at| self.options()[at]).to_string(),
+        }
     }
 }
 
@@ -66,13 +150,17 @@ impl Choice {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Open {
     pub choice: Choice,
+    /// Display labels for each option.
+    pub options: Vec<String>,
+    /// Canonical value identifiers corresponding 1:1 with `options`.
+    pub values: Vec<String>,
     /// The row, in the menu's own numbering.
     pub row: usize,
     /// The option the selector is on.
     pub at: usize,
-    /// The option in use when it opened: what it shows as in use, and what a pick
-    /// is a change from. A look at the device that comes in while it is open
-    /// changes neither.
+    /// Top visible index when `options.len() > MAX_VISIBLE`.
+    pub scroll: usize,
+    /// The option in use when it opened (`usize::MAX` when no option is active, e.g. `KILL` hold).
     pub was: usize,
 }
 
@@ -80,23 +168,45 @@ impl Open {
     /// `None` while the option in use is not known yet: nothing can be picked
     /// against it.
     pub fn new(choice: Choice, row: usize) -> Option<Self> {
-        let was = choice.current()?;
-        Some(Self { choice, row, at: was, was })
+        let (options, values, was, at) = choice.resolved()?;
+        if options.is_empty() {
+            return None;
+        }
+        let at = at.min(options.len() - 1);
+        let visible = options.len().min(MAX_VISIBLE);
+        let scroll = at.saturating_sub(visible - 1);
+        Some(Self { choice, options, values, row, at, scroll, was })
     }
 
     /// Up and down move the selector, and stop at the ends: two options are not
     /// worth wrapping around, and a stop says where the list ends.
     pub fn step(&mut self, down: bool) -> bool {
-        let last = self.choice.options().len() - 1;
+        if self.options.is_empty() {
+            return false;
+        }
+        let last = self.options.len() - 1;
         let to = if down { (self.at + 1).min(last) } else { self.at.saturating_sub(1) };
         let moved = to != self.at;
         self.at = to;
+        let visible = self.options.len().min(MAX_VISIBLE);
+        if self.at < self.scroll {
+            self.scroll = self.at;
+        } else if self.at >= self.scroll + visible {
+            self.scroll = self.at + 1 - visible;
+        }
         moved
     }
 
     /// The option chosen, or `None` when it is the one already in use.
     pub fn pick(&self) -> Option<usize> {
         (self.at != self.was).then_some(self.at)
+    }
+
+    fn visible_slice(&self) -> (usize, &[String]) {
+        let visible = self.options.len().min(MAX_VISIBLE);
+        let max_scroll = self.options.len().saturating_sub(visible);
+        let start = self.scroll.min(max_scroll);
+        (start, &self.options[start..start + visible])
     }
 }
 
@@ -132,18 +242,20 @@ pub fn layout(open: &Open, scroll: i32, total: i32, submenu: bool) -> Layout {
         metric::SELECTOR_W_FULL
     };
     let sel_y = row_y + metric::SELECTOR_Y_OFFSET;
-    let options = open.choice.options();
-    let widest = options.iter().map(|o| tw(o)).max().unwrap_or(0);
-    let w =
-        (metric::MENU_DROP_TEXT_X + widest + metric::MENU_DROP_PAD_R).max(metric::MENU_DROP_MIN_W);
-    let h = height(options.len());
+    let (_, shown) = open.visible_slice();
+    let widest = open.options.iter().map(|o| tw(o)).max().unwrap_or(0);
+    let right = metric::SELECTOR_X + sel_w - metric::CARD_CHEVRON_W - metric::MENU_DROP_GAP;
+    let max_w = (right - metric::SELECTOR_X).max(metric::MENU_DROP_MIN_W);
+    let w = (metric::MENU_DROP_TEXT_X + widest + metric::MENU_DROP_PAD_R)
+        .max(metric::MENU_DROP_MIN_W)
+        .min(max_w);
+    let h = height(shown.len());
     // The frame's shadow is a pixel below it, and has to clear the soft buttons too.
     let floor = PANEL_H as i32 - metric::BUTTON_H - 1;
-    let y = (sel_y + metric::MENU_DROP_GAP + 1).min(floor - h);
-    let right = metric::SELECTOR_X + sel_w - metric::CARD_CHEVRON_W - metric::MENU_DROP_GAP;
+    let y = (sel_y + metric::MENU_DROP_GAP + 1).min(floor - h).max(metric::BREADCRUMB_Y);
     // The selector's drop shadow is a pixel below it and to its right.
     Layout {
-        x: right - w,
+        x: (right - w).max(metric::SELECTOR_X),
         y,
         w,
         h,
@@ -163,18 +275,17 @@ pub fn show(screen: &Root, open: Option<&Open>) {
     let submenu = !screen.get_breadcrumb().is_empty();
     let l = layout(open, screen.get_scroll(), screen.get_total(), submenu);
     let current = open.was;
-    let items: Vec<MenuDropItem> = open
-        .choice
-        .options()
+    let (start, shown) = open.visible_slice();
+    let items: Vec<MenuDropItem> = shown
         .iter()
         .enumerate()
-        .map(|(i, o)| MenuDropItem { text: (*o).into(), current: i == current })
+        .map(|(i, o)| MenuDropItem { text: o.as_str().into(), current: start + i == current })
         .collect();
     screen.set_drop_items(slint::ModelRc::new(slint::VecModel::from(items)));
     screen.set_drop_x(l.x as f32);
     screen.set_drop_y(l.y as f32);
     screen.set_drop_w(l.w as f32);
-    screen.set_drop_selected(open.at as i32);
+    screen.set_drop_selected(open.at.saturating_sub(start) as i32);
     screen.set_drop_row_x(l.row_x as f32);
     screen.set_drop_row_y(l.row_y as f32);
     screen.set_drop_row_w(l.row_w as f32);
@@ -197,7 +308,7 @@ mod tests {
     }
 
     fn open(row: usize) -> Open {
-        Open { choice: Choice::Unlock, row, at: 0, was: 0 }
+        Open::new(Choice::Unlock, row).expect("unlock dropdown")
     }
 
     #[test]
@@ -221,11 +332,32 @@ mod tests {
         assert!(l.w >= metric::MENU_DROP_MIN_W);
     }
 
-    /// Low in the list it moves up rather than covering the soft buttons.
+    /// Low in the list it moves up rather than covering the soft buttons, and tall
+    /// dynamic lists window cleanly within MAX_VISIBLE rows on 320x170.
     #[test]
     fn it_moves_up_clear_of_the_soft_buttons() {
         let last = count::LIST_VISIBLE_ROWS as usize - 1;
         let l = layout(&open(last), 0, 9, true);
         assert!(l.y + l.h <= PANEL_H as i32 - metric::BUTTON_H);
+
+        let opts: Vec<String> = (0..12).map(|i| format!("profile-{i:02}")).collect();
+        let mut tall = Open {
+            choice: Choice::TunnelProfile,
+            values: opts.clone(),
+            options: opts,
+            row: 1,
+            at: 0,
+            scroll: 0,
+            was: 0,
+        };
+        let lt = layout(&tall, 0, 6, true);
+        assert_eq!(lt.h, height(MAX_VISIBLE));
+        assert!(lt.y >= metric::BREADCRUMB_Y);
+        assert!(lt.y + lt.h <= PANEL_H as i32 - metric::BUTTON_H);
+        for _ in 0..10 {
+            assert!(tall.step(true));
+        }
+        assert_eq!(tall.at, 10);
+        assert_eq!(tall.scroll, 10 + 1 - MAX_VISIBLE);
     }
 }

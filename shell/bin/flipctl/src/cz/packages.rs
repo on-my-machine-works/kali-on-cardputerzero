@@ -23,7 +23,7 @@ pub struct Package {
 pub const BROWSER: usize = 0;
 
 /// The rows of the Extra Packages menu, in this order.
-pub const PACKAGES: [Package; 7] = [
+pub const PACKAGES: [Package; 11] = [
     Package { name: "Web Browser", debs: &["chawan"], files: &["/usr/bin/cha"], mb: 7 },
     Package { name: "Man Pages", debs: &["man-db"], files: &["/usr/bin/man"], mb: 9 },
     // The size includes the pages that `cz-pkg` downloads after tealdeer.
@@ -47,6 +47,15 @@ pub const PACKAGES: [Package; 7] = [
         files: &["/usr/bin/pip3", "/usr/share/doc/python3-venv"],
         mb: 13,
     },
+    Package { name: "sing-box", debs: &["sing-box"], files: &["/usr/bin/sing-box"], mb: 28 },
+    Package { name: "Ligolo-ng", debs: &["ligolo-ng"], files: &["/usr/bin/ligolo-agent"], mb: 26 },
+    Package {
+        name: "Tailscale",
+        debs: &["tailscale"],
+        files: &["/usr/bin/tailscale", "/usr/sbin/tailscaled"],
+        mb: 45,
+    },
+    Package { name: "Tor", debs: &["tor"], files: &["/usr/bin/tor"], mb: 8 },
 ];
 
 pub fn installed(i: usize) -> bool {

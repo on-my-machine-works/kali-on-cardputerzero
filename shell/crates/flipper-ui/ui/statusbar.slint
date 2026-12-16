@@ -36,6 +36,9 @@ export global PanelStatus {
     in property <bool> modem_available;
     in property <string> access_tech: "--";
     in property <int> modem_quality;
+    in property <string> tunnel_badge: "";
+    // 0 off, 1 ok (cyan/green), 2 warn (amber), 3 crit (inverted KILL).
+    in property <int> tunnel_tone: 0;
 }
 
 export component StatusBar inherits Rectangle {
@@ -49,6 +52,8 @@ export component StatusBar inherits Rectangle {
     in property <bool> modem_available;
     in property <string> access_tech: "--";
     in property <int> modem_quality;
+    in property <string> tunnel_badge: PanelStatus.tunnel_badge;
+    in property <int> tunnel_tone: PanelStatus.tunnel_tone;
 
     // Inverted by default. A scene may override the pair; Desktop passes a light
     // ground with dark ink.
@@ -123,6 +128,43 @@ export component StatusBar inherits Rectangle {
         height: 7px;
         source: @image-url("../assets/icons/records_status_bar.png");
         colorize: root.ink;
+    }
+
+    // Compact 2-8 char cz-tunnel HUD pill (hidden when OFF).
+    property <length> tun_x: root.rec_x
+        + (root.recording ? 9px : 0px)
+        + (root.rec_x > root.left_x && !root.recording ? 1px : 0px);
+    property <bool> show_tunnel: root.tunnel_badge != "" && root.tunnel_tone > 0;
+    property <color> tun_bg: root.tunnel_tone == 3 ? FlipperTheme.tun_crit_bg
+        : root.tunnel_tone == 2 ? FlipperTheme.tun_warn_bg
+        : FlipperTheme.tun_ok_bg;
+    property <color> tun_fg: root.tunnel_tone == 3 ? FlipperTheme.tun_crit_fg
+        : root.tunnel_tone == 2 ? FlipperTheme.tun_warn_fg
+        : FlipperTheme.tun_ok_fg;
+
+    tun_ref := Text {
+        visible: false;
+        text: root.tunnel_badge;
+        font-size: 16px;
+    }
+
+    if root.show_tunnel: Rectangle {
+        x: root.tun_x;
+        y: 1px;
+        width: (tun_ref.width - 1px) + 6px;
+        height: FlipperTheme.status_bar_h - 2px;
+        border-radius: FlipperTheme.small;
+        background: root.tun_bg;
+        border-width: root.tunnel_tone == 3 ? 0px : 1px;
+        border-color: root.tun_fg;
+
+        Text {
+            x: 3px;
+            y: 0px;
+            text: root.tunnel_badge;
+            font-size: 16px;
+            color: root.tun_fg;
+        }
     }
 
     // Right cluster: percentage, then the battery glyph 2px from the edge.

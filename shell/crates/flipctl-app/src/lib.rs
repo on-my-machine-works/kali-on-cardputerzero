@@ -86,6 +86,8 @@ macro_rules! apply_status {
         bar.set_modem_available(s.modem_available);
         bar.set_access_tech(s.access_tech.into());
         bar.set_modem_quality(s.modem_quality);
+        bar.set_tunnel_badge(s.tunnel_badge.into());
+        bar.set_tunnel_tone(i32::from(s.tunnel_tone));
     }};
 }
 

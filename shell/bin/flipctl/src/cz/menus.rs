@@ -145,9 +145,7 @@ pub fn rows(menu: &'static Menu) -> Vec<&'static Row> {
     menu.rows
         .iter()
         .filter(|r| match r.act {
-            Act::Detail(Detail::Update) => {
-                flipper_ui::ota::available() || super::render_demo::on()
-            }
+            Act::Detail(Detail::Update) => flipper_ui::ota::available() || super::render_demo::on(),
             Act::Apps | Act::Manager | Act::HostApp(_) => {
                 can_host_apps() || super::render_demo::on()
             }
@@ -337,6 +335,8 @@ pub enum Act {
     /// A new Web KVM PIN now.
     KvmPinNew,
     Sharing,
+    ShareUplink,
+    TunnelRow(super::tunnel::TunnelRow),
     CapUart,
     SearchEngine,
     /// Open the commit-matched documentation tree in Chawan (`cz-browser`).
@@ -417,6 +417,9 @@ pub enum Stat {
     #[cfg(feature = "remote")]
     KvmCertificate,
     Sharing,
+    ShareUplink,
+    TunnelSummary,
+    TunnelRow(super::tunnel::TunnelRow),
     CapUart,
     Ethernet,
     SearchEngine,
@@ -462,6 +465,7 @@ pub static KALI: Menu = Menu {
         Row { label: "Bluetooth & BLE", icon: 11, frames: 1, stat: Stat::Bluetooth, act: Act::HostApp("bt-arsenal") },
         Row { label: "IR Arsenal", icon: 11, frames: 1, stat: Stat::None, act: Act::HostApp("ir-arsenal") },
         Row { label: "Net Matrix", icon: 5, frames: 10, stat: Stat::None, act: Act::HostApp("net-matrix") },
+        TUNNEL_VPN_ENTRY,
         Row { label: "LAN Recon", icon: 17, frames: 1, stat: Stat::None, act: Act::HostApp("lan-scan") },
         Row { label: "Packet Capture", icon: 13, frames: 1, stat: Stat::None, act: Act::HostApp("pkt-sniff") },
         Row { label: "System Monitor", icon: 20, frames: 1, stat: Stat::None, act: Act::HostApp("sysmon") },
@@ -545,17 +549,41 @@ pub static WEB_KVM: Menu = Menu {
 const WEB_KVM_ENTRY: Row =
     Row { label: "Web KVM", icon: 1, frames: 1, stat: Stat::KvmMenu, act: Act::Sub(&WEB_KVM) };
 
+/// Single-screen 6-row `Tunnel / VPN` controller (`LIST_VISIBLE_ROWS = 6`, zero scrolling).
+#[rustfmt::skip]
+pub static TUNNEL_VPN: Menu = Menu {
+    title: "Tunnel / VPN",
+    rows: &[
+        Row { label: "Scene", icon: 46, frames: 1, stat: Stat::TunnelRow(super::tunnel::TunnelRow::Scene), act: Act::TunnelRow(super::tunnel::TunnelRow::Scene) },
+        Row { label: "Profile", icon: 42, frames: 1, stat: Stat::TunnelRow(super::tunnel::TunnelRow::Profile), act: Act::TunnelRow(super::tunnel::TunnelRow::Profile) },
+        Row { label: "Scan QR to Import Profile", icon: 25, frames: 1, stat: Stat::None, act: Act::TunnelRow(super::tunnel::TunnelRow::ScanQr) },
+        Row { label: "Profile Storage", icon: 18, frames: 1, stat: Stat::TunnelRow(super::tunnel::TunnelRow::Storage), act: Act::TunnelRow(super::tunnel::TunnelRow::Storage) },
+        Row { label: "Verify Tunnel Exit & DNS", icon: 47, frames: 1, stat: Stat::None, act: Act::TunnelRow(super::tunnel::TunnelRow::VerifyExit) },
+        Row { label: "Captive Portal Login (2m)", icon: 23, frames: 1, stat: Stat::TunnelRow(super::tunnel::TunnelRow::PortalGrace), act: Act::TunnelRow(super::tunnel::TunnelRow::PortalGrace) },
+    ],
+};
+
+const TUNNEL_VPN_ENTRY: Row = Row {
+    label: "Tunnel / VPN",
+    icon: 17,
+    frames: 1,
+    stat: Stat::TunnelSummary,
+    act: Act::Sub(&TUNNEL_VPN),
+};
+
 #[rustfmt::skip]
 pub static NETWORK: Menu = Menu {
     title: "Network",
     rows: &[
         Row { label: "Stealth mode", icon: 48, frames: 1, stat: Stat::Stealth, act: Act::Stealth },
+        TUNNEL_VPN_ENTRY,
         WEB_KVM_ENTRY,
         Row { label: "Airplane mode", icon: 9, frames: 10, stat: Stat::Airplane, act: Act::Airplane },
         Row { label: "Wi-Fi", icon: 12, frames: 1, stat: Stat::Wifi, act: Act::Wifi },
         Row { label: "Bluetooth", icon: 11, frames: 1, stat: Stat::Bluetooth, act: Act::HostApp("bt-arsenal") },
         Row { label: "Ethernet / OTG", icon: 13, frames: 1, stat: Stat::Ethernet, act: Act::Detail(Detail::Ethernet) },
         Row { label: "Net Sharing", icon: 12, frames: 1, stat: Stat::Sharing, act: Act::Sharing },
+        Row { label: "Uplink", icon: 17, frames: 1, stat: Stat::ShareUplink, act: Act::ShareUplink },
         Row { label: "Sharing info", icon: 17, frames: 1, stat: Stat::None, act: Act::Detail(Detail::Sharing) },
         Row { label: "5G Modem", icon: 11, frames: 1, stat: Stat::Modem, act: Act::Detail(Detail::Modem) },
         Row { label: "Routing info", icon: 17, frames: 1, stat: Stat::None, act: Act::Detail(Detail::Routing) },
@@ -623,6 +651,10 @@ pub static PACKAGES: Menu = Menu {
         Row { label: "Build Tools", icon: 16, frames: 1, stat: Stat::Package(4), act: Act::Package(4) },
         Row { label: "Search Tools", icon: 24, frames: 1, stat: Stat::Package(5), act: Act::Package(5) },
         Row { label: "Python Dev", icon: 16, frames: 1, stat: Stat::Package(6), act: Act::Package(6) },
+        Row { label: "sing-box", icon: 17, frames: 1, stat: Stat::Package(7), act: Act::Package(7) },
+        Row { label: "Ligolo-ng", icon: 17, frames: 1, stat: Stat::Package(8), act: Act::Package(8) },
+        Row { label: "Tailscale", icon: 17, frames: 1, stat: Stat::Package(9), act: Act::Package(9) },
+        Row { label: "Tor", icon: 17, frames: 1, stat: Stat::Package(10), act: Act::Package(10) },
         Row { label: "Text Editors", icon: 16, frames: 1, stat: Stat::TextEditor, act: Act::Sub(&EDITORS) },
         Row { label: "Kali Packages", icon: 4, frames: 10, stat: Stat::None, act: Act::FbApp { prog: "/usr/bin/cz-flipper-term", args: &["/usr/bin/cz-kali-pkgs"], check_bin: None } },
     ],
@@ -885,6 +917,9 @@ pub fn row_status(stat: &Stat, net: &flipper_ui::net::Net) -> String {
         Stat::KvmPin => super::kvm_pin::pin_status(),
         Stat::KvmPinRotate => super::kvm_pin::rotate_status(),
         Stat::Sharing => cz::share_status(),
+        Stat::ShareUplink => super::tunnel::share_uplink_status(),
+        Stat::TunnelSummary => super::tunnel::summary_status(),
+        Stat::TunnelRow(row) => super::tunnel::row_status(*row),
         Stat::CapUart => cz::cap_uart_status(),
         Stat::SearchEngine => super::search_engine::status(),
         Stat::TextEditor => super::text_editor::status(),
@@ -915,6 +950,13 @@ pub fn dropdown_of(act: &Act) -> Option<super::dropdown::Choice> {
         Act::LockMode => Some(super::dropdown::Choice::Unlock),
         Act::SshLogin => Some(super::dropdown::Choice::Ssh),
         Act::SudoMode => Some(super::dropdown::Choice::Sudo),
+        Act::TunnelRow(super::tunnel::TunnelRow::Scene) => {
+            Some(super::dropdown::Choice::TunnelScene)
+        }
+        Act::TunnelRow(super::tunnel::TunnelRow::Profile) => {
+            Some(super::dropdown::Choice::TunnelProfile)
+        }
+        Act::ShareUplink => Some(super::dropdown::Choice::ShareUplink),
         _ => None,
     }
 }
@@ -934,7 +976,11 @@ pub fn menu_buttons(menu: &'static Menu, selected: i32) -> [&'static str; 5] {
                 "Toggle"
             }
             Act::DesktopAudioSink => "Switch",
-            Act::LockMode | Act::ChangePassword | Act::SshLogin | Act::SudoMode => "Change",
+            Act::LockMode
+            | Act::ChangePassword
+            | Act::SshLogin
+            | Act::SudoMode
+            | Act::ShareUplink => "Change",
             Act::Harden | Act::UndoHarden => "Open",
             // On `More...` it opens the picker rather than stepping on.
             Act::KbdLayout if cz::kbd_on_more() => "Search",
@@ -955,6 +1001,7 @@ pub fn menu_buttons(menu: &'static Menu, selected: i32) -> [&'static str; 5] {
             | Act::KvmPinRotate
             | Act::Sharing
             | Act::SearchEngine => "Cycle",
+            Act::TunnelRow(row) => super::tunnel::row_verb(row),
             #[cfg(feature = "remote")]
             Act::KvmHttps(action) => match action {
                 HttpsAction::Enable => "Enable",
@@ -1018,6 +1065,39 @@ mod tests {
         }
         assert_eq!(kvm_summary("OFF"), "OFF");
         assert_eq!(kvm_summary("OFF (Stealth)"), "OFF (Stealth)");
+    }
+
+    #[test]
+    fn tunnel_vpn_screen_fits_one_viewport_and_is_linked_from_network_and_kali() {
+        assert_eq!(TUNNEL_VPN.rows.len(), 6);
+        assert!(TUNNEL_VPN.rows.len() <= flipper_ui::theme::count::LIST_VISIBLE_ROWS as usize);
+        assert_eq!(
+            TUNNEL_VPN.rows.iter().map(|r| r.label).collect::<Vec<_>>(),
+            [
+                "Scene",
+                "Profile",
+                "Scan QR to Import Profile",
+                "Profile Storage",
+                "Verify Tunnel Exit & DNS",
+                "Captive Portal Login (2m)",
+            ]
+        );
+        assert_eq!(
+            dropdown_of(&TUNNEL_VPN.rows[0].act),
+            Some(super::super::dropdown::Choice::TunnelScene)
+        );
+        assert_eq!(
+            dropdown_of(&TUNNEL_VPN.rows[1].act),
+            Some(super::super::dropdown::Choice::TunnelProfile)
+        );
+        for parent in [&NETWORK, &KALI] {
+            let mut entries = parent.rows.iter().filter(|row| row.label == "Tunnel / VPN");
+            let row = entries.next().expect("Tunnel / VPN entry");
+            assert!(matches!(row.act, Act::Sub(menu) if std::ptr::eq(menu, &TUNNEL_VPN)));
+            assert!(entries.next().is_none());
+        }
+        assert!(NETWORK.rows.iter().any(|row| row.label == "Uplink"
+            && dropdown_of(&row.act) == Some(super::super::dropdown::Choice::ShareUplink)));
     }
 
     #[cfg(feature = "remote")]
@@ -1128,18 +1208,14 @@ mod tests {
         assert_eq!(menu_trail(&SECURITY_HARDEN), "> Settings > Security > Hardening");
         assert_eq!(menu_trail(&SETTINGS_INFO), "> Settings > System Info");
         assert_eq!(menu_trail(&SETTINGS_POWER), "> Settings > Power");
-        assert!(
-            SETTINGS_INFO
-                .rows
-                .iter()
-                .any(|r| r.label == "Help" && matches!(r.act, Act::HelpDocs))
-        );
-        assert!(
-            SETTINGS_INFO
-                .rows
-                .iter()
-                .any(|r| r.label == "About" && matches!(r.act, Act::Detail(Detail::About)))
-        );
+        assert!(SETTINGS_INFO
+            .rows
+            .iter()
+            .any(|r| r.label == "Help" && matches!(r.act, Act::HelpDocs)));
+        assert!(SETTINGS_INFO
+            .rows
+            .iter()
+            .any(|r| r.label == "About" && matches!(r.act, Act::Detail(Detail::About))));
     }
 
     #[test]
@@ -1158,10 +1234,7 @@ mod tests {
         assert!(flipper_ui::font::tw(&deep) <= room, "trail exceeded {room}px: {deep}");
         assert!(deep.ends_with("Flipper Zero Unleashed Community Edition Extra Long Name"));
 
-        let compound = fit_trail(&[
-            "Settings > System Info",
-            "System info > Software Revisions",
-        ]);
+        let compound = fit_trail(&["Settings > System Info", "System info > Software Revisions"]);
         assert!(flipper_ui::font::tw(&compound) <= room, "compound exceeded {room}px: {compound}");
         assert!(compound.ends_with("Software Revisions"));
 

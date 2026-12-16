@@ -563,7 +563,7 @@ impl Plan {
             && !self.lock
             && !self.auto_lock
             && !self.sudo
-            && !(self.ssh && !self.keys.is_empty())
+            && (!self.ssh || self.keys.is_empty())
     }
 }
 

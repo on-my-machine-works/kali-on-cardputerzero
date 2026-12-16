@@ -30,6 +30,8 @@ pub mod packages;
 #[cfg(feature = "slint")]
 pub mod prompt;
 #[cfg(feature = "slint")]
+pub mod qr_scanner;
+#[cfg(feature = "slint")]
 pub mod render_demo;
 #[cfg(feature = "slint")]
 pub mod search_engine;
@@ -39,6 +41,8 @@ pub mod security;
 pub mod soft_keys;
 #[cfg(feature = "slint")]
 pub mod text_editor;
+#[cfg(feature = "slint")]
+pub mod tunnel;
 #[cfg(all(feature = "device", feature = "slint"))]
 pub mod unlock;
 #[cfg(feature = "wayland")]

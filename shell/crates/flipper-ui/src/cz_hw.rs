@@ -1143,6 +1143,7 @@ pub mod cz {
                 "unplugged" => "Unplugged",
                 "wifi-off" => "Wi-Fi OFF",
                 "no-iface" => "No Port",
+                "tunnel-failed" => "Tunnel Fail",
                 "failed" => "Failed",
                 "stopped" => "Stopped",
                 _ => return None,
@@ -1161,6 +1162,9 @@ pub mod cz {
                 "unplugged" => format!("The cable on {port} was unplugged."),
                 "wifi-off" => "Wi-Fi is off. Turn off Airplane mode first.".into(),
                 "no-iface" => format!("{port} was not found."),
+                "tunnel-failed" => {
+                    "The selected VPN/tunnel uplink failed to start. Direct sharing was refused to prevent leaks.".into()
+                }
                 "failed" => "NetworkManager could not start it.".into(),
                 "stopped" => format!("The link on {port} went down."),
                 _ => return None,

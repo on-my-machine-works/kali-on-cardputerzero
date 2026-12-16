@@ -42,6 +42,10 @@ pub struct Status {
     pub modem_available: bool,
     pub access_tech: &'static str,
     pub modem_quality: i32,
+    /// Compact 2-8 char `cz-tunnel` HUD pill (`""` when off).
+    pub tunnel_badge: &'static str,
+    /// `0` off, `1` ok (cyan/green), `2` warn (amber), `3` crit (inverted KILL).
+    pub tunnel_tone: u8,
 }
 
 impl Default for Status {
@@ -55,6 +59,8 @@ impl Default for Status {
             modem_available: false,
             access_tech: "--",
             modem_quality: 0,
+            tunnel_badge: "",
+            tunnel_tone: 0,
         }
     }
 }
@@ -119,6 +125,18 @@ impl StatusSource {
     pub fn current(&self) -> Status {
         self.current
     }
+
+    /// Force an immediate status refresh (e.g. when `inotify` reports `/run/cz-tunnel/state.json` changed).
+    pub fn refresh_now(&mut self) -> Option<Status> {
+        self.last = Instant::now();
+        let fresh = take();
+        if fresh == self.current && self.reported {
+            return None;
+        }
+        self.current = fresh;
+        self.reported = true;
+        Some(fresh)
+    }
 }
 
 /// A reading: flipctl reads, and keeps it for its apps; an app asks flipctl.
@@ -170,7 +188,7 @@ impl Status {
         format!(
             "{{\"battery\":{},\"charging\":{},\"wifi_connected\":{},\"wifi_quality\":{},\
              \"ethernet\":\"{ethernet}\",\"modem_available\":{},\"access_tech\":\"{}\",\
-             \"modem_quality\":{}}}",
+             \"modem_quality\":{},\"tunnel_badge\":\"{}\",\"tunnel_tone\":{}}}",
             self.battery,
             self.charging,
             self.wifi_connected,
@@ -178,6 +196,8 @@ impl Status {
             self.modem_available,
             self.access_tech,
             self.modem_quality,
+            self.tunnel_badge,
+            self.tunnel_tone,
         )
     }
 
@@ -212,6 +232,11 @@ impl Status {
                         .unwrap_or("--")
                 }
                 "modem_quality" => s.modem_quality = value.parse().ok()?,
+                "tunnel_badge" => {
+                    s.tunnel_badge =
+                        KNOWN_TUNNEL_BADGES.into_iter().find(|w| *w == text).unwrap_or("")
+                }
+                "tunnel_tone" => s.tunnel_tone = value.parse::<u8>().ok()?.min(3),
                 _ => {}
             }
         }
@@ -227,6 +252,7 @@ fn read_status() -> Status {
     let (battery, charging) = read_battery();
     let (wifi_connected, wifi_quality) = read_wifi();
     let (modem_available, access_tech, modem_quality) = read_modem();
+    let (tunnel_badge, tunnel_tone) = tunnel_badge();
     Status {
         battery,
         charging,
@@ -236,7 +262,138 @@ fn read_status() -> Status {
         modem_available,
         access_tech,
         modem_quality,
+        tunnel_badge,
+        tunnel_tone,
     }
+}
+
+const KNOWN_TUNNEL_BADGES: [&str; 10] =
+    ["HPRX", "PX", "WG", "TUN", "GW", "DROP", "TAP", "PORTAL", "WAIT-LAN", "KILL"];
+
+fn json_str_field<'a>(json: &'a str, key: &str) -> Option<&'a str> {
+    let needle = format!("\"{key}\"");
+    let at = json.find(&needle)? + needle.len();
+    let rest = json[at..].trim_start().strip_prefix(':')?.trim_start();
+    let inner = rest.strip_prefix('"')?;
+    let end = inner.find('"')?;
+    Some(&inner[..end])
+}
+
+/// Parse `(badge, tone)` from `/run/cz-tunnel/state.json` contents.
+pub fn parse_tunnel_state_badge(raw: &str) -> (&'static str, u8) {
+    let raw = raw.trim();
+    if !raw.starts_with('{') {
+        return ("", 0);
+    }
+    let Some(b) = json_str_field(raw, "badge").filter(|s| !s.is_empty()) else {
+        return ("", 0);
+    };
+    let badge = KNOWN_TUNNEL_BADGES.into_iter().find(|w| *w == b).unwrap_or("TUN");
+    let tone = match json_str_field(raw, "badge_tone") {
+        Some("crit") => 3,
+        Some("warn") => 2,
+        Some("off") => return ("", 0),
+        _ if badge == "KILL" => 3,
+        _ if matches!(badge, "PORTAL" | "WAIT-LAN") => 2,
+        _ => 1,
+    };
+    (badge, tone)
+}
+
+struct TunnelBadgeCache {
+    fd: i32,
+    dir: std::path::PathBuf,
+    dir_wd: i32,
+    parent_wd: i32,
+    initialized: bool,
+    cached: (&'static str, u8),
+}
+
+impl TunnelBadgeCache {
+    const fn new() -> Self {
+        Self {
+            fd: -1,
+            dir: std::path::PathBuf::new(),
+            dir_wd: -1,
+            parent_wd: -1,
+            initialized: false,
+            cached: ("", 0),
+        }
+    }
+
+    fn attach(&mut self) {
+        if self.fd < 0 {
+            return;
+        }
+        let mask = libc::IN_CLOSE_WRITE
+            | libc::IN_MOVED_TO
+            | libc::IN_CREATE
+            | libc::IN_DELETE
+            | libc::IN_ATTRIB;
+        if self.dir_wd < 0 && self.dir.is_dir() {
+            if let Ok(cstr) = std::ffi::CString::new(self.dir.as_os_str().as_encoded_bytes()) {
+                self.dir_wd = unsafe { libc::inotify_add_watch(self.fd, cstr.as_ptr(), mask) };
+            }
+        }
+        if self.dir_wd < 0 && self.parent_wd < 0 {
+            if let Some(parent) = self.dir.parent().filter(|p| p.is_dir()) {
+                if let Ok(cstr) = std::ffi::CString::new(parent.as_os_str().as_encoded_bytes()) {
+                    self.parent_wd =
+                        unsafe { libc::inotify_add_watch(self.fd, cstr.as_ptr(), mask) };
+                }
+            }
+        }
+    }
+
+    fn reload(&mut self) {
+        let raw = std::fs::read_to_string(self.dir.join("state.json")).unwrap_or_default();
+        self.cached = parse_tunnel_state_badge(&raw);
+    }
+
+    fn get(&mut self) -> (&'static str, u8) {
+        let want_dir = std::env::var_os("CZ_TUNNEL_RUN_DIR")
+            .filter(|v| !v.is_empty())
+            .map(std::path::PathBuf::from)
+            .unwrap_or_else(|| std::path::PathBuf::from("/run/cz-tunnel"));
+        if !self.initialized || self.dir != want_dir {
+            if self.fd >= 0 {
+                unsafe { libc::close(self.fd) };
+            }
+            self.fd = unsafe { libc::inotify_init1(libc::IN_NONBLOCK | libc::IN_CLOEXEC) };
+            self.dir = want_dir;
+            self.dir_wd = -1;
+            self.parent_wd = -1;
+            self.initialized = true;
+            self.attach();
+            self.reload();
+            return self.cached;
+        }
+        if self.fd < 0 {
+            self.reload();
+            return self.cached;
+        }
+        let mut dirty = false;
+        let mut buf = [0u8; 1024];
+        loop {
+            let n = unsafe { libc::read(self.fd, buf.as_mut_ptr().cast(), buf.len()) };
+            if n > 0 {
+                dirty = true;
+            } else {
+                break;
+            }
+        }
+        if dirty {
+            self.attach();
+            self.reload();
+        }
+        self.cached
+    }
+}
+
+/// Zero-polling `inotify`-cached `(badge, tone)` reader for `/run/cz-tunnel/state.json`.
+pub fn tunnel_badge() -> (&'static str, u8) {
+    static CACHE: Mutex<TunnelBadgeCache> = Mutex::new(TunnelBadgeCache::new());
+    CACHE.lock().map(|mut c| c.get()).unwrap_or(("", 0))
 }
 
 /// Charge level and whether it is charging.
@@ -841,7 +998,36 @@ mod served_tests {
             modem_available: true,
             access_tech: "4G",
             modem_quality: 42,
+            tunnel_badge: "WG",
+            tunnel_tone: 1,
         }
+    }
+
+    #[test]
+    fn tunnel_badge_parser_handles_all_tones_and_inotify_updates() {
+        assert_eq!(parse_tunnel_state_badge(""), ("", 0));
+        assert_eq!(
+            parse_tunnel_state_badge(
+                "{\"active\":false,\"status\":\"off\",\"badge\":\"\",\"badge_tone\":\"off\"}"
+            ),
+            ("", 0)
+        );
+        assert_eq!(
+            parse_tunnel_state_badge("{\"active\":true,\"badge\":\"HPRX\",\"badge_tone\":\"ok\"}"),
+            ("HPRX", 1)
+        );
+        assert_eq!(
+            parse_tunnel_state_badge(
+                "{\"active\":true,\"badge\":\"WAIT-LAN\",\"badge_tone\":\"warn\"}"
+            ),
+            ("WAIT-LAN", 2)
+        );
+        assert_eq!(
+            parse_tunnel_state_badge(
+                "{\"active\":false,\"badge\":\"KILL\",\"badge_tone\":\"crit\"}"
+            ),
+            ("KILL", 3)
+        );
     }
 
     #[test]
