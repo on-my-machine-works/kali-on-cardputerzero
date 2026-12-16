@@ -554,18 +554,18 @@ const WEB_KVM_ENTRY: Row =
 pub static TUNNEL_VPN: Menu = Menu {
     title: "Tunnel / VPN",
     rows: &[
-        Row { label: "Scene", icon: 46, frames: 1, stat: Stat::TunnelRow(super::tunnel::TunnelRow::Scene), act: Act::TunnelRow(super::tunnel::TunnelRow::Scene) },
+        Row { label: "Scene", icon: 50, frames: 1, stat: Stat::TunnelRow(super::tunnel::TunnelRow::Scene), act: Act::TunnelRow(super::tunnel::TunnelRow::Scene) },
         Row { label: "Profile", icon: 42, frames: 1, stat: Stat::TunnelRow(super::tunnel::TunnelRow::Profile), act: Act::TunnelRow(super::tunnel::TunnelRow::Profile) },
-        Row { label: "Scan QR to Import Profile", icon: 25, frames: 1, stat: Stat::None, act: Act::TunnelRow(super::tunnel::TunnelRow::ScanQr) },
+        Row { label: "Scan QR to Import Profile", icon: 51, frames: 1, stat: Stat::None, act: Act::TunnelRow(super::tunnel::TunnelRow::ScanQr) },
         Row { label: "Profile Storage", icon: 18, frames: 1, stat: Stat::TunnelRow(super::tunnel::TunnelRow::Storage), act: Act::TunnelRow(super::tunnel::TunnelRow::Storage) },
         Row { label: "Verify Tunnel Exit & DNS", icon: 47, frames: 1, stat: Stat::None, act: Act::TunnelRow(super::tunnel::TunnelRow::VerifyExit) },
-        Row { label: "Captive Portal Login (2m)", icon: 23, frames: 1, stat: Stat::TunnelRow(super::tunnel::TunnelRow::PortalGrace), act: Act::TunnelRow(super::tunnel::TunnelRow::PortalGrace) },
+        Row { label: "Captive Portal Login (2m)", icon: 52, frames: 1, stat: Stat::TunnelRow(super::tunnel::TunnelRow::PortalGrace), act: Act::TunnelRow(super::tunnel::TunnelRow::PortalGrace) },
     ],
 };
 
 const TUNNEL_VPN_ENTRY: Row = Row {
     label: "Tunnel / VPN",
-    icon: 17,
+    icon: 49,
     frames: 1,
     stat: Stat::TunnelSummary,
     act: Act::Sub(&TUNNEL_VPN),
@@ -583,7 +583,7 @@ pub static NETWORK: Menu = Menu {
         Row { label: "Bluetooth", icon: 11, frames: 1, stat: Stat::Bluetooth, act: Act::HostApp("bt-arsenal") },
         Row { label: "Ethernet / OTG", icon: 13, frames: 1, stat: Stat::Ethernet, act: Act::Detail(Detail::Ethernet) },
         Row { label: "Net Sharing", icon: 12, frames: 1, stat: Stat::Sharing, act: Act::Sharing },
-        Row { label: "Uplink", icon: 17, frames: 1, stat: Stat::ShareUplink, act: Act::ShareUplink },
+        Row { label: "Uplink", icon: 53, frames: 1, stat: Stat::ShareUplink, act: Act::ShareUplink },
         Row { label: "Sharing info", icon: 17, frames: 1, stat: Stat::None, act: Act::Detail(Detail::Sharing) },
         Row { label: "5G Modem", icon: 11, frames: 1, stat: Stat::Modem, act: Act::Detail(Detail::Modem) },
         Row { label: "Routing info", icon: 17, frames: 1, stat: Stat::None, act: Act::Detail(Detail::Routing) },
@@ -651,10 +651,10 @@ pub static PACKAGES: Menu = Menu {
         Row { label: "Build Tools", icon: 16, frames: 1, stat: Stat::Package(4), act: Act::Package(4) },
         Row { label: "Search Tools", icon: 24, frames: 1, stat: Stat::Package(5), act: Act::Package(5) },
         Row { label: "Python Dev", icon: 16, frames: 1, stat: Stat::Package(6), act: Act::Package(6) },
-        Row { label: "sing-box", icon: 17, frames: 1, stat: Stat::Package(7), act: Act::Package(7) },
-        Row { label: "Ligolo-ng", icon: 17, frames: 1, stat: Stat::Package(8), act: Act::Package(8) },
-        Row { label: "Tailscale", icon: 17, frames: 1, stat: Stat::Package(9), act: Act::Package(9) },
-        Row { label: "Tor", icon: 17, frames: 1, stat: Stat::Package(10), act: Act::Package(10) },
+        Row { label: "sing-box", icon: 54, frames: 1, stat: Stat::Package(7), act: Act::Package(7) },
+        Row { label: "Ligolo-ng", icon: 55, frames: 1, stat: Stat::Package(8), act: Act::Package(8) },
+        Row { label: "Tailscale", icon: 56, frames: 1, stat: Stat::Package(9), act: Act::Package(9) },
+        Row { label: "Tor", icon: 57, frames: 1, stat: Stat::Package(10), act: Act::Package(10) },
         Row { label: "Text Editors", icon: 16, frames: 1, stat: Stat::TextEditor, act: Act::Sub(&EDITORS) },
         Row { label: "Kali Packages", icon: 4, frames: 10, stat: Stat::None, act: Act::FbApp { prog: "/usr/bin/cz-flipper-term", args: &["/usr/bin/cz-kali-pkgs"], check_bin: None } },
     ],
@@ -1094,10 +1094,17 @@ mod tests {
             let mut entries = parent.rows.iter().filter(|row| row.label == "Tunnel / VPN");
             let row = entries.next().expect("Tunnel / VPN entry");
             assert!(matches!(row.act, Act::Sub(menu) if std::ptr::eq(menu, &TUNNEL_VPN)));
+            assert_eq!(row.icon, 49);
             assert!(entries.next().is_none());
         }
+        // Every row in Tunnel / VPN and the four tunnel Extra Packages entries has a distinct icon.
+        let tun_icons: Vec<i32> = TUNNEL_VPN.rows.iter().map(|r| r.icon).collect();
+        assert_eq!(tun_icons, vec![50, 42, 51, 18, 47, 52]);
         assert!(NETWORK.rows.iter().any(|row| row.label == "Uplink"
+            && row.icon == 53
             && dropdown_of(&row.act) == Some(super::super::dropdown::Choice::ShareUplink)));
+        let extra_tun_icons: Vec<i32> = PACKAGES.rows[7..11].iter().map(|r| r.icon).collect();
+        assert_eq!(extra_tun_icons, vec![54, 55, 56, 57]);
     }
 
     #[cfg(feature = "remote")]

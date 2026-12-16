@@ -34,7 +34,26 @@ All 14x14 and status-bar icons in `shell/crates/flipper-ui/assets/icons/` are al
   - `undo.png` — adapted from `assets/icons/PIN/Pin_back_arrow_10x8.png` (centered in 14x14)
   - `update.png` — adapted from `assets/icons/Archive/update_10px.png` (centered in 14x14)
 
-## 4. First-Party Kali Cyberdeck Shell Icons (`MIT`)
+## 4. Pixelarticons (`MIT`)
+
+- **Upstream**: <https://github.com/halfmage/pixelarticons> (`c9ecc2da61afde85dbe539025e3d931c6152ad75`)
+- **Copyright**: Copyright (c) 2019 Gerrit Halfmann
+- **License**: `MIT` ([`../../../../LICENSES/MIT.txt`](../../../../LICENSES/MIT.txt))
+  > Permission is hereby granted, free of charge, to any person obtaining a copy of this software and associated documentation files (the "Software"), to deal in the Software without restriction, including without limitation the rights to use, copy, modify, merge, publish, distribute, sublicense, and/or sell copies of the Software, and to permit persons to whom the Software is furnished to do so, subject to the following conditions:
+  > The above copyright notice and this permission notice shall be included in all copies or substantial portions of the Software.
+  > THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
+- **Files** (adapted from 24x24 SVGs onto 14x14 `#000000` alpha masks):
+  - `mesh_grid.png` — adapted from `svg/grid-3x3.svg`
+  - `pivot_branch.png` — adapted from `svg/git-branch.svg`
+  - `portal_login.png` — adapted from `svg/login.svg`
+  - `proxy_box.png` — adapted from `svg/box.svg`
+  - `qr_code.png` — adapted from `svg/qr-code.svg`
+  - `sliders.png` — adapted from `svg/sliders.svg`
+  - `tor_privacy.png` — adapted from `svg/eye-off.svg`
+  - `tunnel_link.png` — adapted from `svg/link.svg`
+  - `uplink.png` — adapted from `svg/upload.svg`
+
+## 5. First-Party Kali Cyberdeck Shell Icons (`MIT`)
 
 - **License**: `MIT` ([`../../../../LICENSE`](../../../../LICENSE))
 - **Files**: `certificate.png`, `check_9x9px.png`, `clock.png`, `die.png`, `globe.png`, `keypad.png`, `locked.png`, `repeat.png`, `sdcard.png`, `search.png`, `shield.png`, `shield_check.png`, `spinner_9x9px.png`, `stealth.png`, `unlocked.png`
