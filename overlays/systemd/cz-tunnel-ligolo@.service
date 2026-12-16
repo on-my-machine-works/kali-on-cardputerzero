@@ -1,0 +1,22 @@
+# SPDX-License-Identifier: MIT
+[Unit]
+Description=CardputerZero cz-tunnel Ligolo-ng Reverse-Pivot Agent (%i)
+After=network-online.target
+Wants=network-online.target
+ConditionPathExists=/run/cz-tunnel/workers/ligolo-%i.sh
+
+[Service]
+Type=simple
+Environment="GOGC=25" "GOMEMLIMIT=48MiB"
+ExecStart=/run/cz-tunnel/workers/ligolo-%i.sh
+Restart=always
+RestartSec=5s
+RestartSteps=4
+RestartMaxDelaySec=60s
+MemoryMax=64M
+CapabilityBoundingSet=CAP_NET_ADMIN CAP_NET_RAW
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectHome=yes
+ProtectSystem=strict
+ReadWritePaths=/run/cz-tunnel

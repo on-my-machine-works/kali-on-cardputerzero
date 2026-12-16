@@ -1,0 +1,18 @@
+# SPDX-License-Identifier: MIT
+[Unit]
+Description=CardputerZero cz-tunnel IoT-Tap MITM CA Certificate Endpoint (:8088)
+After=network.target
+ConditionPathExists=/run/cz-tunnel/workers/ca.crt
+
+[Service]
+Type=simple
+User=nobody
+Group=nogroup
+ExecStart=/usr/bin/cz-tunnel _serve-ca-http
+Restart=on-failure
+RestartSec=2s
+MemoryMax=20M
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=strict
+ProtectHome=yes

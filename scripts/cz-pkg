@@ -21,6 +21,10 @@ usage() {
 }
 
 [ "${1:-}" = install ] && [ $# -ge 3 ] || usage
+if [ -r /run/cz-tunnel/proxy.env ] && [ "$(stat -c '%u' /run/cz-tunnel/proxy.env 2>/dev/null || true)" = "0" ]; then
+    # shellcheck source=/dev/null
+    . /run/cz-tunnel/proxy.env
+fi
 name=$2
 shift 2
 for pkg in "$@"; do
@@ -36,9 +40,153 @@ installed() {
     done
 }
 
+# sing-box is distributed via SagerNet's official signed APT repository (with
+# SHA256-verified GitHub arm64 .deb fallback if deb.sagernet.org is blocked).
+setup_sagernet_repo() {
+    [ -f /etc/apt/sources.list.d/sagernet.sources ] && [ -s /etc/apt/keyrings/sagernet.asc ] && return 0
+    echo "Adding signed SagerNet APT repository for sing-box."
+    tmp_key=$(mktemp "${TMPDIR:-/tmp}/cz-sagernet-key.XXXXXX") || return 1
+    if ! curl -fsSL --connect-timeout 8 --max-time 20 https://sing-box.app/gpg.key -o "$tmp_key"; then
+        rm -f "$tmp_key"
+        return 1
+    fi
+    if ! grep -q "BEGIN PGP PUBLIC KEY BLOCK" "$tmp_key"; then
+        rm -f "$tmp_key"
+        return 1
+    fi
+    sudo install -d -m 0755 /etc/apt/keyrings /etc/apt/sources.list.d || { rm -f "$tmp_key"; return 1; }
+    sudo install -m 0644 "$tmp_key" /etc/apt/keyrings/sagernet.asc || { rm -f "$tmp_key"; return 1; }
+    rm -f "$tmp_key"
+    printf '%s\n' \
+        "Types: deb" \
+        "URIs: https://deb.sagernet.org/" \
+        "Suites: *" \
+        "Components: *" \
+        "Enabled: yes" \
+        "Signed-By: /etc/apt/keyrings/sagernet.asc" |
+        sudo tee /etc/apt/sources.list.d/sagernet.sources >/dev/null || return 1
+    sudo apt-get update
+}
+
+install_singbox_github_fallback() {
+    arch=$(dpkg --print-architecture 2>/dev/null || echo arm64)
+    echo "Trying GitHub Releases fallback for sing-box ($arch)..."
+    tmp_dir=$(mktemp -d "${TMPDIR:-/tmp}/cz-singbox.XXXXXX") || return 1
+    if ! python3 - "$arch" "$tmp_dir/sing-box.deb" "${CZ_PKG_SINGBOX_API_URL:-}" <<'PY'
+import hashlib, json, re, sys, urllib.request
+
+arch, out_path = sys.argv[1], sys.argv[2]
+api_url = sys.argv[3] if len(sys.argv) > 3 and sys.argv[3] else "https://api.github.com/repos/SagerNet/sing-box/releases/latest"
+req = urllib.request.Request(
+    api_url,
+    headers={"User-Agent": "CardputerZero-cz-pkg"},
+)
+with urllib.request.urlopen(req, timeout=15) as r:
+    rel = json.loads(r.read().decode("utf-8"))
+
+suffix = f"_linux_{arch}.deb"
+assets = rel.get("assets") or []
+asset = next(
+    (
+        a for a in assets
+        if a.get("name", "").startswith("sing-box_") and a.get("name", "").endswith(suffix)
+    ),
+    None,
+)
+if not asset:
+    sys.exit(1)
+
+expected_sha = ""
+digest = str(asset.get("digest") or "").strip()
+if digest.lower().startswith("sha256:"):
+    expected_sha = digest.split(":", 1)[1].strip().lower()
+
+if not re.fullmatch(r"[0-9a-f]{64}", expected_sha):
+    cs_asset = next(
+        (
+            a for a in assets
+            if any(tok in a.get("name", "").lower() for tok in ("checksum", "sha256"))
+            and a.get("browser_download_url")
+        ),
+        None,
+    )
+    if cs_asset:
+        cs_req = urllib.request.Request(
+            cs_asset["browser_download_url"],
+            headers={"User-Agent": "CardputerZero-cz-pkg"},
+        )
+        with urllib.request.urlopen(cs_req, timeout=15) as cr:
+            cs_text = cr.read(262144).decode("utf-8", "replace")
+        for line in cs_text.splitlines():
+            parts = line.strip().split()
+            if len(parts) >= 2 and parts[1].lstrip("*") == asset["name"]:
+                cand = parts[0].lower()
+                if re.fullmatch(r"[0-9a-f]{64}", cand):
+                    expected_sha = cand
+                    break
+
+if not re.fullmatch(r"[0-9a-f]{64}", expected_sha):
+    sys.stderr.write("ERROR: Refusing unverified sing-box GitHub asset (missing SHA-256 digest).\n")
+    sys.exit(2)
+
+dl_req = urllib.request.Request(
+    asset["browser_download_url"],
+    headers={"User-Agent": "CardputerZero-cz-pkg"},
+)
+with urllib.request.urlopen(dl_req, timeout=60) as r:
+    payload = r.read()
+
+actual_sha = hashlib.sha256(payload).hexdigest().lower()
+if actual_sha != expected_sha:
+    sys.stderr.write(f"ERROR: SHA256 mismatch on sing-box release asset (expected {expected_sha}, got {actual_sha})!\n")
+    sys.exit(2)
+
+with open(out_path, "wb") as f:
+    f.write(payload)
+PY
+    then
+        rm -rf "$tmp_dir"
+        return 1
+    fi
+    sudo DEBIAN_FRONTEND=noninteractive dpkg -i "$tmp_dir/sing-box.deb" ||
+        sudo DEBIAN_FRONTEND=noninteractive apt-get install -f -y --no-install-recommends
+    rm -rf "$tmp_dir"
+    installed sing-box
+}
+
+# Memory guardrail (Section 0.3): Go arm64 binaries must never be UPX-packed
+# because UPX decompresses into non-evictable anonymous RAM pages on 414 MiB CM0.
+verify_no_upx_go_binaries() {
+    for gobin in /usr/bin/sing-box /usr/bin/ligolo-agent /usr/bin/tailscale /usr/sbin/tailscaled; do
+        if [ -f "$gobin" ] && LC_ALL=C grep -aq 'UPX!' "$gobin" 2>/dev/null; then
+            echo
+            echo "ERROR: $gobin is UPX-packed, which violates the 414 MiB RAM guardrail." >&2
+            return 1
+        fi
+    done
+    return 0
+}
+
+# Keep 0.0 MiB idle RAM at boot: cz-tunnel starts template workers strictly on demand.
+disable_tunnel_boot_daemons() {
+    for svc in sing-box.service tailscaled.service tor.service tor@default.service; do
+        if systemctl list-unit-files "$svc" >/dev/null 2>&1; then
+            sudo systemctl disable --now "$svc" >/dev/null 2>&1 || true
+        fi
+    done
+    sudo systemctl daemon-reload >/dev/null 2>&1 || true
+}
+
 if ! installed "$@"; then
     echo "Installing $name ($*)."
     echo
+    case " $* " in
+        *" sing-box "*)
+            if ! installed sing-box; then
+                setup_sagernet_repo || true
+            fi
+            ;;
+    esac
     # Old package lists name files that the mirror no longer has: update them
     # once and try again.
     if ! sudo DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends "$@"; then
@@ -47,6 +195,13 @@ if ! installed "$@"; then
         sudo apt-get update && sudo DEBIAN_FRONTEND=noninteractive \
             apt-get install -y --no-install-recommends "$@"
     fi
+    case " $* " in
+        *" sing-box "*)
+            if ! installed sing-box; then
+                install_singbox_github_fallback || true
+            fi
+            ;;
+    esac
     if ! installed "$@"; then
         echo
         echo "$name did not install. Make sure that the"
@@ -55,6 +210,15 @@ if ! installed "$@"; then
         done_wait 1
     fi
 fi
+
+case " $* " in
+    *" sing-box "* | *" ligolo-ng "* | *" tailscale "* | *" tor "*)
+        disable_tunnel_boot_daemons
+        if ! verify_no_upx_go_binaries; then
+            done_wait 1
+        fi
+        ;;
+esac
 
 # tealdeer comes without pages. They download from GitHub to the cache that
 # /etc/czctl/tealdeer/config.toml names, unless the user has a config of their own.

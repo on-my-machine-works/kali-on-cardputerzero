@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """cz-desktop-bar — Clickable i3bar/swaybar telemetry & beginner launcher bar."""
+import ctypes
 import fcntl
 import glob
 import json
@@ -13,6 +14,110 @@ import time
 
 AUDIO_STATE_FILE = "/run/user/1000/cz-desktop-audio"
 _AUDIO_CACHE: list = ["Audio: SPK", 0.0, True]  # [text, ts_monotonic, dirty]
+
+_IN_NONBLOCK = 0o4000
+_IN_CLOEXEC = 0o2000000
+_IN_MASK = 0x00000008 | 0x00000080 | 0x00000100 | 0x00000200 | 0x00000004  # CLOSE_WRITE|MOVED_TO|CREATE|DELETE|ATTRIB
+
+
+class TunnelStateWatch:
+    """Zero-polling Linux inotify watcher over /run/cz-tunnel/state.json."""
+
+    def __init__(self, run_dir: str | None = None) -> None:
+        self._run_dir = run_dir or os.environ.get("CZ_TUNNEL_RUN_DIR", "/run/cz-tunnel")
+        self._parent_dir = os.path.dirname(self._run_dir) or "/run"
+        self._state_file = os.path.join(self._run_dir, "state.json")
+        self.fd = -1
+        self._dir_wd = -1
+        self._parent_wd = -1
+        self._cached: tuple[str, str] = ("", "off")
+        try:
+            self._libc = ctypes.CDLL("libc.so.6", use_errno=True)
+            self.fd = int(self._libc.inotify_init1(_IN_NONBLOCK | _IN_CLOEXEC))
+            if self.fd >= 0:
+                self._attach_watches()
+        except Exception:
+            self.fd = -1
+        self._reload()
+
+    def close(self) -> None:
+        if self.fd >= 0:
+            try:
+                os.close(self.fd)
+            except OSError:
+                pass
+            self.fd = -1
+
+    def _attach_watches(self) -> None:
+        if self.fd < 0:
+            return
+        if self._dir_wd < 0 and os.path.isdir(self._run_dir):
+            self._dir_wd = int(
+                self._libc.inotify_add_watch(
+                    self.fd,
+                    os.fsencode(self._run_dir),
+                    ctypes.c_uint32(_IN_MASK),
+                )
+            )
+        if self._dir_wd < 0 and self._parent_wd < 0 and os.path.isdir(self._parent_dir):
+            self._parent_wd = int(
+                self._libc.inotify_add_watch(
+                    self.fd,
+                    os.fsencode(self._parent_dir),
+                    ctypes.c_uint32(_IN_MASK),
+                )
+            )
+
+    def _reload(self) -> None:
+        try:
+            with open(self._state_file, "r", encoding="utf-8") as f:
+                data = json.load(f)
+            badge = str(data.get("badge") or "").strip()
+            tone = str(data.get("badge_tone") or "off").strip()
+            if badge and tone != "off":
+                self._cached = (badge[:10], tone)
+            else:
+                self._cached = ("", "off")
+        except Exception:
+            self._cached = ("", "off")
+
+    def drain_events(self) -> bool:
+        if self.fd < 0:
+            prev = self._cached
+            self._reload()
+            return self._cached != prev
+        got = False
+        while True:
+            try:
+                chunk = os.read(self.fd, 4096)
+                if not chunk:
+                    break
+                got = True
+            except BlockingIOError:
+                break
+            except OSError:
+                break
+        if got:
+            self._attach_watches()
+            prev = self._cached
+            self._reload()
+            return self._cached != prev
+        return False
+
+    def current(self) -> tuple[str, str]:
+        if self.fd < 0:
+            self._reload()
+        return self._cached
+
+
+_TUNNEL_WATCH: TunnelStateWatch | None = None
+
+
+def get_tunnel_watch() -> TunnelStateWatch:
+    global _TUNNEL_WATCH
+    if _TUNNEL_WATCH is None:
+        _TUNNEL_WATCH = TunnelStateWatch()
+    return _TUNNEL_WATCH
 
 
 def read_first(path: str, default: str = "") -> str:
@@ -170,6 +275,8 @@ def handle_click(ev: dict) -> None:
         spawn_quiet(["/usr/bin/cz-tiling-tutorial"])
     elif name == "term" and btn == 1:
         spawn_quiet(["/usr/bin/cz-desktop-ctl", "launch-term"])
+    elif name == "tunnel" and btn == 1:
+        spawn_quiet(["/usr/bin/cz-desktop-ctl", "launch-term"])
     elif name == "audio":
         _AUDIO_CACHE[2] = True
         if btn == 1:
@@ -187,10 +294,11 @@ def build_blocks() -> list[dict]:
     tmp_txt, tmp_col = cpu_temp()
     bat_txt, bat_col = battery_info()
     net_txt, net_col = net_pill()
+    tun_badge, tun_tone = get_tunnel_watch().current()
     aud_txt = audio_pill()
     clk_txt = time.strftime("%H:%M")
 
-    return [
+    blocks = [
         {
             "name": "apps",
             "full_text": " [Apps: Opt+Space] ",
@@ -222,41 +330,63 @@ def build_blocks() -> list[dict]:
             "separator": True,
             "separator_block_width": 10,
         },
-        {
-            "name": "net",
-            "full_text": f" {net_txt} ",
-            "color": net_col,
-            "separator": True,
-            "separator_block_width": 10,
-        },
-        {
-            "name": "ram",
-            "full_text": f" {ram_txt} ",
-            "color": ram_col,
-            "separator": True,
-            "separator_block_width": 10,
-        },
-        {
-            "name": "temp",
-            "full_text": f" {tmp_txt} ",
-            "color": tmp_col,
-            "separator": True,
-            "separator_block_width": 10,
-        },
-        {
-            "name": "bat",
-            "full_text": f" {bat_txt} ",
-            "color": bat_col,
-            "separator": True,
-            "separator_block_width": 10,
-        },
-        {
-            "name": "clock",
-            "full_text": f" {clk_txt} ",
-            "color": "#ffffff",
-            "separator": False,
-        },
     ]
+    if tun_badge:
+        if tun_tone == "crit":
+            t_col, t_bg = "#080c16", "#f84e5c"
+        elif tun_tone == "warn":
+            t_col, t_bg = "#fac430", "#2b2110"
+        else:
+            t_col, t_bg = "#26da84", "#102a38"
+        blocks.append(
+            {
+                "name": "tunnel",
+                "full_text": f" {tun_badge} ",
+                "color": t_col,
+                "background": t_bg,
+                "separator": True,
+                "separator_block_width": 8,
+            }
+        )
+    blocks.extend(
+        [
+            {
+                "name": "net",
+                "full_text": f" {net_txt} ",
+                "color": net_col,
+                "separator": True,
+                "separator_block_width": 10,
+            },
+            {
+                "name": "ram",
+                "full_text": f" {ram_txt} ",
+                "color": ram_col,
+                "separator": True,
+                "separator_block_width": 10,
+            },
+            {
+                "name": "temp",
+                "full_text": f" {tmp_txt} ",
+                "color": tmp_col,
+                "separator": True,
+                "separator_block_width": 10,
+            },
+            {
+                "name": "bat",
+                "full_text": f" {bat_txt} ",
+                "color": bat_col,
+                "separator": True,
+                "separator_block_width": 10,
+            },
+            {
+                "name": "clock",
+                "full_text": f" {clk_txt} ",
+                "color": "#ffffff",
+                "separator": False,
+            },
+        ]
+    )
+    return blocks
 
 
 def extract_json_objects(buf: str) -> tuple[list[dict], str]:
@@ -318,9 +448,16 @@ def main() -> None:
                 sys.stdout.flush()
                 next_tick = now + 5.0
 
+            tw = get_tunnel_watch()
             timeout = max(0.05, min(5.0, next_tick - time.monotonic()))
-            r, _, _ = select.select([sys.stdin], [], [], timeout)
-            if r:
+            wait_fds = [sys.stdin]
+            if tw.fd >= 0:
+                wait_fds.append(tw.fd)
+            r, _, _ = select.select(wait_fds, [], [], timeout)
+            if tw.fd >= 0 and tw.fd in r:
+                if tw.drain_events():
+                    next_tick = 0.0
+            if sys.stdin in r:
                 chunk = os.read(sys.stdin.fileno(), 4096)
                 if not chunk:
                     break

@@ -53,7 +53,7 @@ ARCHIVE_NAME="kali-cz-ota-${OTA_VERSION}-arm64.tar.xz"
 OTA_DOWNLOAD_URL="${OTA_DOWNLOAD_URL:-https://github.com/${OTA_REPO}/releases/download/${OTA_VERSION}/${ARCHIVE_NAME}}"
 
 need_build="$REBUILD"
-for sb in czctl kali-usb-deck cz-deck cz-term cz-qr-scan cz-unleashed cz-jack-guard ov; do
+for sb in czctl kali-usb-deck cz-deck cz-term cz-qr-scan cz-unleashed cz-jack-guard ov hev-socks5-tunnel; do
     [[ -x "$PREBUILT_DIR/bin/$sb" ]] || need_build=1
 done
 for ub in panel qemu-system-arm; do
@@ -85,11 +85,12 @@ CAMERA_APP_DEB="$REPO_ROOT/cache/apps/active/$WANT_CAM_DEB"
 DESKTOP_OTA_CACHE="$REPO_ROOT/cache/desktop-ota"
 mkdir -p "$DESKTOP_OTA_CACHE"
 need_desktop_debs=0
-for dpkg_name in seatd swaybg grim wl-clipboard earlyoom libzbar0t64; do
+for dpkg_name in seatd swaybg grim wl-clipboard earlyoom libzbar0t64 \
+                 libnftables1 nftables wireguard-tools libproxychains4 proxychains4 libevent-core-2.1-7t64 redsocks; do
     compgen -G "$DESKTOP_OTA_CACHE/${dpkg_name}_*.deb" >/dev/null || need_desktop_debs=1
 done
 if (( need_desktop_debs )); then
-    echo "[+] Resolving offline Sway core transition .debs into $DESKTOP_OTA_CACHE ..."
+    echo "[+] Resolving offline Sway & cz-tunnel core transition .debs into $DESKTOP_OTA_CACHE ..."
     python3 - "$DESKTOP_OTA_CACHE" <<'PY'
 import gzip
 import hashlib
@@ -98,7 +99,21 @@ import sys
 import urllib.request
 
 out_dir = sys.argv[1]
-want = {"seatd", "swaybg", "grim", "wl-clipboard", "earlyoom", "libzbar0t64"}
+want = {
+    "seatd",
+    "swaybg",
+    "grim",
+    "wl-clipboard",
+    "earlyoom",
+    "libzbar0t64",
+    "libnftables1",
+    "nftables",
+    "wireguard-tools",
+    "libproxychains4",
+    "proxychains4",
+    "libevent-core-2.1-7t64",
+    "redsocks",
+}
 mirror = "https://http.kali.org/kali"
 idx_url = f"{mirror}/dists/kali-rolling/main/binary-arm64/Packages.gz"
 
@@ -197,7 +212,7 @@ make -C "$CSRC" CC="$CC_ARM" DESTDIR="$PAYLOAD" install >/dev/null
     "$PAYLOAD/usr/bin/cz-splash"
 
 echo "[2/4] Staging Cortex-A53 binaries, apps, scripts & configs ..."
-for sb in czctl kali-usb-deck cz-deck cz-term cz-qr-scan cz-unleashed cz-jack-guard ov; do
+for sb in czctl kali-usb-deck cz-deck cz-term cz-qr-scan cz-unleashed cz-jack-guard ov hev-socks5-tunnel; do
     install -m 755 "$PREBUILT_DIR/bin/$sb" "$PAYLOAD/usr/bin/$sb"
     [[ "$sb" == cz-* ]] && ln -sfn "../../bin/$sb" "$PAYLOAD/usr/local/bin/$sb"
 done
@@ -215,7 +230,7 @@ install -m 440 "$REPO_ROOT/overlays/etc/sudoers.d/czctl-helpers" "$PAYLOAD/etc/s
 for s in cz-kali-menu cz-kali-pkgs cz-usb-gadget cz-flipper-gadget cz-badusb \
          cz-ui-mode cz-hw-status cz-hdmi-hotplug cz-desktop-session cz-desktop-ctl \
          cz-desktop-bar cz-desktop-deps cz-tiling-tutorial gen-kali-wallpaper.py \
-         cz-stealth cz-share cz-ota cz-cap-uart cz-ov cz-term80 cz-keyboard-layout cz-browser cz-pkg \
+         cz-stealth cz-share cz-tunnel px cz-ota cz-cap-uart cz-ov cz-term80 cz-keyboard-layout cz-browser cz-pkg \
          cz-harden; do
     install -m 755 "$REPO_ROOT/scripts/$s" "$PAYLOAD/usr/bin/$s"
     ln -sfn "../../bin/$s" "$PAYLOAD/usr/local/bin/$s"
@@ -635,6 +650,16 @@ if [[ -d /usr/share/czctl/ota-tools/desktop-debs ]]; then
         DEBIAN_FRONTEND=noninteractive dpkg -i --force-confold "${need_offline_debs[@]}" >/dev/null 2>&1 || true
     fi
 fi
+# Ensure redsocks never runs as a resident boot daemon (0.0 MiB idle RAM invariant)
+systemctl stop redsocks.service 2>/dev/null || true
+systemctl disable redsocks.service 2>/dev/null || true
+rm -f /etc/systemd/system/multi-user.target.wants/redsocks.service
+for _tun_req in nftables wireguard-tools proxychains4 libproxychains4 redsocks; do
+    if ! dpkg-query -W -f='${Status}' "$_tun_req" 2>/dev/null | grep -qx 'install ok installed'; then
+        rm -f /var/lib/cz-ota/sway-desktop-deps.ok
+        break
+    fi
+done
 
 # Retire LightDM + display-manager symlink + legacy LXDE/Xorg configs so LightDM never steals HDMI on boot
 systemctl stop lightdm.service 2>/dev/null || true
@@ -794,6 +819,16 @@ install -m 644 "$REPO_ROOT/overlays/systemd/cz-desktop-deps.service" "$PAYLOAD/e
 install -m 644 "$REPO_ROOT/overlays/systemd/cz-hdmi-hotplug.service" "$PAYLOAD/etc/systemd/system/cz-hdmi-hotplug.service"
 install -m 644 "$REPO_ROOT/overlays/systemd/cz-stealth.service" "$PAYLOAD/etc/systemd/system/cz-stealth.service"
 install -m 644 "$REPO_ROOT/overlays/systemd/cz-ui-ensure.service" "$PAYLOAD/etc/systemd/system/cz-ui-ensure.service"
+install -m 644 "$REPO_ROOT/overlays/systemd/cz-tunnel-ssh@.service" "$PAYLOAD/etc/systemd/system/cz-tunnel-ssh@.service"
+install -m 644 "$REPO_ROOT/overlays/systemd/cz-tunnel-tor@.service" "$PAYLOAD/etc/systemd/system/cz-tunnel-tor@.service"
+install -m 644 "$REPO_ROOT/overlays/systemd/cz-tunnel-hev@.service" "$PAYLOAD/etc/systemd/system/cz-tunnel-hev@.service"
+install -m 644 "$REPO_ROOT/overlays/systemd/cz-tunnel-redsocks@.service" "$PAYLOAD/etc/systemd/system/cz-tunnel-redsocks@.service"
+install -m 644 "$REPO_ROOT/overlays/systemd/cz-tunnel-dnsmasq@.service" "$PAYLOAD/etc/systemd/system/cz-tunnel-dnsmasq@.service"
+install -m 644 "$REPO_ROOT/overlays/systemd/cz-tunnel-ca-http.service" "$PAYLOAD/etc/systemd/system/cz-tunnel-ca-http.service"
+install -m 644 "$REPO_ROOT/overlays/systemd/cz-tunnel-portal-grace.service" "$PAYLOAD/etc/systemd/system/cz-tunnel-portal-grace.service"
+install -m 644 "$REPO_ROOT/overlays/systemd/cz-tunnel-singbox@.service" "$PAYLOAD/etc/systemd/system/cz-tunnel-singbox@.service"
+install -m 644 "$REPO_ROOT/overlays/systemd/cz-tunnel-ligolo@.service" "$PAYLOAD/etc/systemd/system/cz-tunnel-ligolo@.service"
+install -m 644 "$REPO_ROOT/overlays/systemd/cz-tunnel-tailscale@.service" "$PAYLOAD/etc/systemd/system/cz-tunnel-tailscale@.service"
 install -m 644 "$REPO_ROOT/overlays/systemd/72-seat-cardputer-czctl.rules" "$PAYLOAD/etc/udev/rules.d/72-seat-cardputer-czctl.rules"
 install -m 644 "$REPO_ROOT/overlays/systemd/91-cz-hdmi-hotplug.rules" "$PAYLOAD/etc/udev/rules.d/91-cz-hdmi-hotplug.rules"
 install -d "$PAYLOAD/etc/systemd/network"
@@ -838,8 +873,26 @@ install -m 644 "$REPO_ROOT/overlays/rootfs/etc/profile.d/cz-cli-qol.sh" \
     "$PAYLOAD/etc/profile.d/cz-cli-qol.sh"
 install -m 644 "$REPO_ROOT/overlays/rootfs/etc/profile.d/cz-editor.sh" \
     "$PAYLOAD/etc/profile.d/cz-editor.sh"
+install -m 644 "$REPO_ROOT/overlays/rootfs/etc/profile.d/cz-tunnel.sh" \
+    "$PAYLOAD/etc/profile.d/cz-tunnel.sh"
+install -D -m 644 "$REPO_ROOT/overlays/rootfs/etc/apt/apt.conf.d/90cz-tunnel" \
+    "$PAYLOAD/etc/apt/apt.conf.d/90cz-tunnel"
+install -D -m 755 "$REPO_ROOT/overlays/rootfs/usr/lib/czctl/apt-proxy-detect" \
+    "$PAYLOAD/usr/lib/czctl/apt-proxy-detect"
+install -m 644 "$REPO_ROOT/overlays/rootfs/etc/udev/rules.d/90-cz-tunnel-usb.rules" \
+    "$PAYLOAD/etc/udev/rules.d/90-cz-tunnel-usb.rules"
+install -D -m 755 "$REPO_ROOT/overlays/rootfs/etc/NetworkManager/dispatcher.d/90-cz-tunnel" \
+    "$PAYLOAD/etc/NetworkManager/dispatcher.d/90-cz-tunnel"
+install -D -m 644 "$REPO_ROOT/overlays/rootfs/etc/tmpfiles.d/cz-tunnel.conf" \
+    "$PAYLOAD/etc/tmpfiles.d/cz-tunnel.conf"
+for _lowram_svc in sing-box.service tailscaled.service tor.service tor@default.service; do
+    install -D -m 644 "$REPO_ROOT/overlays/rootfs/etc/systemd/system/${_lowram_svc}.d/90-cz-lowram.conf" \
+        "$PAYLOAD/etc/systemd/system/${_lowram_svc}.d/90-cz-lowram.conf"
+done
 install -m 644 "$REPO_ROOT/overlays/rootfs/usr/share/doc/ov/copyright" \
     "$PAYLOAD/usr/share/doc/ov/copyright"
+install -D -m 644 "$REPO_ROOT/overlays/rootfs/usr/share/doc/hev-socks5-tunnel/copyright" \
+    "$PAYLOAD/usr/share/doc/hev-socks5-tunnel/copyright"
 install -m 644 "$REPO_ROOT/overlays/rootfs/etc/udev/rules.d/70-cardputerzero-peripherals.rules" \
     "$PAYLOAD/etc/udev/rules.d/70-cardputerzero-peripherals.rules"
 install -D -m 755 "$REPO_ROOT/overlays/rootfs/usr/lib/systemd/system-shutdown/cz-cyw43439-reset" \

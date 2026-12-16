@@ -9,6 +9,22 @@ Cmnd_Alias CZ_NETWORK = \
     /usr/local/bin/cz-stealth ^(on|off)$, \
     /usr/bin/cz-share ^(hotspot|lan|off|psk)$, \
     /usr/local/bin/cz-share ^(hotspot|lan|off|psk)$, \
+    /usr/bin/cz-share ^set-uplink (direct|[A-Za-z0-9_][A-Za-z0-9_.-]{0,63})$, \
+    /usr/local/bin/cz-share ^set-uplink (direct|[A-Za-z0-9_][A-Za-z0-9_.-]{0,63})$, \
+    /usr/bin/cz-tunnel ^up --scene (sidekick|shield|travel-router|dropbox|surgical|iot-tap)( --profile [A-Za-z0-9_][A-Za-z0-9_.-]{0,63})?( --storage (ephemeral|persistent))?$, \
+    /usr/local/bin/cz-tunnel ^up --scene (sidekick|shield|travel-router|dropbox|surgical|iot-tap)( --profile [A-Za-z0-9_][A-Za-z0-9_.-]{0,63})?( --storage (ephemeral|persistent))?$, \
+    /usr/bin/cz-tunnel ^down( --keep-killswitch)?$, \
+    /usr/local/bin/cz-tunnel ^down( --keep-killswitch)?$, \
+    /usr/bin/cz-tunnel ^portal-grace( --seconds [0-9]{1,4})?$, \
+    /usr/local/bin/cz-tunnel ^portal-grace( --seconds [0-9]{1,4})?$, \
+    /usr/bin/cz-tunnel ^verify( --json)?$, \
+    /usr/local/bin/cz-tunnel ^verify( --json)?$, \
+    /usr/bin/cz-tunnel ^import --from (host-auto|qr|stdin)( --name [A-Za-z0-9_][A-Za-z0-9_.-]{0,63})?( --storage (ephemeral|persistent))?( --json)?$, \
+    /usr/local/bin/cz-tunnel ^import --from (host-auto|qr|stdin)( --name [A-Za-z0-9_][A-Za-z0-9_.-]{0,63})?( --storage (ephemeral|persistent))?( --json)?$, \
+    /usr/bin/cz-tunnel list-profiles --json, \
+    /usr/local/bin/cz-tunnel list-profiles --json, \
+    /usr/bin/cz-tunnel _reconcile, \
+    /usr/local/bin/cz-tunnel _reconcile, \
     /usr/bin/cz-jack-guard ^(on|off|lease) [a-zA-Z0-9_][a-zA-Z0-9_.-]{0,14}$, \
     /usr/local/bin/cz-jack-guard ^(on|off|lease) [a-zA-Z0-9_][a-zA-Z0-9_.-]{0,14}$, \
     /usr/bin/systemctl start bluetooth, \

@@ -22,10 +22,13 @@
 
 set -euo pipefail
 
-CONF_FILE="/etc/default/cz-share"
-RUN_DIR="/run/cz-share"
+CONF_FILE="${CZ_SHARE_CONF_FILE:-/etc/default/cz-share}"
+RUN_DIR="${CZ_SHARE_RUN_DIR:-/run/cz-share}"
 STATE_FILE="$RUN_DIR/state"
 CLIENTS_FILE="$RUN_DIR/clients"
+UPLINK_FILE="$RUN_DIR/uplink"
+CZ_TUNNEL_BIN="${CZ_TUNNEL_BIN:-/usr/bin/cz-tunnel}"
+CZ_TUNNEL_STATE_FILE="${CZ_TUNNEL_STATE_FILE:-${CZ_TUNNEL_RUN_DIR:-/run/cz-tunnel}/state.json}"
 CON="cz-share"
 CHAIN="CZ_SHARE"
 STEALTH_CHAIN="CZ_STEALTH"
@@ -33,6 +36,9 @@ WATCH_UNIT="cz-share-watch"
 SELF="$(readlink -f "$0")"
 
 require_root() {
+    if [[ "${CZ_SHARE_SANDBOX:-0}" == 1 ]]; then
+        return 0
+    fi
     if [[ $EUID -ne 0 ]]; then
         exec sudo "$SELF" "$@"
     fi
@@ -77,6 +83,48 @@ ensure_conf() {
 valid_ssid() { [[ ${#1} -ge 1 && ${#1} -le 32 && "$1" != *[$'\n\r"']* ]]; }
 valid_psk() { [[ ${#1} -ge 8 && ${#1} -le 63 && "$1" != *[$'\n\r"']* ]]; }
 valid_iface() { [[ "$1" =~ ^[A-Za-z0-9_.-]{1,15}$ ]]; }
+valid_uplink() { [[ "$1" == direct || "$1" =~ ^[A-Za-z0-9_][A-Za-z0-9_.-]{0,63}$ ]]; }
+
+uplink_get() {
+    local v=""
+    [[ -r "$UPLINK_FILE" ]] && v="$(head -n1 "$UPLINK_FILE" 2>/dev/null | tr -d '[:space:]')"
+    echo "${v:-direct}"
+}
+
+uplink_set() {
+    local val="$1" tmp
+    install -d -m 755 "$RUN_DIR"
+    tmp="$(mktemp "$RUN_DIR/.uplink.XXXXXX")"
+    printf '%s\n' "$val" > "$tmp"
+    chmod 644 "$tmp"
+    mv -f "$tmp" "$UPLINK_FILE"
+}
+
+tunnel_travel_router_active() {
+    [[ -r "$CZ_TUNNEL_STATE_FILE" ]] || return 1
+    python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); sys.exit(0 if d.get("active") and d.get("scene")=="travel-router" else 1)' \
+        "$CZ_TUNNEL_STATE_FILE" 2>/dev/null
+}
+
+tunnel_killswitch_held() {
+    [[ -r "$CZ_TUNNEL_STATE_FILE" ]] || return 1
+    python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); sys.exit(0 if d.get("status")=="killswitch-hold" else 1)' \
+        "$CZ_TUNNEL_STATE_FILE" 2>/dev/null
+}
+
+tunnel_summary() {
+    [[ -r "$CZ_TUNNEL_STATE_FILE" ]] || return 0
+    python3 -c '
+import json, sys
+d = json.load(open(sys.argv[1]))
+if d.get("active") and d.get("scene") == "travel-router":
+    prof = d.get("profile") or d.get("upstream") or "tunnel"
+    badge = d.get("badge") or "GW"
+    print(f"Tunneled ({prof}) [{badge}]")
+elif d.get("status") == "killswitch-hold":
+    print("Blocked [KILL]")
+' "$CZ_TUNNEL_STATE_FILE" 2>/dev/null || true
+}
 
 lan_iface() { local v; v="$(conf_get SHARE_LAN_IFACE)"; echo "${v:-lan0}"; }
 wifi_iface() { local v; v="$(conf_get SHARE_WIFI_IFACE)"; echo "${v:-wlan0}"; }
@@ -100,6 +148,7 @@ write_state() {
         echo "REASON=$reason"
         echo "SSID=$ssid"
         echo "ADDR=$([[ "$mode" == off ]] || share_addr)"
+        echo "UPLINK=$(uplink_get)"
         echo "SINCE=$(date +%s)"
     } > "$tmp"
     chmod 644 "$tmp"
@@ -107,6 +156,7 @@ write_state() {
 }
 
 notify_czctl() {
+    [[ "${CZ_SHARE_SANDBOX:-0}" == 1 ]] && return 0
     local sock rt_dir uid_num
     for sock in /run/user/*/flipctl.sock; do
         [[ -S "$sock" ]] || continue
@@ -119,6 +169,7 @@ notify_czctl() {
 # ── Firewall: the shared side reaches DHCP, DNS and ping on the device, no more ──
 
 firewall_off() {
+    [[ "${CZ_SHARE_SANDBOX:-0}" == 1 ]] && return 0
     local ipt rule
     for ipt in iptables ip6tables; do
         command -v "$ipt" >/dev/null 2>&1 || continue
@@ -134,6 +185,7 @@ firewall_off() {
 }
 
 firewall_on() {
+    [[ "${CZ_SHARE_SANDBOX:-0}" == 1 ]] && return 0
     local iface="$1" ssh
     ssh="$(conf_get SHARE_ALLOW_SSH)"
     firewall_off
@@ -285,7 +337,7 @@ stop_sharing() {
     local reason="${1:-}" iface was
     iface="$(state_get IFACE)"
     was="$(state_get MODE)"
-    if [[ "${CZ_SHARE_WATCH:-0}" != 1 ]]; then
+    if [[ "${CZ_SHARE_WATCH:-0}" != 1 && "${CZ_SHARE_SANDBOX:-0}" != 1 ]]; then
         systemctl stop "$WATCH_UNIT.service" >/dev/null 2>&1 || true
     fi
     nmcli connection delete "$CON" >/dev/null 2>&1 || true
@@ -296,30 +348,71 @@ stop_sharing() {
     if [[ "$was" == hotspot || "$was" == lan ]] && valid_iface "$iface"; then
         nmcli --wait 0 device connect "$iface" >/dev/null 2>&1 || true
     fi
+    if [[ "${2:-}" == "teardown-tunnel" && "${CZ_TUNNEL_CALLER:-0}" != 1 && -x "$CZ_TUNNEL_BIN" ]] &&
+        (tunnel_travel_router_active || { [[ "$(uplink_get)" != direct ]] && tunnel_killswitch_held; }); then
+        "$CZ_TUNNEL_BIN" down >/dev/null 2>&1 || true
+    fi
 }
 
 start_watch() {
+    [[ "${CZ_SHARE_SANDBOX:-0}" == 1 ]] && return 0
     systemctl stop "$WATCH_UNIT.service" >/dev/null 2>&1 || true
     systemctl reset-failed "$WATCH_UNIT.service" >/dev/null 2>&1 || true
     systemd-run --quiet --collect --unit="$WATCH_UNIT" \
         --setenv=CZ_SHARE_WATCH=1 "$SELF" _watch >/dev/null
 }
 
-# The shared profile is up: open the firewall, record the state and start the watcher.
+# Pre-establish mandatory tunneled uplink BEFORE NetworkManager activates downstream sharing.
+prestart_tunneled_uplink() {
+    local iface="$1" want_up
+    want_up="$(uplink_get)"
+    if [[ "$want_up" == direct || "${CZ_TUNNEL_CALLER:-0}" == 1 ]]; then
+        return 1
+    fi
+    if [[ ! -x "$CZ_TUNNEL_BIN" ]]; then
+        refuse tunnel-failed "$iface" "cz-tunnel is missing; refusing direct sharing for uplink '$want_up'"
+    fi
+    if ! CZ_TUNNEL_AUTO_SHARE=0 "$CZ_TUNNEL_BIN" up --scene travel-router --profile "$want_up"; then
+        refuse tunnel-failed "$iface" "tunneled uplink '$want_up' failed to start; direct sharing refused"
+    fi
+    return 0
+}
+
+# The shared profile is up: open the firewall, record the state, lock downstream tunnel rules, and start the watcher.
 started() {
-    local mode="$1" iface="$2" ssid="${3:-}"
+    local mode="$1" iface="$2" ssid="${3:-}" want_up
     firewall_on "$iface"
     write_state "$mode" "$iface" "" "$ssid"
     write_clients "$iface"
+    want_up="$(uplink_get)"
+    if [[ "${CZ_TUNNEL_CALLER:-0}" != 1 ]]; then
+        if [[ "$want_up" != direct ]]; then
+            if [[ ! -x "$CZ_TUNNEL_BIN" ]] ||
+                ! "$CZ_TUNNEL_BIN" _refresh-share ||
+                ! tunnel_travel_router_active; then
+                stop_sharing tunnel-failed teardown-tunnel
+                notify_czctl
+                echo "cz-share: tunneled uplink '$want_up' is not active; sharing stopped" >&2
+                exit 2
+            fi
+        elif [[ -x "$CZ_TUNNEL_BIN" ]] && tunnel_travel_router_active; then
+            if ! "$CZ_TUNNEL_BIN" _refresh-share; then
+                stop_sharing tunnel-failed teardown-tunnel
+                notify_czctl
+                echo "cz-share: failed to bind active travel-router rules to $iface" >&2
+                exit 2
+            fi
+        fi
+    fi
     start_watch
     notify_czctl
 }
 
 start_hotspot() {
-    local iface ssid psk
+    local iface ssid psk prestarted=0 sys_net="${CZ_SHARE_SYS_NET:-/sys/class/net}"
     iface="$(wifi_iface)"
     valid_iface "$iface" || refuse no-iface "$iface" "bad Wi-Fi port name: $iface"
-    [[ -e "/sys/class/net/$iface" ]] || refuse no-iface "$iface" "no Wi-Fi port $iface"
+    [[ -e "$sys_net/$iface" ]] || refuse no-iface "$iface" "no Wi-Fi port $iface"
     if [[ "$(nmcli radio wifi 2>/dev/null)" != enabled ]]; then
         refuse wifi-off "$iface" "Wi-Fi is off (Airplane mode?). Turn it on first."
     fi
@@ -329,6 +422,9 @@ start_hotspot() {
     valid_ssid "$ssid" || refuse failed "$iface" "bad SHARE_SSID in $CONF_FILE"
     valid_psk "$psk" || refuse failed "$iface" "bad SHARE_PSK in $CONF_FILE"
     write_state starting-hotspot "$iface" "" "$ssid"
+    if prestart_tunneled_uplink "$iface"; then
+        prestarted=1
+    fi
     if ! nmcli connection add save no type wifi ifname "$iface" con-name "$CON" \
             autoconnect no ssid "$ssid" \
             802-11-wireless.mode ap 802-11-wireless.band bg \
@@ -339,6 +435,9 @@ start_hotspot() {
             ipv6.method disabled >/dev/null ||
         ! nmcli --wait 30 connection up "$CON" >/dev/null; then
         nmcli connection delete "$CON" >/dev/null 2>&1 || true
+        if [[ "$prestarted" -eq 1 && -x "$CZ_TUNNEL_BIN" ]]; then
+            "$CZ_TUNNEL_BIN" down >/dev/null 2>&1 || true
+        fi
         refuse failed "$iface" "NetworkManager could not start the hotspot"
     fi
     started hotspot "$iface" "$ssid"
@@ -347,27 +446,35 @@ start_hotspot() {
 }
 
 start_lan() {
-    local iface servers
+    local iface servers prestarted=0 sys_net="${CZ_SHARE_SYS_NET:-/sys/class/net}"
     iface="$(lan_iface)"
     valid_iface "$iface" || refuse no-iface "$iface" "bad Ethernet port name: $iface"
-    [[ -e "/sys/class/net/$iface" ]] || refuse no-iface "$iface" "no Ethernet port $iface"
-    [[ "$(carrier "$iface")" == 1 ]] ||
+    [[ -e "$sys_net/$iface" ]] || refuse no-iface "$iface" "no Ethernet port $iface"
+    [[ "$(cat "$sys_net/$iface/carrier" 2>/dev/null || echo 0)" == 1 ]] ||
         refuse no-cable "$iface" "no cable on $iface. Plug in the device to share with first."
     # A lease on the port, or an answer to a DISCOVER, means a network with its own DHCP
     # server: a second one there hands out wrong addresses to everyone on it.
     servers="$(nmcli -g DHCP4.OPTION device show "$iface" 2>/dev/null | tr '|' '\n' |
         awk -F' = ' '/dhcp_server_identifier/{gsub(/ /, "", $2); print $2}')"
-    [[ -n "$servers" ]] || servers="$(dhcp_servers "$iface" 6)"
+    if [[ -z "$servers" && "${CZ_SHARE_SANDBOX:-0}" != 1 ]]; then
+        servers="$(dhcp_servers "$iface" 6)"
+    fi
     if [[ -n "$servers" ]]; then
         refuse dhcp-found "$iface" "$iface is on a network with a DHCP server ($(echo $servers)). Sharing there would disturb it."
     fi
     write_state starting-lan "$iface" ""
+    if prestart_tunneled_uplink "$iface"; then
+        prestarted=1
+    fi
     if ! nmcli connection add save no type ethernet ifname "$iface" con-name "$CON" \
             autoconnect no ipv4.method shared ipv4.addresses "$(share_addr)" \
             ipv6.method disabled >/dev/null ||
         ! nmcli --wait 30 connection up "$CON" >/dev/null; then
         nmcli connection delete "$CON" >/dev/null 2>&1 || true
         nmcli device connect "$iface" >/dev/null 2>&1 || true
+        if [[ "$prestarted" -eq 1 && -x "$CZ_TUNNEL_BIN" ]]; then
+            "$CZ_TUNNEL_BIN" down >/dev/null 2>&1 || true
+        fi
         refuse failed "$iface" "NetworkManager could not share on $iface"
     fi
     started lan "$iface"
@@ -386,10 +493,16 @@ watch_loop() {
         [[ "$mode" == hotspot || "$mode" == lan ]] || exit 0
         if ! con_active; then
             if [[ "$mode" == lan && "$(carrier "$iface")" != 1 ]]; then
-                stop_sharing unplugged
+                stop_sharing unplugged teardown-tunnel
             else
-                stop_sharing stopped
+                stop_sharing stopped teardown-tunnel
             fi
+            notify_czctl
+            exit 0
+        fi
+        if [[ "$(uplink_get)" != direct ]] && ! tunnel_travel_router_active && ! tunnel_killswitch_held; then
+            logger -t cz-share "tunneled uplink '$(uplink_get)' stopped unexpectedly: stopping sharing"
+            stop_sharing tunnel-failed
             notify_czctl
             exit 0
         fi
@@ -399,7 +512,7 @@ watch_loop() {
             servers="$(dhcp_servers "$iface" 6 "${own%/*}")"
             if [[ -n "$servers" ]]; then
                 logger -t cz-share "another DHCP server on $iface ($servers): sharing stopped"
-                stop_sharing dhcp-found
+                stop_sharing dhcp-found teardown-tunnel
                 notify_czctl
                 exit 0
             fi
@@ -420,9 +533,22 @@ show_status() {
         starting-*) echo "Sharing   : STARTING ${mode#starting-}" ;;
         *) echo "Sharing   : OFF${reason:+ ($reason)}" ;;
     esac
-    [[ "$mode" == off ]] && return 0
+    if [[ "$mode" == off ]]; then
+        if [[ "$(uplink_get)" != direct ]]; then
+            echo "Uplink    : Tunneled ($(uplink_get))"
+        fi
+        return 0
+    fi
     up="$(upstream "$iface")"
+    tun_sum="$(tunnel_summary)"
     echo "Shared on : $iface ($(state_get ADDR))"
+    if [[ -n "$tun_sum" ]]; then
+        echo "Uplink    : $tun_sum (via ${up:-none})"
+    elif [[ "$(uplink_get)" != direct ]]; then
+        echo "Uplink    : Tunneled ($(uplink_get)) [INACTIVE]"
+    else
+        echo "Uplink    : Direct (${up:-none})"
+    fi
     echo "Upstream  : ${up:-none}"
     [[ -n "$ssid" ]] && echo "Hotspot   : $ssid (password: sudo cz-share psk)"
     n=0
@@ -441,9 +567,45 @@ case "$cmd" in
         ;;
     off)
         require_root "$@"
-        stop_sharing ""
+        stop_sharing "" teardown-tunnel
         notify_czctl
         echo "Sharing: OFF"
+        ;;
+    uplink)
+        uplink_get
+        ;;
+    set-uplink)
+        require_root "$@"
+        valid_uplink "${2:-}" || { echo "cz-share: uplink must be 'direct' or a valid profile name" >&2; exit 1; }
+        prev_up="$(uplink_get)"
+        uplink_set "$2"
+        cur_mode="$(state_get MODE)"
+        if [[ "$cur_mode" == hotspot || "$cur_mode" == lan ]]; then
+            if [[ "$2" == direct ]]; then
+                if [[ -x "$CZ_TUNNEL_BIN" ]] && (tunnel_travel_router_active || tunnel_killswitch_held); then
+                    CZ_SHARE_KEEP_ACTIVE=1 "$CZ_TUNNEL_BIN" down
+                fi
+                write_state "$cur_mode" "$(state_get IFACE)" "" "$(state_get SSID)"
+            else
+                if [[ ! -x "$CZ_TUNNEL_BIN" ]] ||
+                    ! CZ_TUNNEL_AUTO_SHARE=0 "$CZ_TUNNEL_BIN" up --scene travel-router --profile "$2"; then
+                    if [[ "$prev_up" != direct ]] && tunnel_travel_router_active; then
+                        uplink_set "$prev_up"
+                        write_state "$cur_mode" "$(state_get IFACE)" "" "$(state_get SSID)"
+                        notify_czctl
+                        echo "cz-share: failed to switch uplink to '$2'; kept active tunnel '$prev_up'" >&2
+                        exit 2
+                    fi
+                    stop_sharing tunnel-failed teardown-tunnel
+                    notify_czctl
+                    echo "cz-share: tunneled uplink '$2' failed to start; stopped sharing instead of falling back to Direct" >&2
+                    exit 2
+                fi
+                write_state "$cur_mode" "$(state_get IFACE)" "" "$(state_get SSID)"
+            fi
+        fi
+        notify_czctl
+        echo "Sharing uplink: $2"
         ;;
     status)
         show_status
@@ -475,7 +637,7 @@ case "$cmd" in
         watch_loop
         ;;
     *)
-        echo "Usage: $0 {hotspot|lan|off|status|psk|set-ssid NAME|set-psk PASS|new-psk}" >&2
+        echo "Usage: $0 {hotspot|lan|off|status|uplink|set-uplink direct|PROFILE|psk|set-ssid NAME|set-psk PASS|new-psk}" >&2
         exit 1
         ;;
 esac

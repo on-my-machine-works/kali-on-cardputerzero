@@ -52,7 +52,7 @@ if [[ -z "$TARGET" ]]; then
 fi
 
 need_build="$REBUILD"
-for sb in czctl kali-usb-deck cz-deck cz-term cz-qr-scan cz-unleashed cz-jack-guard ov; do
+for sb in czctl kali-usb-deck cz-deck cz-term cz-qr-scan cz-unleashed cz-jack-guard ov hev-socks5-tunnel; do
     [[ -x "$PREBUILT_DIR/bin/$sb" ]] || need_build=1
 done
 for ub in panel qemu-system-arm; do
@@ -146,7 +146,7 @@ install -m 644 "$REPO_ROOT/shell/crates/flipper-ui/assets/icons/NOTICE.md" \
     "$TMP_BUNDLE/rootfs-overlay/usr/share/doc/czctl/NOTICE-icons.md"
 cp -a "$REPO_ROOT/overlays/defaults" "$TMP_BUNDLE/defaults-overlay"
 cp -a "$REPO_ROOT/overlays/etc/sudoers.d/czctl-helpers" "$TMP_BUNDLE/etc/sudoers.d/czctl-helpers"
-for s in cz-kali-menu cz-kali-pkgs cz-usb-gadget cz-flipper-gadget cz-badusb cz-ui-mode cz-hw-status cz-hdmi-hotplug cz-desktop-session cz-desktop-ctl cz-desktop-bar cz-desktop-deps cz-tiling-tutorial gen-kali-wallpaper.py cz-stealth cz-share cz-ota cz-cap-uart monstart monstop cz-ov cz-term80 cz-keyboard-layout cz-browser cz-pkg cz-harden; do
+for s in cz-kali-menu cz-kali-pkgs cz-usb-gadget cz-flipper-gadget cz-badusb cz-ui-mode cz-hw-status cz-hdmi-hotplug cz-desktop-session cz-desktop-ctl cz-desktop-bar cz-desktop-deps cz-tiling-tutorial gen-kali-wallpaper.py cz-stealth cz-share cz-tunnel px cz-ota cz-cap-uart monstart monstop cz-ov cz-term80 cz-keyboard-layout cz-browser cz-pkg cz-harden; do
     cp -a "$REPO_ROOT/scripts/$s" "$TMP_BUNDLE/usr/bin/$s"
     ln -sfn "../../bin/$s" "$TMP_BUNDLE/usr/local/bin/$s"
 done
@@ -166,6 +166,16 @@ cp -a "$REPO_ROOT/overlays/systemd/cz-hdmi-hotplug.service" "$TMP_BUNDLE/etc/sys
 cp -a "$REPO_ROOT/overlays/systemd/cz-stealth.service" "$TMP_BUNDLE/etc/systemd/system/cz-stealth.service"
 cp -a "$REPO_ROOT/overlays/systemd/cz-ui-ensure.service" "$TMP_BUNDLE/etc/systemd/system/cz-ui-ensure.service"
 cp -a "$REPO_ROOT/overlays/systemd/cz-splash.service" "$TMP_BUNDLE/etc/systemd/system/cz-splash.service"
+cp -a "$REPO_ROOT/overlays/systemd/cz-tunnel-ssh@.service" "$TMP_BUNDLE/etc/systemd/system/cz-tunnel-ssh@.service"
+cp -a "$REPO_ROOT/overlays/systemd/cz-tunnel-tor@.service" "$TMP_BUNDLE/etc/systemd/system/cz-tunnel-tor@.service"
+cp -a "$REPO_ROOT/overlays/systemd/cz-tunnel-hev@.service" "$TMP_BUNDLE/etc/systemd/system/cz-tunnel-hev@.service"
+cp -a "$REPO_ROOT/overlays/systemd/cz-tunnel-redsocks@.service" "$TMP_BUNDLE/etc/systemd/system/cz-tunnel-redsocks@.service"
+cp -a "$REPO_ROOT/overlays/systemd/cz-tunnel-dnsmasq@.service" "$TMP_BUNDLE/etc/systemd/system/cz-tunnel-dnsmasq@.service"
+cp -a "$REPO_ROOT/overlays/systemd/cz-tunnel-ca-http.service" "$TMP_BUNDLE/etc/systemd/system/cz-tunnel-ca-http.service"
+cp -a "$REPO_ROOT/overlays/systemd/cz-tunnel-portal-grace.service" "$TMP_BUNDLE/etc/systemd/system/cz-tunnel-portal-grace.service"
+cp -a "$REPO_ROOT/overlays/systemd/cz-tunnel-singbox@.service" "$TMP_BUNDLE/etc/systemd/system/cz-tunnel-singbox@.service"
+cp -a "$REPO_ROOT/overlays/systemd/cz-tunnel-ligolo@.service" "$TMP_BUNDLE/etc/systemd/system/cz-tunnel-ligolo@.service"
+cp -a "$REPO_ROOT/overlays/systemd/cz-tunnel-tailscale@.service" "$TMP_BUNDLE/etc/systemd/system/cz-tunnel-tailscale@.service"
 cp -a "$REPO_ROOT/overlays/systemd/72-seat-cardputer-czctl.rules" "$TMP_BUNDLE/etc/udev/rules.d/72-seat-cardputer-czctl.rules"
 cp -a "$REPO_ROOT/overlays/systemd/91-cz-hdmi-hotplug.rules" "$TMP_BUNDLE/etc/udev/rules.d/91-cz-hdmi-hotplug.rules"
 cp -a "$REPO_ROOT/overlays/systemd/10-cz-lan0.link" "$TMP_BUNDLE/10-cz-lan0.link"
@@ -249,7 +259,7 @@ if [[ "$SKIP_APT" -eq 0 ]]; then
     command -v mkfs.vfat >/dev/null 2>&1 || missing_pkgs+=(dosfstools)
     command -v fusermount3 >/dev/null 2>&1 || missing_pkgs+=(fuse3)
     command -v usbip >/dev/null 2>&1 || missing_pkgs+=(usbip)
-    for pkg in python3-requests python3-scapy kali-tweaks gpsd-tools python3-gps python3-pil python3-gi gir1.2-gtk-3.0 swaybg foot fuzzel xwayland wayvnc grim wl-clipboard seatd netsurf-gtk earlyoom libzbar0t64; do
+    for pkg in python3-requests python3-scapy kali-tweaks gpsd-tools python3-gps python3-pil python3-gi gir1.2-gtk-3.0 swaybg foot fuzzel xwayland wayvnc grim wl-clipboard seatd netsurf-gtk earlyoom libzbar0t64 proxychains4 wireguard-tools nftables redsocks; do
         dpkg -s "\$pkg" >/dev/null 2>&1 || missing_pkgs+=("\$pkg")
     done
     if dpkg -s chromium >/dev/null 2>&1 && ! dpkg -s chromium-headless-shell >/dev/null 2>&1; then
@@ -443,6 +453,17 @@ install -m 755 rootfs-overlay/usr/lib/czctl/chawan/cgi-bin/cz-help /usr/lib/czct
 install -m 644 rootfs-overlay/etc/czctl/shell-integration.sh /etc/czctl/shell-integration.sh
 install -m 644 rootfs-overlay/etc/profile.d/cz-cli-qol.sh /etc/profile.d/cz-cli-qol.sh
 install -m 644 rootfs-overlay/etc/profile.d/cz-editor.sh /etc/profile.d/cz-editor.sh
+install -m 644 rootfs-overlay/etc/profile.d/cz-tunnel.sh /etc/profile.d/cz-tunnel.sh
+install -D -m 644 rootfs-overlay/etc/apt/apt.conf.d/90cz-tunnel /etc/apt/apt.conf.d/90cz-tunnel
+install -D -m 755 rootfs-overlay/usr/lib/czctl/apt-proxy-detect /usr/lib/czctl/apt-proxy-detect
+install -D -m 644 rootfs-overlay/etc/tmpfiles.d/cz-tunnel.conf /etc/tmpfiles.d/cz-tunnel.conf
+install -D -m 755 rootfs-overlay/etc/NetworkManager/dispatcher.d/90-cz-tunnel /etc/NetworkManager/dispatcher.d/90-cz-tunnel
+install -D -m 644 rootfs-overlay/usr/share/doc/hev-socks5-tunnel/copyright /usr/share/doc/hev-socks5-tunnel/copyright
+for _lowram_svc in sing-box.service tailscaled.service tor.service tor@default.service; do
+    install -D -m 644 "rootfs-overlay/etc/systemd/system/\${_lowram_svc}.d/90-cz-lowram.conf" \
+        "/etc/systemd/system/\${_lowram_svc}.d/90-cz-lowram.conf"
+done
+install -d -m 755 /run/cz-tunnel
 install -m 644 rootfs-overlay/usr/share/doc/ov/copyright /usr/share/doc/ov/copyright
 for _rc in /etc/zsh/zshrc /etc/bash.bashrc; do
     if [[ -f "\$_rc" ]] && ! grep -qF '/etc/czctl/shell-integration.sh' "\$_rc"; then
@@ -473,6 +494,16 @@ install -m 644 etc/systemd/system/cz-hdmi-hotplug.service /etc/systemd/system/cz
 install -m 644 etc/systemd/system/cz-stealth.service /etc/systemd/system/cz-stealth.service
 install -m 644 etc/systemd/system/cz-ui-ensure.service /etc/systemd/system/cz-ui-ensure.service
 install -m 644 etc/systemd/system/cz-splash.service /etc/systemd/system/cz-splash.service
+install -m 644 etc/systemd/system/cz-tunnel-ssh@.service /etc/systemd/system/cz-tunnel-ssh@.service
+install -m 644 etc/systemd/system/cz-tunnel-tor@.service /etc/systemd/system/cz-tunnel-tor@.service
+install -m 644 etc/systemd/system/cz-tunnel-hev@.service /etc/systemd/system/cz-tunnel-hev@.service
+install -m 644 etc/systemd/system/cz-tunnel-redsocks@.service /etc/systemd/system/cz-tunnel-redsocks@.service
+install -m 644 etc/systemd/system/cz-tunnel-dnsmasq@.service /etc/systemd/system/cz-tunnel-dnsmasq@.service
+install -m 644 etc/systemd/system/cz-tunnel-ca-http.service /etc/systemd/system/cz-tunnel-ca-http.service
+install -m 644 etc/systemd/system/cz-tunnel-portal-grace.service /etc/systemd/system/cz-tunnel-portal-grace.service
+install -m 644 etc/systemd/system/cz-tunnel-singbox@.service /etc/systemd/system/cz-tunnel-singbox@.service
+install -m 644 etc/systemd/system/cz-tunnel-ligolo@.service /etc/systemd/system/cz-tunnel-ligolo@.service
+install -m 644 etc/systemd/system/cz-tunnel-tailscale@.service /etc/systemd/system/cz-tunnel-tailscale@.service
 ln -sfn /etc/systemd/system/czctl.service /etc/systemd/system/flipctl.service
 install -d -m 755 /etc/systemd/system/sysinit.target.wants /etc/systemd/system/multi-user.target.wants /etc/systemd/system/graphical.target.wants
 rm -f /etc/systemd/system/sysinit.target.wants/fb_load.service
@@ -482,10 +513,11 @@ ln -sfn /etc/systemd/system/cz-stealth.service /etc/systemd/system/multi-user.ta
 ln -sfn /etc/systemd/system/cz-ui-ensure.service /etc/systemd/system/multi-user.target.wants/cz-ui-ensure.service
 ln -sfn /etc/systemd/system/cz-desktop.service /etc/systemd/system/graphical.target.wants/cz-desktop.service
 systemctl stop lightdm.service 2>/dev/null || true
-systemctl disable lightdm.service 2>/dev/null || true
+systemctl disable lightdm.service redsocks.service 2>/dev/null || true
 systemctl enable seatd.service earlyoom.service 2>/dev/null || true
 systemctl restart seatd.service earlyoom.service 2>/dev/null || true
 install -m 644 -o 0 -g 0 etc/udev/rules.d/72-seat-cardputer-czctl.rules /etc/udev/rules.d/72-seat-cardputer-czctl.rules
+install -m 644 -o 0 -g 0 rootfs-overlay/etc/udev/rules.d/90-cz-tunnel-usb.rules /etc/udev/rules.d/90-cz-tunnel-usb.rules
 # Takes effect when the port next registers: at the next boot.
 install -D -m 644 -o 0 -g 0 10-cz-lan0.link /etc/systemd/network/10-cz-lan0.link
 install -m 644 -o 0 -g 0 rootfs-overlay/etc/udev/rules.d/70-cardputerzero-peripherals.rules /etc/udev/rules.d/70-cardputerzero-peripherals.rules

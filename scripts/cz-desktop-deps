@@ -27,6 +27,11 @@ WANT_PKGS=(
     wl-clipboard
     netsurf-gtk
     earlyoom
+    nftables
+    wireguard-tools
+    proxychains4
+    libproxychains4
+    redsocks
 )
 
 pkg_installed() {
@@ -60,6 +65,10 @@ finalize_services() {
     if [[ -f /lib/systemd/system/earlyoom.service || -f /usr/lib/systemd/system/earlyoom.service ]]; then
         systemctl enable --now earlyoom.service >/dev/null 2>&1 || true
     fi
+    # Keep redsocks strictly on-demand under cz-tunnel-redsocks@.service (0.0 MiB idle RAM)
+    systemctl stop redsocks.service >/dev/null 2>&1 || true
+    systemctl disable redsocks.service >/dev/null 2>&1 || true
+    rm -f /etc/systemd/system/multi-user.target.wants/redsocks.service
     if [[ -x /usr/bin/foot ]]; then
         update-alternatives --set x-terminal-emulator /usr/bin/foot >/dev/null 2>&1 || true
     fi

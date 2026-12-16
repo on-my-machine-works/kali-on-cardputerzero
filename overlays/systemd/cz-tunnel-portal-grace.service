@@ -1,0 +1,17 @@
+# SPDX-License-Identifier: MIT
+[Unit]
+Description=CardputerZero cz-tunnel Captive-Portal Grace Window Watcher
+After=network.target
+
+[Service]
+Type=simple
+ExecStart=/usr/bin/cz-tunnel _portal-grace-watch
+Restart=on-failure
+RestartSec=1s
+MemoryMax=24M
+CapabilityBoundingSet=CAP_NET_ADMIN CAP_NET_RAW CAP_DAC_OVERRIDE
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectHome=yes
+ProtectSystem=strict
+ReadWritePaths=/run/cz-tunnel /etc

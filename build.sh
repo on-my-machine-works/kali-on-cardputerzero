@@ -261,7 +261,7 @@ Install on Debian/Ubuntu/Kali with:
 
     # Build Cortex-A53 czctl shell & Wayland apps as invoking user before entering root stages
     local need_shell=0
-    local req_shell_bins=(czctl kali-usb-deck cz-deck cz-term cz-qr-scan cz-unleashed cz-jack-guard ov)
+    local req_shell_bins=(czctl kali-usb-deck cz-deck cz-term cz-qr-scan cz-unleashed cz-jack-guard ov hev-socks5-tunnel)
     [[ "${FORCE_SHELL_BUILD:-0}" == "1" ]] && need_shell=1
     for sb in "${req_shell_bins[@]}"; do
         [[ -x "$PREBUILT_SHELL_DIR/bin/$sb" ]] || need_shell=1
@@ -845,6 +845,10 @@ eatmydata apt-get install -y --no-install-recommends \
     binwalk \
     qrencode \
     libzbar0t64 \
+    proxychains4 \
+    wireguard-tools \
+    nftables \
+    redsocks \
     firmware-atheros \
     firmware-realtek \
     firmware-mediatek \
@@ -957,8 +961,8 @@ if [ -x /usr/bin/netsurf-gtk ]; then
     update-alternatives --install /usr/bin/gnome-www-browser gnome-www-browser /usr/bin/netsurf-gtk 50 2>/dev/null || true
 fi
 
-# Do not let dnsmasq/hostapd/ModemManager/iio-sensor-proxy auto-start at boot (saves idle RAM & CPU/I2C/USB wakeups)
-systemctl disable dnsmasq.service hostapd.service ModemManager.service iio-sensor-proxy.service 2>/dev/null || true
+# Do not let dnsmasq/hostapd/redsocks/ModemManager/iio-sensor-proxy auto-start at boot (saves idle RAM & CPU/I2C/USB wakeups)
+systemctl disable dnsmasq.service hostapd.service redsocks.service ModemManager.service iio-sensor-proxy.service 2>/dev/null || true
 
 # Enable core system services
 systemctl set-default graphical.target
@@ -1253,7 +1257,7 @@ stage_launcher() {
     for s in cz-usb-gadget cz-flipper-gadget cz-badusb cz-ui-mode cz-hw-status \
              cz-hdmi-hotplug cz-desktop-session cz-desktop-ctl cz-desktop-bar \
              cz-desktop-deps cz-tiling-tutorial gen-kali-wallpaper.py \
-             cz-stealth cz-share cz-ota cz-cap-uart cz-kali-menu cz-kali-pkgs cz-ov cz-term80 cz-browser cz-pkg \
+             cz-stealth cz-share cz-tunnel px cz-ota cz-cap-uart cz-kali-menu cz-kali-pkgs cz-ov cz-term80 cz-browser cz-pkg \
              cz-keyboard-layout cz-harden; do
         install -m 755 "$SCRIPT_DIR/scripts/$s" "$MNT_ROOT/usr/bin/$s"
         ln -sfn "../../bin/$s" "$MNT_ROOT/usr/local/bin/$s"
@@ -1272,7 +1276,7 @@ rm -rf /usr/src/cz-kali
 CHROOT
 
     # Install Cortex-A53 prebuilt binaries + Flipper Zero Unleashed runtime + compatibility symlinks
-    local shell_bins=(czctl kali-usb-deck cz-deck cz-term cz-qr-scan cz-unleashed cz-jack-guard ov)
+    local shell_bins=(czctl kali-usb-deck cz-deck cz-term cz-qr-scan cz-unleashed cz-jack-guard ov hev-socks5-tunnel)
     for sb in "${shell_bins[@]}"; do
         install -m 755 "$PREBUILT_SHELL_DIR/bin/$sb" "$MNT_ROOT/usr/bin/$sb"
         [[ "$sb" == cz-* ]] && ln -sfn "../../bin/$sb" "$MNT_ROOT/usr/local/bin/$sb"
@@ -1344,6 +1348,16 @@ CHROOT
     install -m 644 "$SCRIPT_DIR/overlays/systemd/cz-stealth.service" "$MNT_ROOT/etc/systemd/system/cz-stealth.service"
     install -m 644 "$SCRIPT_DIR/overlays/systemd/cz-ui-ensure.service" "$MNT_ROOT/etc/systemd/system/cz-ui-ensure.service"
     install -m 644 "$SCRIPT_DIR/overlays/systemd/cz-splash.service" "$MNT_ROOT/etc/systemd/system/cz-splash.service"
+    install -m 644 "$SCRIPT_DIR/overlays/systemd/cz-tunnel-ssh@.service" "$MNT_ROOT/etc/systemd/system/cz-tunnel-ssh@.service"
+    install -m 644 "$SCRIPT_DIR/overlays/systemd/cz-tunnel-tor@.service" "$MNT_ROOT/etc/systemd/system/cz-tunnel-tor@.service"
+    install -m 644 "$SCRIPT_DIR/overlays/systemd/cz-tunnel-hev@.service" "$MNT_ROOT/etc/systemd/system/cz-tunnel-hev@.service"
+    install -m 644 "$SCRIPT_DIR/overlays/systemd/cz-tunnel-redsocks@.service" "$MNT_ROOT/etc/systemd/system/cz-tunnel-redsocks@.service"
+    install -m 644 "$SCRIPT_DIR/overlays/systemd/cz-tunnel-dnsmasq@.service" "$MNT_ROOT/etc/systemd/system/cz-tunnel-dnsmasq@.service"
+    install -m 644 "$SCRIPT_DIR/overlays/systemd/cz-tunnel-ca-http.service" "$MNT_ROOT/etc/systemd/system/cz-tunnel-ca-http.service"
+    install -m 644 "$SCRIPT_DIR/overlays/systemd/cz-tunnel-portal-grace.service" "$MNT_ROOT/etc/systemd/system/cz-tunnel-portal-grace.service"
+    install -m 644 "$SCRIPT_DIR/overlays/systemd/cz-tunnel-singbox@.service" "$MNT_ROOT/etc/systemd/system/cz-tunnel-singbox@.service"
+    install -m 644 "$SCRIPT_DIR/overlays/systemd/cz-tunnel-ligolo@.service" "$MNT_ROOT/etc/systemd/system/cz-tunnel-ligolo@.service"
+    install -m 644 "$SCRIPT_DIR/overlays/systemd/cz-tunnel-tailscale@.service" "$MNT_ROOT/etc/systemd/system/cz-tunnel-tailscale@.service"
     ln -sfn /etc/systemd/system/czctl.service "$MNT_ROOT/etc/systemd/system/flipctl.service"
     ln -sfn /etc/systemd/system/cz-desktop.service "$MNT_ROOT/etc/systemd/system/graphical.target.wants/cz-desktop.service"
     ln -sfn /etc/systemd/system/cz-desktop-deps.service "$MNT_ROOT/etc/systemd/system/multi-user.target.wants/cz-desktop-deps.service"
@@ -1856,7 +1870,9 @@ CHROOT
     vcheck "grep -qxF 'deb https://http.kali.org/kali kali-rolling main contrib non-free non-free-firmware' '$MNT_ROOT/etc/apt/sources.list' && ! grep -qE '^[[:space:]]*deb(-src)?[[:space:]]+http://' '$MNT_ROOT/etc/apt/sources.list' '$MNT_ROOT/etc/apt/sources.list.d/'* 2>/dev/null" "Unencrypted http:// APT mirror entry found"
     vcheck "[[ -f '$MNT_ROOT/etc/sudoers.d/czctl-helpers' ]]" "Missing /etc/sudoers.d/czctl-helpers allowlist"
     vcheck "[[ \"\$(stat -c '%u:%g:%a' '$MNT_ROOT' '$MNT_ROOT/etc' '$MNT_ROOT/usr/share/czctl' | tr '\n' ' ')\" == '0:0:755 0:0:755 0:0:755 ' ]]" "Root, /etc, or /usr/share/czctl ownership/permissions corrupted"
-    for kbin in cz-deck cz-term cz-ov cz-unleashed cz-jack-guard cz-kali-menu cz-kali-pkgs cz-usb-gadget cz-flipper-gadget cz-badusb cz-ui-mode cz-hw-status cz-hdmi-hotplug cz-desktop-session cz-desktop-ctl cz-desktop-bar cz-desktop-deps cz-tiling-tutorial gen-kali-wallpaper.py cz-stealth cz-share cz-ota cz-cap-uart cz-keyboard-layout cz-browser cz-pkg cz-harden monstart monstop; do
+    vcheck "[[ -x '$MNT_ROOT/usr/bin/hev-socks5-tunnel' && -f '$MNT_ROOT/etc/profile.d/cz-tunnel.sh' && -f '$MNT_ROOT/etc/apt/apt.conf.d/90cz-tunnel' && -x '$MNT_ROOT/usr/lib/czctl/apt-proxy-detect' && -f '$MNT_ROOT/etc/tmpfiles.d/cz-tunnel.conf' && -f '$MNT_ROOT/etc/udev/rules.d/90-cz-tunnel-usb.rules' && -x '$MNT_ROOT/etc/NetworkManager/dispatcher.d/90-cz-tunnel' ]]" "Missing cz-tunnel base overlay, hev-socks5-tunnel, tmpfiles, APT hook, or USB/NM dispatcher"
+    vcheck "dpkg_installed wireguard-tools && dpkg_installed proxychains4 && dpkg_installed nftables && dpkg_installed redsocks && ! compgen -G '$MNT_ROOT/etc/systemd/system/*.target.wants/cz-tunnel*' >/dev/null && [[ ! -e '$MNT_ROOT/etc/systemd/system/multi-user.target.wants/redsocks.service' ]]" "Missing cz-tunnel base APT packages or unexpected boot-enabled tunnel/redsocks daemon"
+    for kbin in cz-deck cz-term cz-ov cz-unleashed cz-jack-guard cz-kali-menu cz-kali-pkgs cz-usb-gadget cz-flipper-gadget cz-badusb cz-ui-mode cz-hw-status cz-hdmi-hotplug cz-desktop-session cz-desktop-ctl cz-desktop-bar cz-desktop-deps cz-tiling-tutorial gen-kali-wallpaper.py cz-stealth cz-share cz-tunnel px cz-ota cz-cap-uart cz-keyboard-layout cz-browser cz-pkg cz-harden monstart monstop; do
         vcheck "[[ -x '$MNT_ROOT/usr/bin/$kbin' && -x '$MNT_ROOT/usr/local/bin/$kbin' ]]" "Missing helper binary/script: /usr/bin/$kbin"
     done
     for leg_dt in kali-wifi.desktop kali-term80.desktop kali-zsh.desktop kali-menu.desktop kali-btop.desktop kali-lanscan.desktop kali-pktsniff.desktop kali-usbgadget.desktop kali-pkgs.desktop; do

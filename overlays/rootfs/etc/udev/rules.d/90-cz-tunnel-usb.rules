@@ -1,0 +1,5 @@
+# cz-tunnel physical USB Host/Slave & OTG carrier auto-teardown / pause-wait dispatcher.
+# Gated on /run/cz-tunnel/state.json so inactive boots and USB hotplugs spawn zero helpers.
+SUBSYSTEM=="net", ACTION=="add|remove|change", KERNEL=="usb[0-9]*|lan[0-9]*", TEST=="/run/cz-tunnel/state.json", RUN+="/usr/bin/cz-tunnel _usb-event $env{ACTION} $kernel"
+SUBSYSTEM=="net", ACTION=="remove", KERNEL=="wg0|tun0|tun66|tailscale0", TEST=="/run/cz-tunnel/state.json", RUN+="/usr/bin/cz-tunnel _reconcile --nonblock"
+SUBSYSTEM=="udc", ACTION=="change", TEST=="/run/cz-tunnel/state.json", RUN+="/usr/bin/cz-tunnel _usb-event change $kernel"

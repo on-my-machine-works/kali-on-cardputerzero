@@ -84,6 +84,7 @@
       "crates/flipper-ui/src/wifi_qr.rs",
       "crates/flipper-ui/src/xdg.rs",
       "crates/flipper-ui/ui/boot.slint",
+      "crates/flipper-ui/ui/qr_modal.slint",
       "crates/flipper-ui/tests/detail.rs",
       "crates/flipper-ui/tests/wifi.rs",
       "crates/flipper-ui/tests/portrait_ui.rs",
@@ -264,6 +265,14 @@
       "filename": "ov_0.55.0_arm64.deb",
       "url": "https://github.com/noborus/ov/releases/download/v0.55.0/ov_0.55.0_arm64.deb",
       "sha256": "59d1018caf04da4771417e43a3bdd60fa2a8c0130eb7e3c1401090837323f964",
+      "license": "MIT"
+    },
+    "hev-socks5-tunnel": {
+      "repo": "heiher/hev-socks5-tunnel",
+      "tag": "2.21.0",
+      "filename": "hev-socks5-tunnel_2.21.0_arm64",
+      "url": "https://github.com/heiher/hev-socks5-tunnel/releases/download/2.21.0/hev-socks5-tunnel-linux-arm64",
+      "sha256": "06d08f6f9f14a7531b929a80db46e7157c7fbf71ea633bee7c6e2592b0af69ca",
       "license": "MIT"
     }
   }

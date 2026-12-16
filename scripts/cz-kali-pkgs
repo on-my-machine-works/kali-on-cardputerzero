@@ -22,6 +22,11 @@ HEAVY_BOOT_SERVICES=(
     openvpn.service
     dnsmasq.service
     hostapd.service
+    redsocks.service
+    sing-box.service
+    tor.service
+    tor@default.service
+    tailscaled.service
 )
 
 free_gb() {

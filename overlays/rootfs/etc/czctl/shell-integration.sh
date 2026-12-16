@@ -15,6 +15,12 @@ if [ -z "${TEALDEER_CONFIG_DIR:-}" ] \
     export TEALDEER_CONFIG_DIR=/etc/czctl/tealdeer
 fi
 
+# Sync cz-tunnel sidekick proxy environment & surgical [px:*] prompt hook in login and non-login shells
+if [ -r /etc/profile.d/cz-tunnel.sh ]; then
+    # shellcheck source=/dev/null
+    . /etc/profile.d/cz-tunnel.sh
+fi
+
 # Only install interactive aliases & OSC 133 hooks in interactive TTY shells
 case "$-" in
     *i*) ;;
@@ -41,6 +47,10 @@ _cz_extra_pkg() {
         fd | fdfind) echo "Search Tools|fd-find" ;;
         bat | batcat) echo "Search Tools|bat" ;;
         pip | pip3) echo "Python Dev|python3-pip" ;;
+        sing-box) echo "sing-box|sing-box" ;;
+        ligolo-agent | ligolo-proxy | ligolo-ng) echo "Ligolo-ng|ligolo-ng" ;;
+        tailscale | tailscaled) echo "Tailscale|tailscale" ;;
+        tor) echo "Tor|tor" ;;
         *) return 1 ;;
     esac
 }
@@ -51,8 +61,13 @@ _cz_not_found() {
         bat) [ -x /usr/bin/batcat ] && { echo "bat is named batcat here." >&2; return; } ;;
     esac
     _cz_set=$(_cz_extra_pkg "$1") || return
-    printf 'To get it, open Settings > Apps & Updates\n> Extra Packages > %s, or run:\n  sudo apt install %s\n' \
-        "${_cz_set%%|*}" "${_cz_set#*|}" >&2
+    if [ "${_cz_set#*|}" = "sing-box" ]; then
+        printf 'To get it, open Settings > Apps & Updates\n> Extra Packages > %s, or run:\n  cz-pkg install "%s" %s\n' \
+            "${_cz_set%%|*}" "${_cz_set%%|*}" "${_cz_set#*|}" >&2
+    else
+        printf 'To get it, open Settings > Apps & Updates\n> Extra Packages > %s, or run:\n  sudo apt install %s\n' \
+            "${_cz_set%%|*}" "${_cz_set#*|}" >&2
+    fi
     unset _cz_set
 }
 

@@ -1,0 +1,14 @@
+#!/bin/sh
+# SPDX-License-Identifier: MIT
+# px — Selective thumb-shell command proxy wrapper (cz-tunnel Scene 4: surgical)
+
+CONF="${CZ_TUNNEL_PROXYCHAINS_CONF:-${CZ_TUNNEL_RUN_DIR:-/run/cz-tunnel}/proxychains.conf}"
+if [ ! -f "$CONF" ]; then
+    echo "[px] No active surgical proxy. Start one with: cz-tunnel up --scene surgical ..." >&2
+    exit 1
+fi
+if [ $# -eq 0 ]; then
+    echo "Usage: px <command> [args...]" >&2
+    exit 2
+fi
+exec proxychains4 -q -f "$CONF" "$@"

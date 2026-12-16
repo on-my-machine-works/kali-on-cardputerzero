@@ -11,6 +11,10 @@
 # (/usr/lib/czctl/chawan/cgi-bin), to the engine chosen in the Flipper UI.
 
 conf_dir="${XDG_CONFIG_HOME:-$HOME/.config}/chawan"
+if [ -r /run/cz-tunnel/proxy.env ]; then
+    # shellcheck source=/dev/null
+    . /run/cz-tunnel/proxy.env
+fi
 if [ -z "${CHA_DIR:-}" ] && [ ! -f "$conf_dir/config.toml" ] \
     && [ ! -f "$HOME/.chawan/config.toml" ] && [ -f /etc/czctl/chawan/config.toml ]; then
     mkdir -p "$conf_dir" && cp /etc/czctl/chawan/config.toml "$conf_dir/config.toml"

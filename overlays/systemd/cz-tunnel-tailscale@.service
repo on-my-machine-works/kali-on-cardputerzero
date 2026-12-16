@@ -1,0 +1,23 @@
+# SPDX-License-Identifier: MIT
+[Unit]
+Description=CardputerZero cz-tunnel Ephemeral Tailscale Dropbox Worker (%i)
+After=network-online.target
+Wants=network-online.target
+ConditionPathExists=/run/cz-tunnel/workers/tailscale-%i.sh
+
+[Service]
+Type=simple
+Environment="GOGC=25" "GOMEMLIMIT=48MiB"
+ExecStart=/run/cz-tunnel/workers/tailscale-%i.sh
+ExecStopPost=-/usr/sbin/tailscaled --cleanup
+Restart=always
+RestartSec=5s
+RestartSteps=4
+RestartMaxDelaySec=60s
+MemoryMax=64M
+CapabilityBoundingSet=CAP_NET_ADMIN CAP_NET_RAW
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectHome=yes
+ProtectSystem=strict
+ReadWritePaths=/run/cz-tunnel

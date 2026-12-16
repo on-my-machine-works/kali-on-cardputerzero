@@ -75,6 +75,9 @@ teardown_gadget() {
         rmdir "$GADGET_DIR/strings/0x409" 2>/dev/null || true
         rmdir "$GADGET_DIR" 2>/dev/null || true
     fi
+    if [[ -f /run/cz-tunnel/state.json && -x /usr/bin/cz-tunnel ]]; then
+        /usr/bin/cz-tunnel _usb-event remove usb0 >/dev/null 2>&1 || true
+    fi
 }
 
 init_base_gadget() {

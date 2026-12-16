@@ -1,0 +1,18 @@
+# SPDX-License-Identifier: MIT
+[Unit]
+Description=CardputerZero cz-tunnel On-Demand Tor SOCKS5 Worker (%i)
+After=network.target
+ConditionPathExists=/run/cz-tunnel/workers/tor-%i.torrc
+
+[Service]
+Type=simple
+ExecStart=/usr/bin/tor -f /run/cz-tunnel/workers/tor-%i.torrc
+Restart=on-failure
+RestartSec=5s
+MemoryMax=64M
+CapabilityBoundingSet=CAP_SETUID CAP_SETGID
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectHome=yes
+ProtectSystem=strict
+ReadWritePaths=/run/cz-tunnel

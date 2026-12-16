@@ -369,8 +369,29 @@ bool write_full_pgm(const std::string &path, const uint8_t *luma, uint32_t w, ui
     return true;
 }
 
+bool is_tunnel_qr_payload(const char *raw)
+{
+    if (!raw) return false;
+    const unsigned char *u = reinterpret_cast<const unsigned char *>(raw);
+    if (u[0] == 0xEF && u[1] == 0xBB && u[2] == 0xBF) u += 3;
+    while (*u == ' ' || *u == '\t' || *u == '\r' || *u == '\n') u++;
+    const char *p = reinterpret_cast<const char *>(u);
+    if (*p == '{') return true;
+    if (strncasecmp(p, "[interface]", 11) == 0) return true;
+    if (strcasestr(p, "[Interface]") != nullptr && strcasestr(p, "[Peer]") != nullptr) return true;
+    const char *schemes[] = {
+        "socks5://", "socks5h://", "socks://", "http://", "https://",
+        "ss://", "vless://", "trojan://", "hy2://", "hysteria2://",
+        "ssh://", "ligolo://", "tailscale://", nullptr
+    };
+    for (int i = 0; schemes[i]; i++) {
+        if (strncasecmp(p, schemes[i], std::strlen(schemes[i])) == 0) return true;
+    }
+    return false;
+}
+
 bool try_zbar_scan(ZbarApi &zb, void *scanner, const uint8_t *luma, uint32_t w, uint32_t h,
-                   bool wifi_only, std::string &sym_out, std::string &data_out)
+                   bool wifi_only, bool tunnel_only, std::string &sym_out, std::string &data_out)
 {
     void *img = zb.image_create();
     if (!img) return false;
@@ -390,7 +411,13 @@ bool try_zbar_scan(ZbarApi &zb, void *scanner, const uint8_t *luma, uint32_t w, 
             const char *tname = zb.symbol_get_type_name(t);
             const char *d = zb.symbol_get_data(s);
             if (tname && d && *d) {
+                if ((wifi_only || tunnel_only) && std::strcmp(tname, "QR-Code") != 0) {
+                    continue;
+                }
                 if (wifi_only && strncasecmp(d, "WIFI:", 5) != 0) {
+                    continue;
+                }
+                if (tunnel_only && !is_tunnel_qr_payload(d)) {
                     continue;
                 }
                 sym_out = tname;
@@ -427,6 +454,7 @@ int main(int argc, char **argv)
     int burst_count = 4;
     bool print_stats = false;
     bool wifi_only = false;
+    bool tunnel_only = false;
     std::string out_file;
     std::string preview_file;
     std::string cancel_file;
@@ -444,6 +472,8 @@ int main(int argc, char **argv)
             burst_count = std::atoi(argv[++i]);
         } else if (std::strcmp(argv[i], "--wifi-only") == 0) {
             wifi_only = true;
+        } else if (std::strcmp(argv[i], "--tunnel-only") == 0) {
+            tunnel_only = true;
         } else if (std::strcmp(argv[i], "--stats") == 0) {
             print_stats = true;
         }
@@ -452,7 +482,7 @@ int main(int argc, char **argv)
     if (scan_sec <= 0.0 && out_file.empty()) {
         std::fprintf(stderr,
                      "Usage: cz-qr-scan [--scan <sec> [--preview <file.shm|file.pgm>] "
-                     "[--cancel <path>] [--wifi-only]] [--out <file.pgm> [--burst N]] [--stats]\n");
+                     "[--cancel <path>] [--wifi-only|--tunnel-only]] [--out <file.pgm> [--burst N]] [--stats]\n");
         return 2;
     }
 
@@ -640,7 +670,7 @@ int main(int argc, char **argv)
                                                 pass++;
                                                 std::string sym, dat;
                                                 bool hit = try_zbar_scan(zb, zb_scanner, zb_buf.data(),
-                                                                         width, height, wifi_only, sym, dat);
+                                                                         width, height, wifi_only, tunnel_only, sym, dat);
                                                 if (!hit && (pass % 2) == 0 && !zb_buf.empty()) {
                                                     uint8_t lo = 255, hi = 0;
                                                     for (size_t k = 0; k < zb_buf.size(); k += 16) {
@@ -655,7 +685,7 @@ int main(int argc, char **argv)
                                                             stretched[k] = static_cast<uint8_t>(std::clamp(v, 0, 255));
                                                         }
                                                         hit = try_zbar_scan(zb, zb_scanner, stretched.data(),
-                                                                            width, height, wifi_only, sym, dat);
+                                                                            width, height, wifi_only, tunnel_only, sym, dat);
                                                     }
                                                 }
 

@@ -1,0 +1,27 @@
+#!/bin/sh
+# SPDX-License-Identifier: MIT
+# NetworkManager link/carrier/DHCP dispatcher for cz-tunnel auto-teardown, WAIT-LAN, & strict DNS.
+
+[ -f /run/cz-tunnel/state.json ] || exit 0
+
+IFACE="${1:-}"
+ACTION="${2:-}"
+
+case "$IFACE" in
+    usb* | lan*)
+        case "$ACTION" in
+            up | down | pre-down | dhcp4-change)
+                /usr/bin/cz-tunnel _usb-event "$ACTION" "$IFACE" >/dev/null 2>&1 || true
+                ;;
+        esac
+        ;;
+    wlan* | wlx* | eth* | en* | ppp* | wwan*)
+        case "$ACTION" in
+            up | dhcp4-change | dhcp6-change)
+                /usr/bin/cz-tunnel _reassert-dns >/dev/null 2>&1 || true
+                ;;
+        esac
+        ;;
+esac
+
+exit 0

@@ -1,0 +1,41 @@
+#!/bin/sh
+# SPDX-License-Identifier: MIT
+# /usr/lib/czctl/apt-proxy-detect — APT Proxy-Auto-Detect hook for cz-tunnel sidekick mode.
+# Prints the active upstream proxy URI from /run/cz-tunnel/apt-proxy.conf, or DIRECT when
+# sidekick is inactive or the target URL points to loopback / USB-C OTG 10.55.0.0/24.
+
+CONF="${CZ_TUNNEL_APT_CONF:-${CZ_TUNNEL_RUN_DIR:-/run/cz-tunnel}/apt-proxy.conf}"
+URL="${1:-}"
+
+if [ ! -r "$CONF" ]; then
+    echo DIRECT
+    exit 0
+fi
+
+# Never proxy loopback or USB-C OTG management addresses
+case "$URL" in
+    *://localhost/* | *://localhost:* | *://127.* | *://\[::1\]* | *://10.55.0.*)
+        echo DIRECT
+        exit 0
+        ;;
+esac
+
+case "$URL" in
+    https://*)
+        KEY="Acquire::https::Proxy"
+        ;;
+    *)
+        KEY="Acquire::http::Proxy"
+        ;;
+esac
+
+PROXY=$(sed -n "s/^[[:space:]]*${KEY}[[:space:]]*\"\\([^\"]*\\)\"[[:space:]]*;.*$/\\1/p" "$CONF" | head -n 1)
+if [ -z "$PROXY" ]; then
+    PROXY=$(sed -n 's/^[[:space:]]*Acquire::http::Proxy[[:space:]]*"\([^"]*\)"[[:space:]]*;.*$/\1/p' "$CONF" | head -n 1)
+fi
+
+if [ -n "$PROXY" ]; then
+    printf '%s\n' "$PROXY"
+else
+    echo DIRECT
+fi

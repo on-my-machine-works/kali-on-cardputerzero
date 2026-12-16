@@ -134,6 +134,23 @@ if [[ ! -x "$OV_WORK_DIR/root/usr/bin/ov" ]]; then
 fi
 cp -a "$OV_WORK_DIR/root/usr/bin/ov" "$SHELL_SRC/target/$RELEASE_SUBDIR/ov"
 
+# Fetch & verify SHA256-pinned `hev-socks5-tunnel` ARM64 static C-TUN worker (~450 KB, MIT)
+read -r HEV_BIN_NAME HEV_BIN_URL HEV_BIN_SHA < <(
+    python3 -c '
+import json, sys
+d = json.load(open(sys.argv[1]))["tools"]["hev-socks5-tunnel"]
+print(d["filename"], d["url"], d["sha256"])
+' "$REPO_ROOT/upstream.lock.json"
+)
+HEV_BIN_PATH="$OV_CACHE_DIR/$HEV_BIN_NAME"
+if [[ ! -f "$HEV_BIN_PATH" ]] || [[ "$(sha256sum "$HEV_BIN_PATH" | awk '{print $1}')" != "$HEV_BIN_SHA" ]]; then
+    curl -fsSL --retry 3 --connect-timeout 15 "$HEV_BIN_URL" -o "$HEV_BIN_PATH.part"
+    echo "${HEV_BIN_SHA}  ${HEV_BIN_PATH}.part" | sha256sum -c - >/dev/null
+    mv "$HEV_BIN_PATH.part" "$HEV_BIN_PATH"
+fi
+chmod 0755 "$HEV_BIN_PATH"
+cp -a "$HEV_BIN_PATH" "$SHELL_SRC/target/$RELEASE_SUBDIR/hev-socks5-tunnel"
+
 BIN_MAP=(
     "$SHELL_SRC/target/$RELEASE_SUBDIR/flipctl:czctl"
     "$SHELL_SRC/target/$RELEASE_SUBDIR/kali-usb-deck:kali-usb-deck"
@@ -141,6 +158,7 @@ BIN_MAP=(
     "$SHELL_SRC/target/$RELEASE_SUBDIR/cz-term:cz-term"
     "$SHELL_SRC/target/$RELEASE_SUBDIR/cz-qr-scan:cz-qr-scan"
     "$SHELL_SRC/target/$RELEASE_SUBDIR/ov:ov"
+    "$SHELL_SRC/target/$RELEASE_SUBDIR/hev-socks5-tunnel:hev-socks5-tunnel"
 )
 
 AUDIT_BINS=(
@@ -149,6 +167,7 @@ AUDIT_BINS=(
     "$DECK_SRC/target/$RELEASE_SUBDIR/cz-deck"
     "$SHELL_SRC/target/$RELEASE_SUBDIR/cz-term"
     "$SHELL_SRC/target/$RELEASE_SUBDIR/cz-qr-scan"
+    "$SHELL_SRC/target/$RELEASE_SUBDIR/hev-socks5-tunnel"
     "$UNLEASHED_SRC/target/$RELEASE_SUBDIR/panel"
     "$UNLEASHED_CACHE/prebuilt/qemu-system-arm"
 )

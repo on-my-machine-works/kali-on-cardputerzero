@@ -20,6 +20,10 @@ if [[ -f /etc/default/cz-ota ]]; then
     # shellcheck disable=SC1091
     source /etc/default/cz-ota
 fi
+if [[ -r /run/cz-tunnel/proxy.env && "$(stat -c '%u' /run/cz-tunnel/proxy.env 2>/dev/null || true)" == "0" ]]; then
+    # shellcheck disable=SC1091
+    source /run/cz-tunnel/proxy.env
+fi
 PUBKEY_FILE="${CZ_OTA_PUBKEY:-/usr/share/czctl/ota-pub.pem}"
 OTA_REPO="${CZ_OTA_REPO:-on-my-machine-works/kali-on-cardputerzero}"
 CACHE_DIR="/var/cache/cz-ota"
@@ -662,6 +666,7 @@ PY
 
     udevadm control --reload-rules 2>/dev/null || true
     udevadm trigger --subsystem-match=backlight --subsystem-match=leds --subsystem-match=gpio --subsystem-match=misc 2>/dev/null || true
+    systemd-tmpfiles --create /etc/tmpfiles.d/cz-tunnel.conf 2>/dev/null || mkdir -p -m 0755 /run/cz-tunnel 2>/dev/null || true
     systemctl daemon-reload
     [[ -x /usr/bin/cz-stealth ]] && /usr/bin/cz-stealth apply >/dev/null 2>&1 || true
     rm -rf "$STAGING_DIR"

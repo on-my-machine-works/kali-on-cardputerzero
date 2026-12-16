@@ -1,0 +1,5 @@
+// Conditional APT proxy hook for cz-tunnel Scene 1 (sidekick).
+// Evaluates /run/cz-tunnel/apt-proxy.conf dynamically so boot/offline states
+// never hit missing-include errors or stale symlinks.
+Acquire::http::Proxy-Auto-Detect "/usr/lib/czctl/apt-proxy-detect";
+Acquire::https::Proxy-Auto-Detect "/usr/lib/czctl/apt-proxy-detect";

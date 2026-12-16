@@ -1,0 +1,21 @@
+# SPDX-License-Identifier: MIT
+[Unit]
+Description=CardputerZero cz-tunnel SSH SOCKS / Reverse-Pivot Worker (%i)
+After=network-online.target
+Wants=network-online.target
+ConditionPathExists=/run/cz-tunnel/workers/ssh-%i.config
+
+[Service]
+Type=simple
+ExecStart=/usr/bin/ssh -NT -F /run/cz-tunnel/workers/ssh-%i.config tunnel-target
+Restart=always
+RestartSec=5s
+RestartSteps=4
+RestartMaxDelaySec=60s
+MemoryMax=32M
+CapabilityBoundingSet=
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectHome=read-only
+ProtectSystem=strict
+ReadWritePaths=/run/cz-tunnel
