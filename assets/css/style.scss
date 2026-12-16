@@ -1,0 +1,118 @@
+---
+---
+
+@import "jekyll-theme-primer";
+
+@media (prefers-color-scheme: dark) {
+  $canvas: #0c0c0e;
+  $surface: #141418;
+  $border: #27272a;
+  $text: #e4e4e7;
+  $muted: #a1a1aa;
+  $link: #34d399;
+
+  html, body {
+    background-color: $canvas;
+    color: $text;
+  }
+
+  a {
+    color: $link;
+
+    &:hover {
+      text-decoration: underline;
+    }
+  }
+
+  .markdown-body {
+    h1, h2, h3, h4, h5, h6, strong, b {
+      color: #fafafa;
+      border-color: $border;
+    }
+
+    a strong, a b { color: inherit; }
+
+    hr {
+      background-color: $border;
+    }
+
+    sub, caption, figcaption {
+      color: $muted;
+    }
+
+    // Primer's footer utility classes use !important.
+    .footer {
+      color: $muted !important;
+      border-color: $border !important;
+    }
+
+    table {
+      tr, th, td {
+        border-color: $border;
+      }
+
+      tr { background-color: $canvas; }
+      tr:nth-child(2n) { background-color: #101014; }
+      th { background-color: $surface; }
+      td { background-color: transparent; }
+    }
+
+    img {
+      background-color: transparent;
+    }
+
+    img:not(.emoji):not([src*="shields.io/"]):not([src*="/badge.svg"]) {
+      box-sizing: border-box;
+      border: 1px solid $border;
+    }
+
+    blockquote, .markdown-alert {
+      padding: 0.75em 1em;
+      color: $muted;
+      background-color: $surface;
+      border-left: 0.25em solid $link;
+    }
+
+    .markdown-alert { color: $text; }
+    .markdown-alert-note { border-left-color: #58a6ff; }
+    .markdown-alert-important { border-left-color: #d2a8ff; }
+    .markdown-alert-warning { border-left-color: #e3b341; }
+    .markdown-alert-caution { border-left-color: #ff7b72; }
+
+    code, tt {
+      background-color: rgba(255, 255, 255, 0.08);
+    }
+
+    pre, .highlight, .highlight pre, kbd {
+      color: $text;
+      background-color: $surface;
+    }
+
+    kbd {
+      border-color: $border;
+      box-shadow: inset 0 -1px 0 $border;
+    }
+
+    pre code, pre tt {
+      background-color: transparent;
+    }
+
+    // Rouge tokens, including shell prompts and diff backgrounds.
+    .highlight {
+      span {
+        color: inherit;
+        background-color: transparent;
+      }
+
+      .c, .c1, .cd, .cm, .cp, .cs, .gp, .go, .gh, .gu { color: $muted; }
+      .k, .kc, .kd, .kn, .kp, .kr, .kt, .kv, .o, .ow { color: #ff7b72; }
+      .s, .s1, .s2, .sb, .sc, .sd, .se, .sh, .si, .sr, .ss, .sx { color: #a5d6ff; }
+      .m, .mb, .mf, .mh, .mi, .mo, .mx, .il, .nb, .no { color: #79c0ff; }
+      .nc, .nd, .ne, .nf, .nl { color: #d2a8ff; }
+      .na, .nt, .gi { color: #7ee787; }
+      .nv, .vc, .vg, .vi { color: #ffa657; }
+      .p { color: $text; }
+      .err, .gd, .gr, .gt { color: #ffa198; }
+    }
+  }
+}
