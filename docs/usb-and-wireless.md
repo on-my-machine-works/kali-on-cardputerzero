@@ -25,6 +25,8 @@ cz-badusb ~/payloads/01-linux-recon-terminal.duck
 cz-badusb --menu
 ```
 
+While tethered in `SLAVE` mode, the CardputerZero can borrow an HTTP or SOCKS5 proxy on your computer (`10.55.0.2`). Tools such as `apt`, `cz-ota`, `git`, `curl`, and Chawan then reach the internet over USB-C while `wlan0` stays disconnected. Select `Borrow Host Proxy` in `USB Arsenal`, pick `Sidekick` in `Menu -> Network -> Tunnel / VPN -> Scene`, or run `sudo cz-tunnel up --scene sidekick`. See [Proxy, Tunnel and VPN](tunnel.md#scene-1-sidekick-borrow-a-host-proxy-over-usb-c).
+
 Rules for disk images:
 
 - **`create-loot` does not replace an image.** If `~/isos/kali-loot-64m.img` exists, the command stops. Move or delete the image first, because a new image erases the files in it.

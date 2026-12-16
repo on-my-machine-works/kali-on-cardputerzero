@@ -87,6 +87,7 @@ Every part of the system fits the handheld screen, thumb keyboard, and hardware 
 - Built-in menus control Wi-Fi (with QR scan and share), Bluetooth, infrared, audio, the 8 MP camera, 5V Grove/EXT rails, and 14-pin Caps.
 - One USB-C cable runs private Ethernet (`10.55.0.1`) alongside BadUSB keystrokes (`cz-badusb`), [MTP](https://github.com/Viveris/uMTP-Responder) files, `.iso` images, or FAT32 drives.
 - `Net Sharing` turns the device into a pocket travel router: it shares Ethernet as a WPA2 Wi-Fi hotspot, or shares Wi-Fi with a wired device on the Ethernet port.
+- `Tunnel / VPN` (`cz-tunnel`) runs six zero-idle-RAM proxy and VPN scenes: borrow a laptop proxy over USB-C, lock down Wi-Fi or the hotspot with WireGuard and `nftables`, wrap single commands with `px`, call home as a headless dropbox, or isolate an IoT target on `lan0`, with camera QR and Web KVM profile import.
 - `Stealth mode` randomizes your MAC address, hides your hostname, and drops incoming Wi-Fi, Ethernet, and modem traffic while keeping your tools and USB-C link active.
 - The `:8899` browser Web KVM stays off by default. When you enable it, a PIN protects the live screen, the remote keyboard, and the Kali desktop in a browser tab.
 - `Menu -> Apps` groups Kali, M5, and [Flipper App Store](https://github.com/flipperdevices/flipctl-apps) apps by category, and `Settings -> Apps & Updates -> App Manager` installs or removes packages from both stores.
@@ -231,6 +232,7 @@ Board support combines [Raspberry Pi Linux](https://github.com/raspberrypi/linux
 | [OTA Updates](docs/updates.md) | Ed25519-signed `cz-ota` updates, offline install, rollback |
 | [USB-C OTG, BadUSB and Wireless](docs/usb-and-wireless.md) | `usb0` Ethernet, BadUSB, MTP, bootable ISOs, monitor mode, Kali metapackages |
 | [Hotspot and Network Sharing](docs/sharing.md) | Ethernet to a Wi-Fi hotspot, or Wi-Fi to a wired device on `lan0` |
+| [Proxy, Tunnel and VPN](docs/tunnel.md) | Six `cz-tunnel` proxy and VPN scenes, `px` per-command wrapper, camera QR and Web KVM import, 0 MiB idle RAM |
 | [Kali Desktop over HDMI or VNC](docs/desktop.md) | On-demand Sway desktop over HDMI, VNC, or a browser tab |
 | [Hardware Support](docs/hardware.md) | Every subsystem with its chip, driver, and tools, plus port notes |
 | [Flipper Zero Unleashed](docs/flipper-zero-unleashed.md) | The experimental Flipper Zero emulator and its hardware bridges |

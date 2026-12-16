@@ -29,7 +29,15 @@ sudo cz-share psk                # Show the hotspot password
 sudo cz-share set-ssid "My CZ"   # Change the hotspot name
 sudo cz-share set-psk "a long passphrase"
 sudo cz-share new-psk            # Make a new random password
+sudo cz-share set-uplink hotel-wg  # Route shared traffic through a cz-tunnel VPN profile
+sudo cz-share set-uplink direct    # Return shared traffic to the direct upstream link
 ```
+
+## Tunneled Uplink (VPN Travel Router)
+
+By default, `Uplink` in `Menu -> Network` is `Direct`, so connected devices use your normal Ethernet, Wi-Fi, USB-C, or modem link. To route connected hotspot or `lan0` devices through a VPN or proxy, open `Menu -> Network -> Uplink`. Select an imported `cz-tunnel` profile from the dropdown list.
+
+With a tunneled uplink, `cz-tunnel` runs `travel-router` (`GW` badge), forwards traffic into `wg0` or `tun0`, clamps TCP MSS, and blocks physical leaks. If a hotel network shows a login page, run `Captive Portal Login (2m)` in `Menu -> Network -> Tunnel / VPN`. The first phone or laptop on your hotspot can then complete the login page. [Proxy, Tunnel and VPN](tunnel.md) covers profile import, QR scanning, and kill-switch behavior.
 
 ## What to Know
 

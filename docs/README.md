@@ -21,6 +21,7 @@ Cyberdeck Edition is text-first and keyboard-driven. It supports the CardputerZe
 
 - [USB-C OTG Gadget, BadUSB and Wireless](usb-and-wireless.md): `usb0` Ethernet, BadUSB, MTP, bootable ISOs, monitor mode, and Kali metapackages.
 - [Hotspot and Network Sharing](sharing.md): share Ethernet as a Wi-Fi hotspot, or share Wi-Fi with a wired device on `lan0`.
+- [Proxy, Tunnel and VPN](tunnel.md): route traffic through six `cz-tunnel` scenes (USB-C host proxy, full-device VPN, VPN travel router, `px` command wrapper, headless reverse pivot, and `lan0` IoT tap), with camera QR import and 0 MiB idle RAM.
 - [Kali Desktop over HDMI or VNC](desktop.md): the on-demand Sway desktop over HDMI, VNC, or a browser tab, and how to drive it from the CardputerZero keyboard.
 - [Hardware Support](hardware.md): every subsystem with its chip, driver, and user-space tools, notes on the Ethernet, Grove, and Cap ports, and measured battery life.
 - [Flipper Zero Unleashed](flipper-zero-unleashed.md): the experimental Flipper Zero system emulator and its hardware bridges.
