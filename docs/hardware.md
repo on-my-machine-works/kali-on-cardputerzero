@@ -61,5 +61,6 @@ What to expect:
 - **A lower CPU speed**: At 600 MHz, the draw is 39% lower, but a job takes 1.67 times as long. The energy for one job is almost the same, so the system has no CPU power profiles.
 - **Not measured**: Wi-Fi with heavy traffic, Bluetooth, a connected VNC viewer, HDMI, USB devices, Cap modules, and modems. Each of these shortens the runtime.
 - **Battery age**: A battery holds less charge as it gets older. The gauge reports the current full charge in `charge_full`.
+- **Low-battery warnings**: When the device runs on battery and is not locked, `czctl` lights up the LCD and shows a popup at the level you choose in `Settings -> Power -> Low Battery Warning` (`5%`, `10%`, `15%`, or `20%`; the default is `15%`). If you choose more than `5%`, a `Critical battery` warning also shows at `5%`. Choose `OFF` to turn the warning off. If another popup or prompt is open, `czctl` waits until it closes. Plugging in `USB-C2` closes an open warning automatically.
 
 To read the draw on your device, run `cat /sys/class/power_supply/bq27220-0/current_now`. The value is in µA, and it is negative when the device runs on battery.

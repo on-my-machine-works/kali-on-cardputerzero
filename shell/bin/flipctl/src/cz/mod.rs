@@ -19,6 +19,8 @@ pub mod idle;
 pub mod kvm_pin;
 #[cfg(all(feature = "device", feature = "slint"))]
 pub mod lock;
+#[cfg(feature = "slint")]
+pub mod low_battery;
 #[cfg(all(feature = "device", feature = "slint", feature = "wayland"))]
 pub mod mem_guard;
 #[cfg(feature = "slint")]

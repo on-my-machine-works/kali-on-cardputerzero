@@ -290,6 +290,7 @@ pub enum Act {
     AppScale,
     Backlight,
     LcdTimeout,
+    LowBattery,
     LockScreen,
     /// `Security -> Unlock With`: keys, or the login password.
     LockMode,
@@ -390,6 +391,7 @@ pub enum Stat {
     AppScale,
     Backlight,
     LcdTimeout,
+    LowBattery,
     Audio,
     Bluetooth,
     Rail(cz::Rail),
@@ -888,6 +890,7 @@ pub static SETTINGS_INFO: Menu = Menu {
 pub static SETTINGS_POWER: Menu = Menu {
     title: "Power",
     rows: &[
+        Row { label: "Low Battery Warning", icon: 33, frames: 1, stat: Stat::LowBattery, act: Act::LowBattery },
         Row { label: "Lock Screen", icon: 29, frames: 1, stat: Stat::None, act: Act::LockScreen },
         Row { label: "Reboot", icon: 26, frames: 1, stat: Stat::None, act: Act::Reboot },
         Row { label: "Shutdown", icon: 41, frames: 1, stat: Stat::None, act: Act::Shutdown },
@@ -1008,6 +1011,7 @@ pub fn row_status(stat: &Stat, net: &flipper_ui::net::Net) -> String {
         Stat::AppScale => flipper_ui::scale::status_text(),
         Stat::Backlight => cz::backlight_status(),
         Stat::LcdTimeout => cz::lcd_timeout_status(),
+        Stat::LowBattery => super::dropdown::Choice::LowBattery.status(),
         Stat::Audio => flipper_ui::audio::status(),
         Stat::Bluetooth => flipper_ui::audio::bluetooth_status(),
         Stat::Rail(rail) => rail.status(),
@@ -1081,6 +1085,7 @@ pub fn dropdown_of(act: &Act) -> Option<super::dropdown::Choice> {
         Act::LockMode => Some(super::dropdown::Choice::Unlock),
         Act::SshLogin => Some(super::dropdown::Choice::Ssh),
         Act::SudoMode => Some(super::dropdown::Choice::Sudo),
+        Act::LowBattery => Some(super::dropdown::Choice::LowBattery),
         Act::TunnelRow(super::tunnel::TunnelRow::Scene) => {
             Some(super::dropdown::Choice::TunnelScene)
         }
@@ -1111,6 +1116,7 @@ pub fn menu_buttons(menu: &'static Menu, selected: i32) -> [&'static str; 5] {
             | Act::ChangePassword
             | Act::SshLogin
             | Act::SudoMode
+            | Act::LowBattery
             | Act::ShareUplink => "Change",
             Act::Harden | Act::UndoHarden => "Open",
             // On `More...` it opens the picker rather than stepping on.

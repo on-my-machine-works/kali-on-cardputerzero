@@ -53,6 +53,16 @@ pub fn refresh() -> Option<Arc<Props>> {
     cell().lock().ok()?.clone()
 }
 
+/// A read of `capacity` makes the bq27xxx driver, which polls every 360 s, refresh its
+/// cache and announce a change.
+pub fn touch_cache() {
+    static STARTED: OnceLock<()> = OnceLock::new();
+    STARTED.get_or_init(start);
+    if let Some(dir) = pack_dir() {
+        let _ = std::fs::read_to_string(dir.join("capacity"));
+    }
+}
+
 /// One property of the last snapshot.
 pub fn prop(name: &str) -> Option<String> {
     latest()?.get(name).cloned()

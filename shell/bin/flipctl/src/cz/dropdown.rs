@@ -28,6 +28,8 @@ pub enum Choice {
     TunnelProfile,
     /// Network > Uplink.
     ShareUplink,
+    /// Settings > Power > Low Battery Warning.
+    LowBattery,
 }
 
 /// What each SSH entry sets, in the order of [`Choice::options`].
@@ -56,6 +58,7 @@ impl Choice {
             Choice::TunnelScene => {
                 &["OFF", "Sidekick", "Shield", "Router", "Surgical", "Dropbox", "IoT-Tap"]
             }
+            Choice::LowBattery => &["OFF", "5%", "10%", "15%", "20%"],
             Choice::TunnelProfile | Choice::ShareUplink => &[],
         }
     }
@@ -64,7 +67,7 @@ impl Choice {
     /// Returns `None` while an async background query is still finding the current state.
     pub fn resolved(self) -> Option<(Vec<String>, Vec<String>, usize, usize)> {
         match self {
-            Choice::Unlock | Choice::Ssh | Choice::Sudo => {
+            Choice::Unlock | Choice::Ssh | Choice::Sudo | Choice::LowBattery => {
                 let cur = self.current()?;
                 let opts: Vec<String> = self.options().iter().map(|s| (*s).to_string()).collect();
                 let vals = opts.clone();
@@ -123,6 +126,10 @@ impl Choice {
                 super::security::Unlock::Keys => 0,
                 super::security::Unlock::Password => 1,
             }),
+            Choice::LowBattery => {
+                let level = super::low_battery::threshold();
+                super::low_battery::THRESHOLDS.iter().position(|&at| at == level)
+            }
             Choice::Ssh => {
                 audit().and_then(|a| a.ssh).and_then(|ssh| SSH_AT.iter().position(|&at| at == ssh))
             }
@@ -304,6 +311,7 @@ mod tests {
         assert_eq!(Choice::Ssh.options()[0], "Password login");
         assert_eq!(SSH_AT[0], super::super::security::Ssh::Password);
         assert_eq!(Choice::Sudo.options()[1], "Asks password");
+        assert_eq!(super::super::low_battery::THRESHOLDS.len(), Choice::LowBattery.options().len());
         assert!(!SUDO_OPEN_AT[1]);
     }
 

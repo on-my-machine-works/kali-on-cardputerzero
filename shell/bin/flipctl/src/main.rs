@@ -4276,7 +4276,7 @@ fn png(
             "settings-input" => &demo::SETTINGS_INPUT,
             "settings-apps" => &demo::SETTINGS_APPS,
             "settings-info" => &demo::SETTINGS_INFO,
-            "settings-power" => &demo::SETTINGS_POWER,
+            "settings-power" | "power-drop" => &demo::SETTINGS_POWER,
             "security" => &demo::SECURITY,
             "security-lock" | "security-drop" => &demo::SECURITY_LOCK,
             "security-access" | "security-access-drop" => &demo::SECURITY_ACCESS,
@@ -4299,7 +4299,10 @@ fn png(
             screen.set_menu_buttons(demo::labels(&demo::menu_buttons(menu, at)));
             screen.set_screen(Screen::Menu);
             // The selected row's dropdown, open.
-            if matches!(name, "security-drop" | "security-access-drop" | "tunnel-drop") {
+            if matches!(
+                name,
+                "security-drop" | "security-access-drop" | "tunnel-drop" | "power-drop"
+            ) {
                 let row = &demo::rows(menu)[at.max(0) as usize];
                 if let Some(choice) = demo::dropdown_of(&row.act) {
                     let open = cz::dropdown::Open::new(choice, at as usize);
@@ -4573,6 +4576,21 @@ fn png(
         screen.set_curtain(true);
         screen.set_modal_lines(slint::ModelRc::new(slint::VecModel::from(lines)));
         screen.set_modal_right("Unlock".into());
+    }
+    if matches!(which.as_deref(), Some("low-battery" | "critical-battery")) {
+        let crit = which.as_deref() == Some("critical-battery");
+        let (lvl, pct) = if crit {
+            (cz::low_battery::Level::Critical, cz::low_battery::CRITICAL_PERCENT)
+        } else {
+            (cz::low_battery::Level::Low, cz::low_battery::LOW_PERCENT)
+        };
+        screen.set_battery(pct);
+        screen.set_charging(false);
+        let lines: Vec<slint::SharedString> =
+            cz::low_battery::dialog_lines(lvl, pct).into_iter().map(Into::into).collect();
+        screen.set_modal_lines(slint::ModelRc::new(slint::VecModel::from(lines)));
+        screen.set_modal_left(cz::low_battery::DISMISS_LABEL.into());
+        screen.set_modal_right("".into());
     }
     if modal {
         screen.set_modal_lines(slint::ModelRc::new(slint::VecModel::from(vec![
@@ -5055,6 +5073,7 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
         Harden(bool),
         /// Settings > Security > Undo Harden.
         UndoHarden,
+        LowBattery,
     }
     /// A change that rests on the login password: it waits for the password to be
     /// confirmed on the panel.
@@ -5630,6 +5649,10 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
     #[cfg(feature = "wayland")]
     let mut lock_prev_wl: Option<String> = None;
     let mut lock_prev_dialog: Option<Dialog> = None;
+    let mut low_battery = cz::low_battery::LowBattery::new();
+    let mut sleeping_bat_touch = Instant::now();
+    #[cfg(feature = "wayland")]
+    let mut low_bat_prev_wl: Option<String> = None;
     let keylog = std::env::var_os("FLIPCTL_KEYLOG").is_some();
     // The per-second cost probes. Off by default: they are how hosting was measured
     // and they are worth having, but a line a second for as long as an app is in
@@ -6733,6 +6756,25 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
             if cz::lock::take_asked() || (!lock.locked && cz::lock::auto_lock_due(Instant::now())) {
                 lock.want_now = true;
             }
+            if !lock.locked
+                && (lock.want_now || lock.tab_held(Instant::now()))
+                && dialog.as_ref().is_some_and(|d| d.act == DialogAct::LowBattery)
+            {
+                dialog = None;
+                low_battery.notify_preempted();
+                if press.dialog_slot() >= 0 {
+                    press.cancel();
+                }
+                if screen.get_backdrop() {
+                    screen.set_backdrop(false);
+                }
+                #[cfg(feature = "wayland")]
+                if let Some(prev) = low_bat_prev_wl.take() {
+                    if wl_front.is_none() && wl_apps.iter().any(|a| a.name == prev) {
+                        wl_front = Some(prev);
+                    }
+                }
+            }
             if lock.locked {
                 // Sealed, and worked from Web KVM: already as locked as it gets.
                 lock.want_now = false;
@@ -6909,6 +6951,9 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
                         }
                     }
                 }
+                if low_bat_prev_wl.as_deref() == Some(gone_name.as_str()) {
+                    low_bat_prev_wl = None;
+                }
                 if wl_front.as_deref() == Some(gone_name.as_str()) {
                     wl_front = None;
                     was_app_panel = true;
@@ -6956,7 +7001,8 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
                 .unwrap_or_default();
             for app in wl_apps.iter_mut() {
                 let typing = matches!(kb_for, KbFor::App { .. });
-                let in_front = wl_front.as_deref() == Some(app.name.as_str());
+                let in_front = wl_front.as_deref() == Some(app.name.as_str())
+                    || low_bat_prev_wl.as_deref() == Some(app.name.as_str());
                 let in_deck = watched.iter().any(|name| name == &app.name);
                 let visible = !cz.backlight.asleep() && (in_front || in_deck);
                 // Freeze placed non-audio background apps via SIGSTOP so idle monitors
@@ -6995,7 +7041,8 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
             let seen: Vec<cz::mem_guard::Running> = wl_apps
                 .iter()
                 .map(|a| cz::mem_guard::Running {
-                    front: wl_front.as_deref() == Some(a.name.as_str()),
+                    front: wl_front.as_deref() == Some(a.name.as_str())
+                        || low_bat_prev_wl.as_deref() == Some(a.name.as_str()),
                     audio: a.audio,
                 })
                 .collect();
@@ -7125,6 +7172,35 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
                 }
             }
         }
+        if sleeping_bat_touch.elapsed() >= Duration::from_secs(30) {
+            sleeping_bat_touch = Instant::now();
+            flipper_ui::battery::touch_cache();
+        }
+        {
+            let (bat_pct, bat_charging) = flipper_ui::status::battery();
+            if low_battery.observe_at(bat_pct, bat_charging, cz::low_battery::threshold())
+                == cz::low_battery::Update::Close
+                && dialog.as_ref().is_some_and(|d| d.act == DialogAct::LowBattery)
+            {
+                dialog = None;
+                if press.dialog_slot() >= 0 {
+                    press.cancel();
+                }
+                if screen.get_backdrop() {
+                    screen.set_backdrop(false);
+                }
+                #[cfg(feature = "wayland")]
+                if let Some(prev) = low_bat_prev_wl.take() {
+                    if wl_front.is_none() && wl_apps.iter().any(|a| a.name == prev) {
+                        wl_front = Some(prev);
+                        wl_fresh = true;
+                        was_app_panel = true;
+                    }
+                }
+                window.request_redraw();
+                eprintln!("battery        charger connected -> closed low-battery popup");
+            }
+        }
         if just_woke_lcd && screen.get_screen() == Screen::Idle {
             idle.refresh_sensors();
             idle.power_mw = flipper_ui::status::charger_power_mw();
@@ -7218,6 +7294,7 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
                 recents.close(name);
             }
             wl_apps.clear();
+            low_bat_prev_wl = None;
             host = None;
             if wl_front.is_some() {
                 wl_front = None;
@@ -7541,7 +7618,9 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
                         apply_status(&screen, now);
                     }
                     // Only where it was asked for: a menu with no other dialog up.
-                    if dialog.is_none() && screen.get_screen() == Screen::Menu {
+                    let dialog_free =
+                        dialog.as_ref().is_none_or(|d| d.act == DialogAct::LowBattery);
+                    if dialog_free && screen.get_screen() == Screen::Menu {
                         demo::apply_stack(&screen, &stack, &net_now);
                         screen.set_menu_buttons(demo::labels(&demo::menu_buttons(
                             stack.last().unwrap().0,
@@ -7737,6 +7816,111 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
                             Some(Dialog { lines, left: "Back", right: "", act: DialogAct::None });
                     }
                 }
+            }
+        }
+
+        if low_battery.is_showing()
+            && !dialog.as_ref().is_some_and(|d| d.act == DialogAct::LowBattery)
+        {
+            low_battery.notify_preempted();
+            if screen.get_backdrop() {
+                screen.set_backdrop(false);
+            }
+            #[cfg(feature = "wayland")]
+            if let Some(prev) = low_bat_prev_wl.take() {
+                if wl_front.is_none() && wl_apps.iter().any(|a| a.name == prev) {
+                    wl_front = Some(prev);
+                    wl_fresh = true;
+                    was_app_panel = true;
+                }
+            }
+        }
+        {
+            #[cfg(feature = "wayland")]
+            let wl_ready = match wl_front.as_deref() {
+                Some(front) => {
+                    wl_drawn
+                        && !matches!(kb_for, KbFor::App { .. })
+                        && wl_apps
+                            .iter()
+                            .find(|a| a.name == front)
+                            .is_some_and(|a| !a.session.vkb_active())
+                }
+                None => true,
+            };
+            #[cfg(not(feature = "wayland"))]
+            let wl_ready = true;
+            let cur_screen = screen.get_screen();
+            let can_show_low_bat = !bench
+                && !auto
+                && !lock.locked
+                && !lock.sealed
+                && !lock.want_now
+                && lock.tab_down_since.is_none()
+                && !confirm_lock
+                && !change_password
+                && confirm_for.is_none()
+                && dialog.as_ref().is_none_or(|d| d.act == DialogAct::LowBattery)
+                && dialog_soon.is_none()
+                && dropdown.is_none()
+                && qr_session.is_none()
+                && screen.get_text_page_title().is_empty()
+                && switcher.is_none()
+                && cur_screen != Screen::Switcher
+                && kb.is_none()
+                && cur_screen != Screen::TextInput
+                && (cur_screen != Screen::Wifi || matches!(wifi_modal, wifi::Modal::None))
+                && (cur_screen != Screen::Ethernet || !eth_open)
+                && (cur_screen != Screen::Detail || !detail_qr)
+                && installing.is_none()
+                && uninstalling.is_none()
+                && (deps.is_none() || deps_detached)
+                && harden.is_none()
+                && power.is_none()
+                && modem_change.is_none()
+                && !matches!(live.as_ref(), Some(detail::Live::Update(p)) if p.busy())
+                && !press.showing()
+                && arrow.is_none()
+                && wl_ready;
+            if let Some((lvl, pct)) = low_battery.poll_show(can_show_low_bat) {
+                let was_asleep = cz.backlight.asleep();
+                cz.backlight.wake(Instant::now());
+                if let Some(now) = status.refresh_now() {
+                    #[cfg(feature = "wayland")]
+                    {
+                        strip_for = None;
+                    }
+                    apply_status(&screen, now);
+                }
+                if was_asleep && cur_screen == Screen::Idle {
+                    idle.refresh_sensors();
+                    idle.power_mw = flipper_ui::status::charger_power_mw();
+                    idle.refresh_links();
+                    link_scroll = apply_idle(&screen, &idle, link_scroll);
+                    sensor_poll = Instant::now();
+                    link_poll = Instant::now();
+                }
+                #[cfg(feature = "wayland")]
+                if let Some(front) = wl_front.take() {
+                    if let Some(app) = wl_apps.iter_mut().find(|a| a.name == front) {
+                        for key in wl_held.drain(..) {
+                            app.session.key(u32::from(key.to_evdev()), false);
+                        }
+                        app.session.release_ext();
+                    }
+                    low_bat_prev_wl = Some(front);
+                    screen.set_backdrop(true);
+                    was_app_panel = true;
+                }
+                dialog = Some(Dialog {
+                    lines: cz::low_battery::dialog_lines(lvl, pct),
+                    left: cz::low_battery::DISMISS_LABEL,
+                    right: "",
+                    act: DialogAct::LowBattery,
+                });
+                press.cancel();
+                window.request_redraw();
+                eprintln!("battery        showing {lvl:?} battery popup ({pct}%)");
             }
         }
 
@@ -8522,7 +8706,11 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
             if event.key == FlipperKey::AppSwitch && switcher.is_none() && recents.is_empty() {
                 eprintln!("switcher       nothing running to switch to");
             }
-            if event.key == FlipperKey::AppSwitch && switcher.is_none() && !recents.is_empty() {
+            if event.key == FlipperKey::AppSwitch
+                && switcher.is_none()
+                && !recents.is_empty()
+                && !dialog.as_ref().is_some_and(|d| d.act == DialogAct::LowBattery)
+            {
                 if screen.get_screen() == Screen::Menu {
                     if let Some(top) = stack.last_mut() {
                         top.1 = selected;
@@ -8767,6 +8955,11 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
                             }
                             // Keys only shows the keys that will still log in first,
                             // or says that none would.
+                            Some((cz::dropdown::Choice::LowBattery, at)) => {
+                                dropdown = None;
+                                cz::low_battery::set_threshold(cz::low_battery::THRESHOLDS[at]);
+                                demo::apply_stack(&screen, &stack, &net_now);
+                            }
                             Some((cz::dropdown::Choice::Ssh, at)) => {
                                 use cz::security::Ssh;
                                 dropdown = None;
@@ -10240,6 +10433,22 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
                                 });
                             }
                         }
+                    } else if d.act == DialogAct::LowBattery {
+                        low_battery.acknowledge();
+                        if screen.get_backdrop() {
+                            screen.set_backdrop(false);
+                        }
+                        #[cfg(feature = "wayland")]
+                        if let Some(prev) = low_bat_prev_wl.take() {
+                            if wl_front.is_none() && wl_apps.iter().any(|a| a.name == prev) {
+                                wl_front = Some(prev);
+                                wl_fresh = true;
+                                was_app_panel = true;
+                                drop_pending = true;
+                            }
+                        }
+                        window.request_redraw();
+                        eprintln!("battery        low-battery popup acknowledged");
                     }
                 } else if screen.get_screen() == Screen::TextInput {
                     let value =
@@ -11363,6 +11572,7 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
                         | demo::Act::AppScale
                         | demo::Act::Backlight
                         | demo::Act::LcdTimeout
+                        | demo::Act::LowBattery
                         | demo::Act::LockMode
                         | demo::Act::SshLogin
                         | demo::Act::SudoMode
@@ -12122,11 +12332,21 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
             let app_busy = false;
             let on_desktop_menu = screen.get_screen() == Screen::Menu
                 && stack.last().is_some_and(|(m, _, _)| m.title == "Kali Desktop");
+            let dialog_free = dialog.as_ref().is_none_or(|d| d.act == DialogAct::LowBattery);
             if !on_desktop_menu
-                && dialog.is_none()
+                && dialog_free
                 && !app_busy
                 && matches!(screen.get_screen(), Screen::Idle | Screen::Menu)
             {
+                if dialog.as_ref().is_some_and(|d| d.act == DialogAct::LowBattery) {
+                    low_battery.notify_preempted();
+                    if press.dialog_slot() >= 0 {
+                        press.cancel();
+                    }
+                    if screen.get_backdrop() {
+                        screen.set_backdrop(false);
+                    }
+                }
                 cz.backlight.wake(Instant::now());
                 dialog = Some(Dialog {
                     lines: vec![

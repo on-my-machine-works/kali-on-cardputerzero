@@ -396,6 +396,10 @@ pub fn tunnel_badge() -> (&'static str, u8) {
     CACHE.lock().map(|mut c| c.get()).unwrap_or(("", 0))
 }
 
+pub fn battery() -> (i32, bool) {
+    read_battery()
+}
+
 /// Charge level and whether it is charging.
 ///
 /// `status` is the authority on charging: this device reports `Not charging` when
