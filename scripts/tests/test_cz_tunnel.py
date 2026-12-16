@@ -226,6 +226,8 @@ class CzTunnelPhase1Tests(unittest.TestCase):
         e["CZ_TUNNEL_SYS_NET"] = str(self.sys_net)
         e["CZ_TUNNEL_SYS_UDC"] = str(self.sys_udc)
         e["CZ_TUNNEL_FAKE_SYSTEMD"] = "1"
+        # Fake systemd never starts workers. Fail if a test actually invokes one.
+        e["CZ_TUNNEL_BIN_HEV"] = "/bin/false"
         if extra:
             e.update(extra)
         return e
@@ -1332,7 +1334,7 @@ class CzTunnelPhase1Tests(unittest.TestCase):
             bar_mod._TUNNEL_WATCH = None
             watch.close()
 
-    def test_zero_boot_enabled_units_and_base_footprint_under_5mib(self) -> None:
+    def test_tunnel_units_disabled_at_boot(self) -> None:
         units = sorted((REPO_ROOT / "overlays" / "systemd").glob("cz-tunnel*.service"))
         self.assertGreaterEqual(len(units), 10)
         for unit in units:
@@ -1344,6 +1346,22 @@ class CzTunnelPhase1Tests(unittest.TestCase):
         self.assertIn("redsocks.service", build_sh)
         self.assertNotRegex(build_sh, r"ln\s+-s[^\n]*wants/cz-tunnel")
 
+    def test_tunnel_ota_dependencies(self) -> None:
+        # Verify OTA bundle & post-OTA completer include all new base packages and keep redsocks disabled
+        ota_sh = (REPO_ROOT / "scripts" / "build-ota-bundle.sh").read_text(encoding="utf-8")
+        deps_sh = (REPO_ROOT / "scripts" / "cz-desktop-deps").read_text(encoding="utf-8")
+        for req_pkg in ("nftables", "wireguard-tools", "proxychains4", "libproxychains4", "redsocks"):
+            self.assertIn(req_pkg, ota_sh)
+            self.assertIn(req_pkg, deps_sh)
+        self.assertIn("systemctl disable redsocks.service", ota_sh)
+        self.assertIn("systemctl disable redsocks.service", deps_sh)
+
+    @unittest.skipUnless(
+        os.environ.get("CZ_TEST_TUNNEL_FOOTPRINT") == "1",
+        "Set CZ_TEST_TUNNEL_FOOTPRINT=1 with ARM64 builds of 6829c3d and HEAD, minbase, APT indices and cached debs",
+    )
+    def test_base_footprint_under_5mib(self) -> None:
+        build_sh = (REPO_ROOT / "build.sh").read_text(encoding="utf-8")
         # ── Equivalent Baseline (6829c3d) vs. Candidate arm64 Rootfs Delta (R2-P2-9) ──
         import gzip
         import hashlib
@@ -1707,15 +1725,6 @@ class CzTunnelPhase1Tests(unittest.TestCase):
             f"4KiB-aligned ext4 arm64 rootfs delta {delta_ext4_4k:,} B ({delta_ext4_4k / 1048576:.3f} MiB, "
             f"APT Installed-Size {apt_installed_kib} KiB) exceeds 5 MiB",
         )
-
-        # Verify OTA bundle & post-OTA completer include all new base packages and keep redsocks disabled
-        ota_sh = (REPO_ROOT / "scripts" / "build-ota-bundle.sh").read_text(encoding="utf-8")
-        deps_sh = (REPO_ROOT / "scripts" / "cz-desktop-deps").read_text(encoding="utf-8")
-        for req_pkg in ("nftables", "wireguard-tools", "proxychains4", "libproxychains4", "redsocks"):
-            self.assertIn(req_pkg, ota_sh)
-            self.assertIn(req_pkg, deps_sh)
-        self.assertIn("systemctl disable redsocks.service", ota_sh)
-        self.assertIn("systemctl disable redsocks.service", deps_sh)
 
     # ── Code Review Regression Coverage (P0 #1-#4, P1 #5-#10, P2 #11-#16) ────
 
