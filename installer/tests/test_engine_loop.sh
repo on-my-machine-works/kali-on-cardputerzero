@@ -145,7 +145,41 @@ ORIG_P1_PUUID="$(blkid -s PARTUUID -o value "${LOOP_STOCK}p1")"
 ORIG_P2_PUUID="$(blkid -s PARTUUID -o value "${LOOP_STOCK}p2")"
 
 STATUS_OUT="$WORK/dualboot.status"
+# Simulate fatal checks before and after tail evacuation. Both rollbacks must
+# boot Stock and leave a recoverable archive for the next staging attempt.
+cat > "$WORK/fail-check" <<'SH'
+#!/bin/sh
+if [ "$1" = --run-e2fsck ] && [ "$3" = "$FAIL_PCT" ]; then exit 4; fi
+exec "$REAL_UI" "$@"
+SH
+chmod +x "$WORK/fail-check"
 cache_rel=/var/tmp/kali-cyberdeck-installer/kali-cardputerzero-arm64.img.xz
+for pct in 6 19; do
+    rc=0
+    REAL_UI="$INITRD_UI" FAIL_PCT="$pct" "$ENGINE" dualboot --disk "$LOOP_STOCK" \
+        --xz-rel "$cache_rel" --sha256 "$KALI_SHA" --stock-mb 650 --status "$STATUS_OUT" \
+        --stream-bin "$WORK/fail-check" 2>"$WORK/rollback.log" || rc=$?
+    [[ $rc == 4 ]]
+    grep -qx 'PCT=0' "$STATUS_OUT"
+    grep -q 'fsck_rc=4' "$WORK/rollback.log"
+    mount -o ro "${LOOP_STOCK}p1" "$WORK/mnt_p1"
+    cmp "$WORK/mnt_p1/config.txt" "$WORK/mnt_p1/config.stock.txt"
+    umount "$WORK/mnt_p1"
+    mount "${LOOP_STOCK}p2" "$WORK/mnt_p2"
+    cache="$WORK/mnt_p2$cache_rel"
+    if [[ $pct == 19 ]]; then
+        [[ ! -e "$cache" ]]
+        (
+            # shellcheck disable=SC1090
+            source <(sed '/^SUB=/,$d' "$HELPER")
+            WORK_CACHE_DIR="${cache%/*}"
+            touch "$WORK_CACHE_DIR/release.meta"
+            recover_tail_cache "$LOOP_STOCK" 1400 "$cache" "$(stat -c %s "$KALI_XZ")" "$KALI_SHA"
+        )
+    fi
+    cmp "$cache" "$KALI_XZ"
+    umount "$WORK/mnt_p2"
+done
 "$ENGINE" dualboot \
     --disk "$LOOP_STOCK" \
     --xz-rel "/var/tmp/kali-cyberdeck-installer/kali-cardputerzero-arm64.img.xz" \

@@ -540,6 +540,28 @@ PY
     fi
 }
 
+# A rollback after tail evacuation leaves the verified archive outside ext4.
+# Use the same 4 MiB alignment and 8 MiB margin as run_dualboot. Check the
+# release digest before copying anything from the raw device into the cache.
+recover_tail_cache() {
+    local disk="$1" disk_mb="$2" target="$3" bytes="$4" expected="$5"
+    [[ -f "$WORK_CACHE_DIR/release.meta" && ! -e "$target" && ! -e "$target.part" ]] || return 0
+    [[ "$bytes" =~ ^[1-9][0-9]*$ && "$expected" =~ ^[0-9a-f]{64}$ ]] || return 0
+    local offset_mb=$(( (disk_mb - (bytes + 1048575) / 1048576 - 8) / 4 * 4 ))
+    (( offset_mb > 0 )) || return 0
+    local read_tail=(dd "if=$disk" bs=1M "skip=$offset_mb" iflag=count_bytes "count=$bytes" status=none)
+    local digest tmp
+    emit_prog 10 "Checking SD tail cache" "Verifying archive from previous install..."
+    digest="$("${read_tail[@]}" | sha256sum)" || return 0
+    [[ "${digest%% *}" == "$expected" ]] || return 0
+    tmp="$(mktemp "$target.XXXXXX")" || return 0
+    if "${read_tail[@]}" > "$tmp" && mv -f "$tmp" "$target"; then
+        emit_log "Recovered verified archive from SD tail"
+    else
+        rm -f "$tmp"
+    fi
+}
+
 record_install_epoch() {
     # FAT file times are local time. Carry UTC seconds explicitly across reboot.
     local install_epoch
@@ -633,10 +655,11 @@ cmd_download_and_stage() {
 
         if (( rel_ok == 0 )); then
             # Automatic fallback if a verified cached download + release.meta already exist on disk!
-            if [[ -f "$target_xz" && -f "$WORK_CACHE_DIR/release.meta" ]]; then
+            if [[ -f "$WORK_CACHE_DIR/release.meta" ]]; then
                 local REL_TAG="" REL_XZ_BYTES=0 REL_XZ_SHA256=""
                 # shellcheck disable=SC1090
                 source "$WORK_CACHE_DIR/release.meta" || true
+                recover_tail_cache "$disk" "$pre_disk_mb" "$target_xz" "$REL_XZ_BYTES" "$REL_XZ_SHA256"
                 local cur_sz
                 cur_sz="$(stat -c '%s' "$target_xz" 2>/dev/null || echo 0)"
                 if [[ -n "$REL_XZ_SHA256" ]] && (( cur_sz > 104857600 && (REL_XZ_BYTES == 0 || cur_sz == REL_XZ_BYTES) )); then
@@ -661,6 +684,7 @@ cmd_download_and_stage() {
             rel_tag="$REL_TAG"
             emit_log "Release ${REL_TAG} ($((REL_XZ_BYTES / 1048576)) MiB, Ed25519 OK, sha=${expected_sha:0:12})"
 
+            recover_tail_cache "$disk" "$pre_disk_mb" "$target_xz" "$REL_XZ_BYTES" "$REL_XZ_SHA256"
             cat > "$WORK_CACHE_DIR/release.meta" <<EOF
 REL_TAG=${REL_TAG}
 REL_XZ_BYTES=${REL_XZ_BYTES}
