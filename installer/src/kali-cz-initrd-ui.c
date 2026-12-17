@@ -8,7 +8,7 @@
  *   kali-cz-initrd-ui --stream-read  <src-path>  <offset-bytes> <count-bytes>
  *   kali-cz-initrd-ui --stream-copy  <src-path>  <dest-path> <dest-offset-bytes> <status-file> <phase-label>
  *   kali-cz-initrd-ui --run-e2fsck   <status-file> <pct-start> <pct-end> <phase-label> <subdetail> <dev-path>
- *   kali-cz-initrd-ui --run-resize2fs <status-file> <pct-start> <pct-end> <phase-label> <subdetail> <dev-path> [<new-size>]
+ *   kali-cz-initrd-ui --run-resize2fs <status-file> <pct-start> <pct-end> <phase-label> <subdetail> <dev-path> [<new-size> [--force]]
  *   kali-cz-initrd-ui --reboot
  *   kali-cz-initrd-ui --check-hotkey <timeout-ms>
  *   kali-cz-initrd-ui --dump-ppm <ppm-out> [<status-file> [<log-file>]]
@@ -886,38 +886,6 @@ static int cmd_stream_copy(const char *src_path, const char *dest_path,
     return 0;
 }
 
-static int append_err_buf(char *ebuf, size_t *elen, size_t ecap, int fd)
-{
-    char tmp[512];
-    ssize_t n = read(fd, tmp, sizeof(tmp));
-    if (n < 0)
-        return (errno == EINTR) ? 1 : 0;
-    if (n == 0)
-        return 0;
-    if (*elen + 1 < ecap) {
-        size_t copy_n = (size_t)n;
-        if (*elen + copy_n >= ecap)
-            copy_n = ecap - 1 - *elen;
-        memcpy(ebuf + *elen, tmp, copy_n);
-        *elen += copy_n;
-        ebuf[*elen] = '\0';
-    }
-    return 1;
-}
-
-static void flush_err_buf(const char *ebuf, size_t elen)
-{
-    size_t off = 0;
-    while (off < elen) {
-        ssize_t w = write(STDERR_FILENO, ebuf + off, elen - off);
-        if (w < 0) {
-            if (errno == EINTR) continue;
-            break;
-        }
-        off += (size_t)w;
-    }
-}
-
 static void format_rem_eta(char *out, size_t out_sz, int rem_s)
 {
     out[0] = '\0';
@@ -927,18 +895,21 @@ static void format_rem_eta(char *out, size_t out_sz, int rem_s)
         snprintf(out, out_sz, ", ETA %ds", rem_s);
 }
 
+/* Both filesystem tools inherit stderr so diagnostics reach the engine log. */
 /* Spawn e2fsck -fy -C <pipe_fd> <dev> and stream live pass/inode progress to LCD */
 static int cmd_run_e2fsck(const char *status_path, int pct_start, int pct_end,
                           const char *phase_label, const char *subdetail,
                           const char *dev_path)
 {
-    int prog_pipe[2] = { -1, -1 };
-    int out_pipe[2] = { -1, -1 };
-    int err_pipe[2] = { -1, -1 };
-    if (pipe(prog_pipe) != 0 || pipe(out_pipe) != 0 || pipe(err_pipe) != 0) {
-        if (prog_pipe[0] >= 0) { close(prog_pipe[0]); close(prog_pipe[1]); }
-        if (out_pipe[0] >= 0) { close(out_pipe[0]); close(out_pipe[1]); }
-        perror("pipe e2fsck");
+    int prog_pipe[2], out_pipe[2];
+    if (pipe(prog_pipe) != 0) {
+        perror("pipe e2fsck progress");
+        return 8;
+    }
+    if (pipe(out_pipe) != 0) {
+        perror("pipe e2fsck output");
+        close(prog_pipe[0]);
+        close(prog_pipe[1]);
         return 8;
     }
 
@@ -955,24 +926,19 @@ static int cmd_run_e2fsck(const char *status_path, int pct_start, int pct_end,
         perror("fork e2fsck");
         close(prog_pipe[0]); close(prog_pipe[1]);
         close(out_pipe[0]); close(out_pipe[1]);
-        close(err_pipe[0]); close(err_pipe[1]);
         return 8;
     }
     if (pid == 0) {
         close(prog_pipe[0]);
         close(out_pipe[0]);
-        close(err_pipe[0]);
         int devnull = open("/dev/null", O_RDONLY);
         if (devnull >= 0) {
             dup2(devnull, STDIN_FILENO);
             close(devnull);
         }
         dup2(out_pipe[1], STDOUT_FILENO);
-        dup2(err_pipe[1], STDERR_FILENO);
         if (out_pipe[1] != STDOUT_FILENO)
             close(out_pipe[1]);
-        if (err_pipe[1] != STDERR_FILENO)
-            close(err_pipe[1]);
 
         /* Ensure prog_pipe[1] stays open across exec for -C <fd> */
         int fl = fcntl(prog_pipe[1], F_GETFD, 0);
@@ -987,7 +953,6 @@ static int cmd_run_e2fsck(const char *status_path, int pct_start, int pct_end,
 
     close(prog_pipe[1]);
     close(out_pipe[1]);
-    close(err_pipe[1]);
 
     static const int pass_weights[6] = { 0, 70, 90, 92, 95, 100 };
     static const char *pass_names[6] = {
@@ -1004,17 +969,14 @@ static int cmd_run_e2fsck(const char *status_path, int pct_start, int pct_end,
     char out_lbuf[192];
     size_t out_llen = 0;
     int repair_logged = 0;
-    char err_acc[2048];
-    size_t err_len = 0;
-    err_acc[0] = '\0';
     int best_pct = pct_start;
     double t0 = kci_mono_sec();
     double last_emit = 0.0;
-    int prog_open = 1, out_open = 1, err_open = 1;
+    int prog_open = 1, out_open = 1;
 
-    while (prog_open || out_open || err_open) {
-        struct pollfd pfds[3];
-        int np = 0, prog_idx = -1, out_idx = -1, err_idx = -1;
+    while (prog_open || out_open) {
+        struct pollfd pfds[2];
+        int np = 0, prog_idx = -1, out_idx = -1;
         if (prog_open) {
             prog_idx = np;
             pfds[np].fd = prog_pipe[0];
@@ -1029,21 +991,10 @@ static int cmd_run_e2fsck(const char *status_path, int pct_start, int pct_end,
             pfds[np].revents = 0;
             np++;
         }
-        if (err_open) {
-            err_idx = np;
-            pfds[np].fd = err_pipe[0];
-            pfds[np].events = POLLIN;
-            pfds[np].revents = 0;
-            np++;
-        }
         int r = poll(pfds, (nfds_t)np, 250);
         if (r < 0) {
             if (errno == EINTR) continue;
             break;
-        }
-        if (err_idx >= 0 && (pfds[err_idx].revents & (POLLIN | POLLHUP))) {
-            if (!append_err_buf(err_acc, &err_len, sizeof(err_acc), err_pipe[0]))
-                err_open = 0;
         }
         if (out_idx >= 0 && (pfds[out_idx].revents & (POLLIN | POLLHUP))) {
             char obuf[256];
@@ -1127,7 +1078,6 @@ static int cmd_run_e2fsck(const char *status_path, int pct_start, int pct_end,
 
     close(prog_pipe[0]);
     close(out_pipe[0]);
-    close(err_pipe[0]);
 
     int wst = 0;
     while (waitpid(pid, &wst, 0) < 0) {
@@ -1138,20 +1088,17 @@ static int cmd_run_e2fsck(const char *status_path, int pct_start, int pct_end,
         rc = WEXITSTATUS(wst);
     else if (WIFSIGNALED(wst))
         rc = 128 + WTERMSIG(wst);
-    if (rc > 2 && err_len > 0)
-        flush_err_buf(err_acc, err_len);
     return rc;
 }
 
-/* Spawn resize2fs -p <dev> [new_size] and parse unbuffered byte-level 'X' bar ticks */
+/* Spawn resize2fs [-f] -p <dev> [new_size] and parse 'X' progress ticks.
+ * Only checked Stock shrinks request -f. */
 static int cmd_run_resize2fs(const char *status_path, int pct_start, int pct_end,
                              const char *phase_label, const char *subdetail,
-                             const char *dev_path, const char *new_size_opt)
+                             const char *dev_path, const char *new_size_opt, int force_shrink)
 {
     int out_pipe[2] = { -1, -1 };
-    int err_pipe[2] = { -1, -1 };
-    if (pipe(out_pipe) != 0 || pipe(err_pipe) != 0) {
-        if (out_pipe[0] >= 0) { close(out_pipe[0]); close(out_pipe[1]); }
+    if (pipe(out_pipe) != 0) {
         perror("pipe resize2fs");
         return 1;
     }
@@ -1170,23 +1117,21 @@ static int cmd_run_resize2fs(const char *status_path, int pct_start, int pct_end
     if (pid < 0) {
         perror("fork resize2fs");
         close(out_pipe[0]); close(out_pipe[1]);
-        close(err_pipe[0]); close(err_pipe[1]);
         return 1;
     }
     if (pid == 0) {
         close(out_pipe[0]);
-        close(err_pipe[0]);
         int devnull = open("/dev/null", O_RDONLY);
         if (devnull >= 0) {
             dup2(devnull, STDIN_FILENO);
             close(devnull);
         }
         dup2(out_pipe[1], STDOUT_FILENO);
-        dup2(err_pipe[1], STDERR_FILENO);
         if (out_pipe[1] != STDOUT_FILENO) close(out_pipe[1]);
-        if (err_pipe[1] != STDERR_FILENO) close(err_pipe[1]);
 
-        if (is_shrink)
+        if (is_shrink && force_shrink)
+            execlp("resize2fs", "resize2fs", "-f", "-p", dev_path, new_size_opt, (char *)NULL);
+        else if (is_shrink)
             execlp("resize2fs", "resize2fs", "-p", dev_path, new_size_opt, (char *)NULL);
         else
             execlp("resize2fs", "resize2fs", "-p", dev_path, (char *)NULL);
@@ -1195,13 +1140,9 @@ static int cmd_run_resize2fs(const char *status_path, int pct_start, int pct_end
     }
 
     close(out_pipe[1]);
-    close(err_pipe[1]);
 
     char line_buf[256];
     size_t line_len = 0;
-    char err_acc[2048];
-    size_t err_len = 0;
-    err_acc[0] = '\0';
     char pass_label[48] = "Resizing ext4";
     int cur_pass = 0;
     unsigned long long pass_max = 0;
@@ -1214,159 +1155,126 @@ static int cmd_run_resize2fs(const char *status_path, int pct_start, int pct_end
     int best_pct = pct_start;
     double pass_t0 = kci_mono_sec();
     double last_emit = 0.0;
-    int out_open = 1, err_open = 1;
+    for (;;) {
+        char obuf[256];
+        ssize_t on = read(out_pipe[0], obuf, sizeof(obuf));
+        if (on < 0 && errno == EINTR) continue;
+        if (on <= 0) break;
+        for (ssize_t i = 0; i < on; i++) {
+            char ch = obuf[i];
+            if (ch == '\r' || ch == '\b')
+                continue;
+            if (ch == '\n') {
+                line_buf[line_len] = '\0';
+                int pnum = 0;
+                unsigned long long pmax = 0;
+                if (sscanf(line_buf, "Begin pass %d (max = %llu)", &pnum, &pmax) == 2) {
+                    cur_pass = pnum;
+                    pass_max = pmax;
+                    if (pnum == 2) saw_pass2 = 1;
+                }
+                if (!in_bar && line_len > 0 && info_logged < 16) {
+                    fprintf(stderr, "[INFO] %s\n", line_buf);
+                    info_logged++;
+                }
+                line_len = 0;
+                dash_run = 0;
+                in_bar = 0;
+                x_count = 0;
+                continue;
+            }
 
-    while (out_open || err_open) {
-        struct pollfd pfds[2];
-        int np = 0, out_idx = -1, err_idx = -1;
-        if (out_open) {
-            out_idx = np;
-            pfds[np].fd = out_pipe[0];
-            pfds[np].events = POLLIN;
-            pfds[np].revents = 0;
-            np++;
-        }
-        if (err_open) {
-            err_idx = np;
-            pfds[np].fd = err_pipe[0];
-            pfds[np].events = POLLIN;
-            pfds[np].revents = 0;
-            np++;
-        }
-        int r = poll(pfds, (nfds_t)np, 250);
-        if (r < 0) {
-            if (errno == EINTR) continue;
-            break;
-        }
-        if (err_idx >= 0 && (pfds[err_idx].revents & (POLLIN | POLLHUP))) {
-            if (!append_err_buf(err_acc, &err_len, sizeof(err_acc), err_pipe[0]))
-                err_open = 0;
-        }
-        if (out_idx >= 0 && (pfds[out_idx].revents & (POLLIN | POLLHUP))) {
-            char obuf[256];
-            ssize_t on = read(out_pipe[0], obuf, sizeof(obuf));
-            if (on <= 0) {
-                if (on == 0 || errno != EINTR)
-                    out_open = 0;
-            } else {
-                for (ssize_t i = 0; i < on; i++) {
-                    char ch = obuf[i];
-                    if (ch == '\r' || ch == '\b')
-                        continue;
-                    if (ch == '\n') {
-                        line_buf[line_len] = '\0';
-                        int pnum = 0;
-                        unsigned long long pmax = 0;
-                        if (sscanf(line_buf, "Begin pass %d (max = %llu)", &pnum, &pmax) == 2) {
-                            cur_pass = pnum;
-                            pass_max = pmax;
-                            if (pnum == 2) saw_pass2 = 1;
+            if (!in_bar) {
+                if (line_len + 1 < sizeof(line_buf))
+                    line_buf[line_len++] = ch;
+                if (ch == '-') {
+                    dash_run++;
+                    if (dash_run == 40) {
+                        size_t lbl_end = (line_len >= 40) ? (line_len - 40) : 0;
+                        while (lbl_end > 0 && line_buf[lbl_end - 1] == ' ')
+                            lbl_end--;
+                        size_t lbl_start = 0;
+                        while (lbl_start < lbl_end && line_buf[lbl_start] == ' ')
+                            lbl_start++;
+                        size_t copy_n = lbl_end - lbl_start;
+                        if (copy_n >= sizeof(pass_label))
+                            copy_n = sizeof(pass_label) - 1;
+                        if (copy_n > 0) {
+                            memcpy(pass_label, line_buf + lbl_start, copy_n);
+                            pass_label[copy_n] = '\0';
                         }
-                        if (!in_bar && line_len > 0 && info_logged < 16) {
-                            fprintf(stderr, "[INFO] %s\n", line_buf);
-                            info_logged++;
-                        }
-                        line_len = 0;
-                        dash_run = 0;
-                        in_bar = 0;
+                        in_bar = 1;
                         x_count = 0;
-                        continue;
+                        pass_logged_q = 0;
+                        pass_t0 = kci_mono_sec();
+                        char detail[128];
+                        snprintf(detail, sizeof(detail), "%s: 0%%", pass_label);
+                        fprintf(stderr, "[INFO] %s: 0%%\n", pass_label);
+                        write_status_atomic_warn(status_path, mode_lbl, phase_label,
+                                                 best_pct, detail, subdetail, warn_msg);
+                        last_emit = pass_t0;
                     }
+                } else {
+                    dash_run = 0;
+                }
+            } else if (ch == 'X') {
+                if (x_count < 40) x_count++;
+                double pfrac = (double)x_count / 40.0;
+                double overall = pfrac;
+                if (is_shrink) {
+                    if (cur_pass == 2)
+                        overall = 0.04 + 0.58 * pfrac;
+                    else if (cur_pass == 3)
+                        overall = (saw_pass2 ? 0.62 : 0.04) + (saw_pass2 ? 0.26 : 0.82) * pfrac;
+                    else if (cur_pass == 4)
+                        overall = 0.88 + 0.08 * pfrac;
+                    else if (cur_pass >= 5)
+                        overall = 0.96 + 0.04 * pfrac;
+                }
+                int mapped = pct_start + (int)((double)(pct_end - pct_start) * overall + 0.5);
+                if (mapped > pct_end) mapped = pct_end;
+                if (mapped > best_pct) best_pct = mapped;
 
-                    if (!in_bar) {
-                        if (line_len + 1 < sizeof(line_buf))
-                            line_buf[line_len++] = ch;
-                        if (ch == '-') {
-                            dash_run++;
-                            if (dash_run == 40) {
-                                size_t lbl_end = (line_len >= 40) ? (line_len - 40) : 0;
-                                while (lbl_end > 0 && line_buf[lbl_end - 1] == ' ')
-                                    lbl_end--;
-                                size_t lbl_start = 0;
-                                while (lbl_start < lbl_end && line_buf[lbl_start] == ' ')
-                                    lbl_start++;
-                                size_t copy_n = lbl_end - lbl_start;
-                                if (copy_n >= sizeof(pass_label))
-                                    copy_n = sizeof(pass_label) - 1;
-                                if (copy_n > 0) {
-                                    memcpy(pass_label, line_buf + lbl_start, copy_n);
-                                    pass_label[copy_n] = '\0';
-                                }
-                                in_bar = 1;
-                                x_count = 0;
-                                pass_logged_q = 0;
-                                pass_t0 = kci_mono_sec();
-                                char detail[128];
-                                snprintf(detail, sizeof(detail), "%s: 0%%", pass_label);
-                                fprintf(stderr, "[INFO] %s: 0%%\n", pass_label);
-                                write_status_atomic_warn(status_path, mode_lbl, phase_label,
-                                                         best_pct, detail, subdetail, warn_msg);
-                                last_emit = pass_t0;
-                            }
-                        } else {
-                            dash_run = 0;
-                        }
-                    } else if (ch == 'X') {
-                        if (x_count < 40) x_count++;
-                        double pfrac = (double)x_count / 40.0;
-                        double overall = pfrac;
-                        if (is_shrink) {
-                            if (cur_pass == 2)
-                                overall = 0.04 + 0.58 * pfrac;
-                            else if (cur_pass == 3)
-                                overall = (saw_pass2 ? 0.62 : 0.04) + (saw_pass2 ? 0.26 : 0.82) * pfrac;
-                            else if (cur_pass == 4)
-                                overall = 0.88 + 0.08 * pfrac;
-                            else if (cur_pass >= 5)
-                                overall = 0.96 + 0.04 * pfrac;
-                        }
-                        int mapped = pct_start + (int)((double)(pct_end - pct_start) * overall + 0.5);
-                        if (mapped > pct_end) mapped = pct_end;
-                        if (mapped > best_pct) best_pct = mapped;
-
-                        double now = kci_mono_sec();
-                        int q = x_count / 10;
-                        if (x_count == 40 && pass_logged_q < 4) {
-                            pass_logged_q = 4;
-                            fprintf(stderr, "[INFO] %s: 100%% (%.1fs)\n", pass_label, now - pass_t0);
-                        } else if (q > pass_logged_q && q < 4 && (now - pass_t0) >= 1.8) {
-                            pass_logged_q = q;
-                            char q_eta[24] = "";
-                            int q_rem = (int)((now - pass_t0) * (double)(40 - x_count) / (double)x_count + 0.5);
-                            format_rem_eta(q_eta, sizeof(q_eta), q_rem);
-                            fprintf(stderr, "[INFO] %s: %d%%%s\n", pass_label, q * 25, q_eta);
-                        }
-                        if (now - last_emit >= 0.12 || x_count == 40) {
-                            last_emit = now;
-                            int sub_pct = (x_count * 100) / 40;
-                            char eta[24] = "";
-                            double dt = now - pass_t0;
-                            if (dt >= 1.2 && x_count >= 1 && x_count < 40) {
-                                int rem_s = (int)(dt * (double)(40 - x_count) / (double)x_count + 0.5);
-                                format_rem_eta(eta, sizeof(eta), rem_s);
-                            }
-                            char detail[128];
-                            if (eta[0]) {
-                                snprintf(detail, sizeof(detail), "%s: %d%%%s",
-                                         pass_label, sub_pct, eta);
-                            } else if (cur_pass == 3 && pass_max > 0) {
-                                snprintf(detail, sizeof(detail), "%s: %d%% (%llu grps)",
-                                         pass_label, sub_pct, pass_max);
-                            } else {
-                                snprintf(detail, sizeof(detail), "%s: %d%%",
-                                         pass_label, sub_pct);
-                            }
-                            write_status_atomic_warn(status_path, mode_lbl, phase_label,
-                                                     best_pct, detail, subdetail, warn_msg);
-                        }
+                double now = kci_mono_sec();
+                int q = x_count / 10;
+                if (x_count == 40 && pass_logged_q < 4) {
+                    pass_logged_q = 4;
+                    fprintf(stderr, "[INFO] %s: 100%% (%.1fs)\n", pass_label, now - pass_t0);
+                } else if (q > pass_logged_q && q < 4 && (now - pass_t0) >= 1.8) {
+                    pass_logged_q = q;
+                    char q_eta[24] = "";
+                    int q_rem = (int)((now - pass_t0) * (double)(40 - x_count) / (double)x_count + 0.5);
+                    format_rem_eta(q_eta, sizeof(q_eta), q_rem);
+                    fprintf(stderr, "[INFO] %s: %d%%%s\n", pass_label, q * 25, q_eta);
+                }
+                if (now - last_emit >= 0.12 || x_count == 40) {
+                    last_emit = now;
+                    int sub_pct = (x_count * 100) / 40;
+                    char eta[24] = "";
+                    double dt = now - pass_t0;
+                    if (dt >= 1.2 && x_count >= 1 && x_count < 40) {
+                        int rem_s = (int)(dt * (double)(40 - x_count) / (double)x_count + 0.5);
+                        format_rem_eta(eta, sizeof(eta), rem_s);
                     }
+                    char detail[128];
+                    if (eta[0]) {
+                        snprintf(detail, sizeof(detail), "%s: %d%%%s",
+                                 pass_label, sub_pct, eta);
+                    } else if (cur_pass == 3 && pass_max > 0) {
+                        snprintf(detail, sizeof(detail), "%s: %d%% (%llu grps)",
+                                 pass_label, sub_pct, pass_max);
+                    } else {
+                        snprintf(detail, sizeof(detail), "%s: %d%%",
+                                 pass_label, sub_pct);
+                    }
+                    write_status_atomic_warn(status_path, mode_lbl, phase_label,
+                                             best_pct, detail, subdetail, warn_msg);
                 }
             }
         }
     }
 
     close(out_pipe[0]);
-    close(err_pipe[0]);
 
     int wst = 0;
     while (waitpid(pid, &wst, 0) < 0) {
@@ -1381,8 +1289,6 @@ static int cmd_run_resize2fs(const char *status_path, int pct_start, int pct_end
     if (rc == 0) {
         write_status_atomic_warn(status_path, mode_lbl, phase_label, pct_end,
                                  "Filesystem resize complete", subdetail, NULL);
-    } else if (err_len > 0) {
-        flush_err_buf(err_acc, err_len);
     }
     return rc;
 }
@@ -1710,7 +1616,8 @@ int main(int argc, char **argv)
     if (argc >= 8 && strcmp(argv[1], "--run-resize2fs") == 0) {
         const char *new_sz = (argc >= 9 && argv[8][0]) ? argv[8] : NULL;
         return cmd_run_resize2fs(argv[2], atoi(argv[3]), atoi(argv[4]),
-                                 argv[5], argv[6], argv[7], new_sz);
+                                 argv[5], argv[6], argv[7], new_sz,
+                                 argc == 10 && strcmp(argv[9], "--force") == 0);
     }
 
     fprintf(stderr,
@@ -1720,7 +1627,7 @@ int main(int argc, char **argv)
             "  %s --stream-read  <src>  <offset-bytes> <count-bytes>\n"
             "  %s --stream-copy  <src>  <dest> <dest-offset-bytes> <status-file> <phase>\n"
             "  %s --run-e2fsck   <status-file> <pct0> <pct1> <phase> <subdetail> <dev>\n"
-            "  %s --run-resize2fs <status-file> <pct0> <pct1> <phase> <subdetail> <dev> [size]\n"
+            "  %s --run-resize2fs <status-file> <pct0> <pct1> <phase> <subdetail> <dev> [size [--force]]\n"
             "  %s --reboot\n"
             "  %s --check-hotkey <timeout-ms>\n"
             "  %s --dump-ppm <ppm-out> [status-file [log-file]]\n",

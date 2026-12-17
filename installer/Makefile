@@ -41,6 +41,7 @@ check: deb
 	python3 tests/test_store_compliance.py
 
 test: check
+	./tests/test_offline_shrink.sh
 	./tests/test_engine_loop.sh
 
 clean:

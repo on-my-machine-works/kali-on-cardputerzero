@@ -540,6 +540,17 @@ PY
     fi
 }
 
+record_install_epoch() {
+    # FAT file times are local time. Carry UTC seconds explicitly across reboot.
+    local install_epoch
+    install_epoch="$(date +%s)"
+    printf 'INSTALL_EPOCH=%s\n' "$install_epoch" >> "$1"
+    # A fake-hwclock restore can leave Stock near the Unix epoch.
+    if [[ -e /dev/rtc0 ]] && (( install_epoch > 1700000000 )); then
+        hwclock -w >/dev/null 2>&1 || true
+    fi
+}
+
 cmd_download_and_stage() {
     require_root
     local mode="" stock_mb=0 source_kind="online" local_xz="" no_reboot=0
@@ -937,6 +948,7 @@ INSTALL_SHA256="${expected_sha}"
 INSTALL_STOCK_MB="${stock_mb}"
 INSTALL_TAG="${rel_tag}"
 EOF
+    record_install_epoch "$BOOT_DIR/kali-install.plan"
 
     {
         grep -v -E '^[[:space:]]*(auto_initramfs=|initramfs )' "$BOOT_DIR/config.stock.txt" || true

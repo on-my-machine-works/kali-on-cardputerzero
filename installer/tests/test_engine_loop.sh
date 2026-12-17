@@ -46,6 +46,7 @@ unit: sectors
 EOF
 
 LOOP_KALI_SRC="$(losetup -Pf --show "$KALI_RAW")"
+udevadm settle
 mkfs.vfat -F 32 -n KALIBOOT "${LOOP_KALI_SRC}p1" >/dev/null
 mkfs.ext4 -F -L KALIROOT "${LOOP_KALI_SRC}p2" >/dev/null 2>&1
 
@@ -105,6 +106,7 @@ unit: sectors
 2 : start= 133120, type=83
 EOF
     LOOP_STOCK="$(losetup -Pf --show "$img")"
+    udevadm settle
     mkfs.vfat -F 32 -n BOOTFS "${LOOP_STOCK}p1" >/dev/null
     mkfs.ext4 -F -L ROOTFS "${LOOP_STOCK}p2" >/dev/null 2>&1
 
@@ -143,6 +145,7 @@ ORIG_P1_PUUID="$(blkid -s PARTUUID -o value "${LOOP_STOCK}p1")"
 ORIG_P2_PUUID="$(blkid -s PARTUUID -o value "${LOOP_STOCK}p2")"
 
 STATUS_OUT="$WORK/dualboot.status"
+cache_rel=/var/tmp/kali-cyberdeck-installer/kali-cardputerzero-arm64.img.xz
 "$ENGINE" dualboot \
     --disk "$LOOP_STOCK" \
     --xz-rel "/var/tmp/kali-cyberdeck-installer/kali-cardputerzero-arm64.img.xz" \
@@ -232,13 +235,24 @@ echo "    -> [OK] Dual-Boot install, OS switch, and online removal verified!"
 # ==============================================================================
 echo "[*] 4. Testing Full In-Place Replace (SD tail-staging -> 0..end stream)..."
 build_mock_stock_sd "$WORK/sd-replace.img" 900
+replace_args=(replace --disk "$LOOP_STOCK" --xz-rel "$cache_rel" --sha256 "$KALI_SHA"
+              --status "$WORK/replace.status" --stream-bin "$INITRD_UI")
 
-"$ENGINE" replace \
-    --disk "$LOOP_STOCK" \
-    --xz-rel "/var/tmp/kali-cyberdeck-installer/kali-cardputerzero-arm64.img.xz" \
-    --sha256 "$KALI_SHA" \
-    --status "$WORK/replace.status" \
-    --stream-bin "$INITRD_UI"
+# With insufficient ext4 headroom, Full Replace must stop before clearing the tail.
+mount "${LOOP_STOCK}p2" "$WORK/mnt_p2"
+fallocate -l 400M "$WORK/mnt_p2/filler"
+umount "$WORK/mnt_p2"
+if "$ENGINE" "${replace_args[@]}" 2>"$WORK/unsafe.log"; then
+    echo "FAIL: unsafe Full Replace target accepted" >&2
+    exit 1
+fi
+grep -q 'Unsafe resize' "$WORK/unsafe.log"
+! grep -q 'resize_rc=' "$WORK/unsafe.log" || exit 1
+mount "${LOOP_STOCK}p2" "$WORK/mnt_p2"
+cmp "$KALI_XZ" "$WORK/mnt_p2$cache_rel"
+rm "$WORK/mnt_p2/filler"
+umount "$WORK/mnt_p2"
+"$ENGINE" "${replace_args[@]}"
 
 REP_P2_PUUID="$(blkid -s PARTUUID -o value "${LOOP_STOCK}p2")"
 [[ "$REP_P2_PUUID" == "deadbeef-02" ]] || { echo "FAIL: Full Replace p2 PARTUUID ($REP_P2_PUUID != deadbeef-02)"; exit 1; }
@@ -277,6 +291,7 @@ unit: sectors
 EOF
 
 LOOP_STOCK="$(losetup -Pf --show "$SD_200G")"
+udevadm settle
 mkfs.vfat -F 32 -n BOOTFS "${LOOP_STOCK}p1" >/dev/null
 mkfs.ext4 -F -L ROOTFS "${LOOP_STOCK}p2" >/dev/null 2>&1
 
@@ -301,6 +316,7 @@ LOOP_STOCK=""
 truncate -s 194560M "$SD_200G"
 echo ", +" | sfdisk --no-reread -N 2 "$SD_200G" >/dev/null
 LOOP_STOCK="$(losetup -Pf --show "$SD_200G")"
+udevadm settle
 mount "${LOOP_STOCK}p2" "$WORK/mnt_p2"
 resize2fs "${LOOP_STOCK}p2" >/dev/null
 

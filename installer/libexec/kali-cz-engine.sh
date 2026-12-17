@@ -297,22 +297,98 @@ file_link_count() {
     ls -ldn "$1" 2>/dev/null | awk '{print $2 + 0}'
 }
 
+seed_install_clock() {
+    clock_cmd="${KCI_DATE:-date}"
+    plan_epoch="${INSTALL_EPOCH:-0}"
+    case "$plan_epoch" in
+        0*|*[!0-9]*|???????????*) plan_epoch=0 ;;
+    esac
+    # Cover the gap between plan creation and Stock's last unmount. Never
+    # move a working RTC backwards, or derive UTC from local-time FAT metadata.
+    if [ "$plan_epoch" -gt 1700000000 ]; then
+        target_epoch=$((plan_epoch + 300))
+        now_epoch="$("$clock_cmd" +%s || echo 0)"
+        if [ "$now_epoch" -lt "$target_epoch" ]; then
+            if ! "$clock_cmd" -s "@$target_epoch" >/dev/null; then
+                echo "[WARN] Could not advance clock to epoch $target_epoch" >&2
+            fi
+        fi
+    fi
+    log_info "INSTALL_EPOCH=$plan_epoch UTC=$("$clock_cmd" -u || echo unknown)"
+}
+
+require_unmounted() {
+    # Match major:minor so aliases for the partition cannot bypass this check.
+    [ -b "$1" ] || return 0
+    dev_id="$(cat "/sys/class/block/${1##*/}/dev")" || return 1
+    if ! awk -v id="$dev_id" '$3 == id { mounted=1 } END { exit mounted+0 }' /proc/self/mountinfo; then
+        echo "Cannot verify $1 is unmounted" >&2
+        return 1
+    fi
+}
+
 run_e2fsck_checked() {
     e2_bin="$1"
     e2_dev="$2"
-    e2_p0="$3"
-    e2_p1="$4"
-    e2_phase="$5"
-    e2_sub="$6"
-    set +e
-    "$e2_bin" --run-e2fsck "$STATUS_FILE" "$e2_p0" "$e2_p1" "$e2_phase" "$e2_sub" "$e2_dev"
-    e2_rc=$?
-    set -e
-    if [ "$e2_rc" -gt 2 ]; then
-        echo "e2fsck failed on $e2_dev (rc=$e2_rc)" >&2
+    shift 2
+    require_unmounted "$e2_dev" || return 1
+    seed_install_clock
+    for attempt in 1 2; do
+        fsck_rc=0
+        "$e2_bin" --run-e2fsck "$STATUS_FILE" "$@" "$e2_dev" || fsck_rc=$?
+        log_info "$e2_dev attempt=$attempt fsck_rc=$fsck_rc"
+        [ "$fsck_rc" -ne 0 ] || return 0
+        # Only corrected/reboot bits permit a retry. Require a clean final pass.
+        [ "$fsck_rc" -lt 4 ] || break
+    done
+    echo "e2fsck did not confirm a clean filesystem on $e2_dev (rc=$fsck_rc)" >&2
+    return "$fsck_rc"
+}
+
+# Do not hide a failed resize2fs -P behind awk or assume a zero minimum
+# when using -f. Keep the block counts as decimal strings until shell math.
+minimum_stock_sectors() {
+    fs_header="$(LC_ALL=C dumpe2fs -h "$1")" || return 1
+    block_size="$(printf '%s\n' "$fs_header" | awk '/^Block size:/ {print $NF}')"
+    estimate="$(LC_ALL=C resize2fs -P "$1")" || return 1
+    min_blocks="$(printf '%s\n' "$estimate" | awk '/minimum size/ {print $NF}')"
+    if ! [ "$block_size" -gt 0 ] || ! [ "$min_blocks" -gt 0 ]; then
+        echo "Cannot determine minimum ext4 size on $1" >&2
         return 1
     fi
-    return 0
+    min_bytes=$((min_blocks * block_size + 536870912)) # 512 MiB headroom
+    echo $(( ((min_bytes + 1048575) / 1048576) * 2048 ))
+}
+
+# Only called after run_e2fsck_checked, with no intervening mount. The
+# timestamp check can still fail with an old clock or a future s_mtime.
+run_stock_shrink() {
+    shrink_dev="$1"
+    min_sectors="$2"
+    target_sectors="$3"
+    shift 3
+    require_unmounted "$shrink_dev" || return 1
+    # -f bypasses resize2fs size checks too. Compare in 512-byte sectors
+    # against the checked ext4 minimum (with headroom) and actual device.
+    if [ -b "$shrink_dev" ]; then
+        capacity="$(blockdev --getsz "$shrink_dev")" || return 1
+    else
+        image_bytes="$(file_size_bytes "$shrink_dev")" || return 1
+        capacity=$((image_bytes / 512))
+    fi
+    if ! [ "$min_sectors" -gt 0 ] || ! [ "$target_sectors" -ge "$min_sectors" ] ||
+       ! [ "$target_sectors" -le "$capacity" ]; then
+        echo "Unsafe resize on $shrink_dev (sectors: target=$target_sectors min=$min_sectors capacity=$capacity)" >&2
+        return 1
+    fi
+    shrink_target="$((target_sectors / 2))K"
+    resize_rc=0
+    "$STREAM_BIN" --run-resize2fs "$STATUS_FILE" "$@" "$shrink_dev" "$shrink_target" --force || resize_rc=$?
+    log_info "$shrink_dev target=$shrink_target resize_rc=$resize_rc"
+    if [ "$resize_rc" -ne 0 ]; then
+        echo "resize2fs failed on $shrink_dev (target=$shrink_target, rc=$resize_rc)" >&2
+        return "$resize_rc"
+    fi
 }
 
 find_stream_bin() {
@@ -325,7 +401,7 @@ find_stream_bin() {
         */*) self_dir="${0%/*}" ;;
         *)   self_dir="." ;;
     esac
-    self_dir="$(CDPATH= cd -- "$self_dir" && pwd)"
+    self_dir="$(CDPATH='' cd -- "$self_dir" && pwd)"
     for cand in \
         "$self_dir/kali-cz-initrd-ui" \
         "$self_dir/../src/kali-cz-initrd-ui" \
@@ -489,12 +565,8 @@ run_dualboot() {
         fi
         umount "$WORK/src_p2"
 
-        FS_BLK_SZ="$(dumpe2fs -h "$P2_DEV" 2>/dev/null | awk -F: '/^Block size:/{gsub(/[[:space:]]/,"",$2); print $2}')"
-        [ -n "$FS_BLK_SZ" ] || FS_BLK_SZ=4096
-        PRE_MIN_BLKS="$(resize2fs -P "$P2_DEV" 2>/dev/null | awk -F: '/minimum size/{gsub(/[^0-9]/,"",$2); print $2}')"
-        [ -n "$PRE_MIN_BLKS" ] || PRE_MIN_BLKS=0
-        PRE_MIN_BYTES=$(( PRE_MIN_BLKS * FS_BLK_SZ + 536870912 ))
-        PRE_MIN_SECTORS=$(( ((PRE_MIN_BYTES + 1048575) / 1048576) * 2048 ))
+        run_e2fsck_checked "$STREAM_BIN" "$P2_DEV" 6 10 "Checking Stock OS filesystem (p2)" "$P2_DEV"
+        PRE_MIN_SECTORS="$(minimum_stock_sectors "$P2_DEV")"
         if [ "$STOCK_MB" -gt 0 ]; then
             EST_P2_SECTORS=$(( STOCK_MB * 2048 ))
         else
@@ -511,14 +583,11 @@ run_dualboot() {
         SHRINK_DELTA_B=$(( (DISK_P2_SIZE - EST_P2_SECTORS) * 512 ))
 
         if [ "$TAIL_OFFSET_BYTES" -ge "$MIN_SAFE_TAIL_B" ] && [ "$SHRINK_DELTA_B" -gt $(( SRC_XZ_BYTES * 2 )) ]; then
-            run_e2fsck_checked "$STREAM_BIN" "$P2_DEV" 6 10 "Checking Stock OS filesystem (p2)" "$P2_DEV"
             P2_END_BYTES=$(( (DISK_P2_START + DISK_P2_SIZE) * 512 ))
             if [ "$P2_END_BYTES" -gt "$TAIL_OFFSET_BYTES" ]; then
                 MAX_P2_BYTES=$(( TAIL_OFFSET_BYTES - (DISK_P2_START * 512) - 4194304 ))
-                MAX_P2_K=$(( MAX_P2_BYTES / 1024 ))
-                "$STREAM_BIN" --run-resize2fs "$STATUS_FILE" 10 12 \
-                    "Clearing SD tail staging zone" "Reserving ${XZ_MIB_CEIL} MiB at SD tail" \
-                    "$P2_DEV" "${MAX_P2_K}K"
+                run_stock_shrink "$P2_DEV" "$PRE_MIN_SECTORS" "$((MAX_P2_BYTES / 512))" 10 12 \
+                    "Clearing SD tail staging zone" "Reserving ${XZ_MIB_CEIL} MiB at SD tail"
             fi
 
             mount -t ext4 -o ro "$P2_DEV" "$WORK/src_p2"
@@ -573,12 +642,7 @@ run_dualboot() {
     run_e2fsck_checked "$STREAM_BIN" "$P2_DEV" 19 21 "Checking Stock OS filesystem (p2)" "$P2_DEV"
 
     # Query minimum safe ext4 blocks on p2 (now 1.1+ GiB smaller when STAGED_IN_TAIL=1!)
-    FS_BLK_SZ="$(dumpe2fs -h "$P2_DEV" 2>/dev/null | awk -F: '/^Block size:/{gsub(/[[:space:]]/,"",$2); print $2}')"
-    [ -n "$FS_BLK_SZ" ] || FS_BLK_SZ=4096
-    MIN_FS_BLKS="$(resize2fs -P "$P2_DEV" 2>/dev/null | awk -F: '/minimum size/{gsub(/[^0-9]/,"",$2); print $2}')"
-    [ -n "$MIN_FS_BLKS" ] || MIN_FS_BLKS=0
-    MIN_P2_BYTES=$(( MIN_FS_BLKS * FS_BLK_SZ + 536870912 )) # +512 MiB safety headroom
-    MIN_P2_SECTORS=$(( ((MIN_P2_BYTES + 1048575) / 1048576) * 2048 ))
+    MIN_P2_SECTORS="$(minimum_stock_sectors "$P2_DEV")"
 
     if [ "$STOCK_MB" -gt 0 ]; then
         TARGET_P2_SECTORS=$(( STOCK_MB * 2048 ))
@@ -608,11 +672,9 @@ run_dualboot() {
         fi
     fi
 
-    TARGET_P2_K=$(( TARGET_P2_SECTORS / 2 ))
     log_info "Split plan: Stock p2=$((TARGET_P2_SECTORS / 2048)) MiB, Kali p3=$((P3_SECTORS / 2048)) MiB"
-    "$STREAM_BIN" --run-resize2fs "$STATUS_FILE" 21 30 \
-        "Shrinking Stock OS (p2)" "Target: $((TARGET_P2_SECTORS / 2048)) MiB ($P2_DEV)" \
-        "$P2_DEV" "${TARGET_P2_K}K"
+    run_stock_shrink "$P2_DEV" "$MIN_P2_SECTORS" "$TARGET_P2_SECTORS" 21 30 \
+        "Shrinking Stock OS (p2)" "Target: $((TARGET_P2_SECTORS / 2048)) MiB ($P2_DEV)"
 
     update_status "RUNNING" 31 "Creating Kali partition (p3)" "Preserving Stock PARTUUIDs..." "$P3_DEV"
     SAFE_TO_ROLLBACK=1
@@ -988,11 +1050,10 @@ run_replace() {
         P2_END_BYTES=$(( (P2_START_S + P2_SIZE_S) * 512 ))
         if [ "$P2_END_BYTES" -gt "$TAIL_OFFSET_BYTES" ]; then
             MAX_P2_BYTES=$(( TAIL_OFFSET_BYTES - (P2_START_S * 512) - 4194304 ))
-            MAX_P2_K=$(( MAX_P2_BYTES / 1024 ))
             run_e2fsck_checked "$STREAM_BIN" "$P2_DEV" 11 14 "Checking Stock OS filesystem (p2)" "$P2_DEV"
-            "$STREAM_BIN" --run-resize2fs "$STATUS_FILE" 14 17 \
-                "Clearing SD tail staging zone" "Shrinking p2 below ${TAIL_START_MIB} MiB" \
-                "$P2_DEV" "${MAX_P2_K}K"
+            MIN_P2_SECTORS="$(minimum_stock_sectors "$P2_DEV")"
+            run_stock_shrink "$P2_DEV" "$MIN_P2_SECTORS" "$((MAX_P2_BYTES / 512))" 14 17 \
+                "Clearing SD tail staging zone" "Shrinking p2 below ${TAIL_START_MIB} MiB"
         fi
         mount -t ext4 -o ro "$P2_DEV" "$WORK/src_p2"
         SRC_XZ="$WORK/src_p2/${XZ_REL#/}"

@@ -100,6 +100,8 @@ rm -rf /run/kali-plan-mnt 2>/dev/null || true
 
 # shellcheck disable=SC1091
 . /run/kali-install.plan
+export INSTALL_EPOCH
+export KCI_DATE=/usr/lib/kali-cyberdeck-installer/date
 
 STATUS_FILE="/run/kali-installer.status"
 cat > "$STATUS_FILE" <<EOF
@@ -142,6 +144,14 @@ else
     RC=1
 fi
 set -e
+
+# Save the RAM log after the engine releases p1, including on Stock rollback.
+# Never mount p2 for diagnostics or let a log failure prevent the reboot.
+if mkdir -p /run/kali-plan-mnt && mount -t vfat "${TARGET_DISK}p1" /run/kali-plan-mnt; then
+    cp -f "$ENGINE_LOG" /run/kali-plan-mnt/kali-engine.log || true
+    sync
+    umount /run/kali-plan-mnt || true
+fi
 
 if [ "$RC" -ne 0 ]; then
     ERR_L1="$(grep -v -E '^\[(INFO|.*%)\]' "$ENGINE_LOG" 2>/dev/null | tail -n 2 | head -n 1)"

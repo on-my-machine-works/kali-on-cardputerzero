@@ -61,6 +61,8 @@ if command -v partprobe >/dev/null 2>&1; then
 fi
 
 mkdir -p "${DESTDIR}/usr/lib/kali-cyberdeck-installer"
+# Use a private path so an existing BusyBox date link cannot shadow coreutils.
+copy_exec "$(command -v date)" /usr/lib/kali-cyberdeck-installer/date || exit 1
 copy_exec /usr/lib/kali-cyberdeck-installer/kali-cz-initrd-ui /usr/lib/kali-cyberdeck-installer/kali-cz-initrd-ui
 cp -f /usr/lib/kali-cyberdeck-installer/kali-cz-engine.sh "${DESTDIR}/usr/lib/kali-cyberdeck-installer/kali-cz-engine.sh"
 chmod 0755 "${DESTDIR}/usr/lib/kali-cyberdeck-installer/kali-cz-engine.sh"
