@@ -1852,7 +1852,9 @@ static void request_privileged_start(struct app_state *st)
     }
 }
 
-/* Generate all 5 authentic 320x170 PPM frames for Store screenshots & CI tests */
+/* Use fixed inputs so Store screenshots can be reproduced offline. */
+static const char sample_image_tag[] = "v0.11.0";
+
 static int dump_all_screenshots(const char *out_dir)
 {
     struct app_state st;
@@ -1869,8 +1871,8 @@ static int dump_all_screenshots(const char *out_dir)
     st.probe.sudo_nopasswd = 1;
     st.rel.checked = 1;
     st.rel.ok = 1;
-    snprintf(st.rel.tag, sizeof(st.rel.tag), "v0.5.5");
-    st.rel.xz_mb = 1038;
+    snprintf(st.rel.tag, sizeof(st.rel.tag), "%s", sample_image_tag);
+    st.rel.xz_mb = 784;
     st.rel.sig_valid = 1;
     st.stock_split_mb = 10240; /* 10.0 GiB Stock, ~19.2 GiB Kali */
 
@@ -1890,8 +1892,8 @@ static int dump_all_screenshots(const char *out_dir)
     st.screen = SCR_PROGRESS;
     st.pending_action = ACT_DUALBOOT;
     st.job_pct = 54;
-    snprintf(st.job_phase, sizeof(st.job_phase), "Downloading Kali v0.5.5");
-    snprintf(st.job_detail, sizeof(st.job_detail), "698 / 1038 MiB (11.4 MiB/s, ETA 30s)");
+    snprintf(st.job_phase, sizeof(st.job_phase), "Downloading Kali %s", st.rel.tag);
+    snprintf(st.job_detail, sizeof(st.job_detail), "532 / %ld MiB (11.4 MiB/s, ETA 22s)", st.rel.xz_mb);
     render_app(&st);
     snprintf(path, sizeof(path), "%s/03-downloading.ppm", out_dir);
     if (kci_dump_ppm(path) != 0) return 1;
@@ -1904,7 +1906,9 @@ static int dump_all_screenshots(const char *out_dir)
     if (kci_dump_ppm(path) != 0) return 1;
 
     st.screen = SCR_HOME;
+    memset(&st.rel, 0, sizeof(st.rel));
     st.probe.dualboot_installed = 1;
+    snprintf(st.probe.dualboot_tag, sizeof(st.probe.dualboot_tag), "%s", sample_image_tag);
     st.probe.dualboot_kali_mb = 19680;
     st.probe.root_free_mb = 5420;
     st.home_sel = 0;
@@ -1935,7 +1939,7 @@ static int dump_all_states(const char *out_dir)
     st.file_ready = 1;
     snprintf(st.probe.cached_xz, sizeof(st.probe.cached_xz),
              "/var/tmp/kali-cyberdeck-installer/kali-cardputerzero-arm64.img.xz");
-    snprintf(st.probe.cached_tag, sizeof(st.probe.cached_tag), "v0.5.5");
+    snprintf(st.probe.cached_tag, sizeof(st.probe.cached_tag), "%s", sample_image_tag);
     st.stock_split_mb = 7168;
 
     char path[512];
