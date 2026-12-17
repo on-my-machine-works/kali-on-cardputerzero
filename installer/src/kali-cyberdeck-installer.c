@@ -10,11 +10,6 @@
  */
 
 #include "kci_ui.h"
-#include <arpa/inet.h>
-#include <ifaddrs.h>
-#include <net/if.h>
-#include <netdb.h>
-#include <sys/socket.h>
 #include <sys/wait.h>
 
 #define HELPER_DEFAULT "/usr/lib/kali-cyberdeck-installer/kali-cz-helper"
@@ -36,12 +31,8 @@ enum action_kind {
     ACT_REMOVE_DUALBOOT
 };
 
-enum net_state {
-    NET_OFFLINE = 0,
-    NET_CHECKING,
-    NET_LAN_ONLY,
-    NET_ONLINE
-};
+enum image_source { SOURCE_GITHUB, SOURCE_LOCAL, SOURCE_CACHED };
+enum source_status { SOURCE_CHECKING, SOURCE_READY, SOURCE_DELAYED, SOURCE_UNAVAILABLE };
 
 struct sys_probe {
     char disk[64];
@@ -61,12 +52,12 @@ struct sys_probe {
     long dualboot_kali_mb;
     char dualboot_tag[32];
     char active_boot[16];
-    char net_ip[48];
-    char net_iface[24];
     int net_has_route;
     int sudo_nopasswd;
     char local_xz[256];
     char cached_tag[32];
+    char cached_xz[256];
+    long long cached_bytes;
 };
 
 enum risk_tier {
@@ -103,7 +94,7 @@ struct app_state {
     enum screen_id log_return_screen;
     enum action_kind pending_action;
     int home_sel;
-    int source_local;       /* 0 = Online GitHub Release, 1 = Local .img.xz */
+    enum image_source source;
     long stock_split_mb;    /* Target Stock OS (p2) size in Dual-Boot mode */
     int dualboot_armed;     /* Two-step safety lock for Caution / Heavy Dual-Boot shrink */
     int replace_armed;      /* Two-step safety lock for Full Replace */
@@ -112,14 +103,12 @@ struct app_state {
     struct sys_probe probe;
     struct rel_info rel;
 
-    /* Live network & internet reachability state */
-    enum net_state net_state;
-    pid_t net_probe_pid;
-    int net_probe_fd;
-    double last_route_poll;
-    double last_reach_probe;
-
-    /* Async non-blocking [4] CHECK release query */
+    enum source_status github_status;
+    char github_error[64];
+    double next_github_probe, next_file_poll;
+    int file_ready;
+    /* The lightweight probe and [4] CHECK share one asynchronous worker. */
+    int background_check;
     pid_t check_pid;
     int check_fd;
     char check_line_buf[384];
@@ -405,14 +394,10 @@ static void parse_mbg_buckets(const char *csv, long out[64])
     }
 }
 
-static void run_probe(struct app_state *st)
+static void read_probe(struct app_state *st, int files_only)
 {
-    memset(&st->probe, 0, sizeof(st->probe));
-    snprintf(st->probe.disk, sizeof(st->probe.disk), "/dev/mmcblk0");
-    snprintf(st->probe.active_boot, sizeof(st->probe.active_boot), "stock");
-
     char cmd[512];
-    snprintf(cmd, sizeof(cmd), "'%s' probe 2>/dev/null", helper_path());
+    snprintf(cmd, sizeof(cmd), "'%s' probe%s 2>/dev/null", helper_path(), files_only ? " --files" : "");
     FILE *fp = popen(cmd, "r");
     if (!fp) return;
 
@@ -442,14 +427,23 @@ static void run_probe(struct app_state *st)
         else if (strcmp(k, "DUALBOOT_KALI_MB") == 0) st->probe.dualboot_kali_mb = atol(v);
         else if (strcmp(k, "DUALBOOT_TAG") == 0) snprintf(st->probe.dualboot_tag, sizeof(st->probe.dualboot_tag), "%.30s", v);
         else if (strcmp(k, "ACTIVE_BOOT") == 0) snprintf(st->probe.active_boot, sizeof(st->probe.active_boot), "%s", v);
-        else if (strcmp(k, "NET_IP") == 0) snprintf(st->probe.net_ip, sizeof(st->probe.net_ip), "%s", v);
-        else if (strcmp(k, "NET_IFACE") == 0) snprintf(st->probe.net_iface, sizeof(st->probe.net_iface), "%s", v);
         else if (strcmp(k, "NET_HAS_ROUTE") == 0) st->probe.net_has_route = atoi(v);
         else if (strcmp(k, "SUDO_NOPASSWD") == 0) st->probe.sudo_nopasswd = atoi(v);
         else if (strcmp(k, "LOCAL_XZ") == 0) snprintf(st->probe.local_xz, sizeof(st->probe.local_xz), "%s", v);
+        else if (strcmp(k, "CACHED_XZ") == 0) snprintf(st->probe.cached_xz, sizeof(st->probe.cached_xz), "%s", v);
+        else if (strcmp(k, "CACHED_BYTES") == 0) st->probe.cached_bytes = atoll(v);
         else if (strcmp(k, "CACHED_TAG") == 0) snprintf(st->probe.cached_tag, sizeof(st->probe.cached_tag), "%s", v);
     }
     pclose(fp);
+}
+
+static void run_probe(struct app_state *st)
+{
+    memset(&st->probe, 0, sizeof(st->probe));
+    snprintf(st->probe.disk, sizeof(st->probe.disk), "/dev/mmcblk0");
+    snprintf(st->probe.active_boot, sizeof(st->probe.active_boot), "stock");
+
+    read_probe(st, 0);
     clamp_split_mb(st);
 
     if (st->probe.disk_mb > 0 && st->job_pid <= 0) {
@@ -464,224 +458,20 @@ static void run_probe(struct app_state *st)
                  st->probe.mbg_valid ? "ok" : "n/a", st->probe.cache_xz_mb);
         append_job_log_kind(st, pl2, 0, ALOG_INFO);
     }
-
-    if (!st->probe.net_ip[0])
-        st->net_state = NET_OFFLINE;
-    else if (!st->probe.net_has_route)
-        st->net_state = NET_LAN_ONLY;
-    else
-        st->net_state = NET_CHECKING;
-
-    if (st->probe.local_xz[0] && !st->probe.net_has_route) {
-        st->source_local = 1;
-    }
-    if (!st->status_toast[0] && st->probe.local_xz[0]) {
-        if (st->probe.cached_tag[0]) {
-            snprintf(st->status_toast, sizeof(st->status_toast),
-                     "Cached %.12s ready ([5] Source or [7] Next)", st->probe.cached_tag);
-        } else {
-            snprintf(st->status_toast, sizeof(st->status_toast),
-                     "Local .img.xz ready ([5] Source to select)");
-        }
-    }
 }
 
-static void stop_net_probe(struct app_state *st)
+static int image_readable(const struct app_state *st, enum image_source source)
 {
-    if (st->net_probe_pid > 0) {
-        kill(st->net_probe_pid, SIGKILL);
-        waitpid(st->net_probe_pid, NULL, 0);
-        st->net_probe_pid = -1;
-    }
-    if (st->net_probe_fd >= 0) {
-        close(st->net_probe_fd);
-        st->net_probe_fd = -1;
-    }
+    const char *path = source == SOURCE_LOCAL ? st->probe.local_xz : st->probe.cached_xz;
+    struct stat sb;
+    return path[0] && stat(path, &sb) == 0 && S_ISREG(sb.st_mode) && sb.st_size > 0 &&
+           access(path, R_OK) == 0 &&
+           (source != SOURCE_CACHED || sb.st_size == st->probe.cached_bytes);
 }
 
-static int tcp_reach_443(const char *host, int timeout_ms)
+static const char *source_label(enum image_source source)
 {
-    struct addrinfo hints, *res = NULL, *rp;
-    memset(&hints, 0, sizeof(hints));
-    hints.ai_family = AF_UNSPEC;
-    hints.ai_socktype = SOCK_STREAM;
-    if (getaddrinfo(host, "443", &hints, &res) != 0 || !res)
-        return 0;
-
-    int ok = 0;
-    for (rp = res; rp != NULL && !ok; rp = rp->ai_next) {
-        int s = socket(rp->ai_family, rp->ai_socktype | SOCK_NONBLOCK | SOCK_CLOEXEC, rp->ai_protocol);
-        if (s < 0) continue;
-        int cr = connect(s, rp->ai_addr, rp->ai_addrlen);
-        if (cr == 0) {
-            ok = 1;
-        } else if (errno == EINPROGRESS) {
-            struct pollfd pfd = { .fd = s, .events = POLLOUT, .revents = 0 };
-            if (poll(&pfd, 1, timeout_ms) > 0 && (pfd.revents & POLLOUT)) {
-                int serr = 0;
-                socklen_t slen = sizeof(serr);
-                if (getsockopt(s, SOL_SOCKET, SO_ERROR, &serr, &slen) == 0 && serr == 0)
-                    ok = 1;
-            }
-        }
-        close(s);
-    }
-    freeaddrinfo(res);
-    return ok;
-}
-
-static void start_net_probe(struct app_state *st)
-{
-    if (st->net_probe_pid > 0 || !st->probe.net_has_route || !st->probe.net_ip[0])
-        return;
-    int pfd[2];
-    if (pipe(pfd) != 0)
-        return;
-
-    pid_t pid = fork();
-    if (pid < 0) {
-        close(pfd[0]);
-        close(pfd[1]);
-        return;
-    }
-    if (pid == 0) {
-        close(pfd[0]);
-        alarm(4);
-        int online = tcp_reach_443("api.github.com", 2000) ||
-                     tcp_reach_443("github.com", 1500);
-        const char *msg = online ? "ONLINE\n" : "LAN\n";
-        ssize_t wr = write(pfd[1], msg, strlen(msg));
-        (void)wr;
-        close(pfd[1]);
-        _exit(0);
-    }
-    close(pfd[1]);
-    int fl = fcntl(pfd[0], F_GETFL, 0);
-    if (fl >= 0) fcntl(pfd[0], F_SETFL, fl | O_NONBLOCK);
-    st->net_probe_pid = pid;
-    st->net_probe_fd = pfd[0];
-    st->last_reach_probe = kci_mono_sec();
-}
-
-static void poll_net_probe(struct app_state *st)
-{
-    if (st->net_probe_fd >= 0) {
-        char buf[32];
-        ssize_t n = read(st->net_probe_fd, buf, sizeof(buf) - 1);
-        if (n > 0) {
-            buf[n] = '\0';
-            if (strncmp(buf, "ONLINE", 6) == 0) {
-                st->net_state = NET_ONLINE;
-            } else if (st->probe.net_ip[0]) {
-                st->net_state = NET_LAN_ONLY;
-            } else {
-                st->net_state = NET_OFFLINE;
-            }
-        }
-    }
-    if (st->net_probe_pid > 0) {
-        int wst = 0;
-        if (waitpid(st->net_probe_pid, &wst, WNOHANG) == st->net_probe_pid) {
-            st->net_probe_pid = -1;
-            if (st->net_probe_fd >= 0) {
-                close(st->net_probe_fd);
-                st->net_probe_fd = -1;
-            }
-            if (st->net_state == NET_CHECKING)
-                st->net_state = st->probe.net_ip[0] ? NET_LAN_ONLY : NET_OFFLINE;
-        }
-    }
-}
-
-/* Zero-fork kernel routing table + interface lookup (<0.05 ms) */
-static void refresh_local_network(struct app_state *st, int allow_spawn)
-{
-    char new_ip[48] = "";
-    char new_if[24] = "";
-    int has_route = 0;
-
-    int usock = socket(AF_INET, SOCK_DGRAM | SOCK_CLOEXEC, 0);
-    if (usock >= 0) {
-        struct sockaddr_in dst;
-        memset(&dst, 0, sizeof(dst));
-        dst.sin_family = AF_INET;
-        dst.sin_port = htons(443);
-        (void)inet_pton(AF_INET, "1.1.1.1", &dst.sin_addr);
-        if (connect(usock, (struct sockaddr *)&dst, sizeof(dst)) == 0) {
-            struct sockaddr_in local;
-            socklen_t llen = sizeof(local);
-            if (getsockname(usock, (struct sockaddr *)&local, &llen) == 0 &&
-                local.sin_addr.s_addr != htonl(INADDR_LOOPBACK) &&
-                local.sin_addr.s_addr != 0) {
-                if (inet_ntop(AF_INET, &local.sin_addr, new_ip, sizeof(new_ip)))
-                    has_route = 1;
-            }
-        }
-        close(usock);
-    }
-
-    struct ifaddrs *ifa = NULL;
-    if (getifaddrs(&ifa) == 0 && ifa) {
-        char fallback_ip[48] = "";
-        char fallback_if[24] = "";
-        int fallback_prio = -1;
-        for (struct ifaddrs *p = ifa; p != NULL; p = p->ifa_next) {
-            if (!p->ifa_addr || p->ifa_addr->sa_family != AF_INET)
-                continue;
-            if (!(p->ifa_flags & IFF_UP) || (p->ifa_flags & IFF_LOOPBACK))
-                continue;
-            char cand[48] = "";
-            const struct sockaddr_in *sin = (const struct sockaddr_in *)p->ifa_addr;
-            if (!inet_ntop(AF_INET, &sin->sin_addr, cand, sizeof(cand)))
-                continue;
-            if (strncmp(cand, "169.254.", 8) == 0)
-                continue;
-            if (has_route && strcmp(cand, new_ip) == 0) {
-                snprintf(new_if, sizeof(new_if), "%.22s", p->ifa_name);
-                break;
-            }
-            int prio = (strncmp(p->ifa_name, "wl", 2) == 0 || strncmp(p->ifa_name, "eth", 3) == 0 ||
-                        strncmp(p->ifa_name, "en", 2) == 0 || strncmp(p->ifa_name, "lan", 3) == 0) ? 2 : 1;
-            if (prio > fallback_prio) {
-                fallback_prio = prio;
-                snprintf(fallback_ip, sizeof(fallback_ip), "%s", cand);
-                snprintf(fallback_if, sizeof(fallback_if), "%.22s", p->ifa_name);
-            }
-        }
-        freeifaddrs(ifa);
-        if (!has_route && fallback_ip[0]) {
-            snprintf(new_ip, sizeof(new_ip), "%s", fallback_ip);
-            snprintf(new_if, sizeof(new_if), "%s", fallback_if);
-        }
-    }
-
-    int changed = (strcmp(new_ip, st->probe.net_ip) != 0) ||
-                  (has_route != st->probe.net_has_route);
-    snprintf(st->probe.net_ip, sizeof(st->probe.net_ip), "%s", new_ip);
-    snprintf(st->probe.net_iface, sizeof(st->probe.net_iface), "%s", new_if);
-    st->probe.net_has_route = has_route;
-    st->last_route_poll = kci_mono_sec();
-
-    if (!new_ip[0]) {
-        stop_net_probe(st);
-        st->net_state = NET_OFFLINE;
-        return;
-    }
-    if (!has_route) {
-        stop_net_probe(st);
-        st->net_state = NET_LAN_ONLY;
-        return;
-    }
-
-    if (changed) {
-        stop_net_probe(st);
-        st->net_state = NET_CHECKING;
-        if (allow_spawn)
-            start_net_probe(st);
-    } else if (allow_spawn && st->net_probe_pid <= 0 &&
-               (kci_mono_sec() - st->last_reach_probe) >= 20.0) {
-        start_net_probe(st);
-    }
+    return source == SOURCE_LOCAL ? "Local" : source == SOURCE_CACHED ? "Cached" : "GitHub";
 }
 
 static void cancel_check_release(struct app_state *st, int notify)
@@ -691,19 +481,25 @@ static void cancel_check_release(struct app_state *st, int notify)
         kill(st->check_pid, SIGTERM);
         waitpid(st->check_pid, NULL, 0);
         st->check_pid = -1;
+        st->next_github_probe = 0;
     }
     if (st->check_fd >= 0) {
         close(st->check_fd);
         st->check_fd = -1;
     }
     st->check_line_len = 0;
-    if (notify)
+    if (notify) {
+        st->next_github_probe = kci_mono_sec() + 60;
         snprintf(st->status_toast, sizeof(st->status_toast), "Release check cancelled");
+    }
 }
 
-static void start_async_check_release(struct app_state *st)
+static void start_async_check_release(struct app_state *st, int background)
 {
     cancel_check_release(st, 0);
+    st->background_check = background;
+    if (st->source == SOURCE_GITHUB)
+        st->next_github_probe = kci_mono_sec() + 60;
     memset(&st->check_tmp, 0, sizeof(st->check_tmp));
     st->check_tmp.checked = 1;
 
@@ -732,12 +528,13 @@ static void start_async_check_release(struct app_state *st)
         close(pfd[0]);
         close(pfd[1]);
         setenv("KCI_CHECK_VERBOSE", "1", 1);
-        execl(hlp, hlp, "check-release", (char *)NULL);
+        execl(hlp, hlp, background ? "probe-source" : "check-release", (char *)NULL);
         _exit(127);
     }
     close(pfd[1]);
     int fl = fcntl(pfd[0], F_GETFL, 0);
     if (fl >= 0) fcntl(pfd[0], F_SETFL, fl | O_NONBLOCK);
+    setpgid(pid, pid);
     st->check_pid = pid;
     st->check_fd = pfd[0];
     st->check_line_len = 0;
@@ -788,6 +585,8 @@ static void poll_check_release(struct app_state *st)
                 }
             }
         }
+        /* Drain through EOF before reaping a child that may still write. */
+        if (n < 0 && (errno == EAGAIN || errno == EINTR)) return;
     }
 
     if (st->check_pid > 0) {
@@ -806,23 +605,71 @@ static void poll_check_release(struct app_state *st)
             st->check_pid = -1;
 
             int ok = (WIFEXITED(wst) && WEXITSTATUS(wst) == 0 && st->check_tmp.tag[0] != '\0');
+            int delayed = WIFEXITED(wst) && WEXITSTATUS(wst) == 75;
+            if (!ok && !st->check_tmp.err[0])
+                snprintf(st->check_tmp.err, sizeof(st->check_tmp.err), "GitHub unreachable. Check your connection.");
+            st->github_status = ok ? SOURCE_READY : delayed ? SOURCE_DELAYED : SOURCE_UNAVAILABLE;
+            snprintf(st->github_error, sizeof(st->github_error), "%.60s", st->check_tmp.err);
+            st->next_github_probe = kci_mono_sec() + (delayed ? 900 : ok ? 300 : 30);
+            if (st->background_check)
+                return;
             st->rel = st->check_tmp;
             if (ok) {
                 st->rel.ok = 1;
-                st->net_state = NET_ONLINE;
                 snprintf(st->status_toast, sizeof(st->status_toast), "Latest: %.16s (%ld MiB, %s)",
                          st->rel.tag, st->rel.xz_mb, st->rel.sig_valid ? "Ed25519 OK" : "Unsigned");
                 append_job_log_kind(st, st->status_toast, 0, ALOG_OK);
-            } else if (!st->rel.err[0]) {
-                snprintf(st->rel.err, sizeof(st->rel.err), "Offline or GitHub unreachable");
-                snprintf(st->status_toast, sizeof(st->status_toast), "%.60s", st->rel.err);
-                append_job_log_kind(st, st->rel.err, 0, ALOG_ERR);
             } else {
-                snprintf(st->status_toast, sizeof(st->status_toast), "%.60s", st->rel.err);
+                snprintf(st->status_toast, sizeof(st->status_toast), "%.60s",
+                         st->source == SOURCE_GITHUB ? "" : st->rel.err);
                 append_job_log_kind(st, st->rel.err, 0, ALOG_ERR);
             }
         }
     }
+}
+
+static void refresh_source(struct app_state *st, double now)
+{
+    if (st->job_pid > 0 || st->screen != SCR_HOME)
+        return;
+    if (st->source != SOURCE_GITHUB) {
+        if (now < st->next_file_poll) return;
+        st->file_ready = image_readable(st, st->source);
+        st->next_file_poll = now + 2;
+    } else if (st->check_pid <= 0 && now >= st->next_github_probe) {
+        start_async_check_release(st, 1);
+    }
+}
+
+static void update_source_status(struct app_state *st)
+{
+    st->next_file_poll = 0;
+    st->file_ready = st->source != SOURCE_GITHUB;
+    st->status_toast[0] = '\0';
+    if (st->source == SOURCE_LOCAL) {
+        const char *path = st->probe.local_xz;
+        const char *slash = strrchr(path, '/');
+        snprintf(st->status_toast, sizeof(st->status_toast),
+                 "Found locally  %.48s", slash ? slash + 1 : path);
+    }
+}
+
+static void cycle_source(struct app_state *st)
+{
+    if (st->source == SOURCE_GITHUB)
+        read_probe(st, 1);  /* Discover newly mounted USB archives. */
+    if (st->source == SOURCE_GITHUB && image_readable(st, SOURCE_LOCAL))
+        st->source = SOURCE_LOCAL;
+    else if (st->source != SOURCE_CACHED && image_readable(st, SOURCE_CACHED))
+        st->source = SOURCE_CACHED;
+    else if (st->source != SOURCE_GITHUB)
+        st->source = SOURCE_GITHUB;
+    else {
+        snprintf(st->status_toast, sizeof(st->status_toast), "No local or cached .img.xz found");
+        return;
+    }
+    cancel_check_release(st, 0);
+    update_source_status(st);
 }
 
 static void sanitize_log_ascii(const char *raw, char *clean, size_t cap)
@@ -1090,8 +937,8 @@ static int start_privileged_job(struct app_state *st, const char *pass_opt)
                 argv[ac++] = stock_mb_str;
             }
             argv[ac++] = "--source";
-            argv[ac++] = st->source_local ? "local" : "online";
-            if (st->source_local && st->probe.local_xz[0]) {
+            argv[ac++] = st->source == SOURCE_LOCAL ? "local" : st->source == SOURCE_CACHED ? "cached" : "online";
+            if (st->source == SOURCE_LOCAL) {
                 argv[ac++] = "--local-xz";
                 argv[ac++] = st->probe.local_xz;
             }
@@ -1297,70 +1144,46 @@ static void draw_telemetry_strip(const struct app_state *st)
     fill_rect(4, 18, LCD_W - 8, 14, COL_PANEL);
     draw_rect(4, 18, LCD_W - 8, 14, COL_BORDER);
 
-    char left[64];
-    snprintf(left, sizeof(left), "SD:%.1fG Free:%.1fG",
-             (double)st->probe.disk_mb / 1024.0,
-             (double)st->probe.root_free_mb / 1024.0);
-    int lw = kci_draw_ui_px(8, 19, left, 130, COL_CYAN);
-    int sep1_x = 8 + lw + 4;
-    kci_draw_font_n(&KCI_FONT_MONO, sep1_x, 19, "|", 1, COL_BORDER);
+    char storage[64];
+    snprintf(storage, sizeof(storage), "SD %.1fG   Free %.1fG",
+             (double)st->probe.disk_mb / 1024.0, (double)st->probe.root_free_mb / 1024.0);
+    kci_draw_ui_px(10, 19, storage, 220, COL_TEXT);
 
-    const char *src_lbl = st->source_local ? "Local" :
-                          ((st->probe.cached_tag[0] && st->probe.local_xz[0]) ? "Cached" : "GitHub");
-    int sw = kci_text_width(&KCI_FONT_MONO, src_lbl);
-    int sx = LCD_W - 8 - sw;
-    int sep2_x = sx - 9;
-    kci_draw_font_n(&KCI_FONT_MONO, sep2_x, 19, "|", 1, COL_BORDER);
-    kci_draw_font_n(&KCI_FONT_MONO, sx, 19, src_lbl, strlen(src_lbl),
-                    st->source_local ? COL_GREEN : COL_TEXT);
-
-    int mx = sep1_x + 9;
-    int mbudget = sep2_x - 4 - mx;
-    if (mbudget <= 12) return;
-
-    uint16_t dot_col = COL_RED;
-    uint16_t txt_col = COL_DIM;
-    char net_txt[64] = "Offline";
-
-    if (st->net_state == NET_ONLINE && st->probe.net_ip[0]) {
-        dot_col = COL_GREEN;
-        txt_col = COL_GREEN;
-        snprintf(net_txt, sizeof(net_txt), "%.15s Online", st->probe.net_ip);
-        if (8 + kci_text_width(&KCI_FONT_MONO, net_txt) > mbudget)
-            snprintf(net_txt, sizeof(net_txt), "%.15s OK", st->probe.net_ip);
-    } else if (st->net_state == NET_CHECKING && st->probe.net_ip[0]) {
-        dot_col = (st->anim_tick & 1) ? COL_CYAN : COL_TAB_ACT;
-        txt_col = COL_CYAN;
-        snprintf(net_txt, sizeof(net_txt), "%.15s Check..", st->probe.net_ip);
-        if (8 + kci_text_width(&KCI_FONT_MONO, net_txt) > mbudget)
-            snprintf(net_txt, sizeof(net_txt), "%.15s ..", st->probe.net_ip);
-    } else if (st->net_state == NET_LAN_ONLY && st->probe.net_ip[0]) {
-        dot_col = COL_YELLOW;
-        txt_col = COL_YELLOW;
-        snprintf(net_txt, sizeof(net_txt), "%.15s %s",
-                 st->probe.net_ip, st->probe.net_has_route ? "NoNet" : "LAN");
-    } else {
-        dot_col = COL_RED;
-        txt_col = COL_RED;
-        snprintf(net_txt, sizeof(net_txt), "Offline");
-    }
-
-    kci_draw_marker(mx, 22, dot_col);
-    kci_draw_ui_px(mx + 8, 19, net_txt, mbudget - 8, txt_col);
+    const char *label = source_label(st->source);
+    int x = LCD_W - 10 - kci_text_width(&KCI_FONT_MONO, label);
+    enum source_status status = st->source == SOURCE_GITHUB
+        ? (st->check_pid > 0 ? SOURCE_CHECKING : st->github_status)
+        : (st->file_ready ? SOURCE_READY : SOURCE_UNAVAILABLE);
+    uint16_t color = status == SOURCE_READY ? COL_GREEN :
+                     status == SOURCE_UNAVAILABLE ? COL_RED : COL_YELLOW;
+    kci_draw_marker(x - 10, 22, color);
+    kci_draw_ui_px(x, 19, label, LCD_W - x, COL_TEXT);
 }
 
 static void draw_home_toast(const struct app_state *st, const char *fallback)
 {
-    if (st->check_pid > 0) {
-        int sw = kci_draw_spinner(6, 137, st->anim_tick, COL_CYAN);
+    if (st->check_pid > 0 && !st->background_check) {
+        int sw = kci_draw_spinner(8, 137, st->anim_tick, COL_CYAN);
         const char *msg = st->check_status[0] ? st->check_status : "Querying GitHub Releases...";
-        kci_draw_ui_px(6 + sw, 137, msg, LCD_W - 12 - sw, COL_CYAN);
+        kci_draw_ui_px(8 + sw, 137, msg, LCD_W - 16 - sw, COL_CYAN);
+        return;
+    }
+    if (st->source != SOURCE_GITHUB && !st->file_ready) {
+        kci_draw_ui_px(10, 137, "Image unavailable. Reconnect or change source.", LCD_W - 20, COL_YELLOW);
+        return;
+    }
+    if (st->source == SOURCE_GITHUB && st->check_pid <= 0 && st->github_error[0]) {
+        kci_draw_ui_px(10, 137, st->github_error, LCD_W - 20, COL_YELLOW);
         return;
     }
     const char *txt = st->status_toast[0] ? st->status_toast : fallback;
     uint16_t col = COL_DIM;
     if (st->status_toast[0]) {
-        if (strncmp(txt, "Latest:", 7) == 0 || strncmp(txt, "Source:", 7) == 0)
+        if (strncmp(txt, "Found locally  ", 15) == 0)
+            col = COL_GREEN;
+        else if (strstr(txt, "Unsigned"))
+            col = COL_YELLOW;
+        else if (strncmp(txt, "Latest:", 7) == 0 || strncmp(txt, "Source:", 7) == 0)
             col = COL_GREEN;
         else if (strstr(txt, "Offline") || strstr(txt, "No ") || strstr(txt, "HTTP") ||
                  strstr(txt, "too ") || strstr(txt, "<16GB") || strstr(txt, "error") ||
@@ -1389,12 +1212,14 @@ static void draw_home_screen(const struct app_state *st)
             sub = "DUAL-BOOT";
         }
     } else {
-        sub = st->rel.ok ? st->rel.tag : (st->probe.cached_tag[0] ? st->probe.cached_tag : "INSTALLER");
+        sub = st->source == SOURCE_CACHED ? st->probe.cached_tag :
+              (st->source == SOURCE_GITHUB && st->rel.ok ? st->rel.tag : "INSTALLER");
     }
     kci_draw_topbar("CYBERDECK", sub);
     draw_telemetry_strip(st);
 
-    const char *k4_lbl = (st->check_pid > 0) ? "STOP" : "CHECK";
+    int manual_check = st->check_pid > 0 && !st->background_check;
+    const char *k4_lbl = manual_check ? "STOP" : "CHECK";
 
     if (st->probe.dualboot_installed) {
         /* 3 Management cards when Dual-Boot is already installed */
@@ -1411,12 +1236,13 @@ static void draw_home_screen(const struct app_state *st)
         char descs[3][64];
         snprintf(descs[0], sizeof(descs[0]), "Restart into Kali (%.1f GiB).",
                  (double)st->probe.dualboot_kali_mb / 1024.0);
-        if (!st->source_local && st->rel.ok && st->probe.dualboot_tag[0]) {
+        if (st->source == SOURCE_GITHUB && st->rel.ok && st->probe.dualboot_tag[0]) {
             snprintf(descs[1], sizeof(descs[1]), "Installed %.12s -> GitHub %.12s",
                      st->probe.dualboot_tag, st->rel.tag);
         } else {
-            snprintf(descs[1], sizeof(descs[1]), "Refresh p3 from %s signed release",
-                     st->source_local ? "local .img.xz" : "GitHub");
+            snprintf(descs[1], sizeof(descs[1]), "Reinstall Kali from %s.",
+                     st->source == SOURCE_LOCAL ? "a local .img.xz" :
+                     st->source == SOURCE_CACHED ? "the cached image" : "GitHub");
         }
         snprintf(descs[2], sizeof(descs[2]), "Give the space back to Stock without rebooting.");
 
@@ -1434,7 +1260,7 @@ static void draw_home_screen(const struct app_state *st)
         draw_home_toast(st, hints[st->home_sel]);
         kci_draw_softkeys(k4_lbl, "SOURCE", "HELP",
                           st->home_sel == 0 ? "BOOT" : "SELECT", "EXIT",
-                          (st->check_pid > 0) ? 0 : 3);
+                          manual_check ? 0 : 3);
     } else {
         /* 2 Primary Install Mode cards */
         int db_ok = dualboot_fits(st);
@@ -1494,7 +1320,7 @@ static void draw_home_screen(const struct app_state *st)
 
         draw_home_toast(st, sel0 ? "You can switch between Stock OS and Kali anytime."
                                  : "Consider saving your Stock OS files elsewhere.");
-        kci_draw_softkeys(k4_lbl, "SOURCE", "HELP", "NEXT", "EXIT", (st->check_pid > 0) ? 0 : 3);
+        kci_draw_softkeys(k4_lbl, "SOURCE", "HELP", "NEXT", "EXIT", manual_check ? 0 : 3);
     }
 }
 
@@ -1599,6 +1425,7 @@ static void draw_split_screen(const struct app_state *st)
 static void draw_confirm_screen(const struct app_state *st)
 {
     fill_rect(0, 0, LCD_W, LCD_H, COL_BG);
+    const char *download = st->source == SOURCE_GITHUB ? " (+ download)" : "";
     int is_rep = (st->pending_action == ACT_REPLACE);
     int is_rem = (st->pending_action == ACT_REMOVE_DUALBOOT);
     int is_boot = (st->pending_action == ACT_BOOT_KALI);
@@ -1676,8 +1503,8 @@ static void draw_confirm_screen(const struct app_state *st)
             snprintf(l1, sizeof(l1), "Split: Stock %.1fG + Kali %.1fG (move ~%.1fG)",
                      (double)st->stock_split_mb / 1024.0, (double)kali_mb / 1024.0,
                      (double)db_ev.reloc_mb / 1024.0);
-            snprintf(l2, sizeof(l2), "Est. flash time: ~%d-%d min (+ download)",
-                     db_ev.est_min_lo, db_ev.est_min_hi);
+            snprintf(l2, sizeof(l2), "Est. flash time: ~%d-%d min%s",
+                     db_ev.est_min_lo, db_ev.est_min_hi, download);
             kci_draw_ui_px(12, 44, l1, LCD_W - 24, COL_CYAN);
             kci_draw_ui_px(12, 57, l2, LCD_W - 24, not_rec ? COL_ORANGE : COL_YELLOW);
             kci_draw_ui_px(12, 70, "- Power loss mid-shrink CORRUPTS Stock OS (p2)!", LCD_W - 24, COL_RED);
@@ -1712,16 +1539,16 @@ static void draw_confirm_screen(const struct app_state *st)
                 kci_draw_softkeys("BACK", "SPLIT", "DISARM", "INSTALL", "CANCEL", 3);
             }
         } else {
-            const char *src_desc = st->source_local ? "Local .img.xz archive" :
-                                   ((st->probe.cached_tag[0] && st->probe.local_xz[0]) ?
-                                    "Cached release (.img.xz)" : "GitHub (Ed25519 + SHA-256)");
+            const char *src_desc = st->source == SOURCE_LOCAL ? "Local .img.xz archive" :
+                                   st->source == SOURCE_CACHED ? "Cached release (.img.xz)" :
+                                   "GitHub (Ed25519 + SHA-256)";
             kci_draw_bold_px(12, 24, "Ready to Stage Dual-Boot Installation:", LCD_W - 24, COL_WHITE);
             char b1[64], b2[64], b3[64];
             snprintf(b1, sizeof(b1), "1. Source: %s", src_desc);
             snprintf(b2, sizeof(b2), "2. Split: Stock %.1fG (p2) + Kali %.1fG (p3)",
                      (double)st->stock_split_mb / 1024.0, (double)kali_mb / 1024.0);
-            snprintf(b3, sizeof(b3), "3. Est. flash time: ~%d-%d min (+ download)",
-                     db_ev.est_min_lo, db_ev.est_min_hi);
+            snprintf(b3, sizeof(b3), "3. Est. flash time: ~%d-%d min%s",
+                     db_ev.est_min_lo, db_ev.est_min_hi, download);
             kci_draw_ui_px(12, 41, b1, LCD_W - 24, COL_CYAN);
             kci_draw_ui_px(12, 55, b2, LCD_W - 24, COL_GREEN);
             kci_draw_ui_px(12, 69, b3, LCD_W - 24, COL_TEXT);
@@ -1739,8 +1566,8 @@ static void draw_confirm_screen(const struct app_state *st)
         char dline[160], eline[72];
         snprintf(dline, sizeof(dline), "Target: %.18s (%.1f GiB) -> 100%% Kali",
                  st->probe.disk, (double)st->probe.disk_mb / 1024.0);
-        snprintf(eline, sizeof(eline), "- Est. flash time: ~%d-%d min (+ download)",
-                 rp_ev.est_min_lo, rp_ev.est_min_hi);
+        snprintf(eline, sizeof(eline), "- Est. flash time: ~%d-%d min%s",
+                 rp_ev.est_min_lo, rp_ev.est_min_hi, download);
         kci_draw_ui_px(12, 47, dline, LCD_W - 24, COL_YELLOW);
         kci_draw_ui_px(12, 61, eline, LCD_W - 24, COL_CYAN);
         kci_draw_ui_px(12, 75, "- Stages verified .img.xz to SD tail in RAMdisk", LCD_W - 24, COL_TEXT);
@@ -2059,9 +1886,7 @@ static int dump_all_screenshots(const char *out_dir)
     st.probe.root_total_mb = 29900;
     st.probe.root_used_mb = 4820;
     st.probe.root_free_mb = 24980;
-    snprintf(st.probe.net_ip, sizeof(st.probe.net_ip), "192.168.1.42");
-    st.probe.net_has_route = 1;
-    st.net_state = NET_ONLINE;
+    st.github_status = SOURCE_READY;
     st.probe.sudo_nopasswd = 1;
     st.rel.checked = 1;
     st.rel.ok = 1;
@@ -2131,10 +1956,10 @@ static int dump_all_states(const char *out_dir)
     st.probe.root_total_mb = 29900;
     st.probe.root_used_mb = 4820;
     st.probe.root_free_mb = 22886;
-    snprintf(st.probe.net_ip, sizeof(st.probe.net_ip), "192.168.100.208");
-    st.probe.net_has_route = 1;
-    st.net_state = NET_ONLINE;
-    snprintf(st.probe.local_xz, sizeof(st.probe.local_xz),
+    st.github_status = SOURCE_READY;
+    st.source = SOURCE_CACHED;
+    st.file_ready = 1;
+    snprintf(st.probe.cached_xz, sizeof(st.probe.cached_xz),
              "/var/tmp/kali-cyberdeck-installer/kali-cardputerzero-arm64.img.xz");
     snprintf(st.probe.cached_tag, sizeof(st.probe.cached_tag), "v0.5.5");
     st.stock_split_mb = 7168;
@@ -2274,11 +2099,16 @@ int main(int argc, char **argv)
     memset(&st, 0, sizeof(st));
     st.job_pid = -1;
     st.job_out_fd = -1;
-    st.net_probe_pid = -1;
-    st.net_probe_fd = -1;
     st.check_pid = -1;
     st.check_fd = -1;
     run_probe(&st);
+    if (!st.probe.net_has_route) {
+        if (image_readable(&st, SOURCE_LOCAL))
+            st.source = SOURCE_LOCAL;
+        else if (image_readable(&st, SOURCE_CACHED))
+            st.source = SOURCE_CACHED;
+        update_source_status(&st);
+    }
 
     const char *env_ppm = getenv("KCI_DUMP_PPM");
     if (env_ppm && *env_ppm) {
@@ -2286,13 +2116,8 @@ int main(int argc, char **argv)
         return kci_dump_ppm(env_ppm);
     }
 
-    refresh_local_network(&st, 1);
-    if (st.net_state == NET_CHECKING)
-        start_net_probe(&st);
-
     struct kci_fb fb;
     if (kci_fb_open(&fb) != 0) {
-        stop_net_probe(&st);
         fprintf(stderr, "kali-cyberdeck-installer: unable to open 320x170 framebuffer\n");
         return 1;
     }
@@ -2319,11 +2144,7 @@ int main(int argc, char **argv)
         if (st.cancel_arm_until > 0.0 && now >= st.cancel_arm_until)
             st.cancel_arm_until = 0.0;
 
-        if (st.net_probe_pid > 0 || st.net_probe_fd >= 0)
-            poll_net_probe(&st);
-
-        if (st.job_pid <= 0 && (now - st.last_route_poll) >= 2.5)
-            refresh_local_network(&st, 1);
+        refresh_source(&st, now);
 
         if (st.check_pid > 0 || st.check_fd >= 0)
             poll_check_release(&st);
@@ -2336,7 +2157,7 @@ int main(int argc, char **argv)
             break;
         }
 
-        struct pollfd pfds[KCI_MAX_INPUT_FDS + 3];
+        struct pollfd pfds[KCI_MAX_INPUT_FDS + 2];
         int np = 0;
         for (int i = 0; i < nfds; i++) {
             pfds[np].fd = in_fds[i];
@@ -2356,14 +2177,7 @@ int main(int argc, char **argv)
             pfds[np].revents = 0;
             np++;
         }
-        if (st.net_probe_fd >= 0) {
-            pfds[np].fd = st.net_probe_fd;
-            pfds[np].events = POLLIN;
-            pfds[np].revents = 0;
-            np++;
-        }
-
-        int busy_anim = (st.job_pid > 0 || st.check_pid > 0 || st.net_state == NET_CHECKING);
+        int busy_anim = (st.job_pid > 0 || st.check_pid > 0);
         int r = poll(pfds, (nfds_t)np, busy_anim ? 120 : 250);
         if (r < 0 && errno == EINTR) continue;
 
@@ -2435,40 +2249,21 @@ int main(int argc, char **argv)
                         st.home_sel = (st.home_sel + (up ? max_items - 1 : 1)) % max_items;
                         st.status_toast[0] = '\0';
                     } else if (code == KEY_4) {
-                        if (st.check_pid > 0) {
+                        if (st.check_pid > 0 && !st.background_check)
                             cancel_check_release(&st, 1);
-                        } else {
-                            refresh_local_network(&st, 1);
-                            if (!st.probe.net_ip[0] || !st.probe.net_has_route) {
-                                snprintf(st.status_toast, sizeof(st.status_toast),
-                                         "Offline: connect Wi-Fi or Ethernet first");
-                            } else {
-                                start_async_check_release(&st);
-                            }
-                        }
-                    } else if (code == KEY_ESC && st.check_pid > 0) {
+                        else
+                            start_async_check_release(&st, 0);
+                    } else if (code == KEY_ESC && st.check_pid > 0 && !st.background_check) {
                         cancel_check_release(&st, 1);
                     } else if (code == KEY_5) {
-                        if (!st.source_local && !st.probe.local_xz[0])
-                            run_probe(&st);
-                        if (!st.source_local && !st.probe.local_xz[0]) {
-                            snprintf(st.status_toast, sizeof(st.status_toast),
-                                      "No local .img.xz in ~/Downloads or /media");
-                        } else {
-                            st.source_local = !st.source_local;
-                            snprintf(st.status_toast, sizeof(st.status_toast),
-                                     st.source_local ? "Source: Local .img.xz" : "Source: Online GitHub Release");
-                        }
+                        cycle_source(&st);
                     } else if (code == KEY_H || code == KEY_6) {
                         st.return_screen = SCR_HOME;
                         st.screen = SCR_HELP;
                     } else if (code == KEY_7 || code == KEY_ENTER) {
-                        int needs_dl = (!st.source_local && !st.probe.local_xz[0]);
-                        int is_install_pick = (!st.probe.dualboot_installed) || (st.home_sel == 1);
-                        if (is_install_pick && needs_dl &&
-                            (st.net_state == NET_OFFLINE || !st.probe.net_has_route)) {
-                            snprintf(st.status_toast, sizeof(st.status_toast),
-                                     "Offline: connect a network or copy .img.xz");
+                        int is_install_pick = !st.probe.dualboot_installed || st.home_sel == 1;
+                        if (is_install_pick && st.source != SOURCE_GITHUB && !image_readable(&st, st.source)) {
+                            st.file_ready = 0;
                         } else if (st.probe.dualboot_installed) {
                             if (st.home_sel == 0) st.pending_action = ACT_BOOT_KALI;
                             else if (st.home_sel == 1) st.pending_action = ACT_DUALBOOT;
@@ -2584,13 +2379,13 @@ int main(int argc, char **argv)
                             st.screen = SCR_HOME;
                         } else if (st.job_failed && code == KEY_6 &&
                                    st.pending_action != ACT_REMOVE_DUALBOOT &&
-                                   st.pending_action != ACT_BOOT_KALI &&
-                                   st.probe.local_xz[0]) {
-                            st.source_local = !st.source_local;
-                            snprintf(st.job_err_full, sizeof(st.job_err_full),
-                                     "Switched source to %s (%.140s). Press [7] RETRY to start.",
-                                     st.source_local ? "Local .img.xz" : "Online GitHub",
-                                     st.probe.local_xz);
+                                   st.pending_action != ACT_BOOT_KALI) {
+                            cycle_source(&st);
+                            if (st.source == SOURCE_GITHUB && st.status_toast[0])
+                                snprintf(st.job_err_full, sizeof(st.job_err_full), "%s", st.status_toast);
+                            else
+                                snprintf(st.job_err_full, sizeof(st.job_err_full),
+                                         "Source: %s. Press [7] RETRY to start.", source_label(st.source));
                         } else if (st.job_failed && (code == KEY_7 || code == KEY_ENTER)) {
                             request_privileged_start(&st);
                         } else if (code == KEY_8 || code == KEY_Q) {
@@ -2634,7 +2429,6 @@ int main(int argc, char **argv)
 
     if (st.job_pid > 0) cancel_job(&st);
     cancel_check_release(&st, 0);
-    stop_net_probe(&st);
     kci_inputs_close(in_fds, nfds);
     kci_fb_close(&fb, 1);
     return 0;

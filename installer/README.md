@@ -34,7 +34,9 @@ sudo apt install ./kali-cyberdeck-installer-arm64.deb
 
 ## Installation Modes
 
-The Home screen offers Dual-Boot and Full In-Place Replace. Both modes show an estimated flash time for your microSD card before you start. You can also switch the image source to a local file for offline installation.
+The Home screen offers Dual-Boot and Full In-Place Replace. Both modes show an estimated flash time for your microSD card before you start. Press `5` (SOURCE) to cycle through GitHub and any available Local or Cached images. The square beside the source is green when ready, amber while checking or waiting to retry, and red when unavailable.
+
+With GitHub selected, the installer checks the latest release and reads the first six bytes of the image from the download server. Local and Cached only check the file on disk. Press `4` (CHECK) on any source to check the latest GitHub release and its signature manually.
 
 ### Dual-Boot (Keep Stock OS and Kali)
 

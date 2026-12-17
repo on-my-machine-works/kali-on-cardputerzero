@@ -85,9 +85,10 @@ part_dev() {
 find_local_xz() {
     local user_home="${KCI_USER_HOME:-${HOME:-/home/pi}}"
     local cand
-    for dir in "$user_home/Downloads" "$user_home" "/media" "/mnt" "$WORK_CACHE_DIR"; do
+    for dir in "$user_home/Downloads" "$user_home" "/media" "/mnt"; do
         [[ -d "$dir" ]] || continue
         while IFS= read -r -d '' cand; do
+            [[ -r "$cand" ]] || continue
             printf '%s\n' "$cand"
             return 0
         done < <(find "$dir" -maxdepth 3 -type f -name 'kali-cardputerzero*arm64.img.xz' -size +100M -print0 2>/dev/null || true)
@@ -95,11 +96,50 @@ find_local_xz() {
     return 0
 }
 
+# Read the cache as data. A partial download or a leftover tag alone
+# cannot make a release selectable for offline installation.
+read_cache_meta() {
+    local key value
+    REL_TAG="" REL_XZ_BYTES=0 REL_XZ_SHA256=""
+    [[ -r "$WORK_CACHE_DIR/release.meta" ]] || return 1
+    while IFS='=' read -r key value; do
+        case "$key" in
+            REL_TAG) REL_TAG="$value" ;;
+            REL_XZ_BYTES) REL_XZ_BYTES="$value" ;;
+            REL_XZ_SHA256) REL_XZ_SHA256="$value" ;;
+        esac
+    done < "$WORK_CACHE_DIR/release.meta"
+    [[ "$REL_TAG" =~ ^[A-Za-z0-9._+-]+$ && "$REL_XZ_BYTES" =~ ^[1-9][0-9]*$ &&
+       "$REL_XZ_SHA256" =~ ^[0-9a-f]{64}$ ]]
+}
+
+cache_available() {
+    [[ -f "$1" && -r "$1" && "$(stat -c %s "$1" 2>/dev/null)" == "$REL_XZ_BYTES" ]]
+}
+
 cmd_probe() {
     if [[ -n "${KCI_SIM_PROBE_FILE:-}" && -f "${KCI_SIM_PROBE_FILE}" ]]; then
         cat "${KCI_SIM_PROBE_FILE}"
         return 0
     fi
+
+    local local_xz=""
+    local_xz="$(find_local_xz)"
+
+    local cached_tag="" cached_xz=""
+    local REL_TAG REL_XZ_BYTES REL_XZ_SHA256
+    local archive="$WORK_CACHE_DIR/kali-cardputerzero-arm64.img.xz"
+    if read_cache_meta && cache_available "$archive"; then
+        cached_tag="$REL_TAG"
+        cached_xz="$archive"
+    fi
+    cat <<EOF
+LOCAL_XZ=${local_xz}
+CACHED_TAG=${cached_tag}
+CACHED_XZ=${cached_xz}
+CACHED_BYTES=${REL_XZ_BYTES}
+EOF
+    [[ "${1:-}" != "--files" ]] || return 0
 
     local disk p1 p2 p3
     disk="$(detect_root_disk)"
@@ -252,20 +292,11 @@ PY
         fi
     fi
 
-    local net_ip="" net_iface="" has_route=0 route_line=""
-    route_line="$(ip -4 route get 1.1.1.1 2>/dev/null | head -n1 || true)"
-    if [[ -n "$route_line" ]]; then
-        net_iface="$(awk '{for(i=1;i<=NF;i++) if($i=="dev") {print $(i+1); exit}}' <<<"$route_line")"
-        net_ip="$(awk '{for(i=1;i<=NF;i++) if($i=="src") {print $(i+1); exit}}' <<<"$route_line")"
-        if [[ -n "$net_ip" ]]; then
-            has_route=1
-        fi
-    fi
-    if [[ -z "$net_ip" ]]; then
-        read -r net_iface net_ip < <(
-            ip -4 -o addr show scope global up 2>/dev/null \
-                | awk 'NR==1 {sub(/\/.*/,"",$4); print $2, $4}'
-        ) || true
+    # Initial source preference only. No external request is made here.
+    local has_route=0
+    if [[ -n "$(ip route show default 2>/dev/null || true)" ||
+          -n "$(ip -6 route show default 2>/dev/null || true)" ]]; then
+        has_route=1
     fi
 
     local sudo_nopass=0
@@ -273,16 +304,7 @@ PY
         sudo_nopass=1
     fi
 
-    local local_xz=""
-    local_xz="$(find_local_xz)"
-
-    local cached_tag="" cached_sha="" dualboot_tag=""
-    if [[ -f "$WORK_CACHE_DIR/release.meta" ]]; then
-        # shellcheck disable=SC1090
-        source "$WORK_CACHE_DIR/release.meta" || true
-        cached_tag="${REL_TAG:-}"
-        cached_sha="${REL_XZ_SHA256:-}"
-    fi
+    local dualboot_tag=""
     if (( dualboot == 1 )); then
         if [[ -r "$BOOT_DIR/kali-dualboot.state" ]]; then
             dualboot_tag="$(awk -F= '/^KALI_TAG=/{print $2}' "$BOOT_DIR/kali-dualboot.state" 2>/dev/null | head -n1 || true)"
@@ -310,13 +332,8 @@ DUALBOOT_INSTALLED=${dualboot}
 DUALBOOT_KALI_MB=${kali_mb}
 DUALBOOT_TAG=${dualboot_tag}
 ACTIVE_BOOT=${active_boot}
-NET_IP=${net_ip}
-NET_IFACE=${net_iface}
 NET_HAS_ROUTE=${has_route}
 SUDO_NOPASSWD=${sudo_nopass}
-LOCAL_XZ=${local_xz}
-CACHED_TAG=${cached_tag}
-CACHED_SHA256=${cached_sha}
 EOF
 }
 
@@ -326,7 +343,7 @@ cmd_check_release() {
         return 0
     fi
 
-    python3 - "$GITHUB_REPO" "$PUBKEY_PEM" "${KCI_CHECK_VERBOSE:-0}" <<'PY'
+    python3 - "$GITHUB_REPO" "$PUBKEY_PEM" "${KCI_CHECK_VERBOSE:-0}" "${1:-stage}" <<'PY'
 import json
 import os
 import subprocess
@@ -335,43 +352,48 @@ import tempfile
 import urllib.error
 import urllib.request
 
-repo, pubkey, verbose = sys.argv[1], sys.argv[2], (sys.argv[3] == "1")
+repo, pubkey, verbose, mode = sys.argv[1], sys.argv[2], (sys.argv[3] == "1"), sys.argv[4]
 
 def status(msg):
     if verbose:
         print(f"STATUS\t{msg}", flush=True)
 
-def get(url, timeout=12):
-    req = urllib.request.Request(
-        url,
-        headers={
-            "Accept": "application/vnd.github+json",
-            "User-Agent": "kali-cyberdeck-installer/0.1 (CardputerZero)",
-        },
-    )
-    with urllib.request.urlopen(req, timeout=timeout) as r:
-        return r.read()
+def fail(message, temporary=False):
+    print(f"ERROR\t{message}", flush=True)
+    sys.exit(75 if temporary else 1)
+
+def get(url, asset=False, sample=False):
+    service = "Download server" if asset else "GitHub API"
+    headers = {"User-Agent": "kali-cyberdeck-installer/0.1 (CardputerZero)"}
+    if not asset:
+        headers["Accept"] = "application/vnd.github+json"
+    if sample:
+        headers["Range"] = "bytes=0-5"
+    try:
+        with urllib.request.urlopen(urllib.request.Request(url, headers=headers),
+                                    timeout=5 if mode == "probe" else 12) as r:
+            # Bound the read even when a server ignores Range. Follow the
+            # actual asset redirect and reject HTML from captive portals.
+            if sample:
+                if r.read(6) != b"\xfd7zXZ\x00":
+                    fail("Download server returned an invalid image")
+                return
+            return r.read()
+    except urllib.error.HTTPError as e:
+        if e.code == 429 or (e.code == 403 and (e.headers.get("X-RateLimit-Remaining") == "0" or
+                                                e.headers.get("Retry-After"))):
+            fail("GitHub rate limited. Try later or use Local.", True)
+        fail(f"{service} HTTP {e.code}. Try again later.", e.code >= 500)
+    except OSError as e:
+        if "CERTIFICATE_VERIFY_FAILED" in str(e):
+            fail("TLS check failed. Check the device clock.")
+        fail(f"{service} unreachable. Check network.")
 
 try:
-    status("Querying api.github.com/releases/latest...")
-    rel = json.loads(get(f"https://api.github.com/repos/{repo}/releases/latest").decode("utf-8"))
-except urllib.error.HTTPError as e:
-    if e.code == 403:
-        print(f"ERROR\tGitHub API HTTP 403 (rate-limited). Toggle [5] SOURCE to use a local/cached .img.xz, or wait a few minutes.")
-    else:
-        print(f"ERROR\tGitHub API HTTP {e.code} ({e.reason}) while checking {repo}/releases/latest")
-    sys.exit(1)
-except urllib.error.URLError as e:
-    reason = str(getattr(e, "reason", e))
-    if "CERTIFICATE_VERIFY_FAILED" in reason or "SSL" in reason:
-        import time as _t
-        print(f"ERROR\tTLS certificate check failed (device clock is {_t.strftime('%Y-%m-%d')}); sync the clock over the network or use Local source.")
-    else:
-        print(f"ERROR\tNetwork/DNS error reaching api.github.com: {reason}")
-    sys.exit(1)
-except Exception as e:
-    print(f"ERROR\tRelease check error: {type(e).__name__}: {e}")
-    sys.exit(1)
+    status("Checking GitHub release...")
+    rel = json.loads(get(f"https://api.github.com/repos/{repo}/releases/latest"))
+except ValueError:
+    fail("Invalid GitHub response. Check the network.")
 
 tag = rel.get("tag_name", "")
 assets = {a["name"]: a for a in rel.get("assets", [])}
@@ -384,8 +406,15 @@ if not xz_asset or not sha_asset:
     print("ERROR\tLatest release missing kali-cardputerzero-arm64.img.xz")
     sys.exit(1)
 
+if mode in ("probe", "check"):
+    status("Checking download server...")
+    get(xz_asset["browser_download_url"], asset=True, sample=True)
+    if mode == "probe":
+        print(f"REL_TAG={tag}")
+        sys.exit(0)
+
 status(f"Fetching {tag} SHA-256 checksum...")
-sha_txt = get(sha_asset["browser_download_url"]).decode("utf-8", "replace").strip()
+sha_txt = get(sha_asset["browser_download_url"], asset=True).decode("utf-8", "replace").strip()
 xz_sha = sha_txt.split()[0].lower() if sha_txt else ""
 
 sig_valid = 0
@@ -394,8 +423,8 @@ if man_asset and sig_asset and os.path.isfile(pubkey):
     with tempfile.TemporaryDirectory() as td:
         mp = os.path.join(td, "ota-manifest.json")
         sp = os.path.join(td, "ota-manifest.json.sig")
-        open(mp, "wb").write(get(man_asset["browser_download_url"]))
-        open(sp, "wb").write(get(sig_asset["browser_download_url"]))
+        open(mp, "wb").write(get(man_asset["browser_download_url"], asset=True))
+        open(sp, "wb").write(get(sig_asset["browser_download_url"], asset=True))
         rc = subprocess.run(
             ["openssl", "pkeyutl", "-verify", "-pubin", "-inkey", pubkey, "-sigfile", sp, "-rawin", "-in", mp],
             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL
@@ -624,12 +653,18 @@ cmd_download_and_stage() {
     local target_xz="$WORK_CACHE_DIR/kali-cardputerzero-arm64.img.xz"
     local expected_sha="" rel_tag="local"
 
-    if [[ "$source_kind" == "local" ]]; then
+    if [[ "$source_kind" == "cached" ]]; then
+        local REL_TAG REL_XZ_BYTES REL_XZ_SHA256
+        read_cache_meta && cache_available "$target_xz" || emit_err "Cached image unavailable. Choose another source."
+        expected_sha="$REL_XZ_SHA256"
+        rel_tag="$REL_TAG"
+        emit_prog 12 "Using cached $rel_tag" "Checking archive offline..."
+    elif [[ "$source_kind" == "local" ]]; then
         [[ -n "$local_xz" ]] || local_xz="$(find_local_xz)"
         [[ -n "$local_xz" && -f "$local_xz" ]] || emit_err "No local kali-cardputerzero*.img.xz found"
         emit_prog 10 "Checking local image" "$(basename "$local_xz")"
         if [[ "$(realpath "$local_xz")" != "$(realpath "$target_xz" 2>/dev/null || echo '')" ]]; then
-            rm -f "$target_xz"
+            rm -f "$target_xz" "$WORK_CACHE_DIR/release.meta"
             if ln -f "$local_xz" "$target_xz" 2>/dev/null; then
                 emit_log "Zero-copy hardlinked $(basename "$local_xz")"
             else
@@ -654,17 +689,12 @@ cmd_download_and_stage() {
         fi
 
         if (( rel_ok == 0 )); then
-            # Automatic fallback if a verified cached download + release.meta already exist on disk!
-            if [[ -f "$WORK_CACHE_DIR/release.meta" ]]; then
-                local REL_TAG="" REL_XZ_BYTES=0 REL_XZ_SHA256=""
-                # shellcheck disable=SC1090
-                source "$WORK_CACHE_DIR/release.meta" || true
+            local REL_TAG REL_XZ_BYTES REL_XZ_SHA256
+            if read_cache_meta; then
                 recover_tail_cache "$disk" "$pre_disk_mb" "$target_xz" "$REL_XZ_BYTES" "$REL_XZ_SHA256"
-                local cur_sz
-                cur_sz="$(stat -c '%s' "$target_xz" 2>/dev/null || echo 0)"
-                if [[ -n "$REL_XZ_SHA256" ]] && (( cur_sz > 104857600 && (REL_XZ_BYTES == 0 || cur_sz == REL_XZ_BYTES) )); then
+                if cache_available "$target_xz"; then
                     emit_log "GitHub unreachable; using cached ${REL_TAG:-release} archive on disk"
-                    emit_prog 12 "Using cached ${REL_TAG:-release}" "Offline/API fallback (${cur_sz} bytes)"
+                    emit_prog 12 "Using cached ${REL_TAG:-release}" "Offline/API fallback (${REL_XZ_BYTES} bytes)"
                     expected_sha="$REL_XZ_SHA256"
                     rel_tag="${REL_TAG:-cached}"
                 else
@@ -1039,12 +1069,13 @@ cmd_cancel_stage() {
 }
 
 SUB="${1:-}"
-[[ -n "$SUB" ]] || emit_err "Usage: $0 <probe|check-release|download-and-stage|boot-kali|remove-dualboot|cancel-stage>"
+[[ -n "$SUB" ]] || emit_err "Usage: $0 <probe|probe-source|check-release|download-and-stage|boot-kali|remove-dualboot|cancel-stage>"
 shift
 
 case "$SUB" in
     probe)              cmd_probe "$@" ;;
-    check-release)      cmd_check_release "$@" ;;
+    probe-source)       cmd_check_release probe || exit $? ;;
+    check-release)      cmd_check_release check || exit $? ;;
     download-and-stage) cmd_download_and_stage "$@" ;;
     boot-kali)          cmd_boot_kali "$@" ;;
     remove-dualboot)    cmd_remove_dualboot "$@" ;;
