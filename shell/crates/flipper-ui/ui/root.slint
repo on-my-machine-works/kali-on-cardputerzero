@@ -181,6 +181,7 @@ export component Root inherits Window {
     // The Wi-Fi page, and whichever of its modals is open.
     in property <[WifiRow]> wifi_rows;
     in property <int> wifi_selected;
+    in property <[string]> wifi_buttons;
     // 0 none, 1 a list of networks, 2 one network's settings.
     in property <int> wifi_overlay;
     in property <[WifiNetRow]> wifi_net_rows;
@@ -454,6 +455,7 @@ export component Root inherits Window {
         modem_quality: root.modem_quality;
         rows: root.wifi_rows;
         selected: root.wifi_selected;
+        buttons: root.wifi_buttons;
         breadcrumb: root.breadcrumb;
         arrow_pressed: root.arrow_pressed;
         overlay: root.wifi_overlay;

@@ -13,6 +13,7 @@ pub enum Bar {
     App,
     Detail,
     Modem,
+    Wifi,
 }
 
 /// Text prompts display their own key hints. The Wi-Fi QR overlay also
@@ -25,7 +26,8 @@ pub fn bar_for(screen: Screen, qr_shown: bool) -> Option<Bar> {
         Screen::Detail if qr_shown => None,
         Screen::Detail | Screen::ManagerInfo => Some(Bar::Detail),
         Screen::Modem => Some(Bar::Modem),
-        Screen::Ethernet | Screen::Wifi | Screen::Switcher | Screen::TextInput => None,
+        Screen::Wifi => Some(Bar::Wifi),
+        Screen::Ethernet | Screen::Switcher | Screen::TextInput => None,
     }
 }
 
@@ -39,6 +41,9 @@ pub fn shown(screen: &Root) -> Option<[String; 5]> {
         Bar::App => screen.get_app_buttons(),
         Bar::Detail => screen.get_detail_buttons(),
         Bar::Modem => screen.get_modem_buttons(),
+        // Wi-Fi overlays handle their own keys, including the IP editor.
+        Bar::Wifi if screen.get_wifi_overlay() != 0 => return None,
+        Bar::Wifi => screen.get_wifi_buttons(),
     };
     Some(std::array::from_fn(|i| model.row_data(i).map(|l| l.to_string()).unwrap_or_default()))
 }
@@ -102,7 +107,7 @@ mod tests {
 
     #[test]
     fn screens_that_label_keys_their_own_way_have_no_bar() {
-        for s in [Screen::Ethernet, Screen::Wifi, Screen::Switcher, Screen::TextInput] {
+        for s in [Screen::Ethernet, Screen::Switcher, Screen::TextInput] {
             assert_eq!(bar_for(s, false), None, "{s:?}");
         }
         assert_eq!(bar_for(Screen::Apps, false), Some(Bar::App));

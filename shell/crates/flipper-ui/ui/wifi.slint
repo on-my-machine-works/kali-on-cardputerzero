@@ -539,6 +539,7 @@ export component WifiBody inherits Rectangle {
 
     // 0 none, 1 a list of networks, 2 one network's settings, 3 Wi-Fi QR scan/share.
     in property <int> overlay;
+    in property <[string]> buttons;
     in property <image> qr_image;
     in property <bool> qr_reticle;
     in property <string> qr_title;
@@ -662,6 +663,10 @@ export component WifiBody inherits Rectangle {
         frame_w: FlipperTheme.wifi_selector_w;
         frame_h: FlipperTheme.wifi_selector_h;
         chevron: root.rows[root.selected].chevron;
+    }
+
+    if root.overlay == 0 && !root.typing: SoftBar {
+        buttons: root.buttons;
     }
 
     if root.overlay == 1: WifiListModal {

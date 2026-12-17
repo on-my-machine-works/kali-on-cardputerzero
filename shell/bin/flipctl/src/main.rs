@@ -2708,6 +2708,47 @@ mod wifi {
     }
 
     #[test]
+    fn wifi_soft_keys_follow_selection_and_yield_to_overlays() {
+        use flipper_ui::slint_render::{render_frame, FlipperSlintPlatform};
+        use slint::ComponentHandle;
+
+        let window = FlipperSlintPlatform::install();
+        let screen = super::demo::build();
+        screen.show().unwrap();
+        screen.set_screen(flipper_ui::ui::Screen::Wifi);
+        let net = flipper_ui::net::Net {
+            wifi_enabled: true,
+            wifi_connected: true,
+            ssid: "Home".into(),
+            ..Default::default()
+        };
+        let show = |selected, modal| {
+            super::apply_wifi(
+                &screen,
+                &net,
+                selected,
+                modal,
+                None,
+                super::WifiModalState { spin: 0, toast: "", busy: false, pressed: -1 },
+            );
+            super::cz::soft_keys::shown(&screen)
+        };
+        for (i, right) in
+            [(0, "Toggle"), (2, "Open"), (3, "Open"), (4, "Scan"), (6, "Open"), (7, "")]
+        {
+            assert_eq!(show(i, &Modal::None).unwrap(), ["Back", "", "", "", right]);
+        }
+        slint::platform::update_timers_and_animations();
+        let hidden = render_frame(&window).unwrap();
+        show(0, &Modal::None);
+        slint::platform::update_timers_and_animations();
+        let toggle = render_frame(&window).unwrap();
+        let bar = usize::from(flipper_ui::PANEL_W) * flipper_ui::theme::metric::BUTTON_H as usize;
+        assert_ne!(hidden[hidden.len() - bar..], toggle[toggle.len() - bar..]);
+        assert!(show(3, &Modal::Visible(List::default())).is_none());
+    }
+
+    #[test]
     fn ipv6_chevron_spans_the_whole_card() {
         use flipper_ui::slint_render::{render_frame, FlipperSlintPlatform};
         use flipper_ui::theme::metric;
@@ -4019,7 +4060,16 @@ fn apply_wifi(
 
     let page = wifi::page_rows(net);
     screen.set_wifi_rows(wifi::row_model(&page));
-    screen.set_wifi_selected(selected.clamp(0, (page.len() as i32 - 1).max(0)));
+    let selected = selected.clamp(0, page.len() as i32 - 1);
+    screen.set_wifi_selected(selected);
+    // The radio row is always present, even with Wi-Fi off.
+    let action = match page[selected as usize].act {
+        wifi::Act::Radio => "Toggle",
+        wifi::Act::Connected | wifi::Act::Visible | wifi::Act::Saved => "Open",
+        wifi::Act::ScanQr => "Scan",
+        wifi::Act::Hidden | wifi::Act::Divider => "",
+    };
+    screen.set_wifi_buttons(demo::labels(&["Back", "", "", "", action]));
     screen.set_wifi_modal_spin_frame(spin);
     screen.set_wifi_modal_toast(toast.into());
     screen.set_wifi_modal_busy(busy);
