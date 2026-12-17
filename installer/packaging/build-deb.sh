@@ -10,9 +10,7 @@ FULLVER="${VERSION}-${REV}"
 ARCH="${ARCH:-arm64}"
 MAINTAINER="${MAINTAINER:-Lwrless <happy.lwr@gmail.com>}"
 
-if [[ ! -x "$ROOT/src/kali-cyberdeck-installer" || ! -x "$ROOT/src/kali-cz-initrd-ui" ]]; then
-    make -C "$ROOT" all
-fi
+make -C "$ROOT" all
 if [[ ! -f "$ROOT/packaging/kali-cyberdeck-installer_100.png" ]]; then
     python3 "$ROOT/packaging/generate_assets.py"
 fi

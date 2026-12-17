@@ -887,6 +887,8 @@ PY
     install -m 0755 "$SELF_DIR/initramfs-hook" "$hook_dst"
     install -m 0755 "$SELF_DIR/initramfs-local-premount" "$premount_dst"
     LAST_STDERR_FILE="$(mktemp /tmp/kci-mkinitrd-err.XXXXXX)"
+    # Always rebuild from the installed package, even when retrying a staged boot.
+    rm -f "$BOOT_DIR/initramfs-kali-installer.tmp"
     mkinitramfs -o "$BOOT_DIR/initramfs-kali-installer.tmp" "$kver" >/dev/null 2>"$LAST_STDERR_FILE" &
     local mk_pid=$!
     local mk_sec=0
@@ -911,6 +913,7 @@ PY
         emit_err "mkinitramfs failed (rc=${mk_rc}): ${mk_err:-unable to build staging RAMdisk}"
     fi
     cleanup_helper_tmp
+    [[ -s "$BOOT_DIR/initramfs-kali-installer.tmp" ]] || emit_err "Empty staging RAMdisk"
     mv -f "$BOOT_DIR/initramfs-kali-installer.tmp" "$BOOT_DIR/initramfs-kali-installer"
     emit_log "Built RAMdisk initramfs (kernel ${kver}, ${mk_sec}s)"
     cleanup_hooks
