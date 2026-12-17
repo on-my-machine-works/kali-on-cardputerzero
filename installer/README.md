@@ -67,8 +67,10 @@ The footer maps keys `4` through `8` on the CardputerZero keyboard to five on-sc
 | `F` / `X` (or Up / Down) | Move selection up or down |
 | `Z` / `C` (or Left / Right) | Adjust Dual-Boot space split by 1 GB, 2 GB, or 4 GB |
 | `Shift+Z` / `Shift+C` | Fine-tune Dual-Boot space split by 1 GB |
-| `4` `5` `6` `7` `8` | Activate bottom bar buttons (such as `SOURCE`, `LOG`, `SPLIT`, `NEXT`, `EXIT`) |
-| `H` / `Fn+H` | Open Help and About |
+| `4` `5` `6` `7` `8` | Activate the five buttons along the bottom of the screen |
+| `6` on Home / `H` / `Fn+H` | Open Help and About |
+| `7` or `Enter` on Dual-Boot | Open the space split screen |
+| `L` | Show or hide the live log |
 | `Enter` / `Esc` | Select item or go back (hold `Esc` for 2 seconds to exit) |
 
 ## Build and Test from Source

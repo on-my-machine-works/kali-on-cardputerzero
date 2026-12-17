@@ -100,6 +100,7 @@ struct rel_info {
 struct app_state {
     enum screen_id screen;
     enum screen_id return_screen;
+    enum screen_id log_return_screen;
     enum action_kind pending_action;
     int home_sel;
     int source_local;       /* 0 = Online GitHub Release, 1 = Local .img.xz */
@@ -1402,6 +1403,11 @@ static void draw_home_screen(const struct app_state *st)
             "Update / Reinstall Kali (p3)",
             "Remove Kali & Reclaim SD"
         };
+        static const char *const hints[] = {
+            "Return via Apps -> System -> Boot Stock OS.",
+            "Your Stock OS partition will be preserved.",
+            "Stock OS will reclaim the space used by Kali."
+        };
         char descs[3][64];
         snprintf(descs[0], sizeof(descs[0]), "Restart into Kali (%.1f GiB).",
                  (double)st->probe.dualboot_kali_mb / 1024.0);
@@ -1425,7 +1431,7 @@ static void draw_home_screen(const struct app_state *st)
                 draw_badge_right(LCD_W - 7, y + 4, "READY", rgb565(14, 58, 38), COL_GREEN, COL_GREEN);
             kci_draw_ui_px(10, y + 17, descs[i], LCD_W - 20, sel ? COL_CYAN : COL_DIM);
         }
-        draw_home_toast(st, "In Kali: Apps -> System -> Boot Stock OS");
+        draw_home_toast(st, hints[st->home_sel]);
         kci_draw_softkeys(k4_lbl, "SOURCE", "HELP",
                           st->home_sel == 0 ? "BOOT" : "SELECT", "EXIT",
                           (st->check_pid > 0) ? 0 : 3);
@@ -1486,10 +1492,9 @@ static void draw_home_screen(const struct app_state *st)
                  (double)st->probe.disk_mb / 1024.0, rp_ev.est_min_lo, rp_ev.est_min_hi);
         kci_draw_ui_px(10, 116, rep_line, LCD_W - 20, COL_ORANGE);
 
-        draw_home_toast(st, "F/X:Move  4:Check  5:Src  6:Split  H:Help  7:Next");
-        kci_draw_softkeys(k4_lbl, "SOURCE",
-                          st->home_sel == 0 ? "SPLIT" : "HELP", "NEXT", "EXIT",
-                          (st->check_pid > 0) ? 0 : 3);
+        draw_home_toast(st, sel0 ? "You can switch between Stock OS and Kali anytime."
+                                 : "Consider saving your Stock OS files elsewhere.");
+        kci_draw_softkeys(k4_lbl, "SOURCE", "HELP", "NEXT", "EXIT", (st->check_pid > 0) ? 0 : 3);
     }
 }
 
@@ -1979,24 +1984,32 @@ static void draw_help_screen(const struct app_state *st)
     fill_rect(0, 0, LCD_W, LCD_H, COL_BG);
     kci_draw_topbar("HELP & ABOUT", "v" KCI_VERSION);
 
+    static const struct {
+        const char *label;
+        const char *detail;
+    } rows[] = {
+        { "Dual-Boot",    "Keep Stock and add Kali (6 GiB+)." },
+        { "Full Replace", "Erase the card and install Kali." },
+        { "Boot choice",  "The selected OS stays the default." },
+        { "Source [5]",   "Use .img.xz from ~/Downloads or USB." },
+        { "Live log",     "Press L to show or hide the log." }
+    };
+    const int detail_x = 92;
     fill_rect(6, 20, LCD_W - 12, 127, COL_PANEL);
     draw_rect(6, 20, LCD_W - 12, 127, COL_BORDER);
+    for (size_t i = 0; i < sizeof(rows) / sizeof(rows[0]); i++) {
+        int y = 20 + (int)i * 18;
+        kci_draw_bold_px(12, y + 4, rows[i].label, detail_x - 16, COL_CYAN);
+        kci_draw_ui_px(detail_x, y + 3, rows[i].detail, LCD_W - detail_x - 12, COL_TEXT);
+        fill_rect(12, y + 18, LCD_W - 24, 1, COL_BORDER);
+    }
 
-    kci_draw_ui_px(12, 23, "Dual-Boot: Shrinks Stock p2, adds Kali p3 (6GB+)", LCD_W - 24, COL_CYAN);
-    kci_draw_ui_px(12, 35, "Full Replace: Stages ~1GB .img.xz to SD tail", LCD_W - 24, COL_YELLOW);
-    kci_draw_ui_px(18, 47, "& flashes ~4.2GB Kali image in RAMdisk.", LCD_W - 30, COL_TEXT);
-    kci_draw_ui_px(12, 60, "Boot Memory: Remembers the OS you shut down", LCD_W - 24, COL_GREEN);
-    kci_draw_ui_px(18, 72, "from across power-offs until you switch.", LCD_W - 30, COL_TEXT);
-    kci_draw_ui_px(12, 85, "Source [5]: Use local .img.xz in ~/Downloads or USB", LCD_W - 24, COL_ORANGE);
+    kci_draw_bold_px(12, 115, "Project", detail_x - 16, COL_CYAN);
+    kci_draw_ui_px(12, 129, "MIT License", detail_x - 16, COL_DIM);
+    kci_draw_ui_px(detail_x, 114, "github.com/on-my-machine-works/", LCD_W - detail_x - 12, COL_TEXT);
+    kci_draw_ui_px(detail_x, 128, "kali-on-cardputerzero", LCD_W - detail_x - 12, COL_TEXT);
 
-    /* Highlighted About / Repository inset card */
-    fill_rect(10, 100, LCD_W - 20, 43, COL_BG);
-    draw_rect(10, 100, LCD_W - 20, 43, COL_TAB_ACT);
-    kci_draw_bold_px(16, 104, "Project & Docs (MIT License):", LCD_W - 32, COL_WHITE);
-    kci_draw_ui_px(16, 116, "github.com/on-my-machine-works", LCD_W - 32, COL_CYAN);
-    kci_draw_ui_px(16, 128, "  /kali-on-cardputerzero", LCD_W - 32, COL_GREEN);
-
-    kci_draw_softkeys("BACK", "", "", "OK", "", 3);
+    kci_draw_softkeys("BACK", "", "", "", "", 0);
 }
 
 static void render_app(const struct app_state *st)
@@ -2056,7 +2069,6 @@ static int dump_all_screenshots(const char *out_dir)
     st.rel.xz_mb = 1038;
     st.rel.sig_valid = 1;
     st.stock_split_mb = 10240; /* 10.0 GiB Stock, ~19.2 GiB Kali */
-    snprintf(st.status_toast, sizeof(st.status_toast), "Latest: v0.5.5 (1038 MiB, Ed25519 OK)");
 
     char path[512];
 
@@ -2097,7 +2109,6 @@ static int dump_all_screenshots(const char *out_dir)
     st.probe.dualboot_kali_mb = 19680;
     st.probe.root_free_mb = 5420;
     st.home_sel = 0;
-    snprintf(st.status_toast, sizeof(st.status_toast), "Dual-Boot active: press [7] BOOT to enter Kali");
     render_app(&st);
     snprintf(path, sizeof(path), "%s/05-dualboot-ready.ppm", out_dir);
     if (kci_dump_ppm(path) != 0) return 1;
@@ -2408,12 +2419,21 @@ int main(int argc, char **argv)
                 /* Non-text screens: normalize Fn/Sym softkeys and WASD/JK/Space shortcuts */
                 int raw_code = ev.code;
                 int code = kci_normalize_menu_key(raw_code, in_tca[i]);
+                if (code == KEY_L && ev.value != 1) continue;
+                if ((code == KEY_L && st.screen != SCR_LOG) ||
+                    (code == KEY_5 && st.screen == SCR_PROGRESS)) {
+                    st.log_scroll = (st.job_log_count > KCI_LOG_VIEW) ? (st.job_log_count - KCI_LOG_VIEW) : 0;
+                    st.log_return_screen = st.screen;
+                    st.screen = SCR_LOG;
+                    continue;
+                }
                 if (st.screen == SCR_HOME) {
                     int max_items = st.probe.dualboot_installed ? 3 : 2;
-                    if (code == KEY_UP || code == KEY_F || code == KEY_PAGEUP) {
-                        st.home_sel = (st.home_sel + max_items - 1) % max_items;
-                    } else if (code == KEY_DOWN || code == KEY_X || code == KEY_PAGEDOWN) {
-                        st.home_sel = (st.home_sel + 1) % max_items;
+                    int up = code == KEY_UP || code == KEY_F || code == KEY_PAGEUP;
+                    int down = code == KEY_DOWN || code == KEY_X || code == KEY_PAGEDOWN;
+                    if (up || down) {
+                        st.home_sel = (st.home_sel + (up ? max_items - 1 : 1)) % max_items;
+                        st.status_toast[0] = '\0';
                     } else if (code == KEY_4) {
                         if (st.check_pid > 0) {
                             cancel_check_release(&st, 1);
@@ -2439,20 +2459,9 @@ int main(int argc, char **argv)
                             snprintf(st.status_toast, sizeof(st.status_toast),
                                      st.source_local ? "Source: Local .img.xz" : "Source: Online GitHub Release");
                         }
-                    } else if (code == KEY_L) {
-                        st.log_scroll = (st.job_log_count > KCI_LOG_VIEW) ? (st.job_log_count - KCI_LOG_VIEW) : 0;
-                        st.return_screen = SCR_HOME;
-                        st.screen = SCR_LOG;
-                    } else if (code == KEY_H) {
+                    } else if (code == KEY_H || code == KEY_6) {
                         st.return_screen = SCR_HOME;
                         st.screen = SCR_HELP;
-                    } else if (code == KEY_6) {
-                        if (!st.probe.dualboot_installed && st.home_sel == 0) {
-                            st.screen = SCR_SPLIT;
-                        } else {
-                            st.return_screen = SCR_HOME;
-                            st.screen = SCR_HELP;
-                        }
                     } else if (code == KEY_7 || code == KEY_ENTER) {
                         int needs_dl = (!st.source_local && !st.probe.local_xz[0]);
                         int is_install_pick = (!st.probe.dualboot_installed) || (st.home_sel == 1);
@@ -2504,10 +2513,6 @@ int main(int argc, char **argv)
                         st.pending_action = ACT_DUALBOOT;
                         st.dualboot_armed = 0;
                         st.screen = SCR_CONFIRM;
-                    } else if (code == KEY_L) {
-                        st.log_scroll = (st.job_log_count > KCI_LOG_VIEW) ? (st.job_log_count - KCI_LOG_VIEW) : 0;
-                        st.return_screen = SCR_SPLIT;
-                        st.screen = SCR_LOG;
                     } else if (code == KEY_H) {
                         st.return_screen = SCR_SPLIT;
                         st.screen = SCR_HELP;
@@ -2522,10 +2527,6 @@ int main(int argc, char **argv)
                         st.replace_armed = 0;
                         st.dualboot_armed = 0;
                         st.screen = SCR_HOME;
-                    } else if (code == KEY_L) {
-                        st.log_scroll = (st.job_log_count > KCI_LOG_VIEW) ? (st.job_log_count - KCI_LOG_VIEW) : 0;
-                        st.return_screen = SCR_CONFIRM;
-                        st.screen = SCR_LOG;
                     } else if (code == KEY_H) {
                         st.return_screen = SCR_CONFIRM;
                         st.screen = SCR_HELP;
@@ -2567,11 +2568,7 @@ int main(int argc, char **argv)
                         }
                     }
                 } else if (st.screen == SCR_PROGRESS) {
-                    if (code == KEY_5 || code == KEY_L) {
-                        st.log_scroll = (st.job_log_count > KCI_LOG_VIEW) ? (st.job_log_count - KCI_LOG_VIEW) : 0;
-                        st.return_screen = SCR_PROGRESS;
-                        st.screen = SCR_LOG;
-                    } else if (st.job_pid > 0) {
+                    if (st.job_pid > 0) {
                         if (st.pending_action != ACT_REMOVE_DUALBOOT &&
                             st.pending_action != ACT_BOOT_KALI &&
                             (code == KEY_8 || code == KEY_ESC) && ev.value == 1) {
@@ -2618,7 +2615,7 @@ int main(int argc, char **argv)
                     } else if (code == KEY_4 || code == KEY_5 || code == KEY_7 ||
                                code == KEY_8 || code == KEY_L || code == KEY_ESC ||
                                code == KEY_BACKSPACE || code == KEY_ENTER) {
-                        st.screen = st.return_screen;
+                        st.screen = st.log_return_screen;
                     }
                 } else if (st.screen == SCR_HELP) {
                     if (code == KEY_4 || code == KEY_6 || code == KEY_7 || code == KEY_8 ||
