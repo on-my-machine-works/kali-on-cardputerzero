@@ -109,7 +109,9 @@ pub struct Details {
     pub known: bool,
 }
 
-pub use crate::wifi_qr::{connect_qr, format_wifi_qr, parse_wifi_qr, qr_layout, WifiQr};
+pub use crate::wifi_qr::{
+    connect_qr, format_wifi_qr, parse_wifi_qr, qr_layout, qr_scan_layout, WifiQr,
+};
 
 // ── Parsing nmcli's terse output ───────────────────────────────────────────
 
@@ -671,6 +673,10 @@ pub(crate) fn place(frame_w: i32, frame_h: i32, frame_x: i32, pad_b: i32) -> Lay
         .div_euclid(2)
         .min(metric::WIFI_MODAL_MAX_BOT - modal_h)
         .max(metric::WIFI_MODAL_PAD);
+    place_at(frame_w, frame_h, frame_x, pad_b, top)
+}
+
+pub(crate) fn place_at(frame_w: i32, frame_h: i32, frame_x: i32, pad_b: i32, top: i32) -> Layout {
     let frame_y = top + metric::WIFI_TAB_H;
     let inner_top = frame_y + metric::WIFI_MODAL_PAD_T;
     let inner_h = frame_y + frame_h - pad_b - inner_top;

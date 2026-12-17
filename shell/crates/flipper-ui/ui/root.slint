@@ -215,10 +215,12 @@ export component Root inherits Window {
     in property <image> wifi_qr_image;
     in property <bool> wifi_qr_reticle;
     in property <string> wifi_qr_title;
+    in property <string> wifi_qr_countdown;
     in property <[string]> wifi_qr_lines;
 
     // Shared generic QR scanner / QR share modal over non-Wi-Fi screens.
     in property <bool> qr_modal_open: false;
+    in property <[string]> qr_modal_buttons;
     in property <string> qr_modal_tab;
     in property <length> qr_modal_x;
     in property <length> qr_modal_w;
@@ -227,6 +229,7 @@ export component Root inherits Window {
     in property <image> qr_modal_image;
     in property <bool> qr_modal_reticle;
     in property <string> qr_modal_title;
+    in property <string> qr_modal_countdown;
     in property <[string]> qr_modal_lines;
     in property <bool> qr_modal_busy;
     in property <int> qr_modal_spin_frame;
@@ -489,6 +492,7 @@ export component Root inherits Window {
         qr_image: root.wifi_qr_image;
         qr_reticle: root.wifi_qr_reticle;
         qr_title: root.wifi_qr_title;
+        qr_countdown: root.wifi_qr_countdown;
         qr_lines: root.wifi_qr_lines;
     }
 
@@ -543,7 +547,7 @@ export component Root inherits Window {
         tick: root.tick;
         pressed: root.pressed;
         real_frame: root.real_frame;
-        buttons: root.menu_buttons;
+        buttons: root.qr_modal_open ? [] : root.menu_buttons;
         pressed_slot: root.menu_pressed_slot;
         breadcrumb: root.breadcrumb;
         arrow_pressed: root.arrow_pressed;
@@ -608,6 +612,7 @@ export component Root inherits Window {
     }
 
     if root.qr_modal_open && root.screen != Screen.wifi: QrModal {
+        buttons: root.qr_modal_buttons;
         tab: root.qr_modal_tab;
         frame_x: root.qr_modal_x;
         frame_w: root.qr_modal_w;
@@ -616,6 +621,7 @@ export component Root inherits Window {
         qr_image: root.qr_modal_image;
         reticle: root.qr_modal_reticle;
         title: root.qr_modal_title;
+        countdown: root.qr_modal_countdown;
         lines: root.qr_modal_lines;
         busy: root.qr_modal_busy;
         spin_frame: root.qr_modal_spin_frame;

@@ -7,11 +7,13 @@
  *     via DT_RPATH and dlopens `libzbar.so.0` (zero Boost/Abseil/ImageMagick conflicts).
  *   - Configures `libcamera::Orientation::Rotate180` to match CardputerZero's upright
  *     IMX219_PLCC mounting (cancelling the standard RPi imx219 DT 180-deg property in
- *     sensor hardware with software fallback), plus `820x616` YUV420 (exact 2:1 vc4 ISP
- *     downscale of IMX219's full-FOV 1640x1232 2x2-binned mode) locked at 30-60 FPS.
- *   - Publishes 160x120 luma viewfinder frames via a lock-free seqlock shared-memory
+ *     sensor hardware with software fallback), plus full-FOV 1640x1232 YUV420 capture.
+ *   - Decodes at 820x616 by default, periodically using the full luma plane on misses.
+ *   - Publishes 160x120 RGB or luma viewfinder frames via a lock-free seqlock shared-memory
  *     file (`.shm` / `.bin`) while running `zbar` asynchronously on a background thread.
  */
+
+#include "qr-resolution.h"
 
 #include <algorithm>
 #include <atomic>
@@ -59,9 +61,13 @@ struct PreviewShmLayout {
     uint32_t seq; /* odd = write in progress, non-zero even = valid frame */
     uint16_t width;
     uint16_t height;
-    uint32_t reserved;
-    uint8_t pixels[PREVIEW_W * PREVIEW_H];
+    uint8_t rgb;       // RGB888 follows the header instead of Y8
+    uint8_t zoom;      // UI writes 0 for 1x or 2 for 2x
+    uint8_t can_zoom;
+    uint8_t extensions; // 0 on legacy helpers, otherwise 1 + number of 10s extensions
 };
+
+static_assert(sizeof(PreviewShmLayout) == 16);
 
 std::atomic<bool> g_stop{false};
 
@@ -226,7 +232,7 @@ void extract_luma(const uint8_t *src, size_t src_len,
 
 class PreviewWriter {
 public:
-    explicit PreviewWriter(std::string path) : path_(std::move(path))
+    PreviewWriter(std::string path, bool color) : path_(std::move(path)), color_(color)
     {
         if (path_.empty()) return;
         is_shm_ = (path_.size() >= 4 &&
@@ -234,29 +240,31 @@ public:
                     path_.compare(path_.size() - 4, 4, ".bin") == 0));
         if (!is_shm_) return;
 
+        map_size_ += (color_ ? 3 : 1) * PREVIEW_W * PREVIEW_H;
         std::string new_path = path_ + ".new";
         int fd = open(new_path.c_str(), O_CREAT | O_RDWR | O_TRUNC | O_CLOEXEC, 0644);
         if (fd < 0) return;
         (void)fchmod(fd, 0644);
-        if (ftruncate(fd, static_cast<off_t>(sizeof(PreviewShmLayout))) != 0) {
+        if (ftruncate(fd, static_cast<off_t>(map_size_)) != 0) {
             close(fd);
             unlink(new_path.c_str());
             return;
         }
-        void *m = mmap(nullptr, sizeof(PreviewShmLayout), PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
+        void *m = mmap(nullptr, map_size_, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
         close(fd);
         if (m == MAP_FAILED) {
             unlink(new_path.c_str());
             return;
         }
         shm_ = static_cast<PreviewShmLayout *>(m);
-        std::memset(shm_, 0, sizeof(PreviewShmLayout));
+        std::memset(shm_, 0, map_size_);
         shm_->magic = PREVIEW_MAGIC;
         shm_->width = PREVIEW_W;
         shm_->height = PREVIEW_H;
+        shm_->extensions = 1;
         __atomic_store_n(&shm_->seq, 0U, __ATOMIC_RELEASE);
         if (std::rename(new_path.c_str(), path_.c_str()) != 0) {
-            munmap(shm_, sizeof(PreviewShmLayout));
+            munmap(shm_, map_size_);
             shm_ = nullptr;
             unlink(new_path.c_str());
         }
@@ -265,7 +273,7 @@ public:
     ~PreviewWriter()
     {
         if (shm_) {
-            munmap(shm_, sizeof(PreviewShmLayout));
+            munmap(shm_, map_size_);
             shm_ = nullptr;
         }
         if (!path_.empty()) {
@@ -275,12 +283,72 @@ public:
         }
     }
 
+    // The UI owns this counter after publication. A cumulative count keeps
+    // rapid presses between two camera frames from collapsing into one.
+    unsigned extra_seconds() const
+    {
+        if (!shm_) return 0;
+        const unsigned count = __atomic_load_n(&shm_->extensions, __ATOMIC_RELAXED);
+        return count ? (count - 1) * 10 : 0;
+    }
+
+    // Use the first frame's actual field of view, in sensor coordinates.
+    // Apply the crop before ISP scaling so zbar benefits from the zoom too.
+    void observe_crop(const libcamera::Request &req, bool stats)
+    {
+        if (!shm_ || !color_) return;
+        auto crop = req.metadata().get(libcamera::controls::ScalerCrop);
+        if (!crop || crop->isNull()) return;
+        if (full_.isNull()) full_ = *crop;
+        if (stats && *crop != last_) {
+            std::fprintf(stderr, "ScalerCrop %s\n", crop->toString().c_str());
+            last_ = *crop;
+        }
+        shm_->can_zoom = 1;
+    }
+
+    void apply_zoom(libcamera::Request &req)
+    {
+        if (full_.isNull()) return;
+        const bool zoomed = __atomic_load_n(&shm_->zoom, __ATOMIC_RELAXED) == 2;
+        if (zoomed == zoomed_) return;
+        zoomed_ = zoomed;
+        const unsigned factor = zoomed ? 2 : 1;
+        libcamera::Size size(full_.width / factor, full_.height / factor);
+        req.controls().set(libcamera::controls::ScalerCrop, size.centeredTo(full_.center()));
+    }
+
     void update(const uint8_t *src, size_t src_len,
                 uint32_t w, uint32_t h, uint32_t stride,
                 const libcamera::PixelFormat &fmt, bool sw_rot180)
     {
         if (path_.empty() || w == 0 || h == 0) return;
 
+        // The IMX219 pipeline uses contiguous I420 with half-stride chroma.
+        const size_t y_len = static_cast<size_t>(stride) * h;
+        if (shm_ && color_ && fmt == libcamera::formats::YUV420 &&
+            stride >= w && !(stride % 2) && !(h % 2) && src_len >= y_len + y_len / 2) {
+            uint8_t rgb[PREVIEW_W * PREVIEW_H * 3];
+            auto *dst = rgb;
+            auto channel = [](int v) { return static_cast<uint8_t>(std::clamp(v, 0, 255)); };
+            for (unsigned py = 0; py < PREVIEW_H; ++py) {
+                unsigned y = (2 * py + 1) * h / (2 * PREVIEW_H);
+                if (sw_rot180) y = h - 1 - y;
+                for (unsigned px = 0; px < PREVIEW_W; ++px) {
+                    unsigned x = (2 * px + 1) * w / (2 * PREVIEW_W);
+                    if (sw_rot180) x = w - 1 - x;
+                    const size_t uv = y_len + (y / 2) * (stride / 2) + x / 2;
+                    int l = src[y * stride + x];
+                    int u = src[uv] - 128, v = src[uv + y_len / 4] - 128;
+                    // Full-range sYCC (BT.601).
+                    *dst++ = channel(l + ((359 * v + 128) >> 8));
+                    *dst++ = channel(l - ((88 * u + 183 * v + 128) >> 8));
+                    *dst++ = channel(l + ((454 * u + 128) >> 8));
+                }
+            }
+            publish(rgb, sizeof(rgb), true);
+            return;
+        }
         uint8_t small_buf[PREVIEW_W * PREVIEW_H];
         const bool planar_y = (fmt == libcamera::formats::YUV420 || fmt == libcamera::formats::NV12 ||
                                fmt == libcamera::formats::NV21 || fmt == libcamera::formats::R8);
@@ -331,11 +399,7 @@ public:
         }
 
         if (shm_) {
-            uint32_t odd = seq_ + 1U;
-            __atomic_store_n(&shm_->seq, odd, __ATOMIC_RELEASE);
-            std::memcpy(shm_->pixels, small_buf, sizeof(small_buf));
-            seq_ = odd + 1U;
-            __atomic_store_n(&shm_->seq, seq_, __ATOMIC_RELEASE);
+            publish(small_buf, sizeof(small_buf), false);
             return;
         }
 
@@ -350,7 +414,20 @@ public:
     }
 
 private:
+    void publish(const uint8_t *pixels, size_t len, bool rgb)
+    {
+        __atomic_store_n(&shm_->seq, seq_ + 1U, __ATOMIC_SEQ_CST);
+        shm_->rgb = rgb;
+        std::memcpy(reinterpret_cast<uint8_t *>(shm_) + sizeof(PreviewShmLayout), pixels, len);
+        seq_ += 2U;
+        __atomic_store_n(&shm_->seq, seq_, __ATOMIC_RELEASE);
+    }
+
     std::string path_;
+    bool color_;
+    size_t map_size_ = sizeof(PreviewShmLayout);
+    libcamera::Rectangle full_, last_;
+    bool zoomed_ = false;
     bool is_shm_ = false;
     PreviewShmLayout *shm_ = nullptr;
     uint32_t seq_ = 0;
@@ -431,6 +508,51 @@ bool try_zbar_scan(ZbarApi &zb, void *scanner, const uint8_t *luma, uint32_t w, 
     return found;
 }
 
+// Only the decoder thread uses these buffers. The original frame remains
+// available for --out even when recognition succeeds at half resolution.
+struct AdaptiveDecoder {
+    unsigned attempts = 0, full_scans = 0;
+    std::vector<uint8_t> reduced, stretched;
+
+    bool scan(ZbarApi &zb, void *scanner, const std::vector<uint8_t> &frame,
+              unsigned width, unsigned height, bool wifi_only, bool tunnel_only,
+              std::string &sym, std::string &data)
+    {
+        ++attempts;
+        const bool reduce = width >= 1640 && height >= 1232;
+        const bool full = !reduce || qr::use_full_resolution(attempts);
+        if (full) {
+            ++full_scans;
+        } else {
+            qr::half_luma(frame.data(), width, height, reduced);
+            width /= 2;
+            height /= 2;
+        }
+        const auto &input = full ? frame : reduced;
+        auto decode = [&](const std::vector<uint8_t> &pixels) {
+            return try_zbar_scan(zb, scanner, pixels.data(), width, height,
+                                 wifi_only, tunnel_only, sym, data);
+        };
+        if (decode(input)) return true;
+
+        // Keep the contrast retry on alternate fast passes. Never double
+        // the cost of a high-resolution fallback.
+        if ((reduce && full) || attempts % 2 != 0) return false;
+        uint8_t lo = 255, hi = 0;
+        for (size_t i = 0; i < input.size(); i += 16) {
+            lo = std::min(lo, input[i]);
+            hi = std::max(hi, input[i]);
+        }
+        if (hi <= lo + 20) return false;
+        stretched.resize(input.size());
+        for (size_t i = 0; i < input.size(); ++i) {
+            int v = (input[i] - lo) * 255 / (hi - lo);
+            stretched[i] = static_cast<uint8_t>(std::clamp(v, 0, 255));
+        }
+        return decode(stretched);
+    }
+};
+
 } /* namespace */
 
 static std::string default_cancel_path()
@@ -452,7 +574,7 @@ int main(int argc, char **argv)
 {
     double scan_sec = 0.0;
     int burst_count = 4;
-    bool print_stats = false;
+    bool print_stats = false, color = false;
     bool wifi_only = false;
     bool tunnel_only = false;
     std::string out_file;
@@ -474,6 +596,8 @@ int main(int argc, char **argv)
             wifi_only = true;
         } else if (std::strcmp(argv[i], "--tunnel-only") == 0) {
             tunnel_only = true;
+        } else if (std::strcmp(argv[i], "--color") == 0) {
+            color = true;
         } else if (std::strcmp(argv[i], "--stats") == 0) {
             print_stats = true;
         }
@@ -481,7 +605,7 @@ int main(int argc, char **argv)
 
     if (scan_sec <= 0.0 && out_file.empty()) {
         std::fprintf(stderr,
-                     "Usage: cz-qr-scan [--scan <sec> [--preview <file.shm|file.pgm>] "
+                     "Usage: cz-qr-scan [--scan <sec> [--preview <file.shm|file.pgm>] [--color] "
                      "[--cancel <path>] [--wifi-only|--tunnel-only]] [--out <file.pgm> [--burst N]] [--stats]\n");
         return 2;
     }
@@ -507,10 +631,19 @@ int main(int argc, char **argv)
             std::fprintf(stderr, "Failed to initialize zbar scanner\n");
             return 3;
         }
-        zb.scanner_set_config(zb_scanner, 0, 0 /* ZBAR_CFG_ENABLE */, 1);
+        // The filtered modes only accept QR codes. Avoid searching the
+        // larger frames for 1D barcodes that would be discarded anyway.
+        constexpr int enable = 0, qr_code = 64; // ZBAR_CFG_ENABLE, ZBAR_QRCODE
+        if (wifi_only || tunnel_only) {
+            zb.scanner_set_config(zb_scanner, 0, enable, 0);
+            if (zb.scanner_set_config(zb_scanner, qr_code, enable, 1) != 0)
+                zb.scanner_set_config(zb_scanner, 0, enable, 1);
+        } else {
+            zb.scanner_set_config(zb_scanner, 0, enable, 1);
+        }
     }
 
-    PreviewWriter preview_writer(preview_file);
+    PreviewWriter preview_writer(preview_file, color);
 
     libcamera::CameraManager cm;
     if (cm.start() != 0) {
@@ -542,12 +675,9 @@ int main(int argc, char **argv)
                     exit_code = 1;
                 } else {
                     config->orientation = libcamera::Orientation::Rotate180;
-                    if (scan_sec > 0.0) {
-                        config->at(0).size = { 820, 616 };
-                    } else {
-                        config->at(0).size = { 1640, 1232 };
-                    }
+                    config->at(0).size = { 1640, 1232 };
                     config->at(0).pixelFormat = libcamera::formats::YUV420;
+                    if (color) config->at(0).colorSpace = libcamera::ColorSpace::Sycc;
                     config->at(0).bufferCount = 4;
 
                     if (config->validate() == libcamera::CameraConfiguration::Invalid ||
@@ -585,6 +715,13 @@ int main(int argc, char **argv)
                             for (size_t i = 0; i < buffers.size(); i++) {
                                 const auto &pl = buffers[i]->planes()[0];
                                 size_t map_len = pl.offset + pl.length;
+                                // libcamera can expose Y, U and V as separate spans of one fd.
+                                if (color && pix_fmt == libcamera::formats::YUV420) {
+                                    for (const auto &plane : buffers[i]->planes()) {
+                                        if (plane.fd.get() == pl.fd.get() && plane.offset == map_len)
+                                            map_len += plane.length;
+                                    }
+                                }
                                 void *m = mmap(nullptr, map_len, PROT_READ, MAP_SHARED, pl.fd.get(), 0);
                                 if (m == MAP_FAILED) {
                                     mmap_ok = false;
@@ -594,7 +731,7 @@ int main(int argc, char **argv)
                                     m,
                                     map_len,
                                     static_cast<const uint8_t *>(m) + pl.offset,
-                                    pl.length,
+                                    map_len - pl.offset,
                                     pl.fd.get(),
                                 };
                             }
@@ -653,13 +790,11 @@ int main(int argc, char **argv)
                                     bool zb_busy = false;
                                     bool zb_quit = false;
                                     std::atomic<bool> zb_found{false};
-                                    int zb_scans = 0;
+                                    AdaptiveDecoder decoder;
 
                                     std::thread zb_worker;
                                     if (scan_sec > 0.0 && zb_scanner) {
                                         zb_worker = std::thread([&]() {
-                                            std::vector<uint8_t> stretched;
-                                            int pass = 0;
                                             while (true) {
                                                 {
                                                     std::unique_lock<std::mutex> zlk(zb_mtx);
@@ -667,32 +802,14 @@ int main(int argc, char **argv)
                                                     if (zb_quit) break;
                                                 }
 
-                                                pass++;
                                                 std::string sym, dat;
-                                                bool hit = try_zbar_scan(zb, zb_scanner, zb_buf.data(),
-                                                                         width, height, wifi_only, tunnel_only, sym, dat);
-                                                if (!hit && (pass % 2) == 0 && !zb_buf.empty()) {
-                                                    uint8_t lo = 255, hi = 0;
-                                                    for (size_t k = 0; k < zb_buf.size(); k += 16) {
-                                                        if (zb_buf[k] < lo) lo = zb_buf[k];
-                                                        if (zb_buf[k] > hi) hi = zb_buf[k];
-                                                    }
-                                                    if (hi > lo + 20) {
-                                                        stretched.resize(zb_buf.size());
-                                                        int span = static_cast<int>(hi - lo);
-                                                        for (size_t k = 0; k < zb_buf.size(); k++) {
-                                                            int v = (static_cast<int>(zb_buf[k]) - lo) * 255 / span;
-                                                            stretched[k] = static_cast<uint8_t>(std::clamp(v, 0, 255));
-                                                        }
-                                                        hit = try_zbar_scan(zb, zb_scanner, stretched.data(),
-                                                                            width, height, wifi_only, tunnel_only, sym, dat);
-                                                    }
-                                                }
+                                                const bool hit = decoder.scan(zb, zb_scanner, zb_buf,
+                                                                              width, height, wifi_only,
+                                                                              tunnel_only, sym, dat);
 
                                                 bool notify_hit = false;
                                                 {
                                                     std::lock_guard<std::mutex> zlk(zb_mtx);
-                                                    zb_scans++;
                                                     if (hit && !zb_found.load()) {
                                                         found_sym = std::move(sym);
                                                         found_data = std::move(dat);
@@ -746,6 +863,7 @@ int main(int argc, char **argv)
                                             if (idx < mapped.size()) {
                                                 DmaBufReadGuard guard(mapped[idx].dmabuf_fd);
                                                 if (scan_sec > 0.0) {
+                                                    preview_writer.observe_crop(*req, print_stats);
                                                     preview_writer.update(mapped[idx].addr, mapped[idx].len,
                                                                           width, height, stride,
                                                                           pix_fmt, need_sw_rot180);
@@ -779,6 +897,7 @@ int main(int argc, char **argv)
                                             }
 
                                             req->reuse(libcamera::Request::ReuseBuffers);
+                                            preview_writer.apply_zoom(*req);
                                             cam->queueRequest(req);
                                         }
 
@@ -790,7 +909,7 @@ int main(int argc, char **argv)
                                             }
                                             double elapsed = std::chrono::duration<double>(
                                                 std::chrono::steady_clock::now() - t_start).count();
-                                            if (elapsed >= scan_sec) {
+                                            if (elapsed >= scan_sec + preview_writer.extra_seconds()) {
                                                 exit_code = 4;
                                                 break;
                                             }
@@ -812,9 +931,10 @@ int main(int argc, char **argv)
                                     if (print_stats && total_sec > 0.0) {
                                         std::fprintf(stderr,
                                                      "cz-qr-scan stats: frames=%d fps=%.1f size=%ux%u "
-                                                     "hw_rot180=%d zbar_scans=%d\n",
+                                                     "hw_rot180=%d zbar_scans=%u full_scans=%u\n",
                                                      frames_seen, frames_seen / total_sec,
-                                                     width, height, need_sw_rot180 ? 0 : 1, zb_scans);
+                                                     width, height, need_sw_rot180 ? 0 : 1,
+                                                     decoder.attempts, decoder.full_scans);
                                     }
 
                                     cam->stop();

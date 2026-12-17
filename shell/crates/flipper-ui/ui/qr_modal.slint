@@ -4,9 +4,11 @@
 // (Wi-Fi `WIFI:` join, `cz-tunnel` WireGuard/SOCKS/VLESS/SS/Trojan/Hysteria2
 // provisioning, etc.) or renders an integer-scaled QR code on the 320x170 LCD.
 import { FlipperTheme } from "@theme";
+import { SoftBar } from "frame.slint";
 import { ModalChrome } from "modal.slint";
 
 export component QrModal inherits Rectangle {
+    in property <[string]> buttons;
     in property <string> tab;
     in property <length> frame_x;
     in property <length> frame_w;
@@ -15,6 +17,7 @@ export component QrModal inherits Rectangle {
     in property <image> qr_image;
     in property <bool> reticle;
     in property <string> title;
+    in property <string> countdown;
     in property <[string]> lines;
     in property <bool> busy;
     in property <int> spin_frame;
@@ -23,6 +26,22 @@ export component QrModal inherits Rectangle {
     width: 100%;
     height: 100%;
     background: transparent;
+
+    // Center scanner instructions beside the viewfinder. Shared network
+    // details keep their left-aligned list and inline Back hint.
+    property <bool> scanner: root.buttons.length > 0;
+    property <length> column_w: root.frame_w - FlipperTheme.wifi_qr_text_x - 8px;
+    property <length> view_bottom: FlipperTheme.wifi_qr_view_y + FlipperTheme.wifi_qr_view_h;
+    property <length> lines_h: (root.lines.length - 1) * FlipperTheme.wifi_qr_line_pitch
+        + FlipperTheme.kb_text_ink_h;
+    property <length> lines_y: root.scanner
+        ? FlipperTheme.wifi_qr_view_y + Math.floor((FlipperTheme.wifi_qr_view_h - root.lines_h) / 2 / 1px) * 1px
+        : FlipperTheme.wifi_qr_lines_y;
+
+    function text_x(w: length) -> length {
+        return FlipperTheme.wifi_qr_text_x + (root.scanner
+            ? Math.floor((root.column_w - (w - 1px)) / 2 / 1px) * 1px : 0px);
+    }
 
     ModalChrome {
         tab: root.tab;
@@ -43,7 +62,10 @@ export component QrModal inherits Rectangle {
             border-color: FlipperTheme.divider;
             background: FlipperTheme.disabled_bg;
 
-            if root.qr_image.width > 0 && root.reticle: Image {
+            // A stopped camera still has a 160x120 frame. Keep it inside
+            // the viewfinder when the timeout message replaces the reticle.
+            property <bool> camera: root.reticle || root.qr_image.width > root.qr_image.height;
+            if root.qr_image.width > 0 && camera: Image {
                 x: 1px;
                 y: 1px;
                 width: FlipperTheme.wifi_qr_view_w;
@@ -52,7 +74,7 @@ export component QrModal inherits Rectangle {
                 image-rendering: pixelated;
             }
 
-            if root.qr_image.width > 0 && !root.reticle: Image {
+            if root.qr_image.width > 0 && !camera: Image {
                 x: 1px + Math.floor((FlipperTheme.wifi_qr_view_w - self.width) / 2 / 1px) * 1px;
                 y: 1px + Math.floor((FlipperTheme.wifi_qr_view_h - self.height) / 2 / 1px) * 1px;
                 width: root.qr_image.width * 1px;
@@ -64,7 +86,7 @@ export component QrModal inherits Rectangle {
             if root.qr_image.width == 0: Text {
                 x: Math.floor((parent.width - (self.width - 1px)) / 2 / 1px) * 1px;
                 y: Math.floor((parent.height - FlipperTheme.kb_text_ink_h) / 2 / 1px) * 1px;
-                text: "Starting IMX219..";
+                text: root.reticle ? "Starting camera..." : "Camera off";
                 font-size: 16px;
                 font-family: "HaxrCorp 4090";
                 color: FlipperTheme.disabled_fg;
@@ -89,8 +111,8 @@ export component QrModal inherits Rectangle {
         }
 
         Text {
-            x: FlipperTheme.wifi_qr_text_x;
-            y: FlipperTheme.wifi_qr_title_y;
+            x: root.text_x(self.width);
+            y: FlipperTheme.wifi_qr_title_y + (root.scanner ? 3px : 0px);
             text: root.title;
             font-size: 16px;
             font-family: "Born2bSportyV2";
@@ -99,19 +121,40 @@ export component QrModal inherits Rectangle {
 
         Rectangle {
             x: FlipperTheme.wifi_qr_text_x;
-            y: FlipperTheme.wifi_qr_rule_y;
-            width: root.frame_w - FlipperTheme.wifi_qr_text_x - 8px;
+            y: root.scanner ? FlipperTheme.wifi_qr_view_y + FlipperTheme.wifi_qr_rule_y
+                            : FlipperTheme.wifi_qr_rule_y;
+            width: root.column_w;
             height: 1px;
             background: FlipperTheme.divider;
         }
 
         for line[i] in root.lines: Text {
-            x: FlipperTheme.wifi_qr_text_x;
-            y: FlipperTheme.wifi_qr_lines_y + i * FlipperTheme.wifi_qr_line_pitch;
+            x: root.text_x(self.width);
+            y: root.lines_y + i * FlipperTheme.wifi_qr_line_pitch;
             text: line;
             font-size: 16px;
             font-family: "HaxrCorp 4090";
-            color: i == root.lines.length - 1 ? FlipperTheme.black : FlipperTheme.status_dim;
+            color: !root.scanner && i == root.lines.length - 1 ? FlipperTheme.black : FlipperTheme.status_dim;
         }
+
+        if root.countdown != "": Rectangle {
+            x: FlipperTheme.wifi_qr_text_x;
+            y: root.view_bottom - FlipperTheme.wifi_qr_rule_y;
+            width: root.column_w;
+            height: 1px;
+            background: FlipperTheme.divider;
+        }
+        if root.countdown != "": Text {
+            x: root.text_x(self.width);
+            y: root.view_bottom - Math.floor((FlipperTheme.wifi_qr_rule_y + FlipperTheme.kb_text_ink_h) / 2 / 1px) * 1px;
+            text: root.countdown;
+            font-size: 16px;
+            font-family: "HaxrCorp 4090";
+            color: FlipperTheme.black;
+        }
+    }
+
+    if root.buttons.length > 0: SoftBar {
+        buttons: root.buttons;
     }
 }

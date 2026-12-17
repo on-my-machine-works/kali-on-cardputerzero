@@ -4069,7 +4069,14 @@ fn apply_wifi(
         wifi::Act::ScanQr => "Scan",
         wifi::Act::Hidden | wifi::Act::Divider => "",
     };
-    screen.set_wifi_buttons(demo::labels(&["Back", "", "", "", action]));
+    screen.set_wifi_buttons(match modal {
+        wifi::Modal::ScanQr(scan) => cz::qr_scanner::scan_buttons(
+            scan.scanner.as_ref(),
+            scan.timed_out || scan.error.is_some(),
+        ),
+        wifi::Modal::ShareQr(_) => Default::default(),
+        _ => demo::labels(&["Back", "", "", "", action]),
+    });
     screen.set_wifi_modal_spin_frame(spin);
     screen.set_wifi_modal_toast(toast.into());
     screen.set_wifi_modal_busy(busy);
@@ -4185,38 +4192,37 @@ fn apply_wifi(
         }
 
         wifi::Modal::ScanQr(scan) => {
-            let layout = wifi::qr_layout();
+            let layout = flipper_ui::wifi::qr_scan_layout();
             let col_w = layout.frame_w - m::WIFI_QR_TEXT_X - 8;
             screen.set_wifi_modal_tab(wifi::SCAN_QR_TAB.into());
             screen.set_wifi_qr_image(scan.frame.clone().unwrap_or_default());
-            screen.set_wifi_qr_reticle(scan.joining_ssid.is_none() && scan.error.is_none());
-            let (title, lines): (String, [&str; 4]) = if let Some(ssid) = &scan.joining_ssid {
-                (
-                    flipper_ui::font::fit(ssid, col_w),
-                    ["Joining network", "via Wi-Fi QR..", "", "[Esc] Cancel"],
-                )
-            } else if let Some(err) = &scan.error {
-                let l1 = wifi::one_line(err, col_w);
-                screen.set_wifi_qr_title("Scanner unavailable".into());
-                screen.set_wifi_qr_lines(slint::ModelRc::new(slint::VecModel::from(vec![
-                    slint::SharedString::from(l1.as_str()),
-                    slint::SharedString::from("Close Camera app"),
-                    slint::SharedString::from("and try again."),
-                    slint::SharedString::from("[Esc] Back"),
-                ])));
-                place(&layout);
-                screen.set_wifi_overlay(3);
-                return;
-            } else {
-                (
-                    "Point at Wi-Fi QR".into(),
-                    ["Phone Share Wi-Fi", "or router sticker.", "WPA2/3 & Hidden", "[Esc] Cancel"],
-                )
-            };
+            screen.set_wifi_qr_reticle(scan.scanner.is_some());
+            screen.set_wifi_qr_countdown(cz::qr_scanner::countdown(scan.scanner.as_ref()));
+            let (title, lines): (String, Vec<slint::SharedString>) =
+                if let Some(ssid) = &scan.joining_ssid {
+                    (flipper_ui::font::fit(ssid, col_w), vec!["Joining network...".into()])
+                } else if scan.timed_out {
+                    (
+                        "No QR code found".into(),
+                        vec!["Keep the whole code in view".into(), "and try again.".into()],
+                    )
+                } else if let Some(err) = &scan.error {
+                    (
+                        "Scanner unavailable".into(),
+                        vec![
+                            wifi::one_line(err, col_w).into(),
+                            "Close Camera app".into(),
+                            "and try again.".into(),
+                        ],
+                    )
+                } else {
+                    (
+                        "Scan to join".into(),
+                        vec!["Keep the whole QR code".into(), "in view and hold steady.".into()],
+                    )
+                };
             screen.set_wifi_qr_title(title.into());
-            screen.set_wifi_qr_lines(slint::ModelRc::new(slint::VecModel::from(
-                lines.into_iter().map(slint::SharedString::from).collect::<Vec<_>>(),
-            )));
+            screen.set_wifi_qr_lines(slint::ModelRc::new(slint::VecModel::from(lines)));
             place(&layout);
             screen.set_wifi_overlay(3);
         }
@@ -4227,6 +4233,7 @@ fn apply_wifi(
             screen.set_wifi_modal_tab(wifi::SHARE_QR_TAB.into());
             screen.set_wifi_qr_image(share.image.clone());
             screen.set_wifi_qr_reticle(false);
+            screen.set_wifi_qr_countdown(Default::default());
             screen.set_wifi_qr_title(flipper_ui::font::fit(&share.ssid, col_w).into());
             let sec = if share.open_net { "Security: Open" } else { "Security: WPA/2/3" };
             let vis = if share.hidden { "Hidden SSID: Yes" } else { "Scan with phone" };
@@ -9443,7 +9450,14 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
                         }
                     }
                     wifi::Modal::ScanQr(scan) => {
-                        if leaving {
+                        if (scan.timed_out || scan.error.is_some())
+                            && matches!(event.key, FlipperKey::Ok | FlipperKey::Run)
+                        {
+                            *scan = wifi::QrScan::open();
+                            wifi_dirty = true;
+                        } else if scan.scanner.as_mut().is_some_and(|s| s.control_key(event.key)) {
+                            wifi_dirty = true;
+                        } else if leaving {
                             scan.scanner = None;
                             wifi_op = None;
                             wifi_toast = None;
@@ -12153,43 +12167,43 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
         if screen.get_screen() == Screen::Wifi {
             // Live 30 FPS IMX219 Wi-Fi QR viewfinder frame & decode check.
             if let wifi::Modal::ScanQr(scan) = &mut wifi_modal {
+                use cz::qr_scanner::ScanOutcome;
                 let mut close_scan = false;
                 if let Some(scanner) = scan.scanner.as_mut() {
+                    wifi_dirty |= scanner.tick(Instant::now());
                     if let Some(img) = scanner.poll_frame() {
                         scan.frame = Some(img);
                         wifi_dirty = true;
                     }
-                    if let Some(outcome) = scanner.try_finish() {
-                        scan.scanner = None;
-                        match outcome {
-                            Ok(Some(qr)) => {
-                                if net_now.wifi_connected && net_now.ssid == qr.ssid {
-                                    close_scan = true;
-                                } else {
-                                    scan.joining_ssid = Some(qr.ssid.clone());
-                                    let op_kind = if qr.password.is_empty() {
-                                        wifi::Op::JoinOpen
-                                    } else {
-                                        wifi::Op::JoinKeyed {
-                                            ssid: qr.ssid.clone(),
-                                            draft: String::new(),
-                                        }
-                                    };
-                                    wifi_op = Some((
-                                        op_kind,
-                                        wifi::spawn_op(move || wifi::connect_qr(&qr)),
-                                    ));
-                                }
-                            }
-                            Ok(None) => {
+                }
+                if let Some(outcome) = scan.try_finish() {
+                    match outcome {
+                        Ok(ScanOutcome::Decoded(qr)) => {
+                            if net_now.wifi_connected && net_now.ssid == qr.ssid {
                                 close_scan = true;
-                            }
-                            Err(e) => {
-                                scan.error = Some(e);
+                            } else {
+                                scan.joining_ssid = Some(qr.ssid.clone());
+                                let op_kind = if qr.password.is_empty() {
+                                    wifi::Op::JoinOpen
+                                } else {
+                                    wifi::Op::JoinKeyed {
+                                        ssid: qr.ssid.clone(),
+                                        draft: String::new(),
+                                    }
+                                };
+                                wifi_op =
+                                    Some((op_kind, wifi::spawn_op(move || wifi::connect_qr(&qr))));
                             }
                         }
-                        wifi_dirty = true;
+                        Ok(ScanOutcome::TimedOut) => scan.timed_out = true,
+                        Ok(ScanOutcome::Cancelled) => {
+                            close_scan = true;
+                        }
+                        Err(e) => {
+                            scan.error = Some(e);
+                        }
                     }
+                    wifi_dirty = true;
                 }
                 if close_scan {
                     wifi_modal = wifi::Modal::None;

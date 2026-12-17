@@ -16,8 +16,7 @@ pub enum Bar {
     Wifi,
 }
 
-/// Text prompts display their own key hints. The Wi-Fi QR overlay also
-/// covers the soft bar and handles its own closing key.
+/// Text prompts and static QR codes display their own key hints.
 pub fn bar_for(screen: Screen, qr_shown: bool) -> Option<Bar> {
     match screen {
         Screen::Idle => Some(Bar::Idle),
@@ -37,11 +36,17 @@ pub fn shown(screen: &Root) -> Option<[String; 5]> {
     let qr_shown = screen.get_detail_qr().size().width > 0;
     let model = match bar_for(screen.get_screen(), qr_shown)? {
         Bar::Idle => screen.get_idle_buttons(),
+        Bar::Menu if screen.get_qr_modal_open() => screen.get_qr_modal_buttons(),
         Bar::Menu => screen.get_menu_buttons(),
         Bar::App => screen.get_app_buttons(),
         Bar::Detail => screen.get_detail_buttons(),
         Bar::Modem => screen.get_modem_buttons(),
-        // Wi-Fi overlays handle their own keys, including the IP editor.
+        // Only the scanner draws a bar over the Wi-Fi page. Share QR uses Esc.
+        Bar::Wifi
+            if screen.get_wifi_overlay() == 3 && screen.get_wifi_buttons().row_count() > 0 =>
+        {
+            screen.get_wifi_buttons()
+        }
         Bar::Wifi if screen.get_wifi_overlay() != 0 => return None,
         Bar::Wifi => screen.get_wifi_buttons(),
     };

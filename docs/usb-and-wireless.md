@@ -34,7 +34,7 @@ Rules for disk images:
 
 ## Wireless, Monitor Mode & Kali Toolsets
 
-- **Wi-Fi (`wlan0`, 2.4 GHz)** — Press **[4] WiFi** on the home screen. Choose a network or scan a Wi-Fi QR code. Open a connected or saved network to share its QR code or change its settings. In a terminal, use `nmtui` or `nmcli`.
+- **Wi-Fi (`wlan0`, 2.4 GHz)** — Press **[4] WiFi** on the home screen. Choose a network or scan a Wi-Fi QR code. Press **[6] Zoom** to switch between 1× and 2×, or use Left and Right. The scanner counts down from 14 seconds. Press **[8] +10s** to add ten seconds without restarting. If it times out, press **[8] Retry** or **[4] Back**. Open a connected or saved network to share its QR code or change its settings. In a terminal, use `nmtui` or `nmcli`.
   - **Power Saving** is off by default. Turn it on to conserve battery.
   - **Connection Retries** — With **Auto Join** on, choose **Unlimited** to keep trying until the network is back.
   - **IPv4 / IPv6** — Press **Enter** to edit the address or DNS, then **[8] Apply**. If connected, press **[8] Keep** within 30 seconds or the previous settings return. Changing the address can interrupt SSH.

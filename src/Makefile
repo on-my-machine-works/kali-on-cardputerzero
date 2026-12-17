@@ -34,6 +34,12 @@ check: apps
 	@set -e; \
 	tmp=$$(mktemp); \
 	trap 'rm -f "$$tmp"' EXIT; \
+	$(CXX) -std=c++20 -O2 -Wall -Wextra -Werror tests/qr-resolution.cpp -o "$$tmp"; \
+	"$$tmp"; \
+	echo "[OK] QR resolution and sampling"
+	@set -e; \
+	tmp=$$(mktemp); \
+	trap 'rm -f "$$tmp"' EXIT; \
 	CZ_DUMP_PPM="$$tmp" "./$(SPLASH_APP)"; \
 	test "$$(wc -c < "$$tmp")" -eq 163215; \
 	echo "[OK] $(SPLASH_APP) rendered a valid 320x170 PPM frame"

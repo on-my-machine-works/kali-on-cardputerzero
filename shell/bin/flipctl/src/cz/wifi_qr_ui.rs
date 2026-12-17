@@ -6,34 +6,9 @@ use flipper_ui::wifi::{parse_wifi_qr, WifiQr};
 pub use super::qr_scanner::encode_qr_image as share_qr_image;
 use super::qr_scanner::{CameraQrScanner, QrFilter, ScanOutcome};
 
-pub struct QrScanner {
-    inner: CameraQrScanner,
-}
-
-impl QrScanner {
-    pub fn spawn() -> Self {
-        Self { inner: CameraQrScanner::spawn(QrFilter::WifiOnly, 14.0) }
-    }
-
-    pub fn poll_frame(&mut self) -> Option<slint::Image> {
-        self.inner.poll_frame()
-    }
-
-    pub fn try_finish(&mut self) -> Option<Result<Option<WifiQr>, String>> {
-        let outcome = self.inner.try_finish()?;
-        Some(match outcome {
-            Ok(ScanOutcome::Decoded(raw)) => match parse_wifi_qr(&raw) {
-                Some(qr) => Ok(Some(qr)),
-                None => Err("Not a Wi-Fi QR code".into()),
-            },
-            Ok(ScanOutcome::TimedOut | ScanOutcome::Cancelled) => Ok(None),
-            Err(e) => Err(e),
-        })
-    }
-}
-
 pub struct QrScan {
-    pub scanner: Option<QrScanner>,
+    pub scanner: Option<CameraQrScanner>,
+    pub timed_out: bool,
     pub frame: Option<slint::Image>,
     pub joining_ssid: Option<String>,
     pub error: Option<String>,
@@ -41,7 +16,26 @@ pub struct QrScan {
 
 impl QrScan {
     pub fn open() -> Self {
-        Self { scanner: Some(QrScanner::spawn()), frame: None, joining_ssid: None, error: None }
+        Self {
+            scanner: Some(CameraQrScanner::spawn(QrFilter::WifiOnly, 14.0)),
+            timed_out: false,
+            frame: None,
+            joining_ssid: None,
+            error: None,
+        }
+    }
+
+    pub fn try_finish(&mut self) -> Option<Result<ScanOutcome<WifiQr>, String>> {
+        let outcome = self.scanner.as_mut()?.try_finish()?;
+        self.scanner = None;
+        Some(match outcome {
+            Ok(ScanOutcome::Decoded(raw)) => parse_wifi_qr(&raw)
+                .map(ScanOutcome::Decoded)
+                .ok_or_else(|| "Not a Wi-Fi QR code".into()),
+            Ok(ScanOutcome::TimedOut) => Ok(ScanOutcome::TimedOut),
+            Ok(ScanOutcome::Cancelled) => Ok(ScanOutcome::Cancelled),
+            Err(e) => Err(e),
+        })
     }
 }
 

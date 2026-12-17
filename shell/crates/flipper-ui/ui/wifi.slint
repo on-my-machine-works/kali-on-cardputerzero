@@ -543,6 +543,7 @@ export component WifiBody inherits Rectangle {
     in property <image> qr_image;
     in property <bool> qr_reticle;
     in property <string> qr_title;
+    in property <string> qr_countdown;
     in property <[string]> qr_lines;
     in property <[WifiNetRow]> net_rows;
     in property <[WifiDetailRow]> detail_rows;
@@ -726,6 +727,7 @@ export component WifiBody inherits Rectangle {
     }
 
     if root.overlay == 3: QrModal {
+        buttons: root.buttons;
         tab: root.modal_tab;
         frame_x: root.modal_x;
         frame_w: root.modal_w;
@@ -734,6 +736,7 @@ export component WifiBody inherits Rectangle {
         qr_image: root.qr_image;
         reticle: root.qr_reticle;
         title: root.qr_title;
+        countdown: root.qr_countdown;
         lines: root.qr_lines;
         busy: root.modal_busy;
         spin_frame: root.modal_spin_frame;
