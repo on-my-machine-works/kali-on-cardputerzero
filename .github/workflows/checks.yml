@@ -1,0 +1,48 @@
+name: Checks
+
+# The fast gate: every push to any branch, every pull request, and a nightly run
+# that catches runner or package drift before the Monday image build does.
+# Everything it runs lives in scripts/ci/fast-checks.sh, so the same checks run
+# locally with ./scripts/ci/fast-checks.sh before a push.
+
+on:
+  push:
+    branches: ['**']
+    tags-ignore: ['**']
+  pull_request:
+  workflow_dispatch:
+  schedule:
+    - cron: '41 18 * * *'   # 02:41 Asia/Singapore
+
+permissions:
+  contents: read
+
+concurrency:
+  group: checks-${{ github.event.pull_request.number || github.ref }}
+  # Superseded runs on a branch or PR are cancelled; every commit on main is checked.
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+
+jobs:
+  fast:
+    name: Scripts, configs, themes, policy & C helpers
+    # Same image and CPU architecture as the release build, so sudo, cvtsudoers
+    # and the -march=armv8-a+crc C build behave exactly as they do there.
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 15
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Install check tools
+        run: |
+          sudo apt-get update -qq
+          sudo DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+            shellcheck python3 python3-yaml build-essential sudo openssh-client iproute2
+          # Pinned, so a new actionlint release cannot turn the gate red by itself.
+          python3 -m pip install --user --break-system-packages 'actionlint-py==1.7.12.25'
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+
+      - name: Run fast checks
+        run: |
+          chmod +x scripts/ci/fast-checks.sh scripts/lint-linux-policy.sh
+          ./scripts/ci/fast-checks.sh

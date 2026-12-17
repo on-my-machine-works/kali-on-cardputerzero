@@ -1,0 +1,149 @@
+name: Rust
+
+# The three Rust workspaces: the handheld shell (czctl / flipctl), the deck apps,
+# and the Flipper Unleashed emulator. Runs when any of them changes, nightly, and
+# on demand. Commands match the release build's gate (same features, --locked,
+# run from the repo root), plus rustfmt and clippy from shell/ci/cz-check.sh.
+
+on:
+  push:
+    branches: ['**']
+    tags-ignore: ['**']
+    paths:
+      - 'shell/**'
+      - 'deck/**'
+      - 'emulation/**'
+      - '.github/workflows/rust.yml'
+  pull_request:
+    paths:
+      - 'shell/**'
+      - 'deck/**'
+      - 'emulation/**'
+      - '.github/workflows/rust.yml'
+  workflow_dispatch:
+  schedule:
+    - cron: '41 18 * * *'   # 02:41 Asia/Singapore, catches new stable Rust and lints
+
+permissions:
+  contents: read
+
+concurrency:
+  group: rust-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: '0'
+  CARGO_PROFILE_DEV_DEBUG: '0'
+  CARGO_PROFILE_TEST_DEBUG: '0'
+  SHELL_FEATURES: flipctl/device,flipctl/slint,flipctl/remote,flipctl/wayland
+  # Lints that point at real bugs fail the run. Style lints still show up as
+  # warnings on the run and the PR; switch to `-D warnings` (as cz-check.sh does)
+  # once each workspace is clippy-clean.
+  CLIPPY_GATE: -D clippy::correctness -D clippy::suspicious
+
+jobs:
+  shell:
+    name: Shell (fmt, clippy, tests, no-device build)
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 45
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update -qq
+          sudo DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+            build-essential pkg-config libudev-dev libdrm-dev libgbm-dev \
+            libwayland-dev libxkbcommon-dev libfontconfig1-dev
+
+      - name: Install Rust stable toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy, rustfmt
+
+      - name: Cache Cargo registry and build
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: shell
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+
+      - name: rustfmt
+        run: cargo fmt --manifest-path shell/Cargo.toml --all --check
+
+      - name: Tests (device features)
+        run: cargo test --manifest-path shell/Cargo.toml --locked --workspace --features "$SHELL_FEATURES"
+
+      - name: clippy (device features)
+        run: |
+          # shellcheck disable=SC2086 # CLIPPY_GATE is a list of flags
+          cargo clippy --manifest-path shell/Cargo.toml --locked --workspace --all-targets \
+            --features "$SHELL_FEATURES" -- $CLIPPY_GATE
+
+      - name: Slint shell builds without the device feature
+        run: cargo check --manifest-path shell/Cargo.toml --locked -p flipctl --all-targets --features flipctl/slint
+
+  deck:
+    name: Deck apps (tests, clippy)
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 45
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update -qq
+          sudo DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+            build-essential pkg-config libudev-dev libdrm-dev libgbm-dev \
+            libwayland-dev libxkbcommon-dev libfontconfig1-dev
+
+      - name: Install Rust stable toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+
+      - name: Cache Cargo registry and build
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: deck
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+
+      # Run from the repo root, as the release build does: deck/.cargo/config.toml
+      # sets a cross linker meant for x86_64 hosts, which a native arm64 runner lacks.
+      - name: Tests (recorded fixtures)
+        run: CZ_FIXTURE_DIR="$PWD/deck/fixtures" cargo test --manifest-path deck/Cargo.toml --workspace --locked
+
+      - name: clippy
+        run: |
+          # shellcheck disable=SC2086 # CLIPPY_GATE is a list of flags
+          cargo clippy --manifest-path deck/Cargo.toml --workspace --all-targets --locked -- $CLIPPY_GATE
+
+  unleashed:
+    name: Flipper Unleashed emulator (tests)
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 20
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Install Rust stable toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+
+      - name: Cache Cargo registry and build
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: emulation/cz-unleashed
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+
+      - name: Tests
+        run: cargo test --manifest-path emulation/cz-unleashed/Cargo.toml --locked
+
+      # Correctness only for now: src/usb.rs:212 opens a file with both .write(true)
+      # and .append(true), which clippy::suspicious flags. Drop the .write(true)
+      # and this job can use $CLIPPY_GATE like the others.
+      - name: clippy
+        run: cargo clippy --manifest-path emulation/cz-unleashed/Cargo.toml --all-targets --locked -- -D clippy::correctness
