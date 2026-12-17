@@ -5,6 +5,7 @@ name: Rust
 # on demand. Commands match the release build's gate (same features, --locked,
 # run from the repo root), plus rustfmt and clippy from shell/ci/cz-check.sh.
 
+# TODO: As the project grows, split triggers by workspace when redundant jobs start slowing CI or driving up runner costs.
 on:
   push:
     branches: ['**']
@@ -13,12 +14,18 @@ on:
       - 'shell/**'
       - 'deck/**'
       - 'emulation/**'
+      - 'overlays/apps/System/terminal.fap.sh'
+      - 'overlays/payloads/tv-universal.ir'
+      - 'scripts/cz-tunnel'
       - '.github/workflows/rust.yml'
   pull_request:
     paths:
       - 'shell/**'
       - 'deck/**'
       - 'emulation/**'
+      - 'overlays/apps/System/terminal.fap.sh'
+      - 'overlays/payloads/tv-universal.ir'
+      - 'scripts/cz-tunnel'
       - '.github/workflows/rust.yml'
   workflow_dispatch:
   schedule:

@@ -1,4 +1,4 @@
-# /etc/czctl/shell-integration.sh — OSC 133 semantic prompt marks & CardputerZero `cz-ov` pager setup
+# Sourced from /etc/czctl/shell-integration.sh — OSC 133 semantic prompt marks & CardputerZero `cz-ov` pager setup
 # Safe to source from interactive Zsh, Bash, and POSIX login profiles (idempotent).
 
 if [ -x /usr/bin/cz-ov ] && [ -x /usr/bin/ov ]; then

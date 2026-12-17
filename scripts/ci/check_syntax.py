@@ -42,12 +42,16 @@ def main() -> int:
     counts = {"python": 0, "json": 0, "toml": 0, "yaml": 0}
 
     for path in tracked_files():
+        name = path.lower()
+        if "__pycache__/" in path or name.endswith((".pyc", ".pyo")):
+            errors.append((path, "is committed Python bytecode"))
+            continue
+
         with open(path, "rb") as fh:
             data = fh.read()
         if b"\0" in data[:8192]:
             continue  # binary asset
 
-        name = path.lower()
         try:
             if name.endswith(".py") or PY_SHEBANG.match(data.split(b"\n", 1)[0]):
                 counts["python"] += 1
@@ -68,9 +72,6 @@ def main() -> int:
 
         if not name.endswith((".md", ".patch", ".diff")) and CONFLICT.search(data):
             errors.append((path, "contains a merge-conflict marker"))
-
-        if "__pycache__/" in path or name.endswith((".pyc", ".pyo")):
-            errors.append((path, "is committed Python bytecode"))
 
     for path, msg in errors:
         print(f"::error file={path}::{msg}" if ON_ACTIONS else f"[FAIL] {path} {msg}")
