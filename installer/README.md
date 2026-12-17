@@ -42,6 +42,8 @@ Dual-Boot keeps Stock CardputerZero OS, its files, and its apps intact, and copi
 
 Do not cut power while the RAMdisk shrinks the Stock OS partition. Power loss during an in-place filesystem shrink corrupts Stock OS. If a card requires a long shrink, the installer requires a USB-C power cable or sufficient battery charge before you can arm the operation. If a card is larger than 512 GiB, Dual-Boot blocks on-device shrinking so that you flash from a computer instead. A card that big was probably on its way to a camera and got lost.
 
+If the installer returns to Stock at 0%, check `/boot/firmware/kali-engine.log` before retrying. Each staging run builds a fresh RAMdisk from the installed package. After a package upgrade, run the installer again before rebooting if an older installation was already staged. For the same release, the installer checks the cached download or recovers the verified archive from the end of the card when available.
+
 After installation, the CardputerZero boots into the last OS that you used until you switch or remove Kali:
 
 - If you are in Kali, open `Menu -> Apps -> System -> Boot Stock OS` or run `sudo cz-boot-stock` to boot Stock OS.
@@ -76,6 +78,7 @@ You can build the ARM64 binaries, icons, screenshots, and Debian package from th
 ```bash
 make deb          # Build ARM64 binaries, icons, screenshots, and .deb package
 make check        # Run CardputerZero Store policy and Cortex-A53 ABI gates
+sudo ./tests/test_offline_shrink.sh  # Reproduce issue #13 and test the fix (requires faketime)
 sudo make test    # Run end-to-end loop tests (Dual-Boot, switch, removal, Replace, 200 GB SD)
 ```
 
