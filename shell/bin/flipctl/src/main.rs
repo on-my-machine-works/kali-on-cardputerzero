@@ -2922,6 +2922,16 @@ fn clamp_menu_scroll(scroll: i32, selected: i32, row_count: usize, visible: i32)
     scroll.clamp(lo, hi)
 }
 
+// An idle shortcut can be the root of a menu session. Once it closes,
+// the Menu key should open Main again.
+#[cfg(feature = "slint")]
+fn reset_menu_root(stack: &mut Vec<(&'static demo::Menu, i32, i32)>) {
+    stack.truncate(1);
+    if !std::ptr::eq(stack[0].0, &demo::MAIN) {
+        stack[0] = (&demo::MAIN, 0, 0);
+    }
+}
+
 #[cfg(feature = "slint")]
 fn menu_child_index(parent: &'static demo::Menu, child: &'static demo::Menu) -> i32 {
     demo::rows(parent)
@@ -2981,7 +2991,11 @@ fn launch_card(
         return;
     };
     recents.open(name, kind);
-    if stack.get(1).is_some_and(|(m, _, _)| std::ptr::eq(*m, menu)) {
+    if stack
+        .iter()
+        .find(|(m, _, _)| demo::is_card_menu(m))
+        .is_some_and(|(m, _, _)| std::ptr::eq(*m, menu))
+    {
         if let Some(&(top_menu, top_sel, top_scr)) = stack.last() {
             let count = demo::rows(top_menu).len();
             let max_sel = (count as i32 - 1).max(0);
@@ -5459,6 +5473,18 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
     let mut wifi_toast: Option<(String, Instant)> = None;
     let mut wifi_spin = 0i32;
 
+    let mut wifi_parent = Screen::Menu;
+    macro_rules! open_wifi {
+        () => {{
+            wifi_parent = screen.get_screen();
+            wifi_live = Some(wifi::Live::open());
+            wifi_selected = 0;
+            wifi_modal = wifi::Modal::None;
+            wifi_toast = None;
+            wifi_dirty = true;
+        }};
+    }
+
     // Back to the menu a screen was opened from, with that level's own crumb.
     //
     // Every screen that is not the menu leaves it the same way, and the trail has
@@ -6109,7 +6135,7 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
                 Some(Deps::Done(..)) if !deps_detached => {}
                 other => deps = other,
             }
-            stack.truncate(1);
+            reset_menu_root(&mut stack);
             (_, selected, scroll) = stack[0];
             demo::apply_menu(&screen, stack[0].0, &net_now);
             screen.set_breadcrumb("".into());
@@ -9216,7 +9242,12 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
                                 wifi_live = None;
                                 wifi_op = None;
                                 wifi_toast = None;
-                                menu_again!();
+                                if wifi_parent == Screen::Idle {
+                                    screen.set_breadcrumb("".into());
+                                    screen.set_screen(Screen::Idle);
+                                } else {
+                                    menu_again!();
+                                }
                             }
                             _ => {}
                         }
@@ -9761,6 +9792,11 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
                             if menu.title.is_empty() { "main" } else { menu.title }
                         );
                     } else {
+                        if !std::ptr::eq(stack[0].0, &demo::MAIN) {
+                            reset_menu_root(&mut stack);
+                            (_, selected, scroll) = stack[0];
+                            demo::apply_stack(&screen, &stack, &net_now);
+                        }
                         screen.set_screen(Screen::Idle);
                         eprintln!("screen         idle");
                     }
@@ -11113,11 +11149,7 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
                             eprintln!("screen         menu");
                         }
                         Some(Act::Wifi) => {
-                            wifi_live = Some(wifi::Live::open());
-                            wifi_selected = 0;
-                            wifi_modal = wifi::Modal::None;
-                            wifi_toast = None;
-                            wifi_dirty = true;
+                            open_wifi!();
                             screen.set_breadcrumb("> Wi-Fi".into());
                             screen.set_screen(Screen::Wifi);
                         }
@@ -11169,7 +11201,6 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
                         }
                         Some(Act::Kali) => {
                             stack.clear();
-                            stack.push((&demo::MAIN, 0, 0));
                             stack.push((&demo::KALI, 0, 0));
                             selected = 0;
                             scroll = 0;
@@ -11281,11 +11312,7 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
                         // are several nmcli processes a minute between them, and
                         // nothing else on the device wants either.
                         demo::Act::Wifi => {
-                            wifi_live = Some(wifi::Live::open());
-                            wifi_selected = 0;
-                            wifi_modal = wifi::Modal::None;
-                            wifi_toast = None;
-                            wifi_dirty = true;
+                            open_wifi!();
                             stack.last_mut().unwrap().1 = selected;
                             stack.last_mut().unwrap().2 = scroll;
                             let trail = demo::crumb(&stack, "Wi-Fi");
@@ -12753,6 +12780,19 @@ mod switcher_settings_tests {
         assert_eq!(clamp_menu_scroll(5, 11, 6, visible), 0);
         assert_eq!(clamp_menu_scroll(0, 7, 8, visible), 2);
         assert_eq!(clamp_menu_scroll(4, 2, 10, visible), 2);
+    }
+
+    #[test]
+    fn idle_kali_has_no_menu_parent_and_home_restores_main() {
+        let mut stack = vec![(&demo::KALI, 0, 0)];
+        assert_eq!(open_screen(flipper_ui::ui::Screen::Menu, &stack), Some(demo::KALI.title));
+        reset_menu_root(&mut stack);
+        assert!(std::ptr::eq(stack[0].0, &demo::MAIN));
+
+        let mut stack = vec![(&demo::MAIN, 4, 1), (&demo::KALI, 0, 0)];
+        reset_menu_root(&mut stack);
+        assert_eq!(stack.len(), 1);
+        assert_eq!((stack[0].1, stack[0].2), (4, 1));
     }
 
     #[test]
