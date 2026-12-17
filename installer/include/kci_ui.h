@@ -214,11 +214,6 @@ static inline int kci_draw_bold_px(int x, int y, const char *s, int max_w_px, ui
 
 static inline int kci_draw_ui_px(int x, int y, const char *s, int max_w_px, uint16_t col)
 {
-    return kci_draw_font_px(&KCI_FONT_UI, x, y, s, max_w_px, 1, col);
-}
-
-static inline int kci_draw_mono_px(int x, int y, const char *s, int max_w_px, uint16_t col)
-{
     return kci_draw_font_px(&KCI_FONT_MONO, x, y, s, max_w_px, 1, col);
 }
 
@@ -311,7 +306,7 @@ static inline void draw_str(int x, int y, const char *s, uint16_t col)
 static inline int kci_draw_wrapped(int x, int y, int max_cols, int max_lines,
                                    int line_h, const char *text, uint16_t col)
 {
-    return kci_draw_wrapped_font(&KCI_FONT_UI, x, y, max_cols * 6, max_lines, line_h, text, col);
+    return kci_draw_wrapped_font(&KCI_FONT_MONO, x, y, max_cols * 6, max_lines, line_h, text, col);
 }
 
 static inline int kci_badge_width(const char *s)
@@ -344,12 +339,9 @@ static inline void draw_badge_right(int right_x, int y, const char *s,
     draw_badge_ex(right_x - w, y, 13, -1, s, bg, fg, brd);
 }
 
-/* 5x5 rounded pixel LED indicator dot */
-static inline void kci_draw_dot(int x, int y, uint16_t col)
+static inline void kci_draw_marker(int x, int y, uint16_t col)
 {
-    fill_rect(x + 1, y,     3, 1, col);
-    fill_rect(x,     y + 1, 5, 3, col);
-    fill_rect(x + 1, y + 4, 3, 1, col);
+    fill_rect(x, y, 5, 5, col);
 }
 
 static inline char kci_spinner_char(int tick)
@@ -489,7 +481,7 @@ static inline void kci_draw_topbar(const char *title, const char *subtitle)
         kci_draw_font_n(&KCI_FONT_MONO, rx, 2, bat_s, strlen(bat_s), bcol);
     }
 
-    /* Title in Born2bSportyV2 (baseline y = 11) + subtitle in Busy9px (baseline y = 11) */
+    /* Align the title and subtitle baselines despite their different fonts. */
     int max_title_w = rx - 6 - 36;
     int tw = kci_draw_bold_px(36, 2, title ? title : "", max_title_w, COL_TEXT);
 

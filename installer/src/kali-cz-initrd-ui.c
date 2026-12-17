@@ -151,21 +151,21 @@ static void render_status_frame(const struct initrd_status *st, int anim_tick, i
         snprintf(el_buf, sizeof(el_buf), "[%c] %02d:%02d",
                  kci_spinner_char(anim_tick), elapsed_sec / 60, elapsed_sec % 60);
         int ex = 12 + kci_badge_width(badge_txt) + 8;
-        kci_draw_mono_px(ex, 27, el_buf, 110, COL_DIM);
+        kci_draw_ui_px(ex, 27, el_buf, 110, COL_DIM);
     }
 
     kci_draw_big_pct(LCD_W - 12, 25, st->pct, is_err ? COL_RED : (is_done ? COL_GREEN : COL_WHITE));
 
     kci_draw_bold_px(12, 45, st->phase, LCD_W - 24, COL_WHITE);
     if (is_err) {
-        int used = kci_draw_wrapped_font(&KCI_FONT_UI, 12, 62, LCD_W - 24, 3, 13,
+        int used = kci_draw_wrapped_font(&KCI_FONT_MONO, 12, 62, LCD_W - 24, 3, 13,
                                          st->detail, rgb565(255, 196, 200));
         if (st->subdetail[0] && used < 4)
             kci_draw_ui_px(12, 62 + used * 13 + 3, st->subdetail, LCD_W - 24, COL_DIM);
     } else {
         draw_bar_active(12, 62, LCD_W - 24, 16, st->pct,
                         is_done ? COL_GREEN : COL_TAB_ACT, is_done ? -1 : anim_tick);
-        kci_draw_mono_px(12, 84, st->detail, LCD_W - 24, COL_CYAN);
+        kci_draw_ui_px(12, 84, st->detail, LCD_W - 24, COL_CYAN);
         if (st->subdetail[0])
             kci_draw_ui_px(12, 98, st->subdetail, LCD_W - 24, COL_DIM);
     }
@@ -176,16 +176,16 @@ static void render_status_frame(const struct initrd_status *st, int anim_tick, i
     draw_rect(6, 131, LCD_W - 12, 17,
               is_err ? COL_RED : (has_warn ? COL_ORANGE : COL_YELLOW));
     if (is_err) {
-        kci_draw_font_center(&KCI_FONT_UI, LCD_W / 2, 135,
+        kci_draw_font_center(&KCI_FONT_MONO, LCD_W / 2, 135,
                              "Safe boot restored; rebooting in 8 seconds...", LCD_W - 20, COL_TEXT);
     } else if (is_done) {
-        kci_draw_font_center(&KCI_FONT_UI, LCD_W / 2, 135,
+        kci_draw_font_center(&KCI_FONT_MONO, LCD_W / 2, 135,
                              "Sync complete! Rebooting into Kali Cyberdeck", LCD_W - 20, COL_GREEN);
     } else if (has_warn) {
-        kci_draw_font_center(&KCI_FONT_UI, LCD_W / 2, 135,
+        kci_draw_font_center(&KCI_FONT_MONO, LCD_W / 2, 135,
                              st->warn, LCD_W - 20, COL_ORANGE);
     } else {
-        kci_draw_font_center(&KCI_FONT_UI, LCD_W / 2, 135,
+        kci_draw_font_center(&KCI_FONT_MONO, LCD_W / 2, 135,
                              "DO NOT POWER OFF OR REMOVE MICROSD CARD", LCD_W - 20, COL_YELLOW);
     }
 
@@ -499,7 +499,7 @@ static void render_log_frame(const struct initrd_status *st, const struct initrd
         snprintf(lead, sizeof(lead), "%c %d%%", kci_spinner_char(anim_tick), st->pct);
         lead_col = has_warn ? COL_ORANGE : COL_CYAN;
     }
-    int lw = kci_draw_mono_px(8, 19, lead, 64, lead_col);
+    int lw = kci_draw_ui_px(8, 19, lead, 64, lead_col);
     kci_draw_font_n(&KCI_FONT_MONO, 8 + lw + 4, 19, "|", 1, COL_BORDER);
 
     int right_edge = LCD_W - 8;
@@ -513,7 +513,7 @@ static void render_log_frame(const struct initrd_status *st, const struct initrd
     int mx = 8 + lw + 12;
     const char *live_txt = st->detail[0] ? st->detail : st->phase;
     if (right_edge > mx + 16)
-        kci_draw_mono_px(mx, 19, live_txt, right_edge - mx, is_err ? COL_WHITE : COL_TEXT);
+        kci_draw_ui_px(mx, 19, live_txt, right_edge - mx, is_err ? COL_WHITE : COL_TEXT);
 
     /* 9-row scrollable ProFont11 monospace log viewport */
     fill_rect(4, 33, LCD_W - 8, 117, COL_PANEL);
@@ -532,7 +532,7 @@ static void render_log_frame(const struct initrd_status *st, const struct initrd
                 case ILOG_ERR:   col = COL_RED;    break;
                 default:         col = COL_TEXT;   break;
             }
-            kci_draw_mono_px(9, 36 + i * 12, lr->rows[slot], LCD_W - 20, col);
+            kci_draw_ui_px(9, 36 + i * 12, lr->rows[slot], LCD_W - 20, col);
         }
         if (lr->count > KCI_INITRD_LOG_VIEW) {
             int track_y = 36, track_h = 109;

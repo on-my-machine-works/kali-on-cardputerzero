@@ -307,21 +307,21 @@ static void evaluate_dualboot(const struct app_state *st, long split_mb, struct 
         ev->tier = RISK_BLOCKED;
         snprintf(ev->badge, sizeof(ev->badge), "USE PC!");
         snprintf(ev->reason, sizeof(ev->reason),
-                 "Ext4 errors on Stock p2 (%ld)! Back up & flash from PC.", p->ext4_errors_count);
+                 "Stock p2 errors: %ld. Back up and use a PC.", p->ext4_errors_count);
         return;
     }
     if (disk_mb > 532480) {
         ev->tier = RISK_BLOCKED;
         snprintf(ev->badge, sizeof(ev->badge), "USE PC!");
         snprintf(ev->reason, sizeof(ev->reason),
-                 "SD >512 GiB risks 512MB RAMdisk OOM! Flash from a PC.");
+                 "SD over 512 GiB may exhaust RAM. Use a PC.");
         return;
     }
     if (p->root_used_inodes > 850000) {
         ev->tier = RISK_BLOCKED;
         snprintf(ev->badge, sizeof(ev->badge), "USE PC!");
         snprintf(ev->reason, sizeof(ev->reason),
-                 "%ldk files (>850k) risks 512MB RAM OOM! Flash from PC.",
+                 "%ldk files may exhaust RAM. Flash from a PC.",
                  p->root_used_inodes / 1000);
         return;
     }
@@ -332,7 +332,7 @@ static void evaluate_dualboot(const struct app_state *st, long split_mb, struct 
         ev->min_battery_pct = 60;
         snprintf(ev->badge, sizeof(ev->badge), "USE PC!");
         snprintf(ev->reason, sizeof(ev->reason),
-                 "Not recommended (~%.1fG move, >30m). Widen p2 or use PC.",
+                 "Move ~%.1fG. Expand Stock or use a PC.",
                  (double)reloc / 1024.0);
         return;
     }
@@ -1300,7 +1300,7 @@ static void draw_telemetry_strip(const struct app_state *st)
     snprintf(left, sizeof(left), "SD:%.1fG Free:%.1fG",
              (double)st->probe.disk_mb / 1024.0,
              (double)st->probe.root_free_mb / 1024.0);
-    int lw = kci_draw_mono_px(8, 19, left, 130, COL_CYAN);
+    int lw = kci_draw_ui_px(8, 19, left, 130, COL_CYAN);
     int sep1_x = 8 + lw + 4;
     kci_draw_font_n(&KCI_FONT_MONO, sep1_x, 19, "|", 1, COL_BORDER);
 
@@ -1344,8 +1344,8 @@ static void draw_telemetry_strip(const struct app_state *st)
         snprintf(net_txt, sizeof(net_txt), "Offline");
     }
 
-    kci_draw_dot(mx, 22, dot_col);
-    kci_draw_mono_px(mx + 8, 19, net_txt, mbudget - 8, txt_col);
+    kci_draw_marker(mx, 22, dot_col);
+    kci_draw_ui_px(mx + 8, 19, net_txt, mbudget - 8, txt_col);
 }
 
 static void draw_home_toast(const struct app_state *st, const char *fallback)
@@ -1366,7 +1366,12 @@ static void draw_home_toast(const struct app_state *st, const char *fallback)
                  strstr(txt, "failed"))
             col = COL_YELLOW;
     }
-    kci_draw_ui_px(6, 137, txt, LCD_W - 12, col);
+    int x = 8;
+    if (col != COL_DIM) {
+        kci_draw_marker(x, 140, col);
+        x += 9;
+    }
+    kci_draw_ui_px(x, 137, txt, LCD_W - 8 - x, col == COL_GREEN ? COL_TEXT : col);
 }
 
 static void draw_home_screen(const struct app_state *st)
@@ -1393,12 +1398,12 @@ static void draw_home_screen(const struct app_state *st)
     if (st->probe.dualboot_installed) {
         /* 3 Management cards when Dual-Boot is already installed */
         const char *titles[3] = {
-            "1. Boot Kali Cyberdeck Now",
-            "2. Update / Reinstall Kali (p3)",
-            "3. Remove Kali & Reclaim SD"
+            "Boot Kali Cyberdeck Now",
+            "Update / Reinstall Kali (p3)",
+            "Remove Kali & Reclaim SD"
         };
         char descs[3][64];
-        snprintf(descs[0], sizeof(descs[0]), "Switch boot to p3 (%.1fG) & reboot to Kali",
+        snprintf(descs[0], sizeof(descs[0]), "Restart into Kali (%.1f GiB).",
                  (double)st->probe.dualboot_kali_mb / 1024.0);
         if (!st->source_local && st->rel.ok && st->probe.dualboot_tag[0]) {
             snprintf(descs[1], sizeof(descs[1]), "Installed %.12s -> GitHub %.12s",
@@ -1407,17 +1412,17 @@ static void draw_home_screen(const struct app_state *st)
             snprintf(descs[1], sizeof(descs[1]), "Refresh p3 from %s signed release",
                      st->source_local ? "local .img.xz" : "GitHub");
         }
-        snprintf(descs[2], sizeof(descs[2]), "Delete p3 & grow Stock p2 online (no reboot)");
+        snprintf(descs[2], sizeof(descs[2]), "Give the space back to Stock without rebooting.");
 
         for (int i = 0; i < 3; i++) {
-            int y = 34 + i * 33;
+            int y = 34 + i * 34;
             int sel = (st->home_sel == i);
-            fill_rect(4, y, LCD_W - 8, 31, sel ? COL_SEL_BG : COL_PANEL);
-            draw_rect(4, y, LCD_W - 8, 31, sel ? COL_CYAN : COL_BORDER);
+            fill_rect(4, y, LCD_W - 8, 32, sel ? COL_SEL_BG : COL_PANEL);
+            draw_rect(4, y, LCD_W - 8, 32, sel ? COL_CYAN : COL_BORDER);
             int title_max = (i == 0) ? (LCD_W - 22 - kci_badge_width("READY")) : (LCD_W - 20);
-            kci_draw_bold_px(10, y + 3, titles[i], title_max, sel ? COL_WHITE : COL_TEXT);
+            kci_draw_bold_px(10, y + 4, titles[i], title_max, sel ? COL_WHITE : COL_TEXT);
             if (i == 0)
-                draw_badge_right(LCD_W - 7, y + 3, "READY", rgb565(14, 58, 38), COL_GREEN, COL_GREEN);
+                draw_badge_right(LCD_W - 7, y + 4, "READY", rgb565(14, 58, 38), COL_GREEN, COL_GREEN);
             kci_draw_ui_px(10, y + 17, descs[i], LCD_W - 20, sel ? COL_CYAN : COL_DIM);
         }
         draw_home_toast(st, "In Kali: Apps -> System -> Boot Stock OS");
@@ -1443,21 +1448,21 @@ static void draw_home_screen(const struct app_state *st)
         } else if (db_ev.tier == RISK_CAUTION) {
             b0_bg = COL_PANEL_ALT; b0_fg = COL_YELLOW;
         }
-        fill_rect(4, 34, LCD_W - 8, 47, sel0 ? COL_SEL_BG : COL_PANEL);
-        draw_rect(4, 34, LCD_W - 8, 47, sel0 ? COL_CYAN : COL_BORDER);
-        kci_draw_bold_px(10, 37, "Dual-Boot (Keep Stock + Kali)",
+        fill_rect(4, 34, LCD_W - 8, 48, sel0 ? COL_SEL_BG : COL_PANEL);
+        draw_rect(4, 34, LCD_W - 8, 48, sel0 ? COL_CYAN : COL_BORDER);
+        kci_draw_bold_px(10, 39, "Dual-Boot (Keep Stock + Kali)",
                          LCD_W - 22 - kci_badge_width(b0), sel0 ? COL_WHITE : COL_TEXT);
-        draw_badge_right(LCD_W - 7, 37, b0, b0_bg, b0_fg, b0_fg);
+        draw_badge_right(LCD_W - 7, 38, b0, b0_bg, b0_fg, b0_fg);
         if (db_ok && db_ev.tier >= RISK_NOT_REC) {
             kci_draw_ui_px(10, 52, db_ev.reason, LCD_W - 20, COL_ORANGE);
         } else {
-            kci_draw_ui_px(10, 52, "Shrinks Stock p2 in RAMdisk & adds Kali on p3.",
+            kci_draw_ui_px(10, 52, "Shrink Stock OS to make room for Kali.",
                            LCD_W - 20, sel0 ? COL_TEXT : COL_DIM);
         }
         long kali_gb_tenths = ((st->probe.disk_mb - 513 - st->stock_split_mb) * 10) / 1024;
         if (kali_gb_tenths < 0) kali_gb_tenths = 0;
         char split_line[64];
-        snprintf(split_line, sizeof(split_line), "Split: Stock %.1fG | Kali %ld.%ldG (~%d-%d min)",
+        snprintf(split_line, sizeof(split_line), "Stock %.1fG | Kali %ld.%ldG | ~%d-%d min",
                  (double)st->stock_split_mb / 1024.0, kali_gb_tenths / 10, kali_gb_tenths % 10,
                  db_ev.est_min_lo, db_ev.est_min_hi);
         kci_draw_ui_px(10, 65, split_line, LCD_W - 20, COL_CYAN);
@@ -1469,17 +1474,17 @@ static void draw_home_screen(const struct app_state *st)
                          (rp_ev.tier == RISK_CAUTION ? COL_PANEL_ALT : rgb565(46, 22, 14));
         uint16_t b1_fg = !rp_ok ? COL_RED :
                          (rp_ev.tier == RISK_CAUTION ? COL_YELLOW : COL_ORANGE);
-        fill_rect(4, 84, LCD_W - 8, 47, sel1 ? COL_SEL_BG : COL_PANEL);
-        draw_rect(4, 84, LCD_W - 8, 47, sel1 ? COL_CYAN : COL_BORDER);
-        kci_draw_bold_px(10, 87, "Full In-Place Replace (Single OS)",
+        fill_rect(4, 85, LCD_W - 8, 48, sel1 ? COL_SEL_BG : COL_PANEL);
+        draw_rect(4, 85, LCD_W - 8, 48, sel1 ? COL_CYAN : COL_BORDER);
+        kci_draw_bold_px(10, 90, "Full In-Place Replace (Single OS)",
                          LCD_W - 22 - kci_badge_width(b1), sel1 ? COL_WHITE : COL_TEXT);
-        draw_badge_right(LCD_W - 7, 87, b1, b1_bg, b1_fg, b1_fg);
-        kci_draw_ui_px(10, 102, "Stages verified .img.xz to SD tail & flashes.",
+        draw_badge_right(LCD_W - 7, 89, b1, b1_bg, b1_fg, b1_fg);
+        kci_draw_ui_px(10, 103, "Install Kali on the entire microSD card.",
                        LCD_W - 20, sel1 ? COL_TEXT : COL_DIM);
         char rep_line[64];
-        snprintf(rep_line, sizeof(rep_line), "Erases Stock OS; uses full %.1fG SD (~%d-%d min)",
+        snprintf(rep_line, sizeof(rep_line), "Erases Stock OS | Kali %.1fG | ~%d-%d min",
                  (double)st->probe.disk_mb / 1024.0, rp_ev.est_min_lo, rp_ev.est_min_hi);
-        kci_draw_ui_px(10, 115, rep_line, LCD_W - 20, COL_ORANGE);
+        kci_draw_ui_px(10, 116, rep_line, LCD_W - 20, COL_ORANGE);
 
         draw_home_toast(st, "F/X:Move  4:Check  5:Src  6:Split  H:Help  7:Next");
         kci_draw_softkeys(k4_lbl, "SOURCE",
@@ -1557,11 +1562,10 @@ static void draw_split_screen(const struct app_state *st)
                  ev.est_min_lo, ev.est_min_hi);
     }
 
-    /* Aligned tabular layout in monospaced ProFont11 */
-    fill_rect(12, 63, 7, 7, COL_PURPLE);  kci_draw_mono_px(23, 61, l1, LCD_W - 35, COL_DIM);
-    fill_rect(12, 76, 7, 7, COL_TAB_ACT); kci_draw_mono_px(23, 74, l2, LCD_W - 35, COL_CYAN);
-    fill_rect(12, 89, 7, 7, COL_GREEN);   kci_draw_mono_px(23, 87, l3, LCD_W - 35, COL_GREEN);
-    kci_draw_mono_px(12, 102, l4, LCD_W - 24,
+    kci_draw_marker(13, 64, COL_PURPLE);  kci_draw_ui_px(23, 61, l1, LCD_W - 35, COL_DIM);
+    kci_draw_marker(13, 77, COL_TAB_ACT); kci_draw_ui_px(23, 74, l2, LCD_W - 35, COL_CYAN);
+    kci_draw_marker(13, 90, COL_GREEN);   kci_draw_ui_px(23, 87, l3, LCD_W - 35, COL_GREEN);
+    kci_draw_ui_px(12, 102, l4, LCD_W - 24,
                      (ev.tier >= RISK_NOT_REC) ? COL_ORANGE :
                      (ev.tier == RISK_CAUTION ? COL_YELLOW : COL_TEXT));
 
@@ -1647,10 +1651,10 @@ static void draw_confirm_screen(const struct app_state *st)
             draw_rect(10, 24, LCD_W - 20, 17, COL_RED);
             kci_draw_font_center(&KCI_FONT_BOLD, LCD_W / 2, 27,
                                  "UNSAFE ON-DEVICE: FLASH FROM PC INSTEAD!", LCD_W - 28, COL_WHITE);
-            (void)kci_draw_wrapped_font(&KCI_FONT_UI, 12, 46, LCD_W - 24, 2, 13,
+            (void)kci_draw_wrapped_font(&KCI_FONT_MONO, 12, 46, LCD_W - 24, 2, 13,
                                         db_ev.reason, rgb565(255, 196, 200));
-            kci_draw_ui_px(12, 76, "- RAMdisk has 512MB RAM & zero swap;", LCD_W - 24, COL_TEXT);
-            kci_draw_ui_px(12, 89, "  an OOM or error mid-resize2fs corrupts Stock p2!", LCD_W - 24, COL_ORANGE);
+            kci_draw_ui_px(12, 76, "- The installer has 512 MB of RAM and no swap.", LCD_W - 24, COL_TEXT);
+            kci_draw_ui_px(12, 89, "  A failed resize can corrupt Stock OS.", LCD_W - 24, COL_ORANGE);
             kci_draw_ui_px(12, 105, "- Back up Stock files & flash Kali on a Mac/PC.", LCD_W - 24, COL_GREEN);
             kci_draw_ui_px(12, 120, "- Or use Full Replace if Stock data is backed up.", LCD_W - 24, COL_CYAN);
             kci_draw_softkeys("BACK", "SPLIT", "", "", "CANCEL", 0);
@@ -1767,7 +1771,7 @@ static void draw_password_screen(const struct app_state *st)
     memset(masked, '*', (size_t)show_n);
     masked[show_n] = '_';
     masked[show_n + 1] = '\0';
-    kci_draw_mono_px(26, 67, masked, LCD_W - 52, COL_WHITE);
+    kci_draw_ui_px(26, 67, masked, LCD_W - 52, COL_WHITE);
 
     if (st->pass_err[0]) {
         kci_draw_ui_px(20, 92, st->pass_err, LCD_W - 40, COL_RED);
@@ -1811,18 +1815,18 @@ static void draw_progress_screen(const struct app_state *st)
         kci_draw_ui_px(15, 27, hdr, LCD_W - 30, COL_WHITE);
 
         const char *verbose = st->job_err_full[0] ? st->job_err_full : st->job_detail;
-        (void)kci_draw_wrapped_font(&KCI_FONT_UI, 12, 44, LCD_W - 24, 4, 13,
+        (void)kci_draw_wrapped_font(&KCI_FONT_MONO, 12, 44, LCD_W - 24, 4, 13,
                                     verbose, rgb565(255, 196, 200));
 
         if (is_rem || is_boot) {
             kci_draw_ui_px(12, 100, "Action aborted. Press [5] LOG for full trace.", LCD_W - 24, COL_YELLOW);
             kci_draw_ui_px(12, 113, "Press [4] HOME to return or [7] RETRY.", LCD_W - 24, COL_CYAN);
-            kci_draw_mono_px(12, 126, "Saved log: /tmp/kali-cyberdeck-installer.log", LCD_W - 24, COL_DIM);
+            kci_draw_ui_px(12, 126, "Saved log: /tmp/kali-cyberdeck-installer.log", LCD_W - 24, COL_DIM);
             kci_draw_softkeys("HOME", "LOG", "", "RETRY", "EXIT", 3);
         } else {
             kci_draw_ui_px(12, 100, "Disk NOT modified. Press [5] LOG for output.", LCD_W - 24, COL_YELLOW);
             kci_draw_ui_px(12, 113, "Tip: [6] SOURCE toggles Local/Cached archive.", LCD_W - 24, COL_CYAN);
-            kci_draw_mono_px(12, 126, "Saved log: /tmp/kali-cyberdeck-installer.log", LCD_W - 24, COL_DIM);
+            kci_draw_ui_px(12, 126, "Saved log: /tmp/kali-cyberdeck-installer.log", LCD_W - 24, COL_DIM);
             kci_draw_softkeys("HOME", "LOG", "SOURCE", "RETRY", "EXIT", 3);
         }
         return;
@@ -1875,9 +1879,9 @@ static void draw_progress_screen(const struct app_state *st)
         snprintf(el_s, sizeof(el_s), "%02d:%02d", el / 60, el % 60);
         int ew = kci_text_width(&KCI_FONT_MONO, el_s);
         kci_draw_font_n(&KCI_FONT_MONO, LCD_W - 12 - ew, 88, el_s, strlen(el_s), COL_DIM);
-        kci_draw_mono_px(12, 88, st->job_detail, (LCD_W - 24) - ew - 8, COL_CYAN);
+        kci_draw_ui_px(12, 88, st->job_detail, (LCD_W - 24) - ew - 8, COL_CYAN);
     } else {
-        kci_draw_mono_px(12, 88, st->job_detail, LCD_W - 24, COL_CYAN);
+        kci_draw_ui_px(12, 88, st->job_detail, LCD_W - 24, COL_CYAN);
     }
 
     if (st->job_done) {
@@ -1948,7 +1952,7 @@ static void draw_log_screen(const struct app_state *st)
                 case ALOG_DIM:   col = COL_DIM;   break;
                 default:         col = COL_TEXT;  break;
             }
-            kci_draw_mono_px(9, 21 + i * 12, rtxt, LCD_W - 20, col);
+            kci_draw_ui_px(9, 21 + i * 12, rtxt, LCD_W - 20, col);
         }
         if (st->job_log_count > KCI_LOG_VIEW) {
             int track_y = 21, track_h = 124;
@@ -1989,8 +1993,8 @@ static void draw_help_screen(const struct app_state *st)
     fill_rect(10, 100, LCD_W - 20, 43, COL_BG);
     draw_rect(10, 100, LCD_W - 20, 43, COL_TAB_ACT);
     kci_draw_bold_px(16, 104, "Project & Docs (MIT License):", LCD_W - 32, COL_WHITE);
-    kci_draw_mono_px(16, 116, "github.com/on-my-machine-works", LCD_W - 32, COL_CYAN);
-    kci_draw_mono_px(16, 128, "  /kali-on-cardputerzero", LCD_W - 32, COL_GREEN);
+    kci_draw_ui_px(16, 116, "github.com/on-my-machine-works", LCD_W - 32, COL_CYAN);
+    kci_draw_ui_px(16, 128, "  /kali-on-cardputerzero", LCD_W - 32, COL_GREEN);
 
     kci_draw_softkeys("BACK", "", "", "OK", "", 3);
 }
