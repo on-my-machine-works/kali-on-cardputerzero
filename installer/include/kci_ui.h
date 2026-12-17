@@ -49,7 +49,6 @@ static inline uint16_t rgb565(uint8_t r, uint8_t g, uint8_t b)
     return (uint16_t)(((r >> 3) << 11) | ((g >> 2) << 5) | (b >> 3));
 }
 
-/* Kali Cyberdeck Dark Palette */
 #define COL_BG         rgb565(8, 12, 22)
 #define COL_PANEL      rgb565(15, 22, 38)
 #define COL_PANEL_ALT  rgb565(20, 30, 50)
@@ -273,7 +272,6 @@ static inline int kci_draw_wrapped_font(const struct kci_font *f, int x, int y,
     return drawn;
 }
 
-/* Crisp 2x Born2bSportyV2 display counter (20px cap height), right-aligned to right_x */
 static inline void kci_draw_big_pct(int right_x, int y, int pct, uint16_t col)
 {
     char s[16];
@@ -288,7 +286,6 @@ static inline void kci_draw_big_pct(int right_x, int y, int pct, uint16_t col)
     }
 }
 
-/* Legacy monospace wrappers mapped to ProFont11 (6x11) */
 static inline void draw_str_clip(int x, int y, const char *s, int max_chars, uint16_t col)
 {
     if (!s || max_chars <= 0) return;
@@ -350,7 +347,7 @@ static inline char kci_spinner_char(int tick)
     return frames[(tick >= 0 ? tick : 0) & 3];
 }
 
-/* Fixed-width 22px monospaced spinner ("[|]" + 4px gap) so trailing proportional text never jitters */
+/* Reserve the same width for every frame so the status text stays put. */
 static inline int kci_draw_spinner(int x, int y, int tick, uint16_t col)
 {
     char s[4] = { '[', kci_spinner_char(tick), ']', '\0' };
@@ -449,7 +446,6 @@ static inline void kci_draw_topbar(const char *title, const char *subtitle)
     fill_rect(0, 0, LCD_W, 16, COL_HDR_BG);
     fill_rect(0, 15, LCD_W, 1, COL_BORDER);
 
-    /* KALI brand badge (y = 2..12 -> 11px tall, ProFont11 caps at y = 4..10) */
     fill_rect(3, 2, 29, 11, COL_TAB_ACT);
     kci_draw_font_n(&KCI_FONT_MONO, 6, 2, "KALI", 4, COL_WHITE);
 
@@ -503,7 +499,7 @@ static inline void kci_draw_softkeys(const char *k4, const char *k5, const char 
     for (int i = 0; i < 5; i++) {
         if (!labels[i] || !*labels[i]) continue;
         int cx = KCI_SOFTKEY_X[i];
-        /* Odd 53px width ([cx-26..cx+26]) centers odd (6*N - 1) ProFont11 labels to the exact pixel */
+        /* An odd button width centers the odd-width labels on whole pixels. */
         int bw = 53;
         int bx = cx - bw / 2;
         int is_act = (i == active_slot);
@@ -517,7 +513,6 @@ static inline void kci_draw_softkeys(const char *k4, const char *k5, const char 
         uint16_t brd = is_sure ? COL_YELLOW : (is_act ? COL_CYAN : (is_danger ? COL_RED : COL_BORDER));
         uint16_t fg = (is_act || is_sure) ? COL_WHITE : (is_danger ? rgb565(255, 190, 196) : COL_TEXT);
 
-        /* 13px button height (y = 154..166) gives 2px top + 7px caps + 2px bottom */
         fill_rect(bx, 154, bw, 13, bg);
         draw_rect(bx, 154, bw, 13, brd);
 
@@ -527,7 +522,6 @@ static inline void kci_draw_softkeys(const char *k4, const char *k5, const char 
         else
             kci_draw_font_n(&KCI_FONT_MONO, cx - tw / 2, 155, labels[i], strlen(labels[i]), fg);
 
-        /* Centered 3px downward alignment tick pointing at physical key 4..8 */
         fill_rect(cx - 1, 167, 3, 3, is_sure ? COL_YELLOW : (is_act ? COL_CYAN : COL_DIM));
     }
 }
@@ -1124,7 +1118,6 @@ static inline int kci_evdev_to_ascii(const char sym_map[KCI_TCA8418_SYM_MAX],
     return kci_us_qwerty_to_ascii(code, shift);
 }
 
-/* Normalize Fn-latched (F4..F8, Help, Del), Sym-latched (TCA8418 keymap1), and WASD/JK/Space keys in menus */
 static inline int kci_normalize_menu_key(int code, int is_tca8418)
 {
     switch (code) {

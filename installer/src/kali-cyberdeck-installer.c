@@ -1,13 +1,4 @@
-/*
- * kali-cyberdeck-installer.c — Unprivileged 320x170 RGB565 CardputerZero App
- *                              to Install Kali Linux Cyberdeck Edition (Dual-Boot
- *                              or Full In-Place Replace) Without a Mac or PC
- *
- * Runs strictly as the unprivileged desktop/launcher user (UID 1000).
- * Privileged operations are delegated to /usr/lib/kali-cyberdeck-installer/kali-cz-helper
- * via explicit user-confirmed sudo (using NOPASSWD when configured on Stock OS, or
- * prompting in an on-screen masked password modal piped securely via sudo -S stdin).
- */
+/* The UI runs as the desktop user and delegates privileged work to the helper. */
 
 #include "kci_ui.h"
 #include <sys/wait.h>
@@ -61,10 +52,10 @@ struct sys_probe {
 };
 
 enum risk_tier {
-    RISK_SAFE = 0,      /* Green: RECOMMEND */
-    RISK_CAUTION = 1,   /* Yellow: CAUTION (two-step lock + >=60% bat or USB-C) */
-    RISK_NOT_REC = 2,   /* Orange: USE PC! (slow/heavy shrink; USB-C + lock required) */
-    RISK_BLOCKED = 3    /* Red: USE PC! (hard-blocked OOM / ext4 error hazard) */
+    RISK_SAFE = 0,
+    RISK_CAUTION = 1,
+    RISK_NOT_REC = 2,  /* Requires external power and explicit confirmation. */
+    RISK_BLOCKED = 3
 };
 
 struct install_eval {
@@ -95,9 +86,9 @@ struct app_state {
     enum action_kind pending_action;
     int home_sel;
     enum image_source source;
-    long stock_split_mb;    /* Target Stock OS (p2) size in Dual-Boot mode */
-    int dualboot_armed;     /* Two-step safety lock for Caution / Heavy Dual-Boot shrink */
-    int replace_armed;      /* Two-step safety lock for Full Replace */
+    long stock_split_mb;
+    int dualboot_armed;
+    int replace_armed;
     int anim_tick;
 
     struct sys_probe probe;
@@ -116,7 +107,6 @@ struct app_state {
     char check_status[64];
     struct rel_info check_tmp;
 
-    /* Password modal */
     char sudo_pass[128];
     int sudo_pass_len;
     char pass_err[64];
@@ -127,7 +117,6 @@ struct app_state {
 #define KCI_LOG_FILE_KEEP_B 4096
 #define KCI_UI_LOG_PATH "/tmp/kali-cyberdeck-installer.log"
 
-    /* Async helper job */
     pid_t job_pid;
     int job_out_fd;
     char job_line_buf[512];
@@ -176,7 +165,7 @@ static long net_stock_used_mb(const struct sys_probe *p)
     long used = p->root_used_mb;
     if (p->cache_xz_mb > 0 && used > p->cache_xz_mb + 512) {
         long cand = used - p->cache_xz_mb;
-        /* Only exclude cached .img.xz when Dual-Boot p3 has room for SD-tail evacuation (>=7.1 GiB) */
+        /* Exclude the archive only when it can be moved out of p2 before shrinking. */
         if (p->disk_mb - 513 - (cand + 1280) >= 7296)
             used = cand;
     }
@@ -185,9 +174,10 @@ static long net_stock_used_mb(const struct sys_probe *p)
 
 static long split_step_mb(long disk_mb)
 {
-    if (disk_mb >= 180000) return 4096; /* >= 200 GB decimal SD (~186 GiB): 4 GiB steps */
-    if (disk_mb >= 60000)  return 2048; /* >= 64 GB decimal SD (~59 GiB): 2 GiB steps */
-    return 1024;                        /* < 64 GB SD: 1 GiB steps */
+    /* Approximate the 200 GB and 64 GB card classes in MiB. */
+    if (disk_mb >= 180000) return 4096;
+    if (disk_mb >= 60000)  return 2048;
+    return 1024;
 }
 
 static void clamp_split_mb(struct app_state *st)
@@ -200,8 +190,7 @@ static void clamp_split_mb(struct app_state *st)
         max_stock = min_stock;
 
     if (st->stock_split_mb <= 0) {
-        /* Scale default Stock split on large cards (~35% Stock / ~65% Kali, or used + 3 GiB)
-         * so 128-512 GB cards are not needlessly crammed down to ~7.5 GiB by default. */
+        /* Reserve room for Stock to grow even on a nearly empty card. */
         long def = net_used + 3072;
         long pct35 = ((st->probe.disk_mb - 513) * 35L) / 100L;
         if (pct35 > def) def = pct35;
@@ -267,17 +256,16 @@ static void evaluate_dualboot(const struct app_state *st, long split_mb, struct 
     long reloc = estimate_reloc_mb(p, split_mb);
     ev->reloc_mb = reloc;
 
-    /* Calibrated CardputerZero BCM2710A1 + single 50 MHz 4-bit SDIO bus model */
-    double lo = 5.5; /* Boot, SHA-256, 4.3 GiB xz stream, config/UUID sync */
+    double lo = 5.5; /* Base minutes for verification, flashing and boot setup. */
     double hi = 7.5;
     if (disk_mb - 513 - split_mb >= 6656) {
-        lo += 1.2; /* 32 MiB burst SD-tail evacuation + staged SHA-256 verify */
+        lo += 1.2; /* Copy and verify the archive at the end of the card. */
         hi += 1.8;
     }
-    /* Block-group table scan (~1,520 groups on 200 GB) */
+    /* Block-group scan time scales with card capacity. */
     lo += (double)disk_mb / 260000.0;
     hi += (double)disk_mb / 150000.0;
-    /* Physical single-bus block relocation (~3.5 MB/s best .. ~2.0 MB/s TLC FTL worst) */
+    /* Assume 120 to 210 MiB per minute for relocation on the same card. */
     lo += (double)reloc / 210.0;
     hi += (double)reloc / 120.0;
     /* High-group inode & directory Pass-4 fsync overhead */
@@ -704,7 +692,6 @@ static void sanitize_log_ascii(const char *raw, char *clean, size_t cap)
     clean[j] = '\0';
 }
 
-/* Append to /tmp log file while strictly bounding tmpfs RAM usage to <= 16 KiB */
 static void write_bounded_tmp_log(const char *line)
 {
     if (!line || !*line) return;
@@ -775,7 +762,7 @@ static void append_job_log_kind(struct app_state *st, const char *raw, int persi
 
     st->job_prog_active = 0;
 
-    /* Push word-wrapped 50-char chunks into the 64-line O(1) circular ring buffer (3.5 KiB) */
+    /* Follow new output only if the reader was already at the end. */
     int old_max = (st->job_log_count > KCI_LOG_VIEW) ? (st->job_log_count - KCI_LOG_VIEW) : 0;
     int follow_tail = (st->log_scroll >= old_max);
     const char *p = clean;
@@ -819,7 +806,7 @@ static void append_job_log(struct app_state *st, const char *raw)
     append_job_log_kind(st, raw, 1, ALOG_INFO);
 }
 
-/* Update active phase progress in-place so 0.4s ticks never flood RAM or push history out */
+/* Replace the current progress line so frequent updates preserve log history. */
 static void update_job_progress_log(struct app_state *st)
 {
     char raw[192], clean[192], row[56];
@@ -1137,8 +1124,6 @@ static void cancel_job(struct app_state *st)
     snprintf(st->job_detail, sizeof(st->job_detail), "Partial download kept for resume");
 }
 
-/* ─── Screen Renderers (320x170 RGB565) ────────────────────────────────────── */
-
 static void draw_telemetry_strip(const struct app_state *st)
 {
     fill_rect(4, 18, LCD_W - 8, 14, COL_PANEL);
@@ -1222,7 +1207,6 @@ static void draw_home_screen(const struct app_state *st)
     const char *k4_lbl = manual_check ? "STOP" : "CHECK";
 
     if (st->probe.dualboot_installed) {
-        /* 3 Management cards when Dual-Boot is already installed */
         const char *titles[3] = {
             "Boot Kali Cyberdeck Now",
             "Update / Reinstall Kali (p3)",
@@ -1262,14 +1246,12 @@ static void draw_home_screen(const struct app_state *st)
                           st->home_sel == 0 ? "BOOT" : "SELECT", "EXIT",
                           manual_check ? 0 : 3);
     } else {
-        /* 2 Primary Install Mode cards */
         int db_ok = dualboot_fits(st);
         int rp_ok = replace_fits(st);
         struct install_eval db_ev, rp_ev;
         evaluate_dualboot(st, st->stock_split_mb, &db_ev);
         evaluate_replace(st, &rp_ev);
 
-        /* Card 0: Dual-Boot */
         int sel0 = (st->home_sel == 0);
         const char *b0 = !db_ok ? "NEED 16G+" : db_ev.badge;
         uint16_t b0_bg = rgb565(14, 58, 38), b0_fg = COL_GREEN;
@@ -1299,7 +1281,6 @@ static void draw_home_screen(const struct app_state *st)
                  db_ev.est_min_lo, db_ev.est_min_hi);
         kci_draw_ui_px(10, 65, split_line, LCD_W - 20, COL_CYAN);
 
-        /* Card 1: Full In-Place Replace */
         int sel1 = (st->home_sel == 1);
         const char *b1 = rp_ok ? rp_ev.badge : "TOO SMALL";
         uint16_t b1_bg = !rp_ok ? COL_RED_DARK :
@@ -1355,7 +1336,6 @@ static void draw_split_screen(const struct app_state *st)
                      LCD_W - 26 - kci_badge_width(ev.badge), COL_WHITE);
     draw_badge_right(LCD_W - 10, 23, ev.badge, b_bg, b_fg, b_fg);
 
-    /* Visual stacked partition bar */
     int bx = 12, by = 38, bw = LCD_W - 24, bh = 19;
     fill_rect(bx, by, bw, bh, COL_BAR_BG);
     int w_boot = (int)((boot_mb * bw) / tot);
@@ -1664,7 +1644,6 @@ static void draw_progress_screen(const struct app_state *st)
         return;
     }
 
-    /* 4-step pipeline pills tailored to the active operation */
     static const char * const steps_inst[4] = { "1.Verify", "2.Download", "3.SHA256", "4.Initrd" };
     static const int starts_inst[4] = { 0, 10, 76, 88 };
     static const char * const steps_rem[4]  = { "1.BootCfg", "2.Wipe p3", "3.PartTbl", "4.Grow p2" };
@@ -1897,20 +1876,17 @@ static int dump_all_screenshots(const char *out_dir)
 
     char path[512];
 
-    /* 01: Home screen */
     st.screen = SCR_HOME;
     st.home_sel = 0;
     render_app(&st);
     snprintf(path, sizeof(path), "%s/01-home.ppm", out_dir);
     if (kci_dump_ppm(path) != 0) return 1;
 
-    /* 02: Dual-Boot Partition Split Configurator */
     st.screen = SCR_SPLIT;
     render_app(&st);
     snprintf(path, sizeof(path), "%s/02-dualboot-split.ppm", out_dir);
     if (kci_dump_ppm(path) != 0) return 1;
 
-    /* 03: Live Download & Ed25519/SHA256 Verification Progress */
     st.screen = SCR_PROGRESS;
     st.pending_action = ACT_DUALBOOT;
     st.job_pct = 54;
@@ -1920,7 +1896,6 @@ static int dump_all_screenshots(const char *out_dir)
     snprintf(path, sizeof(path), "%s/03-downloading.ppm", out_dir);
     if (kci_dump_ppm(path) != 0) return 1;
 
-    /* 04: Full In-Place Replace Two-Step Safety Confirmation */
     st.screen = SCR_CONFIRM;
     st.pending_action = ACT_REPLACE;
     st.replace_armed = 0;
@@ -1928,7 +1903,6 @@ static int dump_all_screenshots(const char *out_dir)
     snprintf(path, sizeof(path), "%s/04-confirm-replace.ppm", out_dir);
     if (kci_dump_ppm(path) != 0) return 1;
 
-    /* 05: Dual-Boot Installed / 1-Key OS Switcher Ready */
     st.screen = SCR_HOME;
     st.probe.dualboot_installed = 1;
     st.probe.dualboot_kali_mb = 19680;
@@ -1966,40 +1940,34 @@ static int dump_all_states(const char *out_dir)
 
     char path[512];
 
-    /* 06: Confirm Dual-Boot */
     st.screen = SCR_CONFIRM;
     st.pending_action = ACT_DUALBOOT;
     render_app(&st);
     snprintf(path, sizeof(path), "%s/06-confirm-dualboot.ppm", out_dir);
     if (kci_dump_ppm(path) != 0) return 1;
 
-    /* 07: Confirm Boot Kali */
     st.pending_action = ACT_BOOT_KALI;
     render_app(&st);
     snprintf(path, sizeof(path), "%s/07-confirm-boot-kali.ppm", out_dir);
     if (kci_dump_ppm(path) != 0) return 1;
 
-    /* 08: Confirm Remove Dual-Boot */
     st.pending_action = ACT_REMOVE_DUALBOOT;
     render_app(&st);
     snprintf(path, sizeof(path), "%s/08-confirm-remove.ppm", out_dir);
     if (kci_dump_ppm(path) != 0) return 1;
 
-    /* 09: Confirm Replace Armed */
     st.pending_action = ACT_REPLACE;
     st.replace_armed = 1;
     render_app(&st);
     snprintf(path, sizeof(path), "%s/09-confirm-replace-armed.ppm", out_dir);
     if (kci_dump_ppm(path) != 0) return 1;
 
-    /* 10: Sudo Password Modal */
     st.screen = SCR_PASSWORD;
     st.sudo_pass_len = 16;
     render_app(&st);
     snprintf(path, sizeof(path), "%s/10-sudo-password.ppm", out_dir);
     if (kci_dump_ppm(path) != 0) return 1;
 
-    /* 11: Verbose Error Diagnostic Screen */
     st.screen = SCR_PROGRESS;
     st.pending_action = ACT_DUALBOOT;
     st.job_failed = 1;
@@ -2014,19 +1982,16 @@ static int dump_all_states(const char *out_dir)
     snprintf(path, sizeof(path), "%s/11-verbose-error.ppm", out_dir);
     if (kci_dump_ppm(path) != 0) return 1;
 
-    /* 12: Helper Log Viewer */
     st.screen = SCR_LOG;
     render_app(&st);
     snprintf(path, sizeof(path), "%s/12-helper-log.ppm", out_dir);
     if (kci_dump_ppm(path) != 0) return 1;
 
-    /* 13: Help & Guide Screen */
     st.screen = SCR_HELP;
     render_app(&st);
     snprintf(path, sizeof(path), "%s/13-help.ppm", out_dir);
     if (kci_dump_ppm(path) != 0) return 1;
 
-    /* 14: 200 GB SD Card Split Screen (Smart 65G/121G Split vs Heavy Relocation) */
     memset(&st, 0, sizeof(st));
     setenv("KCI_SIM_BATTERY", "+92", 1);
     snprintf(st.probe.disk, sizeof(st.probe.disk), "/dev/mmcblk0");
@@ -2044,7 +2009,6 @@ static int dump_all_states(const char *out_dir)
     snprintf(path, sizeof(path), "%s/14-split-200gb-safe.ppm", out_dir);
     if (kci_dump_ppm(path) != 0) return 1;
 
-    /* 15: 200 GB Heavy Relocation ("USE PC!" Not Recommended Confirm Screen) */
     st.probe.root_used_mb = 48000;
     st.probe.root_used_inodes = 420000;
     for (int b = 4; b < 40; b++) st.probe.mbg_buckets[b] = 850;
@@ -2055,7 +2019,6 @@ static int dump_all_states(const char *out_dir)
     snprintf(path, sizeof(path), "%s/15-confirm-not-recommended.ppm", out_dir);
     if (kci_dump_ppm(path) != 0) return 1;
 
-    /* 16: >512 GiB SD Card Hard-Blocked OOM Safety Screen */
     st.probe.disk_mb = 976762; /* 1 TB microSD */
     st.stock_split_mb = 327680;
     st.screen = SCR_CONFIRM;
@@ -2063,7 +2026,6 @@ static int dump_all_states(const char *out_dir)
     snprintf(path, sizeof(path), "%s/16-confirm-blocked-1tb.ppm", out_dir);
     if (kci_dump_ppm(path) != 0) return 1;
 
-    /* 17: Dual-Boot Removed Online (100% Complete, No Reboot Required) */
     memset(&st, 0, sizeof(st));
     setenv("KCI_SIM_BATTERY", "+88", 1);
     setenv("KCI_SIM_CLOCK", "21:22", 1);
@@ -2196,7 +2158,6 @@ int main(int argc, char **argv)
                     else if (ev.value == 0) esc_down_at = 0.0;
                 }
 
-                /* Act on key press (1) and hold-repeat (2) for navigation */
                 if (ev.value == 0) continue;
 
                 if (st.screen == SCR_PASSWORD) {
@@ -2230,7 +2191,6 @@ int main(int argc, char **argv)
                     continue;
                 }
 
-                /* Non-text screens: normalize Fn/Sym softkeys and WASD/JK/Space shortcuts */
                 int raw_code = ev.code;
                 int code = kci_normalize_menu_key(raw_code, in_tca[i]);
                 if (code == KEY_L && ev.value != 1) continue;

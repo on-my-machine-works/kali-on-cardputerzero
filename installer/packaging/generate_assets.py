@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Generate Store icon (256x256 RGBA), APPLaunch 1:1 icon (72x72 RGBA), and 5 authentic 320x170 PNG screenshots."""
+"""Generate installer icons and render Store screenshots from the ARM64 binary."""
 
 import math
 import os
@@ -120,26 +120,19 @@ _ARROW_HEAD_72 = [(41.0, 30.0), (55.0, 30.0), (48.0, 38.5)]
 
 
 def _sample_icon_72(ux: float, uy: float, opaque_bg: bool) -> tuple[int, int, int, int]:
-    """Evaluate rectilinear Kali Cyberdeck Installer & Dual-Boot Switcher icon in [0..72]^2.
-
-    In APPLaunch (ui_launch_page.cpp + ui_launch_page_carousel_view.cpp), desktop apps
-    enter the carousel through the 80x80 side/far slots (80 - 2*4px border = 72x72) and
-    retain that decoded 72x72 buffer when animated into the center slot. Snapping all
-    horizontal and vertical edges to exact integers in [0..72] eliminates HomeIconBufferPool
-    downscale blur completely (1:1 copy on side cards, single clean pass on center card).
+    """APPLaunch reuses the 72x72 side-slot image in the center slot.
+    Align straight edges to that pixel grid to limit resampling blur.
     """
-    # 1. Chamfered Cyberdeck Console Monitor: exact integer outer [9..63] x [9..50], inner [14..58] x [14..45]
     if _sd_chamfer_rect(ux, uy, 9.0, 9.0, 63.0, 50.0, 7.0, 9.5) <= 0.0:
         if _sd_chamfer_rect(ux, uy, 14.0, 14.0, 58.0, 45.0, 3.0, 7.5) <= 0.0:
-            # Crisp 45-degree `>` prompt
+            # Terminal prompt and cursor
             dc1 = _sd_segment(ux, uy, 20.0, 23.0, 27.5, 30.5) - 2.3
             dc2 = _sd_segment(ux, uy, 27.5, 30.5, 20.0, 38.0) - 2.3
             if min(dc1, dc2) <= 0.0:
                 return (80, 226, 255, 255)
-            # Exact integer `_` cursor block [30..39] x [35..40]
             if _sd_round_box(ux, uy, 30.0, 35.0, 39.0, 40.0, 1.2) <= 0.0:
                 return (80, 226, 255, 255)
-            # Exact integer vertical shaft [45.5..50.5] -> [45..51] x [19..32] + 45-deg head
+            # Download arrow
             d_sh = _sd_round_box(ux, uy, 45.5, 19.0, 50.5, 32.0, 1.0)
             d_hd = _sd_polygon(ux, uy, _ARROW_HEAD_72)
             if min(d_sh, d_hd) <= 0.0:
@@ -147,8 +140,7 @@ def _sample_icon_72(ux: float, uy: float, opaque_bg: bool) -> tuple[int, int, in
             return (10, 18, 34, 255)
         return (36, 134, 255, 255)
 
-    # 2. Exact integer Dual-Boot OS Switcher split bar underneath: y in [55..62] (7px tall!)
-    # Stock Royal Blue [12..34] | 4px gap | Kali Cyber-Emerald [38..60]
+    # Stock and Kali partitions
     if _sd_round_box(ux, uy, 12.0, 55.0, 34.0, 62.0, 3.0) <= 0.0:
         return (36, 134, 255, 255)
     if _sd_round_box(ux, uy, 38.0, 55.0, 60.0, 62.0, 3.0) <= 0.0:
@@ -158,7 +150,7 @@ def _sample_icon_72(ux: float, uy: float, opaque_bg: bool) -> tuple[int, int, in
 
 
 def render_icon_rgba(size: int, opaque_bg: bool, ss: int = 6) -> bytes:
-    """Render 6x6 (36-sample/px) premultiplied-alpha supersampled RGBA icon."""
+    """Supersample with premultiplied alpha to avoid dark edges."""
     buf = bytearray(size * size * 4)
     inv_ss = 1.0 / ss
     inv_n = 1.0 / (ss * ss)
@@ -197,11 +189,9 @@ def main() -> None:
     if not installer_bin.is_file():
         raise SystemExit(f"Build {installer_bin} first (`make all`)")
 
-    # 1. Generate 256x256 Store icon and 72x72 1:1 APPLaunch entering-slot icon
     write_png_rgba(ROOT / "packaging" / "kali-cyberdeck-installer_icon.png", 256, 256, render_icon_rgba(256, opaque_bg=True, ss=4))
     write_png_rgba(ROOT / "packaging" / "kali-cyberdeck-installer_100.png", 72, 72, render_icon_rgba(72, opaque_bg=False, ss=6))
 
-    # 2. Render 5 authentic 320x170 screenshots directly from C UI binary
     shots_dir = ROOT / "screenshots"
     shots_dir.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory() as td:

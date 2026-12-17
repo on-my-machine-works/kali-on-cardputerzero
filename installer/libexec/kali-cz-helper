@@ -1,6 +1,4 @@
 #!/usr/bin/env bash
-# kali-cz-helper — Backend probe, release verifier, resumable downloader & initramfs stager
-#                  for Kali Cyberdeck Installer on Stock CardputerZero OS
 
 set -euo pipefail
 
@@ -625,7 +623,6 @@ cmd_download_and_stage() {
     p2="$(part_dev "$disk" 2)"
     [[ -b "$disk" && -b "$p1" && -b "$p2" ]] || emit_err "Root SD block device ($disk) not found"
 
-    # Early OOM & filesystem corruption preflight gates before downloading 1.1 GiB
     local pre_disk_bytes pre_disk_mb root_src root_bname ext4_errs=0 used_inodes=0
     pre_disk_bytes="$(blockdev --getsize64 "$disk" 2>/dev/null || echo 0)"
     pre_disk_mb=$(( pre_disk_bytes / 1048576 ))
@@ -721,7 +718,6 @@ REL_XZ_BYTES=${REL_XZ_BYTES}
 REL_XZ_SHA256=${REL_XZ_SHA256}
 EOF
 
-            # Skip re-download if target_xz already exists with matching size & SHA-256
             local need_dl=1
             if [[ -f "$target_xz" ]]; then
                 local cur_sz
@@ -872,7 +868,7 @@ PY
     fi
     expected_sha="$got_sha"
 
-    # Verify XZ stream header + valid MBR with FAT32 p1 and Linux p2
+    # Read the MBR signature and p2 geometry without unpacking the full image.
     local mbr_tmp
     mbr_tmp="$(mktemp)"
     (xz -dc "$target_xz" 2>/dev/null || true) | dd of="$mbr_tmp" bs=512 count=1 2>/dev/null
@@ -889,7 +885,6 @@ PY
     (( MBR_VALID == 1 && IMG_END_SECTORS > 0 )) || emit_err "Invalid MBR partition table inside .img.xz"
     emit_log "SHA-256 OK (${got_sha:0:12}...), MBR raw=$((IMG_END_SECTORS / 2048)) MiB"
 
-    # Pre-check disk size before staging initramfs
     local disk_bytes xz_bytes raw_bytes
     disk_bytes="$(blockdev --getsize64 "$disk")"
     xz_bytes="$(stat -c '%s' "$target_xz")"
@@ -908,7 +903,7 @@ PY
         xz_mb=$(( xz_bytes / 1048576 ))
         xz_nlink="$(stat -c '%h' "$target_xz" 2>/dev/null || echo 1)"
         net_used_mb="$root_used_mb"
-        # Subtract target_xz from net_used_mb when run_dualboot will evacuate it to the SD tail before shrinking p2
+        # Moving the archive off p2 only frees space if no other hard link remains.
         local min_kali_mb=$(( (IMG_P2_SECTORS / 2048) + 64 ))
         if (( xz_nlink == 1 && (disk_bytes / 1048576) - 513 - (root_used_mb - xz_mb + 1200) >= min_kali_mb + xz_mb + 64 )); then
             if (( net_used_mb > xz_mb + 512 )); then
@@ -992,7 +987,6 @@ PY
         cp -f "$BOOT_DIR/cmdline.txt" "$BOOT_DIR/cmdline.stock.txt"
     fi
 
-    # Compute path of target_xz relative to root mountpoint /
     local xz_rel="${target_xz#/}"
     cat > "$BOOT_DIR/kali-install.plan" <<EOF
 INSTALL_MODE="${mode}"

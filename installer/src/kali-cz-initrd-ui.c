@@ -193,7 +193,6 @@ static void render_status_frame(const struct initrd_status *st, int anim_tick, i
         kci_draw_softkeys("", "LOG", "", "REBOOT", "", 3);
     } else {
         kci_draw_softkeys("", "LOG", "", "", "", -1);
-        /* Passive borderless status text (no button box, border, or key-pointer tick) */
         const char *wtxt = "WORKING";
         int wtw = kci_text_width(&KCI_FONT_MONO, wtxt);
         kci_draw_font_n(&KCI_FONT_MONO, KCI_SOFTKEY_X[2] - wtw / 2, 155,
@@ -201,7 +200,7 @@ static void render_status_frame(const struct initrd_status *st, int anim_tick, i
     }
 }
 
-/* Fixed 3.7 KiB zero-malloc circular log ring + 16 KiB tmpfs file cap for 512 MB RAMdisk safety */
+/* Bound both log buffers because the initramfs log lives in RAM. */
 #define KCI_INITRD_LOG_CAP    64
 #define KCI_INITRD_LOG_VIEW    9
 #define KCI_INITRD_LOG_COLS   50
@@ -394,7 +393,7 @@ static void poll_log_file(struct initrd_log_ring *lr, const char *log_path, int 
         lr->part_len = 0;
     }
 
-    /* If a noisy subprocess bursts >16 KiB at once, jump to tail 8 KiB in O(1) */
+    /* Skip older output if the writer has outpaced the display. */
     int skip_partial = 0;
     if (st.st_size - lr->file_off > KCI_LOG_FILE_MAX_B) {
         lr->file_off = st.st_size - (KCI_LOG_FILE_KEEP_B * 2);
@@ -426,7 +425,6 @@ static void poll_log_file(struct initrd_log_ring *lr, const char *log_path, int 
         }
     }
 
-    /* Strictly bound /run tmpfs log size to <= 16 KiB (compacts back to 4 KiB) */
     if (rw && lr->file_off > KCI_LOG_FILE_MAX_B) {
         char keep[KCI_LOG_FILE_KEEP_B];
         off_t tail_pos = lr->file_off - KCI_LOG_FILE_KEEP_B;
@@ -479,7 +477,6 @@ static void render_log_frame(const struct initrd_status *st, const struct initrd
         snprintf(sub, sizeof(sub), "%d%% | LIVE", st->pct);
     kci_draw_topbar("RAMDISK LOG", sub);
 
-    /* Compact 14px live stage & progress strip so % and elapsed remain visible */
     fill_rect(4, 18, LCD_W - 8, 14, is_err ? COL_RED_DARK : COL_PANEL);
     int pw = ((LCD_W - 10) * st->pct) / 100;
     if (pw > 0)
@@ -515,7 +512,6 @@ static void render_log_frame(const struct initrd_status *st, const struct initrd
     if (right_edge > mx + 16)
         kci_draw_ui_px(mx, 19, live_txt, right_edge - mx, is_err ? COL_WHITE : COL_TEXT);
 
-    /* 9-row scrollable ProFont11 monospace log viewport */
     fill_rect(4, 33, LCD_W - 8, 117, COL_PANEL);
     draw_rect(4, 33, LCD_W - 8, 117, COL_BORDER);
 
@@ -585,7 +581,6 @@ static int cmd_stream_write(const char *dest_path, unsigned long long skip_bytes
                             unsigned long long count_bytes, const char *status_path,
                             const char *phase_label)
 {
-    /* 4 MiB AU-aligned write buffer eliminates microSD FTL write amplification */
     const size_t chunk_sz = 4 * 1024 * 1024;
     uint8_t *buf = (uint8_t *)malloc(chunk_sz);
     if (!buf) { perror("malloc"); return 1; }
@@ -624,7 +619,7 @@ static int cmd_stream_write(const char *dest_path, unsigned long long skip_bytes
         size_t want = chunk_sz;
         if (count_bytes > 0 && count_bytes - written < want)
             want = (size_t)(count_bytes - written);
-        /* Coalesce pipe reads into full 4 MiB SD-AU blocks before writing to MMC */
+        /* Batch short pipe reads into sequential writes to the SD card. */
         size_t fill = 0;
         while (fill < want) {
             ssize_t n = read(STDIN_FILENO, buf + fill, want - fill);
@@ -666,7 +661,6 @@ static int cmd_stream_write(const char *dest_path, unsigned long long skip_bytes
             char detail[80], sub[64], eta[24];
             if (count_bytes > 0) {
                 double tot_mib = (double)count_bytes / (1024.0 * 1024.0);
-                /* Map stream progress smoothly across 40%..92% of overall job */
                 pct = 40 + (int)((written * 52ULL) / count_bytes);
                 format_eta_suffix(eta, sizeof(eta), written, count_bytes, dt, spd);
                 snprintf(detail, sizeof(detail), "%.0f / %.0f MiB (%.1f MiB/s%s)",
@@ -716,7 +710,6 @@ static int cmd_stream_read(const char *src_path, unsigned long long offset_bytes
                            unsigned long long count_bytes)
 {
     signal(SIGPIPE, SIG_IGN);
-    /* 32 MiB sequential burst buffer prevents back-and-forth SD FTL seeking */
     const size_t chunk_sz = 32 * 1024 * 1024;
     uint8_t *buf = (uint8_t *)malloc(chunk_sz);
     if (!buf) { perror("malloc"); return 1; }
@@ -769,7 +762,7 @@ static int cmd_stream_copy(const char *src_path, const char *dest_path,
                            unsigned long long dest_offset_bytes,
                            const char *status_path, const char *phase_label)
 {
-    /* 32 MiB burst read/write cuts single-SD-bus staging seeks by 32x */
+    /* Large batches reduce switches between reading and writing the same card. */
     const size_t chunk_sz = 32 * 1024 * 1024;
     uint8_t *buf = (uint8_t *)malloc(chunk_sz);
     if (!buf) { perror("malloc"); return 1; }
@@ -896,7 +889,6 @@ static void format_rem_eta(char *out, size_t out_sz, int rem_s)
 }
 
 /* Both filesystem tools inherit stderr so diagnostics reach the engine log. */
-/* Spawn e2fsck -fy -C <pipe_fd> <dev> and stream live pass/inode progress to LCD */
 static int cmd_run_e2fsck(const char *status_path, int pct_start, int pct_end,
                           const char *phase_label, const char *subdetail,
                           const char *dev_path)
