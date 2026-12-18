@@ -109,9 +109,7 @@ pub struct Details {
     pub known: bool,
 }
 
-pub use crate::wifi_qr::{
-    connect_qr, format_wifi_qr, parse_wifi_qr, qr_layout, qr_scan_layout, WifiQr,
-};
+pub use crate::wifi_qr::{connect_qr, format_wifi_qr, parse_wifi_qr, qr_layout, WifiQr};
 
 // ── Parsing nmcli's terse output ───────────────────────────────────────────
 

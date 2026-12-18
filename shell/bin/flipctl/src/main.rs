@@ -2602,7 +2602,7 @@ mod wifi {
             ssid: "Home".into(),
             ..Default::default()
         };
-        let show = |selected, modal| {
+        let show = |selected, modal: &Modal| {
             super::apply_wifi(
                 &screen,
                 &net,
@@ -2626,6 +2626,10 @@ mod wifi {
         let bar = usize::from(flipper_ui::PANEL_W) * flipper_ui::theme::metric::BUTTON_H as usize;
         assert_ne!(hidden[hidden.len() - bar..], toggle[toggle.len() - bar..]);
         assert!(show(3, &Modal::Visible(List::default())).is_none());
+        let share = Modal::ShareQr(Box::new(ShareQr::demo()));
+        assert_eq!(show(2, &share).unwrap(), ["Back", "", "", "", ""]);
+        assert_eq!(slint::Model::row_count(&screen.get_wifi_qr_lines()), 3);
+        assert_eq!(show(2, &Modal::None).unwrap()[4], "Open");
     }
 
     #[test]
@@ -3954,7 +3958,7 @@ fn apply_wifi(
             scan.scanner.as_ref(),
             scan.timed_out || scan.error.is_some(),
         ),
-        wifi::Modal::ShareQr(_) => Default::default(),
+        wifi::Modal::ShareQr(_) => demo::labels(&cz::soft_keys::QR_BACK),
         _ => demo::labels(&["Back", "", "", "", action]),
     });
     screen.set_wifi_modal_spin_frame(spin);
@@ -4072,7 +4076,7 @@ fn apply_wifi(
         }
 
         wifi::Modal::ScanQr(scan) => {
-            let layout = flipper_ui::wifi::qr_scan_layout();
+            let layout = flipper_ui::wifi::qr_layout();
             let col_w = layout.frame_w - m::WIFI_QR_TEXT_X - 8;
             screen.set_wifi_modal_tab(wifi::SCAN_QR_TAB.into());
             screen.set_wifi_qr_image(scan.frame.clone().unwrap_or_default());
@@ -4109,7 +4113,7 @@ fn apply_wifi(
 
         wifi::Modal::ShareQr(share) => {
             let layout = wifi::qr_layout();
-            let col_w = layout.frame_w - m::WIFI_QR_TEXT_X - 8;
+            let col_w = layout.frame_w - m::WIFI_QR_SHARE_X - 8;
             screen.set_wifi_modal_tab(wifi::SHARE_QR_TAB.into());
             screen.set_wifi_qr_image(share.image.clone());
             screen.set_wifi_qr_reticle(false);
@@ -4118,12 +4122,7 @@ fn apply_wifi(
             let sec = if share.open_net { "Security: Open" } else { "Security: WPA/2/3" };
             let vis = if share.hidden { "Hidden SSID: Yes" } else { "Scan with phone" };
             let hint = if share.hidden { "Scan to auto-join" } else { "or CardputerZero" };
-            screen.set_wifi_qr_lines(slint::ModelRc::new(slint::VecModel::from(
-                [sec, vis, hint, "[Esc] Back"]
-                    .into_iter()
-                    .map(slint::SharedString::from)
-                    .collect::<Vec<_>>(),
-            )));
+            screen.set_wifi_qr_lines(demo::labels(&[sec, vis, hint]));
             place(&layout);
             screen.set_wifi_overlay(3);
         }
@@ -4326,7 +4325,7 @@ fn png(
         let rows = desktop_input_hud_rows(&snap, pad, false, mods);
         screen.set_breadcrumb("".into());
         screen.set_detail_rows(slint::ModelRc::new(slint::VecModel::from(rows)));
-        screen.set_detail_buttons(demo::labels(&["", "", "", "", ""]));
+        screen.set_detail_buttons(demo::labels(&cz::soft_keys::QR_BACK));
         screen.set_detail_offset(0);
         screen.set_screen(Screen::Detail);
     }
@@ -4403,7 +4402,7 @@ fn png(
             let rows = open.rows();
             if name.ends_with("-qr") {
                 screen.set_detail_qr(open.qr().unwrap_or_default());
-                screen.set_detail_buttons(demo::labels(&["", "", "", "", ""]));
+                screen.set_detail_buttons(demo::labels(&cz::soft_keys::QR_BACK));
             } else {
                 screen.set_detail_buttons(demo::labels(&open.buttons(select.unwrap_or(0))));
             }
@@ -4492,6 +4491,17 @@ fn png(
         let input = flipper_ui::keyboard::TextInput::draft(title, value);
         kind.apply(&screen, &input, Reveal::Masked, true);
         screen.set_screen(Screen::TextInput);
+    }
+    if which.as_deref() == Some("wifi-share") {
+        screen.set_screen(Screen::Wifi);
+        apply_wifi(
+            &screen,
+            &flipper_ui::net::Net { wifi_enabled: true, ..Default::default() },
+            0,
+            &wifi::Modal::ShareQr(Box::new(wifi::ShareQr::demo())),
+            None,
+            WifiModalState { spin: 0, toast: "", busy: false, pressed: -1 },
+        );
     }
     if let Some(name) = which.as_deref().filter(|n| n.starts_with("password-")) {
         use cz::prompt::{Kind, Purpose, Reveal};
@@ -11900,7 +11910,7 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
                 screen.set_detail_asides(open.asides());
                 screen.set_detail_offset(detail_offset);
                 screen.set_detail_buttons(demo::labels(&if detail_qr {
-                    ["", "", "", "", ""]
+                    cz::soft_keys::QR_BACK
                 } else {
                     open.buttons(detail_offset)
                 }));

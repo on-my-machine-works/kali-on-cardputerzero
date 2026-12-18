@@ -6,6 +6,7 @@
 // A device with one screen therefore wants one Window that switches bodies, which
 // is also the shape a scene stack needs later.
 import { FlipperTheme } from "@theme";
+import { SoftBar } from "frame.slint";
 import { MenuBody, ListItem } from "list.slint";
 import { IdleBody, IdleLine } from "idle.slint";
 import { LogBody } from "log.slint";
@@ -396,9 +397,8 @@ export component Root inherits Window {
         spin_frame: root.detail_spin;
     }
 
-    // The whole panel, status bar and soft keys included: every row of height is
-    // modules the code can use. One pixel a module, so it is never scaled, centred,
-    // and the white around it is the code's quiet zone.
+    // Keep the full height for QR modules. The Back tab fits to the left of
+    // the centred square, outside the quiet zone.
     if root.screen == Screen.detail && root.detail_qr.width > 0: Rectangle {
         x: 0;
         y: 0;
@@ -421,6 +421,10 @@ export component Root inherits Window {
             x: qr.x + Math.floor((qr.width - self.width) / 2px) * 1px;
             y: qr.y + Math.floor((qr.height - self.height) / 2px) * 1px;
             image-rendering: pixelated;
+        }
+        SoftBar {
+            buttons: root.detail_buttons;
+            pressed_slot: root.detail_pressed_slot;
         }
     }
 

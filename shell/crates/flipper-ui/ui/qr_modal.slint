@@ -27,20 +27,19 @@ export component QrModal inherits Rectangle {
     height: 100%;
     background: transparent;
 
-    // Center scanner instructions beside the viewfinder. Shared network
-    // details keep their left-aligned list and inline Back hint.
-    property <bool> scanner: root.buttons.length > 0;
-    property <length> column_w: root.frame_w - FlipperTheme.wifi_qr_text_x - 8px;
+    // A shared code is square, a camera frame is 4:3.
+    property <bool> sharing: root.qr_image.width > 0 && root.qr_image.width == root.qr_image.height;
+    property <length> text_left: root.sharing ? FlipperTheme.wifi_qr_share_x : FlipperTheme.wifi_qr_text_x;
+    property <length> column_w: root.frame_w - root.text_left - 8px;
     property <length> view_bottom: FlipperTheme.wifi_qr_view_y + FlipperTheme.wifi_qr_view_h;
     property <length> lines_h: (root.lines.length - 1) * FlipperTheme.wifi_qr_line_pitch
         + FlipperTheme.kb_text_ink_h;
-    property <length> lines_y: root.scanner
-        ? FlipperTheme.wifi_qr_view_y + Math.floor((FlipperTheme.wifi_qr_view_h - root.lines_h) / 2 / 1px) * 1px
-        : FlipperTheme.wifi_qr_lines_y;
+    property <length> lines_y: FlipperTheme.wifi_qr_view_y
+        + Math.floor((FlipperTheme.wifi_qr_view_h - root.lines_h) / 2 / 1px) * 1px;
 
     function text_x(w: length) -> length {
-        return FlipperTheme.wifi_qr_text_x + (root.scanner
-            ? Math.floor((root.column_w - (w - 1px)) / 2 / 1px) * 1px : 0px);
+        return root.text_left
+            + Math.floor((root.column_w - (w - 1px)) / 2 / 1px) * 1px;
     }
 
     ModalChrome {
@@ -53,7 +52,18 @@ export component QrModal inherits Rectangle {
         spin_frame: root.spin_frame;
         toast: root.toast;
 
-        Rectangle {
+        // The card carries its own quiet zone, so it needs no viewfinder frame
+        // and fills the popup's height, with the same margin on its left.
+        if root.sharing: Image {
+            x: self.y;
+            y: Math.floor((root.frame_h - 2px - self.height) / 2px) * 1px;
+            width: root.qr_image.width * 1px;
+            height: root.qr_image.height * 1px;
+            source: root.qr_image;
+            image-rendering: pixelated;
+        }
+
+        if !root.sharing: Rectangle {
             x: FlipperTheme.wifi_qr_view_x - 1px;
             y: FlipperTheme.wifi_qr_view_y - 1px;
             width: FlipperTheme.wifi_qr_view_w + 2px;
@@ -64,21 +74,11 @@ export component QrModal inherits Rectangle {
 
             // A stopped camera still has a 160x120 frame. Keep it inside
             // the viewfinder when the timeout message replaces the reticle.
-            property <bool> camera: root.reticle || root.qr_image.width > root.qr_image.height;
-            if root.qr_image.width > 0 && camera: Image {
+            if root.qr_image.width > 0: Image {
                 x: 1px;
                 y: 1px;
                 width: FlipperTheme.wifi_qr_view_w;
                 height: FlipperTheme.wifi_qr_view_h;
-                source: root.qr_image;
-                image-rendering: pixelated;
-            }
-
-            if root.qr_image.width > 0 && !camera: Image {
-                x: 1px + Math.floor((FlipperTheme.wifi_qr_view_w - self.width) / 2 / 1px) * 1px;
-                y: 1px + Math.floor((FlipperTheme.wifi_qr_view_h - self.height) / 2 / 1px) * 1px;
-                width: root.qr_image.width * 1px;
-                height: root.qr_image.height * 1px;
                 source: root.qr_image;
                 image-rendering: pixelated;
             }
@@ -112,7 +112,7 @@ export component QrModal inherits Rectangle {
 
         Text {
             x: root.text_x(self.width);
-            y: FlipperTheme.wifi_qr_title_y + (root.scanner ? 3px : 0px);
+            y: FlipperTheme.wifi_qr_title_y + 3px;
             text: root.title;
             font-size: 16px;
             font-family: "Born2bSportyV2";
@@ -120,9 +120,8 @@ export component QrModal inherits Rectangle {
         }
 
         Rectangle {
-            x: FlipperTheme.wifi_qr_text_x;
-            y: root.scanner ? FlipperTheme.wifi_qr_view_y + FlipperTheme.wifi_qr_rule_y
-                            : FlipperTheme.wifi_qr_rule_y;
+            x: root.text_left;
+            y: FlipperTheme.wifi_qr_view_y + FlipperTheme.wifi_qr_rule_y;
             width: root.column_w;
             height: 1px;
             background: FlipperTheme.divider;
@@ -134,11 +133,11 @@ export component QrModal inherits Rectangle {
             text: line;
             font-size: 16px;
             font-family: "HaxrCorp 4090";
-            color: !root.scanner && i == root.lines.length - 1 ? FlipperTheme.black : FlipperTheme.status_dim;
+            color: FlipperTheme.status_dim;
         }
 
         if root.countdown != "": Rectangle {
-            x: FlipperTheme.wifi_qr_text_x;
+            x: root.text_left;
             y: root.view_bottom - FlipperTheme.wifi_qr_rule_y;
             width: root.column_w;
             height: 1px;

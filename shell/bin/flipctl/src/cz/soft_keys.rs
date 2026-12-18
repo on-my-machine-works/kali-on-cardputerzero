@@ -5,6 +5,8 @@
 use flipper_ui::ui::{Root, Screen};
 use flipper_ui::FlipperKey;
 
+pub const QR_BACK: [&str; 5] = ["Back", "", "", "", ""];
+
 /// The soft bars the panel draws, each from a model of its own.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Bar {
@@ -16,13 +18,12 @@ pub enum Bar {
     Wifi,
 }
 
-/// Text prompts and static QR codes display their own key hints.
-pub fn bar_for(screen: Screen, qr_shown: bool) -> Option<Bar> {
+/// Text prompts display their own key hints.
+pub fn bar_for(screen: Screen) -> Option<Bar> {
     match screen {
         Screen::Idle => Some(Bar::Idle),
         Screen::Menu => Some(Bar::Menu),
         Screen::Apps | Screen::Manager | Screen::AppLog => Some(Bar::App),
-        Screen::Detail if qr_shown => None,
         Screen::Detail | Screen::ManagerInfo => Some(Bar::Detail),
         Screen::Modem => Some(Bar::Modem),
         Screen::Wifi => Some(Bar::Wifi),
@@ -33,20 +34,15 @@ pub fn bar_for(screen: Screen, qr_shown: bool) -> Option<Bar> {
 /// The soft keys the screen showing has on it, as drawn. `None` as [`bar_for`].
 pub fn shown(screen: &Root) -> Option<[String; 5]> {
     use slint::Model as _;
-    let qr_shown = screen.get_detail_qr().size().width > 0;
-    let model = match bar_for(screen.get_screen(), qr_shown)? {
+    let model = match bar_for(screen.get_screen())? {
         Bar::Idle => screen.get_idle_buttons(),
         Bar::Menu if screen.get_qr_modal_open() => screen.get_qr_modal_buttons(),
         Bar::Menu => screen.get_menu_buttons(),
         Bar::App => screen.get_app_buttons(),
         Bar::Detail => screen.get_detail_buttons(),
         Bar::Modem => screen.get_modem_buttons(),
-        // Only the scanner draws a bar over the Wi-Fi page. Share QR uses Esc.
-        Bar::Wifi
-            if screen.get_wifi_overlay() == 3 && screen.get_wifi_buttons().row_count() > 0 =>
-        {
-            screen.get_wifi_buttons()
-        }
+        // Both the live scanner and the static share code have a softkey bar.
+        Bar::Wifi if screen.get_wifi_overlay() == 3 => screen.get_wifi_buttons(),
         Bar::Wifi if screen.get_wifi_overlay() != 0 => return None,
         Bar::Wifi => screen.get_wifi_buttons(),
     };
@@ -104,18 +100,20 @@ mod tests {
     }
 
     #[test]
-    fn the_qr_code_hides_the_detail_bar() {
-        assert_eq!(bar_for(Screen::Detail, false), Some(Bar::Detail));
-        assert_eq!(bar_for(Screen::Detail, true), None, "its closing key is the page's");
-        assert_eq!(bar_for(Screen::ManagerInfo, true), Some(Bar::Detail));
+    fn back_tab_clears_even_a_full_height_qr_code() {
+        use flipper_ui::{theme::metric, PANEL_H, PANEL_W};
+        let left = i32::from(PANEL_W - PANEL_H) / 2;
+        assert!(metric::SOFT_BAR_X + metric::BUTTON_W <= left);
+        assert_eq!(bar_for(Screen::Detail), Some(Bar::Detail));
+        assert_eq!(bar_for(Screen::ManagerInfo), Some(Bar::Detail));
     }
 
     #[test]
     fn screens_that_label_keys_their_own_way_have_no_bar() {
         for s in [Screen::Ethernet, Screen::Switcher, Screen::TextInput] {
-            assert_eq!(bar_for(s, false), None, "{s:?}");
+            assert_eq!(bar_for(s), None, "{s:?}");
         }
-        assert_eq!(bar_for(Screen::Apps, false), Some(Bar::App));
-        assert_eq!(bar_for(Screen::AppLog, false), Some(Bar::App));
+        assert_eq!(bar_for(Screen::Apps), Some(Bar::App));
+        assert_eq!(bar_for(Screen::AppLog), Some(Bar::App));
     }
 }

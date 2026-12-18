@@ -50,3 +50,20 @@ pub struct ShareQr {
     pub back_selected: i32,
     pub back_scroll: i32,
 }
+
+impl ShareQr {
+    pub fn demo() -> Self {
+        Self {
+            ssid: "HomeLab".into(),
+            open_net: false,
+            hidden: false,
+            image: share_qr_image("WIFI:T:WPA;S:HomeLab;P:correct-horse-battery;;")
+                .expect("a short code fits"),
+            back_name: "HomeLab".into(),
+            back_title: "HomeLab".into(),
+            back_active: true,
+            back_selected: 0,
+            back_scroll: 0,
+        }
+    }
+}

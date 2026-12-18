@@ -1,6 +1,6 @@
 //! Wi-Fi `WIFI:...;;` QR code parser, encoder, modal layout, and `nmcli` join helper.
 
-use super::wifi::{place, place_at, run, saved, saved_match, Layout};
+use super::wifi::{place_at, run, saved, saved_match, Layout};
 use crate::sysinfo::output;
 use crate::theme::metric;
 
@@ -135,23 +135,13 @@ pub fn parse_wifi_qr(raw: &str) -> Option<WifiQr> {
 }
 
 /// Keep the entire viewfinder and leave room for the bottom soft keys.
-pub fn qr_scan_layout() -> Layout {
+pub fn qr_layout() -> Layout {
     place_at(
         metric::WIFI_MODAL_W,
         metric::WIFI_QR_FRAME_H,
         metric::WIFI_MODAL_PAD,
         metric::WIFI_MODAL_PAD_B,
         metric::STATUS_BAR_H,
-    )
-}
-
-/// The static share code has no soft keys.
-pub fn qr_layout() -> Layout {
-    place(
-        metric::WIFI_MODAL_W,
-        metric::WIFI_QR_FRAME_H,
-        metric::WIFI_MODAL_PAD,
-        metric::WIFI_MODAL_PAD_B,
     )
 }
 
@@ -162,11 +152,13 @@ mod tests {
 
     #[test]
     fn scanner_is_centered_between_the_panel_edges_and_clears_both_bars() {
-        let layout = qr_scan_layout();
+        let layout = qr_layout();
         assert_eq!(2 * layout.frame_x + layout.frame_w, i32::from(crate::PANEL_W));
         assert_eq!(layout.frame_y - metric::WIFI_TAB_H, metric::STATUS_BAR_H);
         assert!(layout.frame_y + layout.frame_h < i32::from(crate::PANEL_H) - metric::BUTTON_H);
         assert!(metric::WIFI_QR_VIEW_Y + metric::WIFI_QR_VIEW_H + 2 < layout.frame_h);
+        assert!(metric::WIFI_QR_CODE + 4 < layout.frame_h, "the card clears the border");
+        const { assert!(metric::WIFI_QR_CODE < metric::WIFI_QR_SHARE_X) };
     }
 
     fn sample_details() -> Details {
