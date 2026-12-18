@@ -1,8 +1,7 @@
 #!/usr/bin/env bash
 # cz-flipper-gadget — Composite USB-C OTG Gadget Manager for Kali Cyberdeck on CardputerZero
 #
-# Combines CardputerZero's M5IOE1 OTG mux (`ext_usb_gpio_fun`) & HID BadUSB with
-# composite NCM/ECM networking, non-routing point-to-point DHCP,
+# Combines HID BadUSB with composite NCM/ECM networking, non-routing point-to-point DHCP,
 # MTP `/home/kali` file sharing (`umtprd`), CDC-ACM serial console, and ISO/IMG boot/loot drive.
 #
 # Modes:
@@ -14,8 +13,8 @@
 #   iso <file>               — USB Ethernet + Read-Only Bootable USB/CD-ROM (`file.iso` / `file.img`)
 #   loot <file>              — USB Ethernet + Read-Write USB Mass Storage (`file.img`, e.g. FAT32 loot)
 #   create-loot [mb] [path]  — Create formatted FAT32 loot image (default 64 MB at /home/kali/isos/kali-loot-64m.img)
-#   off                      — Tear down gadget and return USB mux to Host mode
-#   status                   — Report UDC, OTG mux, active functions, and IP
+#   off                      — Tear down gadget (the physical switch sets Host or Device mode)
+#   status                   — Report UDC, header USB mux, active functions, and IP
 
 set -euo pipefail
 
@@ -397,7 +396,7 @@ create_loot_img() {
 show_status() {
     echo "UDC controller : $(get_udc || echo none)"
     if [[ -r "$USB_MUX_LED" ]]; then
-        echo "USB mux GPIO   : $(cat "$USB_MUX_LED") (0=Host, 1=Device/OTG)"
+        echo "Header USB mux : $(cat "$USB_MUX_LED") (0=GPIO23/26, 1=USB hub)"
     fi
     if [[ -d "$GADGET_DIR" ]]; then
         echo "USB gadget     : ACTIVE (UDC=$(cat "$GADGET_DIR/UDC" 2>/dev/null || echo unbound))"
@@ -496,7 +495,7 @@ case "$cmd" in
         require_root "$@"
         teardown_gadget
         [[ -w /sys/bus/usb/devices/1-1/power/control ]] && echo auto > /sys/bus/usb/devices/1-1/power/control 2>/dev/null || true
-        echo "USB gadget disabled; returned to Host mode."
+        echo "USB gadget disabled."
         ;;
     *)
         echo "Usage: $0 {status|net|router-lan|hid|combo|mtp|iso <file>|loot <file>|create-loot [mb]|off}" >&2

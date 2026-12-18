@@ -351,7 +351,9 @@ exit 0
 "#;
 
 /// Stop the boot gadget so the port is free, keeping the unit that ran it in `$STATE`
-/// and saving CardputerZero's M5IOE1 USB-C OTG mux + 5V boost state in `$STATE.mux`.
+/// and saving the 14-pin header's 5V rail state in `$STATE.5v`. The M5IOE1
+/// `ext_usb_gpio_fun` mux stays as it is: it routes header pins GPIO23/26 to the USB
+/// hub, and a physical switch gives the USB-C port its device role.
 const GADGET_STOP: &str = r#"
 unit=$(systemctl list-units --state=active --no-legend --plain 'usb-*gadget.service' | awk '{print $1; exit}')
 [ -e $STATE ] || echo "$unit" > $STATE
@@ -367,29 +369,34 @@ if [ -x "$cz_gadget" ]; then
         [ -e "$STATE.cz" ] || echo "$cz_mode" > "$STATE.cz"
         "$cz_gadget" off >/dev/null 2>&1 || true
     fi
-    if [ ! -e "$STATE.mux" ]; then
-        prev_mux=$(cat /sys/class/leds/ext_usb_gpio_fun/brightness 2>/dev/null || echo 0)
+    if [ ! -e "$STATE.5v" ]; then
         prev_5v=$(cat /sys/class/leds/ext_5v_out/brightness 2>/dev/null || echo 0)
-        echo "$prev_mux $prev_5v" > "$STATE.mux"
+        echo "$prev_5v" > "$STATE.5v"
     fi
     [ -w /sys/class/leds/ext_5v_out/brightness ] && echo 0 > /sys/class/leds/ext_5v_out/brightness 2>/dev/null || true
-    [ -w /sys/class/leds/ext_usb_gpio_fun/brightness ] && echo 1 > /sys/class/leds/ext_usb_gpio_fun/brightness 2>/dev/null || true
 fi
 for g in /sys/kernel/config/usb_gadget/*/UDC; do
     [ -n "$(cat "$g" 2>/dev/null)" ] && { echo "the port is held by gadget $(basename "$(dirname "$g")")"; exit 1; }
 done
 "#;
 
-/// Start the gadget `$STATE` says ran before the hold, or restore M5IOE1 USB Host mux.
+/// Start the gadget `$STATE` says ran before the hold, or restore the header's 5V rail.
+/// `$STATE.mux` ("mux 5V") is what versions before `$STATE.5v` left: an update can
+/// restart the shell during a hold. It is read last, as it has the older state.
 const GADGET_START: &str = r#"
 unit=$(cat $STATE 2>/dev/null || true)
 rm -f $STATE
 cz_gadget=$(command -v cz-flipper-gadget 2>/dev/null || echo /usr/bin/cz-flipper-gadget)
 if [ -f "$STATE.cz" ] && [ -x "$cz_gadget" ]; then
     cz_prev=$(cat "$STATE.cz" 2>/dev/null || true)
-    rm -f "$STATE.cz" "$STATE.mux"
+    rm -f "$STATE.cz" "$STATE.5v"
     [ -z "$cz_prev" ] || "$cz_gadget" "$cz_prev" >/dev/null 2>&1 &
-elif [ -f "$STATE.mux" ]; then
+elif [ -f "$STATE.5v" ]; then
+    read -r prev_5v < "$STATE.5v" || true
+    rm -f "$STATE.5v"
+    [ -n "$prev_5v" ] && [ -w /sys/class/leds/ext_5v_out/brightness ] && echo "$prev_5v" > /sys/class/leds/ext_5v_out/brightness 2>/dev/null || true
+fi
+if [ -f "$STATE.mux" ]; then
     read -r prev_mux prev_5v < "$STATE.mux" || true
     rm -f "$STATE.mux"
     [ -n "$prev_mux" ] && [ -w /sys/class/leds/ext_usb_gpio_fun/brightness ] && echo "$prev_mux" > /sys/class/leds/ext_usb_gpio_fun/brightness 2>/dev/null || true
