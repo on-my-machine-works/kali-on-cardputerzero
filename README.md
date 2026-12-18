@@ -84,6 +84,7 @@ Every part of the system fits the handheld screen, thumb keyboard, and hardware 
 - The `czctl` `320x170` shell maps keys `4` through `8` to on-screen buttons, shows a loading spinner during app handoff, and includes a `Tab` app switcher (`Opt+Tab` in the terminal and the browser).
 - The [ProFont](https://tobiasjung.name/profont/) terminal (`cz-term`) switches between four font sizes, tracks command history with `OSC 133`, and includes the [`ov`](https://github.com/noborus/ov) pager. `Settings -> Apps & Updates -> Extra Packages` installs more tools when you want them, such as [`tldr`](https://github.com/tealdeer-rs/tealdeer) pages, `man`, and `git`.
 - `cz-term` shows pictures (kitty graphics and sixel) and Chinese, Japanese, and Korean text. `Menu -> Web Browser` installs and opens [Chawan](https://chawan.net/), a text web browser that shows page layouts and images, with `BACK`, `URL`, `LINKS`, and `SEARCH` keys on the bottom bar.
+- `Menu -> QR Scanner` reads text, Wi-Fi, WireGuard, and SSH key codes with the camera. `Fn + V` pastes recent values in the terminal, `Looking Glass`, and `Net Map`.
 - Built-in menus control Wi-Fi (with QR scan and share), Bluetooth, infrared, audio, the 8 MP camera, 5V Grove/EXT rails, and 14-pin Caps.
 - One USB-C cable runs private Ethernet (`10.55.0.1`) alongside BadUSB keystrokes (`cz-badusb`), [MTP](https://github.com/Viveris/uMTP-Responder) files, `.iso` images, or FAT32 drives.
 - `Net Sharing` turns the device into a pocket travel router: it shares Ethernet as a WPA2 Wi-Fi hotspot, or shares Wi-Fi with a wired device on the Ethernet port.
@@ -91,7 +92,7 @@ Every part of the system fits the handheld screen, thumb keyboard, and hardware 
 - `Stealth mode` randomizes your MAC address, hides your hostname, and drops incoming Wi-Fi, Ethernet, and modem traffic while keeping your tools and USB-C link active.
 - The `:8899` browser Web KVM stays off by default. When you enable it, a PIN protects the live screen, the remote keyboard, and the Kali desktop in a browser tab.
 - `Menu -> Apps` groups Kali, M5, and [Flipper App Store](https://github.com/flipperdevices/flipctl-apps) apps by category, and `Settings -> Apps & Updates -> App Manager` installs or removes packages from both stores.
-- No desktop runs in handheld mode. When you plug in HDMI, enable `:5900` VNC, or open the Web KVM `Desktop` page, the Kali tiling desktop starts and takes CardputerZero keyboard and mouse input.
+- No desktop runs in handheld mode. When you plug in HDMI, enable `:5900` VNC, or open the Web KVM `Desktop` page, the Kali tiling desktop starts and takes CardputerZero keyboard and mouse input. While a monitor is connected, the idle screen also shows the workspace and the CPU, RAM, and ZRAM use.
 - When you flip the physical power switch off, the kernel blanks the LCD, flushes writes, and remounts `/` and `/boot/firmware` read-only before cutoff.
 
 ## Boot Time, Memory, Disk, and Battery Life
@@ -225,10 +226,10 @@ Board support combines [Raspberry Pi Linux](https://github.com/raspberrypi/linux
 | Page | What it covers |
 | :--- | :--- |
 | [Install and First Boot](docs/install.md) | Dual-Boot or Full Replace from Stock OS, flashing from a PC, default access |
-| [Controls, Menus and App Stores](docs/controls.md) | Physical keymap, built-in menus, M5 Launcher, `App Manager` for M5 and Flipper apps |
-| [`cz-term` and `ov`](docs/terminal.md) | Scrollback, `OSC 133` command marks, `DECK` mode, the `ov` pager, `tldr`, pictures, the Chawan web browser |
-| [Web KVM in a Browser](docs/web-kvm.md) | The device, the Kali desktop, and the App Deck from a browser on a computer or phone |
-| [Security](docs/security.md) | Lock the device with your password, change the password, let only your keys log in over SSH, make `sudo` ask for the password, harden the device in one step, lock down incoming access, choose and protect the Web KVM PIN, see what the device leaves open |
+| [Controls, Menus and App Stores](docs/controls.md) | Physical keymap, built-in menus, QR Scanner, M5 Launcher, `App Manager` for M5 and Flipper apps |
+| [`cz-term` and `ov`](docs/terminal.md) | Scrollback, `OSC 133` command marks, `DECK` mode, recent values (`Fn + V`), the `ov` pager, `tldr`, pictures, the Chawan web browser |
+| [Web KVM in a Browser](docs/web-kvm.md) | The device, the Kali desktop, and the App Deck from a browser on a computer or phone, live capture with Wireshark |
+| [Security](docs/security.md) | Lock the device with your password, change or generate the password, let only your keys log in over SSH, replace the SSH host keys, make `sudo` ask for the password, harden the device in one step, lock down incoming access, choose and protect the Web KVM PIN, see what the device leaves open |
 | [OTA Updates](docs/updates.md) | Ed25519-signed `cz-ota` updates, offline install, rollback |
 | [USB-C OTG, BadUSB and Wireless](docs/usb-and-wireless.md) | `usb0` Ethernet, BadUSB, MTP, bootable ISOs, monitor mode, Kali metapackages |
 | [Hotspot and Network Sharing](docs/sharing.md) | Ethernet to a Wi-Fi hotspot, or Wi-Fi to a wired device on `lan0` |

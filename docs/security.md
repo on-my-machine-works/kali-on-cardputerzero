@@ -55,6 +55,16 @@ Open `Settings -> Security`. Four submenus show the state of the device and open
       <sub><b><code>Device locked</code></b>: login password prompt with <code>Alt</code> to peek and wait times after wrong guesses</sub>
     </td>
   </tr>
+  <tr>
+    <td width="50%" align="center">
+      <img src="media/screen-login-access.png" width="380" alt="Login and Access menu showing Login Password, Generate Password, sudo, SSH, and Regenerate SSH Host Keys" /><br />
+      <sub><b><code>Login &amp; Access</code></b>: the login password, <code>sudo</code>, SSH, and the SSH host keys</sub>
+    </td>
+    <td width="50%" align="center">
+      <img src="media/screen-generated-password.png" width="380" alt="Generated sample password with its QR code and the Cancel, Hide QR, and Apply keys" /><br />
+      <sub><b><code>Generate Password</code></b>: save the new password with your phone, then press <code>Apply</code> (sample password)</sub>
+    </td>
+  </tr>
 </table>
 
 - **To lock the device**: hold **`Tab`** for `1.2s` from any screen. The lock screen shows `Device Locked`, `Press TAB or ENTER`, `to unlock`. Then the panel goes dark.
