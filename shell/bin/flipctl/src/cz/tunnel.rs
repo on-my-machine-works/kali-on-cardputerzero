@@ -716,7 +716,9 @@ pub fn open_qr_session(ram_only: bool) -> super::qr_scanner::QrScanSession {
         super::qr_scanner::QrFilter::TunnelOnly,
         25.0,
         qr_modal_copy(ram_only),
-        move |payload| import_qr_payload(&payload, ram_only),
+        move |payload| {
+            import_qr_payload(&payload, ram_only).map(super::qr_scanner::Import::Message)
+        },
     )
 }
 

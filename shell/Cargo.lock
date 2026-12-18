@@ -1268,6 +1268,7 @@ dependencies = [
 name = "flipctl"
 version = "0.1.0"
 dependencies = [
+ "cz-hub",
  "flipper-ui",
  "libc",
  "png 0.17.16",

@@ -302,6 +302,7 @@ pub enum Act {
     ChangePassword,
     /// `Security -> SSH`: keys only, passwords too, or off.
     SshLogin,
+    QrClipboard,
     /// `Security -> sudo`: asks for the password, or not.
     SudoMode,
     /// `Security -> Harden`: the drop-box preset, all at once.
@@ -921,8 +922,9 @@ pub static MAIN: Menu = Menu {
         Row { label: "Kali Desktop", icon: 8, frames: 1, stat: Stat::DesktopMain, act: Act::Sub(&DESKTOP) },
         Row { label: "Cardputer HW", icon: 15, frames: 1, stat: Stat::None, act: Act::Sub(&HARDWARE) },
         Row { label: "Network", icon: 5, frames: 10, stat: Stat::None, act: Act::Sub(&NETWORK) },
-        Row { label: "Web Browser", icon: 23, frames: 1, stat: Stat::None, act: Act::Sub(&BROWSER) },
         Row { label: "Apps", icon: 3, frames: 9, stat: Stat::None, act: Act::Apps },
+        Row { label: "Web Browser", icon: 23, frames: 1, stat: Stat::None, act: Act::Sub(&BROWSER) },
+        Row { label: "QR Scanner", icon: 51, frames: 1, stat: Stat::None, act: Act::QrClipboard },
         Row { label: "M5 Launcher", icon: 2, frames: 1, stat: Stat::None, act: Act::FbApp { prog: "/usr/share/APPLaunch/bin/M5CardputerZero-APPLaunch", args: &[], check_bin: Some("/usr/share/APPLaunch/bin/M5CardputerZero-APPLaunch") } },
         Row { label: "Settings", icon: 7, frames: 10, stat: Stat::None, act: Act::Sub(&SETTINGS) },
     ],

@@ -5004,6 +5004,7 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
     }
     #[derive(PartialEq)]
     enum DialogAct {
+        AuthorizeKey(String),
         None,
         #[cfg(feature = "remote")]
         Https(demo::HttpsAction),
@@ -5037,8 +5038,8 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
     }
     /// A change that rests on the login password: it waits for the password to be
     /// confirmed on the panel.
-    #[derive(Clone, Copy, PartialEq, Eq, Debug)]
     enum Confirmed {
+        AuthorizeKey(String),
         SudoAsk,
         Harden,
         UndoHarden,
@@ -6235,6 +6236,18 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
                                 dialog = Some(busy_dialog());
                             } else if let Some(password) = password {
                                 harden = match confirmed {
+                                    Some(Confirmed::AuthorizeKey(key)) => {
+                                        let home = flipper_ui::xdg::user_home();
+                                        let message = cz::qr_clipboard::authorize(&home, &key)
+                                            .unwrap_or("Could not save SSH key.");
+                                        dialog = Some(Dialog {
+                                            lines: vec![message.into()],
+                                            left: "OK",
+                                            right: "",
+                                            act: DialogAct::None,
+                                        });
+                                        None
+                                    }
                                     Some(Confirmed::SudoAsk) => {
                                         eprintln!("security       sudo to ask");
                                         Some(cz::security::set_sudo(true, Some(password)))
@@ -7633,17 +7646,30 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
                     cz::qr_scanner::QrScanSession::apply(&screen, qr_session.as_ref());
                     window.request_redraw();
                 }
-                cz::qr_scanner::SessionPoll::Closed(lines) => {
+                cz::qr_scanner::SessionPoll::Closed(result) => {
                     qr_session = None;
                     cz::qr_scanner::QrScanSession::apply(&screen, None);
-                    if let Some(lines) = lines {
+                    if let Some(import) = result {
                         demo::apply_stack(&screen, &stack, &net_now);
                         screen.set_menu_buttons(demo::labels(&demo::menu_buttons(
                             stack.last().unwrap().0,
                             selected,
                         )));
-                        dialog =
-                            Some(Dialog { lines, left: "OK", right: "", act: DialogAct::None });
+                        dialog = Some(match import {
+                            cz::qr_scanner::Import::Message(lines) => {
+                                Dialog { lines, left: "OK", right: "", act: DialogAct::None }
+                            }
+                            cz::qr_scanner::Import::PublicKey { key, fingerprint } => Dialog {
+                                lines: vec![
+                                    "Allow SSH login? SHA256".into(),
+                                    fingerprint[..22].into(),
+                                    fingerprint[22..].into(),
+                                ],
+                                left: "Cancel",
+                                right: "Allow",
+                                act: DialogAct::AuthorizeKey(key),
+                            },
+                        });
                     }
                     window.request_redraw();
                 }
@@ -10299,6 +10325,8 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
                         cz.backlight.wake(Instant::now());
                         menu_again!();
                         window.request_redraw();
+                    } else if let (Some(4), DialogAct::AuthorizeKey(key)) = (slot, &d.act) {
+                        confirm_for = Some(Confirmed::AuthorizeKey(key.clone()));
                     } else if slot == Some(4) && d.act == DialogAct::UndoHarden {
                         confirm_for = Some(Confirmed::UndoHarden);
                     } else if slot == Some(4) && d.act == DialogAct::SudoAsk {
@@ -11512,6 +11540,12 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
                                 vec![format!("Sent {} to Desktop", row.label)],
                                 Instant::now() + Duration::from_secs(2),
                             ));
+                            window.request_redraw();
+                        }
+                        demo::Act::QrClipboard => {
+                            let session = cz::qr_clipboard::open();
+                            cz::qr_scanner::QrScanSession::apply(&screen, Some(&session));
+                            qr_session = Some(session);
                             window.request_redraw();
                         }
                         demo::Act::TunnelRow(trow) => {
@@ -12751,7 +12785,7 @@ mod switcher_settings_tests {
     fn open_screen_attributes_settings_submenus_to_settings_card() {
         use flipper_ui::ui::Screen;
         let stack =
-            vec![(&demo::MAIN, 7, 2), (&demo::SETTINGS, 4, 0), (&demo::SETTINGS_INFO, 2, 0)];
+            vec![(&demo::MAIN, 8, 3), (&demo::SETTINGS, 4, 0), (&demo::SETTINGS_INFO, 2, 0)];
         assert_eq!(open_screen(Screen::Menu, &stack), Some("Settings"));
         assert_eq!(open_screen(Screen::Manager, &stack), Some(MANAGER_TITLE));
         assert_eq!(open_screen(Screen::Detail, &stack), None);

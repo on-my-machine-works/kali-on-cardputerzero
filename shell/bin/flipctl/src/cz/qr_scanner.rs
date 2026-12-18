@@ -338,10 +338,15 @@ pub enum KeyAction {
 pub enum SessionPoll {
     Unchanged,
     Redraw,
-    Closed(Option<Vec<String>>),
+    Closed(Option<Import>),
 }
 
-type QrHandler = dyn Fn(String) -> Result<Vec<String>, String> + Send + Sync + 'static;
+pub enum Import {
+    Message(Vec<String>),
+    PublicKey { key: String, fingerprint: String },
+}
+
+type QrHandler = dyn Fn(String) -> Result<Import, String> + Send + Sync + 'static;
 
 /// Generic interactive QR scan session driving `Root`'s `qr_modal_*` properties.
 pub struct QrScanSession {
@@ -351,7 +356,7 @@ pub struct QrScanSession {
     handler: Option<Arc<QrHandler>>,
     scanner: Option<CameraQrScanner>,
     frame: Option<slint::Image>,
-    processing: Option<Receiver<Result<Vec<String>, String>>>,
+    processing: Option<Receiver<Result<Import, String>>>,
     error: Option<String>,
     timed_out: bool,
     spin_since: Instant,
@@ -361,7 +366,7 @@ pub struct QrScanSession {
 impl QrScanSession {
     pub fn open<F>(filter: QrFilter, timeout_secs: f32, copy: QrModalCopy, handler: F) -> Self
     where
-        F: Fn(String) -> Result<Vec<String>, String> + Send + Sync + 'static,
+        F: Fn(String) -> Result<Import, String> + Send + Sync + 'static,
     {
         Self {
             filter,

@@ -15,6 +15,7 @@ slint = ["flipper-ui/screens", "dep:png", "dep:slint", "dep:qrcodegen"]
 wayland = ["flipper-ui/wayland", "flipper-ui/bundle"]
 
 [dependencies]
+cz-hub = { path = "../../../deck/crates/cz-hub" }
 flipper-ui.workspace = true
 libc = "0.2"
 png = { version = "0.17", optional = true }

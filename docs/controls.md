@@ -47,6 +47,8 @@ If the panel asks for your login password, press `Enter` to approve or `Esc` to 
   - Dedicated strictly to hardware controls and power rails: `Audio Volume`, `LCD Backlight`, `LCD Timeout` (synced with `~/.config/cardputerzero/config.json`), `USB OTG Gadget`, `HDMI Desktop`, `EXT 5V Rail`, `Grove 5V Out`, `Grove Pin Mode` (`UART` or `I2C`), `USB-C OTG Mux`, and `14P Cap UART` (`cz-cap-uart on|off|status` to switch `/dev/ttyS0` between 14-pin serial Cap mode and 150 MHz idle battery-save mode).
 - **Web Browser (`Menu -> Web Browser`)**:
   - Opens [Chawan](terminal.md#pictures-wide-characters-and-the-web-browser), the text web browser, at the `Start Page` or the `Bookmarks`. `Search Engine` cycles `DuckDuckGo`, `Bing`, `Brave`, and `Marginalia`. You can also open `Browser Help` and `Browser Settings`. If Chawan is not installed, the menu shows `Install Browser`.
+- **QR Scanner (`Menu -> QR Scanner`)**:
+  - Scans text, Wi-Fi, WireGuard, and SSH key codes with the camera (see [QR Scanner](#qr-scanner)).
 - Settings (`Menu -> Settings`):
   - Six categories fit on one screen without scrolling:
     - **`Display & Sound`**: `LCD Backlight`, `LCD Timeout`, `Audio Volume`, `UI Theme` (`Kali Dark`, `OG Flipper`, `Flipper Mono`, `Catppuccin Mocha`), and `App Scaling` (`Reflow`, `Fit`, `Center` for `256x144` Flipper apps).
@@ -88,6 +90,24 @@ If the panel asks for your login password, press `Enter` to approve or `Esc` to 
     </td>
   </tr>
 </table>
+
+## QR Scanner
+
+`QR Scanner` scans a code with the camera and uses its content.
+
+1. Open `Menu -> QR Scanner`.
+2. Hold the camera about 40–50 cm from the code. Keep the full white border in view.
+3. If the code looks small, press **[6] Zoom** for 2×.
+
+The result depends on the content of the code:
+
+- **Text or a URL**: The device adds it to the recent values. To paste it, press `Fn + V` in the terminal, `Looking Glass`, or `Net Map`. If the desktop is on, the device also copies it to the desktop clipboard. Text with more than one line goes only to the desktop clipboard, so the desktop must be on.
+- **Wi-Fi**: The device joins the network.
+- **WireGuard profile**: The device imports the profile. `Profile Storage` in `Tunnel / VPN` selects RAM or the disk.
+- **SSH public key** (`ssh-ed25519` or `ssh-rsa`): The device shows the SHA256 fingerprint. Compare it with the fingerprint on your computer. If they are the same, press **`Allow`** and type the login password. Then this key can log in over SSH.
+- **Private keys and URLs with credentials**, for example `otpauth://` or `vless://`: The device does not save or copy them.
+
+Codes on monitors, phones, and paper scan well. A dense code on the screen of another CardputerZero is too small for the camera. Send that data over the network or a cable. For the scan modes and the code formats, see [Hardware Support](hardware.md#qr-scanner).
 
 ## How to Use `App Manager` & the Two App Stores
 
