@@ -1,4 +1,4 @@
-//! Typed targets (IP, CIDR, FQDN, MAC) and token extraction for Pivot.
+//! Typed recent values and token extraction for Pivot.
 
 use std::net::{IpAddr, Ipv4Addr};
 
@@ -11,6 +11,11 @@ pub enum Kind {
     Ip,
     Fqdn,
     Mac,
+    Bssid,
+    Port,
+    Uri,
+    Serial,
+    Text,
 }
 
 impl Kind {
@@ -20,24 +25,82 @@ impl Kind {
             Kind::Ip => "ip",
             Kind::Fqdn => "fqdn",
             Kind::Mac => "mac",
+            Kind::Bssid => "bssid",
+            Kind::Port => "port",
+            Kind::Uri => "uri",
+            Kind::Serial => "serial",
+            Kind::Text => "text",
+        }
+    }
+
+    pub fn wire_name(self) -> &'static str {
+        match self {
+            Self::Ip | Self::Fqdn => "host",
+            _ => self.as_str(),
         }
     }
 }
 
-/// One entry of `recent_targets`.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+/// The apps distinguish names from addresses. Both use "host" on the bus.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct Target {
+    #[serde(serialize_with = "serialize_kind")]
     pub kind: Kind,
     pub value: String,
-    #[serde(default)]
+    #[serde(rename = "src")]
     pub source: String,
-    #[serde(default)]
+    #[serde(rename = "meta")]
     pub label: String,
+    pub ts: u64,
+}
+
+fn serialize_kind<S: serde::Serializer>(kind: &Kind, serializer: S) -> Result<S::Ok, S::Error> {
+    serializer.serialize_str(kind.wire_name())
+}
+
+impl<'de> Deserialize<'de> for Target {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        #[derive(Deserialize)]
+        struct Entry {
+            kind: String,
+            value: String,
+            #[serde(default, alias = "source")]
+            src: String,
+            #[serde(default, alias = "label")]
+            meta: String,
+            #[serde(default)]
+            ts: u64,
+        }
+        let entry = Entry::deserialize(deserializer)?;
+        let kind = match entry.kind.as_str() {
+            "host" if entry.value.parse::<IpAddr>().is_ok() => Kind::Ip,
+            "host" => Kind::Fqdn,
+            other => Kind::deserialize(serde::de::value::StrDeserializer::<D::Error>::new(other))?,
+        };
+        Ok(Self {
+            kind,
+            value: entry.value,
+            source: entry.src,
+            label: entry.meta,
+            ts: entry.ts,
+        })
+    }
 }
 
 impl Target {
-    pub fn new(kind: Kind, value: impl Into<String>, source: impl Into<String>, label: impl Into<String>) -> Self {
-        let mut t = Self { kind, value: value.into(), source: source.into(), label: label.into() };
+    pub fn new(
+        kind: Kind,
+        value: impl Into<String>,
+        source: impl Into<String>,
+        label: impl Into<String>,
+    ) -> Self {
+        let mut t = Self {
+            kind,
+            value: value.into(),
+            source: source.into(),
+            label: label.into(),
+            ts: crate::time::now_unix(),
+        };
         t.value = normalize(kind, &t.value);
         t
     }
@@ -48,9 +111,13 @@ impl Target {
         classify(v).map(|k| Self::new(k, v, source, label))
     }
 
-    /// Dedup identity: kind + case-folded value.
+    /// Only network identifiers are case-insensitive. URL paths and text are opaque.
     pub fn key(&self) -> (Kind, String) {
-        (self.kind, self.value.to_ascii_lowercase())
+        let value = match self.kind {
+            Kind::Uri | Kind::Serial | Kind::Text => self.value.clone(),
+            _ => self.value.to_ascii_lowercase(),
+        };
+        (self.kind, value)
     }
 
     /// For CIDR targets, a host inside it is not the same target; for IP
@@ -64,11 +131,18 @@ impl Target {
 }
 
 fn normalize(kind: Kind, v: &str) -> String {
+    if kind == Kind::Text {
+        return v.to_owned();
+    }
     let v = v.trim();
     match kind {
         Kind::Fqdn => v.trim_end_matches('.').to_ascii_lowercase(),
-        Kind::Mac => v.replace('-', ":").to_ascii_lowercase(),
-        Kind::Ip => v.parse::<IpAddr>().map(|ip| ip.to_string()).unwrap_or_else(|_| v.to_string()),
+        Kind::Mac | Kind::Bssid => v.replace('-', ":").to_ascii_lowercase(),
+        Kind::Port | Kind::Uri | Kind::Serial | Kind::Text => v.to_owned(),
+        Kind::Ip => v
+            .parse::<IpAddr>()
+            .map(|ip| ip.to_string())
+            .unwrap_or_else(|_| v.to_string()),
         Kind::Cidr => match v.split_once('/') {
             Some((a, p)) => match (a.parse::<IpAddr>(), p.parse::<u8>()) {
                 (Ok(IpAddr::V4(a)), Ok(p)) if p <= 32 => {

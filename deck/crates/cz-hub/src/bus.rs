@@ -2,7 +2,7 @@
 //!
 //! * MRU ring of at most [`CAP`] deduplicated targets.
 //! * Writers take an exclusive `flock` on `cz-targets.json.lock`, write
-//!   `cz-targets.json.tmp` and `rename(2)` it over the real file, so a reader
+//!   `.cz-targets.json.tmp.<pid>` and `rename(2)` it over the real file, so a reader
 //!   sees either the old or the new file, never half of one. The file lives in
 //!   tmpfs, so it costs no SD-card wear and survives the power-fail read-only
 //!   remount of the root filesystem.
@@ -10,9 +10,10 @@
 //!   1 s mtime poll) so a target found in cz-jack shows up in cz-lookglass's
 //!   picker without a restart.
 
-use std::fs::{self, File, OpenOptions};
+use std::fs::{self, OpenOptions};
 use std::io::{self, Write};
 use std::os::fd::AsRawFd;
+use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
@@ -28,18 +29,40 @@ pub const FILE_NAME: &str = "cz-targets.json";
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct HubFile {
+    #[serde(rename = "schema_version", alias = "version")]
     pub version: u32,
+    #[serde(default, deserialize_with = "timestamp")]
+    pub updated_at: u64,
     #[serde(default)]
-    pub updated_at: String,
-    #[serde(default)]
+    pub active_session: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub active_interface: Option<String>,
-    #[serde(default)]
+    #[serde(default, rename = "targets", alias = "recent_targets")]
     pub recent_targets: Vec<Target>,
+}
+
+fn timestamp<'de, D: serde::Deserializer<'de>>(de: D) -> Result<u64, D::Error> {
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum Timestamp {
+        Seconds(u64),
+        Legacy(String),
+    }
+    Ok(match Timestamp::deserialize(de)? {
+        Timestamp::Seconds(n) => n,
+        Timestamp::Legacy(s) => crate::time::parse_rfc3339(&s).unwrap_or_default(),
+    })
 }
 
 impl Default for HubFile {
     fn default() -> Self {
-        Self { version: 1, updated_at: String::new(), active_interface: None, recent_targets: Vec::new() }
+        Self {
+            version: 1,
+            updated_at: 0,
+            active_session: None,
+            active_interface: None,
+            recent_targets: Vec::new(),
+        }
     }
 }
 
@@ -47,21 +70,29 @@ impl HubFile {
     /// Insert `targets` at the front (first one ends up most recent), dedup
     /// by kind+value (keeping the newest label/source), cap at [`CAP`].
     pub fn push_front(&mut self, targets: impl IntoIterator<Item = Target>) {
-        let incoming: Vec<Target> = targets.into_iter().collect();
-        let mut merged: Vec<Target> = Vec::with_capacity(incoming.len() + self.recent_targets.len());
-        for t in incoming.into_iter().chain(std::mem::take(&mut self.recent_targets)) {
-            if !merged.iter().any(|m| m.key() == t.key()) {
-                merged.push(t);
-            }
-        }
-        merged.truncate(CAP);
-        self.recent_targets = merged;
+        let now = crate::time::now_unix();
+        let old = std::mem::take(&mut self.recent_targets);
+        self.recent_targets = targets
+            .into_iter()
+            .map(|mut t| {
+                t.ts = now;
+                t
+            })
+            .chain(old)
+            .collect();
+        self.normalize();
     }
 
     pub fn normalize(&mut self) {
         self.version = 1;
-        let current = std::mem::take(&mut self.recent_targets);
-        self.push_front(current);
+        let mut seen = std::collections::HashSet::new();
+        self.recent_targets
+            .retain(|t| seen.len() < CAP && seen.insert(t.key()));
+        for t in &mut self.recent_targets {
+            if t.ts == 0 {
+                t.ts = self.updated_at;
+            }
+        }
     }
 }
 
@@ -93,14 +124,11 @@ pub fn default_path() -> PathBuf {
     session.join(FILE_NAME)
 }
 
-fn now_rfc3339() -> String {
-    let secs = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
-    crate::time::rfc3339(secs)
-}
-
 impl Hub {
     pub fn open() -> Self {
-        Self { path: default_path() }
+        Self {
+            path: default_path(),
+        }
     }
 
     pub fn at(path: impl Into<PathBuf>) -> Self {
@@ -112,7 +140,11 @@ impl Hub {
     }
 
     fn sibling(&self, suffix: &str) -> PathBuf {
-        let mut name = self.path.file_name().map(|n| n.to_os_string()).unwrap_or_else(|| FILE_NAME.into());
+        let mut name = self
+            .path
+            .file_name()
+            .map(|n| n.to_os_string())
+            .unwrap_or_else(|| FILE_NAME.into());
         name.push(suffix);
         self.path.with_file_name(name)
     }
@@ -134,22 +166,40 @@ impl Hub {
         if let Some(dir) = self.path.parent() {
             fs::create_dir_all(dir)?;
         }
-        let lock = OpenOptions::new().create(true).truncate(false).read(true).write(true).open(self.sibling(".lock"))?;
+        let lock = OpenOptions::new()
+            .create(true)
+            .truncate(false)
+            .read(true)
+            .write(true)
+            .open(self.sibling(".lock"))?;
         if unsafe { libc::flock(lock.as_raw_fd(), libc::LOCK_EX) } != 0 {
             return Err(io::Error::last_os_error());
         }
         let mut file = self.read();
         f(&mut file);
         file.normalize();
-        file.updated_at = now_rfc3339();
-        let tmp = self.sibling(".tmp");
-        {
-            let mut out = File::create(&tmp)?;
+        file.updated_at = crate::time::now_unix();
+        let name = self.path.file_name().unwrap_or_default().to_string_lossy();
+        let tmp = self
+            .path
+            .with_file_name(format!(".{name}.tmp.{}", std::process::id()));
+        let write = || -> io::Result<()> {
+            let mut out = OpenOptions::new()
+                .create(true)
+                .truncate(true)
+                .write(true)
+                .mode(0o600)
+                .custom_flags(libc::O_NOFOLLOW)
+                .open(&tmp)?;
             serde_json::to_writer_pretty(&mut out, &file).map_err(io::Error::other)?;
             out.write_all(b"\n")?;
             out.sync_all()?;
+            fs::rename(&tmp, &self.path)
+        };
+        if let Err(error) = write() {
+            let _ = fs::remove_file(tmp);
+            return Err(error);
         }
-        fs::rename(&tmp, &self.path)?;
         drop(lock); // flock released on close
         Ok(file)
     }
@@ -290,9 +340,11 @@ mod tests {
         assert_eq!(f.recent_targets.len(), CAP);
         assert_eq!(f.recent_targets[0].label, "Default GW");
         assert_eq!(f.recent_targets.iter().filter(|t| t.value == "10.0.0.20").count(), 1);
-        assert!(!hub.sibling(".tmp").exists(), "tmp file must be renamed away");
+        let name = hub.path.file_name().unwrap().to_string_lossy();
+        let tmp = hub.path.with_file_name(format!(".{name}.tmp.{}", std::process::id()));
+        assert!(!tmp.exists(), "tmp file must be renamed away");
         assert_eq!(f.version, 1);
-        assert!(f.updated_at.ends_with('Z'));
+        assert!(f.updated_at > 0);
     }
 
     #[test]
@@ -322,7 +374,12 @@ mod tests {
         let vals: Vec<&str> = f.recent_targets.iter().map(|t| t.value.as_str()).collect();
         assert_eq!(vals, ["api.example.com", "10.0.20.0/24", "10.0.20.1", "intranet.lan"]);
         let raw: serde_json::Value = serde_json::from_slice(&fs::read(hub.path()).unwrap()).unwrap();
-        assert_eq!(raw["recent_targets"][1]["kind"], "cidr");
+        assert_eq!(raw["schema_version"], 1);
+        assert_eq!(raw["targets"][1]["kind"], "cidr");
+        assert_eq!(raw["targets"][2]["kind"], "host");
+        assert_eq!(raw["targets"][2]["ts"], 1_796_311_800u64);
+        assert_eq!(raw["targets"][2]["meta"], "Default GW");
+        assert_eq!(raw["targets"][2]["src"], "cz-jack");
     }
 
     #[test]
