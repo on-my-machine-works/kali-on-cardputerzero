@@ -61,6 +61,10 @@ export global DeckChrome {
     callback input-accepted(string);
     callback input-cancelled();
     callback input-edited(string);
+    callback recent-key(string);
+    in-out property <string> recent-filter;
+    in-out property <[string]> recent-rows;
+    in-out property <int> recent-index;
 }
 
 export component DeckScaffold inherits Window {
@@ -104,8 +108,19 @@ export component DeckScaffold inherits Window {
     changed want-input => {
         if (self.want-input) {
             input.focus();
+            root.caret-to-end();
         } else {
             keys.focus();
+        }
+    }
+    // Text set from outside leaves the caret at the start. The offsets are clamped.
+    function caret-to-end() {
+        input.set-selection-offsets(100000, 100000);
+    }
+    property <string> recent-open: DeckChrome.recent-filter;
+    changed recent-open => {
+        if (self.recent-open == "") {
+            root.caret-to-end();
         }
     }
 
@@ -130,6 +145,14 @@ export component DeckScaffold inherits Window {
         // navigation keeps working while typing a filter.
         capture-key-pressed(event) => {
             if (input.has-focus) {
+                if (DeckChrome.recent-filter != "") {
+                    DeckChrome.recent-key(event.text);
+                    return accept;
+                }
+                if (event.modifiers.control && event.modifiers.shift && (event.text == "V" || event.text == "v")) {
+                    DeckChrome.recent-key("");
+                    return accept;
+                }
                 if (event.text == Key.Escape) {
                     DeckChrome.input-cancelled();
                     return accept;
@@ -143,6 +166,14 @@ export component DeckScaffold inherits Window {
             return reject;
         }
         key-pressed(event) => {
+            // Paste with no field open: open the view's own, as Ctrl+K does.
+            if (!input.has-focus && event.modifiers.control && event.modifiers.shift && (event.text == "V" || event.text == "v")) {
+                DeckChrome.deck-key("k", true, false, false);
+                if (DeckChrome.input-active) {
+                    DeckChrome.recent-key("");
+                }
+                return accept;
+            }
             if (!input.has-focus && !event.modifiers.control) {
                 let slot = root.slot-of(event.text);
                 if (slot >= 0 && DeckChrome.softkeys[slot].label != "") {
@@ -280,6 +311,45 @@ export component DeckScaffold inherits Window {
                 label: sk.locked ? "[LOCKED]" : sk.label;
                 pressed: i == DeckChrome.pressed-slot || (sk.active && sk.enabled && !sk.locked);
                 disabled: !sk.enabled || sk.locked;
+            }
+        }
+        if DeckChrome.input-active && DeckChrome.recent-filter != "": Rectangle {
+            y: DeckGeom.crumb-y;
+            width: parent.width;
+            height: parent.height - self.y;
+            background: DeckTheme.bg;
+            Text {
+                x: 6px;
+                y: 1px;
+                text: "Recent values   < " + DeckChrome.recent-filter + " >";
+                color: DeckTheme.accent;
+            }
+            if DeckChrome.recent-rows.length == 0: Text {
+                x: 6px;
+                y: 30px;
+                text: "No recent values";
+                color: DeckTheme.dim;
+            }
+            for item[i] in DeckChrome.recent-rows: Rectangle {
+                y: 18px + i * 20px;
+                height: 20px;
+                width: parent.width;
+                background: i == DeckChrome.recent-index ? FlipperTheme.press_bg : DeckTheme.bg;
+                Text {
+                    x: 6px;
+                    width: parent.width - 12px;
+                    height: parent.height;
+                    vertical-alignment: center;
+                    overflow: elide;
+                    text: item;
+                    color: i == DeckChrome.recent-index ? FlipperTheme.press_fg : DeckTheme.fg;
+                }
+            }
+            Text {
+                x: 6px;
+                y: 138px;
+                text: "Left/Right   Type      Enter   Paste      Bksp   Back";
+                color: DeckTheme.dim;
             }
         }
     }

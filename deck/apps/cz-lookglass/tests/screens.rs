@@ -92,7 +92,40 @@ fn every_view_renders_inside_chrome() {
     // Esc at root exits.
     shot::press_ctrl(w, 'k');
     assert!(app.ui.global::<cz_lookglass::DeckChrome>().get_input_active());
-    shot::type_text(w, "cz-deck.invalid");
+    Hub::open()
+        .push(Target::new(Kind::Fqdn, "cz-deck.invalid", "test", ""))
+        .unwrap();
+    let shift: slint::SharedString = char::from(slint::platform::Key::Shift).to_string().into();
+    w.dispatch_event(slint::platform::WindowEvent::KeyPressed {
+        text: shift.clone(),
+    });
+    shot::press_ctrl(w, 'V');
+    w.dispatch_event(slint::platform::WindowEvent::KeyReleased { text: shift });
+    let chrome = app.ui.global::<cz_lookglass::DeckChrome>();
+    assert_eq!(chrome.get_recent_filter(), "all");
+    shot::press(w, DeckKey::Right);
+    assert_eq!(chrome.get_recent_filter(), "host");
+    // It covers the soft row, so only its title line is checked.
+    let recent = shot::capture();
+    recent.save_png(shot::shot_dir().join("cz-lookglass_recent.png"));
+    assert!(recent.distinct_in(0, 160, 16, 30) > 1, "the title and filter are drawn");
+    shot::press(w, DeckKey::Enter);
+    assert!(chrome.get_input_active());
+    assert_eq!(chrome.get_input_text(), "cz-deck.invalid");
+    shot::type_text(w, "x");
+    assert_eq!(chrome.get_input_text(), "cz-deck.invalidx", "typed after the paste");
+    shot::press(w, DeckKey::Back);
+    assert_eq!(chrome.get_input_text(), "cz-deck.invalid");
+    shot::press(w, DeckKey::Esc);
+    assert!(!chrome.get_input_active());
+    let shift: slint::SharedString = char::from(slint::platform::Key::Shift).to_string().into();
+    w.dispatch_event(slint::platform::WindowEvent::KeyPressed { text: shift.clone() });
+    shot::press_ctrl(w, 'V');
+    w.dispatch_event(slint::platform::WindowEvent::KeyReleased { text: shift });
+    assert!(chrome.get_input_active());
+    assert_eq!(chrome.get_recent_filter(), "all");
+    shot::press(w, DeckKey::Enter);
+    assert_eq!(chrome.get_input_text(), "cz-deck.invalid");
     save("input");
     shot::press(w, DeckKey::Enter);
     // The view sticks across targets (TLS here): no fixture, so an error line.

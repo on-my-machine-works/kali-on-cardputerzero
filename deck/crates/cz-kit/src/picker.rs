@@ -8,6 +8,51 @@ use crate::geometry::fit_px;
 use crate::model::{Row, Tone};
 use crate::nav::ListNav;
 
+/// DeckChrome is generated independently in each app's Slint module.
+#[macro_export]
+macro_rules! attach_recent {
+    ($ui:expr, $chrome:ident) => {{
+        let weak = $ui.as_weak();
+        let recent = std::cell::RefCell::new(cz_hub::recent::Recent::default());
+        $ui.global::<$chrome>().on_recent_key(move |text| {
+            let Some(ui) = weak.upgrade() else { return };
+            let chrome = ui.global::<$chrome>();
+            let mut recent = recent.borrow_mut();
+            if text.is_empty() {
+                *recent = cz_hub::recent::Recent::open();
+            } else {
+                use $crate::keys::{map, DeckKey, KeyCtx};
+                match map(&text, false, KeyCtx::default()) {
+                    Some(DeckKey::Up) => recent.move_by(-1),
+                    Some(DeckKey::Down) => recent.move_by(1),
+                    Some(DeckKey::Left) => recent.cycle(-1),
+                    Some(DeckKey::Right) => recent.cycle(1),
+                    Some(DeckKey::Esc | DeckKey::Back) => {
+                        chrome.set_recent_filter("".into());
+                        return;
+                    }
+                    Some(DeckKey::Enter) => {
+                        chrome.set_recent_filter("".into());
+                        if let Some(value) = recent.value() {
+                            chrome.set_input_text(value.into());
+                            chrome.invoke_input_edited(value.into());
+                        }
+                        return;
+                    }
+                    _ => return,
+                }
+            }
+            let rows: Vec<slint::SharedString> = recent
+                .rows()
+                .map(|t| format!("{}    {}", t.kind.wire_name(), t.value).into())
+                .collect();
+            chrome.set_recent_rows(slint::ModelRc::new(slint::VecModel::from(rows)));
+            chrome.set_recent_index(recent.index() as i32);
+            chrome.set_recent_filter(recent.filter().into());
+        });
+    }};
+}
+
 pub struct TargetPicker {
     /// Accepted kinds (empty = all).
     pub kinds: Vec<Kind>,

@@ -7,6 +7,7 @@
 //! ```
 
 pub mod bus;
+pub mod recent;
 pub mod target;
 pub mod time;
 

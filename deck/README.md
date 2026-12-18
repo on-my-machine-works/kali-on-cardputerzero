@@ -59,6 +59,7 @@ Slint where possible. Then `cargo test` can cover them without a window.
 * `Hub::open()`: opens the bus at `$CZ_HUB_PATH`, then `/run/user/<uid>/cz-targets.json` (the login session, shared by every hosted app even though each runs with a private `$XDG_RUNTIME_DIR`), then `$XDG_RUNTIME_DIR/cz-targets.json`. Methods: `read()`, `push(Target)`, `push_many(Vec<Target>)`, `set_active_interface`, `watch(cb) -> Watcher` (keep the Watcher alive).
 * `Target::new(kind, value, source_app, label)` makes a target of a known kind. `Target::parse(text, source, label)` finds the kind of a network identifier.
 * The bus file is JSON, version 1. It has `schema_version`, `updated_at`, `active_session`, `targets` (a maximum of 32), and an optional `active_interface`. Each target has `kind`, `value`, `src`, `meta`, and `ts`. Times are Unix seconds. The kinds are `host` (an IP address or a domain name), `cidr`, `mac`, `bssid`, `port`, `uri`, `serial`, and `text`. The reader also accepts the older Deck format.
+* If an app has an input field, call `cz_kit::attach_recent!(ui, DeckChrome)`. Then Fn+V (Ctrl+Shift+V on an external keyboard) opens the recent values. If no input field is open, Fn+V first opens the field of the view. Enter puts the value in the field, but does not submit it.
 * `classify(&str)` returns the kind of a string. `extract(&str)` returns every IP, CIDR, MAC, and FQDN token in a piece of text, which feeds `[7] Pivot`.
 * `store` (feature `store`, cz-netmap only) opens SQLite: `open(name)`, `open_at`, `open_memory`, `migrate(conn, &steps)`, `data_dir()`.
 
