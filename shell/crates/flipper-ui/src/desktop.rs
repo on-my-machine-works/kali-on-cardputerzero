@@ -49,6 +49,7 @@ pub struct DesktopSnap {
     pub ram_total_mb: u32,
     pub ram_pct: i32,
     pub zram_used_mb: u32,
+    pub zram_total_mb: u32,
     pub cpu_temp_c: Option<i32>,
     pub net_line: String,
     pub primary_ip: String,
@@ -74,6 +75,7 @@ impl PartialEq for DesktopSnap {
             && self.ram_total_mb == other.ram_total_mb
             && self.ram_pct == other.ram_pct
             && self.zram_used_mb == other.zram_used_mb
+            && self.zram_total_mb == other.zram_total_mb
             && self.cpu_temp_c == other.cpu_temp_c
             && self.net_line == other.net_line
             && self.primary_ip == other.primary_ip
@@ -101,6 +103,7 @@ impl Default for DesktopSnap {
             ram_total_mb: 0,
             ram_pct: 0,
             zram_used_mb: 0,
+            zram_total_mb: 0,
             cpu_temp_c: None,
             net_line: String::new(),
             primary_ip: String::new(),
@@ -327,7 +330,7 @@ fn truncate_chars(s: &str, max: usize) -> String {
     }
 }
 
-fn read_mem_and_zram() -> (u32, u32, i32, u32) {
+fn read_mem_and_zram() -> (u32, u32, i32, u32, u32) {
     let mut total_kb = 0u64;
     let mut avail_kb = 0u64;
     let mut swap_total_kb = 0u64;
@@ -354,7 +357,7 @@ fn read_mem_and_zram() -> (u32, u32, i32, u32) {
         0
     };
     let zram_mb = (swap_total_kb.saturating_sub(swap_free_kb) / 1024) as u32;
-    (used_mb, total_mb, pct, zram_mb)
+    (used_mb, total_mb, pct, zram_mb, (swap_total_kb / 1024) as u32)
 }
 
 fn read_cpu_pct() -> i32 {
@@ -455,7 +458,7 @@ pub fn probe_live() -> DesktopSnap {
     let active = socket_live();
     let vnc = vnc_mode();
     let cpu_pct = read_cpu_pct();
-    let (ram_used_mb, ram_total_mb, ram_pct, zram_used_mb) = read_mem_and_zram();
+    let (ram_used_mb, ram_total_mb, ram_pct, zram_used_mb, zram_total_mb) = read_mem_and_zram();
     let cpu_temp_c = read_cpu_temp_c();
     let (net_line, primary_ip) = read_net_line();
     let audio_hdmi = read_audio_hdmi();
@@ -475,6 +478,7 @@ pub fn probe_live() -> DesktopSnap {
         ram_total_mb,
         ram_pct,
         zram_used_mb,
+        zram_total_mb,
         cpu_temp_c,
         net_line,
         primary_ip,

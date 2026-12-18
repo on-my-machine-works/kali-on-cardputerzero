@@ -522,6 +522,13 @@ fn read_ethernet() -> Ethernet {
     }
 }
 
+/// The companion shows the USB link even when Ethernet takes the status badge.
+pub fn gadget_connected() -> bool {
+    crate::sysinfo::hardware_ifaces().iter().any(|name| {
+        is_gadget(name) && read(format!("/sys/class/net/{name}/carrier")).as_deref() == Some("1")
+    })
+}
+
 /// Whether `name` is a USB gadget interface: this machine acting as a USB device.
 ///
 /// The gadget's netdev hangs off the UDC's gadget device, so the resolved

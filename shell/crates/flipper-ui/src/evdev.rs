@@ -208,7 +208,7 @@ pub fn desktop_owns_flag() -> PathBuf {
     crate::xdg::runtime_dir().join("czctl/external-keyboard-on-desktop")
 }
 
-fn hdmi_connected() -> bool {
+pub fn hdmi_connected() -> bool {
     let Ok(entries) = std::fs::read_dir("/sys/class/drm") else {
         return false;
     };

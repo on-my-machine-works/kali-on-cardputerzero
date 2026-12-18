@@ -4791,6 +4791,8 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
     let mut link_scroll = apply_idle(&screen, &idle, 0);
     let mut sensor_poll = Instant::now();
     let mut link_poll = Instant::now();
+    let mut hdmi_poll = Instant::now();
+    let mut hdmi_rows: Vec<flipper_ui::ui::DetailRow> = Vec::new();
     // The charger's power reading, polled only while the idle screen is up: every
     // read is I2C on the bus the Type-C controller shares.
     let mut power_live: Option<flipper_ui::watch::Watch<Option<i32>>> = None;
@@ -12399,8 +12401,37 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
                         "desktop        up for a Web KVM tab with a keyboard: no input offer"
                     );
                 }
-                offer_input = rising && !web_keyboard;
+                offer_input = rising && !web_keyboard && !flipper_ui::evdev::hdmi_connected();
                 window.request_redraw();
+            }
+        }
+        // A VNC session can keep Sway alive across cable changes. Check the
+        // physical connector independently of the desktop socket transitions.
+        if hdmi_poll.elapsed() >= Duration::from_secs(1) {
+            hdmi_poll = Instant::now();
+            let was_empty = hdmi_rows.is_empty();
+            // The rows stay while a menu is open, so the way home does not flash the
+            // ordinary idle screen. They are read again only where they can be seen.
+            let rows = if !flipper_ui::desktop::socket_live()
+                || !flipper_ui::evdev::hdmi_connected()
+            {
+                Vec::new()
+            } else if screen.get_screen() == Screen::Idle && (was_empty || !cz.backlight.asleep()) {
+                if was_empty && !lock.sealed {
+                    cz.backlight.wake(Instant::now());
+                }
+                cz::desktop_hud::hdmi_rows(
+                    &flipper_ui::desktop::snapshot(),
+                    cz.last_stealth_shown,
+                    flipper_ui::status::gadget_connected(),
+                )
+            } else {
+                hdmi_rows.clone()
+            };
+            // A new model repaints the screen, so only one that differs is set.
+            if rows != hdmi_rows {
+                screen.set_hdmi_rows(slint::ModelRc::new(slint::VecModel::from(rows.clone())));
+                hdmi_rows = rows;
             }
         }
         #[cfg(feature = "remote")]

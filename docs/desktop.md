@@ -30,6 +30,7 @@ No desktop runs in handheld mode, which saves battery and RAM for pocket tools. 
 </table>
 
 - **Use CardputerZero as Keyboard & Mouse**: open **`Menu -> Kali Desktop -> Input (Kbd + Mouse)`** to drive the desktop from the built-in keyboard while seeing workspace, window, CPU/RAM, and shortcut hints on the 1.9" screen. Press **`Ctrl + Opt`** anytime to toggle **Mouse** mode (**`F / Z / X / C`** or Arrows move the cursor, **`Enter` / `Backspace`** click, **`Tab`** locks drag, **`W / S`** scroll), and **hold `Esc`** to return to the 1.9" menu.
+- **HDMI companion**: When the desktop is on a monitor, the idle screen of the device shows a summary. The summary has RAM and ZRAM use, the workspace, the USB link, the IP address, and desktop shortcuts. The keys of the device work as usual. When you unplug the monitor, the home screen comes back, also during a VNC session.
 - **Connect over VNC (`:5900`)**:
   - **Over USB cable (`USB`)**: flip the **left-side USB switch** up to **`SLAVE`**, plug a USB data cable into **`USB-C2` on the right side**, set **`Menu -> Kali Desktop -> Remote VNC (:5900)`** to **`< USB >`** (confirm turning on USB Gadget if prompted), and connect your VNC viewer to **`10.55.0.1:5900`** (`kali` / `kali`).
   - **Over Wi-Fi / Ethernet (`LAN`)**: set **`Remote VNC (:5900)`** to **`< LAN >`** and connect to **`<device-ip>:5900`** (`kali` / `kali`).

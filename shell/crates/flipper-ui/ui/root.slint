@@ -136,6 +136,7 @@ export component Root inherits Window {
 
     // Detail screens behind Settings and Network.
     in property <[DetailRow]> detail_rows;
+    in property <[DetailRow]> hdmi_rows;
     // The frame a detail screen's turning step mark is on (DetailBody.spin_frame).
     in property <int> detail_spin;
     in property <[string]> detail_asides;
@@ -288,7 +289,7 @@ export component Root inherits Window {
     in property <length> drop_row_h;
 
     idle := IdleBody {
-        visible: root.screen == Screen.idle;
+        visible: root.screen == Screen.idle && root.hdmi_rows.length == 0;
         battery: root.battery;
         charging: root.charging;
         wifi_connected: root.wifi_connected;
@@ -372,6 +373,21 @@ export component Root inherits Window {
         offset: root.app_log_offset;
         buttons: root.app_buttons;
         pressed_slot: root.app_pressed_slot;
+    }
+
+    if root.screen == Screen.idle && root.hdmi_rows.length > 0: DetailBody {
+        battery: root.battery;
+        charging: root.charging;
+        wifi_connected: root.wifi_connected;
+        wifi_quality: root.wifi_quality;
+        ethernet: root.ethernet;
+        recording: root.recording;
+        modem_available: root.modem_available;
+        access_tech: root.access_tech;
+        modem_quality: root.modem_quality;
+        rows: root.hdmi_rows;
+        buttons: root.idle_buttons;
+        pressed_slot: root.idle_pressed_slot;
     }
 
     if root.screen == Screen.detail || root.screen == Screen.manager_info: DetailBody {

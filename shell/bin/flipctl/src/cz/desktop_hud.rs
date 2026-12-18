@@ -20,6 +20,27 @@ fn gauge(label: &str, percent: i32) -> DetailRow {
     DetailRow { kind: 2, percent: percent.clamp(0, 100), ..row(label, "") }
 }
 
+/// Passive HDMI companion. The handheld keeps its usual idle keys and lock.
+pub fn hdmi_rows(
+    snap: &flipper_ui::desktop::DesktopSnap,
+    stealth: bool,
+    usb: bool,
+) -> Vec<DetailRow> {
+    let zram = snap.zram_used_mb.saturating_mul(100).checked_div(snap.zram_total_mb).unwrap_or(0);
+    let address = if snap.primary_ip.is_empty() { "No IP" } else { &snap.primary_ip };
+    vec![
+        row(if stealth { "HDMI  [STEALTH]" } else { "HDMI" }, &snap.workspace_strip()),
+        gauge("RAM", snap.ram_pct),
+        gauge("ZRAM", zram as i32),
+        row(if usb { "USB-C connected" } else { "USB-C offline" }, address),
+        divider(),
+        row("Alt + 1-5", "Switch workspace"),
+        row("Alt + Enter", "Open terminal"),
+        row("Alt + Space", "App launcher"),
+        row("Alt + Shift + Q", "Close window"),
+    ]
+}
+
 /// Live Kali Sway Desktop overview (`Kali Desktop -> Desktop info`).
 pub fn desktop_info_rows(snap: &flipper_ui::desktop::DesktopSnap) -> Vec<DetailRow> {
     let state_str = if snap.active {
@@ -545,6 +566,19 @@ mod tests {
         let rows = desktop_info_rows(&snap);
         assert_eq!(value(&rows, "Memory"), "300/455M (+80M zram)");
         assert_eq!(rows.iter().find(|r| r.label == "RAM").unwrap().percent, 100, "clamped");
+    }
+
+    #[test]
+    fn companion_fits_with_idle_keys_and_handles_no_swap() {
+        let mut snap = flipper_ui::desktop::DesktopSnap::default();
+        let rows = hdmi_rows(&snap, false, false);
+        assert_eq!(rows[2].percent, 0);
+        assert!(rows.len() <= flipper_ui::theme::count::DETAIL_VISIBLE_ROWS_BARE as usize);
+        snap.zram_used_mb = 50;
+        snap.zram_total_mb = 200;
+        let rows = hdmi_rows(&snap, true, true);
+        assert!(rows[0].label.contains("STEALTH"));
+        assert_eq!(rows[2].percent, 25);
     }
 
     #[test]
