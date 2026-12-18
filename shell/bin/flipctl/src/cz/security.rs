@@ -446,7 +446,8 @@ fn include_paths(pattern: &str) -> Vec<std::path::PathBuf> {
 const HARDEN: &str = "/usr/bin/cz-harden";
 
 /// A change running on its thread: what to say when it worked, or why it did not.
-pub type Job = std::sync::mpsc::Receiver<Result<&'static str, Refused>>;
+/// One line closes by itself; more of them stay up to be read.
+pub type Job = std::sync::mpsc::Receiver<Result<Vec<String>, Refused>>;
 
 /// Why a change did not go through: a heading that says what that left, and the
 /// reason.
@@ -465,20 +466,19 @@ fn spawn_job(
     feed: flipper_ui::admin::Feed,
     done: &'static str,
     heading: &'static str,
-    then: fn(),
+    then: fn() -> Vec<String>,
 ) -> Job {
     let (tx, rx) = std::sync::mpsc::channel();
     std::thread::spawn(move || {
         let mut last = String::new();
         let result = flipper_ui::admin::run_fed(action, args, feed, |line| last = line);
-        if result.is_ok() {
-            then();
-        }
         // The helper's own words name what was wrong; sudo's are already put plainly.
-        let result = result.map(|()| done).map_err(|why| Refused {
-            heading,
-            why: last.strip_prefix("cz-harden: ").map_or(why, sentence),
-        });
+        let result = result
+            .map(|()| std::iter::once(done.to_string()).chain(then()).collect())
+            .map_err(|why| Refused {
+                heading,
+                why: last.strip_prefix("cz-harden: ").map_or(why, sentence),
+            });
         audit_again();
         let _ = tx.send(result);
     });
@@ -511,7 +511,28 @@ pub fn change_password(
         feed,
         "Password changed.",
         UNCHANGED,
-        || {},
+        Vec::new,
+    )
+}
+
+/// The new key as an SSH client shows it, to compare on the next connection.
+/// Nothing when it cannot be read: the keys were still replaced.
+fn new_key_lines(public: &Path) -> Vec<String> {
+    let key = std::fs::read_to_string(public).unwrap_or_default();
+    super::qr_clipboard::fingerprint(&key).map_or_else(
+        |_| Vec::new(),
+        |print| vec!["ED25519 key, SHA256:".into(), print[..22].into(), print[22..].into()],
+    )
+}
+
+pub fn rotate_host_keys(password: flipper_ui::admin::Zeroizing<String>) -> Job {
+    spawn_job(
+        flipper_ui::admin::Action::Ssh,
+        &[HARDEN, "ssh", "rotate"],
+        flipper_ui::admin::Feed { answer: Some(password), stdin: None },
+        "SSH host keys replaced.",
+        "SSH key rotation failed.",
+        || new_key_lines(Path::new("/etc/ssh/ssh_host_ed25519_key.pub")),
     )
 }
 
@@ -523,7 +544,7 @@ pub fn set_ssh(to: Ssh) -> Job {
         Ssh::Off => (&[HARDEN, "ssh", "off"], "SSH is off."),
     };
     let feed = flipper_ui::admin::Feed::default();
-    spawn_job(flipper_ui::admin::Action::Ssh, args, feed, done, UNCHANGED, || {})
+    spawn_job(flipper_ui::admin::Action::Ssh, args, feed, done, UNCHANGED, Vec::new)
 }
 
 /// Whether sudo asks for the login password. `password` is the one just confirmed
@@ -535,7 +556,7 @@ pub fn set_sudo(ask: bool, password: Option<flipper_ui::admin::Zeroizing<String>
         (&[HARDEN, "sudo", "open"], "sudo needs no password.")
     };
     let feed = flipper_ui::admin::Feed { answer: password, stdin: None };
-    spawn_job(flipper_ui::admin::Action::Sudo, args, feed, done, UNCHANGED, || {})
+    spawn_job(flipper_ui::admin::Action::Sudo, args, feed, done, UNCHANGED, Vec::new)
 }
 
 /// What the Harden preset will do on this device, as found now.
@@ -662,6 +683,7 @@ pub fn undo(password: Option<flipper_ui::admin::Zeroizing<String>>) -> Job {
                 s.auto_lock = 0;
             });
             eprintln!("lock           back to default: keys, not at boot, no auto-lock");
+            Vec::new()
         },
     )
 }
@@ -704,6 +726,7 @@ pub fn harden(
                 }
             });
             eprintln!("lock           hardened: password, at boot, auto-lock");
+            Vec::new()
         },
     )
 }
@@ -866,6 +889,20 @@ pub fn summary_status(summary: Summary) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn replaced_keys_show_the_fingerprint_a_client_shows() {
+        let file = std::env::temp_dir().join(format!("cz-host-key-{}.pub", std::process::id()));
+        let key =
+            "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIAABAgMEBQYHCAkKCwwNDg8QERITFBUWFxgZGhscHR4f";
+        std::fs::write(&file, format!("{key} root@device\n")).unwrap();
+        let lines = new_key_lines(&file);
+        std::fs::remove_file(&file).unwrap();
+        assert_eq!(lines[1..].concat(), super::super::qr_clipboard::fingerprint(key).unwrap());
+        // With the line before them, all the dialog has room for.
+        assert_eq!(lines.len(), 3);
+        assert!(new_key_lines(&file).is_empty());
+    }
 
     #[test]
     fn settings_default_to_todays_behaviour() {

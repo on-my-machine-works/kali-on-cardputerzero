@@ -40,7 +40,7 @@ Because a cyberdeck is often plugged into unknown or hostile Wi-Fi and Ethernet 
 Open `Settings -> Security`. Four submenus show the state of the device and open its controls:
 
 - **`Device Lock`**: sets how the lock unlocks, when it locks by itself, and whether it locks at boot.
-- **`Login & Access`**: shows and changes **`Login Password`**, **`sudo`**, and **`SSH`**.
+- **`Login & Access`**: shows and changes **`Login Password`**, **`sudo`**, and **`SSH`**. It also replaces the SSH host keys.
 - **`Network & USB`**: toggles **`Stealth mode`**, opens **`Web KVM`**, and cycles **`USB Gadget`**.
 - **`Hardening`**: opens **`Harden`** (all drop-box changes in one step) and **`Undo Harden`** (the image defaults).
 
@@ -72,6 +72,7 @@ Open `Settings -> Security`. Four submenus show the state of the device and open
 - **`Device Lock -> Lock at Boot`**: if this is **`ON`**, the device is locked each time the shell starts. It uses the **`Unlock With`** option.
 - **`Login & Access`** shows the account and remote login state:
   - **`Login Password`**: **`Default`** while the password is still `kali`, and **`Changed`** after you change it. Press **OK** to [change the password](#change-the-login-password).
+  - **`Regenerate SSH Host Keys`** replaces the keys that identify the device to SSH clients. See [Replace the SSH host keys](#replace-the-ssh-host-keys).
   - **`sudo`**: **`No password`** or **`Asks password`**. Press **OK** to open the list. See [Make sudo ask for the password](#make-sudo-ask-for-the-password).
   - **`SSH`**: **`OFF`**, **`Password login`**, or **`Keys only`**. Press **OK** to open the list. Select an option, then press **OK** again. **`OFF`** stops SSH, also after a reboot. For **`Keys only`**, see [Let only your keys log in over SSH](#let-only-your-keys-log-in-over-ssh).
 - **`Network & USB`** shows and controls external ports:
@@ -112,6 +113,19 @@ If you lose your key, use the keyboard of the device or the [Web KVM](web-kvm.md
 
 > [!NOTE]
 > The SSH settings are in `/etc/ssh/sshd_config.d/10-cz-harden.conf`. The device tests each change with `sshd -t` before SSH uses it. A connection that is open stays open.
+
+### Replace the SSH Host Keys
+
+SSH clients use the host keys to identify the device. Each new image makes its own host keys at the first boot.
+
+1. If your SSH client shares one connection (`ControlMaster`), close that connection: `ssh -O exit kali@<device address>`. If it stays open, the client does not see the new key.
+2. On the device, open `Settings -> Security -> Login & Access`, select **`Regenerate SSH Host Keys`**, and press **OK**.
+3. Select **`Replace`**, and type the login password. After a maximum of 10 seconds, the device shows the fingerprint of the new ED25519 key.
+4. Connect with SSH again. If your client knows the old key, it shows a warning.
+5. Compare the fingerprint that the client shows with the fingerprint on the device.
+6. If they are the same, remove the old key from your computer: `ssh-keygen -R <device address>`. Then connect again.
+
+To see the fingerprint again, run `ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub` on the device.
 
 ### Make sudo Ask for the Password
 

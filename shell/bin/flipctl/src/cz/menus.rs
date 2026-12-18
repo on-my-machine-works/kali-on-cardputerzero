@@ -303,6 +303,7 @@ pub enum Act {
     /// `Security -> SSH`: keys only, passwords too, or off.
     SshLogin,
     QrClipboard,
+    RotateHostKeys,
     /// `Security -> sudo`: asks for the password, or not.
     SudoMode,
     /// `Security -> Harden`: the drop-box preset, all at once.
@@ -756,6 +757,7 @@ pub static SECURITY_ACCESS: Menu = Menu {
         Row { label: "Login Password", icon: 42, frames: 1, stat: Stat::Security(super::security::Item::Password), act: Act::ChangePassword },
         Row { label: "sudo", icon: 35, frames: 1, stat: Stat::Security(super::security::Item::Sudo), act: Act::SudoMode },
         Row { label: "SSH", icon: 43, frames: 1, stat: Stat::Security(super::security::Item::Ssh), act: Act::SshLogin },
+        Row { label: "Regenerate SSH Host Keys", icon: 30, frames: 1, stat: Stat::None, act: Act::RotateHostKeys },
     ],
 };
 
@@ -1120,7 +1122,7 @@ pub fn menu_buttons(menu: &'static Menu, selected: i32) -> [&'static str; 5] {
             | Act::SudoMode
             | Act::LowBattery
             | Act::ShareUplink => "Change",
-            Act::Harden | Act::UndoHarden => "Open",
+            Act::Harden | Act::UndoHarden | Act::RotateHostKeys => "Open",
             // On `More...` it opens the picker rather than stepping on.
             Act::KbdLayout if cz::kbd_on_more() => "Search",
             Act::Audio => "Mute",

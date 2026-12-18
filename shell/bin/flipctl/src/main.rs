@@ -5028,6 +5028,7 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
         InstallBrowserForDocs,
         /// Settings > Security > SSH: keys only, once the keys are seen.
         SshKeysOnly,
+        RotateHostKeys,
         /// Settings > Security > sudo: asks for the password, once that is confirmed.
         SudoAsk,
         /// Settings > Security > Harden: the preset; a new password first when true.
@@ -5040,6 +5041,7 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
     /// confirmed on the panel.
     enum Confirmed {
         AuthorizeKey(String),
+        RotateHostKeys,
         SudoAsk,
         Harden,
         UndoHarden,
@@ -5127,6 +5129,14 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
             "Try again when it is done.".to_string(),
         ];
         Dialog { lines, left: "Back", right: "", act: DialogAct::None }
+    }
+    /// Up while the SSH host keys are made. No button: it is still running.
+    fn rotating_dialog() -> Dialog {
+        let lines = vec!["Making new SSH keys...".to_string()];
+        Dialog { lines, left: "", right: "", act: DialogAct::None }
+    }
+    fn is_rotating(d: &Dialog) -> bool {
+        d.lines == rotating_dialog().lines
     }
     /// Before sudo asks for the password: what that changes, or why not yet.
     fn sudo_ask_dialog(default_password: bool) -> Dialog {
@@ -6247,6 +6257,10 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
                                             act: DialogAct::None,
                                         });
                                         None
+                                    }
+                                    Some(Confirmed::RotateHostKeys) => {
+                                        dialog = Some(rotating_dialog());
+                                        Some(cz::security::rotate_host_keys(password))
                                     }
                                     Some(Confirmed::SudoAsk) => {
                                         eprintln!("security       sudo to ask");
@@ -7676,16 +7690,27 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
             }
         }
 
-        // A Security change is done: it says so briefly, or why not in a dialog.
         if let Some(rx) = &harden {
             match rx.try_recv() {
                 Ok(result) => {
                     harden = None;
                     match result {
-                        Ok(done) => {
-                            eprintln!("security       {done}");
-                            notice =
-                                Some((vec![done.into()], Instant::now() + Duration::from_secs(2)));
+                        Ok(lines) => {
+                            eprintln!("security       {}", lines.join(" "));
+                            let brief = lines.len() == 1;
+                            if brief {
+                                notice =
+                                    Some((lines.clone(), Instant::now() + Duration::from_secs(2)));
+                            }
+                            // A brief one leaves a dialog opened since alone.
+                            if !brief || dialog.as_ref().is_none_or(is_rotating) {
+                                dialog = Some(Dialog {
+                                    lines,
+                                    left: "OK",
+                                    right: "",
+                                    act: DialogAct::None,
+                                });
+                            }
                         }
                         Err(cz::security::Refused { heading, why }) => {
                             eprintln!("security       change refused: {why}");
@@ -7705,7 +7730,10 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
                     }
                     window.request_redraw();
                 }
-                Err(std::sync::mpsc::TryRecvError::Disconnected) => harden = None,
+                Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                    harden = None;
+                    dialog = dialog.take().filter(|d| !is_rotating(d));
+                }
                 Err(std::sync::mpsc::TryRecvError::Empty) => {}
             }
         }
@@ -10327,6 +10355,8 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
                         window.request_redraw();
                     } else if let (Some(4), DialogAct::AuthorizeKey(key)) = (slot, &d.act) {
                         confirm_for = Some(Confirmed::AuthorizeKey(key.clone()));
+                    } else if slot == Some(4) && d.act == DialogAct::RotateHostKeys {
+                        confirm_for = Some(Confirmed::RotateHostKeys);
                     } else if slot == Some(4) && d.act == DialogAct::UndoHarden {
                         confirm_for = Some(Confirmed::UndoHarden);
                     } else if slot == Some(4) && d.act == DialogAct::SudoAsk {
@@ -11322,12 +11352,23 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
                             screen.set_screen(Screen::TextInput);
                             press.cancel();
                         }
-                        demo::Act::ChangePassword | demo::Act::Harden | demo::Act::UndoHarden
+                        demo::Act::ChangePassword | demo::Act::RotateHostKeys
+                        | demo::Act::Harden | demo::Act::UndoHarden
                             if harden.is_some() =>
                         {
                             dialog = Some(busy_dialog());
                         }
                         demo::Act::ChangePassword => change_password = true,
+                        demo::Act::RotateHostKeys => {
+                            dialog = Some(Dialog {
+                                lines: vec![
+                                    "Replace SSH host keys?".into(),
+                                    "Clients will see a new".into(),
+                                    "device fingerprint.".into(),
+                                ],
+                                left: "Cancel", right: "Replace", act: DialogAct::RotateHostKeys,
+                            });
+                        }
                         demo::Act::Harden => {
                             let (tx, rx) = std::sync::mpsc::channel();
                             std::thread::spawn(move || {

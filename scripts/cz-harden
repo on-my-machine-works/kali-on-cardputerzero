@@ -13,6 +13,7 @@
 #   cz-harden ssh keys       # SSH takes keys only
 #   cz-harden ssh password   # SSH takes keys and passwords (the default)
 #   cz-harden ssh off        # Stop SSH, also at boot
+#   cz-harden ssh rotate     # Replace the image's SSH host keys
 #   cz-harden ssh-keys USER  # List USER's usable SSH keys (no root needed for your own)
 #   cz-harden sudo ask       # sudo asks for the login password
 #   cz-harden sudo open      # sudo needs no password (the image default)
@@ -75,6 +76,59 @@ sshd_reload() {
         systemctl reload ssh.service
     fi
 }
+
+# Stage new keys on the same filesystem. Keep the original files linked until
+# sshd accepts the whole set. A failed reload must leave the old identity usable.
+rotate_host_keys() (
+    local dir="$1" stage config name path
+    local -a files=()
+    umask 077
+    exec 9<"$dir"
+    flock -n 9 || die "SSH key rotation already running"
+    sshd_test || die "check the SSH server configuration"
+    config="$(sshd -T)" || die "cannot read SSH server configuration"
+    while read -r name path; do
+        case "${name,,}" in # `HostKey` since OpenSSH 10, `hostkey` before
+            hostcertificate) die "SSH host certificates need manual rotation" ;;
+            hostkey)
+                # The names ssh-keygen -A uses. A key type it cannot make fails below.
+                [[ "${path%/*}" == "$dir" && "${path##*/}" == ssh_host_*_key ]] ||
+                    die "custom SSH keys need manual rotation"
+                [[ -f "$path" && ! -L "$path" && ! -L "$path.pub" ]] ||
+                    die "check the SSH host key files"
+                files+=("${path##*/}" "${path##*/}.pub")
+                ;;
+        esac
+    done <<< "$config"
+    (( ${#files[@]} )) || die "no SSH host keys configured"
+    stage="$(mktemp -d "$dir/.cz-keys.XXXXXXXX")"
+    # shellcheck disable=SC2329 # EXIT trap
+    cleanup_keys() {
+        local old
+        for old in "$stage"/old/*; do
+            [[ -f "$old" ]] || continue
+            if [[ ! "$old" -ef "$dir/${old##*/}" ]]; then
+                mv -fT "$old" "$dir/${old##*/}" || die "restore SSH keys from $stage/old"
+            fi
+        done
+        rm -rf -- "$stage"
+    }
+    trap cleanup_keys EXIT
+    mkdir -p "$stage/etc/ssh" "$stage/old"
+    ssh-keygen -A -f "$stage" >/dev/null || die "SSH key generation failed"
+    for name in "${files[@]}"; do
+        [[ -f "$stage/etc/ssh/$name" && -f "$dir/$name" ]] || die "incomplete SSH key pair"
+        ln "$dir/$name" "$stage/old/$name"
+    done
+    for name in "${files[@]}"; do
+        mv -fT "$stage/etc/ssh/$name" "$dir/$name"
+    done
+    if ! sshd_test || ! sshd_reload; then
+        die "SSH rejected the new host keys"
+    fi
+    trap - EXIT
+    rm -rf -- "$stage"
+)
 
 # What sshd will actually use for USER, after every Include.
 sshd_says() {
@@ -265,7 +319,8 @@ case "${1:-}" in
             keys) ssh_keys; ssh_on ;;
             password) ssh_password; ssh_on ;;
             off) ssh_off ;;
-            *) die "usage: cz-harden ssh keys|password|off" ;;
+            rotate) rotate_host_keys /etc/ssh ;;
+            *) die "usage: cz-harden ssh keys|password|off|rotate" ;;
         esac
         ;;
     ssh-keys)
@@ -281,5 +336,5 @@ case "${1:-}" in
         ;;
     harden) harden "${2:-}" ;;
     undo) undo ;;
-    *) die "usage: cz-harden password | ssh keys|password|off | ssh-keys USER | sudo ask|open | harden [password] | undo" ;;
+    *) die "usage: cz-harden password | ssh keys|password|off|rotate | ssh-keys USER | sudo ask|open | harden [password] | undo" ;;
 esac
