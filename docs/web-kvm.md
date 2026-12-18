@@ -111,6 +111,16 @@ The `App Deck` page has two lists:
 
 [Controls, Menus and App Stores](controls.md) tells how to manage apps on the device.
 
+### Capture Traffic with Wireshark
+
+Wireshark on your computer can show the live traffic of the device. The **Live host Wireshark** card shows only when you open the Web KVM over USB, at `10.55.0.1`.
+
+1. Open the card on the `App Deck` page.
+2. In **Interface**, select the USB network or the local services (`lo`).
+3. Copy the command, and run it in a terminal on your computer.
+
+As an alternative, set **Format** to **Wireshark sshdump settings**. Then type these settings in the **SSH remote capture** dialog of Wireshark. In both cases, your computer logs in over SSH. The capture does not include SSH or Web KVM traffic.
+
 ## Tunnel Profile Import
 
 The top bar of the Web KVM includes a `Tunnel` button next to `App Deck`. Click `Tunnel` to see the active `cz-tunnel` badge and import a VPN or proxy profile from your browser. You do not need to type keys on the handheld keyboard or hold a phone screen to the rear camera.

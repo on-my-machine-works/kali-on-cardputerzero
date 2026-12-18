@@ -98,11 +98,36 @@
   .find:focus { outline: none; border-color: var(--amber); }
   .empty, .error { padding: 14px; color: var(--dim); }
   .error { color: var(--bad); }
+  #wireshark {
+    grid-column: 1 / -1; padding: 10px 14px; border: 1px solid var(--line);
+    border-radius: 8px; background: var(--card);
+  }
+  #wireshark summary { color: var(--amber); cursor: pointer; font-weight: 600; }
+  #wireshark label { display: inline-block; margin: 10px 12px 0 0; }
+  #wireshark select { width: auto; margin: 0 0 0 6px; }
+  #wireshark textarea { font: 12px/1.5 monospace; resize: vertical; }
+  #wireshark output { margin-left: 8px; }
 </style>
 
 <div id="side"><span id="stat"></span></div>
 
 <main>
+  <details id="wireshark" hidden>
+    <summary>Live host Wireshark · USB diagnostics</summary>
+    <label>Interface<select id="capture-source" class="find">
+      <option value="usb0">USB network (usb0)</option>
+      <option value="flipusb0">USB network (flipusb0)</option>
+      <option value="lo">Local services (lo)</option>
+    </select></label>
+    <label>Format<select id="capture-format" class="find">
+      <option value="shell">Terminal command</option>
+      <option value="extcap">Wireshark sshdump settings</option>
+    </select></label>
+    <p>Use SSH from the connected computer. The stream excludes SSH and Web KVM traffic.</p>
+    <textarea class="find" id="capture-command" readonly rows="4" aria-label="Wireshark capture instructions"></textarea>
+    <button type="button" id="copy-capture">Copy</button>
+    <output id="copy-result" aria-live="polite"></output>
+  </details>
   <section>
     <h2>Installed <span class="count" id="n-installed"></span>
       <input class="find" id="find-installed" type="search" placeholder="Filter" autocomplete="off">
@@ -127,6 +152,39 @@ flipperTabs(document.getElementById('side'));
 // folders, and what the catalogue on the server offers it. Nothing here decides
 // which is which, so this page cannot disagree with the panel.
 const el = (id) => document.getElementById(id);
+
+// The host owns the viewer and SSH session. The browser only formats text.
+if (location.hostname === '10.55.0.1') {
+  el('wireshark').hidden = false;
+  const command = el('capture-command');
+  function updateCapture() {
+    const source = el('capture-source').value;
+    const local = source === 'lo';
+    const iface = local ? 'lo' : source === 'flipusb0' ? 'flipusb0' : 'usb0';
+    const address = local ? '127.0.0.1' : '10.55.0.1';
+    const filter = 'host ' + address + ' and not (tcp port 22 or tcp port 8899)';
+    const capture = 'dumpcap -p -i ' + iface + ' -f "' + filter + '" -w -';
+    command.value = el('capture-format').value === 'shell'
+      ? "ssh -T kali@10.55.0.1 '" + capture + "' | wireshark -k -i -"
+      : ['Remote host   10.55.0.1', 'Username   kali', 'Remote capture command   Other', capture].join('\n');
+    el('copy-result').textContent = '';
+  }
+  el('capture-source').onchange = el('capture-format').onchange = updateCapture;
+  updateCapture();
+  el('copy-capture').onclick = async () => {
+    command.select();
+    let copied = false;
+    try {
+      if (navigator.clipboard) {
+        await navigator.clipboard.writeText(command.value);
+        copied = true;
+      } else {
+        copied = document.execCommand('copy');
+      }
+    } catch { command.focus(); command.select(); }
+    el('copy-result').textContent = copied ? 'Copied' : 'Copy the selected text manually.';
+  };
+}
 
 // Every button is disabled while one of them is working. An install and a remove
 // running at once would each rediscover the apps folder mid-change, and the page
