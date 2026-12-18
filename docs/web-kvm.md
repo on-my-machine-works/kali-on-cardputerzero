@@ -123,6 +123,8 @@ As an alternative, set **Format** to **Wireshark sshdump settings**. Then type t
 
 ## Tunnel Profile Import
 
-The top bar of the Web KVM includes a `Tunnel` button next to `App Deck`. Click `Tunnel` to see the active `cz-tunnel` badge and import a VPN or proxy profile from your browser. You do not need to type keys on the handheld keyboard or hold a phone screen to the rear camera.
+On the `Screen` page, the top bar has a `Tunnel` button. Click `Tunnel` to see the active `cz-tunnel` badge and import a VPN or proxy profile from your browser. You do not need to type keys on the handheld keyboard or hold a phone screen to the rear camera.
+
+The import works only over [HTTPS](#https-and-sudo).
 
 Paste a WireGuard `.conf` block or a proxy URI (`socks5://`, `http://`, `https://`, `ss://`, `vless://`, `trojan://`, or `hy2://`). You can also drop a `.conf` or `.json` file into the drawer. Choose `RAM-Only (ephemeral)` to keep the profile in `/run/cz-tunnel/` until power-off, or choose `Persistent` to save it in `/etc/cz-tunnel/profiles/`. [Proxy, Tunnel and VPN](tunnel.md) explains how to start each scene after you import a profile.
