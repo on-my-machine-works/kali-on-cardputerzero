@@ -3869,6 +3869,14 @@ fn apply_app_list(
     )));
 }
 
+#[cfg(feature = "slint")]
+fn idle_address_lines(idle: &flipper_ui::status::Idle) -> Vec<flipper_ui::status::IdleLine> {
+    let primary_v4 = idle.links.iter().find_map(|l| l.v4.first().map(String::as_str));
+    let mut links = idle.links.clone();
+    links.extend(flipper_ui::desktop::idle_extra_links(primary_v4));
+    flipper_ui::status::idle_lines(&links)
+}
+
 /// Copy the idle screen's own fields across, with the address list scrolled to
 /// `scroll` lines, and return where it ended up once clamped.
 #[cfg(feature = "slint")]
@@ -3891,10 +3899,7 @@ fn apply_idle(
     screen.set_has_profile(false);
     // Clamped here as well as on a key: a cable coming out shortens the list, and a
     // window left past the end drew every line invisible and an empty screen.
-    let primary_v4 = idle.links.iter().find_map(|l| l.v4.first().map(String::as_str));
-    let mut combined_links = idle.links.clone();
-    combined_links.extend(flipper_ui::desktop::idle_extra_links(primary_v4));
-    let lines = flipper_ui::status::idle_lines(&combined_links);
+    let lines = idle_address_lines(idle);
     let scroll =
         scroll.min(flipper_ui::status::idle_scroll_max(&lines, screen.get_links_h() as i32));
     screen.set_link_offset(lines.get(scroll).map_or(0.0, |l| l.y as f32));
@@ -9467,10 +9472,7 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
             if screen.get_screen() == Screen::Idle
                 && matches!(event.key, FlipperKey::Up | FlipperKey::Down)
             {
-                let primary_v4 = idle.links.iter().find_map(|l| l.v4.first().map(String::as_str));
-                let mut combined_links = idle.links.clone();
-                combined_links.extend(flipper_ui::desktop::idle_extra_links(primary_v4));
-                let lines = flipper_ui::status::idle_lines(&combined_links);
+                let lines = idle_address_lines(&idle);
                 let last = flipper_ui::status::idle_scroll_max(&lines, screen.get_links_h() as i32);
                 link_scroll = match event.key {
                     FlipperKey::Down => (link_scroll + 1).min(last),
