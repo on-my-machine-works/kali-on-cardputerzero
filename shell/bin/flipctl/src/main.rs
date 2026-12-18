@@ -1471,10 +1471,10 @@ mod detail {
                 }
                 Live::System(w) => {
                     let revisions = if w.get().install.is_empty() { "" } else { "Revisions" };
-                    ["Back", revisions, "", "QR", self.next_stop(offset).map_or("", |s| s.1)]
+                    ["Back", revisions, "", "", self.next_stop(offset).map_or("", |s| s.1)]
                 }
                 Live::Revisions(_) | Live::About(_) => {
-                    ["Back", "", "", "QR", self.next_stop(offset).map_or("", |s| s.1)]
+                    ["Back", "", "", "", self.next_stop(offset).map_or("", |s| s.1)]
                 }
                 Live::Desktop(_) => ["Back", "", "", "", "Input"],
                 Live::Modem(m) => m.buttons(),
@@ -1483,24 +1483,14 @@ mod detail {
             }
         }
 
-        /// The text of the page's QR code, on the page that has one.
-        pub fn qr_lines(&self) -> Option<Vec<String>> {
-            match self {
-                Live::System(w) => Some(system_qr(&w.get())),
-                Live::Revisions(i) => Some(revisions_qr(i)),
-                Live::About(a) => Some(about_qr(a)),
-                Live::Sharing(w) => crate::cz::net_share::qr_lines(&w.get()),
-                _ => None,
-            }
-        }
-
-        /// The page's QR code as drawn. The hotspot's join code is a small code at several
-        /// pixels a module, which a phone reads from arm's length; every other page's
-        /// text is as large a code as the panel holds.
+        /// The hotspot's join code, on the page that has one.
         pub fn qr(&self) -> Option<slint::Image> {
             match self {
-                Live::Sharing(_) => crate::cz::net_share::join_qr_image(self.qr_lines()?.first()?),
-                _ => self.qr_lines().and_then(|l| qr_image(&l)),
+                Live::Sharing(w) => {
+                    let lines = crate::cz::net_share::qr_lines(&w.get())?;
+                    crate::cz::net_share::join_qr_image(lines.first()?)
+                }
+                _ => None,
             }
         }
 
@@ -1581,48 +1571,7 @@ mod detail {
         ]
     }
 
-    /// The largest QR version the panel holds a pixel a module, with the four modules
-    /// of quiet zone above and below that the standard asks for.
-    fn qr_max_version() -> u8 {
-        let room = i32::from(flipper_ui::PANEL_H) - 2 * 4;
-        ((room - 17) / 4).clamp(1, 40) as u8
-    }
-
-    /// A page as a QR code of plain text, a pixel a module in the two tokens the panel
-    /// has, with a square left white in the middle for an icon.
-    ///
-    /// The icon's square is modules the decoder has to rebuild from error correction,
-    /// so the code is always the largest the panel holds, where the square is the
-    /// smallest share of it, and at least level M, which mends about 15% of the
-    /// codewords against the square's nine or so. The boost takes it higher whenever
-    /// the text leaves room. When the text is more than that holds, lines come off the
-    /// end until it fits, so the identity at the top always does.
-    pub fn qr_image(lines: &[String]) -> Option<slint::Image> {
-        use qrcodegen::{QrCode, QrCodeEcc, QrSegment, Version};
-        let (ground, ink) = flipper_ui::theme_choice::ground_and_ink();
-        let version = Version::new(qr_max_version());
-        let code = (1..=lines.len()).rev().find_map(|n| {
-            let text = lines[..n].join("\n");
-            let segs = [QrSegment::make_bytes(text.as_bytes())];
-            QrCode::encode_segments_advanced(&segs, QrCodeEcc::Medium, version, version, None, true)
-                .ok()
-        })?;
-        let n = code.size() as u32;
-        let icon = flipper_ui::theme::metric::QR_ICON;
-        let from = (code.size() - icon) / 2;
-        let hole = from..from + icon;
-        let mut buffer = slint::SharedPixelBuffer::<slint::Rgb8Pixel>::new(n, n);
-        for (i, px) in buffer.make_mut_slice().iter_mut().enumerate() {
-            let (x, y) = ((i as u32 % n) as i32, (i as u32 / n) as i32);
-            let blank = hole.contains(&x) && hole.contains(&y);
-            let (r, g, b) = if code.get_module(x, y) && !blank { ink } else { ground }.to_rgb8();
-            *px = slint::Rgb8Pixel { r, g, b };
-        }
-        Some(slint::Image::from_rgb8(buffer))
-    }
-
-    /// The commit this flipctl was built from, which `build.rs` records. In the QR
-    /// rather than on the page.
+    /// The commit this flipctl was built from, which `build.rs` records.
     const COMMIT: &str = env!("FLIPCTL_COMMIT");
 
     /// What to call a component the installer wrote. Short, because it also names
@@ -1674,8 +1623,7 @@ mod detail {
     }
 
     /// Software Revisions: what each installed build was made from, a section per
-    /// build, its sources as a table. A hash is cut to the right column's width, the
-    /// QR carries them whole.
+    /// build, its sources as a table. A hash is cut to the right column's width.
     fn revisions_table(
         install: &sysinfo::Install,
     ) -> Vec<(&'static str, Vec<(DetailRow, String)>)> {
@@ -1709,18 +1657,6 @@ mod detail {
                 out.push(String::new());
             }
             out.extend(rows.into_iter().map(|(_, aside)| aside));
-        }
-        out
-    }
-
-    /// Software Revisions as QR text: every build and every source, hashes whole.
-    fn revisions_qr(install: &sysinfo::Install) -> Vec<String> {
-        let mut out = Vec::new();
-        for (label, summary, build) in builds(install) {
-            out.push(format!("{label}: {summary}"));
-            out.extend(
-                build.sources.iter().map(|s| format!("{} {} {}", s.codebase, s.branch, s.revision)),
-            );
         }
         out
     }
@@ -1849,7 +1785,6 @@ mod detail {
         sections
     }
 
-    /// The pack, as the page and its QR code both say it.
     struct BatteryText {
         what: String,
         capacity: String,
@@ -1888,55 +1823,6 @@ mod detail {
             cycles,
             health: format!("{}{worn}", p.health).trim().to_string(),
         }
-    }
-
-    /// What the page's QR code carries: less than the page, so the code can afford
-    /// the error correction its icon costs. Identity, software, the UFS, the pack and
-    /// the addresses; the SD card, radios and anything that changes by the minute
-    /// stay on the screen.
-    fn system_qr(s: &System) -> Vec<String> {
-        let dash = |v: &str| if v.is_empty() { "-".to_string() } else { v.to_string() };
-        let mut out: Vec<(String, String)> = vec![
-            ("Model".into(), s.model.clone()),
-            ("Host".into(), s.hostname.clone()),
-            ("SoC".into(), s.soc.clone()),
-            ("CPU".into(), s.cpu.clone()),
-            ("CPU Serial".into(), s.serial.clone()),
-            ("Memory".into(), sysinfo::installed_text(s.mem_total)),
-        ];
-        if let Some(m) = &s.mcu {
-            out.extend([
-                ("MCU".into(), m.version.clone()),
-                ("MCU Slot".into(), m.slot.clone()),
-                ("MCU Boot".into(), m.boot.clone()),
-            ]);
-        }
-        out.push(("OS".into(), s.os.clone()));
-        out.extend([("Kernel".into(), s.kernel.clone()), ("czctl".into(), COMMIT.into())]);
-        // The builds and not their sources: those are a line of ninety characters
-        // each, and the code has to stay small enough for the panel to show.
-        out.extend(builds(&s.install).into_iter().map(|(k, v, _)| (k.into(), v)));
-        if let Some(u) = &s.ufs {
-            out.extend([
-                ("UFS".into(), u.name.clone()),
-                ("Size".into(), u.size.clone()),
-                ("Version".into(), u.version.clone()),
-                ("Link".into(), u.link.clone()),
-                ("Life Used".into(), u.life.clone()),
-                ("Health".into(), u.health.clone()),
-            ]);
-        }
-        if let Some(p) = &s.pack {
-            let b = battery(p);
-            out.extend([
-                ("Battery".into(), b.what),
-                ("Capacity".into(), b.capacity),
-                ("Cycles".into(), b.cycles),
-                ("Health".into(), b.health),
-            ]);
-        }
-        out.extend(s.macs.iter().map(|(what, address)| (format!("{what} MAC"), address.clone())));
-        out.into_iter().map(|(k, v)| format!("{k}: {}", dash(&v))).collect()
     }
 
     /// The page: its sections, a divider between each.
@@ -2384,10 +2270,6 @@ mod detail {
         sections
     }
 
-    fn about_qr(_a: &AboutInfo) -> Vec<String> {
-        vec!["https://github.com/on-my-machine-works/kali-on-cardputerzero".into()]
-    }
-
     #[cfg(test)]
     mod about_tests {
         use super::*;
@@ -2415,8 +2297,6 @@ CZ_BUILD_DATE=\"2026-12-14T13:00:00Z\"
             assert!(rows.iter().any(|r| r.label == "Kali Cyberdeck" && r.value == "v2026.12.14"));
             assert!(!rows.iter().any(|r| r.label.contains("Handheld Kali Linux shell")));
             assert_eq!(info.docs_url(), "cgi-bin:cz-help?ref=3d11f20");
-            let qr = about_qr(&info);
-            assert_eq!(qr, ["https://github.com/on-my-machine-works/kali-on-cardputerzero"]);
         }
 
         #[test]
@@ -4455,10 +4335,10 @@ fn png(
     // runs on actually reports.
     if let Some(name) = which.as_deref() {
         let want = match name {
-            "system" | "system-qr" => Some(demo::Detail::System),
-            "about" | "about-qr" => Some(demo::Detail::About),
+            "system" => Some(demo::Detail::System),
+            "about" => Some(demo::Detail::About),
             "desktop-info" => Some(demo::Detail::Desktop),
-            "revisions" | "revisions-qr" => Some(demo::Detail::Revisions),
+            "revisions" => Some(demo::Detail::Revisions),
             "ethernet" => Some(demo::Detail::Ethernet),
             "routing" => Some(demo::Detail::Routing),
             "sharing" | "sharing-qr" => Some(demo::Detail::Sharing),
@@ -4523,7 +4403,6 @@ fn png(
             let rows = open.rows();
             if name.ends_with("-qr") {
                 screen.set_detail_qr(open.qr().unwrap_or_default());
-                screen.set_detail_qr_hotspot(matches!(open, detail::Live::Sharing(_)));
                 screen.set_detail_buttons(demo::labels(&["", "", "", "", ""]));
             } else {
                 screen.set_detail_buttons(demo::labels(&open.buttons(select.unwrap_or(0))));
@@ -10877,15 +10756,9 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
                             menu_again!();
                         }
                         FlipperKey::Edit
-                            if matches!(
-                                live,
-                                Some(
-                                    detail::Live::System(_)
-                                        | detail::Live::Revisions(_)
-                                        | detail::Live::About(_)
-                                )
-                            ) || matches!(&live, Some(l @ detail::Live::Sharing(_))
-                                if l.qr_lines().is_some()) =>
+                            if live
+                                .as_ref()
+                                .is_some_and(|l| l.buttons(detail_offset)[3] == "QR") =>
                         {
                             detail_qr = true;
                             detail_dirty = true;
@@ -12022,7 +11895,6 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
                 } else {
                     slint::Image::default()
                 });
-                screen.set_detail_qr_hotspot(matches!(open, detail::Live::Sharing(_)));
                 screen.set_detail_rows(slint::ModelRc::new(slint::VecModel::from(rows)));
                 screen.set_detail_selected(open.selected_row());
                 screen.set_detail_asides(open.asides());

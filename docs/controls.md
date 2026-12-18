@@ -53,7 +53,7 @@ If the panel asks for your login password, press `Enter` to approve or `Esc` to 
     - **`Input & Editor`**: `Ext. Kbd Layout` (the layout of a USB keyboard) and `Text Editor`.
     - **`Apps & Updates`**: `App Manager`, `Extra Packages`, and `Update Kali CZ`.
     - **`Security`**: `Device Lock`, `Login & Access`, `Network & USB`, and `Hardening` (see [Lock the Device](security.md#lock-the-device)).
-    - **`System Info`**: `System info` (with `[5] Revisions`), `Battery info`, `Disk info` (microSD capacity plus `Kali Root`, `Boot`, and Dual-Boot `Stock OS` partitions), `Help` (renders the build's raw GitHub Markdown documentation in Chawan via `cgi-bin:cz-help`), and `About` (build version, commit, licenses, upstream credits, and a `[7] QR` link to the repository).
+    - **`System Info`**: `System info` (with `[5] Revisions`), `Battery info`, `Disk info` (microSD capacity plus `Kali Root`, `Boot`, and Dual-Boot `Stock OS` partitions), `Help` (renders the build's raw GitHub Markdown documentation in Chawan via `cgi-bin:cz-help`), and `About` (build version, commit, licenses, and upstream credits).
     - **`Power`**: `Low Battery Warning` (pick the level from a list: `OFF`, `5%`, `10%`, `15%`, or `20%`; the default is `15%`), `Lock Screen`, `Reboot`, and `Shutdown`.
   - `Text Editor` (`Settings -> Input & Editor -> Text Editor`) selects the editor that terminal programs open, such as `Browser Settings` and `sudoedit`. The list shows `vim` (the default), `nano`, `Neovim`, `micro`, and `Helix`, and marks the one in use. Select an installed editor to use it. Select one that is not installed to see its size and install it. The install runs in a terminal and needs a network connection. The choice is in `~/.selected_editor`, the same file that Debian's `select-editor` writes. New shells also set `EDITOR` and `VISUAL` from it, unless you set them yourself.
   - `Extra Packages` (`Settings -> Apps & Updates -> Extra Packages`) lists software that the system does not need: `Web Browser` (Chawan), `Man Pages` (`man`), `tldr Pages`, `Git`, `Build Tools` (`gcc` and `make`), `Search Tools` (`rg`, `fdfind`, and `batcat`), `Python Dev` (`pip` and `venv`), `sing-box`, `Ligolo-ng`, `Tailscale`, and `Tor`. Each row shows `Installed` or about how much disk it takes. Select a row that is not installed to install it. The install runs in a terminal and needs a network connection. The list also opens `Text Editors` and `Kali Packages`. To remove a package, use `sudo apt remove`.
@@ -83,8 +83,8 @@ If the panel asks for your login password, press `Enter` to approve or `Esc` to 
       <sub><b><code>Help</code> (<code>cgi-bin:cz-help</code>)</b>: repository Markdown documentation rendered in Chawan</sub>
     </td>
     <td width="50%" align="center">
-      <img src="media/screen-about.png" width="380" alt="About page showing version, commit, licenses, and QR button" /><br />
-      <sub><b><code>About</code></b>: build version, commit, licenses, and a repository QR link</sub>
+      <img src="media/screen-about.png" width="380" alt="About page showing version, commit, and licenses" /><br />
+      <sub><b><code>About</code></b>: build version, commit, and licenses</sub>
     </td>
   </tr>
 </table>
