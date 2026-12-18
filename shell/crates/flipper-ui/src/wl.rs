@@ -938,9 +938,7 @@ impl Session {
         use crate::evdev::TypedEvent;
         let mapped: Option<(u32, bool, bool)> = match tev {
             TypedEvent::Char(ch) => ascii_to_evdev(ch).map(|(c, sh)| (c, sh, false)),
-            TypedEvent::CtrlChar(ch) => {
-                ascii_to_evdev(ch.to_ascii_lowercase()).map(|(c, _)| (c, false, true))
-            }
+            TypedEvent::CtrlChar(ch) => ascii_to_evdev(ch).map(|(c, shift)| (c, shift, true)),
             TypedEvent::Backspace => Some((14, false, false)),
             TypedEvent::Delete => Some((111, false, false)),
             TypedEvent::Enter => Some((28, false, false)),
@@ -955,8 +953,26 @@ impl Session {
             TypedEvent::F8 => Some((66, false, false)),
         };
         let Some((code, shift, ctrl)) = mapped else { return };
+        if ctrl {
+            // Slint takes Control from the key itself, not from the modifier state, so
+            // a chord is pressed key by key. A modifier already down stays down.
+            let mods: Vec<u32> = [(29, true, 4), (42, shift, 1)]
+                .into_iter()
+                .filter(|&(_, wanted, bit)| wanted && self.mods & bit == 0)
+                .map(|(key, ..)| key)
+                .collect();
+            for &key in &mods {
+                self.key(key, true);
+            }
+            self.key(code, true);
+            self.key(code, false);
+            for &key in mods.iter().rev() {
+                self.key(key, false);
+            }
+            return;
+        }
         let ms = self.started.elapsed().as_millis() as u32;
-        let temp_mods = (if shift { 1u32 } else { 0 }) | (if ctrl { 4u32 } else { 0 });
+        let temp_mods = if shift { 1u32 } else { 0 };
         if temp_mods != 0 {
             self.keyboard.modifiers(self.mods | temp_mods, 0, 0, 0);
         }

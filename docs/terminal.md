@@ -7,6 +7,7 @@
 In live typing mode, keys `4` through `8` always type digits `4` through `8`. `Fn` is a sticky layer key on the keypad. To run a bottom bar action, tap `Fn`, hold `Ctrl` or `Opt`, and press `4` through `8`:
 
 - Open help and configuration: Press `Fn + H` (`[HELP]`), `Ctrl + F8`, or `Opt + F8` to open `?HLP`.
+- Paste a recent value: Press `Fn + V`, or `Ctrl + Shift + V` on an external keyboard. Left and Right change the type. Up and Down select a value. `Enter` pastes the value, but does not run it. To cancel, press `Esc`. `Fn + V` also works in `Looking Glass` and `Net Map`, where it opens the input field and turns on direct keyboard input. To cancel in these apps, press `Backspace`.
 - Jump to the previous command: Press `Fn + W`, `Ctrl + F4`, or `Opt + F4` (`<CMD`).
 - Open the last output in `ov`: Press `Fn + E`, `Ctrl + F5`, or `Opt + F5` (`->OV`).
 - Change the font size: Press `Ctrl + F6` or `Opt + F6` (`F9` for `80x24`, `F11` for `PF12`, `F12` for `PF15`). From a shell script, `cz-term80` also opens `cz-term --80`.

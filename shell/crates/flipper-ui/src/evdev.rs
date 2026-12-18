@@ -22,6 +22,8 @@ use crate::{FlipperKey, KeyEvent};
 
 const EVENT_SIZE: usize = 24;
 const EV_KEY: u16 = 1;
+/// The keypad's `Fn` (`KEY_DVD` in its device tree): down while the layer is on.
+const KEY_CZ_FN: u16 = 389;
 const TCA8418_KEYMAP_PATH: &str = "/usr/share/keymaps/tca8418_keypad_m5stack_keymap.map";
 const SYM_MAX: usize = 256; // not-a-panel-dimension
 
@@ -156,6 +158,7 @@ pub struct EvdevSource {
     shift: bool,
     ctrl: bool,
     alt: bool,
+    fn_layer: bool,
     esc_down_since: Option<Instant>,
     keys: KeyState,
     swallowed_codes: Vec<u16>,
@@ -279,6 +282,7 @@ impl EvdevSource {
             shift: false,
             ctrl: false,
             alt: false,
+            fn_layer: false,
             esc_down_since: None,
             keys: KeyState::default(),
             swallowed_codes: Vec::new(),
@@ -517,6 +521,10 @@ impl EvdevSource {
             }
         }
 
+        if is_tca8418 && code == KEY_CZ_FN {
+            self.fn_layer = value != 0;
+        }
+
         if let Some(pos) = self.swallowed_codes.iter().position(|&c| c == code) {
             if value == 0 {
                 self.swallowed_codes.swap_remove(pos);
@@ -595,10 +603,20 @@ impl EvdevSource {
 
         // Track physical character & editing keys (including auto-repeat value == 2).
         if (value == 1 || value == 2) && !self.alt {
-            if self.ctrl {
+            if self.fn_layer && code == crate::key::code::KEY_V {
+                // Fn+V pastes. `Fn` leaves `V` as it is, so it would type one.
+                if value == 1 {
+                    self.typed.push_back(TypedEvent::CtrlChar('V'));
+                    self.swallowed_codes.push(code);
+                }
+                return;
+            } else if self.ctrl {
                 if value == 1 {
                     if let Some(ch) = evdev_to_ascii(&self.sym_map, is_tca8418, code, false) {
-                        self.typed.push_back(TypedEvent::CtrlChar(ch.to_ascii_lowercase()));
+                        // Preserve the Deck paste chord through Direct Keyboard mode.
+                        let ch =
+                            if self.shift && ch == 'v' { 'V' } else { ch.to_ascii_lowercase() };
+                        self.typed.push_back(TypedEvent::CtrlChar(ch));
                     }
                 }
             } else {
@@ -1678,6 +1696,7 @@ mod tests {
             shift: false,
             ctrl: false,
             alt: false,
+            fn_layer: false,
             esc_down_since: None,
             keys: KeyState::default(),
             swallowed_codes: Vec::new(),
@@ -1783,6 +1802,22 @@ mod tests {
         ev.process_ev_key(true, KEY_LEFTALT, 1, false, None);
         ev.process_ev_key(true, KEY_TAB, 1, false, None);
         assert!(ev.queue.is_empty());
+    }
+
+    #[test]
+    fn fn_v_pastes_once_and_is_no_button() {
+        let mut ev = dummy_source();
+        let v = crate::key::code::KEY_V;
+        ev.process_ev_key(true, KEY_CZ_FN, 1, false, None);
+        ev.process_ev_key(true, v, 1, false, None);
+        ev.process_ev_key(true, v, 2, false, None);
+        // `Fn` may come up first. V still owes nothing but its release.
+        ev.process_ev_key(true, KEY_CZ_FN, 0, false, None);
+        ev.process_ev_key(true, v, 0, false, None);
+        assert_eq!(ev.typed.pop_front(), Some(TypedEvent::CtrlChar('V')));
+        assert!(ev.typed.is_empty() && ev.queue.is_empty());
+        ev.process_ev_key(true, v, 1, false, None);
+        assert_eq!(ev.typed.pop_front(), Some(TypedEvent::Char('v')));
     }
 
     #[test]

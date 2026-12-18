@@ -8026,7 +8026,11 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
                     typed_events.push(tev);
                 }
                 for tev in typed_events {
-                    if tev == flipper_ui::evdev::TypedEvent::CtrlChar('k') {
+                    // Fn+V starts typing too: the app opens its field to paste in.
+                    let paste = tev == flipper_ui::evdev::TypedEvent::CtrlChar('V');
+                    if tev == flipper_ui::evdev::TypedEvent::CtrlChar('k')
+                        || (paste && !front_direct_kbd)
+                    {
                         front_direct_kbd = !front_direct_kbd;
                         if let Some(app) = wl_apps.iter_mut().find(|a| a.name == front) {
                             app.direct_kbd = front_direct_kbd;
@@ -8037,7 +8041,9 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
                             "app            {front} direct keyboard {}",
                             if front_direct_kbd { "ON" } else { "OFF" }
                         );
-                        continue;
+                        if !paste {
+                            continue;
+                        }
                     }
                     if front_direct_kbd {
                         if tev == flipper_ui::evdev::TypedEvent::Esc {
