@@ -15,6 +15,8 @@ VNC_MODE_FILE="${CZ_VNC_CONF:-/home/kali/.config/czctl/desktop_vnc_mode}"
 LOCK_FILE="${CZ_HDMI_LOCK:-/run/cz-hdmi-hotplug.lock}"
 SYSFS_DRM_GLOB="${CZ_HDMI_DRM_GLOB:-/sys/class/drm/card*-HDMI-A-*/status}"
 DESKTOP_UNIT="cz-desktop.service"
+CPU_GOVERNOR="${CZ_HDMI_GOVERNOR:-/sys/devices/system/cpu/cpu0/cpufreq/scaling_governor}"
+CPU_HELD="${CZ_HDMI_CPU_HELD:-/run/cz-hdmi-cpu-held}"
 
 HDMI_DESKTOP_MODE="auto"
 HDMI_UNPLUG_DELAY="5"
@@ -55,6 +57,23 @@ hdmi_connected() {
         fi
     done
     return 1
+}
+
+# The firmware ties the video clock to the CPU speed: 400 MHz at full speed, but
+# 150 MHz at idle, too close to the 148.5 MHz that 1080p60 takes. The picture then
+# flickers, so the CPU stays at full speed while a monitor is connected.
+sync_cpu_speed() {
+    [[ -w "$CPU_GOVERNOR" ]] || return 0
+    if hdmi_connected; then
+        # Someone who chose full speed keeps it after the unplug.
+        if [[ "$(cat "$CPU_GOVERNOR")" != performance ]]; then
+            echo performance > "$CPU_GOVERNOR" && : > "$CPU_HELD" || true
+        fi
+    elif [[ -e "$CPU_HELD" ]]; then
+        rm -f "$CPU_HELD"
+        # udev sets the usual governor and its tuning, as it does at boot.
+        udevadm trigger --action=add --subsystem-match=cpu || true
+    fi
 }
 
 hdmi_connectors_summary() {
@@ -165,6 +184,7 @@ do_sync() {
     exec 9>"$LOCK_FILE"
     flock -w 20 9 || exit 0
 
+    sync_cpu_speed
     map_hdmi_consoles
 
     # Ensure legacy LightDM is stopped if present on upgraded systems
@@ -206,6 +226,8 @@ do_sync() {
             break
         fi
     done
+    # The cable may have moved while the desktop started or stopped.
+    sync_cpu_speed
 }
 
 do_status() {
