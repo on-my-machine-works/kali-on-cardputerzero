@@ -15,13 +15,22 @@ Board support combines [Raspberry Pi Linux](https://github.com/raspberrypi/linux
 | **Wired Ethernet** | CoreChips USB 10/100 LAN (`0fe6:9900`) on internal USB hub port `1-1.1` | `r8152` (registers first as `cdc_ether`), `10-cz-lan0.link` | Always named `lan0`, `NetworkManager`, `Ethernet / OTG` page, `Jack Profiler` |
 | **USB Wireless** | USB-A Host / USB-C OTG (`wlan1`) | Patched `realtek-rtl88xxau-dkms` (`88XXau.ko` on Linux 6.18, USB hotplug) + `atheros` / `mediatek` / `realtek` firmware | `Wi-Fi Recon`, `monstart` / `monstop`, `aircrack-ng`, `wifite`, `hcxdumptool`, `kismet`, `bettercap` |
 | **Bluetooth 5.0** | `BCM4343A2` HCI UART (`/dev/serial1` -> `ttyAMA0`) | `BCM4343A2.raspberrypi,0-compute-module.hcd`, `pi-bluetooth` (`btuart` / `hciuart.service`) | `bluez` (`AutoEnable=false` at boot), `Bluetooth & BLE`, `BT/USB HID Pad` (BLE HID over GATT) |
-| **CSI Camera** | Sony `IMX219` 8 MP (`dtoverlay=imx219`, `camera_auto_detect=0`) | `imx219`, `unicam`, `/dev/dma_heap/vidbuf_cached` (`60-dma-heap.rules`) | SONAME-matched `/opt/rpi-libcamera` (`libcamera.so.0.8` + `ipa_rpi_vc4.so`), `rpicam-{hello,still,jpeg,vid,raw}` (`libcamera-*` aliases), `cz-qr-scan` (`libzbar`, 160×120 preview, three 820×616 decode attempts followed by one 1640×1232 attempt on misses), `/dev/fb_lcd` `camera_app` wrapper |
+| **CSI Camera** | Sony `IMX219` 8 MP (`dtoverlay=imx219`, `camera_auto_detect=0`) | `imx219`, `unicam`, `/dev/dma_heap/vidbuf_cached` (`60-dma-heap.rules`) | SONAME-matched `/opt/rpi-libcamera` (`libcamera.so.0.8` + `ipa_rpi_vc4.so`), `rpicam-{hello,still,jpeg,vid,raw}` (`libcamera-*` aliases), `cz-qr-scan` (`libzbar`, 160×120 preview, 1×/2× zoom), `/dev/fb_lcd` `camera_app` wrapper |
 | **Battery & Power** | TI `BQ27220` (`0x55` I2C1) / `ETA6965` + `M5IOE1` (`8 s` hold-up, `GPIO6` IRQ) | `bq27xxx_battery.ko`, `bq27xxx_battery_i2c.ko` (`bq27220_v5.dtbo`), hardened `powerfail_suo.ko` (`150 ms` debounce + synchronous sync & R/O remount), `i2c-dev` | `/sys/class/power_supply/`, `czctl` Battery Info, `cz-hw-status` |
 | **IMU + Mag** | Bosch `BMI270` (`0x68` I2C1) + `BMM150` | `bmi270_core.ko`, `bmi270_i2c.ko`, `bmc150_magn.ko`, `bmc150_magn_bmi270.ko`, `bmi270-init-data.fw` | `/sys/bus/iio/devices/iio:device*`, M5 `Compass` |
 | **RTC** | Epson `RX8130CE` (`0x32` I2C1) | `rtc-ds1307` (`epson,rx8130`), udev `hwclock --hctosys` at boot | `/dev/rtc0` (`hwclock -r` / `hwclock -w`) |
 | **Infrared** | IR TX (`GPIO12`) + IR RX (`GPIO13`) | `gpio-ir-tx` & `gpio-ir` (`/dev/lirc0`, `/dev/lirc1`, group `video`) | `IR Arsenal` (LIRC TX/RX + `~/ir/tv-universal.ir`), `ir-ctl`, M5 `IR Remote` & `IR Chat` |
 | **USB OTG + Power Mux** | `dwc2` USB 2.0 OTG + `M5IOE1` (`0x4f` I2C1) | `m5ioe1.ko`, `libcomposite`, `/sys/class/leds/{ext_usb_gpio_fun,ext_5v_out,grove_5v_out,grove_fun}` | `USB Arsenal`, `cz-usb-gadget` / `cz-flipper-gadget`, `cz-badusb`, `umtprd` MTP, `czctl` 5V/mux toggles |
 | **14-Pin Cap & Grove** | SPI0 (`CS1` + `GPIO22` `CS2`), mini UART (`/dev/ttyS0` on `GPIO14`/`GPIO15`), I2C1, GPIO + PWM | `gpio-forwarder.ko`, `spi0-spidev2-gpio22-overlay.dtbo`, `raspi-utils-dt`, [`pigpio`](https://github.com/joan2937/pigpio) (`pigpiod`) | LoRa `SX1262` + `ATGM336H` GNSS (`gpsd.socket` on `/dev/ttyS0`), `CC1101` Sub-GHz + NFC (`libnfc`, `mfoc`, `mfcuk`) |
+
+## QR Scanner
+
+The camera scanner (`cz-qr-scan`) has these modes and limits:
+
+- **Standard mode** is the default. The target is 30 FPS. The sensor combines each 2×2 block of pixels.
+- **High-resolution mode** (`--hi-res`) has a target of 15 FPS. It reads all 3280×2464 pixels, so the 2× zoom keeps the full detail. Tunnel scans (`--tunnel-only`) use this mode, unless you add `--fast`. If the camera memory is not sufficient, the scanner uses the standard mode.
+- **Formats**: By default, the scanner reads QR, EAN-13, UPC-A, Code 128, and Code 39. With `--all-barcodes`, it reads all the formats that `zbar` knows. Wi-Fi and tunnel scans read only QR codes.
+- **Range**: The lens has a fixed focus. It is sharp at about 40–50 cm.
 
 ## Notes on Ports
 

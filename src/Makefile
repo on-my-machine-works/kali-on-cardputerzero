@@ -36,6 +36,8 @@ check: apps
 	trap 'rm -f "$$tmp"' EXIT; \
 	$(CXX) -std=c++20 -O2 -Wall -Wextra -Werror tests/qr-resolution.cpp -o "$$tmp"; \
 	"$$tmp"; \
+	$(CXX) -std=c++20 -O2 -Wall -Wextra -Werror tests/qr-decoder.cpp -ldl -o "$$tmp"; \
+	"$$tmp"; \
 	echo "[OK] QR resolution and sampling"
 	@set -e; \
 	tmp=$$(mktemp); \

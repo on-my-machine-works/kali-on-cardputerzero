@@ -13,7 +13,7 @@
  *     file (`.shm` / `.bin`) while running `zbar` asynchronously on a background thread.
  */
 
-#include "qr-resolution.h"
+#include "qr-decoder.h"
 
 #include <algorithm>
 #include <atomic>
@@ -51,6 +51,8 @@
 #include <libcamera/stream.h>
 
 namespace {
+
+using namespace qr;
 
 constexpr uint32_t PREVIEW_MAGIC = 0x5A325A50U; /* shared-memory frame header magic */
 constexpr uint32_t PREVIEW_W = 160;
@@ -91,63 +93,6 @@ struct DmaBufReadGuard {
             struct dma_buf_sync s = { DMA_BUF_SYNC_END | DMA_BUF_SYNC_READ };
             (void)ioctl(fd, DMA_BUF_IOCTL_SYNC, &s);
         }
-    }
-};
-
-struct ZbarApi {
-    void *handle = nullptr;
-    void *(*scanner_create)() = nullptr;
-    void (*scanner_destroy)(void *) = nullptr;
-    int (*scanner_set_config)(void *, int, int, int) = nullptr;
-    void *(*image_create)() = nullptr;
-    void (*image_destroy)(void *) = nullptr;
-    void (*image_set_format)(void *, unsigned long) = nullptr;
-    void (*image_set_size)(void *, unsigned int, unsigned int) = nullptr;
-    void (*image_set_data)(void *, const void *, unsigned long, void (*)(void *)) = nullptr;
-    int (*scan_image)(void *, void *) = nullptr;
-    const void *(*image_first_symbol)(const void *) = nullptr;
-    const void *(*symbol_next)(const void *) = nullptr;
-    int (*symbol_get_type)(const void *) = nullptr;
-    const char *(*symbol_get_type_name)(int) = nullptr;
-    const char *(*symbol_get_data)(const void *) = nullptr;
-
-    bool load()
-    {
-        const char *cands[] = {
-            "libzbar.so.0",
-            "/usr/lib/aarch64-linux-gnu/libzbar.so.0",
-            "/lib/aarch64-linux-gnu/libzbar.so.0",
-            nullptr
-        };
-        for (int i = 0; cands[i] && !handle; i++) {
-            handle = dlopen(cands[i], RTLD_LAZY);
-        }
-        if (!handle) return false;
-
-        auto sym = [&](auto &fn, const char *name) -> bool {
-            fn = reinterpret_cast<std::decay_t<decltype(fn)>>(dlsym(handle, name));
-            return fn != nullptr;
-        };
-
-        return sym(scanner_create, "zbar_image_scanner_create") &&
-               sym(scanner_destroy, "zbar_image_scanner_destroy") &&
-               sym(scanner_set_config, "zbar_image_scanner_set_config") &&
-               sym(image_create, "zbar_image_create") &&
-               sym(image_destroy, "zbar_image_destroy") &&
-               sym(image_set_format, "zbar_image_set_format") &&
-               sym(image_set_size, "zbar_image_set_size") &&
-               sym(image_set_data, "zbar_image_set_data") &&
-               sym(scan_image, "zbar_scan_image") &&
-               sym(image_first_symbol, "zbar_image_first_symbol") &&
-               sym(symbol_next, "zbar_symbol_next") &&
-               sym(symbol_get_type, "zbar_symbol_get_type") &&
-               sym(symbol_get_type_name, "zbar_get_symbol_name") &&
-               sym(symbol_get_data, "zbar_symbol_get_data");
-    }
-
-    ~ZbarApi()
-    {
-        if (handle) dlclose(handle);
     }
 };
 
@@ -296,7 +241,7 @@ public:
     // Apply the crop before ISP scaling so zbar benefits from the zoom too.
     void observe_crop(const libcamera::Request &req, bool stats)
     {
-        if (!shm_ || !color_) return;
+        if (!shm_) return;
         auto crop = req.metadata().get(libcamera::controls::ScalerCrop);
         if (!crop || crop->isNull()) return;
         if (full_.isNull()) full_ = *crop;
@@ -307,15 +252,17 @@ public:
         shm_->can_zoom = 1;
     }
 
-    void apply_zoom(libcamera::Request &req)
+    unsigned requested_zoom() const
+    {
+        if (full_.isNull()) return 1;
+        return __atomic_load_n(&shm_->zoom, __ATOMIC_RELAXED) == 2 ? 2 : 1;
+    }
+
+    void apply_zoom(libcamera::ControlList &ctrls, unsigned factor) const
     {
         if (full_.isNull()) return;
-        const bool zoomed = __atomic_load_n(&shm_->zoom, __ATOMIC_RELAXED) == 2;
-        if (zoomed == zoomed_) return;
-        zoomed_ = zoomed;
-        const unsigned factor = zoomed ? 2 : 1;
         libcamera::Size size(full_.width / factor, full_.height / factor);
-        req.controls().set(libcamera::controls::ScalerCrop, size.centeredTo(full_.center()));
+        ctrls.set(libcamera::controls::ScalerCrop, size.centeredTo(full_.center()));
     }
 
     void update(const uint8_t *src, size_t src_len,
@@ -428,7 +375,6 @@ private:
     bool color_;
     size_t map_size_ = sizeof(PreviewShmLayout);
     libcamera::Rectangle full_, last_;
-    bool zoomed_ = false;
     bool is_shm_ = false;
     PreviewShmLayout *shm_ = nullptr;
     uint32_t seq_ = 0;
@@ -446,113 +392,6 @@ bool write_full_pgm(const std::string &path, const uint8_t *luma, uint32_t w, ui
     std::fclose(fp);
     return true;
 }
-
-bool is_tunnel_qr_payload(const char *raw)
-{
-    if (!raw) return false;
-    const unsigned char *u = reinterpret_cast<const unsigned char *>(raw);
-    if (u[0] == 0xEF && u[1] == 0xBB && u[2] == 0xBF) u += 3;
-    while (*u == ' ' || *u == '\t' || *u == '\r' || *u == '\n') u++;
-    const char *p = reinterpret_cast<const char *>(u);
-    if (*p == '{') return true;
-    if (strncasecmp(p, "[interface]", 11) == 0) return true;
-    if (strcasestr(p, "[Interface]") != nullptr && strcasestr(p, "[Peer]") != nullptr) return true;
-    const char *schemes[] = {
-        "socks5://", "socks5h://", "socks://", "http://", "https://",
-        "ss://", "vless://", "trojan://", "hy2://", "hysteria2://",
-        "ssh://", "ligolo://", "tailscale://", nullptr
-    };
-    for (int i = 0; schemes[i]; i++) {
-        if (strncasecmp(p, schemes[i], std::strlen(schemes[i])) == 0) return true;
-    }
-    return false;
-}
-
-bool try_zbar_scan(ZbarApi &zb, void *scanner, const uint8_t *luma, uint32_t w, uint32_t h,
-                   bool wifi_only, bool tunnel_only, std::string &sym_out, std::string &data_out)
-{
-    void *img = zb.image_create();
-    if (!img) return false;
-    unsigned long y800 = static_cast<unsigned long>('Y') |
-                         (static_cast<unsigned long>('8') << 8) |
-                         (static_cast<unsigned long>('0') << 16) |
-                         (static_cast<unsigned long>('0') << 24);
-    zb.image_set_format(img, y800);
-    zb.image_set_size(img, w, h);
-    zb.image_set_data(img, luma, static_cast<unsigned long>(w) * h, nullptr);
-
-    int n = zb.scan_image(scanner, img);
-    bool found = false;
-    if (n > 0) {
-        for (const void *s = zb.image_first_symbol(img); s; s = zb.symbol_next(s)) {
-            int t = zb.symbol_get_type(s);
-            const char *tname = zb.symbol_get_type_name(t);
-            const char *d = zb.symbol_get_data(s);
-            if (tname && d && *d) {
-                if ((wifi_only || tunnel_only) && std::strcmp(tname, "QR-Code") != 0) {
-                    continue;
-                }
-                if (wifi_only && strncasecmp(d, "WIFI:", 5) != 0) {
-                    continue;
-                }
-                if (tunnel_only && !is_tunnel_qr_payload(d)) {
-                    continue;
-                }
-                sym_out = tname;
-                data_out = d;
-                found = true;
-                break;
-            }
-        }
-    }
-    zb.image_destroy(img);
-    return found;
-}
-
-// Only the decoder thread uses these buffers. The original frame remains
-// available for --out even when recognition succeeds at half resolution.
-struct AdaptiveDecoder {
-    unsigned attempts = 0, full_scans = 0;
-    std::vector<uint8_t> reduced, stretched;
-
-    bool scan(ZbarApi &zb, void *scanner, const std::vector<uint8_t> &frame,
-              unsigned width, unsigned height, bool wifi_only, bool tunnel_only,
-              std::string &sym, std::string &data)
-    {
-        ++attempts;
-        const bool reduce = width >= 1640 && height >= 1232;
-        const bool full = !reduce || qr::use_full_resolution(attempts);
-        if (full) {
-            ++full_scans;
-        } else {
-            qr::half_luma(frame.data(), width, height, reduced);
-            width /= 2;
-            height /= 2;
-        }
-        const auto &input = full ? frame : reduced;
-        auto decode = [&](const std::vector<uint8_t> &pixels) {
-            return try_zbar_scan(zb, scanner, pixels.data(), width, height,
-                                 wifi_only, tunnel_only, sym, data);
-        };
-        if (decode(input)) return true;
-
-        // Keep the contrast retry on alternate fast passes. Never double
-        // the cost of a high-resolution fallback.
-        if ((reduce && full) || attempts % 2 != 0) return false;
-        uint8_t lo = 255, hi = 0;
-        for (size_t i = 0; i < input.size(); i += 16) {
-            lo = std::min(lo, input[i]);
-            hi = std::max(hi, input[i]);
-        }
-        if (hi <= lo + 20) return false;
-        stretched.resize(input.size());
-        for (size_t i = 0; i < input.size(); ++i) {
-            int v = (input[i] - lo) * 255 / (hi - lo);
-            stretched[i] = static_cast<uint8_t>(std::clamp(v, 0, 255));
-        }
-        return decode(stretched);
-    }
-};
 
 } /* namespace */
 
@@ -576,6 +415,7 @@ int main(int argc, char **argv)
     double scan_sec = 0.0;
     int burst_count = 4;
     bool print_stats = false, color = false;
+    bool hi_res = false, fast = false, all_barcodes = false;
     bool wifi_only = false;
     bool tunnel_only = false;
     std::string out_file;
@@ -599,6 +439,12 @@ int main(int argc, char **argv)
             tunnel_only = true;
         } else if (std::strcmp(argv[i], "--color") == 0) {
             color = true;
+        } else if (std::strcmp(argv[i], "--hi-res") == 0) {
+            hi_res = true;
+        } else if (std::strcmp(argv[i], "--fast") == 0) {
+            fast = true;
+        } else if (std::strcmp(argv[i], "--all-barcodes") == 0) {
+            all_barcodes = true;
         } else if (std::strcmp(argv[i], "--stats") == 0) {
             print_stats = true;
         }
@@ -607,7 +453,8 @@ int main(int argc, char **argv)
     if (scan_sec <= 0.0 && out_file.empty()) {
         std::fprintf(stderr,
                      "Usage: cz-qr-scan [--scan <sec> [--preview <file.shm|file.pgm>] [--color] "
-                     "[--cancel <path>] [--wifi-only|--tunnel-only]] [--out <file.pgm> [--burst N]] [--stats]\n");
+                     "[--cancel <path>] [--wifi-only|--tunnel-only] [--all-barcodes]] "
+                     "[--hi-res|--fast] [--out <file.pgm> [--burst N]] [--stats]\n");
         return 2;
     }
 
@@ -632,15 +479,10 @@ int main(int argc, char **argv)
             std::fprintf(stderr, "Failed to initialize zbar scanner\n");
             return 3;
         }
-        // The filtered modes only accept QR codes. Avoid searching the
-        // larger frames for 1D barcodes that would be discarded anyway.
-        constexpr int enable = 0, qr_code = 64; // ZBAR_CFG_ENABLE, ZBAR_QRCODE
-        if (wifi_only || tunnel_only) {
-            zb.scanner_set_config(zb_scanner, 0, enable, 0);
-            if (zb.scanner_set_config(zb_scanner, qr_code, enable, 1) != 0)
-                zb.scanner_set_config(zb_scanner, 0, enable, 1);
-        } else {
-            zb.scanner_set_config(zb_scanner, 0, enable, 1);
+        if (!configure_scanner(zb, zb_scanner, wifi_only || tunnel_only, all_barcodes)) {
+            zb.scanner_destroy(zb_scanner);
+            std::fprintf(stderr, "Failed to enable QR decoding\n");
+            return 3;
         }
     }
 
@@ -658,7 +500,10 @@ int main(int argc, char **argv)
     std::vector<uint8_t> final_luma;
     uint32_t final_w = 0, final_h = 0;
 
-    {
+    hi_res = !fast && (hi_res || tunnel_only);
+    // A second pass happens only if the full sensor mode fails to start.
+    for (;;) {
+        bool retry_standard = false;
         auto cams = cm.cameras();
         if (cams.empty()) {
             std::fprintf(stderr, "No CSI camera (IMX219) detected by libcamera\n");
@@ -679,9 +524,20 @@ int main(int argc, char **argv)
                     config->at(0).size = { 1640, 1232 };
                     config->at(0).pixelFormat = libcamera::formats::YUV420;
                     if (color) config->at(0).colorSpace = libcamera::ColorSpace::Sycc;
-                    config->at(0).bufferCount = 4;
+                    // Leave CMA space for the pipeline's four 8 MP raw buffers.
+                    config->at(0).bufferCount = hi_res ? 2 : 4;
+                    const libcamera::Size sensor_size(3280, 2464);
+                    if (hi_res) {
+                        // Read every sensor pixel, without 2x2 binning.
+                        auto &sensor = config->sensorConfig.emplace();
+                        sensor.outputSize = sensor_size;
+                        sensor.bitDepth = 10;
+                    }
 
+                    retry_standard = hi_res; // until the stream starts
                     if (config->validate() == libcamera::CameraConfiguration::Invalid ||
+                        (hi_res && (!config->sensorConfig ||
+                            config->sensorConfig->outputSize != sensor_size || config->sensorConfig->bitDepth != 10)) ||
                         cam->configure(config.get()) != 0) {
                         cam->release();
                         std::fprintf(stderr, "Failed to configure IMX219 stream\n");
@@ -766,8 +622,17 @@ int main(int argc, char **argv)
 
                                 libcamera::ControlList start_ctrls(cam->controls());
                                 if (scan_sec > 0.0) {
-                                    const int64_t frame_dur[2] = { 16666, 33333 };
+                                    // Allow for VC4 delivery overhead. At 33/67 ms the preview
+                                    // falls to about 24/12 fps under low light on this board.
+                                    const int64_t frame_dur[2] = { hi_res ? 33333 : 16666, hi_res ? 55000 : 27500 };
                                     start_ctrls.set(libcamera::controls::FrameDurationLimits, frame_dur);
+                                    // Keep the normal exposure mode. A forced short shutter shows
+                                    // dark bands on screens which dim their backlight with PWM.
+                                    if (cam->controls().count(&libcamera::controls::AeMeteringMode))
+                                        start_ctrls.set(libcamera::controls::AeMeteringMode,
+                                                        libcamera::controls::AeMeteringModeCentreWeighted);
+                                    if (cam->controls().count(&libcamera::controls::Sharpness))
+                                        start_ctrls.set(libcamera::controls::Sharpness, 1.5f);
                                 }
 
                                 if (cam->start(&start_ctrls) != 0) {
@@ -781,6 +646,7 @@ int main(int argc, char **argv)
                                     std::fprintf(stderr, "Failed to start IMX219 capture stream\n");
                                     exit_code = 1;
                                 } else {
+                                    retry_standard = false;
                                     for (auto &req : requests) {
                                         cam->queueRequest(req.get());
                                     }
@@ -792,6 +658,9 @@ int main(int argc, char **argv)
                                     bool zb_quit = false;
                                     std::atomic<bool> zb_found{false};
                                     AdaptiveDecoder decoder;
+                                    Pass pass = Pass::Full;
+                                    bool prepared = false;
+                                    unsigned zoom = 1;
 
                                     std::thread zb_worker;
                                     if (scan_sec > 0.0 && zb_scanner) {
@@ -805,7 +674,7 @@ int main(int argc, char **argv)
 
                                                 std::string sym, dat;
                                                 const bool hit = decoder.scan(zb, zb_scanner, zb_buf,
-                                                                              width, height, wifi_only,
+                                                                              width, height, pass, prepared, wifi_only,
                                                                               tunnel_only, sym, dat);
 
                                                 bool notify_hit = false;
@@ -837,7 +706,7 @@ int main(int argc, char **argv)
                                     auto t_start = std::chrono::steady_clock::now();
                                     int frames_seen = 0;
 
-                                    while (!g_stop.load()) {
+                                    for (;;) {
                                         libcamera::Request *req = nullptr;
                                         {
                                             std::unique_lock<std::mutex> lk(mtx);
@@ -876,9 +745,23 @@ int main(int argc, char **argv)
                                                                 break;
                                                             }
                                                             if (!zb_busy && !zb_quit) {
-                                                                extract_luma(mapped[idx].addr, mapped[idx].len,
-                                                                             width, height, stride, pix_fmt,
-                                                                             need_sw_rot180, zb_buf);
+                                                                // Use this frame's actual crop, since a zoom change
+                                                                // takes several frames to reach the sensor.
+                                                                const auto crop = req->metadata().get(libcamera::controls::ScalerCrop);
+                                                                const unsigned bin = hi_res ? 1 : 2;
+                                                                // Allow for the ISP rounding the crop down slightly.
+                                                                const bool upscaled = crop && crop->width + 32 < bin * width;
+                                                                pass = width >= 1640 && height >= 1232
+                                                                    ? select_pass(decoder.attempts + 1, upscaled) : Pass::Full;
+                                                                const auto &plane = mapped[idx];
+                                                                prepared = pass != Pass::Full && out_file.empty() && !need_sw_rot180 &&
+                                                                    pix_fmt == libcamera::formats::YUV420 && stride >= width &&
+                                                                    plane.len >= static_cast<size_t>(stride) * height;
+                                                                if (prepared)
+                                                                    fast_luma(plane.addr, width, height, stride, pass, zb_buf);
+                                                                else
+                                                                    extract_luma(plane.addr, plane.len, width, height, stride,
+                                                                                 pix_fmt, need_sw_rot180, zb_buf);
                                                                 zb_busy = true;
                                                                 zlk.unlock();
                                                                 zb_cv.notify_one();
@@ -898,7 +781,11 @@ int main(int argc, char **argv)
                                             }
 
                                             req->reuse(libcamera::Request::ReuseBuffers);
-                                            preview_writer.apply_zoom(*req);
+                                            const auto next = preview_writer.requested_zoom();
+                                            if (next != zoom) {
+                                                preview_writer.apply_zoom(req->controls(), next);
+                                                zoom = next;
+                                            }
                                             cam->queueRequest(req);
                                         }
 
@@ -917,6 +804,8 @@ int main(int argc, char **argv)
                                         }
                                     }
 
+                                    const double total_sec = std::chrono::duration<double>(
+                                        std::chrono::steady_clock::now() - t_start).count();
                                     if (zb_worker.joinable()) {
                                         {
                                             std::lock_guard<std::mutex> zlk(zb_mtx);
@@ -927,15 +816,15 @@ int main(int argc, char **argv)
                                         if (zb_found.load()) exit_code = 0;
                                     }
 
-                                    double total_sec = std::chrono::duration<double>(
-                                        std::chrono::steady_clock::now() - t_start).count();
                                     if (print_stats && total_sec > 0.0) {
                                         std::fprintf(stderr,
                                                      "cz-qr-scan stats: frames=%d fps=%.1f size=%ux%u "
-                                                     "hw_rot180=%d zbar_scans=%u full_scans=%u\n",
+                                                     "hw_rot180=%d zbar_scans=%u full_scans=%u centre=%u "
+                                                     "inverted=%u stretched=%u\n",
                                                      frames_seen, frames_seen / total_sec,
                                                      width, height, need_sw_rot180 ? 0 : 1,
-                                                     decoder.attempts, decoder.full_scans);
+                                                     decoder.attempts, decoder.full_scans, decoder.centre_scans,
+                                                     decoder.inversions, decoder.stretches);
                                     }
 
                                     cam->stop();
@@ -953,6 +842,10 @@ int main(int argc, char **argv)
                 }
             }
         }
+        if (!retry_standard || g_stop.load()) break;
+        std::fprintf(stderr, "High resolution unavailable, retrying standard mode\n");
+        hi_res = false;
+        exit_code = scan_sec > 0.0 ? 4 : 0;
     }
 
     cm.stop();

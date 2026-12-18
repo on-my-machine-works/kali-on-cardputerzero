@@ -33,7 +33,7 @@ Open `Menu -> Network -> Tunnel / VPN` or `Menu -> Kali Arsenal -> Packets & Tun
     </td>
     <td width="50%" align="center">
       <img src="media/screen-tunnel-qr.png" width="380" alt="Import Tunnel QR camera viewfinder scanning a VPN or proxy QR code" /><br />
-      <sub><code>Import Tunnel QR</code>: live 30 FPS IMX219 camera scanner for WireGuard and proxy QR codes</sub>
+      <sub><code>Import Tunnel QR</code>: live camera scanner for WireGuard and proxy QR codes</sub>
     </td>
   </tr>
 </table>
