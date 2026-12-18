@@ -380,7 +380,7 @@ for g in /sys/kernel/config/usb_gadget/*/UDC; do
 done
 "#;
 
-/// Start the gadget `$STATE` says ran before the hold, or restore the header's 5V rail.
+/// Start the gadget `$STATE` says ran before the hold, and restore the header's 5V rail.
 /// `$STATE.mux` ("mux 5V") is what versions before `$STATE.5v` left: an update can
 /// restart the shell during a hold. It is read last, as it has the older state.
 const GADGET_START: &str = r#"
@@ -389,9 +389,10 @@ rm -f $STATE
 cz_gadget=$(command -v cz-flipper-gadget 2>/dev/null || echo /usr/bin/cz-flipper-gadget)
 if [ -f "$STATE.cz" ] && [ -x "$cz_gadget" ]; then
     cz_prev=$(cat "$STATE.cz" 2>/dev/null || true)
-    rm -f "$STATE.cz" "$STATE.5v"
+    rm -f "$STATE.cz"
     [ -z "$cz_prev" ] || "$cz_gadget" "$cz_prev" >/dev/null 2>&1 &
-elif [ -f "$STATE.5v" ]; then
+fi
+if [ -f "$STATE.5v" ]; then
     read -r prev_5v < "$STATE.5v" || true
     rm -f "$STATE.5v"
     [ -n "$prev_5v" ] && [ -w /sys/class/leds/ext_5v_out/brightness ] && echo "$prev_5v" > /sys/class/leds/ext_5v_out/brightness 2>/dev/null || true
