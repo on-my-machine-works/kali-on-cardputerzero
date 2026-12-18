@@ -9,6 +9,7 @@ import { FlipperTheme } from "@theme";
 import { SoftBar } from "frame.slint";
 import { MenuBody, ListItem } from "list.slint";
 import { IdleBody, IdleLine } from "idle.slint";
+import { HdmiPanel, HdmiInfo } from "hdmi.slint";
 import { LogBody } from "log.slint";
 import { Modal, TextPageWindow } from "modal.slint";
 import { DetailBody, DetailRow } from "detail.slint";
@@ -24,7 +25,7 @@ import { CardsBody, CardItem } from "card.slint";
 import { MenuDrop, MenuDropItem } from "menu_drop.slint";
 
 export { MenuDropItem, PanelStatus }
-export { FlipperTheme, ListItem, IdleLine, DetailRow, EthLink, EthDetailRow, WifiRow, WifiNetRow, WifiDetailRow, ModemRun, ModemItem, SwitchCard, CardItem }
+export { FlipperTheme, ListItem, IdleLine, HdmiInfo, DetailRow, EthLink, EthDetailRow, WifiRow, WifiNetRow, WifiDetailRow, ModemRun, ModemItem, SwitchCard, CardItem }
 
 // Idle is the root. The menu opens over it and the app list over that. There are no
 // screens for an app to be shown on: an app draws its own, and what flipctl puts up
@@ -74,6 +75,7 @@ export component Root inherits Window {
     // can clamp against the geometry rather than a guess.
     out property <length> links_h: idle.links_h;
     in property <[string]> idle_buttons;
+    in property <HdmiInfo> hdmi;
     in property <int> idle_pressed_slot: -1;
 
     // The app list, and the log of an install.
@@ -136,7 +138,6 @@ export component Root inherits Window {
 
     // Detail screens behind Settings and Network.
     in property <[DetailRow]> detail_rows;
-    in property <[DetailRow]> hdmi_rows;
     // The frame a detail screen's turning step mark is on (DetailBody.spin_frame).
     in property <int> detail_spin;
     in property <[string]> detail_asides;
@@ -289,7 +290,7 @@ export component Root inherits Window {
     in property <length> drop_row_h;
 
     idle := IdleBody {
-        visible: root.screen == Screen.idle && root.hdmi_rows.length == 0;
+        visible: root.screen == Screen.idle;
         battery: root.battery;
         charging: root.charging;
         wifi_connected: root.wifi_connected;
@@ -307,6 +308,8 @@ export component Root inherits Window {
         has_profile: root.has_profile;
         links: root.links;
         link_offset: root.link_offset;
+        links_drop: root.hdmi.shown ? FlipperTheme.hdmi_links_drop : 0px;
+        links_foot: root.hdmi.shown ? FlipperTheme.hdmi_links_foot : 0px;
         buttons: root.idle_buttons;
         pressed_slot: root.idle_pressed_slot;
         classic: root.idle_classic;
@@ -375,19 +378,8 @@ export component Root inherits Window {
         pressed_slot: root.app_pressed_slot;
     }
 
-    if root.screen == Screen.idle && root.hdmi_rows.length > 0: DetailBody {
-        battery: root.battery;
-        charging: root.charging;
-        wifi_connected: root.wifi_connected;
-        wifi_quality: root.wifi_quality;
-        ethernet: root.ethernet;
-        recording: root.recording;
-        modem_available: root.modem_available;
-        access_tech: root.access_tech;
-        modem_quality: root.modem_quality;
-        rows: root.hdmi_rows;
-        buttons: root.idle_buttons;
-        pressed_slot: root.idle_pressed_slot;
+    if root.screen == Screen.idle && root.hdmi.shown: HdmiPanel {
+        info: root.hdmi;
     }
 
     if root.screen == Screen.detail || root.screen == Screen.manager_info: DetailBody {

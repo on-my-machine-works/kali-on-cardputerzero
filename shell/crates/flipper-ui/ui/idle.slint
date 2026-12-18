@@ -22,7 +22,7 @@ export struct IdleLine {
 // A centred label and value pair, treated as one block. desktop.js measures
 // label + gap + value and centres the total, so the value moves as the label's
 // width changes rather than each being centred independently.
-component CentredPair inherits Rectangle {
+export component CentredPair inherits Rectangle {
     in property <string> label;
     in property <string> value;
     in property <length> label_dy: 0;
@@ -225,10 +225,13 @@ export component IdleBody inherits Rectangle {
     // What the missing profile row leaves behind: the same 14px the rules are spaced
     // by, so the hostname lands where the profile was.
     property <length> lift: root.has_profile ? 0px : 14px;
-    property <length> links_y: root.bar + 65px - root.lift;
+    // Room the HDMI companion takes above and below the list.
+    in property <length> links_drop: 0px;
+    in property <length> links_foot: 0px;
+    property <length> links_y: root.bar + 65px - root.lift + root.links_drop;
     // The room between the last rule and the soft buttons, from the geometry rather
     // than from a count kept in step by hand. Rust scrolls against it.
-    out property <length> links_h: root.height - FlipperTheme.button_h - root.links_y;
+    out property <length> links_h: root.height - FlipperTheme.button_h - root.links_foot - root.links_y;
 
     StatusBar {
         x: 0; y: 0;

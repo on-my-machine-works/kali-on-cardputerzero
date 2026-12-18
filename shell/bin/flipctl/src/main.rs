@@ -3870,10 +3870,17 @@ fn apply_app_list(
 }
 
 #[cfg(feature = "slint")]
-fn idle_address_lines(idle: &flipper_ui::status::Idle) -> Vec<flipper_ui::status::IdleLine> {
+fn idle_address_lines(
+    screen: &flipper_ui::ui::Root,
+    idle: &flipper_ui::status::Idle,
+) -> Vec<flipper_ui::status::IdleLine> {
     let primary_v4 = idle.links.iter().find_map(|l| l.v4.first().map(String::as_str));
     let mut links = idle.links.clone();
     links.extend(flipper_ui::desktop::idle_extra_links(primary_v4));
+    // The HDMI companion already shows the desktop's output.
+    if screen.get_hdmi().shown {
+        links.retain(|l| l.name != "DESKTOP");
+    }
     flipper_ui::status::idle_lines(&links)
 }
 
@@ -3899,7 +3906,7 @@ fn apply_idle(
     screen.set_has_profile(false);
     // Clamped here as well as on a key: a cable coming out shortens the list, and a
     // window left past the end drew every line invisible and an empty screen.
-    let lines = idle_address_lines(idle);
+    let lines = idle_address_lines(screen, idle);
     let scroll =
         scroll.min(flipper_ui::status::idle_scroll_max(&lines, screen.get_links_h() as i32));
     screen.set_link_offset(lines.get(scroll).map_or(0.0, |l| l.y as f32));
@@ -4797,7 +4804,7 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
     let mut sensor_poll = Instant::now();
     let mut link_poll = Instant::now();
     let mut hdmi_poll = Instant::now();
-    let mut hdmi_rows: Vec<flipper_ui::ui::DetailRow> = Vec::new();
+    let mut hdmi = flipper_ui::ui::HdmiInfo::default();
     // The charger's power reading, polled only while the idle screen is up: every
     // read is I2C on the bus the Type-C controller shares.
     let mut power_live: Option<flipper_ui::watch::Watch<Option<i32>>> = None;
@@ -9472,7 +9479,7 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
             if screen.get_screen() == Screen::Idle
                 && matches!(event.key, FlipperKey::Up | FlipperKey::Down)
             {
-                let lines = idle_address_lines(&idle);
+                let lines = idle_address_lines(&screen, &idle);
                 let last = flipper_ui::status::idle_scroll_max(&lines, screen.get_links_h() as i32);
                 link_scroll = match event.key {
                     FlipperKey::Down => (link_scroll + 1).min(last),
@@ -12411,29 +12418,30 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
         // physical connector independently of the desktop socket transitions.
         if hdmi_poll.elapsed() >= Duration::from_secs(1) {
             hdmi_poll = Instant::now();
-            let was_empty = hdmi_rows.is_empty();
-            // The rows stay while a menu is open, so the way home does not flash the
-            // ordinary idle screen. They are read again only where they can be seen.
-            let rows = if !flipper_ui::desktop::socket_live()
+            let was_shown = hdmi.shown;
+            // It stays while a menu is open, so the way home does not flash the
+            // ordinary idle screen. It is read again only where it can be seen.
+            let info = if !flipper_ui::desktop::socket_live()
                 || !flipper_ui::evdev::hdmi_connected()
             {
-                Vec::new()
-            } else if screen.get_screen() == Screen::Idle && (was_empty || !cz.backlight.asleep()) {
-                if was_empty && !lock.sealed {
+                flipper_ui::ui::HdmiInfo::default()
+            } else if screen.get_screen() == Screen::Idle && (!was_shown || !cz.backlight.asleep())
+            {
+                if !was_shown && !lock.sealed {
                     cz.backlight.wake(Instant::now());
                 }
-                cz::desktop_hud::hdmi_rows(
-                    &flipper_ui::desktop::snapshot(),
-                    cz.last_stealth_shown,
-                    flipper_ui::status::gadget_connected(),
-                )
+                cz::desktop_hud::hdmi_info(&flipper_ui::desktop::snapshot(), cz.last_stealth_shown)
             } else {
-                hdmi_rows.clone()
+                hdmi.clone()
             };
-            // A new model repaints the screen, so only one that differs is set.
-            if rows != hdmi_rows {
-                screen.set_hdmi_rows(slint::ModelRc::new(slint::VecModel::from(rows.clone())));
-                hdmi_rows = rows;
+            if info != hdmi {
+                let toggled = info.shown != hdmi.shown;
+                screen.set_hdmi(info.clone());
+                hdmi = info;
+                // The room for the address list changed.
+                if toggled {
+                    link_scroll = apply_idle(&screen, &idle, link_scroll);
+                }
             }
         }
         #[cfg(feature = "remote")]

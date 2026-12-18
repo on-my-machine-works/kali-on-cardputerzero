@@ -667,6 +667,16 @@ temp_label_x        = 89
 power_label_x       = 195
 readout_gap         = 3
 power_icon_x        = 194
+# HDMI companion: its readout row, and the room it takes from the address list.
+hdmi_display_x         = 44
+hdmi_display_label_x   = 62
+hdmi_resources_label_x = 188
+hdmi_cpu_x             = 150
+hdmi_ram_x             = 197
+hdmi_zram_x            = 243
+hdmi_links_drop        = 21
+hdmi_links_foot        = 16
+hdmi_stealth_w         = 90
 
 idle_line_h         = 12
 idle_card_gap       = 2
