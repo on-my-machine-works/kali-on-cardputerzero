@@ -265,6 +265,7 @@ export component Root inherits Window {
     in property <string> text_page_body;
     in property <int> text_page_icon;
     in property <string> modal_left;
+    in property <string> modal_center;
     in property <string> modal_right;
     in property <int> modal_pressed_slot: -1;
     // Nothing but the dialog: a sealed lock's lock screen shows no status, address,
@@ -637,6 +638,7 @@ export component Root inherits Window {
     if root.modal_lines.length > 0: Modal {
         lines: root.modal_lines;
         left_label: root.modal_left;
+        center_label: root.modal_center;
         right_label: root.modal_right;
         pressed_slot: root.modal_pressed_slot;
     }

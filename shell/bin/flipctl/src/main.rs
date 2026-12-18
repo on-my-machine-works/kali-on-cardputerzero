@@ -4503,6 +4503,11 @@ fn png(
             WifiModalState { spin: 0, toast: "", busy: false, pressed: -1 },
         );
     }
+    #[cfg(feature = "device")]
+    if let Some(name @ ("generated-password" | "generated-password-qr")) = which.as_deref() {
+        // Always render a sample, never a live login password.
+        cz::unlock::password_preview(&screen, "demo38sample", name == "generated-password-qr");
+    }
     if let Some(name) = which.as_deref().filter(|n| n.starts_with("password-")) {
         use cz::prompt::{Kind, Purpose, Reveal};
         let (kind, title, value) = match name {
@@ -5042,6 +5047,7 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
     enum Confirmed {
         AuthorizeKey(String),
         RotateHostKeys,
+        GeneratePassword,
         SudoAsk,
         Harden,
         UndoHarden,
@@ -6261,6 +6267,24 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
                                     Some(Confirmed::RotateHostKeys) => {
                                         dialog = Some(rotating_dialog());
                                         Some(cz::security::rotate_host_keys(password))
+                                    }
+                                    Some(Confirmed::GeneratePassword) => {
+                                        match panel.generated_password(&mut frame) {
+                                            Ok(new) => new.map(|value| {
+                                                cz::security::change_password(password, value)
+                                            }),
+                                            Err(_) => {
+                                                dialog = Some(Dialog {
+                                                    lines: vec![
+                                                        "Password generation failed.".into()
+                                                    ],
+                                                    left: "Back",
+                                                    right: "",
+                                                    act: DialogAct::None,
+                                                });
+                                                None
+                                            }
+                                        }
                                     }
                                     Some(Confirmed::SudoAsk) => {
                                         eprintln!("security       sudo to ask");
@@ -11352,13 +11376,16 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
                             screen.set_screen(Screen::TextInput);
                             press.cancel();
                         }
-                        demo::Act::ChangePassword | demo::Act::RotateHostKeys
-                        | demo::Act::Harden | demo::Act::UndoHarden
+                        demo::Act::ChangePassword | demo::Act::GeneratePassword
+                        | demo::Act::RotateHostKeys | demo::Act::Harden | demo::Act::UndoHarden
                             if harden.is_some() =>
                         {
                             dialog = Some(busy_dialog());
                         }
                         demo::Act::ChangePassword => change_password = true,
+                        demo::Act::GeneratePassword => {
+                            confirm_for = Some(Confirmed::GeneratePassword);
+                        }
                         demo::Act::RotateHostKeys => {
                             dialog = Some(Dialog {
                                 lines: vec![

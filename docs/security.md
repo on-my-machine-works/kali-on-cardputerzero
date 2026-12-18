@@ -40,7 +40,7 @@ Because a cyberdeck is often plugged into unknown or hostile Wi-Fi and Ethernet 
 Open `Settings -> Security`. Four submenus show the state of the device and open its controls:
 
 - **`Device Lock`**: sets how the lock unlocks, when it locks by itself, and whether it locks at boot.
-- **`Login & Access`**: shows and changes **`Login Password`**, **`sudo`**, and **`SSH`**. It also replaces the SSH host keys.
+- **`Login & Access`**: shows and changes **`Login Password`**, **`sudo`**, and **`SSH`**. It also generates a password and replaces the SSH host keys.
 - **`Network & USB`**: toggles **`Stealth mode`**, opens **`Web KVM`**, and cycles **`USB Gadget`**.
 - **`Hardening`**: opens **`Harden`** (all drop-box changes in one step) and **`Undo Harden`** (the image defaults).
 
@@ -72,6 +72,7 @@ Open `Settings -> Security`. Four submenus show the state of the device and open
 - **`Device Lock -> Lock at Boot`**: if this is **`ON`**, the device is locked each time the shell starts. It uses the **`Unlock With`** option.
 - **`Login & Access`** shows the account and remote login state:
   - **`Login Password`**: **`Default`** while the password is still `kali`, and **`Changed`** after you change it. Press **OK** to [change the password](#change-the-login-password).
+  - **`Generate Password`** makes a random 12-character login password. Type the current password first. Then save the new password from the screen, or press **`Show QR`** (`6`) and scan it with your phone. To change to the new password, press **`Apply`** (`8`). To keep the current password, press **`Cancel`** (`4`) or `Esc`. If you press no key for 30 seconds, the password also does not change.
   - **`Regenerate SSH Host Keys`** replaces the keys that identify the device to SSH clients. See [Replace the SSH host keys](#replace-the-ssh-host-keys).
   - **`sudo`**: **`No password`** or **`Asks password`**. Press **OK** to open the list. See [Make sudo ask for the password](#make-sudo-ask-for-the-password).
   - **`SSH`**: **`OFF`**, **`Password login`**, or **`Keys only`**. Press **OK** to open the list. Select an option, then press **OK** again. **`OFF`** stops SSH, also after a reboot. For **`Keys only`**, see [Let only your keys log in over SSH](#let-only-your-keys-log-in-over-ssh).

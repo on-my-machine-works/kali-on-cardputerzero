@@ -156,7 +156,100 @@ pub struct Panel<'a> {
     pub backlight: &'a mut Backlight,
 }
 
+pub fn password_preview(screen: &Root, password: &str, qr: bool) {
+    use super::{menus::labels, qr_scanner::encode_qr_image};
+    let buttons = ["Cancel", "", if qr { "Hide QR" } else { "Show QR" }, "", "Apply"];
+    let reminder = "Save before applying";
+    screen.set_backdrop(true);
+    screen.set_qr_modal_open(qr);
+    if qr {
+        let layout = flipper_ui::wifi::qr_layout();
+        screen.set_modal_lines(ModelRc::default());
+        screen.set_qr_modal_x(layout.frame_x as f32);
+        screen.set_qr_modal_y(layout.frame_y as f32);
+        screen.set_qr_modal_w(layout.frame_w as f32);
+        screen.set_qr_modal_h(layout.frame_h as f32);
+        screen.set_qr_modal_image(encode_qr_image(password).unwrap_or_default());
+        screen.set_qr_modal_tab("Login Password".into());
+        screen.set_qr_modal_title("New password".into());
+        screen.set_qr_modal_lines(labels(&[password, reminder]));
+        screen.set_qr_modal_buttons(labels(&buttons));
+        screen.set_qr_modal_countdown("".into());
+        screen.set_qr_modal_reticle(false);
+        screen.set_qr_modal_busy(false);
+    } else {
+        screen.set_qr_modal_image(slint::Image::default());
+        screen.set_qr_modal_lines(ModelRc::default());
+        screen.set_modal_lines(labels(&["New login password", password, reminder]));
+        screen.set_modal_left(buttons[0].into());
+        screen.set_modal_center(buttons[2].into());
+        screen.set_modal_right(buttons[4].into());
+    }
+}
+
 impl Panel<'_> {
+    /// Preview on the grabbed keyboard and physical LCD only. Never put the
+    /// candidate or its QR in the frame used by Web KVM and the app switcher.
+    pub fn generated_password(
+        &mut self,
+        public: &mut Vec<Gray8>,
+    ) -> std::io::Result<Option<Zeroizing<String>>> {
+        let backdrop = self.screen.get_backdrop();
+        let password = security::random_password()?;
+        let screen = self.screen;
+        let modal = (screen.get_modal_lines(), screen.get_modal_left(), screen.get_modal_right());
+        let full = Rect::new(0, 0, PANEL_W, PANEL_H);
+        let mut private = public.clone();
+        let mut last_key = Instant::now();
+        let mut qr = false;
+        let mut dirty = true;
+        self.input.swallow_wake_and_clear();
+        let choice = 'preview: loop {
+            if !self.input.connected() || last_key.elapsed() >= IDLE {
+                break Ok(false);
+            }
+            if dirty {
+                password_preview(screen, &password, qr);
+                self.window.request_redraw();
+                render_into(self.window, &mut private);
+                if let Err(e) = self.sink.commit(Frame::new(&private, PANEL_W, PANEL_H), full) {
+                    break Err(e);
+                }
+                dirty = false;
+            }
+            while self.input.poll().is_some() {}
+            while let Some(key) = self.input.poll_typed() {
+                last_key = Instant::now();
+                match key {
+                    TypedEvent::Esc | TypedEvent::Char('4') => break 'preview Ok(false),
+                    TypedEvent::F8 | TypedEvent::Char('8') => break 'preview Ok(true),
+                    TypedEvent::F6 | TypedEvent::Char('6') => {
+                        qr = !qr;
+                        // A held 6 must not repeatedly show and hide the code.
+                        self.input.swallow_wake_and_clear();
+                        dirty = true;
+                    }
+                    _ => {}
+                }
+            }
+            self.input.wait(Duration::from_millis(16));
+        };
+        private.fill(Gray8::default());
+        self.input.swallow_wake_and_clear();
+        screen.set_qr_modal_open(false);
+        screen.set_qr_modal_image(slint::Image::default());
+        screen.set_qr_modal_lines(ModelRc::default());
+        screen.set_backdrop(backdrop);
+        screen.set_modal_center("".into());
+        screen.set_modal_lines(modal.0);
+        screen.set_modal_left(modal.1);
+        screen.set_modal_right(modal.2);
+        self.window.request_redraw();
+        render_into(self.window, public);
+        self.sink.commit(Frame::new(public, PANEL_W, PANEL_H), full)?;
+        Ok(choice?.then_some(password))
+    }
+
     /// Ask for the password. True when the right one was given. `public` is the
     /// shell's own frame: drawn again after, and put on the panel unless the lock
     /// stays sealed.
@@ -412,6 +505,52 @@ fn stage_kind(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn generated_login_password_fits_the_panel_and_qr() {
+        let password = security::random_password().unwrap();
+        assert_eq!(password.len(), 12);
+        assert!(password.bytes().all(|b| b.is_ascii_alphanumeric()));
+        assert!(super::super::qr_scanner::encode_qr_image(&password).is_some());
+    }
+
+    #[test]
+    fn password_toggle_only_changes_the_middle_softkey() {
+        use flipper_ui::slint_render::{render_frame, FlipperSlintPlatform};
+        use flipper_ui::theme::metric as m;
+        use slint::{ComponentHandle, Model};
+
+        let window = FlipperSlintPlatform::install();
+        let screen = crate::demo::build();
+        screen.show().unwrap();
+        screen.set_screen(Screen::Menu);
+        let preview = |qr| {
+            password_preview(&screen, "demo38sample", qr);
+            slint::platform::update_timers_and_animations();
+            let pixels = render_frame(&window).unwrap();
+            let bar = usize::from(PANEL_W) * m::BUTTON_H as usize;
+            // Compare inside the three tabs, excluding their transparent corners.
+            [0, 2, 4].map(|slot| {
+                let x = flipper_ui::layout::soft_slot_x(slot) as usize;
+                pixels[pixels.len() - bar..]
+                    .chunks(usize::from(PANEL_W))
+                    .skip(m::BUTTON_CORNER as usize)
+                    .flat_map(|row| &row[x..x + m::BUTTON_W as usize])
+                    .copied()
+                    .collect::<Vec<_>>()
+            })
+        };
+        let plain = preview(false);
+        assert_eq!(screen.get_modal_center(), "Show QR");
+        let qr = preview(true);
+        assert_eq!(screen.get_qr_modal_buttons().row_data(2).unwrap(), "Hide QR");
+        assert_eq!(plain[0], qr[0]);
+        assert_ne!(plain[1], qr[1]);
+        assert_eq!(plain[2], qr[2]);
+        assert_eq!(plain, preview(false));
+        assert_eq!(screen.get_qr_modal_image().size().width, 0);
+        assert_eq!(screen.get_qr_modal_lines().row_count(), 0);
+    }
 
     fn kind(wait: u64) -> Kind {
         Kind::Unlock { purpose: Purpose::Unlock, retry: false, wait, checking: false }

@@ -515,6 +515,20 @@ pub fn change_password(
     )
 }
 
+/// The 32 symbols are unambiguous on the small panel.
+pub fn random_password() -> std::io::Result<flipper_ui::admin::Zeroizing<String>> {
+    use flipper_ui::admin::Zeroizing;
+    use std::io::Read;
+    const ALPHABET: &[u8; 32] = b"abcdefghijkmnpqrstuvwxyz23456789";
+    let mut bytes = Zeroizing::new([0u8; 12]);
+    std::fs::File::open("/dev/urandom")?.read_exact(&mut *bytes)?;
+    let mut password = Zeroizing::new(String::with_capacity(bytes.len()));
+    for byte in bytes.iter() {
+        password.push(ALPHABET[usize::from(byte & 31)] as char);
+    }
+    Ok(password)
+}
+
 /// The new key as an SSH client shows it, to compare on the next connection.
 /// Nothing when it cannot be read: the keys were still replaced.
 fn new_key_lines(public: &Path) -> Vec<String> {

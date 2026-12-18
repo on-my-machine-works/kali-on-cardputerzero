@@ -1,13 +1,12 @@
 // A blocking dialog: 75% white over the screen, a chamfered frame, centred text
-// and two soft buttons.
+// and a softkey bar.
 //
 // Transcribed from menu.js makeAirplaneBlockModal. The overlay is drawn over the
 // scene rather than replacing it, so the list stays faintly visible underneath,
 // which is what tells the user the dialog sits on top of something.
 //
-// The two buttons are the ordinary bottom-bar soft buttons in the outer slots, so
-// esc and run keep the meaning they have everywhere else. Only those two slots are
-// drawn; the middle three stay empty.
+// Back and confirm stay in the outer slots. An optional secondary action sits
+// over key 6 in the centre.
 import { FlipperTheme } from "@theme";
 import { SelectorFrame, SoftBar, TabHeader } from "frame.slint";
 import { MenuIcons } from "list.slint";
@@ -15,8 +14,9 @@ import { MenuIcons } from "list.slint";
 export component Modal inherits Rectangle {
     in property <[string]> lines;
     in property <string> left_label;
+    in property <string> center_label;
     in property <string> right_label;
-    // 0 none, 1 left, 4 right: the soft slot flashing after a key press.
+    // -1 none, 0 left, 2 centre, 4 right.
     in property <int> pressed_slot: -1;
 
     // The frame's box, from `theme::metric` by default. A window narrower than the
@@ -64,9 +64,8 @@ export component Modal inherits Rectangle {
         color: FlipperTheme.black;
     }
 
-    // Only the outer slots carry a label, so the middle three draw nothing.
     SoftBar {
-        buttons: [root.left_label, "", "", "", root.right_label];
+        buttons: [root.left_label, "", root.center_label, "", root.right_label];
         pressed_slot: root.pressed_slot;
     }
 }
