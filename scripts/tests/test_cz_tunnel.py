@@ -36,6 +36,7 @@ import threading
 import time
 from typing import Any
 import unittest
+from unittest.mock import patch
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 CZ_TUNNEL_BIN = REPO_ROOT / "scripts" / "cz-tunnel"
@@ -55,6 +56,16 @@ def load_cz_tunnel_module():
 
 
 CZ_MOD = load_cz_tunnel_module()
+
+
+class ScannerFramingTests(unittest.TestCase):
+    def test_only_the_protocol_newline_is_removed(self):
+        payload = "  [Interface]\r\n\t# café  \n\n[Peer]\n"
+        result = subprocess.CompletedProcess([], 0, ("QR-Code\t" + payload + "\n").encode(), b"")
+        with patch.dict(os.environ, CZ_TUNNEL_QR_BIN="/bin/true"), patch.object(
+            subprocess, "run", return_value=result
+        ):
+            self.assertEqual(CZ_MOD.scan_camera_qr(), payload)
 
 
 class _ThreadedTCPServer(socketserver.ThreadingMixIn, socketserver.TCPServer):

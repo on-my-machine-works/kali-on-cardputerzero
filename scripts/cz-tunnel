@@ -7228,11 +7228,11 @@ def scan_camera_qr(timeout_sec: float = 14.0) -> str:
         [scanner, "--scan", f"{timeout_sec:.1f}", "--tunnel-only"],
         stdin=subprocess.DEVNULL,
         capture_output=True,
-        text=True,
         check=False,
     )
     if res.returncode == 0:
-        raw_out = res.stdout.strip()
+        # Read through EOF in binary mode so CRLF and payload whitespace survive.
+        raw_out = res.stdout.removesuffix(b"\n").decode("utf-8", errors="replace")
         if not raw_out:
             raise TunnelError("QR scan returned empty payload", exit_code=2)
         first_nl = raw_out.find("\n")
@@ -7242,11 +7242,11 @@ def scan_camera_qr(timeout_sec: float = 14.0) -> str:
         else:
             payload = raw_out
         if payload.strip():
-            return payload.strip()
+            return payload
         raise TunnelError("QR scan returned empty payload", exit_code=2)
     if res.returncode in (4, 130):
         raise TunnelError("QR scan timed out or was cancelled", exit_code=4)
-    err_msg = res.stderr.strip() or f"cz-qr-scan exited with code {res.returncode}"
+    err_msg = res.stderr.decode("utf-8", errors="replace").strip() or f"cz-qr-scan exited with code {res.returncode}"
     raise TunnelError(f"Camera QR scan failed: {err_msg}", exit_code=2)
 
 

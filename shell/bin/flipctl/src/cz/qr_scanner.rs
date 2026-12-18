@@ -53,16 +53,13 @@ pub enum ScanOutcome<T = String> {
 /// Strip `cz-qr-scan`'s leading `<symbology>\t` tag from line 1 while preserving
 /// multi-line QR payloads (such as WireGuard `[Interface]` / `[Peer]` configs).
 pub fn extract_qr_payload(stdout: &str) -> Option<String> {
-    let raw = stdout.trim();
-    if raw.is_empty() {
-        return None;
-    }
+    let raw = stdout.strip_suffix('\n').unwrap_or(stdout);
     let first_line = raw.find('\n').map(|idx| &raw[..idx]).unwrap_or(raw);
     let payload = match first_line.find('\t') {
-        Some(tab) => raw[tab + 1..].trim(),
+        Some(tab) => &raw[tab + 1..],
         None => raw,
     };
-    (!payload.is_empty()).then(|| payload.to_string())
+    (!payload.trim().is_empty()).then(|| payload.to_string())
 }
 
 // Only bytes 13 and 15 belong to the UI after the helper publishes the header.
@@ -715,6 +712,10 @@ mod tests {
             Some("vless://uuid@example.com:443?security=tls#hk")
         );
         assert_eq!(extract_qr_payload("   \n\t  "), None);
+        assert_eq!(
+            extract_qr_payload("QR-Code\t  one\r\n\ttwo  \n\n").as_deref(),
+            Some("  one\r\n\ttwo  \n")
+        );
     }
 
     #[test]
