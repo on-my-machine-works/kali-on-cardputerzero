@@ -77,7 +77,8 @@ jobs:
           save-if: ${{ github.ref == 'refs/heads/main' }}
 
       - name: rustfmt
-        run: cargo fmt --manifest-path shell/Cargo.toml --all --check
+        working-directory: shell
+        run: cargo fmt --check
 
       - name: Tests (device features)
         run: cargo test --manifest-path shell/Cargo.toml --locked --workspace --features "$SHELL_FEATURES"

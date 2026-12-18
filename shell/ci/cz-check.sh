@@ -16,7 +16,8 @@ features="flipctl/device,flipctl/slint,flipctl/remote,flipctl/wayland"
 export CARGO_INCREMENTAL=0 CARGO_PROFILE_DEV_DEBUG=0 CARGO_PROFILE_TEST_DEBUG=0
 
 echo "== rustfmt"
-cargo fmt --all --check
+# The virtual workspace checks all shell members. --all follows cz-hub into Deck.
+cargo fmt --check
 
 echo "== clippy"
 cargo clippy --workspace --all-targets --features "$features" -- -D warnings
