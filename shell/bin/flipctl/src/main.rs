@@ -4248,9 +4248,23 @@ fn png(
                 screen.set_screen(Screen::Idle);
                 &demo::MAIN
             }
+            "idle-hdmi" => {
+                if made_up {
+                    screen.set_hdmi(cz::render_demo::hdmi());
+                    apply_idle(&screen, &cz::render_demo::idle(), 0);
+                } else {
+                    screen.set_hdmi(cz::desktop_hud::hdmi_info(
+                        &flipper_ui::desktop::probe_live(),
+                        flipper_ui::leds::cz::stealth_enabled(),
+                    ));
+                    apply_idle(&screen, &flipper_ui::status::Idle::read_all(), 0);
+                }
+                screen.set_screen(Screen::Idle);
+                &demo::MAIN
+            }
             _ => &demo::MAIN,
         };
-        if name != "idle" {
+        if !matches!(name, "idle" | "idle-hdmi") {
             demo::apply_menu(&screen, menu, &net);
             let at = select.unwrap_or(0);
             // Scrolled as the run loop scrolls, so a row below the fold is in view, with

@@ -49,6 +49,20 @@ pub fn idle() -> Idle {
     }
 }
 
+pub fn hdmi() -> flipper_ui::ui::HdmiInfo {
+    let snap = flipper_ui::desktop::DesktopSnap {
+        workspace: 2,
+        output_label: "HDMI".into(),
+        vnc: "off",
+        cpu_pct: 12,
+        ram_pct: 61,
+        zram_used_mb: 52,
+        zram_total_mb: 208,
+        ..Default::default()
+    };
+    super::desktop_hud::hdmi_info(&snap, false)
+}
+
 /// Wi-Fi on and connected to a made-up network.
 pub fn net() -> Net {
     Net {
