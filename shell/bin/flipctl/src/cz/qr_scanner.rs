@@ -91,9 +91,13 @@ pub fn scan_buttons(
 fn poll_shm_frame(preview_path: &Path, last_seq: &mut u32) -> Option<(slint::Image, bool, u8)> {
     let mut file = std::fs::File::open(preview_path).ok()?;
     let mut hdr1 = [0u8; PREVIEW_HDR_LEN];
-    file.read_exact(&mut hdr1).ok()?;
+    // Read the sequence before any mutable payload fields (including RGB).
+    // This reader uses separate file reads, not a shared mmap reference.
+    file.read_exact(&mut hdr1[..8]).ok()?;
     let magic = u32::from_le_bytes([hdr1[0], hdr1[1], hdr1[2], hdr1[3]]);
     let seq1 = u32::from_le_bytes([hdr1[4], hdr1[5], hdr1[6], hdr1[7]]);
+    std::sync::atomic::fence(std::sync::atomic::Ordering::Acquire);
+    file.read_exact(&mut hdr1[8..]).ok()?;
     let w = u16::from_le_bytes([hdr1[8], hdr1[9]]);
     let h = u16::from_le_bytes([hdr1[10], hdr1[11]]);
     if magic != PREVIEW_MAGIC
@@ -128,6 +132,7 @@ fn poll_shm_frame(preview_path: &Path, last_seq: &mut u32) -> Option<(slint::Ima
             }
         }
     }
+    std::sync::atomic::fence(std::sync::atomic::Ordering::Acquire);
     file.seek(SeekFrom::Start(0)).ok()?;
     let mut hdr2 = [0u8; PREVIEW_HDR_LEN];
     file.read_exact(&mut hdr2).ok()?;

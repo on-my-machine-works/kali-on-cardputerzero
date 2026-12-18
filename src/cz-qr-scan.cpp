@@ -416,7 +416,8 @@ public:
 private:
     void publish(const uint8_t *pixels, size_t len, bool rgb)
     {
-        __atomic_store_n(&shm_->seq, seq_ + 1U, __ATOMIC_SEQ_CST);
+        __atomic_store_n(&shm_->seq, seq_ + 1U, __ATOMIC_RELAXED);
+        __atomic_thread_fence(__ATOMIC_ACQ_REL);
         shm_->rgb = rgb;
         std::memcpy(reinterpret_cast<uint8_t *>(shm_) + sizeof(PreviewShmLayout), pixels, len);
         seq_ += 2U;
