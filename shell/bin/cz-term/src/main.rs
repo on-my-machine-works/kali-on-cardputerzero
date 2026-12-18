@@ -175,6 +175,7 @@ struct Overlay {
 }
 
 struct App {
+    recent: Option<cz_hub::recent::Recent>,
     term: Term,
     prefs: Prefs,
     deck: Deck,
@@ -192,7 +193,7 @@ struct App {
     xkb: Option<Xkb>,
     mods: Mods,
     esc_down_at: Option<f64>,
-    /// A key that woke the backlight is not typed until it is released.
+    /// Swallow repeats after waking the display or accepting a paste.
     wake_swallow: Option<u16>,
     /// Behind czctl's switcher (`SIGUSR1`): nothing is drawn and keys are dropped.
     hidden: bool,
@@ -408,6 +409,9 @@ impl App {
     fn handle_key(&mut self, di: usize, ev: KeyEvent, ext_on_desktop: &mut Option<bool>) -> bool {
         let is_keypad = self.inputs[di].is_keypad;
         let code = ev.code;
+        if is_keypad && code == key::CZ_FN {
+            self.mods.fn_layer = ev.value != 0;
+        }
         if !is_keypad {
             if ev.value != 2 {
                 if let Some(x) = &self.xkb {
@@ -471,6 +475,36 @@ impl App {
         }
         let press = ev.value == 1;
         let mod_fn = self.mods.ctrl || self.mods.alt;
+
+        if let Some(recent) = &mut self.recent {
+            self.esc_down_at = None;
+            match code {
+                key::ESC => self.recent = None,
+                key::UP => recent.move_by(-1),
+                key::DOWN => recent.move_by(1),
+                key::LEFT if press => recent.cycle(-1),
+                key::RIGHT if press => recent.cycle(1),
+                key::ENTER | key::KPENTER if press => {
+                    self.wake_swallow = Some(code);
+                    if let Some(value) = recent.value() {
+                        self.pty.write(value.as_bytes());
+                    }
+                    self.recent = None;
+                }
+                _ => {}
+            }
+            self.dirty = true;
+            return true;
+        }
+        if code == key::V
+            && ((is_keypad && self.mods.fn_layer) || (self.mods.ctrl && self.mods.shift))
+            && self.deck.mode == Mode::Live
+            && self.ov.is_none()
+        {
+            self.recent = Some(cz_hub::recent::Recent::open());
+            self.dirty = true;
+            return true;
+        }
 
         // Opt+Tab is czctl's: it opens the app switcher, which hides this terminal.
         // Programs do not get it, so `Tab` alone stays theirs.
@@ -844,10 +878,11 @@ fn run(args: Args, prefs: Prefs, sys_theme: Theme) -> i32 {
         sys_theme,
         pty,
         ov: None,
+        recent: None,
         inputs,
         sym: input::keypad_sym_map(),
         xkb: Xkb::load(),
-        mods: Mods { shift, ctrl, alt },
+        mods: Mods { shift, ctrl, alt, fn_layer: false },
         esc_down_at: None,
         wake_swallow: None,
         hidden: false,
@@ -911,6 +946,7 @@ fn run(args: Args, prefs: Prefs, sys_theme: Theme) -> i32 {
         }
         if HIDE.swap(false, Ordering::SeqCst) {
             app.hidden = true;
+            app.recent = None;
             app.esc_down_at = None;
         }
         if SHOW.swap(false, Ordering::SeqCst) {
@@ -939,7 +975,9 @@ fn run(args: Args, prefs: Prefs, sys_theme: Theme) -> i32 {
 
         if app.dirty && !app.hidden {
             let th = app.theme();
-            if app.deck.mode == Mode::Help {
+            if let Some(recent) = &app.recent {
+                canvas.recent_modal(recent, th);
+            } else if app.deck.mode == Mode::Help {
                 canvas.help_modal(&app.prefs, &app.deck, th);
             } else if let Some(ov) = &app.ov {
                 canvas.render_overlay(&ov.term, &app.prefs, th);

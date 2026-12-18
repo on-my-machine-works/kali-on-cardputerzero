@@ -11,6 +11,7 @@ name = "cz-term"
 path = "src/main.rs"
 
 [dependencies]
+cz-hub = { path = "../../../deck/crates/cz-hub" }
 ab_glyph = { version = "0.2.32", default-features = false, features = ["std"] }
 libc = "0.2.189"
 miniz_oxide = "0.8.9"

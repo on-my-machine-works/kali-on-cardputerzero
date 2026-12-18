@@ -90,6 +90,8 @@ pub mod key {
     pub const INSERT: u16 = 110;
     pub const DELETE: u16 = 111;
     pub const HELP: u16 = 138;
+    /// The keypad's `Fn`: `KEY_DVD` in its device tree.
+    pub const CZ_FN: u16 = 389;
     pub const NEXTSONG: u16 = 163;
     pub const PLAYPAUSE: u16 = 164;
     pub const PREVIOUSSONG: u16 = 165;
@@ -563,6 +565,7 @@ pub fn ascii_of(code: u16, shift: bool, is_keypad: bool, sym: &[u8; SYM_MAX]) ->
 }
 
 pub struct Mods {
+    pub fn_layer: bool,
     pub shift: bool,
     pub ctrl: bool,
     pub alt: bool,
@@ -693,7 +696,7 @@ mod tests {
     use super::*;
 
     fn mods(shift: bool, ctrl: bool, alt: bool) -> Mods {
-        Mods { shift, ctrl, alt }
+        Mods { shift, ctrl, alt, fn_layer: false }
     }
 
     #[test]

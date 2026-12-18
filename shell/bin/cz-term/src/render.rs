@@ -514,6 +514,25 @@ impl Canvas {
         }
     }
 
+    pub fn recent_modal(&mut self, recent: &cz_hub::recent::Recent, th: Theme) {
+        let cp = th.chrome();
+        self.fill_rect(0, 0, LCD_W as i32, LCD_H as i32, th.bg());
+        self.ui_str(6, 5, &format!("Recent values   < {} >", recent.filter()), cp.accent);
+        if recent.value().is_none() {
+            self.ui_str(6, 32, "No recent values", cp.text);
+        }
+        for (i, item) in recent.rows().enumerate() {
+            let y = 19 + i as i32 * 22;
+            let selected = i == recent.index();
+            let bg = if selected { cp.pill_act } else { cp.panel };
+            let fg = if selected { th.on_active() } else { cp.text };
+            self.fill_rect(4, y, LCD_W as i32 - 8, 20, bg);
+            self.ui_str(8, y + 6, item.kind.wire_name(), fg);
+            self.ui_str_clip(52, y + 6, &item.value, 43, fg);
+        }
+        self.ui_str(6, 157, "Left/Right: type     Enter: paste     Esc: back", cp.text);
+    }
+
     pub fn help_modal(&mut self, prefs: &Prefs, d: &Deck, th: Theme) {
         let cp = th.chrome();
         self.fill_rect(0, 0, LCD_W as i32, LCD_H as i32, th.bg());
@@ -583,7 +602,7 @@ impl Canvas {
                 "LIVE MODE (tap sticky Fn, then Ctrl or Opt):",
                 " Fn+H / ^F1 / ^F8  Open/Close Help & Toggles",
                 soft_keys,
-                " ^F2 / ^F3         Cycle Bars / Cycle Theme",
+                " ^F2/F3 Bars/Theme    Fn+V Recent values",
                 " ^F9 / ^F11 / ^F12 80x24 / Std PF12 / Lrg PF15",
                 " Fn+Q / W / E      1-tap DECK / <CMD / ->OV",
                 " ^F10 / Hold ESC   Close ov overlay, or exit term",
