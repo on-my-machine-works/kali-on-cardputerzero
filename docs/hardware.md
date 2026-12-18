@@ -35,9 +35,35 @@ The camera scanner (`cz-qr-scan`) has these modes and limits:
 ## Notes on Ports
 
 - **Built-in Ethernet is `lan0`**: the LAN chip resets once during boot to change drivers. A USB network adapter plugged in at boot can take `eth0` during that reset. The `10-cz-lan0.link` rule names the built-in port `lan0` every time. USB adapters keep the kernel names `eth0`, `eth1`, and so on. Stealth Mode, the deck apps, and the shell all know the `lan0` name.
-- **Grove and the 14-pin Cap share one UART**: in UART mode, the Grove port uses `GPIO14`/`GPIO15`, the same pins as the Cap UART (`/dev/ttyS0`). You cannot use a Grove UART device and a serial Cap at the same time.
+- **Grove and the 14-pin Cap share one UART**: in UART mode, the Grove port uses `GPIO14`/`GPIO15`, the same pins as the Cap UART (`/dev/ttyS0`). You cannot use a Grove UART device and a serial Cap at the same time. For Caps, see [14-Pin Header and Caps](#14-pin-header-and-caps).
 - **To use a Grove UART device**: run `sudo cz-cap-uart on` and reboot. Then set `Grove Pin Mode` to `UART` and `Grove 5V Out` to `ON` in `Menu -> Cardputer HW`. The UART locks the VideoCore clock at 250 MHz, so turn it off again (`sudo cz-cap-uart off`) when you are done to save battery.
 - **Cellular modules on Grove**: Linux can use a serial modem as a network link only if the modem supports PPP dial-up. The M5Stack Cat-1 unit (China Mobile `ML307R`) does not: its dial-up modes (RNDIS and ECM) need the module's USB lines, and the Grove cable carries only the UART. You can still drive its internal TCP/IP stack with AT commands.
+
+## 14-Pin Header and Caps
+
+Turn off the device before you install or remove a Cap. Then set these items in `Menu -> Cardputer HW`:
+
+| Setting | Value for a Cap | Function |
+| :--- | :--- | :--- |
+| `EXT 5V Rail` | `ON` | Supplies the Cap. It also connects the UART, I2C, and SPI pins to the header. The rail is off after a restart |
+| `14P Cap UART` | `ON` for a serial Cap (GPS), then reboot | Enables `/dev/ttyS0` on `GPIO14`/`GPIO15`. Set it to `OFF` when you do not use it, to save battery |
+| `USB-C OTG Mux` | `Host` | Keeps `GPIO23` and `GPIO26` on the header. `OTG` connects these two pins to the internal USB hub. This setting does not change the USB-C port, which has a [physical switch](usb-and-wireless.md#usb-c-otg-gadget--badusb-cz-usb-gadget--cz-badusb) |
+
+- **M5Stack `LoRa` and `GPS` apps** turn on the 5V rail when they start, and restore it when they close. The GPS app also needs `14P Cap UART`.
+- **LoRa Caps**: the M5Stack `LoRa` app supports the [Cap LoRa-1262](https://docs.m5stack.com/en/cap/Cap_LoRa-1262). It does not support the older [Cap LoRa868](https://docs.m5stack.com/en/cap/Cap_LoRa868), which has GPS but no Grove port. With that Cap, the app shows `0x43 not found`.
+- **CC1101 + NFC Cap**: see [Flipper Zero Unleashed](flipper-zero-unleashed.md#cc1101--nfc-cap-partial).
+
+To use the header pins as GPIO, remove the Cap. For `GPIO14` or `GPIO15`, also set `14P Cap UART` to `OFF` and reboot, because the UART uses these pins. Then turn on the 5V rail:
+
+```bash
+echo 1 > /sys/class/leds/ext_5v_out/brightness   # Connect the header pins
+pinctrl set 15 op dh                             # GPIO15 high
+pinctrl set 15 ip                                # Set it back to an input
+```
+
+- If the rail is off, `pinctrl get 15` still shows `hi`, but the level does not reach the header. `GPIO22`, `GPIO23`, and `GPIO26` do not go through the level shifters, so they do not need the rail.
+- Do not drive `GPIO2`/`GPIO3` (I2C) or `GPIO7`, `GPIO9`, `GPIO10`, and `GPIO11` (SPI). The keyboard and the LCD use the same buses.
+- For the pin positions, see the [M5Stack CardputerZero page](https://docs.m5stack.com/en/CardputerZero).
 
 ## Battery Life
 

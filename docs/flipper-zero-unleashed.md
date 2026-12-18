@@ -103,9 +103,9 @@ The side rails of the app show two status pills. Press key `8` (`Info`) to read 
 - `SUB`: gray when no Cap answers, lit when the `CC1101` is ready, green while it receives, yellow while it transmits, and red on an error.
 - `NFC`: gray when no Cap answers, lit when the `ST25R3916` is ready, yellow while the field is on, and green while it reads a card or talks to a reader.
 
-The Cap shares pins with two other functions. Do not use them at the same time as the Cap:
+The Cap shares its power and pins with other functions. Do not use them at the same time as the Cap (see [14-Pin Header and Caps](hardware.md#14-pin-header-and-caps)):
 
-1. If USB-C is in device mode (BadUSB, `USB OTG Gadget`), the Cap has no power. `Info` shows `No power: USB-C is in device mode`.
+1. If `USB-C OTG Mux` is set to `OTG`, the Cap has no power. `Info` shows `No power: USB-C is in device mode`. Set it to `Host`. Apps that borrow the USB-C port also turn off the 5V rail until they close.
 2. If the header UART (`cz-cap-uart`) is on, it uses `GPIO14` and `GPIO15`. `Info` shows `GDO0 (GPIO15) busy: Cap UART on?`.
 
 ## Command-Line Usage

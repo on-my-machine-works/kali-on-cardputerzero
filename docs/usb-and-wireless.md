@@ -18,7 +18,7 @@ sudo cz-usb-gadget loot ~/isos/kali-loot-64m.img    # usb0 + read-write USB flas
 sudo cz-usb-gadget iso ~/isos/netboot.iso           # usb0 + read-only bootable USB CD-ROM/drive
 sudo cz-usb-gadget net                              # usb0 Ethernet only (ssh kali@10.55.0.1 | :8899)
 sudo cz-usb-gadget hid                              # /dev/hidg0 USB HID keyboard only
-sudo cz-usb-gadget off                              # Tear down gadget & return mux to USB Host mode
+sudo cz-usb-gadget off                              # Tear down gadget
 
 # Fire DuckyScript 1.0 payloads (auto-enables combo mode so SSH/:8899 stay reachable):
 cz-badusb ~/payloads/01-linux-recon-terminal.duck
