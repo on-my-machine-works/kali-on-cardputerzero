@@ -12386,7 +12386,8 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
                 cz.was_desktop_live = now_live;
                 cz.last_vnc_shown = now_vnc;
                 link_scroll = apply_idle(&screen, &idle, link_scroll);
-                if screen.get_screen() == Screen::Menu {
+                // From idle too: the menu opens with the rows it already has.
+                if matches!(screen.get_screen(), Screen::Menu | Screen::Idle) {
                     demo::apply_stack(&screen, &stack, &net_now);
                 }
                 #[cfg(feature = "remote")]
