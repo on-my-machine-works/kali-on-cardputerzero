@@ -190,13 +190,13 @@ pub fn desktop_input_hud_rows(
         rows.push(mk_row("Enter / Bksp", "Left / Right Click", false));
         rows.push(mk_row("Tab", "Drag Lock", false));
         rows.push(mk_row("W / S", "Scroll Up / Down", false));
-        rows.push(mk_row("Opt + 1..5", "Switch Workspace", false));
+        rows.push(mk_row("Opt + 1-5", "Switch Workspace", false));
         rows.push(mk_text("Ctrl+Opt: Kbd | Fn+H: Help | Hold ESC", true));
     } else if snap.window_count == 0 {
         rows.push(mk_row("Opt + Enter", "Open Terminal", false));
         rows.push(mk_row("Opt + Space", "App Launcher", false));
         rows.push(mk_row("Opt + W", "Web Browser", false));
-        rows.push(mk_row("Opt + 1..5", "Switch Workspace", false));
+        rows.push(mk_row("Opt + 1-5", "Switch Workspace", false));
         rows.push(mk_row("Fn + H", "Tiling Guide", false));
         rows.push(mk_text("Ctrl+Opt: Mouse | Hold ESC: Exit", true));
     } else {
