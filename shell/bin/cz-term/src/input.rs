@@ -573,17 +573,20 @@ const ESC_HOLD: f64 = 2.8;
 
 const REPEAT_DELAY: f64 = 0.5;
 const REPEAT_PERIOD: f64 = 1.0 / 30.0;
+/// A release can get lost, as when a Web KVM viewer drops off the network.
+const REPEAT_LONGEST: f64 = 10.0;
 
 /// The last key pressed, while it is held. `F` is where its presses go: when that
 /// changes, the key stops, so a held Ctrl+D ends one session and not the next one too.
 pub struct KeyRepeat<F> {
     held: Option<(usize, u16, F)>,
     next: f64,
+    until: f64,
 }
 
 impl<F> Default for KeyRepeat<F> {
     fn default() -> Self {
-        KeyRepeat { held: None, next: f64::INFINITY }
+        KeyRepeat { held: None, next: f64::INFINITY, until: f64::INFINITY }
     }
 }
 
@@ -596,6 +599,7 @@ impl<F: PartialEq> KeyRepeat<F> {
         );
         self.held = Some((dev, code, focus));
         self.next = if by_kernel || once { f64::INFINITY } else { now + REPEAT_DELAY };
+        self.until = now + REPEAT_LONGEST;
     }
 
     pub fn release(&mut self, dev: usize, code: u16) {
@@ -624,7 +628,8 @@ impl<F: PartialEq> KeyRepeat<F> {
             return None;
         }
         self.next = now + REPEAT_PERIOD;
-        let at = self.held.as_ref().filter(|h| h.2 == focus).map(|h| (h.0, h.1));
+        let at =
+            self.held.as_ref().filter(|h| h.2 == focus && now < self.until).map(|h| (h.0, h.1));
         if at.is_none() {
             self.stop();
         }
@@ -822,6 +827,9 @@ mod tests {
         assert!(r.due(4.0, 'a').is_some());
         r.release(0, key::X);
         assert_eq!(r.due(5.0, 'a'), None);
+        r.press(0, key::X, 'a', false, 10.0);
+        assert!(r.due(19.9, 'a').is_some());
+        assert_eq!((r.due(20.0, 'a'), r.due(21.0, 'a')), (None, None));
     }
 
     #[test]
