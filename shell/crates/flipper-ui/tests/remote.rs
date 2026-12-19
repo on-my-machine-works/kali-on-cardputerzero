@@ -194,11 +194,13 @@ fn each_viewer_lets_go_of_its_own_keys_only() {
     let mut view = view();
     let addr = view.addr();
     let wait_for = |view: &mut RemoteView, viewers: usize| {
-        let pixels = vec![Gray8::WHITE; usize::from(PANEL_W) * usize::from(PANEL_H)];
+        let mut pixels = vec![Gray8::WHITE; usize::from(PANEL_W) * usize::from(PANEL_H)];
         for _ in 0..200 {
             if view.viewers() == viewers {
                 return;
             }
+            // A changed screen is sent, which is how a viewer that left is noticed.
+            pixels[0].0 ^= 1;
             let all = Rect::new(0, 0, PANEL_W, PANEL_H);
             view.commit(Frame::new(&pixels, PANEL_W, PANEL_H), all).expect("commit");
             std::thread::sleep(Duration::from_millis(10));
@@ -247,6 +249,52 @@ fn each_viewer_lets_go_of_its_own_keys_only() {
     drop(second);
     wait_for(&mut view, 0);
     assert_eq!((edge(&mut view), edge(&mut view)), (Some((X, false)), None));
+}
+
+/// The shell commits the same screen over and over while an app is in front.
+#[test]
+fn an_unchanged_screen_is_sent_once() {
+    let mut view = view();
+    let mut stream = TcpStream::connect(view.addr()).expect("connect");
+    stream.write_all(b"GET /stream HTTP/1.1\r\nHost: x\r\n\r\n").expect("write");
+    stream.set_read_timeout(Some(Duration::from_secs(10))).expect("timeout");
+    for _ in 0..100 {
+        if view.viewers() > 0 {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+
+    let mut pixels = vec![Gray8::WHITE; usize::from(PANEL_W) * usize::from(PANEL_H)];
+    let all = Rect::new(0, 0, PANEL_W, PANEL_H);
+    for last in [Gray8::WHITE, Gray8::BLACK] {
+        pixels[0] = last;
+        for _ in 0..4 {
+            view.commit(Frame::new(&pixels, PANEL_W, PANEL_H), all).expect("commit");
+            std::thread::sleep(Duration::from_millis(60));
+        }
+    }
+
+    let mut reader = BufReader::new(stream);
+    let mut line = String::new();
+    while line != "\r\n" {
+        line.clear();
+        reader.read_line(&mut line).expect("header");
+    }
+    let mut first_pixels = Vec::new();
+    loop {
+        line.clear();
+        reader.read_line(&mut line).expect("chunk size");
+        let size = usize::from_str_radix(line.trim_end(), 16).expect("hex");
+        let mut chunk = vec![0; size + 2];
+        reader.read_exact(&mut chunk).expect("chunk");
+        // The heartbeat of a still screen.
+        if size == 8 {
+            break;
+        }
+        first_pixels.push(u16::from_le_bytes([chunk[8], chunk[9]]));
+    }
+    assert_eq!(first_pixels, [Gray8::WHITE.0, Gray8::BLACK.0]);
 }
 
 /// The case a shared damage accumulator got wrong: a viewer that connects after

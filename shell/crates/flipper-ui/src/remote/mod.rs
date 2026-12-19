@@ -458,7 +458,19 @@ impl FrameSink for RemoteView {
             return Ok(());
         }
 
+        let mut last = self.shared.last.lock().unwrap_or_else(|e| e.into_inner());
+        // With an app in front the shell commits the screen 40 times a second. Sent
+        // unchanged, that fills a Wi-Fi link, and the keys typed wait behind it.
+        if last
+            .as_ref()
+            .is_some_and(|l| (l.w, l.h) == (frame.w, frame.h) && l.pixels == frame.pixels)
+        {
+            return Ok(());
+        }
         let stored = StoredFrame { pixels: frame.pixels.to_vec(), w: frame.w, h: frame.h };
+        // Before the queues, so a viewer that joins now starts from this frame.
+        *last = Some(stored.clone());
+        drop(last);
         {
             let viewers = self.shared.viewer_queues.lock().unwrap_or_else(|e| e.into_inner());
             for viewer in viewers.iter() {
@@ -473,8 +485,6 @@ impl FrameSink for RemoteView {
                 viewer.ready.notify_all();
             }
         }
-
-        *self.shared.last.lock().unwrap_or_else(|e| e.into_inner()) = Some(stored);
 
         self.shared.generation.fetch_add(1, Ordering::Release);
         Ok(())
@@ -1398,7 +1408,8 @@ fn stream_frames(mut stream: Wire, shared: &Arc<Shared>, id: u32) -> std::io::Re
     // nothing to draw until something moves, which on an idle menu can be a long
     // wait, and reads as a page that never connected.
     if let Some(frame) = shared.last.lock().unwrap_or_else(|e| e.into_inner()).clone() {
-        queue.frames.lock().unwrap_or_else(|e| e.into_inner()).push_back(frame);
+        // In front: a commit since the registration is newer than this.
+        queue.frames.lock().unwrap_or_else(|e| e.into_inner()).push_front(frame);
         queue.ready.notify_all();
     }
 
