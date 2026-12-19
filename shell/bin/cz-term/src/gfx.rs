@@ -6,7 +6,7 @@ use std::collections::{HashMap, HashSet};
 use std::io::{Read, Seek, SeekFrom};
 
 /// Pixel memory for all images; past it the oldest go, unplaced ones first.
-const MAX_TOTAL_BYTES: usize = 32 << 20;
+pub const MAX_TOTAL_BYTES: usize = 32 << 20;
 /// One decoded image.
 const MAX_IMAGE_BYTES: usize = 24 << 20;
 const MAX_SIDE: u32 = 10_000;
@@ -332,7 +332,7 @@ impl Gfx {
         self.remove_image(id);
         self.seq += 1;
         self.images.insert(id, Image { w, h, rgba, number: cmd.number, seq: self.seq });
-        self.evict(id);
+        self.evict(id, MAX_TOTAL_BYTES);
         id
     }
 
@@ -446,11 +446,19 @@ impl Gfx {
         }
     }
 
-    /// Keeps the pixel memory under the cap: the oldest images go first, the ones
+    pub fn bytes(&self) -> usize {
+        self.images.values().map(|i| i.rgba.len()).sum()
+    }
+
+    pub fn shrink_to(&mut self, cap: usize) {
+        self.evict(0, cap);
+    }
+
+    /// Keeps the pixel memory under `cap`: the oldest images go first, the ones
     /// with no placement before the rest. `keep` (the new image) stays.
-    fn evict(&mut self, keep: u32) {
-        let mut total: usize = self.images.values().map(|i| i.rgba.len()).sum();
-        while total > MAX_TOTAL_BYTES {
+    fn evict(&mut self, keep: u32, cap: usize) {
+        let mut total = self.bytes();
+        while total > cap {
             let used: HashSet<u32> =
                 self.main.iter().chain(self.alt.iter()).map(|p| p.image).collect();
             let victim = self

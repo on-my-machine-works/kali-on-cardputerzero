@@ -6,6 +6,7 @@ use crate::fonts::{PROFONT_6X11, PROFONT_6X12, PROFONT_7X15};
 use crate::gfx::{Gfx, Tile};
 use crate::glyphs::{Fallback, Mask};
 use crate::prefs::{calc_geom, Font, Geom, Prefs, BOT_BAR_H, LCD_H, LCD_W, TOP_BAR_H};
+use crate::sessions::{path_tail, Picker, Row, State, PICKER_ROWS};
 use crate::term::{
     Cell, CmdState, Term, ATTR_BOLD, ATTR_DIM, ATTR_INVIS, ATTR_ITALIC, ATTR_OVERLINE, ATTR_REV,
     ATTR_SPACER, ATTR_STRIKE, ATTR_ULINE, ATTR_ULINE_CURLY, ATTR_ULINE_DOTTED, ATTR_ULINE_DOUBLE,
@@ -350,20 +351,12 @@ impl Canvas {
     }
 
     /// The five soft keys over the bezel keys 4..8.
-    pub fn softkey_bar(
-        &mut self,
-        th: Theme,
-        labels: [&str; 5],
-        active: Option<usize>,
-        live_hint: bool,
-    ) {
+    pub fn softkey_bar(&mut self, th: Theme, labels: [&str; 5], active: Option<usize>, hint: &str) {
         let cp = th.chrome();
         let y0 = (LCD_H - BOT_BAR_H) as i32;
         self.fill_rect(0, y0, LCD_W as i32, BOT_BAR_H as i32, cp.bar_bg);
         self.fill_rect(0, y0, LCD_W as i32, 1, cp.border);
-        if live_hint {
-            self.ui_str(2, y0 + 3, "^Fn", cp.accent);
-        }
+        self.ui_str_clip(2, y0 + 3, hint, 3, cp.accent);
         for (i, label) in labels.iter().enumerate() {
             if label.is_empty() {
                 continue;
@@ -533,6 +526,48 @@ impl Canvas {
         self.ui_str(6, 157, "Left/Right: type     Enter: paste     Esc: back", cp.text);
     }
 
+    /// The session picker. `name` is the selected session's, for `zmx attach` over SSH.
+    pub fn session_modal(
+        &mut self,
+        picker: &Picker,
+        rows: &[Row],
+        name: &str,
+        current: usize,
+        th: Theme,
+    ) {
+        let cp = th.chrome();
+        self.fill_rect(0, 0, LCD_W as i32, LCD_H as i32, th.bg());
+        self.ui_str(6, 5, &format!("Sessions   {} of {}", picker.sel + 1, rows.len()), cp.accent);
+        let nx = LCD_W as i32 - 6 - name.len().min(24) as i32 * 6;
+        self.ui_str_clip(nx, 5, name, 24, cp.text);
+        for (n, row) in rows.iter().enumerate().skip(picker.top()).take(PICKER_ROWS) {
+            let y = 19 + (n - picker.top()) as i32 * 22;
+            let selected = n == picker.sel;
+            let bg = if selected { cp.pill_act } else { cp.panel };
+            let fg = if selected { th.on_active() } else { cp.text };
+            self.fill_rect(4, y, LCD_W as i32 - 8, 20, bg);
+            if n == current {
+                self.fill_rect(4, y, 2, 20, cp.accent);
+            }
+            self.ui_str(9, y + 6, &(n + 1).to_string(), fg);
+            if selected && picker.confirm {
+                self.ui_str(24, y + 6, "End it? Backspace: yes   other key: no", fg);
+                continue;
+            }
+            self.ui_str(24, y + 6, &path_tail(&row.folder, 16), fg);
+            self.ui_str_clip(126, y + 6, &row.what, 23, fg);
+            let (state, col) = match row.state {
+                State::Idle => (String::new(), cp.text),
+                State::Running => ("running".to_string(), cp.accent),
+                State::Exit(0) => ("ok".to_string(), cp.ok),
+                State::Exit(code) => (format!("exit {code}"), cp.err),
+            };
+            let x = LCD_W as i32 - 8 - state.len() as i32 * 6;
+            self.ui_str(x, y + 6, &state, if selected { fg } else { col });
+        }
+        self.ui_str(6, 157, "Enter: open   T: new   Backspace: end   Esc: back", cp.text);
+    }
+
     pub fn help_modal(&mut self, prefs: &Prefs, d: &Deck, th: Theme) {
         let cp = th.chrome();
         self.fill_rect(0, 0, LCD_W as i32, LCD_H as i32, th.bg());
@@ -602,10 +637,10 @@ impl Canvas {
                 "LIVE MODE (tap sticky Fn, then Ctrl or Opt):",
                 " Fn+H / ^F1 / ^F8  Open/Close Help & Toggles",
                 soft_keys,
-                " ^F2/F3 Bars/Theme    Fn+V Recent values",
-                " ^F9 / ^F11 / ^F12 80x24 / Std PF12 / Lrg PF15",
+                " ^F2/F3 Bars/Theme  ^F9/F11/F12 80x24/PF12/PF15",
+                " Fn+T / G / V      New / Pick session / Recents",
                 " Fn+Q / W / E      1-tap DECK / <CMD / ->OV",
-                " ^F10 / Hold ESC   Close ov overlay, or exit term",
+                " Hold ESC / ^F10   Exit term (^F10: ov first)",
                 "DECK REVIEW MODE (1-tap bezel keys 4..8):",
                 " [4] / [5]         Prev / Next OSC 133 Command",
                 " [6] / Enter / o   Open Cmd in ov (Shift: All)",
@@ -637,7 +672,7 @@ impl Canvas {
             th,
             ["Toggles", "TermKey", "ov Keys", "->OV All", "Close"],
             Some(d.help_tab),
-            false,
+            "",
         );
     }
 
@@ -708,15 +743,19 @@ impl Canvas {
             self.top_statusbar(t, prefs, d, th, g.rows, clock);
         }
         if g.show_bot {
+            let hint = match d.session {
+                (n, count) if count > 1 => format!("{n}/{count}"),
+                _ => "^Fn".to_string(),
+            };
             if is_deck {
                 self.softkey_bar(
                     th,
                     ["<CMD", "CMD>", "->OV", if d.unwrap { "WRAP" } else { "2D PAN" }, "LIVE"],
                     if d.unwrap { Some(3) } else { None },
-                    false,
+                    "",
                 );
             } else if d.browser {
-                self.softkey_bar(th, ["BACK", "URL", "LINKS", "SEARCH", "?HLP"], None, true);
+                self.softkey_bar(th, ["BACK", "URL", "LINKS", "SEARCH", "?HLP"], None, &hint);
             } else {
                 let deck_lbl = match t.latest_finished() {
                     Some(l) if l.exit_code == 0 => "DECK:OK".to_string(),
@@ -727,7 +766,7 @@ impl Canvas {
                     th,
                     ["<CMD", "->OV", prefs.font.spec().short_name, &deck_lbl, "?HLP"],
                     None,
-                    true,
+                    &hint,
                 );
             }
         }

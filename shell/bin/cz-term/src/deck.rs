@@ -34,6 +34,8 @@ pub struct Deck {
     /// Chawan is the program in front: the soft keys drive it, and its screen
     /// keeps the bottom bar.
     pub browser: bool,
+    /// The session on the screen, from 1, and how many there are.
+    pub session: (usize, usize),
 }
 
 impl Default for Deck {
@@ -50,6 +52,7 @@ impl Default for Deck {
             battery: None,
             charging: false,
             browser: false,
+            session: (1, 1),
         }
     }
 }

@@ -564,6 +564,47 @@ pub fn ascii_of(code: u16, shift: bool, is_keypad: bool, sym: &[u8; SYM_MAX]) ->
     us_qwerty(code, shift)
 }
 
+/// How long a press of Esc leaves the terminal: as long as czctl takes to close the
+/// other full-screen apps (`fb_handoff.rs`).
+const ESC_HOLD: f64 = 2.8;
+
+/// A tap of Esc is the program's and a hold is the terminal's, so the program gets Esc
+/// only when the key comes up.
+#[derive(Default)]
+pub struct EscKey {
+    down_at: Option<f64>,
+    tap: Vec<u8>,
+}
+
+impl EscKey {
+    pub fn press(&mut self, now: f64) {
+        *self = EscKey { down_at: Some(now), tap: Vec::new() };
+    }
+
+    pub fn set_tap(&mut self, bytes: Vec<u8>) {
+        self.tap = bytes;
+    }
+
+    /// The key came up, or another key went down, which makes it a tap as well: the
+    /// program has to get Esc before that key. Returns what to send.
+    pub fn tapped(&mut self) -> Vec<u8> {
+        std::mem::take(self).tap
+    }
+
+    pub fn cancel(&mut self) {
+        *self = EscKey::default();
+    }
+
+    /// True once per press.
+    pub fn held(&mut self, now: f64) -> bool {
+        let held = self.down_at.is_some_and(|t| now - t >= ESC_HOLD);
+        if held {
+            self.cancel();
+        }
+        held
+    }
+}
+
 pub struct Mods {
     pub fn_layer: bool,
     pub shift: bool,
@@ -697,6 +738,21 @@ mod tests {
 
     fn mods(shift: bool, ctrl: bool, alt: bool) -> Mods {
         Mods { shift, ctrl, alt, fn_layer: false }
+    }
+
+    #[test]
+    fn esc_is_a_tap_or_a_hold() {
+        let mut e = EscKey::default();
+        e.press(10.0);
+        e.set_tap(vec![27]);
+        assert!(!e.held(12.7));
+        assert_eq!(e.tapped(), [27]);
+        assert!(!e.held(20.0) && e.tapped().is_empty());
+
+        e.press(30.0);
+        e.set_tap(vec![27]);
+        assert!(e.held(32.9) && !e.held(33.0));
+        assert!(e.tapped().is_empty());
     }
 
     #[test]

@@ -8,6 +8,7 @@ In live typing mode, keys `4` through `8` always type digits `4` through `8`. `F
 
 - Open help and configuration: Press `Fn + H` (`[HELP]`), `Ctrl + F8`, or `Opt + F8` to open `?HLP`.
 - Paste a recent value: Press `Fn + V`, or `Ctrl + Shift + V` on an external keyboard. Left and Right change the type. Up and Down select a value. `Enter` pastes the value, but does not run it. To cancel, press `Esc`. `Fn + V` also works in `Looking Glass` and `Net Map`, where it opens the input field and turns on direct keyboard input. To cancel in these apps, press `Backspace`.
+- Open or switch sessions: Press `Fn + T` for a new shell session, or `Fn + G` for the [session list](#sessions) (`Ctrl + Shift + T` and `Ctrl + Shift + G` on an external keyboard).
 - Jump to the previous command: Press `Fn + W`, `Ctrl + F4`, or `Opt + F4` (`<CMD`).
 - Open the last output in `ov`: Press `Fn + E`, `Ctrl + F5`, or `Opt + F5` (`->OV`).
 - Change the font size: Press `Ctrl + F6` or `Opt + F6` (`F9` for `80x24`, `F11` for `PF12`, `F12` for `PF15`). From a shell script, `cz-term80` also opens `cz-term --80`.
@@ -30,7 +31,7 @@ In live typing mode, keys `4` through `8` always type digits `4` through `8`. `F
 - List or fold sections: Press `S` for the section list, or press `z` to hide other sections.
 - Read wide tables: Press `w` to toggle line wrap, `H` to pin headers, or `a` to align columns.
 - Switch view modes or search: Press `p` to pick a preset (`cli`, `man`, `table`, `nmap`, `git`), or `/` to search.
-- Close `ov`: Press `q` or `Esc` to return to `cz-term` (or hold `Esc` for `1.2s`).
+- Close `ov`: Press `q` or `Esc` to return to `cz-term`.
 
 `tldr` (`tealdeer`) shows short examples of how to use a command. It uses a compact layout so examples fit on the `320x170` screen:
 
@@ -40,6 +41,24 @@ In live typing mode, keys `4` through `8` always type digits `4` through `8`. `F
 - Get new pages: If the device is online, run `tldr --update`.
 
 `man` pages are an extra package too: install `Man Pages` from the same list. When you run a command from `Extra Packages` that is not installed, such as `man`, `git`, or `rg`, the shell tells you which row installs it.
+
+## Sessions
+
+`cz-term` can keep up to six shell sessions open, one on the screen at a time. With more than one, the left end of the bottom bar shows which one you see, for example `2/3`.
+
+- Go back to the session you used before: Press `Fn + G`, then `Enter`.
+- Select a session: In the list, press its number, or use Up and Down and then `Enter`.
+- End a session and the programs in it: Type `exit`, or select it in the list and press `Backspace` two times.
+
+[`zmx`](https://github.com/neurosnap/zmx) keeps the sessions running when you close the terminal (hold `Esc` for `2.8s`, or press `Ctrl + F10`) and when `czctl` restarts. They end when the device restarts or turns off. When you open the terminal again, the text of the last session comes back, but `DECK` mode finds only new commands, and pictures are gone.
+
+To use a session from a computer, attach to it over SSH. The list shows its name in the top right corner. To leave it, press `Ctrl + \`:
+
+```bash
+ssh -t kali@10.55.0.1 zmx attach term1
+```
+
+The session takes the size of the terminal where you typed last. If lines look broken on the other one, press a key there.
 
 ## Pictures, Wide Characters, and the Web Browser
 

@@ -412,6 +412,29 @@ impl Pty {
     }
 }
 
+/// The program in front on the terminal that `pid` runs on: its pid and name. It finds
+/// a program inside `zmx` too, whose PTY is not this terminal's.
+pub fn foreground_of(pid: libc::pid_t) -> Option<(libc::pid_t, String)> {
+    let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
+    let pg = tpgid(&stat).filter(|&pg| pg > 0)?;
+    let comm = std::fs::read_to_string(format!("/proc/{pg}/comm")).ok()?;
+    Some((pg, comm.trim_end().to_string()))
+}
+
+/// The foreground process group in a `/proc/<pid>/stat` line: field 8. The name before
+/// it is in parentheses and may hold spaces.
+fn tpgid(stat: &str) -> Option<libc::pid_t> {
+    stat[stat.rfind(')')? + 1..].split_whitespace().nth(5)?.parse().ok()
+}
+
+/// Whether `pid` still runs: a zombie does not.
+pub fn alive(pid: libc::pid_t) -> bool {
+    std::fs::read_to_string(format!("/proc/{pid}/stat")).is_ok_and(|s| {
+        let state = s.rfind(')').and_then(|i| s[i + 1..].split_whitespace().next());
+        !matches!(state, None | Some("Z" | "X"))
+    })
+}
+
 pub fn set_nonblocking(fd: RawFd) {
     // SAFETY: fcntl on a descriptor this process owns.
     unsafe {
@@ -477,6 +500,14 @@ mod tests {
     use super::*;
 
     #[test]
+    fn reads_the_foreground_group_and_state() {
+        assert_eq!(tpgid("12 (a b) c) S 1 12 12 34816 77 4194560"), Some(77));
+        assert_eq!(tpgid("garbage"), None);
+        assert!(alive(std::process::id() as libc::pid_t));
+        assert!(!alive(0));
+    }
+
+    #[test]
     fn the_foreground_program_is_named() {
         let c = |s: &str| CString::new(s).unwrap();
         let spawn = Spawn {
@@ -496,6 +527,7 @@ mod tests {
             }
             std::thread::sleep(std::time::Duration::from_millis(10));
         }
+        assert_eq!(foreground_of(pty.pid), Some((pty.pid, "sleep".to_string())));
         pty.signal(libc::SIGKILL, false);
         // SAFETY: waitpid on the child this test started.
         unsafe { libc::waitpid(pty.pid, std::ptr::null_mut(), 0) };

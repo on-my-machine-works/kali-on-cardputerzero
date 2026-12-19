@@ -5,7 +5,9 @@
 //! Live shortcuts (`Fn` is sticky; pair it with Ctrl or Opt, and `1..0/O/P` are F1..F12):
 //! Fn+H help; Fn+Q/W/E DECK, previous command, ov; Ctrl/Opt+F4 DECK at the previous
 //! command, F5 ov, F6 font, F7 DECK, F1/F8 help, F2 bars, F3 theme, F9/F11/F12 fonts,
-//! F10 (or hold Esc 1.2 s) close ov or exit.
+//! F10 closes ov or exits, and holding Esc 2.8 s exits from anywhere. Fn+T opens another
+//! shell session and Fn+G picks one; with `zmx` installed they keep running after the
+//! terminal exits.
 
 mod deck;
 mod fonts;
@@ -14,6 +16,7 @@ mod glyphs;
 mod input;
 mod prefs;
 mod render;
+mod sessions;
 mod sixel;
 mod sys;
 mod term;
@@ -26,9 +29,10 @@ use std::os::unix::ffi::OsStrExt;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use deck::{export_cmd_or_all, Deck, Mode};
-use input::{key, InputDev, KeyEvent, Mods, Xkb, SYM_MAX};
+use input::{key, EscKey, InputDev, KeyEvent, Mods, Xkb, SYM_MAX};
 use prefs::{calc_geom, ChromeMode, Font, Prefs, CHROME_COUNT, OV_PRESET_COUNT};
 use render::Canvas;
+use sessions::{Live, Picker, Session, MAX_SESSIONS};
 use sys::{Framebuffer, Pty, Spawn};
 use term::{Term, MAX_ROWS, SB_CAP};
 use theme::{Theme, TPREF_COUNT};
@@ -135,7 +139,7 @@ usb0   UP  10.55.0.1/24  (OTG Net+HID)\r\n\
 \x1b]133;D;0\x07\
 \x1b]133;A\x07\x1b[1;32mkali@cz\x1b[0m:\x1b[1;34m~\x1b[0m$ \x1b]133;B\x07";
 
-/// `CZ_DUMP_PPM=path [CZ_DUMP_MODE=live|deck|help|help1|help2] [CZ_DUMP_INPUT=file]`:
+/// `CZ_DUMP_PPM=path [CZ_DUMP_MODE=live|deck|help|help1|help2|sessions] [CZ_DUMP_INPUT=file]`:
 /// render a demo frame (or the screen after `file`) to a PPM file instead of running,
 /// for tests.
 fn dump_demo(path: &str, prefs: &Prefs, th: Theme) -> i32 {
@@ -161,12 +165,29 @@ fn dump_demo(path: &str, prefs: &Prefs, th: Theme) -> i32 {
         _ => {}
     }
     let mut c = Canvas::default();
-    c.render_ui(&t, prefs, &d, th, sys::local_hm());
+    if std::env::var("CZ_DUMP_MODE").as_deref() == Ok("sessions") {
+        demo_sessions(&mut c, &t, th);
+    } else {
+        c.render_ui(&t, prefs, &d, th, sys::local_hm());
+    }
     if std::fs::write(path, c.to_ppm()).is_ok() {
         0
     } else {
         1
     }
+}
+
+fn demo_sessions(c: &mut Canvas, t: &Term, th: Theme) {
+    use sessions::{Row, State};
+    let row =
+        |folder: &str, what: &str, state| Row { folder: folder.into(), what: what.into(), state };
+    let rows = [
+        sessions::row(None, Some(t)),
+        row("~/engagements/acme/scans", "nmap -sV -p- 10.55.0.0/24", State::Running),
+        row("/etc/NetworkManager", "grep -r wpa .", State::Exit(2)),
+        row("~", "", State::Idle),
+    ];
+    c.session_modal(&Picker { sel: 1, confirm: false }, &rows, "term2", 0, th);
 }
 
 struct Overlay {
@@ -191,8 +212,17 @@ struct App {
     inputs: Vec<InputDev>,
     sym: [u8; SYM_MAX],
     xkb: Option<Xkb>,
+    /// The shell sessions, oldest first; none when the terminal runs one given command.
+    sessions: Vec<Session>,
+    /// The session whose `term` and `pty` are the ones above.
+    cur: usize,
+    /// The session before this one, which the picker opens on.
+    prev: Option<String>,
+    zmx: bool,
+    picker: Option<Picker>,
+    started: f64,
     mods: Mods,
-    esc_down_at: Option<f64>,
+    esc: EscKey,
     /// Swallow repeats after waking the display or accepting a paste.
     wake_swallow: Option<u16>,
     /// Behind czctl's switcher (`SIGUSR1`): nothing is drawn and keys are dropped.
@@ -229,6 +259,15 @@ impl App {
         self.check_browser(switch);
     }
 
+    /// The name of the program in front. Inside `zmx` the PTY here only has the `zmx`
+    /// client on it, so the session's shell is asked.
+    fn foreground(&self) -> Option<String> {
+        match self.sessions.get(self.cur).filter(|s| s.kept) {
+            Some(s) => s.shell.and_then(sys::foreground_of).map(|(_, name)| name),
+            None => self.pty.foreground(),
+        }
+    }
+
     /// Looks at the foreground program, at most every 250 ms unless `force`.
     /// Chawan leaves the alternate screen before it exits, so while the browser
     /// keys show, the main loop keeps asking until the shell is back.
@@ -238,7 +277,11 @@ impl App {
             return;
         }
         self.fg_checked = now;
-        let browser = self.pty.foreground().as_deref() == Some("cha");
+        // A session that has just started did not have its shell's pid yet.
+        if self.sessions.get(self.cur).is_some_and(|s| s.kept && s.shell.is_none()) {
+            self.refresh_sessions();
+        }
+        let browser = self.foreground().as_deref() == Some("cha");
         if browser != self.deck.browser {
             self.deck.browser = browser;
             self.sync_live_geom();
@@ -296,7 +339,7 @@ impl App {
             d.read_keys();
         }
         (self.mods.shift, self.mods.ctrl, self.mods.alt) = input::sync_modifiers(&self.inputs);
-        self.esc_down_at = None;
+        self.esc.cancel();
         self.wake_swallow = None;
         self.dirty = true;
     }
@@ -353,6 +396,290 @@ impl App {
         true
     }
 
+    fn refresh_sessions(&mut self) {
+        if self.zmx && !self.sessions.is_empty() {
+            if let Some(infos) = sessions::list() {
+                self.merge_sessions(&infos);
+            }
+        }
+        self.show_session_count();
+    }
+
+    fn merge_sessions(&mut self, infos: &[sessions::Info]) {
+        let now = sys::monotonic();
+        for i in infos {
+            let Some(at) = self.sessions.iter().position(|s| s.name == i.name) else {
+                self.sessions.push(Session::new(i.name.clone(), Some(i.shell), true));
+                continue;
+            };
+            let s = &mut self.sessions[at];
+            s.shell = Some(i.shell);
+            // `zmx attach` typed in a session moves its client to another one. Then the
+            // screen here is not this session's any more: attach again when it is picked.
+            if i.clients == 0 && s.parked.as_ref().is_some_and(|l| now - l.started > 2.0) {
+                if let Some(l) = s.parked.take() {
+                    l.pty.signal(libc::SIGHUP, false);
+                }
+            }
+        }
+        for at in (0..self.sessions.len()).rev() {
+            let s = &self.sessions[at];
+            let gone = at != self.cur && s.kept && s.parked.is_none();
+            if gone && !infos.iter().any(|i| i.name == s.name) {
+                self.remove_session(at);
+            }
+        }
+    }
+
+    fn remove_session(&mut self, at: usize) {
+        self.sessions.remove(at);
+        if at < self.cur {
+            self.cur -= 1;
+        }
+        if let Some(p) = &mut self.picker {
+            p.confirm = false;
+            if at < p.sel || p.sel >= self.sessions.len() {
+                p.sel = p.sel.saturating_sub(1);
+            }
+        }
+        self.show_session_count();
+    }
+
+    fn show_session_count(&mut self) {
+        let session = (self.cur + 1, self.sessions.len());
+        if self.deck.session != session {
+            self.deck.session = session;
+            self.dirty = true;
+        }
+    }
+
+    fn swap_live(&mut self, live: &mut Live) {
+        std::mem::swap(&mut self.term, &mut live.term);
+        std::mem::swap(&mut self.pty, &mut live.pty);
+        std::mem::swap(&mut self.pty_dims, &mut live.pty_dims);
+        std::mem::swap(&mut self.colors_of, &mut live.colors_of);
+        std::mem::swap(&mut self.started, &mut live.started);
+    }
+
+    fn session_changed(&mut self) {
+        self.leave_deck();
+        self.deck.browser = false;
+        self.fg_checked = 0.0;
+        self.term.alt_changed = false;
+        self.sync_colors();
+        self.sync_live_geom();
+        self.check_browser(true);
+        self.show_session_count();
+        self.share_image_memory();
+        if let Some(s) = self.sessions.get(self.cur).filter(|s| s.kept) {
+            sessions::save_last(&s.name);
+        }
+        self.dirty = true;
+    }
+
+    fn attach(&mut self, at: usize) -> bool {
+        if at == self.cur || self.sessions[at].parked.is_some() {
+            return true;
+        }
+        let g = self.prefs.live_geom(false);
+        let spawn = session_spawn(&self.sessions[at].name, true, false, home_dir());
+        self.sessions[at].parked = open_live(&g, &spawn).map(Box::new);
+        self.sessions[at].parked.is_some()
+    }
+
+    fn switch_to(&mut self, at: usize) {
+        if at == self.cur || at >= self.sessions.len() || !self.attach(at) {
+            return;
+        }
+        let Some(mut live) = self.sessions[at].parked.take() else { return };
+        self.swap_live(&mut live);
+        self.prev = Some(self.sessions[self.cur].name.clone());
+        self.sessions[self.cur].parked = Some(live);
+        self.cur = at;
+        self.session_changed();
+    }
+
+    fn new_session(&mut self) {
+        self.refresh_sessions();
+        if self.sessions.iter().filter(|s| !s.kept || sessions::is_ours(&s.name)).count()
+            >= MAX_SESSIONS
+        {
+            self.open_picker();
+            return;
+        }
+        let name = sessions::free_name(self.sessions.iter().map(|s| s.name.as_str()));
+        let g = self.prefs.live_geom(false);
+        let spawn = session_spawn(&name, self.zmx, true, home_dir());
+        let Some(live) = open_live(&g, &spawn) else { return };
+        let shell = (!self.zmx).then_some(live.pty.pid);
+        let mut s = Session::new(name, shell, self.zmx);
+        s.parked = Some(Box::new(live));
+        self.sessions.push(s);
+        self.switch_to(self.sessions.len() - 1);
+    }
+
+    fn open_picker(&mut self) {
+        self.refresh_sessions();
+        let prev = self.prev.as_ref();
+        let sel = self.sessions.iter().position(|s| Some(&s.name) == prev).unwrap_or(self.cur);
+        self.picker = Some(Picker { sel, confirm: false });
+        self.dirty = true;
+    }
+
+    fn picker_key(&mut self, code: u16, press: bool) {
+        use key::*;
+        let count = self.sessions.len();
+        let Some(p) = &mut self.picker else { return };
+        self.dirty = true;
+        let confirmed = std::mem::take(&mut p.confirm);
+        match code {
+            UP | K | F | W => p.move_by(-1, count),
+            DOWN | J | S | X => p.move_by(1, count),
+            G if press => p.move_by(1, count),
+            BACKSPACE | DELETE if press => {
+                if confirmed {
+                    let at = p.sel;
+                    self.end_session(at);
+                } else {
+                    p.confirm = true;
+                }
+            }
+            // While it asks, every other key only takes the question back.
+            _ if confirmed || !press => p.confirm = confirmed && !press,
+            N1..=N9 if usize::from(code - N1) < count => {
+                self.wake_swallow = Some(code);
+                self.picker = None;
+                self.switch_to(usize::from(code - N1));
+            }
+            ENTER | KPENTER => {
+                self.wake_swallow = Some(code);
+                let at = p.sel;
+                self.picker = None;
+                self.switch_to(at);
+            }
+            T | N => {
+                self.wake_swallow = Some(code);
+                self.picker = None;
+                self.new_session();
+            }
+            ESC | Q => {
+                self.wake_swallow = Some(code);
+                self.picker = None;
+            }
+            _ => {}
+        }
+    }
+
+    /// Ends a session from the picker. Its client leaves next, and `client_gone` then
+    /// takes it off the list.
+    fn end_session(&mut self, at: usize) {
+        let Some(s) = self.sessions.get_mut(at) else { return };
+        s.ending = true;
+        if s.kept {
+            sessions::kill(&s.name);
+            if at != self.cur && s.parked.is_none() {
+                self.remove_session(at);
+            }
+        } else {
+            let pty = s.parked.as_ref().map_or(&self.pty, |l| &l.pty);
+            pty.signal(libc::SIGHUP, true);
+        }
+    }
+
+    /// The session's PTY has closed. A session in `zmx` whose shell still runs was only
+    /// detached, from here or over SSH.
+    fn detached(&self, at: usize) -> bool {
+        let s = &self.sessions[at];
+        s.kept && !s.ending && s.shell.is_some_and(sys::alive)
+    }
+
+    /// The PTY child `pid` is gone. Returns false when the terminal has nothing left
+    /// to show.
+    fn client_gone(&mut self, pid: libc::pid_t) -> bool {
+        if pid != self.pty.pid {
+            let at = self
+                .sessions
+                .iter()
+                .position(|s| s.parked.as_ref().is_some_and(|l| l.pty.pid == pid));
+            if let Some(at) = at {
+                if self.detached(at) {
+                    self.sessions[at].parked = None;
+                } else {
+                    self.remove_session(at);
+                }
+                self.dirty = true;
+            }
+            return true;
+        }
+        if self.sessions.is_empty() || self.detached(self.cur) {
+            return false;
+        }
+        // `zmx` could not open it, such as one from before an update. A plain shell is
+        // better than a terminal that closes at once.
+        let s = &self.sessions[self.cur];
+        if s.kept && !s.ending && sys::monotonic() - self.started < 1.0 {
+            self.zmx = false;
+            let name = sessions::free_name(self.sessions.iter().map(|s| s.name.as_str()));
+            let g = self.prefs.live_geom(false);
+            let Some(mut live) = open_live(&g, &session_spawn(&name, false, true, home_dir()))
+            else {
+                return false;
+            };
+            self.swap_live(&mut live);
+            self.sessions[self.cur] = Session::new(name, Some(self.pty.pid), false);
+            self.session_changed();
+            return true;
+        }
+        let old = self.cur;
+        let others = || (0..self.sessions.len()).rev().filter(|&i| i != old);
+        let next = others()
+            .find(|&i| Some(&self.sessions[i].name) == self.prev.as_ref())
+            .or_else(|| others().find(|&i| self.sessions[i].parked.is_some()))
+            .or_else(|| others().find(|&i| sessions::is_ours(&self.sessions[i].name)));
+        let Some(next) = next.filter(|&i| self.attach(i)) else { return false };
+        let Some(mut live) = self.sessions[next].parked.take() else { return false };
+        self.swap_live(&mut live);
+        self.cur = next;
+        self.prev = None;
+        self.remove_session(old);
+        self.session_changed();
+        true
+    }
+
+    /// Output of a session that is not on the screen, by its PTY child. False when its
+    /// PTY is closed.
+    fn drain_parked(&mut self, pid: libc::pid_t) -> bool {
+        let mut parked = self.sessions.iter_mut().filter_map(|s| s.parked.as_mut());
+        let Some(live) = parked.find(|l| l.pty.pid == pid) else { return true };
+        let mut buf = Vec::new();
+        let open = live.pty.read_all(&mut buf).is_some();
+        if !buf.is_empty() {
+            live.term.feed(&buf);
+            live.pty.write(&live.term.replies);
+            live.term.replies.clear();
+            self.share_image_memory();
+        }
+        open
+    }
+
+    /// All sessions together keep to the pixel memory one terminal may use. The ones
+    /// that are not on the screen give up theirs first.
+    fn share_image_memory(&mut self) {
+        let mut left = gfx::MAX_TOTAL_BYTES.saturating_sub(self.term.gfx.bytes());
+        for live in self.sessions.iter_mut().filter_map(|s| s.parked.as_mut()) {
+            live.term.gfx.shrink_to(left);
+            left -= live.term.gfx.bytes().min(left);
+        }
+    }
+
+    fn session_rows(&self) -> Vec<sessions::Row> {
+        let row = |(i, s): (usize, &Session)| {
+            let parked = s.parked.as_ref().map(|l| &l.term);
+            sessions::row(s.shell, if i == self.cur { Some(&self.term) } else { parked })
+        };
+        self.sessions.iter().enumerate().map(row).collect()
+    }
+
     fn save_and_resize(&mut self) {
         self.prefs.save();
         self.sync_live_geom();
@@ -404,6 +731,11 @@ impl App {
         self.deck.jump_cmd(&self.term, &self.prefs, -1);
     }
 
+    fn send_tapped_esc(&mut self) {
+        let bytes = self.esc.tapped();
+        self.ov.as_ref().map_or(&self.pty, |ov| &ov.pty).write(&bytes);
+    }
+
     /// One key event from device `di`. Returns false to stop reading this device's
     /// events (after Ctrl/Opt+F10).
     fn handle_key(&mut self, di: usize, ev: KeyEvent, ext_on_desktop: &mut Option<bool>) -> bool {
@@ -431,7 +763,7 @@ impl App {
                 key::LEFTSHIFT | key::RIGHTSHIFT => self.mods.shift = false,
                 key::LEFTCTRL | key::RIGHTCTRL => self.mods.ctrl = false,
                 key::LEFTALT | key::RIGHTALT => self.mods.alt = false,
-                key::ESC => self.esc_down_at = None,
+                key::ESC => self.send_tapped_esc(),
                 _ => {}
             }
             if self.wake_swallow == Some(code) {
@@ -444,7 +776,7 @@ impl App {
         }
         if ev.value == 1 && sys::wake_backlight_if_off() {
             self.wake_swallow = Some(code);
-            self.esc_down_at = None;
+            self.esc.cancel();
             self.dirty = true;
             return true;
         }
@@ -461,13 +793,8 @@ impl App {
                 self.mods.alt = ev.value != 0;
                 return true;
             }
-            key::ESC => {
-                if ev.value == 1 {
-                    self.esc_down_at = Some(sys::monotonic());
-                } else if ev.value == 0 {
-                    self.esc_down_at = None;
-                }
-            }
+            key::ESC if ev.value == 1 => self.esc.press(sys::monotonic()),
+            _ if ev.value == 1 => self.send_tapped_esc(),
             _ => {}
         }
         if ev.value != 1 && ev.value != 2 {
@@ -477,7 +804,6 @@ impl App {
         let mod_fn = self.mods.ctrl || self.mods.alt;
 
         if let Some(recent) = &mut self.recent {
-            self.esc_down_at = None;
             match code {
                 key::ESC => self.recent = None,
                 key::UP => recent.move_by(-1),
@@ -496,6 +822,10 @@ impl App {
             self.dirty = true;
             return true;
         }
+        if self.picker.is_some() {
+            self.picker_key(code, press);
+            return true;
+        }
         if code == key::V
             && ((is_keypad && self.mods.fn_layer) || (self.mods.ctrl && self.mods.shift))
             && self.deck.mode == Mode::Live
@@ -503,6 +833,22 @@ impl App {
         {
             self.recent = Some(cz_hub::recent::Recent::open());
             self.dirty = true;
+            return true;
+        }
+        if matches!(code, key::T | key::G)
+            && ((is_keypad && self.mods.fn_layer) || (self.mods.ctrl && self.mods.shift))
+            && !self.sessions.is_empty()
+            && self.deck.mode != Mode::Help
+            && self.ov.is_none()
+        {
+            if press {
+                self.wake_swallow = Some(code);
+                if code == key::T {
+                    self.new_session();
+                } else {
+                    self.open_picker();
+                }
+            }
             return true;
         }
 
@@ -597,7 +943,11 @@ impl App {
                 &self.sym,
                 self.xkb.as_ref(),
             );
-            ov.pty.write(&bytes);
+            match code {
+                key::ESC if press => self.esc.set_tap(bytes),
+                key::ESC => {}
+                _ => ov.pty.write(&bytes),
+            }
             return true;
         }
 
@@ -684,7 +1034,11 @@ impl App {
             &self.sym,
             self.xkb.as_ref(),
         );
-        self.pty.write(&bytes);
+        match code {
+            key::ESC if press => self.esc.set_tap(bytes),
+            key::ESC => {}
+            _ => self.pty.write(&bytes),
+        }
         true
     }
 
@@ -839,51 +1193,113 @@ fn main() {
     std::process::exit(run(args, prefs, sys_theme));
 }
 
-fn run(args: Args, prefs: Prefs, sys_theme: Theme) -> i32 {
-    let g = prefs.live_geom(false);
+fn home_dir() -> Option<CString> {
+    Some(prefs::user_home().map_or_else(|| cstr("/"), |h| cstr(h.as_os_str().as_bytes())))
+}
+
+fn shell_path() -> String {
+    std::env::var("SHELL")
+        .ok()
+        .filter(|s| !s.is_empty() && sys::executable(s))
+        .unwrap_or_else(|| "/usr/bin/zsh".into())
+}
+
+fn session_spawn(name: &str, zmx: bool, create: bool, chdir: Option<CString>) -> Spawn {
+    let sh = shell_path();
     let mut programs = Vec::new();
-    if explicit(&args) {
-        let argv: Vec<CString> = args.cmd.iter().map(|a| cstr(a.as_bytes())).collect();
-        programs.push((argv[0].clone(), argv));
+    let mut env = child_env();
+    if zmx {
+        for argv in sessions::programs(name, create) {
+            programs.push((cstr(&argv[0]), argv.iter().map(cstr).collect()));
+        }
+        env.push((cstr("SHELL"), cstr(&sh)));
+        // Holding Esc puts the terminal away, so Ctrl+\ stays with the program.
+        env.push((cstr("ZMX_NO_DETACH_KEY"), cstr("1")));
     } else {
-        let sh = std::env::var("SHELL")
-            .ok()
-            .filter(|s| !s.is_empty())
-            .unwrap_or_else(|| "/usr/bin/zsh".into());
         if sys::executable(&sh) {
             programs.push((cstr(&sh), vec![cstr(&sh), cstr("-l")]));
         }
         programs.push((cstr("/bin/bash"), vec![cstr("bash"), cstr("-l")]));
     }
-    let chdir = if args.keep_cwd {
-        None
+    Spawn { programs, env, unset: child_unset(), chdir, stdin_fd: None }
+}
+
+fn open_live(g: &prefs::Geom, spawn: &Spawn) -> Option<Live> {
+    let cell = (g.cw, g.ch);
+    let pty = Pty::spawn(g.cols, g.rows, cell, spawn)?;
+    let mut term = Term::new(g.cols, g.rows);
+    term.cell = cell;
+    let pty_dims = (g.cols, g.rows, cell);
+    Some(Live { term, pty, pty_dims, colors_of: None, started: sys::monotonic() })
+}
+
+/// The sessions to start with, and which one to open: the one last on the screen, or a
+/// new one. `keep_cwd` asks for a shell in this folder, so it always gets a new one.
+fn first_sessions(zmx: bool, keep_cwd: bool) -> (Vec<Session>, usize, bool) {
+    let infos = if zmx { sessions::list().unwrap_or_default() } else { Vec::new() };
+    let first = sessions::pick_first(&infos, sessions::last().as_deref());
+    let mut all: Vec<Session> =
+        infos.into_iter().map(|i| Session::new(i.name, Some(i.shell), true)).collect();
+    match first.filter(|_| !keep_cwd) {
+        Some(at) => (all, at, false),
+        None => {
+            let name = sessions::free_name(all.iter().map(|s| s.name.as_str()));
+            all.push(Session::new(name, None, zmx));
+            let at = all.len() - 1;
+            (all, at, true)
+        }
+    }
+}
+
+fn run(args: Args, prefs: Prefs, sys_theme: Theme) -> i32 {
+    let g = prefs.live_geom(false);
+    let chdir = if args.keep_cwd { None } else { home_dir() };
+    let zmx = !explicit(&args) && sessions::available();
+    let (mut shells, mut cur) = (Vec::new(), 0);
+    let spawn = if explicit(&args) {
+        let argv: Vec<CString> = args.cmd.iter().map(|a| cstr(a.as_bytes())).collect();
+        let programs = vec![(argv[0].clone(), argv)];
+        Spawn { programs, env: child_env(), unset: child_unset(), chdir, stdin_fd: None }
     } else {
-        Some(prefs::user_home().map_or_else(|| cstr("/"), |h| cstr(h.as_os_str().as_bytes())))
+        let create;
+        (shells, cur, create) = first_sessions(zmx, args.keep_cwd);
+        session_spawn(&shells[cur].name, zmx, create, chdir)
     };
-    let spawn = Spawn { programs, env: child_env(), unset: child_unset(), chdir, stdin_fd: None };
-    let Some(pty) = Pty::spawn(g.cols, g.rows, (g.cw, g.ch), &spawn) else { return 1 };
+    let Some(live) = open_live(&g, &spawn) else { return 1 };
+    if let Some(s) = shells.get_mut(cur) {
+        if zmx {
+            sessions::save_last(&s.name);
+        } else {
+            s.shell = Some(live.pty.pid);
+        }
+    }
 
     let inputs = input::open_inputs();
     let (shift, ctrl, alt) = input::sync_modifiers(&inputs);
     let (battery, charging) = sys::battery();
-    let mut term = Term::new(g.cols, g.rows);
-    term.cell = (g.cw, g.ch);
+    let session = (cur + 1, shells.len());
     let mut app = App {
-        term,
-        colors_of: None,
-        pty_dims: (g.cols, g.rows, (g.cw, g.ch)),
+        term: live.term,
+        colors_of: live.colors_of,
+        pty_dims: live.pty_dims,
         fg_checked: 0.0,
         prefs,
-        deck: Deck { battery, charging, ..Deck::default() },
+        deck: Deck { battery, charging, session, ..Deck::default() },
         sys_theme,
-        pty,
+        pty: live.pty,
         ov: None,
         recent: None,
         inputs,
         sym: input::keypad_sym_map(),
         xkb: Xkb::load(),
+        sessions: shells,
+        cur,
+        prev: None,
+        zmx,
+        picker: None,
+        started: live.started,
         mods: Mods { shift, ctrl, alt, fn_layer: false },
-        esc_down_at: None,
+        esc: EscKey::default(),
         wake_swallow: None,
         hidden: false,
         dirty: true,
@@ -929,25 +1345,23 @@ fn run(args: Args, prefs: Prefs, sys_theme: Theme) -> i32 {
     let mut canvas = Canvas::default();
     let mut last_theme_check = sys::monotonic();
     let mut last_hw_poll = sys::monotonic();
-    let mut main_dead = false;
+    let mut last_row_check = sys::monotonic();
 
-    while RUNNING.load(Ordering::SeqCst) && !main_dead {
+    'main: while RUNNING.load(Ordering::SeqCst) {
         if CHILD_EXITED.swap(false, Ordering::SeqCst) {
             for pid in sys::reap() {
-                if pid == app.pty.pid {
-                    main_dead = true;
-                } else if app.ov.as_ref().is_some_and(|o| o.pty.pid == pid) {
+                if app.ov.as_ref().is_some_and(|o| o.pty.pid == pid) {
                     app.close_overlay();
+                } else if !app.client_gone(pid) {
+                    break 'main;
                 }
-            }
-            if main_dead {
-                break;
             }
         }
         if HIDE.swap(false, Ordering::SeqCst) {
             app.hidden = true;
             app.recent = None;
-            app.esc_down_at = None;
+            app.picker = None;
+            app.esc.cancel();
         }
         if SHOW.swap(false, Ordering::SeqCst) {
             app.show_again();
@@ -973,9 +1387,19 @@ fn run(args: Args, prefs: Prefs, sys_theme: Theme) -> i32 {
             }
         }
 
+        // What the sessions run changes while the picker is open.
+        if app.picker.is_some() && now - last_row_check >= 1.0 {
+            last_row_check = now;
+            app.dirty = true;
+        }
+
         if app.dirty && !app.hidden {
             let th = app.theme();
-            if let Some(recent) = &app.recent {
+            if let Some(picker) = &app.picker {
+                let name = app.sessions.get(picker.sel).filter(|s| s.kept);
+                let name = name.map_or("", |s| s.name.as_str());
+                canvas.session_modal(picker, &app.session_rows(), name, app.cur, th);
+            } else if let Some(recent) = &app.recent {
                 canvas.recent_modal(recent, th);
             } else if app.deck.mode == Mode::Help {
                 canvas.help_modal(&app.prefs, &app.deck, th);
@@ -998,6 +1422,13 @@ fn run(args: Args, prefs: Prefs, sys_theme: Theme) -> i32 {
             });
             fds.len() - 1
         });
+        let parked_base = fds.len();
+        let mut parked = Vec::new();
+        for pty in app.sessions.iter().filter_map(|s| s.parked.as_ref()).map(|l| &l.pty) {
+            parked.push(pty.pid);
+            let fd = pty.master.as_raw_fd();
+            fds.push(libc::pollfd { fd, events: libc::POLLIN, revents: 0 });
+        }
         let in_base = fds.len();
         for d in &app.inputs {
             fds.push(libc::pollfd { fd: d.fd(), events: libc::POLLIN, revents: 0 });
@@ -1005,14 +1436,8 @@ fn run(args: Args, prefs: Prefs, sys_theme: Theme) -> i32 {
         // SAFETY: fds is a valid array of pollfd for the duration of the call.
         let prc = unsafe { libc::poll(fds.as_mut_ptr(), fds.len() as libc::nfds_t, 40) };
 
-        if let Some(t0) = app.esc_down_at {
-            if sys::monotonic() - t0 >= 1.2 {
-                app.esc_down_at = None;
-                match &app.ov {
-                    Some(ov) => ov.pty.signal(libc::SIGTERM, true),
-                    None => break,
-                }
-            }
+        if app.esc.held(sys::monotonic()) {
+            break;
         }
         if app.deck.browser {
             app.check_browser(false);
@@ -1049,7 +1474,7 @@ fn run(args: Args, prefs: Prefs, sys_theme: Theme) -> i32 {
                     app.dirty = true;
                 }
             }
-            if hangup(0) && !got {
+            if hangup(0) && !got && !app.client_gone(app.pty.pid) {
                 break;
             }
         }
@@ -1077,6 +1502,12 @@ fn run(args: Args, prefs: Prefs, sys_theme: Theme) -> i32 {
             }
         }
 
+        for (n, &pid) in parked.iter().enumerate() {
+            if ready(parked_base + n) && !app.drain_parked(pid) {
+                app.client_gone(pid);
+            }
+        }
+
         let mut ext_on_desktop = None;
         for di in 0..app.inputs.len() {
             if fds[in_base + di].revents & libc::POLLIN == 0 {
@@ -1099,9 +1530,13 @@ fn run(args: Args, prefs: Prefs, sys_theme: Theme) -> i32 {
         // SAFETY: waitpid on our own child, without blocking.
         unsafe { libc::waitpid(ov.pty.pid, std::ptr::null_mut(), libc::WNOHANG) };
     }
-    app.pty.signal(libc::SIGHUP, false);
-    // SAFETY: as above.
-    unsafe { libc::waitpid(app.pty.pid, std::ptr::null_mut(), libc::WNOHANG) };
+    // In `zmx`, this only ends the client: the session runs on.
+    let parked = app.sessions.iter().filter_map(|s| s.parked.as_ref()).map(|l| &l.pty);
+    for pty in std::iter::once(&app.pty).chain(parked) {
+        pty.signal(libc::SIGHUP, false);
+        // SAFETY: as above.
+        unsafe { libc::waitpid(pty.pid, std::ptr::null_mut(), libc::WNOHANG) };
+    }
     0
 }
 
@@ -1156,6 +1591,8 @@ mod tests {
             }
             let mut c = Canvas::default();
             c.render_ui(&t, &prefs, &d, Theme::KaliDark, (12, 34));
+            assert_eq!(c.to_ppm().len(), 163215);
+            demo_sessions(&mut c, &t, Theme::KaliDark);
             assert_eq!(c.to_ppm().len(), 163215);
         }
     }
