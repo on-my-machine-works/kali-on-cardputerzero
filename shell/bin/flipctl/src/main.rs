@@ -47,6 +47,23 @@ fn main() -> ExitCode {
             }
         };
     }
+    #[cfg(feature = "slint")]
+    if args.first().is_some_and(|arg| arg == "prepare-vnc") {
+        use cz::vnc_password::Preset;
+        let preset = match &args[1..] {
+            [] => None,
+            [arg] if arg == "harden" => Some(Preset::Harden),
+            [arg] if arg == "undo" => Some(Preset::Undo),
+            _ => return ExitCode::FAILURE,
+        };
+        return match cz::vnc_password::prepare(preset) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(e) => {
+                eprintln!("Could not prepare WayVNC credentials: {e}");
+                ExitCode::FAILURE
+            }
+        };
+    }
     if args.as_slice() == ["sd-modes"] {
         return sd_modes();
     }
@@ -4224,6 +4241,7 @@ fn png(
             "kali-usb" => &demo::KALI_USB_HW,
             "kali-cli" => &demo::KALI_CLI,
             "desktop" => &demo::DESKTOP,
+            "vnc-password" => &demo::VNC_PASSWORD,
             "hardware" | "hw" => &demo::HARDWARE,
             "network" => &demo::NETWORK,
             "network-links" => &demo::NETWORK_LINKS,
@@ -4532,7 +4550,12 @@ fn png(
     #[cfg(feature = "device")]
     if let Some(name @ ("generated-password" | "generated-password-qr")) = which.as_deref() {
         // Always render a sample, never a live login password.
-        cz::unlock::password_preview(&screen, "demo38sample", name == "generated-password-qr");
+        cz::unlock::password_preview(
+            &screen,
+            "demo38sample",
+            name == "generated-password-qr",
+            cz::unlock::Preview::Login,
+        );
     }
     if let Some(name) = which.as_deref().filter(|n| n.starts_with("password-")) {
         use cz::prompt::{Kind, Purpose, Reveal};
@@ -4543,17 +4566,27 @@ fn png(
                 "kali",
             ),
             "password-short" => {
-                (Kind::NewPassword { again: false, note: None }, "New password", "kal")
+                (Kind::NewPassword { vnc: false, again: false, note: None }, "New password", "kal")
             }
-            "password-again" => {
-                (Kind::NewPassword { again: true, note: None }, "New password again", "new-pass1")
-            }
+            "password-again" => (
+                Kind::NewPassword { vnc: false, again: true, note: None },
+                "New password again",
+                "new-pass1",
+            ),
             "password-mismatch" => (
-                Kind::NewPassword { again: false, note: Some("They did not match. Try again.") },
+                Kind::NewPassword {
+                    vnc: false,
+                    again: false,
+                    note: Some("They did not match. Try again."),
+                },
                 "New password",
                 "",
             ),
-            _ => (Kind::NewPassword { again: false, note: None }, "New password", "new-pass1"),
+            _ => (
+                Kind::NewPassword { vnc: false, again: false, note: None },
+                "New password",
+                "new-pass1",
+            ),
         };
         let input = flipper_ui::keyboard::TextInput::draft(title, value);
         kind.apply(&screen, &input, Reveal::Masked, true);
@@ -5075,7 +5108,7 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
     enum Confirmed {
         AuthorizeKey(String),
         RotateHostKeys,
-        GeneratePassword,
+        Preview(cz::unlock::Preview),
         SudoAsk,
         Harden,
         UndoHarden,
@@ -5679,7 +5712,7 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
     // loop where nothing else holds the keyboard.
     let mut confirm_lock = false;
     // Settings > Security > Login Password: the prompt that changes it, next turn.
-    let mut change_password = false;
+    let mut change_password = None;
     // The password change is the first step of the Harden preset.
     let mut harden_change = false;
     let mut confirm_for: Option<Confirmed> = None;
@@ -6261,7 +6294,7 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
         // The password: to open a sealed lock, or before one may be sealed at all.
         if (lock.sealed && lock.prompt_wanted)
             || confirm_lock
-            || change_password
+            || change_password.is_some()
             || confirm_for.is_some()
         {
             use cz::unlock::Purpose;
@@ -6269,16 +6302,14 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
                 Purpose::Unlock
             } else if confirm_lock {
                 Purpose::Confirm
-            } else if change_password {
-                Purpose::Change
             } else {
-                Purpose::Apply
+                change_password.unwrap_or(Purpose::Apply)
             };
             let hardening = std::mem::take(&mut harden_change);
             let confirmed = confirm_for.take();
             lock.prompt_wanted = false;
             confirm_lock = false;
-            change_password = false;
+            change_password = None;
             // A dropdown left up for the prompt to replace goes now, before the prompt
             // draws: the window draws it over any screen.
             dropdown = None;
@@ -6296,12 +6327,14 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
                             sink,
                             backlight: &mut cz.backlight,
                         };
-                        if purpose == Purpose::Change {
-                            let change = panel.change(&mut frame)?;
+                        if matches!(purpose, Purpose::Change | Purpose::ChangeVnc) {
+                            let change = panel.change(purpose, &mut frame)?;
                             if change.is_some() && harden.is_some() {
                                 dialog = Some(busy_dialog());
                             } else if let Some(change) = change {
-                                harden = Some(if hardening {
+                                harden = Some(if purpose == Purpose::ChangeVnc {
+                                    cz::vnc_password::change(change.new)
+                                } else if hardening {
                                     eprintln!("security       hardening, with a new password");
                                     cz::security::harden(Some(change), None)
                                 } else {
@@ -6332,16 +6365,27 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
                                         dialog = Some(rotating_dialog());
                                         Some(cz::security::rotate_host_keys(password))
                                     }
-                                    Some(Confirmed::GeneratePassword) => {
-                                        match panel.generated_password(&mut frame) {
-                                            Ok(new) => new.map(|value| {
-                                                cz::security::change_password(password, value)
-                                            }),
+                                    Some(Confirmed::Preview(kind)) => {
+                                        use cz::unlock::Preview;
+                                        match panel.preview(kind, &mut frame) {
+                                            Ok(None) => None,
+                                            Ok(Some(value)) => match kind {
+                                                Preview::Login => Some(
+                                                    cz::security::change_password(password, value),
+                                                ),
+                                                Preview::NewVnc => {
+                                                    Some(cz::vnc_password::change(value))
+                                                }
+                                                Preview::CurrentVnc => None,
+                                            },
                                             Err(_) => {
                                                 dialog = Some(Dialog {
-                                                    lines: vec![
-                                                        "Password generation failed.".into()
-                                                    ],
+                                                    lines: vec![if kind == Preview::CurrentVnc {
+                                                        "Cannot read VNC password."
+                                                    } else {
+                                                        "Password generation failed."
+                                                    }
+                                                    .into()],
                                                     left: "Back",
                                                     right: "",
                                                     act: DialogAct::None,
@@ -6399,7 +6443,9 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
                         }
                         window.request_redraw();
                     }
-                    (Purpose::Change | Purpose::Apply, _) | (_, false) => window.request_redraw(),
+                    (Purpose::Change | Purpose::ChangeVnc | Purpose::Apply, _) | (_, false) => {
+                        window.request_redraw()
+                    }
                 }
             }
         }
@@ -8013,7 +8059,7 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
                 && !lock.want_now
                 && lock.tab_down_since.is_none()
                 && !confirm_lock
-                && !change_password
+                && change_password.is_none()
                 && confirm_for.is_none()
                 && dialog.as_ref().is_none_or(|d| d.act == DialogAct::LowBattery)
                 && dialog_soon.is_none()
@@ -9157,6 +9203,17 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
                                 }
                                 demo::apply_stack(&screen, &stack, &net_now);
                             }
+                            Some((cz::dropdown::Choice::VncEncryption, at)) => {
+                                dropdown = None;
+                                if harden.is_some() {
+                                    dialog = Some(busy_dialog());
+                                } else {
+                                    let required = cz::dropdown::VNC_ENCRYPTION_AT[at]
+                                        == cz::vnc_password::Encryption::Required;
+                                    harden = Some(cz::vnc_password::require_encryption(required));
+                                }
+                                demo::apply_stack(&screen, &stack, &net_now);
+                            }
                             Some((cz::dropdown::Choice::TunnelScene, at)) => {
                                 dropdown = None;
                                 if dialog_soon.is_some() || qr_session.is_some() {
@@ -9950,8 +10007,12 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
                     if demo::dropdown_of(&row.act).is_some() =>
                 {
                     let choice = demo::dropdown_of(&row.act).unwrap();
-                    let runs_security_job =
-                        matches!(choice, cz::dropdown::Choice::Ssh | cz::dropdown::Choice::Sudo);
+                    let runs_security_job = matches!(
+                        choice,
+                        cz::dropdown::Choice::Ssh
+                            | cz::dropdown::Choice::Sudo
+                            | cz::dropdown::Choice::VncEncryption
+                    );
                     let runs_tunnel_job = matches!(
                         choice,
                         cz::dropdown::Choice::TunnelScene
@@ -10457,7 +10518,7 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
                         confirm_for = Some(Confirmed::SudoAsk);
                     } else if let (Some(4), DialogAct::Harden(new_password)) = (slot, &d.act) {
                         if *new_password {
-                            change_password = true;
+                            change_password = Some(cz::unlock::Purpose::Change);
                             harden_change = true;
                         } else {
                             confirm_for = Some(Confirmed::Harden);
@@ -11447,14 +11508,24 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
                             press.cancel();
                         }
                         demo::Act::ChangePassword | demo::Act::GeneratePassword
+                        | demo::Act::ChangeVncPassword | demo::Act::GenerateVncPassword | demo::Act::ShowVncPassword
                         | demo::Act::RotateHostKeys | demo::Act::Harden | demo::Act::UndoHarden
                             if harden.is_some() =>
                         {
                             dialog = Some(busy_dialog());
                         }
-                        demo::Act::ChangePassword => change_password = true,
+                        demo::Act::ChangePassword => change_password = Some(cz::unlock::Purpose::Change),
                         demo::Act::GeneratePassword => {
-                            confirm_for = Some(Confirmed::GeneratePassword);
+                            confirm_for = Some(Confirmed::Preview(cz::unlock::Preview::Login));
+                        }
+                        demo::Act::ChangeVncPassword => {
+                            change_password = Some(cz::unlock::Purpose::ChangeVnc);
+                        }
+                        demo::Act::GenerateVncPassword => {
+                            confirm_for = Some(Confirmed::Preview(cz::unlock::Preview::NewVnc));
+                        }
+                        demo::Act::ShowVncPassword => {
+                            confirm_for = Some(Confirmed::Preview(cz::unlock::Preview::CurrentVnc));
                         }
                         demo::Act::RotateHostKeys => {
                             dialog = Some(Dialog {
@@ -11728,6 +11799,7 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
                         | demo::Act::LockMode
                         | demo::Act::SshLogin
                         | demo::Act::SudoMode
+                        | demo::Act::VncEncryption
                         | demo::Act::AutoLock
                         | demo::Act::LockAtBoot
                         | demo::Act::Audio
@@ -12888,7 +12960,7 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
             !pending_input.is_empty()
                 || cz::fb_handoff::switch_asked()
                 || confirm_lock
-                || change_password
+                || change_password.is_some()
                 || confirm_for.is_some()
                 || dialog_soon.is_some()
                 || (lock.sealed && lock.prompt_wanted),

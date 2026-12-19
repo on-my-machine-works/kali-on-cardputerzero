@@ -16,6 +16,8 @@ pub enum Purpose {
     Confirm,
     /// To change it: the current one first.
     Change,
+    /// Authenticate the login, then enter a separate native VNC password twice.
+    ChangeVnc,
     /// Before a change that rests on it, such as sudo asking for it: whoever makes
     /// the change shows they know it.
     Apply,
@@ -46,6 +48,7 @@ pub enum Kind {
     /// A new login password, typed twice. `note` says why the field was emptied,
     /// until it is typed into.
     NewPassword {
+        vnc: bool,
         again: bool,
         note: Option<&'static str>,
     },
@@ -113,6 +116,7 @@ impl Kind {
             Self::Unlock { .. } if text.len() > flipper_ui::admin::MAX_PASSWORD => {
                 "Password too long."
             }
+            Self::NewPassword { vnc: true, .. } => super::vnc_password::warning(text),
             Self::NewPassword { .. } if text.is_empty() => "Enter a password.",
             Self::NewPassword { .. } if text.chars().count() < MIN_PASSWORD => {
                 "Use 6 or more characters."
@@ -160,21 +164,27 @@ impl Kind {
                         Purpose::Unlock => "Enter your login password.",
                         Purpose::Confirm => "Confirm your login password.",
                         Purpose::Change => "Enter your current password.",
-                        Purpose::Apply => "Confirm your login password.",
+                        Purpose::ChangeVnc | Purpose::Apply => "Confirm your login password.",
                     }
                     .into()
                 };
                 let verb = match purpose {
                     Purpose::Unlock => "Unlock",
                     Purpose::Confirm => "Turn On",
-                    Purpose::Change => "Next",
+                    Purpose::Change | Purpose::ChangeVnc => "Next",
                     Purpose::Apply => "Apply",
                 };
                 (Screen::Detail, verb, "Password", hint)
             }
-            Self::NewPassword { again, note } => {
+            Self::NewPassword { vnc, again, note } => {
                 let hint = note.unwrap_or(if again {
-                    "Type it again to make sure."
+                    if vnc {
+                        "Change disconnects viewers."
+                    } else {
+                        "Type it again to make sure."
+                    }
+                } else if vnc {
+                    "12-32 ASCII, no spaces."
                 } else {
                     "Use 6 or more characters."
                 });

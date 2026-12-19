@@ -52,6 +52,8 @@ pub mod unlock;
 #[cfg(feature = "wayland")]
 pub mod vkb;
 #[cfg(feature = "slint")]
+pub mod vnc_password;
+#[cfg(feature = "slint")]
 pub mod wifi_qr_ui;
 
 /// CardputerZero hardware, XDG inotify watcher, and Web KVM runtime state held by `panel()`.

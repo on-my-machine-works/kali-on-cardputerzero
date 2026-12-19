@@ -353,10 +353,9 @@ case "$cmd" in
                 -S "$web_dir/control" -u "$web_dir/desktop"
         fi
 
-        # Auto-provision ~/.config/czctl/wayvnc (TLS + RSA-AES + Apple DH + VNC DES auth)
-        # Default credentials: username `kali`, password `kali` (editable in config)
+        # The login must be there before port 5900 opens.
+        XDG_CONFIG_HOME="$HOME/.config" /usr/bin/czctl prepare-vnc
         wv_dir="$CFG_DIR/wayvnc"
-        install -d -m 0700 "$wv_dir"
         if [[ ! -s "$wv_dir/tls_key.pem" || ! -s "$wv_dir/tls_cert.pem" ]]; then
             openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 \
                 -days 3650 -nodes -subj "/CN=kali-cardputerzero" \
@@ -368,21 +367,6 @@ case "$cmd" in
                 openssl genrsa -out "$wv_dir/rsa_key.pem" 2048 >/dev/null 2>&1
             chmod 0600 "$wv_dir/rsa_key.pem"
         fi
-        if [[ ! -s "$wv_dir/config" ]]; then
-            cat > "$wv_dir/config" <<'VNCEOF'
-use_relative_paths=true
-enable_auth=true
-username=kali
-password=kali
-relax_encryption=true
-allow_broken_crypto=true
-private_key_file=tls_key.pem
-certificate_file=tls_cert.pem
-rsa_private_key_file=rsa_key.pem
-VNCEOF
-            chmod 0600 "$wv_dir/config"
-        fi
-
         bind_addr="10.55.0.1"
         if [[ "$mode" == "lan" ]]; then
             bind_addr="0.0.0.0"

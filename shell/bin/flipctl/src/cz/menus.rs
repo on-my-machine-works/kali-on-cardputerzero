@@ -303,6 +303,10 @@ pub enum Act {
     /// `Security -> SSH`: keys only, passwords too, or off.
     SshLogin,
     GeneratePassword,
+    ChangeVncPassword,
+    GenerateVncPassword,
+    ShowVncPassword,
+    VncEncryption,
     QrClipboard,
     RotateHostKeys,
     /// `Security -> sudo`: asks for the password, or not.
@@ -404,6 +408,8 @@ pub enum Stat {
     KbdLayout,
     DesktopMain,
     DesktopVnc,
+    VncPassword,
+    VncEncryption,
     DesktopWs,
     DesktopLayout,
     DesktopAudioSink,
@@ -668,6 +674,17 @@ pub static NETWORK: Menu = Menu {
 };
 
 #[rustfmt::skip]
+pub static VNC_PASSWORD: Menu = Menu {
+    title: "VNC Password",
+    rows: &[
+        Row { label: "Show Password", icon: 10, frames: 1, stat: Stat::None, act: Act::ShowVncPassword },
+        Row { label: "Change Password", icon: 42, frames: 1, stat: Stat::None, act: Act::ChangeVncPassword },
+        Row { label: "Generate Password", icon: 27, frames: 1, stat: Stat::None, act: Act::GenerateVncPassword },
+        Row { label: "Encryption", icon: 35, frames: 1, stat: Stat::VncEncryption, act: Act::VncEncryption },
+    ],
+};
+
+#[rustfmt::skip]
 pub static DESKTOP: Menu = Menu {
     title: "Kali Desktop",
     rows: &[
@@ -675,6 +692,7 @@ pub static DESKTOP: Menu = Menu {
         Row { label: "Desktop info", icon: 10, frames: 1, stat: Stat::None, act: Act::Detail(Detail::Desktop) },
         Row { label: "Desktop Mode", icon: 32, frames: 1, stat: Stat::HdmiMode, act: Act::HdmiMode },
         Row { label: "Remote VNC (:5900)", icon: 17, frames: 1, stat: Stat::DesktopVnc, act: Act::DesktopVnc },
+        Row { label: "VNC Password", icon: 42, frames: 1, stat: Stat::VncPassword, act: Act::Sub(&VNC_PASSWORD) },
         Row { label: "Workspace", icon: 14, frames: 1, stat: Stat::DesktopWs, act: Act::DesktopWs },
         Row { label: "Window Layout", icon: 8, frames: 1, stat: Stat::DesktopLayout, act: Act::DesktopLayout },
         Row { label: "Audio Output", icon: 39, frames: 1, stat: Stat::DesktopAudioSink, act: Act::DesktopAudioSink },
@@ -760,6 +778,7 @@ pub static SECURITY_ACCESS: Menu = Menu {
         Row { label: "sudo", icon: 35, frames: 1, stat: Stat::Security(super::security::Item::Sudo), act: Act::SudoMode },
         Row { label: "SSH", icon: 43, frames: 1, stat: Stat::Security(super::security::Item::Ssh), act: Act::SshLogin },
         Row { label: "Regenerate SSH Host Keys", icon: 30, frames: 1, stat: Stat::None, act: Act::RotateHostKeys },
+        Row { label: "VNC Password", icon: 42, frames: 1, stat: Stat::VncPassword, act: Act::Sub(&VNC_PASSWORD) },
     ],
 };
 
@@ -1027,6 +1046,8 @@ pub fn row_status(stat: &Stat, net: &flipper_ui::net::Net) -> String {
         Stat::KbdLayout => cz::kbd_layout_status(),
         Stat::DesktopMain => flipper_ui::desktop::main_menu_status(),
         Stat::DesktopVnc => flipper_ui::desktop::vnc_status(),
+        Stat::VncPassword => super::vnc_password::status().into(),
+        Stat::VncEncryption => super::dropdown::Choice::VncEncryption.status(),
         Stat::DesktopWs => flipper_ui::desktop::workspace_status(),
         Stat::DesktopLayout => flipper_ui::desktop::layout_status(),
         Stat::DesktopAudioSink => flipper_ui::desktop::audio_sink_status(),
@@ -1091,6 +1112,7 @@ pub fn dropdown_of(act: &Act) -> Option<super::dropdown::Choice> {
         Act::LockMode => Some(super::dropdown::Choice::Unlock),
         Act::SshLogin => Some(super::dropdown::Choice::Ssh),
         Act::SudoMode => Some(super::dropdown::Choice::Sudo),
+        Act::VncEncryption => Some(super::dropdown::Choice::VncEncryption),
         Act::LowBattery => Some(super::dropdown::Choice::LowBattery),
         Act::TunnelRow(super::tunnel::TunnelRow::Scene) => {
             Some(super::dropdown::Choice::TunnelScene)
@@ -1120,11 +1142,18 @@ pub fn menu_buttons(menu: &'static Menu, selected: i32) -> [&'static str; 5] {
             Act::DesktopAudioSink => "Switch",
             Act::LockMode
             | Act::ChangePassword
+            | Act::ChangeVncPassword
+            | Act::VncEncryption
             | Act::SshLogin
             | Act::SudoMode
             | Act::LowBattery
             | Act::ShareUplink => "Change",
-            Act::Harden | Act::UndoHarden | Act::GeneratePassword | Act::RotateHostKeys => "Open",
+            Act::GenerateVncPassword
+            | Act::ShowVncPassword
+            | Act::Harden
+            | Act::UndoHarden
+            | Act::GeneratePassword
+            | Act::RotateHostKeys => "Open",
             // On `More...` it opens the picker rather than stepping on.
             Act::KbdLayout if cz::kbd_on_more() => "Search",
             Act::Audio => "Mute",

@@ -75,7 +75,7 @@ pub fn desktop_info_rows(snap: &flipper_ui::desktop::DesktopSnap) -> Vec<DetailR
         }
         _ => "OFF".to_string(),
     };
-    let vnc_creds = if snap.vnc == "off" { "Enable in menu" } else { "kali / kali" };
+    let vnc_creds = if snap.vnc == "off" { "Enable in menu" } else { "VNC Password menu" };
     let audio_str = if snap.audio_hdmi { "HDMI Audio" } else { "Speaker / 3.5mm" };
     let mem_detail = if snap.zram_used_mb > 0 {
         format!("{}/{}M (+{}M zram)", snap.ram_used_mb, snap.ram_total_mb, snap.zram_used_mb)
@@ -545,9 +545,12 @@ mod tests {
             let rows = desktop_info_rows(&snap);
             (value(&rows, "Remote VNC"), value(&rows, "VNC Login"))
         };
-        assert_eq!(with("usb", ""), ("10.55.0.1:5900".into(), "kali / kali".into()));
-        assert_eq!(with("lan", "192.168.1.9"), ("192.168.1.9:5900".into(), "kali / kali".into()));
-        assert_eq!(with("lan", ""), ("0.0.0.0:5900".into(), "kali / kali".into()));
+        assert_eq!(with("usb", ""), ("10.55.0.1:5900".into(), "VNC Password menu".into()));
+        assert_eq!(
+            with("lan", "192.168.1.9"),
+            ("192.168.1.9:5900".into(), "VNC Password menu".into())
+        );
+        assert_eq!(with("lan", ""), ("0.0.0.0:5900".into(), "VNC Password menu".into()));
         assert_eq!(with("off", ""), ("OFF".into(), "Enable in menu".into()));
     }
 

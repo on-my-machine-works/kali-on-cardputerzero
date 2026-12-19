@@ -5,6 +5,7 @@
 //! `DropPicker`, whose chip grows out of a `DropLine`: the shell's list rows show
 //! their value as plain status, and the popup is one framed panel over that value.
 
+use super::vnc_password::Encryption;
 use flipper_ui::font::tw;
 use flipper_ui::theme::{count, metric, PANEL_H};
 use flipper_ui::ui::{MenuDropItem, Root};
@@ -22,6 +23,8 @@ pub enum Choice {
     Ssh,
     /// Settings > Security > sudo.
     Sudo,
+    /// VNC Password > Encryption.
+    VncEncryption,
     /// Network / Kali Arsenal > Tunnel / VPN > Scene.
     TunnelScene,
     /// Network / Kali Arsenal > Tunnel / VPN > Profile.
@@ -37,6 +40,8 @@ pub const SSH_AT: [super::security::Ssh; 3] =
     [super::security::Ssh::Password, super::security::Ssh::Keys, super::security::Ssh::Off];
 /// Whether each sudo entry needs no password, in the order of [`Choice::options`].
 pub const SUDO_OPEN_AT: [bool; 2] = [true, false];
+/// What each VNC entry sets, in the order of [`Choice::options`].
+pub const VNC_ENCRYPTION_AT: [Encryption; 2] = [Encryption::Default, Encryption::Required];
 
 fn clamp_option_label(raw: &str, max_chars: usize) -> String {
     if raw.chars().count() <= max_chars {
@@ -55,6 +60,7 @@ impl Choice {
             // As the Security status puts it.
             Choice::Ssh => &["Password login", "Keys only", "OFF"],
             Choice::Sudo => &["No password", "Asks password"],
+            Choice::VncEncryption => &["Default", "Required"],
             Choice::TunnelScene => {
                 &["OFF", "Sidekick", "Shield", "Router", "Surgical", "Dropbox", "IoT-Tap"]
             }
@@ -72,6 +78,14 @@ impl Choice {
                 let opts: Vec<String> = self.options().iter().map(|s| (*s).to_string()).collect();
                 let vals = opts.clone();
                 Some((opts, vals, cur, cur))
+            }
+            Choice::VncEncryption => {
+                let now = super::vnc_password::encryption()?;
+                let opts: Vec<String> = self.options().iter().map(|s| (*s).to_string()).collect();
+                let vals = opts.clone();
+                // Custom is neither of the two, so either can be picked.
+                let at = VNC_ENCRYPTION_AT.iter().position(|&at| at == now);
+                Some((opts, vals, at.unwrap_or(usize::MAX), at.unwrap_or(0)))
             }
             Choice::TunnelScene => {
                 let opts: Vec<String> = self.options().iter().map(|s| (*s).to_string()).collect();
@@ -136,9 +150,13 @@ impl Choice {
             Choice::Sudo => audit()
                 .and_then(|a| a.sudo_open)
                 .and_then(|open| SUDO_OPEN_AT.iter().position(|&at| at == open)),
-            Choice::TunnelScene | Choice::TunnelProfile | Choice::ShareUplink => self
-                .resolved()
-                .map(|(_, _, was, cursor)| if was == usize::MAX { cursor } else { was }),
+            Choice::VncEncryption
+            | Choice::TunnelScene
+            | Choice::TunnelProfile
+            | Choice::ShareUplink => {
+                self.resolved()
+                    .map(|(_, _, was, cursor)| if was == usize::MAX { cursor } else { was })
+            }
         }
     }
 
@@ -148,6 +166,13 @@ impl Choice {
             Choice::TunnelScene => super::tunnel::scene_status(),
             Choice::TunnelProfile => super::tunnel::profile_status(),
             Choice::ShareUplink => super::tunnel::share_uplink_status(),
+            Choice::VncEncryption => match super::vnc_password::encryption() {
+                Some(Encryption::Default) => "Default",
+                Some(Encryption::Required) => "Required",
+                Some(Encryption::Custom) => "Custom",
+                None => "Unknown",
+            }
+            .into(),
             _ => self.current().map_or("Checking", |at| self.options()[at]).to_string(),
         }
     }

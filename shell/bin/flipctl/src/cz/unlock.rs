@@ -102,7 +102,7 @@ impl Entry {
         Self::titled(match purpose {
             Purpose::Unlock => "Device locked",
             Purpose::Confirm => "Password lock",
-            Purpose::Change | Purpose::Apply => "Login password",
+            Purpose::Change | Purpose::ChangeVnc | Purpose::Apply => "Login password",
         })
     }
 
@@ -156,10 +156,28 @@ pub struct Panel<'a> {
     pub backlight: &'a mut Backlight,
 }
 
-pub fn password_preview(screen: &Root, password: &str, qr: bool) {
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Preview {
+    Login,
+    NewVnc,
+    CurrentVnc,
+}
+
+pub fn password_preview(screen: &Root, password: &str, qr: bool, kind: Preview) {
     use super::{menus::labels, qr_scanner::encode_qr_image};
-    let buttons = ["Cancel", "", if qr { "Hide QR" } else { "Show QR" }, "", "Apply"];
-    let reminder = "Save before applying";
+    let current = kind == Preview::CurrentVnc;
+    let buttons = [
+        if current { "Back" } else { "Cancel" },
+        "",
+        if qr { "Hide QR" } else { "Show QR" },
+        "",
+        if current { "" } else { "Apply" },
+    ];
+    let (title, reminder) = match kind {
+        Preview::Login => ("New login password", "Save before applying"),
+        Preview::NewVnc => ("New VNC password", "Viewers will disconnect"),
+        Preview::CurrentVnc => ("VNC password", ""),
+    };
     screen.set_backdrop(true);
     screen.set_qr_modal_open(qr);
     if qr {
@@ -170,9 +188,15 @@ pub fn password_preview(screen: &Root, password: &str, qr: bool) {
         screen.set_qr_modal_w(layout.frame_w as f32);
         screen.set_qr_modal_h(layout.frame_h as f32);
         screen.set_qr_modal_image(encode_qr_image(password).unwrap_or_default());
-        screen.set_qr_modal_tab("Login Password".into());
-        screen.set_qr_modal_title("New password".into());
-        screen.set_qr_modal_lines(labels(&[password, reminder]));
+        screen.set_qr_modal_tab(
+            if kind == Preview::Login { "Login Password" } else { "VNC Password" }.into(),
+        );
+        screen.set_qr_modal_title(if current { "Current password" } else { "New password" }.into());
+        screen.set_qr_modal_lines(if current {
+            labels(&["Scan to copy", "the VNC password"])
+        } else {
+            labels(&[password, reminder])
+        });
         screen.set_qr_modal_buttons(labels(&buttons));
         screen.set_qr_modal_countdown("".into());
         screen.set_qr_modal_reticle(false);
@@ -180,7 +204,14 @@ pub fn password_preview(screen: &Root, password: &str, qr: bool) {
     } else {
         screen.set_qr_modal_image(slint::Image::default());
         screen.set_qr_modal_lines(ModelRc::default());
-        screen.set_modal_lines(labels(&["New login password", password, reminder]));
+        let (first, last) = if current && (password.len() > 32 || !password.is_ascii()) {
+            ("Use Show QR for", "the full password")
+        } else if current && password.len() > 16 {
+            password.split_at(16)
+        } else {
+            (password, reminder)
+        };
+        screen.set_modal_lines(labels(&[title, first, last]));
         screen.set_modal_left(buttons[0].into());
         screen.set_modal_center(buttons[2].into());
         screen.set_modal_right(buttons[4].into());
@@ -190,12 +221,17 @@ pub fn password_preview(screen: &Root, password: &str, qr: bool) {
 impl Panel<'_> {
     /// Preview on the grabbed keyboard and physical LCD only. Never put the
     /// candidate or its QR in the frame used by Web KVM and the app switcher.
-    pub fn generated_password(
+    pub fn preview(
         &mut self,
+        kind: Preview,
         public: &mut Vec<Gray8>,
     ) -> std::io::Result<Option<Zeroizing<String>>> {
         let backdrop = self.screen.get_backdrop();
-        let password = security::random_password()?;
+        let password = if kind == Preview::CurrentVnc {
+            super::vnc_password::current()?
+        } else {
+            security::random_password()?
+        };
         let screen = self.screen;
         let modal = (screen.get_modal_lines(), screen.get_modal_left(), screen.get_modal_right());
         let full = Rect::new(0, 0, PANEL_W, PANEL_H);
@@ -209,7 +245,7 @@ impl Panel<'_> {
                 break Ok(false);
             }
             if dirty {
-                password_preview(screen, &password, qr);
+                password_preview(screen, &password, qr, kind);
                 self.window.request_redraw();
                 render_into(self.window, &mut private);
                 if let Err(e) = self.sink.commit(Frame::new(&private, PANEL_W, PANEL_H), full) {
@@ -222,7 +258,9 @@ impl Panel<'_> {
                 last_key = Instant::now();
                 match key {
                     TypedEvent::Esc | TypedEvent::Char('4') => break 'preview Ok(false),
-                    TypedEvent::F8 | TypedEvent::Char('8') => break 'preview Ok(true),
+                    TypedEvent::F8 | TypedEvent::Char('8') => {
+                        break 'preview Ok(kind != Preview::CurrentVnc)
+                    }
                     TypedEvent::F6 | TypedEvent::Char('6') => {
                         qr = !qr;
                         // A held 6 must not repeatedly show and hide the code.
@@ -259,8 +297,12 @@ impl Panel<'_> {
 
     /// Ask for the current password and a new one. `None` when it was left, or the
     /// current one was not given. Nothing is changed here.
-    pub fn change(&mut self, public: &mut Vec<Gray8>) -> std::io::Result<Option<Change>> {
-        self.run(Purpose::Change, public).map(|o| o.change)
+    pub fn change(
+        &mut self,
+        purpose: Purpose,
+        public: &mut Vec<Gray8>,
+    ) -> std::io::Result<Option<Change>> {
+        self.run(purpose, public).map(|o| o.change)
     }
 
     /// Ask for the password before a change that rests on it. The password, once
@@ -277,6 +319,8 @@ impl Panel<'_> {
         let before = screen.get_screen();
         let modal = (screen.get_modal_lines(), screen.get_modal_left(), screen.get_modal_right());
         let full = Rect::new(0, 0, PANEL_W, PANEL_H);
+        let vnc = purpose == Purpose::ChangeVnc;
+        let title = if vnc { "New VNC password" } else { "New password" };
         let mut entry = Entry::new(purpose);
         self.input.set_ext_passthrough(false);
         self.input.swallow_wake_and_clear();
@@ -285,7 +329,9 @@ impl Panel<'_> {
         let mut lit = false;
         let mut stage = match purpose {
             Purpose::Unlock => Stage::Banner,
-            Purpose::Confirm | Purpose::Change | Purpose::Apply => Stage::Password,
+            Purpose::Confirm | Purpose::Change | Purpose::ChangeVnc | Purpose::Apply => {
+                Stage::Password
+            }
         };
         stage.show(screen);
         screen.set_kb_pressed_slot(-1);
@@ -335,11 +381,11 @@ impl Panel<'_> {
                 while self.input.poll_typed().is_some() {}
                 match rx.try_recv() {
                     Err(TryRecvError::Empty) => {}
-                    Ok(true) if purpose == Purpose::Change => {
+                    Ok(true) if purpose == Purpose::Change || vnc => {
                         security::note_right();
                         checking = None;
                         current = Some(Zeroizing::new(std::mem::take(&mut entry.input.text)));
-                        entry = Entry::titled("New password");
+                        entry = Entry::titled(title);
                         stage = Stage::New;
                         stage.show(screen);
                         self.input.swallow_wake_and_clear();
@@ -392,11 +438,19 @@ impl Panel<'_> {
                     Step::Submit if stage == Stage::New => {
                         let typed = &entry.input.text;
                         if current.as_ref().is_some_and(|c| c.as_str() == typed.as_str()) {
-                            note = Some("That is the current password.");
-                            entry = Entry::titled("New password");
+                            note = Some(if vnc {
+                                "Choose a different password."
+                            } else {
+                                "That is the current password."
+                            });
+                            entry = Entry::titled(title);
                         } else {
                             first = Some(Zeroizing::new(std::mem::take(&mut entry.input.text)));
-                            entry = Entry::titled("New password again");
+                            entry = Entry::titled(if vnc {
+                                "Repeat VNC password"
+                            } else {
+                                "New password again"
+                            });
                             stage = Stage::Again;
                             note = None;
                         }
@@ -411,7 +465,7 @@ impl Panel<'_> {
                         }
                         first = None;
                         note = Some("They did not match. Try again.");
-                        entry = Entry::titled("New password");
+                        entry = Entry::titled(title);
                         stage = Stage::New;
                     }
                     Step::Submit => {
@@ -493,9 +547,11 @@ fn stage_kind(
     checking: bool,
 ) -> Kind {
     match stage {
-        Stage::New | Stage::Again => {
-            Kind::NewPassword { again: stage == Stage::Again, note: note.filter(|_| !entry.edited) }
-        }
+        Stage::New | Stage::Again => Kind::NewPassword {
+            vnc: purpose == Purpose::ChangeVnc,
+            again: stage == Stage::Again,
+            note: note.filter(|_| !entry.edited),
+        },
         Stage::Banner | Stage::Password => {
             Kind::Unlock { purpose, retry: retry && !entry.edited, wait, checking }
         }
@@ -525,7 +581,7 @@ mod tests {
         screen.show().unwrap();
         screen.set_screen(Screen::Menu);
         let preview = |qr| {
-            password_preview(&screen, "demo38sample", qr);
+            password_preview(&screen, "demo38sample", qr, Preview::Login);
             slint::platform::update_timers_and_animations();
             let pixels = render_frame(&window).unwrap();
             let bar = usize::from(PANEL_W) * m::BUTTON_H as usize;
@@ -550,6 +606,38 @@ mod tests {
         assert_eq!(plain, preview(false));
         assert_eq!(screen.get_qr_modal_image().size().width, 0);
         assert_eq!(screen.get_qr_modal_lines().row_count(), 0);
+    }
+
+    #[test]
+    fn vnc_preview_distinguishes_read_only_and_pending_passwords() {
+        use flipper_ui::slint_render::FlipperSlintPlatform;
+        use slint::Model;
+        let _window = FlipperSlintPlatform::install();
+        let screen = crate::demo::build();
+        let sample = "abcdefghijklmnop1234567890123456";
+        password_preview(&screen, sample, false, Preview::CurrentVnc);
+        assert_eq!(screen.get_modal_left(), "Back");
+        assert_eq!(screen.get_modal_right(), "");
+        let lines = screen.get_modal_lines();
+        assert_eq!(lines.row_data(1).unwrap(), &sample[..16]);
+        assert_eq!(lines.row_data(2).unwrap(), &sample[16..]);
+        password_preview(&screen, sample, true, Preview::CurrentVnc);
+        assert_eq!(screen.get_qr_modal_buttons().row_data(4).unwrap(), "");
+        password_preview(&screen, "demo38sample", false, Preview::NewVnc);
+        assert_eq!(screen.get_modal_left(), "Cancel");
+        assert_eq!(screen.get_modal_right(), "Apply");
+    }
+
+    #[test]
+    fn vnc_entry_is_secret_and_uses_the_vnc_policy() {
+        let mut entry = Entry::titled("New VNC password");
+        let kind = stage_kind(Stage::New, Purpose::ChangeVnc, false, None, &entry, 0, false);
+        assert!(kind.secret());
+        entry.input.text = "short123".into();
+        assert_eq!(entry.key(TypedEvent::Enter, kind), Step::Edit);
+        assert_eq!(entry.key(TypedEvent::Esc, kind), Step::Cancel);
+        entry.input.text = "demo38sample".into();
+        assert_eq!(entry.key(TypedEvent::Enter, kind), Step::Submit);
     }
 
     fn kind(wait: u64) -> Kind {

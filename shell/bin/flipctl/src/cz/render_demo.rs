@@ -97,6 +97,8 @@ pub fn row_status(stat: &Stat) -> Option<String> {
         } else {
             format!("Get, {} MB", super::packages::PACKAGES[*i].mb)
         }),
+        Stat::VncPassword if on() => Some("Changed".into()),
+        Stat::VncEncryption if on() => Some("Default".into()),
         Stat::Security(item) if on() => Some(
             match item {
                 super::security::Item::Password => "Changed",
