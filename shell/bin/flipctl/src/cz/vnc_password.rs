@@ -189,7 +189,7 @@ fn configure(
         _ if saved.password.is_empty() => Zeroizing::new(DEFAULT_PASSWORD.to_owned()),
         _ => Zeroizing::new(saved.password.to_owned()),
     };
-    let mut config = Zeroizing::new(String::with_capacity(old.len() + 256));
+    let mut config = Zeroizing::new(String::with_capacity(old.len() + 256)); // not-a-panel-dimension
     if fresh {
         config.push_str("use_relative_paths=true\nprivate_key_file=tls_key.pem\ncertificate_file=tls_cert.pem\nrsa_private_key_file=rsa_key.pem\n");
     }
