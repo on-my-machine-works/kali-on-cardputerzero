@@ -66,7 +66,14 @@ extern "C" fn on_show(_: libc::c_int) {
 pub const VERSION_NUM: &str = "3.1";
 const VERSION: &str = "cz-term 3.1 (CardputerZero OSC 133 + DECK + ov, Rust)";
 const USAGE: &str = "Usage: cz-term [--std|--large|--11|--80] [--hud|--bars|--full] [--keep-cwd] [-- CMD ARGS...]\n\
-CardputerZero shortcuts: Fn+H (?HLP), Ctrl/Alt+F4..F8 (<CMD/->OV/Font/DECK/?HLP), Ctrl/Alt+F2 (Bars), Ctrl/Alt+F10 or Hold ESC (Exit)";
+Fn+T  New session     Ctrl+Shift+T on an external keyboard\n\
+Fn+G  Session list    Ctrl+Shift+G on an external keyboard\n\
+Fn+V  Recent values   Ctrl+Shift+V on an external keyboard\n\
+Fn+H  Help            Ctrl+F8 on an external keyboard\n\
+Ctrl/Alt+F4..F8  Previous command, ov, font, DECK, help\n\
+Ctrl/Alt+F2      Toggle bars\n\
+Ctrl/Alt+F10     Close ov or exit the terminal\n\
+Hold Esc (2.8s)  Exit the terminal";
 
 struct Args {
     font: Font,
