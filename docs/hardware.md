@@ -34,10 +34,10 @@ The camera scanner (`cz-qr-scan`) has these modes and limits:
 
 ## Notes on Ports
 
-- **Built-in Ethernet is `lan0`**: the LAN chip resets once during boot to change drivers. A USB network adapter plugged in at boot can take `eth0` during that reset. The `10-cz-lan0.link` rule names the built-in port `lan0` every time. USB adapters keep the kernel names `eth0`, `eth1`, and so on. Stealth Mode, the deck apps, and the shell all know the `lan0` name.
+- **Built-in Ethernet is always `lan0`**. USB adapters keep the kernel names `eth0`, `eth1`, and so on.
 - **Grove and the 14-pin Cap share one UART**: in UART mode, the Grove port uses `GPIO14`/`GPIO15`, the same pins as the Cap UART (`/dev/ttyS0`). You cannot use a Grove UART device and a serial Cap at the same time. For Caps, see [14-Pin Header and Caps](#14-pin-header-and-caps).
 - **To use a Grove UART device**: run `sudo cz-cap-uart on` and reboot. Then set `Grove Pin Mode` to `UART` and `Grove 5V Out` to `ON` in `Menu -> Cardputer HW`. The UART locks the VideoCore clock at 250 MHz, so turn it off again (`sudo cz-cap-uart off`) when you are done to save battery.
-- **Cellular modules on Grove**: Linux can use a serial modem as a network link only if the modem supports PPP dial-up. The M5Stack Cat-1 unit (China Mobile `ML307R`) does not: its dial-up modes (RNDIS and ECM) need the module's USB lines, and the Grove cable carries only the UART. You can still drive its internal TCP/IP stack with AT commands.
+- **Cellular modules on Grove**: Linux can use a serial modem as a network link only if the modem supports PPP dial-up. The M5Stack Cat-1 unit (China Mobile `ML307R`) does not: its network modes need USB, and Grove carries only the UART. You can still use it with AT commands.
 
 ## 14-Pin Header and Caps
 
@@ -67,7 +67,7 @@ pinctrl set 15 ip                                # Set it back to an input
 
 ## Battery Life
 
-The battery is rated at 1,750 mAh. The numbers below come from the battery gauge (`bq27220`) on a CardputerZero with v0.9.0, on battery at about 4.05 V. Wi-Fi was connected, with no HDMI, USB devices, or Cap module. Each state ran for 15 s to settle, then the gauge was read once per second for 45 s. The runtime is the full charge that the gauge reported (1,685 mAh on this unit) divided by the draw.
+The battery is rated at 1,750 mAh. These numbers come from the battery gauge (`bq27220`) on a CardputerZero with v0.9.0. Wi-Fi was connected, with no HDMI, USB devices, or Cap. Each state is an average of 45 seconds. The runtime is the full charge of this unit (1,685 mAh) divided by the draw.
 
 **Test settings**
 
@@ -97,6 +97,6 @@ What to expect:
 - **HDMI**: While a monitor is connected, the CPU stays at 1000 MHz. At a lower speed, the video clock also slows, and the picture flickers. The full speed adds about 30 mA.
 - **Not measured**: Wi-Fi with heavy traffic, Bluetooth, a connected VNC viewer, a full HDMI session, USB devices, Cap modules, and modems. Each of these shortens the runtime.
 - **Battery age**: A battery holds less charge as it gets older. The gauge reports the current full charge in `charge_full`.
-- **Low-battery warnings**: When the device runs on battery and is not locked, `czctl` lights up the LCD and shows a popup at the level you choose in `Settings -> Power -> Low Battery Warning` (`5%`, `10%`, `15%`, or `20%`; the default is `15%`). If you choose more than `5%`, a `Critical battery` warning also shows at `5%`. Choose `OFF` to turn the warning off. If another popup or prompt is open, `czctl` waits until it closes. Plugging in `USB-C2` closes an open warning automatically.
+- **Low-battery warnings**: on battery, the LCD lights up and shows a warning at the level in `Settings -> Power -> Low Battery Warning` (the default is `15%`). If that level is higher than `5%`, a `Critical battery` warning also shows at `5%`. `OFF` turns both off. A locked device shows no warning.
 
 To read the draw on your device, run `cat /sys/class/power_supply/bq27220-0/current_now`. The value is in µA, and it is negative when the device runs on battery.

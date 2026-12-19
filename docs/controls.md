@@ -6,63 +6,66 @@
 
 | Keys / Gesture | In `czctl` & Hosted Apps | In Text Inputs & Terminals |
 | :--- | :--- | :--- |
-| **`4` `5` `6` `7` `8`** | **1:1 bezel-aligned softkeys** (`WiFi`, `Menu`, `Term`, `SysMon`, `Kali` on Idle) | Digits `'4'`-`'8'` (`Fn` + `Ctrl`/`Opt` + `4..8` = `F4..F8` bezel bar, `1`-tap `4..8` in `DECK` and `?HLP`) |
+| **`4` `5` `6` `7` `8`** | **1:1 bezel-aligned softkeys** (`WiFi`, `Menu`, `Term`, `SysMon`, `Kali` on Idle) | Digits `'4'`-`'8'` (`Fn` + `Ctrl`/`Alt` + `4..8` = `F4..F8` bezel bar, `1`-tap `4..8` in `DECK` and `?HLP`) |
 | `F / Z / X / C` (or `W / A / S / D`, `H / J / K / L`, `, / / / ; / .`) | Thumb D-Pad (`Up` / `Left` / `Down` / `Right`). Hold `Up` or `Down` to repeat | Literal characters (`DECK` mode: scroll and 2D pan) |
 | `Enter / Space` and `Esc / Backspace / Q` | Confirm (`OK`) and step back (`Back`) | `Enter` / `Space` / `Escape` / `Backspace` / `'q'` |
 | `Shift` / `Sym` / `Fn` | Full 46-key and 32-symbol `TCA8418` hardware layers | Full punctuation, symbols, `Fn + H` (`?HLP`), and `F1`-`F12` |
 | Tap `Tab` | Open live App Switcher across running Wayland apps (`[4] Kill` closes an app) | `Tab` completion |
+| `Fn + T` (`Ctrl + Shift + T` on an external keyboard) | — | Start a new shell session in `cz-term` |
+| `Fn + G` (`Ctrl + Shift + G` on an external keyboard) | — | Open the [session picker](terminal.md#sessions) in `cz-term` |
 | `Fn + V` (`Ctrl + Shift + V` on an external keyboard) | Open the recent values in `Looking Glass` and `Net Map` | Open the recent values in `cz-term`. `Enter` pastes the selected value |
-| `Opt+Tab` | Open the App Switcher, like `Tab` | Hide `cz-term` or the browser and open the App Switcher. Its programs keep running, and its card brings it back |
-| `Ctrl+K` (or Flipper on-screen keyboard) | Flipper text prompts accept physical typing automatically, and `Ctrl+K` toggles `KBD` mode (`Esc` exits) | N/A |
+| `Alt+Tab` | Open the App Switcher, like `Tab` | Hide `cz-term` or the browser and open the App Switcher. Its programs keep running, and its card brings it back |
+| `Ctrl+K` (or Flipper on-screen keyboard) | Toggle `KBD` mode to type into an app (`Esc` exits). Flipper text prompts accept typing without it | N/A |
 | `Alt` (left Alt on an external keyboard) | Wi-Fi password and Web KVM PIN prompts | Tap to show or hide. Hold to peek. Web KVM viewers can see what you reveal. |
-| Hold `Tab` (`1.2s`) | Lock keypad and turn off LCD PWM backlight. `Settings -> Security -> Device Lock` can ask for your login password to unlock (see [Lock the Device](security.md#lock-the-device)) | N/A |
-| Hold `Esc` (`2.8s`) | Force-close a hung `/dev/fb_lcd` app (`M5 Launcher`, `M5 Store`, `Camera`) and reclaim the LCD | Exit `cz-term`, also from `ov`. `Ctrl/Opt+F10` closes `ov` first |
+| Hold `Tab` (`1.2s`) | Lock the keypad and turn off the LCD (see [Lock the Device](security.md#lock-the-device)) | N/A |
+| Hold `Esc` (`2.8s`) | Force-close a hung `/dev/fb_lcd` app (`M5 Launcher`, `M5 Store`, `Camera`) and reclaim the LCD | Exit `cz-term`, also from `ov`. `Ctrl/Alt+F10` closes `ov` first |
+
+**Held keys.** In menus, text fields, and the terminal, software repeat starts after half a second and stops 10 seconds after the initial press. Release and press the key again to continue. This limit also applies to the Web KVM `Screen` page. External keyboards that generate their own repeats can behave differently.
 
 If the panel asks for your login password, press `Enter` to approve or `Esc` to cancel. Tap `Alt` to show or hide the password, or hold it to peek. For remote approval, use [Web KVM over HTTPS](web-kvm.md#https-and-sudo).
 
 ## Built-In Menus, Terminals & App Stores
 
 - **Kali Arsenal (`[8]` from Idle)**:
-  - Six rows fit on one screen without scrolling:
-    - **`Recon & Mapping`**: `Looking Glass`, `Net Map`, `Jack Profiler`, `Net Matrix`, and `LAN Recon`.
-    - **`Packets & Tunnels`**: `Packet Lens`, `Packet Capture`, and `Tunnel / VPN` (see [Proxy, Tunnel and VPN](tunnel.md)).
-    - **`Wireless & RF`**: `Wi-Fi Recon`, `Bluetooth & BLE`, and `IR Arsenal`.
-    - **`USB & Hardware`**: `USB Arsenal`, `BT/USB HID Pad`, `SPI Flash`, and `BadUSB & ISOs` (`cz-badusb --menu`).
-    - **`CLI Toolsets`**: `Kali QuickMenu` (`cz-kali-menu`) and `Kali Packages` (`cz-kali-pkgs`).
-    - **[`Flipper Zero Unleashed`](flipper-zero-unleashed.md)**: direct entry at the bottom of the list.
-  - **Terminal & Pagers**: press `[6] Term` on Idle or open `Menu -> Apps -> System -> Terminal` for `cz-term` (ProFont `53x14`, `45x11`, `53x15`, and `80x24` from [`u8g2`](https://github.com/olikraus/u8g2) BDF glyphs), [`ov`](https://github.com/noborus/ov) (`cz-ov`), and [`tealdeer`](https://github.com/tealdeer-rs/tealdeer) (`tldr` examples, from `Extra Packages`).
+  - **`Recon & Mapping`**: `Looking Glass`, `Net Map`, `Jack Profiler`, `Net Matrix`, and `LAN Recon`.
+  - **`Packets & Tunnels`**: `Packet Lens`, `Packet Capture`, and `Tunnel / VPN` (see [Proxy, Tunnel and VPN](tunnel.md)).
+  - **`Wireless & RF`**: `Wi-Fi Recon`, `Bluetooth & BLE`, and `IR Arsenal`.
+  - **`USB & Hardware`**: `USB Arsenal`, `BT/USB HID Pad`, `SPI Flash`, and `BadUSB & ISOs` (`cz-badusb --menu`).
+  - **`CLI Toolsets`**: `Kali QuickMenu` (`cz-kali-menu`) and `Kali Packages` (`cz-kali-pkgs`).
+  - **[`Flipper Zero Unleashed`](flipper-zero-unleashed.md)**.
+- **Terminal (`[6] Term` from Idle, or `Menu -> Apps -> System -> Terminal`)**:
+  - Opens `cz-term` with the `ov` pager. See [Terminal, Sessions and Web Browser](terminal.md). The ProFont glyphs come from [`u8g2`](https://github.com/olikraus/u8g2), at `53x14`, `45x11`, `53x15`, or `80x24` characters.
 - **Kali Desktop (`Menu -> Kali Desktop`)**:
-  - Control your HDMI or VNC desktop right from the 1.9" screen: enter **`Input (Kbd + Mouse)`** to type and move the desktop mouse with the Cardputer keyboard, check **`Desktop info`**, switch workspaces/layouts/resolution, switch **`Audio Output`** between the speaker and HDMI, launch apps, or enable **`Remote VNC (:5900)`** (`USB` or `LAN`).
-- **Unified `Apps` (`Menu -> Apps`) & `App Manager` (`Settings -> Apps & Updates -> App Manager`)**:
-  - **`Menu -> Apps`**: sorts built-in Kali Wayland apps, official and Store-installed [CardputerZero](https://github.com/CardputerZero) M5 apps (`Camera`, `Recorder`, `Files`, `Calculator`, `Compass`, `ZClaw`, `IR Remote`, `IR Chat`, `LoRa`, `GPS`, `NFC`, `SubG Chat`), and Flipper apps into shared category folders (`Media`, `Network`, `System`, `Tools`, `USB`, `Wireless`, `Games`).
-  - **`Settings -> Apps & Updates -> App Manager`**: single place to check app sizes, uninstall apps you added, open **`[6] M5 Store`**, or browse **`[7] Flipper`** apps.
+  - **`Input (Kbd + Mouse)`** types and moves the desktop mouse with the Cardputer keyboard.
+  - **`Remote VNC (:5900)`** opens the desktop over `USB` or `LAN`.
+  - **[`VNC Password`](security.md#vnc-password)** lets you show, change, or generate the password for VNC viewers, and require encryption.
+  - Other rows show the desktop info, launch apps, and change the workspace, layout, resolution, and **`Audio Output`** (speaker or HDMI).
+- **Apps (`Menu -> Apps`)**:
+  - Shows Kali, M5, and Flipper apps together in category folders. To add or remove apps, use [`App Manager`](#how-to-use-app-manager--the-two-app-stores).
 - **Network (`Menu -> Network`)**:
-  - Six rows fit on one screen without scrolling:
-    - **`Wi-Fi`**: scan networks, join with a QR code, or edit profile addresses.
-    - **`Links & Radios`**: `Airplane mode`, `Ethernet / OTG` (the built-in `lan0` port, USB adapters, and the USB-C `usb0` link), `Bluetooth`, `5G Modem` (when attached), `USB OTG Gadget`, and `Routing info`.
-    - **`Net Sharing`**: `Mode`, `Uplink`, and `Sharing info` (see [Hotspot and Network Sharing](sharing.md)).
-    - **`Tunnel / VPN`**: six-row VPN and proxy scene controller (see [Proxy, Tunnel and VPN](tunnel.md)).
-    - **`Web KVM`**: mode, PIN, and HTTPS controls for `:8899` (see [Stealth Mode and Web KVM](security.md#stealth-mode-and-web-kvm)).
-    - **`Stealth mode`**: direct toggle at the bottom of the screen.
+  - **`Wi-Fi`**: scan networks, join with a QR code, or edit profile addresses.
+  - **`Links & Radios`**: `Airplane mode`, `Ethernet / OTG` (`lan0`, USB adapters, and the USB-C `usb0` link), `Bluetooth`, `5G Modem` (when attached), `USB OTG Gadget`, and `Routing info`.
+  - **`Net Sharing`**: `Mode`, `Uplink`, and `Sharing info` (see [Hotspot and Network Sharing](sharing.md)).
+  - **`Tunnel / VPN`**: VPN and proxy scenes (see [Proxy, Tunnel and VPN](tunnel.md)).
+  - **`Web KVM`**: mode, PIN, and HTTPS controls for `:8899` (see [Web KVM in a Browser](web-kvm.md)).
+  - **`Stealth mode`**: on or off (see [Stealth Mode and Web KVM](security.md#stealth-mode-and-web-kvm)).
 - **Cardputer HW (`Menu -> Cardputer HW`)**:
-  - Dedicated strictly to hardware controls and power rails: `Audio Volume`, `LCD Backlight`, `LCD Timeout` (synced with `~/.config/cardputerzero/config.json`), `USB OTG Gadget`, `HDMI Desktop`, `EXT 5V Rail`, `Grove 5V Out`, `Grove Pin Mode` (`UART` or `I2C`), `USB-C OTG Mux`, and `14P Cap UART` (`cz-cap-uart on|off|status` to switch `/dev/ttyS0` between 14-pin serial Cap mode and 150 MHz idle battery-save mode). For the settings that a Cap needs, see [14-Pin Header and Caps](hardware.md#14-pin-header-and-caps).
+  - Screen and sound: `Audio Volume`, `LCD Backlight`, `LCD Timeout`, and `HDMI Desktop`.
+  - Power rails and ports: `EXT 5V Rail`, `Grove 5V Out`, `Grove Pin Mode` (`UART` or `I2C`), `USB OTG Gadget`, `USB-C OTG Mux`, and `14P Cap UART`. For the settings that a Cap needs, see [14-Pin Header and Caps](hardware.md#14-pin-header-and-caps).
 - **Web Browser (`Menu -> Web Browser`)**:
-  - Opens [Chawan](terminal.md#pictures-wide-characters-and-the-web-browser), the text web browser, at the `Start Page` or the `Bookmarks`. `Search Engine` cycles `DuckDuckGo`, `Bing`, `Brave`, and `Marginalia`. You can also open `Browser Help` and `Browser Settings`. If Chawan is not installed, the menu shows `Install Browser`.
+  - Opens [Chawan](terminal.md#pictures-wide-characters-and-the-web-browser) at the `Start Page` or the `Bookmarks`, and selects the `Search Engine`. If Chawan is not installed, the menu shows `Install Browser`.
 - **QR Scanner (`Menu -> QR Scanner`)**:
   - Scans text, Wi-Fi, WireGuard, and SSH key codes with the camera (see [QR Scanner](#qr-scanner)).
-- Settings (`Menu -> Settings`):
-  - Six categories fit on one screen without scrolling:
-    - **`Display & Sound`**: `LCD Backlight`, `LCD Timeout`, `Audio Volume`, `UI Theme` (`Kali Dark`, `OG Flipper`, `Flipper Mono`, `Catppuccin Mocha`), and `App Scaling` (`Reflow`, `Fit`, `Center` for `256x144` Flipper apps).
-    - **`Input & Editor`**: `Ext. Kbd Layout` (the layout of a USB keyboard) and `Text Editor`.
-    - **`Apps & Updates`**: `App Manager`, `Extra Packages`, and `Update Kali CZ`.
-    - **`Security`**: `Device Lock`, `Login & Access`, `Network & USB`, and `Hardening` (see [Lock the Device](security.md#lock-the-device)).
-    - **`System Info`**: `System info` (with `[5] Revisions`), `Battery info`, `Disk info` (microSD capacity plus `Kali Root`, `Boot`, and Dual-Boot `Stock OS` partitions), `Help` (renders the build's raw GitHub Markdown documentation in Chawan via `cgi-bin:cz-help`), and `About` (build version, commit, licenses, and upstream credits).
-    - **`Power`**: `Low Battery Warning` (pick the level from a list: `OFF`, `5%`, `10%`, `15%`, or `20%`; the default is `15%`), `Lock Screen`, `Reboot`, and `Shutdown`.
-  - `Text Editor` (`Settings -> Input & Editor -> Text Editor`) selects the editor that terminal programs open, such as `Browser Settings` and `sudoedit`. The list shows `vim` (the default), `nano`, `Neovim`, `micro`, and `Helix`, and marks the one in use. Select an installed editor to use it. Select one that is not installed to see its size and install it. The install runs in a terminal and needs a network connection. The choice is in `~/.selected_editor`, the same file that Debian's `select-editor` writes. New shells also set `EDITOR` and `VISUAL` from it, unless you set them yourself.
-  - `Extra Packages` (`Settings -> Apps & Updates -> Extra Packages`) lists software that the system does not need: `Web Browser` (Chawan), `Man Pages` (`man`), `tldr Pages`, `Git`, `Build Tools` (`gcc` and `make`), `Search Tools` (`rg`, `fdfind`, and `batcat`), `Python Dev` (`pip` and `venv`), `sing-box`, `Ligolo-ng`, `Tailscale`, and `Tor`. Each row shows `Installed` or about how much disk it takes. Select a row that is not installed to install it. The install runs in a terminal and needs a network connection. The list also opens `Text Editors` and `Kali Packages`. To remove a package, use `sudo apt remove`.
-- Try M5 Apps with the Stock M5 Launcher (`Menu -> M5 Launcher`):
-  - Opens the unmodified M5 `APPLaunch` carousel (`STORE`, `ZClaw`, built-in M5 apps, and community `.deb` apps) only when you ask for it, so it uses zero CPU or battery while you are in Kali.
-  - Pick the **`Kali Cyberdeck`** card inside M5 Launcher (or hold **`Esc`** for `2.8s`) to close it and jump right back to Kali:
+- **Settings (`Menu -> Settings`)**:
+  - **`Display & Sound`**: `LCD Backlight`, `LCD Timeout`, `Audio Volume`, `UI Theme` (`Kali Dark`, `OG Flipper`, `Flipper Mono`, `Catppuccin Mocha`), and `App Scaling` (`Reflow`, `Fit`, `Center` for `256x144` Flipper apps).
+  - **`Input & Editor`**: `Ext. Kbd Layout` (the layout of a USB keyboard) and [`Text Editor`](#text-editor-and-extra-packages).
+  - **`Apps & Updates`**: `App Manager`, [`Extra Packages`](#text-editor-and-extra-packages), and [`Update Kali CZ`](updates.md).
+  - **`Security`**: `Device Lock`, `Login & Access`, `Network & USB`, and `Hardening` (see [Lock the Device](security.md#lock-the-device)).
+  - **`System Info`**: `System info` (with `[5] Revisions`), `Battery info`, `Disk info`, `Help` (these pages, in Chawan), and `About` (version, licenses, and credits).
+  - **`Power`**: `Low Battery Warning` (`OFF`, or a level from `5%` to `20%`), `Lock Screen`, `Reboot`, and `Shutdown`.
+- **M5 Launcher (`Menu -> M5 Launcher`)**:
+  - Opens the stock M5 `APPLaunch` carousel (`STORE`, `ZClaw`, built-in M5 apps, and community `.deb` apps). It uses no CPU or battery until you open it.
+  - To go back to Kali, pick the **`Kali Cyberdeck`** card, or hold **`Esc`** for `2.8s`. You can also switch from a terminal:
   ```bash
   sudo cz-ui-mode czctl       # Return to Kali Cyberdeck Shell (always the default boot screen)
   sudo cz-ui-mode applaunch   # Open a temporary M5 Launcher session from SSH or terminal
@@ -92,6 +95,18 @@ If the panel asks for your login password, press `Enter` to approve or `Esc` to 
   </tr>
 </table>
 
+## Text Editor and Extra Packages
+
+**`Text Editor`** (`Settings -> Input & Editor`) selects the editor that terminal programs open, such as `sudoedit`. Choose `vim` (the default), `nano`, `Neovim`, `micro`, or `Helix`. If the editor is not installed, the menu shows its size and installs it. The choice is in `~/.selected_editor`, the file that `select-editor` writes. New shells set `EDITOR` and `VISUAL` from it, unless you set them yourself.
+
+Install optional software from **`Settings -> Apps & Updates -> Extra Packages`**.
+
+- **Reading**: `Web Browser` (Chawan), `Man Pages`, and `tldr Pages`.
+- **Development**: `Git`, `Build Tools` (`gcc` and `make`), `Search Tools` (`rg`, `fdfind`, and `batcat`), and `Python Dev` (`pip` and `venv`).
+- **Network**: `sing-box`, `Ligolo-ng`, `Tailscale`, and `Tor`.
+
+Each row shows `Installed` or the estimated disk space required. Select a row to install it. To remove a package, use `sudo apt remove`. Both menus install in a terminal and need a network connection.
+
 ## QR Scanner
 
 `QR Scanner` scans a code with the camera and uses its content.
@@ -112,7 +127,7 @@ Codes on monitors, phones, and paper scan well. A dense code on the screen of an
 
 ## How to Use `App Manager` & the Two App Stores
 
-All installed apps appear together in **`Menu -> Apps`**, sorted into category folders (`Media`, `Network`, `System`, `Tools`, `USB`, `Wireless`, `Games`). Both this list and **App Manager → Installed** show a badge on the right for bundles named `*.fap.AppImage` (`f1`), M5 apps (`m5`), and scripts with a runtime (`py`, `sh`).
+All installed apps appear in **`Menu -> Apps`**, in category folders (`Media`, `Network`, `System`, `Tools`, `USB`, `Wireless`, `Games`). A badge shows the type of the app: `f1` (Flipper), `m5` (M5), or `py` and `sh` (scripts).
 
 To install new apps or remove ones you no longer want, open **`Menu -> Settings -> Apps & Updates -> App Manager`**:
 
@@ -122,8 +137,8 @@ To install new apps or remove ones you no longer want, open **`Menu -> Settings 
   3. Newly installed M5 apps show up right away in `App Manager` and inside **`Menu -> Apps`** under their matching category folder.
 - **Install Flipper apps (`[7] Flipper`)**:
   1. Press physical key **`7`** (**`Flipper`**) to switch to the [`flipperdevices/flipctl-apps`](https://github.com/flipperdevices/flipctl-apps) catalogue (press **`7`** / **`Installed`** anytime to switch back).
-  2. Highlight an app and press **`Enter`** (or **`8`** / **`Install`**) to download it into `~/Apps`. *(Note: Flipper apps are built for Flipper One first, so apps that need Flipper One-specific hardware will tell you before starting.)*
+  2. Highlight an app and press **`Enter`** (or **`8`** / **`Install`**) to download it into `~/Apps`. Some apps need Flipper One hardware, and they tell you before they start.
 - **Check size, run, or uninstall an app (`[8] View` or `Enter`)**:
   1. On the **`Installed`** list in `App Manager`, highlight an app and press **`Enter`** (or **`8`** / **`View`**) to see its type, location, and disk space used.
-  2. Press **`7`** (**`Run`**) to launch it, or **`8`** (**`Uninstall`**) to remove any M5 Store `.deb` app or Flipper app you installed. Preinstalled system apps do not show `Uninstall`, so you cannot remove core image tools by mistake.
-  3. *(Optional)* When Web KVM (`:8899`) is turned on, you can also open the [App Deck](web-kvm.md#app-deck) at `http://10.55.0.1:8899/apps` in your browser to view, run, install, or uninstall apps from a computer.
+  2. Press **`7`** (**`Run`**) to launch it, or **`8`** (**`Uninstall`**) to remove it. Preinstalled system apps do not show `Uninstall`.
+  3. You can also manage apps from a computer, in the [App Deck](web-kvm.md#app-deck) of the Web KVM.

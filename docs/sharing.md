@@ -35,9 +35,9 @@ sudo cz-share set-uplink direct    # Return shared traffic to the direct upstrea
 
 ## Tunneled Uplink (VPN Travel Router)
 
-By default, `Uplink` in `Menu -> Network -> Net Sharing` is `Direct`, so connected devices use your normal Ethernet, Wi-Fi, USB-C, or modem link. To route connected hotspot or `lan0` devices through a VPN or proxy, open `Menu -> Network -> Net Sharing -> Uplink`. Select an imported `cz-tunnel` profile from the dropdown list.
+By default, connected devices use your normal link (`Direct`). To route them through a VPN or proxy, open `Menu -> Network -> Net Sharing -> Uplink`, and select an imported `cz-tunnel` profile.
 
-With a tunneled uplink, `cz-tunnel` runs `travel-router` (`GW` badge), forwards traffic into `wg0` or `tun0`, clamps TCP MSS, and blocks physical leaks. If a hotel network shows a login page, run `Captive Portal Login (2m)` in `Menu -> Network -> Tunnel / VPN`. The first phone or laptop on your hotspot can then complete the login page. [Proxy, Tunnel and VPN](tunnel.md) covers profile import, QR scanning, and kill-switch behavior.
+With a tunneled uplink, the badge shows `GW`, and the kill-switch blocks traffic from your devices outside the tunnel. If a hotel network shows a login page, run `Captive Portal Login (2m)` in `Menu -> Network -> Tunnel / VPN`. The first phone or laptop on your hotspot can then complete it. [Proxy, Tunnel and VPN](tunnel.md) covers profile import and the kill-switch.
 
 ## What to Know
 

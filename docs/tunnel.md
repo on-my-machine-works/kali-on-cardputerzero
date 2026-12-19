@@ -2,15 +2,15 @@
 
 [Kali Cyberdeck Edition](../README.md) / [Docs](README.md) / Proxy, Tunnel and VPN
 
-`cz-tunnel` routes traffic from the CardputerZero through proxies, SSH tunnels, and VPN connections. It uses no background daemon when it is off, so idle memory overhead stays at 0 MiB. The tool writes live state to `/run/cz-tunnel/state.json`, and `systemd` starts worker processes only while a tunnel is active.
+`cz-tunnel` routes traffic from the CardputerZero through proxies, SSH tunnels, and VPN connections. `systemd` starts worker processes only while a tunnel is active, so `cz-tunnel` uses no RAM when it is off.
 
-Traffic on loopback (`lo`) and USB-C Ethernet (`usb0` at `10.55.0.0/24`) always stays open. A kill-switch is a firewall rule that blocks unencrypted traffic. Even if an upstream server fails while the kill-switch is active, you can connect to `ssh kali@10.55.0.1` or the `:8899` [Web KVM](web-kvm.md) over USB-C.
+Traffic on loopback (`lo`) and USB-C Ethernet (`usb0`) always stays open. A kill-switch is a firewall rule that blocks unencrypted traffic. If a server fails while the kill-switch is active, you can still connect over USB-C, to `ssh kali@10.55.0.1` or the [Web KVM](web-kvm.md).
 
-By default, field profiles use `tmpfs` (a filesystem in RAM) under `/run/cz-tunnel/`. When you flip the physical power switch off, no keys or proxy credentials stay on the microSD card. When you choose disk storage, `cz-tunnel` saves profiles in `/etc/cz-tunnel/profiles/` with `0600` permissions so only `root` can read them.
+By default, profiles stay in RAM, under `/run/cz-tunnel/`. When you flip the power switch off, no keys or proxy credentials stay on the microSD card. If you choose disk storage, profiles go to `/etc/cz-tunnel/profiles/`, where only `root` can read them.
 
 ## Six Scenes
 
-Instead of long protocol forms on a `320x170` screen, `cz-tunnel` provides six scene presets. Each scene sets a matching group of routing, DNS, firewall, and USB rules. You can override any switch from the terminal.
+Each scene is a preset of routing, DNS, firewall, and USB rules. You can override any switch from the terminal.
 
 | Scene | Badge | Physical USB switch | Default engine | What it does |
 | :--- | :--- | :--- | :--- | :--- |
@@ -41,7 +41,7 @@ Open `Menu -> Network -> Tunnel / VPN` or `Menu -> Kali Arsenal -> Packets & Tun
 Use the six rows on the `Tunnel / VPN` screen to import profiles and run scenes:
 
 1. Select `Profile Storage`, and press `Left`, `Right`, or `Enter` to toggle between `RAM (wipe on off)` and `Save to disk`.
-2. Select `Scan QR to Import Profile`, and press `Enter`. Point the rear 8 MP camera at a WireGuard or proxy QR code. Press **[6] Zoom** to switch between 1× and 2×, or use Left and Right. Keep the entire code in view. The scanner counts down from 25 seconds. Press **[8] +10s** to add ten seconds without restarting. If it times out, press **[8] Retry** or **[4] Back**.
+2. Select `Scan QR to Import Profile`, press `Enter`, and point the camera at a WireGuard or proxy QR code. Press **[6] Zoom** for 2×. The scanner stops after 25 seconds, and **[8] +10s** adds time.
 3. Select `Profile`, press `Enter`, and choose `Auto` or an imported profile from the dropdown list.
 4. Select `Scene`, press `Enter`, and pick a scene to start it, or pick `OFF` to stop the active tunnel.
 5. Select `Verify Tunnel Exit & DNS`, and press `Enter` to see the public exit IP, round-trip latency, and DNS leak state.
@@ -51,13 +51,13 @@ Three other screens also connect to `cz-tunnel`:
 
 - `Menu -> Kali Arsenal -> USB & Hardware -> USB Arsenal` (and `Recon & Mapping -> Net Matrix`): includes a one-step `Borrow Host Proxy` toggle for `sidekick` over `usb0`.
 - `Menu -> Network -> Net Sharing -> Uplink`: opens a dropdown that switches [Net Sharing](sharing.md) between `Direct` and `Tunneled (<profile>)`.
-- `:8899` [Web KVM](web-kvm.md): includes a `Tunnel` button in the top bar of the `Screen` page. The import works only over [HTTPS](web-kvm.md#https-and-sudo). Paste a URI or WireGuard text, or upload a `.conf` or `.json` file from your browser.
+- `:8899` [Web KVM](web-kvm.md#tunnel-profile-import): the `Tunnel` button imports a URI, WireGuard text, or a `.conf` or `.json` file from your browser, over HTTPS.
 
 ## Import Profiles from QR, URIs, or Files
 
 `cz-tunnel` accepts standard WireGuard `.conf` files and proxy URIs (`socks5://`, `socks5h://`, `socks4://`, `http://`, `https://`, `ss://`, `vless://`, `trojan://`, and `hy2://`). You can also import a `sing-box` outbound JSON file. Every profile file uses `0600` permissions, and `list-profiles` masks passwords and tokens in its output.
 
-Do not pass secret tokens or passwords directly in shell arguments when you want zero disk trace. Interactive shells record command arguments in `~/.zsh_history` on the microSD card even when `--storage ephemeral` is active. Instead, scan a QR code, use the Web KVM `Tunnel` drawer, or pipe the URI into `sudo cz-tunnel import --from stdin --storage ephemeral`.
+Do not put secret tokens or passwords in shell arguments. Shells record them in `~/.zsh_history` on the microSD card, also with `--storage ephemeral`. Instead, scan a QR code, use the Web KVM `Tunnel` drawer, or pipe the URI into `sudo cz-tunnel import --from stdin --storage ephemeral`.
 
 Run these commands in a terminal to import and list profiles:
 
@@ -90,7 +90,9 @@ Use `sidekick` when the CardputerZero connects to your computer over one USB-C c
 2. On your computer, bind your HTTP or SOCKS5 proxy to `10.55.0.2` (or open an SSH reverse SOCKS tunnel with `ssh -R 1080 kali@10.55.0.1`).
 3. On the CardputerZero, select `Sidekick` in `Tunnel / VPN -> Scene`, or run `sudo cz-tunnel up --scene sidekick`.
 
-Without `--upstream`, `sidekick` probes `10.55.0.2` on ports `1080`, `7890`, `10808`, and `8080`, plus `127.0.0.1:1080`, with a 250 ms timeout. It writes `/run/cz-tunnel/proxy.env` and `/run/cz-tunnel/apt-proxy.conf` (loaded by `apt`). A prompt hook in `/etc/profile.d/cz-tunnel.sh` loads `proxy.env` in open Zsh and Bash shells and unsets all `*_PROXY` variables at the next prompt when `proxy.env` disappears. If you unplug USB-C or switch USB to `HOST`, a `udev` rule deletes both files within one second. Terminal commands then do not hang.
+Without `--upstream`, `sidekick` looks for a proxy on `10.55.0.2` (ports `1080`, `7890`, `10808`, and `8080`) and on `127.0.0.1:1080`.
+
+Open Zsh and Bash shells load the proxy settings from `/run/cz-tunnel/proxy.env` at the next prompt, and `apt` uses `/run/cz-tunnel/apt-proxy.conf`. If you unplug USB-C or switch USB to `HOST`, both files disappear within one second, so terminal commands do not hang.
 
 If you run tools that ignore proxy environment variables, pass `--scope global-tun --engine hev` to route full Layer 3 traffic over `usb0` through `hev-socks5-tunnel`:
 
@@ -120,7 +122,9 @@ sudo cz-tunnel up --scene travel-router --profile hotel-wg --share-mode hotspot
 sudo cz-tunnel portal-grace --seconds 120
 ```
 
-During `portal-grace`, the status badge shows `PORTAL`. On `travel-router`, the first phone or laptop on your CardputerZero hotspot can complete the hotel splash login directly. As soon as an HTTP `204` connectivity probe succeeds, or when the timer ends, `cz-tunnel` restores strict DNS and kill-switch protection. If restoring routes or DNS fails at expiration under `--killswitch strict`, `cz-tunnel` enters `KILL` (`killswitch-hold`) so traffic cannot leak in the clear.
+During `portal-grace`, the status badge shows `PORTAL`. On `travel-router`, the first phone or laptop on your hotspot can complete the hotel login page.
+
+When the login succeeds (an HTTP `204` probe) or the timer ends, `cz-tunnel` restores the strict DNS and kill-switch rules. If it cannot restore them under `--killswitch strict`, it changes to `KILL` (`killswitch-hold`), so traffic cannot leak.
 
 ### Scene 4: `surgical` and `px` (Per-Command Proxy Wrapping)
 
@@ -146,7 +150,7 @@ Use `dropbox` when you leave the CardputerZero on USB-C wall power in `HOST` mod
 
 `dropbox` turns on `--stealth-couple on` and `--storage ephemeral` by default. Incoming packets to ports `22`, `5900`, and `8899` on `lan0` and `wlan0` drop at the firewall. SSH and Web KVM stay reachable over the tunnel interface (`wg0` or `tailscale0`) and over USB-C (`usb0`).
 
-For `--engine ssh`, the worker runs non-interactively with `BatchMode=yes` and `ExitOnForwardFailure=yes`. You can pass `--ssh-key` and `--ssh-known-hosts` explicitly. Without `--ssh-key`, `cz-tunnel` finds keys in the calling `sudo` user directory (`/home/kali/.ssh/`) or `/root/.ssh/` and stages them in `/run/cz-tunnel/workers/` with `0600` permissions.
+For `--engine ssh`, the worker runs without prompts. You can pass `--ssh-key` and `--ssh-known-hosts`. Without `--ssh-key`, `cz-tunnel` uses the keys in the `.ssh` directory of the `sudo` user or of `root`, and stages them in `/run/cz-tunnel/workers/` with `0600` permissions.
 
 ```bash
 # Reverse WireGuard call-home (adds PersistentKeepalive = 25 automatically):
@@ -165,7 +169,12 @@ sudo cz-tunnel up --scene dropbox --profile c2-ts
 
 Use `iot-tap` to inspect an IoT device on `lan0` without running heavy Java or Python proxies in the 414 MiB RAM. Connect `wlan0` (or a VPN) to your lab network, set the physical USB switch to `HOST`, and plug the target device into `lan0`.
 
-`cz-tunnel` assigns `10.66.0.1/24` to `lan0` and starts a scoped `dnsmasq` DHCP pool (`10.66.0.10` through `10.66.0.50`). Firewall rules in `inet cz_tunnel` accept DHCP (`:67`), redirected DNS (`:53`), and optional port `8088` on `10.66.0.1`, while blocking all other CardputerZero ports. The firewall rejects QUIC (`udp/443`) and encrypted DNS (`:853`) so targets fall back to TCP `:443`. It also drops packets from `lan0` toward private lab subnets (`10.0.0.0/8`, `172.16.0.0/12`, `192.168.0.0/16`, `169.254.0.0/16`). Policy routing forwards TCP and DNS from `lan0` to your workstation listener (`hev` for SOCKS5, or `redsocks` `http-connect` for Burp Suite and `mitmproxy`).
+`cz-tunnel` assigns `10.66.0.1/24` to `lan0`, and gives the target an address from `10.66.0.10` to `10.66.0.50` (DHCP). Then these rules apply to the target:
+
+- TCP and DNS go to your workstation: through `hev` for SOCKS5, or through `redsocks` (`http-connect`) for Burp Suite and `mitmproxy`.
+- The firewall rejects QUIC (`udp/443`) and encrypted DNS (`:853`), so the target uses TCP `:443` instead.
+- The target cannot reach private subnets (`10.0.0.0/8`, `172.16.0.0/12`, `192.168.0.0/16`, `169.254.0.0/16`).
+- On the CardputerZero, the target reaches only DHCP, DNS, and the optional port `8088`.
 
 If you pass `--ca-cert`, `cz-tunnel` serves the public certificate file at `http://10.66.0.1:8088/ca.crt` so you can install it on the target device:
 
@@ -225,14 +234,14 @@ Four optional engines live in `Menu -> Settings -> Apps & Updates -> Extra Packa
 - `Tailscale` (`tailscale`): WireGuard mesh reachback and subnet routing for `dropbox`.
 - `Tor` (`tor`): SOCKS5 onion routing for `surgical`, `shield`, and `travel-router`.
 
-Installing an optional package keeps its upstream boot service disabled so idle RAM does not grow. Go worker units (`sing-box`, `ligolo-ng`, `tailscale`) set `GOGC=25`, `GOMEMLIMIT=48MiB`, and `MemoryMax=64M`. Each worker then fits alongside `czctl` and Sway inside the 414 MiB Linux memory budget.
+Optional packages do not start at boot, so idle RAM does not grow. The Go workers (`sing-box`, `ligolo-ng`, `tailscale`) have a memory limit of 64 MB each.
 
 ## Physical USB Switch Behavior
 
-On the CardputerZero hardware, the left-side `SLAVE` / `HOST` switch multiplexes the USB bus. In `SLAVE` mode, right-side USB-C exposes `usb0` (`10.55.0.1`), and the internal USB hub disconnects `lan0` Ethernet and USB-A. In `HOST` mode, `lan0` and USB-A turn on, and `usb0` turns off.
+The left-side `SLAVE` / `HOST` switch selects what the USB bus connects. In `SLAVE` mode, the right-side USB-C port gives `usb0` (`10.55.0.1`), and `lan0` and USB-A are off. In `HOST` mode, `lan0` and USB-A are on, and `usb0` is off.
 
-A `udev` rule (`90-cz-tunnel-usb.rules`) and a NetworkManager dispatcher script notify `cz-tunnel` whenever `usb0` or `lan0` appears or disappears:
+When `usb0` or `lan0` appears or disappears, `cz-tunnel` does what `--on-usb-flip` says:
 
-- `auto-teardown` (`sidekick`): switching from `SLAVE` to `HOST` stops `sidekick` right away and deletes `/run/cz-tunnel/proxy.env` and `/run/cz-tunnel/apt-proxy.conf`.
-- `pause-wait` (`travel-router`, `dropbox`, `iot-tap`): switching to `SLAVE` while a scene uses `lan0` moves the status badge to `WAIT-LAN` while keeping `usb0` open. Switching back to `HOST` restores `lan0` configuration and resumes the active badge.
-- `ignore` (`shield`, `surgical`): USB transitions leave the Wi-Fi tunnel or local SOCKS wrapper running without interruption.
+- `auto-teardown` (`sidekick`): switching to `HOST` stops `sidekick` and removes its proxy settings.
+- `pause-wait` (`travel-router`, `dropbox`, `iot-tap`): switching to `SLAVE` while a scene uses `lan0` shows the `WAIT-LAN` badge. Switching back to `HOST` resumes the scene. `usb0` stays open.
+- `ignore` (`shield`, `surgical`): the Wi-Fi tunnel or the local SOCKS wrapper keeps running.

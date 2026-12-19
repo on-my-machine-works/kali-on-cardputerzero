@@ -2,7 +2,7 @@
 
 [Kali Cyberdeck Edition](../README.md) / [Docs](README.md) / Build, Deploy and Test
 
-Building follows the [Kali custom Raspberry Pi image](https://www.kali.org/docs/development/custom-raspberry-pi-image/) layout on a Debian, Ubuntu, or Kali host (~15 GB free disk space). APT indices and M5Stack sources are checked against PGP `InRelease` metadata and [`upstream.lock.json`](../upstream.lock.json), and every Cortex-A53 binary is checked with `objdump -d` to reject unguarded ARMv8.1+ LSE instructions.
+Building follows the [Kali custom Raspberry Pi image](https://www.kali.org/docs/development/custom-raspberry-pi-image/) layout. You need a Debian, Ubuntu, or Kali host with about 15 GB of free disk space. The build checks its sources against PGP metadata and [`upstream.lock.json`](../upstream.lock.json), and rejects binaries with instructions that the Cortex-A53 does not have.
 
 ```bash
 sudo apt update && sudo apt install -y \
@@ -47,9 +47,9 @@ make -C installer check
 
 ## Test a Running Device
 
-You can run [`scripts/test-live-device.py`](../scripts/test-live-device.py) from your computer over SSH or on the CardputerZero with `--local`. The script runs its checks in six stages. Stage 5 turns on the Web KVM in `USB` mode for the test (reachable only over `127.0.0.1` and the USB-C cable), and before exit the script restores the Web KVM and VNC settings. It does not change network interfaces, radio states, or files in `/boot/firmware`.
+[`scripts/test-live-device.py`](../scripts/test-live-device.py) runs from your computer over SSH, or on the CardputerZero with `--local`. It does not change network interfaces, radio states, or files in `/boot/firmware`. Stage 5 turns on the Web KVM in `USB` mode, and the script restores the Web KVM and VNC settings before it exits.
 
-The six stages make sure that each layer of the OS works on hardware:
+The script has six stages:
 
 1. Boot and security: `/etc/cz-release` matches `uname -r`, mounts are read-write, `zram` and APT holds are active, system paths are `0:0`, and `visudo` passes.
 2. Hardware drivers: display, `seat1` keypad, battery gauge, `powerfail_suo`, audio, RTC, IMU, IR, and camera nodes exist, and backlight and `M5IOE1` rails are writable.

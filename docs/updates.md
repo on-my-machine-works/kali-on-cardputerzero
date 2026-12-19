@@ -2,9 +2,12 @@
 
 [Kali Cyberdeck Edition](../README.md) / [Docs](README.md) / Over-the-Air and Offline Updates (`cz-ota`)
 
-You do not need to clone this repository or re-flash your microSD card to update the Cyberdeck shell, apps, or scripts:
+You can update the Cyberdeck shell, apps, and scripts without this repository and without flashing the microSD card again.
 
-- Update from the screen: Open `Menu -> Settings -> Apps & Updates -> Update Kali CZ` and press `Update`. The updater downloads the latest Ed25519-signed bundle (about 25 MiB) from GitHub Releases and saves a rollback backup. It updates the shell, Sway runtime, CLI tools, and board drivers (`powerfail_suo.ko`) and keeps `/home/kali` and your installed Kali tools intact. If the new shell fails its 8-second startup test, `cz-ota` restores the backup automatically.
+- **Update from the screen**: open `Menu -> Settings -> Apps & Updates -> Update Kali CZ` and press `Update`.
+  - The updater downloads the latest signed bundle (about 25 MiB) from GitHub Releases, and saves a rollback backup.
+  - It updates the shell, the Sway runtime, the CLI tools, and the board drivers. It keeps your files and your Kali tools. In `~/Apps`, it moves or removes old copies of the built-in apps.
+  - If the new shell fails its 8-second startup test, `cz-ota` restores the backup.
 - **Update or roll back from a terminal**:
   ```bash
   cz-ota status                                       # Show installed version and rollback backup

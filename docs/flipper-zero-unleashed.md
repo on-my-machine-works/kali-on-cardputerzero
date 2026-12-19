@@ -9,7 +9,7 @@
 
 ## Why Emulate Flipper Zero Here?
 
-This experimental feature tests a new direction for [`zero2zero`](https://github.com/on-my-machine-works/zero2zero). Instead of linking two separate devices, it emulates the Flipper system on the CardputerZero and uses the onboard hardware directly. The `QEMU` engine uses extra battery power while active, so `czctl` freezes it at `0%` CPU whenever you switch away or exit.
+This experimental feature tests a new direction for [`zero2zero`](https://github.com/on-my-machine-works/zero2zero). Instead of linking two separate devices, it emulates the Flipper system and uses the onboard hardware. The emulator uses extra battery power while it runs, so `czctl` freezes it at `0%` CPU when you switch away.
 
 The Flipper community already maintains a rich collection of field tools and protocols. With the `CC1101 + NFC` Cap, the Flipper Sub-GHz and NFC apps use real radios on the CardputerZero. This support works only in part (see [CC1101 + NFC Cap (Partial)](#cc1101--nfc-cap-partial)).
 
@@ -125,7 +125,7 @@ cz-unleashed --hmp "info power"             # Query the private QEMU HMP monitor
 
 ## Resource Footprint and Licensing
 
-The preinstalled wrapper adds about 2.5 MiB to the compressed `.img.xz` image and `cz-ota` bundle (about 10 MiB uncompressed on `/`). Every shared library used by `panel` and `qemu-system-arm` is already present in the base system, so it pulls in zero extra APT packages. When the app is closed, it uses `0 B` of RAM, `0.0%` CPU, and zero background services:
+The app adds no APT packages. When it is closed, it uses no RAM or CPU:
 
 - Compressed `.img.xz` and `cz-ota` size delta: about 2.5 MiB
 - Uncompressed rootfs files (`/usr/lib/cz-unleashed/` and `/usr/bin/cz-unleashed`): about 10 MiB

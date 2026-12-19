@@ -10,7 +10,7 @@ Cyberdeck Edition is an opinionated [Kali Linux](https://www.kali.org/) remix bu
 
 My CardputerZero arrived after a long wait from its Kickstarter campaign. Once I held it, I saw that the hardware fit this kind of system well. While also waiting for [Flipper One](https://docs.flipper.net/one), I combined its handheld UI ([`flipctl-slint`](https://github.com/flipperdevices/flipctl-slint)), `arm64` Kali tools, and M5Stack drivers.
 
-At boot, the LCD wakes in under 10 seconds and the `320x170` handheld shell (`czctl`) is ready in about 13 seconds from flipping the power switch, using about 110 MiB of RAM at idle. You get pixel terminals (`cz-term`), hardware switches, and Kali, M5, and [Flipper App Store](https://github.com/flipperdevices/flipctl-apps) apps. To use the stock M5 carousel, open [`APPLaunch`](https://github.com/CardputerZero/launcher) from `Menu -> M5 Launcher`. When you connect an HDMI monitor or VNC client, a tiling Kali Desktop starts on demand.
+The screen wakes in under 10 seconds, and the `320x170` handheld shell (`czctl`) is ready about 13 seconds after you flip the power switch. It uses about 110 MiB of RAM at idle. From it, you open pixel terminals (`cz-term`), hardware switches, and Kali, M5, and [Flipper App Store](https://github.com/flipperdevices/flipctl-apps) apps. The [Kali desktop](docs/desktop.md) starts on demand for HDMI, Remote VNC, or the Web KVM `Desktop` page.
 
 <p align="center">
   <img src="docs/media/czctl-demo.gif" width="662" alt="Animated walkthrough of Kali Linux Cyberdeck Edition on CardputerZero" />
@@ -41,7 +41,7 @@ At boot, the LCD wakes in under 10 seconds and the `320x170` handheld shell (`cz
     <td width="33%" align="center" valign="top">
       <img src="docs/media/desktop-sway-tiling.png" width="100%" alt="Kali Sway tiling desktop" /><br />
       <b>Desktop</b><br />
-      <sub>The Kali tiling desktop over HDMI or VNC, with the built-in keyboard or a USB keyboard and mouse. It runs only while you use it.</sub>
+      <sub>Use the Kali tiling desktop over HDMI, VNC, or a browser tab. Control it with the built-in keyboard or a USB keyboard and mouse.</sub>
     </td>
     <td width="33%" align="center" valign="top">
       <img src="docs/media/web-kvm-phone-upright.png" width="100%" alt="Web KVM in a phone browser" /><br />
@@ -54,7 +54,7 @@ At boot, the LCD wakes in under 10 seconds and the `320x170` handheld shell (`cz
 | Remote access | Port | What you get |
 | :--- | :--- | :--- |
 | [Web KVM](docs/web-kvm.md) | `:8899` | The device screen, the Kali desktop, and the App Deck in a browser on a computer or phone. Off by default, and protected by a PIN. |
-| [VNC](docs/desktop.md) | `:5900` | The Kali desktop in any VNC viewer. Off by default. |
+| [VNC](docs/desktop.md) | `:5900` | The Kali desktop in a VNC viewer. Off by default. [Harden requires an encrypted connection](docs/security.md#vnc-password). |
 | SSH | `:22` | A shell, as on any Kali system. |
 
 All three work over Wi-Fi or Ethernet. Over [one USB-C cable](docs/usb-and-wireless.md), the device is also a USB network adapter at `10.55.0.1`, so they work with no network at all.
@@ -67,13 +67,14 @@ Cyberdeck Edition is opinionated, and a bit geeky. I made it for how I like to u
 - Most work happens in a terminal. The web browser, Chawan, shows pages as text with simple images, and JavaScript is off.
 - Help is text too: `tldr` examples and `man` pages, from `Settings -> Apps & Updates -> Extra Packages`.
 - The system keeps only what the device needs. You add tools such as `git`, compilers, and Python tools from `Extra Packages`, or with `apt`, when you want them.
-- A graphical desktop starts only when you connect HDMI or VNC. It is a tiling desktop (Sway) that you drive from the keyboard, with the NetSurf web browser.
+- The Kali desktop uses Sway, a keyboard-driven tiling window manager, and includes the NetSurf web browser.
 
 It still fits in with what the device already has:
 
 - The hardware works in Kali: the screen, keyboard, audio, camera, Wi-Fi, Bluetooth, infrared, battery gauge, motion sensors, clock, and the Grove and 14-pin Cap ports. Menus control most of them. [Hardware Support](docs/hardware.md) lists each part with its chip and driver.
-- M5 apps run too. `Menu -> Apps` lists them next to the Kali tools, and `Menu -> M5 Launcher` opens the stock M5 carousel.
-- Kali can share the SD card with Stock CardputerZero OS. With Dual-Boot, the installer keeps Stock OS, its files and apps, and your Wi-Fi settings. To switch, open `Menu -> Apps -> System -> Boot Stock OS` in Kali, or press `[7] BOOT` in the `Kali Cyberdeck` app on Stock OS. The same app can remove Kali later and give the space back.
+- M5 apps run too. `Menu -> Apps` lists them next to the Kali tools, and `Menu -> M5 Launcher` opens the stock M5 carousel ([`APPLaunch`](https://github.com/CardputerZero/launcher)).
+- Kali can share the SD card with Stock CardputerZero OS. With Dual-Boot, the installer keeps Stock OS, its files and apps, and your Wi-Fi settings.
+- To switch to Stock OS, open `Menu -> Apps -> System -> Boot Stock OS`. To switch back, press `[7] BOOT` in the `Kali Cyberdeck` app on Stock OS. That app can also remove Kali and give the space back.
 
 If you want a more graphical general-purpose system, where you seldom need a terminal, [Gh0st OS](https://github.com/therezor/CardPuterZeroOS) and Stock CardputerZero OS are both good choices.
 
@@ -81,32 +82,33 @@ If you want a more graphical general-purpose system, where you seldom need a ter
 
 Every part of the system fits the handheld screen, thumb keyboard, and hardware ports:
 
-- The `czctl` `320x170` shell maps keys `4` through `8` to on-screen buttons, shows a loading spinner during app handoff, and includes a `Tab` app switcher (`Opt+Tab` in the terminal and the browser).
-- The [ProFont](https://tobiasjung.name/profont/) terminal (`cz-term`) switches between four font sizes, tracks command history with `OSC 133`, and includes the [`ov`](https://github.com/noborus/ov) pager. `Settings -> Apps & Updates -> Extra Packages` installs more tools when you want them, such as [`tldr`](https://github.com/tealdeer-rs/tealdeer) pages, `man`, and `git`.
-- `cz-term` shows pictures (kitty graphics and sixel) and Chinese, Japanese, and Korean text. `Menu -> Web Browser` installs and opens [Chawan](https://chawan.net/), a text web browser that shows page layouts and images, with `BACK`, `URL`, `LINKS`, and `SEARCH` keys on the bottom bar.
+- The `czctl` `320x170` shell maps keys `4` through `8` to on-screen buttons, shows a loading spinner during app handoff, and includes a `Tab` app switcher (`Alt+Tab` in the terminal and the browser).
+- The [ProFont](https://tobiasjung.name/profont/) terminal (`cz-term`) has four font sizes, keeps shell sessions running when you close it, jumps between commands, and includes the [`ov`](https://github.com/noborus/ov) pager.
+- `Extra Packages` installs more tools when you want them, such as [`tldr`](https://github.com/tealdeer-rs/tealdeer) pages, `man`, and `git`.
+- `cz-term` shows pictures (kitty graphics and sixel) and Chinese, Japanese, and Korean text. `Menu -> Web Browser` opens [Chawan](https://chawan.net/), a text web browser with page layouts and images.
 - `Menu -> QR Scanner` reads text, Wi-Fi, WireGuard, and SSH key codes with the camera. `Fn + V` pastes recent values in the terminal, `Looking Glass`, and `Net Map`.
 - Built-in menus control Wi-Fi (with QR scan and share), Bluetooth, infrared, audio, the 8 MP camera, 5V Grove/EXT rails, and 14-pin Caps.
 - One USB-C cable runs private Ethernet (`10.55.0.1`) alongside BadUSB keystrokes (`cz-badusb`), [MTP](https://github.com/Viveris/uMTP-Responder) files, `.iso` images, or FAT32 drives.
 - `Net Sharing` turns the device into a pocket travel router: it shares Ethernet as a WPA2 Wi-Fi hotspot, or shares Wi-Fi with a wired device on the Ethernet port.
-- `Tunnel / VPN` (`cz-tunnel`) runs six zero-idle-RAM proxy and VPN scenes: borrow a laptop proxy over USB-C, lock down Wi-Fi or the hotspot with WireGuard and `nftables`, wrap single commands with `px`, call home as a headless dropbox, or isolate an IoT target on `lan0`, with camera QR and Web KVM profile import.
+- `Tunnel / VPN` (`cz-tunnel`) has six proxy and VPN scenes. For example, borrow the proxy of a laptop over USB-C, send all traffic through WireGuard, or wrap one command with `px`. It uses no RAM when it is off.
 - `Stealth mode` randomizes your MAC address, hides your hostname, and drops incoming Wi-Fi, Ethernet, and modem traffic while keeping your tools and USB-C link active.
-- The `:8899` browser Web KVM stays off by default. When you enable it, a PIN protects the live screen, the remote keyboard, and the Kali desktop in a browser tab.
-- `Menu -> Apps` groups Kali, M5, and [Flipper App Store](https://github.com/flipperdevices/flipctl-apps) apps by category, and `Settings -> Apps & Updates -> App Manager` installs or removes packages from both stores.
-- No desktop runs in handheld mode. When you plug in HDMI, enable `:5900` VNC, or open the Web KVM `Desktop` page, the Kali tiling desktop starts and takes CardputerZero keyboard and mouse input. While a monitor is connected, the idle screen also shows the workspace and the CPU, RAM, and ZRAM use.
+- The browser Web KVM (`:8899`) is off by default. A PIN protects the live screen, the remote keyboard, and the Kali desktop.
+- `Menu -> Apps` groups Kali, M5, and Flipper apps by category. `App Manager` installs or removes apps from both stores.
+- By default, Sway stays running while an HDMI monitor is connected, Remote VNC is enabled, or a Web KVM `Desktop` tab is open. Closing a VNC viewer leaves Remote VNC enabled.
 - When you flip the physical power switch off, the kernel blanks the LCD, flushes writes, and remounts `/` and `/boot/firmware` read-only before cutoff.
 
 ## Boot Time, Memory, Disk, and Battery Life
 
-The CardputerZero pairs a quad-core Cortex-A53 processor with 512 MB of LPDDR2 RAM and a 64 MiB video carveout. Linux gets about 414 MiB of that RAM. The system adds about 310 MiB of ZRAM (compressed swap that lives in RAM) and stops unused desktop and server services at boot. The numbers below are rounded from measurements on a CardputerZero. They change a little from release to release:
+The CardputerZero has a quad-core Cortex-A53 processor and 512 MB of LPDDR2 RAM. Linux gets about 414 MiB of it, and the system adds about 310 MiB of ZRAM (compressed swap in RAM). These numbers are rounded from measurements on a CardputerZero, and change a little from release to release:
 
 | Metric | Approximate Value | Notes |
 | :--- | :--- | :--- |
 | Cold power-switch boot | ~10 s to backlight and splash, ~13 s to the live `czctl` UI | About 5 s of VideoCore firmware, then about 8 s of Linux to the first frame |
 | Idle handheld RAM | ~110 MiB used, ~300 MiB available | `czctl` itself holds about 10 MiB |
-| Active Sway desktop RAM | ~150 MiB used | Starts on HDMI connect or VNC start, then stops on disconnect |
+| Active Sway desktop RAM | ~150 MiB used | Shared by HDMI, Remote VNC, and the Web KVM `Desktop` page |
 | Installed system (`/`) | 3 to 4 GiB, about 900 packages | Fits 16 GB cards |
 | Boot partition (`/boot/firmware`) | ~110 MiB used of 512 MiB | Kali files sit under `os_prefix=kali/` on Dual-Boot cards |
-| Battery life (1,750 mAh) | ~9.5 h idle with the screen on, ~11.5 h with it off, ~2.5 h with all four cores busy | Measured with the battery gauge, default settings, Wi-Fi connected. HDMI, USB devices, and busy radios shorten it. See [Battery Life](docs/hardware.md#battery-life) |
+| Battery life (1,750 mAh) | ~9.5 h idle with the screen on, ~11.5 h with it off, ~2.5 h with all four cores busy | Wi-Fi connected, default settings. See [Battery Life](docs/hardware.md#battery-life) |
 | Download sizes | ~800 MiB image (`.img.xz`), ~25 MiB update (`cz-ota`) | Sparse `ext4` image, Ed25519-signed update bundle |
 
 ---
@@ -115,29 +117,36 @@ The CardputerZero pairs a quad-core Cortex-A53 processor with 512 MB of LPDDR2 R
 
 ### Install on Stock CardputerZero OS (No PC Needed)
 
-If your device runs Stock CardputerZero OS, you can install **Kali Cyberdeck** over Wi-Fi with no computer or SD card reader. You can **keep Stock OS and Dual-Boot** (32 GB+ microSD recommended) or **replace Stock OS completely** (16 GB+ microSD):
+If your device runs Stock CardputerZero OS, you can install **Kali Cyberdeck** over Wi-Fi with no computer or SD card reader. You can **keep Stock OS and Dual-Boot** (32 GB+ microSD recommended) or **erase the entire card with Full Replace** (16 GB+ microSD).
 
-1. From the [CardputerZero AppStore](https://cardputer.cc/#/apps/KALI): Open `STORE`, press `5` (`Share Code`), enter `KALI`, and press `Enter`.
-2. **Or from the built-in `CLI` app**:
-   ```bash
-   curl -fsSLO https://github.com/on-my-machine-works/kali-on-cardputerzero/releases/latest/download/kali-cyberdeck-installer-arm64.deb
-   sudo apt install ./kali-cyberdeck-installer-arm64.deb
-   ```
-3. Open **`Kali Cyberdeck`** from the launcher and pick **Dual-Boot** or **Full Replace**.
+> [!WARNING]
+> Back up your card first and keep the device powered throughout installation. A power loss while Dual-Boot shrinks the Stock OS partition can corrupt Stock OS. See [Install and First Boot](docs/install.md).
+
+Install the **Kali Cyberdeck** app using either method.
+
+- Open the [CardputerZero AppStore](https://cardputer.cc/#/apps/KALI) (`STORE`), press `5` (`Share Code`), enter `KALI`, and press `Enter`.
+- Alternatively, run these commands in the built-in `CLI` app.
+
+  ```bash
+  curl -fsSLO https://github.com/on-my-machine-works/kali-on-cardputerzero/releases/latest/download/kali-cyberdeck-installer-arm64.deb
+  sudo apt install ./kali-cyberdeck-installer-arm64.deb
+  ```
+
+Open **`Kali Cyberdeck`** from the launcher and select **Dual-Boot** or **Full Replace**.
 
 ### Flash the Image from a PC
 
-Download `kali-cardputerzero-arm64.img.xz` from the [latest release](https://github.com/on-my-machine-works/kali-on-cardputerzero/releases/latest) and write it to a 16 GB+ microSD card. [Install and First Boot](docs/install.md) gives the steps for Raspberry Pi Imager, BalenaEtcher, and `dd`.
+Download `kali-cardputerzero-arm64.img.xz` from the [latest release](https://github.com/on-my-machine-works/kali-on-cardputerzero/releases/latest) and write it to a 16 GB+ microSD card. [Install and First Boot](docs/install.md) gives the steps for Raspberry Pi Imager, balenaEtcher, and the Linux `dd` command.
 
 ### Default Access
 
 - **Login**: `kali` / `kali` (passwordless `sudo` enabled)
 - **SSH**: `ssh kali@<cardputer-ip>` (or `ssh kali@10.55.0.1` over USB-C OTG). `Settings -> Security -> Login & Access -> SSH` can accept [keys only](docs/security.md#let-only-your-keys-log-in-over-ssh).
 - **Web KVM (`:8899`)**: **Off by default**. See [Security: Device Lock, Stealth Mode and Web KVM](docs/security.md).
-- **Device lock**: hold `Tab` to lock. By default, `Tab` or `Enter` unlocks. `Settings -> Security -> Device Lock` can ask for your login password instead. **`Hardening -> Harden`** in `Settings -> Security` also makes `sudo` ask for the password and SSH take keys only. See [Lock the Device](docs/security.md#lock-the-device).
+- **Device lock**: hold `Tab` to lock, and press `Tab` or `Enter` to unlock. The lock can ask for your login password instead. See [Lock the Device](docs/security.md#lock-the-device).
 
 > [!IMPORTANT]
-> Like upstream Kali ARM images, SSH and passwordless `sudo` ship with `kali` / `kali`. Change the password on first login (`Settings -> Security -> Login & Access -> Login Password`, or `passwd` in a terminal). Before you leave the device somewhere, use `Settings -> Security -> Hardening -> Harden`. Turn on **Stealth Mode** before connecting to untrusted networks.
+> Like upstream Kali ARM images, SSH and passwordless `sudo` ship with `kali` / `kali`. Change the password on first login (`Settings -> Security -> Login & Access -> Login Password`, or `passwd` in a terminal). Before you leave the device somewhere, [harden it](docs/security.md#harden-the-device). Turn on **Stealth Mode** before connecting to untrusted networks.
 
 ---
 
@@ -215,27 +224,29 @@ The physical keymap, every menu, and the two app stores are in [Controls, Menus 
   <sub><b>Flipper Zero Unleashed</b>: the Flipper desktop with the <code>CC1101 + NFC</code> Cap on the <code>SUB</code> and <code>NFC</code> rails</sub>
 </p>
 
-`Flipper Zero Unleashed` builds on [`zero2zero`](https://github.com/on-my-machine-works/zero2zero). It emulates the Flipper Zero system on the CardputerZero and maps its virtual peripherals to real hardware: Bluetooth LE, infrared, BadUSB, audio, and battery telemetry. This brings the existing Flipper software library to CardputerZero. With the `CC1101 + NFC` Cap, Sub-GHz and NFC work in part. No Flipper firmware ships in the image: the app downloads [Unleashed](https://github.com/DarkFlippers/unleashed-firmware) from GitHub on first launch. Read [Flipper Zero Unleashed](docs/flipper-zero-unleashed.md) for the controls, bridges, and CLI.
+`Flipper Zero Unleashed` emulates the Flipper Zero system on the CardputerZero, so you can run the existing Flipper software library. It builds on [`zero2zero`](https://github.com/on-my-machine-works/zero2zero). Bluetooth LE, infrared, BadUSB, audio, and the battery gauge use the real hardware. With the `CC1101 + NFC` Cap, Sub-GHz and NFC work in part.
+
+No Flipper firmware ships in the image: the app downloads [Unleashed](https://github.com/DarkFlippers/unleashed-firmware) from GitHub on first launch. [Flipper Zero Unleashed](docs/flipper-zero-unleashed.md) gives the controls, bridges, and CLI.
 
 ## Hardware Support
 
-Board support combines [Raspberry Pi Linux](https://github.com/raspberrypi/linux) (`6.18.39+rpt-rpi-v8`), drivers and Device Tree overlays from [`m5stack-linux-dtoverlays`](https://github.com/m5stack/m5stack-linux-dtoverlays), and configuration from [`CardputerZero/pi-gen`](https://github.com/CardputerZero/pi-gen). Supported parts include the Raspberry Pi CM0 (`RP3A0`), `ST7789v3` 1.9" LCD, `TCA8418` 46-key keypad, `ES8389` audio, `BCM43439` Wi-Fi and Bluetooth 5.0, the built-in USB Ethernet port (`lan0`), Sony `IMX219` camera, `BQ27220` battery gauge, `BMI270` + `BMM150` IMU, `RX8130CE` RTC, IR TX/RX, USB-C OTG, Grove, and the 14-pin Cap header (LoRa/GNSS and `CC1101` + NFC Caps). The [Hardware Support](docs/hardware.md) page lists the driver and tools for each one.
+Board support combines [Raspberry Pi Linux](https://github.com/raspberrypi/linux), drivers and Device Tree overlays from [`m5stack-linux-dtoverlays`](https://github.com/m5stack/m5stack-linux-dtoverlays), and configuration from [`CardputerZero/pi-gen`](https://github.com/CardputerZero/pi-gen). It covers the built-in hardware, the LoRa/GNSS Cap and, in part, the `CC1101 + NFC` Cap. [Hardware Support](docs/hardware.md) lists the chip, driver, and tools for each part.
 
 ## Documentation
 
 | Page | What it covers |
 | :--- | :--- |
 | [Install and First Boot](docs/install.md) | Dual-Boot or Full Replace from Stock OS, flashing from a PC, default access |
-| [Controls, Menus and App Stores](docs/controls.md) | Physical keymap, built-in menus, QR Scanner, M5 Launcher, `App Manager` for M5 and Flipper apps |
-| [`cz-term` and `ov`](docs/terminal.md) | Scrollback, `OSC 133` command marks, `DECK` mode, recent values (`Fn + V`), the `ov` pager, `tldr`, pictures, the Chawan web browser |
-| [Web KVM in a Browser](docs/web-kvm.md) | The device, the Kali desktop, and the App Deck from a browser on a computer or phone, live capture with Wireshark |
-| [Security](docs/security.md) | Lock the device with your password, change or generate the password, let only your keys log in over SSH, replace the SSH host keys, make `sudo` ask for the password, harden the device in one step, lock down incoming access, choose and protect the Web KVM PIN, see what the device leaves open |
-| [OTA Updates](docs/updates.md) | Ed25519-signed `cz-ota` updates, offline install, rollback |
+| [Controls, Menus and App Stores](docs/controls.md) | Keymap, built-in menus, QR Scanner, M5 Launcher, `App Manager` |
+| [Terminal, Sessions and Web Browser](docs/terminal.md) | Scrollback, sessions, `DECK` mode, the `ov` pager, `tldr`, pictures, the Chawan web browser |
+| [Web KVM in a Browser](docs/web-kvm.md) | The device, the Kali desktop, and the App Deck in a browser |
+| [Security](docs/security.md) | Device lock, login password, SSH keys, `sudo`, one-step hardening, Stealth Mode, Web KVM PIN |
+| [OTA Updates](docs/updates.md) | Signed `cz-ota` updates, offline install, rollback |
 | [USB-C OTG, BadUSB and Wireless](docs/usb-and-wireless.md) | `usb0` Ethernet, BadUSB, MTP, bootable ISOs, monitor mode, Kali metapackages |
 | [Hotspot and Network Sharing](docs/sharing.md) | Ethernet to a Wi-Fi hotspot, or Wi-Fi to a wired device on `lan0` |
-| [Proxy, Tunnel and VPN](docs/tunnel.md) | Six `cz-tunnel` proxy and VPN scenes, `px` per-command wrapper, camera QR and Web KVM import, 0 MiB idle RAM |
+| [Proxy, Tunnel and VPN](docs/tunnel.md) | Six `cz-tunnel` proxy and VPN scenes, `px` command wrapper, profile import |
 | [Kali Desktop over HDMI or VNC](docs/desktop.md) | On-demand Sway desktop over HDMI, VNC, or a browser tab |
-| [Hardware Support](docs/hardware.md) | Every subsystem with its chip, driver, and tools, plus port notes |
+| [Hardware Support](docs/hardware.md) | Chips, drivers, and tools, port and Cap notes, battery life |
 | [Flipper Zero Unleashed](docs/flipper-zero-unleashed.md) | The experimental Flipper Zero emulator and its hardware bridges |
 | [Build, Deploy and Test](docs/building.md) | Build the image, deploy live, run the checks, repository layout |
 | [Licenses and Attribution](docs/licenses.md) | The license of each component |
