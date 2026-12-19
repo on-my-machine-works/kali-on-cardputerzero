@@ -105,7 +105,7 @@ LESSONS = [
     {
         "badge": "WELCOME",
         "title": "1 / 6 — Welcome to Tiling Windows!",
-        "keys": "[Opt] on Cardputer  =  [Alt]    •    [Super] on USB Keyboard",
+        "keys": "[Alt] on Cardputer    •    [Alt] or [Super] on USB Keyboard",
         "body": (
             "Unlike traditional desktops where windows overlap and need a mouse to drag around, "
             "<b>Sway</b> is a <b>tiling desktop</b>:\n\n"
@@ -122,86 +122,86 @@ LESSONS = [
     {
         "badge": "LESSON 1",
         "title": "2 / 6 — Open & Close Windows",
-        "keys": "[Opt] + [Enter]  Open Terminal     •     [Opt] + [Shift] + [Q]  Close Window",
+        "keys": "[Alt] + [Enter]  Open Terminal     •     [Alt] + [Shift] + [Q]  Close Window",
         "body": (
             "Let's see tiling in action right now!\n\n"
-            "1. Hold <b>Opt</b> (bottom-left on Cardputer, or <b>Alt / Super</b> on a USB keyboard) "
+            "1. Hold <b>Alt</b> (bottom-left on Cardputer, or <b>Alt / Super</b> on a USB keyboard) "
             "and press <b>Enter</b>.\n"
             "2. Watch how a <b>foot</b> terminal immediately snaps into the right half of the screen "
             "next to this guide — zero dragging needed!\n"
             "3. When you want to close whatever window has the <b>bright blue border</b>, press "
-            "<b>Opt + Shift + Q</b> (or type <tt>exit</tt> in a terminal).\n\n"
+            "<b>Alt + Shift + Q</b> (or type <tt>exit</tt> in a terminal).\n\n"
             "<b>Cardputer Tip:</b> <b>Shift</b>, <b>Fn</b>, and <b>Sym</b> on CardputerZero are "
-            "<b>sticky keys</b>! Instead of holding 3 keys at once (like <b>Opt + Shift + Q</b> or "
-            "<b>Opt + Shift + Arrows</b>), tap <b>Shift</b>, <b>Fn</b>, or <b>Sym</b> first to latch "
+            "<b>sticky keys</b>! Instead of holding 3 keys at once (like <b>Alt + Shift + Q</b> or "
+            "<b>Alt + Shift + Arrows</b>), tap <b>Shift</b>, <b>Fn</b>, or <b>Sym</b> first to latch "
             "it on, then press the remaining keys comfortably."
         ),
         "try_label": "Try It: Spawn a Terminal Beside This Guide",
         "try_action": "term",
-        "goal_hint": "Goal: Open at least one other window alongside this guide (Opt + Enter).",
+        "goal_hint": "Goal: Open at least one other window alongside this guide (Alt + Enter).",
     },
     {
         "badge": "LESSON 2",
         "title": "3 / 6 — Switch Focus & Move Tiles",
-        "keys": "[Opt] + [← ↑ ↓ →]  Focus Window     •     [Opt] + [Shift] + [← ↑ ↓ →]  Move Tile",
+        "keys": "[Alt] + [← ↑ ↓ →]  Focus Window     •     [Alt] + [Shift] + [← ↑ ↓ →]  Move Tile",
         "body": (
             "Notice the <b>bright Kali-blue border</b> around the active window — that shows where your typing goes.\n\n"
-            "• Press <b>Opt + Left / Right / Up / Down</b> (or <b>Opt + Tab</b>) to jump focus between windows.\n"
-            "• Add <b>Shift</b> (<b>Opt + Shift + Left / Right</b>) to <b>swap</b> the windows' positions!\n"
-            "• Want one tile wider? Press <b>Ctrl + Opt + Left / Right</b> to resize."
+            "• Press <b>Alt + Left / Right / Up / Down</b> (or <b>Alt + Tab</b>) to jump focus between windows.\n"
+            "• Add <b>Shift</b> (<b>Alt + Shift + Left / Right</b>) to <b>swap</b> the windows' positions!\n"
+            "• Want one tile wider? On a USB keyboard, press <b>Ctrl + Alt + Left / Right</b>."
         ),
         "try_label": "Try It: Swap Window Positions",
         "try_action": "swap",
-        "goal_hint": "Goal: Switch focus to another window using Opt + Arrows or Opt + Tab.",
+        "goal_hint": "Goal: Switch focus to another window using Alt + Arrows or Alt + Tab.",
     },
     {
         "badge": "LESSON 3",
         "title": "4 / 6 — Tabbed, Split & Fullscreen Layouts",
-        "keys": "[Opt] + [T]  Tabbed   •   [Opt] + [E]  Side-by-Side   •   [Opt] + [Shift] + [F]  Fullscreen",
+        "keys": "[Alt] + [T]  Tabbed   •   [Alt] + [E]  Side-by-Side   •   [Alt] + [Shift] + [F]  Fullscreen",
         "body": (
             "On smaller portable monitors, side-by-side splits can get narrow once 3+ apps are open. "
             "Sway lets you switch layouts instantly:\n\n"
-            "• <b>Opt + T</b> — <b>Tabbed Mode</b>: stacks windows with clickable title tabs at the top, "
-            "just like web browser tabs! Switch tabs with <b>Opt + Left / Right</b>.\n"
-            "• <b>Opt + E</b> — Return to normal <b>Side-by-Side Split</b>.\n"
-            "• <b>Opt + S</b> — Flip split between Horizontal (left|right) and Vertical (top/bottom).\n"
-            "• <b>Opt + Shift + F</b> (or <b>F11</b>) — Zoom any window <b>Fullscreen</b> and back!"
+            "• <b>Alt + T</b> — <b>Tabbed Mode</b>: stacks windows with clickable title tabs at the top, "
+            "just like web browser tabs! Switch tabs with <b>Alt + Left / Right</b>.\n"
+            "• <b>Alt + E</b> — Return to normal <b>Side-by-Side Split</b>.\n"
+            "• <b>Alt + S</b> — Flip split between Horizontal (left|right) and Vertical (top/bottom).\n"
+            "• <b>Alt + Shift + F</b> (or <b>F11</b>) — Zoom any window <b>Fullscreen</b> and back!"
         ),
         "try_label": "Try It: Toggle Tabbed / Split Layout",
         "try_action": "tabbed",
-        "goal_hint": "Goal: Try Tabbed mode (Opt + T) or Fullscreen (Opt + Shift + F).",
+        "goal_hint": "Goal: Try Tabbed mode (Alt + T) or Fullscreen (Alt + Shift + F).",
     },
     {
         "badge": "LESSON 4",
         "title": "5 / 6 — App Launcher & Workspaces 1..5",
-        "keys": "[Opt] + [Space]  App Menu     •     [Opt] + [1..5]  Switch Workspace",
+        "keys": "[Alt] + [Space]  App Menu     •     [Alt] + [1..5]  Switch Workspace",
         "body": (
             "Keep tasks organized across <b>5 clean Workspaces</b> (shown at the top-left of the bar):\n\n"
-            "• Press <b>Opt + Space</b> (or click <b>[Apps]</b> in the top bar) to open <b>fuzzel</b> — "
+            "• Press <b>Alt + Space</b> (or click <b>[Apps]</b> in the top bar) to open <b>fuzzel</b> — "
             "start typing any app name (<i>Foot, NetSurf, Vim, btop</i>) and press <b>Enter</b>.\n"
-            "• Press <b>Opt + 2</b> to jump to clean <b>Workspace 2</b>, and <b>Opt + 1</b> to come right back here!\n"
-            "• Press <b>Opt + Shift + 2</b> to send the focused window to Workspace 2."
+            "• Press <b>Alt + 2</b> to jump to clean <b>Workspace 2</b>, and <b>Alt + 1</b> to come right back here!\n"
+            "• Press <b>Alt + Shift + 2</b> to send the focused window to Workspace 2."
         ),
         "try_label": "Try It: Pop Open the App Menu (fuzzel)",
         "try_action": "menu",
-        "goal_hint": "Goal: Open the App Launcher (Opt + Space) or visit Workspace 2 (Opt + 2).",
+        "goal_hint": "Goal: Open the App Launcher (Alt + Space) or visit Workspace 2 (Alt + 2).",
     },
     {
         "badge": "LESSON 5",
         "title": "6 / 6 — Using Cardputer as Keyboard, Mouse & Quick Panel",
-        "keys": "1.9\" Menu → Kali Desktop → Input (Kbd + Mouse)   •   [Ctrl] + [Opt]  Toggle Mouse",
+        "keys": "1.9\" Menu → Kali Desktop → Input (Kbd + Mouse)   •   [Ctrl] + [Alt]  Toggle Mouse",
         "body": (
             "No external USB keyboard or mouse? Your <b>CardputerZero</b> does both!\n\n"
             "1. On the 1.9\" handheld LCD, open <b>Kali Desktop</b> from the Main Menu:\n"
             "   • Launch apps, switch workspaces/layouts, toggle <b>Speaker ↔ HDMI Audio</b>, or turn on "
             "<b>Remote VNC (:5900)</b> with single taps.\n"
             "2. Select <b>Input (Kbd + Mouse)</b> to drive this desktop from the Cardputer:\n"
-            "   • <b>KEYBOARD Mode</b>: Full 46-key typing + <b>Opt</b> window shortcuts.\n"
-            "   • Press <b>Ctrl + Opt</b> anytime to flip into <b>MOUSE Mode</b>: <b>F / Z / X / C</b> "
+            "   • <b>KEYBOARD Mode</b>: Full 46-key typing + <b>Alt</b> window shortcuts.\n"
+            "   • Press <b>Ctrl + Alt</b> anytime to flip into <b>MOUSE Mode</b>: <b>F / Z / X / C</b> "
             "(or Arrows — no Fn needed!) glide the mouse cursor, <b>Enter</b> = Left Click, "
             "<b>Backspace</b> = Right Click, <b>Tab</b> = Drag Lock, <b>W / S</b> = Scroll!\n"
             "   • <b>Hold Esc</b> (0.6s) returns focus to the 1.9\" Quick Panel.\n\n"
-            "<i>You can re-open this guide anytime with <b>Fn + H</b> (<tt>[HELP]</tt>), <b>Opt + /</b>, "
+            "<i>You can re-open this guide anytime with <b>Fn + H</b> (<tt>[HELP]</tt>), <b>Alt + /</b>, "
             "<b>F1</b>, or clicking <b>[? Guide]</b> in the top bar!</i>"
         ),
         "try_label": "Open Cheat-Sheet Tab",
@@ -211,21 +211,21 @@ LESSONS = [
 ]
 
 CHEATSHEET_ROWS = [
-    ("Opt + Enter  /  Super + Enter", "Open Terminal (foot)"),
-    ("Opt + Space  /  Super + D", "Open Searchable App Menu (fuzzel)"),
-    ("Opt + W  /  Super + W", "Open Lightweight Web Browser (NetSurf)"),
-    ("Fn + H ([HELP])  /  Opt + /  /  F1", "Open this Kali Tiling Guide"),
-    ("Opt + Shift + Q  /  Super + Q", "Close Focused Window"),
-    ("Opt + ← ↑ ↓ →  (or Opt + Tab)", "Move Focus Between Windows"),
-    ("Opt + Shift + ← ↑ ↓ →", "Move / Swap Focused Window"),
-    ("Ctrl + Opt + ← ↑ ↓ →", "Resize Focused Window"),
-    ("Opt + T  /  Opt + E  /  Opt + S", "Tabbed Mode  /  Side-by-Side  /  Flip Split"),
-    ("Opt + Shift + F  (or F11)", "Toggle Fullscreen"),
-    ("Opt + Shift + Space", "Toggle Floating Window"),
-    ("Opt + 1..5", "Switch to Workspace 1..5"),
-    ("Opt + Shift + 1..5", "Move Window to Workspace 1..5"),
-    ("Fn + J ([PRTSC])  /  Opt + P", "Save Screenshot to ~/Pictures"),
-    ("Ctrl + Opt  (in 1.9\" Input Mode)", "Toggle Cardputer Keyboard ↔ Mouse (F/Z/X/C moves)"),
+    ("Alt + Enter  /  Super + Enter", "Open Terminal (foot)"),
+    ("Alt + Space  /  Super + D", "Open Searchable App Menu (fuzzel)"),
+    ("Alt + W  /  Super + W", "Open Lightweight Web Browser (NetSurf)"),
+    ("Fn + H ([HELP])  /  Alt + /  /  F1", "Open this Kali Tiling Guide"),
+    ("Alt + Shift + Q  /  Super + Q", "Close Focused Window"),
+    ("Alt + ← ↑ ↓ →  (or Alt + Tab)", "Move Focus Between Windows"),
+    ("Alt + Shift + ← ↑ ↓ →", "Move / Swap Focused Window"),
+    ("Ctrl + Alt + ← ↑ ↓ →  (USB keyboard)", "Resize Focused Window"),
+    ("Alt + T  /  Alt + E  /  Alt + S", "Tabbed Mode  /  Side-by-Side  /  Flip Split"),
+    ("Alt + Shift + F  (or F11)", "Toggle Fullscreen"),
+    ("Alt + Shift + Space", "Toggle Floating Window"),
+    ("Alt + 1..5", "Switch to Workspace 1..5"),
+    ("Alt + Shift + 1..5", "Move Window to Workspace 1..5"),
+    ("Fn + J ([PRTSC])  /  Alt + P", "Save Screenshot to ~/Pictures"),
+    ("Ctrl + Alt  (in 1.9\" Input Mode)", "Toggle Cardputer Keyboard ↔ Mouse (F/Z/X/C moves)"),
     ("Hold Esc  (in 1.9\" Input Mode)", "Return Control to 1.9\" Handheld Quick Panel"),
 ]
 

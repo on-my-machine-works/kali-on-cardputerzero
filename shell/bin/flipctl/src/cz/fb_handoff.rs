@@ -256,7 +256,7 @@ pub fn run_fb_app(
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Ran {
     Exited,
-    /// A terminal hidden behind the switcher with `Opt+Tab`: still running, and kept
+    /// A terminal hidden behind the switcher with `Alt+Tab`: still running, and kept
     /// in the hidden list until it is picked again or killed.
     Hidden,
 }
@@ -368,7 +368,7 @@ fn watch(
     let mut remote_esc_since: Option<Instant> = None;
     #[cfg(feature = "remote")]
     let mut remote_alt = false;
-    // Opt+Tab in a terminal: hide it and open the switcher.
+    // Alt+Tab in a terminal: hide it and open the switcher.
     let mut hide = false;
 
     loop {
@@ -443,7 +443,7 @@ fn watch(
             }
             inp.clear_queues();
         }
-        // A terminal left alone goes behind the switcher, as Opt+Tab puts it, for the
+        // A terminal left alone goes behind the switcher, as Alt+Tab puts it, for the
         // shell to lock. Other apps cannot be put away, so they lock when they end.
         if is_term && super::lock::auto_lock_due(Instant::now()) {
             eprintln!("fb-app         idle: {label} put away to lock");

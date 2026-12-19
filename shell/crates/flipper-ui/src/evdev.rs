@@ -259,7 +259,7 @@ pub struct EvdevSource {
     repeat: KeyRepeat<DevKey>,
     swallowed_codes: Vec<u16>,
     had_key_press: bool,
-    /// `Opt+Tab` was pressed: the switcher's key in a terminal, which keeps `Tab`.
+    /// `Alt+Tab` was pressed: the switcher's key in a terminal, which keeps `Tab`.
     alt_tab: bool,
     input_dir_mtime: Option<std::time::SystemTime>,
     exclusive: bool,
@@ -762,7 +762,7 @@ impl EvdevSource {
         };
 
         if let Some(key) = mapped {
-            // Opt+Tab is the switcher's key everywhere, so it opens it here too.
+            // Alt+Tab is the switcher's key everywhere, so it opens it here too.
             let opt_tab = key == FlipperKey::AppSwitch && self.alt && !self.ctrl;
             if value != 0 && (self.ctrl || self.alt) && !opt_tab {
                 return;
@@ -1146,7 +1146,7 @@ impl EvdevSource {
         true
     }
 
-    /// Whether `Opt+Tab` was pressed since the last call. A terminal keeps `Tab` for
+    /// Whether `Alt+Tab` was pressed since the last call. A terminal keeps `Tab` for
     /// itself, so this is how one asks for the switcher.
     pub fn take_alt_tab(&mut self) -> bool {
         self.drain();
@@ -1164,7 +1164,7 @@ impl EvdevSource {
         self.esc_down_since.is_some_and(|t| t.elapsed() >= limit)
     }
 
-    /// Whether physical `Ctrl` and `Opt`/`Alt` are both held right now.
+    /// Whether physical `Ctrl` and `Alt` are both held right now.
     pub fn ctrl_alt_held(&self) -> bool {
         self.ctrl && self.alt
     }
@@ -1923,7 +1923,7 @@ mod tests {
             [(FlipperKey::AppSwitch, true), (FlipperKey::AppSwitch, false)]
         );
 
-        // Opt+Tab: noted for a terminal, and still the switcher's key in our screens.
+        // Alt+Tab: noted for a terminal, and still the switcher's key in our screens.
         ev.process_ev_key(true, KEY_LEFTALT, 1, false, None);
         ev.process_ev_key(true, KEY_TAB, 1, false, None);
         ev.process_ev_key(true, KEY_TAB, 0, false, None);
@@ -1932,7 +1932,7 @@ mod tests {
         assert_eq!(ev.queue.len(), 2);
         assert!(ev.typed.is_empty());
 
-        // Ctrl+Opt+Tab is neither.
+        // Ctrl+Alt+Tab is neither.
         ev.queue.clear();
         ev.process_ev_key(true, KEY_LEFTCTRL, 1, false, None);
         ev.process_ev_key(true, KEY_LEFTALT, 1, false, None);

@@ -87,7 +87,7 @@ page=$(sed -e "s|<form action=\"cgi-bin:cz-search\" method=\"get\">|<form action
     -e "s|<p>Search:|<p>Search with $(sedq "$(html "$name")"):|" \
     /usr/share/czctl/browser/start.html)
 
-# The bookmarks, from the file that Opt+A (M-a, Chawan's chabookmark) writes:
+# The bookmarks, from the file that Alt+A (M-a, Chawan's chabookmark) writes:
 # "## Section" lines, each with "* [Title](URL)" lines under it.
 bookmarks() {
     awk '
@@ -112,12 +112,12 @@ bookmarks() {
         }
         END {
             close_list()
-            if (!n) print "<p>No bookmarks yet. On a page, Opt+A adds it.</p>"
+            if (!n) print "<p>No bookmarks yet. On a page, Alt+A adds it.</p>"
             for (i = 1; i <= lines; i++)
                 if (heads > 1 || out[i] !~ /^<h3>/) print out[i]
         }
     ' "${CHA_BOOKMARK:-${CHA_DATA_DIR:-$HOME/.chawan}/bookmark.md}" 2>/dev/null ||
-        echo "<p>No bookmarks yet. On a page, Opt+A adds it.</p>"
+        echo "<p>No bookmarks yet. On a page, Alt+A adds it.</p>"
 }
 
 printf 'Content-Type: text/html; charset=utf-8\r\n\r\n'

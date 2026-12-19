@@ -194,7 +194,7 @@ pub const fn fb_evdev_for_flipper(key: FlipperKey) -> u16 {
 
 /// Map an ASCII punctuation character from `TCA8418`'s hardware `Sym` layer onto
 /// standard US QWERTY `(evdev_keycode, needs_shift)` so Wayland/XKB clients receive
-/// the exact symbol (including chords like `Opt + /` -> `Mod1 + slash`).
+/// the exact symbol (including chords like `Alt + /` -> `Mod1 + slash`).
 pub const fn ascii_to_us_qwerty(ch: u8) -> Option<(u16, bool)> {
     Some(match ch {
         b'!' => (2, true),
@@ -324,7 +324,7 @@ impl DesktopHidInjector {
     }
 
     /// Handle a `TCA8418` `Sym`-mapped key press/release by synthesizing US QWERTY
-    /// `(target_code, shift)` cleanly while preserving outer modifiers like `Opt` (`Alt`).
+    /// `(target_code, shift)` cleanly while preserving outer modifiers like `Alt`.
     pub fn send_sym(&mut self, raw_code: u16, ascii: u8, down: bool, phys_shift: bool) {
         if down {
             let Some((target, needs_shift)) = ascii_to_us_qwerty(ascii) else {

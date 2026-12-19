@@ -2,7 +2,7 @@
 # Kali Linux Cyberdeck Edition — Sway Wayland Desktop Config (CardputerZero)
 # ==============================================================================
 # Designed for BOTH:
-#   - Built-in 46-key CardputerZero thumbpad (via `Opt` = Alt / Mod1)
+#   - Built-in 46-key CardputerZero thumbpad (via `Alt` / Mod1)
 #   - External USB / Bluetooth keyboards & mice (via `Super` = Mod4 or `Alt`)
 # Note: `Alt+b`, `Alt+f`, and `Alt+d` are intentionally left unbound so readline
 # and `zsh` word-jump / word-delete shortcuts work normally inside terminals.
@@ -96,8 +96,8 @@ bindsym Mod4+Shift+Up    move up
 bindsym Mod4+Shift+Right move right
 
 # ─── Tiling Layouts (Beginner-Friendly) ───────────────────────────────────────
-# Opt+V: Split next window side-by-side  |  Opt+S: Flip split direction
-# Opt+T: Tabbed mode (like browser tabs) |  Opt+E: Back to normal split tiles
+# Alt+V: Split next window side-by-side  |  Alt+S: Flip split direction
+# Alt+T: Tabbed mode (like browser tabs) |  Alt+E: Back to normal split tiles
 bindsym Mod1+v splith
 bindsym Mod4+v splith
 bindsym Mod1+s layout toggle split
@@ -114,7 +114,7 @@ bindsym F11          fullscreen toggle
 bindsym Mod1+Shift+space floating toggle
 bindsym Mod4+Shift+space floating toggle
 
-# Resize focused tile quickly with Ctrl+Opt+Arrows or Mod4+Ctrl+Arrows
+# Resize focused tile quickly with Ctrl+Alt+Arrows or Mod4+Ctrl+Arrows
 bindsym Mod1+Ctrl+Left  resize shrink width 40px
 bindsym Mod1+Ctrl+Right resize grow width 40px
 bindsym Mod1+Ctrl+Up    resize shrink height 40px

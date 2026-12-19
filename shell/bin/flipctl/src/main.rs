@@ -4865,7 +4865,7 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
     // session itself while it is open.
     let mut recents = flipper_ui::switcher::Recents::default();
     let mut switcher: Option<flipper_ui::switcher::Switcher> = None;
-    // A terminal just hidden with Opt+Tab: the card in front when the switcher opens,
+    // A terminal just hidden with Alt+Tab: the card in front when the switcher opens,
     // with the picture it was given then rather than the panel's.
     let mut fb_front: Option<String> = None;
 
@@ -7188,7 +7188,7 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
             pending_remote_raw.clear();
         }
 
-        // A terminal hidden with Opt+Tab: the switcher opens over it at once, as a Tab
+        // A terminal hidden with Alt+Tab: the switcher opens over it at once, as a Tab
         // tapped over an app would. Below the clearing just above, which a launch asks
         // for and which would drop it.
         if let Some((name, last)) = cz::fb_handoff::take_switch_ask() {
@@ -8656,7 +8656,7 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
                         }
                         Some(flipper_ui::switcher::Action::Launch(name, kind)) => {
                             switcher = None;
-                            // A terminal hidden with Opt+Tab gets the panel back as it was.
+                            // A terminal hidden with Alt+Tab gets the panel back as it was.
                             if cz::fb_handoff::is_hidden(&name) {
                                 recents.open(&name, kind);
                                 screen.set_screen(before_switcher);
@@ -11832,7 +11832,7 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
             match sw.tick() {
                 Some(flipper_ui::switcher::Action::Launch(name, kind)) => {
                     switcher = None;
-                    // A terminal hidden with Opt+Tab gets the panel back as it was.
+                    // A terminal hidden with Alt+Tab gets the panel back as it was.
                     if cz::fb_handoff::is_hidden(&name) {
                         recents.open(&name, kind);
                         screen.set_screen(before_switcher);

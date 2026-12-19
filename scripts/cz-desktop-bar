@@ -301,7 +301,7 @@ def build_blocks() -> list[dict]:
     blocks = [
         {
             "name": "apps",
-            "full_text": " [Apps: Opt+Space] ",
+            "full_text": " [Apps: Alt+Space] ",
             "color": "#63a4ff",
             "background": "#132038",
             "separator": True,
@@ -309,7 +309,7 @@ def build_blocks() -> list[dict]:
         },
         {
             "name": "term",
-            "full_text": " [Term: Opt+Enter] ",
+            "full_text": " [Term: Alt+Enter] ",
             "color": "#dce3ee",
             "background": "#121926",
             "separator": True,

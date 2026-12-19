@@ -769,7 +769,7 @@ addEventListener('keydown', (e) => {
     typeChar(e.code, e.key, false);
     return;
   }
-  // A shortcut, such as Ctrl+C or Opt+B: the letter the key shows, else its place.
+  // A shortcut, such as Ctrl+C or Alt+B: the letter the key shows, else its place.
   const lo = e.key.toLowerCase();
   const ev = (lo.length === 1 && LETTERS[lo]) || BY_CODE[e.code] || named;
   if (ev) {
@@ -915,7 +915,7 @@ for (const g of document.querySelectorAll('#dev g[id^="key-"]')) {
 }
 
 // The buttons beside the screen: arrows, OK, Enter, Esc, and Apps, which sends
-// Opt+Tab so the App Switcher opens from the terminal and the browser too.
+// Alt+Tab so the App Switcher opens from the terminal and the browser too.
 for (const g of document.querySelectorAll('#dev g.ctl')) {
   const ev = Number(g.dataset.ev);
   const mod = Number(g.dataset.mod || 0);

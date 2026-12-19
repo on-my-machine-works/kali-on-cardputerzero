@@ -634,7 +634,7 @@ impl Canvas {
                 " ^F4..^F8 (Fn+4-8) <CMD / ->OV / Font / DECK / ?HLP"
             };
             let term_keys: [&str; 12] = [
-                "LIVE MODE (tap sticky Fn, then Ctrl or Opt):",
+                "LIVE MODE (tap sticky Fn, then Ctrl or Alt):",
                 " Fn+H / ^F1 / ^F8  Open/Close Help & Toggles",
                 soft_keys,
                 " ^F2/F3 Bars/Theme  ^F9/F11/F12 80x24/PF12/PF15",

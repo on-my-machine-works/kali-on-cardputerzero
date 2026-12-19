@@ -21,7 +21,7 @@ if [ -z "${CHA_DIR:-}" ] && [ ! -f "$conf_dir/config.toml" ] \
 fi
 
 # An empty bookmark file, as Chawan makes it, with one section: with no section,
-# Chawan's "add this page" (Opt+A) stops until the user types a section name.
+# Chawan's "add this page" (Alt+A) stops until the user types a section name.
 data_dir="${XDG_DATA_HOME:-$HOME/.local/share}/chawan"
 if [ -z "${CHA_DIR:-}" ] && [ -f "$conf_dir/config.toml" ] && [ ! -e "$data_dir/bookmark.md" ]; then
     mkdir -p "$data_dir" && printf '%s\n' '<title>' 'Bookmarks' '</title>' '<style>' \

@@ -134,7 +134,7 @@ pub fn desktop_input_hud_rows(
         mode_str.push_str(" [SHF]");
     }
     if mods.1 {
-        mode_str.push_str(" [OPT]");
+        mode_str.push_str(" [ALT]");
     }
     if mods.2 {
         mode_str.push_str(" [CTL]");
@@ -188,22 +188,22 @@ pub fn desktop_input_hud_rows(
         rows.push(mk_row("Enter / Bksp", "Left / Right Click", false));
         rows.push(mk_row("Tab", "Drag Lock", false));
         rows.push(mk_row("W / S", "Scroll Up / Down", false));
-        rows.push(mk_row("Opt + 1-5", "Switch Workspace", false));
-        rows.push(mk_text("Ctrl+Opt: Kbd | Fn+H: Help | Hold ESC", true));
+        rows.push(mk_row("Alt + 1-5", "Switch Workspace", false));
+        rows.push(mk_text("Ctrl+Alt: Kbd | Fn+H: Help | Hold ESC", true));
     } else if snap.window_count == 0 {
-        rows.push(mk_row("Opt + Enter", "Open Terminal", false));
-        rows.push(mk_row("Opt + Space", "App Launcher", false));
-        rows.push(mk_row("Opt + W", "Web Browser", false));
-        rows.push(mk_row("Opt + 1-5", "Switch Workspace", false));
+        rows.push(mk_row("Alt + Enter", "Open Terminal", false));
+        rows.push(mk_row("Alt + Space", "App Launcher", false));
+        rows.push(mk_row("Alt + W", "Web Browser", false));
+        rows.push(mk_row("Alt + 1-5", "Switch Workspace", false));
         rows.push(mk_row("Fn + H", "Tiling Guide", false));
-        rows.push(mk_text("Ctrl+Opt: Mouse | Hold ESC: Exit", true));
+        rows.push(mk_text("Ctrl+Alt: Mouse | Hold ESC: Exit", true));
     } else {
-        rows.push(mk_row("Opt + Arrows", "Switch Focus", false));
-        rows.push(mk_row("Opt + Shift + Arw", "Move Window", false));
-        rows.push(mk_row("Opt + T / E", "Tabs / Split", false));
-        rows.push(mk_row("Opt + Shift + F", "Fullscreen", false));
-        rows.push(mk_row("Opt + Shift + Q", "Close Window", false));
-        rows.push(mk_text("Ctrl+Opt: Mouse | Fn+H: Help | Hold ESC", true));
+        rows.push(mk_row("Alt + Arrows", "Switch Focus", false));
+        rows.push(mk_row("Alt + Shift + Arw", "Move Window", false));
+        rows.push(mk_row("Alt + T / E", "Tabs / Split", false));
+        rows.push(mk_row("Alt + Shift + F", "Fullscreen", false));
+        rows.push(mk_row("Alt + Shift + Q", "Close Window", false));
+        rows.push(mk_text("Ctrl+Alt: Mouse | Fn+H: Help | Hold ESC", true));
     }
 
     rows
@@ -593,6 +593,6 @@ mod tests {
         let kbd_rows = desktop_input_hud_rows(&snap, false, false, (true, false, false));
         assert_eq!(kbd_rows[0].label.as_str(), "KBD [SHF]");
         let mouse_rows = desktop_input_hud_rows(&snap, true, true, (false, true, true));
-        assert_eq!(mouse_rows[0].label.as_str(), "MOUSE DRAG [OPT] [CTL]");
+        assert_eq!(mouse_rows[0].label.as_str(), "MOUSE DRAG [ALT] [CTL]");
     }
 }

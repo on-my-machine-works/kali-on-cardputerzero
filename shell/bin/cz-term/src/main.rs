@@ -2,8 +2,8 @@
 //! OSC 133 command marks, DECK scrollback review, Quick Help, and an embedded `ov`
 //! pager. It draws straight to `/dev/fb_lcd` and reads the keyboards from evdev.
 //!
-//! Live shortcuts (`Fn` is sticky; pair it with Ctrl or Opt, and `1..0/O/P` are F1..F12):
-//! Fn+H help; Fn+Q/W/E DECK, previous command, ov; Ctrl/Opt+F4 DECK at the previous
+//! Live shortcuts (`Fn` is sticky; pair it with Ctrl or Alt, and `1..0/O/P` are F1..F12):
+//! Fn+H help; Fn+Q/W/E DECK, previous command, ov; Ctrl/Alt+F4 DECK at the previous
 //! command, F5 ov, F6 font, F7 DECK, F1/F8 help, F2 bars, F3 theme, F9/F11/F12 fonts,
 //! F10 closes ov or exits, and holding Esc 2.8 s exits from anywhere. Fn+T opens another
 //! shell session and Fn+G picks one; with `zmx` installed they keep running after the
@@ -66,7 +66,7 @@ extern "C" fn on_show(_: libc::c_int) {
 pub const VERSION_NUM: &str = "3.1";
 const VERSION: &str = "cz-term 3.1 (CardputerZero OSC 133 + DECK + ov, Rust)";
 const USAGE: &str = "Usage: cz-term [--std|--large|--11|--80] [--hud|--bars|--full] [--keep-cwd] [-- CMD ARGS...]\n\
-CardputerZero shortcuts: Fn+H (?HLP), Ctrl/Opt+F4..F8 (<CMD/->OV/Font/DECK/?HLP), Ctrl/Opt+F2 (Bars), Ctrl/Opt+F10 or Hold ESC (Exit)";
+CardputerZero shortcuts: Fn+H (?HLP), Ctrl/Alt+F4..F8 (<CMD/->OV/Font/DECK/?HLP), Ctrl/Alt+F2 (Bars), Ctrl/Alt+F10 or Hold ESC (Exit)";
 
 struct Args {
     font: Font,
@@ -760,7 +760,7 @@ impl App {
     }
 
     /// One key event from device `di`. Returns false to stop reading this device's
-    /// events (after Ctrl/Opt+F10).
+    /// events (after Ctrl/Alt+F10).
     fn handle_key(&mut self, di: usize, ev: KeyEvent, ext_on_desktop: &mut Option<bool>) -> bool {
         let is_keypad = self.inputs[di].is_keypad;
         let code = ev.code;
@@ -879,7 +879,7 @@ impl App {
             return true;
         }
 
-        // Opt+Tab is czctl's: it opens the app switcher, which hides this terminal.
+        // Alt+Tab is czctl's: it opens the app switcher, which hides this terminal.
         // Programs do not get it, so `Tab` alone stays theirs.
         if code == key::TAB && self.mods.alt && !self.mods.ctrl {
             return true;
@@ -1004,7 +1004,7 @@ impl App {
             }
         }
 
-        // 3. Ctrl/Opt + F2, F5, F4, F7.
+        // 3. Ctrl/Alt + F2, F5, F4, F7.
         if mod_fn && press {
             match code {
                 key::F2 => {

@@ -46,19 +46,19 @@ STARTPAGE_HTML = """<!DOCTYPE html>
     </div>
   </div>
 
-  <h2 style="color:#dce3ee;font-size:16px;margin-top:24px;">Keyboard Shortcuts (Cardputer <code>Opt</code> = <code>Alt</code> / USB <code>Super</code>)</h2>
+  <h2 style="color:#dce3ee;font-size:16px;margin-top:24px;">Keyboard Shortcuts (<code>Alt</code>, or <code>Super</code> on a USB keyboard)</h2>
   <table>
     <tr><th>Shortcut</th><th>Action</th></tr>
-    <tr><td><code>Opt + Enter</code></td><td>Open Terminal (<code>foot</code>)</td></tr>
-    <tr><td><code>Opt + Space</code></td><td>Open Application Launcher (<code>fuzzel</code>)</td></tr>
-    <tr><td><code>Fn + H</code> (<code>[HELP]</code>) / <code>Opt + /</code></td><td>Open Interactive Kali Tiling Guide</td></tr>
-    <tr><td><code>Opt + Arrows</code> / <code>Opt + Tab</code></td><td>Switch focus between tiled windows</td></tr>
-    <tr><td><code>Opt + Shift + Arrows</code></td><td>Swap / move focused window</td></tr>
-    <tr><td><code>Opt + T</code> / <code>Opt + E</code></td><td>Tabbed mode / Split side-by-side mode</td></tr>
-    <tr><td><code>Opt + Shift + F</code></td><td>Toggle Fullscreen</td></tr>
-    <tr><td><code>Opt + 1..5</code></td><td>Switch Workspace 1..5 (<code>Opt + Shift + 1..5</code> moves window)</td></tr>
-    <tr><td><code>Opt + Shift + Q</code></td><td>Close focused window</td></tr>
-    <tr><td><code>Ctrl + Opt</code> (in 1.9" Input Mode)</td><td>Toggle Cardputer D-pad between Keyboard &amp; Mouse Trackpad</td></tr>
+    <tr><td><code>Alt + Enter</code></td><td>Open Terminal (<code>foot</code>)</td></tr>
+    <tr><td><code>Alt + Space</code></td><td>Open Application Launcher (<code>fuzzel</code>)</td></tr>
+    <tr><td><code>Fn + H</code> (<code>[HELP]</code>) / <code>Alt + /</code></td><td>Open Interactive Kali Tiling Guide</td></tr>
+    <tr><td><code>Alt + Arrows</code> / <code>Alt + Tab</code></td><td>Switch focus between tiled windows</td></tr>
+    <tr><td><code>Alt + Shift + Arrows</code></td><td>Swap / move focused window</td></tr>
+    <tr><td><code>Alt + T</code> / <code>Alt + E</code></td><td>Tabbed mode / Split side-by-side mode</td></tr>
+    <tr><td><code>Alt + Shift + F</code></td><td>Toggle Fullscreen</td></tr>
+    <tr><td><code>Alt + 1..5</code></td><td>Switch Workspace 1..5 (<code>Alt + Shift + 1..5</code> moves window)</td></tr>
+    <tr><td><code>Alt + Shift + Q</code></td><td>Close focused window</td></tr>
+    <tr><td><code>Ctrl + Alt</code> (in 1.9" Input Mode)</td><td>Toggle Cardputer D-pad between Keyboard &amp; Mouse Trackpad</td></tr>
   </table>
 </body>
 </html>
@@ -128,16 +128,16 @@ def write_cairo_wallpaper(path: str, w: int = 1280, h: int = 720) -> bool:
     ctx.set_font_size(13)
     ctx.set_source_rgba(0.49, 0.94, 0.86, 0.95)
     ctx.move_to(cx + 16, cy + 26)
-    ctx.show_text("QUICK SHORTCUTS  (Cardputer Opt = Alt)")
+    ctx.show_text("QUICK SHORTCUTS")
 
     rows = [
-        ("Opt + Enter", "Open Terminal (foot)"),
-        ("Opt + Space", "App Launcher (fuzzel)"),
-        ("Fn + H / Opt + /", "Interactive Tiling Guide"),
-        ("Opt + Arrows", "Switch Window Focus"),
-        ("Opt + T / E", "Tabbed / Split Layout"),
-        ("Opt + 1..5", "Switch Workspace 1..5"),
-        ("Opt + Shift + Q", "Close Focused Window"),
+        ("Alt + Enter", "Open Terminal (foot)"),
+        ("Alt + Space", "App Launcher (fuzzel)"),
+        ("Fn + H / Alt + /", "Interactive Tiling Guide"),
+        ("Alt + Arrows", "Switch Window Focus"),
+        ("Alt + T / E", "Tabbed / Split Layout"),
+        ("Alt + 1..5", "Switch Workspace 1..5"),
+        ("Alt + Shift + Q", "Close Focused Window"),
     ]
     ctx.select_font_face("DejaVu Sans Mono", cairo.FONT_SLANT_NORMAL, cairo.FONT_WEIGHT_NORMAL)
     ctx.set_font_size(12)
@@ -194,16 +194,16 @@ def write_pillow_wallpaper(path: str, w: int = 1280, h: int = 720) -> bool:
     cw, ch = 430, 214
     cx, cy = w - cw - 36, h - ch - 36
     draw.rectangle([cx, cy, cx + cw, cy + ch], fill=(14, 21, 34, 225), outline=(54, 123, 240, 170), width=2)
-    draw.text((cx + 16, cy + 14), "QUICK SHORTCUTS  (Cardputer Opt = Alt)", fill=(125, 240, 220, 242), font=f_hdr)
+    draw.text((cx + 16, cy + 14), "QUICK SHORTCUTS", fill=(125, 240, 220, 242), font=f_hdr)
 
     rows = [
-        ("Opt + Enter", "Open Terminal (foot)"),
-        ("Opt + Space", "App Launcher (fuzzel)"),
-        ("Fn + H / Opt + /", "Interactive Tiling Guide"),
-        ("Opt + Arrows", "Switch Window Focus"),
-        ("Opt + T / E", "Tabbed / Split Layout"),
-        ("Opt + 1..5", "Switch Workspace 1..5"),
-        ("Opt + Shift + Q", "Close Focused Window"),
+        ("Alt + Enter", "Open Terminal (foot)"),
+        ("Alt + Space", "App Launcher (fuzzel)"),
+        ("Fn + H / Alt + /", "Interactive Tiling Guide"),
+        ("Alt + Arrows", "Switch Window Focus"),
+        ("Alt + T / E", "Tabbed / Split Layout"),
+        ("Alt + 1..5", "Switch Workspace 1..5"),
+        ("Alt + Shift + Q", "Close Focused Window"),
     ]
     ry = cy + 38
     for key, desc in rows:
