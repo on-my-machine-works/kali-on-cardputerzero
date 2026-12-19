@@ -80,6 +80,9 @@ jobs:
         working-directory: shell
         run: cargo fmt --check
 
+      - name: Web KVM keyboard shortcuts
+        run: node --test shell/crates/flipper-ui/tests/remote-keyboard.test.mjs
+
       - name: Tests (device features)
         run: cargo test --manifest-path shell/Cargo.toml --locked --workspace --features "$SHELL_FEATURES"
 

@@ -749,7 +749,7 @@ function unlight(code) {
 addEventListener('keydown', (e) => {
   if (modalOpen()) return;
   if (e.metaKey || e.isComposing || e.key === 'Dead') return;  // the computer's own shortcuts, accents
-  if (e.ctrlKey && !e.altKey && e.key.toLowerCase() === 'v') return;  // paste, below
+  if (e.ctrlKey && !e.shiftKey && !e.altKey && e.key.toLowerCase() === 'v') return;  // paste, below
   altGraph = e.getModifierState && e.getModifierState('AltGraph');
   e.preventDefault();
   if (e.repeat) return;                                 // held keys stay down on the device
@@ -826,7 +826,8 @@ addEventListener('paste', (e) => {
 const CLICK = { esc: 1, tab: 15, ok: 28, del: 14, space: 57 };
 const SYM_OF = {};
 for (const [ch, cap] of Object.entries(SYM)) SYM_OF[cap] = ch;
-const FN_OF = {};
+// The keypad sends Help, Play/Pause, Previous and Next for these four keys.
+const FN_OF = { h: 138, q: 164, w: 165, e: 163 };
 for (const [code, cap] of Object.entries(FN)) FN_OF[cap] = NAMED[code];
 const MODS = ['shift', 'ctrl', 'alt', 'sym', 'fn'];
 const latched = new Set();
@@ -839,22 +840,24 @@ function unlatch() {
 // What a click on a key sends with the latched modifiers: the key, the
 // character it types, and the modifiers to hold around it.
 function clicked(cap) {
-  if (latched.has('sym') && SYM_OF[cap]) {
-    const ch = SYM_OF[cap];
-    const [ev, shift] = US[ch];
-    return { ev, ch, mods: shift ? [SHIFT] : [] };
-  }
-  if (latched.has('fn') && FN_OF[cap]) return { ev: FN_OF[cap], ch: '', mods: [] };
+  // The Web KVM is an external keyboard. Send the terminal's Ctrl+Shift
+  // equivalents for keypad shortcuts that need the physical Fn layer.
+  const symbol = latched.has('sym') && SYM_OF[cap];
+  const fn = !symbol && latched.has('fn');
+  const terminal = fn && ['t', 'g', 'v'].includes(cap);
+  const mods = [];
+  if (latched.has('ctrl') || terminal) mods.push(CTRL);
+  if (latched.has('alt')) mods.push(ALT);
+  const shortcut = mods.length > 0;
+  const shift = symbol ? US[symbol][1] : latched.has('shift') || terminal;
+  if (shift) mods.push(SHIFT);
+  if (symbol) return { ev: US[symbol][0], ch: shortcut ? '' : symbol, mods };
+  if (fn && FN_OF[cap]) return { ev: FN_OF[cap], ch: '', mods };
   const ev = CLICK[cap] || LETTERS[cap] || (/^[0-9]$/.test(cap) ? (cap === '0' ? 11 : 1 + Number(cap)) : 0);
   if (!ev) return null;
-  const shift = latched.has('shift');
   let ch = cap === 'space' ? ' ' : cap.length === 1 ? cap : '';
   if (shift && LETTERS[cap]) ch = ch.toUpperCase();
-  if (latched.has('ctrl') || latched.has('alt')) ch = '';  // a shortcut types nothing
-  const mods = [];
-  if (latched.has('ctrl')) mods.push(CTRL);
-  if (latched.has('alt')) mods.push(ALT);
-  if (shift) mods.push(SHIFT);
+  if (shortcut) ch = '';
   return { ev, ch, mods };
 }
 
