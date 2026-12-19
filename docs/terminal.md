@@ -1,23 +1,31 @@
-# Reading Long CLI Output in `cz-term` and `ov`
+# Terminal, Sessions and Web Browser
 
-[Kali Cyberdeck Edition](../README.md) / [Docs](README.md) / Reading Long CLI Output in `cz-term` and `ov`
+[Kali Cyberdeck Edition](../README.md) / [Docs](README.md) / Terminal, Sessions and Web Browser
 
-`cz-term` keeps a 2,048-line scrollback buffer so long command outputs remain readable on the `320x170` screen. `OSC 133` is a protocol that marks command boundaries. Interactive Zsh and Bash sessions send `OSC 133` marks by default. `cz-term` draws a thin color bar next to each command (green for exit `0` and red for errors).
+`cz-term` keeps 2,048 lines of scrollback. It marks each command with a thin color bar (green for exit `0`, red for errors), so you can jump between commands. The marks use the `OSC 133` protocol, which Zsh and Bash send by default.
 
-In live typing mode, keys `4` through `8` always type digits `4` through `8`. `Fn` is a sticky layer key on the keypad. To run a bottom bar action, tap `Fn`, hold `Ctrl` or `Opt`, and press `4` through `8`:
+## Keyboard Shortcuts
 
-- Open help and configuration: Press `Fn + H` (`[HELP]`), `Ctrl + F8`, or `Opt + F8` to open `?HLP`.
-- Paste a recent value: Press `Fn + V`, or `Ctrl + Shift + V` on an external keyboard. Left and Right change the type. Up and Down select a value. `Enter` pastes the value, but does not run it. To cancel, press `Esc`. `Fn + V` also works in `Looking Glass` and `Net Map`, where it opens the input field and turns on direct keyboard input. To cancel in these apps, press `Backspace`.
+Keys `4` through `8` type digits. To use the bottom bar, tap `Fn` (it stays on for the next key), hold `Ctrl`, and press `4` through `8`. For the bottom bar and the `F` keys, `Alt` works the same as `Ctrl`:
+
+- Open help and configuration (`?HLP`): Press `Fn + H` (`[HELP]`) or `Ctrl + F8`.
+- Paste a recent value: Press `Fn + V` (`Ctrl + Shift + V` on an external keyboard).
+  - Left and Right change the type, and Up and Down select a value. `Enter` pastes the value, but does not run it. `Esc` cancels.
+  - `Fn + V` also works in `Looking Glass` and `Net Map`. There, `Backspace` cancels.
 - Open or switch sessions: Press `Fn + T` for a new shell session, or `Fn + G` for the [session list](#sessions) (`Ctrl + Shift + T` and `Ctrl + Shift + G` on an external keyboard).
-- Jump to the previous command: Press `Fn + W`, `Ctrl + F4`, or `Opt + F4` (`<CMD`).
-- Open the last output in `ov`: Press `Fn + E`, `Ctrl + F5`, or `Opt + F5` (`->OV`).
-- Change the font size: Press `Ctrl + F6` or `Opt + F6` (`F9` for `80x24`, `F11` for `PF12`, `F12` for `PF15`). From a shell script, `cz-term80` also opens `cz-term --80`.
-- Change the bar layout: Press `Ctrl + F2` or `Opt + F2` to cycle `Bottom HUD`, `Top+Bottom`, and `Fullscreen`.
-- Change the color theme: Press `Ctrl + F3` or `Opt + F3` to cycle themes.
-- Pause and review history: Press `Fn + Q`, `Ctrl + F7`, or `Opt + F7` to enter `DECK` mode.
-- Switch to another app: Press `Opt + Tab`. The terminal goes behind the App Switcher, and the programs in it keep running. Select its card to come back to it. `Tab` alone stays with the shell for completion.
+- Jump to the previous command (`<CMD`): Press `Fn + W` or `Ctrl + F4`.
+- Open the last output in `ov` (`->OV`): Press `Fn + E` or `Ctrl + F5`.
+- Change the font size: Press `Ctrl + F6`. `Ctrl + F9` selects `80x24`, `Ctrl + F11` selects `PF12`, and `Ctrl + F12` selects `PF15`.
+- Change the bar layout: Press `Ctrl + F2` to cycle `Bottom HUD`, `Top+Bottom`, and `Fullscreen`.
+- Change the color theme: Press `Ctrl + F3`.
+- Pause and review history (`DECK` mode): Press `Fn + Q` or `Ctrl + F7`.
+- Switch to another app: Press `Alt + Tab`. The terminal and its programs keep running behind the App Switcher. Select its card to come back. `Tab` alone completes commands in the shell.
 
-`DECK` mode is a pause mode for command history. In `DECK` mode, keys `4` through `8` work with one tap:
+If a held key stops repeating after 10 seconds, release it and press it again. This [software repeat limit](controls.md#physical-keymap--gestures) also applies when you type through the Web KVM.
+
+## Review Command Output
+
+`DECK` pauses the display so you can review earlier commands. In this mode, tap keys `4` through `8` directly.
 
 1. Press `4` (`<CMD`) or `5` (`CMD>`) to jump to the previous or next command block.
 2. Press `Arrows`, `F/Z/X/C`, or `H/J/K/L` to scroll lines (`u` and `d` scroll a half page).
@@ -44,21 +52,28 @@ In live typing mode, keys `4` through `8` always type digits `4` through `8`. `F
 
 ## Sessions
 
-`cz-term` can keep up to six shell sessions open, one on the screen at a time. With more than one, the left end of the bottom bar shows which one you see, for example `2/3`.
+Press **`Fn + T`** to start a new shell, or **`Fn + G`** to open the session picker. On an external keyboard, use `Ctrl + Shift + T` and `Ctrl + Shift + G`. You can open up to six sessions. The bottom bar shows the current session and the total, for example `2/3`.
 
-- Go back to the session you used before: Press `Fn + G`, then `Enter`.
-- Select a session: In the list, press its number, or use Up and Down and then `Enter`.
-- End a session and the programs in it: Type `exit`, or select it in the list and press `Backspace` two times.
+<p align="center">
+  <img src="media/screen-terminal-sessions.png" width="380" alt="Terminal session picker with term2 selected, showing four sessions and their command status" /><br />
+  <sub>The top right shows the selected session’s name. Use it to attach over SSH.</sub>
+</p>
 
-[`zmx`](https://github.com/neurosnap/zmx) keeps the sessions running when you close the terminal (hold `Esc` for `2.8s`, or press `Ctrl + F10`) and when `czctl` restarts. They end when the device restarts or turns off. When you open the terminal again, the text of the last session comes back, but `DECK` mode finds only new commands, and pictures are gone.
+- To return to your previous session, press `Fn + G`, then `Enter`.
+- To switch to another session, press its number in the picker or use Up and Down, then `Enter`.
+- To end a session and its programs, type `exit` in the shell or select the session in the picker and press `Backspace` twice.
 
-To use a session from a computer, attach to it over SSH. The list shows its name in the top right corner. To leave it, press `Ctrl + \`:
+To close the terminal and leave your shells running, hold `Esc` for 2.8 seconds. [`zmx`](https://github.com/neurosnap/zmx) keeps sessions alive even if `czctl` restarts. Rebooting or turning off the device ends them.
+
+When you reopen Terminal, the last session’s text returns. Pictures disappear, and `DECK` can only jump to commands you run after reopening.
+
+To attach from a computer over USB, replace `term1` below with the name from the picker. Press `Ctrl + \` to detach and leave the session running.
 
 ```bash
 ssh -t kali@10.55.0.1 zmx attach term1
 ```
 
-The session takes the size of the terminal where you typed last. If lines look broken on the other one, press a key there.
+The session resizes to the terminal where you last typed. If lines wrap incorrectly on the other screen, press a key there.
 
 ## Pictures, Wide Characters, and the Web Browser
 
@@ -78,13 +93,15 @@ The session takes the size of the terminal where you typed last. If lines look b
 - Install it: Go to `Menu -> Web Browser -> Install Browser`, or `Menu -> Settings -> Apps & Updates -> Extra Packages -> Web Browser`. It needs a network connection, and the menu shows how much disk it takes.
 - Open it from the handheld shell: Go to `Menu -> Web Browser`, then select `Start Page`, `Bookmarks`, `Browser Help`, or `Browser Settings`.
 - Open it from a shell: Run `cz-browser` for the start page, or `cz-browser URL` for a page.
-- The start page has a search box and your bookmarks. To add the open page to your bookmarks, press `Opt + A`. To see them all, press `Opt + B`. The bookmarks are in `~/.local/share/chawan/bookmark.md`.
-- While Chawan runs, the bottom bar changes to browser keys. Tap `Fn`, hold `Ctrl` or `Opt`, and press `4` (`BACK`), `5` (`URL`), `6` (`LINKS`), or `7` (`SEARCH`). Key `8` still opens `?HLP`. The `Web Browser` menu opens Chawan with this bar. In a terminal that has no bar, press `Ctrl + F2` to show it.
+- The start page has a search box and your bookmarks. Press `Alt + A` to bookmark the open page, and `Alt + B` to see all bookmarks. They are in `~/.local/share/chawan/bookmark.md`.
+- While Chawan runs, the bottom bar shows browser keys: `4` (`BACK`), `5` (`URL`), `6` (`LINKS`), and `7` (`SEARCH`). Tap `Fn` and hold `Ctrl` or `Alt`, as for the other bar keys. If a terminal has no bar, press `Ctrl + F2` to show it.
 - `LINKS` puts a letter on each link. Type the letters of a link to go to it.
 - `SEARCH` opens the URL bar with `search:`. Type words after it to search the web. You can also press `Ctrl + K`.
-- In the URL bar, an address opens the page, and words search the web. One word without a dot, `:`, or `/` is a search too, except `localhost`. To open a host name like `router`, type `http://router`.
+- In the URL bar, an address opens the page, and other words search the web. To open a host name without a dot, such as `router`, type `http://router`.
 - Move with the arrow keys or `h`, `j`, `k`, `l`. Press `Enter` to follow a link, `,` and `.` to go back and forward, and `q` to quit. `about:chawan` lists all keys.
 
-Web searches use DuckDuckGo Lite by default. To use a different search engine, go to `Menu -> Web Browser -> Search Engine` and select `DuckDuckGo`, `Bing`, `Brave`, or `Marginalia`. Some networks block some engines. For example, if DuckDuckGo does not load, try Bing. To use another engine, such as a SearXNG server, put its search address in `~/.config/czctl/search_url`, with `%s` for the words. Then select `Custom`. The start page, the `SEARCH` key, and the URL bar all use the selected engine.
+Web searches use DuckDuckGo Lite by default. To change this, go to `Menu -> Web Browser -> Search Engine` and select `DuckDuckGo`, `Bing`, `Brave`, or `Marginalia`. Some networks block some engines, so if one does not load, try a different one.
+
+To use another engine, such as a SearXNG server, put its search address in `~/.config/czctl/search_url`, with `%s` for the words. Then select `Custom`.
 
 On first use, `cz-browser` copies `/etc/czctl/chawan/config.toml` to `~/.config/chawan/config.toml`. Edit that copy to change the browser. For example, set `images = false` to save data and memory. JavaScript is off, as in Chawan's default settings. With `Man Pages` installed, `man cha-config` lists all options.
