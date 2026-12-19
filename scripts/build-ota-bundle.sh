@@ -53,7 +53,7 @@ ARCHIVE_NAME="kali-cz-ota-${OTA_VERSION}-arm64.tar.xz"
 OTA_DOWNLOAD_URL="${OTA_DOWNLOAD_URL:-https://github.com/${OTA_REPO}/releases/download/${OTA_VERSION}/${ARCHIVE_NAME}}"
 
 need_build="$REBUILD"
-for sb in czctl kali-usb-deck cz-deck cz-term cz-qr-scan cz-unleashed cz-jack-guard ov hev-socks5-tunnel; do
+for sb in czctl kali-usb-deck cz-deck cz-term cz-qr-scan cz-unleashed cz-jack-guard ov hev-socks5-tunnel zmx zmx.real; do
     [[ -x "$PREBUILT_DIR/bin/$sb" ]] || need_build=1
 done
 for ub in panel qemu-system-arm; do
@@ -212,7 +212,7 @@ make -C "$CSRC" CC="$CC_ARM" DESTDIR="$PAYLOAD" install >/dev/null
     "$PAYLOAD/usr/bin/cz-splash"
 
 echo "[2/4] Staging Cortex-A53 binaries, apps, scripts & configs ..."
-for sb in czctl kali-usb-deck cz-deck cz-term cz-qr-scan cz-unleashed cz-jack-guard ov hev-socks5-tunnel; do
+for sb in czctl kali-usb-deck cz-deck cz-term cz-qr-scan cz-unleashed cz-jack-guard ov hev-socks5-tunnel zmx zmx.real; do
     install -m 755 "$PREBUILT_DIR/bin/$sb" "$PAYLOAD/usr/bin/$sb"
     [[ "$sb" == cz-* ]] && ln -sfn "../../bin/$sb" "$PAYLOAD/usr/local/bin/$sb"
 done
@@ -893,6 +893,8 @@ install -m 644 "$REPO_ROOT/overlays/rootfs/usr/share/doc/ov/copyright" \
     "$PAYLOAD/usr/share/doc/ov/copyright"
 install -D -m 644 "$REPO_ROOT/overlays/rootfs/usr/share/doc/hev-socks5-tunnel/copyright" \
     "$PAYLOAD/usr/share/doc/hev-socks5-tunnel/copyright"
+install -D -m 644 "$REPO_ROOT/overlays/rootfs/usr/share/doc/zmx/copyright" \
+    "$PAYLOAD/usr/share/doc/zmx/copyright"
 install -m 644 "$REPO_ROOT/overlays/rootfs/etc/udev/rules.d/70-cardputerzero-peripherals.rules" \
     "$PAYLOAD/etc/udev/rules.d/70-cardputerzero-peripherals.rules"
 install -D -m 755 "$REPO_ROOT/overlays/rootfs/usr/lib/systemd/system-shutdown/cz-cyw43439-reset" \

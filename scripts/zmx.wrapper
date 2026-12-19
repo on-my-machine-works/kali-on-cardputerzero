@@ -1,0 +1,8 @@
+#!/bin/sh
+# zmx with its sockets and its logs in RAM. Without ZMX_DIR, zmx keeps its logs (session
+# names, folders, and SSH addresses) on the SD card. cz-term and SSH logins must agree on
+# the folder, and `ssh host zmx attach term1` reads no shell profile to set it.
+: "${XDG_RUNTIME_DIR:=/run/user/$(id -u)}"
+export XDG_RUNTIME_DIR
+export ZMX_DIR="${ZMX_DIR:-$XDG_RUNTIME_DIR/zmx}"
+exec /usr/bin/zmx.real "$@"

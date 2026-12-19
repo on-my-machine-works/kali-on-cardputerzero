@@ -305,6 +305,7 @@ def stage_binaries() -> None:
         ("/usr/bin/cz-term", "--help"),
         ("/usr/bin/cz-qr-scan", "--help"),
         ("/usr/bin/ov", "--version"),
+        ("/usr/bin/zmx", "version"),
     ):
         if not os.path.isfile(path):
             fail(st, f"Missing binary: {path}")

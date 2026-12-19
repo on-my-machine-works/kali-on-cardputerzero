@@ -261,7 +261,7 @@ Install on Debian/Ubuntu/Kali with:
 
     # Build Cortex-A53 czctl shell & Wayland apps as invoking user before entering root stages
     local need_shell=0
-    local req_shell_bins=(czctl kali-usb-deck cz-deck cz-term cz-qr-scan cz-unleashed cz-jack-guard ov hev-socks5-tunnel)
+    local req_shell_bins=(czctl kali-usb-deck cz-deck cz-term cz-qr-scan cz-unleashed cz-jack-guard ov hev-socks5-tunnel zmx zmx.real)
     [[ "${FORCE_SHELL_BUILD:-0}" == "1" ]] && need_shell=1
     for sb in "${req_shell_bins[@]}"; do
         [[ -x "$PREBUILT_SHELL_DIR/bin/$sb" ]] || need_shell=1
@@ -1276,7 +1276,7 @@ rm -rf /usr/src/cz-kali
 CHROOT
 
     # Install Cortex-A53 prebuilt binaries + Flipper Zero Unleashed runtime + compatibility symlinks
-    local shell_bins=(czctl kali-usb-deck cz-deck cz-term cz-qr-scan cz-unleashed cz-jack-guard ov hev-socks5-tunnel)
+    local shell_bins=(czctl kali-usb-deck cz-deck cz-term cz-qr-scan cz-unleashed cz-jack-guard ov hev-socks5-tunnel zmx zmx.real)
     for sb in "${shell_bins[@]}"; do
         install -m 755 "$PREBUILT_SHELL_DIR/bin/$sb" "$MNT_ROOT/usr/bin/$sb"
         [[ "$sb" == cz-* ]] && ln -sfn "../../bin/$sb" "$MNT_ROOT/usr/local/bin/$sb"
@@ -1827,7 +1827,7 @@ CHROOT
     # Cortex-A53 czctl shell, ARMv8.0 binaries (unguarded LSE gate), 9 Wayland apps & :8899 Web KVM
     local objdump_bin="objdump"
     [[ "$HOST_ARCH" != "aarch64" ]] && objdump_bin="aarch64-linux-gnu-objdump"
-    local verify_bins=(/usr/bin/czctl /usr/bin/kali-usb-deck /usr/bin/cz-deck /usr/bin/cz-term /usr/lib/cz-unleashed/panel /usr/lib/cz-unleashed/qemu-system-arm)
+    local verify_bins=(/usr/bin/czctl /usr/bin/kali-usb-deck /usr/bin/cz-deck /usr/bin/cz-term /usr/bin/zmx.real /usr/lib/cz-unleashed/panel /usr/lib/cz-unleashed/qemu-system-arm)
     for sb in "${verify_bins[@]}"; do
         vcheck "[[ -x '$MNT_ROOT$sb' ]]" "Missing Cortex-A53 binary: $sb"
         local bad_lse=""
@@ -1844,6 +1844,7 @@ CHROOT
         vcheck "[[ -z '$bad_lse' ]]" "Unguarded ARMv8.1+ LSE atomic instruction in $sb"
     done
     vcheck "[[ -x '$MNT_ROOT/usr/bin/ov' ]] && { '$objdump_bin' -d '$MNT_ROOT/usr/bin/ov' 2>/dev/null || true; } | grep -qE '[[:space:]]ldaxr[[:space:]]'" "Missing /usr/bin/ov or ARMv8.0 ldaxr fallback in ov"
+    vcheck "[[ -x '$MNT_ROOT/usr/bin/zmx' && -x '$MNT_ROOT/usr/bin/zmx.real' && -f '$MNT_ROOT/usr/share/doc/zmx/copyright' ]]" "Missing zmx session keeper, its wrapper, or its license"
     vcheck "[[ -f '$MNT_ROOT/etc/czctl/ov-config.yaml' && -f '$MNT_ROOT/etc/czctl/tealdeer/config.toml' && -f '$MNT_ROOT/etc/czctl/shell-integration.sh' && -f '$MNT_ROOT/etc/profile.d/cz-cli-qol.sh' && -f '$MNT_ROOT/etc/profile.d/cz-editor.sh' ]]" "Missing Cardputer ov/tealdeer config, OSC 133 shell integration, or the editor choice"
     vcheck "[[ -f '$MNT_ROOT/etc/czctl/chawan/config.toml' && -f '$MNT_ROOT/usr/share/czctl/browser/start.html' && -x '$MNT_ROOT/usr/lib/czctl/chawan/cgi-bin/cz-search' && -x '$MNT_ROOT/usr/lib/czctl/chawan/cgi-bin/cz-help' && -x '$MNT_ROOT/usr/bin/cz-pkg' ]]" "Missing the Chawan config, start page, search/help CGI helpers, or cz-pkg (Settings > Apps & Updates > Extra Packages)"
     vcheck "[[ -L '$MNT_ROOT/usr/bin/flipctl' && -L '$MNT_ROOT/usr/bin/cz-flipper-term' && -L '$MNT_ROOT/usr/share/flipctl' ]]" "Missing compatibility symlinks for czctl/cz-term"

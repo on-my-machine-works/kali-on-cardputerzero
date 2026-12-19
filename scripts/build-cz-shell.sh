@@ -151,6 +151,23 @@ fi
 chmod 0755 "$HEV_BIN_PATH"
 cp -a "$HEV_BIN_PATH" "$SHELL_SRC/target/$RELEASE_SUBDIR/hev-socks5-tunnel"
 
+# Fetch & verify SHA256-pinned `zmx` ARM64 static session keeper (MIT)
+read -r ZMX_TAR_NAME ZMX_TAR_URL ZMX_TAR_SHA < <(
+    python3 -c '
+import json, sys
+d = json.load(open(sys.argv[1]))["tools"]["zmx"]
+print(d["filename"], d["url"], d["sha256"])
+' "$REPO_ROOT/upstream.lock.json"
+)
+ZMX_TAR_PATH="$OV_CACHE_DIR/$ZMX_TAR_NAME"
+if [[ ! -f "$ZMX_TAR_PATH" ]] || [[ "$(sha256sum "$ZMX_TAR_PATH" | awk '{print $1}')" != "$ZMX_TAR_SHA" ]]; then
+    curl -fsSL --retry 3 --connect-timeout 15 "$ZMX_TAR_URL" -o "$ZMX_TAR_PATH.part"
+    echo "${ZMX_TAR_SHA}  ${ZMX_TAR_PATH}.part" | sha256sum -c - >/dev/null
+    mv "$ZMX_TAR_PATH.part" "$ZMX_TAR_PATH"
+fi
+tar -xzOf "$ZMX_TAR_PATH" zmx > "$SHELL_SRC/target/$RELEASE_SUBDIR/zmx.real"
+chmod 0755 "$SHELL_SRC/target/$RELEASE_SUBDIR/zmx.real"
+
 BIN_MAP=(
     "$SHELL_SRC/target/$RELEASE_SUBDIR/flipctl:czctl"
     "$SHELL_SRC/target/$RELEASE_SUBDIR/kali-usb-deck:kali-usb-deck"
@@ -159,6 +176,7 @@ BIN_MAP=(
     "$SHELL_SRC/target/$RELEASE_SUBDIR/cz-qr-scan:cz-qr-scan"
     "$SHELL_SRC/target/$RELEASE_SUBDIR/ov:ov"
     "$SHELL_SRC/target/$RELEASE_SUBDIR/hev-socks5-tunnel:hev-socks5-tunnel"
+    "$SHELL_SRC/target/$RELEASE_SUBDIR/zmx.real:zmx.real"
 )
 
 AUDIT_BINS=(
@@ -168,6 +186,7 @@ AUDIT_BINS=(
     "$SHELL_SRC/target/$RELEASE_SUBDIR/cz-term"
     "$SHELL_SRC/target/$RELEASE_SUBDIR/cz-qr-scan"
     "$SHELL_SRC/target/$RELEASE_SUBDIR/hev-socks5-tunnel"
+    "$SHELL_SRC/target/$RELEASE_SUBDIR/zmx.real"
     "$UNLEASHED_SRC/target/$RELEASE_SUBDIR/panel"
     "$UNLEASHED_CACHE/prebuilt/qemu-system-arm"
 )
@@ -179,7 +198,7 @@ for BIN in "${AUDIT_BINS[@]}"; do
     fi
 done
 
-echo "[3/4] Auditing all 7 binaries for unguarded ARMv8.1+ LSE atomic instructions ..."
+echo "[3/4] Auditing all ${#AUDIT_BINS[@]} binaries for unguarded ARMv8.1+ LSE atomic instructions ..."
 if command -v "$OBJDUMP_ARM" >/dev/null 2>&1; then
     for BIN in "${AUDIT_BINS[@]}"; do
         # libgcc's outline-atomics helpers check `__aarch64_have_lse_atomics` via `cbz w16, <fallback>`
@@ -228,6 +247,7 @@ for pair in "${BIN_MAP[@]}"; do
 done
 
 install -m 755 "$UNLEASHED_SRC/packaging/cz-unleashed" "$PREBUILT_DIR/bin/cz-unleashed"
+install -m 755 "$REPO_ROOT/scripts/zmx.wrapper" "$PREBUILT_DIR/bin/zmx"
 install -m 755 "$DECK_SRC/apps/cz-jack/helper/cz-jack-guard" "$PREBUILT_DIR/bin/cz-jack-guard"
 install -m 755 "$UNLEASHED_SRC/target/$RELEASE_SUBDIR/panel" "$PREBUILT_DIR/lib/cz-unleashed/panel"
 install -m 755 "$UNLEASHED_CACHE/prebuilt/qemu-system-arm" "$PREBUILT_DIR/lib/cz-unleashed/qemu-system-arm"

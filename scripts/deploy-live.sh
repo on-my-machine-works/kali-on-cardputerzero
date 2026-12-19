@@ -52,7 +52,7 @@ if [[ -z "$TARGET" ]]; then
 fi
 
 need_build="$REBUILD"
-for sb in czctl kali-usb-deck cz-deck cz-term cz-qr-scan cz-unleashed cz-jack-guard ov hev-socks5-tunnel; do
+for sb in czctl kali-usb-deck cz-deck cz-term cz-qr-scan cz-unleashed cz-jack-guard ov hev-socks5-tunnel zmx zmx.real; do
     [[ -x "$PREBUILT_DIR/bin/$sb" ]] || need_build=1
 done
 for ub in panel qemu-system-arm; do
@@ -459,6 +459,7 @@ install -D -m 755 rootfs-overlay/usr/lib/czctl/apt-proxy-detect /usr/lib/czctl/a
 install -D -m 644 rootfs-overlay/etc/tmpfiles.d/cz-tunnel.conf /etc/tmpfiles.d/cz-tunnel.conf
 install -D -m 755 rootfs-overlay/etc/NetworkManager/dispatcher.d/90-cz-tunnel /etc/NetworkManager/dispatcher.d/90-cz-tunnel
 install -D -m 644 rootfs-overlay/usr/share/doc/hev-socks5-tunnel/copyright /usr/share/doc/hev-socks5-tunnel/copyright
+install -D -m 644 rootfs-overlay/usr/share/doc/zmx/copyright /usr/share/doc/zmx/copyright
 for _lowram_svc in sing-box.service tailscaled.service tor.service tor@default.service; do
     install -D -m 644 "rootfs-overlay/etc/systemd/system/\${_lowram_svc}.d/90-cz-lowram.conf" \
         "/etc/systemd/system/\${_lowram_svc}.d/90-cz-lowram.conf"
