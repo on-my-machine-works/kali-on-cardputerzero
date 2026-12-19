@@ -5082,6 +5082,7 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
         RebootNow,
         EnableCapUartAndReboot,
         EnableUsbGadget,
+        VncLan,
         EnterDesktopInput,
         /// Move the M.2 modem to the other SIM card and restart it.
         SimSwitch,
@@ -5187,6 +5188,15 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
         }
         lines.retain(|l| !l.is_empty());
         Dialog { lines, left: "Cancel", right: "Apply", act: DialogAct::UndoHarden }
+    }
+    /// Before Remote VNC opens to the network with the password everyone knows.
+    fn lan_vnc_dialog() -> Dialog {
+        let lines = vec![
+            "VNC password is still kali.".to_string(),
+            "Anyone on this network".to_string(),
+            "can control the desktop.".to_string(),
+        ];
+        Dialog { lines, left: "Not now", right: "Turn On", act: DialogAct::VncLan }
     }
     /// A security change asked for while another one still runs: one at a time, so
     /// none is lost, and nothing is typed for nothing.
@@ -10107,7 +10117,12 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
                         demo::Act::KbdLayout => flipper_ui::leds::cz::step_kbd_layout(right),
                         demo::Act::DesktopVnc => {
                             let next = flipper_ui::desktop::next_vnc(right);
-                            switch_vnc!(next)
+                            if next == "lan" && cz::vnc_password::has_default_password() {
+                                dialog = Some(lan_vnc_dialog());
+                                false
+                            } else {
+                                switch_vnc!(next)
+                            }
                         }
                         demo::Act::DesktopWs => flipper_ui::desktop::step_workspace(right),
                         demo::Act::DesktopLayout => flipper_ui::desktop::step_layout(right),
@@ -10170,7 +10185,12 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
                         demo::Act::KbdLayout => flipper_ui::leds::cz::step_kbd_layout(true),
                         demo::Act::DesktopVnc => {
                             let next = flipper_ui::desktop::next_vnc(true);
-                            switch_vnc!(next)
+                            if next == "lan" && cz::vnc_password::has_default_password() {
+                                dialog = Some(lan_vnc_dialog());
+                                false
+                            } else {
+                                switch_vnc!(next)
+                            }
                         }
                         demo::Act::DesktopWs => flipper_ui::desktop::step_workspace(true),
                         demo::Act::DesktopLayout => flipper_ui::desktop::step_layout(true),
@@ -10386,6 +10406,11 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
                     } else if slot == Some(4) && d.act == DialogAct::EnableUsbGadget {
                         let _ = flipper_ui::leds::cz::enable_usb_gadget_net();
                         if screen.get_screen() == Screen::Menu {
+                            demo::apply_stack(&screen, &stack, &net_now);
+                        }
+                        window.request_redraw();
+                    } else if slot == Some(4) && d.act == DialogAct::VncLan {
+                        if switch_vnc!("lan") && screen.get_screen() == Screen::Menu {
                             demo::apply_stack(&screen, &stack, &net_now);
                         }
                         window.request_redraw();
