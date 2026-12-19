@@ -34,6 +34,9 @@ class GreyBlitter {
 
 const FLIPPER_DEADLINE_MS = 3000;
 
+// Tells the device whose keys to let go of when this page disappears.
+const FLIPPER_VIEWER = '?viewer=' + crypto.getRandomValues(new Uint32Array(1))[0];
+
 function flipperStream(onFrame, onStatus) {
   const say = (text, ok) => { if (onStatus) onStatus(text, ok); };
   let ctl = null;
@@ -48,7 +51,7 @@ function flipperStream(onFrame, onStatus) {
       ctl = new AbortController();
       heard = performance.now();
       try {
-        const res = await fetch('stream', { signal: ctl.signal, cache: 'no-store' });
+        const res = await fetch('stream' + FLIPPER_VIEWER, { signal: ctl.signal, cache: 'no-store' });
         if (!res.ok || !res.body) throw new Error('stream ' + res.status);
         const reader = res.body.getReader();
         let buf = new Uint8Array(0);

@@ -625,7 +625,7 @@ async function pump() {
   while (queue.length) {
     const body = queue.shift();
     try {
-      await fetch('input', {
+      await fetch('input' + FLIPPER_VIEWER, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(body),

@@ -59,7 +59,7 @@ fn serves_the_page_and_the_device_photo() {
     for ctl in ["up", "down", "left", "right", "ok", "apps", "enter", "esc"] {
         assert!(page.contains(&format!("id=\"ctl-{ctl}\"")), "the page has no ctl-{ctl}");
     }
-    assert!(page.contains("fetch('input'"), "the page sends keys to /input");
+    assert!(page.contains("fetch('input' + FLIPPER_VIEWER"), "the page sends keys to /input");
 }
 
 /// With nobody watching, a commit must do no work. That is what lets the view be
@@ -185,6 +185,68 @@ fn input_posts_become_key_events() {
     drop(stream);
     std::thread::sleep(Duration::from_millis(100));
     assert!(view.poll().is_none(), "there is no Del key");
+}
+
+/// Two browsers share one keyboard. A key stays down for as long as one of them holds
+/// it, and one that disappears holds nothing.
+#[test]
+fn each_viewer_lets_go_of_its_own_keys_only() {
+    let mut view = view();
+    let addr = view.addr();
+    let wait_for = |view: &mut RemoteView, viewers: usize| {
+        let pixels = vec![Gray8::WHITE; usize::from(PANEL_W) * usize::from(PANEL_H)];
+        for _ in 0..200 {
+            if view.viewers() == viewers {
+                return;
+            }
+            let all = Rect::new(0, 0, PANEL_W, PANEL_H);
+            view.commit(Frame::new(&pixels, PANEL_W, PANEL_H), all).expect("commit");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        panic!("never {viewers} viewers");
+    };
+    let open = |id: u32| {
+        let mut stream = TcpStream::connect(addr).expect("connect");
+        write!(stream, "GET /stream?viewer={id} HTTP/1.1\r\nHost: x\r\n\r\n").expect("write");
+        stream
+    };
+    let edge = |view: &mut RemoteView| view.poll_raw().map(|ev| (ev.evdev, ev.down));
+    let send = |id: u32, evdev: u16, down: bool| {
+        let body = format!("{{\"evdev\":{evdev},\"down\":{down}}}");
+        let post = format!(
+            "POST /input?viewer={id} HTTP/1.1\r\nHost: x\r\nContent-Length: {}\r\n\r\n{body}",
+            body.len()
+        );
+        assert!(request(addr, &post).0.contains("200"));
+    };
+    let press = |view: &mut RemoteView, id: u32, evdev: u16| {
+        send(id, evdev, true);
+        assert_eq!((edge(view), edge(view)), (Some((evdev, true)), None));
+    };
+    const CTRL: u16 = 29;
+    const X: u16 = 45;
+
+    let first = open(1);
+    let second = open(2);
+    wait_for(&mut view, 2);
+    press(&mut view, 1, CTRL);
+    press(&mut view, 2, CTRL);
+    send(1, CTRL, false);
+    assert_eq!(edge(&mut view), None);
+    send(2, CTRL, false);
+    assert_eq!((edge(&mut view), edge(&mut view)), (Some((CTRL, false)), None));
+
+    press(&mut view, 1, CTRL);
+    press(&mut view, 1, X);
+    press(&mut view, 2, X);
+
+    drop(first);
+    wait_for(&mut view, 1);
+    assert_eq!((edge(&mut view), edge(&mut view)), (Some((CTRL, false)), None));
+
+    drop(second);
+    wait_for(&mut view, 0);
+    assert_eq!((edge(&mut view), edge(&mut view)), (Some((X, false)), None));
 }
 
 /// The case a shared damage accumulator got wrong: a viewer that connects after

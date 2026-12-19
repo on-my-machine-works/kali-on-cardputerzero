@@ -79,6 +79,7 @@ const QUEUE_DEPTH: usize = 3;
 /// a browser tab that reloads leaves its old connection alive until it errors, so
 /// in normal use there are often two.
 struct ViewerQueue {
+    id: u32,
     frames: Mutex<std::collections::VecDeque<StoredFrame>>,
     ready: Condvar,
 }
@@ -249,10 +250,12 @@ pub struct RemoteView {
     https: bool,
     shared: Arc<Shared>,
     events: Receiver<KeyEvent>,
-    raw_events: Receiver<RawKeyEvent>,
+    raw_events: Receiver<(u32, RawKeyEvent)>,
     addr: std::net::SocketAddr,
     bound_addrs: Vec<std::net::SocketAddr>,
     last_viewers: usize,
+    /// Each key that is down, with the id of the viewer that holds it.
+    held: Vec<(u32, u16)>,
 }
 
 impl Drop for RemoteView {
@@ -345,7 +348,16 @@ impl RemoteView {
         }
 
         let https = auth.as_ref().is_some_and(|cfg| cfg.tls.is_some());
-        Ok(Self { https, shared, events, raw_events, addr: local, bound_addrs, last_viewers: 0 })
+        Ok(Self {
+            https,
+            shared,
+            events,
+            raw_events,
+            addr: local,
+            bound_addrs,
+            last_viewers: 0,
+            held: Vec::new(),
+        })
     }
 
     pub fn https(&self) -> bool {
@@ -357,8 +369,41 @@ impl RemoteView {
     }
 
     /// Pop the next direct PC keyboard event (`{"evdev": code, "down": bool, "ch": "..."}`).
+    /// A key comes up when the last viewer that holds it lets go, or is gone.
     pub fn poll_raw(&mut self) -> Option<RawKeyEvent> {
-        self.raw_events.try_recv().ok()
+        while let Ok((viewer, ev)) = self.raw_events.try_recv() {
+            self.held.retain(|&held| held != (viewer, ev.evdev));
+            if ev.down {
+                self.held.push((viewer, ev.evdev));
+                return Some(ev);
+            }
+            if !self.is_held(ev.evdev) {
+                return Some(ev);
+            }
+        }
+        if self.held.is_empty() {
+            return None;
+        }
+        let viewers = self.shared.viewer_queues.lock().unwrap_or_else(|e| e.into_inner());
+        let gone = |viewer| viewers.iter().all(|v| v.id != viewer);
+        while let Some(at) = self.held.iter().position(|&(viewer, _)| gone(viewer)) {
+            let (_, evdev) = self.held.swap_remove(at);
+            if !self.is_held(evdev) {
+                return Some(RawKeyEvent {
+                    evdev,
+                    down: false,
+                    ch: None,
+                    cancelled: true,
+                    received_at: Instant::now(),
+                    source_time: None,
+                });
+            }
+        }
+        None
+    }
+
+    fn is_held(&self, evdev: u16) -> bool {
+        self.held.iter().any(|&(_, code)| code == evdev)
     }
 
     /// Tell the page what is running, so it refuses to remove one of them.
@@ -446,7 +491,7 @@ fn accept_loop(
     listener: TcpListener,
     shared: Arc<Shared>,
     tx: Sender<KeyEvent>,
-    raw_tx: Sender<RawKeyEvent>,
+    raw_tx: Sender<(u32, RawKeyEvent)>,
     assets: PathBuf,
     auth: Option<AuthConfig>,
 ) {
@@ -547,7 +592,7 @@ fn serve(
     mut stream: TcpStream,
     shared: &Arc<Shared>,
     tx: &Sender<KeyEvent>,
-    raw_tx: &Sender<RawKeyEvent>,
+    raw_tx: &Sender<(u32, RawKeyEvent)>,
     assets: &std::path::Path,
     auth: Option<&AuthConfig>,
 ) -> std::io::Result<()> {
@@ -820,7 +865,7 @@ fn serve(
                 None => write_response(&mut stream, "404 Not Found", "text/plain", b"no icon"),
             }
         }
-        ("GET", "/stream") => stream_frames(stream, shared),
+        ("GET", "/stream") => stream_frames(stream, shared, viewer_id(&target)),
         // The Kali desktop in the browser: the page, its login, noVNC, and the
         // WebSocket that carries noVNC to wayvnc.
         ("GET", "/desktop") => write_response(
@@ -918,7 +963,7 @@ fn serve(
             let mut body = vec![0; content_length.min(MAX_INPUT_BODY)];
             reader.read_exact(&mut body)?;
             if let Some(raw) = parse_raw_input(&body, Instant::now()) {
-                let _ = raw_tx.send(raw);
+                let _ = raw_tx.send((viewer_id(&target), raw));
             } else if let Some(event) = parse_input(&body) {
                 let _ = tx.send(event);
             }
@@ -1261,6 +1306,11 @@ fn parse_input(body: &[u8]) -> Option<KeyEvent> {
     Some(KeyEvent { key, down })
 }
 
+/// The id a page gives itself, the same on its stream and its keys: `?viewer=123`.
+fn viewer_id(target: &str) -> u32 {
+    target.split_once("?viewer=").and_then(|(_, id)| id.parse().ok()).unwrap_or(0)
+}
+
 /// Minimal parse of `{"evdev":28,"down":true,"ch":"a"}` for Direct Keyboard Mode.
 fn parse_raw_input(body: &[u8], received_at: Instant) -> Option<RawKeyEvent> {
     let text = std::str::from_utf8(body).ok()?;
@@ -1326,7 +1376,7 @@ fn write_response(
 /// Chunk boundaries are not visible to `fetch`, so the frame header is in-band
 /// and the browser reassembles. Registering as a viewer here is what un-gates
 /// `commit`.
-fn stream_frames(mut stream: Wire, shared: &Arc<Shared>) -> std::io::Result<()> {
+fn stream_frames(mut stream: Wire, shared: &Arc<Shared>, id: u32) -> std::io::Result<()> {
     write!(
         stream,
         "HTTP/1.1 200 OK\r\nContent-Type: application/octet-stream\r\n\
@@ -1335,6 +1385,7 @@ fn stream_frames(mut stream: Wire, shared: &Arc<Shared>) -> std::io::Result<()> 
     stream.flush()?;
 
     let queue = Arc::new(ViewerQueue {
+        id,
         frames: Mutex::new(std::collections::VecDeque::new()),
         ready: Condvar::new(),
     });
