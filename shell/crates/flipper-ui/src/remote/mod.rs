@@ -973,7 +973,12 @@ fn serve(
             let mut body = vec![0; content_length.min(MAX_INPUT_BODY)];
             reader.read_exact(&mut body)?;
             if let Some(raw) = parse_raw_input(&body, Instant::now()) {
-                let _ = raw_tx.send((viewer_id(&target), raw));
+                let viewer = viewer_id(&target);
+                let _ = raw_tx.send((viewer, raw));
+                // A pasted key comes whole: a late release would make it repeat.
+                if raw.down && is_set(&String::from_utf8_lossy(&body), "\"tap\"") {
+                    let _ = raw_tx.send((viewer, RawKeyEvent { down: false, ch: None, ..raw }));
+                }
             } else if let Some(event) = parse_input(&body) {
                 let _ = tx.send(event);
             }
@@ -1303,6 +1308,13 @@ fn escape(s: &str) -> String {
     out
 }
 
+/// Whether the quoted `key` is `true`.
+fn is_set(text: &str, key: &str) -> bool {
+    text.split_once(key)
+        .and_then(|(_, rest)| rest.trim_start().strip_prefix(':'))
+        .is_some_and(|value| value.trim_start().starts_with("true"))
+}
+
 /// Minimal parse of `{"key":"up","down":true}`. Deliberately not a JSON parser:
 /// this endpoint accepts two fields and anything else is ignored.
 fn parse_input(body: &[u8]) -> Option<KeyEvent> {
@@ -1312,7 +1324,7 @@ fn parse_input(body: &[u8]) -> Option<KeyEvent> {
     let open = rest.find('"')? + 1;
     let close = rest[open..].find('"')? + open;
     let key = FlipperKey::from_name(&rest[open..close])?;
-    let down = text.contains("\"down\":true") || text.contains("\"down\": true");
+    let down = is_set(text, "\"down\"");
     Some(KeyEvent { key, down })
 }
 
@@ -1334,10 +1346,9 @@ fn parse_raw_input(body: &[u8], received_at: Instant) -> Option<RawKeyEvent> {
     if evdev == 0 || evdev > 248 {
         return None;
     }
-    let down = text.contains("\"down\":true") || text.contains("\"down\": true");
+    let down = is_set(text, "\"down\"");
     let ch = field(text, "ch").and_then(|s| s.chars().next());
-    let cancelled =
-        !down && (text.contains("\"cancelled\":true") || text.contains("\"cancelled\": true"));
+    let cancelled = !down && is_set(text, "\"cancelled\"");
     Some(RawKeyEvent { evdev, down, ch, cancelled, received_at, source_time })
 }
 

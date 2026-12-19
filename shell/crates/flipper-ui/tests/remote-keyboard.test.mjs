@@ -26,7 +26,7 @@ function keyboard() {
   // Nothing is sent: events() reads what waits for /input.
   const queue = runInNewContext(page.slice(start, end) + '\nsending = true; queue;', context);
   function events() {
-    return Array.from(queue.splice(0), e => (e.down ? '+' : '-') + e.evdev + (e.ch || ''));
+    return Array.from(queue.splice(0), e => (e.tap ? '*' : e.down ? '+' : '-') + e.evdev + (e.ch || ''));
   }
   function tap(...caps) {
     for (const cap of caps) {
@@ -75,4 +75,24 @@ test('Ctrl+V stays with the browser while Ctrl+Shift+V reaches the device', () =
   for (const e of chord) handlers.keydown({ ...e, preventDefault() {} });
   for (const e of chord.reverse()) handlers.keyup({ ...e, preventDefault() {} });
   assert.deepEqual(events(), ['+29', '+42', '+47', '-47', '-42', '-29']);
+});
+
+test('pasted text is typed without the held Ctrl, which stays down for the next paste', () => {
+  for (const [code, ev] of [['ControlLeft', 29], ['ControlRight', 97]]) {
+    const { handlers, events } = keyboard();
+    const ctrl = { key: 'Control', code, ctrlKey: true, preventDefault() {} };
+    const v = { key: 'v', code: 'KeyV', ctrlKey: true, preventDefault() {} };
+    const clip = { clipboardData: { getData: () => 'cD\n' }, preventDefault() {} };
+    const typed = ['-' + ev, '*46c', '+42', '*32D', '-42', '*28', '+' + ev];
+    handlers.keydown(ctrl);
+    assert.deepEqual(events(), ['+' + ev]);
+    for (let i = 0; i < 2; i++) {
+      handlers.keydown(v);
+      handlers.paste(clip);
+      handlers.keyup(v);
+      assert.deepEqual(events(), typed);
+    }
+    handlers.keyup(ctrl);
+    assert.deepEqual(events(), ['-' + ev]);
+  }
 });

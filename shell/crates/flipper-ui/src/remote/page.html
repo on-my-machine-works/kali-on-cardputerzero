@@ -645,6 +645,10 @@ function send(evdev, down, ch, eventTime) {
   queue.push(key);
   pump();
 }
+function tap(evdev, ch) {
+  queue.push({ evdev, down: true, tap: true, ch });
+  pump();
+}
 
 // ── Keys as a US keyboard sends them ─────────────────────────────────────────
 // The device reads the Web KVM as a US keyboard. A character is sent as the US
@@ -694,14 +698,12 @@ function typeChar(code, ch, release) {
     // No US key types it, such as é. A text field still takes the character, and
     // KEY_UNKNOWN types nothing anywhere else.
     const ev = 240;
-    send(ev, true, ch);
-    if (release) send(ev, false); else sentFor.set(code, ev);
+    if (release) tap(ev, ch); else { send(ev, true, ch); sentFor.set(code, ev); }
   } else {
     const [ev, shift] = us;
     const shiftDown = held.has(SHIFT);
     if (shift !== shiftDown) send(SHIFT, shift);
-    send(ev, true, ch);
-    if (release) send(ev, false); else sentFor.set(code, ev);
+    if (release) tap(ev, ch); else { send(ev, true, ch); sentFor.set(code, ev); }
     if (shift !== shiftDown) send(SHIFT, shiftDown);
   }
   for (const m of lifted) send(m, true);
@@ -808,14 +810,18 @@ addEventListener('paste', (e) => {
   if (modalOpen()) return;
   const text = (e.clipboardData && e.clipboardData.getData('text')) || '';
   e.preventDefault();
-  const shiftDown = held.has(SHIFT);
-  if (shiftDown) send(SHIFT, false);
-  held.delete(SHIFT);
+  // Ctrl+V is still held: let go of it, or a pasted "c" would be Ctrl+C.
+  const lifted = [...sentFor.values()].filter((ev) => [SHIFT, 54, CTRL, 97, ALT, ALTGR].includes(ev));
+  const before = [...held];
+  for (const ev of lifted) send(ev, false);
+  held.clear();
   for (const ch of text.slice(0, 4000).replace(/\r\n?/g, '\n')) {
-    if (ch === '\n') { send(28, true); send(28, false); }
-    else if (ch === '\t') { send(15, true); send(15, false); }
+    if (ch === '\n') tap(28);
+    else if (ch === '\t') tap(15);
     else if (ch >= ' ') typeChar('', ch, true);
   }
+  for (const ev of lifted) send(ev, true);
+  for (const m of before) held.add(m);
 });
 
 // Clicks and taps on the picture press that key of the CardputerZero, for a

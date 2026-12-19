@@ -231,6 +231,21 @@ fn each_viewer_lets_go_of_its_own_keys_only() {
     let first = open(1);
     let second = open(2);
     wait_for(&mut view, 2);
+
+    // The viewer is still there, so only the tap itself can release the key.
+    for tap in [r#""tap":true"#, r#""tap" : true"#] {
+        let body = format!(r#"{{"evdev":{X},"down":true,{tap},"ch":"x"}}"#);
+        let post = format!(
+            "POST /input?viewer=1 HTTP/1.1\r\nHost: x\r\nContent-Length: {}\r\n\r\n{body}",
+            body.len()
+        );
+        assert!(request(addr, &post).0.contains("200"));
+        let mut next = || view.poll_raw().map(|ev| (ev.evdev, ev.down, ev.ch, ev.cancelled));
+        assert_eq!(next(), Some((X, true, Some('x'), false)));
+        assert_eq!(next(), Some((X, false, None, false)));
+        assert_eq!(next(), None);
+    }
+
     press(&mut view, 1, CTRL);
     press(&mut view, 2, CTRL);
     send(1, CTRL, false);
