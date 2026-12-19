@@ -68,15 +68,110 @@ pub enum TypedEvent {
 #[derive(Copy, Clone, PartialEq, Eq, Debug)]
 pub struct RawKeyEvent {
     pub code: u16,
-    /// `0` = release, `1` = press, `2` = kernel autorepeat.
+    /// `0` = release, `1` = press, `2` = repeat.
     pub value: i32,
     /// Non-zero when `code` came from `TCA8418`'s hardware `Sym` layer (`keymap1`).
     pub sym_ascii: Option<u8>,
 }
 
+/// The last key pressed on a device that does not repeat held keys itself, as the
+/// keypad and a browser do not. `K` is what it takes to press the key again.
+pub struct KeyRepeat<K> {
+    held: Option<Held<K>>,
+}
+
+struct Held<K> {
+    key: K,
+    code: u16,
+    /// The key went to a text field. One that was a button does not start typing in
+    /// the field it has just opened.
+    typing: bool,
+    next: Instant,
+    until: Instant,
+}
+
+impl<K> Default for KeyRepeat<K> {
+    fn default() -> Self {
+        KeyRepeat { held: None }
+    }
+}
+
+impl<K: Copy> KeyRepeat<K> {
+    const DELAY: Duration = Duration::from_millis(500);
+    const TYPING: Duration = Duration::from_millis(33);
+    const MENU: Duration = Duration::from_millis(80);
+    const LEVEL: Duration = Duration::from_millis(150);
+    /// A key pressed in a bag must not keep the screen on and the device unlocked.
+    const LONGEST: Duration = Duration::from_secs(10);
+
+    pub fn edge(&mut self, code: u16, down: bool, key: K, typing: bool, now: Instant) {
+        if down {
+            let once = matches!(
+                code,
+                KEY_ESC
+                    | KEY_TAB
+                    | crate::key::code::KEY_ENTER
+                    | crate::key::code::KEY_KPENTER
+                    | KEY_MUTE
+                    | KEY_CZ_FN
+                    | KEY_LEFTSHIFT
+                    | KEY_RIGHTSHIFT
+                    | KEY_LEFTCTRL
+                    | KEY_RIGHTCTRL
+                    | KEY_LEFTALT
+                    | KEY_RIGHTALT
+            );
+            let (next, until) = (now + Self::DELAY, now + Self::LONGEST);
+            self.held = (!once).then_some(Held { key, code, typing, next, until });
+        } else if self.held.as_ref().is_some_and(|h| h.code == code) {
+            self.stop();
+        }
+    }
+
+    pub fn stop(&mut self) {
+        self.held = None;
+    }
+
+    pub fn not_typing(&mut self) {
+        if let Some(h) = &mut self.held {
+            h.typing = false;
+        }
+    }
+
+    /// The key, and whether it types.
+    pub fn due(&mut self, now: Instant) -> Option<(K, bool)> {
+        let h = self.held.as_mut().filter(|h| now >= h.next)?;
+        if now >= h.until {
+            self.held = None;
+            return None;
+        }
+        h.next = now
+            + match h.code {
+                KEY_BRIGHTNESSDOWN | KEY_BRIGHTNESSUP | KEY_VOLUMEDOWN | KEY_VOLUMEUP => {
+                    Self::LEVEL
+                }
+                _ if h.typing => Self::TYPING,
+                _ => Self::MENU,
+            };
+        Some((h.key, h.typing))
+    }
+
+    fn wait(&self, now: Instant) -> Option<Duration> {
+        self.held.as_ref().map(|h| h.next.saturating_duration_since(now))
+    }
+}
+
+#[derive(Copy, Clone)]
+struct DevKey {
+    code: u16,
+    is_tca8418: bool,
+    external: bool,
+}
+
 struct DevEntry {
     file: File,
     rdev: u64,
+    kernel_repeats: bool,
     is_tca8418: bool,
     /// A keyboard of its own (USB, Bluetooth), not the keypad or Flipper buttons.
     external: bool,
@@ -161,6 +256,7 @@ pub struct EvdevSource {
     fn_layer: bool,
     esc_down_since: Option<Instant>,
     keys: KeyState,
+    repeat: KeyRepeat<DevKey>,
     swallowed_codes: Vec<u16>,
     had_key_press: bool,
     /// `Opt+Tab` was pressed: the switcher's key in a terminal, which keeps `Tab`.
@@ -263,7 +359,8 @@ impl EvdevSource {
                 }
                 seen_rdev.push(rdev);
             }
-            devices.push(DevEntry { file, rdev, is_tca8418, external });
+            let kernel_repeats = has_repeat(&file);
+            devices.push(DevEntry { file, rdev, kernel_repeats, is_tca8418, external });
         }
 
         if devices.is_empty() {
@@ -285,6 +382,7 @@ impl EvdevSource {
             fn_layer: false,
             esc_down_since: None,
             keys: KeyState::default(),
+            repeat: KeyRepeat::default(),
             swallowed_codes: Vec::new(),
             had_key_press: false,
             alt_tab: false,
@@ -491,7 +589,8 @@ impl EvdevSource {
             if rdev != 0 && self.devices.iter().any(|d| d.rdev == rdev) {
                 continue;
             }
-            self.devices.push(DevEntry { file, rdev, is_tca8418, external });
+            let kernel_repeats = has_repeat(&file);
+            self.devices.push(DevEntry { file, rdev, kernel_repeats, is_tca8418, external });
         }
     }
 
@@ -601,7 +700,6 @@ impl EvdevSource {
             self.alt_tab = true;
         }
 
-        // Track physical character & editing keys (including auto-repeat value == 2).
         if (value == 1 || value == 2) && !self.alt {
             if self.fn_layer && code == crate::key::code::KEY_V {
                 // Fn+V pastes. `Fn` leaves `V` as it is, so it would type one.
@@ -669,14 +767,10 @@ impl EvdevSource {
             if value != 0 && (self.ctrl || self.alt) && !opt_tab {
                 return;
             }
-            let is_nav = matches!(
-                key,
-                FlipperKey::Up | FlipperKey::Down | FlipperKey::Left | FlipperKey::Right
-            );
             let down = match value {
                 0 => false,
                 1 => true,
-                2 if is_nav => true,
+                2 if repeats_in_menus(key) => true,
                 _ => return,
             };
             self.queue.push_back(KeyEvent { key, down });
@@ -720,6 +814,11 @@ impl EvdevSource {
                         let us =
                             u64::from_ne_bytes(self.buf[idx + 8..idx + 16].try_into().unwrap());
                         let at = Duration::from_secs(sec).checked_add(Duration::from_micros(us));
+                        if !self.devices[i].kernel_repeats && matches!(value, 0 | 1) {
+                            let key = DevKey { code, is_tca8418, external };
+                            let typing = !self.raw_mode;
+                            self.repeat.edge(code, value == 1, key, typing, Instant::now());
+                        }
                         if external {
                             self.process_external_key(code, value, bl_off, at);
                         } else {
@@ -734,6 +833,7 @@ impl EvdevSource {
         }
         for idx in dead.into_iter().rev() {
             self.keys = KeyState::default();
+            self.repeat.stop();
             let gone = self.devices.swap_remove(idx);
             if gone.external {
                 // Its held keys will never come up.
@@ -744,6 +844,27 @@ impl EvdevSource {
                 self.ext.ctrl = false;
                 self.ext.alt = false;
             }
+        }
+        self.repeat_held(bl_off);
+    }
+
+    fn repeat_held(&mut self, bl_off: bool) {
+        if bl_off {
+            self.repeat.stop();
+        }
+        let Some((key, typing)) = self.repeat.due(Instant::now()) else { return };
+        let (typed, queued) = (self.typed.len(), self.queue.len());
+        if key.external {
+            self.process_external_key(key.code, 2, bl_off, None);
+        } else {
+            self.process_ev_key(key.is_tca8418, key.code, 2, bl_off, None);
+        }
+        if !typing {
+            self.typed.truncate(typed);
+        }
+        // A Wayland app repeats the keys it holds.
+        if self.ext.passthrough {
+            self.queue.truncate(queued);
         }
     }
 
@@ -817,10 +938,6 @@ impl EvdevSource {
             self.alt_tab = true;
         }
         let nav = external_nav(code);
-        let is_arrow = matches!(
-            nav,
-            Some(FlipperKey::Up | FlipperKey::Down | FlipperKey::Left | FlipperKey::Right)
-        );
 
         if self.ext.passthrough {
             // Unmodified arrows, Enter and Esc still go as buttons, so a portrait app
@@ -831,11 +948,6 @@ impl EvdevSource {
                 (Some(key), 1) if !modified => {
                     self.ext.nav_down.push(code);
                     self.queue.push_back(KeyEvent { key, down: true });
-                }
-                (Some(key), 2) if sent_as_button => {
-                    if is_arrow {
-                        self.queue.push_back(KeyEvent { key, down: true });
-                    }
                 }
                 (Some(key), 0) if sent_as_button => {
                     self.ext.nav_down.retain(|&c| c != code);
@@ -904,7 +1016,7 @@ impl EvdevSource {
             let down = match value {
                 0 => false,
                 1 => true,
-                2 if is_arrow => true,
+                2 if repeats_in_menus(key) => true,
                 _ => return,
             };
             self.queue.push_back(KeyEvent { key, down });
@@ -921,6 +1033,11 @@ impl EvdevSource {
             self.drain();
         }
         self.typed.pop_front()
+    }
+
+    pub fn discard_typed(&mut self) {
+        while self.poll_typed().is_some() {}
+        self.repeat.not_typing();
     }
 
     /// Pop the next raw physical key event (for `Kali Desktop` Keyboard/Trackpad input mode).
@@ -1089,11 +1206,29 @@ impl EvdevSource {
             std::thread::sleep(timeout);
             return;
         }
+        let until_repeat = self.repeat.wait(Instant::now()).map(|d| d + Duration::from_millis(1));
+        let timeout = until_repeat.map_or(timeout, |d| d.min(timeout));
         let ms = timeout.as_millis().min(1000) as libc::c_int;
         unsafe {
             let _ = libc::poll(pfds.as_mut_ptr(), pfds.len() as libc::nfds_t, ms);
         }
     }
+}
+
+fn has_repeat(file: &File) -> bool {
+    use std::os::fd::AsRawFd;
+    // Linux EVIOCGBIT(0, 4) = _IOC(_IOC_READ, 'E', 0x20, 4): the event types it sends.
+    const EVIOCGBIT: libc::c_ulong = 0x80044520;
+    const EV_REP: u32 = 20;
+    let mut kinds = 0u32;
+    // SAFETY: the request writes at most the four bytes of `kinds`.
+    let rc = unsafe { libc::ioctl(file.as_raw_fd(), EVIOCGBIT, &mut kinds) };
+    rc >= 0 && kinds & (1 << EV_REP) != 0
+}
+
+/// Left and Right flip switches in the menus: Wi-Fi, Airplane Mode, the 5V rail.
+pub fn repeats_in_menus(key: FlipperKey) -> bool {
+    matches!(key, FlipperKey::Up | FlipperKey::Down)
 }
 
 fn grab(file: &File, on: bool) -> std::io::Result<()> {
@@ -1699,6 +1834,7 @@ mod tests {
             fn_layer: false,
             esc_down_since: None,
             keys: KeyState::default(),
+            repeat: KeyRepeat::default(),
             swallowed_codes: Vec::new(),
             had_key_press: false,
             alt_tab: false,
@@ -1802,6 +1938,79 @@ mod tests {
         ev.process_ev_key(true, KEY_LEFTALT, 1, false, None);
         ev.process_ev_key(true, KEY_TAB, 1, false, None);
         assert!(ev.queue.is_empty());
+    }
+
+    #[test]
+    fn a_held_key_repeats_until_release_but_not_for_ever() {
+        let t0 = Instant::now();
+        let at = |ms: u64| t0 + Duration::from_millis(ms);
+        let mut r = KeyRepeat::default();
+        r.edge(KEY_BACKSPACE, true, 'b', true, t0);
+        assert_eq!((r.due(at(499)), r.due(at(500))), (None, Some(('b', true))));
+        assert_eq!((r.due(at(532)), r.due(at(533))), (None, Some(('b', true))));
+        r.edge(KEY_TAB, false, 't', true, at(540));
+        assert!(r.due(at(600)).is_some());
+        r.not_typing();
+        assert_eq!((r.due(at(633)), r.due(at(700))), (Some(('b', false)), None));
+        assert_eq!((r.due(at(10_000)), r.due(at(10_500))), (None, None));
+
+        r.edge(KEY_BACKSPACE, true, 'b', true, t0);
+        r.edge(KEY_BACKSPACE, false, 'b', true, at(600));
+        assert_eq!(r.due(at(700)), None);
+        for once in [KEY_ESC, KEY_TAB, KEY_LEFTSHIFT, crate::key::code::KEY_ENTER] {
+            r.edge(once, true, 'o', true, t0);
+            assert_eq!(r.due(at(700)), None);
+        }
+    }
+
+    fn hold(ev: &mut EvdevSource, code: u16) {
+        let key = DevKey { code, is_tca8418: true, external: false };
+        ev.repeat.edge(code, true, key, true, Instant::now());
+        ev.process_ev_key(true, code, 1, false, None);
+        ev.typed.clear();
+        ev.queue.clear();
+        ev.repeat.held.as_mut().unwrap().next = Instant::now();
+    }
+
+    #[test]
+    fn a_held_keypad_key_types_in_a_field_and_moves_in_a_menu() {
+        let mut ev = dummy_source();
+        hold(&mut ev, 6);
+        ev.repeat_held(false);
+        assert_eq!((ev.typed.pop_front(), ev.queue.len()), (Some(TypedEvent::Char('5')), 0));
+
+        // The soft key that opened a field types nothing in it.
+        hold(&mut ev, 6);
+        ev.repeat.not_typing();
+        ev.repeat_held(false);
+        assert!(ev.typed.is_empty() && ev.queue.is_empty());
+
+        hold(&mut ev, 108);
+        ev.repeat_held(false);
+        assert_eq!(ev.queue.pop_front(), Some(KeyEvent { key: FlipperKey::Down, down: true }));
+        hold(&mut ev, 106);
+        ev.repeat_held(false);
+        assert!(ev.queue.is_empty());
+    }
+
+    #[test]
+    fn held_keys_stop_for_apps_a_dark_screen_and_a_swallowed_press() {
+        let mut ev = dummy_source();
+        ev.set_ext_passthrough(true);
+        hold(&mut ev, 108);
+        ev.repeat_held(false);
+        assert!(ev.queue.is_empty());
+        ev.set_ext_passthrough(false);
+
+        hold(&mut ev, 108);
+        ev.repeat_held(true);
+        assert!(ev.queue.is_empty() && ev.repeat.held.is_none());
+
+        hold(&mut ev, 108);
+        ev.keys.edge(108, true, Instant::now(), None);
+        ev.swallow_wake_and_clear();
+        ev.repeat_held(false);
+        assert!(ev.queue.is_empty() && ev.typed.is_empty());
     }
 
     #[test]

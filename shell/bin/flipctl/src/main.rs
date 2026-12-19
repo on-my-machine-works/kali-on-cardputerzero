@@ -5387,6 +5387,8 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
     let mut reveal = cz::prompt::Reveal::default();
     #[cfg(feature = "remote")]
     let mut remote_keys = flipper_ui::evdev::KeyState::default();
+    #[cfg(feature = "remote")]
+    let mut remote_repeat = flipper_ui::evdev::KeyRepeat::default();
     let mut kb_for = KbFor::Passphrase { ssid: String::new(), retry: None };
     let mut kb_dirty = false;
     let mut kb_cursor_shown = false;
@@ -6605,6 +6607,20 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
             }
             while let Some(raw) = view.poll_raw() {
                 pending_remote_raw.push(raw);
+            }
+            #[cfg(feature = "wayland")]
+            let in_app = wl_front.is_some() && !matches!(kb_for, KbFor::App { .. });
+            #[cfg(not(feature = "wayland"))]
+            let in_app = false;
+            if in_app || view.viewers() == 0 {
+                remote_repeat.stop();
+            } else {
+                let typing = screen.get_screen() == Screen::TextInput
+                    && dialog.is_none()
+                    && switcher.is_none();
+                let again =
+                    cz::direct_kbd::repeat_remote(&mut remote_repeat, &pending_remote_raw, typing);
+                pending_remote_raw.extend(again);
             }
         }
         // What is queued already was left by an earlier turn, Web KVM keys among it
@@ -8166,7 +8182,9 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
                         }
                     }
                 }
-                if front_direct_kbd {
+                if !front_direct_kbd {
+                    ev_src.discard_typed();
+                } else {
                     for event in pending_input.drain(..) {
                         if event.down && event.key == FlipperKey::AppSwitch {
                             leave = Some(Away::Deck);
@@ -8533,7 +8551,7 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
             }
         } else {
             if let Some(ev_src) = input.as_mut() {
-                while ev_src.poll_typed().is_some() {}
+                ev_src.discard_typed();
             }
             #[cfg(feature = "remote")]
             for raw in pending_remote_raw.drain(..) {

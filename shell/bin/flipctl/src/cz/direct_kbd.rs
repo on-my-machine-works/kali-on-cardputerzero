@@ -53,6 +53,22 @@ pub fn collect_typed_batch(
     (typed_batch, had_phys_typed)
 }
 
+/// The page sends no repeats for a held key.
+#[cfg(feature = "remote")]
+pub fn repeat_remote(
+    repeat: &mut flipper_ui::evdev::KeyRepeat<flipper_ui::remote::RawKeyEvent>,
+    new: &[flipper_ui::remote::RawKeyEvent],
+    typing: bool,
+) -> Option<flipper_ui::remote::RawKeyEvent> {
+    let now = std::time::Instant::now();
+    for raw in new {
+        repeat.edge(raw.evdev, raw.down, *raw, typing, now);
+    }
+    let (raw, typed) = repeat.due(now)?;
+    let menu = FlipperKey::from_evdev(raw.evdev).is_some_and(flipper_ui::evdev::repeats_in_menus);
+    (if typing { typed } else { menu }).then_some(raw)
+}
+
 #[cfg(feature = "remote")]
 pub fn remote_raw_to_typed(raw: &flipper_ui::remote::RawKeyEvent) -> Option<TypedEvent> {
     if !raw.down {
