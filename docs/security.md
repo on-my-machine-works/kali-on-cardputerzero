@@ -4,43 +4,43 @@
 
 This page has two parts:
 
-- [Stealth Mode and Web KVM](#stealth-mode-and-web-kvm): what other people on the network can reach, and how the Web KVM PIN protects the Web KVM.
-- [Lock the Device](#lock-the-device): what a person who holds the device can do, the status of the login password, `sudo`, SSH, Web KVM, and USB, and how to change the login password, `sudo`, and the SSH login. **`Harden`** makes all these changes in one step.
+- [Stealth Mode and Web KVM](#stealth-mode-and-web-kvm): what other people on the network can reach, and how the PIN protects the Web KVM.
+- [Lock the Device](#lock-the-device): what a person who holds the device can do. It covers the lock, the login and [VNC passwords](#vnc-password), SSH, `sudo`, and the **`Harden`** preset.
 
 ## Stealth Mode and Web KVM
 
-Because a cyberdeck is often plugged into unknown or hostile Wi-Fi and Ethernet networks, you can lock down incoming access in seconds:
+On an unknown or hostile network, you can close incoming access in seconds:
 
 - **Turn on Stealth Mode**:
   - **On the screen**: open `Menu -> Network -> Stealth mode` (or `Settings -> Security -> Network & USB -> Stealth mode`) and switch it to **`ON`**. The home screen will show **`[STEALTH]`** at the top.
   - **In a terminal**: run `sudo cz-stealth on` (use `sudo cz-stealth off` to turn it off, or `cz-stealth status` to check).
 - **What Stealth Mode does**:
-  - **Blocks incoming connections on Wi-Fi, Ethernet, and modem links** (`wlan*`, `lan0`, USB adapters, `ppp*`, and `wwan*`): other people on the network cannot scan your open ports, connect to SSH, or ping your device.
-  - **Keeps your own tools working**: all outgoing scans, web requests, and recon tools still work normally, and your USB-C cable (`10.55.0.1`) stays open so you never lock yourself out.
-  - **Keeps sharing working**: while [Net Sharing](sharing.md) is on, the shared port still gives its devices addresses (DHCP), names (DNS), and ping. All other incoming connections on that port stay blocked, with or without Stealth Mode.
-  - **Hides your identity**: uses a new random MAC address each time you join a Wi-Fi or Ethernet network, randomizes Wi-Fi scan probes, and never sends the `kali-cardputerzero` device name to DHCP routers.
-  - **Turns off LAN Web KVM**: if Web KVM was set to `LAN`, Stealth Mode shuts it off automatically until Stealth Mode is turned back off (`USB` Web KVM over the cable still works).
+  - **Blocks incoming connections** on Wi-Fi, Ethernet, and modem links. Other people on the network cannot scan your open ports, connect to SSH, or ping your device.
+  - **Keeps your own tools working**: outgoing scans and web requests work as usual. The USB-C link (`10.55.0.1`) stays open, so you cannot lock yourself out.
+  - **Keeps sharing working**: [Net Sharing](sharing.md) still gives its devices addresses (DHCP), names (DNS), and ping.
+  - **Hides your identity**: each time you join a network, the device uses a new random MAC address. It also randomizes Wi-Fi scan probes, and does not send its name to DHCP routers.
+  - **Turns off LAN Web KVM** until you turn Stealth Mode off. Web KVM over `USB` still works.
 - **Using Web KVM (`:8899`) safely**:
-  - Web KVM is **off by default** so nothing listens on port `8899` until you ask for it.
-  - Open **Web KVM** from **Network** (or **Settings → Security → Network & USB**). On **Mode**, press Left/Right to pick **`USB`** (reachable only over `10.55.0.1` USB-C and `127.0.0.1`) or **`LAN`** (reachable on Wi-Fi/Ethernet when Stealth Mode is off).
-  - Enter the **PIN** shown below **Mode** in [Web KVM](web-kvm.md). Plain HTTP leaves the PIN and session unencrypted. Use [HTTPS](web-kvm.md#https-and-sudo) on shared networks and for remote sudo prompts.
-  - Set **Mode** to **OFF** when you are done, and port `8899` closes right away. `Log out` in the top bar ends the login in one browser only.
+  - Web KVM is **off by default**, so nothing listens on port `8899`.
+  - Open **Web KVM** from **Network**, and set **Mode** to **`USB`** (only over the USB-C cable) or **`LAN`** (Wi-Fi and Ethernet, when Stealth Mode is off).
+  - Enter the **PIN** shown below **Mode** in your browser. Over HTTP, the PIN and the session are not encrypted. On shared networks, use [HTTPS](web-kvm.md#https-and-sudo).
+  - When you are done, set **Mode** to **OFF**. Port `8899` closes immediately. `Log out` in the top bar ends the login in one browser only.
 - **Choosing the PIN** in **Web KVM**:
   - **`PIN`** shows the current PIN. Press **OK**, enter 6 to 12 digits, then press **Enter** to save. This sets **New PIN** to **Never**.
-  - **`New PIN`**: **`Each time on`** (the default) makes a new 6-digit PIN each time you turn the Web KVM on from `OFF`. A PIN that somebody saw earlier then stops working. **`Never`** keeps the same PIN.
+  - **`New PIN`**: **`Each time on`** (the default) makes a new 6-digit PIN each time you turn the Web KVM on. **`Never`** keeps the same PIN.
   - **`Regenerate PIN`** immediately replaces the current PIN with a random 6-digit PIN.
   - When the PIN changes, every browser must log in again.
 - **Wrong PINs**:
-  - The Web KVM answers a wrong PIN after 1 second, and all other logins wait during that second. Guesses sent at the same time thus do not go faster.
-  - After 10 wrong PINs in a row, the Web KVM refuses all logins for 5 minutes, also with the right PIN. The login page shows how long to wait.
-- **The `Desktop` page**: the Web KVM opens the Kali desktop over its own PIN-protected connection. For this, the desktop VNC server (`wayvnc`) listens only on `127.0.0.1`, so no new port opens on the network. Your `Remote VNC (:5900)` setting does not change, and the desktop stops 30 seconds after the last `Desktop` tab closes.
+  - The Web KVM answers a wrong PIN after 1 second, and all other logins wait during that second.
+  - After 10 wrong PINs in a row, it refuses all logins for 5 minutes, also with the right PIN.
+- **The `Desktop` page** opens the Kali desktop over the same PIN-protected connection. It opens no new port on the network, and does not change your `Remote VNC (:5900)` setting.
 
 ## Lock the Device
 
-Open `Settings -> Security`. Four submenus show the state of the device and open its controls:
+Open `Settings -> Security` to review or change these settings.
 
-- **`Device Lock`**: sets how the lock unlocks, when it locks by itself, and whether it locks at boot.
-- **`Login & Access`**: shows and changes **`Login Password`**, **`sudo`**, and **`SSH`**. It also generates a password and replaces the SSH host keys.
+- **`Device Lock`** lets you choose how to unlock the device, how long it waits before locking automatically, and whether it locks at boot.
+- **`Login & Access`**: manages the login and VNC passwords, **`sudo`**, **`SSH`**, and the SSH host keys.
 - **`Network & USB`**: toggles **`Stealth mode`**, opens **`Web KVM`**, and cycles **`USB Gadget`**.
 - **`Hardening`**: opens **`Harden`** (all drop-box changes in one step) and **`Undo Harden`** (the image defaults).
 
@@ -57,8 +57,8 @@ Open `Settings -> Security`. Four submenus show the state of the device and open
   </tr>
   <tr>
     <td width="50%" align="center">
-      <img src="media/screen-login-access.png" width="380" alt="Login and Access menu showing Login Password, Generate Password, sudo, SSH, and Regenerate SSH Host Keys" /><br />
-      <sub><b><code>Login &amp; Access</code></b>: the login password, <code>sudo</code>, SSH, and the SSH host keys</sub>
+      <img src="media/screen-login-access.png" width="380" alt="Login and Access menu showing Login Password, Generate Password, sudo, SSH, Regenerate SSH Host Keys, and VNC Password" /><br />
+      <sub><b><code>Login &amp; Access</code></b>: the login and VNC passwords, <code>sudo</code>, SSH, and the SSH host keys</sub>
     </td>
     <td width="50%" align="center">
       <img src="media/screen-generated-password.png" width="380" alt="Generated sample password with its QR code and the Cancel, Hide QR, and Apply keys" /><br />
@@ -69,34 +69,38 @@ Open `Settings -> Security`. Four submenus show the state of the device and open
 
 - **To lock the device**: hold **`Tab`** for `1.2s` from any screen. The lock screen shows `Device Locked`, `Press TAB or ENTER`, `to unlock`. Then the panel goes dark.
 - **`Device Lock -> Unlock With`**: press **OK** to open the list. Select an option, then press **OK** again.
-  - **`TAB or ENTER`** (the default): **`Tab`**, **`Enter`**, or the **`Unlock`** soft key unlocks the device. This option stops key presses by accident, for example in a bag. It does not stop a person.
-  - **`Password`**: the same keys open a field for your login password. Before the option changes, the device asks for the password one time. The option changes only after the correct password.
+  - **`TAB or ENTER`** (the default): **`Tab`**, **`Enter`**, or the **`Unlock`** soft key unlocks the device. This prevents accidental key presses in a bag. Anyone holding the device can unlock it.
+  - **`Password`**: the same keys open a field for your login password. Enter your login password once to enable this option.
 - **When the device is locked with `Password`**:
-  - Any key on the device shows the lock screen for 4 seconds. The lock screen hides the status bar, the menus, and the apps behind it.
+  - Any key shows the lock screen for 4 seconds. It hides the status bar, the menus, and the apps behind it.
   - **`Tab`** or **`Enter`** opens the password field. **`Esc`** erases the text and goes back to the lock screen. After 30 seconds with no key, the panel goes dark again.
-  - After a wrong password, the text stays in the field. You can correct one wrong character and press **`Enter`** again. While the device examines the password, `Enter` does not work.
-  - After 5 wrong passwords in a row, the next password must wait 30 seconds. Each wrong password after that doubles the wait, to a maximum of 30 minutes. The field shows the time that is left. A reboot does not reset the count.
-  - Apps that take the panel or the keyboard for themselves do not start until you unlock. These include `Terminal (Zsh)`, `M5 Launcher`, and `Input (Kbd + Mouse)` in `Kali Desktop`.
-  - The [Web KVM](web-kvm.md) continues to work, because it has its own PIN. It shows the shell, not the lock screen. While the lock screen or the password field is on the panel, the Web KVM waits. If you do not want Web KVM access, set its **Mode** to **`OFF`** before you lock.
+  - After a wrong password, the text stays in the field, so you can correct it and press **`Enter`** again.
+  - After 5 wrong passwords in a row, you must wait 30 seconds. Each wrong password after that doubles the wait, to a maximum of 30 minutes. A reboot does not reset the count.
+  - Unlock the device before starting apps that take control of the screen or keyboard, such as `Terminal` and `M5 Launcher`.
+  - The [Web KVM](web-kvm.md) still works, because it has its own PIN. It shows the shell, not the lock screen, and waits while the lock screen is on the panel. To stop this access, set its **Mode** to **`OFF`** before you lock.
 - **`Device Lock -> Auto-Lock`**: press Left/Right to select **`OFF`**, **`1m`**, **`5m`**, **`15m`**, or **`30m`**. If no key on the device is pressed for this time, the device locks.
-- **`Device Lock -> Lock at Boot`**: if this is **`ON`**, the device is locked each time the shell starts. It uses the **`Unlock With`** option.
+- **`Device Lock -> Lock at Boot`**: if this is **`ON`**, the device is locked each time the shell starts.
 - **`Login & Access`** shows the account and remote login state:
-  - **`Login Password`**: **`Default`** while the password is still `kali`, and **`Changed`** after you change it. Press **OK** to [change the password](#change-the-login-password).
-  - **`Generate Password`** makes a random 12-character login password. Type the current password first. Then save the new password from the screen, or press **`Show QR`** (`6`) and scan it with your phone. To change to the new password, press **`Apply`** (`8`). To keep the current password, press **`Cancel`** (`4`) or `Esc`. If you press no key for 30 seconds, the password also does not change.
+  - **`Login Password`**: **`Default`** while the password is still `kali`, then **`Changed`**. Press **OK** to [change the password](#change-the-login-password).
+  - **`Generate Password`** makes a random 12-character login password:
+    1. Type the current password.
+    2. Save the new password from the screen, or press **`Show QR`** (`6`) and scan it with your phone.
+    3. Press **`Apply`** (`8`) to use it. If you press **`Cancel`** (`4`), or no key for 30 seconds, the password does not change.
+  - **[`VNC Password`](#vnc-password)** shows **`Default`** for `kali` and **`Changed`** for a generated or manually chosen password. Press **OK** to show, change, or generate the password.
   - **`Regenerate SSH Host Keys`** replaces the keys that identify the device to SSH clients. See [Replace the SSH host keys](#replace-the-ssh-host-keys).
   - **`sudo`**: **`No password`** or **`Asks password`**. Press **OK** to open the list. See [Make sudo ask for the password](#make-sudo-ask-for-the-password).
-  - **`SSH`**: **`OFF`**, **`Password login`**, or **`Keys only`**. Press **OK** to open the list. Select an option, then press **OK** again. **`OFF`** stops SSH, also after a reboot. For **`Keys only`**, see [Let only your keys log in over SSH](#let-only-your-keys-log-in-over-ssh).
+  - **`SSH`**: **`OFF`** (also after a reboot), **`Password login`**, or **`Keys only`** (see [Let only your keys log in over SSH](#let-only-your-keys-log-in-over-ssh)). Press **OK** to open the list.
 - **`Network & USB`** shows and controls external ports:
   - **`Stealth mode`**: **`ON`** or **`OFF`**. Press **OK** or Left/Right to switch incoming network filtering on or off.
   - **`Web KVM`**: **`OFF`**, or the mode and the protocol with **`+ PIN`**, for example `USB / HTTPS + PIN`. Press **OK** to open the Web KVM menu.
   - **`USB Gadget`**: **`OFF`**, or the active USB mode (`NET`, `HID`, `COMBO`, `MTP`). Press Left/Right or **OK** to cycle it.
 
 > [!CAUTION]
-> If **`Login Password`** shows **`Default`**, change the password before you use **`Password`**. All people can find the default password `kali`.
+> The default password `kali` is publicly known. If **`Login Password`** shows **`Default`**, [change the login password](#change-the-login-password) before enabling password unlock.
 
 ### Change the Login Password
 
-The lock screen, `sudo`, SSH, and the desktop use the same login password.
+The lock screen, `sudo`, and SSH use your login password. Changing it leaves the separate [VNC password](#vnc-password) unchanged.
 
 1. Open `Settings -> Security -> Login & Access`, select **`Login Password`**, and press **OK**.
 2. Type the current password, and press **`Enter`**. Wrong passwords count the same as on the lock screen.
@@ -105,7 +109,26 @@ The lock screen, `sudo`, SSH, and the desktop use the same login password.
 
 The device shows `Password changed.` for 2 seconds. Press **`Esc`** at any step to stop. Then the password does not change.
 
-If you forget the password, open `Terminal (Zsh)` and run `sudo passwd kali`. This works only while the **`sudo`** row shows **`No password`**. If `sudo` asks for the password, see [If you forget the password](#if-you-forget-the-password).
+If you forget the password, open `Terminal` and run `sudo passwd kali`. This works only while the **`sudo`** row shows **`No password`**. If `sudo` asks for the password, see [If you forget the password](#if-you-forget-the-password).
+
+### VNC Password
+
+VNC viewers log in with the username `kali` and the password `kali`, until you change the password. Open `Kali Desktop -> VNC Password` or `Settings -> Security -> Login & Access -> VNC Password`. For the first three rows, confirm your **device login password** on the handheld.
+
+- **Show Password** displays the current password on the handheld for up to 30 seconds without a key press. Press **Show QR** (`6`) to scan it or **Back** (`4`) to close.
+- **Change Password** asks you to enter the new password twice. Use 12 to 32 printable ASCII characters without spaces. Choose a password different from your login password.
+- **Generate Password** creates a random 12-character password. Save it or scan its QR code, then press **Apply** (`8`). **Cancel** (`4`), **Esc**, or 30 seconds of inactivity leaves the old password in place.
+- **Encryption** lets you choose between two settings.
+  - **Default** allows older viewers to connect without encryption. The viewer chooses the connection method. Many older viewers check only the first 8 characters of the password.
+  - **Required** only accepts encrypted connections. If an older viewer stops connecting after you run **Harden**, use a viewer that supports encryption, such as TigerVNC.
+
+If the **Encryption** row shows **Custom**, the saved WayVNC settings match neither option. Leave the row unchanged to keep them, or choose **Default** or **Required** to replace them.
+
+Changing the password or encryption disconnects [USB and LAN viewers](desktop.md). Reconnect with the new settings.
+
+WayVNC stores the password in plain text in `~/.config/czctl/wayvnc/config`. Anyone with a shell as `kali` or root can read it, so [change the default login password](#change-the-login-password) too. The Web KVM Desktop page uses its own PIN-protected connection. Changing the VNC password leaves those browser sessions open.
+
+If you configured WayVNC to use PAM, the row shows **PAM**, and this menu cannot show or change the password. **Undo Harden** then stops at the VNC step. If the row shows **Unknown**, the device could not read the WayVNC settings.
 
 ### Let Only Your Keys Log In over SSH
 
@@ -114,9 +137,10 @@ With **`Keys only`**, SSH does not accept passwords. Only a computer that has a 
 1. On your computer, make a key if you do not have one: `ssh-keygen -t ed25519`.
 2. While SSH accepts passwords, copy the public key to the device: `ssh-copy-id kali@<device address>`.
 3. Make sure that `ssh kali@<device address>` logs in without the password.
-4. On the device, open `Settings -> Security -> Login & Access -> SSH`, and select **`Keys only`**. The device shows the number of keys that can log in, and the name of the first key. Make sure that these are your keys, then select **`Apply`**.
+4. On the device, open `Settings -> Security -> Login & Access -> SSH`, and select **`Keys only`**. The device shows how many keys can log in, and the name of the first key.
+5. Make sure that these are your keys, then select **`Apply`**.
 
-The device does not change the setting if it has no key, or if other users can write to the key file or its folders. SSH ignores the keys in these conditions. The device tells you the cause.
+If the device has no key, or if other users can write to the key file or its folders, the setting does not change. The device tells you the cause.
 
 You can also put the public key on the SD card before the first boot: `sudo DEPLOY_SSH_DEV=/dev/sdX ./build.sh deploy-ssh`.
 
@@ -140,9 +164,9 @@ To see the fingerprint again, run `ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.
 
 ### Make sudo Ask for the Password
 
-By default, `sudo` runs all commands as `root` without a password. Then a person who can use your login, or your keyboard, has full control of the device. With **`Asks password`**, `sudo` asks for the login password.
+By default, `sudo` runs all commands as `root` without a password. A person who can use your login or your keyboard then has full control of the device. With **`Asks password`**, `sudo` asks for the login password.
 
-1. If **`Login Password`** shows **`Default`**, [change the password](#change-the-login-password) first. The device does not let `sudo` ask for `kali`, because all people know it.
+1. If **`Login Password`** shows **`Default`**, [change the password](#change-the-login-password) first. The device requires a non-default login password before you can enable password prompts for `sudo`.
 2. Open `Settings -> Security -> Login & Access`, select **`sudo`**, and press **OK**.
 3. Select **`Asks password`**, and press **OK**. Then select **`Apply`**.
 4. Type the login password, and press **`Enter`**.
@@ -152,41 +176,52 @@ When `sudo` asks for the password:
 - **In a terminal and over SSH**, `sudo` asks for the password as on other Linux computers.
 - **In the menus**, the settings that need `root` ask for the password on the screen of the device. Over [HTTPS](web-kvm.md#https-and-sudo), you can also type the password in the Web KVM. Over HTTP, the Web KVM shows `Enter your password on the device.`
 - **Apps that borrow hardware**, for example `BT/USB HID Pad`, ask for the password on the screen, over the app. Then the app continues.
-- **Some actions do not ask**: the shell uses a fixed list of `root` commands for its own functions, for example `iw dev wlan0 scan`. The list is in `/etc/sudoers.d/czctl-helpers`. `Packet Lens` captures without `root`, through the `wireshark` group.
+- **Some actions do not ask**: the shell uses a fixed list of `root` commands for its own functions. The list is in `/etc/sudoers.d/czctl-helpers`. `Packet Lens` captures without `root`, through the `wireshark` group.
 
-To go back, select **`No password`** in the **`sudo`** row. The device asks for the password one time.
+To restore passwordless access, select **`No password`** in the **`sudo`** row and enter your password once.
 
-The device does not change the setting if you cannot use `sudo` with the password after the change, for example if you are not in the `sudo` group. It also does not change it if another rule gives `sudo` without a password. The device tells you the cause.
+The device rejects changes that would lock you out of `sudo` or leave another rule granting passwordless access. If it rejects a change, it explains why and keeps the previous setting.
 
 > [!NOTE]
-> The setting is in `/etc/sudoers.d/kali-nopasswd`. With **`Asks password`**, the line `kali ALL=(ALL) NOPASSWD:ALL` starts with `#`. In a terminal, use `sudo cz-harden sudo ask` or `sudo cz-harden sudo open`. To update a device with `scripts/deploy-live.sh`, type the password when the script asks for it.
+> In a terminal, use `sudo cz-harden sudo ask` or `sudo cz-harden sudo open`. The setting is in `/etc/sudoers.d/kali-nopasswd`: with **`Asks password`**, the line `kali ALL=(ALL) NOPASSWD:ALL` starts with `#`.
 
 ### Harden the Device
 
-**`Harden`** makes the changes that a device left in an unknown place needs. Open `Settings -> Security -> Hardening`, select **`Harden`**, and press **OK**. The device shows the changes that it will make:
+Before leaving the device unattended, open `Settings -> Security -> Hardening`, select **`Harden`**, and press **OK**. Review the proposed changes before applying them.
 
-- **A new login password**, if the password is `kali`. Then the button is **`Next`**, and you type the current password and the new one two times, as in [Change the login password](#change-the-login-password).
+- **A new login password**, if the password is still `kali`.
+- **Remote VNC turns off**, and its [encryption](#vnc-password) is **`Required`**. Harden replaces the default VNC password (`kali`) with a random password. It keeps any password you already set or generated. You can see the current password under `Kali Desktop -> VNC Password -> Show Password`.
 - **The lock asks for the password**, also at boot (**`Unlock With`** is **`Password`**, and **`Lock at Boot`** is **`ON`**).
-- **The device locks after 5 minutes** without a key, if **`Auto-Lock`** is **`OFF`**. Another time that you set stays.
+- **Auto-Lock** changes from **`OFF`** to **`5m`**. If you already chose a timeout, Harden keeps it.
 - **`sudo` asks for the password.**
-- **SSH takes keys only**, if the device has an SSH key. The device shows the name of the key. If the device has no key, SSH does not change. If SSH is **`OFF`**, it stays off.
+- **SSH switches to keys only** if you have an authorized key. The device shows the key name. If SSH is **`OFF`**, it stays off.
 
-Select **`Apply`**, then type the login password. The device shows `Device hardened.` If nothing is left to change, the device shows `Nothing left to harden.`
+Then press the button on the right:
 
-If a step fails, the device shows `Hardening stopped.` and the cause. The steps before it stay done. `Harden` does not change the Web KVM, the USB gadget, or Stealth Mode. Set these for the place where you leave the device.
+- **`Next`** shows if the password is still `kali`. Type the current password, then the new password two times.
+- **`Apply`** shows if you already changed the password. Type the login password.
+
+The device shows `Device hardened.` If nothing is left to change, the device shows `Nothing left to harden.`
+
+If a step fails, the device shows `Hardening stopped.` and the cause. Earlier changes stay in place. If **Harden** or **Undo Harden** cannot turn off [Remote VNC](desktop.md), it stops before changing the VNC password or encryption. Resolve the VNC error, then run the preset again.
+
+Both presets leave Web KVM, the USB gadget, and Stealth Mode unchanged. Turn off Web KVM separately to close browser sessions.
+
+In a terminal, `sudo cz-harden harden` applies the VNC, SSH, and `sudo` changes. Change the login password first with `passwd`. Use the menu to apply the lock settings too.
 
 ### Undo Harden
 
-**`Undo Harden`** puts back the settings that the image has after installation. Use it, for example, after a test. Open `Settings -> Security -> Hardening`, select **`Undo Harden`**, and press **OK**. The device shows the settings that it will change:
+**`Undo Harden`** restores the default credentials and access settings for testing. Open `Settings -> Security -> Hardening`, select **`Undo Harden`**, and press **OK**. The device shows the settings that it will change:
 
 - **The login password** changes back to `kali`.
+- **Remote VNC turns off**. The VNC username and password change back to `kali`, and the encryption to **`Default`**.
 - **The lock and `sudo` stop asking for the password**: **`Unlock With`** is **`TAB or ENTER`**, **`Lock at Boot`** is **`OFF`**, **`Auto-Lock`** is **`OFF`**, and `sudo` needs no password.
 - **SSH is on, with password login.**
 
-Select **`Apply`**, then type the login password. The device shows `Settings back to default.` If all settings are already the defaults, the device shows `All settings are the defaults.` In a terminal, use `sudo cz-harden undo`. It does not change the lock settings.
+Select **`Apply`**, then type the login password. The device shows `Settings back to default.` In a terminal, use `sudo cz-harden undo`, which does not change the lock settings.
 
 > [!CAUTION]
-> After **`Undo Harden`**, all people can log in with `kali` and get full control of the device. Do not leave the device in an unknown place in this condition.
+> After **`Undo Harden`**, anyone who can reach SSH can log in with the public password `kali`. Change both passwords before you use an untrusted network or turn Remote VNC back on.
 
 ### If You Forget the Password
 
@@ -196,7 +231,7 @@ While `sudo` asks for the password and the lock uses **`Password`**, the device 
 2. On the root partition, open `/etc/sudoers.d/kali-nopasswd` as `root`. Remove the `#` from the start of the line `#kali ALL=(ALL) NOPASSWD:ALL`.
 3. Write `keys` into `/home/kali/.config/czctl/lock_unlock`. Then **`Tab`** or **`Enter`** unlocks the device.
 4. Put the SD card back into the device, and start it.
-5. Open `Terminal (Zsh)`, and run `sudo passwd kali`.
+5. Open `Terminal` and run `sudo passwd kali`.
 
 > [!CAUTION]
 > A person who has your SD card can do the same steps. The lock and the password do not protect the files on the SD card.

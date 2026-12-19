@@ -2,7 +2,9 @@
 
 [Kali Cyberdeck Edition](../README.md) / [Docs](README.md) / Kali Desktop over HDMI or VNC
 
-No desktop runs in handheld mode, which saves battery and RAM for pocket tools. When you connect an HDMI monitor, the Kali tiling desktop starts automatically. When you unplug the monitor, the desktop stops. You can also run the desktop without a monitor over VNC, or in a browser tab:
+By default, the Kali tiling desktop (Sway) starts when you connect an HDMI monitor, enable Remote VNC, or open the [Web KVM Desktop page](web-kvm.md#desktop). All three share the same desktop.
+
+Unplugging HDMI leaves Sway running if Remote VNC is enabled or a Web KVM Desktop tab is open. Closing a VNC viewer leaves Remote VNC enabled. To free the memory Sway uses, unplug HDMI, set **`Remote VNC (:5900)`** to **`Off`**, and close all Web KVM Desktop tabs. The Web KVM waits about 30 seconds after the last tab closes before releasing the desktop.
 
 <table>
   <tr>
@@ -14,7 +16,7 @@ No desktop runs in handheld mode, which saves battery and RAM for pocket tools. 
   <tr>
     <td colspan="2" align="center">
       <img src="media/desktop-app-launcher.png" width="100%" alt="Kali Cyberdeck Wallpaper and fuzzel App Launcher" /><br />
-      <sub><b><code>fuzzel</code> App Launcher (<code>Opt + Space</code>)</b>: searchable Kali app menu and desktop shortcut reference</sub>
+      <sub><b><code>fuzzel</code> App Launcher (<code>Alt + Space</code>)</b>: searchable Kali app menu and desktop shortcut reference</sub>
     </td>
   </tr>
   <tr>
@@ -35,10 +37,15 @@ No desktop runs in handheld mode, which saves battery and RAM for pocket tools. 
   </tr>
 </table>
 
-- **Use CardputerZero as Keyboard & Mouse**: open **`Menu -> Kali Desktop -> Input (Kbd + Mouse)`** to drive the desktop from the built-in keyboard while seeing workspace, window, CPU/RAM, and shortcut hints on the 1.9" screen. Press **`Ctrl + Opt`** anytime to toggle **Mouse** mode (**`F / Z / X / C`** or Arrows move the cursor, **`Enter` / `Backspace`** click, **`Tab`** locks drag, **`W / S`** scroll), and **hold `Esc`** to return to the 1.9" menu.
-- **HDMI companion**: When the desktop is on a monitor, the idle screen of the device shows a second row of values in place of the hostname. The row has the display type (**`HDMI`**, or **`HDMI+VNC`** when VNC is on), the active workspace, and the CPU, RAM, and ZRAM use. The network addresses stay below it, and a line at the bottom shows the path to the **`Input`** screen. The keys of the device work as usual. When you unplug the monitor, the home screen comes back, also during a VNC session.
-- **Connect over VNC (`:5900`)**:
-  - **Over USB cable (`USB`)**: flip the **left-side USB switch** up to **`SLAVE`**, plug a USB data cable into **`USB-C2` on the right side**, set **`Menu -> Kali Desktop -> Remote VNC (:5900)`** to **`< USB >`** (confirm turning on USB Gadget if prompted), and connect your VNC viewer to **`10.55.0.1:5900`** (`kali` / `kali`).
-  - **Over Wi-Fi / Ethernet (`LAN`)**: set **`Remote VNC (:5900)`** to **`< LAN >`** and connect to **`<device-ip>:5900`** (`kali` / `kali`).
-- **Open the desktop in a browser**: turn on the [Web KVM](web-kvm.md) and open its **`Desktop`** page. The page starts the desktop and logs in for you, with no VNC viewer to install. It works also when `Remote VNC (:5900)` is `Off`. On a phone, the device asks to be the keyboard and mouse. [Web KVM in a Browser](web-kvm.md#desktop) tells more.
-- **Built-in Tiling Guide**: press **`Fn + H`** (`[HELP]`) or click **`[? Guide]`** in the top bar anytime for a quick interactive guide and shortcut cheat-sheet.
+- **Use CardputerZero as Keyboard & Mouse**: open **`Menu -> Kali Desktop -> Input (Kbd + Mouse)`**. The 1.9" screen shows the workspace, the window, the CPU and RAM use, and shortcut hints.
+  - Press **`Ctrl + Alt`** to switch between the keyboard and the mouse.
+  - In **Mouse** mode, **`F / Z / X / C`** or the arrows move the cursor, **`Enter`** and **`Backspace`** click, **`Tab`** locks drag, and **`W / S`** scroll.
+  - Hold **`Esc`** to go back to the menu.
+- **HDMI companion**: while the desktop is on a monitor, the idle screen of the device shows the display type (**`HDMI`** or **`HDMI+VNC`**), the active workspace, and the CPU, RAM, and ZRAM use. The keys of the device work as usual. When you unplug the monitor, the home screen comes back.
+- **Connect over VNC (`:5900`)**. The default VNC username and password are both `kali`. On a network that you do not trust, first [change the VNC password and require encryption](security.md#vnc-password).
+  - **Over USB cable (`USB`)**: [connect the USB-C cable](usb-and-wireless.md#usb-c-otg-gadget--badusb-cz-usb-gadget--cz-badusb), and set **`Menu -> Kali Desktop -> Remote VNC (:5900)`** to **`< USB >`**. If the device asks to turn on USB Gadget, accept. Then connect your VNC viewer to **`10.55.0.1:5900`**.
+  - **Over Wi-Fi / Ethernet (`LAN`)**: set **`Remote VNC (:5900)`** to **`< LAN >`** and connect to **`<device-ip>:5900`**. If the VNC password is still `kali`, the device warns you first.
+  - If you see **`Could not save VNC mode`**, the previous setting stays in effect. If you were using **`LAN`**, the desktop may still be reachable over the network. Check that the SD card has free space and is writable, then try again.
+  - If the menu shows **`Reboot needed`** or `cz-desktop-ctl vnc status` reports `stuck`, the new setting was saved but VNC failed to stop. Reboot the device to apply the saved setting.
+- **Open the desktop in a browser**: turn on the [Web KVM](web-kvm.md) and open its [**`Desktop`**](web-kvm.md#desktop) page. It uses your Web KVM PIN and works even when `Remote VNC (:5900)` is `Off`.
+- **Built-in Tiling Guide**: press **`Fn + H`** (`[HELP]`), or click **`[? Guide]`** in the top bar, for an interactive guide and a shortcut list.
