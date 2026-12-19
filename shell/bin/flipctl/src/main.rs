@@ -5489,6 +5489,40 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
         }};
     }
 
+    // The last switch of Remote VNC, and why it failed until a menu can say so.
+    let mut vnc_change: Option<std::sync::mpsc::Receiver<String>> = None;
+    let mut vnc_failed: Option<String> = None;
+    macro_rules! switch_vnc {
+        ($mode:expr) => {{
+            let mode: &'static str = $mode;
+            match flipper_ui::desktop::set_vnc(mode) {
+                Err(why) => {
+                    vnc_failed = Some(why.into());
+                    false
+                }
+                Ok(rx) => {
+                    vnc_change = Some(rx);
+                    vnc_failed = None;
+                    cz.last_vnc_shown = mode;
+                    link_scroll = apply_idle(&screen, &idle, link_scroll);
+                    if mode == "usb" && !flipper_ui::leds::cz::usb_gadget_has_net() {
+                        dialog = Some(Dialog {
+                            lines: vec![
+                                "USB VNC needs USB Gadget.".into(),
+                                "Turn on USB Gadget (10.55.0.1)?".into(),
+                                "Set left USB switch to SLAVE.".into(),
+                            ],
+                            left: "Not now",
+                            right: "Turn On",
+                            act: DialogAct::EnableUsbGadget,
+                        });
+                    }
+                    true
+                }
+            }
+        }};
+    }
+
     // The Ethernet page's selected card, and its open dump.
     let mut eth_selected = 0i32;
     let mut eth_open = false;
@@ -7673,6 +7707,33 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
                         }
                     };
                 }
+            }
+        }
+
+        if let Some(rx) = &vnc_change {
+            let result = rx.try_recv();
+            if result != Err(std::sync::mpsc::TryRecvError::Empty) {
+                vnc_change = None;
+                if let Ok(why) = result {
+                    eprintln!("desktop        {why}");
+                    vnc_failed = Some(why);
+                }
+                if screen.get_screen() == Screen::Menu {
+                    demo::apply_stack(&screen, &stack, &net_now);
+                    window.request_redraw();
+                }
+            }
+        }
+        if dialog.is_none() && screen.get_screen() == Screen::Menu {
+            if let Some(why) = vnc_failed.take() {
+                let words: Vec<String> = why.split(' ').map(str::to_string).collect();
+                dialog = Some(Dialog {
+                    lines: dialog_wrap(&words),
+                    left: "Back",
+                    right: "",
+                    act: DialogAct::None,
+                });
+                window.request_redraw();
             }
         }
 
@@ -9984,25 +10045,8 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
                         demo::Act::HdmiMode => flipper_ui::leds::cz::step_hdmi_mode(right),
                         demo::Act::KbdLayout => flipper_ui::leds::cz::step_kbd_layout(right),
                         demo::Act::DesktopVnc => {
-                            if let Some(next) = flipper_ui::desktop::step_vnc(right) {
-                                cz.last_vnc_shown = next;
-                                link_scroll = apply_idle(&screen, &idle, link_scroll);
-                                if next == "usb" && !flipper_ui::leds::cz::usb_gadget_has_net() {
-                                    dialog = Some(Dialog {
-                                        lines: vec![
-                                            "USB VNC needs USB Gadget.".into(),
-                                            "Turn on USB Gadget (10.55.0.1)?".into(),
-                                            "Set left USB switch to SLAVE.".into(),
-                                        ],
-                                        left: "Not now",
-                                        right: "Turn On",
-                                        act: DialogAct::EnableUsbGadget,
-                                    });
-                                }
-                                true
-                            } else {
-                                false
-                            }
+                            let next = flipper_ui::desktop::next_vnc(right);
+                            switch_vnc!(next)
                         }
                         demo::Act::DesktopWs => flipper_ui::desktop::step_workspace(right),
                         demo::Act::DesktopLayout => flipper_ui::desktop::step_layout(right),
@@ -10064,25 +10108,8 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
                         demo::Act::HdmiMode => flipper_ui::leds::cz::step_hdmi_mode(true),
                         demo::Act::KbdLayout => flipper_ui::leds::cz::step_kbd_layout(true),
                         demo::Act::DesktopVnc => {
-                            if let Some(next) = flipper_ui::desktop::step_vnc(true) {
-                                cz.last_vnc_shown = next;
-                                link_scroll = apply_idle(&screen, &idle, link_scroll);
-                                if next == "usb" && !flipper_ui::leds::cz::usb_gadget_has_net() {
-                                    dialog = Some(Dialog {
-                                        lines: vec![
-                                            "USB VNC needs USB Gadget.".into(),
-                                            "Turn on USB Gadget (10.55.0.1)?".into(),
-                                            "Set left USB switch to SLAVE.".into(),
-                                        ],
-                                        left: "Not now",
-                                        right: "Turn On",
-                                        act: DialogAct::EnableUsbGadget,
-                                    });
-                                }
-                                true
-                            } else {
-                                false
-                            }
+                            let next = flipper_ui::desktop::next_vnc(true);
+                            switch_vnc!(next)
                         }
                         demo::Act::DesktopWs => flipper_ui::desktop::step_workspace(true),
                         demo::Act::DesktopLayout => flipper_ui::desktop::step_layout(true),

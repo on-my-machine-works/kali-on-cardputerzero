@@ -9,7 +9,7 @@ use std::io::{Read, Write};
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::sync::{Mutex, OnceLock};
+use std::sync::{mpsc, Mutex, OnceLock};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -744,6 +744,9 @@ pub fn vnc_mode() -> &'static str {
 }
 
 pub fn vnc_status() -> String {
+    if vnc_stuck() {
+        return "Reboot needed".into();
+    }
     match vnc_mode() {
         "usb" => "< USB >".into(),
         "lan" => "< LAN >".into(),
@@ -751,23 +754,47 @@ pub fn vnc_status() -> String {
     }
 }
 
-pub fn step_vnc(forward: bool) -> Option<&'static str> {
-    let ctl = crate::xdg::cz_bin("cz-desktop-ctl")?;
+pub fn next_vnc(forward: bool) -> &'static str {
     let cur = vnc_mode();
     let idx = VNC_MODES.iter().position(|&m| m == cur).unwrap_or(0);
     let n = VNC_MODES.len();
-    let next = VNC_MODES[if forward { (idx + 1) % n } else { (idx + n - 1) % n }];
-    let vnc_path = vnc_mode_path();
-    if let Some(parent) = vnc_path.parent() {
-        let _ = std::fs::create_dir_all(parent);
-        let _ = std::fs::write(&vnc_path, format!("{next}\n"));
-    }
+    VNC_MODES[if forward { (idx + 1) % n } else { (idx + n - 1) % n }]
+}
+
+/// Save the mode first. The receiver reports any later failure to apply it.
+pub fn set_vnc(mode: &str) -> Result<mpsc::Receiver<String>, &'static str> {
+    let ctl = crate::xdg::cz_bin("cz-desktop-ctl").ok_or("Desktop controls unavailable.")?;
+    set_vnc_at(mode, &vnc_mode_path(), ctl)
+}
+
+fn set_vnc_at(
+    mode: &str,
+    path: &Path,
+    ctl: PathBuf,
+) -> Result<mpsc::Receiver<String>, &'static str> {
+    crate::xdg::atomic_write_file(path, format!("{mode}\n").as_bytes(), 0o644)
+        .map_err(|_| "Could not save VNC mode. Previous mode may still be active.")?;
+    let (tx, rx) = mpsc::channel();
     // The file is written here in key order; `apply` reads it under a lock, so quick
     // presses end on the last choice even when their runs finish out of order.
     thread::spawn(move || {
-        let _ = Command::new(ctl).args(["vnc", "apply"]).status();
+        let why = match Command::new(ctl).args(["vnc", "apply"]).output() {
+            Ok(out) if out.status.success() => return,
+            Ok(out) => String::from_utf8_lossy(&out.stderr)
+                .lines()
+                .find_map(|l| l.strip_prefix("cz-desktop-ctl: ").map(str::to_string))
+                .unwrap_or_else(|| "VNC did not switch.".into()),
+            Err(e) => e.to_string(),
+        };
+        let _ = tx.send(why);
     });
-    Some(next)
+    Ok(rx)
+}
+
+/// Remote VNC could not be stopped, so it may still be open in an earlier mode.
+pub fn vnc_stuck() -> bool {
+    std::fs::read_to_string(crate::xdg::runtime_dir().join("cz-desktop-vnc.mode"))
+        .is_ok_and(|applied| applied.trim() == "stuck")
 }
 
 pub fn launch_desktop_action(subcmd: &'static str) -> bool {
@@ -794,6 +821,12 @@ pub fn launch_desktop_action(subcmd: &'static str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_failed_vnc_write_returns_before_starting_apply() {
+        let result = set_vnc_at("off", Path::new("/dev/null/desktop_vnc_mode"), "/bin/true".into());
+        assert!(result.unwrap_err().contains("Could not save VNC mode"));
+    }
 
     #[test]
     fn parses_workspaces_tree_and_outputs() {
