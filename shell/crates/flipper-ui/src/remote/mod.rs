@@ -876,7 +876,7 @@ fn serve(
             }
         }
         ("GET", "/stream") => stream_frames(stream, shared, viewer_id(&target)),
-        // The Kali desktop in the browser: the page, its login, noVNC, and the
+        // The Kali desktop in the browser: the page, noVNC, and the
         // WebSocket that carries noVNC to wayvnc.
         ("GET", "/desktop") => write_response(
             &mut stream,
@@ -890,12 +890,6 @@ fn serve(
             stream.set_read_timeout(None)?;
             vnc::bridge(stream, &ws_key, &ws_protocols, keyboard)
         }
-        ("GET", "/vnc/login") => write_response(
-            &mut stream,
-            "200 OK",
-            "application/json; charset=utf-8",
-            vnc::login_json().as_bytes(),
-        ),
         // The Desktop tab stopped fitting the desktop to its window.
         ("POST", "/vnc/size") => {
             crate::desktop::reset_headless_size();

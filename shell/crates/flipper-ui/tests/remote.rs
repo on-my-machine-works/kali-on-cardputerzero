@@ -860,3 +860,15 @@ fn tunnel_dropzone_imports_ephemeral_profiles_and_honours_pin_auth() {
     std::env::remove_var("CZ_TUNNEL_ETC_DIR");
     let _ = std::fs::remove_dir_all(&td);
 }
+
+#[test]
+fn desktop_never_serves_the_native_vnc_password() {
+    let view = view();
+    let (status, body) = request(view.addr(), "GET /desktop HTTP/1.1\r\nHost: x\r\n\r\n");
+    assert!(status.contains("200"));
+    let page = String::from_utf8_lossy(&body);
+    assert!(page.contains("new RFB("));
+    assert!(!page.contains("vnc/login"));
+    let (status, _) = request(view.addr(), "GET /vnc/login HTTP/1.1\r\nHost: x\r\n\r\n");
+    assert!(status.contains("404"), "{status}");
+}

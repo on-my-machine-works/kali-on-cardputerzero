@@ -66,17 +66,6 @@ vnc_mode() {
     esac
 }
 
-# What VNC serves: the saved mode, or "web" while a Desktop tab is open with the
-# mode off. "web" listens on 127.0.0.1 only, for czctl to carry to the browser.
-served_mode() {
-    local m
-    m="$(vnc_mode)"
-    if [[ "$m" == "off" && -e "$WEB_FLAG" ]]; then
-        m="web"
-    fi
-    printf "%s" "$m"
-}
-
 notify_czctl() {
     if [[ "$(id -u)" -eq 0 ]]; then
         run_as_kali env XDG_RUNTIME_DIR=/run/user/1000 /usr/bin/czctl reload >/dev/null 2>&1 || true
@@ -107,7 +96,7 @@ apply_vnc_mode() {
     (
         flock -w 30 9 || { echo "cz-desktop-ctl: VNC is busy, try again" >&2; exit 1; }
         local m
-        m="$(served_mode)"
+        m="$(vnc_mode)"
         as_root /usr/bin/cz-hdmi-hotplug sync || true
         if [[ "$m" == "off" ]]; then
             as_root systemctl stop cz-desktop-vnc.service 2>/dev/null || true
@@ -173,7 +162,7 @@ case "$cmd" in
         systemctl --user import-environment WAYLAND_DISPLAY SWAYSOCK DISPLAY XDG_CURRENT_DESKTOP XDG_SESSION_TYPE 2>/dev/null || true
         IFS='|' read -r _es _hdmi _cur <<<"$(find_sink_ids)"
         write_audio_state "${_cur:-speaker}"
-        if [[ "$(served_mode)" != "off" ]]; then
+        if [[ "$(vnc_mode)" != "off" ]]; then
             sudo -n systemctl start cz-desktop-vnc.service 2>/dev/null || true
         fi
         ;;
@@ -302,18 +291,18 @@ case "$cmd" in
                 exit 2
                 ;;
         esac
-        apply_vnc_mode
+        as_root /usr/bin/cz-hdmi-hotplug sync
         ;;
 
-    run-vnc)
+    run-vnc|run-web-vnc)
         # Wait up to 8s for sway Wayland socket to come up
         for _i in {1..40}; do
             [[ -r "$ENV_FILE" && -S "$SOCK_LINK" ]] && break
             sleep 0.2
         done
         load_desktop_env
-        mode="$(served_mode)"
-        if [[ "$mode" == "off" ]]; then
+        mode="$(vnc_mode)"
+        if [[ "$cmd" == "run-vnc" && "$mode" == "off" ]]; then
             exit 0
         fi
         if [[ ! -x /usr/bin/wayvnc ]]; then
@@ -324,6 +313,18 @@ case "$cmd" in
                 sleep 10
                 exit 1
             fi
+        fi
+
+        umask 077
+        if [[ "$cmd" == "run-web-vnc" ]]; then
+            # Only the PIN-authenticated WebSocket bridge needs this socket.
+            # Never fall back to an unauthenticated TCP listener.
+            [[ -e "$WEB_FLAG" ]] || exit 0
+            web_dir="$XDG_RUNTIME_DIR/cz-wayvnc"
+            install -d -m 0700 "$web_dir"
+            rm -f "$web_dir/control" "$web_dir/desktop"
+            exec /usr/bin/wayvnc -C /dev/null --render-cursor \
+                -S "$web_dir/control" -u "$web_dir/desktop"
         fi
 
         # Auto-provision ~/.config/czctl/wayvnc (TLS + RSA-AES + Apple DH + VNC DES auth)
@@ -359,7 +360,7 @@ VNCEOF
         bind_addr="10.55.0.1"
         if [[ "$mode" == "lan" ]]; then
             bind_addr="0.0.0.0"
-        elif [[ "$mode" == "web" ]] || ! ip -4 addr show 2>/dev/null | grep -q '10\.55\.0\.1'; then
+        elif ! ip -4 addr show 2>/dev/null | grep -q '10\.55\.0\.1'; then
             bind_addr="127.0.0.1"
         fi
         rm -f "$XDG_RUNTIME_DIR/wayvncctl"

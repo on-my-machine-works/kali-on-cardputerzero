@@ -1,0 +1,17 @@
+[Unit]
+Description=Private WayVNC socket for the Web KVM Desktop page
+After=cz-desktop.service
+Requires=cz-desktop.service
+PartOf=cz-desktop.service
+ConditionPathExists=/run/user/1000/cz-desktop-web
+
+[Service]
+User=kali
+Group=kali
+Environment=HOME=/home/kali
+Environment=XDG_RUNTIME_DIR=/run/user/1000
+WorkingDirectory=/home/kali
+UMask=0077
+ExecStart=/usr/bin/cz-desktop-ctl run-web-vnc
+Restart=on-failure
+RestartSec=2s

@@ -12,6 +12,7 @@ export PATH="${PATH:+$PATH:}/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/s
 
 CONF_FILE="${CZ_HDMI_CONF:-/etc/default/cz-hdmi-desktop}"
 VNC_MODE_FILE="${CZ_VNC_CONF:-/home/kali/.config/czctl/desktop_vnc_mode}"
+WEB_FLAG=/run/user/1000/cz-desktop-web
 LOCK_FILE="${CZ_HDMI_LOCK:-/run/cz-hdmi-hotplug.lock}"
 SYSFS_DRM_GLOB="${CZ_HDMI_DRM_GLOB:-/sys/class/drm/card*-HDMI-A-*/status}"
 DESKTOP_UNIT="cz-desktop.service"
@@ -44,7 +45,7 @@ vnc_wanted() {
     fi
     [[ "$m" == "usb" || "$m" == "lan" ]] && return 0
     # A Desktop tab in the Web KVM wants it too.
-    [[ -e /run/user/1000/cz-desktop-web ]]
+    [[ -e "$WEB_FLAG" ]]
 }
 
 hdmi_connected() {
@@ -226,6 +227,13 @@ do_sync() {
             break
         fi
     done
+    # Web KVM has its own private socket and lifetime. Opening a tab must
+    # leave connected USB/LAN viewers alone, and vice versa.
+    if (( active )) && [[ -e "$WEB_FLAG" ]]; then
+        systemctl start cz-desktop-web.service
+    elif systemctl is-active --quiet cz-desktop-web.service; then
+        systemctl stop cz-desktop-web.service
+    fi
     # The cable may have moved while the desktop started or stopped.
     sync_cpu_speed
 }

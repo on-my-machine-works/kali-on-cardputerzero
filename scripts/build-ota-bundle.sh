@@ -680,6 +680,7 @@ fi
 udevadm control --reload-rules 2>/dev/null || true
 udevadm trigger --subsystem-match=backlight --subsystem-match=leds --subsystem-match=gpio --subsystem-match=misc 2>/dev/null || true
 systemctl daemon-reload 2>/dev/null || true
+systemctl try-restart cz-desktop-vnc.service cz-desktop-web.service
 # Update inherited power saving without reactivating the link carrying the OTA.
 nmcli general reload conf 2>/dev/null || true
 wifi_uuid=$(nmcli -g GENERAL.CON-UUID device show wlan0 2>/dev/null || true)
@@ -815,6 +816,7 @@ ln -sfn "/etc/systemd/system/cz-splash.service" "$PAYLOAD/etc/systemd/system/sys
 ln -sfn "/etc/systemd/system/czctl.service" "$PAYLOAD/etc/systemd/system/sysinit.target.wants/czctl.service"
 install -m 644 "$REPO_ROOT/overlays/systemd/cz-desktop.service" "$PAYLOAD/etc/systemd/system/cz-desktop.service"
 install -m 644 "$REPO_ROOT/overlays/systemd/cz-desktop-vnc.service" "$PAYLOAD/etc/systemd/system/cz-desktop-vnc.service"
+install -m 644 "$REPO_ROOT/overlays/systemd/cz-desktop-web.service" "$PAYLOAD/etc/systemd/system/cz-desktop-web.service"
 install -m 644 "$REPO_ROOT/overlays/systemd/cz-desktop-deps.service" "$PAYLOAD/etc/systemd/system/cz-desktop-deps.service"
 install -m 644 "$REPO_ROOT/overlays/systemd/cz-hdmi-hotplug.service" "$PAYLOAD/etc/systemd/system/cz-hdmi-hotplug.service"
 install -m 644 "$REPO_ROOT/overlays/systemd/cz-stealth.service" "$PAYLOAD/etc/systemd/system/cz-stealth.service"

@@ -97,22 +97,15 @@ function say(text, more, bad) {
 
 // ── The connection ───────────────────────────────────────────────────────────
 // The device starts the desktop when this page connects, and stops it a while
-// after the last Desktop tab closes. The login is the desktop's VNC login,
-// which the device gives only to a browser that has entered the PIN.
+// after the last Desktop tab closes.
 let rfb = null;
 let retry = true;
-async function connect() {
-  let credentials = {};
-  try {
-    credentials = await (await fetch('vnc/login', { cache: 'no-store' })).json();
-  } catch (e) {
-    // The device did not answer: the WebSocket below fails too, and says so.
-  }
+function connect() {
   // Tell the device if this is a computer, with its own keyboard. Some phones
   // also have a fine pointer, such as a stylus, so only the main one counts.
   const kbd = touch ? '0' : '1';
   const url = (location.protocol === 'https:' ? 'wss://' : 'ws://') + location.host + '/vnc?kbd=' + kbd;
-  rfb = new RFB(view, url, { credentials, wsProtocols: ['binary'] });
+  rfb = new RFB(view, url, { wsProtocols: ['binary'] });
   // The page scales the desktop to the window. With Fit window on, the desktop
   // also changes its size to match the window.
   rfb.scaleViewport = true;
@@ -134,12 +127,6 @@ async function connect() {
       say('Connecting to the Kali desktop', 'The desktop closed or the link dropped. Trying again.');
       setTimeout(connect, 2000);
     }
-  });
-  rfb.addEventListener('credentialsrequired', () => {
-    retry = false;
-    say('The desktop did not accept its VNC login',
-        'Look at the username and password in ~/.config/czctl/wayvnc/config on the device.', true);
-    rfb.disconnect();
   });
   rfb.addEventListener('securityfailure', (e) => {
     retry = false;

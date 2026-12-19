@@ -161,6 +161,7 @@ cp -a "$REPO_ROOT/overlays/desktop/cz-tiling-tutorial.desktop" "$TMP_BUNDLE/usr/
 cp -a "$REPO_ROOT/overlays/systemd/czctl.service" "$TMP_BUNDLE/etc/systemd/system/czctl.service"
 cp -a "$REPO_ROOT/overlays/systemd/cz-desktop.service" "$TMP_BUNDLE/etc/systemd/system/cz-desktop.service"
 cp -a "$REPO_ROOT/overlays/systemd/cz-desktop-vnc.service" "$TMP_BUNDLE/etc/systemd/system/cz-desktop-vnc.service"
+cp -a "$REPO_ROOT/overlays/systemd/cz-desktop-web.service" "$TMP_BUNDLE/etc/systemd/system/cz-desktop-web.service"
 cp -a "$REPO_ROOT/overlays/systemd/cz-desktop-deps.service" "$TMP_BUNDLE/etc/systemd/system/cz-desktop-deps.service"
 cp -a "$REPO_ROOT/overlays/systemd/cz-hdmi-hotplug.service" "$TMP_BUNDLE/etc/systemd/system/cz-hdmi-hotplug.service"
 cp -a "$REPO_ROOT/overlays/systemd/cz-stealth.service" "$TMP_BUNDLE/etc/systemd/system/cz-stealth.service"
@@ -490,6 +491,7 @@ rm -f /etc/systemd/system/flipctl.service \
 install -m 644 etc/systemd/system/czctl.service /etc/systemd/system/czctl.service
 install -m 644 etc/systemd/system/cz-desktop.service /etc/systemd/system/cz-desktop.service
 install -m 644 etc/systemd/system/cz-desktop-vnc.service /etc/systemd/system/cz-desktop-vnc.service
+install -m 644 etc/systemd/system/cz-desktop-web.service /etc/systemd/system/cz-desktop-web.service
 install -m 644 etc/systemd/system/cz-desktop-deps.service /etc/systemd/system/cz-desktop-deps.service
 install -m 644 etc/systemd/system/cz-hdmi-hotplug.service /etc/systemd/system/cz-hdmi-hotplug.service
 install -m 644 etc/systemd/system/cz-stealth.service /etc/systemd/system/cz-stealth.service
@@ -788,6 +790,7 @@ for udev_dir in /sys/bus/usb/devices/*; do
     fi
 done
 systemctl daemon-reload
+systemctl try-restart cz-desktop-vnc.service cz-desktop-web.service
 /usr/bin/cz-stealth apply >/dev/null 2>&1 || true
 systemctl stop fb_load.service 2>/dev/null || true
 /usr/bin/cz-hdmi-hotplug sync 2>/dev/null || true

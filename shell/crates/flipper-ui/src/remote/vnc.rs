@@ -1,13 +1,13 @@
 //! Web VNC: the Kali desktop in a browser tab.
 //!
 //! The Desktop page runs noVNC. Its WebSocket ends here, behind the Web KVM PIN,
-//! and is carried to wayvnc on the device. While a tab is open, the desktop runs
-//! with wayvnc on 127.0.0.1 only, even when Remote VNC is off: nothing new is
-//! reachable from the network. The desktop stops a while after the last tab closes.
+//! and is carried to a private WayVNC Unix socket. No native VNC credentials
+//! or TCP listener are needed, even when Remote VNC is on.
 
 use super::tls::Wire;
 use std::io::{Read, Write};
-use std::net::{Shutdown, SocketAddr, TcpStream};
+use std::net::Shutdown;
+use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
@@ -19,7 +19,6 @@ use std::time::{Duration, Instant};
 pub const NOVNC_DIR: &str = "novnc-1.6.0";
 
 const WS_GUID: &str = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11";
-const VNC_ADDRS: [&str; 2] = ["127.0.0.1:5900", "10.55.0.1:5900"];
 /// Starting the desktop from cold takes a few seconds on the CardputerZero.
 const START_WAIT: Duration = Duration::from_secs(25);
 /// A reload or a page change should not stop and start the desktop.
@@ -89,38 +88,6 @@ fn sha1(data: &[u8]) -> [u8; 20] {
     out
 }
 
-/// The wayvnc login, for the Desktop page to log in with. Only a browser that
-/// has entered the PIN can ask for it, and the PIN guards the desktop anyway.
-pub fn login_json() -> String {
-    let path = crate::xdg::config_dir().join("czctl/wayvnc/config");
-    let text = std::fs::read_to_string(path).unwrap_or_default();
-    let value = |key: &str| {
-        text.lines()
-            .filter_map(|l| l.split_once('='))
-            .find(|(k, _)| k.trim() == key)
-            .map(|(_, v)| v.trim().to_string())
-            .unwrap_or_default()
-    };
-    format!(
-        "{{\"username\":\"{}\",\"password\":\"{}\"}}",
-        json_escape(&value("username")),
-        json_escape(&value("password"))
-    )
-}
-
-fn json_escape(s: &str) -> String {
-    let mut out = String::new();
-    for c in s.chars() {
-        match c {
-            '"' => out.push_str("\\\""),
-            '\\' => out.push_str("\\\\"),
-            c if (c as u32) < 0x20 => out.push_str(&format!("\\u{:04x}", c as u32)),
-            c => out.push(c),
-        }
-    }
-    out
-}
-
 /// A file of the noVNC copy, by the path after `/novnc-<version>/`. None for
 /// anything outside it, or anything but a script.
 pub fn novnc_file(assets: &Path, rel: &str) -> Option<Vec<u8>> {
@@ -150,10 +117,7 @@ fn want_desktop(on: bool) {
 
 /// The flag a Desktop tab leaves while it is open.
 fn web_flag() -> PathBuf {
-    let run = std::env::var_os("XDG_RUNTIME_DIR")
-        .map(PathBuf::from)
-        .unwrap_or_else(|| PathBuf::from(format!("/run/user/{}", unsafe { libc::getuid() })));
-    run.join("cz-desktop-web")
+    crate::xdg::runtime_dir().join("cz-desktop-web")
 }
 
 /// True while a Desktop tab is open on a computer, which has its own keyboard.
@@ -187,13 +151,11 @@ fn session_end() {
     }
 }
 
-fn connect_vnc(deadline: Instant) -> Option<TcpStream> {
+fn connect_vnc(deadline: Instant) -> Option<UnixStream> {
+    let path = crate::xdg::runtime_dir().join("cz-wayvnc/desktop");
     loop {
-        for addr in VNC_ADDRS {
-            let addr: SocketAddr = addr.parse().ok()?;
-            if let Ok(s) = TcpStream::connect_timeout(&addr, Duration::from_millis(300)) {
-                return Some(s);
-            }
+        if let Ok(socket) = UnixStream::connect(&path) {
+            return Some(socket);
         }
         if Instant::now() >= deadline {
             return None;
@@ -243,7 +205,6 @@ fn carry(mut ws: Wire, key: &str, protocols: &str) -> std::io::Result<()> {
         session_end();
         return Ok(());
     };
-    let _ = vnc.set_nodelay(true);
     let _ = ws.set_nodelay(true);
 
     let ws_out = Arc::new(Mutex::new(ws.clone()));
@@ -325,7 +286,11 @@ fn read_frame(r: &mut impl Read) -> std::io::Result<Option<(u8, Vec<u8>)>> {
     Ok(Some((opcode, data)))
 }
 
-fn ws_to_vnc(ws: &mut Wire, vnc: &mut TcpStream, ws_out: &Arc<Mutex<Wire>>) -> std::io::Result<()> {
+fn ws_to_vnc(
+    ws: &mut Wire,
+    vnc: &mut UnixStream,
+    ws_out: &Arc<Mutex<Wire>>,
+) -> std::io::Result<()> {
     while let Some((opcode, data)) = read_frame(ws)? {
         match opcode {
             0x0..=0x2 => vnc.write_all(&data)?,
@@ -344,43 +309,11 @@ fn ws_to_vnc(ws: &mut Wire, vnc: &mut TcpStream, ws_out: &Arc<Mutex<Wire>>) -> s
     Ok(())
 }
 
-/// Login methods noVNC can finish on a plain `http://` page: no security (1)
-/// and the VNC password (2), which noVNC does in JavaScript. Without HTTPS the
-/// browser keeps WebCrypto from the page, and the others need it: Apple's (30)
-/// for AES, RSA-AES (5, 6, 129) for RSA, VeNCrypt (19) for TLS.
-const PAGE_CAN_LOG_IN: [u8; 2] = [1, 2];
-
-/// The server's list of login methods, less those the page cannot finish. The
-/// list is unchanged when that would leave none: noVNC then says why.
-fn usable_logins(types: &[u8]) -> Vec<u8> {
-    let kept: Vec<u8> = types.iter().copied().filter(|t| PAGE_CAN_LOG_IN.contains(t)).collect();
-    if kept.is_empty() {
-        types.to_vec()
-    } else {
-        kept
-    }
-}
-
-fn vnc_to_ws(vnc: &mut TcpStream, out: &Arc<Mutex<Wire>>) -> std::io::Result<()> {
+fn vnc_to_ws(vnc: &mut UnixStream, out: &Arc<Mutex<Wire>>) -> std::io::Result<()> {
     let send = |data: &[u8]| -> std::io::Result<()> {
         let mut ws = out.lock().unwrap_or_else(|e| e.into_inner());
         write_frame(&mut *ws, 0x2, data)
     };
-    // The handshake as far as the list of login methods: "RFB 003.008\n", then
-    // a count and the methods. RFB 3.3 has the server pick, so there is no list.
-    let mut version = [0u8; 12];
-    vnc.read_exact(&mut version)?;
-    send(&version)?;
-    if &version[..11] != b"RFB 003.003" {
-        let mut count = [0u8; 1];
-        vnc.read_exact(&mut count)?;
-        let mut types = vec![0u8; usize::from(count[0])];
-        vnc.read_exact(&mut types)?;
-        let list = usable_logins(&types);
-        let mut msg = vec![list.len() as u8];
-        msg.extend_from_slice(&list);
-        send(&msg)?;
-    }
     let mut buf = vec![0u8; 64 * 1024];
     loop {
         let n = vnc.read(&mut buf)?;
@@ -407,13 +340,6 @@ mod tests {
         assert_eq!(hex(sha1(b"abc")), "a9993e364706816aba3e25717850c26c9cd0d89d");
         let long = vec![b'a'; 1000];
         assert_eq!(hex(sha1(&long)), "291e9a6c66994949b57ba5e650361e98fc36b1ba");
-    }
-
-    #[test]
-    fn keeps_only_logins_a_plain_http_page_can_finish() {
-        // VeNCrypt (19), RSA-AES (5, 6, 129), Apple (30), VNC password (2).
-        assert_eq!(usable_logins(&[19, 129, 5, 30, 2]), vec![2]);
-        assert_eq!(usable_logins(&[19, 129]), vec![19, 129]);
     }
 
     #[test]

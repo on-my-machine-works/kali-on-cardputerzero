@@ -1344,6 +1344,7 @@ CHROOT
     install -m 644 "$SCRIPT_DIR/overlays/systemd/czctl.service" "$MNT_ROOT/etc/systemd/system/czctl.service"
     install -m 644 "$SCRIPT_DIR/overlays/systemd/cz-desktop.service" "$MNT_ROOT/etc/systemd/system/cz-desktop.service"
     install -m 644 "$SCRIPT_DIR/overlays/systemd/cz-desktop-vnc.service" "$MNT_ROOT/etc/systemd/system/cz-desktop-vnc.service"
+    install -m 644 "$SCRIPT_DIR/overlays/systemd/cz-desktop-web.service" "$MNT_ROOT/etc/systemd/system/cz-desktop-web.service"
     install -m 644 "$SCRIPT_DIR/overlays/systemd/cz-desktop-deps.service" "$MNT_ROOT/etc/systemd/system/cz-desktop-deps.service"
     install -m 644 "$SCRIPT_DIR/overlays/systemd/cz-stealth.service" "$MNT_ROOT/etc/systemd/system/cz-stealth.service"
     install -m 644 "$SCRIPT_DIR/overlays/systemd/cz-ui-ensure.service" "$MNT_ROOT/etc/systemd/system/cz-ui-ensure.service"
