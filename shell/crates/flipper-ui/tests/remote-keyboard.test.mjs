@@ -9,7 +9,7 @@ const start = page.indexOf('const queue = [];');
 const end = page.indexOf("for (const g of document.querySelectorAll('#dev g.ctl'))");
 assert.ok(start >= 0 && end > start);
 
-function keyboard() {
+function keyboard(network) {
   const handlers = {};
   const keys = new Map();
   for (const [, id] of page.matchAll(/<g id="(key-[a-z0-9]+)"/g)) {
@@ -21,10 +21,12 @@ function keyboard() {
   const context = {
     document: { querySelectorAll: () => keys.values(), getElementById: id => keys.get(id) },
     addEventListener(name, fn) { handlers[name] = fn; },
-    performance, modalOpen: () => false,
+    performance, modalOpen: () => false, FLIPPER_VIEWER: '?viewer=1',
+    fetch: async (_, request) => network(JSON.parse(request.body)),
+    setTimeout: (done) => setTimeout(done),
   };
-  // Nothing is sent: events() reads what waits for /input.
-  const queue = runInNewContext(page.slice(start, end) + '\nsending = true; queue;', context);
+  // Without a network, nothing is sent and events() reads what waits for /input.
+  const queue = runInNewContext(page.slice(start, end) + `\nsending = ${!network}; queue;`, context);
   function events() {
     return Array.from(queue.splice(0), e => (e.tap ? '*' : e.down ? '+' : '-') + e.evdev + (e.ch || ''));
   }
@@ -95,4 +97,28 @@ test('pasted text is typed without the held Ctrl, which stays down for the next 
     handlers.keyup(ctrl);
     assert.deepEqual(events(), ['-' + ev]);
   }
+});
+
+test('a lost answer during a paste does not leave Ctrl down on the device', async () => {
+  const down = new Set();
+  const typed = [];
+  let ctrlPresses = 0, failures = 0;
+  const { handlers } = keyboard((key) => {
+    if (failures === 1 || failures === 2) { failures++; throw new Error('still no link'); }
+    if (key.tap || (key.down && key.evdev !== 29)) typed.push((down.has(29) ? '^' : '') + key.ch);
+    else if (key.down) down.add(key.evdev);
+    else down.delete(key.evdev);
+    if (key.down && key.evdev === 29 && ++ctrlPresses === 2) { failures++; throw new Error('answer lost'); }
+  });
+  const press = (key, code, ctrlKey = false) => ({ key, code, ctrlKey, preventDefault() {} });
+  const settle = () => new Promise((done) => setTimeout(done, 100));
+  handlers.keydown(press('Control', 'ControlLeft', true));
+  handlers.keydown(press('v', 'KeyV', true));
+  handlers.paste({ clipboardData: { getData: () => 'ab' }, preventDefault() {} });
+  handlers.keyup(press('Control', 'ControlLeft'));
+  await settle();
+  assert.deepEqual([...down], []);
+  handlers.keydown(press('c', 'KeyC'));
+  await settle();
+  assert.deepEqual(typed, ['a', 'b', 'c']);
 });

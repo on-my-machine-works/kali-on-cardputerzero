@@ -631,8 +631,12 @@ async function pump() {
         body: JSON.stringify(body),
       });
     } catch (e) {
-      // The stream shows the lost link. Keys typed meanwhile are dropped.
+      // The stream shows the lost link. Keys typed meanwhile are dropped, but not
+      // releases: the device can have a key down whose answer was lost.
+      const up = new Set([body, ...queue].filter((k) => !k.down).map((k) => k.evdev));
       queue.length = 0;
+      for (const evdev of up) queue.push({ evdev, down: false, cancelled: true });
+      await new Promise((done) => setTimeout(done, 500));
     }
   }
   sending = false;
