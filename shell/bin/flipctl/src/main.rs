@@ -4351,7 +4351,7 @@ fn png(
         let rows = desktop_input_hud_rows(&snap, pad, false, mods);
         screen.set_breadcrumb("".into());
         screen.set_detail_rows(slint::ModelRc::new(slint::VecModel::from(rows)));
-        screen.set_detail_buttons(demo::labels(&cz::soft_keys::QR_BACK));
+        screen.set_detail_buttons(demo::labels(&["", "", "", "", ""]));
         screen.set_detail_offset(0);
         screen.set_screen(Screen::Detail);
     }
