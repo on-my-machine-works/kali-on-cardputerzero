@@ -46,25 +46,35 @@ The top bar has the three pages, a `Full screen` button, and `Log out`. `Log out
 
 1. Connect the CZ to the network you plan to use. In **Web KVM**, select **HTTPS** and confirm **Enable**. The first time, the CZ creates a self-signed certificate and shows its SHA-256 fingerprint.
 2. Set **Mode** to **USB** or **LAN**. Reconnect any open tabs using `https://`.
-3. A browser warning is expected. Compare the certificate's SHA-256 fingerprint with **Web KVM → View fingerprint** on the CZ. Only continue if the entire fingerprint matches.
+3. Your browser shows a warning. Compare the SHA-256 fingerprint of the certificate with **Web KVM → View fingerprint** on the CZ. Continue only if the entire fingerprint matches.
 
-To turn HTTPS off, select **HTTPS** and confirm **Disable**. The CZ keeps your certificate and connection mode. Reconnect using `http://` only on a trusted network. The PIN and screen are unencrypted over HTTP. Re-enabling HTTPS restores the same fingerprint.
+To turn HTTPS off, select **HTTPS** and confirm **Disable**. Over HTTP, the PIN and the screen are not encrypted, so use it only on a trusted network. The CZ keeps your certificate. If you turn HTTPS on again, the fingerprint is the same.
 
-The certificate lasts one year. Choose **Regenerate certificate** if it expires or you need a new IP address covered. This replaces the private key and certificate. Verify the new fingerprint before signing in again.
+The certificate lasts one year. If it expires, or the CZ has a new IP address, choose **Regenerate certificate**. This replaces the private key and the certificate, so compare the new fingerprint before you log in again.
 
-On **Screen** and **App Deck**, HTTPS lets you answer a sudo prompt with your device login password. Only approve actions you requested. All signed-in viewers can see and answer the request. The password stays off the shared screen and keyboard. Over HTTP, answer on the device.
+On **Screen** and **App Deck**, HTTPS lets you answer a sudo prompt with your device login password. Only approve actions that you requested, because all logged-in viewers can see and answer the request. Over HTTP, answer on the device.
 
-**Managed certificates.** If your browser requires a trusted certificate, install `fullchain.pem` and `privkey.pem` in `/etc/czctl/web-kvm/`. Make the key readable by the shell (`root:kali`, mode `0640`) and run `sudo systemctl restart czctl`. This directory takes priority and requires HTTPS. You can view its fingerprint, but only the administrator can replace it or disable HTTPS. If the files cannot be loaded, Web KVM stays off.
+**Managed certificates.** If your browser requires a trusted certificate:
+
+1. Install `fullchain.pem` and `privkey.pem` in `/etc/czctl/web-kvm/`.
+2. Make the key readable by the shell (`root:kali`, mode `0640`).
+3. Run `sudo systemctl restart czctl`.
+
+These files take priority and require HTTPS. Only the administrator can replace them or turn HTTPS off. If the CZ cannot load them, the Web KVM stays off.
 
 ## Screen
 
 **Type on your own keyboard.** Capitals and symbols type as your keyboard shows them, with any keyboard layout. The device gets each character as the US key that types it. A character with no US key, such as `é`, goes only into text fields.
 
-- **Shortcuts**: `Ctrl + C` and other shortcuts work as on the device. `Opt + Tab` (`Alt + Tab`) opens the app switcher.
+- **Shortcuts**: `Ctrl + C` and other shortcuts work as on the device. `Alt + Tab` opens the app switcher.
 - **Paste**: paste text into the page. The page types it key by key, and a line break presses `Enter`.
 - **The picture**: while you type, the keys of the picture light up. They show how you type the same thing on the device, for example `sym + q` for `~`.
 
-**Click or tap the keys.** You can use a mouse or a touch screen with no keyboard. A modifier (`shift`, `sym`, `fn`, `ctrl`, or `alt`) stays lit for the next key. Click a lit modifier again to release it.
+**Click or tap the keys.** You can use a mouse or a touch screen with no keyboard. A modifier (`shift`, `sym`, `fn`, `ctrl`, or `alt`) stays lit for the next key. Tap it again to release it. You can combine modifiers. For example, tap `fn`, `ctrl`, then `8` to send `Ctrl + F8`.
+
+In [Terminal](terminal.md#keyboard-shortcuts), tap `fn` followed by `T` to start a session, `G` to switch sessions, `V` to open recent values, or `H` for help. Use `Fn + Q`, `Fn + W`, and `Fn + E` to review output. On your computer keyboard, `Ctrl + V` pastes from the computer and `Ctrl + Shift + V` opens recent values on the device.
+
+If a held key stops repeating after 10 seconds, release it and press it again. The [repeat limit](controls.md#physical-keymap--gestures) prevents a lost key release from typing indefinitely.
 
 **Use the buttons beside the screen.** The left side has the arrows and `OK`. The right side has `Apps` (the app switcher), `Enter`, and `Esc`.
 
@@ -78,22 +88,22 @@ On an Android phone, a key gives a short vibration when you press it. After a lo
 
 ## Desktop
 
-The `Desktop` page opens the [Kali desktop](desktop.md) in the browser tab with [noVNC](https://novnc.com/). The page logs in to the desktop for you.
+The `Desktop` page opens the [Kali desktop](desktop.md) in the browser tab with [noVNC](https://novnc.com/). The page uses your Web KVM session. It never requests the [VNC password](security.md#vnc-password).
 
 <p align="center">
   <img src="media/web-kvm-desktop.png" width="100%" alt="Web KVM Desktop page: the Kali Sway desktop with a terminal and the Tiling Guide" /><br />
   <sub><b>Desktop</b>: the Kali desktop in a browser tab, with no VNC viewer to install</sub>
 </p>
 
-- **Start and stop**: if the desktop is not on, the page starts it. The first start takes approximately 6 seconds. When the last `Desktop` tab closes, the desktop stops after 30 seconds, unless HDMI or Remote VNC uses it.
-- **Remote VNC**: the page works also when `Remote VNC (:5900)` is `Off`. For the page, the desktop accepts connections only from the device itself (`127.0.0.1`). Thus no new port opens on the network.
+- **Start and stop.** The page starts the desktop if needed. The first start takes about 6 seconds. By default, the desktop stops about 30 seconds after you close the last `Desktop` tab unless an HDMI monitor is connected or Remote VNC is enabled.
+- **Remote VNC.** The page also works when `Remote VNC (:5900)` is `Off`. It opens no additional network port. Changing the VNC password leaves this page connected.
 - **Size**: the desktop keeps the size from `Menu -> Kali Desktop -> Display Mode`. `Auto` is `1280x720`. The page scales the desktop to fit the window.
-- **`Fit window`**: when this button is on, the desktop changes its size to match the window. A large desktop uses more RAM. When you turn the button off, the desktop goes back to its usual size. Each browser keeps its own choice.
+- **`Fit window`**: when this button is on, the desktop changes its size to match the window. A large desktop uses more RAM. Each browser keeps its own choice.
 - **Full screen**: the same as on the `Screen` page.
 
-On a phone or a tablet, a bar under the desktop gives the keys that a phone keyboard does not have: `Esc`, `Tab`, `Ctrl`, `Alt`, `Super`, and the arrows. `Ctrl`, `Alt`, and `Super` stay lit for the next key. `Type` opens the phone keyboard. A tap on the desktop is a mouse click.
+On a phone or a tablet, a bar under the desktop gives the keys that a phone keyboard does not have, such as `Esc`, `Tab`, `Ctrl`, `Alt`, `Super`, and the arrows. `Type` opens the phone keyboard. A tap on the desktop is a mouse click.
 
-When a phone or a tablet opens the `Desktop` page, the device asks `Use Cardputer as keyboard & mouse?`. Select `Use Input` to type on the CardputerZero keyboard and see the desktop on the phone. A computer has its own keyboard, so the device does not ask.
+When a phone or a tablet opens the page, the device asks `Use Cardputer as keyboard & mouse?`. Select `Use Input` to type on the CardputerZero keyboard and see the desktop on the phone.
 
 While the desktop runs, it uses approximately 80 MB more RAM.
 
@@ -123,8 +133,9 @@ As an alternative, set **Format** to **Wireshark sshdump settings**. Then type t
 
 ## Tunnel Profile Import
 
-On the `Screen` page, the top bar has a `Tunnel` button. Click `Tunnel` to see the active `cz-tunnel` badge and import a VPN or proxy profile from your browser. You do not need to type keys on the handheld keyboard or hold a phone screen to the rear camera.
+The `Tunnel` button in the top bar of the `Screen` page shows the active `cz-tunnel` badge and imports a VPN or proxy profile. The import works only over [HTTPS](#https-and-sudo).
 
-The import works only over [HTTPS](#https-and-sudo).
+1. Paste a WireGuard `.conf` block or a proxy URI, or drop a `.conf` or `.json` file into the drawer. [Import Profiles](tunnel.md#import-profiles-from-qr-uris-or-files) lists the URI types.
+2. Choose where to keep the profile: `RAM-Only (ephemeral)` until power-off, or `Persistent` on the microSD card.
 
-Paste a WireGuard `.conf` block or a proxy URI (`socks5://`, `http://`, `https://`, `ss://`, `vless://`, `trojan://`, or `hy2://`). You can also drop a `.conf` or `.json` file into the drawer. Choose `RAM-Only (ephemeral)` to keep the profile in `/run/cz-tunnel/` until power-off, or choose `Persistent` to save it in `/etc/cz-tunnel/profiles/`. [Proxy, Tunnel and VPN](tunnel.md) explains how to start each scene after you import a profile.
+[Proxy, Tunnel and VPN](tunnel.md) explains how to start a scene with the profile.
