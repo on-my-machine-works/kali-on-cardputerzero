@@ -7,6 +7,7 @@
 //! The changes run as root through `cz-harden`, on a thread, with sudo asking for
 //! the password on the panel when it needs one.
 
+use super::vnc_password::{self, Preset};
 use std::path::Path;
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -267,6 +268,7 @@ pub enum Ssh {
 #[derive(Copy, Clone, Default, PartialEq, Eq, Debug)]
 pub struct Audit {
     pub default_password: Option<bool>,
+    pub vnc: Option<Preset>,
     pub sudo_open: Option<bool>,
     pub ssh: Option<Ssh>,
 }
@@ -355,7 +357,7 @@ fn look() -> Audit {
         .status()
         .ok()
         .map(|s| s.success());
-    Audit { default_password, sudo_open, ssh: Some(ssh_state()) }
+    Audit { default_password, sudo_open, ssh: Some(ssh_state()), vnc: vnc_password::preset() }
 }
 
 fn ssh_state() -> Ssh {
@@ -578,6 +580,10 @@ pub fn set_sudo(ask: bool, password: Option<flipper_ui::admin::Zeroizing<String>
 pub struct Plan {
     /// The password is still the image's own: a new one is set first.
     pub new_password: bool,
+    /// Remote VNC is on, has the default password, or does not require encryption.
+    pub vnc: bool,
+    /// The VNC password is still the image's own: a random one replaces it.
+    pub vnc_password: bool,
     /// The lock does not yet ask for the password, or not at boot.
     pub lock: bool,
     /// The device does not lock by itself when unused: after 5 minutes, then.
@@ -595,6 +601,7 @@ impl Plan {
     /// Nothing left to do.
     pub fn done(&self) -> bool {
         !self.new_password
+            && !self.vnc
             && !self.lock
             && !self.auto_lock
             && !self.sudo
@@ -636,6 +643,8 @@ pub fn plan() -> Plan {
     let settings = settings();
     Plan {
         new_password: audit.default_password != Some(false),
+        vnc: vnc_password::preset() != Some(Preset::Harden),
+        vnc_password: vnc_password::has_default_password(),
         lock: settings.unlock != Unlock::Password || !settings.at_boot,
         auto_lock: settings.auto_lock == 0,
         sudo: audit.sudo_open != Some(false),
@@ -649,6 +658,8 @@ pub fn plan() -> Plan {
 pub struct Undo {
     /// The password is not `kali`.
     pub password: bool,
+    /// Remote VNC is on, or its password or encryption is not the default.
+    pub vnc: bool,
     /// The lock asks for the password, locks at boot, or locks when unused.
     pub lock: bool,
     /// sudo asks for the password.
@@ -660,7 +671,7 @@ pub struct Undo {
 impl Undo {
     /// Everything is as the image has it.
     pub fn done(&self) -> bool {
-        !self.password && !self.lock && !self.sudo && !self.ssh
+        !self.password && !self.vnc && !self.lock && !self.sudo && !self.ssh
     }
 }
 
@@ -671,6 +682,7 @@ pub fn undo_plan() -> Undo {
     // Unknown counts as changed: putting it back does no harm.
     Undo {
         password: audit.default_password != Some(true),
+        vnc: vnc_password::preset() != Some(Preset::Undo),
         lock: settings.unlock != Unlock::Keys || settings.at_boot || settings.auto_lock != 0,
         sudo: audit.sudo_open != Some(true),
         ssh: audit.ssh != Some(Ssh::Password),
@@ -843,8 +855,12 @@ fn access_summary_of(audit: Option<Audit>) -> String {
     if a.default_password == Some(false)
         && a.sudo_open == Some(false)
         && matches!(a.ssh, Some(Ssh::Keys | Ssh::Off))
+        && a.vnc == Some(Preset::Harden)
     {
         return "Hardened".into();
+    }
+    if a.vnc != Some(Preset::Harden) && a.ssh.is_some() {
+        return "Custom".into();
     }
     "Checking".into()
 }
@@ -865,6 +881,7 @@ fn ports_summary_of(stealth: bool, kvm_on: bool, usb_on: bool) -> String {
 fn harden_summary_of(s: Settings, audit: Option<Audit>) -> String {
     let Some(a) = audit else { return "Checking".into() };
     let is_default = a.default_password == Some(true)
+        && a.vnc == Some(Preset::Undo)
         && s.unlock == Unlock::Keys
         && !s.at_boot
         && s.auto_lock == 0
@@ -874,6 +891,7 @@ fn harden_summary_of(s: Settings, audit: Option<Audit>) -> String {
         return "Default".into();
     }
     let is_hardened = a.default_password == Some(false)
+        && a.vnc == Some(Preset::Harden)
         && s.unlock == Unlock::Password
         && s.at_boot
         && s.auto_lock > 0
@@ -999,12 +1017,15 @@ mod tests {
     fn harden_is_done_when_ssh_without_a_key_is_all_that_is_left() {
         let hardened = Plan {
             new_password: false,
+            vnc: false,
+            vnc_password: false,
             lock: false,
             auto_lock: false,
             sudo: false,
             keys: vec![],
             ssh: true,
         };
+        assert!(!Plan { vnc: true, ..hardened.clone() }.done());
         assert!(hardened.done(), "SSH stays as it is without a key");
         let key = Plan { keys: vec!["laptop".into()], ..hardened.clone() };
         assert!(!key.done(), "a key is there: SSH goes to keys only");
@@ -1016,8 +1037,9 @@ mod tests {
 
     #[test]
     fn undo_is_done_only_when_everything_is_the_default() {
-        let default = Undo { password: false, lock: false, sudo: false, ssh: false };
+        let default = Undo { password: false, vnc: false, lock: false, sudo: false, ssh: false };
         assert!(default.done());
+        assert!(!Undo { vnc: true, ..default.clone() }.done());
         assert!(!Undo { password: true, ..default.clone() }.done());
         assert!(!Undo { lock: true, ..default.clone() }.done());
         assert!(!Undo { sudo: true, ..default.clone() }.done());
@@ -1047,10 +1069,18 @@ mod tests {
         assert_eq!(lock_summary_of(Settings { at_boot: true, ..def_s }), "Keys, boot");
         assert_eq!(lock_summary_of(hard_s), "Password, 5m");
 
-        let def_a =
-            Audit { default_password: Some(true), sudo_open: Some(true), ssh: Some(Ssh::Password) };
-        let hard_a =
-            Audit { default_password: Some(false), sudo_open: Some(false), ssh: Some(Ssh::Keys) };
+        let def_a = Audit {
+            vnc: Some(Preset::Undo),
+            default_password: Some(true),
+            sudo_open: Some(true),
+            ssh: Some(Ssh::Password),
+        };
+        let hard_a = Audit {
+            vnc: Some(Preset::Harden),
+            default_password: Some(false),
+            sudo_open: Some(false),
+            ssh: Some(Ssh::Keys),
+        };
         assert_eq!(access_summary_of(None), "Checking");
         assert_eq!(access_summary_of(Some(def_a)), "Default password");
         assert_eq!(
@@ -1059,6 +1089,7 @@ mod tests {
         );
         assert_eq!(
             access_summary_of(Some(Audit {
+                vnc: None,
                 default_password: Some(false),
                 sudo_open: Some(false),
                 ssh: Some(Ssh::Password),
@@ -1075,5 +1106,7 @@ mod tests {
         assert_eq!(harden_summary_of(def_s, Some(def_a)), "Default");
         assert_eq!(harden_summary_of(hard_s, Some(hard_a)), "Hardened");
         assert_eq!(harden_summary_of(hard_s, Some(def_a)), "Custom");
+        assert_eq!(harden_summary_of(hard_s, Some(Audit { vnc: None, ..hard_a })), "Custom");
+        assert_eq!(harden_summary_of(def_s, Some(Audit { vnc: None, ..def_a })), "Custom");
     }
 }

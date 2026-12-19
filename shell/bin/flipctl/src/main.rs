@@ -5136,22 +5136,30 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
             let lines = vec!["Nothing left to harden.".to_string()];
             return Dialog { lines, left: "Back", right: "", act: DialogAct::None };
         }
-        // A heading and three lines fill the dialog: the new password goes in the
-        // heading.
+        // A heading and three lines fit on the panel.
         let heading =
             if plan.new_password { "New password, then harden?" } else { "Harden this device?" };
         let mut lines = vec![heading.to_string()];
-        lines.push(
-            match (plan.lock, plan.sudo) {
-                (true, true) => "Lock and sudo ask for the password.",
-                (true, false) => "The lock asks for the password.",
-                (false, true) => "sudo asks for the password.",
-                (false, false) => "",
-            }
-            .into(),
-        );
+        if plan.vnc {
+            let vnc = if plan.vnc_password {
+                "VNC off, new random password."
+            } else {
+                "VNC off, encryption required."
+            };
+            lines.push(vnc.into());
+        }
+        let mut changes = Vec::new();
+        if plan.lock {
+            changes.push("Password lock");
+        }
         if plan.auto_lock {
-            lines.push("Lock after 5 minutes unused.".into());
+            changes.push("5 min");
+        }
+        if plan.sudo {
+            changes.push("sudo asks");
+        }
+        if !changes.is_empty() {
+            lines.push(changes.join(", "));
         }
         if plan.ssh {
             lines.push(match plan.keys.as_slice() {
@@ -5171,9 +5179,15 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
             return Dialog { lines, left: "Back", right: "", act: DialogAct::None };
         }
         let mut lines = vec!["Back to the defaults?".to_string()];
-        if undo.password {
-            lines.push("Login password back to kali.".into());
-        }
+        lines.push(
+            match (undo.password, undo.vnc) {
+                (true, true) => "VNC off, both passwords kali.",
+                (true, false) => "Login password back to kali.",
+                (false, true) => "VNC off, VNC password kali.",
+                (false, false) => "",
+            }
+            .into(),
+        );
         lines.push(
             match (undo.lock, undo.sudo) {
                 (true, true) => "Lock and sudo stop asking.",
@@ -5546,6 +5560,7 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
                 Ok(rx) => {
                     vnc_change = Some(rx);
                     vnc_failed = None;
+                    cz::security::audit_again();
                     cz.last_vnc_shown = mode;
                     link_scroll = apply_idle(&screen, &idle, link_scroll);
                     if mode == "usb" && !flipper_ui::leds::cz::usb_gadget_has_net() {
@@ -7774,6 +7789,7 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
                     eprintln!("desktop        {why}");
                     vnc_failed = Some(why);
                 }
+                cz::security::audit_again();
                 if screen.get_screen() == Screen::Menu {
                     demo::apply_stack(&screen, &stack, &net_now);
                     window.request_redraw();

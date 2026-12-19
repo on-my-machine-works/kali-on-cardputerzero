@@ -1,4 +1,4 @@
-"""Exercise SSH rotation with disposable keys, without invoking systemd or sudo."""
+"""Exercise security presets and SSH rotation without invoking systemd or sudo."""
 
 import shutil
 import subprocess
@@ -57,3 +57,55 @@ rotate_host_keys "$1"
                     key = Path(tmp) / name
                     derived = subprocess.check_output(["ssh-keygen", "-y", "-f", key])
                     self.assertEqual(derived.split()[:2], rotated[name + ".pub"][0].split()[:2])
+
+
+class VncPresets(unittest.TestCase):
+    def preset(self, action, stop="ok"):
+        functions, guard, _ = (Path(__file__).resolve().parents[1] / "cz-harden").read_text().partition("[[ $EUID")
+        self.assertTrue(guard)
+        script = functions + r"""
+target_user() { echo kali; }
+list_keys() { return 1; }
+sudo_ask() { echo 'sudo ask'; }
+ssh_password() { echo 'ssh password'; }
+ssh_on() { echo 'ssh on'; }
+chpasswd() { cat >/dev/null; echo 'login reset'; }
+sudo_open() { echo 'sudo open'; }
+runuser() { echo "$*" >> "$calls"; [[ "$result" == ok || "$*" != *" vnc off" ]]; }
+result="$2"
+calls="$3"
+"$1" >> "$calls"
+"""
+        with tempfile.TemporaryDirectory() as tmp:
+            calls = Path(tmp) / "calls"
+            result = subprocess.run(["bash", "-c", script, "test", action, stop, str(calls)],
+                                    text=True, capture_output=True)
+            return result, calls.read_text().splitlines()
+
+    def assert_vnc_calls(self, calls, action):
+        self.assertTrue(calls[0].startswith("-u kali -- "))
+        self.assertTrue(calls[0].endswith("/usr/bin/cz-desktop-ctl vnc off"))
+        self.assertTrue(calls[1].startswith("-u kali -- "))
+        self.assertTrue(calls[1].endswith("/usr/bin/czctl prepare-vnc " + action))
+
+    def test_both_presets_stop_vnc_before_setting_credentials(self):
+        result, calls = self.preset("harden")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(calls[:2], ["sudo ask", "ssh: unchanged, no key"])
+        self.assert_vnc_calls(calls[2:], "harden")
+        result, calls = self.preset("undo")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assert_vnc_calls(calls, "undo")
+
+    def test_failed_stop_leaves_sudo_and_ssh_hardened(self):
+        result, calls = self.preset("harden", "fail")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("cannot stop Remote VNC", result.stderr)
+        self.assertEqual(calls[:2], ["sudo ask", "ssh: unchanged, no key"])
+        self.assertEqual(len(calls), 3)
+
+    def test_failed_stop_blocks_factory_credentials_and_login_reset(self):
+        result, calls = self.preset("undo", "fail")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("cannot stop Remote VNC", result.stderr)
+        self.assertEqual(len(calls), 1)

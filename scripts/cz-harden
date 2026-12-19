@@ -3,7 +3,7 @@
 # the password, for the czctl Security menu.
 #
 # Each change acts on the user that ran sudo ($SUDO_USER), never on root. A change
-# that could lock that user out is refused: SSH goes to keys only only when a key
+# that could lock that user out is refused: SSH goes to keys only when a key
 # is there for sshd to accept, every sshd change is tested before it is used, and
 # sudo asks for the password only while the user can still use sudo with it.
 # The device's own keyboard and Web KVM always stay a way back in.
@@ -19,9 +19,11 @@
 #   cz-harden sudo open      # sudo needs no password (the image default)
 #   cz-harden harden [password]
 #                            # sudo asks, and SSH takes keys only when a key is there.
+#                            # VNC goes off and requires encryption, and a random
+#                            # password replaces its default one.
 #                            # With "password", first set the new password from stdin.
 #   cz-harden undo           # The image defaults again: SSH on with passwords,
-#                            # password "kali", sudo needs no password. For testing.
+#                            # VNC off, both passwords "kali", sudo open. For testing.
 
 set -euo pipefail
 
@@ -265,6 +267,16 @@ sudo_open() {
     rm -f "$NOPASSWD.cz-old"
 }
 
+# Run the desktop helpers as the owner of the settings. VNC must be off before the
+# preset writes a login, particularly the public default.
+vnc_preset() {
+    local user="$1" preset="$2"
+    [[ "$user" == kali ]] || return 0
+    local -a desktop=(runuser -u kali -- env HOME=/home/kali XDG_CONFIG_HOME=/home/kali/.config XDG_RUNTIME_DIR=/run/user/1000)
+    "${desktop[@]}" /usr/bin/cz-desktop-ctl vnc off >/dev/null </dev/null || die "cannot stop Remote VNC"
+    "${desktop[@]}" /usr/bin/czctl prepare-vnc "$preset" </dev/null || die "VNC off. Check WayVNC login settings"
+}
+
 # The preset: sudo asks for the password, and SSH takes keys only when a key is
 # there. With "password", the new password on stdin is set first. SSH that is off
 # stays off, with keys only for when it starts.
@@ -284,6 +296,7 @@ harden() {
     else
         echo "ssh: unchanged, no key"
     fi
+    vnc_preset "$user" harden
 }
 
 # Back to the image as built: SSH on and taking passwords, the password everyone
@@ -292,6 +305,7 @@ harden() {
 undo() {
     local user
     user="$(target_user)"
+    vnc_preset "$user" undo
     ssh_password
     ssh_on
     printf '%s:%s\n' "$user" kali | chpasswd || die "chpasswd failed"
