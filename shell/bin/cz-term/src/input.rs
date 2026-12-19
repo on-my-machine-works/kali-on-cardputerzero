@@ -101,6 +101,7 @@ pub mod key {
 }
 
 const EV_KEY: u16 = 1;
+const EV_REP: u16 = 20;
 const KEYPAD_PATH: &str = "/dev/input/by-path/platform-3f804000.i2c-event";
 const KEYPAD_LINK: &str = "/dev/input/cardputer-zero-internal";
 const KEYMAP_PATH: &str = "/usr/share/keymaps/tca8418_keypad_m5stack_keymap.map";
@@ -121,6 +122,7 @@ pub struct KeyEvent {
 pub struct InputDev {
     file: File,
     pub is_keypad: bool,
+    pub kernel_repeats: bool,
 }
 
 impl InputDev {
@@ -162,7 +164,7 @@ fn open_nb(path: &std::path::Path) -> Option<File> {
         .ok()
 }
 
-fn has_ev_key(f: &File) -> bool {
+fn has_ev(f: &File, kind: u16) -> bool {
     let mut bits: libc::c_ulong = 0;
     // SAFETY: EVIOCGBIT(0) fills at most size_of(c_ulong) bytes into `bits`.
     let rc = unsafe {
@@ -172,7 +174,7 @@ fn has_ev_key(f: &File) -> bool {
             &mut bits,
         )
     };
-    rc >= 0 && bits & (1 << EV_KEY) != 0
+    rc >= 0 && bits & (1 << kind) != 0
 }
 
 fn rdev_of(path: &str) -> Option<u64> {
@@ -202,7 +204,7 @@ pub fn open_inputs() -> Vec<InputDev> {
     if let Some(f) = open_nb(std::path::Path::new(KEYPAD_PATH)) {
         if let Ok(m) = f.metadata() {
             seen.push(m.rdev());
-            out.push(InputDev { file: f, is_keypad: false });
+            out.push(InputDev { file: f, is_keypad: false, kernel_repeats: false });
         }
     }
     if let Ok(dir) = std::fs::read_dir("/dev/input") {
@@ -215,15 +217,16 @@ pub fn open_inputs() -> Vec<InputDev> {
             }
             let Some(f) = open_nb(&e.path()) else { continue };
             let Ok(m) = f.metadata() else { continue };
-            if seen.contains(&m.rdev()) || !has_ev_key(&f) {
+            if seen.contains(&m.rdev()) || !has_ev(&f, EV_KEY) {
                 continue;
             }
             seen.push(m.rdev());
-            out.push(InputDev { file: f, is_keypad: false });
+            out.push(InputDev { file: f, is_keypad: false, kernel_repeats: false });
         }
     }
     for d in &mut out {
         d.is_keypad = is_keypad(&d.file);
+        d.kernel_repeats = has_ev(&d.file, EV_REP);
     }
     out
 }
@@ -568,6 +571,71 @@ pub fn ascii_of(code: u16, shift: bool, is_keypad: bool, sym: &[u8; SYM_MAX]) ->
 /// other full-screen apps (`fb_handoff.rs`).
 const ESC_HOLD: f64 = 2.8;
 
+const REPEAT_DELAY: f64 = 0.5;
+const REPEAT_PERIOD: f64 = 1.0 / 30.0;
+
+/// The last key pressed, while it is held. `F` is where its presses go: when that
+/// changes, the key stops, so a held Ctrl+D ends one session and not the next one too.
+pub struct KeyRepeat<F> {
+    held: Option<(usize, u16, F)>,
+    next: f64,
+}
+
+impl<F> Default for KeyRepeat<F> {
+    fn default() -> Self {
+        KeyRepeat { held: None, next: f64::INFINITY }
+    }
+}
+
+impl<F: PartialEq> KeyRepeat<F> {
+    pub fn press(&mut self, dev: usize, code: u16, focus: F, by_kernel: bool, now: f64) {
+        use key::*;
+        let once = matches!(
+            code,
+            ESC | CZ_FN | LEFTSHIFT | RIGHTSHIFT | LEFTCTRL | RIGHTCTRL | LEFTALT | RIGHTALT
+        );
+        self.held = Some((dev, code, focus));
+        self.next = if by_kernel || once { f64::INFINITY } else { now + REPEAT_DELAY };
+    }
+
+    pub fn release(&mut self, dev: usize, code: u16) {
+        if self.held.as_ref().is_some_and(|h| (h.0, h.1) == (dev, code)) {
+            self.stop();
+        }
+    }
+
+    pub fn stop(&mut self) {
+        *self = Self::default();
+    }
+
+    /// Keeps repeating where the key itself has just led.
+    pub fn follow(&mut self, focus: F) {
+        if let Some(h) = &mut self.held {
+            h.2 = focus;
+        }
+    }
+
+    pub fn is_held_in(&self, dev: usize, code: u16, focus: F) -> bool {
+        self.held == Some((dev, code, focus))
+    }
+
+    pub fn due(&mut self, now: f64, focus: F) -> Option<(usize, u16)> {
+        if now < self.next {
+            return None;
+        }
+        self.next = now + REPEAT_PERIOD;
+        let at = self.held.as_ref().filter(|h| h.2 == focus).map(|h| (h.0, h.1));
+        if at.is_none() {
+            self.stop();
+        }
+        at
+    }
+
+    pub fn wait_ms(&self, now: f64, max: i32) -> i32 {
+        ((self.next - now) * 1000.0).ceil().clamp(0.0, f64::from(max)) as i32
+    }
+}
+
 /// A tap of Esc is the program's and a hold is the terminal's, so the program gets Esc
 /// only when the key comes up.
 #[derive(Default)]
@@ -738,6 +806,37 @@ mod tests {
 
     fn mods(shift: bool, ctrl: bool, alt: bool) -> Mods {
         Mods { shift, ctrl, alt, fn_layer: false }
+    }
+
+    #[test]
+    fn a_held_key_repeats_until_release() {
+        let mut r = KeyRepeat::default();
+        assert_eq!((r.due(0.0, 'a'), r.wait_ms(0.0, 40)), (None, 40));
+        r.press(0, key::X, 'a', false, 1.0);
+        assert_eq!((r.due(1.25, 'a'), r.wait_ms(1.25, 1000)), (None, 250));
+        assert_eq!(r.due(1.5, 'a'), Some((0, key::X)));
+        assert_eq!(r.due(1.51, 'a'), None);
+        assert_eq!(r.due(3.0, 'a'), Some((0, key::X)));
+        assert_eq!(r.due(3.01, 'a'), None);
+        r.release(0, key::Z);
+        assert!(r.due(4.0, 'a').is_some());
+        r.release(0, key::X);
+        assert_eq!(r.due(5.0, 'a'), None);
+    }
+
+    #[test]
+    fn a_held_key_stays_where_it_was_pressed() {
+        let mut r = KeyRepeat::default();
+        r.press(0, key::D, 'a', false, 1.0);
+        assert!(r.is_held_in(0, key::D, 'a') && !r.is_held_in(0, key::D, 'b'));
+        assert_eq!((r.due(2.0, 'b'), r.due(3.0, 'a')), (None, None));
+        r.press(0, key::D, 'a', false, 4.0);
+        r.follow('b');
+        assert!(r.due(5.0, 'b').is_some());
+        for (code, by_kernel) in [(key::D, true), (key::ESC, false), (key::LEFTSHIFT, false)] {
+            r.press(0, code, 'a', by_kernel, 6.0);
+            assert_eq!(r.due(9.0, 'a'), None);
+        }
     }
 
     #[test]

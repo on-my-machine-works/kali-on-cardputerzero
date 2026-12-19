@@ -29,7 +29,7 @@ use std::os::unix::ffi::OsStrExt;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use deck::{export_cmd_or_all, Deck, Mode};
-use input::{key, EscKey, InputDev, KeyEvent, Mods, Xkb, SYM_MAX};
+use input::{key, EscKey, InputDev, KeyEvent, KeyRepeat, Mods, Xkb, SYM_MAX};
 use prefs::{calc_geom, ChromeMode, Font, Prefs, CHROME_COUNT, OV_PRESET_COUNT};
 use render::Canvas;
 use sessions::{Live, Picker, Session, MAX_SESSIONS};
@@ -195,6 +195,9 @@ struct Overlay {
     term: Term,
 }
 
+/// Where keys go: the PTY's child, the mode, and whether `ov` or a list is open.
+type Focus = (libc::pid_t, Mode, bool, bool);
+
 struct App {
     recent: Option<cz_hub::recent::Recent>,
     term: Term,
@@ -223,6 +226,7 @@ struct App {
     started: f64,
     mods: Mods,
     esc: EscKey,
+    repeat: KeyRepeat<Focus>,
     /// Swallow repeats after waking the display or accepting a paste.
     wake_swallow: Option<u16>,
     /// Behind czctl's switcher (`SIGUSR1`): nothing is drawn and keys are dropped.
@@ -736,6 +740,25 @@ impl App {
         self.ov.as_ref().map_or(&self.pty, |ov| &ov.pty).write(&bytes);
     }
 
+    fn focus(&self) -> Focus {
+        let modal = self.picker.is_some() || self.recent.is_some();
+        (self.pty.pid, self.deck.mode, self.ov.is_some(), modal)
+    }
+
+    /// False for a repeat that has nowhere to go any more.
+    fn track_held(&mut self, di: usize, ev: KeyEvent) -> bool {
+        let focus = self.focus();
+        match ev.value {
+            0 => self.repeat.release(di, ev.code),
+            1 => {
+                let by_kernel = self.inputs[di].kernel_repeats;
+                self.repeat.press(di, ev.code, focus, by_kernel, sys::monotonic());
+            }
+            _ => return self.repeat.is_held_in(di, ev.code, focus),
+        }
+        true
+    }
+
     /// One key event from device `di`. Returns false to stop reading this device's
     /// events (after Ctrl/Opt+F10).
     fn handle_key(&mut self, di: usize, ev: KeyEvent, ext_on_desktop: &mut Option<bool>) -> bool {
@@ -802,6 +825,10 @@ impl App {
         }
         let press = ev.value == 1;
         let mod_fn = self.mods.ctrl || self.mods.alt;
+        // The shortcuts act once, and their repeats are not for the program.
+        if mod_fn && !press && matches!(code, key::F1..=key::F10 | key::F11 | key::F12) {
+            return true;
+        }
 
         if let Some(recent) = &mut self.recent {
             match code {
@@ -1021,6 +1048,7 @@ impl App {
             self.deck.mode = Mode::Deck;
             self.deck.scroll_off = (Deck::deck_geom_rows(&self.prefs) / 2).max(1);
             self.deck.clamp(&self.term, &self.prefs);
+            self.repeat.follow(self.focus());
             self.dirty = true;
             return true;
         }
@@ -1300,6 +1328,7 @@ fn run(args: Args, prefs: Prefs, sys_theme: Theme) -> i32 {
         started: live.started,
         mods: Mods { shift, ctrl, alt, fn_layer: false },
         esc: EscKey::default(),
+        repeat: KeyRepeat::default(),
         wake_swallow: None,
         hidden: false,
         dirty: true,
@@ -1362,6 +1391,7 @@ fn run(args: Args, prefs: Prefs, sys_theme: Theme) -> i32 {
             app.recent = None;
             app.picker = None;
             app.esc.cancel();
+            app.repeat.stop();
         }
         if SHOW.swap(false, Ordering::SeqCst) {
             app.show_again();
@@ -1391,6 +1421,10 @@ fn run(args: Args, prefs: Prefs, sys_theme: Theme) -> i32 {
         if app.picker.is_some() && now - last_row_check >= 1.0 {
             last_row_check = now;
             app.dirty = true;
+        }
+
+        if let Some((di, code)) = app.repeat.due(now, app.focus()) {
+            app.handle_key(di, KeyEvent { code, value: 2 }, &mut None);
         }
 
         if app.dirty && !app.hidden {
@@ -1433,8 +1467,9 @@ fn run(args: Args, prefs: Prefs, sys_theme: Theme) -> i32 {
         for d in &app.inputs {
             fds.push(libc::pollfd { fd: d.fd(), events: libc::POLLIN, revents: 0 });
         }
+        let wait = app.repeat.wait_ms(sys::monotonic(), 40);
         // SAFETY: fds is a valid array of pollfd for the duration of the call.
-        let prc = unsafe { libc::poll(fds.as_mut_ptr(), fds.len() as libc::nfds_t, 40) };
+        let prc = unsafe { libc::poll(fds.as_mut_ptr(), fds.len() as libc::nfds_t, wait) };
 
         if app.esc.held(sys::monotonic()) {
             break;
@@ -1518,7 +1553,7 @@ fn run(args: Args, prefs: Prefs, sys_theme: Theme) -> i32 {
                 continue;
             }
             for ev in keys {
-                if !app.handle_key(di, ev, &mut ext_on_desktop) {
+                if app.track_held(di, ev) && !app.handle_key(di, ev, &mut ext_on_desktop) {
                     break;
                 }
             }
