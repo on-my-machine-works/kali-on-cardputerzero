@@ -1,0 +1,10 @@
+#!/bin/sh
+# Field Camera: in the panel's shell, or as a window on the HDMI desktop.
+if [ "${1:-}" = "-h" ] || [ "${1:-}" = "--help" ]; then
+    echo "Usage: cz-camera   Take inspection photos and voice memos (~/captures/photos)."
+    exit 0
+fi
+if [ -n "${FLIPCTL_HOSTED:-}" ] || [ -n "${WAYLAND_DISPLAY:-}" ]; then
+    exec /usr/bin/cz-deck --camera
+fi
+exec /usr/bin/czctl open /usr/share/czctl/apps/Tools/field-camera.fap.sh

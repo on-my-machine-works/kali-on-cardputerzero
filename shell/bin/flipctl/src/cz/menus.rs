@@ -467,6 +467,9 @@ pub struct Menu {
     pub rows: &'static [Row],
 }
 
+#[rustfmt::skip]
+const FIELD_CAMERA_ENTRY: Row = Row { label: "Field Camera", icon: 60, frames: 1, stat: Stat::None, act: Act::HostApp("field-camera") };
+
 /// Network reconnaissance, topology discovery, and live interface matrix
 /// (`Kali Arsenal -> Recon & Mapping`).
 #[rustfmt::skip]
@@ -478,6 +481,7 @@ pub static KALI_RECON: Menu = Menu {
         Row { label: "Jack Profiler", icon: 13, frames: 1, stat: Stat::None, act: Act::HostApp("jack") },
         Row { label: "Net Matrix", icon: 5, frames: 10, stat: Stat::None, act: Act::HostApp("net-matrix") },
         Row { label: "LAN Recon", icon: 24, frames: 1, stat: Stat::None, act: Act::HostApp("lan-scan") },
+        FIELD_CAMERA_ENTRY,
     ],
 };
 
@@ -973,6 +977,7 @@ pub static MAIN: Menu = Menu {
         Row { label: "Network", icon: 5, frames: 10, stat: Stat::None, act: Act::Sub(&NETWORK) },
         Row { label: "Apps", icon: 3, frames: 9, stat: Stat::None, act: Act::Apps },
         Row { label: "Web Browser", icon: 23, frames: 1, stat: Stat::None, act: Act::Sub(&BROWSER) },
+        Row { label: "Camera", ..FIELD_CAMERA_ENTRY },
         Row { label: "QR Scanner", icon: 51, frames: 1, stat: Stat::None, act: Act::QrClipboard },
         Row { label: "M5 Launcher", icon: 2, frames: 1, stat: Stat::None, act: Act::FbApp { prog: "/usr/share/APPLaunch/bin/M5CardputerZero-APPLaunch", args: &[], check_bin: Some("/usr/share/APPLaunch/bin/M5CardputerZero-APPLaunch") } },
         Row { label: "Settings", icon: 7, frames: 10, stat: Stat::None, act: Act::Sub(&SETTINGS) },
