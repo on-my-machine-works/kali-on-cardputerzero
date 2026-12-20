@@ -31,6 +31,9 @@ export struct DeckChip {
 
 export global DeckChrome {
     in-out property <string> app-title: "cz-deck";
+    in-out property <bool> compact-header;
+    in-out property <bool> typed-keys;
+    in-out property <bool> typing-digits;
     in-out property <string> view-title;
     in-out property <string> iface-label;
     in-out property <[DeckChip]> chips;
@@ -124,15 +127,19 @@ export component DeckScaffold inherits Window {
         }
     }
 
-    // The soft slot a key press lands on, -1 otherwise. Hosted under czctl the
-    // panel's keys 4..8 arrive as z x c v b (F1..F5 with Fn); the digits are
-    // what a desktop keyboard sends. Same contract as cz_kit::keys::map.
+    // Typed apps receive the keypad's Fn row directly. Letters and, while
+    // editing a name, digits belong to the text field.
     pure function slot-of(text: string) -> int {
-        if (text == "4" || text == "z" || text == "Z" || text == Key.F1) { return 0; }
-        if (text == "5" || text == "x" || text == "X" || text == Key.F2) { return 1; }
-        if (text == "6" || text == "c" || text == "C" || text == Key.F3) { return 2; }
-        if (text == "7" || text == "v" || text == "V" || text == Key.F4) { return 3; }
-        if (text == "8" || text == "b" || text == "B" || text == Key.F5) { return 4; }
+        let fn-keys = DeckChrome.typed-keys
+            ? [Key.F4, Key.F5, Key.F6, Key.F7, Key.F8]
+            : [Key.F1, Key.F2, Key.F3, Key.F4, Key.F5];
+        let digits = !DeckChrome.typing-digits;
+        let letters = !DeckChrome.typed-keys;
+        if (text == fn-keys[0] || (digits && text == "4") || (letters && (text == "z" || text == "Z"))) { return 0; }
+        if (text == fn-keys[1] || (digits && text == "5") || (letters && (text == "x" || text == "X"))) { return 1; }
+        if (text == fn-keys[2] || (digits && text == "6") || (letters && (text == "c" || text == "C"))) { return 2; }
+        if (text == fn-keys[3] || (digits && text == "7") || (letters && (text == "v" || text == "V"))) { return 3; }
+        if (text == fn-keys[4] || (digits && text == "8") || (letters && (text == "b" || text == "B"))) { return 4; }
         return -1;
     }
 
@@ -208,6 +215,7 @@ export component DeckScaffold inherits Window {
             alignment: end;
             y: DeckGeom.crumb-y;
             height: 16px;
+            visible: !DeckChrome.compact-header;
             spacing: 4px;
             if DeckChrome.toast != "": Text {
                 text: DeckChrome.toast;
@@ -237,6 +245,7 @@ export component DeckScaffold inherits Window {
         Text {
             x: FlipperTheme.breadcrumb_x;
             y: DeckGeom.crumb-y;
+            visible: !DeckChrome.compact-header;
             width: Math.max(0px, right.x - self.x - 5px);
             height: 16px;
             text: "> " + DeckChrome.app-title + (DeckChrome.view-title != "" ? " > " + DeckChrome.view-title : "");
@@ -247,9 +256,9 @@ export component DeckScaffold inherits Window {
         // ---- body viewport ----
         body := Rectangle {
             x: 0;
-            y: DeckGeom.body-y;
+            y: DeckChrome.compact-header ? DeckGeom.status-h : DeckGeom.body-y;
             width: 320px;
-            height: DeckGeom.body-h;
+            height: DeckGeom.soft-y - self.y;
             clip: true;
             @children
         }
