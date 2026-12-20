@@ -3,6 +3,7 @@ use std::process::{Command, Stdio};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use cz_hub::vault::State;
 use flipctl_app::{redraw, App, Key, Page, Ui};
 
 const BPF_PRESETS: &[(&str, &str)] = &[
@@ -20,6 +21,16 @@ const DUMPCAP: &str = "/usr/bin/dumpcap";
 /// Stop a capture of ours: no root, since it runs as this user.
 fn stop(pid: u32) {
     let _ = Command::new("kill").args(["-TERM", &pid.to_string()]).status();
+}
+
+/// What a recording that ended says.
+fn stopped(name: &str, saved: bool, vault: State) -> String {
+    match (saved, vault == State::Locked) {
+        (true, true) => "Vault locked; capture stopped and saved".into(),
+        (false, true) => "Vault locked; capture cut short".into(),
+        (true, false) => format!("Saved {name}"),
+        (false, false) => "Recording stopped".into(),
+    }
 }
 
 pub struct PktCapture {
@@ -147,21 +158,23 @@ impl PktCapture {
 
     fn toggle_pcap(&mut self) {
         if let Some(mut child) = self.recording.take() {
-            if matches!(child.try_wait(), Ok(None)) {
+            let running = matches!(child.try_wait(), Ok(None));
+            if running {
                 stop(child.id());
             }
             let lines = self.lines.clone();
             let name = std::mem::take(&mut self.pcap_name);
             std::thread::spawn(move || {
                 let saved = child.wait().is_ok_and(|s| s.success());
+                // A lock stops the recording first, then closes the vault.
+                for _ in 0..20 {
+                    if running || cz_hub::vault::state() != State::Open {
+                        break;
+                    }
+                    std::thread::sleep(Duration::from_millis(100));
+                }
                 if let Ok(mut l) = lines.lock() {
-                    l.push(if cz_hub::vault::check().is_err() {
-                        cz_hub::vault::LOCKED.into()
-                    } else if saved {
-                        format!("Saved {name}")
-                    } else {
-                        "Recording stopped".into()
-                    });
+                    l.push(stopped(&name, saved, cz_hub::vault::state()));
                 }
                 redraw();
             });
@@ -270,5 +283,20 @@ impl App for PktCapture {
         if self.recording.is_some() {
             self.toggle_pcap();
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_lock_during_a_recording_says_what_happened_to_it() {
+        let said = |saved, vault| stopped("/x.pcap", saved, vault);
+        assert_eq!(said(true, State::Locked), "Vault locked; capture stopped and saved");
+        assert_eq!(said(false, State::Locked), "Vault locked; capture cut short");
+        assert_eq!(said(true, State::Open), "Saved /x.pcap");
+        assert_eq!(said(true, State::Off), "Saved /x.pcap");
+        assert_eq!(said(false, State::Off), "Recording stopped");
     }
 }
