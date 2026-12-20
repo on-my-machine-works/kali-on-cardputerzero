@@ -37,10 +37,10 @@ class FootprintTests(unittest.TestCase):
         after = {key: value + fp.MIB - 1 for key, value in before.items()}
         after["apparent"] = after["allocated"] = before["allocated"] + 5 * fp.MIB - 1
         with contextlib.redirect_stdout(io.StringIO()):
-            for feature in ("vault", "tunnel"):
+            for feature in ("vault", "tunnel", "camera"):
                 fp.check_budget(feature, before, after)
                 for metric in after:
-                    if feature == "tunnel" and metric not in ("apparent", "allocated"):
+                    if feature != "vault" and metric not in ("apparent", "allocated"):
                         continue
                     with self.subTest(feature=feature, metric=metric), self.assertRaisesRegex(AssertionError, metric):
                         fp.check_budget(feature, before, {**after, metric: after[metric] + 1})
@@ -55,6 +55,10 @@ class FootprintTests(unittest.TestCase):
             (binaries / ".inputs.sha256").write_text("old")
             with patch.object(fp, "output", return_value="current"), self.assertRaisesRegex(AssertionError, "stale"):
                 fp.prebuilt(src)
+
+    @unittest.skipUnless(os.environ.get("CZ_TEST_CAMERA_FOOTPRINT") == "1", "See footprint.py for ARM64 fixtures")
+    def test_camera_footprint(self):
+        fp.check_feature("camera")
 
     def test_unexpected_transitive_package_fails(self):
         packages = {"libnftables1": {}, "cryptsetup-bin": {"Depends": "libcryptsetup12, extra"},

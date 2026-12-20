@@ -1,10 +1,10 @@
-"""Opt-in size checks for the tunnel and the vault, from paired ARM64 release builds.
+"""Opt-in size checks for the tunnel, the vault and the camera, from paired ARM64 release builds.
 
 Each check compares the two commits in REVISIONS, so later features do not count
 against an earlier budget. check_budget() holds the limits. The tests use
 temporary directories and need no root access.
 
-    CZ_TEST_TUNNEL_FOOTPRINT=1 CZ_TEST_VAULT_FOOTPRINT=1 python3 -m unittest discover -s scripts/tests -k footprint
+    CZ_TEST_TUNNEL_FOOTPRINT=1 CZ_TEST_VAULT_FOOTPRINT=1 CZ_TEST_CAMERA_FOOTPRINT=1 python3 -m unittest discover -s scripts/tests -k footprint
 
 Setup, with the same ARM64 build environment for both commits:
 
@@ -12,7 +12,7 @@ Setup, with the same ARM64 build environment for both commits:
    ARM64 APT indices in cache/indices.
 1. Run each commit's own scripts/build-cz-shell.sh with PREBUILT_SHELL_DIR set to
    the absolute path of work/baseline-<short-sha>-prebuilt-shell in this checkout.
-   Use the seven characters in REVISIONS. The vault check also accepts
+   Use the seven characters in REVISIONS. The vault and camera checks also accept
    work/prebuilt-shell when the build fingerprint matches.
 2. Put the added ARM64 packages in work/footprint/ with their archive filenames.
    work/tunnel-base-debs/ and cache/desktop-ota/ also work. The dependency list and
@@ -23,7 +23,7 @@ Setup, with the same ARM64 build environment for both commits:
    cache/desktop-ota. From each image build, copy
    work/prebuilt-kmod/<kernel>/powerfail_suo.ko to work/footprint/<short-sha>.ko.
 
-To measure another commit, set CZ_TUNNEL_CANDIDATE or CZ_VAULT_CANDIDATE and supply
+To measure another commit, set CZ_TUNNEL_CANDIDATE, CZ_CAMERA_CANDIDATE or CZ_VAULT_CANDIDATE and supply
 its artifacts. All changes since the baseline count, so use a branch with only that
 feature's changes.
 
@@ -54,10 +54,12 @@ MIB = 1024 * 1024
 REVISIONS = {
     "tunnel": ("6829c3d", "872e706"),
     "vault": ("9c63b86", "c03ca3d"),
+    "camera": ("8c45a78", "662e8aa"),
 }
 PACKAGES = {
     "tunnel": {"libproxychains4", "nftables", "proxychains4", "redsocks", "wireguard-tools"},
     "vault": {"cryptsetup-bin", "libcryptsetup12"},
+    "camera": set(),
 }
 
 
