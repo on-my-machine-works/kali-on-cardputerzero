@@ -10,9 +10,12 @@ set -eu
 PATH=/usr/sbin:/usr/bin:/sbin:/bin
 cmd=${1:-}; ifc=${2:-}
 case "$ifc" in
-  ''|*[!A-Za-z0-9_.-]*) echo "cz-jack-guard: bad interface name" >&2; exit 2 ;;
+  ''|.*|-*|*[!A-Za-z0-9_.-]*) echo "cz-jack-guard: bad interface name" >&2; exit 2 ;;
 esac
 [ -d "/sys/class/net/$ifc" ] || { echo "cz-jack-guard: no interface $ifc" >&2; exit 2; }
+case "$ifc" in
+  lo|usb0) echo "cz-jack-guard: reserved interface" >&2; exit 2 ;;
+esac
 state=/run/cz-jack-guard; mkdir -p "$state"; chmod 700 "$state"
 saved="$state/$ifc"
 v6=/proc/sys/net/ipv6/conf/$ifc/disable_ipv6
@@ -50,8 +53,12 @@ off)
   echo restored
   ;;
 lease)
-  if have dhcpcd; then timeout 25 dhcpcd -1 -4 -t 20 "$ifc" >&2
-  elif have dhclient; then timeout 25 dhclient -1 -4 "$ifc" >&2
+  # Inherit neither dhclient's "send host-name" nor dhcpcd's "hostname".
+  # An empty -h asks dhcpcd to send the system name. Omit it entirely.
+  if have dhclient; then
+    timeout 25 dhclient -1 -4 -cf /dev/null "$ifc" >&2
+  elif have dhcpcd; then
+    timeout 25 dhcpcd -1 -4 -t 20 -f /dev/null -F disable "$ifc" >&2
   else echo "cz-jack-guard: no DHCP client" >&2; exit 3; fi
   ip -4 -o addr show dev "$ifc" | awk '{split($4,a,"/"); print a[1]; exit}'
   ;;

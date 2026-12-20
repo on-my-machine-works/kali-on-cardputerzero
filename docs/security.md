@@ -18,7 +18,7 @@ On an unknown or hostile network, you can close incoming access in seconds:
   - **Blocks incoming connections** on Wi-Fi, Ethernet, and modem links. Other people on the network cannot scan your open ports, connect to SSH, or ping your device.
   - **Keeps your own tools working**: outgoing scans and web requests work as usual. The USB-C link (`10.55.0.1`) stays open, so you cannot lock yourself out.
   - **Keeps sharing working**: [Net Sharing](sharing.md) still gives its devices addresses (DHCP), names (DNS), and ping.
-  - **Hides your identity**: each time you join a network, the device uses a new random MAC address. It also randomizes Wi-Fi scan probes, and does not send its name to DHCP routers.
+  - **Hides your identity**: each time you join a network, the device uses a new random MAC address. NetworkManager randomizes Wi-Fi scan probes. By default, NetworkManager and the Jack Profiler lease test omit the DHCP hostname. Saved network settings can override the NetworkManager default.
   - **Turns off LAN Web KVM** until you turn Stealth Mode off. Web KVM over `USB` still works.
 - **Using Web KVM (`:8899`) safely**:
   - Web KVM is **off by default**, so nothing listens on port `8899`.
