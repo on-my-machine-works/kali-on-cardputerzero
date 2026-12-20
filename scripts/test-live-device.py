@@ -16,6 +16,7 @@ import subprocess
 import sys
 
 REMOTE_SUITE = r'''
+import contextlib
 import glob
 import hashlib
 import http.client
@@ -33,6 +34,7 @@ from pathlib import Path
 
 DESTRUCTIVE = "--destructive" in sys.argv
 FAST_MODE = "--fast" in sys.argv
+CAPTURES = "/home/kali/captures"
 PASS_COUNT = 0
 FAILURES = []
 
@@ -392,6 +394,35 @@ def stage_binaries() -> None:
         "Retired bloat purged while gpsd-tools, python3-gps, Pillow, GTK3 Adwaita:dark + SVG loader & x-www-browser intact",
         f"Bloat/compat check failed: still_present={still_present}, kept_ok={kept_ok}",
     )
+
+    vault = json.loads(sh("cz-vault status --json").stdout or "{}")
+    wants = "/etc/systemd/system/shutdown.target.wants/cz-vault-shutdown.service"
+    granted = [sh(f"sudo -n -l /usr/bin/cz-vault {cmd}").returncode == 0 for cmd in ("open", "lock --force")]
+    tools = all(os.path.isfile(f) for f in (
+        "/usr/sbin/cryptsetup", "/usr/sbin/losetup", "/usr/sbin/e2fsck", "/usr/sbin/mkfs.ext4", wants))
+    for path, mode in (("/usr/bin/cz-vault", 0o755), (wants, 0o644)):
+        info = os.stat(path)
+        tools &= (info.st_uid, info.st_gid, info.st_mode & 0o777) == (0, 0, mode)
+    tools &= sh("cat /sys/module/powerfail_suo/version").stdout.strip() == "2"
+    tools &= sh("pgrep -x cz-vault").returncode == 1
+    check(
+        st,
+        vault.get("state") in ("unconfigured", "locked", "unlocked") and tools and all(granted),
+        f"cz-vault {vault.get('state')}, with its tools, sudo rule and shutdown unit",
+        f"cz-vault check failed: status={vault}, tools={tools}, sudo={granted}",
+    )
+    folder = os.lstat(CAPTURES)
+    immutable = "i" in sudo_sh(f"lsattr -d {CAPTURES}").stdout.split(" ")[0]
+    if vault.get("state") == "locked":
+        check(st, immutable and not os.access(CAPTURES, os.W_OK),
+              "~/captures takes no files while the vault is locked")
+    else:
+        check(
+            st,
+            not immutable and folder.st_uid == 1000 and folder.st_mode & 0o777 == 0o755,
+            "~/captures is writable by kali",
+            f"~/captures: uid={folder.st_uid}, mode={oct(folder.st_mode & 0o777)}, immutable={immutable}",
+        )
 
 
 # ── Stage 4: czctl Service, IPC Socket & Headless Theme Renders ──────────────
@@ -1018,16 +1049,205 @@ def stage_sessions():
     try:
         shell = attach_detach()
         subprocess.run(["sudo", "-n", "systemctl", "restart", "czctl.service"], timeout=40, check=True)
-        for _ in range(50):
-            if sh("XDG_RUNTIME_DIR=/run/user/1000 /usr/bin/czctl reload").returncode == 0:
-                break
-            time.sleep(0.2)
-        else:
-            raise RuntimeError("czctl did not return after restart")
+        wait_for_czctl()
         check(st, session(0) == shell and attach_detach() == shell,
               "Detached zmx shell survived czctl restart and reattached with the same PID")
     finally:
         subprocess.run(["zmx", "kill", name], env=env, timeout=5, check=True)
+
+
+def wait_for_czctl():
+    for _ in range(50):
+        if sh("XDG_RUNTIME_DIR=/run/user/1000 /usr/bin/czctl reload").returncode == 0:
+            return
+        time.sleep(0.2)
+    raise RuntimeError("czctl did not return after restart")
+
+
+def stage_vault():
+    st = "Encrypted storage"
+    image = "/var/lib/cz-vault/vault.img"
+    marker = b"qa-plaintext-" + os.urandom(8).hex().encode()
+    key = os.urandom(12).hex().encode()
+    began = time.time()
+
+    def vault(*args, stdin=b""):
+        proc = subprocess.Popen(["sudo", "-n", "cz-vault", *args], stdin=subprocess.PIPE,
+                                stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
+        start = time.monotonic()
+        with contextlib.suppress(BrokenPipeError), proc.stdin:
+            proc.stdin.write(stdin)
+        if not select.select([proc.stderr], [], [], 45)[0]:
+            proc.kill()
+            proc.wait()
+            raise TimeoutError(f"cz-vault {args[0]} timed out")
+        why = proc.stderr.read().decode().strip()
+        _, status, usage = os.wait4(proc.pid, 0)
+        proc.returncode = os.waitstatus_to_exitcode(status)
+        return proc.returncode, why, time.monotonic() - start, usage.ru_maxrss // 1024
+
+    def state():
+        return json.loads(sh("cz-vault status --json").stdout)["state"]
+
+    def empty():
+        listing = sudo_sh(f"ls -A {CAPTURES}")
+        return listing.returncode == 0 and not listing.stdout
+
+    def capped():
+        dump = sudo_sh(f"cryptsetup luksDump --dump-json-metadata {image}")
+        slots = json.loads(dump.stdout)["keyslots"].values()
+        return bool(slots) and all(k["kdf"]["type"] == "argon2id" and k["kdf"]["memory"] <= 32768
+                                   and k["kdf"]["cpus"] <= 2 for k in slots)
+
+    def closed():
+        return (state() == "locked" and not os.path.exists("/dev/mapper/cz_vault")
+                and empty() and not os.path.ismount(CAPTURES) and "cz_vault" not in sudo_sh("dmsetup ls").stdout
+                and sudo_sh(f"grep -aqF {marker.decode()} {image}").returncode == 1)
+
+    if (state() != "unconfigured" or os.listdir(CAPTURES) or os.path.islink(CAPTURES)
+            or os.path.ismount(CAPTURES) or os.path.exists("/dev/mapper/cz_vault")
+            or os.path.exists("/var/lib/cz-vault/new.img")):
+        fail(st, "Use a test unit with no vault and nothing in ~/captures")
+        return
+    prefs = [SavedPref(Path("/home/kali/.config", d, n))
+             for d in ("czctl", "flipctl") for n in
+             ("lock_boot", "lock_auto", "vault_lock", "web_kvm_mode", "remote_pin")]
+
+    def restart(**settings):
+        for pref_file in prefs:
+            if pref_file.path.name in settings:
+                pref_file.path.parent.mkdir(parents=True, exist_ok=True)
+                pref_file.path.write_text(settings[pref_file.path.name] + "\n")
+        sudo_sh("systemctl restart czctl.service", timeout=40).check_returncode()
+        wait_for_czctl()
+
+    @contextlib.contextmanager
+    def writer():
+        holder = subprocess.Popen([sys.executable, "-c", "import sys, time; f = open(sys.argv[1], 'a'); "
+                                   "f.write('x'); f.flush(); print('ready', flush=True); time.sleep(100)",
+                                   str(note)], stdout=subprocess.PIPE)
+        try:
+            if holder.stdout.readline() != b"ready\n":
+                raise RuntimeError("Writer did not open the file")
+            yield holder
+        finally:
+            holder.kill()
+            holder.wait()
+            holder.stdout.close()
+
+    note = Path(CAPTURES, "notes/qa.log")
+    try:
+        note.parent.mkdir()
+        note.write_bytes(marker)
+        rc, why, took, _ = vault("init", "--size-mb", "64", stdin=key + b"\n")
+        mounted = sh(f"findmnt -no FSTYPE,OPTIONS {CAPTURES}").stdout
+        if not check(st, rc == 0 and state() == "unlocked" and capped() and note.read_bytes() == marker
+              and note.stat().st_uid == 1000 and all(o in mounted for o in ("ext4", "nosuid", "nodev", "noatime")),
+              f"Created a 64 MiB vault with capped Argon2id and migrated notes ({took:.1f} s)",
+              f"init: {rc} {why} {mounted}"):
+            return
+
+        rc, why, _, _ = vault("lock")
+        if not check(st, rc == 0 and closed(), "Locked with no mapping or underlying files",
+                     f"lock: {rc} {why}"):
+            return
+
+        writes = [sh(c).returncode for c in (
+            f"mkdir -p {CAPTURES}/notes", f"echo x > {CAPTURES}/x", f"chmod 777 {CAPTURES}",
+            f"dumpcap -q -i lo -a duration:1 -w {CAPTURES}/x.pcap", f"sudo -n touch {CAPTURES}/x")]
+        check(st, all(writes) and empty(), "Locked: notes, captures and root cannot write there",
+              f"Writes while locked: {writes}")
+
+        new = os.urandom(12).hex().encode()
+        rc, why, _, _ = vault("passwd", stdin=key + b"\n" + new + b"\n")
+        if not check(st, rc == 0 and capped(), "Changed passphrase with capped Argon2id", f"passwd: {why}"):
+            return
+        rc, _, took, _ = vault("open", stdin=key + b"\n")
+        key = new
+        check(st, rc == 3 and took >= 1 and state() == "locked", f"Wrong passphrase refused after {took:.1f} s")
+        rc, why, took, peak = vault("open", stdin=key + b"\n")
+        killed = sudo_sh(f"journalctl -q -u earlyoom --since @{int(began)} | grep -c SIG").stdout.strip()
+        check(st, rc == 0 and peak <= 64 and took < 3 and killed == "0" and note.read_bytes() == marker,
+              f"Unlocked in {took:.1f} s with at most {peak} MiB in one process",
+              f"open: {rc} {why}, {took:.1f} s, {peak} MiB, earlyoom={killed}")
+
+        with writer() as holder:
+            rc, why, _, _ = vault("lock")
+            refused = rc == 1 and "in use by python3" in why and state() == "unlocked"
+            rc, why, took, _ = vault("lock", "--force")
+            check(st, refused and rc == 0 and closed() and holder.wait(2) < 0,
+                  f"Busy lock refused, force closed writer and vault ({took:.1f} s)",
+                  f"forced lock: refused={refused}, {rc} {why}")
+
+        vault("open", stdin=key + b"\n")
+        restart(lock_boot="on", vault_lock="off", lock_auto="off")
+        time.sleep(1)
+        check(st, state() == "unlocked" and note.read_bytes() == marker + b"x",
+              "Lock with Screen OFF left the vault open")
+
+        restart(lock_boot="off", vault_lock="on", web_kvm_mode="usb", lock_auto="off")
+        for _ in range(25):
+            try:
+                if kvm_probe() == 401:
+                    break
+            except ConnectionRefusedError:
+                pass
+            time.sleep(0.2)
+        code, hdrs, _ = kvm_post("/login", {"pin": pref("remote_pin")})
+        cookie = hdrs.get("set-cookie", "").split(";", 1)[0].strip()
+        if not check(st, code == 200 and cookie, "Local KVM ready for Tab hold"):
+            return
+        kvm_tap("back", cookie, wait_s=0.4)
+        with writer() as holder:
+            try:
+                kvm_post("/input", {"key": "appsw", "down": True}, cookie)
+                time.sleep(1.6)
+            finally:
+                kvm_post("/input", {"key": "appsw", "down": False}, cookie)
+            for _ in range(40):
+                if not os.path.exists("/dev/mapper/cz_vault"):
+                    break
+                time.sleep(0.25)
+            check(st, closed() and holder.wait(2) < 0, "Tab hold closed an active writer and locked the vault")
+
+        vault("open", stdin=key + b"\n")
+        with writer() as holder:
+            restart(lock_boot="off", lock_auto="60", vault_lock="on")
+            start = time.monotonic()
+            while os.path.exists("/dev/mapper/cz_vault") and time.monotonic() - start < 75:
+                time.sleep(0.5)
+            elapsed = time.monotonic() - start
+            check(st, elapsed >= 55 and closed() and holder.wait(2) < 0,
+                  f"Auto-Lock closed an active writer and the vault ({elapsed:.1f} s)")
+
+        vault("open", stdin=key + b"\n")
+        with writer() as holder:
+            start = time.monotonic()
+            unit = sudo_sh("systemctl start cz-vault-shutdown.service", timeout=8)
+            took = time.monotonic() - start
+            check(st, unit.returncode == 0 and took < 4 and closed() and holder.wait(2) < 0,
+                  f"Shutdown closed writer and vault in {took:.1f} s", f"shutdown: {took:.1f} s {unit.stderr}")
+
+        vault("open", stdin=key + b"\n")
+        check(st, state() == "unlocked" and note.read_bytes() == marker + b"xxxx",
+              "All flushed writes survived, vault open for reset")
+    finally:
+        for pref_file in prefs:
+            pref_file.restore()
+        rc, why, _, _ = vault("reset", "--delete-data", stdin=b"DELETE\n")
+        check(st, rc == 0 and not os.path.exists("/dev/mapper/cz_vault") and not os.path.ismount(CAPTURES),
+              "Reset closed the active mapping", f"reset: {why}")
+        restart()
+        if state() == "unconfigured" and note.exists() and note.read_bytes() == marker:
+            note.unlink()
+            note.parent.rmdir()
+    folder = os.lstat(CAPTURES)
+    with tempfile.NamedTemporaryFile(dir=CAPTURES) as probe:
+        probe.write(b"writable")
+    check(st, state() == "unconfigured" and not os.path.exists(image) and not os.listdir(CAPTURES)
+          and "i" not in sh(f"lsattr -d {CAPTURES}").stdout.split(" ")[0]
+          and (folder.st_uid, folder.st_gid, folder.st_mode & 0o777) == (1000, 1000, 0o755),
+          "Vault deleted, and ~/captures is a normal folder again")
 
 
 def main() -> int:
@@ -1045,6 +1265,8 @@ def main() -> int:
         stage_isolated()
         if not FAILURES:
             stage_sessions()
+        if not FAILURES:
+            stage_vault()
     if not DESTRUCTIVE or not FAILURES:
         stage_live_ui_and_wayland()
     if not DESTRUCTIVE or not FAILURES:
