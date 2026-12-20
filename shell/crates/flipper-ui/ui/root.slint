@@ -422,15 +422,6 @@ export component Root inherits Window {
             y: Math.floor((parent.height - self.height) / 2px) * 1px;
             image-rendering: pixelated;
         }
-        // In the square the code leaves white for it.
-        Image {
-            source: @image-url("../assets/icons/router.png");
-            width: self.source.width * 2px;
-            height: self.source.height * 2px;
-            x: qr.x + Math.floor((qr.width - self.width) / 2px) * 1px;
-            y: qr.y + Math.floor((qr.height - self.height) / 2px) * 1px;
-            image-rendering: pixelated;
-        }
         SoftBar {
             buttons: root.detail_buttons;
             pressed_slot: root.detail_pressed_slot;

@@ -540,35 +540,48 @@ impl QrScanSession {
     }
 }
 
-/// Dark-on-light QR code centred on a fixed-size light card, at the largest whole
-/// number of pixels a module that leaves two modules of quiet zone. `None` when the
-/// payload needs more modules than the card has pixels for.
+/// Keep phone-facing codes at version 4 or below. At level L a version 4
+/// code holds 78 bytes, but more digits or QR-alphanumeric characters fit.
+fn phone_code(payload: &str) -> Option<qrcodegen::QrCode> {
+    use qrcodegen::{QrCode, QrCodeEcc, QrSegment, Version};
+    if payload.is_empty() || payload.len() > 90 {
+        return None;
+    }
+    let segments = QrSegment::make_segments(payload);
+    [QrCodeEcc::Medium, QrCodeEcc::Low].into_iter().find_map(|level| {
+        QrCode::encode_segments_advanced(
+            &segments,
+            level,
+            Version::MIN,
+            Version::new(4),
+            None,
+            false,
+        )
+        .ok()
+    })
+}
+
 pub fn encode_qr_image(payload: &str) -> Option<slint::Image> {
-    use qrcodegen::{QrCode, QrCodeEcc};
-    let code = QrCode::encode_text(payload, QrCodeEcc::Medium).ok()?;
+    phone_image(payload, flipper_ui::theme::metric::WIFI_QR_CODE as u32)
+}
+
+pub fn phone_image(payload: &str, side: u32) -> Option<slint::Image> {
+    let code = phone_code(payload)?;
     let n = code.size() as u32;
-    let out_sz = flipper_ui::theme::metric::WIFI_QR_CODE as u32;
-    let scale = out_sz / (n + 4);
+    let scale = side / (n + 8);
     if scale == 0 {
         return None;
     }
-    let quiet = (out_sz - n * scale) / 2;
-
-    let (c0, c1) = flipper_ui::theme_choice::ground_and_ink();
-    let luma = |(r, g, b): (u8, u8, u8)| -> u32 {
-        77 * u32::from(r) + 150 * u32::from(g) + 29 * u32::from(b)
-    };
-    let (rgb0, rgb1) = (c0.to_rgb8(), c1.to_rgb8());
-    let (light, dark) = if luma(rgb0) >= luma(rgb1) { (rgb0, rgb1) } else { (rgb1, rgb0) };
-
-    let mut buffer = slint::SharedPixelBuffer::<slint::Rgb8Pixel>::new(out_sz, out_sz);
-    for (idx, px) in buffer.make_mut_slice().iter_mut().enumerate() {
-        // Wraps to a huge column left of or above the code, where, as anywhere
-        // outside it, get_module is false.
-        let module = |at: u32| (at.wrapping_sub(quiet) / scale).min(n) as i32;
-        let is_dark = code.get_module(module(idx as u32 % out_sz), module(idx as u32 / out_sz));
-        let (r, g, b) = if is_dark { dark } else { light };
-        *px = slint::Rgb8Pixel { r, g, b };
+    let inset = (side - n * scale) / 2;
+    let mut buffer = slint::SharedPixelBuffer::<slint::Rgb8Pixel>::new(side, side);
+    buffer.make_mut_bytes().fill(u8::MAX);
+    for y in 0..n * scale {
+        for x in 0..n * scale {
+            if code.get_module((x / scale) as i32, (y / scale) as i32) {
+                let i = ((y + inset) * side + x + inset) as usize;
+                buffer.make_mut_slice()[i] = slint::Rgb8Pixel::default();
+            }
+        }
     }
     Some(slint::Image::from_rgb8(buffer))
 }
@@ -711,14 +724,15 @@ mod tests {
     #[test]
     fn shared_codes_fill_the_card_and_keep_a_quiet_zone() {
         let card = flipper_ui::theme::metric::WIFI_QR_CODE as usize;
-        // Bytes at ECC M: versions 1, 4, 8 and 16 (21, 33, 49 and 81 modules).
-        for (len, modules, scale) in [(12, 21, 4), (60, 33, 3), (150, 49, 2), (440, 81, 1)] {
+        // Byte mode uses M when possible and falls back to L for 63..=78 bytes.
+        for (len, modules) in [(12, 21), (60, 33), (78, 33)] {
+            let scale = card / (modules + 8);
             let image = encode_qr_image(&"a".repeat(len)).unwrap().to_rgb8().unwrap();
             assert_eq!((image.width() as usize, image.height() as usize), (card, card));
             let px = image.as_slice();
             let dark: Vec<usize> = (0..px.len()).filter(|&i| px[i] != px[0]).collect();
             let quiet = (card - modules * scale) / 2;
-            assert!(quiet >= 2 * scale);
+            assert!(quiet >= 4 * scale);
             // The finder patterns reach the first row, both sides and the last row.
             let columns = dark.iter().map(|i| i % card);
             assert_eq!(dark[0] / card, quiet);
@@ -726,7 +740,9 @@ mod tests {
             assert_eq!(columns.clone().min(), Some(quiet));
             assert_eq!(columns.max(), Some(quiet + modules * scale - 1));
         }
-        assert!(encode_qr_image(&"a".repeat(2000)).is_none());
+        assert!(phone_code(&"a".repeat(79)).is_none());
+        assert!(phone_code(&"A".repeat(90)).is_some());
+        assert!(phone_code(&"1".repeat(91)).is_none());
     }
 
     #[test]

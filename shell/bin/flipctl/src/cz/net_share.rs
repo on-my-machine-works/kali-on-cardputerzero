@@ -123,6 +123,9 @@ pub fn rows(s: &Snap) -> Vec<DetailRow> {
     if mode == ShareMode::Hotspot {
         out.push(row("Network", &st.ssid));
         out.push(row("Password", s.psk.as_deref().unwrap_or("-")));
+        if s.psk.is_some() && qr_lines(s).is_none() {
+            out.push(dim("QR", "Too long for display"));
+        }
     }
     out.push(divider());
     out.push(row("Clients", &s.clients.len().to_string()));
@@ -147,62 +150,14 @@ pub fn qr_lines(s: &Snap) -> Option<Vec<String>> {
         return None;
     }
     let psk = s.psk.as_deref()?;
-    Some(vec![flipper_ui::wifi::format_wifi_qr(&s.state.ssid, psk, false)])
+    let payload = flipper_ui::wifi::format_wifi_qr(&s.state.ssid, psk, false);
+    // The Wi-Fi prefix and delimiters require byte mode.
+    (payload.len() <= 78).then(|| vec![payload])
 }
 
-/// The hotspot's join code, drawn for a phone camera rather than packed full: the
-/// smallest code at level H, dark on light whatever the theme, as many pixels a module
-/// as the panel holds with the light quiet zone of four modules the standard asks for,
-/// and the square in the middle left light for the router icon `root.slint` draws there
-/// at twice its size. Level H rebuilds about a third of the codewords, against the
-/// square's tenth or so and a blurred photo.
+/// Use the whole panel height, with no artwork covering data modules.
 pub fn join_qr_image(payload: &str) -> Option<slint::Image> {
-    use qrcodegen::{QrCode, QrCodeEcc, QrSegment, Version};
-    let segs = [QrSegment::make_bytes(payload.as_bytes())];
-    let code = QrCode::encode_segments_advanced(
-        &segs,
-        QrCodeEcc::High,
-        Version::MIN,
-        Version::MAX,
-        None,
-        true,
-    )
-    .ok()?;
-    let n = code.size();
-    let (scale, from, blank) = join_qr_layout(n);
-    let (c0, c1) = flipper_ui::theme_choice::ground_and_ink();
-    let luma = |(r, g, b): (u8, u8, u8)| 77 * u32::from(r) + 150 * u32::from(g) + 29 * u32::from(b);
-    let (rgb0, rgb1) = (c0.to_rgb8(), c1.to_rgb8());
-    let (light, dark) = if luma(rgb0) >= luma(rgb1) { (rgb0, rgb1) } else { (rgb1, rgb0) };
-    let px = ((n + 2 * QUIET) * scale) as u32;
-    let hole = from..from + blank;
-    let mut buffer = slint::SharedPixelBuffer::<slint::Rgb8Pixel>::new(px, px);
-    for (i, p) in buffer.make_mut_slice().iter_mut().enumerate() {
-        let x = (i as u32 % px) as i32 / scale - QUIET;
-        let y = (i as u32 / px) as i32 / scale - QUIET;
-        // get_module is false outside the code, which is the quiet zone.
-        let on = code.get_module(x, y) && !(hole.contains(&x) && hole.contains(&y));
-        let (r, g, b) = if on { dark } else { light };
-        *p = slint::Rgb8Pixel { r, g, b };
-    }
-    Some(slint::Image::from_rgb8(buffer))
-}
-
-/// Modules of light around the join code.
-const QUIET: i32 = 4;
-
-/// For a code `n` modules wide: pixels a module, then the first module of the white
-/// square and its width in modules. The square holds the icon and sits in the middle,
-/// so its width has the parity of `n`.
-fn join_qr_layout(n: i32) -> (i32, i32, i32) {
-    let room = i32::from(flipper_ui::PANEL_H);
-    let scale = (room / (n + 2 * QUIET)).clamp(1, 4);
-    let icon = flipper_ui::theme::metric::QR_ICON;
-    let mut blank = (icon + scale - 1) / scale;
-    if (n - blank) % 2 != 0 {
-        blank += 1;
-    }
-    (scale, (n - blank) / 2, blank)
+    super::qr_scanner::phone_image(payload, u32::from(flipper_ui::PANEL_H))
 }
 
 pub fn buttons(s: &Snap) -> [&'static str; 5] {
@@ -264,19 +219,11 @@ mod tests {
         assert_eq!(buttons(&unread), ["Back", "", "", "", ""]);
     }
 
-    /// The white square holds the whole icon and sits in the middle, and the code with
-    /// its quiet zone fits the panel, for a short name and password up to a long one.
     #[test]
-    fn join_qr_leaves_the_icon_a_centred_square_and_fits_the_panel() {
-        for n in (21..=57).step_by(4) {
-            let (scale, from, blank) = join_qr_layout(n);
-            assert!(blank * scale >= flipper_ui::theme::metric::QR_ICON, "n {n}");
-            // root.slint draws the 14-pixel router icon at twice its size there.
-            assert!(blank * scale >= 2 * 14, "n {n}");
-            assert_eq!(from * 2 + blank, n, "centred, n {n}");
-            assert!((n + 2 * QUIET) * scale <= i32::from(flipper_ui::PANEL_H), "n {n}");
-            assert!(scale >= 2, "a phone needs more than a pixel a module, n {n}");
-        }
+    fn hotspot_code_uses_the_panel_height_and_rejects_dense_codes() {
+        let image = join_qr_image(&"x".repeat(78)).unwrap();
+        assert_eq!(image.size().height, u32::from(flipper_ui::PANEL_H));
+        assert!(join_qr_image(&"x".repeat(79)).is_none());
     }
 
     #[test]

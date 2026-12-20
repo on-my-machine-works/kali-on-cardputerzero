@@ -681,8 +681,6 @@ hdmi_stealth_w         = 90
 idle_line_h         = 12
 idle_card_gap       = 2
 
-qr_icon             = 34
-
 [count]
 list_visible_rows        = 6
 log_visible_lines        = 9

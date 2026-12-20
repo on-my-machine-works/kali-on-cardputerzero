@@ -37,7 +37,8 @@ Rules for disk images:
 ## Wireless, Monitor Mode & Kali Toolsets
 
 - **Wi-Fi (`wlan0`, 2.4 GHz)**: press **[4] WiFi** on the home screen, then choose a network or scan a Wi-Fi QR code. Open a connected or saved network to share its QR code or change its settings. In a terminal, use `nmtui` or `nmcli`.
-  - **QR scan**: press **[6] Zoom** for 2×. The scanner stops after 14 seconds, and **[8] +10s** adds time.
+  - **QR scan** works best with a large code on a phone, laptop or printed label. Use a phone camera to read a short code on the handheld. Between two CardputerZeros, use a network or copy a file.
+  - While scanning, press **[6] Zoom** for 2×. The scanner stops after 14 seconds, and **[8] +10s** adds time.
   - **Power Saving** is off by default. Turn it on to conserve battery.
   - **Connection Retries**: with **Auto Join** on, choose **Unlimited** to keep trying until the network is back.
   - **IPv4 / IPv6**: press **Enter** to edit the address or DNS, then **[8] Apply**. If you do not press **[8] Keep** within 30 seconds, the previous settings return. A new address can interrupt SSH.
