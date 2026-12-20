@@ -59,7 +59,10 @@ pub enum TypedEvent {
     Down,
     Home,
     End,
+    F4,
+    F5,
     F6,
+    F7,
     F8,
 }
 
@@ -729,8 +732,11 @@ impl EvdevSource {
                     108 | 109 => self.typed.push_back(TypedEvent::Down),
                     102 => self.typed.push_back(TypedEvent::Home),
                     107 => self.typed.push_back(TypedEvent::End),
-                    64 if value == 1 => self.typed.push_back(TypedEvent::F6),
-                    66 if value == 1 => self.typed.push_back(TypedEvent::F8),
+                    crate::key::code::KEY_F4..=crate::key::code::KEY_F8 if value == 1 => {
+                        use TypedEvent::{F4, F5, F6, F7, F8};
+                        let slot = usize::from(code - crate::key::code::KEY_F4);
+                        self.typed.push_back([F4, F5, F6, F7, F8][slot]);
+                    }
                     _ => {
                         if let Some(ch) =
                             evdev_to_ascii(&self.sym_map, is_tca8418, code, self.shift)
@@ -2011,6 +2017,20 @@ mod tests {
         ev.swallow_wake_and_clear();
         ev.repeat_held(false);
         assert!(ev.queue.is_empty() && ev.typed.is_empty());
+    }
+
+    #[test]
+    fn fn_row_delivers_one_function_key_per_press() {
+        use TypedEvent::{F4, F5, F6, F7, F8};
+        let mut ev = dummy_source();
+        ev.process_ev_key(true, KEY_CZ_FN, 1, false, None);
+        for code in crate::key::code::KEY_F4..=crate::key::code::KEY_F8 {
+            for value in [1, 2, 0] {
+                ev.process_ev_key(true, code, value, false, None);
+            }
+        }
+        ev.process_ev_key(true, KEY_CZ_FN, 0, false, None);
+        assert_eq!(ev.typed, [F4, F5, F6, F7, F8]);
     }
 
     #[test]

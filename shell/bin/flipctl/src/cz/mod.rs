@@ -1,6 +1,8 @@
 //! CardputerZero-specific extensions for `czctl` (`flipctl`), isolated from
 //! upstream `flipctl-slint` event-loop code so 3-way merges stay clean.
 
+#[cfg(all(feature = "device", feature = "slint", feature = "wayland"))]
+pub mod app_notes;
 #[cfg(all(feature = "device", feature = "slint"))]
 pub mod auth;
 #[cfg(all(feature = "device", feature = "slint"))]

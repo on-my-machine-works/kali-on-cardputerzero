@@ -3072,6 +3072,10 @@ struct WlApp {
     direct_kbd: bool,
     /// Whether the app reads physical `EvdevSource` directly (reserving only `Esc` & `Tab`).
     raw_keyboard: bool,
+    /// Whether the app gets letters, digits and Esc as typed, with no `Ctrl+K`.
+    typed_keys: bool,
+    /// What the app was last told about being hidden (`cz::app_notes`).
+    told_hidden: Option<bool>,
     /// Which edge is the app's own top, so the bar goes there rather than on ours.
     rotate: flipper_ui::Rotate,
     /// Whether the app's `256x144` surface was showing upstream's virtual keyboard last turn.
@@ -3099,6 +3103,15 @@ enum Away {
 
 #[cfg(feature = "wayland")]
 impl WlApp {
+    fn key_code(&self, key: flipper_ui::FlipperKey) -> u32 {
+        if self.typed_keys {
+            if let Some(slot) = flipper_ui::FlipperKey::SOFT_ROW.iter().position(|k| *k == key) {
+                return u32::from(flipper_ui::key::code::KEY_F4) + slot as u32;
+            }
+        }
+        u32::from(key.to_evdev())
+    }
+
     /// Whether `pid` is this app: the process started for it, or one under it, since
     /// the program is a grandchild of that one in a bundle.
     fn owns(&self, pid: u32) -> bool {
@@ -3266,6 +3279,8 @@ fn start_hosted(
                 is_bundle: is_flipper_bundle,
                 direct_kbd: false,
                 raw_keyboard: entry.raw_keyboard,
+                typed_keys: entry.typed_keys,
+                told_hidden: None,
                 rotate: entry.rotate,
                 vkb_prev: false,
                 vkb_state: cz::vkb::UpstreamVkb::new(),
@@ -7439,6 +7454,30 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
         let active_viewers = 0usize;
         let just_woke_lcd = cz.backlight.take_just_woke();
 
+        // Apps that are never frozen are told when nobody sees them, and the one in
+        // front may ask for a dim panel.
+        #[cfg(feature = "wayland")]
+        {
+            let lit = !cz.backlight.asleep();
+            let mut dim = false;
+            if let Some((dir, _)) = host.as_ref().map(flipper_ui::sway::Host::display) {
+                for app in wl_apps.iter_mut() {
+                    let front = wl_front.as_deref() == Some(app.name.as_str());
+                    let card =
+                        switcher.as_ref().is_some_and(|sw| sw.shown().contains(&app.name.as_str()));
+                    let pid = app.session.pid();
+                    if app.audio || app.is_bundle {
+                        let seen = !lock.locked && (lit || active_viewers > 0) && (front || card);
+                        cz::app_notes::tell_hidden(dir, pid, !seen, &mut app.told_hidden);
+                    }
+                    dim |= !lock.locked && front && lit && cz::app_notes::wants_dim(dir, pid);
+                }
+            }
+            if !bench {
+                flipper_ui::leds::cz::dim_backlight(dim);
+            }
+        }
+
         // A launch on the last turn means everything still queued predates the app that
         // now has the panel: dropped rather than delivered, because Back and AppSwitch
         // put the front app away and would have retired this one before it ever drew.
@@ -8295,7 +8334,7 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
                 if let Some(front) = wl_front.take() {
                     if let Some(app) = wl_apps.iter_mut().find(|a| a.name == front) {
                         for key in wl_held.drain(..) {
-                            app.session.key(u32::from(key.to_evdev()), false);
+                            app.session.key(app.key_code(key), false);
                         }
                         app.session.release_ext();
                     }
@@ -8372,6 +8411,8 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
                     (a.raw_keyboard, a.direct_kbd, vkb)
                 })
                 .unwrap_or((false, false, false));
+            let front_typed = wl_apps.iter().any(|a| a.name == front && a.typed_keys);
+            front_direct_kbd |= front_typed;
             let mut leave = asked_leave.map(|home| if home { Away::Home } else { Away::Back });
             let takes_back = wl_apps.iter().any(|a| a.name == front && a.takes_back);
             // An external keyboard is a keyboard: an app that is not reading the keypad
@@ -8445,10 +8486,17 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
                     typed_events.push(tev);
                 }
                 for tev in typed_events {
+                    use flipper_ui::evdev::TypedEvent;
+                    if !front_typed
+                        && matches!(tev, TypedEvent::F4 | TypedEvent::F5 | TypedEvent::F7)
+                    {
+                        continue;
+                    }
                     // Fn+V starts typing too: the app opens its field to paste in.
                     let paste = tev == flipper_ui::evdev::TypedEvent::CtrlChar('V');
-                    if tev == flipper_ui::evdev::TypedEvent::CtrlChar('k')
-                        || (paste && !front_direct_kbd)
+                    if !front_typed
+                        && (tev == flipper_ui::evdev::TypedEvent::CtrlChar('k')
+                            || (paste && !front_direct_kbd))
                     {
                         front_direct_kbd = !front_direct_kbd;
                         if let Some(app) = wl_apps.iter_mut().find(|a| a.name == front) {
@@ -8465,7 +8513,7 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
                         }
                     }
                     if front_direct_kbd {
-                        if tev == flipper_ui::evdev::TypedEvent::Esc {
+                        if tev == flipper_ui::evdev::TypedEvent::Esc && !front_typed {
                             front_direct_kbd = false;
                             if let Some(app) = wl_apps.iter_mut().find(|a| a.name == front) {
                                 app.direct_kbd = false;
@@ -8511,7 +8559,7 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
                             // right and the d-pad has to turn with it. `Ok` and the soft
                             // row are named buttons and pass through untouched.
                             let sent = app.rotate.turn_key(key);
-                            app.session.key(u32::from(sent.to_evdev()), event.down);
+                            app.session.key(app.key_code(sent), event.down);
                             // What the app was given is what has to come back up: a held
                             // direction is tracked turned, or the release lands on a key
                             // the app never saw held.
@@ -8529,7 +8577,7 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
             }
             #[cfg(feature = "remote")]
             for raw in pending_remote_raw.drain(..) {
-                if raw.evdev == flipper_ui::key::code::KEY_ESC
+                if (!front_typed && raw.evdev == flipper_ui::key::code::KEY_ESC)
                     || raw.evdev == flipper_ui::key::code::KEY_TAB
                 {
                     if raw.down {
@@ -8724,7 +8772,7 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
                 // key held in the app, which its client repeats.
                 if let Some(app) = wl_apps.iter_mut().find(|a| a.name == front) {
                     for key in wl_held.drain(..) {
-                        app.session.key(u32::from(key.to_evdev()), false);
+                        app.session.key(app.key_code(key), false);
                     }
                     app.session.release_ext();
                 }
@@ -8907,7 +8955,7 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
                         let sent = app.rotate.turn_key(event.key);
                         if wl_held.contains(&sent) {
                             wl_held.retain(|k| *k != sent);
-                            app.session.key(u32::from(sent.to_evdev()), false);
+                            app.session.key(app.key_code(sent), false);
                             continue;
                         }
                     }

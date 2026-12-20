@@ -10,6 +10,7 @@
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, OnceLock};
 use std::thread;
 
@@ -104,7 +105,7 @@ pub mod cz {
             .parse()
             .ok()
             .filter(|&m| m > 0)?;
-        let effective = if cur == 0 {
+        let effective = if cur == 0 || dimmed() {
             load_saved_backlight().unwrap_or_else(|| (60 * max + 50) / 100)
         } else {
             persist_saved_backlight(cur);
@@ -148,8 +149,65 @@ pub mod cz {
             .filter(|&v| v > 0)
     }
 
+    /// The brightness of a panel dimmed for an app, in percent.
+    const DIM_PERCENT: u32 = 8;
+
+    /// Names a dimmed panel on disk, so a shell that was killed restores it when it
+    /// starts again and does not take the dim level for the user's.
+    fn dim_path() -> PathBuf {
+        crate::xdg::czctl_runtime_dir().join("backlight-dimmed")
+    }
+
+    fn dim_flag() -> &'static AtomicBool {
+        static DIMMED: OnceLock<AtomicBool> = OnceLock::new();
+        DIMMED.get_or_init(|| AtomicBool::new(dim_path().exists()))
+    }
+
+    fn dimmed() -> bool {
+        dim_flag().load(Ordering::Relaxed)
+    }
+
+    /// What the panel gets for the level `user`, which is never made brighter.
+    pub(super) fn shown_level(user: u32, max: u32, dimmed: bool) -> u32 {
+        if dimmed {
+            user.min((DIM_PERCENT * max + 50) / 100).max(1)
+        } else {
+            user
+        }
+    }
+
+    /// Hold the panel dim, or give it the user's level back. A dark panel stays dark.
+    pub fn dim_backlight(on: bool) {
+        if dimmed() == on {
+            return;
+        }
+        let Some(user) = backlight_percent() else { return };
+        if on {
+            let _ = std::fs::write(dim_path(), "");
+        }
+        dim_flag().store(on, Ordering::Relaxed);
+        if !backlight_is_off() {
+            let Some(dir) = backlight_dir() else { return };
+            let max = std::fs::read_to_string(dir.join("max_brightness"))
+                .ok()
+                .and_then(|s| s.trim().parse::<u32>().ok())
+                .unwrap_or(100);
+            let level = load_saved_backlight().unwrap_or(u32::from(user) * max / 100);
+            write_backlight_raw(&dir, level);
+        }
+        if !on {
+            let _ = std::fs::remove_file(dim_path());
+        }
+    }
+
+    /// Show the user's level `raw_val`, or turn the panel off with 0.
     fn write_backlight_raw(dir: &Path, raw_val: u32) {
         ensure_m5ioe1_backlight_off_level();
+        let max = std::fs::read_to_string(dir.join("max_brightness"))
+            .ok()
+            .and_then(|s| s.trim().parse::<u32>().ok())
+            .unwrap_or(100);
+        let raw_val = if raw_val == 0 { 0 } else { shown_level(raw_val, max, dimmed()) };
         if raw_val > 0 {
             let bl_power = dir.join("bl_power");
             if std::fs::read_to_string(&bl_power).ok().is_some_and(|s| s.trim() != "0") {
@@ -238,7 +296,6 @@ pub mod cz {
     #[cfg(target_os = "linux")]
     fn ensure_m5ioe1_backlight_off_level() {
         use std::os::fd::AsRawFd;
-        use std::sync::atomic::{AtomicBool, Ordering};
 
         static DONE: AtomicBool = AtomicBool::new(false);
         if DONE.load(Ordering::Relaxed) {
@@ -366,7 +423,9 @@ pub mod cz {
         let Ok(cur_txt) = std::fs::read_to_string(dir.join("brightness")) else { return false };
         let cur = cur_txt.trim().parse::<u32>().unwrap_or(0);
         if cur > 0 {
-            persist_saved_backlight(cur);
+            if !dimmed() {
+                persist_saved_backlight(cur);
+            }
             write_backlight_raw(&dir, 0);
         }
         true
@@ -1317,6 +1376,15 @@ mod tests {
         assert_eq!(Rail::GroveMode.label(false), "< UART >");
         assert_eq!(Rail::GroveMode.label(true), "< I2C >");
         assert_eq!(Rail::Grove5v.label(true), "< ON >");
+    }
+
+    #[test]
+    fn a_dim_panel_is_never_brighter_than_the_user_set_it() {
+        use super::cz::shown_level;
+        assert_eq!(shown_level(60, 100, false), 60);
+        assert_eq!(shown_level(60, 100, true), 8);
+        assert_eq!(shown_level(5, 100, true), 5);
+        assert_eq!(shown_level(1, 7, true), 1);
     }
 
     /// The Net Sharing row reads `cz-share`'s state file: the mode that is up, the one

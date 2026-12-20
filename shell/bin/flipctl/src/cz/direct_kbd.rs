@@ -139,7 +139,11 @@ pub fn apply_typed_to_text_input(
         }
         TypedEvent::Enter | TypedEvent::F8 => kb_in.type_enter(saveable),
         TypedEvent::Esc => kb_in.key(FlipperKey::Back, saveable),
-        TypedEvent::CtrlChar(_) | TypedEvent::F6 => None,
+        TypedEvent::CtrlChar(_)
+        | TypedEvent::F4
+        | TypedEvent::F5
+        | TypedEvent::F6
+        | TypedEvent::F7 => None,
     }
 }
 

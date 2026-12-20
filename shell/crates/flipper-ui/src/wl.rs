@@ -949,8 +949,11 @@ impl Session {
             TypedEvent::Down => Some((108, false, false)),
             TypedEvent::Home => Some((102, false, false)),
             TypedEvent::End => Some((107, false, false)),
-            TypedEvent::F6 => Some((64, false, false)),
-            TypedEvent::F8 => Some((66, false, false)),
+            TypedEvent::F4 => Some((u32::from(crate::key::code::KEY_F4), false, false)),
+            TypedEvent::F5 => Some((u32::from(crate::key::code::KEY_F5), false, false)),
+            TypedEvent::F6 => Some((u32::from(crate::key::code::KEY_F6), false, false)),
+            TypedEvent::F7 => Some((u32::from(crate::key::code::KEY_F7), false, false)),
+            TypedEvent::F8 => Some((u32::from(crate::key::code::KEY_F8), false, false)),
         };
         let Some((code, shift, ctrl)) = mapped else { return };
         if ctrl {

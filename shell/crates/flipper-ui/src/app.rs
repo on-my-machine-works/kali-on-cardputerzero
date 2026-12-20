@@ -133,6 +133,9 @@ pub struct AppEntry {
     /// Whether the app reads CardputerZero's physical 46-key `EvdevSource` directly
     /// (so `czctl` reserves only `KEY_ESC` to leave and `KEY_TAB` for the switcher).
     pub raw_keyboard: bool,
+    /// Whether the app gets the keypad's letters and digits as they are typed, as after
+    /// `Ctrl+K`, and Esc too: `typed_keys = true`. Only AppSwitch is kept from it.
+    pub typed_keys: bool,
     /// Whether Back sends the app straight to the background, `back_leaves = true`.
     pub back_leaves: bool,
     /// Which way the app's picture is turned relative to the panel.
@@ -622,6 +625,7 @@ pub fn parse_manifest(
         audio: py_bool(src, "audio").unwrap_or(false),
         status: py_bool(src, "status").unwrap_or(false),
         raw_keyboard: py_bool(src, "raw_keyboard").unwrap_or(false),
+        typed_keys: py_bool(src, "typed_keys").unwrap_or(false),
         back_leaves: py_bool(src, "back_leaves").unwrap_or(false),
         rotate: match py_string(src, "rotate").unwrap_or_default().as_str() {
             "left" => Rotate::Left,

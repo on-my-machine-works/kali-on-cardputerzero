@@ -194,7 +194,12 @@ impl State {
                     self.tap_key(0, hid::END);
                     self.last_sent = "Sent: End".into();
                 }
-                TypedEvent::Esc | TypedEvent::F6 | TypedEvent::F8 => {}
+                TypedEvent::Esc
+                | TypedEvent::F4
+                | TypedEvent::F5
+                | TypedEvent::F6
+                | TypedEvent::F7
+                | TypedEvent::F8 => {}
             }
         } else {
             match tev {
