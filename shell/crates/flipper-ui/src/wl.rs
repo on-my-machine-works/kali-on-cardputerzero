@@ -956,35 +956,23 @@ impl Session {
             TypedEvent::F8 => Some((u32::from(crate::key::code::KEY_F8), false, false)),
         };
         let Some((code, shift, ctrl)) = mapped else { return };
-        if ctrl {
-            // Slint takes Control from the key itself, not from the modifier state, so
-            // a chord is pressed key by key. A modifier already down stays down.
-            let mods: Vec<u32> = [(29, true, 4), (42, shift, 1)]
-                .into_iter()
-                .filter(|&(_, wanted, bit)| wanted && self.mods & bit == 0)
-                .map(|(key, ..)| key)
-                .collect();
-            for &key in &mods {
-                self.key(key, true);
-            }
-            self.key(code, true);
-            self.key(code, false);
-            for &key in mods.iter().rev() {
-                self.key(key, false);
-            }
-            return;
+        // Slint tracks modifiers from key edges. Keep any physically held keys down.
+        let press_ctrl = ctrl && self.mods & 4 == 0;
+        let press_shift = shift && self.mods & 1 == 0;
+        if press_ctrl {
+            self.key(29, true);
         }
-        let ms = self.started.elapsed().as_millis() as u32;
-        let temp_mods = if shift { 1u32 } else { 0 };
-        if temp_mods != 0 {
-            self.keyboard.modifiers(self.mods | temp_mods, 0, 0, 0);
+        if press_shift {
+            self.key(42, true);
         }
-        self.keyboard.key(ms, code, 1);
-        self.keyboard.key(ms.wrapping_add(1), code, 0);
-        if temp_mods != 0 {
-            self.keyboard.modifiers(self.mods, 0, 0, 0);
+        self.key(code, true);
+        self.key(code, false);
+        if press_shift {
+            self.key(42, false);
         }
-        let _ = self.conn.flush();
+        if press_ctrl {
+            self.key(29, false);
+        }
     }
 
     /// True when the latest captured `256x144` frame displays upstream Flipper's
