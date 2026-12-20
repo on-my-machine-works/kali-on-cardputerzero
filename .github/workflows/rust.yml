@@ -17,6 +17,7 @@ on:
       - 'overlays/apps/System/terminal.fap.sh'
       - 'overlays/payloads/tv-universal.ir'
       - 'scripts/cz-tunnel'
+      - 'src/**'
       - '.github/workflows/rust.yml'
   pull_request:
     paths:
@@ -26,6 +27,7 @@ on:
       - 'overlays/apps/System/terminal.fap.sh'
       - 'overlays/payloads/tv-universal.ir'
       - 'scripts/cz-tunnel'
+      - 'src/**'
       - '.github/workflows/rust.yml'
   workflow_dispatch:
   schedule:
@@ -108,7 +110,8 @@ jobs:
           sudo apt-get update -qq
           sudo DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
             build-essential pkg-config libudev-dev libdrm-dev libgbm-dev \
-            libwayland-dev libxkbcommon-dev libfontconfig1-dev
+            libwayland-dev libxkbcommon-dev libfontconfig1-dev \
+            libturbojpeg libsndfile1 libzbar0t64
 
       - name: Install Rust stable toolchain
         uses: dtolnay/rust-toolchain@stable
