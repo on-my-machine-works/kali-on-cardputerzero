@@ -349,6 +349,11 @@ impl Panel<'_> {
         let mut first: Option<Zeroizing<String>> = None;
         let mut note: Option<&'static str> = None;
         loop {
+            if purpose == Purpose::Unlock && flipper_ui::ipc::take_unseal() {
+                eprintln!("lock           unlocked by root");
+                outcome.accepted = true;
+                break;
+            }
             let now = Instant::now();
             if self.input.take_key_activity() {
                 last_key = now;
@@ -394,6 +399,9 @@ impl Panel<'_> {
                     Ok(true) => {
                         security::note_right();
                         outcome.accepted = true;
+                        if purpose == Purpose::Unlock {
+                            eprintln!("lock           unlocked with the password");
+                        }
                         if purpose == Purpose::Apply {
                             outcome.password =
                                 Some(Zeroizing::new(std::mem::take(&mut entry.input.text)));

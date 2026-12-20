@@ -218,7 +218,7 @@ In a terminal, `sudo cz-harden harden` applies the VNC, SSH, and `sudo` changes.
 - **The lock and `sudo` stop asking for the password**: **`Unlock With`** is **`TAB or ENTER`**, **`Lock at Boot`** is **`OFF`**, **`Auto-Lock`** is **`OFF`**, and `sudo` needs no password.
 - **SSH is on, with password login.**
 
-Select **`Apply`**, then type the login password. The device shows `Settings back to default.` In a terminal, use `sudo cz-harden undo`, which does not change the lock settings.
+Select **`Apply`**, then type the login password. The device shows `Settings back to default.` Running `sudo cz-harden undo` in a terminal restores the same settings, including the lock. If the device is locked, it unlocks at once, and a wait after wrong passwords ends. The next time you lock the device, use **Tab** or **Enter** to unlock it.
 
 > [!CAUTION]
 > After **`Undo Harden`**, anyone who can reach SSH can log in with the public password `kali`. Change both passwords before you use an untrusted network or turn Remote VNC back on.

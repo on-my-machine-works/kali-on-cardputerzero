@@ -37,6 +37,16 @@ fn main() -> ExitCode {
             _ => ExitCode::from(1),
         };
     }
+    if args.first().map(String::as_str) == Some("unseal") {
+        return match flipper_ui::ipc::send(&flipper_ui::ipc::Request::Unseal) {
+            flipper_ui::ipc::Reply::Ok(_) => ExitCode::SUCCESS,
+            flipper_ui::ipc::Reply::Refused(why) => {
+                eprintln!("czctl: {why}");
+                ExitCode::from(1)
+            }
+            flipper_ui::ipc::Reply::NotRunning => ExitCode::from(2),
+        };
+    }
     if args.first().map(String::as_str) == Some("release-hardware") {
         let [_, name] = args.as_slice() else { return ExitCode::FAILURE };
         return match flipper_ui::claim::release_hardware(name) {
@@ -6316,8 +6326,13 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
             }
         }
 
-        // The password: to open a sealed lock, or before one may be sealed at all.
-        if (lock.sealed && lock.prompt_wanted)
+        if !lock.sealed {
+            // Nothing to open: an old request must not open a later lock.
+            flipper_ui::ipc::take_unseal();
+        }
+        // The password: to open a sealed lock, or before one may be sealed at all. An
+        // unseal goes the same way, and the prompt returns before it draws.
+        if (lock.sealed && (lock.prompt_wanted || flipper_ui::ipc::unseal_asked()))
             || confirm_lock
             || change_password.is_some()
             || confirm_for.is_some()
@@ -6459,7 +6474,6 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
                         // The panel had the prompt: all of it is drawn again.
                         was_app_panel = true;
                         window.request_redraw();
-                        eprintln!("lock           unlocked with the password");
                     }
                     (Purpose::Confirm, true) => {
                         cz::security::set_unlock(cz::security::Unlock::Password);
@@ -6497,6 +6511,8 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
                     req.ok("reloaded");
                     continue;
                 }
+                // Answered on the socket's own thread.
+                flipper_ui::ipc::Request::Unseal => continue,
                 flipper_ui::ipc::Request::Open(path) => path,
                 flipper_ui::ipc::Request::Keyboard { title, text, pid } => {
                     // Over the app that asked, and only while it is the one in front:
@@ -6951,7 +6967,7 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
                 // Sealed, and worked from Web KVM: already as locked as it gets.
                 lock.want_now = false;
             } else if (lock.want_now || lock.tab_held(Instant::now()))
-                && cz::security::unlock() == cz::security::Unlock::Password
+                && cz::security::refresh_settings() == cz::security::Unlock::Password
             {
                 // Dark at once, with nothing shown. An app in front stays in front for
                 // Web KVM; it gets no keys from the device and no light.
@@ -7391,6 +7407,7 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
         // half deaf.
         let fs_changed = cz.cfg_watch.poll_changed();
         if fs_changed {
+            cz::security::refresh_settings();
             cz.cfg_dirty = true;
             if let Some(now) = status.refresh_now() {
                 #[cfg(feature = "wayland")]

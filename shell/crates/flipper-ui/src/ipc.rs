@@ -47,6 +47,7 @@ use std::os::fd::AsRawFd;
 use std::os::unix::fs::PermissionsExt;
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::time::Duration;
 
@@ -55,6 +56,18 @@ pub const SOCKET: &str = "flipctl.sock";
 
 /// A request has one line, and this is as long as one may be.
 const MAX_LINE: usize = 4096;
+
+/// Root asked to open a sealed lock. Kept here, not queued: the password prompt
+/// holds the render loop, so it has to see this without the listener.
+static UNSEAL: AtomicBool = AtomicBool::new(false);
+
+pub fn unseal_asked() -> bool {
+    UNSEAL.load(Ordering::Relaxed)
+}
+
+pub fn take_unseal() -> bool {
+    UNSEAL.swap(false, Ordering::Relaxed)
+}
 
 /// The user's runtime directory, or where systemd puts it when the environment does
 /// not say.
@@ -73,6 +86,9 @@ pub enum Request {
     Ping,
     /// Reload managed configuration and status badges immediately.
     Reload,
+    /// Open a sealed lock without the password. Only root may ask: any process of the
+    /// panel's own user can reach this socket. See [`take_unseal`].
+    Unseal,
     /// Put this bundle on the panel.
     Open(PathBuf),
     /// Type some text for the app `pid` belongs to. HTTP only, so answered with
@@ -88,7 +104,7 @@ pub enum Request {
     ScreenRecord { pid: u32 },
 }
 
-/// One line into a request: `ping`, or `open` and an absolute path.
+/// One line into a request: `ping`, `reload`, `unseal`, or `open` and an absolute path.
 pub fn parse(line: &str) -> Result<Request, String> {
     let line = line.trim_end_matches(['\r', '\n']);
     if line.len() > MAX_LINE {
@@ -97,6 +113,7 @@ pub fn parse(line: &str) -> Result<Request, String> {
     match line.split_once(' ') {
         None if line == "ping" => Ok(Request::Ping),
         None if line == "reload" => Ok(Request::Reload),
+        None if line == "unseal" => Ok(Request::Unseal),
         Some(("open", path)) if Path::new(path.trim()).is_absolute() => {
             Ok(Request::Open(PathBuf::from(path.trim())))
         }
@@ -248,6 +265,10 @@ fn accept_loop(listener: UnixListener, tx: Sender<Pending>) {
             continue;
         }
         match parse(&line) {
+            Ok(Request::Unseal) => {
+                let reply = unseal(peer(&stream).map(|cred| cred.uid));
+                let _ = writeln!(stream, "{reply}");
+            }
             Ok(request) => {
                 if tx.send(Pending { request, stream }).is_err() {
                     return;
@@ -258,6 +279,14 @@ fn accept_loop(listener: UnixListener, tx: Sender<Pending>) {
             }
         }
     }
+}
+
+fn unseal(uid: Option<libc::uid_t>) -> &'static str {
+    if uid != Some(0) {
+        return "err only root may unseal";
+    }
+    UNSEAL.store(true, Ordering::Relaxed);
+    "ok unsealing"
 }
 
 /// A `/keyboard`, `/leave`, `/home` or `/screen-record` request into what it asks,
@@ -279,7 +308,13 @@ fn from_app(
         return Err((405, "Method Not Allowed", "an app asks with a POST"));
     }
     let target = parts.next().unwrap_or("");
-    let pid = || peer_pid(stream).ok_or((500, "Internal Server Error", "who is asking"));
+    let pid = || {
+        peer(stream).map(|cred| cred.pid as u32).ok_or((
+            500,
+            "Internal Server Error",
+            "who is asking",
+        ))
+    };
     if target == "/leave" || target == "/home" {
         return Ok(Request::Leave { pid: pid()?, home: target == "/home" });
     }
@@ -323,7 +358,7 @@ fn printable(s: &str) -> String {
 }
 
 /// The process on the other end of the socket, as the kernel says.
-fn peer_pid(stream: &UnixStream) -> Option<u32> {
+fn peer(stream: &UnixStream) -> Option<libc::ucred> {
     let mut cred = libc::ucred { pid: 0, uid: 0, gid: 0 };
     let mut len = std::mem::size_of::<libc::ucred>() as libc::socklen_t;
     let rc = unsafe {
@@ -335,7 +370,7 @@ fn peer_pid(stream: &UnixStream) -> Option<u32> {
             &mut len,
         )
     };
-    (rc == 0 && cred.pid > 0).then_some(cred.pid as u32)
+    (rc == 0 && cred.pid > 0).then_some(cred)
 }
 
 /// What the other side said.
@@ -360,6 +395,7 @@ pub fn send_to(path: &Path, request: &Request) -> Reply {
     let line = match request {
         Request::Ping => "ping".to_string(),
         Request::Reload => "reload".to_string(),
+        Request::Unseal => "unseal".to_string(),
         Request::Open(path) => format!("open {}", path.display()),
         Request::Keyboard { .. } | Request::Leave { .. } | Request::ScreenRecord { .. } => {
             return Reply::Refused("not a line request".into());
@@ -413,6 +449,18 @@ mod tests {
         let mut answer = String::new();
         stream.read_to_string(&mut answer).unwrap();
         assert!(answer.starts_with("HTTP/1.1 404 "), "{answer}");
+    }
+
+    #[test]
+    fn only_root_may_unseal() {
+        assert_eq!(parse("unseal\n"), Ok(Request::Unseal));
+        for uid in [None, Some(1000)] {
+            assert!(unseal(uid).starts_with("err "));
+            assert!(!unseal_asked());
+        }
+        assert!(unseal(Some(0)).starts_with("ok "));
+        assert!(unseal_asked() && take_unseal());
+        assert!(!take_unseal(), "taken once");
     }
 
     #[test]

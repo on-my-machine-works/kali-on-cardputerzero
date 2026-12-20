@@ -23,13 +23,14 @@
 #                            # password replaces its default one.
 #                            # With "password", first set the new password from stdin.
 #   cz-harden undo           # The image defaults again: SSH on with passwords,
-#                            # VNC off, both passwords "kali", sudo open. For testing.
+#                            # VNC off, both passwords "kali", key unlock, sudo open. For testing.
 
 set -euo pipefail
 
 DROPIN=/etc/ssh/sshd_config.d/10-cz-harden.conf
 # Where the image grants sudo without a password (build.sh), and only there.
 NOPASSWD=/etc/sudoers.d/kali-nopasswd
+PANEL_SOCKET=/run/user/1000/flipctl.sock
 
 die() {
     echo "cz-harden: $*" >&2
@@ -299,6 +300,37 @@ harden() {
     vnc_preset "$user" harden
 }
 
+# Write as the owner, never as root through a user-controlled path. czctl
+# reads the newest of the current and legacy copies. Replace both atomically
+# per file, with unlock last, before making the login password public. This also
+# ends the wait after wrong passwords, which the panel reads while it counts down.
+reset_lock() {
+    [[ "$1" == kali ]] || return 0
+    # shellcheck disable=SC2016 # Expansion must happen as kali.
+    runuser -u kali -g kali -- bash -eu -c '
+        umask 077
+        cd /home/kali
+        mkdir -p .config/{czctl,flipctl}
+        for pref in "lock_tries 0 0" "lock_auto off" "lock_boot off" "lock_unlock keys"; do
+            key="${pref%% *}"
+            value="${pref#* }"
+            for dir in .config/{flipctl,czctl}; do
+                tmp="$(mktemp "$dir/.$key.XXXXXXXX")"
+                printf "%s\n" "$value" > "$tmp"
+                mv -fT "$tmp" "$dir/$key"
+            done
+        done
+    ' </dev/null || die "cannot reset the device lock"
+}
+
+# A panel that is already locked still wants the old password. It takes this only
+# from root, so a program of the user cannot open the lock.
+unseal_panel() {
+    [[ "$1" == kali && -S "$PANEL_SOCKET" ]] || return 0
+    XDG_RUNTIME_DIR="${PANEL_SOCKET%/*}" timeout 5 /usr/bin/czctl unseal </dev/null ||
+        echo "lock: the panel did not answer. If it is locked, unlock it with the password kali" >&2
+}
+
 # Back to the image as built: SSH on and taking passwords, the password everyone
 # knows, and sudo with no password. sudo goes last: if a step before it fails, sudo
 # still asks for the password.
@@ -306,10 +338,12 @@ undo() {
     local user
     user="$(target_user)"
     vnc_preset "$user" undo
+    reset_lock "$user"
     ssh_password
     ssh_on
     printf '%s:%s\n' "$user" kali | chpasswd || die "chpasswd failed"
     sudo_open "$user"
+    unseal_panel "$user"
 }
 
 set_password() {

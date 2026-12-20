@@ -50,21 +50,40 @@ fn parse_settings(unlock: Option<String>, auto: Option<String>, boot: Option<Str
 
 static SETTINGS: Mutex<Option<Settings>> = Mutex::new(None);
 
+fn read_settings() -> Settings {
+    parse_settings(read_pref("lock_unlock"), read_pref("lock_auto"), read_pref("lock_boot"))
+}
+
 fn settings() -> Settings {
-    let mut held = SETTINGS.lock().unwrap_or_else(|e| e.into_inner());
-    *held.get_or_insert_with(|| {
-        parse_settings(read_pref("lock_unlock"), read_pref("lock_auto"), read_pref("lock_boot"))
-    })
+    *SETTINGS.lock().unwrap_or_else(|e| e.into_inner()).get_or_insert_with(read_settings)
+}
+
+/// The terminal can run "cz-harden undo" while this panel is running. Use
+/// the existing config watcher and check again at the point of locking.
+pub fn refresh_settings() -> Unlock {
+    let mut cache = SETTINGS.lock().unwrap_or_else(|e| e.into_inner());
+    // Only an explicit choice of keys can weaken an existing password lock.
+    let unlock = read_pref("lock_unlock");
+    if !matches!(unlock.as_deref().map(str::trim), Some("password" | "keys")) {
+        return cache.get_or_insert_with(read_settings).unlock;
+    }
+    let next = parse_settings(unlock, read_pref("lock_auto"), read_pref("lock_boot"));
+    if cache.replace(next) != Some(next) {
+        AUDIT_DONE.fetch_add(1, Ordering::Relaxed);
+    }
+    next.unlock
 }
 
 fn change(edit: impl FnOnce(&mut Settings)) -> Settings {
-    let mut next = settings();
+    let mut cache = SETTINGS.lock().unwrap_or_else(|e| e.into_inner());
+    let mut next = *cache.get_or_insert_with(read_settings);
     edit(&mut next);
-    *SETTINGS.lock().unwrap_or_else(|e| e.into_inner()) = Some(next);
     let unlock = if next.unlock == Unlock::Password { "password" } else { "keys" };
     let _ = write_pref("lock_unlock", &format!("{unlock}\n"));
-    let _ = write_pref("lock_auto", &format!("{}\n", next.auto_lock));
+    let auto = if next.auto_lock == 0 { "off".into() } else { next.auto_lock.to_string() };
+    let _ = write_pref("lock_auto", &format!("{auto}\n"));
     let _ = write_pref("lock_boot", if next.at_boot { "on\n" } else { "off\n" });
+    *cache = Some(next);
     next
 }
 
@@ -703,11 +722,8 @@ pub fn undo(password: Option<flipper_ui::admin::Zeroizing<String>>) -> Job {
         "Settings back to default.",
         "Undo stopped.",
         || {
-            change(|s| {
-                s.unlock = Unlock::Keys;
-                s.at_boot = false;
-                s.auto_lock = 0;
-            });
+            // The same helper writes the defaults for the CLI and the panel.
+            refresh_settings();
             eprintln!("lock           back to default: keys, not at boot, no auto-lock");
             Vec::new()
         },

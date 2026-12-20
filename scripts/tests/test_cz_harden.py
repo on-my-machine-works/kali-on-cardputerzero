@@ -71,7 +71,11 @@ ssh_password() { echo 'ssh password'; }
 ssh_on() { echo 'ssh on'; }
 chpasswd() { cat >/dev/null; echo 'login reset'; }
 sudo_open() { echo 'sudo open'; }
-runuser() { echo "$*" >> "$calls"; [[ "$result" == ok || "$*" != *" vnc off" ]]; }
+runuser() {
+    echo "$*" >> "$calls"
+    [[ "$result" != fail || "$*" != *" vnc off" ]] &&
+        [[ "$result" != lock-error || "$*" != *" -g kali -- bash "* ]]
+}
 result="$2"
 calls="$3"
 "$1" >> "$calls"
@@ -109,3 +113,41 @@ calls="$3"
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("cannot stop Remote VNC", result.stderr)
         self.assertEqual(len(calls), 1)
+
+    def test_failed_lock_reset_prevents_ssh_and_login_reset(self):
+        result, calls = self.preset("undo", "lock-error")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("cannot reset the device lock", result.stderr)
+        self.assertNotIn("ssh password", calls)
+        self.assertNotIn("login reset", calls)
+
+
+class LockReset(unittest.TestCase):
+    def test_undo_as_kali_replaces_both_preference_trees_without_following_links(self):
+        helper = Path(__file__).resolve().parents[1] / "cz-harden"
+        definitions = helper.read_text().split("[[ $EUID")[0]
+        script = definitions.replace("cd /home/kali", "cd \"$test_home\"") + r"""
+export test_home="$1"
+runuser() {
+    [[ "$*" == "-u kali -g kali -- bash "* ]] || return 1
+    shift 5
+    "$@"
+}
+reset_lock kali
+"""
+        with tempfile.TemporaryDirectory() as tmp:
+            original = Path(tmp) / "other"
+            original.write_text("password\n")
+            dirs = [Path(tmp) / ".config" / name for name in ("czctl", "flipctl")]
+            for prefs in dirs:
+                prefs.mkdir(parents=True)
+                (prefs / "lock_unlock").symlink_to(original)
+                (prefs / "lock_boot").write_text("on\n")
+                (prefs / "lock_auto").write_text("300\n")
+                (prefs / "lock_tries").write_text("12 1797750000\n")
+            subprocess.run(["bash", "-c", script, "test", tmp], check=True)
+            for prefs in dirs:
+                self.assertEqual({f.name: f.read_text().strip() for f in prefs.iterdir()},
+                                 {"lock_unlock": "keys", "lock_boot": "off", "lock_auto": "off",
+                                  "lock_tries": "0 0"})
+            self.assertEqual(original.read_text(), "password\n")
