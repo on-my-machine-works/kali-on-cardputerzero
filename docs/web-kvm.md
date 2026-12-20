@@ -142,9 +142,6 @@ As an alternative, set **Format** to **Wireshark sshdump settings**. Then type t
 
 ## Tunnel Profile Import
 
-The `Tunnel` button in the top bar of the `Screen` page shows the active `cz-tunnel` badge and imports a VPN or proxy profile. The import works only over [HTTPS](#https-and-sudo).
+On **Screen**, open **Tunnel** over HTTPS or in USB mode. The badge shows the live scene and profile. Select a profile, choose **Shield** or **Travel Router**, then select **Start**. Changing routes can disconnect a LAN browser. **Verify** checks the exit IP and DNS. **OFF** stops the tunnel and releases its kill-switch.
 
-1. Paste a WireGuard `.conf` block or a proxy URI, or drop a `.conf` or `.json` file into the drawer. [Import Profiles](tunnel.md#import-profiles-from-qr-uris-or-files) lists the URI types.
-2. Choose where to keep the profile: `RAM-Only (ephemeral)` until power-off, or `Persistent` on the microSD card.
-
-[Proxy, Tunnel and VPN](tunnel.md) explains how to start a scene with the profile.
+To add a profile, use [HTTPS](#https-and-sudo). Choose **RAM** to keep it until shutdown or **Disk** to save it on the microSD card. Open **Import a profile**, paste a [supported profile](tunnel.md#import-profiles-from-qr-uris-or-files) or drop a file, then select **Import Profile**.

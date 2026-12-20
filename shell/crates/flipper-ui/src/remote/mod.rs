@@ -1049,12 +1049,41 @@ fn serve(
                 answer.as_bytes(),
             )
         }
-        ("GET", "/tunnel/status") => write_response(
-            &mut stream,
-            "200 OK",
-            "application/json; charset=utf-8",
-            tunnel_status_json().as_bytes(),
-        ),
+        ("GET", "/tunnel/status" | "/tunnel/state") | ("POST", "/tunnel/control") => {
+            // USB mode pins ingress before accept. Do not infer local trust
+            // from a source address or a forwarded header on the LAN listener.
+            if !auth.is_some_and(|cfg| secure || cfg.usb_only)
+                || (method == "POST" && !secure && origin_hdr != format!("http://{host_hdr}"))
+            {
+                return write_response(
+                    &mut stream,
+                    "403 Forbidden",
+                    "text/plain",
+                    b"Use HTTPS or USB mode",
+                );
+            }
+            let response = if method == "POST" {
+                if content_length > MAX_ACTION_BODY {
+                    return write_response(
+                        &mut stream,
+                        "413 Payload Too Large",
+                        "text/plain",
+                        b"Action too large",
+                    );
+                }
+                let mut body = vec![0; content_length];
+                reader.read_exact(&mut body)?;
+                tunnel_control(&body)
+            } else {
+                tunnel_status_json(path == "/tunnel/status")
+            };
+            write_response(
+                &mut stream,
+                "200 OK",
+                "application/json; charset=utf-8",
+                response.as_bytes(),
+            )
+        }
         ("POST", "/tunnel/import") => {
             if !secure || auth.is_none() {
                 return write_response(
@@ -1326,22 +1355,95 @@ fn run_cz_tunnel(args: &[&str], stdin_payload: Option<&[u8]>) -> Result<String, 
     }
 }
 
-fn tunnel_status_json() -> String {
+fn tunnel_status_json(with_profiles: bool) -> String {
+    use serde_json::{json, Value};
     let run_dir = std::env::var_os("CZ_TUNNEL_RUN_DIR")
         .filter(|v| !v.is_empty())
         .map(PathBuf::from)
         .unwrap_or_else(|| PathBuf::from("/run/cz-tunnel"));
-    let state_raw = std::fs::read_to_string(run_dir.join("state.json"))
-        .ok()
-        .filter(|s| s.trim_start().starts_with('{'))
-        .unwrap_or_else(|| {
-            String::from("{\"active\":false,\"status\":\"off\",\"badge\":\"\",\"scene\":null}")
-        });
-    let profiles_raw = run_cz_tunnel(&["list-profiles", "--json"], None)
-        .ok()
-        .filter(|s| s.trim_start().starts_with('['))
-        .unwrap_or_else(|| String::from("[]"));
-    format!("{{\"state\":{},\"profiles\":{}}}", state_raw.trim(), profiles_raw.trim())
+    // Only expose the fields shown by the drawer. Never forward worker
+    // configuration, endpoint addresses or raw state to the browser.
+    let raw: Value = match std::fs::read(run_dir.join("state.json")) {
+        Ok(bytes) => serde_json::from_slice(&bytes).unwrap_or_default(),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            json!({"active":false,"status":"off"})
+        }
+        Err(_) => Value::Null,
+    };
+    let mut reply = json!({"state":{
+        "active":raw["active"].as_bool(),
+        "status":raw["status"].as_str(),
+        "badge":raw["badge"].as_str(),
+        "scene":raw["scene"].as_str(),
+        "profile":raw["profile"].as_str(),
+    }});
+    // The live badge only reads a file. Listing profiles starts the helper
+    // once when the drawer opens or a profile is imported.
+    if with_profiles {
+        let profiles = run_cz_tunnel(&["list-profiles", "--json"], None)
+            .ok()
+            .and_then(|s| serde_json::from_str::<Vec<Value>>(&s).ok())
+            .unwrap_or_default();
+        reply["profiles"] = Value::Array(
+            profiles
+                .iter()
+                .map(|p| {
+                    json!({
+                        "name":p["name"].as_str(), "storage":p["storage"].as_str(),
+                        "engine":p["engine"].as_str()
+                    })
+                })
+                .collect(),
+        );
+    }
+    reply.to_string()
+}
+
+fn vpn_arguments(body: &serde_json::Value) -> Option<Vec<&str>> {
+    match body["action"].as_str()? {
+        "off" => Some(vec!["down"]),
+        "verify" => Some(vec!["verify", "--json"]),
+        "start" => {
+            let scene = body["scene"].as_str()?;
+            let profile = body["profile"].as_str()?;
+            let storage = body["storage"].as_str()?;
+            if !matches!(scene, "shield" | "travel-router")
+                || !matches!(storage, "ephemeral" | "persistent")
+                || !is_valid_tunnel_profile_name(profile)
+            {
+                return None;
+            }
+            Some(vec!["up", "--scene", scene, "--profile", profile, "--storage", storage])
+        }
+        _ => None,
+    }
+}
+
+fn tunnel_control(bytes: &[u8]) -> String {
+    use serde_json::{json, Value};
+    static BUSY: Mutex<()> = Mutex::new(());
+    let request: Value = serde_json::from_slice(bytes).unwrap_or_default();
+    let Some(args) = vpn_arguments(&request) else {
+        return json!({"ok":false,"said":"Choose a VPN scene and a valid profile."}).to_string();
+    };
+    let Ok(_guard) = BUSY.try_lock() else {
+        return json!({"ok":false,"said":"A VPN action is already running."}).to_string();
+    };
+    let result = run_cz_tunnel(&args, None);
+    // A failed Verify exits nonzero but still prints a JSON report.
+    if args[0] == "verify" {
+        let raw = result.unwrap_or_else(|message| message);
+        if let Ok(report) = serde_json::from_str::<Value>(&raw) {
+            return json!({"ok":report["ok"] == true,"exit_ip":report["exit_ip"].as_str(),
+                "dns":report["dns"].as_str(),"latency_ms":report["latency_ms"].as_u64()})
+            .to_string();
+        }
+        return json!({"ok":false,"said":"Could not verify this connection."}).to_string();
+    }
+    match result {
+        Ok(_) => json!({"ok":true,"said":if args[0] == "down" {"VPN stopped."} else {"VPN started."}}),
+        Err(_) => json!({"ok":false,"said":"VPN action failed. Check the profile and connection on the device."}),
+    }.to_string()
 }
 
 fn tunnel_import_json(body: &str) -> String {
@@ -1641,6 +1743,41 @@ fn pump(stream: &mut Wire, viewer: &Arc<ViewerQueue>, shared: &Arc<Shared>) -> s
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn vpn_actions_have_a_fixed_argument_list() {
+        use serde_json::json;
+        let mut start =
+            json!({"action":"start","profile":"home.wg","scene":"shield","storage":"ephemeral"});
+        assert_eq!(
+            vpn_arguments(&start).unwrap(),
+            ["up", "--scene", "shield", "--profile", "home.wg", "--storage", "ephemeral"]
+        );
+        for (key, value) in [
+            ("action", "exec"),
+            ("profile", "../a"),
+            ("profile", "a --help"),
+            ("scene", "unknown"),
+            ("storage", "/tmp"),
+        ] {
+            let old = start[key].take();
+            start[key] = json!(value);
+            assert!(vpn_arguments(&start).is_none());
+            start[key] = old;
+        }
+        assert_eq!(vpn_arguments(&json!({"action":"off"})).unwrap(), ["down"]);
+        assert_eq!(vpn_arguments(&json!({"action":"verify"})).unwrap(), ["verify", "--json"]);
+    }
+
+    #[test]
+    fn private_bind_rejects_other_interfaces_and_wildcards() {
+        for addr in ["0.0.0.0:8899", "[::]:8899", "10.55.0.2:8899", "192.168.1.1:8899"] {
+            assert_eq!(
+                private_listener(addr).unwrap_err().kind(),
+                std::io::ErrorKind::InvalidInput
+            );
+        }
+    }
 
     #[test]
     fn ten_wrong_pins_stop_logins_even_with_the_right_one() {

@@ -337,6 +337,9 @@ function flipperTunnelDropzone(releaseKeys) {
       #cz-tunnel-dlg .tz-sub { margin:0 0 10px; color:#8fa8c7; font-size:12px }
       #cz-tunnel-dlg .tz-state { margin:0 0 10px; padding:7px 10px; background:#08101d; border:1px solid #22385c;
         border-radius:7px; font:600 12px monospace; color:#8fd0ff; white-space:nowrap; overflow:hidden; text-overflow:ellipsis }
+      #cz-tunnel-dlg select { padding:7px; min-width:0; max-width:100%; color:inherit; background:#08101d; border:1px solid #415777; border-radius:7px }
+      #cz-tunnel-dlg #tz-profile { flex:1 }
+      #cz-tunnel-dlg summary { margin-bottom:10px; cursor:pointer; color:#8fd0ff }
       #cz-tunnel-dlg .tz-drop { display:block; margin:0 0 10px; padding:10px 12px; text-align:center;
         border:1.5px dashed #3e5b82; border-radius:8px; background:#091220; color:#b6cae3; cursor:pointer }
       #cz-tunnel-dlg .tz-drop.over, #cz-tunnel-dlg .tz-drop:hover { border-color:#38bcff; color:#fff; background:#10203a }
@@ -347,7 +350,6 @@ function flipperTunnelDropzone(releaseKeys) {
       #cz-tunnel-dlg .tz-row { display:flex; align-items:center; gap:10px; margin:0 0 10px; flex-wrap:wrap }
       #cz-tunnel-dlg .tz-name { flex:1 1 160px; box-sizing:border-box; padding:7px 10px;
         background:#060b14; color:#fff; border:1px solid #415777; border-radius:7px; font:13px system-ui }
-      #cz-tunnel-dlg .tz-ram { display:inline-flex; align-items:center; gap:6px; color:#c8daf0; cursor:pointer; user-select:none }
       #cz-tunnel-dlg textarea:focus, #cz-tunnel-dlg .tz-name:focus { outline:2px solid #38bcff; outline-offset:1px }
       #cz-tunnel-dlg .tz-msg { min-height:18px; margin:0 0 10px; font-size:12px; color:#7ee2a8 }
       #cz-tunnel-dlg .tz-msg.problem { color:#ff8793 }
@@ -358,9 +360,19 @@ function flipperTunnelDropzone(releaseKeys) {
       #cz-tunnel-dlg button:disabled { opacity:.55 }
     </style>
     <form method="dialog" autocomplete="off">
-      <h2 id="cz-tunnel-title">Tunnel / VPN Profile Import</h2>
-      <p class="tz-sub">Drop a WireGuard <code>.conf</code>, sing-box <code>.json</code>, or hev <code>.yml</code>, or paste a proxy/VPN URI.</p>
-      <div class="tz-state" id="tz-state">Tunnel: checking…</div>
+      <h2 id="cz-tunnel-title">Tunnel</h2>
+      <div class="tz-state" id="tz-state">Checking connection…</div>
+      <div class="tz-row">
+        <select id="tz-scene" aria-label="Scene"><option value="shield">Shield</option><option value="travel-router">Travel Router</option></select>
+        <select id="tz-profile" aria-label="Profile"><option value="">Choose profile</option></select>
+      </div>
+      <div class="tz-row">
+        <label>Storage <select id="tz-storage"><option value="ephemeral">RAM</option><option value="persistent">Disk</option></select></label>
+        <button type="button" data-action="start" disabled>Start</button>
+        <button type="button" data-action="verify" disabled>Verify</button>
+        <button type="button" data-action="off" disabled>OFF</button>
+      </div>
+      <details id="tz-import"><summary>Import a profile over HTTPS</summary>
       <label class="tz-drop" id="tz-drop">
         <span>Drop <b>.conf / .json / .yml</b> here or click to choose file</span>
         <input type="file" id="tz-file" accept=".conf,.json,.yml,.yaml,.txt">
@@ -370,12 +382,12 @@ function flipperTunnelDropzone(releaseKeys) {
       <div class="tz-row">
         <input type="text" class="tz-name" id="tz-name" maxlength="64" spellcheck="false"
           placeholder="Profile name (optional, e.g. hotel-wg)">
-        <label class="tz-ram"><input type="checkbox" id="tz-ram" checked> RAM-Only (ephemeral)</label>
+        <button type="submit" id="tz-submit">Import Profile</button>
       </div>
+      </details>
       <p class="tz-msg" id="tz-msg" role="status"></p>
       <footer>
         <button type="button" id="tz-close">Close</button>
-        <button type="submit" id="tz-submit">Import Profile</button>
       </footer>
     </form>`;
   document.body.append(box);
@@ -384,7 +396,11 @@ function flipperTunnelDropzone(releaseKeys) {
   const fileEl = box.querySelector('#tz-file');
   const payloadEl = box.querySelector('#tz-payload');
   const nameEl = box.querySelector('#tz-name');
-  const ramEl = box.querySelector('#tz-ram');
+  const storage = box.querySelector('#tz-storage');
+  const profile = box.querySelector('#tz-profile');
+  const scene = box.querySelector('#tz-scene');
+  const actions = box.querySelectorAll('[data-action]');
+  let timer, busy = false, state = null, generation = 0;
   const msgEl = box.querySelector('#tz-msg');
   const closeBtn = box.querySelector('#tz-close');
   const submitBtn = box.querySelector('#tz-submit');
@@ -400,21 +416,81 @@ function flipperTunnelDropzone(releaseKeys) {
       blockUntil = performance.now() + 250;
     }
   };
-  async function refreshStatus() {
+  function controls() {
+    for (const button of actions) {
+      const action = button.dataset.action;
+      button.disabled = busy || !state || (action === 'start' && !profile.value)
+        || (action === 'verify' && !state.active)
+        || (action === 'off' && !state.active && state.badge !== 'KILL');
+    }
+    submitBtn.disabled = busy || location.protocol !== 'https:';
+  }
+  profile.onchange = controls;
+  async function refreshStatus(list = true, selected = profile.value) {
+    const id = ++generation;
+    clearTimeout(timer);
     try {
-      const r = await fetch('tunnel/status', { cache: 'no-store' });
-      if (!r.ok) return;
+      const r = await fetch(list ? 'tunnel/status' : 'tunnel/state', {cache:'no-store'});
+      if (!r.ok) throw new Error(r.status === 403 ? 'Use HTTPS or USB mode' : 'Check PIN login');
       const data = await r.json();
-      const st = data.state || {};
-      const profs = Array.isArray(data.profiles) ? data.profiles : [];
-      const activeTxt = st.active
-        ? `ACTIVE [${st.badge || st.scene}] (${st.scene || '-'})`
-        : (st.badge === 'KILL' ? 'KILL-SWITCH HELD' : 'OFF');
-      stateEl.textContent = `Tunnel: ${activeTxt} · Profiles: ${profs.length}`;
-    } catch {
-      stateEl.textContent = 'Tunnel: status unavailable';
+      if (id !== generation || !box.open) return;
+      const st = data.state;
+      if (typeof st?.active !== 'boolean') throw new Error('Status unavailable');
+      state = st;
+      stateEl.textContent = [st.badge || st.status || 'OFF', st.scene, st.profile].filter(Boolean).join(' · ');
+      if (list) {
+        profile.replaceChildren(new Option('Choose profile', ''));
+        for (const p of data.profiles) {
+          if (p.name) profile.add(new Option(p.name + ' · ' + p.engine, p.name));
+        }
+        profile.value = selected || st.profile || '';
+        if (profile.selectedIndex < 0) profile.selectedIndex = 0;
+        if (st.scene === 'travel-router' || st.scene === 'shield') scene.value = st.scene;
+        box.querySelector('#tz-import').open = !data.profiles.length;
+      }
+    } catch (e) {
+      if (id !== generation) return;
+      stateEl.textContent = e.message;
+      state = null;
+    } finally {
+      if (id === generation && box.open) {
+        controls();
+        if (state) timer = setTimeout(() => refreshStatus(false), 3000);
+      }
     }
   }
+  for (const button of actions) button.onclick = async () => {
+    if (busy) return;
+    const action = button.dataset.action;
+    if (action === 'start' && !confirm('Changing the VPN can disconnect this browser. Continue?')) return;
+    if (action === 'off' && !confirm('Stop the tunnel and release its kill-switch?')) return;
+    busy = true;
+    controls();
+    say('Working…');
+    try {
+      const r = await fetch('tunnel/control', {
+        method:'POST', headers:{'Content-Type':'application/json'},
+        body:JSON.stringify({action, scene:scene.value, profile:profile.value, storage:storage.value})
+      });
+      if (!r.ok) throw new Error();
+      const res = await r.json();
+      say(res.said || (res.ok ? 'Exit ' + res.exit_ip + ' · ' + res.latency_ms + ' ms · DNS ' + res.dns
+                             : 'Verification failed.'), !res.ok);
+    } catch {
+      say('Connection interrupted. Check the device before retrying.', true);
+    } finally {
+      busy = false;
+      if (box.open) refreshStatus(false);
+    }
+  };
+  box.onclose = () => {
+    ++generation;
+    clearTimeout(timer);
+    payloadEl.value = '';
+    nameEl.value = '';
+    state = null;
+    controls();
+  };
   function loadFile(file) {
     if (!file) return;
     if (file.size > 24576) {
@@ -454,7 +530,9 @@ function flipperTunnelDropzone(releaseKeys) {
       say('Paste a URI or drop a config file first.', true);
       return;
     }
-    submitBtn.disabled = true;
+    if (busy) return;
+    busy = true;
+    controls();
     say('Importing profile…');
     try {
       const r = await fetch('tunnel/import', {
@@ -463,7 +541,7 @@ function flipperTunnelDropzone(releaseKeys) {
         body: JSON.stringify({
           payload,
           name: nameEl.value.trim(),
-          storage: ramEl.checked ? 'ephemeral' : 'persistent',
+          storage: storage.value,
         }),
         cache: 'no-store',
       });
@@ -471,14 +549,15 @@ function flipperTunnelDropzone(releaseKeys) {
       if (res.ok) {
         payloadEl.value = '';
         say(`Imported '${res.name}' (${res.storage}, engine=${res.engine || '-'}).`);
-        await refreshStatus();
+        if (box.open) await refreshStatus(true, res.name);
       } else {
         say(res.said || 'Import failed.', true);
       }
     } catch {
       say('Network error while importing profile.', true);
     } finally {
-      submitBtn.disabled = false;
+      busy = false;
+      controls();
     }
   };
   closeBtn.onclick = close;
@@ -488,8 +567,9 @@ function flipperTunnelDropzone(releaseKeys) {
       if (releaseKeys) releaseKeys();
       say('');
       if (!box.open) box.showModal();
+      controls();
       refreshStatus();
-      payloadEl.focus();
+      scene.focus();
     },
     isOpen: () => box.open || performance.now() < blockUntil,
   };

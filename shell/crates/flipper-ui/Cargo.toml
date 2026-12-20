@@ -8,7 +8,7 @@ description = "Shared UI component library for the Kali Cyberdeck 320x170 panel"
 [features]
 default = []
 device = ["drm", "drm-ffi"]
-remote = ["dep:rustls"]
+remote = ["dep:rustls", "dep:serde_json"]
 wayland = [
     "dep:serde",
     "dep:serde_json",
