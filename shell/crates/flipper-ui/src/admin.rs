@@ -1,7 +1,6 @@
 //! Foreground panel actions only. sudo invokes this executable as askpass when
 //! PAM wants a password. Background work continues to use sudo -n.
-//! No passwords in argv, the environment or logs. The one password a child gets
-//! on stdin is a new login password, for the helper that sets it ([`Feed`]).
+//! Helper input goes through a pipe separate from sudo askpass.
 use std::io::{self, BufRead, BufReader, Read, Write};
 use std::os::fd::AsRawFd;
 use std::os::linux::net::SocketAddrExt;
@@ -46,6 +45,7 @@ pub enum Action {
     Sudo,
     /// Settings > Security > Harden.
     Harden,
+    Vault,
 }
 
 impl Action {
@@ -64,6 +64,7 @@ impl Action {
             Self::Ssh => ("Change SSH login", "Apply"),
             Self::Sudo => ("Change how sudo asks", "Apply"),
             Self::Harden => ("Harden the device", "Apply"),
+            Self::Vault => ("Encrypted storage", "Apply"),
         }
     }
 }

@@ -21,6 +21,15 @@ pub enum Purpose {
     /// Before a change that rests on it, such as sudo asking for it: whoever makes
     /// the change shows they know it.
     Apply,
+    OpenVault,
+    NewVault,
+    ChangeVault,
+}
+
+impl Purpose {
+    pub fn vault(self) -> bool {
+        matches!(self, Self::OpenVault | Self::NewVault | Self::ChangeVault)
+    }
 }
 
 /// The fewest characters a new login password may have: what `passwd` asks of a
@@ -45,10 +54,10 @@ pub enum Kind {
         wait: u64,
         checking: bool,
     },
-    /// A new login password, typed twice. `note` says why the field was emptied,
+    /// A new password, typed twice. `note` says why the field was emptied,
     /// until it is typed into.
     NewPassword {
-        vnc: bool,
+        purpose: Purpose,
         again: bool,
         note: Option<&'static str>,
     },
@@ -116,8 +125,15 @@ impl Kind {
             Self::Unlock { .. } if text.len() > flipper_ui::admin::MAX_PASSWORD => {
                 "Password too long."
             }
-            Self::NewPassword { vnc: true, .. } => super::vnc_password::warning(text),
+            Self::NewPassword { purpose: Purpose::ChangeVnc, .. } => {
+                super::vnc_password::warning(text)
+            }
             Self::NewPassword { .. } if text.is_empty() => "Enter a password.",
+            Self::NewPassword { purpose, .. }
+                if purpose.vault() && text.chars().count() < super::vault::MIN_PASSPHRASE =>
+            {
+                "Use 8 or more characters."
+            }
             Self::NewPassword { .. } if text.chars().count() < MIN_PASSWORD => {
                 "Use 6 or more characters."
             }
@@ -154,9 +170,12 @@ impl Kind {
                 // `retry` holds only until the text is edited: the field keeps a
                 // wrong answer so one mistyped key can be put right.
                 let hint = if checking {
-                    "Checking password...".into()
+                    if purpose.vault() { "Opening the vault..." } else { "Checking password..." }
+                        .into()
                 } else if wait > 0 {
                     format!("Too many tries. Wait {wait} s.")
+                } else if retry && purpose.vault() {
+                    "Incorrect passphrase. Try again.".into()
                 } else if retry {
                     "Incorrect password. Try again.".into()
                 } else {
@@ -165,30 +184,47 @@ impl Kind {
                         Purpose::Confirm => "Confirm your login password.",
                         Purpose::Change => "Enter your current password.",
                         Purpose::ChangeVnc | Purpose::Apply => "Confirm your login password.",
+                        Purpose::OpenVault | Purpose::NewVault => "Enter the vault passphrase.",
+                        Purpose::ChangeVault => "Enter the current passphrase.",
                     }
                     .into()
                 };
                 let verb = match purpose {
-                    Purpose::Unlock => "Unlock",
+                    Purpose::Unlock | Purpose::OpenVault => "Unlock",
                     Purpose::Confirm => "Turn On",
-                    Purpose::Change | Purpose::ChangeVnc => "Next",
+                    Purpose::Change
+                    | Purpose::ChangeVnc
+                    | Purpose::ChangeVault
+                    | Purpose::NewVault => "Next",
                     Purpose::Apply => "Apply",
                 };
-                (Screen::Detail, verb, "Password", hint)
+                let example = if purpose.vault() { "Passphrase" } else { "Password" };
+                (Screen::Detail, verb, example, hint)
             }
-            Self::NewPassword { vnc, again, note } => {
+            Self::NewPassword { purpose, again, note } => {
+                let vnc = purpose == Purpose::ChangeVnc;
                 let hint = note.unwrap_or(if again {
                     if vnc {
                         "Change disconnects viewers."
+                    } else if purpose.vault() {
+                        "If you forget it, the files are lost."
                     } else {
                         "Type it again to make sure."
                     }
                 } else if vnc {
                     "12-32 ASCII, no spaces."
+                } else if purpose.vault() {
+                    "Use 8 or more characters."
                 } else {
                     "Use 6 or more characters."
                 });
-                (Screen::Detail, if again { "Change" } else { "Next" }, "New password", hint.into())
+                let verb = match (again, purpose) {
+                    (false, _) => "Next",
+                    (true, Purpose::NewVault) => "Create",
+                    (true, _) => "Change",
+                };
+                let example = if purpose.vault() { "New passphrase" } else { "New password" };
+                (Screen::Detail, verb, example, hint.into())
             }
             Self::Pin => {
                 let hint = if count == 0 {

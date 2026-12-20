@@ -140,6 +140,7 @@ pub fn rows(menu: &'static Menu) -> Vec<&'static Row> {
     if std::ptr::eq(menu, &WEB_KVM) {
         return kvm_rows(&flipper_ui::remote::Certificate::current());
     }
+    let mut vault = None;
     let modems = || modem_entries().len();
     menu.rows
         .iter()
@@ -165,6 +166,11 @@ pub fn rows(menu: &'static Menu) -> Vec<&'static Row> {
             // A submenu made only of programs or hosted apps this machine lacks would open empty.
             Act::Sub(sub) if !std::ptr::eq(sub, &WEB_KVM) && !sub.rows.is_empty() => {
                 !rows(sub).is_empty()
+            }
+            Act::Vault(row) => {
+                let (state, login) = *vault
+                    .get_or_insert_with(|| (super::vault::state(), super::vault::with_login()));
+                row.shown(state, login)
             }
             Act::Detail(Detail::Modem) => {
                 !modem_entries().is_empty() && !flipper_ui::mm::modems().is_empty()
@@ -340,6 +346,7 @@ pub enum Act {
     Sharing,
     ShareUplink,
     TunnelRow(super::tunnel::TunnelRow),
+    Vault(super::vault::Row),
     CapUart,
     SearchEngine,
     /// Open the commit-matched documentation tree in Chawan (`cz-browser`).
@@ -429,6 +436,7 @@ pub enum Stat {
     LinksSummary,
     TunnelSummary,
     TunnelRow(super::tunnel::TunnelRow),
+    Vault(super::vault::Row),
     CapUart,
     Ethernet,
     SearchEngine,
@@ -805,8 +813,23 @@ pub static SECURITY_HARDEN: Menu = Menu {
     ],
 };
 
-/// Top-level `Settings -> Security` hub: four focused submenus that fit on the
-/// 5-row screen without scrolling and summarize each area at a glance.
+#[rustfmt::skip]
+pub static SECURITY_VAULT: Menu = Menu {
+    title: "Encrypted Storage",
+    rows: &[
+        Row { label: "~/captures", icon: 18, frames: 1, stat: Stat::Vault(super::vault::Row::Status), act: Act::Vault(super::vault::Row::Status) },
+        Row { label: "Vault Size", icon: 35, frames: 1, stat: Stat::Vault(super::vault::Row::Size), act: Act::Vault(super::vault::Row::Size) },
+        Row { label: "Passphrase", icon: 42, frames: 1, stat: Stat::Vault(super::vault::Row::Passphrase), act: Act::Vault(super::vault::Row::Passphrase) },
+        Row { label: "Create Vault", icon: 47, frames: 1, stat: Stat::None, act: Act::Vault(super::vault::Row::Create) },
+        Row { label: "Unlock Vault", icon: 28, frames: 1, stat: Stat::None, act: Act::Vault(super::vault::Row::Unlock) },
+        Row { label: "Lock Vault Now", icon: 29, frames: 1, stat: Stat::None, act: Act::Vault(super::vault::Row::Lock) },
+        Row { label: "Lock with Screen", icon: 40, frames: 1, stat: Stat::Vault(super::vault::Row::LockWithScreen), act: Act::Vault(super::vault::Row::LockWithScreen) },
+        Row { label: "Unlock with Screen", icon: 41, frames: 1, stat: Stat::Vault(super::vault::Row::UnlockWithScreen), act: Act::Vault(super::vault::Row::UnlockWithScreen) },
+        Row { label: "Change Passphrase", icon: 42, frames: 1, stat: Stat::None, act: Act::Vault(super::vault::Row::Change) },
+        Row { label: "Remove Vault", icon: 44, frames: 1, stat: Stat::None, act: Act::Vault(super::vault::Row::Remove) },
+    ],
+};
+
 #[rustfmt::skip]
 pub static SECURITY: Menu = Menu {
     title: "Security",
@@ -814,6 +837,7 @@ pub static SECURITY: Menu = Menu {
         Row { label: "Device Lock", icon: 29, frames: 1, stat: Stat::SecuritySummary(super::security::Summary::Lock), act: Act::Sub(&SECURITY_LOCK) },
         Row { label: "Login & Access", icon: 42, frames: 1, stat: Stat::SecuritySummary(super::security::Summary::Access), act: Act::Sub(&SECURITY_ACCESS) },
         Row { label: "Network & USB", icon: 17, frames: 1, stat: Stat::SecuritySummary(super::security::Summary::Ports), act: Act::Sub(&SECURITY_PORTS) },
+        Row { label: "Encrypted Storage", icon: 18, frames: 1, stat: Stat::SecuritySummary(super::security::Summary::Vault), act: Act::Sub(&SECURITY_VAULT) },
         Row { label: "Hardening", icon: 47, frames: 1, stat: Stat::SecuritySummary(super::security::Summary::Harden), act: Act::Sub(&SECURITY_HARDEN) },
     ],
 };
@@ -823,6 +847,7 @@ pub fn is_security_menu(menu: &'static Menu) -> bool {
         || std::ptr::eq(menu, &SECURITY_LOCK)
         || std::ptr::eq(menu, &SECURITY_ACCESS)
         || std::ptr::eq(menu, &SECURITY_PORTS)
+        || std::ptr::eq(menu, &SECURITY_VAULT)
         || std::ptr::eq(menu, &SECURITY_HARDEN)
 }
 
@@ -1082,6 +1107,7 @@ pub fn row_status(stat: &Stat, net: &flipper_ui::net::Net) -> String {
         Stat::LinksSummary => links_summary_status(net),
         Stat::TunnelSummary => super::tunnel::summary_status(),
         Stat::TunnelRow(row) => super::tunnel::row_status(*row),
+        Stat::Vault(row) => super::vault::row_status(*row),
         Stat::CapUart => cz::cap_uart_status(),
         Stat::SearchEngine => super::search_engine::status(),
         Stat::TextEditor => super::text_editor::status(),
@@ -1121,6 +1147,8 @@ pub fn dropdown_of(act: &Act) -> Option<super::dropdown::Choice> {
             Some(super::dropdown::Choice::TunnelProfile)
         }
         Act::ShareUplink => Some(super::dropdown::Choice::ShareUplink),
+        Act::Vault(super::vault::Row::Size) => Some(super::dropdown::Choice::VaultSize),
+        Act::Vault(super::vault::Row::Passphrase) => Some(super::dropdown::Choice::VaultPassphrase),
         _ => None,
     }
 }
@@ -1174,6 +1202,7 @@ pub fn menu_buttons(menu: &'static Menu, selected: i32) -> [&'static str; 5] {
             | Act::Sharing
             | Act::SearchEngine => "Cycle",
             Act::TunnelRow(row) => super::tunnel::row_verb(row),
+            Act::Vault(row) => row.verb(),
             #[cfg(feature = "remote")]
             Act::KvmHttps(action) => match action {
                 HttpsAction::Enable => "Enable",
@@ -1449,6 +1478,8 @@ mod tests {
         assert_eq!(menu_trail(&SECURITY_LOCK), "> Settings > Security > Device Lock");
         assert_eq!(menu_trail(&SECURITY_ACCESS), "> Settings > Security > Login & Access");
         assert_eq!(menu_trail(&SECURITY_PORTS), "> Settings > Security > Network & USB");
+        assert!(is_security_menu(&SECURITY_VAULT));
+        assert_eq!(menu_trail(&SECURITY_VAULT), "> Settings > Security > Encrypted Storage");
         assert_eq!(menu_trail(&SECURITY_HARDEN), "> Settings > Security > Hardening");
         assert_eq!(menu_trail(&SETTINGS_INFO), "> Settings > System Info");
         assert_eq!(menu_trail(&SETTINGS_POWER), "> Settings > Power");

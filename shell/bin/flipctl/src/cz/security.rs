@@ -307,6 +307,7 @@ pub enum Summary {
     Lock,
     Access,
     Ports,
+    Vault,
     Harden,
 }
 
@@ -328,6 +329,10 @@ static AUDIT_DONE: AtomicU64 = AtomicU64::new(0);
 /// Counts finished looks, so the menu can be drawn again when one comes in.
 pub fn audit_generation() -> u64 {
     AUDIT_DONE.load(Ordering::Relaxed)
+}
+
+pub(crate) fn redraw_status() {
+    AUDIT_DONE.fetch_add(1, Ordering::Relaxed);
 }
 
 /// Look again on the next ask: something was just changed. Until then nothing is
@@ -481,29 +486,36 @@ pub struct Refused {
 /// What most refusals leave: the helper checks before it changes anything.
 const UNCHANGED: &str = "Nothing was changed.";
 
-fn spawn_job(
+pub(super) fn spawn_job(
     action: flipper_ui::admin::Action,
-    args: &'static [&'static str],
+    args: impl AsRef<[&'static str]> + Send + 'static,
     feed: flipper_ui::admin::Feed,
     done: &'static str,
     heading: &'static str,
-    then: fn() -> Vec<String>,
+    then: impl FnOnce() -> Vec<String> + Send + 'static,
 ) -> Job {
     let (tx, rx) = std::sync::mpsc::channel();
     std::thread::spawn(move || {
         let mut last = String::new();
-        let result = flipper_ui::admin::run_fed(action, args, feed, |line| last = line);
+        let result = flipper_ui::admin::run_fed(action, args.as_ref(), feed, |line| last = line);
         // The helper's own words name what was wrong; sudo's are already put plainly.
         let result = result
             .map(|()| std::iter::once(done.to_string()).chain(then()).collect())
             .map_err(|why| Refused {
                 heading,
-                why: last.strip_prefix("cz-harden: ").map_or(why, sentence),
+                why: if last.starts_with("cz-") { helper_words(&last) } else { why },
             });
         audit_again();
         let _ = tx.send(result);
     });
     rx
+}
+
+pub(super) fn helper_words(output: &str) -> String {
+    let last = output.trim().lines().last().unwrap_or("No answer");
+    sentence(
+        last.split_once(": ").filter(|(name, _)| name.starts_with("cz-")).map_or(last, |p| p.1),
+    )
 }
 
 /// `text` with a capital and a full stop, as the panel's messages are.
@@ -524,15 +536,15 @@ pub fn change_password(
     new: flipper_ui::admin::Zeroizing<String>,
 ) -> Job {
     let line = stdin_line(&new);
-    drop(new);
-    let feed = flipper_ui::admin::Feed { answer: Some(current), stdin: Some(line) };
+    let feed = flipper_ui::admin::Feed { answer: Some(current.clone()), stdin: Some(line) };
+    let change = Change { current, new };
     spawn_job(
         flipper_ui::admin::Action::Password,
-        &[HARDEN, "password"],
+        [HARDEN, "password"],
         feed,
         "Password changed.",
         UNCHANGED,
-        Vec::new,
+        move || super::vault::follow_login(change),
     )
 }
 
@@ -563,7 +575,7 @@ fn new_key_lines(public: &Path) -> Vec<String> {
 pub fn rotate_host_keys(password: flipper_ui::admin::Zeroizing<String>) -> Job {
     spawn_job(
         flipper_ui::admin::Action::Ssh,
-        &[HARDEN, "ssh", "rotate"],
+        [HARDEN, "ssh", "rotate"],
         flipper_ui::admin::Feed { answer: Some(password), stdin: None },
         "SSH host keys replaced.",
         "SSH key rotation failed.",
@@ -647,7 +659,7 @@ fn audit_waiting() -> Audit {
 }
 
 /// A new password as the helper reads it on stdin: one line, kept zeroized.
-fn stdin_line(password: &str) -> flipper_ui::admin::Zeroizing<Vec<u8>> {
+pub(super) fn stdin_line(password: &str) -> flipper_ui::admin::Zeroizing<Vec<u8>> {
     let mut line = flipper_ui::admin::Zeroizing::new(Vec::with_capacity(password.len() + 1));
     line.extend_from_slice(password.as_bytes());
     line.push(b'\n');
@@ -717,7 +729,7 @@ pub fn undo(password: Option<flipper_ui::admin::Zeroizing<String>>) -> Job {
     // The helper stops at the first step that fails, and the steps before it stay.
     spawn_job(
         flipper_ui::admin::Action::Harden,
-        &[HARDEN, "undo"],
+        [HARDEN, "undo"],
         feed,
         "Settings back to default.",
         "Undo stopped.",
@@ -725,7 +737,7 @@ pub fn undo(password: Option<flipper_ui::admin::Zeroizing<String>>) -> Job {
             // The same helper writes the defaults for the CLI and the panel.
             refresh_settings();
             eprintln!("lock           back to default: keys, not at boot, no auto-lock");
-            Vec::new()
+            super::vault::keep_passphrase()
         },
     )
 }
@@ -744,10 +756,11 @@ pub fn harden(
     new_password: Option<Change>,
     password: Option<flipper_ui::admin::Zeroizing<String>>,
 ) -> Job {
-    let (args, feed): (&'static [&'static str], _) = match new_password {
+    let (args, feed): (&'static [&'static str], _) = match &new_password {
         Some(change) => {
             let line = stdin_line(&change.new);
-            let feed = flipper_ui::admin::Feed { answer: Some(change.current), stdin: Some(line) };
+            let answer = Some(change.current.clone());
+            let feed = flipper_ui::admin::Feed { answer, stdin: Some(line) };
             (&[HARDEN, "harden", "password"], feed)
         }
         None => (&[HARDEN, "harden"], flipper_ui::admin::Feed { answer: password, stdin: None }),
@@ -759,7 +772,7 @@ pub fn harden(
         feed,
         "Device hardened.",
         "Hardening stopped.",
-        || {
+        move || {
             change(|s| {
                 s.unlock = Unlock::Password;
                 s.at_boot = true;
@@ -768,7 +781,7 @@ pub fn harden(
                 }
             });
             eprintln!("lock           hardened: password, at boot, auto-lock");
-            Vec::new()
+            new_password.map_or_else(Vec::new, super::vault::follow_login)
         },
     )
 }
@@ -930,6 +943,7 @@ pub fn summary_status(summary: Summary) -> String {
             let usb_on = cz::usb_gadget_mode() != "off";
             ports_summary_of(cz::stealth_enabled(), kvm_on, usb_on)
         }
+        Summary::Vault => super::vault::summary().into(),
         Summary::Harden => harden_summary_of(settings(), audit()),
     }
 }

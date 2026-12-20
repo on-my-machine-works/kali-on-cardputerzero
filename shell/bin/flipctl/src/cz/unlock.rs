@@ -18,6 +18,7 @@ use super::{
     lock,
     prompt::{Kind, Reveal},
     security,
+    vault::{self, Answer},
 };
 use flipper_ui::{
     admin::{self, Zeroizing},
@@ -103,6 +104,8 @@ impl Entry {
             Purpose::Unlock => "Device locked",
             Purpose::Confirm => "Password lock",
             Purpose::Change | Purpose::ChangeVnc | Purpose::Apply => "Login password",
+            Purpose::OpenVault | Purpose::ChangeVault => "Storage vault",
+            Purpose::NewVault => "New passphrase",
         })
     }
 
@@ -143,8 +146,8 @@ pub use super::security::Change;
 struct Outcome {
     accepted: bool,
     change: Option<Change>,
-    /// The password given, for [`Purpose::Apply`]: sudo gets it, when it asks.
     password: Option<Zeroizing<String>>,
+    failed: Option<String>,
 }
 
 pub struct Panel<'a> {
@@ -314,13 +317,32 @@ impl Panel<'_> {
         self.run(Purpose::Apply, public).map(|o| o.password)
     }
 
+    pub fn new_passphrase(
+        &mut self,
+        public: &mut Vec<Gray8>,
+    ) -> std::io::Result<Option<Zeroizing<String>>> {
+        self.run(Purpose::NewVault, public).map(|o| o.password)
+    }
+
+    pub fn open_vault(
+        &mut self,
+        public: &mut Vec<Gray8>,
+    ) -> std::io::Result<Option<Result<(), String>>> {
+        let outcome = self.run(Purpose::OpenVault, public)?;
+        Ok(outcome.failed.map(Err).or(outcome.accepted.then_some(Ok(()))))
+    }
+
     fn run(&mut self, purpose: Purpose, public: &mut Vec<Gray8>) -> std::io::Result<Outcome> {
         let screen = self.screen;
         let before = screen.get_screen();
         let modal = (screen.get_modal_lines(), screen.get_modal_left(), screen.get_modal_right());
         let full = Rect::new(0, 0, PANEL_W, PANEL_H);
         let vnc = purpose == Purpose::ChangeVnc;
-        let title = if vnc { "New VNC password" } else { "New password" };
+        let title = match purpose {
+            Purpose::ChangeVnc => "New VNC password",
+            p if p.vault() => "New passphrase",
+            _ => "New password",
+        };
         let mut entry = Entry::new(purpose);
         self.input.set_ext_passthrough(false);
         self.input.swallow_wake_and_clear();
@@ -329,16 +351,15 @@ impl Panel<'_> {
         let mut lit = false;
         let mut stage = match purpose {
             Purpose::Unlock => Stage::Banner,
-            Purpose::Confirm | Purpose::Change | Purpose::ChangeVnc | Purpose::Apply => {
-                Stage::Password
-            }
+            Purpose::NewVault => Stage::New,
+            _ => Stage::Password,
         };
         stage.show(screen);
         screen.set_kb_pressed_slot(-1);
         // Its own buffer, panel-sized from the start: sealed at boot, the shell may
         // not have drawn a frame yet, and the prompt can end before it draws one.
         let mut private = vec![Gray8::default(); usize::from(PANEL_W) * usize::from(PANEL_H)];
-        let mut checking: Option<Receiver<bool>> = None;
+        let mut checking: Option<Receiver<Answer>> = None;
         let mut retry = false;
         let mut shown_wait = u64::MAX;
         let mut dirty = true;
@@ -361,7 +382,8 @@ impl Panel<'_> {
             if !self.input.connected() || now.duration_since(last_key) >= stage.idle() {
                 break;
             }
-            let wait = if checking.is_some() { 0 } else { security::wait_secs() };
+            let wait =
+                if checking.is_some() || purpose.vault() { 0 } else { security::wait_secs() };
             if wait != shown_wait {
                 shown_wait = wait;
                 dirty = true;
@@ -386,7 +408,7 @@ impl Panel<'_> {
                 while self.input.poll_typed().is_some() {}
                 match rx.try_recv() {
                     Err(TryRecvError::Empty) => {}
-                    Ok(true) if purpose == Purpose::Change || vnc => {
+                    Ok(Answer::Right) if purpose == Purpose::Change || vnc => {
                         security::note_right();
                         checking = None;
                         current = Some(Zeroizing::new(std::mem::take(&mut entry.input.text)));
@@ -396,11 +418,15 @@ impl Panel<'_> {
                         self.input.swallow_wake_and_clear();
                         dirty = true;
                     }
-                    Ok(true) => {
-                        security::note_right();
+                    Ok(Answer::Right) => {
+                        if !purpose.vault() {
+                            security::note_right();
+                        }
                         outcome.accepted = true;
                         if purpose == Purpose::Unlock {
                             eprintln!("lock           unlocked with the password");
+                            let password = std::mem::take(&mut entry.input.text);
+                            vault::screen_unlocked(Some(Zeroizing::new(password)));
                         }
                         if purpose == Purpose::Apply {
                             outcome.password =
@@ -408,8 +434,14 @@ impl Panel<'_> {
                         }
                         break;
                     }
-                    Ok(false) | Err(TryRecvError::Disconnected) => {
-                        security::note_wrong();
+                    Ok(Answer::Failed(why)) => {
+                        outcome.failed = Some(why);
+                        break;
+                    }
+                    Ok(Answer::Wrong) | Err(TryRecvError::Disconnected) => {
+                        if !purpose.vault() {
+                            security::note_wrong();
+                        }
                         checking = None;
                         retry = true;
                         entry.edited = false;
@@ -448,6 +480,8 @@ impl Panel<'_> {
                         if current.as_ref().is_some_and(|c| c.as_str() == typed.as_str()) {
                             note = Some(if vnc {
                                 "Choose a different password."
+                            } else if purpose.vault() {
+                                "That is the current passphrase."
                             } else {
                                 "That is the current password."
                             });
@@ -456,6 +490,8 @@ impl Panel<'_> {
                             first = Some(Zeroizing::new(std::mem::take(&mut entry.input.text)));
                             entry = Entry::titled(if vnc {
                                 "Repeat VNC password"
+                            } else if purpose.vault() {
+                                "New passphrase again"
                             } else {
                                 "New password again"
                             });
@@ -465,8 +501,12 @@ impl Panel<'_> {
                     }
                     Step::Submit if stage == Stage::Again => {
                         if first.as_ref().is_some_and(|f| f.as_str() == entry.input.text.as_str()) {
-                            if let (Some(current), Some(new)) = (current.take(), first.take()) {
-                                outcome.change = Some(Change { current, new });
+                            match (current.take(), first.take()) {
+                                (Some(current), Some(new)) => {
+                                    outcome.change = Some(Change { current, new });
+                                }
+                                (None, new) => outcome.password = new,
+                                _ => {}
                             }
                             outcome.accepted = true;
                             break;
@@ -475,6 +515,12 @@ impl Panel<'_> {
                         note = Some("They did not match. Try again.");
                         entry = Entry::titled(title);
                         stage = Stage::New;
+                    }
+                    Step::Submit if purpose == Purpose::ChangeVault => {
+                        current = Some(Zeroizing::new(std::mem::take(&mut entry.input.text)));
+                        entry = Entry::titled(title);
+                        stage = Stage::New;
+                        stage.show(screen);
                     }
                     Step::Submit => {
                         // A copy is checked, and cleared when it has been. The field
@@ -485,7 +531,13 @@ impl Panel<'_> {
                         secret.push_str(&entry.input.text);
                         let (tx, rx) = mpsc::channel();
                         std::thread::spawn(move || {
-                            let _ = tx.send(security::check_password(&mut secret));
+                            let _ = tx.send(if purpose == Purpose::OpenVault {
+                                vault::open(&mut secret)
+                            } else if security::check_password(&mut secret) {
+                                Answer::Right
+                            } else {
+                                Answer::Wrong
+                            });
                         });
                         checking = Some(rx);
                     }
@@ -556,7 +608,7 @@ fn stage_kind(
 ) -> Kind {
     match stage {
         Stage::New | Stage::Again => Kind::NewPassword {
-            vnc: purpose == Purpose::ChangeVnc,
+            purpose,
             again: stage == Stage::Again,
             note: note.filter(|_| !entry.edited),
         },

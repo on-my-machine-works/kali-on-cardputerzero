@@ -4271,6 +4271,7 @@ fn png(
             "security-lock" | "security-drop" => &demo::SECURITY_LOCK,
             "security-access" | "security-access-drop" => &demo::SECURITY_ACCESS,
             "security-ports" => &demo::SECURITY_PORTS,
+            "security-vault" => &demo::SECURITY_VAULT,
             "security-harden" => &demo::SECURITY_HARDEN,
             "idle" => {
                 screen.set_screen(Screen::Idle);
@@ -4575,17 +4576,34 @@ fn png(
                 "Login password",
                 "kali",
             ),
-            "password-short" => {
-                (Kind::NewPassword { vnc: false, again: false, note: None }, "New password", "kal")
-            }
+            "password-short" => (
+                Kind::NewPassword { purpose: Purpose::Change, again: false, note: None },
+                "New password",
+                "kal",
+            ),
             "password-again" => (
-                Kind::NewPassword { vnc: false, again: true, note: None },
+                Kind::NewPassword { purpose: Purpose::Change, again: true, note: None },
                 "New password again",
                 "new-pass1",
             ),
+            "password-vault" => (
+                Kind::Unlock {
+                    purpose: Purpose::OpenVault,
+                    retry: false,
+                    wait: 0,
+                    checking: false,
+                },
+                "Storage vault",
+                "kalikali",
+            ),
+            "password-vault-again" => (
+                Kind::NewPassword { purpose: Purpose::NewVault, again: true, note: None },
+                "New passphrase again",
+                "kalikali",
+            ),
             "password-mismatch" => (
                 Kind::NewPassword {
-                    vnc: false,
+                    purpose: Purpose::Change,
                     again: false,
                     note: Some("They did not match. Try again."),
                 },
@@ -4593,7 +4611,7 @@ fn png(
                 "",
             ),
             _ => (
-                Kind::NewPassword { vnc: false, again: false, note: None },
+                Kind::NewPassword { purpose: Purpose::Change, again: false, note: None },
                 "New password",
                 "new-pass1",
             ),
@@ -5113,6 +5131,8 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
         /// Settings > Security > Undo Harden.
         UndoHarden,
         LowBattery,
+        CreateVault,
+        RemoveVault,
     }
     /// A change that rests on the login password: it waits for the password to be
     /// confirmed on the panel.
@@ -5123,6 +5143,7 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
         SudoAsk,
         Harden,
         UndoHarden,
+        CreateVault,
     }
     /// Cut to the dialog's width, in its own font.
     fn dialog_fit(text: String) -> String {
@@ -5230,6 +5251,39 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
             "Try again when it is done.".to_string(),
         ];
         Dialog { lines, left: "Back", right: "", act: DialogAct::None }
+    }
+    fn vault_dialog(row: cz::vault::Row) -> Dialog {
+        use cz::vault::{size_at, size_label, Row};
+        let (lines, left, right, act) = match row {
+            Row::Create if size_at().is_none() => (
+                ["Not enough free space.", "768 MiB is the least.", ""],
+                "Back",
+                "",
+                DialogAct::None,
+            ),
+            Row::Create => (
+                [
+                    "Encrypt ~/captures?",
+                    "Its files move into the vault.",
+                    "If you forget the passphrase, the files are lost.",
+                ],
+                "Cancel",
+                "Next",
+                DialogAct::CreateVault,
+            ),
+            _ => (
+                ["Delete the vault?", "Every file in ~/captures", "is lost for good."],
+                "Cancel",
+                "Delete",
+                DialogAct::RemoveVault,
+            ),
+        };
+        let mut lines: Vec<String> =
+            lines.into_iter().filter(|l| !l.is_empty()).map(str::to_string).collect();
+        if act == DialogAct::CreateVault {
+            lines[0] = format!("Encrypt ~/captures? ({})", size_label());
+        }
+        Dialog { lines, left, right, act }
     }
     /// Up while the SSH host keys are made. No button: it is still running.
     fn rotating_dialog() -> Dialog {
@@ -6202,6 +6256,18 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
         }};
     }
 
+    macro_rules! redraw_rows {
+        () => {{
+            let menu = stack.last().unwrap().0;
+            let items = screen.get_items();
+            let held = slint::Model::row_data(&items, selected as usize).map(|item| item.label);
+            demo::apply_stack(&screen, &stack, &net_now);
+            let at = demo::rows(menu).iter().position(|r| held.as_deref() == Some(r.label));
+            selected = at.unwrap_or(0) as i32;
+            window.request_redraw();
+        }};
+    }
+
     // The home screen, from wherever we are: what Back would drop on the way out of
     // each screen, dropped at once, and the menu back to its top. Esc does this from
     // our own screens, and an app does it with `POST /home` for an Esc it leaves.
@@ -6373,13 +6439,47 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
                             sink,
                             backlight: &mut cz.backlight,
                         };
-                        if matches!(purpose, Purpose::Change | Purpose::ChangeVnc) {
+                        if purpose == Purpose::OpenVault {
+                            match panel.open_vault(&mut frame)? {
+                                Some(Ok(())) => {
+                                    let lines = vec!["Vault unlocked.".to_string()];
+                                    notice = Some((lines, Instant::now() + Duration::from_secs(2)));
+                                }
+                                Some(Err(why)) => {
+                                    let words: Vec<String> =
+                                        why.split(' ').map(str::to_string).collect();
+                                    let mut lines = vec!["The vault did not open.".to_string()];
+                                    lines.extend(dialog_wrap(&words));
+                                    dialog = Some(Dialog {
+                                        lines,
+                                        left: "Back",
+                                        right: "",
+                                        act: DialogAct::None,
+                                    });
+                                }
+                                None => {}
+                            }
+                            demo::apply_stack(&screen, &stack, &net_now);
+                            false
+                        } else if purpose == Purpose::NewVault {
+                            if let Some(passphrase) = panel.new_passphrase(&mut frame)? {
+                                eprintln!("vault          creating");
+                                harden = cz::vault::create(passphrase, false);
+                                demo::apply_stack(&screen, &stack, &net_now);
+                            }
+                            false
+                        } else if matches!(
+                            purpose,
+                            Purpose::Change | Purpose::ChangeVnc | Purpose::ChangeVault
+                        ) {
                             let change = panel.change(purpose, &mut frame)?;
                             if change.is_some() && harden.is_some() {
                                 dialog = Some(busy_dialog());
                             } else if let Some(change) = change {
                                 harden = Some(if purpose == Purpose::ChangeVnc {
                                     cz::vnc_password::change(change.new)
+                                } else if purpose == Purpose::ChangeVault {
+                                    cz::vault::change_passphrase(change)
                                 } else if hardening {
                                     eprintln!("security       hardening, with a new password");
                                     cz::security::harden(Some(change), None)
@@ -6452,6 +6552,31 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
                                         eprintln!("security       back to the defaults");
                                         Some(cz::security::undo(Some(password)))
                                     }
+                                    Some(Confirmed::CreateVault)
+                                        if *password == "kali"
+                                            || password.chars().count()
+                                                < cz::vault::MIN_PASSPHRASE =>
+                                    {
+                                        dialog = Some(Dialog {
+                                            lines: vec![
+                                                "Change your login password".into(),
+                                                "to 8 or more characters".into(),
+                                                "or use a separate passphrase.".into(),
+                                            ],
+                                            left: "Back",
+                                            right: "",
+                                            act: DialogAct::None,
+                                        });
+                                        None
+                                    }
+                                    Some(Confirmed::CreateVault) => {
+                                        eprintln!(
+                                            "vault          creating, with the login password"
+                                        );
+                                        let job = cz::vault::create(password, true);
+                                        demo::apply_stack(&screen, &stack, &net_now);
+                                        job
+                                    }
                                     None => None,
                                 };
                             }
@@ -6491,9 +6616,7 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
                         }
                         window.request_redraw();
                     }
-                    (Purpose::Change | Purpose::ChangeVnc | Purpose::Apply, _) | (_, false) => {
-                        window.request_redraw()
-                    }
+                    _ => window.request_redraw(),
                 }
             }
         }
@@ -6899,6 +7022,7 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
             }
 
             if lock.feed(lock_events, Instant::now()) {
+                cz::vault::screen_unlocked(None);
                 cz.backlight.wake(Instant::now());
                 dialog = lock_prev_dialog.take();
                 #[cfg(feature = "wayland")]
@@ -6981,6 +7105,7 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
                 // Dark at once, with nothing shown. An app in front stays in front for
                 // Web KVM; it gets no keys from the device and no light.
                 lock.seal();
+                cz::vault::screen_locked();
                 if physical_panel {
                     lock.sync_mtp(false);
                 }
@@ -7016,6 +7141,7 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
             } else if lock.want_now || lock.tab_held(Instant::now()) {
                 let from_tab = lock.tab_down_since.is_some();
                 lock.lock(from_tab, Instant::now());
+                cz::vault::screen_locked();
                 if switcher.is_some() {
                     switcher = None;
                     screen.set_screen(before_switcher);
@@ -7056,14 +7182,12 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
             }
         }
 
-        // A fresh look at what the device leaves open: the Security menus show it.
+        let current = stack.last().unwrap().0;
         let seen = cz::security::audit_generation();
         if seen != security_seen {
             security_seen = seen;
-            let current = stack.last().unwrap().0;
             if screen.get_screen() == Screen::Menu && demo::is_security_menu(current) {
-                demo::apply_stack(&screen, &stack, &net_now);
-                window.request_redraw();
+                redraw_rows!();
             }
         }
 
@@ -7419,6 +7543,9 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
         // half deaf.
         let fs_changed = cz.cfg_watch.poll_changed();
         if fs_changed {
+            if demo::is_security_menu(stack.last().unwrap().0) {
+                cz::security::redraw_status();
+            }
             cz::security::refresh_settings();
             cz.cfg_dirty = true;
             if let Some(now) = status.refresh_now() {
@@ -7957,7 +8084,7 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
                         }
                     }
                     if screen.get_screen() == Screen::Menu {
-                        demo::apply_stack(&screen, &stack, &net_now);
+                        redraw_rows!();
                     }
                     window.request_redraw();
                 }
@@ -9218,6 +9345,16 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
                                 cz::security::set_unlock(cz::security::Unlock::Keys);
                                 demo::apply_stack(&screen, &stack, &net_now);
                             }
+                            Some((cz::dropdown::Choice::VaultSize, at)) => {
+                                dropdown = None;
+                                cz::vault::set_size(at);
+                                demo::apply_stack(&screen, &stack, &net_now);
+                            }
+                            Some((cz::dropdown::Choice::VaultPassphrase, at)) => {
+                                dropdown = None;
+                                cz::vault::set_own_passphrase(at == 1);
+                                demo::apply_stack(&screen, &stack, &net_now);
+                            }
                             // Keys only shows the keys that will still log in first,
                             // or says that none would.
                             Some((cz::dropdown::Choice::LowBattery, at)) => {
@@ -9999,6 +10136,7 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
             let visible = demo::rows(stack.last().unwrap().0);
             let rows = visible.len() as i32;
             let Some(row) = visible.get(selected as usize).copied() else {
+                redraw_rows!();
                 continue;
             };
             let is_toggle = matches!(
@@ -10009,7 +10147,7 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
                     | demo::Act::Stealth
                     | demo::Act::CapUart
                     | demo::Act::LockAtBoot
-            );
+            ) || matches!(row.act, demo::Act::Vault(v) if v.toggles());
             let is_step = matches!(
                 row.act,
                 demo::Act::Theme
@@ -10102,6 +10240,7 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
                             rail.toggle();
                         }
                         demo::Act::LockAtBoot => cz::security::toggle_lock_at_boot(),
+                        demo::Act::Vault(row) => cz::vault::toggle(row),
                         demo::Act::Stealth => {
                             if flipper_ui::leds::cz::toggle_stealth() {
                                 cz.last_stealth_shown = flipper_ui::leds::cz::stealth_enabled();
@@ -10277,6 +10416,7 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
                             rail.toggle();
                         }
                         demo::Act::LockAtBoot => cz::security::toggle_lock_at_boot(),
+                        demo::Act::Vault(row) => cz::vault::toggle(row),
                         demo::Act::Stealth => {
                             if flipper_ui::leds::cz::toggle_stealth() {
                                 cz.last_stealth_shown = flipper_ui::leds::cz::stealth_enabled();
@@ -10583,6 +10723,20 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
                         confirm_for = Some(Confirmed::AuthorizeKey(key.clone()));
                     } else if slot == Some(4) && d.act == DialogAct::RotateHostKeys {
                         confirm_for = Some(Confirmed::RotateHostKeys);
+                    } else if slot == Some(4) && d.act == DialogAct::CreateVault {
+                        if cz::vault::own_passphrase() {
+                            change_password = Some(cz::unlock::Purpose::NewVault);
+                        } else {
+                            confirm_for = Some(Confirmed::CreateVault);
+                        }
+                    } else if slot == Some(4) && d.act == DialogAct::RemoveVault {
+                        if harden.is_some() {
+                            dialog = Some(busy_dialog());
+                        } else {
+                            eprintln!("vault          deleting");
+                            harden = Some(cz::vault::remove());
+                            demo::apply_stack(&screen, &stack, &net_now);
+                        }
                     } else if slot == Some(4) && d.act == DialogAct::UndoHarden {
                         confirm_for = Some(Confirmed::UndoHarden);
                     } else if slot == Some(4) && d.act == DialogAct::SudoAsk {
@@ -11586,6 +11740,21 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
                             dialog = Some(busy_dialog());
                         }
                         demo::Act::ChangePassword => change_password = Some(cz::unlock::Purpose::Change),
+                        demo::Act::Vault(_) if harden.is_some() => dialog = Some(busy_dialog()),
+                        demo::Act::Vault(row) => {
+                            use cz::{unlock::Purpose, vault::Row};
+                            match row {
+                                Row::Create | Row::Remove => dialog = Some(vault_dialog(*row)),
+                                Row::Unlock => change_password = Some(Purpose::OpenVault),
+                                Row::Change => change_password = Some(Purpose::ChangeVault),
+                                Row::Lock => {
+                                    eprintln!("vault          locking");
+                                    harden = Some(cz::vault::lock_now());
+                                    demo::apply_stack(&screen, &stack, &net_now);
+                                }
+                                _ => {}
+                            }
+                        }
                         demo::Act::GeneratePassword => {
                             confirm_for = Some(Confirmed::Preview(cz::unlock::Preview::Login));
                         }

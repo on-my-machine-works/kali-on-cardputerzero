@@ -113,6 +113,7 @@ pub fn row_status(stat: &Stat) -> Option<String> {
                 super::security::Summary::Lock => "Password, 5m",
                 super::security::Summary::Access => "Hardened",
                 super::security::Summary::Ports => "Web KVM + USB",
+                super::security::Summary::Vault => "Locked",
                 super::security::Summary::Harden => "Hardened",
             }
             .into(),

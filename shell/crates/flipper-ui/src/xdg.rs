@@ -189,6 +189,7 @@ impl ConfigWatch {
             base.join("cardputerzero"),
             rt,
             PathBuf::from("/etc/default"),
+            PathBuf::from("/dev/mapper"),
             tun_dir.clone(),
         ];
         if !tun_dir.is_dir() {

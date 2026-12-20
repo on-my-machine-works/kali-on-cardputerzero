@@ -33,6 +33,8 @@ pub enum Choice {
     ShareUplink,
     /// Settings > Power > Low Battery Warning.
     LowBattery,
+    VaultSize,
+    VaultPassphrase,
 }
 
 /// What each SSH entry sets, in the order of [`Choice::options`].
@@ -65,7 +67,8 @@ impl Choice {
                 &["OFF", "Sidekick", "Shield", "Router", "Surgical", "Dropbox", "IoT-Tap"]
             }
             Choice::LowBattery => &["OFF", "5%", "10%", "15%", "20%"],
-            Choice::TunnelProfile | Choice::ShareUplink => &[],
+            Choice::VaultPassphrase => &super::vault::PASSPHRASES,
+            Choice::TunnelProfile | Choice::ShareUplink | Choice::VaultSize => &[],
         }
     }
 
@@ -73,11 +76,20 @@ impl Choice {
     /// Returns `None` while an async background query is still finding the current state.
     pub fn resolved(self) -> Option<(Vec<String>, Vec<String>, usize, usize)> {
         match self {
-            Choice::Unlock | Choice::Ssh | Choice::Sudo | Choice::LowBattery => {
+            Choice::Unlock
+            | Choice::Ssh
+            | Choice::Sudo
+            | Choice::LowBattery
+            | Choice::VaultPassphrase => {
                 let cur = self.current()?;
                 let opts: Vec<String> = self.options().iter().map(|s| (*s).to_string()).collect();
                 let vals = opts.clone();
                 Some((opts, vals, cur, cur))
+            }
+            Choice::VaultSize => {
+                let opts = super::vault::size_labels();
+                let at = super::vault::size_at()?;
+                Some((opts.clone(), opts, at, at))
             }
             Choice::VncEncryption => {
                 let now = super::vnc_password::encryption()?;
@@ -144,6 +156,7 @@ impl Choice {
                 let level = super::low_battery::threshold();
                 super::low_battery::THRESHOLDS.iter().position(|&at| at == level)
             }
+            Choice::VaultPassphrase => Some(usize::from(super::vault::own_passphrase())),
             Choice::Ssh => {
                 audit().and_then(|a| a.ssh).and_then(|ssh| SSH_AT.iter().position(|&at| at == ssh))
             }
@@ -151,6 +164,7 @@ impl Choice {
                 .and_then(|a| a.sudo_open)
                 .and_then(|open| SUDO_OPEN_AT.iter().position(|&at| at == open)),
             Choice::VncEncryption
+            | Choice::VaultSize
             | Choice::TunnelScene
             | Choice::TunnelProfile
             | Choice::ShareUplink => {
@@ -163,6 +177,7 @@ impl Choice {
     /// The row's value, as its chip shows it.
     pub fn status(self) -> String {
         match self {
+            Choice::VaultSize => super::vault::size_label().into(),
             Choice::TunnelScene => super::tunnel::scene_status(),
             Choice::TunnelProfile => super::tunnel::profile_status(),
             Choice::ShareUplink => super::tunnel::share_uplink_status(),
