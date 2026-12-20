@@ -7449,10 +7449,11 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
                 }
             }
         } else {
-            let need_usb_upgrade =
-                cz.active_kvm_cfg.as_ref().is_some_and(|(m, _, cnt)| {
-                    *m == flipper_ui::leds::cz::WebKvmMode::Usb && *cnt < 2
-                }) && rebind.elapsed() >= Duration::from_secs(5);
+            let need_usb_upgrade = cz
+                .active_kvm_cfg
+                .as_ref()
+                .is_some_and(|(m, _, _)| *m == flipper_ui::leds::cz::WebKvmMode::Usb)
+                && rebind.elapsed() >= Duration::from_secs(5);
             if cz.kvm_sync_now || fs_changed || need_usb_upgrade {
                 let try_usb = need_usb_upgrade && !cz.kvm_sync_now && !fs_changed;
                 cz.kvm_sync_now = false;

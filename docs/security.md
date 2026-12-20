@@ -22,7 +22,7 @@ On an unknown or hostile network, you can close incoming access in seconds:
   - **Turns off LAN Web KVM** until you turn Stealth Mode off. Web KVM over `USB` still works.
 - **Using Web KVM (`:8899`) safely**:
   - Web KVM is **off by default**, so nothing listens on port `8899`.
-  - Open **Web KVM** from **Network**, and set **Mode** to **`USB`** (only over the USB-C cable) or **`LAN`** (Wi-Fi and Ethernet, when Stealth Mode is off).
+  - Open **Web KVM** from **Network**, and set **Mode** to **`USB`** (loopback and USB-C only, including while a tunnel is active) or **`LAN`** (Wi-Fi and Ethernet, when Stealth Mode is off).
   - Enter the **PIN** shown below **Mode** in your browser. Over HTTP, the PIN and the session are not encrypted. On shared networks, use [HTTPS](web-kvm.md#https-and-sudo).
   - When you are done, set **Mode** to **OFF**. Port `8899` closes immediately. `Log out` in the top bar ends the login in one browser only.
 - **Choosing the PIN** in **Web KVM**:

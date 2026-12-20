@@ -252,7 +252,8 @@ pub struct RemoteView {
     events: Receiver<KeyEvent>,
     raw_events: Receiver<(u32, RawKeyEvent)>,
     addr: std::net::SocketAddr,
-    bound_addrs: Vec<std::net::SocketAddr>,
+    listeners: Vec<Arc<TcpListener>>,
+    usb_index: u32,
     last_viewers: usize,
     /// Each key that is down, with the id of the viewer that holds it.
     held: Vec<(u32, u16)>,
@@ -271,18 +272,69 @@ impl Drop for RemoteView {
                 viewer.ready.notify_all();
             }
         }
-        for addr in &self.bound_addrs {
-            let target = match addr {
-                std::net::SocketAddr::V4(v4) if v4.ip().is_unspecified() => {
-                    std::net::SocketAddr::from(([127, 0, 0, 1], v4.port()))
-                }
-                std::net::SocketAddr::V6(v6) if v6.ip().is_unspecified() => {
-                    std::net::SocketAddr::from(([0, 0, 0, 0, 0, 0, 0, 1], v6.port()))
-                }
-                other => *other,
-            };
-            let _ = TcpStream::connect_timeout(&target, Duration::from_millis(20));
+        // A connection from this process would arrive over lo and cannot
+        // wake an accept bound to the USB device. Shut down the sockets directly.
+        for listener in &self.listeners {
+            use std::os::fd::AsRawFd;
+            unsafe { libc::shutdown(listener.as_raw_fd(), libc::SHUT_RDWR) };
         }
+    }
+}
+
+fn usb_index() -> u32 {
+    unsafe { libc::if_nametoindex(c"usb0".as_ptr()) }
+}
+
+// Linux accepts packets for local IPs on other interfaces too. Apply the
+// ingress restriction before listen(), even for a peer with a USB source IP.
+fn private_listener(addr: &str) -> std::io::Result<TcpListener> {
+    use std::io::{Error, ErrorKind};
+    use std::net::SocketAddrV4;
+    use std::os::fd::FromRawFd;
+
+    let denied = || Error::new(ErrorKind::InvalidInput, "invalid USB listener address");
+    let addr = addr.parse::<SocketAddrV4>().map_err(|_| denied())?;
+    let device = match addr.ip().octets() {
+        [127, 0, 0, 1] => c"lo",
+        [10, 55, 0, 1] => c"usb0",
+        _ => return Err(denied()),
+    };
+    let sock = libc::sockaddr_in {
+        sin_family: libc::AF_INET as _,
+        sin_port: addr.port().to_be(),
+        sin_addr: libc::in_addr { s_addr: u32::from_ne_bytes(addr.ip().octets()) },
+        sin_zero: [0; 8],
+    };
+    // SAFETY: fd is owned by listener immediately on success. All option
+    // buffers and the IPv4 sockaddr remain live through their system calls.
+    unsafe {
+        let fd = libc::socket(libc::AF_INET, libc::SOCK_STREAM | libc::SOCK_CLOEXEC, 0);
+        if fd < 0 {
+            return Err(Error::last_os_error());
+        }
+        let listener = TcpListener::from_raw_fd(fd);
+        let yes: libc::c_int = 1;
+        if libc::setsockopt(
+            fd,
+            libc::SOL_SOCKET,
+            libc::SO_BINDTODEVICE,
+            device.as_ptr().cast(),
+            device.to_bytes_with_nul().len() as _,
+        ) != 0
+            || libc::setsockopt(
+                fd,
+                libc::SOL_SOCKET,
+                libc::SO_REUSEADDR,
+                (&yes as *const libc::c_int).cast(),
+                size_of_val(&yes) as _,
+            ) != 0
+            || libc::bind(fd, (&sock as *const libc::sockaddr_in).cast(), size_of_val(&sock) as _)
+                != 0
+            || libc::listen(fd, 64) != 0
+        {
+            return Err(Error::last_os_error());
+        }
+        Ok(listener)
     }
 }
 
@@ -305,9 +357,11 @@ impl RemoteView {
         vnc::reset();
         let mut listeners = Vec::new();
         let mut last_err = None;
+        let private = auth.as_ref().is_some_and(|cfg| cfg.usb_only);
+        let index = if private { usb_index() } else { 0 };
         for addr in addrs {
-            match TcpListener::bind(addr) {
-                Ok(l) => listeners.push(l),
+            match if private { private_listener(addr) } else { TcpListener::bind(addr) } {
+                Ok(l) => listeners.push(Arc::new(l)),
                 Err(e) => last_err = Some(e),
             }
         }
@@ -315,11 +369,7 @@ impl RemoteView {
             return Err(last_err.unwrap_or_else(|| std::io::Error::other("no addresses to bind")));
         }
 
-        let mut bound_addrs = Vec::with_capacity(listeners.len());
-        for l in &listeners {
-            bound_addrs.push(l.local_addr()?);
-        }
-        let local = bound_addrs[0];
+        let local = listeners[0].local_addr()?;
 
         let shared = Arc::new(Shared {
             connections: Mutex::new(Vec::new()),
@@ -336,7 +386,8 @@ impl RemoteView {
         let (tx, events) = mpsc::channel();
         let (raw_tx, raw_events) = mpsc::channel();
 
-        for listener in listeners {
+        for listener in &listeners {
+            let listener = listener.clone();
             let shared = shared.clone();
             let tx = tx.clone();
             let raw_tx = raw_tx.clone();
@@ -354,7 +405,8 @@ impl RemoteView {
             events,
             raw_events,
             addr: local,
-            bound_addrs,
+            listeners,
+            usb_index: index,
             last_viewers: 0,
             held: Vec::new(),
         })
@@ -365,7 +417,14 @@ impl RemoteView {
     }
 
     pub fn bound_count(&self) -> usize {
-        self.bound_addrs.len()
+        self.listeners.len()
+    }
+
+    /// A USB switch cycle can recreate usb0 with a different kernel index.
+    pub fn usb_binding_changed(&self) -> bool {
+        let now = usb_index();
+        now != self.usb_index
+            || (now != 0 && self.listeners.len() < 2 && TcpListener::bind("10.55.0.1:8899").is_ok())
     }
 
     /// Pop the next direct PC keyboard event (`{"evdev": code, "down": bool, "ch": "..."}`).
@@ -498,7 +557,7 @@ impl InputSource for RemoteView {
 }
 
 fn accept_loop(
-    listener: TcpListener,
+    listener: Arc<TcpListener>,
     shared: Arc<Shared>,
     tx: Sender<KeyEvent>,
     raw_tx: Sender<(u32, RawKeyEvent)>,

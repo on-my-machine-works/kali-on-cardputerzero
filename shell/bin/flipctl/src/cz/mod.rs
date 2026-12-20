@@ -137,11 +137,11 @@ pub fn sync_managed_web_kvm(
     let pin = cz::web_kvm_pin();
     let need_rebind = match active_cfg.as_ref() {
         None => true,
-        Some((cur_mode, cur_pin, bound_cnt)) => {
+        Some((cur_mode, cur_pin, _)) => {
             if *cur_mode != effective || *cur_pin != pin || web.is_none() {
                 true
-            } else if try_usb_upgrade && effective == WebKvmMode::Usb && *bound_cnt < 2 {
-                std::net::TcpListener::bind("10.55.0.1:8899").is_ok()
+            } else if try_usb_upgrade && effective == WebKvmMode::Usb {
+                web.as_ref().is_some_and(RemoteView::usb_binding_changed)
             } else {
                 false
             }
