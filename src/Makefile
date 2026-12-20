@@ -38,7 +38,11 @@ check: apps
 	"$$tmp"; \
 	$(CXX) -std=c++20 -O2 -Wall -Wextra -Werror tests/qr-decoder.cpp -ldl -o "$$tmp"; \
 	"$$tmp"; \
-	echo "[OK] QR resolution and sampling"
+	$(CXX) -std=c++20 -O2 -Wall -Wextra -Werror tests/camera.cpp -ldl -o "$$tmp"; \
+	"$$tmp"; \
+	$(CXX) -std=c++20 -O2 -Wall -Wextra -Werror -DCZ_CAMERA_FAKE cz-camera-engine.cpp -ldl -pthread -o "$$tmp"; \
+	"$$tmp" --help 2>/dev/null; \
+	echo "[OK] QR resolution and sampling, camera engine"
 	@set -e; \
 	tmp=$$(mktemp); \
 	trap 'rm -f "$$tmp"' EXIT; \

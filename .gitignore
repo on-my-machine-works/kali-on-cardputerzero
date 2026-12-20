@@ -17,4 +17,5 @@ ota-signing*.pem
 *.so
 /src/cz-splash
 /src/cz-qr-scan
+/src/cz-camera-engine
 .DS_Store
