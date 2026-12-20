@@ -49,7 +49,7 @@ Slint where possible. Then `cargo test` can cover them without a window.
   * Macros that convert Rust models to generated Slint types: `slint_rows!(DeckRow, &rows)`, `slint_kvs!(DeckKv, &kvs)`, `slint_softkeys!(DeckSoftkey, &keys)`, `slint_chips!(DeckChip, &chips)`, `slint_cols!(DeckCol, &[("Title", x, w, right)])`, `apply_theme!(ui, FlipperTheme)`, and `attach_panel!(&ui, PanelStatus, FlipperTheme)`, which fills the shell's status bar and follows the palette chosen in czctl (keep the returned timer). Also `model::floats(&[f32])` and `model::strings(&[..])`.
   * `screen::{Screen, Body, Table, Detail}` + `apply_screen!(ui, &screen)`: render the state machine to a plain `Screen` (title, chips, softkeys, busy, progress, toast, and a table or detail body), then push it in one call. The `.slint` only needs `DeckBody {}` in the window, and it must re-export `DeckView` next to `DeckChrome`. `Table::windowed(cols, &nav, |i| row)` builds only the visible rows. `Screen::text()` flattens the body so tests can assert on what is shown.
   * `geometry::{fit_px, fit_title_px, row_px, title_px, fit, pad, cols, fits, human_bytes, human_rate}`. Rows use the panel font `Busy9px` (proportional) and titles use `HaxrCorp 4090`: call `fit_px(text, col_w_px)` on every cell so text is trimmed to exact pixel widths. The scaffold embeds `Δ → ← ↑ ↓ … × · — – ✓ ✗` alongside Latin-1.
-  * `system::{stealth_active, remote_viewers, ipv4_addrs, iface_ipv4, default_route, interfaces, link, sys_attr, iface_counter, captures_dir, stamp_now, rfc3339, network_cidr}`.
+  * `system::{stealth_active, remote_viewers, ipv4_addrs, iface_ipv4, default_route, interfaces, link, sys_attr, iface_counter, captures_dir, save_error, stamp_now, rfc3339, network_cidr}`.
   * `shutdown::{install, on_exit, quit, cleanup, exiting}`.
   * `picker::TargetPicker` (feature `hub`): the cz-targets.json MRU list, presets, a filter, and typed input. Also `picker::local_cidr_presets()`.
   * `shot` (dev feature `shot`): `install()`, `capture() -> Frame`, `press(window, DeckKey)`, `type_text`, `press_ctrl`, `Frame::assert_chrome()`, `Frame::save_png(shot_dir().join("cz-foo_view.png"))`.
@@ -86,7 +86,7 @@ and they never touch the state directly.
 3. **No modals or overlays**: a picker, a pivot sheet, or a confirmation replaces the body view (as a drilldown level). It never draws over the body.
 4. **Every cell is fit to its column** with `geometry::fit`. Do not use horizontal scrollbars. Show long values in full in a detail drilldown (Enter).
 5. **Hub**: publish findings with `Target` values that set `source` to the app name and a short label. Watch the hub so the picker refreshes when another app writes to it.
-6. **Files**: write to `~/captures/<app>/` (`system::captures_dir`). Write temp files to `/tmp/cz-<app>*`, and `register_temp` them.
+6. **Files**: write to `~/captures/<app>/` (`system::captures_dir`, which fails while the [storage vault](../docs/security.md#encrypted-storage-cz-vault) is locked). Show a failed save with `system::save_error`. Write temp files to `/tmp/cz-<app>*`, and `register_temp` them.
 7. **Errors**: show a tool failure on screen (empty-text or toast), for example `dig: not installed`. Do not panic.
 
 ## 5. Tests you must ship

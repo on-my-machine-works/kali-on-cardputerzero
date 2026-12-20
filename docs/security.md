@@ -5,7 +5,7 @@
 This page has two parts:
 
 - [Stealth Mode and Web KVM](#stealth-mode-and-web-kvm): what other people on the network can reach, and how the PIN protects the Web KVM.
-- [Lock the Device](#lock-the-device): what a person who holds the device can do. It covers the lock, the login and [VNC passwords](#vnc-password), SSH, `sudo`, and the **`Harden`** preset.
+- [Lock the Device](#lock-the-device): what a person who holds the device can do. It covers the lock, the login and [VNC passwords](#vnc-password), SSH, `sudo`, the **`Harden`** preset, and [encrypted storage](#encrypted-storage-cz-vault) for `~/captures`.
 
 ## Stealth Mode and Web KVM
 
@@ -42,13 +42,14 @@ Open `Settings -> Security` to review or change these settings.
 - **`Device Lock`** lets you choose how to unlock the device, how long it waits before locking automatically, and whether it locks at boot.
 - **`Login & Access`**: manages the login and VNC passwords, **`sudo`**, **`SSH`**, and the SSH host keys.
 - **`Network & USB`**: toggles **`Stealth mode`**, opens **`Web KVM`**, and cycles **`USB Gadget`**.
+- **`Encrypted Storage`**: keeps `~/captures` in an [encrypted vault](#encrypted-storage-cz-vault).
 - **`Hardening`**: opens **`Harden`** (all drop-box changes in one step) and **`Undo Harden`** (the image defaults).
 
 <table>
   <tr>
     <td width="50%" align="center">
-      <img src="media/screen-security.png" width="380" alt="Security menu showing Device Lock, Login and Access, Network and USB, and Hardening" /><br />
-      <sub><b><code>Settings -&gt; Security</code></b>: status of the lock, account access, network and USB ports, and hardening</sub>
+      <img src="media/screen-security.png" width="380" alt="Security menu showing Device Lock, Login and Access, Network and USB, Encrypted Storage, and Hardening" /><br />
+      <sub><b><code>Settings -&gt; Security</code></b>: status of the lock, account access, network and USB ports, encrypted storage, and hardening</sub>
     </td>
     <td width="50%" align="center">
       <img src="media/screen-device-unlock.png" width="380" alt="Device locked login password prompt" /><br />
@@ -235,4 +236,49 @@ While `sudo` asks for the password and the lock uses **`Password`**, the device 
 5. Open `Terminal` and run `sudo passwd kali`.
 
 > [!CAUTION]
-> A person who has your SD card can do the same steps. The lock and the password do not protect the files on the SD card.
+> A person who has your SD card can do the same steps. The lock and the password do not protect the files on the SD card. To protect `~/captures`, use [encrypted storage](#encrypted-storage-cz-vault).
+
+## Encrypted Storage (`cz-vault`)
+
+The vault encrypts the captures, reports, and notes in `~/captures`. It is off by default. Once you set it up, you need the passphrase to read those files after a restart.
+
+The vault does not protect other files, such as `~/.ssh`, `~/Public`, saved Wi-Fi passwords, and the terminal history.
+
+### Create the Vault
+
+1. Open `Settings -> Security -> Encrypted Storage`.
+2. In **`Vault Size`**, select `256 MiB`, `512 MiB`, `1 GiB`, or `2 GiB`. The list shows only the sizes that leave 512 MiB free. You cannot change the size later.
+3. Choose **`Login password`** or **`Separate`** under **`Passphrase`**. Both require at least 8 characters. The default login password `kali` will not work.
+4. Select **`Create Vault`**, then **`Next`**, and type the password or passphrase.
+
+Close programs that use `~/captures` before you start. The device copies your files into the vault and verifies the copies before it deletes the originals. If setup stops, check `cz-vault status`. Open an existing vault to finish the move. If there is no vault, run setup again.
+
+> [!CAUTION]
+> If you forget the passphrase, nobody can recover the files. Copy important files to another computer.
+
+> [!NOTE]
+> An SD card can keep old copies of data that was overwritten. To be sure, create the vault before you save private files.
+
+### Lock and Unlock the Vault
+
+- **`Unlock Vault`** asks for the passphrase. Then the apps can use `~/captures` as before. After a reboot, the vault is locked.
+- **`Lock Vault Now`** locks the vault. It first closes the programs that use files or folders in `~/captures`, such as a running capture or a shell in that folder.
+- **`Lock with Screen`** is **`ON`** by default. When the device locks (hold **`Tab`**, or **`Auto-Lock`**), the vault locks too, in the same way. Select **`OFF`** to continue a long capture while the screen is locked.
+- **`Unlock with Screen`** is **`OFF`** by default, and shows only for a vault that opens with the login password. If it is **`ON`** and [**`Unlock With`**](#lock-the-device) is **`Password`**, the password that unlocks the device also unlocks the vault.
+
+While the vault is locked, no program can write to `~/captures`. `Terminal`, `Packet Lens`, `Packet Capture`, and the other apps show `Unlock Storage Vault first`. They do not save the file in another place.
+
+Shut down from the menu to give the vault time to close. The power switch leaves about eight seconds before power runs out. The device allows up to four seconds to close the vault before it flushes the SD card. You can lose recent writes if the card is slow or a program has unsaved changes.
+
+[MTP](usb-and-wireless.md#share-files-over-mtp) does not show the vault. To share a file, copy it to `~/Public`. That copy is not encrypted.
+
+### Change or Remove the Vault
+
+- **`Change Passphrase`** asks for the current passphrase, then the new one two times. The files stay in the vault.
+- If you change the login password in the menu, a vault that opens with it changes too. If you change it with `passwd`, or use **`Undo Harden`**, the vault continues to open with the old password.
+- **`Remove Vault`** closes the vault and deletes all its files, even if you forgot the passphrase. Copy anything you want to keep first. The terminal command is `sudo cz-vault reset --delete-data`. Type `DELETE` to confirm. After reset, `~/captures` is writable and unencrypted.
+
+In a terminal, use `cz-vault status`, `sudo cz-vault open`, `sudo cz-vault lock`, and `sudo cz-vault --help` for the other commands. `cz-vault` reads the passphrase from the keyboard or from standard input, never from the command line.
+
+> [!NOTE]
+> The vault is a LUKS2 file, `/var/lib/cz-vault/vault.img`. On a Linux computer with Adiantum support, run `sudo cryptsetup open vault.img captures`, then mount `/dev/mapper/captures`.

@@ -209,8 +209,8 @@ Download `kali-cardputerzero-arm64.img.xz` from the [latest release](https://git
       <sub><b><code>Settings</code> Hub</b>: six categories on one screen, with Dual-Boot disk info, browser help, and build notices</sub>
     </td>
     <td width="50%" align="center">
-      <img src="docs/media/screen-security.png" width="380" alt="Security menu showing Device Lock, Login and Access, Network and USB, and Hardening" /><br />
-      <sub><b><code>Security</code> &amp; Hardening</b>: password lock, SSH keys only, password-gated <code>sudo</code>, and one-step drop-box hardening</sub>
+      <img src="docs/media/screen-security.png" width="380" alt="Security menu showing Device Lock, Login and Access, Network and USB, Encrypted Storage, and Hardening" /><br />
+      <sub><b><code>Security</code> &amp; Hardening</b>: password lock, SSH keys only, password-gated <code>sudo</code>, an encrypted <code>~/captures</code>, and one-step drop-box hardening</sub>
     </td>
   </tr>
 </table>
@@ -240,7 +240,7 @@ Board support combines [Raspberry Pi Linux](https://github.com/raspberrypi/linux
 | [Controls, Menus and App Stores](docs/controls.md) | Keymap, built-in menus, QR Scanner, M5 Launcher, `App Manager` |
 | [Terminal, Sessions and Web Browser](docs/terminal.md) | Scrollback, sessions, `DECK` mode, the `ov` pager, `tldr`, pictures, the Chawan web browser |
 | [Web KVM in a Browser](docs/web-kvm.md) | The device, the Kali desktop, and the App Deck in a browser |
-| [Security](docs/security.md) | Device lock, login password, SSH keys, `sudo`, one-step hardening, Stealth Mode, Web KVM PIN |
+| [Security](docs/security.md) | Device lock, login password, SSH keys, `sudo`, one-step hardening, encrypted storage, Stealth Mode, Web KVM PIN |
 | [OTA Updates](docs/updates.md) | Signed `cz-ota` updates, offline install, rollback |
 | [USB-C OTG, BadUSB and Wireless](docs/usb-and-wireless.md) | `usb0` Ethernet, BadUSB, MTP, bootable ISOs, monitor mode, Kali metapackages |
 | [Hotspot and Network Sharing](docs/sharing.md) | Ethernet to a Wi-Fi hotspot, or Wi-Fi to a wired device on `lan0` |
