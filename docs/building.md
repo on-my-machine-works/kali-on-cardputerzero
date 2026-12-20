@@ -31,7 +31,8 @@ sudo M5_UPDATE_MODE=locked ./build.sh
 sudo FLASH_DEV=/dev/sdX ./build.sh flash
 sudo DEPLOY_SSH_DEV=/dev/sdX DEPLOY_SSH_PUBKEY=~/.ssh/id_ed25519.pub ./build.sh deploy-ssh
 
-# Deploy czctl, Wayland apps, C utilities, OTG tools & camera fix live to a running unit:
+# Deploy czctl, Wayland apps, C utilities, OTG tools & camera fix live to a running unit.
+# It rebuilds when a source is newer than the last build; --rebuild always does:
 ./scripts/deploy-live.sh kali@<cardputer-ip>
 
 # Shell: rustfmt, clippy, tests, a build without the device, colour tokens, and the OTA install plan:

@@ -32,6 +32,8 @@ if [[ "$HOST_ARCH" != "aarch64" ]]; then
     export CXX_aarch64_unknown_linux_gnu="aarch64-linux-gnu-g++"
 fi
 
+BUILD_STARTED="$(date +%s.%N)"
+
 echo "[1/4] Checking token & panel-dimension guardrails (shell/ci/no-raw-colours.sh) ..."
 sh "$SHELL_SRC/ci/no-raw-colours.sh"
 
@@ -265,6 +267,10 @@ fi
 if [[ -f "$REPO_ROOT/docs/flipper-zero-unleashed.md" ]]; then
     install -m 644 "$REPO_ROOT/docs/flipper-zero-unleashed.md" "$PREBUILT_DIR/share/doc/cz-unleashed/README.md"
 fi
+
+# An edit made while this ran is not in these binaries: date them from the start, so
+# deploy-live.sh sees it as newer.
+touch -d "@$BUILD_STARTED" "$PREBUILT_DIR/bin/"* "$PREBUILT_DIR/lib/cz-unleashed/"*
 
 # Compatibility symlinks for existing .fap.sh bundles and AppRun scripts
 ln -sfn czctl "$PREBUILT_DIR/bin/flipctl"

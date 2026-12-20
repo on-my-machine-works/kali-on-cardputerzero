@@ -51,6 +51,17 @@ if [[ -z "$TARGET" ]]; then
     exit 1
 fi
 
+# The first source newer than the oldest staged binary. Packaged scripts and locks
+# count: the build stages them next to the binaries.
+stale_source() {
+    local oldest
+    oldest="$(find "$PREBUILT_DIR/bin" "$PREBUILT_DIR/lib/cz-unleashed" -type f -printf '%T@ %p\n' | sort -n | head -n1 | cut -d' ' -f2-)"
+    (cd "$REPO_ROOT" && find shell deck emulation/cz-unleashed src/cz-qr-scan.cpp src/*.h overlays/apps \
+        upstream.lock.json scripts/zmx.wrapper scripts/build-cz-shell.sh \
+        \( -name target -o -name tests -o -name __pycache__ -o -name '*.md' \) -prune \
+        -o -type f -newer "$oldest" -print -quit)
+}
+
 need_build="$REBUILD"
 for sb in czctl kali-usb-deck cz-deck cz-term cz-qr-scan cz-unleashed cz-jack-guard ov hev-socks5-tunnel zmx zmx.real; do
     [[ -x "$PREBUILT_DIR/bin/$sb" ]] || need_build=1
@@ -58,6 +69,13 @@ done
 for ub in panel qemu-system-arm; do
     [[ -x "$PREBUILT_DIR/lib/cz-unleashed/$ub" ]] || need_build=1
 done
+if [[ "$need_build" -eq 0 ]]; then
+    newer="$(stale_source)"
+    if [[ -n "$newer" ]]; then
+        echo "[*] $newer is newer than the staged binaries; rebuilding"
+        need_build=1
+    fi
+fi
 if [[ "$need_build" -eq 1 ]]; then
     PREBUILT_SHELL_DIR="$PREBUILT_DIR" "$REPO_ROOT/scripts/build-cz-shell.sh"
 fi
