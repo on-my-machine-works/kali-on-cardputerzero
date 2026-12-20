@@ -7,6 +7,10 @@ rust-version.workspace = true
 license.workspace = true
 publish.workspace = true
 
+[[bin]]
+name = "cz-camera"
+path = "src/main.rs"
+
 [dependencies]
 cz-kit = { workspace = true }
 cz-hub = { workspace = true }

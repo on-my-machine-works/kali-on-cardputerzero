@@ -1,0 +1,441 @@
+import { DeckScaffold, DeckTheme, DeckChrome, FlipperTheme, PanelFonts, PanelStatus } from "@cz-kit/kit.slint";
+export { FlipperTheme, PanelStatus, DeckChrome }
+
+export struct RailField {
+    heading: string,
+    hint: string,
+    value: string,
+    detail: string,
+    tone: int,
+}
+
+export struct TargetRow {
+    kind: string,
+    value: string,
+    linked: bool,
+}
+
+// The panel font's horizontal and vertical arrows have different ink bounds.
+component Arrows inherits Rectangle {
+    in property <bool> vertical;
+    width: 17px;
+    height: 7px;
+    for end in [false, true]: Rectangle {
+        x: end ? 10px : 0px;
+        y: 0;
+        width: 7px;
+        height: 7px;
+        Rectangle {
+            x: root.vertical ? 3px : 0px;
+            y: root.vertical ? 0px : 3px;
+            width: root.vertical ? 1px : 7px;
+            height: root.vertical ? 7px : 1px;
+            background: DeckTheme.dim;
+        }
+        for i in [0, 1, 2, 4, 5, 6]: Rectangle {
+            property <int> offset: Math.abs(i - 3);
+            property <int> step: end ? 6 - self.offset : self.offset;
+            x: (root.vertical ? i : self.step) * 1px;
+            y: (root.vertical ? self.step : i) * 1px;
+            width: 1px;
+            height: 1px;
+            background: DeckTheme.dim;
+        }
+    }
+}
+
+component Line inherits Text {
+    height: 16px;
+    font-family: PanelFonts.row;
+    color: DeckTheme.fg;
+}
+
+component Rail inherits Rectangle {
+    in property <[RailField]> fields;
+    width: 53px;
+    height: 143px;
+    for field[i] in root.fields: Rectangle {
+        x: 0;
+        y: 4px + i * 48px;
+        width: parent.width;
+        height: 43px;
+        if i > 0: Rectangle {
+            x: 0;
+            y: -5px;
+            width: parent.width;
+            height: 1px;
+            background: DeckTheme.rule;
+        }
+        Text {
+            x: 0;
+            y: 0;
+            height: 16px;
+            text: field.heading;
+            color: DeckTheme.accent;
+        }
+        Text {
+            x: parent.width - self.preferred-width;
+            y: 0;
+            height: 16px;
+            text: field.hint;
+            color: DeckTheme.dim;
+        }
+        Line {
+            x: 0;
+            y: 14px;
+            text: field.value;
+            color: DeckTheme.tone(field.tone);
+        }
+        Line {
+            x: 0;
+            y: 26px;
+            text: field.detail;
+            color: DeckTheme.dim;
+        }
+    }
+    @children
+}
+
+component Bar inherits Rectangle {
+    in property <float> value;
+    in property <color> ink: DeckTheme.accent;
+    height: 7px;
+    border-width: 1px;
+    border-color: DeckTheme.rule;
+    Rectangle {
+        x: 2px;
+        y: 2px;
+        height: parent.height - 4px;
+        width: (parent.width - 4px) * clamp(root.value, 0, 1);
+        background: root.ink;
+    }
+}
+
+component NotePage inherits Rectangle {
+    in property <string> title;
+    in property <int> category;
+    in property <string> slug;
+    in property <string> link;
+    in property <[TargetRow]> rows;
+    in property <int> current;
+    Text {
+        x: 6px;
+        y: 1px;
+        height: 16px;
+        width: 179px;
+        overflow: elide;
+        text: root.title;
+        color: DeckTheme.accent;
+    }
+    Text {
+        x: 188px;
+        y: 1px;
+        height: 16px;
+        text: "Fn + 4–8 for actions";
+        color: DeckTheme.warn;
+    }
+    for name[i] in ["None", "Port", "Cred", "Rack"]: Rectangle {
+        x: 6px + i * 44px;
+        y: 19px;
+        width: 41px;
+        height: 14px;
+        border-width: 1px;
+        border-color: i == root.category ? FlipperTheme.press_bg : DeckTheme.rule;
+        background: i == root.category ? FlipperTheme.press_bg : DeckTheme.bg;
+        Line {
+            y: -1px;
+            width: parent.width;
+            horizontal-alignment: center;
+            text: name;
+            color: i == root.category ? FlipperTheme.press_fg : DeckTheme.dim;
+        }
+    }
+    Line {
+        x: 186px;
+        y: 18px;
+        text: "Name";
+        color: DeckTheme.dim;
+    }
+    Rectangle {
+        x: 215px;
+        y: 19px;
+        width: 100px;
+        height: 14px;
+        background: DeckTheme.sel-bg;
+    }
+    typed := Line {
+        x: 218px;
+        y: 18px;
+        text: root.slug;
+    }
+    Rectangle {
+        x: typed.x + (root.slug == "" ? 0px : typed.preferred-width + 1px);
+        y: 21px;
+        width: 1px;
+        height: 11px;
+        background: DeckTheme.accent;
+    }
+    Rectangle {
+        x: 218px;
+        y: 33px;
+        width: 96px;
+        height: 1px;
+        background: DeckTheme.rule;
+    }
+    Line {
+        x: 6px;
+        y: 37px;
+        text: "Target";
+        color: DeckTheme.dim;
+    }
+    Line {
+        x: 50px;
+        y: 37px;
+        text: root.link == "" ? "none" : root.link;
+        color: root.link == "" ? DeckTheme.dim : DeckTheme.ok;
+    }
+    if root.rows.length == 0: Line {
+        x: 6px;
+        y: 70px;
+        text: "No recent targets";
+        color: DeckTheme.dim;
+    }
+    for item[i] in root.rows: Rectangle {
+        x: 4px;
+        y: 55px + i * 17px;
+        width: 312px;
+        height: 16px;
+        background: i == root.current ? DeckTheme.sel-bg : DeckTheme.bg;
+        border-width: i == root.current ? 1px : 0px;
+        border-color: FlipperTheme.sel_edge;
+        Line {
+            x: 4px;
+            y: 0px;
+            text: item.kind;
+            color: DeckTheme.dim;
+        }
+        Line {
+            x: 46px;
+            y: 0px;
+            text: item.value;
+        }
+        if item.linked: Text {
+            x: parent.width - self.preferred-width - 4px;
+            y: 1px;
+            height: 16px;
+            text: "✓";
+            color: DeckTheme.ok;
+        }
+    }
+}
+
+component VoicePage inherits Rectangle {
+    in property <string> title;
+    in property <string> state;
+    in property <bool> recording;
+    in property <string> time;
+    in property <float> progress;
+    in property <float> level;
+    Text {
+        x: 6px;
+        y: 1px;
+        height: 16px;
+        text: "Voice memo";
+        color: DeckTheme.accent;
+    }
+    Line {
+        x: 6px;
+        y: 17px;
+        text: root.title;
+        color: DeckTheme.dim;
+    }
+    if root.recording: Rectangle {
+        x: 20px;
+        y: 54px;
+        width: 8px;
+        height: 8px;
+        background: DeckTheme.bad;
+    }
+    Text {
+        x: root.recording ? 34px : 20px;
+        y: 50px;
+        height: 16px;
+        text: root.state;
+        color: DeckTheme.fg;
+    }
+    Text {
+        x: 300px - self.preferred-width;
+        y: 50px;
+        height: 16px;
+        text: root.time;
+        color: DeckTheme.fg;
+    }
+    Bar {
+        x: 20px;
+        y: 72px;
+        width: 280px;
+        height: 11px;
+        value: root.progress;
+    }
+    Line {
+        x: 20px;
+        y: 94px;
+        text: "Level";
+        color: DeckTheme.dim;
+    }
+    Bar {
+        x: 60px;
+        y: 99px;
+        width: 240px;
+        value: root.level;
+        ink: root.level > 0.95 ? DeckTheme.bad : DeckTheme.ok;
+    }
+}
+
+export component AppWindow inherits DeckScaffold {
+    in property <int> view; // 0 picture, 1 note, 2 memo
+    in property <image> picture;
+    in property <bool> has-picture;
+    in property <[RailField]> left-rail;
+    in property <[RailField]> right-rail;
+    in property <bool> show-rails;
+    in property <bool> pan;
+    in property <string> strip;
+    in property <string> banner;
+    in property <string> hint;
+    in property <float> focus-now: -1;
+    in property <float> focus-peak;
+
+    in property <string> note-title;
+    in property <int> note-category;
+    in property <string> note-slug;
+    in property <string> note-link;
+    in property <[TargetRow]> note-rows;
+    in property <int> note-row;
+
+    in property <string> memo-title;
+    in property <string> memo-state;
+    in property <bool> memo-recording;
+    in property <string> memo-time;
+    in property <float> memo-progress;
+    in property <float> memo-level;
+
+    if root.view == 0: Rectangle {
+        width: 320px;
+        height: 143px;
+        if root.show-rails: Rail {
+            x: 6px;
+            y: 0;
+            fields: root.left-rail;
+            if !root.pan: Arrows {
+                x: parent.width - self.width;
+                y: 6px;
+                vertical: root.focus-now >= 0;
+            }
+            if root.pan: HorizontalLayout {
+                x: 0;
+                y: 33px;
+                width: self.preferred-width;
+                height: 7px;
+                spacing: 5px;
+                Arrows {}
+                Arrows { vertical: true; }
+            }
+            if root.focus-now >= 0: Arrows {
+                x: parent.width - self.width;
+                y: 54px;
+            }
+            if root.focus-now >= 0: Rectangle {
+                x: 0;
+                y: 120px;
+                width: parent.width;
+                height: 5px;
+                background: DeckTheme.rule;
+                Rectangle {
+                    x: 0;
+                    y: 0;
+                    width: Math.round(root.focus-now * parent.width / 1px) * 1px;
+                    height: parent.height;
+                    background: DeckTheme.accent;
+                }
+                Rectangle {
+                    x: Math.round(root.focus-peak * (parent.width - 1px) / 1px) * 1px;
+                    y: -1px;
+                    width: 1px;
+                    height: 7px;
+                    background: DeckTheme.fg;
+                }
+            }
+        }
+        if root.show-rails: Rectangle {
+            x: 65px;
+            y: 0;
+            width: 190px;
+            height: 143px;
+            border-width: 1px;
+            border-color: DeckTheme.rule;
+            clip: true;
+            if root.has-picture && root.banner == "": Image {
+                x: 1px;
+                y: 1px;
+                width: 188px;
+                height: 141px;
+                image-rendering: pixelated;
+                source: root.picture;
+            }
+        }
+        if root.show-rails: Rail {
+            x: 261px;
+            y: 0;
+            fields: root.right-rail;
+        }
+        if root.banner != "": Text {
+            y: root.hint == "" ? 64px : 55px;
+            width: parent.width;
+            height: 16px;
+            horizontal-alignment: center;
+            text: root.banner;
+            color: DeckTheme.fg;
+        }
+        if root.hint != "": Line {
+            y: 73px;
+            width: parent.width;
+            horizontal-alignment: center;
+            text: root.hint;
+            color: DeckTheme.dim;
+        }
+    }
+    if root.view == 1: NotePage {
+        width: 320px;
+        height: 143px;
+        title: root.strip == "" ? "Tag  " + root.note-title : root.strip;
+        category: root.note-category;
+        slug: root.note-slug;
+        link: root.note-link;
+        rows: root.note-rows;
+        current: root.note-row;
+    }
+    if root.view == 2: VoicePage {
+        width: 320px;
+        height: 143px;
+        title: root.memo-title;
+        state: root.memo-state;
+        recording: root.memo-recording;
+        time: root.memo-time;
+        progress: root.memo-progress;
+        level: root.memo-level;
+    }
+    if root.strip != "" && root.view != 1: Rectangle {
+        x: 66px;
+        y: 126px;
+        width: 188px;
+        height: 16px;
+        background: DeckTheme.bg;
+        Line {
+            x: 6px;
+            y: 0;
+            text: root.strip;
+            color: DeckTheme.warn;
+        }
+    }
+}

@@ -883,6 +883,7 @@ dependencies = [
 name = "cz-deck"
 version = "0.1.0"
 dependencies = [
+ "cz-camera",
  "cz-jack",
  "cz-lookglass",
  "cz-netmap",

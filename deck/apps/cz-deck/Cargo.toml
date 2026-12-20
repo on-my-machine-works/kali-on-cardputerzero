@@ -18,3 +18,4 @@ cz-jack = { path = "../cz-jack" }
 cz-netmap = { path = "../cz-netmap" }
 cz-pktlens = { path = "../cz-pktlens" }
 cz-spiflash = { path = "../cz-spiflash" }
+cz-camera = { path = "../cz-camera" }
