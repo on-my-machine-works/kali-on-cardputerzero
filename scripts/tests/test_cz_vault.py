@@ -275,6 +275,61 @@ class Migration(unittest.TestCase):
             vault.folder(str(self.dst / "link"))
 
 
+class NetMapHistory(unittest.TestCase):
+    FILES = {"netmap.db": b"database", "netmap.db-wal": b"log", "netmap.db-shm": b"index"}
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.home = Path(tmp.name)
+        self.old = self.home / ".local/share/cz-deck"
+        self.new = self.home / "captures/netmap"
+        self.new.parent.mkdir()
+        self.old.mkdir(parents=True)
+        for name, data in self.FILES.items():
+            (self.old / name).write_bytes(data)
+
+    def adopt(self, busy=()):
+        fd = vault.folder(str(self.new.parent))
+        with mock.patch.multiple(vault, HOME=str(self.home), writers_under=lambda _: list(busy),
+                                 owner=lambda: (os.getuid(), os.getgid())):
+            try:
+                vault.adopt_scans(fd)
+            finally:
+                os.close(fd)
+
+    def test_it_goes_into_captures_with_its_log(self):
+        self.adopt()
+        self.assertEqual({p.name: p.read_bytes() for p in self.new.iterdir()},
+                         {"netmap.db": b"database", "netmap.db-wal": b"log"})
+        self.assertFalse(self.old.exists())
+        self.adopt()
+
+    def test_a_move_cut_short_goes_on(self):
+        self.new.mkdir()
+        (self.old / "netmap.db-wal").rename(self.new / "netmap.db-wal")
+        self.adopt()
+        self.assertEqual(sorted(p.name for p in self.new.iterdir()), ["netmap.db", "netmap.db-wal"])
+
+    def test_it_replaces_no_history_and_follows_no_link(self):
+        self.new.mkdir()
+        (self.new / "netmap.db").write_bytes(b"newer")
+        self.adopt()
+        self.assertEqual((self.new / "netmap.db").read_bytes(), b"newer")
+        self.assertEqual(len(list(self.old.iterdir())), 3)
+        (self.new / "netmap.db").unlink()
+        away = self.home / "away"
+        self.old.rename(away)
+        self.old.symlink_to(away)
+        self.adopt()
+        self.assertEqual(len(list(away.iterdir())), 3)
+
+    def test_it_does_not_move_under_an_open_net_map(self):
+        with self.assertRaisesRegex(vault.Refused, "close cz-netmap first"):
+            self.adopt(busy=["cz-netmap"])
+        self.assertEqual(len(list(self.old.iterdir())), 3)
+
+
 class Integration(unittest.TestCase):
     UNIT = "cz-vault-shutdown.service"
 

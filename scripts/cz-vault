@@ -653,6 +653,46 @@ def check_size(size_mb, free, used):
         raise Refused(f"{TARGET} has {used // MIB} MiB. Choose a larger vault")
 
 
+def adopt_scans(under):
+    # Net Map kept its history here before it used ~/captures. Once moved, it goes
+    # into the vault like every other file. Net Map joins two histories itself.
+    at = [folder(HOME)]
+    try:
+        for name in (".local", "share", "cz-deck"):
+            try:
+                at.append(folder(name, at[-1]))
+            except OSError:
+                return
+        old = at[-1]
+        try:
+            if not stat.S_ISREG(os.stat("netmap.db", dir_fd=old, follow_symlinks=False).st_mode):
+                return
+        except FileNotFoundError:
+            return
+        if busy := writers_under(f"{HOME}/.local/share/cz-deck"):
+            raise Refused(f"close {', '.join(busy)} first")
+        with contextlib.suppress(FileExistsError):
+            os.mkdir("netmap", 0o755, dir_fd=under)
+            os.chown("netmap", *owner(), dir_fd=under)
+        new = folder("netmap", under)
+        at.append(new)
+        if "netmap.db" in os.listdir(new):
+            return
+        # The write-ahead log first: the database is not complete without it.
+        for name in ("netmap.db-wal", "netmap.db"):
+            with contextlib.suppress(FileNotFoundError):
+                os.rename(name, name, src_dir_fd=old, dst_dir_fd=new)
+        with contextlib.suppress(FileNotFoundError):
+            os.unlink("netmap.db-shm", dir_fd=old)
+        os.fsync(new)
+        os.fsync(old)
+        with contextlib.suppress(OSError):
+            os.rmdir("cz-deck", dir_fd=at[-3])
+    finally:
+        for fd in reversed(at):
+            os.close(fd)
+
+
 def init(size_mb, key):
     check_new(key)
     if os.path.exists(IMAGE):
@@ -666,6 +706,7 @@ def init(size_mb, key):
     guarded = False
     try:
         require_under(under)
+        adopt_scans(under)
         fs = os.statvfs(VAULT_DIR)
         check_size(size_mb, fs.f_bavail * fs.f_frsize, size_of_tree(under))
         if busy := writers_under(TARGET):
