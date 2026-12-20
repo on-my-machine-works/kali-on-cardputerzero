@@ -1,0 +1,68 @@
+"""Fast checks for the opt-in release comparisons. No ARM64 build required."""
+
+import contextlib
+import io
+import os
+import tempfile
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+
+if __package__:
+    from . import footprint as fp
+else:
+    import footprint as fp
+
+
+class FootprintTests(unittest.TestCase):
+    def test_candidate_selection_is_independent_of_checkout(self):
+        with patch.dict(os.environ, {}, clear=True):
+            self.assertEqual(fp.revisions("tunnel"), ("6829c3d", "872e706"))
+            self.assertEqual(fp.revisions("vault"), ("9c63b86", "c03ca3d"))
+            with patch.dict(os.environ, CZ_VAULT_CANDIDATE="HEAD"), patch.object(fp, "output", return_value="123456789"):
+                self.assertEqual(fp.revisions("vault"), ("9c63b86", "1234567"))
+                self.assertEqual(fp.revisions("tunnel"), ("6829c3d", "872e706"))
+
+    def test_file_allocation_counts_hard_links_once_and_symlinks_inline(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "data").write_bytes(bytes(4097))
+            os.link(root / "data", root / "copy")
+            (root / "alias").symlink_to("data")
+            (root / "long").symlink_to("a" * 60)
+            self.assertEqual(fp.installed_size(root), (4097 + 4 + 60, 3 * 4096))
+
+    def test_limits_are_independent_and_apply_to_growth(self):
+        before = dict.fromkeys(("apparent", "allocated", "image.xz sample", "OTA"), 30 * fp.MIB)
+        after = {key: value + fp.MIB - 1 for key, value in before.items()}
+        after["apparent"] = after["allocated"] = before["allocated"] + 5 * fp.MIB - 1
+        with contextlib.redirect_stdout(io.StringIO()):
+            for feature in ("vault", "tunnel"):
+                fp.check_budget(feature, before, after)
+                for metric in after:
+                    if feature == "tunnel" and metric not in ("apparent", "allocated"):
+                        continue
+                    with self.subTest(feature=feature, metric=metric), self.assertRaisesRegex(AssertionError, metric):
+                        fp.check_budget(feature, before, {**after, metric: after[metric] + 1})
+
+    def test_wrong_source_fingerprint_fails(self):
+        with tempfile.TemporaryDirectory() as tmp, patch.object(fp, "WORK", Path(tmp)):
+            src = Path(tmp) / "candidate"
+            (src / "scripts").mkdir(parents=True)
+            (src / "scripts/cz-shell-inputs.sh").touch()
+            binaries = Path(tmp) / "prebuilt-shell"
+            binaries.mkdir()
+            (binaries / ".inputs.sha256").write_text("old")
+            with patch.object(fp, "output", return_value="current"), self.assertRaisesRegex(AssertionError, "stale"):
+                fp.prebuilt(src)
+
+    def test_unexpected_transitive_package_fails(self):
+        packages = {"libnftables1": {}, "cryptsetup-bin": {"Depends": "libcryptsetup12, extra"},
+                    "libcryptsetup12": {}, "extra": {}}
+        with patch.object(fp, "package_index", return_value=({"libnftables1"}, packages, {})):
+            with self.assertRaisesRegex(AssertionError, "extra"):
+                fp.incremental_debs("vault", ["", "apt-get install -y cryptsetup-bin"])
+
+    def test_missing_dependency_metadata_fails(self):
+        with self.assertRaisesRegex(AssertionError, "unknown-lib"):
+            fp.closure({"app"}, {"app": {"Depends": "unknown-lib"}}, {}, set())

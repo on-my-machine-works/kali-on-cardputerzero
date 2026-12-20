@@ -1,0 +1,336 @@
+"""Opt-in, paired ARM64 release measurements. See docs/building.md."""
+
+from __future__ import annotations
+
+import gzip
+import hashlib
+import json
+import lzma
+import os
+import re
+import shutil
+import stat
+import subprocess
+import tempfile
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[2]
+WORK = ROOT / "work"
+CACHE = ROOT / "cache"
+FIXTURES = WORK / "footprint"
+MIB = 1024 * 1024
+REVISIONS = {
+    "tunnel": ("6829c3d", "872e706"),
+    "vault": ("9c63b86", "c03ca3d"),
+}
+PACKAGES = {
+    "tunnel": {"libproxychains4", "nftables", "proxychains4", "redsocks", "wireguard-tools"},
+    "vault": {"cryptsetup-bin", "libcryptsetup12"},
+}
+
+
+def output(*args):
+    return subprocess.check_output(args, text=True).strip()
+
+
+def require(condition, message):
+    if not condition:
+        raise AssertionError(message)
+
+
+def package_seeds(script):
+    packages = set()
+    for group in re.findall(r'--include=([^\s"\\]+)', script):
+        packages.update(group.split(","))
+    for line in script.replace("\\\n", " ").splitlines():
+        command = line.split("#", 1)[0]
+        if "apt-get install" in command:
+            args = re.sub(r" -o\s+\S+", "", command.split("apt-get install", 1)[1])
+            packages.update(args.split())
+    return {p for p in packages if re.fullmatch(r"[a-z0-9][a-z0-9.+-]*", p)}
+
+
+def records(stream):
+    fields = {}
+    key = None
+    for line in stream:
+        if not line.strip():
+            if fields:
+                yield fields
+                fields = {}
+                key = None
+        elif line[0].isspace():
+            require(key, "APT continuation without a field")
+            fields[key] += " " + line.strip()
+        else:
+            key, value = line.split(":", 1)
+            fields[key] = value.strip()
+    if fields:
+        yield fields
+
+
+def package_index(feature):
+    status = WORK / "rootfs/var/lib/dpkg/status"
+    seeds = set(output("dpkg-query", f"--admindir={status.parent}", "-W", "-f=${Package}\n").splitlines())
+    require(len(seeds) > 100, f"Incomplete minbase in {status}")
+    indices = sorted((CACHE / "indices").iterdir(), key=lambda p: (p.suffix == ".gz", p.stat().st_size, p.name))
+    sources = [status] + [p for p in indices if p.suffix in (".gz", ".xz")]
+    if feature == "vault" and (FIXTURES / "Packages").exists():
+        sources.append(FIXTURES / "Packages")
+    packages = {}
+    for path in sources:
+        opener = {".gz": gzip.open, ".xz": lzma.open}.get(path.suffix, open)
+        with opener(path, "rt", encoding="utf-8", errors="replace") as stream:
+            for entry in records(stream):
+                if entry.get("Architecture") not in ("arm64", "all"):
+                    continue
+                if path == FIXTURES / "Packages" and entry["Package"] not in PACKAGES["vault"]:
+                    continue
+                packages[entry["Package"]] = entry
+    providers = {}
+    for name, entry in packages.items():
+        for alias in entry.get("Provides", "").split(","):
+            if alias.strip():
+                providers.setdefault(alias.split()[0].split(":")[0], name)
+    return seeds, packages, providers
+
+
+def closure(seeds, packages, providers, unchanged):
+    pending, seen = sorted(seeds), set()
+    while pending:
+        dep = pending.pop()
+        if dep not in packages and dep in unchanged:
+            continue
+        name = dep if dep in packages else providers.get(dep)
+        require(name in packages, f"Missing arm64 metadata for {dep}")
+        if name in seen:
+            continue
+        seen.add(name)
+        for key in ("Pre-Depends", "Depends"):
+            for group in packages[name].get(key, "").split(","):
+                choices = [s.split()[0].split(":")[0] for s in group.split("|") if s.strip()]
+                if choices:
+                    chosen = next((p for p in choices if p in seen or p in seeds), None)
+                    pending.append(chosen or next((p for p in choices if p in packages or p in providers), choices[0]))
+    return seen
+
+
+def incremental_debs(feature, scripts):
+    seeds, packages, providers = package_index(feature)
+    left, right = (seeds | package_seeds(text) for text in scripts)
+    # The contrib-only driver has no entry in the cached main index.
+    unchanged = {"realtek-rtl88xxau-dkms"} & left & right
+    base, candidate = (closure(s, packages, providers, unchanged) for s in (left, right))
+    if feature == "tunnel":
+        require("libnftables1" in base, "Expected libnftables1 in the baseline via dnsmasq-base")
+    added = candidate - base
+    require(added == PACKAGES[feature], f"{feature} added {sorted(added)}, expected {sorted(PACKAGES[feature])}")
+    debs = {}
+    for name in sorted(added):
+        meta = packages[name]
+        require(meta.get("Installed-Size", "").isdigit(), f"Missing Installed-Size for {name}")
+        filename = Path(meta["Filename"]).name
+        locations = [FIXTURES, WORK / "tunnel-base-debs", CACHE / "desktop-ota"]
+        deb = next((d / filename for d in locations if (d / filename).is_file()), None)
+        require(deb, f"Missing {filename} in {locations}")
+        require(hashlib.sha256(deb.read_bytes()).hexdigest() == meta["SHA256"], f"SHA256 mismatch for {deb}")
+        require(output("dpkg-deb", "-f", deb, "Package") == name, f"Wrong package in {deb}")
+        require(output("dpkg-deb", "-f", deb, "Architecture") in ("arm64", "all"), f"Wrong architecture in {deb}")
+        debs[name] = deb
+    return debs
+
+
+def unpack_packages(debs, tree):
+    info = tree / "var/lib/dpkg/info"
+    info.mkdir(parents=True)
+    for name, deb in debs.items():
+        subprocess.run(["dpkg-deb", "-x", deb, tree], check=True)
+        with tempfile.TemporaryDirectory() as tmp:
+            subprocess.run(["dpkg-deb", "-e", deb, tmp], check=True)
+            for f in Path(tmp).iterdir():
+                if f.name == "control":
+                    with (info.parent / "status").open("a") as status:
+                        status.write(f.read_text().strip() + "\nStatus: install ok installed\n\n")
+                else:
+                    shutil.copyfile(f, info / f"{name}.{f.name}")
+        with (info / f"{name}.list").open("w") as listing:
+            for line in output("dpkg-deb", "-c", deb).splitlines():
+                path = line.split(None, 5)[5].split(" -> ")[0].rstrip("/")
+                print(path.removeprefix(".") or "/.", file=listing)
+
+
+def snapshot(rev, directory):
+    src = directory / rev
+    src.mkdir()
+    archive = directory / "sources.tar"
+    subprocess.run(["git", "-C", ROOT, "archive", "-o", archive, rev], check=True)
+    subprocess.run(["tar", "-xf", archive, "-C", src], check=True)
+    archive.unlink()
+    return src
+
+
+def prebuilt(src):
+    tree = WORK / f"baseline-{src.name}-prebuilt-shell"
+    inputs = src / "scripts/cz-shell-inputs.sh"
+    if inputs.exists():
+        if not tree.exists():
+            tree = WORK / "prebuilt-shell"
+        stamp = tree / ".inputs.sha256"
+        require(stamp.exists() and stamp.read_text().strip() == output(inputs),
+                f"Missing or stale shell build for {src.name} in {tree}")
+    require(tree.is_dir(), f"Missing ARM64 binaries for {src.name} in {tree}")
+    if not inputs.exists():
+        # The tunnel revisions predate shell fingerprints. Their Web KVM assets differ.
+        asset = tree / "share/czctl/assets/remote/remote.js"
+        expected = src / "shell/crates/flipper-ui/src/remote/remote.js"
+        require(asset.read_bytes() == expected.read_bytes(), f"Wrong Web KVM build for {src.name}")
+        worker = tree / "bin/hev-socks5-tunnel"
+        tools = json.loads((src / "upstream.lock.json").read_text()).get("tools", {})
+        if "hev-socks5-tunnel" in tools:
+            require(hashlib.sha256(worker.read_bytes()).hexdigest() == tools["hev-socks5-tunnel"]["sha256"],
+                    f"Wrong tunnel worker for {src.name}")
+    return tree
+
+
+def install(source, dest):
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    shutil.copy2(source, dest)
+
+
+def stage(src, build, binaries, debs, module):
+    tree = src / "sample"
+    unpack_packages(debs, tree)
+    shutil.copytree(src / "overlays/rootfs", tree, symlinks=True, dirs_exist_ok=True)
+    install(src / "overlays/etc/sudoers.d/czctl-helpers", tree / "etc/sudoers.d/czctl-helpers")
+    scripts = re.search(r'for s in (.*?);\s*do\s+install -m 755 "\$SCRIPT_DIR/scripts/\$s"', build, re.S)
+    bins = re.search(r"local shell_bins=\(([^)]+)\)", build)
+    require(scripts and bins, f"Cannot parse installed files for {src.name}")
+    local = tree / "usr/local/bin"
+    local.mkdir(parents=True, exist_ok=True)
+    install(src / "scripts/gpspipe", local / "gpspipe")
+    for name in scripts[1].replace("\\\n", " ").split():
+        install(src / "scripts" / name, tree / "usr/bin" / name)
+        (local / name).symlink_to(f"../../bin/{name}")
+    for name in bins[1].split():
+        binary = binaries / "bin" / name
+        if name not in ("cz-unleashed", "cz-jack-guard", "zmx"):
+            with binary.open("rb") as f:
+                header = f.read(20)
+            require(header[:4] == b"\x7fELF" and header[18:20] == b"\xb7\x00", f"Expected ARM64 ELF in {binary}")
+        install(binary, tree / "usr/bin" / name)
+        if name.startswith("cz-"):
+            (local / name).symlink_to(f"../../bin/{name}")
+    for folder in ("lib/cz-unleashed", "share/czctl/assets/remote", "share/czctl/apps"):
+        shutil.copytree(binaries / folder, tree / "usr" / folder, dirs_exist_ok=True, symlinks=True)
+    for unit in re.findall(r'install -m 644 "\$SCRIPT_DIR/overlays/systemd/([^"]+)"', build):
+        install(src / "overlays/systemd" / unit, tree / "etc/systemd/system" / unit)
+    if module:
+        install(module, tree / "usr/lib/modules/extra/powerfail_suo.ko")
+        install(src / "src/powerfail_suo.c", tree / "usr/share/czctl/ota-tools/powerfail_suo.c")
+    if "shutdown.target.wants/cz-vault-shutdown.service" in build:
+        wants = tree / "etc/systemd/system/shutdown.target.wants"
+        wants.mkdir(exist_ok=True)
+        (wants / "cz-vault-shutdown.service").symlink_to("/etc/systemd/system/cz-vault-shutdown.service")
+    return tree
+
+
+def installed_size(tree):
+    apparent = allocated = 0
+    seen = set()
+    for path in tree.rglob("*"):
+        st = path.lstat()
+        inode = st.st_dev, st.st_ino
+        if inode in seen or stat.S_ISDIR(st.st_mode):
+            continue
+        seen.add(inode)
+        apparent += st.st_size
+        # ext4 keeps short symlink targets in the inode.
+        if not stat.S_ISLNK(st.st_mode) or st.st_size >= 60:
+            allocated += (st.st_size + 4095) // 4096 * 4096
+    return apparent, allocated
+
+
+def compressed_sample(tree):
+    image = tree.with_suffix(".img")
+    subprocess.run(["mkfs.ext4", "-q", "-b", "4096", "-E", "lazy_itable_init=0,lazy_journal_init=0",
+                    "-U", "6b7db162-e814-4c88-8891-1cda89158315", "-d", tree, image, "256M"], check=True)
+    subprocess.run(["xz", "-6", "-T2", image], check=True)
+    return image.with_suffix(".img.xz").stat().st_size
+
+
+def power_module(src, abi):
+    module = FIXTURES / f"{src.name}.ko"
+    require(module.exists(), f"Missing {module} from the image build for {src.name}")
+    version = re.findall(r'MODULE_VERSION\("([^"]+)"\)', (src / "src/powerfail_suo.c").read_text())
+    require(output("modinfo", "-F", "vermagic", module).split()[0] == abi and
+            output("modinfo", "-F", "version", module) == "".join(version), f"Wrong module for {src.name}")
+    return module
+
+
+def ota_size(src, binaries, debs, module, abi):
+    install(module, src / "work/prebuilt-kmod" / abi / "powerfail_suo.ko")
+    for name in ("camera", "apps"):
+        shutil.copytree(CACHE / name, src / "cache" / name)
+    desktop = src / "cache/desktop-ota"
+    desktop.mkdir()
+    script = src / "scripts/build-ota-bundle.sh"
+    required = re.search(r"for dpkg_name in (.*?); do", script.read_text(), re.S)
+    require(required, f"Cannot determine offline packages for {src.name}")
+    names = set(required[1].replace("\\\n", " ").split())
+    require(names & PACKAGES["vault"] == set(debs), f"Unexpected vault packages in OTA for {src.name}")
+    for name in sorted(names):
+        choices = [debs[name]] if name in debs else list((CACHE / "desktop-ota").glob(f"{name}_*.deb"))
+        require(len(choices) == 1, f"Expected one cached .deb for {name}")
+        install(choices[0], desktop / choices[0].name)
+    env = dict(os.environ, PREBUILT_SHELL_DIR=str(binaries), OUT_DIR=str(src / "out"),
+               OTA_KERNEL_ABI=abi, OTA_BUILD_NUM="1", OTA_COMMIT=src.name, OTA_VERSION="v2026.12.20",
+               OTA_BUILD_DATE="2026-12-20T00:00:00Z", OTA_SIGNING_KEY="", OTA_SIGNING_KEY_FILE="")
+    subprocess.run([script], cwd=src, env=env, check=True, stdout=subprocess.DEVNULL)
+    archive, = (src / "out").glob("*.tar.xz")
+    return archive.stat().st_size
+
+
+def check_budget(feature, before, after):
+    limits = {"apparent": 5, "allocated": 5}
+    if feature == "vault":
+        limits.update({"image.xz sample": 1, "OTA": 1})
+    for metric, limit in limits.items():
+        delta = after[metric] - before[metric]
+        message = f"{feature} {metric} growth {delta:,} bytes ({delta / MIB:.3f} MiB), limit {limit} MiB"
+        require(delta < limit * MIB, message)
+        print(message)
+    if feature == "tunnel":
+        require(after["apparent"] - before["apparent"] > 1_500_000, "Unexpectedly small tunnel footprint")
+
+
+def revisions(feature):
+    base, candidate = REVISIONS[feature]
+    override = os.getenv(f"CZ_{feature.upper()}_CANDIDATE")
+    if override:
+        candidate = output("git", "-C", ROOT, "rev-parse", "--verify", "--end-of-options", f"{override}^{{commit}}")[:7]
+    require(base != candidate, f"Cannot compare {feature} baseline {base} with itself")
+    return base, candidate
+
+
+def check_feature(feature):
+    base, candidate = revisions(feature)
+    print(f"Comparing {feature} {base}..{candidate}")
+    with tempfile.TemporaryDirectory() as tmp:
+        sources = [snapshot(rev, Path(tmp)) for rev in (base, candidate)]
+        builds = [(src / "build.sh").read_text() for src in sources]
+        added = incremental_debs(feature, builds)
+        results = []
+        for src, build, debs in zip(sources, builds, ({}, added)):
+            binaries = prebuilt(src)
+            module = None
+            if feature == "vault":
+                abi = json.loads((src / "upstream.lock.json").read_text())["kernel"]["kver"]
+                module = power_module(src, abi)
+            tree = stage(src, build, binaries, debs, module)
+            apparent, allocated = installed_size(tree)
+            sizes = {"apparent": apparent, "allocated": allocated}
+            if feature == "vault":
+                sizes["image.xz sample"] = compressed_sample(tree)
+                sizes["OTA"] = ota_size(src, binaries, debs, module, abi)
+            results.append(sizes)
+        check_budget(feature, *results)
