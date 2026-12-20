@@ -53,7 +53,7 @@ ARCHIVE_NAME="kali-cz-ota-${OTA_VERSION}-arm64.tar.xz"
 OTA_DOWNLOAD_URL="${OTA_DOWNLOAD_URL:-https://github.com/${OTA_REPO}/releases/download/${OTA_VERSION}/${ARCHIVE_NAME}}"
 
 need_build="$REBUILD"
-for sb in czctl kali-usb-deck cz-deck cz-term cz-qr-scan cz-unleashed cz-jack-guard ov hev-socks5-tunnel zmx zmx.real; do
+for sb in czctl kali-usb-deck cz-deck cz-term cz-qr-scan cz-camera-engine cz-unleashed cz-jack-guard ov hev-socks5-tunnel zmx zmx.real; do
     [[ -x "$PREBUILT_DIR/bin/$sb" ]] || need_build=1
 done
 for ub in panel qemu-system-arm; do
@@ -85,7 +85,7 @@ CAMERA_APP_DEB="$REPO_ROOT/cache/apps/active/$WANT_CAM_DEB"
 DESKTOP_OTA_CACHE="$REPO_ROOT/cache/desktop-ota"
 mkdir -p "$DESKTOP_OTA_CACHE"
 need_desktop_debs=0
-for dpkg_name in seatd swaybg grim wl-clipboard earlyoom libzbar0t64 \
+for dpkg_name in seatd swaybg grim wl-clipboard earlyoom libzbar0t64 libturbojpeg0 libsndfile1 pipewire-bin alsa-utils \
                  libnftables1 nftables wireguard-tools libproxychains4 proxychains4 libevent-core-2.1-7t64 redsocks \
                  libcryptsetup12 cryptsetup-bin; do
     compgen -G "$DESKTOP_OTA_CACHE/${dpkg_name}_*.deb" >/dev/null || need_desktop_debs=1
@@ -107,6 +107,10 @@ want = {
     "wl-clipboard",
     "earlyoom",
     "libzbar0t64",
+    "libturbojpeg0",
+    "libsndfile1",
+    "pipewire-bin",
+    "alsa-utils",
     "libnftables1",
     "nftables",
     "wireguard-tools",
@@ -217,7 +221,7 @@ make -C "$CSRC" CC="$CC_ARM" DESTDIR="$PAYLOAD" install >/dev/null
     "$PAYLOAD/usr/bin/cz-splash"
 
 echo "[2/4] Staging Cortex-A53 binaries, apps, scripts & configs ..."
-for sb in czctl kali-usb-deck cz-deck cz-term cz-qr-scan cz-unleashed cz-jack-guard ov hev-socks5-tunnel zmx zmx.real; do
+for sb in czctl kali-usb-deck cz-deck cz-term cz-qr-scan cz-camera-engine cz-unleashed cz-jack-guard ov hev-socks5-tunnel zmx zmx.real; do
     install -m 755 "$PREBUILT_DIR/bin/$sb" "$PAYLOAD/usr/bin/$sb"
     [[ "$sb" == cz-* ]] && ln -sfn "../../bin/$sb" "$PAYLOAD/usr/local/bin/$sb"
 done
@@ -236,7 +240,7 @@ for s in cz-kali-menu cz-kali-pkgs cz-usb-gadget cz-flipper-gadget cz-badusb \
          cz-ui-mode cz-hw-status cz-hdmi-hotplug cz-desktop-session cz-desktop-ctl \
          cz-desktop-bar cz-desktop-deps cz-tiling-tutorial gen-kali-wallpaper.py \
          cz-stealth cz-share cz-tunnel px cz-ota cz-cap-uart cz-ov cz-term80 cz-keyboard-layout cz-browser cz-pkg \
-         cz-harden cz-vault; do
+         cz-camera cz-harden cz-vault; do
     install -m 755 "$REPO_ROOT/scripts/$s" "$PAYLOAD/usr/bin/$s"
     ln -sfn "../../bin/$s" "$PAYLOAD/usr/local/bin/$s"
 done
@@ -663,7 +667,7 @@ fi
 systemctl stop redsocks.service 2>/dev/null || true
 systemctl disable redsocks.service 2>/dev/null || true
 rm -f /etc/systemd/system/multi-user.target.wants/redsocks.service
-for _tun_req in nftables wireguard-tools proxychains4 libproxychains4 redsocks cryptsetup-bin; do
+for _tun_req in nftables wireguard-tools proxychains4 libproxychains4 redsocks cryptsetup-bin libzbar0t64 libturbojpeg0 libsndfile1 pipewire-bin alsa-utils; do
     if ! dpkg-query -W -f='${Status}' "$_tun_req" 2>/dev/null | grep -qx 'install ok installed'; then
         rm -f /var/lib/cz-ota/sway-desktop-deps.ok
         break

@@ -261,7 +261,7 @@ Install on Debian/Ubuntu/Kali with:
 
     # Build Cortex-A53 czctl shell & Wayland apps as invoking user before entering root stages
     local need_shell=0
-    local req_shell_bins=(czctl kali-usb-deck cz-deck cz-term cz-qr-scan cz-unleashed cz-jack-guard ov hev-socks5-tunnel zmx zmx.real)
+    local req_shell_bins=(czctl kali-usb-deck cz-deck cz-term cz-qr-scan cz-camera-engine cz-unleashed cz-jack-guard ov hev-socks5-tunnel zmx zmx.real)
     [[ "${FORCE_SHELL_BUILD:-0}" == "1" ]] && need_shell=1
     for sb in "${req_shell_bins[@]}"; do
         [[ -x "$PREBUILT_SHELL_DIR/bin/$sb" ]] || need_shell=1
@@ -775,6 +775,8 @@ eatmydata apt-get install -y --no-install-recommends \
     fonts-dejavu-core \
     adbd \
     pipewire \
+    pipewire-bin \
+    libsndfile1 \
     pipewire-alsa \
     pipewire-pulse \
     wireplumber \
@@ -805,6 +807,7 @@ eatmydata apt-get install -y --no-install-recommends \
     libfreetype6 \
     libpng16-16t64 \
     libjpeg62-turbo \
+    libturbojpeg0 \
     gpsd \
     gpsd-tools \
     python3-gps \
@@ -1259,7 +1262,7 @@ stage_launcher() {
              cz-hdmi-hotplug cz-desktop-session cz-desktop-ctl cz-desktop-bar \
              cz-desktop-deps cz-tiling-tutorial gen-kali-wallpaper.py \
              cz-stealth cz-share cz-tunnel px cz-ota cz-cap-uart cz-kali-menu cz-kali-pkgs cz-ov cz-term80 cz-browser cz-pkg \
-             cz-keyboard-layout cz-harden cz-vault; do
+             cz-keyboard-layout cz-camera cz-harden cz-vault; do
         install -m 755 "$SCRIPT_DIR/scripts/$s" "$MNT_ROOT/usr/bin/$s"
         ln -sfn "../../bin/$s" "$MNT_ROOT/usr/local/bin/$s"
     done
@@ -1277,7 +1280,7 @@ rm -rf /usr/src/cz-kali
 CHROOT
 
     # Install Cortex-A53 prebuilt binaries + Flipper Zero Unleashed runtime + compatibility symlinks
-    local shell_bins=(czctl kali-usb-deck cz-deck cz-term cz-qr-scan cz-unleashed cz-jack-guard ov hev-socks5-tunnel zmx zmx.real)
+    local shell_bins=(czctl kali-usb-deck cz-deck cz-term cz-qr-scan cz-camera-engine cz-unleashed cz-jack-guard ov hev-socks5-tunnel zmx zmx.real)
     for sb in "${shell_bins[@]}"; do
         install -m 755 "$PREBUILT_SHELL_DIR/bin/$sb" "$MNT_ROOT/usr/bin/$sb"
         [[ "$sb" == cz-* ]] && ln -sfn "../../bin/$sb" "$MNT_ROOT/usr/local/bin/$sb"
@@ -1869,7 +1872,7 @@ CHROOT
     vcheck "[[ -L '$MNT_ROOT/usr/bin/flipctl' && -L '$MNT_ROOT/usr/bin/cz-flipper-term' && -L '$MNT_ROOT/usr/share/flipctl' ]]" "Missing compatibility symlinks for czctl/cz-term"
     for fap in Network/lan-scan.fap.sh Network/net-matrix.fap.sh Network/pkt-sniff.fap.sh \
                Network/lookglass.fap.sh Network/jack.fap.sh Network/netmap.fap.sh Network/pktlens.fap.sh \
-               Tools/spiflash.fap.sh \
+               Tools/spiflash.fap.sh Tools/field-camera.fap.sh \
                System/sysmon.fap.sh System/flipper-unleashed.fap.sh System/terminal.fap.sh USB/bt-hid-remote.fap.sh USB/usb-arsenal.fap.sh \
                Wireless/bt-arsenal.fap.sh Wireless/ir-arsenal.fap.sh Wireless/wifi-recon.fap.sh; do
         vcheck "[[ -x '$MNT_ROOT/usr/share/czctl/apps/$fap' ]]" "Missing Wayland app bundle: /usr/share/czctl/apps/$fap"
@@ -1893,7 +1896,7 @@ CHROOT
     vcheck "[[ \"\$(stat -c '%u:%g:%a' '$MNT_ROOT' '$MNT_ROOT/etc' '$MNT_ROOT/usr/share/czctl' | tr '\n' ' ')\" == '0:0:755 0:0:755 0:0:755 ' ]]" "Root, /etc, or /usr/share/czctl ownership/permissions corrupted"
     vcheck "[[ -x '$MNT_ROOT/usr/bin/hev-socks5-tunnel' && -f '$MNT_ROOT/etc/profile.d/cz-tunnel.sh' && -f '$MNT_ROOT/etc/apt/apt.conf.d/90cz-tunnel' && -x '$MNT_ROOT/usr/lib/czctl/apt-proxy-detect' && -f '$MNT_ROOT/etc/tmpfiles.d/cz-tunnel.conf' && -f '$MNT_ROOT/etc/udev/rules.d/90-cz-tunnel-usb.rules' && -x '$MNT_ROOT/etc/NetworkManager/dispatcher.d/90-cz-tunnel' ]]" "Missing cz-tunnel base overlay, hev-socks5-tunnel, tmpfiles, APT hook, or USB/NM dispatcher"
     vcheck "dpkg_installed wireguard-tools && dpkg_installed proxychains4 && dpkg_installed nftables && dpkg_installed redsocks && ! compgen -G '$MNT_ROOT/etc/systemd/system/*.target.wants/cz-tunnel*' >/dev/null && [[ ! -e '$MNT_ROOT/etc/systemd/system/multi-user.target.wants/redsocks.service' ]]" "Missing cz-tunnel base APT packages or unexpected boot-enabled tunnel/redsocks daemon"
-    for kbin in cz-deck cz-term cz-ov cz-unleashed cz-jack-guard cz-kali-menu cz-kali-pkgs cz-usb-gadget cz-flipper-gadget cz-badusb cz-ui-mode cz-hw-status cz-hdmi-hotplug cz-desktop-session cz-desktop-ctl cz-desktop-bar cz-desktop-deps cz-tiling-tutorial gen-kali-wallpaper.py cz-stealth cz-share cz-tunnel px cz-ota cz-cap-uart cz-keyboard-layout cz-browser cz-pkg cz-harden cz-vault monstart monstop; do
+    for kbin in cz-deck cz-term cz-ov cz-unleashed cz-jack-guard cz-kali-menu cz-kali-pkgs cz-usb-gadget cz-flipper-gadget cz-badusb cz-ui-mode cz-hw-status cz-hdmi-hotplug cz-desktop-session cz-desktop-ctl cz-desktop-bar cz-desktop-deps cz-tiling-tutorial gen-kali-wallpaper.py cz-stealth cz-share cz-tunnel px cz-ota cz-cap-uart cz-keyboard-layout cz-browser cz-pkg cz-harden cz-vault cz-camera cz-camera-engine monstart monstop; do
         vcheck "[[ -x '$MNT_ROOT/usr/bin/$kbin' && -x '$MNT_ROOT/usr/local/bin/$kbin' ]]" "Missing helper binary/script: /usr/bin/$kbin"
     done
     for leg_dt in kali-wifi.desktop kali-term80.desktop kali-zsh.desktop kali-menu.desktop kali-btop.desktop kali-lanscan.desktop kali-pktsniff.desktop kali-usbgadget.desktop kali-pkgs.desktop; do

@@ -18,7 +18,7 @@ class StagedInputs(unittest.TestCase):
             root = Path(tmp)
             for name in ("shell/bin/flipctl/src/main.rs", "shell/Cargo.lock", "deck/Cargo.toml",
                          "shell/crates/flipper-ui/ui/root.slint", "emulation/cz-unleashed/Cargo.toml",
-                         "src/cz-qr-scan.cpp", "src/qr-decoder.h", "overlays/apps/a.fap.sh",
+                         "src/cz-qr-scan.cpp", "src/cz-camera-engine.cpp", "src/qr-decoder.h", "overlays/apps/a.fap.sh",
                          "upstream.lock.json", "scripts/zmx.wrapper", "scripts/build-cz-shell.sh"):
                 path = root / name
                 path.parent.mkdir(parents=True, exist_ok=True)
@@ -57,7 +57,7 @@ class StagedInputs(unittest.TestCase):
             builder.chmod(0o755)
             staged = root / "work/prebuilt-shell"
             for folder, names in [
-                ("bin", "czctl kali-usb-deck cz-deck cz-term cz-qr-scan cz-unleashed "
+                ("bin", "czctl kali-usb-deck cz-deck cz-term cz-qr-scan cz-camera-engine cz-unleashed "
                         "cz-jack-guard ov hev-socks5-tunnel zmx zmx.real"),
                 ("lib/cz-unleashed", "panel qemu-system-arm"),
             ]:

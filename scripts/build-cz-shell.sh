@@ -72,7 +72,7 @@ CZ_UNLEASHED_CACHE_DIR="$UNLEASHED_CACHE" "$UNLEASHED_SRC/tools/build-qemu.sh" "
 
 mkdir -p "$SHELL_SRC/target/$RELEASE_SUBDIR"
 
-# Build 30 FPS IMX219 QR/barcode helper (`cz-qr-scan`) against SHA256-verified RPi libcamera 0.8
+# Build the IMX219 helpers (`cz-qr-scan`, `cz-camera-engine`) against SHA256-verified RPi libcamera 0.8
 RPI_CAM_WORK="$REPO_ROOT/work/rpi-libcamera-dev"
 mkdir -p "$RPI_CAM_WORK/sysroot"
 RPI_POOL="https://archive.raspberrypi.com/debian/pool/main/libc/libcamera"
@@ -100,15 +100,17 @@ if [[ ! -f "$RPI_CAM_WORK/sysroot/usr/include/libcamera/libcamera/camera.h" ]] |
     ensure_rpi_deb "$RPI_LIB_DEB" "$RPI_LIB_SHA"
 fi
 
-"$CXX_ARM" -std=c++20 -O2 -Wall -Wextra -Werror -march=armv8-a+crc -mno-outline-atomics \
-    -I"$RPI_CAM_WORK/sysroot/usr/include/libcamera" \
-    "$REPO_ROOT/src/cz-qr-scan.cpp" \
-    -L"$RPI_CAM_WORK/sysroot/usr/lib/aarch64-linux-gnu" \
-    -Wl,--disable-new-dtags \
-    -Wl,-rpath,/opt/rpi-libcamera/usr/lib/aarch64-linux-gnu \
-    -Wl,--allow-shlib-undefined \
-    -lcamera -lcamera-base -ldl -pthread \
-    -o "$SHELL_SRC/target/$RELEASE_SUBDIR/cz-qr-scan"
+for CAM_BIN in cz-qr-scan cz-camera-engine; do
+    "$CXX_ARM" -std=c++20 -O2 -Wall -Wextra -Werror -march=armv8-a+crc -mno-outline-atomics \
+        -I"$RPI_CAM_WORK/sysroot/usr/include/libcamera" \
+        "$REPO_ROOT/src/$CAM_BIN.cpp" \
+        -L"$RPI_CAM_WORK/sysroot/usr/lib/aarch64-linux-gnu" \
+        -Wl,--disable-new-dtags \
+        -Wl,-rpath,/opt/rpi-libcamera/usr/lib/aarch64-linux-gnu \
+        -Wl,--allow-shlib-undefined \
+        -lcamera -lcamera-base -ldl -pthread \
+        -o "$SHELL_SRC/target/$RELEASE_SUBDIR/$CAM_BIN"
+done
 
 # Fetch & verify SHA256-pinned `ov` ARM64 section pager (GOARM64=v8.0 HWCAP-guarded for Cortex-A53)
 OV_CACHE_DIR="$REPO_ROOT/cache/tools"
@@ -176,6 +178,7 @@ BIN_MAP=(
     "$DECK_SRC/target/$RELEASE_SUBDIR/cz-deck:cz-deck"
     "$SHELL_SRC/target/$RELEASE_SUBDIR/cz-term:cz-term"
     "$SHELL_SRC/target/$RELEASE_SUBDIR/cz-qr-scan:cz-qr-scan"
+    "$SHELL_SRC/target/$RELEASE_SUBDIR/cz-camera-engine:cz-camera-engine"
     "$SHELL_SRC/target/$RELEASE_SUBDIR/ov:ov"
     "$SHELL_SRC/target/$RELEASE_SUBDIR/hev-socks5-tunnel:hev-socks5-tunnel"
     "$SHELL_SRC/target/$RELEASE_SUBDIR/zmx.real:zmx.real"
@@ -187,6 +190,7 @@ AUDIT_BINS=(
     "$DECK_SRC/target/$RELEASE_SUBDIR/cz-deck"
     "$SHELL_SRC/target/$RELEASE_SUBDIR/cz-term"
     "$SHELL_SRC/target/$RELEASE_SUBDIR/cz-qr-scan"
+    "$SHELL_SRC/target/$RELEASE_SUBDIR/cz-camera-engine"
     "$SHELL_SRC/target/$RELEASE_SUBDIR/hev-socks5-tunnel"
     "$SHELL_SRC/target/$RELEASE_SUBDIR/zmx.real"
     "$UNLEASHED_SRC/target/$RELEASE_SUBDIR/panel"

@@ -33,6 +33,11 @@ WANT_PKGS=(
     libproxychains4
     redsocks
     cryptsetup-bin
+    libzbar0t64
+    libturbojpeg0
+    libsndfile1
+    pipewire-bin
+    alsa-utils
 )
 
 pkg_installed() {
