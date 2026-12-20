@@ -272,10 +272,23 @@ pub fn home() -> PathBuf {
 
 /// `~/captures/<sub>`, created on demand.
 pub fn captures_dir(sub: &str) -> std::io::Result<PathBuf> {
-    let base = std::env::var_os("CZ_CAPTURES_DIR").map(PathBuf::from).unwrap_or_else(|| home().join("captures"));
+    let base = match std::env::var_os("CZ_CAPTURES_DIR") {
+        Some(dir) => PathBuf::from(dir),
+        None => {
+            cz_hub::vault::check()?;
+            home().join("captures")
+        }
+    };
     let dir = base.join(sub);
     std::fs::create_dir_all(&dir)?;
     Ok(dir)
+}
+
+pub fn save_error(what: &str, why: &str, max: usize) -> String {
+    if why == cz_hub::vault::LOCKED {
+        return why.into();
+    }
+    crate::fit(&format!("{what}: {why}"), max)
 }
 
 /// Compact UTC timestamp for file names: `20261203-153000`.
@@ -316,6 +329,14 @@ pub fn civil(unix: u64) -> (i64, u32, u32, u32, u32, u32) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_locked_vault_is_named_in_full() {
+        let said = save_error("Freeze", cz_hub::vault::LOCKED, 17);
+        assert_eq!(said, cz_hub::vault::LOCKED);
+        assert_eq!(crate::geometry::fit_title_px(&said, crate::screen::TOAST_PX), said, "apply_screen cuts it");
+        assert_eq!(save_error("Freeze", "No space left on device", 17).chars().count(), 17);
+    }
 
     #[test]
     fn stealth_file() {

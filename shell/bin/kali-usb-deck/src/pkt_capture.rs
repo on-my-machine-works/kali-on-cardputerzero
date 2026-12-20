@@ -1,12 +1,9 @@
-#![allow(unused_imports)]
 use std::io::{BufRead, BufReader};
-use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use crate::net_util::*;
-use flipctl_app::{heading, item, pair, redraw, rule, text, App, Item, Key, Page, Row, Ui};
+use flipctl_app::{redraw, App, Key, Page, Ui};
 
 const BPF_PRESETS: &[(&str, &str)] = &[
     ("ALL", ""),
@@ -31,7 +28,7 @@ pub struct PktCapture {
     preset_idx: usize,
     lines: Arc<Mutex<Vec<String>>>,
     child_pid: Arc<Mutex<Option<u32>>>,
-    pcap_pid: Option<u32>,
+    recording: Option<std::process::Child>,
     pcap_name: String,
 }
 
@@ -59,7 +56,7 @@ impl PktCapture {
                 "Key 8 records .pcap to ~/captures/.".into(),
             ])),
             child_pid: Arc::new(Mutex::new(None)),
-            pcap_pid: None,
+            recording: None,
             pcap_name: String::new(),
         }
     }
@@ -149,12 +146,31 @@ impl PktCapture {
     }
 
     fn toggle_pcap(&mut self) {
-        if let Some(pid) = self.pcap_pid.take() {
-            stop(pid);
-            if let Ok(mut l) = self.lines.lock() {
-                l.push(format!("Saved {}", self.pcap_name));
+        if let Some(mut child) = self.recording.take() {
+            if matches!(child.try_wait(), Ok(None)) {
+                stop(child.id());
             }
-            self.pcap_name.clear();
+            let lines = self.lines.clone();
+            let name = std::mem::take(&mut self.pcap_name);
+            std::thread::spawn(move || {
+                let saved = child.wait().is_ok_and(|s| s.success());
+                if let Ok(mut l) = lines.lock() {
+                    l.push(if cz_hub::vault::check().is_err() {
+                        cz_hub::vault::LOCKED.into()
+                    } else if saved {
+                        format!("Saved {name}")
+                    } else {
+                        "Recording stopped".into()
+                    });
+                }
+                redraw();
+            });
+            return;
+        }
+        if cz_hub::vault::check().is_err() {
+            if let Ok(mut l) = self.lines.lock() {
+                l.push(cz_hub::vault::LOCKED.into());
+            }
             return;
         }
         let cap_dir = flipctl_app::xdg::user_home().join("captures");
@@ -172,7 +188,7 @@ impl PktCapture {
             .stderr(Stdio::null())
             .spawn()
         {
-            self.pcap_pid = Some(ch.id());
+            self.recording = Some(ch);
             self.pcap_name = path.clone();
             if let Ok(mut l) = self.lines.lock() {
                 l.push(format!("REC -> {path}"));
@@ -185,7 +201,7 @@ impl App for PktCapture {
     fn page(&self) -> Page {
         let iface = self.ifaces.get(self.if_idx).map(String::as_str).unwrap_or("any");
         let (flt, _) = BPF_PRESETS[self.preset_idx];
-        let rec = if self.pcap_pid.is_some() { " [REC]" } else { "" };
+        let rec = if self.recording.is_some() { " [REC]" } else { "" };
         let title = format!("{iface} {flt}{rec}");
         let lines = self.lines.lock().map(|l| l.clone()).unwrap_or_default();
         Page::log(title, lines).id("pkt-log")
@@ -197,8 +213,18 @@ impl App for PktCapture {
             if self.is_running() { "Pause" } else { "Run" },
             "Filter",
             "Iface",
-            if self.pcap_pid.is_some() { "StopRec" } else { "PCAP" },
+            if self.recording.is_some() { "StopRec" } else { "PCAP" },
         ]
+    }
+
+    fn every(&self) -> Option<Duration> {
+        self.recording.as_ref().map(|_| Duration::from_secs(1))
+    }
+
+    fn tick(&mut self, _: &mut Ui) {
+        if self.recording.as_mut().is_some_and(|ch| matches!(ch.try_wait(), Ok(Some(_)))) {
+            self.toggle_pcap();
+        }
     }
 
     fn key(&mut self, key: Key, _: &mut Ui) -> bool {
@@ -241,8 +267,8 @@ impl App for PktCapture {
 
     fn close(&mut self) {
         self.stop_stream();
-        if let Some(pid) = self.pcap_pid.take() {
-            stop(pid);
+        if self.recording.is_some() {
+            self.toggle_pcap();
         }
     }
 }

@@ -486,7 +486,7 @@ impl Model {
                 self.toast = match r {
                     Ok((n, _)) if n > 0 => format!("Froze {n} file(s)"),
                     Ok(_) => "Ring is empty".into(),
-                    Err(e) => fit(&format!("Freeze: {e}"), 17),
+                    Err(e) => cz_kit::system::save_error("Freeze", &e, 17),
                 }
             }
             _ => {}

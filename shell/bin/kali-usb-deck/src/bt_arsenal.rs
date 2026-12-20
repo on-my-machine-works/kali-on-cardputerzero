@@ -1,12 +1,8 @@
-#![allow(unused_imports)]
-use std::io::{BufRead, BufReader};
-use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::Command;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use crate::net_util::*;
-use flipctl_app::{heading, item, pair, redraw, rule, text, App, Item, Key, Page, Row, Ui};
+use flipctl_app::{heading, item, pair, redraw, rule, text, App, Key, Page, Ui};
 
 // ── Bluetooth & BLE Manager (`--bt-deck`) ──────────────────────────────────
 
@@ -112,6 +108,10 @@ impl BtArsenal {
     }
 
     fn export_report(&mut self) {
+        if cz_hub::vault::check().is_err() {
+            self.note = cz_hub::vault::LOCKED.into();
+            return;
+        }
         let cap_dir = flipctl_app::xdg::user_home().join("captures");
         let _ = std::fs::create_dir_all(&cap_dir);
         let ts = std::time::SystemTime::now()

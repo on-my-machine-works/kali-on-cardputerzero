@@ -638,7 +638,7 @@ impl Model {
             Msg::Saved(r) => {
                 self.toast = match r {
                     Ok(p) => format!("Saved {}", p.rsplit('/').next().unwrap_or(&p)),
-                    Err(e) => fit(&format!("Save: {e}"), 17),
+                    Err(e) => cz_kit::system::save_error("Save", &e, 17),
                 }
             }
             _ => {}

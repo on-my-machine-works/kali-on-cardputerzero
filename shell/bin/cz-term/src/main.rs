@@ -1147,6 +1147,7 @@ impl App {
     fn note_saved(&mut self, result: std::io::Result<String>) {
         let message = match result {
             Ok(name) => format!("Saved {name}"),
+            Err(e) if e.to_string() == cz_hub::vault::LOCKED => cz_hub::vault::LOCKED.into(),
             Err(e) => format!("Save failed: {e}"),
         };
         self.save_notice = Some((sys::monotonic() + 1.5, message));

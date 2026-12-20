@@ -613,7 +613,7 @@ impl State {
                 self.last_saved = Some(dir);
             }
             Err(e) => {
-                self.toast = format!("Save err: {}", fit(&e.to_string(), 7));
+                self.toast = cz_kit::system::save_error("Save err", &e.to_string(), 17);
             }
         }
     }

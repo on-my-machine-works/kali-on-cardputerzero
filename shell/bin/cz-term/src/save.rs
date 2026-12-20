@@ -154,6 +154,7 @@ pub fn start(t: &Term, deck: &Deck) -> io::Result<Saving> {
     let log = capture(t, b, &stamp()?)?;
     let hub = cz_hub::Hub::open();
     let worker = move || {
+        cz_hub::vault::check()?;
         let name = write(&log, &home.join("captures/notes"))?;
         // Only publish the generated path. Command arguments and output may
         // contain secrets, so they stay in the private file.

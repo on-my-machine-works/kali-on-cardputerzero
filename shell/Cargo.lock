@@ -2450,6 +2450,7 @@ dependencies = [
 name = "kali-usb-deck"
 version = "0.1.0"
 dependencies = [
+ "cz-hub",
  "flipctl-app",
  "libc",
  "slint",

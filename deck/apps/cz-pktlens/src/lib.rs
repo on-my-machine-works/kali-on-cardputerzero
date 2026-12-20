@@ -210,6 +210,7 @@ impl Inner {
 
 /// Copy the ring's files to `~/captures/pcap/` -> (files copied, directory).
 fn freeze() -> Result<(usize, String), String> {
+    cz_hub::vault::check().map_err(|e| e.to_string())?;
     let files = ring_files(&ring_dir());
     if files.is_empty() {
         return Ok((0, String::new()));

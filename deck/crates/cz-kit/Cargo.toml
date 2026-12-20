@@ -14,7 +14,7 @@ build = ["dep:slint-build", "dep:flipper-tokens"]
 # Headless 320x170 software-renderer screenshots for app tests.
 shot = ["dep:png"]
 # Target picker view-model over cz-hub (cz-targets.json MRU + presets).
-hub = ["dep:cz-hub"]
+hub = []
 
 [dependencies]
 flipctl-app = { workspace = true }
@@ -25,7 +25,7 @@ signal-hook = { workspace = true }
 slint-build = { workspace = true, optional = true }
 flipper-tokens = { workspace = true, optional = true }
 png = { workspace = true, optional = true }
-cz-hub = { workspace = true, optional = true }
+cz-hub = { workspace = true }
 
 [build-dependencies]
 slint-build = { workspace = true }

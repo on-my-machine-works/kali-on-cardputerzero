@@ -9,6 +9,8 @@
 use crate::model::{Chip, Kv, Row, Softkey};
 use crate::nav::ListNav;
 
+pub const TOAST_PX: u32 = 148;
+
 /// `(title, x, w, right_aligned)`, pixels.
 pub type Col = (&'static str, u32, u32, bool);
 
@@ -210,7 +212,7 @@ macro_rules! apply_screen {
         chrome.set_softkeys($crate::slint_softkeys!(DeckSoftkey, &s.softkeys));
         chrome.set_busy(s.busy);
         chrome.set_progress(s.progress.as_str().into());
-        chrome.set_toast($crate::geometry::fit_title_px(&s.toast, 148).as_str().into());
+        chrome.set_toast($crate::geometry::fit_title_px(&s.toast, $crate::screen::TOAST_PX).as_str().into());
         let v = $ui.global::<DeckView>();
         match &s.body {
             $crate::screen::Body::Table(t) => {

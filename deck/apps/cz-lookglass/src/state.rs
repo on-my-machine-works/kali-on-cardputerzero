@@ -671,7 +671,7 @@ impl Model {
             }
             Msg::Saved(r) => match r {
                 Ok(path) => self.toast(format!("Saved {}", path.rsplit('/').next().unwrap_or(&path))),
-                Err(e) => self.toast(format!("Save failed: {e}")),
+                Err(e) => self.toast(cz_kit::system::save_error("Save failed", &e, 60)),
             },
             _ => {}
         }
