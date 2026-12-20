@@ -40,7 +40,7 @@ enum ModeAction {
 const MODES: &[(&str, &str, ModeAction)] = &[
     ("Combo (Net+HID)", "10.55.0.1 + hidg0", ModeAction::Gadget(&["combo"])),
     ("Borrow Host Proxy", "10.55.0.2", ModeAction::BorrowHostProxy),
-    ("MTP + Serial", "$HOME + ttyGS0", ModeAction::Gadget(&["mtp"])),
+    ("MTP + Serial", "~/Public + ttyGS0", ModeAction::Gadget(&["mtp"])),
     ("USB Net Only", "10.55.0.1/24", ModeAction::Gadget(&["net"])),
     ("Router LAN", "usb0 -> br-lan", ModeAction::Gadget(&["router-lan"])),
     ("Make 64M Loot", "FAT32 .img", ModeAction::Gadget(&["create-loot", "64"])),

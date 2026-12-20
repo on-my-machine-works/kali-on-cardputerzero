@@ -13,6 +13,7 @@
 //! goes on working the shell.
 
 use std::cell::Cell;
+use std::fs::File;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
@@ -66,6 +67,9 @@ pub struct Lock {
     pub sealed: bool,
     /// A key on the device, or the seal itself, asked for the lock screen.
     pub prompt_wanted: bool,
+    // Only the physical panel grants MTP access. Closing the descriptor
+    // also withdraws permission if the panel process dies.
+    mtp_permit: Option<File>,
 }
 
 /// Whether the lock is sealed, for code that has no `Lock` to look at: the app
@@ -118,7 +122,32 @@ pub fn take_asked() -> bool {
     ASKED.with(|c| c.replace(false))
 }
 
+/// Take `file`'s lock, past the moments another process holds it to see whether the
+/// panel does.
+fn try_lock_soon(file: &File) -> bool {
+    (0..50).any(|_| {
+        file.try_lock().is_ok() || {
+            std::thread::sleep(Duration::from_millis(1));
+            false
+        }
+    })
+}
+
 impl Lock {
+    /// Publish the panel's permission to use MTP. While it is withdrawn, the file
+    /// responder waits between transfers (`src/libcz_mtp_gate.c`), so no copy is cut
+    /// short and the composite USB network and serial stay up.
+    pub fn sync_mtp(&mut self, allow: bool) {
+        self.mtp_permit = None;
+        if allow {
+            let path = flipper_ui::xdg::czctl_runtime_dir().join("mtp-permit");
+            match File::options().write(true).create(true).truncate(false).open(path) {
+                Ok(file) if try_lock_soon(&file) => self.mtp_permit = Some(file),
+                _ => eprintln!("lock           MTP permission unavailable"),
+            }
+        }
+    }
+
     /// Still inside the window after a wake where every key is spent on it.
     pub fn in_wake_grace(&self, now: Instant) -> bool {
         self.wake_grace_until.is_some_and(|u| now < u)

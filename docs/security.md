@@ -76,6 +76,7 @@ Open `Settings -> Security` to review or change these settings.
   - **`Tab`** or **`Enter`** opens the password field. **`Esc`** erases the text and goes back to the lock screen. After 30 seconds with no key, the panel goes dark again.
   - After a wrong password, the text stays in the field, so you can correct it and press **`Enter`** again.
   - After 5 wrong passwords in a row, you must wait 30 seconds. Each wrong password after that doubles the wait, to a maximum of 30 minutes. A reboot does not reset the count.
+  - [MTP](usb-and-wireless.md) pauses while locked. Unlock to start or resume sharing `~/Public`. USB Ethernet stays up.
   - Unlock the device before starting apps that take control of the screen or keyboard, such as `Terminal` and `M5 Launcher`.
   - The [Web KVM](web-kvm.md) still works, because it has its own PIN. It shows the shell, not the lock screen, and waits while the lock screen is on the panel. To stop this access, set its **Mode** to **`OFF`** before you lock.
 - **`Device Lock -> Auto-Lock`**: press Left/Right to select **`OFF`**, **`1m`**, **`5m`**, **`15m`**, or **`30m`**. If no key on the device is pressed for this time, the device locks.

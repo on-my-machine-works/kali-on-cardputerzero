@@ -5743,6 +5743,12 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
         lock.want_now = true;
         eprintln!("lock           at boot");
     }
+    let physical_panel = look_for_input && !bench;
+    if physical_panel
+        && !(lock.want_now && cz::security::unlock() == cz::security::Unlock::Password)
+    {
+        lock.sync_mtp(true);
+    }
     // Turning the password lock on waits for the password, asked at the top of the
     // loop where nothing else holds the keyboard.
     let mut confirm_lock = false;
@@ -6463,6 +6469,9 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
                 match (purpose, accepted) {
                     (Purpose::Unlock, true) => {
                         lock.unseal(Instant::now());
+                        if physical_panel {
+                            lock.sync_mtp(true);
+                        }
                         cz.backlight.hold_dark(false);
                         cz.backlight.wake(Instant::now());
                         // The app's last frame goes back up; `wl_drawn` stays, as after a
@@ -6972,6 +6981,9 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
                 // Dark at once, with nothing shown. An app in front stays in front for
                 // Web KVM; it gets no keys from the device and no light.
                 lock.seal();
+                if physical_panel {
+                    lock.sync_mtp(false);
+                }
                 cz.backlight.hold_dark(true);
                 // Blank as well as dark: a light turned on from elsewhere, such as the
                 // brightness row from Web KVM, shows nothing.

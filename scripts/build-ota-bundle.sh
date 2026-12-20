@@ -202,6 +202,7 @@ mkdir -p "$PAYLOAD/usr/bin" \
 echo "[1/4] Compiling ARMv8.0 Cortex-A53 C framebuffer utilities & shim ..."
 cp "$REPO_ROOT/src/Makefile" \
    "$REPO_ROOT/src/libcz_fb_lcd.c" \
+   "$REPO_ROOT/src/libcz_mtp_gate.c" \
    "$REPO_ROOT/src/cz_ui.h" \
    "$REPO_ROOT/src/cz-splash.c" \
    "$CSRC/"
@@ -209,6 +210,7 @@ cp "$REPO_ROOT/src/Makefile" \
 make -C "$CSRC" CC="$CC_ARM" DESTDIR="$PAYLOAD" install >/dev/null
 "$STRIP_ARM" --strip-unneeded \
     "$PAYLOAD/usr/lib/cz-kali/libcz_fb_lcd.so" \
+    "$PAYLOAD/usr/lib/cz-kali/libcz_mtp_gate.so" \
     "$PAYLOAD/usr/bin/cz-splash"
 
 echo "[2/4] Staging Cortex-A53 binaries, apps, scripts & configs ..."

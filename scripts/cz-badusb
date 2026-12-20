@@ -319,7 +319,7 @@ def interactive_menu() -> int:
         print("1) Fire BadUSB Payload (.duck)")
         print("2) Mount Boot ISO / Loot IMG")
         print("3) Create 64MB FAT32 Loot IMG")
-        print("4) Switch Mode: MTP (/home/kali)")
+        print("4) Switch Mode: MTP (~/Public)")
         print("5) Switch Mode: Combo (Net+HID)")
         print("6) Disable USB Gadget (Host)")
         print("q) Quit")

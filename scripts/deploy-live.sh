@@ -96,6 +96,7 @@ mkdir -p "$TMP_BUNDLE/c-src" \
 
 cp "$REPO_ROOT/src/Makefile" \
    "$REPO_ROOT/src/libcz_fb_lcd.c" \
+   "$REPO_ROOT/src/libcz_mtp_gate.c" \
    "$REPO_ROOT/src/cz_ui.h" \
    "$REPO_ROOT/src/cz-splash.c" \
    "$TMP_BUNDLE/c-src/"

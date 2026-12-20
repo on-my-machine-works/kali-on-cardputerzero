@@ -2,14 +2,14 @@
 # cz-flipper-gadget — Composite USB-C OTG Gadget Manager for Kali Cyberdeck on CardputerZero
 #
 # Combines HID BadUSB with composite NCM/ECM networking, non-routing point-to-point DHCP,
-# MTP `/home/kali` file sharing (`umtprd`), CDC-ACM serial console, and ISO/IMG boot/loot drive.
+# MTP `/home/kali/Public` file sharing (`umtprd`), CDC-ACM serial console, and ISO/IMG boot/loot drive.
 #
 # Modes:
 #   net                      — USB Ethernet (`usb0` @ 10.55.0.1/24 + non-routing DHCP 10.55.0.2)
 #   router-lan               — USB Ethernet (`usb0` link up, no standalone IP/DHCP; for `@Router` `br-lan`)
 #   hid                      — USB HID Boot Keyboard (`/dev/hidg0`)
 #   combo                    — USB Ethernet + HID Keyboard (`/dev/hidg0` + `usb0` @ 10.55.0.1)
-#   mtp                      — USB Ethernet + MTP (`/home/kali` as `kali`) + USB Serial (`ttyGS0`)
+#   mtp                      — USB Ethernet + MTP (`/home/kali/Public` as `kali`) + USB Serial (`ttyGS0`)
 #   iso <file>               — USB Ethernet + Read-Only Bootable USB/CD-ROM (`file.iso` / `file.img`)
 #   loot <file>              — USB Ethernet + Read-Write USB Mass Storage (`file.img`, e.g. FAT32 loot)
 #   create-loot [mb] [path]  — Create formatted FAT32 loot image (default 64 MB at /home/kali/isos/kali-loot-64m.img)
@@ -25,6 +25,7 @@ USB_IP_HOST="10.55.0.2"
 DHCP_PIDFILE="/run/cz-flipper-usb-dhcp.pid"
 FFS_DIR="/dev/ffs-mtp"
 MTP_USER="kali"
+MTP_GATE="/usr/lib/cz-kali/libcz_mtp_gate.so"
 
 require_root() {
     if [[ $EUID -ne 0 ]]; then
@@ -52,7 +53,8 @@ stop_helpers() {
         rm -f "$DHCP_PIDFILE"
     fi
     systemctl stop serial-getty@ttyGS0.service 2>/dev/null || true
-    pkill -x umtprd 2>/dev/null || true
+    systemctl stop cz-mtp.service 2>/dev/null || true
+    pkill -x umtprd 2>/dev/null || true  # Pre-upgrade responder
     if [[ -e "$GADGET_DIR/functions/mass_storage.0/lun.0/forced_eject" ]]; then
         echo 1 > "$GADGET_DIR/functions/mass_storage.0/lun.0/forced_eject" 2>/dev/null || true
     elif [[ -e "$GADGET_DIR/functions/mass_storage.0/lun.0/file" ]]; then
@@ -140,55 +142,52 @@ add_acm_func() {
     ln -sf "$GADGET_DIR/functions/acm.gs0" "$GADGET_DIR/configs/c.1/"
 }
 
+# czctl holds an exclusive lock only while the panel permits MTP. A stale
+# file after a crash is not enough. Never follow user paths as root.
+mtp_permitted() {
+    local rc=0
+    setpriv --reuid "$MTP_USER" --regid "$MTP_USER" --clear-groups \
+        flock -s -n -E 42 "$(mtp_permit)" true || rc=$?
+    [[ "$rc" == 42 ]]
+}
+
+mtp_permit() { echo "/run/user/$(id -u "$MTP_USER")/czctl/mtp-permit"; }
+
+prepare_mtp() {
+    mtp_permitted || { echo "ERROR: Unlock the device before starting MTP." >&2; return 1; }
+    # Without the gate, umtprd would run and share while locked.
+    command -v umtprd >/dev/null && [[ -r /etc/umtprd/umtprd.conf && -r "$MTP_GATE" ]] ||
+        { echo "ERROR: Missing umtprd, its configuration or $MTP_GATE." >&2; return 1; }
+    setpriv --reuid "$MTP_USER" --regid "$MTP_USER" --clear-groups bash -eu -c '
+        cd /home/kali
+        [[ ! -L Public ]]
+        mkdir -p -m 0755 Public
+        [[ -O Public && -G Public && -w Public ]]
+    ' || { echo "ERROR: Check /home/kali/Public ownership and permissions." >&2; return 1; }
+}
+
 add_mtp_func() {
-    if ! command -v umtprd >/dev/null 2>&1; then
-        echo "WARNING: umtprd (umtp-responder) not installed; skipping MTP function." >&2
-        return 0
-    fi
     modprobe usb_f_fs 2>/dev/null || true
     mkdir -p "$GADGET_DIR/functions/ffs.mtp" "$FFS_DIR"
     ln -sf "$GADGET_DIR/functions/ffs.mtp" "$GADGET_DIR/configs/c.1/"
 
-    local uid gid serial
-    uid="$(id -u "$MTP_USER" 2>/dev/null || true)"
-    gid="$(id -g "$MTP_USER" 2>/dev/null || true)"
-    serial="$(device_serial)"
+    # Also narrow an old configuration on a partially upgraded image.
+    sed -E '/^[[:space:]]*storage[[:space:]]/Id; s/^serial .*/serial "'"$(device_serial)"'"/' \
+        /etc/umtprd/umtprd.conf > /run/umtprd.conf
+    echo 'storage "/home/kali/Public" "Public" "rw"' >> /run/umtprd.conf
+    chmod 0644 /run/umtprd.conf
+    grep -q " $FFS_DIR functionfs " /proc/mounts \
+        || mount -t functionfs -o "uid=$(id -u "$MTP_USER"),gid=$(id -g "$MTP_USER")" mtp "$FFS_DIR"
 
-    if [[ -n "$uid" && -n "$gid" ]]; then
-        install -d -m 755 -o "$uid" -g "$gid" /home/kali/isos /home/kali/payloads /home/kali/Apps 2>/dev/null || true
-    fi
-
-    if [[ -f /etc/umtprd/umtprd.conf ]]; then
-        sed -E "s/^serial .*/serial \"$serial\"/" /etc/umtprd/umtprd.conf > /run/umtprd.conf
-    else
-        cat > /run/umtprd.conf <<CONF
-loop_on_disconnect 1
-storage "/home/kali" "Kali Home" "rw"
-manufacturer "Kali Cyberdeck x M5Stack"
-product "CardputerZero Kali Deck"
-serial "$serial"
-interface "MTP"
-usb_class 0x6
-usb_subclass 0x1
-usb_protocol 0x1
-usb_functionfs_mode 0x1
-usb_dev_path   "/dev/ffs-mtp/ep0"
-usb_epin_path  "/dev/ffs-mtp/ep1"
-usb_epout_path "/dev/ffs-mtp/ep2"
-usb_epint_path "/dev/ffs-mtp/ep3"
-usb_max_packet_size 0x200
-CONF
-    fi
-
-    if [[ -n "$uid" && -n "$gid" ]] && command -v setpriv >/dev/null 2>&1; then
-        grep -q " $FFS_DIR functionfs " /proc/mounts \
-            || mount -t functionfs -o "uid=$uid,gid=$gid" mtp "$FFS_DIR"
-        setpriv --reuid "$uid" --regid "$gid" --init-groups umtprd -conf /run/umtprd.conf >/dev/null 2>&1 &
-    else
-        grep -q " $FFS_DIR functionfs " /proc/mounts \
-            || mount -t functionfs mtp "$FFS_DIR"
-        umtprd -conf /run/umtprd.conf >/dev/null 2>&1 &
-    fi
+    # Hide other home files even if a symlink is placed in Public. The
+    # transient unit and its mount namespace exist only during MTP use.
+    # The gate holds umtprd between transfers while the panel is locked.
+    systemd-run --quiet --collect --unit=cz-mtp --uid="$MTP_USER" --gid="$MTP_USER" \
+        --property=NoNewPrivileges=yes --property=ProtectHome=tmpfs \
+        --property=BindPaths=/home/kali/Public:/home/kali/Public:norbind \
+        --property=BindReadOnlyPaths="$(mtp_permit)" \
+        --setenv=LD_PRELOAD="$MTP_GATE" --setenv=CZ_MTP_PERMIT="$(mtp_permit)" \
+        "$(command -v umtprd)" -conf /run/umtprd.conf
 
     # Wait for umtprd to write FunctionFS descriptors before binding UDC
     local i=0
@@ -197,6 +196,7 @@ CONF
         i=$((i + 1))
     done
     if [[ ! -e "$FFS_DIR/ep1" ]]; then
+        systemctl stop cz-mtp.service 2>/dev/null || true
         echo "ERROR: umtprd did not initialize $FFS_DIR/ep1" >&2
         exit 1
     fi
@@ -453,6 +453,7 @@ case "$cmd" in
         ;;
     mtp)
         require_root "$@"
+        prepare_mtp
         teardown_gadget
         init_base_gadget "CardputerZero Kali Net+MTP+Serial" "0x0107" 1
         add_net_func
@@ -461,7 +462,7 @@ case "$cmd" in
         bind_udc
         bring_up_usb_net standalone
         systemctl start serial-getty@ttyGS0.service 2>/dev/null || true
-        echo "Composite USB Net + MTP (/home/kali) + Serial (ttyGS0) active"
+        echo "Composite USB Net + MTP (/home/kali/Public) + Serial (ttyGS0) active"
         ;;
     iso)
         require_root "$@"

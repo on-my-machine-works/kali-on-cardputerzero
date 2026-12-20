@@ -12,7 +12,7 @@ To connect CardputerZero to a computer as a USB device (for USB Ethernet `10.55.
 
 ```bash
 sudo cz-usb-gadget combo                            # usb0 (10.55.0.1/24) + /dev/hidg0 BadUSB HID
-sudo cz-usb-gadget mtp                              # usb0 + MTP (/home/kali, isos, payloads) + ttyGS0
+sudo cz-usb-gadget mtp                              # usb0 + MTP (~/Public) + ttyGS0
 sudo cz-usb-gadget create-loot 64                   # Create 64 MB FAT32 loot image in ~/isos/
 sudo cz-usb-gadget loot ~/isos/kali-loot-64m.img    # usb0 + read-write USB flash drive
 sudo cz-usb-gadget iso ~/isos/netboot.iso           # usb0 + read-only bootable USB CD-ROM/drive
@@ -24,6 +24,8 @@ sudo cz-usb-gadget off                              # Tear down gadget
 cz-badusb ~/payloads/01-linux-recon-terminal.duck
 cz-badusb --menu
 ```
+
+**MTP** shares only `~/Public`. The computer can read, change and delete files there. Copy in only what you want to share. [Password lock](security.md#lock-the-device) pauses MTP until you unlock the device. USB Ethernet stays up. If your computer times out, reopen the folder after unlocking.
 
 In `SLAVE` mode, the CardputerZero can borrow an HTTP or SOCKS5 proxy on your computer. `apt`, `cz-ota`, `git`, `curl`, and Chawan then reach the internet over USB-C, without Wi-Fi. Select `Borrow Host Proxy` in `USB Arsenal`, or see [Proxy, Tunnel and VPN](tunnel.md#scene-1-sidekick-borrow-a-host-proxy-over-usb-c).
 

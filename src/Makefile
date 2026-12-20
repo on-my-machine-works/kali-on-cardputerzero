@@ -14,7 +14,7 @@ BINDIR  ?= $(PREFIX)/bin
 LIBDIR  ?= /usr/lib/cz-kali
 
 SPLASH_APP := cz-splash
-SHIM := libcz_fb_lcd.so
+SHIMS := libcz_fb_lcd.so libcz_mtp_gate.so
 
 .PHONY: all apps shim check install install-apps install-splash install-shim clean
 
@@ -22,9 +22,9 @@ all: shim apps
 
 apps: $(SPLASH_APP)
 
-shim: $(SHIM)
+shim: $(SHIMS)
 
-$(SHIM): libcz_fb_lcd.c
+%.so: %.c
 	$(CC) -O2 -Wall -Wextra $(ARCH_CFLAGS) -shared -fPIC $(LDFLAGS) $< -o $@ -ldl
 
 cz-splash: cz-splash.c
@@ -48,9 +48,9 @@ check: apps
 
 install: install-shim install-apps
 
-install-shim: $(SHIM)
+install-shim: $(SHIMS)
 	install -d -m 755 "$(DESTDIR)$(LIBDIR)"
-	install -m 755 $(SHIM) "$(DESTDIR)$(LIBDIR)/$(SHIM)"
+	install -m 755 $(SHIMS) "$(DESTDIR)$(LIBDIR)/"
 
 install-splash: $(SPLASH_APP)
 	install -d -m 755 "$(DESTDIR)$(BINDIR)"
@@ -61,4 +61,4 @@ install-apps: $(SPLASH_APP)
 	install -m 755 $(SPLASH_APP) "$(DESTDIR)$(BINDIR)/"
 
 clean:
-	rm -f $(SPLASH_APP) $(SHIM) *.o
+	rm -f $(SPLASH_APP) $(SHIMS) *.o
