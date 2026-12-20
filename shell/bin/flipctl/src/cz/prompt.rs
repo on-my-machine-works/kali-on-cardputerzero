@@ -24,11 +24,13 @@ pub enum Purpose {
     OpenVault,
     NewVault,
     ChangeVault,
+    /// The current passphrase, before the login password takes its place.
+    LinkVault,
 }
 
 impl Purpose {
     pub fn vault(self) -> bool {
-        matches!(self, Self::OpenVault | Self::NewVault | Self::ChangeVault)
+        matches!(self, Self::OpenVault | Self::NewVault | Self::ChangeVault | Self::LinkVault)
     }
 }
 
@@ -185,7 +187,9 @@ impl Kind {
                         Purpose::Change => "Enter your current password.",
                         Purpose::ChangeVnc | Purpose::Apply => "Confirm your login password.",
                         Purpose::OpenVault | Purpose::NewVault => "Enter the vault passphrase.",
-                        Purpose::ChangeVault => "Enter the current passphrase.",
+                        Purpose::ChangeVault | Purpose::LinkVault => {
+                            "Enter the current passphrase."
+                        }
                     }
                     .into()
                 };
@@ -196,7 +200,7 @@ impl Kind {
                     | Purpose::ChangeVnc
                     | Purpose::ChangeVault
                     | Purpose::NewVault => "Next",
-                    Purpose::Apply => "Apply",
+                    Purpose::Apply | Purpose::LinkVault => "Apply",
                 };
                 let example = if purpose.vault() { "Passphrase" } else { "Password" };
                 (Screen::Detail, verb, example, hint)

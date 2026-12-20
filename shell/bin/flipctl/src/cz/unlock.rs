@@ -104,7 +104,7 @@ impl Entry {
             Purpose::Unlock => "Device locked",
             Purpose::Confirm => "Password lock",
             Purpose::Change | Purpose::ChangeVnc | Purpose::Apply => "Login password",
-            Purpose::OpenVault | Purpose::ChangeVault => "Storage vault",
+            Purpose::OpenVault | Purpose::ChangeVault | Purpose::LinkVault => "Storage vault",
             Purpose::NewVault => "New passphrase",
         })
     }
@@ -324,6 +324,14 @@ impl Panel<'_> {
         self.run(Purpose::NewVault, public).map(|o| o.password)
     }
 
+    /// The current passphrase as typed: `cz-vault` checks it when it changes it.
+    pub fn old_passphrase(
+        &mut self,
+        public: &mut Vec<Gray8>,
+    ) -> std::io::Result<Option<Zeroizing<String>>> {
+        self.run(Purpose::LinkVault, public).map(|o| o.password)
+    }
+
     pub fn open_vault(
         &mut self,
         public: &mut Vec<Gray8>,
@@ -515,6 +523,11 @@ impl Panel<'_> {
                         note = Some("They did not match. Try again.");
                         entry = Entry::titled(title);
                         stage = Stage::New;
+                    }
+                    Step::Submit if purpose == Purpose::LinkVault => {
+                        outcome.password =
+                            Some(Zeroizing::new(std::mem::take(&mut entry.input.text)));
+                        break;
                     }
                     Step::Submit if purpose == Purpose::ChangeVault => {
                         current = Some(Zeroizing::new(std::mem::take(&mut entry.input.text)));

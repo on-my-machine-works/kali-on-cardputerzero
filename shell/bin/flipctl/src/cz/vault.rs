@@ -33,6 +33,7 @@ pub enum Row {
     LockWithScreen,
     UnlockWithScreen,
     Change,
+    UseLogin,
     Remove,
 }
 
@@ -44,6 +45,7 @@ impl Row {
             Row::Unlock => state == State::Locked,
             Row::Lock => state == State::Open,
             Row::UnlockWithScreen => state != State::Off && login,
+            Row::UseLogin => state != State::Off && !login,
             Row::LockWithScreen | Row::Change | Row::Remove => state != State::Off,
         }
     }
@@ -55,7 +57,7 @@ impl Row {
     pub fn verb(self) -> &'static str {
         match self {
             Row::Status => "",
-            Row::Size | Row::Passphrase | Row::Change => "Change",
+            Row::Size | Row::Passphrase | Row::Change | Row::UseLogin => "Change",
             Row::Create => "Create",
             Row::Unlock => "Unlock",
             Row::Lock => "Lock",
@@ -208,7 +210,9 @@ pub fn row_status(row: Row) -> String {
         Row::Passphrase => PASSPHRASES[usize::from(own_passphrase())].into(),
         Row::LockWithScreen => on_off(locks_with_screen()),
         Row::UnlockWithScreen => on_off(unlocks_with_screen()),
-        Row::Create | Row::Unlock | Row::Lock | Row::Change | Row::Remove => String::new(),
+        Row::Create | Row::Unlock | Row::Lock | Row::Change | Row::UseLogin | Row::Remove => {
+            String::new()
+        }
     }
 }
 
@@ -255,17 +259,24 @@ fn two_lines(change: &Change) -> Zeroizing<Vec<u8>> {
     lines
 }
 
-pub fn change_passphrase(change: Change) -> Job {
+/// Whether the login password can open a vault: not the image's, and long enough.
+pub fn login_fits(password: &str) -> bool {
+    password != "kali" && password.chars().count() >= MIN_PASSPHRASE
+}
+
+/// `login`: the new passphrase is the login password, and follows it from now on.
+pub fn change_passphrase(change: Change, login: bool) -> Job {
     let busy = Busy::new();
+    let stdin = Some(two_lines(&change));
     security::spawn_job(
         Action::Vault,
         [HELPER, "passwd"],
-        Feed { answer: None, stdin: Some(two_lines(&change)) },
-        "Vault passphrase changed.",
+        Feed { answer: login.then_some(change.new), stdin },
+        if login { "Vault uses the login password." } else { "Vault passphrase changed." },
         "Nothing was changed.",
         move || {
             let _busy = busy;
-            set_with_login(false);
+            set_with_login(login);
             Vec::new()
         },
     )
@@ -287,9 +298,16 @@ pub fn remove() -> Job {
     )
 }
 
+const TOO_SHORT: [&str; 2] = ["The vault needs 8 characters,", "so it keeps the old password."];
+
 pub fn follow_login(change: Change) -> Vec<String> {
     if state() == State::Off || !with_login() {
         return Vec::new();
+    }
+    if !login_fits(&change.new) {
+        eprintln!("vault          keeps its passphrase: the login password is too short");
+        set_with_login(false);
+        return TOO_SHORT.map(String::from).into();
     }
     let _busy = Busy::new();
     let stdin = Some(two_lines(&change));
@@ -416,13 +434,17 @@ mod tests {
             LockWithScreen,
             UnlockWithScreen,
             Change,
+            UseLogin,
             Remove,
         ];
         let shown =
             |state, login| all.into_iter().filter(|r| r.shown(state, login)).collect::<Vec<_>>();
         assert_eq!(shown(State::Off, false), [Status, Size, Passphrase, Create]);
         assert_eq!(shown(State::Off, true), [Status, Size, Passphrase, Create]);
-        assert_eq!(shown(State::Locked, false), [Status, Unlock, LockWithScreen, Change, Remove]);
+        assert_eq!(
+            shown(State::Locked, false),
+            [Status, Unlock, LockWithScreen, Change, UseLogin, Remove]
+        );
         assert_eq!(
             shown(State::Open, true),
             [Status, Lock, LockWithScreen, UnlockWithScreen, Change, Remove]
@@ -430,6 +452,7 @@ mod tests {
         for state in [State::Off, State::Locked, State::Open] {
             let rows = flipper_ui::theme::count::LIST_VISIBLE_ROWS as usize;
             assert!(shown(state, true).len() <= rows);
+            assert!(shown(state, false).len() <= rows);
         }
     }
 
@@ -441,6 +464,13 @@ mod tests {
         assert_eq!(labels(768), [256]); // not-a-panel-dimension
         assert_eq!(labels(1024), [256, 512]); // not-a-panel-dimension
         assert_eq!(labels(64 * 1024).len(), SIZES.len());
+    }
+
+    #[test]
+    fn the_vault_takes_a_login_password_of_8_characters() {
+        for (password, fits) in [("kali", false), ("seven77", false), ("eight888", true)] {
+            assert_eq!(login_fits(password), fits, "{password}");
+        }
     }
 
     #[test]

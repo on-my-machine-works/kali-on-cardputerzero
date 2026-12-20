@@ -826,6 +826,7 @@ pub static SECURITY_VAULT: Menu = Menu {
         Row { label: "Lock with Screen", icon: 40, frames: 1, stat: Stat::Vault(super::vault::Row::LockWithScreen), act: Act::Vault(super::vault::Row::LockWithScreen) },
         Row { label: "Unlock with Screen", icon: 41, frames: 1, stat: Stat::Vault(super::vault::Row::UnlockWithScreen), act: Act::Vault(super::vault::Row::UnlockWithScreen) },
         Row { label: "Change Passphrase", icon: 42, frames: 1, stat: Stat::None, act: Act::Vault(super::vault::Row::Change) },
+        Row { label: "Use Login Password", icon: 28, frames: 1, stat: Stat::None, act: Act::Vault(super::vault::Row::UseLogin) },
         Row { label: "Remove Vault", icon: 44, frames: 1, stat: Stat::None, act: Act::Vault(super::vault::Row::Remove) },
     ],
 };

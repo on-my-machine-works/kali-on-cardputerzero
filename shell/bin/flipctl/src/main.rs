@@ -5144,6 +5144,7 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
         Harden,
         UndoHarden,
         CreateVault,
+        LinkVault,
     }
     /// Cut to the dialog's width, in its own font.
     fn dialog_fit(text: String) -> String {
@@ -6479,7 +6480,7 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
                                 harden = Some(if purpose == Purpose::ChangeVnc {
                                     cz::vnc_password::change(change.new)
                                 } else if purpose == Purpose::ChangeVault {
-                                    cz::vault::change_passphrase(change)
+                                    cz::vault::change_passphrase(change, false)
                                 } else if hardening {
                                     eprintln!("security       hardening, with a new password");
                                     cz::security::harden(Some(change), None)
@@ -6552,10 +6553,8 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
                                         eprintln!("security       back to the defaults");
                                         Some(cz::security::undo(Some(password)))
                                     }
-                                    Some(Confirmed::CreateVault)
-                                        if *password == "kali"
-                                            || password.chars().count()
-                                                < cz::vault::MIN_PASSPHRASE =>
+                                    Some(Confirmed::CreateVault | Confirmed::LinkVault)
+                                        if !cz::vault::login_fits(&password) =>
                                     {
                                         dialog = Some(Dialog {
                                             lines: vec![
@@ -6568,6 +6567,14 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
                                             act: DialogAct::None,
                                         });
                                         None
+                                    }
+                                    Some(Confirmed::LinkVault) => {
+                                        panel.old_passphrase(&mut frame)?.map(|current| {
+                                            eprintln!("vault          to the login password");
+                                            let new = password;
+                                            let change = cz::security::Change { current, new };
+                                            cz::vault::change_passphrase(change, true)
+                                        })
                                     }
                                     Some(Confirmed::CreateVault) => {
                                         eprintln!(
@@ -11747,6 +11754,7 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
                                 Row::Create | Row::Remove => dialog = Some(vault_dialog(*row)),
                                 Row::Unlock => change_password = Some(Purpose::OpenVault),
                                 Row::Change => change_password = Some(Purpose::ChangeVault),
+                                Row::UseLogin => confirm_for = Some(Confirmed::LinkVault),
                                 Row::Lock => {
                                     eprintln!("vault          locking");
                                     harden = Some(cz::vault::lock_now());
