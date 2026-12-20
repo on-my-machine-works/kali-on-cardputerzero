@@ -1,50 +1,100 @@
-"""Exercise the stale-source check of deploy-live.sh on a small copy of the tree."""
+"""Exercise the live deploy checks without building or updating a device."""
 
 import os
+from pathlib import Path
+import shutil
 import subprocess
 import tempfile
 import unittest
-from pathlib import Path
 
 
-class StaleSource(unittest.TestCase):
-    def test_only_a_newer_source_is_stale(self):
-        text = (Path(__file__).resolve().parents[1] / "deploy-live.sh").read_text()
-        function = "stale_source() {" + text.split("stale_source() {")[1].split("\n}\n")[0] + "\n}\n"
+SCRIPTS = Path(__file__).resolve().parents[1]
+DEPLOY = (SCRIPTS / "deploy-live.sh").read_text()
+
+
+class StagedInputs(unittest.TestCase):
+    def test_rebuild_after_edit_add_delete_and_rename(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
-
-            def put(name, age):
-                path = root / name
-                path.parent.mkdir(parents=True, exist_ok=True)
-                path.touch()
-                os.utime(path, (2_000_000_000 - age,) * 2)
-
             for name in ("shell/bin/flipctl/src/main.rs", "shell/Cargo.lock", "deck/Cargo.toml",
                          "shell/crates/flipper-ui/ui/root.slint", "emulation/cz-unleashed/Cargo.toml",
                          "src/cz-qr-scan.cpp", "src/qr-decoder.h", "overlays/apps/a.fap.sh",
                          "upstream.lock.json", "scripts/zmx.wrapper", "scripts/build-cz-shell.sh"):
-                put(name, 100)
-            put("work/bin/czctl", 50)
-            put("work/bin/cz-term", 10)
-            put("work/lib/cz-unleashed/panel", 10)
+                path = root / name
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.touch()
+            script = shutil.copy(SCRIPTS / "cz-shell-inputs.sh", root / "scripts")
 
-            def stale():
-                return subprocess.run(
-                    ["bash", "-euo", "pipefail", "-c", function + "stale_source"], check=True,
-                    env=dict(os.environ, REPO_ROOT=tmp, PREBUILT_DIR=tmp + "/work"),
-                    capture_output=True, text=True).stdout.strip()
+            def fingerprint():
+                return subprocess.check_output([script], text=True).strip()
 
+            before = fingerprint()
+            self.assertRegex(before, r"^[0-9a-f]{64}$")
             for name in ("shell/target/release/flipctl", "deck/README.md", "shell/bin/x/tests/a.rs"):
-                put(name, 0)
-            self.assertEqual(stale(), "")
-            for name in ("shell/bin/flipctl/src/main.rs", "shell/crates/flipper-ui/ui/root.slint",
-                         "shell/Cargo.lock", "deck/Cargo.toml", "src/cz-qr-scan.cpp"):
-                with self.subTest(name):
-                    # Newer than the oldest binary is enough.
-                    put(name, 40)
-                    self.assertEqual(stale(), name)
-                    put(name, 100)
+                path = root / name
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.touch()
+            self.assertEqual(fingerprint(), before)
+            source = root / "shell/Cargo.lock"
+            source.write_text("changed")
+            os.utime(source, (1, 1))
+            self.assertNotEqual(fingerprint(), before)
+            source.write_text("")
+            launcher = root / "overlays/apps/a.fap.sh"
+            launcher.unlink()
+            self.assertNotEqual(fingerprint(), before)
+            other = launcher.with_name("b.fap.sh")
+            other.touch()
+            self.assertNotEqual(fingerprint(), before)
+            other.rename(launcher)
+            self.assertEqual(fingerprint(), before)
+
+            # Run the real deploy decision, stopping before packaging or SSH.
+            driver = root / "scripts/deploy-live.sh"
+            driver.write_text(DEPLOY.split("# Ensure SHA256-verified")[0])
+            builder = root / "scripts/build-cz-shell.sh"
+            builder.write_text("#!/bin/bash\necho BUILD\n")
+            builder.chmod(0o755)
+            staged = root / "work/prebuilt-shell"
+            for folder, names in [
+                ("bin", "czctl kali-usb-deck cz-deck cz-term cz-qr-scan cz-unleashed "
+                        "cz-jack-guard ov hev-socks5-tunnel zmx zmx.real"),
+                ("lib/cz-unleashed", "panel qemu-system-arm"),
+            ]:
+                (staged / folder).mkdir(parents=True)
+                for name in names.split():
+                    (staged / folder / name).touch(mode=0o755)
+
+            def rebuild():
+                output = subprocess.check_output(
+                    ["bash", str(driver), "test"], text=True,
+                    env=dict(os.environ, PREBUILT_SHELL_DIR=str(staged)))
+                return "BUILD" in output.splitlines()
+
+            self.assertTrue(rebuild(), "legacy staging without a fingerprint")
+            (staged / ".inputs.sha256").write_text(fingerprint() + "\n")
+            self.assertFalse(rebuild())
+            launcher.unlink()
+            self.assertTrue(rebuild(), "removed launcher must disappear from the staged apps")
+
+
+class MtpUpdate(unittest.TestCase):
+    def test_no_update_with_any_active_responder(self):
+        guard = DEPLOY[DEPLOY.index("check_mtp_idle() {"):DEPLOY.index("exec 9>")]
+        guard = guard.replace("/sys/kernel/config/usb_gadget/kali_cz/configs/c.1/ffs.mtp",
+                              '"$GADGET"')
+        with tempfile.TemporaryDirectory() as tmp:
+            link = Path(tmp) / "ffs.mtp"
+            for active in ("none", "service", "legacy", "gadget"):
+                with self.subTest(active=active):
+                    if active == "gadget":
+                        link.touch()
+                    result = subprocess.run(["bash", "-euc", guard + """
+systemctl() { [[ "$ACTIVE" == service ]]; }
+pgrep() { [[ "$ACTIVE" == legacy ]]; }
+check_mtp_idle
+"""], env=dict(os.environ, ACTIVE=active, GADGET=str(link)), capture_output=True)
+                    self.assertEqual(result.returncode, int(active != "none"), result.stderr)
 
 
 if __name__ == "__main__":

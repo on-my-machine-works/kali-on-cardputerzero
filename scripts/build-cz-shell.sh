@@ -32,7 +32,7 @@ if [[ "$HOST_ARCH" != "aarch64" ]]; then
     export CXX_aarch64_unknown_linux_gnu="aarch64-linux-gnu-g++"
 fi
 
-BUILD_STARTED="$(date +%s.%N)"
+INPUTS="$("$SCRIPT_DIR/cz-shell-inputs.sh")"
 
 echo "[1/4] Checking token & panel-dimension guardrails (shell/ci/no-raw-colours.sh) ..."
 sh "$SHELL_SRC/ci/no-raw-colours.sh"
@@ -268,10 +268,6 @@ if [[ -f "$REPO_ROOT/docs/flipper-zero-unleashed.md" ]]; then
     install -m 644 "$REPO_ROOT/docs/flipper-zero-unleashed.md" "$PREBUILT_DIR/share/doc/cz-unleashed/README.md"
 fi
 
-# An edit made while this ran is not in these binaries: date them from the start, so
-# deploy-live.sh sees it as newer.
-touch -d "@$BUILD_STARTED" "$PREBUILT_DIR/bin/"* "$PREBUILT_DIR/lib/cz-unleashed/"*
-
 # Compatibility symlinks for existing .fap.sh bundles and AppRun scripts
 ln -sfn czctl "$PREBUILT_DIR/bin/flipctl"
 ln -sfn cz-term "$PREBUILT_DIR/bin/cz-flipper-term"
@@ -291,6 +287,12 @@ if [[ -d "$REPO_ROOT/overlays/payloads" ]]; then
         [[ -f "$f" ]] && install -m 644 "$f" "$PREBUILT_DIR/share/czctl/payloads/"
     done
 fi
+
+if [[ "$INPUTS" != "$("$SCRIPT_DIR/cz-shell-inputs.sh")" ]]; then
+    echo "ERROR: Build inputs changed during staging. Run the build again." >&2
+    exit 1
+fi
+printf '%s\n' "$INPUTS" > "$PREBUILT_DIR/.inputs.sha256"
 
 echo "[+] Staged Cortex-A53 binaries:"
 for pair in "${BIN_MAP[@]}"; do

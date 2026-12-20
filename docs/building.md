@@ -30,13 +30,25 @@ sudo M5_UPDATE_MODE=locked ./build.sh
 # Flash directly with root-disk safety checks, and optionally pre-seed an SSH key:
 sudo FLASH_DEV=/dev/sdX ./build.sh flash
 sudo DEPLOY_SSH_DEV=/dev/sdX DEPLOY_SSH_PUBKEY=~/.ssh/id_ed25519.pub ./build.sh deploy-ssh
+```
 
-# Deploy czctl, Wayland apps, C utilities, OTG tools & camera fix live to a running unit.
-# It rebuilds when a source is newer than the last build; --rebuild always does:
+Live deployment stops if [MTP](usb-and-wireless.md#share-files-over-mtp) is active. Finish any copies, then run `sudo cz-usb-gadget net` on the device. If you use SSH over USB, reconnect at `10.55.0.1` after the switch.
+
+```bash
+# Run on the build host
 ./scripts/deploy-live.sh kali@<cardputer-ip>
+```
 
+The deployer rebuilds the shell if the staged build has no source fingerprint or if an input was added, changed, renamed or removed. Add `--rebuild` to force a fresh build.
+
+## Check the Build
+
+```bash
 # Shell: rustfmt, clippy, tests, a build without the device, colour tokens, and the OTA install plan:
 sh shell/ci/cz-check.sh
+
+# Check MTP and live deployment without connecting a device
+python3 -m unittest scripts.tests.test_cz_flipper_gadget scripts.tests.test_deploy_live
 
 # Deck apps, the Flipper Zero Unleashed host, C tools, and the installer:
 CZ_FIXTURE_DIR="$PWD/deck/fixtures" CARGO_PROFILE_TEST_DEBUG=0 cargo test --manifest-path deck/Cargo.toml --workspace --locked
@@ -66,7 +78,11 @@ python3 scripts/test-live-device.py --destructive <device-b-ip>
 python3 scripts/test-live-device.py --destructive --peer-host <device-a-ip> <device-b-ip>
 ```
 
-For the second command, use SSH keys over Wi-Fi to both devices and set both USB switches to `HOST`. Connect their `lan0` ports directly with no DHCP server. Leave the test port managed by NetworkManager with no assigned address. Automatic DHCP retries are fine. Device A listens while Device B tests the Jack Profiler guard and requests DHCP from Jack Profiler and NetworkManager. The test fails on passive transmissions, missing DHCP requests or DHCP options 12 or 81. No lease is needed.
+For the second command, both devices need noninteractive SSH over Wi-Fi and passwordless `sudo`. Set both USB switches to `HOST` so both `lan0` ports are available. Connect them directly without a DHCP server. Leave Device B's port managed by NetworkManager with no assigned address. Automatic DHCP retries are fine.
+
+Device A listens for four seconds while Jack Profiler is passive on Device B. Any transmission from B fails the test. Device A must then see DHCP requests from both Jack Profiler and NetworkManager without a hostname (option 12) or fully qualified domain name (option 81).
+
+In `tcpdump`, `Hostname (12)` under `Parameter-Request (55)` is safe. The client is asking the server to supply a name.
 
 ## Repository Layout
 

@@ -154,10 +154,15 @@ mtp_permitted() {
 mtp_permit() { echo "/run/user/$(id -u "$MTP_USER")/czctl/mtp-permit"; }
 
 prepare_mtp() {
+    exec 9>/run/cz-mtp-update.lock
+    flock -n 9 || { echo "ERROR: MTP update or startup in progress." >&2; return 1; }
     mtp_permitted || { echo "ERROR: Unlock the device before starting MTP." >&2; return 1; }
-    # Without the gate, umtprd would run and share while locked.
     command -v umtprd >/dev/null && [[ -r /etc/umtprd/umtprd.conf && -r "$MTP_GATE" ]] ||
         { echo "ERROR: Missing umtprd, its configuration or $MTP_GATE." >&2; return 1; }
+    # Probe before disconnecting USB. Only the gate can make /usr/bin/false succeed.
+    setpriv --reuid "$MTP_USER" --regid "$MTP_USER" --clear-groups \
+        env -i LD_PRELOAD="$MTP_GATE" CZ_MTP_PERMIT="$(mtp_permit)" CZ_MTP_PROBE=1 /usr/bin/false ||
+        { echo "ERROR: Cannot load MTP lock protection." >&2; return 1; }
     setpriv --reuid "$MTP_USER" --regid "$MTP_USER" --clear-groups bash -eu -c '
         cd /home/kali
         [[ ! -L Public ]]
@@ -179,15 +184,18 @@ add_mtp_func() {
     grep -q " $FFS_DIR functionfs " /proc/mounts \
         || mount -t functionfs -o "uid=$(id -u "$MTP_USER"),gid=$(id -g "$MTP_USER")" mtp "$FFS_DIR"
 
-    # Hide other home files even if a symlink is placed in Public. The
-    # transient unit and its mount namespace exist only during MTP use.
-    # The gate holds umtprd between transfers while the panel is locked.
+    # Hide the rest of home even if Public contains symlinks.
+    # Wait for the gate's READY=1 because umtprd can create ep1 without it.
     systemd-run --quiet --collect --unit=cz-mtp --uid="$MTP_USER" --gid="$MTP_USER" \
+        --service-type=notify --property=NotifyAccess=main --property=TimeoutStartSec=5s \
         --property=NoNewPrivileges=yes --property=ProtectHome=tmpfs \
         --property=BindPaths=/home/kali/Public:/home/kali/Public:norbind \
         --property=BindReadOnlyPaths="$(mtp_permit)" \
         --setenv=LD_PRELOAD="$MTP_GATE" --setenv=CZ_MTP_PERMIT="$(mtp_permit)" \
-        "$(command -v umtprd)" -conf /run/umtprd.conf
+        "$(command -v umtprd)" -conf /run/umtprd.conf || {
+            echo "ERROR: MTP responder did not confirm lock protection." >&2
+            return 1
+        }
 
     # Wait for umtprd to write FunctionFS descriptors before binding UDC
     local i=0
@@ -199,6 +207,17 @@ add_mtp_func() {
         systemctl stop cz-mtp.service 2>/dev/null || true
         echo "ERROR: umtprd did not initialize $FFS_DIR/ep1" >&2
         exit 1
+    fi
+    systemctl is-active --quiet cz-mtp.service
+}
+
+mtp_start_failed() {
+    teardown_gadget
+    if [[ "$restore_net" == 1 ]]; then
+        init_base_gadget "CardputerZero Kali Flipper Net" "0x0104" 1
+        add_net_func
+        bind_udc
+        bring_up_usb_net standalone
     fi
 }
 
@@ -358,7 +377,7 @@ bring_up_usb_net() {
             --pid-file="$DHCP_PIDFILE" 2>/dev/null || true
     fi
     # If USB VNC was turned on before usb0 existed, rebind wayvnc onto 10.55.0.1:5900 now
-    if [[ "$(tr -d '[:space:]' < /home/kali/.config/czctl/desktop_vnc_mode 2>/dev/null || true)" == "usb" ]]; then
+    if [[ "$(tr -d '[:space:]' 2>/dev/null < /home/kali/.config/czctl/desktop_vnc_mode || true)" == "usb" ]]; then
         systemctl restart cz-desktop-vnc.service 2>/dev/null || true
     fi
     echo "$iface up at ${USB_IP_CIDR} (SSH: kali@10.55.0.1 | Web UI: http://10.55.0.1:8899/)"
@@ -400,7 +419,10 @@ show_status() {
     fi
     if [[ -d "$GADGET_DIR" ]]; then
         echo "USB gadget     : ACTIVE (UDC=$(cat "$GADGET_DIR/UDC" 2>/dev/null || echo unbound))"
-        ls -1 "$GADGET_DIR/configs/c.1" 2>/dev/null | grep -E '^(ncm|ecm|rndis|hid|ffs|acm|mass_storage)\.' | sed 's/^/  function: /' || true
+        local fn
+        for fn in "$GADGET_DIR/configs/c.1/"{ncm,ecm,rndis,hid,ffs,acm,mass_storage}.*; do
+            [[ ! -L "$fn" ]] || echo "  function: ${fn##*/}"
+        done
         if [[ -f "$GADGET_DIR/functions/mass_storage.0/lun.0/file" ]]; then
             local backing
             backing="$(cat "$GADGET_DIR/functions/mass_storage.0/lun.0/file" 2>/dev/null || true)"
@@ -454,12 +476,19 @@ case "$cmd" in
     mtp)
         require_root "$@"
         prepare_mtp
+        restore_net=0
+        if ip -4 -o addr show dev usb0 2>/dev/null | grep -Fq " $USB_IP_CIDR "; then
+            restore_net=1
+        fi
         teardown_gadget
+        trap 'exec 9>&-; mtp_start_failed' EXIT
         init_base_gadget "CardputerZero Kali Net+MTP+Serial" "0x0107" 1
         add_net_func
         add_mtp_func
         add_acm_func
         bind_udc
+        trap - EXIT
+        exec 9>&-
         bring_up_usb_net standalone
         systemctl start serial-getty@ttyGS0.service 2>/dev/null || true
         echo "Composite USB Net + MTP (/home/kali/Public) + Serial (ttyGS0) active"

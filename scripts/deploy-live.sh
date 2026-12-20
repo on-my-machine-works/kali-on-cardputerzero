@@ -51,17 +51,6 @@ if [[ -z "$TARGET" ]]; then
     exit 1
 fi
 
-# The first source newer than the oldest staged binary. Packaged scripts and locks
-# count: the build stages them next to the binaries.
-stale_source() {
-    local oldest
-    oldest="$(find "$PREBUILT_DIR/bin" "$PREBUILT_DIR/lib/cz-unleashed" -type f -printf '%T@ %p\n' | sort -n | head -n1 | cut -d' ' -f2-)"
-    (cd "$REPO_ROOT" && find shell deck emulation/cz-unleashed src/cz-qr-scan.cpp src/*.h overlays/apps \
-        upstream.lock.json scripts/zmx.wrapper scripts/build-cz-shell.sh \
-        \( -name target -o -name tests -o -name __pycache__ -o -name '*.md' \) -prune \
-        -o -type f -newer "$oldest" -print -quit)
-}
-
 need_build="$REBUILD"
 for sb in czctl kali-usb-deck cz-deck cz-term cz-qr-scan cz-unleashed cz-jack-guard ov hev-socks5-tunnel zmx zmx.real; do
     [[ -x "$PREBUILT_DIR/bin/$sb" ]] || need_build=1
@@ -70,9 +59,9 @@ for ub in panel qemu-system-arm; do
     [[ -x "$PREBUILT_DIR/lib/cz-unleashed/$ub" ]] || need_build=1
 done
 if [[ "$need_build" -eq 0 ]]; then
-    newer="$(stale_source)"
-    if [[ -n "$newer" ]]; then
-        echo "[*] $newer is newer than the staged binaries; rebuilding"
+    inputs="$("$SCRIPT_DIR/cz-shell-inputs.sh")"
+    if [[ ! -f "$PREBUILT_DIR/.inputs.sha256" || "$inputs" != "$(<"$PREBUILT_DIR/.inputs.sha256")" ]]; then
+        echo "[*] Staged shell inputs changed or unknown; rebuilding"
         need_build=1
     fi
 fi
@@ -241,6 +230,17 @@ cat > "$TMP_BUNDLE/_deploy_remote.sh" <<REMOTE
 #!/usr/bin/env bash
 set -euo pipefail
 umask 022
+# A running responder keeps its old library when the panel is replaced.
+check_mtp_idle() {
+    if [[ -e /sys/kernel/config/usb_gadget/kali_cz/configs/c.1/ffs.mtp ]] ||
+        systemctl is-active --quiet cz-mtp.service || pgrep -x umtprd >/dev/null; then
+        echo "ERROR: Finish transfers and switch MTP to USB Net before live deployment." >&2
+        exit 1
+    fi
+}
+exec 9>/run/cz-mtp-update.lock
+flock -n 9 || { echo "ERROR: MTP startup or another deployment is in progress." >&2; exit 1; }
+check_mtp_idle
 rm -rf /tmp/cz-live-sync
 cd "\$(dirname "\$0")"
 visudo -cqf etc/sudoers.d/czctl-helpers
@@ -300,6 +300,8 @@ if [[ "$SKIP_APT" -eq 0 ]]; then
 fi
 
 # 3. Stop active LCD UI services (and any stray standalone process) before updating binaries
+# Older gadget helpers do not yet take the update lock.
+check_mtp_idle
 systemctl stop czctl.service flipctl.service 2>/dev/null || true
 pkill -x czctl 2>/dev/null || true
 pkill -x flipctl 2>/dev/null || true
@@ -808,6 +810,7 @@ for udev_dir in /sys/bus/usb/devices/*; do
         echo auto > "\$udev_dir/power/control" 2>/dev/null || true
     fi
 done
+exec 9>&-
 systemctl daemon-reload
 systemctl try-restart cz-desktop-vnc.service cz-desktop-web.service
 /usr/bin/cz-stealth apply >/dev/null 2>&1 || true

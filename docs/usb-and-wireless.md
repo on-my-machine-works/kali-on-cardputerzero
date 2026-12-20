@@ -25,14 +25,20 @@ cz-badusb ~/payloads/01-linux-recon-terminal.duck
 cz-badusb --menu
 ```
 
-**MTP** shares only `~/Public`. The computer can read, change and delete files there. Copy in only what you want to share. [Password lock](security.md#lock-the-device) pauses MTP until you unlock the device. USB Ethernet stays up. If your computer times out, reopen the folder after unlocking.
-
 In `SLAVE` mode, the CardputerZero can borrow an HTTP or SOCKS5 proxy on your computer. `apt`, `cz-ota`, `git`, `curl`, and Chawan then reach the internet over USB-C, without Wi-Fi. Select `Borrow Host Proxy` in `USB Arsenal`, or see [Proxy, Tunnel and VPN](tunnel.md#scene-1-sidekick-borrow-a-host-proxy-over-usb-c).
 
 Rules for disk images:
 
 - **`create-loot` does not replace an image.** If `~/isos/kali-loot-64m.img` exists, the command stops. Move or delete the image first, because a new image erases the files in it.
 - **Put the images that you mount directly in `~/isos`.** The image must be a regular file that belongs to `kali`, not a link. Use only letters, digits, `.`, `_`, `+`, or `-` in its name, for example `netboot.iso`. Only `root` itself can mount an image from another folder.
+
+### Share Files over MTP
+
+Unlock the device and run `sudo cz-usb-gadget mtp`. The computer can read, change and delete files in `~/Public` only. Copy in just the files you want to share.
+
+[Password lock](security.md#lock-the-device) pauses transfers and keeps USB Ethernet up. Unlock to resume. If the computer timed out, reopen the folder. The default **TAB or ENTER** lock leaves sharing active.
+
+If MTP cannot confirm lock protection, sharing stays off. Run `sudo cz-usb-gadget status` to check the USB mode. If needed, use `sudo cz-usb-gadget net` for Ethernet only.
 
 ## Wireless, Monitor Mode & Kali Toolsets
 
