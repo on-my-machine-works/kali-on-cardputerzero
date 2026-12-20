@@ -47,26 +47,25 @@ make -C installer check
 
 ## Test a Running Device
 
-[`scripts/test-live-device.py`](../scripts/test-live-device.py) runs from your computer over SSH, or on the CardputerZero with `--local`. It does not change network interfaces, radio states, or files in `/boot/firmware`. Stage 5 turns on the Web KVM in `USB` mode, and the script restores the Web KVM and VNC settings before it exits.
-
-The script has six stages:
-
-1. Boot and security: `/etc/cz-release` matches `uname -r`, mounts are read-write, `zram` and APT holds are active, system paths are `0:0`, and `visudo` passes.
-2. Hardware drivers: display, `seat1` keypad, battery gauge, `powerfail_suo`, audio, RTC, IMU, IR, and camera nodes exist, and backlight and `M5IOE1` rails are writable.
-3. Cortex-A53 binaries: `czctl`, `kali-usb-deck`, `cz-term`, `cz-qr-scan`, and `ov` run without `SIGILL`, `/usr/bin` FHS links match, and `/opt/rpi-libcamera` resolves.
-4. Shell and themes: `czctl.service` stays within its memory limit, `flipctl.sock` answers `/status` and `czctl reload`, and seven screens render across four themes.
-5. Live UI and Wayland: `:8899` loopback KVM requires PIN login, streams `320x170` frames, steps through menus with softkeys, and runs `System Monitor`.
-6. Desktop and OTA: `cz-ota status` reads `/usr/share/czctl/ota-pub.pem`, and `cz-desktop.service` starts Sway, answers `swaymsg`, and stops.
-
-Run the test suite from your host computer or on the CardputerZero:
+[`scripts/test-live-device.py`](../scripts/test-live-device.py) checks boot and security, hardware, binaries, shell IPC, Web KVM and OTA status. It renders 10 screens and checks four themes. By default it leaves apps, network settings and services alone. If Web KVM is on, it checks that the loopback HTTP or HTTPS stream requires a login. It accepts a self-signed certificate only on loopback.
 
 ```bash
-./scripts/test-live-device.py kali@<cardputer-ip>          # Full suite over SSH
-./scripts/test-live-device.py kali@<cardputer-ip> --fast   # Skip the Wayland app and Sway desktop stages
-./scripts/test-live-device.py --local                      # Run on the CardputerZero
+python3 scripts/test-live-device.py <device-a-ip>
+python3 scripts/test-live-device.py --local
 ```
 
-If the CardputerZero uses password login without SSH keys, set `CZ_SSH_PASSWORD=<password>` before you run the command.
+SSH uses `kali` unless you specify `user@host`. For password login, set `CZ_SSH_PASSWORD`.
+
+### Dedicated test unit only
+
+**Use `--destructive` only on an idle test unit with passwordless sudo.** Leave Web KVM off or in USB mode. The test restarts `czctl` with a detached `zmx` shell, drives the panel through Web KVM and starts and stops System Monitor and Sway. Add `--fast` to skip the app and desktop. Harden, Undo, lock settings, Stealth, proxy configuration and firewall tests run in private mount and network namespaces. They leave live credentials and firewall rules alone.
+
+```bash
+python3 scripts/test-live-device.py --destructive <device-b-ip>
+python3 scripts/test-live-device.py --destructive --peer-host <device-a-ip> <device-b-ip>
+```
+
+For the second command, use SSH keys over Wi-Fi to both devices and set both USB switches to `HOST`. Connect their `lan0` ports directly with no DHCP server. Leave the test port managed by NetworkManager with no assigned address. Automatic DHCP retries are fine. Device A listens while Device B tests the Jack Profiler guard and requests DHCP from Jack Profiler and NetworkManager. The test fails on passive transmissions, missing DHCP requests or DHCP options 12 or 81. No lease is needed.
 
 ## Repository Layout
 
@@ -75,6 +74,6 @@ If the CardputerZero uses password login without SSH keys, set `CZ_SSH_PASSWORD=
 - [`shell/`](../shell/): Rust and Slint workspace for `czctl` (launcher, `:8899` Web KVM, headless `sway` host, and `cz/` modules), `kali-usb-deck` (per-app Wayland deck), and `cz-term` (framebuffer terminal).
 - [`deck/`](../deck/): handheld diagnostic and hardware GUI suite (`cz-lookglass`, `cz-jack`, `cz-netmap`, `cz-pktlens`, `cz-spiflash`) and shared `cz-kit`, `cz-hub`, and `cz-runner` crates installed under `/usr/share/czctl/apps/`.
 - [`emulation/cz-unleashed/`](../emulation/cz-unleashed/): pure-Rust Wayland `wl_shm` host wrapper, GitHub Extra firmware installer, hardware bridges, and trimmed `STM32WB55` QEMU overlay for [`Flipper Zero Unleashed`](flipper-zero-unleashed.md).
-- [`overlays/`](../overlays/): `/etc` rootfs drop-ins (`rootfs/`), boot configuration (`boot/`), sudoers (`etc/`), 15 `.fap.sh` launchers, Sway and GTK3 configuration files, payloads, and systemd units.
+- [`overlays/`](../overlays/): `/etc` rootfs drop-ins (`rootfs/`), boot configuration (`boot/`), sudoers (`etc/`), 16 `.fap.sh` launchers, Sway and GTK3 configuration files, payloads, and systemd units.
 - [`src/`](../src/): `320x170` C and C++ tools (`cz-splash.c`, `cz-qr-scan.cpp`), `libcz_fb_lcd.c` framebuffer shim, `libcz_mtp_gate.c` MTP pause for the password lock, and `powerfail_suo.c` power-switch cutoff driver.
 - [`scripts/`](../scripts/): build, OTA, sync, lint, deploy, and live-test tools (`build-cz-shell.sh`, `build-ota-bundle.sh`, `lint-linux-policy.sh`, `sync-flipctl.py`, `deploy-live.sh`, `test-live-device.py`), plus `/usr/bin/cz-*` helpers.

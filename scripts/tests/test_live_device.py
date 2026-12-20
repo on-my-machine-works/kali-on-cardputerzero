@@ -1,0 +1,171 @@
+"""Exercise the exact scripts sent to the board, without requiring hardware."""
+
+import contextlib
+import http.server
+import io
+from pathlib import Path
+import runpy
+import shutil
+import socket
+import ssl
+import struct
+import subprocess
+import sys
+import tempfile
+import threading
+import unittest
+from unittest.mock import Mock, patch
+
+LIVE = runpy.run_path(str(Path(__file__).resolve().parents[1] / "test-live-device.py"))
+
+
+def load(program):
+    scope = {"__name__": "fixture"}
+    exec(LIVE[program], scope)
+    return scope
+
+
+class LiveChecks(unittest.TestCase):
+    def test_embedded_bash_parses(self):
+        for script in (LIVE["PAIR_CLIENT"], load("REMOTE_SUITE")["ISOLATED_CHECKS"]):
+            subprocess.run(["bash", "-n"], input=script, text=True, check=True)
+
+    def test_cli_requires_explicit_opt_in(self):
+        for argv in (["b", "--peer-host", "a"], ["--local", "--peer-host", "a", "--destructive"],
+                     ["b", "--peer-host", "kali@b", "--destructive"]):
+            with patch.object(sys, "argv", ["test-live-device.py", *argv]), \
+                    contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit) as exc:
+                LIVE["main"]()
+            self.assertEqual(exc.exception.code, 2)
+
+    def test_daily_mode_leaves_inputs_and_services_alone(self):
+        for mode, probe in (("off", ConnectionRefusedError()), ("usb", 401)):
+            remote = load("REMOTE_SUITE")
+            remote.update(DESTRUCTIVE=False, FAST_MODE=False, pref=lambda _: mode,
+                          kvm_probe=Mock(side_effect=probe) if mode == "off" else Mock(return_value=probe),
+                          kvm_post=Mock(), sh=Mock(), sudo_sh=Mock())
+            with contextlib.redirect_stdout(io.StringIO()), patch.object(remote["os"].path, "isfile", return_value=True):
+                remote["sh"].return_value.returncode = 0
+                remote["stage_live_ui_and_wayland"]()
+                remote["stage_desktop_and_ota"]()
+            remote["kvm_post"].assert_not_called()
+            remote["sudo_sh"].assert_not_called()
+            remote["sh"].assert_called_once_with("/usr/bin/cz-ota status")
+            self.assertEqual(remote["FAILURES"], [])
+
+    def test_restores_pref_and_newest_copy_timestamp(self):
+        saved = load("REMOTE_SUITE")["SavedPref"]
+        with tempfile.TemporaryDirectory() as temp:
+            path = Path(temp) / "mode"
+            absent = saved(path)
+            path.write_text("off")
+            before = path.stat()
+            previous = saved(path)
+            path.write_text("usb")
+            previous.restore()
+            self.assertEqual(path.read_text(), "off")
+            self.assertEqual(path.stat().st_mtime_ns, before.st_mtime_ns)
+            absent.restore()
+            self.assertFalse(path.exists())
+
+    def test_destructive_option_propagates_and_peer_waits_for_success(self):
+        argv = ["test-live-device.py", "--destructive", "--peer-host", "a", "b"]
+        for result in (1, 0):
+            main = LIVE["main"]
+            unit = Mock(return_value=result)
+            pair = Mock(return_value=0)
+            with patch.object(sys, "argv", argv), patch.dict(main.__globals__, run_remote=unit, run_pair=pair):
+                self.assertEqual(main(), result)
+            self.assertEqual(unit.call_args.args[:2], ("kali@b", ["--destructive"]))
+            if result:
+                pair.assert_not_called()
+            else:
+                pair.assert_called_once_with("kali@b", "kali@a")
+
+    def test_dhcp_options_check_tags_not_parameter_requests(self):
+        parse = load("PEER_OBSERVER")["dhcp_options"]
+
+        def frame(options):
+            dhcp = bytes(236) + b"\x63\x82\x53\x63" + options
+            udp = struct.pack(">HHHH", 68, 67, len(dhcp) + 8, 0)
+            ipv4 = b"\x45" + bytes(8) + b"\x11" + bytes(10)
+            return bytes(12) + b"\x08\x00" + ipv4 + udp + dhcp
+
+        prefix = bytes((0, 53, 1, 1, 55, 2, 12, 81))
+        self.assertEqual(parse(frame(prefix + bytes([255]))), {53, 55})
+        for leak in (12, 81):
+            self.assertIn(leak, parse(frame(prefix + bytes([leak, 1, 1, 255]))))
+        for suffix in ([52, 1, 1, 255], [81, 10, 1], []):
+            with self.assertRaises(ValueError):
+                parse(frame(prefix + bytes(suffix)))
+
+    @unittest.skipUnless(shutil.which("openssl"), "needs openssl for a self-signed test certificate")
+    def test_http_and_self_signed_https_origin_cookie_and_stream(self):
+        with tempfile.TemporaryDirectory() as temp:
+            cert = str(Path(temp) / "cert.pem")
+            key = str(Path(temp) / "key.pem")
+            subprocess.run(["openssl", "req", "-x509", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:prime256v1",
+                            "-nodes", "-subj", "/CN=localhost", "-days", "1", "-keyout", key, "-out", cert],
+                           capture_output=True, check=True)
+            ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+            ctx.load_cert_chain(cert, key)
+        for tls in (False, True):
+            with self.subTest(tls=tls):
+                self.exercise_kvm(ctx if tls else None)
+
+    def exercise_kvm(self, ctx):
+        remote = load("REMOTE_SUITE")
+        cookie = ("__Host-" if ctx else "") + "cz_kvm=fixture"
+        pixels = b"\x01\x02" * (320 * 170)
+
+        class Listener(http.server.HTTPServer):
+            def get_request(self):
+                client, addr = super().get_request()
+                if ctx and client.recv(1, socket.MSG_PEEK) == b"\x16":
+                    client = ctx.wrap_socket(client, server_side=True)
+                return client, addr
+
+        class Handler(http.server.BaseHTTPRequestHandler):
+            def log_message(self, *args):
+                pass
+
+            def do_GET(self):
+                if ctx and not isinstance(self.connection, ssl.SSLSocket):
+                    self.send_response(403)
+                    self.end_headers()
+                elif self.headers.get("Cookie") != cookie:
+                    self.send_response(401)
+                    self.end_headers()
+                else:
+                    self.send_response(200)
+                    self.send_header("Transfer-Encoding", "chunked")
+                    self.end_headers()
+                    frame = struct.pack("<4H", 0, 0, 320, 170) + pixels
+                    self.wfile.write(f"{len(frame):x}\r\n".encode() + frame + b"\r\n0\r\n\r\n")
+
+            def do_POST(self):
+                self.rfile.read(int(self.headers["Content-Length"]))
+                origin = ("https://" if ctx else "http://") + self.headers["Host"]
+                self.send_response(200 if origin == self.headers["Origin"] else 403)
+                self.send_header("Set-Cookie", cookie + "; HttpOnly" + ("; Secure" if ctx else ""))
+                self.end_headers()
+
+        with Listener(("127.0.0.1", 0), Handler) as server:
+            remote["KVM_PORT"] = server.server_port
+            worker = threading.Thread(target=server.serve_forever, args=(0.03,), daemon=True)
+            worker.start()
+            try:
+                self.assertEqual(remote["kvm_probe"](), 401)
+                self.assertEqual(remote["KVM_TLS"], bool(ctx))
+                status, headers, _ = remote["kvm_post"]("/login", {"pin": "fixture"})
+                self.assertEqual(status, 200)
+                self.assertEqual(headers["set-cookie"].split(";")[0], cookie)
+                with contextlib.closing(remote["KvmStreamReader"](cookie)) as reader:
+                    self.assertEqual(reader.next_frame(), pixels)
+            finally:
+                server.shutdown()
+                worker.join()
+
+
+if __name__ == "__main__":
+    unittest.main()

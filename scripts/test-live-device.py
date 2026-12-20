@@ -1,21 +1,8 @@
 #!/usr/bin/env python3
-"""Automated non-destructive OS test suite for Kali Cyberdeck Edition on CardputerZero.
+"""Read-only daily checks for CardputerZero, with opt-in test-unit exercises.
 
-Runs six test stages over one SSH session from a host computer or on the
-CardputerZero (`--local`). Restores temporary configuration files for Web KVM
-and VNC before exit:
-
-  1. Boot, read-write mounts, zram swap, APT holds, and 512 MB RAM budget
-  2. Kernel drivers, display, seat1 keypad, battery gauge, powerfail_suo, audio, RTC, IMU, IR, and camera
-  3. Cortex-A53 binary execution (`SIGILL` and shared-library SONAME gate)
-  4. `czctl.service`, `/run/user/1000/flipctl.sock` (`ping` + `GET /status`), and headless theme renders
-  5. Live `:8899` loopback KVM login, `320x170` RGB565 frame stream, softkey `4` navigation, and Wayland app run
-  6. On-demand Sway desktop (`cz-desktop.service`) and `cz-ota` status
-
-Usage:
-  ./scripts/test-live-device.py kali@<cardputer-ip>
-  ./scripts/test-live-device.py kali@<cardputer-ip> --fast
-  ./scripts/test-live-device.py --local
+Use --destructive only on an idle, dedicated test unit. --peer-host adds
+direct-cable lan0 checks, with the second device observing passively.
 """
 
 from __future__ import annotations
@@ -24,6 +11,7 @@ import argparse
 import os
 import pty
 import select
+import shlex
 import subprocess
 import sys
 
@@ -34,14 +22,16 @@ import http.client
 import json
 import os
 import select
-import shutil
 import socket
+import ssl
 import struct
 import subprocess
 import sys
 import tempfile
 import time
+from pathlib import Path
 
+DESTRUCTIVE = "--destructive" in sys.argv
 FAST_MODE = "--fast" in sys.argv
 PASS_COUNT = 0
 FAILURES = []
@@ -68,7 +58,7 @@ def check(stage: str, cond: bool, pass_msg: str, fail_msg: str | None = None) ->
 
 def sh(cmd: str, timeout: int = 20) -> subprocess.CompletedProcess:
     return subprocess.run(
-        ["bash", "-lc", cmd],
+        ["bash", "-c", cmd],
         text=True,
         capture_output=True,
         timeout=timeout,
@@ -77,7 +67,7 @@ def sh(cmd: str, timeout: int = 20) -> subprocess.CompletedProcess:
 
 def sudo_sh(cmd: str, timeout: int = 30) -> subprocess.CompletedProcess:
     return subprocess.run(
-        ["sudo", "-n", "bash", "-lc", cmd],
+        ["sudo", "-n", "bash", "-c", cmd],
         text=True,
         capture_output=True,
         timeout=timeout,
@@ -285,6 +275,8 @@ def stage_hardware() -> None:
     cam_nodes = glob.glob("/dev/media*")
     check(st, len(cam_nodes) >= 1, f"CSI camera media controller node(s) present ({len(cam_nodes)})")
 
+    if not DESTRUCTIVE:
+        return
     rpicam_list = sh("/usr/bin/rpicam-hello --list-cameras 2>&1")
     check(
         st,
@@ -301,7 +293,6 @@ def stage_binaries() -> None:
 
     for path, flag in (
         ("/usr/bin/czctl", "--help"),
-        ("/usr/bin/kali-usb-deck", "--help"),
         ("/usr/bin/cz-term", "--help"),
         ("/usr/bin/cz-qr-scan", "--help"),
         ("/usr/bin/ov", "--version"),
@@ -319,6 +310,9 @@ def stage_binaries() -> None:
             f"{path} {flag} crashed with rc={r.returncode}: {r.stderr.strip()}",
         )
 
+    # kali-usb-deck starts the interactive app even with --help.
+    deck = sh("ldd /usr/bin/kali-usb-deck")
+    check(st, deck.returncode == 0 and "not found" not in deck.stdout, "kali-usb-deck libraries resolve")
     ldd_out = sh("ldd /usr/bin/cz-qr-scan").stdout
     check(
         st,
@@ -444,15 +438,12 @@ def stage_shell_ipc_and_renders() -> None:
             f"Unexpected GET /status reply: {raw[:200]!r}",
         )
 
-        reload_r = sh("XDG_RUNTIME_DIR=/run/user/1000 /usr/bin/czctl reload")
         rt_sub = "/run/user/1000/czctl"
-        rt_ok = os.path.isdir(rt_sub) and (os.lstat(rt_sub).st_mode & 0o777) == 0o700
-        check(
-            st,
-            reload_r.returncode == 0 and rt_ok,
-            "czctl reload IPC succeeded and /run/user/1000/czctl has mode 0700",
-            f"czctl reload rc={reload_r.returncode} or bad runtime dir mode ({rt_sub})",
-        )
+        check(st, os.path.isdir(rt_sub) and os.lstat(rt_sub).st_mode & 0o777 == 0o700,
+              "Private czctl runtime directory (0700)")
+        if DESTRUCTIVE:
+            check(st, sh("XDG_RUNTIME_DIR=/run/user/1000 /usr/bin/czctl reload").returncode == 0,
+                  "czctl reload IPC succeeded")
 
     with tempfile.TemporaryDirectory(prefix="cz-test-png-") as td:
         theme_hashes = set()
@@ -461,7 +452,7 @@ def stage_shell_ipc_and_renders() -> None:
             out_png = os.path.join(td, f"idle-{theme}.png")
             env = os.environ.copy()
             env["FLIPCTL_THEME"] = theme
-            r = subprocess.run(["/usr/bin/czctl", "--png", out_png, "--screen", "idle"], env=env, capture_output=True, text=True, timeout=15)
+            r = subprocess.run(["/usr/bin/czctl", "--demo", "--png", out_png, "--screen", "idle"], env=env, capture_output=True, text=True, timeout=15)
             if r.returncode != 0 or not os.path.isfile(out_png):
                 all_png_ok = False
                 break
@@ -474,7 +465,7 @@ def stage_shell_ipc_and_renders() -> None:
 
         for scr in ("main", "kali", "network", "settings", "settings-info", "about", "disk", "manager", "system"):
             out_png = os.path.join(td, f"{scr}.png")
-            r = subprocess.run(["/usr/bin/czctl", "--png", out_png, "--screen", scr], capture_output=True, text=True, timeout=20)
+            r = subprocess.run(["/usr/bin/czctl", "--demo", "--png", out_png, "--screen", scr], capture_output=True, text=True, timeout=20)
             if r.returncode != 0 or not os.path.isfile(out_png):
                 all_png_ok = False
                 break
@@ -493,12 +484,74 @@ def stage_shell_ipc_and_renders() -> None:
 
 
 # ── Helpers for Stage 5 (:8899 Loopback KVM Stream & Input) ──────────────────
+KVM_HOST = "127.0.0.1"
+KVM_PORT = 8899
+KVM_TLS = False
+
+
+def kvm_connection(tls):
+    if tls:
+        # Self-signed device certificates are expected. This endpoint is fixed
+        # to loopback on the device, never the host passed to SSH.
+        return http.client.HTTPSConnection(KVM_HOST, KVM_PORT, timeout=5,
+                                           context=ssl._create_unverified_context())
+    return http.client.HTTPConnection(KVM_HOST, KVM_PORT, timeout=5)
+
+
+def kvm_probe():
+    global KVM_TLS
+    # czctl replies to plaintext on a TLS listener with an HTTPS-only 403.
+    # Probe without a PIN. Never retry a login over a different transport.
+    for tls in (False, True):
+        conn = kvm_connection(tls)
+        try:
+            conn.request("GET", "/stream")
+            status = conn.getresponse().status
+            if tls or status != 403:
+                KVM_TLS = tls
+                return status
+        except (http.client.RemoteDisconnected, ConnectionResetError):
+            if tls:
+                raise
+        finally:
+            conn.close()
+
+
+def pref(name):
+    # Same newest-first preference order as xdg::read_pref_in.
+    paths = [Path("/home/kali/.config", d, name) for d in ("czctl", "flipctl")]
+    files = [path for path in paths if path.is_file()]
+    return max(files, key=lambda f: f.stat().st_mtime_ns).read_text().strip() if files else ""
+
+
+class SavedPref:
+    """Preserve the timestamp used to choose between czctl and legacy copies."""
+
+    def __init__(self, path):
+        if path.is_symlink():
+            raise RuntimeError(f"Unexpected symlink for test setting {path}")
+        self.path = path
+        self.stat = path.stat() if path.exists() else None
+        self.saved = path.read_bytes() if self.stat else None
+
+    def restore(self):
+        if self.stat is None:
+            self.path.unlink(missing_ok=True)
+            return
+        if not self.path.exists() or self.path.read_bytes() != self.saved:
+            self.path.write_bytes(self.saved)
+            self.path.chmod(self.stat.st_mode & 0o777)
+        os.utime(self.path, ns=(self.stat.st_atime_ns, self.stat.st_mtime_ns))
+
+
 class KvmStreamReader:
     def __init__(self, cookie: str):
-        self.sock = socket.create_connection(("127.0.0.1", 8899), timeout=6)
+        self.sock = socket.create_connection((KVM_HOST, KVM_PORT), timeout=6)
+        if KVM_TLS:
+            self.sock = ssl._create_unverified_context().wrap_socket(self.sock, server_hostname=KVM_HOST)
         req = (
             f"GET /stream HTTP/1.1\r\n"
-            f"Host: 127.0.0.1:8899\r\n"
+            f"Host: {KVM_HOST}:{KVM_PORT}\r\n"
             f"Cookie: {cookie}\r\n\r\n"
         ).encode("ascii")
         self.sock.sendall(req)
@@ -553,7 +606,7 @@ class KvmStreamReader:
         latest = None
         end = time.monotonic() + settle
         while time.monotonic() < end:
-            if not self.buf:
+            if not self.buf and not (KVM_TLS and self.sock.pending()):
                 r, _, _ = select.select([self.sock], [], [], max(0.02, end - time.monotonic()))
                 if not r:
                     if latest is not None:
@@ -575,14 +628,14 @@ class KvmStreamReader:
 def kvm_post(path: str, body: dict, cookie: str | None = None) -> tuple[int, dict, bytes]:
     raw = json.dumps(body).encode("utf-8")
     headers = {
-        "Host": "127.0.0.1:8899",
-        "Origin": "http://127.0.0.1:8899",
+        "Host": f"{KVM_HOST}:{KVM_PORT}",
+        "Origin": f"{'https' if KVM_TLS else 'http'}://{KVM_HOST}:{KVM_PORT}",
         "Content-Type": "application/json",
         "Content-Length": str(len(raw)),
     }
     if cookie:
         headers["Cookie"] = cookie
-    conn = http.client.HTTPConnection("127.0.0.1", 8899, timeout=5)
+    conn = kvm_connection(KVM_TLS)
     conn.request("POST", path, body=raw, headers=headers)
     resp = conn.getresponse()
     resp_body = resp.read()
@@ -605,44 +658,54 @@ def stage_live_ui_and_wayland() -> None:
     st = "5/6 Live UI & Wayland"
     print(f"\n=== [{st}] Loopback KVM, Softkey 4 & Wayland App Lifecycle ===", flush=True)
 
-    cfg_dir = "/home/kali/.config/flipctl"
-    mode_file = os.path.join(cfg_dir, "web_kvm_mode")
-    pin_file = os.path.join(cfg_dir, "remote_pin")
-    saved_mode = open(mode_file, encoding="utf-8").read() if os.path.isfile(mode_file) else None
+    mode = pref("web_kvm_mode") or "off"
+    if not DESTRUCTIVE:
+        try:
+            status = kvm_probe()
+        except ConnectionRefusedError:
+            stealth = Path("/etc/default/cz-stealth")
+            disabled = mode == "off" or (mode == "lan" and stealth.exists()
+                and "STEALTH_MODE=on" in stealth.read_text().replace('"', ''))
+            check(st, disabled, "Web KVM remains off", "Enabled Web KVM did not answer")
+            return
+        check(st, mode != "off" and status == 401,
+              f"{'HTTPS' if KVM_TLS else 'HTTP'} Web KVM rejects /stream without a session",
+              f"Unexpected Web KVM response {status} (mode {mode})")
+        return
 
+    if mode not in ("off", "usb"):
+        fail(st, "Use OFF or USB Web KVM mode on the dedicated test unit")
+        return
+    mode_file = Path("/home/kali/.config/czctl/web_kvm_mode")
+    saved_mode = SavedPref(mode_file)
+    pins = [SavedPref(Path("/home/kali/.config", d, "remote_pin")) for d in ("czctl", "flipctl")]
+    brightness = Path("/sys/class/backlight/backlight/brightness")
+    saved_brightness = brightness.read_text() if brightness.is_file() else None
     reader = None
     try:
-        os.makedirs(cfg_dir, exist_ok=True)
-        cur_mode = (saved_mode or "off").strip().lower()
-        if cur_mode == "off":
-            with open(mode_file, "w", encoding="utf-8") as f:
-                f.write("usb\n")
-            sh("chown kali:kali /home/kali/.config/flipctl/web_kvm_mode 2>/dev/null || true")
+        if mode == "off":
+            mode_file.parent.mkdir(exist_ok=True, parents=True)
+            mode_file.write_text("usb\n")
 
-        # Wait up to 5s for 127.0.0.1:8899 to bind
-        bound = False
         for _ in range(25):
             try:
-                with socket.create_connection(("127.0.0.1", 8899), timeout=0.5):
-                    bound = True
-                    break
-            except OSError:
+                status = kvm_probe()
+                break
+            except ConnectionRefusedError:
                 time.sleep(0.2)
-        if not check(st, bound, "Loopback Web KVM bound on 127.0.0.1:8899"):
+        else:
+            fail(st, "Web KVM did not bind on loopback")
+            return
+        if not check(st, status == 401, "Unauthenticated GET /stream rejected with 401 Unauthorized"):
             return
 
-        # Unauthenticated /stream must be blocked (401)
-        conn = http.client.HTTPConnection("127.0.0.1", 8899, timeout=5)
-        conn.request("GET", "/stream", headers={"Host": "127.0.0.1:8899"})
-        unauth_status = conn.getresponse().status
-        conn.close()
-        check(st, unauth_status == 401, "Unauthenticated GET /stream rejected with 401 Unauthorized")
-
-        pin = open(pin_file, encoding="utf-8").read().strip()
+        pin = pref("remote_pin")
         code, hdrs, _ = kvm_post("/login", {"pin": pin})
         set_cookie = hdrs.get("set-cookie", "")
         cookie = set_cookie.split(";", 1)[0].strip()
-        if not check(st, code == 200 and cookie.startswith("cz_kvm="), "PIN login succeeded and issued HttpOnly session cookie"):
+        prefix = "__Host-cz_kvm=" if KVM_TLS else "cz_kvm="
+        valid = cookie.startswith(prefix) and "httponly" in set_cookie.lower()
+        if not check(st, code == 200 and valid and (not KVM_TLS or "secure" in set_cookie.lower()), "PIN login succeeded and issued HttpOnly session cookie"):
             return
 
         reader = KvmStreamReader(cookie)
@@ -763,14 +826,20 @@ def stage_live_ui_and_wayland() -> None:
     finally:
         if reader is not None:
             reader.close()
-        if saved_mode is None:
-            try:
-                os.unlink(mode_file)
-            except OSError:
-                pass
-        else:
-            with open(mode_file, "w", encoding="utf-8") as f:
-                f.write(saved_mode)
+        if mode == "off":
+            saved_mode.restore()
+            for _ in range(25):
+                try:
+                    with socket.create_connection((KVM_HOST, KVM_PORT), timeout=0.5):
+                        time.sleep(0.2)
+                except ConnectionRefusedError:
+                    break
+            else:
+                fail(st, "Web KVM did not stop")
+            for pin in pins:
+                pin.restore()
+        if saved_brightness is not None:
+            brightness.write_text(saved_brightness)
 
 
 # ── Stage 6: On-Demand Kali Sway Desktop & OTA Readiness ─────────────────────
@@ -784,18 +853,17 @@ def stage_desktop_and_ota() -> None:
         "cz-ota status and Ed25519 production public key (/usr/share/czctl/ota-pub.pem) verified",
     )
 
-    if FAST_MODE:
+    if FAST_MODE or not DESTRUCTIVE:
         return
 
     vnc_cfg = "/home/kali/.config/czctl/desktop_vnc_mode"
-    saved_vnc = open(vnc_cfg, encoding="utf-8").read() if os.path.isfile(vnc_cfg) else None
+    saved_vnc = SavedPref(Path(vnc_cfg))
     was_active = sudo_sh("systemctl is-active --quiet cz-desktop.service").returncode == 0
     try:
         if not was_active:
             os.makedirs(os.path.dirname(vnc_cfg), exist_ok=True)
             with open(vnc_cfg, "w", encoding="utf-8") as f:
                 f.write("usb\n")
-            sh("chown -R kali:kali /home/kali/.config/czctl 2>/dev/null || true")
             sudo_sh("systemctl start cz-desktop.service")
 
         sock_ok = False
@@ -808,29 +876,179 @@ def stage_desktop_and_ota() -> None:
             time.sleep(0.25)
         check(st, sock_ok, "cz-desktop.service started Sway and answered swaymsg get_outputs")
     finally:
-        if saved_vnc is None:
-            try:
-                os.unlink(vnc_cfg)
-            except OSError:
-                pass
-        else:
-            with open(vnc_cfg, "w", encoding="utf-8") as f:
-                f.write(saved_vnc)
         if not was_active:
-            sudo_sh("systemctl stop cz-desktop-vnc.service cz-desktop.service 2>/dev/null || true")
+            try:
+                sudo_sh("systemctl stop cz-desktop-vnc.service cz-desktop.service")
+            finally:
+                saved_vnc.restore()
             time.sleep(0.5)
             stopped = sudo_sh("systemctl is-active --quiet cz-desktop.service").returncode != 0
             check(st, stopped, "cz-desktop.service stopped cleanly and freed background RAM")
 
 
+# These helpers run only after the dedicated test unit passes the daily gates.
+# All mounts and firewall changes below die with unshare, including on error.
+ISOLATED_CHECKS = r"""
+set -euo pipefail
+trap 'echo "Isolated test stopped on line $LINENO" >&2' ERR
+cd /
+mount -t tmpfs -o mode=755 tmpfs /run
+mkdir /run/upper /run/work
+mount -t overlay overlay -o lowerdir=/etc,upperdir=/run/upper,workdir=/run/work /etc
+mount -t tmpfs -o mode=755 tmpfs /home
+mount -t tmpfs -o mode=1777 tmpfs /tmp
+mount --bind /usr/bin/true /usr/bin/systemctl
+mount --bind /usr/bin/true /usr/bin/cz-hdmi-hotplug
+install -d -m700 -o kali -g kali /home/kali /run/user/1000 /home/kali/.config /home/kali/.config/czctl
+cd /home/kali
+export SUDO_USER=kali
+# Exercise sshd against the overlay with a throwaway authorized key.
+runuser -u kali -- mkdir -m700 .ssh
+runuser -u kali -- ssh-keygen -q -t ed25519 -N '' -f .ssh/test
+runuser -u kali -- cp .ssh/test.pub .ssh/authorized_keys
+cz-harden harden
+sshd -t
+test -f /etc/ssh/sshd_config.d/10-cz-harden.conf
+if runuser -u kali -- sudo -kn /usr/bin/true; then exit 1; fi
+runuser -u kali -- sh -ec '
+    cd .config/czctl
+    echo password > lock_unlock
+    echo on > lock_boot
+    echo 60 > lock_auto'
+cz-harden undo
+sshd -t
+test ! -e /etc/ssh/sshd_config.d/10-cz-harden.conf
+runuser -u kali -- sudo -kn /usr/bin/true
+for setting in lock_unlock:keys lock_boot:off lock_auto:off; do
+    file=.config/czctl/${setting%:*}
+    test "$(cat "$file")" = "${setting#*:}"
+    test "$(stat -c %U:%G "$file")" = kali:kali
+done
+echo 'Harden, Undo, lock files, sudo and sshd passed'
+
+cz-stealth on
+policy=/etc/NetworkManager/conf.d/90-cz-stealth.conf
+grep -qx 'wifi.cloned-mac-address=random' "$policy"
+grep -qx 'ethernet.cloned-mac-address=random' "$policy"
+for family in ip ip6; do
+    nft list chain "$family" filter CZ_STEALTH > /run/chain
+    grep -q 'iifname "lo".*accept' /run/chain
+    grep -q 'iifname "usb[*]".*accept' /run/chain
+done
+cz-stealth off
+test ! -e "$policy"
+nft list ruleset > /run/rules
+if grep -q CZ_STEALTH /run/rules; then exit 1; fi
+echo 'Stealth firewall and MAC policy passed'
+
+# The fixture generates a px config without a worker or network connection.
+export CZ_TUNNEL_RUN_DIR=/run/cz-tunnel CZ_TUNNEL_ETC_DIR=/run/test-etc CZ_TUNNEL_FAKE_SYSTEMD=1
+echo http://192.0.2.20:8080 | cz-tunnel import --from stdin --name qa --storage ephemeral
+test "$(stat -c %a /run/cz-tunnel/profiles/qa.json)" = 600
+cz-tunnel up --scene surgical --profile qa
+grep -qx 'http 192.0.2.20 8080' /run/cz-tunnel/proxychains.conf
+cz-tunnel down
+test ! -e /run/cz-tunnel/proxychains.conf
+# Use the real netlink path solely for the firewall, in this empty network namespace.
+CZ_TUNNEL_FAKE_NET=0 python3 - <<'END'
+import runpy
+import subprocess
+helper = runpy.run_path('/usr/bin/cz-tunnel')
+helper['apply_nftables'](switches={'killswitch': 'strict'}, status='killswitch-hold')
+rules = subprocess.check_output(['nft', 'list', 'table', 'inet', 'cz_tunnel'], text=True)
+if not all(token in rules for token in ('"lo"', '"usb0"', 'drop')):
+    raise RuntimeError("Missing kill-switch rules or recovery path")
+helper['remove_nftables']()
+if 'inet cz_tunnel' in subprocess.check_output(['nft', 'list', 'tables'], text=True):
+    raise RuntimeError("Kill-switch table left behind")
+END
+"""
+
+
+def stage_isolated():
+    st = "Isolated helper checks"
+    result = subprocess.run(
+        ["sudo", "-n", "unshare", "--net", "--mount", "--propagation", "private", "--",
+         "bash", "-es"], input=ISOLATED_CHECKS, timeout=90, capture_output=True, text=True)
+    check(st, result.returncode == 0, "Harden, lock, Stealth, px and nftables passed in isolation",
+          f"Isolated check failed: {result.stdout[-500:]} {result.stderr[-500:]}")
+
+
+def stage_sessions():
+    import pty
+    import secrets
+    import termios
+    st = "Session survival"
+    name = "qa-" + secrets.token_hex(6)
+    env = dict(os.environ, XDG_RUNTIME_DIR="/run/user/1000", TERM="xterm-256color", SHELL="/bin/sh")
+    env.pop("ZMX_SESSION", None)
+
+    def session(clients):
+        for _ in range(40):
+            listing = subprocess.run(["zmx", "list"], capture_output=True, text=True, env=env, timeout=3)
+            for line in listing.stdout.splitlines():
+                fields = dict(item.split("=", 1) for item in line.lstrip("→ ").split("\t") if "=" in item)
+                if fields.get("name") == name and fields.get("clients") == str(clients):
+                    return int(fields["pid"])
+            time.sleep(0.1)
+        raise RuntimeError(f"zmx did not report {clients} client(s) for the test shell")
+
+    def attach_detach():
+        master, slave = pty.openpty()
+        try:
+            termios.tcsetwinsize(slave, (24, 80))
+            client = subprocess.Popen(["zmx", "attach", name], stdin=slave, stdout=slave,
+                                      stderr=slave, env=env)
+            try:
+                shell = session(1)
+            finally:
+                client.terminate()
+                try:
+                    client.wait(timeout=3)
+                except subprocess.TimeoutExpired:
+                    client.kill()
+                    client.wait()
+        finally:
+            os.close(master)
+            os.close(slave)
+        if session(0) != shell:
+            raise RuntimeError("zmx shell changed during detach")
+        return shell
+
+    try:
+        shell = attach_detach()
+        subprocess.run(["sudo", "-n", "systemctl", "restart", "czctl.service"], timeout=40, check=True)
+        for _ in range(50):
+            if sh("XDG_RUNTIME_DIR=/run/user/1000 /usr/bin/czctl reload").returncode == 0:
+                break
+            time.sleep(0.2)
+        else:
+            raise RuntimeError("czctl did not return after restart")
+        check(st, session(0) == shell and attach_detach() == shell,
+              "Detached zmx shell survived czctl restart and reattached with the same PID")
+    finally:
+        subprocess.run(["zmx", "kill", name], env=env, timeout=5, check=True)
+
+
 def main() -> int:
     t0 = time.monotonic()
+    if DESTRUCTIVE and (os.getuid() != 1000 or not Path("/etc/cz-release").is_file()
+                        or sudo_sh("true").returncode != 0):
+        sys.exit("Use kali on an image-default test unit with passwordless sudo")
+    if DESTRUCTIVE and pref("web_kvm_mode") not in ("", "off", "usb"):
+        sys.exit("Use OFF or USB Web KVM mode on the dedicated test unit")
     stage_boot()
     stage_hardware()
     stage_binaries()
     stage_shell_ipc_and_renders()
-    stage_live_ui_and_wayland()
-    stage_desktop_and_ota()
+    if DESTRUCTIVE and not FAILURES:
+        stage_isolated()
+        if not FAILURES:
+            stage_sessions()
+    if not DESTRUCTIVE or not FAILURES:
+        stage_live_ui_and_wayland()
+    if not DESTRUCTIVE or not FAILURES:
+        stage_desktop_and_ota()
     elapsed = time.monotonic() - t0
     print(f"\n{'=' * 60}", flush=True)
     if FAILURES:
@@ -847,9 +1065,198 @@ if __name__ == "__main__":
 '''
 
 
-def run_remote(target: str, fast: bool, password: str | None) -> int:
-    remote_cmd = "python3 - --fast" if fast else "python3 -"
-    ssh_argv = ["ssh", "-o", "StrictHostKeyChecking=accept-new", target, remote_cmd]
+# Both SSH sessions originate on the host. The peer never changes link state,
+# serves DHCP or receives the test unit's credentials.
+PEER_OBSERVER = r'''
+import select
+import socket
+import sys
+from pathlib import Path
+
+
+def dhcp_options(packet):
+    # Ethernet + IPv4 + UDP + BOOTP. Only client requests on the test cable.
+    if packet[12:14] != b"\x08\x00" or packet[23:24] != b"\x11":
+        return None
+    udp = 14 + 4 * (packet[14] & 15)
+    if packet[udp:udp+4] != b"\x00D\x00C":
+        return None
+    boot = packet[udp+8:udp+int.from_bytes(packet[udp+4:udp+6], "big")]
+    if boot[236:240] != b"\x63\x82\x53\x63":
+        raise ValueError("Missing DHCP cookie")
+    pos = 240
+    options = set()
+    while pos < len(boot):
+        tag = boot[pos]
+        pos += 1
+        if tag == 255:
+            if 53 not in options or 52 in options:
+                raise ValueError("Missing DHCP message type or overloaded options")
+            return options
+        if tag != 0:
+            options.add(tag)
+            pos += boot[pos] + 1
+    raise ValueError("Truncated DHCP request")
+
+
+def observe():
+    with socket.socket(socket.AF_PACKET, socket.SOCK_RAW, socket.htons(3)) as sock:
+        sock.bind(("lan0", 0))
+        if Path("/sys/class/net/lan0/carrier").read_text().strip() != "1":
+            sys.exit("No peer cable")
+        print("ready", flush=True)
+        for phase in ("passive", "jack", "nm"):
+            # Wait for the host's barrier, then measure only this phase.
+            if input() != phase:
+                sys.exit("Observer phase mismatch")
+            # Exclude frames queued before this measurement window.
+            while select.select([sock], [], [], 0)[0]:
+                sock.recv(65535)
+            count = 0
+            print("ready", flush=True)
+            while True:
+                ready, _, _ = select.select([sock, sys.stdin], [], [], 40)
+                if not ready:
+                    sys.exit("Observer timeout")
+                if sock in ready:
+                    frame, address = sock.recvfrom(65535)
+                    if address[2] != socket.PACKET_OUTGOING:
+                        if phase == "passive":
+                            sys.exit("Unexpected transmission during Jack passive mode")
+                        options = dhcp_options(frame)
+                        if options is not None:
+                            if options & {12, 81}:
+                                sys.exit(phase + " sent DHCP hostname or FQDN")
+                            count += 1
+                if sys.stdin in ready:
+                    if input() != "done" or (phase != "passive" and not count):
+                        sys.exit(phase + " missing DHCP evidence")
+                    print(phase, count, flush=True)
+                    break
+
+
+if __name__ == "__main__":
+    try:
+        observe()
+    except EOFError:
+        sys.exit("Peer check cancelled")
+'''
+
+PAIR_CLIENT = r'''
+set -euo pipefail
+export LC_ALL=C
+trap 'echo "lan0 check stopped on line $LINENO" >&2' ERR
+test -f /etc/cz-release
+test ! -e /run/cz-jack-guard/lan0
+if pgrep -x 'dhclient|dhcpcd' >/dev/null; then
+    echo "A DHCP client is already running" >&2
+    exit 1
+fi
+test "$(cat /sys/class/net/lan0/carrier)" = 1
+test -z "$(ip -o addr show dev lan0 scope global)"
+initial=$(nmcli -g GENERAL.STATE device show lan0 | cut -d' ' -f1)
+# A directly connected link cycles between disconnected and DHCP retries.
+case "$initial" in
+    30|70) ;;
+    *) echo "Expected a disconnected or unaddressed DHCP test port" >&2; exit 1 ;;
+esac
+autoconnect=$(nmcli -g GENERAL.AUTOCONNECT device show lan0)
+[[ "$autoconnect" = yes || "$autoconnect" = no ]]
+! grep -qs '^IFACE=lan0$' /run/cz-share/state || exit 1
+uuid=$(cat /proc/sys/kernel/random/uuid)
+guard=0
+profile=0
+cleanup() {
+    local rc=$?
+    trap - EXIT
+    if (( guard )); then cz-jack-guard off lan0 >/dev/null || rc=1; fi
+    if (( profile )); then nmcli connection delete uuid "$uuid" >/dev/null || rc=1; fi
+    nmcli device set lan0 managed yes autoconnect "$autoconnect" || rc=1
+    exit "$rc"
+}
+trap cleanup EXIT
+trap 'exit 1' INT TERM HUP
+barrier() {
+    echo "$1"
+    read -r -t 10 response
+    test "$response" = go
+}
+nmcli device set lan0 autoconnect no
+test -z "$(ip -o addr show dev lan0 scope global)"
+if [[ "$initial" = 70 ]]; then
+    nmcli -w 5 device disconnect lan0 >/dev/null || test "$(nmcli -g GENERAL.STATE device show lan0 | cut -d' ' -f1)" = 30
+fi
+guard=1
+cz-jack-guard on lan0 >/dev/null
+barrier passive
+before=$(cat /sys/class/net/lan0/statistics/tx_packets)
+sleep 4
+test "$before" = "$(cat /sys/class/net/lan0/statistics/tx_packets)"
+barrier done
+barrier jack
+# No DHCP server on the isolated cable. A timeout is expected. Keep the
+# lease process and any descendants inside a temporary PID namespace.
+# Hide stale leases and daemon PID files without touching other clients.
+timeout 28 unshare --mount --propagation private --pid --fork --kill-child --mount-proc sh -ec '
+    for dir in /run /var/lib/dhcp /var/lib/dhcpcd; do
+        if test -d "$dir"; then mount -t tmpfs tmpfs "$dir"; fi
+    done
+    exec cz-jack-guard lease lan0
+' >/dev/null 2>&1 || true
+barrier done
+cz-jack-guard off lan0 >/dev/null
+guard=0
+nmcli device set lan0 managed yes autoconnect no
+for i in {1..20}; do
+    state=$(nmcli -g GENERAL.STATE device show lan0 | cut -d' ' -f1)
+    if [[ "$state" = 30 ]]; then break; fi
+    sleep .2
+done
+test "$state" = 30
+nmcli connection add save no type ethernet ifname lan0 con-name "qa-$uuid" connection.uuid "$uuid" \
+    connection.autoconnect no ipv4.method auto ipv4.never-default yes ipv4.ignore-auto-dns yes ipv6.method disabled >/dev/null
+profile=1
+barrier nm
+nmcli -w 8 connection up uuid "$uuid" >/dev/null 2>&1 || test "$?" = 3
+barrier done
+'''
+
+
+def run_pair(target, peer):
+    def remote(device, interpreter, script):
+        cmd = "sudo -n timeout 90 " + interpreter + " -c " + shlex.quote(script)
+        return subprocess.Popen(["ssh", "-T", "-o", "BatchMode=yes", "-o", "ConnectTimeout=8",
+                                 "--", device, cmd], text=True, stdin=subprocess.PIPE, stdout=subprocess.PIPE)
+
+    def exchange(proc, message=None):
+        if message:
+            print(message, file=proc.stdin, flush=True)
+        if not select.select([proc.stdout], [], [], 45)[0]:
+            raise TimeoutError("Timed out waiting for the direct-cable check")
+        line = proc.stdout.readline().strip()
+        if not line:
+            raise RuntimeError("Direct-cable check failed. Check both lan0 links and SSH keys")
+        return line
+
+    with remote(peer, "python3 -u", PEER_OBSERVER) as observer:
+        if exchange(observer) != "ready":
+            raise RuntimeError("Peer not ready")
+        with remote(target, "bash", PAIR_CLIENT) as client:
+            for phase in ("passive", "jack", "nm"):
+                if exchange(client, None if phase == "passive" else "go") != phase:
+                    raise RuntimeError("Unexpected test phase")
+                if exchange(observer, phase) != "ready" or exchange(client, "go") != "done":
+                    raise RuntimeError("Direct-cable measurement failed")
+                summary = exchange(observer, "done")
+                print(f"  [PASS] {summary} " + ("TX packets" if phase == "passive" else
+                                               "DHCP requests without options 12/81"))
+            print("go", file=client.stdin, flush=True)
+            return client.wait() or observer.wait()
+
+
+def run_remote(target: str, flags: list[str], password: str | None) -> int:
+    remote_cmd = shlex.join(["python3", "-", *flags])
+    ssh_argv = ["ssh", "-o", "StrictHostKeyChecking=accept-new", "--", target, remote_cmd]
 
     if not password:
         proc = subprocess.run(ssh_argv, input=REMOTE_SUITE, text=True)
@@ -858,11 +1265,11 @@ def run_remote(target: str, fast: bool, password: str | None) -> int:
     # PTY wrapper when CZ_SSH_PASSWORD is provided for password-authenticated test units
     import base64
     b64 = base64.b64encode(REMOTE_SUITE.encode("utf-8")).decode("ascii")
-    flag = "'--fast'" if fast else ""
-    exec_cmd = f"python3 -c \"import base64,sys; sys.argv=['remote'{',' + flag if flag else ''}]; exec(base64.b64decode('{b64}'))\""
+    code = f"import base64; exec(base64.b64decode('{b64}'))"
+    exec_cmd = shlex.join(["python3", "-c", code, *flags])
     pid, fd = pty.fork()
     if pid == 0:
-        os.execvp("ssh", ["ssh", "-o", "StrictHostKeyChecking=accept-new", target, exec_cmd])
+        os.execvp("ssh", ["ssh", "-o", "StrictHostKeyChecking=accept-new", "--", target, exec_cmd])
     sent_pw = False
     buf = b""
     while True:
@@ -900,19 +1307,33 @@ def main() -> int:
     ap.add_argument("target", nargs="?", help="SSH target, e.g. kali@<cardputer-ip> (omit with --local)")
     ap.add_argument("--local", action="store_true", help="Run directly on the CardputerZero")
     ap.add_argument("--fast", action="store_true", help="Skip Wayland app and Sway desktop lifecycle stages")
+    ap.add_argument("--destructive", action="store_true",
+                    help="Dedicated idle test unit only. Restart czctl, exercise helpers and drive UI")
+    ap.add_argument("--peer-host", help="Passive SSH observer directly cabled to test unit lan0")
     args = ap.parse_args()
+    if bool(args.target) == args.local:
+        ap.error("Specify one SSH target or --local")
+    if args.peer_host and (not args.destructive or args.local):
+        ap.error("--peer-host requires --destructive and a remote target")
 
+    flags = (["--fast"] if args.fast else []) + (["--destructive"] if args.destructive else [])
     if args.local:
-        ns = {"__name__": "__main__"}
-        sys.argv = ["local"] + (["--fast"] if args.fast else [])
-        exec(REMOTE_SUITE, ns)
-        return 0
+        return subprocess.run([sys.executable, "-", *flags], input=REMOTE_SUITE, text=True).returncode
 
-    if not args.target:
-        ap.error("Specify an SSH target (e.g. kali@<cardputer-ip>) or pass --local")
+    def destination(name):
+        return name if "@" in name else "kali@" + name
 
-    pw = os.environ.get("CZ_SSH_PASSWORD")
-    return run_remote(args.target, args.fast, pw)
+    target = destination(args.target)
+    if args.peer_host and destination(args.peer_host) == target:
+        ap.error("The observer and the test unit must differ")
+    result = run_remote(target, flags, os.environ.get("CZ_SSH_PASSWORD"))
+    if result or not args.peer_host:
+        return result
+    try:
+        return run_pair(target, destination(args.peer_host))
+    except (OSError, RuntimeError) as exc:
+        print(f"Peer check failed. {exc}", file=sys.stderr)
+        return 1
 
 
 if __name__ == "__main__":
