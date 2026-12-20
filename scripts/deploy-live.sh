@@ -154,7 +154,7 @@ install -m 644 "$REPO_ROOT/shell/crates/flipper-ui/assets/icons/NOTICE.md" \
     "$TMP_BUNDLE/rootfs-overlay/usr/share/doc/czctl/NOTICE-icons.md"
 cp -a "$REPO_ROOT/overlays/defaults" "$TMP_BUNDLE/defaults-overlay"
 cp -a "$REPO_ROOT/overlays/etc/sudoers.d/czctl-helpers" "$TMP_BUNDLE/etc/sudoers.d/czctl-helpers"
-for s in cz-kali-menu cz-kali-pkgs cz-usb-gadget cz-flipper-gadget cz-badusb cz-ui-mode cz-hw-status cz-hdmi-hotplug cz-desktop-session cz-desktop-ctl cz-desktop-bar cz-desktop-deps cz-tiling-tutorial gen-kali-wallpaper.py cz-stealth cz-share cz-tunnel px cz-ota cz-cap-uart monstart monstop cz-ov cz-term80 cz-keyboard-layout cz-browser cz-pkg cz-harden; do
+for s in cz-kali-menu cz-kali-pkgs cz-usb-gadget cz-flipper-gadget cz-badusb cz-ui-mode cz-hw-status cz-hdmi-hotplug cz-desktop-session cz-desktop-ctl cz-desktop-bar cz-desktop-deps cz-tiling-tutorial gen-kali-wallpaper.py cz-stealth cz-share cz-tunnel px cz-ota cz-cap-uart monstart monstop cz-ov cz-term80 cz-keyboard-layout cz-browser cz-pkg cz-harden cz-vault; do
     cp -a "$REPO_ROOT/scripts/$s" "$TMP_BUNDLE/usr/bin/$s"
     ln -sfn "../../bin/$s" "$TMP_BUNDLE/usr/local/bin/$s"
 done
@@ -174,6 +174,7 @@ cp -a "$REPO_ROOT/overlays/systemd/cz-desktop-deps.service" "$TMP_BUNDLE/etc/sys
 cp -a "$REPO_ROOT/overlays/systemd/cz-hdmi-hotplug.service" "$TMP_BUNDLE/etc/systemd/system/cz-hdmi-hotplug.service"
 cp -a "$REPO_ROOT/overlays/systemd/cz-stealth.service" "$TMP_BUNDLE/etc/systemd/system/cz-stealth.service"
 cp -a "$REPO_ROOT/overlays/systemd/cz-ui-ensure.service" "$TMP_BUNDLE/etc/systemd/system/cz-ui-ensure.service"
+cp -a "$REPO_ROOT/overlays/systemd/cz-vault-shutdown.service" "$TMP_BUNDLE/etc/systemd/system/cz-vault-shutdown.service"
 cp -a "$REPO_ROOT/overlays/systemd/cz-splash.service" "$TMP_BUNDLE/etc/systemd/system/cz-splash.service"
 cp -a "$REPO_ROOT/overlays/systemd/cz-tunnel-ssh@.service" "$TMP_BUNDLE/etc/systemd/system/cz-tunnel-ssh@.service"
 cp -a "$REPO_ROOT/overlays/systemd/cz-tunnel-tor@.service" "$TMP_BUNDLE/etc/systemd/system/cz-tunnel-tor@.service"
@@ -279,7 +280,7 @@ if [[ "$SKIP_APT" -eq 0 ]]; then
     command -v mkfs.vfat >/dev/null 2>&1 || missing_pkgs+=(dosfstools)
     command -v fusermount3 >/dev/null 2>&1 || missing_pkgs+=(fuse3)
     command -v usbip >/dev/null 2>&1 || missing_pkgs+=(usbip)
-    for pkg in python3-requests python3-scapy kali-tweaks gpsd-tools python3-gps python3-pil python3-gi gir1.2-gtk-3.0 swaybg foot fuzzel xwayland wayvnc grim wl-clipboard seatd netsurf-gtk earlyoom libzbar0t64 proxychains4 wireguard-tools nftables redsocks; do
+    for pkg in python3-requests python3-scapy kali-tweaks gpsd-tools python3-gps python3-pil python3-gi gir1.2-gtk-3.0 swaybg foot fuzzel xwayland wayvnc grim wl-clipboard seatd netsurf-gtk earlyoom libzbar0t64 proxychains4 wireguard-tools nftables redsocks cryptsetup-bin e2fsprogs mount psmisc; do
         dpkg -s "\$pkg" >/dev/null 2>&1 || missing_pkgs+=("\$pkg")
     done
     if dpkg -s chromium >/dev/null 2>&1 && ! dpkg -s chromium-headless-shell >/dev/null 2>&1; then
@@ -298,6 +299,59 @@ if [[ "$SKIP_APT" -eq 0 ]]; then
         fi
     fi
 fi
+
+for tool in cryptsetup e2fsck mkfs.ext4 losetup; do
+    command -v "\$tool" >/dev/null || { echo "Missing vault dependency: \$tool" >&2; exit 1; }
+done
+
+install -D -m 644 usr/share/czctl/ota-tools/powerfail_suo.c /usr/share/czctl/ota-tools/powerfail_suo.c
+
+# Rebuild & hot-reload hardened powerfail_suo.ko (+ 150 ms DT overlay) when kernel headers are present
+if [[ -f /usr/share/czctl/ota-tools/powerfail_suo.c && -d "/usr/lib/modules/\$(uname -r)/build" ]] && command -v make >/dev/null 2>&1; then
+    install -d -m 755 /var/lib/cz-ota "/usr/lib/modules/\$(uname -r)/extra"
+    _pf_sha="\$(sha256sum /usr/share/czctl/ota-tools/powerfail_suo.c | awk '{print \$1}'):\$(uname -r)"
+    _pf_prev="\$(cat /var/lib/cz-ota/powerfail_suo.sha256 2>/dev/null || true)"
+    if [[ "\$_pf_sha" != "\$_pf_prev" || "\$(cat /sys/module/powerfail_suo/version 2>/dev/null)" != 2 ]]; then
+        echo "[*] Building & hot-loading synchronous powerfail_suo.ko for \$(uname -r) ..."
+        for _t in gcc gcc-ar gcc-nm gcc-ranlib; do
+            if command -v "aarch64-linux-gnu-\${_t}" >/dev/null 2>&1 && [[ ! -e "/usr/bin/aarch64-linux-gnu-\${_t}-14" ]]; then
+                ln -sf "aarch64-linux-gnu-\${_t}" "/usr/bin/aarch64-linux-gnu-\${_t}-14" 2>/dev/null || true
+            fi
+        done
+        _pf_tmp="\$(mktemp -d)"
+        cp /usr/share/czctl/ota-tools/powerfail_suo.c "\$_pf_tmp/powerfail_suo.c"
+        printf 'obj-m += powerfail_suo.o\n' > "\$_pf_tmp/Makefile"
+        if make -C "/usr/lib/modules/\$(uname -r)/build" M="\$_pf_tmp" modules >/dev/null 2>&1; then
+            install -m 644 "\$_pf_tmp/powerfail_suo.ko" "/usr/lib/modules/\$(uname -r)/extra/powerfail_suo.ko"
+            depmod -a "\$(uname -r)"
+            modprobe -r powerfail_suo 2>/dev/null || rmmod powerfail_suo 2>/dev/null || true
+            modprobe powerfail_suo
+            [[ "\$(cat /sys/module/powerfail_suo/version)" == 2 ]] || exit 1
+            echo "\$_pf_sha" > /var/lib/cz-ota/powerfail_suo.sha256
+        else
+            echo "[!] Failed to build the vault power-off driver." >&2
+            rm -rf "\$_pf_tmp"
+            exit 1
+        fi
+        rm -rf "\$_pf_tmp"
+    fi
+    if [[ -d /usr/src/m5stack-linux-dtoverlays/modules/CardputerZero ]]; then
+        install -m 644 /usr/share/czctl/ota-tools/powerfail_suo.c /usr/src/m5stack-linux-dtoverlays/modules/CardputerZero/powerfail_suo.c
+        if [[ -f /usr/src/m5stack-linux-dtoverlays/modules/CardputerZero/cardputerzero-v5-overlay.dts ]] && \
+           grep -q 'debounce-ms = <500>;' /usr/src/m5stack-linux-dtoverlays/modules/CardputerZero/cardputerzero-v5-overlay.dts; then
+            sed -i 's/debounce-ms = <500>;/debounce-ms = <150>;/' /usr/src/m5stack-linux-dtoverlays/modules/CardputerZero/cardputerzero-v5-overlay.dts
+            if command -v dtc >/dev/null 2>&1 && [[ -w /boot/firmware/overlays ]]; then
+                (cd /usr/src/m5stack-linux-dtoverlays/modules/CardputerZero && \
+                 make CONFIG_CARDPUTERO_V0_5=y cardputerzero-v5-overlay.dtbo >/dev/null 2>&1 && \
+                 install -m 644 cardputerzero-v5-overlay.dtbo /boot/firmware/overlays/cardputerzero-v5-overlay.dtbo) || true
+            fi
+        fi
+    fi
+fi
+[[ "\$(cat /sys/module/powerfail_suo/version 2>/dev/null)" == 2 ]] || {
+    echo "Vault power-off support requires matching kernel headers and make." >&2
+    exit 1
+}
 
 # 3. Stop active LCD UI services (and any stray standalone process) before updating binaries
 # Older gadget helpers do not yet take the update lock.
@@ -418,47 +472,6 @@ rmdir /home/kali/Apps/Network /home/kali/Apps/Tools 2>/dev/null || true
 install -m 644 usr/share/czctl/payloads/* /usr/share/czctl/payloads/
 install -m 644 usr/share/czctl/ota-pub.pem /usr/share/czctl/ota-pub.pem
 install -m 755 usr/share/czctl/ota-tools/*.py /usr/share/czctl/ota-tools/
-install -m 644 usr/share/czctl/ota-tools/powerfail_suo.c /usr/share/czctl/ota-tools/powerfail_suo.c
-
-# Rebuild & hot-reload hardened powerfail_suo.ko (+ 150 ms DT overlay) when kernel headers are present
-if [[ -f /usr/share/czctl/ota-tools/powerfail_suo.c && -d "/usr/lib/modules/\$(uname -r)/build" ]] && command -v make >/dev/null 2>&1; then
-    install -d -m 755 /var/lib/cz-ota "/usr/lib/modules/\$(uname -r)/extra"
-    _pf_sha="\$(sha256sum /usr/share/czctl/ota-tools/powerfail_suo.c | awk '{print \$1}'):\$(uname -r)"
-    _pf_prev="\$(cat /var/lib/cz-ota/powerfail_suo.sha256 2>/dev/null || true)"
-    if [[ "\$_pf_sha" != "\$_pf_prev" || ! -e /sys/module/powerfail_suo/parameters/off_time_ms ]]; then
-        echo "[*] Building & hot-loading synchronous powerfail_suo.ko for \$(uname -r) ..."
-        for _t in gcc gcc-ar gcc-nm gcc-ranlib; do
-            if command -v "aarch64-linux-gnu-\${_t}" >/dev/null 2>&1 && [[ ! -e "/usr/bin/aarch64-linux-gnu-\${_t}-14" ]]; then
-                ln -sf "aarch64-linux-gnu-\${_t}" "/usr/bin/aarch64-linux-gnu-\${_t}-14" 2>/dev/null || true
-            fi
-        done
-        _pf_tmp="\$(mktemp -d)"
-        cp /usr/share/czctl/ota-tools/powerfail_suo.c "\$_pf_tmp/powerfail_suo.c"
-        printf 'obj-m += powerfail_suo.o\n' > "\$_pf_tmp/Makefile"
-        if make -C "/usr/lib/modules/\$(uname -r)/build" M="\$_pf_tmp" modules >/dev/null 2>&1; then
-            install -m 644 "\$_pf_tmp/powerfail_suo.ko" "/usr/lib/modules/\$(uname -r)/extra/powerfail_suo.ko"
-            depmod -a "\$(uname -r)"
-            modprobe -r powerfail_suo 2>/dev/null || rmmod powerfail_suo 2>/dev/null || true
-            modprobe powerfail_suo
-            echo "\$_pf_sha" > /var/lib/cz-ota/powerfail_suo.sha256
-        else
-            echo "[!] Warning: powerfail_suo.ko build failed; keeping existing module."
-        fi
-        rm -rf "\$_pf_tmp"
-    fi
-    if [[ -d /usr/src/m5stack-linux-dtoverlays/modules/CardputerZero ]]; then
-        install -m 644 /usr/share/czctl/ota-tools/powerfail_suo.c /usr/src/m5stack-linux-dtoverlays/modules/CardputerZero/powerfail_suo.c
-        if [[ -f /usr/src/m5stack-linux-dtoverlays/modules/CardputerZero/cardputerzero-v5-overlay.dts ]] && \
-           grep -q 'debounce-ms = <500>;' /usr/src/m5stack-linux-dtoverlays/modules/CardputerZero/cardputerzero-v5-overlay.dts; then
-            sed -i 's/debounce-ms = <500>;/debounce-ms = <150>;/' /usr/src/m5stack-linux-dtoverlays/modules/CardputerZero/cardputerzero-v5-overlay.dts
-            if command -v dtc >/dev/null 2>&1 && [[ -w /boot/firmware/overlays ]]; then
-                (cd /usr/src/m5stack-linux-dtoverlays/modules/CardputerZero && \
-                 make CONFIG_CARDPUTERO_V0_5=y cardputerzero-v5-overlay.dtbo >/dev/null 2>&1 && \
-                 install -m 644 cardputerzero-v5-overlay.dtbo /boot/firmware/overlays/cardputerzero-v5-overlay.dtbo) || true
-            fi
-        fi
-    fi
-fi
 ln -sfn czctl /usr/share/flipctl
 install -m 644 etc/umtprd/umtprd.conf /etc/umtprd/umtprd.conf
 install -m 644 etc/cz-release /etc/cz-release
@@ -517,6 +530,7 @@ install -m 644 etc/systemd/system/cz-desktop-deps.service /etc/systemd/system/cz
 install -m 644 etc/systemd/system/cz-hdmi-hotplug.service /etc/systemd/system/cz-hdmi-hotplug.service
 install -m 644 etc/systemd/system/cz-stealth.service /etc/systemd/system/cz-stealth.service
 install -m 644 etc/systemd/system/cz-ui-ensure.service /etc/systemd/system/cz-ui-ensure.service
+install -m 644 etc/systemd/system/cz-vault-shutdown.service /etc/systemd/system/cz-vault-shutdown.service
 install -m 644 etc/systemd/system/cz-splash.service /etc/systemd/system/cz-splash.service
 install -m 644 etc/systemd/system/cz-tunnel-ssh@.service /etc/systemd/system/cz-tunnel-ssh@.service
 install -m 644 etc/systemd/system/cz-tunnel-tor@.service /etc/systemd/system/cz-tunnel-tor@.service
@@ -535,6 +549,8 @@ ln -sfn /etc/systemd/system/cz-splash.service /etc/systemd/system/sysinit.target
 ln -sfn /etc/systemd/system/czctl.service /etc/systemd/system/sysinit.target.wants/czctl.service
 ln -sfn /etc/systemd/system/cz-stealth.service /etc/systemd/system/multi-user.target.wants/cz-stealth.service
 ln -sfn /etc/systemd/system/cz-ui-ensure.service /etc/systemd/system/multi-user.target.wants/cz-ui-ensure.service
+install -d -m 755 /etc/systemd/system/shutdown.target.wants
+ln -sfn /etc/systemd/system/cz-vault-shutdown.service /etc/systemd/system/shutdown.target.wants/cz-vault-shutdown.service
 ln -sfn /etc/systemd/system/cz-desktop.service /etc/systemd/system/graphical.target.wants/cz-desktop.service
 systemctl stop lightdm.service 2>/dev/null || true
 systemctl disable lightdm.service redsocks.service 2>/dev/null || true
@@ -582,10 +598,10 @@ if id kali >/dev/null 2>&1; then
         /home/kali/isos \
         /home/kali/payloads \
         /home/kali/ir \
-        /home/kali/captures \
         /home/kali/Recordings \
         /home/kali/Videos \
         /home/kali/Pictures
+    [[ -d /home/kali/captures ]] || install -d -m 755 -o kali -g kali /home/kali/captures
     for p in /usr/share/czctl/payloads/*.duck; do
         [[ -f "\$p" ]] || continue
         dest="/home/kali/payloads/\$(basename "\$p")"

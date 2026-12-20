@@ -737,6 +737,7 @@ eatmydata apt-get install -y --no-install-recommends \
     iperf3 \
     parted \
     psmisc \
+    cryptsetup-bin e2fsprogs mount \
     less \
     vim \
     tmux \
@@ -1258,7 +1259,7 @@ stage_launcher() {
              cz-hdmi-hotplug cz-desktop-session cz-desktop-ctl cz-desktop-bar \
              cz-desktop-deps cz-tiling-tutorial gen-kali-wallpaper.py \
              cz-stealth cz-share cz-tunnel px cz-ota cz-cap-uart cz-kali-menu cz-kali-pkgs cz-ov cz-term80 cz-browser cz-pkg \
-             cz-keyboard-layout cz-harden; do
+             cz-keyboard-layout cz-harden cz-vault; do
         install -m 755 "$SCRIPT_DIR/scripts/$s" "$MNT_ROOT/usr/bin/$s"
         ln -sfn "../../bin/$s" "$MNT_ROOT/usr/local/bin/$s"
     done
@@ -1348,6 +1349,7 @@ CHROOT
     install -m 644 "$SCRIPT_DIR/overlays/systemd/cz-desktop-deps.service" "$MNT_ROOT/etc/systemd/system/cz-desktop-deps.service"
     install -m 644 "$SCRIPT_DIR/overlays/systemd/cz-stealth.service" "$MNT_ROOT/etc/systemd/system/cz-stealth.service"
     install -m 644 "$SCRIPT_DIR/overlays/systemd/cz-ui-ensure.service" "$MNT_ROOT/etc/systemd/system/cz-ui-ensure.service"
+    install -m 644 "$SCRIPT_DIR/overlays/systemd/cz-vault-shutdown.service" "$MNT_ROOT/etc/systemd/system/cz-vault-shutdown.service"
     install -m 644 "$SCRIPT_DIR/overlays/systemd/cz-splash.service" "$MNT_ROOT/etc/systemd/system/cz-splash.service"
     install -m 644 "$SCRIPT_DIR/overlays/systemd/cz-tunnel-ssh@.service" "$MNT_ROOT/etc/systemd/system/cz-tunnel-ssh@.service"
     install -m 644 "$SCRIPT_DIR/overlays/systemd/cz-tunnel-tor@.service" "$MNT_ROOT/etc/systemd/system/cz-tunnel-tor@.service"
@@ -1364,6 +1366,8 @@ CHROOT
     ln -sfn /etc/systemd/system/cz-desktop-deps.service "$MNT_ROOT/etc/systemd/system/multi-user.target.wants/cz-desktop-deps.service"
     ln -sfn /etc/systemd/system/cz-stealth.service "$MNT_ROOT/etc/systemd/system/multi-user.target.wants/cz-stealth.service"
     ln -sfn /etc/systemd/system/cz-ui-ensure.service "$MNT_ROOT/etc/systemd/system/multi-user.target.wants/cz-ui-ensure.service"
+    install -d -m 755 "$MNT_ROOT/etc/systemd/system/shutdown.target.wants"
+    ln -sfn /etc/systemd/system/cz-vault-shutdown.service "$MNT_ROOT/etc/systemd/system/shutdown.target.wants/cz-vault-shutdown.service"
     install -m 644 "$SCRIPT_DIR/overlays/defaults/cz-stealth" "$MNT_ROOT/etc/default/cz-stealth"
     install -m 644 "$SCRIPT_DIR/overlays/defaults/cz-cap-uart" "$MNT_ROOT/etc/default/cz-cap-uart"
     local git_rev build_num rel_ver rel_ch
@@ -1868,6 +1872,7 @@ CHROOT
     vcheck "[[ -f '$MNT_ROOT/etc/sysctl.d/50-cz-network.conf' ]] && getcap '$MNT_ROOT/usr/bin/ping' | grep -q 'cap_net_raw' && getcap '$MNT_ROOT/usr/bin/dumpcap' | grep -q 'cap_net_raw'" "Missing 50-cz-network.conf ping_group_range or cap_net_raw on ping/dumpcap"
     vcheck "grep -qx 'uinput' '$MNT_ROOT/etc/modules-load.d/cardputerzero.conf' && grep -q 'KERNEL==\"uinput\"' '$MNT_ROOT/etc/udev/rules.d/70-cardputerzero-peripherals.rules'" "Missing uinput autoload or udev rule"
     vcheck "dpkg_installed sway && dpkg_installed foot && dpkg_installed fuzzel && dpkg_installed xwayland && dpkg_installed wayvnc && dpkg_installed seatd && dpkg_installed earlyoom && dpkg_installed umtp-responder && dpkg_installed usbip && dpkg_installed fuse3 && dpkg_installed iperf3 && dpkg_installed zstd" "Missing sway/foot/fuzzel/xwayland/wayvnc/seatd/earlyoom/umtp-responder/usbip/fuse3/iperf3/zstd"
+    vcheck "dpkg_installed cryptsetup-bin && dpkg_installed e2fsprogs && dpkg_installed mount && dpkg_installed psmisc && [[ -f '$MNT_ROOT/etc/systemd/system/cz-vault-shutdown.service' && -L '$MNT_ROOT/etc/systemd/system/shutdown.target.wants/cz-vault-shutdown.service' ]]" "Missing cryptsetup-bin, e2fsprogs, mount, psmisc or cz-vault-shutdown.service"
     vcheck "dpkg_installed python3-requests && dpkg_installed kali-tweaks" "Missing python3-requests or kali-tweaks"
     vcheck "dpkg_installed ca-certificates && dpkg_installed apt-transport-https && [[ -x '$MNT_ROOT/usr/lib/apt/methods/https' && -s '$MNT_ROOT/etc/ssl/certs/ca-certificates.crt' ]]" "Missing APT HTTPS transport or CA certificates bundle"
     vcheck "grep -qxF 'deb https://http.kali.org/kali kali-rolling main contrib non-free non-free-firmware' '$MNT_ROOT/etc/apt/sources.list' && ! grep -qE '^[[:space:]]*deb(-src)?[[:space:]]+http://' '$MNT_ROOT/etc/apt/sources.list' '$MNT_ROOT/etc/apt/sources.list.d/'* 2>/dev/null" "Unencrypted http:// APT mirror entry found"
@@ -1875,7 +1880,7 @@ CHROOT
     vcheck "[[ \"\$(stat -c '%u:%g:%a' '$MNT_ROOT' '$MNT_ROOT/etc' '$MNT_ROOT/usr/share/czctl' | tr '\n' ' ')\" == '0:0:755 0:0:755 0:0:755 ' ]]" "Root, /etc, or /usr/share/czctl ownership/permissions corrupted"
     vcheck "[[ -x '$MNT_ROOT/usr/bin/hev-socks5-tunnel' && -f '$MNT_ROOT/etc/profile.d/cz-tunnel.sh' && -f '$MNT_ROOT/etc/apt/apt.conf.d/90cz-tunnel' && -x '$MNT_ROOT/usr/lib/czctl/apt-proxy-detect' && -f '$MNT_ROOT/etc/tmpfiles.d/cz-tunnel.conf' && -f '$MNT_ROOT/etc/udev/rules.d/90-cz-tunnel-usb.rules' && -x '$MNT_ROOT/etc/NetworkManager/dispatcher.d/90-cz-tunnel' ]]" "Missing cz-tunnel base overlay, hev-socks5-tunnel, tmpfiles, APT hook, or USB/NM dispatcher"
     vcheck "dpkg_installed wireguard-tools && dpkg_installed proxychains4 && dpkg_installed nftables && dpkg_installed redsocks && ! compgen -G '$MNT_ROOT/etc/systemd/system/*.target.wants/cz-tunnel*' >/dev/null && [[ ! -e '$MNT_ROOT/etc/systemd/system/multi-user.target.wants/redsocks.service' ]]" "Missing cz-tunnel base APT packages or unexpected boot-enabled tunnel/redsocks daemon"
-    for kbin in cz-deck cz-term cz-ov cz-unleashed cz-jack-guard cz-kali-menu cz-kali-pkgs cz-usb-gadget cz-flipper-gadget cz-badusb cz-ui-mode cz-hw-status cz-hdmi-hotplug cz-desktop-session cz-desktop-ctl cz-desktop-bar cz-desktop-deps cz-tiling-tutorial gen-kali-wallpaper.py cz-stealth cz-share cz-tunnel px cz-ota cz-cap-uart cz-keyboard-layout cz-browser cz-pkg cz-harden monstart monstop; do
+    for kbin in cz-deck cz-term cz-ov cz-unleashed cz-jack-guard cz-kali-menu cz-kali-pkgs cz-usb-gadget cz-flipper-gadget cz-badusb cz-ui-mode cz-hw-status cz-hdmi-hotplug cz-desktop-session cz-desktop-ctl cz-desktop-bar cz-desktop-deps cz-tiling-tutorial gen-kali-wallpaper.py cz-stealth cz-share cz-tunnel px cz-ota cz-cap-uart cz-keyboard-layout cz-browser cz-pkg cz-harden cz-vault monstart monstop; do
         vcheck "[[ -x '$MNT_ROOT/usr/bin/$kbin' && -x '$MNT_ROOT/usr/local/bin/$kbin' ]]" "Missing helper binary/script: /usr/bin/$kbin"
     done
     for leg_dt in kali-wifi.desktop kali-term80.desktop kali-zsh.desktop kali-menu.desktop kali-btop.desktop kali-lanscan.desktop kali-pktsniff.desktop kali-usbgadget.desktop kali-pkgs.desktop; do

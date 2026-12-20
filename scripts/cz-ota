@@ -642,7 +642,8 @@ PY
 
     # Seed non-destructive kali user payloads if new ones arrived
     if id kali >/dev/null 2>&1; then
-        install -d -m 755 -o kali -g kali /home/kali/Apps /home/kali/isos /home/kali/payloads /home/kali/ir /home/kali/captures /home/kali/Recordings
+        install -d -m 755 -o kali -g kali /home/kali/Apps /home/kali/isos /home/kali/payloads /home/kali/ir /home/kali/Recordings
+        [[ -d /home/kali/captures ]] || install -d -m 755 -o kali -g kali /home/kali/captures
         for p in /usr/share/czctl/payloads/*.duck; do
             [[ -f "$p" ]] || continue
             dest="/home/kali/payloads/$(basename "$p")"
@@ -663,6 +664,10 @@ PY
         ln -sfn /etc/systemd/system/cz-stealth.service /etc/systemd/system/multi-user.target.wants/cz-stealth.service
     [[ -f /etc/systemd/system/cz-ui-ensure.service ]] && \
         ln -sfn /etc/systemd/system/cz-ui-ensure.service /etc/systemd/system/multi-user.target.wants/cz-ui-ensure.service
+    if [[ -f /etc/systemd/system/cz-vault-shutdown.service ]]; then
+        install -d -m 755 /etc/systemd/system/shutdown.target.wants
+        ln -sfn /etc/systemd/system/cz-vault-shutdown.service /etc/systemd/system/shutdown.target.wants/cz-vault-shutdown.service
+    fi
 
     udevadm control --reload-rules 2>/dev/null || true
     udevadm trigger --subsystem-match=backlight --subsystem-match=leds --subsystem-match=gpio --subsystem-match=misc 2>/dev/null || true

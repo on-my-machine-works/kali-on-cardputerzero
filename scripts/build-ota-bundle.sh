@@ -86,7 +86,8 @@ DESKTOP_OTA_CACHE="$REPO_ROOT/cache/desktop-ota"
 mkdir -p "$DESKTOP_OTA_CACHE"
 need_desktop_debs=0
 for dpkg_name in seatd swaybg grim wl-clipboard earlyoom libzbar0t64 \
-                 libnftables1 nftables wireguard-tools libproxychains4 proxychains4 libevent-core-2.1-7t64 redsocks; do
+                 libnftables1 nftables wireguard-tools libproxychains4 proxychains4 libevent-core-2.1-7t64 redsocks \
+                 libcryptsetup12 cryptsetup-bin; do
     compgen -G "$DESKTOP_OTA_CACHE/${dpkg_name}_*.deb" >/dev/null || need_desktop_debs=1
 done
 if (( need_desktop_debs )); then
@@ -113,6 +114,8 @@ want = {
     "proxychains4",
     "libevent-core-2.1-7t64",
     "redsocks",
+    "libcryptsetup12",
+    "cryptsetup-bin",
 }
 mirror = "https://http.kali.org/kali"
 idx_url = f"{mirror}/dists/kali-rolling/main/binary-arm64/Packages.gz"
@@ -233,7 +236,7 @@ for s in cz-kali-menu cz-kali-pkgs cz-usb-gadget cz-flipper-gadget cz-badusb \
          cz-ui-mode cz-hw-status cz-hdmi-hotplug cz-desktop-session cz-desktop-ctl \
          cz-desktop-bar cz-desktop-deps cz-tiling-tutorial gen-kali-wallpaper.py \
          cz-stealth cz-share cz-tunnel px cz-ota cz-cap-uart cz-ov cz-term80 cz-keyboard-layout cz-browser cz-pkg \
-         cz-harden; do
+         cz-harden cz-vault; do
     install -m 755 "$REPO_ROOT/scripts/$s" "$PAYLOAD/usr/bin/$s"
     ln -sfn "../../bin/$s" "$PAYLOAD/usr/local/bin/$s"
 done
@@ -340,7 +343,7 @@ fi
 # 1. Fast path (<0.5 s): matching prebuilt .ko shipped in the signed OTA bundle
 if [[ -f "$PREBUILT_KO" ]]; then
     vmagic="$(modinfo -F vermagic "$PREBUILT_KO" 2>/dev/null || true)"
-    if [[ "$vmagic" == "${KVER} "* ]]; then
+    if [[ "$vmagic" == "${KVER} "* && "$(modinfo -F version "$PREBUILT_KO")" == 2 ]]; then
         install -m 644 "$PREBUILT_KO" "/usr/lib/modules/${KVER}/extra/powerfail_suo.ko"
         depmod -a "$KVER" 2>/dev/null || true
         modprobe -r powerfail_suo 2>/dev/null || rmmod powerfail_suo 2>/dev/null || true
@@ -594,6 +597,10 @@ ln -sfn /etc/systemd/system/czctl.service /etc/systemd/system/flipctl.service
     ln -sfn /etc/systemd/system/cz-stealth.service /etc/systemd/system/multi-user.target.wants/cz-stealth.service
 [[ -f /etc/systemd/system/cz-ui-ensure.service ]] && \
     ln -sfn /etc/systemd/system/cz-ui-ensure.service /etc/systemd/system/multi-user.target.wants/cz-ui-ensure.service
+if [[ -f /etc/systemd/system/cz-vault-shutdown.service ]]; then
+    install -d -m 755 /etc/systemd/system/shutdown.target.wants
+    ln -sfn /etc/systemd/system/cz-vault-shutdown.service /etc/systemd/system/shutdown.target.wants/cz-vault-shutdown.service
+fi
 
 # Restore stock M5 APPLaunch binary, ZClaw, and splash assets if upgrading from an earlier modded build
 for leg_pair in \
@@ -656,7 +663,7 @@ fi
 systemctl stop redsocks.service 2>/dev/null || true
 systemctl disable redsocks.service 2>/dev/null || true
 rm -f /etc/systemd/system/multi-user.target.wants/redsocks.service
-for _tun_req in nftables wireguard-tools proxychains4 libproxychains4 redsocks; do
+for _tun_req in nftables wireguard-tools proxychains4 libproxychains4 redsocks cryptsetup-bin; do
     if ! dpkg-query -W -f='${Status}' "$_tun_req" 2>/dev/null | grep -qx 'install ok installed'; then
         rm -f /var/lib/cz-ota/sway-desktop-deps.ok
         break
@@ -823,6 +830,7 @@ install -m 644 "$REPO_ROOT/overlays/systemd/cz-desktop-deps.service" "$PAYLOAD/e
 install -m 644 "$REPO_ROOT/overlays/systemd/cz-hdmi-hotplug.service" "$PAYLOAD/etc/systemd/system/cz-hdmi-hotplug.service"
 install -m 644 "$REPO_ROOT/overlays/systemd/cz-stealth.service" "$PAYLOAD/etc/systemd/system/cz-stealth.service"
 install -m 644 "$REPO_ROOT/overlays/systemd/cz-ui-ensure.service" "$PAYLOAD/etc/systemd/system/cz-ui-ensure.service"
+install -m 644 "$REPO_ROOT/overlays/systemd/cz-vault-shutdown.service" "$PAYLOAD/etc/systemd/system/cz-vault-shutdown.service"
 install -m 644 "$REPO_ROOT/overlays/systemd/cz-tunnel-ssh@.service" "$PAYLOAD/etc/systemd/system/cz-tunnel-ssh@.service"
 install -m 644 "$REPO_ROOT/overlays/systemd/cz-tunnel-tor@.service" "$PAYLOAD/etc/systemd/system/cz-tunnel-tor@.service"
 install -m 644 "$REPO_ROOT/overlays/systemd/cz-tunnel-hev@.service" "$PAYLOAD/etc/systemd/system/cz-tunnel-hev@.service"
