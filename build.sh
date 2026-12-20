@@ -1617,6 +1617,19 @@ vpass() { VERIFY_PASS=$((VERIFY_PASS + 1)); }
 vfail() { warn "FAIL: $1"; VERIFY_ERRS=$((VERIFY_ERRS + 1)); }
 vcheck() { if eval "$1"; then vpass; else vfail "$2"; fi; }
 
+# Apps keep packet buffers and firmware dumps in /tmp.
+tmp_in_ram() {
+    local root="$1" dir unit="" wanted=""
+    for dir in "$root"/{etc,usr/lib}/systemd/system; do
+        [[ -L "$dir/local-fs.target.wants/tmp.mount" ]] && wanted=1
+        # The first one counts. A mask is a link to /dev/null.
+        [[ -z "$unit" && ( -e "$dir/tmp.mount" || -L "$dir/tmp.mount" ) ]] && unit="$dir/tmp.mount"
+    done
+    [[ -n "$wanted" && -f "$unit" ]] && grep -qx 'Type=tmpfs' "$unit" || return 1
+    # A line in fstab goes before the unit in /usr/lib.
+    ! grep -qE '^[^#[:space:]]+[[:space:]]+/tmp/?[[:space:]]' "$root/etc/fstab"
+}
+
 stage_verify() {
     log "Running comprehensive hardware & OS verification suite on image"
     VERIFY_ERRS=0
@@ -1908,6 +1921,7 @@ CHROOT
         vcheck "[[ '$mode' == '755' || '$mode' == '555' ]]" "Bad mode $mode on $d"
     done
     vcheck "[[ '$(stat -L -c '%a' "$MNT_ROOT/tmp")' == '1777' ]]" "/tmp mode is not 1777"
+    vcheck "tmp_in_ram '$MNT_ROOT'" "/tmp would be on the SD card: tmp.mount is missing, off, masked or replaced"
 
     if (( VERIFY_ERRS == 0 )); then
         ok "ALL $VERIFY_PASS verification checks PASSED with 0 errors!"
