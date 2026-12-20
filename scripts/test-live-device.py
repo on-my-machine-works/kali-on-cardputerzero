@@ -299,6 +299,8 @@ def stage_binaries() -> None:
         ("/usr/bin/czctl", "--help"),
         ("/usr/bin/cz-term", "--help"),
         ("/usr/bin/cz-qr-scan", "--help"),
+        ("/usr/bin/cz-camera-engine", "--help"),
+        ("/usr/bin/cz-camera", "--help"),
         ("/usr/bin/ov", "--version"),
         ("/usr/bin/zmx", "version"),
     ):
@@ -317,12 +319,31 @@ def stage_binaries() -> None:
     # kali-usb-deck starts the interactive app even with --help.
     deck = sh("ldd /usr/bin/kali-usb-deck")
     check(st, deck.returncode == 0 and "not found" not in deck.stdout, "kali-usb-deck libraries resolve")
-    ldd_out = sh("ldd /usr/bin/cz-qr-scan").stdout
+    for tool in ("cz-qr-scan", "cz-camera-engine"):
+        ldd_out = sh(f"ldd /usr/bin/{tool}").stdout
+        check(
+            st,
+            "not found" not in ldd_out and "libcamera.so.0.8" in ldd_out,
+            f"{tool} resolves SONAME-matched /opt/rpi-libcamera libraries",
+            f"ldd /usr/bin/{tool} error:\n{ldd_out}",
+        )
+    for tool in ("cz-camera", "cz-camera-engine", "cz-deck"):
+        binary = Path("/usr/bin", tool)
+        link = Path("/usr/local/bin", tool)
+        check(st, binary.is_file() and binary.stat().st_mode & 0o7777 == 0o755
+              and binary.stat().st_uid == 0 and link.is_symlink() and link.resolve() == binary,
+              f"{tool} installed root-owned, mode 0755 with local alias")
+    launcher = Path("/usr/share/czctl/apps/Tools/field-camera.fap.sh")
+    check(st, launcher.is_file() and launcher.stat().st_mode & 0o7777 == 0o755
+          and launcher.stat().st_uid == 0 and "cz-deck --camera" in launcher.read_text()
+          and all(os.access("/usr/bin/" + cmd, os.X_OK) for cmd in ("amixer", "pw-cat")),
+          "Field Camera launcher and audio tools are executable")
+    libs = sh("ldconfig -p").stdout
     check(
         st,
-        "not found" not in ldd_out and "libcamera.so.0.8" in ldd_out,
-        "cz-qr-scan resolves SONAME-matched /opt/rpi-libcamera libraries",
-        f"ldd /usr/bin/cz-qr-scan error:\n{ldd_out}",
+        all(lib in libs for lib in ("libturbojpeg.so.0", "libsndfile.so.1", "libzbar.so.0")),
+        "Field Camera finds its JPEG, sound and barcode libraries",
+        "libturbojpeg.so.0, libsndfile.so.1 or libzbar.so.0 is missing",
     )
 
     rpicam_ok = all(
