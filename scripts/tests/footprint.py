@@ -1,4 +1,36 @@
-"""Opt-in, paired ARM64 release measurements. See docs/building.md."""
+"""Opt-in size checks for the tunnel and the vault, from paired ARM64 release builds.
+
+Each check compares the two commits in REVISIONS, so later features do not count
+against an earlier budget. check_budget() holds the limits. The tests use
+temporary directories and need no root access.
+
+    CZ_TEST_TUNNEL_FOOTPRINT=1 CZ_TEST_VAULT_FOOTPRINT=1 python3 -m unittest discover -s scripts/tests -k footprint
+
+Setup, with the same ARM64 build environment for both commits:
+
+0. Keep the Git history for both commits, the minbase in work/rootfs and the
+   ARM64 APT indices in cache/indices.
+1. Run each commit's own scripts/build-cz-shell.sh with PREBUILT_SHELL_DIR set to
+   the absolute path of work/baseline-<short-sha>-prebuilt-shell in this checkout.
+   Use the seven characters in REVISIONS. The vault check also accepts
+   work/prebuilt-shell when the build fingerprint matches.
+2. Put the added ARM64 packages in work/footprint/ with their archive filenames.
+   work/tunnel-base-debs/ and cache/desktop-ota/ also work. The dependency list and
+   each SHA-256 must match the APT records. If the vault packages are newer than the
+   cached index, save the matching trusted ARM64 records:
+   apt-cache show cryptsetup-bin libcryptsetup12 > work/footprint/Packages
+3. For the vault, keep the OTA caches in cache/apps, cache/camera and
+   cache/desktop-ota. From each image build, copy
+   work/prebuilt-kmod/<kernel>/powerfail_suo.ko to work/footprint/<short-sha>.ko.
+
+To measure another commit, set CZ_TUNNEL_CANDIDATE or CZ_VAULT_CANDIDATE and supply
+its artifacts. All changes since the baseline count, so use a branch with only that
+feature's changes.
+
+The vault check builds two complete unsigned OTA bundles. It estimates image growth
+from XZ-compressed ext4 samples of the installed files. A full SD image can differ
+because of filesystem layout.
+"""
 
 from __future__ import annotations
 

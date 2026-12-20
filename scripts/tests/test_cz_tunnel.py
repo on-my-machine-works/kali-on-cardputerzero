@@ -1367,7 +1367,7 @@ class CzTunnelPhase1Tests(unittest.TestCase):
         self.assertIn("systemctl disable redsocks.service", ota_sh)
         self.assertIn("systemctl disable redsocks.service", deps_sh)
 
-    @unittest.skipUnless(os.environ.get("CZ_TEST_TUNNEL_FOOTPRINT") == "1", "See docs/building.md for ARM64 fixtures")
+    @unittest.skipUnless(os.environ.get("CZ_TEST_TUNNEL_FOOTPRINT") == "1", "See scripts/tests/footprint.py for ARM64 fixtures")
     def test_base_footprint_under_5mib(self):
         if __package__:
             from . import footprint

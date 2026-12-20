@@ -58,6 +58,8 @@ make -C src
 make -C installer check
 ```
 
+Opt-in tests check that the tunnel and the vault each add less than 5 MiB to the image. They need ARM64 builds of older commits. See [`scripts/tests/footprint.py`](../scripts/tests/footprint.py) for the setup.
+
 ## Test a Running Device
 
 [`scripts/test-live-device.py`](../scripts/test-live-device.py) checks boot and security, hardware, binaries, shell IPC, Web KVM and OTA status. It renders 10 screens and checks four themes. By default it leaves apps, network settings and services alone. If Web KVM is on, it checks that the loopback HTTP or HTTPS stream requires a login. It accepts a self-signed certificate only on loopback.
