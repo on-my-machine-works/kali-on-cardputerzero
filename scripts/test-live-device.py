@@ -23,7 +23,9 @@ import http.client
 import json
 import os
 import select
+import signal
 import socket
+import sqlite3
 import ssl
 import struct
 import subprocess
@@ -993,6 +995,29 @@ helper['remove_nftables']()
 if 'inet cz_tunnel' in subprocess.check_output(['nft', 'list', 'tables'], text=True):
     raise RuntimeError("Kill-switch table left behind")
 END
+
+# A DHCP server behind a virtual cable. The overlay records every write to the card.
+mount -t sysfs sysfs /sys
+mkdir /run/dhcp /run/dhcp-work
+mount -t overlay overlay -o lowerdir=/var/lib/dhcp,upperdir=/run/dhcp,workdir=/run/dhcp-work /var/lib/dhcp
+unshare --net sleep 60 & peer=$!
+server=
+trap 'kill $server $peer' EXIT
+sleep 0.3
+ip link add czqa0 type veth peer name czqa1 netns $peer
+nsenter -t $peer -n ip addr add 192.0.2.1/24 dev czqa1
+nsenter -t $peer -n ip link set czqa1 up
+nsenter -t $peer -n dnsmasq -k -C /dev/null --port=0 -i czqa1 --dhcp-range=192.0.2.50,192.0.2.60,2m \
+    --dhcp-leasefile=/run/served --pid-file= -u root & server=$!
+sleep 0.5
+cz-jack-guard on czqa0
+cz-jack-guard lease czqa0 | grep -q '^192[.]0[.]2[.]'
+test -s /run/dhclient-cz-jack-czqa0.lease
+pgrep -f '^dhclient .* czqa0$' > /run/client
+cz-jack-guard off czqa0
+test -z "$(ls /run/dhcp)"
+if ls /run/dhclient* 2>/dev/null || kill -0 "$(cat /run/client)" 2>/dev/null; then exit 1; fi
+echo 'Jack Profiler lease stayed in RAM and stopped'
 """
 
 
@@ -1001,7 +1026,7 @@ def stage_isolated():
     result = subprocess.run(
         ["sudo", "-n", "unshare", "--net", "--mount", "--propagation", "private", "--",
          "bash", "-es"], input=ISOLATED_CHECKS, timeout=90, capture_output=True, text=True)
-    check(st, result.returncode == 0, "Harden, lock, Stealth, px and nftables passed in isolation",
+    check(st, result.returncode == 0, "Harden, lock, Stealth, px, nftables and the Jack Profiler lease passed in isolation",
           f"Isolated check failed: {result.stdout[-500:]} {result.stderr[-500:]}")
 
 
@@ -1064,6 +1089,18 @@ def wait_for_czctl():
     raise RuntimeError("czctl did not return after restart")
 
 
+# As Net Map made it before the history moved to ~/captures.
+OLD_SCANS = """
+PRAGMA journal_mode=WAL;
+CREATE TABLE scans (id INTEGER PRIMARY KEY, network_cidr TEXT NOT NULL, preset TEXT NOT NULL,
+    timestamp INTEGER NOT NULL, command TEXT NOT NULL, hosts_up INTEGER NOT NULL);
+CREATE TABLE hosts (network_cidr TEXT NOT NULL, scan_id INTEGER NOT NULL REFERENCES scans(id) ON DELETE CASCADE,
+    timestamp INTEGER NOT NULL, host_ip TEXT NOT NULL, mac TEXT NOT NULL, vendor TEXT NOT NULL,
+    hostname TEXT NOT NULL, open_ports_json TEXT NOT NULL);
+PRAGMA user_version = 1;
+"""
+
+
 def stage_vault():
     st = "Encrypted storage"
     image = "/var/lib/cz-vault/vault.img"
@@ -1104,7 +1141,31 @@ def stage_vault():
                 and empty() and not os.path.ismount(CAPTURES) and "cz_vault" not in sudo_sh("dmsetup ls").stdout
                 and sudo_sh(f"grep -aqF {marker.decode()} {image}").returncode == 1)
 
-    if (state() != "unconfigured" or os.listdir(CAPTURES) or os.path.islink(CAPTURES)
+    old_scans = Path("/home/kali/.local/share/cz-deck/netmap.db")
+    scans = Path(CAPTURES, "netmap/netmap.db")
+
+    def net_map():
+        found = sh("pgrep -fx '/usr/bin/cz-deck --netmap'").stdout.split()
+        return int(found[0]) if found else None
+
+    def open_net_map():
+        sh("XDG_RUNTIME_DIR=/run/user/1000 czctl open /usr/share/czctl/apps/Network/netmap.fap.sh")
+        for _ in range(40):
+            if net_map():
+                break
+            time.sleep(0.2)
+        time.sleep(2)
+        return net_map()
+
+    def close_net_map():
+        if pid := net_map():
+            os.kill(pid, signal.SIGTERM)
+            for _ in range(20):
+                if net_map() != pid:
+                    break
+                time.sleep(0.1)
+
+    if (state() != "unconfigured" or old_scans.parent.exists() or net_map() or os.listdir(CAPTURES) or os.path.islink(CAPTURES)
             or os.path.ismount(CAPTURES) or os.path.exists("/dev/mapper/cz_vault")
             or os.path.exists("/var/lib/cz-vault/new.img")):
         fail(st, "Use a test unit with no vault and nothing in ~/captures")
@@ -1139,6 +1200,12 @@ def stage_vault():
     try:
         note.parent.mkdir()
         note.write_bytes(marker)
+        old_scans.parent.mkdir(parents=True)
+        db = sqlite3.connect(old_scans)
+        db.executescript(OLD_SCANS)
+        db.execute("INSERT INTO scans VALUES (1, '192.0.2.0/24', 'sn', 1, ?, 0)", [marker.decode()])
+        db.commit()
+        db.close()
         rc, why, took, _ = vault("init", "--size-mb", "64", stdin=key + b"\n")
         mounted = sh(f"findmnt -no FSTYPE,OPTIONS {CAPTURES}").stdout
         if not check(st, rc == 0 and state() == "unlocked" and capped() and note.read_bytes() == marker
@@ -1146,6 +1213,7 @@ def stage_vault():
               f"Created a 64 MiB vault with capped Argon2id and migrated notes ({took:.1f} s)",
               f"init: {rc} {why} {mounted}"):
             return
+        check(st, scans.is_file() and not old_scans.parent.exists(), "Moved the old Net Map history into the vault")
 
         rc, why, _, _ = vault("lock")
         if not check(st, rc == 0 and closed(), "Locked with no mapping or underlying files",
@@ -1171,6 +1239,19 @@ def stage_vault():
         check(st, rc == 0 and peak <= 64 and took < 3 and killed == "0" and note.read_bytes() == marker,
               f"Unlocked in {took:.1f} s with at most {peak} MiB in one process",
               f"open: {rc} {why}, {took:.1f} s, {peak} MiB, earlyoom={killed}")
+
+        pid = open_net_map()
+        rc, why, _, _ = vault("lock")
+        check(st, pid and rc == 0 and closed() and net_map() == pid, "An idle Net Map stayed open while the vault locked",
+              f"Net Map {pid} -> {net_map()}, lock: {rc} {why}")
+        close_net_map()
+        check(st, open_net_map() and empty(), "Net Map starts while the vault is locked")
+        close_net_map()
+        vault("open", stdin=key + b"\n")
+        db = sqlite3.connect(scans)
+        check(st, db.execute("SELECT command FROM scans").fetchall() == [(marker.decode(),)]
+              and db.execute("PRAGMA integrity_check").fetchone() == ("ok",), "Net Map history is whole")
+        db.close()
 
         with writer() as holder:
             rc, why, _, _ = vault("lock")
@@ -1233,6 +1314,7 @@ def stage_vault():
         check(st, state() == "unlocked" and note.read_bytes() == marker + b"xxxx",
               "All flushed writes survived, vault open for reset")
     finally:
+        close_net_map()
         for pref_file in prefs:
             pref_file.restore()
         rc, why, _, _ = vault("reset", "--delete-data", stdin=b"DELETE\n")
@@ -1242,6 +1324,10 @@ def stage_vault():
         if state() == "unconfigured" and note.exists() and note.read_bytes() == marker:
             note.unlink()
             note.parent.rmdir()
+            for left in (scans, old_scans):
+                if left.exists():
+                    left.unlink()
+                    left.parent.rmdir()
     folder = os.lstat(CAPTURES)
     with tempfile.NamedTemporaryFile(dir=CAPTURES) as probe:
         probe.write(b"writable")
