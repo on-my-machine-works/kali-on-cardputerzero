@@ -14,7 +14,7 @@ fn every_level_renders_inside_chrome() {
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
     std::env::set_var("CZ_HUB_PATH", dir.join("cz-targets.json"));
-    std::env::set_var("CZ_DATA_DIR", dir.join("data"));
+    std::env::set_var("CZ_CAPTURES_DIR", dir.join("captures"));
     std::env::set_var("CZ_STEALTH", "off");
     std::env::set_var("CZ_NMAP_PRIVILEGED", "1");
     assert!(cz_runner::fixture_mode());
@@ -22,7 +22,9 @@ fn every_level_renders_inside_chrome() {
     // A previous snapshot of the subnet, and the subnet on the hub (from cz-jack).
     let prev = cz_runner::fixture::read_fixture("netmap/nmap_F_10.0.20.0_24_prev.xml").unwrap();
     let (hosts, _) = cz_netmap::scan::parse_document(&prev);
-    cz_netmap::db::Db::open().unwrap().save_scan("10.0.20.0/24", "F", 1_796_000_000, "nmap -F 10.0.20.0/24", &hosts).unwrap();
+    cz_netmap::db::Store::default()
+        .with(|d| d.save_scan("10.0.20.0/24", "F", 1_796_000_000, "nmap -F 10.0.20.0/24", &hosts))
+        .unwrap();
     Hub::open().push(Target::new(Kind::Cidr, "10.0.20.0/24", "cz-jack", "VLAN 20 Corp")).unwrap();
 
     let app = cz_netmap::App::new().unwrap();

@@ -8,7 +8,7 @@ use cz_kit::picker::TargetPicker;
 use cz_kit::screen::{Body, Col, Screen, Table};
 use cz_kit::{Chip, ListNav, Row, Softkey, Tone};
 
-use crate::db::{Db, ScanMeta};
+use crate::db::{ScanMeta, Store};
 use crate::scan::{self, Change, Host, NmapEvent};
 
 pub const APP: &str = "cz-netmap";
@@ -78,6 +78,8 @@ struct Results {
     hosts: Vec<Host>,
     baseline: Option<ScanMeta>,
     baseline_hosts: Vec<Host>,
+    /// The history could be read: no baseline means a first scan.
+    history: bool,
     /// Diff rows, recomputed when hosts change.
     rows: Vec<(Host, Change)>,
     complete: bool,
@@ -107,7 +109,7 @@ pub struct Model {
     pub preset: usize,
     pub show_cmd: bool,
     pub filter: Filter,
-    db: Option<Db>,
+    store: Store,
     gen: u64,
     running: bool,
     stream: scan::NmapStream,
@@ -126,7 +128,7 @@ pub struct Model {
 }
 
 impl Model {
-    pub fn new(db: Option<Db>, presets: Vec<Target>, stealth: bool, privileged: bool, now_unix: u64) -> Self {
+    pub fn new(store: Store, presets: Vec<Target>, stealth: bool, privileged: bool, now_unix: u64) -> Self {
         let mut picker = TargetPicker::new(&[Kind::Cidr, Kind::Ip, Kind::Fqdn]);
         picker.set_presets(presets);
         Self {
@@ -139,7 +141,7 @@ impl Model {
             preset: 1,
             show_cmd: false,
             filter: Filter::All,
-            db,
+            store,
             gen: 0,
             running: false,
             stream: scan::NmapStream::default(),
@@ -201,9 +203,12 @@ impl Model {
         self.gen += 1;
         let preset = PRESETS[self.preset].0.to_string();
         let argv = self.argv(target);
-        let baseline = self.db.as_ref().and_then(|d| d.previous(target, None).ok().flatten());
-        let baseline_hosts =
-            baseline.as_ref().and_then(|m| self.db.as_ref().and_then(|d| d.hosts(m.id).ok())).unwrap_or_default();
+        let loaded = self.store.with(|d| d.baseline(target, None));
+        if let Err(e) = &loaded {
+            self.toast(cz_kit::system::save_error("History", e, 17));
+        }
+        let history = loaded.is_ok();
+        let (baseline, baseline_hosts) = loaded.unwrap_or_default();
         self.results = Some(Results {
             cidr: target.to_string(),
             preset: preset.clone(),
@@ -211,6 +216,7 @@ impl Model {
             hosts: Vec::new(),
             baseline,
             baseline_hosts,
+            history,
             rows: Vec::new(),
             complete: false,
         });
@@ -271,11 +277,13 @@ impl Model {
     }
 
     fn open_history(&mut self, cidr: String) {
-        let Some(db) = &self.db else {
-            self.toast("No history database");
-            return;
-        };
-        self.history = db.history(&cidr).unwrap_or_default();
+        match self.store.with(|d| d.history(&cidr)) {
+            Ok(h) => self.history = h,
+            Err(e) => {
+                self.toast(cz_kit::system::save_error("History", &e, 17));
+                return;
+            }
+        }
         self.history_cidr = cidr;
         self.hist_nav.set_len(self.history.len());
         self.hist_nav.home();
@@ -287,16 +295,31 @@ impl Model {
 
     /// Show snapshot `other` diffed against `base` (or its predecessor).
     fn open_snapshot(&mut self, other: &ScanMeta, base: Option<ScanMeta>) {
-        let Some(db) = &self.db else { return };
-        let base = base.or_else(|| db.previous(&other.cidr, Some(other.id)).ok().flatten());
-        let baseline_hosts = base.as_ref().and_then(|b| db.hosts(b.id).ok()).unwrap_or_default();
+        let loaded = self.store.with(|d| {
+            let hosts = d.hosts(other.id)?;
+            Ok((hosts, match base {
+                Some(b) => {
+                    let of_base = d.hosts(b.id)?;
+                    (Some(b), of_base)
+                }
+                None => d.baseline(&other.cidr, Some(other.id))?,
+            }))
+        });
+        let (hosts, (baseline, baseline_hosts)) = match loaded {
+            Ok(l) => l,
+            Err(e) => {
+                self.toast(cz_kit::system::save_error("History", &e, 17));
+                return;
+            }
+        };
         let mut r = Results {
             cidr: other.cidr.clone(),
             preset: other.preset.clone(),
             command: other.command.clone(),
-            hosts: db.hosts(other.id).unwrap_or_default(),
-            baseline: base,
+            hosts,
+            baseline,
             baseline_hosts,
+            history: true,
             rows: Vec::new(),
             complete: true,
         };
@@ -546,11 +569,10 @@ impl Model {
         r.recompute();
         let (cidr, preset, command, hosts) = (r.cidr.clone(), r.preset.clone(), r.command.clone(), r.hosts.clone());
         self.reshow();
-        let saved = self.db.as_mut().map(|d| d.save_scan(&cidr, &preset, self.now_unix, &command, &hosts));
+        let saved = self.store.with(|d| d.save_scan(&cidr, &preset, self.now_unix, &command, &hosts));
         self.toast(match saved {
-            Some(Ok(_)) => format!("Saved: {} up", hosts.len()),
-            Some(Err(_)) => "Save failed".to_string(),
-            None => format!("{} up", hosts.len()),
+            Ok(_) => format!("Saved: {} up", hosts.len()),
+            Err(e) => cz_kit::system::save_error("Save", &e, 17),
         });
         let mut ts = Vec::new();
         if let Some(t) = Target::parse(&cidr, APP, &format!("netmap {} up", hosts.len())) {
@@ -698,7 +720,7 @@ impl Model {
             if r.baseline.is_some() {
                 h.push_str(&format!("  +{} -{} Δ{}", count(Change::New), count(Change::Gone), count(Change::Ports)));
             } else {
-                h.push_str("  first scan");
+                h.push_str(if r.history { "  first scan" } else { "  no history" });
             }
             if let Some((task, _)) = self.progress.as_ref().filter(|_| self.running) {
                 h.push_str("  ");
@@ -746,6 +768,7 @@ impl Model {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::db::tests::{locked_store, temp_store};
     use cz_runner::fixture::read_fixture;
 
     const NET: &str = "10.0.20.0/24";
@@ -755,11 +778,11 @@ mod tests {
     }
 
     fn model_with_baseline() -> Model {
-        let mut db = Db::open_memory().unwrap();
+        let store = temp_store();
         let (prev, _) = scan::parse_document(&fx("nmap_F_10.0.20.0_24_prev.xml"));
-        db.save_scan(NET, "F", 1_796_000_000, "nmap -F", &prev).unwrap();
+        store.with(|d| d.save_scan(NET, "F", 1_796_000_000, "nmap -F", &prev)).unwrap();
         let presets = vec![Target::new(Kind::Cidr, NET, APP, "eth0 network"), Target::new(Kind::Cidr, "10.55.0.0/24", APP, "usb0")];
-        Model::new(Some(db), presets, false, true, 1_796_342_400)
+        Model::new(store, presets, false, true, 1_796_342_400)
     }
 
     fn press(m: &mut Model, k: DeckKey) -> Vec<Effect> {
@@ -886,6 +909,28 @@ mod tests {
         press(&mut m, DeckKey::Soft(3));
         press(&mut m, DeckKey::Enter);
         assert!(m.render().text().contains("first scan"));
+    }
+
+    #[test]
+    fn a_locked_vault_blocks_the_history_but_not_the_scan() {
+        let mut m = model_with_baseline();
+        press(&mut m, DeckKey::Soft(4));
+        m.store = locked_store();
+        press(&mut m, DeckKey::Enter);
+        assert_eq!((m.level(), m.toast.as_str()), (Level::History, cz_hub::vault::LOCKED));
+
+        let mut m = model_with_baseline();
+        m.store = locked_store();
+        press(&mut m, DeckKey::Soft(4));
+        assert_eq!((m.level(), m.toast.as_str()), (Level::Profiles, cz_hub::vault::LOCKED));
+        let out = press(&mut m, DeckKey::Enter);
+        assert_eq!(m.toast, cz_hub::vault::LOCKED);
+        let Effect::Scan { gen, .. } = out[0].clone() else { panic!() };
+        let out = feed(&mut m, gen, "nmap_F_10.0.20.0_24.xml");
+        assert_eq!(m.toast, cz_hub::vault::LOCKED);
+        assert!(matches!(&out[..], [Effect::Publish(_)]));
+        let text = all_text(&mut m);
+        assert!(text.contains("4 up") && text.contains("no history") && text.contains("10.0.20.1"), "{text}");
     }
 
     #[test]

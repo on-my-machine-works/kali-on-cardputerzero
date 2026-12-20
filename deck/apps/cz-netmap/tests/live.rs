@@ -14,7 +14,7 @@ fn live_localhost_scan_and_stop() {
     std::env::set_var("CZ_FIXTURE_DIR", "");
     std::env::set_var("CZ_STEALTH", "off");
     std::env::set_var("CZ_HUB_PATH", dir.join("hub.json"));
-    std::env::set_var("CZ_DATA_DIR", &dir);
+    std::env::set_var("CZ_CAPTURES_DIR", &dir);
     let app = cz_netmap::App::new().unwrap();
     app.ui.show().unwrap();
     let w = app.ui.window();

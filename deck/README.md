@@ -61,7 +61,7 @@ Slint where possible. Then `cargo test` can cover them without a window.
 * The bus file is JSON, version 1. It has `schema_version`, `updated_at`, `active_session`, `targets` (a maximum of 32), and an optional `active_interface`. Each target has `kind`, `value`, `src`, `meta`, and `ts`. Times are Unix seconds. The kinds are `host` (an IP address or a domain name), `cidr`, `mac`, `bssid`, `port`, `uri`, `serial`, and `text`. The reader also accepts the older Deck format.
 * If an app has an input field, call `cz_kit::attach_recent!(ui, DeckChrome)`. Then Fn+V (Ctrl+Shift+V on an external keyboard) opens the recent values. If no input field is open, Fn+V first opens the field of the view. Enter puts the value in the field, but does not submit it.
 * `classify(&str)` returns the kind of a string. `extract(&str)` returns every IP, CIDR, MAC, and FQDN token in a piece of text, which feeds `[7] Pivot`.
-* `store` (feature `store`, cz-netmap only) opens SQLite: `open(name)`, `open_at`, `open_memory`, `migrate(conn, &steps)`, `data_dir()`.
+* `store` (feature `store`, cz-netmap only) opens SQLite: `open_at(path)`, `open_memory`, `migrate(conn, &steps)`. Open the file for one operation, then close it: the storage vault closes an app that holds a file open.
 
 ### cz-runner
 

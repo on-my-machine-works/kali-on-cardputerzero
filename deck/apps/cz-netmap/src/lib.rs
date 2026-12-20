@@ -178,15 +178,10 @@ impl App {
         chrome.set_app_title(TITLE.into());
         chrome.set_iface_label(cz_kit::model::iface_label(&iface, ip.as_deref()).into());
 
-        let db = match db::Db::open() {
-            Ok(d) => Some(d),
-            Err(e) => {
-                eprintln!("cz-netmap: history disabled: {e}");
-                None
-            }
-        };
+        let store = db::Store::default();
+        store.adopt_old();
         let mut model = Model::new(
-            db,
+            store,
             cz_kit::picker::local_cidr_presets(APP),
             cz_kit::system::stealth_active(),
             nmap_privileged(),

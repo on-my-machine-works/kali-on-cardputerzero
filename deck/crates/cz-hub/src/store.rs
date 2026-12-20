@@ -1,32 +1,16 @@
-//! SQLite helpers for app-local history (`~/.local/share/cz-deck/*.db`).
+//! SQLite helpers for app history in `~/captures/<app>/`.
 //!
-//! WAL + `synchronous=NORMAL` keeps writes to one fsync per checkpoint on the
-//! SD card; `busy_timeout` lets two apps share a database file.
+//! An app opens its file for one operation and closes it again, so that the
+//! storage vault can lock. A rollback journal leaves no `-wal` or `-shm` file
+//! behind; `busy_timeout` lets two apps share a database file.
 
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 pub use rusqlite;
 use rusqlite::Connection;
 
-/// `$CZ_DATA_DIR`, else `$XDG_DATA_HOME/cz-deck`, else `~/.local/share/cz-deck`.
-pub fn data_dir() -> PathBuf {
-    if let Some(d) = std::env::var_os("CZ_DATA_DIR").filter(|d| !d.is_empty()) {
-        return PathBuf::from(d);
-    }
-    if let Some(d) = std::env::var_os("XDG_DATA_HOME").filter(|d| !d.is_empty()) {
-        return Path::new(&d).join("cz-deck");
-    }
-    let home = std::env::var_os("HOME").filter(|h| !h.is_empty()).map(PathBuf::from).unwrap_or_else(|| "/home/kali".into());
-    home.join(".local/share/cz-deck")
-}
-
-/// Open (creating) `<data_dir>/<name>` with cz-deck's pragmas.
-pub fn open(name: &str) -> rusqlite::Result<Connection> {
-    let dir = data_dir();
-    let _ = std::fs::create_dir_all(&dir);
-    open_at(&dir.join(name))
-}
-
+/// Open (creating) `path` with cz-deck's pragmas. A file in WAL mode is
+/// checkpointed and loses its sidecars.
 pub fn open_at(path: &Path) -> rusqlite::Result<Connection> {
     let conn = Connection::open(path)?;
     tune(&conn)?;
@@ -42,7 +26,7 @@ pub fn open_memory() -> rusqlite::Result<Connection> {
 
 fn tune(conn: &Connection) -> rusqlite::Result<()> {
     conn.busy_timeout(std::time::Duration::from_millis(2000))?;
-    conn.execute_batch("PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL; PRAGMA foreign_keys=ON; PRAGMA cache_size=-512;")?;
+    conn.execute_batch("PRAGMA journal_mode=DELETE; PRAGMA synchronous=FULL; PRAGMA foreign_keys=ON; PRAGMA cache_size=-512;")?;
     Ok(())
 }
 
