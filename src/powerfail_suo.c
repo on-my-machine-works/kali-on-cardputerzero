@@ -13,7 +13,7 @@
  * Shutdown sequence on switch-off:
  *   1. Debounce GPIO6 (default 150 ms; abort & re-arm if GPIO6 returned high).
  *   2. Blank LCD backlight immediately for crisp tactile/visual feedback.
- *   3. Synchronously flush /boot/firmware and / via sync_filesystem() while
+ *   3. Close any open vault. Synchronously flush /boot/firmware and / via sync_filesystem() while
  *      holding s_umount read lock, plus trigger SysRq S for any extra mounts.
  *   4. Trigger SysRq U (emergency read-only remount) and poll sb_rdonly() on
  *      / and /boot/firmware until both superblocks complete SB_RDONLY.
@@ -47,6 +47,7 @@
 #include <linux/rwsem.h>
 #include <linux/slab.h>
 #include <linux/sysrq.h>
+#include <linux/umh.h>
 #include <linux/workqueue.h>
 
 #define M5IOE1_REG_OFF_TIME_L		0xB2
@@ -194,6 +195,41 @@ static void ensure_sysrq_sync_remount_enabled(void)
 		sysrq_toggle_support(mask | need);
 }
 
+static bool vault_mapped(void)
+{
+	struct path path;
+
+	if (kern_path("/dev/mapper/cz_vault", LOOKUP_FOLLOW, &path))
+		return false;
+	path_put(&path);
+	return true;
+}
+
+static void close_vault(struct device *dev, ktime_t start)
+{
+	static char *argv[] = { "/usr/bin/cz-vault", "lock", "--force", NULL };
+	static char *envp[] = { "PATH=/usr/sbin:/usr/bin:/sbin:/bin", NULL };
+
+	if (!vault_mapped())
+		return;
+
+	/* The switch bypasses systemd. Reserve half the 8 s rail hold for
+	 * root writeback, SysRq U and the card, even if userspace stalls.
+	 */
+	if (call_usermodehelper(argv[0], argv, envp, UMH_NO_WAIT)) {
+		dev_warn(dev, "cannot start vault shutdown\n");
+		return;
+	}
+	while (vault_mapped()) {
+		if (ktime_ms_delta(ktime_get_boottime(), start) >= 4000) {
+			dev_warn(dev, "vault still mapped at cutoff deadline\n");
+			return;
+		}
+		msleep(20);
+	}
+	dev_info(dev, "vault closed before root sync\n");
+}
+
 static void powerfail_suo_work(struct work_struct *work)
 {
 	struct powerfail_suo_data *data =
@@ -240,6 +276,8 @@ static void powerfail_suo_work(struct work_struct *work)
 	/* Blank LCD backlight first for immediate user feedback. */
 	if (data->backlight)
 		backlight_device_set_brightness(data->backlight, 0);
+
+	close_vault(data->dev, t_start);
 
 	/*
 	 * 1. Synchronous VFS + journal flush on /boot/firmware (FAT32) and / (ext4)
@@ -488,4 +526,5 @@ module_platform_driver(powerfail_suo_driver);
 
 MODULE_AUTHOR("dianjixz <dianjixz@m5stack.com>");
 MODULE_DESCRIPTION("CardputerZero synchronous power-fail sync/remount-ro/cutoff driver");
+MODULE_VERSION("2");
 MODULE_LICENSE("GPL");

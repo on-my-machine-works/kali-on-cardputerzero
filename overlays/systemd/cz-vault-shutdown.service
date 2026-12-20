@@ -1,0 +1,15 @@
+[Unit]
+Description=Close the encrypted ~/captures before the card goes read-only
+DefaultDependencies=no
+ConditionPathExists=/dev/mapper/cz_vault
+Before=umount.target shutdown.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/cz-vault lock --force
+TimeoutStartSec=5
+TimeoutStopSec=1
+TimeoutStartFailureMode=kill
+
+[Install]
+WantedBy=shutdown.target
