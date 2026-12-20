@@ -1,0 +1,817 @@
+#!/usr/bin/python3 -I
+"""cz-vault - Keep ~/captures in an encrypted LUKS2 file, opened on demand.
+
+Usage:
+  cz-vault status [--json]              # No root needed
+  sudo cz-vault init --size-mb N        # Passphrase on stdin. Moves ~/captures in
+  sudo cz-vault open                    # Passphrase on stdin
+  sudo cz-vault lock [--force]          # --force first closes the programs that use it
+  sudo cz-vault passwd                  # Old and new passphrase on stdin, one per line
+  sudo cz-vault reset --delete-data     # DELETE on stdin. Deletes the vault and its files
+
+On a terminal, each one asks for what it reads. Exit status: 0 done, 1 refused or
+failed, 3 wrong passphrase, 64 wrong usage.
+"""
+
+import contextlib
+import ctypes
+import errno
+import fcntl
+import getpass
+import hashlib
+import json
+import os
+import pwd
+import signal
+import stat
+import struct
+import subprocess
+import sys
+import time
+
+OWNER = "kali"
+HOME = "/home/kali"
+CAPTURES = "captures"
+TARGET = f"{HOME}/{CAPTURES}"
+VAULT_DIR = "/var/lib/cz-vault"
+IMAGE = f"{VAULT_DIR}/vault.img"
+NEW_IMAGE = f"{VAULT_DIR}/new.img"
+STAGE = "/run/cz-vault/mnt"
+LOCK = "/run/cz-vault.lock"
+NAME = "cz_vault"
+MAPPER = f"/dev/mapper/{NAME}"
+
+MIB = 1 << 20
+MIN_MB, MAX_MB = 64, 65536
+KEEP_FREE = 512 * MIB
+LUKS_HEADER = 16 * MIB
+MIN_PASSPHRASE, MAX_PASSPHRASE = 8, 255
+
+# A default Argon2 benchmark can exhaust the CM0. Fix both RAM and time cost.
+KDF = ("--pbkdf", "argon2id", "--pbkdf-memory", "32768",
+       "--pbkdf-parallel", "2", "--pbkdf-force-iterations", "4")
+CIPHER = ("--cipher", "xchacha20,aes-adiantum-plain64", "--key-size", "256",
+          "--sector-size", "4096")
+# Leave time for the root remount within the 8 s switch hold-up.
+DIRTY_LIMIT = 8 * MIB
+
+WRONG_PASSPHRASE = 3
+USAGE = 64
+TERM_WAIT, KILL_WAIT = 0.65, 0.35
+
+MS_NOSUID, MS_NODEV, MS_NOATIME = 2, 4, 1024
+UMOUNT_NOFOLLOW = 8
+FS_IOC_GETFLAGS, FS_IOC_SETFLAGS, FS_IMMUTABLE_FL = 0x80086601, 0x40086602, 0x10
+
+
+class Refused(Exception):
+    def __init__(self, why, code=1):
+        super().__init__(why)
+        self.code = code
+
+
+def mapping_dev():
+    with contextlib.suppress(OSError):
+        for block in os.listdir("/sys/class/block"):
+            if not block.startswith("dm-"):
+                continue
+            with contextlib.suppress(OSError):
+                base = f"/sys/class/block/{block}"
+                with open(f"{base}/dm/name") as f:
+                    if f.read().strip() != NAME:
+                        continue
+                with open(f"{base}/dev") as f:
+                    major, minor = f.read().split(":")
+                return int(major), int(minor)
+    return None
+
+
+def mounts_of(dev, mountinfo="/proc/self/mountinfo"):
+    if dev is None:
+        return []
+    with open(mountinfo) as f:
+        fields = [line.split() for line in f]
+    return [p[4] for p in fields if p[2] == f"{dev[0]}:{dev[1]}"]
+
+
+def lock_with_screen():
+    newest, value = -1, b"on"
+    for folder in ("czctl", "flipctl"):
+        path = f"{HOME}/.config/{folder}/vault_lock"
+        with contextlib.suppress(OSError):
+            fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK | os.O_NOFOLLOW)
+            with os.fdopen(fd, "rb") as f:
+                st = os.fstat(fd)
+                if stat.S_ISREG(st.st_mode) and st.st_mtime_ns > newest:
+                    newest, value = st.st_mtime_ns, f.read(16).strip()
+    return value != b"off"
+
+
+def status():
+    try:
+        size = os.stat(IMAGE).st_size
+    except OSError:
+        size = None
+    dev = mapping_dev()
+    mounted = TARGET in mounts_of(dev)
+    usage = None
+    if mounted:
+        with contextlib.suppress(OSError):
+            fs = os.statvfs(TARGET)
+            usage = {"total_bytes": fs.f_blocks * fs.f_frsize,
+                     "used_bytes": (fs.f_blocks - fs.f_bfree) * fs.f_frsize,
+                     "free_bytes": fs.f_bavail * fs.f_frsize}
+    if size is None:
+        state = "unconfigured"
+    else:
+        state = "unlocked" if dev else "locked"
+    return {"state": state, "container": IMAGE, "mountpoint": TARGET, "mounted": mounted,
+            "size_bytes": size, "usage": usage, "lock_with_screen": lock_with_screen()}
+
+
+def print_status(now, as_json):
+    if as_json:
+        print(json.dumps(now))
+        return
+    print(f"Vault: {now['state']}")
+    if now["size_bytes"] is None:
+        print(f"{TARGET} is not encrypted.")
+        return
+    print(f"Container: {now['container']} ({now['size_bytes'] // MIB} MiB)")
+    if now["usage"]:
+        used, total = (now["usage"][k] // MIB for k in ("used_bytes", "total_bytes"))
+        print(f"Used: {used} of {total} MiB in {TARGET}")
+    print(f"Lock with Screen: {'on' if now['lock_with_screen'] else 'off'}")
+
+
+def run(*args, keys=(), timeout=None):
+    def invoke(argv, fds=()):
+        return subprocess.run(argv, input=keys[0] if keys else None,
+                              stdin=None if keys else subprocess.DEVNULL,
+                              capture_output=True, pass_fds=fds, timeout=timeout)
+
+    if len(keys) < 2:
+        return invoke(args)
+    r, w = os.pipe()
+    with os.fdopen(r, "rb"):
+        with os.fdopen(w, "wb") as pipe:
+            pipe.write(keys[1])
+        return invoke([*args, f"/dev/fd/{r}"], (r,))
+
+
+def checked(what, done):
+    if done.returncode:
+        why = done.stderr.decode(errors="replace").strip().splitlines()
+        raise Refused(f"{what}: {why[-1] if why else f'status {done.returncode}'}")
+    return done.stdout.decode().strip()
+
+
+def must(what, *args, **kwargs):
+    return checked(what, run(*args, **kwargs))
+
+
+def unlocks(what, *args, **kwargs):
+    done = run("cryptsetup", *args, **kwargs)
+    if done.returncode == 2:
+        time.sleep(1)
+        raise Refused("wrong passphrase", WRONG_PASSPHRASE)
+    checked(what, done)
+
+
+@contextlib.contextmanager
+def exclusive(wait=5.0):
+    fd = os.open(LOCK, os.O_RDWR | os.O_CREAT | os.O_CLOEXEC, 0o600)
+    try:
+        until = time.monotonic() + wait
+        while True:
+            try:
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                break
+            except BlockingIOError:
+                if time.monotonic() >= until:
+                    raise Refused("another vault command is running") from None
+                time.sleep(0.05)
+        yield
+    finally:
+        os.close(fd)
+
+
+def read_secrets(*prompts):
+    if sys.stdin.isatty():
+        return [getpass.getpass(f"{p}: ").encode() for p in prompts]
+    secrets = []
+    for _ in prompts:
+        secret = sys.stdin.buffer.readline(MAX_PASSPHRASE + 2).removesuffix(b"\n")
+        if len(secret) > MAX_PASSPHRASE:
+            raise Refused("the passphrase is too long")
+        secrets.append(secret)
+    return secrets
+
+
+def check_new(secret):
+    if len(secret.decode(errors="replace")) < MIN_PASSPHRASE:
+        raise Refused(f"use {MIN_PASSPHRASE} or more characters")
+    if len(secret) > MAX_PASSPHRASE:
+        raise Refused("the passphrase is too long")
+
+
+libc = ctypes.CDLL(None, use_errno=True)
+
+
+def folder(name, at=None):
+    return os.open(name, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC, dir_fd=at)
+
+
+def open_captures():
+    home = folder(HOME)
+    try:
+        try:
+            return folder(CAPTURES, home)
+        except FileNotFoundError:
+            os.mkdir(CAPTURES, 0o755, dir_fd=home)
+            fd = folder(CAPTURES, home)
+            os.fchown(fd, *owner())
+            return fd
+        except OSError as e:
+            if e.errno in (errno.ELOOP, errno.ENOTDIR):
+                raise Refused(f"{TARGET} is not a folder") from None
+            raise
+    finally:
+        os.close(home)
+
+
+def owner():
+    user = pwd.getpwnam(OWNER)
+    return user.pw_uid, user.pw_gid
+
+
+def set_immutable(fd, on):
+    # An immutable mountpoint rejects even root writers and cannot be replaced
+    # by the owner of the parent when the encrypted filesystem is absent.
+    flags, = struct.unpack("l", fcntl.ioctl(fd, FS_IOC_GETFLAGS, bytes(8)))
+    flags = flags | FS_IMMUTABLE_FL if on else flags & ~FS_IMMUTABLE_FL
+    fcntl.ioctl(fd, FS_IOC_SETFLAGS, struct.pack("l", flags))
+
+
+def sync_fs(fd):
+    if libc.syncfs(fd):
+        raise OSError(ctypes.get_errno(), "syncfs")
+
+
+def digest(fd):
+    h = hashlib.sha256()
+    os.lseek(fd, 0, os.SEEK_SET)
+    while chunk := os.read(fd, MIB):
+        h.update(chunk)
+    return h.digest()
+
+
+def signature(st):
+    return st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns, st.st_ctime_ns
+
+
+def free_name(name, taken):
+    stem, dot, ext = name.partition(".") if not name.startswith(".") else (name, "", "")
+    for i in range(1, 10000):
+        candidate = f"{stem}-{i}{dot}{ext}"
+        if not taken(candidate):
+            return candidate
+    raise Refused(f"too many copies of {name}")
+
+
+def copy_attributes(src, fd):
+    os.fchown(fd, src.st_uid, src.st_gid)
+    os.fchmod(fd, stat.S_IMODE(src.st_mode) & 0o777)
+    os.utime(fd, ns=(src.st_atime_ns, src.st_mtime_ns))
+
+
+def copy_file(name, st, src, dst):
+    fd = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC | os.O_NONBLOCK, dir_fd=src)
+    try:
+        if signature(os.fstat(fd)) != signature(st):
+            raise Refused(f"{name} changed during migration")
+        want = digest(fd)
+
+        def same(other):
+            there = os.open(other, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC, dir_fd=dst)
+            try:
+                return stat.S_ISREG(os.fstat(there).st_mode) and digest(there) == want
+            finally:
+                os.close(there)
+
+        def taken(other):
+            with contextlib.suppress(FileNotFoundError):
+                os.stat(other, dir_fd=dst, follow_symlinks=False)
+                return True
+            return False
+
+        if taken(name):
+            with contextlib.suppress(OSError):
+                if same(name):
+                    return
+            name = free_name(name, taken)
+        out = os.open(name, os.O_RDWR | os.O_CREAT | os.O_EXCL | os.O_CLOEXEC, 0o600, dir_fd=dst)
+        try:
+            os.lseek(fd, 0, os.SEEK_SET)
+            while chunk := os.read(fd, MIB):
+                view = memoryview(chunk)
+                while view:
+                    view = view[os.write(out, view):]
+            copy_attributes(st, out)
+            os.fsync(out)
+            os.posix_fadvise(out, 0, 0, os.POSIX_FADV_DONTNEED)
+            if digest(out) != want:
+                raise Refused(f"the copy of {name} does not match")
+        finally:
+            os.close(out)
+    finally:
+        os.close(fd)
+
+
+def copy_in(src, dst, done):
+    parent = os.fstat(src)
+    for name in sorted(os.listdir(src)):
+        st = os.stat(name, dir_fd=src, follow_symlinks=False)
+        if st.st_dev != parent.st_dev:
+            raise Refused(f"unmount {name} in {TARGET} first")
+        if stat.S_ISDIR(st.st_mode):
+            with contextlib.suppress(FileExistsError):
+                os.mkdir(name, 0o700, dir_fd=dst)
+            here = folder(name, src)
+            try:
+                there = folder(name, dst)
+                try:
+                    copy_in(here, there, done)
+                    copy_attributes(st, there)
+                finally:
+                    os.close(there)
+            finally:
+                os.close(here)
+            continue
+        if done.get((parent.st_ino, name)) == signature(st):
+            continue
+        if stat.S_ISREG(st.st_mode):
+            copy_file(name, st, src, dst)
+        elif stat.S_ISLNK(st.st_mode):
+            target = os.readlink(name, dir_fd=src)
+            try:
+                os.symlink(target, name, dir_fd=dst)
+            except FileExistsError:
+                if os.readlink(name, dir_fd=dst) != target:
+                    raise Refused(f"conflicting link: {name}") from None
+            else:
+                os.chown(name, st.st_uid, st.st_gid, dir_fd=dst, follow_symlinks=False)
+        else:
+            raise Refused(f"{name} in {TARGET} is not a file")
+        done[parent.st_ino, name] = signature(st)
+
+
+def wipe(src, done):
+    parent = os.fstat(src)
+    empty = True
+    for name in os.listdir(src):
+        st = os.stat(name, dir_fd=src, follow_symlinks=False)
+        if st.st_dev != parent.st_dev:
+            raise Refused(f"unmount {name} first")
+        if stat.S_ISDIR(st.st_mode):
+            here = folder(name, src)
+            try:
+                gone = wipe(here, done)
+            finally:
+                os.close(here)
+            if gone:
+                os.rmdir(name, dir_fd=src)
+            empty &= gone
+            continue
+        if done.get((parent.st_ino, name)) != signature(st):
+            empty = False
+            continue
+        if not stat.S_ISREG(st.st_mode) or st.st_nlink > 1:
+            os.unlink(name, dir_fd=src)
+            continue
+        fd = os.open(name, os.O_WRONLY | os.O_NONBLOCK | os.O_NOFOLLOW | os.O_CLOEXEC, dir_fd=src)
+        try:
+            if signature(os.fstat(fd)) != signature(st):
+                empty = False
+                continue
+            os.unlink(name, dir_fd=src)
+            if os.fstat(fd).st_nlink:
+                continue
+            at = 0
+            while at < st.st_size:
+                at += os.pwrite(fd, bytes(min(MIB, st.st_size - at)), at)
+            os.fsync(fd)
+        finally:
+            os.close(fd)
+    return empty
+
+
+def absorb(src, vault, done):
+    for _ in range(3):
+        copy_in(src, vault, done)
+        sync_fs(vault)
+        if wipe(src, done):
+            os.fsync(src)
+            return
+    raise Refused(f"files in {TARGET} keep changing. Close the programs that write there, "
+                  "then lock and open the vault")
+
+
+def users_of(dev):
+    found = {}
+    maps = f"{os.major(dev):02x}:{os.minor(dev):02x}"
+    for pid in filter(str.isdigit, os.listdir("/proc")):
+        base = f"/proc/{pid}"
+        with contextlib.suppress(OSError):
+            links = [f"{base}/{n}" for n in ("cwd", "root", "exe")]
+            links += [f"{base}/fd/{n}" for n in os.listdir(f"{base}/fd")]
+            for link in links:
+                with contextlib.suppress(OSError):
+                    if os.stat(link).st_dev == dev:
+                        found[int(pid)] = comm(pid)
+                        break
+            else:
+                with open(f"{base}/maps", errors="replace") as f:
+                    if any(line.split(maxsplit=4)[3] == maps for line in f):
+                        found[int(pid)] = comm(pid)
+    return found
+
+
+def comm(pid):
+    try:
+        with open(f"/proc/{pid}/comm") as f:
+            return f.read().strip()
+    except OSError:
+        return "?"
+
+
+def writers_under(path):
+    found = set()
+    for pid in filter(str.isdigit, os.listdir("/proc")):
+        with contextlib.suppress(OSError):
+            if int(pid) == os.getpid():
+                continue
+            for fd in os.listdir(f"/proc/{pid}/fd"):
+                with contextlib.suppress(OSError):
+                    link = os.readlink(f"/proc/{pid}/fd/{fd}")
+                    if link == path or link.startswith(path + "/"):
+                        found.add(comm(pid))
+    return sorted(found)
+
+
+def attach(image, key):
+    loop = must("cannot attach the vault", "losetup", "--find", "--show", "--direct-io=on",
+                "--sector-size", "4096", image)
+    try:
+        unlocks("cannot open the vault", "open", "--type", "luks2", "--key-file", "-", loop, NAME,
+                keys=[key])
+    finally:
+        run("losetup", "-d", loop)
+
+
+def mount_on(fd):
+    if libc.mount(MAPPER.encode(), f"/proc/self/fd/{fd}".encode(), b"ext4",
+                  MS_NOSUID | MS_NODEV | MS_NOATIME, b"noinit_itable,errors=remount-ro"):
+        raise Refused(f"cannot mount the vault: {os.strerror(ctypes.get_errno())}")
+
+
+def limit_dirty():
+    bdi = "/sys/class/bdi/{}:{}".format(*mapping_dev())
+    with contextlib.suppress(OSError):
+        for name, value in (("strict_limit", 1), ("max_bytes", DIRTY_LIMIT)):
+            with open(f"{bdi}/{name}", "w") as f:
+                f.write(str(value))
+
+
+def unmount():
+    for path in reversed(mounts_of(mapping_dev())):
+        if path not in (TARGET, STAGE):
+            raise Refused("unmount other vault mounts first")
+        if libc.umount2(path.encode(), UMOUNT_NOFOLLOW):
+            if ctypes.get_errno() == errno.EBUSY:
+                return False
+            if path in mounts_of(mapping_dev()):
+                raise Refused(f"cannot unmount the vault: {os.strerror(ctypes.get_errno())}")
+    return True
+
+
+def close_mapping():
+    until = time.monotonic() + 1.25
+    while mapping_dev() is not None:
+        remaining = until - time.monotonic()
+        if remaining <= 0:
+            raise Refused("the vault did not close")
+        with contextlib.suppress(subprocess.TimeoutExpired):
+            run("cryptsetup", "close", NAME, timeout=remaining)
+        if mapping_dev() is not None:
+            time.sleep(0.05)
+
+
+def protected():
+    pids, pid = {1}, os.getpid()
+    while pid > 1:
+        pids.add(pid)
+        try:
+            with open(f"/proc/{pid}/stat") as f:
+                pid = int(f.read().rpartition(")")[2].split()[1])
+        except FileNotFoundError:
+            break
+    return pids
+
+
+def close_users(dev, signals, wait):
+    until, sent, spared = time.monotonic() + wait, set(), protected()
+    while True:
+        for pid in users_of(dev):
+            if pid in spared or pid in sent:
+                continue
+            sent.add(pid)
+            for sig in signals:
+                with contextlib.suppress(ProcessLookupError):
+                    os.kill(pid, sig)
+        if unmount():
+            return True
+        if time.monotonic() >= until:
+            return False
+        time.sleep(0.05)
+
+
+def lock_vault(force):
+    dev = mapping_dev()
+    if dev is None:
+        return
+    number = os.makedev(*dev)
+    for path in mounts_of(dev):
+        if path in (TARGET, STAGE):
+            fd = folder(path)
+            try:
+                sync_fs(fd)
+            finally:
+                os.close(fd)
+    if not unmount():
+        if not force:
+            names = ", ".join(sorted(set(users_of(number).values()))) or "a program"
+            raise Refused(f"in use by {names}. Close it, or use --force")
+        if not close_users(number, (signal.SIGTERM, signal.SIGHUP), TERM_WAIT) and \
+                not close_users(number, (signal.SIGKILL,), KILL_WAIT):
+            raise Refused("vault still in use. Leave the folder and try again")
+    close_mapping()
+
+
+def require_under(fd):
+    if (os.fstat(fd).st_dev != os.stat(HOME).st_dev
+            or not os.path.samestat(os.fstat(fd), os.lstat(TARGET))):
+        raise Refused(f"unexpected mount or replacement at {TARGET}")
+
+
+@contextlib.contextmanager
+def staged():
+    os.makedirs(os.path.dirname(STAGE), mode=0o700, exist_ok=True)
+    os.makedirs(STAGE, mode=0o700, exist_ok=True)
+    mountpoint = folder(STAGE)
+    try:
+        mount_on(mountpoint)
+    finally:
+        os.close(mountpoint)
+    limit_dirty()
+    vault = folder(STAGE)
+    try:
+        yield vault
+    finally:
+        os.close(vault)
+    if libc.umount2(STAGE.encode(), UMOUNT_NOFOLLOW):
+        raise Refused("cannot release the temporary mount")
+    os.rmdir(STAGE)
+
+
+def publish(under, vault, done):
+    require_under(under)
+    os.fchown(vault, 0, 0)
+    os.fchmod(vault, 0o700)
+    mount_on(under)
+    if os.listdir(under) or os.fstat(under).st_uid != 0:
+        set_immutable(under, False)
+        try:
+            os.fchown(under, 0, 0)
+            os.fchmod(under, 0o500)
+            absorb(under, vault, done)
+        finally:
+            set_immutable(under, True)
+            os.fsync(under)
+    os.fchmod(vault, 0o755)
+    os.fchown(vault, *owner())
+    os.fsync(vault)
+
+
+def open_vault(key):
+    if not os.path.exists(IMAGE):
+        raise Refused("no vault. Create one first")
+    if TARGET in mounts_of(mapping_dev()):
+        return
+    lock_vault(force=True)
+    attach(IMAGE, key)
+    try:
+        check = run("e2fsck", "-p", MAPPER)
+        if check.returncode not in (0, 1):
+            raise Refused("the vault filesystem needs repair")
+        under = open_captures()
+        try:
+            require_under(under)
+            set_immutable(under, True)
+            with staged() as vault:
+                publish(under, vault, {})
+        finally:
+            os.close(under)
+    except BaseException:
+        lock_vault(force=True)
+        raise
+
+
+def size_of_tree(fd):
+    total = 0
+    for name in os.listdir(fd):
+        st = os.stat(name, dir_fd=fd, follow_symlinks=False)
+        if st.st_dev != os.fstat(fd).st_dev:
+            raise Refused(f"unmount {name} first")
+        if stat.S_ISDIR(st.st_mode):
+            here = folder(name, fd)
+            try:
+                total += size_of_tree(here)
+            finally:
+                os.close(here)
+        total += (st.st_size + 4095) // 4096 * 4096
+    return total
+
+
+def check_size(size_mb, free, used):
+    if not MIN_MB <= size_mb <= MAX_MB:
+        raise Refused(f"the size is {MIN_MB} to {MAX_MB} MiB")
+    if free - size_mb * MIB < KEEP_FREE:
+        fits = max(0, (free - KEEP_FREE) // MIB)
+        raise Refused(f"not enough space: {KEEP_FREE // MIB} MiB stays free, so {fits} MiB fits")
+    if used > (size_mb * MIB - LUKS_HEADER) * 9 // 10:
+        raise Refused(f"{TARGET} has {used // MIB} MiB. Choose a larger vault")
+
+
+def init(size_mb, key):
+    check_new(key)
+    if os.path.exists(IMAGE):
+        raise Refused("there is a vault already")
+    if mapping_dev():
+        raise Refused("a vault is still open")
+    os.makedirs(VAULT_DIR, 0o755, exist_ok=True)
+    with contextlib.suppress(FileNotFoundError):
+        os.unlink(NEW_IMAGE)
+    under = open_captures()
+    guarded = False
+    try:
+        require_under(under)
+        fs = os.statvfs(VAULT_DIR)
+        check_size(size_mb, fs.f_bavail * fs.f_frsize, size_of_tree(under))
+        if busy := writers_under(TARGET):
+            raise Refused(f"{', '.join(busy)} has a file open in {TARGET}. Close it first")
+
+        fd = os.open(NEW_IMAGE, os.O_RDWR | os.O_CREAT | os.O_EXCL | os.O_CLOEXEC, 0o600)
+        try:
+            os.posix_fallocate(fd, 0, size_mb * MIB)
+            os.fsync(fd)
+        finally:
+            os.close(fd)
+        must("cannot create the vault", "cryptsetup", "luksFormat", "-q", "--type", "luks2",
+             *CIPHER, *KDF, "--key-file", "-", NEW_IMAGE, keys=[key])
+        attach(NEW_IMAGE, key)
+        must("cannot format the vault", "mkfs.ext4", "-q", "-m", "0", "-b", "4096",
+             "-L", "cz-vault", "-E", "nodiscard,root_owner={}:{}".format(*owner()), MAPPER)
+
+        with staged() as vault:
+            os.rmdir("lost+found", dir_fd=vault)
+            require_under(under)
+            done = {}
+            copy_in(under, vault, done)
+            sync_fs(vault)
+            guarded = True
+            set_immutable(under, True)
+            require_under(under)
+            if writers_under(TARGET):
+                raise Refused(f"close files in {TARGET} first")
+            os.rename(NEW_IMAGE, IMAGE)
+            parent = folder(VAULT_DIR)
+            try:
+                os.fsync(parent)
+            finally:
+                os.close(parent)
+            publish(under, vault, done)
+    except BaseException:
+        try:
+            lock_vault(force=True)
+        finally:
+            if not os.path.exists(IMAGE):
+                if guarded:
+                    set_immutable(under, False)
+                if mapping_dev() is None:
+                    with contextlib.suppress(FileNotFoundError):
+                        os.unlink(NEW_IMAGE)
+        raise
+    finally:
+        os.close(under)
+
+
+def passwd(old, new):
+    check_new(new)
+    if not os.path.exists(IMAGE):
+        raise Refused("no vault. Create one first")
+    unlocks("the passphrase did not change", "luksChangeKey", "-q", *KDF, "--key-file", "-",
+            IMAGE, keys=[old, new])
+
+
+def reset():
+    lock_vault(force=True)
+    fd = open_captures()
+    try:
+        require_under(fd)
+        if os.path.exists(IMAGE):
+            must("cannot erase the vault", "cryptsetup", "luksErase", "-q", IMAGE)
+            os.unlink(IMAGE)
+        with contextlib.suppress(FileNotFoundError):
+            os.unlink(NEW_IMAGE)
+        with contextlib.suppress(OSError):
+            os.rmdir(VAULT_DIR)
+        set_immutable(fd, False)
+        os.fchown(fd, *owner())
+        os.fchmod(fd, 0o755)
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+
+
+def interrupted(*_):
+    raise Refused("stopped")
+
+
+def main(argv):
+    if argv in (["-h"], ["--help"]):
+        print(__doc__.strip())
+        return 0
+    if argv[:1] == ["status"] and argv[1:] in ([], ["--json"]):
+        print_status(status(), "--json" in argv)
+        return 0
+    size = argv[2] if len(argv) == 3 and argv[:2] == ["init", "--size-mb"] else ""
+    sized = len(size) <= 5 and size.isascii() and size.isdigit()
+    if not sized and argv not in (["open"], ["lock"], ["lock", "--force"], ["passwd"],
+                                  ["reset", "--delete-data"]):
+        print(__doc__.strip(), file=sys.stderr)
+        return USAGE
+
+    if os.geteuid():
+        raise Refused("run this as root")
+    os.umask(0o022)
+    os.environ.clear()
+    os.environ.update(PATH="/usr/sbin:/usr/bin:/sbin:/bin", LC_ALL="C")
+    for sig in (signal.SIGTERM, signal.SIGHUP, signal.SIGINT):
+        signal.signal(sig, interrupted)
+
+    command = argv[0]
+    os.chdir("/")
+    if command != "lock" and not os.path.exists("/usr/sbin/cryptsetup"):
+        raise Refused("cryptsetup is missing: sudo apt install cryptsetup-bin")
+    if command == "init":
+        key, = read_secrets("New vault passphrase")
+        if sys.stdin.isatty() and read_secrets("Again") != [key]:
+            raise Refused("they did not match")
+        with exclusive():
+            init(int(size), key)
+        print(f"Vault created. {TARGET} is encrypted.")
+    elif command == "open":
+        key, = read_secrets("Vault passphrase")
+        with exclusive():
+            open_vault(key)
+        print("Vault open.")
+    elif command == "lock":
+        with exclusive():
+            lock_vault(force="--force" in argv)
+        print("Vault locked.")
+    elif command == "passwd":
+        old, new = read_secrets("Vault passphrase", "New vault passphrase")
+        with exclusive():
+            passwd(old, new)
+        print("Vault passphrase changed.")
+    else:
+        if sys.stdin.isatty():
+            print("This deletes the vault and every file in it. Type DELETE to go on.", flush=True)
+        if sys.stdin.readline(16).strip() != "DELETE":
+            raise Refused("not confirmed. Nothing was deleted")
+        with exclusive():
+            reset()
+        print(f"Vault deleted. {TARGET} is a normal folder.")
+    return 0
+
+
+if __name__ == "__main__":
+    try:
+        sys.exit(main(sys.argv[1:]))
+    except Refused as why:
+        print(f"cz-vault: {why}", file=sys.stderr)
+        sys.exit(why.code)
+    except OSError as why:
+        print(f"cz-vault: {why}", file=sys.stderr)
+        sys.exit(1)

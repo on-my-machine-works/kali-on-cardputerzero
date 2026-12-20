@@ -44,6 +44,7 @@ ALLOWED = [
     "systemctl --no-block start cz-desktop-deps.service", "systemctl --no-block stop fb_load.service",
     "systemctl reboot", "systemctl poweroff", "cz-ota --progress --from-ui 1797174000",
     "cz-ota --progress --from-ui --force 123", "cz-ota --rollback --from-ui",
+    "cz-vault open", "cz-vault lock", "cz-vault lock --force",
     *(f"czctl release-hardware {r}" for r in ("mt7921", "wifi-monitor", "udc", "uac2", "hid", "bt-hid")),
     *(f"cz-hdmi-hotplug {m}" for m in ("auto", "always", "off", "sync")),
     *(f"systemctl {m} cz-desktop-vnc.service" for m in ("start", "stop", "restart")),
@@ -51,6 +52,8 @@ ALLOWED = [
       for m in ("net", "router-lan", "hid", "combo", "mtp", "off")),
 ]
 RESTRICTED = [
+    "cz-vault", "cz-vault init --size-mb 256", "cz-vault passwd", "cz-vault reset --delete-data",
+    "cz-vault status", "cz-vault lock --forced",
     "cz-ota", "cz-ota --progress --from-ui --allow-unsigned 123", "cz-ota _commit-staged",
     "cz-ota _rollback-now", "cz-ota install /tmp/bundle.tar.xz", "cz-ota --progress --from-ui -1",
     "cz-flipper-gadget iso /tmp/disk.img", "cz-usb-gadget loot /tmp/file",
