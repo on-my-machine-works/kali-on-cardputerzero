@@ -240,9 +240,16 @@ While `sudo` asks for the password and the lock uses **`Password`**, the device 
 
 ## Encrypted Storage (`cz-vault`)
 
-The vault encrypts the captures, reports, and notes in `~/captures`. It is off by default. Once you set it up, you need the passphrase to read those files after a restart.
+The vault encrypts everything in `~/captures`: packet captures, scan history, reports, firmware dumps, and saved terminal notes. It is off by default. Once you set it up, you need the passphrase to read those files after a restart.
 
-The vault does not protect other files, such as `~/.ssh`, `~/Public`, saved Wi-Fi passwords, and the terminal history.
+The vault does not protect files in other places:
+
+- Photos, videos, screenshots, and recordings (`~/Pictures`, `~/Videos`, `~/Recordings`)
+- Learned IR signals (`~/ir`), USB images (`~/isos`), and `~/Public`
+- Flipper Zero Unleashed data (`~/.local/share/cz-unleashed`)
+- `~/.ssh`, terminal history, browser data, saved Wi-Fi passwords, Bluetooth pairings, the hotspot password, and tunnel profiles saved to disk
+
+Command-line tools save where you run them. To protect their output, run them in `~/captures`.
 
 ### Create the Vault
 
@@ -262,11 +269,11 @@ Close programs that use `~/captures` before you start. The device copies your fi
 ### Lock and Unlock the Vault
 
 - **`Unlock Vault`** asks for the passphrase. Then the apps can use `~/captures` as before. After a reboot, the vault is locked.
-- **`Lock Vault Now`** locks the vault. It first closes the programs that use files or folders in `~/captures`, such as a running capture or a shell in that folder.
+- **`Lock Vault Now`** locks the vault. It first closes the programs that use files or folders in `~/captures`, such as a running capture or a shell in that folder. If an app is saving a file at that moment, it closes too, and the file can be incomplete.
 - **`Lock with Screen`** is **`ON`** by default. When the device locks (hold **`Tab`**, or **`Auto-Lock`**), the vault locks too, in the same way. Select **`OFF`** to continue a long capture while the screen is locked.
 - **`Unlock with Screen`** is **`OFF`** by default, and shows only for a vault that opens with the login password. If it is **`ON`** and [**`Unlock With`**](#lock-the-device) is **`Password`**, the password that unlocks the device also unlocks the vault.
 
-While the vault is locked, no program can write to `~/captures`. `Terminal`, `Packet Lens`, `Packet Capture`, and the other apps show `Unlock Storage Vault first`. They do not save the file in another place.
+While the vault is locked, no program can write to `~/captures`. `Terminal`, `Packet Lens`, `Packet Capture`, and the other apps show `Unlock Storage Vault first`. They do not save the file in another place. `Net Map` can scan, but it does not save the scan or show older ones.
 
 Shut down from the menu to give the vault time to close. The power switch leaves about eight seconds before power runs out. The device allows up to four seconds to close the vault before it flushes the SD card. You can lose recent writes if the card is slow or a program has unsaved changes.
 
@@ -275,7 +282,8 @@ Shut down from the menu to give the vault time to close. The power switch leaves
 ### Change or Remove the Vault
 
 - **`Change Passphrase`** asks for the current passphrase, then the new one two times. The files stay in the vault.
-- If you change the login password in the menu, a vault that opens with it changes too. If you change it with `passwd`, or use **`Undo Harden`**, the vault continues to open with the old password.
+- If you change the login password in the menu, a vault that opens with it changes too. The new password must have 8 or more characters. With a shorter one, the vault continues to open with the old password. If you change it with `passwd`, or use **`Undo Harden`**, the vault continues to open with the old password.
+- **`Use Login Password`** shows for a vault with a separate passphrase. It asks for the login password, then the vault passphrase. After that, the vault opens with the login password, and **`Unlock with Screen`** is available again.
 - **`Remove Vault`** closes the vault and deletes all its files, even if you forgot the passphrase. Copy anything you want to keep first. The terminal command is `sudo cz-vault reset --delete-data`. Type `DELETE` to confirm. After reset, `~/captures` is writable and unencrypted.
 
 In a terminal, use `cz-vault status`, `sudo cz-vault open`, `sudo cz-vault lock`, and `sudo cz-vault --help` for the other commands. `cz-vault` reads the passphrase from the keyboard or from standard input, never from the command line.
