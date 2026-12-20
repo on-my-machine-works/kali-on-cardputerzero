@@ -4,15 +4,15 @@
 # Runs as root via a narrow sudoers rule (see packaging/sudoers.d/cz-jack).
 #   on    remember the interface state, then disable IPv6 (no RS/DAD/MLD)
 #         and take it away from NetworkManager (no DHCP client, no ARP probes)
-#   off   restore what `on` saved
-#   lease the explicit active mode: one DHCPv4 lease, prints the address
+#   off   stop the DHCP client of `lease`, and restore what `on` saved
+#   lease the explicit active mode: `off`, then one DHCPv4 lease, prints the address
 set -eu
 PATH=/usr/sbin:/usr/bin:/sbin:/bin
 cmd=${1:-}; ifc=${2:-}
 case "$ifc" in
   ''|.*|-*|*[!A-Za-z0-9_.-]*) echo "cz-jack-guard: bad interface name" >&2; exit 2 ;;
 esac
-[ -d "/sys/class/net/$ifc" ] || { echo "cz-jack-guard: no interface $ifc" >&2; exit 2; }
+[ -d "/sys/class/net/$ifc" ] || [ "$cmd" = off ] || { echo "cz-jack-guard: no interface $ifc" >&2; exit 2; }
 case "$ifc" in
   lo|usb0) echo "cz-jack-guard: reserved interface" >&2; exit 2 ;;
 esac
@@ -20,9 +20,33 @@ state=/run/cz-jack-guard; mkdir -p "$state"; chmod 700 "$state"
 saved="$state/$ifc"
 v6=/proc/sys/net/ipv6/conf/$ifc/disable_ipv6
 have() { command -v "$1" >/dev/null 2>&1; }
+# In RAM: a lease names the network. AppArmor lets dhclient use /run/dhclient*.
+dhcp=/run/dhclient-cz-jack-$ifc
+
+drop_lease() {
+  client="^([^ ]*/)?dhclient .*-pf $dhcp\.pid "
+  pkill -f "$client" || true
+  for _ in 1 2 3 4 5; do
+    pgrep -f "$client" >/dev/null || break
+    sleep 0.1
+  done
+  rm -f "$dhcp.lease" "$dhcp.pid"
+}
+
+restore() {
+  [ -e "$saved" ] || { echo "not guarded"; return 0; }
+  old_v6=$(sed -n 's/^old_v6=\([01]\)$/\1/p' "$saved"); old_managed=$(sed -n 's/^old_managed=//p' "$saved")
+  if [ -w "$v6" ]; then echo "${old_v6:-0}" > "$v6"; fi
+  rm -f "$saved"
+  if [ "$old_managed" = yes ] && have nmcli; then
+    nohup nmcli device set "$ifc" managed yes >/dev/null 2>&1 </dev/null &
+  fi
+  echo restored
+}
 
 case "$cmd" in
 on)
+  drop_lease
   # Wireless STA interfaces require NetworkManager/wpa_supplicant association to
   # receive frames at all; unmanaging wlan* would drop the active Wi-Fi link.
   if [ -d "/sys/class/net/$ifc/wireless" ] || [ -d "/sys/class/net/$ifc/phy80211" ]; then
@@ -43,22 +67,23 @@ on)
   echo guarded
   ;;
 off)
-  [ -e "$saved" ] || { echo "not guarded"; exit 0; }
-  old_v6=$(sed -n 's/^old_v6=\([01]\)$/\1/p' "$saved"); old_managed=$(sed -n 's/^old_managed=//p' "$saved")
-  if [ -w "$v6" ]; then echo "${old_v6:-0}" > "$v6"; fi
-  rm -f "$saved"
-  if [ "$old_managed" = yes ] && have nmcli; then
-    nohup nmcli device set "$ifc" managed yes >/dev/null 2>&1 </dev/null &
-  fi
-  echo restored
+  drop_lease
+  restore
   ;;
 lease)
+  drop_lease
+  restore >&2
   # Inherit neither dhclient's "send host-name" nor dhcpcd's "hostname".
   # An empty -h asks dhcpcd to send the system name. Omit it entirely.
   if have dhclient; then
-    timeout 25 dhclient -1 -4 -cf /dev/null "$ifc" >&2
+    timeout 25 dhclient -1 -4 -cf /dev/null -lf "$dhcp.lease" -pf "$dhcp.pid" "$ifc" >&2 || {
+      drop_lease
+      exit 1
+    }
   elif have dhcpcd; then
-    timeout 25 dhcpcd -1 -4 -t 20 -f /dev/null -F disable "$ifc" >&2
+    # It has no option for the place of its lease, so it gets a private one in RAM.
+    unshare -m sh -ec 'mount -t tmpfs -o mode=755 tmpfs /var/lib/dhcpcd; exec "$@"' sh \
+      timeout 25 dhcpcd -1 -4 -t 20 -f /dev/null -F disable "$ifc" >&2
   else echo "cz-jack-guard: no DHCP client" >&2; exit 3; fi
   ip -4 -o addr show dev "$ifc" | awk '{split($4,a,"/"); print a[1]; exit}'
   ;;

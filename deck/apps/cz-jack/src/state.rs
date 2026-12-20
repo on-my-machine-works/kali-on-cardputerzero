@@ -500,7 +500,7 @@ impl Model {
             }
             DeckKey::Esc => {
                 out.push(Effect::StopCapture);
-                if self.mode == Mode::Passive && self.guard == Some(true) {
+                if self.mode == Mode::Lease || self.guard == Some(true) {
                     out.push(Effect::Guard { iface: self.iface.clone(), on: false });
                 }
                 out.push(Effect::Quit);
@@ -535,7 +535,6 @@ impl Model {
             Mode::Passive => {
                 self.mode = Mode::Lease;
                 self.guard = None;
-                out.push(Effect::Guard { iface: self.iface.clone(), on: false });
                 out.push(Effect::Lease { iface: self.iface.clone() });
                 self.toast = "Requesting lease…".into();
             }
@@ -555,7 +554,7 @@ impl Model {
             return;
         }
         out.push(Effect::StopCapture);
-        if self.mode == Mode::Passive && self.guard == Some(true) {
+        if self.mode == Mode::Lease || self.guard == Some(true) {
             out.push(Effect::Guard { iface: self.iface.clone(), on: false });
         }
         let i = self.ifaces.iter().position(|x| *x == self.iface).map(|i| i + 1).unwrap_or(0) % self.ifaces.len();
@@ -813,7 +812,7 @@ mod tests {
         let labels: Vec<&str> = s.softkeys.iter().map(|k| k.label.as_str()).collect();
         assert_eq!(labels, ["Lease", "Iface", "Tab", "ToHub", "Save"]);
         let out = press(&mut m, DeckKey::Soft(0));
-        assert_eq!(out, vec![Effect::Guard { iface: "eth0".into(), on: false }, Effect::Lease { iface: "eth0".into() }]);
+        assert_eq!(out, vec![Effect::Lease { iface: "eth0".into() }]);
         m.apply(Msg::Lease(Ok("10.0.20.77".into())));
         assert_eq!(m.render().toast, "Lease 10.0.20.77");
         assert!(m.render().softkeys[0].active);
@@ -849,6 +848,13 @@ mod tests {
         m.apply(Msg::Guard(Ok(true)));
         let out = press(&mut m, DeckKey::Esc);
         assert_eq!(out, vec![Effect::StopCapture, Effect::Guard { iface: "usb0".into(), on: false }, Effect::Quit]);
+
+        // A lease has a DHCP client to stop, with or without a guard before it.
+        for k in [DeckKey::Soft(1), DeckKey::Esc] {
+            let mut m = model();
+            press(&mut m, DeckKey::Soft(0));
+            assert_eq!(press(&mut m, k)[1], Effect::Guard { iface: "eth0".into(), on: false });
+        }
     }
 
     #[test]

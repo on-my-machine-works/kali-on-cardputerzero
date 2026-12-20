@@ -32,7 +32,7 @@ pub fn guard_helper() -> String {
     std::env::var("CZ_JACK_GUARD").ok().filter(|s| !s.is_empty()).unwrap_or_else(|| "/usr/bin/cz-jack-guard".into())
 }
 
-/// The interface the guard is currently applied to, for the exit hook.
+/// The interface with the guard or a lease on it, for the exit hook.
 static GUARDED: Mutex<Option<String>> = Mutex::new(None);
 
 fn snippet_dir() -> PathBuf {
@@ -116,6 +116,10 @@ impl Inner {
                     self.dumpcap = None;
                 }
                 Effect::Lease { iface } => {
+                    // The exit hook stops the DHCP client too.
+                    if let Ok(mut g) = GUARDED.lock() {
+                        *g = Some(iface.clone());
+                    }
                     let spec = Spec::new("sudo").args(["-n", &guard_helper(), "lease", &iface]).fixture("jack/lease.txt");
                     self.jobs.push(cz_runner::collect(spec, |c| {
                         let ip = c.stdout.lines().map(str::trim).find(|l| l.parse::<std::net::Ipv4Addr>().is_ok());
