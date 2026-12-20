@@ -17,6 +17,31 @@ use crate::uifont::{FONT3X6, UI_FONT5X7};
 
 const SOFTKEY_X: [i32; 5] = [48, 104, 160, 216, 272];
 
+pub type PhoneQr = Result<qrcodegen::QrCode, &'static str>;
+
+pub fn phone_qr(value: &str) -> PhoneQr {
+    use qrcodegen::{QrCode, QrCodeEcc, QrSegment, Version};
+
+    const TOO_LONG: &str = "Too long for 1.9\" QR - copy via Web KVM";
+    if value.len() > 90 {
+        return Err(TOO_LONG);
+    }
+    if value.is_empty() || !value.bytes().all(|b| (32..=126).contains(&b)) {
+        return Err("Use printable ASCII or copy via Web KVM");
+    }
+    // 90 alphanumeric characters can fit but byte mode tops out at 78.
+    // Disable ECC boosting to keep the result at level L.
+    QrCode::encode_segments_advanced(
+        &QrSegment::make_segments(value),
+        QrCodeEcc::Low,
+        Version::MIN,
+        Version::new(4),
+        None,
+        false,
+    )
+    .map_err(|_| TOO_LONG)
+}
+
 pub struct Canvas {
     pub buf: Vec<u16>,
     glyphs: Fallback,
@@ -517,6 +542,33 @@ impl Canvas {
         self.ui_str(6, y + 3, message, th.chrome().accent);
     }
 
+    pub fn qr_modal(&mut self, qr: &PhoneQr, th: Theme) {
+        self.buf.fill(th.bg());
+        let code = match qr {
+            Ok(code) => code,
+            Err(reason) => {
+                self.ui_str(14, 72, reason, th.chrome().text);
+                self.ui_str(14, 88, "Esc Back", th.chrome().accent);
+                return;
+            }
+        };
+        let side = LCD_H as i32;
+        let left = (LCD_W as i32 - side) / 2;
+        let n = code.size();
+        let scale = side / (n + 8); // Four white modules on each edge.
+        let margin = (side - n * scale) / 2;
+        self.fill_rect(left, 0, side, side, u16::MAX);
+        for y in 0..n {
+            for x in 0..n {
+                if code.get_module(x, y) {
+                    self.fill_rect(left + margin + x * scale, margin + y * scale, scale, scale, 0);
+                }
+            }
+        }
+        self.ui_str(6, 80, "Phone scan", th.chrome().text);
+        self.ui_str(left + side + 10, 80, "Esc Back", th.chrome().accent);
+    }
+
     pub fn recent_modal(&mut self, recent: &cz_hub::recent::Recent, th: Theme) {
         let cp = th.chrome();
         self.fill_rect(0, 0, LCD_W as i32, LCD_H as i32, th.bg());
@@ -533,7 +585,7 @@ impl Canvas {
             self.ui_str(8, y + 6, item.kind.wire_name(), fg);
             self.ui_str_clip(52, y + 6, &item.value, 43, fg);
         }
-        self.ui_str(6, 157, "Left/Right: type     Enter: paste     Esc: back", cp.text);
+        self.ui_str(6, 157, "<> Type    Q Show QR    Enter Paste    Esc Back", cp.text);
     }
 
     /// The session picker. `name` is the selected session's, for `zmx attach` over SSH.
@@ -865,4 +917,38 @@ pub fn rgb_of(p: u16) -> (u8, u8, u8) {
         (((p >> 5) & 0x3F) as u32 * 255 / 63) as u8,
         ((p & 0x1F) as u32 * 255 / 31) as u8,
     )
+}
+
+#[cfg(test)]
+mod phone_tests {
+    use super::*;
+
+    #[test]
+    fn phone_outputs_only_compact_codes_with_a_full_quiet_zone() {
+        for invalid in ["", "漢字", "line\nbreak", &"a".repeat(79), &"A".repeat(91)] {
+            assert!(phone_qr(invalid).is_err());
+        }
+        for value in ["https://example.org", &"a".repeat(78), &"A".repeat(90)] {
+            let mut canvas = Canvas::default();
+            let qr = phone_qr(value);
+            canvas.qr_modal(&qr, Theme::OgFlipper);
+            let code = qr.unwrap();
+            assert!(code.size() <= 33);
+            assert_eq!(code.error_correction_level(), qrcodegen::QrCodeEcc::Low);
+            let scale = LCD_H / (code.size() as usize + 8);
+            assert!(scale >= 4);
+            let margin = (LCD_H - code.size() as usize * scale) / 2;
+            assert!(margin >= scale * 4);
+            for y in 0..LCD_H {
+                for x in 0..LCD_H {
+                    let pixel = canvas.buf[y * LCD_W + (LCD_W - LCD_H) / 2 + x];
+                    let module = |pos: usize| (pos as i32 - margin as i32).div_euclid(scale as i32);
+                    assert_eq!(
+                        pixel,
+                        if code.get_module(module(x), module(y)) { 0 } else { u16::MAX }
+                    );
+                }
+            }
+        }
+    }
 }

@@ -884,6 +884,7 @@ dependencies = [
  "libc",
  "miniz_oxide",
  "png 0.17.16",
+ "qrcodegen",
  "unicode-width",
 ]
 

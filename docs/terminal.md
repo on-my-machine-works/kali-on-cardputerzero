@@ -11,6 +11,7 @@ Keys `4` through `8` type digits. To use the bottom bar, tap `Fn` (it stays on f
 - Open help and configuration (`?HLP`): Press `Fn + H` (`[HELP]`) or `Ctrl + F8`.
 - Paste a recent value: Press `Fn + V` (`Ctrl + Shift + V` on an external keyboard).
   - Left and Right change the type, and Up and Down select a value. `Enter` pastes the value, but does not run it. `Esc` cancels.
+  - In Terminal, press **`Q`** to show the selected value as a QR code. Scan it with a phone, then press `Esc` to return. This works for short printable ASCII text, including values from QR Scanner. The limit is 90 characters, or 78 for text such as lowercase URLs. Use Web KVM for longer values.
   - `Fn + V` also works in `Looking Glass` and `Net Map`. There, `Backspace` cancels.
 - Open or switch sessions: Press `Fn + T` for a new shell session, or `Fn + G` for the [session list](#sessions) (`Ctrl + Shift + T` and `Ctrl + Shift + G` on an external keyboard).
 - Jump to the previous command (`<CMD`): Press `Fn + W` or `Ctrl + F4`.

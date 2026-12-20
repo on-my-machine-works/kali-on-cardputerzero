@@ -208,6 +208,7 @@ type Focus = (libc::pid_t, Mode, bool, bool);
 
 struct App {
     recent: Option<cz_hub::recent::Recent>,
+    recent_qr: Option<render::PhoneQr>,
     save_notice: Option<(f64, String)>,
     saving: Option<save::Saving>,
     term: Term,
@@ -844,8 +845,16 @@ impl App {
             return true;
         }
 
+        if self.recent_qr.is_some() {
+            if press && matches!(code, key::Q | key::ESC | key::BACKSPACE) {
+                self.recent_qr = None;
+                self.dirty = true;
+            }
+            return true;
+        }
         if let Some(recent) = &mut self.recent {
             match code {
+                key::Q if press => self.recent_qr = recent.value().map(render::phone_qr),
                 key::ESC => self.recent = None,
                 key::UP => recent.move_by(-1),
                 key::DOWN => recent.move_by(1),
@@ -1350,6 +1359,7 @@ fn run(args: Args, prefs: Prefs, sys_theme: Theme) -> i32 {
         pty: live.pty,
         ov: None,
         recent: None,
+        recent_qr: None,
         save_notice: None,
         saving: None,
         inputs,
@@ -1424,6 +1434,7 @@ fn run(args: Args, prefs: Prefs, sys_theme: Theme) -> i32 {
         if HIDE.swap(false, Ordering::SeqCst) {
             app.hidden = true;
             app.recent = None;
+            app.recent_qr = None;
             app.picker = None;
             app.esc.cancel();
             app.repeat.stop();
@@ -1475,6 +1486,8 @@ fn run(args: Args, prefs: Prefs, sys_theme: Theme) -> i32 {
                 let name = app.sessions.get(picker.sel).filter(|s| s.kept);
                 let name = name.map_or("", |s| s.name.as_str());
                 canvas.session_modal(picker, &app.session_rows(), name, app.cur, th);
+            } else if let Some(qr) = &app.recent_qr {
+                canvas.qr_modal(qr, th);
             } else if let Some(recent) = &app.recent {
                 canvas.recent_modal(recent, th);
             } else if app.deck.mode == Mode::Help {

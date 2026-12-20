@@ -16,4 +16,5 @@ ab_glyph = { version = "0.2.32", default-features = false, features = ["std"] }
 libc = "0.2.189"
 miniz_oxide = "0.8.9"
 png = "0.17.16"
+qrcodegen = "1.8"
 unicode-width = { version = "0.2.2", default-features = false }
