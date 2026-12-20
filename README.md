@@ -86,6 +86,7 @@ Every part of the system fits the handheld screen, thumb keyboard, and hardware 
 - The [ProFont](https://tobiasjung.name/profont/) terminal (`cz-term`) has four font sizes, keeps shell sessions running when you close it, jumps between commands, and includes the [`ov`](https://github.com/noborus/ov) pager.
 - `Extra Packages` installs more tools when you want them, such as [`tldr`](https://github.com/tealdeer-rs/tealdeer) pages, `man`, and `git`.
 - `cz-term` shows pictures (kitty graphics and sixel) and Chinese, Japanese, and Korean text. `Menu -> Web Browser` opens [Chawan](https://chawan.net/), a text web browser with page layouts and images.
+- `Menu -> Camera` takes inspection photos of cabinets and labels, with tags, barcodes, and voice memos. The files go to `~/captures/photos`, which the [storage vault](docs/security.md#encrypted-storage-cz-vault) can encrypt.
 - `Menu -> QR Scanner` reads text, Wi-Fi, WireGuard, and SSH key codes with the camera. `Fn + V` pastes recent values in the terminal, `Looking Glass`, and `Net Map`.
 - Built-in menus control Wi-Fi (with QR scan and share), Bluetooth, infrared, audio, the 8 MP camera, 5V Grove/EXT rails, and 14-pin Caps.
 - One USB-C cable runs private Ethernet (`10.55.0.1`) alongside BadUSB keystrokes (`cz-badusb`), [MTP](https://github.com/Viveris/uMTP-Responder) files, `.iso` images, or FAT32 drives.

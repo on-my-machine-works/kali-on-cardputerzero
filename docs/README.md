@@ -9,7 +9,7 @@ These pages explain how to install, use, and build Kali Linux Cyberdeck Edition 
 ## Use the Device
 
 - [Install and First Boot](install.md): install from Stock CardputerZero OS with no PC, or flash the image from a computer.
-- [Controls, Menus and App Stores](controls.md): the keymap, the built-in menus, the QR Scanner, the M5 Launcher, and the `App Manager`.
+- [Controls, Menus and App Stores](controls.md): the keymap, the built-in menus, the Field Camera, the QR Scanner, the M5 Launcher, and the `App Manager`.
 - [Terminal, Sessions and Web Browser](terminal.md): scrollback, sessions, `DECK` mode, the `ov` pager, `tldr` pages, pictures, and the Chawan web browser.
 - [Web KVM in a Browser](web-kvm.md): the device, the Kali desktop, and the App Deck in a browser on a computer or phone.
 - [Security: Device Lock, Stealth Mode and Web KVM](security.md): the device lock, login password, SSH keys, `sudo`, one-step hardening, encrypted storage, Stealth Mode, and the Web KVM PIN.

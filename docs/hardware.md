@@ -15,7 +15,7 @@ Board support combines [Raspberry Pi Linux](https://github.com/raspberrypi/linux
 | **Wired Ethernet** | CoreChips USB 10/100 LAN (`0fe6:9900`) on internal USB hub port `1-1.1` | `r8152` (registers first as `cdc_ether`), `10-cz-lan0.link` | Always named `lan0`, `NetworkManager`, `Ethernet / OTG` page, `Jack Profiler` |
 | **USB Wireless** | USB-A Host / USB-C OTG (`wlan1`) | Patched `realtek-rtl88xxau-dkms` (`88XXau.ko` on Linux 6.18, USB hotplug) + `atheros` / `mediatek` / `realtek` firmware | `Wi-Fi Recon`, `monstart` / `monstop`, `aircrack-ng`, `wifite`, `hcxdumptool`, `kismet`, `bettercap` |
 | **Bluetooth 5.0** | `BCM4343A2` HCI UART (`/dev/serial1` -> `ttyAMA0`) | `BCM4343A2.raspberrypi,0-compute-module.hcd`, `pi-bluetooth` (`btuart` / `hciuart.service`) | `bluez` (`AutoEnable=false` at boot), `Bluetooth & BLE`, `BT/USB HID Pad` (BLE HID over GATT) |
-| **CSI Camera** | Sony `IMX219` 8 MP (`dtoverlay=imx219`, `camera_auto_detect=0`) | `imx219`, `unicam`, `/dev/dma_heap/vidbuf_cached` (`60-dma-heap.rules`) | SONAME-matched `/opt/rpi-libcamera` (`libcamera.so.0.8` + `ipa_rpi_vc4.so`), `rpicam-{hello,still,jpeg,vid,raw}` (`libcamera-*` aliases), `cz-qr-scan` (`libzbar`, 160×120 preview, 1×/2× zoom), `/dev/fb_lcd` `camera_app` wrapper |
+| **CSI Camera** | Sony `IMX219` 8 MP (`dtoverlay=imx219`, `camera_auto_detect=0`) | `imx219`, `unicam`, `/dev/dma_heap/vidbuf_cached` (`60-dma-heap.rules`) | SONAME-matched `/opt/rpi-libcamera` (`libcamera.so.0.8` + `ipa_rpi_vc4.so`), `rpicam-{hello,still,jpeg,vid,raw}` (`libcamera-*` aliases), `cz-qr-scan` (`libzbar`, 160×120 preview, 1×/2× zoom), `cz-camera-engine` (`Field Camera`), `/dev/fb_lcd` `camera_app` wrapper |
 | **Battery & Power** | TI `BQ27220` (`0x55` I2C1) / `ETA6965` + `M5IOE1` (`8 s` hold-up, `GPIO6` IRQ) | `bq27xxx_battery.ko`, `bq27xxx_battery_i2c.ko` (`bq27220_v5.dtbo`), hardened `powerfail_suo.ko` (`150 ms` debounce + synchronous sync & R/O remount), `i2c-dev` | `/sys/class/power_supply/`, `czctl` Battery Info, `cz-hw-status` |
 | **IMU + Mag** | Bosch `BMI270` (`0x68` I2C1) + `BMM150` | `bmi270_core.ko`, `bmi270_i2c.ko`, `bmc150_magn.ko`, `bmc150_magn_bmi270.ko`, `bmi270-init-data.fw` | `/sys/bus/iio/devices/iio:device*`, M5 `Compass` |
 | **RTC** | Epson `RX8130CE` (`0x32` I2C1) | `rtc-ds1307` (`epson,rx8130`), udev `hwclock --hctosys` at boot | `/dev/rtc0` (`hwclock -r` / `hwclock -w`) |
@@ -31,6 +31,15 @@ The camera scanner (`cz-qr-scan`) has these modes and limits:
 - **High-resolution mode** (`--hi-res`) has a target of 15 FPS. It reads all 3280×2464 pixels, so the 2× zoom keeps the full detail. Tunnel scans (`--tunnel-only`) use this mode, unless you add `--fast`. If the camera memory is not sufficient, the scanner uses the standard mode.
 - **Formats**: By default, the scanner reads QR, EAN-13, UPC-A, Code 128, and Code 39. With `--all-barcodes`, it reads all the formats that `zbar` knows. Wi-Fi and tunnel scans read only QR codes.
 - **Range**: The lens has a fixed focus. It is sharp at about 40–50 cm.
+
+## Field Camera
+
+[`Field Camera`](controls.md#field-camera) (`cz-deck --camera`) starts `cz-camera-engine` for the sensor, the JPEG files, and the barcodes. Nothing runs when the app is closed.
+
+- The 188×141 viewfinder preserves the picture’s proportions. At full resolution, `1X` uses all 3280×2464 pixels, `2X` the middle 1640×1232, and `4X` the middle 820×616. In Review, `1:1` maps one photo pixel to one screen pixel.
+- **Camera memory**: the camera and the HDMI desktop share 64 MiB of CMA memory. When full resolution is unavailable, `2 MP` under **Zoom** indicates a 1640×1232 sensor mode. Zoom crops that smaller frame.
+- **One app at a time**: if another app uses the camera, `Field Camera` shows `Camera busy` and tries again each second. It releases the camera when another app is in front, or when the screen is off.
+- **Sound**: voice memos are mono Opus files at 16 kHz. The app reads the headphone switch of the `ES8389` codec (`GPIO17`) before and during playback, and disables the speaker amplifier (`GPIO24`) before starting audio. Playback requires a confirmed headphone connection and speaker mute.
 
 ## Notes on Ports
 

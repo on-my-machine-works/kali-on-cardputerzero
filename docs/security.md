@@ -240,11 +240,11 @@ While `sudo` asks for the password and the lock uses **`Password`**, the device 
 
 ## Encrypted Storage (`cz-vault`)
 
-The vault encrypts everything in `~/captures`: packet captures, scan history, reports, firmware dumps, and saved terminal notes. It is off by default. Once you set it up, you need the passphrase to read those files after a restart.
+The vault encrypts everything in `~/captures`: packet captures, scan history, reports, firmware dumps, saved terminal notes, and the photos and voice memos of [`Field Camera`](controls.md#field-camera) (`~/captures/photos`). It is off by default. Once you set it up, you need the passphrase to read those files after a restart.
 
 The vault does not protect files in other places:
 
-- Photos, videos, screenshots, and recordings (`~/Pictures`, `~/Videos`, `~/Recordings`)
+- Photos, videos, and recordings from other apps, such as the M5 `Camera`, and screenshots (`~/Pictures`, `~/Videos`, `~/Recordings`)
 - Learned IR signals (`~/ir`), USB images (`~/isos`), and `~/Public`
 - Flipper Zero Unleashed data (`~/.local/share/cz-unleashed`)
 - `~/.ssh`, terminal history, browser data, saved Wi-Fi passwords, Bluetooth pairings, the hotspot password, and tunnel profiles saved to disk
@@ -273,7 +273,9 @@ Close programs that use `~/captures` before you start. The device copies your fi
 - **`Lock with Screen`** is **`ON`** by default. When the device locks (hold **`Tab`**, or **`Auto-Lock`**), the vault locks too, in the same way. Select **`OFF`** to continue a long capture while the screen is locked.
 - **`Unlock with Screen`** is **`OFF`** by default, and shows only for a vault that opens with the login password. If it is **`ON`** and [**`Unlock With`**](#lock-the-device) is **`Password`**, the password that unlocks the device also unlocks the vault.
 
-While the vault is locked, no program can write to `~/captures`. `Terminal`, `Packet Lens`, `Packet Capture`, and the other apps show `Unlock Storage Vault first`. They do not save the file in another place. `Net Map` can scan, but it does not save the scan or show older ones.
+Field Camera shows `Local` for unencrypted storage and `Vault` for the open vault. Photos, JSON notes and Opus memos stay together in `~/captures/photos` (directory mode `0700`, files `0600`). The camera writes temporary files in that directory and syncs them before renaming. Unsaved audio stays in memory. Although JPEGs omit EXIF, filenames can reveal the capture time and tag. Sending a barcode with `→Tgt` also puts its text in the shared recent values for the login session.
+
+While the vault is locked, no program can write to `~/captures`. `Terminal`, `Packet Lens`, `Packet Capture`, `Field Camera`, and the other apps show `Unlock Storage Vault first`. They do not save the file in another place. `Net Map` can scan, but it does not save the scan or show older ones.
 
 Shut down from the menu to give the vault time to close. The power switch leaves about eight seconds before power runs out. The device allows up to four seconds to close the vault before it flushes the SD card. You can lose recent writes if the card is slow or a program has unsaved changes.
 

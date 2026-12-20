@@ -27,7 +27,7 @@ If the panel asks for your login password, press `Enter` to approve or `Esc` to 
 ## Built-In Menus, Terminals & App Stores
 
 - **Kali Arsenal (`[8]` from Idle)**:
-  - **`Recon & Mapping`**: `Looking Glass`, `Net Map`, `Jack Profiler`, `Net Matrix`, and `LAN Recon`.
+  - **`Recon & Mapping`**: `Looking Glass`, `Net Map`, `Jack Profiler`, `Net Matrix`, `LAN Recon`, and `Field Camera`.
   - **`Packets & Tunnels`**: `Packet Lens`, `Packet Capture`, and `Tunnel / VPN` (see [Proxy, Tunnel and VPN](tunnel.md)).
   - **`Wireless & RF`**: `Wi-Fi Recon`, `Bluetooth & BLE`, and `IR Arsenal`.
   - **`USB & Hardware`**: `USB Arsenal`, `BT/USB HID Pad`, `SPI Flash`, and `BadUSB & ISOs` (`cz-badusb --menu`).
@@ -54,6 +54,8 @@ If the panel asks for your login password, press `Enter` to approve or `Esc` to 
   - Power rails and ports: `EXT 5V Rail`, `Grove 5V Out`, `Grove Pin Mode` (`UART` or `I2C`), `USB OTG Gadget`, `USB-C OTG Mux`, and `14P Cap UART`. For the settings that a Cap needs, see [14-Pin Header and Caps](hardware.md#14-pin-header-and-caps).
 - **Web Browser (`Menu -> Web Browser`)**:
   - Opens [Chawan](terminal.md#pictures-wide-characters-and-the-web-browser) at the `Start Page` or the `Bookmarks`, and selects the `Search Engine`. If Chawan is not installed, the menu shows `Install Browser`.
+- **Camera (`Menu -> Camera`)**:
+  - Takes inspection photos with tags, barcodes, and voice memos (see [Field Camera](#field-camera)).
 - **QR Scanner (`Menu -> QR Scanner`)**:
   - Scans text, Wi-Fi, WireGuard, and SSH key codes with the camera (see [QR Scanner](#qr-scanner)).
 - **Settings (`Menu -> Settings`)**:
@@ -106,6 +108,60 @@ Install optional software from **`Settings -> Apps & Updates -> Extra Packages`*
 - **Network**: `sing-box`, `Ligolo-ng`, `Tailscale`, and `Tor`.
 
 Each row shows `Installed` or the estimated disk space required. Select a row to install it. To remove a package, use `sudo apt remove`. Both menus install in a terminal and need a network connection.
+
+## Field Camera
+
+`Field Camera` takes photos of cabinets, cables, and labels, and adds a tag, a barcode, or a voice memo to each one. Open `Menu -> Camera`, or run `cz-camera`. The M5 `Camera` app is still in `Menu -> Apps` and in `M5 Launcher`.
+
+The app saves everything in `~/captures/photos`, so the [storage vault](security.md#encrypted-storage-cz-vault) can encrypt it. Under **Storage**, `Vault` means the folder is encrypted and `Local` means it is unencrypted. If the vault is locked, the app shows `Unlock Storage Vault first` and does not start the camera.
+
+### Take a Photo
+
+The arrows on the left show how to adjust zoom and exposure. The right side shows the storage location, any pending saves, the active tag and the screen brightness mode. `Linked` beside the tag means the next photo will include a target.
+
+| Key | Function |
+| :--- | :--- |
+| `8`, `Enter`, or `Space` | Take a photo with `Snap`. You can take the next one while the app saves |
+| Up / Down (`F` / `X`) | Zoom `1X`, `2X`, or `4X`. The zoom uses the real pixels of the sensor, so the photo gets smaller (8, 2, or 0.5 megapixels). In `2X` and `4X`, the middle of the picture sets the exposure |
+| Left / Right (`Z` / `C`) | Adjust exposure (`EV`) in half stops from −2 to +2 |
+| `0` | Toggle `Dim` to limit panel brightness to 8% without changing the theme. Press it again to restore your level. Leaving the camera or locking the device also restores it |
+| `5` | Photo mode: `STD`, `DOC`, or `BST` |
+| `6` | Set a tag for the next photos with `Note` |
+| `7` | Open `Review` to look at the photos |
+| `4` or `Esc` | Close the app |
+
+- **`STD`** takes a color photo.
+- **`DOC`** takes a gray photo with high contrast, for labels and paper. It also looks for a barcode or QR code and shows `Code` when it finds one. It saves the text with the photo. It never opens a link or joins a network.
+- **`BST`** takes three photos and keeps the sharpest one.
+
+The lens has a fixed focus. Move the device until the **`Focus`** bar is as long as possible. The thin mark shows the best value so far.
+
+### Look at the Photos
+
+Left and Right change the photo, and the newest is first. `5` changes between the full picture (`Fit`) and the real pixels (`1:1`). In `1:1`, the four directions move the picture. The app checks each photo for a barcode. Its text appears across the bottom of the full picture and hides when you pan at `1:1`.
+
+- Press **`6`** (`Del`), then **`5`** (`Delete`) within three seconds to remove the photo, tag, barcode and memo. `4` or `Esc` cancels.
+- Press **`7`** (`Note`) to change the tag of this photo.
+- Press **`8`** (`→Tgt`) to send the barcode to the recent values. Then press `Fn + V` in the terminal, `Looking Glass`, or `Net Map`. The app does not send text with line breaks.
+
+### Tags and Voice Memos
+
+`Note` sets a category (`Port`, `Cred`, or `Rack`), a short name, and one of the recent targets. If you open it from the camera, all the next photos get this tag until you change it. The category and the name are also in the file name.
+
+- The name field accepts up to 16 letters, digits or hyphens. Type `4f-idf` directly. Left and Right change the category.
+- Hold **`Fn`** and press **`4`–`8`** for the actions along the bottom. On an external keyboard, use **`F4`–`F8`**.
+- `Fn + 4` or `Esc` cancels, `Fn + 5` clears the tag, and `Fn + 8` or `Enter` applies it.
+- Up and Down select a target. **`Fn + 7`** links or unlinks it.
+- **`Fn + 6`** (`Mic`) opens the voice memo of the photo. If you opened `Note` from the camera, this is the last photo.
+
+In the voice memo screen, use the number keys without Fn. Recording starts immediately if the photo has no memo and stops at 20 seconds. Press **`8`** to save or **`4`** to discard the take. With a saved memo, **`5`** plays or stops it, **`6`** then **`5`** deletes it, and **`8`** starts a replacement. The original stays until you save.
+
+> [!NOTE]
+> A memo plays only in headphones in the 3.5 mm jack. The speaker is off while it plays. If you remove the headphones, the sound stops and the app shows `Plug in headphones to play`. The app makes no other sounds.
+
+### Files
+
+Photos use UTC time, for example `20261221-101500_port_4f-idf.jpg`. The category and name are optional. A number distinguishes shots taken in the same second. Editing a tag updates the matching `.json` file and leaves the filename alone. The JSON also holds any barcode. A saved memo has the same base name and ends in `.opus`. JPEGs contain no EXIF data.
 
 ## QR Scanner
 
