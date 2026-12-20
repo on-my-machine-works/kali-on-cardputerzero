@@ -448,6 +448,23 @@ fn pin_auth_gates_stream_and_input_blocks_csrf_and_unbinds_on_drop() {
     }
     assert!(cookie.starts_with("cz_kvm="), "expected session cookie, got {cookie}");
 
+    let ws = format!("GET /terminal/ws?session=term1 HTTP/1.1\r\nHost: {host}\r\nUpgrade: websocket\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n");
+    let origin = format!("Origin: http://{host}\r\n");
+    let login = format!("Cookie: {cookie}\r\n");
+    assert!(request(addr, &format!("{ws}{origin}\r\n")).0.contains("401"));
+    assert!(request(addr, &format!("{ws}{login}\r\n")).0.contains("403"));
+    assert!(request(addr, &format!("{ws}{login}Origin: https://{host}\r\n\r\n")).0.contains("403"));
+    let invalid = ws.replace("term1", "term7");
+    assert!(request(addr, &format!("{invalid}{login}{origin}\r\n")).0.contains("400"));
+    for path in ["terminal", "terminal/xterm.js", "terminal/addon-fit.js", "terminal/xterm.css"] {
+        let req = format!("GET /{path} HTTP/1.1\r\nHost: {host}\r\n{login}\r\n");
+        let (code, contents) = request(addr, &req);
+        assert!(code.contains("200") && !contents.is_empty());
+    }
+    // Even a loopback peer on a public demo server cannot attach a shell.
+    let demo = RemoteView::bind("127.0.0.1:0", Default::default()).unwrap();
+    assert!(request(demo.addr(), &format!("{ws}{origin}\r\n")).0.contains("403"));
+
     // A valid HTTP login cannot receive or answer a password prompt.
     assert!(view.offer_approval(flipper_ui::admin::Action::Reboot, false).is_none());
     for endpoint in ["GET /sudo/events", "POST /sudo/answer", "POST /sudo/cancel"] {

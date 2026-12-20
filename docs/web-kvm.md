@@ -2,9 +2,10 @@
 
 [Kali Cyberdeck Edition](../README.md) / [Docs](README.md) / Web KVM in a Browser
 
-The Web KVM shows the CardputerZero in a browser on a computer or a phone. It has three pages:
+The Web KVM shows the CardputerZero in a browser on a computer or a phone. It has four pages.
 
 - **Screen**: the live screen in a picture of the device. You can type on it with your own keyboard, or tap its keys.
+- **Terminal** opens a full-size shell over USB-C.
 - **Desktop**: the Kali desktop in the browser tab, with no VNC viewer to install.
 - **App Deck**: the apps on the device, and the Flipper One apps that you can install.
 
@@ -40,7 +41,7 @@ The Web KVM is off by default. A PIN protects it. [Stealth Mode and Web KVM](sec
   <sub><b><code>Network -&gt; Web KVM (:8899)</code></b>: select <code>USB</code> or <code>LAN</code>, read or rotate the PIN, and turn on <code>HTTPS</code></sub>
 </p>
 
-The top bar has the three pages, a `Full screen` button, and `Log out`. `Log out` ends the login in this browser only. On a phone, the labels change to icons, so that each button stays large enough to tap.
+The top bar has the four pages, a `Full screen` button, and `Log out`. `Log out` ends the login in this browser only. On a phone, the labels change to icons, so that each button stays large enough to tap.
 
 ## HTTPS and sudo
 
@@ -85,6 +86,14 @@ If a held key stops repeating after 10 seconds, release it and press it again. T
 - On a phone, full screen turns the device sideways. If the phone cannot turn the page, the device turns in the picture.
 
 On an Android phone, a key gives a short vibration when you press it. After a long press, it vibrates again when you release it.
+
+## Terminal
+
+Set Web KVM to **USB**. On the computer connected by USB-C, log in at `10.55.0.1:8899` and select **Terminal**. The browser opens `term1` and fits the text to your window. This page accepts a shell connection only in USB mode, from USB-C or loopback.
+
+- Select `term1` through `term6` to open or rejoin that [handheld session](terminal.md). **New** starts the first unused session.
+- Only one browser terminal can be attached at a time. The handheld and browser share input and output when attached to the same session.
+- **Detach**, switching pages or closing the tab leaves the shell running. **Attach** returns to it. Use `exit` to end the shell.
 
 ## Desktop
 

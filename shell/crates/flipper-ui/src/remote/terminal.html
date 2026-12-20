@@ -1,0 +1,127 @@
+<!doctype html>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,interactive-widget=resizes-content">
+<title>Kali Cyberdeck Terminal</title>
+<link rel="stylesheet" href="terminal/xterm.css">
+<style>
+  html, body { margin:0; height:100%; background:#060911; color:#ebf3ff; font:14px system-ui,sans-serif; }
+  body { display:flex; flex-direction:column; }
+  header { display:flex; flex-wrap:wrap; align-items:center; gap:8px; padding:8px 12px;
+    border-bottom:1px solid #22385c; background:#0d1626; }
+  select, header button { color-scheme:dark; height:34px; padding:0 12px; color:inherit;
+    border:1px solid #354965; border-radius:6px; background:#14223a; font:600 13px system-ui; cursor:pointer; }
+  header button:hover, select:hover { border-color:#38bcff; color:#38bcff; }
+  header button:disabled, select:disabled { opacity:.55; cursor:default; }
+  #status { color:#aabed6; font-size:13px; }
+  #status.live { color:#26da84; }
+  #dims { margin-left:auto; color:#8098b9; font:13px monospace; }
+  main { flex:1; margin:10px 12px; min-height:0; overflow:hidden; }
+  .xterm { height:100%; }
+  @media (max-width:550px) { #dims { display:none; } }
+</style>
+<header>
+  <select id="session" aria-label="Session"></select>
+  <button id="new" title="Start the first unused session">New</button>
+  <button id="toggle">Attach</button>
+  <span id="status" role="status"></span>
+  <span id="dims"></span>
+</header>
+<main id="view"></main>
+<script src="remote.js"></script>
+<script src="terminal/xterm.js"></script>
+<script src="terminal/addon-fit.js"></script>
+<script>
+flipperTabs();
+const byId = id => document.getElementById(id);
+const view = byId('view'), select = byId('session'), statusEl = byId('status');
+const toggle = byId('toggle'), create = byId('new');
+for (let i = 1; i <= 6; i++) select.add(new Option('term' + i, 'term' + i));
+let ws = null, terminal = null, fit = null, pending = null;
+function controls(busy, text, live = false) {
+  toggle.disabled = create.disabled = select.disabled = busy;
+  toggle.textContent = live ? 'Detach' : 'Attach';
+  statusEl.classList.toggle('live', live);
+  statusEl.textContent = text;
+}
+function send(data) {
+  if (ws?.readyState === WebSocket.OPEN) ws.send(data);
+}
+function keys(bytes) {
+  // Binary 0 is input. 1 is a big-endian column and row pair.
+  for (let i = 0; i < bytes.length; i += 2048) {
+    const chunk = bytes.subarray(i, i + 2048);
+    const frame = new Uint8Array(chunk.length + 1);
+    frame.set(chunk, 1);
+    send(frame);
+  }
+}
+function resize() {
+  const dims = fit?.proposeDimensions();
+  if (!dims || !Number.isFinite(dims.cols) || !Number.isFinite(dims.rows)) return;
+  const cols = Math.min(300, Math.max(10, dims.cols));
+  const rows = Math.min(120, Math.max(3, dims.rows));
+  terminal.resize(cols, rows);
+  byId('dims').textContent = cols + ' × ' + rows;
+  send(new Uint8Array([1, cols >> 8, cols, rows >> 8, rows]));
+}
+new ResizeObserver(resize).observe(view);
+function attach(name) {
+  controls(true, 'Connecting…');
+  if (ws) {
+    pending = name;
+    ws.close();
+    return;
+  }
+  const url = new URL('terminal/ws', location.href);
+  url.protocol = location.protocol === 'https:' ? 'wss:' : 'ws:';
+  url.searchParams.set('session', name);
+  ws = new WebSocket(url);
+  ws.binaryType = 'arraybuffer';
+  ws.onmessage = ({data}) => {
+    if (typeof data === 'string') {
+      select.value = data;
+      terminal?.dispose();
+      terminal = new Terminal({
+        cursorBlink:true, fontSize:15, scrollback:3000,
+        theme:{background:'#060911', foreground:'#ebf3ff', cursor:'#38bcff'}
+      });
+      fit = new FitAddon.FitAddon();
+      terminal.loadAddon(fit);
+      terminal.open(view);
+      terminal.onData(text => keys(new TextEncoder().encode(text)));
+      terminal.onBinary(text => keys(Uint8Array.from(text, c => c.charCodeAt(0))));
+      resize();
+      controls(false, 'Connected', true);
+      terminal.focus();
+    } else {
+      terminal?.write(new Uint8Array(data));
+    }
+  };
+  ws.onclose = event => {
+    ws = null;
+    if (terminal) terminal.options.disableStdin = true;
+    controls(false, event.reason || 'Disconnected. Check USB mode, your cable and PIN login.');
+    if (pending) {
+      const next = pending;
+      pending = null;
+      attach(next);
+    }
+  };
+}
+function detach() {
+  pending = null;
+  if (ws) {
+    controls(true, 'Detaching…');
+    ws.close();
+  }
+}
+toggle.onclick = () => ws ? detach() : attach(select.value);
+create.onclick = () => attach('new');
+select.onchange = () => attach(select.value);
+window.addEventListener('pagehide', detach);
+if (window.BroadcastChannel) {
+  const logout = new BroadcastChannel('cz-logout');
+  logout.onmessage = () => { detach(); location.reload(); };
+}
+attach(select.value);
+</script>

@@ -227,13 +227,13 @@ fn carry(mut ws: Wire, key: &str, protocols: &str) -> std::io::Result<()> {
     Ok(())
 }
 
-fn close_payload(code: u16, reason: &str) -> Vec<u8> {
+pub(super) fn close_payload(code: u16, reason: &str) -> Vec<u8> {
     let mut p = code.to_be_bytes().to_vec();
     p.extend_from_slice(reason.as_bytes());
     p
 }
 
-fn write_frame(w: &mut impl Write, opcode: u8, data: &[u8]) -> std::io::Result<()> {
+pub(super) fn write_frame(w: &mut impl Write, opcode: u8, data: &[u8]) -> std::io::Result<()> {
     let mut head = vec![0x80 | opcode];
     match data.len() {
         n if n < 126 => head.push(n as u8),
@@ -253,6 +253,14 @@ fn write_frame(w: &mut impl Write, opcode: u8, data: &[u8]) -> std::io::Result<(
 
 /// One frame from the browser: its opcode and unmasked payload. None at the end.
 fn read_frame(r: &mut impl Read) -> std::io::Result<Option<(u8, Vec<u8>)>> {
+    read_bounded_frame(r, MAX_FRAME, false)
+}
+
+pub(super) fn read_bounded_frame(
+    r: &mut impl Read,
+    limit: u64,
+    strict: bool,
+) -> std::io::Result<Option<(u8, Vec<u8>)>> {
     let mut head = [0u8; 2];
     if let Err(e) = r.read_exact(&mut head) {
         return if e.kind() == std::io::ErrorKind::UnexpectedEof { Ok(None) } else { Err(e) };
@@ -269,7 +277,10 @@ fn read_frame(r: &mut impl Read) -> std::io::Result<Option<(u8, Vec<u8>)>> {
         r.read_exact(&mut b)?;
         len = u64::from_be_bytes(b);
     }
-    if len > MAX_FRAME {
+    if strict && (!masked || head[0] & 0xf0 != 0x80 || (opcode >= 8 && len > 125)) {
+        return Err(std::io::Error::other("invalid WebSocket frame"));
+    }
+    if len > limit {
         return Err(std::io::Error::other("frame too large"));
     }
     let mut mask = [0u8; 4];

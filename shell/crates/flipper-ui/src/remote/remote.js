@@ -93,6 +93,7 @@ const FLIPPER_ICONS = {
   full: '<svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true"><path fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" d="M2 6V2h4M10 2h4v4M14 10v4h-4M6 14H2v-4"/></svg>',
   out: '<svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true"><path fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" d="M6 2H3v12h3M10 4.5 13.5 8 10 11.5M13.5 8H6"/></svg>',
   screen: '<svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true"><g fill="none" stroke="currentColor" stroke-width="1.6"><rect x="1.8" y="2.3" width="12.4" height="11.4" rx="1.6"/><rect x="4.6" y="4.6" width="6.8" height="3.8"/></g><path fill="currentColor" d="M4 10.5h2v1.4H4zM7 10.5h2v1.4H7zM10 10.5h2v1.4h-2z"/></svg>',
+  terminal: '<svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true"><g fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><rect x="1" y="2" width="14" height="12" rx="2"/><path d="M4 5.5 6.5 8 4 10.5M8.5 10.5H12"/></g></svg>',
   desktop: '<svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true"><g fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><rect x="1.5" y="2.3" width="13" height="8.7" rx="1.2"/><path d="M5.5 14h5M8 11.2V14"/></g></svg>',
   fit: '<svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true"><path fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" d="M2 6V2h4M2 2l4 4M14 10v4h-4M14 14l-4-4M10 2h4v4M14 2l-4 4M6 14H2v-4M2 14l4-4"/></svg>',
   apps: '<svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true"><g fill="currentColor"><rect x="2" y="2" width="5" height="5" rx="1"/><rect x="9" y="2" width="5" height="5" rx="1"/><rect x="2" y="9" width="5" height="5" rx="1"/><rect x="9" y="9" width="5" height="5" rx="1"/></g></svg>',
@@ -155,12 +156,16 @@ function flipperTabs(side) {
     nav.tabs .nav-btn:hover { border-color: #38bcff; color: #38bcff; }
     nav.tabs .nav-btn[aria-pressed="true"] { background: #2c84f5; border-color: #8fd0ff; color: #fff; }
     nav.tabs > a svg { flex: none; }
-    @media (max-width: 640px) {
+    @media (max-width: 900px) {
       nav.tabs { gap: 6px; padding: 0 8px; }
       nav.tabs .wide { display: none; }
       nav.tabs > a { padding: 0; width: 36px; justify-content: center; }
       nav.tabs .kali-pill { padding: 0 8px; }
       nav.tabs .nav-btn { padding: 0; width: 36px; }
+    }
+    @media (max-width: 390px) {
+      nav.tabs .kali-pill { display: none; }
+      nav.tabs, nav.tabs > .tabs-side { gap: 4px; }
     }
     body { padding-top: 48px; box-sizing: border-box; }
   `;
@@ -175,7 +180,8 @@ function flipperTabs(side) {
   nav.appendChild(badge);
   const at = location.pathname.replace(/\.html$/, '');
   const pages = [
-    ['./', 'screen', 'Screen', !/\/(apps|desktop)$/.test(at)],
+    ['./', 'screen', 'Screen', !/\/(apps|desktop|terminal)$/.test(at)],
+    ['terminal', 'terminal', 'Terminal', /\/terminal$/.test(at)],
     ['desktop', 'desktop', 'Desktop', /\/desktop$/.test(at)],
     ['apps', 'apps', 'App Deck', /\/apps$/.test(at)],
   ];
@@ -194,6 +200,7 @@ function flipperTabs(side) {
   const out = flipperNavButton('', 'out', 'Log out');
   out.addEventListener('click', async () => {
     try { await fetch('logout', { method: 'POST' }); } catch (e) { /* reloads anyway */ }
+    if (window.BroadcastChannel) new BroadcastChannel('cz-logout').postMessage('logout');
     location.reload();
   });
   side.appendChild(out);

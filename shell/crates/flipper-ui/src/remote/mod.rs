@@ -27,6 +27,7 @@ use crate::platform::{Frame, FrameSink, InputSource};
 mod approval;
 mod certificate;
 pub use certificate::Certificate;
+mod terminal;
 mod tls;
 pub use approval::{Answer, Ticket};
 use tls::Wire;
@@ -714,6 +715,7 @@ fn serve(
     let mut origin_hdr = String::new();
     let mut cookie_hdr = String::new();
     let mut approval_id = String::new();
+    let mut upgrade = false;
     let mut ws_key = String::new();
     let mut ws_protocols = String::new();
     loop {
@@ -735,6 +737,8 @@ fn serve(
                 origin_hdr = v.to_string();
             } else if k.eq_ignore_ascii_case("x-cz-request") {
                 approval_id = v.to_string();
+            } else if k.eq_ignore_ascii_case("upgrade") {
+                upgrade = v.eq_ignore_ascii_case("websocket");
             } else if k.eq_ignore_ascii_case("sec-websocket-key") {
                 ws_key = v.to_string();
             } else if k.eq_ignore_ascii_case("sec-websocket-protocol") {
@@ -829,7 +833,12 @@ fn serve(
             if method == "GET"
                 && matches!(
                     path,
-                    "/" | "/index.html" | "/device" | "/apps" | "/apps.html" | "/desktop"
+                    "/" | "/index.html"
+                        | "/device"
+                        | "/apps"
+                        | "/apps.html"
+                        | "/desktop"
+                        | "/terminal"
                 )
             {
                 return write_response(
@@ -935,6 +944,58 @@ fn serve(
             }
         }
         ("GET", "/stream") => stream_frames(stream, shared, viewer_id(&target)),
+        ("GET", "/terminal") => write_response(
+            &mut stream,
+            "200 OK",
+            "text/html; charset=utf-8",
+            include_bytes!("terminal.html"),
+        ),
+        ("GET", "/terminal/ws") => {
+            // Require the managed USB listener, which is bound to lo or usb0
+            // before listen(). Never trust a source address on the LAN listener.
+            let scheme = if secure { "https" } else { "http" };
+            if !auth.is_some_and(|cfg| cfg.usb_only)
+                || origin_hdr != format!("{scheme}://{host_hdr}")
+                || !upgrade
+                || ws_key.len() != 24
+            {
+                return write_response(
+                    &mut stream,
+                    "403 Forbidden",
+                    "text/plain",
+                    b"Use Web KVM USB mode and log in from the device or USB host.",
+                );
+            }
+            let session = target.strip_prefix("/terminal/ws?session=").unwrap_or_default();
+            terminal::bridge(stream, reader, &ws_key, session)
+        }
+        ("GET", "/terminal/xterm.js") => write_cached(
+            &mut stream,
+            "application/javascript",
+            concat!(
+                "/* ",
+                include_str!("xterm/LICENSE-xterm"),
+                " */\n",
+                include_str!("xterm/xterm.js")
+            )
+            .as_bytes(),
+            0,
+        ),
+        ("GET", "/terminal/addon-fit.js") => write_cached(
+            &mut stream,
+            "application/javascript",
+            concat!(
+                "/* ",
+                include_str!("xterm/LICENSE-addon-fit"),
+                " */\n",
+                include_str!("xterm/addon-fit.js")
+            )
+            .as_bytes(),
+            0,
+        ),
+        ("GET", "/terminal/xterm.css") => {
+            write_cached(&mut stream, "text/css", include_bytes!("xterm/xterm.css"), 0)
+        }
         // The Kali desktop in the browser: the page, noVNC, and the
         // WebSocket that carries noVNC to wayvnc.
         ("GET", "/desktop") => write_response(
