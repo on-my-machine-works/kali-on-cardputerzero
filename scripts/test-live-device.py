@@ -1152,6 +1152,7 @@ def stage_vault():
                      f"lock: {rc} {why}"):
             return
 
+        check(st, sh("pgrep -x cz-vault").returncode == 1, "No resident vault helper while locked")
         writes = [sh(c).returncode for c in (
             f"mkdir -p {CAPTURES}/notes", f"echo x > {CAPTURES}/x", f"chmod 777 {CAPTURES}",
             f"dumpcap -q -i lo -a duration:1 -w {CAPTURES}/x.pcap", f"sudo -n touch {CAPTURES}/x")]
@@ -1244,6 +1245,7 @@ def stage_vault():
     folder = os.lstat(CAPTURES)
     with tempfile.NamedTemporaryFile(dir=CAPTURES) as probe:
         probe.write(b"writable")
+    check(st, sh("pgrep -x cz-vault").returncode == 1, "No resident vault helper after reset")
     check(st, state() == "unconfigured" and not os.path.exists(image) and not os.listdir(CAPTURES)
           and "i" not in sh(f"lsattr -d {CAPTURES}").stdout.split(" ")[0]
           and (folder.st_uid, folder.st_gid, folder.st_mode & 0o777) == (1000, 1000, 0o755),
