@@ -224,7 +224,7 @@ pub fn user_home() -> Option<PathBuf> {
 
 fn home_of_uid(uid: libc::uid_t) -> Option<PathBuf> {
     // SAFETY: getpwuid returns a pointer into static storage or null; it is read at
-    // once and not kept. This process has a single thread.
+    // once and not kept. Only the main thread calls this.
     unsafe {
         let pw = libc::getpwuid(uid);
         if pw.is_null() || (*pw).pw_dir.is_null() {

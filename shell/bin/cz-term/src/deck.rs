@@ -132,6 +132,9 @@ impl Deck {
         if let Some(i) = self.focused.filter(|&i| i < t.cmds.len()) {
             return t.cmds.get(i);
         }
+        if self.scroll_off == 0 {
+            return t.cmds.iter().rev().find(|b| b.has_output);
+        }
         let top_abs = self.top_abs(t, t.rows);
         t.cmds.iter().rev().find(|b| b.prompt_abs <= top_abs + 1).or_else(|| t.latest_finished())
     }
@@ -157,6 +160,7 @@ impl Deck {
         let n = t.cmds.len();
         let cur = match self.focused.filter(|&i| i < n) {
             Some(i) => i as isize,
+            None if self.scroll_off == 0 => n as isize,
             None => {
                 let top_abs = self.top_abs(t, rows);
                 t.cmds

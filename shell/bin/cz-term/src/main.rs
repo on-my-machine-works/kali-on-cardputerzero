@@ -16,6 +16,7 @@ mod glyphs;
 mod input;
 mod prefs;
 mod render;
+mod save;
 mod sessions;
 mod sixel;
 mod sys;
@@ -207,6 +208,8 @@ type Focus = (libc::pid_t, Mode, bool, bool);
 
 struct App {
     recent: Option<cz_hub::recent::Recent>,
+    save_notice: Option<(f64, String)>,
+    saving: Option<save::Saving>,
     term: Term,
     prefs: Prefs,
     deck: Deck,
@@ -308,6 +311,8 @@ impl App {
             self.sync_browser(&buf);
             self.sync_colors();
             self.term.feed(&buf);
+            let shell = self.sessions.get(self.cur).map_or(Some(self.pty.pid), |s| s.shell);
+            save::note_folder(&mut self.term, shell);
             self.flush_replies();
         }
         r.map(|n| n > 0)
@@ -660,12 +665,14 @@ impl App {
     /// Output of a session that is not on the screen, by its PTY child. False when its
     /// PTY is closed.
     fn drain_parked(&mut self, pid: libc::pid_t) -> bool {
-        let mut parked = self.sessions.iter_mut().filter_map(|s| s.parked.as_mut());
-        let Some(live) = parked.find(|l| l.pty.pid == pid) else { return true };
+        let mut parked =
+            self.sessions.iter_mut().filter_map(|s| Some((s.shell, s.parked.as_mut()?)));
+        let Some((shell, live)) = parked.find(|(_, l)| l.pty.pid == pid) else { return true };
         let mut buf = Vec::new();
         let open = live.pty.read_all(&mut buf).is_some();
         if !buf.is_empty() {
             live.term.feed(&buf);
+            save::note_folder(&mut live.term, shell);
             live.pty.write(&live.term.replies);
             live.term.replies.clear();
             self.share_image_memory();
@@ -1128,6 +1135,15 @@ impl App {
         }
     }
 
+    fn note_saved(&mut self, result: std::io::Result<String>) {
+        let message = match result {
+            Ok(name) => format!("Saved {name}"),
+            Err(e) => format!("Save failed: {e}"),
+        };
+        self.save_notice = Some((sys::monotonic() + 1.5, message));
+        self.dirty = true;
+    }
+
     fn deck_key(&mut self, code: u16, press: bool, sk: Option<usize>, is_keypad: bool) {
         use key::*;
         let half = (Deck::deck_geom_rows(&self.prefs) / 2).max(1) as isize;
@@ -1146,6 +1162,16 @@ impl App {
         } else if press && (sk == Some(2) || matches!(code, ENTER | KPENTER | O)) {
             let all = self.mods.shift || ascii == b'O';
             self.open_overlay(all);
+        } else if press && code == S {
+            if self.saving.is_none() {
+                match save::start(t, d) {
+                    Ok(saving) => {
+                        self.saving = Some(saving);
+                        self.save_notice = Some((f64::INFINITY, "Saving...".into()));
+                    }
+                    Err(e) => self.note_saved(Err(e)),
+                }
+            }
         } else if press && (sk == Some(3) || ascii == b'w' || ascii == b'W') {
             d.unwrap = !d.unwrap;
             if !d.unwrap {
@@ -1161,7 +1187,7 @@ impl App {
         } else if matches!(code, UP | K | F) {
             d.focused = None;
             d.scroll_by(t, p, 1);
-        } else if matches!(code, DOWN | J | S | X) {
+        } else if matches!(code, DOWN | J | X) {
             d.focused = None;
             d.scroll_by(t, p, -1);
         } else if matches!(code, LEFT | H | A | Z) {
@@ -1324,6 +1350,8 @@ fn run(args: Args, prefs: Prefs, sys_theme: Theme) -> i32 {
         pty: live.pty,
         ov: None,
         recent: None,
+        save_notice: None,
+        saving: None,
         inputs,
         sym: input::keypad_sym_map(),
         xkb: Xkb::load(),
@@ -1403,7 +1431,14 @@ fn run(args: Args, prefs: Prefs, sys_theme: Theme) -> i32 {
         if SHOW.swap(false, Ordering::SeqCst) {
             app.show_again();
         }
+        if let Some(saving) = app.saving.take_if(|s| s.done()) {
+            app.note_saved(saving.finish());
+        }
         let now = sys::monotonic();
+        if app.save_notice.as_ref().is_some_and(|(until, _)| now >= *until) {
+            app.save_notice = None;
+            app.dirty = true;
+        }
         if now - last_theme_check >= 1.5 {
             last_theme_check = now;
             let before = app.theme();
@@ -1448,6 +1483,9 @@ fn run(args: Args, prefs: Prefs, sys_theme: Theme) -> i32 {
                 canvas.render_overlay(&ov.term, &app.prefs, th);
             } else {
                 canvas.render_ui(&app.term, &app.prefs, &app.deck, th, sys::local_hm());
+                if let Some((_, message)) = &app.save_notice {
+                    canvas.save_footer(message, th);
+                }
             }
             fb.blit(&canvas.buf);
             app.dirty = false;
@@ -1578,6 +1616,10 @@ fn run(args: Args, prefs: Prefs, sys_theme: Theme) -> i32 {
         pty.signal(libc::SIGHUP, false);
         // SAFETY: as above.
         unsafe { libc::waitpid(pty.pid, std::ptr::null_mut(), libc::WNOHANG) };
+    }
+    // A block still on its way to the card is worth the wait.
+    if let Some(Err(e)) = app.saving.take().map(save::Saving::finish) {
+        eprintln!("cz-term: save failed: {e}");
     }
     0
 }

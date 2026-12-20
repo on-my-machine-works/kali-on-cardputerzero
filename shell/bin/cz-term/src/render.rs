@@ -460,7 +460,11 @@ impl Canvas {
         };
         let rx = LCD_W as i32 - right.len() as i32 * 6 - 2;
         let low = matches!(d.battery, Some(b) if b <= 15) && !d.charging;
-        self.ui_str(rx, 2, &right, if low { cp.err } else { cp.dim });
+        if is_deck {
+            self.ui_str(LCD_W as i32 - 76, 2, "S Save Block", cp.accent);
+        } else {
+            self.ui_str(rx, 2, &right, if low { cp.err } else { cp.dim });
+        }
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -505,6 +509,12 @@ impl Canvas {
         if marked || blk.is_some_and(|b| b.has_output) {
             self.fill_rect(gx, py, gw, ch, col);
         }
+    }
+
+    pub fn save_footer(&mut self, message: &str, th: Theme) {
+        let y = (LCD_H - BOT_BAR_H) as i32;
+        self.fill_rect(0, y, LCD_W as i32, BOT_BAR_H as i32, th.chrome().bar_bg);
+        self.ui_str(6, y + 3, message, th.chrome().accent);
     }
 
     pub fn recent_modal(&mut self, recent: &cz_hub::recent::Recent, th: Theme) {
@@ -643,7 +653,7 @@ impl Canvas {
                 " Hold ESC / ^F10   Exit term (^F10: ov first)",
                 "DECK REVIEW MODE (1-tap bezel keys 4..8):",
                 " [4] / [5]         Prev / Next OSC 133 Command",
-                " [6] / Enter / o   Open Cmd in ov (Shift: All)",
+                " [6] Enter/o: ov (Shift: All)    S: Save Block",
                 " [7] / w           Toggle 2D Pan/Wrap (v: Font)",
                 " [8] / Esc / q     Return to Live Prompt",
             ];

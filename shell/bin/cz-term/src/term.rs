@@ -98,6 +98,10 @@ pub struct CmdBlock {
     pub state: CmdState,
     pub exit_code: i32,
     pub preview: String,
+    pub cwd: Option<std::path::PathBuf>,
+    /// An OSC 133 D on the same row as the last text. A following prompt
+    /// may already have overwritten the rest of that row when we save it.
+    pub end_col: Option<usize>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -720,6 +724,8 @@ impl Term {
             state: CmdState::Prompt,
             exit_code: 0,
             preview: String::new(),
+            cwd: None,
+            end_col: None,
         });
         self.cmds.len() - 1
     }
@@ -817,6 +823,8 @@ impl Term {
                 b.state = CmdState::Prompt;
                 b.exit_code = 0;
                 b.preview.clear();
+                b.cwd = None;
+                b.end_col = None;
                 let id = b.id;
                 self.active_cmd_id = id;
                 self.row_marks[cy] |= MARK_PROMPT;
@@ -858,7 +866,7 @@ impl Term {
             }
             Some(b'D') => {
                 let ec = if arg.get(1) == Some(&b';') { atoi(&arg[2..]) } else { 0 };
-                let cx = self.cx;
+                let cx = self.cx + usize::from(self.wrap_pending);
                 if let Some(b) = self.cmd_by_id_mut(self.active_cmd_id) {
                     b.exit_code = ec;
                     b.state = CmdState::Done;
@@ -868,6 +876,7 @@ impl Term {
                         end_r = b.output_abs;
                     }
                     b.end_abs = end_r;
+                    b.end_col = (end_r == cur_abs).then_some(cx);
                     self.row_marks[cy] |= MARK_DONE;
                 }
             }
