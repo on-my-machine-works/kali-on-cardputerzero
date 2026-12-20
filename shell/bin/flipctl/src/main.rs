@@ -7606,7 +7606,18 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
             }
         }
         if cz.cfg_dirty {
-            flipper_ui::theme_choice::load();
+            let previous = flipper_ui::theme_choice::current();
+            let choice = flipper_ui::theme_choice::load();
+            if choice != previous {
+                flipper_ui::apply_slint_palette!(
+                    screen.global::<flipper_ui::ui::FlipperTheme>(),
+                    choice.palette()
+                );
+                if screen.get_screen() == Screen::Menu {
+                    demo::apply_stack(&screen, &stack, &net_now);
+                }
+                window.request_redraw();
+            }
             flipper_ui::scale::load_mode();
             flipper_ui::leds::cz::reload_lcd_timeout();
         }
