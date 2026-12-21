@@ -298,7 +298,7 @@ mod tests {
         use flipper_ui::slint_render::{render_frame, FlipperSlintPlatform};
         use slint::ComponentHandle;
         let window = FlipperSlintPlatform::install();
-        let screen = crate::demo::build();
+        let screen = crate::menus::build();
         screen.show().unwrap();
         screen.set_screen(Screen::TextInput);
         let mut input = TextInput::draft("Password", "abé12345");

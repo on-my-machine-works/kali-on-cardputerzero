@@ -265,7 +265,7 @@ Switches read from the environment, all off unless set:
 
 mod cz;
 #[cfg(feature = "slint")]
-use cz::menus as demo;
+use cz::menus;
 
 /// The five detail screens: their pollers and their row builders.
 ///
@@ -281,7 +281,7 @@ mod detail {
     use flipper_ui::ui::DetailRow;
     use flipper_ui::watch::Watch;
 
-    use super::demo::Detail;
+    use super::menus::Detail;
 
     fn row(label: &str, value: &str) -> DetailRow {
         DetailRow { kind: 0, label: label.into(), value: value.into(), percent: 0, dim: false }
@@ -1343,7 +1343,7 @@ mod detail {
             screen.set_modem_bars_item(signal.map_or(-1, |i| i as i32));
         }
         screen.set_modem_message(v.message.as_str().into());
-        screen.set_modem_buttons(super::demo::labels(&m.buttons()));
+        screen.set_modem_buttons(super::menus::labels(&m.buttons()));
     }
 
     impl Live {
@@ -1432,7 +1432,7 @@ mod detail {
                     flipper_ui::desktop::DesktopSnap::default(),
                     flipper_ui::desktop::probe_live,
                 )),
-                Detail::Modem => Live::modem(super::demo::modem_key(&[], 0)),
+                Detail::Modem => Live::modem(super::menus::modem_key(&[], 0)),
                 Detail::Update => Live::Update(Box::new(UpdateScreen::open())),
                 Detail::Revisions => Live::Revisions(sysinfo::install()),
                 Detail::About => Live::About(AboutInfo::load()),
@@ -2620,7 +2620,7 @@ mod wifi {
         use slint::ComponentHandle;
 
         let window = FlipperSlintPlatform::install();
-        let screen = super::demo::build();
+        let screen = super::menus::build();
         screen.show().unwrap();
         screen.set_screen(flipper_ui::ui::Screen::Wifi);
         let net = flipper_ui::net::Net {
@@ -2667,7 +2667,7 @@ mod wifi {
         use slint::ComponentHandle;
 
         let window = FlipperSlintPlatform::install();
-        let screen = super::demo::build();
+        let screen = super::menus::build();
         screen.show().unwrap();
         screen.set_screen(Screen::Wifi);
         let mut details = Details { known: true, ..Default::default() };
@@ -2877,18 +2877,18 @@ fn clamp_menu_scroll(scroll: i32, selected: i32, row_count: usize, visible: i32)
 // An idle shortcut can be the root of a menu session. Once it closes,
 // the Menu key should open Main again.
 #[cfg(feature = "slint")]
-fn reset_menu_root(stack: &mut Vec<(&'static demo::Menu, i32, i32)>) {
+fn reset_menu_root(stack: &mut Vec<(&'static menus::Menu, i32, i32)>) {
     stack.truncate(1);
-    if !std::ptr::eq(stack[0].0, &demo::MAIN) {
-        stack[0] = (&demo::MAIN, 0, 0);
+    if !std::ptr::eq(stack[0].0, &menus::MAIN) {
+        stack[0] = (&menus::MAIN, 0, 0);
     }
 }
 
 #[cfg(feature = "slint")]
-fn menu_child_index(parent: &'static demo::Menu, child: &'static demo::Menu) -> i32 {
-    demo::rows(parent)
+fn menu_child_index(parent: &'static menus::Menu, child: &'static menus::Menu) -> i32 {
+    menus::rows(parent)
         .iter()
-        .position(|r| matches!(r.act, demo::Act::Sub(m) if std::ptr::eq(m, child)))
+        .position(|r| matches!(r.act, menus::Act::Sub(m) if std::ptr::eq(m, child)))
         .unwrap_or(0) as i32
 }
 
@@ -2901,7 +2901,7 @@ fn menu_child_index(parent: &'static demo::Menu, child: &'static demo::Menu) -> 
 fn launch_card(
     screen: &flipper_ui::ui::Root,
     recents: &mut flipper_ui::switcher::Recents,
-    stack: &mut Vec<(&'static demo::Menu, i32, i32)>,
+    stack: &mut Vec<(&'static menus::Menu, i32, i32)>,
     selected: &mut i32,
     scroll: &mut i32,
     name: &str,
@@ -2924,20 +2924,20 @@ fn launch_card(
         // other route back into the manager leaves it too. Settings -> Apps & Updates
         // goes under it, so Close lands where walking in would have.
         recents.open(name, kind);
-        let settings_sel = menu_child_index(&demo::MAIN, &demo::SETTINGS);
+        let settings_sel = menu_child_index(&menus::MAIN, &menus::SETTINGS);
         let settings_scr =
-            clamp_menu_scroll(0, settings_sel, demo::rows(&demo::MAIN).len(), visible);
-        let apps_sel = menu_child_index(&demo::SETTINGS, &demo::SETTINGS_APPS);
+            clamp_menu_scroll(0, settings_sel, menus::rows(&menus::MAIN).len(), visible);
+        let apps_sel = menu_child_index(&menus::SETTINGS, &menus::SETTINGS_APPS);
         stack.clear();
-        stack.push((&demo::MAIN, settings_sel, settings_scr));
-        stack.push((&demo::SETTINGS, apps_sel, 0));
-        stack.push((&demo::SETTINGS_APPS, 0, 0));
+        stack.push((&menus::MAIN, settings_sel, settings_scr));
+        stack.push((&menus::SETTINGS, apps_sel, 0));
+        stack.push((&menus::SETTINGS_APPS, 0, 0));
         *selected = 0;
         *scroll = 0;
         screen.set_screen(Screen::Manager);
         return;
     }
-    let Some(menu) = demo::card_menu(name) else {
+    let Some(menu) = menus::card_menu(name) else {
         eprintln!("switcher       no screen called {name}");
         recents.close(name);
         return;
@@ -2945,27 +2945,27 @@ fn launch_card(
     recents.open(name, kind);
     if stack
         .iter()
-        .find(|(m, _, _)| demo::is_card_menu(m))
+        .find(|(m, _, _)| menus::is_card_menu(m))
         .is_some_and(|(m, _, _)| std::ptr::eq(*m, menu))
     {
         if let Some(&(top_menu, top_sel, top_scr)) = stack.last() {
-            let count = demo::rows(top_menu).len();
+            let count = menus::rows(top_menu).len();
             let max_sel = (count as i32 - 1).max(0);
             *selected = top_sel.clamp(0, max_sel);
             *scroll = clamp_menu_scroll(top_scr, *selected, count, visible);
         }
-        demo::apply_stack(screen, stack, net);
+        menus::apply_stack(screen, stack, net);
         screen.set_screen(Screen::Menu);
         return;
     }
-    let main_sel = menu_child_index(&demo::MAIN, menu);
-    let main_scr = clamp_menu_scroll(0, main_sel, demo::rows(&demo::MAIN).len(), visible);
+    let main_sel = menu_child_index(&menus::MAIN, menu);
+    let main_scr = clamp_menu_scroll(0, main_sel, menus::rows(&menus::MAIN).len(), visible);
     stack.clear();
-    stack.push((&demo::MAIN, main_sel, main_scr));
+    stack.push((&menus::MAIN, main_sel, main_scr));
     stack.push((menu, 0, 0));
     *selected = 0;
     *scroll = 0;
-    demo::apply_stack(screen, stack, net);
+    menus::apply_stack(screen, stack, net);
     screen.set_screen(Screen::Menu);
 }
 
@@ -2973,7 +2973,7 @@ fn launch_card(
 #[cfg(feature = "slint")]
 fn open_screen(
     screen: flipper_ui::ui::Screen,
-    stack: &[(&'static demo::Menu, i32, i32)],
+    stack: &[(&'static menus::Menu, i32, i32)],
 ) -> Option<&'static str> {
     // The manager is a card of its own rather than a menu, so it is named here
     // rather than found in the stack. Its info page counts as being on it: the
@@ -2988,7 +2988,7 @@ fn open_screen(
         .iter()
         .rev()
         .map(|(menu, _, _)| *menu)
-        .find(|menu| demo::is_card_menu(menu))
+        .find(|menu| menus::is_card_menu(menu))
         .map(|menu| menu.title)
 }
 
@@ -3671,7 +3671,7 @@ fn load_icon(path: &std::path::Path) -> Option<(slint::Image, i32)> {
 #[cfg(feature = "slint")]
 fn app_trail(path: &[String]) -> String {
     let parts: Vec<&str> = path.iter().map(String::as_str).collect();
-    demo::fit_trail(&parts)
+    menus::fit_trail(&parts)
 }
 
 /// The manager's own name, which is also the trail over both of its screens.
@@ -3681,7 +3681,7 @@ const MANAGER_TITLE: &str = "App Manager";
 /// The trail over the manager's info page, under Settings -> Apps & Updates.
 #[cfg(feature = "slint")]
 fn manager_info_trail(app: &flipper_ui::AppEntry) -> String {
-    demo::fit_trail(&[demo::SETTINGS.title, demo::SETTINGS_APPS.title, MANAGER_TITLE, &app.name])
+    menus::fit_trail(&[menus::SETTINGS.title, menus::SETTINGS_APPS.title, MANAGER_TITLE, &app.name])
 }
 
 /// The manager's list: every installed app, flat, whatever folder it sits in, with
@@ -3789,8 +3789,8 @@ fn apply_manager(
         &buttons,
         scroll,
         &[
-            demo::SETTINGS.title.into(),
-            demo::SETTINGS_APPS.title.into(),
+            menus::SETTINGS.title.into(),
+            menus::SETTINGS_APPS.title.into(),
             MANAGER_TITLE.into(),
             tab.into(),
         ],
@@ -3887,7 +3887,7 @@ fn apply_app_list(
                 tag: row.tag.as_str().into(),
                 status: row.status.as_str().into(),
                 // The category's own icon, which an icon.png of the folder's replaces
-                icon: if row.folder { demo::folder_glyph(&row.label) } else { 0 },
+                icon: if row.folder { menus::folder_glyph(&row.label) } else { 0 },
                 picture,
                 frames,
                 chevrons: 0,
@@ -4016,8 +4016,8 @@ fn apply_wifi(
             scan.scanner.as_ref(),
             scan.timed_out || scan.error.is_some(),
         ),
-        wifi::Modal::ShareQr(_) => demo::labels(&cz::soft_keys::QR_BACK),
-        _ => demo::labels(&["Back", "", "", "", action]),
+        wifi::Modal::ShareQr(_) => menus::labels(&cz::soft_keys::QR_BACK),
+        _ => menus::labels(&["Back", "", "", "", action]),
     });
     screen.set_wifi_modal_spin_frame(spin);
     screen.set_wifi_modal_toast(toast.into());
@@ -4180,7 +4180,7 @@ fn apply_wifi(
             let sec = if share.open_net { "Security: Open" } else { "Security: WPA/2/3" };
             let vis = if share.hidden { "Hidden SSID: Yes" } else { "Scan with phone" };
             let hint = if share.hidden { "Scan to auto-join" } else { "or CardputerZero" };
-            screen.set_wifi_qr_lines(demo::labels(&[sec, vis, hint]));
+            screen.set_wifi_qr_lines(menus::labels(&[sec, vis, hint]));
             place(&layout);
             screen.set_wifi_overlay(3);
         }
@@ -4226,7 +4226,7 @@ fn png(
 
     let window = FlipperSlintPlatform::install();
     // Root defaults to the idle screen, which is what a headless render shows.
-    let screen = demo::build();
+    let screen = menus::build();
     screen.show().expect("show");
     // `--demo`: made-up values in place of this device's, for screenshots.
     let made_up = std::env::args().any(|a| a == "--demo");
@@ -4263,38 +4263,38 @@ fn png(
             }
         }
         let menu = match name {
-            "kali" => &demo::KALI,
-            "kali-recon" => &demo::KALI_RECON,
-            "kali-packets" => &demo::KALI_PACKETS,
-            "kali-wireless" => &demo::KALI_WIRELESS,
-            "kali-usb" => &demo::KALI_USB_HW,
-            "kali-cli" => &demo::KALI_CLI,
-            "desktop" => &demo::DESKTOP,
-            "vnc-password" => &demo::VNC_PASSWORD,
-            "hardware" | "hw" => &demo::HARDWARE,
-            "network" => &demo::NETWORK,
-            "network-links" => &demo::NETWORK_LINKS,
-            "net-sharing" => &demo::NET_SHARING,
-            "browser" => &demo::BROWSER,
-            "editors" => &demo::EDITORS,
-            "web-kvm" | "kvm-pin" | "kvm-pin-edit" | "kvm-https" => &demo::WEB_KVM,
-            "tunnel" | "tunnel-vpn" | "tunnel-qr" | "tunnel-drop" => &demo::TUNNEL_VPN,
-            "packages" => &demo::PACKAGES,
-            "settings" => &demo::SETTINGS,
-            "settings-display" => &demo::SETTINGS_DISPLAY,
-            "settings-input" => &demo::SETTINGS_INPUT,
-            "settings-apps" => &demo::SETTINGS_APPS,
-            "settings-info" => &demo::SETTINGS_INFO,
-            "settings-power" | "power-drop" => &demo::SETTINGS_POWER,
-            "security" => &demo::SECURITY,
-            "security-lock" | "security-drop" => &demo::SECURITY_LOCK,
-            "security-access" | "security-access-drop" => &demo::SECURITY_ACCESS,
-            "security-ports" => &demo::SECURITY_PORTS,
-            "security-vault" => &demo::SECURITY_VAULT,
-            "security-harden" => &demo::SECURITY_HARDEN,
+            "kali" => &menus::KALI,
+            "kali-recon" => &menus::KALI_RECON,
+            "kali-packets" => &menus::KALI_PACKETS,
+            "kali-wireless" => &menus::KALI_WIRELESS,
+            "kali-usb" => &menus::KALI_USB_HW,
+            "kali-cli" => &menus::KALI_CLI,
+            "desktop" => &menus::DESKTOP,
+            "vnc-password" => &menus::VNC_PASSWORD,
+            "hardware" | "hw" => &menus::HARDWARE,
+            "network" => &menus::NETWORK,
+            "network-links" => &menus::NETWORK_LINKS,
+            "net-sharing" => &menus::NET_SHARING,
+            "browser" => &menus::BROWSER,
+            "editors" => &menus::EDITORS,
+            "web-kvm" | "kvm-pin" | "kvm-pin-edit" | "kvm-https" => &menus::WEB_KVM,
+            "tunnel" | "tunnel-vpn" | "tunnel-qr" | "tunnel-drop" => &menus::TUNNEL_VPN,
+            "packages" => &menus::PACKAGES,
+            "settings" => &menus::SETTINGS,
+            "settings-display" => &menus::SETTINGS_DISPLAY,
+            "settings-input" => &menus::SETTINGS_INPUT,
+            "settings-apps" => &menus::SETTINGS_APPS,
+            "settings-info" => &menus::SETTINGS_INFO,
+            "settings-power" | "power-drop" => &menus::SETTINGS_POWER,
+            "security" => &menus::SECURITY,
+            "security-lock" | "security-drop" => &menus::SECURITY_LOCK,
+            "security-access" | "security-access-drop" => &menus::SECURITY_ACCESS,
+            "security-ports" => &menus::SECURITY_PORTS,
+            "security-vault" => &menus::SECURITY_VAULT,
+            "security-harden" => &menus::SECURITY_HARDEN,
             "idle" => {
                 screen.set_screen(Screen::Idle);
-                &demo::MAIN
+                &menus::MAIN
             }
             "idle-hdmi" => {
                 if made_up {
@@ -4308,27 +4308,27 @@ fn png(
                     apply_idle(&screen, &flipper_ui::status::Idle::read_all(), 0);
                 }
                 screen.set_screen(Screen::Idle);
-                &demo::MAIN
+                &menus::MAIN
             }
-            _ => &demo::MAIN,
+            _ => &menus::MAIN,
         };
         if !matches!(name, "idle" | "idle-hdmi") {
-            demo::apply_menu(&screen, menu, &net);
+            menus::apply_menu(&screen, menu, &net);
             let at = select.unwrap_or(0);
             // Scrolled as the run loop scrolls, so a row below the fold is in view, with
             // that row's soft keys.
             let visible = flipper_ui::theme::count::LIST_VISIBLE_ROWS;
             screen.set_selected(at);
             screen.set_scroll((at - visible + 1).max(0));
-            screen.set_menu_buttons(demo::labels(&demo::menu_buttons(menu, at)));
+            screen.set_menu_buttons(menus::labels(&menus::menu_buttons(menu, at)));
             screen.set_screen(Screen::Menu);
             // The selected row's dropdown, open.
             if matches!(
                 name,
                 "security-drop" | "security-access-drop" | "tunnel-drop" | "power-drop"
             ) {
-                let row = &demo::rows(menu)[at.max(0) as usize];
-                if let Some(choice) = demo::dropdown_of(&row.act) {
+                let row = &menus::rows(menu)[at.max(0) as usize];
+                if let Some(choice) = menus::dropdown_of(&row.act) {
                     let open = cz::dropdown::Open::new(choice, at as usize);
                     cz::dropdown::show(&screen, open.as_ref());
                 }
@@ -4367,7 +4367,7 @@ fn png(
                 let rows = manager_info_rows(app);
                 screen.set_detail_rows(slint::ModelRc::new(slint::VecModel::from(rows)));
                 let remove = if app.shipped() { "" } else { "Uninstall" };
-                screen.set_detail_buttons(demo::labels(&["Back", "", "", "Run", remove]));
+                screen.set_detail_buttons(menus::labels(&["Back", "", "", "Run", remove]));
                 screen.set_breadcrumb(manager_info_trail(app).as_str().into());
                 screen.set_screen(Screen::ManagerInfo);
             }
@@ -4399,7 +4399,7 @@ fn png(
         let rows = desktop_input_hud_rows(&snap, pad, false, mods);
         screen.set_breadcrumb("".into());
         screen.set_detail_rows(slint::ModelRc::new(slint::VecModel::from(rows)));
-        screen.set_detail_buttons(demo::labels(&["", "", "", "", ""]));
+        screen.set_detail_buttons(menus::labels(&["", "", "", "", ""]));
         screen.set_detail_offset(0);
         screen.set_screen(Screen::Detail);
     }
@@ -4408,19 +4408,19 @@ fn png(
     // runs on actually reports.
     if let Some(name) = which.as_deref() {
         let want = match name {
-            "system" => Some(demo::Detail::System),
-            "about" => Some(demo::Detail::About),
-            "desktop-info" => Some(demo::Detail::Desktop),
-            "revisions" => Some(demo::Detail::Revisions),
-            "ethernet" => Some(demo::Detail::Ethernet),
-            "routing" => Some(demo::Detail::Routing),
-            "sharing" | "sharing-qr" => Some(demo::Detail::Sharing),
-            "disk" => Some(demo::Detail::Disk),
-            "battery" => Some(demo::Detail::Battery),
+            "system" => Some(menus::Detail::System),
+            "about" => Some(menus::Detail::About),
+            "desktop-info" => Some(menus::Detail::Desktop),
+            "revisions" => Some(menus::Detail::Revisions),
+            "ethernet" => Some(menus::Detail::Ethernet),
+            "routing" => Some(menus::Detail::Routing),
+            "sharing" | "sharing-qr" => Some(menus::Detail::Sharing),
+            "disk" => Some(menus::Detail::Disk),
+            "battery" => Some(menus::Detail::Battery),
             "modem" | "modem-device" | "modem-sim" | "modem-signal" | "modem-network"
-            | "modem-config" => Some(demo::Detail::Modem),
+            | "modem-config" => Some(menus::Detail::Modem),
             "update" | "update-run1" | "update-run2" | "update-run3" | "update-run4"
-            | "update-run5" | "update-done" => Some(demo::Detail::Update),
+            | "update-run5" | "update-done" => Some(menus::Detail::Update),
             _ => None,
         };
         if let Some(want) = want {
@@ -4476,9 +4476,9 @@ fn png(
             let rows = open.rows();
             if name.ends_with("-qr") {
                 screen.set_detail_qr(open.qr().unwrap_or_default());
-                screen.set_detail_buttons(demo::labels(&cz::soft_keys::QR_BACK));
+                screen.set_detail_buttons(menus::labels(&cz::soft_keys::QR_BACK));
             } else {
-                screen.set_detail_buttons(demo::labels(&open.buttons(select.unwrap_or(0))));
+                screen.set_detail_buttons(menus::labels(&open.buttons(select.unwrap_or(0))));
             }
             screen.set_detail_rows(slint::ModelRc::new(slint::VecModel::from(rows)));
             screen.set_detail_selected(open.selected_row());
@@ -4488,21 +4488,21 @@ fn png(
             screen.set_detail_at_start(at_start);
             screen.set_detail_at_end(at_end);
             let parent = match want {
-                demo::Detail::Routing | demo::Detail::Ethernet | demo::Detail::Modem => {
+                menus::Detail::Routing | menus::Detail::Ethernet | menus::Detail::Modem => {
                     "Network > Links & Radios"
                 }
-                demo::Detail::Sharing => "Network > Net Sharing",
-                demo::Detail::Desktop => "Kali Desktop",
-                demo::Detail::Update => "Settings > Apps & Updates",
-                demo::Detail::System
-                | demo::Detail::Revisions
-                | demo::Detail::Battery
-                | demo::Detail::Disk
-                | demo::Detail::About => "Settings > System Info",
+                menus::Detail::Sharing => "Network > Net Sharing",
+                menus::Detail::Desktop => "Kali Desktop",
+                menus::Detail::Update => "Settings > Apps & Updates",
+                menus::Detail::System
+                | menus::Detail::Revisions
+                | menus::Detail::Battery
+                | menus::Detail::Disk
+                | menus::Detail::About => "Settings > System Info",
             };
             let leaf = match want {
-                demo::Detail::Revisions => {
-                    format!("{} > {}", demo::Detail::System.title(), want.title())
+                menus::Detail::Revisions => {
+                    format!("{} > {}", menus::Detail::System.title(), want.title())
                 }
                 _ => want.title().to_string(),
             };
@@ -4512,7 +4512,7 @@ fn png(
                 }
                 _ => leaf,
             };
-            let trail = demo::fit_trail(&[parent, &leaf]);
+            let trail = menus::fit_trail(&[parent, &leaf]);
             if let Some(m) = open.modem_main() {
                 detail::apply_modem(&screen, m);
                 screen.set_breadcrumb(trail.as_str().into());
@@ -4880,7 +4880,7 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
     }
 
     let window = FlipperSlintPlatform::install_reused();
-    let screen = demo::build();
+    let screen = menus::build();
     screen.show().expect("show");
     // The bench makes frames by walking the menu selection, so it has to be on the
     // menu: on the idle dashboard the selection is not drawn, nothing is damaged, and
@@ -5081,7 +5081,7 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
     // selection and scroll. Pushing a submenu starts it at the top, which is what
     // the prototype does by constructing a fresh SubMenuScene; popping restores
     // the parent's position, which it gets for free by keeping the scene object.
-    let mut stack: Vec<(&'static demo::Menu, i32, i32)> = vec![(&demo::MAIN, 0, 0)];
+    let mut stack: Vec<(&'static menus::Menu, i32, i32)> = vec![(&menus::MAIN, 0, 0)];
     // The top level's position, kept out of the stack while it is being edited so
     // the hot path is not a Vec index. Written back on push, read back on pop.
     let mut selected = 0i32;
@@ -5094,7 +5094,7 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
     // The Network menu's `5G Modem` entries as last drawn, so a change in what
     // ModemManager says redraws the menu only when an entry reads differently: the
     // signal moving every few seconds is not one.
-    let mut modem_entries = demo::modem_entries();
+    let mut modem_entries = menus::modem_entries();
     // The Net Sharing row as last drawn, and when it was last read: `cz-share` starts,
     // refuses and stops sharing on its own, with no key pressed.
     let mut share_shown = (
@@ -5124,7 +5124,7 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
         AuthorizeKey(String),
         None,
         #[cfg(feature = "remote")]
-        Https(demo::HttpsAction),
+        Https(menus::HttpsAction),
         InstallDeps,
         Uninstall(usize),
         Install(usize),
@@ -5369,9 +5369,9 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
         }
     }
     #[cfg(feature = "remote")]
-    fn certificate_prompt(action: demo::HttpsAction) -> Dialog {
-        use demo::HttpsAction::*;
+    fn certificate_prompt(action: menus::HttpsAction) -> Dialog {
         use flipper_ui::remote::Certificate;
+        use menus::HttpsAction::*;
         let cert = Certificate::current();
         let (right, lines) = match action {
             Fingerprint => return certificate_info(cert.fingerprint()),
@@ -5450,7 +5450,7 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
     // it: the switcher's cards, or an app in front. Both hide the question
     // without answering it, and uncovering has to bring it back.
     let mut last_dialog: (bool, Option<DialogShown>) = (false, None);
-    let mut last_menu_buttons: [&'static str; 5] = demo::SOFT_LABELS;
+    let mut last_menu_buttons: [&'static str; 5] = menus::SOFT_LABELS;
 
     // Which chevron of a selected toggle row is flashing, and until when.
     let mut arrow: Option<(i32, Instant)> = None;
@@ -5629,7 +5629,7 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
     // to come back with it: the main menu draws none and a submenu draws its own.
     macro_rules! menu_again {
         () => {{
-            demo::apply_stack(&screen, &stack, &net_now);
+            menus::apply_stack(&screen, &stack, &net_now);
             screen.set_screen(Screen::Menu);
         }};
     }
@@ -6211,10 +6211,13 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
     // Open one of the detail screens from the menu row under the cursor.
     macro_rules! open_detail {
         ($which:expr) => {{
-            let which: demo::Detail = $which;
+            let which: menus::Detail = $which;
             // A `5G Modem` entry opens its own modem.
-            live = Some(if which == demo::Detail::Modem {
-                detail::Live::modem(demo::modem_key(&demo::rows(stack.last().unwrap().0), selected))
+            live = Some(if which == menus::Detail::Modem {
+                detail::Live::modem(menus::modem_key(
+                    &menus::rows(stack.last().unwrap().0),
+                    selected,
+                ))
             } else {
                 detail::Live::open(which)
             });
@@ -6229,11 +6232,11 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
             // which is what the prototype's stack-derived breadcrumb gives.
             stack.last_mut().unwrap().1 = selected;
             stack.last_mut().unwrap().2 = scroll;
-            let trail = demo::crumb(&stack, which.title());
+            let trail = menus::crumb(&stack, which.title());
             screen.set_breadcrumb(trail.as_str().into());
             screen.set_screen(match which {
-                demo::Detail::Ethernet => Screen::Ethernet,
-                demo::Detail::Modem => Screen::Modem,
+                menus::Detail::Ethernet => Screen::Ethernet,
+                menus::Detail::Modem => Screen::Modem,
                 _ => Screen::Detail,
             });
             eprintln!("detail         {}", which.title());
@@ -6246,12 +6249,12 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
     macro_rules! toggle {
         ($row:expr) => {{
             match $row.act {
-                demo::Act::DebugMode => {
+                menus::Act::DebugMode => {
                     let top = stack.last_mut().unwrap();
                     (top.1, top.2) = (selected, scroll);
                     let held: Vec<_> = stack
                         .iter()
-                        .map(|(menu, sel, _)| demo::rows(menu).get(*sel as usize).copied())
+                        .map(|(menu, sel, _)| menus::rows(menu).get(*sel as usize).copied())
                         .collect();
                     let on = !flipper_ui::settings::debug_mode();
                     flipper_ui::settings::set_debug_mode(on);
@@ -6259,7 +6262,7 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
                     for ((menu, sel, scroll), row) in stack.iter_mut().zip(held) {
                         let Some(row) = row else { continue };
                         if let Some(at) =
-                            demo::rows(menu).iter().position(|r| std::ptr::eq(*r, row))
+                            menus::rows(menu).iter().position(|r| std::ptr::eq(*r, row))
                         {
                             let moved = at as i32 - *sel;
                             *sel += moved;
@@ -6267,7 +6270,7 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
                         }
                     }
                     (_, selected, scroll) = *stack.last().unwrap();
-                    demo::apply_stack(&screen, &stack, &net_now);
+                    menus::apply_stack(&screen, &stack, &net_now);
                 }
                 _ => {
                     net.set_airplane(!net_now.airplane);
@@ -6285,8 +6288,8 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
             let menu = stack.last().unwrap().0;
             let items = screen.get_items();
             let held = slint::Model::row_data(&items, selected as usize).map(|item| item.label);
-            demo::apply_stack(&screen, &stack, &net_now);
-            let at = demo::rows(menu).iter().position(|r| held.as_deref() == Some(r.label));
+            menus::apply_stack(&screen, &stack, &net_now);
+            let at = menus::rows(menu).iter().position(|r| held.as_deref() == Some(r.label));
             selected = at.unwrap_or(0) as i32;
             window.request_redraw();
         }};
@@ -6328,7 +6331,7 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
             }
             reset_menu_root(&mut stack);
             (_, selected, scroll) = stack[0];
-            demo::apply_menu(&screen, stack[0].0, &net_now);
+            menus::apply_menu(&screen, stack[0].0, &net_now);
             screen.set_breadcrumb("".into());
             screen.set_screen(Screen::Idle);
             window.request_redraw();
@@ -6483,13 +6486,13 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
                                 }
                                 None => {}
                             }
-                            demo::apply_stack(&screen, &stack, &net_now);
+                            menus::apply_stack(&screen, &stack, &net_now);
                             false
                         } else if purpose == Purpose::NewVault {
                             if let Some(passphrase) = panel.new_passphrase(&mut frame)? {
                                 eprintln!("vault          creating");
                                 harden = cz::vault::create(passphrase, false);
-                                demo::apply_stack(&screen, &stack, &net_now);
+                                menus::apply_stack(&screen, &stack, &net_now);
                             }
                             false
                         } else if matches!(
@@ -6604,7 +6607,7 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
                                             "vault          creating, with the login password"
                                         );
                                         let job = cz::vault::create(password, true);
-                                        demo::apply_stack(&screen, &stack, &net_now);
+                                        menus::apply_stack(&screen, &stack, &net_now);
                                         job
                                     }
                                     None => None,
@@ -6642,7 +6645,7 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
                     (Purpose::Confirm, true) => {
                         cz::security::set_unlock(cz::security::Unlock::Password);
                         if screen.get_screen() == Screen::Menu {
-                            demo::apply_stack(&screen, &stack, &net_now);
+                            menus::apply_stack(&screen, &stack, &net_now);
                         }
                         window.request_redraw();
                     }
@@ -6766,7 +6769,7 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
                     continue;
                 }
             };
-            if !demo::can_host_apps() {
+            if !menus::can_host_apps() {
                 req.err("cannot host apps");
                 continue;
             }
@@ -7216,7 +7219,7 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
         let seen = cz::security::audit_generation();
         if seen != security_seen {
             security_seen = seen;
-            if screen.get_screen() == Screen::Menu && demo::is_security_menu(current) {
+            if screen.get_screen() == Screen::Menu && menus::is_security_menu(current) {
                 redraw_rows!();
             }
         }
@@ -7227,10 +7230,10 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
             tunnel_seen = tun_gen;
             let current = stack.last().unwrap().0;
             if screen.get_screen() == Screen::Menu
-                && (demo::is_network_menu(current) || demo::is_kali_menu(current))
+                && (menus::is_network_menu(current) || menus::is_kali_menu(current))
             {
-                demo::apply_stack(&screen, &stack, &net_now);
-                screen.set_menu_buttons(demo::labels(&demo::menu_buttons(current, selected)));
+                menus::apply_stack(&screen, &stack, &net_now);
+                screen.set_menu_buttons(menus::labels(&menus::menu_buttons(current, selected)));
                 window.request_redraw();
             }
         }
@@ -7525,10 +7528,10 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
                     strip_for = None;
                 }
                 apply_status(&screen, now);
-                if demo::is_network_menu(stack.last().unwrap().0)
+                if menus::is_network_menu(stack.last().unwrap().0)
                     && screen.get_screen() == Screen::Menu
                 {
-                    demo::apply_stack(&screen, &stack, &net_now);
+                    menus::apply_stack(&screen, &stack, &net_now);
                 }
                 let log_key = (
                     now.battery,
@@ -7597,7 +7600,7 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
         // half deaf.
         let fs_changed = cz.cfg_watch.poll_changed();
         if fs_changed {
-            if demo::is_security_menu(stack.last().unwrap().0) {
+            if menus::is_security_menu(stack.last().unwrap().0) {
                 cz::security::redraw_status();
             }
             cz::security::refresh_settings();
@@ -7609,7 +7612,7 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
                 }
                 apply_status(&screen, now);
                 if screen.get_screen() == Screen::Menu {
-                    demo::apply_stack(&screen, &stack, &net_now);
+                    menus::apply_stack(&screen, &stack, &net_now);
                 }
             }
         }
@@ -7622,7 +7625,7 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
                     choice.palette()
                 );
                 if screen.get_screen() == Screen::Menu {
-                    demo::apply_stack(&screen, &stack, &net_now);
+                    menus::apply_stack(&screen, &stack, &net_now);
                 }
                 window.request_redraw();
             }
@@ -7662,7 +7665,7 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
                 cz.last_stealth_shown = stealth_now;
                 link_scroll = apply_idle(&screen, &idle, link_scroll);
                 if screen.get_screen() == Screen::Menu {
-                    demo::apply_stack(&screen, &stack, &net_now);
+                    menus::apply_stack(&screen, &stack, &net_now);
                 }
             }
         }
@@ -7974,7 +7977,7 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
                     }
                     mgr_dirty = true;
                     if screen.get_screen() == Screen::Menu {
-                        demo::apply_stack(&screen, &stack, &net_now);
+                        menus::apply_stack(&screen, &stack, &net_now);
                     }
                     dialog = match outcome {
                         Ok(()) => {
@@ -8013,7 +8016,7 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
                 }
                 cz::security::audit_again();
                 if screen.get_screen() == Screen::Menu {
-                    demo::apply_stack(&screen, &stack, &net_now);
+                    menus::apply_stack(&screen, &stack, &net_now);
                     window.request_redraw();
                 }
             }
@@ -8043,8 +8046,8 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
                     let dialog_free =
                         dialog.as_ref().is_none_or(|d| d.act == DialogAct::LowBattery);
                     if dialog_free && screen.get_screen() == Screen::Menu {
-                        demo::apply_stack(&screen, &stack, &net_now);
-                        screen.set_menu_buttons(demo::labels(&demo::menu_buttons(
+                        menus::apply_stack(&screen, &stack, &net_now);
+                        screen.set_menu_buttons(menus::labels(&menus::menu_buttons(
                             stack.last().unwrap().0,
                             selected,
                         )));
@@ -8059,8 +8062,8 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
                         apply_status(&screen, now);
                     }
                     if screen.get_screen() == Screen::Menu {
-                        demo::apply_stack(&screen, &stack, &net_now);
-                        screen.set_menu_buttons(demo::labels(&demo::menu_buttons(
+                        menus::apply_stack(&screen, &stack, &net_now);
+                        screen.set_menu_buttons(menus::labels(&menus::menu_buttons(
                             stack.last().unwrap().0,
                             selected,
                         )));
@@ -8087,8 +8090,8 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
                     qr_session = None;
                     cz::qr_scanner::QrScanSession::apply(&screen, None);
                     if let Some(import) = result {
-                        demo::apply_stack(&screen, &stack, &net_now);
-                        screen.set_menu_buttons(demo::labels(&demo::menu_buttons(
+                        menus::apply_stack(&screen, &stack, &net_now);
+                        screen.set_menu_buttons(menus::labels(&menus::menu_buttons(
                             stack.last().unwrap().0,
                             selected,
                         )));
@@ -8185,7 +8188,7 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
                                     m.forget_card();
                                     m.page = flipper_ui::modem::Page::Main;
                                     screen.set_breadcrumb(
-                                        demo::crumb(&stack, demo::Detail::Modem.title())
+                                        menus::crumb(&stack, menus::Detail::Modem.title())
                                             .as_str()
                                             .into(),
                                     );
@@ -9417,24 +9420,24 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
                             Some((cz::dropdown::Choice::Unlock, _)) => {
                                 dropdown = None;
                                 cz::security::set_unlock(cz::security::Unlock::Keys);
-                                demo::apply_stack(&screen, &stack, &net_now);
+                                menus::apply_stack(&screen, &stack, &net_now);
                             }
                             Some((cz::dropdown::Choice::VaultSize, at)) => {
                                 dropdown = None;
                                 cz::vault::set_size(at);
-                                demo::apply_stack(&screen, &stack, &net_now);
+                                menus::apply_stack(&screen, &stack, &net_now);
                             }
                             Some((cz::dropdown::Choice::VaultPassphrase, at)) => {
                                 dropdown = None;
                                 cz::vault::set_own_passphrase(at == 1);
-                                demo::apply_stack(&screen, &stack, &net_now);
+                                menus::apply_stack(&screen, &stack, &net_now);
                             }
                             // Keys only shows the keys that will still log in first,
                             // or says that none would.
                             Some((cz::dropdown::Choice::LowBattery, at)) => {
                                 dropdown = None;
                                 cz::low_battery::set_threshold(cz::low_battery::THRESHOLDS[at]);
-                                demo::apply_stack(&screen, &stack, &net_now);
+                                menus::apply_stack(&screen, &stack, &net_now);
                             }
                             Some((cz::dropdown::Choice::Ssh, at)) => {
                                 use cz::security::Ssh;
@@ -9452,7 +9455,7 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
                                     eprintln!("security       SSH to {to:?}");
                                     harden = Some(cz::security::set_ssh(to));
                                 }
-                                demo::apply_stack(&screen, &stack, &net_now);
+                                menus::apply_stack(&screen, &stack, &net_now);
                             }
                             // Asking only once the password is confirmed, and never
                             // for the password everyone knows.
@@ -9468,7 +9471,7 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
                                     eprintln!("security       sudo to need no password");
                                     harden = Some(cz::security::set_sudo(false, None));
                                 }
-                                demo::apply_stack(&screen, &stack, &net_now);
+                                menus::apply_stack(&screen, &stack, &net_now);
                             }
                             Some((cz::dropdown::Choice::VncEncryption, at)) => {
                                 dropdown = None;
@@ -9479,7 +9482,7 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
                                         == cz::vnc_password::Encryption::Required;
                                     harden = Some(cz::vnc_password::require_encryption(required));
                                 }
-                                demo::apply_stack(&screen, &stack, &net_now);
+                                menus::apply_stack(&screen, &stack, &net_now);
                             }
                             Some((cz::dropdown::Choice::TunnelScene, at)) => {
                                 dropdown = None;
@@ -9502,7 +9505,7 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
                                         dialog_soon_since = Some(Instant::now());
                                     }
                                 }
-                                demo::apply_stack(&screen, &stack, &net_now);
+                                menus::apply_stack(&screen, &stack, &net_now);
                                 window.request_redraw();
                             }
                             Some((cz::dropdown::Choice::TunnelProfile, at)) => {
@@ -9525,7 +9528,7 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
                                     dialog_soon = Some(rx);
                                     dialog_soon_since = Some(Instant::now());
                                 }
-                                demo::apply_stack(&screen, &stack, &net_now);
+                                menus::apply_stack(&screen, &stack, &net_now);
                                 window.request_redraw();
                             }
                             Some((cz::dropdown::Choice::ShareUplink, at)) => {
@@ -9553,7 +9556,7 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
                                     dialog_soon = Some(rx);
                                     dialog_soon_since = Some(Instant::now());
                                 }
-                                demo::apply_stack(&screen, &stack, &net_now);
+                                menus::apply_stack(&screen, &stack, &net_now);
                                 window.request_redraw();
                             }
                             None => dropdown = None,
@@ -10207,7 +10210,7 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
                 continue;
             }
 
-            let visible = demo::rows(stack.last().unwrap().0);
+            let visible = menus::rows(stack.last().unwrap().0);
             let rows = visible.len() as i32;
             let Some(row) = visible.get(selected as usize).copied() else {
                 redraw_rows!();
@@ -10215,34 +10218,34 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
             };
             let is_toggle = matches!(
                 row.act,
-                demo::Act::Airplane
-                    | demo::Act::DebugMode
-                    | demo::Act::Rail(_)
-                    | demo::Act::Stealth
-                    | demo::Act::CapUart
-                    | demo::Act::LockAtBoot
-            ) || matches!(row.act, demo::Act::Vault(v) if v.toggles());
+                menus::Act::Airplane
+                    | menus::Act::DebugMode
+                    | menus::Act::Rail(_)
+                    | menus::Act::Stealth
+                    | menus::Act::CapUart
+                    | menus::Act::LockAtBoot
+            ) || matches!(row.act, menus::Act::Vault(v) if v.toggles());
             let is_step = matches!(
                 row.act,
-                demo::Act::Theme
-                    | demo::Act::AppScale
-                    | demo::Act::Backlight
-                    | demo::Act::LcdTimeout
-                    | demo::Act::AutoLock
-                    | demo::Act::Audio
-                    | demo::Act::UsbGadget
-                    | demo::Act::HdmiMode
-                    | demo::Act::KbdLayout
-                    | demo::Act::DesktopVnc
-                    | demo::Act::DesktopWs
-                    | demo::Act::DesktopLayout
-                    | demo::Act::DesktopAudioSink
-                    | demo::Act::DesktopRes
-                    | demo::Act::WebKvm
-                    | demo::Act::KvmPinRotate
-                    | demo::Act::Sharing
-                    | demo::Act::TunnelRow(cz::tunnel::TunnelRow::Storage)
-                    | demo::Act::SearchEngine
+                menus::Act::Theme
+                    | menus::Act::AppScale
+                    | menus::Act::Backlight
+                    | menus::Act::LcdTimeout
+                    | menus::Act::AutoLock
+                    | menus::Act::Audio
+                    | menus::Act::UsbGadget
+                    | menus::Act::HdmiMode
+                    | menus::Act::KbdLayout
+                    | menus::Act::DesktopVnc
+                    | menus::Act::DesktopWs
+                    | menus::Act::DesktopLayout
+                    | menus::Act::DesktopAudioSink
+                    | menus::Act::DesktopRes
+                    | menus::Act::WebKvm
+                    | menus::Act::KvmPinRotate
+                    | menus::Act::Sharing
+                    | menus::Act::TunnelRow(cz::tunnel::TunnelRow::Storage)
+                    | menus::Act::SearchEngine
             );
 
             match (on_menu_now, event.key) {
@@ -10252,16 +10255,16 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
                         let (menu, sel, scr) = *stack.last().unwrap();
                         selected = sel;
                         scroll = scr;
-                        demo::apply_stack(&screen, &stack, &net_now);
+                        menus::apply_stack(&screen, &stack, &net_now);
                         eprintln!(
                             "menu           back to {}",
                             if menu.title.is_empty() { "main" } else { menu.title }
                         );
                     } else {
-                        if !std::ptr::eq(stack[0].0, &demo::MAIN) {
+                        if !std::ptr::eq(stack[0].0, &menus::MAIN) {
                             reset_menu_root(&mut stack);
                             (_, selected, scroll) = stack[0];
-                            demo::apply_stack(&screen, &stack, &net_now);
+                            menus::apply_stack(&screen, &stack, &net_now);
                         }
                         screen.set_screen(Screen::Idle);
                         eprintln!("screen         idle");
@@ -10272,9 +10275,9 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
                 // A row picked from a dropdown opens it, whichever way it is asked to
                 // change: what would happen is shown before anything does.
                 (true, FlipperKey::Ok | FlipperKey::Run | FlipperKey::Left | FlipperKey::Right)
-                    if demo::dropdown_of(&row.act).is_some() =>
+                    if menus::dropdown_of(&row.act).is_some() =>
                 {
-                    let choice = demo::dropdown_of(&row.act).unwrap();
+                    let choice = menus::dropdown_of(&row.act).unwrap();
                     let runs_security_job = matches!(
                         choice,
                         cz::dropdown::Choice::Ssh
@@ -10302,20 +10305,20 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
                 }
                 #[cfg(feature = "remote")]
                 (true, FlipperKey::Left | FlipperKey::Right)
-                    if matches!(row.stat, demo::Stat::KvmHttps) =>
+                    if matches!(row.stat, menus::Stat::KvmHttps) =>
                 {
                     // Use the same confirmation as Enter before switching protocols.
                     press.row(FlipperKey::Ok, Instant::now() + flash);
                 }
                 (true, FlipperKey::Left) | (true, FlipperKey::Right) if is_toggle => {
                     match row.act {
-                        demo::Act::Airplane | demo::Act::DebugMode => toggle!(row),
-                        demo::Act::Rail(rail) => {
+                        menus::Act::Airplane | menus::Act::DebugMode => toggle!(row),
+                        menus::Act::Rail(rail) => {
                             rail.toggle();
                         }
-                        demo::Act::LockAtBoot => cz::security::toggle_lock_at_boot(),
-                        demo::Act::Vault(row) => cz::vault::toggle(row),
-                        demo::Act::Stealth => {
+                        menus::Act::LockAtBoot => cz::security::toggle_lock_at_boot(),
+                        menus::Act::Vault(row) => cz::vault::toggle(row),
+                        menus::Act::Stealth => {
                             if flipper_ui::leds::cz::toggle_stealth() {
                                 cz.last_stealth_shown = flipper_ui::leds::cz::stealth_enabled();
                                 link_scroll = apply_idle(&screen, &idle, link_scroll);
@@ -10325,7 +10328,7 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
                                 }
                             }
                         }
-                        demo::Act::CapUart => {
+                        menus::Act::CapUart => {
                             if let Some(next) = flipper_ui::leds::cz::toggle_cap_uart() {
                                 if next != flipper_ui::leds::cz::cap_uart_live() {
                                     dialog = Some(Dialog {
@@ -10349,12 +10352,12 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
                         if event.key == FlipperKey::Left { 1 } else { 2 },
                         Instant::now() + Duration::from_millis(timing::CHEVRON_FLASH_MS as u64),
                     ));
-                    demo::apply_stack(&screen, &stack, &net_now);
+                    menus::apply_stack(&screen, &stack, &net_now);
                 }
                 (true, FlipperKey::Left) | (true, FlipperKey::Right) if is_step => {
                     let right = event.key == FlipperKey::Right;
                     let moved = match row.act {
-                        demo::Act::Theme => {
+                        menus::Act::Theme => {
                             let next = flipper_ui::theme_choice::step_and_save(right);
                             flipper_ui::apply_slint_palette!(
                                 screen.global::<flipper_ui::ui::FlipperTheme>(),
@@ -10363,18 +10366,18 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
                             window.request_redraw();
                             true
                         }
-                        demo::Act::AppScale => {
+                        menus::Act::AppScale => {
                             flipper_ui::scale::step_and_save_mode(right);
                             true
                         }
-                        demo::Act::Backlight => flipper_ui::leds::cz::step_backlight(right),
-                        demo::Act::LcdTimeout => flipper_ui::leds::cz::step_lcd_timeout(right),
-                        demo::Act::AutoLock => cz::security::step_auto_lock(right),
-                        demo::Act::Audio => flipper_ui::audio::step_volume(right),
-                        demo::Act::UsbGadget => flipper_ui::leds::cz::step_usb_gadget(right),
-                        demo::Act::HdmiMode => flipper_ui::leds::cz::step_hdmi_mode(right),
-                        demo::Act::KbdLayout => flipper_ui::leds::cz::step_kbd_layout(right),
-                        demo::Act::DesktopVnc => {
+                        menus::Act::Backlight => flipper_ui::leds::cz::step_backlight(right),
+                        menus::Act::LcdTimeout => flipper_ui::leds::cz::step_lcd_timeout(right),
+                        menus::Act::AutoLock => cz::security::step_auto_lock(right),
+                        menus::Act::Audio => flipper_ui::audio::step_volume(right),
+                        menus::Act::UsbGadget => flipper_ui::leds::cz::step_usb_gadget(right),
+                        menus::Act::HdmiMode => flipper_ui::leds::cz::step_hdmi_mode(right),
+                        menus::Act::KbdLayout => flipper_ui::leds::cz::step_kbd_layout(right),
+                        menus::Act::DesktopVnc => {
                             let next = flipper_ui::desktop::next_vnc(right);
                             if next == "lan" && cz::vnc_password::has_default_password() {
                                 dialog = Some(lan_vnc_dialog());
@@ -10383,11 +10386,11 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
                                 switch_vnc!(next)
                             }
                         }
-                        demo::Act::DesktopWs => flipper_ui::desktop::step_workspace(right),
-                        demo::Act::DesktopLayout => flipper_ui::desktop::step_layout(right),
-                        demo::Act::DesktopAudioSink => flipper_ui::desktop::toggle_audio_sink(),
-                        demo::Act::DesktopRes => flipper_ui::desktop::step_resolution(right),
-                        demo::Act::WebKvm => {
+                        menus::Act::DesktopWs => flipper_ui::desktop::step_workspace(right),
+                        menus::Act::DesktopLayout => flipper_ui::desktop::step_layout(right),
+                        menus::Act::DesktopAudioSink => flipper_ui::desktop::toggle_audio_sink(),
+                        menus::Act::DesktopRes => flipper_ui::desktop::step_resolution(right),
+                        menus::Act::WebKvm => {
                             flipper_ui::leds::cz::step_web_kvm_mode(right);
                             #[cfg(feature = "remote")]
                             {
@@ -10395,16 +10398,16 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
                             }
                             true
                         }
-                        demo::Act::KvmPinRotate => {
+                        menus::Act::KvmPinRotate => {
                             cz::kvm_pin::step_rotate();
                             true
                         }
-                        demo::Act::Sharing => {
+                        menus::Act::Sharing => {
                             flipper_ui::leds::cz::step_share(right);
                             true
                         }
-                        demo::Act::TunnelRow(trow) => cz::tunnel::step_row(trow, right),
-                        demo::Act::SearchEngine => cz::search_engine::step(right),
+                        menus::Act::TunnelRow(trow) => cz::tunnel::step_row(trow, right),
+                        menus::Act::SearchEngine => cz::search_engine::step(right),
                         _ => false,
                     };
                     if moved {
@@ -10412,17 +10415,17 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
                             if right { 2 } else { 1 },
                             Instant::now() + Duration::from_millis(timing::CHEVRON_FLASH_MS as u64),
                         ));
-                        demo::apply_stack(&screen, &stack, &net_now);
+                        menus::apply_stack(&screen, &stack, &net_now);
                     }
                 }
                 // Enter on the layout row's `More...` opens the picker, below.
                 (true, FlipperKey::Ok) | (true, FlipperKey::Run)
                     if is_step
-                        && !(matches!(row.act, demo::Act::KbdLayout)
+                        && !(matches!(row.act, menus::Act::KbdLayout)
                             && flipper_ui::leds::cz::kbd_on_more()) =>
                 {
                     let moved = match row.act {
-                        demo::Act::Theme => {
+                        menus::Act::Theme => {
                             let next = flipper_ui::theme_choice::step_and_save(true);
                             flipper_ui::apply_slint_palette!(
                                 screen.global::<flipper_ui::ui::FlipperTheme>(),
@@ -10431,18 +10434,18 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
                             window.request_redraw();
                             true
                         }
-                        demo::Act::AppScale => {
+                        menus::Act::AppScale => {
                             flipper_ui::scale::step_and_save_mode(true);
                             true
                         }
-                        demo::Act::Backlight => flipper_ui::leds::cz::cycle_backlight(),
-                        demo::Act::LcdTimeout => flipper_ui::leds::cz::cycle_lcd_timeout(),
-                        demo::Act::AutoLock => cz::security::cycle_auto_lock(),
-                        demo::Act::Audio => flipper_ui::audio::toggle_mute(),
-                        demo::Act::UsbGadget => flipper_ui::leds::cz::step_usb_gadget(true),
-                        demo::Act::HdmiMode => flipper_ui::leds::cz::step_hdmi_mode(true),
-                        demo::Act::KbdLayout => flipper_ui::leds::cz::step_kbd_layout(true),
-                        demo::Act::DesktopVnc => {
+                        menus::Act::Backlight => flipper_ui::leds::cz::cycle_backlight(),
+                        menus::Act::LcdTimeout => flipper_ui::leds::cz::cycle_lcd_timeout(),
+                        menus::Act::AutoLock => cz::security::cycle_auto_lock(),
+                        menus::Act::Audio => flipper_ui::audio::toggle_mute(),
+                        menus::Act::UsbGadget => flipper_ui::leds::cz::step_usb_gadget(true),
+                        menus::Act::HdmiMode => flipper_ui::leds::cz::step_hdmi_mode(true),
+                        menus::Act::KbdLayout => flipper_ui::leds::cz::step_kbd_layout(true),
+                        menus::Act::DesktopVnc => {
                             let next = flipper_ui::desktop::next_vnc(true);
                             if next == "lan" && cz::vnc_password::has_default_password() {
                                 dialog = Some(lan_vnc_dialog());
@@ -10451,11 +10454,11 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
                                 switch_vnc!(next)
                             }
                         }
-                        demo::Act::DesktopWs => flipper_ui::desktop::step_workspace(true),
-                        demo::Act::DesktopLayout => flipper_ui::desktop::step_layout(true),
-                        demo::Act::DesktopAudioSink => flipper_ui::desktop::toggle_audio_sink(),
-                        demo::Act::DesktopRes => flipper_ui::desktop::step_resolution(true),
-                        demo::Act::WebKvm => {
+                        menus::Act::DesktopWs => flipper_ui::desktop::step_workspace(true),
+                        menus::Act::DesktopLayout => flipper_ui::desktop::step_layout(true),
+                        menus::Act::DesktopAudioSink => flipper_ui::desktop::toggle_audio_sink(),
+                        menus::Act::DesktopRes => flipper_ui::desktop::step_resolution(true),
+                        menus::Act::WebKvm => {
                             flipper_ui::leds::cz::step_web_kvm_mode(true);
                             #[cfg(feature = "remote")]
                             {
@@ -10463,16 +10466,16 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
                             }
                             true
                         }
-                        demo::Act::KvmPinRotate => {
+                        menus::Act::KvmPinRotate => {
                             cz::kvm_pin::step_rotate();
                             true
                         }
-                        demo::Act::Sharing => {
+                        menus::Act::Sharing => {
                             flipper_ui::leds::cz::step_share(true);
                             true
                         }
-                        demo::Act::TunnelRow(trow) => cz::tunnel::step_row(trow, true),
-                        demo::Act::SearchEngine => cz::search_engine::step(true),
+                        menus::Act::TunnelRow(trow) => cz::tunnel::step_row(trow, true),
+                        menus::Act::SearchEngine => cz::search_engine::step(true),
                         _ => false,
                     };
                     if moved {
@@ -10480,18 +10483,18 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
                             2,
                             Instant::now() + Duration::from_millis(timing::CHEVRON_FLASH_MS as u64),
                         ));
-                        demo::apply_stack(&screen, &stack, &net_now);
+                        menus::apply_stack(&screen, &stack, &net_now);
                     }
                 }
                 (true, FlipperKey::Ok) | (true, FlipperKey::Run) if is_toggle => {
                     match row.act {
-                        demo::Act::Airplane | demo::Act::DebugMode => toggle!(row),
-                        demo::Act::Rail(rail) => {
+                        menus::Act::Airplane | menus::Act::DebugMode => toggle!(row),
+                        menus::Act::Rail(rail) => {
                             rail.toggle();
                         }
-                        demo::Act::LockAtBoot => cz::security::toggle_lock_at_boot(),
-                        demo::Act::Vault(row) => cz::vault::toggle(row),
-                        demo::Act::Stealth => {
+                        menus::Act::LockAtBoot => cz::security::toggle_lock_at_boot(),
+                        menus::Act::Vault(row) => cz::vault::toggle(row),
+                        menus::Act::Stealth => {
                             if flipper_ui::leds::cz::toggle_stealth() {
                                 cz.last_stealth_shown = flipper_ui::leds::cz::stealth_enabled();
                                 link_scroll = apply_idle(&screen, &idle, link_scroll);
@@ -10501,7 +10504,7 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
                                 }
                             }
                         }
-                        demo::Act::CapUart => {
+                        menus::Act::CapUart => {
                             if let Some(next) = flipper_ui::leds::cz::toggle_cap_uart() {
                                 if next != flipper_ui::leds::cz::cap_uart_live() {
                                     dialog = Some(Dialog {
@@ -10521,7 +10524,7 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
                         }
                         _ => {}
                     }
-                    demo::apply_stack(&screen, &stack, &net_now);
+                    menus::apply_stack(&screen, &stack, &net_now);
                 }
                 (true, FlipperKey::Ok) | (true, FlipperKey::Run) => {
                     press.row(FlipperKey::Ok, Instant::now() + flash);
@@ -10554,8 +10557,8 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
                 if let Some(d) = dialog.take().filter(|_| !covered) {
                     #[cfg(feature = "remote")]
                     if let (Some(4), DialogAct::Https(action)) = (slot, &d.act) {
-                        use demo::HttpsAction::*;
                         use flipper_ui::remote::Certificate;
+                        use menus::HttpsAction::*;
                         let change = match action {
                             Enable => Certificate::set_enabled(true),
                             Disable => Certificate::set_enabled(false),
@@ -10587,7 +10590,7 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
                                 });
                             }
                         }
-                        demo::apply_stack(&screen, &stack, &net_now);
+                        menus::apply_stack(&screen, &stack, &net_now);
                     }
                     if d.act == DialogAct::InstallDeps {
                         match (slot, deps.take()) {
@@ -10666,12 +10669,12 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
                     } else if slot == Some(4) && d.act == DialogAct::EnableUsbGadget {
                         let _ = flipper_ui::leds::cz::enable_usb_gadget_net();
                         if screen.get_screen() == Screen::Menu {
-                            demo::apply_stack(&screen, &stack, &net_now);
+                            menus::apply_stack(&screen, &stack, &net_now);
                         }
                         window.request_redraw();
                     } else if slot == Some(4) && d.act == DialogAct::VncLan {
                         if switch_vnc!("lan") && screen.get_screen() == Screen::Menu {
-                            demo::apply_stack(&screen, &stack, &net_now);
+                            menus::apply_stack(&screen, &stack, &net_now);
                         }
                         window.request_redraw();
                     } else if slot == Some(4) && d.act == DialogAct::EnterDesktopInput {
@@ -10809,7 +10812,7 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
                         } else {
                             eprintln!("vault          deleting");
                             harden = Some(cz::vault::remove());
-                            demo::apply_stack(&screen, &stack, &net_now);
+                            menus::apply_stack(&screen, &stack, &net_now);
                         }
                     } else if slot == Some(4) && d.act == DialogAct::UndoHarden {
                         confirm_for = Some(Confirmed::UndoHarden);
@@ -10833,7 +10836,7 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
                         net.set_airplane(false);
                         flipper_ui::mm::reset_all_after(flipper_ui::mm::RADIO_SETTLE);
                         // menu.js proceeds to the action the dialog interrupted.
-                        open_detail!(demo::Detail::Modem);
+                        open_detail!(menus::Detail::Modem);
                         if let Some(detail::Live::Modem(m)) = live.as_ref() {
                             m.switched();
                         }
@@ -11218,7 +11221,7 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
                             }
                             detail_offset = 0;
                             let trail =
-                                demo::crumb(&stack, &format!("5G Modem > {}", page.title()));
+                                menus::crumb(&stack, &format!("5G Modem > {}", page.title()));
                             screen.set_breadcrumb(trail.as_str().into());
                             screen.set_screen(Screen::Detail);
                             detail_dirty = true;
@@ -11263,7 +11266,7 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
                             if let Some(detail::Live::Modem(m)) = live.as_mut() {
                                 m.page = flipper_ui::modem::Page::Main;
                             }
-                            let trail = demo::crumb(&stack, demo::Detail::Modem.title());
+                            let trail = menus::crumb(&stack, menus::Detail::Modem.title());
                             screen.set_breadcrumb(trail.as_str().into());
                             screen.set_screen(Screen::Modem);
                             detail_dirty = true;
@@ -11273,7 +11276,7 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
                                 live = Some(system);
                                 detail_offset = offset;
                             }
-                            let trail = demo::crumb(&stack, demo::Detail::System.title());
+                            let trail = menus::crumb(&stack, menus::Detail::System.title());
                             screen.set_breadcrumb(trail.as_str().into());
                             detail_dirty = true;
                         }
@@ -11311,7 +11314,7 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
                                     act: DialogAct::None,
                                 });
                             }
-                            let trail = demo::crumb(&stack, demo::Detail::Desktop.title());
+                            let trail = menus::crumb(&stack, menus::Detail::Desktop.title());
                             screen.set_breadcrumb(trail.as_str().into());
                             detail_dirty = true;
                             was_app_panel = true;
@@ -11338,12 +11341,12 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
                             }
                             live = Some(detail::Live::Revisions(install));
                             detail_offset = 0;
-                            let trail = demo::crumb(
+                            let trail = menus::crumb(
                                 &stack,
                                 &format!(
                                     "{} > {}",
-                                    demo::Detail::System.title(),
-                                    demo::Detail::Revisions.title()
+                                    menus::Detail::System.title(),
+                                    menus::Detail::Revisions.title()
                                 ),
                             );
                             screen.set_breadcrumb(trail.as_str().into());
@@ -11517,7 +11520,7 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
                         screen.set_detail_at_start(false);
                         screen.set_detail_at_end(false);
                         let remove = if app.shipped() { "" } else { "Uninstall" };
-                        screen.set_detail_buttons(demo::labels(&["Back", "", "", "Run", remove]));
+                        screen.set_detail_buttons(menus::labels(&["Back", "", "", "Run", remove]));
                         screen.set_breadcrumb(manager_info_trail(app).as_str().into());
                         screen.set_screen(Screen::ManagerInfo);
                         eprintln!("screen         app manager: {}", app.name);
@@ -11653,10 +11656,10 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
                         Some(Act::SysMon) => {
                             apps = boot_apps.discover_now();
                             apps_dirty = true;
-                            if let Some(at) = demo::find_host_app(&apps, "sysmon") {
+                            if let Some(at) = menus::find_host_app(&apps, "sysmon") {
                                 let _ = begin_app!(at as i32);
                             } else {
-                                live = Some(detail::Live::open(demo::Detail::System));
+                                live = Some(detail::Live::open(menus::Detail::System));
                                 detail_offset = 0;
                                 detail_qr = false;
                                 detail_dirty = true;
@@ -11666,11 +11669,11 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
                         }
                         Some(Act::Kali) => {
                             stack.clear();
-                            stack.push((&demo::KALI, 0, 0));
+                            stack.push((&menus::KALI, 0, 0));
                             selected = 0;
                             scroll = 0;
-                            recents.open(demo::KALI.title, flipper_ui::switcher::Kind::Screen);
-                            demo::apply_menu(&screen, &demo::KALI, &net_now);
+                            recents.open(menus::KALI.title, flipper_ui::switcher::Kind::Screen);
+                            menus::apply_menu(&screen, &menus::KALI, &net_now);
                             screen.set_screen(Screen::Menu);
                         }
                         None => {}
@@ -11678,20 +11681,20 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
                 } else if (key == FlipperKey::Ok || key == FlipperKey::Run)
                     && screen.get_screen() == Screen::Menu
                 {
-                    let visible = demo::rows(stack.last().unwrap().0);
+                    let visible = menus::rows(stack.last().unwrap().0);
                     let Some(row) = visible.get(selected as usize).copied() else {
                         continue;
                     };
                     match &row.act {
-                        demo::Act::Sub(next) => {
+                        menus::Act::Sub(next) => {
                             // A submenu the switcher tracks joins the stack, and
                             // stays there: leaving it is not closing it, any more
                             // than backing out of an app stops the app. Kill in the
                             // switcher is what removes one.
-                            if demo::is_card_menu(next) {
+                            if menus::is_card_menu(next) {
                                 recents.open(next.title, flipper_ui::switcher::Kind::Screen);
                             }
-                            if std::ptr::eq(*next, &demo::TUNNEL_VPN) {
+                            if std::ptr::eq(*next, &menus::TUNNEL_VPN) {
                                 cz::tunnel::sync_from_live();
                             }
                             stack.last_mut().unwrap().1 = selected;
@@ -11699,10 +11702,10 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
                             stack.push((next, 0, 0));
                             selected = 0;
                             scroll = 0;
-                            demo::apply_stack(&screen, &stack, &net_now);
+                            menus::apply_stack(&screen, &stack, &net_now);
                             eprintln!("menu           {}", next.title);
                         }
-                        demo::Act::Manager => {
+                        menus::Act::Manager => {
                             recents.open(MANAGER_TITLE, flipper_ui::switcher::Kind::Screen);
                             apps = boot_apps.discover_now();
                             apps_dirty = true;
@@ -11723,7 +11726,7 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
                             press.cancel();
                             eprintln!("screen         app manager");
                         }
-                        demo::Act::Apps => {
+                        menus::Act::Apps => {
                             // Read the folder again: a bundle copied onto the
                             // device between two visits belongs in this list.
                             let scan = Instant::now();
@@ -11759,7 +11762,7 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
                         // The prototype blocks this row while airplane mode is on
                         // and offers to turn it off, rather than opening a modem
                         // whose radio is off.
-                        demo::Act::Detail(demo::Detail::Modem) if net_now.airplane => {
+                        menus::Act::Detail(menus::Detail::Modem) if net_now.airplane => {
                             dialog = Some(Dialog {
                                 lines: vec![
                                     "To use 5G Modem you need".into(),
@@ -11770,17 +11773,17 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
                                 act: DialogAct::ClearAirplane,
                             });
                         }
-                        demo::Act::Detail(which) => open_detail!(*which),
+                        menus::Act::Detail(which) => open_detail!(*which),
                         // The Wi-Fi page, with its two pollers. They start here and
                         // stop when the page is left, which is what wifi.js's
                         // enter() and exit() do: a scan list and the saved profiles
                         // are several nmcli processes a minute between them, and
                         // nothing else on the device wants either.
-                        demo::Act::Wifi => {
+                        menus::Act::Wifi => {
                             open_wifi!();
                             stack.last_mut().unwrap().1 = selected;
                             stack.last_mut().unwrap().2 = scroll;
-                            let trail = demo::crumb(&stack, "Wi-Fi");
+                            let trail = menus::crumb(&stack, "Wi-Fi");
                             screen.set_breadcrumb(trail.as_str().into());
                             screen.set_screen(Screen::Wifi);
                             // `pressed` is shared, so a flash still running here
@@ -11789,7 +11792,7 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
                             eprintln!("screen         wi-fi");
                         }
                         #[cfg(feature = "remote")]
-                        demo::Act::KvmHttps(action) => {
+                        menus::Act::KvmHttps(action) => {
                             dialog = Some(if remote.is_some() {
                                 Dialog {
                                     lines: vec!["Use the managed Web KVM".into(), "to configure HTTPS.".into()],
@@ -11799,23 +11802,23 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
                                 certificate_prompt(*action)
                             });
                         }
-                        demo::Act::KvmPinSet => {
+                        menus::Act::KvmPinSet => {
                             kb = Some(flipper_ui::keyboard::TextInput::draft(cz::kvm_pin::TITLE, ""));
                             kb_for = KbFor::KvmPin;
                             kb_dirty = true;
                             screen.set_screen(Screen::TextInput);
                             press.cancel();
                         }
-                        demo::Act::ChangePassword | demo::Act::GeneratePassword
-                        | demo::Act::ChangeVncPassword | demo::Act::GenerateVncPassword | demo::Act::ShowVncPassword
-                        | demo::Act::RotateHostKeys | demo::Act::Harden | demo::Act::UndoHarden
+                        menus::Act::ChangePassword | menus::Act::GeneratePassword
+                        | menus::Act::ChangeVncPassword | menus::Act::GenerateVncPassword | menus::Act::ShowVncPassword
+                        | menus::Act::RotateHostKeys | menus::Act::Harden | menus::Act::UndoHarden
                             if harden.is_some() =>
                         {
                             dialog = Some(busy_dialog());
                         }
-                        demo::Act::ChangePassword => change_password = Some(cz::unlock::Purpose::Change),
-                        demo::Act::Vault(_) if harden.is_some() => dialog = Some(busy_dialog()),
-                        demo::Act::Vault(row) => {
+                        menus::Act::ChangePassword => change_password = Some(cz::unlock::Purpose::Change),
+                        menus::Act::Vault(_) if harden.is_some() => dialog = Some(busy_dialog()),
+                        menus::Act::Vault(row) => {
                             use cz::{unlock::Purpose, vault::Row};
                             match row {
                                 Row::Create | Row::Remove => dialog = Some(vault_dialog(*row)),
@@ -11825,24 +11828,24 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
                                 Row::Lock => {
                                     eprintln!("vault          locking");
                                     harden = Some(cz::vault::lock_now());
-                                    demo::apply_stack(&screen, &stack, &net_now);
+                                    menus::apply_stack(&screen, &stack, &net_now);
                                 }
                                 _ => {}
                             }
                         }
-                        demo::Act::GeneratePassword => {
+                        menus::Act::GeneratePassword => {
                             confirm_for = Some(Confirmed::Preview(cz::unlock::Preview::Login));
                         }
-                        demo::Act::ChangeVncPassword => {
+                        menus::Act::ChangeVncPassword => {
                             change_password = Some(cz::unlock::Purpose::ChangeVnc);
                         }
-                        demo::Act::GenerateVncPassword => {
+                        menus::Act::GenerateVncPassword => {
                             confirm_for = Some(Confirmed::Preview(cz::unlock::Preview::NewVnc));
                         }
-                        demo::Act::ShowVncPassword => {
+                        menus::Act::ShowVncPassword => {
                             confirm_for = Some(Confirmed::Preview(cz::unlock::Preview::CurrentVnc));
                         }
-                        demo::Act::RotateHostKeys => {
+                        menus::Act::RotateHostKeys => {
                             dialog = Some(Dialog {
                                 lines: vec![
                                     "Replace SSH host keys?".into(),
@@ -11852,35 +11855,35 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
                                 left: "Cancel", right: "Replace", act: DialogAct::RotateHostKeys,
                             });
                         }
-                        demo::Act::Harden => {
+                        menus::Act::Harden => {
                             let (tx, rx) = std::sync::mpsc::channel();
                             std::thread::spawn(move || {
                                 let _ = tx.send(harden_dialog(&cz::security::plan()));
                             });
                             dialog_soon = Some(rx);
                         }
-                        demo::Act::UndoHarden => {
+                        menus::Act::UndoHarden => {
                             let (tx, rx) = std::sync::mpsc::channel();
                             std::thread::spawn(move || {
                                 let _ = tx.send(undo_dialog(&cz::security::undo_plan()));
                             });
                             dialog_soon = Some(rx);
                         }
-                        demo::Act::KvmPinNew => {
+                        menus::Act::KvmPinNew => {
                             cz::kvm_pin::renew();
                             #[cfg(feature = "remote")]
                             {
                                 cz.kvm_sync_now = true;
                             }
-                            demo::apply_stack(&screen, &stack, &net_now);
+                            menus::apply_stack(&screen, &stack, &net_now);
                         }
-                        demo::Act::Editor(i) => {
+                        menus::Act::Editor(i) => {
                             let ed = &cz::text_editor::EDITORS[*i];
                             if cz::text_editor::installed(*i) {
                                 if cz::text_editor::select(*i) {
                                     eprintln!("action         text editor {}", ed.name);
                                 }
-                                demo::apply_stack(&screen, &stack, &net_now);
+                                menus::apply_stack(&screen, &stack, &net_now);
                             } else {
                                 // Name what is being agreed to: its size, and that
                                 // it comes over the network.
@@ -11896,7 +11899,7 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
                                 });
                             }
                         }
-                        demo::Act::Package(i) if !cz::packages::installed(*i) => {
+                        menus::Act::Package(i) if !cz::packages::installed(*i) => {
                             let set = &cz::packages::PACKAGES[*i];
                             dialog = Some(Dialog {
                                 lines: vec![
@@ -11909,18 +11912,18 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
                                 act: DialogAct::InstallPackage(*i),
                             });
                         }
-                        demo::Act::Reboot => {
+                        menus::Act::Reboot => {
                             eprintln!("action         reboot");
                             if power.is_none() { power = Some(flipper_ui::system::power(false)); }
                         }
-                        demo::Act::Shutdown => {
+                        menus::Act::Shutdown => {
                             eprintln!("action         shutdown");
                             if power.is_none() { power = Some(flipper_ui::system::power(true)); }
                         }
-                        demo::Act::HostApp(bundle_key) => {
+                        menus::Act::HostApp(bundle_key) => {
                             apps = boot_apps.discover_now();
                             apps_dirty = true;
-                            if let Some(at) = demo::find_host_app(&apps, bundle_key) {
+                            if let Some(at) = menus::find_host_app(&apps, bundle_key) {
                                 press.cancel();
                                 let _ = begin_app!(at as i32);
                             } else {
@@ -11932,7 +11935,7 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
                                 });
                             }
                         }
-                        demo::Act::HelpDocs => {
+                        menus::Act::HelpDocs => {
                             if cz::packages::installed(cz::packages::BROWSER) {
                                 let url = detail::docs_url();
                                 let browse_args = ["--hud", "/usr/bin/cz-browser", url.as_str()];
@@ -11968,7 +11971,7 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
                                 was_app_panel = true;
                                 drop_pending = true;
                                 cz.backlight.wake(Instant::now());
-                                demo::apply_stack(&screen, &stack, &net_now);
+                                menus::apply_stack(&screen, &stack, &net_now);
                                 window.request_redraw();
                             } else {
                                 let set = &cz::packages::PACKAGES[cz::packages::BROWSER];
@@ -11984,9 +11987,9 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
                                 });
                             }
                         }
-                        demo::Act::FbApp { .. } | demo::Act::KbdLayout => {
+                        menus::Act::FbApp { .. } | menus::Act::KbdLayout => {
                             let (prog, args) = match row.act {
-                                demo::Act::FbApp { prog, args, .. } => (prog, args),
+                                menus::Act::FbApp { prog, args, .. } => (prog, args),
                                 _ => {
                                     flipper_ui::leds::cz::kbd_leave_more();
                                     flipper_ui::leds::cz::KBD_PICKER
@@ -12024,13 +12027,13 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
                             was_app_panel = true;
                             drop_pending = true;
                             cz.backlight.wake(Instant::now());
-                            demo::apply_stack(&screen, &stack, &net_now);
+                            menus::apply_stack(&screen, &stack, &net_now);
                             window.request_redraw();
                         }
-                        demo::Act::LockScreen => {
+                        menus::Act::LockScreen => {
                             lock.want_now = true;
                         }
-                        demo::Act::DesktopInput => {
+                        menus::Act::DesktopInput => {
                             stack.last_mut().unwrap().1 = selected;
                             stack.last_mut().unwrap().2 = scroll;
                             let res = run_desktop_input(
@@ -12058,7 +12061,7 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
                             cz.backlight.touch(Instant::now());
                             window.request_redraw();
                         }
-                        demo::Act::DesktopLaunch(subcmd) => {
+                        menus::Act::DesktopLaunch(subcmd) => {
                             let _ = flipper_ui::desktop::launch_desktop_action(subcmd);
                             notice = Some((
                                 vec![format!("Sent {} to Desktop", row.label)],
@@ -12066,13 +12069,13 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
                             ));
                             window.request_redraw();
                         }
-                        demo::Act::QrClipboard => {
+                        menus::Act::QrClipboard => {
                             let session = cz::qr_clipboard::open();
                             cz::qr_scanner::QrScanSession::apply(&screen, Some(&session));
                             qr_session = Some(session);
                             window.request_redraw();
                         }
-                        demo::Act::TunnelRow(trow) => {
+                        menus::Act::TunnelRow(trow) => {
                             if dialog_soon.is_some() || qr_session.is_some() {
                                 dialog = Some(busy_dialog());
                             } else if let Some(ram_only) = cz::tunnel::qr_scan_ram_only(*trow) {
@@ -12095,46 +12098,46 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
                                 dialog_soon = Some(rx);
                                 dialog_soon_since = Some(Instant::now());
                             } else {
-                                demo::apply_stack(&screen, &stack, &net_now);
-                                screen.set_menu_buttons(demo::labels(&demo::menu_buttons(
+                                menus::apply_stack(&screen, &stack, &net_now);
+                                screen.set_menu_buttons(menus::labels(&menus::menu_buttons(
                                     stack.last().unwrap().0,
                                     selected,
                                 )));
                                 window.request_redraw();
                             }
                         }
-                        demo::Act::Nothing
-                        | demo::Act::Airplane
-                        | demo::Act::DebugMode
-                        | demo::Act::Theme
-                        | demo::Act::AppScale
-                        | demo::Act::Backlight
-                        | demo::Act::LcdTimeout
-                        | demo::Act::LowBattery
-                        | demo::Act::LockMode
-                        | demo::Act::SshLogin
-                        | demo::Act::SudoMode
-                        | demo::Act::VncEncryption
-                        | demo::Act::AutoLock
-                        | demo::Act::LockAtBoot
-                        | demo::Act::Audio
-                        | demo::Act::Rail(_)
-                        | demo::Act::UsbGadget
-                        | demo::Act::HdmiMode
-                        | demo::Act::DesktopVnc
-                        | demo::Act::DesktopWs
-                        | demo::Act::DesktopLayout
-                        | demo::Act::DesktopAudioSink
-                        | demo::Act::DesktopRes
-                        | demo::Act::Stealth
-                        | demo::Act::WebKvm
-                        | demo::Act::KvmPinRotate
-                        | demo::Act::Sharing
-                        | demo::Act::ShareUplink
-                        | demo::Act::SearchEngine
+                        menus::Act::Nothing
+                        | menus::Act::Airplane
+                        | menus::Act::DebugMode
+                        | menus::Act::Theme
+                        | menus::Act::AppScale
+                        | menus::Act::Backlight
+                        | menus::Act::LcdTimeout
+                        | menus::Act::LowBattery
+                        | menus::Act::LockMode
+                        | menus::Act::SshLogin
+                        | menus::Act::SudoMode
+                        | menus::Act::VncEncryption
+                        | menus::Act::AutoLock
+                        | menus::Act::LockAtBoot
+                        | menus::Act::Audio
+                        | menus::Act::Rail(_)
+                        | menus::Act::UsbGadget
+                        | menus::Act::HdmiMode
+                        | menus::Act::DesktopVnc
+                        | menus::Act::DesktopWs
+                        | menus::Act::DesktopLayout
+                        | menus::Act::DesktopAudioSink
+                        | menus::Act::DesktopRes
+                        | menus::Act::Stealth
+                        | menus::Act::WebKvm
+                        | menus::Act::KvmPinRotate
+                        | menus::Act::Sharing
+                        | menus::Act::ShareUplink
+                        | menus::Act::SearchEngine
                         // Installed: the set has nothing more to offer.
-                        | demo::Act::Package(_)
-                        | demo::Act::CapUart => {}
+                        | menus::Act::Package(_)
+                        | menus::Act::CapUart => {}
                     }
                 }
             }
@@ -12422,7 +12425,7 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
             let again = matches!(&deps, Some(Deps::Done(_, Err(_)))) && deps_missing.is_some();
             // Back leaves the log in every state but the first check, which takes no keys.
             let back = if matches!(deps, Some(Deps::Checking(..))) { "" } else { "Back" };
-            screen.set_app_buttons(demo::labels(&if done {
+            screen.set_app_buttons(menus::labels(&if done {
                 [back, "", "", "", "Run"]
             } else if again {
                 [back, "", "", "", "Install"]
@@ -12474,7 +12477,7 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
                 screen.set_detail_selected(open.selected_row());
                 screen.set_detail_asides(open.asides());
                 screen.set_detail_offset(detail_offset);
-                screen.set_detail_buttons(demo::labels(&if detail_qr {
+                screen.set_detail_buttons(menus::labels(&if detail_qr {
                     cz::soft_keys::QR_BACK
                 } else {
                     open.buttons(detail_offset)
@@ -12525,13 +12528,13 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
 
         // A modem came, went, or a network/gadget summary says something new.
         let current_menu = stack.last().unwrap().0;
-        if (demo::is_network_menu(current_menu) || demo::is_kali_menu(current_menu))
+        if (menus::is_network_menu(current_menu) || menus::is_kali_menu(current_menu))
             && screen.get_screen() == Screen::Menu
         {
-            let fresh = demo::modem_entries();
+            let fresh = menus::modem_entries();
             if fresh != modem_entries {
                 modem_entries = fresh;
-                let count = demo::rows(current_menu).len();
+                let count = menus::rows(current_menu).len();
                 selected = selected.clamp(0, (count as i32 - 1).max(0));
                 scroll = clamp_menu_scroll(
                     scroll,
@@ -12539,8 +12542,9 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
                     count,
                     flipper_ui::theme::count::LIST_VISIBLE_ROWS,
                 );
-                demo::apply_stack(&screen, &stack, &net_now);
-                screen.set_menu_buttons(demo::labels(&demo::menu_buttons(current_menu, selected)));
+                menus::apply_stack(&screen, &stack, &net_now);
+                screen
+                    .set_menu_buttons(menus::labels(&menus::menu_buttons(current_menu, selected)));
             }
             if share_shown.1.elapsed() >= Duration::from_millis(500) {
                 let fresh = (
@@ -12552,11 +12556,11 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
                 share_shown.1 = Instant::now();
                 if fresh != share_shown.0 {
                     share_shown.0 = fresh;
-                    demo::apply_stack(&screen, &stack, &net_now);
+                    menus::apply_stack(&screen, &stack, &net_now);
                 }
             }
         }
-        if std::ptr::eq(stack.last().unwrap().0, &demo::TUNNEL_VPN)
+        if std::ptr::eq(stack.last().unwrap().0, &menus::TUNNEL_VPN)
             && screen.get_screen() == Screen::Menu
             && tunnel_live_shown.1.elapsed() >= Duration::from_millis(500)
         {
@@ -12567,7 +12571,7 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
             tunnel_live_shown.1 = Instant::now();
             if fresh != tunnel_live_shown.0 {
                 tunnel_live_shown.0 = fresh;
-                demo::apply_stack(&screen, &stack, &net_now);
+                menus::apply_stack(&screen, &stack, &net_now);
             }
         }
 
@@ -12589,7 +12593,7 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
                     .iter()
                     .position(|a| a.bundle.file_name().is_some_and(|f| f == BROWSER_BUNDLE));
                 match browser {
-                    Some(at) if demo::can_host_apps() => {
+                    Some(at) if menus::can_host_apps() => {
                         let page = flipper_ui::net::portal_page();
                         eprintln!("net            behind a captive portal, opening {page}");
                         launch_args = Some((apps[at].name.clone(), vec![page]));
@@ -12600,7 +12604,7 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
                     }
                 }
             }
-            demo::apply_stack(&screen, &stack, &net_now);
+            menus::apply_stack(&screen, &stack, &net_now);
             // The settings modal puts Disconnect at the top only for the live
             // connection, and which one that is may be what just changed.
             if let wifi::Modal::Details(d) = &mut wifi_modal {
@@ -12826,7 +12830,7 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
             Duration::from_millis(timing::ICON_FRAME_MS as u64)
         };
         if auto && last_auto.elapsed() >= auto_period {
-            selected = (selected + 1).rem_euclid(demo::rows(stack.last().unwrap().0).len() as i32);
+            selected = (selected + 1).rem_euclid(menus::rows(stack.last().unwrap().0).len() as i32);
             last_auto = Instant::now();
         }
 
@@ -12845,7 +12849,7 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
                 link_scroll = apply_idle(&screen, &idle, link_scroll);
                 // From idle too: the menu opens with the rows it already has.
                 if matches!(screen.get_screen(), Screen::Menu | Screen::Idle) {
-                    demo::apply_stack(&screen, &stack, &net_now);
+                    menus::apply_stack(&screen, &stack, &net_now);
                 }
                 #[cfg(feature = "remote")]
                 let web_keyboard = flipper_ui::remote::vnc::keyboard_tab_open();
@@ -12968,14 +12972,18 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
         // Keep the selection inside the viewport. Navigation wraps, so jumping
         // from the last row to the first has to scroll all the way back.
         let visible = flipper_ui::theme::count::LIST_VISIBLE_ROWS;
-        scroll =
-            clamp_menu_scroll(scroll, selected, demo::rows(stack.last().unwrap().0).len(), visible);
+        scroll = clamp_menu_scroll(
+            scroll,
+            selected,
+            menus::rows(stack.last().unwrap().0).len(),
+            visible,
+        );
 
         if screen.get_screen() == Screen::Menu {
-            let want_btns = demo::menu_buttons(stack.last().unwrap().0, selected);
+            let want_btns = menus::menu_buttons(stack.last().unwrap().0, selected);
             if want_btns != last_menu_buttons {
                 last_menu_buttons = want_btns;
-                screen.set_menu_buttons(demo::labels(&want_btns));
+                screen.set_menu_buttons(menus::labels(&want_btns));
             }
         }
         screen.set_selected(selected);
@@ -13078,7 +13086,7 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
         // newly selected row can land on frame 0, which is what the unselected row
         // was already showing, and the motion is missed entirely.
         let animates_icon = screen.get_screen() == Screen::Menu
-            && demo::rows(stack.last().unwrap().0)
+            && menus::rows(stack.last().unwrap().0)
                 .get(selected as usize)
                 .is_some_and(|r| r.frames > 1);
         if selected != last_selected {
@@ -13326,12 +13334,12 @@ mod switcher_settings_tests {
 
     #[test]
     fn idle_kali_has_no_menu_parent_and_home_restores_main() {
-        let mut stack = vec![(&demo::KALI, 0, 0)];
-        assert_eq!(open_screen(flipper_ui::ui::Screen::Menu, &stack), Some(demo::KALI.title));
+        let mut stack = vec![(&menus::KALI, 0, 0)];
+        assert_eq!(open_screen(flipper_ui::ui::Screen::Menu, &stack), Some(menus::KALI.title));
         reset_menu_root(&mut stack);
-        assert!(std::ptr::eq(stack[0].0, &demo::MAIN));
+        assert!(std::ptr::eq(stack[0].0, &menus::MAIN));
 
-        let mut stack = vec![(&demo::MAIN, 4, 1), (&demo::KALI, 0, 0)];
+        let mut stack = vec![(&menus::MAIN, 4, 1), (&menus::KALI, 0, 0)];
         reset_menu_root(&mut stack);
         assert_eq!(stack.len(), 1);
         assert_eq!((stack[0].1, stack[0].2), (4, 1));
@@ -13341,10 +13349,10 @@ mod switcher_settings_tests {
     fn open_screen_attributes_settings_submenus_to_settings_card() {
         use flipper_ui::ui::Screen;
         let stack =
-            vec![(&demo::MAIN, 8, 3), (&demo::SETTINGS, 4, 0), (&demo::SETTINGS_INFO, 2, 0)];
+            vec![(&menus::MAIN, 8, 3), (&menus::SETTINGS, 4, 0), (&menus::SETTINGS_INFO, 2, 0)];
         assert_eq!(open_screen(Screen::Menu, &stack), Some("Settings"));
         assert_eq!(open_screen(Screen::Manager, &stack), Some(MANAGER_TITLE));
         assert_eq!(open_screen(Screen::Detail, &stack), None);
-        assert_eq!(menu_child_index(&demo::SETTINGS, &demo::SETTINGS_APPS), 2);
+        assert_eq!(menu_child_index(&menus::SETTINGS, &menus::SETTINGS_APPS), 2);
     }
 }

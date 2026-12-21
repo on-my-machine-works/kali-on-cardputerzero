@@ -650,7 +650,7 @@ mod tests {
         use slint::{ComponentHandle, Model};
 
         let window = FlipperSlintPlatform::install();
-        let screen = crate::demo::build();
+        let screen = crate::menus::build();
         screen.show().unwrap();
         screen.set_screen(Screen::Menu);
         let preview = |qr| {
@@ -686,7 +686,7 @@ mod tests {
         use flipper_ui::slint_render::FlipperSlintPlatform;
         use slint::Model;
         let _window = FlipperSlintPlatform::install();
-        let screen = crate::demo::build();
+        let screen = crate::menus::build();
         let sample = "abcdefghijklmnop1234567890123456";
         password_preview(&screen, sample, false, Preview::CurrentVnc);
         assert_eq!(screen.get_modal_left(), "Back");
@@ -776,7 +776,7 @@ mod tests {
         use flipper_ui::slint_render::{render_frame, FlipperSlintPlatform};
         use slint::{ComponentHandle, Model};
         let window = FlipperSlintPlatform::install();
-        let screen = crate::demo::build();
+        let screen = crate::menus::build();
         screen.show().unwrap();
         screen.set_screen(Screen::TextInput);
         // Where the status bar would be: battery, network, the clock.
