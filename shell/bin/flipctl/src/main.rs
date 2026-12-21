@@ -2278,7 +2278,7 @@ mod detail {
 
         let mut credits = vec![row("Credits", "Upstream")];
         credits.extend(list_item(
-            "Flipper One flipctl-slint & MCU UI assets (Flipper Devices, MIT & CC-BY-SA-4.0)",
+            "Flipper One flipctl & MCU UI assets (Flipper Devices, MIT & CC-BY-SA-4.0)",
         ));
         credits.extend(list_item(
             "FlipperZeroEmu STM32WB55 VM (Kara Zajac, BSD-3-Clause) & QEMU (GPL-2.0)",

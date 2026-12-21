@@ -57,9 +57,9 @@
     "commit": "e3710ddb56c87430dadd15b20585ce85232310d7"
   },
   "flipctl": {
-    "repo": "flipperdevices/flipctl-slint",
+    "repo": "flipperdevices/flipctl",
     "branch": "dev",
-    "commit": "288e976f1ade212418a92dcda1d63edd7781f81c",
+    "commit": "ceb82ca910dfde87e036ad14f31a4ff5ef318909",
     "synced_prefixes": [
       "crates/flipper-tokens/",
       "crates/flipper-ui/",
@@ -98,7 +98,9 @@
       "crates/flipper-ui/tests/render.rs",
       "crates/flipper-ui/tests/support/",
       "crates/flipper-ui/assets/icons/sdcard.png",
-      "ci/test.sh"
+      "ci/test.sh",
+      "crates/flipper-ui/src/remote/sysupdate.rs",
+      "crates/flipper-ui/src/remote/update.html"
     ]
   },
   "apps": [

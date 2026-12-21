@@ -11,7 +11,7 @@ buildable.
 The panel's three pixel fonts and its icon assets are not crates and are not
 covered in the crate list below: the fonts live in `third_party/flipctl-fonts`
 (HaxrCorp 4090 is CC BY-SA 3.0), and the icons in `crates/flipper-ui/assets/icons`
-combine `flipctl-slint` (`MIT`), `flipperone-mcu-firmware` (`CC-BY-SA-4.0`),
+combine `flipctl` (`MIT`), `flipperone-mcu-firmware` (`CC-BY-SA-4.0`),
 `flipperzero-firmware` (`GPL-3.0-only`), `pixelarticons` (`MIT`), and
 first-party (`MIT`) glyphs as listed in `crates/flipper-ui/assets/icons/NOTICE.md`.
 

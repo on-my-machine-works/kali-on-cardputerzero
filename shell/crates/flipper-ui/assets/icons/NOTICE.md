@@ -2,9 +2,9 @@
 
 All 14x14 and status-bar icons in `shell/crates/flipper-ui/assets/icons/` are alpha-mask PNGs tinted at render time by Slint (`colorize`). Each file ships under its upstream license:
 
-## 1. Flipper One `flipctl-slint` (`MIT`)
+## 1. Flipper One `flipctl` (`MIT`)
 
-- **Upstream**: <https://github.com/flipperdevices/flipctl-slint> (`288e976f1ade212418a92dcda1d63edd7781f81c`)
+- **Upstream**: <https://github.com/flipperdevices/flipctl> (`ceb82ca910dfde87e036ad14f31a4ff5ef318909`)
 - **Copyright**: Flipper Devices Inc.
 - **License**: `MIT` ([`../../../../LICENSES/MIT.txt`](../../../../LICENSES/MIT.txt))
 - **Files**:

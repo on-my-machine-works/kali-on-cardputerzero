@@ -8,7 +8,7 @@
 
 Cyberdeck Edition is an opinionated [Kali Linux](https://www.kali.org/) remix built for the [M5Stack CardputerZero](https://docs.m5stack.com/en/CardputerZero) handheld (Cardputer Zero; `RP3A0`, 512 MB RAM). Most ARM images put a desktop OS onto a small board. This remix builds a text-first pocket cyberdeck OS around the 1.9" display, 46-key keyboard, and onboard I/Os.
 
-My CardputerZero arrived after a long wait from its Kickstarter campaign. Once I held it, I saw that the hardware fit this kind of system well. While also waiting for [Flipper One](https://docs.flipper.net/one), I combined its handheld UI ([`flipctl-slint`](https://github.com/flipperdevices/flipctl-slint)), `arm64` Kali tools, and M5Stack drivers.
+My CardputerZero arrived after a long wait from its Kickstarter campaign. Once I held it, I saw that the hardware fit this kind of system well. While also waiting for [Flipper One](https://docs.flipper.net/one), I combined its handheld UI ([`flipctl`](https://github.com/flipperdevices/flipctl)), `arm64` Kali tools, and M5Stack drivers.
 
 The screen wakes in under 10 seconds, and the `320x170` handheld shell (`czctl`) is ready about 13 seconds after you flip the power switch. It uses about 110 MiB of RAM at idle. From it, you open pixel terminals (`cz-term`), hardware switches, and Kali, M5, and [Flipper App Store](https://github.com/flipperdevices/flipctl-apps) apps. The [Kali desktop](docs/desktop.md) starts on demand for HDMI, Remote VNC, or the Web KVM `Desktop` page.
 
@@ -258,7 +258,7 @@ Board support combines [Raspberry Pi Linux](https://github.com/raspberrypi/linux
 
 This remix builds on open-source work from several hardware, firmware, and Linux projects. Thank you to the maintainers and contributors behind each project below:
 
-- [Flipper One](https://docs.flipper.net/one) at Flipper Devices ([`flipctl-slint`](https://github.com/flipperdevices/flipctl-slint) and [`flipctl-apps`](https://github.com/flipperdevices/flipctl-apps)): handheld Linux UI tokens, `:8899` Web KVM design, Wayland app hosting model, AppImage catalog, and pixel fonts.
+- [Flipper One](https://docs.flipper.net/one) at Flipper Devices ([`flipctl`](https://github.com/flipperdevices/flipctl) and [`flipctl-apps`](https://github.com/flipperdevices/flipctl-apps)): handheld Linux UI tokens, `:8899` Web KVM design, Wayland app hosting model, AppImage catalog, and pixel fonts.
 - [Unleashed Firmware](https://github.com/DarkFlippers/unleashed-firmware) and [Flipper Zero Firmware](https://github.com/flipperdevices/flipperzero-firmware): open-source `STM32WB55` firmware and Extra application packages that users download and run inside [`Flipper Zero Unleashed`](docs/flipper-zero-unleashed.md).
 - [FlipperZeroEmu](https://github.com/KaraZajac/FlipperZeroEmu) by Kara Zajac and [QEMU](https://www.qemu.org/): `STM32WB55RG` `flipper-zero` machine model, radio and enclave peripherals, and ARM Cortex-M translation engine.
 - [M5Stack](https://github.com/m5stack/m5stack-linux-dtoverlays) and the [CardputerZero](https://github.com/CardputerZero) community ([`APPLaunch`](https://github.com/CardputerZero/launcher) and [`pi-gen`](https://github.com/CardputerZero/pi-gen)): board Device Tree overlays, kernel modules, audio configuration, and stock launcher integration.

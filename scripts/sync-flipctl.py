@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """
 sync-flipctl.py — Full-tree 3-way upstream synchronizer & verifier for `shell/`
-against `flipperdevices/flipctl-slint`.
+against `flipperdevices/flipctl`.
 
 Design principles:
   1. Never cherry-pick/skip individual commits inside `crates/flipper-ui`,
@@ -38,7 +38,7 @@ import tomllib
 REPO_ROOT = Path(__file__).resolve().parent.parent
 LOCK_PATH = REPO_ROOT / "upstream.lock.json"
 SHELL_DIR = REPO_ROOT / "shell"
-CACHE_GIT = REPO_ROOT / "cache" / "flipctl-slint.git"
+CACHE_GIT = REPO_ROOT / "cache" / "flipctl.git"
 
 
 def load_lock() -> dict:
@@ -357,7 +357,7 @@ def cmd_verify(args: argparse.Namespace) -> int:
 
 
 def main() -> int:
-    ap = argparse.ArgumentParser(description="3-way upstream synchronizer for shell/ (flipctl-slint)")
+    ap = argparse.ArgumentParser(description="3-way upstream synchronizer for shell/ (flipctl)")
     sub = ap.add_subparsers(dest="cmd", required=True)
 
     p_st = sub.add_parser("status", help="Fetch upstream & show pending commits + 3-way merge preview")
