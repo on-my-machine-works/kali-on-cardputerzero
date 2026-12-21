@@ -1,0 +1,23 @@
+[package]
+name = "cz-cap"
+description = "Shared 14-pin EXT Cap hardware supervisor library and diagnostic CLI"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "cz-cap"
+path = "src/main.rs"
+
+[[bin]]
+name = "cz-wardrive-mon"
+path = "src/bin/cz_wardrive_mon.rs"
+
+[dependencies]
+cz-hub = { workspace = true }
+libc = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }

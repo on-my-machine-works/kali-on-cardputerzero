@@ -1,0 +1,674 @@
+use std::env;
+use std::ffi::CString;
+use std::fs::{self, File};
+use std::io::Write;
+use std::os::unix::ffi::OsStrExt;
+use std::os::unix::io::{AsRawFd, FromRawFd, RawFd};
+use std::path::{Path, PathBuf};
+use std::process::{self, Command, Stdio};
+use std::thread;
+use std::time::{Duration, Instant};
+
+use serde::{Deserialize, Serialize};
+
+const STATE_DIR_NAME: &str = "cz-wardrive-mon";
+const TARGET_UID: u32 = 1000;
+const TARGET_GID: u32 = 1000;
+const TARGET_HOME: &str = "/home/kali";
+
+#[derive(Serialize, Deserialize)]
+struct MonState {
+    iface: String,
+    stamp: String,
+    loot_dir: String,
+    pcapng: String,
+    tsv: String,
+    nmea: String,
+    old_managed: bool,
+    hcx_pid: Option<u32>,
+    nmea_pid: Option<u32>,
+}
+
+fn validate_iface(iface: &str) -> Result<(), String> {
+    if iface.is_empty() || iface.len() > 15 {
+        return Err(format!("invalid interface length: '{iface}'"));
+    }
+    if iface.starts_with('-') {
+        return Err(format!("invalid interface name: '{iface}'"));
+    }
+    if !iface
+        .bytes()
+        .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+    {
+        return Err(format!("invalid interface characters: '{iface}'"));
+    }
+    if iface == "wlan0" || iface == "lo" {
+        return Err(format!("interface '{iface}' is reserved"));
+    }
+    for prefix in ["usb", "eth", "lan", "wg", "tun"] {
+        if iface.starts_with(prefix) {
+            return Err(format!("interface '{iface}' is not a USB Wi-Fi adapter"));
+        }
+    }
+    Ok(())
+}
+
+fn validate_stamp(stamp: &str) -> Result<(), String> {
+    if stamp.is_empty() || stamp.len() > 24 {
+        return Err(format!("invalid stamp length: '{stamp}'"));
+    }
+    if !stamp
+        .bytes()
+        .all(|b| b.is_ascii_digit() || matches!(b, b'T' | b'Z' | b'_' | b'-'))
+    {
+        return Err(format!("invalid stamp characters: '{stamp}'"));
+    }
+    Ok(())
+}
+
+fn is_wireless_iface(iface: &str) -> bool {
+    let base = Path::new("/sys/class/net").join(iface);
+    base.join("wireless").exists() || base.join("phy80211").exists()
+}
+
+fn stealth_active() -> bool {
+    cz_cap::stealth_active()
+}
+
+#[cfg(test)]
+/// Token-safe parser for `cz-vault status` text so `"unlocked"` never matches `"locked"`.
+fn parse_vault_status_text(txt: &str) -> Option<bool> {
+    for tok in txt.split(|c: char| !c.is_ascii_alphanumeric()) {
+        match tok.to_ascii_lowercase().as_str() {
+            "unlocked" | "open" | "unconfigured" | "off" => return Some(false),
+            "locked" => return Some(true),
+            _ => {}
+        }
+    }
+    None
+}
+
+fn vault_locked() -> bool {
+    match cz_hub::vault::state() {
+        cz_hub::vault::State::Off => false,
+        cz_hub::vault::State::Locked => true,
+        cz_hub::vault::State::Open => cz_hub::vault::check().is_err(),
+    }
+}
+
+fn open_dir_nofollow(path: &Path) -> Result<File, String> {
+    let c = CString::new(path.as_os_str().as_bytes())
+        .map_err(|_| format!("invalid path: {}", path.display()))?;
+    // SAFETY: `c` is a NUL-terminated path string; `O_DIRECTORY | O_NOFOLLOW` rejects symlinks.
+    let fd = unsafe {
+        libc::open(
+            c.as_ptr(),
+            libc::O_RDONLY | libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC,
+        )
+    };
+    if fd < 0 {
+        return Err(format!(
+            "open dir {}: {}",
+            path.display(),
+            std::io::Error::last_os_error()
+        ));
+    }
+    // SAFETY: `fd` is a newly opened valid descriptor.
+    Ok(unsafe { File::from_raw_fd(fd) })
+}
+
+fn open_or_create_dir_nofollow(
+    parent_fd: RawFd,
+    name: &str,
+    mode: libc::mode_t,
+    uid: u32,
+    gid: u32,
+) -> Result<File, String> {
+    let c = CString::new(name).map_err(|_| format!("invalid dir component '{name}'"))?;
+    // SAFETY: `parent_fd` is a valid open directory fd and `c` is NUL-terminated.
+    let rc = unsafe { libc::mkdirat(parent_fd, c.as_ptr(), mode) };
+    if rc != 0 {
+        let err = std::io::Error::last_os_error();
+        if err.raw_os_error() != Some(libc::EEXIST) {
+            return Err(format!("mkdirat {name}: {err}"));
+        }
+    }
+    // SAFETY: `openat` with `O_DIRECTORY | O_NOFOLLOW` guarantees a real directory, never a symlink.
+    let fd = unsafe {
+        libc::openat(
+            parent_fd,
+            c.as_ptr(),
+            libc::O_RDONLY | libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC,
+        )
+    };
+    if fd < 0 {
+        return Err(format!(
+            "openat dir {name}: {}",
+            std::io::Error::last_os_error()
+        ));
+    }
+    // SAFETY: wrap immediately so the fd closes on every error path.
+    let dir = unsafe { File::from_raw_fd(fd) };
+    let mut st: libc::stat = unsafe { std::mem::zeroed() };
+    if unsafe { libc::fstat(dir.as_raw_fd(), &mut st) } != 0 {
+        return Err(format!(
+            "fstat dir {name}: {}",
+            std::io::Error::last_os_error()
+        ));
+    }
+    if (st.st_mode & libc::S_IFMT) != libc::S_IFDIR {
+        return Err(format!("'{name}' is not a directory"));
+    }
+    if st.st_uid != 0 && st.st_uid != uid {
+        return Err(format!("unexpected owner uid {} on '{name}'", st.st_uid));
+    }
+    // SAFETY: operating strictly on verified open directory fd.
+    unsafe {
+        if libc::fchmod(dir.as_raw_fd(), mode) != 0 {
+            return Err(format!(
+                "fchmod dir {name}: {}",
+                std::io::Error::last_os_error()
+            ));
+        }
+        if libc::geteuid() == 0 && libc::fchown(dir.as_raw_fd(), uid, gid) != 0 {
+            return Err(format!(
+                "fchown dir {name}: {}",
+                std::io::Error::last_os_error()
+            ));
+        }
+    }
+    Ok(dir)
+}
+
+fn create_private_file_at(dir_fd: RawFd, name: &str, uid: u32, gid: u32) -> Result<(), String> {
+    let c = CString::new(name).map_err(|_| format!("invalid filename '{name}'"))?;
+    // SAFETY: `O_CREAT | O_EXCL | O_NOFOLLOW` refuses any pre-existing symlink or hardlink.
+    let fd = unsafe {
+        libc::openat(
+            dir_fd,
+            c.as_ptr(),
+            libc::O_CREAT | libc::O_EXCL | libc::O_WRONLY | libc::O_NOFOLLOW | libc::O_CLOEXEC,
+            0o600 as libc::c_uint,
+        )
+    };
+    if fd < 0 {
+        return Err(format!(
+            "create {name}: {}",
+            std::io::Error::last_os_error()
+        ));
+    }
+    // SAFETY: wrap immediately so the fd closes on all paths.
+    let file = unsafe { File::from_raw_fd(fd) };
+    // SAFETY: descriptor was just created with O_CREAT|O_EXCL|O_NOFOLLOW.
+    unsafe {
+        if libc::fchmod(file.as_raw_fd(), 0o600) != 0 {
+            return Err(format!(
+                "fchmod {name}: {}",
+                std::io::Error::last_os_error()
+            ));
+        }
+        if libc::geteuid() == 0 && libc::fchown(file.as_raw_fd(), uid, gid) != 0 {
+            return Err(format!(
+                "fchown {name}: {}",
+                std::io::Error::last_os_error()
+            ));
+        }
+    }
+    Ok(())
+}
+
+fn finalize_regular_file_at(dir_fd: RawFd, name: &str, uid: u32, gid: u32) -> Result<(), String> {
+    let c = CString::new(name).map_err(|_| format!("invalid filename '{name}'"))?;
+    // SAFETY: `O_NOFOLLOW` rejects symlinks; `fstat` below enforces single-link regular files.
+    let fd = unsafe {
+        libc::openat(
+            dir_fd,
+            c.as_ptr(),
+            libc::O_RDONLY | libc::O_NOFOLLOW | libc::O_CLOEXEC,
+        )
+    };
+    if fd < 0 {
+        let err = std::io::Error::last_os_error();
+        if err.raw_os_error() == Some(libc::ENOENT) {
+            return Ok(());
+        }
+        return Err(format!("openat {name}: {err}"));
+    }
+    // SAFETY: wrap immediately so fd closes on all paths.
+    let file = unsafe { File::from_raw_fd(fd) };
+    let mut st: libc::stat = unsafe { std::mem::zeroed() };
+    if unsafe { libc::fstat(file.as_raw_fd(), &mut st) } != 0 {
+        return Err(format!("fstat {name}: {}", std::io::Error::last_os_error()));
+    }
+    if (st.st_mode & libc::S_IFMT) != libc::S_IFREG {
+        return Err(format!("'{name}' is not a regular file"));
+    }
+    if st.st_nlink != 1 {
+        return Err(format!(
+            "refusing hardlinked file '{name}' (nlink={})",
+            st.st_nlink
+        ));
+    }
+    if st.st_uid != 0 && st.st_uid != uid {
+        return Err(format!("unexpected owner uid {} on '{name}'", st.st_uid));
+    }
+    // SAFETY: descriptor verified as single-link regular file owned by root or target user.
+    unsafe {
+        let _ = libc::fchmod(file.as_raw_fd(), 0o600);
+        if libc::geteuid() == 0 {
+            let _ = libc::fchown(file.as_raw_fd(), uid, gid);
+        }
+    }
+    Ok(())
+}
+
+fn open_loot_dir(locked: bool) -> Result<(PathBuf, File), String> {
+    if locked {
+        let rt_root = PathBuf::from(format!("/run/user/{TARGET_UID}"));
+        let parent = open_dir_nofollow(&rt_root)?;
+        let base = open_or_create_dir_nofollow(
+            parent.as_raw_fd(),
+            "cz-loot",
+            0o700,
+            TARGET_UID,
+            TARGET_GID,
+        )?;
+        let leaf = open_or_create_dir_nofollow(
+            base.as_raw_fd(),
+            "cz-wardrive",
+            0o700,
+            TARGET_UID,
+            TARGET_GID,
+        )?;
+        Ok((rt_root.join("cz-loot").join("cz-wardrive"), leaf))
+    } else {
+        let home = open_dir_nofollow(Path::new(TARGET_HOME))?;
+        let caps = open_or_create_dir_nofollow(
+            home.as_raw_fd(),
+            "captures",
+            0o755,
+            TARGET_UID,
+            TARGET_GID,
+        )?;
+        let leaf = open_or_create_dir_nofollow(
+            caps.as_raw_fd(),
+            "cz-wardrive",
+            0o700,
+            TARGET_UID,
+            TARGET_GID,
+        )?;
+        Ok((
+            Path::new(TARGET_HOME).join("captures").join("cz-wardrive"),
+            leaf,
+        ))
+    }
+}
+
+fn open_existing_loot_dir(loot_dir: &str) -> Result<File, String> {
+    let tmpfs_expected = format!("/run/user/{TARGET_UID}/cz-loot/cz-wardrive");
+    let vault_expected = format!("{TARGET_HOME}/captures/cz-wardrive");
+    if loot_dir == tmpfs_expected {
+        Ok(open_loot_dir(true)?.1)
+    } else if loot_dir == vault_expected {
+        Ok(open_loot_dir(false)?.1)
+    } else {
+        Err(format!("unexpected loot_dir '{loot_dir}'"))
+    }
+}
+
+fn open_state_dir() -> Result<File, String> {
+    let run = open_dir_nofollow(Path::new("/run"))?;
+    open_or_create_dir_nofollow(run.as_raw_fd(), STATE_DIR_NAME, 0o700, 0, 0)
+}
+
+fn nm_is_managed(iface: &str) -> bool {
+    let Ok(out) = Command::new("/usr/bin/nmcli")
+        .args(["-t", "-f", "DEVICE,STATE", "device"])
+        .output()
+    else {
+        return false;
+    };
+    if !out.status.success() {
+        return false;
+    }
+    let text = String::from_utf8_lossy(&out.stdout);
+    let prefix = format!("{iface}:");
+    text.lines()
+        .find(|l| l.starts_with(&prefix))
+        .is_some_and(|l| !l.ends_with(":unmanaged"))
+}
+
+fn nm_set_managed(iface: &str, managed: bool) {
+    let _ = Command::new("/usr/bin/nmcli")
+        .args([
+            "device",
+            "set",
+            iface,
+            "managed",
+            if managed { "yes" } else { "no" },
+        ])
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status();
+}
+
+fn proc_matches(pid: u32, expected_prefix: &str) -> bool {
+    fs::read_to_string(format!("/proc/{pid}/comm"))
+        .ok()
+        .is_some_and(|c| c.trim().starts_with(expected_prefix))
+}
+
+fn stop_daemon(pid: Option<u32>, comm_prefix: &str) {
+    let Some(pid) = pid else { return };
+    if pid == 0 || !proc_matches(pid, comm_prefix) {
+        return;
+    }
+    // SAFETY: verified target PID matches expected daemon comm.
+    unsafe {
+        libc::kill(pid as libc::pid_t, libc::SIGTERM);
+    }
+    let deadline = Instant::now() + Duration::from_millis(800);
+    while Instant::now() < deadline && proc_matches(pid, comm_prefix) {
+        thread::sleep(Duration::from_millis(25));
+    }
+    if proc_matches(pid, comm_prefix) {
+        // SAFETY: escalate to SIGKILL after SIGTERM grace period.
+        unsafe {
+            libc::kill(pid as libc::pid_t, libc::SIGKILL);
+        }
+        thread::sleep(Duration::from_millis(50));
+    }
+}
+
+fn state_file_path(iface: &str) -> PathBuf {
+    Path::new("/run")
+        .join(STATE_DIR_NAME)
+        .join(format!("{iface}.json"))
+}
+
+fn write_state_file(dir_fd: RawFd, iface: &str, json: &str) -> Result<(), String> {
+    let name = format!("{iface}.json");
+    let c = CString::new(name.as_str()).map_err(|_| format!("invalid state name '{name}'"))?;
+    // SAFETY: root-owned 0700 state dir, `O_NOFOLLOW`.
+    let fd = unsafe {
+        libc::openat(
+            dir_fd,
+            c.as_ptr(),
+            libc::O_CREAT | libc::O_WRONLY | libc::O_TRUNC | libc::O_NOFOLLOW | libc::O_CLOEXEC,
+            0o600 as libc::c_uint,
+        )
+    };
+    if fd < 0 {
+        return Err(format!("write {name}: {}", std::io::Error::last_os_error()));
+    }
+    let mut file = unsafe { File::from_raw_fd(fd) };
+    unsafe {
+        let _ = libc::fchmod(file.as_raw_fd(), 0o600);
+    }
+    file.write_all(json.as_bytes())
+        .map_err(|e| format!("write {name}: {e}"))?;
+    let _ = file.sync_all();
+    Ok(())
+}
+
+fn restore_iface(iface: &str, old_managed: bool) {
+    if !is_wireless_iface(iface) {
+        return;
+    }
+    let _ = Command::new("/usr/sbin/ip")
+        .args(["link", "set", iface, "down"])
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status();
+    let _ = Command::new("/usr/sbin/iw")
+        .args(["dev", iface, "set", "type", "managed"])
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status();
+    let _ = Command::new("/usr/sbin/ip")
+        .args(["link", "set", iface, "up"])
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status();
+    if old_managed {
+        nm_set_managed(iface, true);
+    }
+}
+
+fn cmd_stop(iface: &str) -> Result<(), String> {
+    validate_iface(iface)?;
+    let path = state_file_path(iface);
+    let Some(st) = fs::read_to_string(&path)
+        .ok()
+        .and_then(|s| serde_json::from_str::<MonState>(&s).ok())
+    else {
+        return Ok(());
+    };
+    stop_daemon(st.hcx_pid, "hcxdumptool");
+    stop_daemon(st.nmea_pid, "hcxnmealog");
+    restore_iface(iface, st.old_managed);
+    if validate_stamp(&st.stamp).is_ok() {
+        if let Ok(dir) = open_existing_loot_dir(&st.loot_dir) {
+            let _ = finalize_regular_file_at(
+                dir.as_raw_fd(),
+                &format!("hs_{}.pcapng", st.stamp),
+                TARGET_UID,
+                TARGET_GID,
+            );
+            let _ = finalize_regular_file_at(
+                dir.as_raw_fd(),
+                &format!("ext_{}.tsv", st.stamp),
+                TARGET_UID,
+                TARGET_GID,
+            );
+            let _ = finalize_regular_file_at(
+                dir.as_raw_fd(),
+                &format!("ext_{}.nmea", st.stamp),
+                TARGET_UID,
+                TARGET_GID,
+            );
+        }
+    }
+    let _ = fs::remove_file(&path);
+    Ok(())
+}
+
+fn cmd_start(iface: &str, stamp: &str) -> Result<(), String> {
+    validate_iface(iface)?;
+    validate_stamp(stamp)?;
+    if !is_wireless_iface(iface) {
+        return Err(format!(
+            "interface '{iface}' is not a present wireless device"
+        ));
+    }
+    let _ = cmd_stop(iface);
+
+    let state_dir = open_state_dir()?;
+    let (loot_dir_path, loot_dir_fd) = open_loot_dir(vault_locked())?;
+    let pcapng_name = format!("hs_{stamp}.pcapng");
+    let tsv_name = format!("ext_{stamp}.tsv");
+    let nmea_name = format!("ext_{stamp}.nmea");
+    let pcapng = loot_dir_path.join(&pcapng_name);
+    let tsv = loot_dir_path.join(&tsv_name);
+    let nmea = loot_dir_path.join(&nmea_name);
+    create_private_file_at(loot_dir_fd.as_raw_fd(), &tsv_name, TARGET_UID, TARGET_GID)?;
+    create_private_file_at(loot_dir_fd.as_raw_fd(), &nmea_name, TARGET_UID, TARGET_GID)?;
+
+    let old_managed = nm_is_managed(iface);
+    if old_managed {
+        nm_set_managed(iface, false);
+        thread::sleep(Duration::from_millis(150));
+    }
+
+    // SAFETY: set restrictive umask so newly created pcapng inherits 0600.
+    unsafe {
+        libc::umask(0o077);
+    }
+
+    let mut hcx_cmd = Command::new("/usr/bin/hcxdumptool");
+    hcx_cmd
+        .args([
+            "-i",
+            iface,
+            "-w",
+            &pcapng.display().to_string(),
+            "-F",
+            "--rds=0",
+        ])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    if stealth_active() {
+        hcx_cmd.arg("--rcascan=passive");
+    }
+    let hcx_child = hcx_cmd
+        .spawn()
+        .map_err(|e| format!("spawn hcxdumptool: {e}"))?;
+    let hcx_pid = hcx_child.id();
+
+    let nmea_child = Command::new("/usr/bin/hcxnmealog")
+        .args([
+            "-i",
+            iface,
+            "-d",
+            "gpsd",
+            "-t",
+            &tsv.display().to_string(),
+            "-n",
+            &nmea.display().to_string(),
+        ])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn();
+    let nmea_pid = nmea_child.ok().map(|c| c.id());
+
+    let st = MonState {
+        iface: iface.into(),
+        stamp: stamp.into(),
+        loot_dir: loot_dir_path.display().to_string(),
+        pcapng: pcapng.display().to_string(),
+        tsv: tsv.display().to_string(),
+        nmea: nmea.display().to_string(),
+        old_managed,
+        hcx_pid: Some(hcx_pid),
+        nmea_pid,
+    };
+    let json = serde_json::to_string(&st).map_err(|e| e.to_string())?;
+    write_state_file(state_dir.as_raw_fd(), iface, &json)?;
+
+    thread::sleep(Duration::from_millis(150));
+    let _ = finalize_regular_file_at(
+        loot_dir_fd.as_raw_fd(),
+        &pcapng_name,
+        TARGET_UID,
+        TARGET_GID,
+    );
+    let _ = finalize_regular_file_at(loot_dir_fd.as_raw_fd(), &tsv_name, TARGET_UID, TARGET_GID);
+    let _ = finalize_regular_file_at(loot_dir_fd.as_raw_fd(), &nmea_name, TARGET_UID, TARGET_GID);
+    println!("{}", json);
+    Ok(())
+}
+
+fn main() {
+    let args: Vec<String> = env::args().skip(1).collect();
+    let res = match args.as_slice() {
+        [cmd, iface, stamp] if cmd == "start" => cmd_start(iface, stamp),
+        [cmd, iface] if cmd == "stop" => cmd_stop(iface),
+        _ => {
+            eprintln!(
+                "Usage:\n  cz-wardrive-mon start <iface> <stamp>\n  cz-wardrive-mon stop <iface>"
+            );
+            process::exit(2);
+        }
+    };
+    if let Err(e) = res {
+        eprintln!("cz-wardrive-mon: {e}");
+        process::exit(1);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::os::unix::fs::symlink;
+
+    #[test]
+    fn rejects_reserved_and_malformed_ifaces() {
+        assert!(validate_iface("wlan1").is_ok());
+        assert!(validate_iface("wlx00c0ca12345").is_ok());
+        for bad in [
+            "",
+            "wlan0",
+            "lo",
+            "usb0",
+            "eth0",
+            "lan0",
+            "wg0",
+            "tun0",
+            "../wlan1",
+            "wlan1;id",
+            "wlan1234567890123",
+        ] {
+            assert!(validate_iface(bad).is_err(), "should reject {bad}");
+        }
+    }
+
+    #[test]
+    fn rejects_malformed_stamps() {
+        assert!(validate_stamp("20261222-010203").is_ok());
+        assert!(validate_stamp("20261222T010203Z").is_ok());
+        for bad in [
+            "",
+            "../evil",
+            "2026/01/02",
+            "2026..01",
+            "a b",
+            "1234567890123456789012345",
+        ] {
+            assert!(validate_stamp(bad).is_err(), "should reject {bad}");
+        }
+    }
+
+    #[test]
+    fn vault_status_text_distinguishes_locked_from_unlocked() {
+        assert_eq!(parse_vault_status_text("Vault: locked\n"), Some(true));
+        assert_eq!(parse_vault_status_text("Vault: unlocked\n"), Some(false));
+        assert_eq!(parse_vault_status_text("Vault: open\n"), Some(false));
+        assert_eq!(parse_vault_status_text("Vault: off\n"), Some(false));
+        assert_eq!(
+            parse_vault_status_text("Vault: unconfigured\n"),
+            Some(false)
+        );
+        assert_eq!(parse_vault_status_text("unknown\n"), None);
+    }
+
+    #[test]
+    fn nofollow_helpers_reject_symlinks_and_hardlinks() {
+        let uid = unsafe { libc::geteuid() };
+        let gid = unsafe { libc::getegid() };
+        let base = std::env::temp_dir().join(format!("cz-wmon-sec-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&base);
+        fs::create_dir_all(&base).unwrap();
+        let victim = base.join("victim.txt");
+        fs::write(&victim, "untouched").unwrap();
+        let victim_dir = base.join("victim_dir");
+        fs::create_dir_all(&victim_dir).unwrap();
+
+        let dir = open_dir_nofollow(&base).unwrap();
+        symlink(&victim_dir, base.join("link_dir")).unwrap();
+        assert!(open_or_create_dir_nofollow(dir.as_raw_fd(), "link_dir", 0o700, uid, gid).is_err());
+
+        symlink(&victim, base.join("link_file")).unwrap();
+        assert!(create_private_file_at(dir.as_raw_fd(), "link_file", uid, gid).is_err());
+        assert!(finalize_regular_file_at(dir.as_raw_fd(), "link_file", uid, gid).is_err());
+
+        fs::hard_link(&victim, base.join("hard_file")).unwrap();
+        assert!(finalize_regular_file_at(dir.as_raw_fd(), "hard_file", uid, gid).is_err());
+
+        create_private_file_at(dir.as_raw_fd(), "good.tsv", uid, gid).unwrap();
+        finalize_regular_file_at(dir.as_raw_fd(), "good.tsv", uid, gid).unwrap();
+
+        let _ = fs::remove_dir_all(&base);
+    }
+}

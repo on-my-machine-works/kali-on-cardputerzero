@@ -880,6 +880,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "cz-cap"
+version = "0.1.0"
+dependencies = [
+ "cz-hub",
+ "libc",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "cz-deck"
 version = "0.1.0"
 dependencies = [
@@ -991,6 +1001,16 @@ dependencies = [
  "serde_json",
  "sha2",
  "slint",
+]
+
+[[package]]
+name = "cz-timesync"
+version = "0.1.0"
+dependencies = [
+ "cz-cap",
+ "libc",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]

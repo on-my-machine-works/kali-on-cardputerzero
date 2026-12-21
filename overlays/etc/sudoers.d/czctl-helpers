@@ -27,8 +27,14 @@ Cmnd_Alias CZ_NETWORK = \
     /usr/local/bin/cz-tunnel _reconcile, \
     /usr/bin/cz-jack-guard ^(on|off|lease) [a-zA-Z0-9_][a-zA-Z0-9_.-]{0,14}$, \
     /usr/local/bin/cz-jack-guard ^(on|off|lease) [a-zA-Z0-9_][a-zA-Z0-9_.-]{0,14}$, \
+    /usr/bin/cz-wardrive-mon ^start [a-zA-Z0-9_][a-zA-Z0-9_-]{0,14} [0-9TZ_-]{1,24}$, \
+    /usr/local/bin/cz-wardrive-mon ^start [a-zA-Z0-9_][a-zA-Z0-9_-]{0,14} [0-9TZ_-]{1,24}$, \
+    /usr/bin/cz-wardrive-mon ^stop [a-zA-Z0-9_][a-zA-Z0-9_-]{0,14}$, \
+    /usr/local/bin/cz-wardrive-mon ^stop [a-zA-Z0-9_][a-zA-Z0-9_-]{0,14}$, \
     /usr/bin/systemctl start bluetooth, \
-    /usr/sbin/iw ^dev [a-zA-Z0-9_][a-zA-Z0-9_.-]{0,14} scan$
+    /usr/bin/systemctl start meshtasticd.service, \
+    /usr/bin/systemctl stop meshtasticd.service, \
+    /usr/sbin/iw ^dev [a-zA-Z0-9_][a-zA-Z0-9_.-]{0,14} scan( passive)?$
 
 Cmnd_Alias CZ_DEVICE = \
     /usr/bin/cz-usb-gadget ^(net|router-lan|hid|combo|mtp|off)$, \
@@ -76,6 +82,8 @@ Cmnd_Alias CZ_SYSTEM = \
     /usr/bin/cz-ota ^--progress --from-ui (--force )?[0-9]{1,10}$, \
     /usr/local/bin/cz-ota ^--progress --from-ui (--force )?[0-9]{1,10}$, \
     /usr/bin/cz-ota --rollback --from-ui, \
-    /usr/local/bin/cz-ota --rollback --from-ui
+    /usr/local/bin/cz-ota --rollback --from-ui, \
+    /usr/bin/cz-timesync ^--apply-utc [0-9]{10}$, \
+    /usr/local/bin/cz-timesync ^--apply-utc [0-9]{10}$
 
 %sudo, %netdev ALL=(root) CWD=/ NOPASSWD: NOSETENV: CZ_NETWORK, CZ_DEVICE, CZ_RESTORE, CZ_DISPLAY, CZ_SYSTEM

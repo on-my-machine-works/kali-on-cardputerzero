@@ -1,0 +1,401 @@
+use std::fs::{File, OpenOptions};
+use std::io::{self, Read};
+use std::os::unix::io::{AsRawFd, FromRawFd};
+
+use crate::pins::GPIOCHIP;
+
+#[repr(C)]
+#[derive(Default)]
+struct SpiIocTransfer {
+    tx_buf: u64,
+    rx_buf: u64,
+    len: u32,
+    speed_hz: u32,
+    delay_usecs: u16,
+    bits_per_word: u8,
+    cs_change: u8,
+    tx_nbits: u8,
+    rx_nbits: u8,
+    word_delay_usecs: u8,
+    pad: u8,
+}
+const _: () = assert!(std::mem::size_of::<SpiIocTransfer>() == 32);
+
+const SPI_IOC_MESSAGE_1: libc::c_ulong = 0x4020_6B00;
+const SPI_IOC_WR_MODE: libc::c_ulong = 0x4001_6B01;
+const SPI_IOC_WR_BITS_PER_WORD: libc::c_ulong = 0x4001_6B03;
+const SPI_IOC_WR_MAX_SPEED_HZ: libc::c_ulong = 0x4004_6B04;
+
+pub struct Spi {
+    file: File,
+    speed_hz: u32,
+}
+
+impl Spi {
+    pub fn open(path: &str, mode: u8, speed_hz: u32) -> io::Result<Self> {
+        let file = OpenOptions::new().read(true).write(true).open(path)?;
+        let fd = file.as_raw_fd();
+        let bits: u8 = 8;
+        // SAFETY: pointers reference initialized stack scalars matching spidev ioctl sizes.
+        unsafe {
+            if libc::ioctl(fd, SPI_IOC_WR_MODE as _, &mode as *const u8) < 0
+                || libc::ioctl(fd, SPI_IOC_WR_BITS_PER_WORD as _, &bits as *const u8) < 0
+                || libc::ioctl(fd, SPI_IOC_WR_MAX_SPEED_HZ as _, &speed_hz as *const u32) < 0
+            {
+                return Err(io::Error::last_os_error());
+            }
+        }
+        Ok(Self { file, speed_hz })
+    }
+
+    pub fn speed_hz(&self) -> u32 {
+        self.speed_hz
+    }
+
+    pub fn xfer(&self, buf: &mut [u8]) -> io::Result<()> {
+        let tr = SpiIocTransfer {
+            tx_buf: buf.as_ptr() as u64,
+            rx_buf: buf.as_mut_ptr() as u64,
+            len: buf.len() as u32,
+            speed_hz: self.speed_hz,
+            bits_per_word: 8,
+            ..Default::default()
+        };
+        // SAFETY: `tr` matches Linux `struct spi_ioc_transfer` (32 bytes) and `buf` outlives the call.
+        let rc = unsafe { libc::ioctl(self.file.as_raw_fd(), SPI_IOC_MESSAGE_1 as _, &tr) };
+        if rc < 0 {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(())
+    }
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Default)]
+struct GpioV2LineAttribute {
+    id: u32,
+    padding: u32,
+    value: u64,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Default)]
+struct GpioV2LineConfigAttribute {
+    attr: GpioV2LineAttribute,
+    mask: u64,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Default)]
+struct GpioV2LineConfig {
+    flags: u64,
+    num_attrs: u32,
+    padding: [u32; 5],
+    attrs: [GpioV2LineConfigAttribute; 10],
+}
+
+#[repr(C)]
+struct GpioV2LineRequest {
+    offsets: [u32; 64],
+    consumer: [u8; 32],
+    config: GpioV2LineConfig,
+    num_lines: u32,
+    event_buffer_size: u32,
+    padding: [u32; 5],
+    fd: i32,
+}
+
+#[repr(C)]
+#[derive(Default)]
+struct GpioV2LineValues {
+    bits: u64,
+    mask: u64,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Default)]
+pub struct GpioV2LineEvent {
+    pub timestamp_ns: u64,
+    pub id: u32,
+    pub offset: u32,
+    pub seqno: u32,
+    pub line_seqno: u32,
+    padding: [u32; 6],
+}
+
+const _: () = assert!(std::mem::size_of::<GpioV2LineConfig>() == 272);
+const _: () = assert!(std::mem::size_of::<GpioV2LineRequest>() == 592);
+const _: () = assert!(std::mem::size_of::<GpioV2LineEvent>() == 48);
+
+const GPIO_V2_GET_LINE_IOCTL: libc::c_ulong = 0xC250_B407;
+const GPIO_V2_LINE_GET_VALUES_IOCTL: libc::c_ulong = 0xC010_B40E;
+const GPIO_V2_LINE_SET_VALUES_IOCTL: libc::c_ulong = 0xC010_B40F;
+const GPIO_V2_LINE_FLAG_INPUT: u64 = 1 << 2;
+const GPIO_V2_LINE_FLAG_OUTPUT: u64 = 1 << 3;
+const GPIO_V2_LINE_FLAG_EDGE_RISING: u64 = 1 << 4;
+const GPIO_V2_LINE_FLAG_EDGE_FALLING: u64 = 1 << 5;
+const GPIO_V2_LINE_ATTR_ID_OUTPUT_VALUES: u32 = 2;
+
+pub const GPIO_EVENT_RISING: u32 = 1;
+pub const GPIO_EVENT_FALLING: u32 = 2;
+
+pub struct GpioLine {
+    file: File,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LineMode {
+    Input,
+    InputRising,
+    InputBothEdges,
+    Output(bool),
+}
+
+impl GpioLine {
+    pub fn request(offset: u32, mode: LineMode, consumer: &str) -> io::Result<Self> {
+        let chip = OpenOptions::new().read(true).write(true).open(GPIOCHIP)?;
+        let mut req = GpioV2LineRequest {
+            offsets: [0; 64],
+            consumer: [0; 32],
+            config: GpioV2LineConfig::default(),
+            num_lines: 1,
+            event_buffer_size: 0,
+            padding: [0; 5],
+            fd: -1,
+        };
+        req.offsets[0] = offset;
+        for (d, s) in req.consumer.iter_mut().zip(consumer.bytes().take(31)) {
+            *d = s;
+        }
+        match mode {
+            LineMode::Input => req.config.flags = GPIO_V2_LINE_FLAG_INPUT,
+            LineMode::InputRising => {
+                req.config.flags = GPIO_V2_LINE_FLAG_INPUT | GPIO_V2_LINE_FLAG_EDGE_RISING;
+            }
+            LineMode::InputBothEdges => {
+                req.config.flags = GPIO_V2_LINE_FLAG_INPUT
+                    | GPIO_V2_LINE_FLAG_EDGE_RISING
+                    | GPIO_V2_LINE_FLAG_EDGE_FALLING;
+                req.event_buffer_size = 1024;
+            }
+            LineMode::Output(v) => {
+                req.config.flags = GPIO_V2_LINE_FLAG_OUTPUT;
+                req.config.num_attrs = 1;
+                req.config.attrs[0] = GpioV2LineConfigAttribute {
+                    attr: GpioV2LineAttribute {
+                        id: GPIO_V2_LINE_ATTR_ID_OUTPUT_VALUES,
+                        padding: 0,
+                        value: v as u64,
+                    },
+                    mask: 1,
+                };
+            }
+        }
+        // SAFETY: `req` matches Linux `struct gpio_v2_line_request` (592 bytes).
+        let rc = unsafe { libc::ioctl(chip.as_raw_fd(), GPIO_V2_GET_LINE_IOCTL as _, &mut req) };
+        if rc < 0 || req.fd < 0 {
+            return Err(io::Error::last_os_error());
+        }
+        // SAFETY: kernel returned a new owned file descriptor on success.
+        let file = unsafe { File::from_raw_fd(req.fd) };
+        Ok(Self { file })
+    }
+
+    pub fn fd(&self) -> i32 {
+        self.file.as_raw_fd()
+    }
+
+    pub fn get(&self) -> io::Result<bool> {
+        let mut v = GpioV2LineValues { bits: 0, mask: 1 };
+        // SAFETY: `v` matches `struct gpio_v2_line_values`.
+        let rc = unsafe { libc::ioctl(self.fd(), GPIO_V2_LINE_GET_VALUES_IOCTL as _, &mut v) };
+        if rc < 0 {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(v.bits & 1 != 0)
+    }
+
+    pub fn set(&self, level: bool) -> io::Result<()> {
+        let mut v = GpioV2LineValues {
+            bits: level as u64,
+            mask: 1,
+        };
+        // SAFETY: `v` matches `struct gpio_v2_line_values`.
+        let rc = unsafe { libc::ioctl(self.fd(), GPIO_V2_LINE_SET_VALUES_IOCTL as _, &mut v) };
+        if rc < 0 {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(())
+    }
+
+    pub fn read_events(&mut self, out: &mut Vec<GpioV2LineEvent>) -> io::Result<usize> {
+        let mut raw = [GpioV2LineEvent::default(); 64];
+        // SAFETY: `GpioV2LineEvent` is `#[repr(C)]` plain integers with no padding invariants.
+        let bytes = unsafe {
+            std::slice::from_raw_parts_mut(raw.as_mut_ptr() as *mut u8, std::mem::size_of_val(&raw))
+        };
+        let n = self.file.read(bytes)?;
+        let k = n / std::mem::size_of::<GpioV2LineEvent>();
+        out.extend_from_slice(&raw[..k]);
+        Ok(k)
+    }
+}
+
+/// Drive low briefly and switch back to input so BCM2835/2837 pads do not stay latched high.
+pub fn release_as_input(offset: u32) {
+    drop(GpioLine::request(
+        offset,
+        LineMode::Output(false),
+        "cz-cap-release-lo",
+    ));
+    drop(GpioLine::request(offset, LineMode::Input, "cz-cap-release"));
+}
+
+pub fn monotonic_ns() -> u64 {
+    let mut ts = libc::timespec {
+        tv_sec: 0,
+        tv_nsec: 0,
+    };
+    // SAFETY: `ts` is a valid mutable `timespec`.
+    unsafe {
+        libc::clock_gettime(libc::CLOCK_MONOTONIC, &mut ts);
+    }
+    ts.tv_sec as u64 * 1_000_000_000 + ts.tv_nsec as u64
+}
+
+pub trait I2cBus {
+    fn read_reg(&mut self, reg: u8) -> io::Result<u8>;
+    fn write_reg(&mut self, reg: u8, val: u8) -> io::Result<()>;
+}
+
+#[repr(C)]
+struct I2cMsg {
+    addr: u16,
+    flags: u16,
+    len: u16,
+    buf: *mut u8,
+}
+
+#[repr(C)]
+struct I2cRdwrIoctlData {
+    msgs: *mut I2cMsg,
+    nmsgs: u32,
+}
+
+const _: () = assert!(std::mem::size_of::<I2cMsg>() == 16);
+const _: () = assert!(std::mem::size_of::<I2cRdwrIoctlData>() == 16);
+
+const I2C_RDWR: libc::c_ulong = 0x0707;
+const I2C_M_RD: u16 = 0x0001;
+
+pub struct I2cDev {
+    file: File,
+    addr: u16,
+}
+
+impl I2cDev {
+    pub fn open(path: &str, addr: u16) -> io::Result<Self> {
+        let file = OpenOptions::new().read(true).write(true).open(path)?;
+        Ok(Self { file, addr })
+    }
+
+    pub fn addr(&self) -> u16 {
+        self.addr
+    }
+}
+
+impl I2cBus for I2cDev {
+    fn read_reg(&mut self, reg: u8) -> io::Result<u8> {
+        let mut reg_buf = [reg];
+        let mut val_buf = [0u8];
+        let mut msgs = [
+            I2cMsg {
+                addr: self.addr,
+                flags: 0,
+                len: 1,
+                buf: reg_buf.as_mut_ptr(),
+            },
+            I2cMsg {
+                addr: self.addr,
+                flags: I2C_M_RD,
+                len: 1,
+                buf: val_buf.as_mut_ptr(),
+            },
+        ];
+        let mut data = I2cRdwrIoctlData {
+            msgs: msgs.as_mut_ptr(),
+            nmsgs: 2,
+        };
+        // SAFETY: `msgs` and buffers live for the duration of the synchronous `I2C_RDWR` ioctl.
+        let rc = unsafe { libc::ioctl(self.file.as_raw_fd(), I2C_RDWR as _, &mut data) };
+        if rc < 0 {
+            return Err(io::Error::last_os_error());
+        }
+        if rc != 2 {
+            return Err(io::Error::other(format!("short I2C read: {rc}/2 msgs")));
+        }
+        Ok(val_buf[0])
+    }
+
+    fn write_reg(&mut self, reg: u8, val: u8) -> io::Result<()> {
+        let mut buf = [reg, val];
+        let mut msgs = [I2cMsg {
+            addr: self.addr,
+            flags: 0,
+            len: 2,
+            buf: buf.as_mut_ptr(),
+        }];
+        let mut data = I2cRdwrIoctlData {
+            msgs: msgs.as_mut_ptr(),
+            nmsgs: 1,
+        };
+        // SAFETY: `msgs` and `buf` live for the duration of the synchronous `I2C_RDWR` ioctl.
+        let rc = unsafe { libc::ioctl(self.file.as_raw_fd(), I2C_RDWR as _, &mut data) };
+        if rc < 0 {
+            return Err(io::Error::last_os_error());
+        }
+        if rc != 1 {
+            return Err(io::Error::other(format!("short I2C write: {rc}/1 msgs")));
+        }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::collections::BTreeMap;
+
+    struct MockI2c(BTreeMap<u8, u8>);
+
+    impl I2cBus for MockI2c {
+        fn read_reg(&mut self, reg: u8) -> io::Result<u8> {
+            self.0
+                .get(&reg)
+                .copied()
+                .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "no reg"))
+        }
+
+        fn write_reg(&mut self, reg: u8, val: u8) -> io::Result<()> {
+            self.0.insert(reg, val);
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn uapi_struct_sizes_match_linux_arm64() {
+        assert_eq!(std::mem::size_of::<SpiIocTransfer>(), 32);
+        assert_eq!(std::mem::size_of::<GpioV2LineConfig>(), 272);
+        assert_eq!(std::mem::size_of::<GpioV2LineRequest>(), 592);
+        assert_eq!(std::mem::size_of::<GpioV2LineEvent>(), 48);
+        assert_eq!(std::mem::size_of::<I2cMsg>(), 16);
+        assert_eq!(std::mem::size_of::<I2cRdwrIoctlData>(), 16);
+    }
+
+    #[test]
+    fn mock_i2c_round_trips() {
+        let mut bus = MockI2c(BTreeMap::new());
+        bus.write_reg(0x03, 0x55).unwrap();
+        assert_eq!(bus.read_reg(0x03).unwrap(), 0x55);
+    }
+}

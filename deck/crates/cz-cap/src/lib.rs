@@ -1,0 +1,42 @@
+pub mod gpsd;
+pub mod interlock;
+pub mod io;
+pub mod loot;
+pub mod pi4ioe;
+pub mod pins;
+pub mod preflight;
+pub mod probe;
+pub mod rf_switch;
+pub mod setup;
+pub mod sysfs;
+
+pub use interlock::{InterlockError, TxInterlock, TxState};
+pub use loot::{atomic_write_private, LootDir, StorageMode, VAULT_LOCKED_BANNER};
+pub use pi4ioe::{ExpanderRegs, Pi4ioe};
+pub use preflight::{check_preflight, ExpectedHardware, MeshStage0, PreflightCheck};
+pub use probe::{
+    collect_status, lora1262_expander_present, mock_from_env, parse_mock_value, run_probe, CapKind,
+    CapStatus, LnaCheck, MockCap, ProbeOptions, ProbeReport,
+};
+pub use rf_switch::{antenna_path, in_cc1101_band, RfBand, RfSwitchPath};
+pub use setup::{
+    cardputerzero_meshtastic_dropin, cardputerzero_meshtastic_yaml, collect_setup_check, gpsd_bin,
+    hcxdumptool_bins, lora_power_on, meshtasticd_bin, network_online, setup_meshtastic_root,
+    usb_serial_nodes, LoraPowerReport, SetupCheckReport, MESHTASTIC_CONFIG_PATH,
+    MESHTASTIC_DROPIN_PATH,
+};
+pub use sysfs::{
+    auto_heal_shared_spi0_rail, emergency_teardown, ensure_nfc_spidev, exit_code_for_io,
+    exit_code_for_msg, lock_path, lock_status, read_rails, read_uart, reset_lcd_panel,
+    spidev_nfc_present, stealth_active, user_runtime_dir, write_ext_5v, CapLock, CapSession,
+    LockOwner, LockStatus, RailStatus, UartStatus,
+};
+
+pub fn encode_hex(bytes: &[u8]) -> String {
+    let mut s = String::with_capacity(bytes.len() * 2);
+    for &b in bytes {
+        use std::fmt::Write as _;
+        let _ = write!(s, "{b:02X}");
+    }
+    s
+}
