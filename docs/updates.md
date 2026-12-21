@@ -7,6 +7,7 @@ You can update the Cyberdeck shell, apps, and scripts without this repository an
 - **Update from the screen**: open `Menu -> Settings -> Apps & Updates -> Update Kali CZ` and press `Update`.
   - The updater downloads the latest signed bundle (about 25 MiB) from GitHub Releases, and saves a rollback backup.
   - It updates the shell, the Sway runtime, the CLI tools, and the board drivers. It keeps your files and your Kali tools. In `~/Apps`, it moves or removes old copies of the built-in apps.
+  - If the update has new board drivers, `Update Kali CZ` and `cz-ota status` ask you to restart. The old drivers run until then.
   - If the new shell fails its 8-second startup test, `cz-ota` restores the backup.
 - **Update or roll back from a terminal**:
   ```bash

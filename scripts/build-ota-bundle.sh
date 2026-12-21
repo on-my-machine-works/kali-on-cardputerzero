@@ -13,6 +13,7 @@ umask 022
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
 PREBUILT_DIR="${PREBUILT_SHELL_DIR:-$REPO_ROOT/work/prebuilt-shell}"
+KMOD_DIR="${PREBUILT_KMOD_DIR:-$REPO_ROOT/work/prebuilt-kmod}"
 OUT_DIR="${OUT_DIR:-$REPO_ROOT/output/ota}"
 PUBKEY_FILE="$REPO_ROOT/overlays/ota/ota-pub.pem"
 
@@ -284,15 +285,29 @@ install -m 755 "$REPO_ROOT/scripts/gen-kali-splash.py" "$PAYLOAD/usr/share/czctl
 install -m 755 "$REPO_ROOT/overlays/rootfs/etc/kernel/postinst.d/zz-cz-firmware-sync" "$PAYLOAD/usr/share/czctl/ota-tools/zz-cz-firmware-sync"
 install -m 644 "$REPO_ROOT/src/powerfail_suo.c" "$PAYLOAD/usr/share/czctl/ota-tools/powerfail_suo.c"
 
+# The board drivers, as plain files: cz-ota backs up and restores them like any other.
+# powerfail_suo.ko is not among them, update-powerfail-kmod.sh loads it without a restart.
+for m in tca8418_keypad_m5stack panel-mipi-dbi-m m5ioe1 m5_bq27xxx_battery m5_bq27xxx_battery_i2c; do
+    if [[ "$(modinfo -F vermagic "$KMOD_DIR/$OTA_KERNEL_ABI/$m.ko" 2>/dev/null)" != "$OTA_KERNEL_ABI "* ]]; then
+        echo "ERROR: no $m.ko for $OTA_KERNEL_ABI in $KMOD_DIR (run build.sh's drivers stage first)" >&2
+        exit 1
+    fi
+done
+mkdir -p "$PAYLOAD/usr/lib/modules/$OTA_KERNEL_ABI/extra" "$PAYLOAD/etc/modprobe.d" "$PAYLOAD/etc/udev/rules.d"
+install -m 644 "$KMOD_DIR/$OTA_KERNEL_ABI/"*.ko "$PAYLOAD/usr/lib/modules/$OTA_KERNEL_ABI/extra/"
+rm -f "$PAYLOAD/usr/lib/modules/$OTA_KERNEL_ABI/extra/powerfail_suo.ko"
+install -m 644 "$KMOD_DIR/udev/"*.rules "$PAYLOAD/etc/udev/rules.d/"
+install -m 644 "$REPO_ROOT/overlays/rootfs/etc/modprobe.d/cz-battery.conf" "$PAYLOAD/etc/modprobe.d/cz-battery.conf"
+
 # Stage prebuilt powerfail_suo.ko (when built earlier in the release pipeline) & 150 ms DT overlay
 mkdir -p "$PAYLOAD/usr/share/czctl/ota-tools/kmod"
-if [[ -f "$REPO_ROOT/work/prebuilt-kmod/$OTA_KERNEL_ABI/powerfail_suo.ko" ]]; then
+if [[ -f "$KMOD_DIR/$OTA_KERNEL_ABI/powerfail_suo.ko" ]]; then
     mkdir -p "$PAYLOAD/usr/share/czctl/ota-tools/kmod/$OTA_KERNEL_ABI"
-    install -m 644 "$REPO_ROOT/work/prebuilt-kmod/$OTA_KERNEL_ABI/powerfail_suo.ko" \
+    install -m 644 "$KMOD_DIR/$OTA_KERNEL_ABI/powerfail_suo.ko" \
         "$PAYLOAD/usr/share/czctl/ota-tools/kmod/$OTA_KERNEL_ABI/powerfail_suo.ko"
 fi
-if [[ -f "$REPO_ROOT/work/prebuilt-kmod/cardputerzero-v5-overlay.dtbo" ]]; then
-    install -m 644 "$REPO_ROOT/work/prebuilt-kmod/cardputerzero-v5-overlay.dtbo" \
+if [[ -f "$KMOD_DIR/cardputerzero-v5-overlay.dtbo" ]]; then
+    install -m 644 "$KMOD_DIR/cardputerzero-v5-overlay.dtbo" \
         "$PAYLOAD/usr/share/czctl/ota-tools/kmod/cardputerzero-v5-overlay.dtbo"
 elif command -v dtc >/dev/null 2>&1 && command -v cpp >/dev/null 2>&1; then
     _dto_tar="$(ls "$REPO_ROOT/cache/src/m5stack-linux-dtoverlays-"*.tar.gz 2>/dev/null | head -n1 || true)"
@@ -725,6 +740,7 @@ for _rc in /etc/zsh/zshrc /etc/bash.bashrc; do
     fi
 done
 
+depmod -a 2>/dev/null || true
 if [[ -x /usr/share/czctl/ota-tools/update-powerfail-kmod.sh ]]; then
     /usr/share/czctl/ota-tools/update-powerfail-kmod.sh --fast-or-bg || true
 fi

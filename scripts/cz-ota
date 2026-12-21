@@ -71,6 +71,18 @@ read_rollback_release() {
     fi
 }
 
+# A driver on disk is not the one running: it takes over at the next restart.
+restart_pending() {
+    local ko name
+    for ko in "/usr/lib/modules/$(uname -r)/extra/"*.ko; do
+        name="$(basename "$ko" .ko)"
+        name="/sys/module/${name//-/_}/srcversion"
+        [[ -r "$name" ]] || continue
+        [[ "$(cat "$name")" == "$(modinfo -F srcversion "$ko")" ]] || return 0
+    done
+    return 1
+}
+
 require_root() {
     if [[ $EUID -ne 0 ]]; then
         exec sudo "$0" "$@"
@@ -294,8 +306,9 @@ emit_ui_list() {
     read_current_release
     read_rollback_release
 
-    local cur_short="${CUR_COMMIT:0:7}"
-    echo "profile @Kali Kali ${CUR_BUILD_NUM} booted ${CUR_VERSION} (${cur_short})"
+    local cur_short="${CUR_COMMIT:0:7}" pending=""
+    if restart_pending; then pending=", restart to finish"; fi
+    echo "profile @Kali Kali ${CUR_BUILD_NUM} booted ${CUR_VERSION} (${cur_short})${pending}"
     echo "booted @Kali"
     if [[ -n "$KEPT_BUILD_NUM" ]]; then
         local kept_short="${KEPT_COMMIT:0:7}"
@@ -428,6 +441,7 @@ extract_bundle_index() {
 #   extract.list  members to extract (./path); empty means the whole bundle
 #   present.list  paths that will be replaced or pruned and exist now (the rollback backup)
 #   added.list    paths that will be written and do not exist now
+# Drivers are never pruned: a bundle for another kernel has none for the one running here.
 # Prints "<files to write> <files in bundle>".
 plan_staged_update() {
     python3 - "$STAGING_DIR" "$INSTALLED_FILES" "$STATE_DIR/installed.list" "$PLAN_DIR" "${CZ_OTA_FULL:-0}" <<'PY'
@@ -473,7 +487,10 @@ def exists(rel):
     return os.path.lexists(ROOT + rel) and not os.path.isdir(ROOT + rel)
 
 changed = [rel for rel in new_list if not unchanged(rel)]
-pruned = sorted({l.strip().lstrip("/") for l in lines(installed_list)} - set(new_list))
+pruned = sorted(
+    rel for rel in {l.strip().lstrip("/") for l in lines(installed_list)} - set(new_list)
+    if not rel.startswith("usr/lib/modules/")
+)
 
 os.makedirs(plan_dir, exist_ok=True)
 with open(os.path.join(plan_dir, "extract.list"), "w", encoding="utf-8") as f:
@@ -538,6 +555,7 @@ restore_rollback_files() {
             rm -f "/${added_rel#/}" 2>/dev/null || true
         done < "$rstage/NEWLY_ADDED.list"
     fi
+    depmod -a 2>/dev/null || true
     if [[ -f "$ROLLBACK_DIR/prev.cz-release" ]]; then
         install -m 644 "$ROLLBACK_DIR/prev.cz-release" "$CZ_RELEASE_FILE"
     fi
@@ -621,6 +639,8 @@ old_set = {l.strip().lstrip("/") for l in open(sys.argv[1], encoding="utf-8") if
 new_set = {l.strip().lstrip("/") for l in open(sys.argv[2], encoding="utf-8") if l.strip()}
 never_prune = {"etc/cz-release", "etc/default/cz-stealth", "etc/default/cz-hdmi-desktop", "etc/default/cz-cap-uart"}
 for obsolete in sorted(old_set - new_set - never_prune):
+    if obsolete.startswith("usr/lib/modules/"):
+        continue
     p = "/" + obsolete
     if os.path.lexists(p) and not os.path.isdir(p):
         try:
@@ -848,6 +868,9 @@ EOF
         echo "@progress 100"
     else
         echo "[OK] Updated Kali Cyberdeck Edition: ${CUR_VERSION} -> ${new_ver}"
+        if restart_pending; then
+            echo "[i] Restart the device to use the new drivers."
+        fi
     fi
 }
 
@@ -1044,6 +1067,9 @@ case "$subcmd" in
         else
             echo "Rollback Backup   : none"
         fi
+        if restart_pending; then
+            echo "Restart           : needed, to use the new drivers"
+        fi
         echo "OTA Public Key    : $([[ -f "$PUBKEY_FILE" ]] && echo "present ($PUBKEY_FILE)" || echo "missing")"
         ;;
     check)
@@ -1133,6 +1159,9 @@ PY
             --setenv="CZ_OTA_NO_RESTART=${CZ_OTA_NO_RESTART:-0}" \
             /usr/bin/cz-ota _rollback-now
         echo "[OK] Rolled back to ${KEPT_VERSION}"
+        if restart_pending; then
+            echo "[i] Restart the device to use its drivers."
+        fi
         ;;
     *)
         sed -n '2,14p' "$0" | sed 's/^# \{0,1\}//' >&2

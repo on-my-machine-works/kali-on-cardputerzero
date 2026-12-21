@@ -629,11 +629,11 @@ stage_drivers() {
         fi
     fi
 
-    # Export prebuilt powerfail_suo.ko & 150 ms DT overlay for instant (<0.5 s) OTA bundle application
-    mkdir -p "$WORK_DIR/prebuilt-kmod/$KVER"
-    if [[ -f "$MNT_ROOT/usr/lib/modules/$KVER/extra/powerfail_suo.ko" ]]; then
-        cp -f "$MNT_ROOT/usr/lib/modules/$KVER/extra/powerfail_suo.ko" "$WORK_DIR/prebuilt-kmod/$KVER/powerfail_suo.ko"
-    fi
+    # Export the drivers, their keyboard rules & the 150 ms DT overlay for build-ota-bundle.sh
+    rm -rf "$WORK_DIR/prebuilt-kmod"
+    mkdir -p "$WORK_DIR/prebuilt-kmod/$KVER" "$WORK_DIR/prebuilt-kmod/udev"
+    cp -f "$MNT_ROOT/usr/lib/modules/$KVER/extra/"*.ko "$WORK_DIR/prebuilt-kmod/$KVER/"
+    cp -f "$MNT_ROOT/etc/udev/rules.d/"99-cardputer*-keyboard.rules "$WORK_DIR/prebuilt-kmod/udev/"
     if [[ -f "$MNT_BOOT/overlays/cardputerzero-v5-overlay.dtbo" ]]; then
         cp -f "$MNT_BOOT/overlays/cardputerzero-v5-overlay.dtbo" "$WORK_DIR/prebuilt-kmod/cardputerzero-v5-overlay.dtbo"
     fi

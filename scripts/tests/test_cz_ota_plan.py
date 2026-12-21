@@ -190,6 +190,25 @@ class Plan(unittest.TestCase):
         self.assertEqual(added, ["usr/bin/newtool"])
         self.assertEqual(present, ["usr/bin/tool5"], "pruned: backed up for a rollback")
 
+    def test_drivers_for_another_kernel_are_never_pruned(self):
+        self.a_release()
+        self.bundle["usr/lib/modules/6.18.39/extra/keypad.ko"] = ("f", b"old kernel\n", 0o644)
+        self.stage()
+        self.install()
+        self.record()
+        del self.bundle["usr/lib/modules/6.18.39/extra/keypad.ko"]
+        self.bundle["usr/lib/modules/6.18.65/extra/keypad.ko"] = ("f", b"new kernel\n", 0o644)
+        self.stage()
+        _, _, _, present, added = self.plan()
+        self.assertEqual(added, ["usr/lib/modules/6.18.65/extra/keypad.ko"])
+        self.assertEqual(present, [])
+
+        prune = re.search(r"<<'PY'\n(import os, sys\nold_set = .*?)^PY$", CZ_OTA.read_text(), re.M | re.S)
+        script = prune.group(1).replace('p = "/" + obsolete', f'p = "{self.root}/" + obsolete')
+        lists = [str(self.state / "installed.list"), str(self.staging / "FILELIST.txt")]
+        subprocess.run(["python3", "-", *lists], input=script, text=True, check=True)
+        self.assertTrue((self.root / "usr/lib/modules/6.18.39/extra/keypad.ko").exists())
+
     def test_a_full_update_writes_every_file(self):
         self.installed_and_recorded()
         self.stage()
