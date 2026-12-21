@@ -20,7 +20,7 @@ rustup target add aarch64-unknown-linux-gnu   # if using rustup
 # Build ext4 image (zerofree-compacted) -> output/kali-cardputerzero-arm64.img.xz:
 sudo ./build.sh
 
-# Optional: strict lockfile mode (skip auto-checking newer M5 packages):
+# Optional: build from upstream.lock.json only, as the release workflow does, without looking for newer M5 packages:
 sudo M5_UPDATE_MODE=locked ./build.sh
 ```
 
