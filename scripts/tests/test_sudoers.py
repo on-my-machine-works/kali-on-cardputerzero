@@ -45,7 +45,7 @@ ALLOWED = [
     "systemctl reboot", "systemctl poweroff", "cz-ota --progress --from-ui 1797174000",
     "cz-ota --progress --from-ui --force 123", "cz-ota --rollback --from-ui",
     "cz-vault open", "cz-vault lock", "cz-vault lock --force",
-    *(f"czctl release-hardware {r}" for r in ("mt7921", "wifi-monitor", "udc", "uac2", "hid", "bt-hid")),
+    *(f"czctl release-hardware {r}" for r in ("mt7921", "wifi-monitor", "udc", "uac2", "hid", "bt-hid", "bt-le")),
     *(f"cz-hdmi-hotplug {m}" for m in ("auto", "always", "off", "sync")),
     *(f"systemctl {m} cz-desktop-vnc.service" for m in ("start", "stop", "restart")),
     *(f"{tool} {m}" for tool in ("cz-usb-gadget", "cz-flipper-gadget")

@@ -53,7 +53,7 @@ Cmnd_Alias CZ_DEVICE = \
 
 # Restore a previously held resource. The helper also validates the USB port and IPv4.
 Cmnd_Alias CZ_RESTORE = \
-    /usr/bin/czctl ^release-hardware (mt7921|wifi-monitor|udc|uac2|hid|bt-hid)$, \
+    /usr/bin/czctl ^release-hardware (mt7921|wifi-monitor|udc|uac2|hid|bt-hid|bt-le)$, \
     /usr/bin/czctl ^release-hardware (usb|usbip-share|usbip-attach/([0-9]{1,3}[.]){3}[0-9]{1,3})/[0-9]{1,3}-[0-9]{1,3}([.][0-9]{1,3}){0,6}$
 
 Cmnd_Alias CZ_DISPLAY = \
