@@ -1531,16 +1531,11 @@ fn is_set(text: &str, key: &str) -> bool {
         .is_some_and(|value| value.trim_start().starts_with("true"))
 }
 
-/// Minimal parse of `{"key":"up","down":true}`. Deliberately not a JSON parser:
-/// this endpoint accepts two fields and anything else is ignored.
+// "down" can be both the key name and the press-state field.
 fn parse_input(body: &[u8]) -> Option<KeyEvent> {
-    let text = std::str::from_utf8(body).ok()?;
-    let key_start = text.find("\"key\"")? + 5;
-    let rest = &text[key_start..];
-    let open = rest.find('"')? + 1;
-    let close = rest[open..].find('"')? + open;
-    let key = FlipperKey::from_name(&rest[open..close])?;
-    let down = is_set(text, "\"down\"");
+    let input: serde_json::Value = serde_json::from_slice(body).ok()?;
+    let key = FlipperKey::from_name(input["key"].as_str()?)?;
+    let down = input["down"].as_bool()?;
     Some(KeyEvent { key, down })
 }
 
@@ -1796,6 +1791,18 @@ mod tests {
         *GUESSES.lock().unwrap() = Guesses { wrong: 0, locked_until: None };
     }
     use super::*;
+
+    #[test]
+    fn down_key_is_distinct_from_its_pressed_state() {
+        assert_eq!(
+            parse_input(br#"{"key":"down","down":true}"#),
+            Some(KeyEvent { key: FlipperKey::Down, down: true })
+        );
+        assert_eq!(
+            parse_input(br#"{"down":false,"key":"down"}"#),
+            Some(KeyEvent { key: FlipperKey::Down, down: false })
+        );
+    }
 
     #[test]
     fn parses_semantic_and_raw_keyboard_inputs() {
