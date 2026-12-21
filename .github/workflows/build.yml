@@ -26,11 +26,11 @@ on:
       m5_update_mode:
         description: 'M5 upstream resolution mode'
         required: false
-        default: 'auto'
+        default: 'locked'
         type: choice
         options:
-          - auto
           - locked
+          - auto
       keep_rolling_releases:
         description: 'Recent rolling (weekly-* and dated vYYYY.MM.DD) releases to retain (0 = keep all)'
         required: false
@@ -50,7 +50,7 @@ jobs:
     runs-on: ${{ inputs.runner || 'ubuntu-24.04-arm' }}
     timeout-minutes: 150
     env:
-      M5_UPDATE_MODE: ${{ inputs.m5_update_mode || 'auto' }}
+      M5_UPDATE_MODE: ${{ inputs.m5_update_mode || 'locked' }}
       KEEP_ROLLING_RELEASES: ${{ inputs.keep_rolling_releases || '0' }}
     steps:
       - name: Checkout repository
