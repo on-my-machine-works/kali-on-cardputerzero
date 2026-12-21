@@ -1831,6 +1831,7 @@ CHROOT
     vcheck "[[ -f '$MNT_ROOT/usr/share/applications/cz-tiling-tutorial.desktop' && -f '$MNT_ROOT/usr/share/czctl/assets/kali-sway-wallpaper.png' ]]" "Missing Tiling Guide .desktop or Sway wallpaper"
     vcheck "[[ -f '$MNT_ROOT/etc/systemd/system/cz-desktop.service' && -f '$MNT_ROOT/etc/systemd/system/cz-hdmi-hotplug.service' && -f '$MNT_ROOT/etc/default/cz-hdmi-desktop' ]]" "Missing on-demand Sway desktop units/config"
     vcheck "[[ -f '$MNT_ROOT/var/lib/systemd/linger/kali' ]]" "Missing systemd linger for kali"
+    vcheck "grep -qx 'M5APPSTORE_INSTALL_REPORT_URL=off' '$MNT_ROOT/etc/environment.d/50-cz-m5-store.conf' && grep -qx 'Environment=M5APPSTORE_INSTALL_REPORT_URL=off' '$MNT_ROOT/etc/systemd/system/czctl.service'" "M5 AppStore install reports must be off by default"
     vcheck "[[ -x '$MNT_ROOT/usr/share/APPLaunch/bin/M5CardputerZero-APPLaunch' && ! -e '$MNT_ROOT/usr/lib/cz-kali/M5CardputerZero-APPLaunch.m5' ]]" "APPLaunch missing or still diverted/patched"
     vcheck "[[ -L '$MNT_ROOT/etc/systemd/system/multi-user.target.wants/czctl.service' && ! -e '$MNT_ROOT/home/kali/.config/systemd/user/default.target.wants/APPLaunch.service' && ! -e '$MNT_ROOT/etc/systemd/user/default.target.wants/APPLaunch.service' ]]" "czctl.service must be boot UI and APPLaunch.service must stay on-demand"
     vcheck "[[ -f '$MNT_ROOT/usr/lib/cz-kali/libcz_fb_lcd.so' ]]" "Missing libcz_fb_lcd.so"

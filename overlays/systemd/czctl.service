@@ -18,6 +18,8 @@ Environment=LOGNAME=kali
 Environment=XDG_RUNTIME_DIR=/run/user/1000
 Environment=WLR_RENDERER=pixman
 Environment=LV_LINUX_FBDEV_DEVICE=/dev/fb_lcd
+# No M5 AppStore install reports (see /etc/environment.d/50-cz-m5-store.conf)
+Environment=M5APPSTORE_INSTALL_REPORT_URL=off
 Environment=PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:/usr/games
 UnsetEnvironment=DISPLAY WAYLAND_DISPLAY XAUTHORITY
 

@@ -486,6 +486,7 @@ install -m 644 rootfs-overlay/usr/share/czctl/browser/start.html /usr/share/czct
 install -m 755 rootfs-overlay/usr/lib/czctl/chawan/cgi-bin/cz-search /usr/lib/czctl/chawan/cgi-bin/cz-search
 install -m 755 rootfs-overlay/usr/lib/czctl/chawan/cgi-bin/cz-help /usr/lib/czctl/chawan/cgi-bin/cz-help
 install -m 644 rootfs-overlay/etc/czctl/shell-integration.sh /etc/czctl/shell-integration.sh
+install -D -m 644 rootfs-overlay/etc/environment.d/50-cz-m5-store.conf /etc/environment.d/50-cz-m5-store.conf
 install -m 644 rootfs-overlay/etc/profile.d/cz-cli-qol.sh /etc/profile.d/cz-cli-qol.sh
 install -m 644 rootfs-overlay/etc/profile.d/cz-editor.sh /etc/profile.d/cz-editor.sh
 install -m 644 rootfs-overlay/etc/profile.d/cz-tunnel.sh /etc/profile.d/cz-tunnel.sh

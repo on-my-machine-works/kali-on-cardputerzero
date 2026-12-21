@@ -885,6 +885,8 @@ install -m 755 "$REPO_ROOT/overlays/rootfs/usr/lib/czctl/chawan/cgi-bin/cz-help"
     "$PAYLOAD/usr/lib/czctl/chawan/cgi-bin/cz-help"
 install -m 644 "$REPO_ROOT/overlays/rootfs/etc/czctl/shell-integration.sh" \
     "$PAYLOAD/etc/czctl/shell-integration.sh"
+install -D -m 644 "$REPO_ROOT/overlays/rootfs/etc/environment.d/50-cz-m5-store.conf" \
+    "$PAYLOAD/etc/environment.d/50-cz-m5-store.conf"
 install -m 644 "$REPO_ROOT/overlays/rootfs/etc/profile.d/cz-cli-qol.sh" \
     "$PAYLOAD/etc/profile.d/cz-cli-qol.sh"
 install -m 644 "$REPO_ROOT/overlays/rootfs/etc/profile.d/cz-editor.sh" \

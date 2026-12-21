@@ -20,6 +20,7 @@ On an unknown or hostile network, you can close incoming access in seconds:
   - **Keeps sharing working**: [Net Sharing](sharing.md) still gives its devices addresses (DHCP), names (DNS), and ping.
   - **Hides your identity**: each time you join a network, the device uses a new random MAC address. NetworkManager randomizes Wi-Fi scan probes. By default, NetworkManager and the Jack Profiler lease test omit the DHCP hostname. Saved network settings can override the NetworkManager default.
   - **Turns off LAN Web KVM** until you turn Stealth Mode off. Web KVM over `USB` still works.
+- **M5 AppStore install reports are off**, with or without Stealth Mode. Newer versions of the M5 AppStore can tell M5Stack which apps you install, with a hash of the device serial number. Kali Cyberdeck sets `M5APPSTORE_INSTALL_REPORT_URL=off` to prevent this.
 - **Using Web KVM (`:8899`) safely**:
   - Web KVM is **off by default**, so nothing listens on port `8899`.
   - Open **Web KVM** from **Network**, and set **Mode** to **`USB`** (loopback and USB-C only, including while a tunnel is active) or **`LAN`** (Wi-Fi and Ethernet, when Stealth Mode is off).
