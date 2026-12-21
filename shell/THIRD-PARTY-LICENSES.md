@@ -668,10 +668,10 @@ Apache License
 ## Apache License 2.0 (Apache-2.0)
 
 Used by:
-  * ab_glyph 0.2.32 (https://github.com/alexheretic/ab-glyph)
+  * ab_glyph 0.2.33 (https://github.com/alexheretic/ab-glyph)
   * ab_glyph_rasterizer 0.1.10 (https://github.com/alexheretic/ab-glyph)
   * linked_hash_set 0.1.6 (https://github.com/alexheretic/linked-hash-set)
-  * owned_ttf_parser 0.25.1 (https://github.com/alexheretic/owned-ttf-parser)
+  * owned_ttf_parser 0.25.3 (https://github.com/alexheretic/owned-ttf-parser)
 
 ```
 Apache License
@@ -5882,7 +5882,7 @@ Used by:
   * adler2 2.0.1 (https://github.com/oyvindln/adler2)
   * anyhow 1.0.104 (https://github.com/dtolnay/anyhow)
   * async-channel 2.5.0 (https://github.com/smol-rs/async-channel)
-  * async-executor 1.14.0 (https://github.com/smol-rs/async-executor)
+  * async-executor 1.14.1 (https://github.com/smol-rs/async-executor)
   * async-io 2.6.0 (https://github.com/smol-rs/async-io)
   * async-lock 3.4.2 (https://github.com/smol-rs/async-lock)
   * async-process 2.5.0 (https://github.com/smol-rs/async-process)
@@ -5918,7 +5918,7 @@ Used by:
   * paste 1.0.15 (https://github.com/dtolnay/paste)
   * pastey 0.1.1 (https://github.com/as1100k/pastey)
   * pin-project-internal 1.1.13 (https://github.com/taiki-e/pin-project)
-  * pin-project-lite 0.2.17 (https://github.com/taiki-e/pin-project-lite)
+  * pin-project-lite 0.2.19 (https://github.com/taiki-e/pin-project-lite)
   * pin-project 1.1.13 (https://github.com/taiki-e/pin-project)
   * piper 0.2.5 (https://github.com/smol-rs/piper)
   * polling 3.11.0 (https://github.com/smol-rs/polling)
@@ -5932,9 +5932,9 @@ Used by:
   * rustix 1.1.4 (https://github.com/bytecodealliance/rustix)
   * rustversion 1.0.23 (https://github.com/dtolnay/rustversion)
   * semver 1.0.28 (https://github.com/dtolnay/semver)
-  * serde 1.0.229 (https://github.com/serde-rs/serde)
-  * serde_core 1.0.229 (https://github.com/serde-rs/serde)
-  * serde_derive 1.0.229 (https://github.com/serde-rs/serde)
+  * serde 1.0.230 (https://github.com/serde-rs/serde)
+  * serde_core 1.0.230 (https://github.com/serde-rs/serde)
+  * serde_derive 1.0.230 (https://github.com/serde-rs/serde)
   * serde_json 1.0.151 (https://github.com/serde-rs/json)
   * serde_repr 0.1.21 (https://github.com/dtolnay/serde-repr)
   * smol_str 0.2.2 (https://github.com/rust-analyzer/smol_str)
