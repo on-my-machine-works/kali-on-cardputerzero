@@ -27,7 +27,7 @@ for mod in \
     industrialio kfifo_buf industrialio_triggered_buffer \
     m5ioe1 py32ioexp backlight pwm_bl_m5stack \
     gpio_forwarder spi_bcm2835 \
-    bq27xxx_battery bq27xxx_battery_i2c \
+    bq27xxx_battery bq27xxx_battery_i2c m5_bq27xxx_battery m5_bq27xxx_battery_i2c \
     drm drm_kms_helper drm_dma_helper drm_client_lib \
     drm_mipi_dbi panel_mipi_dbi_m \
     matrix_keymap tca8418_keypad tca8418_keypad_m5stack

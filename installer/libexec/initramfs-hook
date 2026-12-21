@@ -22,7 +22,7 @@ for mod in \
     spi_bcm2835 i2c_bcm2835 i2c_mux i2c_mux_pinctrl regmap_i2c \
     industrialio kfifo_buf industrialio_triggered_buffer \
     gpio_forwarder m5ioe1 py32ioexp pwm_bl_m5stack backlight \
-    bq27xxx_battery bq27xxx_battery_i2c \
+    bq27xxx_battery bq27xxx_battery_i2c m5_bq27xxx_battery m5_bq27xxx_battery_i2c \
     drm drm_kms_helper drm_dma_helper drm_client_lib \
     drm_mipi_dbi panel_mipi_dbi_m \
     tca8418_keypad tca8418_keypad_m5stack matrix_keymap
