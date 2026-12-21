@@ -2,8 +2,8 @@
   "schema_version": 1,
   "pigen": {
     "repo": "CardputerZero/pi-gen",
-    "branch": "cardputerzero_v1.0",
-    "commit": "6ea0430e6c4f848126640496ef51d10a2450e569",
+    "branch": "cardputerzero_v1.1",
+    "commit": "b484ab6674cee45c8dcf22473349cfd4850fccd7",
     "assets": {
       "stage0/02-firmware/files/kernel.pref": "a5de6a4e9b8fe512ea479ae1c7bc64a584cad394b79d7719b718c7ff2bfac084",
       "stage2/05-cardputerzero/files/splash.bmp": "21466ad04871484b878dc18b409a61ba97e5e08880a0e48f35f3f7420a270091",
@@ -54,7 +54,7 @@
   "dtoverlays": {
     "repo": "m5stack/m5stack-linux-dtoverlays",
     "branch": "main",
-    "commit": "a3fd3e83c0247e16e194e7e40f7fc1f5be933dd4"
+    "commit": "e3710ddb56c87430dadd15b20585ce85232310d7"
   },
   "flipctl": {
     "repo": "flipperdevices/flipctl-slint",

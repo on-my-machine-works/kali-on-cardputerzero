@@ -570,6 +570,10 @@ mkdir -p /usr/share/keymaps /etc/udev/rules.d /usr/lib/udev/rules.d /usr/lib/tmp
          /etc/systemd/system/sysinit.target.wants /usr/lib/firmware /usr/sbin \
          /boot/firmware/overlays "/usr/lib/modules/$KVER/extra"
 
+# A reused rootfs can hold modules and rules an older commit installed under other
+# names. Two battery drivers would then match the same gauge.
+rm -f "/usr/lib/modules/$KVER/extra/"*.ko /etc/udev/rules.d/99-cardputer*-keyboard.rules
+
 # Build & install all CardputerZero v5 (and v3 fallback) modules + overlays
 cd /usr/src/m5stack-linux-dtoverlays/modules/CardputerZero
 make KERNELDIR="/usr/lib/modules/$KVER/build" EXTRADIR="/usr/lib/modules/$KVER/extra" \
@@ -1776,7 +1780,7 @@ CHROOT
     # CardputerZero Out-of-Tree Kernel Modules & Firmware Blobs
     for m in panel-mipi-dbi-m st7789v_m5stack pwm_bl_m5stack tca8418_keypad_m5stack \
              es8389_m5stack simple-amplifier cardputerzero-audio \
-             bq27xxx_battery bq27xxx_battery_i2c m5ioe1 gpio-forwarder powerfail_suo \
+             m5_bq27xxx_battery m5_bq27xxx_battery_i2c m5ioe1 gpio-forwarder powerfail_suo \
              bmi270_core bmi270_i2c bmc150_magn bmc150_magn_bmi270; do
         vcheck "[[ -f '$MNT_ROOT/usr/lib/modules/$KVER/extra/$m.ko' ]]" "Missing CZ module: $m.ko"
     done
@@ -1795,7 +1799,7 @@ CHROOT
 
     # Udev Rules, Permissions & User Groups
     for r in etc/udev/rules.d/99-cardputer-zero-lcd.rules \
-             etc/udev/rules.d/99-cardputer-zero-keyboard.rules \
+             etc/udev/rules.d/99-cardputer-keyboard.rules \
              etc/udev/rules.d/99-ignore-i2c-key.rules \
              etc/udev/rules.d/70-cardputerzero-peripherals.rules \
              etc/udev/rules.d/90-cz-hdmi-console.rules \
