@@ -332,6 +332,7 @@ item_h              = 12
 menu_line_h         = 20
 menu_line_w         = 288   # +64px for 320px panel width
 icon_pad            = 3
+menu_icon_w         = 14
 icon_text_gap       = 4
 text_draw_y         = 3
 label_tag_gap       = 6
