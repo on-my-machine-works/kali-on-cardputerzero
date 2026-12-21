@@ -187,7 +187,9 @@ pub fn default_route() -> Option<(String, Ipv4Addr)> {
 /// Network interfaces from /sys/class/net (no `lo`), sorted.
 pub fn interfaces() -> Vec<String> {
     let mut v: Vec<String> = std::fs::read_dir(sys_net())
-        .map(|d| d.filter_map(|e| e.ok()?.file_name().into_string().ok()).filter(|n| n != "lo").collect())
+        .map(|d| {
+            d.filter_map(|e| e.ok()?.file_name().into_string().ok()).filter(|n| n != "lo").collect()
+        })
         .unwrap_or_default();
     v.sort();
     v
@@ -213,7 +215,9 @@ pub fn wired_first(mut names: Vec<String>) -> Vec<String> {
 }
 
 fn sys_net() -> PathBuf {
-    std::env::var_os("CZ_SYS_NET").map(PathBuf::from).unwrap_or_else(|| PathBuf::from("/sys/class/net"))
+    std::env::var_os("CZ_SYS_NET")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from("/sys/class/net"))
 }
 
 /// Read `/sys/class/net/<iface>/<attr>` (override root with `CZ_SYS_NET`).
@@ -259,7 +263,10 @@ pub fn link(iface: &str) -> Link {
     Link {
         carrier: sys_attr(iface, "carrier").as_deref() == Some("1"),
         operstate: sys_attr(iface, "operstate").unwrap_or_default(),
-        speed_mbps: sys_attr(iface, "speed").and_then(|s| s.parse::<i64>().ok()).filter(|&s| s > 0).map(|s| s as u32),
+        speed_mbps: sys_attr(iface, "speed")
+            .and_then(|s| s.parse::<i64>().ok())
+            .filter(|&s| s > 0)
+            .map(|s| s as u32),
         duplex: sys_attr(iface, "duplex").unwrap_or_default(),
         mac: sys_attr(iface, "address").unwrap_or_default(),
     }
@@ -267,7 +274,10 @@ pub fn link(iface: &str) -> Link {
 
 /// `$HOME`, defaulting to the image's `kali` user.
 pub fn home() -> PathBuf {
-    std::env::var_os("HOME").filter(|h| !h.is_empty()).map(PathBuf::from).unwrap_or_else(|| PathBuf::from("/home/kali"))
+    std::env::var_os("HOME")
+        .filter(|h| !h.is_empty())
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from("/home/kali"))
 }
 
 /// `~/captures/<sub>`, created on demand.
@@ -293,7 +303,10 @@ pub fn save_error(what: &str, why: &str, max: usize) -> String {
 
 /// Compact UTC timestamp for file names: `20261203-153000`.
 pub fn stamp_now() -> String {
-    let secs = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
+    let secs = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
     stamp(secs)
 }
 
@@ -326,15 +339,114 @@ pub fn civil(unix: u64) -> (i64, u32, u32, u32, u32, u32) {
     (y, m, d, (rem / 3600) as u32, ((rem % 3600) / 60) as u32, (rem % 60) as u32)
 }
 
+/// Whether the app is hosted under `czctl` with an active `/keyboard` IPC socket.
+pub fn has_host_keyboard() -> bool {
+    std::env::var_os("FLIPCTL_SOCKET").is_some_and(|p| !p.is_empty())
+}
+
+fn percent_encode(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for b in s.bytes() {
+        if b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b'~') {
+            out.push(b as char);
+        } else {
+            out.push_str(&format!("%{b:02X}"));
+        }
+    }
+    out
+}
+
+fn parse_keyboard_json(body: &str) -> std::io::Result<Option<String>> {
+    let trimmed = body.trim();
+    let idx = trimmed.find("\"text\"").ok_or_else(|| {
+        std::io::Error::new(std::io::ErrorKind::InvalidData, "missing text field")
+    })?;
+    let rest = trimmed[idx + 6..].trim_start();
+    let rest = rest
+        .strip_prefix(':')
+        .ok_or_else(|| std::io::Error::new(std::io::ErrorKind::InvalidData, "missing colon"))?
+        .trim_start();
+    if rest.starts_with("null") {
+        return Ok(None);
+    }
+    let mut chars = rest.chars();
+    if chars.next() != Some('"') {
+        return Err(std::io::Error::new(std::io::ErrorKind::InvalidData, "expected string"));
+    }
+    let mut out = String::new();
+    while let Some(c) = chars.next() {
+        match c {
+            '"' => return Ok(Some(out)),
+            '\\' => match chars.next() {
+                Some('"') => out.push('"'),
+                Some('\\') => out.push('\\'),
+                Some('/') => out.push('/'),
+                Some('n') => out.push('\n'),
+                Some('r') => out.push('\r'),
+                Some('t') => out.push('\t'),
+                Some('u') => {
+                    let hex: String = (0..4).filter_map(|_| chars.next()).collect();
+                    if let Ok(cp) = u32::from_str_radix(&hex, 16) {
+                        if let Some(ch) = char::from_u32(cp) {
+                            out.push(ch);
+                        }
+                    }
+                }
+                Some(other) => out.push(other),
+                None => break,
+            },
+            other => out.push(other),
+        }
+    }
+    Err(std::io::Error::new(std::io::ErrorKind::UnexpectedEof, "unterminated string"))
+}
+
+/// Ask `czctl` over `$FLIPCTL_SOCKET` to display its native 46-key text input
+/// overlay. Call from a background thread so the Slint UI thread never blocks.
+pub fn request_host_keyboard(title: &str, initial: &str) -> std::io::Result<Option<String>> {
+    use std::io::{Read, Write};
+    use std::os::unix::net::UnixStream;
+
+    let sock = std::env::var_os("FLIPCTL_SOCKET")
+        .filter(|p| !p.is_empty())
+        .ok_or_else(|| std::io::Error::new(std::io::ErrorKind::NotFound, "FLIPCTL_SOCKET unset"))?;
+    let mut stream = UnixStream::connect(&sock)?;
+    let req = format!(
+        "POST /keyboard?title={}&text={} HTTP/1.1\r\nHost: localhost\r\nContent-Length: 0\r\n\r\n",
+        percent_encode(title),
+        percent_encode(initial),
+    );
+    stream.write_all(req.as_bytes())?;
+    stream.flush()?;
+    let mut resp = String::new();
+    stream.read_to_string(&mut resp)?;
+    let body = resp.split_once("\r\n\r\n").map(|(_, b)| b).unwrap_or(resp.as_str());
+    parse_keyboard_json(body)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
+    fn host_keyboard_json_and_encoding() {
+        assert_eq!(percent_encode("Send Msg?"), "Send%20Msg%3F");
+        assert_eq!(parse_keyboard_json(r#"{"text":null}"#).unwrap(), None);
+        assert_eq!(
+            parse_keyboard_json(r#"{"text":"hi \"mesh\" \\ ok"}"#).unwrap(),
+            Some("hi \"mesh\" \\ ok".into())
+        );
+    }
+
+    #[test]
     fn a_locked_vault_is_named_in_full() {
         let said = save_error("Freeze", cz_hub::vault::LOCKED, 17);
         assert_eq!(said, cz_hub::vault::LOCKED);
-        assert_eq!(crate::geometry::fit_title_px(&said, crate::screen::TOAST_PX), said, "apply_screen cuts it");
+        assert_eq!(
+            crate::geometry::fit_title_px(&said, crate::screen::TOAST_PX),
+            said,
+            "apply_screen cuts it"
+        );
         assert_eq!(save_error("Freeze", "No space left on device", 17).chars().count(), 17);
     }
 
@@ -385,7 +497,12 @@ mod tests {
 
     #[test]
     fn link_summary() {
-        let l = Link { carrier: true, speed_mbps: Some(100), duplex: "full".into(), ..Default::default() };
+        let l = Link {
+            carrier: true,
+            speed_mbps: Some(100),
+            duplex: "full".into(),
+            ..Default::default()
+        };
         assert_eq!(l.summary(), "100M Full");
         assert_eq!(Link::default().summary(), "No carrier");
     }

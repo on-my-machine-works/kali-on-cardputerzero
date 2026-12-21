@@ -91,6 +91,8 @@ pub enum Request {
     Unseal,
     /// Put this bundle on the panel.
     Open(PathBuf),
+    /// Put an installed app on the panel by namespaced `AppId` or slug (`cz:nfc`, `m5:nfc`, `nfc`).
+    OpenTarget(String),
     /// Type some text for the app `pid` belongs to. HTTP only, so answered with
     /// [`Pending::typed`] and [`Pending::refused`].
     Keyboard { title: String, text: String, pid: u32 },
@@ -116,6 +118,14 @@ pub fn parse(line: &str) -> Result<Request, String> {
         None if line == "unseal" => Ok(Request::Unseal),
         Some(("open", path)) if Path::new(path.trim()).is_absolute() => {
             Ok(Request::Open(PathBuf::from(path.trim())))
+        }
+        Some(("open-target", target)) => {
+            let t = target.trim();
+            if !t.is_empty() && t.chars().all(|c| !c.is_control()) {
+                Ok(Request::OpenTarget(t.to_string()))
+            } else {
+                Err("bad request".into())
+            }
         }
         _ => Err("bad request".into()),
     }
@@ -397,6 +407,7 @@ pub fn send_to(path: &Path, request: &Request) -> Reply {
         Request::Reload => "reload".to_string(),
         Request::Unseal => "unseal".to_string(),
         Request::Open(path) => format!("open {}", path.display()),
+        Request::OpenTarget(target) => format!("open-target {target}"),
         Request::Keyboard { .. } | Request::Leave { .. } | Request::ScreenRecord { .. } => {
             return Reply::Refused("not a line request".into());
         }

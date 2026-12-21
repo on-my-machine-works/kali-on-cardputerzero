@@ -177,24 +177,35 @@ fn sim_sel(to: Option<&str>) -> ExitCode {
     }
 }
 
-/// `flipctl open FILE`: the desktop side of the hand-off.
+/// `flipctl open <FILE|APP_ID|SLUG>`: desktop or CLI hand-off to the running `czctl`.
 ///
+/// Supports bundle/script paths as well as namespaced targets (`cz:nfc`, `m5:nfc`,
+/// `fap:doom`) and unprefixed slugs (`nfc`, `cz-nfc`, resolved `cz:` -> `fap:` -> `m5:`).
 /// Exit 0 when the app is on the panel, 1 when flipctl refused, 2 when nothing is
 /// listening, so AppRun can tell the three apart.
-fn open_bundle(path: Option<&str>) -> ExitCode {
+fn open_bundle(target: Option<&str>) -> ExitCode {
     use flipper_ui::ipc::{send, Reply, Request};
-    let Some(path) = path else {
-        eprintln!("usage: flipctl open FILE");
+    let Some(target) = target.map(str::trim).filter(|s| !s.is_empty()) else {
+        eprintln!("usage: flipctl open <FILE|cz:slug|fap:slug|m5:slug|slug>");
         return ExitCode::from(1);
     };
-    let path = match std::fs::canonicalize(path) {
-        Ok(path) => path,
-        Err(e) => {
-            eprintln!("flipctl: {path}: {e}");
-            return ExitCode::from(1);
+    let looks_like_path = target.contains('/')
+        || target.ends_with(".AppImage")
+        || target.ends_with(".sh")
+        || target.ends_with(".desktop")
+        || std::path::Path::new(target).exists();
+    let req = if looks_like_path {
+        match std::fs::canonicalize(target) {
+            Ok(path) => Request::Open(path),
+            Err(e) => {
+                eprintln!("flipctl: {target}: {e}");
+                return ExitCode::from(1);
+            }
         }
+    } else {
+        Request::OpenTarget(target.to_string())
     };
-    match send(&Request::Open(path)) {
+    match send(&req) {
         Reply::Ok(what) => {
             eprintln!("ok {what}");
             ExitCode::SUCCESS
@@ -222,12 +233,12 @@ const USAGE: &str = "\
 Kali Cyberdeck Shell for M5Stack CardputerZero (320x170 RGB565 + :8899 Web KVM)
 
 usage: czctl [--panel [--kms-device PATH]] [--png PATH]
-       czctl open FILE
+       czctl open <FILE|cz:slug|fap:slug|m5:slug|slug>
        czctl reload
        czctl sd-modes
        czctl sim-sel [physical|esim]
 
-  open FILE      put an AppImage or bundle on the panel through the running czctl
+  open TARGET    put a bundle or installed app (e.g. cz:nfc, m5:nfc, nfc) on the panel
   reload         refresh managed Web KVM, Stealth, theme, and desktop state immediately
   sd-modes       what the SD card supports and has selected: speeds, power
                  limit, current, command system. Asks the card with CMD6 in
@@ -2915,7 +2926,8 @@ fn launch_card(
         // by the console. Reaching here means the process is gone: the app was
         // started and is still waiting on a question, so going back to it means
         // going back to where the question is, which is the list.
-        recents.open(name, flipper_ui::switcher::Kind::App);
+        let title = recents.title(name).unwrap_or(name).to_string();
+        recents.open_titled(name, &title, flipper_ui::switcher::Kind::App);
         screen.set_screen(Screen::Apps);
         return;
     }
@@ -3049,7 +3061,10 @@ use cz::lock::{LockKey, TAB_LOCK_HOLD};
 /// why it has no way to reach HDMI.
 #[cfg(feature = "wayland")]
 struct WlApp {
+    /// Unique `AppId` (`cz:<slug>`, `fap:<slug>`, `m5:<slug>`).
     name: String,
+    /// Human display title (`entry.name`), shown in dialogs.
+    title: String,
     session: flipper_ui::wl::Session,
     /// Which output shows it and which workspace holds it.
     place: flipper_ui::sway::Placement,
@@ -3161,11 +3176,12 @@ fn start_hosted(
     recents: &mut flipper_ui::switcher::Recents,
     args: &[String],
 ) -> Option<String> {
+    let app_id = entry.app_id();
     // Only ever one copy. A second instance would draw on a second output that nothing
     // reads, so the app would look started and stay invisible.
-    if running.iter().any(|a| a.name == entry.name) {
-        eprintln!("app            front is {} (already running)", entry.name);
-        return Some(entry.name.clone());
+    if running.iter().any(|a| a.name == app_id) {
+        eprintln!("app            front is {} ({app_id}, already running)", entry.name);
+        return Some(app_id);
     }
     // The runtime's bundle, which begin_app! has already insisted on: this is the
     // launch, so a list that changed since then is the only way it can be missing.
@@ -3263,13 +3279,14 @@ fn start_hosted(
     ) {
         Ok(session) => {
             eprintln!(
-                "app            {} started on {} at {w}x{h}{}",
+                "app            {} ({app_id}) started on {} at {w}x{h}{}",
                 entry.name,
                 place.output,
                 if entry.audio { ", with sound" } else { "" }
             );
             running.push(WlApp {
-                name: entry.name.clone(),
+                name: app_id.clone(),
+                title: entry.name.clone(),
                 session,
                 place,
                 placed: false,
@@ -3286,7 +3303,7 @@ fn start_hosted(
                 vkb_state: cz::vkb::UpstreamVkb::new(),
                 takes_back: entry.takes_back(via),
             });
-            Some(entry.name.clone())
+            Some(app_id)
         }
         Err(e) => {
             eprintln!("app            {} did not start: {e}", entry.name);
@@ -3548,6 +3565,9 @@ struct AppLabel {
     /// script is run through. Empty for a bundle, which is run by nothing.
     tag: String,
     status: String,
+    /// Subtle origin/package hint, shown in the list header only when another row in
+    /// the same list shares `label`.
+    origin: String,
     /// The app's own icon, a PNG kept beside its manifest, or a folder's. None for
     /// one without.
     icon: Option<std::path::PathBuf>,
@@ -3582,6 +3602,7 @@ fn app_labels(apps: &[flipper_ui::AppEntry], rows: &[AppRow], path: &[String]) -
                 label: name.clone(),
                 tag: String::new(),
                 status: count.to_string(),
+                origin: String::new(),
                 icon: folder_icon(path, name),
                 folder: true,
             },
@@ -3592,6 +3613,7 @@ fn app_labels(apps: &[flipper_ui::AppEntry], rows: &[AppRow], path: &[String]) -
                 label: apps.get(*at).map_or_else(String::new, |a| a.name.clone()),
                 tag: String::new(),
                 status: apps.get(*at).map_or_else(String::new, |a| a.tag().to_string()),
+                origin: apps.get(*at).map_or_else(String::new, |a| a.origin_hint()),
                 icon: apps.get(*at).and_then(|a| a.icon_path()),
                 folder: false,
             },
@@ -3693,6 +3715,7 @@ fn manager_labels(apps: &[flipper_ui::AppEntry]) -> Vec<AppLabel> {
             label: app.name.clone(),
             tag: String::new(),
             status: app.tag().to_string(),
+            origin: app.origin_hint(),
             icon: app.icon_path(),
             folder: false,
         })
@@ -3724,6 +3747,7 @@ fn offer_labels(
                 // none, so only a script carries one.
                 tag: offer.runtime.clone(),
                 status: what,
+                origin: String::new(),
                 icon: offer.icon_file.clone(),
                 folder: false,
             }
@@ -3741,6 +3765,7 @@ fn offer_notice(say: &str) -> Vec<AppLabel> {
         label: say.to_string(),
         tag: String::new(),
         status: String::new(),
+        origin: String::new(),
         icon: None,
         folder: false,
     }]
@@ -3861,6 +3886,40 @@ fn manager_info_rows(app: &flipper_ui::AppEntry) -> Vec<flipper_ui::ui::DetailRo
     rows
 }
 
+/// Subtle origin/package hint for `selected`, returned ONLY when two or more app rows
+/// in `rows` share the exact same display `label`.
+#[cfg(feature = "slint")]
+fn duplicate_title_subtitle(rows: &[AppLabel], selected: i32, trail: &str) -> String {
+    let Some(focused) = usize::try_from(selected).ok().and_then(|i| rows.get(i)) else {
+        return String::new();
+    };
+    if focused.folder || focused.origin.is_empty() {
+        return String::new();
+    }
+    let dup = rows.iter().filter(|r| !r.folder && r.label == focused.label).count() > 1;
+    if !dup {
+        return String::new();
+    }
+    let room = i32::from(flipper_ui::PANEL_W)
+        - 2 * flipper_ui::theme::metric::MARGIN_H
+        - if trail.is_empty() { 0 } else { flipper_ui::font::tw(trail) + 8 };
+    if room <= 24 {
+        return String::new();
+    }
+    if flipper_ui::font::tw(&focused.origin) <= room {
+        return focused.origin.clone();
+    }
+    let mut chars: Vec<char> = focused.origin.chars().collect();
+    while !chars.is_empty() {
+        chars.pop();
+        let cand = format!("{}..", chars.iter().collect::<String>());
+        if flipper_ui::font::tw(&cand) <= room {
+            return cand;
+        }
+    }
+    String::new()
+}
+
 /// Show the list of apps on the shared list body.
 #[cfg(feature = "slint")]
 fn apply_app_list(
@@ -3903,7 +3962,10 @@ fn apply_app_list(
             }
         })
         .collect();
-    screen.set_app_breadcrumb(app_trail(path).as_str().into());
+    let trail = app_trail(path);
+    let subtitle = duplicate_title_subtitle(rows, selected, &trail);
+    screen.set_app_breadcrumb(trail.as_str().into());
+    screen.set_app_subtitle(subtitle.as_str().into());
     screen.set_app_total(items.len() as i32);
     screen.set_app_bar_total(items.len() as i32);
     screen.set_app_bar_offset(scroll);
@@ -5592,7 +5654,7 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
                     | Deps::Asking(i, _)
                     | Deps::Installing(i, ..)
                     | Deps::Done(i, _),
-                ) => apps.get(*i as usize).map(|a| a.name.as_str()),
+                ) => apps.get(*i as usize).map(flipper_ui::app::AppEntry::app_id),
                 None => None,
             }
         };
@@ -6064,8 +6126,9 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
                             std::path::Path::new(cz::fb_handoff::TERMINAL).exists(),
                         );
                         let arg_refs: Vec<&str> = full_args.iter().map(String::as_str).collect();
+                        let fb_id = entry.app_id();
                         let res = run_fb_app(
-                            &entry.name,
+                            &fb_id,
                             &run_prog,
                             &arg_refs,
                             fb.work_dir.as_deref(),
@@ -6079,7 +6142,7 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
                             &mut web,
                         );
                         if !matches!(res, Ok(cz::fb_handoff::Ran::Hidden)) {
-                            recents.close(&entry.name);
+                            recents.close(&fb_id);
                         }
                         if let Err(why) = res {
                             let words: Vec<String> = why.split(' ').map(str::to_string).collect();
@@ -6112,10 +6175,15 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
                             let _ = tx.send(flipper_ui::app::missing(&for_check));
                         })
                         .ok();
+                    let pending_id = pending_front!();
                     let front =
-                        front_card(pending_front!(), open_screen(screen.get_screen(), &stack));
+                        front_card(pending_id.as_deref(), open_screen(screen.get_screen(), &stack));
                     stash_front(&mut recents, front, &frame);
-                    recents.open(&entry.name, flipper_ui::switcher::Kind::App);
+                    recents.open_titled(
+                        &entry.app_id(),
+                        &entry.name,
+                        flipper_ui::switcher::Kind::App,
+                    );
                     launched_from = match screen.get_screen() {
                         from @ (Screen::Manager | Screen::ManagerInfo) => from,
                         _ => Screen::Apps,
@@ -6138,21 +6206,22 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
     macro_rules! open_app {
         ($at:expr, $why:expr) => {'open: {
             let at: usize = $at;
-            let name = apps[at].name.clone();
+            let app_id = apps[at].app_id();
+            let title = apps[at].name.clone();
             #[cfg(feature = "wayland")]
-            if wl_apps.iter().any(|a| a.name == name) {
+            if wl_apps.iter().any(|a| a.name == app_id) {
                 switcher = None;
-                wl_front = Some(name.clone());
+                wl_front = Some(app_id.clone());
                 wl_since = Instant::now();
                 wl_drawn = false;
                 wl_fresh = true;
                 screen.set_screen(Screen::Apps);
                 launched_from = Screen::Apps;
-                recents.open(&name, flipper_ui::switcher::Kind::App);
-                eprintln!("app            front is {name} (opened {})", $why);
+                recents.open_titled(&app_id, &title, flipper_ui::switcher::Kind::App);
+                eprintln!("app            front is {title} ({app_id}, opened {})", $why);
                 break 'open Opened::Front;
             }
-            if deps.is_some() && pending_app!() == Some(name.as_str()) {
+            if deps.is_some() && pending_app!().as_deref() == Some(app_id.as_str()) {
                 deps_detached = false;
                 break 'open Opened::Queued;
             }
@@ -6172,7 +6241,7 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
                 &app_path,
             );
             screen.set_screen(Screen::Apps);
-            eprintln!("app            {name} opened {}", $why);
+            eprintln!("app            {title} ({app_id}) opened {}", $why);
             if begin_app!(at as i32) {
                 Opened::Starting
             } else {
@@ -6318,12 +6387,12 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
             match deps.take() {
                 Some(stage @ Deps::Installing(..)) if !deps_detached => {
                     deps = Some(stage);
-                    stash_front(&mut recents, pending_app!().map(str::to_string), &frame);
+                    stash_front(&mut recents, pending_app!(), &frame);
                     deps_detached = true;
                 }
                 Some(Deps::Done(idx, Err(_))) if !deps_detached => {
                     if let Some(entry) = apps.get(idx as usize) {
-                        recents.close(&entry.name);
+                        recents.close(&entry.app_id());
                     }
                 }
                 Some(Deps::Done(..)) if !deps_detached => {}
@@ -6662,7 +6731,7 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
         // The reply says what was accepted, not what came of it: the outcome shows on
         // the panel as it does for a launch from the list.
         while let Some(req) = ipc.as_mut().and_then(|l| l.poll()) {
-            let path = match req.request.clone() {
+            let req_target = match req.request.clone() {
                 flipper_ui::ipc::Request::Ping => {
                     req.ok("flipctl");
                     continue;
@@ -6678,7 +6747,8 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
                 }
                 // Answered on the socket's own thread.
                 flipper_ui::ipc::Request::Unseal => continue,
-                flipper_ui::ipc::Request::Open(path) => path,
+                flipper_ui::ipc::Request::Open(path) => (Some(path), None),
+                flipper_ui::ipc::Request::OpenTarget(target) => (None, Some(target)),
                 flipper_ui::ipc::Request::Keyboard { title, text, pid } => {
                     // Over the app that asked, and only while it is the one in front:
                     // the keys are going to it, so it is the only one that can expect
@@ -6769,28 +6839,61 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
                     continue;
                 }
             };
-            if !menus::can_host_apps() {
-                req.err("cannot host apps");
-                continue;
-            }
+            let (open_path, open_query) = req_target;
             // A file copied a second ago is listed too.
             let _ = boot_apps.discover_now();
             apps = flipper_ui::bundle::discover_all(&flipper_ui::bundle::roots());
             apps_dirty = true;
-            let canon = std::fs::canonicalize(&path).ok();
-            let at = match apps.iter().position(|a| {
-                a.bundle == path
-                    || canon.as_ref().is_some_and(|c| {
-                        a.bundle == *c || std::fs::canonicalize(&a.bundle).ok().as_ref() == Some(c)
-                    })
-            }) {
-                Some(at) => at,
-                None if !flipper_ui::bundle::is_bundle(&path) => {
-                    let key = flipper_ui::bundle::key(&flipper_ui::bundle::root(), &path);
-                    let markers = flipper_ui::script::markers(&apps);
-                    match flipper_ui::script::read(&path, &key, &[], &markers) {
+            let at = if let Some(query) = open_query {
+                match flipper_ui::app::resolve_target(&apps, &query) {
+                    Some(at) => at,
+                    None => {
+                        req.err(&format!("no app matching '{query}'"));
+                        continue;
+                    }
+                }
+            } else {
+                let path = open_path.expect("open path");
+                if !menus::can_host_apps() {
+                    req.err("cannot host apps");
+                    continue;
+                }
+                let canon = std::fs::canonicalize(&path).ok();
+                match apps.iter().position(|a| {
+                    a.bundle == path
+                        || canon.as_ref().is_some_and(|c| {
+                            a.bundle == *c
+                                || std::fs::canonicalize(&a.bundle).ok().as_ref() == Some(c)
+                        })
+                }) {
+                    Some(at) => at,
+                    None if !flipper_ui::bundle::is_bundle(&path) => {
+                        let key = flipper_ui::bundle::key(&flipper_ui::bundle::root(), &path);
+                        let markers = flipper_ui::script::markers(&apps);
+                        match flipper_ui::script::read(&path, &key, &[], &markers) {
+                            Ok(entry) => {
+                                apps.push(entry);
+                                flipper_ui::app::assign_app_ids(&mut apps);
+                                apps.len() - 1
+                            }
+                            Err(flipper_ui::bundle::Skip::NotOurs) => {
+                                req.err("not a flipctl app");
+                                continue;
+                            }
+                            Err(flipper_ui::bundle::Skip::NotAppImage) => {
+                                req.err("not an AppImage");
+                                continue;
+                            }
+                            Err(flipper_ui::bundle::Skip::Unreadable(_)) => {
+                                req.err("not found");
+                                continue;
+                            }
+                        }
+                    }
+                    None => match flipper_ui::bundle::read(&path, &[]) {
                         Ok(entry) => {
                             apps.push(entry);
+                            flipper_ui::app::assign_app_ids(&mut apps);
                             apps.len() - 1
                         }
                         Err(flipper_ui::bundle::Skip::NotOurs) => {
@@ -6805,28 +6908,15 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
                             req.err("not found");
                             continue;
                         }
-                    }
+                    },
                 }
-                None => match flipper_ui::bundle::read(&path, &[]) {
-                    Ok(entry) => {
-                        apps.push(entry);
-                        apps.len() - 1
-                    }
-                    Err(flipper_ui::bundle::Skip::NotOurs) => {
-                        req.err("not a flipctl app");
-                        continue;
-                    }
-                    Err(flipper_ui::bundle::Skip::NotAppImage) => {
-                        req.err("not an AppImage");
-                        continue;
-                    }
-                    Err(flipper_ui::bundle::Skip::Unreadable(_)) => {
-                        req.err("not found");
-                        continue;
-                    }
-                },
             };
-            let name = apps[at].name.clone();
+            if apps[at].fbdev.is_none() && !menus::can_host_apps() {
+                req.err("cannot host apps");
+                continue;
+            }
+            let app_id = apps[at].app_id();
+            let name = format!("{} ({app_id})", apps[at].name);
             if cz.backlight.wake_if_asleep(Instant::now()) {
                 window.request_redraw();
             }
@@ -7282,7 +7372,7 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
                 if sig == Some(libc::SIGILL) {
                     dialog = Some(Dialog {
                         lines: vec![
-                            gone.name.clone(),
+                            gone.title.clone(),
                             "ARMv8.1+ binary (SIGILL)".into(),
                             "Incompatible with CM0".into(),
                         ],
@@ -7421,8 +7511,8 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
                 }
                 Some(cz::mem_guard::Close::Front(pos)) => {
                     let gone = wl_apps.remove(pos);
-                    let (gone_name, gone_place, gone_size) =
-                        (gone.name.clone(), gone.place.clone(), gone.size);
+                    let (gone_name, gone_title, gone_place, gone_size) =
+                        (gone.name.clone(), gone.title.clone(), gone.place.clone(), gone.size);
                     eprintln!(
                             "app            mem-guard closed runaway {} (MemAvailable={} MiB, SwapFree={} MiB)",
                             gone_name, avail, swap_free
@@ -7437,7 +7527,7 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
                     was_app_panel = true;
                     dialog = Some(Dialog {
                         lines: vec![
-                            gone_name,
+                            gone_title,
                             "Closed (low memory)".into(),
                             "512 MB RAM guard".into(),
                         ],
@@ -7506,7 +7596,12 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
         // tapped over an app would. Below the clearing just above, which a launch asks
         // for and which would drop it.
         if let Some((name, last)) = cz::fb_handoff::take_switch_ask() {
-            recents.open(&name, flipper_ui::switcher::Kind::App);
+            let title = apps
+                .iter()
+                .find(|a| a.app_id() == name)
+                .map(|a| a.name.clone())
+                .unwrap_or_else(|| name.clone());
+            recents.open_titled(&name, &title, flipper_ui::switcher::Kind::App);
             if !last.is_empty() {
                 recents.snapshot(&name, std::sync::Arc::new(last));
             }
@@ -7715,7 +7810,8 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
                             }
                             #[cfg(feature = "wayland")]
                             {
-                                let args = take_args(&mut launch_args, &entry.name);
+                                let app_id = entry.app_id();
+                                let args = take_args(&mut launch_args, &app_id);
                                 wl_front = start_hosted(
                                     entry,
                                     &apps,
@@ -7731,7 +7827,11 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
                                 // request to leave it.
                                 drop_pending = true;
                                 if wl_front.is_some() {
-                                    recents.open(&entry.name, flipper_ui::switcher::Kind::App);
+                                    recents.open_titled(
+                                        &app_id,
+                                        &entry.name,
+                                        flipper_ui::switcher::Kind::App,
+                                    );
                                     continue;
                                 }
                             }
@@ -8632,7 +8732,7 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
                         if gone.session.exit_signal() == Some(libc::SIGILL) {
                             dialog = Some(Dialog {
                                 lines: vec![
-                                    gone.name.clone(),
+                                    gone.title.clone(),
                                     "ARMv8.1+ binary (SIGILL)".into(),
                                     "Incompatible with CM0".into(),
                                 ],
@@ -9025,7 +9125,8 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
                             switcher = None;
                             // A terminal hidden with Alt+Tab gets the panel back as it was.
                             if cz::fb_handoff::is_hidden(&name) {
-                                recents.open(&name, kind);
+                                let title = recents.title(&name).unwrap_or(&name).to_string();
+                                recents.open_titled(&name, &title, kind);
                                 screen.set_screen(before_switcher);
                                 let res = run_fb_app(
                                     &name,
@@ -9051,7 +9152,7 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
                             }
                             // A card for an app that is still being installed has nothing to
                             // launch: what it leads back to is the log.
-                            if deps.is_some() && pending_app!() == Some(name.as_str()) {
+                            if deps.is_some() && pending_app!().as_deref() == Some(name.as_str()) {
                                 deps_detached = false;
                                 eprintln!("app            back to the install log (card)");
                                 continue;
@@ -9196,8 +9297,9 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
                 // the panel is showing right now. A terminal just hidden is what
                 // the user was looking at, and its card already has its picture.
                 let hidden_front = fb_front.take();
+                let pending_id = pending_front!();
                 let front = hidden_front.clone().or_else(|| {
-                    front_card(pending_front!(), open_screen(screen.get_screen(), &stack))
+                    front_card(pending_id.as_deref(), open_screen(screen.get_screen(), &stack))
                 });
                 // Something of ours in front means the focus starts one below it,
                 // which is what makes Tab twice a switch to the previous app. An
@@ -9210,7 +9312,8 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
                 // focus starts on, which made every switch land back on it.
                 if let Some(name) = front.as_deref() {
                     let kind = recents.kind(name).unwrap_or(flipper_ui::switcher::Kind::App);
-                    recents.open(name, kind);
+                    let title = recents.title(name).unwrap_or(name).to_string();
+                    recents.open_titled(name, &title, kind);
                 }
                 if hidden_front.is_none() {
                     stash_front(&mut recents, front, &frame);
@@ -9268,11 +9371,7 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
                                 // carries whatever it was last given -- nothing at all for
                                 // an install started from the row, since the app has no
                                 // output to draw one from yet.
-                                stash_front(
-                                    &mut recents,
-                                    pending_app!().map(str::to_string),
-                                    &frame,
-                                );
+                                stash_front(&mut recents, pending_app!(), &frame);
                                 deps_detached = true;
                                 screen.set_screen(launched_from);
                                 eprintln!("app            left the install log; it keeps going");
@@ -9315,7 +9414,7 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
                                 // to, and this is neither.
                                 if !ok {
                                     if let Some(entry) = apps.get(idx as usize) {
-                                        recents.close(&entry.name);
+                                        recents.close(&entry.app_id());
                                     }
                                 }
                                 screen.set_screen(launched_from);
@@ -9336,7 +9435,8 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
                                         }
                                         #[cfg(feature = "wayland")]
                                         {
-                                            let args = take_args(&mut launch_args, &entry.name);
+                                            let app_id = entry.app_id();
+                                            let args = take_args(&mut launch_args, &app_id);
                                             wl_front = start_hosted(
                                                 entry,
                                                 &apps,
@@ -9357,7 +9457,8 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
                                             // switch to it and back".
                                             drop_pending = true;
                                             if wl_front.is_some() {
-                                                recents.open(
+                                                recents.open_titled(
+                                                    &app_id,
                                                     &entry.name,
                                                     flipper_ui::switcher::Kind::App,
                                                 );
@@ -10608,7 +10709,7 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
                                     | Deps::Done(i, _) => *i,
                                 }) {
                                     if let Some(entry) = apps.get(idx as usize) {
-                                        recents.close(&entry.name);
+                                        recents.close(&entry.app_id());
                                     }
                                 }
                                 screen.set_screen(launched_from);
@@ -10912,7 +11013,7 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
                             // A running app holds its files open and its window on the
                             // panel; removing it under itself is not what anyone meant.
                             #[cfg(feature = "wayland")]
-                            let running = wl_apps.iter().any(|a| a.name == app.name);
+                            let running = wl_apps.iter().any(|a| a.name == app.app_id());
                             #[cfg(not(feature = "wayland"))]
                             let running = false;
                             if running {
@@ -11449,7 +11550,8 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
                     // the first, which is what left a hidden build with no way back to it.
                     if deps.is_some()
                         && deps_detached
-                        && apps.get(at as usize).map(|a| a.name.as_str()) == pending_app!()
+                        && apps.get(at as usize).map(flipper_ui::app::AppEntry::app_id)
+                            == pending_app!()
                     {
                         deps_detached = false;
                         eprintln!("app            back to the install log");
@@ -12227,7 +12329,8 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
         {
             card_stash = Instant::now();
             last_stashed_frame = frames;
-            let front = front_card(pending_front!(), open_screen(screen.get_screen(), &stack));
+            let pending_id = pending_front!();
+            let front = front_card(pending_id.as_deref(), open_screen(screen.get_screen(), &stack));
             stash_front(&mut recents, front, &frame);
         }
 
@@ -12251,7 +12354,8 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
                     switcher = None;
                     // A terminal hidden with Alt+Tab gets the panel back as it was.
                     if cz::fb_handoff::is_hidden(&name) {
-                        recents.open(&name, kind);
+                        let title = recents.title(&name).unwrap_or(&name).to_string();
+                        recents.open_titled(&name, &title, kind);
                         screen.set_screen(before_switcher);
                         let res = run_fb_app(
                             &name,
@@ -12280,6 +12384,11 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
                     // its frame and puts it on the panel.
                     #[cfg(feature = "wayland")]
                     if wl_apps.iter().any(|a| a.name == name) {
+                        let title = wl_apps
+                            .iter()
+                            .find(|a| a.name == name)
+                            .map(|a| a.title.clone())
+                            .unwrap_or_else(|| name.clone());
                         wl_front = Some(name.clone());
                         wl_since = Instant::now();
                         wl_drawn = false;
@@ -12290,14 +12399,14 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
                         // Back from here goes where the deck was opened over, not
                         // where the app happened to be started an hour ago.
                         launched_from = before_switcher;
-                        recents.open(&name, kind);
+                        recents.open_titled(&name, &title, kind);
                         eprintln!(
                             "app            front is {name} (card, back goes to {:?})",
                             launched_from
                         );
                         continue;
                     }
-                    if deps.is_some() && pending_app!() == Some(name.as_str()) {
+                    if deps.is_some() && pending_app!().as_deref() == Some(name.as_str()) {
                         deps_detached = false;
                         eprintln!("app            back to the install log (card, tick)");
                         continue;
@@ -12596,7 +12705,7 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
                     Some(at) if menus::can_host_apps() => {
                         let page = flipper_ui::net::portal_page();
                         eprintln!("net            behind a captive portal, opening {page}");
-                        launch_args = Some((apps[at].name.clone(), vec![page]));
+                        launch_args = Some((apps[at].app_id(), vec![page]));
                         let _ = open_app!(at, "for a captive portal");
                     }
                     _ => {
@@ -13354,5 +13463,64 @@ mod switcher_settings_tests {
         assert_eq!(open_screen(Screen::Manager, &stack), Some(MANAGER_TITLE));
         assert_eq!(open_screen(Screen::Detail, &stack), None);
         assert_eq!(menu_child_index(&menus::SETTINGS, &menus::SETTINGS_APPS), 2);
+    }
+
+    #[test]
+    fn duplicate_nfc_labels_show_origin_hint_only_on_duplicate_rows() {
+        use flipper_ui::app::{assign_app_ids, cmp_menu_order, AppEntry, DebMeta, FbdevExec};
+        let mut apps = vec![
+            AppEntry {
+                name: "NFC".into(),
+                key: "m5-cap-cc1101-nfc".into(),
+                group: vec!["Wireless".into()],
+                bundle: std::path::PathBuf::from(
+                    "/usr/share/APPLaunch/applications/cap-cc1101-nfc.desktop",
+                ),
+                fbdev: Some(FbdevExec {
+                    prog: "/usr/share/APPLaunch/bin/M5CardputerZero-Cap-CC1101-NFC".into(),
+                    ..Default::default()
+                }),
+                deb_pkg: Some(DebMeta {
+                    name: "m5cardputerzero-cap-cc1101-nfc".into(),
+                    shipped: true,
+                    ..Default::default()
+                }),
+                ..Default::default()
+            },
+            AppEntry {
+                name: "NFC".into(),
+                key: "Wireless-cz-nfc".into(),
+                group: vec!["Wireless".into()],
+                bundle: std::path::PathBuf::from("/usr/share/czctl/apps/Wireless/cz-nfc.fap.sh"),
+                wayland: "/usr/bin/cz-deck --nfc".into(),
+                ..Default::default()
+            },
+            AppEntry {
+                name: "Sub-GHz Scout".into(),
+                key: "Wireless-cz-subghz".into(),
+                group: vec!["Wireless".into()],
+                bundle: std::path::PathBuf::from("/usr/share/czctl/apps/Wireless/cz-subghz.fap.sh"),
+                wayland: "/usr/bin/cz-deck --subghz".into(),
+                ..Default::default()
+            },
+        ];
+        assign_app_ids(&mut apps);
+        apps.sort_by(cmp_menu_order);
+
+        let path = vec!["Wireless".to_string()];
+        let rows = app_rows(&apps, &path);
+        let labels = app_labels(&apps, &rows, &path);
+        assert_eq!(labels.len(), 3);
+        assert_eq!(labels[0].label, "NFC");
+        assert_eq!(labels[1].label, "NFC");
+        assert_eq!(labels[1].status, "m5");
+        assert_eq!(labels[2].label, "Sub-GHz Scout");
+
+        let trail = app_trail(&path);
+        assert_eq!(duplicate_title_subtitle(&labels, 0, &trail), "kali · cz:nfc");
+        let m5_hint = duplicate_title_subtitle(&labels, 1, &trail);
+        assert!(m5_hint.starts_with("m5 · m5cardputerzero-cap-cc1101"), "{m5_hint}");
+        // Non-duplicate row shows no subtitle clutter.
+        assert_eq!(duplicate_title_subtitle(&labels, 2, &trail), "");
     }
 }

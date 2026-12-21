@@ -30,6 +30,8 @@ pub enum DeckKey {
     Esc,
     /// Softkey slot 0..=4 (keys 4..=8).
     Soft(u8),
+    /// Toggle quick-help overlay (`?` when not typing into an input field).
+    Help,
     /// Focus the input bar (Ctrl+K, or `/` on a search view).
     Search,
     /// First character typed on a search view while `czctl` KBD mode is active.
@@ -95,6 +97,9 @@ pub fn map(text: &str, ctrl: bool, ctx: KeyCtx) -> Option<DeckKey> {
     if is(text, Key::Backspace) {
         return Some(DeckKey::Back);
     }
+    if text == "?" {
+        return Some(DeckKey::Help);
+    }
     if text == "/" && ctx.search_view {
         return Some(DeckKey::Search);
     }
@@ -136,6 +141,7 @@ pub fn text_of(key: DeckKey) -> String {
         DeckKey::Back => k(Key::Backspace),
         DeckKey::Esc => k(Key::Escape),
         DeckKey::Soft(n) => ((b'4' + n.min(4)) as char).to_string(),
+        DeckKey::Help => "?".into(),
         DeckKey::Search => "k".into(),
         DeckKey::TypeChar(c) => c.to_string(),
     }
@@ -151,7 +157,13 @@ mod tests {
 
     #[test]
     fn panel_letters_navigate_when_idle() {
-        for (t, k) in [("f", DeckKey::Up), ("k", DeckKey::Up), ("w", DeckKey::Up), ("j", DeckKey::Down), ("s", DeckKey::Down)] {
+        for (t, k) in [
+            ("f", DeckKey::Up),
+            ("k", DeckKey::Up),
+            ("w", DeckKey::Up),
+            ("j", DeckKey::Down),
+            ("s", DeckKey::Down),
+        ] {
             assert_eq!(map(t, false, IDLE), Some(k), "{t}");
         }
         for (t, k) in [("h", DeckKey::Left), ("d", DeckKey::Right), ("l", DeckKey::Right)] {
@@ -210,7 +222,11 @@ mod tests {
         assert_eq!(map("/", false, SEARCH), Some(DeckKey::Search));
         assert_eq!(map("1", false, SEARCH), Some(DeckKey::TypeChar('1')));
         assert_eq!(map("g", false, SEARCH), Some(DeckKey::TypeChar('g')));
-        assert_eq!(map("4", false, SEARCH), Some(DeckKey::Soft(0)), "softkeys still work on search view");
+        assert_eq!(
+            map("4", false, SEARCH),
+            Some(DeckKey::Soft(0)),
+            "softkeys still work on search view"
+        );
     }
 
     #[test]
@@ -222,5 +238,8 @@ mod tests {
         assert_eq!(map(&text_of(DeckKey::Esc), false, TYPING), Some(DeckKey::Esc));
         assert_eq!(map(&text_of(DeckKey::Back), false, TYPING), None);
         assert_eq!(map(&text_of(DeckKey::Left), false, TYPING), None);
+        assert_eq!(map("?", false, IDLE), Some(DeckKey::Help));
+        assert_eq!(map("?", false, TYPING), None);
+        assert_eq!(text_of(DeckKey::Help), "?");
     }
 }

@@ -20,7 +20,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::UNIX_EPOCH;
 
-use crate::app::{self, AppEntry, DebMeta, FbdevExec};
+use crate::app::{self, assign_app_ids, AppEntry, DebMeta, FbdevExec};
 
 /// Root directory of the M5 APPLaunch installation on CardputerZero.
 pub const APPLAUNCH_ROOT: &str = "/usr/share/APPLaunch";
@@ -94,7 +94,8 @@ pub fn discover_from(
         }
     }
 
-    out.sort_by(|a, b| (&a.group, &a.name).cmp(&(&b.group, &b.name)));
+    assign_app_ids(&mut out);
+    out.sort_by(app::cmp_menu_order);
     out
 }
 
@@ -612,10 +613,9 @@ fn read_desktop_entry(
 }
 
 fn display_name_override(stem: &str, declared: &str) -> String {
-    if stem == "recorder" && declared == "Rec" {
-        "Recorder".to_string()
-    } else {
-        declared.to_string()
+    match (stem, declared) {
+        ("recorder", "Rec") => "Recorder".to_string(),
+        _ => declared.to_string(),
     }
 }
 
@@ -1190,6 +1190,16 @@ Exec=/bin/false
         assert!(!is_shipped_m5_package("2048", "2048"));
         assert!(!is_shipped_m5_package("asciicam", "asciicam"));
         assert!(!is_shipped_m5_package("aprszero", "aprszero"));
+    }
+
+    #[test]
+    fn preserves_authentic_m5_cap_display_names() {
+        assert_eq!(display_name_override("recorder", "Rec"), "Recorder");
+        assert_eq!(display_name_override("cap-cc1101-nfc", "NFC"), "NFC");
+        assert_eq!(display_name_override("cap-cc1101-subg-chat", "SubG Chat"), "SubG Chat");
+        assert_eq!(display_name_override("cap-lora-1262", "LoRa"), "LoRa");
+        assert_eq!(display_name_override("cap-lora-1262-gps", "GPS"), "GPS");
+        assert_eq!(display_name_override("compass", "Compass"), "Compass");
     }
 
     #[test]

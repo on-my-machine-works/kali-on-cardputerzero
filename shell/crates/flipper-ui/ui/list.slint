@@ -76,6 +76,12 @@ export global MenuIcons {
         : i == 58 ? @image-url("../assets/icons/bluetooth.png")
         : i == 59 ? @image-url("../assets/icons/infrared.png")
         : i == 60 ? @image-url("../assets/icons/camera.png")
+        : i == 61 ? @image-url("../assets/icons/nfc.png")
+        : i == 62 ? @image-url("../assets/icons/subghz.png")
+        : i == 63 ? @image-url("../assets/icons/gps_timesync.png")
+        : i == 64 ? @image-url("../assets/icons/mesh.png")
+        : i == 65 ? @image-url("../assets/icons/wardrive.png")
+        : i == 66 ? @image-url("../assets/icons/loramon.png")
         : @image-url("../assets/icons/media.png");
     }
 }
@@ -476,8 +482,11 @@ export component MenuBody inherits Rectangle {
     // Breadcrumb trail above the list, e.g. "> Network". Submenus draw it; the
     // main menu leaves it empty and keeps its own container anchor.
     in property <string> breadcrumb;
+    // Optional subtle origin/package hint shown on the header bar when two entries
+    // in the current list share the same display title.
+    in property <string> subtitle;
     // Submenus sit 3px lower to make room for the breadcrumb row.
-    in property <length> container_y: root.breadcrumb == ""
+    in property <length> container_y: (root.breadcrumb == "" && root.subtitle == "")
         ? FlipperTheme.list_container_y
         : FlipperTheme.submenu_container_y;
     // Which chevron on the selected row is flashing: 0 none, 1 left, 2 right.
@@ -523,6 +532,15 @@ export component MenuBody inherits Rectangle {
         font-size: 16px;
         font-family: "HaxrCorp 4090";
         color: FlipperTheme.accent;
+    }
+
+    if root.subtitle != "": Text {
+        x: root.width - FlipperTheme.breadcrumb_x - (self.width - 1px);
+        y: FlipperTheme.breadcrumb_y;
+        text: root.subtitle;
+        font-size: 16px;
+        font-family: "HaxrCorp 4090";
+        color: FlipperTheme.status_dim;
     }
 
     // Press flash & selected fill, painted BEHIND the rows so glyphs and icons stay

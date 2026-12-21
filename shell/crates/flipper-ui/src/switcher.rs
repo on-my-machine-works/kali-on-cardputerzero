@@ -210,6 +210,7 @@ pub enum Kind {
 /// One thing the user was doing, in the order they last did it.
 #[derive(Clone, Debug, Default)]
 pub struct Entry {
+    pub id: String,
     pub name: String,
     pub kind: Kind,
     pub snapshot: Option<Snapshot>,
@@ -222,35 +223,44 @@ pub struct Recents {
 }
 
 impl Recents {
-    /// Add an app, or bump it to the front if it is already here.
-    ///
-    /// A relaunch keeps whatever thumbnail the entry had: the app is about to draw
-    /// its own screen anyway, and the switcher should go on showing the last view
-    /// of it until then.
+    /// Add an app or screen whose identifier and display title are the same.
     pub fn open(&mut self, name: &str, kind: Kind) {
-        if let Some(at) = self.apps.iter().position(|a| a.name == name) {
+        self.open_titled(name, name, kind);
+    }
+
+    /// Add an app by unique `id` while displaying `title` on its switcher card,
+    /// or bump it to the front if it is already here.
+    pub fn open_titled(&mut self, id: &str, title: &str, kind: Kind) {
+        if let Some(at) = self.apps.iter().position(|a| a.id == id) {
             let mut entry = self.apps.remove(at);
+            entry.name = title.to_string();
             entry.kind = kind;
             self.apps.insert(0, entry);
             return;
         }
-        self.apps.insert(0, Entry { name: name.to_string(), kind, snapshot: None });
+        self.apps
+            .insert(0, Entry { id: id.to_string(), name: title.to_string(), kind, snapshot: None });
     }
 
-    /// What a name stands for, if it is in the stack at all.
-    pub fn kind(&self, name: &str) -> Option<Kind> {
-        self.apps.iter().find(|a| a.name == name).map(|a| a.kind)
+    /// What an id stands for, if it is in the stack at all.
+    pub fn kind(&self, id: &str) -> Option<Kind> {
+        self.apps.iter().find(|a| a.id == id).map(|a| a.kind)
+    }
+
+    /// Display title recorded for `id`, if present.
+    pub fn title(&self, id: &str) -> Option<&str> {
+        self.apps.iter().find(|a| a.id == id).map(|a| a.name.as_str())
     }
 
     /// Remember what an app looked like when the user left it.
-    pub fn snapshot(&mut self, name: &str, image: Snapshot) {
-        if let Some(entry) = self.apps.iter_mut().find(|a| a.name == name) {
+    pub fn snapshot(&mut self, id: &str, image: Snapshot) {
+        if let Some(entry) = self.apps.iter_mut().find(|a| a.id == id) {
             entry.snapshot = Some(image);
         }
     }
 
-    pub fn close(&mut self, name: &str) {
-        self.apps.retain(|a| a.name != name);
+    pub fn close(&mut self, id: &str) {
+        self.apps.retain(|a| a.id != id);
     }
 
     /// The last frame captured for an app, if there is one.
@@ -258,8 +268,8 @@ impl Recents {
     /// The card's picture, borrowed for a second purpose: putting an app back on the
     /// panel when it comes forward again, so what appears is that app's own last
     /// screen rather than whatever the framebuffer happened to hold.
-    pub fn frame_of(&self, name: &str) -> Option<Snapshot> {
-        self.apps.iter().find(|a| a.name == name).and_then(|a| a.snapshot.clone())
+    pub fn frame_of(&self, id: &str) -> Option<Snapshot> {
+        self.apps.iter().find(|a| a.id == id).and_then(|a| a.snapshot.clone())
     }
 
     pub fn list(&self) -> &[Entry] {
@@ -294,6 +304,7 @@ pub enum Phase {
 /// One card in the stack.
 #[derive(Clone, Debug, Default)]
 pub struct Card {
+    pub id: String,
     pub name: String,
     pub kind: Kind,
     pub snapshot: Option<Snapshot>,
@@ -342,13 +353,18 @@ impl Switcher {
         self.cards.get(self.focused).map(|c| c.name.as_str())
     }
 
-    /// Every card the deck is drawing, focused or not.
+    /// Unique identifier of the card under the cursor.
+    pub fn focused_id(&self) -> Option<&str> {
+        self.cards.get(self.focused).map(|c| c.id.as_str())
+    }
+
+    /// Every card the deck is drawing (by unique identifier), focused or not.
     ///
     /// The neighbours are on screen as strips beside the focused card, so they are
     /// worth photographing too: a strip of a picture that stopped moving is what a
     /// dead tile looks like.
     pub fn shown(&self) -> Vec<&str> {
-        self.cards.iter().filter(|c| !c.hidden).map(|c| c.name.as_str()).collect()
+        self.cards.iter().filter(|c| !c.hidden).map(|c| c.id.as_str()).collect()
     }
 
     /// Copy the newest pictures onto the cards of a deck that is already open.
@@ -359,7 +375,7 @@ impl Switcher {
     pub fn refresh_from(&mut self, recents: &Recents) -> bool {
         let mut changed = false;
         for card in self.cards.iter_mut() {
-            let Some(entry) = recents.list().iter().find(|a| a.name == card.name) else {
+            let Some(entry) = recents.list().iter().find(|a| a.id == card.id) else {
                 continue;
             };
             // Identity, not contents: `!=` on two `Arc<Vec<u8>>` compares 36KB a card
@@ -388,6 +404,7 @@ impl Switcher {
         let mut cards: Vec<Card> = Vec::new();
         for entry in recents.list() {
             cards.push(Card {
+                id: entry.id.clone(),
                 name: entry.name.clone(),
                 kind: entry.kind,
                 snapshot: entry.snapshot.clone(),
@@ -465,9 +482,9 @@ impl Switcher {
         }
         match self.phase {
             Phase::Closing => {
-                let card = self.focused_card().map(|c| (c.name.clone(), c.kind));
+                let card = self.focused_card().map(|c| (c.id.clone(), c.kind));
                 self.phase = Phase::Rest;
-                return card.map(|(name, kind)| Action::Launch(name, kind));
+                return card.map(|(id, kind)| Action::Launch(id, kind));
             }
             Phase::Killing => {
                 self.cards.retain(|c| !c.killing);
@@ -547,7 +564,7 @@ impl Switcher {
     /// Start the kill slide on the focused card.
     fn kill_focused(&mut self) -> Option<Action> {
         let at = self.cards.iter().position(|c| c.position == 0)?;
-        let name = self.cards[at].name.clone();
+        let id = self.cards[at].id.clone();
         let kind = self.cards[at].kind;
         self.cards[at].killing = true;
         // The focus moves to whatever comes after the killed card, or back to the
@@ -563,7 +580,7 @@ impl Switcher {
         self.phase = Phase::Killing;
         self.duration = ANIM_MS;
         self.started = Instant::now();
-        Some(Action::Kill(name, kind))
+        Some(Action::Kill(id, kind))
     }
 
     /// Handle a key.
@@ -614,8 +631,8 @@ impl Switcher {
     /// The focus stays on the card it was on: one that goes from above it moves
     /// every card after it up a place, the focused one included. When the focused
     /// card is the one that went, the card after it takes its place.
-    pub fn drop_card(&mut self, name: &str) -> bool {
-        let Some(at) = self.cards.iter().position(|c| c.name == name) else {
+    pub fn drop_card(&mut self, id: &str) -> bool {
+        let Some(at) = self.cards.iter().position(|c| c.id == id) else {
             return false;
         };
         self.cards.remove(at);

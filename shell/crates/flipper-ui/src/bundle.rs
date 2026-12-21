@@ -143,7 +143,8 @@ pub fn discover_all(roots: &[PathBuf]) -> Vec<AppEntry> {
             }
         }
     }
-    apps.sort_by(|a, b| (&a.group, &a.name).cmp(&(&b.group, &b.name)));
+    app::assign_app_ids(&mut apps);
+    apps.sort_by(app::cmp_menu_order);
     apps
 }
 

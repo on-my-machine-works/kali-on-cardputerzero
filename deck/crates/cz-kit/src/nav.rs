@@ -128,9 +128,146 @@ impl Default for ListNav {
     }
 }
 
+/// Modal-safe stage and overlay back-stack (`Preflight -> Home -> Detail -> Advanced`
+/// plus `Help` / `TxConfirm` overlays).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ViewStack<V> {
+    stack: Vec<V>,
+}
+
+impl<V: Copy + Eq> ViewStack<V> {
+    pub fn new(root: V) -> Self {
+        Self { stack: vec![root] }
+    }
+
+    pub fn current(&self) -> V {
+        *self.stack.last().expect("ViewStack is always non-empty")
+    }
+
+    pub fn root(&self) -> V {
+        self.stack[0]
+    }
+
+    pub fn depth(&self) -> usize {
+        self.stack.len()
+    }
+
+    pub fn at_root(&self) -> bool {
+        self.stack.len() <= 1
+    }
+
+    pub fn contains(&self, view: V) -> bool {
+        self.stack.contains(&view)
+    }
+
+    /// Push `view` onto the stack (no-op if already on top).
+    pub fn push(&mut self, view: V) {
+        if self.current() != view {
+            self.stack.push(view);
+        }
+    }
+
+    /// Toggle a modal overlay (e.g. `Help`): pops if currently on top above
+    /// root, otherwise pushes it.
+    pub fn toggle(&mut self, modal: V) {
+        if self.current() == modal && !self.at_root() {
+            self.stack.pop();
+        } else {
+            self.push(modal);
+        }
+    }
+
+    /// Replace the entire stack with a single root view (e.g. switching root
+    /// tabs or entering `Home` from `Preflight`).
+    pub fn reset(&mut self, root: V) {
+        self.stack.clear();
+        self.stack.push(root);
+    }
+
+    /// Replace the current top view in-place without changing depth.
+    pub fn replace_top(&mut self, view: V) {
+        if let Some(last) = self.stack.last_mut() {
+            *last = view;
+        }
+    }
+
+    /// Replace occurrences of `target` anywhere in the stack with `replacement`
+    /// without disturbing modal overlays pushed above it.
+    pub fn replace_in_place(&mut self, target: V, replacement: V) -> bool {
+        let mut changed = false;
+        for entry in &mut self.stack {
+            if *entry == target {
+                *entry = replacement;
+                changed = true;
+            }
+        }
+        changed
+    }
+
+    /// Pop one level when deeper than root. Returns `false` if already at root.
+    pub fn pop(&mut self) -> bool {
+        if self.stack.len() > 1 {
+            self.stack.pop();
+            true
+        } else {
+            false
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[derive(Copy, Clone, Debug, PartialEq, Eq)]
+    enum Stage {
+        Preflight,
+        Home,
+        ReadWait,
+        Detail,
+        Advanced,
+        TxConfirm,
+        Help,
+    }
+
+    #[test]
+    fn view_stack_unwinds_nested_modals_deterministically() {
+        let mut s = ViewStack::new(Stage::Preflight);
+        assert!(s.at_root());
+        assert!(!s.pop());
+
+        s.reset(Stage::Home);
+        s.push(Stage::Detail);
+        s.push(Stage::Advanced);
+        s.push(Stage::TxConfirm);
+        s.toggle(Stage::Help);
+        assert_eq!(s.current(), Stage::Help);
+        assert_eq!(s.depth(), 5);
+
+        s.toggle(Stage::Help);
+        assert_eq!(s.current(), Stage::TxConfirm);
+        assert!(s.pop());
+        assert_eq!(s.current(), Stage::Advanced);
+        assert!(s.pop());
+        assert_eq!(s.current(), Stage::Detail);
+        assert!(s.pop());
+        assert_eq!(s.current(), Stage::Home);
+        assert!(s.at_root());
+        assert!(!s.pop());
+    }
+
+    #[test]
+    fn view_stack_replace_in_place_preserves_open_modal() {
+        let mut s = ViewStack::new(Stage::Home);
+        s.push(Stage::ReadWait);
+        s.toggle(Stage::Help);
+        assert!(s.replace_in_place(Stage::ReadWait, Stage::Detail));
+        assert_eq!(s.current(), Stage::Help);
+        assert!(s.pop());
+        assert_eq!(s.current(), Stage::Detail);
+        assert!(s.pop());
+        assert_eq!(s.current(), Stage::Home);
+    }
 
     #[test]
     fn selection_never_leaves_window() {

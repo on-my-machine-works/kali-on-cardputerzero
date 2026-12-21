@@ -44,7 +44,7 @@ pub use slint;
 pub use geometry::{fit, fit_px, fit_title_px, row_px, title_px};
 pub use keys::DeckKey;
 pub use model::{Chip, Kv, Row, Softkey, Tone};
-pub use nav::ListNav;
+pub use nav::{ListNav, ViewStack};
 pub use theme::ThemeChoice;
 
 /// The shell's app framework: tokens, widgets, fonts, status and palette.

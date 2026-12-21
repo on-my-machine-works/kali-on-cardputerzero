@@ -77,9 +77,181 @@ pub struct DebMeta {
     pub shipped: bool,
 }
 
+/// Source namespace of an installed application (`cz:<slug>`, `fap:<slug>`, `m5:<slug>`).
+#[derive(Copy, Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum AppNamespace {
+    /// Native Kali Cyberdeck launcher or tool (`cz:<slug>`).
+    Cz = 0,
+    /// Flipper `.fap.AppImage` bundle or runtime script (`fap:<slug>`).
+    Fap = 1,
+    /// M5 `.deb` / APPLaunch `.desktop` application (`m5:<slug>`).
+    M5 = 2,
+}
+
+impl AppNamespace {
+    pub fn prefix(self) -> &'static str {
+        match self {
+            Self::Cz => "cz",
+            Self::Fap => "fap",
+            Self::M5 => "m5",
+        }
+    }
+
+    pub fn parse_prefixed(query: &str) -> Option<(Self, &str)> {
+        let (ns, rest) = query.trim().split_once(':')?;
+        let rest = rest.trim();
+        if rest.is_empty() {
+            return None;
+        }
+        let kind = match ns.to_ascii_lowercase().as_str() {
+            "cz" => Self::Cz,
+            "fap" => Self::Fap,
+            "m5" => Self::M5,
+            _ => return None,
+        };
+        Some((kind, rest))
+    }
+}
+
+/// Normalize a name, stem, or query into a lowercase hyphenated slug.
+pub fn slugify(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len());
+    let mut prev_dash = false;
+    for ch in raw.chars() {
+        if ch.is_ascii_alphanumeric() {
+            out.push(ch.to_ascii_lowercase());
+            prev_dash = false;
+        } else if !out.is_empty() && !prev_dash {
+            out.push('-');
+            prev_dash = true;
+        }
+    }
+    if out.ends_with('-') {
+        out.pop();
+    }
+    out
+}
+
+/// Deterministic menu sort order: folder path, case-insensitive title, namespace
+/// (`CZ` -> `FAP` -> `M5`), then canonical `AppId`.
+pub fn cmp_menu_order(a: &AppEntry, b: &AppEntry) -> std::cmp::Ordering {
+    a.group
+        .cmp(&b.group)
+        .then_with(|| a.name.to_ascii_lowercase().cmp(&b.name.to_ascii_lowercase()))
+        .then_with(|| a.name.cmp(&b.name))
+        .then_with(|| a.namespace().cmp(&b.namespace()))
+        .then_with(|| a.app_id().cmp(&b.app_id()))
+}
+
+/// Populate unique `entry.id` (`cz:<slug>`, `fap:<slug>`, `m5:<slug>`) across a
+/// discovered slice, disambiguating any within-namespace slug collision by bundle key.
+pub fn assign_app_ids(apps: &mut [AppEntry]) {
+    let primaries: Vec<String> = apps.iter().map(AppEntry::default_app_id).collect();
+    let mut counts: std::collections::HashMap<String, usize> = std::collections::HashMap::new();
+    for id in &primaries {
+        *counts.entry(id.clone()).or_insert(0) += 1;
+    }
+    let mut seen: std::collections::HashSet<String> = std::collections::HashSet::new();
+    for (app, primary) in apps.iter_mut().zip(primaries) {
+        let mut chosen = if counts.get(&primary).copied().unwrap_or(0) > 1 {
+            app.fallback_app_id()
+        } else {
+            primary
+        };
+        if !seen.insert(chosen.clone()) {
+            let base = app.fallback_app_id();
+            let mut n = 2usize;
+            chosen = base.clone();
+            while !seen.insert(chosen.clone()) {
+                chosen = format!("{base}-{n}");
+                n += 1;
+            }
+        }
+        app.id = chosen;
+    }
+}
+
+/// Resolve an explicit (`cz:nfc`, `m5:nfc`, `fap:doom`) or unprefixed (`nfc`, `cz-nfc`)
+/// target query across `apps` in deterministic namespace priority (`cz:` -> `fap:` -> `m5:`).
+pub fn resolve_target(apps: &[AppEntry], query: &str) -> Option<usize> {
+    let trimmed = query.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    if let Some((ns, sub)) = AppNamespace::parse_prefixed(trimmed) {
+        return resolve_in_namespace(apps, ns, sub);
+    }
+    for ns in [AppNamespace::Cz, AppNamespace::Fap, AppNamespace::M5] {
+        if let Some(idx) = resolve_in_namespace(apps, ns, trimmed) {
+            return Some(idx);
+        }
+    }
+    None
+}
+
+fn resolve_in_namespace(apps: &[AppEntry], ns: AppNamespace, raw_sub: &str) -> Option<usize> {
+    let q_low = raw_sub.trim().to_ascii_lowercase();
+    let q_slug = slugify(raw_sub);
+    if q_slug.is_empty() {
+        return None;
+    }
+    let want_id = format!("{}:{q_slug}", ns.prefix());
+    let mut best: Option<(u8, usize)> = None;
+    for (idx, app) in apps.iter().enumerate() {
+        if !app.provides.is_empty() || app.namespace() != ns {
+            continue;
+        }
+        let id = app.app_id();
+        let stem = app.raw_bundle_stem();
+        let stem_clean = strip_arch_and_fap(&stem);
+        let key_slug = slugify(app.key.strip_prefix("m5-").unwrap_or(&app.key));
+        let title_slug = slugify(&app.name);
+        let rank = if id.eq_ignore_ascii_case(&want_id) {
+            0
+        } else if stem_clean.eq_ignore_ascii_case(&q_low)
+            || slugify(&stem_clean) == q_slug
+            || app.key.eq_ignore_ascii_case(&q_low)
+            || key_slug == q_slug
+            || app
+                .bundle
+                .file_name()
+                .and_then(|n| n.to_str())
+                .is_some_and(|n| n.eq_ignore_ascii_case(&q_low))
+        {
+            1
+        } else if let Some(stripped) = q_slug.strip_prefix("cz-") {
+            if id == format!("{}:{stripped}", ns.prefix()) || slugify(&stem_clean) == stripped {
+                1
+            } else {
+                continue;
+            }
+        } else if title_slug == q_slug {
+            2
+        } else {
+            continue;
+        };
+        if best.is_none_or(|(best_rank, _)| rank < best_rank) {
+            best = Some((rank, idx));
+            if rank == 0 {
+                break;
+            }
+        }
+    }
+    best.map(|(_, idx)| idx)
+}
+
+fn strip_arch_and_fap(stem: &str) -> String {
+    let s = stem.strip_suffix(".fap").unwrap_or(stem);
+    let s = s.strip_suffix("-aarch64").or_else(|| s.strip_suffix("-x86_64")).unwrap_or(s);
+    s.to_string()
+}
+
 /// An app found on disk, before it runs.
 #[derive(Clone, Debug, PartialEq, Eq, Default)]
 pub struct AppEntry {
+    /// Stable namespaced identifier (`cz:<slug>`, `fap:<slug>`, `m5:<slug>`).
+    /// Computed on the fly via [`Self::app_id`] when left empty in unit-test literals.
+    pub id: String,
     /// The declared name, or the bundle's file name when it says nothing.
     pub name: String,
     /// Where the manifest and the icon are: the bundle's cache directory, which is
@@ -164,6 +336,113 @@ pub struct AppEntry {
 }
 
 impl AppEntry {
+    /// Source namespace (`cz`, `fap`, or `m5`) of this application.
+    pub fn namespace(&self) -> AppNamespace {
+        if let Some((ns, _)) = AppNamespace::parse_prefixed(&self.id) {
+            return ns;
+        }
+        let is_desktop = self.bundle.extension().is_some_and(|e| e == "desktop");
+        if self.deb_pkg.is_some()
+            || self.key.starts_with("m5-")
+            || (self.fbdev.is_some() && (is_desktop || !crate::bundle::shipped(&self.bundle)))
+        {
+            AppNamespace::M5
+        } else if crate::bundle::is_bundle(&self.bundle)
+            || !self.runtime.is_empty()
+            || !self.provides.is_empty()
+        {
+            AppNamespace::Fap
+        } else {
+            AppNamespace::Cz
+        }
+    }
+
+    fn raw_bundle_stem(&self) -> String {
+        self.bundle.file_stem().map(|s| s.to_string_lossy().to_string()).unwrap_or_default()
+    }
+
+    fn default_app_id(&self) -> String {
+        let ns = self.namespace();
+        let stem = strip_arch_and_fap(&self.raw_bundle_stem());
+        let slug = match ns {
+            AppNamespace::Cz => {
+                let base = if !stem.is_empty() {
+                    stem.as_str()
+                } else if !self.key.is_empty() {
+                    self.key.as_str()
+                } else {
+                    self.name.as_str()
+                };
+                let s = slugify(base);
+                s.strip_prefix("cz-").filter(|r| !r.is_empty()).unwrap_or(&s).to_string()
+            }
+            AppNamespace::Fap => {
+                let base = if !stem.is_empty() {
+                    stem.as_str()
+                } else if !self.key.is_empty() {
+                    self.key.as_str()
+                } else {
+                    self.name.as_str()
+                };
+                slugify(base)
+            }
+            AppNamespace::M5 => {
+                let by_title = slugify(&self.name);
+                if !by_title.is_empty() {
+                    by_title
+                } else {
+                    let raw_key = self.key.strip_prefix("m5-").unwrap_or(&self.key);
+                    let base = if !raw_key.is_empty() { raw_key } else { stem.as_str() };
+                    slugify(base)
+                }
+            }
+        };
+        let final_slug = if slug.is_empty() { "app".to_string() } else { slug };
+        format!("{}:{final_slug}", ns.prefix())
+    }
+
+    fn fallback_app_id(&self) -> String {
+        let ns = self.namespace();
+        let raw_key = self.key.strip_prefix("m5-").unwrap_or(&self.key);
+        let stem = strip_arch_and_fap(&self.raw_bundle_stem());
+        let base = if !raw_key.is_empty() {
+            raw_key
+        } else if !stem.is_empty() {
+            stem.as_str()
+        } else {
+            self.name.as_str()
+        };
+        let slug = slugify(base);
+        let final_slug = if slug.is_empty() { "app".to_string() } else { slug };
+        format!("{}:{final_slug}", ns.prefix())
+    }
+
+    /// Canonical namespaced identifier (`cz:<slug>`, `fap:<slug>`, or `m5:<slug>`).
+    pub fn app_id(&self) -> String {
+        if !self.id.is_empty() {
+            self.id.clone()
+        } else {
+            self.default_app_id()
+        }
+    }
+
+    /// Subtle origin/package hint shown when two entries in the same list share a title.
+    pub fn origin_hint(&self) -> String {
+        match self.namespace() {
+            AppNamespace::Cz => format!("kali · {}", self.app_id()),
+            AppNamespace::Fap => format!("flipper · {}", self.app_id()),
+            AppNamespace::M5 => {
+                if let Some(pkg) =
+                    self.deb_pkg.as_ref().map(|d| d.name.trim()).filter(|s| !s.is_empty())
+                {
+                    format!("m5 · {pkg}")
+                } else {
+                    format!("m5 · {}", self.app_id())
+                }
+            }
+        }
+    }
+
     /// Whether Back goes to the app when it runs through `via`. A script's keys are
     /// its launcher's code, so the launcher's manifest is the one that says.
     pub fn takes_back(&self, via: Option<&AppEntry>) -> bool {
@@ -639,6 +918,7 @@ pub fn parse_manifest(
         return None;
     }
     Some(AppEntry {
+        id: String::new(),
         name: py_string(src, "name").unwrap_or(fallback),
         icon: py_string(src, "icon").unwrap_or_default(),
         apt: py_list(src, "apt"),

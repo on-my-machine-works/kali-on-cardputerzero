@@ -417,7 +417,9 @@ impl State {
                 self.on_soft_save();
                 Action::None
             }
-            DeckKey::Search | DeckKey::TypeChar(_) | DeckKey::Soft(_) => Action::None,
+            DeckKey::Search | DeckKey::TypeChar(_) | DeckKey::Soft(_) | DeckKey::Help => {
+                Action::None
+            }
         }
     }
 

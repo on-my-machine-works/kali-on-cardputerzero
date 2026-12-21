@@ -1279,7 +1279,8 @@ fn remove_one(shared: &Arc<Shared>, key: &str, secure: bool) -> Result<String, S
     let roots = crate::bundle::roots();
     let apps = crate::bundle::discover_all(&roots);
     let app = apps.iter().find(|a| a.key == key).ok_or_else(|| "no such app".to_string())?;
-    let running = shared.running.lock().map(|r| r.contains(&app.name)).unwrap_or(false);
+    let id = app.app_id();
+    let running = shared.running.lock().map(|r| r.contains(&id)).unwrap_or(false);
     if running {
         return Err(format!("{} is running: close it first", app.name));
     }
@@ -1296,7 +1297,8 @@ fn remove_one(shared: &Arc<Shared>, key: &str, secure: bool) -> Result<String, S
 fn run_one(shared: &Arc<Shared>, key: &str) -> Result<String, String> {
     let apps = crate::bundle::discover_all(&crate::bundle::roots());
     let app = apps.iter().find(|a| a.key == key).ok_or_else(|| "no such app".to_string())?;
-    if shared.running.lock().map(|r| r.contains(&app.name)).unwrap_or(false) {
+    let id = app.app_id();
+    if shared.running.lock().map(|r| r.contains(&id)).unwrap_or(false) {
         return Ok(format!("{} is already running", app.name));
     }
     match shared.launch.lock() {

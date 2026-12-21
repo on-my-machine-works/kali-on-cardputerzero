@@ -292,15 +292,29 @@ pub fn apply_menu(screen: &Root, menu: &'static Menu, net: &flipper_ui::net::Net
 
 /// Idle dashboard softkeys aligned 1:1 over physical keys `4`, `5`, `6`, `7`, `8`:
 ///   [4] Wi-Fi  [5] Menu  [6] Term (Flipper 45x14)  [7] SysMon  [8] Kali Arsenal
-/// The app a [`Act::HostApp`] row names, among those found: by its key, a key
-/// that ends in `-name` (the app sits in a folder), or its bundle's file name.
+/// The app a [`Act::HostApp`] row names, among those found: resolved strictly by
+/// namespaced `AppId`, key, or bundle file name (never by display `title`, and never
+/// matching an `m5:` `.deb` entry).
 pub fn find_host_app(apps: &[flipper_ui::app::AppEntry], name: &str) -> Option<usize> {
+    use flipper_ui::app::AppNamespace;
+    if let Some((ns, _)) = AppNamespace::parse_prefixed(name) {
+        if ns == AppNamespace::M5 {
+            return None;
+        }
+        return flipper_ui::app::resolve_target(apps, name);
+    }
     let fap = format!("{name}.fap.sh");
     let suffix = format!("-{name}");
+    let want_cz =
+        format!("cz:{}", flipper_ui::app::slugify(name.strip_prefix("cz-").unwrap_or(name)));
+    let want_fap = format!("fap:{}", flipper_ui::app::slugify(name));
     apps.iter().position(|a| {
-        a.key == name
-            || a.key.ends_with(&suffix)
-            || a.bundle.file_name().is_some_and(|n| n == name || n == fap.as_str())
+        a.namespace() != AppNamespace::M5
+            && (a.app_id() == want_cz
+                || a.app_id() == want_fap
+                || a.key == name
+                || a.key.ends_with(&suffix)
+                || a.bundle.file_name().is_some_and(|n| n == name || n == fap.as_str()))
     })
 }
 
@@ -521,6 +535,19 @@ pub static KALI_PACKETS: Menu = Menu {
     ],
 };
 
+#[rustfmt::skip]
+pub static KALI_CAPS: Menu = Menu {
+    title: "Cap Expansion",
+    rows: &[
+        Row { label: "NFC", icon: 61, frames: 1, stat: Stat::None, act: Act::HostApp("cz:nfc") },
+        Row { label: "Sub-GHz Scout", icon: 62, frames: 1, stat: Stat::None, act: Act::HostApp("cz:subghz") },
+        Row { label: "GPS Time Sync", icon: 63, frames: 1, stat: Stat::None, act: Act::HostApp("cz:timesync") },
+        Row { label: "Mesh", icon: 64, frames: 1, stat: Stat::None, act: Act::HostApp("cz:mesh") },
+        Row { label: "Wardrive", icon: 65, frames: 1, stat: Stat::None, act: Act::HostApp("cz:wardrive") },
+        Row { label: "LoRa Inspector", icon: 66, frames: 1, stat: Stat::None, act: Act::HostApp("cz:loramon") },
+    ],
+};
+
 /// 802.11, Bluetooth/BLE, and LIRC infrared offensive tools
 /// (`Kali Arsenal -> Wireless & RF`).
 #[rustfmt::skip]
@@ -530,6 +557,7 @@ pub static KALI_WIRELESS: Menu = Menu {
         Row { label: "Wi-Fi Recon", icon: 12, frames: 1, stat: Stat::None, act: Act::HostApp("wifi-recon") },
         Row { label: "Bluetooth & BLE", icon: 58, frames: 1, stat: Stat::Bluetooth, act: Act::HostApp("bt-arsenal") },
         Row { label: "IR Arsenal", icon: 59, frames: 1, stat: Stat::None, act: Act::HostApp("ir-arsenal") },
+        Row { label: "Cap Expansion", icon: 35, frames: 1, stat: Stat::None, act: Act::Sub(&KALI_CAPS) },
     ],
 };
 
@@ -893,6 +921,7 @@ pub fn is_kali_menu(menu: &'static Menu) -> bool {
         || std::ptr::eq(menu, &KALI_RECON)
         || std::ptr::eq(menu, &KALI_PACKETS)
         || std::ptr::eq(menu, &KALI_WIRELESS)
+        || std::ptr::eq(menu, &KALI_CAPS)
         || std::ptr::eq(menu, &KALI_USB_HW)
         || std::ptr::eq(menu, &KALI_CLI)
 }
@@ -1284,6 +1313,79 @@ mod tests {
         assert_eq!(find_host_app(&apps[2..], "sysmon"), Some(0), "by file name");
         assert_eq!(find_host_app(&apps, "mon"), None, "not part of a name");
         assert_eq!(find_host_app(&[], "sysmon"), None);
+
+        let m5_entry = AppEntry {
+            key: "m5-cap-cc1101-nfc".into(),
+            name: "NFC".into(),
+            bundle: std::path::PathBuf::from(
+                "/usr/share/APPLaunch/applications/cap-cc1101-nfc.desktop",
+            ),
+            deb_pkg: Some(flipper_ui::app::DebMeta {
+                name: "m5cardputerzero-cap-cc1101-nfc".into(),
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        let legacy = [m5_entry.clone(), app("Wireless-nfc", "nfc.fap.sh")];
+        assert_eq!(find_host_app(&legacy, "nfc"), Some(1), "never shadows with M5 app");
+        let wave2 = [m5_entry.clone(), app("Wireless-cz-nfc", "cz-nfc.fap.sh")];
+        assert_eq!(find_host_app(&wave2, "cz-nfc"), Some(1), "exact native fap match");
+        assert_eq!(find_host_app(&wave2, "cz:nfc"), Some(1), "namespaced AppId match");
+        assert_eq!(find_host_app(&[m5_entry], "nfc"), None, "ignores M5 app alone");
+    }
+
+    #[test]
+    fn duplicate_titled_nfc_entries_route_by_namespaced_app_id_without_title_mangling() {
+        use flipper_ui::app::{
+            assign_app_ids, cmp_menu_order, resolve_target, AppEntry, DebMeta, FbdevExec,
+        };
+        let mut list = vec![
+            AppEntry {
+                name: "NFC".into(),
+                key: "m5-cap-cc1101-nfc".into(),
+                group: vec!["Wireless".into()],
+                bundle: std::path::PathBuf::from(
+                    "/usr/share/APPLaunch/applications/cap-cc1101-nfc.desktop",
+                ),
+                fbdev: Some(FbdevExec {
+                    prog: "/usr/share/APPLaunch/bin/M5CardputerZero-Cap-CC1101-NFC".into(),
+                    ..Default::default()
+                }),
+                deb_pkg: Some(DebMeta {
+                    name: "m5cardputerzero-cap-cc1101-nfc".into(),
+                    shipped: true,
+                    ..Default::default()
+                }),
+                ..Default::default()
+            },
+            AppEntry {
+                name: "NFC".into(),
+                key: "Wireless-cz-nfc".into(),
+                group: vec!["Wireless".into()],
+                bundle: std::path::PathBuf::from("/usr/share/czctl/apps/Wireless/cz-nfc.fap.sh"),
+                wayland: "/usr/bin/cz-deck --nfc".into(),
+                ..Default::default()
+            },
+        ];
+        assign_app_ids(&mut list);
+        list.sort_by(cmp_menu_order);
+
+        // Both keep authentic display title "NFC", sorted CZ -> M5.
+        assert_eq!(list[0].name, "NFC");
+        assert_eq!(list[1].name, "NFC");
+        assert_eq!(list[0].app_id(), "cz:nfc");
+        assert_eq!(list[1].app_id(), "m5:nfc");
+        assert_eq!(list[0].wayland, "/usr/bin/cz-deck --nfc");
+        assert!(list[1].fbdev.as_ref().unwrap().prog.ends_with("M5CardputerZero-Cap-CC1101-NFC"));
+        assert_eq!(list[0].origin_hint(), "kali · cz:nfc");
+        assert_eq!(list[1].origin_hint(), "m5 · m5cardputerzero-cap-cc1101-nfc");
+
+        // Namespaced & unprefixed resolution (`cz:` -> `fap:` -> `m5:`).
+        assert_eq!(resolve_target(&list, "cz:nfc"), Some(0));
+        assert_eq!(resolve_target(&list, "m5:nfc"), Some(1));
+        assert_eq!(resolve_target(&list, "nfc"), Some(0));
+        assert_eq!(resolve_target(&list, "cz-nfc"), Some(0));
+        assert_eq!(resolve_target(&list, "cap-cc1101-nfc"), Some(1));
     }
 
     #[test]
@@ -1368,6 +1470,7 @@ mod tests {
             &KALI_RECON,
             &KALI_PACKETS,
             &KALI_WIRELESS,
+            &KALI_CAPS,
             &KALI_USB_HW,
             &KALI_CLI,
         ] {
@@ -1388,7 +1491,9 @@ mod tests {
         for menu in [&NETWORK, &NETWORK_LINKS, &NET_SHARING, &TUNNEL_VPN, &WEB_KVM] {
             assert!(is_network_menu(menu), "{} should be tracked as network", menu.title);
         }
-        for menu in [&KALI, &KALI_RECON, &KALI_PACKETS, &KALI_WIRELESS, &KALI_USB_HW, &KALI_CLI] {
+        for menu in
+            [&KALI, &KALI_RECON, &KALI_PACKETS, &KALI_WIRELESS, &KALI_CAPS, &KALI_USB_HW, &KALI_CLI]
+        {
             assert!(is_kali_menu(menu), "{} should be tracked as kali", menu.title);
         }
 
@@ -1399,6 +1504,10 @@ mod tests {
         assert_eq!(menu_trail(&KALI_RECON), "> Kali Arsenal > Recon & Mapping");
         assert_eq!(menu_trail(&KALI_PACKETS), "> Kali Arsenal > Packets & Tunnels");
         assert_eq!(menu_trail(&KALI_WIRELESS), "> Kali Arsenal > Wireless & RF");
+        assert_eq!(
+            KALI_CAPS.rows.iter().map(|r| r.icon).collect::<Vec<_>>(),
+            vec![61, 62, 63, 64, 65, 66]
+        );
         assert_eq!(menu_trail(&KALI_USB_HW), "> Kali Arsenal > USB & Hardware");
         assert_eq!(menu_trail(&KALI_CLI), "> Kali Arsenal > CLI Toolsets");
     }
