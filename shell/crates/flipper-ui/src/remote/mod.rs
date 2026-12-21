@@ -1196,13 +1196,14 @@ fn apps_json() -> String {
                 escape(offer.folder()),
                 escape(&human_size(offer.size)),
                 escape(&offer.runtime),
-                offer.present(&roots)
+                offer.present(&roots),
+                escape(&offer.icon)
             ));
         }
     }
     out.push(']');
     if let Err(why) = &offered {
-        out.push_str(&format!(",\"error\":\"{}\"", escape(why)));
+        out.push_str(&format!(",\"error\":\"{}\"", escape(&why.long())));
     }
     out.push('}');
     out

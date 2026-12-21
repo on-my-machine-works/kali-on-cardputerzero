@@ -58,6 +58,11 @@ pub struct Listing {
     pub runtime: String,
     /// The runtime it is, for a launcher bundle.
     pub provides: String,
+    /// Its icon, inline as a script's block carries one: a `data:image/png;base64,`
+    /// URI, or empty. An icon is a hundred-odd bytes, less than a request for it.
+    pub icon: String,
+    /// The icon decoded into the cache, for the panel's list, which draws files.
+    pub icon_file: Option<PathBuf>,
 }
 
 impl Listing {
@@ -170,20 +175,81 @@ fn safe(path: &str) -> bool {
     p.components().all(|c| matches!(c, std::path::Component::Normal(_)))
 }
 
+/// Why there is no catalogue to show.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Unavailable {
+    /// The device itself has no Internet, behind a sign-in page included: the
+    /// catalogue server is not at fault and the way on is a network.
+    Offline,
+    /// Online, and the catalogue still did not come.
+    Failed(String),
+}
+
+impl Unavailable {
+    /// For the panel, where the reason is one list row.
+    pub fn short(&self) -> String {
+        match self {
+            Self::Offline => "Offline: connect Wi-Fi or Ethernet".into(),
+            Self::Failed(why) => why.clone(),
+        }
+    }
+
+    /// For the page, which has the room to say what to do.
+    pub fn long(&self) -> String {
+        match self {
+            Self::Offline => "The device is offline. Connect it to Wi-Fi or Ethernet to load the \
+                              app catalogue."
+                .into(),
+            Self::Failed(why) => why.clone(),
+        }
+    }
+}
+
+impl From<Unavailable> for String {
+    fn from(why: Unavailable) -> Self {
+        why.long()
+    }
+}
+
 /// The catalogue, filtered to apps compatible with the running hardware unless
 /// `FLIPCTL_SHOW_ALL_APPS=1` is set.
-pub fn fetch_index() -> Result<Vec<Listing>, String> {
+pub fn fetch_index() -> Result<Vec<Listing>, Unavailable> {
     let url = std::env::var("FLIPCTL_APPS_URL").unwrap_or_else(|_| INDEX.to_string());
-    let src =
-        crate::fetch::get(&url).map_err(|_| "the app catalogue did not answer".to_string())?;
+    let src = crate::fetch::get(&url).map_err(|_| unreachable_why())?;
     let mut apps = parse(&src);
     if std::env::var("FLIPCTL_SHOW_ALL_APPS").as_deref() != Ok("1") {
         apps.retain(|a| a.unsupported_reason().is_none());
     }
     if apps.is_empty() {
-        return Err("the app catalogue is empty".into());
+        return Err(Unavailable::Failed("the app catalogue is empty".into()));
+    }
+    for app in &mut apps {
+        app.icon_file = unpack_icon(app);
     }
     Ok(apps)
+}
+
+/// An entry's icon as a file in the cache, named after the file it installs as,
+/// which `safe` has already held to a plain name.
+fn unpack_icon(app: &Listing) -> Option<PathBuf> {
+    let png = crate::app::embedded_png(&app.icon)?;
+    let file = crate::app::xdg_home("XDG_CACHE_HOME", ".cache")
+        .join("flipctl/catalogue")
+        .join(format!("{}.png", app.file_name()));
+    crate::app::keep_icon(&file, &png).then_some(file)
+}
+
+/// Why the catalogue did not answer: the device being offline, as NetworkManager
+/// sees it, or else the server. A device on nothing but the USB link to a PC is
+/// `limited`, which is the case that read as a server fault.
+fn unreachable_why() -> Unavailable {
+    use crate::net::Connectivity;
+    match crate::net::connectivity() {
+        Connectivity::None | Connectivity::Limited | Connectivity::Portal => Unavailable::Offline,
+        Connectivity::Full | Connectivity::Unknown => {
+            Unavailable::Failed("the app catalogue did not answer".into())
+        }
+    }
 }
 
 /// Every app in the text of a catalogue.
@@ -202,6 +268,12 @@ pub fn parse(src: &str) -> Vec<Listing> {
             sha256: py_string(record, "sha256").unwrap_or_default(),
             runtime: py_string(record, "runtime").unwrap_or_default(),
             provides: py_string(record, "provides").unwrap_or_default(),
+            // From the network, and handed to a browser as an image source, so it is a
+            // PNG in a data URI or nothing: never a URL the page would go and fetch.
+            icon: py_string(record, "icon")
+                .filter(|icon| crate::app::embedded_png(icon).is_some())
+                .unwrap_or_default(),
+            icon_file: None,
         })
         .filter(|a| !a.name.is_empty() && !a.url.is_empty() && safe(&a.path))
         .collect()
@@ -296,6 +368,18 @@ fn set_executable(path: &Path) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The panel shows the reason on one list row, label face, beside no icon.
+    #[test]
+    fn the_offline_reason_fits_a_panel_row() {
+        use crate::font::{ROW, ROW_ACTIVE};
+        use crate::theme::metric;
+        let short = Unavailable::Offline.short();
+        let room = metric::SELECTOR_W_SCROLL - metric::ICON_PAD - metric::STATUS_PAD_R;
+        let w = ROW.text_width(&short).max(ROW_ACTIVE.text_width(&short));
+        assert!(i32::from(w) <= room, "{w} > {room}");
+        assert_ne!(Unavailable::Offline.long(), short);
+    }
 
     /// The shape the index generator writes, with the three cases that matter in it:
     /// a bundle, a script that needs a runtime, and the runtime that provides it.
@@ -590,5 +674,39 @@ sha256 = "cccc"
             ..Default::default()
         };
         assert_eq!(radio.unsupported_reason(), None);
+    }
+
+    const PNG_ICON: &str = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAA4AAAAOCAYAAAAfSC3RAAAALUlEQVR42mNgoCX4////f6ppZiTVREZGRkbaO5ciPw68kxjJ0oQeslSN6MEDAD/LJ+MGFZ+HAAAAAElFTkSuQmCC";
+
+    fn with_icon(icon: &str) -> Listing {
+        let src = format!("[[app]]\nname = \"Ping\"\npath = \"ping.fap.py\"\nurl = \"https://example/ping.fap.py\"\nicon = \"{icon}\"\n");
+        parse(&src).remove(0)
+    }
+
+    /// An entry from before icons were published still parses, with no icon.
+    #[test]
+    fn an_entry_without_an_icon_has_none() {
+        assert!(parse(INDEX).iter().all(|app| app.icon.is_empty()));
+    }
+
+    #[test]
+    fn an_inline_png_icon_is_kept() {
+        assert_eq!(with_icon(PNG_ICON).icon, PNG_ICON);
+    }
+
+    /// The icon goes to a browser as an image source, so anything but an inline PNG
+    /// is dropped, the entry itself still offered.
+    #[test]
+    fn an_icon_that_is_not_an_inline_png_is_dropped() {
+        for icon in [
+            "https://example/icon.png",
+            "data:image/svg+xml;base64,PHN2Zz48L3N2Zz4=",
+            "data:image/png;base64,bm90IGEgcG5n",
+            "data:image/png;base64,***",
+        ] {
+            let app = with_icon(icon);
+            assert_eq!(app.name, "Ping", "{icon}");
+            assert!(app.icon.is_empty(), "{icon}");
+        }
     }
 }
