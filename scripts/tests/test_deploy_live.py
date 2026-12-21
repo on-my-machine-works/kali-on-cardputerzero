@@ -57,7 +57,7 @@ class StagedInputs(unittest.TestCase):
             builder.chmod(0o755)
             staged = root / "work/prebuilt-shell"
             for folder, names in [
-                ("bin", "czctl kali-usb-deck cz-deck cz-term cz-qr-scan cz-camera-engine cz-unleashed "
+                ("bin", "czctl kali-usb-deck cz-deck cz-cap cz-wardrive-mon cz-timesync cz-mesh-pipe cz-term cz-qr-scan cz-camera-engine cz-unleashed "
                         "cz-jack-guard ov hev-socks5-tunnel zmx zmx.real"),
                 ("lib/cz-unleashed", "panel qemu-system-arm"),
             ]:

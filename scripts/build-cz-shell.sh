@@ -57,7 +57,7 @@ DECK_SRC="$REPO_ROOT/deck"
     CFLAGS="${CFLAGS:-} -march=armv8-a+crc" \
     CXXFLAGS="${CXXFLAGS:-} -march=armv8-a+crc" \
     RUSTFLAGS="${RUSTFLAGS:-} -C target-cpu=cortex-a53 -C target-feature=-lse,-aes,-sha2,-sha3,-sm4,+crc" \
-        cargo build --release --locked "${CARGO_TARGET_ARGS[@]}" -p cz-deck
+        cargo build --release --locked "${CARGO_TARGET_ARGS[@]}" -p cz-deck -p cz-cap -p cz-timesync -p cz-mesh-pipe
 )
 
 UNLEASHED_SRC="$REPO_ROOT/emulation/cz-unleashed"
@@ -176,6 +176,10 @@ BIN_MAP=(
     "$SHELL_SRC/target/$RELEASE_SUBDIR/flipctl:czctl"
     "$SHELL_SRC/target/$RELEASE_SUBDIR/kali-usb-deck:kali-usb-deck"
     "$DECK_SRC/target/$RELEASE_SUBDIR/cz-deck:cz-deck"
+    "$DECK_SRC/target/$RELEASE_SUBDIR/cz-cap:cz-cap"
+    "$DECK_SRC/target/$RELEASE_SUBDIR/cz-wardrive-mon:cz-wardrive-mon"
+    "$DECK_SRC/target/$RELEASE_SUBDIR/cz-timesync:cz-timesync"
+    "$DECK_SRC/target/$RELEASE_SUBDIR/cz-mesh-pipe:cz-mesh-pipe"
     "$SHELL_SRC/target/$RELEASE_SUBDIR/cz-term:cz-term"
     "$SHELL_SRC/target/$RELEASE_SUBDIR/cz-qr-scan:cz-qr-scan"
     "$SHELL_SRC/target/$RELEASE_SUBDIR/cz-camera-engine:cz-camera-engine"
@@ -188,6 +192,10 @@ AUDIT_BINS=(
     "$SHELL_SRC/target/$RELEASE_SUBDIR/flipctl"
     "$SHELL_SRC/target/$RELEASE_SUBDIR/kali-usb-deck"
     "$DECK_SRC/target/$RELEASE_SUBDIR/cz-deck"
+    "$DECK_SRC/target/$RELEASE_SUBDIR/cz-cap"
+    "$DECK_SRC/target/$RELEASE_SUBDIR/cz-wardrive-mon"
+    "$DECK_SRC/target/$RELEASE_SUBDIR/cz-timesync"
+    "$DECK_SRC/target/$RELEASE_SUBDIR/cz-mesh-pipe"
     "$SHELL_SRC/target/$RELEASE_SUBDIR/cz-term"
     "$SHELL_SRC/target/$RELEASE_SUBDIR/cz-qr-scan"
     "$SHELL_SRC/target/$RELEASE_SUBDIR/cz-camera-engine"
@@ -276,6 +284,9 @@ fi
 ln -sfn czctl "$PREBUILT_DIR/bin/flipctl"
 ln -sfn cz-term "$PREBUILT_DIR/bin/cz-flipper-term"
 ln -sfn czctl "$PREBUILT_DIR/share/flipctl"
+for deck_app in cz-nfc cz-subghz cz-wardrive cz-loramon cz-mesh; do
+    ln -sfn cz-deck "$PREBUILT_DIR/bin/$deck_app"
+done
 
 cp -a "$SHELL_SRC/crates/flipper-ui/src/remote" "$PREBUILT_DIR/share/czctl/assets/remote"
 rm -f "$PREBUILT_DIR/share/czctl/assets/remote/"*.rs
