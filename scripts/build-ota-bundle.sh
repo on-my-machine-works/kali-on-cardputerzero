@@ -412,7 +412,7 @@ for sdir in CameraApp camera_app APPLaunch; do
         cp -a "$CAM_UNPACK/usr/share/$sdir/." "$PAYLOAD/usr/share/$sdir/"
     fi
 done
-# Repack uncompressed (-Znone) so outer solid xz -6 deduplicates camera_app.real + assets to ~0 extra bytes
+# Repack uncompressed (-Znone) so the outer solid xz deduplicates camera_app.real + assets to ~0 extra bytes
 dpkg-deb --root-owner-group -Znone --build "$CAM_UNPACK" "$PAYLOAD/usr/share/czctl/ota-tools/camera-app.deb" >/dev/null
 
 SONAME_VER="$(basename "$(ls "$PAYLOAD/opt/rpi-libcamera/usr/lib/aarch64-linux-gnu/libcamera.so."0.*.* 2>/dev/null | sort -V | tail -n1)" 2>/dev/null | sed 's/^libcamera\.so\.//')"
@@ -995,7 +995,10 @@ with open(os.path.join(root, "FILEHASH.txt"), "w", encoding="utf-8") as out:
         out.write(f"f\t{stat.S_IMODE(st.st_mode):04o}\t{h.hexdigest()}\t{rel}\n")
 PY
 chmod 0644 "$PAYLOAD/FILEHASH.txt"
-tar --sort=name --owner=0 --group=0 --numeric-owner -cf - -C "$PAYLOAD" . | xz -6 -T0 > "$OUT_DIR/$ARCHIVE_NAME"
+# One block and a 32 MiB window, so the big binaries share what they have in common: about
+# a quarter smaller than xz -6. Unpacking needs the window in RAM, so keep it well under 414 MB.
+tar --sort=name --owner=0 --group=0 --numeric-owner -cf - -C "$PAYLOAD" . \
+    | xz -T1 --arm64 --lzma2=preset=9e,dict=32MiB,lc=2,lp=2,pb=2 > "$OUT_DIR/$ARCHIVE_NAME"
 
 # Security gate: every non-symlink entry in the OTA archive must be 0/0, non-group/world-writable,
 # and /etc/sudoers.d/czctl-helpers must be mode 0440 (-r--r-----).
