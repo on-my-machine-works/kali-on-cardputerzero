@@ -618,22 +618,38 @@ document.body.classList.add('waiting');
 // requests sent together can arrive in any order. Shift around a capital, or a
 // key and its release, must arrive in order: the queue sends one at a time.
 const queue = [];
+const unsent = new Set();     // keys whose press was dropped, or may not have arrived
 let sending = false;
+let request = null;
 async function pump() {
   if (sending) return;
   sending = true;
   while (queue.length) {
     const body = queue.shift();
+    if (body.down) {
+      if (!flipperClock) {
+        if (!body.tap) unsent.add(body.evdev);
+        continue;
+      }
+      body.t = flipperNow();
+      unsent.delete(body.evdev);
+    } else if (unsent.delete(body.evdev)) {
+      body.cancelled = true;  // its press never acted, so the release must not
+    }
+    request = new AbortController();
     try {
       await fetch('input' + FLIPPER_VIEWER, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(body),
+        signal: request.signal,
       });
     } catch (e) {
       // The stream shows the lost link. Keys typed meanwhile are dropped, but not
       // releases: the device can have a key down whose answer was lost.
-      const up = new Set([body, ...queue].filter((k) => !k.down).map((k) => k.evdev));
+      const lost = [body, ...queue];
+      const up = new Set(lost.filter((k) => !k.down).map((k) => k.evdev));
+      for (const k of lost) if (k.down && !k.tap && !up.has(k.evdev)) unsent.add(k.evdev);
       queue.length = 0;
       for (const evdev of up) queue.push({ evdev, down: false, cancelled: true });
       await new Promise((done) => setTimeout(done, 500));
@@ -642,6 +658,9 @@ async function pump() {
   sending = false;
 }
 function send(evdev, down, ch, eventTime) {
+  // Refused here, not when its turn comes: the queue can be stuck behind a release
+  // until the link is back.
+  if (down && !flipperClock) { unsent.add(evdev); return; }
   const key = { evdev, down };
   if (ch) key.ch = ch;
   // Measure Alt at the keyboard, before requests wait in the send queue.
@@ -650,6 +669,7 @@ function send(evdev, down, ch, eventTime) {
   pump();
 }
 function tap(evdev, ch) {
+  if (!flipperClock) return;
   queue.push({ evdev, down: true, tap: true, ch });
   pump();
 }
@@ -1050,6 +1070,7 @@ flipperStream(
     stat.textContent = text;
     if (ok === false) {
       drawn = false;
+      if (request) request.abort();
       document.body.classList.remove('waiting');
       document.body.classList.add('nosignal');
     }

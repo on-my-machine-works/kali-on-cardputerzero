@@ -37,6 +37,12 @@ const FLIPPER_DEADLINE_MS = 3000;
 // Tells the device whose keys to let go of when this page disappears.
 const FLIPPER_VIEWER = '?viewer=' + crypto.getRandomValues(new Uint32Array(1))[0];
 
+// The device's clock at the last heartbeat. Null while there is no live stream.
+let flipperClock = null;
+function flipperNow() {
+  return (flipperClock.device + Math.round(performance.now() - flipperClock.at)) >>> 0;
+}
+
 function flipperStream(onFrame, onStatus) {
   const say = (text, ok) => { if (onStatus) onStatus(text, ok); };
   let ctl = null;
@@ -75,6 +81,7 @@ function flipperStream(onFrame, onStatus) {
             const need = FLIPPER_HEADER + w * h * 2;
             if (buf.length < need) break;
             if (w !== 0 && h !== 0) onFrame(buf.subarray(FLIPPER_HEADER, need), x, y, w, h);
+            else flipperClock = { device: (x | (y << 16)) >>> 0, at: performance.now() };
             buf = buf.subarray(need);
           }
         }
@@ -82,6 +89,7 @@ function flipperStream(onFrame, onStatus) {
         // Reconnect automatically after timeout or restart.
       }
       ctl = null;
+      flipperClock = null;
       say('no signal', false);
       await new Promise(r => setTimeout(r, 1000));
     }

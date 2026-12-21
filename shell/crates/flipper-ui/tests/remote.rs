@@ -40,6 +40,22 @@ fn request(addr: std::net::SocketAddr, request: &str) -> (String, Vec<u8>) {
     (status, body)
 }
 
+/// The next chunk that carries a frame, with its size. A zero-area chunk is the heartbeat.
+fn next_frame(reader: &mut impl BufRead) -> (usize, Vec<u8>) {
+    loop {
+        let mut line = String::new();
+        reader.read_line(&mut line).expect("chunk size");
+        let size = usize::from_str_radix(line.trim_end(), 16).expect("hex chunk size");
+        let mut body = vec![0; size];
+        reader.read_exact(&mut body).expect("chunk body");
+        let mut crlf = [0; 2];
+        reader.read_exact(&mut crlf).expect("chunk end");
+        if body[4..8] != [0; 4] {
+            return (size, body);
+        }
+    }
+}
+
 #[test]
 fn serves_the_page_and_the_device_photo() {
     let view = view();
@@ -121,12 +137,7 @@ fn streams_whole_frames_with_a_header() {
     view.commit(Frame::new(&pixels, PANEL_W, PANEL_H), Rect::new(20, 20, 8, 4))
         .expect("watched commit");
 
-    // One chunk: hex length, CRLF, body, CRLF.
-    let mut size_line = String::new();
-    reader.read_line(&mut size_line).expect("chunk size");
-    let size = usize::from_str_radix(size_line.trim_end(), 16).expect("hex chunk size");
-    let mut body = vec![0; size];
-    reader.read_exact(&mut body).expect("chunk body");
+    let (size, body) = next_frame(&mut reader);
 
     let x = u16::from_le_bytes([body[0], body[1]]);
     let y = u16::from_le_bytes([body[2], body[3]]);
@@ -266,6 +277,34 @@ fn each_viewer_lets_go_of_its_own_keys_only() {
     assert_eq!((edge(&mut view), edge(&mut view)), (Some((X, false)), None));
 }
 
+#[test]
+fn a_late_press_is_dropped_with_its_release() {
+    let mut view = view();
+    let addr = view.addr();
+    let send = |body: &str| {
+        let post = format!(
+            "POST /input?viewer=1 HTTP/1.1\r\nHost: x\r\nContent-Length: {}\r\n\r\n{body}",
+            body.len()
+        );
+        assert!(request(addr, &post).0.contains("200"));
+    };
+    let edge = |view: &mut RemoteView| view.poll_raw().map(|ev| (ev.evdev, ev.down));
+
+    // Five seconds before the device's clock started, wrapped as the page wraps it.
+    let late = u32::MAX - 5000;
+    send(&format!(r#"{{"evdev":108,"down":true,"t":{late}}}"#));
+    send(r#"{"evdev":108,"down":false}"#);
+    send(&format!(r#"{{"evdev":45,"down":true,"tap":true,"t":{late}}}"#));
+    assert_eq!(edge(&mut view), None, "the late press, its release and the tap are gone");
+
+    send(r#"{"evdev":108,"down":true,"t":0}"#);
+    send(r#"{"evdev":108,"down":false}"#);
+    send(r#"{"evdev":45,"down":true}"#);
+    send(r#"{"evdev":45,"down":false}"#);
+    let got: Vec<_> = std::iter::from_fn(|| edge(&mut view)).collect();
+    assert_eq!(got, [(108, true), (108, false), (45, true), (45, false)]);
+}
+
 /// The shell commits the same screen over and over while an app is in front.
 #[test]
 fn an_unchanged_screen_is_sent_once() {
@@ -303,8 +342,11 @@ fn an_unchanged_screen_is_sent_once() {
         let size = usize::from_str_radix(line.trim_end(), 16).expect("hex");
         let mut chunk = vec![0; size + 2];
         reader.read_exact(&mut chunk).expect("chunk");
-        // The heartbeat of a still screen.
+        // The heartbeat of a still screen, after the one that starts the stream.
         if size == 8 {
+            if first_pixels.is_empty() {
+                continue;
+            }
             break;
         }
         first_pixels.push(u16::from_le_bytes([chunk[8], chunk[9]]));
@@ -348,21 +390,9 @@ fn a_second_viewer_also_gets_a_whole_frame() {
         view.commit(Frame::new(&pixels, PANEL_W, PANEL_H), Rect::new(0, 0, PANEL_W, PANEL_H))
             .expect("commit");
 
-        // Skip any keepalive and take the first real frame.
-        let (w, h) = loop {
-            let mut size_line = String::new();
-            reader.read_line(&mut size_line).expect("chunk size");
-            let size = usize::from_str_radix(size_line.trim_end(), 16).expect("hex");
-            let mut body = vec![0; size];
-            reader.read_exact(&mut body).expect("body");
-            let mut crlf = [0; 2];
-            reader.read_exact(&mut crlf).expect("chunk crlf");
-            let w = u16::from_le_bytes([body[4], body[5]]);
-            let h = u16::from_le_bytes([body[6], body[7]]);
-            if w != 0 && h != 0 {
-                break (w, h);
-            }
-        };
+        let (_, body) = next_frame(&mut reader);
+        let w = u16::from_le_bytes([body[4], body[5]]);
+        let h = u16::from_le_bytes([body[6], body[7]]);
         first_frames.push((round, w, h));
         drop(reader);
         for _ in 0..100 {

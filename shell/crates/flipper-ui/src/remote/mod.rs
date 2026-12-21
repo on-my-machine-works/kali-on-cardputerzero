@@ -66,6 +66,12 @@ const HEADER: usize = 8;
 /// viewer sees a device go away.
 const HEARTBEAT: Duration = Duration::from_secs(1);
 
+/// How old, by the device's clock, a key press may arrive and still be acted on.
+/// A press sent while the link was down sits in the browser's TCP queue and lands
+/// when the link returns, by then a press nobody meant any more. The page gives the
+/// stream as long before it calls the link lost.
+const STALE_INPUT_MS: i32 = 3000;
+
 /// How many frames may wait to be sent. Three is enough to carry a 30ms flash
 /// through a 33ms send interval without letting a stalled viewer accumulate
 /// megabytes.
@@ -118,6 +124,12 @@ struct Shared {
     last: Mutex<Option<StoredFrame>>,
     generation: AtomicU64,
     viewers: AtomicUsize,
+    /// What the device's millisecond clock counts from. Every heartbeat carries it,
+    /// and the page stamps each key event with its reading of it.
+    epoch: Instant,
+    /// Keys whose press came too late and was dropped, by viewer, so their release
+    /// is too.
+    dropped: Mutex<Vec<(u32, u16)>>,
     /// What the panel currently has running, refreshed by the render loop.
     ///
     /// The page can remove an app, and removing one that is running is refused
@@ -377,6 +389,8 @@ impl RemoteView {
             approvals: approval::Approvals::default(),
             generation: AtomicU64::new(0),
             viewers: AtomicUsize::new(0),
+            epoch: Instant::now(),
+            dropped: Mutex::new(Vec::new()),
             viewer_queues: Mutex::new(Vec::new()),
             last: Mutex::new(None),
             running: Mutex::new(Vec::new()),
@@ -1117,10 +1131,13 @@ fn serve(
             reader.read_exact(&mut body)?;
             if let Some(raw) = parse_raw_input(&body, Instant::now()) {
                 let viewer = viewer_id(&target);
-                let _ = raw_tx.send((viewer, raw));
                 // A pasted key comes whole: a late release would make it repeat.
-                if raw.down && is_set(&String::from_utf8_lossy(&body), "\"tap\"") {
-                    let _ = raw_tx.send((viewer, RawKeyEvent { down: false, ch: None, ..raw }));
+                let tap = raw.down && is_set(&String::from_utf8_lossy(&body), "\"tap\"");
+                if fresh(shared, (viewer, raw.evdev), raw.down, tap, input_stamp(&body)) {
+                    let _ = raw_tx.send((viewer, raw));
+                    if tap {
+                        let _ = raw_tx.send((viewer, RawKeyEvent { down: false, ch: None, ..raw }));
+                    }
                 }
             } else if let Some(event) = parse_input(&body) {
                 let _ = tx.send(event);
@@ -1190,7 +1207,7 @@ fn apps_json() -> String {
                 out.push(',');
             }
             out.push_str(&format!(
-                "{{\"name\":\"{}\",\"path\":\"{}\",\"folder\":\"{}\",\"size\":\"{}\",\"runtime\":\"{}\",\"installed\":{}}}",
+                "{{\"name\":\"{}\",\"path\":\"{}\",\"folder\":\"{}\",\"size\":\"{}\",\"runtime\":\"{}\",\"installed\":{},\"icon\":\"{}\"}}",
                 escape(&offer.name),
                 escape(&offer.path),
                 escape(offer.folder()),
@@ -1564,6 +1581,38 @@ fn parse_raw_input(body: &[u8], received_at: Instant) -> Option<RawKeyEvent> {
     Some(RawKeyEvent { evdev, down, ch, cancelled, received_at, source_time })
 }
 
+/// The device clock reading a key event was stamped with, `"t"` in its body. A
+/// client that does not stamp, curl or a script, is never judged stale.
+fn input_stamp(body: &[u8]) -> Option<u32> {
+    let input: serde_json::Value = serde_json::from_slice(body).ok()?;
+    input["t"].as_u64().map(|t| t as u32)
+}
+
+/// The device's millisecond clock, wrapping at 2^32 as the page's copy does.
+fn clock_ms(shared: &Shared) -> u32 {
+    shared.epoch.elapsed().as_millis() as u32
+}
+
+/// Whether a key event is still wanted. A press stamped more than STALE_INPUT_MS
+/// ago is dropped, and so is the release that follows it, which would otherwise
+/// reach the loop as half a press. A tap brings its own release.
+fn fresh(shared: &Shared, key: (u32, u16), down: bool, tap: bool, stamp: Option<u32>) -> bool {
+    let mut dropped = shared.dropped.lock().unwrap_or_else(|e| e.into_inner());
+    let before = dropped.len();
+    dropped.retain(|k| *k != key);
+    if !down {
+        return dropped.len() == before;
+    }
+    let late = stamp.is_some_and(|t| clock_ms(shared).wrapping_sub(t) as i32 > STALE_INPUT_MS);
+    if late {
+        eprintln!("remote view    dropped a late key press");
+        if !tap {
+            dropped.push(key);
+        }
+    }
+    !late
+}
+
 /// A static body with an explicit cache lifetime.
 ///
 /// The device photo never changes and is worth caching for a day. The shared
@@ -1650,16 +1699,21 @@ fn stream_frames(mut stream: Wire, shared: &Arc<Shared>, id: u32) -> std::io::Re
     result
 }
 
-/// An 8-byte header describing a zero-area region. The page ignores it; its only
-/// job is to make a vanished viewer show up as a write error.
-fn write_heartbeat(stream: &mut Wire) -> std::io::Result<()> {
+/// An 8-byte header describing a zero-area region, which makes a vanished viewer
+/// show up as a write error. Its x and y carry the device clock, low half and high
+/// half, which the page stamps key events with.
+fn write_heartbeat(stream: &mut Wire, shared: &Shared) -> std::io::Result<()> {
+    let mut head = [0u8; HEADER];
+    head[..4].copy_from_slice(&clock_ms(shared).to_le_bytes());
     write!(stream, "{:x}\r\n", HEADER)?;
-    stream.write_all(&[0u8; HEADER])?;
+    stream.write_all(&head)?;
     stream.write_all(b"\r\n")?;
     stream.flush()
 }
 
 fn pump(stream: &mut Wire, viewer: &Arc<ViewerQueue>, shared: &Arc<Shared>) -> std::io::Result<()> {
+    // The clock first, so the page can stamp a key press before anything moves.
+    write_heartbeat(stream, shared)?;
     let frame_time = Duration::from_millis(1000 / MAX_FPS);
     let mut body = Vec::new();
     // When the last frame went out, so the rate limit can be a minimum interval
@@ -1694,7 +1748,7 @@ fn pump(stream: &mut Wire, viewer: &Arc<ViewerQueue>, shared: &Arc<Shared>) -> s
                 // must be noticed. An empty region does both: the page skips it,
                 // and a dead socket surfaces here as a write error.
                 drop(queue);
-                write_heartbeat(stream)?;
+                write_heartbeat(stream, shared)?;
                 queue = viewer.frames.lock().unwrap_or_else(|e| e.into_inner());
             }
         }

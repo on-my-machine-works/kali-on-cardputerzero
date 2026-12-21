@@ -21,7 +21,8 @@ function keyboard(network) {
   const context = {
     document: { querySelectorAll: () => keys.values(), getElementById: id => keys.get(id) },
     addEventListener(name, fn) { handlers[name] = fn; },
-    performance, modalOpen: () => false, FLIPPER_VIEWER: '?viewer=1',
+    performance, modalOpen: () => false, FLIPPER_VIEWER: '?viewer=1', AbortController,
+    flipperClock: { device: 0, at: 0 }, flipperNow: () => 7,
     fetch: async (_, request) => network(JSON.parse(request.body)),
     setTimeout: (done) => setTimeout(done),
   };
@@ -38,7 +39,7 @@ function keyboard(network) {
     }
     return events();
   }
-  return { tap, handlers, events };
+  return { tap, handlers, events, context };
 }
 
 test('Fn shortcuts send complete chords once and leave plain letters unmodified', () => {
@@ -121,4 +122,49 @@ test('a lost answer during a paste does not leave Ctrl down on the device', asyn
   handlers.keydown(press('c', 'KeyC'));
   await settle();
   assert.deepEqual(typed, ['a', 'b', 'c']);
+});
+
+test('keys pressed without a link are not sent when it comes back', async () => {
+  const sent = [];
+  const { handlers, context } = keyboard((key) => { sent.push(key); });
+  const press = (key, code) => ({ key, code, preventDefault() {} });
+  const settle = () => new Promise((done) => setTimeout(done, 20));
+  const clock = context.flipperClock;
+  context.flipperClock = null;
+  handlers.keydown(press('x', 'KeyX'));
+  handlers.keydown(press('y', 'KeyY'));
+  handlers.keyup(press('x', 'KeyX'));
+  handlers.paste({ clipboardData: { getData: () => 'rm' }, preventDefault() {} });
+  await settle();
+  context.flipperClock = clock;
+  handlers.keyup(press('y', 'KeyY'));
+  handlers.keydown(press('z', 'KeyZ'));
+  handlers.keyup(press('z', 'KeyZ'));
+  await settle();
+  const told = sent.map((k) => (k.down ? '+' : k.cancelled ? '!' : '-') + k.evdev);
+  assert.deepEqual(told, ['!45', '!21', '+44', '-44']);
+  assert.equal(sent[2].t, 7, 'a press carries the device time');
+});
+
+test('a release stuck on a lost link does not hold later presses for its return', async () => {
+  const sent = [];
+  let answer;
+  const { handlers, context } = keyboard((key) => {
+    sent.push((key.down ? '+' : '-') + key.evdev);
+    if (sent.length === 2) return new Promise((done) => { answer = done; });
+  });
+  const press = (key, code) => ({ key, code, preventDefault() {} });
+  const settle = () => new Promise((done) => setTimeout(done, 20));
+  const clock = context.flipperClock;
+  handlers.keydown(press('x', 'KeyX'));
+  handlers.keyup(press('x', 'KeyX'));
+  await settle();
+  context.flipperClock = null;
+  handlers.keydown(press('y', 'KeyY'));
+  handlers.paste({ clipboardData: { getData: () => 'rm' }, preventDefault() {} });
+  context.flipperClock = clock;
+  answer();
+  handlers.keydown(press('z', 'KeyZ'));
+  await settle();
+  assert.deepEqual(sent, ['+45', '-45', '+44']);
 });
