@@ -3886,8 +3886,8 @@ fn apply_app_list(
                 label: label.as_str().into(),
                 tag: row.tag.as_str().into(),
                 status: row.status.as_str().into(),
-                // The list's own folder icon, which an icon.png of the folder's replaces
-                icon: if row.folder { 14 } else { 0 },
+                // The category's own icon, which an icon.png of the folder's replaces
+                icon: if row.folder { demo::folder_glyph(&row.label) } else { 0 },
                 picture,
                 frames,
                 chevrons: 0,

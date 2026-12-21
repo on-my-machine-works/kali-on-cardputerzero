@@ -224,6 +224,23 @@ pub fn apply_stack(screen: &Root, stack: &[(&'static Menu, i32, i32)], net: &fli
     screen.set_breadcrumb(stack_trail(stack).as_str().into());
 }
 
+/// The menu icon of an app category, by its folder's name.
+pub fn folder_glyph(name: &str) -> i32 {
+    match name {
+        "Games" => 27,
+        "Media" => 21,
+        "Network" => 17,
+        "Runtimes" => 35,
+        "SDR" => 11,
+        "System" => 22,
+        "Test Tools" => 6,
+        "Tools" => 50,
+        "USB" => 37,
+        "Wireless" => 12,
+        _ => 14,
+    }
+}
+
 pub fn apply_menu(screen: &Root, menu: &'static Menu, net: &flipper_ui::net::Net) {
     let modems = modem_entries();
     let mut nth_modem = 0;
@@ -1409,6 +1426,26 @@ mod tests {
         assert_eq!(actions(Certificate::Local), [Disable, Fingerprint, Regenerate]);
         assert_eq!(actions(Certificate::Saved), [Enable, Fingerprint, Regenerate]);
         assert_eq!(actions(Certificate::Managed), [Fingerprint]);
+    }
+
+    #[test]
+    fn each_app_category_has_its_own_icon() {
+        let names = [
+            "Games",
+            "Media",
+            "Network",
+            "Runtimes",
+            "SDR",
+            "System",
+            "Test Tools",
+            "Tools",
+            "USB",
+            "Wireless",
+        ];
+        let icons: std::collections::BTreeSet<i32> =
+            names.iter().map(|name| folder_glyph(name)).collect();
+        assert_eq!(icons.len(), names.len());
+        assert!(!icons.contains(&folder_glyph("My Apps")), "the plain folder is for the rest");
     }
 
     #[test]
