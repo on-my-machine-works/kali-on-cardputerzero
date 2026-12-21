@@ -1,0 +1,152 @@
+import { DeckScaffold, DeckBody, DeckTheme, DeckGeom, DeckChrome, DeckView, FlipperTheme, PanelFonts, PanelStatus } from "@cz-kit/kit.slint";
+export { FlipperTheme, PanelStatus, DeckChrome, DeckView }
+
+component ClockHome inherits Rectangle {
+    in property <string> fix-headline;
+    in property <int> fix-tone;
+    in property <string> gps-clock;
+    in property <string> sys-clock;
+    in property <string> drift-text;
+    in property <int> drift-tone;
+    in property <string> context-note;
+    in property <string> action-hint;
+
+    width: 320px;
+    height: DeckGeom.body-h;
+
+    Text {
+        x: 6px;
+        y: 0px;
+        width: 308px;
+        height: 16px;
+        overflow: elide;
+        font-family: PanelFonts.title;
+        text: root.fix-headline;
+        color: DeckTheme.tone(root.fix-tone);
+    }
+
+    Rectangle {
+        x: 6px;
+        y: 19px;
+        width: 308px;
+        height: 64px;
+        background: DeckTheme.bg;
+        border-width: 1px;
+        border-color: DeckTheme.rule;
+
+        Text {
+            x: 8px;
+            y: 4px;
+            height: 16px;
+            font-family: PanelFonts.row;
+            text: "GPS UTC";
+            color: DeckTheme.dim;
+        }
+        Text {
+            x: 88px;
+            y: 4px;
+            height: 16px;
+            font-family: PanelFonts.row;
+            text: root.gps-clock;
+            color: DeckTheme.fg;
+        }
+
+        Rectangle {
+            x: 6px;
+            y: 22px;
+            width: 296px;
+            height: 1px;
+            background: DeckTheme.rule-faint;
+        }
+
+        Text {
+            x: 8px;
+            y: 25px;
+            height: 16px;
+            font-family: PanelFonts.row;
+            text: "System UTC";
+            color: DeckTheme.dim;
+        }
+        Text {
+            x: 88px;
+            y: 25px;
+            height: 16px;
+            font-family: PanelFonts.row;
+            text: root.sys-clock;
+            color: DeckTheme.fg;
+        }
+
+        Rectangle {
+            x: 6px;
+            y: 43px;
+            width: 296px;
+            height: 1px;
+            background: DeckTheme.rule-faint;
+        }
+
+        Text {
+            x: 8px;
+            y: 45px;
+            height: 16px;
+            font-family: PanelFonts.row;
+            text: "Drift";
+            color: DeckTheme.dim;
+        }
+        Text {
+            x: 88px;
+            y: 45px;
+            width: 212px;
+            overflow: elide;
+            height: 16px;
+            font-family: PanelFonts.row;
+            text: root.drift-text;
+            color: DeckTheme.tone(root.drift-tone);
+        }
+    }
+
+    Text {
+        x: 6px;
+        y: 89px;
+        width: 308px;
+        height: 16px;
+        overflow: elide;
+        font-family: PanelFonts.row;
+        text: root.context-note;
+        color: DeckTheme.dim;
+    }
+
+    Text {
+        x: 6px;
+        y: 108px;
+        width: 308px;
+        height: 16px;
+        overflow: elide;
+        font-family: PanelFonts.title;
+        text: root.action-hint;
+        color: DeckTheme.accent;
+    }
+}
+
+export component AppWindow inherits DeckScaffold {
+    in property <bool> show-clock;
+    in property <string> fix-headline;
+    in property <int> fix-tone;
+    in property <string> gps-clock;
+    in property <string> sys-clock;
+    in property <string> drift-text;
+    in property <int> drift-tone;
+    in property <string> context-note;
+    in property <string> action-hint;
+
+    if !root.show-clock: DeckBody { }
+    if root.show-clock: ClockHome {
+        fix-headline: root.fix-headline;
+        fix-tone: root.fix-tone;
+        gps-clock: root.gps-clock;
+        sys-clock: root.sys-clock;
+        drift-text: root.drift-text;
+        drift-tone: root.drift-tone;
+        context-note: root.context-note;
+        action-hint: root.action-hint;
+    }
+}

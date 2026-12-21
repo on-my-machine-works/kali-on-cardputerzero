@@ -1,0 +1,28 @@
+[package]
+name = "cz-nfc"
+description = "ST25R3916 multi-protocol NFC reader, Flipper .nfc vault and card emulator"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[features]
+default = ["gui"]
+gui = ["dep:slint", "dep:cz-kit", "dep:cz-runner"]
+
+[dependencies]
+cz-kit = { workspace = true, features = ["hub"], optional = true }
+cz-hub = { workspace = true }
+cz-cap = { workspace = true }
+cz-runner = { workspace = true, optional = true }
+slint = { workspace = true, optional = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+libc = { workspace = true }
+
+[build-dependencies]
+cz-kit = { workspace = true, features = ["build"] }
+
+[dev-dependencies]
+cz-kit = { workspace = true, features = ["shot", "hub"] }

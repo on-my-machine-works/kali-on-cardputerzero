@@ -1,0 +1,727 @@
+#[cfg(feature = "gui")]
+use std::cell::RefCell;
+use std::path::Path;
+#[cfg(feature = "gui")]
+use std::sync::atomic::{AtomicBool, Ordering};
+#[cfg(feature = "gui")]
+use std::sync::{Arc, Mutex};
+use std::thread;
+use std::time::Duration;
+
+use cz_cap::io::{release_as_input, GpioLine, LineMode, Spi};
+use cz_cap::pins::{GPIO_CC1101_POWER_EN, SPI_CAP_PRIMARY, SPI_NFC};
+#[cfg(feature = "gui")]
+use cz_cap::{check_preflight, loot, ExpectedHardware, StorageMode};
+use cz_cap::{exit_code_for_msg, spidev_nfc_present, stealth_active, CapSession};
+#[cfg(feature = "gui")]
+use cz_hub::Hub;
+#[cfg(feature = "gui")]
+use cz_kit::keys::{self, KeyCtx};
+use serde::Serialize;
+#[cfg(feature = "gui")]
+use slint::ComponentHandle;
+
+pub mod an10833;
+pub mod flipper_nfc;
+pub mod st25;
+#[cfg(feature = "gui")]
+pub mod state;
+
+use an10833::{parse_ndef_from_pages, NfcProtocol, NfcTag};
+#[cfg(feature = "gui")]
+use flipper_nfc::{build_pt_a_memory, build_pt_f_memory, load_vault_tags, save_tag};
+use st25::St25;
+#[cfg(feature = "gui")]
+use state::{Effect, Model, TITLE};
+
+pub const APP: &str = "cz-nfc";
+
+#[cfg(feature = "gui")]
+slint::include_modules!();
+
+#[derive(Serialize)]
+pub struct NfcProbeReport {
+    pub ok: bool,
+    pub mock: bool,
+    pub identity: Option<u8>,
+    pub field_ok: bool,
+    pub message: String,
+}
+
+#[derive(Serialize)]
+pub struct NfcPollReport {
+    pub ok: bool,
+    pub mock: bool,
+    pub tags: Vec<NfcTag>,
+    pub message: String,
+}
+
+pub fn mock_enabled() -> bool {
+    if std::env::var("CZ_MOCK_HW").is_ok_and(|v| {
+        matches!(
+            v.trim().to_ascii_lowercase().as_str(),
+            "1" | "true" | "yes" | "on"
+        )
+    }) {
+        return true;
+    }
+    if std::env::var("CZ_MOCK_CAP").is_ok_and(|v| {
+        matches!(
+            v.trim().to_ascii_lowercase().as_str(),
+            "cc1101" | "cc1101-nfc" | "nfc" | "1"
+        )
+    }) {
+        return true;
+    }
+    #[cfg(feature = "gui")]
+    if cz_runner::fixture_mode() {
+        return true;
+    }
+    false
+}
+
+pub fn mock_tags() -> Vec<NfcTag> {
+    let mut pages = vec![
+        [0x04, 0xA1, 0xB2, 0x55],
+        [0xC3, 0xD4, 0xE5, 0xF6],
+        [0x00, 0x00, 0x00, 0x00],
+        [0xE1, 0x10, 0x3E, 0x00],
+    ];
+    let mut user = vec![0x03, 0x0D, 0xD1, 0x01, 0x09, b'U', 0x04];
+    user.extend_from_slice(b"kali.org");
+    user.push(0xFE);
+    while !user.len().is_multiple_of(4) {
+        user.push(0x00);
+    }
+    for c in user.chunks_exact(4) {
+        pages.push([c[0], c[1], c[2], c[3]]);
+    }
+    let ndef = parse_ndef_from_pages(&pages);
+    vec![
+        NfcTag {
+            protocol: NfcProtocol::NfcA,
+            card_type: "NTAG215".into(),
+            uid: vec![0x04, 0xA1, 0xB2, 0xC3, 0xD4, 0xE5, 0xF6],
+            atqa: Some([0x44, 0x00]),
+            sak: Some(0x00),
+            pupi: None,
+            app_data: None,
+            prot_info: None,
+            idm: None,
+            pmm: None,
+            dsfid: None,
+            pages,
+            pages_total: 135,
+            ndef,
+            source_file: None,
+        },
+        NfcTag {
+            protocol: NfcProtocol::NfcA,
+            card_type: "MIFARE Classic 1K".into(),
+            uid: vec![0xDE, 0xAD, 0xBE, 0xEF],
+            atqa: Some([0x04, 0x00]),
+            sak: Some(0x08),
+            pupi: None,
+            app_data: None,
+            prot_info: None,
+            idm: None,
+            pmm: None,
+            dsfid: None,
+            pages: Vec::new(),
+            pages_total: 0,
+            ndef: Vec::new(),
+            source_file: None,
+        },
+        NfcTag {
+            protocol: NfcProtocol::NfcF,
+            card_type: "FeliCa".into(),
+            uid: vec![0x01, 0x2E, 0x45, 0x67, 0x89, 0xAB, 0xCD, 0xEF],
+            atqa: None,
+            sak: None,
+            pupi: None,
+            app_data: None,
+            prot_info: None,
+            idm: Some([0x01, 0x2E, 0x45, 0x67, 0x89, 0xAB, 0xCD, 0xEF]),
+            pmm: Some([0x00, 0x11, 0x22, 0x33, 0x44, 0x55, 0x66, 0x77]),
+            dsfid: None,
+            pages: Vec::new(),
+            pages_total: 0,
+            ndef: Vec::new(),
+            source_file: None,
+        },
+    ]
+}
+
+fn probe_cc1101_on_spi(spi: &Spi) -> bool {
+    let mut nop = [0x3D];
+    let _ = spi.xfer(&mut nop);
+    thread::sleep(Duration::from_micros(300));
+    let mut part = [0xF0, 0x00];
+    let mut ver = [0xF1, 0x00];
+    let _ = spi.xfer(&mut part);
+    let _ = spi.xfer(&mut ver);
+    part[1] == 0x00 && ver[1] != 0x00 && ver[1] != 0xFF
+}
+
+fn open_st25_session() -> Result<(CapSession, St25), String> {
+    let mut session = CapSession::acquire_for(APP, "cc1101-nfc").map_err(|e| e.to_string())?;
+    if session.usb_mux_otg() {
+        return Err("USB-C Mux is set to OTG; set Host in Settings -> Hardware".into());
+    }
+    session.enable_ext_5v(true).map_err(|e| e.to_string())?;
+    if !Path::new(SPI_NFC).exists() {
+        if cz_cap::lora1262_expander_present() {
+            return Err("Cap LoRa-1262 attached (expected Cap CC1101 + NFC)".into());
+        }
+        // Only load spidev0.2 after verifying CC1101 so GPIO22 stays free for LoRa Caps.
+        let spi = Spi::open(SPI_CAP_PRIMARY, 0, 4_000_000)
+            .map_err(|e| format!("spidev0.1 open failed: {e}"))?;
+        let mut found = probe_cc1101_on_spi(&spi);
+        let mut asserted_gpio26 = false;
+        if !found {
+            if let Ok(_pwr) =
+                GpioLine::request(GPIO_CC1101_POWER_EN, LineMode::Output(true), "cz-nfc-power")
+            {
+                asserted_gpio26 = true;
+                thread::sleep(Duration::from_millis(30));
+                found = probe_cc1101_on_spi(&spi);
+            }
+        }
+        if !found {
+            if asserted_gpio26 && !spidev_nfc_present() {
+                release_as_input(GPIO_CC1101_POWER_EN);
+            }
+            return Err("no CC1101+NFC Cap detected on spidev0.1".into());
+        }
+        if !cz_cap::ensure_nfc_spidev()? {
+            return Err("spidev0.2 unavailable".into());
+        }
+    }
+    let mut st25 = St25::open().map_err(|e| e.to_string())?;
+    st25.init().map_err(|e| e.to_string())?;
+    session.retain_shared_spi0_rail();
+    Ok((session, st25))
+}
+
+pub fn probe_hardware(mock: bool) -> NfcProbeReport {
+    if mock {
+        return NfcProbeReport {
+            ok: true,
+            mock: true,
+            identity: Some(0x2A),
+            field_ok: true,
+            message: "ST25R3916 id=0x2a field_ok=true (mock)".into(),
+        };
+    }
+    if stealth_active() {
+        return NfcProbeReport {
+            ok: false,
+            mock: false,
+            identity: None,
+            field_ok: false,
+            message: "TX blocked: Stealth Mode is active".into(),
+        };
+    }
+    match open_st25_session() {
+        Ok((mut session, mut st25)) => {
+            let id = st25.identity;
+            let field_ok = st25.field_on();
+            st25.field_off();
+            drop(st25);
+            session.restore();
+            NfcProbeReport {
+                ok: true,
+                mock: false,
+                identity: Some(id),
+                field_ok,
+                message: format!("ST25R3916 id=0x{id:02x} field_ok={field_ok}"),
+            }
+        }
+        Err(e) => NfcProbeReport {
+            ok: false,
+            mock: false,
+            identity: None,
+            field_ok: false,
+            message: e,
+        },
+    }
+}
+
+pub fn poll_once(mock: bool) -> NfcPollReport {
+    if mock {
+        let tags = mock_tags();
+        return NfcPollReport {
+            ok: true,
+            mock: true,
+            message: format!("{} mock tag(s)", tags.len()),
+            tags,
+        };
+    }
+    if stealth_active() {
+        return NfcPollReport {
+            ok: false,
+            mock: false,
+            tags: Vec::new(),
+            message: "TX blocked: Stealth Mode is active".into(),
+        };
+    }
+    match open_st25_session() {
+        Ok((mut session, mut st25)) => {
+            let tags = st25.poll_all();
+            let count = tags.len();
+            drop(st25);
+            session.restore();
+            NfcPollReport {
+                ok: true,
+                mock: false,
+                tags,
+                message: format!("{count} tag(s) detected"),
+            }
+        }
+        Err(e) => NfcPollReport {
+            ok: false,
+            mock: false,
+            tags: Vec::new(),
+            message: e,
+        },
+    }
+}
+
+pub fn cli(args: &[String]) -> Option<i32> {
+    if args.iter().any(|a| a == "-h" || a == "--help") {
+        eprintln!(
+            "Usage:\n  cz-deck --nfc [--mock]\n  cz-deck --nfc --probe [--json] [--mock]\n  cz-deck --nfc --poll-once [--json] [--mock]"
+        );
+        return Some(0);
+    }
+    let mock = args.iter().any(|a| a == "--mock") || mock_enabled();
+    let as_json = args.iter().any(|a| a == "--json");
+    if args.iter().any(|a| a == "--probe") {
+        let rep = probe_hardware(mock);
+        if as_json {
+            println!("{}", serde_json::to_string_pretty(&rep).unwrap());
+        } else {
+            println!("{}", rep.message);
+        }
+        return Some(if rep.ok {
+            0
+        } else {
+            exit_code_for_msg(&rep.message)
+        });
+    }
+    if args.iter().any(|a| a == "--poll-once") {
+        let rep = poll_once(mock);
+        if as_json {
+            println!("{}", serde_json::to_string_pretty(&rep).unwrap());
+        } else {
+            println!("{}", rep.message);
+            for t in &rep.tags {
+                let uid = t
+                    .uid
+                    .iter()
+                    .map(|b| format!("{b:02X}"))
+                    .collect::<Vec<_>>()
+                    .join(":");
+                println!("  {} {} {uid}", t.protocol.label(), t.card_type);
+            }
+        }
+        return Some(if rep.ok {
+            0
+        } else {
+            exit_code_for_msg(&rep.message)
+        });
+    }
+    None
+}
+
+#[cfg(feature = "gui")]
+mod gui {
+    use super::*;
+
+    static WORKER: Mutex<Option<(Arc<AtomicBool>, thread::JoinHandle<()>)>> = Mutex::new(None);
+
+    fn stop_worker_blocking() {
+        let active = WORKER.lock().ok().and_then(|mut g| g.take());
+        if let Some((flag, handle)) = active {
+            flag.store(true, Ordering::Relaxed);
+            let _ = handle.join();
+        }
+    }
+
+    struct Inner {
+        ui: slint::Weak<AppWindow>,
+        model: Model,
+        hub: Hub,
+        toast_timer: slint::Timer,
+        mock_timer: slint::Timer,
+        shown_toast: String,
+    }
+
+    thread_local! {
+        static INNER: RefCell<Option<Inner>> = const { RefCell::new(None) };
+    }
+
+    fn with<R>(f: impl FnOnce(&mut Inner) -> R) -> Option<R> {
+        INNER.with(|c| c.try_borrow_mut().ok().and_then(|mut g| g.as_mut().map(f)))
+    }
+
+    fn post(f: impl FnOnce(&mut Inner) + Send + 'static) {
+        let _ = slint::invoke_from_event_loop(move || {
+            with(|i| {
+                f(i);
+                i.render();
+            });
+        });
+    }
+
+    impl Inner {
+        fn render(&mut self) {
+            let Some(ui) = self.ui.upgrade() else {
+                return;
+            };
+            let screen = self.model.render();
+            cz_kit::apply_screen!(&ui, &screen);
+            if !screen.toast.is_empty() && screen.toast != self.shown_toast {
+                self.toast_timer.start(
+                    slint::TimerMode::SingleShot,
+                    Duration::from_secs(2),
+                    || {
+                        with(|i| {
+                            i.model.toast.clear();
+                            i.render();
+                        });
+                    },
+                );
+            }
+            self.shown_toast = screen.toast;
+        }
+
+        fn stop_worker(&mut self) {
+            self.mock_timer.stop();
+            stop_worker_blocking();
+        }
+
+        fn run_effects(&mut self, effects: Vec<Effect>) {
+            for eff in effects {
+                match eff {
+                    Effect::Quit => {
+                        self.stop_worker();
+                        cz_kit::shutdown::quit();
+                    }
+                    Effect::RetryPreflight => {
+                        let demo = mock_enabled();
+                        if demo || std::env::var_os("CZ_MOCK_PREFLIGHT").is_some() {
+                            let chk = check_preflight(ExpectedHardware::Cc1101Nfc, demo);
+                            self.model.set_preflight(chk);
+                        } else {
+                            self.model.toast = "Probing Cap..".into();
+                            thread::spawn(move || {
+                                let chk = check_preflight(ExpectedHardware::Cc1101Nfc, false);
+                                post(move |i| {
+                                    i.model.set_preflight(chk);
+                                });
+                            });
+                        }
+                    }
+                    Effect::EnterDemo => {
+                        self.model.demo = true;
+                        let tags = mock_tags();
+                        if self.model.vault_tags.is_empty() {
+                            self.model.set_vault_tags(tags.clone());
+                        }
+                        self.model.selected_tag = tags.first().cloned();
+                    }
+                    Effect::StartPoll => self.start_poll(),
+                    Effect::StopPoll | Effect::StopEmulate => self.stop_worker(),
+                    Effect::SaveTag(tag) => self.save_tag(&tag),
+                    Effect::ReloadVault => self.reload_vault(),
+                    Effect::StartEmulate(tag) => self.start_emulate(tag),
+                    Effect::PushHub(target) => match self.hub.push(target) {
+                        Ok(_) => self.model.push_log("pushed UID to Hub"),
+                        Err(e) => self.model.toast = format!("Hub: {e}"),
+                    },
+                }
+            }
+        }
+
+        fn start_poll(&mut self) {
+            self.stop_worker();
+            if self.model.demo {
+                let tag = mock_tags()[0].clone();
+                self.mock_timer.start(
+                    slint::TimerMode::SingleShot,
+                    Duration::from_millis(120),
+                    move || {
+                        let t = tag.clone();
+                        with(move |i| {
+                            i.model.record_tag(t);
+                            i.render();
+                        });
+                    },
+                );
+                return;
+            }
+            let stop = Arc::new(AtomicBool::new(false));
+            let flag = Arc::clone(&stop);
+            let handle = thread::spawn(move || {
+                let (mut session, mut st25) = match open_st25_session() {
+                    Ok(pair) => pair,
+                    Err(e) => {
+                        post(move |i| {
+                            i.model.polling = false;
+                            i.model.toast = "Cap unavailable".into();
+                            i.model.push_log(e);
+                        });
+                        return;
+                    }
+                };
+                while !flag.load(Ordering::Relaxed) {
+                    let tags = st25.poll_all();
+                    if let Some(first) = tags.into_iter().next() {
+                        post(move |i| {
+                            i.model.record_tag(first);
+                        });
+                        break;
+                    }
+                    for _ in 0..5 {
+                        if flag.load(Ordering::Relaxed) {
+                            break;
+                        }
+                        thread::sleep(Duration::from_millis(40));
+                    }
+                }
+                drop(st25);
+                session.restore();
+            });
+            if let Ok(mut g) = WORKER.lock() {
+                *g = Some((stop, handle));
+            }
+        }
+
+        fn start_emulate(&mut self, tag: NfcTag) {
+            self.stop_worker();
+            if self.model.demo {
+                return;
+            }
+            let stop = Arc::new(AtomicBool::new(false));
+            let flag = Arc::clone(&stop);
+            let handle = thread::spawn(move || {
+                let (mut session, mut st25) = match open_st25_session() {
+                    Ok(pair) => pair,
+                    Err(e) => {
+                        post(move |i| {
+                            i.model.emulating = false;
+                            i.model.toast = "Cap unavailable".into();
+                            i.model.push_log(e);
+                        });
+                        return;
+                    }
+                };
+                let initial = match tag.protocol {
+                    NfcProtocol::NfcA => {
+                        let atqa = tag.atqa.unwrap_or([0x44, 0x00]);
+                        let sak = tag.sak.unwrap_or(0x00);
+                        let Some((id7, pt)) = build_pt_a_memory(&tag.uid, atqa, sak) else {
+                            drop(st25);
+                            session.restore();
+                            post(|i| {
+                                i.model.emulating = false;
+                                i.model.toast = "Need 4/7B UID".into();
+                            });
+                            return;
+                        };
+                        st25.listen_start_a(id7, &pt)
+                    }
+                    NfcProtocol::NfcF => {
+                        let Some(idm) = tag.idm else {
+                            drop(st25);
+                            session.restore();
+                            post(|i| {
+                                i.model.emulating = false;
+                                i.model.toast = "Missing FeliCa ID".into();
+                            });
+                            return;
+                        };
+                        let pmm = tag.pmm.unwrap_or([0u8; 8]);
+                        st25.listen_start_f(&build_pt_f_memory(&idm, &pmm))
+                    }
+                    _ => {
+                        drop(st25);
+                        session.restore();
+                        post(|i| {
+                            i.model.emulating = false;
+                            i.model.toast = "NFC-A/F only".into();
+                        });
+                        return;
+                    }
+                };
+                post(move |i| i.model.reader_field = initial);
+                while !flag.load(Ordering::Relaxed) {
+                    let st = st25.poll_listen_status();
+                    if st.field_changed || st.activated {
+                        post(move |i| {
+                            i.model.reader_field = st.field_present;
+                            if st.activated {
+                                i.model.activations += 1;
+                            }
+                        });
+                    }
+                    thread::sleep(Duration::from_millis(60));
+                }
+                st25.listen_stop();
+                drop(st25);
+                session.restore();
+            });
+            if let Ok(mut g) = WORKER.lock() {
+                *g = Some((stop, handle));
+            }
+        }
+
+        fn save_tag(&mut self, tag: &NfcTag) {
+            match loot::resolve(APP) {
+                Ok(dir) => {
+                    self.model.loot = Some(dir.clone());
+                    let stamp = cz_kit::system::stamp_now();
+                    match save_tag(&dir.path, tag, &stamp) {
+                        Ok(path) => {
+                            if dir.mode == StorageMode::TmpfsFallback {
+                                self.model.toast = "Saved to temp RAM".into();
+                                self.model.push_log(
+                                    "Vault locked: saved in temporary RAM (clears on power-off)",
+                                );
+                            } else {
+                                self.model.toast = "Saved to Vault".into();
+                            }
+                            self.model.push_log(format!("wrote {}", path.display()));
+                            self.reload_vault();
+                        }
+                        Err(e) => {
+                            self.model.toast = "Save failed".into();
+                            self.model.push_log(format!("save err: {e}"));
+                        }
+                    }
+                }
+                Err(e) => {
+                    self.model.toast = "Storage error".into();
+                    self.model.push_log(format!("loot err: {e}"));
+                }
+            }
+        }
+
+        fn reload_vault(&mut self) {
+            if let Ok(dir) = loot::resolve(APP) {
+                let tags = load_vault_tags(&dir.path);
+                self.model.loot = Some(dir);
+                if tags.is_empty() && self.model.demo {
+                    self.model.set_vault_tags(mock_tags());
+                } else {
+                    self.model.set_vault_tags(tags);
+                }
+            }
+        }
+    }
+
+    pub struct App {
+        pub ui: AppWindow,
+        _panel: slint::Timer,
+    }
+
+    impl App {
+        pub fn new() -> Result<Self, slint::PlatformError> {
+            let ui = AppWindow::new()?;
+            let panel = cz_kit::attach_panel!(&ui, PanelStatus, FlipperTheme);
+            let chrome = ui.global::<DeckChrome>();
+            chrome.set_app_title(TITLE.into());
+
+            let demo = mock_enabled();
+            let sync_preflight = demo || std::env::var_os("CZ_MOCK_PREFLIGHT").is_some();
+            let preflight = if sync_preflight {
+                check_preflight(ExpectedHardware::Cc1101Nfc, demo)
+            } else {
+                cz_cap::PreflightCheck::checking(ExpectedHardware::Cc1101Nfc)
+            };
+            let loot = loot::resolve(APP).ok();
+            let mut model = Model::new(demo, preflight, loot.clone());
+            model.stealth = cz_kit::system::stealth_active();
+            if let Some(dir) = &loot {
+                let tags = load_vault_tags(&dir.path);
+                if tags.is_empty() && demo {
+                    model.set_vault_tags(mock_tags());
+                } else {
+                    model.set_vault_tags(tags);
+                }
+            } else if demo {
+                model.set_vault_tags(mock_tags());
+            }
+
+            INNER.with(|c| {
+                *c.borrow_mut() = Some(Inner {
+                    ui: ui.as_weak(),
+                    model,
+                    hub: Hub::open(),
+                    toast_timer: slint::Timer::default(),
+                    mock_timer: slint::Timer::default(),
+                    shown_toast: String::new(),
+                });
+            });
+
+            ui.global::<DeckChrome>()
+                .on_deck_key(|text, ctrl, _shift, input_focused| {
+                    let ctx = KeyCtx {
+                        input_focused,
+                        search_view: false,
+                    };
+                    let Some(key) = keys::map(&text, ctrl, ctx) else {
+                        return false;
+                    };
+                    with(|i| {
+                        i.model.stealth = cz_kit::system::stealth_active();
+                        let eff = i.model.on_key(key);
+                        i.run_effects(eff);
+                        i.render();
+                        true
+                    })
+                    .unwrap_or(false)
+                });
+
+            with(|i| {
+                if !sync_preflight {
+                    i.run_effects(vec![Effect::RetryPreflight]);
+                }
+                i.render();
+            });
+            Ok(Self { ui, _panel: panel })
+        }
+
+        pub fn inspect<R>(&self, f: impl FnOnce(&Model) -> R) -> Option<R> {
+            with(|i| f(&i.model))
+        }
+    }
+
+    impl Drop for App {
+        fn drop(&mut self) {
+            with(Inner::stop_worker);
+            INNER.with(|c| {
+                if let Ok(mut g) = c.try_borrow_mut() {
+                    *g = None;
+                }
+            });
+        }
+    }
+
+    pub fn run() -> Result<(), slint::PlatformError> {
+        cz_kit::init_backend_env();
+        cz_kit::shutdown::install();
+        cz_kit::shutdown::on_exit(|| {
+            stop_worker_blocking();
+            cz_cap::emergency_teardown();
+        });
+        let app = App::new()?;
+        app.ui.run()?;
+        cz_kit::shutdown::cleanup();
+        Ok(())
+    }
+}
+
+#[cfg(feature = "gui")]
+pub use gui::{run, App};

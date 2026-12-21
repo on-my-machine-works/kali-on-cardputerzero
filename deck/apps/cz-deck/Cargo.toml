@@ -19,3 +19,9 @@ cz-netmap = { path = "../cz-netmap" }
 cz-pktlens = { path = "../cz-pktlens" }
 cz-spiflash = { path = "../cz-spiflash" }
 cz-camera = { path = "../cz-camera" }
+cz-wardrive = { path = "../cz-wardrive" }
+cz-timesync-ui = { path = "../cz-timesync-ui" }
+cz-nfc = { path = "../cz-nfc" }
+cz-subghz = { path = "../cz-subghz" }
+cz-loramon = { path = "../cz-loramon" }
+cz-mesh = { path = "../cz-mesh" }

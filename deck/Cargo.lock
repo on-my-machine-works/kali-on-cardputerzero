@@ -896,9 +896,15 @@ dependencies = [
  "cz-camera",
  "cz-jack",
  "cz-lookglass",
+ "cz-loramon",
+ "cz-mesh",
  "cz-netmap",
+ "cz-nfc",
  "cz-pktlens",
  "cz-spiflash",
+ "cz-subghz",
+ "cz-timesync-ui",
+ "cz-wardrive",
  "slint",
 ]
 
@@ -953,9 +959,60 @@ dependencies = [
 ]
 
 [[package]]
+name = "cz-loramon"
+version = "0.1.0"
+dependencies = [
+ "cz-cap",
+ "cz-hub",
+ "cz-kit",
+ "cz-runner",
+ "libc",
+ "serde",
+ "serde_json",
+ "slint",
+]
+
+[[package]]
+name = "cz-mesh"
+version = "0.1.0"
+dependencies = [
+ "cz-cap",
+ "cz-kit",
+ "cz-runner",
+ "libc",
+ "serde",
+ "serde_json",
+ "slint",
+]
+
+[[package]]
+name = "cz-mesh-pipe"
+version = "0.1.0"
+dependencies = [
+ "cz-cap",
+ "libc",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "cz-netmap"
 version = "0.1.0"
 dependencies = [
+ "cz-hub",
+ "cz-kit",
+ "cz-runner",
+ "libc",
+ "serde",
+ "serde_json",
+ "slint",
+]
+
+[[package]]
+name = "cz-nfc"
+version = "0.1.0"
+dependencies = [
+ "cz-cap",
  "cz-hub",
  "cz-kit",
  "cz-runner",
@@ -1004,6 +1061,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "cz-subghz"
+version = "0.1.0"
+dependencies = [
+ "cz-cap",
+ "cz-hub",
+ "cz-kit",
+ "cz-runner",
+ "libc",
+ "serde",
+ "serde_json",
+ "slint",
+]
+
+[[package]]
 name = "cz-timesync"
 version = "0.1.0"
 dependencies = [
@@ -1011,6 +1082,33 @@ dependencies = [
  "libc",
  "serde",
  "serde_json",
+]
+
+[[package]]
+name = "cz-timesync-ui"
+version = "0.1.0"
+dependencies = [
+ "cz-cap",
+ "cz-kit",
+ "cz-runner",
+ "libc",
+ "serde",
+ "serde_json",
+ "slint",
+]
+
+[[package]]
+name = "cz-wardrive"
+version = "0.1.0"
+dependencies = [
+ "cz-cap",
+ "cz-hub",
+ "cz-kit",
+ "cz-runner",
+ "libc",
+ "serde",
+ "serde_json",
+ "slint",
 ]
 
 [[package]]

@@ -1,0 +1,170 @@
+import { DeckScaffold, DeckBody, DeckTheme, DeckGeom, DeckChrome, DeckView, FlipperTheme, PanelFonts, PanelStatus } from "@cz-kit/kit.slint";
+export { FlipperTheme, PanelStatus, DeckChrome, DeckView }
+
+export struct SpectrumBin {
+    live_pct: float,
+    peak_pct: float,
+    above_sql: bool,
+}
+
+component SpectrumPlot inherits Rectangle {
+    in property <string> callout;
+    in property <int> callout-tone;
+    in property <string> status-tag;
+    in property <int> status-tone;
+    in property <[SpectrumBin]> bins;
+    in property <float> sql-pct;
+    in property <string> axis-start;
+    in property <string> axis-mid;
+    in property <string> axis-stop;
+
+    width: 320px;
+    height: DeckGeom.body-h;
+
+    Text {
+        x: 6px;
+        y: -1px;
+        height: 16px;
+        width: 244px;
+        overflow: elide;
+        font-family: PanelFonts.row;
+        text: root.callout;
+        color: DeckTheme.tone(root.callout-tone);
+    }
+    Text {
+        x: 314px - self.preferred-width;
+        y: -1px;
+        height: 16px;
+        font-family: PanelFonts.row;
+        text: root.status-tag;
+        color: DeckTheme.tone(root.status-tone);
+    }
+    Rectangle {
+        x: 4px;
+        y: 12px;
+        width: 312px;
+        height: 1px;
+        background: DeckTheme.rule;
+    }
+
+    Text {
+        x: 1px;
+        y: 15px;
+        width: 23px;
+        height: 16px;
+        horizontal-alignment: right;
+        font-family: PanelFonts.row;
+        text: "-30";
+        color: DeckTheme.dim;
+    }
+    Text {
+        x: 1px;
+        y: 56px;
+        width: 23px;
+        height: 16px;
+        horizontal-alignment: right;
+        font-family: PanelFonts.row;
+        text: "-75";
+        color: DeckTheme.dim;
+    }
+    Text {
+        x: 1px;
+        y: 96px;
+        width: 23px;
+        height: 16px;
+        horizontal-alignment: right;
+        font-family: PanelFonts.row;
+        text: "-115";
+        color: DeckTheme.dim;
+    }
+
+    Rectangle {
+        x: 26px;
+        y: 16px;
+        width: 288px;
+        height: 95px;
+        background: DeckTheme.bg;
+        border-width: 1px;
+        border-color: DeckTheme.rule;
+        clip: true;
+
+        for bin[i] in root.bins: Rectangle {
+            x: 1px + i * 6px;
+            y: 1px;
+            width: 5px;
+            height: 93px;
+
+            Rectangle {
+                width: 5px;
+                height: Math.round(clamp(bin.live_pct, 0, 1) * 91) * 1px;
+                y: 93px - self.height;
+                background: bin.above_sql ? DeckTheme.ok : DeckTheme.accent;
+            }
+            Rectangle {
+                width: 5px;
+                height: 2px;
+                y: 91px - Math.round(clamp(bin.peak_pct, 0, 1) * 89) * 1px;
+                background: DeckTheme.warn;
+            }
+        }
+
+        Rectangle {
+            x: 1px;
+            y: 93px - Math.round(clamp(root.sql-pct, 0, 1) * 91) * 1px;
+            width: 286px;
+            height: 1px;
+            background: DeckTheme.bad;
+        }
+    }
+
+    Text {
+        x: 26px;
+        y: 112px;
+        height: 16px;
+        font-family: PanelFonts.row;
+        text: root.axis-start;
+        color: DeckTheme.dim;
+    }
+    Text {
+        x: 26px + (288px - self.preferred-width) / 2;
+        y: 112px;
+        height: 16px;
+        font-family: PanelFonts.row;
+        text: root.axis-mid;
+        color: DeckTheme.dim;
+    }
+    Text {
+        x: 314px - self.preferred-width;
+        y: 112px;
+        height: 16px;
+        font-family: PanelFonts.row;
+        text: root.axis-stop;
+        color: DeckTheme.dim;
+    }
+}
+
+export component AppWindow inherits DeckScaffold {
+    in property <bool> show-spectrum;
+    in property <string> callout;
+    in property <int> callout-tone;
+    in property <string> status-tag;
+    in property <int> status-tone;
+    in property <[SpectrumBin]> bins;
+    in property <float> sql-pct;
+    in property <string> axis-start;
+    in property <string> axis-mid;
+    in property <string> axis-stop;
+
+    if !root.show-spectrum: DeckBody { }
+    if root.show-spectrum: SpectrumPlot {
+        callout: root.callout;
+        callout-tone: root.callout-tone;
+        status-tag: root.status-tag;
+        status-tone: root.status-tone;
+        bins: root.bins;
+        sql-pct: root.sql-pct;
+        axis-start: root.axis-start;
+        axis-mid: root.axis-mid;
+        axis-stop: root.axis-stop;
+    }
+}

@@ -1,0 +1,25 @@
+{
+  "ok": true,
+  "mock": true,
+  "packets": [
+    {
+      "ts": "12:00:00Z",
+      "freq_mhz": 915.0,
+      "sf": 7,
+      "bw_khz": 125,
+      "sync_word": 52,
+      "rssi_dbm": -72,
+      "snr_db": 7.5,
+      "crc_ok": true,
+      "payload": [0, 112, 179, 213, 126, 208, 5, 0, 1, 1, 2, 3, 4, 5, 6, 7, 168, 66, 0, 170, 187, 204, 221],
+      "decoded": {
+        "kind": "JoinRequest",
+        "summary": "DevEUI ..05040302",
+        "fields": [
+          ["JoinEUI", "010005D07ED5B370"],
+          ["DevEUI", "A807060504030201"]
+        ]
+      }
+    }
+  ]
+}

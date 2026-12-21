@@ -1,0 +1,16 @@
+Filetype: Flipper NFC device
+Version: 4
+Device type: NTAG215
+UID: 04 A1 B2 C3 D4 E5 F6
+ATQA: 44 00
+SAK: 00
+Pages total: 135
+Pages read: 8
+Page 0: 04 A1 B2 55
+Page 1: C3 D4 E5 F6
+Page 2: 00 00 00 00
+Page 3: E1 10 3E 00
+Page 4: 03 0D D1 01
+Page 5: 09 55 04 6B
+Page 6: 61 6C 69 2E
+Page 7: 6F 72 67 FE

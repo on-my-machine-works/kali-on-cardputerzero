@@ -1,0 +1,171 @@
+import { DeckScaffold, DeckBody, DeckTheme, DeckGeom, DeckChrome, DeckView, FlipperTheme, PanelFonts, PanelStatus } from "@cz-kit/kit.slint";
+export { FlipperTheme, PanelStatus, DeckChrome, DeckView }
+
+export struct LoraFrameRow {
+    tag: string,
+    summary: string,
+    meta: string,
+    tone: int,
+}
+
+export struct SparkBar {
+    pct: float,
+    good: bool,
+}
+
+component MonitorView inherits Rectangle {
+    in property <string> kpi-left;
+    in property <string> kpi-right;
+    in property <int> kpi-tone;
+    in property <[LoraFrameRow]> frames;
+    in property <int> selected-row;
+    in property <[SparkBar]> spark;
+    in property <string> spark-left;
+    in property <string> spark-right;
+
+    width: 320px;
+    height: DeckGeom.body-h;
+
+    Text {
+        x: 6px;
+        y: 0;
+        height: 15px;
+        width: 236px;
+        overflow: elide;
+        font-family: PanelFonts.row;
+        text: root.kpi-left;
+        color: DeckTheme.dim;
+    }
+    Text {
+        x: 314px - self.preferred-width;
+        y: 0;
+        height: 15px;
+        font-family: PanelFonts.row;
+        text: root.kpi-right;
+        color: DeckTheme.tone(root.kpi-tone);
+    }
+    Rectangle {
+        x: 0;
+        y: 14px;
+        width: 320px;
+        height: 1px;
+        background: DeckTheme.rule;
+    }
+
+    if root.frames.length == 0: Text {
+        x: 6px;
+        y: 38px;
+        width: 308px;
+        horizontal-alignment: center;
+        font-family: PanelFonts.row;
+        text: "Listening for nearby LoRa frames...";
+        color: DeckTheme.dim;
+    }
+
+    for row[i] in root.frames: Rectangle {
+        x: 2px;
+        y: 17px + i * 20px;
+        width: 316px;
+        height: 19px;
+        background: i == root.selected-row ? DeckTheme.sel-bg : DeckTheme.bg;
+        border-width: i == root.selected-row ? 1px : 0px;
+        border-color: FlipperTheme.sel_edge;
+
+        Text {
+            x: 4px;
+            y: 2px;
+            height: 15px;
+            width: 92px;
+            overflow: elide;
+            font-family: PanelFonts.row;
+            text: row.tag;
+            color: DeckTheme.tone(row.tone);
+        }
+        Text {
+            x: 98px;
+            y: 2px;
+            height: 15px;
+            width: 146px;
+            overflow: elide;
+            font-family: PanelFonts.row;
+            text: row.summary;
+            color: DeckTheme.fg;
+        }
+        Text {
+            x: 312px - self.preferred-width;
+            y: 2px;
+            height: 15px;
+            font-family: PanelFonts.row;
+            text: row.meta;
+            color: DeckTheme.dim;
+        }
+    }
+
+    Rectangle {
+        x: 0;
+        y: 78px;
+        width: 320px;
+        height: 1px;
+        background: DeckTheme.rule;
+    }
+
+    Rectangle {
+        x: 6px;
+        y: 81px;
+        width: 308px;
+        height: 30px;
+        background: DeckTheme.bg;
+        border-width: 1px;
+        border-color: DeckTheme.rule;
+        clip: true;
+
+        for b[i] in root.spark: Rectangle {
+            x: 2px + i * 6px;
+            width: 4px;
+            height: Math.max(2px, Math.round(clamp(b.pct, 0, 1) * 26) * 1px);
+            y: 28px - self.height;
+            background: b.good ? DeckTheme.ok : DeckTheme.accent;
+        }
+    }
+
+    Text {
+        x: 6px;
+        y: 112px;
+        height: 15px;
+        font-family: PanelFonts.row;
+        text: root.spark-left;
+        color: DeckTheme.dim;
+    }
+    Text {
+        x: 314px - self.preferred-width;
+        y: 112px;
+        height: 15px;
+        font-family: PanelFonts.row;
+        text: root.spark-right;
+        color: DeckTheme.accent;
+    }
+}
+
+export component AppWindow inherits DeckScaffold {
+    in property <bool> show-monitor;
+    in property <string> kpi-left;
+    in property <string> kpi-right;
+    in property <int> kpi-tone;
+    in property <[LoraFrameRow]> frames;
+    in property <int> selected-row;
+    in property <[SparkBar]> spark;
+    in property <string> spark-left;
+    in property <string> spark-right;
+
+    if !root.show-monitor: DeckBody { }
+    if root.show-monitor: MonitorView {
+        kpi-left: root.kpi-left;
+        kpi-right: root.kpi-right;
+        kpi-tone: root.kpi-tone;
+        frames: root.frames;
+        selected-row: root.selected-row;
+        spark: root.spark;
+        spark-left: root.spark-left;
+        spark-right: root.spark-right;
+    }
+}

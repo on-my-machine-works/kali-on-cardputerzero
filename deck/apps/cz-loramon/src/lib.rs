@@ -1,0 +1,812 @@
+pub mod decoder;
+#[cfg(feature = "gui")]
+pub mod state;
+pub mod sx1262;
+
+#[cfg(feature = "gui")]
+use std::cell::RefCell;
+#[cfg(feature = "gui")]
+use std::path::PathBuf;
+#[cfg(feature = "gui")]
+use std::process::{Command, Stdio};
+#[cfg(feature = "gui")]
+use std::sync::atomic::{AtomicBool, Ordering};
+#[cfg(feature = "gui")]
+use std::sync::{Arc, Mutex};
+use std::thread;
+use std::time::{Duration, Instant};
+
+use cz_cap::exit_code_for_msg;
+#[cfg(feature = "gui")]
+use cz_cap::{
+    atomic_write_private, check_preflight, loot, ExpectedHardware, StorageMode, TxInterlock,
+};
+#[cfg(feature = "gui")]
+use cz_hub::Hub;
+#[cfg(feature = "gui")]
+use cz_kit::keys::{self, KeyCtx};
+use serde::Serialize;
+#[cfg(feature = "gui")]
+use slint::{ComponentHandle, ModelRc, VecModel};
+
+pub use decoder::{decode_payload, encode_hex, LoraPacket};
+#[cfg(feature = "gui")]
+use state::{Effect, Model, View, TITLE};
+use sx1262::utc_hms;
+pub use sx1262::{HardwareStatus, RadioConfig, Sx1262Radio};
+
+pub const APP: &str = "cz-loramon";
+
+#[cfg(feature = "gui")]
+slint::include_modules!();
+
+#[derive(Clone, Debug, Serialize)]
+pub struct ProbeReport {
+    pub ok: bool,
+    pub mock: bool,
+    pub hardware: Option<HardwareStatus>,
+    pub message: String,
+}
+
+#[derive(Clone, Debug, Serialize)]
+pub struct RxReport {
+    pub ok: bool,
+    pub mock: bool,
+    pub hardware: Option<HardwareStatus>,
+    pub packets: Vec<LoraPacket>,
+    pub message: String,
+}
+
+pub fn mock_enabled() -> bool {
+    if std::env::args().any(|a| a == "--mock") {
+        return true;
+    }
+    if std::env::var("CZ_MOCK_HW")
+        .ok()
+        .is_some_and(|v| matches!(v.trim(), "1" | "true" | "yes" | "on"))
+    {
+        return true;
+    }
+    if std::env::var("CZ_MOCK_CAP")
+        .ok()
+        .is_some_and(|v| !v.trim().is_empty())
+    {
+        return true;
+    }
+    #[cfg(feature = "gui")]
+    if cz_runner::fixture_mode() {
+        return true;
+    }
+    false
+}
+
+pub fn mock_frames(cfg: RadioConfig) -> Vec<LoraPacket> {
+    let mut join = vec![0x00u8];
+    join.extend_from_slice(&[0x70, 0xB3, 0xD5, 0x7E, 0xD0, 0x05, 0x00, 0x01]);
+    join.extend_from_slice(&[0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0xA8]);
+    join.extend_from_slice(&[0x42, 0x00, 0xAA, 0xBB, 0xCC, 0xDD]);
+
+    let conf_up = vec![
+        0x80, 0xEF, 0xBE, 0xAD, 0xDE, 0x00, 0x2A, 0x00, 0x01, 0x48, 0x49, 0x11, 0x22, 0x33, 0x44,
+    ];
+    let mut mesh = vec![
+        0xFF, 0xFF, 0xFF, 0xFF, 0x44, 0x33, 0x22, 0x11, 0x55, 0x66, 0x77, 0x88,
+    ];
+    mesh.extend_from_slice(b"MESH");
+
+    // MeshCore v1 Flood Advert (hdr=0x11: Flood + Advert, path_len=1)
+    let mut mcore = vec![0x11, 0x01, 0x7A];
+    mcore.extend_from_slice(&[0x4D, 0x43, 0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08]);
+
+    let items = if cfg.sync_word == 0x12 && cfg.bw_khz < 90.0 {
+        vec![
+            (0x12u8, mcore, -69i16, 8.2f32),
+            (0x2Bu8, mesh, -86i16, 2.0f32),
+            (0x34u8, conf_up, -94i16, -1.5f32),
+        ]
+    } else {
+        vec![
+            (0x34u8, join, -72i16, 7.5f32),
+            (0x34u8, conf_up, -84i16, 3.2f32),
+            (0x12u8, mcore, -91i16, 1.8f32),
+            (0x2Bu8, mesh, -96i16, -2.5f32),
+        ]
+    };
+    items
+        .into_iter()
+        .map(|(sw, payload, rssi, snr)| {
+            let payload_hex = encode_hex(&payload);
+            let decoded = decode_payload(&payload, sw);
+            LoraPacket {
+                ts: utc_hms(),
+                freq_hz: cfg.freq_hz(),
+                freq_mhz: cfg.freq_mhz,
+                sf: cfg.sf,
+                bw_khz: cfg.bw_khz,
+                sync_word: sw,
+                rssi_dbm: rssi,
+                snr_db: snr,
+                crc_ok: true,
+                payload,
+                payload_hex,
+                decoded,
+            }
+        })
+        .collect()
+}
+
+pub fn probe_hardware(cfg: RadioConfig, mock: bool) -> ProbeReport {
+    if mock {
+        return ProbeReport {
+            ok: true,
+            mock: true,
+            hardware: Some(HardwareStatus {
+                legacy_no_expander: false,
+                pi4ioe_before: Some(cz_cap::ExpanderRegs {
+                    chip_id: 0xA0,
+                    io_dir: 0x00,
+                    out_state: 0x00,
+                    out_hiz: 0xFF,
+                }),
+                pi4ioe_enabled: Some(cz_cap::ExpanderRegs {
+                    chip_id: 0xA0,
+                    io_dir: 0x01,
+                    out_state: 0x01,
+                    out_hiz: 0xFE,
+                }),
+                p0_only_preserved: true,
+                status_byte: 0x52,
+                mode: "RX".into(),
+                device_errors: 0,
+                rssi_inst_dbm: -108,
+            }),
+            message: "SX1262 mode=RX errs=0 rssi=-108dBm (mock)".into(),
+        };
+    }
+    match Sx1262Radio::open(cfg).and_then(|r| r.inspect()) {
+        Ok(hw) => ProbeReport {
+            ok: hw.device_errors == 0 && hw.mode == "RX",
+            mock: false,
+            message: format!(
+                "SX1262 mode={} errs=0x{:04x} rssi={}dBm p0_ok={}",
+                hw.mode, hw.device_errors, hw.rssi_inst_dbm, hw.p0_only_preserved
+            ),
+            hardware: Some(hw),
+        },
+        Err(e) => ProbeReport {
+            ok: false,
+            mock: false,
+            hardware: None,
+            message: e,
+        },
+    }
+}
+
+pub fn rx_once(cfg: RadioConfig, timeout_ms: u64, mock: bool) -> RxReport {
+    if mock {
+        let packets = mock_frames(cfg);
+        return RxReport {
+            ok: true,
+            mock: true,
+            hardware: probe_hardware(cfg, true).hardware,
+            message: format!("{} mock LoRa frame(s)", packets.len()),
+            packets,
+        };
+    }
+    let radio = match Sx1262Radio::open(cfg) {
+        Ok(r) => r,
+        Err(e) => {
+            return RxReport {
+                ok: false,
+                mock: false,
+                hardware: None,
+                packets: Vec::new(),
+                message: e,
+            };
+        }
+    };
+    let hw = radio.inspect().ok();
+    let mut packets = Vec::new();
+    let start = Instant::now();
+    while start.elapsed() < Duration::from_millis(timeout_ms) {
+        if let Some(pkt) = radio.poll_rx(cfg) {
+            packets.push(pkt);
+            if packets.len() >= 8 {
+                break;
+            }
+        }
+        thread::sleep(Duration::from_millis(30));
+    }
+    let ok = hw
+        .as_ref()
+        .is_some_and(|h| h.device_errors == 0 && h.mode == "RX");
+    RxReport {
+        ok,
+        mock: false,
+        hardware: hw,
+        message: format!(
+            "{} frame(s) captured @ {:.3} MHz SF{} {} SW:0x{:02X}",
+            packets.len(),
+            cfg.freq_mhz,
+            cfg.sf,
+            cfg.bw_label(),
+            cfg.sync_word
+        ),
+        packets,
+    }
+}
+
+fn flag_val(args: &[String], name: &str) -> Option<String> {
+    let mut it = args.iter();
+    while let Some(a) = it.next() {
+        if a == name {
+            return it.next().cloned();
+        }
+        if let Some(v) = a.strip_prefix(&format!("{name}=")) {
+            return Some(v.to_string());
+        }
+    }
+    None
+}
+
+fn parse_sync(raw: &str) -> Option<u8> {
+    let s = raw.trim();
+    if let Some(h) = s.strip_prefix("0x").or_else(|| s.strip_prefix("0X")) {
+        u8::from_str_radix(h, 16).ok()
+    } else {
+        s.parse::<u8>().ok()
+    }
+}
+
+fn parse_preset_cli(raw: &str) -> Option<RadioConfig> {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "meshtastic" => Some(RadioConfig {
+            freq_mhz: 906.875,
+            sf: 11,
+            bw_khz: 250.0,
+            sync_word: 0x2B,
+        }),
+        "meshcore-us" | "mc-us" => Some(RadioConfig {
+            freq_mhz: 910.525,
+            sf: 8,
+            bw_khz: 62.5,
+            sync_word: 0x12,
+        }),
+        "meshcore-eu" | "mc-eu" | "meshcore" => Some(RadioConfig {
+            freq_mhz: 869.618,
+            sf: 8,
+            bw_khz: 62.5,
+            sync_word: 0x12,
+        }),
+        "lorawan" => Some(RadioConfig {
+            freq_mhz: 903.9,
+            sf: 7,
+            bw_khz: 125.0,
+            sync_word: 0x34,
+        }),
+        "ping" => Some(RadioConfig::default()),
+        _ => None,
+    }
+}
+
+pub fn cli(args: &[String]) -> Option<i32> {
+    if args.iter().any(|a| a == "-h" || a == "--help") {
+        eprintln!(
+            "Usage:\n  cz-deck --loramon [--mock]\n  cz-deck --loramon --probe [--preset NAME] [--freq MHZ] [--sf N] [--bw KHZ] [--sync 0x12] [--json] [--mock]\n  cz-deck --loramon --rx-once [--preset NAME] [--freq MHZ] [--sf N] [--bw KHZ] [--sync 0x12] [--timeout-ms N] [--json] [--mock]"
+        );
+        return Some(0);
+    }
+
+    let mock = args.iter().any(|a| a == "--mock") || mock_enabled();
+    let as_json = args.iter().any(|a| a == "--json");
+    let mut cfg = flag_val(args, "--preset")
+        .and_then(|s| parse_preset_cli(&s))
+        .unwrap_or_default();
+    if let Some(f) = flag_val(args, "--freq").and_then(|s| s.parse::<f32>().ok()) {
+        cfg.freq_mhz = f;
+    }
+    if let Some(sf) = flag_val(args, "--sf").and_then(|s| s.parse::<u8>().ok()) {
+        cfg.sf = sf;
+    }
+    if let Some(bw) = flag_val(args, "--bw").and_then(|s| s.parse::<f32>().ok()) {
+        cfg.bw_khz = bw;
+    }
+    if let Some(sw) = flag_val(args, "--sync").and_then(|s| parse_sync(&s)) {
+        cfg.sync_word = sw;
+    }
+    let timeout_ms = flag_val(args, "--timeout-ms")
+        .and_then(|s| s.parse::<u64>().ok())
+        .unwrap_or(1200);
+
+    if args.iter().any(|a| a == "--probe") {
+        let rep = probe_hardware(cfg, mock);
+        if as_json {
+            println!("{}", serde_json::to_string_pretty(&rep).unwrap());
+        } else {
+            println!("{}", rep.message);
+        }
+        return Some(if rep.ok {
+            0
+        } else {
+            exit_code_for_msg(&rep.message)
+        });
+    }
+    if args.iter().any(|a| a == "--rx-once") {
+        let rep = rx_once(cfg, timeout_ms, mock);
+        if as_json {
+            println!("{}", serde_json::to_string_pretty(&rep).unwrap());
+        } else {
+            println!("{}", rep.message);
+            for p in &rep.packets {
+                println!(
+                    "  {} {} {}dBm SNR:{:+.1}",
+                    p.decoded.kind.short_tag(),
+                    p.decoded.summary,
+                    p.rssi_dbm,
+                    p.snr_db
+                );
+            }
+        }
+        return Some(if rep.ok {
+            0
+        } else {
+            exit_code_for_msg(&rep.message)
+        });
+    }
+    None
+}
+
+#[cfg(feature = "gui")]
+mod gui {
+    use super::*;
+
+    static PAUSED_MESH: AtomicBool = AtomicBool::new(false);
+    static WORKER_STOP: Mutex<Option<Arc<AtomicBool>>> = Mutex::new(None);
+    static WORKER_JOIN: Mutex<Option<thread::JoinHandle<()>>> = Mutex::new(None);
+
+    fn stop_worker_blocking() {
+        if let Ok(mut g) = WORKER_STOP.lock() {
+            if let Some(flag) = g.take() {
+                flag.store(true, Ordering::Relaxed);
+            }
+        }
+        if let Ok(mut g) = WORKER_JOIN.lock() {
+            if let Some(handle) = g.take() {
+                let _ = handle.join();
+            }
+        }
+    }
+
+    fn resume_mesh_if_paused() {
+        // Strictly release SX1262 SPI/GPIO + CapSession BEFORE starting meshtasticd.service.
+        stop_worker_blocking();
+        if PAUSED_MESH.swap(false, Ordering::AcqRel) {
+            let _ = Command::new("sudo")
+                .args(["-n", "/usr/bin/systemctl", "start", "meshtasticd.service"])
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .status();
+        }
+    }
+
+    fn save_loot(model: &Model) -> Result<(PathBuf, loot::LootDir), String> {
+        let dir = loot::resolve(APP).map_err(|e| e.to_string())?;
+        let stamp = utc_hms().replace(':', "");
+        let filename = format!("loramon_{stamp}.json");
+        #[derive(Serialize)]
+        struct Dump<'a> {
+            cfg: RadioConfig,
+            frames: &'a [LoraPacket],
+        }
+        let bytes = serde_json::to_vec_pretty(&Dump {
+            cfg: model.cfg,
+            frames: &model.frames,
+        })
+        .map_err(|e| e.to_string())?;
+        let path = atomic_write_private(&dir.path, &filename, &bytes).map_err(|e| e.to_string())?;
+        Ok((path, dir))
+    }
+
+    struct Inner {
+        ui: slint::Weak<AppWindow>,
+        model: Model,
+        hub: Hub,
+        toast_timer: slint::Timer,
+        mock_timer: slint::Timer,
+        mock_tick: u32,
+        shown_toast: String,
+    }
+
+    thread_local! {
+        static INNER: RefCell<Option<Inner>> = const { RefCell::new(None) };
+    }
+
+    fn with<R>(f: impl FnOnce(&mut Inner) -> R) -> Option<R> {
+        INNER.with(|c| c.try_borrow_mut().ok().and_then(|mut g| g.as_mut().map(f)))
+    }
+
+    impl Inner {
+        fn render(&mut self) {
+            let Some(ui) = self.ui.upgrade() else {
+                return;
+            };
+            let screen = self.model.render();
+            cz_kit::apply_screen!(&ui, &screen);
+            let is_mon = self.model.view() == View::Stream;
+            ui.set_show_monitor(is_mon);
+            if is_mon {
+                let mv = self.model.monitor_view();
+                ui.set_kpi_left(mv.kpi_left.into());
+                ui.set_kpi_right(mv.kpi_right.into());
+                ui.set_kpi_tone(mv.kpi_tone);
+                ui.set_selected_row(mv.selected_row);
+                ui.set_spark_left(mv.spark_left.into());
+                ui.set_spark_right(mv.spark_right.into());
+                let rows: Vec<LoraFrameRow> = mv
+                    .rows
+                    .into_iter()
+                    .map(|r| LoraFrameRow {
+                        tag: r.tag.into(),
+                        summary: r.summary.into(),
+                        meta: r.meta.into(),
+                        tone: r.tone,
+                    })
+                    .collect();
+                ui.set_frames(ModelRc::new(VecModel::from(rows)));
+                let spark: Vec<SparkBar> = mv
+                    .spark_pct
+                    .into_iter()
+                    .zip(mv.spark_good)
+                    .map(|(pct, good)| SparkBar { pct, good })
+                    .collect();
+                ui.set_spark(ModelRc::new(VecModel::from(spark)));
+            }
+            if self.model.toast != self.shown_toast {
+                self.shown_toast = self.model.toast.clone();
+                if !self.shown_toast.is_empty() {
+                    self.toast_timer.start(
+                        slint::TimerMode::SingleShot,
+                        Duration::from_secs(2),
+                        || {
+                            with(|i| {
+                                i.model.toast.clear();
+                                i.shown_toast.clear();
+                                i.render();
+                            });
+                        },
+                    );
+                }
+            }
+        }
+
+        fn stop_worker(&mut self) {
+            self.mock_timer.stop();
+            stop_worker_blocking();
+            self.model.running = false;
+        }
+
+        fn seed_demo_frames(&mut self) {
+            if self.model.frames.is_empty() {
+                for p in mock_frames(self.model.cfg) {
+                    self.model.record_frame(p);
+                }
+            }
+            if self.model.spark_rssi.is_empty() {
+                for k in 0..24i16 {
+                    let r = -106 + ((k * 7) % 30);
+                    let s = -4.0 + ((k * 3) % 14) as f32;
+                    self.model.push_spark(r, s);
+                }
+            }
+        }
+
+        fn start_rx(&mut self) {
+            self.stop_worker();
+            self.model.running = true;
+            if self.model.demo {
+                self.seed_demo_frames();
+                self.mock_timer.start(
+                    slint::TimerMode::Repeated,
+                    Duration::from_millis(600),
+                    || {
+                        with(|i| {
+                            i.mock_tick = i.mock_tick.wrapping_add(1);
+                            let r = -102 + ((i.mock_tick as i16 * 5) % 24);
+                            let s = -3.0 + ((i.mock_tick * 3) % 12) as f32;
+                            i.model.push_spark(r, s);
+                            i.render();
+                        });
+                    },
+                );
+                return;
+            }
+
+            let stop = Arc::new(AtomicBool::new(false));
+            let stop_bg = Arc::clone(&stop);
+            let cfg = self.model.cfg;
+            if let Ok(mut g) = WORKER_STOP.lock() {
+                *g = Some(stop);
+            }
+            let handle = thread::spawn(move || {
+                let radio = match Sx1262Radio::open(cfg) {
+                    Ok(r) => r,
+                    Err(e) => {
+                        let _ = slint::invoke_from_event_loop(move || {
+                            with(|i| {
+                                i.model.running = false;
+                                i.model.toast = "Radio unavailable".into();
+                                i.model.push_log(format!("open err: {e}"));
+                                i.render();
+                            });
+                        });
+                        return;
+                    }
+                };
+                let mut ticks = 0u32;
+                while !stop_bg.load(Ordering::Relaxed) {
+                    if let Some(pkt) = radio.poll_rx(cfg) {
+                        let _ = slint::invoke_from_event_loop(move || {
+                            with(|i| {
+                                i.model.record_frame(pkt);
+                                i.render();
+                            });
+                        });
+                    } else if ticks.is_multiple_of(8) {
+                        if let Ok(rssi) = radio.rssi_inst_dbm() {
+                            let _ = slint::invoke_from_event_loop(move || {
+                                with(|i| {
+                                    i.model.push_spark(rssi, -1.0);
+                                    i.render();
+                                });
+                            });
+                        }
+                    }
+                    ticks = ticks.wrapping_add(1);
+                    thread::sleep(Duration::from_millis(40));
+                }
+            });
+            if let Ok(mut g) = WORKER_JOIN.lock() {
+                *g = Some(handle);
+            }
+        }
+
+        fn pause_mesh(&mut self) {
+            if self.model.demo {
+                self.model
+                    .set_preflight(cz_cap::PreflightCheck::ok(ExpectedHardware::Lora1262));
+                return;
+            }
+            self.model.toast = "Pausing mesh..".into();
+            let demo = mock_enabled();
+            thread::spawn(move || {
+                let ok = Command::new("sudo")
+                    .args(["-n", "/usr/bin/systemctl", "stop", "meshtasticd.service"])
+                    .stdin(Stdio::null())
+                    .stdout(Stdio::null())
+                    .stderr(Stdio::null())
+                    .status()
+                    .is_ok_and(|s| s.success());
+                if ok {
+                    PAUSED_MESH.store(true, Ordering::Release);
+                }
+                let chk = check_preflight(ExpectedHardware::Lora1262, demo);
+                let _ = slint::invoke_from_event_loop(move || {
+                    with(|i| {
+                        if ok {
+                            i.model.toast = "meshtasticd paused".into();
+                            i.model.push_log("stopped meshtasticd.service");
+                        } else {
+                            i.model.toast = "Could not stop mesh".into();
+                        }
+                        i.model.set_preflight(chk);
+                        i.render();
+                    });
+                });
+            });
+        }
+
+        fn run_effects(&mut self, effects: Vec<Effect>) {
+            for eff in effects {
+                match eff {
+                    Effect::Quit => {
+                        self.stop_worker();
+                        resume_mesh_if_paused();
+                        cz_kit::shutdown::quit();
+                    }
+                    Effect::RetryPreflight => {
+                        let demo = mock_enabled();
+                        if demo || std::env::var_os("CZ_MOCK_PREFLIGHT").is_some() {
+                            let chk = check_preflight(ExpectedHardware::Lora1262, demo);
+                            self.model.set_preflight(chk);
+                        } else {
+                            self.model.toast = "Probing Cap..".into();
+                            thread::spawn(move || {
+                                let chk = check_preflight(ExpectedHardware::Lora1262, false);
+                                let _ = slint::invoke_from_event_loop(move || {
+                                    with(|i| {
+                                        i.model.set_preflight(chk);
+                                        i.render();
+                                    });
+                                });
+                            });
+                        }
+                    }
+                    Effect::PauseMesh => self.pause_mesh(),
+                    Effect::EnterDemo => {
+                        self.model.demo = true;
+                        self.seed_demo_frames();
+                    }
+                    Effect::StartRx => self.start_rx(),
+                    Effect::StopRx => self.stop_worker(),
+                    Effect::Reconfigure(_) => {
+                        if self.model.running {
+                            self.start_rx();
+                        }
+                    }
+                    Effect::SendPing(cfg) => {
+                        let mut lock = TxInterlock::new();
+                        if self.model.tx_armed() {
+                            lock.confirm_antenna("868/915 MHz");
+                        }
+                        if self.model.demo {
+                            self.model.toast = "Demo ping sent".into();
+                            self.model
+                                .push_log(format!("DEMO TX ping @ {:.1}M", cfg.freq_mhz));
+                        } else {
+                            let stealth = cz_kit::system::stealth_active();
+                            self.model.stealth = stealth;
+                            let was_rx = self.model.running;
+                            self.mock_timer.stop();
+                            self.model.running = false;
+                            self.model.toast = "Sending ping..".into();
+                            thread::spawn(move || {
+                                stop_worker_blocking();
+                                let res = Sx1262Radio::open(cfg)
+                                    .and_then(|mut r| r.tx_ping(cfg, &lock, stealth));
+                                let _ = slint::invoke_from_event_loop(move || {
+                                    with(|i| {
+                                        match res {
+                                            Ok(()) => {
+                                                i.model.toast = "Ping sent".into();
+                                                i.model.push_log("TX CZ-LORA-PING ok");
+                                            }
+                                            Err(e) => {
+                                                i.model.toast = "TX blocked".into();
+                                                i.model.push_log(format!("TX err: {e}"));
+                                            }
+                                        }
+                                        if was_rx {
+                                            i.start_rx();
+                                        }
+                                        i.render();
+                                    });
+                                });
+                            });
+                        }
+                    }
+                    Effect::SaveLoot => match save_loot(&self.model) {
+                        Ok((path, dir)) => {
+                            if dir.mode == StorageMode::TmpfsFallback {
+                                self.model.toast = "Saved to temp RAM".into();
+                                self.model.push_log(
+                                    "Vault locked: saved in temporary RAM (clears on power-off)",
+                                );
+                            } else {
+                                self.model.toast = "Saved to Vault".into();
+                            }
+                            self.model.loot = Some(dir);
+                            self.model.push_log(format!("saved {}", path.display()));
+                        }
+                        Err(e) => {
+                            self.model.toast = "Save failed".into();
+                            self.model.push_log(format!("save err: {e}"));
+                        }
+                    },
+                    Effect::PushHub(target) => match self.hub.push(target) {
+                        Ok(_) => self.model.toast = "Sent to Hub".into(),
+                        Err(e) => self.model.push_log(format!("hub err: {e}")),
+                    },
+                }
+            }
+        }
+    }
+
+    pub struct App {
+        pub ui: AppWindow,
+        _panel: slint::Timer,
+    }
+
+    impl App {
+        pub fn new() -> Result<Self, slint::PlatformError> {
+            let ui = AppWindow::new()?;
+            let panel = cz_kit::attach_panel!(&ui, PanelStatus, FlipperTheme);
+            let chrome = ui.global::<DeckChrome>();
+            chrome.set_app_title(TITLE.into());
+
+            let demo = mock_enabled();
+            let sync_preflight = demo || std::env::var_os("CZ_MOCK_PREFLIGHT").is_some();
+            let preflight = if sync_preflight {
+                check_preflight(ExpectedHardware::Lora1262, demo)
+            } else {
+                cz_cap::PreflightCheck::checking(ExpectedHardware::Lora1262)
+            };
+            let stealth = cz_kit::system::stealth_active();
+            let loot = loot::resolve(APP).ok();
+            let model = Model::new(demo, stealth, preflight, loot);
+
+            INNER.with(|c| {
+                *c.borrow_mut() = Some(Inner {
+                    ui: ui.as_weak(),
+                    model,
+                    hub: Hub::open(),
+                    toast_timer: slint::Timer::default(),
+                    mock_timer: slint::Timer::default(),
+                    mock_tick: 0,
+                    shown_toast: String::new(),
+                });
+            });
+
+            ui.global::<DeckChrome>()
+                .on_deck_key(|text, ctrl, _shift, input_focused| {
+                    let ctx = KeyCtx {
+                        input_focused,
+                        search_view: false,
+                    };
+                    let Some(key) = keys::map(&text, ctrl, ctx) else {
+                        return false;
+                    };
+                    with(|i| {
+                        i.model.stealth = cz_kit::system::stealth_active();
+                        let eff = i.model.on_key(key);
+                        i.run_effects(eff);
+                        i.render();
+                        true
+                    })
+                    .unwrap_or(false)
+                });
+
+            with(|i| {
+                if i.model.demo {
+                    i.seed_demo_frames();
+                } else if !sync_preflight {
+                    i.run_effects(vec![Effect::RetryPreflight]);
+                }
+                i.render();
+            });
+            Ok(Self { ui, _panel: panel })
+        }
+
+        pub fn inspect<R>(&self, f: impl FnOnce(&Model) -> R) -> Option<R> {
+            with(|i| f(&i.model))
+        }
+    }
+
+    impl Drop for App {
+        fn drop(&mut self) {
+            with(Inner::stop_worker);
+            resume_mesh_if_paused();
+            INNER.with(|c| {
+                if let Ok(mut g) = c.try_borrow_mut() {
+                    *g = None;
+                }
+            });
+        }
+    }
+
+    pub fn run() -> Result<(), slint::PlatformError> {
+        cz_kit::init_backend_env();
+        cz_kit::shutdown::install();
+        cz_kit::shutdown::on_exit(|| {
+            resume_mesh_if_paused();
+            cz_cap::emergency_teardown();
+        });
+        let app = App::new()?;
+        app.ui.run()?;
+        cz_kit::shutdown::cleanup();
+        Ok(())
+    }
+}
+
+#[cfg(feature = "gui")]
+pub use gui::{run, App};

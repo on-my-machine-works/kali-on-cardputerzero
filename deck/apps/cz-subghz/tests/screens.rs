@@ -1,0 +1,105 @@
+use std::fs;
+use std::time::Duration;
+
+use cz_cap::loot::VAULT_LOCKED_BANNER;
+use cz_kit::keys::DeckKey;
+use cz_kit::shot;
+use cz_subghz::state::View;
+use slint::ComponentHandle;
+
+fn assert_native_softkeys(app: &cz_subghz::App) {
+    let sk = app.inspect(|m| m.render().softkeys).unwrap();
+    assert_eq!(sk.len(), 5);
+    assert!(matches!(sk[0].label.as_str(), "Close" | "Back"));
+    assert_eq!(sk[4].label, "Help");
+}
+
+#[test]
+fn subghz_progressive_flow_and_shots() {
+    let _g = shot::install();
+    let dir = std::env::temp_dir().join(format!("cz-subghz-v2-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(&dir).unwrap();
+
+    std::env::set_var("CZ_HUB_PATH", dir.join("cz-targets.json"));
+    std::env::set_var("CZ_CAPTURES_DIR", dir.join("captures"));
+    std::env::set_var("CZ_LOOT_TMPFS_DIR", dir.join("tmpfs"));
+    std::env::set_var("CZ_MOCK_VAULT", "locked");
+    std::env::set_var("CZ_STEALTH", "off");
+    std::env::set_var("CZ_THEME", "kali-dark");
+
+    // Stage 0a: 14P Cap UART conflict with GPIO14 RF_SW0.
+    std::env::set_var("CZ_MOCK_PREFLIGHT", "uart-conflict");
+    {
+        let app = cz_subghz::App::new().unwrap();
+        app.ui.show().unwrap();
+        assert_eq!(app.inspect(|m| m.view()).unwrap(), View::Preflight);
+        let txt = app.inspect(|m| m.render().text()).unwrap();
+        assert!(txt.contains("14P Cap UART is ON"), "{txt}");
+        assert_native_softkeys(&app);
+        let f = shot::capture();
+        f.assert_chrome();
+        f.save_png(shot::shot_dir().join("cz-subghz_0a_uart_conflict.png"));
+    }
+
+    std::env::set_var("CZ_MOCK_PREFLIGHT", "missing");
+
+    let app = cz_subghz::App::new().unwrap();
+    app.ui.show().unwrap();
+    let w = app.ui.window();
+    let save = |name: &str| {
+        assert_native_softkeys(&app);
+        let f = shot::capture();
+        f.assert_chrome();
+        f.save_png(shot::shot_dir().join(format!("cz-subghz_{name}.png")));
+    };
+
+    assert_eq!(app.inspect(|m| m.view()).unwrap(), View::Preflight);
+    save("0_preflight");
+
+    // Demo Mode via [6] Demo -> Stage 1 Band Picker.
+    shot::press(w, DeckKey::Soft(2));
+    assert_eq!(app.inspect(|m| m.view()).unwrap(), View::BandPicker);
+    let home = app.inspect(|m| m.render().text()).unwrap();
+    assert!(!home.contains(VAULT_LOCKED_BANNER), "{home}");
+    assert!(!home.contains("PKTCTRL"), "{home}");
+    save("1_home");
+
+    // Stage 2a: Band Activity spectrum plot.
+    shot::press(w, DeckKey::Enter);
+    assert!(shot::pump_until(
+        || app
+            .inspect(|m| m.view() == View::BandActivity && !m.packets.is_empty())
+            .unwrap(),
+        Duration::from_secs(2)
+    ));
+    save("2_active_or_detail");
+
+    // Stage 2b: Packet Monitor.
+    shot::press(w, DeckKey::Enter);
+    assert_eq!(app.inspect(|m| m.view()).unwrap(), View::Packets);
+    save("2b_secondary");
+
+    // Stage 3: Advanced drawer via [7] Adv.
+    shot::press(w, DeckKey::Soft(3));
+    assert_eq!(app.inspect(|m| m.view()).unwrap(), View::Advanced);
+    save("3_advanced");
+
+    // Quick Help via '?' (DeckKey::Help).
+    shot::press(w, DeckKey::Help);
+    assert_eq!(app.inspect(|m| m.view()).unwrap(), View::Help);
+    save("4_help");
+
+    for k in [
+        "CZ_HUB_PATH",
+        "CZ_CAPTURES_DIR",
+        "CZ_LOOT_TMPFS_DIR",
+        "CZ_MOCK_VAULT",
+        "CZ_MOCK_PREFLIGHT",
+        "CZ_STEALTH",
+        "CZ_THEME",
+    ] {
+        std::env::remove_var(k);
+    }
+    let _ = fs::remove_dir_all(&dir);
+}

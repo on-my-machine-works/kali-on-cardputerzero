@@ -1,0 +1,8 @@
+[NEW] Device 10:20:30:40:50:01 WatchTag-01
+[CHG] Device 10:20:30:40:50:01 RSSI: 0xffffffc6 (-58)
+[NEW] Device 10:20:30:40:50:02 Earbuds-LE
+[CHG] Device 10:20:30:40:50:02 RSSI: 0xffffffb6 (-74)
+[NEW] Device 10:20:30:40:50:03 Sensor-Temp
+[CHG] Device 10:20:30:40:50:03 RSSI: 0xffffffaa (-86)
+[NEW] Device 10:20:30:40:50:04 10-20-30-40-50-04
+[CHG] Device 10:20:30:40:50:04 RSSI: 0xffffff9e (-98)

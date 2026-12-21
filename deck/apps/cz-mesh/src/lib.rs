@@ -1,0 +1,688 @@
+pub mod backend;
+pub mod proto;
+pub mod state;
+
+use std::cell::RefCell;
+use std::io::{BufRead, BufReader, Write};
+use std::net::{SocketAddr, TcpStream};
+use std::process::{Child, Command, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+use std::thread;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+use backend::{MeshBackend, MeshEvent, MeshtasticTcp};
+use cz_cap::gpsd::{parse_gpsd_line, ConstellationSummary, FixMode, GnssFix};
+use cz_cap::{check_preflight, ExpectedHardware, MeshStage0, PreflightCheck};
+use cz_kit::keys::{self, KeyCtx};
+use serde::{Deserialize, Serialize};
+use slint::ComponentHandle;
+
+use state::{ChatMessage, Effect, MeshNode, Model, TITLE};
+
+slint::include_modules!();
+
+#[derive(Serialize)]
+pub struct MeshStatus {
+    pub ok: bool,
+    pub mock: bool,
+    pub daemon_reachable: bool,
+    pub stage: MeshStage0,
+    pub hardware: String,
+    pub message: String,
+}
+
+pub fn mock_enabled() -> bool {
+    if std::env::var("CZ_MOCK_HW").is_ok_and(|v| {
+        matches!(
+            v.trim().to_ascii_lowercase().as_str(),
+            "1" | "true" | "yes" | "on"
+        )
+    }) {
+        return true;
+    }
+    cz_runner::fixture_mode()
+}
+
+pub fn cli(args: &[String]) -> Option<i32> {
+    if args.iter().any(|a| a == "-h" || a == "--help") {
+        eprintln!("Usage:\n  cz-deck --mesh [--mock]\n  cz-deck --mesh --status [--json] [--mock]");
+        return Some(0);
+    }
+    if args.iter().any(|a| a == "--status") {
+        let mock = args.iter().any(|a| a == "--mock") || mock_enabled();
+        let chk = check_preflight(ExpectedHardware::MeshtasticDaemon, mock);
+        let st = MeshStatus {
+            ok: chk.ready,
+            mock,
+            daemon_reachable: chk.ready,
+            stage: chk.mesh_stage,
+            hardware: chk.expected,
+            message: chk.detected,
+        };
+        if args.iter().any(|a| a == "--json") {
+            println!("{}", serde_json::to_string_pretty(&st).unwrap());
+        } else {
+            println!("{}", st.message);
+        }
+        return Some(i32::from(!st.ok));
+    }
+    None
+}
+
+fn seed_demo(model: &mut Model) {
+    model.my_fix = Some(GnssFix {
+        mode: FixMode::Fix3D,
+        lat: Some(37.7749),
+        lon: Some(-122.4194),
+        alt_m: Some(15.0),
+        speed_mps: Some(0.0),
+        utc_time: None,
+        epoch_secs: None,
+        epoch_ms: None,
+        hdop: Some(1.0),
+        sats_used: 9,
+        sats_visible: 12,
+        constellations: ConstellationSummary::default(),
+    });
+    model.messages.clear();
+    model.push_message(ChatMessage {
+        sender: "KALI-2".into(),
+        body: "Ridge relay online, battery 88%".into(),
+        age: "2m".into(),
+        mine: false,
+    });
+    model.push_message(ChatMessage {
+        sender: "OPS-1".into(),
+        body: "Copy that, standing by on LongFast".into(),
+        age: "5m".into(),
+        mine: false,
+    });
+    model.push_message(ChatMessage {
+        sender: "You".into(),
+        body: "Check-in: Field deck ready".into(),
+        age: "9m".into(),
+        mine: true,
+    });
+    model.set_nodes(vec![
+        MeshNode {
+            num: 0x1122_3344,
+            short_name: "KALI-2".into(),
+            long_name: "Relay Ridge".into(),
+            snr: 7.5,
+            rssi: -76,
+            hops: 0,
+            age_label: "1m ago".into(),
+            lat: Some(37.7839),
+            lon: Some(-122.4094),
+        },
+        MeshNode {
+            num: 0x5566_7788,
+            short_name: "OPS-1".into(),
+            long_name: "Base Camp".into(),
+            snr: 1.5,
+            rssi: -94,
+            hops: 1,
+            age_label: "4m ago".into(),
+            lat: Some(37.7680),
+            lon: Some(-122.4290),
+        },
+        MeshNode {
+            num: 0x99AA_BBCC,
+            short_name: "SCOUT".into(),
+            long_name: "Mobile Unit".into(),
+            snr: -4.5,
+            rssi: -112,
+            hops: 2,
+            age_label: "12m ago".into(),
+            lat: None,
+            lon: None,
+        },
+    ]);
+    model.pipe.forwarded = 2;
+    model.pipe.rate_limited = 1;
+}
+
+#[derive(Default)]
+struct MeshRuntime {
+    stop: Option<Arc<AtomicBool>>,
+    workers: Vec<thread::JoinHandle<()>>,
+    pipe_child: Option<Child>,
+}
+
+static RUNTIME: Mutex<MeshRuntime> = Mutex::new(MeshRuntime {
+    stop: None,
+    workers: Vec::new(),
+    pipe_child: None,
+});
+
+#[derive(Deserialize)]
+struct PipeStateFile {
+    #[serde(default)]
+    sent_count: u64,
+    #[serde(default)]
+    dropped_count: u64,
+}
+
+fn stop_workers_blocking() {
+    let (stop, workers) = match RUNTIME.lock() {
+        Ok(mut rt) => (rt.stop.take(), std::mem::take(&mut rt.workers)),
+        Err(_) => (None, Vec::new()),
+    };
+    if let Some(flag) = stop {
+        flag.store(true, Ordering::Relaxed);
+    }
+    for h in workers {
+        let _ = h.join();
+    }
+}
+
+fn stop_pipe_child() {
+    let child = RUNTIME.lock().ok().and_then(|mut rt| rt.pipe_child.take());
+    if let Some(mut c) = child {
+        let _ = c.kill();
+        let _ = c.wait();
+    }
+}
+
+fn sleep_check(flag: &AtomicBool, total_ms: u64) {
+    let steps = (total_ms / 100).max(1);
+    for _ in 0..steps {
+        if flag.load(Ordering::Relaxed) {
+            break;
+        }
+        thread::sleep(Duration::from_millis(100));
+    }
+}
+
+struct Inner {
+    ui: slint::Weak<AppWindow>,
+    model: Model,
+    backend: Arc<dyn MeshBackend>,
+    pipe_timer: slint::Timer,
+    toast_timer: slint::Timer,
+    shown_toast: String,
+}
+
+thread_local! {
+    static INNER: RefCell<Option<Inner>> = const { RefCell::new(None) };
+}
+
+fn with<R>(f: impl FnOnce(&mut Inner) -> R) -> Option<R> {
+    INNER.with(|c| c.try_borrow_mut().ok().and_then(|mut g| g.as_mut().map(f)))
+}
+
+impl Inner {
+    fn render(&mut self) {
+        let Some(ui) = self.ui.upgrade() else {
+            return;
+        };
+        let screen = self.model.render();
+        cz_kit::apply_screen!(&ui, &screen);
+        if !screen.toast.is_empty() && screen.toast != self.shown_toast {
+            self.toast_timer
+                .start(slint::TimerMode::SingleShot, Duration::from_secs(2), || {
+                    with(|i| {
+                        i.model.toast.clear();
+                        i.render();
+                    });
+                });
+        }
+        self.shown_toast = screen.toast;
+    }
+
+    fn stop_worker(&mut self) {
+        self.pipe_timer.stop();
+        stop_workers_blocking();
+    }
+
+    fn stop_pipe(&mut self) {
+        stop_pipe_child();
+        self.model.pipe.enabled = false;
+    }
+
+    fn refresh_pipe_state(&mut self) {
+        if let Ok(mut rt) = RUNTIME.lock() {
+            if let Some(child) = rt.pipe_child.as_mut() {
+                if let Ok(Some(_)) = child.try_wait() {
+                    rt.pipe_child = None;
+                    self.model.pipe.enabled = false;
+                }
+            }
+        }
+        let path = cz_cap::user_runtime_dir().join("cz-mesh-pipe.state.json");
+        if let Ok(raw) = std::fs::read_to_string(path) {
+            if let Ok(st) = serde_json::from_str::<PipeStateFile>(&raw) {
+                self.model.pipe.forwarded = st.sent_count;
+                self.model.pipe.rate_limited = st.dropped_count;
+            }
+        }
+    }
+
+    fn start_listener(&mut self) {
+        self.stop_worker();
+        if self.model.demo {
+            seed_demo(&mut self.model);
+            return;
+        }
+        self.pipe_timer
+            .start(slint::TimerMode::Repeated, Duration::from_secs(1), || {
+                with(|i| {
+                    if !i.model.demo {
+                        i.refresh_pipe_state();
+                        i.render();
+                    }
+                });
+            });
+        let stop = Arc::new(AtomicBool::new(false));
+        let mesh_handle = self.backend.spawn_listener(
+            Arc::clone(&stop),
+            Box::new(|ev| {
+                let _ = slint::invoke_from_event_loop(move || {
+                    with(|i| {
+                        match ev {
+                            MeshEvent::Message(msg) => i.model.push_message(msg),
+                            MeshEvent::Node(node) => {
+                                if let Some(pos) =
+                                    i.model.nodes.iter().position(|n| n.num == node.num)
+                                {
+                                    i.model.nodes[pos] = node;
+                                } else {
+                                    i.model.nodes.push(node);
+                                    i.model.node_nav.set_len(i.model.nodes.len());
+                                }
+                            }
+                        }
+                        i.render();
+                    });
+                });
+            }),
+        );
+
+        let gps_flag = Arc::clone(&stop);
+        let gps_handle = thread::spawn(move || {
+            let addr: SocketAddr = "127.0.0.1:2947".parse().unwrap();
+            let mut fix = GnssFix::default();
+            while !gps_flag.load(Ordering::Relaxed) {
+                let Ok(mut stream) = TcpStream::connect_timeout(&addr, Duration::from_millis(500))
+                else {
+                    sleep_check(&gps_flag, 2000);
+                    continue;
+                };
+                let _ = stream.set_read_timeout(Some(Duration::from_millis(400)));
+                let _ = stream.write_all(b"?WATCH={\"enable\":true,\"json\":true};\n");
+                let mut reader = BufReader::new(stream);
+                let mut line = String::new();
+                while !gps_flag.load(Ordering::Relaxed) {
+                    line.clear();
+                    match reader.read_line(&mut line) {
+                        Ok(0) => break,
+                        Ok(_) => {
+                            if parse_gpsd_line(&line, &mut fix).is_some()
+                                && fix.lat.is_some()
+                                && fix.lon.is_some()
+                            {
+                                let snap = fix.clone();
+                                let _ = slint::invoke_from_event_loop(move || {
+                                    with(|i| {
+                                        i.model.my_fix = Some(snap);
+                                        i.render();
+                                    });
+                                });
+                            }
+                        }
+                        Err(e)
+                            if e.kind() == std::io::ErrorKind::WouldBlock
+                                || e.kind() == std::io::ErrorKind::TimedOut => {}
+                        Err(_) => break,
+                    }
+                }
+                sleep_check(&gps_flag, 1500);
+            }
+        });
+
+        if let Ok(mut rt) = RUNTIME.lock() {
+            rt.stop = Some(stop);
+            rt.workers = vec![mesh_handle, gps_handle];
+        }
+    }
+
+    fn run_effects(&mut self, effects: Vec<Effect>) {
+        for eff in effects {
+            match eff {
+                Effect::Quit => {
+                    self.stop_worker();
+                    self.stop_pipe();
+                    cz_kit::shutdown::quit();
+                }
+                Effect::RetryPreflight => {
+                    let demo = mock_enabled();
+                    if demo || std::env::var_os("CZ_MOCK_PREFLIGHT").is_some() {
+                        let chk = check_preflight(ExpectedHardware::MeshtasticDaemon, demo);
+                        self.model.set_preflight(chk);
+                        if self.model.preflight.ready {
+                            self.start_listener();
+                        }
+                    } else {
+                        self.model.toast = "Checking mesh..".into();
+                        thread::spawn(move || {
+                            let chk = check_preflight(ExpectedHardware::MeshtasticDaemon, false);
+                            let _ = slint::invoke_from_event_loop(move || {
+                                with(|i| {
+                                    i.model.set_preflight(chk);
+                                    if i.model.preflight.ready {
+                                        i.start_listener();
+                                    }
+                                    i.render();
+                                });
+                            });
+                        });
+                    }
+                }
+                Effect::StartService => {
+                    if cz_kit::system::stealth_active() {
+                        self.model.stealth = true;
+                        self.model.toast = "Stealth active".into();
+                    } else {
+                        self.model.toast = "Starting mesh..".into();
+                        thread::spawn(move || {
+                            let started = Command::new("sudo")
+                                .args(["-n", "/usr/bin/systemctl", "start", "meshtasticd.service"])
+                                .stdin(Stdio::null())
+                                .stdout(Stdio::null())
+                                .stderr(Stdio::null())
+                                .status()
+                                .is_ok_and(|s| s.success());
+                            let mut chk =
+                                check_preflight(ExpectedHardware::MeshtasticDaemon, false);
+                            if started && !chk.ready {
+                                for attempt in 0..20 {
+                                    thread::sleep(Duration::from_millis(450));
+                                    chk =
+                                        check_preflight(ExpectedHardware::MeshtasticDaemon, false);
+                                    if chk.ready {
+                                        break;
+                                    }
+                                    if attempt >= 3 {
+                                        let active = Command::new("/usr/bin/systemctl")
+                                            .args(["is-active", "--quiet", "meshtasticd.service"])
+                                            .stdin(Stdio::null())
+                                            .stdout(Stdio::null())
+                                            .stderr(Stdio::null())
+                                            .status()
+                                            .is_ok_and(|s| s.success());
+                                        if !active {
+                                            break;
+                                        }
+                                    }
+                                }
+                            }
+                            let _ = slint::invoke_from_event_loop(move || {
+                                with(|i| {
+                                    i.model.set_preflight(chk);
+                                    if i.model.preflight.ready {
+                                        i.start_listener();
+                                        i.model.toast = "meshtasticd started".into();
+                                    } else {
+                                        i.model.toast = "Service start failed".into();
+                                    }
+                                    i.render();
+                                });
+                            });
+                        });
+                    }
+                }
+                Effect::EnterDemo => {
+                    self.model.demo = true;
+                    self.start_listener();
+                }
+                Effect::SendText(text) => {
+                    if self.model.demo {
+                        self.model.toast = "Sent (demo)".into();
+                    } else if cz_kit::system::stealth_active() {
+                        self.model.stealth = true;
+                        self.model.toast = "Stealth active".into();
+                    } else {
+                        self.model.toast = "Sending..".into();
+                        let id = SystemTime::now()
+                            .duration_since(UNIX_EPOCH)
+                            .map(|d| d.as_secs() as u32)
+                            .unwrap_or(1);
+                        let backend = Arc::clone(&self.backend);
+                        thread::spawn(move || {
+                            let res = backend.send_broadcast_text(&text, id);
+                            let _ = slint::invoke_from_event_loop(move || {
+                                with(|i| {
+                                    match res {
+                                        Ok(()) => i.model.toast = "Sent!".into(),
+                                        Err(e) => {
+                                            i.model.toast = "Send failed".into();
+                                            i.model.logs.push_back(e);
+                                        }
+                                    }
+                                    i.render();
+                                });
+                            });
+                        });
+                    }
+                }
+                Effect::TogglePipe => {
+                    if self.model.pipe.enabled {
+                        self.stop_pipe();
+                        self.model.toast = "Alerts paused".into();
+                    } else if self.model.demo {
+                        self.model.pipe.enabled = true;
+                        self.model.toast = "Alerts ON (demo)".into();
+                    } else if cz_kit::system::stealth_active() {
+                        self.model.stealth = true;
+                        self.model.toast = "Stealth active".into();
+                    } else {
+                        match Command::new("/usr/bin/cz-mesh-pipe")
+                            .arg("--daemon")
+                            .stdin(Stdio::null())
+                            .stdout(Stdio::null())
+                            .stderr(Stdio::null())
+                            .spawn()
+                        {
+                            Ok(child) => {
+                                if let Ok(mut rt) = RUNTIME.lock() {
+                                    rt.pipe_child = Some(child);
+                                }
+                                self.model.pipe.enabled = true;
+                                self.model.toast = "Alerts ON".into();
+                            }
+                            Err(e) => {
+                                self.model.toast = "Pipe failed".into();
+                                self.model.logs.push_back(e.to_string());
+                            }
+                        }
+                    }
+                }
+                Effect::SendTestAlert => {
+                    if self.model.demo {
+                        self.model.pipe.forwarded += 1;
+                        self.model.toast = "Test alert sent".into();
+                    } else if cz_kit::system::stealth_active() {
+                        self.model.stealth = true;
+                        self.model.toast = "Stealth active".into();
+                    } else {
+                        self.model.toast = "Sending alert..".into();
+                        thread::spawn(move || {
+                            let ok = Command::new("/usr/bin/cz-mesh-pipe")
+                                .args(["--send", "Test alert from CardputerZero"])
+                                .stdin(Stdio::null())
+                                .stdout(Stdio::null())
+                                .stderr(Stdio::null())
+                                .status()
+                                .is_ok_and(|s| s.success());
+                            let _ = slint::invoke_from_event_loop(move || {
+                                with(|i| {
+                                    if ok {
+                                        i.model.pipe.forwarded += 1;
+                                        i.model.toast = "Test alert sent".into();
+                                    } else {
+                                        i.model.pipe.rate_limited += 1;
+                                        i.model.toast = "Alert blocked".into();
+                                    }
+                                    i.render();
+                                });
+                            });
+                        });
+                    }
+                }
+                Effect::OpenInput => {
+                    if cz_kit::system::has_host_keyboard() {
+                        let _ = thread::Builder::new().name("cz-kbd".into()).spawn(|| {
+                            let res = cz_kit::system::request_host_keyboard("Message", "");
+                            let _ = slint::invoke_from_event_loop(move || {
+                                with(|i| {
+                                    match res {
+                                        Ok(Some(text)) => {
+                                            let eff = i.model.on_input_accepted(text);
+                                            i.run_effects(eff);
+                                        }
+                                        Ok(None) => {
+                                            i.model.stack.pop();
+                                        }
+                                        Err(_) => {
+                                            if let Some(ui) = i.ui.upgrade() {
+                                                let c = ui.global::<DeckChrome>();
+                                                c.set_input_prompt("Msg>".into());
+                                                c.set_input_text("".into());
+                                                c.set_input_active(true);
+                                            }
+                                        }
+                                    }
+                                    i.render();
+                                });
+                            });
+                        });
+                    } else if let Some(ui) = self.ui.upgrade() {
+                        let c = ui.global::<DeckChrome>();
+                        c.set_input_prompt("Msg>".into());
+                        c.set_input_text("".into());
+                        c.set_input_active(true);
+                    }
+                }
+            }
+        }
+    }
+}
+
+pub struct App {
+    pub ui: AppWindow,
+    _panel: slint::Timer,
+}
+
+impl App {
+    pub fn new() -> Result<Self, slint::PlatformError> {
+        let ui = AppWindow::new()?;
+        let panel = cz_kit::attach_panel!(&ui, PanelStatus, FlipperTheme);
+        let chrome = ui.global::<DeckChrome>();
+        chrome.set_app_title(TITLE.into());
+
+        let demo = mock_enabled();
+        let stealth = cz_kit::system::stealth_active();
+        let sync_preflight = demo || std::env::var_os("CZ_MOCK_PREFLIGHT").is_some();
+        let preflight = if sync_preflight {
+            check_preflight(ExpectedHardware::MeshtasticDaemon, demo)
+        } else {
+            PreflightCheck::checking(ExpectedHardware::MeshtasticDaemon)
+        };
+        let ready = preflight.ready;
+        let backend: Arc<dyn MeshBackend> = Arc::new(MeshtasticTcp::default());
+        let mut model = Model::new(demo, stealth, preflight);
+        model.pipe.backend_name = backend.name().into();
+        model.pipe.host = backend.endpoint();
+
+        INNER.with(|c| {
+            *c.borrow_mut() = Some(Inner {
+                ui: ui.as_weak(),
+                model,
+                backend,
+                pipe_timer: slint::Timer::default(),
+                toast_timer: slint::Timer::default(),
+                shown_toast: String::new(),
+            });
+        });
+
+        chrome.on_input_accepted(|text| {
+            with(|i| {
+                if let Some(ui) = i.ui.upgrade() {
+                    ui.global::<DeckChrome>().set_input_active(false);
+                }
+                let eff = i.model.on_input_accepted(text.to_string());
+                i.run_effects(eff);
+                i.render();
+            });
+        });
+        chrome.on_input_cancelled(|| {
+            with(|i| {
+                if let Some(ui) = i.ui.upgrade() {
+                    ui.global::<DeckChrome>().set_input_active(false);
+                }
+                i.model.stack.pop();
+                i.render();
+            });
+        });
+        chrome.on_deck_key(|text, ctrl, _shift, input_focused| {
+            let ctx = KeyCtx {
+                input_focused,
+                search_view: false,
+            };
+            let Some(key) = keys::map(&text, ctrl, ctx) else {
+                return false;
+            };
+            with(|i| {
+                i.model.stealth = cz_kit::system::stealth_active();
+                let eff = i.model.on_key(key);
+                i.run_effects(eff);
+                i.render();
+                true
+            })
+            .unwrap_or(false)
+        });
+
+        with(|i| {
+            if ready {
+                i.start_listener();
+            } else if !sync_preflight {
+                i.run_effects(vec![Effect::RetryPreflight]);
+            }
+            i.render();
+        });
+        Ok(Self { ui, _panel: panel })
+    }
+
+    pub fn inspect<R>(&self, f: impl FnOnce(&Model) -> R) -> Option<R> {
+        with(|i| f(&i.model))
+    }
+}
+
+impl Drop for App {
+    fn drop(&mut self) {
+        with(|i| {
+            i.stop_worker();
+            i.stop_pipe();
+        });
+        INNER.with(|c| {
+            if let Ok(mut g) = c.try_borrow_mut() {
+                *g = None;
+            }
+        });
+    }
+}
+
+pub fn run() -> Result<(), slint::PlatformError> {
+    cz_kit::init_backend_env();
+    cz_kit::shutdown::install();
+    cz_kit::shutdown::on_exit(|| {
+        stop_workers_blocking();
+        stop_pipe_child();
+        cz_cap::emergency_teardown();
+    });
+    let app = App::new()?;
+    app.ui.run()?;
+    cz_kit::shutdown::cleanup();
+    Ok(())
+}

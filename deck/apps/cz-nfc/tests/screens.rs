@@ -1,0 +1,105 @@
+use std::fs;
+use std::time::Duration;
+
+use cz_cap::loot::VAULT_LOCKED_BANNER;
+use cz_kit::keys::DeckKey;
+use cz_kit::shot;
+use cz_nfc::state::View;
+use slint::ComponentHandle;
+
+fn assert_native_softkeys(app: &cz_nfc::App) {
+    let sk = app.inspect(|m| m.render().softkeys).unwrap();
+    assert_eq!(sk.len(), 5, "expected 5 bezel-aligned softkey slots");
+    assert!(
+        matches!(sk[0].label.as_str(), "Close" | "Back"),
+        "slot 0 must be Close/Back, got {}",
+        sk[0].label
+    );
+    assert_eq!(sk[4].label, "Help", "slot 4 must be Help");
+}
+
+#[test]
+fn nfc_four_stage_progressive_flow_and_shots() {
+    let _g = shot::install();
+    let dir = std::env::temp_dir().join(format!("cz-nfc-v2-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    let captures = dir.join("captures");
+    let tmpfs = dir.join("tmpfs");
+    fs::create_dir_all(&dir).unwrap();
+
+    std::env::set_var("CZ_HUB_PATH", dir.join("cz-targets.json"));
+    std::env::set_var("CZ_CAPTURES_DIR", &captures);
+    std::env::set_var("CZ_LOOT_TMPFS_DIR", &tmpfs);
+    std::env::set_var("CZ_MOCK_VAULT", "locked");
+    std::env::set_var("CZ_MOCK_PREFLIGHT", "wrong-cap");
+    std::env::set_var("CZ_THEME", "kali-dark");
+
+    let app = cz_nfc::App::new().unwrap();
+    app.ui.show().unwrap();
+    let w = app.ui.window();
+    let save = |name: &str| {
+        assert_native_softkeys(&app);
+        let f = shot::capture();
+        f.assert_chrome();
+        f.save_png(shot::shot_dir().join(format!("cz-nfc_{name}.png")));
+    };
+
+    // Stage 0: Preflight card when wrong Cap attached.
+    assert_eq!(app.inspect(|m| m.view()).unwrap(), View::Preflight);
+    save("0_preflight");
+
+    // Enter Demo Mode via [6] Demo -> Stage 1 Home.
+    shot::press(w, DeckKey::Soft(2));
+    assert_eq!(app.inspect(|m| m.view()).unwrap(), View::Home);
+    let home_text = app.inspect(|m| m.render().text()).unwrap();
+    assert!(!home_text.contains(VAULT_LOCKED_BANNER), "{home_text}");
+    assert!(!home_text.contains("ATQA"), "{home_text}");
+    save("1_home");
+
+    // Stage 2: Read Tag -> waiting prompt -> Tag Summary card.
+    shot::press(w, DeckKey::Enter);
+    assert_eq!(app.inspect(|m| m.view()).unwrap(), View::ReadWait);
+    assert!(shot::pump_until(
+        || app.inspect(|m| m.view() == View::TagSummary).unwrap(),
+        Duration::from_secs(2)
+    ));
+    let sum = app.inspect(|m| m.render().text()).unwrap();
+    assert!(sum.contains("URL: kali.org"), "{sum}");
+    save("2_active_or_detail");
+
+    // Save while locked -> writes to temp RAM with calm toast.
+    shot::press(w, DeckKey::Soft(1));
+    assert_eq!(fs::read_dir(tmpfs.join("cz-nfc")).unwrap().count(), 1);
+    assert_eq!(
+        app.inspect(|m| m.toast.clone()).unwrap(),
+        "Saved to temp RAM"
+    );
+
+    // Secondary: Emulate view via [6] Emulate.
+    shot::press(w, DeckKey::Soft(2));
+    assert_eq!(app.inspect(|m| m.view()).unwrap(), View::Emulate);
+    save("2b_secondary");
+
+    // Stage 3: Raw Hex drawer via [7] Raw.
+    shot::press(w, DeckKey::Soft(3));
+    assert_eq!(app.inspect(|m| m.view()).unwrap(), View::Raw);
+    assert!(app.inspect(|m| m.render().text()).unwrap().contains("ATQA"));
+    save("3_advanced");
+
+    // Help card via '?' (DeckKey::Help).
+    shot::press(w, DeckKey::Help);
+    assert_eq!(app.inspect(|m| m.view()).unwrap(), View::Help);
+    save("4_help");
+
+    for k in [
+        "CZ_HUB_PATH",
+        "CZ_CAPTURES_DIR",
+        "CZ_LOOT_TMPFS_DIR",
+        "CZ_MOCK_VAULT",
+        "CZ_MOCK_PREFLIGHT",
+        "CZ_THEME",
+    ] {
+        std::env::remove_var(k);
+    }
+    let _ = fs::remove_dir_all(&dir);
+}

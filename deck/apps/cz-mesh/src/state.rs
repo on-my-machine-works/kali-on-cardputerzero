@@ -1,0 +1,1008 @@
+use std::collections::VecDeque;
+
+use cz_cap::gpsd::{distance_bearing, format_distance, GnssFix};
+use cz_cap::{MeshStage0, PreflightCheck, TxInterlock};
+use cz_kit::geometry::fit_px;
+use cz_kit::keys::DeckKey;
+use cz_kit::model::{Chip, Kv, Row, Softkey, Tone};
+use cz_kit::nav::{ListNav, ViewStack};
+use cz_kit::screen::{Body, Col, Detail, Screen, Table};
+
+pub const APP: &str = "cz-mesh";
+pub const TITLE: &str = "Mesh";
+
+const CHAT_COLS: &[Col] = &[("Chat", 6, 300, false)];
+const NODE_COLS: &[Col] = &[("Node", 6, 232, false)];
+const PRESET_COLS: &[Col] = &[("Send Message", 6, 300, false)];
+
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub enum View {
+    Preflight,
+    SetupGuide,
+    Chat,
+    Nodes,
+    AlertPipe,
+    Compose,
+    NodeDetail,
+    TxConfirm,
+    Advanced,
+    Help,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum Effect {
+    Quit,
+    RetryPreflight,
+    StartService,
+    EnterDemo,
+    SendText(String),
+    TogglePipe,
+    SendTestAlert,
+    OpenInput,
+}
+
+#[derive(Clone, Debug)]
+pub struct ChatMessage {
+    pub sender: String,
+    pub body: String,
+    pub age: String,
+    pub mine: bool,
+}
+
+#[derive(Clone, Debug)]
+pub struct MeshNode {
+    pub num: u32,
+    pub short_name: String,
+    pub long_name: String,
+    pub snr: f32,
+    pub rssi: i32,
+    pub hops: u8,
+    pub age_label: String,
+    pub lat: Option<f64>,
+    pub lon: Option<f64>,
+}
+
+impl MeshNode {
+    pub fn signal_badge(&self) -> (&'static str, Tone) {
+        if self.snr >= 4.0 {
+            ("[STRONG]", Tone::Ok)
+        } else if self.snr >= -2.0 {
+            ("[FAIR]", Tone::Warn)
+        } else {
+            ("[WEAK]", Tone::Bad)
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum PendingTx {
+    StartService,
+    Text(String),
+    EnablePipe,
+    TestAlert,
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct PipeInfo {
+    pub enabled: bool,
+    pub forwarded: u64,
+    pub rate_limited: u64,
+    pub backend_name: String,
+    pub host: String,
+    pub alerts_path: String,
+}
+
+pub struct Model {
+    pub stack: ViewStack<View>,
+    pub demo: bool,
+    pub stealth: bool,
+    pub preflight: PreflightCheck,
+    pub messages: VecDeque<ChatMessage>,
+    pub nodes: Vec<MeshNode>,
+    pub my_fix: Option<GnssFix>,
+    pub pipe: PipeInfo,
+    pub interlock: TxInterlock,
+    pub selected_node: Option<MeshNode>,
+    pub pending_tx: Option<PendingTx>,
+    pub toast: String,
+    pub logs: VecDeque<String>,
+    pub pre_nav: ListNav,
+    pub guide_nav: ListNav,
+    pub chat_nav: ListNav,
+    pub node_nav: ListNav,
+    pub pipe_nav: ListNav,
+    pub compose_nav: ListNav,
+    pub detail_nav: ListNav,
+    pub tx_nav: ListNav,
+    pub adv_nav: ListNav,
+    pub help_nav: ListNav,
+}
+
+impl Model {
+    pub fn new(demo: bool, stealth: bool, preflight: PreflightCheck) -> Self {
+        let mut pre_nav = ListNav::detail();
+        pre_nav.set_len(4);
+        let mut guide_nav = ListNav::detail();
+        guide_nav.set_len(4);
+        let mut pipe_nav = ListNav::detail();
+        pipe_nav.set_len(4);
+        let mut compose_nav = ListNav::table();
+        compose_nav.set_len(3);
+        let mut tx_nav = ListNav::detail();
+        tx_nav.set_len(4);
+        let mut adv_nav = ListNav::detail();
+        adv_nav.set_len(5);
+        let mut help_nav = ListNav::detail();
+        help_nav.set_len(5);
+        let root = if preflight.ready {
+            View::Chat
+        } else {
+            View::Preflight
+        };
+        Self {
+            stack: ViewStack::new(root),
+            demo,
+            stealth,
+            preflight,
+            messages: VecDeque::new(),
+            nodes: Vec::new(),
+            my_fix: None,
+            pipe: PipeInfo {
+                enabled: false,
+                forwarded: 0,
+                rate_limited: 0,
+                backend_name: "Meshtastic TCP".into(),
+                host: "127.0.0.1:4403".into(),
+                alerts_path: cz_cap::user_runtime_dir()
+                    .join("cz-wardrive-alerts.jsonl")
+                    .display()
+                    .to_string(),
+            },
+            interlock: TxInterlock::new(),
+            selected_node: None,
+            pending_tx: None,
+            toast: String::new(),
+            logs: VecDeque::new(),
+            pre_nav,
+            guide_nav,
+            chat_nav: ListNav::table(),
+            node_nav: ListNav::table(),
+            pipe_nav,
+            compose_nav,
+            detail_nav: ListNav::detail(),
+            tx_nav,
+            adv_nav,
+            help_nav,
+        }
+    }
+
+    pub fn view(&self) -> View {
+        self.stack.current()
+    }
+
+    pub fn tx_armed(&self) -> bool {
+        !self.stealth && self.interlock.is_armed_for("868/915 MHz")
+    }
+
+    pub fn set_preflight(&mut self, check: PreflightCheck) {
+        self.preflight = check;
+        if self.preflight.ready && self.stack.root() == View::Preflight {
+            self.stack.reset(View::Chat);
+        }
+    }
+
+    fn request_start_service(&mut self) -> Vec<Effect> {
+        if self.stealth {
+            self.toast = "Stealth active".into();
+            return Vec::new();
+        }
+        if !self.tx_armed() {
+            self.pending_tx = Some(PendingTx::StartService);
+            self.stack.push(View::TxConfirm);
+            return Vec::new();
+        }
+        vec![Effect::StartService]
+    }
+
+    pub fn push_message(&mut self, msg: ChatMessage) {
+        if self.messages.len() >= 64 {
+            self.messages.pop_back();
+        }
+        self.messages.push_front(msg);
+        self.chat_nav.set_len(self.messages.len());
+    }
+
+    pub fn set_nodes(&mut self, nodes: Vec<MeshNode>) {
+        self.nodes = nodes;
+        self.node_nav.set_len(self.nodes.len());
+    }
+
+    fn cycle_tab(&mut self, forward: bool) {
+        let next = match (self.stack.current(), forward) {
+            (View::Chat, true) => View::Nodes,
+            (View::Nodes, true) => View::AlertPipe,
+            (View::AlertPipe, true) => View::Chat,
+            (View::Chat, false) => View::AlertPipe,
+            (View::AlertPipe, false) => View::Nodes,
+            (View::Nodes, false) => View::Chat,
+            (other, _) => other,
+        };
+        self.stack.reset(next);
+    }
+
+    fn toggle_help(&mut self) {
+        if self.stack.current() != View::Help {
+            self.help_nav.select(0);
+        }
+        self.stack.toggle(View::Help);
+    }
+
+    fn request_send(&mut self, text: String) -> Vec<Effect> {
+        if self.stealth {
+            self.toast = "Stealth active".into();
+            return Vec::new();
+        }
+        if !self.tx_armed() {
+            self.pending_tx = Some(PendingTx::Text(text));
+            self.stack.push(View::TxConfirm);
+            return Vec::new();
+        }
+        self.push_message(ChatMessage {
+            sender: "You".into(),
+            body: text.clone(),
+            age: "now".into(),
+            mine: true,
+        });
+        self.stack.reset(View::Chat);
+        vec![Effect::SendText(text)]
+    }
+
+    fn request_pipe_action(&mut self, action: PendingTx) -> Vec<Effect> {
+        if self.stealth {
+            self.toast = "Stealth active".into();
+            return Vec::new();
+        }
+        if !self.tx_armed() {
+            self.pending_tx = Some(action);
+            self.stack.push(View::TxConfirm);
+            return Vec::new();
+        }
+        match action {
+            PendingTx::StartService => vec![Effect::StartService],
+            PendingTx::EnablePipe => vec![Effect::TogglePipe],
+            PendingTx::TestAlert => vec![Effect::SendTestAlert],
+            PendingTx::Text(text) => self.request_send(text),
+        }
+    }
+
+    fn pin_text(&self) -> String {
+        if let Some(f) = &self.my_fix {
+            if let (Some(lat), Some(lon)) = (f.lat, f.lon) {
+                return format!("GPS Pin: {lat:.4}, {lon:.4}");
+            }
+        }
+        "Check-in: No GPS fix yet".into()
+    }
+
+    pub fn on_input_accepted(&mut self, text: String) -> Vec<Effect> {
+        let trimmed = text.trim().to_string();
+        if trimmed.is_empty() {
+            return Vec::new();
+        }
+        self.request_send(trimmed)
+    }
+
+    fn step_back(&mut self, quit_at_root: bool) -> Vec<Effect> {
+        let leaving = self.stack.current();
+        if self.stack.pop() {
+            if leaving == View::TxConfirm {
+                self.pending_tx = None;
+            }
+            Vec::new()
+        } else if quit_at_root {
+            vec![Effect::Quit]
+        } else {
+            Vec::new()
+        }
+    }
+
+    pub fn on_key(&mut self, key: DeckKey) -> Vec<Effect> {
+        if matches!(key, DeckKey::Help | DeckKey::Soft(4)) {
+            self.toggle_help();
+            return Vec::new();
+        }
+        match key {
+            DeckKey::Esc | DeckKey::Soft(0) => return self.step_back(true),
+            DeckKey::Back => return self.step_back(false),
+            _ => {}
+        }
+        match self.stack.current() {
+            View::Preflight => match key {
+                DeckKey::Enter | DeckKey::Soft(1) => {
+                    if self.preflight.mesh_stage == MeshStage0::ServiceStopped {
+                        self.request_start_service()
+                    } else {
+                        vec![Effect::RetryPreflight]
+                    }
+                }
+                DeckKey::Soft(2) => {
+                    self.demo = true;
+                    self.preflight.ready = true;
+                    self.stack.reset(View::Chat);
+                    vec![Effect::EnterDemo]
+                }
+                DeckKey::Soft(3) => match self.preflight.mesh_stage {
+                    MeshStage0::SetupNeeded => {
+                        self.guide_nav.select(0);
+                        self.stack.push(View::SetupGuide);
+                        Vec::new()
+                    }
+                    MeshStage0::ServiceStopped => vec![Effect::RetryPreflight],
+                    _ => Vec::new(),
+                },
+                DeckKey::Up => {
+                    self.pre_nav.up();
+                    Vec::new()
+                }
+                DeckKey::Down => {
+                    self.pre_nav.down();
+                    Vec::new()
+                }
+                _ => Vec::new(),
+            },
+            View::SetupGuide => match key {
+                DeckKey::Enter | DeckKey::Soft(1) => vec![Effect::RetryPreflight],
+                DeckKey::Soft(2) => {
+                    self.demo = true;
+                    self.preflight.ready = true;
+                    self.stack.reset(View::Chat);
+                    vec![Effect::EnterDemo]
+                }
+                DeckKey::Up => {
+                    self.guide_nav.up();
+                    Vec::new()
+                }
+                DeckKey::Down => {
+                    self.guide_nav.down();
+                    Vec::new()
+                }
+                _ => Vec::new(),
+            },
+            View::Chat => match key {
+                DeckKey::Enter | DeckKey::Soft(1) => {
+                    self.compose_nav.select(0);
+                    self.stack.push(View::Compose);
+                    Vec::new()
+                }
+                DeckKey::Right | DeckKey::Soft(2) => {
+                    self.cycle_tab(true);
+                    Vec::new()
+                }
+                DeckKey::Left => {
+                    self.cycle_tab(false);
+                    Vec::new()
+                }
+                DeckKey::Soft(3) => {
+                    self.stack.push(View::Advanced);
+                    Vec::new()
+                }
+                DeckKey::Up => {
+                    self.chat_nav.up();
+                    Vec::new()
+                }
+                DeckKey::Down => {
+                    self.chat_nav.down();
+                    Vec::new()
+                }
+                _ => Vec::new(),
+            },
+            View::Nodes => match key {
+                DeckKey::Enter | DeckKey::Soft(1) => {
+                    if let Some(n) = self.nodes.get(self.node_nav.sel).cloned() {
+                        self.selected_node = Some(n);
+                        self.detail_nav.set_len(5);
+                        self.detail_nav.select(0);
+                        self.stack.push(View::NodeDetail);
+                    }
+                    Vec::new()
+                }
+                DeckKey::Right | DeckKey::Soft(2) => {
+                    self.cycle_tab(true);
+                    Vec::new()
+                }
+                DeckKey::Left => {
+                    self.cycle_tab(false);
+                    Vec::new()
+                }
+                DeckKey::Soft(3) => {
+                    self.stack.push(View::Advanced);
+                    Vec::new()
+                }
+                DeckKey::Up => {
+                    self.node_nav.up();
+                    Vec::new()
+                }
+                DeckKey::Down => {
+                    self.node_nav.down();
+                    Vec::new()
+                }
+                _ => Vec::new(),
+            },
+            View::AlertPipe => match key {
+                DeckKey::Soft(1) => {
+                    if self.pipe.enabled {
+                        vec![Effect::TogglePipe]
+                    } else {
+                        self.request_pipe_action(PendingTx::EnablePipe)
+                    }
+                }
+                DeckKey::Right | DeckKey::Soft(2) => {
+                    self.cycle_tab(true);
+                    Vec::new()
+                }
+                DeckKey::Left => {
+                    self.cycle_tab(false);
+                    Vec::new()
+                }
+                DeckKey::Enter => self.request_pipe_action(PendingTx::TestAlert),
+                DeckKey::Soft(3) => {
+                    self.stack.push(View::Advanced);
+                    Vec::new()
+                }
+                DeckKey::Up => {
+                    self.pipe_nav.up();
+                    Vec::new()
+                }
+                DeckKey::Down => {
+                    self.pipe_nav.down();
+                    Vec::new()
+                }
+                _ => Vec::new(),
+            },
+            View::Compose => match key {
+                DeckKey::Up => {
+                    self.compose_nav.up();
+                    Vec::new()
+                }
+                DeckKey::Down => {
+                    self.compose_nav.down();
+                    Vec::new()
+                }
+                DeckKey::Enter | DeckKey::Soft(1) => match self.compose_nav.sel {
+                    0 => vec![Effect::OpenInput],
+                    1 => self.request_send("Check-in: All clear".into()),
+                    _ => {
+                        let pin = self.pin_text();
+                        self.request_send(pin)
+                    }
+                },
+                _ => Vec::new(),
+            },
+            View::NodeDetail => match key {
+                DeckKey::Enter | DeckKey::Soft(1) => {
+                    self.compose_nav.select(0);
+                    self.stack.push(View::Compose);
+                    Vec::new()
+                }
+                DeckKey::Soft(3) => {
+                    self.stack.push(View::Advanced);
+                    Vec::new()
+                }
+                DeckKey::Up => {
+                    self.detail_nav.up();
+                    Vec::new()
+                }
+                DeckKey::Down => {
+                    self.detail_nav.down();
+                    Vec::new()
+                }
+                _ => Vec::new(),
+            },
+            View::TxConfirm => match key {
+                DeckKey::Enter | DeckKey::Soft(1) => {
+                    if self.stealth {
+                        self.toast = "Stealth active".into();
+                        return Vec::new();
+                    }
+                    self.interlock.confirm_antenna("868/915 MHz");
+                    self.stack.pop();
+                    match self.pending_tx.take() {
+                        Some(PendingTx::StartService) => vec![Effect::StartService],
+                        Some(PendingTx::Text(msg)) => self.request_send(msg),
+                        Some(PendingTx::EnablePipe) => vec![Effect::TogglePipe],
+                        Some(PendingTx::TestAlert) => vec![Effect::SendTestAlert],
+                        None => Vec::new(),
+                    }
+                }
+                DeckKey::Up => {
+                    self.tx_nav.up();
+                    Vec::new()
+                }
+                DeckKey::Down => {
+                    self.tx_nav.down();
+                    Vec::new()
+                }
+                _ => Vec::new(),
+            },
+            View::Advanced => match key {
+                DeckKey::Enter | DeckKey::Soft(1) => vec![Effect::RetryPreflight],
+                DeckKey::Up => {
+                    self.adv_nav.up();
+                    Vec::new()
+                }
+                DeckKey::Down => {
+                    self.adv_nav.down();
+                    Vec::new()
+                }
+                _ => Vec::new(),
+            },
+            View::Help => match key {
+                DeckKey::Enter => {
+                    self.stack.pop();
+                    Vec::new()
+                }
+                DeckKey::Up => {
+                    self.help_nav.up();
+                    Vec::new()
+                }
+                DeckKey::Down => {
+                    self.help_nav.down();
+                    Vec::new()
+                }
+                _ => Vec::new(),
+            },
+        }
+    }
+
+    fn node_distance(&self, n: &MeshNode) -> String {
+        if let (Some(my), Some(lat), Some(lon)) = (&self.my_fix, n.lat, n.lon) {
+            if let (Some(mlat), Some(mlon)) = (my.lat, my.lon) {
+                let (dist, dir) = distance_bearing(mlat, mlon, lat, lon);
+                return format_distance(dist, dir);
+            }
+        }
+        "No GPS pos".into()
+    }
+
+    pub fn render(&self) -> Screen {
+        let mut chips = Vec::new();
+        if self.demo {
+            chips.push(Chip::new("DEMO", Tone::Warn));
+        }
+        if self.stealth {
+            chips.push(Chip::new("STEALTH", Tone::Bad));
+        } else if self.tx_armed() {
+            chips.push(Chip::new("TX:OK", Tone::Ok));
+        }
+
+        let close = Softkey::close(!self.stack.at_root());
+
+        match self.stack.current() {
+            View::Preflight => match self.preflight.mesh_stage {
+                MeshStage0::SetupNeeded => {
+                    let online = !self.stealth && self.preflight.online_ready;
+                    let (readiness, r_tone) = if online {
+                        ("Ready to install over Wi-Fi", Tone::Ok)
+                    } else {
+                        ("Connect Wi-Fi & disable Stealth first", Tone::Warn)
+                    };
+                    let items = vec![
+                        Kv::new("Hardware", self.preflight.expected.clone()).tone(Tone::Ok),
+                        Kv::new("Network", readiness).tone(r_tone),
+                        Kv::new("Install", "sudo cz-cap setup meshtastic").tone(Tone::Accent),
+                        Kv::new("Next", "Run in Terminal/SSH, then [5] Retry"),
+                    ];
+                    Screen {
+                        title: "Setup".into(),
+                        chips,
+                        softkeys: vec![
+                            close,
+                            Softkey::new("Retry"),
+                            Softkey::new("Demo"),
+                            Softkey::new("Guide"),
+                            Softkey::new("Help"),
+                        ],
+                        toast: self.toast.clone(),
+                        body: Body::Detail(
+                            Detail::windowed("Setup Needed: meshtasticd", &self.pre_nav, &items)
+                                .key_w(64),
+                        ),
+                        ..Default::default()
+                    }
+                }
+                MeshStage0::ServiceStopped => {
+                    let items = vec![
+                        Kv::new("Hardware", self.preflight.expected.clone()).tone(Tone::Ok),
+                        Kv::new("Status", "meshtasticd service is stopped").tone(Tone::Warn),
+                        Kv::new("Antenna", "Attach 868/915 MHz RP-SMA whip").tone(Tone::Accent),
+                        Kv::new("Action", "Press [5] Start (or [6] Demo)").tone(Tone::Ok),
+                    ];
+                    let start_sk = if self.stealth {
+                        Softkey::probe("Start", true)
+                    } else {
+                        Softkey::new("Start")
+                    };
+                    Screen {
+                        title: "Setup".into(),
+                        chips,
+                        softkeys: vec![
+                            close,
+                            start_sk,
+                            Softkey::new("Demo"),
+                            Softkey::new("Retry"),
+                            Softkey::new("Help"),
+                        ],
+                        toast: self.toast.clone(),
+                        body: Body::Detail(
+                            Detail::windowed("Mesh Service Stopped", &self.pre_nav, &items)
+                                .key_w(64),
+                        ),
+                        ..Default::default()
+                    }
+                }
+                MeshStage0::WrongHardware | MeshStage0::NoHardware | MeshStage0::Generic => {
+                    let hdr = if self.preflight.mesh_stage == MeshStage0::WrongHardware {
+                        "Hardware Mismatch"
+                    } else {
+                        "Hardware Check"
+                    };
+                    let items = vec![
+                        Kv::new("Required", self.preflight.expected.clone()).tone(Tone::Accent),
+                        Kv::new("Detected", self.preflight.detected.clone()).tone(Tone::Warn),
+                        Kv::new("Next Step", self.preflight.fix_hint.clone()),
+                        Kv::new("Demo", "Press [6] Demo to explore chat & nodes").tone(Tone::Ok),
+                    ];
+                    Screen {
+                        title: "Setup".into(),
+                        chips,
+                        softkeys: vec![
+                            close,
+                            Softkey::new("Retry"),
+                            Softkey::new("Demo"),
+                            Softkey::none(),
+                            Softkey::new("Help"),
+                        ],
+                        toast: self.toast.clone(),
+                        body: Body::Detail(Detail::windowed(hdr, &self.pre_nav, &items).key_w(68)),
+                        ..Default::default()
+                    }
+                }
+            },
+            View::SetupGuide => {
+                let items = vec![
+                    Kv::new("1. Run", "sudo cz-cap setup meshtastic").tone(Tone::Accent),
+                    Kv::new("2. Config", "Writes SX1262 SPI0 + 0x43 LNA hook"),
+                    Kv::new("3. Safety", "Boot auto-start OFF (protects PA)").tone(Tone::Ok),
+                    Kv::new("4. Switch", "[Tab] -> Terminal, run cmd, [5] Retry"),
+                ];
+                Screen {
+                    title: "Guide".into(),
+                    chips,
+                    softkeys: vec![
+                        close,
+                        Softkey::new("Retry"),
+                        Softkey::new("Demo"),
+                        Softkey::none(),
+                        Softkey::new("Help"),
+                    ],
+                    toast: self.toast.clone(),
+                    body: Body::Detail(
+                        Detail::windowed("Meshtastic Setup Guide", &self.guide_nav, &items)
+                            .key_w(64),
+                    ),
+                    ..Default::default()
+                }
+            }
+            View::Chat => {
+                let table = Table::windowed(CHAT_COLS, &self.chat_nav, |i| {
+                    let m = &self.messages[i];
+                    let head = format!("{} · {}", m.sender, m.age);
+                    Row::new([fit_px(&head, 290)])
+                        .sub(fit_px(&m.body, 290))
+                        .tone(if m.mine { Tone::Accent } else { Tone::Fg })
+                })
+                .header(format!("Mesh Chat ({} messages)", self.messages.len()))
+                .empty("No messages yet - press Msg");
+                Screen {
+                    title: "Chat".into(),
+                    chips,
+                    softkeys: vec![
+                        close,
+                        Softkey::new("Msg"),
+                        Softkey::new("View"),
+                        Softkey::new("Adv"),
+                        Softkey::new("Help"),
+                    ],
+                    toast: self.toast.clone(),
+                    body: Body::Table(table),
+                    ..Default::default()
+                }
+            }
+            View::Nodes => {
+                let table = Table::windowed(NODE_COLS, &self.node_nav, |i| {
+                    let n = &self.nodes[i];
+                    let (badge, tone) = n.signal_badge();
+                    let sub = format!("Seen {} · {}", n.age_label, self.node_distance(n));
+                    Row::new([format!("{} · {}", n.short_name, n.long_name)])
+                        .sub(sub)
+                        .badge(badge, tone)
+                })
+                .header(format!("Nearby Nodes ({})", self.nodes.len()))
+                .badge(250, 60)
+                .empty("No nodes heard yet");
+                Screen {
+                    title: "Nodes".into(),
+                    chips,
+                    softkeys: vec![
+                        close,
+                        Softkey::new("Detail"),
+                        Softkey::new("View"),
+                        Softkey::new("Adv"),
+                        Softkey::new("Help"),
+                    ],
+                    toast: self.toast.clone(),
+                    body: Body::Table(table),
+                    ..Default::default()
+                }
+            }
+            View::AlertPipe => {
+                let items = vec![
+                    Kv::new(
+                        "Forwarding",
+                        if self.stealth {
+                            "BLOCKED (Stealth Mode)"
+                        } else if self.pipe.enabled {
+                            "ON · Sending recon alerts"
+                        } else {
+                            "OFF · Paused"
+                        },
+                    )
+                    .tone(if self.stealth {
+                        Tone::Bad
+                    } else if self.pipe.enabled {
+                        Tone::Ok
+                    } else {
+                        Tone::Dim
+                    }),
+                    Kv::new("Sent", format!("{} alert(s)", self.pipe.forwarded)),
+                    Kv::new(
+                        "Rate-Ltd",
+                        format!("{} skipped (anti-flood)", self.pipe.rate_limited),
+                    ),
+                    Kv::new("Test", "Press Enter to send a test alert").tone(Tone::Accent),
+                ];
+                let toggle = if self.stealth {
+                    Softkey::probe("Enable", true)
+                } else if self.pipe.enabled {
+                    Softkey::new("Disable").active(true)
+                } else {
+                    Softkey::new("Enable")
+                };
+                Screen {
+                    title: "Alert Pipe".into(),
+                    chips,
+                    softkeys: vec![
+                        close,
+                        toggle,
+                        Softkey::new("View"),
+                        Softkey::new("Adv"),
+                        Softkey::new("Help"),
+                    ],
+                    toast: self.toast.clone(),
+                    body: Body::Detail(
+                        Detail::windowed("Wardrive-to-Mesh Alerts", &self.pipe_nav, &items)
+                            .key_w(72),
+                    ),
+                    ..Default::default()
+                }
+            }
+            View::Compose => {
+                let presets = [
+                    ("Type Message...", "Use the keyboard to write a note"),
+                    ("Check-in · All clear", "Broadcast a quick status ping"),
+                    ("Send GPS Pin", "Share current coordinates if locked"),
+                ];
+                let table = Table::windowed(PRESET_COLS, &self.compose_nav, |i| {
+                    Row::new([presets[i].0.to_string()]).sub(presets[i].1)
+                })
+                .header("Choose a message to send");
+                Screen {
+                    title: "Compose".into(),
+                    chips,
+                    softkeys: vec![
+                        close,
+                        Softkey::new("Send"),
+                        Softkey::none(),
+                        Softkey::none(),
+                        Softkey::new("Help"),
+                    ],
+                    toast: self.toast.clone(),
+                    body: Body::Table(table),
+                    ..Default::default()
+                }
+            }
+            View::NodeDetail => {
+                let items = self
+                    .selected_node
+                    .as_ref()
+                    .map(|n| {
+                        let (sig, tone) = n.signal_badge();
+                        vec![
+                            Kv::new("Name", format!("{} ({})", n.long_name, n.short_name))
+                                .tone(Tone::Accent),
+                            Kv::new("Signal", format!("{sig} (SNR {:+.1} dB)", n.snr)).tone(tone),
+                            Kv::new("Distance", self.node_distance(n)),
+                            Kv::new("Hops", format!("{} hop(s) away", n.hops)),
+                            Kv::new("Last Seen", n.age_label.clone()),
+                        ]
+                    })
+                    .unwrap_or_default();
+                Screen {
+                    title: "Node".into(),
+                    chips,
+                    softkeys: vec![
+                        close,
+                        Softkey::new("Msg"),
+                        Softkey::none(),
+                        Softkey::new("Adv"),
+                        Softkey::new("Help"),
+                    ],
+                    toast: self.toast.clone(),
+                    body: Body::Detail(
+                        Detail::windowed("Node Summary", &self.detail_nav, &items).key_w(64),
+                    ),
+                    ..Default::default()
+                }
+            }
+            View::TxConfirm => {
+                let items = vec![
+                    Kv::new("Antenna", "868/915 MHz RP-SMA whip attached?").tone(Tone::Warn),
+                    Kv::new(
+                        "Stealth",
+                        if self.stealth {
+                            "ACTIVE (Locked)"
+                        } else {
+                            "OFF"
+                        },
+                    )
+                    .tone(if self.stealth { Tone::Bad } else { Tone::Ok }),
+                    Kv::new(
+                        "Action",
+                        match &self.pending_tx {
+                            Some(PendingTx::StartService) => "Start meshtasticd service".into(),
+                            Some(PendingTx::Text(t)) => t.clone(),
+                            Some(PendingTx::EnablePipe) => "Enable Alert Pipe".into(),
+                            Some(PendingTx::TestAlert) => "Send Test Alert".into(),
+                            None => String::new(),
+                        },
+                    ),
+                    Kv::new("Warning", "Transmitting without antenna can damage PA"),
+                ];
+                Screen {
+                    title: "Antenna".into(),
+                    chips,
+                    softkeys: vec![
+                        close,
+                        if self.stealth {
+                            Softkey::probe("Arm TX", true)
+                        } else {
+                            Softkey::new("Arm TX")
+                        },
+                        Softkey::none(),
+                        Softkey::none(),
+                        Softkey::new("Help"),
+                    ],
+                    toast: self.toast.clone(),
+                    body: Body::Detail(
+                        Detail::windowed("Confirm RP-SMA Antenna", &self.tx_nav, &items).key_w(64),
+                    ),
+                    ..Default::default()
+                }
+            }
+            View::Advanced => {
+                let node_hex = self
+                    .selected_node
+                    .as_ref()
+                    .or_else(|| self.nodes.first())
+                    .map(|n| format!("!{:08x} RSSI:{} SNR:{:+.1}", n.num, n.rssi, n.snr))
+                    .unwrap_or_else(|| "-".into());
+                let items = vec![
+                    Kv::new("Backend", self.pipe.backend_name.clone()).tone(Tone::Accent),
+                    Kv::new("Endpoint", self.pipe.host.clone()),
+                    Kv::new("Node Hex", node_hex),
+                    Kv::new("Alerts", fit_px(&self.pipe.alerts_path, 236)),
+                    Kv::new(
+                        "Events",
+                        self.logs.back().cloned().unwrap_or_else(|| "none".into()),
+                    ),
+                ];
+                Screen {
+                    title: "Advanced".into(),
+                    chips,
+                    softkeys: vec![
+                        close,
+                        Softkey::new("Refresh"),
+                        Softkey::none(),
+                        Softkey::none(),
+                        Softkey::new("Help"),
+                    ],
+                    toast: self.toast.clone(),
+                    body: Body::Detail(
+                        Detail::windowed("Mesh Diagnostics", &self.adv_nav, &items).key_w(68),
+                    ),
+                    ..Default::default()
+                }
+            }
+            View::Help => {
+                let items = vec![
+                    Kv::new("What", "Off-grid Meshtastic chat & alert pipe"),
+                    Kv::new("Hardware", "Cap LoRa-1262 with 868/915 MHz whip"),
+                    Kv::new("Keys", "L/R View · Enter Send · 4-8 Softkeys"),
+                    Kv::new("Alerts", "Forwards Wardrive hits with rate limits"),
+                    Kv::new("Safety", "Confirms RP-SMA antenna before first TX"),
+                ];
+                Screen {
+                    title: "Help".into(),
+                    chips,
+                    softkeys: vec![
+                        close,
+                        Softkey::none(),
+                        Softkey::none(),
+                        Softkey::none(),
+                        Softkey::new("Help").active(true),
+                    ],
+                    body: Body::Detail(
+                        Detail::windowed("Mesh Help", &self.help_nav, &items).key_w(68),
+                    ),
+                    ..Default::default()
+                }
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use cz_cap::ExpectedHardware;
+
+    #[test]
+    fn cycles_chat_nodes_pipe_and_gates_tx() {
+        let mut m = Model::new(
+            true,
+            false,
+            PreflightCheck::ok(ExpectedHardware::MeshtasticDaemon),
+        );
+        assert_eq!(m.view(), View::Chat);
+        m.on_key(DeckKey::Right);
+        assert_eq!(m.view(), View::Nodes);
+        m.on_key(DeckKey::Soft(2));
+        assert_eq!(m.view(), View::AlertPipe);
+        m.on_key(DeckKey::Right);
+        assert_eq!(m.view(), View::Chat);
+
+        m.on_key(DeckKey::Enter); // Compose
+        m.on_key(DeckKey::Down); // Check-in preset
+        m.on_key(DeckKey::Enter); // triggers TxConfirm
+        assert_eq!(m.view(), View::TxConfirm);
+        let eff = m.on_key(DeckKey::Soft(1)); // Arm TX
+        assert!(m.tx_armed());
+        assert!(matches!(eff.first(), Some(Effect::SendText(_))));
+    }
+
+    #[test]
+    fn alert_pipe_requires_antenna_confirmation_before_tx() {
+        let mut m = Model::new(
+            false,
+            false,
+            PreflightCheck::ok(ExpectedHardware::MeshtasticDaemon),
+        );
+        m.on_key(DeckKey::Left); // AlertPipe
+        assert_eq!(m.view(), View::AlertPipe);
+        assert!(m.on_key(DeckKey::Soft(1)).is_empty());
+        assert_eq!(m.view(), View::TxConfirm);
+        let eff = m.on_key(DeckKey::Enter);
+        assert_eq!(eff, vec![Effect::TogglePipe]);
+        assert_eq!(m.view(), View::AlertPipe);
+    }
+}

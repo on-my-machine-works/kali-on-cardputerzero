@@ -1,0 +1,728 @@
+pub mod bands;
+pub mod cc1101;
+#[cfg(feature = "gui")]
+pub mod state;
+
+#[cfg(feature = "gui")]
+use std::cell::RefCell;
+#[cfg(feature = "gui")]
+use std::path::PathBuf;
+#[cfg(feature = "gui")]
+use std::sync::atomic::{AtomicBool, Ordering};
+#[cfg(feature = "gui")]
+use std::sync::{Arc, Mutex};
+use std::thread;
+use std::time::Duration;
+
+use cz_cap::exit_code_for_msg;
+#[cfg(feature = "gui")]
+use cz_cap::{
+    atomic_write_private, check_preflight, loot, ExpectedHardware, StorageMode, TxInterlock,
+};
+#[cfg(feature = "gui")]
+use cz_hub::Hub;
+#[cfg(feature = "gui")]
+use cz_kit::keys::{self, KeyCtx};
+use serde::Serialize;
+#[cfg(feature = "gui")]
+use slint::{ComponentHandle, ModelRc, VecModel};
+
+pub use bands::{encode_hex, BandPreset, FifoPacket, FifoPreset, SweepSample, SWEEP_BINS};
+use cc1101::{utc_hms, Cc1101Radio};
+#[cfg(feature = "gui")]
+use state::{Effect, Model, View, TITLE};
+
+pub const APP: &str = "cz-subghz";
+
+#[cfg(feature = "gui")]
+slint::include_modules!();
+
+#[derive(Clone, Debug, Serialize)]
+pub struct ProbeReport {
+    pub ok: bool,
+    pub mock: bool,
+    pub cc1101_version: Option<u8>,
+    pub uart_conflict: bool,
+    pub message: String,
+}
+
+#[derive(Clone, Debug, Serialize)]
+pub struct SweepReport {
+    pub ok: bool,
+    pub mock: bool,
+    pub sample: Option<SweepSample>,
+    pub message: String,
+}
+
+#[derive(Clone, Debug, Serialize)]
+pub struct FifoReport {
+    pub ok: bool,
+    pub mock: bool,
+    pub packets: Vec<FifoPacket>,
+    pub message: String,
+}
+
+pub fn mock_enabled() -> bool {
+    if std::env::var("CZ_MOCK_HW").is_ok_and(|v| {
+        matches!(
+            v.trim().to_ascii_lowercase().as_str(),
+            "1" | "true" | "yes" | "on"
+        )
+    }) {
+        return true;
+    }
+    if std::env::var("CZ_MOCK_CAP").is_ok_and(|v| !v.trim().is_empty()) {
+        return true;
+    }
+    #[cfg(feature = "gui")]
+    if cz_runner::fixture_mode() {
+        return true;
+    }
+    false
+}
+
+pub fn mock_sweep(band: BandPreset, tick: u32) -> SweepSample {
+    let mut bins = Vec::with_capacity(SWEEP_BINS);
+    let mut peak_bin = 0usize;
+    let mut peak_dbm = i16::MIN;
+    let peaks: &[(usize, i16)] = match band {
+        BandPreset::Mhz315 => &[(24, -52), (10, -78)],
+        BandPreset::Mhz433 => &[(23, -44), (35, -69), (12, -82)],
+        BandPreset::Mhz868 => &[(22, -57), (31, -74)],
+        BandPreset::Mhz915 => &[(18, -48), (30, -61), (40, -76)],
+    };
+    for i in 0..SWEEP_BINS {
+        let wave = ((i as i32 * 7 + tick as i32 * 3) % 7) as i16;
+        let mut v = -104 + wave;
+        for &(center, level) in peaks {
+            let dist = i.abs_diff(center) as i16;
+            if dist <= 3 {
+                let jitter = ((tick as i16 + dist) % 4) - 1;
+                let lobe = level - dist * 11 + jitter;
+                if lobe > v {
+                    v = lobe;
+                }
+            }
+        }
+        v = v.clamp(-115, -30);
+        bins.push(v);
+        if v > peak_dbm {
+            peak_dbm = v;
+            peak_bin = i;
+        }
+    }
+    SweepSample {
+        band,
+        bins_dbm: bins,
+        peak_bin,
+        peak_freq_hz: band.bin_freq_hz(peak_bin),
+        peak_dbm,
+        switch_path: band.switch_path(),
+    }
+}
+
+pub fn mock_packets(band: BandPreset, preset: FifoPreset) -> Vec<FifoPacket> {
+    let p1 = b"SENS:22.4C H:48%".to_vec();
+    let p2 = vec![0xAA, 0x55, 0x01, 0x43, 0x5A, 0x20, 0x4F, 0x4B];
+    vec![
+        FifoPacket {
+            freq_hz: band.center_hz(),
+            band,
+            preset,
+            rssi_dbm: -54,
+            lqi: 18,
+            crc_ok: true,
+            payload_hex: encode_hex(&p1),
+            payload: p1,
+            ts: utc_hms(),
+        },
+        FifoPacket {
+            freq_hz: band.center_hz(),
+            band,
+            preset,
+            rssi_dbm: -68,
+            lqi: 24,
+            crc_ok: true,
+            payload_hex: encode_hex(&p2),
+            payload: p2,
+            ts: utc_hms(),
+        },
+    ]
+}
+
+pub fn probe_hardware(mock: bool) -> ProbeReport {
+    if mock {
+        return ProbeReport {
+            ok: true,
+            mock: true,
+            cc1101_version: Some(0x14),
+            uart_conflict: false,
+            message: "CC1101 version=0x14 (mock)".into(),
+        };
+    }
+    match Cc1101Radio::open() {
+        Ok(radio) => ProbeReport {
+            ok: true,
+            mock: false,
+            cc1101_version: Some(radio.version),
+            uart_conflict: radio.uart_conflict,
+            message: format!(
+                "CC1101 version=0x{:02x} uart_conflict={}",
+                radio.version, radio.uart_conflict
+            ),
+        },
+        Err(e) => ProbeReport {
+            ok: false,
+            mock: false,
+            cc1101_version: None,
+            uart_conflict: false,
+            message: e,
+        },
+    }
+}
+
+pub fn sweep_once(band: BandPreset, mock: bool) -> SweepReport {
+    if mock {
+        let sample = mock_sweep(band, 1);
+        return SweepReport {
+            ok: true,
+            mock: true,
+            message: format!(
+                "{} peak {} MHz @ {} dBm (mock)",
+                band.antenna_label(),
+                bands::format_mhz(sample.peak_freq_hz),
+                sample.peak_dbm
+            ),
+            sample: Some(sample),
+        };
+    }
+    match Cc1101Radio::open().and_then(|mut r| r.sweep_band(band)) {
+        Ok(sample) => SweepReport {
+            ok: true,
+            mock: false,
+            message: format!(
+                "{} peak {} MHz @ {} dBm SW({},{})",
+                band.antenna_label(),
+                bands::format_mhz(sample.peak_freq_hz),
+                sample.peak_dbm,
+                u8::from(sample.switch_path.rf_sw0_gpio14),
+                u8::from(sample.switch_path.rf_sw1),
+            ),
+            sample: Some(sample),
+        },
+        Err(e) => SweepReport {
+            ok: false,
+            mock: false,
+            sample: None,
+            message: e,
+        },
+    }
+}
+
+pub fn fifo_once(band: BandPreset, preset: FifoPreset, mock: bool, timeout_ms: u64) -> FifoReport {
+    if mock {
+        let packets = mock_packets(band, preset);
+        return FifoReport {
+            ok: true,
+            mock: true,
+            message: format!("{} mock FIFO frame(s)", packets.len()),
+            packets,
+        };
+    }
+    let mut radio = match Cc1101Radio::open() {
+        Ok(r) => r,
+        Err(e) => {
+            return FifoReport {
+                ok: false,
+                mock: false,
+                packets: Vec::new(),
+                message: e,
+            };
+        }
+    };
+    if let Err(e) = radio.enter_fifo_rx(band, preset) {
+        return FifoReport {
+            ok: false,
+            mock: false,
+            packets: Vec::new(),
+            message: e,
+        };
+    }
+    let mut packets = Vec::new();
+    let start = std::time::Instant::now();
+    while start.elapsed() < Duration::from_millis(timeout_ms) {
+        if let Some(pkt) = radio.poll_fifo_packet(band, preset) {
+            packets.push(pkt);
+            if packets.len() >= 8 {
+                break;
+            }
+        }
+        thread::sleep(Duration::from_millis(20));
+    }
+    FifoReport {
+        ok: true,
+        mock: false,
+        message: format!(
+            "{} frame(s) captured on {} {}",
+            packets.len(),
+            band.antenna_label(),
+            preset.label()
+        ),
+        packets,
+    }
+}
+
+fn parse_band(args: &[String]) -> BandPreset {
+    let mut it = args.iter();
+    while let Some(a) = it.next() {
+        if a == "--band" {
+            if let Some(val) = it.next().and_then(|s| BandPreset::parse(s)) {
+                return val;
+            }
+        } else if let Some(val) = a.strip_prefix("--band=") {
+            if let Some(b) = BandPreset::parse(val) {
+                return b;
+            }
+        }
+    }
+    BandPreset::default()
+}
+
+pub fn cli(args: &[String]) -> Option<i32> {
+    if args.iter().any(|a| a == "-h" || a == "--help") {
+        eprintln!(
+            "Usage:\n  cz-deck --subghz [--mock]\n  cz-deck --subghz --probe [--json] [--mock]\n  cz-deck --subghz --sweep-once [--band 315|433|868|915] [--json] [--mock]\n  cz-deck --subghz --fifo-once  [--band 315|433|868|915] [--json] [--mock]"
+        );
+        return Some(0);
+    }
+    let mock = args.iter().any(|a| a == "--mock") || mock_enabled();
+    let as_json = args.iter().any(|a| a == "--json");
+    let band = parse_band(args);
+    if args.iter().any(|a| a == "--probe") {
+        let rep = probe_hardware(mock);
+        if as_json {
+            println!("{}", serde_json::to_string_pretty(&rep).unwrap());
+        } else {
+            println!("{}", rep.message);
+        }
+        return Some(if rep.ok {
+            0
+        } else {
+            exit_code_for_msg(&rep.message)
+        });
+    }
+    if args.iter().any(|a| a == "--sweep-once") {
+        let rep = sweep_once(band, mock);
+        if as_json {
+            println!("{}", serde_json::to_string_pretty(&rep).unwrap());
+        } else {
+            println!("{}", rep.message);
+        }
+        return Some(if rep.ok {
+            0
+        } else {
+            exit_code_for_msg(&rep.message)
+        });
+    }
+    if args.iter().any(|a| a == "--fifo-once") {
+        let rep = fifo_once(band, FifoPreset::default(), mock, 1200);
+        if as_json {
+            println!("{}", serde_json::to_string_pretty(&rep).unwrap());
+        } else {
+            println!("{}", rep.message);
+        }
+        return Some(if rep.ok {
+            0
+        } else {
+            exit_code_for_msg(&rep.message)
+        });
+    }
+    None
+}
+
+#[cfg(feature = "gui")]
+mod gui {
+    use super::*;
+
+    fn save_snapshot(model: &Model) -> Result<(PathBuf, loot::LootDir), String> {
+        let dir = loot::resolve(APP).map_err(|e| e.to_string())?;
+        let stamp = utc_hms().replace(':', "");
+        let filename = format!("subghz_{}_{stamp}.json", model.band.short_label());
+        #[derive(Serialize)]
+        struct Snapshot<'a> {
+            band: BandPreset,
+            preset: FifoPreset,
+            squelch_dbm: i16,
+            peak_freq_hz: u32,
+            peak_hold_dbm: i16,
+            live_dbm: &'a [i16],
+            peak_dbm: &'a [i16],
+            packets: &'a [FifoPacket],
+        }
+        let bytes = serde_json::to_vec_pretty(&Snapshot {
+            band: model.band,
+            preset: model.preset,
+            squelch_dbm: model.squelch_dbm,
+            peak_freq_hz: model.peak_freq_hz,
+            peak_hold_dbm: model.peak_hold_dbm,
+            live_dbm: &model.live_dbm,
+            peak_dbm: &model.peak_dbm,
+            packets: &model.packets,
+        })
+        .map_err(|e| e.to_string())?;
+        let path = atomic_write_private(&dir.path, &filename, &bytes).map_err(|e| e.to_string())?;
+        Ok((path, dir))
+    }
+
+    static WORKER: Mutex<Option<(Arc<AtomicBool>, thread::JoinHandle<()>)>> = Mutex::new(None);
+
+    fn stop_worker_blocking() {
+        let active = WORKER.lock().ok().and_then(|mut g| g.take());
+        if let Some((flag, handle)) = active {
+            flag.store(true, Ordering::Relaxed);
+            let _ = handle.join();
+        }
+    }
+
+    struct Inner {
+        ui: slint::Weak<AppWindow>,
+        model: Model,
+        hub: Hub,
+        toast_timer: slint::Timer,
+        mock_timer: slint::Timer,
+        mock_tick: u32,
+        shown_toast: String,
+    }
+
+    thread_local! {
+        static INNER: RefCell<Option<Inner>> = const { RefCell::new(None) };
+    }
+
+    fn with<R>(f: impl FnOnce(&mut Inner) -> R) -> Option<R> {
+        INNER.with(|c| c.try_borrow_mut().ok().and_then(|mut g| g.as_mut().map(f)))
+    }
+
+    impl Inner {
+        fn render(&mut self) {
+            let Some(ui) = self.ui.upgrade() else {
+                return;
+            };
+            let screen = self.model.render();
+            cz_kit::apply_screen!(&ui, &screen);
+            let is_plot = self.model.view() == View::BandActivity;
+            ui.set_show_spectrum(is_plot);
+            if is_plot {
+                let sp = self.model.spectrum_view();
+                ui.set_callout(sp.callout.into());
+                ui.set_callout_tone(sp.callout_tone);
+                ui.set_status_tag(sp.status_tag.into());
+                ui.set_status_tone(sp.status_tone);
+                ui.set_sql_pct(sp.sql_pct);
+                ui.set_axis_start(sp.axis_start.into());
+                ui.set_axis_mid(sp.axis_mid.into());
+                ui.set_axis_stop(sp.axis_stop.into());
+                let rows: Vec<SpectrumBin> = (0..sp.live_pct.len())
+                    .map(|i| SpectrumBin {
+                        live_pct: sp.live_pct[i],
+                        peak_pct: sp.peak_pct[i],
+                        above_sql: sp.above_sql[i],
+                    })
+                    .collect();
+                ui.set_bins(ModelRc::new(VecModel::from(rows)));
+            }
+            if !screen.toast.is_empty() && screen.toast != self.shown_toast {
+                self.toast_timer.start(
+                    slint::TimerMode::SingleShot,
+                    Duration::from_secs(2),
+                    || {
+                        with(|i| {
+                            i.model.toast.clear();
+                            i.render();
+                        });
+                    },
+                );
+            }
+            self.shown_toast = screen.toast;
+        }
+
+        fn stop_worker(&mut self) {
+            self.mock_timer.stop();
+            stop_worker_blocking();
+            self.model.running = false;
+        }
+
+        fn start_worker(&mut self) {
+            self.stop_worker();
+            self.model.running = true;
+            if self.model.demo {
+                let band = self.model.band;
+                self.model.apply_sweep(mock_sweep(band, self.mock_tick));
+                if self.model.packets.is_empty() {
+                    for p in mock_packets(band, self.model.preset) {
+                        self.model.record_packet(p);
+                    }
+                }
+                self.mock_timer.start(
+                    slint::TimerMode::Repeated,
+                    Duration::from_millis(250),
+                    || {
+                        with(|i| {
+                            i.mock_tick = i.mock_tick.wrapping_add(1);
+                            let s = mock_sweep(i.model.band, i.mock_tick);
+                            i.model.apply_sweep(s);
+                            i.render();
+                        });
+                    },
+                );
+                return;
+            }
+            let stop = Arc::new(AtomicBool::new(false));
+            let flag = Arc::clone(&stop);
+            let band = self.model.band;
+            let preset = self.model.preset;
+            let want_fifo = self.model.view() == View::Packets;
+            let handle = thread::spawn(move || {
+                let mut radio = match Cc1101Radio::open() {
+                    Ok(r) => r,
+                    Err(e) => {
+                        let _ = slint::invoke_from_event_loop(move || {
+                            with(|i| {
+                                i.model.running = false;
+                                i.model.toast = "Cap unavailable".into();
+                                i.model.push_log(e);
+                                i.render();
+                            });
+                        });
+                        return;
+                    }
+                };
+                if want_fifo && radio.enter_fifo_rx(band, preset).is_err() {
+                    return;
+                }
+                while !flag.load(Ordering::Relaxed) {
+                    if want_fifo {
+                        if let Some(pkt) = radio.poll_fifo_packet(band, preset) {
+                            let _ = slint::invoke_from_event_loop(move || {
+                                with(|i| {
+                                    i.model.record_packet(pkt);
+                                    i.render();
+                                });
+                            });
+                        }
+                        thread::sleep(Duration::from_millis(25));
+                    } else if let Ok(sample) = radio.sweep_band(band) {
+                        let _ = slint::invoke_from_event_loop(move || {
+                            with(|i| {
+                                i.model.apply_sweep(sample);
+                                i.render();
+                            });
+                        });
+                    } else {
+                        break;
+                    }
+                }
+            });
+            if let Ok(mut g) = WORKER.lock() {
+                *g = Some((stop, handle));
+            }
+        }
+
+        fn run_effects(&mut self, effects: Vec<Effect>) {
+            for eff in effects {
+                match eff {
+                    Effect::Quit => {
+                        self.stop_worker();
+                        cz_kit::shutdown::quit();
+                    }
+                    Effect::RetryPreflight => {
+                        let demo = mock_enabled();
+                        if demo || std::env::var_os("CZ_MOCK_PREFLIGHT").is_some() {
+                            let chk = check_preflight(ExpectedHardware::Cc1101Subghz, demo);
+                            self.model.set_preflight(chk);
+                        } else {
+                            self.model.toast = "Probing Cap..".into();
+                            thread::spawn(move || {
+                                let chk = check_preflight(ExpectedHardware::Cc1101Subghz, false);
+                                let _ = slint::invoke_from_event_loop(move || {
+                                    with(|i| {
+                                        i.model.set_preflight(chk);
+                                        i.render();
+                                    });
+                                });
+                            });
+                        }
+                    }
+                    Effect::EnterDemo => {
+                        self.model.demo = true;
+                        let s = mock_sweep(self.model.band, 0);
+                        self.model.apply_sweep(s);
+                    }
+                    Effect::StartWorker => self.start_worker(),
+                    Effect::StopWorker => self.stop_worker(),
+                    Effect::BandChanged(_) | Effect::PresetChanged(_) => {
+                        if self.model.running {
+                            self.start_worker();
+                        }
+                    }
+                    Effect::SendTxBeacon(band, preset) => {
+                        let mut lock = TxInterlock::new();
+                        if self.model.tx_armed_for_band() {
+                            lock.confirm_antenna(band.antenna_label());
+                        }
+                        if self.model.demo {
+                            self.model.toast = "Demo ping sent".into();
+                            self.model
+                                .push_log(format!("DEMO TX @ {}", band.antenna_label()));
+                        } else {
+                            let stealth = cz_kit::system::stealth_active();
+                            self.model.stealth = stealth;
+                            let was_run = self.model.running;
+                            self.mock_timer.stop();
+                            self.model.running = false;
+                            self.model.toast = "Sending ping..".into();
+                            thread::spawn(move || {
+                                stop_worker_blocking();
+                                let res = Cc1101Radio::open().and_then(|mut r| {
+                                    r.tx_test_beacon(band, preset, &lock, stealth)
+                                });
+                                let _ = slint::invoke_from_event_loop(move || {
+                                    with(|i| {
+                                        match res {
+                                            Ok(()) => i.model.toast = "Ping sent".into(),
+                                            Err(e) => {
+                                                i.model.toast = "TX blocked".into();
+                                                i.model.push_log(e);
+                                            }
+                                        }
+                                        if was_run {
+                                            i.start_worker();
+                                        }
+                                        i.render();
+                                    });
+                                });
+                            });
+                        }
+                    }
+                    Effect::SaveSnapshot => match save_snapshot(&self.model) {
+                        Ok((path, dir)) => {
+                            let tmp = dir.mode == StorageMode::TmpfsFallback;
+                            self.model.loot = Some(dir);
+                            self.model.toast = if tmp {
+                                "Saved to temp RAM".into()
+                            } else {
+                                "Saved to Vault".into()
+                            };
+                            self.model.push_log(format!("saved {}", path.display()));
+                        }
+                        Err(e) => {
+                            self.model.toast = "Save failed".into();
+                            self.model.push_log(e);
+                        }
+                    },
+                    Effect::PushHub(target) => match self.hub.push(target) {
+                        Ok(_) => self.model.toast = "Sent to Hub".into(),
+                        Err(e) => self.model.push_log(e.to_string()),
+                    },
+                }
+            }
+        }
+    }
+
+    pub struct App {
+        pub ui: AppWindow,
+        _panel: slint::Timer,
+    }
+
+    impl App {
+        pub fn new() -> Result<Self, slint::PlatformError> {
+            let ui = AppWindow::new()?;
+            let panel = cz_kit::attach_panel!(&ui, PanelStatus, FlipperTheme);
+            let chrome = ui.global::<DeckChrome>();
+            chrome.set_app_title(TITLE.into());
+
+            let demo = mock_enabled();
+            let sync_preflight = demo || std::env::var_os("CZ_MOCK_PREFLIGHT").is_some();
+            let preflight = if sync_preflight {
+                check_preflight(ExpectedHardware::Cc1101Subghz, demo)
+            } else {
+                cz_cap::PreflightCheck::checking(ExpectedHardware::Cc1101Subghz)
+            };
+            let stealth = cz_kit::system::stealth_active();
+            let loot = loot::resolve(APP).ok();
+            let mut model = Model::new(demo, preflight, stealth, loot);
+            if demo {
+                model.apply_sweep(mock_sweep(model.band, 0));
+            }
+
+            INNER.with(|c| {
+                *c.borrow_mut() = Some(Inner {
+                    ui: ui.as_weak(),
+                    model,
+                    hub: Hub::open(),
+                    toast_timer: slint::Timer::default(),
+                    mock_timer: slint::Timer::default(),
+                    mock_tick: 0,
+                    shown_toast: String::new(),
+                });
+            });
+
+            ui.global::<DeckChrome>()
+                .on_deck_key(|text, ctrl, _shift, input_focused| {
+                    let ctx = KeyCtx {
+                        input_focused,
+                        search_view: false,
+                    };
+                    let Some(key) = keys::map(&text, ctrl, ctx) else {
+                        return false;
+                    };
+                    with(|i| {
+                        i.model.stealth = cz_kit::system::stealth_active();
+                        let eff = i.model.on_key(key);
+                        i.run_effects(eff);
+                        i.render();
+                        true
+                    })
+                    .unwrap_or(false)
+                });
+
+            with(|i| {
+                if !sync_preflight {
+                    i.run_effects(vec![Effect::RetryPreflight]);
+                }
+                i.render();
+            });
+            Ok(Self { ui, _panel: panel })
+        }
+
+        pub fn inspect<R>(&self, f: impl FnOnce(&Model) -> R) -> Option<R> {
+            with(|i| f(&i.model))
+        }
+    }
+
+    impl Drop for App {
+        fn drop(&mut self) {
+            with(Inner::stop_worker);
+            INNER.with(|c| {
+                if let Ok(mut g) = c.try_borrow_mut() {
+                    *g = None;
+                }
+            });
+        }
+    }
+
+    pub fn run() -> Result<(), slint::PlatformError> {
+        cz_kit::init_backend_env();
+        cz_kit::shutdown::install();
+        cz_kit::shutdown::on_exit(|| {
+            stop_worker_blocking();
+            cz_cap::emergency_teardown();
+        });
+        let app = App::new()?;
+        app.ui.run()?;
+        cz_kit::shutdown::cleanup();
+        Ok(())
+    }
+}
+
+#[cfg(feature = "gui")]
+pub use gui::{run, App};

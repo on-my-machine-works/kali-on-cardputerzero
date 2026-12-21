@@ -16,7 +16,14 @@ members = [
     "apps/cz-pktlens",
     "apps/cz-spiflash",
     "apps/cz-camera",
+    "apps/cz-wardrive",
     "apps/cz-timesync",
+    "apps/cz-timesync-ui",
+    "apps/cz-nfc",
+    "apps/cz-subghz",
+    "apps/cz-loramon",
+    "apps/cz-mesh-pipe",
+    "apps/cz-mesh",
     "apps/cz-deck",
 ]
 

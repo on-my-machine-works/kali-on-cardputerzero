@@ -1,0 +1,881 @@
+use std::collections::VecDeque;
+
+use cz_cap::loot::{LootDir, StorageMode};
+use cz_cap::PreflightCheck;
+use cz_hub::{Kind, Target};
+use cz_kit::geometry::fit_px;
+use cz_kit::keys::DeckKey;
+use cz_kit::model::{Chip, Kv, Row, Softkey, Tone};
+use cz_kit::nav::{ListNav, ViewStack};
+use cz_kit::screen::{Body, Col, Detail, Screen, Table};
+
+use crate::an10833::{format_hex_spaced, NfcProtocol, NfcTag};
+
+pub const APP: &str = "cz-nfc";
+pub const TITLE: &str = "NFC";
+pub const MAX_LOG_LINES: usize = 200;
+
+const HOME_COLS: &[Col] = &[("NFC", 6, 300, false)];
+const SAVED_COLS: &[Col] = &[("Saved Tag", 6, 238, false)];
+
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub enum View {
+    Preflight,
+    Home,
+    ReadWait,
+    TagSummary,
+    Saved,
+    Emulate,
+    Raw,
+    Help,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum Effect {
+    Quit,
+    RetryPreflight,
+    EnterDemo,
+    StartPoll,
+    StopPoll,
+    SaveTag(NfcTag),
+    ReloadVault,
+    StartEmulate(NfcTag),
+    StopEmulate,
+    PushHub(Target),
+}
+
+pub fn plain_uid(tag: &NfcTag) -> String {
+    tag.uid
+        .iter()
+        .map(|b| format!("{b:02X}"))
+        .collect::<Vec<_>>()
+        .join(":")
+}
+
+pub fn plain_content_summary(tag: &NfcTag) -> String {
+    if let Some(rec) = tag.ndef.first() {
+        if rec.kind == "URI" {
+            let short = rec
+                .summary
+                .strip_prefix("https://www.")
+                .or_else(|| rec.summary.strip_prefix("http://www."))
+                .or_else(|| rec.summary.strip_prefix("https://"))
+                .or_else(|| rec.summary.strip_prefix("http://"))
+                .unwrap_or(&rec.summary);
+            return format!("URL: {short}");
+        }
+        return format!("{}: {}", rec.kind, rec.summary);
+    }
+    match tag.protocol {
+        NfcProtocol::NfcA => "UID badge (no web link)".into(),
+        NfcProtocol::NfcF => "Transit / FeliCa ID card".into(),
+        NfcProtocol::NfcB => "ISO-B smart card ID".into(),
+        NfcProtocol::NfcV => "ISO-15693 inventory tag".into(),
+    }
+}
+
+pub fn plain_card_title(tag: &NfcTag) -> String {
+    if tag.card_type.contains("Tag") || tag.card_type.contains("FeliCa") {
+        tag.card_type.clone()
+    } else {
+        format!("{} Tag", tag.card_type)
+    }
+}
+
+pub struct Model {
+    pub stack: ViewStack<View>,
+    pub demo: bool,
+    pub stealth: bool,
+    pub preflight: PreflightCheck,
+    pub polling: bool,
+    pub emulating: bool,
+    pub reader_field: bool,
+    pub activations: u32,
+    pub read_tags: Vec<NfcTag>,
+    pub vault_tags: Vec<NfcTag>,
+    pub selected_tag: Option<NfcTag>,
+    pub emul_target: Option<NfcTag>,
+    pub loot: Option<LootDir>,
+    pub toast: String,
+    pub logs: VecDeque<String>,
+    pub home_nav: ListNav,
+    pub saved_nav: ListNav,
+    pub summary_nav: ListNav,
+    pub emul_nav: ListNav,
+    pub raw_nav: ListNav,
+    pub help_nav: ListNav,
+    pub pre_nav: ListNav,
+}
+
+impl Model {
+    pub fn new(demo: bool, preflight: PreflightCheck, loot: Option<LootDir>) -> Self {
+        let mut home_nav = ListNav::table();
+        home_nav.set_len(3);
+        let mut pre_nav = ListNav::detail();
+        pre_nav.set_len(4);
+        let mut help_nav = ListNav::detail();
+        help_nav.set_len(5);
+        let mut emul_nav = ListNav::detail();
+        emul_nav.set_len(4);
+        let root = if preflight.ready {
+            View::Home
+        } else {
+            View::Preflight
+        };
+        Self {
+            stack: ViewStack::new(root),
+            demo,
+            stealth: false,
+            preflight,
+            polling: false,
+            emulating: false,
+            reader_field: false,
+            activations: 0,
+            read_tags: Vec::new(),
+            vault_tags: Vec::new(),
+            selected_tag: None,
+            emul_target: None,
+            loot,
+            toast: String::new(),
+            logs: VecDeque::with_capacity(MAX_LOG_LINES),
+            home_nav,
+            saved_nav: ListNav::table(),
+            summary_nav: ListNav::detail(),
+            emul_nav,
+            raw_nav: ListNav::detail(),
+            help_nav,
+            pre_nav,
+        }
+    }
+
+    pub fn view(&self) -> View {
+        self.stack.current()
+    }
+
+    pub fn vault_locked(&self) -> bool {
+        self.loot
+            .as_ref()
+            .is_some_and(|l| l.mode == StorageMode::TmpfsFallback)
+    }
+
+    fn storage_chip(&self) -> Chip {
+        if self.vault_locked() {
+            Chip::new("TMP", Tone::Dim)
+        } else {
+            Chip::new("VAULT", Tone::Ok)
+        }
+    }
+
+    pub fn push_log(&mut self, line: impl Into<String>) {
+        if self.logs.len() >= MAX_LOG_LINES {
+            self.logs.pop_front();
+        }
+        self.logs.push_back(line.into());
+    }
+
+    pub fn set_preflight(&mut self, check: PreflightCheck) {
+        self.preflight = check;
+        if self.preflight.ready && self.stack.root() == View::Preflight {
+            self.stack.replace_in_place(View::Preflight, View::Home);
+        } else if !self.preflight.ready && !self.demo && self.stack.current() != View::Help {
+            self.stack.reset(View::Preflight);
+        }
+    }
+
+    pub fn record_tag(&mut self, tag: NfcTag) {
+        let uid = plain_uid(&tag);
+        self.push_log(format!("{} {uid}", tag.card_type));
+        if let Some(pos) = self
+            .read_tags
+            .iter()
+            .position(|t| t.protocol == tag.protocol && t.uid == tag.uid)
+        {
+            self.read_tags[pos] = tag.clone();
+        } else {
+            self.read_tags.insert(0, tag.clone());
+            if self.read_tags.len() > 32 {
+                self.read_tags.pop();
+            }
+        }
+        if self.stack.contains(View::ReadWait) {
+            self.polling = false;
+            self.selected_tag = Some(tag);
+            self.summary_nav.set_len(5);
+            self.summary_nav.select(0);
+            self.stack
+                .replace_in_place(View::ReadWait, View::TagSummary);
+        }
+    }
+
+    pub fn set_vault_tags(&mut self, tags: Vec<NfcTag>) {
+        self.vault_tags = tags;
+        self.saved_nav.set_len(self.vault_tags.len());
+    }
+
+    fn toggle_help(&mut self) {
+        if self.stack.current() != View::Help {
+            self.help_nav.select(0);
+        }
+        self.stack.toggle(View::Help);
+    }
+
+    fn open_raw(&mut self, tag: NfcTag) {
+        self.selected_tag = Some(tag.clone());
+        let extra = tag.pages.len().min(8);
+        self.raw_nav.set_len(5 + extra + self.logs.len().min(6));
+        self.raw_nav.select(0);
+        self.stack.push(View::Raw);
+    }
+
+    fn start_emulate_tag(&mut self, tag: NfcTag) -> Vec<Effect> {
+        if self.stealth && !self.demo {
+            self.toast = "Blocked: Stealth ON".into();
+            return Vec::new();
+        }
+        if !tag.emulatable() {
+            self.toast = "NFC-A/F only".into();
+            return Vec::new();
+        }
+        self.polling = false;
+        self.emul_target = Some(tag.clone());
+        self.emulating = true;
+        self.reader_field = self.demo;
+        self.activations = u32::from(self.demo);
+        self.emul_nav.select(0);
+        self.stack.push(View::Emulate);
+        vec![Effect::StopPoll, Effect::StartEmulate(tag)]
+    }
+
+    fn quick_emulate(&mut self) -> Vec<Effect> {
+        let candidate = self
+            .selected_tag
+            .clone()
+            .or_else(|| self.vault_tags.iter().find(|t| t.emulatable()).cloned())
+            .or_else(|| self.read_tags.iter().find(|t| t.emulatable()).cloned());
+        if let Some(tag) = candidate {
+            self.start_emulate_tag(tag)
+        } else {
+            self.toast = "Read a tag first".into();
+            Vec::new()
+        }
+    }
+
+    fn open_home_selection(&mut self) -> Vec<Effect> {
+        match self.home_nav.sel {
+            0 => {
+                if self.stealth && !self.demo {
+                    self.toast = "Blocked: Stealth ON".into();
+                    return Vec::new();
+                }
+                self.polling = true;
+                self.stack.push(View::ReadWait);
+                vec![Effect::StartPoll]
+            }
+            1 => {
+                self.stack.push(View::Saved);
+                vec![Effect::ReloadVault]
+            }
+            _ => self.quick_emulate(),
+        }
+    }
+
+    fn step_back(&mut self, quit_at_root: bool) -> Vec<Effect> {
+        let leaving = self.stack.current();
+        if self.stack.pop() {
+            match leaving {
+                View::ReadWait if self.polling => {
+                    self.polling = false;
+                    vec![Effect::StopPoll]
+                }
+                View::Emulate if self.emulating => {
+                    self.emulating = false;
+                    self.reader_field = false;
+                    vec![Effect::StopEmulate]
+                }
+                _ => Vec::new(),
+            }
+        } else if quit_at_root {
+            vec![Effect::Quit]
+        } else {
+            Vec::new()
+        }
+    }
+
+    pub fn on_key(&mut self, key: DeckKey) -> Vec<Effect> {
+        if matches!(key, DeckKey::Help | DeckKey::Soft(4)) {
+            self.toggle_help();
+            return Vec::new();
+        }
+        match key {
+            DeckKey::Esc | DeckKey::Soft(0) => return self.step_back(true),
+            DeckKey::Back => return self.step_back(false),
+            _ => {}
+        }
+        match self.stack.current() {
+            View::Preflight => match key {
+                DeckKey::Enter | DeckKey::Soft(1) => vec![Effect::RetryPreflight],
+                DeckKey::Soft(2) => {
+                    self.demo = true;
+                    self.preflight.ready = true;
+                    self.stack.reset(View::Home);
+                    vec![Effect::EnterDemo]
+                }
+                DeckKey::Up => {
+                    self.pre_nav.up();
+                    Vec::new()
+                }
+                DeckKey::Down => {
+                    self.pre_nav.down();
+                    Vec::new()
+                }
+                _ => Vec::new(),
+            },
+            View::Home => match key {
+                DeckKey::Up => {
+                    self.home_nav.up();
+                    Vec::new()
+                }
+                DeckKey::Down => {
+                    self.home_nav.down();
+                    Vec::new()
+                }
+                DeckKey::Enter | DeckKey::Soft(1) => self.open_home_selection(),
+                DeckKey::Soft(2) => {
+                    self.stack.push(View::Saved);
+                    vec![Effect::ReloadVault]
+                }
+                DeckKey::Soft(3) => self.quick_emulate(),
+                _ => Vec::new(),
+            },
+            View::ReadWait => match key {
+                DeckKey::Enter | DeckKey::Soft(1) => {
+                    if self.polling {
+                        self.polling = false;
+                        vec![Effect::StopPoll]
+                    } else if self.stealth && !self.demo {
+                        self.toast = "Blocked: Stealth ON".into();
+                        Vec::new()
+                    } else {
+                        self.polling = true;
+                        vec![Effect::StartPoll]
+                    }
+                }
+                _ => Vec::new(),
+            },
+            View::TagSummary => match key {
+                DeckKey::Enter | DeckKey::Soft(1) => {
+                    if let Some(tag) = self.selected_tag.clone() {
+                        vec![Effect::SaveTag(tag)]
+                    } else {
+                        Vec::new()
+                    }
+                }
+                DeckKey::Soft(2) => {
+                    if let Some(tag) = self.selected_tag.clone() {
+                        self.start_emulate_tag(tag)
+                    } else {
+                        Vec::new()
+                    }
+                }
+                DeckKey::Soft(3) => {
+                    if let Some(tag) = self.selected_tag.clone() {
+                        self.open_raw(tag);
+                    }
+                    Vec::new()
+                }
+                DeckKey::Up => {
+                    self.summary_nav.up();
+                    Vec::new()
+                }
+                DeckKey::Down => {
+                    self.summary_nav.down();
+                    Vec::new()
+                }
+                _ => Vec::new(),
+            },
+            View::Saved => match key {
+                DeckKey::Up => {
+                    self.saved_nav.up();
+                    Vec::new()
+                }
+                DeckKey::Down => {
+                    self.saved_nav.down();
+                    Vec::new()
+                }
+                DeckKey::PageUp => {
+                    self.saved_nav.page_up();
+                    Vec::new()
+                }
+                DeckKey::PageDown => {
+                    self.saved_nav.page_down();
+                    Vec::new()
+                }
+                DeckKey::Enter | DeckKey::Soft(1) => {
+                    if let Some(tag) = self.vault_tags.get(self.saved_nav.sel).cloned() {
+                        self.selected_tag = Some(tag);
+                        self.summary_nav.set_len(5);
+                        self.summary_nav.select(0);
+                        self.stack.push(View::TagSummary);
+                    }
+                    Vec::new()
+                }
+                DeckKey::Soft(2) => {
+                    if let Some(tag) = self.vault_tags.get(self.saved_nav.sel).cloned() {
+                        self.start_emulate_tag(tag)
+                    } else {
+                        Vec::new()
+                    }
+                }
+                _ => Vec::new(),
+            },
+            View::Emulate => match key {
+                DeckKey::Enter | DeckKey::Soft(1) => {
+                    if self.emulating {
+                        self.emulating = false;
+                        self.reader_field = false;
+                        vec![Effect::StopEmulate]
+                    } else if let Some(tag) = self.emul_target.clone() {
+                        self.emulating = true;
+                        vec![Effect::StartEmulate(tag)]
+                    } else {
+                        Vec::new()
+                    }
+                }
+                DeckKey::Soft(3) => {
+                    if let Some(tag) = self.emul_target.clone() {
+                        self.open_raw(tag);
+                    }
+                    Vec::new()
+                }
+                DeckKey::Up => {
+                    self.emul_nav.up();
+                    Vec::new()
+                }
+                DeckKey::Down => {
+                    self.emul_nav.down();
+                    Vec::new()
+                }
+                _ => Vec::new(),
+            },
+            View::Raw => match key {
+                DeckKey::Enter | DeckKey::Soft(1) => {
+                    if let Some(tag) = self.selected_tag.clone() {
+                        vec![Effect::SaveTag(tag)]
+                    } else {
+                        Vec::new()
+                    }
+                }
+                DeckKey::Soft(2) => {
+                    if let Some(tag) = &self.selected_tag {
+                        let tgt = Target::new(Kind::Serial, tag.uid_compact(), APP, &tag.card_type);
+                        self.toast = "Sent to Hub".into();
+                        vec![Effect::PushHub(tgt)]
+                    } else {
+                        Vec::new()
+                    }
+                }
+                DeckKey::Up => {
+                    self.raw_nav.up();
+                    Vec::new()
+                }
+                DeckKey::Down => {
+                    self.raw_nav.down();
+                    Vec::new()
+                }
+                _ => Vec::new(),
+            },
+            View::Help => match key {
+                DeckKey::Enter => {
+                    self.stack.pop();
+                    Vec::new()
+                }
+                DeckKey::Up => {
+                    self.help_nav.up();
+                    Vec::new()
+                }
+                DeckKey::Down => {
+                    self.help_nav.down();
+                    Vec::new()
+                }
+                _ => Vec::new(),
+            },
+        }
+    }
+
+    pub fn render(&self) -> Screen {
+        let mut chips = Vec::new();
+        if self.demo {
+            chips.push(Chip::new("DEMO", Tone::Warn));
+        }
+        chips.push(self.storage_chip());
+        let close = Softkey::close(!self.stack.at_root());
+
+        match self.stack.current() {
+            View::Preflight => {
+                let items = vec![
+                    Kv::new("Required", self.preflight.expected.clone()).tone(Tone::Accent),
+                    Kv::new("Detected", self.preflight.detected.clone()).tone(Tone::Warn),
+                    Kv::new("Next Step", self.preflight.fix_hint.clone()),
+                    Kv::new("Demo", "Press [6] Demo to explore sample tags").tone(Tone::Ok),
+                ];
+                Screen {
+                    title: "Setup".into(),
+                    chips,
+                    softkeys: vec![
+                        close,
+                        Softkey::new("Retry"),
+                        Softkey::new("Demo"),
+                        Softkey::none(),
+                        Softkey::new("Help"),
+                    ],
+                    toast: self.toast.clone(),
+                    body: Body::Detail(
+                        Detail::windowed("Hardware Check", &self.pre_nav, &items).key_w(68),
+                    ),
+                    ..Default::default()
+                }
+            }
+            View::Home => {
+                let saved_sub = if self.vault_tags.is_empty() {
+                    "No saved tags yet - read one first".into()
+                } else {
+                    format!("{} saved badge(s) ready to browse", self.vault_tags.len())
+                };
+                let rows = [
+                    (
+                        "1. Read Tag",
+                        "Hold a card or tag on top of the Cap",
+                        if self.polling { "[ON]" } else { "" },
+                    ),
+                    ("2. Saved Tags", saved_sub.as_str(), ""),
+                    (
+                        "3. Quick Emulate",
+                        "Present a saved tag ID to a reader",
+                        if self.emulating { "[ON]" } else { "" },
+                    ),
+                ];
+                let table = Table::windowed(HOME_COLS, &self.home_nav, |i| {
+                    let (title, sub, badge) = rows[i];
+                    Row::new([title.to_string()])
+                        .sub(sub)
+                        .badge(badge, Tone::Ok)
+                })
+                .header("Choose an NFC action")
+                .badge(276, 36);
+                Screen {
+                    title: "Home".into(),
+                    chips,
+                    softkeys: vec![
+                        close,
+                        Softkey::new("Select"),
+                        Softkey::new("Saved"),
+                        Softkey::new("Emulate"),
+                        Softkey::new("Help"),
+                    ],
+                    toast: self.toast.clone(),
+                    body: Body::Table(table),
+                    ..Default::default()
+                }
+            }
+            View::ReadWait => {
+                let items = vec![
+                    Kv::new(
+                        "Prompt",
+                        if self.polling {
+                            "Hold tag against top of Cap..."
+                        } else {
+                            "Scanner paused - press Scan"
+                        },
+                    )
+                    .tone(if self.polling {
+                        Tone::Accent
+                    } else {
+                        Tone::Dim
+                    }),
+                    Kv::new(
+                        "Field",
+                        if self.polling {
+                            "Active pulse (13.56 MHz)"
+                        } else {
+                            "Off"
+                        },
+                    )
+                    .tone(if self.polling { Tone::Ok } else { Tone::Dim }),
+                    Kv::new("Supports", "NTAG, MIFARE, FeliCa, ISO tags"),
+                    Kv::new("Tip", "Keep tag flat for 1 second"),
+                ];
+                Screen {
+                    title: "Read Tag".into(),
+                    chips,
+                    softkeys: vec![
+                        close,
+                        Softkey::new(if self.polling { "Pause" } else { "Scan" })
+                            .active(self.polling),
+                        Softkey::none(),
+                        Softkey::none(),
+                        Softkey::new("Help"),
+                    ],
+                    busy: self.polling,
+                    toast: self.toast.clone(),
+                    body: Body::Detail(
+                        Detail::windowed("Waiting for Tag", &self.summary_nav, &items).key_w(60),
+                    ),
+                    ..Default::default()
+                }
+            }
+            View::TagSummary => {
+                let emul_ok = self.selected_tag.as_ref().is_some_and(NfcTag::emulatable);
+                let items = self
+                    .selected_tag
+                    .as_ref()
+                    .map(|t| {
+                        vec![
+                            Kv::new("Card", plain_card_title(t)).tone(Tone::Accent),
+                            Kv::new("UID", plain_uid(t)),
+                            Kv::new("Content", fit_px(&plain_content_summary(t), 232))
+                                .tone(Tone::Ok),
+                            Kv::new(
+                                "Emulate",
+                                if t.emulatable() {
+                                    "Ready (press [6] Emulate)"
+                                } else {
+                                    "Read-only format"
+                                },
+                            ),
+                            Kv::new(
+                                "Storage",
+                                if self.vault_locked() {
+                                    "Temp RAM (vault locked)"
+                                } else {
+                                    "Unlocked Vault"
+                                },
+                            )
+                            .tone(if self.vault_locked() {
+                                Tone::Dim
+                            } else {
+                                Tone::Ok
+                            }),
+                        ]
+                    })
+                    .unwrap_or_default();
+                Screen {
+                    title: "Tag Found".into(),
+                    chips,
+                    softkeys: vec![
+                        close,
+                        Softkey::new("Save"),
+                        Softkey::new("Emulate").enabled(emul_ok),
+                        Softkey::new("Raw"),
+                        Softkey::new("Help"),
+                    ],
+                    toast: self.toast.clone(),
+                    body: Body::Detail(
+                        Detail::windowed("Tag Summary", &self.summary_nav, &items).key_w(60),
+                    ),
+                    ..Default::default()
+                }
+            }
+            View::Saved => {
+                let table = Table::windowed(SAVED_COLS, &self.saved_nav, |i| {
+                    let t = &self.vault_tags[i];
+                    let title = format!("{} · {}", t.card_type, plain_content_summary(t));
+                    Row::new([fit_px(&title, 232)])
+                        .sub(format!("UID {}", plain_uid(t)))
+                        .badge(t.protocol.badge(), Tone::Accent)
+                })
+                .header(format!("Saved Badges ({})", self.vault_tags.len()))
+                .badge(252, 58)
+                .empty("No saved tags yet");
+                Screen {
+                    title: "Saved Tags".into(),
+                    chips,
+                    softkeys: vec![
+                        close,
+                        Softkey::new("Open"),
+                        Softkey::new("Emulate"),
+                        Softkey::none(),
+                        Softkey::new("Help"),
+                    ],
+                    toast: self.toast.clone(),
+                    body: Body::Table(table),
+                    ..Default::default()
+                }
+            }
+            View::Emulate => {
+                let (card, uid) = self
+                    .emul_target
+                    .as_ref()
+                    .map(|t| (plain_card_title(t), plain_uid(t)))
+                    .unwrap_or_else(|| ("No tag selected".into(), "-".into()));
+                let status = if !self.emulating {
+                    "Stopped"
+                } else if self.reader_field {
+                    "Reader Field Detected!"
+                } else {
+                    "Waiting for external reader..."
+                };
+                let items = vec![
+                    Kv::new("Card", card).tone(Tone::Accent),
+                    Kv::new("UID", uid),
+                    Kv::new("Status", status).tone(if self.reader_field {
+                        Tone::Ok
+                    } else {
+                        Tone::Warn
+                    }),
+                    Kv::new("Taps", self.activations.to_string()),
+                ];
+                Screen {
+                    title: "Emulate".into(),
+                    chips,
+                    softkeys: vec![
+                        close,
+                        Softkey::new(if self.emulating { "Stop" } else { "Start" })
+                            .active(self.emulating),
+                        Softkey::none(),
+                        Softkey::new("Raw"),
+                        Softkey::new("Help"),
+                    ],
+                    busy: self.emulating,
+                    toast: self.toast.clone(),
+                    body: Body::Detail(
+                        Detail::windowed("Card Emulation", &self.emul_nav, &items).key_w(64),
+                    ),
+                    ..Default::default()
+                }
+            }
+            View::Raw => {
+                let mut items = Vec::new();
+                if let Some(t) = &self.selected_tag {
+                    items.push(Kv::new("Protocol", t.protocol.label()));
+                    items.push(Kv::new(
+                        "ATQA",
+                        t.atqa
+                            .map(|a| format_hex_spaced(&a))
+                            .unwrap_or_else(|| "-".into()),
+                    ));
+                    items.push(Kv::new(
+                        "SAK",
+                        t.sak
+                            .map(|s| format!("0x{s:02X}"))
+                            .unwrap_or_else(|| "-".into()),
+                    ));
+                    items.push(Kv::new(
+                        "Pages",
+                        format!("{} read / {} total", t.pages.len(), t.pages_total),
+                    ));
+                    items.push(Kv::new("UID Hex", t.uid_hex()));
+                    for (idx, page) in t.pages.iter().take(8).enumerate() {
+                        items.push(Kv::new(format!("Page {idx:02}"), format_hex_spaced(page)));
+                    }
+                }
+                for (i, line) in self.logs.iter().rev().take(6).enumerate() {
+                    items.push(Kv::new(format!("Log {i}"), line.clone()).tone(Tone::Dim));
+                }
+                Screen {
+                    title: "Raw Hex".into(),
+                    chips,
+                    softkeys: vec![
+                        close,
+                        Softkey::new("Save"),
+                        Softkey::new("->Hub"),
+                        Softkey::none(),
+                        Softkey::new("Help"),
+                    ],
+                    toast: self.toast.clone(),
+                    body: Body::Detail(
+                        Detail::windowed("Advanced Tag Details", &self.raw_nav, &items).key_w(60),
+                    ),
+                    ..Default::default()
+                }
+            }
+            View::Help => {
+                let items = vec![
+                    Kv::new("What", "Read, save & emulate NFC tags"),
+                    Kv::new("Hardware", "Cap CC1101 + NFC (built-in antenna)"),
+                    Kv::new("Keys", "D-Pad Move · Enter OK · 4-8 Softkeys"),
+                    Kv::new("Storage", "Vault when unlocked, else temp RAM"),
+                    Kv::new("Tip", "No external antenna needed for NFC"),
+                ];
+                Screen {
+                    title: "Help".into(),
+                    chips,
+                    softkeys: vec![
+                        close,
+                        Softkey::none(),
+                        Softkey::none(),
+                        Softkey::none(),
+                        Softkey::new("Help").active(true),
+                    ],
+                    body: Body::Detail(
+                        Detail::windowed("NFC Quick Help", &self.help_nav, &items).key_w(68),
+                    ),
+                    ..Default::default()
+                }
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn progressive_flow_preflight_demo_summary_and_modal_safe_stack() {
+        let mut m = Model::new(
+            false,
+            PreflightCheck {
+                ready: false,
+                expected: "Cap CC1101 + NFC".into(),
+                detected: "No Cap detected".into(),
+                fix_hint: "Seat Cap".into(),
+                can_pause_mesh: false,
+                ..Default::default()
+            },
+            None,
+        );
+        assert_eq!(m.view(), View::Preflight);
+        assert_eq!(m.render().softkeys[0].label, "Close");
+        assert_eq!(m.render().softkeys[4].label, "Help");
+        // Back at root does not quit; Esc/Soft(0) quits.
+        assert!(m.on_key(DeckKey::Back).is_empty());
+        assert_eq!(m.on_key(DeckKey::Esc), vec![Effect::Quit]);
+
+        m.on_key(DeckKey::Soft(2));
+        assert!(m.demo);
+        assert_eq!(m.view(), View::Home);
+
+        // Open ReadWait, open Help modal over it, receive tag -> Help stays open, pop lands on TagSummary!
+        m.on_key(DeckKey::Enter);
+        assert_eq!(m.view(), View::ReadWait);
+        m.on_key(DeckKey::Help);
+        assert_eq!(m.view(), View::Help);
+        m.record_tag(crate::mock_tags()[0].clone());
+        assert_eq!(m.view(), View::Help);
+        m.on_key(DeckKey::Soft(4));
+        assert_eq!(m.view(), View::TagSummary);
+
+        let scr = m.render();
+        assert_eq!(scr.softkeys[0].label, "Back");
+        assert_eq!(scr.softkeys[1].label, "Save");
+        assert_eq!(scr.softkeys[2].label, "Emulate");
+        assert_eq!(scr.softkeys[3].label, "Raw");
+        assert_eq!(scr.softkeys[4].label, "Help");
+        let summary = scr.text();
+        assert!(summary.contains("URL: kali.org"), "{summary}");
+        assert!(!summary.contains("ATQA"), "{summary}");
+
+        m.on_key(DeckKey::Soft(3));
+        assert_eq!(m.view(), View::Raw);
+        assert!(m.render().text().contains("ATQA"));
+        m.on_key(DeckKey::Help);
+        assert_eq!(m.view(), View::Help);
+        assert!(m.render().softkeys[4].active);
+        m.on_key(DeckKey::Back);
+        assert_eq!(m.view(), View::Raw);
+        m.on_key(DeckKey::Back);
+        assert_eq!(m.view(), View::TagSummary);
+        m.on_key(DeckKey::Back);
+        assert_eq!(m.view(), View::Home);
+    }
+}

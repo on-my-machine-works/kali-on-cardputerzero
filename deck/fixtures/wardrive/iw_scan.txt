@@ -1,0 +1,48 @@
+BSS aa:bb:cc:11:22:01(on wlan0)
+	freq: 2437
+	capability: ESS Privacy
+	signal: -54.00 dBm
+	SSID: CorpNet-Guest
+	DS Parameter set: channel 6
+	RSN:	 * Version: 1
+		 * Pairwise ciphers: CCMP
+		 * Authentication suites: PSK
+BSS aa:bb:cc:11:22:02(on wlan0)
+	freq: 2412
+	capability: ESS Privacy
+	signal: -67.00 dBm
+	SSID: 5G-IoT-Backhaul
+	DS Parameter set: channel 1
+	RSN:	 * Version: 1
+		 * Pairwise ciphers: CCMP
+		 * Authentication suites: SAE PSK
+BSS aa:bb:cc:11:22:03(on wlan0)
+	freq: 2462
+	capability: ESS Privacy
+	signal: -79.00 dBm
+	SSID:
+	DS Parameter set: channel 11
+	RSN:	 * Version: 1
+		 * Pairwise ciphers: CCMP
+		 * Authentication suites: IEEE 802.1X
+BSS aa:bb:cc:11:22:04(on wlan0)
+	freq: 2437
+	capability: ESS
+	signal: -72.00 dBm
+	SSID: PublicCafe, Free
+	DS Parameter set: channel 6
+BSS aa:bb:cc:11:22:05(on wlan0)
+	freq: 5180
+	capability: ESS Privacy
+	signal: -61.00 dBm
+	SSID: Lab-Watch-5G
+	RSN:	 * Version: 1
+		 * Pairwise ciphers: CCMP
+		 * Authentication suites: SAE
+BSS aa:bb:cc:11:22:06(on wlan0)
+	freq: 2422
+	capability: ESS Privacy
+	signal: -84.00 dBm
+	SSID: Legacy-Printer
+	WPA:	 * Version: 1
+		 * Authentication suites: PSK

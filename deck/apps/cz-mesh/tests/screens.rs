@@ -1,0 +1,119 @@
+use cz_kit::keys::DeckKey;
+use cz_kit::shot;
+use cz_mesh::state::View;
+use slint::ComponentHandle;
+
+fn assert_native_softkeys(app: &cz_mesh::App) {
+    let sk = app.inspect(|m| m.render().softkeys).unwrap();
+    assert_eq!(sk.len(), 5);
+    assert!(matches!(sk[0].label.as_str(), "Close" | "Back"));
+    assert_eq!(sk[4].label, "Help");
+}
+
+#[test]
+fn mesh_progressive_chat_nodes_pipe_and_shots() {
+    let _g = shot::install();
+    std::env::set_var("CZ_STEALTH", "off");
+    std::env::set_var("CZ_THEME", "kali-dark");
+
+    // 0a. Wrong Cap Attached (Cap CC1101 + NFC): no Start or Guide offered.
+    std::env::set_var("CZ_MOCK_PREFLIGHT", "wrong-cap");
+    {
+        let app = cz_mesh::App::new().unwrap();
+        app.ui.show().unwrap();
+        assert_eq!(app.inspect(|m| m.view()).unwrap(), View::Preflight);
+        let sk = app.inspect(|m| m.render().softkeys).unwrap();
+        assert_eq!(sk[1].label, "Retry");
+        assert_eq!(sk[2].label, "Demo");
+        assert_eq!(sk[3].label, "");
+        assert_native_softkeys(&app);
+        let f = shot::capture();
+        f.assert_chrome();
+        f.save_png(shot::shot_dir().join("cz-mesh_0a_wrong_cap.png"));
+    }
+
+    // 0b. Setup Needed (LoRa Cap present, meshtasticd missing) + [7] Guide drill-down.
+    std::env::set_var("CZ_MOCK_PREFLIGHT", "setup-needed");
+    {
+        let app = cz_mesh::App::new().unwrap();
+        app.ui.show().unwrap();
+        let w = app.ui.window();
+        assert_eq!(app.inspect(|m| m.view()).unwrap(), View::Preflight);
+        let sk = app.inspect(|m| m.render().softkeys).unwrap();
+        assert_eq!(sk[3].label, "Guide");
+        assert_native_softkeys(&app);
+        let f = shot::capture();
+        f.assert_chrome();
+        f.save_png(shot::shot_dir().join("cz-mesh_0b_setup_needed.png"));
+
+        shot::press(w, DeckKey::Soft(3));
+        assert_eq!(app.inspect(|m| m.view()).unwrap(), View::SetupGuide);
+        assert_native_softkeys(&app);
+        let fg = shot::capture();
+        fg.assert_chrome();
+        fg.save_png(shot::shot_dir().join("cz-mesh_0c_setup_guide.png"));
+
+        shot::press(w, DeckKey::Soft(0));
+        assert_eq!(app.inspect(|m| m.view()).unwrap(), View::Preflight);
+    }
+
+    // 0c. Service Stopped (hardware + binary ready; [5] Start requires TxConfirm).
+    std::env::set_var("CZ_MOCK_PREFLIGHT", "service-stopped");
+    let app = cz_mesh::App::new().unwrap();
+    app.ui.show().unwrap();
+    let w = app.ui.window();
+    let save = |name: &str| {
+        assert_native_softkeys(&app);
+        let f = shot::capture();
+        f.assert_chrome();
+        f.save_png(shot::shot_dir().join(format!("cz-mesh_{name}.png")));
+    };
+
+    assert_eq!(app.inspect(|m| m.view()).unwrap(), View::Preflight);
+    assert_eq!(
+        app.inspect(|m| m.render().softkeys[1].label.clone())
+            .unwrap(),
+        "Start"
+    );
+    save("0_preflight");
+
+    // Pressing [5] Start requires RP-SMA antenna confirmation first.
+    shot::press(w, DeckKey::Soft(1));
+    assert_eq!(app.inspect(|m| m.view()).unwrap(), View::TxConfirm);
+    shot::press(w, DeckKey::Soft(0));
+    assert_eq!(app.inspect(|m| m.view()).unwrap(), View::Preflight);
+
+    shot::press(w, DeckKey::Soft(2));
+    assert_eq!(app.inspect(|m| m.view()).unwrap(), View::Chat);
+    assert_eq!(app.inspect(|m| m.messages.len()).unwrap(), 3);
+    save("1_home");
+
+    // Nodes tab via [6] View softkey.
+    shot::press(w, DeckKey::Soft(2));
+    assert_eq!(app.inspect(|m| m.view()).unwrap(), View::Nodes);
+    save("2_active_or_detail");
+
+    // Alert Pipe tab via [6] View softkey + RP-SMA antenna confirm + enable.
+    shot::press(w, DeckKey::Soft(2));
+    assert_eq!(app.inspect(|m| m.view()).unwrap(), View::AlertPipe);
+    shot::press(w, DeckKey::Soft(1));
+    assert_eq!(app.inspect(|m| m.view()).unwrap(), View::TxConfirm);
+    shot::press(w, DeckKey::Soft(1));
+    assert_eq!(app.inspect(|m| m.view()).unwrap(), View::AlertPipe);
+    assert!(app.inspect(|m| m.pipe.enabled).unwrap());
+    save("2b_secondary");
+
+    // Stage 3 Advanced via [7] Adv.
+    shot::press(w, DeckKey::Soft(3));
+    assert_eq!(app.inspect(|m| m.view()).unwrap(), View::Advanced);
+    save("3_advanced");
+
+    // Quick Help via '?' (DeckKey::Help).
+    shot::press(w, DeckKey::Help);
+    assert_eq!(app.inspect(|m| m.view()).unwrap(), View::Help);
+    save("4_help");
+
+    for k in ["CZ_MOCK_PREFLIGHT", "CZ_STEALTH", "CZ_THEME"] {
+        std::env::remove_var(k);
+    }
+}
