@@ -115,6 +115,9 @@ Each row shows `Installed` or the estimated disk space required. Select a row to
 
 The app saves everything in `~/captures/photos`, so the [storage vault](security.md#encrypted-storage-cz-vault) can encrypt it. Under **Storage**, `Vault` means the folder is encrypted and `Local` means it is unencrypted. If the vault is locked, the app shows `Unlock Storage Vault first` and does not start the camera.
 
+> [!NOTE]
+> The CardputerZero camera is a basic module, and its image quality is limited. Use it to record labels, ports, and cabling, not for detailed photos. The lens has a fixed focus. The working distance is about 40–50 cm, and nearer objects are not sharp. `2X` and `4X` crop the sensor and do not add detail.
+
 ### Take a Photo
 
 The arrows on the left show how to adjust zoom and exposure. The right side shows the storage location, any pending saves, the active tag and the screen brightness mode. `Linked` beside the tag means the next photo will include a target.

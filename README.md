@@ -238,7 +238,7 @@ Board support combines [Raspberry Pi Linux](https://github.com/raspberrypi/linux
 | Page | What it covers |
 | :--- | :--- |
 | [Install and First Boot](docs/install.md) | Dual-Boot or Full Replace from Stock OS, flashing from a PC, default access |
-| [Controls, Menus and App Stores](docs/controls.md) | Keymap, built-in menus, QR Scanner, M5 Launcher, `App Manager` |
+| [Controls, Menus and App Stores](docs/controls.md) | Keymap, built-in menus, Field Camera, QR Scanner, M5 Launcher, `App Manager` |
 | [Terminal, Sessions and Web Browser](docs/terminal.md) | Scrollback, sessions, `DECK` mode, the `ov` pager, `tldr`, pictures, the Chawan web browser |
 | [Web KVM in a Browser](docs/web-kvm.md) | The device, the Kali desktop, and the App Deck in a browser |
 | [Security](docs/security.md) | Device lock, login password, SSH keys, `sudo`, one-step hardening, encrypted storage, Stealth Mode, Web KVM PIN |
@@ -247,7 +247,7 @@ Board support combines [Raspberry Pi Linux](https://github.com/raspberrypi/linux
 | [Hotspot and Network Sharing](docs/sharing.md) | Ethernet to a Wi-Fi hotspot, or Wi-Fi to a wired device on `lan0` |
 | [Proxy, Tunnel and VPN](docs/tunnel.md) | Six `cz-tunnel` proxy and VPN scenes, `px` command wrapper, profile import |
 | [Kali Desktop over HDMI or VNC](docs/desktop.md) | On-demand Sway desktop over HDMI, VNC, or a browser tab |
-| [Hardware Support](docs/hardware.md) | Chips, drivers, and tools, port and Cap notes, battery life |
+| [Hardware Support](docs/hardware.md) | Chips, drivers, and tools, camera limits, port and Cap notes, battery life |
 | [Flipper Zero Unleashed](docs/flipper-zero-unleashed.md) | The experimental Flipper Zero emulator and its hardware bridges |
 | [Build, Deploy and Test](docs/building.md) | Build the image, deploy live, run the checks, repository layout |
 | [Licenses and Attribution](docs/licenses.md) | The license of each component |

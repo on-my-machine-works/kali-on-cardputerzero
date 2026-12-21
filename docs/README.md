@@ -21,7 +21,7 @@ These pages explain how to install, use, and build Kali Linux Cyberdeck Edition 
 - [Hotspot and Network Sharing](sharing.md): share Ethernet as a Wi-Fi hotspot, or share Wi-Fi with a wired device on `lan0`.
 - [Proxy, Tunnel and VPN](tunnel.md): six `cz-tunnel` scenes for proxies and VPNs, the `px` command wrapper, and profile import.
 - [Kali Desktop over HDMI or VNC](desktop.md): the on-demand Sway desktop, and how to drive it from the CardputerZero keyboard.
-- [Hardware Support](hardware.md): the chip, driver, and tools for each part, notes on the ports, [Cap and 14-pin header settings](hardware.md#14-pin-header-and-caps), and measured battery life.
+- [Hardware Support](hardware.md): the chip, driver, and tools for each part, camera limits, notes on the ports, [Cap and 14-pin header settings](hardware.md#14-pin-header-and-caps), and measured battery life.
 - [Flipper Zero Unleashed](flipper-zero-unleashed.md): the experimental Flipper Zero system emulator and its hardware bridges.
 
 ## Develop
