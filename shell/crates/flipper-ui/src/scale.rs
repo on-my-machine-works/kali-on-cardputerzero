@@ -755,7 +755,7 @@ fn reflow_monochrome_ui(
     // First reflow every source row `sy in 13..130` horizontally from `256 -> 320`
     // in column-coherent horizontal bands so vertical borders, frames, scrollbars,
     // and gauges never tear.
-    let mut body_rows = vec![[canvas; 320]; src_body_h];
+    let mut body_rows = vec![[canvas; crate::PANEL_W as usize]; src_body_h];
     let mut is_sep_row = [false; SRC_BODY_Y1 - SRC_BODY_Y0];
     for (idx, sy) in (SRC_BODY_Y0..SRC_BODY_Y1).enumerate() {
         let ref_v = luma[sy * SRC_W + 128];
@@ -1057,7 +1057,7 @@ fn reflow_band_horizontal(
     luma: &[u8; SRC_W * SRC_H],
     y0: usize,
     y1: usize,
-    out_rows: &mut [[Gray8; 320]],
+    out_rows: &mut [[Gray8; crate::PANEL_W as usize]],
     pal: &Palette,
 ) {
     const EXTRA: usize = 64;
@@ -1292,7 +1292,7 @@ fn reflow_band_horizontal(
         for sx in 0..SRC_W {
             let px = blend_rgb(pal.black, pal.white, luma[srow + sx]);
             for _ in 0..col_repeats[sx] {
-                if dx < 320 {
+                if dx < crate::PANEL_W as usize {
                     out[dx] = px;
                     dx += 1;
                 }
@@ -1310,9 +1310,9 @@ mod tests {
     fn a_frame_of_one_value_keeps_it() {
         let (pw, ph) = (u32::from(crate::PANEL_W), u32::from(crate::PANEL_H));
         let col = Gray8::from_rgb(44, 132, 245);
-        let src = vec![col; 320 * 200];
+        let src = vec![col; 320 * 200]; // not-a-panel-dimension
         let mut dst = vec![Gray8(0); (pw * ph) as usize];
-        fit(&src, 320, 200, &mut dst, pw, ph);
+        fit(&src, 320, 200, &mut dst, pw, ph); // not-a-panel-dimension
         let middle = (ph / 2 * pw + pw / 2) as usize;
         assert_eq!(dst[middle], col, "the middle is the image");
         assert_eq!(dst[(ph / 2 * pw) as usize].0, 0, "the left margin is untouched");

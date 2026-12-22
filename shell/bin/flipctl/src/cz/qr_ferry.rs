@@ -1187,8 +1187,8 @@ mod tests {
                     QR_CANVAS_Y + frame.inset_px + frame.modules as u32 * frame.module_px;
                 let right_px =
                     QR_CANVAS_X + frame.inset_px + frame.modules as u32 * frame.module_px;
-                assert!(bottom_px + QUIET_MODULES * frame.module_px <= 170);
-                assert!(right_px + QUIET_MODULES * frame.module_px <= 170);
+                assert!(bottom_px + QUIET_MODULES * frame.module_px <= u32::from(flipper_ui::PANEL_H));
+                assert!(right_px + QUIET_MODULES * frame.module_px <= u32::from(flipper_ui::PANEL_H));
             }
         }
 
@@ -1220,7 +1220,7 @@ mod tests {
                             y < QR_CANVAS_Y + QR_CANVAS_MAX - quiet,
                             "bottom quiet zone clipped at y={y}"
                         );
-                        assert!(y < 170);
+                        assert!(y < u32::from(flipper_ui::PANEL_H));
                     }
                 }
             }

@@ -539,7 +539,10 @@ mod tests {
         apply(&ui, s);
         ui.show().expect("show");
         let frame = flipctl_app::render::frame(&window);
-        assert_eq!(frame.len(), 320 * 170 * 3);
+        assert_eq!(
+            frame.len(),
+            usize::from(flipctl_app::theme::PANEL_W) * usize::from(flipctl_app::theme::PANEL_H) * 3
+        );
         frame
     }
 

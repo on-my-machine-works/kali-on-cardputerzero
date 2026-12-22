@@ -575,12 +575,15 @@ mod tests {
         m.tick(Duration::from_millis(50));
         draw(&ui, &mut m);
         ui.show().expect("show");
+        let frame_bytes = usize::from(flipctl_app::theme::PANEL_W)
+            * usize::from(flipctl_app::theme::PANEL_H)
+            * 3;
         let frame = flipctl_app::render::frame(&window);
-        assert_eq!(frame.len(), 320 * 170 * 3);
+        assert_eq!(frame.len(), frame_bytes);
 
         m.page = View::Graph;
         draw(&ui, &mut m);
         let graph_frame = flipctl_app::render::frame(&window);
-        assert_eq!(graph_frame.len(), 320 * 170 * 3);
+        assert_eq!(graph_frame.len(), frame_bytes);
     }
 }

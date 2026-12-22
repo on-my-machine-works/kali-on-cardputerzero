@@ -3,9 +3,9 @@
 //! Nothing in cz-deck reflows: every screen is laid out against these constants.
 
 /// Panel width (ST7789v3 landscape).
-pub const WIDTH: u32 = 320;
+pub const WIDTH: u32 = flipctl_app::theme::PANEL_W as u32;
 /// Panel height.
-pub const HEIGHT: u32 = 170;
+pub const HEIGHT: u32 = flipctl_app::theme::PANEL_H as u32;
 /// The shell's status bar (`status_bar_h`).
 pub const STATUS_H: u32 = 13;
 /// The breadcrumb line (`crumb-y`).

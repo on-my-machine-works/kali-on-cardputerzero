@@ -40,7 +40,7 @@ fn shutdown_reaps_everything_within_300ms_and_removes_temps() {
     let t = Instant::now();
     shutdown();
     let took = t.elapsed();
-    assert!(took <= Duration::from_millis(320), "shutdown took {took:?}");
+    assert!(took <= Duration::from_millis(320), "shutdown took {took:?}"); // not-a-panel-dimension
     for g in pgids {
         assert!(unsafe { libc::kill(-g, 0) } != 0, "group {g} survived shutdown");
     }

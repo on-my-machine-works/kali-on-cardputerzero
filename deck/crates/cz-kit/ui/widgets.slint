@@ -37,7 +37,7 @@ export struct DeckKv {
 }
 
 export component DeckTable inherits Rectangle {
-    width: 320px;
+    width: DeckGeom.width;
     height: DeckGeom.body-h;
     in property <[DeckCol]> columns;
     in property <[DeckRow]> rows;
@@ -89,7 +89,7 @@ export component DeckTable inherits Rectangle {
     for r[i] in root.rows: row_box := Rectangle {
         x: 0;
         y: DeckGeom.rows-y + i * root.pitch;
-        width: 320px;
+        width: DeckGeom.width;
         height: root.pitch;
         property <bool> sel: i == root.selected;
         property <bool> has-sub: !root.compact && r.sub != "";
@@ -223,7 +223,7 @@ export component DeckTable inherits Rectangle {
 
 // Heading line + up to 9 key/value lines @ 12px = 124px.
 export component DeckDetail inherits Rectangle {
-    width: 320px;
+    width: DeckGeom.width;
     height: DeckGeom.body-h;
     in property <string> heading;
     in property <[DeckKv]> items;
@@ -253,7 +253,7 @@ export component DeckDetail inherits Rectangle {
     for kv[i] in root.items: Rectangle {
         x: 0;
         y: 15px + i * 12px;
-        width: 320px;
+        width: DeckGeom.width;
         height: 12px;
         property <bool> sel: i == root.selected;
         if i == root.selected: SelectorFrame {
@@ -332,7 +332,7 @@ export component DeckSpark inherits Rectangle {
 
 // A 12px tab line: "1:Bus  2:Probe  3:Read  4:Map", the active tab inverted.
 export component DeckTabs inherits Rectangle {
-    width: 320px;
+    width: DeckGeom.width;
     height: 13px;
     in property <[string]> tabs;
     in property <int> active;
@@ -358,7 +358,7 @@ export component DeckTabs inherits Rectangle {
 
 // One 12px banner line (e.g. the exact nmap or flashrom command preview).
 export component DeckBanner inherits Rectangle {
-    width: 320px;
+    width: DeckGeom.width;
     height: 13px;
     in property <string> text;
     in property <int> tone: 2;

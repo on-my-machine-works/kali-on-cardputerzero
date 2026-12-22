@@ -251,7 +251,7 @@ mod tests {
 
     #[test]
     fn a_quiet_memo_gets_louder_and_a_loud_one_stays() {
-        assert_eq!(louder(&[0, 10, -20]), [0, 160, -320]);
+        assert_eq!(louder(&[0, 10, -20]), [0, 160, -320]); // not-a-panel-dimension
         assert_eq!(louder(&[5000, -10_000]), [10_000, -20_000]);
         assert_eq!(louder(&[300, i16::MIN]), [300, i16::MIN]);
     }

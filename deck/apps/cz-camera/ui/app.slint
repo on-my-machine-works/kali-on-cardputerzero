@@ -1,4 +1,4 @@
-import { DeckScaffold, DeckTheme, DeckChrome, FlipperTheme, PanelFonts, PanelStatus } from "@cz-kit/kit.slint";
+import { DeckScaffold, DeckTheme, DeckGeom, DeckChrome, FlipperTheme, PanelFonts, PanelStatus } from "@cz-kit/kit.slint";
 export { FlipperTheme, PanelStatus, DeckChrome }
 
 export struct RailField {
@@ -314,7 +314,7 @@ export component AppWindow inherits DeckScaffold {
     in property <float> memo-level;
 
     if root.view == 0: Rectangle {
-        width: 320px;
+        width: DeckGeom.width;
         height: 143px;
         if root.show-rails: Rail {
             x: 6px;
@@ -399,7 +399,7 @@ export component AppWindow inherits DeckScaffold {
         }
     }
     if root.view == 1: NotePage {
-        width: 320px;
+        width: DeckGeom.width;
         height: 143px;
         title: root.strip == "" ? "Tag  " + root.note-title : root.strip;
         category: root.note-category;
@@ -409,7 +409,7 @@ export component AppWindow inherits DeckScaffold {
         current: root.note-row;
     }
     if root.view == 2: VoicePage {
-        width: 320px;
+        width: DeckGeom.width;
         height: 143px;
         title: root.memo-title;
         state: root.memo-state;

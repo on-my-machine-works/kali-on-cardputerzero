@@ -60,7 +60,7 @@ fn chrome_geometry_and_keys() {
     assert!(f.any_not(ground, 220, 316, 16, 28), "iface label / chips missing");
     // Five soft tabs over keys 4..8.
     for (i, centre) in [48u32, 104, 160, 216, 272].into_iter().enumerate() {
-        assert!(f.any_not(ground, centre - 20, centre + 20, 157, 170), "soft tab {i} missing");
+        assert!(f.any_not(ground, centre - 20, centre + 20, 157, cz_kit::geometry::HEIGHT), "soft tab {i} missing");
     }
 
     // ---- detail page ----
@@ -78,7 +78,7 @@ fn chrome_geometry_and_keys() {
     f.save_png(shot::shot_dir().join("cz-kit_detail.png"));
 
     // ---- tabs/spark/banner page ----
-    let spark: Vec<f32> = (0..320).map(|i| ((i as f32) / 17.0).sin().abs()).collect();
+    let spark: Vec<f32> = (0..cz_kit::geometry::WIDTH).map(|i| ((i as f32) / 17.0).sin().abs()).collect();
     // Glyphs that only ever arrive at runtime must still be embedded: draw
     // each one alone in the first detail value cell and expect ink.
     ui.set_page(1);

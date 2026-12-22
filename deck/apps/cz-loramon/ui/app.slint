@@ -23,7 +23,7 @@ component MonitorView inherits Rectangle {
     in property <string> spark-left;
     in property <string> spark-right;
 
-    width: 320px;
+    width: DeckGeom.width;
     height: DeckGeom.body-h;
 
     Text {
@@ -47,7 +47,7 @@ component MonitorView inherits Rectangle {
     Rectangle {
         x: 0;
         y: 14px;
-        width: 320px;
+        width: DeckGeom.width;
         height: 1px;
         background: DeckTheme.rule;
     }
@@ -104,7 +104,7 @@ component MonitorView inherits Rectangle {
     Rectangle {
         x: 0;
         y: 78px;
-        width: 320px;
+        width: DeckGeom.width;
         height: 1px;
         background: DeckTheme.rule;
     }

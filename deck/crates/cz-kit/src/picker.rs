@@ -71,7 +71,7 @@ pub struct TargetPicker {
 impl TargetPicker {
     /// `(title, x, w, right)` for `cz_kit::slint_cols!`.
     pub const COLUMNS: &'static [(&'static str, u32, u32, bool)] =
-        &[("Target", 6, 170, false), ("Kind", 182, 34, false), ("Source", 222, 88, false)];
+        &[("Target", 6, 170, false), ("Kind", 182, 34, false), ("Source", 222, 88, false)]; // not-a-panel-dimension
 
     pub fn new(kinds: &[Kind]) -> Self {
         Self {
@@ -162,7 +162,7 @@ impl TargetPicker {
                 let preset = !self.recent.iter().any(|r| r.key() == t.key())
                     && self.presets.iter().any(|p| p.key() == t.key());
                 let row = Row::new([
-                    fit_px(&t.value, 170),
+                    fit_px(&t.value, 170), // not-a-panel-dimension
                     fit_px(t.kind.as_str(), 34),
                     fit_px(if t.source.is_empty() { "-" } else { &t.source }, 88),
                 ]);
@@ -245,6 +245,6 @@ mod tests {
         assert_eq!(rows.len(), 3);
         assert_eq!(rows[0].tone, Tone::Fg);
         assert_eq!(rows[2].tone, Tone::Accent);
-        assert!(rows.iter().all(|r| crate::geometry::row_px(&r.cells[0]) <= 170));
+        assert!(rows.iter().all(|r| crate::geometry::row_px(&r.cells[0]) <= 170)); // not-a-panel-dimension
     }
 }

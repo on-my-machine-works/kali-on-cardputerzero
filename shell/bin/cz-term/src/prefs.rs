@@ -6,8 +6,8 @@ use std::path::PathBuf;
 use crate::term::MAX_ROWS;
 use crate::theme::{Theme, TPREF_COUNT};
 
-pub const LCD_W: usize = 320;
-pub const LCD_H: usize = 170;
+pub const LCD_W: usize = 320; // not-a-panel-dimension
+pub const LCD_H: usize = 170; // not-a-panel-dimension
 pub const TOP_BAR_H: usize = 12;
 pub const BOT_BAR_H: usize = 14;
 

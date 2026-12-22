@@ -1568,16 +1568,18 @@ mod tests {
     #[test]
     fn a_frame_starting_black_is_drawn_unless_it_is_all_black() {
         let orange = Gray8(0xfc10);
-        let mut frame = vec![orange; 320 * 170];
-        frame[..320 * 16].fill(Gray8(0));
+        let pw = usize::from(crate::PANEL_W);
+        let n = pw * usize::from(crate::PANEL_H);
+        let mut frame = vec![orange; n];
+        frame[..pw * 16].fill(Gray8(0));
         assert!(!not_drawn_yet(&frame, 0));
 
         // The empty output is held back however long the app takes.
-        assert!(not_drawn_yet(&vec![Gray8(0); 320 * 170], 0));
-        assert!(not_drawn_yet(&vec![Gray8(0); 320 * 170], 1000));
+        assert!(not_drawn_yet(&vec![Gray8(0); n], 0));
+        assert!(not_drawn_yet(&vec![Gray8(0); n], 1000));
         // One colour that is not black is its ground, let through after a while.
-        assert!(not_drawn_yet(&vec![orange; 320 * 170], 0));
-        assert!(!not_drawn_yet(&vec![orange; 320 * 170], 25));
+        assert!(not_drawn_yet(&vec![orange; n], 0));
+        assert!(!not_drawn_yet(&vec![orange; n], 25));
     }
 
     /// The fit has to turn when the app asked for a turn.

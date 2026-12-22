@@ -71,8 +71,8 @@ export global DeckChrome {
 }
 
 export component DeckScaffold inherits Window {
-    width: 320px;
-    height: 170px;
+    width: DeckGeom.width;
+    height: DeckGeom.height;
     background: FlipperTheme.white;
     default-font-family: PanelFonts.title;
     default-font-size: 16px;
@@ -146,8 +146,8 @@ export component DeckScaffold inherits Window {
     keys := FocusScope {
         x: 0;
         y: 0;
-        width: 320px;
-        height: 170px;
+        width: DeckGeom.width;
+        height: DeckGeom.height;
         // Arrows/Esc are routed before the TextInput sees them, so list
         // navigation keeps working while typing a filter.
         capture-key-pressed(event) => {
@@ -257,7 +257,7 @@ export component DeckScaffold inherits Window {
         body := Rectangle {
             x: 0;
             y: DeckChrome.compact-header ? DeckGeom.status-h : DeckGeom.body-y;
-            width: 320px;
+            width: DeckGeom.width;
             height: DeckGeom.soft-y - self.y;
             clip: true;
             @children
@@ -267,14 +267,14 @@ export component DeckScaffold inherits Window {
         inbar := Rectangle {
             x: 0;
             y: DeckGeom.body-y;
-            width: 320px;
+            width: DeckGeom.width;
             height: 14px;
             visible: DeckChrome.input-active;
             background: DeckTheme.sel-bg;
             Rectangle {
                 x: 0;
                 y: 13px;
-                width: 320px;
+                width: DeckGeom.width;
                 height: 1px;
                 background: FlipperTheme.sel_edge;
             }

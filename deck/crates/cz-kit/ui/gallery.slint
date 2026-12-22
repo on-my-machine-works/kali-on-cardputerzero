@@ -1,6 +1,6 @@
 // Widget gallery: the chrome plus every body widget, for cz-kit's own
 // geometry tests and screenshots (tests/gallery.rs). Not shipped.
-import { DeckBody, DeckView, DeckScaffold, DeckTable, DeckDetail, DeckSpark, DeckTabs, DeckBanner, DeckTheme, DeckCol, DeckRow, DeckKv, DeckSoftkey, DeckChip, DeckChrome, FlipperTheme, PanelStatus } from "kit.slint";
+import { DeckBody, DeckView, DeckScaffold, DeckTable, DeckDetail, DeckSpark, DeckTabs, DeckBanner, DeckTheme, DeckGeom, DeckCol, DeckRow, DeckKv, DeckSoftkey, DeckChip, DeckChrome, FlipperTheme, PanelStatus } from "kit.slint";
 export { DeckTheme, DeckChrome, DeckView, FlipperTheme, PanelStatus }
 
 export component Gallery inherits DeckScaffold {
@@ -40,7 +40,7 @@ export component Gallery inherits DeckScaffold {
         DeckSpark {
             y: 14px;
             x: 0;
-            width: 320px;
+            width: DeckGeom.width;
             height: 20px;
             values: root.spark;
         }

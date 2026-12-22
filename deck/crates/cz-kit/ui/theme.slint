@@ -50,8 +50,8 @@ export global DeckTheme {
 // The 320x170 vertical budget, from the shell's metrics: the 13px status bar,
 // the breadcrumb at y15, the 128px body from y28 and the 14px soft tabs at y156.
 export global DeckGeom {
-    out property <length> width: 320px;
-    out property <length> height: 170px;
+    out property <length> width: FlipperTheme.panel_w;
+    out property <length> height: FlipperTheme.panel_h;
     out property <length> status-h: FlipperTheme.status_bar_h;
     out property <length> crumb-y: 15px;
     out property <length> body-y: 28px;

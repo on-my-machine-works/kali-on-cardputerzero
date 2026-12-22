@@ -80,14 +80,17 @@ mod tests {
 
     #[test]
     fn renders_every_page_app_320x170() {
+        let frame_bytes = usize::from(flipctl_app::theme::PANEL_W)
+            * usize::from(flipctl_app::theme::PANEL_H)
+            * 3;
         let usb_frame = flipctl_pages::shot(UsbArsenal::new(), flipctl_app::Status::default());
-        assert_eq!(usb_frame.len(), 320 * 170 * 3);
+        assert_eq!(usb_frame.len(), frame_bytes);
 
         let bt_frame = flipctl_pages::shot(BtArsenal::new(), flipctl_app::Status::default());
-        assert_eq!(bt_frame.len(), 320 * 170 * 3);
+        assert_eq!(bt_frame.len(), frame_bytes);
 
         let ir_frame = flipctl_pages::shot(IrArsenal::new(), flipctl_app::Status::default());
-        assert_eq!(ir_frame.len(), 320 * 170 * 3);
+        assert_eq!(ir_frame.len(), frame_bytes);
 
         let sample_ir = include_str!("../../../../overlays/payloads/tv-universal.ir");
         let ir_sigs = parse_flipper_ir(sample_ir);
@@ -103,7 +106,7 @@ mod tests {
         for choice in flipctl_app::theme_choice::ThemeChoice::ALL {
             std::env::set_var("FLIPCTL_THEME", choice.slug());
             let frame = flipctl_pages::shot(UsbArsenal::new(), flipctl_app::Status::default());
-            assert_eq!(frame.len(), 320 * 170 * 3);
+            assert_eq!(frame.len(), frame_bytes);
             let mut counts = std::collections::HashMap::new();
             for px in frame.as_chunks::<3>().0 {
                 *counts.entry(*px).or_insert(0usize) += 1;

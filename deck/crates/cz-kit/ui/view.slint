@@ -30,7 +30,7 @@ export global DeckView {
 }
 
 export component DeckBody inherits Rectangle {
-    width: 320px;
+    width: DeckGeom.width;
     height: DeckGeom.body-h;
     if DeckView.page == 0: DeckTable {
         columns: DeckView.columns;
