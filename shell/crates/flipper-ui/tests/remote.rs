@@ -919,3 +919,121 @@ fn desktop_never_serves_the_native_vnc_password() {
     let (status, _) = request(view.addr(), "GET /vnc/login HTTP/1.1\r\nHost: x\r\n\r\n");
     assert!(status.contains("404"), "{status}");
 }
+
+fn request_with_headers(addr: std::net::SocketAddr, req: &str) -> (String, String, Vec<u8>) {
+    let mut stream = TcpStream::connect(addr).expect("connect");
+    stream.write_all(req.as_bytes()).expect("write");
+    let mut reader = BufReader::new(stream);
+
+    let mut status = String::new();
+    reader.read_line(&mut status).expect("status line");
+    let mut headers = String::new();
+    loop {
+        let mut line = String::new();
+        reader.read_line(&mut line).expect("header");
+        if line.trim_end().is_empty() {
+            break;
+        }
+        headers.push_str(&line);
+    }
+    let mut body = Vec::new();
+    reader.read_to_end(&mut body).expect("body");
+    (status, headers, body)
+}
+
+#[test]
+fn proxy_pivot_and_pac_enforce_security_and_serve_controls() {
+    use flipper_ui::remote::AuthConfig;
+
+    let view = RemoteView::bind_secured(
+        &["127.0.0.1:0"],
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("assets/remote"),
+        Some(AuthConfig::new("135790".into(), true)),
+    )
+    .expect("bind secured");
+    let addr = view.addr();
+    let host = format!("127.0.0.1:{}", addr.port());
+
+    // A PAC fetcher sends no cookie.
+    let (pac_status, pac_headers, pac_body) =
+        request_with_headers(addr, &format!("GET /proxy.pac HTTP/1.1\r\nHost: {host}\r\n\r\n"));
+    assert!(pac_status.contains("200"), "pac status: {pac_status}");
+    assert!(
+        pac_headers
+            .to_ascii_lowercase()
+            .contains("content-type: application/x-ns-proxy-autoconfig"),
+        "pac headers: {pac_headers}"
+    );
+    let pac_text = String::from_utf8_lossy(&pac_body);
+    assert!(pac_text.contains("FindProxyForURL(url, host)"));
+    assert!(pac_text.contains("\"localhost\""));
+    assert!(pac_text.contains("\"127.0.0.1\""));
+    assert!(pac_text.contains("\"10.55.0.1\""));
+    assert!(pac_text.contains("return \"DIRECT\";"));
+
+    let (st_unauth, _) =
+        request(addr, &format!("GET /proxy/status HTTP/1.1\r\nHost: {host}\r\n\r\n"));
+    assert!(st_unauth.contains("401"), "unauth /proxy/status must 401: {st_unauth}");
+
+    let login_body = "{\"pin\":\"135790\"}";
+    let (login_st, login_hdrs, _) = request_with_headers(
+        addr,
+        &format!(
+            "POST /login HTTP/1.1\r\nHost: {host}\r\nOrigin: http://{host}\r\nContent-Length: {}\r\n\r\n{login_body}",
+            login_body.len()
+        ),
+    );
+    assert!(login_st.contains("200"), "login: {login_st}");
+    let cookie = login_hdrs
+        .lines()
+        .find_map(|l| {
+            let (k, v) = l.split_once(':')?;
+            k.eq_ignore_ascii_case("set-cookie")
+                .then(|| v.split(';').next().unwrap_or("").trim().to_string())
+        })
+        .expect("session cookie");
+
+    let (ps_st, ps_body) = request(
+        addr,
+        &format!("GET /proxy/status HTTP/1.1\r\nHost: {host}\r\nCookie: {cookie}\r\n\r\n"),
+    );
+    assert!(ps_st.contains("200"), "{ps_st}");
+    let ps_json: serde_json::Value = serde_json::from_slice(&ps_body).expect("proxy status json");
+    assert_eq!(ps_json["bind"], "10.55.0.1");
+    assert_eq!(ps_json["port"], 1080);
+    assert_eq!(ps_json["endpoint"], "10.55.0.1:1080");
+    assert_eq!(ps_json["pac_url"], "http://10.55.0.1:8899/proxy.pac");
+    assert_eq!(ps_json["running"], false);
+
+    let toggle_body = "{\"enabled\":true,\"bind\":\"0.0.0.0\"}";
+    let (csrf_st, _) = request(
+        addr,
+        &format!(
+            "POST /proxy/toggle HTTP/1.1\r\nHost: {host}\r\nOrigin: http://evil.invalid\r\nCookie: {cookie}\r\nContent-Length: {}\r\n\r\n{toggle_body}",
+            toggle_body.len()
+        ),
+    );
+    assert!(csrf_st.contains("403"), "cross-origin toggle must 403: {csrf_st}");
+
+    let (tog_st, tog_body) = request(
+        addr,
+        &format!(
+            "POST /proxy/toggle HTTP/1.1\r\nHost: {host}\r\nOrigin: http://{host}\r\nCookie: {cookie}\r\nContent-Length: {}\r\n\r\n{toggle_body}",
+            toggle_body.len()
+        ),
+    );
+    assert!(tog_st.contains("200"), "{tog_st}");
+    let tog_json: serde_json::Value = serde_json::from_slice(&tog_body).expect("toggle json");
+    assert_eq!(tog_json["bind"], "10.55.0.1");
+    if tog_json["ok"] == false {
+        assert!(!tog_json["error"].as_str().unwrap_or("").is_empty());
+    }
+
+    let (apps_st, apps_body) =
+        request(addr, &format!("GET /apps HTTP/1.1\r\nHost: {host}\r\nCookie: {cookie}\r\n\r\n"));
+    assert!(apps_st.contains("200"), "{apps_st}");
+    let html = String::from_utf8_lossy(&apps_body);
+    assert!(html.contains("[Proxy Pivot]"));
+    assert!(html.contains("10.55.0.1:1080"));
+    assert!(html.contains("http://10.55.0.1:8899/proxy.pac"));
+}

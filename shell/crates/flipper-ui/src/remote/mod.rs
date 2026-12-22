@@ -27,6 +27,7 @@ use crate::platform::{Frame, FrameSink, InputSource};
 mod approval;
 mod certificate;
 pub use certificate::Certificate;
+mod proxy;
 mod terminal;
 mod tls;
 pub use approval::{Answer, Ticket};
@@ -153,6 +154,7 @@ struct Shared {
     apps_changed: AtomicBool,
     /// Set when `RemoteView` is dropped so accept threads and stream pumps exit immediately.
     stopped: AtomicBool,
+    proxy: proxy::ProxyPivot,
 }
 
 #[derive(Clone)]
@@ -275,6 +277,7 @@ pub struct RemoteView {
 impl Drop for RemoteView {
     fn drop(&mut self) {
         self.shared.stopped.store(true, Ordering::SeqCst);
+        self.shared.proxy.stop();
         for connection in self.shared.connections.lock().unwrap().iter().filter_map(|c| c.upgrade())
         {
             let _ = connection.shutdown(std::net::Shutdown::Both);
@@ -397,6 +400,7 @@ impl RemoteView {
             launch: Mutex::new(None),
             apps_changed: AtomicBool::new(false),
             stopped: AtomicBool::new(false),
+            proxy: proxy::ProxyPivot::new(),
         });
         let (tx, events) = mpsc::channel();
         let (raw_tx, raw_events) = mpsc::channel();
@@ -683,17 +687,10 @@ fn serve(
     if shared.stopped.load(Ordering::SeqCst) {
         return Ok(());
     }
+    let peer_usb_or_local = stream.peer_addr().is_ok_and(is_usb_or_loopback_peer);
     if let Some(cfg) = auth {
-        if cfg.usb_only {
-            let Ok(peer_addr) = stream.peer_addr() else { return Ok(()) };
-            if !is_usb_or_loopback_peer(peer_addr) {
-                return write_response(
-                    &mut stream,
-                    "403 Forbidden",
-                    "text/plain",
-                    b"usb/local only",
-                );
-            }
+        if cfg.usb_only && !peer_usb_or_local {
+            return write_response(&mut stream, "403 Forbidden", "text/plain", b"usb/local only");
         }
     }
 
@@ -842,7 +839,9 @@ fn serve(
             return stream.flush();
         }
 
-        if !has_valid_cookie(&cookie_hdr, cookie_name, &cfg.session_token) {
+        // The PAC fetcher of an OS or browser does not send the session cookie.
+        let pac_usb_bypass = method == "GET" && path == "/proxy.pac" && peer_usb_or_local;
+        if !pac_usb_bypass && !has_valid_cookie(&cookie_hdr, cookie_name, &cfg.session_token) {
             let login_page = include_str!("login.html");
             if method == "GET"
                 && matches!(
@@ -947,6 +946,59 @@ fn serve(
             "application/json; charset=utf-8",
             apps_json().as_bytes(),
         ),
+        ("GET", "/proxy.pac") => {
+            let pac = shared.proxy.pac();
+            write_response(
+                &mut stream,
+                "200 OK",
+                "application/x-ns-proxy-autoconfig",
+                pac.as_bytes(),
+            )
+        }
+        ("GET", "/proxy/status") => {
+            let status = shared.proxy.status();
+            write_response(
+                &mut stream,
+                "200 OK",
+                "application/json; charset=utf-8",
+                status.to_json(true).as_bytes(),
+            )
+        }
+        ("POST", "/proxy/toggle") => {
+            if let Some(cfg) = auth {
+                if !secure && (!cfg.usb_only || origin_hdr != format!("http://{host_hdr}")) {
+                    return write_response(
+                        &mut stream,
+                        "403 Forbidden",
+                        "text/plain",
+                        b"Use HTTPS or USB mode",
+                    );
+                }
+            }
+            if content_length > MAX_ACTION_BODY {
+                return write_response(
+                    &mut stream,
+                    "413 Payload Too Large",
+                    "text/plain",
+                    b"Action too large",
+                );
+            }
+            let mut body = vec![0; content_length];
+            if content_length > 0 {
+                reader.read_exact(&mut body)?;
+            }
+            let want = parse_proxy_toggle(&body);
+            let answer = match shared.proxy.set_enabled(want) {
+                Ok(status) => status.to_json(true),
+                Err(status) => status.to_json(false),
+            };
+            write_response(
+                &mut stream,
+                "200 OK",
+                "application/json; charset=utf-8",
+                answer.as_bytes(),
+            )
+        }
         // An installed app's icon, the PNG its row on the panel draws, by the key
         // apps.json gave it. Revalidated rather than held: a redeployed app brings a
         // new one under the same key.
@@ -1493,6 +1545,21 @@ fn tunnel_import_json(body: &str) -> String {
         Ok(json_out) if json_out.trim_start().starts_with('{') => json_out,
         Ok(said) => format!("{{\"ok\":true,\"said\":\"{}\"}}", escape(said.trim())),
         Err(why) => format!("{{\"ok\":false,\"said\":\"{}\"}}", escape(&why)),
+    }
+}
+
+fn parse_proxy_toggle(body: &[u8]) -> Option<bool> {
+    if body.is_empty() {
+        return None;
+    }
+    let val: serde_json::Value = serde_json::from_slice(body).ok()?;
+    if let Some(enabled) = val["enabled"].as_bool() {
+        return Some(enabled);
+    }
+    match val["action"].as_str() {
+        Some("start") => Some(true),
+        Some("stop") => Some(false),
+        _ => None,
     }
 }
 
