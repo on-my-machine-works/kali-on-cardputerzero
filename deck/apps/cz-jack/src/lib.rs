@@ -64,7 +64,8 @@ fn post(msg: Msg) {
 
 fn deliver(msg: Msg) {
     with(|i| {
-        i.model.apply(msg);
+        let effects = i.model.apply(msg);
+        i.run(effects);
         i.render();
     });
 }
@@ -105,7 +106,8 @@ impl Inner {
         }
         let screen = self.model.render();
         cz_kit::apply_screen!(ui, &screen);
-        let ip = cz_kit::system::iface_ipv4(&self.model.iface).map(|a| a.addr.to_string());
+        let live_ip = cz_kit::system::iface_ipv4(&self.model.iface).map(|a| a.addr.to_string());
+        let ip = live_ip.or_else(|| self.model.active_lease_ip().map(str::to_string));
         ui.global::<DeckChrome>().set_iface_label(cz_kit::model::iface_label(&self.model.iface, ip.as_deref()).into());
         if !screen.toast.is_empty() && screen.toast != self.shown_toast {
             self.toast_timer.start(slint::TimerMode::SingleShot, Duration::from_millis(2500), || {
@@ -139,6 +141,45 @@ impl Inner {
                         post(Msg::Lease(r));
                     }));
                 }
+                Effect::Clone { iface, mac } => {
+                    // The exit hook takes the cloned MAC off too.
+                    if let Ok(mut g) = GUARDED.lock() {
+                        *g = Some(iface.clone());
+                    }
+                    let argv = parse::guard_argv(&guard_helper(), "clone", &iface, Some(&mac));
+                    let spec = Spec::new(&argv[0]).args(argv[1..].iter().cloned()).fixture("jack/lease.txt");
+                    self.jobs.push(cz_runner::collect(spec, |c| {
+                        let r = match (c.ok(), parse::parse_lease_output(&c.stdout)) {
+                            (true, Some(info)) => Ok(info),
+                            _ => Err(c.stderr.lines().find_map(|l| tool_error("clone", l)).unwrap_or_else(|| "no address".into())),
+                        };
+                        post(Msg::CloneLease(r));
+                    }));
+                }
+                Effect::Restore { iface, .. } => {
+                    if let Ok(mut g) = GUARDED.lock() {
+                        *g = Some(iface.clone());
+                    }
+                    let argv = parse::guard_argv(&guard_helper(), "restore", &iface, None);
+                    let spec = Spec::new(&argv[0]).args(argv[1..].iter().cloned()).fixture("jack/guard.txt");
+                    self.jobs.push(cz_runner::collect(spec, move |c| {
+                        let wireless = c.stdout.lines().next().map(str::trim) == Some("wireless");
+                        if let Some(pm) = parse::parse_guard_permaddr(&c.stdout) {
+                            post(Msg::Permaddr(pm));
+                        }
+                        if let Ok(mut g) = GUARDED.lock() {
+                            if c.ok() && !wireless {
+                                *g = Some(iface.clone());
+                            }
+                        }
+                        let r = if c.ok() {
+                            Ok(!wireless)
+                        } else {
+                            Err(c.stderr.lines().find_map(|l| tool_error("restore", l)).unwrap_or_else(|| "helper failed".into()))
+                        };
+                        post(Msg::Guard(r));
+                    }));
+                }
                 Effect::Publish(ts) => {
                     if let Err(e) = self.hub.push_many(ts) {
                         self.model.toast = cz_kit::fit(&format!("Hub: {e}"), 17);
@@ -149,7 +190,8 @@ impl Inner {
                 }
                 Effect::Save { name, json } => {
                     let r = save(&name, &json, &self.model.iface);
-                    self.model.apply(Msg::Saved(r));
+                    let follow = self.model.apply(Msg::Saved(r));
+                    self.run(follow);
                 }
                 Effect::Quit => cz_kit::shutdown::quit(),
             }
@@ -259,6 +301,7 @@ impl Drop for Inner {
     fn drop(&mut self) {
         self.stop_capture();
         self.jobs.clear();
+        release_guard();
     }
 }
 
@@ -352,13 +395,15 @@ impl App {
         with(|i| {
             let iface = i.model.iface.clone();
             let t = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs_f64()).unwrap_or(0.0);
+            let mut effects = Vec::new();
             if let Some(c) = read_counters(&iface) {
-                i.model.apply(Msg::Counters { t, c });
+                effects.extend(i.model.apply(Msg::Counters { t, c }));
             }
             let l = cz_kit::system::link(&iface);
             if l.carrier {
-                i.model.apply(Msg::Speed(l.summary()));
+                effects.extend(i.model.apply(Msg::Speed(l.summary())));
             }
+            i.run(effects);
             i.model.stealth = cz_kit::system::stealth_active();
             i.model.now_unix = t as u64;
             i.render();

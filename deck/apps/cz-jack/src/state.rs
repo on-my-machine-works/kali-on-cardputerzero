@@ -11,7 +11,7 @@ use cz_kit::screen::{Body, Col, Detail, Screen, Table};
 use cz_kit::{Chip, Kv, ListNav, Row, Softkey, Tone};
 use serde::Serialize;
 
-use crate::parse::{mac_suffix, mask_prefix, normalize_unicast_mac, Dhcp, Frame, IpLink, Neighbor, Stp};
+use crate::parse::{mac_suffix, mask_prefix, normalize_unicast_mac, Dhcp, Frame, IpLink, LeaseInfo, Neighbor, Stp};
 
 pub const APP: &str = "cz-jack";
 /// The name the panel shows in the breadcrumb, as on the launcher.
@@ -49,6 +49,7 @@ impl View {
 pub enum Mode {
     Passive,
     Lease,
+    Clone,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
@@ -67,6 +68,15 @@ impl Endpoint {
     }
 }
 
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct CloneOverride {
+    pub mac: String,
+    pub observed_ip: Option<String>,
+    pub observed_vlan: Option<u16>,
+    pub proto_tag: String,
+    pub lease: Option<LeaseInfo>,
+}
+
 /// sysfs statistics of the interface.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Counters {
@@ -82,6 +92,8 @@ pub enum Effect {
     Capture { gen: u64, iface: String },
     StopCapture,
     Lease { iface: String },
+    Clone { iface: String, mac: String },
+    Restore { iface: String, permaddr: Option<String> },
     Publish(Vec<Target>),
     ActiveIface(String),
     Save { name: String, json: String },
@@ -99,6 +111,7 @@ pub enum Msg {
     Guard(Result<bool, String>),
     Permaddr(String),
     Lease(Result<String, String>),
+    CloneLease(Result<LeaseInfo, String>),
     Saved(Result<String, String>),
 }
 
@@ -121,6 +134,7 @@ struct Report<'a> {
     generated_at: String,
     mode: Mode,
     permaddr: Option<&'a str>,
+    clone_override: Option<&'a CloneOverride>,
     tx_packets_since_start: Option<u64>,
     lldp: Option<&'a Neighbor>,
     cdp: Option<&'a Neighbor>,
@@ -146,6 +160,7 @@ pub struct Model {
     pub guard: Option<bool>,
     pub endpoints: Vec<Endpoint>,
     pub permaddr: Option<String>,
+    pub clone_override: Option<CloneOverride>,
     gen: u64,
     link: Option<IpLink>,
     speed: String,
@@ -183,6 +198,7 @@ impl Model {
             guard: None,
             endpoints: Vec::new(),
             permaddr: None,
+            clone_override: None,
             gen: 0,
             link: None,
             speed: String::new(),
@@ -203,6 +219,10 @@ impl Model {
             lease_ip: None,
             navs: [ListNav::detail(), ListNav::compact_table(), ListNav::table(), ListNav::detail()],
         }
+    }
+
+    pub fn active_lease_ip(&self) -> Option<&str> {
+        self.lease_ip.as_deref()
     }
 
     fn set_view(&mut self, view: View) {
@@ -236,6 +256,7 @@ impl Model {
         self.arp.clear();
         self.endpoints.clear();
         self.permaddr = None;
+        self.clone_override = None;
         self.dhcp.clear();
         self.eapol = None;
         self.last = None;
@@ -339,7 +360,9 @@ impl Model {
         else {
             return;
         };
-        if self.permaddr.as_deref() == Some(mac.as_str()) {
+        if self.permaddr.as_deref() == Some(mac.as_str())
+            || self.clone_override.as_ref().is_some_and(|c| c.mac == mac)
+        {
             return;
         }
         let mut protos: Vec<&'static str> = Vec::new();
@@ -541,20 +564,34 @@ impl Model {
             (Some(0), _) => ("0 packets".to_string(), Tone::Ok),
             (Some(n), Mode::Passive) => (format!("{n} packets!"), Tone::Bad),
             (Some(n), Mode::Lease) => (format!("{n} packets (lease)"), Tone::Warn),
+            (Some(n), Mode::Clone) => (format!("{n} packets (clone)"), Tone::Warn),
             (None, _) => ("--".to_string(), Tone::Dim),
         };
         v.push(Kv::new("TX since start", tx).tone(tone));
-        v.push(Kv::new("Mode", if self.mode == Mode::Passive { "Passive listen" } else { "DHCP lease" }));
+        let mode_str = match self.mode {
+            Mode::Passive => "Passive listen",
+            Mode::Lease => "DHCP lease",
+            Mode::Clone => "MAC override + DHCP",
+        };
+        v.push(Kv::new("Mode", mode_str));
+        if let Some(ov) = &self.clone_override {
+            v.push(Kv::new("Override", format!("CLONED {}", ov.mac)).tone(Tone::Warn));
+        }
         let g = match self.guard {
             Some(true) => ("on: no IPv6 RS/DAD, no DHCP".to_string(), Tone::Ok),
             Some(false) if self.iface.starts_with("wl") => ("Wi-Fi STA: kept associated".to_string(), Tone::Dim),
             Some(false) => ("OFF: helper unavailable".to_string(), Tone::Warn),
             None if self.mode == Mode::Lease => ("off (lease)".to_string(), Tone::Dim),
+            None if self.mode == Mode::Clone => ("off (cloned MAC)".to_string(), Tone::Warn),
             None => ("…".to_string(), Tone::Dim),
         };
         v.push(Kv::new("TX guard", g.0).tone(g.1));
         if let Some(ip) = &self.lease_ip {
-            v.push(Kv::new("Lease IP", ip.clone()).tone(Tone::Accent));
+            let val = match self.clone_override.as_ref().and_then(|o| o.lease.as_ref()).and_then(|l| l.gateway.as_deref()) {
+                Some(gw) => format!("{ip} (gw {gw})"),
+                None => ip.clone(),
+            };
+            v.push(Kv::new("Lease IP", val).tone(Tone::Accent));
         }
         v
     }
@@ -649,7 +686,7 @@ impl Model {
                     self.view = self.stack.current();
                 } else {
                     out.push(Effect::StopCapture);
-                    if self.mode == Mode::Lease || self.guard == Some(true) {
+                    if self.mode != Mode::Passive || self.clone_override.is_some() || self.guard == Some(true) {
                         out.push(Effect::Guard { iface: self.iface.clone(), on: false });
                     }
                     out.push(Effect::Quit);
@@ -657,7 +694,28 @@ impl Model {
             }
             DeckKey::Soft(0) => {
                 let sk = &self.softkeys()[0];
-                if sk.locked {
+                if self.mode == Mode::Clone {
+                    self.restore_passive(out);
+                } else if self.view == View::Neighbors {
+                    if sk.locked {
+                        self.toast = "Stealth: clone locked".into();
+                    } else if let Some(ep) = self.navs[2].selected(&self.endpoints).cloned() {
+                        self.mode = Mode::Clone;
+                        self.guard = None;
+                        self.lease_ip = None;
+                        self.clone_override = Some(CloneOverride {
+                            mac: ep.mac.clone(),
+                            observed_ip: ep.ip.clone(),
+                            observed_vlan: ep.vlan,
+                            proto_tag: ep.proto_tag(),
+                            lease: None,
+                        });
+                        self.toast = format!("Clone ..{}", mac_suffix(&ep.mac));
+                        out.push(Effect::Clone { iface: self.iface.clone(), mac: ep.mac });
+                    } else {
+                        self.toast = "No neighbor MAC".into();
+                    }
+                } else if sk.locked {
                     self.toast = "Stealth: lease locked".into();
                 } else {
                     self.toggle_mode(out);
@@ -680,6 +738,21 @@ impl Model {
         true
     }
 
+    fn restore_passive(&mut self, out: &mut Vec<Effect>) {
+        self.mode = Mode::Passive;
+        self.clone_override = None;
+        self.lease_ip = None;
+        self.tx0 = None;
+        if let (Some(pm), Some(link)) = (&self.permaddr, &mut self.link) {
+            link.mac = pm.clone();
+        }
+        self.toast = match &self.permaddr {
+            Some(pm) => format!("Restored ..{}", mac_suffix(pm)),
+            None => "Restored MAC".into(),
+        };
+        out.push(Effect::Restore { iface: self.iface.clone(), permaddr: self.permaddr.clone() });
+    }
+
     fn toggle_mode(&mut self, out: &mut Vec<Effect>) {
         match self.mode {
             Mode::Passive => {
@@ -695,6 +768,7 @@ impl Model {
                 out.push(Effect::Guard { iface: self.iface.clone(), on: true });
                 self.toast = "Passive".into();
             }
+            Mode::Clone => self.restore_passive(out),
         }
     }
 
@@ -704,7 +778,7 @@ impl Model {
             return;
         }
         out.push(Effect::StopCapture);
-        if self.mode == Mode::Lease || self.guard == Some(true) {
+        if self.mode != Mode::Passive || self.clone_override.is_some() || self.guard == Some(true) {
             out.push(Effect::Guard { iface: self.iface.clone(), on: false });
         }
         let i = self.ifaces.iter().position(|x| *x == self.iface).map(|i| i + 1).unwrap_or(0) % self.ifaces.len();
@@ -723,6 +797,7 @@ impl Model {
             generated_at: cz_kit::system::rfc3339(self.now_unix),
             mode: self.mode,
             permaddr: self.permaddr.as_deref(),
+            clone_override: self.clone_override.as_ref(),
             tx_packets_since_start: self.tx_delta(),
             lldp: self.lldp.as_ref().map(|x| &x.0),
             cdp: self.cdp.as_ref().map(|x| &x.0),
@@ -736,7 +811,28 @@ impl Model {
         out.push(Effect::Save { name: format!("jack_{}_{}", self.iface, cz_kit::system::stamp(self.now_unix)), json });
     }
 
-    pub fn apply(&mut self, m: Msg) {
+    fn enrich_lease(&self, info: &mut LeaseInfo) {
+        let parsed_ip = info.ip.parse::<std::net::Ipv4Addr>().ok();
+        let matched = self.dhcp.iter().find(|d| d.your_ip == info.ip).or_else(|| {
+            let ip = parsed_ip?;
+            self.dhcp.iter().find(|d| {
+                let Some(prefix) = mask_prefix(&d.mask) else { return false };
+                let Ok(your_ip) = d.your_ip.parse::<std::net::Ipv4Addr>() else { return false };
+                cz_kit::system::network_cidr(your_ip, prefix) == cz_kit::system::network_cidr(ip, prefix)
+            })
+        });
+        if let Some(d) = matched {
+            if info.prefix.is_none() {
+                info.prefix = mask_prefix(&d.mask);
+            }
+            if info.gateway.is_none() && !d.router.is_empty() {
+                info.gateway = Some(d.router.clone());
+            }
+        }
+    }
+
+    pub fn apply(&mut self, m: Msg) -> Vec<Effect> {
+        let mut out = Vec::new();
         match m {
             Msg::Frames { gen, frames } if gen == self.gen => {
                 for f in &frames {
@@ -752,7 +848,7 @@ impl Model {
             Msg::Link(l) if l.name == self.iface || self.link.is_none() => {
                 if let Some(pm) = &l.permaddr {
                     self.permaddr = Some(pm.clone());
-                } else if self.permaddr.is_none() && self.mode == Mode::Passive {
+                } else if self.permaddr.is_none() && self.clone_override.is_none() && self.mode == Mode::Passive {
                     self.permaddr = normalize_unicast_mac(&l.mac);
                 }
                 self.link = Some(l);
@@ -798,6 +894,41 @@ impl Model {
                 }
                 Err(e) => self.toast = fit(&format!("Lease: {e}"), 17),
             },
+            Msg::CloneLease(r) => {
+                if self.mode == Mode::Clone && self.clone_override.is_some() {
+                    match r {
+                        Ok(mut info) => {
+                            self.enrich_lease(&mut info);
+                            self.lease_ip = Some(info.ip.clone());
+                            let mac = self.clone_override.as_ref().map(|o| o.mac.clone()).unwrap_or_default();
+                            if let Some(ov) = &mut self.clone_override {
+                                ov.lease = Some(info.clone());
+                            }
+                            let suffix = mac_suffix(&mac);
+                            let mut targets = Vec::new();
+                            if let Some(gw) = &info.gateway {
+                                targets.push(Target::new(Kind::Ip, gw, APP, format!("Verified GW {suffix}")));
+                            }
+                            targets.push(Target::new(Kind::Ip, &info.ip, APP, format!("Verified lease {suffix}")));
+                            if let (Ok(ip4), Some(p)) = (info.ip.parse::<std::net::Ipv4Addr>(), info.prefix) {
+                                targets.push(Target::new(
+                                    Kind::Cidr,
+                                    cz_kit::system::network_cidr(ip4, p),
+                                    APP,
+                                    format!("Verified subnet {suffix}"),
+                                ));
+                            }
+                            targets.push(Target::new(Kind::Mac, &mac, APP, format!("Cloned MAC {}", info.ip)));
+                            self.toast = match &info.gateway {
+                                Some(gw) => format!("{} gw {}", info.ip, gw),
+                                None => format!("Cloned {}", info.ip),
+                            };
+                            out.push(Effect::Publish(targets));
+                        }
+                        Err(e) => self.toast = fit(&format!("Clone: {e}"), 17),
+                    }
+                }
+            }
             Msg::Saved(r) => {
                 self.toast = match r {
                     Ok(p) => format!("Saved {}", p.rsplit('/').next().unwrap_or(&p)),
@@ -807,13 +938,21 @@ impl Model {
             _ => {}
         }
         self.sync_navs();
+        out
     }
 
     /// Brief softkeys: `[4] Mode | [5] Iface | [6] Tab | [7] ToHub | [8] Save`.
     pub fn softkeys(&self) -> Vec<Softkey> {
-        let mode_label = if self.mode == Mode::Passive { "Lease" } else { "Passive" };
+        let slot0 = if self.mode == Mode::Clone {
+            Softkey::new("Restore").active(true)
+        } else if self.view == View::Neighbors {
+            Softkey::probe("Clone", self.stealth).enabled(!self.endpoints.is_empty())
+        } else {
+            let mode_label = if self.mode == Mode::Passive { "Lease" } else { "Passive" };
+            Softkey::probe(mode_label, self.stealth && self.mode == Mode::Passive).active(self.mode == Mode::Lease)
+        };
         vec![
-            Softkey::probe(mode_label, self.stealth && self.mode == Mode::Passive).active(self.mode == Mode::Lease),
+            slot0,
             Softkey::new("Iface"),
             Softkey::new("Tab"),
             Softkey::new("ToHub"),
@@ -825,7 +964,9 @@ impl Model {
         match (self.tx_delta(), self.mode) {
             (Some(0), _) => Chip::new("[TX: 0 PKT]", Tone::Ok),
             (Some(n), Mode::Passive) => Chip::new(format!("[TX: {} PKT]", cz_kit::fit(&n.to_string(), 4)), Tone::Bad),
-            (Some(n), Mode::Lease) => Chip::new(format!("[TX: {} PKT]", cz_kit::fit(&n.to_string(), 4)), Tone::Warn),
+            (Some(n), Mode::Lease | Mode::Clone) => {
+                Chip::new(format!("[TX: {} PKT]", cz_kit::fit(&n.to_string(), 4)), Tone::Warn)
+            }
             (None, _) => Chip::new("[TX: --]", Tone::Dim),
         }
     }
@@ -858,6 +999,18 @@ impl Model {
                 )
             }
             View::Neighbors => {
+                let header = match &self.clone_override {
+                    Some(ov) => match &ov.lease {
+                        Some(l) => format!(
+                            "CLONED ..{}  {} gw {}",
+                            mac_suffix(&ov.mac),
+                            l.ip,
+                            l.gateway.as_deref().unwrap_or("--")
+                        ),
+                        None => format!("CLONED ..{}  DHCPv4 check…", mac_suffix(&ov.mac)),
+                    },
+                    None => "Observed L2 endpoints   [4] Clone  Enter: Hub".to_string(),
+                };
                 Body::Table(
                     Table::windowed(Self::NEIGHBOR_COLS, nav, |i| {
                         let ep = &self.endpoints[i];
@@ -867,34 +1020,50 @@ impl Model {
                         } else {
                             format!("{vlan_tag} {}", ep.proto_tag())
                         };
-                        let vlan_label = ep.vlan.map(|v| format!("VLAN {v}  ")).unwrap_or_default();
-                        let desc = if !ep.name.is_empty() {
-                            format!("{vlan_label}{}", ep.name)
-                        } else {
-                            format!("{vlan_label}{}  x{}", ep.proto_tag(), ep.packets)
-                        };
-                        Row::new([
+                        let active = self.clone_override.as_ref().filter(|o| o.mac == ep.mac);
+                        let row = Row::new([
                             ep.mac.clone(),
                             fit_px(ep.ip.as_deref().unwrap_or("--"), 92),
                             fit_px(&tag, 90),
-                        ])
-                        .sub(fit_px(&desc, 298))
+                        ]);
+                        if let Some(ov) = active {
+                            let sub = match &ov.lease {
+                                Some(l) => format!("OVERRIDE {}  gw {}", l.ip, l.gateway.as_deref().unwrap_or("--")),
+                                None => "OVERRIDE requesting DHCPv4…".to_string(),
+                            };
+                            row.tone(Tone::Accent).badge("CLONED", Tone::Warn).sub(fit_px(&sub, 298))
+                        } else {
+                            let vlan_label = ep.vlan.map(|v| format!("VLAN {v}  ")).unwrap_or_default();
+                            let desc = if !ep.name.is_empty() {
+                                format!("{vlan_label}{}", ep.name)
+                            } else {
+                                format!("{vlan_label}{}  x{}", ep.proto_tag(), ep.packets)
+                            };
+                            row.sub(fit_px(&desc, 298))
+                        }
                     })
-                    .header("Observed L2 endpoints   Enter: Hub")
+                    .badge(254, 54)
+                    .header(header)
                     .empty(empty),
                 )
             }
             View::Health => {
                 let kvs = self.health_kvs();
-                Body::Detail(Detail::windowed(format!("{}  {}", self.iface, if self.mode == Mode::Passive { "PASSIVE" } else { "LEASE" }), nav, &kvs).key_w(96).empty(empty))
+                let state = match (&self.mode, &self.clone_override) {
+                    (Mode::Passive, _) => "PASSIVE".to_string(),
+                    (Mode::Lease, _) => "LEASE".to_string(),
+                    (Mode::Clone, Some(ov)) => format!("CLONED ..{}", mac_suffix(&ov.mac)),
+                    (Mode::Clone, None) => "CLONED".to_string(),
+                };
+                Body::Detail(Detail::windowed(format!("{}  {state}", self.iface), nav, &kvs).key_w(96).empty(empty))
             }
         };
-        let mode_chip = if self.stealth && self.mode == Mode::Passive {
-            Chip::new("[STEALTH]", Tone::Warn)
-        } else if self.mode == Mode::Passive {
-            Chip::new("[PASSIVE]", Tone::Ok)
-        } else {
-            Chip::new("[LEASE]", Tone::Warn)
+        let mode_chip = match (&self.mode, &self.clone_override) {
+            (Mode::Clone, Some(ov)) => Chip::new(format!("[CLONED {}]", mac_suffix(&ov.mac)), Tone::Warn),
+            (Mode::Clone, None) => Chip::new("[CLONED]", Tone::Warn),
+            (Mode::Passive, _) if self.stealth => Chip::new("[STEALTH]", Tone::Warn),
+            (Mode::Passive, _) => Chip::new("[PASSIVE]", Tone::Ok),
+            (Mode::Lease, _) => Chip::new("[LEASE]", Tone::Warn),
         };
         Screen {
             title: self.view.title().to_string(),
@@ -1105,5 +1274,76 @@ mod tests {
         assert_eq!(ep.protos, vec!["ARP", "LLDP"]);
         assert_eq!(ep.name, "sw-a");
         assert_eq!(ep.packets, 3);
+    }
+
+    #[test]
+    fn clone_softkey_stealth_lock_and_restore_tracking() {
+        let mut m = model();
+        // Switch -> Vlans -> Neighbors
+        press(&mut m, DeckKey::Soft(2));
+        press(&mut m, DeckKey::Soft(2));
+        assert_eq!(m.view, View::Neighbors);
+        assert_eq!(m.permaddr.as_deref(), Some("52:54:00:f6:8a:7a"));
+        assert_eq!(m.softkeys()[0].label, "Clone");
+
+        m.stealth = true;
+        let sk = &m.softkeys()[0];
+        assert!(sk.locked && !sk.usable());
+        assert!(press(&mut m, DeckKey::Soft(0)).is_empty());
+        assert_eq!(m.mode, Mode::Passive);
+        assert_eq!(m.render().toast, "Stealth: clone locked");
+
+        m.stealth = false;
+        let idx = m.endpoints.iter().position(|e| e.mac == "00:50:56:aa:30:07").unwrap();
+        for _ in 0..idx {
+            press(&mut m, DeckKey::Down);
+        }
+        let out = press(&mut m, DeckKey::Soft(0));
+        assert_eq!(out, vec![Effect::Clone { iface: "eth0".into(), mac: "00:50:56:aa:30:07".into() }]);
+        assert_eq!(m.mode, Mode::Clone);
+        assert_eq!(m.render().chips[0].text, "[CLONED aa:30:07]");
+        assert_eq!(m.softkeys()[0].label, "Restore");
+
+        // Even if stealth turns on mid-clone, [Restore] remains usable.
+        m.stealth = true;
+        assert!(m.softkeys()[0].usable());
+
+        let fx = m.apply(Msg::CloneLease(Ok(LeaseInfo {
+            ip: "10.0.20.77".into(),
+            prefix: None,
+            gateway: None,
+        })));
+        let [Effect::Publish(ts)] = &fx[..] else { panic!("{fx:?}") };
+        assert_eq!(ts[0].value, "10.0.20.1");
+        assert_eq!(ts[0].kind, Kind::Ip);
+        assert!(ts.iter().any(|t| t.value == "10.0.20.77" && t.kind == Kind::Ip));
+        assert!(ts.iter().any(|t| t.value == "10.0.20.0/24" && t.kind == Kind::Cidr));
+        assert!(ts.iter().any(|t| t.value == "00:50:56:aa:30:07" && t.kind == Kind::Mac));
+        let screen = m.render();
+        assert!(screen.text().contains("CLONED"), "{}", screen.text());
+        assert!(screen.text().contains("OVERRIDE 10.0.20.77"), "{}", screen.text());
+
+        let out = press(&mut m, DeckKey::Soft(0));
+        assert_eq!(
+            out,
+            vec![Effect::Restore {
+                iface: "eth0".into(),
+                permaddr: Some("52:54:00:f6:8a:7a".into()),
+            }]
+        );
+        assert_eq!(m.mode, Mode::Passive);
+        assert!(m.clone_override.is_none());
+        assert_eq!(m.link.as_ref().unwrap().mac, "52:54:00:f6:8a:7a");
+
+        m.stealth = false;
+        press(&mut m, DeckKey::Soft(0));
+        let out = press(&mut m, DeckKey::Esc);
+        assert_eq!(out, vec![Effect::StopCapture, Effect::Guard { iface: "eth0".into(), on: false }, Effect::Quit]);
+
+        let mut m = model();
+        press(&mut m, DeckKey::Soft(2));
+        press(&mut m, DeckKey::Soft(2));
+        press(&mut m, DeckKey::Soft(0));
+        assert_eq!(press(&mut m, DeckKey::Soft(1))[1], Effect::Guard { iface: "eth0".into(), on: false });
     }
 }

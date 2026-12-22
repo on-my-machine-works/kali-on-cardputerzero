@@ -51,7 +51,38 @@ fn every_view_renders_inside_chrome() {
     assert_eq!(hub.recent_targets[0].value, "10.0.20.0/24", "{hub:?}");
     assert!(hub.recent_targets.iter().all(|t| t.source == "cz-jack"));
 
+    // Neighbors, [4] Clone (fixture answers 10.0.20.77).
+    shot::press(w, DeckKey::Soft(2));
+    shot::press(w, DeckKey::Soft(2));
+    assert_eq!(app.inspect(|m| m.view).unwrap(), View::Neighbors);
+    assert!(app.inspect(|m| !m.endpoints.is_empty()).unwrap());
+    shot::press(w, DeckKey::Soft(0));
+    assert!(shot::pump_until(
+        || app.inspect(|m| m.mode == cz_jack::state::Mode::Clone && m.active_lease_ip() == Some("10.0.20.77")).unwrap(),
+        Duration::from_secs(5)
+    ));
+    save("cloned");
+    let hub = cz_hub::Hub::open().read();
+    assert!(
+        hub.recent_targets.iter().any(|t| t.source == "cz-jack" && t.value == "10.0.20.1"),
+        "expected verified gateway in hub: {hub:?}"
+    );
+    assert!(
+        hub.recent_targets.iter().any(|t| t.source == "cz-jack" && t.value == "10.0.20.77"),
+        "expected verified lease host in hub: {hub:?}"
+    );
+
+    shot::press(w, DeckKey::Soft(0));
+    assert!(shot::pump_until(
+        || app.inspect(|m| m.mode == cz_jack::state::Mode::Passive && m.guard == Some(true)).unwrap(),
+        Duration::from_secs(5)
+    ));
+    save("restored");
+
     // [4] Mode -> Lease (fixture answers 10.0.20.77).
+    shot::press(w, DeckKey::Left);
+    shot::press(w, DeckKey::Left);
+    assert_eq!(app.inspect(|m| m.view).unwrap(), View::Switch);
     shot::press(w, DeckKey::Soft(0));
     assert!(shot::pump_until(|| app.inspect(|m| m.render().toast == "Lease 10.0.20.77").unwrap(), Duration::from_secs(5)));
     shot::press(w, DeckKey::Left);
