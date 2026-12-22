@@ -280,18 +280,184 @@ pub fn home() -> PathBuf {
         .unwrap_or_else(|| PathBuf::from("/home/kali"))
 }
 
-/// `~/captures/<sub>`, created on demand.
-pub fn captures_dir(sub: &str) -> std::io::Result<PathBuf> {
-    let base = match std::env::var_os("CZ_CAPTURES_DIR") {
+pub const DEFAULT_TARGETS_JSON: &str = "/run/user/1000/cz-targets.json";
+
+#[derive(Debug)]
+pub enum CapturePathError {
+    /// Report it, or keep the data in tmpfs. Never write it to the plain SD card.
+    VaultLocked,
+    InvalidSubdir(String),
+    Io(std::io::Error),
+}
+
+impl CapturePathError {
+    pub fn is_vault_locked(&self) -> bool {
+        matches!(self, Self::VaultLocked)
+    }
+}
+
+impl std::fmt::Display for CapturePathError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::VaultLocked => f.write_str(cz_hub::vault::LOCKED),
+            Self::InvalidSubdir(sub) => write!(f, "invalid capture subdirectory: {sub}"),
+            Self::Io(err) => std::fmt::Display::fmt(err, f),
+        }
+    }
+}
+
+impl std::error::Error for CapturePathError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Self::Io(err) => Some(err),
+            Self::VaultLocked | Self::InvalidSubdir(_) => None,
+        }
+    }
+}
+
+impl From<CapturePathError> for std::io::Error {
+    fn from(err: CapturePathError) -> Self {
+        match err {
+            CapturePathError::VaultLocked => {
+                std::io::Error::new(std::io::ErrorKind::PermissionDenied, cz_hub::vault::LOCKED)
+            }
+            CapturePathError::InvalidSubdir(sub) => std::io::Error::new(
+                std::io::ErrorKind::InvalidInput,
+                format!("invalid capture subdirectory: {sub}"),
+            ),
+            CapturePathError::Io(io_err) => io_err,
+        }
+    }
+}
+
+/// `~/captures` is immutable while the vault is locked, so a write gets `EPERM`.
+pub fn is_vault_locked_error(err: &std::io::Error) -> bool {
+    err.raw_os_error() == Some(libc::EPERM)
+        || err.kind() == std::io::ErrorKind::PermissionDenied
+        || err.to_string() == cz_hub::vault::LOCKED
+}
+
+/// The name becomes a directory name, so it must be one safe path component.
+pub fn sanitize_session_name(raw: &str) -> Option<&str> {
+    let s = raw.trim();
+    if s.is_empty()
+        || s.len() > 255
+        || s.starts_with('.')
+        || s.contains("..")
+        || s.contains('/')
+        || s.contains('\\')
+        || s.chars().any(char::is_control)
+    {
+        return None;
+    }
+    let mut comps = Path::new(s).components();
+    match (comps.next(), comps.next()) {
+        (Some(std::path::Component::Normal(_)), None) => Some(s),
+        _ => None,
+    }
+}
+
+fn sanitize_capture_subdir(sub: &str) -> Option<&str> {
+    let trimmed = sub.trim();
+    if trimmed.is_empty()
+        || trimmed.starts_with('/')
+        || trimmed.contains('\\')
+        || trimmed.chars().any(char::is_control)
+    {
+        return None;
+    }
+    let clean = trimmed.trim_end_matches('/');
+    if clean.is_empty() {
+        return None;
+    }
+    if clean
+        .split('/')
+        .all(|seg| !seg.is_empty() && seg != "." && seg != "..")
+    {
+        Some(clean)
+    } else {
+        None
+    }
+}
+
+fn targets_json_path() -> PathBuf {
+    if let Some(p) = std::env::var_os("CZ_HUB_PATH").filter(|p| !p.is_empty()) {
+        return PathBuf::from(p);
+    }
+    let default = cz_hub::default_path();
+    if default.exists() {
+        return default;
+    }
+    PathBuf::from(DEFAULT_TARGETS_JSON)
+}
+
+pub fn active_session_in(targets_json: &Path) -> Option<String> {
+    let file = cz_hub::Hub::at(targets_json).read();
+    file.active_session
+        .as_deref()
+        .and_then(sanitize_session_name)
+        .map(str::to_owned)
+}
+
+pub fn active_session() -> Option<String> {
+    active_session_in(&targets_json_path())
+}
+
+/// `sessions/<session>/artifacts/<sub>` in an active session, else `<sub>`.
+pub fn resolve_captures_path_in(
+    captures_root: &Path,
+    targets_json: &Path,
+    sub: &str,
+) -> Result<PathBuf, CapturePathError> {
+    let clean_sub = sanitize_capture_subdir(sub)
+        .ok_or_else(|| CapturePathError::InvalidSubdir(sub.to_string()))?;
+    Ok(match active_session_in(targets_json) {
+        Some(session) => captures_root
+            .join("sessions")
+            .join(session)
+            .join("artifacts")
+            .join(clean_sub),
+        None => captures_root.join(clean_sub),
+    })
+}
+
+pub fn try_captures_dir_in(
+    captures_root: &Path,
+    targets_json: &Path,
+    sub: &str,
+) -> Result<PathBuf, CapturePathError> {
+    let dir = resolve_captures_path_in(captures_root, targets_json, sub)?;
+    std::fs::create_dir_all(&dir).map_err(|e| {
+        if is_vault_locked_error(&e) {
+            CapturePathError::VaultLocked
+        } else {
+            CapturePathError::Io(e)
+        }
+    })?;
+    Ok(dir)
+}
+
+/// [`captures_dir`], with a locked vault told apart from other errors.
+pub fn try_captures_dir(sub: &str) -> Result<PathBuf, CapturePathError> {
+    let base = match std::env::var_os("CZ_CAPTURES_DIR").filter(|d| !d.is_empty()) {
         Some(dir) => PathBuf::from(dir),
         None => {
-            cz_hub::vault::check()?;
+            cz_hub::vault::check().map_err(|e| {
+                if is_vault_locked_error(&e) {
+                    CapturePathError::VaultLocked
+                } else {
+                    CapturePathError::Io(e)
+                }
+            })?;
             home().join("captures")
         }
     };
-    let dir = base.join(sub);
-    std::fs::create_dir_all(&dir)?;
-    Ok(dir)
+    try_captures_dir_in(&base, &targets_json_path(), sub)
+}
+
+/// `~/captures/<sub>`, or the active session's folder for it. Created on demand.
+pub fn captures_dir(sub: &str) -> std::io::Result<PathBuf> {
+    try_captures_dir(sub).map_err(std::io::Error::from)
 }
 
 pub fn save_error(what: &str, why: &str, max: usize) -> String {
@@ -505,5 +671,135 @@ mod tests {
         };
         assert_eq!(l.summary(), "100M Full");
         assert_eq!(Link::default().summary(), "No carrier");
+    }
+
+    #[test]
+    fn session_name_sanitization_blocks_traversal() {
+        assert_eq!(sanitize_session_name("op-red-2026"), Some("op-red-2026"));
+        assert_eq!(sanitize_session_name("  site_alpha.1  "), Some("site_alpha.1"));
+
+        for bad in [
+            "",
+            "   ",
+            ".",
+            "..",
+            ".hidden",
+            "../escape",
+            "escape/..",
+            "a/../b",
+            "a..b",
+            "/etc/passwd",
+            "nested/session",
+            "back\\slash",
+            "nul\0byte",
+            "line\nbreak",
+        ] {
+            assert_eq!(sanitize_session_name(bad), None, "expected {bad:?} to be rejected");
+        }
+    }
+
+    #[test]
+    fn session_aware_capture_routing_and_fallback() {
+        static ENV_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+        let tmp = std::env::temp_dir().join(format!("cz-kit-captures-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&tmp);
+        let cap_root = tmp.join("captures");
+        let hub_path = tmp.join("cz-targets.json");
+        std::fs::create_dir_all(&cap_root).unwrap();
+
+        let fallback = try_captures_dir_in(&cap_root, &hub_path, "probe").unwrap();
+        assert_eq!(fallback, cap_root.join("probe"));
+        assert!(fallback.is_dir());
+
+        for body in ["", "{}", r#"{"active_session":null}"#, r#"{"active_session":"  "}"#, "{corrupt"] {
+            std::fs::write(&hub_path, body).unwrap();
+            let got = resolve_captures_path_in(&cap_root, &hub_path, "radio").unwrap();
+            assert_eq!(got, cap_root.join("radio"), "body={body:?}");
+        }
+
+        std::fs::write(&hub_path, r#"{"active_session":"engagement-01"}"#).unwrap();
+        let routed = try_captures_dir_in(&cap_root, &hub_path, "probe").unwrap();
+        assert_eq!(
+            routed,
+            cap_root.join("sessions/engagement-01/artifacts/probe")
+        );
+        assert!(routed.is_dir());
+
+        for traversal in [r#"{"active_session":"../../tmp"}"#, r#"{"active_session":"a/b"}"#, r#"{"active_session":".."}"#] {
+            std::fs::write(&hub_path, traversal).unwrap();
+            let safe = resolve_captures_path_in(&cap_root, &hub_path, "probe").unwrap();
+            assert_eq!(safe, cap_root.join("probe"), "traversal={traversal}");
+        }
+
+        for bad_sub in ["", "/etc", "../outside", "probe/../outside", "a\\b"] {
+            let err = resolve_captures_path_in(&cap_root, &hub_path, bad_sub).unwrap_err();
+            assert!(matches!(err, CapturePathError::InvalidSubdir(_)), "bad_sub={bad_sub:?}");
+        }
+
+        {
+            let _g = ENV_LOCK.lock().unwrap();
+            let prev_cap = std::env::var_os("CZ_CAPTURES_DIR");
+            let prev_hub = std::env::var_os("CZ_HUB_PATH");
+            std::fs::write(
+                &hub_path,
+                r#"{"schema_version":1,"updated_at":1796311800,"active_session":"field-run","targets":[]}"#,
+            )
+            .unwrap();
+            std::env::set_var("CZ_CAPTURES_DIR", &cap_root);
+            std::env::set_var("CZ_HUB_PATH", &hub_path);
+            let via_env = captures_dir("radio").unwrap();
+            assert_eq!(via_env, cap_root.join("sessions/field-run/artifacts/radio"));
+            match prev_cap {
+                Some(v) => std::env::set_var("CZ_CAPTURES_DIR", v),
+                None => std::env::remove_var("CZ_CAPTURES_DIR"),
+            }
+            match prev_hub {
+                Some(v) => std::env::set_var("CZ_HUB_PATH", v),
+                None => std::env::remove_var("CZ_HUB_PATH"),
+            }
+        }
+
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn vault_locked_error_classification() {
+        let eperm = std::io::Error::from_raw_os_error(libc::EPERM);
+        assert!(is_vault_locked_error(&eperm));
+
+        let eacces = std::io::Error::from_raw_os_error(libc::EACCES);
+        assert!(is_vault_locked_error(&eacces));
+
+        let vault_err = std::io::Error::new(std::io::ErrorKind::PermissionDenied, cz_hub::vault::LOCKED);
+        assert!(is_vault_locked_error(&vault_err));
+
+        let enospc = std::io::Error::from_raw_os_error(libc::ENOSPC);
+        assert!(!is_vault_locked_error(&enospc));
+
+        let not_found = std::io::Error::from(std::io::ErrorKind::NotFound);
+        assert!(!is_vault_locked_error(&not_found));
+
+        let converted: std::io::Error = CapturePathError::VaultLocked.into();
+        assert_eq!(converted.kind(), std::io::ErrorKind::PermissionDenied);
+        assert_eq!(converted.to_string(), cz_hub::vault::LOCKED);
+        assert_eq!(save_error("Save", &converted.to_string(), 17), cz_hub::vault::LOCKED);
+
+        if unsafe { libc::geteuid() } != 0 {
+            use std::os::unix::fs::PermissionsExt;
+            let tmp = std::env::temp_dir().join(format!("cz-kit-locked-{}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&tmp);
+            let locked_root = tmp.join("captures");
+            let hub_path = tmp.join("cz-targets.json");
+            std::fs::create_dir_all(&locked_root).unwrap();
+            std::fs::set_permissions(&locked_root, std::fs::Permissions::from_mode(0o555)).unwrap();
+
+            let err = try_captures_dir_in(&locked_root, &hub_path, "probe").unwrap_err();
+            assert!(err.is_vault_locked(), "expected VaultLocked, got {err:?}");
+            assert_eq!(err.to_string(), cz_hub::vault::LOCKED);
+
+            std::fs::set_permissions(&locked_root, std::fs::Permissions::from_mode(0o755)).unwrap();
+            let _ = std::fs::remove_dir_all(&tmp);
+        }
     }
 }
