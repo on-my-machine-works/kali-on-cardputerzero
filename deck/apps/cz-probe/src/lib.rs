@@ -1,5 +1,7 @@
 //! Minimal multicall stub for `cz-probe`.
 
+pub mod arb;
+
 pub const APP: &str = "cz-probe";
 
 pub fn cli(_args: &[String]) -> Option<i32> {
