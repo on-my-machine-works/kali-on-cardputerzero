@@ -1,0 +1,6 @@
+IP address       HW type     Flags       HW address            Mask     Device
+10.0.20.1        0x1         0x2         00:1a:2b:3c:4d:01     *        lan0
+10.0.20.15       0x1         0x2         3c:22:fb:11:22:33     *        lan0
+10.0.20.40       0x1         0x2         00:15:5d:14:28:40     *        lan0
+10.0.20.99       0x1         0x0         00:00:00:00:00:00     *        lan0
+192.168.4.1      0x1         0x2         b8:27:eb:4a:77:78     *        wlan0

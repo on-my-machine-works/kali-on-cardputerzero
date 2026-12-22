@@ -1,22 +1,26 @@
-//! cz-netmap state machine: scan profiles -> host list (with diff badges) ->
-//! services, plus a history view to compare any two snapshots.
+//! cz-netmap state machine: the neighbors the kernel knows -> scan profiles ->
+//! host list (with diff badges) -> services, plus a history view to compare any
+//! two snapshots. Nothing is sent before the user picks a scan.
 
 use cz_hub::{HubFile, Kind, Target};
 use cz_kit::geometry::fit_px;
 use cz_kit::keys::DeckKey;
 use cz_kit::picker::TargetPicker;
 use cz_kit::screen::{Body, Col, Screen, Table};
+use cz_kit::system::Neighbor;
 use cz_kit::{Chip, ListNav, Row, Softkey, Tone};
 
 use crate::db::{ScanMeta, Store};
-use crate::scan::{self, Change, Host, NmapEvent};
+use crate::quick::{self, Range};
+use crate::scan::{self, Change, Compared, Host, NmapEvent};
 
 pub const APP: &str = "cz-netmap";
 /// The name the panel shows in the breadcrumb, as on the launcher.
 pub const TITLE: &str = "Net Map";
 
-/// `(slug, label, nmap args)`.
-pub const PRESETS: [(&str, &str, &[&str]); 3] = [
+/// `(slug, label, nmap args)`. The first runs without nmap.
+pub const PRESETS: [(&str, &str, &[&str]); 4] = [
+    (quick::SLUG, "Quick /24 (ARP+TCP)", &[]),
     ("sn", "Ping/ARP Sweep", &["-sn"]),
     ("F", "Fast Top-100", &["-F"]),
     ("sV", "Service Version", &["-sV", "--version-light"]),
@@ -24,6 +28,8 @@ pub const PRESETS: [(&str, &str, &[&str]); 3] = [
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Level {
+    /// The kernel's neighbors: read, never asked for.
+    Live,
     Profiles,
     Hosts,
     Services,
@@ -38,12 +44,10 @@ pub enum Filter {
 }
 
 impl Filter {
-    fn next(self) -> Self {
-        match self {
-            Filter::All => Filter::Changed,
-            Filter::Changed => Filter::Open,
-            Filter::Open => Filter::All,
-        }
+    const ALL: [Filter; 3] = [Filter::All, Filter::Changed, Filter::Open];
+
+    fn step(self, by: usize) -> Self {
+        Self::ALL[(self as usize + by) % Self::ALL.len()]
     }
 
     pub fn label(self) -> &'static str {
@@ -58,6 +62,7 @@ impl Filter {
 #[derive(Clone, Debug, PartialEq)]
 pub enum Effect {
     Scan { gen: u64, argv: Vec<String>, fixture: String },
+    Quick { gen: u64, range: Range },
     Stop,
     Publish(Vec<Target>),
     FocusInput { prompt: String, initial: String },
@@ -67,6 +72,8 @@ pub enum Effect {
 #[derive(Clone, Debug, PartialEq)]
 pub enum Msg {
     Lines { gen: u64, lines: Vec<String> },
+    /// What the quick sweep found.
+    Found { gen: u64, events: Vec<NmapEvent> },
     Exited { gen: u64, code: Option<i32>, error: Option<String> },
 }
 
@@ -87,9 +94,9 @@ struct Results {
 
 impl Results {
     fn recompute(&mut self) {
-        let probed = self.preset != "sn" && self.baseline.as_ref().is_some_and(ScanMeta::probed_ports);
+        let compared = self.baseline.as_ref().map_or(Compared::None, |b| Compared::of(&b.preset, &self.preset));
         let base = self.baseline.as_ref().map(|_| self.baseline_hosts.as_slice());
-        let mut rows = scan::diff(&self.hosts, base, probed);
+        let mut rows = scan::diff(&self.hosts, base, &compared);
         if !self.complete {
             // Hosts not reached yet are not gone.
             rows.retain(|(_, c)| *c != Change::Gone);
@@ -104,6 +111,10 @@ pub struct Model {
     pub now_unix: u64,
     /// nmap has raw-socket capabilities: pass `--privileged` (ARP sweep, SYN scan).
     pub privileged: bool,
+    /// This device's addresses: a quick sweep of a large network takes its /24.
+    pub own: Vec<std::net::Ipv4Addr>,
+    neighbors: Vec<Neighbor>,
+    live_nav: ListNav,
     pub stack: Vec<Level>,
     pub picker: TargetPicker,
     pub preset: usize,
@@ -136,9 +147,12 @@ impl Model {
             toast: String::new(),
             now_unix,
             privileged,
-            stack: vec![Level::Profiles],
+            own: Vec::new(),
+            neighbors: Vec::new(),
+            live_nav: ListNav::compact_table(),
+            stack: vec![Level::Live],
             picker,
-            preset: 1,
+            preset: 2,
             show_cmd: false,
             filter: Filter::All,
             store,
@@ -161,7 +175,7 @@ impl Model {
     }
 
     pub fn level(&self) -> Level {
-        *self.stack.last().unwrap_or(&Level::Profiles)
+        *self.stack.last().unwrap_or(&Level::Live)
     }
 
     pub fn running(&self) -> bool {
@@ -170,6 +184,25 @@ impl Model {
 
     pub fn refresh_hub(&mut self, f: &HubFile) {
         self.picker.refresh(f);
+    }
+
+    /// Move a history from before `~/captures`. Slow, so not before the first frame.
+    pub fn adopt_old(&self) {
+        self.store.adopt_old();
+    }
+
+    /// The kernel's neighbors now -> whether the list changed.
+    pub fn set_neighbors(&mut self, now: Vec<Neighbor>) -> bool {
+        if now == self.neighbors {
+            return false;
+        }
+        let keep = self.live_nav.selected(&self.neighbors).map(|n| n.ip);
+        self.neighbors = now;
+        self.live_nav.set_len(self.neighbors.len());
+        if let Some(i) = self.neighbors.iter().position(|n| Some(n.ip) == keep) {
+            self.live_nav.select(i);
+        }
+        true
     }
 
     fn toast(&mut self, t: impl Into<String>) {
@@ -188,6 +221,15 @@ impl Model {
         v
     }
 
+    /// What a scan of `target` with the selected preset runs.
+    fn command(&self, target: &str) -> String {
+        if PRESETS[self.preset].0 == quick::SLUG {
+            Range::parse(target, &self.own).map_or_else(|e| e.to_string(), |r| r.command())
+        } else {
+            self.argv(target).join(" ")
+        }
+    }
+
     fn selected_target(&self) -> Option<String> {
         self.picker.selected().map(|t| t.value.clone())
     }
@@ -197,12 +239,21 @@ impl Model {
             self.toast("Stealth: scan locked");
             return;
         }
+        let preset = PRESETS[self.preset].0.to_string();
+        let command = self.command(target);
+        let range = match (preset == quick::SLUG).then(|| Range::parse(target, &self.own)).transpose() {
+            Ok(r) => r,
+            Err(e) => {
+                self.toast(e);
+                return;
+            }
+        };
+        // The network that is really swept, so that its history is its own.
+        let target = &range.as_ref().map_or(target.to_string(), |r| r.name.clone())[..];
         if self.running {
             out.push(Effect::Stop);
         }
         self.gen += 1;
-        let preset = PRESETS[self.preset].0.to_string();
-        let argv = self.argv(target);
         let loaded = self.store.with(|d| d.baseline(target, None));
         if let Err(e) = &loaded {
             self.toast(cz_kit::system::save_error("History", e, 17));
@@ -212,7 +263,7 @@ impl Model {
         self.results = Some(Results {
             cidr: target.to_string(),
             preset: preset.clone(),
-            command: argv.join(" "),
+            command,
             hosts: Vec::new(),
             baseline,
             baseline_hosts,
@@ -227,12 +278,45 @@ impl Model {
         self.error = None;
         self.host_nav = ListNav::table();
         self.reshow();
-        self.stack = vec![Level::Profiles, Level::Hosts];
-        out.push(Effect::Scan {
-            gen: self.gen,
-            argv,
-            fixture: format!("netmap/nmap_{preset}_{}.xml", target.replace('/', "_")),
+        // Back goes to where the scan was started from.
+        let from = self.stack.iter().position(|l| !matches!(l, Level::Live | Level::Profiles)).unwrap_or(self.stack.len());
+        self.stack.truncate(from);
+        self.stack.push(Level::Hosts);
+        out.push(match range {
+            Some(range) => Effect::Quick { gen: self.gen, range },
+            None => Effect::Scan {
+                gen: self.gen,
+                argv: self.argv(target),
+                fixture: format!("netmap/nmap_{preset}_{}.xml", target.replace('/', "_")),
+            },
         });
+    }
+
+    /// Sweep one address with the quick preset, and leave the chosen one as it is.
+    fn probe_host(&mut self, ip: &str, out: &mut Vec<Effect>) {
+        let chosen = std::mem::replace(&mut self.preset, 0);
+        self.start_scan(ip, out);
+        self.preset = chosen;
+    }
+
+    /// Scan again what the host list shows, the same way.
+    fn rescan(&mut self, out: &mut Vec<Effect>) {
+        let Some(r) = &self.results else { return };
+        let cidr = r.cidr.clone();
+        if let Some(i) = PRESETS.iter().position(|p| p.0 == r.preset) {
+            self.preset = i;
+        }
+        self.start_scan(&cidr, out);
+    }
+
+    /// Look at the open host again. A ping sweep knows no ports, so the quick
+    /// one takes its place.
+    fn rescan_host(&mut self, out: &mut Vec<Effect>) {
+        let Some(ip) = self.svc_host.as_ref().map(|h| h.ip.clone()) else { return };
+        let by = self.results.as_ref().and_then(|r| PRESETS.iter().position(|p| p.0 == r.preset && p.0 != "sn"));
+        let chosen = std::mem::replace(&mut self.preset, by.unwrap_or(0));
+        self.start_scan(&ip, out);
+        self.preset = chosen;
     }
 
     fn stop(&mut self, out: &mut Vec<Effect>) {
@@ -347,6 +431,7 @@ impl Model {
 
     fn nav(&mut self) -> &mut ListNav {
         match self.level() {
+            Level::Live => &mut self.live_nav,
             Level::Profiles => &mut self.picker.nav,
             Level::Hosts => &mut self.host_nav,
             Level::Services => &mut self.svc_nav,
@@ -374,10 +459,13 @@ impl Model {
                 self.preset = (self.preset + d) % PRESETS.len();
             }
             DeckKey::Left | DeckKey::Right if self.level() == Level::Hosts => {
-                self.filter = self.filter.next();
+                self.filter = self.filter.step(if k == DeckKey::Left { Filter::ALL.len() - 1 } else { 1 });
                 self.reshow();
             }
-            DeckKey::Search if self.level() == Level::Profiles => {
+            DeckKey::Search if matches!(self.level(), Level::Live | Level::Profiles) => {
+                if self.level() == Level::Live {
+                    self.stack.push(Level::Profiles);
+                }
                 out.push(Effect::FocusInput { prompt: "Scan>".into(), initial: String::new() });
             }
             DeckKey::TypeChar(c) if self.level() == Level::Profiles => {
@@ -400,9 +488,13 @@ impl Model {
 
     fn enter(&mut self, out: &mut Vec<Effect>) {
         match self.level() {
+            Level::Live => match self.live_nav.selected(&self.neighbors).map(|n| n.ip.to_string()) {
+                Some(ip) => self.probe_host(&ip, out),
+                None => self.toast("No neighbors yet"),
+            },
             Level::Profiles => match self.selected_target() {
                 Some(t) => self.start_scan(&t, out),
-                None => self.toast("Ctrl+K: type a target"),
+                None => self.toast("Type a target"),
             },
             Level::Hosts => {
                 if let Some(h) = self.selected_host().cloned() {
@@ -436,29 +528,24 @@ impl Model {
         let Some(label) = self.softkeys().get(n as usize).map(|k| k.label.clone()) else { return };
         match label.as_str() {
             "Close" | "Back" => self.back(true, out),
-            "Scan" => self.enter(out),
+            "Scan" => match self.level() {
+                Level::Live => self.stack.push(Level::Profiles),
+                Level::Hosts => self.rescan(out),
+                Level::Services => self.rescan_host(out),
+                _ => self.enter(out),
+            },
+            "Ports" | "Diff" => self.enter(out),
+            "Results" => self.stack.push(Level::Hosts),
             "Stop" => self.stop(out),
-            "Rescan" => {
-                if let Some(r) = &self.results {
-                    let cidr = r.cidr.clone();
-                    if let Some(i) = PRESETS.iter().position(|p| p.0 == r.preset) {
-                        self.preset = i;
-                    }
-                    self.start_scan(&cidr, out);
-                }
-            }
             "Cmd" => self.show_cmd = !self.show_cmd,
-            "Preset" => {
-                self.preset = (self.preset + 1) % PRESETS.len();
-                self.toast(format!("Preset -{}", PRESETS[self.preset].0));
-            }
             "Type" => {
                 out.push(Effect::FocusInput { prompt: "Scan>".into(), initial: String::new() });
             }
-            "Filter" => {
-                self.filter = self.filter.next();
-                self.reshow();
-                self.toast(format!("Filter {}", self.filter.label()));
+            "Pivot" if self.level() == Level::Live => {
+                if let Some(n) = self.live_nav.selected(&self.neighbors) {
+                    out.push(Effect::Publish(vec![Target::new(Kind::Ip, n.ip.to_string(), APP, "ARP neighbor")]));
+                    self.toast("Sent to hub");
+                }
             }
             "Pivot" if self.level() == Level::Services => self.pivot_service(out),
             "Pivot" => {
@@ -520,28 +607,10 @@ impl Model {
         let mut out = Vec::new();
         match m {
             Msg::Lines { gen, lines } if gen == self.gen => {
-                let mut changed = false;
-                for l in &lines {
-                    for e in self.stream.feed_line(l) {
-                        match e {
-                            NmapEvent::Host(h) => {
-                                if let Some(r) = &mut self.results {
-                                    r.hosts.push(h);
-                                    changed = true;
-                                }
-                            }
-                            NmapEvent::Progress(t, p) => self.progress = Some((t, p)),
-                            NmapEvent::Finished(ok) => self.finished_ok = Some(ok),
-                        }
-                    }
-                }
-                if changed {
-                    if let Some(r) = &mut self.results {
-                        r.recompute();
-                    }
-                    self.reshow();
-                }
+                let events = lines.iter().flat_map(|l| self.stream.feed_line(l)).collect();
+                self.take(events);
             }
+            Msg::Found { gen, events } if gen == self.gen => self.take(events),
             Msg::Exited { gen, code, error } if gen == self.gen => {
                 let was_running = self.running;
                 self.running = false;
@@ -552,13 +621,35 @@ impl Model {
                 if self.finished_ok == Some(true) {
                     self.finish(&mut out);
                 } else {
-                    self.error = Some(error.unwrap_or_else(|| format!("nmap exited {code:?}")));
+                    self.error = Some(error.unwrap_or_else(|| format!("Scan exited {code:?}")));
                     self.toast("Scan failed");
                 }
             }
             _ => {}
         }
         out
+    }
+
+    fn take(&mut self, events: Vec<NmapEvent>) {
+        let mut changed = false;
+        for e in events {
+            match e {
+                NmapEvent::Host(h) => {
+                    if let Some(r) = &mut self.results {
+                        r.hosts.push(h);
+                        changed = true;
+                    }
+                }
+                NmapEvent::Progress(t, p) => self.progress = Some((t, p)),
+                NmapEvent::Finished(ok) => self.finished_ok = Some(ok),
+            }
+        }
+        if changed {
+            if let Some(r) = &mut self.results {
+                r.recompute();
+            }
+            self.reshow();
+        }
     }
 
     /// A scan completed: mark gone hosts, save the snapshot, share findings.
@@ -589,42 +680,48 @@ impl Model {
         }
     }
 
-    /// Brief softkey contract:
-    /// `[4] Scan/Stop | [5] Cmd | [6] Filter/Preset | [7] Pivot/Type/Mark | [8] Hist`.
+    /// `[4]` leaves, `[8]` is the main action (`Stop` while a scan runs), and
+    /// Left and Right step the preset or the filter in the header.
     pub fn softkeys(&self) -> Vec<Softkey> {
         let s = self.stealth;
+        let stop_or = |k: Softkey| if self.running { Softkey::new("Stop").active(true) } else { k };
+        let cmd = Softkey::new("Cmd").active(self.show_cmd);
         match self.level() {
-            Level::Profiles => vec![
-                Softkey::probe("Scan", s),
-                Softkey::new("Cmd").active(self.show_cmd),
-                Softkey::new("Preset"),
-                Softkey::new("Type"),
-                Softkey::new("Hist"),
+            Level::Live => vec![
+                Softkey::close(false),
+                Softkey::probe("Ports", s).enabled(!self.neighbors.is_empty()),
+                Softkey::new("Pivot").enabled(!self.neighbors.is_empty()),
+                if self.results.is_some() { Softkey::new("Results") } else { Softkey::none() },
+                stop_or(Softkey::new("Scan")),
             ],
+            Level::Profiles => {
+                vec![Softkey::close(true), cmd, Softkey::new("Type"), Softkey::new("Hist"), stop_or(Softkey::probe("Scan", s))]
+            }
             Level::Hosts => vec![
-                if self.running { Softkey::new("Stop").active(true) } else { Softkey::probe("Rescan", s) },
-                Softkey::new("Cmd").active(self.show_cmd),
-                Softkey::new("Filter").active(self.filter != Filter::All),
+                Softkey::close(true),
+                cmd,
                 Softkey::new("Pivot").enabled(!self.shown.is_empty()),
                 Softkey::new("Hist"),
+                stop_or(Softkey::probe("Scan", s)),
             ],
             Level::Services => vec![
                 Softkey::close(true),
-                Softkey::new("Cmd").active(self.show_cmd),
-                Softkey::none(),
+                cmd,
                 Softkey::new("Pivot"),
                 Softkey::new("Hist"),
+                stop_or(Softkey::probe("Scan", s)),
             ],
             Level::History => vec![
                 Softkey::close(true),
                 Softkey::none(),
                 Softkey::none(),
                 Softkey::new("Mark").enabled(!self.history.is_empty()).active(self.mark.is_some()),
-                Softkey::none(),
+                Softkey::new("Diff").enabled(!self.history.is_empty()),
             ],
         }
     }
 
+    const LIVE_COLS: &'static [Col] = &[("Neighbor", 6, 100, false), ("MAC", 110, 124, false), ("Iface", 238, 70, false)];
     const HOST_COLS: &'static [Col] =
         &[("Host", 6, 88, false), ("Ports", 98, 28, true), ("Name / Vendor", 132, 116, false)];
     const SVC_COLS: &'static [Col] = &[("Port", 6, 58, false), ("Service", 68, 72, false), ("Product / Version", 144, 164, false)];
@@ -632,16 +729,26 @@ impl Model {
 
     pub fn render(&self) -> Screen {
         let (title, body) = match self.level() {
+            Level::Live => {
+                let t = Table::windowed(Self::LIVE_COLS, &self.live_nav, |i| {
+                    let n = &self.neighbors[i];
+                    Row::new([n.ip.to_string(), n.mac.clone(), fit_px(&n.iface, 70)])
+                })
+                .empty("No neighbors yet");
+                (format!("Neighbors: {}", self.neighbors.len()), Body::Table(t))
+            }
             Level::Profiles => {
-                let (slug, label, _) = PRESETS[self.preset];
+                let (slug, label, args) = PRESETS[self.preset];
                 let header = if self.show_cmd {
-                    self.selected_target().map(|t| self.argv(&t).join(" ")).unwrap_or_else(|| "nmap …".into())
+                    self.selected_target().map(|t| self.command(&t)).unwrap_or_else(|| "No target".into())
+                } else if args.is_empty() {
+                    format!("Preset < {label} >")
                 } else {
-                    format!("Preset < {label} -{slug} >   [6]/Z/C")
+                    format!("Preset < {label} -{slug} >")
                 };
                 let mut t = Table::windowed(TargetPicker::COLUMNS, &self.picker.nav, |_| Row::default())
                     .header(header)
-                    .empty(if self.picker.filter.is_empty() { "No targets: Ctrl+K to type one" } else { "Enter: scan what you typed" });
+                    .empty(if self.picker.filter.is_empty() { "No targets" } else { "No saved target matches" });
                 t.rows = self.picker.visible_rows();
                 ("Scan profile".to_string(), Body::Table(t))
             }
@@ -682,7 +789,7 @@ impl Model {
                     }
                 })
                 .badge(254, 54)
-                .header(if self.mark.is_some() { "Enter: diff BASE → selected" } else { "Enter: diff vs previous  [7] Mark base" })
+                .header(if self.mark.is_some() { "Compare with BASE" } else { "Compare with the scan before" })
                 .empty("No saved scans for this target");
                 (format!("Hist {}", self.history_cidr), Body::Table(t))
             }
@@ -715,10 +822,10 @@ impl Model {
         let header = if self.show_cmd {
             r.command.clone()
         } else {
-            let count = |c: Change| r.rows.iter().filter(|(_, x)| *x == c).count();
-            let mut h = format!("{} up  -{}", r.hosts.len(), r.preset);
+            let count = |is: fn(&Change) -> bool| r.rows.iter().filter(|(_, c)| is(c)).count();
+            let mut h = format!("{} up  {}{}", r.hosts.len(), if r.preset == quick::SLUG { "" } else { "-" }, r.preset);
             if r.baseline.is_some() {
-                h.push_str(&format!("  +{} -{} Δ{}", count(Change::New), count(Change::Gone), count(Change::Ports)));
+                h.push_str(&format!("  +{} -{} Δ{}", count(|c| *c == Change::New), count(|c| *c == Change::Gone), count(|c| c.of_ports())));
             } else {
                 h.push_str(if r.history { "  first scan" } else { "  no history" });
             }
@@ -726,7 +833,7 @@ impl Model {
                 h.push_str("  ");
                 h.push_str(task);
             }
-            h.push_str(&format!("  [{}]", self.filter.label()));
+            h.push_str(&format!("  < {} >", self.filter.label()));
             h
         };
         let probed = r.preset != "sn";
@@ -753,7 +860,7 @@ impl Model {
             let tone = match c {
                 Change::New => Tone::Ok,
                 Change::Gone => Tone::Bad,
-                Change::Ports => Tone::Warn,
+                Change::Ports | Change::PortsOpened | Change::PortsClosed => Tone::Warn,
                 Change::Same => Tone::Fg,
             };
             let row = if *c == Change::Gone { row.tone(Tone::Dim) } else { row };
@@ -782,7 +889,15 @@ mod tests {
         let (prev, _) = scan::parse_document(&fx("nmap_F_10.0.20.0_24_prev.xml"));
         store.with(|d| d.save_scan(NET, "F", 1_796_000_000, "nmap -F", &prev)).unwrap();
         let presets = vec![Target::new(Kind::Cidr, NET, APP, "eth0 network"), Target::new(Kind::Cidr, "10.55.0.0/24", APP, "usb0")];
-        Model::new(store, presets, false, true, 1_796_342_400)
+        let mut m = Model::new(store, presets, false, true, 1_796_342_400);
+        m.set_neighbors(neighbors(&[5, 9]));
+        press(&mut m, DeckKey::Soft(4));
+        assert_eq!(m.level(), Level::Profiles);
+        m
+    }
+
+    fn neighbors(last: &[u8]) -> Vec<Neighbor> {
+        last.iter().map(|n| Neighbor { ip: [10, 0, 20, *n].into(), mac: format!("aa:bb:cc:00:00:{n:02x}"), iface: "lan0".into() }).collect()
     }
 
     fn press(m: &mut Model, k: DeckKey) -> Vec<Effect> {
@@ -819,8 +934,11 @@ mod tests {
         press(&mut m, DeckKey::Soft(1));
         assert_eq!(m.render().table().unwrap().header, "nmap 10.0.20.0/24 -sn --privileged -oX - --stats-every 1s");
         m.privileged = false;
-        press(&mut m, DeckKey::Right);
-        press(&mut m, DeckKey::Right);
+        press(&mut m, DeckKey::Left);
+        assert_eq!(m.render().table().unwrap().header, "ping 10.0.20.0/24 + tcp 22,53,80,443,445,3389,8080,8899");
+        press(&mut m, DeckKey::Soft(1));
+        assert_eq!(m.render().table().unwrap().header, "Preset < Quick /24 (ARP+TCP) >");
+        press(&mut m, DeckKey::Left);
         assert_eq!(m.argv(NET).join(" "), "nmap 10.0.20.0/24 -sV --version-light -oX - --stats-every 1s");
     }
 
@@ -851,16 +969,19 @@ mod tests {
         assert_eq!(s.toast, "Saved: 4 up");
         let text = all_text(&mut m);
         assert!(text.contains("+1 -1 Δ1"), "{text}");
-        assert!(text.contains("[+NEW]") && text.contains("[-GONE]") && text.contains("[ΔPORT]"), "{text}");
+        assert!(text.contains("[+NEW]") && text.contains("[-GONE]") && text.contains("[+PORT]"), "{text}");
         let [Effect::Publish(ts)] = &out[..] else { panic!("{out:?}") };
         assert_eq!(ts[0].value, NET);
         assert!(ts.iter().skip(1).all(|t| t.kind == Kind::Ip && t.source == APP));
 
         // Filter: changed only.
-        press(&mut m, DeckKey::Soft(2));
+        assert!(m.render().table().unwrap().header.ends_with("< All >"));
+        press(&mut m, DeckKey::Right);
         let t = m.render();
         assert!(t.table().unwrap().rows.iter().all(|r| !r.badge.is_empty()), "{}", t.text());
-        assert_eq!(t.toast, "Filter Changed");
+        assert!(t.table().unwrap().header.ends_with("< Changed >"));
+        press(&mut m, DeckKey::Left);
+        assert_eq!(m.filter, Filter::All);
     }
 
     #[test]
@@ -891,7 +1012,7 @@ mod tests {
         let out = press(&mut m, DeckKey::Enter);
         let Effect::Scan { gen, .. } = out[0].clone() else { panic!() };
         feed(&mut m, gen, "nmap_F_10.0.20.0_24.xml");
-        press(&mut m, DeckKey::Soft(4));
+        press(&mut m, DeckKey::Soft(3));
         assert_eq!(m.level(), Level::History);
         assert_eq!(m.render().table().unwrap().total, 2);
         // Mark the older one as base, then diff the newer against it.
@@ -914,14 +1035,14 @@ mod tests {
     #[test]
     fn a_locked_vault_blocks_the_history_but_not_the_scan() {
         let mut m = model_with_baseline();
-        press(&mut m, DeckKey::Soft(4));
+        press(&mut m, DeckKey::Soft(3));
         m.store = locked_store();
         press(&mut m, DeckKey::Enter);
         assert_eq!((m.level(), m.toast.as_str()), (Level::History, cz_hub::vault::LOCKED));
 
         let mut m = model_with_baseline();
         m.store = locked_store();
-        press(&mut m, DeckKey::Soft(4));
+        press(&mut m, DeckKey::Soft(3));
         assert_eq!((m.level(), m.toast.as_str()), (Level::Profiles, cz_hub::vault::LOCKED));
         let out = press(&mut m, DeckKey::Enter);
         assert_eq!(m.toast, cz_hub::vault::LOCKED);
@@ -938,12 +1059,12 @@ mod tests {
         let mut m = model_with_baseline();
         let out = press(&mut m, DeckKey::Enter);
         let Effect::Scan { gen, .. } = out[0].clone() else { panic!() };
-        assert_eq!(press(&mut m, DeckKey::Soft(0)), vec![Effect::Stop]);
+        assert_eq!(press(&mut m, DeckKey::Soft(4)), vec![Effect::Stop]);
         assert!(!m.running());
         assert_eq!(m.render().toast, "Stopped: not saved");
         // The killed scan's exit is ignored, nothing saved.
         assert!(m.apply(Msg::Exited { gen, code: None, error: None }).is_empty());
-        press(&mut m, DeckKey::Soft(4));
+        press(&mut m, DeckKey::Soft(3));
         assert_eq!(m.render().table().unwrap().total, 1);
 
         let mut m = model_with_baseline();
@@ -958,16 +1079,113 @@ mod tests {
         let mut m = model_with_baseline();
         m.stealth = true;
         assert!(press(&mut m, DeckKey::Enter).is_empty());
-        assert!(press(&mut m, DeckKey::Soft(0)).is_empty());
-        assert!(m.render().softkeys[0].locked);
-        assert_eq!(m.render().softkeys[0].label, "Scan");
+        assert!(press(&mut m, DeckKey::Soft(4)).is_empty());
+        assert!(m.render().softkeys[4].locked);
+        assert_eq!(m.render().softkeys[4].label, "Scan");
         assert_eq!(m.level(), Level::Profiles);
-        press(&mut m, DeckKey::Soft(4));
+        press(&mut m, DeckKey::Soft(3));
         assert_eq!(m.level(), Level::History);
         press(&mut m, DeckKey::Enter);
         assert_eq!(m.level(), Level::Hosts);
-        assert_eq!(press(&mut m, DeckKey::Esc), vec![]);
-        assert_eq!(press(&mut m, DeckKey::Esc), vec![]);
+        for _ in 0..3 {
+            assert_eq!(press(&mut m, DeckKey::Esc), vec![]);
+        }
+        assert_eq!(m.level(), Level::Live);
+        assert!(m.softkeys()[1].locked, "a port check is a probe");
+        assert!(press(&mut m, DeckKey::Enter).is_empty());
         assert_eq!(press(&mut m, DeckKey::Esc), vec![Effect::Quit]);
+    }
+
+    fn found(m: &mut Model, gen: u64, hosts: &[(u8, &[u16])]) -> Vec<Effect> {
+        let mut events: Vec<NmapEvent> = hosts
+            .iter()
+            .map(|(n, ports)| {
+                let ports = ports.iter().map(|p| scan::Port { port: *p, proto: "tcp".into(), ..Default::default() }).collect();
+                NmapEvent::Host(Host { ip: format!("10.0.20.{n}"), ports, ..Host::default() })
+            })
+            .collect();
+        events.push(NmapEvent::Finished(true));
+        m.apply(Msg::Found { gen, events });
+        m.apply(Msg::Exited { gen, code: Some(0), error: None })
+    }
+
+    #[test]
+    fn opens_on_the_neighbors_and_sends_nothing() {
+        let mut m = Model::new(temp_store(), vec![], false, true, 0);
+        assert!(m.render().text().contains("No neighbors yet"));
+        assert!(press(&mut m, DeckKey::Enter).is_empty());
+        assert!(m.set_neighbors(neighbors(&[5, 9])));
+        assert!(!m.set_neighbors(neighbors(&[5, 9])));
+        let labels: Vec<String> = m.softkeys().into_iter().map(|k| k.label).collect();
+        assert_eq!(labels, ["Close", "Ports", "Pivot", "", "Scan"]);
+        press(&mut m, DeckKey::Down);
+        m.set_neighbors(neighbors(&[1, 5, 9]));
+        let out = press(&mut m, DeckKey::Soft(2));
+        assert!(matches!(&out[..], [Effect::Publish(t)] if t[0].value == "10.0.20.9"), "the selection stays: {out:?}");
+
+        let out = press(&mut m, DeckKey::Soft(1));
+        assert!(matches!(&out[..], [Effect::Quick { range, .. }] if range.name == "10.0.20.9"), "{out:?}");
+        assert_eq!((m.preset, m.level()), (2, Level::Hosts), "the chosen preset stays");
+        press(&mut m, DeckKey::Soft(0));
+        assert_eq!(m.level(), Level::Live, "back to where it was started");
+        assert_eq!(m.softkeys()[4].label, "Stop");
+        press(&mut m, DeckKey::Soft(3));
+        assert_eq!(m.level(), Level::Hosts);
+        press(&mut m, DeckKey::Esc);
+        assert_eq!(press(&mut m, DeckKey::Soft(0)), [Effect::Quit]);
+
+        assert!(matches!(&press(&mut m, DeckKey::Search)[..], [Effect::FocusInput { .. }]));
+        assert_eq!(m.level(), Level::Profiles);
+    }
+
+    #[test]
+    fn quick_sweep_is_compared_saved_and_shared() {
+        let mut m = model_with_baseline();
+        m.preset = 0;
+        let out = press(&mut m, DeckKey::Soft(4));
+        let [Effect::Quick { gen, range }] = &out[..] else { panic!("{out:?}") };
+        assert_eq!((range.name.as_str(), range.hosts.len()), (NET, 254));
+        // Against an nmap -F of .1 .15 .23 .40: 22 closed on .15, .23 left, .77 is new.
+        let out = found(&mut m, *gen, &[(1, &[53, 80, 443]), (15, &[]), (40, &[445, 3389, 8899]), (77, &[22])]);
+        assert_eq!(m.toast, "Saved: 4 up");
+        let text = all_text(&mut m);
+        for want in ["4 up  quick  +1 -1 Δ1", "[+NEW]", "[-GONE]", "[-PORT]"] {
+            assert!(text.contains(want), "{want}: {text}");
+        }
+        assert!(matches!(&out[..], [Effect::Publish(t)] if t[0].value == NET && t.len() == 4), "{out:?}");
+
+        // The next one has it as its baseline, with all eight ports.
+        let out = press(&mut m, DeckKey::Soft(4));
+        let [Effect::Quick { gen, .. }] = &out[..] else { panic!("{out:?}") };
+        found(&mut m, *gen, &[(1, &[53, 80, 443]), (15, &[]), (40, &[445, 3389]), (77, &[22, 80])]);
+        let text = all_text(&mut m);
+        assert!(text.contains("+0 -0 Δ2") && text.contains("[+PORT]") && text.contains("[-PORT]"), "{text}");
+        press(&mut m, DeckKey::Soft(3));
+        assert_eq!(m.render().table().unwrap().total, 3);
+
+        // One host again from its services.
+        press(&mut m, DeckKey::Esc);
+        press(&mut m, DeckKey::Enter);
+        let out = press(&mut m, DeckKey::Soft(4));
+        assert!(matches!(&out[..], [Effect::Quick { range, .. }] if range.name == "10.0.20.1"), "{out:?}");
+        assert_eq!(m.stack, [Level::Live, Level::Profiles, Level::Hosts]);
+    }
+
+    #[test]
+    fn quick_sweep_takes_the_near_24_of_a_large_network() {
+        let mut m = model_with_baseline();
+        m.preset = 0;
+        m.own = vec![[172, 16, 5, 9].into()];
+        let mut out = Vec::new();
+        m.input_accepted("172.16.0.0/12", &mut out);
+        assert!(matches!(&out[..], [_, Effect::Quick { range, .. }] if range.name == "172.16.5.0/24"), "{out:?}");
+        assert_eq!(m.render().title, "172.16.5.0/24", "the title and history name what was swept");
+        for refused in ["10.9.0.0/16", "kali.org"] {
+            let mut out = Vec::new();
+            m.input_accepted(refused, &mut out);
+            assert!(matches!(&out[..], [Effect::Publish(_)]), "{out:?}");
+            assert!(m.toast.starts_with("Quick: "), "{}", m.toast);
+            assert!(m.running(), "the sweep under way goes on");
+        }
     }
 }

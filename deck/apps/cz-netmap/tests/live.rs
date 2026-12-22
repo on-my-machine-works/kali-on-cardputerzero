@@ -26,17 +26,30 @@ fn live_localhost_scan_and_stop() {
     println!("{}\n{}", s.toast, s.text());
     assert!(s.toast.starts_with("Saved: 1 up"), "{}", s.toast);
 
-    // A slow scan, stopped with [5]: nmap must be gone within the budget.
+    // A slow scan, stopped: nmap must be gone within the budget.
     shot::press(w, DeckKey::Back);
     shot::press_ctrl(w, 'k');
     shot::type_text(w, "127.0.0.0/20");
     shot::press(w, DeckKey::Enter);
     shot::pump_for(Duration::from_millis(800));
     assert!(!cz_runner::running_pgids().is_empty(), "scan should be running");
-    shot::press(w, DeckKey::Soft(1));
+    shot::press(w, DeckKey::Soft(4));
     shot::pump_for(Duration::from_millis(400));
     assert!(cz_runner::running_pgids().is_empty(), "stopped nmap left a process group");
     let out = std::process::Command::new("pgrep").args(["-f", "nmap 127.0.0.0/20"]).output().unwrap();
     assert!(out.stdout.is_empty(), "orphan nmap: {}", String::from_utf8_lossy(&out.stdout));
+
+    // The quick sweep of this host.
+    shot::press(w, DeckKey::Back);
+    shot::press(w, DeckKey::Left);
+    shot::press(w, DeckKey::Left);
+    shot::press_ctrl(w, 'k');
+    shot::type_text(w, "127.0.0.0/29");
+    shot::press(w, DeckKey::Enter);
+    let began = std::time::Instant::now();
+    assert!(shot::pump_until(|| !app.inspect(|m| m.running()).unwrap(), Duration::from_secs(20)), "sweep hung");
+    let s = app.inspect(|m| m.render()).unwrap();
+    println!("{:?} {}\n{}", began.elapsed(), s.toast, s.text());
+    assert!(s.toast.starts_with("Saved: 6 up"), "{}", s.toast);
     let _ = std::fs::remove_dir_all(&dir);
 }

@@ -5,6 +5,8 @@ use std::collections::BTreeSet;
 use cz_runner::XmlNode;
 use serde::{Deserialize, Serialize};
 
+use crate::quick;
+
 /// One open port and what nmap thinks runs on it.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Port {
@@ -165,7 +167,10 @@ pub enum Change {
     Same,
     New,
     Gone,
+    /// Ports opened, and others closed.
     Ports,
+    PortsOpened,
+    PortsClosed,
 }
 
 impl Change {
@@ -175,14 +180,53 @@ impl Change {
             Change::New => "[+NEW]",
             Change::Gone => "[-GONE]",
             Change::Ports => "[ΔPORT]",
+            Change::PortsOpened => "[+PORT]",
+            Change::PortsClosed => "[-PORT]",
         }
+    }
+
+    pub fn of_ports(self) -> bool {
+        matches!(self, Change::Ports | Change::PortsOpened | Change::PortsClosed)
+    }
+}
+
+/// The ports that two scans both looked at: only those can have changed.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Compared {
+    None,
+    All,
+    Tcp(Vec<u16>),
+}
+
+impl Compared {
+    /// For scans with these two presets.
+    pub fn of(a: &str, b: &str) -> Self {
+        if a == "sn" || b == "sn" {
+            return Self::None;
+        }
+        if a != quick::SLUG && b != quick::SLUG {
+            return Self::All;
+        }
+        // nmap's 100 most common ports have all of the quick ones but ours.
+        let fast = a == "F" || b == "F";
+        Self::Tcp(quick::SERVICES.iter().map(|(p, _)| *p).filter(|p| !(fast && *p == 8899)).collect())
+    }
+
+    fn ports(&self, h: &Host) -> BTreeSet<(u16, String)> {
+        let mut set = h.port_set();
+        match self {
+            Self::None => set.clear(),
+            Self::All => {}
+            Self::Tcp(only) => set.retain(|(p, proto)| proto == "tcp" && only.contains(p)),
+        }
+        set
     }
 }
 
 /// `current` against `baseline`: every current host with its change, then
-/// the baseline hosts that are gone. Ports only count when both scans
-/// probed ports (`ports_compared`): a ping sweep says nothing about them.
-pub fn diff(current: &[Host], baseline: Option<&[Host]>, ports_compared: bool) -> Vec<(Host, Change)> {
+/// the baseline hosts that are gone. Only the ports that both scans probed
+/// (`compared`) count: a ping sweep says nothing about any.
+pub fn diff(current: &[Host], baseline: Option<&[Host]>, compared: &Compared) -> Vec<(Host, Change)> {
     let Some(base) = baseline else {
         return current.iter().cloned().map(|h| (h, Change::Same)).collect();
     };
@@ -191,8 +235,15 @@ pub fn diff(current: &[Host], baseline: Option<&[Host]>, ports_compared: bool) -
         .map(|h| {
             let c = match base.iter().find(|b| b.ip == h.ip) {
                 None => Change::New,
-                Some(b) if ports_compared && b.port_set() != h.port_set() => Change::Ports,
-                Some(_) => Change::Same,
+                Some(b) => {
+                    let (was, is) = (compared.ports(b), compared.ports(h));
+                    match (is.difference(&was).next().is_some(), was.difference(&is).next().is_some()) {
+                        (false, false) => Change::Same,
+                        (true, false) => Change::PortsOpened,
+                        (false, true) => Change::PortsClosed,
+                        (true, true) => Change::Ports,
+                    }
+                }
             };
             (h.clone(), c)
         })
@@ -272,17 +323,34 @@ mod tests {
     fn baseline_diff_badges() {
         let (prev, _) = parse_document(&fx("nmap_F_10.0.20.0_24_prev.xml"));
         let (cur, _) = parse_document(&fx("nmap_F_10.0.20.0_24.xml"));
-        let d = diff(&cur, Some(&prev), true);
+        let d = diff(&cur, Some(&prev), &Compared::All);
         let get = |ip: &str| d.iter().find(|(h, _)| h.ip == ip).map(|(_, c)| *c);
         assert_eq!(get("10.0.20.23"), Some(Change::Gone));
         assert_eq!(get("10.0.20.77"), Some(Change::New));
         assert_eq!(get("10.0.20.1"), Some(Change::Same));
-        assert!(d.iter().any(|(_, c)| *c == Change::Ports), "{d:?}");
+        assert_eq!(get("10.0.20.15"), Some(Change::PortsOpened));
         // Sorted numerically by address.
         let ips: Vec<&str> = d.iter().map(|(h, _)| h.ip.as_str()).collect();
         assert_eq!(ips.first(), Some(&"10.0.20.1"));
         // A ping sweep never reports port changes.
-        assert!(diff(&cur, Some(&prev), false).iter().all(|(_, c)| *c != Change::Ports));
-        assert!(diff(&cur, None, true).iter().all(|(_, c)| *c == Change::Same));
+        assert!(diff(&cur, Some(&prev), &Compared::None).iter().all(|(_, c)| !c.of_ports()));
+        assert!(diff(&cur, None, &Compared::All).iter().all(|(_, c)| *c == Change::Same));
+    }
+
+    #[test]
+    fn only_ports_both_scans_probed_can_change() {
+        let host = |ports: &[u16]| {
+            let ports = ports.iter().map(|p| Port { port: *p, proto: "tcp".into(), ..Port::default() }).collect();
+            vec![Host { ip: "10.0.20.9".into(), ports, ..Host::default() }]
+        };
+        let change = |a: &str, was: &[u16], b: &str, is: &[u16]| diff(&host(is), Some(&host(was)), &Compared::of(a, b))[0].1;
+        assert_eq!(change("F", &[22, 631, 9100], "quick", &[22]), Change::Same, "quick never looks at 631");
+        assert_eq!(change("F", &[22, 631], "quick", &[]), Change::PortsClosed);
+        assert_eq!(change("F", &[22], "quick", &[22, 8899]), Change::Same, "-F does not look at 8899");
+        assert_eq!(change("sV", &[22], "quick", &[22, 8899]), Change::PortsOpened);
+        assert_eq!(change("quick", &[22], "quick", &[80]), Change::Ports);
+        assert_eq!(change("quick", &[22], "F", &[22, 631]), Change::Same);
+        assert_eq!(change("F", &[22], "F", &[22, 631]), Change::PortsOpened);
+        assert_eq!(change("sn", &[], "quick", &[22]), Change::Same);
     }
 }

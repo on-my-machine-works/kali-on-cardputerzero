@@ -1,8 +1,8 @@
-//! cz-netmap: subnet inventory and baseline diff browser over nmap XML.
+//! cz-netmap: subnet inventory and baseline diff browser.
 //!
-//! [`state::Model`] decides; this module runs nmap through cz-runner (one
-//! streamed `-oX -` job at a time, batched at 15 Hz), writes the hub, and
-//! wires keys and the input bar.
+//! [`state::Model`] decides; this module runs the scans (nmap through
+//! cz-runner, one streamed `-oX -` job, or the [`quick`] sweep; batched at
+//! 15 Hz), writes the hub, and wires keys and the input bar.
 
 use std::cell::RefCell;
 use std::time::Duration;
@@ -13,6 +13,7 @@ use cz_runner::{Event, Job, Spec, Throttle};
 use slint::ComponentHandle;
 
 pub mod db;
+pub mod quick;
 pub mod scan;
 pub mod state;
 
@@ -27,6 +28,7 @@ struct Inner {
     model: Model,
     hub: Hub,
     scan: Option<Job>,
+    sweep: Option<quick::Sweep>,
     toast_timer: slint::Timer,
     shown_toast: String,
     _watch: Option<cz_hub::Watcher>,
@@ -91,7 +93,9 @@ impl Inner {
         for e in effects {
             match e {
                 Effect::Scan { gen, argv, fixture } => self.scan(gen, argv, fixture),
+                Effect::Quick { gen, range } => self.quick(gen, range),
                 Effect::Stop => {
+                    self.sweep = None;
                     // SIGINT first: nmap exits cleanly; Drop escalates within 300 ms.
                     if let Some(j) = self.scan.take() {
                         j.signal(libc::SIGINT);
@@ -117,6 +121,31 @@ impl Inner {
                 Effect::Quit => cz_kit::shutdown::quit(),
             }
         }
+    }
+
+    fn quick(&mut self, gen: u64, range: quick::Range) {
+        enum Ev {
+            Found(scan::NmapEvent),
+            End(Option<String>),
+        }
+        let thr: Throttle<Ev> = Throttle::to_event_loop(move |batch: Vec<Ev>| {
+            let mut events = Vec::new();
+            let mut end = None;
+            for ev in batch {
+                match ev {
+                    Ev::Found(e) => events.push(e),
+                    Ev::End(e) => end = Some(e),
+                }
+            }
+            if !events.is_empty() {
+                deliver(Msg::Found { gen, events });
+            }
+            if let Some(error) = end {
+                deliver(Msg::Exited { gen, code: None, error });
+            }
+        });
+        let ended = thr.clone();
+        self.sweep = Some(quick::spawn(range, quick::Net::system(), move |e| thr.push(Ev::Found(e)), move |e| ended.push(Ev::End(e))));
     }
 
     fn scan(&mut self, gen: u64, argv: Vec<String>, fixture: String) {
@@ -162,6 +191,10 @@ impl Inner {
     }
 }
 
+fn own_addrs() -> Vec<std::net::Ipv4Addr> {
+    cz_kit::system::ipv4_addrs().iter().map(|a| a.addr).collect()
+}
+
 pub struct App {
     pub ui: AppWindow,
     /// Keeps the shell status bar and palette live.
@@ -178,15 +211,15 @@ impl App {
         chrome.set_app_title(TITLE.into());
         chrome.set_iface_label(cz_kit::model::iface_label(&iface, ip.as_deref()).into());
 
-        let store = db::Store::default();
-        store.adopt_old();
         let mut model = Model::new(
-            store,
+            db::Store::default(),
             cz_kit::picker::local_cidr_presets(APP),
             cz_kit::system::stealth_active(),
             nmap_privileged(),
             cz_hub::time::now_unix(),
         );
+        model.own = own_addrs();
+        model.set_neighbors(cz_kit::system::arp_neighbors());
         let hub = Hub::open();
         model.refresh_hub(&hub.read());
         let watch = hub.watch(|file| {
@@ -203,6 +236,7 @@ impl App {
                 model,
                 hub,
                 scan: None,
+                sweep: None,
                 toast_timer: slint::Timer::default(),
                 shown_toast: String::new(),
                 _watch: Some(watch),
@@ -271,7 +305,8 @@ impl App {
                 }
             }
             let presets = cz_kit::picker::local_cidr_presets(APP);
-            let mut dirty = false;
+            i.model.own = own_addrs();
+            let mut dirty = i.model.set_neighbors(cz_kit::system::arp_neighbors());
             if presets != i.model.picker.presets {
                 i.model.picker.set_presets(presets);
                 dirty = true;
@@ -305,6 +340,10 @@ pub fn run() -> Result<(), slint::PlatformError> {
     let app = App::new()?;
     let t = slint::Timer::default();
     t.start(slint::TimerMode::Repeated, Duration::from_secs(1), App::tick);
+    // After the first frame: moving an old history can take a while.
+    slint::Timer::single_shot(Duration::from_millis(300), || {
+        with(|i| i.model.adopt_old());
+    });
     app.ui.run()?;
     cz_kit::shutdown::cleanup();
     Ok(())

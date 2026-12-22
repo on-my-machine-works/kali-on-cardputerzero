@@ -46,13 +46,6 @@ pub struct ScanMeta {
     pub hosts_up: usize,
 }
 
-impl ScanMeta {
-    /// Whether this scan looked at ports (a `-sn` sweep did not).
-    pub fn probed_ports(&self) -> bool {
-        self.preset != "sn"
-    }
-}
-
 /// Opens the history for one operation at a time: a file held open by an idle
 /// app would make the storage vault close the app to lock.
 pub struct Store {
