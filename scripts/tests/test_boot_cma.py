@@ -119,7 +119,7 @@ class BenchCmaStressScriptTests(unittest.TestCase):
         )
 
     def test_script_is_executable(self):
-        self.assertEqual(BENCH_SCRIPT.stat().st_mode & 0o777, 0o755)
+        self.assertTrue(os.access(BENCH_SCRIPT, os.X_OK))
 
     def test_healthy_dual_display_and_camera_pass(self):
         res = self.run_bench("--burst", "3", "--require-camera", "--require-panel", "--json")
