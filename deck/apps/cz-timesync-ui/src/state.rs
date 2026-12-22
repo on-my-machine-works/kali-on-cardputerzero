@@ -113,8 +113,11 @@ impl Model {
     }
 
     pub fn apply_fix(&mut self, fix: GnssFix, sample: Option<String>) {
+        // Satellite reports repeat the last time; only a new one is fresh.
+        if self.fix_at.is_none() || fix.epoch_ms != self.fix.epoch_ms {
+            self.fix_at = Some(Instant::now());
+        }
         self.fix = fix;
-        self.fix_at = Some(Instant::now());
         if !self.demo {
             self.sys_epoch_ms = system_epoch_ms();
         }
