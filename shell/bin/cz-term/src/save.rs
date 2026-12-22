@@ -4,8 +4,10 @@ use crate::term::{trimmed_len, CmdBlock, CmdState, Term, ATTR_INVIS, ATTR_SPACER
 use std::fs::{self, DirBuilder, File, OpenOptions};
 use std::io::{self, Write};
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
-use std::path::Path;
+use std::path::{Component, Path, PathBuf};
 use std::thread::{self, JoinHandle};
+
+const MAX_SESSION_NAME_LEN: usize = 128;
 
 /// Sample the shell while it waits at the prompt. Looking it up on save
 /// would show the wrong directory after a later `cd`.
@@ -15,6 +17,45 @@ pub fn note_folder(t: &mut Term, shell: Option<libc::pid_t>) {
             b.cwd = fs::read_link(format!("/proc/{pid}/cwd")).ok();
         }
     }
+}
+
+pub fn sanitize_session_name(raw: &str) -> Option<&str> {
+    if raw.is_empty()
+        || raw.len() > MAX_SESSION_NAME_LEN
+        || raw.starts_with('.')
+        || raw.contains("..")
+        || raw.contains('/')
+        || raw.contains('\\')
+        || raw.chars().any(|c| c.is_control() || c.is_whitespace())
+    {
+        return None;
+    }
+    let mut comps = Path::new(raw).components();
+    match (comps.next(), comps.next()) {
+        (Some(Component::Normal(_)), None) => Some(raw),
+        _ => None,
+    }
+}
+
+pub fn is_vault_locked_io(err: &io::Error) -> bool {
+    err.raw_os_error() == Some(libc::EPERM)
+        || err.kind() == io::ErrorKind::PermissionDenied
+        || err.to_string() == cz_hub::vault::LOCKED
+}
+
+fn map_vault_err(err: io::Error) -> io::Error {
+    if is_vault_locked_io(&err) {
+        io::Error::new(io::ErrorKind::PermissionDenied, cz_hub::vault::LOCKED)
+    } else {
+        err
+    }
+}
+
+fn captures_root() -> Option<(PathBuf, bool)> {
+    if let Some(dir) = std::env::var_os("CZ_CAPTURES_DIR").filter(|p| !p.is_empty()) {
+        return Some((PathBuf::from(dir), false));
+    }
+    crate::prefs::user_home().map(|h| (h.join("captures"), true))
 }
 
 fn stamp() -> io::Result<String> {
@@ -36,6 +77,23 @@ fn stamp() -> io::Result<String> {
         tm.tm_min,
         tm.tm_sec
     ))
+}
+
+/// The folder for saved blocks, and how to show it.
+pub fn resolve_notes_dir_in(captures_root: &Path, hub_path: &Path) -> (PathBuf, String) {
+    let active = cz_hub::Hub::at(hub_path)
+        .read()
+        .active_session
+        .as_deref()
+        .and_then(sanitize_session_name)
+        .map(str::to_owned);
+    match active {
+        Some(session) => (
+            captures_root.join("sessions").join(&session).join("artifacts/notes"),
+            format!("~/captures/sessions/{session}/artifacts/notes"),
+        ),
+        None => (captures_root.join("notes"), "~/captures/notes".to_string()),
+    }
 }
 
 /// Read the parsed screen cells, including wrapped rows longer than the pan
@@ -107,13 +165,19 @@ fn capture(t: &Term, b: &CmdBlock, stamp: &str) -> io::Result<Log> {
 }
 
 fn write(log: &Log, dir: &Path) -> io::Result<String> {
-    DirBuilder::new().recursive(true).mode(0o700).create(dir)?;
+    DirBuilder::new().recursive(true).mode(0o700).create(dir).map_err(map_vault_err)?;
     let tmp = dir.join(format!(".{}.{}.tmp", log.stem, std::process::id()));
-    let mut file = OpenOptions::new().write(true).create_new(true).mode(0o600).open(&tmp)?;
+    let mut file = OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(&tmp)
+        .map_err(map_vault_err)?;
     let result = file
         .write_all(log.text.as_bytes())
         .and_then(|()| file.sync_all())
-        .and_then(|()| publish(&tmp, &log.stem, dir));
+        .and_then(|()| publish(&tmp, &log.stem, dir))
+        .map_err(map_vault_err);
     let _ = fs::remove_file(&tmp);
     // The file is complete; this only makes its name survive a power cut too.
     let _ = File::open(dir).and_then(|dir| dir.sync_all());
@@ -150,17 +214,21 @@ impl Saving {
 /// Take the block's text now and write it on a thread.
 pub fn start(t: &Term, deck: &Deck) -> io::Result<Saving> {
     let b = deck.focused_cmd(t).ok_or_else(|| io::Error::other("No command block"))?;
-    let home = crate::prefs::user_home().ok_or_else(|| io::Error::other("No home directory"))?;
+    let (captures, check_vault) =
+        captures_root().ok_or_else(|| io::Error::other("No home directory"))?;
     let log = capture(t, b, &stamp()?)?;
     let hub = cz_hub::Hub::open();
     let worker = move || {
-        cz_hub::vault::check()?;
-        let name = write(&log, &home.join("captures/notes"))?;
+        if check_vault {
+            cz_hub::vault::check().map_err(map_vault_err)?;
+        }
+        let (notes_dir, display_prefix) = resolve_notes_dir_in(&captures, hub.path());
+        let name = write(&log, &notes_dir)?;
         // Only publish the generated path. Command arguments and output may
         // contain secrets, so they stay in the private file.
         let _ = hub.push(cz_hub::Target::new(
             cz_hub::Kind::Text,
-            format!("~/captures/notes/{name}"),
+            format!("{display_prefix}/{name}"),
             "cz-term",
             "Saved block",
         ));
@@ -173,6 +241,17 @@ pub fn start(t: &Term, deck: &Deck) -> io::Result<Saving> {
 mod tests {
     use super::*;
     use std::os::unix::fs::PermissionsExt;
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    fn tmp_root(tag: &str) -> PathBuf {
+        static SEQ: AtomicU64 = AtomicU64::new(0);
+        let n = SEQ.fetch_add(1, Ordering::Relaxed);
+        let dir =
+            std::env::temp_dir().join(format!("cz-term-save-{tag}-{}-{n}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        dir
+    }
 
     fn save(t: &Term, b: &CmdBlock, home: &Path, stamp: &str) -> io::Result<String> {
         write(&capture(t, b, stamp)?, &home.join("captures/notes"))
@@ -185,18 +264,23 @@ mod tests {
         note_folder(&mut t, Some(std::process::id() as libc::pid_t));
         t.feed(b"/bin/echo hello world\r\n\x1b]133;C\x07");
         t.feed("\x1b[31m0123456789foo\x1b[0m\r\nabc中\r\n\x1b]133;D;2\x07".as_bytes());
-        t.feed(b"\x1b]133;A\x07$ \x1b]133;B\x07true\r\n\x1b]133;C\x07\x1b]133;D;0\x07\x1b]133;A\x07$ secret");
+        t.feed(
+            b"\x1b]133;A\x07$ \x1b]133;B\x07true\r\n\x1b]133;C\x07\x1b]133;D;0\x07\x1b]133;A\x07$ secret",
+        );
         let b = &t.cmds[0];
-        let home = std::env::temp_dir().join(format!("cz-term-block-{}", std::process::id()));
-        fs::create_dir(&home).unwrap();
+        let home = tmp_root("block");
         let name = save(&t, b, &home, "20261220-091000").unwrap();
         assert_eq!(name, "20261220-091000-echo.log");
         assert_eq!(save(&t, b, &home, "20261220-091000").unwrap(), "20261220-091000-echo-1.log");
         let file = home.join("captures/notes").join(name);
         assert_eq!(fs::metadata(&file).unwrap().permissions().mode() & 0o777, 0o600);
-        assert_eq!(fs::read_to_string(&file).unwrap(), format!(
-            "Saved: 20261220-091000\nCwd: {}\nCommand: /bin/echo hello world\nExit: 2\n\n0123456789foo\nabc中\n",
-            std::env::current_dir().unwrap().display()));
+        assert_eq!(
+            fs::read_to_string(&file).unwrap(),
+            format!(
+                "Saved: 20261220-091000\nCwd: {}\nCommand: /bin/echo hello world\nExit: 2\n\n0123456789foo\nabc中\n",
+                std::env::current_dir().unwrap().display()
+            )
+        );
         let last = Deck::default().focused_cmd(&t).unwrap();
         let name = save(&t, last, &home, "20261220-091001").unwrap();
         assert!(fs::read_to_string(home.join("captures/notes").join(name))
@@ -234,8 +318,7 @@ mod tests {
 
     #[test]
     fn a_link_that_cannot_be_made_leaves_nothing_behind() {
-        let dir = std::env::temp_dir().join(format!("cz-term-full-{}", std::process::id()));
-        fs::create_dir(&dir).unwrap();
+        let dir = tmp_root("full");
         let log = Log { stem: "s".into(), text: "new".into() };
         for count in 0..100 {
             let suffix = if count == 0 { String::new() } else { format!("-{count}") };
@@ -246,5 +329,49 @@ mod tests {
         assert_eq!(files.len(), 100);
         assert!(files.iter().all(|f| fs::read_to_string(f.path()).unwrap() == "old"));
         fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn active_session_routes_saved_notes() {
+        let root = tmp_root("route");
+        let caps = root.join("captures");
+        let hub_path = root.join("cz-targets.json");
+
+        let (dir_inactive, prefix_inactive) = resolve_notes_dir_in(&caps, &hub_path);
+        assert_eq!(dir_inactive, caps.join("notes"));
+        assert_eq!(prefix_inactive, "~/captures/notes");
+
+        fs::write(&hub_path, r#"{"active_session":"../escape"}"#).unwrap();
+        assert_eq!(resolve_notes_dir_in(&caps, &hub_path).0, caps.join("notes"));
+
+        cz_hub::Hub::at(&hub_path)
+            .update(|f| f.active_session = Some("ops-20261222-1700".into()))
+            .unwrap();
+        let (dir_active, prefix_active) = resolve_notes_dir_in(&caps, &hub_path);
+        assert_eq!(dir_active, caps.join("sessions/ops-20261222-1700/artifacts/notes"));
+        assert_eq!(prefix_active, "~/captures/sessions/ops-20261222-1700/artifacts/notes");
+
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn locked_vault_errors_say_so() {
+        assert!(is_vault_locked_io(&io::Error::from_raw_os_error(libc::EPERM)));
+        assert!(is_vault_locked_io(&io::Error::from(io::ErrorKind::PermissionDenied)));
+
+        if unsafe { libc::geteuid() } != 0 {
+            let root = tmp_root("locked");
+            let caps = root.join("captures");
+            fs::create_dir_all(&caps).unwrap();
+            fs::set_permissions(&caps, fs::Permissions::from_mode(0o555)).unwrap();
+
+            let log = Log { stem: "s".into(), text: "new".into() };
+            let err = write(&log, &caps.join("notes")).unwrap_err();
+            assert_eq!(err.kind(), io::ErrorKind::PermissionDenied);
+            assert_eq!(err.to_string(), cz_hub::vault::LOCKED);
+
+            fs::set_permissions(&caps, fs::Permissions::from_mode(0o755)).unwrap();
+            fs::remove_dir_all(root).unwrap();
+        }
     }
 }
