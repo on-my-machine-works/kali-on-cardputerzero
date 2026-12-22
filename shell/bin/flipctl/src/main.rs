@@ -3231,7 +3231,11 @@ fn start_hosted(
     let needs_heavy_ram = cz::mem_guard::heavy(&entry.apt);
     loop {
         let avail = cz::mem_guard::read().0;
-        let audio: Vec<bool> = running.iter().map(|a| a.audio).collect();
+        let host_dir = host.display().0;
+        let audio: Vec<bool> = running
+            .iter()
+            .map(|a| a.audio || cz::app_notes::wants_active(host_dir, a.session.pid()))
+            .collect();
         let non_audio_cnt = audio.iter().filter(|a| !**a).count();
         let Some(pos) = cz::mem_guard::launch_evicts(avail, &audio, needs_heavy_ram) else {
             break;
@@ -7498,14 +7502,20 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
                 // Freeze placed non-audio background apps via SIGSTOP so idle monitors
                 // and terminals burn 0.0% CPU while hidden or while the LCD is asleep,
                 // resuming immediately via SIGCONT when focused or shown in the deck.
-                // It is told first and runs on for a moment, so that it can close gpsd and
-                // release the Cap: a frozen app would keep both.
-                if app.placed && !app.audio && !app.is_bundle {
-                    let (dir, pid) = (host.display().0, app.session.pid());
+                let (dir, pid) = (host.display().0, app.session.pid());
+                let bg_active =
+                    app.audio || app.is_bundle || cz::app_notes::wants_active(dir, pid);
+                if app.placed && !bg_active {
                     cz::app_notes::tell_hidden(dir, pid, !visible, &mut app.told_hidden);
-                    let freeze = app.drain.freeze(!visible, Instant::now());
+                    let now = Instant::now();
+                    let holds_cap = app.drain.past_initial(!visible, now)
+                        && flipper_ui::cap_lock::owner().and_then(|o| o.pid) == Some(pid);
+                    let freeze = app.drain.freeze_with_cap(!visible, holds_cap, now);
                     app.session.set_paused(freeze);
                     wl_draining |= !visible && !freeze;
+                } else if app.placed {
+                    app.drain.freeze(false, Instant::now());
+                    app.session.set_paused(false);
                 }
 
                 let want = if in_front && !typing && !cz.backlight.asleep() {
@@ -7536,12 +7546,15 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
         if !wl_apps.is_empty() && last_mem_guard.elapsed() >= Duration::from_secs(1) {
             last_mem_guard = Instant::now();
             let (avail, swap_free) = cz::mem_guard::read();
+            let active_dir = host.as_ref().map(|h| h.display().0);
             let seen: Vec<cz::mem_guard::Running> = wl_apps
                 .iter()
                 .map(|a| cz::mem_guard::Running {
                     front: wl_front.as_deref() == Some(a.name.as_str())
                         || low_bat_prev_wl.as_deref() == Some(a.name.as_str()),
-                    audio: a.audio,
+                    audio: a.audio
+                        || active_dir
+                            .is_some_and(|d| cz::app_notes::wants_active(d, a.session.pid())),
                 })
                 .collect();
             match cz::mem_guard::watchdog(avail, swap_free, &seen) {
@@ -7618,7 +7631,7 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
                     let card =
                         switcher.as_ref().is_some_and(|sw| sw.shown().contains(&app.name.as_str()));
                     let pid = app.session.pid();
-                    if app.audio || app.is_bundle {
+                    if app.audio || app.is_bundle || cz::app_notes::wants_active(dir, pid) {
                         let seen = !lock.locked && (lit || active_viewers > 0) && (front || card);
                         cz::app_notes::tell_hidden(dir, pid, !seen, &mut app.told_hidden);
                     }
