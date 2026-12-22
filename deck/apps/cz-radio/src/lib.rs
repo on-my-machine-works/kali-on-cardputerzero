@@ -1,6 +1,7 @@
 //! Minimal multicall stub for `cz-radio`.
 
 pub mod hw;
+pub mod ism;
 
 pub const APP: &str = "cz-radio";
 
