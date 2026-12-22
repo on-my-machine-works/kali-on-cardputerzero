@@ -3,8 +3,6 @@ pub mod proto;
 pub mod state;
 
 use std::cell::RefCell;
-use std::io::{BufRead, BufReader, Write};
-use std::net::{SocketAddr, TcpStream};
 use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
@@ -12,8 +10,11 @@ use std::thread;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use backend::{MeshBackend, MeshEvent, MeshtasticTcp};
-use cz_cap::gpsd::{parse_gpsd_line, ConstellationSummary, FixMode, GnssFix};
-use cz_cap::{check_preflight, ExpectedHardware, MeshStage0, PreflightCheck};
+use cz_cap::gpsd::{ConstellationSummary, FixMode, GnssFix};
+use cz_cap::{
+    app_hidden, check_preflight, hardware_key, ExpectedHardware, GnssLink, LinkEvent, MeshStage0,
+    PreflightCheck,
+};
 use cz_kit::keys::{self, KeyCtx};
 use serde::{Deserialize, Serialize};
 use slint::ComponentHandle;
@@ -156,6 +157,15 @@ static RUNTIME: Mutex<MeshRuntime> = Mutex::new(MeshRuntime {
     pipe_child: None,
 });
 
+/// The position stream. It is separate from the mesh worker, because it stops while nobody looks
+/// and the chat does not.
+static GPS: Mutex<Option<GnssLink>> = Mutex::new(None);
+
+fn close_gps() {
+    let link = GPS.lock().ok().and_then(|mut g| g.take());
+    drop(link);
+}
+
 #[derive(Deserialize)]
 struct PipeStateFile {
     #[serde(default)]
@@ -185,23 +195,20 @@ fn stop_pipe_child() {
     }
 }
 
-fn sleep_check(flag: &AtomicBool, total_ms: u64) {
-    let steps = (total_ms / 100).max(1);
-    for _ in 0..steps {
-        if flag.load(Ordering::Relaxed) {
-            break;
-        }
-        thread::sleep(Duration::from_millis(100));
-    }
-}
-
 struct Inner {
     ui: slint::Weak<AppWindow>,
     model: Model,
     backend: Arc<dyn MeshBackend>,
-    pipe_timer: slint::Timer,
+    tick: slint::Timer,
+    ticks: u32,
     toast_timer: slint::Timer,
     shown_toast: String,
+    listening: bool,
+    hidden: bool,
+    /// Counts the links, so that an event of an earlier link is not taken for a new one.
+    gps_no: u32,
+    /// What the last failed GNSS check depended on.
+    gps_key: Option<String>,
 }
 
 thread_local! {
@@ -232,8 +239,73 @@ impl Inner {
     }
 
     fn stop_worker(&mut self) {
-        self.pipe_timer.stop();
+        self.listening = false;
+        self.stop_gps();
         stop_workers_blocking();
+    }
+
+    fn stop_gps(&mut self) {
+        self.gps_no = self.gps_no.wrapping_add(1);
+        self.gps_key = None;
+        close_gps();
+        if !self.model.demo {
+            self.model.my_fix = None;
+        }
+    }
+
+    /// Streams the position while the receiver is free. Without one the chat works as before.
+    fn start_gps(&mut self) {
+        self.stop_gps();
+        let no = self.gps_no;
+        let link = GnssLink::start(state::APP, ExpectedHardware::GnssUart, move |ev| {
+            let _ = slint::invoke_from_event_loop(move || {
+                with(|i| {
+                    if i.gps_no != no {
+                        return;
+                    }
+                    match ev {
+                        LinkEvent::Check(check) if check.ready => {}
+                        LinkEvent::Check(check) => {
+                            i.model.logs.push_back(format!("GPS: {}", check.detected));
+                            i.gps_key = Some(hardware_key());
+                        }
+                        LinkEvent::Update { fix, .. } => i.model.set_fix(fix),
+                        LinkEvent::Lost => i.model.my_fix = None,
+                        LinkEvent::RailRestored => {
+                            i.model.logs.push_back("Cap power restored".into());
+                        }
+                    }
+                    i.render();
+                });
+            });
+        });
+        if let Ok(mut g) = GPS.lock() {
+            *g = Some(link);
+        }
+    }
+
+    fn on_tick(&mut self) {
+        self.ticks = self.ticks.wrapping_add(1);
+        self.model.stealth = cz_kit::system::stealth_active();
+        if self.listening {
+            let hidden = app_hidden();
+            if hidden != self.hidden {
+                self.hidden = hidden;
+                if hidden {
+                    self.stop_gps();
+                } else {
+                    self.start_gps();
+                }
+            }
+            if !hidden
+                && self.ticks.is_multiple_of(3)
+                && self.gps_key.as_ref().is_some_and(|k| *k != hardware_key())
+            {
+                self.start_gps();
+            }
+            self.refresh_pipe_state();
+        }
+        self.render();
     }
 
     fn stop_pipe(&mut self) {
@@ -265,15 +337,7 @@ impl Inner {
             seed_demo(&mut self.model);
             return;
         }
-        self.pipe_timer
-            .start(slint::TimerMode::Repeated, Duration::from_secs(1), || {
-                with(|i| {
-                    if !i.model.demo {
-                        i.refresh_pipe_state();
-                        i.render();
-                    }
-                });
-            });
+        self.listening = true;
         let stop = Arc::new(AtomicBool::new(false));
         let mesh_handle = self.backend.spawn_listener(
             Arc::clone(&stop),
@@ -299,52 +363,11 @@ impl Inner {
             }),
         );
 
-        let gps_flag = Arc::clone(&stop);
-        let gps_handle = thread::spawn(move || {
-            let addr: SocketAddr = "127.0.0.1:2947".parse().unwrap();
-            let mut fix = GnssFix::default();
-            while !gps_flag.load(Ordering::Relaxed) {
-                let Ok(mut stream) = TcpStream::connect_timeout(&addr, Duration::from_millis(500))
-                else {
-                    sleep_check(&gps_flag, 2000);
-                    continue;
-                };
-                let _ = stream.set_read_timeout(Some(Duration::from_millis(400)));
-                let _ = stream.write_all(b"?WATCH={\"enable\":true,\"json\":true};\n");
-                let mut reader = BufReader::new(stream);
-                let mut line = String::new();
-                while !gps_flag.load(Ordering::Relaxed) {
-                    line.clear();
-                    match reader.read_line(&mut line) {
-                        Ok(0) => break,
-                        Ok(_) => {
-                            if parse_gpsd_line(&line, &mut fix).is_some()
-                                && fix.lat.is_some()
-                                && fix.lon.is_some()
-                            {
-                                let snap = fix.clone();
-                                let _ = slint::invoke_from_event_loop(move || {
-                                    with(|i| {
-                                        i.model.my_fix = Some(snap);
-                                        i.render();
-                                    });
-                                });
-                            }
-                        }
-                        Err(e)
-                            if e.kind() == std::io::ErrorKind::WouldBlock
-                                || e.kind() == std::io::ErrorKind::TimedOut => {}
-                        Err(_) => break,
-                    }
-                }
-                sleep_check(&gps_flag, 1500);
-            }
-        });
-
         if let Ok(mut rt) = RUNTIME.lock() {
             rt.stop = Some(stop);
-            rt.workers = vec![mesh_handle, gps_handle];
+            rt.workers = vec![mesh_handle];
         }
+        self.start_gps();
     }
 
     fn run_effects(&mut self, effects: Vec<Effect>) {
@@ -600,9 +623,14 @@ impl App {
                 ui: ui.as_weak(),
                 model,
                 backend,
-                pipe_timer: slint::Timer::default(),
+                tick: slint::Timer::default(),
+                ticks: 0,
                 toast_timer: slint::Timer::default(),
                 shown_toast: String::new(),
+                listening: false,
+                hidden: false,
+                gps_no: 0,
+                gps_key: None,
             });
         });
 
@@ -649,6 +677,10 @@ impl App {
             } else if !sync_preflight {
                 i.run_effects(vec![Effect::RetryPreflight]);
             }
+            i.tick
+                .start(slint::TimerMode::Repeated, Duration::from_secs(1), || {
+                    with(Inner::on_tick);
+                });
             i.render();
         });
         Ok(Self { ui, _panel: panel })
@@ -677,6 +709,7 @@ pub fn run() -> Result<(), slint::PlatformError> {
     cz_kit::init_backend_env();
     cz_kit::shutdown::install();
     cz_kit::shutdown::on_exit(|| {
+        close_gps();
         stop_workers_blocking();
         stop_pipe_child();
         cz_cap::emergency_teardown();

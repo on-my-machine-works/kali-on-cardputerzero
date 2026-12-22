@@ -1,6 +1,6 @@
 use std::collections::VecDeque;
 
-use cz_cap::gpsd::{distance_bearing, format_distance, GnssFix};
+use cz_cap::gpsd::{distance_bearing, format_distance, FixMode, GnssFix};
 use cz_cap::{MeshStage0, PreflightCheck, TxInterlock};
 use cz_kit::geometry::fit_px;
 use cz_kit::keys::DeckKey;
@@ -121,11 +121,11 @@ pub struct Model {
 impl Model {
     pub fn new(demo: bool, stealth: bool, preflight: PreflightCheck) -> Self {
         let mut pre_nav = ListNav::detail();
-        pre_nav.set_len(4);
+        pre_nav.set_len(3);
         let mut guide_nav = ListNav::detail();
-        guide_nav.set_len(4);
+        guide_nav.set_len(3);
         let mut pipe_nav = ListNav::detail();
-        pipe_nav.set_len(4);
+        pipe_nav.set_len(3);
         let mut compose_nav = ListNav::table();
         compose_nav.set_len(3);
         let mut tx_nav = ListNav::detail();
@@ -182,6 +182,21 @@ impl Model {
 
     pub fn tx_armed(&self) -> bool {
         !self.stealth && self.interlock.is_armed_for("868/915 MHz")
+    }
+
+    /// Takes the position only while the receiver has a fix.
+    pub fn set_fix(&mut self, fix: GnssFix) {
+        let fixed = fix.mode != FixMode::NoFix && fix.lat.is_some() && fix.lon.is_some();
+        self.my_fix = fixed.then_some(fix);
+    }
+
+    fn open_compose(&mut self) {
+        if self.stealth {
+            self.toast = "Stealth active".into();
+            return;
+        }
+        self.compose_nav.select(0);
+        self.stack.push(View::Compose);
     }
 
     pub fn set_preflight(&mut self, check: PreflightCheck) {
@@ -307,7 +322,7 @@ impl Model {
     }
 
     pub fn on_key(&mut self, key: DeckKey) -> Vec<Effect> {
-        if matches!(key, DeckKey::Help | DeckKey::Soft(4)) {
+        if key == DeckKey::Help {
             self.toggle_help();
             return Vec::new();
         }
@@ -318,7 +333,7 @@ impl Model {
         }
         match self.stack.current() {
             View::Preflight => match key {
-                DeckKey::Enter | DeckKey::Soft(1) => {
+                DeckKey::Enter | DeckKey::Soft(4) => {
                     if self.preflight.mesh_stage == MeshStage0::ServiceStopped {
                         self.request_start_service()
                     } else {
@@ -351,7 +366,7 @@ impl Model {
                 _ => Vec::new(),
             },
             View::SetupGuide => match key {
-                DeckKey::Enter | DeckKey::Soft(1) => vec![Effect::RetryPreflight],
+                DeckKey::Enter | DeckKey::Soft(4) => vec![Effect::RetryPreflight],
                 DeckKey::Soft(2) => {
                     self.demo = true;
                     self.preflight.ready = true;
@@ -369,9 +384,8 @@ impl Model {
                 _ => Vec::new(),
             },
             View::Chat => match key {
-                DeckKey::Enter | DeckKey::Soft(1) => {
-                    self.compose_nav.select(0);
-                    self.stack.push(View::Compose);
+                DeckKey::Enter | DeckKey::Soft(4) => {
+                    self.open_compose();
                     Vec::new()
                 }
                 DeckKey::Right | DeckKey::Soft(2) => {
@@ -397,7 +411,7 @@ impl Model {
                 _ => Vec::new(),
             },
             View::Nodes => match key {
-                DeckKey::Enter | DeckKey::Soft(1) => {
+                DeckKey::Enter | DeckKey::Soft(4) => {
                     if let Some(n) = self.nodes.get(self.node_nav.sel).cloned() {
                         self.selected_node = Some(n);
                         self.detail_nav.set_len(5);
@@ -429,7 +443,7 @@ impl Model {
                 _ => Vec::new(),
             },
             View::AlertPipe => match key {
-                DeckKey::Soft(1) => {
+                DeckKey::Enter | DeckKey::Soft(4) => {
                     if self.pipe.enabled {
                         vec![Effect::TogglePipe]
                     } else {
@@ -444,7 +458,7 @@ impl Model {
                     self.cycle_tab(false);
                     Vec::new()
                 }
-                DeckKey::Enter => self.request_pipe_action(PendingTx::TestAlert),
+                DeckKey::Soft(1) => self.request_pipe_action(PendingTx::TestAlert),
                 DeckKey::Soft(3) => {
                     self.stack.push(View::Advanced);
                     Vec::new()
@@ -468,7 +482,11 @@ impl Model {
                     self.compose_nav.down();
                     Vec::new()
                 }
-                DeckKey::Enter | DeckKey::Soft(1) => match self.compose_nav.sel {
+                DeckKey::Enter | DeckKey::Soft(4) => match self.compose_nav.sel {
+                    0 if self.stealth => {
+                        self.toast = "Stealth active".into();
+                        Vec::new()
+                    }
                     0 => vec![Effect::OpenInput],
                     1 => self.request_send("Check-in: All clear".into()),
                     _ => {
@@ -479,9 +497,8 @@ impl Model {
                 _ => Vec::new(),
             },
             View::NodeDetail => match key {
-                DeckKey::Enter | DeckKey::Soft(1) => {
-                    self.compose_nav.select(0);
-                    self.stack.push(View::Compose);
+                DeckKey::Enter | DeckKey::Soft(4) => {
+                    self.open_compose();
                     Vec::new()
                 }
                 DeckKey::Soft(3) => {
@@ -499,7 +516,7 @@ impl Model {
                 _ => Vec::new(),
             },
             View::TxConfirm => match key {
-                DeckKey::Enter | DeckKey::Soft(1) => {
+                DeckKey::Enter | DeckKey::Soft(4) => {
                     if self.stealth {
                         self.toast = "Stealth active".into();
                         return Vec::new();
@@ -525,7 +542,7 @@ impl Model {
                 _ => Vec::new(),
             },
             View::Advanced => match key {
-                DeckKey::Enter | DeckKey::Soft(1) => vec![Effect::RetryPreflight],
+                DeckKey::Enter | DeckKey::Soft(4) => vec![Effect::RetryPreflight],
                 DeckKey::Up => {
                     self.adv_nav.up();
                     Vec::new()
@@ -590,17 +607,16 @@ impl Model {
                         Kv::new("Hardware", self.preflight.expected.clone()).tone(Tone::Ok),
                         Kv::new("Network", readiness).tone(r_tone),
                         Kv::new("Install", "sudo cz-cap setup meshtastic").tone(Tone::Accent),
-                        Kv::new("Next", "Run in Terminal/SSH, then [5] Retry"),
                     ];
                     Screen {
                         title: "Setup".into(),
                         chips,
                         softkeys: vec![
                             close,
-                            Softkey::new("Retry"),
+                            Softkey::none(),
                             Softkey::new("Demo"),
                             Softkey::new("Guide"),
-                            Softkey::new("Help"),
+                            Softkey::new("Retry"),
                         ],
                         toast: self.toast.clone(),
                         body: Body::Detail(
@@ -615,22 +631,16 @@ impl Model {
                         Kv::new("Hardware", self.preflight.expected.clone()).tone(Tone::Ok),
                         Kv::new("Status", "meshtasticd service is stopped").tone(Tone::Warn),
                         Kv::new("Antenna", "Attach 868/915 MHz RP-SMA whip").tone(Tone::Accent),
-                        Kv::new("Action", "Press [5] Start (or [6] Demo)").tone(Tone::Ok),
                     ];
-                    let start_sk = if self.stealth {
-                        Softkey::probe("Start", true)
-                    } else {
-                        Softkey::new("Start")
-                    };
                     Screen {
                         title: "Setup".into(),
                         chips,
                         softkeys: vec![
                             close,
-                            start_sk,
+                            Softkey::none(),
                             Softkey::new("Demo"),
                             Softkey::new("Retry"),
-                            Softkey::new("Help"),
+                            Softkey::probe("Start", self.stealth),
                         ],
                         toast: self.toast.clone(),
                         body: Body::Detail(
@@ -650,17 +660,16 @@ impl Model {
                         Kv::new("Required", self.preflight.expected.clone()).tone(Tone::Accent),
                         Kv::new("Detected", self.preflight.detected.clone()).tone(Tone::Warn),
                         Kv::new("Next Step", self.preflight.fix_hint.clone()),
-                        Kv::new("Demo", "Press [6] Demo to explore chat & nodes").tone(Tone::Ok),
                     ];
                     Screen {
                         title: "Setup".into(),
                         chips,
                         softkeys: vec![
                             close,
-                            Softkey::new("Retry"),
+                            Softkey::none(),
                             Softkey::new("Demo"),
                             Softkey::none(),
-                            Softkey::new("Help"),
+                            Softkey::new("Retry"),
                         ],
                         toast: self.toast.clone(),
                         body: Body::Detail(Detail::windowed(hdr, &self.pre_nav, &items).key_w(68)),
@@ -673,17 +682,16 @@ impl Model {
                     Kv::new("1. Run", "sudo cz-cap setup meshtastic").tone(Tone::Accent),
                     Kv::new("2. Config", "Writes SX1262 SPI0 + 0x43 LNA hook"),
                     Kv::new("3. Safety", "Boot auto-start OFF (protects PA)").tone(Tone::Ok),
-                    Kv::new("4. Switch", "[Tab] -> Terminal, run cmd, [5] Retry"),
                 ];
                 Screen {
                     title: "Guide".into(),
                     chips,
                     softkeys: vec![
                         close,
-                        Softkey::new("Retry"),
+                        Softkey::none(),
                         Softkey::new("Demo"),
                         Softkey::none(),
-                        Softkey::new("Help"),
+                        Softkey::new("Retry"),
                     ],
                     toast: self.toast.clone(),
                     body: Body::Detail(
@@ -702,16 +710,16 @@ impl Model {
                         .tone(if m.mine { Tone::Accent } else { Tone::Fg })
                 })
                 .header(format!("Mesh Chat ({} messages)", self.messages.len()))
-                .empty("No messages yet - press Msg");
+                .empty("No messages yet");
                 Screen {
                     title: "Chat".into(),
                     chips,
                     softkeys: vec![
                         close,
-                        Softkey::new("Msg"),
+                        Softkey::none(),
                         Softkey::new("View"),
                         Softkey::new("Adv"),
-                        Softkey::new("Help"),
+                        Softkey::probe("Msg", self.stealth),
                     ],
                     toast: self.toast.clone(),
                     body: Body::Table(table),
@@ -735,10 +743,10 @@ impl Model {
                     chips,
                     softkeys: vec![
                         close,
-                        Softkey::new("Detail"),
+                        Softkey::none(),
                         Softkey::new("View"),
                         Softkey::new("Adv"),
-                        Softkey::new("Help"),
+                        Softkey::new("Detail"),
                     ],
                     toast: self.toast.clone(),
                     body: Body::Table(table),
@@ -769,24 +777,21 @@ impl Model {
                         "Rate-Ltd",
                         format!("{} skipped (anti-flood)", self.pipe.rate_limited),
                     ),
-                    Kv::new("Test", "Press Enter to send a test alert").tone(Tone::Accent),
                 ];
-                let toggle = if self.stealth {
-                    Softkey::probe("Enable", true)
-                } else if self.pipe.enabled {
+                let toggle = if self.pipe.enabled {
                     Softkey::new("Disable").active(true)
                 } else {
-                    Softkey::new("Enable")
+                    Softkey::probe("Enable", self.stealth)
                 };
                 Screen {
                     title: "Alert Pipe".into(),
                     chips,
                     softkeys: vec![
                         close,
-                        toggle,
+                        Softkey::probe("Test", self.stealth),
                         Softkey::new("View"),
                         Softkey::new("Adv"),
-                        Softkey::new("Help"),
+                        toggle,
                     ],
                     toast: self.toast.clone(),
                     body: Body::Detail(
@@ -811,10 +816,10 @@ impl Model {
                     chips,
                     softkeys: vec![
                         close,
-                        Softkey::new("Send"),
                         Softkey::none(),
                         Softkey::none(),
-                        Softkey::new("Help"),
+                        Softkey::none(),
+                        Softkey::probe("Send", self.stealth),
                     ],
                     toast: self.toast.clone(),
                     body: Body::Table(table),
@@ -842,10 +847,10 @@ impl Model {
                     chips,
                     softkeys: vec![
                         close,
-                        Softkey::new("Msg"),
+                        Softkey::none(),
                         Softkey::none(),
                         Softkey::new("Adv"),
-                        Softkey::new("Help"),
+                        Softkey::probe("Msg", self.stealth),
                     ],
                     toast: self.toast.clone(),
                     body: Body::Detail(
@@ -883,14 +888,10 @@ impl Model {
                     chips,
                     softkeys: vec![
                         close,
-                        if self.stealth {
-                            Softkey::probe("Arm TX", true)
-                        } else {
-                            Softkey::new("Arm TX")
-                        },
                         Softkey::none(),
                         Softkey::none(),
-                        Softkey::new("Help"),
+                        Softkey::none(),
+                        Softkey::probe("Arm TX", self.stealth),
                     ],
                     toast: self.toast.clone(),
                     body: Body::Detail(
@@ -921,10 +922,10 @@ impl Model {
                     chips,
                     softkeys: vec![
                         close,
+                        Softkey::none(),
+                        Softkey::none(),
+                        Softkey::none(),
                         Softkey::new("Refresh"),
-                        Softkey::none(),
-                        Softkey::none(),
-                        Softkey::new("Help"),
                     ],
                     toast: self.toast.clone(),
                     body: Body::Detail(
@@ -937,7 +938,7 @@ impl Model {
                 let items = vec![
                     Kv::new("What", "Off-grid Meshtastic chat & alert pipe"),
                     Kv::new("Hardware", "Cap LoRa-1262 with 868/915 MHz whip"),
-                    Kv::new("Keys", "L/R View · Enter Send · 4-8 Softkeys"),
+                    Kv::new("Keys", "Left/Right switches Chat, Nodes, Alerts"),
                     Kv::new("Alerts", "Forwards Wardrive hits with rate limits"),
                     Kv::new("Safety", "Confirms RP-SMA antenna before first TX"),
                 ];
@@ -949,7 +950,7 @@ impl Model {
                         Softkey::none(),
                         Softkey::none(),
                         Softkey::none(),
-                        Softkey::new("Help").active(true),
+                        Softkey::none(),
                     ],
                     body: Body::Detail(
                         Detail::windowed("Mesh Help", &self.help_nav, &items).key_w(68),
@@ -985,7 +986,7 @@ mod tests {
         m.on_key(DeckKey::Down); // Check-in preset
         m.on_key(DeckKey::Enter); // triggers TxConfirm
         assert_eq!(m.view(), View::TxConfirm);
-        let eff = m.on_key(DeckKey::Soft(1)); // Arm TX
+        let eff = m.on_key(DeckKey::Soft(4)); // Arm TX
         assert!(m.tx_armed());
         assert!(matches!(eff.first(), Some(Effect::SendText(_))));
     }
@@ -999,10 +1000,54 @@ mod tests {
         );
         m.on_key(DeckKey::Left); // AlertPipe
         assert_eq!(m.view(), View::AlertPipe);
-        assert!(m.on_key(DeckKey::Soft(1)).is_empty());
+        assert!(m.on_key(DeckKey::Soft(4)).is_empty());
         assert_eq!(m.view(), View::TxConfirm);
         let eff = m.on_key(DeckKey::Enter);
         assert_eq!(eff, vec![Effect::TogglePipe]);
         assert_eq!(m.view(), View::AlertPipe);
+    }
+
+    #[test]
+    fn stealth_locks_every_way_to_a_message() {
+        let mut m = Model::new(
+            true,
+            true,
+            PreflightCheck::ok(ExpectedHardware::MeshtasticDaemon),
+        );
+        assert!(m.render().softkeys[4].locked);
+        m.on_key(DeckKey::Soft(4));
+        assert_eq!(m.view(), View::Chat);
+
+        // Stealth comes on while the message list is open.
+        m.stealth = false;
+        m.on_key(DeckKey::Soft(4));
+        assert_eq!(m.view(), View::Compose);
+        m.stealth = true;
+        assert!(m.render().softkeys[4].locked);
+        for _ in 0..3 {
+            assert!(m.on_key(DeckKey::Enter).is_empty());
+            m.on_key(DeckKey::Down);
+        }
+        assert_eq!(m.view(), View::Compose);
+    }
+
+    #[test]
+    fn position_needs_a_fix() {
+        let mut m = Model::new(
+            false,
+            false,
+            PreflightCheck::ok(ExpectedHardware::MeshtasticDaemon),
+        );
+        let mut fix = GnssFix {
+            mode: FixMode::Fix2D,
+            lat: Some(1.0),
+            lon: Some(2.0),
+            ..GnssFix::default()
+        };
+        m.set_fix(fix.clone());
+        assert!(m.my_fix.is_some());
+        fix.mode = FixMode::NoFix;
+        m.set_fix(fix);
+        assert!(m.my_fix.is_none());
     }
 }

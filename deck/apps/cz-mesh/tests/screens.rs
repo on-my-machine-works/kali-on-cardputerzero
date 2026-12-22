@@ -7,7 +7,27 @@ fn assert_native_softkeys(app: &cz_mesh::App) {
     let sk = app.inspect(|m| m.render().softkeys).unwrap();
     assert_eq!(sk.len(), 5);
     assert!(matches!(sk[0].label.as_str(), "Close" | "Back"));
-    assert_eq!(sk[4].label, "Help");
+    let primary = match app.inspect(|m| m.view()).unwrap() {
+        View::Preflight | View::SetupGuide => "Retry",
+        View::Chat | View::NodeDetail => "Msg",
+        View::Nodes => "Detail",
+        View::AlertPipe => "Disable",
+        View::Compose => "Send",
+        View::TxConfirm => "Arm TX",
+        View::Advanced => "Refresh",
+        View::Help => "",
+    };
+    // A stopped service has its own primary key.
+    let stopped = app
+        .inspect(|m| m.preflight.mesh_stage == cz_cap::MeshStage0::ServiceStopped)
+        .unwrap();
+    let preflight = app.inspect(|m| m.view()).unwrap() == View::Preflight;
+    let primary = if stopped && preflight {
+        "Start"
+    } else {
+        primary
+    };
+    assert_eq!(sk[4].label, primary);
 }
 
 #[test]
@@ -23,7 +43,6 @@ fn mesh_progressive_chat_nodes_pipe_and_shots() {
         app.ui.show().unwrap();
         assert_eq!(app.inspect(|m| m.view()).unwrap(), View::Preflight);
         let sk = app.inspect(|m| m.render().softkeys).unwrap();
-        assert_eq!(sk[1].label, "Retry");
         assert_eq!(sk[2].label, "Demo");
         assert_eq!(sk[3].label, "");
         assert_native_softkeys(&app);
@@ -57,7 +76,7 @@ fn mesh_progressive_chat_nodes_pipe_and_shots() {
         assert_eq!(app.inspect(|m| m.view()).unwrap(), View::Preflight);
     }
 
-    // 0c. Service Stopped (hardware + binary ready; [5] Start requires TxConfirm).
+    // 0c. Service Stopped (hardware + binary ready; [8] Start requires TxConfirm).
     std::env::set_var("CZ_MOCK_PREFLIGHT", "service-stopped");
     let app = cz_mesh::App::new().unwrap();
     app.ui.show().unwrap();
@@ -71,14 +90,14 @@ fn mesh_progressive_chat_nodes_pipe_and_shots() {
 
     assert_eq!(app.inspect(|m| m.view()).unwrap(), View::Preflight);
     assert_eq!(
-        app.inspect(|m| m.render().softkeys[1].label.clone())
+        app.inspect(|m| m.render().softkeys[4].label.clone())
             .unwrap(),
         "Start"
     );
     save("0_preflight");
 
-    // Pressing [5] Start requires RP-SMA antenna confirmation first.
-    shot::press(w, DeckKey::Soft(1));
+    // Pressing [8] Start requires RP-SMA antenna confirmation first.
+    shot::press(w, DeckKey::Soft(4));
     assert_eq!(app.inspect(|m| m.view()).unwrap(), View::TxConfirm);
     shot::press(w, DeckKey::Soft(0));
     assert_eq!(app.inspect(|m| m.view()).unwrap(), View::Preflight);
@@ -96,9 +115,9 @@ fn mesh_progressive_chat_nodes_pipe_and_shots() {
     // Alert Pipe tab via [6] View softkey + RP-SMA antenna confirm + enable.
     shot::press(w, DeckKey::Soft(2));
     assert_eq!(app.inspect(|m| m.view()).unwrap(), View::AlertPipe);
-    shot::press(w, DeckKey::Soft(1));
+    shot::press(w, DeckKey::Soft(4));
     assert_eq!(app.inspect(|m| m.view()).unwrap(), View::TxConfirm);
-    shot::press(w, DeckKey::Soft(1));
+    shot::press(w, DeckKey::Soft(4));
     assert_eq!(app.inspect(|m| m.view()).unwrap(), View::AlertPipe);
     assert!(app.inspect(|m| m.pipe.enabled).unwrap());
     save("2b_secondary");
