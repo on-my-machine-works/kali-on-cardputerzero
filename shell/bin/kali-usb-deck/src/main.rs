@@ -1,18 +1,15 @@
 //! Multi-call 320x170 Wayland app deck for CardputerZero (`kali-usb-deck`).
 //!
-//! Packs all nine handheld Kali apps into one binary so Slint and pixel fonts are
-//! linked once rather than nine times.
+//! Packs the USB, Bluetooth, IR and system monitor apps into one binary so Slint and
+//! pixel fonts are linked once. Modes that moved to other apps are passed on to them.
 
 mod bt_arsenal;
 mod bt_hid;
+mod forward;
 mod ir_arsenal;
-mod lan_recon;
-mod net_matrix;
 mod net_util;
-mod pkt_capture;
 mod sysmon;
 mod usb_arsenal;
-mod wifi_recon;
 
 use std::time::Duration;
 
@@ -20,24 +17,12 @@ use flipctl_app::{App, Key, Page, Ui};
 
 use bt_arsenal::BtArsenal;
 use ir_arsenal::IrArsenal;
-use lan_recon::LanRecon;
-use net_matrix::NetMatrix;
-use pkt_capture::PktCapture;
 use usb_arsenal::UsbArsenal;
-use wifi_recon::WifiRecon;
 
 fn main_entry() -> Box<dyn App> {
     let has = |f: &str| std::env::args().any(|a| a == f);
-    if has("--net-matrix") {
-        Box::new(NetMatrix::new())
-    } else if has("--lan-scan") {
-        Box::new(LanRecon::new())
-    } else if has("--pkt-sniff") {
-        Box::new(PktCapture::new())
-    } else if has("--bt-deck") {
+    if has("--bt-deck") {
         Box::new(BtArsenal::new())
-    } else if has("--wifi-recon") {
-        Box::new(WifiRecon::new())
     } else if has("--ir-deck") {
         Box::new(IrArsenal::new())
     } else {
@@ -71,6 +56,11 @@ impl App for DynApp {
 flipctl_app::pages!();
 
 fn main() -> Result<(), slint::PlatformError> {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    if let Err(why) = forward::exec_moved(&args) {
+        eprintln!("kali-usb-deck: {why}");
+        std::process::exit(1);
+    }
     let has = |f: &str| std::env::args().any(|a| a == f);
     if has("--sysmon") {
         sysmon::run()
@@ -86,27 +76,14 @@ mod tests {
     use super::*;
     use ir_arsenal::parse_flipper_ir;
     use std::path::PathBuf;
-    use wifi_recon::parse_iw_scan;
 
     #[test]
-    fn renders_usb_arsenal_and_net_matrix_320x170() {
+    fn renders_every_page_app_320x170() {
         let usb_frame = flipctl_pages::shot(UsbArsenal::new(), flipctl_app::Status::default());
         assert_eq!(usb_frame.len(), 320 * 170 * 3);
 
-        let net_frame = flipctl_pages::shot(NetMatrix::new(), flipctl_app::Status::default());
-        assert_eq!(net_frame.len(), 320 * 170 * 3);
-
-        let lan_frame = flipctl_pages::shot(LanRecon::new(), flipctl_app::Status::default());
-        assert_eq!(lan_frame.len(), 320 * 170 * 3);
-
-        let pkt_frame = flipctl_pages::shot(PktCapture::new(), flipctl_app::Status::default());
-        assert_eq!(pkt_frame.len(), 320 * 170 * 3);
-
         let bt_frame = flipctl_pages::shot(BtArsenal::new(), flipctl_app::Status::default());
         assert_eq!(bt_frame.len(), 320 * 170 * 3);
-
-        let wifi_frame = flipctl_pages::shot(WifiRecon::new(), flipctl_app::Status::default());
-        assert_eq!(wifi_frame.len(), 320 * 170 * 3);
 
         let ir_frame = flipctl_pages::shot(IrArsenal::new(), flipctl_app::Status::default());
         assert_eq!(ir_frame.len(), 320 * 170 * 3);
@@ -117,18 +94,6 @@ mod tests {
         for sig in &ir_sigs {
             assert_eq!(sig.pulses.len() % 2, 1, "LIRC TX requires odd pulse count");
         }
-
-        let iw_sample = "\
-BSS aa:bb:cc:dd:ee:01(on wlan0)\n\
-\tfreq: 2437\n\
-\tsignal: -48.00 dBm\n\
-\tcapability: ESS Privacy ShortSlotTime\n\
-\tSSID: LabNet\n\
-\tRSN:\t * Version: 1\n";
-        let bss = parse_iw_scan(iw_sample);
-        assert_eq!(bss.len(), 1);
-        assert_eq!(bss[0].channel, 6);
-        assert_eq!(bss[0].security, "WPA2");
 
         // Every theme paints its own ground: the commonest pixel of a frame is the
         // palette's canvas (`white`) as RGB565 delivers it, and no two themes
@@ -154,7 +119,7 @@ BSS aa:bb:cc:dd:ee:01(on wlan0)\n\
         if let Some(dir) = std::env::var_os("CZ_SHOT_DIR") {
             let dir = PathBuf::from(dir);
             for (slug, name) in [
-                ("kali-dark", "kali_flipper_usb_arsenal.png"),
+                ("kali-dark", "kali_dark_usb_arsenal.png"),
                 ("og-flipper", "og_flipper_usb_arsenal.png"),
                 ("flipper-mono", "flipper_mono_usb_arsenal.png"),
                 ("catppuccin-mocha", "catppuccin_mocha_usb_arsenal.png"),
@@ -165,9 +130,7 @@ BSS aa:bb:cc:dd:ee:01(on wlan0)\n\
             }
             std::env::set_var("FLIPCTL_THEME", "kali-dark");
             let usb_dark = flipctl_pages::shot(UsbArsenal::new(), flipctl_app::Status::default());
-            let net_dark = flipctl_pages::shot(NetMatrix::new(), flipctl_app::Status::default());
             flipctl_app::render::save(&dir.join("cz_kali_usb_arsenal.png"), &usb_dark);
-            flipctl_app::render::save(&dir.join("cz_kali_net_matrix.png"), &net_dark);
             std::env::remove_var("FLIPCTL_THEME");
         }
     }
