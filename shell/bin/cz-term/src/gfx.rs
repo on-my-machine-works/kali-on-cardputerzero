@@ -66,7 +66,7 @@ impl Placement {
     pub fn dest_px(&self, img: &Image, cell: (usize, usize)) -> (u32, u32) {
         let (_, _, sw, sh) = self.src_rect(img);
         let (cw, ch) = (cell.0 as u64, cell.1 as u64);
-        let scale = |a: u64, num: u64, den: u64| if den == 0 { 0 } else { (a * num / den) as u32 };
+        let scale = |a: u64, num: u64, den: u64| (a * num).checked_div(den).unwrap_or(0) as u32;
         match (self.cols as u64, self.rows as u64) {
             (0, 0) => (sw, sh),
             (c, 0) => (scale(c, cw, 1), scale(c * cw, sh as u64, sw as u64)),

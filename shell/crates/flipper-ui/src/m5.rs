@@ -755,10 +755,12 @@ pub fn write_cached_icon_14(src: &Path, dst: &Path) -> Option<()> {
     }
 
     let rgba: Vec<[u8; 4]> = match info.color_type {
-        png::ColorType::Rgba => raw.chunks_exact(4).map(|p| [p[0], p[1], p[2], p[3]]).collect(),
-        png::ColorType::Rgb => raw.chunks_exact(3).map(|p| [p[0], p[1], p[2], 255]).collect(),
+        png::ColorType::Rgba => raw.as_chunks::<4>().0.to_vec(),
+        png::ColorType::Rgb => {
+            raw.as_chunks::<3>().0.iter().map(|&[r, g, b]| [r, g, b, 255]).collect()
+        }
         png::ColorType::GrayscaleAlpha => {
-            raw.chunks_exact(2).map(|p| [p[0], p[0], p[0], p[1]]).collect()
+            raw.as_chunks::<2>().0.iter().map(|&[g, a]| [g, g, g, a]).collect()
         }
         png::ColorType::Grayscale => raw.iter().map(|&g| [g, g, g, 255]).collect(),
         png::ColorType::Indexed => return None,

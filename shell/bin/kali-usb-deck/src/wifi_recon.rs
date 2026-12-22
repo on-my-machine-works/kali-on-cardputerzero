@@ -312,6 +312,6 @@ pub(crate) fn parse_iw_scan(text: &str) -> Vec<WifiBss> {
         }
     }
     flush(&mut cur, &mut out, has_rsn, has_wpa, has_sae, has_wps, has_priv);
-    out.sort_by(|a, b| b.signal_dbm.cmp(&a.signal_dbm));
+    out.sort_by_key(|a| std::cmp::Reverse(a.signal_dbm));
     out
 }

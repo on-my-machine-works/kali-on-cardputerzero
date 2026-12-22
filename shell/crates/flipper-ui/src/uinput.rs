@@ -150,7 +150,7 @@ impl UinputInjector {
 
     /// Release any keys still held (called when a foreground `/dev/fb_lcd` app exits).
     pub fn release_all(&mut self) {
-        let codes: Vec<u16> = self.held.drain(..).collect();
+        let codes = std::mem::take(&mut self.held);
         if codes.is_empty() {
             return;
         }
@@ -373,7 +373,7 @@ impl DesktopHidInjector {
 
     pub fn release_all(&mut self) {
         self.active_sym.clear();
-        let codes: Vec<u16> = self.held.drain(..).collect();
+        let codes = std::mem::take(&mut self.held);
         if codes.is_empty() {
             return;
         }

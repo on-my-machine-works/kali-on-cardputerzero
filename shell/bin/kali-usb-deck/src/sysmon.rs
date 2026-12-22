@@ -248,7 +248,7 @@ impl Monitor {
         let total = field(&self.mem, "MemTotal");
         let available = field(&self.mem, "MemAvailable");
         let used = total.saturating_sub(available);
-        let mem_pct = if total > 0 { (used * 100 / total) as i32 } else { 0 };
+        let mem_pct = (used * 100).checked_div(total).unwrap_or(0) as i32;
         for (history, value) in [(&mut self.cpu_history, cpu_now), (&mut self.mem_history, mem_pct)]
         {
             history.push(value);
@@ -341,8 +341,8 @@ fn memory_rows(m: &Monitor) -> (String, Vec<Row>) {
         Row::Pair("Used".into(), format!("{} / {}", size(used), size(total))),
         Row::Gauge("Memory".into(), m.mem_percent()),
     ];
-    if swap_total > 0 {
-        rows.push(Row::Gauge("Swap".into(), (swap_used * 100 / swap_total) as i32));
+    if let Some(swap_pct) = (swap_used * 100).checked_div(swap_total) {
+        rows.push(Row::Gauge("Swap".into(), swap_pct as i32));
     } else {
         rows.push(Row::Pair("Swap".into(), "none".into()));
     }

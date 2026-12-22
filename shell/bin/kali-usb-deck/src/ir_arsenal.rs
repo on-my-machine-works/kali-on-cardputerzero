@@ -438,8 +438,8 @@ fn lirc_capture_raw(dev: &str, timeout: Duration) -> Result<Vec<u32>, String> {
             continue;
         }
         let mut saw_gap = false;
-        for chunk in raw_buf[..n - (n % 4)].chunks_exact(4) {
-            let sample = u32::from_ne_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]);
+        for &chunk in raw_buf[..n].as_chunks::<4>().0 {
+            let sample = u32::from_ne_bytes(chunk);
             let kind = sample & LIRC_MODE2_MASK;
             let dur = sample & LIRC_VAL_MASK;
             if dur == 0 {

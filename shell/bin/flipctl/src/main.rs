@@ -8,6 +8,8 @@
 //! On the panel: up and down move the selection, ok flashes the press state,
 //! back or esc exits.
 
+#![cfg_attr(not(feature = "device"), allow(dead_code, unused_imports))]
+
 use std::process::ExitCode;
 
 fn main() -> ExitCode {
@@ -3423,8 +3425,8 @@ fn paint_status(
 #[cfg(feature = "slint")]
 fn grey_image(bytes: &[u8], w: u16, h: u16) -> slint::Image {
     let mut buffer = slint::SharedPixelBuffer::<slint::Rgb8Pixel>::new(u32::from(w), u32::from(h));
-    for (px, chunk) in buffer.make_mut_slice().iter_mut().zip(bytes.chunks_exact(2)) {
-        let (r, g, b) = flipper_ui::Gray8(u16::from_le_bytes([chunk[0], chunk[1]])).to_rgb8();
+    for (px, &chunk) in buffer.make_mut_slice().iter_mut().zip(bytes.as_chunks::<2>().0) {
+        let (r, g, b) = flipper_ui::Gray8(u16::from_le_bytes(chunk)).to_rgb8();
         *px = slint::Rgb8Pixel { r, g, b };
     }
     slint::Image::from_rgb8(buffer)
@@ -3672,7 +3674,7 @@ fn load_icon(path: &std::path::Path) -> Option<(slint::Image, i32)> {
     let rgba: Vec<u8> = match info.color_type {
         png::ColorType::Rgba => pixels.to_vec(),
         png::ColorType::GrayscaleAlpha => {
-            pixels.chunks_exact(2).flat_map(|p| [p[0], p[0], p[0], p[1]]).collect()
+            pixels.as_chunks::<2>().0.iter().flat_map(|&[g, a]| [g, g, g, a]).collect()
         }
         _ => return None,
     };
@@ -3681,7 +3683,7 @@ fn load_icon(path: &std::path::Path) -> Option<(slint::Image, i32)> {
         info.width,
         info.height,
     );
-    let frames = if info.width > 0 { (info.height / info.width).max(1) } else { 1 };
+    let frames = info.height.checked_div(info.width).map_or(1, |n| n.max(1));
     Some((slint::Image::from_rgba8(buffer), frames as i32))
 }
 
@@ -11512,10 +11514,8 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
                             }
                         }
                         // The channel, on the soft key its label sits over.
-                        FlipperKey::View => {
-                            if live.as_mut().is_some_and(|l| l.step_channel()) {
-                                detail_dirty = true;
-                            }
+                        FlipperKey::View if live.as_mut().is_some_and(|l| l.step_channel()) => {
+                            detail_dirty = true;
                         }
                         _ => {}
                     }

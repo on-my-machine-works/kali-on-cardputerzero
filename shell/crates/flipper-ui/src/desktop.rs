@@ -383,11 +383,8 @@ fn read_cpu_pct() -> i32 {
 
     let dt = total.saturating_sub(prev_total);
     let di = idle.saturating_sub(prev_idle);
-    let pct = if dt == 0 {
-        prev_pct
-    } else {
-        (((dt.saturating_sub(di)) * 100) / dt).clamp(0, 100) as i32
-    };
+    let pct =
+        (dt.saturating_sub(di) * 100).checked_div(dt).map_or(prev_pct, |v| v.clamp(0, 100) as i32);
     *guard = (total, idle, pct, Instant::now());
     pct
 }

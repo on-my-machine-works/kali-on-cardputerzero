@@ -151,16 +151,16 @@ impl Framebuffer {
             match self.bpp {
                 2 => {
                     let Some(dst) = map.get_mut(start..start + w * 2) else { return };
-                    for (d, &p) in dst.chunks_exact_mut(2).zip(src) {
-                        d.copy_from_slice(&p.to_ne_bytes());
+                    for (d, &p) in dst.as_chunks_mut::<2>().0.iter_mut().zip(src) {
+                        *d = p.to_ne_bytes();
                     }
                 }
                 4 => {
                     let Some(dst) = map.get_mut(start..start + w * 4) else { return };
-                    for (d, &p) in dst.chunks_exact_mut(4).zip(src) {
+                    for (d, &p) in dst.as_chunks_mut::<4>().0.iter_mut().zip(src) {
                         let (r, g, b) = rgb_of(p);
                         let v = 0xFF00_0000u32 | (r as u32) << 16 | (g as u32) << 8 | b as u32;
-                        d.copy_from_slice(&v.to_ne_bytes());
+                        *d = v.to_ne_bytes();
                     }
                 }
                 _ => return,

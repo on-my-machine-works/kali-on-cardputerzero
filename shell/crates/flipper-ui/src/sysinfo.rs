@@ -1162,9 +1162,11 @@ pub fn reg_size(reg: &[u8], address_cells: usize, size_cells: usize) -> u64 {
     }
     reg.chunks_exact(pair)
         .map(|entry| {
-            entry[address_cells * 4..].chunks_exact(4).fold(0u64, |acc, cell| {
-                acc << 32 | u64::from(u32::from_be_bytes(cell.try_into().expect("4 bytes")))
-            })
+            entry[address_cells * 4..]
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .fold(0u64, |acc, &cell| acc << 32 | u64::from(u32::from_be_bytes(cell)))
         })
         .sum()
 }

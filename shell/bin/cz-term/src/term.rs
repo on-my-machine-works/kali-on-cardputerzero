@@ -762,8 +762,7 @@ impl Term {
             }
             Some(n @ ("10" | "11" | "12")) => {
                 // `10;?;?` asks for 10 and then 11, and so on.
-                let mut code: u32 = n.parse().unwrap_or(10);
-                for q in parts {
+                for (code, q) in (n.parse::<u32>().unwrap_or(10)..).zip(parts) {
                     if q == "?" && code <= 12 {
                         let rgb = match code {
                             10 => self.colors.fg,
@@ -772,7 +771,6 @@ impl Term {
                         };
                         self.color_reply(&code.to_string(), rgb);
                     }
-                    code += 1;
                 }
                 true
             }
