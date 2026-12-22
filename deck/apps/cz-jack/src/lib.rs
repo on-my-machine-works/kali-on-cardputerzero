@@ -129,11 +129,11 @@ impl Inner {
                     if let Ok(mut g) = GUARDED.lock() {
                         *g = Some(iface.clone());
                     }
-                    let spec = Spec::new("sudo").args(["-n", &guard_helper(), "lease", &iface]).fixture("jack/lease.txt");
+                    let argv = parse::guard_argv(&guard_helper(), "lease", &iface, None);
+                    let spec = Spec::new(&argv[0]).args(argv[1..].iter().cloned()).fixture("jack/lease.txt");
                     self.jobs.push(cz_runner::collect(spec, |c| {
-                        let ip = c.stdout.lines().map(str::trim).find(|l| l.parse::<std::net::Ipv4Addr>().is_ok());
-                        let r = match (c.ok(), ip) {
-                            (true, Some(ip)) => Ok(ip.to_string()),
+                        let r = match (c.ok(), parse::parse_lease_output(&c.stdout)) {
+                            (true, Some(info)) => Ok(info.ip),
                             _ => Err(c.stderr.lines().find_map(|l| tool_error("lease", l)).unwrap_or_else(|| "no address".into())),
                         };
                         post(Msg::Lease(r));
@@ -157,11 +157,15 @@ impl Inner {
     }
 
     fn guard(&mut self, iface: String, on: bool) {
-        let spec = Spec::new("sudo")
-            .args(["-n", &guard_helper(), if on { "on" } else { "off" }, &iface])
-            .fixture("jack/guard.txt");
+        if on {
+            if let Ok(mut g) = GUARDED.lock() {
+                *g = Some(iface.clone());
+            }
+        }
+        let argv = parse::guard_argv(&guard_helper(), if on { "on" } else { "off" }, &iface, None);
+        let spec = Spec::new(&argv[0]).args(argv[1..].iter().cloned()).fixture("jack/guard.txt");
         self.jobs.push(cz_runner::collect(spec, move |c| {
-            let wireless = c.stdout.trim() == "wireless";
+            let wireless = c.stdout.lines().next().map(str::trim) == Some("wireless");
             if let Ok(mut g) = GUARDED.lock() {
                 if c.ok() && on && !wireless {
                     *g = Some(iface.clone());
