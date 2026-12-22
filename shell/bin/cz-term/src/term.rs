@@ -102,6 +102,12 @@ pub struct CmdBlock {
     /// An OSC 133 D on the same row as the last text. A following prompt
     /// may already have overwritten the rest of that row when we save it.
     pub end_col: Option<usize>,
+    /// When OSC 133 C came in.
+    pub started_at: Option<std::time::Instant>,
+    /// From OSC 133 C to D.
+    pub duration_ms: Option<u64>,
+    /// Read at OSC 133 C, before long output scrolls it away.
+    pub command_text: Option<String>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -726,8 +732,57 @@ impl Term {
             preview: String::new(),
             cwd: None,
             end_col: None,
+            started_at: None,
+            duration_ms: None,
+            command_text: None,
         });
         self.cmds.len() - 1
+    }
+
+    /// The text of the cells, from the oldest row still there and up to `max_bytes`.
+    pub fn extract_clean_span(
+        &self,
+        first: u64,
+        last: u64,
+        start_col: usize,
+        end_col: Option<usize>,
+        max_bytes: Option<usize>,
+    ) -> Option<String> {
+        let clamped_first = first.max(self.sb_base_abs);
+        if clamped_first > last {
+            return Some(String::new());
+        }
+        let mut out = String::new();
+        for abs in clamped_first..=last {
+            let row = abs.checked_sub(self.sb_base_abs).and_then(|n| self.vrow(n as usize))?;
+            let limit =
+                if abs == last { end_col.unwrap_or(row.cells.len()) } else { row.cells.len() };
+            let limit = limit.min(row.cells.len());
+            let len = if row.wrapped { limit } else { trimmed_len(row.cells, limit) };
+            let from = if abs == first { start_col.min(len) } else { 0 };
+            for cell in &row.cells[from..len] {
+                if cell.attr & ATTR_SPACER != 0 {
+                    continue;
+                }
+                let ch = char::from_u32(cell.ch).unwrap_or(char::REPLACEMENT_CHARACTER);
+                let out_ch = if cell.attr & ATTR_INVIS != 0 || ch.is_control() { ' ' } else { ch };
+                if let Some(cap) = max_bytes {
+                    if out.len() + out_ch.len_utf8() > cap {
+                        return Some(out);
+                    }
+                }
+                out.push(out_ch);
+            }
+            if !row.wrapped || abs == last {
+                if let Some(cap) = max_bytes {
+                    if out.len() + 1 > cap {
+                        return Some(out);
+                    }
+                }
+                out.push('\n');
+            }
+        }
+        Some(out)
     }
 
     fn exec_osc(&mut self) {
@@ -807,6 +862,7 @@ impl Term {
                         last.state = CmdState::Done;
                         last.end_abs =
                             if cur_abs > last.output_abs { cur_abs - 1 } else { last.output_abs };
+                        last.duration_ms = last.started_at.map(|t| t.elapsed().as_millis() as u64);
                     }
                 }
                 let idx = if reuse { self.cmds.len() - 1 } else { self.new_cmd() };
@@ -823,6 +879,9 @@ impl Term {
                 b.preview.clear();
                 b.cwd = None;
                 b.end_col = None;
+                b.started_at = None;
+                b.duration_ms = None;
+                b.command_text = None;
                 let id = b.id;
                 self.active_cmd_id = id;
                 self.row_marks[cy] |= MARK_PROMPT;
@@ -849,15 +908,26 @@ impl Term {
                 let Some(pos) = self.cmds.iter().position(|b| b.id == self.active_cmd_id) else {
                     return;
                 };
-                let preview =
-                    self.capture_preview(self.cmds[pos].input_abs, self.cmds[pos].input_col);
+                let input_abs = self.cmds[pos].input_abs;
+                let input_col = self.cmds[pos].input_col;
+                let preview = self.capture_preview(input_abs, input_col);
                 let cx = self.cx;
+                let output_abs = if cur_abs == input_abs && cx > 0 { cur_abs + 1 } else { cur_abs };
+                let command_text = if output_abs > input_abs {
+                    self.extract_clean_span(input_abs, output_abs - 1, input_col, None, Some(4096))
+                        .map(|s| s.trim().replace('\n', "\\n"))
+                } else {
+                    Some(preview.clone())
+                };
                 let b = &mut self.cmds[pos];
                 b.preview = preview;
-                b.output_abs = if cur_abs == b.input_abs && cx > 0 { cur_abs + 1 } else { cur_abs };
+                b.command_text = command_text;
+                b.output_abs = output_abs;
                 b.end_abs = b.output_abs;
                 b.has_output = true;
                 b.state = CmdState::Running;
+                b.started_at = Some(std::time::Instant::now());
+                b.duration_ms = None;
                 let id = b.id;
                 self.row_marks[cy] |= MARK_OUTPUT;
                 self.row_cmd_id[cy] = id as i16;
@@ -875,6 +945,7 @@ impl Term {
                     }
                     b.end_abs = end_r;
                     b.end_col = (end_r == cur_abs).then_some(cx);
+                    b.duration_ms = b.started_at.map(|t| t.elapsed().as_millis() as u64);
                     self.row_marks[cy] |= MARK_DONE;
                 }
             }
