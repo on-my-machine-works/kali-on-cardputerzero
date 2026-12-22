@@ -371,7 +371,7 @@ case "$cmd" in
             web_dir="$XDG_RUNTIME_DIR/cz-wayvnc"
             install -d -m 0700 "$web_dir"
             rm -f "$web_dir/control" "$web_dir/desktop"
-            exec /usr/bin/wayvnc -C /dev/null --render-cursor \
+            exec /usr/bin/wayvnc -C /dev/null --render-cursor --max-fps=15 \
                 -S "$web_dir/control" -u "$web_dir/desktop"
         fi
 
@@ -396,7 +396,7 @@ case "$cmd" in
             bind_addr="127.0.0.1"
         fi
         rm -f "$XDG_RUNTIME_DIR/wayvncctl"
-        exec /usr/bin/wayvnc -C "$wv_dir/config" --render-cursor "$bind_addr" 5900
+        exec /usr/bin/wayvnc -C "$wv_dir/config" --render-cursor --max-fps=15 "$bind_addr" 5900
         ;;
 
     sway)
