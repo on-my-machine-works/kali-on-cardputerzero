@@ -1,6 +1,7 @@
 //! Minimal multicall stub for `cz-probe`.
 
 pub mod arb;
+pub mod i2c;
 
 pub const APP: &str = "cz-probe";
 
