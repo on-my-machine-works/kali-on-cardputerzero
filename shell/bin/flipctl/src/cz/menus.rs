@@ -554,7 +554,7 @@ pub static KALI_CAPS: Menu = Menu {
     ],
 };
 
-/// 802.11, Bluetooth/BLE, and LIRC infrared offensive tools
+/// 802.11, Bluetooth/BLE, LIRC infrared, RTL-SDR, and 14-pin Cap RF tools
 /// (`Kali Arsenal -> Wireless & RF`).
 #[rustfmt::skip]
 pub static KALI_WIRELESS: Menu = Menu {
@@ -563,6 +563,7 @@ pub static KALI_WIRELESS: Menu = Menu {
         Row { label: "Wi-Fi Recon", icon: 12, frames: 1, stat: Stat::None, act: Act::HostApp("wifi-recon") },
         Row { label: "Bluetooth & BLE", icon: 58, frames: 1, stat: Stat::Bluetooth, act: Act::HostApp("bt-arsenal") },
         Row { label: "IR Arsenal", icon: 59, frames: 1, stat: Stat::None, act: Act::HostApp("ir-arsenal") },
+        Row { label: "Radio SDR", icon: 11, frames: 1, stat: Stat::None, act: Act::HostApp("cz:radio") },
         Row { label: "Cap Expansion", icon: 35, frames: 1, stat: Stat::None, act: Act::Sub(&KALI_CAPS) },
     ],
 };
@@ -1351,6 +1352,14 @@ mod tests {
             .rows
             .iter()
             .any(|r| r.label == "Probe Bench" && matches!(r.act, Act::HostApp("cz:probe"))));
+        let radio = [app("Wireless-cz-radio", "cz-radio.fap.sh")];
+        assert_eq!(find_host_app(&radio, "cz:radio"), Some(0));
+        assert_eq!(find_host_app(&radio, "cz-radio"), Some(0));
+        assert_eq!(find_host_app(&radio, "radio"), Some(0));
+        assert!(KALI_WIRELESS
+            .rows
+            .iter()
+            .any(|r| r.label == "Radio SDR" && matches!(r.act, Act::HostApp("cz:radio"))));
         assert_eq!(find_host_app(&[m5_entry], "nfc"), None, "ignores M5 app alone");
     }
 

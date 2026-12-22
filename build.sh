@@ -1890,7 +1890,7 @@ CHROOT
                Network/lookglass.fap.sh Network/jack.fap.sh Network/netmap.fap.sh Network/pktlens.fap.sh \
                Tools/spiflash.fap.sh Tools/cz-probe.fap.sh Tools/field-camera.fap.sh \
                System/sysmon.fap.sh System/flipper-unleashed.fap.sh System/terminal.fap.sh USB/bt-hid-remote.fap.sh USB/usb-arsenal.fap.sh \
-               Wireless/bt-arsenal.fap.sh Wireless/ir-arsenal.fap.sh Wireless/wifi-recon.fap.sh Wireless/cz-wardrive.fap.sh Wireless/cz-nfc.fap.sh Wireless/cz-subghz.fap.sh Wireless/cz-timesync.fap.sh Wireless/cz-mesh.fap.sh Wireless/cz-loramon.fap.sh; do
+               Wireless/bt-arsenal.fap.sh Wireless/ir-arsenal.fap.sh Wireless/wifi-recon.fap.sh Wireless/cz-wardrive.fap.sh Wireless/cz-nfc.fap.sh Wireless/cz-subghz.fap.sh Wireless/cz-timesync.fap.sh Wireless/cz-mesh.fap.sh Wireless/cz-loramon.fap.sh Wireless/cz-radio.fap.sh; do
         vcheck "[[ -x '$MNT_ROOT/usr/share/czctl/apps/$fap' ]]" "Missing Wayland app bundle: /usr/share/czctl/apps/$fap"
     done
     for asset in page.html apps.html desktop.html login.html remote.js novnc-1.6.0/core/rfb.js; do
