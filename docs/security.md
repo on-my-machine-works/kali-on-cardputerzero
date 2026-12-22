@@ -300,6 +300,32 @@ You can keep the encrypted LUKS2 container file on a mounted USB drive while sti
 
 - **Create a vault on USB**: run `sudo cz-vault init --size-mb 1024 --container /media/kali/USB/vault.img`. This creates the container on the USB mount and saves that path as the active container override.
 - **Switch to an existing USB vault**: run `sudo cz-vault set-container /media/kali/USB/vault.img`. To switch back to `/var/lib/cz-vault/vault.img`, run `sudo cz-vault clear-container`.
-- **One-off container path**: add `--container <path>` to `status`, `open`, `unlock`, `lock`, `passwd`, or `reset --delete-data`.
+- **One-off container path**: add `--container <path>` to `status`, `open`, `unlock`, `lock`, `passwd`, `set-wipe-pin`, `clear-wipe-pin`, or `reset --delete-data`.
 - **Path validation**: the container path must be an absolute regular-file path without `.` or `..` traversal segments or symlinks, and cannot point inside `/var/tmp`, `/proc`, `/sys`, `/dev`, `~/captures`, or directly inside `/tmp` or `/dev/shm`.
 - **Unplugged USB drives**: if the USB drive is unplugged while locked, `cz-vault status` reports `missing`, and `open` or `unlock` refuses cleanly. If the USB drive is unplugged while open, `sudo cz-vault lock --force` detaches the stale mount and closes the mapping while keeping `~/captures` immutable (`FS_IMMUTABLE_FL`).
+
+### Emergency Wipe PIN
+
+You can set an optional emergency wipe PIN that permanently revokes every LUKS2 keyslot if the device is lost or seized. It is disabled by default.
+
+1. Run `sudo cz-vault set-wipe-pin` (add `--container <path>` for a non-default container).
+2. Enter your current vault passphrase, then enter the emergency wipe PIN.
+3. To turn the wipe PIN off later, run `sudo cz-vault clear-wipe-pin`.
+
+During `set-wipe-pin`, `cz-vault` checks your normal passphrase against the LUKS2 header (`cryptsetup luksOpen --test-passphrase`). To prevent accidental triggers from a mistyped passphrase, `cz-vault` rejects any wipe PIN that:
+
+- Has fewer than 4 characters
+- Matches the normal vault passphrase
+- Has a Levenshtein edit distance of 2 or less (or Hamming distance of 2 or less for equal lengths) from the normal passphrase
+
+`cz-vault` stores only a salted `scrypt` verifier hash with `0600` permissions. It never stores the plaintext PIN or writes the wipe verifier into the LUKS2 header.
+
+When `Unlock Vault` (`sudo cz-vault open` or `sudo cz-vault unlock`) receives the wipe PIN:
+
+1. `cz-vault` closes active writers and unmounts `~/captures`, keeping `FS_IMMUTABLE_FL` on the underlying mountpoint so subsequent writes cannot leak plaintext.
+2. It runs `cryptsetup erase --batch-mode` on the LUKS2 container header to destroy all keyslots, and removes the wipe-PIN verifier file.
+3. It clears user files in `/tmp`, `/run/user/1000/cz-targets.json`, and `~/.bash_history`, `~/.zsh_history`, and `~/.lesshst`.
+4. It enables Stealth Mode (`cz-stealth on`) and runs `cz-boot-stock` to reboot into Stock M5 OS.
+
+> [!CAUTION]
+> Entering the emergency wipe PIN permanently erases all LUKS2 keyslots in the vault header. Even with your normal passphrase, nobody can recover the files in the container unless you kept a backup on another computer.

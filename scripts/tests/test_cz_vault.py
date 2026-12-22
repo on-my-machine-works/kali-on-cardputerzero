@@ -11,6 +11,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -117,12 +118,13 @@ class Commands(unittest.TestCase):
                      ["init", "--size-mb", "٥٠٠"], ["status", "--json", "x"], ["passwd", "a", "b"],
                      ["status", "--container"], ["status", "--container="],
                      ["open", "--container", "/a", "--container", "/b"],
-                     ["clear-container", "/a"]):
+                     ["set-wipe-pin", "1234"], ["clear-container", "/a"]):
             self.assertEqual(self.run_helper(*args).returncode, vault.USAGE, args)
 
     @unittest.skipUnless(os.geteuid(), "needs a normal user")
     def test_changes_need_root(self):
         for args in (["open"], ["unlock"], ["lock", "--force"], ["passwd"],
+                     ["set-wipe-pin"], ["clear-wipe-pin"],
                      ["set-container", "/media/usb/vault.img"], ["clear-container"],
                      ["reset", "--delete-data"], ["init", "--size-mb", "64"]):
             done = self.run_helper(*args)
@@ -401,6 +403,8 @@ class ExternalContainerTests(unittest.TestCase):
             **os.environ,
             "CZ_VAULT_HOME": str(self.home),
             "CZ_VAULT_TMP": str(self.tmp_dir),
+            "CZ_VAULT_STEALTH_CMD": "",
+            "CZ_VAULT_REBOOT_STOCK_CMD": "",
         }
 
     def run_cli(self, *args, stdin_bytes=b""):
@@ -520,6 +524,273 @@ class ExternalContainerTests(unittest.TestCase):
         self.assertEqual(cleared.returncode, 0, cleared.stderr)
         with mock.patch.dict(os.environ, self.env, clear=False):
             self.assertIsNone(vault.read_persisted_container())
+
+
+@unittest.skipUnless(os.path.exists("/usr/sbin/cryptsetup"), "requires cryptsetup-bin")
+class EmergencyWipeLuks2Tests(unittest.TestCase):
+    UNLOCK_PASS = b"correct-horse-88"
+    WIPE_PIN = b"9911"
+
+    def setUp(self):
+        self._tmp = tempfile.mkdtemp(prefix="cz-vault-luks2-test-")
+        self.addCleanup(lambda: shutil.rmtree(self._tmp, ignore_errors=True))
+        self.root = Path(self._tmp)
+        self.home = self.root / "home"
+        self.tmp_dir = self.root / "tmp"
+        self.runtime_dir = self.root / "runtime"
+        self.usb_dir = self.root / "usb"
+        self.hooks_dir = self.root / "hooks"
+        for folder in (self.home, self.home / "captures", self.tmp_dir,
+                       self.runtime_dir, self.usb_dir, self.hooks_dir):
+            folder.mkdir(mode=0o700, parents=True, exist_ok=True)
+
+        self.hook_log = self.hooks_dir / "events.log"
+        self.stealth_hook = self.hooks_dir / "mock-stealth.sh"
+        self.reboot_hook = self.hooks_dir / "mock-boot-stock.sh"
+        self.stealth_hook.write_text(
+            f"#!/bin/sh\necho \"stealth:$*\" >> '{self.hook_log}'\n",
+            encoding="utf-8",
+        )
+        self.reboot_hook.write_text(
+            f"#!/bin/sh\necho \"boot-stock:$*\" >> '{self.hook_log}'\n",
+            encoding="utf-8",
+        )
+        self.stealth_hook.chmod(0o755)
+        self.reboot_hook.chmod(0o755)
+
+        self.container = self.usb_dir / "test-vault.img"
+        with open(self.container, "wb") as f:
+            f.truncate(16 * MIB)
+        fmt = subprocess.run(
+            [
+                "/usr/sbin/cryptsetup", "luksFormat", "-q", "--type", "luks2",
+                *vault.CIPHER, *vault.KDF, "--key-file", "-", str(self.container),
+            ],
+            input=self.UNLOCK_PASS,
+            capture_output=True,
+            check=False,
+        )
+        if fmt.returncode != 0:
+            self.fail(f"userland cryptsetup luksFormat failed: {fmt.stderr.decode(errors='replace')}")
+
+        self.env = {
+            **os.environ,
+            "CZ_VAULT_HOME": str(self.home),
+            "CZ_VAULT_TMP": str(self.tmp_dir),
+            "CZ_VAULT_RUNTIME_DIR": str(self.runtime_dir),
+            "CZ_VAULT_STEALTH_CMD": str(self.stealth_hook),
+            "CZ_VAULT_REBOOT_STOCK_CMD": str(self.reboot_hook),
+        }
+
+    def run_cli(self, *args, stdin_bytes=b""):
+        return subprocess.run(
+            [sys.executable, "-B", "-I", str(HELPER), *args],
+            input=stdin_bytes,
+            capture_output=True,
+            env=self.env,
+            check=False,
+        )
+
+    def active_keyslot_count(self):
+        dump = subprocess.run(
+            ["/usr/sbin/cryptsetup", "luksDump", "--dump-json-metadata", str(self.container)],
+            capture_output=True,
+            text=True,
+            check=True,
+        )
+        return len(json.loads(dump.stdout).get("keyslots", {}))
+
+    def test_edit_distance_guard_and_salted_verifier_storage(self):
+        bad_auth = self.run_cli(
+            "set-wipe-pin", "--container", str(self.container),
+            stdin_bytes=b"wrong-passphrase\n9911\n",
+        )
+        self.assertEqual(bad_auth.returncode, vault.WRONG_PASSPHRASE, bad_auth.stderr)
+
+        # Too short, or too close to the passphrase to type apart.
+        rejected_pins = [
+            b"",
+            b"9",
+            b"999",
+            self.UNLOCK_PASS,                      # distance 0
+            b"correct-horse-89",                   # Hamming 1, Levenshtein 1 (substitution)
+            b"correct-horse-99",                   # Hamming 2, Levenshtein 2 (2 substitutions)
+            b"correct-horse-8",                    # Levenshtein 1 (1 deletion)
+            b"correct-horse-",                     # Levenshtein 2 (2 deletions)
+            b"correct-horse-88x",                  # Levenshtein 1 (1 insertion)
+            b"correct-horse-88xy",                 # Levenshtein 2 (2 insertions)
+            b"orrect-horse-88c",                   # Levenshtein 2 (1 deletion + 1 insertion, Hamming > 2)
+            b"ocrrect-horse-88",                   # Hamming 2, Levenshtein 2 (adjacent transposition)
+        ]
+        for candidate in rejected_pins:
+            with self.subTest(candidate=candidate):
+                with self.assertRaises(vault.Refused):
+                    vault.validate_wipe_pin(self.UNLOCK_PASS, candidate)
+
+        too_close = self.run_cli(
+            "set-wipe-pin", "--container", str(self.container),
+            stdin_bytes=self.UNLOCK_PASS + b"\ncorrect-horse-99\n",
+        )
+        self.assertEqual(too_close.returncode, 1)
+        self.assertIn(b"distance <= 2", too_close.stderr)
+
+        ok = self.run_cli(
+            "set-wipe-pin", "--container", str(self.container),
+            stdin_bytes=self.UNLOCK_PASS + b"\n" + self.WIPE_PIN + b"\n",
+        )
+        self.assertEqual(ok.returncode, 0, ok.stderr)
+        self.assertEqual(self.active_keyslot_count(), 1)
+
+        with mock.patch.dict(os.environ, self.env, clear=False):
+            vpath = Path(vault.wipe_pin_path(str(self.container)))
+        self.assertTrue(vpath.is_file())
+        self.assertEqual(vpath.stat().st_mode & 0o777, 0o600)
+        raw_verifier = vpath.read_bytes()
+        self.assertNotIn(self.WIPE_PIN, raw_verifier)
+        self.assertNotIn(self.UNLOCK_PASS, raw_verifier)
+        parsed = json.loads(raw_verifier.decode())
+        self.assertEqual(parsed["kdf"], "scrypt")
+
+        cleared = self.run_cli("clear-wipe-pin", "--container", str(self.container))
+        self.assertEqual(cleared.returncode, 0, cleared.stderr)
+        self.assertFalse(vpath.exists())
+
+    def test_normal_unlock_vs_emergency_wipe_revokes_keyslots_and_cleans_within_2s(self):
+        res_set = self.run_cli(
+            "set-wipe-pin", "--container", str(self.container),
+            stdin_bytes=self.UNLOCK_PASS + b"\n" + self.WIPE_PIN + b"\n",
+        )
+        self.assertEqual(res_set.returncode, 0, res_set.stderr)
+
+        outside_keep = self.root / "outside_host_survivor.txt"
+        outside_keep.write_text("must survive symlink unlink", encoding="utf-8")
+
+        histories = [self.home / name for name in (".bash_history", ".zsh_history", ".lesshst")]
+        for h in histories:
+            h.write_text("sensitive command --token secret\n", encoding="utf-8")
+        targets_file = self.runtime_dir / "cz-targets.json"
+        targets_file.write_text('{"targets":["192.0.2.99"]}\n', encoding="utf-8")
+        nested_tmp = self.tmp_dir / "cz-pktlens-session" / "sub"
+        nested_tmp.mkdir(parents=True)
+        artifact = nested_tmp / "capture.tmp"
+        artifact.write_text("ephemeral packet summary", encoding="utf-8")
+        escape_link = self.tmp_dir / "cz-escape-link"
+        escape_link.symlink_to(outside_keep)
+
+        wrong = self.run_cli(
+            "unlock", "--container", str(self.container),
+            stdin_bytes=b"wrong-attempt-00\n",
+        )
+        self.assertEqual(wrong.returncode, vault.WRONG_PASSPHRASE)
+        self.assertEqual(self.active_keyslot_count(), 1)
+        self.assertTrue(all(h.exists() for h in histories))
+        self.assertTrue(targets_file.exists())
+        self.assertTrue(artifact.exists())
+        self.assertFalse(self.hook_log.exists())
+
+        normal = self.run_cli(
+            "unlock", "--container", str(self.container),
+            stdin_bytes=self.UNLOCK_PASS + b"\n",
+        )
+        self.assertEqual(normal.returncode, 0, normal.stderr)
+        self.assertEqual(self.active_keyslot_count(), 1)
+        self.assertTrue(all(h.exists() for h in histories))
+        self.assertTrue(targets_file.exists())
+        self.assertTrue(artifact.exists())
+        self.assertFalse(self.hook_log.exists())
+
+        t0 = time.monotonic()
+        wiped = self.run_cli(
+            "unlock", "--container", str(self.container),
+            stdin_bytes=self.WIPE_PIN + b"\n",
+        )
+        elapsed = time.monotonic() - t0
+
+        self.assertEqual(wiped.returncode, 0, wiped.stderr)
+        self.assertEqual(wiped.stdout, b"")
+        self.assertEqual(wiped.stderr, b"")
+        self.assertLessEqual(elapsed, 2.0, f"Emergency wipe exceeded 2s budget ({elapsed:.3f}s)")
+
+        self.assertEqual(self.active_keyslot_count(), 0)
+        retest = subprocess.run(
+            [
+                "/usr/sbin/cryptsetup", "luksOpen", "--test-passphrase",
+                "--key-file", "-", str(self.container),
+            ],
+            input=self.UNLOCK_PASS,
+            capture_output=True,
+            check=False,
+        )
+        self.assertNotEqual(retest.returncode, 0)
+
+        with mock.patch.dict(os.environ, self.env, clear=False):
+            self.assertFalse(Path(vault.wipe_pin_path(str(self.container))).exists())
+        for h in histories:
+            self.assertFalse(h.exists(), f"{h} was not removed")
+        self.assertFalse(targets_file.exists())
+        self.assertEqual(list(self.tmp_dir.iterdir()), [])
+        self.assertEqual(outside_keep.read_text(encoding="utf-8"), "must survive symlink unlink")
+
+        self.assertEqual(
+            self.hook_log.read_text(encoding="utf-8").splitlines(),
+            ["stealth:on", "boot-stock:"],
+        )
+
+    def test_persisted_usb_container_wipe_pin_triggers_via_open_even_when_unplugged(self):
+        # With the container from set-container, and no CZ_VAULT_RUNTIME_DIR.
+        four_var_env = {
+            k: v for k, v in self.env.items() if k != "CZ_VAULT_RUNTIME_DIR"
+        }
+        subprocess.run(
+            [sys.executable, "-B", "-I", str(HELPER), "set-container", str(self.container)],
+            env=four_var_env,
+            check=True,
+            capture_output=True,
+        )
+        subprocess.run(
+            [sys.executable, "-B", "-I", str(HELPER), "set-wipe-pin"],
+            input=self.UNLOCK_PASS + b"\n" + self.WIPE_PIN + b"\n",
+            env=four_var_env,
+            check=True,
+            capture_output=True,
+        )
+
+        # The wipe must run even when the drive is unplugged.
+        self.container.unlink()
+        (self.home / ".bash_history").write_text("secret\n", encoding="utf-8")
+        (self.tmp_dir / "cz-targets.json").write_text('{"targets":[]}\n', encoding="utf-8")
+
+        t0 = time.monotonic()
+        wiped = subprocess.run(
+            [sys.executable, "-B", "-I", str(HELPER), "open"],
+            input=self.WIPE_PIN + b"\n",
+            env=four_var_env,
+            capture_output=True,
+            check=False,
+        )
+        elapsed = time.monotonic() - t0
+        self.assertEqual(wiped.returncode, 0, wiped.stderr)
+        self.assertEqual(wiped.stdout, b"")
+        self.assertEqual(wiped.stderr, b"")
+        self.assertLessEqual(elapsed, 2.0)
+        self.assertFalse((self.home / ".bash_history").exists())
+        self.assertFalse((self.tmp_dir / "cz-targets.json").exists())
+        self.assertEqual(
+            self.hook_log.read_text(encoding="utf-8").splitlines(),
+            ["stealth:on", "boot-stock:"],
+        )
+
+    def test_emergency_wipe_unmounts_and_preserves_immutable_guard(self):
+        with mock.patch.dict(os.environ, self.env, clear=False), \
+                mock.patch.object(vault.os, "geteuid", return_value=0), \
+                mock.patch.object(vault, "lock_vault") as lock_mock, \
+                mock.patch.object(vault, "mapping_dev", return_value=None), \
+                mock.patch.object(vault, "set_immutable") as imm_mock:
+            vault.emergency_wipe(str(self.container))
+        lock_mock.assert_called_once_with(force=True, container=str(self.container), emergency=True)
+        self.assertNotIn(mock.call(mock.ANY, False), imm_mock.call_args_list)
+        self.assertTrue(any(call.args[1] is True for call in imm_mock.call_args_list))
+        self.assertEqual(self.active_keyslot_count(), 0)
 
 
 if __name__ == "__main__":

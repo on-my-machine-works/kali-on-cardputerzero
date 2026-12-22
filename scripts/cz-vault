@@ -8,6 +8,8 @@ Usage:
   sudo cz-vault unlock [--container <path>]                # Alias for open
   sudo cz-vault lock [--force] [--container <path>]        # --force first closes programs that use it
   sudo cz-vault passwd [--container <path>]                # Old and new passphrase on stdin
+  sudo cz-vault set-wipe-pin [--container <path>]          # Vault passphrase and wipe PIN on stdin
+  sudo cz-vault clear-wipe-pin [--container <path>]        # Removes the opt-in wipe PIN verifier
   sudo cz-vault set-container <path>                       # Persist external container path override
   sudo cz-vault clear-container                            # Reset container path back to internal default
   sudo cz-vault reset --delete-data [--container <path>]   # DELETE on stdin. Deletes the vault and files
@@ -22,9 +24,11 @@ import errno
 import fcntl
 import getpass
 import hashlib
+import hmac
 import json
 import os
 import pwd
+import shlex
 import signal
 import stat
 import struct
@@ -49,6 +53,8 @@ MIN_MB, MAX_MB = 64, 65536
 KEEP_FREE = 512 * MIB
 LUKS_HEADER = 16 * MIB
 MIN_PASSPHRASE, MAX_PASSPHRASE = 8, 255
+MIN_WIPE_PIN = 4
+MAX_WIPE_EDIT_DISTANCE = 2
 
 # A default Argon2 benchmark can exhaust the CM0. Fix both RAM and time cost.
 KDF = ("--pbkdf", "argon2id", "--pbkdf-memory", "32768",
@@ -61,6 +67,9 @@ DIRTY_LIMIT = 8 * MIB
 WRONG_PASSPHRASE = 3
 USAGE = 64
 TERM_WAIT, KILL_WAIT = 0.65, 0.35
+WIPE_TERM_WAIT, WIPE_KILL_WAIT = 0.20, 0.15
+
+SCRYPT_N, SCRYPT_R, SCRYPT_P, SCRYPT_DKLEN = 16384, 8, 1, 32
 
 MS_NOSUID, MS_NODEV, MS_NOATIME = 2, 4, 1024
 MNT_DETACH = 2
@@ -69,10 +78,19 @@ FS_IOC_GETFLAGS, FS_IOC_SETFLAGS, FS_IMMUTABLE_FL = 0x80086601, 0x40086602, 0x10
 
 FORBIDDEN_CONTAINER_PREFIXES = ("/var/tmp", "/proc", "/sys", "/dev")
 DIRECT_TMP_DIRS = ("/tmp", "/dev/shm")
+HISTORY_FILES = (".bash_history", ".zsh_history", ".lesshst")
+PROTECTED_TMP_NAMES = frozenset({
+    ".X11-unix", ".ICE-unix", ".XIM-unix", ".font-unix", ".Test-unix",
+})
 HARNESS_ENV_KEYS = (
+    "CZ_VAULT_STEALTH_CMD",
+    "CZ_VAULT_REBOOT_STOCK_CMD",
     "CZ_VAULT_HOME",
     "CZ_VAULT_TMP",
     "CZ_VAULT_STATE_DIR",
+    "CZ_VAULT_RUNTIME_DIR",
+    "CZ_HUB_PATH",
+    "XDG_RUNTIME_DIR",
 )
 
 
@@ -80,6 +98,20 @@ class Refused(Exception):
     def __init__(self, why, code=1):
         super().__init__(why)
         self.code = code
+
+
+def harness_active():
+    return any(
+        os.environ.get(k)
+        for k in (
+            "CZ_VAULT_HOME",
+            "CZ_VAULT_TMP",
+            "CZ_VAULT_STATE_DIR",
+            "CZ_VAULT_RUNTIME_DIR",
+            "CZ_VAULT_STEALTH_CMD",
+            "CZ_VAULT_REBOOT_STOCK_CMD",
+        )
+    )
 
 
 def userland_harness_active():
@@ -97,6 +129,10 @@ def effective_target():
     if env_home := os.environ.get("CZ_VAULT_HOME"):
         return f"{env_home.rstrip('/')}/{CAPTURES}"
     return TARGET
+
+
+def effective_tmp():
+    return os.environ.get("CZ_VAULT_TMP") or "/tmp"
 
 
 def state_dir():
@@ -229,6 +265,177 @@ def resolve_container(cli_container=None):
     return validate_container_path(str(IMAGE)), False
 
 
+def wipe_pin_path(container):
+    base = state_dir()
+    if str(container) == str(IMAGE):
+        return f"{base}/wipe-pin.json"
+    digest_id = hashlib.sha256(str(container).encode("utf-8")).hexdigest()[:16]
+    return f"{base}/wipe-pin-{digest_id}.json"
+
+
+def wipe_pin_configured(container):
+    return os.path.lexists(wipe_pin_path(container))
+
+
+def levenshtein_distance(left, right):
+    if left == right:
+        return 0
+    if len(left) < len(right):
+        left, right = right, left
+    prev = list(range(len(right) + 1))
+    for i, lc in enumerate(left, 1):
+        curr = [i]
+        for j, rc in enumerate(right, 1):
+            cost = 0 if lc == rc else 1
+            curr.append(min(prev[j] + 1, curr[j - 1] + 1, prev[j - 1] + cost))
+        prev = curr
+    return prev[-1]
+
+
+def hamming_distance(left, right):
+    if len(left) != len(right):
+        raise ValueError("hamming_distance requires equal lengths")
+    return sum(a != b for a, b in zip(left, right))
+
+
+def validate_wipe_pin(unlock_key, wipe_pin):
+    if len(wipe_pin) > MAX_PASSPHRASE:
+        raise Refused("the wipe PIN is too long")
+    unlock_text = unlock_key.decode("utf-8", errors="surrogateescape")
+    wipe_text = wipe_pin.decode("utf-8", errors="surrogateescape")
+    if len(wipe_text) < MIN_WIPE_PIN:
+        raise Refused(f"wipe PIN must be at least {MIN_WIPE_PIN} characters")
+    if wipe_pin == unlock_key or wipe_text == unlock_text:
+        raise Refused("wipe PIN must not equal the vault passphrase")
+    if (len(unlock_text) == len(wipe_text)
+            and hamming_distance(unlock_text, wipe_text) <= MAX_WIPE_EDIT_DISTANCE):
+        raise Refused(
+            f"wipe PIN is too close to the vault passphrase (Hamming distance <= {MAX_WIPE_EDIT_DISTANCE})"
+        )
+    if levenshtein_distance(unlock_text, wipe_text) <= MAX_WIPE_EDIT_DISTANCE:
+        raise Refused(
+            f"wipe PIN is too close to the vault passphrase (edit distance <= {MAX_WIPE_EDIT_DISTANCE})"
+        )
+
+
+def derive_wipe_verifier(pin_bytes, salt, n=SCRYPT_N, r=SCRYPT_R, p=SCRYPT_P):
+    return hashlib.scrypt(pin_bytes, salt=salt, n=n, r=r, p=p, maxmem=64 * MIB, dklen=SCRYPT_DKLEN)
+
+
+def store_wipe_verifier(container, wipe_pin):
+    path = wipe_pin_path(container)
+    base = os.path.dirname(path)
+    os.makedirs(base, mode=0o755 if base == VAULT_DIR else 0o700, exist_ok=True)
+    salt = os.urandom(16)
+    verifier = derive_wipe_verifier(wipe_pin, salt)
+    payload = json.dumps({
+        "version": 1,
+        "kdf": "scrypt",
+        "n": SCRYPT_N,
+        "r": SCRYPT_R,
+        "p": SCRYPT_P,
+        "salt": salt.hex(),
+        "verifier": verifier.hex(),
+    }) + "\n"
+    tmp = f"{path}.tmp.{os.getpid()}"
+    with contextlib.suppress(FileNotFoundError):
+        os.unlink(tmp)
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_CLOEXEC, 0o600)
+    try:
+        os.fchmod(fd, 0o600)
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            f.write(payload)
+            f.flush()
+            os.fsync(f.fileno())
+        os.replace(tmp, path)
+        parent = folder(base)
+        try:
+            os.fsync(parent)
+        finally:
+            os.close(parent)
+    except BaseException:
+        with contextlib.suppress(FileNotFoundError):
+            os.unlink(tmp)
+        raise
+
+
+def erase_regular_file_at(dir_fd, name):
+    try:
+        st = os.stat(name, dir_fd=dir_fd, follow_symlinks=False)
+    except FileNotFoundError:
+        return
+    if stat.S_ISREG(st.st_mode) and st.st_nlink == 1 and st.st_size > 0:
+        with contextlib.suppress(OSError):
+            fd = os.open(name, os.O_WRONLY | os.O_NONBLOCK | os.O_NOFOLLOW | os.O_CLOEXEC, dir_fd=dir_fd)
+            try:
+                if os.fstat(fd).st_ino == st.st_ino:
+                    at = 0
+                    while at < st.st_size:
+                        at += os.pwrite(fd, bytes(min(MIB, st.st_size - at)), at)
+                    os.fsync(fd)
+            finally:
+                os.close(fd)
+    with contextlib.suppress(FileNotFoundError):
+        os.unlink(name, dir_fd=dir_fd)
+
+
+def erase_file_path(path):
+    parent_dir, name = os.path.dirname(path), os.path.basename(path)
+    if not parent_dir or not name or not os.path.isdir(parent_dir):
+        return
+    with contextlib.suppress(OSError):
+        dfd = folder(parent_dir)
+        try:
+            erase_regular_file_at(dfd, name)
+            os.fsync(dfd)
+        finally:
+            os.close(dfd)
+
+
+def clear_wipe_pin(container):
+    erase_file_path(wipe_pin_path(container))
+
+
+def matches_wipe_pin(container, candidate):
+    if len(candidate) < MIN_WIPE_PIN or len(candidate) > MAX_PASSPHRASE:
+        return False
+    path = wipe_pin_path(container)
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC)
+    except FileNotFoundError:
+        return False
+    except OSError:
+        return False
+    try:
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode) or (st.st_mode & 0o077) != 0:
+            return False
+        with os.fdopen(fd, "r", encoding="utf-8") as f:
+            fd = -1
+            meta = json.loads(f.read(4096))
+    except (OSError, ValueError, TypeError):
+        return False
+    finally:
+        if fd >= 0:
+            os.close(fd)
+    try:
+        if meta.get("kdf") != "scrypt":
+            return False
+        n = int(meta["n"])
+        r = int(meta["r"])
+        p = int(meta["p"])
+        if not (1024 <= n <= 65536 and (n & (n - 1)) == 0 and 1 <= r <= 16 and 1 <= p <= 4):
+            return False
+        salt = bytes.fromhex(meta["salt"])
+        expected = bytes.fromhex(meta["verifier"])
+        if len(salt) < 16 or len(expected) != SCRYPT_DKLEN:
+            return False
+        derived = derive_wipe_verifier(candidate, salt, n=n, r=r, p=p)
+        return hmac.compare_digest(derived, expected)
+    except (KeyError, ValueError, TypeError):
+        return False
+
+
 def mapping_dev():
     with contextlib.suppress(OSError):
         for block in os.listdir("/sys/class/block"):
@@ -300,6 +507,7 @@ def status(cli_container=None):
         "size_bytes": size,
         "usage": usage,
         "lock_with_screen": lock_with_screen(),
+        "wipe_pin": wipe_pin_configured(container),
     }
 
 
@@ -319,6 +527,8 @@ def print_status(now, as_json):
         used, total = (now["usage"][k] // MIB for k in ("used_bytes", "total_bytes"))
         print(f"Used: {used} of {total} MiB in {now['mountpoint']}")
     print(f"Lock with Screen: {'on' if now['lock_with_screen'] else 'off'}")
+    if now.get("wipe_pin"):
+        print("Emergency Wipe PIN: configured")
 
 
 def run(*args, keys=(), timeout=None):
@@ -698,11 +908,13 @@ def unmount(detach=False):
     return True
 
 
-def close_mapping():
-    until = time.monotonic() + 1.25
+def close_mapping(quiet=False):
+    until = time.monotonic() + (0.6 if quiet else 1.25)
     while mapping_dev() is not None:
         remaining = until - time.monotonic()
         if remaining <= 0:
+            if quiet:
+                return
             raise Refused("the vault did not close")
         with contextlib.suppress(subprocess.TimeoutExpired):
             run("cryptsetup", "close", NAME, timeout=remaining)
@@ -739,7 +951,7 @@ def close_users(dev, signals, wait):
         time.sleep(0.05)
 
 
-def lock_vault(force, container=None):
+def lock_vault(force, container=None, emergency=False):
     dev = mapping_dev()
     if dev is None:
         return
@@ -759,14 +971,18 @@ def lock_vault(force, container=None):
                     finally:
                         os.close(fd)
     if not unmount():
-        if not force:
+        if not force and not emergency:
             names = ", ".join(sorted(set(users_of(number).values()))) or "a program"
             raise Refused(f"in use by {names}. Close it, or use --force")
-        if not close_users(number, (signal.SIGTERM, signal.SIGHUP), TERM_WAIT) and \
-                not close_users(number, (signal.SIGKILL,), KILL_WAIT):
-            if not (backing_missing and unmount(detach=True)):
+        term_wait = WIPE_TERM_WAIT if emergency else TERM_WAIT
+        kill_wait = WIPE_KILL_WAIT if emergency else KILL_WAIT
+        if not close_users(number, (signal.SIGTERM, signal.SIGHUP), term_wait) and \
+                not close_users(number, (signal.SIGKILL,), kill_wait):
+            if (emergency or backing_missing) and unmount(detach=True):
+                pass
+            elif not emergency:
                 raise Refused("vault still in use. Leave the folder and try again")
-    close_mapping()
+    close_mapping(quiet=emergency)
 
 
 def require_under(fd):
@@ -816,6 +1032,182 @@ def publish(under, vault, done):
     os.fsync(vault)
 
 
+def remove_tree_nofollow(parent_fd, name):
+    sub_fd = folder(name, parent_fd)
+    try:
+        for child in os.listdir(sub_fd):
+            try:
+                st = os.stat(child, dir_fd=sub_fd, follow_symlinks=False)
+            except FileNotFoundError:
+                continue
+            if stat.S_ISDIR(st.st_mode):
+                remove_tree_nofollow(sub_fd, child)
+            else:
+                erase_regular_file_at(sub_fd, child)
+    finally:
+        os.close(sub_fd)
+    with contextlib.suppress(OSError):
+        os.rmdir(name, dir_fd=parent_fd)
+
+
+def clear_tmp_artifacts(tmp_path, target_uid, clear_all=False):
+    if not os.path.isdir(tmp_path):
+        return
+    with contextlib.suppress(OSError):
+        tfd = folder(tmp_path)
+        try:
+            parent_dev = os.fstat(tfd).st_dev
+            for name in os.listdir(tfd):
+                if not clear_all and (
+                    name in PROTECTED_TMP_NAMES or name.startswith("systemd-private-")
+                ):
+                    continue
+                try:
+                    st = os.stat(name, dir_fd=tfd, follow_symlinks=False)
+                except FileNotFoundError:
+                    continue
+                if st.st_dev != parent_dev:
+                    continue
+                owned_or_cz = (
+                    clear_all
+                    or st.st_uid == target_uid
+                    or name.startswith(("cz-", "cz_", "flipctl-"))
+                )
+                if not owned_or_cz:
+                    continue
+                if stat.S_ISDIR(st.st_mode):
+                    remove_tree_nofollow(tfd, name)
+                else:
+                    erase_regular_file_at(tfd, name)
+        finally:
+            os.close(tfd)
+
+
+def clear_targets_in_dir(runtime_dir):
+    if not runtime_dir or not os.path.isdir(runtime_dir):
+        return
+    with contextlib.suppress(OSError):
+        rfd = folder(runtime_dir)
+        try:
+            for name in os.listdir(rfd):
+                if (name in ("cz-targets.json", "cz-targets.json.lock")
+                        or name.startswith(".cz-targets.json.tmp")):
+                    erase_regular_file_at(rfd, name)
+            os.fsync(rfd)
+        finally:
+            os.close(rfd)
+
+
+def clear_runtime_targets(target_uid):
+    if hub := os.environ.get("CZ_HUB_PATH"):
+        erase_file_path(hub)
+        erase_file_path(f"{hub}.lock")
+    if rt_override := os.environ.get("CZ_VAULT_RUNTIME_DIR"):
+        clear_targets_in_dir(rt_override)
+    if harness_active():
+        xdg_rt = os.environ.get("XDG_RUNTIME_DIR", "")
+        if xdg_rt and not xdg_rt.startswith("/run/"):
+            clear_targets_in_dir(xdg_rt)
+        if env_tmp := os.environ.get("CZ_VAULT_TMP"):
+            clear_targets_in_dir(env_tmp)
+            clear_targets_in_dir(f"{env_tmp}/run/user/{target_uid}")
+            clear_targets_in_dir(f"{env_tmp}/user/{target_uid}")
+        if env_home := os.environ.get("CZ_VAULT_HOME"):
+            clear_targets_in_dir(env_home)
+        return
+    for uid in {target_uid, 1000}:
+        clear_targets_in_dir(f"/run/user/{uid}")
+
+
+def clear_shell_histories(home_path):
+    if not os.path.isdir(home_path):
+        return
+    with contextlib.suppress(OSError):
+        hfd = folder(home_path)
+        try:
+            for name in HISTORY_FILES:
+                erase_regular_file_at(hfd, name)
+            os.fsync(hfd)
+        finally:
+            os.close(hfd)
+
+
+def dispatch_system_hook(override, default_argv, default_arg=None, timeout=0.75):
+    if override is not None:
+        raw = override.strip()
+        if not raw:
+            return
+        parts = shlex.split(raw)
+        if not parts:
+            return
+        if len(parts) == 1 and default_arg is not None:
+            argv = [parts[0], default_arg]
+        else:
+            argv = parts
+    else:
+        if harness_active():
+            return
+        if not os.access(default_argv[0], os.X_OK):
+            return
+        argv = list(default_argv)
+    with contextlib.suppress(OSError, subprocess.TimeoutExpired):
+        subprocess.run(
+            argv,
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            timeout=timeout,
+            check=False,
+        )
+
+
+def emergency_wipe(container):
+    with contextlib.suppress(Exception):
+        lock_vault(force=True, container=container, emergency=True)
+    if os.geteuid() == 0:
+        with contextlib.suppress(Exception):
+            under = open_captures()
+            try:
+                if effective_target() not in mounts_of(mapping_dev()):
+                    set_immutable(under, True)
+            finally:
+                os.close(under)
+
+    # Without its keyslots, nobody can open the volume again.
+    if os.path.exists(container):
+        with contextlib.suppress(OSError):
+            verify_regular_container_file(container, "missing")
+            run("cryptsetup", "erase", "--batch-mode", container, timeout=1.2)
+            cfd = os.open(container, os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC)
+            try:
+                os.fsync(cfd)
+            finally:
+                os.close(cfd)
+    clear_wipe_pin(container)
+
+    target_uid = owner()[0]
+    clear_tmp_artifacts(
+        effective_tmp(),
+        target_uid,
+        clear_all=bool(os.environ.get("CZ_VAULT_TMP")),
+    )
+    clear_runtime_targets(target_uid)
+    clear_shell_histories(effective_home())
+
+    dispatch_system_hook(
+        os.environ.get("CZ_VAULT_STEALTH_CMD"),
+        ["/usr/bin/cz-stealth", "on"],
+        default_arg="on",
+        timeout=0.65,
+    )
+    dispatch_system_hook(
+        os.environ.get("CZ_VAULT_REBOOT_STOCK_CMD"),
+        ["/usr/bin/cz-boot-stock"],
+        default_arg=None,
+        timeout=0.75,
+    )
+
+
 def missing_container_message(container, explicit):
     if explicit or str(container) != str(IMAGE):
         return f"backing container missing or unplugged: {container}"
@@ -824,14 +1216,17 @@ def missing_container_message(container, explicit):
 
 def open_vault(key, cli_container=None):
     container, explicit = resolve_container(cli_container)
+    if matches_wipe_pin(container, key):
+        emergency_wipe(container)
+        return True
     verify_regular_container_file(container, missing_container_message(container, explicit))
     if os.geteuid() != 0 and userland_harness_active():
         unlocks("cannot open the vault", "luksOpen", "--test-passphrase", "--type", "luks2",
                 "--key-file", "-", container, keys=[key])
-        return
+        return False
     target = effective_target()
     if target in mounts_of(mapping_dev()):
-        return
+        return False
     lock_vault(force=True)
     attach(container, key)
     try:
@@ -849,6 +1244,16 @@ def open_vault(key, cli_container=None):
     except BaseException:
         lock_vault(force=True)
         raise
+    return False
+
+
+def set_wipe_pin(unlock_key, wipe_pin, cli_container=None):
+    container, explicit = resolve_container(cli_container)
+    verify_regular_container_file(container, missing_container_message(container, explicit))
+    unlocks("cannot verify the vault passphrase", "luksOpen", "--test-passphrase",
+            "--type", "luks2", "--key-file", "-", container, keys=[unlock_key])
+    validate_wipe_pin(unlock_key, wipe_pin)
+    store_wipe_verifier(container, wipe_pin)
 
 
 def size_of_tree(fd):
@@ -1015,6 +1420,8 @@ def passwd(old, new, cli_container=None):
     check_new(new)
     container, explicit = resolve_container(cli_container)
     verify_regular_container_file(container, missing_container_message(container, explicit))
+    if matches_wipe_pin(container, new):
+        raise Refused("new passphrase must not equal the emergency wipe PIN")
     unlocks("the passphrase did not change", "luksChangeKey", "-q", *KDF, "--key-file", "-",
             container, keys=[old, new])
 
@@ -1029,6 +1436,7 @@ def reset(cli_container=None):
             verify_regular_container_file(container, "no vault")
             must("cannot erase the vault", "cryptsetup", "luksErase", "-q", container)
             os.unlink(container)
+        clear_wipe_pin(container)
         if cli_container is None or container == read_persisted_container():
             clear_persisted_container()
         with contextlib.suppress(FileNotFoundError):
@@ -1096,6 +1504,8 @@ def main(argv):
         ["lock"],
         ["lock", "--force"],
         ["passwd"],
+        ["set-wipe-pin"],
+        ["clear-wipe-pin"],
         ["reset", "--delete-data"],
     )
     if not (sized or set_cont or clear_cont or valid_other):
@@ -1114,7 +1524,7 @@ def main(argv):
 
     command = rest[0]
     os.chdir("/")
-    if command not in ("lock", "set-container", "clear-container") and \
+    if command not in ("lock", "clear-wipe-pin", "set-container", "clear-container") and \
             not os.path.exists("/usr/sbin/cryptsetup"):
         raise Refused("cryptsetup is missing: sudo apt install cryptsetup-bin")
 
@@ -1127,12 +1537,13 @@ def main(argv):
         print(f"Vault created. {effective_target()} is encrypted.")
     elif command in ("open", "unlock"):
         container, explicit = resolve_container(cli_container)
-        if not os.path.exists(container):
+        if not os.path.exists(container) and not wipe_pin_configured(container):
             raise Refused(missing_container_message(container, explicit))
         key, = read_secrets("Vault passphrase")
         with exclusive():
-            open_vault(key, cli_container=cli_container)
-        print("Vault open.")
+            wiped = open_vault(key, cli_container=cli_container)
+        if not wiped:
+            print("Vault open.")
     elif command == "lock":
         container, _ = resolve_container(cli_container)
         with exclusive():
@@ -1143,6 +1554,18 @@ def main(argv):
         with exclusive():
             passwd(old, new, cli_container=cli_container)
         print("Vault passphrase changed.")
+    elif command == "set-wipe-pin":
+        unlock_key, wipe_pin = read_secrets("Vault passphrase", "Emergency wipe PIN")
+        if sys.stdin.isatty() and read_secrets("Emergency wipe PIN again") != [wipe_pin]:
+            raise Refused("they did not match")
+        with exclusive():
+            set_wipe_pin(unlock_key, wipe_pin, cli_container=cli_container)
+        print("Emergency wipe PIN set.")
+    elif command == "clear-wipe-pin":
+        container, _ = resolve_container(cli_container)
+        with exclusive():
+            clear_wipe_pin(container)
+        print("Emergency wipe PIN cleared.")
     elif command == "set-container":
         chosen = cli_container if cli_container is not None else rest[1]
         with exclusive():
