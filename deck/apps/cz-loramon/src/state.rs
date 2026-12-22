@@ -5,9 +5,9 @@ use cz_cap::{PreflightCheck, TxInterlock};
 use cz_hub::{Kind, Target};
 use cz_kit::geometry::fit_px;
 use cz_kit::keys::DeckKey;
-use cz_kit::model::{Chip, Kv, Row, Softkey, Tone};
+use cz_kit::model::{Chip, Kv, Softkey, Tone};
 use cz_kit::nav::{ListNav, ViewStack};
-use cz_kit::screen::{Body, Col, Detail, Screen, Table};
+use cz_kit::screen::{Body, Detail, Screen};
 
 use crate::decoder::{FrameKind, LoraPacket};
 use crate::sx1262::{RadioConfig, BW_PRESETS_KHZ, FREQ_PRESETS_MHZ, SF_PRESETS, SYNC_PRESETS};
@@ -18,12 +18,9 @@ pub const MAX_FRAMES: usize = 128;
 pub const MAX_SPARK: usize = 48;
 pub const MAX_LOG_LINES: usize = 200;
 
-const HOME_COLS: &[Col] = &[("LoRa Inspector", 6, 300, false)];
-
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub enum View {
     Preflight,
-    Presets,
     Stream,
     FrameDetail,
     Advanced,
@@ -47,6 +44,11 @@ impl Preset {
         Self::Lorawan,
         Self::PingTest,
     ];
+
+    pub fn next(self, delta: i32) -> Self {
+        let at = Self::ALL.iter().position(|p| *p == self).unwrap_or(0) as i32;
+        Self::ALL[(at + delta).rem_euclid(Self::ALL.len() as i32) as usize]
+    }
 
     pub fn label(self) -> &'static str {
         match self {
@@ -179,7 +181,6 @@ pub struct Model {
     pub toast: String,
     pub logs: VecDeque<String>,
     pub pre_nav: ListNav,
-    pub home_nav: ListNav,
     pub detail_nav: ListNav,
     pub adv_nav: ListNav,
     pub help_nav: ListNav,
@@ -193,15 +194,13 @@ impl Model {
         loot: Option<LootDir>,
     ) -> Self {
         let mut pre_nav = ListNav::detail();
-        pre_nav.set_len(4);
-        let mut home_nav = ListNav::table();
-        home_nav.set_len(Preset::ALL.len());
+        pre_nav.set_len(3);
         let mut help_nav = ListNav::detail();
         help_nav.set_len(5);
         let mut adv_nav = ListNav::detail();
         adv_nav.set_len(6);
         let root = if preflight.ready {
-            View::Presets
+            View::Stream
         } else {
             View::Preflight
         };
@@ -224,7 +223,6 @@ impl Model {
             toast: String::new(),
             logs: VecDeque::with_capacity(MAX_LOG_LINES),
             pre_nav,
-            home_nav,
             detail_nav: ListNav::detail(),
             adv_nav,
             help_nav,
@@ -248,7 +246,7 @@ impl Model {
     pub fn set_preflight(&mut self, check: PreflightCheck) {
         self.preflight = check;
         if self.preflight.ready && self.stack.root() == View::Preflight {
-            self.stack.replace_in_place(View::Preflight, View::Presets);
+            self.stack.replace_in_place(View::Preflight, View::Stream);
         } else if !self.preflight.ready && !self.demo && self.stack.current() != View::Help {
             self.stack.reset(View::Preflight);
         }
@@ -306,30 +304,17 @@ impl Model {
         self.stack.push(View::Advanced);
     }
 
-    fn select_preset(&mut self) -> Vec<Effect> {
-        let preset = Preset::ALL
-            .get(self.home_nav.sel)
-            .copied()
-            .unwrap_or(Preset::Meshtastic);
-        self.preset = preset;
-        self.cfg = preset.config();
-        self.running = true;
-        self.stack.push(View::Stream);
-        vec![Effect::StartRx]
+    fn cycle_preset(&mut self, delta: i32) -> Vec<Effect> {
+        self.preset = self.preset.next(delta);
+        self.cfg = self.preset.config();
+        vec![Effect::Reconfigure(self.cfg)]
     }
 
     fn step_back(&mut self, quit_at_root: bool) -> Vec<Effect> {
-        let leaving = self.stack.current();
-        if self.stack.pop() {
-            if leaving == View::Stream && self.running {
-                self.running = false;
-                return vec![Effect::StopRx];
-            }
+        if self.stack.pop() || !quit_at_root {
             Vec::new()
-        } else if quit_at_root {
-            vec![Effect::Quit]
         } else {
-            Vec::new()
+            vec![Effect::Quit]
         }
     }
 
@@ -376,7 +361,7 @@ impl Model {
     }
 
     pub fn on_key(&mut self, key: DeckKey) -> Vec<Effect> {
-        if matches!(key, DeckKey::Help | DeckKey::Soft(4)) {
+        if key == DeckKey::Help {
             self.toggle_help();
             return Vec::new();
         }
@@ -387,7 +372,7 @@ impl Model {
         }
         match self.stack.current() {
             View::Preflight => match key {
-                DeckKey::Enter | DeckKey::Soft(1) => {
+                DeckKey::Enter | DeckKey::Soft(4) => {
                     if self.preflight.can_pause_mesh {
                         vec![Effect::PauseMesh]
                     } else {
@@ -397,7 +382,7 @@ impl Model {
                 DeckKey::Soft(2) => {
                     self.demo = true;
                     self.preflight.ready = true;
-                    self.stack.reset(View::Presets);
+                    self.stack.reset(View::Stream);
                     vec![Effect::EnterDemo]
                 }
                 DeckKey::Up => {
@@ -406,22 +391,6 @@ impl Model {
                 }
                 DeckKey::Down => {
                     self.pre_nav.down();
-                    Vec::new()
-                }
-                _ => Vec::new(),
-            },
-            View::Presets => match key {
-                DeckKey::Up => {
-                    self.home_nav.up();
-                    Vec::new()
-                }
-                DeckKey::Down => {
-                    self.home_nav.down();
-                    Vec::new()
-                }
-                DeckKey::Enter | DeckKey::Soft(1) => self.select_preset(),
-                DeckKey::Soft(3) => {
-                    self.open_advanced();
                     Vec::new()
                 }
                 _ => Vec::new(),
@@ -437,7 +406,17 @@ impl Model {
                     }
                     Vec::new()
                 }
-                DeckKey::Enter | DeckKey::Soft(1) => {
+                DeckKey::Left => self.cycle_preset(-1),
+                DeckKey::Right | DeckKey::Soft(2) => self.cycle_preset(1),
+                DeckKey::Soft(4) if self.running => {
+                    self.running = false;
+                    vec![Effect::StopRx]
+                }
+                DeckKey::Soft(4) => {
+                    self.running = true;
+                    vec![Effect::StartRx]
+                }
+                DeckKey::Enter => {
                     if self.frames.get(self.selected_frame).is_some() {
                         self.detail_nav.set_len(5);
                         self.detail_nav.select(0);
@@ -447,7 +426,7 @@ impl Model {
                     }
                     Vec::new()
                 }
-                DeckKey::Soft(2) => vec![Effect::SaveLoot],
+                DeckKey::Soft(1) => vec![Effect::SaveLoot],
                 DeckKey::Soft(3) => {
                     self.open_advanced();
                     Vec::new()
@@ -455,7 +434,7 @@ impl Model {
                 _ => Vec::new(),
             },
             View::FrameDetail => match key {
-                DeckKey::Enter | DeckKey::Soft(1) => vec![Effect::SaveLoot],
+                DeckKey::Enter | DeckKey::Soft(4) => vec![Effect::SaveLoot],
                 DeckKey::Soft(2) => {
                     if let Some(pkt) = self.frames.get(self.selected_frame) {
                         let target = Target::new(
@@ -514,7 +493,7 @@ impl Model {
                         Vec::new()
                     }
                 }
-                DeckKey::Soft(3) => vec![Effect::SaveLoot],
+                DeckKey::Soft(4) => vec![Effect::SaveLoot],
                 DeckKey::Up => {
                     self.adv_nav.up();
                     Vec::new()
@@ -547,28 +526,17 @@ impl Model {
 
     pub fn monitor_view(&self) -> MonitorViewData {
         let count = self.frames.len();
-        let kpi_left = if count == 0 {
+        let kpi_left = if !self.running {
+            format!("{} · Paused", self.preset.label())
+        } else if count == 0 {
             format!("{} · Listening", self.preset.label())
         } else {
             format!("{} · {count} packet(s)", self.preset.label())
         };
-        let kpi_right = if self.demo {
-            "DEMO".into()
-        } else if self.stealth {
-            "STEALTH".into()
-        } else if self.running {
-            "RX".into()
+        let (kpi_right, kpi_tone) = if self.running {
+            ("RX".into(), Tone::Ok as i32)
         } else {
-            "IDLE".into()
-        };
-        let kpi_tone = if self.stealth {
-            Tone::Bad as i32
-        } else if self.demo {
-            Tone::Warn as i32
-        } else if self.running {
-            Tone::Ok as i32
-        } else {
-            Tone::Dim as i32
+            ("IDLE".into(), Tone::Dim as i32)
         };
 
         let start = if self.selected_frame >= 3 {
@@ -622,11 +590,7 @@ impl Model {
                 signal_word(self.last_rssi),
                 self.last_rssi
             ),
-            spark_right: if self.tx_armed() {
-                "TX: Armed".into()
-            } else {
-                "TX: Safe".into()
-            },
+            spark_right: format!("{:.3} MHz", self.cfg.freq_mhz),
         }
     }
 
@@ -655,7 +619,6 @@ impl Model {
                     Kv::new("Required", self.preflight.expected.clone()).tone(Tone::Accent),
                     Kv::new("Detected", self.preflight.detected.clone()).tone(Tone::Warn),
                     Kv::new("Next Step", self.preflight.fix_hint.clone()),
-                    Kv::new("Demo", "Press [6] Demo to explore packets").tone(Tone::Ok),
                 ];
                 let action = if self.preflight.can_pause_mesh {
                     "Pause"
@@ -667,10 +630,10 @@ impl Model {
                     chips,
                     softkeys: vec![
                         close,
-                        Softkey::new(action),
+                        Softkey::none(),
                         Softkey::new("Demo"),
                         Softkey::none(),
-                        Softkey::new("Help"),
+                        Softkey::new(action),
                     ],
                     toast: self.toast.clone(),
                     body: Body::Detail(
@@ -679,46 +642,15 @@ impl Model {
                     ..Default::default()
                 }
             }
-            View::Presets => {
-                let rows = [
-                    ("1. Meshtastic Band", "Listen for nearby Meshtastic packets"),
-                    ("2. MeshCore US", "910.525 MHz · SF8 · 62.5 kHz narrow"),
-                    (
-                        "3. MeshCore EU Narrow",
-                        "869.618 MHz · SF8 · 62.5 kHz narrow",
-                    ),
-                    ("4. LoRaWAN Public", "Inspect smart sensor & gateway frames"),
-                    ("5. Link Ping Test", "Check radio noise & range (RX safe)"),
-                ];
-                let table = Table::windowed(HOME_COLS, &self.home_nav, |i| {
-                    let (t, sub) = rows[i];
-                    Row::new([t.to_string()]).sub(sub)
-                })
-                .header("Raw LoRa radio diagnostics");
-                Screen {
-                    title: "Presets".into(),
-                    chips,
-                    softkeys: vec![
-                        close,
-                        Softkey::new("Start"),
-                        Softkey::none(),
-                        Softkey::new("Adv"),
-                        Softkey::new("Help"),
-                    ],
-                    toast: self.toast.clone(),
-                    body: Body::Table(table),
-                    ..Default::default()
-                }
-            }
             View::Stream => Screen {
                 title: "Stream".into(),
                 chips,
                 softkeys: vec![
                     close,
-                    Softkey::new("Detail"),
                     Softkey::new("Save"),
+                    Softkey::new("Preset"),
                     Softkey::new("Adv"),
-                    Softkey::new("Help"),
+                    Softkey::new(if self.running { "Pause" } else { "Listen" }),
                 ],
                 busy: self.running,
                 toast: self.toast.clone(),
@@ -767,10 +699,10 @@ impl Model {
                     chips,
                     softkeys: vec![
                         close,
-                        Softkey::new("Save"),
+                        Softkey::none(),
                         Softkey::new("->Hub"),
                         Softkey::new("Adv"),
-                        Softkey::new("Help"),
+                        Softkey::new("Save"),
                     ],
                     toast: self.toast.clone(),
                     body: Body::Detail(
@@ -846,8 +778,8 @@ impl Model {
                         close,
                         arm_sk,
                         ping_sk,
+                        Softkey::none(),
                         Softkey::new("Save"),
-                        Softkey::new("Help"),
                     ],
                     toast: self.toast.clone(),
                     body: Body::Detail(
@@ -861,7 +793,7 @@ impl Model {
                     Kv::new("What", "Inspect raw LoRa & LoRaWAN frames"),
                     Kv::new("vs Mesh", "Use Mesh for chat; here for raw RF"),
                     Kv::new("Hardware", "Cap LoRa-1262 (attach 868/915 antenna)"),
-                    Kv::new("Keys", "D-Pad Tune · Enter Open · 4-8 Keys"),
+                    Kv::new("Keys", "Left/Right changes preset or value"),
                     Kv::new("Safety", "TX stays locked until antenna confirmed"),
                 ];
                 Screen {
@@ -872,7 +804,7 @@ impl Model {
                         Softkey::none(),
                         Softkey::none(),
                         Softkey::none(),
-                        Softkey::new("Help").active(true),
+                        Softkey::none(),
                     ],
                     body: Body::Detail(
                         Detail::windowed("LoRa Inspector Quick Help", &self.help_nav, &items)
@@ -908,12 +840,17 @@ mod tests {
         assert_eq!(m.on_key(DeckKey::Enter), vec![Effect::PauseMesh]);
 
         m.on_key(DeckKey::Soft(2));
-        assert_eq!(m.view(), View::Presets);
-        assert_eq!(m.render().softkeys[0].label, "Close");
-        assert_eq!(m.render().softkeys[4].label, "Help");
-
-        m.on_key(DeckKey::Enter);
         assert_eq!(m.view(), View::Stream);
+        assert_eq!(m.render().softkeys[0].label, "Close");
+        assert_eq!(m.on_key(DeckKey::Soft(4)), vec![Effect::StartRx]);
+        assert_eq!(m.render().softkeys[4].label, "Pause");
+        assert_eq!(m.on_key(DeckKey::Soft(4)), vec![Effect::StopRx]);
+
+        let next = Preset::MeshCoreUs.config();
+        assert_eq!(m.on_key(DeckKey::Soft(2)), vec![Effect::Reconfigure(next)]);
+        m.on_key(DeckKey::Left);
+        m.on_key(DeckKey::Left);
+        assert_eq!(m.preset, Preset::PingTest);
         assert!(!m.monitor_view().kpi_left.contains("0x"));
         assert!(!m.monitor_view().kpi_left.contains("SF"));
 

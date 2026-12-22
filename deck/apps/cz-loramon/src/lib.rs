@@ -19,7 +19,8 @@ use std::time::{Duration, Instant};
 use cz_cap::exit_code_for_msg;
 #[cfg(feature = "gui")]
 use cz_cap::{
-    atomic_write_private, check_preflight, loot, ExpectedHardware, StorageMode, TxInterlock,
+    atomic_write_private, check_preflight, loot, passive_preflight, ExpectedHardware, StorageMode,
+    TxInterlock,
 };
 #[cfg(feature = "gui")]
 use cz_hub::Hub;
@@ -416,6 +417,9 @@ mod gui {
         mock_timer: slint::Timer,
         mock_tick: u32,
         shown_toast: String,
+        tick: slint::Timer,
+        /// Counts the workers, so that a late result of an earlier one is not taken for the new.
+        rx_no: u32,
     }
 
     thread_local! {
@@ -481,6 +485,7 @@ mod gui {
         }
 
         fn stop_worker(&mut self) {
+            self.rx_no = self.rx_no.wrapping_add(1);
             self.mock_timer.stop();
             stop_worker_blocking();
             self.model.running = false;
@@ -524,25 +529,46 @@ mod gui {
 
             let stop = Arc::new(AtomicBool::new(false));
             let stop_bg = Arc::clone(&stop);
+            let no = self.rx_no;
             let cfg = self.model.cfg;
             if let Ok(mut g) = WORKER_STOP.lock() {
                 *g = Some(stop);
             }
             let handle = thread::spawn(move || {
-                let radio = match Sx1262Radio::open(cfg) {
+                // The full check powers and probes the Cap, so it runs only to explain a failure.
+                let opened = match passive_preflight(ExpectedHardware::Lora1262) {
+                    Some(blocked) => Err((blocked.detected.clone(), blocked)),
+                    None => Sx1262Radio::open(cfg)
+                        .map_err(|e| (e, check_preflight(ExpectedHardware::Lora1262, false))),
+                };
+                let radio = match opened {
                     Ok(r) => r,
-                    Err(e) => {
+                    Err((e, check)) => {
                         let _ = slint::invoke_from_event_loop(move || {
                             with(|i| {
+                                if i.rx_no != no {
+                                    return;
+                                }
                                 i.model.running = false;
                                 i.model.toast = "Radio unavailable".into();
                                 i.model.push_log(format!("open err: {e}"));
+                                i.model.set_preflight(check);
                                 i.render();
                             });
                         });
                         return;
                     }
                 };
+                let _ = slint::invoke_from_event_loop(move || {
+                    with(|i| {
+                        if i.rx_no != no {
+                            return;
+                        }
+                        i.model
+                            .set_preflight(cz_cap::PreflightCheck::ok(ExpectedHardware::Lora1262));
+                        i.render();
+                    });
+                });
                 let mut ticks = 0u32;
                 while !stop_bg.load(Ordering::Relaxed) {
                     if let Some(pkt) = radio.poll_rx(cfg) {
@@ -578,7 +604,6 @@ mod gui {
                 return;
             }
             self.model.toast = "Pausing mesh..".into();
-            let demo = mock_enabled();
             thread::spawn(move || {
                 let ok = Command::new("sudo")
                     .args(["-n", "/usr/bin/systemctl", "stop", "meshtasticd.service"])
@@ -590,7 +615,6 @@ mod gui {
                 if ok {
                     PAUSED_MESH.store(true, Ordering::Release);
                 }
-                let chk = check_preflight(ExpectedHardware::Lora1262, demo);
                 let _ = slint::invoke_from_event_loop(move || {
                     with(|i| {
                         if ok {
@@ -599,7 +623,7 @@ mod gui {
                         } else {
                             i.model.toast = "Could not stop mesh".into();
                         }
-                        i.model.set_preflight(chk);
+                        i.start_rx();
                         i.render();
                     });
                 });
@@ -620,22 +644,14 @@ mod gui {
                             let chk = check_preflight(ExpectedHardware::Lora1262, demo);
                             self.model.set_preflight(chk);
                         } else {
-                            self.model.toast = "Probing Cap..".into();
-                            thread::spawn(move || {
-                                let chk = check_preflight(ExpectedHardware::Lora1262, false);
-                                let _ = slint::invoke_from_event_loop(move || {
-                                    with(|i| {
-                                        i.model.set_preflight(chk);
-                                        i.render();
-                                    });
-                                });
-                            });
+                            self.model.toast = "Checking Cap..".into();
+                            self.start_rx();
                         }
                     }
                     Effect::PauseMesh => self.pause_mesh(),
                     Effect::EnterDemo => {
                         self.model.demo = true;
-                        self.seed_demo_frames();
+                        self.start_rx();
                     }
                     Effect::StartRx => self.start_rx(),
                     Effect::StopRx => self.stop_worker(),
@@ -726,10 +742,11 @@ mod gui {
 
             let demo = mock_enabled();
             let sync_preflight = demo || std::env::var_os("CZ_MOCK_PREFLIGHT").is_some();
+            // The radio opens behind the first screen. When that fails, the setup view says why.
             let preflight = if sync_preflight {
                 check_preflight(ExpectedHardware::Lora1262, demo)
             } else {
-                cz_cap::PreflightCheck::checking(ExpectedHardware::Lora1262)
+                cz_cap::PreflightCheck::ok(ExpectedHardware::Lora1262)
             };
             let stealth = cz_kit::system::stealth_active();
             let loot = loot::resolve(APP).ok();
@@ -744,6 +761,8 @@ mod gui {
                     mock_timer: slint::Timer::default(),
                     mock_tick: 0,
                     shown_toast: String::new(),
+                    tick: slint::Timer::default(),
+                    rx_no: 0,
                 });
             });
 
@@ -767,11 +786,19 @@ mod gui {
                 });
 
             with(|i| {
-                if i.model.demo {
-                    i.seed_demo_frames();
-                } else if !sync_preflight {
-                    i.run_effects(vec![Effect::RetryPreflight]);
+                if i.model.demo || !sync_preflight {
+                    i.start_rx();
                 }
+                i.tick
+                    .start(slint::TimerMode::Repeated, Duration::from_secs(1), || {
+                        with(|i| {
+                            let stealth = cz_kit::system::stealth_active();
+                            if stealth != i.model.stealth {
+                                i.model.stealth = stealth;
+                                i.render();
+                            }
+                        });
+                    });
                 i.render();
             });
             Ok(Self { ui, _panel: panel })

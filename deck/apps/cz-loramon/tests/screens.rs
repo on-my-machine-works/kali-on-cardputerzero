@@ -9,7 +9,12 @@ fn assert_native_softkeys(app: &cz_loramon::App) {
     let sk = app.inspect(|m| m.render().softkeys).unwrap();
     assert_eq!(sk.len(), 5);
     assert!(matches!(sk[0].label.as_str(), "Close" | "Back"));
-    assert_eq!(sk[4].label, "Help");
+    let primary = match app.inspect(|m| m.view()).unwrap() {
+        View::Preflight | View::Stream => "Pause",
+        View::FrameDetail | View::Advanced => "Save",
+        View::Help => "",
+    };
+    assert_eq!(sk[4].label, primary);
 }
 
 fn save(app: &cz_loramon::App, name: &str) {
@@ -43,22 +48,21 @@ fn loramon_progressive_screens_and_locked_tmpfs() {
     // Stage 0: Preflight with meshtasticd conflict -> [Pause] softkey
     assert_eq!(app.inspect(|m| m.view()).unwrap(), View::Preflight);
     assert_eq!(
-        app.inspect(|m| m.render().softkeys[1].label.clone())
+        app.inspect(|m| m.render().softkeys[4].label.clone())
             .unwrap(),
         "Pause"
     );
     save(&app, "0_preflight");
 
-    // Stage 1a: Presets Home via [6] Demo Mode
+    // Stage 1a: live stream via [6] Demo Mode
     shot::press(w, DeckKey::Soft(2));
-    assert_eq!(app.inspect(|m| m.view()).unwrap(), View::Presets);
+    assert_eq!(app.inspect(|m| m.view()).unwrap(), View::Stream);
     assert_eq!(app.inspect(|m| m.frames.len()).unwrap(), 4);
     save(&app, "1_home");
 
     // Verify MeshCore EU Narrow (869.618 MHz, SF8, BW 62.5 kHz, Sync 0x12) preset & Advanced view
-    shot::press(w, DeckKey::Down);
-    shot::press(w, DeckKey::Down);
-    shot::press(w, DeckKey::Enter);
+    shot::press(w, DeckKey::Soft(2));
+    shot::press(w, DeckKey::Soft(2));
     assert_eq!(app.inspect(|m| m.view()).unwrap(), View::Stream);
     assert_eq!(app.inspect(|m| m.cfg.bw_khz).unwrap(), 62.5);
     assert_eq!(app.inspect(|m| m.cfg.sf).unwrap(), 8);
@@ -73,15 +77,10 @@ fn loramon_progressive_screens_and_locked_tmpfs() {
         .contains("62.5 kHz"));
     save(&app, "3a_meshcore_adv");
 
-    // Return to Presets and select Meshtastic Band (row 0) for standard packet stream + save test
+    // Back to the Meshtastic band (plain labels, no hex/register noise)
     shot::press(w, DeckKey::Soft(0));
-    shot::press(w, DeckKey::Soft(0));
-    assert_eq!(app.inspect(|m| m.view()).unwrap(), View::Presets);
-    shot::press(w, DeckKey::Up);
-    shot::press(w, DeckKey::Up);
-
-    // Stage 1b: Stream view (plain labels, no hex/register noise)
-    shot::press(w, DeckKey::Enter);
+    shot::press(w, DeckKey::Left);
+    shot::press(w, DeckKey::Left);
     assert_eq!(app.inspect(|m| m.view()).unwrap(), View::Stream);
     let kpi = app.inspect(|m| m.monitor_view().kpi_left).unwrap();
     assert!(!kpi.contains("0x") && !kpi.contains("SF"), "{kpi}");
@@ -92,7 +91,7 @@ fn loramon_progressive_screens_and_locked_tmpfs() {
     shot::press(w, DeckKey::Enter);
     assert_eq!(app.inspect(|m| m.view()).unwrap(), View::FrameDetail);
     save(&app, "2b_detail");
-    shot::press(w, DeckKey::Soft(1));
+    shot::press(w, DeckKey::Soft(4));
     assert_eq!(fs::read_dir(tmpfs.join("cz-loramon")).unwrap().count(), 1);
     assert!(!captures.join("cz-loramon").exists());
 
