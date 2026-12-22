@@ -372,6 +372,10 @@ for f in usr/bin/*; do
 done
 ln -sfn czctl /usr/bin/flipctl
 ln -sfn cz-term /usr/bin/cz-flipper-term
+for deck_app in cz-nfc cz-subghz cz-wardrive cz-loramon cz-mesh cz-probe cz-radio; do
+    ln -sfn cz-deck "/usr/bin/\$deck_app"
+    ln -sfn "../../bin/\$deck_app" "/usr/local/bin/\$deck_app"
+done
 install -d -m 755 -o 0 -g 0 /usr/lib/cz-unleashed /usr/share/doc/cz-unleashed
 install -m 755 usr/lib/cz-unleashed/panel /usr/lib/cz-unleashed/panel
 install -m 755 usr/lib/cz-unleashed/qemu-system-arm /usr/lib/cz-unleashed/qemu-system-arm
@@ -467,8 +471,9 @@ rm -rf /home/kali/Apps/System/unleashed.fap.sh /home/kali/Apps/System/.cz-unleas
        /home/kali/Apps/Network/cz-netmap-aarch64.fap.AppImage \
        /home/kali/Apps/Network/cz-pktlens-aarch64.fap.AppImage \
        /home/kali/Apps/Tools/cz-spiflash-aarch64.fap.AppImage \
-       /home/kali/Apps/Tools/cz-probe-aarch64.fap.AppImage
-rmdir /home/kali/Apps/Network /home/kali/Apps/Tools 2>/dev/null || true
+       /home/kali/Apps/Tools/cz-probe-aarch64.fap.AppImage \
+       /home/kali/Apps/Wireless/cz-radio-aarch64.fap.AppImage
+rmdir /home/kali/Apps/Network /home/kali/Apps/Tools /home/kali/Apps/Wireless 2>/dev/null || true
 [[ -d /home/kali/Apps/System ]] && chmod 0755 /home/kali/Apps/System || true
 install -m 644 usr/share/czctl/payloads/* /usr/share/czctl/payloads/
 install -m 644 usr/share/czctl/ota-pub.pem /usr/share/czctl/ota-pub.pem

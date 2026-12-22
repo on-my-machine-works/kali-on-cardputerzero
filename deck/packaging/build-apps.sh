@@ -1,9 +1,9 @@
 #!/bin/bash
 # Build the deck apps as panel AppImages and install them under
-# ~/Apps/{Network,Tools} for czctl Menu -> Apps.
+# ~/Apps/{Network,Tools,Wireless} for czctl Menu -> Apps.
 #
 #   packaging/build-apps.sh [options] [app...]        default: every app
-#     --apps DIR      install into DIR/{Network,Tools} instead of $CZ_APPS_DIR or ~/Apps
+#     --apps DIR      install into DIR/{Network,Tools,Wireless} instead of $CZ_APPS_DIR or ~/Apps
 #     --no-install    leave the bundles in target/appimage
 #     --appdir-only   stage the AppDirs, do not pack (no runtime download)
 #   sudo packaging/build-apps.sh --system [--user NAME]
@@ -19,7 +19,7 @@ set -euo pipefail
 
 HERE=$(cd "$(dirname "$0")/.." && pwd)
 OUT=$HERE/target/appimage
-ALL=(cz-lookglass cz-jack cz-netmap cz-pktlens cz-spiflash cz-probe)
+ALL=(cz-lookglass cz-jack cz-netmap cz-pktlens cz-spiflash cz-probe cz-radio)
 RUNTIME_URL=https://github.com/AppImage/type2-runtime/releases/download/20251108/runtime-aarch64
 RUNTIME_SHA=00cbdfcf917cc6c0ff6d3347d59e0ca1f7f45a6df1a428a0d6d8a78664d87444
 RUNTIME=${CZ_APPIMAGE_RUNTIME:-$HERE/../cache/deck/runtime-aarch64}
@@ -79,13 +79,15 @@ system_setup() {
     install -m 0440 -o root -g root "$rule" /etc/sudoers.d/cz-jack
     rm -f "$rule"
     echo "sudoers  /etc/sudoers.d/cz-jack: $user may run /usr/bin/cz-jack-guard"
-    for grp in i2c dialout; do
+    for grp in i2c dialout plugdev; do
         getent group "$grp" >/dev/null && usermod -aG "$grp" "$user"
     done
     if [ -x /usr/bin/cz-deck ]; then
-        ln -sfn cz-deck /usr/bin/cz-probe
-        [ -d /usr/local/bin ] && ln -sfn ../../bin/cz-probe /usr/local/bin/cz-probe
-        echo "symlink  /usr/bin/cz-probe -> cz-deck"
+        for deck_bin in cz-probe cz-radio; do
+            ln -sfn cz-deck "/usr/bin/$deck_bin"
+            [ -d /usr/local/bin ] && ln -sfn "../../bin/$deck_bin" "/usr/local/bin/$deck_bin"
+            echo "symlink  /usr/bin/$deck_bin -> cz-deck"
+        done
     fi
 }
 
@@ -104,6 +106,7 @@ meta() {
         cz-pktlens)   echo "Network|Network;Monitor;|Packet Lens|Passive conversation and broadcast monitor|tshark" ;;
         cz-spiflash)  echo "Tools|Utility;HardwareSettings;|SPI Flash|Read-only SPI flash dump, verify and map|flashrom binwalk" ;;
         cz-probe)     echo "Tools|Utility;HardwareSettings;|Probe Bench|I2C address matrix and zero-TX auto-baud UART monitor|i2c-tools tio" ;;
+        cz-radio)     echo "Wireless|Network;Utility;HamRadio;|Radio SDR|RTL-SDR ISM sensor sniffer, sweep histogram, and rtl_tcp offload|rtl-sdr rtl-433" ;;
         *) echo "build-apps.sh: unknown app $1" >&2; exit 2 ;;
     esac
 }
@@ -208,6 +211,22 @@ ART = {
         "..#..#.....##.",
         "..#..#......##",
         ".............#",
+        "..............",
+    ],
+    "cz-radio": [
+        "......##......",
+        "....#.##.#....",
+        "...#..##..#...",
+        "..#.#.##.#.#..",
+        "..#.#.##.#.#..",
+        "...#..##..#...",
+        "......##......",
+        ".....####.....",
+        "....##..##....",
+        "...##.##.##...",
+        "..##..##..##..",
+        ".############.",
+        "..............",
         "..............",
     ],
 }

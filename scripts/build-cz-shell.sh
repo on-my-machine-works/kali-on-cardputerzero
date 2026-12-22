@@ -284,7 +284,7 @@ fi
 ln -sfn czctl "$PREBUILT_DIR/bin/flipctl"
 ln -sfn cz-term "$PREBUILT_DIR/bin/cz-flipper-term"
 ln -sfn czctl "$PREBUILT_DIR/share/flipctl"
-for deck_app in cz-nfc cz-subghz cz-wardrive cz-loramon cz-mesh cz-probe; do
+for deck_app in cz-nfc cz-subghz cz-wardrive cz-loramon cz-mesh cz-probe cz-radio; do
     ln -sfn cz-deck "$PREBUILT_DIR/bin/$deck_app"
 done
 
