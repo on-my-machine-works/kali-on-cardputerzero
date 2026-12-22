@@ -1887,12 +1887,14 @@ CHROOT
     vcheck "[[ -f '$MNT_ROOT/etc/czctl/ov-config.yaml' && -f '$MNT_ROOT/etc/czctl/tealdeer/config.toml' && -f '$MNT_ROOT/etc/czctl/shell-integration.sh' && -f '$MNT_ROOT/etc/profile.d/cz-cli-qol.sh' && -f '$MNT_ROOT/etc/profile.d/cz-editor.sh' ]]" "Missing Cardputer ov/tealdeer config, OSC 133 shell integration, or the editor choice"
     vcheck "[[ -f '$MNT_ROOT/etc/czctl/chawan/config.toml' && -f '$MNT_ROOT/usr/share/czctl/browser/start.html' && -x '$MNT_ROOT/usr/lib/czctl/chawan/cgi-bin/cz-search' && -x '$MNT_ROOT/usr/lib/czctl/chawan/cgi-bin/cz-help' && -x '$MNT_ROOT/usr/bin/cz-pkg' ]]" "Missing the Chawan config, start page, search/help CGI helpers, or cz-pkg (Settings > Apps & Updates > Extra Packages)"
     vcheck "[[ -L '$MNT_ROOT/usr/bin/flipctl' && -L '$MNT_ROOT/usr/bin/cz-flipper-term' && -L '$MNT_ROOT/usr/bin/cz-probe' && -L '$MNT_ROOT/usr/bin/cz-radio' && -L '$MNT_ROOT/usr/share/flipctl' ]]" "Missing compatibility symlinks for czctl/cz-term/cz-probe/cz-radio"
-    for fap in Network/lan-scan.fap.sh Network/net-matrix.fap.sh Network/pkt-sniff.fap.sh \
-               Network/lookglass.fap.sh Network/jack.fap.sh Network/netmap.fap.sh Network/pktlens.fap.sh \
+    for fap in Network/lookglass.fap.sh Network/jack.fap.sh Network/netmap.fap.sh Network/pktlens.fap.sh \
                Tools/spiflash.fap.sh Tools/cz-probe.fap.sh Tools/field-camera.fap.sh \
                System/sysmon.fap.sh System/flipper-unleashed.fap.sh System/terminal.fap.sh USB/bt-hid-remote.fap.sh USB/usb-arsenal.fap.sh \
-               Wireless/bt-arsenal.fap.sh Wireless/ir-arsenal.fap.sh Wireless/wifi-recon.fap.sh Wireless/cz-wardrive.fap.sh Wireless/cz-nfc.fap.sh Wireless/cz-subghz.fap.sh Wireless/cz-timesync.fap.sh Wireless/cz-mesh.fap.sh Wireless/cz-loramon.fap.sh Wireless/cz-radio.fap.sh; do
+               Wireless/bt-arsenal.fap.sh Wireless/ir-arsenal.fap.sh Wireless/cz-wardrive.fap.sh Wireless/cz-nfc.fap.sh Wireless/cz-subghz.fap.sh Wireless/cz-timesync.fap.sh Wireless/cz-mesh.fap.sh Wireless/cz-loramon.fap.sh Wireless/cz-radio.fap.sh; do
         vcheck "[[ -x '$MNT_ROOT/usr/share/czctl/apps/$fap' ]]" "Missing Wayland app bundle: /usr/share/czctl/apps/$fap"
+    done
+    for retired_fap in Network/lan-scan.fap.sh Network/net-matrix.fap.sh Network/pkt-sniff.fap.sh Wireless/wifi-recon.fap.sh; do
+        vcheck "[[ ! -e '$MNT_ROOT/usr/share/czctl/apps/$retired_fap' ]]" "Retired Wayland app launcher still present: /usr/share/czctl/apps/$retired_fap"
     done
     vcheck "[[ -f '$MNT_ROOT/etc/default/gpsd' && -f '$MNT_ROOT/etc/systemd/system/gpsd.service.d/cz-gnss.conf' ]] && grep -qxF 'GPSD_OPTIONS=\"-b -s 115200\"' '$MNT_ROOT/etc/default/gpsd' && grep -qxF 'DEVICES=\"/dev/ttyS0\"' '$MNT_ROOT/etc/default/gpsd' && grep -qxF 'USBAUTO=\"false\"' '$MNT_ROOT/etc/default/gpsd' && [[ \"\$(readlink '$MNT_ROOT/etc/systemd/system/serial-getty@ttyS0.service' 2>/dev/null)\" == '/dev/null' && -L '$MNT_ROOT/etc/systemd/system/sockets.target.wants/gpsd.socket' && ! -e '$MNT_ROOT/etc/systemd/system/multi-user.target.wants/gpsd.service' ]]" "Missing read-only gpsd config/drop-in or gpsd.socket/serial-getty unit state wrong"
     for asset in page.html apps.html desktop.html login.html remote.js novnc-1.6.0/core/rfb.js; do

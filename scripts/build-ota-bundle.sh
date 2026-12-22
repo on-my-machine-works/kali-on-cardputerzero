@@ -548,6 +548,10 @@ rm -f /usr/bin/flipctl-sysmon /usr/bin/flipctl-recorder /usr/bin/flipctl-radio \
       /usr/local/bin/cz-wifiscan /usr/local/bin/cz-lanscan \
       /usr/local/bin/cz-pktsniff /usr/local/bin/cz-usbgadget \
       /usr/share/czctl/apps/*.fap.sh \
+      /usr/share/czctl/apps/Network/lan-scan.fap.sh \
+      /usr/share/czctl/apps/Network/net-matrix.fap.sh \
+      /usr/share/czctl/apps/Network/pkt-sniff.fap.sh \
+      /usr/share/czctl/apps/Wireless/wifi-recon.fap.sh \
       /usr/share/czctl/apps/Network/cz-*-aarch64.fap.AppImage \
       /usr/share/czctl/apps/Tools/cz-*-aarch64.fap.AppImage
 
