@@ -1,0 +1,7 @@
+Found 1 device(s):
+  0:  Realtek, RTL2838UHIDIR, SN: 00000001
+Using device 0: Generic RTL2832U OEM
+Found Rafael Micro R820T tuner
+listening...
+Use the device arguments 'rtl_tcp=10.55.0.1:1234' in OsmoSDR drivers to connect in your application.
+client accepted!

@@ -1,0 +1,217 @@
+// A DeckBody filled from Rust (state::Model::render), or the sweep histogram.
+import { DeckScaffold, DeckBody, DeckTheme, DeckGeom, DeckChrome, DeckView, FlipperTheme, PanelFonts, PanelStatus } from "@cz-kit/kit.slint";
+export { FlipperTheme, PanelStatus, DeckChrome, DeckView }
+
+export struct SweepBar {
+    live_pct: float,
+    peak_pct: float,
+    is_peak: bool,
+    active: bool,
+}
+
+component SweepHistogram inherits Rectangle {
+    in property <string> callout;
+    in property <int> callout-tone;
+    in property <string> status-tag;
+    in property <int> status-tone;
+    in property <string> db-top: "-20";
+    in property <string> db-mid: "-60";
+    in property <string> db-bot: "-100";
+    in property <string> axis-start;
+    in property <string> axis-mid;
+    in property <string> axis-stop;
+    in property <bool> has-bins;
+    in property <[SweepBar]> bins;
+
+    width: 320px;
+    height: DeckGeom.body-h;
+
+    Text {
+        x: 6px;
+        y: -1px;
+        width: 236px;
+        height: 16px;
+        overflow: elide;
+        font-family: PanelFonts.row;
+        text: root.callout;
+        color: DeckTheme.tone(root.callout-tone);
+    }
+    Text {
+        x: 314px - self.preferred-width;
+        y: -1px;
+        height: 16px;
+        font-family: PanelFonts.row;
+        text: root.status-tag;
+        color: DeckTheme.tone(root.status-tone);
+    }
+    Rectangle {
+        x: 4px;
+        y: 12px;
+        width: 312px;
+        height: 1px;
+        background: DeckTheme.rule;
+    }
+
+    Text {
+        x: 1px;
+        y: 14px;
+        width: 23px;
+        height: 16px;
+        horizontal-alignment: right;
+        font-family: PanelFonts.row;
+        text: root.db-top;
+        color: DeckTheme.dim;
+    }
+    Text {
+        x: 1px;
+        y: 54px;
+        width: 23px;
+        height: 16px;
+        horizontal-alignment: right;
+        font-family: PanelFonts.row;
+        text: root.db-mid;
+        color: DeckTheme.dim;
+    }
+    Text {
+        x: 1px;
+        y: 94px;
+        width: 23px;
+        height: 16px;
+        horizontal-alignment: right;
+        font-family: PanelFonts.row;
+        text: root.db-bot;
+        color: DeckTheme.dim;
+    }
+
+    Rectangle {
+        x: 26px;
+        y: 15px;
+        width: 290px;
+        height: 96px;
+        background: DeckTheme.bg;
+        border-width: 1px;
+        border-color: DeckTheme.rule;
+        clip: true;
+
+        Rectangle {
+            x: 1px;
+            y: 48px;
+            width: 288px;
+            height: 1px;
+            background: DeckTheme.rule-faint;
+        }
+
+        if !root.has-bins: Text {
+            x: 1px;
+            y: 39px;
+            width: 288px;
+            height: 16px;
+            horizontal-alignment: center;
+            font-family: PanelFonts.row;
+            text: "Passive ready: [8] Sweep  [6] Band";
+            color: DeckTheme.dim;
+            overflow: elide;
+        }
+
+        for bin[i] in root.bins: Rectangle {
+            x: 1px + i * 6px;
+            y: 1px;
+            width: 5px;
+            height: 94px;
+
+            property <length> bar-h: Math.max(2px, Math.round(clamp(bin.live_pct, 0, 1) * 90) * 1px);
+            property <length> bar-y: 94px - self.bar-h;
+            property <length> hold-y: 93px - Math.round(clamp(bin.peak_pct, 0, 1) * 90) * 1px;
+
+            if bin.active && bin.is_peak: Rectangle {
+                x: 2px;
+                y: 2px;
+                width: 1px;
+                height: Math.max(0px, parent.bar-y - 2px);
+                background: DeckTheme.warn;
+            }
+            if bin.active && bin.is_peak: Rectangle {
+                x: 1px;
+                y: 1px;
+                width: 3px;
+                height: 3px;
+                background: DeckTheme.warn;
+            }
+
+            if bin.active: Rectangle {
+                x: 0;
+                y: parent.bar-y;
+                width: 5px;
+                height: parent.bar-h;
+                border-width: 1px;
+                border-color: bin.is_peak ? DeckTheme.warn : DeckTheme.accent;
+                background: bin.is_peak ? DeckTheme.sel-bg : DeckTheme.header-bg;
+            }
+
+            if bin.active: Rectangle {
+                x: 0;
+                y: parent.hold-y;
+                width: 5px;
+                height: 1px;
+                background: bin.is_peak ? DeckTheme.warn : DeckTheme.ok;
+            }
+        }
+    }
+
+    Text {
+        x: 26px;
+        y: 112px;
+        height: 16px;
+        font-family: PanelFonts.row;
+        text: root.axis-start;
+        color: DeckTheme.dim;
+    }
+    Text {
+        x: 26px + (290px - self.preferred-width) / 2;
+        y: 112px;
+        height: 16px;
+        font-family: PanelFonts.row;
+        text: root.axis-mid;
+        color: root.has-bins ? DeckTheme.warn : DeckTheme.dim;
+    }
+    Text {
+        x: 316px - self.preferred-width;
+        y: 112px;
+        height: 16px;
+        font-family: PanelFonts.row;
+        text: root.axis-stop;
+        color: DeckTheme.dim;
+    }
+}
+
+export component AppWindow inherits DeckScaffold {
+    in property <bool> show-sweep;
+    in property <string> callout;
+    in property <int> callout-tone;
+    in property <string> status-tag;
+    in property <int> status-tone;
+    in property <string> db-top: "-20";
+    in property <string> db-mid: "-60";
+    in property <string> db-bot: "-100";
+    in property <string> axis-start;
+    in property <string> axis-mid;
+    in property <string> axis-stop;
+    in property <bool> has-bins;
+    in property <[SweepBar]> bins;
+
+    if !root.show-sweep: DeckBody { }
+    if root.show-sweep: SweepHistogram {
+        callout: root.callout;
+        callout-tone: root.callout-tone;
+        status-tag: root.status-tag;
+        status-tone: root.status-tone;
+        db-top: root.db-top;
+        db-mid: root.db-mid;
+        db-bot: root.db-bot;
+        axis-start: root.axis-start;
+        axis-mid: root.axis-mid;
+        axis-stop: root.axis-stop;
+        has-bins: root.has-bins;
+        bins: root.bins;
+    }
+}

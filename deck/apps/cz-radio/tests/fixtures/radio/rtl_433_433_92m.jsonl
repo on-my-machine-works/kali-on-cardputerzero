@@ -1,0 +1,6 @@
+{"time":"2026-12-22 10:15:00","model":"Acurite-Tower","id":1234,"channel":"A","battery_ok":1,"temperature_C":21.4,"humidity":58,"rssi":-12.3,"snr":14.2,"mod":"ASK"}
+{"time":"2026-12-22 10:15:02","model":"Schrader-EG53MA4","id":"a1b2c3","pressure_kPa":236.5,"temperature_C":27.5,"flags":"80","battery_ok":0,"rssi":-18.1,"snr":8.5}
+{"time":"2026-12-22 10:15:04","model":"Generic-Remote","id":5501,"cmd":2,"mod":"OOK","rssi":-9.4,"snr":17.0}
+{"time":"2026-12-22 10:15:06","model":"Acurite-Tower","id":1234,"channel":"A","battery_ok":1,"temperature_C":21.6,"humidity":57,"rssi":-11.9,"snr":14.8,"mod":"ASK"}
+not-valid-json
+{"time":"2026-12-22 10:15:08","model":"Nexus-TH","id":88,"channel":2,"battery_ok":1,"temperature_C":18.2,"humidity":64,"rssi":-15.0}
