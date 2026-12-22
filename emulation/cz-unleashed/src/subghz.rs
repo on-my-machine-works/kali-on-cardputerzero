@@ -264,9 +264,15 @@ struct TxStats {
 
 /// Until `t` (monotonic ns): slept while far, spun close to it. False if
 /// aborted meanwhile.
-fn wait_until(t: u64, abort: &AtomicBool) -> bool {
+fn wait_until_with(
+    t: u64,
+    abort: &AtomicBool,
+    mut now_ns: impl FnMut() -> u64,
+    mut sleep_ns: impl FnMut(u64),
+    mut spin: impl FnMut(),
+) -> bool {
     loop {
-        let now = cap::monotonic_ns();
+        let now = now_ns();
         if now >= t {
             return true;
         }
@@ -275,11 +281,21 @@ fn wait_until(t: u64, abort: &AtomicBool) -> bool {
         }
         let left = t - now;
         if left > TX_SPIN_NS {
-            thread::sleep(Duration::from_nanos(left - TX_SPIN_NS));
+            sleep_ns(left - TX_SPIN_NS);
         } else {
-            std::hint::spin_loop();
+            spin();
         }
     }
+}
+
+fn wait_until(t: u64, abort: &AtomicBool) -> bool {
+    wait_until_with(
+        t,
+        abort,
+        cap::monotonic_ns,
+        |ns| thread::sleep(Duration::from_nanos(ns)),
+        std::hint::spin_loop,
+    )
 }
 
 /// The player: GDO0 to each level at its time. Low (no OOK carrier) where the
@@ -916,11 +932,99 @@ mod tests {
 
     #[test]
     fn wait_until_keeps_time_and_aborts() {
+        use std::cell::Cell;
+
         let abort = AtomicBool::new(false);
-        let t0 = cap::monotonic_ns();
-        assert!(wait_until(t0 + 2_000_000, &abort));
-        let late = cap::monotonic_ns() - (t0 + 2_000_000);
-        assert!(late < 1_000_000, "late {late} ns");
+        let now = Cell::new(1_000_000u64);
+        let mut slept = Vec::new();
+        let mut spins = 0u32;
+        assert!(wait_until_with(
+            3_000_000,
+            &abort,
+            || now.get(),
+            |ns| {
+                slept.push(ns);
+                now.set(now.get() + ns);
+            },
+            || {
+                spins += 1;
+                now.set(now.get() + 100_000);
+            },
+        ));
+        assert_eq!(slept, vec![2_000_000 - TX_SPIN_NS]);
+        assert_eq!(spins, (TX_SPIN_NS / 100_000) as u32);
+        assert_eq!(now.get(), 3_000_000);
+
+        now.set(0);
+        slept.clear();
+        spins = 0;
+        assert!(wait_until_with(
+            5_000_000,
+            &abort,
+            || now.get(),
+            |ns| {
+                slept.push(ns);
+                let step = if slept.len() == 1 { ns / 2 } else { ns };
+                now.set(now.get() + step);
+            },
+            || {
+                spins += 1;
+                now.set(now.get() + 500_000);
+            },
+        ));
+        assert_eq!(slept, vec![3_500_000, 1_750_000]);
+        assert_eq!(spins, 3);
+        assert_eq!(now.get(), 5_000_000);
+
+        now.set(0);
+        spins = 0;
+        assert!(wait_until_with(
+            3_000_000,
+            &abort,
+            || now.get(),
+            |ns| now.set(now.get() + ns + 2_000_000),
+            || spins += 1,
+        ));
+        assert_eq!(spins, 0);
+
+        now.set(0);
+        spins = 0;
+        assert!(!wait_until_with(
+            50_000_000,
+            &abort,
+            || now.get(),
+            |ns| {
+                now.set(now.get() + ns);
+                abort.store(true, Ordering::Relaxed);
+            },
+            || spins += 1,
+        ));
+        assert_eq!(spins, 0);
+        assert!(now.get() < 50_000_000);
+
+        abort.store(false, Ordering::Relaxed);
+        now.set(0);
+        spins = 0;
+        assert!(!wait_until_with(
+            1_000_000,
+            &abort,
+            || now.get(),
+            |_| panic!("should not sleep inside TX_SPIN_NS"),
+            || {
+                spins += 1;
+                now.set(now.get() + 100_000);
+                if spins == 3 {
+                    abort.store(true, Ordering::Relaxed);
+                }
+            },
+        ));
+        assert_eq!(spins, 3);
+        assert_eq!(now.get(), 300_000);
+
+        abort.store(false, Ordering::Relaxed);
+        let target = cap::monotonic_ns() + 200_000;
+        assert!(wait_until(target, &abort));
+        assert!(cap::monotonic_ns() >= target);
         abort.store(true, Ordering::Relaxed);
         assert!(!wait_until(cap::monotonic_ns() + 50_000_000, &abort));
     }
