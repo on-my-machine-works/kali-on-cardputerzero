@@ -258,6 +258,12 @@ class CzTunnelPhase1Tests(unittest.TestCase):
             check=False,
         )
 
+    def replace_state(self, state: dict) -> None:
+        """Swap state.json in one step: a watcher that reads it half-written takes the tunnel for off and exits."""
+        tmp = self.run_dir / ".state.json.test"
+        tmp.write_text(json.dumps(state), encoding="utf-8")
+        tmp.replace(self.run_dir / "state.json")
+
     # ── T1: Master Matrix, Switches, Ephemeral Isolation, Extra Engines ──────
 
     def test_master_scene_matrix_and_badges(self) -> None:
@@ -2382,7 +2388,7 @@ class CzTunnelPhase1Tests(unittest.TestCase):
         # Force deadline past due
         st_p = json.loads((self.run_dir / "state.json").read_text(encoding="utf-8"))
         st_p["portal_grace_until"] = int(time.time()) - 1
-        (self.run_dir / "state.json").write_text(json.dumps(st_p), encoding="utf-8")
+        self.replace_state(st_p)
 
         conflict_env = {"CZ_TUNNEL_FOREIGN_RULE_PRIOS": "155"}
         r_watch = self.run_cli("_portal-grace-watch", extra_env=conflict_env)
@@ -2434,7 +2440,7 @@ class CzTunnelPhase1Tests(unittest.TestCase):
                 )
                 st_d = json.loads((self.run_dir / "state.json").read_text(encoding="utf-8"))
                 st_d["portal_grace_until"] = int(time.time()) - 1
-                (self.run_dir / "state.json").write_text(json.dumps(st_d), encoding="utf-8")
+                self.replace_state(st_d)
 
                 # Make directory read-only so atomic_write(ro_resolv) fails with PermissionError
                 ro_dir.chmod(0o555)
@@ -2498,7 +2504,7 @@ class CzTunnelPhase1Tests(unittest.TestCase):
             net_state_c.write_text(json.dumps(ns_data), encoding="utf-8")
             st_c = json.loads((self.run_dir / "state.json").read_text(encoding="utf-8"))
             st_c["portal_grace_until"] = int(time.time()) - 1
-            (self.run_dir / "state.json").write_text(json.dumps(st_c), encoding="utf-8")
+            self.replace_state(st_c)
 
             # Wait purely for detached watcher (zero CLI status/_reconcile polling)
             deadline = time.monotonic() + 2.5
@@ -2788,7 +2794,7 @@ class CzTunnelPhase1Tests(unittest.TestCase):
         self.assertEqual(self.run_cli("portal-grace", "--seconds", "30", extra_env=extra).returncode, 0)
         st_pg = json.loads((self.run_dir / "state.json").read_text(encoding="utf-8"))
         st_pg["portal_grace_until"] = int(time.time()) - 1
-        (self.run_dir / "state.json").write_text(json.dumps(st_pg), encoding="utf-8")
+        self.replace_state(st_pg)
         self.assertEqual(self.run_cli("_portal-grace-watch", extra_env=extra).returncode, 0)
         self.assertEqual(self.run_cli("down", extra_env=extra).returncode, 0)
         self.assertEqual(json.loads(net_state_file.read_text(encoding="utf-8")), seeded_net)
@@ -3365,7 +3371,7 @@ _cz_tunnel_precmd
         self.assertEqual(self.run_cli("status", "--badge", extra_env=base_env).stdout.strip(), "PORTAL")
         st_pg = json.loads((self.run_dir / "state.json").read_text(encoding="utf-8"))
         st_pg["portal_grace_until"] = int(time.time()) - 2
-        (self.run_dir / "state.json").write_text(json.dumps(st_pg), encoding="utf-8")
+        self.replace_state(st_pg)
 
         r_exp = self.run_cli(
             "_portal-grace-watch",
