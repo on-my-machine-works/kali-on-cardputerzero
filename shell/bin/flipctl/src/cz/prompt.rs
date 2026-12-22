@@ -64,6 +64,7 @@ pub enum Kind {
         note: Option<&'static str>,
     },
     Pin,
+    SessionName,
     Text,
 }
 
@@ -118,6 +119,7 @@ impl Kind {
         match self {
             Self::Ip(field, v) => field.warning(v, text),
             Self::Pin => super::kvm_pin::warning(text),
+            Self::SessionName => super::session::session_name_warning(text),
             Self::Password { .. } => wifi::passphrase_warning(text),
             Self::Admin { .. } if text.is_empty() => "Enter a password.",
             Self::Admin { .. } if text.len() > flipper_ui::admin::MAX_PASSWORD => {
@@ -237,6 +239,14 @@ impl Kind {
                     format!("{count} digits. Saving turns off automatic PIN changes.")
                 };
                 (Screen::Menu, "Save", "New PIN", hint)
+            }
+            Self::SessionName => {
+                let hint = if count == 0 {
+                    "Leave blank for ops-YYYYMMDD-HHMM.".into()
+                } else {
+                    "Letters, digits, -, _, . (no / or ..).".into()
+                };
+                (Screen::Detail, "Start", "ops-YYYYMMDD-HHMM", hint)
             }
             Self::Text => {
                 (Screen::Idle, "Done", "Type here", "Use Left and Right to move the cursor.".into())

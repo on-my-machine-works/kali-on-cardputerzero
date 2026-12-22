@@ -78,6 +78,17 @@ pub fn sanitize_session_name(raw: &str) -> Option<&str> {
     }
 }
 
+/// Empty is fine: the session then gets the default name.
+#[cfg(feature = "slint")]
+pub fn session_name_warning(raw: &str) -> &'static str {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || sanitize_session_name(trimmed).is_some() {
+        ""
+    } else {
+        "Avoid /, .., spaces, or leading dot."
+    }
+}
+
 /// UTC `(year, month, day, hour, min, sec)`
 fn civil_from_unix(unix: u64) -> (i64, u32, u32, u32, u32, u32) {
     let days = (unix / 86_400) as i64;
@@ -1273,6 +1284,267 @@ pub fn cli(args: &[String]) -> ExitCode {
             eprintln!("session: unknown subcommand {other:?}\n{SESSION_USAGE}");
             ExitCode::from(2)
         }
+    }
+}
+
+#[cfg(feature = "slint")]
+pub fn menu_summary() -> String {
+    if super::render_demo::on() {
+        return "OFF".into();
+    }
+    if cz_hub::vault::state() == cz_hub::vault::State::Locked {
+        return VAULT_LOCKED_BANNER.into();
+    }
+    let hub_path = default_hub_path();
+    active_session_in(&hub_path).unwrap_or_else(|| "OFF".into())
+}
+
+#[cfg(feature = "slint")]
+pub struct SessionScreen {
+    status: SessionStatus,
+    sessions: Vec<SessionEntry>,
+    /// 0 is a new session, `i` is `sessions[i - 1]`.
+    target_idx: usize,
+    notice: Option<String>,
+    dirty: std::cell::Cell<bool>,
+}
+
+#[cfg(feature = "slint")]
+impl SessionScreen {
+    pub fn open() -> Self {
+        let mut s = Self {
+            status: SessionStatus {
+                vault_locked: false,
+                active_session: None,
+                command_count: 0,
+                artifact_count: 0,
+                artifact_bytes: 0,
+                has_report: false,
+            },
+            sessions: Vec::new(),
+            target_idx: 0,
+            notice: None,
+            dirty: std::cell::Cell::new(true),
+        };
+        s.refresh();
+        s
+    }
+
+    pub fn refresh(&mut self) {
+        if super::render_demo::on() {
+            self.status = SessionStatus {
+                vault_locked: false,
+                active_session: Some("ops-20261222-1643".into()),
+                command_count: 14,
+                artifact_count: 5,
+                artifact_bytes: 3420,
+                has_report: true,
+            };
+            self.sessions = vec![SessionEntry {
+                name: "ops-20261222-1643".into(),
+                active: true,
+                command_count: 14,
+                artifact_count: 5,
+                artifact_bytes: 3420,
+                has_report: true,
+                modified_unix: 0,
+            }];
+            self.target_idx = 1;
+            self.dirty.set(true);
+            return;
+        }
+        let (captures_root, check_sys_vault) = default_captures_root();
+        let hub_path = default_hub_path();
+        self.status = status_in(&captures_root, &hub_path, check_sys_vault);
+        self.sessions =
+            list_sessions_in(&captures_root, &hub_path, check_sys_vault).unwrap_or_default();
+        let max_idx = self.sessions.len();
+        if let Some(active) = self.status.active_session.as_deref() {
+            if let Some(pos) = self.sessions.iter().position(|e| e.name == active) {
+                self.target_idx = pos + 1;
+            }
+        } else if self.target_idx > max_idx {
+            self.target_idx = 0;
+        }
+        self.dirty.set(true);
+    }
+
+    pub fn take_dirty(&self) -> bool {
+        self.dirty.replace(false)
+    }
+
+    pub fn is_active(&self) -> bool {
+        self.status.active_session.is_some()
+    }
+
+    pub fn selected_existing(&self) -> Option<&SessionEntry> {
+        self.target_idx.checked_sub(1).and_then(|i| self.sessions.get(i))
+    }
+
+    pub fn step_target(&mut self, forward: bool) -> bool {
+        let count = self.sessions.len() + 1;
+        if count <= 1 {
+            return false;
+        }
+        let next = if forward {
+            (self.target_idx + 1).min(count - 1)
+        } else {
+            self.target_idx.saturating_sub(1)
+        };
+        if next == self.target_idx {
+            return false;
+        }
+        self.target_idx = next;
+        self.dirty.set(true);
+        true
+    }
+
+    pub fn chevron_ends(&self) -> (bool, bool) {
+        let count = self.sessions.len() + 1;
+        if count <= 1 {
+            (true, true)
+        } else {
+            (self.target_idx == 0, self.target_idx + 1 >= count)
+        }
+    }
+
+    pub fn start_with_name(&mut self, custom: Option<&str>) {
+        let (captures_root, check_sys_vault) = default_captures_root();
+        let hub_path = default_hub_path();
+        let chosen: Option<String> = match custom.map(str::trim).filter(|s| !s.is_empty()) {
+            Some(name) => Some(name.to_string()),
+            None => self.selected_existing().map(|e| e.name.clone()),
+        };
+        match start_session_in(&captures_root, &hub_path, chosen.as_deref(), check_sys_vault) {
+            Ok(slug) => self.notice = Some(format!("Started {slug}")),
+            Err(SessionError::VaultLocked) => self.notice = Some(VAULT_LOCKED_BANNER.into()),
+            Err(e) => self.notice = Some(e.to_string()),
+        }
+        self.refresh();
+    }
+
+    pub fn stop_active(&mut self) {
+        let (captures_root, check_sys_vault) = default_captures_root();
+        let hub_path = default_hub_path();
+        match stop_session_in(&captures_root, &hub_path, check_sys_vault) {
+            Ok(StopOutcome::AlreadyInactive) => self.notice = Some("No active session".into()),
+            Ok(StopOutcome::Stopped { session, report: Ok(_) }) => {
+                self.notice = Some(format!("Stopped {session}, wrote REPORT.md"));
+            }
+            Ok(StopOutcome::Stopped { session, report: Err(SessionError::VaultLocked) }) => {
+                self.notice = Some(format!("Stopped {session} ({VAULT_LOCKED_BANNER})"));
+            }
+            Ok(StopOutcome::Stopped { session, report: Err(e) }) => {
+                self.notice = Some(format!("Stopped {session}: {e}"));
+            }
+            Err(e) => self.notice = Some(e.to_string()),
+        }
+        self.refresh();
+    }
+
+    pub fn write_report(&mut self) {
+        let (captures_root, check_sys_vault) = default_captures_root();
+        let target = self
+            .selected_existing()
+            .map(|e| e.name.clone())
+            .or_else(|| self.status.active_session.clone());
+        let Some(slug) = target else {
+            self.notice = Some("Select or start a session first".into());
+            self.dirty.set(true);
+            return;
+        };
+        match generate_report_in(&captures_root, &slug, check_sys_vault) {
+            Ok(summary) => {
+                self.notice = Some(format!(
+                    "REPORT.md: {} cmds, {} files",
+                    summary.command_count, summary.artifact_count
+                ));
+            }
+            Err(SessionError::VaultLocked) => self.notice = Some(VAULT_LOCKED_BANNER.into()),
+            Err(e) => self.notice = Some(e.to_string()),
+        }
+        self.refresh();
+    }
+
+    pub fn buttons(&self) -> [&'static str; 5] {
+        let slot1 = if self.is_active() { "" } else { "Name" };
+        let has_report_target =
+            self.selected_existing().is_some() || self.status.active_session.is_some();
+        let slot3 = if has_report_target { "Report" } else { "" };
+        let slot4 = if self.is_active() { "Stop" } else { "Start" };
+        ["Back", slot1, "", slot3, slot4]
+    }
+
+    pub fn rows(&self) -> Vec<flipper_ui::ui::DetailRow> {
+        use flipper_ui::ui::DetailRow;
+        let row = |label: &str, value: &str| DetailRow {
+            kind: 0,
+            label: label.into(),
+            value: value.into(),
+            percent: 0,
+            dim: false,
+        };
+        let dim = |label: &str, value: &str| DetailRow { dim: true, ..row(label, value) };
+        let divider = || DetailRow { kind: 1, ..row("", "") };
+
+        let mut out = Vec::new();
+        let state_str = if self.status.vault_locked {
+            VAULT_LOCKED_BANNER
+        } else if self.status.active_session.is_some() {
+            "ACTIVE"
+        } else {
+            "INACTIVE"
+        };
+        out.push(row("Status", state_str));
+        out.push(row("Active", self.status.active_session.as_deref().unwrap_or("None")));
+
+        let target_label = match self.selected_existing() {
+            Some(entry) => entry.name.clone(),
+            None => format!("New ({})", default_session_slug()),
+        };
+        if self.sessions.is_empty() {
+            out.push(row("Target", &target_label));
+        } else {
+            out.push(DetailRow { kind: 4, ..row("Target", &target_label) });
+        }
+
+        if let Some(entry) = self.selected_existing() {
+            out.push(row("Commands", &entry.command_count.to_string()));
+            out.push(row(
+                "Artifacts",
+                &format!("{} ({} B)", entry.artifact_count, entry.artifact_bytes),
+            ));
+            out.push(row("Report", if entry.has_report { "REPORT.md ready" } else { "Not built" }));
+        } else {
+            out.push(row("Commands", &self.status.command_count.to_string()));
+            out.push(row(
+                "Artifacts",
+                &format!("{} ({} B)", self.status.artifact_count, self.status.artifact_bytes),
+            ));
+            out.push(row(
+                "Report",
+                if self.status.has_report { "REPORT.md ready" } else { "Not built" },
+            ));
+        }
+
+        if let Some(msg) = &self.notice {
+            out.push(divider());
+            out.push(DetailRow { kind: 3, label: msg.as_str().into(), ..row("", "") });
+        }
+
+        if !self.sessions.is_empty() {
+            out.push(divider());
+            out.push(DetailRow { kind: 5, label: "Saved Sessions".into(), ..row("", "") });
+            for entry in &self.sessions {
+                let tag = if entry.active {
+                    format!("* {}c/{}f", entry.command_count, entry.artifact_count)
+                } else {
+                    format!("{}c/{}f", entry.command_count, entry.artifact_count)
+                };
+                out.push(dim(&entry.name, &tag));
+            }
+        }
+        out
     }
 }
 

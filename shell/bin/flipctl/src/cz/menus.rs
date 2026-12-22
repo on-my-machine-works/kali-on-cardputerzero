@@ -414,6 +414,7 @@ pub enum Detail {
     Update,
     Revisions,
     Sharing,
+    Session,
 }
 
 impl Detail {
@@ -430,6 +431,7 @@ impl Detail {
             Detail::Modem => "5G Modem",
             Detail::Revisions => "Software Revisions",
             Detail::Sharing => "Sharing info",
+            Detail::Session => "Engagement Session",
         }
     }
 }
@@ -490,6 +492,8 @@ pub enum Stat {
     Security(super::security::Item),
     /// A summary status on a top-level `Settings -> Security` category row.
     SecuritySummary(super::security::Summary),
+    /// The active session's name, or that the vault is locked.
+    SessionSummary,
 }
 
 pub struct Row {
@@ -580,6 +584,7 @@ pub static KALI_USB_HW: Menu = Menu {
 pub static KALI_CLI: Menu = Menu {
     title: "CLI Toolsets",
     rows: &[
+        Row { label: "Engagement Session", icon: 18, frames: 1, stat: Stat::SessionSummary, act: Act::Detail(Detail::Session) },
         Row { label: "Kali QuickMenu", icon: 6, frames: 9, stat: Stat::None, act: Act::FbApp { prog: "/usr/bin/cz-flipper-term", args: &["/usr/bin/cz-kali-menu"], check_bin: None } },
         Row { label: "Kali Packages", icon: 4, frames: 10, stat: Stat::None, act: Act::FbApp { prog: "/usr/bin/cz-flipper-term", args: &["/usr/bin/cz-kali-pkgs"], check_bin: None } },
     ],
@@ -1032,6 +1037,7 @@ pub static MAIN: Menu = Menu {
         Row { label: "Web Browser", icon: 23, frames: 1, stat: Stat::None, act: Act::Sub(&BROWSER) },
         Row { label: "Camera", ..FIELD_CAMERA_ENTRY },
         Row { label: "QR Scanner", icon: 51, frames: 1, stat: Stat::None, act: Act::QrClipboard },
+        Row { label: "Engagement Session", icon: 18, frames: 1, stat: Stat::SessionSummary, act: Act::Detail(Detail::Session) },
         Row { label: "M5 Launcher", icon: 2, frames: 1, stat: Stat::None, act: Act::FbApp { prog: "/usr/share/APPLaunch/bin/M5CardputerZero-APPLaunch", args: &[], check_bin: Some("/usr/share/APPLaunch/bin/M5CardputerZero-APPLaunch") } },
         Row { label: "Settings", icon: 7, frames: 10, stat: Stat::None, act: Act::Sub(&SETTINGS) },
     ],
@@ -1178,6 +1184,7 @@ pub fn row_status(stat: &Stat, net: &flipper_ui::net::Net) -> String {
         Stat::LockAtBoot => super::security::lock_at_boot_status(),
         Stat::Security(item) => super::security::item_status(*item),
         Stat::SecuritySummary(summary) => super::security::summary_status(*summary),
+        Stat::SessionSummary => super::session::menu_summary(),
     }
 }
 

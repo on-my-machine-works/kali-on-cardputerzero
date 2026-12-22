@@ -693,6 +693,7 @@ mod detail {
         Revisions(sysinfo::Install),
         About(AboutInfo),
         Sharing(Watch<crate::cz::net_share::Snap>),
+        Session(Box<crate::cz::session::SessionScreen>),
     }
 
     /// The Update Kali CZ screen (`cz-ota`).
@@ -1455,6 +1456,9 @@ mod detail {
                 Detail::Revisions => Live::Revisions(sysinfo::install()),
                 Detail::About => Live::About(AboutInfo::load()),
                 Detail::Sharing => Live::Sharing(crate::cz::net_share::watch()),
+                Detail::Session => {
+                    Live::Session(Box::new(crate::cz::session::SessionScreen::open()))
+                }
             }
         }
 
@@ -1473,6 +1477,7 @@ mod detail {
                 }
                 Live::Revisions(_) | Live::About(_) => false,
                 Live::Sharing(w) => w.take_dirty(),
+                Live::Session(s) => s.take_dirty(),
             }
         }
 
@@ -1490,6 +1495,7 @@ mod detail {
                 Live::Revisions(i) => joined(revisions_sections(i)),
                 Live::About(a) => joined(about_sections(a)),
                 Live::Sharing(w) => crate::cz::net_share::rows(&w.get()),
+                Live::Session(s) => s.rows(),
             }
         }
 
@@ -1524,6 +1530,7 @@ mod detail {
                 Live::Desktop(_) => ["Back", "", "", "", "Input"],
                 Live::Modem(m) => m.buttons(),
                 Live::Sharing(w) => crate::cz::net_share::buttons(&w.get()),
+                Live::Session(s) => s.buttons(),
                 _ => ["Back", "", "", "", ""],
             }
         }
@@ -1556,6 +1563,7 @@ mod detail {
         pub fn chevron_ends(&self) -> (bool, bool) {
             match self {
                 Live::Update(p) => (p.at_start(), p.at_end()),
+                Live::Session(s) => s.chevron_ends(),
                 _ => (false, false),
             }
         }
@@ -1564,6 +1572,7 @@ mod detail {
         pub fn step_version(&mut self, forward: bool) -> bool {
             match self {
                 Live::Update(p) if p.idle() => p.step_version(forward),
+                Live::Session(s) => s.step_target(forward),
                 _ => false,
             }
         }
@@ -4484,6 +4493,7 @@ fn png(
             "ethernet" => Some(menus::Detail::Ethernet),
             "routing" => Some(menus::Detail::Routing),
             "sharing" | "sharing-qr" => Some(menus::Detail::Sharing),
+            "session" => Some(menus::Detail::Session),
             "disk" => Some(menus::Detail::Disk),
             "battery" => Some(menus::Detail::Battery),
             "modem" | "modem-device" | "modem-sim" | "modem-signal" | "modem-network"
@@ -4561,6 +4571,7 @@ fn png(
                     "Network > Links & Radios"
                 }
                 menus::Detail::Sharing => "Network > Net Sharing",
+                menus::Detail::Session => "Kali Arsenal > CLI Toolsets",
                 menus::Detail::Desktop => "Kali Desktop",
                 menus::Detail::Update => "Settings > Apps & Updates",
                 menus::Detail::System
@@ -5585,6 +5596,8 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
         },
         /// `Web KVM -> PIN`: a PIN of your own.
         KvmPin,
+        /// `Engagement Session -> Name`: a name of your own.
+        SessionName,
     }
     impl KbFor {
         fn kind(&self) -> cz::prompt::Kind {
@@ -5593,6 +5606,7 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
                 Self::Ip(f, v) => Kind::Ip(*f, *v),
                 Self::Passphrase { retry, .. } => Kind::Password { retry: *retry },
                 Self::KvmPin => Kind::Pin,
+                Self::SessionName => Kind::SessionName,
                 #[cfg(feature = "wayland")]
                 Self::App { .. } => Kind::Text,
             }
@@ -11116,6 +11130,15 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
                             }
                             menu_again!();
                         }
+                        KbFor::SessionName => {
+                            if let (Some(slug), Some(detail::Live::Session(sess))) =
+                                (value, live.as_mut())
+                            {
+                                sess.start_with_name(Some(&slug));
+                            }
+                            detail_dirty = true;
+                            screen.set_screen(Screen::Detail);
+                        }
                         #[cfg(feature = "wayland")]
                         KbFor::App { .. } => app_kb_done!(value),
                     }
@@ -11517,6 +11540,37 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
                                     act: DialogAct::Rollback,
                                 });
                             }
+                        }
+                        FlipperKey::View if matches!(live, Some(detail::Live::Session(_))) => {
+                            if matches!(
+                                live,
+                                Some(detail::Live::Session(ref s)) if !s.is_active()
+                            ) {
+                                kb = Some(flipper_ui::keyboard::TextInput::draft(
+                                    "Session Name",
+                                    "",
+                                ));
+                                kb_for = KbFor::SessionName;
+                                kb_dirty = true;
+                                screen.set_screen(Screen::TextInput);
+                                press.cancel();
+                            }
+                        }
+                        FlipperKey::Edit if matches!(live, Some(detail::Live::Session(_))) => {
+                            if let Some(detail::Live::Session(sess)) = live.as_mut() {
+                                sess.write_report();
+                            }
+                            detail_dirty = true;
+                        }
+                        FlipperKey::Run if matches!(live, Some(detail::Live::Session(_))) => {
+                            if let Some(detail::Live::Session(sess)) = live.as_mut() {
+                                if sess.is_active() {
+                                    sess.stop_active();
+                                } else {
+                                    sess.start_with_name(None);
+                                }
+                            }
+                            detail_dirty = true;
                         }
                         // The channel, on the soft key its label sits over.
                         FlipperKey::View if live.as_mut().is_some_and(|l| l.step_channel()) => {
@@ -12622,6 +12676,7 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
                 screen.get_screen(),
                 Screen::Detail | Screen::Ethernet | Screen::Modem | Screen::Switcher
             )
+            && !(screen.get_screen() == Screen::TextInput && matches!(kb_for, KbFor::SessionName))
         {
             live = None;
             eth_open = false;
