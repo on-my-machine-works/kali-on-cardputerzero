@@ -4,6 +4,12 @@
 use serde::Serialize;
 use serde_json::Value;
 
+pub const CAPTURE_DURATION_S: &str = "30";
+pub const CAPTURE_MAX_PACKETS: &str = "2000";
+/// `tshark -M`: forget the dissection state this often, so its memory stays small.
+pub const TSHARK_RESET_PACKETS: &str = "500";
+pub const DUMPCAP_FILESIZE_KB: &str = "2048";
+
 /// Read-only capture filter: LLDP, CDP, EAPOL, STP, ARP and DHCP, untagged or
 /// tagged. (STP is 802.3/LLC, so it needs its own `ether dst` clause.)
 pub const CAPTURE_FILTER: &str = "ether proto 0x88cc or ether host 01:00:0c:cc:cc:cc or ether proto 0x888e \
@@ -13,12 +19,54 @@ or ether dst 01:80:c2:00:00:00 or arp or udp port 67 or udp port 68))";
 
 /// `tshark` argv: passive (`-n`, no name lookups), full EK records.
 pub fn tshark_argv(iface: &str) -> Vec<String> {
-    ["tshark", "-i", iface, "-n", "-l", "-Q", "-M", "20000", "-f", CAPTURE_FILTER, "-T", "ek"].iter().map(|s| s.to_string()).collect()
+    [
+        "tshark",
+        "-i",
+        iface,
+        "-n",
+        "-l",
+        "-Q",
+        "-M",
+        TSHARK_RESET_PACKETS,
+        "-a",
+        &format!("duration:{CAPTURE_DURATION_S}"),
+        "-c",
+        CAPTURE_MAX_PACKETS,
+        "-o",
+        "tcp.desegment_tcp_streams:FALSE",
+        "-o",
+        "ip.defragment:FALSE",
+        "-f",
+        CAPTURE_FILTER,
+        "-T",
+        "ek",
+    ]
+    .iter()
+    .map(|s| s.to_string())
+    .collect()
 }
 
 /// A 2 MiB `.pcapng` snippet of the same frames, for `[8] Save`.
 pub fn dumpcap_argv(iface: &str, path: &str) -> Vec<String> {
-    ["dumpcap", "-q", "-i", iface, "-f", CAPTURE_FILTER, "-a", "filesize:2048", "-w", path].iter().map(|s| s.to_string()).collect()
+    [
+        "dumpcap",
+        "-q",
+        "-i",
+        iface,
+        "-f",
+        CAPTURE_FILTER,
+        "-a",
+        &format!("duration:{CAPTURE_DURATION_S}"),
+        "-a",
+        &format!("filesize:{DUMPCAP_FILESIZE_KB}"),
+        "-c",
+        CAPTURE_MAX_PACKETS,
+        "-w",
+        path,
+    ]
+    .iter()
+    .map(|s| s.to_string())
+    .collect()
 }
 
 /// A neighbour switch as LLDP or CDP describes it.
@@ -288,5 +336,36 @@ mod tests {
         assert_eq!(mask_prefix("255.0.255.0"), None);
         assert!(tshark_argv("eth0").contains(&CAPTURE_FILTER.to_string()));
         assert!(!CAPTURE_FILTER.ends_with("or vlan"), "bare vlan clause would capture bulk trunk traffic");
+    }
+
+    #[test]
+    fn tshark_and_dumpcap_are_stateless_and_bounded() {
+        let ts = tshark_argv("eth0");
+        for flag in [
+            "-n",
+            "-l",
+            "-Q",
+            "-M",
+            TSHARK_RESET_PACKETS,
+            "-a",
+            "duration:30",
+            "-c",
+            "2000",
+            "-o",
+            "tcp.desegment_tcp_streams:FALSE",
+            "ip.defragment:FALSE",
+            "-f",
+            CAPTURE_FILTER,
+            "-T",
+            "ek",
+        ] {
+            assert!(ts.iter().any(|a| a == flag), "missing tshark flag {flag}: {ts:?}");
+        }
+        let dc = dumpcap_argv("eth0", "/tmp/test.pcapng");
+        for flag in ["-q", "-i", "eth0", "-f", CAPTURE_FILTER, "-a", "duration:30", "filesize:2048", "-c", "2000", "-w", "/tmp/test.pcapng"] {
+            assert!(dc.iter().any(|a| a == flag), "missing dumpcap flag {flag}: {dc:?}");
+        }
+        assert!(CAPTURE_FILTER.contains("udp port 67 or udp port 68"));
+        assert!(CAPTURE_FILTER.contains("or (vlan and ("));
     }
 }

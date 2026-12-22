@@ -88,9 +88,21 @@ fn tool_error(tool: &str, line: &str) -> Option<String> {
 }
 
 impl Inner {
+    fn stop_capture(&mut self) {
+        // Dropping the job kills its process group.
+        let _ = self.tshark.take();
+        let _ = self.dumpcap.take();
+    }
+
     fn render(&mut self) {
         let Some(ui) = self.ui.upgrade() else { return };
         self.jobs.retain(Job::is_running);
+        if self.tshark.as_ref().is_some_and(|j| !j.is_running()) {
+            self.tshark = None;
+        }
+        if self.dumpcap.as_ref().is_some_and(|j| !j.is_running()) {
+            self.dumpcap = None;
+        }
         let screen = self.model.render();
         cz_kit::apply_screen!(ui, &screen);
         let ip = cz_kit::system::iface_ipv4(&self.model.iface).map(|a| a.addr.to_string());
@@ -111,10 +123,7 @@ impl Inner {
             match e {
                 Effect::Guard { iface, on } => self.guard(iface, on),
                 Effect::Capture { gen, iface } => self.capture(gen, &iface),
-                Effect::StopCapture => {
-                    self.tshark = None;
-                    self.dumpcap = None;
-                }
+                Effect::StopCapture => self.stop_capture(),
                 Effect::Lease { iface } => {
                     // The exit hook stops the DHCP client too.
                     if let Ok(mut g) = GUARDED.lock() {
@@ -172,8 +181,7 @@ impl Inner {
     }
 
     fn capture(&mut self, gen: u64, iface: &str) {
-        self.tshark = None;
-        self.dumpcap = None;
+        self.stop_capture();
         let link = Spec::new("ip").args(["-j", "link", "show", "dev", iface]).fixture(format!("jack/ip_link_{iface}.json"));
         self.jobs.push(cz_runner::collect(link, |c| {
             if let Some(l) = parse::parse_ip_link(&c.stdout) {
@@ -235,6 +243,13 @@ impl Inner {
                 Event::Started { .. } => {}
             },
         ));
+    }
+}
+
+impl Drop for Inner {
+    fn drop(&mut self) {
+        self.stop_capture();
+        self.jobs.clear();
     }
 }
 
