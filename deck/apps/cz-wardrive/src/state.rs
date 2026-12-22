@@ -1,6 +1,7 @@
-use std::collections::{HashMap, VecDeque};
+use std::collections::{BTreeMap, HashMap, VecDeque};
+use std::time::{Duration, Instant};
 
-use cz_cap::gpsd::{FixMode, GnssFix};
+use cz_cap::gpsd::{fresh_time, FixMode, GnssFix, MAX_FIX_AGE};
 use cz_cap::loot::{LootDir, StorageMode};
 use cz_cap::PreflightCheck;
 use cz_hub::{Kind, Target};
@@ -23,12 +24,14 @@ pub const MAX_LOG_LINES: usize = 200;
 pub const MAX_TRACK_POINTS: usize = 4096;
 
 const LIST_COLS: &[Col] = &[("Nearby", 6, 236, false)];
+const CHANNEL_COLS: &[Col] = &[("Channel", 6, 110, false)];
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub enum View {
+    /// Shown only without a Wi-Fi adapter.
     Preflight,
-    Ready,
     Survey,
+    Channels,
     Targets,
     TargetDetail,
     Raw,
@@ -41,18 +44,41 @@ pub enum CaptureMode {
     ExtMonitor,
 }
 
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub enum Gps {
+    Checking,
+    On,
+    /// The survey runs without positions.
+    Off,
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub enum Effect {
     Quit,
     RetryPreflight,
     EnterDemo,
-    ContinueNoGps,
+    RetryGps,
+    /// Starts the survey again, after a mode change or for a scan now.
     StartSurvey,
-    StopSurvey,
+    StartRecording,
+    StopRecording,
+    SyncUtc(i64),
     SaveCsv,
     SaveGpx,
     PushHub(Target),
     LaunchZmx,
+}
+
+/// The access points on one frequency. 6 GHz repeats channel numbers of the lower bands, so the
+/// frequency is the key.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Channel {
+    pub freq_mhz: u16,
+    pub number: u16,
+    pub aps: usize,
+    pub best_dbm: Option<i32>,
+    /// Count per kind of security, most common first.
+    pub security: Vec<(&'static str, usize)>,
 }
 
 #[derive(Clone, Debug)]
@@ -129,10 +155,15 @@ pub struct Model {
     pub stack: ViewStack<View>,
     pub mode: CaptureMode,
     pub running: bool,
+    /// Keeps the survey going in the background and writes it to a file.
+    pub recording: bool,
     pub demo: bool,
-    pub no_gps: bool,
+    pub stealth: bool,
+    pub gps: Gps,
+    pub gps_note: String,
     pub preflight: PreflightCheck,
     pub fix: GnssFix,
+    fix_at: Option<Instant>,
     pub ext_ifaces: Vec<String>,
     pub loot: Option<LootDir>,
     pub watchlist: Vec<String>,
@@ -143,8 +174,10 @@ pub struct Model {
     track: VecDeque<TrackPoint>,
     seq: u64,
     pub logs: VecDeque<String>,
+    /// Limits the list to one frequency.
+    channel: Option<u16>,
     pub pre_nav: ListNav,
-    pub ready_nav: ListNav,
+    pub channels_nav: ListNav,
     pub survey_nav: ListNav,
     pub targets_nav: ListNav,
     pub detail_nav: ListNav,
@@ -161,13 +194,13 @@ impl Model {
         watchlist: Vec<String>,
     ) -> Self {
         let mut pre_nav = ListNav::detail();
-        pre_nav.set_len(4);
-        let mut ready_nav = ListNav::detail();
-        ready_nav.set_len(4);
+        pre_nav.set_len(3);
+        let mut channels_nav = ListNav::table();
+        channels_nav.set_len(13);
         let mut help_nav = ListNav::detail();
-        help_nav.set_len(5);
-        let root = if preflight.ready {
-            View::Ready
+        help_nav.set_len(6);
+        let root = if preflight.ready || preflight.wifi_ready {
+            View::Survey
         } else {
             View::Preflight
         };
@@ -175,10 +208,14 @@ impl Model {
             stack: ViewStack::new(root),
             mode: CaptureMode::Passive,
             running: false,
+            recording: false,
             demo,
-            no_gps: false,
+            stealth: false,
+            gps: Gps::Checking,
+            gps_note: String::new(),
             preflight,
             fix: GnssFix::default(),
+            fix_at: None,
             ext_ifaces,
             loot,
             watchlist,
@@ -189,8 +226,9 @@ impl Model {
             track: VecDeque::new(),
             seq: 0,
             logs: VecDeque::with_capacity(MAX_LOG_LINES),
+            channel: None,
             pre_nav,
-            ready_nav,
+            channels_nav,
             survey_nav: ListNav::table(),
             targets_nav: ListNav::table(),
             detail_nav: ListNav::detail(),
@@ -235,15 +273,116 @@ impl Model {
     }
 
     pub fn set_preflight(&mut self, check: PreflightCheck) {
+        let wifi = check.ready || check.wifi_ready;
         self.preflight = check;
-        if self.preflight.ready {
-            self.no_gps = false;
-            if self.stack.root() == View::Preflight {
-                self.stack.replace_in_place(View::Preflight, View::Ready);
-            }
-        } else if !self.demo && !self.no_gps && self.stack.current() != View::Help {
-            self.stack.reset(View::Preflight);
+        if wifi {
+            self.stack.replace_in_place(View::Preflight, View::Survey);
         }
+    }
+
+    /// The answer of the GNSS check. The survey goes on either way.
+    pub fn set_gps(&mut self, check: &PreflightCheck) {
+        if check.ready {
+            self.gps = Gps::On;
+            self.gps_note.clear();
+            self.push_log("GPS stream open");
+        } else {
+            self.gps = Gps::Off;
+            self.gps_note = check.detected.clone();
+            self.push_log(format!("no GPS: {}", check.detected));
+            self.push_log(check.fix_hint.clone());
+            self.clear_fix();
+        }
+    }
+
+    pub fn set_fix(&mut self, fix: GnssFix) {
+        // Satellite reports repeat the last time; only a new one is fresh.
+        if self.fix_at.is_none() || fix.epoch_ms != self.fix.epoch_ms {
+            self.fix_at = Some(Instant::now());
+        }
+        self.fix = fix;
+    }
+
+    pub fn clear_fix(&mut self) {
+        self.fix = GnssFix::default();
+        self.fix_at = None;
+    }
+
+    fn fix_age(&self) -> Duration {
+        match self.fix_at {
+            Some(at) if !self.demo => at.elapsed(),
+            _ => Duration::ZERO,
+        }
+    }
+
+    /// The fix, while it tells where the device is now.
+    fn position(&self) -> Option<&GnssFix> {
+        (self.fix.mode != FixMode::NoFix
+            && self.fix.lat.is_some()
+            && self.fix.lon.is_some()
+            && self.fix_age() <= MAX_FIX_AGE)
+            .then_some(&self.fix)
+    }
+
+    fn sync_epoch(&self) -> Option<i64> {
+        fresh_time(&self.fix, self.fix_age())
+    }
+
+    /// The 2.4 GHz channels 1 to 13, and every other channel with an access point.
+    pub fn channels(&self) -> Vec<Channel> {
+        let mut by_freq: BTreeMap<u16, Channel> = (1..=13)
+            .map(|n| {
+                let freq_mhz = 2407 + 5 * n;
+                let empty = Channel {
+                    freq_mhz,
+                    number: n,
+                    aps: 0,
+                    best_dbm: None,
+                    security: Vec::new(),
+                };
+                (freq_mhz, empty)
+            })
+            .collect();
+        for s in self.entries.values().map(|e| &e.sighting) {
+            if s.radio != RadioType::Wifi || s.freq_mhz == 0 {
+                continue;
+            }
+            let ch = by_freq.entry(s.freq_mhz).or_insert_with(|| Channel {
+                freq_mhz: s.freq_mhz,
+                number: s.channel,
+                aps: 0,
+                best_dbm: None,
+                security: Vec::new(),
+            });
+            ch.aps += 1;
+            ch.best_dbm = ch.best_dbm.max(Some(s.rssi));
+            let auth = plain_auth(s);
+            match ch.security.iter_mut().find(|(name, _)| *name == auth) {
+                Some((_, n)) => *n += 1,
+                None => ch.security.push((auth, 1)),
+            }
+        }
+        let mut out: Vec<Channel> = by_freq.into_values().collect();
+        for ch in &mut out {
+            ch.security.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(b.0)));
+        }
+        out
+    }
+
+    /// The list on screen: everything, or one channel.
+    fn listed(&self) -> Vec<Sighting> {
+        let mut list = self.sorted_entries();
+        if let Some(freq) = self.channel {
+            list.retain(|s| s.radio == RadioType::Wifi && s.freq_mhz == freq);
+        }
+        list
+    }
+
+    fn open_list(&mut self, channel: Option<u16>) {
+        self.channel = channel;
+        self.targets_nav.set_len(self.listed().len());
+        self.targets_nav.select(0);
+        self.stack.push(View::Targets);
     }
 
     pub fn push_log(&mut self, line: impl Into<String>) {
@@ -279,8 +418,8 @@ impl Model {
 
     pub fn record_sightings(&mut self, items: Vec<Sighting>) -> usize {
         let mut new_watch_hits = 0usize;
-        let now_ts = self
-            .fix
+        let here = self.position().cloned().unwrap_or_default();
+        let now_ts = here
             .utc_time
             .clone()
             .unwrap_or_else(|| cz_kit::system::rfc3339(current_unix_secs()));
@@ -308,11 +447,11 @@ impl Model {
                     existing.sighting.lon = s.lon;
                     existing.sighting.alt_m = s.alt_m;
                     existing.sighting.hdop = s.hdop;
-                } else if self.fix.lat.is_some() && existing.sighting.lat.is_none() {
-                    existing.sighting.lat = self.fix.lat;
-                    existing.sighting.lon = self.fix.lon;
-                    existing.sighting.alt_m = self.fix.alt_m;
-                    existing.sighting.hdop = self.fix.hdop;
+                } else if here.lat.is_some() && existing.sighting.lat.is_none() {
+                    existing.sighting.lat = here.lat;
+                    existing.sighting.lon = here.lon;
+                    existing.sighting.alt_m = here.alt_m;
+                    existing.sighting.hdop = here.hdop;
                 }
                 if watch && !existing.sighting.watch_hit {
                     existing.sighting.watch_hit = true;
@@ -325,11 +464,11 @@ impl Model {
                     s.first_seen = now_ts.clone();
                 }
                 s.last_seen = now_ts.clone();
-                if s.lat.is_none() && self.fix.lat.is_some() {
-                    s.lat = self.fix.lat;
-                    s.lon = self.fix.lon;
-                    s.alt_m = self.fix.alt_m;
-                    s.hdop = self.fix.hdop;
+                if s.lat.is_none() && here.lat.is_some() {
+                    s.lat = here.lat;
+                    s.lon = here.lon;
+                    s.alt_m = here.alt_m;
+                    s.hdop = here.hdop;
                 }
                 s.watch_hit = watch;
                 if watch {
@@ -345,7 +484,8 @@ impl Model {
                 );
             }
         }
-        self.targets_nav.set_len(self.entries.len());
+        self.targets_nav.set_len(self.listed().len());
+        self.channels_nav.set_len(self.channels().len());
         self.survey_nav.set_len(self.entries.len().min(3));
         if self.selected_mac.is_none() {
             self.selected_mac = self.sorted_entries().first().map(|s| s.mac.clone());
@@ -399,10 +539,7 @@ impl Model {
             .or_else(|| fix.epoch_secs.map(cz_cap::gpsd::format_utc_rfc3339));
         let ele = fix.alt_m.filter(|v| v.is_finite());
         if let Some(last) = self.track.back() {
-            if (last.lat - lat).abs() < 1e-7
-                && (last.lon - lon).abs() < 1e-7
-                && last.time == time
-            {
+            if (last.lat - lat).abs() < 1e-7 && (last.lon - lon).abs() < 1e-7 && last.time == time {
                 return;
             }
         }
@@ -442,44 +579,47 @@ impl Model {
 
     fn open_raw(&mut self) {
         let extra = self.logs.len().min(8);
-        self.raw_nav.set_len(6 + extra);
+        self.raw_nav.set_len(7 + extra);
         self.raw_nav.select(0);
         self.stack.push(View::Raw);
     }
 
-    fn toggle_mode(&mut self) {
+    fn toggle_mode(&mut self) -> Vec<Effect> {
         if self.ext_ifaces.is_empty() {
             self.toast = "No USB Wi-Fi adapter".into();
-        } else {
-            self.mode = match self.mode {
-                CaptureMode::Passive => CaptureMode::ExtMonitor,
-                CaptureMode::ExtMonitor => CaptureMode::Passive,
-            };
-            self.toast = match self.mode {
-                CaptureMode::Passive => "Passive Wi-Fi + BLE".into(),
-                CaptureMode::ExtMonitor => "USB monitor mode".into(),
-            };
+            return Vec::new();
+        }
+        self.mode = match self.mode {
+            CaptureMode::Passive => CaptureMode::ExtMonitor,
+            CaptureMode::ExtMonitor => CaptureMode::Passive,
+        };
+        self.toast = match self.mode {
+            CaptureMode::Passive => "Built-in Wi-Fi + BLE".into(),
+            CaptureMode::ExtMonitor => "USB monitor mode".into(),
+        };
+        vec![Effect::StartSurvey]
+    }
+
+    fn sync_utc(&mut self) -> Vec<Effect> {
+        match self.sync_epoch() {
+            Some(epoch) => vec![Effect::SyncUtc(epoch)],
+            None => {
+                self.toast = "Need a 3D fix".into();
+                Vec::new()
+            }
         }
     }
 
     fn step_back(&mut self, quit_at_root: bool) -> Vec<Effect> {
-        let leaving = self.stack.current();
-        if self.stack.pop() {
-            if leaving == View::Survey && self.running {
-                self.running = false;
-                self.push_log("survey paused");
-                return vec![Effect::StopSurvey];
-            }
+        if self.stack.pop() || !quit_at_root {
             Vec::new()
-        } else if quit_at_root {
-            vec![Effect::Quit]
         } else {
-            Vec::new()
+            vec![Effect::Quit]
         }
     }
 
     pub fn on_key(&mut self, key: DeckKey) -> Vec<Effect> {
-        if matches!(key, DeckKey::Help | DeckKey::Soft(4)) {
+        if key == DeckKey::Help {
             self.toggle_help();
             return Vec::new();
         }
@@ -490,20 +630,12 @@ impl Model {
         }
         match self.stack.current() {
             View::Preflight => match key {
-                DeckKey::Enter | DeckKey::Soft(1) => vec![Effect::RetryPreflight],
+                DeckKey::Enter | DeckKey::Soft(4) => vec![Effect::RetryPreflight],
                 DeckKey::Soft(2) => {
                     self.demo = true;
-                    self.no_gps = false;
-                    self.preflight.ready = true;
-                    self.stack.reset(View::Ready);
+                    self.gps = Gps::On;
+                    self.stack.reset(View::Survey);
                     vec![Effect::EnterDemo]
-                }
-                DeckKey::Soft(3) if self.preflight.wifi_ready => {
-                    self.no_gps = true;
-                    self.demo = false;
-                    self.fix = GnssFix::default();
-                    self.stack.reset(View::Ready);
-                    vec![Effect::ContinueNoGps]
                 }
                 DeckKey::Up => {
                     self.pre_nav.up();
@@ -515,59 +647,32 @@ impl Model {
                 }
                 _ => Vec::new(),
             },
-            View::Ready => match key {
-                DeckKey::Enter | DeckKey::Soft(1) => {
-                    self.running = true;
-                    self.stack.push(View::Survey);
-                    self.push_log("survey started");
-                    vec![Effect::StartSurvey]
-                }
-                DeckKey::Soft(2) => {
-                    if !self.ext_ifaces.is_empty() {
-                        self.toggle_mode();
-                    } else {
-                        self.stack.push(View::Targets);
-                    }
-                    Vec::new()
-                }
-                DeckKey::Left | DeckKey::Right => {
-                    if !self.ext_ifaces.is_empty() {
-                        self.toggle_mode();
-                    }
-                    Vec::new()
-                }
-                DeckKey::Soft(3) => {
-                    self.open_raw();
-                    Vec::new()
-                }
-                DeckKey::Up => {
-                    self.ready_nav.up();
-                    Vec::new()
-                }
-                DeckKey::Down => {
-                    self.ready_nav.down();
-                    Vec::new()
-                }
-                _ => Vec::new(),
-            },
             View::Survey => match key {
                 DeckKey::Enter => {
                     let recent = self.recent_entries(3);
                     if let Some(s) = recent.get(self.survey_nav.sel) {
                         self.open_detail(s.mac.clone());
-                    } else {
-                        self.stack.push(View::Targets);
                     }
                     Vec::new()
                 }
                 DeckKey::Soft(1) => {
-                    self.stack.push(View::Targets);
+                    self.open_list(None);
                     Vec::new()
                 }
-                DeckKey::Soft(2) => vec![Effect::SaveCsv],
-                DeckKey::Soft(3) => {
-                    self.open_raw();
+                DeckKey::Soft(2) => {
+                    self.channels_nav.set_len(self.channels().len());
+                    self.stack.push(View::Channels);
                     Vec::new()
+                }
+                DeckKey::Soft(3) => self.sync_utc(),
+                DeckKey::Soft(4) if self.recording => {
+                    self.recording = false;
+                    vec![Effect::StopRecording]
+                }
+                DeckKey::Soft(4) => {
+                    self.recording = true;
+                    self.push_log("recording started");
+                    vec![Effect::StartRecording]
                 }
                 DeckKey::Up => {
                     self.survey_nav.up();
@@ -577,6 +682,41 @@ impl Model {
                     self.survey_nav.down();
                     Vec::new()
                 }
+                _ => Vec::new(),
+            },
+            View::Channels => match key {
+                DeckKey::Up => {
+                    self.channels_nav.up();
+                    Vec::new()
+                }
+                DeckKey::Down => {
+                    self.channels_nav.down();
+                    Vec::new()
+                }
+                DeckKey::PageUp => {
+                    self.channels_nav.page_up();
+                    Vec::new()
+                }
+                DeckKey::PageDown => {
+                    self.channels_nav.page_down();
+                    Vec::new()
+                }
+                DeckKey::Enter => {
+                    let freq = self
+                        .channels()
+                        .get(self.channels_nav.sel)
+                        .map(|c| c.freq_mhz);
+                    if freq.is_some() {
+                        self.open_list(freq);
+                    }
+                    Vec::new()
+                }
+                DeckKey::Soft(2) if !self.ext_ifaces.is_empty() => self.toggle_mode(),
+                DeckKey::Soft(3) => {
+                    self.open_raw();
+                    Vec::new()
+                }
+                DeckKey::Soft(4) => vec![Effect::StartSurvey],
                 _ => Vec::new(),
             },
             View::Targets => match key {
@@ -596,14 +736,14 @@ impl Model {
                     self.targets_nav.page_down();
                     Vec::new()
                 }
-                DeckKey::Enter | DeckKey::Soft(1) => {
-                    let list = self.sorted_entries();
+                DeckKey::Enter => {
+                    let list = self.listed();
                     if let Some(s) = list.get(self.targets_nav.sel) {
                         self.open_detail(s.mac.clone());
                     }
                     Vec::new()
                 }
-                DeckKey::Soft(2) => vec![Effect::SaveCsv],
+                DeckKey::Soft(4) => vec![Effect::SaveCsv],
                 DeckKey::Soft(3) => {
                     self.open_raw();
                     Vec::new()
@@ -611,7 +751,7 @@ impl Model {
                 _ => Vec::new(),
             },
             View::TargetDetail => match key {
-                DeckKey::Enter | DeckKey::Soft(1) => vec![Effect::SaveCsv],
+                DeckKey::Enter | DeckKey::Soft(4) => vec![Effect::SaveCsv],
                 DeckKey::Soft(2) => {
                     if let Some(mac) = &self.selected_mac {
                         if let Some(e) = self.entries.get(mac) {
@@ -642,8 +782,9 @@ impl Model {
                 _ => Vec::new(),
             },
             View::Raw => match key {
-                DeckKey::Enter | DeckKey::Soft(1) => vec![Effect::SaveCsv],
-                DeckKey::Soft(2) => vec![Effect::LaunchZmx],
+                DeckKey::Enter | DeckKey::Soft(4) => vec![Effect::SaveCsv],
+                DeckKey::Soft(1) if self.gps == Gps::Off => vec![Effect::RetryGps],
+                DeckKey::Soft(2) if self.gps == Gps::On => vec![Effect::LaunchZmx],
                 DeckKey::Soft(3) => vec![Effect::SaveGpx],
                 DeckKey::Up => {
                     self.raw_nav.up();
@@ -679,40 +820,26 @@ impl Model {
             out.push(Chip::new("DEMO", Tone::Warn));
         }
         if self.stack.root() != View::Preflight {
-            let (fix_text, fix_tone) = if self.no_gps {
-                ("NO-GPS".into(), Tone::Dim)
-            } else {
-                match self.fix.mode {
-                    FixMode::Fix3D => (format!("3D {}s", self.fix.sats_used), Tone::Ok),
-                    FixMode::Fix2D => (format!("2D {}s", self.fix.sats_used), Tone::Warn),
-                    FixMode::NoFix => ("NO GPS".into(), Tone::Dim),
-                }
+            let (text, tone) = match (self.gps, self.fix.mode) {
+                (Gps::Checking, _) => ("GPS..".into(), Tone::Dim),
+                (Gps::Off, _) => ("NO GPS".into(), Tone::Dim),
+                (Gps::On, FixMode::Fix3D) => (format!("3D {}s", self.fix.sats_used), Tone::Ok),
+                (Gps::On, FixMode::Fix2D) => (format!("2D {}s", self.fix.sats_used), Tone::Warn),
+                (Gps::On, FixMode::NoFix) => ("NO FIX".into(), Tone::Dim),
             };
-            out.push(Chip::new(fix_text, fix_tone));
+            out.push(Chip::new(text, tone));
         }
         if self.mode == CaptureMode::ExtMonitor {
             out.push(Chip::new("EXT", Tone::Accent));
         }
-        out.push(if self.vault_locked() {
-            Chip::new("TMP", Tone::Dim)
+        if self.recording {
+            out.push(Chip::new("REC", Tone::Bad));
+        } else if self.vault_locked() {
+            out.push(Chip::new("TMP", Tone::Dim));
         } else {
-            Chip::new("VAULT", Tone::Ok)
-        });
+            out.push(Chip::new("VAULT", Tone::Ok));
+        }
         out
-    }
-
-    fn gps_ready_line(&self) -> String {
-        if self.no_gps {
-            return "Off (Wi-Fi + BLE only)".into();
-        }
-        match self.fix.mode {
-            FixMode::Fix3D => format!("Ready · 3D Fix ({} sats)", self.fix.sats_used),
-            FixMode::Fix2D => format!("Partial · 2D Fix ({} sats)", self.fix.sats_used),
-            FixMode::NoFix if self.fix.sats_visible > 0 => {
-                format!("Waiting for sky view ({} seen)", self.fix.sats_visible)
-            }
-            FixMode::NoFix => "Waiting for sky view...".into(),
-        }
     }
 
     pub fn render(&self) -> Screen {
@@ -724,30 +851,16 @@ impl Model {
                     Kv::new("Required", self.preflight.expected.clone()).tone(Tone::Accent),
                     Kv::new("Detected", self.preflight.detected.clone()).tone(Tone::Warn),
                     Kv::new("Next Step", self.preflight.fix_hint.clone()),
-                    Kv::new(
-                        "Options",
-                        if self.preflight.wifi_ready {
-                            "[6] Demo  ·  [7] Wi-Fi/BLE without GPS"
-                        } else {
-                            "Press [6] Demo to explore survey"
-                        },
-                    )
-                    .tone(Tone::Ok),
                 ];
-                let no_gps_sk = if self.preflight.wifi_ready {
-                    Softkey::new("No-GPS")
-                } else {
-                    Softkey::none()
-                };
                 Screen {
                     title: "Setup".into(),
                     chips,
                     softkeys: vec![
                         close,
-                        Softkey::new("Retry"),
+                        Softkey::none(),
                         Softkey::new("Demo"),
-                        no_gps_sk,
-                        Softkey::new("Help"),
+                        Softkey::none(),
+                        Softkey::new("Retry"),
                     ],
                     toast: self.toast.clone(),
                     body: Body::Detail(
@@ -756,85 +869,10 @@ impl Model {
                     ..Default::default()
                 }
             }
-            View::Ready => {
-                let (hcx_dump, hcx_nmea) = cz_cap::hcxdumptool_bins();
-                let hcx_ready = self.demo || (hcx_dump.is_some() && hcx_nmea.is_some());
-                let scan_tier = if let Some(iface) = self.ext_iface() {
-                    if !hcx_ready {
-                        "Passive (apt install hcxdumptool)".into()
-                    } else {
-                        match self.mode {
-                            CaptureMode::ExtMonitor => format!("USB Monitor Active ({iface})"),
-                            CaptureMode::Passive => format!("Passive · USB Ready ({iface})"),
-                        }
-                    }
-                } else {
-                    "Passive Wi-Fi + BLE".into()
-                };
-                let items = vec![
-                    Kv::new("GPS Fix", self.gps_ready_line()).tone(if self.no_gps {
-                        Tone::Dim
-                    } else {
-                        match self.fix.mode {
-                            FixMode::Fix3D => Tone::Ok,
-                            FixMode::Fix2D => Tone::Warn,
-                            FixMode::NoFix => Tone::Dim,
-                        }
-                    }),
-                    Kv::new("Scan Tier", scan_tier).tone(if self.ext_iface().is_some() {
-                        Tone::Accent
-                    } else {
-                        Tone::Fg
-                    }),
-                    Kv::new(
-                        "Storage",
-                        if self.vault_locked() {
-                            "Temp RAM (vault locked)"
-                        } else {
-                            "Unlocked Vault"
-                        },
-                    )
-                    .tone(if self.vault_locked() {
-                        Tone::Dim
-                    } else {
-                        Tone::Ok
-                    }),
-                    Kv::new("Action", "Press Enter to start survey").tone(Tone::Accent),
-                ];
-                Screen {
-                    title: "Ready".into(),
-                    chips,
-                    softkeys: vec![
-                        close,
-                        Softkey::new("Start"),
-                        Softkey::new(if self.ext_ifaces.is_empty() {
-                            "Targets"
-                        } else {
-                            "Mode"
-                        }),
-                        Softkey::new("Raw"),
-                        Softkey::new("Help"),
-                    ],
-                    toast: self.toast.clone(),
-                    body: Body::Detail(
-                        Detail::windowed("Wardrive", &self.ready_nav, &items).key_w(68),
-                    ),
-                    ..Default::default()
-                }
-            }
             View::Survey => {
                 let recent = self.recent_entries(3);
                 let mut nav = self.survey_nav;
                 nav.set_len(recent.len());
-                let gps_short = if self.no_gps {
-                    "No-GPS".into()
-                } else {
-                    match self.fix.mode {
-                        FixMode::Fix3D => format!("GPS 3D ({})", self.fix.sats_used),
-                        FixMode::Fix2D => format!("GPS 2D ({})", self.fix.sats_used),
-                        FixMode::NoFix => "No GPS yet".into(),
-                    }
-                };
                 let header = if self.watch_count() > 0 {
                     format!(
                         "Wi-Fi: {}   BLE: {}   Alert: {}",
@@ -843,11 +881,7 @@ impl Model {
                         self.watch_count()
                     )
                 } else {
-                    format!(
-                        "Wi-Fi: {}   BLE: {}   {gps_short}",
-                        self.wifi_count(),
-                        self.ble_count()
-                    )
+                    format!("Wi-Fi: {}   BLE: {}", self.wifi_count(), self.ble_count())
                 };
                 let table = Table::windowed(LIST_COLS, &nav, |i| {
                     let s = &recent[i];
@@ -883,10 +917,71 @@ impl Model {
                     chips,
                     softkeys: vec![
                         close,
-                        Softkey::new("Targets"),
-                        Softkey::new("Save"),
+                        Softkey::new("List"),
+                        Softkey::new("Chan"),
+                        Softkey::new("Sync").enabled(self.sync_epoch().is_some()),
+                        Softkey::new(if self.recording { "Stop" } else { "Record" })
+                            .active(self.recording),
+                    ],
+                    busy: self.running,
+                    toast: self.toast.clone(),
+                    body: Body::Table(table),
+                    ..Default::default()
+                }
+            }
+            View::Channels => {
+                let channels = self.channels();
+                let mut nav = self.channels_nav;
+                nav.set_len(channels.len());
+                let most = channels.iter().map(|c| c.aps).max().unwrap_or(0).max(1);
+                let in_band = |lo: u16, hi: u16| -> usize {
+                    channels
+                        .iter()
+                        .filter(|c| (lo..hi).contains(&c.freq_mhz))
+                        .map(|c| c.aps)
+                        .sum()
+                };
+                let header = format!(
+                    "2.4 GHz: {}   5 GHz: {}",
+                    in_band(2400, 2500),
+                    in_band(5000, 5950)
+                );
+                let table = Table::windowed(CHANNEL_COLS, &nav, |i| {
+                    let c = &channels[i];
+                    let band = match c.freq_mhz {
+                        0..=2999 => "2.4G",
+                        3000..=5949 => "5G",
+                        _ => "6G",
+                    };
+                    let mut sub = match c.best_dbm {
+                        Some(dbm) => format!("Best {dbm} dBm"),
+                        None => "Free".into(),
+                    };
+                    for (name, n) in &c.security {
+                        sub.push_str(&format!("  {name} {n}"));
+                    }
+                    let tone = if c.aps == 0 { Tone::Dim } else { Tone::Accent };
+                    Row::new([format!("{band} Ch {}", c.number)])
+                        .sub(sub)
+                        .badge(format!("{} AP", c.aps), tone)
+                        .bars(c.aps as f32 / most as f32, 0.0)
+                })
+                .header(header)
+                .bar(130, 114)
+                .badge(252, 58);
+                Screen {
+                    title: "Channels".into(),
+                    chips,
+                    softkeys: vec![
+                        close,
+                        Softkey::none(),
+                        if self.ext_ifaces.is_empty() {
+                            Softkey::none()
+                        } else {
+                            Softkey::new("Mode").active(self.mode == CaptureMode::ExtMonitor)
+                        },
                         Softkey::new("Raw"),
-                        Softkey::new("Help"),
+                        Softkey::new("Scan"),
                     ],
                     busy: self.running,
                     toast: self.toast.clone(),
@@ -895,7 +990,7 @@ impl Model {
                 }
             }
             View::Targets => {
-                let list = self.sorted_entries();
+                let list = self.listed();
                 let mut nav = self.targets_nav;
                 nav.set_len(list.len());
                 let table = Table::windowed(LIST_COLS, &nav, |i| {
@@ -924,7 +1019,14 @@ impl Model {
                         .sub(sub)
                         .badge(badge, tone)
                 })
-                .header(format!("Discovered ({})", list.len()))
+                .header(match self.channel {
+                    Some(freq) => format!(
+                        "Channel {} ({})",
+                        crate::parse::freq_to_channel(freq),
+                        list.len()
+                    ),
+                    None => format!("Discovered ({})", list.len()),
+                })
                 .badge(252, 58)
                 .empty("No networks discovered yet");
                 Screen {
@@ -932,10 +1034,10 @@ impl Model {
                     chips,
                     softkeys: vec![
                         close,
-                        Softkey::new("Detail"),
-                        Softkey::new("Save"),
+                        Softkey::none(),
+                        Softkey::none(),
                         Softkey::new("Raw"),
-                        Softkey::new("Help"),
+                        Softkey::new("Save"),
                     ],
                     busy: self.running,
                     toast: self.toast.clone(),
@@ -952,8 +1054,8 @@ impl Model {
                         let s = &stored.sighting;
                         let loc = if s.lat.is_some() && s.lon.is_some() {
                             "GPS tagged"
-                        } else if self.no_gps {
-                            "No GPS hardware"
+                        } else if self.gps == Gps::Off {
+                            "No GPS"
                         } else {
                             "No GPS fix yet"
                         };
@@ -991,10 +1093,10 @@ impl Model {
                     chips,
                     softkeys: vec![
                         close,
-                        Softkey::new("Save"),
+                        Softkey::none(),
                         Softkey::new("->Hub"),
                         Softkey::new("Raw"),
-                        Softkey::new("Help"),
+                        Softkey::new("Save"),
                     ],
                     busy: self.running,
                     toast: self.toast.clone(),
@@ -1017,10 +1119,28 @@ impl Model {
                         format!("Ch {} ({} MHz)", s.channel, s.freq_mhz),
                     ));
                 }
-                let coords = match (self.fix.lat, self.fix.lon) {
-                    (Some(la), Some(lo)) => format!("{la:.5}, {lo:.5}"),
+                let coords = match (self.position(), self.gps) {
+                    (
+                        Some(GnssFix {
+                            lat: Some(la),
+                            lon: Some(lo),
+                            ..
+                        }),
+                        _,
+                    ) => {
+                        format!("{la:.5}, {lo:.5}")
+                    }
+                    (_, Gps::Off) => self.gps_note.clone(),
                     _ => "no fix".into(),
                 };
+                items.push(Kv::new(
+                    "Scan",
+                    if self.stealth {
+                        "Passive (Stealth Mode)"
+                    } else {
+                        "Active"
+                    },
+                ));
                 items.push(Kv::new("Coords", coords));
                 items.push(Kv::new(
                     "HDOP",
@@ -1049,10 +1169,14 @@ impl Model {
                     chips,
                     softkeys: vec![
                         close,
-                        Softkey::new("Save"),
-                        Softkey::new("zmx"),
+                        if self.gps == Gps::Off {
+                            Softkey::new("GPS")
+                        } else {
+                            Softkey::none()
+                        },
+                        Softkey::new("zmx").enabled(self.gps == Gps::On),
                         Softkey::new("GPX"),
-                        Softkey::new("Help"),
+                        Softkey::new("Save"),
                     ],
                     busy: self.running,
                     toast: self.toast.clone(),
@@ -1066,7 +1190,8 @@ impl Model {
                 let items = vec![
                     Kv::new("What", "Log nearby Wi-Fi & BLE with GPS tags"),
                     Kv::new("Hardware", "Built-in Wi-Fi/BLE + optional Cap GPS"),
-                    Kv::new("Keys", "D-Pad Move · Enter Open · 4-8 Keys"),
+                    Kv::new("Record", "Goes on in the background, saves on Stop"),
+                    Kv::new("Sync", "Sets the UTC clock from a 3D fix"),
                     Kv::new("Storage", "CSV in Vault/RAM, GPX in Vault"),
                     Kv::new("Tip", "Plug USB Wi-Fi for handshake mode"),
                 ];
@@ -1078,7 +1203,7 @@ impl Model {
                         Softkey::none(),
                         Softkey::none(),
                         Softkey::none(),
-                        Softkey::new("Help").active(true),
+                        Softkey::none(),
                     ],
                     body: Body::Detail(
                         Detail::windowed("Wardrive Quick Help", &self.help_nav, &items).key_w(68),
@@ -1134,12 +1259,9 @@ mod tests {
         m.record_sightings(items);
         assert_eq!(m.wifi_count(), MAX_WIFI);
 
-        assert_eq!(m.view(), View::Ready);
-        assert_eq!(m.render().softkeys[0].label, "Close");
-        assert_eq!(m.render().softkeys[4].label, "Help");
-
-        m.on_key(DeckKey::Enter);
         assert_eq!(m.view(), View::Survey);
+        assert_eq!(m.render().softkeys[0].label, "Close");
+        assert_eq!(m.render().softkeys[4].label, "Record");
         assert!(!m.render().text().contains("VAULT LOCKED"));
         assert!(!m.render().text().contains("HDOP"));
 
@@ -1152,5 +1274,75 @@ mod tests {
         assert!(m.render().text().contains("HDOP"));
         m.on_key(DeckKey::Help);
         assert_eq!(m.view(), View::Help);
+    }
+
+    fn passive_model() -> Model {
+        let check = PreflightCheck {
+            wifi_ready: true,
+            detected: "No GPS Cap detected".into(),
+            ..PreflightCheck::default()
+        };
+        let mut m = Model::new(false, check.clone(), vec![], None, vec![]);
+        m.set_gps(&check);
+        m
+    }
+
+    fn fix_3d() -> GnssFix {
+        let mut fix = GnssFix::default();
+        for line in crate::MOCK_GPSD.lines() {
+            cz_cap::gpsd::parse_gpsd_line(line, &mut fix);
+        }
+        fix
+    }
+
+    #[test]
+    fn channels_count_access_points_per_frequency() {
+        let mut m = passive_model();
+        let mut five = mk_wifi(3, -40);
+        (five.channel, five.freq_mhz) = (1, 5955);
+        let mut open = mk_wifi(4, -60);
+        open.auth_mode = "[ESS]".into();
+        m.record_sightings(vec![mk_wifi(1, -70), mk_wifi(2, -50), five, open]);
+
+        let ch = m.channels();
+        assert_eq!(ch.len(), 14);
+        assert_eq!((ch[5].number, ch[5].aps, ch[5].best_dbm), (6, 3, Some(-50)));
+        assert_eq!(ch[5].security, vec![("WPA2", 2), ("Open", 1)]);
+        // Channel 1 of the 6 GHz band is not channel 1 of the 2.4 GHz band.
+        assert_eq!((ch[0].aps, ch[13].aps), (0, 1));
+
+        m.on_key(DeckKey::Soft(2));
+        assert_eq!(m.view(), View::Channels);
+        for _ in 0..5 {
+            m.on_key(DeckKey::Down);
+        }
+        m.on_key(DeckKey::Enter);
+        assert_eq!(m.view(), View::Targets);
+        assert!(m.render().text().contains("Channel 6 (3)"));
+    }
+
+    #[test]
+    fn survey_runs_without_gps_and_takes_a_fix_later() {
+        let mut m = passive_model();
+        assert_eq!(m.view(), View::Survey);
+        assert!(m.on_key(DeckKey::Soft(3)).is_empty());
+        m.record_sightings(vec![mk_wifi(1, -70)]);
+        assert_eq!(m.all_entries()[0].lat, None);
+
+        m.set_gps(&PreflightCheck::ok(cz_cap::ExpectedHardware::WardriveGnss));
+        m.set_fix(fix_3d());
+        m.record_sightings(vec![mk_wifi(1, -70)]);
+        assert!(m.all_entries()[0].lat.is_some());
+        assert!(m.render().softkeys[3].usable());
+        assert!(matches!(
+            m.on_key(DeckKey::Soft(3))[..],
+            [Effect::SyncUtc(1_797_848_100)]
+        ));
+
+        // The stream stopped a minute ago: no position for new entries, and no time.
+        m.fix_at = Instant::now().checked_sub(Duration::from_secs(60));
+        m.record_sightings(vec![mk_wifi(2, -70)]);
+        assert!(m.all_entries().iter().any(|s| s.lat.is_none()));
+        assert!(m.on_key(DeckKey::Soft(3)).is_empty());
     }
 }

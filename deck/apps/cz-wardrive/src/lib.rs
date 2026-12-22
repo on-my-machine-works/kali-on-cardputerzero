@@ -1,17 +1,14 @@
 use std::cell::RefCell;
-use std::io::{BufRead, BufReader, Write};
-use std::net::TcpStream;
 use std::path::PathBuf;
-use std::process::{Command, Stdio};
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
+use std::process::{Child, Command, Stdio};
+use std::sync::Mutex;
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
-use cz_cap::gpsd::{parse_gpsd_line, GnssFix};
+use cz_cap::gpsd::{parse_gpsd_line, GpsdEvent};
 use cz_cap::{
-    check_preflight, exit_code_for_io, lock_status, loot, CapSession, ExpectedHardware, LockOwner,
-    StorageMode,
+    app_hidden, check_preflight, hardware_key, lock_status, loot, ExpectedHardware, GnssLink,
+    LinkEvent, LockOwner, StorageMode,
 };
 use cz_hub::Hub;
 use cz_kit::keys::{self, KeyCtx};
@@ -24,20 +21,48 @@ pub mod parse;
 pub mod state;
 pub mod wigle;
 
-use state::{CaptureMode, Effect, Model, APP, TITLE};
+use state::{CaptureMode, Effect, Gps, Model, APP, TITLE};
 
 slint::include_modules!();
 
 static ACTIVE_MON: Mutex<Option<String>> = Mutex::new(None);
-static CAP_SESSION: Mutex<Option<CapSession>> = Mutex::new(None);
-static GPS_WORKER: Mutex<Option<(Arc<AtomicBool>, thread::JoinHandle<()>)>> = Mutex::new(None);
+static LINK: Mutex<Option<GnssLink>> = Mutex::new(None);
+/// The client of the `zmx` session that logs the GPS stream.
+static GPS_LOG: Mutex<Option<Child>> = Mutex::new(None);
 
-fn stop_gps_worker() {
-    let active = GPS_WORKER.lock().ok().and_then(|mut g| g.take());
-    if let Some((flag, handle)) = active {
-        flag.store(true, Ordering::Relaxed);
-        let _ = handle.join();
+const ZMX: &str = "/usr/bin/zmx";
+const GPS_LOG_SESSION: &str = "cz-wardrive";
+const AUTOSAVE: Duration = Duration::from_secs(60);
+
+fn close_link() {
+    let link = LINK.lock().ok().and_then(|mut g| g.take());
+    drop(link);
+}
+
+/// Ends the `zmx` session as well: it outlives its client, and its `gpspipe` would keep `gpsd`
+/// and the serial port busy.
+fn stop_gps_log() {
+    let client = GPS_LOG.lock().ok().and_then(|mut g| g.take());
+    let Some(mut client) = client else { return };
+    let kill = Command::new(ZMX)
+        .args(["kill", GPS_LOG_SESSION])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn();
+    if let Ok(mut kill) = kill {
+        let start = Instant::now();
+        while matches!(kill.try_wait(), Ok(None)) {
+            if start.elapsed() > Duration::from_secs(1) {
+                let _ = kill.kill();
+                let _ = kill.wait();
+                break;
+            }
+            thread::sleep(Duration::from_millis(10));
+        }
     }
+    let _ = client.kill();
+    let _ = client.wait();
 }
 
 fn stop_active_mon() {
@@ -53,15 +78,7 @@ fn stop_active_mon() {
     }
 }
 
-fn release_cap_session() {
-    if let Ok(mut g) = CAP_SESSION.lock() {
-        if let Some(mut s) = g.take() {
-            s.restore();
-        }
-    }
-}
-
-const MOCK_GPSD: &str = concat!(
+pub(crate) const MOCK_GPSD: &str = concat!(
     r#"{"class":"SKY","hdop":1.1,"satellites":[{"PRN":1,"used":true},{"PRN":3,"used":true},{"PRN":5,"used":true},{"PRN":8,"used":true},{"PRN":11,"used":true},{"PRN":14,"used":true},{"PRN":17,"used":true},{"PRN":22,"used":true},{"PRN":24,"used":true},{"PRN":29,"used":false}]}"#,
     "\n",
     r#"{"class":"TPV","mode":3,"time":"2026-12-21T10:15:00.000Z","lat":37.774929,"lon":-122.419416,"altMSL":18.4,"speed":1.5}"#,
@@ -189,36 +206,6 @@ pub fn cli(args: &[String]) -> Option<i32> {
         });
     }
     if args.iter().any(|a| a == "--scan-once") {
-        let mut _session = None;
-        let gnss_ok = !mock
-            && !cz_cap::spidev_nfc_present()
-            && std::path::Path::new(cz_cap::pins::UART_DEV).exists()
-            && check_preflight(ExpectedHardware::GnssUart, false).ready;
-        if gnss_ok {
-            match CapSession::acquire_for(APP, "lora1262-gnss") {
-                Ok(mut s) => {
-                    let _ = s.enable_ext_5v(true);
-                    _session = Some(s);
-                }
-                Err(e) => {
-                    let code = exit_code_for_io(&e);
-                    let rep = WardriveScanJson {
-                        ok: false,
-                        mock: false,
-                        wifi_count: 0,
-                        ble_count: 0,
-                        sightings: Vec::new(),
-                        message: e.to_string(),
-                    };
-                    if as_json {
-                        println!("{}", serde_json::to_string_pretty(&rep).unwrap());
-                    } else {
-                        eprintln!("cz-wardrive: {}", rep.message);
-                    }
-                    return Some(code);
-                }
-            }
-        }
         let (aps, devs) = if mock {
             (
                 parse::parse_iw_scan(MOCK_IW),
@@ -278,6 +265,15 @@ struct Inner {
     shown_toast: String,
     ext_tsv_path: Option<PathBuf>,
     ext_tsv_offset: usize,
+    tick: slint::Timer,
+    ticks: u32,
+    hidden: bool,
+    /// Counts the links, so that an event of an earlier link is not taken for a new one.
+    link_no: u32,
+    /// What the last failed GNSS check depended on.
+    gps_key: String,
+    record_stamp: String,
+    recorded_at: Instant,
 }
 
 thread_local! {
@@ -321,37 +317,38 @@ impl Inner {
         for eff in effects {
             match eff {
                 Effect::Quit => {
+                    if self.model.recording {
+                        self.model.recording = false;
+                        self.save_recording(true);
+                    }
                     self.stop_survey();
+                    self.stop_link();
                     cz_kit::shutdown::quit();
                 }
                 Effect::RetryPreflight => {
-                    let demo = mock_enabled();
-                    if demo || std::env::var_os("CZ_MOCK_PREFLIGHT").is_some() {
-                        let chk = check_preflight(ExpectedHardware::WardriveGnss, demo);
-                        self.model.set_preflight(chk);
+                    self.check_wifi();
+                    if self.model.view() == state::View::Survey {
+                        self.start_survey();
+                        self.start_link();
                     } else {
-                        self.model.toast = "Checking GPS..".into();
-                        thread::spawn(move || {
-                            let chk = check_preflight(ExpectedHardware::WardriveGnss, false);
-                            post(move |i| {
-                                i.model.set_preflight(chk);
-                            });
-                        });
+                        self.model.toast = "No Wi-Fi adapter".into();
                     }
                 }
                 Effect::EnterDemo => {
-                    self.model.demo = true;
-                    self.model.no_gps = false;
-                    self.apply_mock_tick();
+                    self.start_link();
+                    self.start_survey();
                 }
-                Effect::ContinueNoGps => {
-                    self.model.no_gps = true;
-                    self.model.toast = "Wi-Fi + BLE (no GPS)".into();
-                    self.model
-                        .push_log("continuing survey without GPS hardware");
+                Effect::RetryGps => {
+                    self.model.toast = "Checking GPS..".into();
+                    self.start_link();
                 }
                 Effect::StartSurvey => self.start_survey(),
-                Effect::StopSurvey => self.stop_survey(),
+                Effect::StartRecording => {
+                    self.record_stamp = cz_kit::system::stamp_now();
+                    self.recorded_at = Instant::now();
+                }
+                Effect::StopRecording => self.save_recording(true),
+                Effect::SyncUtc(epoch) => self.sync_utc(epoch),
                 Effect::SaveCsv => self.save_csv(),
                 Effect::SaveGpx => self.save_gpx(),
                 Effect::PushHub(target) => match self.hub.push(target) {
@@ -362,6 +359,177 @@ impl Inner {
                     }
                 },
                 Effect::LaunchZmx => self.launch_zmx(),
+            }
+        }
+    }
+
+    fn check_wifi(&mut self) {
+        let demo = mock_enabled();
+        let hw = if demo || std::env::var_os("CZ_MOCK_PREFLIGHT").is_some() {
+            ExpectedHardware::WardriveGnss
+        } else {
+            ExpectedHardware::WifiBle
+        };
+        self.model.set_preflight(check_preflight(hw, demo));
+    }
+
+    fn stop_link(&mut self) {
+        self.link_no = self.link_no.wrapping_add(1);
+        stop_gps_log();
+        close_link();
+        self.model.clear_fix();
+    }
+
+    /// Looks for the receiver in the background. The link streams only while it owns the Cap
+    /// lock; without a receiver the survey goes on without positions.
+    fn start_link(&mut self) {
+        self.stop_link();
+        if self.model.demo {
+            self.model.gps = Gps::On;
+            self.apply_mock_fix();
+            return;
+        }
+        self.model.gps = Gps::Checking;
+        let no = self.link_no;
+        let link = GnssLink::start(APP, ExpectedHardware::WardriveGnss, move |ev| {
+            post(move |i| {
+                if i.link_no == no {
+                    i.on_link(ev);
+                }
+            });
+        });
+        if let Ok(mut g) = LINK.lock() {
+            *g = Some(link);
+        }
+    }
+
+    fn on_link(&mut self, ev: LinkEvent) {
+        match ev {
+            LinkEvent::Check(check) => {
+                self.model.set_gps(&check);
+                if !check.ready {
+                    self.gps_key = hardware_key();
+                }
+            }
+            LinkEvent::Update { fix, kind, .. } => {
+                if kind == GpsdEvent::Tpv {
+                    self.model.record_fix(&fix);
+                    self.model
+                        .push_log(format!("TPV {} sats={}", fix.mode.label(), fix.sats_used));
+                }
+                self.model.set_fix(fix);
+            }
+            LinkEvent::Lost => {
+                self.model.push_log("GPS stream lost");
+                self.model.clear_fix();
+            }
+            LinkEvent::RailRestored => self.model.push_log("Cap power restored"),
+        }
+    }
+
+    fn on_tick(&mut self) {
+        self.ticks = self.ticks.wrapping_add(1);
+        if let Ok(mut g) = GPS_LOG.lock() {
+            // The client ended on its own: collect it, and keep the session for `stop_gps_log`.
+            if let Some(c) = g.as_mut() {
+                let _ = c.try_wait();
+            }
+        }
+        if self.model.stack.root() == state::View::Preflight {
+            return;
+        }
+        if self.model.recording && self.recorded_at.elapsed() >= AUTOSAVE {
+            self.recorded_at = Instant::now();
+            self.save_recording(false);
+        }
+        // A recording goes on in the background; a survey that nobody looks at does not.
+        let hidden = app_hidden() && !self.model.recording;
+        if hidden != self.hidden {
+            self.hidden = hidden;
+            if hidden {
+                self.stop_survey();
+                self.stop_link();
+            } else {
+                self.start_survey();
+                self.start_link();
+            }
+        }
+        if hidden {
+            return;
+        }
+        let stealth = cz_kit::system::stealth_active();
+        if stealth != self.model.stealth {
+            self.model.stealth = stealth;
+            if self.model.mode == CaptureMode::ExtMonitor {
+                // The capture tool takes its scan type at the start.
+                self.start_survey();
+            }
+        }
+        if self.model.gps == Gps::Off
+            && self.ticks.is_multiple_of(3)
+            && std::env::var_os("CZ_MOCK_PREFLIGHT").is_none()
+            && hardware_key() != self.gps_key
+        {
+            self.start_link();
+        }
+        self.render();
+    }
+
+    fn sync_utc(&mut self, epoch: i64) {
+        if self.model.demo {
+            self.model.toast = "Demo clock synced".into();
+            return;
+        }
+        self.model.toast = "Syncing..".into();
+        thread::spawn(move || {
+            let ok = Command::new("sudo")
+                .args([
+                    "-n",
+                    "/usr/bin/cz-timesync",
+                    "--apply-utc",
+                    &epoch.to_string(),
+                ])
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .status()
+                .is_ok_and(|s| s.success());
+            post(move |i| {
+                i.model.toast = if ok { "UTC clock set" } else { "Sync failed" }.into();
+                i.model.push_log(format!("UTC sync ok={ok}"));
+            });
+        });
+    }
+
+    /// Writes everything found so far. The last write also exports the track.
+    fn save_recording(&mut self, last: bool) {
+        let entries = self.model.all_entries();
+        let dir = match loot::resolve(APP) {
+            Ok(dir) => dir,
+            Err(e) => {
+                self.model.toast = cz_kit::fit(&format!("Loot: {e}"), 24);
+                return;
+            }
+        };
+        match wigle::write_wigle_csv(&dir.path, &self.record_stamp, &entries) {
+            Ok(path) => {
+                self.model.push_log(format!("wrote {}", path.display()));
+                if last {
+                    self.model.toast = format!("Recording saved ({})", entries.len());
+                }
+            }
+            Err(e) => self.model.toast = cz_kit::fit(&format!("Save: {e}"), 24),
+        }
+        self.model.loot = Some(dir);
+        if last && !self.model.vault_locked() {
+            let points = self.model.track_points();
+            if !points.is_empty() {
+                let name = format!("cz-wardrive {}", self.record_stamp);
+                let line = match gpx::export_gpx_track(&self.record_stamp, &name, &points) {
+                    Ok(path) => format!("wrote {}", path.display()),
+                    Err(e) => format!("gpx err: {e}"),
+                };
+                self.model.push_log(line);
             }
         }
     }
@@ -386,99 +554,6 @@ impl Inner {
             return;
         }
 
-        if !self.model.no_gps {
-            if self.model.uart_live && !cz_cap::spidev_nfc_present() {
-                if let Ok(mut g) = CAP_SESSION.lock() {
-                    if g.is_none() {
-                        match CapSession::acquire_for(APP, "lora1262-gnss") {
-                            Ok(mut s) => {
-                                if let Err(e) = s.enable_ext_5v(true) {
-                                    self.model.push_log(format!("ext_5v err: {e}"));
-                                }
-                                *g = Some(s);
-                            }
-                            Err(e) => {
-                                self.model.toast = "Cap lock busy".into();
-                                self.model.push_log(format!("cap lock: {e}"));
-                            }
-                        }
-                    }
-                }
-            }
-
-            let stop = Arc::new(AtomicBool::new(false));
-            let flag = Arc::clone(&stop);
-            let handle = thread::spawn(move || {
-                let mut fix = GnssFix::default();
-                let mut logged_down = false;
-                while !flag.load(Ordering::Relaxed) {
-                    let Ok(mut stream) = TcpStream::connect_timeout(
-                        &"127.0.0.1:2947".parse().unwrap(),
-                        Duration::from_millis(600),
-                    ) else {
-                        if !logged_down {
-                            logged_down = true;
-                            post(|i| i.model.push_log("gpsd 127.0.0.1:2947 unreachable"));
-                        }
-                        for _ in 0..10 {
-                            if flag.load(Ordering::Relaxed) {
-                                break;
-                            }
-                            thread::sleep(Duration::from_millis(100));
-                        }
-                        continue;
-                    };
-                    logged_down = false;
-                    let _ = stream.set_read_timeout(Some(Duration::from_millis(400)));
-                    let _ = stream.write_all(b"?WATCH={\"enable\":true,\"json\":true};\n");
-                    let mut reader = BufReader::new(stream);
-                    let mut line = String::new();
-                    while !flag.load(Ordering::Relaxed) {
-                        line.clear();
-                        match reader.read_line(&mut line) {
-                            Ok(0) => break,
-                            Ok(_) => {
-                                if let Some(ev) = parse_gpsd_line(&line, &mut fix) {
-                                    let snap = fix.clone();
-                                    let log_line =
-                                        matches!(ev, cz_cap::gpsd::GpsdEvent::Tpv).then(|| {
-                                            format!(
-                                                "TPV {} sats={}",
-                                                snap.mode.label(),
-                                                snap.sats_used
-                                            )
-                                        });
-                                    post(move |i| {
-                                        let is_tpv = matches!(ev, cz_cap::gpsd::GpsdEvent::Tpv);
-                                        if is_tpv {
-                                            i.model.record_fix(&snap);
-                                        }
-                                        i.model.fix = snap;
-                                        if let Some(l) = log_line {
-                                            i.model.push_log(l);
-                                        }
-                                    });
-                                }
-                            }
-                            Err(e)
-                                if e.kind() == std::io::ErrorKind::WouldBlock
-                                    || e.kind() == std::io::ErrorKind::TimedOut => {}
-                            Err(_) => break,
-                        }
-                    }
-                    for _ in 0..10 {
-                        if flag.load(Ordering::Relaxed) {
-                            break;
-                        }
-                        thread::sleep(Duration::from_millis(100));
-                    }
-                }
-            });
-            if let Ok(mut g) = GPS_WORKER.lock() {
-                *g = Some((stop, handle));
-            }
-        }
-
         match self.model.mode {
             CaptureMode::Passive => {
                 self.trigger_passive_scans();
@@ -497,14 +572,19 @@ impl Inner {
         }
     }
 
-    fn apply_mock_tick(&mut self) {
+    fn apply_mock_fix(&mut self) {
         let gps_text = cz_runner::fixture::read_fixture("wardrive/gpsd.jsonl")
             .unwrap_or_else(|_| MOCK_GPSD.to_string());
+        let mut fix = self.model.fix.clone();
         for line in gps_text.lines() {
-            parse_gpsd_line(line, &mut self.model.fix);
+            parse_gpsd_line(line, &mut fix);
         }
-        let fix_snap = self.model.fix.clone();
-        self.model.record_fix(&fix_snap);
+        self.model.record_fix(&fix);
+        self.model.set_fix(fix);
+    }
+
+    fn apply_mock_tick(&mut self) {
+        self.apply_mock_fix();
         match self.model.mode {
             CaptureMode::Passive => {
                 let iw_text = cz_runner::fixture::read_fixture("wardrive/iw_scan.txt")
@@ -684,8 +764,7 @@ impl Inner {
                 stop_active_mon();
             });
         }
-        stop_gps_worker();
-        release_cap_session();
+        self.model.running = false;
     }
 
     fn save_csv(&mut self) {
@@ -722,7 +801,8 @@ impl Inner {
         let points = self.model.track_points();
         if points.is_empty() {
             self.model.toast = "No GPS fixes".into();
-            self.model.push_log("gpx export skipped: no valid GNSS fixes");
+            self.model
+                .push_log("gpx export skipped: no valid GNSS fixes");
             return;
         }
         let stamp = cz_kit::system::stamp_now();
@@ -745,23 +825,26 @@ impl Inner {
             self.model.push_log("zmx session cz-wardrive (demo)");
             return;
         }
-        let zmx = "/usr/bin/zmx";
-        if !std::path::Path::new(zmx).exists() {
+        if !std::path::Path::new(ZMX).exists() {
             self.model.toast = "zmx missing".into();
             return;
         }
+        stop_gps_log();
         let cmd = format!(
             "gpspipe -w 2>&1 | tee -a /run/user/{}/cz-wardrive-gps.jsonl",
             // SAFETY: `getuid` has no preconditions.
             unsafe { libc::getuid() }
         );
-        let ok = Command::new(zmx)
-            .args(["attach", "cz-wardrive", "sh", "-c", &cmd])
+        let client = Command::new(ZMX)
+            .args(["attach", GPS_LOG_SESSION, "sh", "-c", &cmd])
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::null())
-            .spawn()
-            .is_ok();
+            .spawn();
+        let ok = client.is_ok();
+        if let (Ok(c), Ok(mut g)) = (client, GPS_LOG.lock()) {
+            *g = Some(c);
+        }
         self.model.toast = if ok {
             "zmx launched".into()
         } else {
@@ -784,13 +867,15 @@ impl App {
         chrome.set_app_title(TITLE.into());
 
         let demo = mock_enabled();
-        let sync_preflight =
-            demo || std::env::var_os("CZ_MOCK_PREFLIGHT").is_some() || cz_runner::fixture_mode();
-        let preflight = if sync_preflight {
-            check_preflight(ExpectedHardware::WardriveGnss, demo)
+        let mock_check = std::env::var_os("CZ_MOCK_PREFLIGHT").is_some();
+        // Only the Wi-Fi adapter has to be there. It is a look into /sys; the GNSS check runs
+        // behind the first screen.
+        let hw = if demo || mock_check {
+            ExpectedHardware::WardriveGnss
         } else {
-            cz_cap::PreflightCheck::checking(ExpectedHardware::WardriveGnss)
+            ExpectedHardware::WifiBle
         };
+        let preflight = check_preflight(hw, demo);
         let ext_ifaces = parse::detect_external_wifi_ifaces();
         if !demo && !cz_runner::fixture_mode() && !ext_ifaces.is_empty() {
             let to_sweep = ext_ifaces.clone();
@@ -809,13 +894,7 @@ impl App {
         let watchlist = wigle::load_watchlist(None);
         let mut model = Model::new(demo, preflight, ext_ifaces, loot, watchlist);
         model.uart_live = std::path::Path::new(cz_cap::pins::UART_DEV).exists();
-        if demo && model.preflight.ready {
-            let gps_text = cz_runner::fixture::read_fixture("wardrive/gpsd.jsonl")
-                .unwrap_or_else(|_| MOCK_GPSD.to_string());
-            for line in gps_text.lines() {
-                parse_gpsd_line(line, &mut model.fix);
-            }
-        }
+        model.stealth = cz_kit::system::stealth_active();
 
         INNER.with(|c| {
             *c.borrow_mut() = Some(Inner {
@@ -830,6 +909,13 @@ impl App {
                 shown_toast: String::new(),
                 ext_tsv_path: None,
                 ext_tsv_offset: 0,
+                tick: slint::Timer::default(),
+                ticks: 0,
+                hidden: false,
+                link_no: 0,
+                gps_key: String::new(),
+                record_stamp: String::new(),
+                recorded_at: Instant::now(),
             });
         });
 
@@ -852,10 +938,21 @@ impl App {
             });
 
         with(|i| {
-            if !sync_preflight {
-                i.run_effects(vec![Effect::RetryPreflight]);
-            }
+            i.tick
+                .start(slint::TimerMode::Repeated, Duration::from_secs(1), || {
+                    with(Inner::on_tick);
+                });
             i.render();
+            if i.model.view() == state::View::Survey {
+                // The scan starts other programs, so the first screen comes before it.
+                slint::Timer::single_shot(Duration::from_millis(30), || {
+                    with(|i| {
+                        i.start_survey();
+                        i.start_link();
+                        i.render();
+                    });
+                });
+            }
         });
         Ok(Self { ui, _panel: panel })
     }
@@ -867,7 +964,10 @@ impl App {
 
 impl Drop for App {
     fn drop(&mut self) {
-        with(Inner::stop_survey);
+        with(|i| {
+            i.stop_survey();
+            i.stop_link();
+        });
         INNER.with(|c| {
             if let Ok(mut g) = c.try_borrow_mut() {
                 *g = None;
@@ -880,9 +980,9 @@ pub fn run() -> Result<(), slint::PlatformError> {
     cz_kit::init_backend_env();
     cz_kit::shutdown::install();
     cz_kit::shutdown::on_exit(|| {
-        stop_gps_worker();
+        stop_gps_log();
         stop_active_mon();
-        release_cap_session();
+        close_link();
         cz_runner::shutdown();
         cz_cap::emergency_teardown();
     });

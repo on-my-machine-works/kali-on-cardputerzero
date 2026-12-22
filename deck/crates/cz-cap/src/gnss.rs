@@ -16,7 +16,8 @@ use std::time::{Duration, Instant};
 
 use crate::gpsd::{parse_gpsd_line, GnssFix, GpsdEvent};
 use crate::preflight::{open_gnss, ExpectedHardware, PreflightCheck};
-use crate::sysfs::{lock_status, CapSession};
+use crate::setup::usb_serial_nodes;
+use crate::sysfs::{lock_status, spidev_nfc_present, uart_node_present, CapSession};
 
 pub const GNSS_CAP: &str = "lora1262-gnss";
 /// Cold start of the receiver after the rail comes on.
@@ -100,6 +101,22 @@ impl CapSession {
         session.power_ext_5v(GNSS_SETTLE)?;
         Ok(session)
     }
+}
+
+/// What decides whether a GNSS check can pass, without touching the hardware. After a failed
+/// check, another one is worth it when this changes.
+pub fn hardware_key() -> String {
+    let lock = lock_status();
+    format!(
+        "{:?}",
+        (
+            lock.locked,
+            lock.owner.map(|o| o.pid),
+            spidev_nfc_present(),
+            uart_node_present(),
+            usb_serial_nodes(),
+        )
+    )
 }
 
 /// Whether czctl says that nobody sees this app. The note is there while the app is hidden.

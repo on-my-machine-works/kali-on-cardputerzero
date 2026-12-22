@@ -3,14 +3,21 @@ use std::time::Duration;
 
 use cz_kit::keys::DeckKey;
 use cz_kit::shot;
-use cz_wardrive::state::View;
+use cz_wardrive::state::{Gps, View};
 use slint::ComponentHandle;
 
 fn assert_native_softkeys(app: &cz_wardrive::App) {
     let sk = app.inspect(|m| m.render().softkeys).unwrap();
     assert_eq!(sk.len(), 5);
     assert!(matches!(sk[0].label.as_str(), "Close" | "Back"));
-    assert_eq!(sk[4].label, "Help");
+    let primary = match app.inspect(|m| m.view()).unwrap() {
+        View::Preflight => "Retry",
+        View::Survey => "Record",
+        View::Channels => "Scan",
+        View::Targets | View::TargetDetail | View::Raw => "Save",
+        View::Help => "",
+    };
+    assert_eq!(sk[4].label, primary);
 }
 
 fn save(app: &cz_wardrive::App, name: &str) {
@@ -41,35 +48,26 @@ fn wardrive_progressive_screens_and_csv() {
     std::env::set_var("CZ_MOCK_VAULT", "locked");
     std::env::set_var("CZ_THEME", "kali-dark");
 
-    // Stage 0a: Wrong Cap attached (Cap CC1101 + NFC) + [7] No-GPS survey mode.
+    // Without a GNSS Cap the survey starts at once, without positions.
     std::env::set_var("CZ_MOCK_PREFLIGHT", "wrong-cap");
     {
         let app = cz_wardrive::App::new().unwrap();
         app.ui.show().unwrap();
-        let w = app.ui.window();
-        assert_eq!(app.inspect(|m| m.view()).unwrap(), View::Preflight);
-        let txt = app.inspect(|m| m.render().text()).unwrap();
-        assert!(txt.contains("Cap CC1101 + NFC (no GPS)"), "{txt}");
-        assert_eq!(
-            app.inspect(|m| m.render().softkeys[3].label.clone())
-                .unwrap(),
-            "No-GPS"
-        );
-        save(&app, "0a_wrong_cap");
-
-        shot::press(w, DeckKey::Soft(3));
-        assert_eq!(app.inspect(|m| m.view()).unwrap(), View::Ready);
-        assert!(app.inspect(|m| m.no_gps).unwrap());
-        let no_gps_txt = app.inspect(|m| m.render().text()).unwrap();
-        assert!(
-            no_gps_txt.contains("Off (Wi-Fi + BLE only)"),
-            "{no_gps_txt}"
-        );
-        assert!(!no_gps_txt.contains("Waiting for sky view"), "{no_gps_txt}");
-        save(&app, "1a_no_gps_ready");
+        assert_eq!(app.inspect(|m| m.view()).unwrap(), View::Survey);
+        assert!(shot::pump_until(
+            || app.inspect(|m| m.gps == Gps::Off && m.running).unwrap(),
+            Duration::from_secs(2)
+        ));
+        let sync = app.inspect(|m| m.render().softkeys[3].clone()).unwrap();
+        assert!(!sync.usable());
+        save(&app, "1a_no_gps_survey");
+        shot::press(app.ui.window(), DeckKey::Soft(1));
+        shot::press(app.ui.window(), DeckKey::Soft(3));
+        let raw = app.inspect(|m| m.render().text()).unwrap();
+        assert!(raw.contains("Cap CC1101 + NFC (no GPS)"), "{raw}");
     }
 
-    std::env::set_var("CZ_MOCK_PREFLIGHT", "missing");
+    std::env::set_var("CZ_MOCK_PREFLIGHT", "no-wifi");
 
     let app = cz_wardrive::App::new().unwrap();
     app.ui.show().unwrap();
@@ -79,32 +77,40 @@ fn wardrive_progressive_screens_and_csv() {
     assert_eq!(app.inspect(|m| m.view()).unwrap(), View::Preflight);
     save(&app, "0_preflight");
 
-    // Stage 1a: Ready Home via [6] Demo Mode
+    // Stage 1: live survey, here with demo data
     shot::press(w, DeckKey::Soft(2));
-    assert_eq!(app.inspect(|m| m.view()).unwrap(), View::Ready);
+    assert_eq!(app.inspect(|m| m.view()).unwrap(), View::Survey);
     assert!(shot::pump_until(
         || app
             .inspect(|m| m.wifi_count() == 6 && m.ble_count() == 4)
             .unwrap(),
         Duration::from_secs(2)
     ));
-    let ready_txt = app.inspect(|m| m.render().text()).unwrap();
-    assert!(!ready_txt.contains("VAULT LOCKED"), "{ready_txt}");
+    let survey_txt = app.inspect(|m| m.render().text()).unwrap();
+    assert!(!survey_txt.contains("VAULT LOCKED"), "{survey_txt}");
+    assert!(!survey_txt.contains("HDOP"), "{survey_txt}");
+    assert!(app.inspect(|m| m.render().softkeys[3].usable()).unwrap());
     save(&app, "1_home");
 
-    // Stage 1b: Active Survey view
-    shot::press(w, DeckKey::Enter);
-    assert_eq!(app.inspect(|m| m.view()).unwrap(), View::Survey);
-    let survey_txt = app.inspect(|m| m.render().text()).unwrap();
-    assert!(!survey_txt.contains("HDOP"), "{survey_txt}");
-    save(&app, "2_active");
-
-    // Save while vault is locked -> tmpfs only
-    shot::press(w, DeckKey::Soft(2));
+    // Recording, then the file: the vault is locked, so it goes to tmpfs only
+    shot::press(w, DeckKey::Soft(4));
+    assert!(app.inspect(|m| m.recording).unwrap());
+    shot::capture().save_png(shot::shot_dir().join("cz-wardrive_2_active.png"));
+    shot::press(w, DeckKey::Soft(4));
+    assert!(!app.inspect(|m| m.recording).unwrap());
     assert_eq!(fs::read_dir(tmpfs.join("cz-wardrive")).unwrap().count(), 1);
     assert!(!captures.join("cz-wardrive").exists());
 
-    // Stage 2b: Detail card via [5] Targets
+    shot::press(w, DeckKey::Soft(2));
+    assert_eq!(app.inspect(|m| m.view()).unwrap(), View::Channels);
+    save(&app, "2a_channels");
+    for _ in 0..13 {
+        shot::press(w, DeckKey::Down);
+    }
+    save(&app, "2a_channels_5g");
+    shot::press(w, DeckKey::Soft(0));
+
+    // Stage 2b: Detail card from the list
     shot::press(w, DeckKey::Soft(1));
     assert_eq!(app.inspect(|m| m.view()).unwrap(), View::Targets);
     shot::press(w, DeckKey::Enter);
