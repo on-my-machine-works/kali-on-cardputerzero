@@ -267,16 +267,16 @@ impl Theme {
                 panel: rgb565(0xf2, 0x78, 0x00),
             },
             Theme::FlipperMono => Chrome {
-                bar_bg: rgb565(0xe4, 0xe4, 0xe4),
+                bar_bg: rgb565(0xee, 0xee, 0xee),
                 border: rgb565(0, 0, 0),
                 pill_idle: rgb565(0xff, 0xff, 0xff),
                 pill_act: rgb565(0, 0, 0),
                 text: rgb565(0, 0, 0),
-                dim: rgb565(0x48, 0x48, 0x48),
+                dim: rgb565(0x6d, 0x6d, 0x6d),
                 accent: rgb565(0, 0, 0),
                 ok: rgb565(0, 0, 0),
                 err: rgb565(0, 0, 0),
-                panel: rgb565(0xf4, 0xf4, 0xf4),
+                panel: rgb565(0xee, 0xee, 0xee),
             },
             Theme::CatppuccinMocha => Chrome {
                 bar_bg: rgb565(0x11, 0x11, 0x1b),    // Crust
@@ -291,16 +291,16 @@ impl Theme {
                 panel: rgb565(0x18, 0x18, 0x25),     // Mantle
             },
             Theme::KaliDark => Chrome {
-                bar_bg: rgb565(12, 24, 48),
-                border: rgb565(36, 62, 102),
-                pill_idle: rgb565(18, 34, 62),
-                pill_act: rgb565(40, 126, 238),
-                text: rgb565(235, 243, 255),
-                dim: rgb565(126, 152, 188),
-                accent: rgb565(56, 196, 255),
-                ok: rgb565(42, 218, 132),
-                err: rgb565(248, 82, 96),
-                panel: rgb565(14, 22, 38),
+                bar_bg: rgb565(0x0c, 0x1c, 0x3a),
+                border: rgb565(0x22, 0x38, 0x5c),
+                pill_idle: rgb565(0x14, 0x22, 0x3a),
+                pill_act: rgb565(0x2c, 0x84, 0xf5),
+                text: rgb565(0xeb, 0xf3, 0xff),
+                dim: rgb565(0x80, 0x98, 0xb9),
+                accent: rgb565(0x38, 0xbc, 0xff),
+                ok: rgb565(0x26, 0xda, 0x84),
+                err: rgb565(0xf8, 0x4e, 0x5c),
+                panel: rgb565(0x0f, 0x16, 0x26),
             },
         }
     }
@@ -346,6 +346,66 @@ mod tests {
             [Theme::KaliDark, Theme::OgFlipper, Theme::FlipperMono, Theme::CatppuccinMocha]
         );
         assert_eq!(from_pref(TPREF_COUNT, Theme::FlipperMono), Theme::FlipperMono);
+    }
+
+    /// The value of `key` in one table of the shell's design tokens.
+    fn token(table: &str, key: &str) -> u16 {
+        const TOKENS: &str = include_str!("../../../crates/flipper-ui/tokens.toml");
+        let hex = TOKENS
+            .lines()
+            .skip_while(|l| l.trim() != format!("[{table}]"))
+            .skip(1)
+            .take_while(|l| !l.starts_with('['))
+            .filter_map(|l| l.split_once('='))
+            .find(|(k, _)| k.trim() == key)
+            .and_then(|(_, v)| v.split('"').nth(1))
+            .unwrap_or_else(|| panic!("no {key} in [{table}]"));
+        let rgb = u32::from_str_radix(&hex[1..], 16).unwrap();
+        rgb565((rgb >> 16) as u8, (rgb >> 8) as u8, rgb as u8)
+    }
+
+    #[test]
+    fn chrome_matches_the_shell_tokens() {
+        let dark =
+            [(Theme::KaliDark, "color"), (Theme::CatppuccinMocha, "palette.catppuccin_mocha")];
+        for (theme, table) in dark {
+            let c = theme.chrome();
+            for (name, ours, key) in [
+                ("bg", theme.bg(), "white"),
+                ("fg", theme.fg(), "black"),
+                ("on_active", theme.on_active(), "press_fg"),
+                ("bar_bg", c.bar_bg, "bar_bg"),
+                ("border", c.border, "divider"),
+                ("pill_idle", c.pill_idle, "pill"),
+                ("pill_act", c.pill_act, "press_bg"),
+                ("text", c.text, "black"),
+                ("dim", c.dim, "status_dim"),
+                ("accent", c.accent, "accent"),
+                ("ok", c.ok, "kali_green"),
+                ("err", c.err, "kali_red"),
+                ("panel", c.panel, "disabled_bg"),
+            ] {
+                assert_eq!(ours, token(table, key), "{table} {name}");
+            }
+        }
+        // The bars here have dark text, so they take the shell's light bar.
+        let (mono, table) = (Theme::FlipperMono, "palette.flipper_mono");
+        let c = mono.chrome();
+        for (name, ours, key) in [
+            ("bg", mono.bg(), "white"),
+            ("fg", mono.fg(), "black"),
+            ("on_active", mono.on_active(), "press_fg"),
+            ("bar_bg", c.bar_bg, "bar_bg_light"),
+            ("border", c.border, "card_stroke"),
+            ("pill_idle", c.pill_idle, "soft_bg"),
+            ("pill_act", c.pill_act, "press_bg"),
+            ("text", c.text, "bar_fg_light"),
+            ("dim", c.dim, "status_dim"),
+            ("accent", c.accent, "accent"),
+            ("panel", c.panel, "disabled_bg"),
+        ] {
+            assert_eq!(ours, token(table, key), "{table} {name}");
+        }
     }
 
     #[test]
