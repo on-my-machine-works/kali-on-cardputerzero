@@ -7,8 +7,8 @@ use std::time::{Duration, Instant};
 
 use cz_cap::gpsd::{parse_gpsd_line, GpsdEvent};
 use cz_cap::{
-    app_hidden, check_preflight, hardware_key, lock_status, loot, ExpectedHardware, GnssLink,
-    LinkEvent, LockOwner, StorageMode,
+    app_hidden, check_preflight, hardware_key, lock_status, loot, set_app_background_active,
+    stop_gpsd_service, ExpectedHardware, GnssLink, LinkEvent, LockOwner, StorageMode,
 };
 use cz_hub::Hub;
 use cz_kit::keys::{self, KeyCtx};
@@ -41,9 +41,7 @@ fn close_link() {
 
 /// Ends the `zmx` session as well: it outlives its client, and its `gpspipe` would keep `gpsd`
 /// and the serial port busy.
-fn stop_gps_log() {
-    let client = GPS_LOG.lock().ok().and_then(|mut g| g.take());
-    let Some(mut client) = client else { return };
+fn stop_gps_log_client(mut client: Child) {
     let kill = Command::new(ZMX)
         .args(["kill", GPS_LOG_SESSION])
         .stdin(Stdio::null())
@@ -63,6 +61,23 @@ fn stop_gps_log() {
     }
     let _ = client.kill();
     let _ = client.wait();
+}
+
+fn stop_gps_log() {
+    let client = GPS_LOG.lock().ok().and_then(|mut g| g.take());
+    if let Some(client) = client {
+        stop_gps_log_client(client);
+    }
+}
+
+fn stop_gps_log_async() {
+    let client = GPS_LOG.lock().ok().and_then(|mut g| g.take());
+    if let Some(client) = client {
+        thread::spawn(move || {
+            stop_gps_log_client(client);
+            stop_gpsd_service();
+        });
+    }
 }
 
 fn stop_active_mon() {
@@ -266,6 +281,7 @@ struct Inner {
     ext_tsv_path: Option<PathBuf>,
     ext_tsv_offset: usize,
     tick: slint::Timer,
+    hide_timer: slint::Timer,
     ticks: u32,
     hidden: bool,
     /// Counts the links, so that an event of an earlier link is not taken for a new one.
@@ -317,12 +333,13 @@ impl Inner {
         for eff in effects {
             match eff {
                 Effect::Quit => {
+                    set_app_background_active(false);
                     if self.model.recording {
                         self.model.recording = false;
                         self.save_recording(true);
                     }
-                    self.stop_survey();
                     self.stop_link();
+                    self.stop_survey();
                     cz_kit::shutdown::quit();
                 }
                 Effect::RetryPreflight => {
@@ -346,8 +363,14 @@ impl Inner {
                 Effect::StartRecording => {
                     self.record_stamp = cz_kit::system::stamp_now();
                     self.recorded_at = Instant::now();
+                    set_app_background_active(true);
+                    self.sync_hidden();
                 }
-                Effect::StopRecording => self.save_recording(true),
+                Effect::StopRecording => {
+                    set_app_background_active(false);
+                    self.save_recording(true);
+                    self.sync_hidden();
+                }
                 Effect::SyncUtc(epoch) => self.sync_utc(epoch),
                 Effect::SaveCsv => self.save_csv(),
                 Effect::SaveGpx => self.save_gpx(),
@@ -364,8 +387,9 @@ impl Inner {
     }
 
     fn check_wifi(&mut self) {
-        let demo = mock_enabled();
-        let hw = if demo || std::env::var_os("CZ_MOCK_PREFLIGHT").is_some() {
+        let mock_check = std::env::var_os("CZ_MOCK_PREFLIGHT").is_some();
+        let demo = mock_enabled() && !mock_check;
+        let hw = if demo || mock_check {
             ExpectedHardware::WardriveGnss
         } else {
             ExpectedHardware::WifiBle
@@ -375,8 +399,8 @@ impl Inner {
 
     fn stop_link(&mut self) {
         self.link_no = self.link_no.wrapping_add(1);
-        stop_gps_log();
         close_link();
+        stop_gps_log_async();
         self.model.clear_fix();
     }
 
@@ -427,6 +451,26 @@ impl Inner {
         }
     }
 
+    fn sync_hidden(&mut self) -> bool {
+        if self.model.stack.root() == state::View::Preflight {
+            return false;
+        }
+        // A recording goes on in the background; a survey that nobody looks at does not.
+        let hidden = app_hidden() && !self.model.recording;
+        if hidden != self.hidden {
+            self.hidden = hidden;
+            if hidden {
+                self.stop_link();
+                self.stop_survey();
+            } else {
+                self.start_survey();
+                self.start_link();
+                self.render();
+            }
+        }
+        hidden
+    }
+
     fn on_tick(&mut self) {
         self.ticks = self.ticks.wrapping_add(1);
         if let Ok(mut g) = GPS_LOG.lock() {
@@ -442,19 +486,7 @@ impl Inner {
             self.recorded_at = Instant::now();
             self.save_recording(false);
         }
-        // A recording goes on in the background; a survey that nobody looks at does not.
-        let hidden = app_hidden() && !self.model.recording;
-        if hidden != self.hidden {
-            self.hidden = hidden;
-            if hidden {
-                self.stop_survey();
-                self.stop_link();
-            } else {
-                self.start_survey();
-                self.start_link();
-            }
-        }
-        if hidden {
+        if self.sync_hidden() {
             return;
         }
         let stealth = cz_kit::system::stealth_active();
@@ -866,8 +898,8 @@ impl App {
         let chrome = ui.global::<DeckChrome>();
         chrome.set_app_title(TITLE.into());
 
-        let demo = mock_enabled();
         let mock_check = std::env::var_os("CZ_MOCK_PREFLIGHT").is_some();
+        let demo = mock_enabled() && !mock_check;
         // Only the Wi-Fi adapter has to be there. It is a look into /sys; the GNSS check runs
         // behind the first screen.
         let hw = if demo || mock_check {
@@ -910,8 +942,9 @@ impl App {
                 ext_tsv_path: None,
                 ext_tsv_offset: 0,
                 tick: slint::Timer::default(),
+                hide_timer: slint::Timer::default(),
                 ticks: 0,
-                hidden: false,
+                hidden: app_hidden(),
                 link_no: 0,
                 gps_key: String::new(),
                 record_stamp: String::new(),
@@ -938,6 +971,12 @@ impl App {
             });
 
         with(|i| {
+            i.hide_timer
+                .start(slint::TimerMode::Repeated, Duration::from_millis(20), || {
+                    with(|i| {
+                        i.sync_hidden();
+                    });
+                });
             i.tick
                 .start(slint::TimerMode::Repeated, Duration::from_secs(1), || {
                     with(Inner::on_tick);
@@ -947,9 +986,11 @@ impl App {
                 // The scan starts other programs, so the first screen comes before it.
                 slint::Timer::single_shot(Duration::from_millis(30), || {
                     with(|i| {
-                        i.start_survey();
-                        i.start_link();
-                        i.render();
+                        if !i.sync_hidden() {
+                            i.start_survey();
+                            i.start_link();
+                            i.render();
+                        }
                     });
                 });
             }
@@ -964,9 +1005,10 @@ impl App {
 
 impl Drop for App {
     fn drop(&mut self) {
+        set_app_background_active(false);
         with(|i| {
-            i.stop_survey();
             i.stop_link();
+            i.stop_survey();
         });
         INNER.with(|c| {
             if let Ok(mut g) = c.try_borrow_mut() {
@@ -980,9 +1022,10 @@ pub fn run() -> Result<(), slint::PlatformError> {
     cz_kit::init_backend_env();
     cz_kit::shutdown::install();
     cz_kit::shutdown::on_exit(|| {
+        set_app_background_active(false);
+        close_link();
         stop_gps_log();
         stop_active_mon();
-        close_link();
         cz_runner::shutdown();
         cz_cap::emergency_teardown();
     });

@@ -200,6 +200,7 @@ struct Inner {
     model: Model,
     backend: Arc<dyn MeshBackend>,
     tick: slint::Timer,
+    hide_timer: slint::Timer,
     ticks: u32,
     toast_timer: slint::Timer,
     shown_toast: String,
@@ -284,19 +285,28 @@ impl Inner {
         }
     }
 
+    fn sync_hidden(&mut self) -> bool {
+        if !self.listening {
+            return false;
+        }
+        let hidden = app_hidden();
+        if hidden != self.hidden {
+            self.hidden = hidden;
+            if hidden {
+                self.stop_gps();
+            } else {
+                self.start_gps();
+                self.render();
+            }
+        }
+        hidden
+    }
+
     fn on_tick(&mut self) {
         self.ticks = self.ticks.wrapping_add(1);
         self.model.stealth = cz_kit::system::stealth_active();
         if self.listening {
-            let hidden = app_hidden();
-            if hidden != self.hidden {
-                self.hidden = hidden;
-                if hidden {
-                    self.stop_gps();
-                } else {
-                    self.start_gps();
-                }
-            }
+            let hidden = self.sync_hidden();
             if !hidden
                 && self.ticks.is_multiple_of(3)
                 && self.gps_key.as_ref().is_some_and(|k| *k != hardware_key())
@@ -367,7 +377,10 @@ impl Inner {
             rt.stop = Some(stop);
             rt.workers = vec![mesh_handle];
         }
-        self.start_gps();
+        self.hidden = app_hidden();
+        if !self.hidden {
+            self.start_gps();
+        }
     }
 
     fn run_effects(&mut self, effects: Vec<Effect>) {
@@ -624,11 +637,12 @@ impl App {
                 model,
                 backend,
                 tick: slint::Timer::default(),
+                hide_timer: slint::Timer::default(),
                 ticks: 0,
                 toast_timer: slint::Timer::default(),
                 shown_toast: String::new(),
                 listening: false,
-                hidden: false,
+                hidden: app_hidden(),
                 gps_no: 0,
                 gps_key: None,
             });
@@ -677,6 +691,12 @@ impl App {
             } else if !sync_preflight {
                 i.run_effects(vec![Effect::RetryPreflight]);
             }
+            i.hide_timer
+                .start(slint::TimerMode::Repeated, Duration::from_millis(20), || {
+                    with(|i| {
+                        i.sync_hidden();
+                    });
+                });
             i.tick
                 .start(slint::TimerMode::Repeated, Duration::from_secs(1), || {
                     with(Inner::on_tick);

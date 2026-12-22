@@ -77,6 +77,7 @@ struct Inner {
     ui: slint::Weak<AppWindow>,
     model: Model,
     tick: slint::Timer,
+    hide_timer: slint::Timer,
     toast_timer: slint::Timer,
     shown_toast: String,
     hidden: bool,
@@ -172,7 +173,7 @@ impl Inner {
         }
     }
 
-    fn on_tick(&mut self) {
+    fn sync_hidden(&mut self) -> bool {
         let hidden = app_hidden();
         if hidden != self.hidden {
             self.hidden = hidden;
@@ -182,9 +183,14 @@ impl Inner {
                 self.stop_link();
             } else {
                 self.start_link();
+                self.render();
             }
         }
-        if hidden {
+        hidden
+    }
+
+    fn on_tick(&mut self) {
+        if self.sync_hidden() {
             return;
         }
         self.model.stealth = cz_kit::system::stealth_active();
@@ -279,14 +285,16 @@ impl App {
         let ready = preflight.ready;
         let model = Model::new(demo, stealth, preflight);
 
+        let initial_hidden = app_hidden();
         INNER.with(|c| {
             *c.borrow_mut() = Some(Inner {
                 ui: ui.as_weak(),
                 model,
                 tick: slint::Timer::default(),
+                hide_timer: slint::Timer::default(),
                 toast_timer: slint::Timer::default(),
                 shown_toast: String::new(),
-                hidden: false,
+                hidden: initial_hidden,
                 link_no: 0,
             });
         });
@@ -311,9 +319,15 @@ impl App {
             });
 
         with(|i| {
-            if ready || !sync_preflight {
+            if (ready || !sync_preflight) && !i.hidden {
                 i.start_link();
             }
+            i.hide_timer
+                .start(slint::TimerMode::Repeated, Duration::from_millis(20), || {
+                    with(|i| {
+                        i.sync_hidden();
+                    });
+                });
             i.tick
                 .start(slint::TimerMode::Repeated, Duration::from_secs(1), || {
                     with(Inner::on_tick);

@@ -92,14 +92,48 @@ fn wardrive_progressive_screens_and_csv() {
     assert!(app.inspect(|m| m.render().softkeys[3].usable()).unwrap());
     save(&app, "1_home");
 
+    let old_xdg = std::env::var_os("XDG_RUNTIME_DIR");
+    std::env::set_var("XDG_RUNTIME_DIR", &dir);
+    std::env::set_var("FLIPCTL_HOSTED", "1");
+    let hidden_note = dir.join(format!("hidden-{}", std::process::id()));
+    let active_note = dir.join(format!("active-{}", std::process::id()));
+
     // Recording, then the file: the vault is locked, so it goes to tmpfs only
     shot::press(w, DeckKey::Soft(4));
     assert!(app.inspect(|m| m.recording).unwrap());
+    assert!(active_note.exists(), "recording marks app background-active");
+    fs::write(&hidden_note, "").unwrap();
+    assert!(
+        !shot::pump_until(
+            || app.inspect(|m| !m.running).unwrap(),
+            Duration::from_millis(60)
+        ),
+        "recording survey keeps running while hidden"
+    );
+    fs::remove_file(&hidden_note).unwrap();
     shot::capture().save_png(shot::shot_dir().join("cz-wardrive_2_active.png"));
     shot::press(w, DeckKey::Soft(4));
     assert!(!app.inspect(|m| m.recording).unwrap());
+    assert!(!active_note.exists(), "stopping recording clears active note");
     assert_eq!(fs::read_dir(tmpfs.join("cz-wardrive")).unwrap().count(), 1);
     assert!(!captures.join("cz-wardrive").exists());
+
+    fs::write(&hidden_note, "").unwrap();
+    assert!(
+        shot::pump_until(
+            || app.inspect(|m| !m.running).unwrap(),
+            Duration::from_millis(80)
+        ),
+        "idle survey pauses promptly when hidden"
+    );
+    fs::remove_file(&hidden_note).unwrap();
+    assert!(
+        shot::pump_until(
+            || app.inspect(|m| m.running).unwrap(),
+            Duration::from_millis(80)
+        ),
+        "idle survey resumes when brought back in front"
+    );
 
     shot::press(w, DeckKey::Soft(2));
     assert_eq!(app.inspect(|m| m.view()).unwrap(), View::Channels);
@@ -128,6 +162,11 @@ fn wardrive_progressive_screens_and_csv() {
     assert_eq!(app.inspect(|m| m.view()).unwrap(), View::Help);
     save(&app, "4_help");
 
+    std::env::remove_var("FLIPCTL_HOSTED");
+    match old_xdg {
+        Some(v) => std::env::set_var("XDG_RUNTIME_DIR", v),
+        None => std::env::remove_var("XDG_RUNTIME_DIR"),
+    }
     for k in [
         "CZ_HUB_PATH",
         "CZ_CAPTURES_DIR",
