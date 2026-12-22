@@ -1,7 +1,11 @@
 //! cz-jack: passive Ethernet port, LLDP/CDP and VLAN profiler.
 //!
-//! Before listening, the zero-TX guard (`cz-jack-guard on <iface>`, run with
-//! `sudo -n` through a narrow sudoers rule) stops the interface from talking:
+//! A port with no carrier or no address is isolated before listening. A link
+//! that is already in use is only observed, and keeps its addresses and routes
+//! until the user picks `Isolate`.
+//!
+//! The zero-TX guard (`cz-jack-guard on <iface>`, run with `sudo -n` through a
+//! narrow sudoers rule) stops the interface from talking:
 //! IPv6 off (no router solicitation, DAD or MLD) and NetworkManager hands off
 //! (no DHCP client). Then a passive tshark decodes LLDP, CDP, STP, EAPOL,
 //! 802.1Q, ARP and DHCP. The `[TX: n PKT]` chip is measured from sysfs, not
@@ -349,7 +353,8 @@ impl App {
         let present = cz_kit::system::interfaces();
         let ifaces = cz_kit::system::wired_first(present);
         let iface = std::env::var("CZ_JACK_IFACE").ok().or_else(|| ifaces.first().cloned()).unwrap_or_else(|| cz_kit::system::LAN.into());
-        let model = Model::new(iface, ifaces, cz_kit::system::stealth_active(), cz_hub::time::now_unix());
+        let mut model = Model::new(iface, ifaces, cz_kit::system::stealth_active(), cz_hub::time::now_unix());
+        model.assess();
         INNER.with(|c| {
             *c.borrow_mut() = Some(Inner {
                 ui: ui.as_weak(),
@@ -400,6 +405,7 @@ impl App {
                 effects.extend(i.model.apply(Msg::Counters { t, c }));
             }
             let l = cz_kit::system::link(&iface);
+            effects.extend(i.model.apply(Msg::Carrier(l.carrier)));
             if l.carrier {
                 effects.extend(i.model.apply(Msg::Speed(l.summary())));
             }

@@ -46,7 +46,7 @@ pub fn tshark_argv(iface: &str) -> Vec<String> {
     .collect()
 }
 
-/// A 2 MiB `.pcapng` snippet of the same frames, for `[8] Save`.
+/// A 2 MiB `.pcapng` snippet of the same frames, for `Save`.
 pub fn dumpcap_argv(iface: &str, path: &str) -> Vec<String> {
     [
         "dumpcap",

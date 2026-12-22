@@ -1,12 +1,14 @@
 //! cz-jack state: everything a switch port reveals to a silent listener, the
 //! zero-TX guard, and the explicit (stealth-locked) DHCP lease mode.
+//!
+//! A port that is idle when the app opens is isolated at once. A link that is
+//! already in use is only observed until the user asks to isolate it.
 
 use std::collections::BTreeMap;
 
 use cz_hub::{Kind, Target};
 use cz_kit::geometry::{fit, fit_px};
 use cz_kit::keys::DeckKey;
-use cz_kit::nav::ViewStack;
 use cz_kit::screen::{Body, Col, Detail, Screen, Table};
 use cz_kit::{Chip, Kv, ListNav, Row, Softkey, Tone};
 use serde::Serialize;
@@ -47,6 +49,9 @@ impl View {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 pub enum Mode {
+    /// The link was in use: listen without touching its addresses or routes.
+    Observe,
+    /// Isolated by the zero-TX guard.
     Passive,
     Lease,
     Clone,
@@ -108,6 +113,7 @@ pub enum Msg {
     /// Link speed/duplex summary from sysfs (`100M Full`).
     Speed(String),
     Counters { t: f64, c: Counters },
+    Carrier(bool),
     Guard(Result<bool, String>),
     Permaddr(String),
     Lease(Result<String, String>),
@@ -148,7 +154,6 @@ struct Report<'a> {
 pub struct Model {
     pub iface: String,
     pub ifaces: Vec<String>,
-    pub stack: ViewStack<View>,
     pub view: View,
     pub mode: Mode,
     pub stealth: bool,
@@ -161,6 +166,11 @@ pub struct Model {
     pub endpoints: Vec<Endpoint>,
     pub permaddr: Option<String>,
     pub clone_override: Option<CloneOverride>,
+    /// Whether an interface carries a working link (a field for the tests).
+    pub link_live: fn(&str) -> bool,
+    /// The isolation under way was asked for on a live link.
+    from_live: bool,
+    carrier: Option<bool>,
     gen: u64,
     link: Option<IpLink>,
     speed: String,
@@ -187,7 +197,6 @@ impl Model {
         Self {
             iface,
             ifaces,
-            stack: ViewStack::new(View::Switch),
             view: View::Switch,
             mode: Mode::Passive,
             stealth,
@@ -199,6 +208,9 @@ impl Model {
             endpoints: Vec::new(),
             permaddr: None,
             clone_override: None,
+            link_live: cz_kit::system::link_live,
+            from_live: false,
+            carrier: None,
             gen: 0,
             link: None,
             speed: String::new(),
@@ -226,24 +238,60 @@ impl Model {
     }
 
     fn set_view(&mut self, view: View) {
-        self.stack.reset(view);
-        self.view = self.stack.current();
+        self.view = view;
     }
 
     fn vi(&self) -> usize {
         View::ALL.iter().position(|v| *v == self.view).unwrap_or(0)
     }
 
-    /// Guard the interface, then listen. Nothing is sent.
+    /// Choose how to start on this interface: a link in use is not disturbed.
+    pub fn assess(&mut self) {
+        self.mode = if (self.link_live)(&self.iface) { Mode::Observe } else { Mode::Passive };
+    }
+
+    /// Guard an idle interface, or leave a live one as it is, then listen.
+    /// Listening itself sends nothing.
     pub fn start(&mut self, out: &mut Vec<Effect>) {
+        self.assess();
+        self.tx0 = None;
+        if self.mode == Mode::Passive {
+            out.push(Effect::Guard { iface: self.iface.clone(), on: true });
+        }
+        self.listen(out);
+        out.push(Effect::ActiveIface(self.iface.clone()));
+    }
+
+    fn listen(&mut self, out: &mut Vec<Effect>) {
         self.gen += 1;
         self.capturing = true;
         self.error = None;
-        self.tx0 = None;
         self.start_t = None;
-        out.push(Effect::Guard { iface: self.iface.clone(), on: true });
         out.push(Effect::Capture { gen: self.gen, iface: self.iface.clone() });
-        out.push(Effect::ActiveIface(self.iface.clone()));
+    }
+
+    /// Silence the interface now, whatever it was doing.
+    fn isolate(&mut self, out: &mut Vec<Effect>) {
+        self.from_live = self.mode == Mode::Observe;
+        self.mode = Mode::Passive;
+        self.guard = None;
+        self.tx0 = None;
+        self.lease_ip = None;
+        out.push(Effect::Guard { iface: self.iface.clone(), on: true });
+        if !self.capturing {
+            self.listen(out);
+        }
+        self.toast = "Isolating…".into();
+    }
+
+    /// Whether the helper changed the interface and must put it back.
+    fn needs_release(&self) -> bool {
+        self.clone_override.is_some()
+            || match self.mode {
+                Mode::Lease | Mode::Clone => true,
+                Mode::Passive => self.guard == Some(true),
+                Mode::Observe => self.guard.is_some(),
+            }
     }
 
     fn forget(&mut self) {
@@ -260,6 +308,8 @@ impl Model {
         self.dhcp.clear();
         self.eapol = None;
         self.last = None;
+        self.carrier = None;
+        self.from_live = false;
         self.rx_rate = None;
         self.mc_rate = None;
         self.tx_now = None;
@@ -562,6 +612,7 @@ impl Model {
         v.push(Kv::new("RX bcast+mc", rate(self.mc_rate)));
         let (tx, tone) = match (self.tx_delta(), self.mode) {
             (Some(0), _) => ("0 packets".to_string(), Tone::Ok),
+            (Some(n), Mode::Observe) => (format!("{n} packets (live link)"), Tone::Fg),
             (Some(n), Mode::Passive) => (format!("{n} packets!"), Tone::Bad),
             (Some(n), Mode::Lease) => (format!("{n} packets (lease)"), Tone::Warn),
             (Some(n), Mode::Clone) => (format!("{n} packets (clone)"), Tone::Warn),
@@ -569,7 +620,8 @@ impl Model {
         };
         v.push(Kv::new("TX since start", tx).tone(tone));
         let mode_str = match self.mode {
-            Mode::Passive => "Passive listen",
+            Mode::Observe => "Observe, link untouched",
+            Mode::Passive => "Passive, isolated",
             Mode::Lease => "DHCP lease",
             Mode::Clone => "MAC override + DHCP",
         };
@@ -581,6 +633,7 @@ impl Model {
             Some(true) => ("on: no IPv6 RS/DAD, no DHCP".to_string(), Tone::Ok),
             Some(false) if self.iface.starts_with("wl") => ("Wi-Fi STA: kept associated".to_string(), Tone::Dim),
             Some(false) => ("OFF: helper unavailable".to_string(), Tone::Warn),
+            None if self.mode == Mode::Observe => ("off: live link kept".to_string(), Tone::Dim),
             None if self.mode == Mode::Lease => ("off (lease)".to_string(), Tone::Dim),
             None if self.mode == Mode::Clone => ("off (cloned MAC)".to_string(), Tone::Warn),
             None => ("…".to_string(), Tone::Dim),
@@ -680,50 +733,32 @@ impl Model {
                     self.toast = "Nothing to share".into();
                 }
             }
-            DeckKey::Esc => {
-                if !self.stack.at_root() {
-                    self.stack.pop();
-                    self.view = self.stack.current();
-                } else {
-                    out.push(Effect::StopCapture);
-                    if self.mode != Mode::Passive || self.clone_override.is_some() || self.guard == Some(true) {
-                        out.push(Effect::Guard { iface: self.iface.clone(), on: false });
-                    }
-                    out.push(Effect::Quit);
-                }
-            }
-            DeckKey::Soft(0) => {
-                let sk = &self.softkeys()[0];
-                if self.mode == Mode::Clone {
-                    self.restore_passive(out);
-                } else if self.view == View::Neighbors {
-                    if sk.locked {
-                        self.toast = "Stealth: clone locked".into();
-                    } else if let Some(ep) = self.navs[2].selected(&self.endpoints).cloned() {
-                        self.mode = Mode::Clone;
-                        self.guard = None;
-                        self.lease_ip = None;
-                        self.clone_override = Some(CloneOverride {
-                            mac: ep.mac.clone(),
-                            observed_ip: ep.ip.clone(),
-                            observed_vlan: ep.vlan,
-                            proto_tag: ep.proto_tag(),
-                            lease: None,
-                        });
-                        self.toast = format!("Clone ..{}", mac_suffix(&ep.mac));
-                        out.push(Effect::Clone { iface: self.iface.clone(), mac: ep.mac });
-                    } else {
-                        self.toast = "No neighbor MAC".into();
-                    }
-                } else if sk.locked {
-                    self.toast = "Stealth: lease locked".into();
-                } else {
-                    self.toggle_mode(out);
-                }
-            }
-            DeckKey::Soft(1) => self.next_iface(out),
-            DeckKey::Soft(2) => self.set_view(self.view.step(1)),
-            DeckKey::Soft(3) => {
+            DeckKey::Esc => self.close(out),
+            DeckKey::Enter if !self.capturing && self.gen > 0 => self.listen(out),
+            DeckKey::Soft(n) => return self.soft(n, out),
+            _ => return false,
+        }
+        true
+    }
+
+    fn close(&mut self, out: &mut Vec<Effect>) {
+        out.push(Effect::StopCapture);
+        if self.needs_release() {
+            out.push(Effect::Guard { iface: self.iface.clone(), on: false });
+        }
+        out.push(Effect::Quit);
+    }
+
+    fn soft(&mut self, n: u8, out: &mut Vec<Effect>) -> bool {
+        let Some(sk) = self.softkeys().into_iter().nth(n as usize) else { return false };
+        if sk.locked {
+            self.toast = format!("Stealth: {} locked", sk.label.to_lowercase());
+            return true;
+        }
+        match sk.label.as_str() {
+            "Close" => self.close(out),
+            "Iface" => self.next_iface(out),
+            "ToHub" => {
                 let ts = self.hub_targets();
                 if ts.is_empty() {
                     self.toast = "Nothing found yet".into();
@@ -732,10 +767,34 @@ impl Model {
                     out.push(Effect::Publish(ts));
                 }
             }
-            DeckKey::Soft(4) => self.save(out),
-            _ => return false,
+            "Lease" if sk.enabled => self.toggle_mode(out),
+            "Save" => self.save(out),
+            "Isolate" => self.isolate(out),
+            "Restore" => self.restore_passive(out),
+            "Clone" => self.clone_selected(out),
+            "Listen" if sk.enabled => self.listen(out),
+            _ => {}
         }
         true
+    }
+
+    fn clone_selected(&mut self, out: &mut Vec<Effect>) {
+        let Some(ep) = self.navs[2].selected(&self.endpoints).cloned() else {
+            self.toast = "No neighbor MAC".into();
+            return;
+        };
+        self.mode = Mode::Clone;
+        self.guard = None;
+        self.lease_ip = None;
+        self.clone_override = Some(CloneOverride {
+            mac: ep.mac.clone(),
+            observed_ip: ep.ip.clone(),
+            observed_vlan: ep.vlan,
+            proto_tag: ep.proto_tag(),
+            lease: None,
+        });
+        self.toast = format!("Clone ..{}", mac_suffix(&ep.mac));
+        out.push(Effect::Clone { iface: self.iface.clone(), mac: ep.mac });
     }
 
     fn restore_passive(&mut self, out: &mut Vec<Effect>) {
@@ -755,19 +814,13 @@ impl Model {
 
     fn toggle_mode(&mut self, out: &mut Vec<Effect>) {
         match self.mode {
-            Mode::Passive => {
+            Mode::Observe | Mode::Passive => {
                 self.mode = Mode::Lease;
                 self.guard = None;
                 out.push(Effect::Lease { iface: self.iface.clone() });
                 self.toast = "Requesting lease…".into();
             }
-            Mode::Lease => {
-                self.mode = Mode::Passive;
-                self.tx0 = None;
-                self.lease_ip = None;
-                out.push(Effect::Guard { iface: self.iface.clone(), on: true });
-                self.toast = "Passive".into();
-            }
+            Mode::Lease => self.isolate(out),
             Mode::Clone => self.restore_passive(out),
         }
     }
@@ -778,12 +831,11 @@ impl Model {
             return;
         }
         out.push(Effect::StopCapture);
-        if self.mode != Mode::Passive || self.clone_override.is_some() || self.guard == Some(true) {
+        if self.needs_release() {
             out.push(Effect::Guard { iface: self.iface.clone(), on: false });
         }
         let i = self.ifaces.iter().position(|x| *x == self.iface).map(|i| i + 1).unwrap_or(0) % self.ifaces.len();
         self.iface = self.ifaces[i].clone();
-        self.mode = Mode::Passive;
         self.guard = None;
         self.forget();
         self.toast = format!("Iface {}", self.iface);
@@ -848,7 +900,7 @@ impl Model {
             Msg::Link(l) if l.name == self.iface || self.link.is_none() => {
                 if let Some(pm) = &l.permaddr {
                     self.permaddr = Some(pm.clone());
-                } else if self.permaddr.is_none() && self.clone_override.is_none() && self.mode == Mode::Passive {
+                } else if self.permaddr.is_none() && self.clone_override.is_none() && matches!(self.mode, Mode::Observe | Mode::Passive) {
                     self.permaddr = normalize_unicast_mac(&l.mac);
                 }
                 self.link = Some(l);
@@ -874,9 +926,25 @@ impl Model {
                     self.clock = t;
                 }
             }
+            Msg::Carrier(up) => {
+                // A capture lasts half a minute. The cable often goes in later,
+                // and what the port says then is what the user came for.
+                let plugged = up && self.carrier == Some(false);
+                self.carrier = Some(up);
+                if plugged && !self.capturing && matches!(self.mode, Mode::Observe | Mode::Passive) {
+                    self.listen(&mut out);
+                }
+            }
             Msg::Guard(r) => {
                 if self.mode == Mode::Passive {
-                    self.guard = Some(matches!(r, Ok(true)));
+                    let on = matches!(r, Ok(true));
+                    self.guard = Some(on);
+                    if !on && self.from_live {
+                        // Still a live link, so do not call it passive.
+                        self.mode = Mode::Observe;
+                        self.toast = "Not isolated".into();
+                    }
+                    self.from_live = false;
                     if let Err(e) = r {
                         self.toast = fit(&format!("Guard: {e}"), 17);
                     }
@@ -941,28 +1009,34 @@ impl Model {
         out
     }
 
-    /// Brief softkeys: `[4] Mode | [5] Iface | [6] Tab | [7] ToHub | [8] Save`.
+    /// `[4] Close | [5] Iface or ToHub | [6] Lease | [7] Save | [8] primary`.
+    /// Left and Right step through the views.
     pub fn softkeys(&self) -> Vec<Softkey> {
-        let slot0 = if self.mode == Mode::Clone {
-            Softkey::new("Restore").active(true)
-        } else if self.view == View::Neighbors {
-            Softkey::probe("Clone", self.stealth).enabled(!self.endpoints.is_empty())
-        } else {
-            let mode_label = if self.mode == Mode::Passive { "Lease" } else { "Passive" };
-            Softkey::probe(mode_label, self.stealth && self.mode == Mode::Passive).active(self.mode == Mode::Lease)
+        let primary = match self.mode {
+            Mode::Clone => Softkey::new("Restore").active(true),
+            _ if self.view == View::Neighbors => Softkey::probe("Clone", self.stealth).enabled(!self.endpoints.is_empty()),
+            Mode::Observe | Mode::Lease => Softkey::new("Isolate"),
+            Mode::Passive if self.guard == Some(false) && !self.iface.starts_with("wl") => Softkey::new("Isolate"),
+            Mode::Passive => Softkey::new("Listen").enabled(!self.capturing),
         };
         vec![
-            slot0,
-            Softkey::new("Iface"),
-            Softkey::new("Tab"),
-            Softkey::new("ToHub"),
+            Softkey::close(false),
+            Softkey::new(match self.view {
+                View::Switch | View::Health => "Iface",
+                View::Vlans | View::Neighbors => "ToHub",
+            }),
+            Softkey::probe("Lease", self.stealth && self.mode != Mode::Lease)
+                .active(self.mode == Mode::Lease)
+                .enabled(self.mode != Mode::Clone),
             Softkey::new("Save"),
+            primary,
         ]
     }
 
     fn tx_chip(&self) -> Chip {
         match (self.tx_delta(), self.mode) {
             (Some(0), _) => Chip::new("[TX: 0 PKT]", Tone::Ok),
+            (Some(n), Mode::Observe) => Chip::new(format!("[TX: {} PKT]", cz_kit::fit(&n.to_string(), 4)), Tone::Dim),
             (Some(n), Mode::Passive) => Chip::new(format!("[TX: {} PKT]", cz_kit::fit(&n.to_string(), 4)), Tone::Bad),
             (Some(n), Mode::Lease | Mode::Clone) => {
                 Chip::new(format!("[TX: {} PKT]", cz_kit::fit(&n.to_string(), 4)), Tone::Warn)
@@ -977,6 +1051,7 @@ impl Model {
     pub fn render(&self) -> Screen {
         let nav = &self.navs[self.vi()];
         let listening = match (self.capturing, self.gen) {
+            (true, _) if self.mode == Mode::Observe => format!("Observing {} (link kept)…", self.iface),
             (true, _) => format!("Listening on {} (zero TX)…", self.iface),
             (false, 0) => "Starting…".into(),
             (false, _) => "Capture stopped".into(),
@@ -994,7 +1069,7 @@ impl Model {
                         let it = &items[i];
                         Row::new([it.kind.to_string(), fit_px(&it.value, 114), fit_px(&it.detail, 134)]).tone(it.tone)
                     })
-                    .header("Seen passively   Enter/[7] ToHub: share")
+                    .header("Seen passively")
                     .empty(empty),
                 )
             }
@@ -1009,7 +1084,7 @@ impl Model {
                         ),
                         None => format!("CLONED ..{}  DHCPv4 check…", mac_suffix(&ov.mac)),
                     },
-                    None => "Observed L2 endpoints   [4] Clone  Enter: Hub".to_string(),
+                    None => "Observed L2 endpoints".to_string(),
                 };
                 Body::Table(
                     Table::windowed(Self::NEIGHBOR_COLS, nav, |i| {
@@ -1050,6 +1125,7 @@ impl Model {
             View::Health => {
                 let kvs = self.health_kvs();
                 let state = match (&self.mode, &self.clone_override) {
+                    (Mode::Observe, _) => "OBSERVE".to_string(),
                     (Mode::Passive, _) => "PASSIVE".to_string(),
                     (Mode::Lease, _) => "LEASE".to_string(),
                     (Mode::Clone, Some(ov)) => format!("CLONED ..{}", mac_suffix(&ov.mac)),
@@ -1061,12 +1137,13 @@ impl Model {
         let mode_chip = match (&self.mode, &self.clone_override) {
             (Mode::Clone, Some(ov)) => Chip::new(format!("[CLONED {}]", mac_suffix(&ov.mac)), Tone::Warn),
             (Mode::Clone, None) => Chip::new("[CLONED]", Tone::Warn),
+            (Mode::Observe, _) => Chip::new("[OBSERVE]", Tone::Accent),
             (Mode::Passive, _) if self.stealth => Chip::new("[STEALTH]", Tone::Warn),
             (Mode::Passive, _) => Chip::new("[PASSIVE]", Tone::Ok),
             (Mode::Lease, _) => Chip::new("[LEASE]", Tone::Warn),
         };
         Screen {
-            title: self.view.title().to_string(),
+            title: format!("< {} >", self.view.title()),
             chips: vec![mode_chip, self.tx_chip()],
             softkeys: self.softkeys(),
             busy: self.capturing,
@@ -1085,6 +1162,7 @@ mod tests {
 
     fn model() -> Model {
         let mut m = Model::new("eth0".into(), vec!["eth0".into(), "usb0".into()], false, 1_796_342_400);
+        m.link_live = |_| false;
         let mut out = Vec::new();
         m.start(&mut out);
         assert_eq!(out[0], Effect::Guard { iface: "eth0".into(), on: true }, "guard before listening");
@@ -1094,6 +1172,24 @@ mod tests {
         m.apply(Msg::Frames { gen: 1, frames });
         m.apply(Msg::Link(parse_ip_link(&read_fixture("jack/ip_link_eth0.json").unwrap()).unwrap()));
         m
+    }
+
+    /// A link that carries traffic when the app opens.
+    fn live_model() -> Model {
+        let mut m = Model::new("eth0".into(), vec!["eth0".into(), "usb0".into()], false, 1_796_342_400);
+        m.link_live = |i| i == "eth0";
+        let mut out = Vec::new();
+        m.start(&mut out);
+        assert_eq!(
+            out,
+            [Effect::Capture { gen: 1, iface: "eth0".into() }, Effect::ActiveIface("eth0".into())],
+            "a live link is not touched"
+        );
+        m
+    }
+
+    fn labels(m: &Model) -> Vec<String> {
+        m.softkeys().into_iter().map(|k| k.label).collect()
     }
 
     fn press(m: &mut Model, k: DeckKey) -> Vec<Effect> {
@@ -1106,7 +1202,7 @@ mod tests {
     fn switch_view() {
         let m = model();
         let s = m.render();
-        assert_eq!(s.title, "Switch & Port");
+        assert_eq!(s.title, "< Switch & Port >");
         let t = s.text();
         for want in ["System: core-sw1.corp.lan", "Port ID: Gi1/0/24", "Mgmt IP: 10.0.20.2", "Native VLAN: 20", "Voice VLAN: 120"] {
             assert!(t.contains(want), "{want}\n{t}");
@@ -1128,7 +1224,8 @@ mod tests {
         assert!(has("STP", "root 24576.20"));
         assert!(has("SUBNET", "10.0.20.0/24") && has("GW", "10.0.20.1") && has("DHCP", "10.0.20.1"));
         assert!(items.iter().any(|i| i.kind == "SUBNET" && i.detail.contains("v30")), "{items:?}");
-        let out = press(&mut m, DeckKey::Soft(3));
+        assert_eq!(labels(&m), ["Close", "ToHub", "Lease", "Save", "Listen"]);
+        let out = press(&mut m, DeckKey::Soft(1));
         let [Effect::Publish(ts)] = &out[..] else { panic!("{out:?}") };
         assert_eq!((ts[0].kind, ts[0].value.as_str(), ts[0].label.as_str()), (Kind::Cidr, "10.0.20.0/24", "DHCP subnet"));
         assert!(ts.iter().any(|t| t.label == "Default GW" && t.value == "10.0.20.1"));
@@ -1169,22 +1266,25 @@ mod tests {
     #[test]
     fn lease_mode_and_stealth() {
         let mut m = model();
-        let s = m.render();
-        let labels: Vec<&str> = s.softkeys.iter().map(|k| k.label.as_str()).collect();
-        assert_eq!(labels, ["Lease", "Iface", "Tab", "ToHub", "Save"]);
-        let out = press(&mut m, DeckKey::Soft(0));
+        assert_eq!(labels(&m), ["Close", "Iface", "Lease", "Save", "Listen"]);
+        let out = press(&mut m, DeckKey::Soft(2));
         assert_eq!(out, vec![Effect::Lease { iface: "eth0".into() }]);
         m.apply(Msg::Lease(Ok("10.0.20.77".into())));
         assert_eq!(m.render().toast, "Lease 10.0.20.77");
-        assert!(m.render().softkeys[0].active);
-        assert_eq!(m.render().softkeys[0].label, "Passive");
-        let out = press(&mut m, DeckKey::Soft(0));
-        assert_eq!(out, vec![Effect::Guard { iface: "eth0".into(), on: true }]);
+        assert!(m.render().softkeys[2].active);
+        assert_eq!(m.render().softkeys[4].label, "Isolate");
+        // The primary key and the toggle both end the lease.
+        for k in [DeckKey::Soft(4), DeckKey::Soft(2)] {
+            let out = press(&mut m, k);
+            assert_eq!(out, vec![Effect::Guard { iface: "eth0".into(), on: true }]);
+            assert_eq!((m.mode, m.active_lease_ip()), (Mode::Passive, None));
+            press(&mut m, DeckKey::Soft(2));
+        }
 
         let mut m = model();
         m.stealth = true;
-        assert!(press(&mut m, DeckKey::Soft(0)).is_empty());
-        assert!(m.render().softkeys[0].locked);
+        assert!(press(&mut m, DeckKey::Soft(2)).is_empty());
+        assert!(m.render().softkeys[2].locked);
         assert_eq!(m.render().toast, "Stealth: lease locked");
         assert_eq!(m.render().chips[0].text, "[STEALTH]");
     }
@@ -1192,10 +1292,9 @@ mod tests {
     #[test]
     fn iface_switch_and_exit_restore_guard() {
         let mut m = model();
-        // [6] Tab steps views without pointer input.
-        press(&mut m, DeckKey::Soft(2));
+        press(&mut m, DeckKey::Right);
         assert_eq!(m.view, View::Vlans);
-        // [5] Iface cycles eth0 -> usb0.
+        press(&mut m, DeckKey::Left);
         let out = press(&mut m, DeckKey::Soft(1));
         assert_eq!(out[0], Effect::StopCapture);
         assert_eq!(out[1], Effect::Guard { iface: "eth0".into(), on: false });
@@ -1211,17 +1310,82 @@ mod tests {
         assert_eq!(out, vec![Effect::StopCapture, Effect::Guard { iface: "usb0".into(), on: false }, Effect::Quit]);
 
         // A lease has a DHCP client to stop, with or without a guard before it.
-        for k in [DeckKey::Soft(1), DeckKey::Esc] {
+        for k in [DeckKey::Soft(1), DeckKey::Soft(0), DeckKey::Esc] {
             let mut m = model();
-            press(&mut m, DeckKey::Soft(0));
+            press(&mut m, DeckKey::Soft(2));
             assert_eq!(press(&mut m, k)[1], Effect::Guard { iface: "eth0".into(), on: false });
         }
     }
 
     #[test]
+    fn a_live_link_is_observed_until_isolated() {
+        let mut m = live_model();
+        let c = Counters { tx_packets: 1000, ..Default::default() };
+        m.apply(Msg::Counters { t: 1.0, c });
+        m.apply(Msg::Counters { t: 2.0, c: Counters { tx_packets: 1003, ..c } });
+        let s = m.render();
+        assert_eq!((s.chips[0].text.as_str(), s.chips[1].tone), ("[OBSERVE]", Tone::Dim), "its own traffic is no alarm");
+        assert!(s.text().contains("Observing eth0"), "{}", s.text());
+        assert_eq!(labels(&m), ["Close", "Iface", "Lease", "Save", "Isolate"]);
+        m.stealth = true;
+        assert_eq!(m.render().chips[0].text, "[OBSERVE]");
+        assert!(m.softkeys()[4].usable(), "going silent is never locked");
+
+        // Leaving without isolating leaves the link alone.
+        assert_eq!(press(&mut m, DeckKey::Esc), [Effect::StopCapture, Effect::Quit]);
+
+        assert_eq!(press(&mut m, DeckKey::Soft(4)), [Effect::Guard { iface: "eth0".into(), on: true }]);
+        m.apply(Msg::Guard(Ok(true)));
+        assert_eq!((m.mode, m.guard), (Mode::Passive, Some(true)));
+        assert_eq!(press(&mut m, DeckKey::Soft(0))[1], Effect::Guard { iface: "eth0".into(), on: false });
+    }
+
+    #[test]
+    fn a_refused_isolation_is_not_called_passive() {
+        for refused in [Ok(false), Err("reserved interface".to_string())] {
+            let mut m = live_model();
+            press(&mut m, DeckKey::Soft(4));
+            m.apply(Msg::Guard(refused));
+            assert_eq!(m.mode, Mode::Observe);
+            assert_eq!(m.render().chips[0].text, "[OBSERVE]");
+            assert!(!m.toast.is_empty());
+            assert_eq!(m.softkeys()[4].label, "Isolate", "can be tried again");
+            // The helper may have stopped halfway.
+            assert_eq!(press(&mut m, DeckKey::Esc)[1], Effect::Guard { iface: "eth0".into(), on: false });
+        }
+    }
+
+    #[test]
+    fn each_interface_is_judged_on_its_own() {
+        let mut m = live_model();
+        let out = press(&mut m, DeckKey::Soft(1));
+        assert_eq!(out[0], Effect::StopCapture);
+        assert_eq!(out[1], Effect::Guard { iface: "usb0".into(), on: true }, "eth0 needs no release");
+        let out = press(&mut m, DeckKey::Soft(1));
+        assert!(!out.iter().any(|e| matches!(e, Effect::Guard { on: true, .. })), "{out:?}");
+        assert_eq!(m.mode, Mode::Observe);
+    }
+
+    #[test]
+    fn plugging_in_after_the_capture_ended_listens_again() {
+        let mut m = model();
+        m.apply(Msg::Carrier(false));
+        assert!(m.apply(Msg::Carrier(true)).is_empty(), "still listening");
+        m.apply(Msg::CaptureExited { gen: 1, error: None });
+        assert!(m.apply(Msg::Carrier(true)).is_empty(), "nothing was plugged in");
+        m.apply(Msg::Carrier(false));
+        assert_eq!(m.apply(Msg::Carrier(true)), [Effect::Capture { gen: 2, iface: "eth0".into() }]);
+        assert_eq!(m.guard, Some(true), "the port stays isolated");
+
+        m.apply(Msg::CaptureExited { gen: 2, error: None });
+        assert!(m.softkeys()[4].usable());
+        assert_eq!(press(&mut m, DeckKey::Soft(4)), [Effect::Capture { gen: 3, iface: "eth0".into() }]);
+    }
+
+    #[test]
     fn save_summary() {
         let mut m = model();
-        let out = press(&mut m, DeckKey::Soft(4));
+        let out = press(&mut m, DeckKey::Soft(3));
         let [Effect::Save { name, json }] = &out[..] else { panic!() };
         assert!(name.starts_with("jack_eth0_20261204-"));
         let v: serde_json::Value = serde_json::from_str(json).unwrap();
@@ -1234,6 +1398,7 @@ mod tests {
     #[test]
     fn neighbor_dedup_preserves_vlan_and_filters_self() {
         let mut m = Model::new("eth0".into(), vec!["eth0".into()], false, 1_796_342_400);
+        m.link_live = |_| false;
         m.apply(Msg::Permaddr("52:54:00:f6:8a:7a".into()));
         let mut out = Vec::new();
         m.start(&mut out);
@@ -1280,16 +1445,16 @@ mod tests {
     fn clone_softkey_stealth_lock_and_restore_tracking() {
         let mut m = model();
         // Switch -> Vlans -> Neighbors
-        press(&mut m, DeckKey::Soft(2));
-        press(&mut m, DeckKey::Soft(2));
+        press(&mut m, DeckKey::Right);
+        press(&mut m, DeckKey::Right);
         assert_eq!(m.view, View::Neighbors);
         assert_eq!(m.permaddr.as_deref(), Some("52:54:00:f6:8a:7a"));
-        assert_eq!(m.softkeys()[0].label, "Clone");
+        assert_eq!(m.softkeys()[4].label, "Clone");
 
         m.stealth = true;
-        let sk = &m.softkeys()[0];
+        let sk = &m.softkeys()[4];
         assert!(sk.locked && !sk.usable());
-        assert!(press(&mut m, DeckKey::Soft(0)).is_empty());
+        assert!(press(&mut m, DeckKey::Soft(4)).is_empty());
         assert_eq!(m.mode, Mode::Passive);
         assert_eq!(m.render().toast, "Stealth: clone locked");
 
@@ -1298,15 +1463,15 @@ mod tests {
         for _ in 0..idx {
             press(&mut m, DeckKey::Down);
         }
-        let out = press(&mut m, DeckKey::Soft(0));
+        let out = press(&mut m, DeckKey::Soft(4));
         assert_eq!(out, vec![Effect::Clone { iface: "eth0".into(), mac: "00:50:56:aa:30:07".into() }]);
         assert_eq!(m.mode, Mode::Clone);
         assert_eq!(m.render().chips[0].text, "[CLONED aa:30:07]");
-        assert_eq!(m.softkeys()[0].label, "Restore");
+        assert_eq!(m.softkeys()[4].label, "Restore");
 
         // Even if stealth turns on mid-clone, [Restore] remains usable.
         m.stealth = true;
-        assert!(m.softkeys()[0].usable());
+        assert!(m.softkeys()[4].usable());
 
         let fx = m.apply(Msg::CloneLease(Ok(LeaseInfo {
             ip: "10.0.20.77".into(),
@@ -1323,7 +1488,7 @@ mod tests {
         assert!(screen.text().contains("CLONED"), "{}", screen.text());
         assert!(screen.text().contains("OVERRIDE 10.0.20.77"), "{}", screen.text());
 
-        let out = press(&mut m, DeckKey::Soft(0));
+        let out = press(&mut m, DeckKey::Soft(4));
         assert_eq!(
             out,
             vec![Effect::Restore {
@@ -1336,14 +1501,15 @@ mod tests {
         assert_eq!(m.link.as_ref().unwrap().mac, "52:54:00:f6:8a:7a");
 
         m.stealth = false;
-        press(&mut m, DeckKey::Soft(0));
+        press(&mut m, DeckKey::Soft(4));
         let out = press(&mut m, DeckKey::Esc);
         assert_eq!(out, vec![Effect::StopCapture, Effect::Guard { iface: "eth0".into(), on: false }, Effect::Quit]);
 
         let mut m = model();
-        press(&mut m, DeckKey::Soft(2));
-        press(&mut m, DeckKey::Soft(2));
-        press(&mut m, DeckKey::Soft(0));
+        press(&mut m, DeckKey::Right);
+        press(&mut m, DeckKey::Right);
+        press(&mut m, DeckKey::Soft(4));
+        press(&mut m, DeckKey::Right);
         assert_eq!(press(&mut m, DeckKey::Soft(1))[1], Effect::Guard { iface: "eth0".into(), on: false });
     }
 }
