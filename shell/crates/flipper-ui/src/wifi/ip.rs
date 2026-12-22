@@ -53,16 +53,13 @@ impl Field {
 
     pub fn hint(self, v: Version) -> &'static str {
         match self {
-            Self::Address if v == Version::V4 => "Enter the IPv4 address without the subnet mask.",
-            Self::Address => "Enter the IPv6 address without the prefix length.",
-            Self::Prefix if v == Version::V4 => {
-                "Use a subnet mask or a prefix length from 1 to 32."
-            }
-            Self::Prefix => "Use a prefix length from 1 to 128, usually 64.",
-            Self::Gateway => "Leave blank for no gateway.",
-            Self::Dns1 if v == Version::V4 => "Enter the IPv4 address of your DNS server.",
-            Self::Dns1 => "Enter the IPv6 address of your DNS server.",
-            Self::Dns2 => "Optional second DNS server.",
+            Self::Address if v == Version::V4 => "IPv4 address, no mask.",
+            Self::Address => "IPv6 address, no prefix.",
+            Self::Prefix if v == Version::V4 => "Mask or prefix (1-32).",
+            Self::Prefix => "Prefix 1-128, usually 64.",
+            Self::Gateway => "Blank for no gateway.",
+            Self::Dns1 => "Blank for no DNS.",
+            Self::Dns2 => "Optional second DNS.",
         }
     }
 

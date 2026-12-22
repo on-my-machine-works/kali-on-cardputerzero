@@ -4220,24 +4220,14 @@ fn apply_wifi(
                 if let Some(ssid) = &scan.joining_ssid {
                     (flipper_ui::font::fit(ssid, col_w), vec!["Joining network...".into()])
                 } else if scan.timed_out {
-                    (
-                        "No QR code found".into(),
-                        vec!["Keep the whole code in view".into(), "and try again.".into()],
-                    )
+                    ("No QR code found".into(), vec!["Hold steady and retry.".into()])
                 } else if let Some(err) = &scan.error {
                     (
                         "Scanner unavailable".into(),
-                        vec![
-                            wifi::one_line(err, col_w).into(),
-                            "Close Camera app".into(),
-                            "and try again.".into(),
-                        ],
+                        vec![wifi::one_line(err, col_w).into(), "Close Camera and retry.".into()],
                     )
                 } else {
-                    (
-                        "Scan to join".into(),
-                        vec!["Keep the whole QR code".into(), "in view and hold steady.".into()],
-                    )
+                    ("Scan to join".into(), vec!["Fit the whole code in view.".into()])
                 };
             screen.set_wifi_qr_title(title.into());
             screen.set_wifi_qr_lines(slint::ModelRc::new(slint::VecModel::from(lines)));

@@ -644,7 +644,7 @@ mod tests {
         let active = show(Some(camera), false);
         assert_ne!(starting, active);
         assert_eq!(screen.get_wifi_qr_countdown(), "14s remaining");
-        assert_eq!(slint::Model::row_count(&screen.get_wifi_qr_lines()), 2);
+        assert_eq!(slint::Model::row_count(&screen.get_wifi_qr_lines()), 1);
         assert_eq!(shown(&screen).unwrap(), ["Cancel", "", "Zoom 1x", "", "+10s"]);
         assert_ne!(show(None, true), active);
         assert!(screen.get_wifi_qr_countdown().is_empty());
