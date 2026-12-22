@@ -41,7 +41,7 @@ fn every_view_renders_inside_chrome() {
     shot::press(w, DeckKey::Enter);
     assert!(shot::pump_until(|| app.inspect(|m| !m.busy()).unwrap(), WAIT), "dig never finished");
     let s = app.inspect(|m| m.render()).unwrap();
-    assert_eq!(s.title, "DNS kali.org");
+    assert_eq!(s.title, "< DNS > kali.org");
     assert_eq!(s.table().unwrap().rows.len(), 5, "{}", s.text());
     save("dns");
 
@@ -51,8 +51,8 @@ fn every_view_renders_inside_chrome() {
     save("dns_detail");
     shot::press(w, DeckKey::Back);
 
-    // [6] View: DNS -> MTR (5 hops per viewport), streamed through the 15 Hz throttle.
-    shot::press(w, DeckKey::Soft(2));
+    // DNS -> MTR (5 hops per viewport), streamed through the 15 Hz throttle.
+    shot::press(w, DeckKey::Right);
     assert!(shot::pump_until(|| app.inspect(|m| !m.busy()).unwrap(), WAIT), "mtr never finished");
     let s = app.inspect(|m| m.render()).unwrap();
     assert_eq!(s.table().unwrap().rows.len(), 5, "{}", s.text());
@@ -71,20 +71,20 @@ fn every_view_renders_inside_chrome() {
     }
     save("tls_cert");
 
-    // Enter on a SAN line -> pivot sheet, [7] shares the token on the hub.
+    // Enter on a SAN line -> pivot sheet, ToHub shares the token on the hub.
     for _ in 0..12 {
         shot::press(w, DeckKey::Down);
     }
     shot::press(w, DeckKey::Enter);
     assert_eq!(app.inspect(|m| m.level()).unwrap(), Level::Pivot);
     save("pivot");
-    shot::press(w, DeckKey::Soft(3));
+    shot::press(w, DeckKey::Soft(2));
     let hub = Hub::open().read();
     assert_eq!(hub.recent_targets[0].source, "cz-lookglass", "{hub:?}");
 
-    // [8] Save writes a JSON report under ~/captures/lookglass.
+    // Export writes a JSON report under ~/captures/lookglass.
     shot::press(w, DeckKey::Back);
-    shot::press(w, DeckKey::Soft(4));
+    shot::press(w, DeckKey::Soft(3));
     let saved: Vec<_> = std::fs::read_dir(dir.join("captures/lookglass")).unwrap().collect();
     assert_eq!(saved.len(), 1);
 

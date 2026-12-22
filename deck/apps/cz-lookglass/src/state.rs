@@ -48,7 +48,7 @@ pub enum Level {
     Pivot,
 }
 
-/// A resolver choice for `[5] Rslvr`: label and `@server` (None = system).
+/// A resolver choice for `Rslvr`: label and `@server` (None = system).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Resolver {
     pub label: String,
@@ -103,7 +103,7 @@ pub enum Msg {
     Saved(Result<String, String>),
 }
 
-/// The JSON report `[8] Export` writes.
+/// The JSON report `Export` writes.
 #[derive(Serialize)]
 struct Report<'a> {
     app: &'static str,
@@ -393,7 +393,7 @@ impl Model {
                 }
                 let toks = self.selected_tokens();
                 if !toks.is_empty() {
-                    items.push(Kv::new("Pivot", format!("{} token(s) — Enter/[7]", toks.len())).tone(Tone::Accent));
+                    items.push(Kv::new("Pivot", format!("{} found here", toks.len())).tone(Tone::Accent));
                 }
                 self.detail_heading = format!("{}  {}", r.name, ty);
                 self.detail_items = items;
@@ -413,7 +413,7 @@ impl Model {
                 } else {
                     Tone::Ok
                 };
-                let mut items = vec![
+                let items = vec![
                     Kv::new("Hop", format!("#{}", h.idx + 1)).tone(Tone::Accent),
                     Kv::new("Host", h.name.clone().unwrap_or_else(|| "-".into())),
                     Kv::new("IP", h.ip.clone().unwrap_or_else(|| "??? (no reply)".into())),
@@ -423,10 +423,6 @@ impl Model {
                     Kv::new("Avg", fmt(h.avg_ms())),
                     Kv::new("Worst", fmt(h.worst_ms())),
                 ];
-                let toks = self.selected_tokens();
-                if !toks.is_empty() {
-                    items.push(Kv::new("Pivot", "Enter / [7] Pivot").tone(Tone::Accent));
-                }
                 self.detail_heading = format!("Hop #{}  {}", h.idx + 1, h.host());
                 self.detail_items = items;
                 self.detail_nav = ListNav::detail();
@@ -509,7 +505,10 @@ impl Model {
                     out.push(Effect::Quit);
                 }
             }
-            DeckKey::Left | DeckKey::Right if self.level() == Level::Results => {
+            DeckKey::Left | DeckKey::Right if matches!(self.level(), Level::Results | Level::ItemDetail) => {
+                if self.level() == Level::ItemDetail {
+                    self.pop();
+                }
                 self.cycle_view(if k == DeckKey::Left { -1 } else { 1 }, out);
             }
             DeckKey::Enter => match self.level() {
@@ -548,59 +547,38 @@ impl Model {
     }
 
     fn soft(&mut self, n: u8, out: &mut Vec<Effect>) {
-        match (self.level(), n) {
-            // Results: [4] Query | [5] Rslvr | [6] View | [7] Pivot | [8] Export
-            (Level::Results, 0) => self.open_picker(None, out),
-            (Level::Results, 1) => self.cycle_resolver(out),
-            (Level::Results, 2) => self.cycle_view(1, out),
-            (Level::Results, 3) => self.open_pivot(),
-            (Level::Results, 4) => self.save(out),
-
-            // Picker: [4] Back/Close | [5] Type | [6] Rslvr | [7] Clear | [8] Go
-            (Level::Picker, 0) => {
+        let Some(label) = self.softkeys().get(n as usize).map(|k| k.label.clone()) else { return };
+        match label.as_str() {
+            "Close" | "Back" => {
                 if !self.pop() {
                     out.push(Effect::Quit);
                 }
             }
-            (Level::Picker, 1) => self.open_picker(Some(String::new()), out),
-            (Level::Picker, 2) => self.cycle_resolver(out),
-            (Level::Picker, 3) => self.picker.set_filter(""),
-            (Level::Picker, 4) => {
-                if let Some(t) = self.picker.selected().cloned() {
-                    self.set_target(t, out);
-                }
-            }
-
-            // ItemDetail: [4] Back | [5] Query | [6] View | [7] Pivot | [8] Export
-            (Level::ItemDetail, 0) => {
-                self.pop();
-            }
-            (Level::ItemDetail, 1) => self.open_picker(None, out),
-            (Level::ItemDetail, 2) => {
-                self.pop();
-                self.cycle_view(1, out);
-            }
-            (Level::ItemDetail, 3) => self.open_pivot(),
-            (Level::ItemDetail, 4) => self.save(out),
-
-            // Pivot: [4] Back | [5] Query | [6] Rslvr | [7] ToHub | [8] Export
-            (Level::Pivot, 0) => {
-                self.pop();
-            }
-            (Level::Pivot, 1) => self.query_selected_pivot(out),
-            (Level::Pivot, 2) => self.cycle_resolver(out),
-            (Level::Pivot, 3) => {
+            "Rslvr" => self.cycle_resolver(out),
+            "Pivot" => self.open_pivot(),
+            "Export" => self.save(out),
+            "Type" => self.open_picker(Some(String::new()), out),
+            "Clear" => self.picker.set_filter(""),
+            "ToHub" => {
                 if let Some((kind, v)) = self.pivot_nav.selected(&self.pivot).cloned() {
                     out.push(Effect::Publish(vec![Target::new(kind, v, APP, self.view.name())]));
                     self.toast("Sent to hub");
                 }
             }
-            (Level::Pivot, 4) => self.save(out),
+            "Query" => match self.level() {
+                Level::Picker => {
+                    if let Some(t) = self.picker.selected().cloned() {
+                        self.set_target(t, out);
+                    }
+                }
+                Level::Results | Level::ItemDetail => self.open_picker(None, out),
+                Level::Pivot => self.query_selected_pivot(out),
+            },
             _ => {}
         }
     }
 
-    /// Text accepted from the Ctrl+K bar.
+    /// Text accepted from the input bar.
     pub fn input_accepted(&mut self, text: &str, out: &mut Vec<Effect>) {
         self.picker.set_filter("");
         match self.picker.typed(text, APP) {
@@ -683,39 +661,26 @@ impl Model {
         self.tls_nav.set_len(n);
     }
 
-    /// Brief softkey contract on Results:
-    /// `[4] Query | [5] Rslvr | [6] View | [7] Pivot | [8] Export`.
+    /// `[4]` leaves, `[8]` queries, and what stays between them keeps its place
+    /// from level to level. Left and Right step through the views.
     pub fn softkeys(&self) -> Vec<Softkey> {
         let has = self.target.is_some();
+        let export = Softkey::new("Export").enabled(has);
+        let query = Softkey::probe("Query", self.stealth);
+        let leave = Softkey::close(self.stack.len() > 1);
         match self.level() {
-            Level::Results => vec![
-                Softkey::probe("Query", self.stealth),
-                Softkey::new("Rslvr"),
-                Softkey::new("View"),
-                Softkey::new("Pivot").enabled(has),
-                Softkey::new("Export").enabled(has),
-            ],
+            Level::Results => vec![leave, Softkey::new("Rslvr"), Softkey::new("Pivot").enabled(has), export, query],
             Level::Picker => vec![
-                Softkey::close(self.stack.len() > 1),
+                leave,
+                Softkey::new("Rslvr"),
                 Softkey::new("Type"),
-                Softkey::new("Rslvr"),
                 Softkey::new("Clear").enabled(!self.picker.filter.is_empty()),
-                Softkey::probe("Go", self.stealth).enabled(self.picker.selected().is_some()),
+                query.enabled(self.picker.selected().is_some()),
             ],
-            Level::ItemDetail => vec![
-                Softkey::close(true),
-                Softkey::probe("Query", self.stealth),
-                Softkey::new("View"),
-                Softkey::new("Pivot").enabled(!self.selected_tokens().is_empty()),
-                Softkey::new("Export").enabled(has),
-            ],
-            Level::Pivot => vec![
-                Softkey::close(true),
-                Softkey::probe("Query", self.stealth),
-                Softkey::new("Rslvr"),
-                Softkey::new("ToHub"),
-                Softkey::new("Export").enabled(has),
-            ],
+            Level::ItemDetail => {
+                vec![leave, Softkey::none(), Softkey::new("Pivot").enabled(!self.selected_tokens().is_empty()), export, query]
+            }
+            Level::Pivot => vec![leave, Softkey::new("Rslvr"), Softkey::new("ToHub"), export, query],
         }
     }
 
@@ -823,12 +788,12 @@ impl Model {
         let (title, body, progress) = match self.level() {
             Level::Picker => {
                 let empty = if self.picker.filter.is_empty() {
-                    "No targets: [5] Type or Ctrl+K"
+                    "No targets yet"
                 } else {
-                    "Enter: query typed target"
+                    "No saved target matches"
                 };
                 let mut t = Table::windowed(TargetPicker::COLUMNS, &self.picker.nav, |_| Row::default())
-                    .header(format!("Resolver: {}   [5] Type / Ctrl+K", self.resolver_label()))
+                    .header(format!("Resolver: {}", self.resolver_label()))
                     .empty(empty);
                 t.rows = self.picker.visible_rows();
                 ("Pick target".to_string(), Body::Table(t), String::new())
@@ -842,14 +807,14 @@ impl Model {
                     let (k, v) = &self.pivot[i];
                     Row::new([fit_px(v, 236), k.as_str().to_string()])
                 })
-                .header("Enter/[5] Query   [7] ToHub");
+                .header("Names and addresses found here");
                 ("Pivot".to_string(), Body::Table(t), String::new())
             }
             Level::Results => match self.view {
-                View::Dns => (format!("DNS {target}"), Body::Table(self.dns_table(target)), String::new()),
+                View::Dns => (format!("< DNS > {target}"), Body::Table(self.dns_table(target)), String::new()),
                 View::Mtr => {
                     let p = if self.mtr_running { format!("{}/5", self.mtr.cycles().min(5)) } else { String::new() };
-                    (format!("MTR {target}"), Body::Table(self.mtr_table(target)), p)
+                    (format!("< MTR > {target}"), Body::Table(self.mtr_table(target)), p)
                 }
                 View::Tls => {
                     let items = self.tls_items();
@@ -860,7 +825,7 @@ impl Model {
                     };
                     let empty = if self.tls_pending > 0 { format!("Connecting to {target}:443…") } else { "No TLS/HTTP data".into() };
                     let d = Detail::windowed(heading, &self.tls_nav, &items).empty(empty);
-                    (format!("TLS {target}"), Body::Detail(d), String::new())
+                    (format!("< TLS > {target}"), Body::Detail(d), String::new())
                 }
             },
         };
@@ -883,13 +848,13 @@ impl Model {
             } else if let Some(e) = &self.dns_err {
                 e.clone()
             } else {
-                "[4] Query to pick a target".into()
+                "No target yet".into()
             };
             return Table::windowed(Self::DNS_COLS, &self.dns_nav, |_| Row::default()).empty(empty);
         };
         let server = d.server.clone().unwrap_or_else(|| res.to_string());
         let ms = d.latency_ms().map(|m| format!("{m}ms")).unwrap_or_default();
-        let header = format!("@{server}  {ms}  {}  {} rr  (Enter: detail)", d.status(), d.records.len());
+        let header = format!("@{server}  {ms}  {}  {} rr", d.status(), d.records.len());
         let empty = match (&d.error, d.status()) {
             (Some(e), _) => format!("dig: {e}"),
             (None, "NXDOMAIN") => format!("NXDOMAIN: {target}"),
@@ -995,10 +960,9 @@ mod tests {
         assert!(m.render().busy);
         m.apply(Msg::Dns { gen, result: parse::parse_dig(&fx("dig_kali.org.txt")) });
         let s = m.render();
-        assert_eq!(s.title, "DNS kali.org");
-        // Exact brief softkeys: [4] Query | [5] Rslvr | [6] View | [7] Pivot | [8] Export.
+        assert_eq!(s.title, "< DNS > kali.org");
         let labels: Vec<&str> = s.softkeys.iter().map(|k| k.label.as_str()).collect();
-        assert_eq!(labels, ["Query", "Rslvr", "View", "Pivot", "Export"]);
+        assert_eq!(labels, ["Close", "Rslvr", "Pivot", "Export", "Query"]);
         let t = s.table().unwrap();
         assert!(t.header.starts_with("@1.1.1.1"), "{}", t.header);
         assert_eq!(t.rows.len(), 5);
@@ -1014,17 +978,17 @@ mod tests {
         press(&mut m, DeckKey::Back);
         assert_eq!(m.level(), Level::Results);
 
-        // Back to an A record, [7] Pivot opens the pivot sheet directly.
+        // Back to an A record, Pivot opens the pivot sheet directly.
         for _ in 0..20 {
             press(&mut m, DeckKey::Up);
         }
-        assert!(press(&mut m, DeckKey::Soft(3)).is_empty());
+        assert!(press(&mut m, DeckKey::Soft(2)).is_empty());
         assert_eq!(m.level(), Level::Pivot);
         let s = m.render();
         assert!(s.text().contains("104.18."), "{}", s.text());
-        // [7] in the pivot sheet publishes the token.
+        // ToHub publishes the token.
         press(&mut m, DeckKey::Down);
-        let out = press(&mut m, DeckKey::Soft(3));
+        let out = press(&mut m, DeckKey::Soft(2));
         assert!(matches!(&out[..], [Effect::Publish(t)] if t[0].kind == Kind::Ip && t[0].source == APP));
         // Enter queries it.
         let out = press(&mut m, DeckKey::Enter);
@@ -1033,14 +997,17 @@ mod tests {
     }
 
     #[test]
-    fn views_cycle_via_softkey_6_and_arrows() {
+    fn arrows_step_through_the_views() {
         let mut m = model();
         let mut out = Vec::new();
         m.set_target(Target::new(Kind::Fqdn, "kali.org", "x", ""), &mut out);
         let Effect::Dig { gen, .. } = out[0].clone() else { panic!() };
         m.apply(Msg::Dns { gen, result: parse::parse_dig(&fx("dig_kali.org.txt")) });
-        // [6] View cycles DNS -> MTR!
-        let out = press(&mut m, DeckKey::Soft(2));
+        // From a record too: its detail closes.
+        press(&mut m, DeckKey::Enter);
+        assert_eq!(m.level(), Level::ItemDetail);
+        let out = press(&mut m, DeckKey::Right);
+        assert_eq!(m.level(), Level::Results);
         let gen = match &out[..] {
             [Effect::Mtr { gen, .. }] => *gen,
             o => panic!("{o:?}"),
@@ -1048,7 +1015,7 @@ mod tests {
         let lines: Vec<String> = fx("mtr_raw_kali.org.txt").lines().map(String::from).collect();
         m.apply(Msg::MtrLines { gen, lines });
         let s = m.render();
-        assert_eq!(s.title, "MTR kali.org");
+        assert_eq!(s.title, "< MTR > kali.org");
         assert_eq!(s.progress, "3/5");
         let t = s.table().unwrap();
         assert_eq!(t.rows.len(), 5, "MTR shows 5 hops per viewport");
@@ -1080,8 +1047,14 @@ mod tests {
         assert!(text.contains("*.kali.org"), "{text}");
 
         // Cycling back to DNS does not re-query (already fetched).
-        assert!(press(&mut m, DeckKey::Soft(2)).is_empty());
+        assert!(press(&mut m, DeckKey::Right).is_empty());
         assert_eq!(m.view, View::Dns);
+
+        // Query is the main key, and Close takes its old place.
+        assert!(press(&mut m, DeckKey::Soft(4)).is_empty());
+        assert_eq!((m.level(), m.softkeys()[0].label.as_str()), (Level::Picker, "Back"));
+        press(&mut m, DeckKey::Soft(0));
+        assert_eq!(press(&mut m, DeckKey::Soft(0)), vec![Effect::Quit]);
     }
 
     #[test]
@@ -1089,7 +1062,6 @@ mod tests {
         let mut m = model();
         let mut out = Vec::new();
         m.set_target(Target::new(Kind::Fqdn, "kali.org", "x", ""), &mut out);
-        // [5] Rslvr is slot 1.
         let out = press(&mut m, DeckKey::Soft(1));
         assert!(matches!(&out[..], [Effect::Dig { server: Some(s), .. }] if s == "192.168.1.1"));
         assert_eq!(m.render().toast, "Resolver LAN DHCP");
@@ -1124,9 +1096,9 @@ mod tests {
         m.set_target(Target::new(Kind::Fqdn, "kali.org", "x", ""), &mut out);
         assert!(out.is_empty(), "no packets under stealth: {out:?}");
         let s = m.render();
-        assert!(s.softkeys[0].locked);
+        assert!(s.softkeys[4].locked);
         assert_eq!(s.chips[0].text, "[STEALTH]");
-        assert!(press(&mut m, DeckKey::Soft(0)).is_empty());
+        assert!(press(&mut m, DeckKey::Soft(4)).is_empty());
         assert_eq!(m.level(), Level::Results);
         assert_eq!(m.render().toast, "Stealth: probes locked");
         assert!(press(&mut m, DeckKey::Right).is_empty());
@@ -1158,7 +1130,7 @@ mod tests {
         m.set_target(Target::new(Kind::Fqdn, "kali.org", "x", ""), &mut out);
         let Effect::Dig { gen, .. } = out[0].clone() else { panic!() };
         m.apply(Msg::Dns { gen, result: parse::parse_dig(&fx("dig_kali.org.txt")) });
-        let out = press(&mut m, DeckKey::Soft(4));
+        let out = press(&mut m, DeckKey::Soft(3));
         let [Effect::Save { name, json }] = &out[..] else { panic!("{out:?}") };
         assert!(name.starts_with("kali.org_20261204-") && name.ends_with(".json"), "{name}");
         let v: serde_json::Value = serde_json::from_str(json).unwrap();
