@@ -2,7 +2,7 @@
 //!
 //! Strictly read-only: the only flashrom operations ever built are a probe
 //! (`-p <prog>`) and a read (`-r <file>`). Two reads must hash identically
-//! before the binwalk partition map (Step 4) and `[8] Save` unlock.
+//! before the binwalk partition map (Step 4) and `Save` unlock.
 
 use std::cell::RefCell;
 use std::path::{Path, PathBuf};

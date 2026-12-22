@@ -267,7 +267,7 @@ impl State {
         self.dual_read.as_ref().is_some_and(|r| r.matched)
     }
 
-    /// Whether `[8] Save` is available (verified dump present on disk).
+    /// Whether `Save` is available (verified dump present on disk).
     pub fn can_save(&self) -> bool {
         self.dual_read
             .as_ref()
@@ -357,11 +357,10 @@ impl State {
         }
 
         match key {
-            DeckKey::Esc => Action::Quit,
-            DeckKey::Back => {
+            DeckKey::Esc | DeckKey::Soft(0) if self.step == Step::Bus => Action::Quit,
+            DeckKey::Esc | DeckKey::Soft(0) | DeckKey::Back | DeckKey::Left => {
                 self.step = match self.step {
-                    Step::Bus => Step::Bus,
-                    Step::Probe => Step::Bus,
+                    Step::Bus | Step::Probe => Step::Bus,
                     Step::DualRead => Step::Probe,
                     Step::Map => Step::DualRead,
                 };
@@ -395,28 +394,24 @@ impl State {
                 }
                 Action::None
             }
-            DeckKey::Left => {
-                self.step = match self.step {
-                    Step::Bus => Step::Bus,
-                    Step::Probe => Step::Bus,
-                    Step::DualRead => Step::Probe,
-                    Step::Map => Step::DualRead,
-                };
-                Action::None
-            }
             DeckKey::Right => self.try_advance_step(),
             DeckKey::Enter => self.on_enter(),
-            DeckKey::Soft(0) => self.on_soft_run(),
-            DeckKey::Soft(1) => self.on_soft_speed_or_retry(),
+            DeckKey::Soft(1) => {
+                match self.step {
+                    Step::Bus | Step::Probe => {
+                        self.speed = self.speed.next();
+                        self.toast = format!("Speed: {}", self.speed.label());
+                    }
+                    Step::DualRead | Step::Map => self.on_soft_save(),
+                }
+                Action::None
+            }
             DeckKey::Soft(2) => self.on_soft_step(),
             DeckKey::Soft(3) => {
                 self.open_detail();
                 Action::None
             }
-            DeckKey::Soft(4) => {
-                self.on_soft_save();
-                Action::None
-            }
+            DeckKey::Soft(4) => self.on_soft_run(),
             DeckKey::Search | DeckKey::TypeChar(_) | DeckKey::Soft(_) | DeckKey::Help => {
                 Action::None
             }
@@ -577,29 +572,6 @@ impl State {
         }
     }
 
-    fn on_soft_speed_or_retry(&mut self) -> Action {
-        match self.step {
-            Step::Bus => {
-                self.speed = self.speed.next();
-                self.toast = format!("Speed: {}", self.speed.label());
-                Action::None
-            }
-            Step::Probe => {
-                if self.busy { Action::None } else { Action::RunProbe }
-            }
-            Step::DualRead => {
-                if self.busy { Action::None } else { Action::RunDualRead }
-            }
-            Step::Map => {
-                if self.busy || !self.step4_unlocked() {
-                    Action::None
-                } else {
-                    Action::RunBinwalk
-                }
-            }
-        }
-    }
-
     fn on_soft_save(&mut self) {
         if !self.can_save() {
             self.toast = "Verify dump first".into();
@@ -754,28 +726,27 @@ impl State {
     }
 
     /// Softkey bar (keys 4..=8):
-    /// `[4] Probe/Run/Scan | [5] Speed/Retry | [6] Step | [7] Detail | [8] Save`.
+    /// `[4] Close/Back | [5] Speed/Save | [6] Step | [7] Detail | [8] this step`.
     /// Strictly read/verify-only: never exposes erase or write.
     pub fn softkeys(&self) -> [Softkey; 5] {
+        let save = Softkey::new("Save").enabled(self.can_save());
         if self.in_detail {
-            return [Softkey::close(true), Softkey::none(), Softkey::none(), Softkey::none(), Softkey::new("Save").enabled(self.can_save())];
+            return [Softkey::close(true), Softkey::none(), Softkey::none(), Softkey::none(), save];
         }
         let run_label = match self.step {
-            Step::Bus => "Probe",
-            Step::Probe => "Run",
-            Step::DualRead => "Run",
+            Step::Bus | Step::Probe => "Probe",
+            Step::DualRead => "Read",
             Step::Map => "Scan",
         };
-        let k5 = match self.step {
-            Step::Bus => Softkey::new("Speed"),
-            _ => Softkey::new("Retry").enabled(!self.busy),
-        };
         [
-            Softkey::new(run_label).enabled(!self.busy),
-            k5,
+            Softkey::close(self.step != Step::Bus),
+            match self.step {
+                Step::Bus | Step::Probe => Softkey::new("Speed"),
+                Step::DualRead | Step::Map => save,
+            },
             Softkey::new("Step"),
             Softkey::new("Detail"),
-            Softkey::new("Save").enabled(self.can_save()),
+            Softkey::new(run_label).enabled(!self.busy),
         ]
     }
 
@@ -813,20 +784,18 @@ impl State {
                 Kv::new("Size", fit(&format!("{} kB ({})", c.size_kb, human_bytes(c.size_bytes())), val_cols)),
                 Kv::new("Bus", fit(&c.bus, val_cols)),
                 Kv::new("Prog", fit(&self.programmer_arg(), val_cols)).tone(Tone::Dim),
-                Kv::new("Next", fit("Press Enter -> Step 3 Dual-Read", val_cols)).tone(Tone::Ok),
+                Kv::new("Next", fit("Step 3 Dual-Read", val_cols)).tone(Tone::Ok),
             ],
             Some(ProbeResult::NotFound(msg)) => vec![
                 Kv::new("Status", fit("NOT FOUND", val_cols)).tone(Tone::Bad),
                 Kv::new("Error", fit(msg, val_cols)).tone(Tone::Bad),
                 Kv::new("Prog", fit(&self.programmer_arg(), val_cols)).tone(Tone::Dim),
                 Kv::new("Hint", fit("Check SOIC-8 clip, VCC, CS/CLK", val_cols)).tone(Tone::Warn),
-                Kv::new("Action", fit("[4] Run / [5] Retry to re-probe", val_cols)).tone(Tone::Dim),
             ],
             Some(ProbeResult::Error(msg)) => vec![
                 Kv::new("Status", fit("ERROR", val_cols)).tone(Tone::Bad),
                 Kv::new("Detail", fit(msg, val_cols)).tone(Tone::Bad),
                 Kv::new("Prog", fit(&self.programmer_arg(), val_cols)).tone(Tone::Dim),
-                Kv::new("Action", fit("[4] Run / [5] Retry to re-probe", val_cols)).tone(Tone::Dim),
             ],
             None => vec![
                 Kv::new("Status", fit(if self.busy { "Probing JEDEC ID..." } else { "Ready to probe" }, val_cols))
@@ -834,7 +803,6 @@ impl State {
                 Kv::new("Preset", fit(self.programmer.name(), val_cols)),
                 Kv::new("Arg", fit(&self.programmer_arg(), val_cols)).tone(Tone::Dim),
                 Kv::new("Mode", fit("READ-ONLY (probe only)", val_cols)).tone(Tone::Ok),
-                Kv::new("Action", fit("Press [4] Run or Enter to probe", val_cols)).tone(Tone::Accent),
             ],
         }
     }
@@ -859,17 +827,16 @@ impl State {
             return vec![
                 Kv::new("Verdict", fit("READ ERROR", val_cols)).tone(Tone::Bad),
                 Kv::new("Error", fit(err, val_cols)).tone(Tone::Bad),
-                Kv::new("Step 4", fit("LOCKED — dual-read required", val_cols)).tone(Tone::Bad),
-                Kv::new("Action", fit("[4] Run / [5] Retry", val_cols)).tone(Tone::Dim),
+                Kv::new("Step 4", fit("LOCKED: dual-read required", val_cols)).tone(Tone::Bad),
             ];
         }
         match &self.dual_read {
             Some(r) => {
                 let verdict_tone = if r.matched { Tone::Ok } else { Tone::Bad };
                 let step4_msg = if r.matched {
-                    "UNLOCKED — press Enter for Map"
+                    "UNLOCKED: map ready"
                 } else {
-                    "LOCKED — hashes differ!"
+                    "LOCKED: hashes differ"
                 };
                 vec![
                     Kv::new("Verdict", fit(r.verdict(), val_cols)).tone(verdict_tone),
@@ -886,7 +853,6 @@ impl State {
                 Kv::new("Read 1", fit("--", val_cols)).tone(Tone::Dim),
                 Kv::new("Read 2", fit("--", val_cols)).tone(Tone::Dim),
                 Kv::new("Policy", fit("2 identical reads unlock Step 4", val_cols)).tone(Tone::Accent),
-                Kv::new("Action", fit("Press [4] Run or Enter to dump", val_cols)).tone(Tone::Accent),
             ],
         }
     }
@@ -1121,7 +1087,7 @@ mod tests {
         assert_eq!(st.speed, SpiSpeed::Mhz2);
         assert_eq!(st.programmer_arg(), "linux_spi:dev=/dev/spidev0.0,spispeed=2000");
 
-        st.on_key(DeckKey::Soft(1)); // [5] Speed -> 4 MHz
+        st.on_key(DeckKey::Soft(1)); // 4 MHz
         assert_eq!(st.speed, SpiSpeed::Mhz4);
         assert_eq!(st.programmer_arg(), "linux_spi:dev=/dev/spidev0.0,spispeed=4000");
 
@@ -1228,11 +1194,12 @@ mod tests {
         assert_eq!(st.on_key(DeckKey::Esc), Action::None);
         assert!(!st.in_detail);
 
-        // Save to temp CZ_CAPTURES_DIR via [8] Save.
+        // Save to temp CZ_CAPTURES_DIR with Save.
         let cap_root = std::env::temp_dir().join(format!("cz-spiflash-cap-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&cap_root);
         std::env::set_var("CZ_CAPTURES_DIR", &cap_root);
-        st.on_key(DeckKey::Soft(4));
+        assert_eq!(st.softkeys().map(|k| k.label), ["Back", "Save", "Step", "Detail", "Scan"]);
+        st.on_key(DeckKey::Soft(1));
         let saved_dir = st.last_saved.clone().expect("saved dir");
         assert!(saved_dir.join("firmware.bin").exists());
         assert!(saved_dir.join("partition_map.json").exists());
@@ -1240,7 +1207,13 @@ mod tests {
         assert!(json_txt.contains("W25Q128.V"));
         assert!(json_txt.contains("Squashfs filesystem"));
 
-        // Esc at root depth requests Quit.
+        // [4] and Esc step back, and leave the app from the first step only.
+        for (key, step) in [(DeckKey::Soft(0), Step::DualRead), (DeckKey::Esc, Step::Probe), (DeckKey::Soft(0), Step::Bus)] {
+            assert_eq!(st.on_key(key), Action::None);
+            assert_eq!(st.step, step);
+        }
+        assert_eq!(st.softkeys().map(|k| k.label), ["Close", "Speed", "Step", "Detail", "Probe"]);
+        assert_eq!(st.on_key(DeckKey::Soft(0)), Action::Quit);
         assert_eq!(st.on_key(DeckKey::Esc), Action::Quit);
 
         let _ = std::fs::remove_file(&p1);

@@ -19,7 +19,7 @@ fn dummy_chip_dual_read() {
     for _ in 0..3 {
         shot::press(w, DeckKey::Down); // Dummy Self-Test
     }
-    shot::press(w, DeckKey::Soft(1));
+    shot::press(w, DeckKey::Soft(4));
     assert!(shot::pump_until(|| app.inspect(|s| !s.busy).unwrap(), Duration::from_secs(20)));
     println!("probe: {:?}", app.inspect(|s| s.probe.clone()).unwrap());
     assert!(app.inspect(|s| s.chip_info().is_some()).unwrap());

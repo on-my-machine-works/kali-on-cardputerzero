@@ -31,11 +31,13 @@ fn guided_read_verify_map_flow() {
     shot::press(w, DeckKey::Right);
     shot::press(w, DeckKey::Right);
     assert_eq!(app.inspect(|s| s.step).unwrap(), Step::DualRead);
-    shot::press(w, DeckKey::Soft(4));
+    save("locked");
+    shot::press(w, DeckKey::Soft(1));
     assert_eq!(app.inspect(|s| s.toast.clone()).unwrap(), "Verify dump first");
 
     shot::press(w, DeckKey::Left);
-    shot::press(w, DeckKey::Soft(0));
+    save("unprobed");
+    shot::press(w, DeckKey::Soft(4));
     assert!(shot::pump_until(|| idle() && app.inspect(|s| s.chip_info().is_some()).unwrap(), Duration::from_secs(5)));
     save("probe");
 
@@ -57,8 +59,13 @@ fn guided_read_verify_map_flow() {
     assert_eq!(std::fs::metadata(saved.join("firmware.bin")).unwrap().len(), 393_216);
     assert!(std::fs::read_to_string(saved.join("partition_map.json")).unwrap().contains("Squashfs"));
 
-    shot::press(w, DeckKey::Esc);
-    shot::press(w, DeckKey::Esc);
+    // Out of the detail, then back through the steps.
+    for _ in 0..4 {
+        shot::press(w, DeckKey::Soft(0));
+    }
+    assert_eq!(app.inspect(|s| s.step).unwrap(), Step::Bus);
+    assert!(!shot::quit_requested());
+    shot::press(w, DeckKey::Soft(0));
     assert!(shot::quit_requested());
     cz_runner::shutdown();
     assert!(cz_runner::running_pgids().is_empty());

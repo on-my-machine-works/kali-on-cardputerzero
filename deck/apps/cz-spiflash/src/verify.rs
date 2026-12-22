@@ -30,7 +30,7 @@ impl DualReadReport {
         if self.matched {
             "MATCH (VERIFIED)"
         } else {
-            "MISMATCH — CHECK CLIP"
+            "MISMATCH: CHECK CLIP"
         }
     }
 }
@@ -112,7 +112,7 @@ mod tests {
         let report = verify_dual_read(&p1, &p2).unwrap();
         assert!(!report.matched);
         assert_ne!(report.read1_sha256, report.read2_sha256);
-        assert_eq!(report.verdict(), "MISMATCH — CHECK CLIP");
+        assert_eq!(report.verdict(), "MISMATCH: CHECK CLIP");
         assert!(report.verified_path().is_none());
 
         let _ = std::fs::remove_file(&p1);

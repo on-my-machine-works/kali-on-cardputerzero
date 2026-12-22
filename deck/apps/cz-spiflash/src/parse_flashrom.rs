@@ -85,12 +85,12 @@ pub fn parse_probe(output: &str) -> ProbeResult {
         return ProbeResult::Found(chip);
     }
     if not_found {
-        return ProbeResult::NotFound("No flash chip found — check clip".into());
+        return ProbeResult::NotFound("No flash chip found: check clip".into());
     }
     if !err_lines.is_empty() {
         return ProbeResult::Error(err_lines.join("; "));
     }
-    ProbeResult::NotFound("No flash chip found — check clip".into())
+    ProbeResult::NotFound("No flash chip found: check clip".into())
 }
 
 /// Parse `flashrom -p <programmer> -r <file>` combined stdout/stderr.
@@ -110,7 +110,7 @@ pub fn parse_read(output: &str) -> ReadOutput {
         } else if line.contains("Reading flash... done.") {
             done = true;
         } else if line.contains("No EEPROM/flash device found") {
-            error = Some("No flash chip found — check clip".into());
+            error = Some("No flash chip found: check clip".into());
         } else if line.starts_with("Error:")
             || line.contains("FAILED")
             || line.contains("initialization failed")
@@ -218,7 +218,7 @@ mod tests {
     fn parses_probe_none_fixture() {
         let text = read_fixture("spiflash/flashrom_probe_none.txt").expect("fixture");
         let res = parse_probe(&text);
-        assert_eq!(res, ProbeResult::NotFound("No flash chip found — check clip".into()));
+        assert_eq!(res, ProbeResult::NotFound("No flash chip found: check clip".into()));
     }
 
     #[test]
