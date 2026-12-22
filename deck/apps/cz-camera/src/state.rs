@@ -279,7 +279,7 @@ pub struct Model {
 }
 
 /// What a barcode is on the target bus. A lone word is a label, not a host name.
-/// `None` for text with line breaks: `Fn+V` would run them in a shell.
+/// `None` for text with line breaks: pasting them would run them in a shell.
 pub fn target_of(text: &str) -> Option<Target> {
     let text = text.trim();
     if text.is_empty() || text.contains(char::is_control) {
@@ -418,7 +418,7 @@ impl Model {
         }
         if self.blocked().is_some() {
             return [
-                key("Back"),
+                key("Close"),
                 Softkey::none(),
                 Softkey::none(),
                 Softkey::none(),
@@ -427,7 +427,7 @@ impl Model {
         }
         match self.view {
             View::Live => [
-                key("Back"),
+                key("Close"),
                 key(self.mode.label()),
                 key("Note"),
                 when(!self.photos.is_empty(), "Review"),
@@ -904,7 +904,7 @@ impl Model {
                 self.note.targets = targets;
             }
             Msg::Pushed(done) => match done {
-                Ok(()) => self.say("Sent: Fn+V"),
+                Ok(()) => self.say("Sent to hub"),
                 Err(e) => self.fail("Not sent", &e),
             },
             Msg::Storage(storage) => self.set_storage(storage, out),
@@ -1348,7 +1348,7 @@ mod tests {
     fn a_locked_vault_stops_everything() {
         let mut r = Rig::new(Storage::Blocked(cz_hub::vault::LOCKED.into()));
         assert!(r.out.is_empty(), "no camera, no list: {:?}", r.out);
-        assert_eq!(r.labels(), "Back||||");
+        assert_eq!(r.labels(), "Close||||");
         assert_eq!(r.m.screen().banner, "Unlock Storage Vault first");
         for key in [
             Key::Enter,
@@ -1386,7 +1386,7 @@ mod tests {
         );
         assert!(matches!(r.m.memo.phase, Phase::Loading));
         assert!(r.m.photos.is_empty());
-        assert_eq!(r.labels(), "Back||||");
+        assert_eq!(r.labels(), "Close||||");
     }
 
     #[test]
@@ -1394,12 +1394,12 @@ mod tests {
         let mut r = Rig::new(Storage::Local);
         assert_eq!(
             r.labels(),
-            "Back|STD|Note||",
+            "Close|STD|Note||",
             "no photo to review, no camera yet"
         );
         assert_eq!(r.key(Key::Soft(3)), "[]");
         r.event(Event::Ready { full: true });
-        assert_eq!(r.labels(), "Back|STD|Note||Snap");
+        assert_eq!(r.labels(), "Close|STD|Note||Snap");
         r.key(Key::Soft(2));
         assert_eq!(
             r.labels(),
@@ -1408,7 +1408,7 @@ mod tests {
         );
         r.key(Key::Esc);
         r.shoot("x");
-        assert_eq!(r.labels(), "Back|STD|Note|Review|Snap");
+        assert_eq!(r.labels(), "Close|STD|Note|Review|Snap");
         r.key(Key::Soft(3));
         r.opened(Details::default());
         assert_eq!(r.labels(), "Back|1:1|Del|Note|");
@@ -1439,7 +1439,7 @@ mod tests {
         r.key(Key::Soft(1));
         assert_eq!(
             (r.labels().as_str(), r.m.told.as_str()),
-            ("Back|DOC|Note||", "live 1 -2.0 1")
+            ("Close|DOC|Note||", "live 1 -2.0 1")
         );
     }
 

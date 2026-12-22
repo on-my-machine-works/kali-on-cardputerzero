@@ -122,17 +122,10 @@ component NotePage inherits Rectangle {
         x: 6px;
         y: 1px;
         height: 16px;
-        width: 179px;
+        width: 308px;
         overflow: elide;
         text: root.title;
         color: DeckTheme.accent;
-    }
-    Text {
-        x: 188px;
-        y: 1px;
-        height: 16px;
-        text: "Fn + 4–8 for actions";
-        color: DeckTheme.warn;
     }
     for name[i] in ["None", "Port", "Cred", "Rack"]: Rectangle {
         x: 6px + i * 44px;
