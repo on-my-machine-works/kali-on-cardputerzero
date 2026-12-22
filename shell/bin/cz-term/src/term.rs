@@ -171,6 +171,8 @@ pub struct Term {
     pub sb_base_abs: u64,
 
     pub cmds: VecDeque<CmdBlock>,
+    /// Commands that finished and are not logged yet.
+    pub completed_cmds: Vec<i32>,
     next_cmd_id: i32,
     active_cmd_id: i32,
 
@@ -238,6 +240,7 @@ impl Term {
             sb: VecDeque::new(),
             sb_base_abs: 0,
             cmds: VecDeque::new(),
+            completed_cmds: Vec::new(),
             next_cmd_id: 1,
             active_cmd_id: -1,
             cols,
@@ -855,6 +858,7 @@ impl Term {
         match arg.first() {
             Some(b'A') => {
                 let mut reuse = false;
+                let mut finished_id = None;
                 if let Some(last) = self.cmds.back_mut() {
                     if !last.has_output && last.state == CmdState::Prompt {
                         reuse = true;
@@ -863,7 +867,13 @@ impl Term {
                         last.end_abs =
                             if cur_abs > last.output_abs { cur_abs - 1 } else { last.output_abs };
                         last.duration_ms = last.started_at.map(|t| t.elapsed().as_millis() as u64);
+                        if last.has_output {
+                            finished_id = Some(last.id);
+                        }
                     }
+                }
+                if let Some(id) = finished_id {
+                    self.completed_cmds.push(id);
                 }
                 let idx = if reuse { self.cmds.len() - 1 } else { self.new_cmd() };
                 let cx = self.cx;
@@ -935,7 +945,9 @@ impl Term {
             Some(b'D') => {
                 let ec = if arg.get(1) == Some(&b';') { atoi(&arg[2..]) } else { 0 };
                 let cx = self.cx + usize::from(self.wrap_pending);
+                let mut finished_id = None;
                 if let Some(b) = self.cmd_by_id_mut(self.active_cmd_id) {
+                    let was_done = b.state == CmdState::Done;
                     b.exit_code = ec;
                     b.state = CmdState::Done;
                     let mut end_r =
@@ -946,7 +958,13 @@ impl Term {
                     b.end_abs = end_r;
                     b.end_col = (end_r == cur_abs).then_some(cx);
                     b.duration_ms = b.started_at.map(|t| t.elapsed().as_millis() as u64);
+                    if !was_done && b.has_output {
+                        finished_id = Some(b.id);
+                    }
                     self.row_marks[cy] |= MARK_DONE;
+                }
+                if let Some(id) = finished_id {
+                    self.completed_cmds.push(id);
                 }
             }
             _ => {}

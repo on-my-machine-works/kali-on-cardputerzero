@@ -211,6 +211,7 @@ struct App {
     recent_qr: Option<render::PhoneQr>,
     save_notice: Option<(f64, String)>,
     saving: Option<save::Saving>,
+    session_log: save::SessionLogger,
     term: Term,
     prefs: Prefs,
     deck: Deck,
@@ -314,6 +315,7 @@ impl App {
             self.term.feed(&buf);
             let shell = self.sessions.get(self.cur).map_or(Some(self.pty.pid), |s| s.shell);
             save::note_folder(&mut self.term, shell);
+            self.session_log.log_completed(&mut self.term);
             self.flush_replies();
         }
         r.map(|n| n > 0)
@@ -674,6 +676,7 @@ impl App {
         if !buf.is_empty() {
             live.term.feed(&buf);
             save::note_folder(&mut live.term, shell);
+            self.session_log.log_completed(&mut live.term);
             live.pty.write(&live.term.replies);
             live.term.replies.clear();
             self.share_image_memory();
@@ -1363,6 +1366,7 @@ fn run(args: Args, prefs: Prefs, sys_theme: Theme) -> i32 {
         recent_qr: None,
         save_notice: None,
         saving: None,
+        session_log: save::SessionLogger::new(),
         inputs,
         sym: input::keypad_sym_map(),
         xkb: Xkb::load(),
