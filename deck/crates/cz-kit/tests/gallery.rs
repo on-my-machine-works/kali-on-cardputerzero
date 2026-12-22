@@ -82,7 +82,7 @@ fn chrome_geometry_and_keys() {
     // Glyphs that only ever arrive at runtime must still be embedded: draw
     // each one alone in the first detail value cell and expect ink.
     ui.set_page(1);
-    for ch in ['Δ', '→', '…', '×', '—', 'é', 'ü', '°', '`'] {
+    for ch in ['Δ', '→', '…', '×', '\u{2014}', '\u{2013}', 'é', 'ü', '°', '`'] {
         ui.set_items(cz_kit::slint_kvs!(DeckKv, &[Kv::new("g", ch.to_string())]));
         let f = shot::capture();
         let bg = f.at(300, 100);

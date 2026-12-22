@@ -1,6 +1,6 @@
 //! Target picker view-model: cz-targets.json MRU + local presets + a typed
-//! value from the Ctrl+K input bar. Used by `[4] Query` in cz-lookglass and
-//! Level 1 in cz-netmap, so both pickers show the same list in the same way.
+//! value from the input bar. Used by `[8] Query` in cz-lookglass and the scan
+//! profile view in cz-netmap, so both pickers show the same list in the same way.
 
 use cz_hub::{HubFile, Kind, Target};
 

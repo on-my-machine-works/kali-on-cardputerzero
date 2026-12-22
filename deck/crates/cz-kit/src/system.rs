@@ -165,6 +165,66 @@ pub fn iface_ipv4(iface: &str) -> Option<IfAddr> {
     ipv4_addrs().into_iter().find(|a| a.name == iface)
 }
 
+/// Whether `/proc/net/if_inet6` text gives `iface` a usable global address. A
+/// link-local one says nothing about the network, and one that is still in
+/// duplicate detection (or failed it) carries no traffic.
+pub fn parse_global_ipv6(text: &str, iface: &str) -> bool {
+    const DAD_FAILED: u8 = 0x08;
+    const TENTATIVE: u8 = 0x40;
+    text.lines().any(|l| {
+        let f: Vec<&str> = l.split_whitespace().collect();
+        f.len() == 6
+            && f[5] == iface
+            && f[3] == "00"
+            && u8::from_str_radix(f[4], 16).is_ok_and(|flags| flags & (DAD_FAILED | TENTATIVE) == 0)
+    })
+}
+
+/// Whether `iface` carries a working link right now: carrier, and an IPv4 or
+/// global IPv6 address. Taking such a link down would cut someone off.
+/// Override with `CZ_LINK_LIVE=on|off`.
+pub fn link_live(iface: &str) -> bool {
+    if let Some(v) = env_flag("CZ_LINK_LIVE") {
+        return v;
+    }
+    link(iface).carrier
+        && (iface_ipv4(iface).is_some()
+            || std::fs::read_to_string("/proc/net/if_inet6").is_ok_and(|t| parse_global_ipv6(&t, iface)))
+}
+
+/// A host the kernel has already resolved.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Neighbor {
+    pub ip: Ipv4Addr,
+    pub mac: String,
+    pub iface: String,
+}
+
+/// Complete entries of `/proc/net/arp` text, by address.
+pub fn parse_arp(text: &str) -> Vec<Neighbor> {
+    let mut v: Vec<Neighbor> = text
+        .lines()
+        .skip(1)
+        .filter_map(|l| {
+            let f: Vec<&str> = l.split_whitespace().collect();
+            let (ip, flags, mac, iface) = (f.first()?, f.get(2)?, f.get(3)?, f.get(5)?);
+            if *flags == "0x0" || *mac == "00:00:00:00:00:00" {
+                return None;
+            }
+            Some(Neighbor { ip: ip.parse().ok()?, mac: mac.to_string(), iface: iface.to_string() })
+        })
+        .collect();
+    v.sort_by_key(|n| n.ip);
+    v
+}
+
+/// The kernel's ARP table. Reading it sends nothing. `CZ_PROC_ARP=/path`
+/// replaces the file.
+pub fn arp_neighbors() -> Vec<Neighbor> {
+    let path = std::env::var_os("CZ_PROC_ARP").map(PathBuf::from).unwrap_or_else(|| PathBuf::from("/proc/net/arp"));
+    std::fs::read_to_string(path).map(|t| parse_arp(&t)).unwrap_or_default()
+}
+
 /// Default-route interface from `/proc/net/route` text.
 pub fn parse_default_route(text: &str) -> Option<(String, Ipv4Addr)> {
     text.lines().skip(1).find_map(|l| {
@@ -636,6 +696,31 @@ mod tests {
     fn default_route_parsing() {
         let t = "Iface\tDestination\tGateway \tFlags\neth0\t00000000\t0114000A\t0003\neth0\t0014000A\t00000000\t0001\n";
         assert_eq!(parse_default_route(t), Some(("eth0".into(), Ipv4Addr::new(10, 0, 20, 1))));
+    }
+
+    #[test]
+    fn only_a_settled_global_ipv6_address_counts() {
+        let t = "fe800000000000000211223344556677 02 40 20 80     lan0\n\
+                 20010db8000000000211223344556677 02 40 00 00     lan0\n\
+                 20010db8000000000211223344556688 03 40 00 40    wlan0\n\
+                 20010db8000000000211223344556699 04 40 00 88     usb0\n";
+        assert!(parse_global_ipv6(t, "lan0"));
+        assert!(!parse_global_ipv6(t, "wlan0"), "tentative");
+        assert!(!parse_global_ipv6(t, "usb0"), "failed duplicate detection");
+        assert!(!parse_global_ipv6(t.lines().next().unwrap(), "lan0"), "link-local");
+    }
+
+    #[test]
+    fn arp_table_keeps_complete_entries_in_address_order() {
+        let t = "IP address       HW type     Flags       HW address            Mask     Device\n\
+                 10.0.20.20       0x1         0x2         00:11:22:33:44:55     *        lan0\n\
+                 10.0.20.3        0x1         0x2         00:11:22:33:44:66     *        lan0\n\
+                 10.0.20.9        0x1         0x0         00:11:22:33:44:77     *        lan0\n\
+                 10.0.20.8        0x1         0x2         00:00:00:00:00:00     *        lan0\n\
+                 192.168.1.1      0x1         0x6         aa:11:22:33:44:77     *        wlan0\n";
+        let ips: Vec<String> = parse_arp(t).iter().map(|n| format!("{} {}", n.ip, n.iface)).collect();
+        assert_eq!(ips, ["10.0.20.3 lan0", "10.0.20.20 lan0", "192.168.1.1 wlan0"]);
+        assert!(parse_arp("").is_empty());
     }
 
     #[test]

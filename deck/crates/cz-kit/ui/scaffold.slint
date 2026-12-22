@@ -104,7 +104,7 @@ export component DeckScaffold inherits Window {
         width: 0;
         height: 0;
         font-family: face;
-        text: " !\"#$%&'()*+,-./0123456789:;<=>?@ABCDEFGHIJKLMNOPQRSTUVWXYZ[\\]^_`abcdefghijklmnopqrstuvwxyz{|}~ ¡¢£¤¥¦§¨©ª«¬­®¯°±²³´µ¶·¸¹º»¼½¾¿ÀÁÂÃÄÅÆÇÈÉÊËÌÍÎÏÐÑÒÓÔÕÖ×ØÙÚÛÜÝÞßàáâãäåæçèéêëìíîïðñòóôõö÷øùúûüýþÿΔ•…←→↑↓—–✓✗";
+        text: " !\"#$%&'()*+,-./0123456789:;<=>?@ABCDEFGHIJKLMNOPQRSTUVWXYZ[\\]^_`abcdefghijklmnopqrstuvwxyz{|}~ ¡¢£¤¥¦§¨©ª«¬­®¯°±²³´µ¶·¸¹º»¼½¾¿ÀÁÂÃÄÅÆÇÈÉÊËÌÍÎÏÐÑÒÓÔÕÖ×ØÙÚÛÜÝÞßàáâãäåæçèéêëìíîïðñòóôõö÷øùúûüýþÿΔ•…←→↑↓\u{2014}\u{2013}✓✗";
     }
 
     property <bool> want-input: DeckChrome.input-active;
@@ -357,7 +357,7 @@ export component DeckScaffold inherits Window {
             Text {
                 x: 6px;
                 y: 138px;
-                text: "Left/Right   Type      Enter   Paste      Bksp   Back";
+                text: "< > Type    Enter Paste    Bksp Back";
                 color: DeckTheme.dim;
             }
         }
