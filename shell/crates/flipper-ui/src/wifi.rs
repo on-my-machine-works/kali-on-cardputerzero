@@ -56,6 +56,8 @@ pub struct Network {
 pub struct Scan {
     pub ready: bool,
     pub networks: Vec<Network>,
+    /// Read from NetworkManager's cache with no sweep, as Stealth Mode wants.
+    pub passive: bool,
 }
 
 /// A profile NetworkManager has saved, i.e. a network this device has joined.
@@ -303,6 +305,15 @@ fn parse_details(name: &str, text: &str) -> Details {
     }
 }
 
+/// The scan list's command. Left to itself `list` sweeps when its cache is over 30
+/// seconds old, so Stealth Mode has to say no.
+fn list_args(stealth: bool) -> Vec<&'static str> {
+    let mut args =
+        vec!["nmcli", "-t", "-f", "SSID,SIGNAL,SECURITY", "device", "wifi", "list", "--rescan"];
+    args.push(if stealth { "no" } else { "auto" });
+    args
+}
+
 /// The scan poller, running for as long as it is held.
 ///
 /// Wraps a `Watch` rather than being one because the rescan is on its own clock:
@@ -325,7 +336,12 @@ impl ScanSource {
         let watch = Watch::spawn("watch-wifi-scan", SCAN_EVERY, Scan::default(), move || {
             let since = started.elapsed().as_millis() as u64;
             let asked = last_rescan.load(Ordering::Relaxed);
-            if asked == 0 || since.saturating_sub(asked) >= RESCAN_EVERY.as_millis() as u64 {
+            // A sweep sends probe requests, so Stealth Mode shows what NetworkManager
+            // last heard. The first read after it is off sweeps at once.
+            let stealth = crate::leds::cz::stealth_enabled();
+            if stealth {
+                last_rescan.store(0, Ordering::Relaxed);
+            } else if asked == 0 || since.saturating_sub(asked) >= RESCAN_EVERY.as_millis() as u64 {
                 last_rescan.store(since.max(1), Ordering::Relaxed);
                 // Blocking, so the first read of the list is of a fresh sweep
                 // rather than of whatever was cached from before the page opened.
@@ -335,18 +351,18 @@ impl ScanSource {
                     rescanned.store(1, Ordering::Relaxed);
                 }
             }
-            let Some(text) =
-                output(&["nmcli", "-t", "-f", "SSID,SIGNAL,SECURITY", "device", "wifi", "list"])
-            else {
+            let Some(text) = output(&list_args(stealth)) else {
                 return last.lock().unwrap().clone();
             };
             let networks = parse_scan(&text);
             // An empty list is the genuine state once a sweep has completed, or
             // once the grace window has passed on a machine where none ever will.
-            let ready = !networks.is_empty()
+            // In Stealth Mode there is no sweep to wait for.
+            let ready = stealth
+                || !networks.is_empty()
                 || rescanned.load(Ordering::Relaxed) == 1
                 || started.elapsed() >= SCAN_GRACE;
-            let fresh = Scan { ready, networks };
+            let fresh = Scan { ready, networks, passive: stealth };
             *last.lock().unwrap() = fresh.clone();
             fresh
         });
@@ -630,6 +646,8 @@ pub fn security_label(sec: &str) -> String {
 /// The tab a modal hangs from. Its own width is what stops the saved-networks
 /// modal shrinking below its title.
 pub const VISIBLE_TAB: &str = "Visible networks";
+/// The same list in Stealth Mode, when nothing asks the radio for a fresh one.
+pub const PASSIVE_TAB: &str = "Cached (Stealth)";
 pub const SAVED_TAB: &str = "Saved networks";
 pub const SCAN_QR_TAB: &str = "Scan Wi-Fi QR";
 pub const SHARE_QR_TAB: &str = "Share Wi-Fi QR";

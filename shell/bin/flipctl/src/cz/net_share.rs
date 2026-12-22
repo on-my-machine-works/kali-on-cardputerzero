@@ -54,6 +54,8 @@ pub struct Snap {
     pub clients: Vec<String>,
     /// The hotspot password, read once while the hotspot is up.
     pub psk: Option<String>,
+    /// Stealth Mode is on, so the hotspot cannot be started.
+    pub stealth: bool,
 }
 
 pub fn watch() -> Watch<Snap> {
@@ -71,6 +73,7 @@ pub fn watch() -> Watch<Snap> {
             upstream: default_iface(&route, &state.iface).unwrap_or_default(),
             clients: hw::share_clients(),
             psk: known.clone().filter(|_| hotspot),
+            stealth: hw::stealth_enabled(),
             state,
         }
     })
@@ -106,13 +109,12 @@ pub fn rows(s: &Snap) -> Vec<DetailRow> {
             out.extend(wrapped(&why));
         }
         out.push(divider());
-        out.extend(wrapped(
-            "Hotspot: a Wi-Fi network that shares this device's Ethernet, USB-C or modem link.",
-        ));
-        out.extend(wrapped(
-            "To LAN: lan0 gives a wired device an address and shares this device's Wi-Fi.",
-        ));
-        out.extend(wrapped("Choose the mode in Net Sharing."));
+        out.push(if s.stealth {
+            dim("Hotspot", "Locked by Stealth Mode")
+        } else {
+            row("Hotspot", "Wired or modem to Wi-Fi")
+        });
+        out.push(row("To LAN", "Wi-Fi to lan0"));
         return out;
     };
     out.push(row("Mode", mode.label()));
@@ -188,6 +190,7 @@ mod tests {
             upstream: "lan0".into(),
             clients: vec!["10.42.0.23 phone".into(), "- aa:bb:cc:dd:ee:ff".into()],
             psk: psk.map(String::from),
+            stealth: false,
         }
     }
 
@@ -233,5 +236,16 @@ mod tests {
         assert_eq!(rows[0].value.as_str(), "OFF");
         let text: Vec<String> = rows.iter().map(|r| r.label.to_string()).collect();
         assert!(text.join(" ").contains("No cable on lan0."), "{text:?}");
+    }
+
+    #[test]
+    fn off_page_says_the_hotspot_is_locked_in_stealth_mode() {
+        let hotspot = |stealth| {
+            let s = Snap { stealth, ..Snap::default() };
+            rows(&s).into_iter().find(|r| r.label == "Hotspot").unwrap()
+        };
+        assert!(!hotspot(false).dim);
+        assert_eq!(hotspot(true).value, "Locked by Stealth Mode");
+        assert!(hotspot(true).dim);
     }
 }

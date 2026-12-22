@@ -48,7 +48,10 @@ pub fn connect_qr(qr: &WifiQr) -> Result<(), String> {
 
     match attempt() {
         Ok(()) => Ok(()),
-        Err(first) if first.contains("No network with SSID") => {
+        // Stealth Mode sends no sweep of its own.
+        Err(first)
+            if first.contains("No network with SSID") && !crate::leds::cz::stealth_enabled() =>
+        {
             let _ = output(&["nmcli", "device", "wifi", "rescan"]);
             attempt()
         }

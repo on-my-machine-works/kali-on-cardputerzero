@@ -2508,8 +2508,8 @@ mod wifi {
         connect_qr, detail_layout, detail_rows, ensure_visible, fit_password, format_wifi_qr,
         keep_row_visible, next_selectable, one_line, page_rows, qr_layout, reason, saved_content_h,
         saved_layout, saved_match, saved_names, saved_rows, selectable, visible_layout,
-        visible_rows, Act, DetailAct, DetailView, Layout, SAVED_TAB, SCAN_QR_TAB, SHARE_QR_TAB,
-        VISIBLE_TAB,
+        visible_rows, Act, DetailAct, DetailView, Layout, PASSIVE_TAB, SAVED_TAB, SCAN_QR_TAB,
+        SHARE_QR_TAB, VISIBLE_TAB,
     };
     use flipper_ui::wifi::{DetailRow, Details, NetRow, Row, Saved};
 
@@ -4154,7 +4154,8 @@ fn apply_wifi(
                 layout.row_w(needs_scroll),
                 last,
             )));
-            screen.set_wifi_modal_tab(wifi::VISIBLE_TAB.into());
+            let tab = if scan.passive { wifi::PASSIVE_TAB } else { wifi::VISIBLE_TAB };
+            screen.set_wifi_modal_tab(tab.into());
             screen.set_wifi_modal_signal(true);
             // Waiting for the sweep, which is not the same as its having come back
             // with nothing: the spinner says one and the placeholder the other.

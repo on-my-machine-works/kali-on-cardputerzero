@@ -1153,6 +1153,18 @@ pub mod cz {
             }
         }
 
+        /// The mode a step goes to. In Stealth Mode the hotspot is passed over: it
+        /// would announce the device by name to everyone in range.
+        pub(crate) fn next(self, forward: bool, stealth: bool) -> Self {
+            let n = Self::ALL.len();
+            let step = if forward { 1 } else { n - 1 };
+            let mut idx = (self as usize + step) % n;
+            if stealth && Self::ALL[idx] == Self::Hotspot {
+                idx = (idx + step) % n;
+            }
+            Self::ALL[idx]
+        }
+
         fn parse(s: &str) -> Option<Self> {
             Self::ALL.into_iter().find(|m| m.arg() == s)
         }
@@ -1290,13 +1302,11 @@ pub mod cz {
     }
 
     /// Step the row. `cz-share` runs once the row has rested for [`SHARE_SETTLE`], and
-    /// not at all when the mode chosen is the one already up.
+    /// not at all when the mode chosen is the one already up. Stealth Mode leaves
+    /// Hotspot out: see [`ShareMode::next`].
     pub fn step_share(forward: bool) -> ShareMode {
         static STEPS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-        let cur = share_mode_shown();
-        let idx = ShareMode::ALL.iter().position(|&m| m == cur).unwrap_or(0);
-        let n = ShareMode::ALL.len();
-        let next = ShareMode::ALL[if forward { (idx + 1) % n } else { (idx + n - 1) % n }];
+        let next = share_mode_shown().next(forward, stealth_enabled());
         let step = STEPS.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
         if let Ok(mut guard) = pending_share().lock() {
             *guard = Some((next, step));
@@ -1309,7 +1319,9 @@ pub mod cz {
             }
             let st = ShareState::read();
             let up = st.active().unwrap_or(ShareMode::Off);
-            if up != next {
+            // Stealth Mode may have come on while the row rested.
+            let allowed = next != ShareMode::Hotspot || !stealth_enabled();
+            if up != next && allowed {
                 if let Some(tool) = crate::xdg::cz_bin("cz-share") {
                     let _ = Command::new("sudo")
                         .arg("-n")
@@ -1426,6 +1438,19 @@ mod tests {
         assert_eq!(share_label(None, &ShareState::default()), "< OFF >");
         assert_eq!(ShareState::parse("MODE=off\nREASON=new-word\n").reason_short(), None);
         assert_eq!(ShareState::parse("MODE=bogus\n").active(), None);
+    }
+
+    #[test]
+    fn stealth_mode_steps_past_the_hotspot() {
+        use super::cz::ShareMode::{self, Hotspot, Lan, Off};
+        for (i, mode) in ShareMode::ALL.into_iter().enumerate() {
+            assert_eq!(mode as usize, i, "steps count on this order");
+            assert_eq!(mode.next(true, false).next(false, false), mode);
+        }
+        assert_eq!((Off.next(true, false), Off.next(true, true)), (Hotspot, Lan));
+        assert_eq!((Lan.next(false, false), Lan.next(false, true)), (Hotspot, Off));
+        // One already up can still be left.
+        assert_eq!((Hotspot.next(true, true), Hotspot.next(false, true)), (Lan, Off));
     }
 
     #[test]
