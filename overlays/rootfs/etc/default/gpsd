@@ -1,4 +1,4 @@
 DEVICES="/dev/ttyS0"
-GPSD_OPTIONS="-s 115200"
+GPSD_OPTIONS="-b -s 115200"
 USBAUTO="false"
 START_DAEMON="true"
