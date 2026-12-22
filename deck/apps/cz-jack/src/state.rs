@@ -6,11 +6,12 @@ use std::collections::BTreeMap;
 use cz_hub::{Kind, Target};
 use cz_kit::geometry::{fit, fit_px};
 use cz_kit::keys::DeckKey;
+use cz_kit::nav::ViewStack;
 use cz_kit::screen::{Body, Col, Detail, Screen, Table};
 use cz_kit::{Chip, Kv, ListNav, Row, Softkey, Tone};
 use serde::Serialize;
 
-use crate::parse::{mask_prefix, Dhcp, Frame, IpLink, Neighbor, Stp};
+use crate::parse::{mac_suffix, mask_prefix, normalize_unicast_mac, Dhcp, Frame, IpLink, Neighbor, Stp};
 
 pub const APP: &str = "cz-jack";
 /// The name the panel shows in the breadcrumb, as on the launcher.
@@ -22,23 +23,25 @@ pub const EAPOL_WAIT_S: f64 = 60.0;
 pub enum View {
     Switch,
     Vlans,
+    Neighbors,
     Health,
 }
 
 impl View {
-    pub const ALL: [View; 3] = [View::Switch, View::Vlans, View::Health];
+    pub const ALL: [View; 4] = [View::Switch, View::Vlans, View::Neighbors, View::Health];
 
     pub fn title(self) -> &'static str {
         match self {
             View::Switch => "Switch & Port",
             View::Vlans => "VLANs & Subnets",
+            View::Neighbors => "L2 Neighbors",
             View::Health => "802.1X & Link",
         }
     }
 
     fn step(self, d: i32) -> View {
         let i = Self::ALL.iter().position(|v| *v == self).unwrap_or(0) as i32;
-        Self::ALL[(i + d).rem_euclid(3) as usize]
+        Self::ALL[(i + d).rem_euclid(Self::ALL.len() as i32) as usize]
     }
 }
 
@@ -46,6 +49,22 @@ impl View {
 pub enum Mode {
     Passive,
     Lease,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct Endpoint {
+    pub mac: String,
+    pub ip: Option<String>,
+    pub vlan: Option<u16>,
+    pub protos: Vec<&'static str>,
+    pub name: String,
+    pub packets: u32,
+}
+
+impl Endpoint {
+    pub fn proto_tag(&self) -> String {
+        self.protos.join("/")
+    }
 }
 
 /// sysfs statistics of the interface.
@@ -78,6 +97,7 @@ pub enum Msg {
     Speed(String),
     Counters { t: f64, c: Counters },
     Guard(Result<bool, String>),
+    Permaddr(String),
     Lease(Result<String, String>),
     Saved(Result<String, String>),
 }
@@ -100,11 +120,13 @@ struct Report<'a> {
     iface: &'a str,
     generated_at: String,
     mode: Mode,
+    permaddr: Option<&'a str>,
     tx_packets_since_start: Option<u64>,
     lldp: Option<&'a Neighbor>,
     cdp: Option<&'a Neighbor>,
     stp: Option<&'a Stp>,
     items: Vec<Item>,
+    endpoints: &'a [Endpoint],
     dhcp: Vec<&'a Dhcp>,
     eapol_8021x: String,
 }
@@ -112,6 +134,7 @@ struct Report<'a> {
 pub struct Model {
     pub iface: String,
     pub ifaces: Vec<String>,
+    pub stack: ViewStack<View>,
     pub view: View,
     pub mode: Mode,
     pub stealth: bool,
@@ -121,6 +144,8 @@ pub struct Model {
     pub error: Option<String>,
     /// Some(true) guard active, Some(false) could not be applied.
     pub guard: Option<bool>,
+    pub endpoints: Vec<Endpoint>,
+    pub permaddr: Option<String>,
     gen: u64,
     link: Option<IpLink>,
     speed: String,
@@ -139,7 +164,7 @@ pub struct Model {
     rx_rate: Option<f64>,
     mc_rate: Option<f64>,
     lease_ip: Option<String>,
-    navs: [ListNav; 3],
+    navs: [ListNav; 4],
 }
 
 impl Model {
@@ -147,6 +172,7 @@ impl Model {
         Self {
             iface,
             ifaces,
+            stack: ViewStack::new(View::Switch),
             view: View::Switch,
             mode: Mode::Passive,
             stealth,
@@ -155,6 +181,8 @@ impl Model {
             capturing: false,
             error: None,
             guard: None,
+            endpoints: Vec::new(),
+            permaddr: None,
             gen: 0,
             link: None,
             speed: String::new(),
@@ -173,8 +201,13 @@ impl Model {
             rx_rate: None,
             mc_rate: None,
             lease_ip: None,
-            navs: [ListNav::detail(), ListNav::compact_table(), ListNav::detail()],
+            navs: [ListNav::detail(), ListNav::compact_table(), ListNav::table(), ListNav::detail()],
         }
+    }
+
+    fn set_view(&mut self, view: View) {
+        self.stack.reset(view);
+        self.view = self.stack.current();
     }
 
     fn vi(&self) -> usize {
@@ -201,6 +234,8 @@ impl Model {
         self.stp = None;
         self.vlans.clear();
         self.arp.clear();
+        self.endpoints.clear();
+        self.permaddr = None;
         self.dhcp.clear();
         self.eapol = None;
         self.last = None;
@@ -208,7 +243,7 @@ impl Model {
         self.mc_rate = None;
         self.tx_now = None;
         self.lease_ip = None;
-        self.navs = [ListNav::detail(), ListNav::compact_table(), ListNav::detail()];
+        self.navs = [ListNav::detail(), ListNav::compact_table(), ListNav::table(), ListNav::detail()];
     }
 
     /// TX packets since listening started (None until sysfs was read twice).
@@ -291,6 +326,89 @@ impl Model {
             if matches!(d.msg, 2 | 5) && !self.dhcp.iter().any(|x| x.server == d.server && x.your_ip == d.your_ip) {
                 self.dhcp.push(d.clone());
             }
+        }
+        self.ingest_endpoint(f);
+    }
+
+    fn ingest_endpoint(&mut self, f: &Frame) {
+        let Some(mac) = f
+            .arp
+            .as_ref()
+            .and_then(|(_, m)| normalize_unicast_mac(m))
+            .or_else(|| normalize_unicast_mac(&f.src_mac))
+        else {
+            return;
+        };
+        if self.permaddr.as_deref() == Some(mac.as_str()) {
+            return;
+        }
+        let mut protos: Vec<&'static str> = Vec::new();
+        if f.arp.is_some() {
+            protos.push("ARP");
+        }
+        if f.dhcp.is_some() {
+            protos.push("DHCP");
+        }
+        if f.lldp.is_some() {
+            protos.push("LLDP");
+        }
+        if f.cdp.is_some() {
+            protos.push("CDP");
+        }
+        if f.stp.is_some() {
+            protos.push("STP");
+        }
+        if f.eapol.is_some() {
+            protos.push("EAPOL");
+        }
+        if protos.is_empty() {
+            protos.push("L2");
+        }
+        let non_zero = |s: &str| (!s.is_empty() && s != "0.0.0.0").then(|| s.to_string());
+        let ip = f
+            .arp
+            .as_ref()
+            .and_then(|(ip, _)| non_zero(ip))
+            .or_else(|| f.dhcp.as_ref().filter(|d| matches!(d.msg, 2 | 5)).and_then(|d| non_zero(&d.server)))
+            .or_else(|| f.lldp.as_ref().and_then(|n| non_zero(&n.mgmt_ip)))
+            .or_else(|| f.cdp.as_ref().and_then(|n| non_zero(&n.mgmt_ip)));
+        let native_vlan = f
+            .lldp
+            .as_ref()
+            .and_then(|n| n.native_vlan)
+            .or_else(|| f.cdp.as_ref().and_then(|n| n.native_vlan));
+        let name = f
+            .lldp
+            .as_ref()
+            .map(|n| n.name.as_str())
+            .filter(|s| !s.is_empty())
+            .or_else(|| f.cdp.as_ref().map(|n| n.name.as_str()).filter(|s| !s.is_empty()))
+            .unwrap_or("")
+            .to_string();
+
+        if let Some(ep) = self.endpoints.iter_mut().find(|e| e.mac == mac) {
+            ep.packets = ep.packets.saturating_add(1);
+            if let Some(ip) = ip {
+                ep.ip = Some(ip);
+            }
+            ep.vlan = f.vlan.or(ep.vlan).or(native_vlan);
+            for p in protos {
+                if !ep.protos.contains(&p) {
+                    ep.protos.push(p);
+                }
+            }
+            if ep.name.is_empty() && !name.is_empty() {
+                ep.name = name;
+            }
+        } else {
+            self.endpoints.push(Endpoint {
+                mac,
+                ip,
+                vlan: f.vlan.or(native_vlan),
+                protos,
+                name,
+                packets: 1,
+            });
         }
     }
 
@@ -407,7 +525,14 @@ impl Model {
         v.push(Kv::new("Link", link.0).tone(link.1));
         if let Some(l) = &self.link {
             v.push(Kv::new("MAC", l.mac.clone()));
+            if let Some(pm) = &self.permaddr {
+                if pm != &l.mac {
+                    v.push(Kv::new("Perm MAC", pm.clone()).tone(Tone::Dim));
+                }
+            }
             v.push(Kv::new("MTU", l.mtu.to_string()));
+        } else if let Some(pm) = &self.permaddr {
+            v.push(Kv::new("Perm MAC", pm.clone()).tone(Tone::Dim));
         }
         let rate = |r: Option<f64>| r.map(|x| format!("{x:.1}/s")).unwrap_or_else(|| "--".into());
         v.push(Kv::new("RX pkts", rate(self.rx_rate)));
@@ -438,6 +563,7 @@ impl Model {
         match view {
             View::Switch => self.switch_kvs().len(),
             View::Vlans => self.items().len(),
+            View::Neighbors => self.endpoints.len(),
             View::Health => self.health_kvs().len(),
         }
     }
@@ -486,8 +612,8 @@ impl Model {
             DeckKey::PageDown => {
                 self.navs[i].page_down();
             }
-            DeckKey::Left => self.view = self.view.step(-1),
-            DeckKey::Right => self.view = self.view.step(1),
+            DeckKey::Left => self.set_view(self.view.step(-1)),
+            DeckKey::Right => self.set_view(self.view.step(1)),
             DeckKey::Enter if self.view == View::Vlans => {
                 let items = self.items();
                 match self.navs[1].selected(&items).and_then(|x| x.target.clone()) {
@@ -498,12 +624,36 @@ impl Model {
                     None => self.toast = "Nothing to share".into(),
                 }
             }
-            DeckKey::Esc => {
-                out.push(Effect::StopCapture);
-                if self.mode == Mode::Lease || self.guard == Some(true) {
-                    out.push(Effect::Guard { iface: self.iface.clone(), on: false });
+            DeckKey::Enter if self.view == View::Neighbors => {
+                if let Some(ep) = self.navs[2].selected(&self.endpoints).cloned() {
+                    let mut ts = Vec::new();
+                    if let Some(ip) = &ep.ip {
+                        if let Some(t) = Target::parse(ip, APP, &format!("Host {}", mac_suffix(&ep.mac))) {
+                            ts.push(t);
+                        }
+                    }
+                    let label = match ep.vlan {
+                        Some(v) => format!("VLAN {v} {}", ep.proto_tag()),
+                        None => ep.proto_tag(),
+                    };
+                    ts.push(Target::new(Kind::Mac, &ep.mac, APP, label));
+                    self.toast = format!("Hub: {}", ts[0].value);
+                    out.push(Effect::Publish(ts));
+                } else {
+                    self.toast = "Nothing to share".into();
                 }
-                out.push(Effect::Quit);
+            }
+            DeckKey::Esc => {
+                if !self.stack.at_root() {
+                    self.stack.pop();
+                    self.view = self.stack.current();
+                } else {
+                    out.push(Effect::StopCapture);
+                    if self.mode == Mode::Lease || self.guard == Some(true) {
+                        out.push(Effect::Guard { iface: self.iface.clone(), on: false });
+                    }
+                    out.push(Effect::Quit);
+                }
             }
             DeckKey::Soft(0) => {
                 let sk = &self.softkeys()[0];
@@ -514,7 +664,7 @@ impl Model {
                 }
             }
             DeckKey::Soft(1) => self.next_iface(out),
-            DeckKey::Soft(2) => self.view = self.view.step(1),
+            DeckKey::Soft(2) => self.set_view(self.view.step(1)),
             DeckKey::Soft(3) => {
                 let ts = self.hub_targets();
                 if ts.is_empty() {
@@ -572,11 +722,13 @@ impl Model {
             iface: &self.iface,
             generated_at: cz_kit::system::rfc3339(self.now_unix),
             mode: self.mode,
+            permaddr: self.permaddr.as_deref(),
             tx_packets_since_start: self.tx_delta(),
             lldp: self.lldp.as_ref().map(|x| &x.0),
             cdp: self.cdp.as_ref().map(|x| &x.0),
             stp: self.stp.as_ref().map(|x| &x.0),
             items: self.items(),
+            endpoints: &self.endpoints,
             dhcp: self.dhcp.iter().collect(),
             eapol_8021x: self.dot1x().0,
         };
@@ -597,7 +749,14 @@ impl Model {
                     self.error = error;
                 }
             }
-            Msg::Link(l) if l.name == self.iface || self.link.is_none() => self.link = Some(l),
+            Msg::Link(l) if l.name == self.iface || self.link.is_none() => {
+                if let Some(pm) = &l.permaddr {
+                    self.permaddr = Some(pm.clone());
+                } else if self.permaddr.is_none() && self.mode == Mode::Passive {
+                    self.permaddr = normalize_unicast_mac(&l.mac);
+                }
+                self.link = Some(l);
+            }
             Msg::Speed(s) => self.speed = s,
             Msg::Counters { t, c } => {
                 if self.tx0.is_none() {
@@ -625,6 +784,11 @@ impl Model {
                     if let Err(e) = r {
                         self.toast = fit(&format!("Guard: {e}"), 17);
                     }
+                }
+            }
+            Msg::Permaddr(pm) => {
+                if let Some(clean) = normalize_unicast_mac(&pm) {
+                    self.permaddr = Some(clean);
                 }
             }
             Msg::Lease(r) => match r {
@@ -667,6 +831,7 @@ impl Model {
     }
 
     const VLAN_COLS: &'static [Col] = &[("Kind", 6, 46, false), ("Value", 56, 114, false), ("Detail", 174, 134, false)];
+    const NEIGHBOR_COLS: &'static [Col] = &[("MAC", 6, 112, false), ("IP", 122, 92, false), ("Tag", 218, 90, false)];
 
     pub fn render(&self) -> Screen {
         let nav = &self.navs[self.vi()];
@@ -689,6 +854,33 @@ impl Model {
                         Row::new([it.kind.to_string(), fit_px(&it.value, 114), fit_px(&it.detail, 134)]).tone(it.tone)
                     })
                     .header("Seen passively   Enter/[7] ToHub: share")
+                    .empty(empty),
+                )
+            }
+            View::Neighbors => {
+                Body::Table(
+                    Table::windowed(Self::NEIGHBOR_COLS, nav, |i| {
+                        let ep = &self.endpoints[i];
+                        let vlan_tag = ep.vlan.map(|v| format!("v{v}")).unwrap_or_default();
+                        let tag = if vlan_tag.is_empty() {
+                            ep.proto_tag()
+                        } else {
+                            format!("{vlan_tag} {}", ep.proto_tag())
+                        };
+                        let vlan_label = ep.vlan.map(|v| format!("VLAN {v}  ")).unwrap_or_default();
+                        let desc = if !ep.name.is_empty() {
+                            format!("{vlan_label}{}", ep.name)
+                        } else {
+                            format!("{vlan_label}{}  x{}", ep.proto_tag(), ep.packets)
+                        };
+                        Row::new([
+                            ep.mac.clone(),
+                            fit_px(ep.ip.as_deref().unwrap_or("--"), 92),
+                            fit_px(&tag, 90),
+                        ])
+                        .sub(fit_px(&desc, 298))
+                    })
+                    .header("Observed L2 endpoints   Enter: Hub")
                     .empty(empty),
                 )
             }
@@ -866,5 +1058,52 @@ mod tests {
         let v: serde_json::Value = serde_json::from_str(json).unwrap();
         assert_eq!(v["lldp"]["port_id"], "Gi1/0/24");
         assert!(v["eapol_8021x"].as_str().unwrap().starts_with("Required"));
+        assert_eq!(v["permaddr"], "52:54:00:f6:8a:7a");
+        assert!(!v["endpoints"].as_array().unwrap().is_empty());
+    }
+
+    #[test]
+    fn neighbor_dedup_preserves_vlan_and_filters_self() {
+        let mut m = Model::new("eth0".into(), vec!["eth0".into()], false, 1_796_342_400);
+        m.apply(Msg::Permaddr("52:54:00:f6:8a:7a".into()));
+        let mut out = Vec::new();
+        m.start(&mut out);
+        let mk_frame = |t, src: &str, vlan, arp: Option<(&str, &str)>, lldp: bool| Frame {
+            t,
+            src_mac: src.into(),
+            dst_mac: "ff:ff:ff:ff:ff:ff".into(),
+            vlan,
+            arp: arp.map(|(ip, mac)| (ip.into(), mac.into())),
+            lldp: lldp.then(|| crate::parse::Neighbor {
+                proto: "LLDP",
+                name: "sw-a".into(),
+                native_vlan: Some(20),
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        m.apply(Msg::Frames {
+            gen: 1,
+            frames: vec![
+                // Multicast source ignored.
+                mk_frame(1.0, "01:80:c2:00:00:0e", None, None, false),
+                // Own permaddr ignored.
+                mk_frame(2.0, "52:54:00:f6:8a:7a", None, Some(("10.0.20.99", "52:54:00:f6:8a:7a")), false),
+                // Tagged ARP probe with 0.0.0.0 stores MAC + VLAN 30.
+                mk_frame(3.0, "00:50:56:AA:30:07", Some(30), Some(("0.0.0.0", "00:50:56:AA:30:07")), false),
+                // Untagged ARP from same host (hyphen format) fills IP and keeps VLAN 30.
+                mk_frame(4.0, "00-50-56-aa-30-07", None, Some(("10.0.30.7", "00-50-56-aa-30-07")), false),
+                // LLDP frame from same MAC merges protocol tag and name.
+                mk_frame(5.0, "00:50:56:aa:30:07", None, None, true),
+            ],
+        });
+        assert_eq!(m.endpoints.len(), 1, "{:?}", m.endpoints);
+        let ep = &m.endpoints[0];
+        assert_eq!(ep.mac, "00:50:56:aa:30:07");
+        assert_eq!(ep.ip.as_deref(), Some("10.0.30.7"));
+        assert_eq!(ep.vlan, Some(30));
+        assert_eq!(ep.protos, vec!["ARP", "LLDP"]);
+        assert_eq!(ep.name, "sw-a");
+        assert_eq!(ep.packets, 3);
     }
 }

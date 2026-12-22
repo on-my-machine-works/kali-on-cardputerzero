@@ -34,7 +34,12 @@ fn every_view_renders_inside_chrome() {
         Duration::from_secs(10)
     ));
     assert!(app.inspect(|m| m.error.clone()).unwrap().is_none());
-    for (view, name) in [(View::Switch, "switch"), (View::Vlans, "vlans"), (View::Health, "health")] {
+    for (view, name) in [
+        (View::Switch, "switch"),
+        (View::Vlans, "vlans"),
+        (View::Neighbors, "neighbors"),
+        (View::Health, "health"),
+    ] {
         assert_eq!(app.inspect(|m| m.view).unwrap(), view);
         save(name);
         shot::press(w, DeckKey::Soft(2));
@@ -49,8 +54,8 @@ fn every_view_renders_inside_chrome() {
     // [4] Mode -> Lease (fixture answers 10.0.20.77).
     shot::press(w, DeckKey::Soft(0));
     assert!(shot::pump_until(|| app.inspect(|m| m.render().toast == "Lease 10.0.20.77").unwrap(), Duration::from_secs(5)));
-    shot::press(w, DeckKey::Right);
-    shot::press(w, DeckKey::Right);
+    shot::press(w, DeckKey::Left);
+    assert_eq!(app.inspect(|m| m.view).unwrap(), View::Health);
     save("lease");
 
     shot::press(w, DeckKey::Soft(4));

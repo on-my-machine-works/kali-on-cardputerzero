@@ -166,6 +166,11 @@ impl Inner {
         let spec = Spec::new(&argv[0]).args(argv[1..].iter().cloned()).fixture("jack/guard.txt");
         self.jobs.push(cz_runner::collect(spec, move |c| {
             let wireless = c.stdout.lines().next().map(str::trim) == Some("wireless");
+            if on {
+                if let Some(pm) = parse::parse_guard_permaddr(&c.stdout) {
+                    post(Msg::Permaddr(pm));
+                }
+            }
             if let Ok(mut g) = GUARDED.lock() {
                 if c.ok() && on && !wireless {
                     *g = Some(iface.clone());
