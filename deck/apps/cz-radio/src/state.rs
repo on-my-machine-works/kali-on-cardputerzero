@@ -744,6 +744,8 @@ impl Model {
             format!("Pk {} {pk:.1}dB Flr {flr:.0}dB", format_freq_mhz(hz))
         } else if let Some(err) = &self.last_error {
             err.clone()
+        } else if !self.hw.tools.rtl_power {
+            "rtl_power missing (apt install rtl-sdr)".into()
         } else {
             format!("{}  Passive ([8] Sweep)", band.range)
         };
@@ -751,6 +753,8 @@ impl Model {
             Tone::Bad
         } else if snap.peak_freq_hz.is_some() {
             Tone::Accent
+        } else if !self.hw.tools.rtl_power {
+            Tone::Warn
         } else {
             Tone::Dim
         };
@@ -804,6 +808,8 @@ impl Model {
             (fit_px(err, 224), Tone::Bad)
         } else if !self.tcp_state.last_line.is_empty() {
             (fit_px(&self.tcp_state.last_line, 224), Tone::Dim)
+        } else if !self.hw.tools.rtl_tcp {
+            ("rtl_tcp missing (apt install rtl-sdr)".into(), Tone::Warn)
         } else {
             (format!("rtl_tcp -a {} -p {RTL_TCP_PORT}", self.tcp_bind.ip_string(&self.endpoints)), Tone::Dim)
         };
@@ -1072,5 +1078,48 @@ mod tests {
         assert_eq!(m.running, None);
         assert_eq!(m.tcp_bind, TcpBind::UsbGadget);
         assert!(m.toast.contains("Stealth"));
+    }
+
+    #[test]
+    fn missing_rtl_binaries_surface_clean_status_without_spawning() {
+        let mut hw = mock_hw(true);
+        hw.tools = ToolBins::default();
+        let eps = NetEndpoints {
+            usb_gadget_up: true,
+            lan_ifaces: vec![],
+        };
+        let mut m = Model::new(hw, eps, false, 1_796_311_800);
+        let mut out = Vec::new();
+
+        let ism_screen = m.render();
+        match &ism_screen.body {
+            Body::Table(t) => assert!(t.empty.contains("rtl_433 missing"), "{}", t.empty),
+            _ => panic!("expected ISM table view"),
+        }
+        assert!(!ism_screen.softkeys[4].enabled);
+        m.key(DeckKey::Soft(4), &mut out);
+        assert_eq!(m.toast, "rtl_433 not installed");
+        assert!(out.is_empty());
+
+        m.view = View::Sweep;
+        let sw = m.sweep_view();
+        assert!(sw.callout.contains("rtl_power missing"), "{}", sw.callout);
+        m.key(DeckKey::Soft(4), &mut out);
+        assert_eq!(m.toast, "rtl_power not installed");
+        assert!(out.is_empty());
+
+        m.view = View::Tcp;
+        let tcp_screen = m.render();
+        match &tcp_screen.body {
+            Body::Detail(d) => assert!(
+                d.items.iter().any(|kv| kv.value.contains("rtl_tcp missing")),
+                "{:?}",
+                d.items
+            ),
+            _ => panic!("expected TCP detail view"),
+        }
+        m.key(DeckKey::Soft(4), &mut out);
+        assert_eq!(m.toast, "rtl_tcp not installed");
+        assert!(out.is_empty());
     }
 }
