@@ -11,7 +11,15 @@ fn assert_native_softkeys(app: &cz_subghz::App) {
     let sk = app.inspect(|m| m.render().softkeys).unwrap();
     assert_eq!(sk.len(), 5);
     assert!(matches!(sk[0].label.as_str(), "Close" | "Back"));
-    assert_eq!(sk[4].label, "Help");
+    let primary = match app.inspect(|m| m.view()).unwrap() {
+        View::Preflight => "Retry",
+        View::BandActivity => "Pause",
+        View::Packets | View::PacketDetail => "Save",
+        View::Advanced => "Preset",
+        View::TxConfirm => "Confirm",
+        View::Help => "",
+    };
+    assert_eq!(sk[4].label, primary);
 }
 
 #[test]
@@ -57,22 +65,23 @@ fn subghz_progressive_flow_and_shots() {
     assert_eq!(app.inspect(|m| m.view()).unwrap(), View::Preflight);
     save("0_preflight");
 
-    // Demo Mode via [6] Demo -> Stage 1 Band Picker.
+    // Demo mode via [6]: the live spectrum is the first view.
     shot::press(w, DeckKey::Soft(2));
-    assert_eq!(app.inspect(|m| m.view()).unwrap(), View::BandPicker);
-    let home = app.inspect(|m| m.render().text()).unwrap();
-    assert!(!home.contains(VAULT_LOCKED_BANNER), "{home}");
-    assert!(!home.contains("PKTCTRL"), "{home}");
-    save("1_home");
-
-    // Stage 2a: Band Activity spectrum plot.
-    shot::press(w, DeckKey::Enter);
     assert!(shot::pump_until(
         || app
             .inspect(|m| m.view() == View::BandActivity && !m.packets.is_empty())
             .unwrap(),
         Duration::from_secs(2)
     ));
+    let home = app.inspect(|m| m.render().text()).unwrap();
+    assert!(!home.contains(VAULT_LOCKED_BANNER), "{home}");
+    assert!(!home.contains("PKTCTRL"), "{home}");
+    save("1_home");
+
+    // [6] goes to the next band.
+    shot::press(w, DeckKey::Soft(2));
+    let band = app.inspect(|m| m.render().title).unwrap();
+    assert_eq!(band, "868 MHz");
     save("2_active_or_detail");
 
     // Stage 2b: Packet Monitor.

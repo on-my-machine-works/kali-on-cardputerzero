@@ -17,7 +17,8 @@ use std::time::Duration;
 use cz_cap::exit_code_for_msg;
 #[cfg(feature = "gui")]
 use cz_cap::{
-    atomic_write_private, check_preflight, loot, ExpectedHardware, StorageMode, TxInterlock,
+    atomic_write_private, check_preflight, loot, passive_preflight, ExpectedHardware, StorageMode,
+    TxInterlock,
 };
 #[cfg(feature = "gui")]
 use cz_hub::Hub;
@@ -392,6 +393,9 @@ mod gui {
         mock_timer: slint::Timer,
         mock_tick: u32,
         shown_toast: String,
+        tick: slint::Timer,
+        /// Counts the workers, so that a late result of an earlier one is not taken for the new.
+        rx_no: u32,
     }
 
     thread_local! {
@@ -446,6 +450,7 @@ mod gui {
         }
 
         fn stop_worker(&mut self) {
+            self.rx_no = self.rx_no.wrapping_add(1);
             self.mock_timer.stop();
             stop_worker_blocking();
             self.model.running = false;
@@ -480,22 +485,41 @@ mod gui {
             let flag = Arc::clone(&stop);
             let band = self.model.band;
             let preset = self.model.preset;
-            let want_fifo = self.model.view() == View::Packets;
+            let want_fifo = self.model.stack.contains(View::Packets);
+            let no = self.rx_no;
             let handle = thread::spawn(move || {
-                let mut radio = match Cc1101Radio::open() {
+                // The full check powers and probes the Cap, so it runs only to explain a failure.
+                let hw = ExpectedHardware::Cc1101Subghz;
+                let opened = match passive_preflight(hw) {
+                    Some(blocked) => Err((blocked.detected.clone(), blocked)),
+                    None => Cc1101Radio::open().map_err(|e| (e, check_preflight(hw, false))),
+                };
+                let mut radio = match opened {
                     Ok(r) => r,
-                    Err(e) => {
+                    Err((e, check)) => {
                         let _ = slint::invoke_from_event_loop(move || {
                             with(|i| {
+                                if i.rx_no != no {
+                                    return;
+                                }
                                 i.model.running = false;
                                 i.model.toast = "Cap unavailable".into();
                                 i.model.push_log(e);
+                                i.model.set_preflight(check);
                                 i.render();
                             });
                         });
                         return;
                     }
                 };
+                let _ = slint::invoke_from_event_loop(move || {
+                    with(|i| {
+                        if i.rx_no == no {
+                            i.model.set_preflight(cz_cap::PreflightCheck::ok(hw));
+                            i.render();
+                        }
+                    });
+                });
                 if want_fifo && radio.enter_fifo_rx(band, preset).is_err() {
                     return;
                 }
@@ -540,22 +564,13 @@ mod gui {
                             let chk = check_preflight(ExpectedHardware::Cc1101Subghz, demo);
                             self.model.set_preflight(chk);
                         } else {
-                            self.model.toast = "Probing Cap..".into();
-                            thread::spawn(move || {
-                                let chk = check_preflight(ExpectedHardware::Cc1101Subghz, false);
-                                let _ = slint::invoke_from_event_loop(move || {
-                                    with(|i| {
-                                        i.model.set_preflight(chk);
-                                        i.render();
-                                    });
-                                });
-                            });
+                            self.model.toast = "Checking Cap..".into();
+                            self.start_worker();
                         }
                     }
                     Effect::EnterDemo => {
                         self.model.demo = true;
-                        let s = mock_sweep(self.model.band, 0);
-                        self.model.apply_sweep(s);
+                        self.start_worker();
                     }
                     Effect::StartWorker => self.start_worker(),
                     Effect::StopWorker => self.stop_worker(),
@@ -642,17 +657,15 @@ mod gui {
 
             let demo = mock_enabled();
             let sync_preflight = demo || std::env::var_os("CZ_MOCK_PREFLIGHT").is_some();
+            // The radio opens behind the first screen. When that fails, the setup view says why.
             let preflight = if sync_preflight {
                 check_preflight(ExpectedHardware::Cc1101Subghz, demo)
             } else {
-                cz_cap::PreflightCheck::checking(ExpectedHardware::Cc1101Subghz)
+                cz_cap::PreflightCheck::ok(ExpectedHardware::Cc1101Subghz)
             };
             let stealth = cz_kit::system::stealth_active();
             let loot = loot::resolve(APP).ok();
-            let mut model = Model::new(demo, preflight, stealth, loot);
-            if demo {
-                model.apply_sweep(mock_sweep(model.band, 0));
-            }
+            let model = Model::new(demo, preflight, stealth, loot);
 
             INNER.with(|c| {
                 *c.borrow_mut() = Some(Inner {
@@ -663,6 +676,8 @@ mod gui {
                     mock_timer: slint::Timer::default(),
                     mock_tick: 0,
                     shown_toast: String::new(),
+                    tick: slint::Timer::default(),
+                    rx_no: 0,
                 });
             });
 
@@ -686,9 +701,19 @@ mod gui {
                 });
 
             with(|i| {
-                if !sync_preflight {
-                    i.run_effects(vec![Effect::RetryPreflight]);
+                if i.model.demo || !sync_preflight {
+                    i.start_worker();
                 }
+                i.tick
+                    .start(slint::TimerMode::Repeated, Duration::from_secs(1), || {
+                        with(|i| {
+                            let stealth = cz_kit::system::stealth_active();
+                            if stealth != i.model.stealth {
+                                i.model.stealth = stealth;
+                                i.render();
+                            }
+                        });
+                    });
                 i.render();
             });
             Ok(Self { ui, _panel: panel })

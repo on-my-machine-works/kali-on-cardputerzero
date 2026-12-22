@@ -18,13 +18,11 @@ pub const MAX_LOG_LINES: usize = 200;
 pub const RSSI_MIN_DBM: i16 = -115;
 pub const RSSI_MAX_DBM: i16 = -30;
 
-const BAND_COLS: &[Col] = &[("Band", 6, 232, false)];
 const PKT_COLS: &[Col] = &[("Captured Frame", 6, 246, false)];
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub enum View {
     Preflight,
-    BandPicker,
     BandActivity,
     Packets,
     PacketDetail,
@@ -74,15 +72,6 @@ pub fn signal_word(dbm: i16) -> &'static str {
     }
 }
 
-pub fn band_hint(band: BandPreset) -> &'static str {
-    match band {
-        BandPreset::Mhz315 => "Remotes & key fobs · Whip: 315 MHz",
-        BandPreset::Mhz433 => "Sensors & relays · Whip: 433 MHz",
-        BandPreset::Mhz868 => "EU IoT & meters · Whip: 868/915 MHz",
-        BandPreset::Mhz915 => "US ISM & LoRa · Whip: 868/915 MHz",
-    }
-}
-
 pub struct Model {
     pub stack: ViewStack<View>,
     pub demo: bool,
@@ -96,7 +85,6 @@ pub struct Model {
     pub peak_dbm: Vec<i16>,
     pub peak_freq_hz: u32,
     pub peak_hold_dbm: i16,
-    pub band_activity: [bool; 4],
     pub packets: Vec<FifoPacket>,
     pub selected_packet: Option<FifoPacket>,
     pub interlock: TxInterlock,
@@ -104,7 +92,6 @@ pub struct Model {
     pub toast: String,
     pub logs: VecDeque<String>,
     pub pre_nav: ListNav,
-    pub band_nav: ListNav,
     pub pkt_nav: ListNav,
     pub detail_nav: ListNav,
     pub adv_nav: ListNav,
@@ -120,19 +107,16 @@ impl Model {
         loot: Option<LootDir>,
     ) -> Self {
         let band = BandPreset::default();
-        let mut band_nav = ListNav::table();
-        band_nav.set_len(BandPreset::ALL.len());
-        band_nav.select(1); // 433 MHz default
         let mut pre_nav = ListNav::detail();
-        pre_nav.set_len(4);
+        pre_nav.set_len(3);
         let mut adv_nav = ListNav::detail();
         adv_nav.set_len(6);
         let mut tx_nav = ListNav::detail();
-        tx_nav.set_len(5);
+        tx_nav.set_len(4);
         let mut help_nav = ListNav::detail();
         help_nav.set_len(5);
         let root = if preflight.ready {
-            View::BandPicker
+            View::BandActivity
         } else {
             View::Preflight
         };
@@ -149,7 +133,6 @@ impl Model {
             peak_dbm: vec![RSSI_MIN_DBM; SWEEP_BINS],
             peak_freq_hz: band.center_hz(),
             peak_hold_dbm: RSSI_MIN_DBM,
-            band_activity: [false, demo, false, demo],
             packets: Vec::new(),
             selected_packet: None,
             interlock: TxInterlock::new(),
@@ -157,7 +140,6 @@ impl Model {
             toast: String::new(),
             logs: VecDeque::with_capacity(MAX_LOG_LINES),
             pre_nav,
-            band_nav,
             pkt_nav: ListNav::table(),
             detail_nav: ListNav::detail(),
             adv_nav,
@@ -199,7 +181,7 @@ impl Model {
         self.preflight = check;
         if self.preflight.ready && self.stack.root() == View::Preflight {
             self.stack
-                .replace_in_place(View::Preflight, View::BandPicker);
+                .replace_in_place(View::Preflight, View::BandActivity);
         } else if !self.preflight.ready && !self.demo && self.stack.current() != View::Help {
             self.stack.reset(View::Preflight);
         }
@@ -209,12 +191,8 @@ impl Model {
         if sample.band != self.band {
             return;
         }
-        let mut active = false;
         for (i, &val) in sample.bins_dbm.iter().take(SWEEP_BINS).enumerate() {
             self.live_dbm[i] = val;
-            if val >= self.squelch_dbm {
-                active = true;
-            }
             if val > self.peak_dbm[i] {
                 self.peak_dbm[i] = val;
             }
@@ -222,9 +200,6 @@ impl Model {
                 self.peak_hold_dbm = val;
                 self.peak_freq_hz = self.band.bin_freq_hz(i);
             }
-        }
-        if let Some(idx) = BandPreset::ALL.iter().position(|b| *b == sample.band) {
-            self.band_activity[idx] = active;
         }
     }
 
@@ -280,22 +255,9 @@ impl Model {
     fn step_back(&mut self, quit_at_root: bool) -> Vec<Effect> {
         let leaving = self.stack.current();
         if self.stack.pop() {
-            match leaving {
-                View::BandActivity if self.running => {
-                    self.running = false;
-                    return vec![Effect::StopWorker];
-                }
-                View::Packets => {
-                    if self.stack.current() == View::BandActivity {
-                        self.running = true;
-                        return vec![Effect::StartWorker];
-                    }
-                    if self.running {
-                        self.running = false;
-                        return vec![Effect::StopWorker];
-                    }
-                }
-                _ => {}
+            if leaving == View::Packets {
+                self.running = true;
+                return vec![Effect::StartWorker];
             }
             Vec::new()
         } else if quit_at_root {
@@ -306,7 +268,7 @@ impl Model {
     }
 
     pub fn on_key(&mut self, key: DeckKey) -> Vec<Effect> {
-        if matches!(key, DeckKey::Help | DeckKey::Soft(4)) {
+        if key == DeckKey::Help {
             self.toggle_help();
             return Vec::new();
         }
@@ -317,12 +279,11 @@ impl Model {
         }
         match self.stack.current() {
             View::Preflight => match key {
-                DeckKey::Enter | DeckKey::Soft(1) => vec![Effect::RetryPreflight],
+                DeckKey::Enter | DeckKey::Soft(4) => vec![Effect::RetryPreflight],
                 DeckKey::Soft(2) => {
                     self.demo = true;
                     self.preflight.ready = true;
-                    self.band_activity = [false, true, false, true];
-                    self.stack.reset(View::BandPicker);
+                    self.stack.reset(View::BandActivity);
                     vec![Effect::EnterDemo]
                 }
                 DeckKey::Up => {
@@ -335,39 +296,8 @@ impl Model {
                 }
                 _ => Vec::new(),
             },
-            View::BandPicker => match key {
-                DeckKey::Up => {
-                    self.band_nav.up();
-                    Vec::new()
-                }
-                DeckKey::Down => {
-                    self.band_nav.down();
-                    Vec::new()
-                }
-                DeckKey::Enter | DeckKey::Soft(1) => {
-                    let chosen = BandPreset::ALL[self.band_nav.sel];
-                    let mut eff = self.set_band(chosen);
-                    self.stack.push(View::BandActivity);
-                    self.running = true;
-                    eff.push(Effect::StartWorker);
-                    eff
-                }
-                DeckKey::Soft(2) => {
-                    let chosen = BandPreset::ALL[self.band_nav.sel];
-                    let mut eff = self.set_band(chosen);
-                    self.stack.push(View::Packets);
-                    self.running = true;
-                    eff.push(Effect::StartWorker);
-                    eff
-                }
-                DeckKey::Soft(3) => {
-                    self.open_advanced();
-                    Vec::new()
-                }
-                _ => Vec::new(),
-            },
             View::BandActivity => match key {
-                DeckKey::Soft(1) => {
+                DeckKey::Soft(4) => {
                     self.running = !self.running;
                     vec![if self.running {
                         Effect::StartWorker
@@ -375,7 +305,7 @@ impl Model {
                         Effect::StopWorker
                     }]
                 }
-                DeckKey::Enter | DeckKey::Soft(2) => {
+                DeckKey::Enter | DeckKey::Soft(1) => {
                     self.stack.push(View::Packets);
                     self.running = true;
                     vec![Effect::StartWorker]
@@ -385,7 +315,7 @@ impl Model {
                     Vec::new()
                 }
                 DeckKey::Left => self.set_band(self.band.prev()),
-                DeckKey::Right => self.set_band(self.band.next()),
+                DeckKey::Right | DeckKey::Soft(2) => self.set_band(self.band.next()),
                 DeckKey::Up => {
                     self.squelch_dbm = (self.squelch_dbm + 5).min(-40);
                     Vec::new()
@@ -413,16 +343,17 @@ impl Model {
                     self.pkt_nav.page_down();
                     Vec::new()
                 }
-                DeckKey::Enter | DeckKey::Soft(1) => {
+                DeckKey::Enter => {
                     if let Some(p) = self.packets.get(self.pkt_nav.sel).cloned() {
                         self.selected_packet = Some(p);
-                        self.detail_nav.set_len(6);
+                        self.detail_nav.set_len(5);
                         self.detail_nav.select(0);
                         self.stack.push(View::PacketDetail);
                     }
                     Vec::new()
                 }
-                DeckKey::Soft(2) => vec![Effect::SaveSnapshot],
+                DeckKey::Soft(2) => self.set_band(self.band.next()),
+                DeckKey::Soft(4) => vec![Effect::SaveSnapshot],
                 DeckKey::Soft(3) => {
                     self.open_advanced();
                     Vec::new()
@@ -430,7 +361,7 @@ impl Model {
                 _ => Vec::new(),
             },
             View::PacketDetail => match key {
-                DeckKey::Enter | DeckKey::Soft(1) => vec![Effect::SaveSnapshot],
+                DeckKey::Enter | DeckKey::Soft(4) => vec![Effect::SaveSnapshot],
                 DeckKey::Soft(2) => {
                     if let Some(pkt) = &self.selected_packet {
                         vec![Effect::PushHub(Target::new(
@@ -463,7 +394,7 @@ impl Model {
                 _ => Vec::new(),
             },
             View::Advanced => match key {
-                DeckKey::Enter | DeckKey::Soft(1) => {
+                DeckKey::Enter | DeckKey::Soft(4) => {
                     self.preset = self.preset.next();
                     self.toast = self.preset.label().into();
                     vec![Effect::PresetChanged(self.preset)]
@@ -492,7 +423,7 @@ impl Model {
                 _ => Vec::new(),
             },
             View::TxConfirm => match key {
-                DeckKey::Enter | DeckKey::Soft(1) => {
+                DeckKey::Enter | DeckKey::Soft(4) => {
                     if self.stealth {
                         self.toast = "Stealth active".into();
                         return Vec::new();
@@ -601,17 +532,16 @@ impl Model {
                     Kv::new("Required", self.preflight.expected.clone()).tone(Tone::Accent),
                     Kv::new("Detected", self.preflight.detected.clone()).tone(Tone::Warn),
                     Kv::new("Next Step", self.preflight.fix_hint.clone()),
-                    Kv::new("Demo", "Press [6] Demo to explore sweeps").tone(Tone::Ok),
                 ];
                 Screen {
                     title: "Setup".into(),
                     chips,
                     softkeys: vec![
                         close,
-                        Softkey::new("Retry"),
+                        Softkey::none(),
                         Softkey::new("Demo"),
                         Softkey::none(),
-                        Softkey::new("Help"),
+                        Softkey::new("Retry"),
                     ],
                     toast: self.toast.clone(),
                     body: Body::Detail(
@@ -620,43 +550,15 @@ impl Model {
                     ..Default::default()
                 }
             }
-            View::BandPicker => {
-                let table = Table::windowed(BAND_COLS, &self.band_nav, |i| {
-                    let b = BandPreset::ALL[i];
-                    let active = self.band_activity[i];
-                    Row::new([format!("{} Band", b.title_label())])
-                        .sub(band_hint(b))
-                        .badge(
-                            if active { "[ACTIVE]" } else { "[QUIET]" },
-                            if active { Tone::Ok } else { Tone::Dim },
-                        )
-                })
-                .header("Pick a band matching your whip antenna")
-                .badge(250, 60);
-                Screen {
-                    title: "Bands".into(),
-                    chips,
-                    softkeys: vec![
-                        close,
-                        Softkey::new("Sweep"),
-                        Softkey::new("Packets"),
-                        Softkey::new("Adv"),
-                        Softkey::new("Help"),
-                    ],
-                    toast: self.toast.clone(),
-                    body: Body::Table(table),
-                    ..Default::default()
-                }
-            }
             View::BandActivity => Screen {
                 title: self.band.title_label().into(),
                 chips,
                 softkeys: vec![
                     close,
-                    Softkey::new(if self.running { "Pause" } else { "Live" }).active(self.running),
                     Softkey::new("Packets"),
+                    Softkey::new("Band"),
                     Softkey::new("Adv"),
-                    Softkey::new("Help"),
+                    Softkey::new(if self.running { "Pause" } else { "Live" }),
                 ],
                 busy: self.running,
                 toast: self.toast.clone(),
@@ -694,10 +596,10 @@ impl Model {
                     chips,
                     softkeys: vec![
                         close,
-                        Softkey::new("Detail"),
-                        Softkey::new("Save"),
+                        Softkey::none(),
+                        Softkey::new("Band"),
                         Softkey::new("Adv"),
-                        Softkey::new("Help"),
+                        Softkey::new("Save"),
                     ],
                     toast: self.toast.clone(),
                     body: Body::Table(table),
@@ -725,7 +627,6 @@ impl Model {
                                     "Check failed"
                                 },
                             ),
-                            Kv::new("Raw", "Press [7] Adv for hex & radio regs").tone(Tone::Dim),
                         ]
                     })
                     .unwrap_or_default();
@@ -734,10 +635,10 @@ impl Model {
                     chips,
                     softkeys: vec![
                         close,
-                        Softkey::new("Save"),
+                        Softkey::none(),
                         Softkey::new("->Hub"),
                         Softkey::new("Adv"),
-                        Softkey::new("Help"),
+                        Softkey::new("Save"),
                     ],
                     toast: self.toast.clone(),
                     body: Body::Detail(
@@ -793,10 +694,10 @@ impl Model {
                     chips,
                     softkeys: vec![
                         close,
-                        Softkey::new("Preset"),
+                        Softkey::none(),
                         Softkey::probe("TX Gate", self.stealth),
                         Softkey::new("Clear"),
-                        Softkey::new("Help"),
+                        Softkey::new("Preset"),
                     ],
                     toast: self.toast.clone(),
                     body: Body::Detail(
@@ -843,7 +744,7 @@ impl Model {
                 Screen {
                     title: "TX Safety".into(),
                     chips,
-                    softkeys: vec![close, arm, ping, Softkey::none(), Softkey::new("Help")],
+                    softkeys: vec![close, Softkey::none(), ping, Softkey::none(), arm],
                     toast: self.toast.clone(),
                     body: Body::Detail(
                         Detail::windowed(
@@ -861,7 +762,7 @@ impl Model {
                     Kv::new("What", "Scan Sub-GHz bands & inspect frames"),
                     Kv::new("Hardware", "Cap CC1101 + NFC with matching whip"),
                     Kv::new("Antennas", "315 / 433 / 868-915 MHz RP-SMA whips"),
-                    Kv::new("Keys", "D-Pad Tune · Enter Select · 4-8 Keys"),
+                    Kv::new("Keys", "Left/Right band, Up/Down squelch"),
                     Kv::new("Safety", "RX-only until you confirm antenna"),
                 ];
                 Screen {
@@ -872,7 +773,7 @@ impl Model {
                         Softkey::none(),
                         Softkey::none(),
                         Softkey::none(),
-                        Softkey::new("Help").active(true),
+                        Softkey::none(),
                     ],
                     body: Body::Detail(
                         Detail::windowed("Sub-GHz Scout Help", &self.help_nav, &items).key_w(68),
@@ -890,18 +791,15 @@ mod tests {
     use cz_cap::ExpectedHardware;
 
     #[test]
-    fn progressive_band_picker_activity_and_tx_disarm() {
+    fn lands_on_activity_and_a_new_band_disarms_tx() {
         let mut m = Model::new(
             true,
             PreflightCheck::ok(ExpectedHardware::Cc1101Nfc),
             false,
             None,
         );
-        assert_eq!(m.view(), View::BandPicker);
         assert_eq!(m.render().softkeys[0].label, "Close");
-        assert_eq!(m.render().softkeys[4].label, "Help");
-
-        m.on_key(DeckKey::Enter);
+        assert_eq!(m.render().softkeys[4].label, "Live");
         assert_eq!(m.view(), View::BandActivity);
         assert!(m.spectrum_view().callout.contains("433"));
         assert!(!m.spectrum_view().axis_mid.contains("SW("));
@@ -910,41 +808,33 @@ mod tests {
         assert_eq!(m.view(), View::Advanced);
         m.on_key(DeckKey::Soft(2)); // TX Gate
         assert_eq!(m.view(), View::TxConfirm);
-        m.on_key(DeckKey::Soft(1)); // Confirm 433 MHz
+        m.on_key(DeckKey::Soft(4)); // Confirm 433 MHz
         assert!(m.tx_armed_for_band());
         m.on_key(DeckKey::Soft(0)); // Advanced
         m.on_key(DeckKey::Soft(0)); // BandActivity
-        m.on_key(DeckKey::Right); // Switch band -> auto-disarm
+        m.on_key(DeckKey::Soft(2)); // Switch band -> auto-disarm
         assert!(!m.tx_armed_for_band());
     }
 
     #[test]
-    fn packets_restarts_worker_from_activity_and_stops_on_back_to_picker() {
+    fn worker_follows_the_view() {
         let mut m = Model::new(
             false,
             PreflightCheck::ok(ExpectedHardware::Cc1101Nfc),
             false,
             None,
         );
-        // BandPicker -> Packets directly -> Back stops FIFO worker.
-        let eff = m.on_key(DeckKey::Soft(2));
-        assert_eq!(m.view(), View::Packets);
-        assert!(eff.contains(&Effect::StartWorker));
-        let eff = m.on_key(DeckKey::Soft(0));
-        assert_eq!(m.view(), View::BandPicker);
-        assert_eq!(eff, vec![Effect::StopWorker]);
+        assert_eq!(m.view(), View::BandActivity);
+        assert_eq!(m.on_key(DeckKey::Soft(4)), vec![Effect::StartWorker]);
+        assert_eq!(m.on_key(DeckKey::Soft(4)), vec![Effect::StopWorker]);
 
-        // BandPicker -> BandActivity -> Packets restarts worker in FIFO mode -> Back resumes sweep.
-        m.on_key(DeckKey::Enter);
-        assert_eq!(m.view(), View::BandActivity);
-        let eff = m.on_key(DeckKey::Enter);
+        // The packet list needs the FIFO receiver, and the way back needs the sweep again.
+        let eff = m.on_key(DeckKey::Soft(1));
         assert_eq!(m.view(), View::Packets);
         assert_eq!(eff, vec![Effect::StartWorker]);
         let eff = m.on_key(DeckKey::Soft(0));
         assert_eq!(m.view(), View::BandActivity);
         assert_eq!(eff, vec![Effect::StartWorker]);
-        let eff = m.on_key(DeckKey::Soft(0));
-        assert_eq!(m.view(), View::BandPicker);
-        assert_eq!(eff, vec![Effect::StopWorker]);
+        assert_eq!(m.on_key(DeckKey::Soft(0)), vec![Effect::Quit]);
     }
 }
