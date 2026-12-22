@@ -4,10 +4,12 @@
 use serde::Serialize;
 use serde_json::Value;
 
-/// Read-only capture filter: LLDP, CDP, EAPOL, STP, ARP, DHCP and any tagged
-/// frame. (STP is 802.3/LLC, so it needs its own `ether dst` clause.)
+/// Read-only capture filter: LLDP, CDP, EAPOL, STP, ARP and DHCP, untagged or
+/// tagged. (STP is 802.3/LLC, so it needs its own `ether dst` clause.)
 pub const CAPTURE_FILTER: &str = "ether proto 0x88cc or ether host 01:00:0c:cc:cc:cc or ether proto 0x888e \
-or ether dst 01:80:c2:00:00:00 or arp or port 67 or port 68 or vlan";
+or ether dst 01:80:c2:00:00:00 or arp or udp port 67 or udp port 68 \
+or (vlan and (ether proto 0x88cc or ether host 01:00:0c:cc:cc:cc or ether proto 0x888e \
+or ether dst 01:80:c2:00:00:00 or arp or udp port 67 or udp port 68))";
 
 /// `tshark` argv: passive (`-n`, no name lookups), full EK records.
 pub fn tshark_argv(iface: &str) -> Vec<String> {
@@ -285,6 +287,6 @@ mod tests {
         assert_eq!(mask_prefix("255.255.240.0"), Some(20));
         assert_eq!(mask_prefix("255.0.255.0"), None);
         assert!(tshark_argv("eth0").contains(&CAPTURE_FILTER.to_string()));
-        assert!(CAPTURE_FILTER.ends_with("or vlan"), "vlan must stay last: it shifts later offsets");
+        assert!(!CAPTURE_FILTER.ends_with("or vlan"), "bare vlan clause would capture bulk trunk traffic");
     }
 }
