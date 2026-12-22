@@ -2,6 +2,7 @@
 
 pub mod arb;
 pub mod i2c;
+pub mod save;
 pub mod uart;
 
 pub const APP: &str = "cz-probe";
