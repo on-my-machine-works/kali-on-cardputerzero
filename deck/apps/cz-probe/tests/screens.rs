@@ -1,0 +1,154 @@
+//! Renders the screens of `cz-probe` without a display.
+
+use std::fs;
+use std::os::unix::fs::PermissionsExt;
+use std::time::Duration;
+
+use cz_hub::{Hub, Kind};
+use cz_kit::keys::DeckKey;
+use cz_kit::shot;
+use cz_probe::state::View;
+use slint::ComponentHandle;
+
+fn set_common_env(dir: &std::path::Path) {
+    let fixtures = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures");
+    std::env::set_var("CZ_FIXTURE_DIR", fixtures);
+    std::env::set_var("CZ_HUB_PATH", dir.join("cz-targets.json"));
+    std::env::set_var("CZ_CAPTURES_DIR", dir.join("captures"));
+    std::env::set_var("CZ_STEALTH", "off");
+    std::env::set_var("CZ_THEME", "kali-dark");
+    std::env::set_var("CZ_PROBE_UART_FIXTURE", "1");
+    std::env::remove_var("CZ_PROBE_MOCK_CAP_LOCK");
+    std::env::remove_var("CZ_PROBE_MOCK_GPSD_DEVS");
+    std::env::remove_var("CZ_PROBE_MOCK_CONSOLES");
+    std::env::remove_var("CZ_PROBE_DEV_ROOT");
+    std::env::remove_var("CZ_PROBE_SYSFS_ROOT");
+    std::env::set_var("CZ_PROBE_TIO_BIN", "none");
+}
+
+#[test]
+fn renders_all_views_and_verifies_end_to_end_flows() {
+    let _g = shot::install();
+    let dir = std::env::temp_dir().join(format!("cz-probe-screens-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(&dir).unwrap();
+    set_common_env(&dir);
+
+    let save = |name: &str| {
+        let f = shot::capture();
+        f.assert_chrome();
+        f.save_png(shot::shot_dir().join(format!("cz-probe_{name}.png")));
+    };
+
+    {
+        let app = cz_probe::App::new().unwrap();
+        app.ui.show().unwrap();
+        let w = app.ui.window();
+        assert_eq!(app.inspect(|m| m.view).unwrap(), View::I2c);
+        assert!(app.inspect(|m| !m.i2c_busy && m.i2c_scan.is_none()).unwrap());
+        save("i2c_passive");
+
+        std::env::set_var("CZ_STEALTH", "on");
+        cz_probe::App::tick();
+        assert!(app.inspect(|m| m.render().softkeys[4].locked).unwrap());
+        shot::press(w, DeckKey::Soft(4));
+        assert!(app.inspect(|m| !m.i2c_busy && m.i2c_scan.is_none()).unwrap());
+        std::env::set_var("CZ_STEALTH", "off");
+        cz_probe::App::tick();
+
+        shot::press(w, DeckKey::Soft(4));
+        assert!(shot::pump_until(
+            || app.inspect(|m| !m.i2c_busy && m.i2c_scan.is_some()).unwrap(),
+            Duration::from_secs(5)
+        ));
+        let txt = app.inspect(|m| m.render().text()).unwrap();
+        assert!(txt.contains("0x3c") && txt.contains("[EXT]") && txt.contains("OLED"), "{txt}");
+        save("i2c_scanned");
+
+        shot::press(w, DeckKey::Soft(1));
+        let hub = Hub::open().read();
+        assert_eq!(hub.recent_targets[0].kind, Kind::Serial);
+        assert_eq!(hub.recent_targets[0].value, "i2c-1:0x3c");
+
+        shot::press(w, DeckKey::Soft(3));
+        let probe_dir = dir.join("captures/probe");
+        let entries: Vec<_> = fs::read_dir(&probe_dir).unwrap().flatten().collect();
+        assert_eq!(entries.len(), 1);
+        let report_text = fs::read_to_string(entries[0].path()).unwrap();
+        assert!(report_text.contains("\"i2c\"") && report_text.contains("\"OLED\""));
+
+        shot::press(w, DeckKey::Enter);
+        assert_eq!(app.inspect(|m| m.view).unwrap(), View::I2cDetail);
+        save("i2c_matrix");
+
+        shot::press(w, DeckKey::Soft(0));
+        assert_eq!(app.inspect(|m| m.view).unwrap(), View::I2c);
+        shot::press(w, DeckKey::Soft(2));
+        assert_eq!(app.inspect(|m| m.view).unwrap(), View::Uart);
+        shot::press(w, DeckKey::Soft(4));
+        assert!(shot::pump_until(
+            || app.inspect(|m| m.uart_locked_baud == Some(115_200)).unwrap(),
+            Duration::from_secs(5)
+        ));
+        save("uart_locked");
+
+        let hub = Hub::open().read();
+        assert_eq!(hub.recent_targets[0].kind, Kind::Serial);
+        assert_eq!(hub.recent_targets[0].value, "/dev/ttyUSB0@115200");
+
+        shot::press(w, DeckKey::Soft(3));
+        assert_eq!(app.inspect(|m| m.toast.clone()).unwrap(), "tio not installed");
+
+        let fake_tio = dir.join("fake-tio");
+        let fake_term = dir.join("fake-cz-term");
+        let marker = dir.join("tio-launched.txt");
+        fs::write(&fake_tio, "#!/bin/sh\nexit 0\n").unwrap();
+        fs::write(
+            &fake_term,
+            format!("#!/bin/sh\necho \"$@\" > '{}'\n", marker.display()),
+        )
+        .unwrap();
+        fs::set_permissions(&fake_tio, fs::Permissions::from_mode(0o755)).unwrap();
+        fs::set_permissions(&fake_term, fs::Permissions::from_mode(0o755)).unwrap();
+        std::env::set_var("CZ_PROBE_TIO_BIN", &fake_tio);
+        std::env::set_var("CZ_PROBE_TERM_BIN", &fake_term);
+        shot::press(w, DeckKey::Soft(3));
+        assert!(app.inspect(|m| !m.uart_scanning).unwrap());
+        assert_eq!(app.inspect(|m| m.toast.clone()).unwrap(), "tio 115200 launched");
+        let deadline = std::time::Instant::now() + Duration::from_secs(2);
+        while !marker.exists() && std::time::Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        let argv = fs::read_to_string(&marker).unwrap_or_default();
+        assert!(argv.contains("-b 115200 /dev/ttyUSB0"), "{argv}");
+
+        shot::press(w, DeckKey::Esc);
+        assert!(shot::quit_requested());
+    }
+
+    // A Cap app holds i2c-1.
+    {
+        std::env::set_var("CZ_PROBE_MOCK_CAP_LOCK", "cz-loramon (pid 1234)");
+        let app = cz_probe::App::new().unwrap();
+        app.ui.show().unwrap();
+        let txt = app.inspect(|m| m.render().text()).unwrap();
+        assert!(txt.contains("BUS LOCKED") && txt.contains("cz-loramon (pid 1234)"), "{txt}");
+        save("i2c_cap_locked");
+    }
+
+    for k in [
+        "CZ_FIXTURE_DIR",
+        "CZ_HUB_PATH",
+        "CZ_CAPTURES_DIR",
+        "CZ_STEALTH",
+        "CZ_THEME",
+        "CZ_PROBE_UART_FIXTURE",
+        "CZ_PROBE_MOCK_CAP_LOCK",
+        "CZ_PROBE_TIO_BIN",
+        "CZ_PROBE_TERM_BIN",
+    ] {
+        std::env::remove_var(k);
+    }
+    cz_runner::shutdown();
+    let _ = fs::remove_dir_all(&dir);
+}

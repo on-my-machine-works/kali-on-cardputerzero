@@ -7,6 +7,10 @@ rust-version.workspace = true
 license.workspace = true
 publish.workspace = true
 
+[[bin]]
+name = "cz-probe"
+path = "src/main.rs"
+
 [dependencies]
 cz-kit = { workspace = true, features = ["hub"] }
 cz-hub = { workspace = true }
@@ -16,6 +20,9 @@ slint = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 libc = { workspace = true }
+
+[build-dependencies]
+cz-kit = { workspace = true, features = ["build"] }
 
 [dev-dependencies]
 cz-kit = { workspace = true, features = ["shot", "hub"] }
