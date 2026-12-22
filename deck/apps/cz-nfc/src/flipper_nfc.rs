@@ -173,7 +173,7 @@ pub fn parse_flipper_nfc(text: &str) -> Result<NfcTag, String> {
     }
 
     if !is_flipper {
-        return Err("not a Flipper NFC device file".into());
+        return Err("not an NFC device file".into());
     }
     if !ntag_subtype.is_empty() {
         card_type = ntag_subtype;
