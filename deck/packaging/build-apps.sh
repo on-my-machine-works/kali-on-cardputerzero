@@ -19,7 +19,7 @@ set -euo pipefail
 
 HERE=$(cd "$(dirname "$0")/.." && pwd)
 OUT=$HERE/target/appimage
-ALL=(cz-lookglass cz-jack cz-netmap cz-pktlens cz-spiflash)
+ALL=(cz-lookglass cz-jack cz-netmap cz-pktlens cz-spiflash cz-probe)
 RUNTIME_URL=https://github.com/AppImage/type2-runtime/releases/download/20251108/runtime-aarch64
 RUNTIME_SHA=00cbdfcf917cc6c0ff6d3347d59e0ca1f7f45a6df1a428a0d6d8a78664d87444
 RUNTIME=${CZ_APPIMAGE_RUNTIME:-$HERE/../cache/deck/runtime-aarch64}
@@ -79,6 +79,14 @@ system_setup() {
     install -m 0440 -o root -g root "$rule" /etc/sudoers.d/cz-jack
     rm -f "$rule"
     echo "sudoers  /etc/sudoers.d/cz-jack: $user may run /usr/bin/cz-jack-guard"
+    for grp in i2c dialout; do
+        getent group "$grp" >/dev/null && usermod -aG "$grp" "$user"
+    done
+    if [ -x /usr/bin/cz-deck ]; then
+        ln -sfn cz-deck /usr/bin/cz-probe
+        [ -d /usr/local/bin ] && ln -sfn ../../bin/cz-probe /usr/local/bin/cz-probe
+        echo "symlink  /usr/bin/cz-probe -> cz-deck"
+    fi
 }
 
 if [ "$SYSTEM" = 1 ]; then
@@ -95,6 +103,7 @@ meta() {
         cz-netmap)    echo "Network|Network;Security;|Net Map|Subnet inventory and baseline diff|nmap" ;;
         cz-pktlens)   echo "Network|Network;Monitor;|Packet Lens|Passive conversation and broadcast monitor|tshark" ;;
         cz-spiflash)  echo "Tools|Utility;HardwareSettings;|SPI Flash|Read-only SPI flash dump, verify and map|flashrom binwalk" ;;
+        cz-probe)     echo "Tools|Utility;HardwareSettings;|Probe Bench|I2C address matrix and zero-TX auto-baud UART monitor|i2c-tools tio" ;;
         *) echo "build-apps.sh: unknown app $1" >&2; exit 2 ;;
     esac
 }
@@ -183,6 +192,22 @@ ART = {
         "####......####",
         "..##########..",
         "....######....",
+        "..............",
+    ],
+    "cz-probe": [
+        "..#..#..#..#..",
+        "..#..#..#..#..",
+        ".############.",
+        ".#...####...#.",
+        ".#..#....#..#.",
+        ".#..#.##.#..#.",
+        ".#..#.##.#..#.",
+        ".#..#....#..#.",
+        ".#...####...#.",
+        ".############.",
+        "..#..#.....##.",
+        "..#..#......##",
+        ".............#",
         "..............",
     ],
 }

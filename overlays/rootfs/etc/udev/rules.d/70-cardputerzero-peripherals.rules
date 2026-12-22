@@ -1,5 +1,6 @@
 # Allow kali user (video/i2c/plugdev/netdev/input) to use IR TX/RX, hardware RTC, USB HID gadgets, rfkill, and uinput
 SUBSYSTEM=="lirc", GROUP="video", MODE="0660"
+SUBSYSTEM=="i2c-dev", GROUP="i2c", MODE="0660"
 SUBSYSTEM=="rtc", GROUP="i2c", MODE="0664"
 ACTION=="add", SUBSYSTEM=="rtc", KERNEL=="rtc0", RUN+="/sbin/hwclock --hctosys --utc --noadjfile"
 KERNEL=="hidg[0-9]*", GROUP="plugdev", MODE="0660"

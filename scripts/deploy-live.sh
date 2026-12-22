@@ -466,7 +466,8 @@ rm -rf /home/kali/Apps/System/unleashed.fap.sh /home/kali/Apps/System/.cz-unleas
        /home/kali/Apps/Network/cz-jack-aarch64.fap.AppImage \
        /home/kali/Apps/Network/cz-netmap-aarch64.fap.AppImage \
        /home/kali/Apps/Network/cz-pktlens-aarch64.fap.AppImage \
-       /home/kali/Apps/Tools/cz-spiflash-aarch64.fap.AppImage
+       /home/kali/Apps/Tools/cz-spiflash-aarch64.fap.AppImage \
+       /home/kali/Apps/Tools/cz-probe-aarch64.fap.AppImage
 rmdir /home/kali/Apps/Network /home/kali/Apps/Tools 2>/dev/null || true
 [[ -d /home/kali/Apps/System ]] && chmod 0755 /home/kali/Apps/System || true
 install -m 644 usr/share/czctl/payloads/* /usr/share/czctl/payloads/
