@@ -71,7 +71,7 @@ pub fn type_text(title: &str, text: &str) -> Typing {
         let said =
             post(&path).map_err(|(_, why)| why).and_then(|(_, body)| match field(&body, "text") {
                 Some(text) => Ok(text),
-                None => Err(format!("flipctl said {body}")),
+                None => Err(format!("czctl said {body}")),
             });
         let _ = tx.send(said);
         crate::redraw();
@@ -109,16 +109,16 @@ fn away(path: &'static str) {
 /// claim lasts as long as it does.
 fn post(path: &str) -> Result<(UnixStream, String), (Option<u16>, String)> {
     let socket = std::env::var_os("FLIPCTL_SOCKET")
-        .ok_or((None, "flipctl is too old to ask; update it".to_string()))?;
-    let flipctl = |e: std::io::Error| (None, format!("flipctl: {e}"));
-    let mut s = UnixStream::connect(socket).map_err(flipctl)?;
+        .ok_or((None, "czctl is too old to ask; update it".to_string()))?;
+    let czctl = |e: std::io::Error| (None, format!("czctl: {e}"));
+    let mut s = UnixStream::connect(socket).map_err(czctl)?;
     write!(s, "POST {path} HTTP/1.1\r\nHost: flipctl\r\nContent-Length: 0\r\n\r\n")
-        .map_err(flipctl)?;
-    let mut reader = BufReader::new(s.try_clone().map_err(flipctl)?);
+        .map_err(czctl)?;
+    let mut reader = BufReader::new(s.try_clone().map_err(czctl)?);
     let mut status = String::new();
-    reader.read_line(&mut status).map_err(flipctl)?;
+    reader.read_line(&mut status).map_err(czctl)?;
     let mut line = String::new();
-    while reader.read_line(&mut line).map_err(flipctl)? > 0 && line.trim_end() != "" {
+    while reader.read_line(&mut line).map_err(czctl)? > 0 && line.trim_end() != "" {
         line.clear();
     }
     let mut body = String::new();

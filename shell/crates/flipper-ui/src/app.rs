@@ -430,7 +430,7 @@ impl AppEntry {
     pub fn origin_hint(&self) -> String {
         match self.namespace() {
             AppNamespace::Cz => format!("kali · {}", self.app_id()),
-            AppNamespace::Fap => format!("flipper · {}", self.app_id()),
+            AppNamespace::Fap => format!("catalog · {}", self.app_id()),
             AppNamespace::M5 => {
                 if let Some(pkg) =
                     self.deb_pkg.as_ref().map(|d| d.name.trim()).filter(|s| !s.is_empty())
@@ -496,7 +496,7 @@ impl AppEntry {
             .file_name()
             .is_some_and(|name| name.as_encoded_bytes().ends_with(b".fap.AppImage"))
         {
-            "f1"
+            "fap"
         } else {
             ""
         }
@@ -756,7 +756,7 @@ pub(crate) fn valid_deb_name(name: &str) -> bool {
         })
 }
 
-/// Inspect an installed script or bundle before launch to detect Flipper One / RK3576
+/// Inspect an installed script or bundle before launch to detect RGB LED and RK3576
 /// hardware dependencies that do not exist on this board (even for future Store apps or
 /// manually copied scripts). Bypassed when `FLIPCTL_ALLOW_UNSUPPORTED=1` is set.
 pub fn unsupported_hardware(entry: &AppEntry) -> Option<String> {
@@ -783,13 +783,13 @@ pub fn unsupported_hardware(entry: &AppEntry) -> Option<String> {
             if let Ok(n) = f.read(&mut buf) {
                 let src = String::from_utf8_lossy(&buf[..n]);
                 if src.contains("/sys/class/leds/flipper-one:") && !has_flipper_rgb_leds() {
-                    return Some("Requires Flipper One RGB LEDs".into());
+                    return Some(crate::catalogue::NO_RGB_LEDS.into());
                 }
                 if (src.contains("/sys/bus/i2c/drivers/nau8822")
                     || src.contains("i2ctransfer -y 6"))
                     && !has_rk3576_board()
                 {
-                    return Some("Requires Flipper One RK3576 hardware".into());
+                    return Some(crate::catalogue::NO_RK3576.into());
                 }
                 if (src.contains("/dev/raw-gadget") || src.contains("/claim/udc"))
                     && !has_raw_gadget()
@@ -1258,7 +1258,7 @@ mod tests {
             bundle: PathBuf::from("/home/user/Apps/radio-aarch64.fap.AppImage"),
             ..Default::default()
         };
-        assert_eq!(native.tag(), "f1");
+        assert_eq!(native.tag(), "fap");
         let plain = AppEntry { bundle: PathBuf::from("radio.AppImage"), ..Default::default() };
         assert_eq!(plain.tag(), "");
         let launcher = AppEntry {

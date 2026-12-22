@@ -552,7 +552,7 @@ fn watch(
             eprintln!("fb-app         DRM attach warning: {e}");
         }
     }
-    eprintln!("fb-app         {label} exited, flipctl reclaimed LCD");
+    eprintln!("fb-app         {label} exited, czctl reclaimed LCD");
     Ok(Ran::Exited)
 }
 

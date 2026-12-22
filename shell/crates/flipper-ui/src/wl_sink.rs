@@ -100,8 +100,8 @@ impl WlSink {
         let surface = compositor.create_surface(&qh, ());
         let xdg = wm_base.get_xdg_surface(&surface, &qh, ());
         let toplevel = xdg.get_toplevel(&qh, ());
-        toplevel.set_app_id("net.flipper.flipctl".into());
-        toplevel.set_title("FlipCTL".into());
+        toplevel.set_app_id("org.kali.czctl".into());
+        toplevel.set_title("czctl".into());
         // Exactly panel-sized, and say so both ways: on the device the output is
         // 256x144 anyway, and on a desktop this keeps the window 1:1 rather than
         // stretching a 256 pixel wide UI across a monitor.

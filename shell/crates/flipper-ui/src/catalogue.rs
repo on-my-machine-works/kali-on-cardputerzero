@@ -39,6 +39,10 @@ use std::path::{Path, PathBuf};
 pub const INDEX: &str =
     "https://raw.githubusercontent.com/flipperdevices/flipctl-apps/dev/apps.toml";
 
+/// Why an app cannot run here: it drives parts this board does not have.
+pub const NO_RGB_LEDS: &str = "Needs RGB LEDs, not on CardputerZero";
+pub const NO_RK3576: &str = "Needs an RK3576 board, not CardputerZero";
+
 /// One app on offer.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Listing {
@@ -104,8 +108,8 @@ impl Listing {
         })
     }
 
-    /// Hardware mismatch reason when this catalogue entry requires Flipper One / RK3576
-    /// hardware or kernel drivers that are not present on the running machine.
+    /// Hardware mismatch reason when this catalogue entry requires RGB LEDs, an RK3576
+    /// board or kernel drivers that are not present on the running machine.
     pub fn unsupported_reason(&self) -> Option<&'static str> {
         let lower_path = self.path.to_ascii_lowercase();
         let lower_name = self.name.to_ascii_lowercase();
@@ -118,7 +122,7 @@ impl Listing {
             || lower_name.contains("network leds")
             || lower_name.contains("eth led");
         if wants_rgb_leds && !crate::app::has_flipper_rgb_leds() {
-            return Some("Requires Flipper One RGB LEDs");
+            return Some(NO_RGB_LEDS);
         }
 
         let wants_rk3576 = lower_path.contains("nau8822")
@@ -129,7 +133,7 @@ impl Listing {
             || lower_name.contains("nau8822")
             || lower_name.contains("rk3576");
         if wants_rk3576 && !crate::app::has_rk3576_board() {
-            return Some("Requires Flipper One RK3576 hardware");
+            return Some(NO_RK3576);
         }
 
         let wants_mt7921 = file.starts_with("fpv-") || lower_path.contains("mt7921");
@@ -659,14 +663,14 @@ sha256 = "cccc"
             url: "https://example/nau8822.py".into(),
             ..Default::default()
         };
-        assert_eq!(codec.unsupported_reason(), Some("Requires Flipper One RK3576 hardware"));
+        assert_eq!(codec.unsupported_reason(), Some(NO_RK3576));
         let led = Listing {
             name: "ETH LED".into(),
             path: "Test Tools/eth-led.fap.py".into(),
             url: "https://example/eth-led.py".into(),
             ..Default::default()
         };
-        assert_eq!(led.unsupported_reason(), Some("Requires Flipper One RGB LEDs"));
+        assert_eq!(led.unsupported_reason(), Some(NO_RGB_LEDS));
         let radio = Listing {
             name: "Internet radio".into(),
             path: "Media/radio-aarch64.fap.AppImage".into(),

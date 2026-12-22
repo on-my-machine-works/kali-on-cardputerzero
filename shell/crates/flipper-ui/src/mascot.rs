@@ -6,7 +6,7 @@ pub const JOKES: &[(&str, &str)] = &[
     ("Send inodes!", ""),
     ("Shell yeah!", ""),
     ("67", ""),
-    ("Follow the", "white flipper"),
+    ("Follow the", "white rabbit"),
     ("fsck yourself!", ""),
     ("RTFM", ""),
     ("IDDQD", ""),

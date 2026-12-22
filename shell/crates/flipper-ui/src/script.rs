@@ -159,7 +159,7 @@ fn said_once(path: &Path, key: &str) {
     static SAID: Mutex<Option<HashSet<std::path::PathBuf>>> = Mutex::new(None);
     let Ok(mut said) = SAID.lock() else { return };
     if said.get_or_insert_with(HashSet::new).insert(path.to_path_buf()) {
-        crate::logline!("scripts        {key}: not a flipctl app, skipped");
+        crate::logline!("scripts        {key}: not a czctl app, skipped");
     }
 }
 

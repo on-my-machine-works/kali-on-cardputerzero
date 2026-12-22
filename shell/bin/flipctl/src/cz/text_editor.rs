@@ -93,7 +93,7 @@ pub fn row_status(i: usize) -> String {
 /// Makes the installed `EDITORS[i]` the one in use.
 pub fn select(i: usize) -> bool {
     let body = format!(
-        "# Set in the Flipper UI: Settings > Input & Editor > Text Editor.\nSELECTED_EDITOR=\"{}\"\n",
+        "# Set in the czctl UI: Settings > Input & Editor > Text Editor.\nSELECTED_EDITOR=\"{}\"\n",
         EDITORS[i].prog
     );
     installed(i) && std::fs::write(file(), body).is_ok()

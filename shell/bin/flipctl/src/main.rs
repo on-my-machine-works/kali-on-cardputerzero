@@ -101,7 +101,7 @@ fn main() -> ExitCode {
             }
         } else {
             eprintln!(
-                "flipctl: unknown --theme {raw_theme:?} (expected kali-dark, og-flipper, flipper-mono, \
+                "czctl: unknown --theme {raw_theme:?} (expected kali-dark, og-flipper, flipper-mono, \
                  or catppuccin-mocha)"
             );
             return ExitCode::FAILURE;
@@ -136,13 +136,13 @@ fn main() -> ExitCode {
     match result {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => {
-            eprintln!("flipctl: {e}");
+            eprintln!("czctl: {e}");
             ExitCode::FAILURE
         }
     }
 }
 
-/// `flipctl sd-modes`: what the SD card supports and has selected, for System info,
+/// `czctl sd-modes`: what the SD card supports and has selected, for System info,
 /// which runs it through sudo. Takes no device: it asks the SD card and nothing else.
 fn sd_modes() -> ExitCode {
     use flipper_ui::sysinfo;
@@ -155,7 +155,7 @@ fn sd_modes() -> ExitCode {
     }
 }
 
-/// `flipctl sim-sel [physical|esim]`: which card the board's SIM selector has the M.2
+/// `czctl sim-sel [physical|esim]`: which card the board's SIM selector has the M.2
 /// modem on, or put it on one. The 5G Modem app runs it through sudo, since only
 /// root may open the SoC's GPIO chips.
 fn sim_sel(to: Option<&str>) -> ExitCode {
@@ -170,19 +170,19 @@ fn sim_sel(to: Option<&str>) -> ExitCode {
         };
     };
     let Some(card) = Card::from_word(to) else {
-        eprintln!("usage: flipctl sim-sel [physical|esim]");
+        eprintln!("usage: czctl sim-sel [physical|esim]");
         return ExitCode::from(2);
     };
     match simsel::set_here(card) {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => {
-            eprintln!("flipctl: sim-sel: {e}");
+            eprintln!("czctl: sim-sel: {e}");
             ExitCode::FAILURE
         }
     }
 }
 
-/// `flipctl open <FILE|APP_ID|SLUG>`: desktop or CLI hand-off to the running `czctl`.
+/// `czctl open <FILE|APP_ID|SLUG>`: desktop or CLI hand-off to the running `czctl`.
 ///
 /// Supports bundle/script paths as well as namespaced targets (`cz:nfc`, `m5:nfc`,
 /// `fap:doom`) and unprefixed slugs (`nfc`, `cz-nfc`, resolved `cz:` -> `fap:` -> `m5:`).
@@ -191,7 +191,7 @@ fn sim_sel(to: Option<&str>) -> ExitCode {
 fn open_bundle(target: Option<&str>) -> ExitCode {
     use flipper_ui::ipc::{send, Reply, Request};
     let Some(target) = target.map(str::trim).filter(|s| !s.is_empty()) else {
-        eprintln!("usage: flipctl open <FILE|cz:slug|fap:slug|m5:slug|slug>");
+        eprintln!("usage: czctl open <FILE|cz:slug|fap:slug|m5:slug|slug>");
         return ExitCode::from(1);
     };
     let looks_like_path = target.contains('/')
@@ -203,7 +203,7 @@ fn open_bundle(target: Option<&str>) -> ExitCode {
         match std::fs::canonicalize(target) {
             Ok(path) => Request::Open(path),
             Err(e) => {
-                eprintln!("flipctl: {target}: {e}");
+                eprintln!("czctl: {target}: {e}");
                 return ExitCode::from(1);
             }
         }
@@ -216,11 +216,11 @@ fn open_bundle(target: Option<&str>) -> ExitCode {
             ExitCode::SUCCESS
         }
         Reply::Refused(why) => {
-            eprintln!("flipctl: {why}");
+            eprintln!("czctl: {why}");
             ExitCode::from(1)
         }
         Reply::NotRunning => {
-            eprintln!("flipctl: not running");
+            eprintln!("czctl: not running");
             ExitCode::from(2)
         }
     }
@@ -3814,12 +3814,12 @@ fn apply_manager(
     let buttons: Vec<String> = if install {
         ["Close", "", "", "Installed", if any { "Install" } else { "" }]
     } else {
-        ["Close", "", m5_store, "Flipper", if any { "View" } else { "" }]
+        ["Close", "", m5_store, "Catalog", if any { "View" } else { "" }]
     }
     .iter()
     .map(|s| s.to_string())
     .collect();
-    let tab = if install { "Flipper" } else { "Installed" };
+    let tab = if install { "Catalog" } else { "Installed" };
     apply_app_list(
         screen,
         &rows,
@@ -6918,7 +6918,7 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
                                 apps.len() - 1
                             }
                             Err(flipper_ui::bundle::Skip::NotOurs) => {
-                                req.err("not a flipctl app");
+                                req.err("not a czctl app");
                                 continue;
                             }
                             Err(flipper_ui::bundle::Skip::NotAppImage) => {
@@ -6938,7 +6938,7 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
                             apps.len() - 1
                         }
                         Err(flipper_ui::bundle::Skip::NotOurs) => {
-                            req.err("not a flipctl app");
+                            req.err("not a czctl app");
                             continue;
                         }
                         Err(flipper_ui::bundle::Skip::NotAppImage) => {
@@ -13458,7 +13458,7 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
                 // moment the panel stops being blank, so it is the only line in here
                 // worth timestamping against the driver messages around it. The boot
                 // menu logs its own progress the same way.
-                flipper_ui::logline!("flipctl        first frame on the panel");
+                flipper_ui::logline!("czctl          first frame on the panel");
                 if boot_apps_pending {
                     boot_apps_pending = false;
                     boot_apps.spawn();

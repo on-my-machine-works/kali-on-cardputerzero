@@ -318,7 +318,7 @@ mod imp {
             }
             Err(Skip::NotOurs) => {
                 Stamp::of(&meta, Kind::Stock).write(&dir);
-                crate::logline!("bundles        {key}: not a flipctl app, skipped");
+                crate::logline!("bundles        {key}: not a czctl app, skipped");
             }
             Err(Skip::NotAppImage) => {
                 Stamp::of(&meta, Kind::Bogus).write(&dir);

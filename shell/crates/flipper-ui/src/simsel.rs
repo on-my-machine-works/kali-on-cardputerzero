@@ -49,7 +49,7 @@ impl Card {
     pub fn name(self) -> &'static str {
         match self {
             Card::Physical => "Physical",
-            Card::Esim => "Flipper eSIM",
+            Card::Esim => "eSIM",
         }
     }
 
