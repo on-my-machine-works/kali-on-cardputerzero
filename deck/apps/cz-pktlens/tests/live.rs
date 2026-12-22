@@ -17,6 +17,9 @@ fn live_capture_or_clear_error() {
     app.ui.show().unwrap();
     app.start();
     shot::pump_for(Duration::from_secs(4));
+    println!("raw: {}", app.inspect(|m| m.render().text()).unwrap());
+    shot::press(app.ui.window(), cz_kit::keys::DeckKey::Right);
+    shot::pump_for(Duration::from_secs(4));
     let s = app.inspect(|m| m.render()).unwrap();
     println!("pkts={} error={:?}\n{}", app.inspect(|m| m.total_pkts()).unwrap(), app.inspect(|m| m.error.clone()).unwrap(), s.text());
     shot::capture().save_png(shot::shot_dir().join("cz-pktlens_live.png"));

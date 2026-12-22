@@ -1,15 +1,19 @@
-//! cz-pktlens state: four live aggregations over decoded packets, capture
-//! control (pause, interface, BPF preset) and ring-buffer freeze.
+//! cz-pktlens state: a raw packet stream, four live aggregations over decoded
+//! packets, capture control (pause, interface, filter preset), `.pcap`
+//! recording and ring-buffer freeze.
+//!
+//! The app opens on the raw stream, which needs no dissector. tshark runs only
+//! while a decoding lens is shown.
 
 use std::collections::{HashMap, VecDeque};
 
 use cz_hub::{Kind, Target};
 use cz_kit::geometry::{fit, fit_px, human_bytes, human_rate};
 use cz_kit::keys::DeckKey;
-use cz_kit::screen::{Body, Col, Screen, Table};
-use cz_kit::{Chip, ListNav, Row, Softkey, Tone};
+use cz_kit::screen::{Body, Col, Detail, Screen, Table};
+use cz_kit::{Chip, Kv, ListNav, Row, Softkey, Tone};
 
-use crate::parse::{NameKind, Pkt, BPF_PRESETS};
+use crate::parse::{raw_ips, NameKind, Pkt, BPF_PRESETS, RAW_PRESETS};
 
 pub const APP: &str = "cz-pktlens";
 /// The name the panel shows in the breadcrumb, as on the launcher.
@@ -21,9 +25,11 @@ pub const SPARK_W: usize = 116;
 const MAX_TALKERS: usize = 512;
 const MAX_NAMES: usize = 256;
 const MAX_EVENTS: usize = 200;
+const MAX_RAW: usize = 400;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Lens {
+    Raw,
     Talkers,
     Names,
     Hosts,
@@ -31,10 +37,11 @@ pub enum Lens {
 }
 
 impl Lens {
-    pub const ALL: [Lens; 4] = [Lens::Talkers, Lens::Names, Lens::Hosts, Lens::Anomalies];
+    pub const ALL: [Lens; 5] = [Lens::Raw, Lens::Talkers, Lens::Names, Lens::Hosts, Lens::Anomalies];
 
     pub fn title(self) -> &'static str {
         match self {
+            Lens::Raw => "Raw Packets",
             Lens::Talkers => "Top Talkers",
             Lens::Names => "Name Queries",
             Lens::Hosts => "TLS SNI & HTTP",
@@ -44,14 +51,23 @@ impl Lens {
 
     fn step(self, d: i32) -> Lens {
         let i = Self::ALL.iter().position(|l| *l == self).unwrap_or(0) as i32;
-        Self::ALL[(i + d).rem_euclid(4) as usize]
+        Self::ALL[(i + d).rem_euclid(Self::ALL.len() as i32) as usize]
     }
 }
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Effect {
-    Start { gen: u64, iface: String, bpf: String },
+    /// Decode with tshark. `ring`: also start a new ring buffer.
+    Start { gen: u64, iface: String, bpf: String, ring: bool },
+    /// Stop tshark only: the ring buffer goes on.
+    StopDecode,
+    /// Stream one line a packet, without tshark.
+    Raw { gen: u64, iface: String, bpf: String },
+    StopRaw,
+    /// Stop every capture but a recording.
     Stop,
+    Record { iface: String },
+    StopRecord,
     Publish(Vec<Target>),
     Freeze,
     Quit,
@@ -60,10 +76,16 @@ pub enum Effect {
 #[derive(Clone, Debug, PartialEq)]
 pub enum Msg {
     Packets { gen: u64, pkts: Vec<Pkt> },
+    RawLines { gen: u64, lines: Vec<String> },
     Exited { gen: u64, error: Option<String> },
     Frozen(Result<(usize, String), String>),
-    /// dumpcap (the ring buffer) failed; the live view may still run.
-    RingFailed(String),
+    /// dumpcap (the ring buffer of capture `gen`) failed; the live view may
+    /// still run.
+    RingFailed { gen: u64, error: String },
+    /// A recording started, to this path, or could not.
+    Recording(Result<String, String>),
+    /// A recording ended: what became of it, and whether that is good news.
+    Recorded { said: String, ok: bool },
 }
 
 #[derive(Clone, Debug, Default)]
@@ -127,6 +149,13 @@ struct Anomaly {
     sub: String,
 }
 
+/// One line of the raw view: a packet, or what a recording did.
+#[derive(Clone, Debug)]
+struct RawLine {
+    text: String,
+    tone: Tone,
+}
+
 pub struct Model {
     pub lens: Lens,
     pub paused: bool,
@@ -134,10 +163,18 @@ pub struct Model {
     pub iface: String,
     pub ifaces: Vec<String>,
     pub bpf: usize,
+    pub raw_bpf: usize,
     pub local_ips: Vec<String>,
     pub toast: String,
     pub error: Option<String>,
+    pub recording: bool,
     gen: u64,
+    /// The capture that started the ring buffer, while it runs.
+    ring: Option<u64>,
+    raw: VecDeque<RawLine>,
+    raw_pkts: u64,
+    /// The newest line stays selected until the user scrolls up.
+    follow: bool,
     clock: f64,
     total_pkts: u64,
     talkers: HashMap<(String, String), Talker>,
@@ -147,23 +184,29 @@ pub struct Model {
     arp: HashMap<String, String>,
     /// Per-second (second, rx bytes, tx bytes), newest last.
     spark: VecDeque<(i64, u64, u64)>,
-    navs: [ListNav; 4],
+    navs: [ListNav; 5],
 }
 
 impl Model {
     /// `remote`: SSH / Web KVM / VNC is live, so default to the No-SSH/KVM filter.
     pub fn new(iface: String, ifaces: Vec<String>, local_ips: Vec<String>, remote: bool) -> Self {
         Self {
-            lens: Lens::Talkers,
+            lens: Lens::Raw,
             paused: false,
             running: false,
             iface,
             ifaces,
             bpf: if remote { 1 } else { 0 },
+            raw_bpf: 0,
             local_ips,
             toast: String::new(),
             error: None,
+            recording: false,
             gen: 0,
+            ring: None,
+            raw: VecDeque::new(),
+            raw_pkts: 0,
+            follow: true,
             clock: 0.0,
             total_pkts: 0,
             talkers: HashMap::new(),
@@ -172,7 +215,7 @@ impl Model {
             events: VecDeque::new(),
             arp: HashMap::new(),
             spark: VecDeque::new(),
-            navs: [ListNav::table(), ListNav::compact_table(), ListNav::compact_table(), ListNav::table()],
+            navs: [ListNav::detail(), ListNav::table(), ListNav::compact_table(), ListNav::compact_table(), ListNav::table()],
         }
     }
 
@@ -181,27 +224,66 @@ impl Model {
     }
 
     pub fn bpf_label(&self) -> &'static str {
-        BPF_PRESETS[self.bpf].0
+        self.filter().0
     }
 
-    /// Start (or restart) the capture.
-    pub fn start(&mut self, out: &mut Vec<Effect>) {
-        if self.running {
-            out.push(Effect::Stop);
+    /// The active preset of the current view: (label, filter).
+    fn filter(&self) -> (&'static str, &'static str) {
+        if self.lens == Lens::Raw {
+            RAW_PRESETS[self.raw_bpf]
+        } else {
+            BPF_PRESETS[self.bpf]
         }
+    }
+
+    /// Start the capture the current view needs, from scratch.
+    pub fn start(&mut self, out: &mut Vec<Effect>) {
+        if self.running || self.ring.is_some() {
+            out.push(Effect::Stop);
+            self.ring = None;
+        }
+        self.stream(out);
+    }
+
+    fn stream(&mut self, out: &mut Vec<Effect>) {
         self.gen += 1;
         self.running = true;
         self.paused = false;
         self.error = None;
-        out.push(Effect::Start { gen: self.gen, iface: self.iface.clone(), bpf: BPF_PRESETS[self.bpf].1.to_string() });
+        let (gen, iface, bpf) = (self.gen, self.iface.clone(), self.filter().1.to_string());
+        if self.lens == Lens::Raw {
+            self.follow = true;
+            out.push(Effect::Raw { gen, iface, bpf });
+        } else {
+            let ring = self.ring.is_none();
+            if ring {
+                self.ring = Some(gen);
+            }
+            out.push(Effect::Start { gen, iface, bpf, ring });
+        }
     }
 
     fn stop(&mut self, out: &mut Vec<Effect>) {
-        if self.running {
+        if self.running || self.ring.is_some() {
             out.push(Effect::Stop);
         }
+        self.ring = None;
         self.running = false;
         self.paused = true;
+    }
+
+    /// Show `lens`. Between the raw view and a decoding lens the tool changes;
+    /// the ring buffer keeps what it has.
+    fn show(&mut self, lens: Lens, out: &mut Vec<Effect>) {
+        let was_raw = self.lens == Lens::Raw;
+        self.lens = lens;
+        if was_raw == (lens == Lens::Raw) || self.paused || self.gen == 0 {
+            return;
+        }
+        if self.running {
+            out.push(if was_raw { Effect::StopRaw } else { Effect::StopDecode });
+        }
+        self.stream(out);
     }
 
     fn sec(t: f64) -> i64 {
@@ -210,7 +292,7 @@ impl Model {
 
     /// Advance the clock (live mode, once a second) so rates decay when idle.
     pub fn tick(&mut self, now: f64) {
-        if now > self.clock && self.running {
+        if now > self.clock && self.running && self.lens != Lens::Raw {
             self.clock = now;
             self.roll_spark(Self::sec(now));
         }
@@ -360,11 +442,39 @@ impl Model {
 
     fn lens_len(&self) -> usize {
         match self.lens {
+            Lens::Raw => self.raw.len(),
             Lens::Talkers => self.talkers.len(),
             Lens::Names => self.names.len(),
             Lens::Hosts => self.hosts.len(),
             Lens::Anomalies => self.events.len(),
         }
+    }
+
+    fn push_raw(&mut self, text: &str, tone: Tone) {
+        self.raw.push_back(RawLine { text: text.chars().take(200).collect(), tone });
+        let nav = &mut self.navs[0];
+        if self.raw.len() > MAX_RAW {
+            self.raw.pop_front();
+            // The selection stays on its packet, not on its position.
+            nav.sel = nav.sel.saturating_sub(1);
+            nav.top = nav.top.saturating_sub(1);
+        }
+        nav.set_len(self.raw.len());
+        if self.follow {
+            nav.end();
+        }
+    }
+
+    /// The far end of the selected packet: not this device, not a group address.
+    fn raw_target(&self) -> Option<Target> {
+        let line = if self.raw.is_empty() { None } else { self.raw.get(self.navs[0].sel) }?;
+        let ips = raw_ips(&line.text);
+        let host = |ip: &std::net::IpAddr| {
+            !ip.is_multicast() && !ip.is_unspecified() && !matches!(ip, std::net::IpAddr::V4(v) if v.is_broadcast())
+        };
+        let far = ips.iter().rev().find(|ip| host(ip) && !self.is_local(&ip.to_string()));
+        let ip = far.or_else(|| ips.iter().find(|ip| host(ip)))?;
+        Some(Target::new(Kind::Ip, ip.to_string(), APP, "raw packet"))
     }
 
     fn sync_navs(&mut self) {
@@ -381,6 +491,7 @@ impl Model {
     fn selected_target(&self) -> Option<Target> {
         let nav = &self.navs[self.lens_idx()];
         match self.lens {
+            Lens::Raw => self.raw_target(),
             Lens::Talkers => {
                 let v = self.ranked_talkers();
                 let t = nav.selected(&v)?;
@@ -420,8 +531,8 @@ impl Model {
             DeckKey::PageDown => {
                 self.navs[i].page_down();
             }
-            DeckKey::Left => self.lens = self.lens.step(-1),
-            DeckKey::Right => self.lens = self.lens.step(1),
+            DeckKey::Left => self.show(self.lens.step(-1), out),
+            DeckKey::Right => self.show(self.lens.step(1), out),
             DeckKey::Enter => match self.selected_target() {
                 Some(t) => {
                     self.toast = format!("Hub: {}", t.value);
@@ -429,15 +540,7 @@ impl Model {
                 }
                 None => self.toast = "Nothing to share".into(),
             },
-            DeckKey::Esc => out.push(Effect::Quit),
-            DeckKey::Soft(0) => {
-                if self.running {
-                    self.stop(out);
-                    self.toast = "Paused".into();
-                } else {
-                    self.start(out);
-                }
-            }
+            DeckKey::Esc | DeckKey::Soft(0) => out.push(Effect::Quit),
             DeckKey::Soft(1) => {
                 if self.ifaces.len() > 1 {
                     let i = self.ifaces.iter().position(|x| *x == self.iface).map(|i| i + 1).unwrap_or(0) % self.ifaces.len();
@@ -448,20 +551,42 @@ impl Model {
                     self.start(out);
                 }
             }
-            DeckKey::Soft(2) => {
-                self.lens = self.lens.step(1);
+            DeckKey::Soft(2) => self.next_filter(out),
+            DeckKey::Soft(3) if self.lens != Lens::Raw => out.push(Effect::Freeze),
+            DeckKey::Soft(3) if self.recording => out.push(Effect::StopRecord),
+            DeckKey::Soft(3) => out.push(Effect::Record { iface: self.iface.clone() }),
+            DeckKey::Soft(4) if self.running => {
+                self.stop(out);
+                self.toast = "Paused".into();
             }
-            DeckKey::Soft(3) => {
-                self.bpf = (self.bpf + 1) % BPF_PRESETS.len();
-                self.toast = format!("BPF {}", self.bpf_label());
-                if !self.paused {
-                    self.start(out);
-                }
-            }
-            DeckKey::Soft(4) => out.push(Effect::Freeze),
+            DeckKey::Soft(4) => self.start(out),
             _ => return false,
         }
+        if self.lens == Lens::Raw && matches!(k, DeckKey::Up | DeckKey::Down | DeckKey::PageUp | DeckKey::PageDown) {
+            self.follow = self.navs[0].sel + 1 >= self.navs[0].len;
+        }
         true
+    }
+
+    fn next_filter(&mut self, out: &mut Vec<Effect>) {
+        if self.lens == Lens::Raw {
+            self.raw_bpf = (self.raw_bpf + 1) % RAW_PRESETS.len();
+        } else {
+            self.bpf = (self.bpf + 1) % BPF_PRESETS.len();
+        }
+        self.toast = format!("Filter {}", self.bpf_label());
+        if self.paused {
+            return;
+        }
+        if self.lens == Lens::Raw {
+            // The ring buffer has a filter of its own.
+            if self.running {
+                out.push(Effect::StopRaw);
+            }
+            self.stream(out);
+        } else {
+            self.start(out);
+        }
     }
 
     pub fn apply(&mut self, m: Msg) {
@@ -472,6 +597,12 @@ impl Model {
                 }
                 self.sync_navs();
             }
+            Msg::RawLines { gen, lines } if gen == self.gen => {
+                self.raw_pkts += lines.len() as u64;
+                for l in &lines {
+                    self.push_raw(l, if l.starts_with("ARP") || l.starts_with("EAPOL") { Tone::Accent } else { Tone::Fg });
+                }
+            }
             Msg::Exited { gen, error } if gen == self.gen => {
                 if self.running {
                     self.running = false;
@@ -481,7 +612,21 @@ impl Model {
                     }
                 }
             }
-            Msg::RingFailed(e) => self.toast = fit(&format!("Ring: {e}"), 17),
+            Msg::RingFailed { gen, error } if self.ring == Some(gen) => {
+                self.ring = None;
+                self.toast = fit(&format!("Ring: {error}"), 17);
+            }
+            Msg::Recording(Ok(path)) => {
+                self.recording = true;
+                self.toast = "Recording".into();
+                self.push_raw(&format!("REC {path}"), Tone::Warn);
+            }
+            Msg::Recording(Err(e)) => self.toast = cz_kit::system::save_error("Record", &e, 17),
+            Msg::Recorded { said, ok } => {
+                self.recording = false;
+                self.toast = if ok { "Recording saved" } else { "Recording ended" }.into();
+                self.push_raw(&said, if ok { Tone::Ok } else { Tone::Bad });
+            }
             Msg::Frozen(r) => {
                 self.toast = match r {
                     Ok((n, _)) if n > 0 => format!("Froze {n} file(s)"),
@@ -517,11 +662,13 @@ impl Model {
         let nav = &self.navs[self.lens_idx()];
         let empty = match (&self.error, self.running) {
             (Some(e), _) => e.clone(),
-            (None, false) => "Paused: [4] Run".to_string(),
+            (None, false) if self.gen == 0 => "Starting…".to_string(),
+            (None, false) => "Paused".to_string(),
             (None, true) => format!("Listening on {} [{}]…", self.iface, self.bpf_label()),
         };
         let bpf = format!("[{}]", self.bpf_label());
         let body = match self.lens {
+            Lens::Raw => return self.chrome(self.raw_body(empty)),
             Lens::Talkers => {
                 let v = self.ranked_talkers();
                 let (rx, tx) = self.now_rates();
@@ -550,7 +697,7 @@ impl Model {
                     Row::new([fit_px(&n.name, 144), fit_px(n.kind, 40), fit_px(&n.from, 86), fit(&n.hits.to_string(), 3)])
                         .tone(if n.kind == NameKind::Dns.as_str() { Tone::Fg } else { Tone::Accent })
                 })
-                .header(format!("DNS/mDNS/LLMNR  {bpf}  Enter→hub"))
+                .header(format!("DNS/mDNS/LLMNR  {bpf}"))
             }
             Lens::Hosts => {
                 let v = Self::sorted(&self.hosts);
@@ -558,7 +705,7 @@ impl Model {
                     let n = v[i];
                     Row::new([fit_px(&n.name, 148), fit_px(n.kind, 34), fit_px(&n.from, 88), fit(&n.hits.to_string(), 3)])
                 })
-                .header(format!("Cleartext server names  {bpf}  Enter→hub"))
+                .header(format!("Cleartext server names  {bpf}"))
             }
             Lens::Anomalies => {
                 let ev: Vec<&Anomaly> = self.events.iter().collect();
@@ -581,21 +728,56 @@ impl Model {
             Some(e) => body.header(format!("! {e}")),
             None => body,
         };
-        let chip = if self.running { Chip::new("[PASSIVE]", Tone::Ok) } else { Chip::new("[PAUSED]", Tone::Dim) };
+        self.chrome(Body::Table(body))
+    }
+
+    fn raw_body(&self, empty: String) -> Body {
+        let nav = &self.navs[0];
+        let heading = match &self.error {
+            Some(e) => format!("! {e}"),
+            None => format!("{} [{}]", self.iface, self.bpf_label()),
+        };
+        let items: Vec<Kv> = nav
+            .visible()
+            .filter_map(|i| self.raw.get(i))
+            .map(|l| Kv::new("", fit_px(&l.text, 300)).tone(l.tone))
+            .collect();
+        Body::Detail(Detail {
+            heading,
+            items,
+            selected: nav.sel_in_window(),
+            total: nav.len,
+            top: nav.top,
+            key_w: 8,
+            empty,
+        })
+    }
+
+    fn chrome(&self, body: Body) -> Screen {
+        let raw = self.lens == Lens::Raw;
+        let mut chips = Vec::new();
+        if self.recording {
+            chips.push(Chip::new("[REC]", Tone::Bad));
+        }
+        chips.push(if self.running { Chip::new("[PASSIVE]", Tone::Ok) } else { Chip::new("[PAUSED]", Tone::Dim) });
         Screen {
-            title: self.lens.title().to_string(),
-            chips: vec![chip],
+            title: format!("< {} >", self.lens.title()),
+            chips,
             softkeys: vec![
-                if self.running { Softkey::new("Pause") } else { Softkey::new("Run").active(true) },
+                Softkey::close(false),
                 Softkey::new("Iface"),
-                Softkey::new("Lens"),
-                Softkey::new("BPF").active(self.bpf != 0),
-                Softkey::new("Freeze"),
+                Softkey::new("Filter").active(if raw { self.raw_bpf } else { self.bpf } != 0),
+                match (raw, self.recording) {
+                    (true, true) => Softkey::new("StopRec").active(true),
+                    (true, false) => Softkey::new("Record"),
+                    (false, _) => Softkey::new("Freeze"),
+                },
+                Softkey::new(if self.running { "Pause" } else { "Run" }),
             ],
             busy: self.running,
-            progress: compact_count(self.total_pkts),
+            progress: compact_count(if raw { self.raw_pkts } else { self.total_pkts }),
             toast: self.toast.clone(),
-            body: Body::Table(body),
+            body,
         }
     }
 
@@ -624,8 +806,14 @@ mod tests {
         read_fixture(&format!("pktlens/{n}")).unwrap().lines().filter_map(parse_ek).collect()
     }
 
+    fn idle() -> Model {
+        Model::new("eth0".into(), vec!["eth0".into(), "wlan0".into(), "usb0".into()], vec!["192.168.252.4".into(), "10.0.20.15".into()], false)
+    }
+
+    /// Decoding, on the Talkers lens.
     fn model() -> Model {
-        let mut m = Model::new("eth0".into(), vec!["eth0".into(), "wlan0".into(), "usb0".into()], vec!["192.168.252.4".into()], false);
+        let mut m = idle();
+        m.lens = Lens::Talkers;
         let mut out = Vec::new();
         m.start(&mut out);
         m.apply(Msg::Packets { gen: 1, pkts: pkts("tshark_ek_fields_ext.jsonl") });
@@ -642,6 +830,7 @@ mod tests {
     fn default_bpf_follows_remote_viewers() {
         let mut out = Vec::new();
         let mut m = Model::new("eth0".into(), vec![], vec![], true);
+        m.lens = Lens::Talkers;
         m.start(&mut out);
         assert!(matches!(&out[..], [Effect::Start { bpf, .. }] if bpf == "not port 22 and not port 8899 and not port 5900"));
         assert_eq!(Model::new("eth0".into(), vec![], vec![], false).bpf_label(), "All");
@@ -652,7 +841,7 @@ mod tests {
         let m = model();
         assert_eq!(m.total_pkts(), 147);
         let s = m.render();
-        assert_eq!(s.title, "Top Talkers");
+        assert_eq!(s.title, "< Top Talkers >");
         let t = s.table().unwrap();
         assert!(t.header.starts_with("RX "), "{}", t.header);
         assert_eq!(t.rows.len(), 4);
@@ -668,7 +857,7 @@ mod tests {
         let mut m = model();
         press(&mut m, DeckKey::Right);
         let s = m.render();
-        assert_eq!(s.title, "Name Queries");
+        assert_eq!(s.title, "< Name Queries >");
         let kali = m.names.iter().filter(|n| n.name == "kali.org").count();
         assert_eq!(kali, 1, "deduplicated");
         assert!(m.names.iter().any(|n| n.kind == "mDNS"));
@@ -700,9 +889,9 @@ mod tests {
     #[test]
     fn arp_and_dhcp_anomalies() {
         let mut m = model();
-        press(&mut m, DeckKey::Left);
+        m.lens = Lens::Anomalies;
         let s = m.render();
-        assert_eq!(s.title, "ARP & Bcast");
+        assert_eq!(s.title, "< ARP & Bcast >");
         let text = s.text();
         assert!(text.contains("GARP | 10.0.20.50 is-at 00:11:22:33:44:55"), "{text}");
         assert!(text.contains("DUP-IP"), "{text}");
@@ -723,32 +912,138 @@ mod tests {
         assert_eq!(m.events[0].ev, Event::MacMove);
     }
 
+    fn labels(m: &Model) -> Vec<String> {
+        m.render().softkeys.into_iter().map(|k| k.label).collect()
+    }
+
     #[test]
     fn controls_restart_capture() {
         let mut m = model();
-        let s = m.render();
-        let labels: Vec<&str> = s.softkeys.iter().map(|k| k.label.as_str()).collect();
-        assert_eq!(labels, ["Pause", "Iface", "Lens", "BPF", "Freeze"]);
-        assert_eq!(press(&mut m, DeckKey::Soft(0)), vec![Effect::Stop]);
-        assert!(m.render().softkeys[0].active);
+        assert_eq!(labels(&m), ["Close", "Iface", "Filter", "Freeze", "Pause"]);
+        assert_eq!(press(&mut m, DeckKey::Soft(4)), vec![Effect::Stop]);
+        assert_eq!(labels(&m)[4], "Run");
         assert_eq!(m.render().chips[0].text, "[PAUSED]");
-        // While paused, changing iface/BPF does not start anything.
+        // While paused, changing iface, filter or lens does not start anything.
         assert!(press(&mut m, DeckKey::Soft(1)).is_empty());
         assert_eq!(m.iface, "wlan0");
-        let out = press(&mut m, DeckKey::Soft(0));
-        assert!(matches!(&out[..], [Effect::Start { iface, gen: 2, .. }] if iface == "wlan0"));
-        // [6] Lens steps views.
-        press(&mut m, DeckKey::Soft(2));
-        assert_eq!(m.lens, Lens::Names);
+        assert!(press(&mut m, DeckKey::Left).is_empty());
+        assert_eq!(m.lens, Lens::Raw);
+        assert!(press(&mut m, DeckKey::Soft(2)).is_empty());
+        assert!(press(&mut m, DeckKey::Right).is_empty());
+        let out = press(&mut m, DeckKey::Soft(4));
+        assert!(matches!(&out[..], [Effect::Start { iface, gen: 2, ring: true, .. }] if iface == "wlan0"), "{out:?}");
         // Old capture's packets are ignored.
         m.apply(Msg::Packets { gen: 1, pkts: pkts("tshark_ek_fields_crafted.jsonl") });
         assert_eq!(m.total_pkts(), 147);
-        let out = press(&mut m, DeckKey::Soft(3));
-        assert!(matches!(&out[..], [Effect::Stop, Effect::Start { bpf, .. }] if bpf.starts_with("not port 22")));
-        assert_eq!(press(&mut m, DeckKey::Soft(4)), vec![Effect::Freeze]);
+        let out = press(&mut m, DeckKey::Soft(2));
+        assert!(matches!(&out[..], [Effect::Stop, Effect::Start { bpf, ring: true, .. }] if bpf.starts_with("not port 22")));
+        assert_eq!(press(&mut m, DeckKey::Soft(3)), vec![Effect::Freeze]);
         m.apply(Msg::Frozen(Ok((2, "/x".into()))));
         assert_eq!(m.render().toast, "Froze 2 file(s)");
         assert_eq!(press(&mut m, DeckKey::Esc), vec![Effect::Quit]);
+        assert_eq!(press(&mut m, DeckKey::Soft(0)), vec![Effect::Quit]);
+    }
+
+    fn raw_lines() -> Vec<String> {
+        include_str!("../tests/data/tcpdump_raw.txt").lines().map(String::from).collect()
+    }
+
+    #[test]
+    fn opens_on_the_raw_view_without_tshark() {
+        let mut m = idle();
+        let mut out = Vec::new();
+        m.start(&mut out);
+        assert_eq!(out, [Effect::Raw { gen: 1, iface: "eth0".into(), bpf: String::new() }]);
+        assert_eq!(labels(&m), ["Close", "Iface", "Filter", "Record", "Pause"]);
+        m.apply(Msg::RawLines { gen: 1, lines: raw_lines() });
+        let s = m.render();
+        assert_eq!((s.title.as_str(), s.progress.as_str()), ("< Raw Packets >", "13"));
+        let d = s.detail().unwrap();
+        assert_eq!((d.items.len(), d.selected), (9, 8), "the newest packet is selected");
+        assert_eq!(d.items[8].value, "EAPOL start (1) v2, len 0");
+
+        // All five filters, and back to the first.
+        for (name, bpf) in RAW_PRESETS.iter().cycle().skip(1).take(5) {
+            let out = press(&mut m, DeckKey::Soft(2));
+            assert!(matches!(&out[..], [Effect::StopRaw, Effect::Raw { bpf: b, .. }] if b == bpf), "{out:?}");
+            assert_eq!(m.bpf_label(), *name);
+        }
+    }
+
+    #[test]
+    fn tshark_runs_only_for_the_decoding_lenses() {
+        let mut m = idle();
+        let mut out = Vec::new();
+        m.start(&mut out);
+        let out = press(&mut m, DeckKey::Right);
+        assert!(matches!(&out[..], [Effect::StopRaw, Effect::Start { ring: true, .. }]), "{out:?}");
+        assert!(press(&mut m, DeckKey::Right).is_empty(), "the lenses share one capture");
+        press(&mut m, DeckKey::Left);
+        // A look at the raw view keeps the ring buffer that Freeze would copy.
+        let out = press(&mut m, DeckKey::Left);
+        assert!(matches!(&out[..], [Effect::StopDecode, Effect::Raw { .. }]), "{out:?}");
+        let out = press(&mut m, DeckKey::Soft(2));
+        assert!(matches!(&out[..], [Effect::StopRaw, Effect::Raw { .. }]), "{out:?}");
+        let out = press(&mut m, DeckKey::Right);
+        assert!(matches!(&out[..], [Effect::StopRaw, Effect::Start { ring: false, .. }]), "{out:?}");
+        // Another interface needs another ring buffer.
+        press(&mut m, DeckKey::Left);
+        let out = press(&mut m, DeckKey::Soft(1));
+        assert!(matches!(&out[..], [Effect::Stop, Effect::Raw { .. }]), "{out:?}");
+        let out = press(&mut m, DeckKey::Right);
+        assert!(matches!(&out[..], [Effect::StopRaw, Effect::Start { ring: true, .. }]), "{out:?}");
+        // The failure of an older ring buffer says nothing about this one.
+        m.apply(Msg::RingFailed { gen: 2, error: "old".into() });
+        assert!(m.toast.is_empty() && m.ring.is_some());
+    }
+
+    #[test]
+    fn raw_view_follows_until_scrolled_and_pivots_to_the_far_host() {
+        let mut m = idle();
+        let mut out = Vec::new();
+        m.start(&mut out);
+        m.apply(Msg::RawLines { gen: 1, lines: raw_lines() });
+        let target = |m: &mut Model| match &press(m, DeckKey::Enter)[..] {
+            [Effect::Publish(t)] => Some(t[0].value.clone()),
+            _ => None,
+        };
+        assert_eq!(target(&mut m), None, "EAPOL names no host");
+        let far: Vec<_> = (0..5).map(|_| { press(&mut m, DeckKey::Up); target(&mut m) }).collect();
+        let want = ["2001:db8::1", "10.0.20.1", "104.18.4.159", "104.18.4.159", "10.0.20.1"];
+        assert_eq!(far, want.map(|w| Some(w.to_string())), "never this device, multicast or broadcast");
+
+        // New packets do not move the selection, even when old ones are dropped.
+        let at = m.raw[m.navs[0].sel].text.clone();
+        m.apply(Msg::RawLines { gen: 1, lines: vec!["IP 1.1.1.1 > 2.2.2.2: tcp 0".into(); MAX_RAW - 6] });
+        assert_eq!(m.raw.len(), MAX_RAW);
+        assert_eq!(m.raw[m.navs[0].sel].text, at);
+        for _ in 0..MAX_RAW {
+            press(&mut m, DeckKey::PageDown);
+        }
+        m.apply(Msg::RawLines { gen: 1, lines: vec!["IP 3.3.3.3 > 4.4.4.4: tcp 0".into()] });
+        assert_eq!(m.navs[0].sel, m.raw.len() - 1, "at the end, it follows again");
+    }
+
+    #[test]
+    fn recording_is_independent_of_the_view() {
+        let mut m = idle();
+        let mut out = Vec::new();
+        m.start(&mut out);
+        assert_eq!(press(&mut m, DeckKey::Soft(3)), [Effect::Record { iface: "eth0".into() }]);
+        m.apply(Msg::Recording(Ok("/c/raw_eth0_1.pcap".into())));
+        assert_eq!(labels(&m)[3], "StopRec");
+        assert!(m.render().text().contains("REC /c/raw_eth0_1.pcap"));
+        assert_eq!(press(&mut m, DeckKey::Soft(4)), [Effect::Stop], "Pause leaves the recording alone");
+        press(&mut m, DeckKey::Right);
+        assert_eq!(m.render().chips[0].text, "[REC]", "shown in every lens");
+        press(&mut m, DeckKey::Left);
+        assert_eq!(press(&mut m, DeckKey::Soft(3)), [Effect::StopRecord]);
+        m.apply(Msg::Recorded { said: "Saved /c/raw_eth0_1.pcap".into(), ok: true });
+        assert_eq!(labels(&m)[3], "Record");
+        assert!(m.render().text().contains("Saved /c/raw_eth0_1.pcap"));
+
+        m.apply(Msg::Recording(Err(cz_hub::vault::LOCKED.into())));
+        assert_eq!((m.toast.as_str(), m.recording), (cz_hub::vault::LOCKED, false));
     }
 
     #[test]

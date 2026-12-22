@@ -35,13 +35,48 @@ pub const FIELDS: &[&str] = &[
     "dhcp.option.dhcp_server_id",
 ];
 
-/// Capture filter presets for `[7] BPF`: (label, filter).
+/// Capture filter presets of the decoding lenses: (label, filter).
 pub const BPF_PRESETS: [(&str, &str); 4] = [
     ("All", ""),
     ("No-SSH/KVM", "not port 22 and not port 8899 and not port 5900"),
     ("DNS+TLS", "port 53 or port 5353 or port 5355 or tcp port 443 or tcp port 80"),
     ("LAN Bcast", "broadcast or multicast or arp"),
 ];
+
+/// Capture filter presets of the raw packet view: (label, filter).
+pub const RAW_PRESETS: [(&str, &str); 5] = [
+    ("All", ""),
+    ("DNS/DHCP", "port 53 or port 67 or port 68"),
+    ("Web/TLS", "tcp port 80 or tcp port 443 or tcp port 8080"),
+    ("ARP/ICMP", "arp or icmp or icmp6"),
+    ("EAPOL", "ether proto 0x888e"),
+];
+
+/// The raw packet view: `dumpcap` captures, `tcpdump` prints one line a packet.
+/// tcpdump only reads what it is handed, so it needs no privileges, and the pair
+/// stays small where tshark holds tens of megabytes. The interface and the
+/// filter are arguments of the script, never part of it.
+pub fn raw_argv(iface: &str, bpf: &str) -> Vec<String> {
+    const SCRIPT: &str = "if [ -n \"$2\" ]; then set -- \"$1\" -f \"$2\"; else set -- \"$1\"; fi; \
+dumpcap -q -P -w - -i \"$@\" | tcpdump -l -n -q -t -r -";
+    ["sh", "-c", SCRIPT, "pktlens-raw", iface, bpf].iter().map(|s| s.to_string()).collect()
+}
+
+/// A recording of everything on `iface`, whatever the view filters.
+pub fn record_argv(iface: &str, path: &str) -> Vec<String> {
+    ["dumpcap", "-q", "-P", "-i", iface, "-w", path].iter().map(|s| s.to_string()).collect()
+}
+
+/// The addresses in a tcpdump line, in order. It writes a port as one more
+/// dotted part: `10.0.0.5.443`, `fe80::1.5353`.
+pub fn raw_ips(line: &str) -> Vec<std::net::IpAddr> {
+    line.split_whitespace()
+        .filter_map(|w| {
+            let w = w.trim_end_matches([':', ',']);
+            w.parse().ok().or_else(|| w.rsplit_once('.')?.0.parse().ok())
+        })
+        .collect()
+}
 
 /// `tshark` argv for a live capture on `iface` with capture filter `bpf`.
 /// `-Q` only quiets stderr (`-q` is documented to drop packet output when
@@ -231,6 +266,38 @@ mod tests {
         let ack = p.iter().find(|x| x.dhcp_type == Some(5)).unwrap();
         assert_eq!((ack.src.as_str(), ack.dhcp_your.as_str()), ("10.0.20.1", "10.0.20.77"));
         assert!(p.iter().any(|x| x.name_kind() == NameKind::Llmnr));
+    }
+
+    #[test]
+    fn raw_lines_name_their_hosts() {
+        let ips = |l: &str| raw_ips(l).iter().map(|i| i.to_string()).collect::<Vec<_>>();
+        assert_eq!(ips("IP 10.0.20.15.51514 > 104.18.4.159.443: tcp 517"), ["10.0.20.15", "104.18.4.159"]);
+        assert_eq!(ips("IP 10.0.20.15 > 10.0.20.1: ICMP echo request, id 7, seq 1, length 64"), ["10.0.20.15", "10.0.20.1"]);
+        assert_eq!(ips("IP6 fe80::1.5353 > ff02::fb.5353: UDP, length 33"), ["fe80::1", "ff02::fb"]);
+        assert_eq!(ips("ARP, Request who-has 10.0.20.1 tell 10.0.20.50, length 28"), ["10.0.20.1", "10.0.20.50"]);
+        assert!(ips("EAPOL start (1) v2, len 0").is_empty());
+    }
+
+    /// Runs the real script on stand-ins for the two tools.
+    #[test]
+    fn raw_script_passes_the_filter_as_one_argument() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = std::env::temp_dir().join(format!("cz-pktlens-raw-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        for (tool, body) in [("dumpcap", "for a; do echo \"<$a>\"; done"), ("tcpdump", "cat")] {
+            let p = dir.join(tool);
+            std::fs::write(&p, format!("#!/bin/sh\n{body}\n")).unwrap();
+            std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        let path = format!("{}:{}", dir.display(), std::env::var("PATH").unwrap_or_default());
+        let run = |bpf: &str| {
+            let a = raw_argv("lan0", bpf);
+            let out = std::process::Command::new(&a[0]).args(&a[1..]).env("PATH", &path).output().unwrap();
+            String::from_utf8(out.stdout).unwrap().replace('\n', "")
+        };
+        assert_eq!(run(""), "<-q><-P><-w><-><-i><lan0>");
+        assert_eq!(run(RAW_PRESETS[4].1), "<-q><-P><-w><-><-i><lan0><-f><ether proto 0x888e>");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

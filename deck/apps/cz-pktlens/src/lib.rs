@@ -1,13 +1,17 @@
 //! cz-pktlens: passive conversation and broadcast protocol monitor.
 //!
-//! Two capture jobs run per session, both read-only on the wire:
-//! * `dumpcap` keeps a 2 x 15 MiB `.pcapng` ring in `/tmp/cz-pktlens/` for
-//!   later Wireshark inspection (`[8] Freeze` copies it to ~/captures/pcap);
-//! * `tshark -T ek -e ...` decodes the fields the lenses aggregate. Lines are
-//!   parsed on the runner thread and reach the UI as 15 Hz batches.
+//! Every job is read-only on the wire, and lines reach the UI as 15 Hz batches:
+//! * the raw view streams `dumpcap | tcpdump`, one line a packet. It is the
+//!   first view, so the app starts without tshark and without a ring buffer;
+//! * the decoding lenses run `tshark -T ek -e ...` for the fields they
+//!   aggregate, and `dumpcap` keeps a 2 x 15 MiB `.pcapng` ring in
+//!   `/tmp/cz-pktlens/` that `Freeze` copies to ~/captures/pcap;
+//! * `Record` writes a `.pcap` straight to ~/captures/pktlens.
 
 use std::cell::RefCell;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
 use std::time::Duration;
 
 use cz_hub::Hub;
@@ -50,8 +54,19 @@ struct Inner {
     hub: Hub,
     tshark: Option<Job>,
     dumpcap: Option<Job>,
+    raw: Option<Job>,
+    recording: Option<Recording>,
     toast_timer: slint::Timer,
     shown_toast: String,
+}
+
+/// dumpcap finishes its file on this one.
+const SIGTERM: i32 = 15;
+
+struct Recording {
+    job: Job,
+    /// Set before we stop it: any other end is a lock or a failure.
+    asked: Arc<AtomicBool>,
 }
 
 thread_local! {
@@ -71,12 +86,13 @@ fn deliver(msg: Msg) {
 
 fn first_error(tool: &str, line: &str) -> Option<String> {
     let l = line.trim();
-    if l.is_empty() || l.starts_with("Capturing on") || l.starts_with("File:") || l.contains("packets captured") {
+    let chatter = ["Capturing on", "File:", "Packets captured:", "Packets received/dropped", "reading from file", "Warning:"];
+    if l.is_empty() || l.contains("packets captured") || l.contains("is deprecated") || chatter.iter().any(|c| l.starts_with(c)) {
         return None;
     }
     Some(if l.starts_with("cz-runner: fixture") || l.starts_with("cz-runner: no fixture") {
         format!("{tool}: no fixture")
-    } else if l.starts_with("cz-runner") && l.contains("No such file") {
+    } else if (l.starts_with("cz-runner") && l.contains("No such file")) || (l.contains(": not found") && !l.starts_with("cz-runner")) {
         format!("{tool}: not installed")
     } else if l.contains("permission") || l.contains("CAP_NET_RAW") {
         format!("{tool}: no capture permission (setcap dumpcap)")
@@ -113,10 +129,31 @@ impl Inner {
     fn run(&mut self, effects: Vec<Effect>) {
         for e in effects {
             match e {
-                Effect::Start { gen, iface, bpf } => self.start(gen, &iface, &bpf),
+                Effect::Start { gen, iface, bpf, ring } => {
+                    // Kill the old tshark before the new one starts.
+                    self.tshark = None;
+                    if ring {
+                        self.ring(gen, &iface, &bpf);
+                    }
+                    self.decode(gen, &iface, &bpf);
+                }
+                Effect::StopDecode => self.tshark = None,
+                Effect::Raw { gen, iface, bpf } => self.raw(gen, &iface, &bpf),
+                Effect::StopRaw => self.raw = None,
                 Effect::Stop => {
                     self.tshark = None;
                     self.dumpcap = None;
+                    self.raw = None;
+                }
+                Effect::Record { iface } => {
+                    let r = self.record(&iface);
+                    self.model.apply(Msg::Recording(r));
+                }
+                Effect::StopRecord => {
+                    if let Some(r) = &self.recording {
+                        r.asked.store(true, Ordering::SeqCst);
+                        r.job.signal(SIGTERM);
+                    }
                 }
                 Effect::Publish(ts) => {
                     if let Err(e) = self.hub.push_many(ts) {
@@ -132,9 +169,83 @@ impl Inner {
         }
     }
 
-    fn start(&mut self, gen: u64, iface: &str, bpf: &str) {
-        // Drop (kill) the old pair before the new one touches the ring.
-        self.tshark = None;
+    fn raw(&mut self, gen: u64, iface: &str, bpf: &str) {
+        self.raw = None;
+        enum Ev {
+            Line(String),
+            Exit(Option<String>),
+        }
+        let thr: Throttle<Ev> = Throttle::to_event_loop(move |batch: Vec<Ev>| {
+            let mut lines = Vec::new();
+            let mut exit = None;
+            for ev in batch {
+                match ev {
+                    Ev::Line(l) => lines.push(l),
+                    Ev::Exit(e) => exit = Some(e),
+                }
+            }
+            if !lines.is_empty() {
+                deliver(Msg::RawLines { gen, lines });
+            }
+            if let Some(error) = exit {
+                deliver(Msg::Exited { gen, error });
+            }
+        });
+        let argv = parse::raw_argv(iface, bpf);
+        let spec = Spec::new(&argv[0]).args(argv[1..].iter().cloned()).fixture("pktlens/tcpdump_raw.txt");
+        let mut err: Option<String> = None;
+        self.raw = Some(cz_runner::spawn(spec, move |ev| match ev {
+            Event::Line(l) => thr.push(Ev::Line(l)),
+            Event::Stderr(l) => {
+                if err.is_none() {
+                    err = first_error(if l.contains("tcpdump") { "tcpdump" } else { "dumpcap" }, &l);
+                }
+            }
+            Event::Exit(code) => {
+                thr.push(Ev::Exit(if code == Some(0) { None } else { err.take().or(Some(format!("capture exited {code:?}"))) }));
+            }
+            Event::Started { .. } => {}
+        }));
+    }
+
+    /// Record everything on `iface` until asked to stop -> the file's path.
+    fn record(&mut self, iface: &str) -> Result<String, String> {
+        let dir = cz_kit::system::try_captures_dir("pktlens").map_err(|e| e.to_string())?;
+        let path = dir.join(format!("raw_{iface}_{}.pcap", cz_kit::system::stamp_now())).display().to_string();
+        let argv = parse::record_argv(iface, &path);
+        let spec = Spec::new(&argv[0]).args(argv[1..].iter().cloned()).fixture("pktlens/dumpcap_ring.txt");
+        let asked = Arc::new(AtomicBool::new(false));
+        let (stopping, file) = (asked.clone(), path.clone());
+        let mut err: Option<String> = None;
+        let job = cz_runner::spawn(spec, move |ev| match ev {
+            Event::Stderr(l) if err.is_none() => err = first_error("dumpcap", &l),
+            Event::Exit(code) if !cz_kit::shutdown::exiting() => {
+                let (asked, file, err) = (stopping.load(Ordering::SeqCst), file.clone(), err.take());
+                // Not on the runner's thread: this may wait for the vault.
+                std::thread::spawn(move || {
+                    // A lock stops the recording first, then closes the vault.
+                    for _ in 0..20 {
+                        if asked || cz_runner::fixture_mode() || cz_hub::vault::state() != cz_hub::vault::State::Open {
+                            break;
+                        }
+                        std::thread::sleep(Duration::from_millis(100));
+                    }
+                    let ok = code == Some(0);
+                    let said = recording_end(&file, ok, cz_hub::vault::state(), err);
+                    let _ = slint::invoke_from_event_loop(move || {
+                        with(|i| i.recording = None);
+                        deliver(Msg::Recorded { said, ok });
+                    });
+                });
+            }
+            _ => {}
+        });
+        self.recording = Some(Recording { job, asked });
+        Ok(path)
+    }
+
+    /// Start a new ring buffer in place of the old one.
+    fn ring(&mut self, gen: u64, iface: &str, bpf: &str) {
         self.dumpcap = None;
         let dir = ring_dir();
         if std::fs::create_dir_all(&dir).is_ok() {
@@ -158,12 +269,14 @@ impl Inner {
             Event::Exit(code) => {
                 if code != Some(0) && !cz_kit::shutdown::exiting() {
                     let e = ring_err.take().unwrap_or_else(|| format!("dumpcap exited {code:?}"));
-                    let _ = slint::invoke_from_event_loop(move || deliver(Msg::RingFailed(e)));
+                    let _ = slint::invoke_from_event_loop(move || deliver(Msg::RingFailed { gen, error: e }));
                 }
             }
             Event::Started { .. } => {}
         }));
+    }
 
+    fn decode(&mut self, gen: u64, iface: &str, bpf: &str) {
         #[allow(clippy::large_enum_variant)]
         enum Ev {
             Pkt(parse::Pkt),
@@ -209,6 +322,16 @@ impl Inner {
     }
 }
 
+/// What became of a recording that ended.
+fn recording_end(file: &str, saved: bool, vault: cz_hub::vault::State, err: Option<String>) -> String {
+    match (saved, vault == cz_hub::vault::State::Locked) {
+        (true, true) => "Vault locked; capture stopped and saved".into(),
+        (false, true) => "Vault locked; capture cut short".into(),
+        (true, false) => format!("Saved {file}"),
+        (false, false) => err.unwrap_or_else(|| "Recording stopped".into()),
+    }
+}
+
 /// Copy the ring's files to `~/captures/pcap/` -> (files copied, directory).
 fn freeze() -> Result<(usize, String), String> {
     cz_hub::vault::check().map_err(|e| e.to_string())?;
@@ -235,12 +358,13 @@ impl App {
         let ui = AppWindow::new()?;
         let panel = cz_kit::attach_panel!(&ui, PanelStatus, FlipperTheme);
         ui.global::<DeckChrome>().set_app_title(TITLE.into());
-        let ifaces = cz_kit::system::wired_first(cz_kit::system::interfaces());
+        let mut ifaces = cz_kit::system::wired_first(cz_kit::system::interfaces());
         let iface = std::env::var("CZ_PKTLENS_IFACE")
             .ok()
             .or_else(|| cz_kit::system::default_route().map(|(i, _)| i))
             .or_else(|| ifaces.first().cloned())
             .unwrap_or_else(|| cz_kit::system::LAN.into());
+        ifaces.push("any".into());
         let local: Vec<String> = cz_kit::system::ipv4_addrs().into_iter().map(|a| a.addr.to_string()).collect();
         let model = Model::new(iface, ifaces, local, cz_kit::system::remote_viewers().any());
         INNER.with(|c| {
@@ -250,6 +374,8 @@ impl App {
                 hub: Hub::open(),
                 tshark: None,
                 dumpcap: None,
+                raw: None,
+                recording: None,
                 toast_timer: slint::Timer::default(),
                 shown_toast: String::new(),
             })
@@ -324,4 +450,30 @@ pub fn run() -> Result<(), slint::PlatformError> {
     app.ui.run()?;
     cz_kit::shutdown::cleanup();
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use cz_hub::vault::State;
+
+    #[test]
+    fn a_lock_during_a_recording_says_what_happened_to_it() {
+        let said = |saved, vault| recording_end("/x.pcap", saved, vault, None);
+        assert_eq!(said(true, State::Locked), "Vault locked; capture stopped and saved");
+        assert_eq!(said(false, State::Locked), "Vault locked; capture cut short");
+        assert_eq!(said(true, State::Open), "Saved /x.pcap");
+        assert_eq!(said(true, State::Off), "Saved /x.pcap");
+        assert_eq!(said(false, State::Off), "Recording stopped");
+        assert_eq!(recording_end("/x.pcap", false, State::Off, Some("dumpcap: not installed".into())), "dumpcap: not installed");
+    }
+
+    #[test]
+    fn tool_chatter_is_not_an_error() {
+        for l in ["Capturing on 'lan0'", "File: -", "dumpcap: '-P' is deprecated; use '-F pcap' to set the output format to pcap instead.", "Packets captured: 9", "reading from file -, link-type EN10MB (Ethernet)"] {
+            assert_eq!(first_error("dumpcap", l), None, "{l}");
+        }
+        assert_eq!(first_error("tcpdump", "pktlens-raw: 1: tcpdump: not found").as_deref(), Some("tcpdump: not installed"));
+        assert!(first_error("dumpcap", "You do not have permission to capture on device").unwrap().contains("no capture permission"));
+    }
 }
