@@ -514,7 +514,7 @@ pub struct Menu {
 #[rustfmt::skip]
 const FIELD_CAMERA_ENTRY: Row = Row { label: "Field Camera", icon: 60, frames: 1, stat: Stat::None, act: Act::HostApp("field-camera") };
 
-/// Network reconnaissance, topology discovery, and live interface matrix
+/// Network reconnaissance and topology discovery
 /// (`Kali Arsenal -> Recon & Mapping`).
 #[rustfmt::skip]
 pub static KALI_RECON: Menu = Menu {
@@ -523,20 +523,17 @@ pub static KALI_RECON: Menu = Menu {
         Row { label: "Looking Glass", icon: 23, frames: 1, stat: Stat::None, act: Act::HostApp("lookglass") },
         Row { label: "Net Map", icon: 56, frames: 1, stat: Stat::None, act: Act::HostApp("netmap") },
         Row { label: "Jack Profiler", icon: 13, frames: 1, stat: Stat::None, act: Act::HostApp("jack") },
-        Row { label: "Net Matrix", icon: 5, frames: 10, stat: Stat::None, act: Act::HostApp("net-matrix") },
-        Row { label: "LAN Recon", icon: 24, frames: 1, stat: Stat::None, act: Act::HostApp("lan-scan") },
         FIELD_CAMERA_ENTRY,
     ],
 };
 
-/// Packet inspection, `.pcap` capture, and VPN/proxy pivoting
+/// Packet inspection and capture, and VPN/proxy pivoting
 /// (`Kali Arsenal -> Packets & Tunnels`).
 #[rustfmt::skip]
 pub static KALI_PACKETS: Menu = Menu {
     title: "Packets & Tunnels",
     rows: &[
         Row { label: "Packet Lens", icon: 24, frames: 1, stat: Stat::None, act: Act::HostApp("pktlens") },
-        Row { label: "Packet Capture", icon: 50, frames: 1, stat: Stat::None, act: Act::HostApp("pkt-sniff") },
         TUNNEL_VPN_ENTRY,
     ],
 };
@@ -547,20 +544,19 @@ pub static KALI_CAPS: Menu = Menu {
     rows: &[
         Row { label: "NFC", icon: 61, frames: 1, stat: Stat::None, act: Act::HostApp("cz:nfc") },
         Row { label: "Sub-GHz Scout", icon: 62, frames: 1, stat: Stat::None, act: Act::HostApp("cz:subghz") },
-        Row { label: "GPS Time Sync", icon: 63, frames: 1, stat: Stat::None, act: Act::HostApp("cz:timesync") },
+        Row { label: "GNSS & Time", icon: 63, frames: 1, stat: Stat::None, act: Act::HostApp("cz:timesync") },
         Row { label: "Mesh", icon: 64, frames: 1, stat: Stat::None, act: Act::HostApp("cz:mesh") },
         Row { label: "Wardrive", icon: 65, frames: 1, stat: Stat::None, act: Act::HostApp("cz:wardrive") },
         Row { label: "LoRa Inspector", icon: 66, frames: 1, stat: Stat::None, act: Act::HostApp("cz:loramon") },
     ],
 };
 
-/// 802.11, Bluetooth/BLE, LIRC infrared, RTL-SDR, and 14-pin Cap RF tools
+/// Bluetooth/BLE, LIRC infrared, RTL-SDR, and 14-pin Cap RF tools
 /// (`Kali Arsenal -> Wireless & RF`).
 #[rustfmt::skip]
 pub static KALI_WIRELESS: Menu = Menu {
     title: "Wireless & RF",
     rows: &[
-        Row { label: "Wi-Fi Recon", icon: 12, frames: 1, stat: Stat::None, act: Act::HostApp("wifi-recon") },
         Row { label: "Bluetooth & BLE", icon: 58, frames: 1, stat: Stat::Bluetooth, act: Act::HostApp("bt-arsenal") },
         Row { label: "IR Arsenal", icon: 59, frames: 1, stat: Stat::None, act: Act::HostApp("ir-arsenal") },
         Row { label: "Radio SDR", icon: 11, frames: 1, stat: Stat::None, act: Act::HostApp("cz:radio") },
@@ -578,7 +574,6 @@ pub static KALI_USB_HW: Menu = Menu {
         Row { label: "BT/USB HID Pad", icon: 38, frames: 1, stat: Stat::None, act: Act::HostApp("bt-hid-remote") },
         Row { label: "SPI Flash", icon: 35, frames: 1, stat: Stat::None, act: Act::HostApp("spiflash") },
         Row { label: "Probe Bench", icon: 15, frames: 1, stat: Stat::None, act: Act::HostApp("cz:probe") },
-        Row { label: "BadUSB & ISOs", icon: 18, frames: 1, stat: Stat::None, act: Act::FbApp { prog: "/usr/bin/cz-flipper-term", args: &["/usr/bin/cz-badusb", "--menu"], check_bin: None } },
     ],
 };
 
@@ -1539,6 +1534,24 @@ mod tests {
         );
         assert_eq!(menu_trail(&KALI_USB_HW), "> Kali Arsenal > USB & Hardware");
         assert_eq!(menu_trail(&KALI_CLI), "> Kali Arsenal > CLI Toolsets");
+    }
+
+    /// What these did is in another app's page or in Routing info, and the apps are still
+    /// in the Apps list.
+    #[test]
+    fn kali_arsenal_has_one_entry_for_each_job() {
+        let labels: Vec<&str> =
+            [&KALI_RECON, &KALI_PACKETS, &KALI_WIRELESS, &KALI_CAPS, &KALI_USB_HW, &KALI_CLI]
+                .iter()
+                .flat_map(|menu| menu.rows.iter().map(|r| r.label))
+                .collect();
+        for gone in ["Net Matrix", "BadUSB & ISOs", "LAN Recon", "Packet Capture", "Wi-Fi Recon"] {
+            assert!(!labels.contains(&gone), "{gone}");
+        }
+        for kept in ["Net Map", "Packet Lens", "USB Arsenal", "GNSS & Time"] {
+            assert_eq!(labels.iter().filter(|l| **l == kept).count(), 1, "{kept}");
+        }
+        assert!(NETWORK_LINKS.rows.iter().any(|r| matches!(r.act, Act::Detail(Detail::Routing))));
     }
 
     #[cfg(feature = "remote")]
