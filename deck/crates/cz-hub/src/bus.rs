@@ -27,9 +27,13 @@ use crate::target::Target;
 pub const CAP: usize = 32;
 pub const FILE_NAME: &str = "cz-targets.json";
 
+fn default_version() -> u32 {
+    1
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct HubFile {
-    #[serde(rename = "schema_version", alias = "version")]
+    #[serde(default = "default_version", rename = "schema_version", alias = "version")]
     pub version: u32,
     #[serde(default, deserialize_with = "timestamp")]
     pub updated_at: u64,
