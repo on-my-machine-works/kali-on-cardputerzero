@@ -35,6 +35,7 @@ pub mod packages;
 pub mod prompt;
 #[cfg(feature = "slint")]
 pub mod qr_clipboard;
+pub mod qr_ferry;
 #[cfg(feature = "slint")]
 pub mod qr_scanner;
 #[cfg(feature = "slint")]
