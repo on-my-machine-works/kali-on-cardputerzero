@@ -3,10 +3,11 @@
 pub mod hw;
 pub mod ism;
 pub mod save;
+pub mod state;
 pub mod sweep;
 pub mod tcp;
 
-pub const APP: &str = "cz-radio";
+pub use state::APP;
 
 pub fn cli(_args: &[String]) -> Option<i32> {
     None

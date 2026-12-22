@@ -1,0 +1,1076 @@
+//! State machine and view models, without Slint.
+
+use std::collections::VecDeque;
+
+use cz_hub::Target;
+use cz_kit::geometry::fit_px;
+use cz_kit::keys::DeckKey;
+use cz_kit::nav::ListNav;
+use cz_kit::screen::{Body, Col, Detail, Screen, Table};
+use cz_kit::{Chip, Kv, Row, Softkey, Tone};
+
+use crate::hw::HardwareStatus;
+use crate::ism::{self, IsmEvent, IsmFreq, IsmStore, ISM_FREQS};
+use crate::sweep::{
+    self, format_freq_mhz, SweepAccumulator, SweepBand, SweepSnapshot, SWEEP_BANDS,
+};
+use crate::tcp::{
+    self, bind_toggle_softkey, stream_softkey, NetEndpoints, TcpBind, TcpClientState, RTL_TCP_PORT,
+};
+
+pub const APP: &str = "cz-radio";
+pub const TITLE: &str = "Radio SDR";
+
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub enum Preset {
+    Ism,
+    Sweep,
+    Tcp,
+}
+
+impl Preset {
+    pub fn next(self) -> Self {
+        match self {
+            Self::Ism => Self::Sweep,
+            Self::Sweep => Self::Tcp,
+            Self::Tcp => Self::Ism,
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Ism => "ISM Sniff",
+            Self::Sweep => "Sweep Bar",
+            Self::Tcp => "IQ Server",
+        }
+    }
+}
+
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub enum View {
+    Ism,
+    IsmDetail,
+    Sweep,
+    SweepDetail,
+    Tcp,
+}
+
+impl View {
+    pub fn preset(self) -> Preset {
+        match self {
+            Self::Ism | Self::IsmDetail => Preset::Ism,
+            Self::Sweep | Self::SweepDetail => Preset::Sweep,
+            Self::Tcp => Preset::Tcp,
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum Effect {
+    RefreshEnv,
+    StartIsm { dev_idx: usize, freq: IsmFreq },
+    StartSweep { dev_idx: usize, band: SweepBand },
+    StartTcp { dev_idx: usize, bind: TcpBind },
+    StopJob,
+    Publish(Target),
+    SaveIsm { freq_slug: String, lines: VecDeque<String> },
+    SaveSweep { band_slug: String, csv: String },
+    Quit,
+}
+
+#[derive(Clone, Debug)]
+pub enum Msg {
+    EnvRefreshed {
+        hw: HardwareStatus,
+        endpoints: NetEndpoints,
+        tcp_proc_clients: u32,
+        stealth: bool,
+        now_unix: u64,
+    },
+    IsmBatch(Vec<String>),
+    SweepBatch(Vec<String>),
+    TcpLine(String),
+    StderrLine(String),
+    JobExited(Option<i32>),
+    Saved(Result<String, String>),
+}
+
+#[derive(Clone, Debug)]
+pub struct SweepRenderModel {
+    pub callout: String,
+    pub callout_tone: Tone,
+    pub status_tag: String,
+    pub status_tone: Tone,
+    pub axis_start: String,
+    pub axis_mid: String,
+    pub axis_stop: String,
+    pub snapshot: SweepSnapshot,
+}
+
+const ISM_COLS: &[Col] = &[
+    ("Model", 6, 112, false),
+    ("ID/Ch", 122, 54, false),
+    ("Data", 180, 98, false),
+    ("Hit", 282, 30, true),
+];
+
+pub struct Model {
+    pub view: View,
+    pub hw: HardwareStatus,
+    pub endpoints: NetEndpoints,
+    pub stealth: bool,
+    pub now_unix: u64,
+    pub toast: String,
+    pub running: Option<Preset>,
+    pub last_error: Option<String>,
+
+    pub ism_freq_idx: usize,
+    pub ism: IsmStore,
+    pub ism_nav: ListNav,
+    pub ism_detail_nav: ListNav,
+
+    pub sweep_band_idx: usize,
+    pub sweep: SweepAccumulator,
+    pub sweep_detail_nav: ListNav,
+
+    pub tcp_bind: TcpBind,
+    pub tcp_state: TcpClientState,
+    pub tcp_proc_clients: u32,
+    pub tcp_nav: ListNav,
+    pub hw_nav: ListNav,
+}
+
+impl Model {
+    pub fn new(
+        hw: HardwareStatus,
+        endpoints: NetEndpoints,
+        stealth: bool,
+        now_unix: u64,
+    ) -> Self {
+        let mut ism_nav = ListNav::table();
+        ism_nav.set_len(0);
+        let mut ism_detail_nav = ListNav::detail();
+        ism_detail_nav.set_len(8);
+        let mut sweep_detail_nav = ListNav::detail();
+        sweep_detail_nav.set_len(8);
+        let mut tcp_nav = ListNav::detail();
+        tcp_nav.set_len(8);
+        let mut hw_nav = ListNav::detail();
+        hw_nav.set_len(8);
+        let default_band = SWEEP_BANDS[0];
+        Self {
+            view: View::Ism,
+            hw,
+            endpoints,
+            stealth,
+            now_unix,
+            toast: String::new(),
+            running: None,
+            last_error: None,
+            ism_freq_idx: 0,
+            ism: IsmStore::default(),
+            ism_nav,
+            ism_detail_nav,
+            sweep_band_idx: 0,
+            sweep: SweepAccumulator::new(default_band),
+            sweep_detail_nav,
+            tcp_bind: TcpBind::UsbGadget,
+            tcp_state: TcpClientState::default(),
+            tcp_proc_clients: 0,
+            tcp_nav,
+            hw_nav,
+        }
+    }
+
+    pub fn current_freq(&self) -> IsmFreq {
+        ISM_FREQS[self.ism_freq_idx % ISM_FREQS.len()]
+    }
+
+    pub fn current_band(&self) -> SweepBand {
+        SWEEP_BANDS[self.sweep_band_idx % SWEEP_BANDS.len()]
+    }
+
+    pub fn sdr_ready(&self) -> bool {
+        self.hw.has_usable_sdr()
+    }
+
+    pub fn tool_ready(&self, preset: Preset) -> bool {
+        match preset {
+            Preset::Ism => self.hw.tools.rtl_433,
+            Preset::Sweep => self.hw.tools.rtl_power,
+            Preset::Tcp => self.hw.tools.rtl_tcp,
+        }
+    }
+
+    pub fn selected_ism_event(&self) -> Option<&IsmEvent> {
+        self.ism.events.get(self.ism_nav.sel)
+    }
+
+    pub fn active_tcp_clients(&self) -> u32 {
+        self.tcp_proc_clients.max(self.tcp_state.log_clients)
+    }
+
+    pub fn show_sweep_canvas(&self) -> bool {
+        self.view == View::Sweep && self.sdr_ready()
+    }
+
+    pub fn iface_label(&self) -> String {
+        match self.view.preset() {
+            Preset::Ism => format!("[{}]", self.current_freq().short),
+            Preset::Sweep => format!("[{}]", self.current_band().range),
+            Preset::Tcp => format!("[{}]", self.tcp_bind.iface_label(&self.endpoints)),
+        }
+    }
+
+    fn dev_idx(&self) -> usize {
+        self.hw.usable_device().map(|d| d.index).unwrap_or(0)
+    }
+
+    fn stop_active(&mut self, out: &mut Vec<Effect>) {
+        if self.running.take().is_some() {
+            out.push(Effect::StopJob);
+        }
+        self.tcp_state.reset();
+    }
+
+    fn switch_preset(&mut self, out: &mut Vec<Effect>) {
+        self.stop_active(out);
+        self.last_error = None;
+        self.view = match self.view.preset().next() {
+            Preset::Ism => View::Ism,
+            Preset::Sweep => View::Sweep,
+            Preset::Tcp => View::Tcp,
+        };
+        out.push(Effect::RefreshEnv);
+    }
+
+    fn cycle_freq(&mut self, forward: bool, out: &mut Vec<Effect>) {
+        let was_running = self.running == Some(Preset::Ism);
+        self.stop_active(out);
+        let len = ISM_FREQS.len();
+        self.ism_freq_idx = if forward {
+            (self.ism_freq_idx + 1) % len
+        } else {
+            (self.ism_freq_idx + len - 1) % len
+        };
+        self.last_error = None;
+        self.toast = format!("Freq {}", self.current_freq().short);
+        if was_running && self.sdr_ready() && self.hw.tools.rtl_433 {
+            self.running = Some(Preset::Ism);
+            out.push(Effect::StartIsm {
+                dev_idx: self.dev_idx(),
+                freq: self.current_freq(),
+            });
+        }
+    }
+
+    fn cycle_band(&mut self, forward: bool, out: &mut Vec<Effect>) {
+        let was_running = self.running == Some(Preset::Sweep);
+        self.stop_active(out);
+        let len = SWEEP_BANDS.len();
+        self.sweep_band_idx = if forward {
+            (self.sweep_band_idx + 1) % len
+        } else {
+            (self.sweep_band_idx + len - 1) % len
+        };
+        let band = self.current_band();
+        self.sweep.reset(band);
+        self.last_error = None;
+        self.toast = format!("Band {}", band.range);
+        if was_running && self.sdr_ready() && self.hw.tools.rtl_power {
+            self.running = Some(Preset::Sweep);
+            out.push(Effect::StartSweep {
+                dev_idx: self.dev_idx(),
+                band,
+            });
+        }
+    }
+
+    fn toggle_tcp_bind(&mut self, out: &mut Vec<Effect>) {
+        if self.running == Some(Preset::Tcp) {
+            self.toast = "Stop stream to change IP".into();
+            return;
+        }
+        let sk = bind_toggle_softkey(self.tcp_bind, &self.endpoints, false, self.stealth);
+        if !sk.usable() {
+            if sk.locked {
+                self.toast = "Stealth locks LAN IQ".into();
+            } else {
+                self.toast = "No active LAN IP".into();
+            }
+            return;
+        }
+        self.tcp_bind = match self.tcp_bind {
+            TcpBind::UsbGadget => {
+                if self.endpoints.lan_ifaces.is_empty() {
+                    self.toast = "No active LAN IP".into();
+                    return;
+                }
+                TcpBind::Lan(0)
+            }
+            TcpBind::Lan(i) => {
+                let next = i + 1;
+                if next < self.endpoints.lan_ifaces.len() {
+                    TcpBind::Lan(next)
+                } else {
+                    TcpBind::UsbGadget
+                }
+            }
+        };
+        self.last_error = None;
+        self.toast = format!("Bind {}", self.tcp_bind.endpoint_addr(&self.endpoints));
+        let _ = out;
+    }
+
+    fn trigger_primary(&mut self, out: &mut Vec<Effect>) {
+        let preset = self.view.preset();
+        if self.running == Some(preset) {
+            self.stop_active(out);
+            self.toast = "Stopped".into();
+            return;
+        }
+        if !self.sdr_ready() {
+            out.push(Effect::RefreshEnv);
+            self.toast = "Rechecked USB/14P".into();
+            return;
+        }
+        if !self.tool_ready(preset) {
+            self.toast = match preset {
+                Preset::Ism => "rtl_433 not installed".into(),
+                Preset::Sweep => "rtl_power not installed".into(),
+                Preset::Tcp => "rtl_tcp not installed".into(),
+            };
+            return;
+        }
+        self.stop_active(out);
+        self.last_error = None;
+        match preset {
+            Preset::Ism => {
+                self.running = Some(Preset::Ism);
+                let freq = self.current_freq();
+                self.toast = format!("Sniff {}", freq.short);
+                out.push(Effect::StartIsm {
+                    dev_idx: self.dev_idx(),
+                    freq,
+                });
+            }
+            Preset::Sweep => {
+                self.running = Some(Preset::Sweep);
+                let band = self.current_band();
+                self.sweep.reset(band);
+                self.toast = format!("Sweep {}", band.range);
+                out.push(Effect::StartSweep {
+                    dev_idx: self.dev_idx(),
+                    band,
+                });
+            }
+            Preset::Tcp => {
+                let sk = stream_softkey(self.tcp_bind, false, true, self.stealth);
+                if !sk.usable() {
+                    self.toast = "Stealth locks LAN IQ".into();
+                    return;
+                }
+                self.running = Some(Preset::Tcp);
+                self.tcp_state.reset();
+                self.toast = format!("IQ {}", self.tcp_bind.endpoint_addr(&self.endpoints));
+                out.push(Effect::StartTcp {
+                    dev_idx: self.dev_idx(),
+                    bind: self.tcp_bind,
+                });
+            }
+        }
+    }
+
+    fn save_current(&mut self, out: &mut Vec<Effect>) {
+        match self.view.preset() {
+            Preset::Ism => {
+                if self.ism.raw_lines.is_empty() {
+                    self.toast = "No ISM frames yet".into();
+                    return;
+                }
+                out.push(Effect::SaveIsm {
+                    freq_slug: self.current_freq().slug.into(),
+                    lines: self.ism.raw_lines.clone(),
+                });
+            }
+            Preset::Sweep => {
+                if !self.sweep.snapshot().has_bins {
+                    self.toast = "No sweep bins yet".into();
+                    return;
+                }
+                out.push(Effect::SaveSweep {
+                    band_slug: self.current_band().slug.into(),
+                    csv: self.sweep.csv_export(),
+                });
+            }
+            Preset::Tcp => {
+                let target = self.tcp_bind.to_hub_target(&self.endpoints);
+                self.toast = "URI pushed to Hub".into();
+                out.push(Effect::Publish(target));
+            }
+        }
+    }
+
+    fn push_hub_current(&mut self, out: &mut Vec<Effect>) {
+        match self.view {
+            View::Ism | View::IsmDetail => {
+                if let Some(ev) = self.selected_ism_event() {
+                    let target = ev.to_hub_target();
+                    self.toast = "Event pushed to Hub".into();
+                    out.push(Effect::Publish(target));
+                } else {
+                    self.toast = "Select an event first".into();
+                }
+            }
+            View::Sweep | View::SweepDetail => {
+                if let Some(target) = self.sweep.peak_hub_target() {
+                    self.toast = "Peak pushed to Hub".into();
+                    out.push(Effect::Publish(target));
+                } else {
+                    self.toast = "No sweep peak yet".into();
+                }
+            }
+            View::Tcp => {
+                let target = self.tcp_bind.to_hub_target(&self.endpoints);
+                self.toast = "URI pushed to Hub".into();
+                out.push(Effect::Publish(target));
+            }
+        }
+    }
+
+    pub fn key(&mut self, key: DeckKey, out: &mut Vec<Effect>) -> bool {
+        match key {
+            DeckKey::Soft(0) | DeckKey::Back | DeckKey::Esc => match self.view {
+                View::IsmDetail => {
+                    self.view = View::Ism;
+                }
+                View::SweepDetail => {
+                    self.view = View::Sweep;
+                }
+                View::Ism | View::Sweep | View::Tcp => {
+                    self.stop_active(out);
+                    out.push(Effect::Quit);
+                }
+            },
+            DeckKey::Soft(1) => match self.view {
+                View::IsmDetail => self.cycle_freq(true, out),
+                View::SweepDetail => self.cycle_band(true, out),
+                View::Ism | View::Sweep | View::Tcp => self.switch_preset(out),
+            },
+            DeckKey::Soft(2) => match self.view {
+                View::Ism => self.cycle_freq(true, out),
+                View::Sweep => self.cycle_band(true, out),
+                View::IsmDetail | View::SweepDetail => self.push_hub_current(out),
+                View::Tcp => self.toggle_tcp_bind(out),
+            },
+            DeckKey::Soft(3) => match self.view {
+                View::Tcp => self.push_hub_current(out),
+                View::Ism | View::IsmDetail | View::Sweep | View::SweepDetail => {
+                    self.save_current(out);
+                }
+            },
+            DeckKey::Soft(4) => self.trigger_primary(out),
+            DeckKey::Enter => match self.view {
+                View::Ism if self.sdr_ready() && self.selected_ism_event().is_some() => {
+                    self.ism_detail_nav = ListNav::detail();
+                    self.ism_detail_nav.set_len(8);
+                    self.view = View::IsmDetail;
+                }
+                View::Sweep if self.sdr_ready() && self.sweep.snapshot().has_bins => {
+                    self.sweep_detail_nav = ListNav::detail();
+                    self.sweep_detail_nav.set_len(8);
+                    self.view = View::SweepDetail;
+                }
+                _ => self.trigger_primary(out),
+            },
+            DeckKey::Up => match self.view {
+                View::Ism if self.sdr_ready() => {
+                    self.ism_nav.up();
+                }
+                View::Ism if !self.sdr_ready() => {
+                    self.hw_nav.up();
+                }
+                View::IsmDetail => {
+                    self.ism_detail_nav.up();
+                }
+                View::SweepDetail => {
+                    self.sweep_detail_nav.up();
+                }
+                View::Tcp => {
+                    self.tcp_nav.up();
+                }
+                _ => return false,
+            },
+            DeckKey::Down => match self.view {
+                View::Ism if self.sdr_ready() => {
+                    self.ism_nav.down();
+                }
+                View::Ism if !self.sdr_ready() => {
+                    self.hw_nav.down();
+                }
+                View::IsmDetail => {
+                    self.ism_detail_nav.down();
+                }
+                View::SweepDetail => {
+                    self.sweep_detail_nav.down();
+                }
+                View::Tcp => {
+                    self.tcp_nav.down();
+                }
+                _ => return false,
+            },
+            DeckKey::Left => match self.view {
+                View::Ism | View::IsmDetail => self.cycle_freq(false, out),
+                View::Sweep | View::SweepDetail => self.cycle_band(false, out),
+                View::Tcp => self.toggle_tcp_bind(out),
+            },
+            DeckKey::Right => match self.view {
+                View::Ism | View::IsmDetail => self.cycle_freq(true, out),
+                View::Sweep | View::SweepDetail => self.cycle_band(true, out),
+                View::Tcp => self.toggle_tcp_bind(out),
+            },
+            _ => return false,
+        }
+        true
+    }
+
+    pub fn apply(&mut self, msg: Msg, out: &mut Vec<Effect>) {
+        match msg {
+            Msg::EnvRefreshed {
+                hw,
+                endpoints,
+                tcp_proc_clients,
+                stealth,
+                now_unix,
+            } => {
+                let became_stealth = stealth && !self.stealth;
+                self.hw = hw;
+                self.endpoints = endpoints;
+                self.tcp_proc_clients = tcp_proc_clients;
+                self.stealth = stealth;
+                self.now_unix = now_unix;
+                if let TcpBind::Lan(i) = self.tcp_bind {
+                    if i >= self.endpoints.lan_ifaces.len() && self.running != Some(Preset::Tcp) {
+                        self.tcp_bind = TcpBind::UsbGadget;
+                    }
+                }
+                if became_stealth && self.running == Some(Preset::Tcp) && self.tcp_bind.is_lan() {
+                    self.stop_active(out);
+                    self.tcp_bind = TcpBind::UsbGadget;
+                    self.toast = "Stealth: LAN IQ off".into();
+                }
+            }
+            Msg::IsmBatch(lines) => {
+                let freq_short = self.current_freq().short;
+                let mut added = false;
+                for line in lines {
+                    if self.ism.feed_line(&line, freq_short) {
+                        added = true;
+                    }
+                }
+                if added {
+                    self.ism_nav.set_len(self.ism.events.len());
+                }
+            }
+            Msg::SweepBatch(lines) => {
+                for line in lines {
+                    self.sweep.feed_line(&line);
+                }
+            }
+            Msg::TcpLine(line) => {
+                self.tcp_state.feed_line(&line);
+            }
+            Msg::StderrLine(line) => {
+                let t = line.trim();
+                if t.is_empty() {
+                    return;
+                }
+                if self.running == Some(Preset::Tcp) {
+                    self.tcp_state.feed_line(t);
+                }
+                let low = t.to_ascii_lowercase();
+                if low.contains("error")
+                    || low.contains("failed")
+                    || low.contains("no supported")
+                    || low.contains("usb_claim_interface")
+                    || low.contains("permission denied")
+                {
+                    self.last_error = Some(cz_kit::fit(t, 44));
+                }
+            }
+            Msg::JobExited(code) => {
+                let prev = self.running.take();
+                if prev == Some(Preset::Tcp) {
+                    self.tcp_state.listening = false;
+                    self.tcp_state.log_clients = 0;
+                }
+                if let Some(c) = code {
+                    if c != 0 {
+                        self.toast = self
+                            .last_error
+                            .clone()
+                            .unwrap_or_else(|| format!("Exited ({c})"));
+                    } else if prev == Some(Preset::Sweep) && self.sweep.sweep_count > 0 {
+                        self.toast = format!("{} sweeps done", self.sweep.sweep_count);
+                    } else if prev == Some(Preset::Sweep) {
+                        self.toast = "Sweep done".into();
+                    }
+                }
+            }
+            Msg::Saved(res) => {
+                self.toast = match res {
+                    Ok(path) => {
+                        let name = path.rsplit('/').next().unwrap_or(&path);
+                        format!("Saved {}", cz_kit::fit(name, 11))
+                    }
+                    Err(msg) => cz_kit::system::save_error("Save", &msg, 24),
+                };
+            }
+        }
+    }
+
+    pub fn softkeys(&self) -> Vec<Softkey> {
+        let sdr_ok = self.sdr_ready();
+        match self.view {
+            View::Ism => {
+                let running = self.running == Some(Preset::Ism);
+                vec![
+                    Softkey::close(false),
+                    Softkey::new("Mode"),
+                    Softkey::new("Freq"),
+                    Softkey::new("Save").enabled(!self.ism.raw_lines.is_empty()),
+                    if !sdr_ok {
+                        Softkey::new("Check")
+                    } else if running {
+                        Softkey::new("Stop").active(true)
+                    } else {
+                        Softkey::new("Sniff").enabled(self.hw.tools.rtl_433)
+                    },
+                ]
+            }
+            View::IsmDetail => {
+                let running = self.running == Some(Preset::Ism);
+                vec![
+                    Softkey::close(true),
+                    Softkey::new("Freq"),
+                    Softkey::new("ToHub").enabled(self.selected_ism_event().is_some()),
+                    Softkey::new("Save").enabled(!self.ism.raw_lines.is_empty()),
+                    if running {
+                        Softkey::new("Stop").active(true)
+                    } else {
+                        Softkey::new("Sniff").enabled(sdr_ok && self.hw.tools.rtl_433)
+                    },
+                ]
+            }
+            View::Sweep => {
+                let running = self.running == Some(Preset::Sweep);
+                let has_bins = self.sweep.snapshot().has_bins;
+                vec![
+                    Softkey::close(false),
+                    Softkey::new("Mode"),
+                    Softkey::new("Band"),
+                    Softkey::new("Save").enabled(has_bins),
+                    if !sdr_ok {
+                        Softkey::new("Check")
+                    } else if running {
+                        Softkey::new("Stop").active(true)
+                    } else {
+                        Softkey::new("Sweep").enabled(self.hw.tools.rtl_power)
+                    },
+                ]
+            }
+            View::SweepDetail => {
+                let running = self.running == Some(Preset::Sweep);
+                let has_bins = self.sweep.snapshot().has_bins;
+                vec![
+                    Softkey::close(true),
+                    Softkey::new("Band"),
+                    Softkey::new("ToHub").enabled(self.sweep.peak_freq_hz.is_some()),
+                    Softkey::new("Save").enabled(has_bins),
+                    if running {
+                        Softkey::new("Stop").active(true)
+                    } else {
+                        Softkey::new("Sweep").enabled(sdr_ok && self.hw.tools.rtl_power)
+                    },
+                ]
+            }
+            View::Tcp => {
+                let running = self.running == Some(Preset::Tcp);
+                vec![
+                    Softkey::close(false),
+                    Softkey::new("Mode"),
+                    bind_toggle_softkey(self.tcp_bind, &self.endpoints, running, self.stealth),
+                    Softkey::new("ToHub"),
+                    if !sdr_ok {
+                        Softkey::new("Check")
+                    } else {
+                        stream_softkey(
+                            self.tcp_bind,
+                            running,
+                            sdr_ok && self.hw.tools.rtl_tcp,
+                            self.stealth,
+                        )
+                    },
+                ]
+            }
+        }
+    }
+
+    pub fn chips(&self) -> Vec<Chip> {
+        let mut chips = Vec::new();
+        if let Some(d) = self.hw.primary_device() {
+            if d.dvb_claimed {
+                chips.push(Chip::new("[DVB LOCK]", Tone::Warn));
+            }
+        } else {
+            chips.push(Chip::new("[NO SDR]", Tone::Warn));
+        }
+        if self.stealth {
+            chips.push(Chip::new("[STEALTH]", Tone::Warn));
+        } else if self.running.is_some() {
+            chips.push(Chip::new("[RX LIVE]", Tone::Ok));
+        } else {
+            chips.push(Chip::new("[PASSIVE]", Tone::Ok));
+        }
+        chips
+    }
+
+    pub fn sweep_view(&self) -> SweepRenderModel {
+        let band = self.current_band();
+        let snap = self.sweep.snapshot();
+        let callout = if let (Some(hz), Some(pk), Some(flr)) =
+            (snap.peak_freq_hz, snap.peak_db, snap.floor_db)
+        {
+            format!("Pk {} {pk:.1}dB Flr {flr:.0}dB", format_freq_mhz(hz))
+        } else if let Some(err) = &self.last_error {
+            err.clone()
+        } else {
+            format!("{}  Passive ([8] Sweep)", band.range)
+        };
+        let callout_tone = if self.last_error.is_some() {
+            Tone::Bad
+        } else if snap.peak_freq_hz.is_some() {
+            Tone::Accent
+        } else {
+            Tone::Dim
+        };
+        let (status_tag, status_tone) = if self.running == Some(Preset::Sweep) {
+            (format!("#{} LIVE", self.sweep.sweep_count), Tone::Ok)
+        } else if snap.has_bins {
+            (format!("#{} HOLD", self.sweep.sweep_count), Tone::Warn)
+        } else {
+            ("IDLE".into(), Tone::Dim)
+        };
+        let axis_mid = snap
+            .peak_freq_hz
+            .map(|hz| format!("^ {}", format_freq_mhz(hz)))
+            .unwrap_or_else(|| band.axis.1.into());
+        SweepRenderModel {
+            callout,
+            callout_tone,
+            status_tag,
+            status_tone,
+            axis_start: band.axis.0.into(),
+            axis_mid,
+            axis_stop: band.axis.2.into(),
+            snapshot: snap,
+        }
+    }
+
+    fn tcp_items(&self) -> Vec<Kv> {
+        let addr = self.tcp_bind.endpoint_addr(&self.endpoints);
+        let uri = self.tcp_bind.connect_uri(&self.endpoints);
+        let running = self.running == Some(Preset::Tcp);
+        let clients = self.active_tcp_clients();
+        let (clients_text, clients_tone) = if !running {
+            ("Stopped (passive idle)".into(), Tone::Dim)
+        } else if clients > 0 {
+            (format!("{clients} connected"), Tone::Ok)
+        } else if self.tcp_state.listening {
+            ("0 waiting (listening)".into(), Tone::Accent)
+        } else {
+            ("Starting rtl_tcp...".into(), Tone::Accent)
+        };
+        let (exp_text, exp_tone) = match self.tcp_bind {
+            TcpBind::UsbGadget => ("USB-C gadget offload only", Tone::Ok),
+            TcpBind::Lan(_) if self.stealth => ("LAN locked by Stealth", Tone::Warn),
+            TcpBind::Lan(_) => ("Explicit LAN interface IP", Tone::Warn),
+        };
+        let dev_text = match self.hw.usable_device() {
+            Some(d) => format!("{} ({})", d.product, d.vid_pid()),
+            None => "No usable RTL2832U".into(),
+        };
+        let log_line = if let Some(err) = &self.last_error {
+            (fit_px(err, 224), Tone::Bad)
+        } else if !self.tcp_state.last_line.is_empty() {
+            (fit_px(&self.tcp_state.last_line, 224), Tone::Dim)
+        } else {
+            (format!("rtl_tcp -a {} -p {RTL_TCP_PORT}", self.tcp_bind.ip_string(&self.endpoints)), Tone::Dim)
+        };
+        let bind_note = match self.tcp_bind {
+            TcpBind::UsbGadget if self.endpoints.usb_gadget_up => format!("{addr} (USB0 UP)"),
+            TcpBind::UsbGadget => format!("{addr} (USB0 down)"),
+            TcpBind::Lan(_) => format!("{addr} ({})", self.tcp_bind.iface_label(&self.endpoints)),
+        };
+        vec![
+            Kv::new("Bind", fit_px(&bind_note, 224)).tone(Tone::Accent),
+            Kv::new("Connect", format!("rtl_tcp={addr}")).tone(Tone::Fg),
+            Kv::new("URI", uri).tone(Tone::Fg),
+            Kv::new("Clients", clients_text).tone(clients_tone),
+            Kv::new("Expose", exp_text).tone(exp_tone),
+            Kv::new("Device", fit_px(&dev_text, 224)).tone(Tone::Dim),
+            Kv::new("Log", log_line.0).tone(log_line.1),
+            Kv::new("Guard", "No 0.0.0.0 | [6] toggle IP").tone(Tone::Dim),
+        ]
+    }
+
+    pub fn render(&self) -> Screen {
+        let sdr_ok = self.sdr_ready();
+        let busy = self.running.is_some();
+        let (title, body) = match self.view {
+            View::Ism if !sdr_ok => {
+                let items = self.hw.header_items();
+                let mut nav = self.hw_nav;
+                nav.set_len(items.len());
+                (
+                    "No SDR".into(),
+                    Body::Detail(
+                        Detail::windowed("RTL-SDR absent | 14P mux & rail status", &nav, &items)
+                            .key_w(64),
+                    ),
+                )
+            }
+            View::Ism => {
+                let freq = self.current_freq();
+                let header = format!(
+                    "{} {} | {} dev / {} pkt",
+                    freq.short,
+                    freq.desc,
+                    self.ism.events.len(),
+                    self.ism.total_frames
+                );
+                let empty = if let Some(err) = &self.last_error {
+                    err.clone()
+                } else if self.running == Some(Preset::Ism) {
+                    format!("Listening on {} (rtl_433)...", freq.short)
+                } else if !self.hw.tools.rtl_433 {
+                    "rtl_433 missing (apt install rtl-433)".into()
+                } else {
+                    "Passive ready: press [8] Sniff".into()
+                };
+                let events = &self.ism.events;
+                (
+                    "ISM Sniff".into(),
+                    Body::Table(
+                        Table::windowed(ISM_COLS, &self.ism_nav, |i| {
+                            let ev = &events[i];
+                            Row::new([
+                                fit_px(&ev.model, 112),
+                                fit_px(&ev.id_cell(), 54),
+                                fit_px(&ev.telemetry_short, 98),
+                                ev.hits_cell(),
+                            ])
+                            .sub(fit_px(&ev.sub_line(), 296))
+                            .tone(if ev.battery_low { Tone::Warn } else { Tone::Fg })
+                        })
+                        .compact(false)
+                        .header(header)
+                        .empty(empty),
+                    ),
+                )
+            }
+            View::IsmDetail => {
+                let items = self
+                    .selected_ism_event()
+                    .map(IsmEvent::detail_items)
+                    .unwrap_or_default();
+                let mut nav = self.ism_detail_nav;
+                nav.set_len(items.len());
+                (
+                    "ISM Detail".into(),
+                    Body::Detail(
+                        Detail::windowed("rtl_433 event | [6] ToHub | [7] Save", &nav, &items)
+                            .key_w(58),
+                    ),
+                )
+            }
+            View::Sweep if !sdr_ok => {
+                let items = self.hw.header_items();
+                let mut nav = self.hw_nav;
+                nav.set_len(items.len());
+                (
+                    "No SDR".into(),
+                    Body::Detail(
+                        Detail::windowed("RTL-SDR absent | 14P mux & rail status", &nav, &items)
+                            .key_w(64),
+                    ),
+                )
+            }
+            View::Sweep => {
+                let items = Vec::new();
+                let mut nav = ListNav::detail();
+                nav.set_len(0);
+                (
+                    "Sweep Bar".into(),
+                    Body::Detail(Detail::windowed("", &nav, &items)),
+                )
+            }
+            View::SweepDetail => {
+                let items = self.sweep.detail_items();
+                let mut nav = self.sweep_detail_nav;
+                nav.set_len(items.len());
+                (
+                    "Sweep Info".into(),
+                    Body::Detail(
+                        Detail::windowed("rtl_power stats | [6] Peak -> Hub", &nav, &items)
+                            .key_w(54),
+                    ),
+                )
+            }
+            View::Tcp if !sdr_ok => {
+                let items = self.hw.header_items();
+                let mut nav = self.hw_nav;
+                nav.set_len(items.len());
+                (
+                    "No SDR".into(),
+                    Body::Detail(
+                        Detail::windowed("RTL-SDR absent | 14P mux & rail status", &nav, &items)
+                            .key_w(64),
+                    ),
+                )
+            }
+            View::Tcp => {
+                let items = self.tcp_items();
+                let mut nav = self.tcp_nav;
+                nav.set_len(items.len());
+                (
+                    "IQ Server".into(),
+                    Body::Detail(
+                        Detail::windowed(
+                            "rtl_tcp offload | default 10.55.0.1:1234",
+                            &nav,
+                            &items,
+                        )
+                        .key_w(54),
+                    ),
+                )
+            }
+        };
+
+        let _ = (ism::MAX_ISM_EVENTS, sweep::HIST_BARS, tcp::RTL_TCP_PORT);
+
+        Screen {
+            title,
+            chips: self.chips(),
+            softkeys: self.softkeys(),
+            busy,
+            progress: String::new(),
+            toast: self.toast.clone(),
+            body,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::hw::{HeaderGuidance, SdrDevice, ToolBins};
+    use cz_cap::{LockStatus, RailStatus};
+    use std::path::PathBuf;
+
+    fn mock_hw(with_sdr: bool) -> HardwareStatus {
+        HardwareStatus {
+            devices: if with_sdr {
+                vec![SdrDevice {
+                    index: 0,
+                    usb_id: "1-1.2".into(),
+                    busnum: 1,
+                    devnum: 2,
+                    vid: "0bda".into(),
+                    pid: "2838".into(),
+                    product: "RTL2838UHIDIR".into(),
+                    serial: "00000001".into(),
+                    dvb_claimed: false,
+                }]
+            } else {
+                Vec::new()
+            },
+            rails: RailStatus {
+                ext_5v_out: Some(false),
+                ext_usb_gpio_fun: Some(false),
+                ..Default::default()
+            },
+            cap_lock: LockStatus {
+                locked: false,
+                holder: None,
+                owner: None,
+                path: PathBuf::from("/tmp/none"),
+            },
+            spi0_nfc_present: false,
+            guidance: HeaderGuidance::NeedsUsbMuxAnd5v,
+            tools: ToolBins {
+                rtl_433: true,
+                rtl_power: true,
+                rtl_tcp: true,
+            },
+        }
+    }
+
+    #[test]
+    fn switching_presets_always_stops_active_job() {
+        let eps = NetEndpoints {
+            usb_gadget_up: true,
+            lan_ifaces: vec![],
+        };
+        let mut m = Model::new(mock_hw(true), eps, false, 1_796_311_800);
+        let mut out = Vec::new();
+        assert!(m.running.is_none());
+
+        m.key(DeckKey::Soft(4), &mut out);
+        assert_eq!(m.running, Some(Preset::Ism));
+        assert!(matches!(out.last(), Some(Effect::StartIsm { .. })));
+
+        out.clear();
+        m.key(DeckKey::Soft(1), &mut out);
+        assert_eq!(m.view, View::Sweep);
+        assert_eq!(m.running, None);
+        assert!(out.contains(&Effect::StopJob));
+    }
+
+    #[test]
+    fn stealth_mode_stops_running_lan_tcp_listener() {
+        let eps = NetEndpoints {
+            usb_gadget_up: true,
+            lan_ifaces: vec![tcp::LanEndpoint {
+                iface: "lan0".into(),
+                ip: "10.0.20.15".parse().unwrap(),
+            }],
+        };
+        let mut m = Model::new(mock_hw(true), eps.clone(), false, 1_796_311_800);
+        let mut out = Vec::new();
+        m.key(DeckKey::Soft(1), &mut out);
+        m.key(DeckKey::Soft(1), &mut out);
+        assert_eq!(m.view, View::Tcp);
+
+        m.key(DeckKey::Soft(2), &mut out);
+        assert_eq!(m.tcp_bind, TcpBind::Lan(0));
+        m.key(DeckKey::Soft(4), &mut out);
+        assert_eq!(m.running, Some(Preset::Tcp));
+
+        out.clear();
+        m.apply(
+            Msg::EnvRefreshed {
+                hw: mock_hw(true),
+                endpoints: eps,
+                tcp_proc_clients: 0,
+                stealth: true,
+                now_unix: 1_796_311_801,
+            },
+            &mut out,
+        );
+        assert!(out.contains(&Effect::StopJob));
+        assert_eq!(m.running, None);
+        assert_eq!(m.tcp_bind, TcpBind::UsbGadget);
+        assert!(m.toast.contains("Stealth"));
+    }
+}
