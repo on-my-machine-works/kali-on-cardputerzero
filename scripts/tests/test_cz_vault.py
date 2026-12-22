@@ -4,8 +4,10 @@ import contextlib
 import importlib.machinery
 import importlib.util
 import io
+import json
 import os
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -112,13 +114,17 @@ class Commands(unittest.TestCase):
         for args in ([], ["lock", "--now"], ["open", "secret"], ["reset"], ["init"],
                      ["init", "--size-mb", "9" * 5000], ["lock", "--force;id"],
                      ["open", "../../etc"], ["init", "--size-mb", "1e3"], ["init", "--size-mb", "-5"],
-                     ["init", "--size-mb", "٥٠٠"], ["status", "--json", "x"], ["passwd", "a", "b"]):
+                     ["init", "--size-mb", "٥٠٠"], ["status", "--json", "x"], ["passwd", "a", "b"],
+                     ["status", "--container"], ["status", "--container="],
+                     ["open", "--container", "/a", "--container", "/b"],
+                     ["clear-container", "/a"]):
             self.assertEqual(self.run_helper(*args).returncode, vault.USAGE, args)
 
     @unittest.skipUnless(os.geteuid(), "needs a normal user")
     def test_changes_need_root(self):
-        for args in (["open"], ["lock", "--force"], ["passwd"], ["reset", "--delete-data"],
-                     ["init", "--size-mb", "64"]):
+        for args in (["open"], ["unlock"], ["lock", "--force"], ["passwd"],
+                     ["set-container", "/media/usb/vault.img"], ["clear-container"],
+                     ["reset", "--delete-data"], ["init", "--size-mb", "64"]):
             done = self.run_helper(*args)
             self.assertEqual((done.returncode, done.stderr),
                              (1, "cz-vault: run this as root\n"), args)
@@ -379,6 +385,141 @@ class Integration(unittest.TestCase):
     def test_mtp_does_not_share_the_vault(self):
         shared = (ROOT / "overlays/etc/umtprd/umtprd.conf").read_text()
         self.assertEqual(re.findall(r'^storage "([^"]+)"', shared, re.M), ["/home/kali/Public"])
+
+
+class ExternalContainerTests(unittest.TestCase):
+    def setUp(self):
+        self._tmp = tempfile.mkdtemp(prefix="cz-vault-usb-test-")
+        self.addCleanup(lambda: shutil.rmtree(self._tmp, ignore_errors=True))
+        self.root = Path(self._tmp)
+        self.home = self.root / "home"
+        self.tmp_dir = self.root / "tmp"
+        self.usb_dir = self.root / "usb"
+        for folder in (self.home, self.home / "captures", self.tmp_dir, self.usb_dir):
+            folder.mkdir(mode=0o700, parents=True, exist_ok=True)
+        self.env = {
+            **os.environ,
+            "CZ_VAULT_HOME": str(self.home),
+            "CZ_VAULT_TMP": str(self.tmp_dir),
+        }
+
+    def run_cli(self, *args, stdin_bytes=b""):
+        return subprocess.run(
+            [sys.executable, "-B", "-I", str(HELPER), *args],
+            input=stdin_bytes,
+            capture_output=True,
+            env=self.env,
+            check=False,
+        )
+
+    def test_strict_container_path_validation(self):
+        real_dir = self.root / "real_usb"
+        real_dir.mkdir(mode=0o700)
+        real_img = real_dir / "vault.img"
+        real_img.write_bytes(b"\x00" * 4096)
+
+        untrusted = self.root / "untrusted"
+        untrusted.mkdir(mode=0o777)
+        symlink_dir = untrusted / "usb_link"
+        symlink_dir.symlink_to(real_dir)
+
+        symlink_leaf = self.usb_dir / "link.img"
+        symlink_leaf.symlink_to(real_img)
+
+        not_file = self.usb_dir / "adir"
+        not_file.mkdir()
+
+        bad_paths = [
+            "",
+            "vault.img",
+            "./vault.img",
+            "../vault.img",
+            "/var/tmp/vault.img",
+            "/var/tmp/usb/vault.img",
+            "/tmp/vault.img",
+            "/dev/shm/vault.img",
+            "/proc/self/vault.img",
+            "/sys/kernel/vault.img",
+            "/dev/null",
+            f"{self.usb_dir}/../vault.img",
+            f"{self.usb_dir}/./vault.img",
+            f"{self.usb_dir}//vault.img",
+            f"{self.usb_dir}/",
+            str(self.home / "captures" / "vault.img"),
+            str(symlink_dir / "vault.img"),
+            str(symlink_leaf),
+            str(not_file),
+        ]
+        with mock.patch.dict(os.environ, self.env, clear=False):
+            for bad in bad_paths:
+                with self.subTest(bad=bad), self.assertRaises(vault.Refused):
+                    vault.validate_container_path(bad)
+
+            good = str(self.usb_dir / "vault.img")
+            self.assertEqual(vault.validate_container_path(good), good)
+
+        res_bad = self.run_cli("status", "--container", "/var/tmp/vault.img")
+        self.assertEqual(res_bad.returncode, 1)
+        self.assertIn(b"/var/tmp", res_bad.stderr)
+
+        res_sym = self.run_cli("status", "--container", str(symlink_dir / "vault.img"))
+        self.assertEqual(res_sym.returncode, 1)
+        self.assertIn(b"symlink", res_sym.stderr)
+
+    def test_persisted_container_and_missing_unplugged_usb_handling(self):
+        unplugged_img = self.root / "unplugged_mount" / "vault.img"
+
+        st_cli = self.run_cli("status", "--json", "--container", str(unplugged_img))
+        self.assertEqual(st_cli.returncode, 0, st_cli.stderr)
+        payload = json.loads(st_cli.stdout.decode())
+        self.assertEqual(payload["state"], "missing")
+        self.assertEqual(payload["container"], str(unplugged_img))
+        self.assertFalse(payload["backing_present"])
+        self.assertTrue(payload["external"])
+
+        st_txt = self.run_cli("status", "--container", str(unplugged_img))
+        self.assertEqual(st_txt.returncode, 0)
+        self.assertIn(b"missing or USB unplugged", st_txt.stdout)
+
+        persisted = self.run_cli("set-container", str(unplugged_img))
+        self.assertEqual(persisted.returncode, 0, persisted.stderr)
+
+        st_persisted = json.loads(self.run_cli("status", "--json").stdout.decode())
+        self.assertEqual(st_persisted["state"], "missing")
+        self.assertEqual(st_persisted["container"], str(unplugged_img))
+
+        for cmd in ("unlock", "open"):
+            res = self.run_cli(cmd, stdin_bytes=b"some-passphrase-123\n")
+            self.assertEqual(res.returncode, 1)
+            self.assertIn(b"missing or unplugged", res.stderr)
+            self.assertNotIn(b"Traceback", res.stderr)
+
+        for lock_args in (["lock"], ["lock", "--force"]):
+            res_lock = self.run_cli(*lock_args)
+            self.assertEqual(res_lock.returncode, 0, res_lock.stderr)
+
+        # The drive was pulled out while open: syncfs fails, and lock must still detach.
+        sync_mock = mock.Mock(side_effect=OSError(5, "Input/output error"))
+        unmount_mock = mock.Mock(return_value=True)
+        close_mock = mock.Mock()
+        with mock.patch.dict(os.environ, self.env, clear=False), \
+                mock.patch.multiple(
+                    vault,
+                    mapping_dev=mock.Mock(side_effect=[(253, 0), (253, 0), None]),
+                    mounts_of=lambda _: [str(self.home / "captures")],
+                    sync_fs=sync_mock,
+                    unmount=unmount_mock,
+                    close_mapping=close_mock,
+                ):
+            vault.lock_vault(force=True, container=str(unplugged_img))
+            sync_mock.assert_not_called()
+            unmount_mock.assert_called_once()
+            close_mock.assert_called_once()
+
+        cleared = self.run_cli("clear-container")
+        self.assertEqual(cleared.returncode, 0, cleared.stderr)
+        with mock.patch.dict(os.environ, self.env, clear=False):
+            self.assertIsNone(vault.read_persisted_container())
 
 
 if __name__ == "__main__":

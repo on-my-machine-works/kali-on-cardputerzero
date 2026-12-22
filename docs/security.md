@@ -289,7 +289,17 @@ Shut down from the menu to give the vault time to close. The power switch leaves
 - **`Use Login Password`** shows for a vault with a separate passphrase. It asks for the login password, then the vault passphrase. After that, the vault opens with the login password, and **`Unlock with Screen`** is available again.
 - **`Remove Vault`** closes the vault and deletes all its files, even if you forgot the passphrase. Copy anything you want to keep first. The terminal command is `sudo cz-vault reset --delete-data`. Type `DELETE` to confirm. After reset, `~/captures` is writable and unencrypted.
 
-In a terminal, use `cz-vault status`, `sudo cz-vault open`, `sudo cz-vault lock`, and `sudo cz-vault --help` for the other commands. `cz-vault` reads the passphrase from the keyboard or from standard input, never from the command line.
+In a terminal, use `cz-vault status`, `sudo cz-vault open` (or `sudo cz-vault unlock`), `sudo cz-vault lock`, and `sudo cz-vault --help` for the other commands. `cz-vault` reads the passphrase from the keyboard or from standard input, never from the command line.
 
 > [!NOTE]
-> The vault is a LUKS2 file, `/var/lib/cz-vault/vault.img`. On a Linux computer with Adiantum support, run `sudo cryptsetup open vault.img captures`, then mount `/dev/mapper/captures`.
+> The default vault is a LUKS2 file at `/var/lib/cz-vault/vault.img` (`xchacha20,aes-adiantum-plain64`, 32 MiB Argon2id KDF, 0 MiB background RAM while locked). On a Linux computer with Adiantum support, run `sudo cryptsetup open vault.img captures`, then mount `/dev/mapper/captures`.
+
+### Use an External USB Container
+
+You can keep the encrypted LUKS2 container file on a mounted USB drive while still mounting the unlocked filesystem at `~/captures`:
+
+- **Create a vault on USB**: run `sudo cz-vault init --size-mb 1024 --container /media/kali/USB/vault.img`. This creates the container on the USB mount and saves that path as the active container override.
+- **Switch to an existing USB vault**: run `sudo cz-vault set-container /media/kali/USB/vault.img`. To switch back to `/var/lib/cz-vault/vault.img`, run `sudo cz-vault clear-container`.
+- **One-off container path**: add `--container <path>` to `status`, `open`, `unlock`, `lock`, `passwd`, or `reset --delete-data`.
+- **Path validation**: the container path must be an absolute regular-file path without `.` or `..` traversal segments or symlinks, and cannot point inside `/var/tmp`, `/proc`, `/sys`, `/dev`, `~/captures`, or directly inside `/tmp` or `/dev/shm`.
+- **Unplugged USB drives**: if the USB drive is unplugged while locked, `cz-vault status` reports `missing`, and `open` or `unlock` refuses cleanly. If the USB drive is unplugged while open, `sudo cz-vault lock --force` detaches the stale mount and closes the mapping while keeping `~/captures` immutable (`FS_IMMUTABLE_FL`).
