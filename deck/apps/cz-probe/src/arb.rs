@@ -120,7 +120,7 @@ fn mock_csv_set(name: &str) -> Vec<String> {
         .unwrap_or_default()
 }
 
-fn cap_lock_holder() -> Option<String> {
+pub fn cap_lock_holder() -> Option<String> {
     if let Some(holder) = mock_cap_lock() {
         return Some(holder);
     }

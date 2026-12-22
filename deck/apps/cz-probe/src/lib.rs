@@ -104,6 +104,7 @@ impl Inner {
                 .current_uart()
                 .map(|p| format!("[{}]", cz_kit::fit(&p.name, 12)))
                 .unwrap_or_else(|| "[uart --]".into()),
+            state::View::Rails => String::new(),
         };
         ui.global::<DeckChrome>().set_iface_label(label.into());
         if !screen.toast.is_empty() && screen.toast != self.shown_toast {
@@ -117,9 +118,32 @@ impl Inner {
         self.shown_toast = screen.toast;
     }
 
+    fn read_rails(&mut self) {
+        // An I2C scan of this app holds the lock too, but never while the rails show.
+        let holder = (self.model.view == state::View::Rails)
+            .then(arb::cap_lock_holder)
+            .flatten();
+        let msg = Msg::Rails {
+            rails: cz_cap::read_rails(),
+            shared_spi: cz_cap::spidev_nfc_present(),
+            holder,
+        };
+        self.model.apply(msg, &mut Vec::new());
+    }
+
     fn run(&mut self, effects: Vec<Effect>) {
         for e in effects {
             match e {
+                Effect::ReadRails => self.read_rails(),
+                Effect::SetRail { rail, on } => {
+                    let result = match arb::cap_lock_holder() {
+                        Some(holder) => Err(cz_cap::RailError::Busy(holder)),
+                        None => cz_cap::set_rail(APP, rail, on),
+                    };
+                    let mut out = Vec::new();
+                    self.model.apply(Msg::RailSet { rail, on, result }, &mut out);
+                    self.run(out);
+                }
                 Effect::RefreshArb => {
                     let buses = arb::enumerate_i2c_buses();
                     let bus_num = self
@@ -283,7 +307,10 @@ impl App {
             })
             .unwrap_or(false)
         });
-        with(Inner::render);
+        with(|i| {
+            i.read_rails();
+            i.render();
+        });
         Ok(Self { ui, _panel: panel })
     }
 
@@ -295,6 +322,7 @@ impl App {
         with(|i| {
             i.model.stealth = cz_kit::system::stealth_active();
             i.model.now_unix = cz_hub::time::now_unix();
+            i.read_rails();
             i.render();
         });
     }

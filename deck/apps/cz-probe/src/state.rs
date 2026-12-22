@@ -1,5 +1,6 @@
 //! State machine and view models, without Slint.
 
+use cz_cap::{Rail, RailError, RailStatus};
 use cz_hub::{Kind, Target};
 use cz_kit::geometry::fit_px;
 use cz_kit::keys::DeckKey;
@@ -21,11 +22,14 @@ pub enum View {
     I2cDetail,
     Uart,
     UartDetail,
+    Rails,
 }
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Effect {
     RefreshArb,
+    ReadRails,
+    SetRail { rail: Rail, on: bool },
     StartI2cScan { bus: u32 },
     StopI2cScan,
     StartUart { dev: String, fixed_baud: Option<u32> },
@@ -54,6 +58,17 @@ pub enum Msg {
         reason: PinLockReason,
     },
     Uart(UartEvent),
+    Rails {
+        rails: RailStatus,
+        /// The Cap that shares the SPI bus of the display is in use, so it must keep its power.
+        shared_spi: bool,
+        holder: Option<String>,
+    },
+    RailSet {
+        rail: Rail,
+        on: bool,
+        result: Result<(), RailError>,
+    },
     Saved {
         result: Result<String, String>,
     },
@@ -95,8 +110,12 @@ const I2C_COLS: &[Col] = &[
     ("Device Hint", 130, 178, false),
 ];
 
+const RAIL_COLS: &[Col] = &[("Rail", 6, 238, false)];
+const RAILS: [Rail; 3] = [Rail::Grove5v, Rail::GroveI2c, Rail::Ext5v];
+
 pub struct Model {
     pub view: View,
+    pub help: bool,
     pub stealth: bool,
     pub now_unix: u64,
     pub toast: String,
@@ -124,6 +143,12 @@ pub struct Model {
     pub uart_hub_published: Option<String>,
     pub uart_detail_nav: ListNav,
     pub uart_main_nav: ListNav,
+
+    pub rails: RailStatus,
+    pub shared_spi: bool,
+    pub rail_holder: Option<String>,
+    pub rail_nav: ListNav,
+    pub help_nav: ListNav,
 }
 
 impl Model {
@@ -142,8 +167,13 @@ impl Model {
         uart_main_nav.set_len(9);
         let mut uart_detail_nav = ListNav::detail();
         uart_detail_nav.set_len(9);
+        let mut rail_nav = ListNav::table();
+        rail_nav.set_len(RAILS.len());
+        let mut help_nav = ListNav::detail();
+        help_nav.set_len(6);
         Self {
             view: View::I2c,
+            help: false,
             stealth,
             now_unix,
             toast: String::new(),
@@ -169,6 +199,11 @@ impl Model {
             uart_hub_published: None,
             uart_detail_nav,
             uart_main_nav,
+            rails: RailStatus::default(),
+            shared_spi: false,
+            rail_holder: None,
+            rail_nav,
+            help_nav,
         }
     }
 
@@ -231,6 +266,50 @@ impl Model {
         out.push(Effect::StopUart);
         self.view = View::I2c;
         out.push(Effect::RefreshArb);
+    }
+
+    fn switch_to_rails(&mut self, out: &mut Vec<Effect>) {
+        // Both hold a port or the Cap lock.
+        self.i2c_busy = false;
+        self.uart_scanning = false;
+        self.uart_testing_baud = None;
+        out.push(Effect::StopI2cScan);
+        out.push(Effect::StopUart);
+        self.view = View::Rails;
+        out.push(Effect::ReadRails);
+    }
+
+    fn selected_rail(&self) -> Rail {
+        RAILS[self.rail_nav.sel.min(RAILS.len() - 1)]
+    }
+
+    fn rail_on(&self, rail: Rail) -> Option<bool> {
+        match rail {
+            Rail::Grove5v => self.rails.grove_5v_out,
+            Rail::GroveI2c => self.rails.grove_fun,
+            Rail::Ext5v => self.rails.ext_5v_out,
+        }
+    }
+
+    /// Why the selected rail cannot change now.
+    fn rail_blocked(&self) -> Option<&'static str> {
+        let rail = self.selected_rail();
+        match self.rail_on(rail) {
+            None => Some("No such rail here"),
+            _ if self.rail_holder.is_some() => Some("Locked: Cap in use"),
+            Some(true) if rail == Rail::Ext5v && self.shared_spi => Some("The Cap needs 14P 5V"),
+            _ => None,
+        }
+    }
+
+    fn toggle_rail(&mut self, out: &mut Vec<Effect>) {
+        if let Some(why) = self.rail_blocked() {
+            self.toast = why.into();
+            return;
+        }
+        let rail = self.selected_rail();
+        let on = self.rail_on(rail) == Some(false);
+        out.push(Effect::SetRail { rail, on });
     }
 
     fn cycle_bus(&mut self, out: &mut Vec<Effect>) {
@@ -375,11 +454,32 @@ impl Model {
 
     pub fn key(&mut self, k: DeckKey, out: &mut Vec<Effect>) -> bool {
         self.toast.clear();
+        if k == DeckKey::Help {
+            self.help = !self.help;
+            self.help_nav.select(0);
+            return true;
+        }
+        if self.help {
+            match k {
+                DeckKey::Soft(0) | DeckKey::Back | DeckKey::Esc | DeckKey::Enter => {
+                    self.help = false;
+                }
+                DeckKey::Up => {
+                    self.help_nav.up();
+                }
+                DeckKey::Down => {
+                    self.help_nav.down();
+                }
+                _ => return false,
+            }
+            return true;
+        }
         match self.view {
             View::I2c => self.key_i2c(k, out),
             View::I2cDetail => self.key_i2c_detail(k, out),
             View::Uart => self.key_uart(k, out),
             View::UartDetail => self.key_uart_detail(k, out),
+            View::Rails => self.key_rails(k, out),
         }
     }
 
@@ -402,9 +502,8 @@ impl Model {
             DeckKey::PageDown => {
                 self.i2c_nav.page_down();
             }
-            DeckKey::Left | DeckKey::Right | DeckKey::Soft(2) => {
-                self.switch_to_uart(out);
-            }
+            DeckKey::Left => self.switch_to_rails(out),
+            DeckKey::Right | DeckKey::Soft(2) => self.switch_to_uart(out),
             DeckKey::Enter => {
                 if self.i2c_scan.is_some() {
                     self.i2c_detail_nav = ListNav::detail();
@@ -471,9 +570,8 @@ impl Model {
             DeckKey::Down => {
                 self.uart_main_nav.down();
             }
-            DeckKey::Left | DeckKey::Right | DeckKey::Soft(2) => {
-                self.switch_to_i2c(out);
-            }
+            DeckKey::Left => self.switch_to_i2c(out),
+            DeckKey::Right | DeckKey::Soft(2) => self.switch_to_rails(out),
             DeckKey::Enter => {
                 self.uart_detail_nav = ListNav::detail();
                 self.uart_detail_nav.set_len(self.uart_detail_items().len());
@@ -548,6 +646,23 @@ impl Model {
             DeckKey::Soft(2) => self.publish_uart_target(out),
             DeckKey::Soft(3) => self.save_uart_report(out),
             DeckKey::Soft(4) => self.trigger_open_tio(out),
+            _ => return false,
+        }
+        true
+    }
+
+    fn key_rails(&mut self, k: DeckKey, out: &mut Vec<Effect>) -> bool {
+        match k {
+            DeckKey::Soft(0) | DeckKey::Esc => out.push(Effect::Quit),
+            DeckKey::Up => {
+                self.rail_nav.up();
+            }
+            DeckKey::Down => {
+                self.rail_nav.down();
+            }
+            DeckKey::Left => self.switch_to_uart(out),
+            DeckKey::Right | DeckKey::Soft(2) => self.switch_to_i2c(out),
+            DeckKey::Enter | DeckKey::Soft(4) => self.toggle_rail(out),
             _ => return false,
         }
         true
@@ -671,6 +786,22 @@ impl Model {
                     self.toast = "UART error".into();
                 }
             },
+            Msg::Rails { rails, shared_spi, holder } => {
+                self.rails = rails;
+                self.shared_spi = shared_spi;
+                self.rail_holder = holder;
+            }
+            Msg::RailSet { rail, on, result } => {
+                self.toast = match (result, rail) {
+                    (Ok(()), Rail::Grove5v) => format!("Grove 5V {}", on_off(on)),
+                    (Ok(()), Rail::GroveI2c) => format!("Grove on {}", grove_bus(on)),
+                    (Ok(()), Rail::Ext5v) => format!("14P 5V {}", on_off(on)),
+                    (Err(RailError::Busy(_)), _) => "Locked: Cap in use".into(),
+                    (Err(RailError::SharedSpi), _) => "The Cap needs 14P 5V".into(),
+                    (Err(RailError::Io(e)), _) => cz_kit::fit(&e, 24),
+                };
+                out.push(Effect::ReadRails);
+            }
             Msg::Saved { result } => {
                 self.toast = match result {
                     Ok(path) => {
@@ -697,7 +828,7 @@ impl Model {
             Kv::new("Bus", format!("/dev/i2c-{bus}")).tone(Tone::Fg),
             Kv::new("Owner", fit_px(&reason.owner_text(), 218)).tone(Tone::Bad),
             Kv::new("Policy", "Protects active Cap / GNSS / RF").tone(Tone::Dim),
-            Kv::new("Next", "Close active Cap app, or [6] UART").tone(Tone::Ok),
+            Kv::new("Next", "Close the app that holds the Cap").tone(Tone::Ok),
         ]
     }
 
@@ -745,7 +876,7 @@ impl Model {
         } else if let Some(i) = self.uart_manual_baud_idx {
             (format!("Passive (manual {})", uart::BAUDS[i]), Tone::Dim)
         } else {
-            ("Passive idle ([8] Scan)".into(), Tone::Dim)
+            ("Idle".into(), Tone::Dim)
         };
         let hub_text = self
             .uart_hub_published
@@ -808,6 +939,11 @@ impl Model {
     }
 
     pub fn softkeys(&self) -> Vec<Softkey> {
+        if self.help {
+            let mut keys = vec![Softkey::close(true)];
+            keys.resize_with(5, Softkey::none);
+            return keys;
+        }
         match self.view {
             View::I2c => {
                 let ext_sel = self
@@ -846,7 +982,7 @@ impl Model {
                 vec![
                     Softkey::close(false),
                     Softkey::new("Port").enabled(has_port),
-                    Softkey::new("I2C"),
+                    Softkey::new("Rails"),
                     Softkey::new("Open tio").enabled(has_port),
                     Softkey::new(if self.uart_scanning { "Stop" } else { "Scan" })
                         .active(self.uart_scanning)
@@ -863,7 +999,36 @@ impl Model {
                     Softkey::new("Open tio").enabled(has_port),
                 ]
             }
+            View::Rails => {
+                let rail = self.selected_rail();
+                let label = match (rail, self.rail_on(rail) == Some(true)) {
+                    (Rail::GroveI2c, true) => "To UART",
+                    (Rail::GroveI2c, false) => "To I2C",
+                    (_, true) => "Turn off",
+                    (_, false) => "Turn on",
+                };
+                vec![
+                    Softkey::close(false),
+                    Softkey::none(),
+                    Softkey::new("I2C"),
+                    Softkey::none(),
+                    Softkey::new(label).enabled(self.rail_blocked().is_none()),
+                ]
+            }
         }
+    }
+
+    /// Where the Grove pins go and whether the port has power, for the bus that `want_i2c` names.
+    fn grove_chip(&self, want_i2c: bool) -> Option<Chip> {
+        let i2c = self.rails.grove_fun?;
+        let power = self.rails.grove_5v_out?;
+        let tone = match (i2c == want_i2c, power) {
+            (false, _) => Tone::Warn,
+            (true, false) => Tone::Dim,
+            (true, true) => Tone::Ok,
+        };
+        let power = if power { "5V" } else { "off" };
+        Some(Chip::new(format!("[Grove {} {power}]", grove_bus(i2c)), tone))
     }
 
     pub fn chips(&self) -> Vec<Chip> {
@@ -874,9 +1039,8 @@ impl Model {
                     chips.push(Chip::new(reason.chip_label(), Tone::Warn));
                 } else if self.stealth {
                     chips.push(Chip::new("[STEALTH]", Tone::Warn));
-                } else {
-                    chips.push(Chip::new("[PASSIVE]", Tone::Ok));
                 }
+                chips.extend(self.grove_chip(true));
             }
             View::Uart | View::UartDetail => {
                 chips.push(Chip::new("[RX-ONLY]", Tone::Ok));
@@ -888,13 +1052,76 @@ impl Model {
                     .or_else(|| self.uart_disc.skipped.first().map(|s| &s.reason))
                 {
                     chips.push(Chip::new(reason.chip_label(), Tone::Warn));
+                } else {
+                    chips.extend(self.grove_chip(false));
+                }
+            }
+            View::Rails => {
+                if self.rail_holder.is_some() {
+                    chips.push(Chip::new("[CAP LOCKED]", Tone::Warn));
                 }
             }
         }
         chips
     }
 
+    fn render_help(&self) -> Screen {
+        let items = [
+            Kv::new("What", "Find I2C devices, read UART logs"),
+            Kv::new("Views", "Left/Right: I2C, UART, Rails"),
+            Kv::new("I2C", "Enter opens the address map"),
+            Kv::new("UART", "Only receives, never sends"),
+            Kv::new("Rails", "Port power, Grove on I2C or UART"),
+            Kv::new("Stealth", "Locks the I2C scan"),
+        ];
+        Screen {
+            title: "Help".into(),
+            softkeys: self.softkeys(),
+            body: Body::Detail(
+                Detail::windowed("Probe Bench Help", &self.help_nav, &items).key_w(62),
+            ),
+            ..Default::default()
+        }
+    }
+
+    fn rails_body(&self) -> Body {
+        let header = match &self.rail_holder {
+            Some(holder) => fit_px(&format!("In use by {holder}"), 300),
+            None => "Grove port and 14-pin header".into(),
+        };
+        Body::Table(
+            Table::windowed(RAIL_COLS, &self.rail_nav, |i| {
+                let rail = RAILS[i];
+                let state = self.rail_on(rail);
+                let on = state == Some(true);
+                let (title, sub) = match rail {
+                    Rail::Grove5v => ("Grove 5V", "Power on the Grove port"),
+                    Rail::GroveI2c if on => ("Grove pins", "I2C bus 1 on GPIO2/3"),
+                    Rail::GroveI2c => ("Grove pins", "UART on GPIO14/15"),
+                    Rail::Ext5v if self.shared_spi => {
+                        ("14P 5V", "Stays on: the Cap shares the display bus")
+                    }
+                    Rail::Ext5v => ("14P 5V", "Power for the Cap and its UART"),
+                };
+                let badge = match (rail, state) {
+                    (_, None) => "[N/A]",
+                    (Rail::GroveI2c, Some(true)) => "[I2C]",
+                    (Rail::GroveI2c, Some(false)) => "[UART]",
+                    (_, Some(true)) => "[ON]",
+                    (_, Some(false)) => "[OFF]",
+                };
+                let tone = if on { Tone::Ok } else { Tone::Dim };
+                Row::new([title]).sub(sub).badge(badge, tone)
+            })
+            .header(header)
+            .badge(268, 44),
+        )
+    }
+
     pub fn render(&self) -> Screen {
+        if self.help {
+            return self.render_help();
+        }
         let bus_num = self.current_bus_num();
         let (title, busy, body) = match self.view {
             View::I2c => {
@@ -916,9 +1143,9 @@ impl Model {
                     } else if self.i2c_busy {
                         format!("Scanning /dev/i2c-{bus_num}...")
                     } else if self.stealth {
-                        "Stealth active: [8] Scan locked".into()
+                        "Stealth Mode locks the scan".into()
                     } else {
-                        "Passive ready: press [8] Scan".into()
+                        "Not scanned yet".into()
                     };
                     let header = match &self.i2c_scan {
                         Some(s) => format!(
@@ -932,7 +1159,7 @@ impl Model {
                                 .current_bus()
                                 .map(|b| b.adapter.as_str())
                                 .unwrap_or("i2c");
-                            format!("/dev/i2c-{bus_num}  {adapter}  [8] Scan")
+                            format!("/dev/i2c-{bus_num}  {adapter}")
                         }
                     };
                     let rows = self
@@ -1020,6 +1247,7 @@ impl Model {
                     ),
                 )
             }
+            View::Rails => ("Rails".into(), false, self.rails_body()),
         };
 
         Screen {
@@ -1032,6 +1260,14 @@ impl Model {
             body,
         }
     }
+}
+
+fn on_off(on: bool) -> &'static str {
+    if on { "on" } else { "off" }
+}
+
+fn grove_bus(i2c: bool) -> &'static str {
+    if i2c { "I2C" } else { "UART" }
 }
 
 #[cfg(test)]
@@ -1127,5 +1363,65 @@ mod tests {
                 }
             ]
         );
+    }
+
+    #[test]
+    fn rails_toggle_only_when_the_cap_is_free() {
+        let mut m = sample_model(false, None);
+        let mut out = Vec::new();
+        let rails = RailStatus {
+            ext_5v_out: Some(true),
+            ext_usb_gpio_fun: Some(false),
+            grove_5v_out: Some(false),
+            grove_fun: Some(false),
+        };
+        m.apply(Msg::Rails { rails, shared_spi: true, holder: None }, &mut out);
+        // The Grove pins are on the UART, so an I2C scan would not reach the port.
+        assert!(m.render().chips.iter().any(|c| c.text == "[Grove UART off]" && c.tone == Tone::Warn));
+
+        m.key(DeckKey::Left, &mut out);
+        assert_eq!(m.view, View::Rails);
+        assert!(out.contains(&Effect::StopI2cScan) && out.contains(&Effect::StopUart));
+        out.clear();
+        m.key(DeckKey::Soft(4), &mut out);
+        m.key(DeckKey::Down, &mut out);
+        assert_eq!(m.softkeys()[4].label, "To I2C");
+        m.key(DeckKey::Enter, &mut out);
+        assert_eq!(
+            out,
+            vec![
+                Effect::SetRail { rail: Rail::Grove5v, on: true },
+                Effect::SetRail { rail: Rail::GroveI2c, on: true },
+            ]
+        );
+
+        // A Cap on the SPI bus of the display keeps its power.
+        out.clear();
+        m.key(DeckKey::Down, &mut out);
+        assert!(!m.softkeys()[4].enabled);
+        m.key(DeckKey::Soft(4), &mut out);
+        assert!(out.is_empty());
+
+        m.apply(
+            Msg::Rails { rails, shared_spi: false, holder: Some("cz-loramon (pid 99)".into()) },
+            &mut out,
+        );
+        m.key(DeckKey::Soft(4), &mut out);
+        assert!(out.is_empty());
+        assert!(m.render().text().contains("cz-loramon (pid 99)"));
+    }
+
+    #[test]
+    fn help_opens_over_any_view_and_goes_back_to_it() {
+        let mut m = sample_model(false, None);
+        let mut out = Vec::new();
+        m.key(DeckKey::Soft(2), &mut out);
+        out.clear();
+        m.key(DeckKey::Help, &mut out);
+        let s = m.render();
+        assert_eq!((s.title.as_str(), s.softkeys[0].label.as_str()), ("Help", "Back"));
+        assert!(s.softkeys[1..].iter().all(|k| k.label.is_empty()));
+        m.key(DeckKey::Soft(0), &mut out);
+        assert!(!m.help && m.view == View::Uart && out.is_empty());
     }
 }

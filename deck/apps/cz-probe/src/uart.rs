@@ -867,11 +867,11 @@ pub fn launch_tio_in_cz_term(dev: &str, baud: u32) -> Result<String, String> {
         cz_runner::register_temp(script_path.clone());
 
         let mut stream =
-            UnixStream::connect(&sock_path).map_err(|e| format!("flipctl sock: {e}"))?;
+            UnixStream::connect(&sock_path).map_err(|e| format!("czctl sock: {e}"))?;
         let line = format!("open {}\n", script_path.display());
         stream
             .write_all(line.as_bytes())
-            .map_err(|e| format!("flipctl send: {e}"))?;
+            .map_err(|e| format!("czctl send: {e}"))?;
         let _ = stream.flush();
         // Not on the UI thread: czctl answers only after the app ends.
         thread::spawn(move || {

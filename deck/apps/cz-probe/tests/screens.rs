@@ -24,6 +24,15 @@ fn set_common_env(dir: &std::path::Path) {
     std::env::remove_var("CZ_PROBE_DEV_ROOT");
     std::env::remove_var("CZ_PROBE_SYSFS_ROOT");
     std::env::set_var("CZ_PROBE_TIO_BIN", "none");
+    for (led, value) in
+        [("ext_5v_out", "1"), ("ext_usb_gpio_fun", "0"), ("grove_5v_out", "0"), ("grove_fun", "0")]
+    {
+        let led = dir.join("sys/class/leds").join(led);
+        fs::create_dir_all(&led).unwrap();
+        fs::write(led.join("brightness"), value).unwrap();
+    }
+    std::env::set_var("CZ_CAP_SYSFS_ROOT", dir);
+    std::env::set_var("CZ_CAP_LOCK", dir.join("cz-cap.lock"));
 }
 
 #[test]
@@ -122,6 +131,38 @@ fn renders_all_views_and_verifies_end_to_end_flows() {
         let argv = fs::read_to_string(&marker).unwrap_or_default();
         assert!(argv.contains("-b 115200 /dev/ttyUSB0"), "{argv}");
 
+        // Give the Grove port power and connect it to I2C.
+        let led = |name: &str| {
+            fs::read_to_string(dir.join(format!("sys/class/leds/{name}/brightness"))).unwrap()
+        };
+        shot::press(w, DeckKey::Soft(2));
+        assert_eq!(app.inspect(|m| m.view).unwrap(), View::Rails);
+        save("rails_off");
+        shot::press(w, DeckKey::Soft(4));
+        assert_eq!(led("grove_5v_out"), "1");
+        shot::press(w, DeckKey::Down);
+        shot::press(w, DeckKey::Enter);
+        assert_eq!(led("grove_fun"), "1");
+        save("rails_on");
+
+        // Another app takes the Cap. The switch stays locked, and the rail stays as it is.
+        let other = cz_cap::CapLock::acquire("cz-loramon").unwrap();
+        cz_probe::App::tick();
+        shot::press(w, DeckKey::Soft(4));
+        assert_eq!(led("grove_fun"), "1");
+        save("rails_locked");
+        drop(other);
+
+        shot::press(w, DeckKey::Soft(2));
+        assert_eq!(app.inspect(|m| m.view).unwrap(), View::I2c);
+        std::env::set_var("CZ_STEALTH", "on");
+        cz_probe::App::tick();
+        save("i2c_stealth");
+        std::env::set_var("CZ_STEALTH", "off");
+        shot::press(w, DeckKey::Help);
+        save("help");
+        shot::press(w, DeckKey::Soft(0));
+
         shot::press(w, DeckKey::Esc);
         assert!(shot::quit_requested());
     }
@@ -146,6 +187,8 @@ fn renders_all_views_and_verifies_end_to_end_flows() {
         "CZ_PROBE_MOCK_CAP_LOCK",
         "CZ_PROBE_TIO_BIN",
         "CZ_PROBE_TERM_BIN",
+        "CZ_CAP_SYSFS_ROOT",
+        "CZ_CAP_LOCK",
     ] {
         std::env::remove_var(k);
     }
