@@ -13,6 +13,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
 
+use crate::gnss;
 use crate::io::{GpioLine, LineMode};
 use crate::pins::{
     GPIO_CC1101_POWER_EN, LCD_SPI_RESET, LED_EXT_5V, LED_EXT_USB_MUX, LED_GROVE_5V, LED_GROVE_FUN,
@@ -24,6 +25,7 @@ static mut SIG_EXT5V_PATH: [u8; SIG_PATH_CAP] = [0; SIG_PATH_CAP];
 static SIG_ACTIVE: AtomicBool = AtomicBool::new(false);
 static SIG_RESTORE_ZERO: AtomicBool = AtomicBool::new(false);
 static SIG_LOCK_FD: AtomicI32 = AtomicI32::new(-1);
+static SIG_STOP_GPSD: AtomicBool = AtomicBool::new(false);
 static SIG_INSTALLED: Once = Once::new();
 
 extern "C" fn handle_exit_signal(sig: libc::c_int) {
@@ -47,6 +49,30 @@ extern "C" fn handle_exit_signal(sig: libc::c_int) {
                 let _ = libc::ftruncate(lock_fd, 0);
                 let _ = libc::flock(lock_fd, libc::LOCK_UN);
                 libc::close(lock_fd);
+            }
+        }
+        if SIG_STOP_GPSD.swap(false, Ordering::AcqRel) {
+            let argv = [
+                c"sudo".as_ptr(),
+                c"-n".as_ptr(),
+                c"/usr/bin/systemctl".as_ptr(),
+                c"stop".as_ptr(),
+                c"gpsd.service".as_ptr(),
+                std::ptr::null(),
+            ];
+            // SAFETY: `fork`, `open`, `dup2`, `execv` and `_exit` are async-signal-safe, and
+            // `argv` is a NULL-terminated array of static strings.
+            unsafe {
+                if libc::fork() == 0 {
+                    let null = libc::open(c"/dev/null".as_ptr(), libc::O_RDWR);
+                    if null >= 0 {
+                        for fd in 0..3 {
+                            libc::dup2(null, fd);
+                        }
+                    }
+                    libc::execv(c"/usr/bin/sudo".as_ptr(), argv.as_ptr());
+                    libc::_exit(127);
+                }
             }
         }
     }
@@ -100,6 +126,9 @@ pub fn emergency_teardown() {
             let _ = libc::ftruncate(lock_fd, 0);
             let _ = libc::flock(lock_fd, libc::LOCK_UN);
         }
+    }
+    if SIG_STOP_GPSD.swap(false, Ordering::AcqRel) {
+        gnss::stop_gpsd_service();
     }
 }
 
@@ -260,11 +289,15 @@ pub struct UartStatus {
     pub reboot_pending: bool,
 }
 
+pub fn uart_node_present() -> bool {
+    sysfs_root().join(UART_DEV.trim_start_matches('/')).exists()
+}
+
 pub fn read_uart() -> UartStatus {
     let configured = fs::read_to_string(boot_cfg_path())
         .ok()
         .is_some_and(|text| text.lines().any(|l| l.trim() == "enable_uart=1"));
-    let live = Path::new(UART_DEV).exists();
+    let live = uart_node_present();
     UartStatus {
         configured,
         live,
@@ -457,6 +490,7 @@ pub struct CapSession {
     prev_ext_5v: Option<bool>,
     changed_ext_5v: AtomicBool,
     retain_ext_5v: AtomicBool,
+    uses_gpsd: AtomicBool,
     usb_mux_otg: bool,
     rails_before: RailStatus,
 }
@@ -485,6 +519,7 @@ impl CapSession {
             }
         }
         SIG_RESTORE_ZERO.store(false, Ordering::Release);
+        SIG_STOP_GPSD.store(false, Ordering::Release);
         SIG_LOCK_FD.store(lock.fd(), Ordering::Release);
         SIG_ACTIVE.store(true, Ordering::Release);
 
@@ -494,6 +529,7 @@ impl CapSession {
             prev_ext_5v: rails_before.ext_5v_out,
             changed_ext_5v: AtomicBool::new(false),
             retain_ext_5v: AtomicBool::new(retain),
+            uses_gpsd: AtomicBool::new(false),
             usb_mux_otg,
             rails_before,
         })
@@ -512,18 +548,42 @@ impl CapSession {
         self.usb_mux_otg
     }
 
+    /// This session may start `gpsd` through its socket, so the release stops the service again.
+    pub fn mark_uses_gpsd(&self) {
+        self.uses_gpsd.store(true, Ordering::Release);
+        if gnss::real_hardware() {
+            SIG_STOP_GPSD.store(true, Ordering::Release);
+        }
+    }
+
     pub fn enable_ext_5v(&mut self, wait_ramp: bool) -> io::Result<()> {
-        if self.prev_ext_5v == Some(false) {
+        self.power_ext_5v(if wait_ramp {
+            Duration::from_millis(30)
+        } else {
+            Duration::ZERO
+        })
+    }
+
+    /// Turns the rail on once per session, and waits only when this session turned it on.
+    pub fn power_ext_5v(&mut self, settle: Duration) -> io::Result<()> {
+        if self.prev_ext_5v == Some(false) && !self.changed_ext_5v.load(Ordering::Acquire) {
             fs::write(&self.ext_5v_path, "1")?;
             self.changed_ext_5v.store(true, Ordering::Release);
             if !self.retain_ext_5v.load(Ordering::Acquire) && !spidev_nfc_present() {
                 SIG_RESTORE_ZERO.store(true, Ordering::Release);
             }
-            if wait_ramp {
-                thread::sleep(Duration::from_millis(30));
-            }
+            thread::sleep(settle);
         }
         Ok(())
+    }
+
+    /// Turns the rail on again if another process switched it off. Returns whether it was off.
+    pub fn reassert_ext_5v(&self) -> io::Result<bool> {
+        if read_led(LED_EXT_5V) != Some(false) {
+            return Ok(false);
+        }
+        fs::write(&self.ext_5v_path, "1")?;
+        Ok(true)
     }
 
     pub fn restore(&mut self) {
@@ -535,7 +595,11 @@ impl CapSession {
         }
         SIG_ACTIVE.store(false, Ordering::Release);
         SIG_LOCK_FD.store(-1, Ordering::Release);
+        SIG_STOP_GPSD.store(false, Ordering::Release);
         self.lock.take();
+        if self.uses_gpsd.swap(false, Ordering::AcqRel) && !gnss::held_by_other_gnss_app() {
+            gnss::stop_gpsd_service();
+        }
     }
 }
 

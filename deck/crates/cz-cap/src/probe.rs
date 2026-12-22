@@ -1,4 +1,4 @@
-use std::fs::OpenOptions;
+use std::fs::{File, OpenOptions};
 use std::io::{self, Read, Write};
 use std::net::{SocketAddr, TcpStream};
 use std::os::unix::fs::OpenOptionsExt;
@@ -9,6 +9,7 @@ use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
 
+use crate::gnss;
 use crate::io::{release_as_input, GpioLine, I2cDev, LineMode, Spi};
 use crate::loot::{self, LootDir};
 use crate::pi4ioe::{self, ExpanderRegs, Pi4ioe};
@@ -310,12 +311,24 @@ fn find_nmea_sample(text: &str) -> Option<String> {
         .map(str::to_string)
 }
 
-fn peek_nmea_serial(timeout: Duration) -> Option<String> {
+/// Opens the GNSS UART without a way to send on it, and only if nobody else reads it.
+fn open_nmea_serial(path: &Path) -> Option<File> {
+    if gnss::gpsd_active() {
+        return None;
+    }
+    // `read(true)` alone gives `O_RDONLY`: no byte can reach the receiver on GPIO14.
     let file = OpenOptions::new()
         .read(true)
         .custom_flags(libc::O_NONBLOCK | libc::O_NOCTTY)
-        .open(UART_DEV)
+        .open(path)
         .ok()?;
+    // SAFETY: `flock` on a valid open fd.
+    let rc = unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) };
+    (rc == 0).then_some(file)
+}
+
+fn peek_nmea_serial(timeout: Duration) -> Option<String> {
+    let file = open_nmea_serial(Path::new(UART_DEV))?;
     let fd = file.as_raw_fd();
     // SAFETY: configuring raw 115200 8N1 on a valid tty fd.
     unsafe {
@@ -389,12 +402,17 @@ fn peek_nmea_gpsd(timeout: Duration) -> Option<String> {
     None
 }
 
-fn peek_nmea() -> Option<String> {
+fn peek_nmea(session: &CapSession) -> Option<String> {
     if !Path::new(UART_DEV).exists() {
         return None;
     }
-    peek_nmea_serial(Duration::from_millis(1100))
-        .or_else(|| peek_nmea_gpsd(Duration::from_millis(450)))
+    peek_nmea_serial(Duration::from_millis(1100)).or_else(|| {
+        if !gnss::gpsd_active() {
+            // The connection below starts the service.
+            session.mark_uses_gpsd();
+        }
+        peek_nmea_gpsd(Duration::from_millis(450))
+    })
 }
 
 fn hold_for(ms: u64) {
@@ -404,24 +422,39 @@ fn hold_for(ms: u64) {
 }
 
 pub fn run_probe(opts: ProbeOptions) -> Result<ProbeReport, String> {
+    if opts.mock.is_some() {
+        return run_mock_probe(opts);
+    }
+    let mut session = CapSession::acquire("cz-cap").map_err(|e| e.to_string())?;
+    let report = run_probe_in(&mut session, opts)?;
+    hold_for(opts.hold_ms);
+    session.restore();
+    Ok(report)
+}
+
+fn run_mock_probe(opts: ProbeOptions) -> Result<ProbeReport, String> {
+    let kind = opts.mock.unwrap_or(MockCap::None);
+    let touch_sysfs = std::env::var_os("CZ_CAP_SYSFS_ROOT").is_some() || opts.hold_ms > 0;
+    let mut session = None;
+    if touch_sysfs {
+        let mut s = CapSession::acquire("cz-cap").map_err(|e| e.to_string())?;
+        s.enable_ext_5v(false).map_err(|e| e.to_string())?;
+        session = Some(s);
+    }
+    let report = mock_report(kind, opts.verify_lna);
+    hold_for(opts.hold_ms);
+    if let Some(s) = session.as_mut() {
+        s.restore();
+    }
+    Ok(report)
+}
+
+/// Classifies the Cap inside a session that the caller keeps, so the rail stays on afterwards.
+pub fn run_probe_in(session: &mut CapSession, opts: ProbeOptions) -> Result<ProbeReport, String> {
     if let Some(kind) = opts.mock {
-        let touch_sysfs = std::env::var_os("CZ_CAP_SYSFS_ROOT").is_some() || opts.hold_ms > 0;
-        let mut session = if touch_sysfs {
-            let mut s = CapSession::acquire("cz-cap").map_err(|e| e.to_string())?;
-            s.enable_ext_5v(false).map_err(|e| e.to_string())?;
-            Some(s)
-        } else {
-            None
-        };
-        let report = mock_report(kind, opts.verify_lna);
-        hold_for(opts.hold_ms);
-        if let Some(s) = session.as_mut() {
-            s.restore();
-        }
-        return Ok(report);
+        return Ok(mock_report(kind, opts.verify_lna));
     }
 
-    let mut session = CapSession::acquire("cz-cap").map_err(|e| e.to_string())?;
     let rails_before = session.rails_before();
     let mut warnings = Vec::new();
     let usb_mux_warning = session.usb_mux_otg().then(|| {
@@ -477,7 +510,7 @@ pub fn run_probe(opts: ProbeOptions) -> Result<ProbeReport, String> {
                 let nmea_sample = if opts.skip_nmea || opts.fast_classify {
                     None
                 } else {
-                    peek_nmea()
+                    peek_nmea(session)
                 };
                 CapKind::Lora1262 {
                     pi4ioe_chip_id: state.chip_id,
@@ -491,19 +524,15 @@ pub fn run_probe(opts: ProbeOptions) -> Result<ProbeReport, String> {
                     lna_check,
                 }
             }
-            Err(_) => {
-                detect_without_expander(session.usb_mux_otg(), &uart, opts.skip_nmea, &mut warnings)
-            }
+            Err(_) => detect_without_expander(session, &uart, opts.skip_nmea, &mut warnings),
         }
     } else {
-        detect_without_expander(session.usb_mux_otg(), &uart, opts.skip_nmea, &mut warnings)
+        detect_without_expander(session, &uart, opts.skip_nmea, &mut warnings)
     };
 
     if matches!(detected, CapKind::Cc1101Nfc { .. }) || spidev_nfc_present() {
         session.retain_shared_spi0_rail();
     }
-    hold_for(opts.hold_ms);
-    session.restore();
     Ok(ProbeReport {
         detected,
         rails_before,
@@ -514,14 +543,14 @@ pub fn run_probe(opts: ProbeOptions) -> Result<ProbeReport, String> {
 }
 
 fn detect_without_expander(
-    usb_mux_otg: bool,
+    session: &CapSession,
     uart: &UartStatus,
     skip_nmea: bool,
     warnings: &mut Vec<String>,
 ) -> CapKind {
     let mut ver = probe_cc1101();
     let mut asserted_gpio26 = false;
-    if ver.is_none() && !usb_mux_otg {
+    if ver.is_none() && !session.usb_mux_otg() {
         if let Ok(_pwr) =
             GpioLine::request(GPIO_CC1101_POWER_EN, LineMode::Output(true), "cz-cap-power")
         {
@@ -574,7 +603,7 @@ fn detect_without_expander(
         release_as_input(GPIO_CC1101_POWER_EN);
     }
 
-    let nmea_sample = if skip_nmea { None } else { peek_nmea() };
+    let nmea_sample = if skip_nmea { None } else { peek_nmea(session) };
     if nmea_sample.is_some() {
         warnings.push(
             "Cap LoRa868 (legacy board without 0x43 expander); LoRa1262 I2C calls disabled".into(),
@@ -610,6 +639,22 @@ mod tests {
             Some("$GNGGA,120000.00,,,,,0,00,,,M,,M,,*56")
         );
         assert_eq!(find_nmea_sample("no sentences here\n"), None);
+    }
+
+    #[test]
+    fn nmea_port_opens_read_only_and_refuses_a_locked_port() {
+        let _g = crate::ENV_LOCK.lock().unwrap();
+        let path = std::env::temp_dir().join(format!("cz-cap-tty-{}", std::process::id()));
+        std::fs::write(&path, "$GNGGA,\n").unwrap();
+        let first = open_nmea_serial(&path).unwrap();
+        // SAFETY: `F_GETFL` on a valid open fd.
+        let flags = unsafe { libc::fcntl(first.as_raw_fd(), libc::F_GETFL) };
+        assert_eq!(flags & libc::O_ACCMODE, libc::O_RDONLY);
+        assert_ne!(flags & libc::O_NONBLOCK, 0);
+        assert!(open_nmea_serial(&path).is_none());
+        drop(first);
+        assert!(open_nmea_serial(&path).is_some());
+        let _ = std::fs::remove_file(&path);
     }
 
     #[test]

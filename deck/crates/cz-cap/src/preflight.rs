@@ -1,14 +1,22 @@
-use std::io::{BufRead, BufReader, Read, Write};
+use std::io::{BufRead, BufReader, ErrorKind, Read, Write};
 use std::net::{SocketAddr, TcpStream};
 use std::path::Path;
 use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
 
+use crate::gnss::gpsd_addr;
 use crate::pins::UART_DEV;
-use crate::probe::{mock_from_env, run_probe, CapKind, ProbeOptions};
+use crate::probe::{mock_from_env, run_probe, run_probe_in, CapKind, ProbeOptions};
 use crate::setup::{gpsd_bin, meshtasticd_bin, network_online, usb_serial_nodes};
-use crate::sysfs::{lock_status, read_rails, read_uart, spidev_nfc_present, stealth_active};
+use crate::sysfs::{
+    lock_status, read_rails, read_uart, spidev_nfc_present, stealth_active, sysfs_root, CapSession,
+};
+
+const GPS_CAP: &str = "Cap LoRa-1262 (GPS)";
+const GPSD_SERVICE: &str = "gpsd service (127.0.0.1:2947)";
+/// Long enough for `gpsd.socket` to start the service on the CM0.
+const GPSD_START: Duration = Duration::from_millis(3000);
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum ExpectedHardware {
@@ -59,6 +67,19 @@ pub struct PreflightCheck {
 }
 
 impl PreflightCheck {
+    fn blocked(
+        expected: impl Into<String>,
+        detected: impl Into<String>,
+        fix_hint: impl Into<String>,
+    ) -> Self {
+        Self {
+            expected: expected.into(),
+            detected: detected.into(),
+            fix_hint: fix_hint.into(),
+            ..Self::default()
+        }
+    }
+
     pub fn ok(hw: ExpectedHardware) -> Self {
         Self {
             ready: true,
@@ -80,7 +101,7 @@ impl PreflightCheck {
             ready: false,
             expected: hw.label().into(),
             detected: "Checking hardware...".into(),
-            fix_hint: "Please wait...".into(),
+            fix_hint: String::new(),
             can_pause_mesh: false,
             mesh_stage: MeshStage0::Generic,
             online_ready: false,
@@ -125,11 +146,7 @@ fn mock_preflight(hw: ExpectedHardware, raw: &str) -> PreflightCheck {
                     ready: false,
                     expected: "Cap LoRa-1262 (GPS)".into(),
                     detected: "Cap CC1101 + NFC (no GPS)".into(),
-                    fix_hint: if wardrive {
-                        "Swap Cap or press [7] No-GPS".into()
-                    } else {
-                        "Power off & attach LoRa-1262 Cap".into()
-                    },
+                    fix_hint: "Power off & attach LoRa-1262 Cap".into(),
                     can_pause_mesh: false,
                     mesh_stage: MeshStage0::Generic,
                     online_ready: false,
@@ -185,11 +202,7 @@ fn mock_preflight(hw: ExpectedHardware, raw: &str) -> PreflightCheck {
             ready: false,
             expected: "14-pin GPS serial port enabled".into(),
             detected: "14P Cap UART is OFF".into(),
-            fix_hint: if wardrive {
-                "Enable in HW or [7] No-GPS".into()
-            } else {
-                "Enable 14P Cap UART in Settings -> HW".into()
-            },
+            fix_hint: "Enable 14P Cap UART in Settings -> HW".into(),
             can_pause_mesh: false,
             mesh_stage: MeshStage0::Generic,
             online_ready: false,
@@ -217,8 +230,6 @@ fn mock_preflight(hw: ExpectedHardware, raw: &str) -> PreflightCheck {
                 },
                 fix_hint: if can_pause_mesh {
                     "Pause Meshtastic to inspect raw RF".into()
-                } else if wardrive {
-                    "Close other Cap app or [7] No-GPS".into()
                 } else {
                     "Close the other Cap app & retry".into()
                 },
@@ -232,7 +243,7 @@ fn mock_preflight(hw: ExpectedHardware, raw: &str) -> PreflightCheck {
             ready: false,
             expected: "Cap LoRa-1262 ready".into(),
             detected: "meshtasticd service is stopped".into(),
-            fix_hint: "Confirm RP-SMA antenna, then [5] Start".into(),
+            fix_hint: "Attach the RP-SMA antenna first".into(),
             can_pause_mesh: false,
             mesh_stage: MeshStage0::ServiceStopped,
             online_ready: true,
@@ -267,11 +278,7 @@ fn mock_preflight(hw: ExpectedHardware, raw: &str) -> PreflightCheck {
                 ready: false,
                 expected: "Cap LoRa-1262 (GPS)".into(),
                 detected: "No GPS Cap detected".into(),
-                fix_hint: if wardrive {
-                    "Attach LoRa Cap or [7] No-GPS".into()
-                } else {
-                    "Seat Cap LoRa-1262 on 14-pin port".into()
-                },
+                fix_hint: "Seat Cap LoRa-1262 on 14-pin port".into(),
                 can_pause_mesh: false,
                 mesh_stage: MeshStage0::Generic,
                 online_ready: false,
@@ -291,39 +298,31 @@ fn mock_preflight(hw: ExpectedHardware, raw: &str) -> PreflightCheck {
     }
 }
 
-/// Query `gpsd` on `addr` (`?DEVICES;\n`) and return active GNSS device paths.
-/// Returns `None` if `gpsd` is unreachable, or `Some(paths)` (`Vec::new()` when `gpsd.socket`
-/// is listening without any attached receiver).
+/// Asks `gpsd` which receivers it reads. `None` means no answer, and an empty list means that
+/// `gpsd` runs without a receiver. The first connection starts the service, so allow for that.
 fn gpsd_devices_at(addr: &str) -> Option<Vec<String>> {
     let sock = addr.parse::<SocketAddr>().ok()?;
     let mut stream = TcpStream::connect_timeout(&sock, Duration::from_millis(250)).ok()?;
     let _ = stream.set_read_timeout(Some(Duration::from_millis(200)));
     let _ = stream.set_write_timeout(Some(Duration::from_millis(200)));
-    if stream.write_all(b"?DEVICES;\n").is_err() {
-        return None;
-    }
+    stream.write_all(b"?DEVICES;\n").ok()?;
     let mut reader = BufReader::new(stream);
-    let mut line = String::new();
+    let mut line = Vec::new();
     let start = Instant::now();
-    while start.elapsed() < Duration::from_millis(400) {
-        line.clear();
-        match reader.read_line(&mut line) {
-            Ok(0) => break,
+    while start.elapsed() < GPSD_START {
+        match reader.read_until(b'\n', &mut line) {
+            Ok(0) => return None,
             Ok(_) => {
-                if let Some(paths) = parse_gpsd_devices_line(&line) {
+                if let Some(paths) = parse_gpsd_devices_line(&String::from_utf8_lossy(&line)) {
                     return Some(paths);
                 }
+                line.clear();
             }
-            Err(e)
-                if e.kind() == std::io::ErrorKind::WouldBlock
-                    || e.kind() == std::io::ErrorKind::TimedOut =>
-            {
-                break;
-            }
-            Err(_) => break,
+            Err(e) if matches!(e.kind(), ErrorKind::WouldBlock | ErrorKind::TimedOut) => {}
+            Err(_) => return None,
         }
     }
-    Some(Vec::new())
+    None
 }
 
 fn parse_gpsd_devices_line(line: &str) -> Option<Vec<String>> {
@@ -394,230 +393,191 @@ fn any_wireless_adapter_present() -> bool {
         })
 }
 
-fn check_gnss_preflight(hw: ExpectedHardware) -> PreflightCheck {
+fn no_wifi() -> PreflightCheck {
+    PreflightCheck::blocked(
+        "Wireless adapter (wlan0)",
+        "No Wi-Fi adapter found",
+        "Enable Wi-Fi or attach USB adapter",
+    )
+}
+
+fn no_gps_on_cc1101() -> PreflightCheck {
+    PreflightCheck::blocked(
+        GPS_CAP,
+        "Cap CC1101 + NFC (no GPS)",
+        "Power off & attach LoRa-1262 Cap",
+    )
+}
+
+/// `gpsd` keeps a configured device in its list after the device is unplugged.
+fn gps_device_present(dev: &str) -> bool {
+    !dev.starts_with("/dev/") || sysfs_root().join(dev.trim_start_matches('/')).exists()
+}
+
+fn is_header_uart(dev: &str) -> bool {
+    dev == UART_DEV || std::fs::canonicalize(dev).is_ok_and(|p| p == Path::new(UART_DEV))
+}
+
+/// Checks the GNSS receiver and hands over the session that did it. The rail stays on between
+/// the check and the caller's use: a receiver that loses power for a moment starts again without
+/// a fix. The session is `None` when the check fails, and in mock mode.
+pub fn open_gnss(app: &str, hw: ExpectedHardware) -> (PreflightCheck, Option<CapSession>) {
+    if let Some(raw) = mock_preflight_env() {
+        return (mock_preflight(hw, &raw), None);
+    }
     let wardrive = matches!(hw, ExpectedHardware::WardriveGnss);
     if wardrive && !any_wireless_adapter_present() {
-        return PreflightCheck {
-            ready: false,
-            expected: "Wireless adapter (wlan0)".into(),
-            detected: "No Wi-Fi adapter found".into(),
-            fix_hint: "Enable Wi-Fi or attach USB adapter".into(),
-            can_pause_mesh: false,
-            mesh_stage: MeshStage0::Generic,
-            online_ready: false,
-            wifi_ready: false,
-        };
+        return (no_wifi(), None);
     }
+    let mut result = open_gnss_at(app, hw, &gpsd_addr());
+    result.0.wifi_ready = wardrive;
+    result
+}
 
-    let gpsd_devs = gpsd_devices_at("127.0.0.1:2947");
-    let has_external_usb_gps = gpsd_devs
+fn open_gnss_at(
+    app: &str,
+    hw: ExpectedHardware,
+    addr: &str,
+) -> (PreflightCheck, Option<CapSession>) {
+    let mut session = match CapSession::acquire_gnss(app) {
+        Ok(s) => s,
+        Err(e) => return (gnss_lock_error(hw, &e), None),
+    };
+    match check_gnss(&mut session, hw, addr) {
+        Ok(check) => (check, Some(session)),
+        Err(check) => (check, None),
+    }
+}
+
+fn gnss_lock_error(hw: ExpectedHardware, err: &std::io::Error) -> PreflightCheck {
+    if err.kind() != ErrorKind::WouldBlock {
+        return PreflightCheck::blocked(GPS_CAP, err.to_string(), "Check Cap seating & retry");
+    }
+    let lock = lock_status();
+    if lock
+        .owner
         .as_ref()
-        .is_some_and(|ds| ds.iter().any(|p| p != UART_DEV));
-    if has_external_usb_gps {
-        return PreflightCheck {
-            ready: true,
-            expected: hw.label().into(),
-            detected: "External USB GPS ready".into(),
-            fix_hint: String::new(),
-            can_pause_mesh: false,
-            mesh_stage: MeshStage0::Generic,
-            online_ready: false,
-            wifi_ready: wardrive,
-        };
+        .is_some_and(|o| o.cap.contains("cc1101") || o.cap.contains("nfc"))
+    {
+        return no_gps_on_cc1101();
     }
+    let holder = lock
+        .owner
+        .as_ref()
+        .map(|o| o.summary())
+        .or(lock.holder)
+        .unwrap_or_else(|| "another Cap app".into());
+    PreflightCheck::blocked(
+        format!("Exclusive access to {}", hw.label()),
+        format!("Busy: {holder}"),
+        "Close the other Cap app & retry",
+    )
+}
 
-    let wrong_cc1101 = || PreflightCheck {
-        ready: false,
-        expected: "Cap LoRa-1262 (GPS)".into(),
-        detected: "Cap CC1101 + NFC (no GPS)".into(),
-        fix_hint: if wardrive {
-            "Swap Cap or press [7] No-GPS".into()
-        } else {
-            "Power off & attach LoRa-1262 Cap".into()
-        },
-        can_pause_mesh: false,
-        mesh_stage: MeshStage0::Generic,
-        online_ready: false,
-        wifi_ready: wardrive,
+fn check_gnss(
+    session: &mut CapSession,
+    hw: ExpectedHardware,
+    addr: &str,
+) -> Result<PreflightCheck, PreflightCheck> {
+    let ask_gpsd = |session: &CapSession| {
+        session.mark_uses_gpsd();
+        gpsd_devices_at(addr).map(|mut devs| {
+            devs.retain(|d| gps_device_present(d));
+            devs
+        })
+    };
+    let ready = |detected: &str| PreflightCheck {
+        detected: detected.into(),
+        ..PreflightCheck::ok(hw)
     };
 
-    if spidev_nfc_present() && mock_from_env().is_none() {
-        return wrong_cc1101();
+    if !usb_serial_nodes().is_empty()
+        && ask_gpsd(session).is_some_and(|devs| devs.iter().any(|d| !is_header_uart(d)))
+    {
+        return Ok(ready("External USB GPS ready"));
     }
-
-    let lock = lock_status();
-    if lock.locked {
-        if lock
-            .owner
-            .as_ref()
-            .is_some_and(|o| o.cap.contains("cc1101") || o.cap.contains("nfc"))
-        {
-            return wrong_cc1101();
-        }
-        let holder = lock
-            .owner
-            .as_ref()
-            .map(|o| o.summary())
-            .or(lock.holder)
-            .unwrap_or_else(|| "another Cap app".into());
-        return PreflightCheck {
-            ready: false,
-            expected: format!("Exclusive access to {}", hw.label()),
-            detected: format!("Busy: {holder}"),
-            fix_hint: if wardrive {
-                "Close other Cap app or [7] No-GPS".into()
-            } else {
-                "Close the other Cap app & retry".into()
-            },
-            can_pause_mesh: false,
-            mesh_stage: MeshStage0::Generic,
-            online_ready: false,
-            wifi_ready: wardrive,
-        };
+    let mock = mock_from_env();
+    if spidev_nfc_present() && mock.is_none() {
+        return Err(no_gps_on_cc1101());
     }
 
     let uart = read_uart();
-    let probe = run_probe(ProbeOptions {
-        mock: mock_from_env(),
-        hold_ms: 0,
-        verify_lna: false,
-        skip_nmea: !uart.live,
-        fast_classify: true,
-    });
-    match probe {
-        Ok(rep) => match rep.detected {
-            CapKind::Cc1101Nfc { .. } => return wrong_cc1101(),
-            CapKind::None => {
-                return PreflightCheck {
-                    ready: false,
-                    expected: "Cap LoRa-1262 (GPS)".into(),
-                    detected: "No GPS Cap detected".into(),
-                    fix_hint: if wardrive {
-                        "Attach LoRa Cap or [7] No-GPS".into()
-                    } else {
-                        "Seat Cap LoRa-1262 on 14-pin port".into()
-                    },
-                    can_pause_mesh: false,
-                    mesh_stage: MeshStage0::Generic,
-                    online_ready: false,
-                    wifi_ready: wardrive,
-                };
-            }
-            CapKind::Lora1262 { .. } | CapKind::Lora868Legacy { .. } => {}
+    let probe = run_probe_in(
+        session,
+        ProbeOptions {
+            mock,
+            hold_ms: 0,
+            verify_lna: false,
+            skip_nmea: !uart.live,
+            fast_classify: true,
         },
-        Err(e) => {
-            return PreflightCheck {
-                ready: false,
-                expected: "Cap LoRa-1262 (GPS)".into(),
-                detected: e,
-                fix_hint: "Check Cap seating & retry".into(),
-                can_pause_mesh: false,
-                mesh_stage: MeshStage0::Generic,
-                online_ready: false,
-                wifi_ready: wardrive,
-            };
+    )
+    .map_err(|e| PreflightCheck::blocked(GPS_CAP, e, "Check Cap seating & retry"))?;
+    match probe.detected {
+        CapKind::Cc1101Nfc { .. } => return Err(no_gps_on_cc1101()),
+        CapKind::None => {
+            return Err(PreflightCheck::blocked(
+                GPS_CAP,
+                "No GPS Cap detected",
+                "Seat Cap LoRa-1262 on 14-pin port",
+            ))
         }
+        CapKind::Lora1262 { .. } | CapKind::Lora868Legacy { .. } => {}
     }
 
-    if uart.configured && !uart.live && !Path::new(UART_DEV).exists() {
-        return PreflightCheck {
-            ready: false,
-            expected: "14-pin GPS serial (/dev/ttyS0)".into(),
-            detected: "14P Cap UART awaits reboot".into(),
-            fix_hint: if wardrive {
-                "Reboot device or [7] No-GPS".into()
-            } else {
-                "Reboot to activate /dev/ttyS0".into()
-            },
-            can_pause_mesh: false,
-            mesh_stage: MeshStage0::Generic,
-            online_ready: false,
-            wifi_ready: wardrive,
-        };
+    if !uart.live {
+        return Err(if uart.configured {
+            PreflightCheck::blocked(
+                "14-pin GPS serial (/dev/ttyS0)",
+                "14P Cap UART awaits reboot",
+                "Reboot to activate /dev/ttyS0",
+            )
+        } else {
+            PreflightCheck::blocked(
+                "14-pin GPS serial port enabled",
+                "14P Cap UART is OFF",
+                "Enable 14P Cap UART in Settings -> HW",
+            )
+        });
     }
 
-    if !uart.live && !Path::new(UART_DEV).exists() {
-        return PreflightCheck {
-            ready: false,
-            expected: "14-pin GPS serial port enabled".into(),
-            detected: "14P Cap UART is OFF".into(),
-            fix_hint: if wardrive {
-                "Enable in HW or [7] No-GPS".into()
-            } else {
-                "Enable 14P Cap UART in Settings -> HW".into()
-            },
-            can_pause_mesh: false,
-            mesh_stage: MeshStage0::Generic,
-            online_ready: false,
-            wifi_ready: wardrive,
-        };
+    match ask_gpsd(session) {
+        Some(devs) if !devs.is_empty() => Ok(ready("Cap LoRa-1262 (GPS) ready")),
+        Some(_) => Err(PreflightCheck::blocked(
+            "gpsd reads /dev/ttyS0",
+            "gpsd has no GPS device",
+            "Set DEVICES in /etc/default/gpsd",
+        )),
+        None if gpsd_bin().is_none() => Err(PreflightCheck::blocked(
+            GPSD_SERVICE,
+            "gpsd package is not installed",
+            "Install with: sudo apt install gpsd",
+        )),
+        None => Err(PreflightCheck::blocked(
+            GPSD_SERVICE,
+            "gpsd does not answer",
+            "Run: sudo systemctl start gpsd.socket",
+        )),
     }
-
-    if gpsd_devs.is_none() {
-        if gpsd_bin().is_none() {
-            return PreflightCheck {
-                ready: false,
-                expected: "gpsd service (127.0.0.1:2947)".into(),
-                detected: "gpsd package is not installed".into(),
-                fix_hint: "Install with: sudo apt install gpsd".into(),
-                can_pause_mesh: false,
-                mesh_stage: MeshStage0::Generic,
-                online_ready: false,
-                wifi_ready: wardrive,
-            };
-        }
-        return PreflightCheck {
-            ready: false,
-            expected: "gpsd service (127.0.0.1:2947)".into(),
-            detected: "gpsd service is stopped".into(),
-            fix_hint: "Run: sudo systemctl start gpsd.socket".into(),
-            can_pause_mesh: false,
-            mesh_stage: MeshStage0::Generic,
-            online_ready: false,
-            wifi_ready: wardrive,
-        };
-    }
-
-    PreflightCheck::ok(hw)
 }
 
-pub fn check_preflight(hw: ExpectedHardware, mock: bool) -> PreflightCheck {
-    if let Ok(raw) = std::env::var("CZ_MOCK_PREFLIGHT") {
-        if !raw.trim().is_empty() {
-            return mock_preflight(hw, &raw);
-        }
-    }
-    if mock {
-        return PreflightCheck::ok(hw);
-    }
+fn cc1101_uart_conflict() -> PreflightCheck {
+    PreflightCheck::blocked(
+        "14P Cap UART OFF (GPIO14 RF switch)",
+        "14P Cap UART is ON (pin conflict)",
+        "Turn OFF 14P Cap UART in Settings",
+    )
+}
 
-    if matches!(hw, ExpectedHardware::WifiBle) {
-        if any_wireless_adapter_present() {
-            return PreflightCheck::ok(hw);
-        }
-        return PreflightCheck {
-            ready: false,
-            expected: "Wireless adapter (wlan0)".into(),
-            detected: "No Wi-Fi adapter found".into(),
-            fix_hint: "Enable Wi-Fi or attach USB adapter".into(),
-            can_pause_mesh: false,
-            mesh_stage: MeshStage0::Generic,
-            online_ready: false,
-            wifi_ready: false,
-        };
-    }
+fn mock_preflight_env() -> Option<String> {
+    std::env::var("CZ_MOCK_PREFLIGHT")
+        .ok()
+        .filter(|s| !s.trim().is_empty())
+}
 
-    if matches!(hw, ExpectedHardware::MeshtasticDaemon) {
-        return check_mesh_waterfall();
-    }
-
-    if matches!(
-        hw,
-        ExpectedHardware::GnssUart | ExpectedHardware::WardriveGnss
-    ) {
-        return check_gnss_preflight(hw);
-    }
-
+/// The checks that read state only: no rail, no overlay, no SPI or I2C traffic. `None` means
+/// that nothing speaks against opening the Cap.
+pub fn passive_preflight(hw: ExpectedHardware) -> Option<PreflightCheck> {
     let rails = read_rails();
     if rails.ext_usb_gpio_fun == Some(true)
         && matches!(
@@ -627,7 +587,7 @@ pub fn check_preflight(hw: ExpectedHardware, mock: bool) -> PreflightCheck {
                 | ExpectedHardware::Lora1262
         )
     {
-        return PreflightCheck {
+        return Some(PreflightCheck {
             ready: false,
             expected: "USB-C port set to Host mode".into(),
             detected: "USB-C Mux is set to OTG".into(),
@@ -636,7 +596,7 @@ pub fn check_preflight(hw: ExpectedHardware, mock: bool) -> PreflightCheck {
             mesh_stage: MeshStage0::Generic,
             online_ready: false,
             wifi_ready: false,
-        };
+        });
     }
 
     let lock = lock_status();
@@ -648,7 +608,7 @@ pub fn check_preflight(hw: ExpectedHardware, mock: bool) -> PreflightCheck {
             .or(lock.holder)
             .unwrap_or_else(|| "another Cap app".into());
         let is_mesh = holder.contains("mesh") || matches!(hw, ExpectedHardware::Lora1262);
-        return PreflightCheck {
+        return Some(PreflightCheck {
             ready: false,
             expected: format!("Exclusive access to {}", hw.label()),
             detected: format!("Busy: {holder}"),
@@ -661,11 +621,11 @@ pub fn check_preflight(hw: ExpectedHardware, mock: bool) -> PreflightCheck {
             mesh_stage: MeshStage0::Generic,
             online_ready: false,
             wifi_ready: false,
-        };
+        });
     }
 
     if matches!(hw, ExpectedHardware::Lora1262) && meshtastic_radio_live() {
-        return PreflightCheck {
+        return Some(PreflightCheck {
             ready: false,
             expected: "Exclusive access to Cap LoRa-1262".into(),
             detected: "Radio held by meshtasticd".into(),
@@ -674,7 +634,43 @@ pub fn check_preflight(hw: ExpectedHardware, mock: bool) -> PreflightCheck {
             mesh_stage: MeshStage0::Generic,
             online_ready: false,
             wifi_ready: false,
-        };
+        });
+    }
+    if matches!(hw, ExpectedHardware::Cc1101Subghz) && spidev_nfc_present() && read_uart().live {
+        return Some(cc1101_uart_conflict());
+    }
+    None
+}
+
+/// One complete check. For the GNSS receiver, `open_gnss` also keeps the session it used.
+pub fn check_preflight(hw: ExpectedHardware, mock: bool) -> PreflightCheck {
+    if let Some(raw) = mock_preflight_env() {
+        return mock_preflight(hw, &raw);
+    }
+    if mock {
+        return PreflightCheck::ok(hw);
+    }
+
+    if matches!(hw, ExpectedHardware::WifiBle) {
+        if any_wireless_adapter_present() {
+            return PreflightCheck::ok(hw);
+        }
+        return no_wifi();
+    }
+
+    if matches!(hw, ExpectedHardware::MeshtasticDaemon) {
+        return check_mesh_waterfall();
+    }
+
+    if matches!(
+        hw,
+        ExpectedHardware::GnssUart | ExpectedHardware::WardriveGnss
+    ) {
+        return open_gnss("cz-cap", hw).0;
+    }
+
+    if let Some(blocked) = passive_preflight(hw) {
+        return blocked;
     }
 
     let uart = read_uart();
@@ -722,16 +718,7 @@ pub fn check_preflight(hw: ExpectedHardware, mock: bool) -> PreflightCheck {
                         wifi_ready: false,
                     }
                 } else if uart.live {
-                    PreflightCheck {
-                        ready: false,
-                        expected: "14P Cap UART OFF (GPIO14 RF switch)".into(),
-                        detected: "14P Cap UART is ON (pin conflict)".into(),
-                        fix_hint: "Turn OFF 14P Cap UART in Settings".into(),
-                        can_pause_mesh: false,
-                        mesh_stage: MeshStage0::Generic,
-                        online_ready: false,
-                        wifi_ready: false,
-                    }
+                    cc1101_uart_conflict()
                 } else {
                     PreflightCheck::ok(hw)
                 }
@@ -896,7 +883,7 @@ fn check_mesh_waterfall() -> PreflightCheck {
         ready: false,
         expected: hw_label,
         detected: "meshtasticd service is stopped".into(),
-        fix_hint: "Confirm RP-SMA antenna, then [5] Start".into(),
+        fix_hint: "Attach the RP-SMA antenna first".into(),
         can_pause_mesh: false,
         mesh_stage: MeshStage0::ServiceStopped,
         online_ready: !stealth_active(),
@@ -922,7 +909,6 @@ mod tests {
         assert!(!wd_wrong.ready);
         assert!(wd_wrong.wifi_ready);
         assert_eq!(wd_wrong.detected, "Cap CC1101 + NFC (no GPS)");
-        assert!(wd_wrong.fix_hint.contains("[7] No-GPS"));
 
         let sub_uart = mock_preflight(ExpectedHardware::Cc1101Subghz, "uart-conflict");
         assert!(!sub_uart.ready);
