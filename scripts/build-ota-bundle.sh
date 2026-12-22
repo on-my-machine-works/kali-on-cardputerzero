@@ -245,7 +245,7 @@ for s in cz-kali-menu cz-kali-pkgs cz-usb-gadget cz-flipper-gadget cz-badusb \
          cz-ui-mode cz-hw-status cz-hdmi-hotplug cz-desktop-session cz-desktop-ctl \
          cz-desktop-bar cz-desktop-deps cz-tiling-tutorial gen-kali-wallpaper.py \
          cz-stealth cz-share cz-tunnel px cz-ota cz-cap-uart cz-ov cz-term80 cz-keyboard-layout cz-browser cz-pkg \
-         cz-camera cz-harden cz-vault; do
+         cz-camera cz-session cz-harden cz-vault; do
     install -m 755 "$REPO_ROOT/scripts/$s" "$PAYLOAD/usr/bin/$s"
     ln -sfn "../../bin/$s" "$PAYLOAD/usr/local/bin/$s"
 done
