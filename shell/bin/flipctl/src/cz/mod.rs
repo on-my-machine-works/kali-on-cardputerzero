@@ -43,6 +43,7 @@ pub mod render_demo;
 pub mod search_engine;
 #[cfg(feature = "slint")]
 pub mod security;
+pub mod session;
 #[cfg(feature = "slint")]
 pub mod soft_keys;
 #[cfg(feature = "slint")]

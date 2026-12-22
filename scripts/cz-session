@@ -1,0 +1,12 @@
+#!/bin/sh
+# `cz-session ...` is `czctl session ...`.
+if [ -n "${CZCTL_BIN:-}" ] && [ -x "$CZCTL_BIN" ]; then
+    exec "$CZCTL_BIN" session "$@"
+fi
+if [ -x /usr/bin/czctl ]; then
+    exec /usr/bin/czctl session "$@"
+fi
+if command -v czctl >/dev/null 2>&1; then
+    exec czctl session "$@"
+fi
+exec flipctl session "$@"

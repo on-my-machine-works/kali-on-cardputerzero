@@ -33,6 +33,9 @@ fn main() -> ExitCode {
     if args.first().map(String::as_str) == Some("open") {
         return open_bundle(args.get(1).map(String::as_str));
     }
+    if args.first().map(String::as_str) == Some("session") {
+        return cz::session::cli(&args[1..]);
+    }
     if args.first().map(String::as_str) == Some("reload") {
         return match flipper_ui::ipc::send(&flipper_ui::ipc::Request::Reload) {
             flipper_ui::ipc::Reply::Ok(_) => ExitCode::SUCCESS,
@@ -236,11 +239,13 @@ Kali Cyberdeck Shell for M5Stack CardputerZero (320x170 RGB565 + :8899 Web KVM)
 
 usage: czctl [--panel [--kms-device PATH]] [--png PATH]
        czctl open <FILE|cz:slug|fap:slug|m5:slug|slug>
+       czctl session <start [NAME]|stop|status|report [NAME]|list>
        czctl reload
        czctl sd-modes
        czctl sim-sel [physical|esim]
 
   open TARGET    put a bundle or installed app (e.g. cz:nfc, m5:nfc, nfc) on the panel
+  session CMD    manage engagement session blackbox and offline REPORT.md
   reload         refresh managed Web KVM, Stealth, theme, and desktop state immediately
   sd-modes       what the SD card supports and has selected: speeds, power
                  limit, current, command system. Asks the card with CMD6 in
