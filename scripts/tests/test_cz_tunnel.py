@@ -3400,6 +3400,51 @@ _cz_tunnel_precmd
             finally:
                 CZ_MOD.emergency_write = orig_ew
 
+    def test_tunnel_event_hooks_and_low_battery_edge_triggers(self) -> None:
+        hooks_dir = self.base / "hooks.d"
+        hooks_dir.mkdir(parents=True, exist_ok=True)
+        marker_dir = self.base / "hook-markers"
+        marker_dir.mkdir(parents=True, exist_ok=True)
+        power_dir = self.base / "power_supply"
+        bat0 = power_dir / "BAT0"
+        bat0.mkdir(parents=True, exist_ok=True)
+        (bat0 / "type").write_text("Battery\n", encoding="utf-8")
+        (bat0 / "status").write_text("Discharging\n", encoding="utf-8")
+        (bat0 / "capacity").write_text("18\n", encoding="utf-8")
+
+        log_file = self.base / "hook-events.log"
+        good_hook = hooks_dir / "10-record"
+        good_hook.write_text(
+            f"#!/bin/sh\nprintf '%s|%s|%s\\n' \"$CZ_TUNNEL_EVENT\" \"$CZ_TUNNEL_SCENE\" \"$CZ_TUNNEL_IFACE\" >> {log_file}\n",
+            encoding="utf-8",
+        )
+        good_hook.chmod(0o755)
+
+        for ignored_name, mode in ((".hidden", 0o755), ("20-skip.bak", 0o755), ("20-pkg.dpkg-old", 0o755), ("30-noexec", 0o644)):
+            p = hooks_dir / ignored_name
+            p.write_text(f"#!/bin/sh\necho BAD >> {log_file}\n", encoding="utf-8")
+            p.chmod(mode)
+
+        hook_env = self.env(
+            {
+                "CZ_TUNNEL_HOOKS_DIR": str(hooks_dir),
+                "CZ_TUNNEL_HOOK_STATE_DIR": str(marker_dir),
+                "CZ_TUNNEL_SYS_POWER": str(power_dir),
+            }
+        )
+        with patch_env(hook_env):
+            self.assertTrue(CZ_MOD.is_battery_low())
+            res = CZ_MOD.run_tunnel_hooks("up", scene="shield", iface="wg0")
+            self.assertEqual(res, [("10-record", 0)])
+            self.assertTrue(CZ_MOD._set_hook_marker("cz-tunnel-low-batt", True))
+            self.assertFalse(CZ_MOD._set_hook_marker("cz-tunnel-low-batt", True))
+            self.assertTrue((marker_dir / "cz-tunnel-low-batt").is_file())
+            CZ_MOD._set_hook_marker("cz-tunnel-low-batt", False)
+            self.assertFalse((marker_dir / "cz-tunnel-low-batt").exists())
+            self.assertTrue(CZ_MOD._set_hook_marker("cz-tunnel-low-batt", True))
+
+        self.assertEqual(log_file.read_text(encoding="utf-8").splitlines(), ["up|shield|wg0"])
+
 
 class patch_env:
     def __init__(self, new_env: dict[str, str]) -> None:

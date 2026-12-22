@@ -536,6 +536,138 @@ def notify_czctl() -> None:
             continue
 
 
+# ─── Tunnel Event Hook Runner ────────────────────────────────────────────────
+
+TUNNEL_HOOK_EVENTS = ("up", "down", "reconnect_fail", "low_batt")
+LOW_BATT_THRESHOLD_PCT = 20
+
+
+def tunnel_hooks_dir() -> Path:
+    return Path(os.environ.get("CZ_TUNNEL_HOOKS_DIR", "/etc/cz-hooks/tunnel-event.d"))
+
+
+def sys_power_dir() -> Path:
+    return Path(os.environ.get("CZ_TUNNEL_SYS_POWER", "/sys/class/power_supply"))
+
+
+def _hook_marker_dir() -> Path:
+    raw = os.environ.get("CZ_TUNNEL_HOOK_STATE_DIR", "").strip()
+    if raw:
+        return Path(raw)
+    if is_test_sandbox():
+        return run_dir()
+    uid_dir = Path("/run/user/1000")
+    if uid_dir.is_dir():
+        return uid_dir
+    return Path("/tmp")
+
+
+def _is_runnable_hook(entry: Path) -> bool:
+    name = entry.name
+    if not name or name.startswith("."):
+        return False
+    if ".dpkg-" in name or name.endswith(".bak"):
+        return False
+    try:
+        st = os.lstat(entry)
+    except OSError:
+        return False
+    if not stat.S_ISREG(st.st_mode):
+        return False
+    return bool(st.st_mode & 0o111) and os.access(entry, os.X_OK)
+
+
+def run_tunnel_hooks(event: str, scene: str = "", iface: str = "") -> list[tuple[str, int]]:
+    """Invoke executable regular files under /etc/cz-hooks/tunnel-event.d/ for link state transitions."""
+    if event not in TUNNEL_HOOK_EVENTS:
+        return []
+    if is_test_sandbox() and "CZ_TUNNEL_HOOKS_DIR" not in os.environ:
+        return []
+    hooks_root = tunnel_hooks_dir()
+    if not hooks_root.is_dir():
+        return []
+
+    try:
+        candidates = sorted(hooks_root.iterdir(), key=lambda p: p.name)
+    except OSError:
+        return []
+
+    env = dict(os.environ)
+    env["CZ_TUNNEL_EVENT"] = event
+    env["CZ_TUNNEL_SCENE"] = scene or ""
+    env["CZ_TUNNEL_IFACE"] = iface or ""
+
+    results: list[tuple[str, int]] = []
+    timeout_bin = shutil.which("timeout")
+    for hook in candidates:
+        if not _is_runnable_hook(hook):
+            continue
+        argv = [timeout_bin, "3s", str(hook)] if timeout_bin else [str(hook)]
+        try:
+            proc = subprocess.run(
+                argv,
+                env=env,
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                timeout=4.0,
+                check=False,
+            )
+            rc = proc.returncode
+        except subprocess.TimeoutExpired:
+            rc = 124
+        except OSError:
+            rc = 127
+        if rc != 0:
+            print(f"cz-tunnel: hook {hook.name} ({event}) exited {rc}", file=sys.stderr)
+        results.append((hook.name, rc))
+    return results
+
+
+def is_battery_low(threshold: int = LOW_BATT_THRESHOLD_PCT) -> bool:
+    """Return True when a system battery is discharging at or below threshold percent."""
+    root = sys_power_dir()
+    if not root.is_dir():
+        return False
+    try:
+        entries = sorted(root.iterdir(), key=lambda p: p.name)
+    except OSError:
+        return False
+    for ps in entries:
+        try:
+            ps_type = (ps / "type").read_text(encoding="utf-8").strip().lower()
+            if ps_type != "battery":
+                continue
+            status = (ps / "status").read_text(encoding="utf-8").strip().lower()
+            if status != "discharging":
+                continue
+            cap = int((ps / "capacity").read_text(encoding="utf-8").strip())
+            if cap <= threshold:
+                return True
+        except (OSError, ValueError):
+            continue
+    return False
+
+
+def _set_hook_marker(marker_name: str, active: bool) -> bool:
+    """Track edge-triggered hook state in /run/user/1000/ or /tmp; return True on rising edge."""
+    path = _hook_marker_dir() / marker_name
+    try:
+        if active:
+            if path.is_file():
+                return False
+            atomic_write(path, f"{int(time.time())}\n", mode=0o644)
+            return True
+        path.unlink(missing_ok=True)
+    except OSError:
+        pass
+    return False
+
+
+def _state_hook_iface(st: dict[str, Any]) -> str:
+    return str(st.get("tun_iface") or st.get("interface") or "")
+
+
 def _fake_net_state_path() -> Path | None:
     raw = os.environ.get("CZ_TUNNEL_FAKE_NET_STATE", "").strip()
     return Path(raw) if raw else None
@@ -4959,9 +5091,12 @@ def teardown_locked(
     reason: str = "manual-down",
     *,
     notify: bool = True,
+    run_hooks: bool = True,
     state_override: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     prev = dict(state_override) if state_override is not None else read_state()
+    prev_scene = str(prev.get("scene") or "")
+    prev_iface = _state_hook_iface(prev)
     prev_sw = dict(prev.get("switches") or {})
     owned = dict(prev.get("owned") or default_owned_resources())
     if prev.get("lan0_unmanaged"):
@@ -5036,12 +5171,23 @@ def teardown_locked(
                 raise
             state_path().unlink(missing_ok=True)
             next_state = {**default_off_state(), **off_payload}
+    _set_hook_marker("cz-tunnel-reconnect-fail", False)
+    _set_hook_marker("cz-tunnel-low-batt", False)
     if notify:
         notify_czctl()
+        if run_hooks:
+            run_tunnel_hooks("down", scene=prev_scene, iface=prev_iface)
     return next_state
 
 
-def enter_killswitch_hold_on_failure_locked(st: dict[str, Any], failure_reason: str) -> dict[str, Any]:
+def enter_killswitch_hold_on_failure_locked(
+    st: dict[str, Any],
+    failure_reason: str,
+    *,
+    run_hooks: bool = True,
+) -> dict[str, Any]:
+    st_scene = str(st.get("scene") or "")
+    st_iface = _state_hook_iface(st)
     prev_sw = dict(st.get("switches") or {})
     owned = dict(st.get("owned") or default_owned_resources())
     if st.get("lan0_unmanaged"):
@@ -5099,6 +5245,8 @@ def enter_killswitch_hold_on_failure_locked(st: dict[str, Any], failure_reason: 
         emergency_inplace_ok=True,
     )
     notify_czctl()
+    if run_hooks:
+        run_tunnel_hooks("reconnect_fail", scene=st_scene, iface=st_iface)
     return next_state
 
 
@@ -7148,15 +7296,25 @@ def cmd_up(args: argparse.Namespace) -> int:
             )
             raise
 
+        _set_hook_marker("cz-tunnel-reconnect-fail", False)
         notify_czctl()
+        hook_scene = str(st.get("scene") or scene)
+        hook_iface = _state_hook_iface(st)
         print(f"[{st['badge']}] {st['scene']} UP — {st['detail']}")
-        return 0
+    run_tunnel_hooks("up", scene=hook_scene, iface=hook_iface)
+    return 0
 
 
 def cmd_down(args: argparse.Namespace) -> int:
     require_root()
     with StateLock():
-        st = teardown_locked(keep_killswitch=args.keep_killswitch, reason="manual-down")
+        prev = read_state()
+        was_active = bool(prev.get("active") or prev.get("status") != "off")
+        prev_scene = str(prev.get("scene") or "")
+        prev_iface = _state_hook_iface(prev)
+        st = teardown_locked(keep_killswitch=args.keep_killswitch, reason="manual-down", run_hooks=False)
+    if was_active:
+        run_tunnel_hooks("down", scene=prev_scene, iface=prev_iface)
     if st["status"] == "killswitch-hold":
         print("[KILL] Tunnel stopped; strict kill-switch held active.")
     else:
@@ -7792,6 +7950,7 @@ def cmd_usb_event(args: argparse.Namespace) -> int:
     action = args.action.lower()
     iface = args.device.lower()
 
+    pending_hook: tuple[str, str, str] | None = None
     with StateLock():
         st = read_state()
         if not st.get("active"):
@@ -7812,10 +7971,11 @@ def cmd_usb_event(args: argparse.Namespace) -> int:
                 or (st.get("interface") == "usb0" and not usb_up)
             )
             if usb_lost:
-                teardown_locked(keep_killswitch=False, reason="usb-flip-auto-teardown")
-            return 0
-
-        if policy == "pause-wait":
+                teardown_locked(keep_killswitch=False, reason="usb-flip-auto-teardown", run_hooks=False)
+                pending_hook = ("down", str(st.get("scene") or ""), _state_hook_iface(st))
+            else:
+                return 0
+        elif policy == "pause-wait":
             cur_status = st.get("status")
             lan_lost = (iface.startswith("lan") and action in ("remove", "down")) or (
                 not lan_present and usb_up
@@ -7839,6 +7999,7 @@ def cmd_usb_event(args: argparse.Namespace) -> int:
                     emergency_inplace_ok=True,
                 )
                 notify_czctl()
+                pending_hook = ("down", str(st.get("scene") or ""), _state_hook_iface(st))
             elif lan_restored and cur_status == "wait-lan":
                 if st.get("scene") == "iot-tap":
                     _resume_iot_tap_lan0_locked(st)
@@ -7893,6 +8054,11 @@ def cmd_usb_event(args: argparse.Namespace) -> int:
                             emergency_inplace_ok=True,
                         )
                 notify_czctl()
+                resumed = read_state()
+                if resumed.get("status") in ("up", "portal-grace"):
+                    pending_hook = ("up", str(resumed.get("scene") or ""), _state_hook_iface(resumed))
+    if pending_hook is not None:
+        run_tunnel_hooks(*pending_hook)
     return 0
 
 
@@ -7901,6 +8067,7 @@ def cmd_reconcile(args: argparse.Namespace) -> int:
         return 1
     if not state_path().is_file():
         return 0
+    pending_hooks: list[tuple[str, str, str]] = []
     try:
         lock = StateLock(nonblock=bool(args.nonblock))
         with lock:
@@ -7926,12 +8093,24 @@ def cmd_reconcile(args: argparse.Namespace) -> int:
                 )
                 if sub.stdout.strip() == "auto-restart":
                     return 0
+            cur_scene = str(cur.get("scene") or "")
+            cur_iface = _state_hook_iface(cur)
             healthy, reason = inspect_runtime_health(cur)
-            if not healthy and sw.get("killswitch") == "strict":
-                enter_killswitch_hold_on_failure_locked(cur, reason)
-                _verify_killswitch_hold_firewall()
+            if not healthy:
+                if sw.get("killswitch") == "strict":
+                    enter_killswitch_hold_on_failure_locked(cur, reason, run_hooks=False)
+                    _verify_killswitch_hold_firewall()
+                    pending_hooks.append(("reconnect_fail", cur_scene, cur_iface))
+                elif _set_hook_marker("cz-tunnel-reconnect-fail", True):
+                    pending_hooks.append(("reconnect_fail", cur_scene, cur_iface))
+            else:
+                _set_hook_marker("cz-tunnel-reconnect-fail", False)
+            if _set_hook_marker("cz-tunnel-low-batt", is_battery_low()):
+                pending_hooks.append(("low_batt", cur_scene, cur_iface))
     except BlockingIOError:
         return 0
+    for ev, sc, ifc in pending_hooks:
+        run_tunnel_hooks(ev, scene=sc, iface=ifc)
     return 0
 
 
