@@ -241,6 +241,58 @@ pub fn write_ext_5v(on: bool) -> io::Result<()> {
     fs::write(&p, if on { "1" } else { "0" })
 }
 
+/// The rails and pin switches that a person may set by hand.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Rail {
+    Grove5v,
+    /// On connects the Grove pins to I2C, off to the UART.
+    GroveI2c,
+    Ext5v,
+}
+
+impl Rail {
+    fn led(self) -> &'static str {
+        match self {
+            Self::Grove5v => LED_GROVE_5V,
+            Self::GroveI2c => LED_GROVE_FUN,
+            Self::Ext5v => LED_EXT_5V,
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum RailError {
+    /// A Cap app holds the lock.
+    Busy(String),
+    /// The CC1101 + NFC Cap shares the SPI bus of the display. Without power it freezes the screen.
+    SharedSpi,
+    Io(String),
+}
+
+/// Sets one rail. It holds the Cap lock meanwhile, so no Cap app loses its power or its pins.
+pub fn set_rail(app: &str, rail: Rail, on: bool) -> Result<(), RailError> {
+    let _lock = CapLock::acquire_with_cap(app, "rails").map_err(|e| {
+        if e.kind() == io::ErrorKind::WouldBlock {
+            RailError::Busy(e.to_string())
+        } else {
+            RailError::Io(e.to_string())
+        }
+    })?;
+    if rail == Rail::Ext5v && spidev_nfc_present() {
+        if !on {
+            return Err(RailError::SharedSpi);
+        }
+        auto_heal_shared_spi0_rail();
+    }
+    fs::write(sysfs_root().join(rail.led()), if on { "1" } else { "0" })
+        .map_err(|e| RailError::Io(e.to_string()))?;
+    if read_led(rail.led()) == Some(on) {
+        Ok(())
+    } else {
+        Err(RailError::Io("the rail did not change".into()))
+    }
+}
+
 pub fn exit_code_for_io(err: &io::Error) -> i32 {
     if err.kind() == io::ErrorKind::WouldBlock {
         3
@@ -738,6 +790,48 @@ mod tests {
             fs::read_to_string(dir.join(LED_EXT_5V)).unwrap().trim(),
             "1"
         );
+
+        std::env::remove_var("CZ_CAP_SYSFS_ROOT");
+        std::env::remove_var("CZ_CAP_LOCK");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_rail_changes_only_while_no_cap_app_needs_it() {
+        let _g = ENV_LOCK.lock().unwrap();
+        let dir = make_fake_sysfs("rail", "1", false);
+        for led in [LED_GROVE_5V, LED_GROVE_FUN] {
+            fs::create_dir_all(dir.join(led).parent().unwrap()).unwrap();
+            fs::write(dir.join(led), "0").unwrap();
+        }
+        std::env::set_var("CZ_CAP_SYSFS_ROOT", &dir);
+        std::env::set_var("CZ_CAP_LOCK", dir.join("cz-cap.lock"));
+
+        set_rail("test", Rail::Grove5v, true).unwrap();
+        set_rail("test", Rail::GroveI2c, true).unwrap();
+        set_rail("test", Rail::Ext5v, false).unwrap();
+        let rails = read_rails();
+        assert_eq!(rails.grove_5v_out, Some(true));
+        assert_eq!(rails.grove_fun, Some(true));
+        assert_eq!(rails.ext_5v_out, Some(false));
+        assert!(!lock_status().locked);
+
+        let other = CapLock::acquire("cz-loramon").unwrap();
+        assert!(
+            matches!(set_rail("test", Rail::Grove5v, false), Err(RailError::Busy(m)) if m.contains("cz-loramon"))
+        );
+        drop(other);
+        assert_eq!(read_rails().grove_5v_out, Some(true));
+
+        // The CC1101 + NFC Cap keeps its power even when no app uses it.
+        fs::write(dir.join(LED_EXT_5V), "1").unwrap();
+        fs::create_dir_all(dir.join("dev")).unwrap();
+        fs::write(dir.join("dev/spidev0.2"), "").unwrap();
+        assert_eq!(
+            set_rail("test", Rail::Ext5v, false),
+            Err(RailError::SharedSpi)
+        );
+        assert_eq!(read_rails().ext_5v_out, Some(true));
 
         std::env::remove_var("CZ_CAP_SYSFS_ROOT");
         std::env::remove_var("CZ_CAP_LOCK");
