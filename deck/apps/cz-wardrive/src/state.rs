@@ -10,6 +10,7 @@ use cz_kit::model::{Chip, Kv, Row, Softkey, Tone};
 use cz_kit::nav::{ListNav, ViewStack};
 use cz_kit::screen::{Body, Col, Detail, Screen, Table};
 
+use crate::gpx::{self, TrackPoint};
 use crate::parse::{RadioType, Sighting};
 use crate::wigle;
 
@@ -19,6 +20,7 @@ pub const TITLE: &str = "Wardrive";
 pub const MAX_WIFI: usize = 512;
 pub const MAX_BLE: usize = 256;
 pub const MAX_LOG_LINES: usize = 200;
+pub const MAX_TRACK_POINTS: usize = 4096;
 
 const LIST_COLS: &[Col] = &[("Nearby", 6, 236, false)];
 
@@ -48,6 +50,7 @@ pub enum Effect {
     StartSurvey,
     StopSurvey,
     SaveCsv,
+    SaveGpx,
     PushHub(Target),
     LaunchZmx,
 }
@@ -137,6 +140,7 @@ pub struct Model {
     pub toast: String,
     pub uart_live: bool,
     entries: HashMap<String, StoredEntry>,
+    track: VecDeque<TrackPoint>,
     seq: u64,
     pub logs: VecDeque<String>,
     pub pre_nav: ListNav,
@@ -182,6 +186,7 @@ impl Model {
             toast: String::new(),
             uart_live: false,
             entries: HashMap::new(),
+            track: VecDeque::new(),
             seq: 0,
             logs: VecDeque::with_capacity(MAX_LOG_LINES),
             pre_nav,
@@ -375,6 +380,50 @@ impl Model {
 
     pub fn all_entries(&self) -> Vec<Sighting> {
         self.sorted_entries()
+    }
+
+    pub fn record_fix(&mut self, fix: &GnssFix) {
+        if fix.mode == FixMode::NoFix {
+            return;
+        }
+        let (Some(lat), Some(lon)) = (fix.lat, fix.lon) else {
+            return;
+        };
+        if !gpx::valid_coord(lat, lon) {
+            return;
+        }
+        let time = fix
+            .utc_time
+            .as_deref()
+            .and_then(gpx::normalize_gpx_time)
+            .or_else(|| fix.epoch_secs.map(cz_cap::gpsd::format_utc_rfc3339));
+        let ele = fix.alt_m.filter(|v| v.is_finite());
+        if let Some(last) = self.track.back() {
+            if (last.lat - lat).abs() < 1e-7
+                && (last.lon - lon).abs() < 1e-7
+                && last.time == time
+            {
+                return;
+            }
+        }
+        if self.track.len() >= MAX_TRACK_POINTS {
+            self.track.pop_front();
+        }
+        self.track.push_back(TrackPoint {
+            lat,
+            lon,
+            ele,
+            time,
+            name: None,
+        });
+    }
+
+    pub fn track_points(&self) -> Vec<TrackPoint> {
+        if !self.track.is_empty() {
+            return self.track.iter().cloned().collect();
+        }
+        let entries = self.all_entries();
+        gpx::track_points_from_sightings(&entries)
     }
 
     fn toggle_help(&mut self) {
@@ -595,6 +644,7 @@ impl Model {
             View::Raw => match key {
                 DeckKey::Enter | DeckKey::Soft(1) => vec![Effect::SaveCsv],
                 DeckKey::Soft(2) => vec![Effect::LaunchZmx],
+                DeckKey::Soft(3) => vec![Effect::SaveGpx],
                 DeckKey::Up => {
                     self.raw_nav.up();
                     Vec::new()
@@ -1001,7 +1051,7 @@ impl Model {
                         close,
                         Softkey::new("Save"),
                         Softkey::new("zmx"),
-                        Softkey::none(),
+                        Softkey::new("GPX"),
                         Softkey::new("Help"),
                     ],
                     busy: self.running,
@@ -1017,7 +1067,7 @@ impl Model {
                     Kv::new("What", "Log nearby Wi-Fi & BLE with GPS tags"),
                     Kv::new("Hardware", "Built-in Wi-Fi/BLE + optional Cap GPS"),
                     Kv::new("Keys", "D-Pad Move · Enter Open · 4-8 Keys"),
-                    Kv::new("Storage", "WiGLE CSV in Vault, or temp RAM"),
+                    Kv::new("Storage", "CSV in Vault/RAM, GPX in Vault"),
                     Kv::new("Tip", "Plug USB Wi-Fi for handshake mode"),
                 ];
                 Screen {

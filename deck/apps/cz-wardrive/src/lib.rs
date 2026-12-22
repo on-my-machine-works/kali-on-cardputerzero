@@ -353,6 +353,7 @@ impl Inner {
                 Effect::StartSurvey => self.start_survey(),
                 Effect::StopSurvey => self.stop_survey(),
                 Effect::SaveCsv => self.save_csv(),
+                Effect::SaveGpx => self.save_gpx(),
                 Effect::PushHub(target) => match self.hub.push(target) {
                     Ok(_) => self.model.push_log("pushed target to cz-hub"),
                     Err(e) => {
@@ -448,6 +449,10 @@ impl Inner {
                                             )
                                         });
                                     post(move |i| {
+                                        let is_tpv = matches!(ev, cz_cap::gpsd::GpsdEvent::Tpv);
+                                        if is_tpv {
+                                            i.model.record_fix(&snap);
+                                        }
                                         i.model.fix = snap;
                                         if let Some(l) = log_line {
                                             i.model.push_log(l);
@@ -498,6 +503,8 @@ impl Inner {
         for line in gps_text.lines() {
             parse_gpsd_line(line, &mut self.model.fix);
         }
+        let fix_snap = self.model.fix.clone();
+        self.model.record_fix(&fix_snap);
         match self.model.mode {
             CaptureMode::Passive => {
                 let iw_text = cz_runner::fixture::read_fixture("wardrive/iw_scan.txt")
@@ -707,6 +714,27 @@ impl Inner {
             }
             Err(e) => {
                 self.model.toast = cz_kit::fit(&format!("Loot: {e}"), 24);
+            }
+        }
+    }
+
+    fn save_gpx(&mut self) {
+        let points = self.model.track_points();
+        if points.is_empty() {
+            self.model.toast = "No GPS fixes".into();
+            self.model.push_log("gpx export skipped: no valid GNSS fixes");
+            return;
+        }
+        let stamp = cz_kit::system::stamp_now();
+        let track_name = format!("cz-wardrive {stamp}");
+        match gpx::export_gpx_track(&stamp, &track_name, &points) {
+            Ok(path) => {
+                self.model.toast = format!("Saved GPX ({})", points.len());
+                self.model.push_log(format!("wrote {}", path.display()));
+            }
+            Err(e) => {
+                self.model.toast = cz_kit::system::save_error("GPX", &e.to_string(), 24);
+                self.model.push_log(format!("gpx err: {e}"));
             }
         }
     }
