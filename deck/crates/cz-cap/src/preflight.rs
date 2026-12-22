@@ -129,8 +129,8 @@ fn mock_preflight(hw: ExpectedHardware, raw: &str) -> PreflightCheck {
             if matches!(hw, ExpectedHardware::MeshtasticDaemon) {
                 return PreflightCheck {
                     ready: false,
-                    expected: "Needs Cap LoRa-1262 (or USB node)".into(),
-                    detected: "Detected: Cap CC1101 + NFC".into(),
+                    expected: "Cap LoRa-1262 (or USB node)".into(),
+                    detected: "Cap CC1101 + NFC".into(),
                     fix_hint: "Power off, attach LoRa Cap or USB node".into(),
                     can_pause_mesh: false,
                     mesh_stage: MeshStage0::WrongHardware,
@@ -251,7 +251,7 @@ fn mock_preflight(hw: ExpectedHardware, raw: &str) -> PreflightCheck {
         },
         _ if matches!(hw, ExpectedHardware::MeshtasticDaemon) => PreflightCheck {
             ready: false,
-            expected: "Needs Cap LoRa-1262 (or USB node)".into(),
+            expected: "Cap LoRa-1262 (or USB node)".into(),
             detected: "No LoRa Cap or USB node detected".into(),
             fix_hint: "Attach Cap LoRa-1262 or USB Mesh node".into(),
             can_pause_mesh: false,
@@ -799,7 +799,7 @@ fn check_mesh_waterfall() -> PreflightCheck {
                 .unwrap_or_else(|| "another Cap app".into());
             return PreflightCheck {
                 ready: false,
-                expected: "Needs Cap LoRa-1262 (or USB node)".into(),
+                expected: "Cap LoRa-1262 (or USB node)".into(),
                 detected: format!("Radio busy: {holder}"),
                 fix_hint: "Close the other Cap app & retry".into(),
                 can_pause_mesh: false,
@@ -822,8 +822,8 @@ fn check_mesh_waterfall() -> PreflightCheck {
                 CapKind::Cc1101Nfc { .. } => {
                     return PreflightCheck {
                         ready: false,
-                        expected: "Needs Cap LoRa-1262 (or USB node)".into(),
-                        detected: "Detected: Cap CC1101 + NFC".into(),
+                        expected: "Cap LoRa-1262 (or USB node)".into(),
+                        detected: "Cap CC1101 + NFC".into(),
                         fix_hint: "Power off, attach LoRa Cap or USB node".into(),
                         can_pause_mesh: false,
                         mesh_stage: MeshStage0::WrongHardware,
@@ -834,7 +834,7 @@ fn check_mesh_waterfall() -> PreflightCheck {
                 CapKind::None => {
                     return PreflightCheck {
                         ready: false,
-                        expected: "Needs Cap LoRa-1262 (or USB node)".into(),
+                        expected: "Cap LoRa-1262 (or USB node)".into(),
                         detected: "No LoRa Cap or USB node detected".into(),
                         fix_hint: "Attach Cap LoRa-1262 or USB Mesh node".into(),
                         can_pause_mesh: false,
@@ -847,7 +847,7 @@ fn check_mesh_waterfall() -> PreflightCheck {
             Err(e) => {
                 return PreflightCheck {
                     ready: false,
-                    expected: "Needs Cap LoRa-1262 (or USB node)".into(),
+                    expected: "Cap LoRa-1262 (or USB node)".into(),
                     detected: e,
                     fix_hint: "Check Cap seating & retry".into(),
                     can_pause_mesh: false,
@@ -927,7 +927,7 @@ mod tests {
 
         let mesh_wrong = mock_preflight(ExpectedHardware::MeshtasticDaemon, "wrong-cap");
         assert_eq!(mesh_wrong.mesh_stage, MeshStage0::WrongHardware);
-        assert_eq!(mesh_wrong.detected, "Detected: Cap CC1101 + NFC");
+        assert_eq!(mesh_wrong.detected, "Cap CC1101 + NFC");
 
         let mesh_setup = mock_preflight(ExpectedHardware::MeshtasticDaemon, "setup-needed");
         assert_eq!(mesh_setup.mesh_stage, MeshStage0::SetupNeeded);
