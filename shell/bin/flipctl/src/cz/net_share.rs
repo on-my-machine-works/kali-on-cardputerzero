@@ -9,20 +9,20 @@ use flipper_ui::ui::DetailRow;
 use flipper_ui::watch::Watch;
 
 // The rows of a detail page, built as `mod detail` builds its own.
-fn row(label: &str, value: &str) -> DetailRow {
+pub(super) fn row(label: &str, value: &str) -> DetailRow {
     DetailRow { kind: 0, label: label.into(), value: value.into(), percent: 0, dim: false }
 }
 
-fn dim(label: &str, value: &str) -> DetailRow {
+pub(super) fn dim(label: &str, value: &str) -> DetailRow {
     DetailRow { dim: true, ..row(label, value) }
 }
 
-fn divider() -> DetailRow {
+pub(super) fn divider() -> DetailRow {
     DetailRow { kind: 1, ..row("", "") }
 }
 
 /// A full-width line with no value column.
-fn text(label: &str) -> DetailRow {
+pub(super) fn text(label: &str) -> DetailRow {
     DetailRow { kind: 3, ..row(label, "") }
 }
 

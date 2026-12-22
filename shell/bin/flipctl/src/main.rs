@@ -295,7 +295,7 @@ mod detail {
     use std::time::Duration;
 
     use flipper_ui::ota::{self, Build, Channel, Listing, Offer, Progress, Step};
-    use flipper_ui::sysinfo::{self, Battery, Disk, Route, System};
+    use flipper_ui::sysinfo::{self, Battery, Disk, System};
     use flipper_ui::ui::DetailRow;
     use flipper_ui::watch::Watch;
 
@@ -303,11 +303,6 @@ mod detail {
 
     fn row(label: &str, value: &str) -> DetailRow {
         DetailRow { kind: 0, label: label.into(), value: value.into(), percent: 0, dim: false }
-    }
-
-    /// A secondary row, in the dim tone.
-    fn dim(label: &str, value: &str) -> DetailRow {
-        DetailRow { dim: true, ..row(label, value) }
     }
 
     fn divider() -> DetailRow {
@@ -684,7 +679,7 @@ mod detail {
         System(Watch<System>),
         Desktop(Watch<flipper_ui::desktop::DesktopSnap>),
         Ethernet(Watch<Vec<flipper_ui::sysinfo::Iface>>),
-        Routing(flipper_ui::route_watch::RouteWatch),
+        Routing(flipper_ui::route_watch::RouteWatch, Watch<crate::cz::net_glance::Glance>),
         Disk(Watch<Disks>),
         Battery(Watch<Battery>),
         /// Not a poller: ModemManager says when something changes. See `mm`.
@@ -1434,7 +1429,10 @@ mod detail {
                     Vec::new(),
                     flipper_ui::sysinfo::ethernet,
                 )),
-                Detail::Routing => Live::Routing(flipper_ui::route_watch::RouteWatch::spawn()),
+                Detail::Routing => Live::Routing(
+                    flipper_ui::route_watch::RouteWatch::spawn(),
+                    crate::cz::net_glance::watch(),
+                ),
                 Detail::Disk => Live::Disk(Watch::spawn(
                     "watch-disk",
                     Duration::from_secs(5),
@@ -1472,7 +1470,8 @@ mod detail {
                 Live::System(w) => w.take_dirty(),
                 Live::Desktop(w) => w.take_dirty(),
                 Live::Ethernet(w) => w.take_dirty(),
-                Live::Routing(w) => w.take_dirty(),
+                // Both, or a change in one hides a change in the other.
+                Live::Routing(routes, glance) => routes.take_dirty() | glance.take_dirty(),
                 Live::Disk(w) => w.take_dirty(),
                 Live::Battery(w) => w.take_dirty(),
                 Live::Modem(m) => m.take_dirty(),
@@ -1493,7 +1492,9 @@ mod detail {
                 Live::Ethernet(_) => Vec::new(),
                 Live::System(w) => system_rows(&w.get()),
                 Live::Desktop(w) => crate::cz::desktop_hud::desktop_info_rows(&w.get()),
-                Live::Routing(w) => routing_rows(&w.get()),
+                Live::Routing(routes, glance) => {
+                    crate::cz::net_glance::rows(&glance.get(), &routes.get())
+                }
                 Live::Disk(w) => disk_rows(&w.get()),
                 Live::Battery(w) => battery_rows(&w.get()),
                 Live::Modem(m) => m.rows(),
@@ -1596,22 +1597,6 @@ mod detail {
                 _ => false,
             }
         }
-    }
-
-    /// routing.js: a "Default gateways:" heading, then one line per route.
-    fn routing_rows(routes: &[Route]) -> Vec<DetailRow> {
-        let mut out = vec![text("Default gateways:")];
-        if routes.is_empty() {
-            out.push(dim("No default routes", ""));
-            return out;
-        }
-        for r in routes {
-            out.push(row(&format!("{} via {}", r.family, r.dev), &r.gateway));
-            if let Some(m) = r.metric {
-                out.push(dim("metric", &m.to_string()));
-            }
-        }
-        out
     }
 
     /// One disk: a used/total line, then its bar.

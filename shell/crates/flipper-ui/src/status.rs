@@ -949,11 +949,27 @@ pub fn ipv4_all(want: &str) -> Vec<String> {
     ipv4_by_interface().remove(want).unwrap_or_default()
 }
 
-/// Every IPv4 address on the machine, by interface, from one `getifaddrs` walk.
+/// The first IPv4 address on one interface with its prefix length, as `ip` writes it.
+pub fn ipv4_cidr(want: &str) -> Option<String> {
+    let (_, addr, prefix) = ipv4_walk().into_iter().find(|(iface, ..)| iface == want)?;
+    Some(format!("{addr}/{prefix}"))
+}
+
+/// Every IPv4 address on the machine, by interface.
 pub(crate) fn ipv4_by_interface() -> std::collections::HashMap<String, Vec<String>> {
+    let mut found: std::collections::HashMap<String, Vec<String>> = Default::default();
+    for (iface, addr, _) in ipv4_walk() {
+        found.entry(iface).or_default().push(addr);
+    }
+    found
+}
+
+/// Interface, address and prefix length of every IPv4 address, from one `getifaddrs`
+/// walk.
+fn ipv4_walk() -> Vec<(String, String, u32)> {
     use std::ffi::CStr;
 
-    let mut found: std::collections::HashMap<String, Vec<String>> = Default::default();
+    let mut found = Vec::new();
     let mut head: *mut libc::ifaddrs = std::ptr::null_mut();
     // SAFETY: getifaddrs allocates the list and we free it below on every path.
     if unsafe { libc::getifaddrs(&mut head) } != 0 {
@@ -975,10 +991,15 @@ pub(crate) fn ipv4_by_interface() -> std::collections::HashMap<String, Vec<Strin
                 // bytes as they sit in memory. to_be_bytes() would reverse them on
                 // a little-endian host and turn 192.168.1.241 into 241.1.168.192.
                 let octets = sin.sin_addr.s_addr.to_ne_bytes();
-                found
-                    .entry(name.to_string())
-                    .or_default()
-                    .push(format!("{}.{}.{}.{}", octets[0], octets[1], octets[2], octets[3]));
+                let prefix = if entry.ifa_netmask.is_null() {
+                    32
+                } else {
+                    // SAFETY: the mask of an AF_INET address is a sockaddr_in too.
+                    let mask = unsafe { &*(entry.ifa_netmask as *const libc::sockaddr_in) };
+                    mask.sin_addr.s_addr.count_ones()
+                };
+                let addr = format!("{}.{}.{}.{}", octets[0], octets[1], octets[2], octets[3]);
+                found.push((name.to_string(), addr, prefix));
             }
         }
         cur = entry.ifa_next;

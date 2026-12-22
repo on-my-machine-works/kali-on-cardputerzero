@@ -28,6 +28,8 @@ pub mod mem_guard;
 #[cfg(feature = "slint")]
 pub mod menus;
 #[cfg(feature = "slint")]
+pub mod net_glance;
+#[cfg(feature = "slint")]
 pub mod net_share;
 #[cfg(feature = "slint")]
 pub mod packages;
