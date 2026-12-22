@@ -36,6 +36,7 @@ Cmnd_Alias CZ_NETWORK = \
     /usr/bin/systemctl start bluetooth, \
     /usr/bin/systemctl start meshtasticd.service, \
     /usr/bin/systemctl stop meshtasticd.service, \
+    /usr/bin/systemctl stop gpsd.service, \
     /usr/sbin/iw ^dev [a-zA-Z0-9_][a-zA-Z0-9_.-]{0,14} scan( passive)?$
 
 Cmnd_Alias CZ_DEVICE = \
