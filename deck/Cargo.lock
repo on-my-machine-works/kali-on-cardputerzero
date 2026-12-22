@@ -1054,6 +1054,13 @@ dependencies = [
 name = "cz-radio"
 version = "0.1.0"
 dependencies = [
+ "cz-cap",
+ "cz-hub",
+ "cz-kit",
+ "cz-runner",
+ "libc",
+ "serde",
+ "serde_json",
  "slint",
 ]
 

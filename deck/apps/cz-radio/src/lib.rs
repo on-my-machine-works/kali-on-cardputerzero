@@ -1,5 +1,7 @@
 //! Minimal multicall stub for `cz-radio`.
 
+pub mod hw;
+
 pub const APP: &str = "cz-radio";
 
 pub fn cli(_args: &[String]) -> Option<i32> {
