@@ -1,9 +1,9 @@
 //! RX-only auto-baud UART monitor, and the handoff to `tio`.
 
-use std::fs::{self, OpenOptions};
+use std::fs::{self, DirBuilder, OpenOptions};
 use std::io::{self, Read, Write};
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
-use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -671,12 +671,58 @@ fn find_executable(env_override: &str, candidates: &[&str], name: &str) -> Optio
     None
 }
 
-fn is_safe_dev_path(dev: &str) -> bool {
-    dev.starts_with('/')
-        && dev.len() <= 128
-        && dev
+pub const TIO_BAUDS: [u32; 11] = [
+    1_200, 2_400, 4_800, 9_600, 19_200, 38_400, 57_600, 115_200, 230_400, 460_800, 921_600,
+];
+
+pub fn is_valid_tio_baud(baud: u32) -> bool {
+    TIO_BAUDS.contains(&baud)
+}
+
+fn is_safe_segment(seg: &str) -> bool {
+    !seg.is_empty()
+        && seg != "."
+        && seg != ".."
+        && seg.as_bytes()[0].is_ascii_alphanumeric()
+        && seg
             .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'/' | b'_' | b'-' | b'.'))
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'.'))
+}
+
+pub fn is_safe_dev_path(dev: &str) -> bool {
+    if dev.len() > 128 || dev.ends_with('/') {
+        return false;
+    }
+    let Some(rel) = dev.strip_prefix("/dev/") else {
+        return false;
+    };
+    let parts: Vec<&str> = rel.split('/').collect();
+    if parts.is_empty() || !parts.iter().all(|s| is_safe_segment(s)) {
+        return false;
+    }
+    match parts.as_slice() {
+        [node] => {
+            for prefix in ["ttyUSB", "ttyACM", "ttyS", "ttyAMA"] {
+                if let Some(num) = node.strip_prefix(prefix) {
+                    return !num.is_empty() && num.len() <= 4 && num.bytes().all(|b| b.is_ascii_digit());
+                }
+            }
+            false
+        }
+        ["pts", num] => !num.is_empty() && num.len() <= 6 && num.bytes().all(|b| b.is_ascii_digit()),
+        ["serial", "by-id" | "by-path", name] => is_safe_segment(name),
+        _ => false,
+    }
+}
+
+fn is_safe_exec_path(path: &Path) -> bool {
+    let Some(s) = path.to_str() else {
+        return false;
+    };
+    path.is_absolute()
+        && !s.is_empty()
+        && s.len() <= 256
+        && !s.bytes().any(|b| b.is_ascii_control() || matches!(b, b'"' | b'\'' | b'\\'))
 }
 
 fn shell_quote(s: &str) -> String {
@@ -714,9 +760,86 @@ exec {} -- {} -b {} {}\n",
     )
 }
 
+fn verify_private_dir(path: &Path, expected_uid: u32) -> Result<(), String> {
+    let meta = fs::symlink_metadata(path).map_err(|e| format!("handoff stat {}: {e}", path.display()))?;
+    if meta.file_type().is_symlink() || !meta.file_type().is_dir() {
+        return Err("handoff runtime path is not a directory".into());
+    }
+    if meta.uid() != expected_uid {
+        return Err("handoff runtime dir owner mismatch".into());
+    }
+    if (meta.mode() & 0o077) != 0 {
+        return Err("handoff runtime dir must be mode 0700".into());
+    }
+    Ok(())
+}
+
+fn write_tio_handoff_script_in(
+    runtime_root: &Path,
+    expected_uid: u32,
+    term_bin: &Path,
+    tio_bin: &Path,
+    baud: u32,
+    dev: &str,
+) -> Result<PathBuf, String> {
+    if !runtime_root.is_absolute()
+        || runtime_root == Path::new("/tmp")
+        || runtime_root.starts_with("/var/tmp")
+    {
+        return Err("refusing unprotected handoff runtime path".into());
+    }
+    verify_private_dir(runtime_root, expected_uid)?;
+
+    let dir = runtime_root.join("cz-probe");
+    if !dir.exists() {
+        DirBuilder::new()
+            .mode(0o700)
+            .create(&dir)
+            .map_err(|e| format!("handoff dir: {e}"))?;
+    }
+    fs::set_permissions(&dir, fs::Permissions::from_mode(0o700))
+        .map_err(|e| format!("handoff dir chmod: {e}"))?;
+    verify_private_dir(&dir, expected_uid)?;
+
+    let content = build_tio_launcher_script(term_bin, tio_bin, baud, dev);
+    let tmp_path = dir.join(format!(".uart-tio.{}.fap.sh", std::process::id()));
+    let _ = fs::remove_file(&tmp_path);
+    let mut file = OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o700)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC)
+        .open(&tmp_path)
+        .map_err(|e| format!("handoff script open: {e}"))?;
+    if let Err(e) = file
+        .write_all(content.as_bytes())
+        .and_then(|()| file.set_permissions(fs::Permissions::from_mode(0o700)))
+        .and_then(|()| file.flush())
+    {
+        drop(file);
+        let _ = fs::remove_file(&tmp_path);
+        return Err(format!("handoff script write: {e}"));
+    }
+    drop(file);
+
+    let script_path = dir.join("uart-tio.fap.sh");
+    if fs::symlink_metadata(&script_path)
+        .ok()
+        .is_some_and(|m| m.file_type().is_symlink())
+    {
+        let _ = fs::remove_file(&tmp_path);
+        return Err("refusing symlinked handoff script".into());
+    }
+    fs::rename(&tmp_path, &script_path).map_err(|e| {
+        let _ = fs::remove_file(&tmp_path);
+        format!("handoff script commit: {e}")
+    })?;
+    Ok(script_path)
+}
+
 /// The caller closes its `UartSession` first: tio needs the port to itself.
 pub fn launch_tio_in_cz_term(dev: &str, baud: u32) -> Result<String, String> {
-    if !is_safe_dev_path(dev) || baud == 0 {
+    if !is_safe_dev_path(dev) || !is_valid_tio_baud(baud) {
         return Err("invalid serial target".into());
     }
     let tio_bin = find_executable(
@@ -731,15 +854,16 @@ pub fn launch_tio_in_cz_term(dev: &str, baud: u32) -> Result<String, String> {
         "cz-term",
     )
     .ok_or_else(|| "cz-term not installed".to_string())?;
+    if !is_safe_exec_path(&tio_bin) || !is_safe_exec_path(&term_bin) {
+        return Err("invalid launcher executable path".into());
+    }
 
     if let Some(sock_path) = std::env::var_os("FLIPCTL_SOCKET").filter(|s| !s.is_empty()) {
-        let dir = cz_cap::user_runtime_dir().join("cz-probe");
-        fs::create_dir_all(&dir).map_err(|e| format!("handoff dir: {e}"))?;
-        let script_path = dir.join("uart-tio.fap.sh");
-        let content = build_tio_launcher_script(&term_bin, &tio_bin, baud, dev);
-        fs::write(&script_path, content).map_err(|e| format!("handoff script: {e}"))?;
-        fs::set_permissions(&script_path, fs::Permissions::from_mode(0o700))
-            .map_err(|e| format!("handoff chmod: {e}"))?;
+        // SAFETY: `getuid` has no preconditions.
+        let uid = unsafe { libc::getuid() };
+        let runtime_root = PathBuf::from(format!("/run/user/{uid}"));
+        let script_path =
+            write_tio_handoff_script_in(&runtime_root, uid, &term_bin, &tio_bin, baud, dev)?;
         cz_runner::register_temp(script_path.clone());
 
         let mut stream =
@@ -911,5 +1035,75 @@ $GPRMC,120000.00,A,3746.4940,N,12225.1640,W,0.0,0.0,211226,,,A*6B\r\n";
         );
         assert!(script.contains("# fbdev = \"/usr/bin/cz-term\""));
         assert!(script.contains("exec '/usr/bin/cz-term' -- '/usr/bin/tio' -b '115200' '/dev/ttyUSB0'"));
+    }
+
+    #[test]
+    fn strict_dev_baud_and_private_runtime_handoff_validation() {
+        for ok_dev in [
+            "/dev/ttyUSB0",
+            "/dev/ttyACM1",
+            "/dev/ttyS0",
+            "/dev/ttyAMA0",
+            "/dev/pts/4",
+            "/dev/serial/by-id/usb-FTDI_FT232R_USB_UART-if00-port0",
+        ] {
+            assert!(is_safe_dev_path(ok_dev), "expected valid serial dev: {ok_dev}");
+        }
+        for bad_dev in [
+            "",
+            "ttyUSB0",
+            "/etc/passwd",
+            "/tmp/ttyUSB0",
+            "/var/tmp/ttyUSB0",
+            "/dev/../etc/passwd",
+            "/dev/sda",
+            "/dev/null",
+            "/dev/ttyUSB",
+            "/dev/ttyUSB0/",
+            "/dev/ttyUSB0;id",
+            "/dev/ttyUSB0\"x",
+            "/dev/.ttyUSB0",
+        ] {
+            assert!(!is_safe_dev_path(bad_dev), "expected rejected dev: {bad_dev}");
+        }
+        assert!(is_valid_tio_baud(9_600) && is_valid_tio_baud(115_200));
+        for bad_baud in [0, 1, 75, 12_345, 999_999_999] {
+            assert!(!is_valid_tio_baud(bad_baud), "expected rejected baud: {bad_baud}");
+        }
+        assert_eq!(
+            launch_tio_in_cz_term("/etc/passwd", 115_200).unwrap_err(),
+            "invalid serial target"
+        );
+        assert_eq!(
+            launch_tio_in_cz_term("/dev/ttyUSB0", 12_345).unwrap_err(),
+            "invalid serial target"
+        );
+
+        let uid = unsafe { libc::getuid() };
+        let term = Path::new("/usr/bin/cz-term");
+        let tio = Path::new("/usr/bin/tio");
+        assert!(write_tio_handoff_script_in(Path::new("/tmp"), uid, term, tio, 115_200, "/dev/ttyUSB0").is_err());
+        assert!(write_tio_handoff_script_in(Path::new("/var/tmp"), uid, term, tio, 115_200, "/dev/ttyUSB0").is_err());
+        assert!(write_tio_handoff_script_in(Path::new("/var/tmp/cz-probe-rt"), uid, term, tio, 115_200, "/dev/ttyUSB0").is_err());
+
+        let base = std::env::temp_dir().join(format!("cz-probe-rt-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&base);
+        fs::create_dir_all(&base).unwrap();
+        fs::set_permissions(&base, fs::Permissions::from_mode(0o755)).unwrap();
+        assert!(
+            write_tio_handoff_script_in(&base, uid, term, tio, 115_200, "/dev/ttyUSB0").is_err(),
+            "world-readable 0755 runtime root must be rejected"
+        );
+
+        fs::set_permissions(&base, fs::Permissions::from_mode(0o700)).unwrap();
+        let script_path =
+            write_tio_handoff_script_in(&base, uid, term, tio, 115_200, "/dev/ttyUSB0").unwrap();
+        let dir_mode = fs::symlink_metadata(base.join("cz-probe")).unwrap().mode() & 0o777;
+        let file_mode = fs::symlink_metadata(&script_path).unwrap().mode() & 0o777;
+        assert_eq!(dir_mode, 0o700);
+        assert_eq!(file_mode, 0o700);
+        let body = fs::read_to_string(&script_path).unwrap();
+        assert!(body.contains("exec '/usr/bin/cz-term' -- '/usr/bin/tio' -b '115200' '/dev/ttyUSB0'"));
+        let _ = fs::remove_dir_all(&base);
     }
 }
