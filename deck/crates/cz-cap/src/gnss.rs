@@ -478,6 +478,12 @@ mod tests {
             matches!(rx.recv_timeout(Duration::from_secs(8)), Ok(LinkEvent::Check(c)) if c.ready)
         );
         assert_eq!(b.rail(), "1");
+        // The fake gpsd has read the rail once it answers. A link that ends earlier turns the
+        // rail off first.
+        assert!(matches!(
+            rx.recv_timeout(Duration::from_secs(8)),
+            Ok(LinkEvent::Update { .. })
+        ));
         drop(link);
         assert!(b.rail_at_connect.try_iter().all(|rail| rail == "1"));
     }
