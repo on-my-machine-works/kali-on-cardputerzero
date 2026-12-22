@@ -3116,6 +3116,8 @@ struct WlApp {
     typed_keys: bool,
     /// What the app was last told about being hidden (`cz::app_notes`).
     told_hidden: Option<bool>,
+    /// The time it gets between being told that and being frozen.
+    drain: cz::app_notes::Drain,
     /// Which edge is the app's own top, so the bar goes there rather than on ours.
     rotate: flipper_ui::Rotate,
     /// Whether the app's `256x144` surface was showing upstream's virtual keyboard last turn.
@@ -3323,6 +3325,7 @@ fn start_hosted(
                 raw_keyboard: entry.raw_keyboard,
                 typed_keys: entry.typed_keys,
                 told_hidden: None,
+                drain: Default::default(),
                 rotate: entry.rotate,
                 vkb_prev: false,
                 vkb_state: cz::vkb::UpstreamVkb::new(),
@@ -7502,6 +7505,8 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
         // How fast each app's output runs, by what is looking at it: the panel, the
         // deck, or nothing. One IPC call per change, and none when nothing changed.
         #[cfg(feature = "wayland")]
+        let mut wl_draining = false;
+        #[cfg(feature = "wayland")]
         if let Some(host) = host.as_mut() {
             // Every app the deck is showing, since every one of them is on screen.
             let watched: Vec<String> = switcher
@@ -7517,7 +7522,15 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
                 // Freeze placed non-audio background apps via SIGSTOP so idle monitors
                 // and terminals burn 0.0% CPU while hidden or while the LCD is asleep,
                 // resuming immediately via SIGCONT when focused or shown in the deck.
-                app.session.set_paused(app.placed && !app.audio && !app.is_bundle && !visible);
+                // It is told first and runs on for a moment, so that it can close gpsd and
+                // release the Cap: a frozen app would keep both.
+                if app.placed && !app.audio && !app.is_bundle {
+                    let (dir, pid) = (host.display().0, app.session.pid());
+                    cz::app_notes::tell_hidden(dir, pid, !visible, &mut app.told_hidden);
+                    let freeze = app.drain.freeze(!visible, Instant::now());
+                    app.session.set_paused(freeze);
+                    wl_draining |= !visible && !freeze;
+                }
 
                 let want = if in_front && !typing && !cz.backlight.asleep() {
                     // An app in front that has drawn the same picture for a while is
@@ -7617,7 +7630,7 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
         let active_viewers = 0usize;
         let just_woke_lcd = cz.backlight.take_just_woke();
 
-        // Apps that are never frozen are told when nobody sees them, and the one in
+        // Apps that are never frozen are told here when nobody sees them, and the one in
         // front may ask for a dim panel.
         #[cfg(feature = "wayland")]
         {
@@ -13500,12 +13513,12 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
 
         let fast_ui = press.showing() || arrow.is_some();
         #[cfg(feature = "wayland")]
-        let wl_starting = wl_front.is_some() && !wl_drawn;
+        let wl_waiting = (wl_front.is_some() && !wl_drawn) || wl_draining;
         #[cfg(not(feature = "wayland"))]
-        let wl_starting = false;
+        let wl_waiting = false;
         // Poll at the interactive rate only while waiting for a possible peek.
         let busy_ui = alt.waiting
-            || wl_starting
+            || wl_waiting
             || switcher.as_ref().is_some_and(|s| s.animating())
             || installing.is_some()
             || uninstalling.is_some()
