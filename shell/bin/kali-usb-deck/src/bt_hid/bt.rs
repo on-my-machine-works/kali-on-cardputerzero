@@ -21,9 +21,11 @@ use std::time::Duration;
 use zbus::zvariant::{ObjectPath, OwnedObjectPath, OwnedValue, Value};
 use zbus::{interface, Connection, Proxy};
 
+use crate::stealth;
+
 /// Where this app's objects live on the bus.
 const ROOT: &str = "/flipctl/hid";
-/// What a scanning host sees the Flipper as: the advertisement holds 18 characters
+/// What a scanning host sees this device as: the advertisement holds 18 characters
 /// of name beside the flags, the service and the appearance.
 const NAME: &str = "Kali CZ HID";
 /// What a host reads once it connects, and keeps for the paired device: the
@@ -169,7 +171,7 @@ impl Advertisement {
     }
 
     /// Given here rather than included from the adapter, which has [`FULL_NAME`]: the
-    /// kernel cuts an included name past 10 characters down to "Flipper On".
+    /// kernel cuts an included name past 10 characters short.
     #[zbus(property)]
     fn local_name(&self) -> String {
         NAME.into()
@@ -189,7 +191,7 @@ impl Advertisement {
     fn release(&self) {}
 }
 
-/// Pairing without a code: the Flipper has no way to show or take one that the
+/// Pairing without a code: this app has no way to show or take one that the
 /// host's prompt would ask for.
 struct Agent;
 
@@ -361,6 +363,11 @@ fn run(rx: Receiver<Vec<u8>>, state: Arc<Mutex<String>>, subscribed: Arc<Mutex<b
         eprintln!("usb-keyboard-touchpad: Bluetooth: {why}");
         set("failed");
     };
+    // Stealth Mode allows no advertisement. The claim is what powers the radio, so it
+    // is asked before that, before advertising, and for as long as this runs.
+    if stealth::active() {
+        return set(stealth::LOCKED);
+    }
     // Held for as long as the thread runs: closing it gives the radio back
     let _claim = match flipctl_app::claim("bt-hid") {
         Ok(c) => c,
@@ -370,12 +377,15 @@ fn run(rx: Receiver<Vec<u8>>, state: Arc<Mutex<String>>, subscribed: Arc<Mutex<b
         Ok(c) => c,
         Err(e) => return fail(format!("D-Bus: {e}")),
     };
+    if stealth::active() {
+        return set(stealth::LOCKED);
+    }
     if let Err(e) = zbus::block_on(register(&conn)) {
         zbus::block_on(unregister(&conn));
         return fail(format!("BlueZ: {e}"));
     }
     set("ready");
-    loop {
+    while !stealth::active() {
         match rx.recv_timeout(Duration::from_millis(500)) {
             Ok(report) => {
                 let Some((&id, body)) = report.split_first() else { continue };
@@ -388,6 +398,7 @@ fn run(rx: Receiver<Vec<u8>>, state: Arc<Mutex<String>>, subscribed: Arc<Mutex<b
         }
     }
     zbus::block_on(unregister(&conn));
+    set(if stealth::active() { stealth::LOCKED } else { "idle" });
 }
 
 #[cfg(test)]

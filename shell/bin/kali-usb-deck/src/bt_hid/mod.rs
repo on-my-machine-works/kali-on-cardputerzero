@@ -3,8 +3,12 @@
 //! Forwards CardputerZero's physical 46-key keyboard (`a-z`, `A-Z`, `0-9`, `Sym`
 //! symbols, `Ctrl` chords, `Enter`, `Backspace`, `Delete`, and `Fn+Arrows`) directly
 //! over USB-C or Bluetooth LE HID without an on-screen virtual keyboard.
-//! `Fn+6` toggles between Live Keyboard mode and Mouse + Media mode; `Fn+8` switches
-//! between USB-C and Bluetooth; `Esc` closes the app.
+//!
+//! It starts connected to nothing: a USB-C connection stops the USB network and the
+//! header's 5V power, and a Bluetooth one advertises, so either is the user's to ask
+//! for, with `Enter` (or `Fn+5`) once the page has said so. `Fn+6` toggles between
+//! Live Keyboard mode and Mouse + Media mode; `Fn+8` lets go of one host and picks
+//! the other; `Fn+4` and `Esc` close the app.
 
 mod bt;
 mod hid;
@@ -20,10 +24,17 @@ use slint::ComponentHandle;
 use self::bt::Bluetooth;
 use self::usb::Usb;
 use crate::flipctl_pages::{BtHidWindow, FlipperTheme, PanelStatus};
+use crate::stealth;
+use crate::usb_arsenal::UsbArsenal;
 
 const TAP: Duration = Duration::from_millis(250);
 const TAP_TRAVEL: i32 = 40;
 const MOUSE_STEP: i8 = 14;
+/// How often Stealth Mode and what a USB connection would stop are looked at.
+const LOOK: Duration = Duration::from_secs(1);
+const IDLE: &str = "idle";
+const FAILED: &str = "failed";
+const PRESS_ENTER: &str = "Enter: Connect";
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 enum Link {
@@ -50,9 +61,30 @@ struct State {
     state: String,
     port: String,
     last_sent: String,
+    /// What connecting over USB-C would stop, for the page to say first.
+    pauses: String,
+    looked: Instant,
+    stealth: fn() -> bool,
+}
+
+/// What the `hid` claim takes away for as long as it is held.
+fn pauses(gadget: bool, header_5v: bool) -> String {
+    match (gadget, header_5v) {
+        (true, true) => "Pauses USB network (10.55.0.1), Cap 5V".into(),
+        (true, false) => "Pauses USB network (10.55.0.1)".into(),
+        (false, true) => "Pauses Cap 5V power".into(),
+        (false, false) => String::new(),
+    }
+}
+
+fn pauses_now() -> String {
+    let rail = std::fs::read_to_string("/sys/class/leds/ext_5v_out/brightness");
+    let header_5v = rail.is_ok_and(|v| v.trim().parse().is_ok_and(|v: u32| v > 0));
+    pauses(UsbArsenal::active_gadget_summary() != "HOST", header_5v)
 }
 
 impl State {
+    /// Connected to nothing: see the module's notes.
     fn new() -> State {
         let port = flipctl_app::device_port_name();
         #[cfg(not(test))]
@@ -60,7 +92,7 @@ impl State {
         #[cfg(test)]
         let ev = None;
         State {
-            usb: Some(Usb::start()),
+            usb: None,
             bt: None,
             ev,
             pad: TouchpadSource::open().ok(),
@@ -68,10 +100,49 @@ impl State {
             stroke: None,
             to_host: false,
             link: Link::Usb,
-            state: "waiting".into(),
+            state: IDLE.into(),
             port: if port.is_empty() { "USB-C".into() } else { port },
-            last_sent: "Ready for physical keystrokes".into(),
+            last_sent: PRESS_ENTER.into(),
+            pauses: pauses_now(),
+            looked: Instant::now(),
+            stealth: stealth::active,
         }
+    }
+
+    /// Whether a host is connected to, or being connected to.
+    fn live(&self) -> bool {
+        self.usb.is_some() || self.bt.is_some()
+    }
+
+    fn locked(&self) -> bool {
+        self.link == Link::Bluetooth && (self.stealth)()
+    }
+
+    /// Let go of the host. Closing the claim puts the USB network, the 5V power and
+    /// the radio back as they were.
+    fn release(&mut self, state: &str, note: &str) {
+        self.usb = None;
+        self.bt = None;
+        self.stroke = None;
+        self.pointer.reset();
+        self.state = state.into();
+        self.last_sent = note.into();
+    }
+
+    fn connect(&mut self) {
+        if self.live() {
+            return;
+        }
+        if self.locked() {
+            self.release(stealth::LOCKED, stealth::WHY);
+            return;
+        }
+        match self.link {
+            Link::Usb => self.usb = Some(Usb::start()),
+            Link::Bluetooth => self.bt = Some(Bluetooth::start()),
+        }
+        self.state = "starting".into();
+        self.last_sent = format!("Connecting to {}", self.link_name());
     }
 
     fn link_name(&self) -> String {
@@ -81,10 +152,25 @@ impl State {
         }
     }
 
-    fn switch_hint(&self) -> &'static str {
-        match self.link {
-            Link::Usb => "Fn+8: BT",
-            Link::Bluetooth => "Fn+8: USB",
+    /// The soft keys, which are `Fn+4` to `Fn+8` here: the bare digits are typed.
+    fn buttons(&self) -> [&'static str; 5] {
+        let connect = match (self.live(), self.locked()) {
+            (true, _) => "",
+            (false, true) => stealth::LOCKED,
+            (false, false) => "Connect",
+        };
+        let mode = if self.to_host { "Keys" } else { "Mouse" };
+        let other = if self.link == Link::Usb { "BT" } else { "USB" };
+        ["Close", connect, mode, "", other]
+    }
+
+    fn hint(&self) -> &str {
+        match (self.live(), self.link) {
+            (false, Link::Usb) => &self.pauses,
+            (false, Link::Bluetooth) if self.locked() => "Off while Stealth Mode is on",
+            (false, Link::Bluetooth) => "Visible to nearby devices while open",
+            (true, _) if self.to_host => "Arrows move, Enter clicks, 5/7 volume",
+            (true, _) => "",
         }
     }
 
@@ -92,22 +178,20 @@ impl State {
         self.to_host = !self.to_host;
         self.stroke = None;
         self.pointer.reset();
-        self.last_sent = if self.to_host {
-            "Mouse + Media mode active".into()
-        } else {
-            "Ready for physical keystrokes".into()
-        };
+        if self.live() {
+            self.last_sent = "Ready".into();
+        }
     }
 
+    /// The other host, not connected to yet: what that would stop is said first.
     fn switch(&mut self) {
         self.link = if self.link == Link::Usb { Link::Bluetooth } else { Link::Usb };
-        self.usb = None;
-        self.bt = None;
-        match self.link {
-            Link::Usb => self.usb = Some(Usb::start()),
-            Link::Bluetooth => self.bt = Some(Bluetooth::start()),
+        self.pauses = pauses_now();
+        if self.locked() {
+            self.release(stealth::LOCKED, stealth::WHY);
+        } else {
+            self.release(IDLE, PRESS_ENTER);
         }
-        self.last_sent = format!("Switched to {}", self.link_name());
     }
 
     fn send(&mut self, report: &[u8]) {
@@ -131,7 +215,11 @@ impl State {
 
     fn handle_typed(&mut self, tev: TypedEvent) -> bool {
         match tev {
-            TypedEvent::Esc => return false,
+            TypedEvent::Esc | TypedEvent::F4 => return false,
+            TypedEvent::F5 => {
+                self.connect();
+                return true;
+            }
             TypedEvent::F6 => {
                 self.toggle_mode();
                 return true;
@@ -143,6 +231,12 @@ impl State {
             _ => {}
         }
 
+        if !self.live() {
+            if tev == TypedEvent::Enter {
+                self.connect();
+            }
+            return true;
+        }
         if !self.to_host {
             match tev {
                 TypedEvent::Char(ch) => {
@@ -244,6 +338,9 @@ impl State {
     }
 
     fn touch(&mut self, t: Touch) -> bool {
+        if !self.live() {
+            return false;
+        }
         let previous = self.stroke.as_ref().map(|s| s.last);
         if t.down {
             let stroke = self.stroke.get_or_insert(Stroke {
@@ -271,12 +368,32 @@ impl State {
         false
     }
 
+    /// Once a second: end a Bluetooth connection when Stealth Mode comes on, and
+    /// unlock the page when it goes off. True when the page changed.
+    fn look(&mut self) -> bool {
+        let locked = self.locked();
+        if locked && (self.live() || self.state != stealth::LOCKED) {
+            self.release(stealth::LOCKED, stealth::WHY);
+            return true;
+        }
+        if !locked && self.state == stealth::LOCKED {
+            self.release(IDLE, PRESS_ENTER);
+            return true;
+        }
+        let pauses = if self.live() { self.pauses.clone() } else { pauses_now() };
+        std::mem::replace(&mut self.pauses, pauses) != self.pauses
+    }
+
     fn poll(&mut self) -> (bool, bool) {
+        let looked = self.looked.elapsed() >= LOOK && {
+            self.looked = Instant::now();
+            self.look()
+        };
         if self.ev.as_mut().is_some_and(EvdevSource::swallow_if_backlight_off) {
-            return (true, false);
+            return (true, looked);
         }
         let mut alive = true;
-        let mut changed = false;
+        let mut changed = looked;
         while let Some(tev) = self.ev.as_mut().and_then(EvdevSource::poll_typed) {
             changed = true;
             if !self.handle_typed(tev) {
@@ -293,9 +410,15 @@ impl State {
                 usb.state()
             }
             (None, Some(bt)) => bt.state(),
-            (None, None) => String::new(),
+            (None, None) => self.state.clone(),
         };
-        if state != self.state {
+        if state == FAILED && self.live() {
+            self.release(FAILED, "Enter: Try again");
+            changed = true;
+        } else if state != self.state {
+            if state == "ready" {
+                self.last_sent = "Ready".into();
+            }
             self.state = state;
             changed = true;
         }
@@ -308,7 +431,9 @@ fn apply(ui: &BtHidWindow, s: &State) {
     ui.set_link(s.link_name().as_str().into());
     ui.set_state(s.state.as_str().into());
     ui.set_last_sent(s.last_sent.as_str().into());
-    ui.set_switch_hint(s.switch_hint().into());
+    ui.set_hint(s.hint().into());
+    let buttons: Vec<slint::SharedString> = s.buttons().iter().map(|&b| b.into()).collect();
+    ui.set_buttons(slint::ModelRc::new(slint::VecModel::from(buttons)));
 }
 
 fn key(s: &mut State, key: Key, down: bool) -> bool {
@@ -338,7 +463,9 @@ fn key(s: &mut State, key: Key, down: bool) -> bool {
             let _ = s.handle_typed(TypedEvent::Backspace);
         }
         Key::View => {
-            if s.to_host {
+            if !s.live() {
+                s.connect();
+            } else if s.to_host {
                 s.tap_consumer(hid::VOLUME_DOWN);
                 s.last_sent = "Media: Volume -".into();
             }
@@ -416,11 +543,15 @@ mod tests {
         frame
     }
 
+    fn idle(stealth: fn() -> bool) -> State {
+        State { stealth, port: "USB-C1".into(), ..State::new() }
+    }
+
     #[test]
     fn both_modes_draw_and_type_directly() {
-        let mut s = State::new();
-        s.usb = None;
-        s.port = "USB-C1".into();
+        let mut s = idle(|| false);
+        shot(&s);
+        s.usb = Some(Usb::start());
         s.state = "ready".into();
         assert!(s.handle_typed(TypedEvent::Char('k')));
         assert_eq!(s.last_sent, "Sent: 'k'");
@@ -431,8 +562,61 @@ mod tests {
         s.state = "waiting".into();
         shot(&s);
         s.to_host = false;
-        s.state = "failed".into();
+        s.state = FAILED.into();
         shot(&s);
         assert!(!s.handle_typed(TypedEvent::Esc));
+        assert!(!s.handle_typed(TypedEvent::F4));
+        assert!(!key(&mut s, Key::Escape, true));
+    }
+
+    #[test]
+    fn nothing_is_claimed_until_it_is_asked_for() {
+        let mut s = idle(|| false);
+        assert!(!s.live());
+        assert_eq!(s.buttons(), ["Close", "Connect", "Mouse", "", "BT"]);
+        for typed in [TypedEvent::Char('8'), TypedEvent::Up, TypedEvent::F6, TypedEvent::F6] {
+            assert!(s.handle_typed(typed));
+            assert!(!s.live());
+        }
+        assert_eq!(s.last_sent, PRESS_ENTER);
+        // Picking the other host connects to neither.
+        assert!(s.handle_typed(TypedEvent::F8));
+        assert!(s.link == Link::Bluetooth && !s.live());
+        assert!(s.handle_typed(TypedEvent::F8));
+        assert!(s.link == Link::Usb && !s.live());
+        assert!(s.handle_typed(TypedEvent::Enter));
+        assert!(s.usb.is_some() && s.bt.is_none());
+        assert_eq!(s.buttons(), ["Close", "", "Mouse", "", "BT"]);
+    }
+
+    #[test]
+    fn stealth_mode_never_starts_bluetooth() {
+        let mut s = idle(|| true);
+        assert_eq!(s.buttons()[1], "Connect", "USB-C is not a radio");
+        assert!(s.handle_typed(TypedEvent::F8));
+        assert_eq!(s.buttons(), ["Close", "[LOCKED]", "Mouse", "", "USB"]);
+        assert_eq!((s.state.as_str(), s.last_sent.as_str()), (stealth::LOCKED, stealth::WHY));
+        for typed in [TypedEvent::Enter, TypedEvent::F5] {
+            assert!(s.handle_typed(typed));
+            assert!(!s.live());
+        }
+        assert!(key(&mut s, Key::View, true));
+        assert!(!s.live());
+        shot(&s);
+        s.stealth = || false;
+        assert!(s.look());
+        assert_eq!((s.state.as_str(), s.last_sent.as_str()), (IDLE, PRESS_ENTER));
+        s.stealth = || true;
+        assert!(s.look(), "coming on, it ends what Bluetooth was doing");
+        assert_eq!(s.state, stealth::LOCKED);
+    }
+
+    #[test]
+    fn the_page_says_what_usb_would_stop() {
+        assert_eq!(pauses(false, false), "");
+        assert!(pauses(true, false).contains("10.55.0.1"));
+        assert!(pauses(true, true).contains("Cap 5V"));
+        // The hint's row holds this many letters.
+        assert!(pauses(true, true).len() <= 48);
     }
 }
