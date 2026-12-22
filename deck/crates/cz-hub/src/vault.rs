@@ -1,8 +1,10 @@
 use std::io;
 use std::os::unix::fs::MetadataExt;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 const IMAGE: &str = "/var/lib/cz-vault/vault.img";
+const CONTAINER_CONF: &str = "/var/lib/cz-vault/container.conf";
+const WIPE_PIN: &str = "/var/lib/cz-vault/wipe-pin.json";
 const MAPPER: &str = "/dev/mapper/cz_vault";
 
 pub const LOCKED: &str = "Unlock Storage Vault first";
@@ -15,7 +17,48 @@ pub enum State {
 }
 
 pub fn state() -> State {
-    state_of(Path::new(IMAGE), Path::new(MAPPER))
+    state_from(
+        Path::new(IMAGE),
+        Path::new(CONTAINER_CONF),
+        Path::new(WIPE_PIN),
+        Path::new(MAPPER),
+    )
+}
+
+fn configured_container_in(conf: &Path, default_image: &Path) -> Option<PathBuf> {
+    let raw = std::fs::read_to_string(conf).ok()?;
+    for line in raw.lines() {
+        let trimmed = line.trim();
+        if trimmed.is_empty() || trimmed.starts_with('#') {
+            continue;
+        }
+        let val = trimmed
+            .strip_prefix("CONTAINER=")
+            .unwrap_or(trimmed)
+            .trim()
+            .trim_matches('"')
+            .trim_matches('\'');
+        if val.starts_with('/') {
+            let path = PathBuf::from(val);
+            if path != default_image {
+                return Some(path);
+            }
+        }
+        break;
+    }
+    None
+}
+
+fn state_from(image: &Path, conf: &Path, wipe_pin: &Path, mapper: &Path) -> State {
+    if configured_container_in(conf, image).is_some() {
+        return if mapper.exists() { State::Open } else { State::Locked };
+    }
+    let base = state_of(image, mapper);
+    if base == State::Off && wipe_pin.try_exists().unwrap_or(false) {
+        State::Locked
+    } else {
+        base
+    }
 }
 
 fn state_of(image: &Path, mapper: &Path) -> State {
@@ -56,5 +99,29 @@ mod tests {
         );
         assert_eq!(state_of(here, &gone), State::Locked);
         assert_eq!(state_of(here, here), State::Open);
+    }
+
+    #[test]
+    fn external_container_override_and_wipe_pin_report_locked_until_mapped() {
+        let tmp = std::env::temp_dir().join(format!("cz-hub-vault-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&tmp);
+        std::fs::create_dir_all(&tmp).unwrap();
+        let gone = tmp.join("missing.img");
+        let conf = tmp.join("container.conf");
+        let wipe = tmp.join("wipe-pin.json");
+        let mapped = tmp.join("mapped");
+        std::fs::write(&mapped, b"").unwrap();
+
+        assert_eq!(state_from(&gone, &conf, &wipe, &gone), State::Off);
+
+        std::fs::write(&conf, "CONTAINER=/media/kali/USB/vault.img\n").unwrap();
+        assert_eq!(state_from(&gone, &conf, &wipe, &gone), State::Locked);
+        assert_eq!(state_from(&gone, &conf, &wipe, &mapped), State::Open);
+
+        std::fs::remove_file(&conf).unwrap();
+        std::fs::write(&wipe, b"{}\n").unwrap();
+        assert_eq!(state_from(&gone, &conf, &wipe, &gone), State::Locked);
+
+        let _ = std::fs::remove_dir_all(&tmp);
     }
 }
