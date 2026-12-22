@@ -141,9 +141,7 @@ pub fn resolve(app_subdir: &str) -> io::Result<LootDir> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::sync::Mutex;
-
-    static ENV_LOCK: Mutex<()> = Mutex::new(());
+    use crate::ENV_LOCK;
 
     #[test]
     fn vault_states_resolve_with_tmpfs_fallback() {

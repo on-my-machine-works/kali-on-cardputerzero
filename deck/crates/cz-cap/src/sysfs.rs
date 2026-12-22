@@ -578,9 +578,7 @@ pub fn ensure_nfc_spidev() -> Result<bool, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::sync::Mutex;
-
-    static ENV_LOCK: Mutex<()> = Mutex::new(());
+    use crate::ENV_LOCK;
 
     fn make_fake_sysfs(tag: &str, ext5v: &str, with_spidev2: bool) -> PathBuf {
         let dir = std::env::temp_dir().join(format!("cz-cap-sysfs-{tag}-{}", std::process::id()));

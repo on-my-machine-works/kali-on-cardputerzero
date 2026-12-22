@@ -32,6 +32,10 @@ pub use sysfs::{
     LockOwner, LockStatus, RailStatus, UartStatus,
 };
 
+/// Tests that set or read `CZ_*` variables hold this: the environment is shared by all test threads.
+#[cfg(test)]
+pub(crate) static ENV_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
 pub fn encode_hex(bytes: &[u8]) -> String {
     let mut s = String::with_capacity(bytes.len() * 2);
     for &b in bytes {

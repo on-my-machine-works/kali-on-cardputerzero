@@ -614,6 +614,7 @@ mod tests {
 
     #[test]
     fn mock_probe_classifies_legacy_board() {
+        let _g = crate::ENV_LOCK.lock().unwrap();
         let report = run_probe(ProbeOptions {
             mock: Some(MockCap::Lora868Legacy),
             hold_ms: 0,
