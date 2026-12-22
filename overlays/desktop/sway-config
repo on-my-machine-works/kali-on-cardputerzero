@@ -26,7 +26,7 @@ client.urgent           #e04b5a #33141b #ffffff #e04b5a   #e04b5a
 
 # Wallpaper & virtual headless fallback geometry (used when VNC/always runs without HDMI)
 output * bg /usr/share/czctl/assets/kali-sway-wallpaper.png fill #0b0e14
-output HEADLESS-1 mode 1280x720@30Hz
+output HEADLESS-1 mode 1024x600@30Hz
 
 # Input routing:
 # - Ignore 1.9" handheld-only devices (`flipctl-remote-kbd` is for :8899 -> fb_lcd apps)

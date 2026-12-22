@@ -9,6 +9,8 @@ ENV_FILE="$XDG_RUNTIME_DIR/cz-desktop-env"
 AUDIO_STATE_FILE="$XDG_RUNTIME_DIR/cz-desktop-audio"
 CFG_DIR="/home/kali/.config/czctl"
 VNC_MODE_FILE="$CFG_DIR/desktop_vnc_mode"
+HEADLESS_MODE_FILE="$CFG_DIR/desktop_headless_mode"
+DEFAULT_HEADLESS_MODE="1024x600@30Hz"
 VNC_RUN_DIR="/run/user/1000"
 [[ -d "$VNC_RUN_DIR" ]] || VNC_RUN_DIR="/tmp"
 VNC_APPLIED="$VNC_RUN_DIR/cz-desktop-vnc.mode"
@@ -67,6 +69,22 @@ vnc_mode() {
         usb|lan) printf "%s" "$m" ;;
         *) printf "off" ;;
     esac
+}
+
+headless_mode() {
+    local raw="${CZ_HEADLESS_MODE:-}"
+    if [[ -z "$raw" && -r "$HEADLESS_MODE_FILE" ]]; then
+        raw="$(tr -d '[:space:]' < "$HEADLESS_MODE_FILE" 2>/dev/null || true)"
+    fi
+    if [[ "$raw" =~ ^[0-9]{3,4}x[0-9]{3,4}(@[0-9]+(\.[0-9]+)?Hz)?$ ]]; then
+        if [[ "$raw" == *@* ]]; then
+            printf "%s" "$raw"
+        else
+            printf "%s@30Hz" "$raw"
+        fi
+    else
+        printf "%s" "$DEFAULT_HEADLESS_MODE"
+    fi
 }
 
 # Keep the requested mode for retries, but warn if the previous listener may still be open.
@@ -186,6 +204,10 @@ case "$cmd" in
             printf 'export DISPLAY=%q\n' "${DISPLAY:-:0}"
         } > "$ENV_FILE"
         systemctl --user import-environment WAYLAND_DISPLAY SWAYSOCK DISPLAY XDG_CURRENT_DESKTOP XDG_SESSION_TYPE 2>/dev/null || true
+        hl_mode="$(headless_mode)"
+        if [[ "$hl_mode" != "$DEFAULT_HEADLESS_MODE" ]]; then
+            sway_exec output HEADLESS-1 mode "$hl_mode" >/dev/null 2>&1 || true
+        fi
         IFS='|' read -r _es _hdmi _cur <<<"$(find_sink_ids)"
         write_audio_state "${_cur:-speaker}"
         if [[ "$(vnc_mode)" != "off" ]]; then

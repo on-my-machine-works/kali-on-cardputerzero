@@ -698,7 +698,7 @@ pub fn step_resolution(forward: bool) -> bool {
 /// Auto means the size in the sway config.
 pub fn reset_headless_size() -> bool {
     let mode = match RESOLUTIONS[snapshot().res_idx % RESOLUTIONS.len()].1 {
-        "preferred" => "1280x720",
+        "preferred" => "1024x600",
         mode => mode,
     };
     sway_command(&format!("output HEADLESS-1 mode {mode}@30Hz"))
