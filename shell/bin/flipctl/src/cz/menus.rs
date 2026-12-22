@@ -567,7 +567,7 @@ pub static KALI_WIRELESS: Menu = Menu {
     ],
 };
 
-/// Composite USB-C OTG attacks, live BT/USB HID injection, and SPI flash analysis
+/// Composite USB-C OTG attacks, live BT/USB HID injection, SPI flash, and bus probing
 /// (`Kali Arsenal -> USB & Hardware`).
 #[rustfmt::skip]
 pub static KALI_USB_HW: Menu = Menu {
@@ -576,6 +576,7 @@ pub static KALI_USB_HW: Menu = Menu {
         Row { label: "USB Arsenal", icon: 37, frames: 1, stat: Stat::UsbSummary, act: Act::HostApp("usb-arsenal") },
         Row { label: "BT/USB HID Pad", icon: 38, frames: 1, stat: Stat::None, act: Act::HostApp("bt-hid-remote") },
         Row { label: "SPI Flash", icon: 35, frames: 1, stat: Stat::None, act: Act::HostApp("spiflash") },
+        Row { label: "Probe Bench", icon: 15, frames: 1, stat: Stat::None, act: Act::HostApp("cz:probe") },
         Row { label: "BadUSB & ISOs", icon: 18, frames: 1, stat: Stat::None, act: Act::FbApp { prog: "/usr/bin/cz-flipper-term", args: &["/usr/bin/cz-badusb", "--menu"], check_bin: None } },
     ],
 };
@@ -1342,6 +1343,14 @@ mod tests {
         let wave2 = [m5_entry.clone(), app("Wireless-cz-nfc", "cz-nfc.fap.sh")];
         assert_eq!(find_host_app(&wave2, "cz-nfc"), Some(1), "exact native fap match");
         assert_eq!(find_host_app(&wave2, "cz:nfc"), Some(1), "namespaced AppId match");
+        let probe = [app("Tools-cz-probe", "cz-probe.fap.sh")];
+        assert_eq!(find_host_app(&probe, "cz:probe"), Some(0));
+        assert_eq!(find_host_app(&probe, "cz-probe"), Some(0));
+        assert_eq!(find_host_app(&probe, "probe"), Some(0));
+        assert!(KALI_USB_HW
+            .rows
+            .iter()
+            .any(|r| r.label == "Probe Bench" && matches!(r.act, Act::HostApp("cz:probe"))));
         assert_eq!(find_host_app(&[m5_entry], "nfc"), None, "ignores M5 app alone");
     }
 
