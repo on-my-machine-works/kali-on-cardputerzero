@@ -1,6 +1,32 @@
 import { DeckScaffold, DeckBody, DeckTheme, DeckGeom, DeckChrome, DeckView, FlipperTheme, PanelFonts, PanelStatus } from "@cz-kit/kit.slint";
 export { FlipperTheme, PanelStatus, DeckChrome, DeckView }
 
+component Field inherits Rectangle {
+    in property <string> label;
+    in property <string> value;
+    in property <length> value-x: 82px;
+    in property <int> tone;
+
+    height: 16px;
+
+    Text {
+        x: 0;
+        height: 16px;
+        font-family: PanelFonts.row;
+        text: root.label;
+        color: DeckTheme.dim;
+    }
+    Text {
+        x: root.value-x;
+        width: root.width - self.x;
+        height: 16px;
+        overflow: elide;
+        font-family: PanelFonts.row;
+        text: root.value;
+        color: DeckTheme.tone(root.tone);
+    }
+}
+
 component ClockHome inherits Rectangle {
     in property <string> fix-headline;
     in property <int> fix-tone;
@@ -8,111 +34,85 @@ component ClockHome inherits Rectangle {
     in property <string> sys-clock;
     in property <string> drift-text;
     in property <int> drift-tone;
-    in property <string> context-note;
-    in property <string> action-hint;
+    in property <string> position;
+    in property <string> altitude;
+    in property <string> sats;
+    in property <string> hdop;
+    in property <string> note;
 
     width: 320px;
     height: DeckGeom.body-h;
 
     Text {
         x: 6px;
-        y: 0px;
-        width: 308px;
+        y: 1px;
+        width: 150px;
         height: 16px;
         overflow: elide;
         font-family: PanelFonts.title;
         text: root.fix-headline;
         color: DeckTheme.tone(root.fix-tone);
     }
+    Field {
+        x: 190px;
+        y: 0px;
+        width: 124px;
+        label: "Sats";
+        value-x: 52px;
+        value: root.sats;
+    }
+    Field {
+        x: 6px;
+        y: 17px;
+        width: 308px;
+        label: "Position";
+        value: root.position;
+    }
+    Field {
+        x: 6px;
+        y: 33px;
+        width: 180px;
+        label: "Altitude";
+        value: root.altitude;
+    }
+    Field {
+        x: 190px;
+        y: 33px;
+        width: 124px;
+        label: "HDOP";
+        value-x: 52px;
+        value: root.hdop;
+    }
 
     Rectangle {
         x: 6px;
-        y: 19px;
+        y: 52px;
         width: 308px;
-        height: 64px;
-        background: DeckTheme.bg;
-        border-width: 1px;
-        border-color: DeckTheme.rule;
-
-        Text {
-            x: 8px;
-            y: 4px;
-            height: 16px;
-            font-family: PanelFonts.row;
-            text: "GPS UTC";
-            color: DeckTheme.dim;
-        }
-        Text {
-            x: 88px;
-            y: 4px;
-            height: 16px;
-            font-family: PanelFonts.row;
-            text: root.gps-clock;
-            color: DeckTheme.fg;
-        }
-
-        Rectangle {
-            x: 6px;
-            y: 22px;
-            width: 296px;
-            height: 1px;
-            background: DeckTheme.rule-faint;
-        }
-
-        Text {
-            x: 8px;
-            y: 25px;
-            height: 16px;
-            font-family: PanelFonts.row;
-            text: "System UTC";
-            color: DeckTheme.dim;
-        }
-        Text {
-            x: 88px;
-            y: 25px;
-            height: 16px;
-            font-family: PanelFonts.row;
-            text: root.sys-clock;
-            color: DeckTheme.fg;
-        }
-
-        Rectangle {
-            x: 6px;
-            y: 43px;
-            width: 296px;
-            height: 1px;
-            background: DeckTheme.rule-faint;
-        }
-
-        Text {
-            x: 8px;
-            y: 45px;
-            height: 16px;
-            font-family: PanelFonts.row;
-            text: "Drift";
-            color: DeckTheme.dim;
-        }
-        Text {
-            x: 88px;
-            y: 45px;
-            width: 212px;
-            overflow: elide;
-            height: 16px;
-            font-family: PanelFonts.row;
-            text: root.drift-text;
-            color: DeckTheme.tone(root.drift-tone);
-        }
+        height: 1px;
+        background: DeckTheme.rule;
     }
 
-    Text {
+    Field {
         x: 6px;
-        y: 89px;
+        y: 55px;
         width: 308px;
-        height: 16px;
-        overflow: elide;
-        font-family: PanelFonts.row;
-        text: root.context-note;
-        color: DeckTheme.dim;
+        label: "GPS UTC";
+        value: root.gps-clock;
+    }
+    Field {
+        x: 6px;
+        y: 71px;
+        width: 308px;
+        label: "System UTC";
+        value: root.sys-clock;
+    }
+    Field {
+        x: 6px;
+        y: 87px;
+        width: 308px;
+        label: "Drift";
+        value: root.drift-text;
+        tone: root.drift-tone;
     }
 
     Text {
@@ -121,9 +121,9 @@ component ClockHome inherits Rectangle {
         width: 308px;
         height: 16px;
         overflow: elide;
-        font-family: PanelFonts.title;
-        text: root.action-hint;
-        color: DeckTheme.accent;
+        font-family: PanelFonts.row;
+        text: root.note;
+        color: DeckTheme.dim;
     }
 }
 
@@ -135,8 +135,11 @@ export component AppWindow inherits DeckScaffold {
     in property <string> sys-clock;
     in property <string> drift-text;
     in property <int> drift-tone;
-    in property <string> context-note;
-    in property <string> action-hint;
+    in property <string> position;
+    in property <string> altitude;
+    in property <string> sats;
+    in property <string> hdop;
+    in property <string> note;
 
     if !root.show-clock: DeckBody { }
     if root.show-clock: ClockHome {
@@ -146,7 +149,10 @@ export component AppWindow inherits DeckScaffold {
         sys-clock: root.sys-clock;
         drift-text: root.drift-text;
         drift-tone: root.drift-tone;
-        context-note: root.context-note;
-        action-hint: root.action-hint;
+        position: root.position;
+        altitude: root.altitude;
+        sats: root.sats;
+        hdop: root.hdop;
+        note: root.note;
     }
 }

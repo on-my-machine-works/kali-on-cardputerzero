@@ -1,6 +1,7 @@
+use std::time::{Duration, Instant};
+
 use cz_cap::gpsd::{
-    format_drift, format_utc_hms, format_utc_rfc3339, high_confidence_time, system_epoch_ms,
-    FixMode, GnssFix,
+    format_drift, format_utc_hms, format_utc_rfc3339, fresh_time, system_epoch_ms, FixMode, GnssFix,
 };
 use cz_cap::PreflightCheck;
 use cz_kit::keys::DeckKey;
@@ -9,7 +10,7 @@ use cz_kit::nav::{ListNav, ViewStack};
 use cz_kit::screen::{Body, Col, Detail, Screen, Table};
 
 pub const APP: &str = "cz-timesync";
-pub const TITLE: &str = "GPS Time Sync";
+pub const TITLE: &str = "GNSS & Time";
 
 const SKY_COLS: &[Col] = &[("Constellation", 6, 178, false)];
 
@@ -39,8 +40,11 @@ pub struct ClockViewData {
     pub sys_clock: String,
     pub drift_text: String,
     pub drift_tone: i32,
-    pub context_note: String,
-    pub action_hint: String,
+    pub position: String,
+    pub altitude: String,
+    pub sats: String,
+    pub hdop: String,
+    pub note: String,
 }
 
 pub struct Model {
@@ -49,6 +53,7 @@ pub struct Model {
     pub stealth: bool,
     pub preflight: PreflightCheck,
     pub fix: GnssFix,
+    pub fix_at: Option<Instant>,
     pub sys_epoch_ms: i64,
     pub last_sync_msg: String,
     pub synced_ok: bool,
@@ -63,7 +68,7 @@ pub struct Model {
 impl Model {
     pub fn new(demo: bool, stealth: bool, preflight: PreflightCheck) -> Self {
         let mut pre_nav = ListNav::detail();
-        pre_nav.set_len(4);
+        pre_nav.set_len(3);
         let mut sky_nav = ListNav::table();
         sky_nav.set_len(4);
         let mut adv_nav = ListNav::detail();
@@ -81,6 +86,7 @@ impl Model {
             stealth,
             preflight,
             fix: GnssFix::default(),
+            fix_at: None,
             sys_epoch_ms: system_epoch_ms(),
             last_sync_msg: String::new(),
             synced_ok: false,
@@ -108,12 +114,31 @@ impl Model {
 
     pub fn apply_fix(&mut self, fix: GnssFix, sample: Option<String>) {
         self.fix = fix;
+        self.fix_at = Some(Instant::now());
         if !self.demo {
             self.sys_epoch_ms = system_epoch_ms();
         }
         if let Some(s) = sample {
             self.last_sample = s;
         }
+    }
+
+    /// The stream stopped: what it said last is no longer the position or the time.
+    pub fn clear_fix(&mut self) {
+        self.fix = GnssFix::default();
+        self.fix_at = None;
+    }
+
+    /// The demo fix never gets old.
+    fn fix_age(&self) -> Duration {
+        match self.fix_at {
+            Some(at) if !self.demo => at.elapsed(),
+            _ => Duration::ZERO,
+        }
+    }
+
+    fn sync_epoch(&self) -> Option<i64> {
+        fresh_time(&self.fix, self.fix_age())
     }
 
     fn toggle_help(&mut self) {
@@ -133,16 +158,16 @@ impl Model {
             }
             return Vec::new();
         }
-        if let Some(epoch) = high_confidence_time(&self.fix) {
+        if let Some(epoch) = self.sync_epoch() {
             vec![Effect::SyncClock(epoch)]
         } else {
-            self.toast = "Need 3D GPS lock".into();
+            self.toast = "Need a 3D fix".into();
             Vec::new()
         }
     }
 
     pub fn on_key(&mut self, key: DeckKey) -> Vec<Effect> {
-        if matches!(key, DeckKey::Help | DeckKey::Soft(4)) {
+        if key == DeckKey::Help {
             self.toggle_help();
             return Vec::new();
         }
@@ -161,7 +186,7 @@ impl Model {
         }
         match self.stack.current() {
             View::Preflight => match key {
-                DeckKey::Enter | DeckKey::Soft(1) => vec![Effect::RetryPreflight],
+                DeckKey::Enter | DeckKey::Soft(4) => vec![Effect::RetryPreflight],
                 DeckKey::Soft(2) => {
                     self.demo = true;
                     self.preflight.ready = true;
@@ -179,7 +204,7 @@ impl Model {
                 _ => Vec::new(),
             },
             View::Clock => match key {
-                DeckKey::Enter | DeckKey::Soft(1) => self.try_sync(),
+                DeckKey::Enter | DeckKey::Soft(4) => self.try_sync(),
                 DeckKey::Left | DeckKey::Right | DeckKey::Soft(2) => {
                     self.stack.push(View::Signals);
                     Vec::new()
@@ -191,7 +216,7 @@ impl Model {
                 _ => Vec::new(),
             },
             View::Signals => match key {
-                DeckKey::Enter | DeckKey::Soft(1) => self.try_sync(),
+                DeckKey::Enter | DeckKey::Soft(4) => self.try_sync(),
                 DeckKey::Left | DeckKey::Right | DeckKey::Soft(2) => {
                     self.stack.pop();
                     Vec::new()
@@ -211,7 +236,7 @@ impl Model {
                 _ => Vec::new(),
             },
             View::Advanced => match key {
-                DeckKey::Enter | DeckKey::Soft(1) => vec![Effect::StartPoll],
+                DeckKey::Enter | DeckKey::Soft(4) => vec![Effect::StartPoll],
                 DeckKey::Up => {
                     self.adv_nav.up();
                     Vec::new()
@@ -241,62 +266,48 @@ impl Model {
     }
 
     pub fn clock_view(&self) -> ClockViewData {
-        let (fix_headline, fix_tone) = match self.fix.mode {
-            FixMode::Fix3D => (
-                format!("3D GPS Lock ({} satellites)", self.fix.sats_used),
-                Tone::Ok as i32,
-            ),
-            FixMode::Fix2D => (
-                format!("2D GPS Fix ({} satellites)", self.fix.sats_used),
-                Tone::Warn as i32,
-            ),
-            FixMode::NoFix => (
-                format!("Searching Sky ({} visible)...", self.fix.sats_visible),
-                Tone::Warn as i32,
-            ),
+        let fix = &self.fix;
+        let (fix_headline, tone) = match fix.mode {
+            FixMode::Fix3D => ("3D Fix", Tone::Ok),
+            FixMode::Fix2D => ("2D Fix", Tone::Warn),
+            FixMode::NoFix => ("Searching Sky", Tone::Warn),
         };
-        let gps_clock = self
-            .fix
-            .epoch_secs
-            .map(format_utc_hms)
-            .unwrap_or_else(|| "Waiting for sky...".into());
-        let sys_clock = format_utc_hms(self.sys_epoch_ms.div_euclid(1000));
-        let (drift_text, drift_tone) = if let Some(gps_ms) = self.fix.epoch_ms {
-            let (msg, in_sync) = format_drift(gps_ms, self.sys_epoch_ms);
-            (
-                msg,
-                if in_sync {
-                    Tone::Ok as i32
-                } else {
-                    Tone::Warn as i32
-                },
-            )
-        } else {
-            ("Waiting for GPS time...".into(), Tone::Dim as i32)
+        let has_fix = fix.mode != FixMode::NoFix;
+        let position = match (fix.lat, fix.lon) {
+            (Some(lat), Some(lon)) if has_fix => format!("{lat:.5}, {lon:.5}"),
+            _ => "-".into(),
         };
-        let context_note = if !self.last_sync_msg.is_empty() {
-            self.last_sync_msg.clone()
-        } else if self.stealth {
-            "Stealth / Offline: NTP disabled".into()
-        } else {
-            "Offline satellite time reference".into()
+        let altitude = match fix.alt_m {
+            Some(alt) if has_fix => format!("{alt:.0} m"),
+            _ => "-".into(),
         };
-        let action_hint = if self.synced_ok {
-            "Clock synced from GPS".into()
-        } else if self.fix.mode == FixMode::Fix3D {
-            "[Enter] Sync System Clock".into()
-        } else {
-            "Move near a window or outdoors".into()
+        let gps_ms = fix
+            .epoch_ms
+            .map(|ms| ms + self.fix_age().as_millis() as i64);
+        let (drift_text, drift_tone) = match gps_ms {
+            Some(gps_ms) => {
+                let (msg, in_sync) = format_drift(gps_ms, self.sys_epoch_ms);
+                (msg, if in_sync { Tone::Ok } else { Tone::Warn })
+            }
+            None => ("-".into(), Tone::Dim),
         };
         ClockViewData {
-            fix_headline,
-            fix_tone,
-            gps_clock,
-            sys_clock,
+            fix_headline: fix_headline.into(),
+            fix_tone: tone as i32,
+            gps_clock: gps_ms
+                .map(|ms| format_utc_hms(ms.div_euclid(1000)))
+                .unwrap_or_else(|| "-".into()),
+            sys_clock: format_utc_hms(self.sys_epoch_ms.div_euclid(1000)),
             drift_text,
-            drift_tone,
-            context_note,
-            action_hint,
+            drift_tone: drift_tone as i32,
+            position,
+            altitude,
+            sats: format!("{} of {}", fix.sats_used, fix.sats_visible),
+            hdop: fix
+                .hdop
+                .map(|h| format!("{h:.1}"))
+                .unwrap_or_else(|| "-".into()),
+            note: self.last_sync_msg.clone(),
         }
     }
 
@@ -310,6 +321,7 @@ impl Model {
         }
 
         let close = Softkey::close(!self.stack.at_root());
+        let sync = Softkey::new("Sync").enabled(self.sync_epoch().is_some());
 
         match self.stack.current() {
             View::Preflight => {
@@ -317,17 +329,16 @@ impl Model {
                     Kv::new("Required", self.preflight.expected.clone()).tone(Tone::Accent),
                     Kv::new("Detected", self.preflight.detected.clone()).tone(Tone::Warn),
                     Kv::new("Next Step", self.preflight.fix_hint.clone()),
-                    Kv::new("Demo", "Press [6] Demo to preview clock sync").tone(Tone::Ok),
                 ];
                 Screen {
                     title: "Setup".into(),
                     chips,
                     softkeys: vec![
                         close,
-                        Softkey::new("Retry"),
+                        Softkey::none(),
                         Softkey::new("Demo"),
                         Softkey::none(),
-                        Softkey::new("Help"),
+                        Softkey::new("Retry"),
                     ],
                     toast: self.toast.clone(),
                     body: Body::Detail(
@@ -337,14 +348,14 @@ impl Model {
                 }
             }
             View::Clock => Screen {
-                title: "Clock".into(),
+                title: "Fix & Time".into(),
                 chips,
                 softkeys: vec![
                     close,
-                    Softkey::new("Sync"),
-                    Softkey::new("Signals"),
+                    Softkey::none(),
+                    Softkey::new("Sky"),
                     Softkey::new("Adv"),
-                    Softkey::new("Help"),
+                    sync,
                 ],
                 toast: self.toast.clone(),
                 body: Body::Detail(Detail::windowed("Clock", &self.adv_nav, &[])),
@@ -358,10 +369,10 @@ impl Model {
                     ("Galileo", c.galileo),
                     ("GLONASS", c.glonass),
                 ];
-                let header = match (self.fix.lat, self.fix.lon) {
-                    (Some(lat), Some(lon)) => format!("Position: {lat:.4}, {lon:.4}"),
-                    _ => "Waiting for satellite coordinates".into(),
-                };
+                let header = format!(
+                    "{} used of {} in view",
+                    self.fix.sats_used, self.fix.sats_visible
+                );
                 let table = Table::windowed(SKY_COLS, &self.sky_nav, |i| {
                     let (name, st) = data[i];
                     let pct = (st.avg_snr as f32 / 45.0).clamp(0.0, 1.0);
@@ -371,14 +382,14 @@ impl Model {
                 .header(header)
                 .bar(210, 96);
                 Screen {
-                    title: "Signals".into(),
+                    title: "Sky".into(),
                     chips,
                     softkeys: vec![
                         close,
-                        Softkey::new("Sync"),
-                        Softkey::new("Clock"),
+                        Softkey::none(),
+                        Softkey::new("Fix"),
                         Softkey::new("Adv"),
-                        Softkey::new("Help"),
+                        sync,
                     ],
                     toast: self.toast.clone(),
                     body: Body::Table(table),
@@ -417,10 +428,10 @@ impl Model {
                     chips,
                     softkeys: vec![
                         close,
-                        Softkey::new("Refresh"),
                         Softkey::none(),
                         Softkey::none(),
-                        Softkey::new("Help"),
+                        Softkey::none(),
+                        Softkey::new("Restart"),
                     ],
                     toast: self.toast.clone(),
                     body: Body::Detail(
@@ -431,10 +442,10 @@ impl Model {
             }
             View::Help => {
                 let items = vec![
-                    Kv::new("What", "Set system UTC time offline from GPS"),
+                    Kv::new("What", "Position, sky and UTC time from GNSS"),
                     Kv::new("Hardware", "Cap LoRa-1262 (built-in GNSS module)"),
                     Kv::new("Setup", "Enable 14P Cap UART & reboot if needed"),
-                    Kv::new("Keys", "Enter Sync · L/R Signals · 4-8 Keys"),
+                    Kv::new("Keys", "Left/Right switches Fix and Sky"),
                     Kv::new("Tip", "Best lock outdoors or near a window"),
                 ];
                 Screen {
@@ -445,10 +456,10 @@ impl Model {
                         Softkey::none(),
                         Softkey::none(),
                         Softkey::none(),
-                        Softkey::new("Help").active(true),
+                        Softkey::none(),
                     ],
                     body: Body::Detail(
-                        Detail::windowed("GPS Time Sync Help", &self.help_nav, &items).key_w(68),
+                        Detail::windowed("GNSS & Time Help", &self.help_nav, &items).key_w(68),
                     ),
                     ..Default::default()
                 }
@@ -463,7 +474,7 @@ mod tests {
     use cz_cap::ExpectedHardware;
 
     #[test]
-    fn hides_coordinates_on_clock_home_and_syncs_demo_drift() {
+    fn shows_position_and_syncs_demo_drift() {
         let mut m = Model::new(true, true, PreflightCheck::ok(ExpectedHardware::GnssUart));
         let mut fix = crate::mock_fix();
         fix.epoch_ms = Some(1_797_848_100_000);
@@ -473,10 +484,13 @@ mod tests {
 
         let cv = m.clock_view();
         assert!(cv.drift_text.contains("4.2s behind"), "{}", cv.drift_text);
-        assert!(!cv.context_note.contains("37.77"));
+        assert_eq!(cv.position, "37.77490, -122.41940");
+        assert_eq!((cv.altitude.as_str(), cv.hdop.as_str()), ("18 m", "0.9"));
+        assert_eq!(cv.sats, "9 of 14");
         let sk = m.render().softkeys;
         assert_eq!(sk[0].label, "Close");
-        assert_eq!(sk[4].label, "Help");
+        assert_eq!(sk[4].label, "Sync");
+        assert!(sk[4].usable());
 
         m.on_key(DeckKey::Enter);
         assert!(m.synced_ok);
@@ -485,5 +499,27 @@ mod tests {
         assert_eq!(m.view(), View::Signals);
         m.on_key(DeckKey::Back);
         assert_eq!(m.view(), View::Clock);
+        m.on_key(DeckKey::Help);
+        assert_eq!(m.view(), View::Help);
+    }
+
+    #[test]
+    fn an_old_or_lost_fix_cannot_set_the_clock() {
+        let mut m = Model::new(false, false, PreflightCheck::ok(ExpectedHardware::GnssUart));
+        assert!(m.on_key(DeckKey::Soft(4)).is_empty());
+        m.apply_fix(crate::mock_fix(), None);
+        assert!(matches!(
+            m.on_key(DeckKey::Soft(4))[..],
+            [Effect::SyncClock(_)]
+        ));
+
+        m.fix_at = Instant::now().checked_sub(Duration::from_secs(60));
+        assert!(m.on_key(DeckKey::Soft(4)).is_empty());
+        assert!(!m.render().softkeys[4].usable());
+
+        m.apply_fix(crate::mock_fix(), None);
+        m.clear_fix();
+        assert!(m.on_key(DeckKey::Soft(4)).is_empty());
+        assert_eq!(m.clock_view().position, "-");
     }
 }

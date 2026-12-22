@@ -7,7 +7,13 @@ fn assert_native_softkeys(app: &cz_timesync_ui::App) {
     let sk = app.inspect(|m| m.render().softkeys).unwrap();
     assert_eq!(sk.len(), 5);
     assert!(matches!(sk[0].label.as_str(), "Close" | "Back"));
-    assert_eq!(sk[4].label, "Help");
+    let primary = match app.inspect(|m| m.view()).unwrap() {
+        View::Preflight => "Retry",
+        View::Clock | View::Signals => "Sync",
+        View::Advanced => "Restart",
+        View::Help => "",
+    };
+    assert_eq!(sk[4].label, primary);
 }
 
 #[test]
@@ -48,10 +54,10 @@ fn timesync_gui_progressive_flow_and_shots() {
     assert_eq!(app.inspect(|m| m.view()).unwrap(), View::Clock);
     let cv = app.inspect(|m| m.clock_view()).unwrap();
     assert!(cv.drift_text.contains("behind"), "{}", cv.drift_text);
-    assert!(cv.context_note.contains("NTP disabled"));
+    assert_eq!(cv.position, "37.77490, -122.41940");
     save("1_home");
 
-    shot::press(w, DeckKey::Enter);
+    shot::press(w, DeckKey::Soft(4));
     assert!(app.inspect(|m| m.synced_ok).unwrap());
     save("2_active_or_detail");
 
