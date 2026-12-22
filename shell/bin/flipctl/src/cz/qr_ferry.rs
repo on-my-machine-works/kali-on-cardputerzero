@@ -499,6 +499,588 @@ pub fn discover_captures_in(
     Ok(entries)
 }
 
+#[cfg(feature = "slint")]
+fn format_bytes(size: u64) -> String {
+    if size < 1024 {
+        format!("{size} B")
+    } else {
+        format!("{:.1} KB", size as f64 / 1024.0)
+    }
+}
+
+#[cfg(feature = "slint")]
+fn rgb(t: (u8, u8, u8)) -> slint::Rgb8Pixel {
+    slint::Rgb8Pixel { r: t.0, g: t.1, b: t.2 }
+}
+
+#[cfg(feature = "slint")]
+struct Canvas<'a> {
+    px: &'a mut [slint::Rgb8Pixel],
+    w: u32,
+    h: u32,
+}
+
+#[cfg(feature = "slint")]
+impl Canvas<'_> {
+    fn fill_rect(&mut self, x: u32, y: u32, rw: u32, rh: u32, color: slint::Rgb8Pixel) {
+        let x1 = (x + rw).min(self.w);
+        let y1 = (y + rh).min(self.h);
+        for py in y..y1 {
+            let row = (py * self.w) as usize;
+            for px in x..x1 {
+                self.px[row + px as usize] = color;
+            }
+        }
+    }
+
+    fn draw_frame(&mut self, x: u32, y: u32, rw: u32, rh: u32, color: slint::Rgb8Pixel) {
+        if rw == 0 || rh == 0 {
+            return;
+        }
+        self.fill_rect(x, y, rw, 1, color);
+        self.fill_rect(x, y + rh - 1, rw, 1, color);
+        self.fill_rect(x, y, 1, rh, color);
+        self.fill_rect(x + rw - 1, y, 1, rh, color);
+    }
+
+    fn draw_text(
+        &mut self,
+        font: &flipper_ui::BitmapFont,
+        text: &str,
+        x: i32,
+        y: i32,
+        color: slint::Rgb8Pixel,
+    ) {
+        let clean = flipper_ui::font::ascii(text);
+        let (w, h) = (self.w, self.h);
+        font.for_each_pixel(&clean, x, y, |px, py| {
+            if px >= 0 && py >= 0 && (px as u32) < w && (py as u32) < h {
+                self.px[(py as u32 * w + px as u32) as usize] = color;
+            }
+        });
+    }
+}
+
+#[cfg(feature = "slint")]
+#[allow(clippy::too_many_arguments)]
+pub fn render_split_frame(
+    file_name: &str,
+    source_tag: &str,
+    plan: &TransferPlan,
+    frame_idx: usize,
+    fps: u8,
+    playing: bool,
+    density: Density,
+) -> slint::Image {
+    use flipper_ui::font::{self, ROW_ACTIVE, TITLE};
+    let panel_w = u32::from(flipper_ui::PANEL_W);
+    let panel_h = u32::from(flipper_ui::PANEL_H);
+    let pal = flipper_ui::theme_choice::current().palette();
+    let ground = rgb(pal.white);
+    let ink = rgb(pal.black);
+    let dim = rgb(pal.status_dim);
+    let rule = rgb(pal.divider);
+    let accent = rgb(pal.accent);
+    let bar_bg = rgb(pal.bar_bg);
+    let bar_fg = rgb(pal.bar_fg);
+    let qr_white = slint::Rgb8Pixel { r: 255, g: 255, b: 255 };
+    let qr_black = slint::Rgb8Pixel { r: 0, g: 0, b: 0 };
+
+    let mut buffer = slint::SharedPixelBuffer::<slint::Rgb8Pixel>::new(panel_w, panel_h);
+    let mut canvas = Canvas { px: buffer.make_mut_slice(), w: panel_w, h: panel_h };
+    canvas.px.fill(ground);
+
+    canvas.draw_frame(1, 1, QR_CANVAS_MAX + 2, QR_CANVAS_MAX + 2, rule);
+    canvas.fill_rect(QR_CANVAS_X, QR_CANVAS_Y, QR_CANVAS_MAX, QR_CANVAS_MAX, qr_white);
+
+    let total = plan.frames.len().max(1);
+    let idx = frame_idx.min(total - 1);
+    if let Some(frame) = plan.frames.get(idx) {
+        let scale = frame.module_px;
+        let ox = QR_CANVAS_X + frame.inset_px;
+        let oy = QR_CANVAS_Y + frame.inset_px;
+        for my in 0..frame.modules {
+            for mx in 0..frame.modules {
+                if frame.code.get_module(mx as i32, my as i32) {
+                    canvas.fill_rect(
+                        ox + mx as u32 * scale,
+                        oy + my as u32 * scale,
+                        scale,
+                        scale,
+                        qr_black,
+                    );
+                }
+            }
+        }
+    }
+
+    let rx = 172u32;
+    let ry = 2u32;
+    let rw = panel_w - rx - 2;
+    let rh = panel_h - 4;
+    let tx = (rx + 4) as i32;
+    let text_budget = (rw - 8) as i32;
+    canvas.draw_frame(rx, ry, rw, rh, rule);
+
+    canvas.fill_rect(rx + 1, ry + 1, rw - 2, 14, bar_bg);
+    canvas.draw_text(&TITLE, "QR FERRY", tx, 3, bar_fg);
+    let mode_badge = match plan.mode {
+        FrameMode::RawSingle => "RAW",
+        FrameMode::Chunked => "CZQR1",
+    };
+    let badge_w = i32::from(TITLE.text_width(mode_badge));
+    canvas.draw_text(&TITLE, mode_badge, (rx + rw - 4) as i32 - badge_w, 3, bar_fg);
+
+    let fit_name = font::fit(&font::ascii(file_name), text_budget);
+    canvas.draw_text(&ROW_ACTIVE, &fit_name, tx, 18, ink);
+    let meta = format!("{}  {}", format_bytes(plan.byte_len as u64), source_tag);
+    let fit_meta = font::fit(&meta, text_budget);
+    canvas.draw_text(&TITLE, &fit_meta, tx, 33, dim);
+    canvas.fill_rect(rx + 1, 46, rw - 2, 1, rule);
+
+    let frame_str = format!("Frame {}/{}", idx + 1, total);
+    canvas.draw_text(&ROW_ACTIVE, &frame_str, tx, 49, accent);
+    let bar_x = rx + 4;
+    let bar_y = 65u32;
+    let bar_w = rw - 8;
+    let bar_h = 7u32;
+    canvas.draw_frame(bar_x, bar_y, bar_w, bar_h, rule);
+    let fill_w = ((bar_w - 2) * (idx as u32 + 1)) / total as u32;
+    canvas.fill_rect(bar_x + 1, bar_y + 1, fill_w.max(1), bar_h - 2, accent);
+
+    let crc_line = format!("CRC32 {}", plan.crc32_hex);
+    canvas.draw_text(&TITLE, &crc_line, tx, 76, ink);
+    canvas.fill_rect(rx + 1, 90, rw - 2, 1, rule);
+
+    let state_line = if total == 1 {
+        "State STATIC 1/1".to_string()
+    } else if playing {
+        format!("State PLAY {fps} FPS")
+    } else {
+        format!("State PAUSE {fps} FPS")
+    };
+    canvas.draw_text(&TITLE, &state_line, tx, 93, ink);
+    let ver_str = plan
+        .frames
+        .get(idx)
+        .map(|f| format!("Mode  {} V{}", density.label(), f.version))
+        .unwrap_or_else(|| format!("Mode  {}", density.label()));
+    canvas.draw_text(&TITLE, &font::fit(&ver_str, text_budget), tx, 106, ink);
+    canvas.fill_rect(rx + 1, 120, rw - 2, 1, rule);
+
+    canvas.draw_text(&TITLE, "L/R Step  Spc/Ent Play", tx, 124, dim);
+    canvas.draw_text(&TITLE, "[5] FPS   [7] 3px/2px", tx, 137, dim);
+    canvas.draw_text(&TITLE, "Esc Back", tx, 150, accent);
+
+    slint::Image::from_rgb8(buffer)
+}
+
+#[cfg(feature = "slint")]
+struct ExportState {
+    file_name: String,
+    source_tag: String,
+    raw_bytes: Vec<u8>,
+    plan: TransferPlan,
+    frame_idx: usize,
+    fps: u8,
+    playing: bool,
+    last_tick: std::time::Instant,
+    cached_image: Option<slint::Image>,
+}
+
+#[cfg(feature = "slint")]
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub enum FerryKeyResult {
+    Handled,
+    ExitToMenu,
+}
+
+#[cfg(feature = "slint")]
+pub struct QrFerryScreen {
+    entries: Vec<FerryFileEntry>,
+    selected: usize,
+    density: Density,
+    vault_locked: bool,
+    notice: Option<String>,
+    export: std::cell::RefCell<Option<ExportState>>,
+    dirty: std::cell::Cell<bool>,
+}
+
+#[cfg(feature = "slint")]
+impl QrFerryScreen {
+    pub fn open() -> Self {
+        let mut s = Self {
+            entries: Vec::new(),
+            selected: 0,
+            density: Density::Safe3px,
+            vault_locked: false,
+            notice: None,
+            export: std::cell::RefCell::new(None),
+            dirty: std::cell::Cell::new(true),
+        };
+        s.refresh();
+        s
+    }
+
+    pub fn open_demo_export() -> Self {
+        let mut s = Self {
+            entries: Vec::new(),
+            selected: 0,
+            density: Density::Dense2px,
+            vault_locked: false,
+            notice: None,
+            export: std::cell::RefCell::new(None),
+            dirty: std::cell::Cell::new(true),
+        };
+        let sample = b"[Interface]\nPrivateKey = AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=\nAddress = 10.55.0.2/32\n\n[Peer]\nPublicKey = BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB=\nEndpoint = 198.51.100.10:51820\nAllowedIPs = 0.0.0.0/0\n";
+        let _ = s.start_export_bytes("wg0.conf", "[ACT]", sample.to_vec());
+        s
+    }
+
+    pub fn refresh(&mut self) {
+        if super::render_demo::on() {
+            self.vault_locked = false;
+            self.entries = vec![
+                FerryFileEntry {
+                    path: PathBuf::from("sessions/ops-20261222-1643/artifacts/notes/nmap.log"),
+                    rel_display: "sessions/ops-20261222-1643/artifacts/notes/nmap.log".into(),
+                    file_name: "nmap.log".into(),
+                    size: 412,
+                    oversized: false,
+                    active_session_item: true,
+                    is_note: true,
+                    modified_unix: 20,
+                },
+                FerryFileEntry {
+                    path: PathBuf::from("sessions/ops-20261222-1643/REPORT.md"),
+                    rel_display: "sessions/ops-20261222-1643/REPORT.md".into(),
+                    file_name: "REPORT.md".into(),
+                    size: 1620,
+                    oversized: false,
+                    active_session_item: true,
+                    is_note: false,
+                    modified_unix: 19,
+                },
+                FerryFileEntry {
+                    path: PathBuf::from("pcap/capture.pcap"),
+                    rel_display: "pcap/capture.pcap".into(),
+                    file_name: "capture.pcap".into(),
+                    size: 18432,
+                    oversized: true,
+                    active_session_item: false,
+                    is_note: false,
+                    modified_unix: 10,
+                },
+            ];
+            self.selected = self.selected.min(self.entries.len().saturating_sub(1));
+            self.dirty.set(true);
+            return;
+        }
+        let (captures_root, check_sys_vault) = session::default_captures_root();
+        let hub_path = session::default_hub_path();
+        match discover_captures_in(&captures_root, &hub_path, check_sys_vault) {
+            Ok(list) => {
+                self.vault_locked = false;
+                self.entries = list;
+                self.selected = self.selected.min(self.entries.len().saturating_sub(1));
+            }
+            Err(SessionError::VaultLocked) => {
+                self.vault_locked = true;
+                self.entries.clear();
+                self.selected = 0;
+                self.notice = Some("VAULT LOCKED".into());
+            }
+            Err(e) => {
+                self.notice = Some(e.to_string());
+            }
+        }
+        self.dirty.set(true);
+    }
+
+    pub fn take_dirty(&self) -> bool {
+        if let Some(ex) = self.export.borrow_mut().as_mut() {
+            let total = ex.plan.frames.len();
+            if ex.playing && total > 1 {
+                let period = std::time::Duration::from_millis(1000 / u64::from(ex.fps.max(1)));
+                if ex.last_tick.elapsed() >= period {
+                    ex.last_tick = std::time::Instant::now();
+                    ex.frame_idx = (ex.frame_idx + 1) % total;
+                    ex.cached_image = None;
+                    self.dirty.set(true);
+                }
+            }
+        }
+        self.dirty.replace(false)
+    }
+
+    pub fn export_image(&self) -> Option<slint::Image> {
+        let density = self.density;
+        let mut borrow = self.export.borrow_mut();
+        let ex = borrow.as_mut()?;
+        if ex.cached_image.is_none() {
+            ex.cached_image = Some(render_split_frame(
+                &ex.file_name,
+                &ex.source_tag,
+                &ex.plan,
+                ex.frame_idx,
+                ex.fps,
+                ex.playing,
+                density,
+            ));
+        }
+        ex.cached_image.clone()
+    }
+
+    fn header_row_count(&self) -> usize {
+        if self.notice.is_some() || self.vault_locked {
+            2
+        } else {
+            1
+        }
+    }
+
+    pub fn selected_row(&self) -> i32 {
+        if self.export.borrow().is_some() || self.entries.is_empty() {
+            return -1;
+        }
+        (self.header_row_count() + self.selected) as i32
+    }
+
+    pub fn buttons(&self) -> [&'static str; 5] {
+        if self.export.borrow().is_some() {
+            return ["", "", "", "", ""];
+        }
+        let can_export = self.entries.get(self.selected).is_some_and(|e| !e.oversized);
+        ["Back", "Refresh", "", self.density.short_label(), if can_export { "Export" } else { "" }]
+    }
+
+    pub fn rows(&self) -> Vec<flipper_ui::ui::DetailRow> {
+        use flipper_ui::font::ROW;
+        use flipper_ui::theme::metric::MARGIN_H;
+        use flipper_ui::ui::DetailRow;
+
+        let make = |kind: i32, label: &str, value: &str, dim: bool| DetailRow {
+            kind,
+            label: label.into(),
+            value: value.into(),
+            percent: 0,
+            dim,
+        };
+        let mut out = Vec::new();
+        out.push(make(
+            0,
+            &format!("Captures (<=4KB, {})", self.density.short_label()),
+            &format!("{} file(s)", self.entries.len()),
+            false,
+        ));
+        if self.vault_locked {
+            out.push(make(3, "VAULT LOCKED - unlock Storage Vault", "", false));
+            return out;
+        }
+        if let Some(msg) = &self.notice {
+            out.push(make(3, msg, "", false));
+        }
+        if self.entries.is_empty() {
+            out.push(make(3, "No files found under ~/captures/", "", true));
+            return out;
+        }
+        let room = i32::from(flipper_ui::PANEL_W) - 2 * MARGIN_H - 8;
+        for entry in &self.entries {
+            let prefix = if entry.oversized {
+                "[>4KB] "
+            } else if entry.active_session_item && entry.is_note {
+                "[NOTE] "
+            } else if entry.active_session_item {
+                "[SESS] "
+            } else {
+                ""
+            };
+            let tail = format!(" ({})", format_bytes(entry.size));
+            let name_budget =
+                (room - i32::from(ROW.text_width(prefix)) - i32::from(ROW.text_width(&tail)))
+                    .max(24);
+            let shown_name = fit_row_font(&entry.file_name, name_budget);
+            let label = format!("{prefix}{shown_name}{tail}");
+            out.push(make(11, &label, "", entry.oversized));
+        }
+        out
+    }
+
+    fn start_export_bytes(
+        &mut self,
+        file_name: &str,
+        source_tag: &str,
+        bytes: Vec<u8>,
+    ) -> Result<(), FerryError> {
+        let plan = plan_transfer(&bytes, self.density)?;
+        let playing = plan.frames.len() > 1;
+        *self.export.borrow_mut() = Some(ExportState {
+            file_name: file_name.to_string(),
+            source_tag: source_tag.to_string(),
+            raw_bytes: bytes,
+            plan,
+            frame_idx: 0,
+            fps: 2,
+            playing,
+            last_tick: std::time::Instant::now(),
+            cached_image: None,
+        });
+        self.notice = None;
+        self.dirty.set(true);
+        Ok(())
+    }
+
+    fn open_selected(&mut self) {
+        let Some(entry) = self.entries.get(self.selected).cloned() else {
+            return;
+        };
+        if entry.oversized {
+            self.notice = Some(format!(
+                "Oversized: {} ({} > 4 KB max)",
+                entry.file_name,
+                format_bytes(entry.size)
+            ));
+            self.dirty.set(true);
+            return;
+        }
+        let bytes = match fs::read(&entry.path) {
+            Ok(b) => b,
+            Err(e) if session::is_vault_locked_io(&e) => {
+                self.vault_locked = true;
+                self.notice = Some("VAULT LOCKED".into());
+                self.dirty.set(true);
+                return;
+            }
+            Err(e) => {
+                self.notice = Some(format!("Read error: {e}"));
+                self.dirty.set(true);
+                return;
+            }
+        };
+        let tag = if entry.active_session_item {
+            "[SESS]"
+        } else if entry.is_note {
+            "[NOTE]"
+        } else {
+            "captures"
+        };
+        if let Err(err) = self.start_export_bytes(&entry.file_name, tag, bytes) {
+            self.notice = Some(err.to_string());
+            self.dirty.set(true);
+        }
+    }
+
+    pub fn handle_key(&mut self, key: flipper_ui::FlipperKey) -> FerryKeyResult {
+        use flipper_ui::FlipperKey;
+        if self.export.borrow().is_some() {
+            let mut close_export = false;
+            if let Some(ex) = self.export.borrow_mut().as_mut() {
+                let total = ex.plan.frames.len().max(1);
+                match key {
+                    FlipperKey::Back | FlipperKey::Escape => {
+                        close_export = true;
+                    }
+                    FlipperKey::Left => {
+                        ex.playing = false;
+                        ex.frame_idx = (ex.frame_idx + total - 1) % total;
+                        ex.cached_image = None;
+                        self.dirty.set(true);
+                    }
+                    FlipperKey::Right => {
+                        ex.playing = false;
+                        ex.frame_idx = (ex.frame_idx + 1) % total;
+                        ex.cached_image = None;
+                        self.dirty.set(true);
+                    }
+                    FlipperKey::Ok | FlipperKey::Power | FlipperKey::Run => {
+                        if total > 1 {
+                            ex.playing = !ex.playing;
+                            ex.last_tick = std::time::Instant::now();
+                            ex.cached_image = None;
+                            self.dirty.set(true);
+                        }
+                    }
+                    FlipperKey::View | FlipperKey::Up => {
+                        ex.fps = match ex.fps {
+                            1 => 2,
+                            2 => 4,
+                            _ => 1,
+                        };
+                        ex.last_tick = std::time::Instant::now();
+                        ex.cached_image = None;
+                        self.dirty.set(true);
+                    }
+                    FlipperKey::Edit | FlipperKey::Down => {
+                        let next_density = self.density.toggle();
+                        if let Ok(new_plan) = plan_transfer(&ex.raw_bytes, next_density) {
+                            self.density = next_density;
+                            ex.plan = new_plan;
+                            ex.frame_idx = 0;
+                            ex.playing = ex.plan.frames.len() > 1;
+                            ex.last_tick = std::time::Instant::now();
+                            ex.cached_image = None;
+                            self.dirty.set(true);
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            if close_export {
+                *self.export.borrow_mut() = None;
+                self.dirty.set(true);
+            }
+            return FerryKeyResult::Handled;
+        }
+
+        let count = self.entries.len();
+        match key {
+            FlipperKey::Back | FlipperKey::Escape => return FerryKeyResult::ExitToMenu,
+            FlipperKey::Up if count > 0 => {
+                self.selected = (self.selected + count - 1) % count;
+                self.notice = None;
+                self.dirty.set(true);
+            }
+            FlipperKey::Down if count > 0 => {
+                self.selected = (self.selected + 1) % count;
+                self.notice = None;
+                self.dirty.set(true);
+            }
+            FlipperKey::View => {
+                self.notice = None;
+                self.refresh();
+            }
+            FlipperKey::Edit => {
+                self.density = self.density.toggle();
+                self.dirty.set(true);
+            }
+            FlipperKey::Ok | FlipperKey::Run => self.open_selected(),
+            _ => {}
+        }
+        FerryKeyResult::Handled
+    }
+}
+
+#[cfg(feature = "slint")]
+fn fit_row_font(text: &str, budget: i32) -> String {
+    use flipper_ui::font::{ascii, ROW};
+    let clean = ascii(text);
+    if i32::from(ROW.text_width(&clean)) <= budget {
+        return clean;
+    }
+    let tail_w = i32::from(ROW.text_width(".."));
+    let mut out = String::new();
+    for ch in clean.chars() {
+        let mut probe = out.clone();
+        probe.push(ch);
+        if i32::from(ROW.text_width(&probe)) + tail_w > budget {
+            break;
+        }
+        out = probe;
+    }
+    out.push_str("..");
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -608,6 +1190,41 @@ mod tests {
                 assert!(bottom_px + QUIET_MODULES * frame.module_px <= 170);
                 assert!(right_px + QUIET_MODULES * frame.module_px <= 170);
             }
+        }
+
+        #[cfg(feature = "slint")]
+        {
+            let plan = plan_transfer(&data, Density::Dense2px).unwrap();
+            let img =
+                render_split_frame("capture.bin", "[SESS]", &plan, 0, 2, true, Density::Dense2px)
+                    .to_rgb8()
+                    .unwrap();
+            assert_eq!(img.width(), u32::from(flipper_ui::PANEL_W));
+            assert_eq!(img.height(), u32::from(flipper_ui::PANEL_H));
+            let scale = plan.frames[0].module_px;
+            let quiet = QUIET_MODULES * scale;
+            let pixels = img.as_slice();
+            let mut dark_count = 0usize;
+            for y in QR_CANVAS_Y..QR_CANVAS_Y + QR_CANVAS_MAX {
+                for x in QR_CANVAS_X..QR_CANVAS_X + QR_CANVAS_MAX {
+                    let p = pixels[(y * img.width() + x) as usize];
+                    if p.r == 0 && p.g == 0 && p.b == 0 {
+                        dark_count += 1;
+                        assert!(x >= QR_CANVAS_X + quiet, "left quiet zone clipped at x={x}");
+                        assert!(
+                            x < QR_CANVAS_X + QR_CANVAS_MAX - quiet,
+                            "right quiet zone clipped at x={x}"
+                        );
+                        assert!(y >= QR_CANVAS_Y + quiet, "top quiet zone clipped at y={y}");
+                        assert!(
+                            y < QR_CANVAS_Y + QR_CANVAS_MAX - quiet,
+                            "bottom quiet zone clipped at y={y}"
+                        );
+                        assert!(y < 170);
+                    }
+                }
+            }
+            assert!(dark_count > 0, "expected QR modules inside left canvas");
         }
     }
 

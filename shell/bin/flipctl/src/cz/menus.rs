@@ -415,6 +415,7 @@ pub enum Detail {
     Revisions,
     Sharing,
     Session,
+    QrFerry,
 }
 
 impl Detail {
@@ -432,6 +433,7 @@ impl Detail {
             Detail::Revisions => "Software Revisions",
             Detail::Sharing => "Sharing info",
             Detail::Session => "Engagement Session",
+            Detail::QrFerry => "QR Ferry",
         }
     }
 }
@@ -585,6 +587,7 @@ pub static KALI_CLI: Menu = Menu {
     title: "CLI Toolsets",
     rows: &[
         Row { label: "Engagement Session", icon: 18, frames: 1, stat: Stat::SessionSummary, act: Act::Detail(Detail::Session) },
+        Row { label: "QR Ferry", icon: 51, frames: 1, stat: Stat::None, act: Act::Detail(Detail::QrFerry) },
         Row { label: "Kali QuickMenu", icon: 6, frames: 9, stat: Stat::None, act: Act::FbApp { prog: "/usr/bin/cz-flipper-term", args: &["/usr/bin/cz-kali-menu"], check_bin: None } },
         Row { label: "Kali Packages", icon: 4, frames: 10, stat: Stat::None, act: Act::FbApp { prog: "/usr/bin/cz-flipper-term", args: &["/usr/bin/cz-kali-pkgs"], check_bin: None } },
     ],
@@ -1037,6 +1040,7 @@ pub static MAIN: Menu = Menu {
         Row { label: "Web Browser", icon: 23, frames: 1, stat: Stat::None, act: Act::Sub(&BROWSER) },
         Row { label: "Camera", ..FIELD_CAMERA_ENTRY },
         Row { label: "QR Scanner", icon: 51, frames: 1, stat: Stat::None, act: Act::QrClipboard },
+        Row { label: "QR Ferry", icon: 50, frames: 1, stat: Stat::None, act: Act::Detail(Detail::QrFerry) },
         Row { label: "Engagement Session", icon: 18, frames: 1, stat: Stat::SessionSummary, act: Act::Detail(Detail::Session) },
         Row { label: "M5 Launcher", icon: 2, frames: 1, stat: Stat::None, act: Act::FbApp { prog: "/usr/share/APPLaunch/bin/M5CardputerZero-APPLaunch", args: &[], check_bin: Some("/usr/share/APPLaunch/bin/M5CardputerZero-APPLaunch") } },
         Row { label: "Settings", icon: 7, frames: 10, stat: Stat::None, act: Act::Sub(&SETTINGS) },

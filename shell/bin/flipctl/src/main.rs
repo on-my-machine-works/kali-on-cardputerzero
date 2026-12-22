@@ -694,6 +694,7 @@ mod detail {
         About(AboutInfo),
         Sharing(Watch<crate::cz::net_share::Snap>),
         Session(Box<crate::cz::session::SessionScreen>),
+        QrFerry(Box<crate::cz::qr_ferry::QrFerryScreen>),
     }
 
     /// The Update Kali CZ screen (`cz-ota`).
@@ -1387,6 +1388,7 @@ mod detail {
         pub fn selected_row(&self) -> i32 {
             match self {
                 Live::Modem(m) => m.selected_row(),
+                Live::QrFerry(f) => f.selected_row(),
                 _ => -1,
             }
         }
@@ -1459,6 +1461,9 @@ mod detail {
                 Detail::Session => {
                     Live::Session(Box::new(crate::cz::session::SessionScreen::open()))
                 }
+                Detail::QrFerry => {
+                    Live::QrFerry(Box::new(crate::cz::qr_ferry::QrFerryScreen::open()))
+                }
             }
         }
 
@@ -1478,6 +1483,7 @@ mod detail {
                 Live::Revisions(_) | Live::About(_) => false,
                 Live::Sharing(w) => w.take_dirty(),
                 Live::Session(s) => s.take_dirty(),
+                Live::QrFerry(f) => f.take_dirty(),
             }
         }
 
@@ -1496,6 +1502,7 @@ mod detail {
                 Live::About(a) => joined(about_sections(a)),
                 Live::Sharing(w) => crate::cz::net_share::rows(&w.get()),
                 Live::Session(s) => s.rows(),
+                Live::QrFerry(f) => f.rows(),
             }
         }
 
@@ -1531,17 +1538,19 @@ mod detail {
                 Live::Modem(m) => m.buttons(),
                 Live::Sharing(w) => crate::cz::net_share::buttons(&w.get()),
                 Live::Session(s) => s.buttons(),
+                Live::QrFerry(f) => f.buttons(),
                 _ => ["Back", "", "", "", ""],
             }
         }
 
-        /// The hotspot's join code, on the page that has one.
+        /// The hotspot's join code or the QR Ferry view, on the pages that have one.
         pub fn qr(&self) -> Option<slint::Image> {
             match self {
                 Live::Sharing(w) => {
                     let lines = crate::cz::net_share::qr_lines(&w.get())?;
                     crate::cz::net_share::join_qr_image(lines.first()?)
                 }
+                Live::QrFerry(f) => f.export_image(),
                 _ => None,
             }
         }
@@ -4494,6 +4503,7 @@ fn png(
             "routing" => Some(menus::Detail::Routing),
             "sharing" | "sharing-qr" => Some(menus::Detail::Sharing),
             "session" => Some(menus::Detail::Session),
+            "qr-ferry" | "qr-ferry-export" => Some(menus::Detail::QrFerry),
             "disk" => Some(menus::Detail::Disk),
             "battery" => Some(menus::Detail::Battery),
             "modem" | "modem-device" | "modem-sim" | "modem-signal" | "modem-network"
@@ -4503,7 +4513,11 @@ fn png(
             _ => None,
         };
         if let Some(want) = want {
-            let mut open = detail::Live::open(want);
+            let mut open = if name == "qr-ferry-export" {
+                detail::Live::QrFerry(Box::new(cz::qr_ferry::QrFerryScreen::open_demo_export()))
+            } else {
+                detail::Live::open(want)
+            };
             // The 5G Modem app's pages by name, and its main page's cursor by --select.
             if let detail::Live::Modem(m) = &mut open {
                 use flipper_ui::modem::Page;
@@ -4553,7 +4567,10 @@ fn png(
                 }
             }
             let rows = open.rows();
-            if name.ends_with("-qr") {
+            if name == "qr-ferry-export" {
+                screen.set_detail_qr(open.qr().unwrap_or_default());
+                screen.set_detail_buttons(menus::labels(&["", "", "", "", ""]));
+            } else if name.ends_with("-qr") {
                 screen.set_detail_qr(open.qr().unwrap_or_default());
                 screen.set_detail_buttons(menus::labels(&cz::soft_keys::QR_BACK));
             } else {
@@ -4571,7 +4588,7 @@ fn png(
                     "Network > Links & Radios"
                 }
                 menus::Detail::Sharing => "Network > Net Sharing",
-                menus::Detail::Session => "Kali Arsenal > CLI Toolsets",
+                menus::Detail::Session | menus::Detail::QrFerry => "Kali Arsenal > CLI Toolsets",
                 menus::Detail::Desktop => "Kali Desktop",
                 menus::Detail::Update => "Settings > Apps & Updates",
                 menus::Detail::System
@@ -10065,6 +10082,29 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
                 continue;
             }
 
+            if let Some(detail::Live::QrFerry(ferry)) = live.as_mut() {
+                match ferry.handle_key(event.key) {
+                    cz::qr_ferry::FerryKeyResult::Handled => {
+                        let sel = ferry.selected_row();
+                        let vis = flipper_ui::theme::count::DETAIL_VISIBLE_ROWS;
+                        if sel >= 0 {
+                            if sel < detail_offset {
+                                detail_offset = sel;
+                            } else if sel >= detail_offset + vis {
+                                detail_offset = sel - vis + 1;
+                            }
+                        } else {
+                            detail_offset = 0;
+                        }
+                        detail_dirty = true;
+                    }
+                    cz::qr_ferry::FerryKeyResult::ExitToMenu => {
+                        press.soft(FlipperKey::Escape, 0, Instant::now() + flash);
+                    }
+                }
+                continue;
+            }
+
             if let Some(open) = live.as_ref() {
                 // The code covers the page, so only the key that closes it does
                 // anything while it is up.
@@ -11403,12 +11443,16 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
                             detail_dirty = true;
                         }
                         FlipperKey::Escape if parked.is_some() => {
-                            if let Some((system, offset)) = parked.take() {
-                                live = Some(system);
+                            if let Some((prev, offset)) = parked.take() {
+                                let title = match &prev {
+                                    detail::Live::Session(_) => menus::Detail::Session.title(),
+                                    _ => menus::Detail::System.title(),
+                                };
+                                live = Some(prev);
                                 detail_offset = offset;
+                                let trail = menus::crumb(&stack, title);
+                                screen.set_breadcrumb(trail.as_str().into());
                             }
-                            let trail = menus::crumb(&stack, menus::Detail::System.title());
-                            screen.set_breadcrumb(trail.as_str().into());
                             detail_dirty = true;
                         }
                         FlipperKey::Escape => {
@@ -11542,10 +11586,27 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
                             }
                         }
                         FlipperKey::View if matches!(live, Some(detail::Live::Session(_))) => {
-                            if matches!(
+                            let active = matches!(
                                 live,
-                                Some(detail::Live::Session(ref s)) if !s.is_active()
-                            ) {
+                                Some(detail::Live::Session(ref s)) if s.is_active()
+                            );
+                            if active {
+                                if let Some(prev) = live.take() {
+                                    parked = Some((prev, detail_offset));
+                                }
+                                live = Some(detail::Live::open(menus::Detail::QrFerry));
+                                detail_offset = 0;
+                                let trail = menus::crumb(
+                                    &stack,
+                                    &format!(
+                                        "{} > {}",
+                                        menus::Detail::Session.title(),
+                                        menus::Detail::QrFerry.title()
+                                    ),
+                                );
+                                screen.set_breadcrumb(trail.as_str().into());
+                                detail_dirty = true;
+                            } else {
                                 kb = Some(flipper_ui::keyboard::TextInput::draft(
                                     "Session Name",
                                     "",
@@ -12632,27 +12693,36 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
         } else if let Some(open) = live.as_ref() {
             if open.take_dirty() || detail_dirty {
                 detail_dirty = false;
-                let rows = open.rows();
-                let max =
-                    (rows.len() as i32 - flipper_ui::theme::count::DETAIL_VISIBLE_ROWS).max(0);
-                detail_offset = detail_offset.clamp(0, max);
-                screen.set_detail_qr(if detail_qr {
-                    open.qr().unwrap_or_default()
+                let ferry_img = match open {
+                    detail::Live::QrFerry(f) => f.export_image(),
+                    _ => None,
+                };
+                if let Some(img) = ferry_img {
+                    screen.set_detail_qr(img);
+                    screen.set_detail_buttons(menus::labels(&["", "", "", "", ""]));
                 } else {
-                    slint::Image::default()
-                });
-                screen.set_detail_rows(slint::ModelRc::new(slint::VecModel::from(rows)));
-                screen.set_detail_selected(open.selected_row());
-                screen.set_detail_asides(open.asides());
-                screen.set_detail_offset(detail_offset);
-                screen.set_detail_buttons(menus::labels(&if detail_qr {
-                    cz::soft_keys::QR_BACK
-                } else {
-                    open.buttons(detail_offset)
-                }));
-                let (at_start, at_end) = open.chevron_ends();
-                screen.set_detail_at_start(at_start);
-                screen.set_detail_at_end(at_end);
+                    let rows = open.rows();
+                    let max =
+                        (rows.len() as i32 - flipper_ui::theme::count::DETAIL_VISIBLE_ROWS).max(0);
+                    detail_offset = detail_offset.clamp(0, max);
+                    screen.set_detail_qr(if detail_qr {
+                        open.qr().unwrap_or_default()
+                    } else {
+                        slint::Image::default()
+                    });
+                    screen.set_detail_rows(slint::ModelRc::new(slint::VecModel::from(rows)));
+                    screen.set_detail_selected(open.selected_row());
+                    screen.set_detail_asides(open.asides());
+                    screen.set_detail_offset(detail_offset);
+                    screen.set_detail_buttons(menus::labels(&if detail_qr {
+                        cz::soft_keys::QR_BACK
+                    } else {
+                        open.buttons(detail_offset)
+                    }));
+                    let (at_start, at_end) = open.chevron_ends();
+                    screen.set_detail_at_start(at_start);
+                    screen.set_detail_at_end(at_end);
+                }
             }
         }
 

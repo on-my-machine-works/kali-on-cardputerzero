@@ -1467,7 +1467,7 @@ impl SessionScreen {
     }
 
     pub fn buttons(&self) -> [&'static str; 5] {
-        let slot1 = if self.is_active() { "" } else { "Name" };
+        let slot1 = if self.is_active() { "Ferry" } else { "Name" };
         let has_report_target =
             self.selected_existing().is_some() || self.status.active_session.is_some();
         let slot3 = if has_report_target { "Report" } else { "" };

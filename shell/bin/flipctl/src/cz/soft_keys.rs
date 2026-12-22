@@ -39,6 +39,9 @@ pub fn shown(screen: &Root) -> Option<[String; 5]> {
         Bar::Menu if screen.get_qr_modal_open() => screen.get_qr_modal_buttons(),
         Bar::Menu => screen.get_menu_buttons(),
         Bar::App => screen.get_app_buttons(),
+        Bar::Detail if screen.get_detail_qr().size().width == u32::from(flipper_ui::PANEL_W) => {
+            return None;
+        }
         Bar::Detail => screen.get_detail_buttons(),
         Bar::Modem => screen.get_modem_buttons(),
         // Both the live scanner and the static share code have a softkey bar.
