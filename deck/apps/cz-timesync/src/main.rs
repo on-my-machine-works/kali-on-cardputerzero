@@ -11,8 +11,8 @@ use cz_cap::gpsd::{
 };
 use cz_cap::pins::UART_DEV;
 use cz_cap::{
-    check_preflight, exit_code_for_io, exit_code_for_msg, lock_status, read_rails,
-    spidev_nfc_present, CapSession, ExpectedHardware, LockOwner,
+    exit_code_for_msg, lock_status, open_gnss, read_rails, spidev_nfc_present, ExpectedHardware,
+    LockOwner, GNSS_CAP,
 };
 use serde::Serialize;
 
@@ -260,6 +260,8 @@ fn main() {
     }
 
     let local_host = is_local_gpsd(&host);
+    // Held until the fix is read: the receiver must not lose power after the check.
+    let mut session = None;
 
     if status_only {
         let lk = lock_status();
@@ -294,7 +296,13 @@ fn main() {
                 }
                 let rails = read_rails();
                 let uart_ok = Path::new(UART_DEV).exists();
-                let (fix, err) = poll_gpsd(&host, Duration::from_millis(1200));
+                let (fix, err) = match &lk.owner {
+                    // A connection would start gpsd under an app that needs the header.
+                    Some(o) if o.cap != GNSS_CAP => {
+                        (GnssFix::default(), Some(format!("Busy: {}", o.summary())))
+                    }
+                    _ => poll_gpsd(&host, Duration::from_millis(1200)),
+                };
                 let msg = if let Some(e) = err {
                     e
                 } else if let Some(epoch) = high_confidence_time(&fix) {
@@ -331,7 +339,8 @@ fn main() {
                 return;
             }
 
-            let pre = check_preflight(ExpectedHardware::GnssUart, false);
+            let (pre, opened) = open_gnss("cz-timesync", ExpectedHardware::GnssUart);
+            session = opened;
             if !pre.ready {
                 let rails = read_rails();
                 let lk_now = lock_status();
@@ -357,16 +366,6 @@ fn main() {
             }
         }
 
-        let mut session = if local_host && !no_rail && Path::new(UART_DEV).exists() {
-            CapSession::acquire_for("cz-timesync", "lora1262-gnss")
-                .ok()
-                .map(|mut s| {
-                    let _ = s.enable_ext_5v(true);
-                    s
-                })
-        } else {
-            None
-        };
         let (fix, err) = poll_gpsd(&host, Duration::from_millis(1200));
         if let Some(s) = session.as_mut() {
             s.restore();
@@ -405,7 +404,8 @@ fn main() {
     }
 
     if local_host && !no_rail {
-        let pre = check_preflight(ExpectedHardware::GnssUart, false);
+        let (pre, opened) = open_gnss("cz-timesync", ExpectedHardware::GnssUart);
+        session = opened;
         if !pre.ready {
             let rails = read_rails();
             let lk = lock_status();
@@ -435,41 +435,6 @@ fn main() {
             process::exit(code);
         }
     }
-
-    let mut session = if !no_rail && Path::new(UART_DEV).exists() {
-        match CapSession::acquire_for("cz-timesync", "lora1262-gnss") {
-            Ok(mut s) => {
-                let _ = s.enable_ext_5v(true);
-                Some(s)
-            }
-            Err(e) => {
-                let code = exit_code_for_io(&e);
-                let rails = read_rails();
-                let lk = lock_status();
-                let report = SyncReport {
-                    ok: false,
-                    synced: false,
-                    dry_run,
-                    mock: false,
-                    hardware_ready: false,
-                    detected_cap: "Cap lock busy".into(),
-                    ext_5v_out: rails.ext_5v_out,
-                    locked: lk.locked,
-                    lock_owner: lk.owner,
-                    mode: "NO FIX".into(),
-                    sats_used: 0,
-                    hdop: None,
-                    epoch: None,
-                    utc: None,
-                    message: e.to_string(),
-                };
-                emit(&report, as_json);
-                process::exit(code);
-            }
-        }
-    } else {
-        None
-    };
 
     let (fix, err) = poll_gpsd(&host, Duration::from_secs(timeout_secs));
     if let Some(s) = session.as_mut() {

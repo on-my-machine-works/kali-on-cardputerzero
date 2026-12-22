@@ -4,6 +4,7 @@ use serde_json::Value;
 pub const MIN_VALID_EPOCH: i64 = 1_767_225_600; // 2026-01-01T00:00:00Z
 pub const MAX_VALID_EPOCH: i64 = 2_145_916_800; // 2038-01-01T00:00:00Z
 pub const MAX_TIMESYNC_HDOP: f64 = 5.0;
+pub const MAX_FIX_AGE: std::time::Duration = std::time::Duration::from_secs(5);
 
 pub fn min_valid_epoch() -> i64 {
     let build = std::fs::read_to_string("/etc/cz-release")
@@ -200,6 +201,17 @@ pub fn high_confidence_time(fix: &GnssFix) -> Option<i64> {
         return None;
     }
     Some(epoch)
+}
+
+/// The UTC second to set now, from a fix that arrived `age` ago. An old fix gives `None`: the
+/// clock would go back by the age of the fix.
+pub fn fresh_time(fix: &GnssFix, age: std::time::Duration) -> Option<i64> {
+    high_confidence_time(fix)?;
+    if age > MAX_FIX_AGE {
+        return None;
+    }
+    let ms = fix.epoch_ms? + age.as_millis() as i64;
+    Some((ms + 500).div_euclid(1000))
 }
 
 pub fn system_epoch_ms() -> i64 {
@@ -425,6 +437,10 @@ mod tests {
         );
         assert_eq!(fix.mode, FixMode::Fix3D);
         assert_eq!(high_confidence_time(&fix), Some(1_797_848_100));
+        let age = std::time::Duration::from_millis;
+        assert_eq!(fresh_time(&fix, age(0)), Some(1_797_848_100));
+        assert_eq!(fresh_time(&fix, age(1600)), Some(1_797_848_102));
+        assert_eq!(fresh_time(&fix, age(60_000)), None);
 
         let (dist, dir) = distance_bearing(37.7749, -122.4194, 37.7839, -122.4094);
         assert!(dist > 1200.0 && dist < 1500.0, "{dist}");
