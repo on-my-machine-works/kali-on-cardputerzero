@@ -25,8 +25,10 @@ Cmnd_Alias CZ_NETWORK = \
     /usr/local/bin/cz-tunnel list-profiles --json, \
     /usr/bin/cz-tunnel _reconcile, \
     /usr/local/bin/cz-tunnel _reconcile, \
-    /usr/bin/cz-jack-guard ^(on|off|lease) [a-zA-Z0-9_][a-zA-Z0-9_.-]{0,14}$, \
-    /usr/local/bin/cz-jack-guard ^(on|off|lease) [a-zA-Z0-9_][a-zA-Z0-9_.-]{0,14}$, \
+    /usr/bin/cz-jack-guard ^(on|off|restore|lease) [a-zA-Z0-9_][a-zA-Z0-9_.-]{0,14}$, \
+    /usr/local/bin/cz-jack-guard ^(on|off|restore|lease) [a-zA-Z0-9_][a-zA-Z0-9_.-]{0,14}$, \
+    /usr/bin/cz-jack-guard ^clone [a-zA-Z0-9_][a-zA-Z0-9_.-]{0,14} [0-9A-Fa-f][02468ACEace]:([0-9A-Fa-f]{2}:){4}[0-9A-Fa-f]{2}$, \
+    /usr/local/bin/cz-jack-guard ^clone [a-zA-Z0-9_][a-zA-Z0-9_.-]{0,14} [0-9A-Fa-f][02468ACEace]:([0-9A-Fa-f]{2}:){4}[0-9A-Fa-f]{2}$, \
     /usr/bin/cz-wardrive-mon ^start [a-zA-Z0-9_][a-zA-Z0-9_-]{0,14} [0-9TZ_-]{1,24}$, \
     /usr/local/bin/cz-wardrive-mon ^start [a-zA-Z0-9_][a-zA-Z0-9_-]{0,14} [0-9TZ_-]{1,24}$, \
     /usr/bin/cz-wardrive-mon ^stop [a-zA-Z0-9_][a-zA-Z0-9_-]{0,14}$, \
