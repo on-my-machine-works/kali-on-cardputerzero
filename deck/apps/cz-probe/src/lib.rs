@@ -3,9 +3,10 @@
 pub mod arb;
 pub mod i2c;
 pub mod save;
+pub mod state;
 pub mod uart;
 
-pub const APP: &str = "cz-probe";
+pub use state::APP;
 
 pub fn cli(_args: &[String]) -> Option<i32> {
     None

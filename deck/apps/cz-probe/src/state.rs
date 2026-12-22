@@ -1,0 +1,1131 @@
+//! State machine and view models, without Slint.
+
+use cz_hub::{Kind, Target};
+use cz_kit::geometry::fit_px;
+use cz_kit::keys::DeckKey;
+use cz_kit::nav::ListNav;
+use cz_kit::screen::{Body, Col, Detail, Screen, Table};
+use cz_kit::{Chip, Kv, Row, Softkey, Tone};
+use serde::Serialize;
+
+use crate::arb::{I2cBusInfo, PinLockReason, SkippedUartPort, UartDiscovery, UartPortInfo};
+use crate::i2c::{I2cResponder, I2cScanResult, ResponderClass};
+use crate::uart::{self, UartEvent};
+
+pub const APP: &str = "cz-probe";
+pub const TITLE: &str = "Probe Bench";
+
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub enum View {
+    I2c,
+    I2cDetail,
+    Uart,
+    UartDetail,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum Effect {
+    RefreshArb,
+    StartI2cScan { bus: u32 },
+    StopI2cScan,
+    StartUart { dev: String, fixed_baud: Option<u32> },
+    StopUart,
+    LaunchTio { dev: String, baud: u32 },
+    Publish(Target),
+    SaveReport { prefix: String, json: String },
+    Quit,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum Msg {
+    ArbRefreshed {
+        buses: Vec<I2cBusInfo>,
+        i2c_lock: Option<PinLockReason>,
+        uart: UartDiscovery,
+        stealth: bool,
+        now_unix: u64,
+    },
+    I2cFinished {
+        bus: u32,
+        result: Result<I2cScanResult, String>,
+    },
+    I2cBlocked {
+        bus: u32,
+        reason: PinLockReason,
+    },
+    Uart(UartEvent),
+    Saved {
+        result: Result<String, String>,
+    },
+    TioResult {
+        result: Result<String, String>,
+    },
+}
+
+#[derive(Serialize)]
+struct I2cReport<'a> {
+    app: &'static str,
+    timestamp_utc: String,
+    kind: &'static str,
+    bus: u32,
+    dev: String,
+    ext_count: usize,
+    sys_count: usize,
+    responders: &'a [I2cResponder],
+}
+
+#[derive(Serialize)]
+struct UartReport<'a> {
+    app: &'static str,
+    timestamp_utc: String,
+    kind: &'static str,
+    dev: &'a str,
+    baud: Option<u32>,
+    rx_only: bool,
+    score: Option<u8>,
+    rx_bytes: usize,
+    preview: &'a [String],
+    skipped_ports: &'a [SkippedUartPort],
+}
+
+const I2C_COLS: &[Col] = &[
+    ("Addr", 6, 36, false),
+    ("Class", 46, 44, false),
+    ("Mode", 94, 32, false),
+    ("Device Hint", 130, 178, false),
+];
+
+pub struct Model {
+    pub view: View,
+    pub stealth: bool,
+    pub now_unix: u64,
+    pub toast: String,
+
+    pub buses: Vec<I2cBusInfo>,
+    pub bus_idx: usize,
+    pub i2c_lock: Option<PinLockReason>,
+    pub i2c_busy: bool,
+    pub i2c_scan: Option<I2cScanResult>,
+    pub i2c_error: Option<String>,
+    pub i2c_nav: ListNav,
+    pub i2c_detail_nav: ListNav,
+
+    pub uart_disc: UartDiscovery,
+    pub uart_idx: usize,
+    pub uart_scanning: bool,
+    pub uart_testing_baud: Option<u32>,
+    pub uart_manual_baud_idx: Option<usize>,
+    pub uart_locked_baud: Option<u32>,
+    pub uart_locked_score: Option<u8>,
+    pub uart_rx_bytes: usize,
+    pub uart_preview: Vec<String>,
+    pub uart_blocked: Option<PinLockReason>,
+    pub uart_error: Option<String>,
+    pub uart_hub_published: Option<String>,
+    pub uart_detail_nav: ListNav,
+    pub uart_main_nav: ListNav,
+}
+
+impl Model {
+    pub fn new(
+        buses: Vec<I2cBusInfo>,
+        i2c_lock: Option<PinLockReason>,
+        uart_disc: UartDiscovery,
+        stealth: bool,
+        now_unix: u64,
+    ) -> Self {
+        let mut i2c_main = ListNav::compact_table();
+        i2c_main.set_len(0);
+        let mut i2c_detail_nav = ListNav::detail();
+        i2c_detail_nav.set_len(9);
+        let mut uart_main_nav = ListNav::detail();
+        uart_main_nav.set_len(9);
+        let mut uart_detail_nav = ListNav::detail();
+        uart_detail_nav.set_len(9);
+        Self {
+            view: View::I2c,
+            stealth,
+            now_unix,
+            toast: String::new(),
+            buses,
+            bus_idx: 0,
+            i2c_lock,
+            i2c_busy: false,
+            i2c_scan: None,
+            i2c_error: None,
+            i2c_nav: i2c_main,
+            i2c_detail_nav,
+            uart_disc,
+            uart_idx: 0,
+            uart_scanning: false,
+            uart_testing_baud: None,
+            uart_manual_baud_idx: None,
+            uart_locked_baud: None,
+            uart_locked_score: None,
+            uart_rx_bytes: 0,
+            uart_preview: Vec::new(),
+            uart_blocked: None,
+            uart_error: None,
+            uart_hub_published: None,
+            uart_detail_nav,
+            uart_main_nav,
+        }
+    }
+
+    pub fn current_bus(&self) -> Option<&I2cBusInfo> {
+        self.buses.get(self.bus_idx)
+    }
+
+    pub fn current_bus_num(&self) -> u32 {
+        self.current_bus().map(|b| b.bus).unwrap_or(1)
+    }
+
+    pub fn selected_responder(&self) -> Option<&I2cResponder> {
+        self.i2c_scan
+            .as_ref()
+            .and_then(|s| self.i2c_nav.selected(&s.responders))
+    }
+
+    pub fn current_uart(&self) -> Option<&UartPortInfo> {
+        self.uart_disc.usable.get(self.uart_idx)
+    }
+
+    pub fn effective_uart_baud(&self) -> u32 {
+        if let Some(b) = self.uart_locked_baud {
+            return b;
+        }
+        if let Some(idx) = self.uart_manual_baud_idx {
+            return uart::BAUDS[idx % uart::BAUDS.len()];
+        }
+        self.uart_testing_baud.unwrap_or(uart::BAUDS[0])
+    }
+
+    fn reset_uart_session_state(&mut self) {
+        self.uart_scanning = false;
+        self.uart_testing_baud = None;
+        self.uart_locked_baud = None;
+        self.uart_locked_score = None;
+        self.uart_rx_bytes = 0;
+        self.uart_preview.clear();
+        self.uart_blocked = None;
+        self.uart_error = None;
+        self.uart_hub_published = None;
+    }
+
+    fn switch_to_uart(&mut self, out: &mut Vec<Effect>) {
+        if self.i2c_busy {
+            self.i2c_busy = false;
+            out.push(Effect::StopI2cScan);
+        } else {
+            out.push(Effect::StopI2cScan);
+        }
+        self.view = View::Uart;
+        out.push(Effect::RefreshArb);
+    }
+
+    fn switch_to_i2c(&mut self, out: &mut Vec<Effect>) {
+        if self.uart_scanning {
+            self.uart_scanning = false;
+            self.uart_testing_baud = None;
+        }
+        out.push(Effect::StopUart);
+        self.view = View::I2c;
+        out.push(Effect::RefreshArb);
+    }
+
+    fn cycle_bus(&mut self, out: &mut Vec<Effect>) {
+        if self.buses.len() < 2 {
+            self.toast = format!("Only i2c-{}", self.current_bus_num());
+            return;
+        }
+        out.push(Effect::StopI2cScan);
+        self.i2c_busy = false;
+        self.bus_idx = (self.bus_idx + 1) % self.buses.len();
+        self.i2c_scan = None;
+        self.i2c_error = None;
+        self.i2c_nav.set_len(0);
+        self.toast = format!("Bus i2c-{}", self.current_bus_num());
+        out.push(Effect::RefreshArb);
+    }
+
+    fn cycle_uart_port(&mut self, out: &mut Vec<Effect>) {
+        if self.uart_disc.usable.is_empty() {
+            self.toast = "No free UART".into();
+            return;
+        }
+        if self.uart_disc.usable.len() == 1 {
+            self.toast = format!("Only {}", self.uart_disc.usable[0].name);
+            return;
+        }
+        out.push(Effect::StopUart);
+        self.uart_idx = (self.uart_idx + 1) % self.uart_disc.usable.len();
+        self.reset_uart_session_state();
+        if let Some(port) = self.current_uart() {
+            self.toast = format!("Port {}", port.name);
+        }
+    }
+
+    fn push_selected_i2c_hub(&mut self, out: &mut Vec<Effect>) {
+        let Some(resp) = self.selected_responder() else {
+            self.toast = "No I2C target".into();
+            return;
+        };
+        if let Some(target) = resp.hub_target() {
+            self.toast = format!("Hub: {}", target.value);
+            out.push(Effect::Publish(target));
+        } else {
+            self.toast = "[SYS] onboard addr".into();
+        }
+    }
+
+    fn save_i2c_report(&mut self, out: &mut Vec<Effect>) {
+        let Some(scan) = &self.i2c_scan else {
+            self.toast = "Scan I2C first".into();
+            return;
+        };
+        let payload = I2cReport {
+            app: APP,
+            timestamp_utc: cz_kit::system::rfc3339(self.now_unix),
+            kind: "i2c",
+            bus: scan.bus,
+            dev: format!("/dev/i2c-{}", scan.bus),
+            ext_count: scan.ext_count(),
+            sys_count: scan.sys_count(),
+            responders: &scan.responders,
+        };
+        let json = serde_json::to_string_pretty(&payload).unwrap_or_default();
+        out.push(Effect::SaveReport {
+            prefix: format!("i2c_bus{}", scan.bus),
+            json,
+        });
+    }
+
+    fn save_uart_report(&mut self, out: &mut Vec<Effect>) {
+        let Some(port) = self.current_uart() else {
+            self.toast = "No UART port".into();
+            return;
+        };
+        let payload = UartReport {
+            app: APP,
+            timestamp_utc: cz_kit::system::rfc3339(self.now_unix),
+            kind: "uart",
+            dev: &port.path,
+            baud: self.uart_locked_baud.or(self.uart_manual_baud_idx.map(|i| uart::BAUDS[i])),
+            rx_only: true,
+            score: self.uart_locked_score,
+            rx_bytes: self.uart_rx_bytes,
+            preview: &self.uart_preview,
+            skipped_ports: &self.uart_disc.skipped,
+        };
+        let json = serde_json::to_string_pretty(&payload).unwrap_or_default();
+        out.push(Effect::SaveReport {
+            prefix: format!("uart_{}", port.name),
+            json,
+        });
+    }
+
+    fn trigger_i2c_scan(&mut self, out: &mut Vec<Effect>) {
+        if self.stealth {
+            self.toast = "Stealth: scan locked".into();
+            return;
+        }
+        if let Some(reason) = &self.i2c_lock {
+            self.toast = format!("Busy: {}", reason.chip_label());
+            return;
+        }
+        if self.i2c_busy {
+            return;
+        }
+        let bus = self.current_bus_num();
+        self.i2c_busy = true;
+        self.i2c_error = None;
+        out.push(Effect::StartI2cScan { bus });
+    }
+
+    fn trigger_open_tio(&mut self, out: &mut Vec<Effect>) {
+        let Some(port) = self.current_uart() else {
+            self.toast = "No free UART".into();
+            return;
+        };
+        let dev = port.path.clone();
+        let baud = self.effective_uart_baud();
+        self.uart_scanning = false;
+        self.uart_testing_baud = None;
+        out.push(Effect::StopUart);
+        out.push(Effect::LaunchTio { dev, baud });
+    }
+
+    fn publish_uart_target(&mut self, out: &mut Vec<Effect>) {
+        let Some(port) = self.current_uart() else {
+            self.toast = "No UART port".into();
+            return;
+        };
+        let dev = port.path.clone();
+        let name = port.name.clone();
+        let baud = self.effective_uart_baud();
+        let val = format!("{dev}@{baud}");
+        let label = match self.uart_locked_score {
+            Some(sc) => format!("UART RX {baud} ({sc}%)"),
+            None => format!("UART {baud}"),
+        };
+        self.uart_hub_published = Some(val.clone());
+        self.toast = format!("Hub: {name}@{baud}");
+        out.push(Effect::Publish(Target::new(Kind::Serial, val, APP, label)));
+    }
+
+    pub fn key(&mut self, k: DeckKey, out: &mut Vec<Effect>) -> bool {
+        self.toast.clear();
+        match self.view {
+            View::I2c => self.key_i2c(k, out),
+            View::I2cDetail => self.key_i2c_detail(k, out),
+            View::Uart => self.key_uart(k, out),
+            View::UartDetail => self.key_uart_detail(k, out),
+        }
+    }
+
+    fn key_i2c(&mut self, k: DeckKey, out: &mut Vec<Effect>) -> bool {
+        match k {
+            DeckKey::Soft(0) | DeckKey::Esc => {
+                out.push(Effect::StopI2cScan);
+                out.push(Effect::StopUart);
+                out.push(Effect::Quit);
+            }
+            DeckKey::Up => {
+                self.i2c_nav.up();
+            }
+            DeckKey::Down => {
+                self.i2c_nav.down();
+            }
+            DeckKey::PageUp => {
+                self.i2c_nav.page_up();
+            }
+            DeckKey::PageDown => {
+                self.i2c_nav.page_down();
+            }
+            DeckKey::Left | DeckKey::Right | DeckKey::Soft(2) => {
+                self.switch_to_uart(out);
+            }
+            DeckKey::Enter => {
+                if self.i2c_scan.is_some() {
+                    self.i2c_detail_nav = ListNav::detail();
+                    self.i2c_detail_nav.set_len(9);
+                    self.view = View::I2cDetail;
+                } else {
+                    self.trigger_i2c_scan(out);
+                }
+            }
+            DeckKey::Soft(1) => {
+                if self.selected_responder().is_some_and(|r| r.class == ResponderClass::Ext) {
+                    self.push_selected_i2c_hub(out);
+                } else if self.buses.len() > 1 {
+                    self.cycle_bus(out);
+                } else if self.i2c_scan.is_some() {
+                    self.toast = "[SYS] onboard addr".into();
+                } else {
+                    self.toast = format!("Only i2c-{}", self.current_bus_num());
+                }
+            }
+            DeckKey::Soft(3) => self.save_i2c_report(out),
+            DeckKey::Soft(4) => self.trigger_i2c_scan(out),
+            _ => return false,
+        }
+        true
+    }
+
+    fn key_i2c_detail(&mut self, k: DeckKey, out: &mut Vec<Effect>) -> bool {
+        match k {
+            DeckKey::Soft(0) | DeckKey::Back | DeckKey::Esc => {
+                self.view = View::I2c;
+            }
+            DeckKey::Up => {
+                self.i2c_detail_nav.up();
+            }
+            DeckKey::Down => {
+                self.i2c_detail_nav.down();
+            }
+            DeckKey::PageUp => {
+                self.i2c_detail_nav.page_up();
+            }
+            DeckKey::PageDown => {
+                self.i2c_detail_nav.page_down();
+            }
+            DeckKey::Soft(1) => self.cycle_bus(out),
+            DeckKey::Soft(2) => self.push_selected_i2c_hub(out),
+            DeckKey::Soft(3) => self.save_i2c_report(out),
+            DeckKey::Soft(4) => self.trigger_i2c_scan(out),
+            _ => return false,
+        }
+        true
+    }
+
+    fn key_uart(&mut self, k: DeckKey, out: &mut Vec<Effect>) -> bool {
+        match k {
+            DeckKey::Soft(0) | DeckKey::Esc => {
+                out.push(Effect::StopI2cScan);
+                out.push(Effect::StopUart);
+                out.push(Effect::Quit);
+            }
+            DeckKey::Up => {
+                self.uart_main_nav.up();
+            }
+            DeckKey::Down => {
+                self.uart_main_nav.down();
+            }
+            DeckKey::Left | DeckKey::Right | DeckKey::Soft(2) => {
+                self.switch_to_i2c(out);
+            }
+            DeckKey::Enter => {
+                self.uart_detail_nav = ListNav::detail();
+                self.uart_detail_nav.set_len(self.uart_detail_items().len());
+                self.view = View::UartDetail;
+            }
+            DeckKey::Soft(1) => self.cycle_uart_port(out),
+            DeckKey::Soft(3) => self.trigger_open_tio(out),
+            DeckKey::Soft(4) => {
+                if self.uart_scanning {
+                    self.uart_scanning = false;
+                    self.uart_testing_baud = None;
+                    out.push(Effect::StopUart);
+                    self.toast = "UART stopped".into();
+                } else if let Some(port) = self.current_uart() {
+                    let dev = port.path.clone();
+                    let fixed_baud = self.uart_manual_baud_idx.map(|i| uart::BAUDS[i]);
+                    self.uart_blocked = None;
+                    self.uart_error = None;
+                    self.uart_locked_baud = None;
+                    self.uart_locked_score = None;
+                    self.uart_preview.clear();
+                    self.uart_rx_bytes = 0;
+                    self.uart_scanning = true;
+                    self.uart_testing_baud = Some(fixed_baud.unwrap_or(uart::BAUDS[0]));
+                    out.push(Effect::StartUart { dev, fixed_baud });
+                } else {
+                    self.toast = "No free UART".into();
+                }
+            }
+            _ => return false,
+        }
+        true
+    }
+
+    fn key_uart_detail(&mut self, k: DeckKey, out: &mut Vec<Effect>) -> bool {
+        match k {
+            DeckKey::Soft(0) | DeckKey::Back | DeckKey::Esc => {
+                self.view = View::Uart;
+            }
+            DeckKey::Up => {
+                self.uart_detail_nav.up();
+            }
+            DeckKey::Down => {
+                self.uart_detail_nav.down();
+            }
+            DeckKey::PageUp => {
+                self.uart_detail_nav.page_up();
+            }
+            DeckKey::PageDown => {
+                self.uart_detail_nav.page_down();
+            }
+            DeckKey::Soft(1) => {
+                let next = match self.uart_manual_baud_idx {
+                    None => Some(0),
+                    Some(i) if i + 1 < uart::BAUDS.len() => Some(i + 1),
+                    Some(_) => None,
+                };
+                self.uart_manual_baud_idx = next;
+                self.toast = match next {
+                    Some(i) => format!("Baud {}", uart::BAUDS[i]),
+                    None => "Baud Auto".into(),
+                };
+                if self.uart_scanning {
+                    if let Some(port) = self.current_uart() {
+                        let dev = port.path.clone();
+                        let fixed_baud = next.map(|i| uart::BAUDS[i]);
+                        out.push(Effect::StopUart);
+                        out.push(Effect::StartUart { dev, fixed_baud });
+                    }
+                }
+            }
+            DeckKey::Soft(2) => self.publish_uart_target(out),
+            DeckKey::Soft(3) => self.save_uart_report(out),
+            DeckKey::Soft(4) => self.trigger_open_tio(out),
+            _ => return false,
+        }
+        true
+    }
+
+    pub fn apply(&mut self, msg: Msg, out: &mut Vec<Effect>) {
+        match msg {
+            Msg::ArbRefreshed {
+                buses,
+                i2c_lock,
+                uart,
+                stealth,
+                now_unix,
+            } => {
+                let prev_bus = self.current_bus_num();
+                self.buses = buses;
+                if let Some(pos) = self.buses.iter().position(|b| b.bus == prev_bus) {
+                    self.bus_idx = pos;
+                } else {
+                    self.bus_idx = 0;
+                }
+                self.i2c_lock = i2c_lock;
+                let prev_uart = self.current_uart().map(|p| p.path.clone());
+                self.uart_disc = uart;
+                if let Some(prev) = prev_uart {
+                    if let Some(pos) = self.uart_disc.usable.iter().position(|p| p.path == prev) {
+                        self.uart_idx = pos;
+                    } else {
+                        self.uart_idx = 0;
+                        if self.uart_scanning {
+                            self.uart_scanning = false;
+                            out.push(Effect::StopUart);
+                        }
+                    }
+                } else {
+                    self.uart_idx = 0;
+                }
+                self.stealth = stealth;
+                self.now_unix = now_unix;
+            }
+            Msg::I2cFinished { bus, result } => {
+                if bus != self.current_bus_num() {
+                    return;
+                }
+                self.i2c_busy = false;
+                match result {
+                    Ok(scan) => {
+                        let ext = scan.ext_count();
+                        let sys = scan.sys_count();
+                        self.i2c_nav.set_len(scan.responders.len());
+                        self.i2c_error = None;
+                        self.i2c_scan = Some(scan);
+                        self.toast = format!("{ext} EXT / {sys} SYS");
+                    }
+                    Err(e) => {
+                        self.i2c_error = Some(e);
+                        self.toast = "I2C scan error".into();
+                    }
+                }
+            }
+            Msg::I2cBlocked { bus, reason } => {
+                if bus != self.current_bus_num() {
+                    return;
+                }
+                self.i2c_busy = false;
+                self.toast = format!("Busy: {}", reason.chip_label());
+                self.i2c_lock = Some(reason);
+            }
+            Msg::Uart(ev) => match ev {
+                UartEvent::TestingBaud {
+                    dev: _,
+                    baud,
+                    score: _,
+                    rx_bytes,
+                } => {
+                    self.uart_testing_baud = Some(baud);
+                    self.uart_rx_bytes = rx_bytes;
+                }
+                UartEvent::Locked {
+                    dev,
+                    baud,
+                    score,
+                    preview,
+                    rx_bytes,
+                } => {
+                    self.uart_testing_baud = Some(baud);
+                    self.uart_locked_baud = Some(baud);
+                    self.uart_locked_score = Some(score);
+                    self.uart_rx_bytes = rx_bytes;
+                    self.uart_preview = preview;
+                    let val = format!("{dev}@{baud}");
+                    self.uart_hub_published = Some(val.clone());
+                    self.toast = format!("Locked {baud}");
+                    out.push(Effect::Publish(Target::new(
+                        Kind::Serial,
+                        val,
+                        APP,
+                        format!("UART RX {baud} ({score}%)"),
+                    )));
+                }
+                UartEvent::LiveRx {
+                    dev: _,
+                    baud,
+                    preview,
+                    rx_bytes,
+                } => {
+                    self.uart_locked_baud = Some(baud);
+                    self.uart_rx_bytes = rx_bytes;
+                    self.uart_preview = preview;
+                }
+                UartEvent::Blocked { dev: _, reason } => {
+                    self.uart_scanning = false;
+                    self.uart_testing_baud = None;
+                    self.toast = format!("Busy: {}", reason.chip_label());
+                    self.uart_blocked = Some(reason);
+                }
+                UartEvent::Error { dev: _, message } => {
+                    self.uart_scanning = false;
+                    self.uart_testing_baud = None;
+                    self.uart_error = Some(message);
+                    self.toast = "UART error".into();
+                }
+            },
+            Msg::Saved { result } => {
+                self.toast = match result {
+                    Ok(path) => {
+                        let name = path.rsplit('/').next().unwrap_or(&path);
+                        format!("Saved {}", cz_kit::fit(name, 11))
+                    }
+                    Err(msg) => cz_kit::system::save_error("Save", &msg, 24),
+                };
+            }
+            Msg::TioResult { result } => {
+                self.toast = match result {
+                    Ok(msg) => msg,
+                    Err(msg) => cz_kit::fit(&msg, 24),
+                };
+            }
+        }
+        self.uart_detail_nav.set_len(self.uart_detail_items().len());
+    }
+
+    fn i2c_lock_items(&self, reason: &PinLockReason) -> Vec<Kv> {
+        let bus = self.current_bus_num();
+        vec![
+            Kv::new("State", "BUS LOCKED (probe blocked)").tone(Tone::Warn),
+            Kv::new("Bus", format!("/dev/i2c-{bus}")).tone(Tone::Fg),
+            Kv::new("Owner", fit_px(&reason.owner_text(), 218)).tone(Tone::Bad),
+            Kv::new("Policy", "Protects active Cap / GNSS / RF").tone(Tone::Dim),
+            Kv::new("Next", "Close active Cap app, or [6] UART").tone(Tone::Ok),
+        ]
+    }
+
+    fn uart_lock_items(&self, reason: Option<&PinLockReason>) -> Vec<Kv> {
+        let mut items = Vec::new();
+        if let Some(r) = reason {
+            items.push(Kv::new("State", "PORT BUSY (safe skip)").tone(Tone::Warn));
+            items.push(Kv::new("Owner", fit_px(&r.owner_text(), 218)).tone(Tone::Bad));
+        } else {
+            items.push(Kv::new("State", "No unlocked serial ports").tone(Tone::Warn));
+        }
+        for s in self.uart_disc.skipped.iter().take(4) {
+            items.push(
+                Kv::new(
+                    fit_px(&s.name, 62),
+                    fit_px(&format!("skipped: {}", s.reason.owner_text()), 218),
+                )
+                .tone(Tone::Dim),
+            );
+        }
+        if items.len() < 7 {
+            items.push(Kv::new("Next", "Attach USB UART or close Cap app").tone(Tone::Ok));
+        }
+        items
+    }
+
+    fn uart_main_items(&self) -> Vec<Kv> {
+        let Some(port) = self.current_uart() else {
+            return self.uart_lock_items(self.uart_blocked.as_ref());
+        };
+        if let Some(reason) = &self.uart_blocked {
+            return self.uart_lock_items(Some(reason));
+        }
+        let state_text = if let Some(err) = &self.uart_error {
+            (fit_px(err, 224), Tone::Bad)
+        } else if let Some(baud) = self.uart_locked_baud {
+            let sc = self
+                .uart_locked_score
+                .map(|s| format!(" ({s}%)"))
+                .unwrap_or_default();
+            (format!("LOCKED {baud} 8N1{sc}"), Tone::Ok)
+        } else if self.uart_scanning {
+            let b = self.uart_testing_baud.unwrap_or(uart::BAUDS[0]);
+            (format!("RX scan @ {b} bps..."), Tone::Accent)
+        } else if let Some(i) = self.uart_manual_baud_idx {
+            (format!("Passive (manual {})", uart::BAUDS[i]), Tone::Dim)
+        } else {
+            ("Passive idle ([8] Scan)".into(), Tone::Dim)
+        };
+        let hub_text = self
+            .uart_hub_published
+            .as_deref()
+            .map(|s| fit_px(s, 224))
+            .unwrap_or_else(|| "--".into());
+        let rx_line = |idx: usize| -> (String, Tone) {
+            let start = self.uart_preview.len().saturating_sub(3);
+            match self.uart_preview.get(start + idx) {
+                Some(line) => (fit_px(line, 232), Tone::Fg),
+                None if self.uart_scanning => ("(listening...)".into(), Tone::Dim),
+                None => ("--".into(), Tone::Dim),
+            }
+        };
+        let (rx0, t0) = rx_line(0);
+        let (rx1, t1) = rx_line(1);
+        let (rx2, t2) = rx_line(2);
+        let skipped_summary = if self.uart_disc.skipped.is_empty() {
+            format!("{} B received", self.uart_rx_bytes)
+        } else {
+            format!(
+                "{} skipped ({})",
+                self.uart_disc.skipped.len(),
+                self.uart_disc.skipped[0].name
+            )
+        };
+        vec![
+            Kv::new("Port", format!("{} ({})", port.path, port.kind_label)).tone(Tone::Accent),
+            Kv::new("State", state_text.0).tone(state_text.1),
+            Kv::new("Safety", "RX-ONLY (0 TX bytes written)").tone(Tone::Ok),
+            Kv::new("Hub", hub_text).tone(Tone::Dim),
+            Kv::new("RX 1", rx0).tone(t0),
+            Kv::new("RX 2", rx1).tone(t1),
+            Kv::new("RX 3", rx2).tone(t2),
+            Kv::new("Info", fit_px(&skipped_summary, 224)).tone(Tone::Dim),
+        ]
+    }
+
+    fn uart_detail_items(&self) -> Vec<Kv> {
+        let mut items = Vec::new();
+        let mode = match self.uart_manual_baud_idx {
+            Some(i) => format!("Manual {} bps", uart::BAUDS[i]),
+            None => "Auto (115200..9600)".into(),
+        };
+        items.push(Kv::new("Baud", mode).tone(Tone::Accent));
+        items.push(Kv::new("Bytes", format!("{} RX / 0 TX", self.uart_rx_bytes)).tone(Tone::Ok));
+        for (idx, line) in self.uart_preview.iter().rev().take(6).rev().enumerate() {
+            items.push(Kv::new(format!("L{}", idx + 1), fit_px(line, 232)));
+        }
+        for s in &self.uart_disc.skipped {
+            items.push(
+                Kv::new(
+                    fit_px(&s.name, 62),
+                    fit_px(&format!("busy: {}", s.reason.owner_text()), 220),
+                )
+                .tone(Tone::Warn),
+            );
+        }
+        items
+    }
+
+    pub fn softkeys(&self) -> Vec<Softkey> {
+        match self.view {
+            View::I2c => {
+                let ext_sel = self
+                    .selected_responder()
+                    .is_some_and(|r| r.class == ResponderClass::Ext);
+                let k5_label = if !ext_sel && self.buses.len() > 1 && self.i2c_scan.is_none() {
+                    "Bus"
+                } else {
+                    "ToHub"
+                };
+                let k5_enabled = ext_sel || (self.buses.len() > 1 && self.i2c_scan.is_none());
+                vec![
+                    Softkey::close(false),
+                    Softkey::new(k5_label).enabled(k5_enabled),
+                    Softkey::new("UART"),
+                    Softkey::new("Save").enabled(self.i2c_scan.is_some() && !self.i2c_busy),
+                    Softkey::probe("Scan", self.stealth)
+                        .enabled(!self.i2c_busy && self.i2c_lock.is_none()),
+                ]
+            }
+            View::I2cDetail => {
+                let ext_sel = self
+                    .selected_responder()
+                    .is_some_and(|r| r.class == ResponderClass::Ext);
+                vec![
+                    Softkey::close(true),
+                    Softkey::new("Bus").enabled(self.buses.len() > 1),
+                    Softkey::new("ToHub").enabled(ext_sel),
+                    Softkey::new("Save").enabled(self.i2c_scan.is_some() && !self.i2c_busy),
+                    Softkey::probe("Scan", self.stealth)
+                        .enabled(!self.i2c_busy && self.i2c_lock.is_none()),
+                ]
+            }
+            View::Uart => {
+                let has_port = self.current_uart().is_some();
+                vec![
+                    Softkey::close(false),
+                    Softkey::new("Port").enabled(has_port),
+                    Softkey::new("I2C"),
+                    Softkey::new("Open tio").enabled(has_port),
+                    Softkey::new(if self.uart_scanning { "Stop" } else { "Scan" })
+                        .active(self.uart_scanning)
+                        .enabled(has_port),
+                ]
+            }
+            View::UartDetail => {
+                let has_port = self.current_uart().is_some();
+                vec![
+                    Softkey::close(true),
+                    Softkey::new("Baud"),
+                    Softkey::new("ToHub").enabled(has_port),
+                    Softkey::new("Save").enabled(has_port),
+                    Softkey::new("Open tio").enabled(has_port),
+                ]
+            }
+        }
+    }
+
+    pub fn chips(&self) -> Vec<Chip> {
+        let mut chips = Vec::new();
+        match self.view {
+            View::I2c | View::I2cDetail => {
+                if let Some(reason) = &self.i2c_lock {
+                    chips.push(Chip::new(reason.chip_label(), Tone::Warn));
+                } else if self.stealth {
+                    chips.push(Chip::new("[STEALTH]", Tone::Warn));
+                } else {
+                    chips.push(Chip::new("[PASSIVE]", Tone::Ok));
+                }
+            }
+            View::Uart | View::UartDetail => {
+                chips.push(Chip::new("[RX-ONLY]", Tone::Ok));
+                if let Some(baud) = self.uart_locked_baud {
+                    chips.push(Chip::new(format!("[{baud}]"), Tone::Accent));
+                } else if let Some(reason) = self
+                    .uart_blocked
+                    .as_ref()
+                    .or_else(|| self.uart_disc.skipped.first().map(|s| &s.reason))
+                {
+                    chips.push(Chip::new(reason.chip_label(), Tone::Warn));
+                }
+            }
+        }
+        chips
+    }
+
+    pub fn render(&self) -> Screen {
+        let bus_num = self.current_bus_num();
+        let (title, busy, body) = match self.view {
+            View::I2c => {
+                let body = if let Some(reason) = &self.i2c_lock {
+                    let items = self.i2c_lock_items(reason);
+                    let mut nav = ListNav::detail();
+                    nav.set_len(items.len());
+                    Body::Detail(
+                        Detail::windowed(
+                            format!("BUS LOCKED: /dev/i2c-{bus_num} in use"),
+                            &nav,
+                            &items,
+                        )
+                        .key_w(58),
+                    )
+                } else {
+                    let empty = if let Some(err) = &self.i2c_error {
+                        err.clone()
+                    } else if self.i2c_busy {
+                        format!("Scanning /dev/i2c-{bus_num}...")
+                    } else if self.stealth {
+                        "Stealth active: [8] Scan locked".into()
+                    } else {
+                        "Passive ready: press [8] Scan".into()
+                    };
+                    let header = match &self.i2c_scan {
+                        Some(s) => format!(
+                            "i2c-{}  {} EXT / {} SYS  Enter: matrix",
+                            s.bus,
+                            s.ext_count(),
+                            s.sys_count()
+                        ),
+                        None => {
+                            let adapter = self
+                                .current_bus()
+                                .map(|b| b.adapter.as_str())
+                                .unwrap_or("i2c");
+                            format!("/dev/i2c-{bus_num}  {adapter}  [8] Scan")
+                        }
+                    };
+                    let rows = self
+                        .i2c_scan
+                        .as_ref()
+                        .map(|s| s.responders.as_slice())
+                        .unwrap_or(&[]);
+                    Body::Table(
+                        Table::windowed(I2C_COLS, &self.i2c_nav, |i| {
+                            let r = &rows[i];
+                            Row::new([
+                                r.addr_hex(),
+                                r.class.tag().to_string(),
+                                r.mode_label().to_string(),
+                                fit_px(&r.hint, 178),
+                            ])
+                            .tone(r.class.tone())
+                        })
+                        .compact(true)
+                        .header(header)
+                        .empty(empty),
+                    )
+                };
+                ("I2C Matrix".into(), self.i2c_busy, body)
+            }
+            View::I2cDetail => {
+                let mut items = Vec::with_capacity(9);
+                let summary = match self.selected_responder() {
+                    Some(r) => format!(
+                        "{} {} {} ({})",
+                        r.addr_hex(),
+                        r.class.tag(),
+                        r.hint,
+                        r.hub_value()
+                    ),
+                    None => format!("/dev/i2c-{bus_num} 0x03..0x77"),
+                };
+                items.push(Kv::new("Sel", fit_px(&summary, 278)).tone(Tone::Accent));
+                if let Some(scan) = &self.i2c_scan {
+                    for (k, v, tone) in scan.matrix_rows() {
+                        items.push(Kv::new(k, v).tone(tone));
+                    }
+                }
+                let mut nav = self.i2c_detail_nav;
+                nav.set_len(items.len());
+                (
+                    format!("i2c-{bus_num} Map"),
+                    self.i2c_busy,
+                    Body::Detail(
+                        Detail::windowed(
+                            format!("i2c-{bus_num} matrix (0x03..0x77)  UU=sys  ..=n/a"),
+                            &nav,
+                            &items,
+                        )
+                        .key_w(28),
+                    ),
+                )
+            }
+            View::Uart => {
+                let items = self.uart_main_items();
+                let mut nav = self.uart_main_nav;
+                nav.set_len(items.len());
+                let heading = match self.current_uart() {
+                    Some(p) if self.uart_blocked.is_none() => {
+                        format!("{}  RX-ONLY 8N1  Enter: detail", p.path)
+                    }
+                    _ => "UART LOCKED: active pin owner".into(),
+                };
+                (
+                    "UART RX".into(),
+                    self.uart_scanning && self.uart_locked_baud.is_none(),
+                    Body::Detail(Detail::windowed(heading, &nav, &items).key_w(62)),
+                )
+            }
+            View::UartDetail => {
+                let items = self.uart_detail_items();
+                let mut nav = self.uart_detail_nav;
+                nav.set_len(items.len());
+                (
+                    "UART Detail".into(),
+                    self.uart_scanning && self.uart_locked_baud.is_none(),
+                    Body::Detail(
+                        Detail::windowed("Serial log, baud override & locks", &nav, &items)
+                            .key_w(62),
+                    ),
+                )
+            }
+        };
+
+        Screen {
+            title,
+            chips: self.chips(),
+            softkeys: self.softkeys(),
+            busy,
+            progress: String::new(),
+            toast: self.toast.clone(),
+            body,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::arb::I2cBusInfo;
+    use crate::i2c::parse_i2cdetect;
+
+    fn sample_model(stealth: bool, locked: Option<PinLockReason>) -> Model {
+        Model::new(
+            vec![I2cBusInfo { bus: 1, adapter: "bcm2835".into(), present: true }],
+            locked,
+            UartDiscovery {
+                usable: vec![UartPortInfo {
+                    path: "/dev/ttyUSB0".into(),
+                    name: "ttyUSB0".into(),
+                    kind_label: "USB UART".into(),
+                }],
+                skipped: Vec::new(),
+            },
+            stealth,
+            1_797_929_100,
+        )
+    }
+
+    #[test]
+    fn passive_startup_stealth_lock_and_cap_banner() {
+        let mut m = sample_model(true, None);
+        let s = m.render();
+        assert_eq!(s.softkeys[0].label, "Close");
+        assert!(s.softkeys[4].locked, "Scan must lock under Stealth Mode");
+        let mut out = Vec::new();
+        m.key(DeckKey::Soft(4), &mut out);
+        assert!(out.is_empty());
+
+        let m_locked = sample_model(false, Some(PinLockReason::CzCap("cz-loramon (pid 99)".into())));
+        let sl = m_locked.render();
+        assert!(sl.text().contains("BUS LOCKED"), "{}", sl.text());
+        assert!(sl.text().contains("cz-loramon (pid 99)"), "{}", sl.text());
+        assert!(!sl.softkeys[4].enabled);
+    }
+
+    #[test]
+    fn i2c_scan_publish_save_and_uart_handoff_closes_fd_first() {
+        let mut m = sample_model(false, None);
+        let raw = std::fs::read_to_string(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/tests/fixtures/probe/i2cdetect_1.txt"
+        ))
+        .unwrap();
+        let scan = parse_i2cdetect(1, &raw).unwrap();
+        let mut out = Vec::new();
+        m.apply(Msg::I2cFinished { bus: 1, result: Ok(scan) }, &mut out);
+        out.clear();
+        m.key(DeckKey::Soft(1), &mut out);
+        assert!(matches!(&out[0], Effect::Publish(t) if t.value == "i2c-1:0x3c" && t.kind == Kind::Serial));
+
+        out.clear();
+        m.key(DeckKey::Soft(3), &mut out);
+        assert!(matches!(&out[0], Effect::SaveReport { prefix, .. } if prefix == "i2c_bus1"));
+
+        out.clear();
+        m.key(DeckKey::Soft(2), &mut out);
+        assert_eq!(m.view, View::Uart);
+        assert!(out.contains(&Effect::StopI2cScan));
+
+        out.clear();
+        m.key(DeckKey::Soft(4), &mut out);
+        assert!(matches!(&out[0], Effect::StartUart { dev, fixed_baud: None } if dev == "/dev/ttyUSB0"));
+
+        out.clear();
+        m.apply(
+            Msg::Uart(UartEvent::Locked {
+                dev: "/dev/ttyUSB0".into(),
+                baud: 115_200,
+                score: 96,
+                preview: vec!["U-Boot 2025.01".into()],
+                rx_bytes: 64,
+            }),
+            &mut out,
+        );
+        assert!(matches!(&out[0], Effect::Publish(t) if t.value == "/dev/ttyUSB0@115200" && t.kind == Kind::Serial));
+
+        out.clear();
+        m.key(DeckKey::Soft(3), &mut out);
+        assert_eq!(
+            out,
+            vec![
+                Effect::StopUart,
+                Effect::LaunchTio {
+                    dev: "/dev/ttyUSB0".into(),
+                    baud: 115_200
+                }
+            ]
+        );
+    }
+}
