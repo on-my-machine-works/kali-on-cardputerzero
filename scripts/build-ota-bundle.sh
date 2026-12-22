@@ -937,6 +937,10 @@ install -D -m 644 "$REPO_ROOT/overlays/rootfs/usr/share/doc/zmx/copyright" \
     "$PAYLOAD/usr/share/doc/zmx/copyright"
 install -m 644 "$REPO_ROOT/overlays/rootfs/etc/udev/rules.d/70-cardputerzero-peripherals.rules" \
     "$PAYLOAD/etc/udev/rules.d/70-cardputerzero-peripherals.rules"
+install -m 644 "$REPO_ROOT/overlays/rootfs/etc/udev/rules.d/60-cz-rtlsdr.rules" \
+    "$PAYLOAD/etc/udev/rules.d/60-cz-rtlsdr.rules"
+install -D -m 644 "$REPO_ROOT/overlays/rootfs/etc/modprobe.d/blacklist-rtlsdr.conf" \
+    "$PAYLOAD/etc/modprobe.d/blacklist-rtlsdr.conf"
 install -D -m 755 "$REPO_ROOT/overlays/rootfs/usr/lib/systemd/system-shutdown/cz-cyw43439-reset" \
     "$PAYLOAD/usr/lib/systemd/system-shutdown/cz-cyw43439-reset"
 install -m 644 "$REPO_ROOT/overlays/rootfs/etc/NetworkManager/conf.d/20-wifi-powersave.conf" \

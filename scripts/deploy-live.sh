@@ -568,6 +568,8 @@ install -m 644 -o 0 -g 0 rootfs-overlay/etc/udev/rules.d/90-cz-tunnel-usb.rules 
 # Takes effect when the port next registers: at the next boot.
 install -D -m 644 -o 0 -g 0 10-cz-lan0.link /etc/systemd/network/10-cz-lan0.link
 install -m 644 -o 0 -g 0 rootfs-overlay/etc/udev/rules.d/70-cardputerzero-peripherals.rules /etc/udev/rules.d/70-cardputerzero-peripherals.rules
+install -m 644 -o 0 -g 0 rootfs-overlay/etc/udev/rules.d/60-cz-rtlsdr.rules /etc/udev/rules.d/60-cz-rtlsdr.rules
+install -D -m 644 -o 0 -g 0 rootfs-overlay/etc/modprobe.d/blacklist-rtlsdr.conf /etc/modprobe.d/blacklist-rtlsdr.conf
 install -D -m 755 -o 0 -g 0 rootfs-overlay/usr/lib/systemd/system-shutdown/cz-cyw43439-reset /usr/lib/systemd/system-shutdown/cz-cyw43439-reset
 
 modprobe uinput 2>/dev/null || true
