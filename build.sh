@@ -643,7 +643,11 @@ stage_drivers() {
     #  2) Strip master-of-seat from internal SPI ST7789 DRM card so APPLaunch owns /dev/fb_lcd
     #  3) Grant non-root video/i2c access to LIRC IR TX/RX (/dev/lirc*) and RTC (/dev/rtc*)
     #  4) Sync system clock from hardware Epson RX8130CE RTC at boot when /dev/rtc0 appears
-    install -d "$MNT_ROOT/etc/udev/rules.d" "$MNT_ROOT/usr/lib/udev/rules.d" "$MNT_ROOT/etc/modules-load.d"
+    install -d "$MNT_ROOT/etc/udev/rules.d" "$MNT_ROOT/usr/lib/udev/rules.d" "$MNT_ROOT/etc/modules-load.d" "$MNT_ROOT/etc/modprobe.d"
+    install -m 644 "$SCRIPT_DIR/overlays/rootfs/etc/modprobe.d/blacklist-rtlsdr.conf" \
+        "$MNT_ROOT/etc/modprobe.d/blacklist-rtlsdr.conf"
+    install -m 644 "$SCRIPT_DIR/overlays/rootfs/etc/udev/rules.d/60-cz-rtlsdr.rules" \
+        "$MNT_ROOT/etc/udev/rules.d/60-cz-rtlsdr.rules"
     install -m 644 "$SCRIPT_DIR/overlays/rootfs/etc/udev/rules.d/99-ignore-i2c-key.rules" \
         "$MNT_ROOT/etc/udev/rules.d/99-ignore-i2c-key.rules"
     install -m 644 "$SCRIPT_DIR/overlays/rootfs/usr/lib/udev/rules.d/zz-cardputerzero-hdmi-display.rules" \
@@ -1802,7 +1806,8 @@ CHROOT
     vcheck "find '$MNT_ROOT/usr/lib/modules/$KVER' -name '88XXau.ko*' | grep -q ." "Missing patched 88XXau.ko USB Wi-Fi driver"
 
     # Udev Rules, Permissions & User Groups
-    for r in etc/udev/rules.d/99-cardputer-zero-lcd.rules \
+    for r in etc/udev/rules.d/60-cz-rtlsdr.rules \
+             etc/udev/rules.d/99-cardputer-zero-lcd.rules \
              etc/udev/rules.d/99-cardputer-keyboard.rules \
              etc/udev/rules.d/99-ignore-i2c-key.rules \
              etc/udev/rules.d/70-cardputerzero-peripherals.rules \
@@ -1904,6 +1909,8 @@ CHROOT
     vcheck "[[ -f '$MNT_ROOT/etc/sudoers.d/czctl-helpers' ]]" "Missing /etc/sudoers.d/czctl-helpers allowlist"
     vcheck "[[ \"\$(stat -c '%u:%g:%a' '$MNT_ROOT' '$MNT_ROOT/etc' '$MNT_ROOT/usr/share/czctl' | tr '\n' ' ')\" == '0:0:755 0:0:755 0:0:755 ' ]]" "Root, /etc, or /usr/share/czctl ownership/permissions corrupted"
     vcheck "[[ -x '$MNT_ROOT/usr/bin/hev-socks5-tunnel' && -f '$MNT_ROOT/etc/profile.d/cz-tunnel.sh' && -f '$MNT_ROOT/etc/apt/apt.conf.d/90cz-tunnel' && -x '$MNT_ROOT/usr/lib/czctl/apt-proxy-detect' && -f '$MNT_ROOT/etc/tmpfiles.d/cz-tunnel.conf' && -f '$MNT_ROOT/etc/udev/rules.d/90-cz-tunnel-usb.rules' && -x '$MNT_ROOT/etc/NetworkManager/dispatcher.d/90-cz-tunnel' ]]" "Missing cz-tunnel base overlay, hev-socks5-tunnel, tmpfiles, APT hook, or USB/NM dispatcher"
+    vcheck "[[ -f '$MNT_ROOT/etc/modprobe.d/blacklist-rtlsdr.conf' ]] && grep -qx 'blacklist dvb_usb_rtl28xxu' '$MNT_ROOT/etc/modprobe.d/blacklist-rtlsdr.conf' && grep -qx 'blacklist rtl2832' '$MNT_ROOT/etc/modprobe.d/blacklist-rtlsdr.conf' && grep -qx 'blacklist rtl2830' '$MNT_ROOT/etc/modprobe.d/blacklist-rtlsdr.conf'" "Missing RTL-SDR DVB module blacklist"
+    vcheck "dpkg_installed rtl-sdr && dpkg_installed rtl-433" "Missing rtl-sdr or rtl-433 package"
     vcheck "dpkg_installed wireguard-tools && dpkg_installed proxychains4 && dpkg_installed nftables && dpkg_installed redsocks && ! compgen -G '$MNT_ROOT/etc/systemd/system/*.target.wants/cz-tunnel*' >/dev/null && [[ ! -e '$MNT_ROOT/etc/systemd/system/multi-user.target.wants/redsocks.service' ]]" "Missing cz-tunnel base APT packages or unexpected boot-enabled tunnel/redsocks daemon"
     for kbin in cz-deck cz-cap cz-wardrive-mon cz-timesync cz-mesh-pipe cz-term cz-ov cz-unleashed cz-jack-guard cz-kali-menu cz-kali-pkgs cz-usb-gadget cz-flipper-gadget cz-badusb cz-ui-mode cz-hw-status cz-hdmi-hotplug cz-desktop-session cz-desktop-ctl cz-desktop-bar cz-desktop-deps cz-tiling-tutorial gen-kali-wallpaper.py cz-stealth cz-share cz-tunnel px cz-ota cz-cap-uart cz-keyboard-layout cz-browser cz-pkg cz-harden cz-vault cz-camera cz-camera-engine monstart monstop; do
         vcheck "[[ -x '$MNT_ROOT/usr/bin/$kbin' && -x '$MNT_ROOT/usr/local/bin/$kbin' ]]" "Missing helper binary/script: /usr/bin/$kbin"
