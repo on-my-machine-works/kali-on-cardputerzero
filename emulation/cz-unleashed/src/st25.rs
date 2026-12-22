@@ -567,7 +567,7 @@ mod tests {
         // 1 ms: 13561 fc / 64 = 212 (rounded up)
         assert_eq!(nrt_value(1000), (212, false));
         // 100 ms fits the fast step (1356000 / 64 = 21188)
-        assert_eq!(nrt_value(100_000).1, false);
+        assert!(!nrt_value(100_000).1);
         // 500 ms needs the slow one
         let (v, slow) = nrt_value(500_000);
         assert!(slow && v == 1656);

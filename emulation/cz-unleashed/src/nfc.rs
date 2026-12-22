@@ -59,9 +59,9 @@ pub fn air_join(data: &[u8], nbits: usize, par: &[u8]) -> (Vec<u8>, usize) {
         }
         n += 1;
     };
-    for i in 0..full {
+    for (i, &byte) in data.iter().enumerate().take(full) {
         for b in 0..8 {
-            put(data[i] >> b & 1 != 0);
+            put(byte >> b & 1 != 0);
         }
         put(par.get(i / 8).is_some_and(|p| p >> (i % 8) & 1 != 0));
     }
@@ -96,7 +96,7 @@ fn hex(b: &[u8]) -> String {
 }
 
 fn unhex(s: &str) -> Option<Vec<u8>> {
-    if s.len() % 2 != 0 {
+    if !s.len().is_multiple_of(2) {
         return None;
     }
     (0..s.len()).step_by(2).map(|i| u8::from_str_radix(&s[i..i + 2], 16).ok()).collect()

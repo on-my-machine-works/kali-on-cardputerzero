@@ -604,7 +604,7 @@ impl Bridge {
         cap::release_as_input(cap::GPIO_GDO0);
         if let Some((line, st)) = done {
             drop(line);
-            let avg = if st.edges > 0 { st.late_sum_ns / st.edges / 1000 } else { 0 };
+            let avg = st.late_sum_ns.checked_div(st.edges).map_or(0, |v| v / 1000);
             eprintln!(
                 "cz-cap: TX {:.3} MHz: {} levels, {:.0} ms on the air, edges late avg {} us max {} us ({} over 50 us), {} underruns{}",
                 tx.freq as f64 / 1e6,

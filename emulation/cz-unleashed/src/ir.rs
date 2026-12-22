@@ -69,7 +69,7 @@ pub fn parse_flipper_ir_text(text: &str) -> Option<(u32, u32, Vec<u32>)> {
         }
     }
 
-    if !pulses.is_empty() && pulses.len() % 2 == 0 {
+    if !pulses.is_empty() && pulses.len().is_multiple_of(2) {
         pulses.pop();
     }
     if pulses.is_empty() {
@@ -206,7 +206,7 @@ pub fn transmit_flipper_file(tx_dev: &str, ir_path: &str) -> bool {
 
 fn inject_rx_pulses(mon_sock: &Path, pulses: &[u32]) -> bool {
     let mut len = pulses.len();
-    if len > 0 && len % 2 == 0 {
+    if len > 0 && len.is_multiple_of(2) {
         len -= 1;
     }
     if len < 3 {
@@ -308,7 +308,7 @@ pub fn rx_capture_loop<F>(
                 continue;
             }
             if kind == LIRC_MODE2_PULSE {
-                if pulses.len() % 2 == 0 {
+                if pulses.len().is_multiple_of(2) {
                     if pulses.len() < CZ_IR_MAX_PULSES {
                         pulses.push(dur);
                     }

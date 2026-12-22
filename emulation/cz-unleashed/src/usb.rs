@@ -209,7 +209,6 @@ fn usbip_discover_hid_ep(fd: RawFd, stop_fd: RawFd, seq: &mut u32, devid: u32) -
 
 pub fn forward_hid_session(usbip_sock: &Path, hid_path: &str, stop_fd: RawFd) {
     let Ok(mut hid_file) = OpenOptions::new()
-        .write(true)
         .create(true)
         .append(true)
         .custom_flags(libc::O_NONBLOCK)

@@ -467,11 +467,13 @@ struct ReplyInbox {
     running: bool,
 }
 
+type SessionReadyCb = Box<dyn Fn(&str) + Send + Sync>;
+
 pub struct BleSockClient {
     writer: Mutex<Option<UnixStream>>,
     op_lock: Mutex<()>,
     inbox: Arc<(Mutex<ReplyInbox>, Condvar)>,
-    on_session_ready: Mutex<Option<Box<dyn Fn(&str) + Send + Sync>>>,
+    on_session_ready: Mutex<Option<SessionReadyCb>>,
 }
 
 impl BleSockClient {
@@ -1941,7 +1943,8 @@ async fn run_ble_async(device_dir: &Path) -> i32 {
     let mut cur_adv_cfg: Option<AdvConfig> = None;
     let mut cur_bcn_cfg: Option<AdvConfig> = None;
     let mut exported_paths: Vec<(String, &'static str)> = Vec::new();
-    let mut char_by_vh: HashMap<u16, (String, Arc<Mutex<Vec<u8>>>)> = HashMap::new();
+    type CharSlot = (String, Arc<Mutex<Vec<u8>>>);
+    let mut char_by_vh: HashMap<u16, CharSlot> = HashMap::new();
     let mut last_bcn_ts: Option<Instant> = None;
     let idle_seq = Arc::new(AtomicU64::new(0));
 

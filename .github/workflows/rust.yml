@@ -164,8 +164,7 @@ jobs:
       - name: Tests
         run: cargo test --manifest-path emulation/cz-unleashed/Cargo.toml --locked
 
-      # Correctness only for now: src/usb.rs:212 opens a file with both .write(true)
-      # and .append(true), which clippy::suspicious flags. Drop the .write(true)
-      # and this job can use $CLIPPY_GATE like the others.
       - name: clippy
-        run: cargo clippy --manifest-path emulation/cz-unleashed/Cargo.toml --all-targets --locked -- -D clippy::correctness
+        run: |
+          # shellcheck disable=SC2086 # CLIPPY_GATE is a list of flags
+          cargo clippy --manifest-path emulation/cz-unleashed/Cargo.toml --all-targets --locked -- $CLIPPY_GATE

@@ -312,11 +312,9 @@ where
         hasher.update(&buf[..n]);
         downloaded += n as u64;
 
-        let pct = if asset.size > 0 {
-            ((downloaded * 55) / asset.size).min(55) as u8
-        } else {
-            25
-        };
+        let pct = (downloaded * 55)
+            .checked_div(asset.size)
+            .map_or(25, |v| v.min(55) as u8);
         if (pct as i32) != last_pct {
             last_pct = pct as i32;
             let mb_done = (downloaded as f64) / (1024.0 * 1024.0);

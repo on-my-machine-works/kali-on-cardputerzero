@@ -72,9 +72,9 @@ impl PaApi {
             if lib.is_null() {
                 return None;
             }
-            let s_new = libc::dlsym(lib, b"pa_simple_new\0".as_ptr() as *const c_char);
-            let s_write = libc::dlsym(lib, b"pa_simple_write\0".as_ptr() as *const c_char);
-            let s_free = libc::dlsym(lib, b"pa_simple_free\0".as_ptr() as *const c_char);
+            let s_new = libc::dlsym(lib, c"pa_simple_new".as_ptr());
+            let s_write = libc::dlsym(lib, c"pa_simple_write".as_ptr());
+            let s_free = libc::dlsym(lib, c"pa_simple_free".as_ptr());
             if s_new.is_null() || s_write.is_null() || s_free.is_null() {
                 libc::dlclose(lib);
                 return None;

@@ -1128,10 +1128,12 @@ mod tests {
 
     #[test]
     fn lcd_has_a_paper_ring_inside_the_bezel() {
-        let mut p = PanelState::default();
-        p.lit = true;
-        p.light = 255;
-        p.lcd = [0xff; 1024]; // all ink, its edges included
+        let p = PanelState {
+            lit: true,
+            light: 255,
+            lcd: [0xff; 1024], // all ink, its edges included
+            ..Default::default()
+        };
         let mut fb = Framebuffer::default();
         for th in 0..CZ_THEMES.len() {
             for lm in 0..CZ_LCD_MODES {

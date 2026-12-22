@@ -2292,7 +2292,7 @@ mod tests {
         }
 
         let mut fb = Framebuffer::default();
-        for th in 0..CZ_THEMES.len() {
+        for (th, theme) in CZ_THEMES.iter().enumerate() {
             for lm in 0..CZ_LCD_MODES {
                 for cf in [
                     InfoConfirm::None,
@@ -2332,10 +2332,10 @@ mod tests {
                         ir_rx_node: "/dev/lirc1",
                     };
                     fb.draw_cyberdeck(&p, &ui);
-                    assert_eq!(fb.get(160, 0) & 0x00ff_ffff, CZ_THEMES[th].bar_bg);
+                    assert_eq!(fb.get(160, 0) & 0x00ff_ffff, theme.bar_bg);
                     let px_x = 22 + active_slot * 56 + 20;
-                    assert_eq!(fb.get(px_x, 168) & 0x00ff_ffff, CZ_THEMES[th].press_bg);
-                    assert_eq!(fb.get(22, 168) & 0x00ff_ffff, CZ_THEMES[th].soft_edge);
+                    assert_eq!(fb.get(px_x, 168) & 0x00ff_ffff, theme.press_bg);
+                    assert_eq!(fb.get(22, 168) & 0x00ff_ffff, theme.soft_edge);
                 }
             }
         }
