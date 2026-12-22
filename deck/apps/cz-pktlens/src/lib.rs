@@ -164,6 +164,7 @@ impl Inner {
             Event::Started { .. } => {}
         }));
 
+        #[allow(clippy::large_enum_variant)]
         enum Ev {
             Pkt(parse::Pkt),
             Exit(Option<String>),

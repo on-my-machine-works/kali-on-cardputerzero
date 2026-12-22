@@ -657,8 +657,7 @@ impl State {
             verified: report.matched,
             partitions: &self.partitions,
         };
-        let json = serde_json::to_string_pretty(&payload)
-            .map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, e))?;
+        let json = serde_json::to_string_pretty(&payload).map_err(std::io::Error::other)?;
         std::fs::write(out_dir.join("partition_map.json"), json)?;
         Ok(out_dir)
     }

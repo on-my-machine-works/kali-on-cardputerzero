@@ -354,8 +354,8 @@ mod tests {
         while !user.len().is_multiple_of(4) {
             user.push(0x00);
         }
-        for chunk in user.chunks_exact(4) {
-            pages.push([chunk[0], chunk[1], chunk[2], chunk[3]]);
+        for &chunk in user.as_chunks::<4>().0 {
+            pages.push(chunk);
         }
         let recs = parse_ndef_from_pages(&pages);
         assert_eq!(

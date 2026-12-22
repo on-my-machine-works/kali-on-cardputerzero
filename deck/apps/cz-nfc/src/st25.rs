@@ -480,9 +480,9 @@ impl St25 {
                 if block.len() < 16 {
                     break;
                 }
-                for chunk in block[..16].chunks_exact(4) {
+                for &chunk in block[..16].as_chunks::<4>().0 {
                     if pages.len() < pages_total {
-                        pages.push([chunk[0], chunk[1], chunk[2], chunk[3]]);
+                        pages.push(chunk);
                     }
                 }
                 page += 4;

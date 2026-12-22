@@ -39,6 +39,7 @@ impl Row {
         Self { cells: cells.into_iter().map(Into::into).collect(), ..Default::default() }
     }
 
+    #[allow(clippy::should_implement_trait)]
     pub fn sub(mut self, sub: impl Into<String>) -> Self {
         self.sub = sub.into();
         self

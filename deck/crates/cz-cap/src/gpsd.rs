@@ -170,8 +170,8 @@ pub fn parse_gpsd_line(line: &str, fix: &mut GnssFix) -> Option<GpsdEvent> {
                     }
                 }
                 for b in 0..4 {
-                    if snr_cnt[b] > 0 {
-                        stats[b].avg_snr = (snr_sum[b] / snr_cnt[b]).min(99) as u8;
+                    if let Some(avg) = snr_sum[b].checked_div(snr_cnt[b]) {
+                        stats[b].avg_snr = avg.min(99) as u8;
                     }
                 }
                 fix.sats_used = used_total;

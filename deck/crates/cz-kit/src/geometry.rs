@@ -187,7 +187,9 @@ mod tests {
 
     #[test]
     fn vertical_budget_is_exact() {
-        assert!(STATUS_H < CRUMB_Y && CRUMB_Y + LINE_H < BODY_Y);
+        const {
+            assert!(STATUS_H < CRUMB_Y && CRUMB_Y + LINE_H < BODY_Y);
+        }
         assert_eq!(BODY_Y + BODY_H, SOFT_Y);
         assert_eq!(SOFT_Y + SOFT_H, HEIGHT);
         assert!(HEADER_H + ROW_H * TABLE_ROWS as u32 <= BODY_H);

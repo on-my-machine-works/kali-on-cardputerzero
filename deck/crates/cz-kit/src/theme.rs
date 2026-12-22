@@ -32,7 +32,7 @@ fn newest_pref(base: &Path, name: &str) -> Option<String> {
             Some((m, std::fs::read_to_string(&p).ok()?))
         })
         .collect();
-    found.sort_by(|a, b| b.0.cmp(&a.0));
+    found.sort_by_key(|a| std::cmp::Reverse(a.0));
     found.into_iter().next().map(|(_, s)| s)
 }
 

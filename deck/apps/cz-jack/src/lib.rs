@@ -192,6 +192,7 @@ impl Inner {
         let a = parse::dumpcap_argv(iface, &snip.display().to_string());
         self.dumpcap = Some(cz_runner::spawn(Spec::new(&a[0]).args(a[1..].iter().cloned()).fixture("jack/dumpcap.txt"), |_| {}));
 
+        #[allow(clippy::large_enum_variant)]
         enum Ev {
             Frame(parse::Frame),
             Exit(Option<String>),

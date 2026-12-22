@@ -93,8 +93,8 @@ pub fn mock_tags() -> Vec<NfcTag> {
     while !user.len().is_multiple_of(4) {
         user.push(0x00);
     }
-    for c in user.chunks_exact(4) {
-        pages.push([c[0], c[1], c[2], c[3]]);
+    for &c in user.as_chunks::<4>().0 {
+        pages.push(c);
     }
     let ndef = parse_ndef_from_pages(&pages);
     vec![
