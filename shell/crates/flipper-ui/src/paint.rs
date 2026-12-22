@@ -22,14 +22,14 @@ pub struct Surface {
 }
 
 impl Surface {
-    /// A panel-sized surface, initially all white and fully damaged.
+    /// A panel-sized surface, initially the theme's ground and fully damaged.
     pub fn panel() -> Self {
         Self::new(PANEL_W, PANEL_H)
     }
 
     pub fn new(w: u16, h: u16) -> Self {
         Self {
-            pixels: vec![Gray8::WHITE; usize::from(w) * usize::from(h)],
+            pixels: vec![Gray8::ground(); usize::from(w) * usize::from(h)],
             w,
             h,
             damage: Rect::new(0, 0, w, h),

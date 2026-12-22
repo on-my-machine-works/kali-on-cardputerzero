@@ -146,3 +146,19 @@ fn the_list_fits_above_the_soft_button_strip() {
     assert!(main_bottom <= strip_top);
     assert!(sub_bottom <= strip_top);
 }
+
+/// Nothing else in this file reads the active theme, which is the whole process's.
+#[test]
+fn surfaces_clear_to_the_active_theme() {
+    use flipper_ui::theme_choice::{current, set_ephemeral, ThemeChoice};
+    let was = current();
+    for theme in ThemeChoice::ALL {
+        set_ephemeral(theme);
+        let p = theme.palette();
+        let ground = Gray8::from_rgb(p.white.0, p.white.1, p.white.2);
+        assert_eq!(Gray8::ground(), ground, "{theme:?}");
+        assert_eq!(Gray8::ink(), Gray8::from_rgb(p.black.0, p.black.1, p.black.2), "{theme:?}");
+        assert_eq!(flipper_ui::Surface::new(2, 1).pixels(), [ground; 2], "{theme:?}");
+    }
+    set_ephemeral(was);
+}

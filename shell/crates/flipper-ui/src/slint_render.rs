@@ -45,7 +45,7 @@ impl TargetPixel for Gray8 {
 
     #[inline]
     fn background() -> Self {
-        Gray8::WHITE
+        Gray8::ground()
     }
 }
 
@@ -154,7 +154,7 @@ pub fn render_rotated_into(
     // out, so the stride stays the width and the renderer only mirrors.
     let transpose = matches!(rotation, RenderingRotation::Rotate90 | RenderingRotation::Rotate270);
     let stride = if transpose { h } else { w };
-    into.resize(w * h, Gray8::WHITE);
+    into.resize(w * h, Gray8::ground());
 
     let region = Rc::new(RefCell::new(None));
     let taken = {
@@ -205,7 +205,7 @@ pub fn render_rotated(
 #[cfg(test)]
 pub fn turn_left(frame: &[Gray8], width: usize, height: usize) -> Vec<Gray8> {
     assert_eq!(frame.len(), width * height, "the frame is not width by height");
-    let mut out = vec![Gray8::WHITE; width * height];
+    let mut out = vec![Gray8::ground(); width * height];
     for y in 0..height {
         for x in 0..width {
             out[(width - 1 - x) * height + y] = frame[y * width + x];
@@ -221,7 +221,7 @@ mod tests {
     /// A frame with one distinguishable pixel in each corner, so a turn that
     /// mirrors rather than rotates has nowhere to hide.
     fn corners(w: usize, h: usize) -> Vec<Gray8> {
-        let mut f = vec![Gray8::WHITE; w * h];
+        let mut f = vec![Gray8::ground(); w * h];
         f[0] = Gray8(1); // top-left
         f[w - 1] = Gray8(2); // top-right
         f[(h - 1) * w] = Gray8(3); // bottom-left

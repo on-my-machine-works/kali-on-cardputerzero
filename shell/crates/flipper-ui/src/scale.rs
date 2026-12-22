@@ -163,7 +163,7 @@ pub fn turn_from_xrgb(
     if sw == 0 || sh == 0 || dst.len() < (dw * dh) as usize || src.len() < (stride * sh) as usize {
         return;
     }
-    dst[..(dw * dh) as usize].fill(Gray8::WHITE);
+    dst[..(dw * dh) as usize].fill(Gray8::ground());
 
     for y in 0..sh {
         let row = (y * stride) as usize;

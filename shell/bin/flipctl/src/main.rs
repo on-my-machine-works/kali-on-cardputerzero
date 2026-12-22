@@ -3377,7 +3377,7 @@ fn portrait_status(
     if !drawn {
         return None;
     }
-    let mut strip = vec![flipper_ui::Gray8::BLACK; pw * tall];
+    let mut strip = vec![flipper_ui::Gray8::ground(); pw * tall];
     // The render is the panel's shape, so a row of the strip is `PANEL_W` into the frame.
     let stride = usize::from(flipper_ui::PANEL_W);
     for y in 0..tall {
@@ -6033,13 +6033,13 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
     // when the app asked for the status bar, since painting it means owning the copy.
     #[cfg(feature = "wayland")]
     let mut app_view =
-        vec![flipper_ui::pixel::Gray8::BLACK; usize::from(PANEL_W) * usize::from(PANEL_H)];
+        vec![flipper_ui::pixel::Gray8::ground(); usize::from(PANEL_W) * usize::from(PANEL_H)];
     // The status bar as an app borrows it, and how long it is: the panel's width for a
     // landscape app, the panel's height for one that is turned. Refreshed on a clock
     // rather than per frame, since the battery and the radios do not change at 60Hz.
     #[cfg(feature = "wayland")]
     let mut status_strip = vec![
-        flipper_ui::pixel::Gray8::WHITE;
+        flipper_ui::pixel::Gray8::ground();
         usize::from(PANEL_W)
             * flipper_ui::theme::metric::STATUS_BAR_H as usize
     ];

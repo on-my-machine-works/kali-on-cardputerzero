@@ -35,10 +35,21 @@ pub fn from_bytes_mut(bytes: &mut [u8]) -> &mut [Gray8] {
 }
 
 impl Gray8 {
-    /// Primary ink (`#ebf3ff` in Kali Dark palette).
-    pub const BLACK: Self = Self::from_rgb(235, 243, 255);
-    /// Canvas ground (`#080c16` in Kali Dark palette).
-    pub const WHITE: Self = Self::from_rgb(8, 12, 22);
+    /// Kali Dark's primary ink, for a caller with no theme to follow. What is drawn on
+    /// the panel uses [`Gray8::ink`].
+    pub const BLACK: Self = crate::theme::color::BLACK;
+    /// Kali Dark's canvas ground. What is cleared on the panel uses [`Gray8::ground`].
+    pub const WHITE: Self = crate::theme::color::WHITE;
+
+    /// The active theme's canvas ground, which a surface is cleared to.
+    pub fn ground() -> Self {
+        crate::theme_choice::ground_and_ink().0
+    }
+
+    /// The active theme's primary ink.
+    pub fn ink() -> Self {
+        crate::theme_choice::ground_and_ink().1
+    }
 
     /// Pack 8-bit RGB into 16-bit RGB565 (`cz_ui.h` `rgb565(r, g, b)`).
     #[inline]
