@@ -19,6 +19,7 @@ use cz_runner::{Job, Spec};
 use serde::Serialize;
 use slint::ComponentHandle;
 
+pub mod gpx;
 pub mod parse;
 pub mod state;
 pub mod wigle;
