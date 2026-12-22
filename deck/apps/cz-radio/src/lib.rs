@@ -3,6 +3,7 @@
 pub mod hw;
 pub mod ism;
 pub mod sweep;
+pub mod tcp;
 
 pub const APP: &str = "cz-radio";
 
