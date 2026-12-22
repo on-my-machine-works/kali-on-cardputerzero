@@ -113,8 +113,10 @@ impl UsbArsenal {
     }
 
     fn spawn_job(&mut self, title: impl Into<String>, prog: &str, args: Vec<String>) {
+        self.show_log();
         {
             let Ok(mut st) = self.job.lock() else { return };
+            // One at a time: the log shows the one that is running.
             if st.running {
                 return;
             }
@@ -122,8 +124,6 @@ impl UsbArsenal {
             st.title = title.into();
             st.lines = vec![format!("$ {} {}", prog, args.join(" "))];
         }
-        self.prev_tab = if self.tab == Tab::Log { self.prev_tab } else { self.tab };
-        self.tab = Tab::Log;
 
         let job = self.job.clone();
         let prog = prog.to_string();
@@ -192,7 +192,7 @@ impl UsbArsenal {
     }
 
     fn activate_selected(&mut self, sel: usize) {
-        let gadget_bin = flipctl_app::xdg::cz_bin_str("cz-flipper-gadget");
+        let gadget_bin = flipctl_app::xdg::cz_bin_str("cz-usb-gadget");
         let badusb_bin = flipctl_app::xdg::cz_bin_str("cz-badusb");
         match self.tab {
             Tab::Modes => {
@@ -214,7 +214,7 @@ impl UsbArsenal {
                 if let Some((path, issue)) = self.isos.get(sel).cloned() {
                     let name = file_label(&path);
                     if let Some(why) = issue {
-                        self.show_note(format!("Cannot mount {name}"), why.explain(&name));
+                        self.show_note(format!("Cannot mount {name}"), vec![why.hint(&name)]);
                     } else {
                         let is_loot = name.to_ascii_lowercase().contains("loot");
                         let subcmd = if is_loot { "loot" } else { "iso" };
@@ -243,25 +243,28 @@ impl UsbArsenal {
                 }
             }
             Tab::Log => {
-                let running = self.job.lock().map(|s| s.running).unwrap_or(false);
-                if !running {
-                    self.rescan();
-                    self.tab = self.prev_tab;
-                }
+                self.rescan();
+                self.tab = self.prev_tab;
             }
         }
     }
 
+    /// The log page, over the tab to go back to.
+    fn show_log(&mut self) {
+        if self.tab != Tab::Log {
+            self.prev_tab = self.tab;
+            self.tab = Tab::Log;
+        }
+    }
+
     fn show_note(&mut self, title: String, lines: Vec<String>) {
+        self.show_log();
         let Ok(mut st) = self.job.lock() else { return };
         if st.running {
             return;
         }
         st.title = title;
         st.lines = lines;
-        drop(st);
-        self.prev_tab = if self.tab == Tab::Log { self.prev_tab } else { self.tab };
-        self.tab = Tab::Log;
     }
 }
 
@@ -343,23 +346,16 @@ impl App for UsbArsenal {
             Tab::Payloads => ["Close", "Modes", "ISOs", "[BadUSB]", "Fire"],
             Tab::Log => {
                 let running = self.job.lock().map(|s| s.running).unwrap_or(false);
-                if running {
-                    ["", "", "", "", "Running"]
-                } else {
-                    ["Back", "Modes", "ISOs", "BadUSB", "Done"]
-                }
+                ["Back", "Modes", "ISOs", "BadUSB", if running { "Running" } else { "Done" }]
             }
         }
     }
 
     fn key(&mut self, key: Key, ui: &mut Ui) -> bool {
         match key {
-            Key::Escape if self.tab == Tab::Log => {
-                let running = self.job.lock().map(|s| s.running).unwrap_or(false);
-                if !running {
-                    self.rescan();
-                    self.tab = self.prev_tab;
-                }
+            Key::Escape | Key::Back if self.tab == Tab::Log => {
+                self.rescan();
+                self.tab = self.prev_tab;
                 true
             }
             Key::View => {
@@ -418,36 +414,20 @@ impl ImageIssue {
         }
     }
 
-    fn explain(self, name: &str) -> Vec<String> {
+    /// What to do about it, in one line of the log page.
+    fn hint(self, name: &str) -> String {
         match self {
-            Self::DirSymlink => vec![
-                format!("Cannot mount {name}:"),
-                "~/isos is a symbolic link.".into(),
-                "Replace ~/isos with a real folder and".into(),
-                "put disk images directly inside it.".into(),
-            ],
-            Self::Symlink => vec![
-                format!("Cannot mount {name}:"),
-                "Symbolic links in ~/isos are refused.".into(),
-                "Copy or move the real .iso/.img file".into(),
-                "directly into ~/isos.".into(),
-            ],
-            Self::NotRegular => {
-                vec![format!("Cannot mount {name}:"), "Not a regular disk image file.".into()]
+            Self::DirSymlink => "Make ~/isos a real folder, not a link".into(),
+            Self::Symlink => "Copy the image itself into ~/isos".into(),
+            Self::NotRegular => "Not a disk image: replace the file".into(),
+            Self::WrongOwner => format!("sudo chown $USER ~/isos/{name}"),
+            Self::DisallowedName if name.len() > MAX_NAME => {
+                format!("Shorten the name to {MAX_NAME} characters")
             }
-            Self::WrongOwner => vec![
-                format!("Cannot mount {name}:"),
-                "The file belongs to another user.".into(),
-                "Fix ownership in a terminal, e.g.:".into(),
-                format!("sudo chown $USER:$USER ~/isos/{name}"),
-            ],
-            Self::DisallowedName => vec![
-                format!("Cannot mount {name}:"),
-                "Filename has disallowed characters.".into(),
-                "Rename using only letters, digits,".into(),
-                "'.', '_', '+', or '-' (not starting".into(),
-                "with '.', '+', or '-').".into(),
-            ],
+            Self::DisallowedName if name.starts_with(['.', '+', '-']) => {
+                "Start the name with a letter or digit".into()
+            }
+            Self::DisallowedName => "Rename with letters, digits and . _ + - only".into(),
         }
     }
 }
@@ -515,17 +495,66 @@ fn image_issue(
     None
 }
 
+/// The longest image name the sudoers allowlist takes.
+const MAX_NAME: usize = 128;
+
 /// The image name rule of the sudoers allowlist: `[A-Za-z0-9_][A-Za-z0-9_.+-]{0,127}`.
 fn allowed_name(name: &str) -> bool {
     let mut bytes = name.bytes();
     bytes.next().is_some_and(|b| b.is_ascii_alphanumeric() || b == b'_')
-        && name.len() <= 128
+        && name.len() <= MAX_NAME
         && bytes.all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'.' | b'+' | b'-'))
 }
 
 #[cfg(test)]
-mod image_rules {
+mod tests {
     use super::*;
+
+    /// Everything `cz-badusb --menu` does has a row on a tab here.
+    #[test]
+    fn the_text_menu_has_nothing_this_app_lacks() {
+        let gadget: Vec<&[&str]> = MODES
+            .iter()
+            .filter_map(|(_, _, action)| match action {
+                ModeAction::Gadget(args) => Some(*args),
+                ModeAction::BorrowHostProxy => None,
+            })
+            .collect();
+        for args in [&["create-loot", "64"][..], &["mtp"], &["combo"], &["off"]] {
+            assert!(gadget.contains(&args), "{args:?}");
+        }
+        // Payloads and images have a tab each, a soft key away from any other.
+        for tab in [Tab::Modes, Tab::Isos, Tab::Payloads, Tab::Log] {
+            let app = UsbArsenal {
+                tab,
+                prev_tab: Tab::Modes,
+                isos: Vec::new(),
+                payloads: Vec::new(),
+                job: Arc::default(),
+            };
+            let keys = app.buttons();
+            assert!(["Close", "Back"].contains(&keys[0]));
+            assert!(keys[1].contains("Modes") && keys[2].contains("ISOs"));
+            assert!(keys[3].contains("BadUSB"));
+        }
+    }
+
+    #[test]
+    fn each_refused_image_gets_one_short_hint() {
+        let long = format!("{}.iso", "a".repeat(140));
+        for (issue, name) in [
+            (ImageIssue::DirSymlink, "a.iso"),
+            (ImageIssue::Symlink, "a.iso"),
+            (ImageIssue::NotRegular, "a.iso"),
+            (ImageIssue::WrongOwner, "a.iso"),
+            (ImageIssue::DisallowedName, "my disk.iso"),
+            (ImageIssue::DisallowedName, ".hidden.iso"),
+            (ImageIssue::DisallowedName, long.as_str()),
+        ] {
+            let hint = issue.hint(name);
+            assert!(hint.len() <= 46 && !hint.contains('\n'), "{hint}");
+        }
+    }
 
     #[test]
     fn names_follow_the_allowlist() {

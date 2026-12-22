@@ -183,7 +183,7 @@ impl App for IrArsenal {
         let top_status = if note.is_empty() { hw.to_string() } else { note };
         let mut items = vec![item(format!("File: {cur_file}")).status(top_status)];
         if self.signals.is_empty() {
-            items.push(item("Press Learn (Key 5) to capture").dim());
+            items.push(item("No signals").dim());
         } else {
             for sig in &self.signals {
                 items.push(item(&sig.name).status(&sig.label));
