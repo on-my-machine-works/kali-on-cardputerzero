@@ -25,3 +25,5 @@ cz-nfc = { path = "../cz-nfc" }
 cz-subghz = { path = "../cz-subghz" }
 cz-loramon = { path = "../cz-loramon" }
 cz-mesh = { path = "../cz-mesh" }
+cz-probe = { path = "../cz-probe" }
+cz-radio = { path = "../cz-radio" }

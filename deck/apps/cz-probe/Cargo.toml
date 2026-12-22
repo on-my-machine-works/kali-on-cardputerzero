@@ -1,0 +1,11 @@
+[package]
+name = "cz-probe"
+description = "Handheld network and service probe for cz-deck"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+slint = { workspace = true }

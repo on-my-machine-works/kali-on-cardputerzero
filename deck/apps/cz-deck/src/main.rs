@@ -70,6 +70,18 @@ fn dispatch(tag: &str, rest: &[String]) -> Option<Result<(), slint::PlatformErro
             }
             Some(cz_mesh::run())
         }
+        "probe" | "cz-probe" => {
+            if let Some(code) = cz_probe::cli(rest) {
+                std::process::exit(code);
+            }
+            Some(cz_probe::run())
+        }
+        "radio" | "cz-radio" => {
+            if let Some(code) = cz_radio::cli(rest) {
+                std::process::exit(code);
+            }
+            Some(cz_radio::run())
+        }
         "camera-player" => {
             cz_camera::jack::player();
             Some(Ok(()))
@@ -81,7 +93,7 @@ fn dispatch(tag: &str, rest: &[String]) -> Option<Result<(), slint::PlatformErro
 fn main() -> Result<(), slint::PlatformError> {
     let all: Vec<String> = std::env::args().collect();
     let argv0 = all.first().map(String::as_str).unwrap_or_default();
-    let usage = "Usage: cz-deck <--lookglass|--jack|--netmap|--pktlens|--spiflash|--camera|--wardrive|--timesync|--nfc|--subghz|--loramon|--mesh> [args...]";
+    let usage = "Usage: cz-deck <--lookglass|--jack|--netmap|--pktlens|--spiflash|--camera|--wardrive|--timesync|--nfc|--subghz|--loramon|--mesh|--probe|--radio> [args...]";
     if let Some(stem) = Path::new(argv0).file_name().and_then(|s| s.to_str()) {
         if stem != "cz-deck" {
             if let Some(res) = dispatch(stem, &all[1..]) {

@@ -24,6 +24,8 @@ members = [
     "apps/cz-loramon",
     "apps/cz-mesh-pipe",
     "apps/cz-mesh",
+    "apps/cz-probe",
+    "apps/cz-radio",
     "apps/cz-deck",
 ]
 

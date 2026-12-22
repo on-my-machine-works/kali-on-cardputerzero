@@ -1,0 +1,11 @@
+[package]
+name = "cz-radio"
+description = "Handheld RTL-SDR receiver and spectrum app for cz-deck"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+slint = { workspace = true }

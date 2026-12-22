@@ -901,6 +901,8 @@ dependencies = [
  "cz-netmap",
  "cz-nfc",
  "cz-pktlens",
+ "cz-probe",
+ "cz-radio",
  "cz-spiflash",
  "cz-subghz",
  "cz-timesync-ui",
@@ -1031,6 +1033,20 @@ dependencies = [
  "cz-runner",
  "serde",
  "serde_json",
+ "slint",
+]
+
+[[package]]
+name = "cz-probe"
+version = "0.1.0"
+dependencies = [
+ "slint",
+]
+
+[[package]]
+name = "cz-radio"
+version = "0.1.0"
+dependencies = [
  "slint",
 ]
 
