@@ -302,21 +302,29 @@ impl Row {
     }
 }
 
-fn buttons(page: View) -> Vec<SharedString> {
-    let label = |want: View, text: &str| {
-        if page == want {
-            SharedString::new()
-        } else {
-            text.into()
-        }
-    };
-    vec![
-        label(View::Cpu, "CPU"),
-        label(View::Memory, "Mem"),
-        SharedString::new(),
-        label(View::Graph, "Graph"),
-        label(View::Procs, "Procs"),
+/// `Close`, then the four pages, the one shown in brackets.
+fn buttons(page: View) -> [&'static str; 5] {
+    let label = |of: View, name, shown| if page == of { shown } else { name };
+    [
+        "Close",
+        label(View::Cpu, "CPU", "[CPU]"),
+        label(View::Memory, "Mem", "[Mem]"),
+        label(View::Graph, "Graph", "[Graph]"),
+        label(View::Procs, "Procs", "[Procs]"),
     ]
+}
+
+/// The page a key asks for: its soft key, or Left and Right through all four.
+fn page_for(key: Key, page: View) -> View {
+    match key {
+        Key::View => View::Cpu,
+        Key::Power => View::Memory,
+        Key::Edit => View::Graph,
+        Key::Run => View::Procs,
+        Key::Right => page.next(),
+        Key::Left => page.previous(),
+        _ => page,
+    }
 }
 
 fn cpu_rows(m: &Monitor) -> (String, Vec<Row>) {
@@ -440,7 +448,7 @@ fn graph_page(m: &Monitor) -> (slint::Image, Vec<CanvasText>) {
 }
 
 fn draw(ui: &SysmonWindow, m: &mut Monitor) {
-    ui.set_buttons(ModelRc::new(VecModel::from(buttons(m.page))));
+    ui.set_buttons(ModelRc::new(VecModel::from(buttons(m.page).map(SharedString::from).to_vec())));
     ui.set_graph(m.page == View::Graph);
     if m.page == View::Graph {
         let (picture, texts) = graph_page(m);
@@ -515,22 +523,16 @@ pub fn run() -> Result<(), slint::PlatformError> {
         let mut m = pressed.borrow_mut();
         let was = m.page;
         match key {
-            Key::Back => {
+            Key::Escape | Key::Back => {
                 let _ = slint::quit_event_loop();
                 return;
             }
-            Key::Escape => m.page = View::Cpu,
-            Key::View => m.page = View::Memory,
-            Key::Edit => m.page = View::Graph,
-            Key::Run => m.page = View::Procs,
-            Key::Right => m.page = m.page.next(),
-            Key::Left => m.page = m.page.previous(),
             Key::Down => {
                 let last = m.rows_last.saturating_sub(WINDOW);
                 m.scroll = (m.scroll + 1).min(last);
             }
             Key::Up => m.scroll = m.scroll.saturating_sub(1),
-            _ => return,
+            _ => m.page = page_for(key, was),
         }
         if m.page != was {
             m.scroll = 0;
@@ -544,6 +546,24 @@ pub fn run() -> Result<(), slint::PlatformError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn close_keeps_its_slot_and_every_page_has_a_key() {
+        let pages = [View::Cpu, View::Memory, View::Graph, View::Procs];
+        let keys = [Key::View, Key::Power, Key::Edit, Key::Run];
+        for (i, page) in pages.into_iter().enumerate() {
+            let shown = buttons(page);
+            assert_eq!(shown[0], "Close");
+            assert!(shown.iter().all(|label| !label.is_empty()));
+            assert!(shown[i + 1].starts_with('['));
+            for (key, wanted) in keys.into_iter().zip(pages) {
+                assert!(page_for(key, page) == wanted);
+                assert_eq!(key.soft_slot(), pages.iter().position(|p| *p == wanted).map(|n| n + 1));
+            }
+            assert!(page_for(Key::Right, page) == pages[(i + 1) % 4]);
+            assert!(page_for(Key::Left, page) == pages[(i + 3) % 4]);
+        }
+    }
 
     #[test]
     fn sysmon_renders_detail_and_graph_pages() {
