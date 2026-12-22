@@ -1277,6 +1277,7 @@ stage_launcher() {
         ln -sfn "../../bin/$s" "$MNT_ROOT/usr/local/bin/$s"
     done
     install -m 755 "$SCRIPT_DIR/scripts/gpspipe" "$MNT_ROOT/usr/local/bin/gpspipe"
+    install -m 755 "$SCRIPT_DIR/scripts/bench-cma-stress.sh" "$MNT_ROOT/usr/local/bin/bench-cma-stress.sh"
 
     cp -f "$SCRIPT_DIR/src/Makefile" \
           "$SCRIPT_DIR/src/cz_ui.h" \
@@ -1918,6 +1919,7 @@ CHROOT
     for kbin in cz-deck cz-probe cz-radio cz-cap cz-wardrive-mon cz-timesync cz-mesh-pipe cz-term cz-ov cz-unleashed cz-jack-guard cz-kali-menu cz-kali-pkgs cz-usb-gadget cz-flipper-gadget cz-badusb cz-ui-mode cz-hw-status cz-hdmi-hotplug cz-desktop-session cz-desktop-ctl cz-desktop-bar cz-desktop-deps cz-tiling-tutorial gen-kali-wallpaper.py cz-stealth cz-share cz-tunnel px cz-ota cz-cap-uart cz-keyboard-layout cz-browser cz-pkg cz-harden cz-vault cz-session cz-camera cz-camera-engine monstart monstop; do
         vcheck "[[ -x '$MNT_ROOT/usr/bin/$kbin' && -x '$MNT_ROOT/usr/local/bin/$kbin' ]]" "Missing helper binary/script: /usr/bin/$kbin"
     done
+    vcheck "[[ -x '$MNT_ROOT/usr/local/bin/bench-cma-stress.sh' ]]" "Missing CMA stress diagnostic helper: /usr/local/bin/bench-cma-stress.sh"
     vcheck "[[ -x '$MNT_ROOT/usr/bin/cz-session' && \"\$(stat -c '%a' '$MNT_ROOT/usr/bin/cz-session')\" == '755' ]]" "/usr/bin/cz-session missing or not mode 0755"
     for leg_dt in kali-wifi.desktop kali-term80.desktop kali-zsh.desktop kali-menu.desktop kali-btop.desktop kali-lanscan.desktop kali-pktsniff.desktop kali-usbgadget.desktop kali-pkgs.desktop; do
         vcheck "[[ ! -e '$MNT_ROOT/usr/share/APPLaunch/applications/$leg_dt' ]]" "Legacy Kali launcher card still present in APPLaunch: $leg_dt"

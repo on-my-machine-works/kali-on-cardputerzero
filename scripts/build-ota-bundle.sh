@@ -250,6 +250,7 @@ for s in cz-kali-menu cz-kali-pkgs cz-usb-gadget cz-flipper-gadget cz-badusb \
     ln -sfn "../../bin/$s" "$PAYLOAD/usr/local/bin/$s"
 done
 install -m 755 "$REPO_ROOT/scripts/gpspipe" "$PAYLOAD/usr/local/bin/gpspipe"
+install -m 755 "$REPO_ROOT/scripts/bench-cma-stress.sh" "$PAYLOAD/usr/local/bin/bench-cma-stress.sh"
 
 for ddeb in "$DESKTOP_OTA_CACHE/"*.deb; do
     [[ -f "$ddeb" ]] && install -m 644 "$ddeb" "$PAYLOAD/usr/share/czctl/ota-tools/desktop-debs/$(basename "$ddeb")"

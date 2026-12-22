@@ -159,6 +159,7 @@ for s in cz-kali-menu cz-kali-pkgs cz-usb-gadget cz-flipper-gadget cz-badusb cz-
     ln -sfn "../../bin/$s" "$TMP_BUNDLE/usr/local/bin/$s"
 done
 cp -a "$REPO_ROOT/scripts/gpspipe" "$TMP_BUNDLE/usr/local/bin/gpspipe"
+cp -a "$REPO_ROOT/scripts/bench-cma-stress.sh" "$TMP_BUNDLE/usr/local/bin/bench-cma-stress.sh"
 
 cp -a "$REPO_ROOT/overlays/desktop/sway-config" "$TMP_BUNDLE/etc/czctl/desktop/sway-config"
 cp -a "$REPO_ROOT/overlays/desktop/foot.ini" "$TMP_BUNDLE/etc/czctl/desktop/foot.ini"
