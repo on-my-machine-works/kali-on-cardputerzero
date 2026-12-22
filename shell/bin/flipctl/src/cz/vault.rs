@@ -332,8 +332,40 @@ pub fn keep_passphrase() -> Vec<String> {
 #[derive(Debug, PartialEq)]
 pub enum Answer {
     Right,
+    /// The wipe ran, or a shutdown stopped the helper: close the prompt and say nothing.
+    Quiet,
     Wrong,
     Failed(String),
+}
+
+fn classify_open_output(
+    status: std::process::ExitStatus,
+    stdout: &[u8],
+    stderr: &[u8],
+    now_state: State,
+) -> Answer {
+    use std::os::unix::process::ExitStatusExt;
+    match status.code() {
+        Some(0) => {
+            if now_state == State::Open || String::from_utf8_lossy(stdout).contains("Vault open.") {
+                Answer::Right
+            } else {
+                Answer::Quiet
+            }
+        }
+        Some(WRONG_PASSPHRASE) => Answer::Wrong,
+        None if matches!(status.signal(), Some(libc::SIGTERM | libc::SIGHUP | libc::SIGINT)) => {
+            Answer::Quiet
+        }
+        _ => {
+            let err_text = String::from_utf8_lossy(stderr);
+            if err_text.trim().ends_with("cz-vault: stopped") {
+                Answer::Quiet
+            } else {
+                Answer::Failed(security::helper_words(&err_text))
+            }
+        }
+    }
 }
 
 pub fn open(secret: &mut String) -> Answer {
@@ -344,7 +376,7 @@ pub fn open(secret: &mut String) -> Answer {
         let mut child = Command::new("/usr/bin/sudo")
             .args(["-n", "--", HELPER, "open"])
             .stdin(Stdio::piped())
-            .stdout(Stdio::null())
+            .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .spawn()?;
         if let Some(mut pipe) = child.stdin.take() {
@@ -356,11 +388,7 @@ pub fn open(secret: &mut String) -> Answer {
         Ok(out) => out,
         Err(e) => return Answer::Failed(e.to_string()),
     };
-    match out.status.code() {
-        Some(0) => Answer::Right,
-        Some(WRONG_PASSPHRASE) => Answer::Wrong,
-        _ => Answer::Failed(security::helper_words(&String::from_utf8_lossy(&out.stderr))),
-    }
+    classify_open_output(out.status, &out.stdout, &out.stderr, state())
 }
 
 static SCREEN_LOCKED: AtomicBool = AtomicBool::new(false);
@@ -478,5 +506,52 @@ mod tests {
         let secret = |s: &str| Zeroizing::new(s.to_string());
         let change = Change { current: secret("old one"), new: secret("new one") };
         assert_eq!(two_lines(&change).as_slice(), b"old one\nnew one\n");
+    }
+
+    #[test]
+    fn open_exit_classification_handles_unlock_emergency_wipe_and_reboot_signals() {
+        use std::os::unix::process::ExitStatusExt;
+        let code = |c: i32| std::process::ExitStatus::from_raw(c << 8);
+        let sig = |s: i32| std::process::ExitStatus::from_raw(s);
+
+        assert_eq!(
+            classify_open_output(code(0), b"Vault open.\n", b"", State::Open),
+            Answer::Right
+        );
+        assert_eq!(
+            classify_open_output(code(0), b"", b"", State::Off),
+            Answer::Quiet,
+            "emergency wipe exits 0 with no 'Vault open.' stdout"
+        );
+        assert_eq!(
+            classify_open_output(sig(libc::SIGTERM), b"", b"", State::Off),
+            Answer::Quiet,
+            "SIGTERM during cz-boot-stock reboot must not show a spurious error"
+        );
+        assert_eq!(
+            classify_open_output(code(1), b"", b"cz-vault: stopped\n", State::Off),
+            Answer::Quiet,
+            "cz-vault SIGTERM handler exit during reboot must dismiss quietly"
+        );
+        assert_eq!(
+            classify_open_output(
+                code(WRONG_PASSPHRASE),
+                b"",
+                b"cz-vault: incorrect passphrase\n",
+                State::Locked
+            ),
+            Answer::Wrong
+        );
+        assert_eq!(
+            classify_open_output(
+                code(1),
+                b"",
+                b"cz-vault: backing container missing or unplugged: /media/kali/USB/vault.img\n",
+                State::Locked
+            ),
+            Answer::Failed(
+                "Backing container missing or unplugged: /media/kali/USB/vault.img.".into()
+            )
+        );
     }
 }

@@ -387,7 +387,9 @@ impl Panel<'_> {
             if self.input.take_key_activity() {
                 last_key = now;
             }
-            if !self.input.connected() || now.duration_since(last_key) >= stage.idle() {
+            if !self.input.connected()
+                || (checking.is_none() && now.duration_since(last_key) >= stage.idle())
+            {
                 break;
             }
             let wait =
@@ -440,6 +442,9 @@ impl Panel<'_> {
                             outcome.password =
                                 Some(Zeroizing::new(std::mem::take(&mut entry.input.text)));
                         }
+                        break;
+                    }
+                    Ok(Answer::Quiet) => {
                         break;
                     }
                     Ok(Answer::Failed(why)) => {
