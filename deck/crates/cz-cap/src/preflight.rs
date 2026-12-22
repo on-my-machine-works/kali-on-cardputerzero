@@ -1,6 +1,7 @@
 use std::io::{BufRead, BufReader, ErrorKind, Read, Write};
 use std::net::{SocketAddr, TcpStream};
 use std::path::Path;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
@@ -300,16 +301,22 @@ fn mock_preflight(hw: ExpectedHardware, raw: &str) -> PreflightCheck {
 
 /// Asks `gpsd` which receivers it reads. `None` means no answer, and an empty list means that
 /// `gpsd` runs without a receiver. The first connection starts the service, so allow for that.
-fn gpsd_devices_at(addr: &str) -> Option<Vec<String>> {
+fn gpsd_devices_at(addr: &str, stop: Option<&AtomicBool>) -> Option<Vec<String>> {
+    if stop.is_some_and(|s| s.load(Ordering::Acquire)) {
+        return None;
+    }
     let sock = addr.parse::<SocketAddr>().ok()?;
     let mut stream = TcpStream::connect_timeout(&sock, Duration::from_millis(250)).ok()?;
-    let _ = stream.set_read_timeout(Some(Duration::from_millis(200)));
+    let _ = stream.set_read_timeout(Some(Duration::from_millis(40)));
     let _ = stream.set_write_timeout(Some(Duration::from_millis(200)));
     stream.write_all(b"?DEVICES;\n").ok()?;
     let mut reader = BufReader::new(stream);
     let mut line = Vec::new();
     let start = Instant::now();
     while start.elapsed() < GPSD_START {
+        if stop.is_some_and(|s| s.load(Ordering::Acquire)) {
+            return None;
+        }
         match reader.read_until(b'\n', &mut line) {
             Ok(0) => return None,
             Ok(_) => {
@@ -422,6 +429,14 @@ fn is_header_uart(dev: &str) -> bool {
 /// the check and the caller's use: a receiver that loses power for a moment starts again without
 /// a fix. The session is `None` when the check fails, and in mock mode.
 pub fn open_gnss(app: &str, hw: ExpectedHardware) -> (PreflightCheck, Option<CapSession>) {
+    open_gnss_until(app, hw, None)
+}
+
+pub(crate) fn open_gnss_until(
+    app: &str,
+    hw: ExpectedHardware,
+    stop: Option<&AtomicBool>,
+) -> (PreflightCheck, Option<CapSession>) {
     if let Some(raw) = mock_preflight_env() {
         return (mock_preflight(hw, &raw), None);
     }
@@ -429,7 +444,7 @@ pub fn open_gnss(app: &str, hw: ExpectedHardware) -> (PreflightCheck, Option<Cap
     if wardrive && !any_wireless_adapter_present() {
         return (no_wifi(), None);
     }
-    let mut result = open_gnss_at(app, hw, &gpsd_addr());
+    let mut result = open_gnss_at(app, hw, &gpsd_addr(), stop);
     result.0.wifi_ready = wardrive;
     result
 }
@@ -438,12 +453,16 @@ fn open_gnss_at(
     app: &str,
     hw: ExpectedHardware,
     addr: &str,
+    stop: Option<&AtomicBool>,
 ) -> (PreflightCheck, Option<CapSession>) {
-    let mut session = match CapSession::acquire_gnss(app) {
+    let mut session = match CapSession::acquire_gnss_until(app, stop) {
         Ok(s) => s,
+        Err(e) if e.kind() == ErrorKind::Interrupted => {
+            return (PreflightCheck::checking(hw), None);
+        }
         Err(e) => return (gnss_lock_error(hw, &e), None),
     };
-    match check_gnss(&mut session, hw, addr) {
+    match check_gnss(&mut session, hw, addr, stop) {
         Ok(check) => (check, Some(session)),
         Err(check) => (check, None),
     }
@@ -478,10 +497,14 @@ fn check_gnss(
     session: &mut CapSession,
     hw: ExpectedHardware,
     addr: &str,
+    stop: Option<&AtomicBool>,
 ) -> Result<PreflightCheck, PreflightCheck> {
+    if stop.is_some_and(|s| s.load(Ordering::Acquire)) {
+        return Err(PreflightCheck::checking(hw));
+    }
     let ask_gpsd = |session: &CapSession| {
         session.mark_uses_gpsd();
-        gpsd_devices_at(addr).map(|mut devs| {
+        gpsd_devices_at(addr, stop).map(|mut devs| {
             devs.retain(|d| gps_device_present(d));
             devs
         })
@@ -539,6 +562,9 @@ fn check_gnss(
                 "Enable 14P Cap UART in Settings -> HW",
             )
         });
+    }
+    if stop.is_some_and(|s| s.load(Ordering::Acquire)) {
+        return Err(PreflightCheck::checking(hw));
     }
 
     match ask_gpsd(session) {
@@ -970,7 +996,7 @@ mod tests {
             .unwrap();
         });
         assert_eq!(
-            gpsd_devices_at(&addr),
+            gpsd_devices_at(&addr, None),
             Some(vec!["/dev/ttyACM0".to_string()])
         );
         t.join().unwrap();

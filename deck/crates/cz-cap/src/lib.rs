@@ -11,7 +11,10 @@ pub mod rf_switch;
 pub mod setup;
 pub mod sysfs;
 
-pub use gnss::{app_hidden, hardware_key, GnssLink, LinkEvent, GNSS_CAP};
+pub use gnss::{
+    app_hidden, hardware_key, set_app_background_active, stop_gpsd_service, GnssLink, LinkEvent,
+    GNSS_CAP,
+};
 pub use interlock::{InterlockError, TxInterlock, TxState};
 pub use loot::{atomic_write_private, LootDir, StorageMode, VAULT_LOCKED_BANNER};
 pub use pi4ioe::{ExpanderRegs, Pi4ioe};

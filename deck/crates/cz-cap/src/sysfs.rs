@@ -70,6 +70,7 @@ extern "C" fn handle_exit_signal(sig: libc::c_int) {
                             libc::dup2(null, fd);
                         }
                     }
+                    let _ = libc::setpgid(0, 0);
                     libc::execv(c"/usr/bin/sudo".as_ptr(), argv.as_ptr());
                     libc::_exit(127);
                 }
@@ -618,13 +619,28 @@ impl CapSession {
 
     /// Turns the rail on once per session, and waits only when this session turned it on.
     pub fn power_ext_5v(&mut self, settle: Duration) -> io::Result<()> {
+        self.power_ext_5v_until(settle, None)
+    }
+
+    pub(crate) fn power_ext_5v_until(
+        &mut self,
+        settle: Duration,
+        stop: Option<&AtomicBool>,
+    ) -> io::Result<()> {
         if self.prev_ext_5v == Some(false) && !self.changed_ext_5v.load(Ordering::Acquire) {
             fs::write(&self.ext_5v_path, "1")?;
             self.changed_ext_5v.store(true, Ordering::Release);
             if !self.retain_ext_5v.load(Ordering::Acquire) && !spidev_nfc_present() {
                 SIG_RESTORE_ZERO.store(true, Ordering::Release);
             }
-            thread::sleep(settle);
+            let started = Instant::now();
+            while started.elapsed() < settle {
+                if stop.is_some_and(|s| s.load(Ordering::Acquire)) {
+                    return Err(io::Error::new(io::ErrorKind::Interrupted, "stopped"));
+                }
+                let rem = settle.saturating_sub(started.elapsed());
+                thread::sleep(rem.min(Duration::from_millis(10)));
+            }
         }
         Ok(())
     }

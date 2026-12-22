@@ -6,7 +6,8 @@
 //! and only then connects. The release goes the other way and also stops `gpsd.service`.
 
 use std::io::{BufRead, BufReader, ErrorKind, Write};
-use std::net::{SocketAddr, TcpStream};
+use std::net::{Shutdown, SocketAddr, TcpStream};
+use std::os::unix::process::CommandExt;
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -15,7 +16,7 @@ use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
 use crate::gpsd::{parse_gpsd_line, GnssFix, GpsdEvent};
-use crate::preflight::{open_gnss, ExpectedHardware, PreflightCheck};
+use crate::preflight::{open_gnss_until, ExpectedHardware, PreflightCheck};
 use crate::setup::usb_serial_nodes;
 use crate::sysfs::{lock_status, spidev_nfc_present, uart_node_present, CapSession};
 
@@ -24,7 +25,7 @@ pub const GNSS_CAP: &str = "lora1262-gnss";
 pub const GNSS_SETTLE: Duration = Duration::from_millis(350);
 
 const RAIL_CHECK: Duration = Duration::from_secs(2);
-const READ_TIMEOUT: Duration = Duration::from_millis(250);
+const READ_TIMEOUT: Duration = Duration::from_millis(50);
 const STOP_WAIT: Duration = Duration::from_millis(600);
 
 static GPSD_STOP: Mutex<Option<JoinHandle<()>>> = Mutex::new(None);
@@ -74,6 +75,7 @@ pub fn stop_gpsd_service() {
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
+        .process_group(0)
         .spawn();
     let Ok(mut child) = child else { return };
     let waiter = thread::spawn(move || {
@@ -96,9 +98,22 @@ impl CapSession {
     /// Takes the Cap lock for the receiver and powers it. Fails with `WouldBlock` when another
     /// app holds the lock; the caller must then leave port 2947 alone.
     pub fn acquire_gnss(app: &str) -> std::io::Result<Self> {
+        Self::acquire_gnss_until(app, None)
+    }
+
+    pub(crate) fn acquire_gnss_until(
+        app: &str,
+        stop: Option<&AtomicBool>,
+    ) -> std::io::Result<Self> {
+        if stop.is_some_and(|s| s.load(Ordering::Acquire)) {
+            return Err(std::io::Error::new(ErrorKind::Interrupted, "stopped"));
+        }
         wait_for_gpsd_stop();
+        if stop.is_some_and(|s| s.load(Ordering::Acquire)) {
+            return Err(std::io::Error::new(ErrorKind::Interrupted, "stopped"));
+        }
         let mut session = Self::acquire_for(app, GNSS_CAP)?;
-        session.power_ext_5v(GNSS_SETTLE)?;
+        session.power_ext_5v_until(GNSS_SETTLE, stop)?;
         Ok(session)
     }
 }
@@ -131,6 +146,21 @@ pub fn app_hidden() -> bool {
     })
 }
 
+pub fn set_app_background_active(active: bool) {
+    if std::env::var_os("FLIPCTL_HOSTED").is_none() {
+        return;
+    }
+    let Some(dir) = std::env::var_os("XDG_RUNTIME_DIR") else {
+        return;
+    };
+    let note = PathBuf::from(dir).join(format!("active-{}", std::process::id()));
+    let _ = if active {
+        std::fs::write(note, "")
+    } else {
+        std::fs::remove_file(note)
+    };
+}
+
 #[derive(Clone, Debug)]
 pub enum LinkEvent {
     /// The answer of the hardware check. When it is not ready, the link has ended.
@@ -149,6 +179,7 @@ pub enum LinkEvent {
 /// A live position stream that owns the Cap lock for as long as it runs.
 pub struct GnssLink {
     stop: Arc<AtomicBool>,
+    socket: Arc<Mutex<Option<TcpStream>>>,
     worker: Option<JoinHandle<()>>,
 }
 
@@ -159,7 +190,9 @@ impl GnssLink {
         on_event: impl Fn(LinkEvent) + Send + 'static,
     ) -> Self {
         let stop = Arc::new(AtomicBool::new(false));
+        let socket = Arc::new(Mutex::new(None));
         let flag = Arc::clone(&stop);
+        let sock_slot = Arc::clone(&socket);
         let worker = thread::spawn(move || {
             // An earlier link of this process may still hold the lock.
             let ending = ENDING
@@ -172,14 +205,19 @@ impl GnssLink {
             if flag.load(Ordering::Acquire) {
                 return;
             }
-            let (check, session) = open_gnss(app, hw);
+            let (check, session) = open_gnss_until(app, hw, Some(&flag));
+            if flag.load(Ordering::Acquire) {
+                drop(session);
+                return;
+            }
             on_event(LinkEvent::Check(check));
             if let Some(session) = session {
-                stream(&session, &flag, &on_event);
+                stream(&session, &flag, &sock_slot, &on_event);
             }
         });
         Self {
             stop,
+            socket,
             worker: Some(worker),
         }
     }
@@ -190,16 +228,17 @@ impl GnssLink {
 }
 
 impl Drop for GnssLink {
-    /// Closes the stream and releases the session. A link that is still busy with the hardware
-    /// check ends on its own a moment later, so the UI does not wait for it.
     fn drop(&mut self) {
         self.stop.store(true, Ordering::Release);
+        if let Some(sock) = self.socket.lock().ok().and_then(|mut g| g.take()) {
+            let _ = sock.shutdown(Shutdown::Both);
+        }
         let Some(worker) = self.worker.take() else {
             return;
         };
         let start = Instant::now();
         while !worker.is_finished() && start.elapsed() < STOP_WAIT {
-            thread::sleep(Duration::from_millis(10));
+            thread::sleep(Duration::from_millis(5));
         }
         if worker.is_finished() {
             let _ = worker.join();
@@ -212,11 +251,16 @@ impl Drop for GnssLink {
 fn pause(total: Duration, stop: &AtomicBool) {
     let start = Instant::now();
     while start.elapsed() < total && !stop.load(Ordering::Acquire) {
-        thread::sleep(Duration::from_millis(50));
+        thread::sleep(Duration::from_millis(10));
     }
 }
 
-fn stream(session: &CapSession, stop: &AtomicBool, on_event: &dyn Fn(LinkEvent)) {
+fn stream(
+    session: &CapSession,
+    stop: &AtomicBool,
+    socket: &Mutex<Option<TcpStream>>,
+    on_event: &dyn Fn(LinkEvent),
+) {
     let mut rail_checked = Instant::now();
     let mut check_rail = || {
         if rail_checked.elapsed() >= RAIL_CHECK {
@@ -227,8 +271,12 @@ fn stream(session: &CapSession, stop: &AtomicBool, on_event: &dyn Fn(LinkEvent))
         }
     };
     while !stop.load(Ordering::Acquire) {
-        if let Some(mut reader) = watch() {
+        if let Some(mut reader) = watch(stop, socket) {
             read_lines(&mut reader, stop, &mut check_rail, on_event);
+            if let Ok(mut g) = socket.lock() {
+                *g = None;
+            }
+            drop(reader);
             if stop.load(Ordering::Acquire) {
                 return;
             }
@@ -239,10 +287,23 @@ fn stream(session: &CapSession, stop: &AtomicBool, on_event: &dyn Fn(LinkEvent))
     }
 }
 
-fn watch() -> Option<BufReader<TcpStream>> {
+fn watch(
+    stop: &AtomicBool,
+    socket: &Mutex<Option<TcpStream>>,
+) -> Option<BufReader<TcpStream>> {
     let addr: SocketAddr = gpsd_addr().parse().ok()?;
     let mut stream = TcpStream::connect_timeout(&addr, Duration::from_millis(600)).ok()?;
     stream.set_read_timeout(Some(READ_TIMEOUT)).ok()?;
+    if let Ok(mut g) = socket.lock() {
+        *g = stream.try_clone().ok();
+    }
+    if stop.load(Ordering::Acquire) {
+        if let Ok(mut g) = socket.lock() {
+            *g = None;
+        }
+        let _ = stream.shutdown(Shutdown::Both);
+        return None;
+    }
     stream
         .write_all(b"?WATCH={\"enable\":true,\"json\":true};\n")
         .ok()?;
@@ -281,6 +342,7 @@ fn read_lines(
 
 #[cfg(test)]
 mod tests {
+    use crate::preflight::open_gnss;
     use super::*;
     use crate::pins::LED_EXT_5V;
     use crate::ENV_LOCK;
@@ -493,16 +555,23 @@ mod tests {
         let _env = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let dir = std::env::temp_dir().join(format!("cz-gnss-note-{}", std::process::id()));
         fs::create_dir_all(&dir).unwrap();
-        let note = dir.join(format!("hidden-{}", std::process::id()));
+        let hidden_note = dir.join(format!("hidden-{}", std::process::id()));
+        let active_note = dir.join(format!("active-{}", std::process::id()));
         let old = std::env::var_os("XDG_RUNTIME_DIR");
         std::env::set_var("XDG_RUNTIME_DIR", &dir);
 
-        fs::write(&note, "").unwrap();
+        fs::write(&hidden_note, "").unwrap();
         std::env::remove_var("FLIPCTL_HOSTED");
         assert!(!app_hidden());
+        set_app_background_active(true);
+        assert!(!active_note.exists());
         std::env::set_var("FLIPCTL_HOSTED", "1");
         assert!(app_hidden());
-        fs::remove_file(&note).unwrap();
+        set_app_background_active(true);
+        assert!(active_note.exists());
+        set_app_background_active(false);
+        assert!(!active_note.exists());
+        fs::remove_file(&hidden_note).unwrap();
         assert!(!app_hidden());
 
         std::env::remove_var("FLIPCTL_HOSTED");
@@ -512,5 +581,47 @@ mod tests {
         }
         assert!(Path::new(&dir).exists());
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn slow_systemctl_stop_never_delays_socket_close_or_lock_release() {
+        let b = Bench::new("fast-release", ONE_DEVICE);
+        let sudo = b.dir.join("sudo");
+        let log = b.dir.join("sudo.log");
+        fs::write(
+            &sudo,
+            format!(
+                "#!/bin/sh\nsleep 0.4\nprintf '%s\\n' \"$*\" >> '{}'\n",
+                log.display()
+            ),
+        )
+        .unwrap();
+        fs::set_permissions(&sudo, fs::Permissions::from_mode(0o755)).unwrap();
+
+        let (tx, rx) = mpsc::channel();
+        let link = GnssLink::start("test", ExpectedHardware::GnssUart, move |ev| {
+            let _ = tx.send(ev);
+        });
+        assert!(
+            matches!(rx.recv_timeout(Duration::from_secs(8)), Ok(LinkEvent::Check(c)) if c.ready)
+        );
+        assert!(matches!(
+            rx.recv_timeout(Duration::from_secs(8)),
+            Ok(LinkEvent::Update { .. })
+        ));
+        assert!(lock_status().locked);
+
+        let drop_at = Instant::now();
+        drop(link);
+        let released_in = drop_at.elapsed();
+        assert!(!lock_status().locked, "lock still held after drop");
+        assert!(
+            released_in < Duration::from_millis(65),
+            "release stalled on slow systemctl: {released_in:?}"
+        );
+        assert_eq!(
+            b.sudo_log().trim(),
+            "-n /usr/bin/systemctl stop gpsd.service"
+        );
     }
 }
