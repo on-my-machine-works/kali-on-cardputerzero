@@ -151,16 +151,17 @@ impl Resource {
     /// wants one, is shown only over that app.
     fn hold(&self, asker: u32) -> Result<(), String> {
         let asked = |script: &str, args: &[&str]| root_asked(self.title(), asker, script, args);
+        let rail = crate::cap_lock::rail_script();
         match self {
             Resource::Mt7921 => asked(&format!("{MT7921_COMMON}{HOLD}"), &[]),
             Resource::WifiMonitor(pid) => {
                 asked(&format!("{MONITOR_COMMON}{MONITOR_HOLD}"), &[&pid.to_string()])
             }
-            Resource::Udc => asked(&format!("{UDC}{UDC_CHECK}{GADGET_STOP}{UDC_HOLD}"), &[]),
+            Resource::Udc => asked(&format!("{UDC}{UDC_CHECK}{rail}{GADGET_STOP}{UDC_HOLD}"), &[]),
             Resource::Uac2 => {
-                asked(&format!("{UAC2}{UAC2_CHECK}{GADGET_STOP}{SERIAL}{UAC2_HOLD}"), &[])
+                asked(&format!("{UAC2}{UAC2_CHECK}{rail}{GADGET_STOP}{SERIAL}{UAC2_HOLD}"), &[])
             }
-            Resource::Hid => asked(&format!("{HID}{GADGET_STOP}{SERIAL}{HID_HOLD}"), &[]),
+            Resource::Hid => asked(&format!("{HID}{rail}{GADGET_STOP}{SERIAL}{HID_HOLD}"), &[]),
             Resource::BtHid => {
                 // A bt-le release that failed left the radio LE-only
                 if std::path::Path::new(BT_LE_STATE).exists() {
@@ -190,12 +191,13 @@ impl Resource {
     }
 
     fn release_here(&self) -> Result<(), String> {
+        let rail = crate::cap_lock::rail_script();
         match self {
             Resource::Mt7921 => root(&format!("{MT7921_COMMON}{RELEASE}"), &[]),
             Resource::WifiMonitor(_) => root(&format!("{MONITOR_COMMON}{MONITOR_RELEASE}"), &[]),
-            Resource::Udc => root(&format!("{UDC}{UDC_RELEASE}{GADGET_START}"), &[]),
-            Resource::Uac2 => root(&format!("{UAC2}{UAC2_RELEASE}{GADGET_START}"), &[]),
-            Resource::Hid => root(&format!("{HID}{HID_RELEASE}{GADGET_START}"), &[]),
+            Resource::Udc => root(&format!("{UDC}{UDC_RELEASE}{rail}{GADGET_START}"), &[]),
+            Resource::Uac2 => root(&format!("{UAC2}{UAC2_RELEASE}{rail}{GADGET_START}"), &[]),
+            Resource::Hid => root(&format!("{HID}{HID_RELEASE}{rail}{GADGET_START}"), &[]),
             Resource::BtHid => root(&format!("state={BT_HID_STATE}{BT}{BT_READ}{BT_BACK}"), &[]),
             Resource::BtLe => root(
                 &format!("state={BT_LE_STATE}{BT}{BT_MGMT}{BT_READ}{BT_BREDR_BACK}{BT_BACK}"),
@@ -379,7 +381,9 @@ exit 0
 /// Stop the boot gadget so the port is free, keeping the unit that ran it in `$STATE`
 /// and saving the 14-pin header's 5V rail state in `$STATE.5v`. The M5IOE1
 /// `ext_usb_gpio_fun` mux stays as it is: it routes header pins GPIO23/26 to the USB
-/// hub, and a physical switch gives the USB-C port its device role.
+/// hub, and a physical switch gives the USB-C port its device role. The rail is a Cap
+/// session's while one runs: it is then neither turned off nor saved, so giving the
+/// port back does not turn it on again after the session has ended.
 const GADGET_STOP: &str = r#"
 unit=$(systemctl list-units --state=active --no-legend --plain 'usb-*gadget.service' | awk '{print $1; exit}')
 [ -e $STATE ] || echo "$unit" > $STATE
@@ -395,11 +399,10 @@ if [ -x "$cz_gadget" ]; then
         [ -e "$STATE.cz" ] || echo "$cz_mode" > "$STATE.cz"
         "$cz_gadget" off >/dev/null 2>&1 || true
     fi
-    if [ ! -e "$STATE.5v" ]; then
-        prev_5v=$(cat /sys/class/leds/ext_5v_out/brightness 2>/dev/null || echo 0)
-        echo "$prev_5v" > "$STATE.5v"
+    prev_5v=$(cat "$EXT_5V" 2>/dev/null || echo 0)
+    if ext_5v 0; then
+        [ -e "$STATE.5v" ] || echo "$prev_5v" > "$STATE.5v"
     fi
-    [ -w /sys/class/leds/ext_5v_out/brightness ] && echo 0 > /sys/class/leds/ext_5v_out/brightness 2>/dev/null || true
 fi
 for g in /sys/kernel/config/usb_gadget/*/UDC; do
     [ -n "$(cat "$g" 2>/dev/null)" ] && { echo "the port is held by gadget $(basename "$(dirname "$g")")"; exit 1; }
@@ -421,13 +424,13 @@ fi
 if [ -f "$STATE.5v" ]; then
     read -r prev_5v < "$STATE.5v" || true
     rm -f "$STATE.5v"
-    [ -n "$prev_5v" ] && [ -w /sys/class/leds/ext_5v_out/brightness ] && echo "$prev_5v" > /sys/class/leds/ext_5v_out/brightness 2>/dev/null || true
+    [ -z "$prev_5v" ] || ext_5v "$prev_5v" || true
 fi
 if [ -f "$STATE.mux" ]; then
     read -r prev_mux prev_5v < "$STATE.mux" || true
     rm -f "$STATE.mux"
     [ -n "$prev_mux" ] && [ -w /sys/class/leds/ext_usb_gpio_fun/brightness ] && echo "$prev_mux" > /sys/class/leds/ext_usb_gpio_fun/brightness 2>/dev/null || true
-    [ -n "$prev_5v" ] && [ -w /sys/class/leds/ext_5v_out/brightness ] && echo "$prev_5v" > /sys/class/leds/ext_5v_out/brightness 2>/dev/null || true
+    [ -z "$prev_5v" ] || ext_5v "$prev_5v" || true
 fi
 [ -z "$unit" ] || systemctl start --no-block "$unit"
 exit 0

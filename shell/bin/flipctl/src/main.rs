@@ -6128,6 +6128,17 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
         }
     };
 
+    // Say which app has the Cap, for a moment and with nothing to answer.
+    macro_rules! cap_busy {
+        ($title:expr, $owner:expr) => {{
+            let why = cz::fb_handoff::cap_busy($owner);
+            let mut lines: Vec<String> = vec![$title];
+            lines.extend(dialog_wrap(&why.split(' ').map(str::to_string).collect::<Vec<_>>()));
+            notice = Some((lines.clone(), Instant::now() + cz::fb_handoff::CAP_BUSY_FOR));
+            dialog = Some(Dialog { lines, left: "Back", right: "", act: DialogAct::None });
+        }};
+    }
+
     // Set the app at this index going: check what it needs, on a thread, and put its
     // card in the deck. Ok on its row and a desktop handing its bundle over both come
     // through here, so the two cannot drift.
@@ -6148,7 +6159,17 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
                 dialog = Some(Dialog { lines, left: "Back", right: "", act: DialogAct::None });
             } else if let Some(entry) = apps.get(at as usize).cloned() {
                 if let Some(fb) = entry.fbdev.clone() {
-                    if cz::fb_handoff::needs_cap_uart(&fb) && !flipper_ui::leds::cz::cap_uart_live()
+                    let uses_cap = cz::fb_handoff::uses_cap(&fb);
+                    if let Some(owner) = uses_cap.then(flipper_ui::cap_lock::owner).flatten() {
+                        eprintln!(
+                            "app            {} not started: {} (pid {:?}) has the Cap",
+                            entry.name,
+                            owner.name(),
+                            owner.pid
+                        );
+                        cap_busy!(entry.name.clone(), &owner);
+                    } else if cz::fb_handoff::needs_cap_uart(&fb)
+                        && !flipper_ui::leds::cz::cap_uart_live()
                     {
                         dialog = Some(Dialog {
                             lines: cz::fb_handoff::cap_uart_lines(
@@ -6165,6 +6186,9 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
                         );
                         let arg_refs: Vec<&str> = full_args.iter().map(String::as_str).collect();
                         let fb_id = entry.app_id();
+                        if uses_cap {
+                            cz::fb_handoff::stop_gpsd();
+                        }
                         let res = run_fb_app(
                             &fb_id,
                             &run_prog,
@@ -10476,7 +10500,9 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
                     match row.act {
                         menus::Act::Airplane | menus::Act::DebugMode => toggle!(row),
                         menus::Act::Rail(rail) => {
-                            rail.toggle();
+                            if let Err(owner) = rail.toggle() {
+                                cap_busy!(row.label.to_string(), &owner);
+                            }
                         }
                         menus::Act::LockAtBoot => cz::security::toggle_lock_at_boot(),
                         menus::Act::Vault(row) => cz::vault::toggle(row),
@@ -10652,7 +10678,9 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
                     match row.act {
                         menus::Act::Airplane | menus::Act::DebugMode => toggle!(row),
                         menus::Act::Rail(rail) => {
-                            rail.toggle();
+                            if let Err(owner) = rail.toggle() {
+                                cap_busy!(row.label.to_string(), &owner);
+                            }
                         }
                         menus::Act::LockAtBoot => cz::security::toggle_lock_at_boot(),
                         menus::Act::Vault(row) => cz::vault::toggle(row),

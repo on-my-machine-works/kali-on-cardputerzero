@@ -72,14 +72,26 @@ pub mod cz {
             }
         }
 
-        pub fn toggle(self) -> bool {
+        /// Switch the rail over. The Cap's 5V stays on while an app uses the Cap, and
+        /// the error is that app.
+        pub fn toggle(self) -> Result<(), crate::cap_lock::Owner> {
             let p = Path::new(self.path());
-            let Ok(text) = std::fs::read_to_string(p) else {
-                return false;
+            let Ok(text) = std::fs::read_to_string(p) else { return Ok(()) };
+            let on = text.trim().parse::<u32>().unwrap_or(0) != 0;
+            let write = |value: &str| {
+                let _ = std::fs::write(p, value);
             };
-            let cur = text.trim().parse::<u32>().unwrap_or(0);
-            let next = if cur == 0 { "1" } else { "0" };
-            std::fs::write(p, next).is_ok()
+            match (self, on) {
+                (Rail::Ext5v, true) => crate::cap_lock::while_free(|| write("0")),
+                (_, true) => {
+                    write("0");
+                    Ok(())
+                }
+                (_, false) => {
+                    write("1");
+                    Ok(())
+                }
+            }
         }
     }
 

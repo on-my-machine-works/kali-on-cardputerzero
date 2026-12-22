@@ -582,6 +582,47 @@ pub fn needs_cap_uart(fb: &flipper_ui::app::FbdevExec) -> bool {
     fb.prog.contains(GPS) || fb.args.iter().any(|a| a.contains(GPS))
 }
 
+/// Whether the app drives a Cap on the 14-pin header itself. M5's apps know nothing of
+/// `cz-cap.lock`, so the shell looks at it for them.
+pub fn uses_cap(fb: &flipper_ui::app::FbdevExec) -> bool {
+    const CAPS: [&str; 2] = ["Cap-LoRa-1262", "Cap-CC1101-NFC"];
+    std::iter::once(&fb.prog).chain(&fb.args).any(|part| CAPS.iter().any(|cap| part.contains(cap)))
+}
+
+/// What to say when an app cannot have the Cap because `owner` is using it.
+pub fn cap_busy(owner: &flipper_ui::cap_lock::Owner) -> String {
+    format!("{} is using the Cap. Close it and try again.", owner.name())
+}
+
+/// How long the notice from [`cap_busy`] stays.
+pub const CAP_BUSY_FOR: std::time::Duration = std::time::Duration::from_secs(3);
+
+/// Stop gpsd, so an M5 app is the only reader of `/dev/ttyS0`. Its socket stays enabled
+/// and starts it again for the next app that asks. Best effort: without gpsd or without
+/// sudo the app starts as before, and one that hangs is not waited for.
+pub fn stop_gpsd() {
+    use std::process::{Command, Stdio};
+    use std::time::{Duration, Instant};
+    let child = Command::new("sudo")
+        .args(["-n", "/usr/bin/systemctl", "stop", "gpsd.service"])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn();
+    let Ok(mut child) = child else { return };
+    let until = Instant::now() + Duration::from_secs(2);
+    while Instant::now() < until {
+        match child.try_wait() {
+            Ok(None) => std::thread::sleep(Duration::from_millis(10)),
+            Ok(Some(st)) if st.success() => return,
+            _ => break,
+        }
+    }
+    eprintln!("fb-app         gpsd was not stopped");
+    // Reaped off this thread, so a slow stop leaves no zombie.
+    std::thread::spawn(move || child.wait());
+}
+
 /// What the dialog says when the Cap UART is not up: switched on but waiting for the
 /// reboot, or off.
 pub fn cap_uart_lines(configured: bool) -> Vec<String> {
@@ -626,6 +667,21 @@ mod tests {
         assert!(needs_cap_uart(&fb("/opt/m5/M5CardputerZero-Cap-LoRa-1262-GPS", &[], false)));
         assert!(needs_cap_uart(&fb("/usr/bin/sudo", &["/opt/m5/Cap-LoRa-1262-GPS"], false)));
         assert!(!needs_cap_uart(&fb("/usr/bin/camera_app", &["--gps"], false)));
+    }
+
+    #[test]
+    fn m5_apps_that_drive_a_cap_are_known_by_their_program() {
+        for prog in [
+            "/usr/share/APPLaunch/bin/M5CardputerZero-Cap-LoRa-1262",
+            "/usr/share/APPLaunch/bin/M5CardputerZero-Cap-LoRa-1262-GPS",
+            "/usr/share/APPLaunch/bin/M5CardputerZero-Cap-CC1101-NFC",
+        ] {
+            assert!(uses_cap(&fb(prog, &[], false)), "{prog}");
+            assert!(uses_cap(&fb("/usr/bin/sudo", &["-n", prog], false)), "sudo {prog}");
+        }
+        assert!(!uses_cap(&fb("/usr/bin/camera_app", &["--cap"], false)));
+        let owner = flipper_ui::cap_lock::Owner { app: "cz-wardrive".into(), pid: Some(1) };
+        assert_eq!(cap_busy(&owner), "cz-wardrive is using the Cap. Close it and try again.");
     }
 
     #[test]

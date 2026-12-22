@@ -6,6 +6,7 @@ pub mod app;
 pub mod audio;
 pub mod battery;
 pub mod bundle;
+pub mod cap_lock;
 pub mod catalogue;
 pub mod claim;
 pub mod cz_hw;
