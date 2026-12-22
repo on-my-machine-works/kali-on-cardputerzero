@@ -276,7 +276,7 @@ Close programs that use `~/captures` before you start. The device copies your fi
 
 Field Camera shows `Local` for unencrypted storage and `Vault` for the open vault. Photos, JSON notes and Opus memos stay together in `~/captures/photos` (directory mode `0700`, files `0600`). The camera writes temporary files in that directory and syncs them before renaming. Unsaved audio stays in memory. Although JPEGs omit EXIF, filenames can reveal the capture time and tag. Sending a barcode with `→Tgt` also puts its text in the shared recent values for the login session.
 
-While the vault is locked, no program can write to `~/captures`. `Terminal`, `Packet Lens`, `Packet Capture`, `Field Camera`, and the other apps show `Unlock Storage Vault first`. They do not save the file in another place. `Net Map` can scan, but it does not save the scan or show older ones.
+While the vault is locked, no program can write to `~/captures`. `Terminal`, `Packet Lens` (including `Raw` packet recording), `Field Camera`, and the other apps show `Unlock Storage Vault first`. They do not save the file in another place. `Net Map` (including `Quick` scan) can scan, but it does not save the scan or show older ones.
 
 Shut down from the menu to give the vault time to close. The power switch leaves about eight seconds before power runs out. The device allows up to four seconds to close the vault before it flushes the SD card. You can lose recent writes if the card is slow or a program has unsaved changes.
 

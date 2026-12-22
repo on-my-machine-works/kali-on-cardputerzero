@@ -49,7 +49,7 @@ Use the six rows on the `Tunnel / VPN` screen to import profiles and run scenes:
 
 Three other screens also connect to `cz-tunnel`:
 
-- `Menu -> Kali Arsenal -> USB & Hardware -> USB Arsenal` (and `Recon & Mapping -> Net Matrix`): includes a one-step `Borrow Host Proxy` toggle for `sidekick` over `usb0`.
+- `Menu -> Kali Arsenal -> USB & Hardware -> USB Arsenal`: includes a one-step `Borrow Host Proxy` toggle for `sidekick` over `usb0`. `Menu -> Network -> Links & Radios -> Routing info` shows active links, tunnel state, and neighbors.
 - `Menu -> Network -> Net Sharing -> Uplink`: opens a dropdown that switches [Net Sharing](sharing.md) between `Direct` and `Tunneled (<profile>)`.
 - `:8899` [Web KVM](web-kvm.md#tunnel-profile-import): the `Tunnel` button imports a URI, WireGuard text, or a `.conf` or `.json` file from your browser, over HTTPS.
 

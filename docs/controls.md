@@ -11,8 +11,8 @@
 | `Enter / Space` and `Esc / Backspace / Q` | Confirm (`OK`) and step back (`Back`) | `Enter` / `Space` / `Escape` / `Backspace` / `'q'` |
 | `Shift` / `Sym` / `Fn` | Full 46-key and 32-symbol `TCA8418` hardware layers | Full punctuation, symbols, `Fn + H` (`?HLP`), and `F1`-`F12` |
 | Tap `Tab` | Open live App Switcher across running Wayland apps (`[4] Kill` closes an app) | `Tab` completion |
-| `Fn + T` (`Ctrl + Shift + T` on an external keyboard) | — | Start a new shell session in `cz-term` |
-| `Fn + G` (`Ctrl + Shift + G` on an external keyboard) | — | Open the [session picker](terminal.md#sessions) in `cz-term` |
+| `Fn + T` (`Ctrl + Shift + T` on an external keyboard) | N/A | Start a new shell session in `cz-term` |
+| `Fn + G` (`Ctrl + Shift + G` on an external keyboard) | N/A | Open the [session picker](terminal.md#sessions) in `cz-term` |
 | `Fn + V` (`Ctrl + Shift + V` on an external keyboard) | Open the recent values in `Looking Glass` and `Net Map` | Open the recent values in `cz-term`. `Enter` pastes the selected value |
 | `Alt+Tab` | Open the App Switcher, like `Tab` | Hide `cz-term` or the browser and open the App Switcher. Its programs keep running, and its card brings it back |
 | `Ctrl+K` (or Flipper on-screen keyboard) | Toggle `KBD` mode to type into an app (`Esc` exits). Flipper text prompts accept typing without it | N/A |
@@ -27,11 +27,11 @@ If the panel asks for your login password, press `Enter` to approve or `Esc` to 
 ## Built-In Menus, Terminals & App Stores
 
 - **Kali Arsenal (`[8]` from Idle)**:
-  - **`Recon & Mapping`**: `Looking Glass`, `Net Map`, `Jack Profiler`, `Net Matrix`, `LAN Recon`, and `Field Camera`.
-  - **`Packets & Tunnels`**: `Packet Lens`, `Packet Capture`, and `Tunnel / VPN` (see [Proxy, Tunnel and VPN](tunnel.md)).
-  - **`Wireless & RF`**: `Wi-Fi Recon`, `Bluetooth & BLE`, and `IR Arsenal`.
-  - **`USB & Hardware`**: `USB Arsenal`, `BT/USB HID Pad`, `SPI Flash`, and `BadUSB & ISOs` (`cz-badusb --menu`).
-  - **`CLI Toolsets`**: `Kali QuickMenu` (`cz-kali-menu`) and `Kali Packages` (`cz-kali-pkgs`).
+  - **`Recon & Mapping`**: `Looking Glass`, `Net Map` (live ARP neighbors, `Quick` scan, and subnet diff), `Jack Profiler`, and `Field Camera`.
+  - **`Packets & Tunnels`**: `Packet Lens` (conversation stats, `Raw` packet view, and `.pcapng` capture) and `Tunnel / VPN` (see [Proxy, Tunnel and VPN](tunnel.md)).
+  - **`Wireless & RF`**: `Bluetooth & BLE`, `IR Arsenal`, `Radio SDR`, and **`Cap Expansion`** (`NFC`, `Sub-GHz Scout`, `GNSS & Time`, `Mesh`, `Wardrive` with `Channels` view and WiGLE/GPX recording, and `LoRa Inspector`).
+  - **`USB & Hardware`**: `USB Arsenal` (USB Ethernet, BadUSB payloads, `.iso` images, and host proxy; `cz-badusb` also runs in a terminal), `BT/USB HID Pad`, `SPI Flash`, and `Probe Bench`.
+  - **`CLI Toolsets`**: `Engagement Session`, `QR Ferry`, `Kali QuickMenu` (`cz-kali-menu`), and `Kali Packages` (`cz-kali-pkgs`).
   - **[`Flipper Zero Unleashed`](flipper-zero-unleashed.md)**.
 - **Terminal (`[6] Term` from Idle, or `Menu -> Apps -> System -> Terminal`)**:
   - Opens `cz-term` with the `ov` pager. See [Terminal, Sessions and Web Browser](terminal.md). The ProFont glyphs come from [`u8g2`](https://github.com/olikraus/u8g2), at `53x14`, `45x11`, `53x15`, or `80x24` characters.
@@ -44,7 +44,7 @@ If the panel asks for your login password, press `Enter` to approve or `Esc` to 
   - Shows Kali, M5, and Flipper apps together in category folders. To add or remove apps, use [`App Manager`](#how-to-use-app-manager--the-two-app-stores).
 - **Network (`Menu -> Network`)**:
   - **`Wi-Fi`**: scan networks, join with a QR code, or edit profile addresses.
-  - **`Links & Radios`**: `Airplane mode`, `Ethernet / OTG` (`lan0`, USB adapters, and the USB-C `usb0` link), `Bluetooth`, `5G Modem` (when attached), `USB OTG Gadget`, and `Routing info`.
+  - **`Links & Radios`**: `Airplane mode`, `Ethernet / OTG` (`lan0`, USB adapters, and the USB-C `usb0` link), `Bluetooth`, `5G Modem` (when attached), `USB OTG Gadget`, and `Routing info` (live links, tunnel state, and ARP neighbors).
   - **`Net Sharing`**: `Mode`, `Uplink`, and `Sharing info` (see [Hotspot and Network Sharing](sharing.md)).
   - **`Tunnel / VPN`**: VPN and proxy scenes (see [Proxy, Tunnel and VPN](tunnel.md)).
   - **`Web KVM`**: mode, PIN, and HTTPS controls for `:8899` (see [Web KVM in a Browser](web-kvm.md)).
@@ -116,7 +116,7 @@ Each row shows `Installed` or the estimated disk space required. Select a row to
 The app saves everything in `~/captures/photos`, so the [storage vault](security.md#encrypted-storage-cz-vault) can encrypt it. Under **Storage**, `Vault` means the folder is encrypted and `Local` means it is unencrypted. If the vault is locked, the app shows `Unlock Storage Vault first` and does not start the camera.
 
 > [!NOTE]
-> The CardputerZero camera is a basic module, and its image quality is limited. Use it to record labels, ports, and cabling, not for detailed photos. The lens has a fixed focus. The working distance is about 40–50 cm, and nearer objects are not sharp. `2X` and `4X` crop the sensor and do not add detail.
+> The CardputerZero camera is a basic module, and its image quality is limited. Use it to record labels, ports, and cabling, not for detailed photos. The lens has a fixed focus. The working distance is about 40-50 cm, and nearer objects are not sharp. `2X` and `4X` crop the sensor and do not add detail.
 
 ### Take a Photo
 
@@ -152,7 +152,7 @@ Left and Right change the photo, and the newest is first. `5` changes between th
 `Note` sets a category (`Port`, `Cred`, or `Rack`), a short name, and one of the recent targets. If you open it from the camera, all the next photos get this tag until you change it. The category and the name are also in the file name.
 
 - The name field accepts up to 16 letters, digits or hyphens. Type `4f-idf` directly. Left and Right change the category.
-- Hold **`Fn`** and press **`4`–`8`** for the actions along the bottom. On an external keyboard, use **`F4`–`F8`**.
+- Hold **`Fn`** and press **`4`-`8`** for the actions along the bottom. On an external keyboard, use **`F4`-`F8`**.
 - `Fn + 4` or `Esc` cancels, `Fn + 5` clears the tag, and `Fn + 8` or `Enter` applies it.
 - Up and Down select a target. **`Fn + 7`** links or unlinks it.
 - **`Fn + 6`** (`Mic`) opens the voice memo of the photo. If you opened `Note` from the camera, this is the last photo.
@@ -171,7 +171,7 @@ Photos use UTC time, for example `20261221-101500_port_4f-idf.jpg`. The category
 `QR Scanner` scans a code with the camera and uses its content.
 
 1. Open `Menu -> QR Scanner`.
-2. Hold the camera about 40–50 cm from the code. Keep the full white border in view.
+2. Hold the camera about 40-50 cm from the code. Keep the full white border in view.
 3. If the code looks small, press **[6] Zoom** for 2×.
 
 The result depends on the content of the code:
