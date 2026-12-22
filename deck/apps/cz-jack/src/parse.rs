@@ -260,7 +260,118 @@ pub struct IpLink {
     pub operstate: String,
     pub lower_up: bool,
     pub mac: String,
+    pub permaddr: Option<String>,
     pub mtu: u32,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
+pub struct LeaseInfo {
+    pub ip: String,
+    pub prefix: Option<u8>,
+    pub gateway: Option<String>,
+}
+
+/// Lowercase with colons, or `None` for a zero, broadcast or multicast address.
+pub fn normalize_unicast_mac(raw: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    let sep = if trimmed.contains(':') && !trimmed.contains('-') {
+        ':'
+    } else if trimmed.contains('-') && !trimmed.contains(':') {
+        '-'
+    } else {
+        return None;
+    };
+    let parts: Vec<&str> = trimmed.split(sep).collect();
+    if parts.len() != 6 {
+        return None;
+    }
+    let mut bytes = [0u8; 6];
+    for (i, part) in parts.iter().enumerate() {
+        if part.len() != 2 || !part.bytes().all(|b| b.is_ascii_hexdigit()) {
+            return None;
+        }
+        bytes[i] = u8::from_str_radix(part, 16).ok()?;
+    }
+    if bytes == [0; 6] || bytes == [0xff; 6] || (bytes[0] & 0x01) != 0 {
+        return None;
+    }
+    Some(format!(
+        "{:02x}:{:02x}:{:02x}:{:02x}:{:02x}:{:02x}",
+        bytes[0], bytes[1], bytes[2], bytes[3], bytes[4], bytes[5]
+    ))
+}
+
+/// The last three octets, for the status badge.
+pub fn mac_suffix(mac: &str) -> String {
+    let norm = mac.trim().replace('-', ":").to_ascii_lowercase();
+    let parts: Vec<&str> = norm.split(':').collect();
+    if parts.len() == 6 {
+        format!("{}:{}:{}", parts[3], parts[4], parts[5])
+    } else {
+        norm
+    }
+}
+
+/// RFC 7844: no `-H`, `-F` or system config, so the hostname is never sent.
+pub fn dhclient_rfc7844_argv(iface: &str, lease_path: &str, pid_path: &str) -> Vec<String> {
+    ["dhclient", "-1", "-4", "-cf", "/dev/null", "-lf", lease_path, "-pf", pid_path, iface]
+        .iter()
+        .map(|s| s.to_string())
+        .collect()
+}
+
+/// RFC 7844: no `-h` or `/etc/dhcpcd.conf`, so the hostname is never sent.
+pub fn dhcpcd_rfc7844_argv(iface: &str) -> Vec<String> {
+    ["dhcpcd", "-1", "-4", "-t", "20", "-f", "/dev/null", "-F", "disable", iface]
+        .iter()
+        .map(|s| s.to_string())
+        .collect()
+}
+
+pub fn guard_argv(helper: &str, action: &str, iface: &str, mac: Option<&str>) -> Vec<String> {
+    let mut v = vec!["sudo".to_string(), "-n".to_string(), helper.to_string(), action.to_string(), iface.to_string()];
+    if let Some(m) = mac {
+        v.push(m.to_string());
+    }
+    v
+}
+
+/// The bare IPv4 line, and the optional `cidr=<ip>/<prefix>` and `gw=<ip>` lines.
+pub fn parse_lease_output(stdout: &str) -> Option<LeaseInfo> {
+    let mut ip: Option<String> = None;
+    let mut prefix: Option<u8> = None;
+    let mut gateway: Option<String> = None;
+    for line in stdout.lines().map(str::trim) {
+        if let Some(cidr) = line.strip_prefix("cidr=") {
+            if let Some((addr, p)) = cidr.split_once('/') {
+                if let (Ok(parsed_ip), Ok(parsed_p)) = (addr.parse::<std::net::Ipv4Addr>(), p.parse::<u8>()) {
+                    if parsed_p <= 32 {
+                        if ip.is_none() {
+                            ip = Some(parsed_ip.to_string());
+                        }
+                        prefix = Some(parsed_p);
+                    }
+                }
+            }
+        } else if let Some(gw) = line.strip_prefix("gw=") {
+            if let Ok(parsed_gw) = gw.parse::<std::net::Ipv4Addr>() {
+                gateway = Some(parsed_gw.to_string());
+            }
+        } else if ip.is_none() {
+            if let Ok(parsed_ip) = line.parse::<std::net::Ipv4Addr>() {
+                ip = Some(parsed_ip.to_string());
+            }
+        }
+    }
+    ip.map(|ip| LeaseInfo { ip, prefix, gateway })
+}
+
+pub fn parse_guard_permaddr(stdout: &str) -> Option<String> {
+    stdout
+        .lines()
+        .map(str::trim)
+        .find_map(|l| l.strip_prefix("permaddr="))
+        .and_then(normalize_unicast_mac)
 }
 
 pub fn parse_ip_link(json: &str) -> Option<IpLink> {
@@ -271,6 +382,7 @@ pub fn parse_ip_link(json: &str) -> Option<IpLink> {
         operstate: x.get("operstate").and_then(Value::as_str).unwrap_or("").to_string(),
         lower_up: x.get("flags").and_then(Value::as_array).is_some_and(|f| f.iter().any(|f| f == "LOWER_UP")),
         mac: x.get("address").and_then(Value::as_str).unwrap_or("").to_string(),
+        permaddr: x.get("permaddr").and_then(Value::as_str).and_then(normalize_unicast_mac),
         mtu: x.get("mtu").and_then(Value::as_u64).unwrap_or(0) as u32,
     })
 }
@@ -332,10 +444,64 @@ mod tests {
         let l = parse_ip_link(&read_fixture("jack/ip_link_eth0.json").unwrap()).unwrap();
         assert_eq!((l.operstate.as_str(), l.lower_up, l.mtu), ("UP", true, 1500));
         assert_eq!(l.mac, "52:54:00:f6:8a:7a");
+        assert_eq!(l.permaddr, None);
+        let with_perm = r#"[{"ifname":"lan0","operstate":"UP","flags":["UP","LOWER_UP"],"address":"00:50:56:AA:30:07","permaddr":"B8:27:EB:11:22:33","mtu":1500}]"#;
+        let lp = parse_ip_link(with_perm).unwrap();
+        assert_eq!(lp.permaddr.as_deref(), Some("b8:27:eb:11:22:33"));
         assert_eq!(mask_prefix("255.255.240.0"), Some(20));
         assert_eq!(mask_prefix("255.0.255.0"), None);
         assert!(tshark_argv("eth0").contains(&CAPTURE_FILTER.to_string()));
         assert!(!CAPTURE_FILTER.ends_with("or vlan"), "bare vlan clause would capture bulk trunk traffic");
+    }
+
+    #[test]
+    fn mac_normalization_rejects_invalid_and_multicast() {
+        assert_eq!(normalize_unicast_mac("00:50:56:AA:30:07").as_deref(), Some("00:50:56:aa:30:07"));
+        assert_eq!(normalize_unicast_mac("3C-22-FB-11-22-33").as_deref(), Some("3c:22:fb:11:22:33"));
+        assert_eq!(mac_suffix("00:50:56:AA:30:07"), "aa:30:07");
+        for bad in [
+            "",
+            "00:00:00:00:00:00",
+            "ff:ff:ff:ff:ff:ff",
+            "01:80:c2:00:00:0e",
+            "01:00:0c:cc:cc:cc",
+            "33:33:00:00:00:01",
+            "00:50:56-aa:30:07",
+            "00:50:56:aa:30",
+            "zz:50:56:aa:30:07",
+        ] {
+            assert_eq!(normalize_unicast_mac(bad), None, "expected reject for {bad:?}");
+        }
+    }
+
+    #[test]
+    fn rfc7844_dhcp_argv_omits_hostname_options() {
+        let dhc = dhclient_rfc7844_argv("lan0", "/run/dhclient.lease", "/run/dhclient.pid");
+        assert_eq!(dhc, ["dhclient", "-1", "-4", "-cf", "/dev/null", "-lf", "/run/dhclient.lease", "-pf", "/run/dhclient.pid", "lan0"]);
+        for forbidden in ["-H", "-h", "--hostname", "-F"] {
+            assert!(!dhc.iter().any(|a| a == forbidden), "dhclient must omit {forbidden}: {dhc:?}");
+        }
+        assert!(!dhc.iter().any(|a| a.contains("host-name")));
+
+        let lcd = dhcpcd_rfc7844_argv("lan0");
+        assert_eq!(lcd, ["dhcpcd", "-1", "-4", "-t", "20", "-f", "/dev/null", "-F", "disable", "lan0"]);
+        for forbidden in ["-h", "--hostname", "-H"] {
+            assert!(!lcd.iter().any(|a| a == forbidden), "dhcpcd must omit {forbidden}: {lcd:?}");
+        }
+
+        let ga = guard_argv("/usr/bin/cz-jack-guard", "clone", "lan0", Some("00:50:56:aa:30:07"));
+        assert_eq!(ga, ["sudo", "-n", "/usr/bin/cz-jack-guard", "clone", "lan0", "00:50:56:aa:30:07"]);
+    }
+
+    #[test]
+    fn lease_and_permaddr_output_parsing() {
+        let simple = parse_lease_output("10.0.20.77\n").unwrap();
+        assert_eq!(simple, LeaseInfo { ip: "10.0.20.77".into(), prefix: None, gateway: None });
+        let full = parse_lease_output("10.0.30.42\ncidr=10.0.30.42/24\ngw=10.0.30.1\n").unwrap();
+        assert_eq!(full, LeaseInfo { ip: "10.0.30.42".into(), prefix: Some(24), gateway: Some("10.0.30.1".into()) });
+        assert_eq!(parse_lease_output("not-an-ip\n"), None);
+        assert_eq!(parse_guard_permaddr("guarded\npermaddr=B8:27:EB:11:22:33\n").as_deref(), Some("b8:27:eb:11:22:33"));
+        assert_eq!(parse_guard_permaddr("guarded\npermaddr=01:80:c2:00:00:0e\n"), None);
     }
 
     #[test]
