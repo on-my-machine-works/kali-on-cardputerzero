@@ -15,7 +15,7 @@ pub const APP: &str = "cz-nfc";
 pub const TITLE: &str = "NFC";
 pub const MAX_LOG_LINES: usize = 200;
 
-const HOME_COLS: &[Col] = &[("NFC", 6, 300, false)];
+const HOME_COLS: &[Col] = &[("Action", 6, 300, false)];
 const SAVED_COLS: &[Col] = &[("Saved Tag", 6, 238, false)];
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
@@ -112,7 +112,7 @@ impl Model {
         let mut home_nav = ListNav::table();
         home_nav.set_len(3);
         let mut pre_nav = ListNav::detail();
-        pre_nav.set_len(4);
+        pre_nav.set_len(3);
         let mut help_nav = ListNav::detail();
         help_nav.set_len(5);
         let mut emul_nav = ListNav::detail();
@@ -182,6 +182,46 @@ impl Model {
         }
     }
 
+    /// Stealth Mode can come on at any time. A field or an emulation that runs then has to stop.
+    pub fn set_stealth(&mut self, on: bool) -> Vec<Effect> {
+        self.stealth = on;
+        if !on || !(self.polling || self.emulating) {
+            return Vec::new();
+        }
+        self.toast = "Stopped: Stealth ON".into();
+        let mut eff = Vec::new();
+        if std::mem::take(&mut self.polling) {
+            eff.push(Effect::StopPoll);
+        }
+        if std::mem::take(&mut self.emulating) {
+            self.reader_field = false;
+            eff.push(Effect::StopEmulate);
+        }
+        eff
+    }
+
+    /// True, with a notice, when Stealth Mode forbids the RF field.
+    fn blocked(&mut self) -> bool {
+        if self.stealth {
+            self.toast = "Blocked: Stealth ON".into();
+        }
+        self.stealth
+    }
+
+    fn start_read(&mut self) -> Vec<Effect> {
+        if self.blocked() {
+            return Vec::new();
+        }
+        self.polling = true;
+        if self.stack.current() == View::TagSummary {
+            self.stack
+                .replace_in_place(View::TagSummary, View::ReadWait);
+        } else if self.stack.current() != View::ReadWait {
+            self.stack.push(View::ReadWait);
+        }
+        vec![Effect::StartPoll]
+    }
+
     pub fn record_tag(&mut self, tag: NfcTag) {
         let uid = plain_uid(&tag);
         self.push_log(format!("{} {uid}", tag.card_type));
@@ -228,8 +268,7 @@ impl Model {
     }
 
     fn start_emulate_tag(&mut self, tag: NfcTag) -> Vec<Effect> {
-        if self.stealth && !self.demo {
-            self.toast = "Blocked: Stealth ON".into();
+        if self.blocked() {
             return Vec::new();
         }
         if !tag.emulatable() {
@@ -262,15 +301,7 @@ impl Model {
 
     fn open_home_selection(&mut self) -> Vec<Effect> {
         match self.home_nav.sel {
-            0 => {
-                if self.stealth && !self.demo {
-                    self.toast = "Blocked: Stealth ON".into();
-                    return Vec::new();
-                }
-                self.polling = true;
-                self.stack.push(View::ReadWait);
-                vec![Effect::StartPoll]
-            }
+            0 => self.start_read(),
             1 => {
                 self.stack.push(View::Saved);
                 vec![Effect::ReloadVault]
@@ -302,7 +333,7 @@ impl Model {
     }
 
     pub fn on_key(&mut self, key: DeckKey) -> Vec<Effect> {
-        if matches!(key, DeckKey::Help | DeckKey::Soft(4)) {
+        if key == DeckKey::Help {
             self.toggle_help();
             return Vec::new();
         }
@@ -313,7 +344,7 @@ impl Model {
         }
         match self.stack.current() {
             View::Preflight => match key {
-                DeckKey::Enter | DeckKey::Soft(1) => vec![Effect::RetryPreflight],
+                DeckKey::Enter | DeckKey::Soft(4) => vec![Effect::RetryPreflight],
                 DeckKey::Soft(2) => {
                     self.demo = true;
                     self.preflight.ready = true;
@@ -339,7 +370,8 @@ impl Model {
                     self.home_nav.down();
                     Vec::new()
                 }
-                DeckKey::Enter | DeckKey::Soft(1) => self.open_home_selection(),
+                DeckKey::Enter => self.open_home_selection(),
+                DeckKey::Soft(4) => self.start_read(),
                 DeckKey::Soft(2) => {
                     self.stack.push(View::Saved);
                     vec![Effect::ReloadVault]
@@ -348,22 +380,19 @@ impl Model {
                 _ => Vec::new(),
             },
             View::ReadWait => match key {
-                DeckKey::Enter | DeckKey::Soft(1) => {
+                DeckKey::Enter | DeckKey::Soft(4) => {
                     if self.polling {
                         self.polling = false;
                         vec![Effect::StopPoll]
-                    } else if self.stealth && !self.demo {
-                        self.toast = "Blocked: Stealth ON".into();
-                        Vec::new()
                     } else {
-                        self.polling = true;
-                        vec![Effect::StartPoll]
+                        self.start_read()
                     }
                 }
                 _ => Vec::new(),
             },
             View::TagSummary => match key {
-                DeckKey::Enter | DeckKey::Soft(1) => {
+                DeckKey::Soft(1) => self.start_read(),
+                DeckKey::Enter | DeckKey::Soft(4) => {
                     if let Some(tag) = self.selected_tag.clone() {
                         vec![Effect::SaveTag(tag)]
                     } else {
@@ -410,7 +439,7 @@ impl Model {
                     self.saved_nav.page_down();
                     Vec::new()
                 }
-                DeckKey::Enter | DeckKey::Soft(1) => {
+                DeckKey::Enter | DeckKey::Soft(4) => {
                     if let Some(tag) = self.vault_tags.get(self.saved_nav.sel).cloned() {
                         self.selected_tag = Some(tag);
                         self.summary_nav.set_len(5);
@@ -429,11 +458,13 @@ impl Model {
                 _ => Vec::new(),
             },
             View::Emulate => match key {
-                DeckKey::Enter | DeckKey::Soft(1) => {
+                DeckKey::Enter | DeckKey::Soft(4) => {
                     if self.emulating {
                         self.emulating = false;
                         self.reader_field = false;
                         vec![Effect::StopEmulate]
+                    } else if self.blocked() {
+                        Vec::new()
                     } else if let Some(tag) = self.emul_target.clone() {
                         self.emulating = true;
                         vec![Effect::StartEmulate(tag)]
@@ -458,7 +489,7 @@ impl Model {
                 _ => Vec::new(),
             },
             View::Raw => match key {
-                DeckKey::Enter | DeckKey::Soft(1) => {
+                DeckKey::Enter | DeckKey::Soft(4) => {
                     if let Some(tag) = self.selected_tag.clone() {
                         vec![Effect::SaveTag(tag)]
                     } else {
@@ -507,6 +538,9 @@ impl Model {
         if self.demo {
             chips.push(Chip::new("DEMO", Tone::Warn));
         }
+        if self.stealth {
+            chips.push(Chip::new("STEALTH", Tone::Bad));
+        }
         chips.push(self.storage_chip());
         let close = Softkey::close(!self.stack.at_root());
 
@@ -516,17 +550,16 @@ impl Model {
                     Kv::new("Required", self.preflight.expected.clone()).tone(Tone::Accent),
                     Kv::new("Detected", self.preflight.detected.clone()).tone(Tone::Warn),
                     Kv::new("Next Step", self.preflight.fix_hint.clone()),
-                    Kv::new("Demo", "Press [6] Demo to explore sample tags").tone(Tone::Ok),
                 ];
                 Screen {
                     title: "Setup".into(),
                     chips,
                     softkeys: vec![
                         close,
-                        Softkey::new("Retry"),
+                        Softkey::none(),
                         Softkey::new("Demo"),
                         Softkey::none(),
-                        Softkey::new("Help"),
+                        Softkey::new("Retry"),
                     ],
                     toast: self.toast.clone(),
                     body: Body::Detail(
@@ -537,9 +570,9 @@ impl Model {
             }
             View::Home => {
                 let saved_sub = if self.vault_tags.is_empty() {
-                    "No saved tags yet - read one first".into()
+                    "No saved tags yet".into()
                 } else {
-                    format!("{} saved badge(s) ready to browse", self.vault_tags.len())
+                    format!("{} saved tag(s)", self.vault_tags.len())
                 };
                 let rows = [
                     (
@@ -560,17 +593,16 @@ impl Model {
                         .sub(sub)
                         .badge(badge, Tone::Ok)
                 })
-                .header("Choose an NFC action")
                 .badge(276, 36);
                 Screen {
                     title: "Home".into(),
                     chips,
                     softkeys: vec![
                         close,
-                        Softkey::new("Select"),
+                        Softkey::none(),
                         Softkey::new("Saved"),
-                        Softkey::new("Emulate"),
-                        Softkey::new("Help"),
+                        Softkey::probe("Emulate", self.stealth),
+                        Softkey::probe("Read", self.stealth),
                     ],
                     toast: self.toast.clone(),
                     body: Body::Table(table),
@@ -584,7 +616,7 @@ impl Model {
                         if self.polling {
                             "Hold tag against top of Cap..."
                         } else {
-                            "Scanner paused - press Scan"
+                            "Scanner paused"
                         },
                     )
                     .tone(if self.polling {
@@ -602,18 +634,20 @@ impl Model {
                     )
                     .tone(if self.polling { Tone::Ok } else { Tone::Dim }),
                     Kv::new("Supports", "NTAG, MIFARE, FeliCa, ISO tags"),
-                    Kv::new("Tip", "Keep tag flat for 1 second"),
                 ];
                 Screen {
                     title: "Read Tag".into(),
                     chips,
                     softkeys: vec![
                         close,
-                        Softkey::new(if self.polling { "Pause" } else { "Scan" })
-                            .active(self.polling),
                         Softkey::none(),
                         Softkey::none(),
-                        Softkey::new("Help"),
+                        Softkey::none(),
+                        if self.polling {
+                            Softkey::new("Pause")
+                        } else {
+                            Softkey::probe("Scan", self.stealth)
+                        },
                     ],
                     busy: self.polling,
                     toast: self.toast.clone(),
@@ -637,7 +671,7 @@ impl Model {
                             Kv::new(
                                 "Emulate",
                                 if t.emulatable() {
-                                    "Ready (press [6] Emulate)"
+                                    "Supported"
                                 } else {
                                     "Read-only format"
                                 },
@@ -663,10 +697,10 @@ impl Model {
                     chips,
                     softkeys: vec![
                         close,
-                        Softkey::new("Save"),
-                        Softkey::new("Emulate").enabled(emul_ok),
+                        Softkey::probe("Rescan", self.stealth),
+                        Softkey::probe("Emulate", self.stealth).enabled(emul_ok),
                         Softkey::new("Raw"),
-                        Softkey::new("Help"),
+                        Softkey::new("Save"),
                     ],
                     toast: self.toast.clone(),
                     body: Body::Detail(
@@ -691,10 +725,10 @@ impl Model {
                     chips,
                     softkeys: vec![
                         close,
-                        Softkey::new("Open"),
-                        Softkey::new("Emulate"),
                         Softkey::none(),
-                        Softkey::new("Help"),
+                        Softkey::probe("Emulate", self.stealth),
+                        Softkey::none(),
+                        Softkey::new("Open"),
                     ],
                     toast: self.toast.clone(),
                     body: Body::Table(table),
@@ -729,11 +763,14 @@ impl Model {
                     chips,
                     softkeys: vec![
                         close,
-                        Softkey::new(if self.emulating { "Stop" } else { "Start" })
-                            .active(self.emulating),
+                        Softkey::none(),
                         Softkey::none(),
                         Softkey::new("Raw"),
-                        Softkey::new("Help"),
+                        if self.emulating {
+                            Softkey::new("Stop").active(true)
+                        } else {
+                            Softkey::probe("Start", self.stealth)
+                        },
                     ],
                     busy: self.emulating,
                     toast: self.toast.clone(),
@@ -776,10 +813,10 @@ impl Model {
                     chips,
                     softkeys: vec![
                         close,
-                        Softkey::new("Save"),
+                        Softkey::none(),
                         Softkey::new("->Hub"),
                         Softkey::none(),
-                        Softkey::new("Help"),
+                        Softkey::new("Save"),
                     ],
                     toast: self.toast.clone(),
                     body: Body::Detail(
@@ -792,9 +829,9 @@ impl Model {
                 let items = vec![
                     Kv::new("What", "Read, save & emulate NFC tags"),
                     Kv::new("Hardware", "Cap CC1101 + NFC (built-in antenna)"),
-                    Kv::new("Keys", "D-Pad Move · Enter OK · 4-8 Softkeys"),
+                    Kv::new("Stealth", "Locks reading and emulation"),
                     Kv::new("Storage", "Vault when unlocked, else temp RAM"),
-                    Kv::new("Tip", "No external antenna needed for NFC"),
+                    Kv::new("Tip", "Keep the tag flat for one second"),
                 ];
                 Screen {
                     title: "Help".into(),
@@ -804,7 +841,7 @@ impl Model {
                         Softkey::none(),
                         Softkey::none(),
                         Softkey::none(),
-                        Softkey::new("Help").active(true),
+                        Softkey::none(),
                     ],
                     body: Body::Detail(
                         Detail::windowed("NFC Quick Help", &self.help_nav, &items).key_w(68),
@@ -836,7 +873,7 @@ mod tests {
         );
         assert_eq!(m.view(), View::Preflight);
         assert_eq!(m.render().softkeys[0].label, "Close");
-        assert_eq!(m.render().softkeys[4].label, "Help");
+        assert_eq!(m.render().softkeys[4].label, "Retry");
         // Back at root does not quit; Esc/Soft(0) quits.
         assert!(m.on_key(DeckKey::Back).is_empty());
         assert_eq!(m.on_key(DeckKey::Esc), vec![Effect::Quit]);
@@ -852,15 +889,15 @@ mod tests {
         assert_eq!(m.view(), View::Help);
         m.record_tag(crate::mock_tags()[0].clone());
         assert_eq!(m.view(), View::Help);
-        m.on_key(DeckKey::Soft(4));
+        m.on_key(DeckKey::Help);
         assert_eq!(m.view(), View::TagSummary);
 
         let scr = m.render();
         assert_eq!(scr.softkeys[0].label, "Back");
-        assert_eq!(scr.softkeys[1].label, "Save");
+        assert_eq!(scr.softkeys[1].label, "Rescan");
         assert_eq!(scr.softkeys[2].label, "Emulate");
         assert_eq!(scr.softkeys[3].label, "Raw");
-        assert_eq!(scr.softkeys[4].label, "Help");
+        assert_eq!(scr.softkeys[4].label, "Save");
         let summary = scr.text();
         assert!(summary.contains("URL: kali.org"), "{summary}");
         assert!(!summary.contains("ATQA"), "{summary}");
@@ -870,12 +907,69 @@ mod tests {
         assert!(m.render().text().contains("ATQA"));
         m.on_key(DeckKey::Help);
         assert_eq!(m.view(), View::Help);
-        assert!(m.render().softkeys[4].active);
         m.on_key(DeckKey::Back);
         assert_eq!(m.view(), View::Raw);
         m.on_key(DeckKey::Back);
         assert_eq!(m.view(), View::TagSummary);
         m.on_key(DeckKey::Back);
         assert_eq!(m.view(), View::Home);
+    }
+
+    fn ready_model() -> Model {
+        let mut m = Model::new(
+            false,
+            PreflightCheck::ok(cz_cap::ExpectedHardware::Cc1101Nfc),
+            None,
+        );
+        m.set_vault_tags(crate::mock_tags());
+        m
+    }
+
+    #[test]
+    fn stealth_locks_every_key_that_makes_a_field() {
+        let mut m = ready_model();
+        assert!(m.set_stealth(true).is_empty());
+
+        // Home: Read, Quick Emulate and the row under the cursor.
+        let sk = m.render().softkeys;
+        assert!(sk[3].locked && sk[4].locked);
+        for key in [DeckKey::Soft(4), DeckKey::Soft(3), DeckKey::Enter] {
+            assert!(m.on_key(key).is_empty());
+            assert_eq!(m.view(), View::Home);
+        }
+
+        m.on_key(DeckKey::Soft(2));
+        assert_eq!(m.view(), View::Saved);
+        assert!(m.render().softkeys[2].locked);
+        assert!(m.on_key(DeckKey::Soft(2)).is_empty());
+
+        m.on_key(DeckKey::Enter);
+        assert_eq!(m.view(), View::TagSummary);
+        let sk = m.render().softkeys;
+        assert!(sk[1].locked && sk[2].locked && sk[4].usable());
+        assert!(m.on_key(DeckKey::Soft(1)).is_empty());
+        assert!(m.on_key(DeckKey::Soft(2)).is_empty());
+        assert_eq!(m.view(), View::TagSummary);
+    }
+
+    #[test]
+    fn stealth_stops_a_running_field_and_keeps_it_off() {
+        let mut m = ready_model();
+        assert_eq!(m.on_key(DeckKey::Soft(4)), vec![Effect::StartPoll]);
+        assert_eq!(m.set_stealth(true), vec![Effect::StopPoll]);
+        assert!(!m.polling);
+        assert!(m.render().softkeys[4].locked);
+        assert!(m.on_key(DeckKey::Soft(4)).is_empty());
+
+        m.set_stealth(false);
+        m.on_key(DeckKey::Soft(0));
+        m.on_key(DeckKey::Soft(3));
+        assert_eq!(m.view(), View::Emulate);
+        assert!(m.emulating);
+        assert_eq!(m.set_stealth(true), vec![Effect::StopEmulate]);
+        // Start stays locked in the view that was already open.
+        assert!(m.render().softkeys[4].locked);
+        assert!(m.on_key(DeckKey::Enter).is_empty());
+        assert!(!m.emulating);
     }
 }

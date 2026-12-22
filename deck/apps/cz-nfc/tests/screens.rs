@@ -15,7 +15,16 @@ fn assert_native_softkeys(app: &cz_nfc::App) {
         "slot 0 must be Close/Back, got {}",
         sk[0].label
     );
-    assert_eq!(sk[4].label, "Help", "slot 4 must be Help");
+    let primary = match app.inspect(|m| m.view()).unwrap() {
+        View::Preflight => "Retry",
+        View::Home => "Read",
+        View::ReadWait => "Pause",
+        View::TagSummary | View::Raw => "Save",
+        View::Saved => "Open",
+        View::Emulate => "Stop",
+        View::Help => "",
+    };
+    assert_eq!(sk[4].label, primary);
 }
 
 #[test]
@@ -32,6 +41,7 @@ fn nfc_four_stage_progressive_flow_and_shots() {
     std::env::set_var("CZ_LOOT_TMPFS_DIR", &tmpfs);
     std::env::set_var("CZ_MOCK_VAULT", "locked");
     std::env::set_var("CZ_MOCK_PREFLIGHT", "wrong-cap");
+    std::env::set_var("CZ_STEALTH", "off");
     std::env::set_var("CZ_THEME", "kali-dark");
 
     let app = cz_nfc::App::new().unwrap();
@@ -68,7 +78,7 @@ fn nfc_four_stage_progressive_flow_and_shots() {
     save("2_active_or_detail");
 
     // Save while locked -> writes to temp RAM with calm toast.
-    shot::press(w, DeckKey::Soft(1));
+    shot::press(w, DeckKey::Soft(4));
     assert_eq!(fs::read_dir(tmpfs.join("cz-nfc")).unwrap().count(), 1);
     assert_eq!(
         app.inspect(|m| m.toast.clone()).unwrap(),
@@ -86,6 +96,17 @@ fn nfc_four_stage_progressive_flow_and_shots() {
     assert!(app.inspect(|m| m.render().text()).unwrap().contains("ATQA"));
     save("3_advanced");
 
+    // Stealth Mode locks the RF keys of every view.
+    std::env::set_var("CZ_STEALTH", "on");
+    shot::press(w, DeckKey::Soft(0));
+    assert_eq!(app.inspect(|m| m.view()).unwrap(), View::Emulate);
+    assert!(!app.inspect(|m| m.emulating).unwrap());
+    assert!(app.inspect(|m| m.render().softkeys[4].locked).unwrap());
+    let f = shot::capture();
+    f.assert_chrome();
+    f.save_png(shot::shot_dir().join("cz-nfc_3a_stealth.png"));
+    std::env::set_var("CZ_STEALTH", "off");
+
     // Help card via '?' (DeckKey::Help).
     shot::press(w, DeckKey::Help);
     assert_eq!(app.inspect(|m| m.view()).unwrap(), View::Help);
@@ -97,6 +118,7 @@ fn nfc_four_stage_progressive_flow_and_shots() {
         "CZ_LOOT_TMPFS_DIR",
         "CZ_MOCK_VAULT",
         "CZ_MOCK_PREFLIGHT",
+        "CZ_STEALTH",
         "CZ_THEME",
     ] {
         std::env::remove_var(k);

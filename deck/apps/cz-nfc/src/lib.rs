@@ -11,7 +11,7 @@ use std::time::Duration;
 use cz_cap::io::{release_as_input, GpioLine, LineMode, Spi};
 use cz_cap::pins::{GPIO_CC1101_POWER_EN, SPI_CAP_PRIMARY, SPI_NFC};
 #[cfg(feature = "gui")]
-use cz_cap::{check_preflight, loot, ExpectedHardware, StorageMode};
+use cz_cap::{check_preflight, loot, passive_preflight, ExpectedHardware, StorageMode};
 use cz_cap::{exit_code_for_msg, spidev_nfc_present, stealth_active, CapSession};
 #[cfg(feature = "gui")]
 use cz_hub::Hub;
@@ -355,6 +355,7 @@ mod gui {
         toast_timer: slint::Timer,
         mock_timer: slint::Timer,
         shown_toast: String,
+        tick: slint::Timer,
     }
 
     thread_local! {
@@ -396,6 +397,15 @@ mod gui {
             self.shown_toast = screen.toast;
         }
 
+        fn check_stealth(&mut self) {
+            let on = cz_kit::system::stealth_active();
+            if on != self.model.stealth {
+                let eff = self.model.set_stealth(on);
+                self.run_effects(eff);
+                self.render();
+            }
+        }
+
         fn stop_worker(&mut self) {
             self.mock_timer.stop();
             stop_worker_blocking();
@@ -414,7 +424,7 @@ mod gui {
                             let chk = check_preflight(ExpectedHardware::Cc1101Nfc, demo);
                             self.model.set_preflight(chk);
                         } else {
-                            self.model.toast = "Probing Cap..".into();
+                            self.model.toast = "Checking Cap..".into();
                             thread::spawn(move || {
                                 let chk = check_preflight(ExpectedHardware::Cc1101Nfc, false);
                                 post(move |i| {
@@ -444,6 +454,19 @@ mod gui {
             }
         }
 
+        /// Says why the Cap did not open. The full check powers and probes it, so it runs only
+        /// after a failure.
+        fn explain_failure(e: String) {
+            let check = check_preflight(ExpectedHardware::Cc1101Nfc, false);
+            post(move |i| {
+                i.model.polling = false;
+                i.model.emulating = false;
+                i.model.toast = "Cap unavailable".into();
+                i.model.push_log(e);
+                i.model.set_preflight(check);
+            });
+        }
+
         fn start_poll(&mut self) {
             self.stop_worker();
             if self.model.demo {
@@ -466,16 +489,10 @@ mod gui {
             let handle = thread::spawn(move || {
                 let (mut session, mut st25) = match open_st25_session() {
                     Ok(pair) => pair,
-                    Err(e) => {
-                        post(move |i| {
-                            i.model.polling = false;
-                            i.model.toast = "Cap unavailable".into();
-                            i.model.push_log(e);
-                        });
-                        return;
-                    }
+                    Err(e) => return Self::explain_failure(e),
                 };
-                while !flag.load(Ordering::Relaxed) {
+                // The UI also stops this worker in Stealth Mode, but the field must not wait for it.
+                while !flag.load(Ordering::Relaxed) && !stealth_active() {
                     let tags = st25.poll_all();
                     if let Some(first) = tags.into_iter().next() {
                         post(move |i| {
@@ -508,14 +525,7 @@ mod gui {
             let handle = thread::spawn(move || {
                 let (mut session, mut st25) = match open_st25_session() {
                     Ok(pair) => pair,
-                    Err(e) => {
-                        post(move |i| {
-                            i.model.emulating = false;
-                            i.model.toast = "Cap unavailable".into();
-                            i.model.push_log(e);
-                        });
-                        return;
-                    }
+                    Err(e) => return Self::explain_failure(e),
                 };
                 let initial = match tag.protocol {
                     NfcProtocol::NfcA => {
@@ -556,7 +566,7 @@ mod gui {
                     }
                 };
                 post(move |i| i.model.reader_field = initial);
-                while !flag.load(Ordering::Relaxed) {
+                while !flag.load(Ordering::Relaxed) && !stealth_active() {
                     let st = st25.poll_listen_status();
                     if st.field_changed || st.activated {
                         post(move |i| {
@@ -635,10 +645,11 @@ mod gui {
 
             let demo = mock_enabled();
             let sync_preflight = demo || std::env::var_os("CZ_MOCK_PREFLIGHT").is_some();
+            // Nothing powers the Cap until the first read or emulation.
             let preflight = if sync_preflight {
                 check_preflight(ExpectedHardware::Cc1101Nfc, demo)
             } else {
-                cz_cap::PreflightCheck::checking(ExpectedHardware::Cc1101Nfc)
+                cz_cap::PreflightCheck::ok(ExpectedHardware::Cc1101Nfc)
             };
             let loot = loot::resolve(APP).ok();
             let mut model = Model::new(demo, preflight, loot.clone());
@@ -662,6 +673,7 @@ mod gui {
                     toast_timer: slint::Timer::default(),
                     mock_timer: slint::Timer::default(),
                     shown_toast: String::new(),
+                    tick: slint::Timer::default(),
                 });
             });
 
@@ -675,7 +687,7 @@ mod gui {
                         return false;
                     };
                     with(|i| {
-                        i.model.stealth = cz_kit::system::stealth_active();
+                        i.check_stealth();
                         let eff = i.model.on_key(key);
                         i.run_effects(eff);
                         i.render();
@@ -686,8 +698,16 @@ mod gui {
 
             with(|i| {
                 if !sync_preflight {
-                    i.run_effects(vec![Effect::RetryPreflight]);
+                    thread::spawn(|| {
+                        if let Some(blocked) = passive_preflight(ExpectedHardware::Cc1101Nfc) {
+                            post(move |i| i.model.set_preflight(blocked));
+                        }
+                    });
                 }
+                i.tick
+                    .start(slint::TimerMode::Repeated, Duration::from_secs(1), || {
+                        with(Inner::check_stealth);
+                    });
                 i.render();
             });
             Ok(Self { ui, _panel: panel })
