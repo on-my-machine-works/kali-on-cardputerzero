@@ -15,6 +15,30 @@ pub enum Mode {
     Help,
 }
 
+/// Quick Help's tabs, in the order of their soft keys: the first is the one it opens on.
+pub const HELP_KEYS: usize = 0;
+pub const HELP_OV: usize = 1;
+pub const HELP_TOGGLES: usize = 2;
+pub const HELP_TABS: usize = 3;
+/// Quick Help's soft keys: `Close`, a key for each tab, then the export to `ov`.
+pub const HELP_SOFTKEYS: [&str; 5] = ["Close", "TermKey", "ov Keys", "Toggles", "->OV All"];
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum HelpKey {
+    Close,
+    Tab(usize),
+    ExportAll,
+}
+
+/// What Quick Help's soft key `slot` does, as [`HELP_SOFTKEYS`] labels it.
+pub fn help_softkey(slot: usize) -> HelpKey {
+    match slot {
+        0 => HelpKey::Close,
+        1..=HELP_TABS => HelpKey::Tab(slot - 1),
+        _ => HelpKey::ExportAll,
+    }
+}
+
 #[derive(Clone, Debug)]
 pub struct Deck {
     pub mode: Mode,
@@ -26,7 +50,7 @@ pub struct Deck {
     pub pan_x: usize,
     /// Index into the command list, or None to follow the scroll position.
     pub focused: Option<usize>,
-    /// 0 Toggles, 1 terminal keys, 2 ov keys.
+    /// [`HELP_KEYS`], [`HELP_OV`] or [`HELP_TOGGLES`].
     pub help_tab: usize,
     pub help_sel: usize,
     pub battery: Option<u8>,
@@ -47,7 +71,7 @@ impl Default for Deck {
             unwrap: false,
             pan_x: 0,
             focused: None,
-            help_tab: 0,
+            help_tab: HELP_KEYS,
             help_sel: 0,
             battery: None,
             charging: false,
@@ -98,6 +122,13 @@ pub fn logical_line(t: &Term, start: usize) -> LogicalLine {
 }
 
 impl Deck {
+    /// Show Quick Help on `tab`, over the mode to go back to.
+    pub fn open_help(&mut self, tab: usize) {
+        self.prev_mode = self.mode;
+        self.mode = Mode::Help;
+        self.help_tab = tab;
+    }
+
     pub fn deck_geom_rows(prefs: &Prefs) -> usize {
         calc_geom(prefs.font, true, true).rows
     }

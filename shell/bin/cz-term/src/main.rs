@@ -29,7 +29,10 @@ use std::os::fd::AsRawFd;
 use std::os::unix::ffi::OsStrExt;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use deck::{export_cmd_or_all, Deck, Mode};
+use deck::{
+    export_cmd_or_all, help_softkey, Deck, HelpKey, Mode, HELP_KEYS, HELP_OV, HELP_TABS,
+    HELP_TOGGLES,
+};
 use input::{key, EscKey, InputDev, KeyEvent, KeyRepeat, Mods, Xkb, SYM_MAX};
 use prefs::{calc_geom, ChromeMode, Font, Prefs, CHROME_COUNT, OV_PRESET_COUNT};
 use render::Canvas;
@@ -147,7 +150,8 @@ usb0   UP  10.55.0.1/24  (OTG Net+HID)\r\n\
 \x1b]133;D;0\x07\
 \x1b]133;A\x07\x1b[1;32mkali@cz\x1b[0m:\x1b[1;34m~\x1b[0m$ \x1b]133;B\x07";
 
-/// `CZ_DUMP_PPM=path [CZ_DUMP_MODE=live|deck|help|help1|help2|sessions] [CZ_DUMP_INPUT=file]`:
+/// `CZ_DUMP_PPM=path [CZ_DUMP_MODE=live|deck|help|help1|help2|sessions] [CZ_DUMP_INPUT=file]`
+/// (`help` the terminal's keys, `help1` ov's, `help2` the toggles):
 /// render a demo frame (or the screen after `file`) to a PPM file instead of running,
 /// for tests.
 fn dump_demo(path: &str, prefs: &Prefs, th: Theme) -> i32 {
@@ -168,8 +172,8 @@ fn dump_demo(path: &str, prefs: &Prefs, th: Theme) -> i32 {
             d.jump_cmd(&t, prefs, -1);
         }
         Ok("help") => d.mode = Mode::Help,
-        Ok("help1") => (d.mode, d.help_tab) = (Mode::Help, 1),
-        Ok("help2") => (d.mode, d.help_tab) = (Mode::Help, 2),
+        Ok("help1") => (d.mode, d.help_tab) = (Mode::Help, HELP_OV),
+        Ok("help2") => (d.mode, d.help_tab) = (Mode::Help, HELP_TOGGLES),
         _ => {}
     }
     let mut c = Canvas::default();
@@ -970,11 +974,8 @@ impl App {
             if self.deck.mode == Mode::Help {
                 self.deck.mode = self.deck.prev_mode;
             } else {
-                self.deck.prev_mode = self.deck.mode;
-                self.deck.mode = Mode::Help;
-                if self.ov.is_some() || self.term.in_alt {
-                    self.deck.help_tab = 2;
-                }
+                let over = self.ov.is_some() || self.term.in_alt;
+                self.deck.open_help(if over { HELP_OV } else { HELP_KEYS });
             }
             self.dirty = true;
             return true;
@@ -1098,29 +1099,34 @@ impl App {
 
     fn help_key(&mut self, code: u16, press: bool, mod_fn: bool, sk: Option<usize>) {
         use key::*;
-        if press && (matches!(code, ESC | Q | BACKSPACE) || (!mod_fn && sk == Some(4))) {
+        let soft = sk.filter(|_| press && !mod_fn).map(help_softkey);
+        if (press && matches!(code, ESC | Q | BACKSPACE)) || soft == Some(HelpKey::Close) {
             self.deck.mode = self.deck.prev_mode;
             self.dirty = true;
             return;
         }
-        if press && !mod_fn {
-            if let Some(s @ 0..=2) = sk {
-                self.deck.help_tab = s;
-                self.dirty = true;
-                return;
-            }
-            if sk == Some(3) {
-                // ->OV All; with nothing to export, Help stays open.
-                let prev = self.deck.prev_mode;
-                let mode = std::mem::replace(&mut self.deck.mode, prev);
-                if self.ov.is_none() && !self.open_overlay(true) {
-                    self.deck.mode = mode;
-                }
-                self.dirty = true;
-                return;
-            }
+        if let Some(HelpKey::Tab(tab)) = soft {
+            self.deck.help_tab = tab;
+            self.dirty = true;
+            return;
         }
-        if self.deck.help_tab == 0 {
+        if soft == Some(HelpKey::ExportAll) {
+            // With nothing to export, Help stays open.
+            let prev = self.deck.prev_mode;
+            let mode = std::mem::replace(&mut self.deck.mode, prev);
+            if self.ov.is_none() && !self.open_overlay(true) {
+                self.deck.mode = mode;
+            }
+            self.dirty = true;
+            return;
+        }
+        // Left and Right change a toggle, so only Tab leaves that tab.
+        let toggles = self.deck.help_tab == HELP_TOGGLES;
+        if press && (code == TAB || (!toggles && matches!(code, LEFT | RIGHT))) {
+            let step = if code == LEFT { HELP_TABS - 1 } else { 1 };
+            self.deck.help_tab = (self.deck.help_tab + step) % HELP_TABS;
+            self.dirty = true;
+        } else if toggles {
             if matches!(code, UP | K | W | F) {
                 self.deck.help_sel = (self.deck.help_sel + 5) % 6;
                 self.dirty = true;
@@ -1140,10 +1146,6 @@ impl App {
                 }
                 self.dirty = true;
             }
-        } else if press && matches!(code, LEFT | RIGHT | TAB) {
-            let step = if code == LEFT { 2 } else { 1 };
-            self.deck.help_tab = (self.deck.help_tab + step) % 3;
-            self.dirty = true;
         }
     }
 
@@ -1191,8 +1193,7 @@ impl App {
                 d.pan_x = 0;
             }
         } else if press && (ascii == b'?' || ascii == b'/' || code == F1) {
-            d.prev_mode = Mode::Deck;
-            d.mode = Mode::Help;
+            d.open_help(HELP_KEYS);
         } else if press && (ascii == b'v' || ascii == b'V') {
             self.prefs.font = self.prefs.font.next();
             self.save_and_resize();
@@ -1660,6 +1661,7 @@ const _: () = assert!(MAX_ROWS < SB_CAP);
 #[cfg(test)]
 mod tests {
     use super::*;
+    use deck::HELP_SOFTKEYS;
 
     fn args(a: &[&str]) -> Args {
         parse_args(a.iter().map(OsString::from).collect()).unwrap_or_else(|_| panic!("exit"))
@@ -1675,6 +1677,24 @@ mod tests {
         let c = args(&["-x", "y"]);
         assert_eq!(c.cmd, ["-x", "y"].map(OsString::from));
         assert!(args(&[]).cmd.is_empty());
+    }
+
+    #[test]
+    fn help_opens_on_the_keys_and_closes_on_the_first_soft_key() {
+        let mut d = Deck { mode: Mode::Deck, help_tab: HELP_TOGGLES, ..Deck::default() };
+        d.open_help(HELP_KEYS);
+        assert_eq!((d.mode, d.prev_mode, d.help_tab), (Mode::Help, Mode::Deck, HELP_KEYS));
+        let keys: Vec<_> = (0..5).map(|slot| (HELP_SOFTKEYS[slot], help_softkey(slot))).collect();
+        assert_eq!(
+            keys,
+            [
+                ("Close", HelpKey::Close),
+                ("TermKey", HelpKey::Tab(HELP_KEYS)),
+                ("ov Keys", HelpKey::Tab(HELP_OV)),
+                ("Toggles", HelpKey::Tab(HELP_TOGGLES)),
+                ("->OV All", HelpKey::ExportAll),
+            ]
+        );
     }
 
     #[test]

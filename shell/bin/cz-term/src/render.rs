@@ -1,7 +1,7 @@
 //! Drawing into a 320x170 RGB565 frame: cells, the bars and soft keys, Quick Help,
 //! DECK views, and the `ov` overlay.
 
-use crate::deck::{logical_line, Deck, Mode};
+use crate::deck::{logical_line, Deck, Mode, HELP_KEYS, HELP_SOFTKEYS, HELP_TABS, HELP_TOGGLES};
 use crate::fonts::{PROFONT_6X11, PROFONT_6X12, PROFONT_7X15};
 use crate::gfx::{Gfx, Tile};
 use crate::glyphs::{Fallback, Mask};
@@ -638,10 +638,10 @@ impl Canvas {
         self.fill_rect(3, 2, 28, 9, cp.pill_act);
         self.ui_str(5, 3, "?HLP", th.on_active());
         const TITLES: [&str; 3] =
-            ["Cardputer Term Toggles", "cz-term & DECK Shortcuts", "ov Section & Table Keys"];
-        self.ui_str(36, 3, TITLES[d.help_tab % 3], cp.text);
+            ["cz-term & DECK Shortcuts", "ov Section & Table Keys", "Cardputer Term Toggles"];
+        self.ui_str(36, 3, TITLES[d.help_tab % HELP_TABS], cp.text);
 
-        if d.help_tab == 0 {
+        if d.help_tab == HELP_TOGGLES {
             const CHROME: [&str; 3] = ["Bottom HUD (14px)", "Top+Bottom Bars", "Fullscreen (0px)"];
             const FONTS: [&str; 4] =
                 ["ProFont12 (53c)", "ProFont15 (45c)", "ProFont11 (53c)", "Dense 4x7 (80c)"];
@@ -724,18 +724,13 @@ impl Canvas {
                 " q or Esc        Exit ov back to cz-term",
             ];
             let (lines, headers): (&[&str], &[usize]) =
-                if d.help_tab == 1 { (&term_keys, &[0, 7]) } else { (&OV_KEYS, &[0]) };
+                if d.help_tab == HELP_KEYS { (&term_keys, &[0, 7]) } else { (&OV_KEYS, &[0]) };
             for (i, line) in lines.iter().enumerate() {
                 let col = if headers.contains(&i) { cp.accent } else { cp.text };
                 self.ui_str_clip(6, 17 + i as i32 * 11, line, 51, col);
             }
         }
-        self.softkey_bar(
-            th,
-            ["Toggles", "TermKey", "ov Keys", "->OV All", "Close"],
-            Some(d.help_tab),
-            "",
-        );
+        self.softkey_bar(th, HELP_SOFTKEYS, Some(d.help_tab + 1), "");
     }
 
     /// The main view: the live grid or DECK, plus the bars the layout shows.
