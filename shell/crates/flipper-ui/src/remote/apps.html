@@ -139,10 +139,13 @@
     border-radius: 8px; background: var(--card);
   }
   #wireshark summary { color: var(--amber); cursor: pointer; font-weight: 600; }
-  #wireshark label { display: inline-block; margin: 10px 12px 0 0; }
-  #wireshark select { width: auto; margin: 0 0 0 6px; }
+  #wireshark .ws-controls {
+    display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; margin-top: 10px;
+  }
+  #wireshark label { display: inline-flex; align-items: center; gap: 6px; }
+  #wireshark select { width: auto; margin: 0; }
   #wireshark textarea { font: 12px/1.5 monospace; resize: vertical; }
-  #wireshark output { margin-left: 8px; }
+  #wireshark output { margin-left: 8px; color: var(--dim); font-size: 12px; }
 </style>
 
 <div id="side"><span id="stat"></span></div>
@@ -170,19 +173,18 @@
       <div id="proxy-error" class="note" hidden></div>
     </div>
   </section>
-  <details id="wireshark" hidden>
-    <summary>Live host Wireshark · USB diagnostics</summary>
-    <label>Interface<select id="capture-source" class="find">
-      <option value="usb0">USB network (usb0)</option>
-      <option value="flipusb0">USB network (flipusb0)</option>
-      <option value="lo">Local services (lo)</option>
-    </select></label>
-    <label>Format<select id="capture-format" class="find">
-      <option value="shell">Terminal command</option>
-      <option value="extcap">Wireshark sshdump settings</option>
-    </select></label>
-    <p>Use SSH from the connected computer. The stream excludes SSH and Web KVM traffic.</p>
-    <textarea class="find" id="capture-command" readonly rows="4" aria-label="Wireshark capture instructions"></textarea>
+  <details id="wireshark">
+    <summary>Live host Wireshark · Network &amp; USB capture</summary>
+    <div class="ws-controls">
+      <label>Interface<select id="capture-source" class="find"></select></label>
+      <button type="button" id="refresh-interfaces">Refresh</button>
+      <label>Format<select id="capture-format" class="find">
+        <option value="shell">Terminal command</option>
+        <option value="extcap">Wireshark sshdump settings</option>
+      </select></label>
+    </div>
+    <p>Use SSH from the connected computer. Management traffic is excluded on non-monitor captures.</p>
+    <textarea class="find" id="capture-command" readonly rows="5" aria-label="Wireshark capture instructions"></textarea>
     <button type="button" id="copy-capture">Copy</button>
     <output id="copy-result" aria-live="polite"></output>
   </details>
@@ -296,39 +298,123 @@ el('proxy-toggle').onclick = async () => {
 el('copy-pac').onclick = () => copyText(el('proxy-pac-url').textContent, el('copy-pac-result'));
 
 // The host owns the viewer and SSH session. The browser only formats text.
-if (location.hostname === '10.55.0.1') {
-  el('wireshark').hidden = false;
-  const command = el('capture-command');
-  function updateCapture() {
-    const source = el('capture-source').value;
-    const local = source === 'lo';
-    const iface = local ? 'lo' : source === 'flipusb0' ? 'flipusb0' : 'usb0';
-    const address = local ? '127.0.0.1' : '10.55.0.1';
-    const filter = 'host ' + address + ' and not (tcp port 22 or tcp port 8899)';
-    const capture = 'dumpcap -p -i ' + iface + ' -f "' + filter + '" -w -';
-    command.value = el('capture-format').value === 'shell'
-      ? "ssh -T kali@10.55.0.1 '" + capture + "' | wireshark -k -i -"
-      : ['Remote host   10.55.0.1', 'Username   kali', 'Remote capture command   Other', capture].join('\n');
-    el('copy-result').textContent = '';
+const IFACE_RE = /^[a-zA-Z0-9._-]+$/;
+const HOST_RE = /^[a-zA-Z0-9.-]+$/;
+
+function sanitizeIface(name) {
+  const v = String(name || '').trim();
+  if (!v || v.length > 64 || v === '.' || v === '..' || v.startsWith('-') || !IFACE_RE.test(v)) {
+    return '';
   }
-  el('capture-source').onchange = el('capture-format').onchange = updateCapture;
-  updateCapture();
-  el('copy-capture').onclick = async () => {
-    command.select();
-    let copied = false;
-    try {
-      if (navigator.clipboard) {
-        await navigator.clipboard.writeText(command.value);
-        copied = true;
-      } else {
-        copied = document.execCommand('copy');
-      }
-    } catch { command.focus(); command.select(); }
-    el('copy-result').textContent = copied ? 'Copied' : 'Copy the selected text manually.';
-  };
+  return v;
 }
 
+function captureHost() {
+  const h = location.hostname || '';
+  if (h && h !== 'localhost' && h !== '127.0.0.1' && !h.startsWith('-') && HOST_RE.test(h)) {
+    return h;
+  }
+  return '10.55.0.1';
+}
+
+const FALLBACK_IFACES = [
+  { name: 'usb0', group: 'local', kind: 'usb', operstate: 'unknown', up: false },
+  { name: 'flipusb0', group: 'local', kind: 'usb', operstate: 'unknown', up: false },
+  { name: 'lo', group: 'local', kind: 'loopback', operstate: 'up', up: true },
+];
+
+function updateCapture() {
+  const select = el('capture-source');
+  const command = el('capture-command');
+  const opt = select.selectedOptions && select.selectedOptions[0];
+  const iface = sanitizeIface(select.value);
+  if (!iface) {
+    command.value = '';
+    el('copy-result').textContent = '';
+    return;
+  }
+  const kind = opt ? (opt.dataset.kind || '') : '';
+  const sshHost = captureHost();
+  let capture;
+  if (iface === 'lo') {
+    capture = 'dumpcap -p -i lo -f "host 127.0.0.1 and not (tcp port 22 or tcp port 8899)" -w -';
+  } else if (iface === 'usb0' || iface === 'flipusb0') {
+    capture = 'dumpcap -p -i ' + iface + ' -f "host 10.55.0.1 and not (tcp port 22 or tcp port 8899)" -w -';
+  } else if (kind === 'monitor' || iface.endsWith('mon')) {
+    capture = 'dumpcap -i ' + iface + ' -w -';
+  } else {
+    capture = 'dumpcap -i ' + iface + ' -f "not (tcp port 22 or tcp port 8899)" -w -';
+  }
+  command.value = el('capture-format').value === 'shell'
+    ? "ssh -T kali@" + sshHost + " '" + capture + "' | wireshark -k -i -"
+    : [
+        'Remote host   ' + sshHost,
+        'Username   kali',
+        'Remote interface   ' + iface,
+        'Remote capture command   Other',
+        capture,
+      ].join('\n');
+  el('copy-result').textContent = '';
+}
+
+function populateInterfaces(items) {
+  const select = el('capture-source');
+  const prev = sanitizeIface(select.value);
+  select.textContent = '';
+  const list = (Array.isArray(items) ? items : []).filter((it) => sanitizeIface(it && it.name));
+  const effective = list.length ? list : FALLBACK_IFACES;
+  const network = effective.filter((it) => it.group !== 'local');
+  const local = effective.filter((it) => it.group === 'local');
+
+  const addGroup = (label, entries) => {
+    if (!entries.length) return;
+    const og = document.createElement('optgroup');
+    og.label = label;
+    for (const it of entries) {
+      const name = sanitizeIface(it.name);
+      if (!name) continue;
+      const opt = document.createElement('option');
+      opt.value = name;
+      opt.dataset.kind = it.kind || '';
+      opt.dataset.group = it.group || '';
+      const stateHint = it.up ? 'up' : (it.operstate || 'down');
+      const meta = it.kind && it.kind !== 'other' ? it.kind + ', ' + stateHint : stateHint;
+      opt.textContent = name + ' (' + meta + ')';
+      og.appendChild(opt);
+    }
+    if (og.children.length) select.appendChild(og);
+  };
+
+  addGroup('Network & Monitor', network);
+  addGroup('USB & Local Diagnostics', local);
+  if (prev && [...select.options].some((o) => o.value === prev)) {
+    select.value = prev;
+  } else if (select.options.length) {
+    select.selectedIndex = 0;
+  }
+  updateCapture();
+}
+
+async function loadInterfaces() {
+  const btn = el('refresh-interfaces');
+  btn.disabled = true;
+  try {
+    const res = await fetch('net/interfaces', { cache: 'no-store' });
+    if (!res.ok) throw new Error('HTTP ' + res.status);
+    const data = await res.json();
+    populateInterfaces(data.interfaces);
+  } catch {
+    populateInterfaces(FALLBACK_IFACES);
+  } finally {
+    btn.disabled = false;
+  }
+}
+
+el('capture-source').onchange = el('capture-format').onchange = updateCapture;
+el('refresh-interfaces').onclick = loadInterfaces;
+el('copy-capture').onclick = () => copyText(el('capture-command').value, el('copy-result'), el('capture-command'));
 loadProxyStatus();
+loadInterfaces();
 
 // Every button is disabled while one of them is working. An install and a remove
 // running at once would each rediscover the apps folder mid-change, and the page

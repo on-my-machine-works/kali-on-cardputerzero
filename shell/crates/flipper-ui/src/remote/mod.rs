@@ -27,6 +27,7 @@ use crate::platform::{Frame, FrameSink, InputSource};
 mod approval;
 mod certificate;
 pub use certificate::Certificate;
+mod netif;
 mod proxy;
 mod terminal;
 mod tls;
@@ -945,6 +946,12 @@ fn serve(
             "200 OK",
             "application/json; charset=utf-8",
             apps_json().as_bytes(),
+        ),
+        ("GET", "/net/interfaces") => write_response(
+            &mut stream,
+            "200 OK",
+            "application/json; charset=utf-8",
+            netif::interfaces_json().as_bytes(),
         ),
         ("GET", "/proxy.pac") => {
             let pac = shared.proxy.pac();

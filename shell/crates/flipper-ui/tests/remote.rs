@@ -942,7 +942,7 @@ fn request_with_headers(addr: std::net::SocketAddr, req: &str) -> (String, Strin
 }
 
 #[test]
-fn proxy_pivot_and_pac_enforce_security_and_serve_controls() {
+fn proxy_pivot_pac_and_net_interfaces_enforce_security_and_serve_controls() {
     use flipper_ui::remote::AuthConfig;
 
     let view = RemoteView::bind_secured(
@@ -974,6 +974,9 @@ fn proxy_pivot_and_pac_enforce_security_and_serve_controls() {
     let (st_unauth, _) =
         request(addr, &format!("GET /proxy/status HTTP/1.1\r\nHost: {host}\r\n\r\n"));
     assert!(st_unauth.contains("401"), "unauth /proxy/status must 401: {st_unauth}");
+    let (if_unauth, _) =
+        request(addr, &format!("GET /net/interfaces HTTP/1.1\r\nHost: {host}\r\n\r\n"));
+    assert!(if_unauth.contains("401"), "unauth /net/interfaces must 401: {if_unauth}");
 
     let login_body = "{\"pin\":\"135790\"}";
     let (login_st, login_hdrs, _) = request_with_headers(
@@ -1029,6 +1032,20 @@ fn proxy_pivot_and_pac_enforce_security_and_serve_controls() {
         assert!(!tog_json["error"].as_str().unwrap_or("").is_empty());
     }
 
+    let (if_st, if_body) = request(
+        addr,
+        &format!("GET /net/interfaces HTTP/1.1\r\nHost: {host}\r\nCookie: {cookie}\r\n\r\n"),
+    );
+    assert!(if_st.contains("200"), "{if_st}");
+    let if_json: serde_json::Value = serde_json::from_slice(&if_body).expect("interfaces json");
+    let ifaces = if_json["interfaces"].as_array().expect("interfaces array");
+    assert!(ifaces.iter().any(|i| i["name"] == "lo" && i["group"] == "local"));
+    for item in ifaces {
+        let name = item["name"].as_str().unwrap_or("");
+        assert!(!name.is_empty() && !name.starts_with('-'));
+        assert!(name.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-')));
+    }
+
     let (apps_st, apps_body) =
         request(addr, &format!("GET /apps HTTP/1.1\r\nHost: {host}\r\nCookie: {cookie}\r\n\r\n"));
     assert!(apps_st.contains("200"), "{apps_st}");
@@ -1036,4 +1053,6 @@ fn proxy_pivot_and_pac_enforce_security_and_serve_controls() {
     assert!(html.contains("[Proxy Pivot]"));
     assert!(html.contains("10.55.0.1:1080"));
     assert!(html.contains("http://10.55.0.1:8899/proxy.pac"));
+    assert!(html.contains("refresh-interfaces"));
+    assert!(html.contains("net/interfaces"));
 }
