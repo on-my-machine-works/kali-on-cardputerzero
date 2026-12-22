@@ -17,15 +17,15 @@ gaps inner 4
 gaps outer 2
 smart_borders on
 
-# Kali Dark Cyberdeck Palette
+# Kali Dark from shell/crates/flipper-ui/tokens.toml
 # class                 border  backgr. text    indicator child_border
-client.focused          #367bf0 #16233a #f2f5fa #4ea1ff   #367bf0
-client.focused_inactive #253248 #111722 #9aa5b8 #253248   #253248
-client.unfocused        #192130 #0c1018 #6b778c #192130   #192130
-client.urgent           #e04b5a #33141b #ffffff #e04b5a   #e04b5a
+client.focused          #2c84f5 #122648 #ebf3ff #38bcff   #2c84f5
+client.focused_inactive #22385c #0f1626 #8098b9 #22385c   #22385c
+client.unfocused        #14223a #080c16 #526888 #14223a   #14223a
+client.urgent           #f84e5c #401824 #ffffff #f84e5c   #f84e5c
 
 # Wallpaper & virtual headless fallback geometry (used when VNC/always runs without HDMI)
-output * bg /usr/share/czctl/assets/kali-sway-wallpaper.png fill #0b0e14
+output * bg /usr/share/czctl/assets/kali-sway-wallpaper.png fill #080c16
 output HEADLESS-1 mode 1024x600@30Hz
 
 # Input routing:
@@ -160,13 +160,13 @@ bar {
     font pango:DejaVu Sans Mono 9.5
     status_command /usr/bin/cz-desktop-bar
     colors {
-        background         #0b0f17
-        statusline         #dce3ee
-        separator          #263347
-        focused_workspace  #367bf0 #1c3561 #ffffff
-        active_workspace   #253248 #151d2b #dce3ee
-        inactive_workspace #141b26 #0e131d #7e8b9f
-        urgent_workspace   #e04b5a #3b151e #ffffff
+        background         #080c16
+        statusline         #ebf3ff
+        separator          #22385c
+        focused_workspace  #2c84f5 #122648 #ffffff
+        active_workspace   #22385c #14223a #ebf3ff
+        inactive_workspace #14223a #0f1626 #8098b9
+        urgent_workspace   #f84e5c #401824 #ffffff
     }
 }
 
