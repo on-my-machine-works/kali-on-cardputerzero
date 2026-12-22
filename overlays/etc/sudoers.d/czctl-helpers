@@ -79,8 +79,8 @@ Cmnd_Alias CZ_DISPLAY = \
 
 Cmnd_Alias CZ_SYSTEM = \
     /usr/bin/systemctl reboot, /usr/bin/systemctl poweroff, \
-    /usr/bin/cz-vault ^(open|lock( --force)?)$, \
-    /usr/local/bin/cz-vault ^(open|lock( --force)?)$, \
+    /usr/bin/cz-vault ^(open|unlock|lock( --force)?)$, \
+    /usr/local/bin/cz-vault ^(open|unlock|lock( --force)?)$, \
     /usr/bin/cz-ota ^--progress --from-ui (--force )?[0-9]{1,10}$, \
     /usr/local/bin/cz-ota ^--progress --from-ui (--force )?[0-9]{1,10}$, \
     /usr/bin/cz-ota --rollback --from-ui, \
