@@ -147,28 +147,35 @@ fn the_list_fits_above_the_soft_button_strip() {
     assert!(sub_bottom <= strip_top);
 }
 
-/// The HDMI desktop's files hold colours of their own, as sway, foot and fuzzel read
-/// nothing else. Each is a Kali Dark token, except the terminal colours that have none.
+/// The HDMI desktop's files hold colours of their own, as sway, foot, fuzzel and
+/// cz-desktop-bar read nothing else. Each is a Kali Dark token, except the terminal
+/// colours that have none.
 #[test]
 fn the_desktop_uses_kali_dark_tokens() {
     // foot's magenta and bright colours, the same as cz-term's.
     const TERMINAL: [&str; 8] =
         ["b666ff", "ff6874", "4ef29e", "ffdc58", "66acff", "d48eff", "6ce8ff", "ffffff"];
-    let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/../../../overlays/desktop");
+    let repo = concat!(env!("CARGO_MANIFEST_DIR"), "/../../..");
     let is_hex = |s: &str| s.bytes().all(|b| b.is_ascii_hexdigit());
     let token = |rgb: &str| theme::ALL_COLORS.iter().any(|c| c.1[1..].eq_ignore_ascii_case(rgb));
-    for (file, alpha) in [("foot.ini", false), ("fuzzel.ini", true), ("sway-config", false)] {
-        let text = std::fs::read_to_string(format!("{dir}/{file}")).expect(file);
+    for (file, alpha) in [
+        ("overlays/desktop/foot.ini", false),
+        ("overlays/desktop/fuzzel.ini", true),
+        ("overlays/desktop/sway-config", false),
+        ("scripts/cz-desktop-bar", false),
+    ] {
+        let text = std::fs::read_to_string(format!("{repo}/{file}")).expect(file);
         let mut seen = 0;
-        for line in text.lines().filter(|l| !l.starts_with('#')) {
-            let words = line.split(|c: char| c.is_whitespace() || c == '=');
+        for line in text.lines().filter(|l| !l.trim_start().starts_with('#')) {
+            let words = line.split(|c: char| c.is_whitespace() || "\"'=,:()".contains(c));
             for word in words.map(|w| w.trim_start_matches('#')) {
                 if word.len() != if alpha { 8 } else { 6 } || !is_hex(word) {
                     continue;
                 }
                 seen += 1;
                 let rgb = &word[..6];
-                let known = token(rgb) || (file == "foot.ini" && TERMINAL.contains(&rgb));
+                let known =
+                    token(rgb) || (file == "overlays/desktop/foot.ini" && TERMINAL.contains(&rgb));
                 assert!(known, "{file}: {word} is not a Kali Dark token: {line}");
             }
         }

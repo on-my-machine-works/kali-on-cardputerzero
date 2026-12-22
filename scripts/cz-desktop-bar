@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""cz-desktop-bar — Clickable i3bar/swaybar telemetry & beginner launcher bar."""
+"""cz-desktop-bar - Clickable i3bar/swaybar telemetry & beginner launcher bar."""
 import ctypes
 import fcntl
 import glob
@@ -137,12 +137,12 @@ def mem_summary() -> tuple[str, str]:
                 if len(parts) >= 2:
                     info[parts[0].rstrip(":")] = int(parts[1])
     except OSError:
-        return "Mem --", "#9aa5b8"
+        return "Mem --", "#8098b9"
     total_mb = info.get("MemTotal", 0) // 1024
     avail_mb = info.get("MemAvailable", 0) // 1024
     used_mb = max(0, total_mb - avail_mb)
     pct = (used_mb * 100 // total_mb) if total_mb else 0
-    color = "#e04b5a" if pct >= 88 else ("#f2c94c" if pct >= 75 else "#9aa5b8")
+    color = "#f84e5c" if pct >= 88 else ("#fac430" if pct >= 75 else "#8098b9")
     return f"RAM {used_mb}/{total_mb}M", color
 
 
@@ -150,10 +150,10 @@ def cpu_temp() -> tuple[str, str]:
     raw = read_first("/sys/class/thermal/thermal_zone0/temp")
     try:
         c = int(raw) // 1000
-        color = "#e04b5a" if c >= 75 else ("#f2c94c" if c >= 65 else "#9aa5b8")
+        color = "#f84e5c" if c >= 75 else ("#fac430" if c >= 65 else "#8098b9")
         return f"{c}°C", color
     except ValueError:
-        return "--°C", "#9aa5b8"
+        return "--°C", "#8098b9"
 
 
 def battery_info() -> tuple[str, str]:
@@ -172,9 +172,9 @@ def battery_info() -> tuple[str, str]:
             except ValueError:
                 on_usb = charging
             icon = "⚡" if on_usb else ""
-            color = "#5ad786" if on_usb else ("#e04b5a" if pct <= 20 else "#dce3ee")
+            color = "#26da84" if on_usb else ("#f84e5c" if pct <= 20 else "#ebf3ff")
             return f"Bat {pct}%{icon}", color
-    return "USB", "#5ad786"
+    return "USB", "#26da84"
 
 
 def audio_pill() -> str:
@@ -226,7 +226,7 @@ def audio_pill() -> str:
 def net_pill() -> tuple[str, str]:
     stealth = read_first("/etc/default/cz-stealth")
     if "STEALTH_MODE=on" in stealth or 'STEALTH_MODE="on"' in stealth:
-        return "STEALTH", "#f2c94c"
+        return "STEALTH", "#fac430"
     try:
         ifaces = [n for n in os.listdir("/sys/class/net") if n != "lo"]
         ifaces.sort(
@@ -244,12 +244,12 @@ def net_pill() -> tuple[str, str]:
                     res = fcntl.ioctl(s.fileno(), 0x8915, req)  # SIOCGIFADDR
                     ip = socket.inet_ntoa(res[20:24])
                     if ip and not ip.startswith("127."):
-                        return f"{ifname} {ip}", "#7cf0dc"
+                        return f"{ifname} {ip}", "#38bcff"
                 except OSError:
                     continue
     except OSError:
         pass
-    return "offline", "#6b778c"
+    return "offline", "#526888"
 
 
 def spawn_quiet(args: list[str]) -> None:
@@ -302,31 +302,31 @@ def build_blocks() -> list[dict]:
         {
             "name": "apps",
             "full_text": " [Apps: Alt+Space] ",
-            "color": "#63a4ff",
-            "background": "#132038",
+            "color": "#38bcff",
+            "background": "#122648",
             "separator": True,
             "separator_block_width": 8,
         },
         {
             "name": "term",
             "full_text": " [Term: Alt+Enter] ",
-            "color": "#dce3ee",
-            "background": "#121926",
+            "color": "#ebf3ff",
+            "background": "#0f1626",
             "separator": True,
             "separator_block_width": 8,
         },
         {
             "name": "guide",
             "full_text": " [? Guide: Fn+H] ",
-            "color": "#5ad786",
-            "background": "#11241d",
+            "color": "#26da84",
+            "background": "#102a38",
             "separator": True,
             "separator_block_width": 12,
         },
         {
             "name": "audio",
             "full_text": f" {aud_txt} ",
-            "color": "#dce3ee",
+            "color": "#ebf3ff",
             "separator": True,
             "separator_block_width": 10,
         },
