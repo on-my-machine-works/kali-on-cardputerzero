@@ -1894,6 +1894,7 @@ CHROOT
                Wireless/bt-arsenal.fap.sh Wireless/ir-arsenal.fap.sh Wireless/wifi-recon.fap.sh Wireless/cz-wardrive.fap.sh Wireless/cz-nfc.fap.sh Wireless/cz-subghz.fap.sh Wireless/cz-timesync.fap.sh Wireless/cz-mesh.fap.sh Wireless/cz-loramon.fap.sh Wireless/cz-radio.fap.sh; do
         vcheck "[[ -x '$MNT_ROOT/usr/share/czctl/apps/$fap' ]]" "Missing Wayland app bundle: /usr/share/czctl/apps/$fap"
     done
+    vcheck "[[ -f '$MNT_ROOT/etc/default/gpsd' && -f '$MNT_ROOT/etc/systemd/system/gpsd.service.d/cz-gnss.conf' ]] && grep -qxF 'GPSD_OPTIONS=\"-b -s 115200\"' '$MNT_ROOT/etc/default/gpsd' && grep -qxF 'DEVICES=\"/dev/ttyS0\"' '$MNT_ROOT/etc/default/gpsd' && grep -qxF 'USBAUTO=\"false\"' '$MNT_ROOT/etc/default/gpsd' && [[ \"\$(readlink '$MNT_ROOT/etc/systemd/system/serial-getty@ttyS0.service' 2>/dev/null)\" == '/dev/null' && -L '$MNT_ROOT/etc/systemd/system/sockets.target.wants/gpsd.socket' && ! -e '$MNT_ROOT/etc/systemd/system/multi-user.target.wants/gpsd.service' ]]" "Missing read-only gpsd config/drop-in or gpsd.socket/serial-getty unit state wrong"
     for asset in page.html apps.html desktop.html login.html remote.js novnc-1.6.0/core/rfb.js; do
         vcheck "[[ -f '$MNT_ROOT/usr/share/czctl/assets/remote/$asset' ]]" "Missing :8899 Web KVM asset: $asset"
     done

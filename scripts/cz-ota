@@ -693,6 +693,14 @@ PY
     udevadm trigger --subsystem-match=backlight --subsystem-match=leds --subsystem-match=gpio --subsystem-match=misc 2>/dev/null || true
     systemd-tmpfiles --create /etc/tmpfiles.d/cz-tunnel.conf 2>/dev/null || mkdir -p -m 0755 /run/cz-tunnel 2>/dev/null || true
     systemctl daemon-reload
+    systemctl mask serial-getty@ttyS0.service 2>/dev/null || true
+    systemctl stop serial-getty@ttyS0.service 2>/dev/null || true
+    systemctl disable gpsd.service 2>/dev/null || true
+    systemctl enable gpsd.socket 2>/dev/null || true
+    systemctl stop gpsd.service 2>/dev/null || true
+    if [[ -f /lib/systemd/system/gpsd.socket || -f /usr/lib/systemd/system/gpsd.socket ]]; then
+        systemctl start gpsd.socket 2>/dev/null || true
+    fi
     [[ -x /usr/bin/cz-stealth ]] && /usr/bin/cz-stealth apply >/dev/null 2>&1 || true
     rm -rf "$STAGING_DIR"
 

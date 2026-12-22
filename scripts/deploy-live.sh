@@ -507,6 +507,9 @@ for _lowram_svc in sing-box.service tailscaled.service tor.service tor@default.s
     install -D -m 644 "rootfs-overlay/etc/systemd/system/\${_lowram_svc}.d/90-cz-lowram.conf" \
         "/etc/systemd/system/\${_lowram_svc}.d/90-cz-lowram.conf"
 done
+install -D -m 644 rootfs-overlay/etc/default/gpsd /etc/default/gpsd
+install -D -m 644 rootfs-overlay/etc/systemd/system/gpsd.service.d/cz-gnss.conf \
+    /etc/systemd/system/gpsd.service.d/cz-gnss.conf
 install -d -m 755 /run/cz-tunnel
 install -m 644 rootfs-overlay/usr/share/doc/ov/copyright /usr/share/doc/ov/copyright
 for _rc in /etc/zsh/zshrc /etc/bash.bashrc; do
@@ -841,6 +844,14 @@ for udev_dir in /sys/bus/usb/devices/*; do
 done
 exec 9>&-
 systemctl daemon-reload
+systemctl mask serial-getty@ttyS0.service 2>/dev/null || true
+systemctl stop serial-getty@ttyS0.service 2>/dev/null || true
+systemctl disable gpsd.service 2>/dev/null || true
+systemctl enable gpsd.socket 2>/dev/null || true
+systemctl stop gpsd.service 2>/dev/null || true
+if [[ -f /lib/systemd/system/gpsd.socket || -f /usr/lib/systemd/system/gpsd.socket ]]; then
+    systemctl start gpsd.socket 2>/dev/null || true
+fi
 systemctl try-restart cz-desktop-vnc.service cz-desktop-web.service
 /usr/bin/cz-stealth apply >/dev/null 2>&1 || true
 systemctl stop fb_load.service 2>/dev/null || true

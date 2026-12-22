@@ -715,6 +715,14 @@ fi
 udevadm control --reload-rules 2>/dev/null || true
 udevadm trigger --subsystem-match=backlight --subsystem-match=leds --subsystem-match=gpio --subsystem-match=misc 2>/dev/null || true
 systemctl daemon-reload 2>/dev/null || true
+systemctl mask serial-getty@ttyS0.service 2>/dev/null || true
+systemctl stop serial-getty@ttyS0.service 2>/dev/null || true
+systemctl disable gpsd.service 2>/dev/null || true
+systemctl enable gpsd.socket 2>/dev/null || true
+systemctl stop gpsd.service 2>/dev/null || true
+if [[ -f /lib/systemd/system/gpsd.socket || -f /usr/lib/systemd/system/gpsd.socket ]]; then
+    systemctl start gpsd.socket 2>/dev/null || true
+fi
 systemctl try-restart cz-desktop-vnc.service cz-desktop-web.service
 # Update inherited power saving without reactivating the link carrying the OTA.
 nmcli general reload conf 2>/dev/null || true
@@ -930,6 +938,10 @@ for _lowram_svc in sing-box.service tailscaled.service tor.service tor@default.s
     install -D -m 644 "$REPO_ROOT/overlays/rootfs/etc/systemd/system/${_lowram_svc}.d/90-cz-lowram.conf" \
         "$PAYLOAD/etc/systemd/system/${_lowram_svc}.d/90-cz-lowram.conf"
 done
+install -D -m 644 "$REPO_ROOT/overlays/rootfs/etc/default/gpsd" \
+    "$PAYLOAD/etc/default/gpsd"
+install -D -m 644 "$REPO_ROOT/overlays/rootfs/etc/systemd/system/gpsd.service.d/cz-gnss.conf" \
+    "$PAYLOAD/etc/systemd/system/gpsd.service.d/cz-gnss.conf"
 install -m 644 "$REPO_ROOT/overlays/rootfs/usr/share/doc/ov/copyright" \
     "$PAYLOAD/usr/share/doc/ov/copyright"
 install -D -m 644 "$REPO_ROOT/overlays/rootfs/usr/share/doc/hev-socks5-tunnel/copyright" \
