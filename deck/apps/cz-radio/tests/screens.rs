@@ -118,6 +118,9 @@ fn renders_all_three_presets_and_missing_hardware_state() {
             Duration::from_secs(5)
         ));
         save("sweep_active");
+        shot::press(w, DeckKey::Help);
+        save("help");
+        shot::press(w, DeckKey::Help);
 
         shot::press(w, DeckKey::Enter);
         assert_eq!(app.inspect(|m| m.view).unwrap(), View::SweepDetail);

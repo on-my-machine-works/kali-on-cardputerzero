@@ -116,6 +116,7 @@ const ISM_COLS: &[Col] = &[
 
 pub struct Model {
     pub view: View,
+    pub help: bool,
     pub hw: HardwareStatus,
     pub endpoints: NetEndpoints,
     pub stealth: bool,
@@ -138,6 +139,7 @@ pub struct Model {
     pub tcp_proc_clients: u32,
     pub tcp_nav: ListNav,
     pub hw_nav: ListNav,
+    pub help_nav: ListNav,
 }
 
 impl Model {
@@ -157,9 +159,12 @@ impl Model {
         tcp_nav.set_len(8);
         let mut hw_nav = ListNav::detail();
         hw_nav.set_len(8);
+        let mut help_nav = ListNav::detail();
+        help_nav.set_len(5);
         let default_band = SWEEP_BANDS[0];
         Self {
             view: View::Ism,
+            help: false,
             hw,
             endpoints,
             stealth,
@@ -179,6 +184,7 @@ impl Model {
             tcp_proc_clients: 0,
             tcp_nav,
             hw_nav,
+            help_nav,
         }
     }
 
@@ -211,7 +217,7 @@ impl Model {
     }
 
     pub fn show_sweep_canvas(&self) -> bool {
-        self.view == View::Sweep && self.sdr_ready()
+        self.view == View::Sweep && self.sdr_ready() && !self.help
     }
 
     pub fn iface_label(&self) -> String {
@@ -439,6 +445,26 @@ impl Model {
     }
 
     pub fn key(&mut self, key: DeckKey, out: &mut Vec<Effect>) -> bool {
+        if key == DeckKey::Help {
+            self.help = !self.help;
+            self.help_nav.select(0);
+            return true;
+        }
+        if self.help {
+            match key {
+                DeckKey::Soft(0) | DeckKey::Back | DeckKey::Esc | DeckKey::Enter => {
+                    self.help = false;
+                }
+                DeckKey::Up => {
+                    self.help_nav.up();
+                }
+                DeckKey::Down => {
+                    self.help_nav.down();
+                }
+                _ => return false,
+            }
+            return true;
+        }
         match key {
             DeckKey::Soft(0) | DeckKey::Back | DeckKey::Esc => match self.view {
                 View::IsmDetail => {
@@ -630,6 +656,11 @@ impl Model {
     }
 
     pub fn softkeys(&self) -> Vec<Softkey> {
+        if self.help {
+            let mut keys = vec![Softkey::close(true)];
+            keys.resize_with(5, Softkey::none);
+            return keys;
+        }
         let sdr_ok = self.sdr_ready();
         match self.view {
             View::Ism => {
@@ -747,7 +778,7 @@ impl Model {
         } else if !self.hw.tools.rtl_power {
             "rtl_power missing (apt install rtl-sdr)".into()
         } else {
-            format!("{}  Passive ([8] Sweep)", band.range)
+            band.range.to_string()
         };
         let callout_tone = if self.last_error.is_some() {
             Tone::Bad
@@ -826,11 +857,32 @@ impl Model {
             Kv::new("Expose", exp_text).tone(exp_tone),
             Kv::new("Device", fit_px(&dev_text, 224)).tone(Tone::Dim),
             Kv::new("Log", log_line.0).tone(log_line.1),
-            Kv::new("Guard", "No 0.0.0.0 | [6] toggle IP").tone(Tone::Dim),
+            Kv::new("Guard", "Never on 0.0.0.0").tone(Tone::Dim),
         ]
     }
 
+    fn render_help(&self) -> Screen {
+        let items = [
+            Kv::new("What", "Receive with an RTL-SDR dongle"),
+            Kv::new("Modes", "ISM packets, sweep, IQ server"),
+            Kv::new("Keys", "Left/Right: frequency, band or IP"),
+            Kv::new("Server", "On USB-C, or on one LAN address"),
+            Kv::new("Stealth", "Locks the IQ server on LAN"),
+        ];
+        Screen {
+            title: "Help".into(),
+            softkeys: self.softkeys(),
+            body: Body::Detail(
+                Detail::windowed("Radio SDR Help", &self.help_nav, &items).key_w(62),
+            ),
+            ..Default::default()
+        }
+    }
+
     pub fn render(&self) -> Screen {
+        if self.help {
+            return self.render_help();
+        }
         let sdr_ok = self.sdr_ready();
         let busy = self.running.is_some();
         let (title, body) = match self.view {
@@ -862,7 +914,7 @@ impl Model {
                 } else if !self.hw.tools.rtl_433 {
                     "rtl_433 missing (apt install rtl-433)".into()
                 } else {
-                    "Passive ready: press [8] Sniff".into()
+                    "No packets yet".into()
                 };
                 let events = &self.ism.events;
                 (
@@ -895,7 +947,7 @@ impl Model {
                 (
                     "ISM Detail".into(),
                     Body::Detail(
-                        Detail::windowed("rtl_433 event | [6] ToHub | [7] Save", &nav, &items)
+                        Detail::windowed("rtl_433 event", &nav, &items)
                             .key_w(58),
                     ),
                 )
@@ -928,7 +980,7 @@ impl Model {
                 (
                     "Sweep Info".into(),
                     Body::Detail(
-                        Detail::windowed("rtl_power stats | [6] Peak -> Hub", &nav, &items)
+                        Detail::windowed("rtl_power stats", &nav, &items)
                             .key_w(54),
                     ),
                 )
@@ -1121,5 +1173,23 @@ mod tests {
         m.key(DeckKey::Soft(4), &mut out);
         assert_eq!(m.toast, "rtl_tcp not installed");
         assert!(out.is_empty());
+    }
+
+    #[test]
+    fn help_opens_over_a_view_and_goes_back_to_it() {
+        let eps = NetEndpoints {
+            usb_gadget_up: true,
+            lan_ifaces: vec![],
+        };
+        let mut m = Model::new(mock_hw(true), eps, false, 1_796_311_800);
+        let mut out = Vec::new();
+        m.key(DeckKey::Soft(1), &mut out);
+        out.clear();
+        m.key(DeckKey::Help, &mut out);
+        assert!(!m.show_sweep_canvas());
+        assert_eq!(m.softkeys()[0].label, "Back");
+        assert!(m.softkeys()[1..].iter().all(|k| k.label.is_empty()));
+        m.key(DeckKey::Soft(0), &mut out);
+        assert!(m.show_sweep_canvas() && out.is_empty());
     }
 }

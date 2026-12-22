@@ -125,7 +125,7 @@ impl HardwareStatus {
         };
         let action_text = match self.primary_device() {
             Some(d) if d.dvb_claimed => "Blacklist dvb_usb_rtl28xxu & replug",
-            Some(_) => "Press [8] to start selected preset",
+            Some(_) => "Ready",
             None => match &self.guidance {
                 HeaderGuidance::CapLocked { .. } | HeaderGuidance::SharedSpi0Active => {
                     "Plug USB-A RTL-SDR or close Cap app"
@@ -134,7 +134,7 @@ impl HardwareStatus {
                 HeaderGuidance::NeedsUsbMux => "HW menu: set USB Mux=OTG (D+/D-)",
                 HeaderGuidance::NeedsExt5v => "HW menu: turn EXT 5V=ON",
                 HeaderGuidance::CapUsbRouted => "Power off, seat Cap SDR or use USB-A",
-                HeaderGuidance::HostSysfsAbsent => "Plug RTL2832U USB dongle & [8] Check",
+                HeaderGuidance::HostSysfsAbsent => "Plug in an RTL2832U USB dongle",
             },
         };
         let bins = format!(
