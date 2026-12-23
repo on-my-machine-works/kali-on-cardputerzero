@@ -58,6 +58,10 @@ If the panel asks for your login password, press `Enter` to approve or `Esc` to 
   - Takes inspection photos with tags, barcodes, and voice memos (see [Field Camera](camera.md#field-camera)).
 - **QR Scanner (`Menu -> QR Scanner`)**:
   - Scans text, Wi-Fi, WireGuard, and SSH key codes with the camera (see [QR Scanner](camera.md#qr-scanner)).
+- **QR Ferry (`Menu -> QR Ferry`)**:
+  - Shows a small file as QR codes for a phone to read (see [QR Ferry](camera.md#qr-ferry)). It is also in `Kali Arsenal -> CLI Toolsets`.
+- **Engagement Session (`Menu -> Engagement Session`)**:
+  - Keeps the commands and files of one job in one folder, with a report (see [Engagement Sessions](field-tools.md#engagement-sessions)). It is also in `Kali Arsenal -> CLI Toolsets`.
 - **Settings (`Menu -> Settings`)**:
   - **`Display & Sound`**: `LCD Backlight`, `LCD Timeout`, `Audio Volume`, `UI Theme` (`Kali Dark`, `OG Flipper`, `Flipper Mono`, `Catppuccin Mocha`), and `App Scaling` (`Reflow`, `Fit`, `Center` for `256x144` Flipper apps).
   - **`Input & Editor`**: `Ext. Kbd Layout` (the layout of a USB keyboard) and [`Text Editor`](#text-editor-and-extra-packages).
@@ -111,7 +115,7 @@ Each row shows `Installed` or the estimated disk space required. Select a row to
 
 ## How to Use `App Manager` & the Two App Stores
 
-All installed apps appear in **`Menu -> Apps`**, in category folders (`Media`, `Network`, `SDR`, `System`, `Tools`, `USB`, `Wireless`, `Games`). A badge shows the type of the app: `f1` (Flipper), `m5` (M5), or `py` and `sh` (scripts).
+All installed apps appear in **`Menu -> Apps`**, in category folders (`Media`, `Network`, `SDR`, `System`, `Tools`, `USB`, `Wireless`, `Games`). A badge shows the type of the app: `fap` (Flipper), `m5` (M5), or `py` and `sh` (scripts).
 
 To install new apps or remove ones you no longer want, open **`Menu -> Settings -> Apps & Updates -> App Manager`**:
 
@@ -119,8 +123,8 @@ To install new apps or remove ones you no longer want, open **`Menu -> Settings 
   1. Press physical key **`6`** (**`M5 Store`**) to open the CardputerZero AppStore right on the screen.
   2. Browse or search, install any M5 app, and exit back to `App Manager` (`Esc` from the store's main screen, or hold `Esc` for `2.8s`).
   3. Newly installed M5 apps show up right away in `App Manager` and inside **`Menu -> Apps`** under their matching category folder.
-- **Install Flipper apps (`[7] Flipper`)**:
-  1. Press physical key **`7`** (**`Flipper`**) to switch to the [`flipperdevices/flipctl-apps`](https://github.com/flipperdevices/flipctl-apps) catalogue (press **`7`** / **`Installed`** anytime to switch back).
+- **Install Flipper apps (`[7] Catalog`)**:
+  1. Press physical key **`7`** (**`Catalog`**) to switch to the [`flipperdevices/flipctl-apps`](https://github.com/flipperdevices/flipctl-apps) catalogue (press **`7`** / **`Installed`** anytime to switch back).
   2. Highlight an app and press **`Enter`** (or **`8`** / **`Install`**) to download it into `~/Apps`. Some apps need Flipper One hardware, and they tell you before they start.
 - **Check size, run, or uninstall an app (`[8] View` or `Enter`)**:
   1. On the **`Installed`** list in `App Manager`, highlight an app and press **`Enter`** (or **`8`** / **`View`**) to see its type, location, and disk space used.
