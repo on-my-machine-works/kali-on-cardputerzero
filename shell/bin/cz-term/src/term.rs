@@ -184,6 +184,10 @@ pub struct Colors {
 /// Colours in the xterm palette, and sixel colour registers.
 pub const PALETTE: usize = 256; // not-a-panel-dimension
 
+/// A tab stop in every eighth column, one bit for each.
+const DEFAULT_TABS: u128 = u128::MAX / 0xFF; // 0x0101…01
+const _: () = assert!(MAX_COLS <= u128::BITS as usize);
+
 const CSI_MAX: usize = 256; // not-a-panel-dimension
 const DCS_HEAD_MAX: usize = 32;
 const TCAP_MAX: usize = 512;
@@ -226,6 +230,9 @@ pub struct Term {
     pub cursor_vis: bool,
     pub app_cursor: bool,
     autowrap: bool,
+    /// Tab stops, bit 0 for the first column. A resize keeps them, and new columns have the
+    /// default ones.
+    tabs: u128,
     /// Mode 45: BS and CUB go back over a soft wrap.
     reverse_wrap: bool,
     /// DECOM: rows count from the top margin, and the cursor stays inside the margins.
@@ -303,6 +310,7 @@ impl Term {
             cursor_vis: true,
             app_cursor: false,
             autowrap: true,
+            tabs: DEFAULT_TABS,
             reverse_wrap: false,
             origin: false,
             wrap_pending: false,
@@ -579,6 +587,7 @@ impl Term {
         }
         self.soft_reset();
         self.saved = [SavedCursor::HOME; 2];
+        self.tabs = DEFAULT_TABS;
         self.cx = 0;
         self.cy = 0;
         self.wrap_pending = false;
@@ -1218,6 +1227,14 @@ impl Term {
             }
             b'd' => self.move_to(p0 - 1, self.cx),
             b'H' | b'f' => self.move_to(p0 - 1, p1 - 1),
+            b'I' => self.next_tab(p0),
+            b'Z' => self.previous_tab(p0),
+            b'g' => match params.first().copied().unwrap_or(0) {
+                0 => self.tabs &= !(1 << self.cx),
+                // Only on the screen, as in VTE: a wider one still has stops after them.
+                3 => self.tabs &= u128::MAX << cols,
+                _ => {}
+            },
             b'J' => match params.first().copied().unwrap_or(0) {
                 0 => {
                     self.clear_region(self.cy, self.cx, rows - 1, cols - 1);
@@ -1405,6 +1422,22 @@ impl Term {
         self.wrap_pending = false;
     }
 
+    fn next_tab(&mut self, n: usize) {
+        for _ in 0..n.min(self.cols) {
+            let after = self.tabs & (u128::MAX << (self.cx + 1));
+            self.cx = (after.trailing_zeros() as usize).min(self.cols - 1);
+        }
+        self.wrap_pending = false;
+    }
+
+    fn previous_tab(&mut self, n: usize) {
+        for _ in 0..n.min(self.cols) {
+            let before = self.tabs & ((1 << self.cx) - 1);
+            self.cx = before.checked_ilog2().unwrap_or(0) as usize;
+        }
+        self.wrap_pending = false;
+    }
+
     fn index_down(&mut self) {
         if self.cy == self.scroll_bot {
             self.scroll_up(self.scroll_top, self.scroll_bot, 1);
@@ -1431,6 +1464,7 @@ impl Term {
             b'_' => self.begin_str(StrKind::Apc),
             b'X' | b'^' => self.begin_str(StrKind::Skip),
             0x20..=0x2F => self.state = State::EscInter(b),
+            b'H' => self.tabs |= 1 << self.cx,
             b'7' => self.save_cursor(),
             b'8' => self.restore_cursor(),
             b'D' => {
@@ -1775,8 +1809,7 @@ impl Term {
                 return;
             }
             b'\t' => {
-                self.cx = ((self.cx + 8) & !7).min(self.cols - 1);
-                self.wrap_pending = false;
+                self.next_tab(1);
                 return;
             }
             0x0E => {

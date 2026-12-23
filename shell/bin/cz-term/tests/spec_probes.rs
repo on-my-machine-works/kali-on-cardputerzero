@@ -1297,7 +1297,6 @@ fn insert_mode_moves_the_rest_of_the_row() {
 /// terminfo `hts`, `tbc` and `cbt`, ECMA-48 8.3.62, 8.3.154 and 8.3.7: `tabs -4` sets
 /// stops, and ncurses goes back with CBT.
 #[test]
-#[ignore = "BUG(terminfo): tab stops and CBT are not supported, term.rs:1517"]
 fn tab_stops_can_be_set_cleared_and_used_backwards() {
     let mut t = Term::new(53, 12);
     t.feed(b"\x1b[3g\x1b[5G\x1bH\x1b[21G\x1bH\r\t");
@@ -1306,6 +1305,72 @@ fn tab_stops_can_be_set_cleared_and_used_backwards() {
     assert_eq!(t.cx, 20);
     t.feed(b"\x1b[Z");
     assert_eq!(t.cx, 4);
+}
+
+/// ECMA-48 8.3.10 CHT and 8.3.7 CBT take a count, and stop at the edge of the screen. The
+/// default stops are 8 columns apart.
+#[test]
+fn cht_and_cbt_take_a_count() {
+    for (from, op, to) in [
+        (1, "\x1b[I", 8),
+        (1, "\x1b[0I", 8),
+        (9, "\x1b[3I", 32),
+        (9, "\x1b[99999I", 52),
+        (53, "\x1b[Z", 48),
+        (9, "\x1b[Z", 0),
+        (10, "\x1b[Z", 8),
+        (53, "\x1b[3Z", 32),
+        (53, "\x1b[99999Z", 0),
+    ] {
+        let mut t = Term::new(53, 12);
+        t.feed(format!("\x1b[2;{from}H{op}").as_bytes());
+        assert_eq!(cursor(&t), (to, 1, false), "{op:?} from column {from}");
+    }
+}
+
+/// STD-070: like HT, a tab in either direction resets the LCF.
+#[test]
+fn cht_and_cbt_reset_the_wrap() {
+    moves_to("\x1b[I", (LAST, 1));
+    let mut t = at_margin(53, 12);
+    t.feed(b"\x1b[ZZ");
+    assert_eq!((ch(&t, 1, 48), cursor(&t)), ('Z', (49, 1, false)));
+}
+
+/// ECMA-48 8.3.154 TBC: 0 clears the stop at the cursor only. The values for line tabs do
+/// nothing.
+#[test]
+fn tbc_clears_only_what_it_names() {
+    let stops = |ops: &str| {
+        let mut t = Term::new(45, 11);
+        t.feed(format!("\x1b[17G{ops}\r").as_bytes());
+        let mut at = Vec::new();
+        while t.cx < 44 {
+            t.feed(b"\t");
+            at.push(t.cx);
+        }
+        at
+    };
+    assert_eq!(stops(""), [8, 16, 24, 32, 40, 44]);
+    assert_eq!(stops("\x1b[g"), [8, 24, 32, 40, 44]);
+    assert_eq!(stops("\x1b[1g\x1b[2g\x1b[9g"), stops(""));
+    assert_eq!(stops("\x1b[3g"), [44]);
+    assert_eq!(stops("\x1b[3g\x1b[!p"), [44]);
+    assert_eq!(stops("\x1b[3g\x1bc"), stops(""));
+}
+
+/// A resize keeps the stops, and the columns that a wider screen adds have the default ones.
+/// In xterm they do not after TBC 3; this follows VTE.
+#[test]
+fn a_resize_keeps_the_tab_stops() {
+    let mut t = Term::new(53, 12);
+    t.feed(b"\x1b[3g\x1b[5G\x1bH\r");
+    t.resize(45, 11);
+    t.resize(80, 24);
+    for x in [4, 56, 64, 72, 79] {
+        t.feed(b"\t");
+        assert_eq!(t.cx, x);
+    }
 }
 
 /// terminfo `acsc`, VT510 DEC Special Graphics: ncurses draws the degree sign, the diamond
