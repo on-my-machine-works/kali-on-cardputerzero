@@ -1,7 +1,7 @@
 //! Save just the marked command, never the pager's whole-history fallback, and log
 //! finished commands to the active session.
 use crate::deck::Deck;
-use crate::term::{trimmed_len, CmdBlock, CmdState, Term};
+use crate::term::{CmdBlock, CmdState, Term};
 use std::ffi::CString;
 use std::fs::{self, DirBuilder, File, OpenOptions};
 use std::io::{self, Write};
@@ -461,9 +461,7 @@ fn text(t: &Term, first: u64, last: u64, start: usize, end: Option<usize>) -> io
             .checked_sub(t.sb_base_abs)
             .and_then(|n| t.vrow(n as usize))
             .ok_or_else(|| io::Error::other("Block left scrollback"))?;
-        let limit = if abs == last { end.unwrap_or(row.cells.len()) } else { row.cells.len() };
-        let limit = limit.min(row.cells.len());
-        let len = if row.wrapped { limit } else { trimmed_len(row.cells, limit) };
+        let len = row.text_len(end.filter(|_| abs == last));
         let from = if abs == first { start.min(len) } else { 0 };
         for cell in &row.cells[from..len] {
             t.push_text(&mut out, cell);
@@ -656,6 +654,20 @@ mod tests {
                 format!("{sample}\n")
             );
         }
+    }
+
+    /// The column that was too small for a wide character is not part of the text, and a
+    /// space that was printed in it is.
+    #[test]
+    fn saved_text_has_no_padding() {
+        let mut t = Term::new(10, 8);
+        t.feed(b"\x1b]133;A\x07$ \x1b]133;B\x07echo a\r\n\x1b]133;C\x07");
+        t.feed("012345678中e\u{301}\r\n012345678 中\r\n\x1b]133;D;0\x07".as_bytes());
+        let log = capture(&t, &t.cmds[0], "now").unwrap();
+        assert!(log.text.ends_with("\n\n012345678中e\u{301}\n012345678 中\n"), "{:?}", log.text);
+        let (buf, _) = crate::deck::export_rows(&t, 1, 4).unwrap();
+        let clean = strip_ansi(std::str::from_utf8(&buf).unwrap());
+        assert_eq!(clean, "012345678中e\u{301}\n012345678 中\n");
     }
 
     #[test]

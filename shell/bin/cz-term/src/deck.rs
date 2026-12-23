@@ -107,8 +107,7 @@ pub fn logical_line(t: &Term, start: usize) -> LogicalLine {
         if cmd_id <= 0 && row.cmd_id > 0 {
             cmd_id = row.cmd_id;
         }
-        let n = if row.wrapped { row.cells.len() } else { trimmed_len(row.cells, row.cells.len()) };
-        for c in &row.cells[..n] {
+        for c in &row.cells[..row.text_len(None)] {
             if cells.len() < LINE_CAP {
                 cells.push(*c);
             }

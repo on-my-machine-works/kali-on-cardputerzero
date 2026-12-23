@@ -558,12 +558,31 @@ fn the_column_a_wide_character_skips_is_blanked() {
 
 /// UAX #11: the skipped column is there for the layout only, so copied text has no space.
 #[test]
-#[ignore = "BUG(wide): copied text has a space where a wide character wrapped, term.rs:764"]
 fn copied_text_has_no_gap_where_a_wide_character_wrapped() {
     let mut t = Term::new(53, 12);
     let long = line(52) + "中文";
     t.feed(long.as_bytes());
     assert_eq!(t.extract_clean_span(0, 1, 0, None, None).unwrap().trim_end(), long);
+}
+
+/// A space that a program prints in the last column is text, and so is a blank that DCH moves
+/// from there into the row.
+#[test]
+fn only_the_skipped_column_is_no_text() {
+    let text = line(52);
+    for (feed, want) in [
+        (format!("{text} 中"), format!("{text} 中")),
+        (format!("{text}中\x1b[1;53H 文"), format!("{text} 文")),
+        (format!("{text}中\x1b[1;53Hx"), format!("{text}x中")),
+        (format!("{text}中\x1b[1;53H\u{301}"), format!("{text}\u{301}中")),
+        (format!("{text}中\r\u{301}"), format!("{text}\u{301}中")),
+        (format!("{text}中\x1b[1;1H\x1b[2P\x1b[1;53Hx"), format!("{}  x\n中", &text[2..])),
+        (format!("{text}中\x1b[1;1H\x1b[@"), format!(" {text}中")),
+    ] {
+        let mut t = Term::new(53, 12);
+        t.feed(feed.as_bytes());
+        assert_eq!(marked(&t), want, "{feed:?}\n{}", snapshot(&t));
+    }
 }
 
 /// With DECAWM off terminals differ: xterm drops the character and kitty moves it left.

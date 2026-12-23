@@ -55,11 +55,16 @@ pub struct Cell {
     pub fg: u16,
     pub bg: u16,
     pub attr: u16,
-    /// The zero-width characters after `ch` (a list in `Term::marks`), or 0.
+    /// The zero-width characters after `ch` (a list in `Term::marks`), 0, or `PADDING`.
     pub comb: u16,
     /// The sixel tile drawn over the cell (an id in `Gfx::tiles`), or 0.
     pub img: u32,
 }
+
+/// In `Cell::comb` of a blank last column: the wide character that comes next did not fit, so
+/// the column is not text when the row goes on in the next one. A space that was printed there
+/// is.
+pub const PADDING: u16 = u16::MAX;
 
 impl Cell {
     pub const BLANK: Cell =
@@ -697,8 +702,11 @@ impl Term {
             }
             c -= 1;
         }
-        if self.grid[r][c].attr & ATTR_SPACER != 0 && c > 0 {
-            c -= 1;
+        if self.grid[r][c].comb == PADDING {
+            c = c.saturating_sub(1);
+        }
+        if self.grid[r][c].attr & ATTR_SPACER != 0 {
+            c = c.saturating_sub(1);
         }
         if self.marks.full() {
             let grids = self.grid.iter().chain(self.alt_grid.iter());
@@ -736,6 +744,7 @@ impl Term {
             // not part of the text, so what was in it goes.
             if self.autowrap {
                 self.clear_region(self.cy, self.cx, self.cy, self.cx);
+                self.grid[self.cy][self.cx].comb = PADDING;
                 self.wrap_now();
             } else {
                 self.cx = self.cols - 2;
@@ -1000,10 +1009,7 @@ impl Term {
         let mut out = String::new();
         for abs in clamped_first..=last {
             let row = abs.checked_sub(self.sb_base_abs).and_then(|n| self.vrow(n as usize))?;
-            let limit =
-                if abs == last { end_col.unwrap_or(row.cells.len()) } else { row.cells.len() };
-            let limit = limit.min(row.cells.len());
-            let len = if row.wrapped { limit } else { trimmed_len(row.cells, limit) };
+            let len = row.text_len(end_col.filter(|_| abs == last));
             let from = if abs == first { start_col.min(len) } else { 0 };
             for cell in &row.cells[from..len] {
                 let end = out.len();
@@ -1379,6 +1385,9 @@ impl Term {
                 let n = p0.min(cols - cx);
                 let cy = self.cy;
                 self.clear_region(cy, cx, cy, cx + n - 1);
+                if self.grid[cy][cols - 1].comb == PADDING {
+                    self.grid[cy][cols - 1].comb = 0;
+                }
                 self.grid[cy][cx..cols].rotate_left(n);
                 self.row_wrapped[cy] = false;
                 self.wrap_pending = false;
@@ -2004,8 +2013,22 @@ pub struct VRow<'a> {
     pub cmd_id: i16,
 }
 
+impl VRow<'_> {
+    /// How many of the cells before `end`, or of all, are text. In a row that goes on in the
+    /// next one all are, but for the padding. In others the blanks at the end are not.
+    pub fn text_len(&self, end: Option<usize>) -> usize {
+        match end {
+            None if self.wrapped => {
+                let padded = self.cells.last().is_some_and(|c| c.comb == PADDING);
+                self.cells.len() - usize::from(padded)
+            }
+            _ => trimmed_len(self.cells, end.unwrap_or(MAX_COLS)),
+        }
+    }
+}
+
 pub fn trimmed_len(row: &[Cell], max_c: usize) -> usize {
-    let text = |c: &Cell| (c.ch != b' ' as u32 && c.ch != 0) || c.comb != 0;
+    let text = |c: &Cell| (c.ch != b' ' as u32 && c.ch != 0) || !matches!(c.comb, 0 | PADDING);
     row.iter().take(max_c).rposition(text).map_or(0, |i| i + 1)
 }
 
