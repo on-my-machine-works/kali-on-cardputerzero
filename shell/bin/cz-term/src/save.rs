@@ -1,7 +1,7 @@
 //! Save just the marked command, never the pager's whole-history fallback, and log
 //! finished commands to the active session.
 use crate::deck::Deck;
-use crate::term::{trimmed_len, CmdBlock, CmdState, Term, ATTR_INVIS, ATTR_SPACER};
+use crate::term::{trimmed_len, CmdBlock, CmdState, Term};
 use std::ffi::CString;
 use std::fs::{self, DirBuilder, File, OpenOptions};
 use std::io::{self, Write};
@@ -466,10 +466,7 @@ fn text(t: &Term, first: u64, last: u64, start: usize, end: Option<usize>) -> io
         let len = if row.wrapped { limit } else { trimmed_len(row.cells, limit) };
         let from = if abs == first { start.min(len) } else { 0 };
         for cell in &row.cells[from..len] {
-            if cell.attr & ATTR_SPACER == 0 {
-                let ch = char::from_u32(cell.ch).unwrap_or(char::REPLACEMENT_CHARACTER);
-                out.push(if cell.attr & ATTR_INVIS != 0 || ch.is_control() { ' ' } else { ch });
-            }
+            t.push_text(&mut out, cell);
         }
         if !row.wrapped || abs == last {
             out.push('\n');

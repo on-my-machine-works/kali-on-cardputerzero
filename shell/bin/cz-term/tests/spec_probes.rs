@@ -631,13 +631,95 @@ fn zero_width_characters_do_not_wrap() {
 /// UAX #29: the mark stays with its character, so text that is copied or saved has it. The
 /// same goes for Thai, Hindi and file names in NFD.
 #[test]
-#[ignore = "BUG(grapheme): zero-width characters are dropped, term.rs:550"]
 fn combining_marks_stay_with_their_character() {
     for s in ["e\u{301}", "❤\u{fe0f}", "กี่"] {
         let mut t = Term::new(53, 12);
         t.feed(s.as_bytes());
         assert_eq!(t.extract_clean_span(0, 0, 0, None, None).unwrap().trim_end(), s);
     }
+}
+
+/// The text of the screen with its combining marks.
+fn marked(t: &Term) -> String {
+    let first = t.sb_base_abs + t.sb_count() as u64;
+    let all = t.extract_clean_span(first, first + t.rows as u64 - 1, 0, None, None).unwrap();
+    all.trim_end().to_string()
+}
+
+/// A mark joins the cell before the cursor, as in VTE (`insert_char`) and kitty: also with a
+/// wrap pending, after a wide character, and in the row above that wraps into this one.
+#[test]
+fn a_mark_joins_the_character_before_the_cursor() {
+    let full = line(53);
+    for (text, want) in [
+        (format!("{full}\u{301}"), format!("{full}\u{301}")),
+        ("中\u{301}x".into(), "中\u{301}x".into()),
+        (format!("{}中\u{301}", line(51)), format!("{}中\u{301}", line(51))),
+        (format!("{full}x\r\u{301}"), format!("{full}\u{301}x")),
+        ("ab\x1b[1m\u{301}".into(), "ab\u{301}".into()),
+        // Nothing is before it.
+        ("\u{301}a".into(), "a".into()),
+        ("ab\r\n\u{301}c".into(), "ab\nc".into()),
+        // Only the character is repeated, as in xterm.
+        ("e\u{301}\x1b[2b".into(), "e\u{301}ee".into()),
+        // C1 controls are not text.
+        ("e\u{85}\u{9b}x".into(), "ex".into()),
+    ] {
+        let mut t = Term::new(53, 12);
+        t.feed(text.as_bytes());
+        assert_eq!(marked(&t), want, "{text:?}");
+    }
+}
+
+/// A mark is a part of its character, so it goes where that goes, and goes away with it.
+#[test]
+fn marks_move_and_go_with_their_character() {
+    for (op, want) in [
+        ("\x1b[1;1H\x1b[2@", "  xe\u{301}y"),
+        ("\x1b[1;1H\x1b[P", "e\u{301}y"),
+        ("\x1b[1;1H\x1b[4hab", "abxe\u{301}y"),
+        ("\x1b[1;1H\x1b[2L", "\n\nxe\u{301}y"),
+        ("\x1b[1;1H\x1b[2L\x1b[M", "\nxe\u{301}y"),
+        ("\x1b[2;5r\x1b[2;1H\x1bM\x1b[r\x1b[T", "\nxe\u{301}y"),
+        ("\x1b[?1049h\x1b[2Jo\u{302}\x1b[?1049l", "xe\u{301}y"),
+        ("\x1b[1;2He", "xey"),
+        ("\x1b[1;2H\x1b[X", "x y"),
+        ("\x1b[1;2H\x1b[P", "xy"),
+        ("\x1b[1;1H中", "中y"),
+        ("\x1b[2J", ""),
+    ] {
+        let mut t = Term::new(53, 12);
+        t.feed(format!("xe\u{301}y{op}").as_bytes());
+        assert_eq!(marked(&t), want, "{op:?}");
+    }
+    // Half of a wide character that is blanked has no mark.
+    let mut t = Term::new(53, 12);
+    t.feed("中\u{301}\x1b[1;2Hx".as_bytes());
+    assert_eq!(marked(&t), " x");
+    // Into the scrollback.
+    t.feed(format!("\x1b[2Je\u{301}{}", "\r\n".repeat(30)).as_bytes());
+    let saved = t.extract_clean_span(0, 29, 0, None, None).unwrap();
+    assert_eq!(saved.trim(), "e\u{301}");
+}
+
+/// A program can send marks without an end, on one character or in new combinations.
+#[test]
+fn marks_use_bounded_memory() {
+    let mut t = Term::new(53, 12);
+    t.feed(format!("e{}", "\u{301}".repeat(10_000)).as_bytes());
+    assert_eq!(marked(&t).chars().count(), 1 + marks::MARKS_MAX);
+    t.feed("\x1b[1;1He\u{301}\u{323}".repeat(10_000).as_bytes());
+    assert!(t.marks.bytes() < 4096, "{} bytes for one cell", t.marks.bytes());
+    let mark = |n: u32| char::from_u32(0x300 + n % 0x6F).unwrap();
+    let flood: String = (0..20_000).flat_map(|n| ['x', mark(n), mark(n / 0x6F)]).collect();
+    t.feed(flood.as_bytes());
+    assert!(t.marks.bytes() < 512 * 1024, "{} bytes", t.marks.bytes());
+    assert!(t.marks.get(t.grid[0][0].comb).len() < 2, "no list is left for the newest rows");
+    // The old ones make room when their rows are gone.
+    t.feed(b"\x1b[2J\x1b[3J\x1b[H");
+    t.feed(&flood.as_bytes()[..flood.len() / 4]);
+    t.feed("\x1b[2J\x1b[He\u{301}\u{323}".as_bytes());
+    assert_eq!(marked(&t), "e\u{301}\u{323}");
 }
 
 // Background colour erase and attributes.

@@ -7,6 +7,7 @@
 use ab_glyph::{point, Font as _, FontRef, GlyphId, OutlinedGlyph, PxScale};
 use std::collections::HashMap;
 use std::rc::Rc;
+use unicode_width::UnicodeWidthChar;
 
 /// Coverage (0..=255) over a box of whole cells, `w` x `h` pixels.
 pub struct Mask {
@@ -132,7 +133,8 @@ impl Fallback {
                 let Some(font) = self.font(i) else { continue };
                 let id = font.glyph_id(c);
                 if id.0 != 0 {
-                    found = Some(Rc::new(raster(font, id, box_w, ch, cells > 1)));
+                    let mark = c.width() == Some(0);
+                    found = Some(Rc::new(raster(font, id, box_w, ch, cells > 1, mark)));
                     break;
                 }
             }
@@ -143,14 +145,19 @@ impl Fallback {
 }
 
 /// Draws one glyph to fit the box: as large as the cell height allows, its advance
-/// centred, on the bitmap fonts' baseline, and moved inside when it sticks out.
-fn raster(font: &FontRef, id: GlyphId, box_w: usize, ch: usize, wide: bool) -> Mask {
+/// centred, on the bitmap fonts' baseline, and moved inside when it sticks out. A combining
+/// mark has its own size and height above the baseline, but its place is relative to the
+/// character before it, so it is centred by its outline.
+fn raster(font: &FontRef, id: GlyphId, box_w: usize, ch: usize, wide: bool, mark: bool) -> Mask {
     let mut m = Mask { w: box_w, h: ch, a: vec![0; box_w * ch] };
     let upem = font.units_per_em().unwrap_or(1000.0);
     let height = font.height_unscaled();
     let adv = font.h_advance_unscaled(id).max(1.0);
     let fill = if wide { 1.0 } else { 0.9 };
-    let mut em = (ch as f32 * fill).min(box_w as f32 * upem / adv);
+    let mut em = ch as f32 * fill;
+    if !mark {
+        em = em.min(box_w as f32 * upem / adv);
+    }
     let outline = |em: f32| -> Option<OutlinedGlyph> {
         let scale = PxScale::from(em * height / upem);
         font.outline_glyph(id.with_scale_and_position(scale, point(0.0, 0.0)))
@@ -168,7 +175,8 @@ fn raster(font: &FontRef, id: GlyphId, box_w: usize, ch: usize, wide: bool) -> M
     let b = g.px_bounds();
     let (gw, gh) = (b.width() as i32, b.height() as i32);
     let adv_px = adv * em / upem;
-    let x0 = ((box_w as f32 - adv_px) / 2.0 + b.min.x).round() as i32;
+    let (room, start) = if mark { (b.width(), 0.0) } else { (adv_px, b.min.x) };
+    let x0 = ((box_w as f32 - room) / 2.0 + start).round() as i32;
     let x0 = x0.min(box_w as i32 - gw).max(0);
     let base = ch as i32 - (ch as i32 / 6).max(1);
     let y0 = (base + b.min.y as i32).min(ch as i32 - gh).max(0);

@@ -6,6 +6,9 @@
 #[path = "../../src/gfx.rs"]
 mod gfx;
 #[allow(dead_code)]
+#[path = "../../src/marks.rs"]
+mod marks;
+#[allow(dead_code)]
 #[path = "../../src/prefs.rs"]
 mod prefs;
 #[allow(dead_code)]

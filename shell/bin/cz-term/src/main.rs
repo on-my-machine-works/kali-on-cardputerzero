@@ -14,6 +14,7 @@ mod fonts;
 mod gfx;
 mod glyphs;
 mod input;
+mod marks;
 mod prefs;
 mod render;
 mod save;

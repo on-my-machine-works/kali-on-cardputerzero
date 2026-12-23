@@ -381,9 +381,10 @@ fn replies_grow_with_the_input_only() {
 
 // Against termelon-vt.
 
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 struct Seen {
     ch: char,
+    marks: String,
     wide: bool,
     fg: u16,
     bg: u16,
@@ -413,14 +414,16 @@ fn ours(t: &Term, r: usize, c: usize) -> Seen {
     let cell = &t.grid[r][c];
     let ch = char::from_u32(cell.ch).unwrap_or('\u{FFFD}');
     let fg = if ch == ' ' { CSPEC_DEF_FG } else { cell.fg };
-    Seen { ch, wide: cell.attr & ATTR_WIDE != 0, fg, bg: cell.bg, attr: cell.attr & SHARED }
+    let marks = t.marks.get(cell.comb).iter().filter_map(|&m| char::from_u32(m)).collect();
+    let wide = cell.attr & ATTR_WIDE != 0;
+    Seen { ch, marks, wide, fg, bg: cell.bg, attr: cell.attr & SHARED }
 }
 
 fn theirs(e: &Emulator, r: usize, c: usize) -> Seen {
     let cell = e.cell(c as u16, r as u16).expect("inside the screen");
     let s = cell.style();
-    // Marks after the first character are a known difference (BUG(grapheme)).
-    let ch = cell.text().chars().next().unwrap_or(' ');
+    let mut text = cell.text().chars();
+    let ch = text.next().unwrap_or(' ');
     let attr = [
         (s.bold, ATTR_BOLD),
         (s.dim, ATTR_DIM),
@@ -433,6 +436,8 @@ fn theirs(e: &Emulator, r: usize, c: usize) -> Seen {
     ];
     Seen {
         ch,
+        // It has no limit.
+        marks: text.take(marks::MARKS_MAX).collect(),
         wide: cell.width() == 2,
         fg: if ch == ' ' { CSPEC_DEF_FG } else { colour(s.fg, CSPEC_DEF_FG) },
         bg: colour(s.bg, CSPEC_DEF_BG),
@@ -480,7 +485,7 @@ impl Op {
 }
 
 fn op() -> impl Strategy<Value = Op> {
-    let glyph = select("abcXYZ019 ~|é中文한😀│".chars().collect::<Vec<_>>());
+    let glyph = select("abcXYZ019 ~|é中文한😀│\u{301}\u{323}".chars().collect::<Vec<_>>());
     let count = prop_oneof![6 => 0u32..8, 1 => select(vec![53, 80, 999, 65535])];
     let place = (0u32..26, 0u32..84);
     let sgr = select(vec![
@@ -549,6 +554,9 @@ fn oracle_is_wrong(op: &Op, t: &Term) -> bool {
             let ((top, bottom), (row, origin)) = (t.margins(), t.saved_row());
             origin && !(top..=bottom).contains(&row)
         }
+        // It drops a mark in the first column. VTE joins it to the row above, if that one goes
+        // on here.
+        Op::Text(s) if s.starts_with(['\u{301}', '\u{323}']) => t.cx == 0 && !t.wrap_pending(),
         // A wide character that does not fit in the last column. No source gives the colours
         // of the blank it leaves there.
         Op::Text(s) if is_wide(s) && t.cx + 1 == t.cols && !t.wrap_pending() => true,

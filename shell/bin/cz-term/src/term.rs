@@ -5,6 +5,7 @@
 use std::collections::VecDeque;
 
 use crate::gfx::{self, Gfx, Tile};
+use crate::marks::Marks;
 use crate::sixel::Sixel;
 
 pub const MAX_COLS: usize = 80;
@@ -54,13 +55,15 @@ pub struct Cell {
     pub fg: u16,
     pub bg: u16,
     pub attr: u16,
+    /// The zero-width characters after `ch` (a list in `Term::marks`), or 0.
+    pub comb: u16,
     /// The sixel tile drawn over the cell (an id in `Gfx::tiles`), or 0.
     pub img: u32,
 }
 
 impl Cell {
     pub const BLANK: Cell =
-        Cell { ch: b' ' as u32, fg: CSPEC_DEF_FG, bg: CSPEC_DEF_BG, attr: 0, img: 0 };
+        Cell { ch: b' ' as u32, fg: CSPEC_DEF_FG, bg: CSPEC_DEF_BG, attr: 0, comb: 0, img: 0 };
 }
 
 pub type Row = [Cell; MAX_COLS];
@@ -277,6 +280,8 @@ pub struct Term {
     pub colors: Box<Colors>,
     /// Images and where they are placed.
     pub gfx: Gfx,
+    /// The combining marks that the cells name.
+    pub marks: Marks,
     sixel: Option<Box<Sixel>>,
 
     /// Bytes to write back to the program, such as a cursor position report.
@@ -340,13 +345,14 @@ impl Term {
             cell: (6, 12),
             colors: Box::new(crate::theme::Theme::KaliDark.colors()),
             gfx: Gfx::default(),
+            marks: Marks::default(),
             sixel: None,
             replies: Vec::new(),
         }
     }
 
     fn blank(&self) -> Cell {
-        Cell { ch: b' ' as u32, fg: self.cur_fg, bg: self.cur_bg, attr: 0, img: 0 }
+        Cell { fg: self.cur_fg, bg: self.cur_bg, ..Cell::BLANK }
     }
 
     pub fn sb_count(&self) -> usize {
@@ -640,9 +646,9 @@ impl Term {
     fn break_wide(&mut self, r: usize, c: usize) {
         let attr = self.grid[r][c].attr;
         if attr & ATTR_SPACER != 0 && c > 0 {
-            self.grid[r][c - 1] = Cell { ch: b' ' as u32, attr: 0, ..self.grid[r][c - 1] };
+            self.grid[r][c - 1] = Cell { ch: b' ' as u32, attr: 0, comb: 0, ..self.grid[r][c - 1] };
         } else if attr & ATTR_WIDE != 0 && c + 1 < MAX_COLS {
-            self.grid[r][c + 1] = Cell { ch: b' ' as u32, attr: 0, ..self.grid[r][c + 1] };
+            self.grid[r][c + 1] = Cell { ch: b' ' as u32, attr: 0, comb: 0, ..self.grid[r][c + 1] };
         }
     }
 
@@ -651,7 +657,7 @@ impl Term {
     fn split_wide(&mut self, r: usize, c: usize) {
         if c > 0 && c < MAX_COLS && self.grid[r][c].attr & ATTR_SPACER != 0 {
             for cell in &mut self.grid[r][c - 1..=c] {
-                *cell = Cell { ch: b' ' as u32, attr: 0, ..*cell };
+                *cell = Cell { ch: b' ' as u32, attr: 0, comb: 0, ..*cell };
             }
         }
     }
@@ -678,6 +684,30 @@ impl Term {
         }
     }
 
+    /// A zero-width character joins the character before the cursor, as in VTE and kitty. In
+    /// the first column that is the last one of the row above, if it goes on in this one.
+    fn add_mark(&mut self, mark: u32) {
+        let (mut r, mut c) = (self.cy, self.cx);
+        if !self.wrap_pending {
+            if c == 0 {
+                if r == 0 || !self.row_wrapped[r - 1] {
+                    return;
+                }
+                (r, c) = (r - 1, self.cols);
+            }
+            c -= 1;
+        }
+        if self.grid[r][c].attr & ATTR_SPACER != 0 && c > 0 {
+            c -= 1;
+        }
+        if self.marks.full() {
+            let grids = self.grid.iter().chain(self.alt_grid.iter());
+            let rows = grids.chain(self.sb.iter().map(|r| &r.cells));
+            self.marks.keep(rows.flatten().map(|c| c.comb));
+        }
+        self.grid[r][c].comb = self.marks.add(self.grid[r][c].comb, mark);
+    }
+
     fn put_cp(&mut self, cp: u32) {
         let typed = cp;
         let acs = if self.shift_out { self.g1_acs } else { self.g0_acs };
@@ -686,8 +716,9 @@ impl Term {
             1
         } else {
             match char::from_u32(cp).map(unicode_width::UnicodeWidthChar::width) {
-                // Combining marks and other zero-width characters have no cell to go in.
-                Some(Some(0)) | Some(None) => return,
+                Some(Some(0)) => return self.add_mark(cp),
+                // C1 controls are not text.
+                Some(None) => return,
                 Some(Some(w)) => w.min(2),
                 None => 1,
             }
@@ -717,7 +748,8 @@ impl Term {
         }
         self.break_wide(cy, cx);
         let attr = if width == 2 { self.cur_attr | ATTR_WIDE } else { self.cur_attr };
-        self.grid[cy][cx] = Cell { ch: cp, fg: self.cur_fg, bg: self.cur_bg, attr, img: 0 };
+        self.grid[cy][cx] =
+            Cell { ch: cp, fg: self.cur_fg, bg: self.cur_bg, attr, comb: 0, img: 0 };
         if width == 2 {
             self.break_wide(cy, cx + 1);
             self.grid[cy][cx + 1] = Cell {
@@ -725,6 +757,7 @@ impl Term {
                 fg: self.cur_fg,
                 bg: self.cur_bg,
                 attr: self.cur_attr | ATTR_SPACER,
+                comb: 0,
                 img: 0,
             };
         }
@@ -936,6 +969,21 @@ impl Term {
         self.cmds.len() - 1
     }
 
+    /// Adds the character in a cell with its marks, as text to copy or save. Hidden ones are
+    /// spaces, and the right half of a wide one is nothing.
+    pub fn push_text(&self, out: &mut String, cell: &Cell) {
+        if cell.attr & ATTR_SPACER != 0 {
+            return;
+        }
+        let ch = char::from_u32(cell.ch).unwrap_or(char::REPLACEMENT_CHARACTER);
+        if cell.attr & ATTR_INVIS != 0 || ch.is_control() {
+            out.push(' ');
+            return;
+        }
+        out.push(ch);
+        out.extend(self.marks.get(cell.comb).iter().filter_map(|&m| char::from_u32(m)));
+    }
+
     /// The text of the cells, from the oldest row still there and up to `max_bytes`.
     pub fn extract_clean_span(
         &self,
@@ -958,17 +1006,12 @@ impl Term {
             let len = if row.wrapped { limit } else { trimmed_len(row.cells, limit) };
             let from = if abs == first { start_col.min(len) } else { 0 };
             for cell in &row.cells[from..len] {
-                if cell.attr & ATTR_SPACER != 0 {
-                    continue;
+                let end = out.len();
+                self.push_text(&mut out, cell);
+                if max_bytes.is_some_and(|cap| out.len() > cap) {
+                    out.truncate(end);
+                    return Some(out);
                 }
-                let ch = char::from_u32(cell.ch).unwrap_or(char::REPLACEMENT_CHARACTER);
-                let out_ch = if cell.attr & ATTR_INVIS != 0 || ch.is_control() { ' ' } else { ch };
-                if let Some(cap) = max_bytes {
-                    if out.len() + out_ch.len_utf8() > cap {
-                        return Some(out);
-                    }
-                }
-                out.push(out_ch);
             }
             if !row.wrapped || abs == last {
                 if let Some(cap) = max_bytes {
@@ -1925,7 +1968,7 @@ impl Term {
 /// It tells any program what other programs printed, so a release build must not have it.
 #[cfg(feature = "test-queries")]
 impl Term {
-    /// The checksum is the negated 16-bit sum of the characters, as on a VT420 and in
+    /// The checksum is the negated 16-bit sum of the characters and their marks, as on a VT420 and in
     /// xterm before patch 279. An erased cell counts as a space. Attributes are left out,
     /// because esctest2 compares characters only.
     fn rect_checksum(&mut self, buf: &[u8], fin: u8) {
@@ -1940,7 +1983,10 @@ impl Term {
         let mut sum = 0u16;
         for r in top..=bottom {
             for c in left..=right {
-                sum = sum.wrapping_add(self.grid[r - 1][c - 1].ch as u16);
+                let cell = &self.grid[r - 1][c - 1];
+                let marks = self.marks.get(cell.comb).iter();
+                sum =
+                    marks.fold(sum.wrapping_add(cell.ch as u16), |s, &m| s.wrapping_add(m as u16));
             }
         }
         // run-conformance.sh looks for this text in the release build.
@@ -1959,7 +2005,8 @@ pub struct VRow<'a> {
 }
 
 pub fn trimmed_len(row: &[Cell], max_c: usize) -> usize {
-    row.iter().take(max_c).rposition(|c| c.ch != b' ' as u32 && c.ch != 0).map_or(0, |i| i + 1)
+    let text = |c: &Cell| (c.ch != b' ' as u32 && c.ch != 0) || c.comb != 0;
+    row.iter().take(max_c).rposition(text).map_or(0, |i| i + 1)
 }
 
 /// CSI parameters: numbers split by `;` or `:`, an empty field is 0, a trailing
@@ -2196,7 +2243,7 @@ mod tests {
         // Writing over one half blanks the other.
         t.feed(b"\x1b[1;3Hx");
         assert_eq!((t.grid[0][1].ch, t.grid[0][1].attr), (b' ' as u32, 0));
-        // Zero-width characters are dropped.
+        // Zero-width characters take no cell.
         t.feed("\x1b[2;1H\u{200d}\u{fe0f}".as_bytes());
         assert_eq!(t.grid[1][0].ch, 0x6587);
     }
@@ -2290,7 +2337,7 @@ mod tests {
     }
 
     #[test]
-    fn line_drawing_and_dropped_marks() {
+    fn line_drawing_and_marks() {
         let mut t = Term::new(6, 1);
         t.feed(b"\x1b(0qx\x1b(Be\xcc\x81!");
         let row: Vec<u32> = t.grid[0][..4].iter().map(|c| c.ch).collect();
@@ -2314,6 +2361,16 @@ mod tests {
         assert_eq!(parse_params(b";"), vec![0]);
         assert_eq!(parse_params(b"38:2:1:2:3"), vec![38, 2, 1, 2, 3]);
         assert_eq!(parse_params(b"99999999999"), vec![i32::MAX]);
+    }
+
+    /// xterm adds the combining marks too (`xtermCheckRect`).
+    #[cfg(feature = "test-queries")]
+    #[test]
+    fn the_checksum_counts_the_marks() {
+        let mut t = Term::new(10, 1);
+        t.feed("e\u{301}\x1b[1;1;1;1;1;1*y".as_bytes());
+        let sum = (0x65u16 + 0x301).wrapping_neg();
+        assert_eq!(String::from_utf8_lossy(&t.replies), format!("\x1bP1!~{sum:04X}\x1b\\"));
     }
 
     /// Random bytes, sizes and resizes must never panic.

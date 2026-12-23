@@ -3,7 +3,7 @@
 
 use crate::deck::{logical_line, Deck, Mode, HELP_KEYS, HELP_SOFTKEYS, HELP_TABS, HELP_TOGGLES};
 use crate::fonts::{PROFONT_6X11, PROFONT_6X12, PROFONT_7X15};
-use crate::gfx::{Gfx, Tile};
+use crate::gfx::Tile;
 use crate::glyphs::{Fallback, Mask};
 use crate::prefs::{calc_geom, Font, Geom, Prefs, BOT_BAR_H, LCD_H, LCD_W, TOP_BAR_H};
 use crate::sessions::{path_tail, Picker, Row, State, PICKER_ROWS};
@@ -113,8 +113,8 @@ impl Canvas {
 
     /// `count` cells of a row from pixel (`x0`, `py`); cells past the end of `cells`
     /// are blank. A double-width character draws over its spacer; a half whose other
-    /// half is gone (or off the view) draws as a blank. Sixel tiles from `gfx` go
-    /// over their cells.
+    /// half is gone (or off the view) draws as a blank. The combining marks and the sixel
+    /// tiles, which go over their cells, are in `t`.
     #[allow(clippy::too_many_arguments)]
     pub fn draw_row(
         &mut self,
@@ -125,10 +125,10 @@ impl Canvas {
         cells: &[Cell],
         count: usize,
         cursor: Option<usize>,
-        gfx: Option<&Gfx>,
+        t: Option<&Term>,
     ) {
-        self.draw_row_text(x0, py, font, th, cells, count, cursor);
-        let Some(gfx) = gfx.filter(|g| !g.tiles.is_empty()) else { return };
+        self.draw_row_text(x0, py, font, th, cells, count, cursor, t);
+        let Some(gfx) = t.map(|t| &t.gfx).filter(|g| !g.tiles.is_empty()) else { return };
         let s = font.spec();
         for (c, cell) in cells.iter().take(count).enumerate() {
             if let Some(tile) = gfx.tiles.get(&cell.img).filter(|_| cell.img != 0) {
@@ -160,6 +160,7 @@ impl Canvas {
         cells: &[Cell],
         count: usize,
         cursor: Option<usize>,
+        t: Option<&Term>,
     ) {
         let cw = font.spec().cw as i32;
         let mut c = 0;
@@ -168,7 +169,7 @@ impl Canvas {
             let x = x0 + c as i32 * cw;
             if cell.attr & ATTR_SPACER != 0 {
                 let blank = Cell { ch: b' ' as u32, attr: cell.attr & !ATTR_SPACER, ..cell };
-                self.draw_cell(x, py, font, th, &blank, cursor == Some(c), 1);
+                self.draw_cell(x, py, font, th, &blank, &[], cursor == Some(c), 1);
                 c += 1;
                 continue;
             }
@@ -177,12 +178,14 @@ impl Canvas {
                 && cells.get(c + 1).is_some_and(|n| n.attr & ATTR_SPACER != 0);
             let span = if pair { 2 } else { 1 };
             let on_cursor = cursor == Some(c) || (pair && cursor == Some(c + 1));
-            self.draw_cell(x, py, font, th, &cell, on_cursor, span);
+            let marks = t.map_or(&[][..], |t| t.marks.get(cell.comb));
+            self.draw_cell(x, py, font, th, &cell, marks, on_cursor, span);
             c += span as usize;
         }
     }
 
-    /// One cell at pixel (`px`, `py`), `span` cells wide (2 for a double-width pair).
+    /// One cell at pixel (`px`, `py`), `span` cells wide (2 for a double-width pair), with
+    /// its combining marks.
     #[allow(clippy::too_many_arguments)]
     pub fn draw_cell(
         &mut self,
@@ -191,6 +194,7 @@ impl Canvas {
         font: Font,
         th: Theme,
         c: &Cell,
+        marks: &[u32],
         cursor: bool,
         span: i32,
     ) {
@@ -319,6 +323,12 @@ impl Canvas {
                 Some(m) => self.draw_mask(px, py, &m, cw * span, fg, c.attr),
                 // No font has it: an empty box, as other terminals draw.
                 None => self.draw_rect(px + 1, py + 2, cw * span - 2, ch - 4, fg),
+            }
+        }
+        for &mark in marks.iter().filter(|&&m| !is_invisible(m)) {
+            // Without a glyph there is nothing to see, not even the box above.
+            if let Some(m) = self.glyphs.get(mark, cw as usize, ch as usize, span as usize) {
+                self.draw_mask(px, py, &m, cw * span, fg, c.attr);
             }
         }
         self.decorations(px, py, cw * span, ch, c.attr, fg);
@@ -774,7 +784,7 @@ impl Canvas {
                 let line = logical_line(t, start);
                 let from = d.pan_x.min(line.cells.len());
                 let cells = &line.cells[from..];
-                self.draw_row(xpad, py, prefs.font, th, cells, g.cols, None, Some(&t.gfx));
+                self.draw_row(xpad, py, prefs.font, th, cells, g.cols, None, Some(t));
                 if line.cells.len() > d.pan_x + g.cols {
                     self.fill_rect(LCD_W as i32 - 2, py + 1, 2, ch - 2, th.chrome().accent);
                 }
@@ -792,7 +802,7 @@ impl Canvas {
                 let live_gr = if t.in_alt { vrow } else { vrow - t.sb_count() as isize };
                 let cursor = (!is_deck && t.cursor_vis && live_gr == t.cy as isize).then_some(t.cx);
                 let cells = row.as_ref().map_or(&[][..], |rw| rw.cells);
-                self.draw_row(xpad, py, prefs.font, th, cells, g.cols, cursor, Some(&t.gfx));
+                self.draw_row(xpad, py, prefs.font, th, cells, g.cols, cursor, Some(t));
                 if let Some(rw) = row.filter(|_| prefs.show_marks && !t.in_alt) {
                     self.cmd_gutter(py, ch, prefs.font, th, t, rw.marks, rw.cmd_id);
                 }
@@ -891,10 +901,28 @@ impl Canvas {
                 &ov.grid[r][..ov.cols],
                 ov.cols,
                 cursor,
-                Some(&ov.gfx),
+                Some(ov),
             );
         }
     }
+}
+
+/// Zero-width characters that only change how others look: joiners, variation selectors, tags.
+/// Fonts give some of them a picture, which is for editors. The vowels and finals of a Hangul
+/// syllable are here too, because their glyphs only fit in a font that joins them.
+fn is_invisible(mark: u32) -> bool {
+    matches!(
+        mark,
+        0xAD | 0x34F
+            | 0x1160..=0x11FF
+            | 0x200B..=0x200F
+            | 0x202A..=0x202E
+            | 0x2060..=0x206F
+            | 0xD7B0..=0xD7FF
+            | 0xFE00..=0xFE0F
+            | 0xFEFF
+            | 0xE0000..=0xE0FFF
+    )
 }
 
 /// The parts `mix565` weighs two colours in.
@@ -949,5 +977,38 @@ mod phone_tests {
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod mark_tests {
+    use super::*;
+
+    /// The pixels of the first cells of a row that holds `s`.
+    fn drawn(s: &str) -> Vec<u16> {
+        let mut t = Term::new(53, 1);
+        t.feed(s.as_bytes());
+        let mut canvas = Canvas::default();
+        let cells = &t.grid[0][..t.cols];
+        canvas.draw_row(0, 0, Font::Pf12, Theme::KaliDark, cells, t.cols, None, Some(&t));
+        canvas.buf
+    }
+
+    #[test]
+    fn marks_without_a_picture_change_nothing() {
+        for (plain, marked) in [("❤x", "❤\u{fe0f}x"), ("ex", "e\u{200d}\u{e0067}x")] {
+            assert!(drawn(plain) == drawn(marked), "{marked:?}");
+        }
+    }
+
+    #[test]
+    fn a_mark_is_drawn_over_its_character_only() {
+        if crate::glyphs::Fallback::default().get(0x301, 6, 12, 1).is_none() {
+            return;
+        }
+        let (plain, marked) = (drawn("aeb"), drawn("ae\u{301}b"));
+        let changed: Vec<usize> = (0..plain.len()).filter(|&i| plain[i] != marked[i]).collect();
+        assert!(!changed.is_empty());
+        assert!(changed.iter().all(|i| (6..12).contains(&(i % LCD_W)) && i / LCD_W < 12));
     }
 }

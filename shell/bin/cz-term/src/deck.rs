@@ -300,6 +300,7 @@ pub fn export_rows(t: &Term, v_start: usize, v_end: usize) -> Option<(Vec<u8>, u
                 out.extend_from_slice(sgr_for(fg, bg, attr).as_bytes());
             }
             push_utf8(&mut out, if c.ch == 0 { b' ' as u32 } else { c.ch });
+            t.marks.get(c.comb).iter().for_each(|&m| push_utf8(&mut out, m));
         }
         if fg != CSPEC_DEF_FG || bg != CSPEC_DEF_BG || attr != 0 {
             out.extend_from_slice(b"\x1b[0m");
@@ -371,6 +372,17 @@ mod tests {
         let (buf, cap) = export_cmd_or_all(&t, &Deck::default(), false).unwrap();
         assert_eq!(cap, "[#20 exit:1] cmd19");
         assert_eq!(String::from_utf8(buf).unwrap(), "\x1b[0;31mout19\x1b[0m\n");
+    }
+
+    #[test]
+    fn exports_combining_marks() {
+        let mut t = Term::new(20, 3);
+        t.feed("e\u{301} 中\u{323}x".as_bytes());
+        let (buf, _) = export_rows(&t, 0, 0).unwrap();
+        assert_eq!(
+            crate::save::strip_ansi(std::str::from_utf8(&buf).unwrap()),
+            "e\u{301} 中\u{323}x\n"
+        );
     }
 
     #[test]
