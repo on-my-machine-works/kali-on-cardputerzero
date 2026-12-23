@@ -893,6 +893,8 @@ impl Term {
 
     /// A zero-width character joins the character before the cursor, as in VTE and kitty. In
     /// the first column that is the last one of the row above, if it goes on in this one.
+    // `put_cp` runs for every character, and this does not.
+    #[inline(never)]
     fn add_mark(&mut self, mark: u32) {
         let (mut r, mut c) = (self.cy, self.cx);
         if !self.wrap_pending {
