@@ -299,7 +299,6 @@ pub fn is_shipped_m5_package(pkg: &str, stem: &str) -> bool {
         || p == "cz-rpi-libcamera"
         || p.starts_with("m5cardputerzero-")
         || p.starts_with("kali-")
-        || p.starts_with("cz-")
 }
 
 fn is_known_preinstalled_stem(stem: &str) -> bool {
@@ -553,7 +552,8 @@ fn read_desktop_entry(
     });
 
     let pkg_meta = match cached {
-        Some(c) => c,
+        // By today's rule, not the one of the version that kept it.
+        Some(c) => CachedPkgMeta { shipped: is_shipped_m5_package(&c.pkg_name, &stem), ..c },
         None => {
             let (pkg_name, section, installed_bytes) = query_dpkg_owner(path);
             let shipped = is_shipped_m5_package(&pkg_name, &stem);
@@ -1192,6 +1192,9 @@ Exec=/bin/false
         assert!(!is_shipped_m5_package("2048", "2048"));
         assert!(!is_shipped_m5_package("asciicam", "asciicam"));
         assert!(!is_shipped_m5_package("aprszero", "aprszero"));
+        // Ours has this name, and so have a dozen apps in the store.
+        assert!(is_shipped_m5_package("cz-rpi-libcamera", ""));
+        assert!(!is_shipped_m5_package("cz-audiobook", "cz-audiobook"));
     }
 
     #[test]
