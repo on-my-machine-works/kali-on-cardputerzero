@@ -7503,8 +7503,7 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
                 // and terminals burn 0.0% CPU while hidden or while the LCD is asleep,
                 // resuming immediately via SIGCONT when focused or shown in the deck.
                 let (dir, pid) = (host.display().0, app.session.pid());
-                let bg_active =
-                    app.audio || app.is_bundle || cz::app_notes::wants_active(dir, pid);
+                let bg_active = app.audio || app.is_bundle || cz::app_notes::wants_active(dir, pid);
                 if app.placed && !bg_active {
                     cz::app_notes::tell_hidden(dir, pid, !visible, &mut app.told_hidden);
                     let now = Instant::now();

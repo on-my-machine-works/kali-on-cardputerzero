@@ -575,9 +575,8 @@ mod tests {
         m.tick(Duration::from_millis(50));
         draw(&ui, &mut m);
         ui.show().expect("show");
-        let frame_bytes = usize::from(flipctl_app::theme::PANEL_W)
-            * usize::from(flipctl_app::theme::PANEL_H)
-            * 3;
+        let frame_bytes =
+            usize::from(flipctl_app::theme::PANEL_W) * usize::from(flipctl_app::theme::PANEL_H) * 3;
         let frame = flipctl_app::render::frame(&window);
         assert_eq!(frame.len(), frame_bytes);
 

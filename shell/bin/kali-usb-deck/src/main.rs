@@ -80,9 +80,8 @@ mod tests {
 
     #[test]
     fn renders_every_page_app_320x170() {
-        let frame_bytes = usize::from(flipctl_app::theme::PANEL_W)
-            * usize::from(flipctl_app::theme::PANEL_H)
-            * 3;
+        let frame_bytes =
+            usize::from(flipctl_app::theme::PANEL_W) * usize::from(flipctl_app::theme::PANEL_H) * 3;
         let usb_frame = flipctl_pages::shot(UsbArsenal::new(), flipctl_app::Status::default());
         assert_eq!(usb_frame.len(), frame_bytes);
 

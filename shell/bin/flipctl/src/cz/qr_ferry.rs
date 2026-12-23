@@ -1187,8 +1187,12 @@ mod tests {
                     QR_CANVAS_Y + frame.inset_px + frame.modules as u32 * frame.module_px;
                 let right_px =
                     QR_CANVAS_X + frame.inset_px + frame.modules as u32 * frame.module_px;
-                assert!(bottom_px + QUIET_MODULES * frame.module_px <= u32::from(flipper_ui::PANEL_H));
-                assert!(right_px + QUIET_MODULES * frame.module_px <= u32::from(flipper_ui::PANEL_H));
+                assert!(
+                    bottom_px + QUIET_MODULES * frame.module_px <= u32::from(flipper_ui::PANEL_H)
+                );
+                assert!(
+                    right_px + QUIET_MODULES * frame.module_px <= u32::from(flipper_ui::PANEL_H)
+                );
             }
         }
 
