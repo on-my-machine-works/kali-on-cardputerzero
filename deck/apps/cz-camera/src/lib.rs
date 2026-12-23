@@ -345,7 +345,8 @@ impl Inner {
         }
     }
 
-    fn check_storage(&mut self) -> Storage {
+    /// The flag says that the folder changed: a session started or ended.
+    fn check_storage(&mut self) -> (Storage, bool) {
         let store = match Store::open() {
             Ok(store) => store,
             Err(e) => {
@@ -353,23 +354,24 @@ impl Inner {
                 if let Ok(mut exit) = EXIT.lock() {
                     exit.store = None;
                 }
-                return Storage::Blocked(cz_kit::system::save_error("Storage", &e.to_string(), 34));
+                let why = cz_kit::system::save_error("Storage", &e.to_string(), 34);
+                return (Storage::Blocked(why), false);
             }
         };
-        if self
+        let moved = self
             .store
             .as_ref()
-            .is_none_or(|current| !current.same_directory(&store))
-        {
+            .is_some_and(|current| !current.same_directory(&store));
+        if moved || self.store.is_none() {
             if let Ok(mut exit) = EXIT.lock() {
                 exit.store = Some(store.clone());
             }
             self.store = Some(store);
         }
         if cz_hub::vault::state() == cz_hub::vault::State::Open {
-            Storage::Vault
+            (Storage::Vault, moved)
         } else {
-            Storage::Local
+            (Storage::Local, moved)
         }
     }
 
@@ -457,7 +459,11 @@ impl Inner {
         }
         self.ticks += 1;
         if self.ticks.is_multiple_of(10) {
-            let storage = self.check_storage();
+            let (storage, moved) = self.check_storage();
+            if moved {
+                // Drops what belongs to the old folder. The next message lists the new one.
+                self.apply(Msg::Storage(Storage::Blocked("Session changed".into())));
+            }
             if storage != self.model.storage {
                 self.apply(Msg::Storage(storage));
             }
@@ -611,7 +617,7 @@ impl App {
             hidden: false,
             ticks: 0,
         };
-        inner.model.storage = inner.check_storage();
+        inner.model.storage = inner.check_storage().0;
         inner.render();
         INNER.with(|c| *c.borrow_mut() = Some(inner));
         let tick = slint::Timer::default();

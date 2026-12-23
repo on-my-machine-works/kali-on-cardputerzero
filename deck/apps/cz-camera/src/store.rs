@@ -1,4 +1,4 @@
-//! Photos and their sidecars in `~/captures/photos`. A photo `X.jpg` owns `X.json`
+//! Photos and their sidecars in `~/captures/photos`, or in the active session. A photo `X.jpg` owns `X.json`
 //! (tag, target, barcode) and `X.opus` (voice memo): the shared name is the link.
 //!
 //! Every file is written as `.tmp-<pid>-<n>` next to its place, synced, then renamed.
@@ -169,13 +169,16 @@ impl Store {
     pub fn open() -> io::Result<Self> {
         #[cfg(debug_assertions)]
         if let Some(dir) = std::env::var_os("CZ_CAPTURES_DIR") {
-            return Self::at(Path::new(&dir));
+            return Self::at(Path::new(&dir), None);
         }
         cz_hub::vault::check()?;
-        Self::at(Path::new("/home/kali/captures"))
+        Self::at(
+            Path::new("/home/kali/captures"),
+            cz_hub::session::active_session().as_deref(),
+        )
     }
 
-    fn at(captures: &Path) -> io::Result<Self> {
+    fn at(captures: &Path, session: Option<&str>) -> io::Result<Self> {
         let root = directory(captures)?;
         let meta = root.metadata()?;
         if meta.mode() & 0o200 == 0 {
@@ -184,13 +187,18 @@ impl Store {
                 cz_hub::vault::LOCKED,
             ));
         }
-        let path = pinned(&root).join("photos");
-        match fs::DirBuilder::new().mode(0o700).create(&path) {
-            Ok(()) => root.sync_all()?,
-            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {}
-            Err(e) => return Err(e),
+        let mut held = root;
+        let parts = session.map(|name| ["sessions", name, "artifacts"]);
+        for part in parts.iter().flatten().copied().chain(["photos"]) {
+            let path = pinned(&held).join(part);
+            match fs::DirBuilder::new().mode(0o700).create(&path) {
+                Ok(()) => held.sync_all()?,
+                Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {}
+                Err(e) => return Err(e),
+            }
+            held = directory(&path)?;
         }
-        let held = Arc::new(directory(&path)?);
+        let held = Arc::new(held);
         let photos = held.metadata()?;
         if photos.dev() != meta.dev() {
             return Err(io::ErrorKind::PermissionDenied.into());
@@ -428,7 +436,7 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("cz-camera-{name}-{}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir(&dir).unwrap();
-        Store::at(&dir).unwrap()
+        Store::at(&dir, None).unwrap()
     }
 
     fn photo(store: &Store, base: &str, side: &Sidecar) -> String {
@@ -462,10 +470,17 @@ mod tests {
         let path = base.join("photos");
         fs::rename(&path, base.join("other")).unwrap();
         std::os::unix::fs::symlink("other", &path).unwrap();
-        assert!(Store::at(&base).is_err());
+        assert!(Store::at(&base, None).is_err());
+        let session = Store::at(&base, Some("ops-1")).unwrap();
+        assert!(base.join("sessions/ops-1/artifacts/photos").is_dir());
+        assert!(session.same_directory(&Store::at(&base, Some("ops-1")).unwrap()));
+        assert!(!session.same_directory(&s));
+        fs::create_dir(base.join("elsewhere")).unwrap();
+        std::os::unix::fs::symlink("../elsewhere", base.join("sessions/ops-2")).unwrap();
+        assert!(Store::at(&base, Some("ops-2")).is_err());
         fs::set_permissions(&base, fs::Permissions::from_mode(0o500)).unwrap();
         assert_eq!(
-            Store::at(&base).unwrap_err().to_string(),
+            Store::at(&base, None).unwrap_err().to_string(),
             cz_hub::vault::LOCKED
         );
         fs::set_permissions(&base, fs::Permissions::from_mode(0o700)).unwrap();
