@@ -624,36 +624,67 @@ impl Term {
         self.clear_region(0, 0, self.rows - 1, MAX_COLS - 1);
     }
 
-    /// Changes the grid size. Rows that no longer fit move into the scrollback.
+    /// Changes the grid size.
+    ///
+    /// Fewer rows: those above the cursor go into the scrollback until its line fits, and what
+    /// is below that line and does not fit is lost, as in xterm and VTE. More rows: blank ones
+    /// come in below, as in xterm and by default in kitty. VTE takes old ones back.
     pub fn resize(&mut self, cols: usize, rows: usize) -> bool {
         let cols = cols.clamp(1, MAX_COLS);
         let rows = rows.clamp(1, MAX_ROWS);
         if cols == self.cols && rows == self.rows {
             return false;
         }
-        let old_rows = self.rows;
-        if self.cy >= rows {
-            let shift = self.cy - (rows - 1);
-            self.scroll_up(0, old_rows - 1, shift);
-            self.cy = rows - 1;
-        } else if rows > old_rows {
-            let bl = self.blank();
-            for r in old_rows..rows {
-                self.grid[r] = [bl; MAX_COLS];
-                self.row_wrapped[r] = false;
+        if cols != self.cols {
+            self.cut_columns(cols);
+        }
+        self.change_rows(rows);
+        self.scroll_top = 0;
+        self.scroll_bot = rows - 1;
+        true
+    }
+
+    fn change_rows(&mut self, rows: usize) {
+        let old = self.rows;
+        if rows < old {
+            let mut end = self.cy + 1;
+            while end < old && self.row_wrapped[end - 1] {
+                end += 1;
+            }
+            let shift = end.saturating_sub(rows).min(self.cy);
+            self.scroll_up(0, old - 1, shift);
+            self.cy -= shift;
+            // The line can be longer than the screen.
+            self.row_wrapped[rows - 1] = false;
+        }
+        for r in old..rows {
+            self.grid[r] = [Cell::BLANK; MAX_COLS];
+            self.row_wrapped[r] = false;
+            // These two are the main screen's.
+            if !self.in_alt {
                 self.row_marks[r] = 0;
                 self.row_cmd_id[r] = self.active_cmd_id as i16;
             }
         }
-        if self.cx >= cols {
-            self.cx = cols - 1;
-        }
-        self.cols = cols;
         self.rows = rows;
-        self.scroll_top = 0;
-        self.scroll_bot = rows - 1;
+    }
+
+    /// Changes the width and leaves each row where it is. What a narrower screen cuts off is
+    /// gone, and does not come back when it gets wider.
+    fn cut_columns(&mut self, cols: usize) {
+        let kept = cols.min(self.cols);
+        for r in 0..self.rows {
+            self.split_wide(r, kept);
+            self.grid[r][kept..].fill(Cell::BLANK);
+        }
+        self.row_wrapped = [false; MAX_ROWS];
+        if self.wrap_pending && cols > self.cols {
+            // There is a column after the last character now.
+            self.cx += 1;
+        }
+        self.cx = self.cx.min(cols - 1);
         self.wrap_pending = false;
-        true
+        self.cols = cols;
     }
 
     /// Blanks the other half of a double-width character at (`r`, `c`), which is

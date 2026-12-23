@@ -1194,7 +1194,6 @@ fn a_resize_resets_the_margins_and_keeps_the_cursor_inside() {
 /// STD-070 does not list a change of rows as a reset of the LCF, and the cursor is still
 /// in the last column. Showing the bars must not make the next character replace the last.
 #[test]
-#[ignore = "BUG(resize): a change of rows drops wrap_pending, term.rs:516"]
 fn a_change_of_rows_keeps_the_pending_wrap() {
     let mut t = Term::new(53, 14);
     t.feed(line(53).as_bytes());
@@ -1203,10 +1202,45 @@ fn a_change_of_rows_keeps_the_pending_wrap() {
     assert_eq!((text(&t, 0), text(&t, 1)), (line(53), "Z".into()), "{}", snapshot(&t));
 }
 
+/// VTE (`screen_set_size`, `doc/rewrap.txt`) and xterm: the rows above the cursor go into the
+/// scrollback until its line fits, and what is below that line is lost when it does not.
+#[test]
+fn a_lower_screen_keeps_the_line_of_the_cursor() {
+    let full: String = (0..14).map(|n| format!("\x1b[{};1Hrow {n}", n + 1)).collect();
+    for (at, saved, first, y) in [("14;3H", 1, "row 1", 12), ("5;3H", 0, "row 0", 4)] {
+        let mut t = Term::new(53, 14);
+        t.feed(format!("{full}\x1b[{at}").as_bytes());
+        t.resize(53, 13);
+        assert_eq!((t.sb_count(), text(&t, 0), t.cy), (saved, first.into(), y));
+        // The new row is blank, and nothing moves.
+        t.resize(53, 14);
+        assert_eq!((t.sb_count(), text(&t, 13), t.cy), (saved, String::new(), y));
+    }
+    // The cursor is in the first row of a line that needs three.
+    let mut t = Term::new(53, 14);
+    t.feed(format!("{full}\x1b[12;1H{}\x1b[12;1H", line(150)).as_bytes());
+    t.resize(53, 12);
+    assert_eq!((t.sb_count(), t.cy, text(&t, 11)), (2, 9, line(150)[106..].into()));
+}
+
+/// The command marks are the main screen's: the alternate one has none.
+#[test]
+fn a_resize_on_the_alternate_screen_keeps_the_command_marks() {
+    let mut t = Term::new(53, 14);
+    t.feed(b"\x1b[14;1H\x1b]133;A\x07$ ");
+    let marks = (t.row_marks, t.row_cmd_id);
+    t.feed(b"\x1b[?1049h");
+    t.resize(53, 12);
+    t.resize(80, 24);
+    t.resize(53, 14);
+    t.feed(b"\x1b[?1049l");
+    assert_eq!((t.row_marks, t.row_cmd_id), marks);
+    assert_eq!(text(&t, 13), "$");
+}
+
 /// The cursor is after the last character. On a wider screen that is a real column, so the
 /// next character goes there, as in VTE and kitty, and does not replace the last one.
 #[test]
-#[ignore = "BUG(resize): a wider screen puts the cursor on the last character, term.rs:516"]
 fn a_wider_screen_continues_after_a_full_row() {
     let mut t = Term::new(53, 12);
     t.feed(line(53).as_bytes());
@@ -1218,7 +1252,6 @@ fn a_wider_screen_continues_after_a_full_row() {
 /// ECMA-48 8.3.39: ED 2 erases the page. What a narrower screen hides must not come back
 /// after it.
 #[test]
-#[ignore = "BUG(resize): columns past the width keep old text, term.rs:395"]
 fn erased_text_does_not_come_back_on_a_wider_screen() {
     let mut t = Term::new(53, 12);
     t.feed(line(53).as_bytes());
@@ -1230,7 +1263,6 @@ fn erased_text_does_not_come_back_on_a_wider_screen() {
 
 /// UAX #11: a narrower screen that cuts a wide character cannot show half of it.
 #[test]
-#[ignore = "BUG(wide): a narrower screen cuts a wide character in half, term.rs:489"]
 fn a_narrower_screen_leaves_no_half_character() {
     let mut t = Term::new(53, 12);
     t.feed("\x1b[1;45H中\r\n".as_bytes());
