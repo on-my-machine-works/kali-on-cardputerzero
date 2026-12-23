@@ -542,10 +542,10 @@ impl Term {
         }
     }
 
+    /// DECSTR: the modes, the margins and the pen go back to their defaults. The text and the
+    /// cursor stay. The VT510 turns autowrap off here; xterm and VTE turn it on.
     fn soft_reset(&mut self) {
-        self.cx = 0;
-        self.cy = 0;
-        self.saved = [SavedCursor::HOME; 2];
+        self.saved[self.in_alt as usize] = SavedCursor::HOME;
         self.cur_fg = CSPEC_DEF_FG;
         self.cur_bg = CSPEC_DEF_BG;
         self.cur_attr = 0;
@@ -554,11 +554,19 @@ impl Term {
         self.cursor_vis = true;
         self.app_cursor = false;
         self.autowrap = true;
-        self.wrap_pending = false;
-        self.in_alt = false;
         self.g0_acs = false;
         self.g1_acs = false;
         self.shift_out = false;
+    }
+
+    /// RIS: the state after power-up, on an empty normal screen. Only the scrollback stays.
+    fn full_reset(&mut self) {
+        self.in_alt = false;
+        self.soft_reset();
+        self.saved = [SavedCursor::HOME; 2];
+        self.cx = 0;
+        self.cy = 0;
+        self.wrap_pending = false;
         self.gfx.reset();
         self.clear_region(0, 0, self.rows - 1, MAX_COLS - 1);
     }
@@ -1123,7 +1131,11 @@ impl Term {
             }
             return;
         }
-        // Sequences with intermediate bytes (' ', '$', '"', '\'', '*', '+') are ignored.
+        if buf == b"!" && fin == b'p' {
+            self.soft_reset();
+            return;
+        }
+        // Other sequences with intermediate bytes (' ', '$', '"', '\'', '*', '+') are ignored.
         if buf.iter().any(|b| (0x20..=0x2F).contains(b)) {
             #[cfg(feature = "test-queries")]
             self.rect_checksum(buf, fin);
@@ -1395,7 +1407,7 @@ impl Term {
                 self.wrap_pending = false;
                 self.index_down();
             }
-            b'c' => self.soft_reset(),
+            b'c' => self.full_reset(),
             _ => {}
         }
     }

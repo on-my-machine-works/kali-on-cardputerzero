@@ -91,8 +91,8 @@ run_wraptest() {
     return "$bad"
 }
 
-# One esctest2 test in a terminal of its own. DECSTR does not work yet (it is one of the known
-# bugs), so in a shared terminal the margins and modes of a test would reach the next one.
+# One esctest2 test in a terminal of its own, so they can run at the same time and none sees
+# what another one left.
 esctest2_one() {
     local log="$work/esctest2/$1.log"
     # Without --xterm-reverse-wrap it wants what xterm did before version 383.

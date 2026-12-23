@@ -945,12 +945,30 @@ fn ris_on_the_alternate_screen_gives_the_normal_size_back() {
 /// VT510 DECSTR: a soft reset ends insert mode, the margins and the colours, and shows the
 /// cursor. terminfo has it in `is2` and `rs2`, so `tput init` and `tput reset` rely on it.
 #[test]
-#[ignore = "BUG(reset): DECSTR (CSI ! p) is not supported, term.rs:993"]
 fn decstr_resets_the_margins_the_pen_and_the_cursor() {
     let mut t = with_margins(12);
     t.feed(b"\x1b[?25l\x1b[1;31m\x1b[!pX");
     assert_eq!((t.margins(), t.cursor_vis), ((0, 11), true));
     assert_eq!((t.grid[0][0].fg, t.grid[0][0].attr), (term::CSPEC_DEF_FG, 0));
+}
+
+/// VT510 DECSTR: the saved cursor is the home position after it, and neither the text nor the
+/// cursor moves. xterm and VTE turn autowrap on, and xterm keeps the wrap that is pending.
+#[test]
+fn decstr_keeps_the_screen_and_forgets_the_saved_cursor() {
+    changes_nothing("\x1b[!p");
+    let mut t = with_margins(12);
+    t.feed(b"\x1b[4;5H\x1b[1m\x1b)0\x0e\x1b7\x1b[?1h\x1b[?7l\x1b[!pq");
+    assert_eq!((text(&t, 3), cursor(&t), t.app_cursor), ("3   q".into(), (5, 3, false), false));
+    t.feed(format!("\x1b8{}Z", line(53)).as_bytes());
+    assert_eq!((text(&t, 0), t.grid[1][0].ch), (line(53), 'Z' as u32));
+}
+
+/// xterm resets the saved cursor of the screen that shows. The one that mode 1049 saved is
+/// still there when a program ends.
+#[test]
+fn decstr_on_the_alternate_screen_keeps_the_cursor_of_the_normal_one() {
+    changes_nothing("\x1b[?1049h\x1b[!p\x1b[?1049l");
 }
 
 // Resizing: the font and bar shortcuts, and a TUI that opens.
