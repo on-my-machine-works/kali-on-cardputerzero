@@ -36,7 +36,7 @@ fn subghz_progressive_flow_and_shots() {
     std::env::set_var("CZ_STEALTH", "off");
     std::env::set_var("CZ_THEME", "kali-dark");
 
-    // Stage 0a: 14P Cap UART conflict with GPIO14 RF_SW0.
+    // 14P Cap UART conflict with GPIO14 RF_SW0.
     std::env::set_var("CZ_MOCK_PREFLIGHT", "uart-conflict");
     {
         let app = cz_subghz::App::new().unwrap();
@@ -84,12 +84,12 @@ fn subghz_progressive_flow_and_shots() {
     assert_eq!(band, "868 MHz");
     save("2_active_or_detail");
 
-    // Stage 2b: Packet Monitor.
+    // Packet Monitor.
     shot::press(w, DeckKey::Enter);
     assert_eq!(app.inspect(|m| m.view()).unwrap(), View::Packets);
     save("2b_secondary");
 
-    // Stage 3: Advanced drawer via [7] Adv.
+    // Advanced drawer via [7] Adv.
     shot::press(w, DeckKey::Soft(3));
     assert_eq!(app.inspect(|m| m.view()).unwrap(), View::Advanced);
     save("3_advanced");

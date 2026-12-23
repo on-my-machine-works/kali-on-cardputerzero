@@ -73,11 +73,11 @@ fn wardrive_progressive_screens_and_csv() {
     app.ui.show().unwrap();
     let w = app.ui.window();
 
-    // Stage 0: Preflight
+    // Preflight
     assert_eq!(app.inspect(|m| m.view()).unwrap(), View::Preflight);
     save(&app, "0_preflight");
 
-    // Stage 1: live survey, here with demo data
+    // live survey, here with demo data
     shot::press(w, DeckKey::Soft(2));
     assert_eq!(app.inspect(|m| m.view()).unwrap(), View::Survey);
     assert!(shot::pump_until(
@@ -144,20 +144,20 @@ fn wardrive_progressive_screens_and_csv() {
     save(&app, "2a_channels_5g");
     shot::press(w, DeckKey::Soft(0));
 
-    // Stage 2b: Detail card from the list
+    // Detail card from the list
     shot::press(w, DeckKey::Soft(1));
     assert_eq!(app.inspect(|m| m.view()).unwrap(), View::Targets);
     shot::press(w, DeckKey::Enter);
     assert_eq!(app.inspect(|m| m.view()).unwrap(), View::TargetDetail);
     save(&app, "2b_detail");
 
-    // Stage 3: Raw/Advanced drawer via [7] Raw
+    // Raw/Advanced drawer via [7] Raw
     shot::press(w, DeckKey::Soft(3));
     assert_eq!(app.inspect(|m| m.view()).unwrap(), View::Raw);
     assert!(app.inspect(|m| m.render().text()).unwrap().contains("HDOP"));
     save(&app, "3_advanced");
 
-    // Stage 4: Help card via '?' (DeckKey::Help)
+    // Help card via '?' (DeckKey::Help)
     shot::press(w, DeckKey::Help);
     assert_eq!(app.inspect(|m| m.view()).unwrap(), View::Help);
     save(&app, "4_help");

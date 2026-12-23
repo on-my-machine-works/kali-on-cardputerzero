@@ -54,11 +54,11 @@ fn nfc_four_stage_progressive_flow_and_shots() {
         f.save_png(shot::shot_dir().join(format!("cz-nfc_{name}.png")));
     };
 
-    // Stage 0: Preflight card when wrong Cap attached.
+    // Preflight card when wrong Cap attached.
     assert_eq!(app.inspect(|m| m.view()).unwrap(), View::Preflight);
     save("0_preflight");
 
-    // Enter Demo Mode via [6] Demo -> Stage 1 Home.
+    // Enter Demo Mode via [6] Demo -> Home.
     shot::press(w, DeckKey::Soft(2));
     assert_eq!(app.inspect(|m| m.view()).unwrap(), View::Home);
     let home_text = app.inspect(|m| m.render().text()).unwrap();
@@ -66,7 +66,7 @@ fn nfc_four_stage_progressive_flow_and_shots() {
     assert!(!home_text.contains("ATQA"), "{home_text}");
     save("1_home");
 
-    // Stage 2: Read Tag -> waiting prompt -> Tag Summary card.
+    // Read Tag -> waiting prompt -> Tag Summary card.
     shot::press(w, DeckKey::Enter);
     assert_eq!(app.inspect(|m| m.view()).unwrap(), View::ReadWait);
     assert!(shot::pump_until(
@@ -90,7 +90,7 @@ fn nfc_four_stage_progressive_flow_and_shots() {
     assert_eq!(app.inspect(|m| m.view()).unwrap(), View::Emulate);
     save("2b_secondary");
 
-    // Stage 3: Raw Hex drawer via [7] Raw.
+    // Raw Hex drawer via [7] Raw.
     shot::press(w, DeckKey::Soft(3));
     assert_eq!(app.inspect(|m| m.view()).unwrap(), View::Raw);
     assert!(app.inspect(|m| m.render().text()).unwrap().contains("ATQA"));

@@ -22,7 +22,7 @@ fn timesync_gui_progressive_flow_and_shots() {
     std::env::set_var("CZ_STEALTH", "on");
     std::env::set_var("CZ_THEME", "kali-dark");
 
-    // Stage 0a: Wrong Cap attached (Cap CC1101 + NFC has no GPS).
+    // Wrong Cap attached (Cap CC1101 + NFC has no GPS).
     std::env::set_var("CZ_MOCK_PREFLIGHT", "wrong-cap");
     {
         let app = cz_timesync_ui::App::new().unwrap();

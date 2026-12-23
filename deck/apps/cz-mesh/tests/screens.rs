@@ -122,7 +122,7 @@ fn mesh_progressive_chat_nodes_pipe_and_shots() {
     assert!(app.inspect(|m| m.pipe.enabled).unwrap());
     save("2b_secondary");
 
-    // Stage 3 Advanced via [7] Adv.
+    // Advanced tuning via [7] Adv.
     shot::press(w, DeckKey::Soft(3));
     assert_eq!(app.inspect(|m| m.view()).unwrap(), View::Advanced);
     save("3_advanced");

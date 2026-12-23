@@ -45,7 +45,7 @@ fn loramon_progressive_screens_and_locked_tmpfs() {
     app.ui.show().unwrap();
     let w = app.ui.window();
 
-    // Stage 0: Preflight with meshtasticd conflict -> [Pause] softkey
+    // Preflight with meshtasticd conflict -> [Pause] softkey
     assert_eq!(app.inspect(|m| m.view()).unwrap(), View::Preflight);
     assert_eq!(
         app.inspect(|m| m.render().softkeys[4].label.clone())
@@ -54,7 +54,7 @@ fn loramon_progressive_screens_and_locked_tmpfs() {
     );
     save(&app, "0_preflight");
 
-    // Stage 1a: live stream via [6] Demo Mode
+    // live stream via [6] Demo Mode
     shot::press(w, DeckKey::Soft(2));
     assert_eq!(app.inspect(|m| m.view()).unwrap(), View::Stream);
     assert_eq!(app.inspect(|m| m.frames.len()).unwrap(), 4);
@@ -87,7 +87,7 @@ fn loramon_progressive_screens_and_locked_tmpfs() {
     assert!(!kpi.contains("VAULT LOCKED"), "{kpi}");
     save(&app, "2_active");
 
-    // Stage 2b: Packet detail + save while vault locked -> tmpfs only
+    // Packet detail + save while vault locked -> tmpfs only
     shot::press(w, DeckKey::Enter);
     assert_eq!(app.inspect(|m| m.view()).unwrap(), View::FrameDetail);
     save(&app, "2b_detail");
@@ -95,13 +95,13 @@ fn loramon_progressive_screens_and_locked_tmpfs() {
     assert_eq!(fs::read_dir(tmpfs.join("cz-loramon")).unwrap().count(), 1);
     assert!(!captures.join("cz-loramon").exists());
 
-    // Stage 3: Advanced tuning & raw hex drawer via [7] Adv
+    // Advanced tuning & raw hex drawer via [7] Adv
     shot::press(w, DeckKey::Soft(3));
     assert_eq!(app.inspect(|m| m.view()).unwrap(), View::Advanced);
     assert!(app.inspect(|m| m.render().text()).unwrap().contains("0x"));
     save(&app, "3_advanced");
 
-    // Stage 4: Help card via '?' (DeckKey::Help)
+    // Help card via '?' (DeckKey::Help)
     shot::press(w, DeckKey::Help);
     assert_eq!(app.inspect(|m| m.view()).unwrap(), View::Help);
     save(&app, "4_help");
