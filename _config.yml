@@ -7,7 +7,7 @@ theme: jekyll-theme-primer
 title: Kali Cyberdeck for CardputerZero
 # The home page's description, as search results show it. It names the device the way
 # people often search for it too, with a space.
-description: Pocket Kali Linux cyberdeck for the M5Stack CardputerZero (Cardputer Zero). Installs from Stock OS with no PC. BadUSB, Stealth Mode, Flipper Zero emulation.
+description: Pocket Kali Linux cyberdeck for the M5Stack CardputerZero (Cardputer Zero). Installs from Stock OS with no PC. BadUSB, Stealth and Passive modes, Flipper Zero emulation.
 
 plugins:
   - jekyll-sitemap
@@ -54,7 +54,7 @@ defaults:
   - scope:
       path: docs/security.md
     values:
-      description: Stealth Mode blocks incoming connections and randomizes the MAC address on hostile networks. The Web KVM is off by default and PIN-protected.
+      description: Stealth blocks incoming connections and randomizes the MAC address on hostile networks. Passive also locks the functions that transmit. The Web KVM is off by default and PIN-protected.
   - scope:
       path: docs/vault.md
     values:
