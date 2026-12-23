@@ -93,7 +93,7 @@ Every part of the system fits the handheld screen, thumb keyboard, and hardware 
 - One USB-C cable runs private Ethernet (`10.55.0.1`) alongside BadUSB keystrokes (`cz-badusb`), [MTP](https://github.com/Viveris/uMTP-Responder) files, `.iso` images, or FAT32 drives.
 - `Net Sharing` turns the device into a pocket travel router: it shares Ethernet as a WPA2 Wi-Fi hotspot, or shares Wi-Fi with a wired device on the Ethernet port.
 - `Tunnel / VPN` (`cz-tunnel`) has six proxy and VPN scenes. For example, borrow the proxy of a laptop over USB-C, send all traffic through WireGuard, or wrap one command with `px`. It uses no RAM when it is off.
-- `Stealth mode` randomizes your MAC address, hides your hostname, and drops incoming Wi-Fi, Ethernet, and modem traffic while keeping your tools and USB-C link active.
+- `Stealth mode` randomizes your MAC address, hides your hostname, and drops incoming Wi-Fi, Ethernet, and modem traffic while keeping your terminal tools and USB-C link active. It also [locks the functions that transmit](docs/security.md#what-stealth-mode-locks).
 - The browser Web KVM (`:8899`) is off by default. A PIN protects the live screen, the remote keyboard, and the Kali desktop.
 - `Menu -> Apps` groups Kali, M5, and Flipper apps by category. `App Manager` installs or removes apps from both stores.
 - By default, Sway stays running while an HDMI monitor is connected, Remote VNC is enabled, or a Web KVM `Desktop` tab is open. Closing a VNC viewer leaves Remote VNC enabled.

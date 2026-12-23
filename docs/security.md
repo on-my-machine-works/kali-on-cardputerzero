@@ -16,10 +16,11 @@ On an unknown or hostile network, you can close incoming access in seconds:
   - **In a terminal**: run `sudo cz-stealth on` (use `sudo cz-stealth off` to turn it off, or `cz-stealth status` to check).
 - **What Stealth Mode does**:
   - **Blocks incoming connections** on Wi-Fi, Ethernet, and modem links. Other people on the network cannot scan your open ports, connect to SSH, or ping your device.
-  - **Keeps your own tools working**: outgoing scans and web requests work as usual. The USB-C link (`10.55.0.1`) stays open, so you cannot lock yourself out.
+  - **Keeps your connections working**: web requests and the tools that you run in a terminal work as usual. The USB-C link (`10.55.0.1`) stays open, so you cannot lock yourself out.
   - **Keeps sharing working**: [Net Sharing](sharing.md) still gives its devices addresses (DHCP), names (DNS), and ping.
   - **Hides your identity**: each time you join a network, the device uses a new random MAC address. NetworkManager randomizes Wi-Fi scan probes. By default, NetworkManager and the Jack Profiler lease test omit the DHCP hostname. Saved network settings can override the NetworkManager default.
   - **Turns off LAN Web KVM** until you turn Stealth Mode off. Web KVM over `USB` still works.
+  - **Locks the functions that transmit** in the menus and apps. The [list](#what-stealth-mode-locks) shows them.
 - **M5 AppStore install reports are off**, with or without Stealth Mode. Newer versions of the M5 AppStore can tell M5Stack which apps you install, with a hash of the device serial number. Kali Cyberdeck sets `M5APPSTORE_INSTALL_REPORT_URL=off` to prevent this.
 - **Using Web KVM (`:8899`) safely**:
   - Web KVM is **off by default**, so nothing listens on port `8899`.
@@ -35,6 +36,24 @@ On an unknown or hostile network, you can close incoming access in seconds:
   - The Web KVM answers a wrong PIN after 1 second, and all other logins wait during that second.
   - After 10 wrong PINs in a row, it refuses all logins for 5 minutes, also with the right PIN.
 - **The `Desktop` page** opens the Kali desktop over the same PIN-protected connection. It opens no new port on the network, and does not change your `Remote VNC (:5900)` setting.
+
+### What Stealth Mode Locks
+
+In the apps, a locked button shows `[LOCKED]`. The tools that you run in a terminal are not locked.
+
+| Where | Locked | Still works |
+| :--- | :--- | :--- |
+| `Wi-Fi` | New scans. The list shows only the networks that the device already knows about | Joining and using a network |
+| `Net Sharing` | Starting the hotspot. A hotspot that is already on stays on | Sharing over Ethernet |
+| `Bluetooth & BLE` | Turning on Bluetooth, scanning, pairing, and connecting | Turning Bluetooth off |
+| `NFC` | Reading and emulating tags. A running action stops | Saved tags |
+| `Sub-GHz Scout`, `LoRa Inspector` | Transmitting | Receiving |
+| `Mesh` | Starting the service, sending messages, and `Alert Pipe` | Reading messages |
+| `Wardrive` | The Bluetooth scan | The Wi-Fi scan, which then only listens |
+| `Radio SDR` | The `IQ Server` on Wi-Fi and Ethernet | Receiving |
+| `Net Map`, `Looking Glass` | Scans and queries | The list of known neighbors, and older results |
+| `Jack Profiler` | `Lease` and `Clone` | Listening |
+| `Probe Bench` | The I2C scan | `UART RX` and `Rails` |
 
 ## Lock the Device
 
