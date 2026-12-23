@@ -60,6 +60,10 @@ defaults:
     values:
       description: Encrypt captures on the CardputerZero with the cz-vault storage vault, keep it on a USB drive, and set an emergency wipe PIN.
   - scope:
+      path: docs/radio.md
+    values:
+      description: Use RTL-SDR dongles and the CC1101, NFC, LoRa, and GPS Caps on the CardputerZero, with Meshtastic and wardriving apps.
+  - scope:
       path: docs/camera.md
     values:
       description: Take inspection photos, scan QR codes and barcodes, and send small files to a phone as QR codes with the CardputerZero.

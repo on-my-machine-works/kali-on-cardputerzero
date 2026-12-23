@@ -54,7 +54,8 @@ Turn off the device before you install or remove a Cap. Then set these items in 
 
 - **M5Stack `LoRa` and `GPS` apps** turn on the 5V rail when they start, and restore it when they close. The GPS app also needs `14P Cap UART`.
 - **LoRa Caps**: the M5Stack `LoRa` app supports the [Cap LoRa-1262](https://docs.m5stack.com/en/cap/Cap_LoRa-1262). It does not support the older [Cap LoRa868](https://docs.m5stack.com/en/cap/Cap_LoRa868), which has GPS but no Grove port. With that Cap, the app shows `0x43 not found`.
-- **CC1101 + NFC Cap**: see [Flipper Zero Unleashed](flipper-zero-unleashed.md#cc1101--nfc-cap-partial).
+- **CC1101 + NFC Cap**: use the `NFC` and `Sub-GHz Scout` apps, or [Flipper Zero Unleashed](flipper-zero-unleashed.md#cc1101--nfc-cap-partial).
+- **Built-in Cap apps**: [Radio SDR and Cap Apps](radio.md) lists the apps, the Cap that each one needs, and how to use them. They turn on the 5V rail when they start.
 
 To use the header pins as GPIO, remove the Cap. For `GPIO14` or `GPIO15`, also set `14P Cap UART` to `OFF` and reboot, because the UART uses these pins. Then turn on the 5V rail:
 

@@ -239,6 +239,7 @@ Board support combines [Raspberry Pi Linux](https://github.com/raspberrypi/linux
 | :--- | :--- |
 | [Install and First Boot](docs/install.md) | Dual-Boot or Full Replace from Stock OS, flashing from a PC, default access |
 | [Controls, Menus and App Stores](docs/controls.md) | Keymap, built-in menus, text editor, M5 Launcher, `App Manager` |
+| [Radio SDR and Cap Apps](docs/radio.md) | RTL-SDR (experimental), NFC, Sub-GHz, GPS, Meshtastic, wardriving, LoRa |
 | [Camera and QR Codes](docs/camera.md) | Field Camera, QR Scanner, `QR Ferry` file transfer |
 | [Terminal, Sessions and Web Browser](docs/terminal.md) | Scrollback, sessions, `DECK` mode, the `ov` pager, `tldr`, pictures, the Chawan web browser |
 | [Web KVM in a Browser](docs/web-kvm.md) | The device, the Kali desktop, and the App Deck in a browser |

@@ -1,0 +1,188 @@
+# Radio SDR and Cap Apps
+
+[Kali Cyberdeck Edition](../README.md) / [Docs](README.md) / Radio SDR and Cap Apps
+
+These apps receive radio signals with a USB dongle or with a Cap on the 14-pin header. Open them from `Menu -> Kali Arsenal -> Wireless & RF`. The Cap apps are in its `Cap Expansion` submenu.
+
+| App | Hardware | What it does |
+| :--- | :--- | :--- |
+| [`Radio SDR`](#radio-sdr) (experimental) | RTL-SDR USB dongle | Reads wireless sensors, shows signals in a band, and streams radio samples to a computer |
+| [`NFC`](#nfc) | Cap CC1101 + NFC | Reads, saves, and emulates NFC tags |
+| [`Sub-GHz Scout`](#sub-ghz-scout) | Cap CC1101 + NFC, with an antenna | Shows live signals and packets at 315, 433, 868, and 915 MHz |
+| [`GNSS & Time`](#gnss--time) | Cap LoRa-1262 | Shows your position and satellites, and sets the clock |
+| [`Mesh`](#mesh) | Cap LoRa-1262, or a USB Meshtastic node | Sends and receives Meshtastic messages |
+| [`Wardrive`](#wardrive) | Built-in Wi-Fi and Bluetooth. GPS from the Cap LoRa-1262 is optional | Records the Wi-Fi networks and Bluetooth LE devices near you, with positions |
+| [`LoRa Inspector`](#lora-inspector) | Cap LoRa-1262, with an antenna | Shows raw LoRa, Meshtastic, MeshCore, and LoRaWAN packets |
+
+> [!CAUTION]
+> Transmit only where you have permission, and only on frequencies that your country allows. Connect the correct antenna first. A transmitter without an antenna can be damaged.
+
+<table>
+  <tr>
+    <td width="50%" align="center">
+      <img src="media/screen-radio-sweep.png" width="380" alt="Radio SDR sweep of 433 to 435 MHz with a peak at 433.925 MHz" /><br />
+      <sub><b><code>Radio SDR</code></b>: a sweep of 433 to 435 MHz, with the strongest signal marked</sub>
+    </td>
+    <td width="50%" align="center">
+      <img src="media/screen-subghz.png" width="380" alt="Sub-GHz Scout live spectrum at 433 MHz with demo data" /><br />
+      <sub><b><code>Sub-GHz Scout</code></b>: the live spectrum at 433 MHz (demo data)</sub>
+    </td>
+  </tr>
+</table>
+
+## Before You Start
+
+1. For a Cap, turn off the device before you install or remove it.
+2. Set the Cap options in `Menu -> Cardputer HW`. [14-Pin Header and Caps](hardware.md#14-pin-header-and-caps) lists them.
+   - For GPS (`GNSS & Time`, `Wardrive`), set `14P Cap UART` to `ON`, and reboot.
+   - For `Sub-GHz Scout`, set `14P Cap UART` to `OFF`, and reboot. The two use the same pins.
+3. Open the app. If the hardware is not ready, the `Setup` page shows what it needs, what it found, and the next step. Then press `8` (`Retry`).
+
+The `Setup` page also has a `Demo` key. It opens the app with sample data, so you can look at it without the hardware.
+
+Press **`?`** in any of these apps for a short help page. To check the Cap from a terminal, run `cz-cap probe`.
+
+Only one app at a time can use the radio of a Cap. If another app holds it, the `Setup` page tells you to close that app.
+
+## Radio SDR
+
+> [!NOTE]
+> `Radio SDR` is experimental. Its screens, keys, and saved files can change in later updates.
+
+`Radio SDR` works with RTL-SDR dongles that have the USB ID `0bda:2832` or `0bda:2838`. It only receives.
+
+1. Set the switch on the left side to `HOST`.
+2. Connect the dongle to the USB-A port, and connect its antenna.
+3. Open `Menu -> Kali Arsenal -> Wireless & RF -> Radio SDR`.
+
+Press `5` (`Mode`) to change between three modes. Left and Right change the frequency, the band, or the address.
+
+| Mode | Press `8` to | Result |
+| :--- | :--- | :--- |
+| `ISM Sniff` | `Sniff` | A list of the wireless sensors, remote controls, and tire sensors that `rtl_433` can decode, at 433.92, 315, 868, or 915 MHz. Press `Enter` for the details |
+| `Sweep Bar` | `Sweep` | A graph of the signals in one band for 30 seconds: 433, 315, 868, or 915 MHz, FM radio, or the aircraft band. Press `Enter` for the numbers |
+| `IQ Server` | `Stream` | An `rtl_tcp` server that sends the radio samples to a program on your computer |
+
+`7` (`Save`) keeps the sensor events (`.jsonl`) or the sweep (`.csv`) in `~/captures/radio`. `ToHub` adds the result to the recent values, which you can paste with `Fn + V` in the terminal.
+
+### Stream to a Computer
+
+1. In `IQ Server` mode, press `6` (`LAN IP`) until **Bind** shows the Wi-Fi or Ethernet address that your computer can reach.
+2. Press `8` (`Stream`).
+3. In your SDR program, such as SDR++ or GQRX, add an `rtl_tcp` source. Enter the address from **Connect**. The port is `1234`.
+4. Change the frequency in the SDR program.
+
+The server listens on one address only. It has no password, so anyone who can reach that address can use it. Stop it when you are done.
+
+- **USB address**: the app starts with the USB-C address (`10.55.0.1`). A dongle in the USB-A port cannot use it. The USB-C network needs the `SLAVE` position of the switch, and that position turns the USB-A port off.
+- **Slow Wi-Fi**: the default 2.048 MS/s needs about 4 MB/s, which can be more than Wi-Fi carries. If the sound has gaps, select 1.024 MS/s in the SDR program, or use Ethernet.
+- **Stealth Mode** locks the LAN address and stops a running stream.
+
+## NFC
+
+`NFC` reads NTAG, MIFARE, FeliCa, and other ISO tags at 13.56 MHz.
+
+1. Select `Read Tag`, and hold the tag flat against the top of the Cap for one second.
+2. The `Tag Found` page shows the type, the UID, and the content. Press `7` (`Raw`) for the raw data.
+3. Press `8` (`Save`). The file has the Flipper `.nfc` format.
+
+`Quick Emulate` shows the UID of a saved tag to a reader. Some tag types are read-only, and the `Emulate` line on the tag page tells you. For the same Cap in the Flipper emulator, see [CC1101 + NFC Cap](flipper-zero-unleashed.md#cc1101--nfc-cap-partial).
+
+## Sub-GHz Scout
+
+The app opens on the live spectrum.
+
+- Left and Right (or `6` `Band`) change the band. **Whip** under the graph names the antenna to connect: 315, 433, or 868/915 MHz.
+- Up and Down move the squelch line. The app ignores weaker signals.
+- `5` (`Packets`) lists the packets that the app decoded. `Enter` opens one, and `8` (`Save`) keeps it.
+- `7` (`Adv`) shows the radio values. `8` (`Preset`) selects the modulation: `2FSK 4.8k`, `GFSK 38k`, or `2FSK 100k`.
+
+The app only receives until you arm the transmitter. To send a test packet, open `Adv`, press `6` (`TX Gate`), make sure that the correct antenna is connected, and press `8` (`Confirm`). Then `6` (`Beacon`) sends one packet. If you change the band, the transmitter is off again.
+
+## GNSS & Time
+
+The first page shows your position, altitude, satellites, and the difference between the GPS time and the system clock. The first fix can take some minutes. Go outdoors or near a window.
+
+- `8` (`Sync`) sets the system clock from the GPS time. It works only with a recent fix.
+- `6` (`Sky`), or Left and Right, shows the satellites of GPS, BeiDou, Galileo, and GLONASS.
+- `7` (`Adv`) shows the raw data. There, `8` (`Restart`) starts the GPS service again.
+
+`GNSS & Time`, `Mesh`, and `Wardrive` share the receiver through `gpsd`, and can use it at the same time. They release it when you leave them, to save battery. A `Wardrive` recording keeps it on.
+
+## Mesh
+
+`Mesh` is a client for [Meshtastic](https://meshtastic.org/). The Meshtastic service (`meshtasticd`) is not part of the image. Install it one time:
+
+1. Turn Stealth Mode off, and connect to the internet.
+2. Run `sudo cz-cap setup meshtastic`. It adds the Meshtastic package source, installs the service, and configures it for the Cap LoRa-1262.
+3. Connect the 868/915 MHz antenna to the Cap.
+4. Open `Mesh`, press `8` (`Start`), and confirm the antenna.
+
+The service does not start at boot, so the Cap does not transmit before you connect the antenna.
+
+Meshtastic does not transmit until you set your region, and `Mesh` has no setting for it. Set it with a Meshtastic client, as in the [Meshtastic LoRa settings](https://meshtastic.org/docs/configuration/radio/lora/).
+
+- Left and Right change between `Chat`, `Nodes`, and `Alert Pipe`.
+- `8` (`Msg`) sends a message that you type, a check-in, or your GPS position.
+- `Alert Pipe` sends a mesh message when `Wardrive` finds a device from your [watchlist](#wardrive). It sends at most one message each minute, and it does not repeat the same alert for five minutes.
+
+## Wardrive
+
+`Wardrive` starts a survey when you open it. It scans for Wi-Fi networks every few seconds. With a GPS fix, each network gets a position.
+
+The app also scans for Bluetooth LE devices. If Bluetooth is off, the app turns it on, and turns it off again when you leave. If a Bluetooth device is connected at that time, Bluetooth stays on. Many phones and tags change their address often, so one device can be in the list more than once.
+
+<p align="center">
+  <img src="media/screen-wardrive.png" width="380" alt="Wardrive survey list with one watchlist alert" /><br />
+  <sub><b><code>Wardrive</code></b>: the survey, with one device from the watchlist</sub>
+</p>
+
+- `8` (`Record`) starts a recording. It continues when you open another app. `Stop` saves it.
+- `5` (`List`) shows everything that the app found. `Enter` opens the details.
+- `6` (`Chan`) shows how many access points use each channel, with the free 2.4 GHz channels.
+- `7` (`Sync`) sets the system clock from a GPS fix.
+
+**Files**: a recording is a WiGLE file (`~/captures/cz-wardrive/wardrive_<time>.wiglecsv`). If there were GPS fixes, the app also saves the track (`~/captures/wardrive/wardrive_<time>.gpx`). If the vault is locked, the app does not save the track.
+
+**Watchlist**: add names or MAC addresses to `~/.config/czctl/wardrive-watchlist.txt`, one on each line. Text after `#` is a comment. The app reads the file when it starts, and shows `ALERT` when it finds a match.
+
+**Handshakes**: with a [USB Wi-Fi adapter that supports monitor mode](usb-and-wireless.md#wireless-monitor-mode--kali-toolsets), the `Chan` page also shows `Mode`. It captures handshakes with `hcxdumptool` into an `hs_<time>.pcapng` file.
+
+> [!CAUTION]
+> Use the handshake mode only on networks that you have permission to test. `hcxdumptool` sends packets to the networks near you. In Stealth Mode, it only listens.
+
+## LoRa Inspector
+
+`LoRa Inspector` shows LoRa packets as they arrive. For messages, use [`Mesh`](#mesh).
+
+- Left and Right (or `6` `Preset`) select what to listen for:
+
+  | Preset | Frequency | Spreading factor | Bandwidth |
+  | :--- | :--- | :--- | :--- |
+  | `Meshtastic Band` | 906.875 MHz | SF11 | 250 kHz |
+  | `MeshCore US` | 910.525 MHz | SF8 | 62.5 kHz |
+  | `MeshCore EU Narrow` | 869.618 MHz | SF8 | 62.5 kHz |
+  | `LoRaWAN Public` | 903.9 MHz | SF7 | 125 kHz |
+
+  The `Link Ping Test` preset is for a test between two devices.
+- `Enter` opens a packet, and `Save` keeps it.
+- `7` (`Adv`) shows the values and the raw bytes. Left and Right change the selected value. For example, set the frequency that Meshtastic uses in your region.
+
+If `meshtasticd` uses the radio, the `Setup` page shows `Pause`. It stops the service so that you can listen. The app only receives until you confirm the antenna with `Arm TX` on the `Adv` page.
+
+## Where the Files Go
+
+| App | Folder |
+| :--- | :--- |
+| `Radio SDR` | `~/captures/radio` |
+| `NFC` | `~/captures/cz-nfc` |
+| `Sub-GHz Scout` | `~/captures/cz-subghz` |
+| `LoRa Inspector` | `~/captures/cz-loramon` |
+| `Wardrive` | `~/captures/cz-wardrive`, and `~/captures/wardrive` for tracks |
+
+> [!IMPORTANT]
+> While the [storage vault](vault.md) is locked, `NFC`, `Sub-GHz Scout`, `LoRa Inspector`, and `Wardrive` save to RAM, in `/run/user/1000/cz-loot`. The top of the screen shows `TMP`. These files are gone after a restart. To keep them, unlock the vault first, or copy the files.
+
+The label at the top of these apps shows where the files go: `VAULT` (encrypted), `SD` (not encrypted, because there is no vault), or `TMP` (RAM).
+
+During an [engagement session](field-tools.md#engagement-sessions), the files go to the session folder. `NFC` also lists the tags that you saved before.
