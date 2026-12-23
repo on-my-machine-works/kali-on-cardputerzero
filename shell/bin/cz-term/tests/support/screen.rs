@@ -33,10 +33,11 @@ pub fn cursor(t: &Term) -> (usize, usize, bool) {
     (t.cx, t.cy, t.wrap_pending())
 }
 
-/// Every half of a wide character has its other half beside it, on the screen.
+/// Every half of a wide character has its other half beside it, on the screen and in the
+/// scrollback.
 pub fn wide_pairs(t: &Term) -> Result<(), String> {
-    for r in 0..t.rows {
-        let row = &t.grid[r][..t.cols];
+    for r in 0..t.total_vrows() {
+        let row = t.vrow(r).ok_or(format!("no row {r}"))?.cells;
         for (c, cell) in row.iter().enumerate() {
             let next = row.get(c + 1).is_some_and(|n| n.attr & ATTR_SPACER != 0);
             let prev = c > 0 && row[c - 1].attr & ATTR_WIDE != 0;

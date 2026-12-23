@@ -164,7 +164,15 @@ fn state(t: &Term) -> String {
     for v in 0..t.total_vrows() {
         let row = t.vrow(v).expect("every row of the view is there");
         out += &format!("\n{:?}{}{}", row.wrapped, row.marks, row.cmd_id);
-        out.extend(row.cells.iter().map(|c| char::from_u32(c.ch).unwrap_or('\u{FFFD}')));
+        row.cells.iter().for_each(|c| t.push_text(&mut out, c));
+    }
+    for b in &t.cmds {
+        // Any part of it can be gone.
+        out += &format!(
+            "{:?}",
+            t.extract_clean_span(b.input_abs, b.output_abs, b.input_col, None, None)
+        );
+        out += &format!("{:?}", t.extract_clean_span(b.output_abs, b.end_abs, 0, b.end_col, None));
     }
     let cmds = t.cmds.iter().map(|b| (b.id, b.prompt_abs, b.end_abs, b.state, b.exit_code));
     out + &format!("\n{:?}", cmds.collect::<Vec<_>>())
@@ -249,6 +257,188 @@ proptest! {
             }
             let pairs = wide_pairs(&t);
             prop_assert!(pairs.is_ok(), "after {step:?}: {pairs:?}\n{}", snapshot(&t));
+        }
+    }
+}
+
+// Wrapping again after a change of the size.
+
+/// Characters with up to two combining marks. A line ends in one that is not a space, because
+/// blanks at the end of a line are not text.
+fn text_line() -> impl Strategy<Value = String> {
+    let base = select("abcdefg  xyz中文한😀❤é".chars().collect::<Vec<_>>());
+    let marks = select(vec!["", "", "", "", "\u{301}", "\u{fe0f}", "\u{200d}", "\u{301}\u{323}"]);
+    let pen = select(vec!["", "", "", "", "", "", "\x1b[31m", "\x1b[1;32m", "\x1b[0m"]);
+    let cell = (pen, base, marks).prop_map(|(pen, base, marks)| format!("{pen}{base}{marks}"));
+    let end = select(vec!["", ".", "中", "e\u{301}"]);
+    (prop_oneof![3 => vec(cell.clone(), 0..20), 2 => vec(cell, 0..240)], end)
+        .prop_map(|(cells, end)| if end.is_empty() { String::new() } else { cells.concat() + end })
+}
+
+fn new_size() -> impl Strategy<Value = (usize, usize)> {
+    prop_oneof![
+        2 => (2..=MAX_COLS, 1..=MAX_ROWS),
+        1 => select(vec![(53, 12), (53, 13), (53, 14), (45, 11), (45, 9), (80, 24)]),
+    ]
+}
+
+/// The lines of the scrollback and the screen, joined where they wrap, without the blanks at
+/// their ends and the empty lines at the end.
+fn lines(t: &Term) -> Vec<String> {
+    let mut out = vec![String::new()];
+    for v in 0..t.total_vrows() {
+        let row = t.vrow(v).unwrap();
+        let line = out.last_mut().unwrap();
+        row.cells[..row.text_len(None)].iter().for_each(|c| t.push_text(line, c));
+        if !row.wrapped {
+            line.truncate(line.trim_end_matches(' ').len());
+            out.push(String::new());
+        }
+    }
+    let used = out.iter().rposition(|l| !l.is_empty()).map_or(0, |n| n + 1);
+    out.truncate(used);
+    out
+}
+
+/// The line of the cursor, and the text before the cursor in it.
+fn cursor_text(t: &Term) -> (usize, String) {
+    let at = t.sb_count() + t.cy;
+    let wrapped = |v: usize| t.vrow(v).unwrap().wrapped;
+    let first = (0..at).rev().take_while(|&v| wrapped(v)).last().unwrap_or(at);
+    let mut out = String::new();
+    for v in first..=at {
+        let row = t.vrow(v).unwrap();
+        let end = if v < at { row.text_len(None) } else { t.cx + usize::from(t.wrap_pending()) };
+        // The padding is not text for the cursor on it, too.
+        let text = row.cells[..end].iter().filter(|c| c.comb != term::PADDING);
+        text.for_each(|c| t.push_text(&mut out, c));
+    }
+    ((0..first).filter(|&v| !wrapped(v)).count(), out)
+}
+
+/// What each row holds, without the blank ones at the end, and the cursor.
+fn rows(t: &Term) -> String {
+    let mut rows: Vec<String> = (0..t.total_vrows())
+        .map(|v| {
+            let row = t.vrow(v).unwrap();
+            let cell = |c: &term::Cell| {
+                let mut out = String::new();
+                t.push_text(&mut out, c);
+                let fg = if c.ch == ' ' as u32 { CSPEC_DEF_FG } else { c.fg };
+                format!("{out}{fg:x},{:x},{:x},{}", c.bg, c.attr, c.comb == term::PADDING)
+            };
+            let cells: String = row.cells[..row.text_len(None)].iter().map(cell).collect();
+            format!("{}{cells}", if row.wrapped { "+" } else { "" })
+        })
+        .collect();
+    let used = rows.iter().rposition(|r| !r.is_empty()).map_or(0, |n| n + 1);
+    rows.truncate(used);
+    format!("{} {} {}\n{}", t.sb_count() + t.cy, t.cx, t.wrap_pending(), rows.join("\n"))
+}
+
+fn whole(t: &Term) -> Result<(), TestCaseError> {
+    inside(t)?;
+    let pairs = wide_pairs(t);
+    prop_assert!(pairs.is_ok(), "{pairs:?}\n{}", snapshot(t));
+    for v in 0..t.total_vrows() {
+        prop_assert_eq!(t.vrow(v).unwrap().cells.len(), t.cols);
+    }
+    let mut hidden = t.grid[..t.rows].iter().flat_map(|r| &r[t.cols..]);
+    prop_assert!(hidden.all(|c| screen::erased(c, c.bg)), "text past the width");
+    Ok(())
+}
+
+proptest! {
+    #![proptest_config(config(250))]
+
+    /// No resize changes the text or moves the cursor off its character.
+    #[test]
+    fn resizes_keep_the_text_and_the_cursor(
+        size in new_size(),
+        text in vec(text_line(), 1..30),
+        cursor in proptest::option::of((1usize..25, 1usize..81)),
+        sizes in vec(new_size(), 1..6),
+    ) {
+        let mut t = Term::new(size.0, size.1);
+        t.feed(text.join("\r\n").as_bytes());
+        let mut want: Vec<String> = text
+            .iter()
+            .map(|l| l.replace("\x1b[31m", "").replace("\x1b[1;32m", "").replace("\x1b[0m", ""))
+            .collect();
+        want.truncate(want.iter().rposition(|l| !l.is_empty()).map_or(0, |n| n + 1));
+        prop_assert_eq!(&lines(&t), &want);
+        if let Some((row, col)) = cursor {
+            t.feed(format!("\x1b[{row};{col}H").as_bytes());
+        }
+        let at = cursor_text(&t);
+        for (cols, rows) in sizes {
+            t.resize(cols, rows);
+            whole(&t)?;
+            if t.sb_count() == SB_CAP {
+                break;
+            }
+            // What is below the cursor is lost when it does not fit.
+            let kept = if cursor.is_none() { want.len() } else { want.len().min(at.0) };
+            let now = lines(&t);
+            let same = (0..kept).all(|n| want[n] == now.get(n).map_or("", |l| l));
+            prop_assert!(same, "{cols}x{rows}: {now:?}, not {want:?}");
+            prop_assert_eq!(cursor_text(&t), at.clone(), "{}x{}\n{}", cols, rows, snapshot(&t));
+        }
+    }
+
+    /// The rows are those that the program would have got at the new width.
+    #[test]
+    fn a_resize_gives_the_rows_of_the_new_width(
+        a in new_size(),
+        b in new_size(),
+        text in vec(text_line(), 1..20),
+    ) {
+        let text = text.join("\r\n");
+        let (mut resized, mut fed) = (Term::new(a.0, a.1), Term::new(b.0, b.1));
+        resized.feed(text.as_bytes());
+        resized.resize(b.0, b.1);
+        fed.feed(text.as_bytes());
+        if resized.sb_base_abs + fed.sb_base_abs == 0 {
+            prop_assert_eq!(rows(&resized), rows(&fed));
+        }
+    }
+
+    /// OSC 133: a command has the same input and output at every width.
+    #[test]
+    fn resizes_keep_the_text_of_the_commands(
+        size in new_size(),
+        cmds in vec((text_line(), vec(text_line(), 0..6), any::<bool>()), 1..8),
+        sizes in vec(new_size(), 1..5),
+    ) {
+        let mut t = Term::new(size.0, size.1);
+        for (input, output, line_end) in &cmds {
+            t.feed(format!("\x1b]133;A\x07$ \x1b]133;B\x07{input}\r\n\x1b]133;C\x07").as_bytes());
+            t.feed(output.join("\r\n").as_bytes());
+            t.feed(if *line_end { b"\r\n\x1b]133;D;0\x07" } else { b"\x1b]133;D;0\x07" });
+        }
+        t.feed(b"\x1b]133;A\x07$ and the next prompt, which can wrap too");
+        let text = |t: &Term| -> Vec<(i32, Option<String>, Option<String>)> {
+            let trim = |s: Option<String>| {
+                s.map(|s| s.lines().map(|l| l.trim_end().to_string() + "\n").collect::<String>())
+            };
+            let done = t.cmds.iter().filter(|b| b.has_output);
+            done.map(|b| {
+                let input = t.extract_clean_span(b.input_abs, b.output_abs - 1, b.input_col, None, None);
+                (b.id, trim(input), trim(t.extract_clean_span(b.output_abs, b.end_abs, 0, b.end_col, None)))
+            })
+            .collect()
+        };
+        let want = text(&t);
+        for (cols, rows) in sizes {
+            t.resize(cols, rows);
+            if t.sb_base_abs > 0 {
+                break;
+            }
+            prop_assert_eq!(text(&t), want.clone(), "{}x{}\n{}", cols, rows, snapshot(&t));
+            for b in &t.cmds {
+                let row = t.vrow((b.prompt_abs - t.sb_base_abs) as usize).unwrap();
+                prop_assert!(row.marks & term::MARK_PROMPT != 0 && row.cmd_id > 0);
+            }
         }
     }
 }

@@ -12,6 +12,9 @@ mod marks;
 #[path = "../../src/prefs.rs"]
 mod prefs;
 #[allow(dead_code)]
+#[path = "../../src/reflow.rs"]
+mod reflow;
+#[allow(dead_code)]
 #[path = "../../src/sixel.rs"]
 mod sixel;
 #[allow(dead_code)]

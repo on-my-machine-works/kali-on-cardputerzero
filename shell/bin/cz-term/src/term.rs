@@ -6,6 +6,7 @@ use std::collections::VecDeque;
 
 use crate::gfx::{self, Gfx, Tile};
 use crate::marks::Marks;
+use crate::reflow::{Place, Wrapper};
 use crate::sixel::Sixel;
 
 pub const MAX_COLS: usize = 80;
@@ -83,6 +84,17 @@ pub struct SbRow {
     pub wrapped: bool,
     pub marks: u8,
     pub cmd_id: i16,
+}
+
+impl SbRow {
+    fn view(&self) -> VRow<'_> {
+        VRow {
+            cells: &self.cells[..usize::from(self.cols)],
+            wrapped: self.wrapped,
+            marks: self.marks,
+            cmd_id: self.cmd_id,
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -396,13 +408,18 @@ impl Term {
                 self.gfx.prune(self.sb_base_abs as i64, self.cell);
             }
         }
-        self.sb.push_back(SbRow {
+        self.sb.push_back(self.row_to_save(r));
+    }
+
+    /// Row `r` of the main screen, as the scrollback has it.
+    fn row_to_save(&self, r: usize) -> SbRow {
+        SbRow {
             cells: self.grid[r],
             cols: self.cols as u8,
             wrapped: self.row_wrapped[r],
             marks: self.row_marks[r],
             cmd_id: self.row_cmd_id[r],
-        });
+        }
     }
 
     /// Rows of the whole view: the scrollback then the screen, or only the screen on
@@ -418,13 +435,7 @@ impl Term {
     /// One row of the whole view, with the number of columns it holds.
     pub fn vrow(&self, v: usize) -> Option<VRow<'_>> {
         if !self.in_alt && v < self.sb.len() {
-            let r = &self.sb[v];
-            return Some(VRow {
-                cells: &r.cells[..(r.cols as usize).clamp(1, MAX_COLS)],
-                wrapped: r.wrapped,
-                marks: r.marks,
-                cmd_id: r.cmd_id,
-            });
+            return Some(self.sb[v].view());
         }
         let gr = if self.in_alt { v } else { v - self.sb.len() };
         if gr >= self.rows {
@@ -624,21 +635,32 @@ impl Term {
         self.clear_region(0, 0, self.rows - 1, MAX_COLS - 1);
     }
 
-    /// Changes the grid size.
+    /// Changes the grid size. A new width wraps the lines of the main screen again. The
+    /// alternate one is only cut, because its programs draw it again, and the main screen
+    /// waits until it is back.
     ///
     /// Fewer rows: those above the cursor go into the scrollback until its line fits, and what
     /// is below that line and does not fit is lost, as in xterm and VTE. More rows: blank ones
     /// come in below, as in xterm and by default in kitty. VTE takes old ones back.
     pub fn resize(&mut self, cols: usize, rows: usize) -> bool {
+        self.resize_with(cols, rows, &mut 0)
+    }
+
+    /// The same, and `view`, the absolute number of a row, follows the text of that row.
+    pub fn resize_with(&mut self, cols: usize, rows: usize, view: &mut u64) -> bool {
         let cols = cols.clamp(1, MAX_COLS);
         let rows = rows.clamp(1, MAX_ROWS);
         if cols == self.cols && rows == self.rows {
             return false;
         }
-        if cols != self.cols {
+        if cols == self.cols {
+            self.change_rows(rows);
+        } else if self.in_alt {
             self.cut_columns(cols);
+            self.change_rows(rows);
+        } else {
+            self.reflow(cols, rows, view);
         }
-        self.change_rows(rows);
         self.scroll_top = 0;
         self.scroll_bot = rows - 1;
         true
@@ -667,6 +689,140 @@ impl Term {
             }
         }
         self.rows = rows;
+    }
+
+    /// Wraps the lines of the main screen and its scrollback again. All that names a row moves
+    /// with its text, but for the cursor that DECSC saved: it keeps its place on the screen.
+    fn reflow(&mut self, cols: usize, rows: usize, view: &mut u64) {
+        let (saved, base) = (self.sb.len(), self.sb_base_abs);
+        // The blank rows at the end of the screen are not text.
+        let blank = |c: &Cell| {
+            (c.ch, c.bg, c.img) == (Cell::BLANK.ch, CSPEC_DEF_BG, 0)
+                && matches!(c.comb, 0 | PADDING)
+        };
+        let used =
+            |r: usize| self.row_marks[r] != 0 || !self.grid[r][..self.cols].iter().all(blank);
+        let end = (self.cy + 1..self.rows).rfind(|&r| used(r)).unwrap_or(self.cy) + 1;
+        let screen: Vec<SbRow> = (0..end).map(|r| self.row_to_save(r)).collect();
+        let total = saved + end;
+        let line_end = (self.cy + 1..end).find(|&r| !self.row_wrapped[r - 1]).unwrap_or(end);
+
+        let cursor_col = self.cx + usize::from(self.wrap_pending);
+        let cursor_row = saved + self.cy;
+        // The text of a row, and if its line goes on in the next one. A blank before the cursor
+        // counts as text, because it cannot be told from a space that was typed.
+        let extent = |n: usize, row: &SbRow| {
+            let goes_on = row.wrapped && n + 1 < total;
+            let len = VRow { wrapped: goes_on, ..row.view() }.text_len(None);
+            (if n == cursor_row { len.max(cursor_col) } else { len }, goes_on)
+        };
+
+        let old = |abs: u64| abs.saturating_sub(base) as usize;
+        let mut cursor = Place { row: cursor_row, col: cursor_col };
+        let mut top = Place { row: saved, col: 0 };
+        let mut below = Place { row: saved + line_end, col: 0 };
+        let mut seen = Place { row: old(*view), col: 0 };
+        // The prompt, the input, the output and the last character of each command.
+        let mut cmds: Vec<[Place; 4]> = Vec::with_capacity(self.cmds.len());
+        for b in &mut self.cmds {
+            let last = old(b.end_abs);
+            if b.state == CmdState::Done && b.end_col.is_none() {
+                // Another line can join the row, so name the end when the row goes on.
+                let row = if last < saved { self.sb.get(last) } else { screen.get(last - saved) };
+                let len = row.map(|row| extent(last, row)).filter(|(_, goes_on)| *goes_on);
+                b.end_col = len.map(|(len, _)| len);
+            }
+            cmds.push([
+                Place { row: old(b.prompt_abs), col: 0 },
+                Place { row: old(b.input_abs), col: b.input_col },
+                Place { row: old(b.output_abs), col: 0 },
+                Place { row: last, col: b.end_col.map_or(MAX_COLS, |c| c.saturating_sub(1)) },
+            ]);
+        }
+        let images = self.gfx.main.iter();
+        let mut images: Vec<Place> =
+            images.map(|p| Place { row: old(p.row.max(0) as u64), col: p.col as usize }).collect();
+
+        let mut places: Vec<&mut Place> = vec![&mut cursor, &mut top, &mut below, &mut seen];
+        places.extend(cmds.iter_mut().flatten().chain(&mut images));
+        places.sort_by_key(|p| (p.row, p.col));
+        let mut wrapper = Wrapper::new(cols, &mut places);
+        for (n, row) in self.sb.iter().chain(&screen).enumerate() {
+            let (len, goes_on) = extent(n, row);
+            wrapper.push::<true>(row, len, goes_on, |_, _| {});
+        }
+        wrapper.finish();
+
+        // The first row stays the first one, or goes up until the line of the cursor fits.
+        let top = below.row.saturating_sub(rows).min(cursor.row).max(top.row);
+        let first = top.saturating_sub(SB_CAP);
+        let new =
+            |old_abs: u64, p: Place| if old_abs < base { old_abs } else { base + p.row as u64 };
+        for (b, [prompt, input, output, last]) in self.cmds.iter_mut().zip(cmds) {
+            b.prompt_abs = new(b.prompt_abs, prompt);
+            if b.input_abs >= base {
+                b.input_col = input.col;
+            }
+            b.input_abs = new(b.input_abs, input);
+            b.output_abs = new(b.output_abs, output);
+            if b.end_abs >= base {
+                b.end_col =
+                    b.end_col.map(|c| if c == 0 { last.col } else { (last.col + 1).min(cols) });
+            }
+            b.end_abs = new(b.end_abs, last);
+        }
+        for (p, place) in self.gfx.main.iter_mut().zip(images) {
+            if p.row >= base as i64 {
+                p.row = (base + place.row as u64) as i64;
+                p.col = place.col.min(cols - 1) as u32;
+            }
+        }
+        *view = new(*view, seen);
+
+        // Now for the rows. Each old one leaves the scrollback before its new ones come in.
+        let room = (top - first).next_power_of_two().saturating_sub(saved);
+        self.sb.reserve_exact(room);
+        self.sb_base_abs = base + first as u64;
+        (self.cols, self.rows) = (cols, rows);
+        for r in 0..rows {
+            self.grid[r] = [Cell::BLANK; MAX_COLS];
+            self.row_wrapped[r] = false;
+            self.row_marks[r] = 0;
+            self.row_cmd_id[r] = self.active_cmd_id as i16;
+        }
+        let mut wrapper = Wrapper::new(cols, &mut []);
+        for n in 0..total {
+            let row = if n < saved { self.sb.pop_front() } else { screen.get(n - saved).cloned() };
+            let Some(row) = row else { break };
+            let (len, goes_on) = extent(n, &row);
+            wrapper.push::<false>(&row, len, goes_on, |n, row| {
+                if n >= top {
+                    self.show_row(n - top, row);
+                } else if n >= first {
+                    if self.sb.len() == self.sb.capacity() {
+                        // Not twice the size, as `push_back` would make it.
+                        self.sb.reserve_exact(MAX_ROWS);
+                    }
+                    self.sb.push_back(row);
+                }
+            });
+        }
+        if first > 0 {
+            self.gfx.prune(self.sb_base_abs as i64, self.cell);
+        }
+        self.cy = cursor.row - top;
+        self.cx = cursor.col.min(cols - 1);
+        self.wrap_pending = cursor.col == cols;
+    }
+
+    /// Puts a new row on the screen, if it is on it.
+    fn show_row(&mut self, r: usize, row: SbRow) {
+        if r < self.rows {
+            self.grid[r] = row.cells;
+            self.row_wrapped[r] = row.wrapped && r + 1 < self.rows;
+            self.row_marks[r] = row.marks;
+            self.row_cmd_id[r] = row.cmd_id;
+        }
     }
 
     /// Changes the width and leaves each row where it is. What a narrower screen cuts off is
@@ -2430,6 +2586,22 @@ mod tests {
         assert_eq!(parse_params(b";"), vec![0]);
         assert_eq!(parse_params(b"38:2:1:2:3"), vec![38, 2, 1, 2, 3]);
         assert_eq!(parse_params(b"99999999999"), vec![i32::MAX]);
+    }
+
+    /// Six sessions with a full scrollback each are 16 MB, so it must not take twice the room.
+    #[test]
+    fn a_resize_does_not_double_the_scrollback() {
+        for before in [100, 1500, SB_CAP] {
+            let mut t = Term::new(80, 24);
+            t.feed(format!("{}\r\n", "x".repeat(70)).repeat(before).as_bytes());
+            for cols in [45, 80, 30, 2, 80] {
+                t.resize(cols, 24);
+                let room = t.sb.capacity();
+                assert!(room <= SB_CAP + MAX_ROWS && t.sb.len() <= SB_CAP, "{room} at {cols}");
+            }
+            t.feed("y\r\n".repeat(SB_CAP * 2).as_bytes());
+            assert!(t.sb.capacity() <= SB_CAP + MAX_ROWS);
+        }
     }
 
     /// xterm adds the combining marks too (`xtermCheckRect`).

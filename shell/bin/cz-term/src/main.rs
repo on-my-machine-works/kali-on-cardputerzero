@@ -16,6 +16,7 @@ mod glyphs;
 mod input;
 mod marks;
 mod prefs;
+mod reflow;
 mod render;
 mod save;
 mod sessions;

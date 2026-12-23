@@ -1273,7 +1273,6 @@ fn a_narrower_screen_leaves_no_half_character() {
 /// No standard asks for reflow and xterm has none. VTE and kitty join and split soft-wrapped
 /// rows, and without it the large font hides the end of every line.
 #[test]
-#[ignore = "BUG(reflow): resize cuts rows and does not wrap them again, term.rs:489"]
 fn soft_wrapped_rows_reflow_and_hard_ones_do_not() {
     let mut t = Term::new(53, 12);
     let long = line(70);
@@ -1284,6 +1283,75 @@ fn soft_wrapped_rows_reflow_and_hard_ones_do_not() {
         let joined: String = (0..split).map(|r| text(&t, r)).collect();
         assert_eq!(joined, long, "at {cols}x{rows}\n{}", snapshot(&t));
         assert_eq!(text(&t, split), "short", "at {cols}x{rows}\n{}", snapshot(&t));
+    }
+}
+
+/// VTE (`doc/rewrap.txt`): the normal screen wraps again also when the alternate one shows. The
+/// alternate one does not, because its program draws it again.
+#[test]
+fn the_normal_screen_wraps_again_behind_the_alternate_one() {
+    let long = line(70);
+    let mut t = Term::new(53, 12);
+    t.screen_sizes = Some([(53, 12), (53, 14)]);
+    t.feed(format!("{long}\r\n\x1b]133;A\x07$ {long}\x1b[?1049h\x1b[H{long}").as_bytes());
+    t.screen_sizes = Some([(80, 23), (80, 24)]);
+    t.resize(80, 24);
+    assert_eq!((text(&t, 0), text(&t, 1)), (line(53), long[53..].into()));
+    t.feed(b"\x1b[?1049l");
+    assert_eq!((t.cols, t.rows, cursor(&t)), (80, 23, (72, 1, false)));
+    assert_eq!((text(&t, 0), text(&t, 1)), (long.clone(), format!("$ {long}")));
+    assert_eq!(t.row_marks[..3], [0, MARK_PROMPT, 0]);
+}
+
+/// A command and a picture name their rows by number, so the numbers have to follow the text.
+#[test]
+fn commands_and_pictures_follow_their_rows() {
+    let mut t = Term::new(80, 24);
+    let long = line(200);
+    t.feed(format!("{long}\r\n\x1b]133;A\x07$ \x1b]133;B\x07make\r\n\x1b]133;C\x07").as_bytes());
+    t.feed(format!("{long}\r\n  \x1b_Ga=T,f=32,s=1,v=1,C=1;/////w==\x1b\\\r\n").as_bytes());
+    // The prompt is on the row where the output ends, and makes it wrap.
+    t.feed(format!("no line end\x1b]133;D;0\x07\x1b]133;A\x07$ {long}").as_bytes());
+    let check = |t: &Term| {
+        let (make, next) = (&t.cmds[0], &t.cmds[1]);
+        assert_eq!(abs_row(t, make.prompt_abs), "$ make");
+        let input =
+            t.extract_clean_span(make.input_abs, make.output_abs - 1, make.input_col, None, None);
+        assert_eq!(input.unwrap(), "make\n");
+        let output = t.extract_clean_span(make.output_abs, make.end_abs, 0, make.end_col, None);
+        assert_eq!(output.unwrap(), format!("{long}\n\nno line end\n"));
+        assert!(abs_row(t, next.prompt_abs).starts_with("no line end$ a"));
+        // The picture is on the blank row between the two.
+        let picture = &t.gfx.main[0];
+        assert_eq!((picture.row, picture.col), (make.end_abs as i64 - 1, 2));
+    };
+    check(&t);
+    for (cols, rows) in [(45, 9), (53, 12), (30, 2), (80, 24)] {
+        t.resize(cols, rows);
+        check(&t);
+    }
+}
+
+/// A narrower screen makes more rows of the same lines. The oldest go, as when they scroll off.
+#[test]
+fn the_scrollback_keeps_its_limit_when_lines_wrap_again() {
+    let mut t = Term::new(80, 24);
+    for n in 0..SB_CAP {
+        t.feed(format!("{n:05}{}\r\n", line(55)).as_bytes());
+    }
+    t.feed(b"\x1b]133;A\x07$ \x1b]133;B\x07ls\r\n\x1b]133;C\x07out\r\n\x1b]133;D;0\x07end");
+    let last = t.sb_base_abs + (t.sb_count() + t.cy) as u64;
+    t.resize(45, 11);
+    assert_eq!((t.sb_count(), abs_row(&t, t.cmds[0].output_abs)), (SB_CAP, "out".into()));
+    let now = t.sb_base_abs + (t.sb_count() + t.cy) as u64;
+    assert!(now > last && t.sb_base_abs > 0 && abs_row(&t, now) == "end");
+    // The rows are in order and whole.
+    let rows = t.sb_count() as u64 + t.cy as u64 - 2;
+    let all = t.extract_clean_span(t.sb_base_abs, t.sb_base_abs + rows - 1, 0, None, None).unwrap();
+    let whole: Vec<&str> = all.lines().filter(|l| l.len() == 60).collect();
+    assert!(whole.len() >= SB_CAP / 2 - 1);
+    for (n, l) in (0..SB_CAP).rev().zip(whole.iter().rev()) {
+        assert_eq!(*l, format!("{n:05}{}", line(55)));
     }
 }
 
