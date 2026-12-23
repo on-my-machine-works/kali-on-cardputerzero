@@ -41,6 +41,14 @@ The camera scanner (`cz-qr-scan`) has these modes and limits:
 - **One app at a time**: if another app uses the camera, `Field Camera` shows `Camera busy` and tries again each second. It releases the camera when another app is in front, or when the screen is off.
 - **Sound**: voice memos are mono Opus files at 16 kHz. The app reads the headphone switch of the `ES8389` codec (`GPIO17`) before and during playback, and disables the speaker amplifier (`GPIO24`) before starting audio. Playback requires a confirmed headphone connection and speaker mute.
 
+## Hardware Video
+
+`ffmpeg` (`h264_v4l2m2m`) and `rpicam-vid` can use the hardware H.264 codec. It works in the 48 MiB that `gpu_mem` in `config.txt` gives to the firmware.
+
+- **720p** works at any time. Use it while an HDMI monitor is connected: `rpicam-vid -n --codec h264 --width 1280 --height 720 -t 10000 -o video.h264`.
+- **1080p** works only while the HDMI desktop is off. With a 1080p desktop, the shared CMA memory is not sufficient, and the recording fails.
+- **After you change `gpu_mem`**: restart, and then run `sudo bench-cma-stress.sh`. It takes photos and records and plays 720p video. With `gpu_mem=32`, the playback hangs.
+
 ## Notes on Ports
 
 - **Built-in Ethernet is always `lan0`**. USB adapters keep the kernel names `eth0`, `eth1`, and so on.

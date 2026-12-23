@@ -786,7 +786,7 @@ for _bcfg in /boot/firmware/config.txt /boot/firmware/config.kali.txt /boot/firm
     fi
     sed -i '/^arm_freq_min=/d' "\$_bcfg"
     if ! grep -qE '^gpu_mem=' "\$_bcfg"; then
-        sed -i '/^dtoverlay=vc4-kms-v3d/a gpu_mem=32' "\$_bcfg"
+        sed -i '/^dtoverlay=vc4-kms-v3d/a gpu_mem=48' "\$_bcfg"
     fi
     for kv in "auto_initramfs=0" "display_auto_detect=0" "ignore_lcd=1" "force_eeprom_read=0" "disable_splash=1" \
               "enable_tvout=0" "boot_delay=0" "disable_poe_fan=1" "initial_turbo=20" "arm_freq=1000" \

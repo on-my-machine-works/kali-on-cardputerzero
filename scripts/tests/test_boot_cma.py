@@ -2,6 +2,7 @@
 
 import json
 import os
+import re
 import shutil
 import subprocess
 import tempfile
@@ -48,16 +49,18 @@ class BootConfigCmaTests(unittest.TestCase):
         lines = [ln.strip() for ln in raw.splitlines()]
 
         self.assertIn("dtoverlay=vc4-kms-v3d,cma-64", lines)
-        self.assertIn("gpu_mem=32", lines)
-        self.assertNotIn("gpu_mem=16", lines)
+        self.assertIn("gpu_mem=48", lines)
 
         cm4_idx = lines.index("[cm4]")
-        gpu_idx = lines.index("gpu_mem=32")
-        self.assertLess(gpu_idx, cm4_idx, "gpu_mem=32 must apply to the base CM0 section")
+        gpu_idx = lines.index("gpu_mem=48")
+        self.assertLess(gpu_idx, cm4_idx, "gpu_mem=48 must apply to the base CM0 section")
 
-        self.assertIn("gpu_mem=24", raw)
         self.assertIn("start_cd.elf", raw)
-        self.assertRegex(raw.lower(), r"camera|csi")
+
+    def test_existing_devices_get_the_same_gpu_mem(self):
+        for script in ("build-ota-bundle.sh", "deploy-live.sh"):
+            text = (ROOT / "scripts" / script).read_text(encoding="utf-8")
+            self.assertEqual(re.findall(r"a (gpu_mem=\d+)'", text), ["gpu_mem=48"], script)
 
 
 class BenchCmaStressScriptTests(unittest.TestCase):
@@ -105,6 +108,7 @@ class BenchCmaStressScriptTests(unittest.TestCase):
             "CZ_BENCH_TMPDIR": str(self.work_tmp),
             "CZ_BENCH_SWAY_STATE": "active(mock)",
             "CZ_BENCH_CAMERA_CMD": "printf 'P5\\n3280 2464\\n255\\n' > \"$CZ_BENCH_TMP_WORK/mock.pgm\"",
+            "CZ_BENCH_CODEC_CMD": "true",
         }
         env.update(overrides)
         return env
@@ -131,6 +135,7 @@ class BenchCmaStressScriptTests(unittest.TestCase):
         self.assertEqual(summary["status"], "pass")
         self.assertEqual(summary["cma_total_kb"], 65536)
         self.assertEqual(summary["cma_free_after_kb"], 50176)
+        self.assertEqual(summary["codec"], "ok(custom)")
         self.assertEqual(summary["dmesg_failures"], 0)
         self.assertEqual(list(self.work_tmp.iterdir()), [])
 
@@ -139,32 +144,51 @@ class BenchCmaStressScriptTests(unittest.TestCase):
         self.assertNotEqual(res.returncode, 0)
         self.assertIn("/var/tmp is forbidden", res.stderr)
 
-    def test_detects_dmesg_cma_vc4_and_unicam_failures(self):
-        error_lines = [
-            "[   19.112003] cma: cma_alloc: linux,cma: alloc failed, req-size: 4096 pages, ret: -12\n",
-            "[   22.004512] vc4-drm soc:gpu: [drm] *ERROR* Failed to allocate CMA GEM BO (-12)\n",
-            "[   25.882110] unicam 3f801000.csi: dma_alloc_coherent failed for 8MP buffer\n",
-            "[   31.000100] rpicam-still: page allocation failure: order:9, mode:0xcc0(GFP_KERNEL)\n",
-        ]
-        for err_line in error_lines:
-            with self.subTest(err_line=err_line.strip()):
-                self.dmesg.write_text(HEALTHY_DMESG + err_line, encoding="utf-8")
-                res = self.run_bench("--json")
-                self.assertEqual(res.returncode, 1)
-                self.assertIn("allocation failure", res.stderr.lower())
+    RETRIED = (
+        "[   19.112003] cma: __cma_alloc: linux,cma: alloc failed, req-size: 2484 pages, ret: -16\n"
+        "[   19.112010] unicam 3f801000.csi: dma alloc of size 10174464 failed\n"
+        "[   19.112020] bcm2835-codec bcm2835-codec: dma alloc of size 3133440 failed\n"
+    )
 
-    def test_fails_on_camera_error_or_exhausted_cma(self):
+    def test_a_retried_allocation_is_not_a_failure(self):
+        self.dmesg.write_text(HEALTHY_DMESG + self.RETRIED, encoding="utf-8")
+        res = self.run_bench()
+        self.assertEqual(res.returncode, 0, res.stderr)
+        self.assertIn("3 failed allocation(s), all retried", res.stdout)
+
+        res = self.run_bench(CZ_BENCH_CAMERA_CMD="exit 1")
+        self.assertEqual(res.returncode, 1)
+        self.assertIn("3 CMA/VC4/Unicam allocation failure(s)", res.stderr)
+
+    def test_a_display_allocation_failure_counts_unless_it_is_older_than_the_run(self):
+        line = "[   22.004512] vc4-drm soc:gpu: [drm] *ERROR* Failed to allocate CMA GEM BO (-12)\n"
+        self.dmesg.write_text(HEALTHY_DMESG + line, encoding="utf-8")
+        res = self.run_bench()
+        self.assertEqual(res.returncode, 1)
+        self.assertIn("allocation failure", res.stderr.lower())
+
+        res = self.run_bench(CZ_BENCH_DMESG_SINCE="22.004512")
+        self.assertEqual(res.returncode, 0, res.stderr)
+        self.assertIn("(0 CMA/VC4/Unicam allocation failures)", res.stdout)
+
+    def test_cma_lent_to_the_page_cache_is_not_a_failure(self):
+        for path in (self.mem_before, self.mem_after):
+            path.write_text(re.sub(r"(CmaFree: +)\d+", r"\g<1>56", path.read_text()), encoding="utf-8")
+        res = self.run_bench()
+        self.assertEqual(res.returncode, 0, res.stderr)
+
+    def test_fails_on_camera_or_codec_error(self):
         cam_fail = self.run_bench(CZ_BENCH_CAMERA_CMD="echo 'ENOMEM in vidbuf_cached' >&2; exit 1")
         self.assertEqual(cam_fail.returncode, 1)
         self.assertIn("Camera stress command failed", cam_fail.stderr)
 
-        self.mem_after.write_text(
-            HEALTHY_MEMINFO_AFTER.replace("CmaFree:           50176 kB", "CmaFree:             256 kB"),
-            encoding="utf-8",
-        )
-        low_cma = self.run_bench()
-        self.assertEqual(low_cma.returncode, 1)
-        self.assertIn("Post-capture CmaFree", low_cma.stderr)
+        codec_fail = self.run_bench(CZ_BENCH_CODEC_CMD="echo 'STREAMON failed' >&2; exit 1")
+        self.assertEqual(codec_fail.returncode, 1)
+        self.assertIn("STREAMON failed", codec_fail.stderr)
+
+        hung = self.run_bench(CZ_BENCH_CODEC_CMD="exit 124")
+        self.assertEqual(hung.returncode, 1)
+        self.assertIn("restart the device", hung.stderr)
 
 
 if __name__ == "__main__":

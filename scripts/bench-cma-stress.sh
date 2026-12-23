@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
-# bench-cma-stress.sh - check on the device that the camera and displays fit in CMA.
+# bench-cma-stress.sh - check on the device that the camera, the displays, and the
+# hardware video codec fit in CMA and in gpu_mem.
 #
-# Reads /proc/meminfo before and after full-size photos (if there is a camera), lists
-# the active displays, and looks for failed allocations in dmesg.
+# Takes full-size photos (if there is a camera), records and plays back 720p H.264, lists
+# the active displays, and looks for failed allocations in dmesg from this run.
 
 set -euo pipefail
 umask 077
@@ -66,7 +67,6 @@ MEMINFO_AFTER_PATH="${CZ_BENCH_MEMINFO_AFTER:-$MEMINFO_BEFORE_PATH}"
 DRM_DIR="${CZ_BENCH_DRM_DIR:-/sys/class/drm}"
 V4L_DIR="${CZ_BENCH_V4L_DIR:-/sys/class/video4linux}"
 SWAY_SOCK="${CZ_BENCH_SWAY_SOCK:-/run/user/1000/cz-desktop-sway.sock}"
-MIN_CMA_FREE_KB="${CZ_BENCH_MIN_CMA_FREE_KB:-1024}"
 
 select_tmp_base() {
     local uid_dir
@@ -128,8 +128,11 @@ fi
 if (( cma_total_kb <= 0 )); then
     record_fail "CmaTotal is missing or zero (expected vc4-kms-v3d,cma-64 pool)"
 fi
-if (( cma_free_before_kb < MIN_CMA_FREE_KB )); then
-    record_fail "Initial CmaFree (${cma_free_before_kb} KiB) is below ${MIN_CMA_FREE_KB} KiB threshold"
+
+# Kernel messages up to here are from before this run.
+dmesg_since="${CZ_BENCH_DMESG_SINCE:-}"
+if [[ -z "$dmesg_since" && -z "${CZ_BENCH_DMESG_FILE:-}${CZ_BENCH_DMESG_CMD:-}" ]]; then
+    dmesg_since="$(dmesg 2>/dev/null | sed -n 's/^\[ *\([0-9.]*\)\].*/\1/p' | tail -n 1 || true)"
 fi
 
 panel_summary="none"
@@ -263,6 +266,46 @@ else
     fi
 fi
 
+# The codec works in gpu_mem, which the camera and the displays hardly use.
+codec_result="skipped"
+codec_detected=0
+if [[ -n "${CZ_BENCH_CODEC_CMD:-}" ]]; then
+    codec_detected=1
+elif command -v ffmpeg >/dev/null 2>&1 && grep -qsx 'bcm2835-codec-encode' "$V4L_DIR"/*/name; then
+    codec_detected=1
+fi
+
+codec_step() {
+    local name="$1" rc=0
+    shift
+    timeout -k 2 20 "$@" </dev/null >/dev/null 2>"$TMP_WORK/codec.err" || rc=$?
+    (( rc == 0 )) && return 0
+    codec_result="failed(${name})"
+    if (( rc == 124 || rc == 137 )); then
+        record_fail "720p H.264 ${name} hung; restart the device before you use the codec again"
+    else
+        record_fail "720p H.264 ${name} failed: $(tail -n 3 "$TMP_WORK/codec.err" | tr '\n' ' ')"
+    fi
+    return 1
+}
+
+if (( codec_detected == 0 )); then
+    printf "Video codec     : not detected (test skipped)\n"
+elif [[ -n "${CZ_BENCH_CODEC_CMD:-}" ]]; then
+    codec_step "test" bash -c "$CZ_BENCH_CODEC_CMD" && codec_result="ok(custom)"
+else
+    clip="$TMP_WORK/codec.mp4"
+    if codec_step "recording" ffmpeg -v error -f lavfi -i testsrc2=s=1280x720:r=30:d=1 \
+            -pix_fmt yuv420p -c:v h264_v4l2m2m -b:v 4M "$clip" \
+        && codec_step "playback" ffmpeg -v error -c:v h264_v4l2m2m -i "$clip" -f null -; then
+        codec_result="ok(h264:1280x720)"
+    fi
+    rm -f "$clip"
+fi
+if [[ "$codec_result" == ok* ]]; then
+    printf "Video codec     : PASS (%s)\n" "$codec_result"
+fi
+
 mem_avail_after_kb="$(read_mem_kb "$MEMINFO_AFTER_PATH" MemAvailable)"
 cma_free_after_kb="$(read_mem_kb "$MEMINFO_AFTER_PATH" CmaFree)"
 cma_delta_kb="$((cma_free_after_kb - cma_free_before_kb))"
@@ -271,10 +314,6 @@ printf "Meminfo (after) : MemAvailable=%d KiB (%d MiB) CmaFree=%d KiB (%d MiB) d
     "$mem_avail_after_kb" "$((mem_avail_after_kb / 1024))" \
     "$cma_free_after_kb" "$((cma_free_after_kb / 1024))" \
     "$cma_delta_kb"
-
-if (( cma_free_after_kb < MIN_CMA_FREE_KB )); then
-    record_fail "Post-capture CmaFree (${cma_free_after_kb} KiB) fell below ${MIN_CMA_FREE_KB} KiB threshold"
-fi
 
 dmesg_log="$TMP_WORK/dmesg.log"
 : > "$dmesg_log"
@@ -299,15 +338,28 @@ elif command -v journalctl >/dev/null 2>&1 && journalctl -k --no-pager -n 2000 >
     dmesg_readable=1
 fi
 
+if [[ -n "$dmesg_since" ]]; then
+    awk -v since="$dmesg_since" '
+        match($0, /^\[ *[0-9.]+\]/) { new = substr($0, 2, RLENGTH - 2) + 0 > since + 0 }
+        new' "$dmesg_log" > "$TMP_WORK/dmesg.new"
+    mv "$TMP_WORK/dmesg.new" "$dmesg_log"
+fi
+
+# The camera and the codec ask again when CMA is short for a moment, so their failed
+# allocations count only when a test above failed. The displays do not ask again.
 dmesg_hits=0
 if (( dmesg_readable == 1 )); then
-    fail_re='(page allocation failure|out of memory|cma:.*(fail|err|busy|unable|exhaust|cannot|no space|enomem|-12([^0-9]|$))|(cma_alloc|alloc_contig_range|dma_alloc).*(fail|err|busy)|(vc4|v3d|unicam|imx219|dma_heap|vidbuf).*((alloc|cma|dma|gem|bo|buf|mem|contig|frame|page).*(fail|err|enomem|exhaust|unable|cannot)|out of memory|enomem|-12([^0-9]|$))|failed to allocate.*cma|cma.*allocation failed)'
+    fail_re='(page allocation failure|out of memory|cma:.*(fail|err|busy|unable|exhaust|cannot|no space|enomem|-12([^0-9]|$))|(cma_alloc|alloc_contig_range|dma.alloc).*(fail|err|busy)|(vc4|v3d|unicam|imx219|dma_heap|vidbuf).*((alloc|cma|dma|gem|bo|buf|mem|contig|frame|page).*(fail|err|enomem|exhaust|unable|cannot)|out of memory|enomem|-12([^0-9]|$))|failed to allocate.*cma|cma.*allocation failed)'
     hits_file="$TMP_WORK/dmesg.hits"
-    if grep -iE "$fail_re" "$dmesg_log" > "$hits_file" 2>/dev/null; then
+    if grep -v 'Modules linked in:' "$dmesg_log" | grep -iE "$fail_re" > "$hits_file"; then
         dmesg_hits="$(wc -l < "$hits_file" | tr -d '[:space:]')"
-        printf "Kernel dmesg    : FAIL (%s allocation error line(s))\n" "$dmesg_hits"
-        head -n 10 "$hits_file" >&2
-        record_fail "Kernel dmesg contains ${dmesg_hits} CMA/VC4/Unicam allocation failure(s)"
+        if (( ${#failures[@]} > 0 )) || grep -qE '^\[[^]]*\] (\[drm:)?(vc4|v3d)' "$hits_file"; then
+            printf "Kernel dmesg    : FAIL (%s allocation error line(s))\n" "$dmesg_hits"
+            head -n 10 "$hits_file" >&2
+            record_fail "Kernel dmesg contains ${dmesg_hits} CMA/VC4/Unicam allocation failure(s)"
+        else
+            printf "Kernel dmesg    : PASS (%s failed allocation(s), all retried)\n" "$dmesg_hits"
+        fi
     else
         printf "Kernel dmesg    : PASS (0 CMA/VC4/Unicam allocation failures)\n"
     fi
@@ -321,10 +373,10 @@ if (( ${#failures[@]} > 0 )); then
 fi
 
 if (( AS_JSON == 1 )); then
-    printf '{"status":"%s","mem_total_kb":%d,"mem_available_before_kb":%d,"mem_available_after_kb":%d,"cma_total_kb":%d,"cma_free_before_kb":%d,"cma_free_after_kb":%d,"panel":"%s","hdmi":"%s","sway":"%s","camera":"%s","dmesg_failures":%d}\n' \
+    printf '{"status":"%s","mem_total_kb":%d,"mem_available_before_kb":%d,"mem_available_after_kb":%d,"cma_total_kb":%d,"cma_free_before_kb":%d,"cma_free_after_kb":%d,"panel":"%s","hdmi":"%s","sway":"%s","camera":"%s","codec":"%s","dmesg_failures":%d}\n' \
         "$status_word" "$mem_total_kb" "$mem_avail_before_kb" "$mem_avail_after_kb" \
         "$cma_total_kb" "$cma_free_before_kb" "$cma_free_after_kb" \
-        "$panel_summary" "$hdmi_summary" "$sway_state" "$camera_result" "$dmesg_hits"
+        "$panel_summary" "$hdmi_summary" "$sway_state" "$camera_result" "$codec_result" "$dmesg_hits"
 fi
 
 if (( ${#failures[@]} > 0 )); then

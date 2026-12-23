@@ -23,9 +23,10 @@ disable_splash=1
 arm_64bit=1
 auto_initramfs=0
 dtoverlay=vc4-kms-v3d,cma-64
-# Give memory that the VPU does not use back to Linux. gpu_mem=24 works too, but
-# with gpu_mem=16 the firmware loads start_cd.elf, which has no camera support.
-gpu_mem=32
+# Give memory that the firmware does not use back to Linux (its default is 64). The
+# video codec needs the rest: with gpu_mem=32, 720p playback hangs and 1080p fails.
+# With gpu_mem=16 the firmware loads start_cd.elf, which has no camera support.
+gpu_mem=48
 max_framebuffers=2
 disable_fw_kms_setup=1
 disable_overscan=1
