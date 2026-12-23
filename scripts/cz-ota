@@ -71,9 +71,19 @@ read_rollback_release() {
     fi
 }
 
+# The firmware reads gpu_mem from config.txt only when the device starts.
+gpu_mem_pending() {
+    local want have
+    want="$(awk -F= '/^\[/ { skip = !/^\[all\]/ } !skip && $1 == "gpu_mem" { v = $2 } END { print v + 0 }' \
+        "${CZ_OTA_ROOT:-}/boot/firmware/config.txt" 2>/dev/null)" || return 1
+    have="$(vcgencmd get_mem gpu 2>/dev/null)" || return 1
+    [[ "$want" != 0 && "$have" =~ ^gpu=([0-9]+)M$ && "$want" != "${BASH_REMATCH[1]}" ]]
+}
+
 # A driver on disk is not the one running: it takes over at the next restart.
 restart_pending() {
     local ko name
+    if gpu_mem_pending; then return 0; fi
     for ko in "/usr/lib/modules/$(uname -r)/extra/"*.ko; do
         name="$(basename "$ko" .ko)"
         name="/sys/module/${name//-/_}/srcversion"
@@ -877,7 +887,7 @@ EOF
     else
         echo "[OK] Updated Kali Cyberdeck Edition: ${CUR_VERSION} -> ${new_ver}"
         if restart_pending; then
-            echo "[i] Restart the device to use the new drivers."
+            echo "[i] Restart the device to finish the update."
         fi
     fi
 }
@@ -1076,9 +1086,14 @@ case "$subcmd" in
             echo "Rollback Backup   : none"
         fi
         if restart_pending; then
-            echo "Restart           : needed, to use the new drivers"
+            echo "Restart           : needed, to finish the update"
         fi
         echo "OTA Public Key    : $([[ -f "$PUBKEY_FILE" ]] && echo "present ($PUBKEY_FILE)" || echo "missing")"
+        ;;
+    restart-pending)
+        # For the shell: exit status 0 when a restart is needed.
+        if restart_pending; then exit 0; fi
+        exit 1
         ;;
     check)
         WANT_CH=""
@@ -1168,7 +1183,7 @@ PY
             /usr/bin/cz-ota _rollback-now
         echo "[OK] Rolled back to ${KEPT_VERSION}"
         if restart_pending; then
-            echo "[i] Restart the device to use its drivers."
+            echo "[i] Restart the device to finish."
         fi
         ;;
     *)

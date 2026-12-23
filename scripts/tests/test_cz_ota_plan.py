@@ -235,5 +235,36 @@ class Plan(unittest.TestCase):
         self.assertFalse((self.state / "installed.files").exists())
 
 
+
+class GpuMem(unittest.TestCase):
+    """A gpu_mem changed in config.txt waits for a restart."""
+
+    def pending(self, config: str | None, running: str) -> bool:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            boot = root / "boot/firmware"
+            boot.mkdir(parents=True)
+            if config is not None:
+                (boot / "config.txt").write_text(config)
+            tool = root / "vcgencmd"
+            tool.write_text(f"#!/bin/sh\n{running}\n")
+            tool.chmod(0o755)
+            env = {**os.environ, "CZ_OTA_ROOT": tmp, "PATH": f"{tmp}:{os.environ['PATH']}"}
+            script = "set -euo pipefail\n" + function("gpu_mem_pending") + "if gpu_mem_pending; then exit 0; fi; exit 9"
+            code = subprocess.run(["bash", "-c", script], env=env, check=False).returncode
+            self.assertIn(code, (0, 9))
+            return code == 0
+
+    def test_only_a_different_value_needs_a_restart(self):
+        config = "[all]\ngpu_mem=48\n[cm4]\ngpu_mem=128\n[all]\ndtoverlay=dwc2\n"
+        self.assertTrue(self.pending(config, "echo gpu=64M"))
+        self.assertFalse(self.pending(config, "echo gpu=48M"))
+
+    def test_what_cannot_be_read_asks_for_nothing(self):
+        self.assertFalse(self.pending("arm_64bit=1\n", "echo gpu=64M"))
+        self.assertFalse(self.pending(None, "echo gpu=64M"))
+        self.assertFalse(self.pending("gpu_mem=48\n", "exit 1"))
+
+
 if __name__ == "__main__":
     unittest.main()
