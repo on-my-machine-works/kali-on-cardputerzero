@@ -592,10 +592,11 @@ impl Term {
     }
 
     fn wrap_now(&mut self) {
-        if !self.in_alt {
+        self.cx = 0;
+        // On the last row, below the region, there is no next row for the line to go on in.
+        if !self.in_alt && (self.cy == self.scroll_bot || self.cy < self.rows - 1) {
             self.row_wrapped[self.cy] = true;
         }
-        self.cx = 0;
         if self.cy == self.scroll_bot {
             self.scroll_up(self.scroll_top, self.scroll_bot, 1);
         } else if self.cy < self.rows - 1 {

@@ -820,6 +820,18 @@ fn a_line_feed_below_the_margins_does_not_scroll() {
     assert_eq!((t.cy, text(&t, 11), text(&t, 2)), (11, "11".into(), "2".into()));
 }
 
+/// VT510 DECAWM and DECSTBM: on the last row, below the region, the cursor goes back to the
+/// first column. The line has no next row there, so the row is not soft-wrapped.
+#[test]
+fn a_wrap_on_the_last_row_below_the_margins_stays_on_it() {
+    on_every_grid(|cols, rows| {
+        let mut t = Term::new(cols, rows);
+        t.feed(format!("\x1b[1;4r\x1b[{rows};1H{}Z", line(cols)).as_bytes());
+        assert_eq!((ch(&t, rows - 1, 0), cursor(&t)), ('Z', (1, rows - 1, false)));
+        assert!(!t.row_wrapped[rows - 1], "{}", snapshot(&t));
+    });
+}
+
 /// ctlseqs, as xterm, VTE and kitty do it: rows that scroll off a region that starts on the
 /// first row are saved, also when a status line below keeps still. `apt` draws its progress
 /// bar this way.
