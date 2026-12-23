@@ -1482,7 +1482,6 @@ fn g0_and_g1_are_set_apart() {
 
 /// ECMA-48 8.3.35 DSR: `CSI 5 n` asks if the terminal is ready, and it says `CSI 0 n`.
 #[test]
-#[ignore = "BUG(replies): DSR 5 gets no answer, term.rs:1147"]
 fn dsr_reports_that_the_terminal_is_ready() {
     let mut t = Term::new(53, 12);
     t.feed(b"\x1b[5n");

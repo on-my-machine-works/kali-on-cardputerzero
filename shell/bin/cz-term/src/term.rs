@@ -1363,13 +1363,15 @@ impl Term {
             b'u' => self.restore_cursor(),
             b'm' => self.sgr(buf),
             b'h' | b'l' if params.contains(&4) => self.insert = fin == b'h',
-            b'n' => {
-                if params.first() == Some(&6) {
-                    let rep =
-                        format!("\x1b[{};{}R", self.cy - self.cursor_rows().0 + 1, self.cx + 1);
+            b'n' => match params.first() {
+                Some(5) => self.replies.extend_from_slice(b"\x1b[0n"),
+                Some(6) => {
+                    let row = self.cy - self.cursor_rows().0;
+                    let rep = format!("\x1b[{};{}R", row + 1, self.cx + 1);
                     self.replies.extend_from_slice(rep.as_bytes());
                 }
-            }
+                _ => {}
+            },
             // VT220 with ANSI colour.
             b'c' if params.first().is_none_or(|&p| p == 0) => {
                 self.replies.extend_from_slice(b"\x1b[?62;4;22c")

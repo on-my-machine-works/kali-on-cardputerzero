@@ -117,10 +117,11 @@ fn string_sequence() -> impl Strategy<Value = Bytes> {
 }
 
 fn escape() -> impl Strategy<Value = Bytes> {
-    let whole = ["\x1b7", "\x1b8", "\x1bD", "\x1bE", "\x1bM", "\x1bc", "\x1b(0", "\x1b(B", "\x1b="];
-    let more =
+    let whole = ["\x1b7", "\x1b8", "\x1bD", "\x1bE", "\x1bM", "\x1bc", "\x1b(0", "\x1b(B", "\x1bH"];
+    let more = ["\x1b[4h", "\x1b[4l", "\x1b[!p"];
+    let part =
         ["\x1b)0", "\x1b)B", "\x1b%G", "\x1b #8", "\x1b", "\x1b(", "\x1b[1;", "\x18", "\x7f"];
-    select([whole, more].concat()).prop_map(|s| s.as_bytes().to_vec())
+    select([&whole[..], &more, &part].concat()).prop_map(|s| s.as_bytes().to_vec())
 }
 
 /// One piece of a program's output.
@@ -222,9 +223,11 @@ proptest! {
             4 => characters(),
             1 => Just(b"\r\n".to_vec()),
             1 => (1u32..14, 1u32..60).prop_map(|(r, c)| format!("\x1b[{r};{c}H").into_bytes()),
-            1 => (1u32..9, select(vec!['L', 'M', 'S', 'T', 'A', 'B', 'C', 'D']))
+            1 => (1u32..9, select(vec!['L', 'M', 'S', 'T', 'A', 'B', 'C', 'D', 'b', 'I', 'Z']))
                 .prop_map(|(n, c)| format!("\x1b[{n}{c}").into_bytes()),
             1 => select(vec!["\x1b[?7l", "\x1b[?7h", "\x1b[2J", "\x1b[?1049h", "\x1b[?1049l"])
+                .prop_map(|s| s.as_bytes().to_vec()),
+            1 => select(vec!["\x1b[4h", "\x1b[4h", "\x1b[4l", "\x1b[?45h", "\x1b[2;9r", "\x1b[!p"])
                 .prop_map(|s| s.as_bytes().to_vec()),
         ], 1..40),
     ) {
@@ -437,12 +440,16 @@ fn theirs(e: &Emulator, r: usize, c: usize) -> Seen {
     }
 }
 
-/// The first difference between the two screens, if there is one.
+/// The first difference between the two screens or their replies, if there is one.
 fn difference(t: &Term, e: &Emulator) -> Option<String> {
     let c = e.cursor();
     let (us, them) = ((t.cx, t.cy, t.wrap_pending()), (c.x as usize, c.y as usize, c.pending_wrap));
     if us != them {
         return Some(format!("cursor: ours {us:?}, theirs {them:?}"));
+    }
+    if t.replies != e.output() {
+        let (us, them) = (t.replies.escape_ascii(), e.output().escape_ascii());
+        return Some(format!("replies: ours {us}, theirs {them}"));
     }
     (0..t.rows).flat_map(|r| (0..t.cols).map(move |c| (r, c))).find_map(|(r, c)| {
         let (us, them) = (ours(t, r, c), theirs(e, r, c));
@@ -512,6 +519,7 @@ fn op() -> impl Strategy<Value = Op> {
         3 => (select(vec!['J', 'K']), 0u32..3).prop_map(|(end, n)| Op::Csi(end, vec![n])),
         1 => (0u32..14, 0u32..26).prop_map(|(top, bottom)| Op::Csi('r', vec![top, bottom])),
         4 => sgr.prop_map(|p| Op::Csi('m', p)),
+        1 => (5u32..7).prop_map(|n| Op::Csi('n', vec![n])),
     ]
 }
 
