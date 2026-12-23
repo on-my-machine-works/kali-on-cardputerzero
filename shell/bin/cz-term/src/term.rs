@@ -2186,9 +2186,9 @@ impl Term {
 /// It tells any program what other programs printed, so a release build must not have it.
 #[cfg(feature = "test-queries")]
 impl Term {
-    /// The checksum is the negated 16-bit sum of the characters and their marks, as on a VT420 and in
-    /// xterm before patch 279. An erased cell counts as a space. Attributes are left out,
-    /// because esctest2 compares characters only.
+    /// The checksum is the negated 16-bit sum of the characters and their marks, as on a VT420
+    /// and in xterm before patch 279. An erased cell counts as a space. Attributes are left
+    /// out, because esctest2 compares characters only.
     fn rect_checksum(&mut self, buf: &[u8], fin: u8) {
         let Some(args) = buf.strip_suffix(b"*").filter(|_| fin == b'y') else { return };
         let params = parse_params(args);

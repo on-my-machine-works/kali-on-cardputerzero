@@ -55,7 +55,7 @@ jobs:
           key: cz-term-suites-${{ steps.suites.outputs.wraptest }}-${{ steps.suites.outputs.esctest2 }}
 
       - name: Run all checks
-        run: shell/bin/cz-term/scripts/run-conformance.sh
+        run: shell/bin/cz-term/scripts/run-conformance.sh --require-zero-ignored
 
       - name: List the known bugs
         if: always()
