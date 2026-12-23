@@ -223,6 +223,31 @@ sudo cz-tunnel portal-grace [--seconds 120]
 | `--seconds` | `5`..`3600` (default `120`) | Sets the captive portal login window duration for `cz-tunnel portal-grace`. |
 | `--json` / `--badge` | Output flags | `--json` prints machine-readable JSON on `status`, `verify`, `import`, and `list-profiles`. `--badge` prints the compact HUD token on `status`. |
 
+## Run Scripts on Tunnel Events
+
+`cz-tunnel` can run your scripts when the tunnel changes. For example, a script can send a message or turn off a service.
+
+1. Create the folder: `sudo mkdir -p /etc/cz-hooks/tunnel-event.d`.
+2. Put a script in it, and make it executable: `sudo chmod 755 /etc/cz-hooks/tunnel-event.d/50-log`.
+
+This example writes each event to the system log:
+
+```sh
+#!/bin/sh
+logger -t tunnel-hook "$CZ_TUNNEL_EVENT scene=$CZ_TUNNEL_SCENE interface=$CZ_TUNNEL_IFACE"
+```
+
+| `CZ_TUNNEL_EVENT` | When |
+| :--- | :--- |
+| `up` | A scene starts or resumes |
+| `down` | A scene stops |
+| `reconnect_fail` | The interface of the tunnel disappeared. With the strict kill-switch, also when `cz-tunnel status` finds that the tunnel failed |
+| `low_batt` | The battery is at 20% or less, and it is not charging. The scripts run one time, and again only after you charged the device |
+
+- The scripts run as `root`, one after another, in the order of their names. Only `root` must be able to change them.
+- Each script has 3 seconds. After that, `cz-tunnel` stops it.
+- `cz-tunnel` ignores links, hidden files, `.bak` files, and files that are not executable. It does not show the output of a script.
+
 ## Base Engines and Extra Packages
 
 The base image includes `wireguard-tools`, `hev-socks5-tunnel`, `redsocks`, `proxychains4`, `nftables`, and the `IMX219` QR scanner (`cz-qr-scan`). These packages add less than 2 MiB to the base root filesystem and use 0 MiB of RAM when no tunnel is active. If `/usr/bin/ssh` is not installed for `--engine ssh`, `cz-tunnel` prompts you to run `sudo apt install openssh-client`.
