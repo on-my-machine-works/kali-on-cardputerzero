@@ -478,11 +478,16 @@ impl Term {
             return;
         }
         let n = n.min(bot - top + 1);
-        if !self.in_alt && top == 0 && bot == self.rows - 1 {
+        if !self.in_alt && top == 0 {
             // Rows go to the scrollback and keep their absolute numbers, and so do
-            // the images on them.
+            // the images on them. With a footer below too, as in xterm and VTE, which
+            // both do this for LF, SU and DL.
+            let footer = self.cur_abs_row(bot + 1);
             for i in 0..n {
                 self.sb_push_grid_row(i);
+            }
+            if bot + 1 < self.rows {
+                self.renumber_footer(footer, n as u64);
             }
         } else if !self.gfx.placements(self.in_alt).is_empty() {
             let t0 = self.screen_top();
@@ -495,6 +500,26 @@ impl Term {
         for r in bot + 1 - n..=bot {
             self.blank_row(r);
         }
+    }
+
+    /// The rows from `from` on stayed on the screen while `n` rows above them were saved,
+    /// so their absolute numbers grow.
+    fn renumber_footer(&mut self, from: u64, n: u64) {
+        for b in &mut self.cmds {
+            // Output that starts below the command line starts on the row its line feed
+            // makes, and not in the footer.
+            let new_row = b.input_abs < from && b.output_abs == from;
+            if !(new_row && b.end_abs == from) && b.end_abs >= from {
+                b.end_abs += n;
+            }
+            if !new_row && b.output_abs >= from {
+                b.output_abs += n;
+            }
+            for abs in [&mut b.prompt_abs, &mut b.input_abs] {
+                *abs += if *abs >= from { n } else { 0 };
+            }
+        }
+        self.gfx.shift_main(from as i64, n as i64);
     }
 
     fn scroll_down(&mut self, top: usize, bot: usize, n: usize) {

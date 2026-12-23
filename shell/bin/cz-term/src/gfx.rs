@@ -488,6 +488,13 @@ impl Gfx {
         });
     }
 
+    /// Main-screen rows from `from` on got new absolute numbers, `by` higher.
+    pub fn shift_main(&mut self, from: i64, by: i64) {
+        for p in self.main.iter_mut().filter(|p| p.row >= from) {
+            p.row += by;
+        }
+    }
+
     /// Drops the placements whose top-left cell is in rows `from..=to`.
     pub fn clear_rows(&mut self, alt: bool, from: i64, to: i64) {
         let list = if alt { &mut self.alt } else { &mut self.main };

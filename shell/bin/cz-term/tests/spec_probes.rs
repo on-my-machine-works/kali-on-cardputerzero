@@ -836,13 +836,73 @@ fn a_wrap_on_the_last_row_below_the_margins_stays_on_it() {
 /// first row are saved, also when a status line below keeps still. `apt` draws its progress
 /// bar this way.
 #[test]
-#[ignore = "BUG(scrollback): a region with a footer scrolls without saving, term.rs:429"]
 fn rows_scrolled_off_above_a_footer_are_saved() {
     let mut t = Term::new(53, 12);
     t.feed(b"\x1b[1;11r");
     t.feed((0..30).map(|n| format!("line {n}\r\n")).collect::<String>().as_bytes());
     assert_eq!(t.sb_count(), 20);
     assert_eq!(t.vrow(0).unwrap().cells[5].ch, '0' as u32);
+}
+
+/// xterm (`xtermScroll` and `DeleteLine`) and VTE (`scroll_text_up`): SU, and DL on the
+/// first row, save the rows too. A region that starts lower saves nothing.
+#[test]
+fn su_and_dl_above_a_footer_save_the_rows() {
+    for (op, saved) in [
+        ("\x1b[1;11r\x1b[3S", 3),
+        ("\x1b[1;11r\x1b[3M", 3),
+        ("\x1b[1;11r\x1b[2;1H\x1b[3M", 0),
+        ("\x1b[2;11r\x1b[3S", 0),
+        ("\x1b[2;12r\x1b[12;1H\n\n\n", 0),
+        ("\x1b[?1049h\x1b[1;11r\x1b[3S", 0),
+    ] {
+        let mut t = with_margins(12);
+        t.feed(op.as_bytes());
+        assert_eq!(t.sb_count(), saved, "{op:?}");
+        if saved > 0 {
+            assert_eq!(t.vrow(2).unwrap().cells[0].ch, '2' as u32);
+            assert_eq!((text(&t, 0), text(&t, 11)), ("3".into(), "11".into()));
+        }
+    }
+}
+
+/// The characters of the row with this absolute number.
+fn abs_row(t: &Term, abs: u64) -> String {
+    t.extract_clean_span(abs, abs, 0, None, None).unwrap().trim_end().to_string()
+}
+
+/// A footer keeps its place while rows above it are saved. The commands and pictures there
+/// stay with it, and those above scroll with the text.
+#[test]
+fn commands_and_pictures_stay_on_their_rows_above_a_footer() {
+    let mut t = Term::new(53, 12);
+    let picture = |id| format!("\x1b_Ga=T,f=32,s=1,v=1,C=1,i={id};/////w==\x1b\\");
+    t.feed(format!("\x1b[12;1H\x1b]133;A\x07foot{}", picture(1)).as_bytes());
+    t.feed(format!("\x1b[1;11r\x1b[9;1H{}", picture(2)).as_bytes());
+    // The command line is on the last row of the region, so its output starts on a row that
+    // is not there yet.
+    t.feed(b"\x1b[11;1H\x1b]133;C\x07\x1b]133;D\x07");
+    t.feed(b"\x1b]133;A\x07$ \x1b]133;B\x07make\x1b]133;C\x07\r\n");
+    let rows = |t: &Term| t.gfx.main.iter().map(|p| p.row - t.screen_top()).collect::<Vec<_>>();
+    assert_eq!(rows(&t), [11, 7]);
+    t.feed((0..30).map(|n| format!("line {n}\r\n")).collect::<String>().as_bytes());
+    t.feed(b"\x1b]133;D;0\x07\x1b[1;1H");
+    assert_eq!((rows(&t), text(&t, 11)), (vec![11, -23], "foot".into()));
+    let (first, last) = (&t.cmds[0], &t.cmds[1]);
+    assert_eq!(abs_row(&t, first.prompt_abs), "foot");
+    assert_eq!((abs_row(&t, last.prompt_abs), &*last.preview), ("$ make".into(), "make"));
+    assert_eq!(abs_row(&t, last.output_abs), "line 0");
+    assert_eq!(abs_row(&t, last.end_abs), "line 29");
+}
+
+/// The same with the scrollback full, when each new row there pushes out an old one.
+#[test]
+fn a_footer_keeps_its_row_when_the_scrollback_is_full() {
+    let mut t = Term::new(53, 12);
+    t.feed("x\n".repeat(SB_CAP + 20).as_bytes());
+    t.feed(b"\x1b[12;1H\x1b[2K\x1b]133;A\x07foot\x1b[1;11r\x1b[11;1H");
+    t.feed("y\r\n".repeat(50).as_bytes());
+    assert_eq!((t.sb_count(), abs_row(&t, t.cmds[0].prompt_abs)), (SB_CAP, "foot".into()));
 }
 
 // The alternate screen and the command marks.
