@@ -6,8 +6,6 @@
 //!
 //! The other emulator is `termelon-vt`, which models xterm and kitty. It is not a standard:
 //! where it and the sources in `spec_probes.rs` disagree, `oracle_is_wrong` skips the step.
-//! `known_bug` skips the steps that reach a bug with a test of its own, so new differences
-//! fail at once. The ignored tests at the end run without that list.
 
 include!("support/crate_root.rs");
 #[allow(dead_code)]
@@ -556,15 +554,7 @@ fn oracle_is_wrong(op: &Op, t: &Term) -> bool {
     }
 }
 
-/// Steps that reach a bug with an ignored test in `spec_probes.rs` or below.
-fn known_bug(op: &Op, t: &Term) -> bool {
-    match op {
-        Op::Csi('L' | 'M', _) => t.cx != 0,
-        _ => false,
-    }
-}
-
-/// Text goes in one character at a time, so that `known_bug` sees each cursor position.
+/// Text goes in one character at a time, so that `oracle_is_wrong` sees each cursor position.
 fn single(op: &Op) -> Vec<Op> {
     match op {
         Op::Text(s) => s.chars().map(|c| Op::Text(c.to_string())).collect(),
@@ -573,19 +563,14 @@ fn single(op: &Op) -> Vec<Op> {
 }
 
 /// Runs the steps in both emulators and compares them after each one.
-fn compare(
-    profile: Profile,
-    (cols, rows): (usize, usize),
-    ops: &[Op],
-    skip: impl Fn(&Op, &Term) -> bool,
-) -> Result<(), String> {
+fn compare(profile: Profile, (cols, rows): (usize, usize), ops: &[Op]) -> Result<(), String> {
     let mut t = Term::new(cols, rows);
     let mut e = Emulator::with_profile(profile, cols as u16, rows as u16);
     e.set_record_events(false);
     for op in ops {
         let before = snapshot(&t);
         for step in single(op) {
-            if oracle_is_wrong(&step, &t) || skip(&step, &t) {
+            if oracle_is_wrong(&step, &t) {
                 continue;
             }
             t.feed(&step.bytes());
@@ -607,19 +592,12 @@ proptest! {
     #![proptest_config(config(600))]
 
     #[test]
-    fn the_screen_is_the_same_as_in_xterm(size in sizes(), ops in vec(op(), 1..50)) {
-        compare(Profile::xterm(), size, &ops, known_bug).map_err(TestCaseError::fail)?;
+    fn no_step_differs_from_xterm(size in sizes(), ops in vec(op(), 1..50)) {
+        compare(Profile::xterm(), size, &ops).map_err(TestCaseError::fail)?;
     }
 
     #[test]
     fn the_screen_is_the_same_as_in_kitty(size in sizes(), ops in vec(op(), 1..50)) {
-        compare(Profile::kitty(), size, &ops, known_bug).map_err(TestCaseError::fail)?;
-    }
-
-    /// Passes when every difference the fuzzer found is fixed. Then `known_bug` can go.
-    #[test]
-    #[ignore = "BUG(differential): differs from xterm on the steps in known_bug, term.rs:989"]
-    fn no_step_differs_from_xterm(size in sizes(), ops in vec(op(), 1..50)) {
-        compare(Profile::xterm(), size, &ops, |_, _| false).map_err(TestCaseError::fail)?;
+        compare(Profile::kitty(), size, &ops).map_err(TestCaseError::fail)?;
     }
 }

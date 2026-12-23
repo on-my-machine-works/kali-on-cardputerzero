@@ -1218,11 +1218,15 @@ impl Term {
             b'L' => {
                 if self.cy >= self.scroll_top && self.cy <= self.scroll_bot {
                     self.scroll_down(self.cy, self.scroll_bot, p0);
+                    self.cx = 0;
+                    self.wrap_pending = false;
                 }
             }
             b'M' => {
                 if self.cy >= self.scroll_top && self.cy <= self.scroll_bot {
                     self.scroll_up(self.cy, self.scroll_bot, p0);
+                    self.cx = 0;
+                    self.wrap_pending = false;
                 }
             }
             b'@' => {

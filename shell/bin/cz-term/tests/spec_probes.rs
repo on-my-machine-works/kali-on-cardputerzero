@@ -760,7 +760,6 @@ fn il_and_dl_move_only_the_rows_inside_the_margins() {
 
 /// VT510 IL and DL: the cursor goes to the first column.
 #[test]
-#[ignore = "BUG(margins): IL and DL keep the column, term.rs:1097"]
 fn il_and_dl_go_to_the_first_column() {
     for op in ["\x1b[L", "\x1b[M"] {
         let mut t = with_margins(12);
