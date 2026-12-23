@@ -1,6 +1,7 @@
 //! QR Ferry: small files from `~/captures` as QR codes, for a phone to scan.
 //!
-//! A short text is one plain code. Anything else becomes a loop of `CZQR1` frames.
+//! A short text is one plain code. Anything else becomes a loop of codes for
+//! qrs, <https://github.com/qifi-dev/qrs>.
 
 use std::fmt;
 use std::fs;
@@ -18,6 +19,9 @@ pub const QR_CANVAS_MAX: u32 = 166;
 pub const QR_CANVAS_X: u32 = 2;
 pub const QR_CANVAS_Y: u32 = 2;
 pub const QUIET_MODULES: u32 = 4;
+
+/// Five `u32`: how many parts are mixed in this one, which part, all parts, all bytes, checksum.
+const QRS_HEADER_BYTES: usize = 20;
 
 const MAX_WALK_DEPTH: usize = 8;
 const MAX_BROWSE_ENTRIES: usize = 512;
@@ -45,11 +49,11 @@ impl Density {
         }
     }
 
-    /// A multiple of 3, so Base64 needs no padding.
+    /// A multiple of 3 with the header, so Base64 needs no padding.
     pub const fn raw_chunk_bytes(self) -> usize {
         match self {
-            Self::Safe3px => 72,
-            Self::Dense2px => 240,
+            Self::Safe3px => 90 - QRS_HEADER_BYTES,
+            Self::Dense2px => 270 - QRS_HEADER_BYTES,
         }
     }
 
@@ -82,17 +86,9 @@ pub enum FrameMode {
 }
 
 #[derive(Debug, PartialEq, Eq)]
-#[cfg_attr(not(test), allow(dead_code))]
 pub enum FerryError {
     Oversized(usize),
     EncodeFailed,
-    EmptyFrames,
-    MalformedFrame(String),
-    DuplicateFrame(usize),
-    MissingFrame(usize),
-    MixedTransfer,
-    InvalidBase64,
-    ChecksumMismatch { expected: String, actual: String },
 }
 
 impl fmt::Display for FerryError {
@@ -100,15 +96,6 @@ impl fmt::Display for FerryError {
         match self {
             Self::Oversized(n) => write!(f, "file too large ({n} B > {MAX_FERRY_BYTES} B max)"),
             Self::EncodeFailed => f.write_str("QR encoding failed"),
-            Self::EmptyFrames => f.write_str("no frames supplied"),
-            Self::MalformedFrame(why) => write!(f, "malformed CZQR1 frame: {why}"),
-            Self::DuplicateFrame(idx) => write!(f, "conflicting duplicate frame {idx}"),
-            Self::MissingFrame(idx) => write!(f, "missing frame {idx}"),
-            Self::MixedTransfer => f.write_str("frames belong to different transfers"),
-            Self::InvalidBase64 => f.write_str("invalid Base64 chunk"),
-            Self::ChecksumMismatch { expected, actual } => {
-                write!(f, "CRC32 mismatch (expected {expected}, got {actual})")
-            }
         }
     }
 }
@@ -166,55 +153,6 @@ pub fn base64_encode(data: &[u8]) -> String {
 }
 
 #[cfg_attr(not(test), allow(dead_code))]
-fn b64_val(b: u8) -> Option<u8> {
-    match b {
-        b'A'..=b'Z' => Some(b - b'A'),
-        b'a'..=b'z' => Some(b - b'a' + 26),
-        b'0'..=b'9' => Some(b - b'0' + 52),
-        b'+' => Some(62),
-        b'/' => Some(63),
-        _ => None,
-    }
-}
-
-#[cfg_attr(not(test), allow(dead_code))]
-pub fn base64_decode(s: &str) -> Result<Vec<u8>, FerryError> {
-    let bytes = s.as_bytes();
-    if bytes.is_empty() {
-        return Ok(Vec::new());
-    }
-    if !bytes.len().is_multiple_of(4) {
-        return Err(FerryError::InvalidBase64);
-    }
-    let mut out = Vec::with_capacity((bytes.len() / 4) * 3);
-    for (ci, chunk) in bytes.chunks_exact(4).enumerate() {
-        let is_last = (ci + 1) * 4 == bytes.len();
-        let a = b64_val(chunk[0]).ok_or(FerryError::InvalidBase64)?;
-        let b = b64_val(chunk[1]).ok_or(FerryError::InvalidBase64)?;
-        if chunk[2] == b'=' {
-            if !is_last || chunk[3] != b'=' {
-                return Err(FerryError::InvalidBase64);
-            }
-            out.push((a << 2) | (b >> 4));
-        } else if chunk[3] == b'=' {
-            if !is_last {
-                return Err(FerryError::InvalidBase64);
-            }
-            let c = b64_val(chunk[2]).ok_or(FerryError::InvalidBase64)?;
-            out.push((a << 2) | (b >> 4));
-            out.push((b << 4) | (c >> 2));
-        } else {
-            let c = b64_val(chunk[2]).ok_or(FerryError::InvalidBase64)?;
-            let d = b64_val(chunk[3]).ok_or(FerryError::InvalidBase64)?;
-            out.push((a << 2) | (b >> 4));
-            out.push((b << 4) | (c >> 2));
-            out.push((c << 6) | d);
-        }
-    }
-    Ok(out)
-}
-
-#[cfg_attr(not(test), allow(dead_code))]
 pub struct EncodedFrame {
     pub payload: String,
     pub modules: usize,
@@ -261,9 +199,46 @@ fn encode_bounded(payload: &str, max_version: Version, min_module_px: u32) -> Op
     })
 }
 
+/// qrs reads the bytes of the JSON as Latin-1, so all other characters are escaped.
+fn qrs_file(file_name: &str, data: &[u8]) -> Vec<u8> {
+    let mut name = String::new();
+    for unit in file_name.encode_utf16() {
+        match u8::try_from(unit).ok().map(char::from) {
+            Some(c) if (c == ' ' || c.is_ascii_graphic()) && c != '"' && c != '\\' => name.push(c),
+            _ => name.push_str(&format!("\\u{unit:04x}")),
+        }
+    }
+    let meta = format!("{{\"filename\":\"{name}\"}}");
+    let mut out = Vec::with_capacity(8 + meta.len() + data.len());
+    for part in [meta.as_bytes(), data] {
+        out.extend((part.len() as u32).to_be_bytes());
+        out.extend(part);
+    }
+    out
+}
+
+/// qrs also reads mixed parts (a fountain code). For a few parts in a loop, plain ones do.
+fn qrs_codes(file: &[u8], part_bytes: usize) -> Vec<String> {
+    let total = file.len().div_ceil(part_bytes) as u32;
+    let checksum = crc32(file) ^ total;
+    file.chunks(part_bytes)
+        .zip(0u32..)
+        .map(|(part, index)| {
+            let header = [1, index, total, file.len() as u32, checksum];
+            let mut code: Vec<u8> = header.iter().flat_map(|n| n.to_le_bytes()).collect();
+            code.extend(part);
+            code.resize(QRS_HEADER_BYTES + part_bytes, 0);
+            base64_encode(&code)
+        })
+        .collect()
+}
+
 /// UTF-8 text that fits is one plain code, so any phone scanner can import it.
-/// The rest is split into `CZQR1|<idx>/<total>|<crc32_hex>|<b64_chunk>` frames.
-pub fn plan_transfer(data: &[u8], density: Density) -> Result<TransferPlan, FerryError> {
+pub fn plan_transfer(
+    file_name: &str,
+    data: &[u8],
+    density: Density,
+) -> Result<TransferPlan, FerryError> {
     if data.len() > MAX_FERRY_BYTES {
         return Err(FerryError::Oversized(data.len()));
     }
@@ -283,100 +258,12 @@ pub fn plan_transfer(data: &[u8], density: Density) -> Result<TransferPlan, Ferr
         }
     }
 
-    let chunk_size = density.raw_chunk_bytes();
-    let chunks: Vec<&[u8]> =
-        if data.is_empty() { vec![b""] } else { data.chunks(chunk_size).collect() };
-    let total = chunks.len();
-    let mut frames = Vec::with_capacity(total);
-    for (i, chunk) in chunks.iter().enumerate() {
-        let idx = i + 1;
-        let payload = format!("CZQR1|{idx}/{total}|{crc}|{}", base64_encode(chunk));
-        let frame = encode_bounded(&payload, density.max_version(), density.min_module_px())
-            .ok_or(FerryError::EncodeFailed)?;
-        frames.push(frame);
-    }
+    let frames = qrs_codes(&qrs_file(file_name, data), density.raw_chunk_bytes())
+        .iter()
+        .map(|code| encode_bounded(code, density.max_version(), density.min_module_px()))
+        .collect::<Option<Vec<_>>>()
+        .ok_or(FerryError::EncodeFailed)?;
     Ok(TransferPlan { mode: FrameMode::Chunked, crc32_hex: crc, byte_len: data.len(), frames })
-}
-
-/// The frames may be in any order.
-#[cfg_attr(not(test), allow(dead_code))]
-pub fn reassemble_frames(frames: &[&str]) -> Result<Vec<u8>, FerryError> {
-    if frames.is_empty() {
-        return Err(FerryError::EmptyFrames);
-    }
-    if frames.len() == 1 && !frames[0].starts_with("CZQR1|") {
-        let raw = frames[0].as_bytes();
-        if raw.len() > MAX_FERRY_BYTES {
-            return Err(FerryError::Oversized(raw.len()));
-        }
-        return Ok(raw.to_vec());
-    }
-
-    let mut expected_total: Option<usize> = None;
-    let mut expected_crc: Option<String> = None;
-    let mut slots: Vec<Option<Vec<u8>>> = Vec::new();
-
-    for &frame in frames {
-        let rest = frame
-            .strip_prefix("CZQR1|")
-            .ok_or_else(|| FerryError::MalformedFrame("missing CZQR1 prefix".into()))?;
-        let mut parts = rest.splitn(3, '|');
-        let seq =
-            parts.next().ok_or_else(|| FerryError::MalformedFrame("missing index/total".into()))?;
-        let crc = parts.next().ok_or_else(|| FerryError::MalformedFrame("missing crc32".into()))?;
-        let b64 =
-            parts.next().ok_or_else(|| FerryError::MalformedFrame("missing payload".into()))?;
-        if crc.len() != 8 || !crc.bytes().all(|b| b.is_ascii_hexdigit()) {
-            return Err(FerryError::MalformedFrame("invalid crc32 hex".into()));
-        }
-        let (idx_s, total_s) = seq
-            .split_once('/')
-            .ok_or_else(|| FerryError::MalformedFrame("invalid idx/total".into()))?;
-        let idx: usize =
-            idx_s.parse().map_err(|_| FerryError::MalformedFrame("bad frame index".into()))?;
-        let total: usize =
-            total_s.parse().map_err(|_| FerryError::MalformedFrame("bad frame total".into()))?;
-        if total == 0 || idx == 0 || idx > total || total > MAX_FERRY_BYTES {
-            return Err(FerryError::MalformedFrame("frame index out of range".into()));
-        }
-        match expected_total {
-            None => {
-                expected_total = Some(total);
-                slots.resize(total, None);
-            }
-            Some(prev) if prev != total => return Err(FerryError::MixedTransfer),
-            Some(_) => {}
-        }
-        let crc_lower = crc.to_ascii_lowercase();
-        match &expected_crc {
-            None => expected_crc = Some(crc_lower),
-            Some(prev) if *prev != crc_lower => return Err(FerryError::MixedTransfer),
-            Some(_) => {}
-        }
-        let decoded = base64_decode(b64)?;
-        if let Some(existing) = &slots[idx - 1] {
-            if *existing != decoded {
-                return Err(FerryError::DuplicateFrame(idx));
-            }
-        } else {
-            slots[idx - 1] = Some(decoded);
-        }
-    }
-
-    let mut out = Vec::new();
-    for (i, slot) in slots.into_iter().enumerate() {
-        let chunk = slot.ok_or(FerryError::MissingFrame(i + 1))?;
-        if out.len() + chunk.len() > MAX_FERRY_BYTES {
-            return Err(FerryError::Oversized(out.len() + chunk.len()));
-        }
-        out.extend_from_slice(&chunk);
-    }
-    let expected = expected_crc.unwrap_or_default();
-    let actual = crc32_hex(&out);
-    if actual != expected {
-        return Err(FerryError::ChecksumMismatch { expected, actual });
-    }
-    Ok(out)
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -626,7 +513,7 @@ pub fn render_split_frame(
     canvas.draw_text(&TITLE, "QR FERRY", tx, 3, bar_fg);
     let mode_badge = match plan.mode {
         FrameMode::RawSingle => "RAW",
-        FrameMode::Chunked => "CZQR1",
+        FrameMode::Chunked => "QRS",
     };
     let badge_w = i32::from(TITLE.text_width(mode_badge));
     canvas.draw_text(&TITLE, mode_badge, (rx + rw - 4) as i32 - badge_w, 3, bar_fg);
@@ -912,7 +799,7 @@ impl QrFerryScreen {
         source_tag: &str,
         bytes: Vec<u8>,
     ) -> Result<(), FerryError> {
-        let plan = plan_transfer(&bytes, self.density)?;
+        let plan = plan_transfer(file_name, &bytes, self.density)?;
         let playing = plan.frames.len() > 1;
         *self.export.borrow_mut() = Some(ExportState {
             file_name: file_name.to_string(),
@@ -1012,7 +899,9 @@ impl QrFerryScreen {
                     }
                     FlipperKey::Edit | FlipperKey::Down => {
                         let next_density = self.density.toggle();
-                        if let Ok(new_plan) = plan_transfer(&ex.raw_bytes, next_density) {
+                        if let Ok(new_plan) =
+                            plan_transfer(&ex.file_name, &ex.raw_bytes, next_density)
+                        {
                             self.density = next_density;
                             ex.plan = new_plan;
                             ex.frame_idx = 0;
@@ -1100,85 +989,110 @@ mod tests {
     fn crc32_and_base64_match_standard_vectors() {
         assert_eq!(crc32(b"123456789"), 0xCBF4_3926);
         assert_eq!(crc32_hex(b"123456789"), "cbf43926");
-        for len in [0usize, 1, 2, 3, 4, 71, 72, 240, 1025, 4096] {
-            let data: Vec<u8> = (0..len).map(|i| (i.wrapping_mul(37) & 0xFF) as u8).collect();
-            let enc = base64_encode(&data);
-            let dec = base64_decode(&enc).unwrap();
-            assert_eq!(dec, data, "len={len}");
+        for (data, text) in [("", ""), ("f", "Zg=="), ("fo", "Zm8="), ("foo", "Zm9v")] {
+            assert_eq!(base64_encode(data.as_bytes()), text);
         }
-        assert_eq!(base64_decode("abc"), Err(FerryError::InvalidBase64));
     }
 
     #[test]
     fn utf8_payload_uses_raw_single_frame_when_fitting_at_2px_or_3px() {
         let ssh_pub = b"ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIAABAgMEBQYHCAkKCwwNDg8QERITFBUWFxgZGhscHR4f kali@cz";
-        let safe = plan_transfer(ssh_pub, Density::Safe3px).unwrap();
+        let safe = plan_transfer("id.pub", ssh_pub, Density::Safe3px).unwrap();
         assert_eq!(safe.mode, FrameMode::RawSingle);
         assert_eq!(safe.frames.len(), 1);
         assert_eq!(safe.frames[0].payload.as_bytes(), ssh_pub);
         assert!(safe.frames[0].module_px >= 3);
-        assert_eq!(reassemble_frames(&[safe.frames[0].payload.as_str()]).unwrap(), ssh_pub);
 
         let wg_cfg = b"[Interface]\nPrivateKey = AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=\nAddress = 10.55.0.2/32\nDNS = 1.1.1.1\n\n[Peer]\nPublicKey = BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB=\nEndpoint = 198.51.100.10:51820\nAllowedIPs = 0.0.0.0/0\n";
-        let dense = plan_transfer(wg_cfg, Density::Dense2px).unwrap();
+        let dense = plan_transfer("wg0.conf", wg_cfg, Density::Dense2px).unwrap();
         assert_eq!(dense.mode, FrameMode::RawSingle);
         assert_eq!(dense.frames.len(), 1);
         assert!(dense.frames[0].module_px >= 2);
-        assert_eq!(reassemble_frames(&[dense.frames[0].payload.as_str()]).unwrap(), wg_cfg);
+        assert_eq!(dense.frames[0].payload.as_bytes(), wg_cfg);
+    }
+
+    fn base64_bytes(text: &str) -> Vec<u8> {
+        let mut out = Vec::new();
+        for four in text.as_bytes().chunks(4) {
+            let n = four.iter().fold(0u32, |n, c| {
+                n << 6 | B64_ENC.iter().position(|b| b == c).expect("no padding") as u32
+            });
+            out.extend(&n.to_be_bytes()[1..]);
+        }
+        out
+    }
+
+    /// `binaryToBlock`, `getDecoded` and `readFileHeaderMetaFromBuffer` of qrs, for plain parts.
+    fn qrs_receive(codes: &[&str]) -> Option<(String, Vec<u8>)> {
+        let mut parts = std::collections::BTreeMap::new();
+        let mut header = [0u32; 5];
+        for code in codes {
+            let bytes = base64_bytes(code);
+            for (n, four) in header.iter_mut().zip(bytes.chunks_exact(4)) {
+                *n = u32::from_le_bytes(four.try_into().unwrap());
+            }
+            assert_eq!(header[0], 1);
+            parts.insert(header[1], bytes[20..].to_vec());
+        }
+        let [_, _, total, len, checksum] = header;
+        if parts.is_empty() || parts.len() != total as usize {
+            return None;
+        }
+        let mut file: Vec<u8> = parts.into_values().flatten().collect();
+        file.truncate(len as usize);
+        assert_eq!(crc32(&file) ^ total, checksum);
+        let take = |file: &mut Vec<u8>| {
+            let rest = file.split_off(4);
+            let len = u32::from_be_bytes(file[..].try_into().unwrap()) as usize;
+            *file = rest;
+            let rest = file.split_off(len);
+            std::mem::replace(file, rest)
+        };
+        let meta = String::from_utf8(take(&mut file)).unwrap();
+        let data = take(&mut file);
+        assert!(file.is_empty());
+        Some((meta, data))
     }
 
     #[test]
-    fn multiframe_4kb_chunking_and_out_of_order_reassembly() {
+    fn a_file_is_codes_that_qrs_reads_in_any_order() {
         assert_eq!(
-            plan_transfer(&vec![0x42u8; MAX_FERRY_BYTES + 1], Density::Dense2px).err(),
+            plan_transfer("a", &[0x42; MAX_FERRY_BYTES + 1], Density::Dense2px).err(),
             Some(FerryError::Oversized(MAX_FERRY_BYTES + 1))
         );
-
         for density in [Density::Safe3px, Density::Dense2px] {
-            for len in [0usize, 1, 72, 240, 1023, MAX_FERRY_BYTES] {
+            for len in [0usize, 1, 70, 250, 1023, MAX_FERRY_BYTES] {
                 // Not UTF-8, so it is never a plain code.
                 let data: Vec<u8> = (0..len).map(|i| ((i * 131 + 0x80) & 0xFF) as u8).collect();
-                let plan = plan_transfer(&data, density).unwrap();
+                let plan = plan_transfer("capture.bin", &data, density).unwrap();
                 assert_eq!(plan.mode, FrameMode::Chunked);
-                assert!(!plan.frames.is_empty());
-                for (i, frame) in plan.frames.iter().enumerate() {
-                    let expected_prefix =
-                        format!("CZQR1|{}/{}|{}|", i + 1, plan.frames.len(), plan.crc32_hex);
-                    assert!(frame.payload.starts_with(&expected_prefix), "frame={}", frame.payload);
-                }
-                let reversed: Vec<&str> =
+                let mut codes: Vec<&str> =
                     plan.frames.iter().rev().map(|f| f.payload.as_str()).collect();
-                assert_eq!(reassemble_frames(&reversed).unwrap(), data);
+                let meta = r#"{"filename":"capture.bin"}"#.to_string();
+                assert_eq!(qrs_receive(&codes), Some((meta, data)), "{density:?} {len}");
+                codes.pop();
+                assert_eq!(qrs_receive(&codes), None);
             }
         }
+    }
 
-        let payload: Vec<u8> = (0..600).map(|i| (i & 0xFF) as u8).collect();
-        let plan = plan_transfer(&payload, Density::Dense2px).unwrap();
-        assert!(plan.frames.len() >= 3);
-        let missing_second: Vec<&str> = plan
-            .frames
-            .iter()
-            .enumerate()
-            .filter(|(i, _)| *i != 1)
-            .map(|(_, f)| f.payload.as_str())
-            .collect();
-        assert_eq!(reassemble_frames(&missing_second), Err(FerryError::MissingFrame(2)));
-
-        let mut bad_crc = plan.frames.iter().map(|f| f.payload.clone()).collect::<Vec<_>>();
-        let orig_crc = &plan.crc32_hex;
-        let fake_crc = if orig_crc == "00000000" { "ffffffff" } else { "00000000" };
-        for s in &mut bad_crc {
-            *s = s.replacen(orig_crc, fake_crc, 1);
-        }
-        let bad_refs: Vec<&str> = bad_crc.iter().map(String::as_str).collect();
-        assert!(matches!(reassemble_frames(&bad_refs), Err(FerryError::ChecksumMismatch { .. })));
+    #[test]
+    fn a_code_is_the_same_as_the_one_that_qrs_read() {
+        let plan = plan_transfer("a.bin", &[0, 255], Density::Safe3px).unwrap();
+        assert_eq!(
+            plan.frames[0].payload,
+            "AQAAAAAAAAABAAAAHgAAAKZG0WEAAAAUeyJmaWxlbmFtZSI6ImEuYmluIn0AAAACAP8AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
+        );
+        let file = qrs_file("a\"\\é😀\n", b"");
+        let meta = br#"{"filename":"a\u0022\u005c\u00e9\ud83d\ude00\u000a"}"#;
+        assert_eq!(&file[4..file.len() - 4], meta);
     }
 
     #[test]
     fn vertical_170px_bounding_and_4_module_quiet_zone_assertions() {
         let data: Vec<u8> = (0..MAX_FERRY_BYTES).map(|i| ((i * 19 + 0x91) & 0xFF) as u8).collect();
         for density in [Density::Safe3px, Density::Dense2px] {
-            let plan = plan_transfer(&data, density).unwrap();
+            let plan = plan_transfer("capture.bin", &data, density).unwrap();
             for frame in &plan.frames {
                 assert!(frame.canvas_px <= 166);
                 assert!(frame.module_px >= density.min_module_px());
@@ -1198,7 +1112,7 @@ mod tests {
 
         #[cfg(feature = "slint")]
         {
-            let plan = plan_transfer(&data, Density::Dense2px).unwrap();
+            let plan = plan_transfer("capture.bin", &data, Density::Dense2px).unwrap();
             let img =
                 render_split_frame("capture.bin", "[SESS]", &plan, 0, 2, true, Density::Dense2px)
                     .to_rgb8()
