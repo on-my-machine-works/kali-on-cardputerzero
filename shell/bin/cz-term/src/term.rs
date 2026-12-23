@@ -153,6 +153,7 @@ struct SavedCursor {
     g0_acs: bool,
     g1_acs: bool,
     shift_out: bool,
+    origin: bool,
 }
 
 impl SavedCursor {
@@ -167,6 +168,7 @@ impl SavedCursor {
         g0_acs: false,
         g1_acs: false,
         shift_out: false,
+        origin: false,
     };
 }
 
@@ -222,6 +224,8 @@ pub struct Term {
     pub cursor_vis: bool,
     pub app_cursor: bool,
     autowrap: bool,
+    /// DECOM: rows count from the top margin, and the cursor stays inside the margins.
+    origin: bool,
     wrap_pending: bool,
     pub in_alt: bool,
     /// Set when the program enters or leaves the alternate screen; the caller resizes
@@ -294,6 +298,7 @@ impl Term {
             cursor_vis: true,
             app_cursor: false,
             autowrap: true,
+            origin: false,
             wrap_pending: false,
             in_alt: false,
             alt_changed: false,
@@ -554,6 +559,7 @@ impl Term {
         self.cursor_vis = true;
         self.app_cursor = false;
         self.autowrap = true;
+        self.origin = false;
         self.g0_acs = false;
         self.g1_acs = false;
         self.shift_out = false;
@@ -778,13 +784,17 @@ impl Term {
             g0_acs: self.g0_acs,
             g1_acs: self.g1_acs,
             shift_out: self.shift_out,
+            origin: self.origin,
         };
     }
 
     fn restore_cursor(&mut self) {
         let s = self.saved[self.in_alt as usize];
+        self.origin = s.origin;
+        // The margins may have changed since then.
+        let (top, bot) = self.cursor_rows();
         self.cx = s.cx.min(self.cols - 1);
-        self.cy = s.cy.min(self.rows - 1);
+        self.cy = s.cy.clamp(top, bot);
         // On a grid of another width, the saved column may not be the last one.
         self.wrap_pending = s.wrap_pending && s.cx + 1 == self.cols;
         self.cur_fg = s.fg;
@@ -802,8 +812,7 @@ impl Term {
         if enter && !self.in_alt {
             if cursor {
                 self.save_cursor();
-                self.cx = 0;
-                self.cy = 0;
+                self.move_to(0, 0);
             }
             *self.alt_grid = *self.grid;
             self.main_size = (self.cols, self.rows);
@@ -1159,6 +1168,10 @@ impl Term {
                 for &p in &params {
                     match p {
                         1 => self.app_cursor = set,
+                        6 => {
+                            self.origin = set;
+                            self.move_to(0, 0);
+                        }
                         7 => {
                             self.autowrap = set;
                             self.wrap_pending &= set;
@@ -1196,15 +1209,8 @@ impl Term {
                 self.cx = (p0 - 1).min(cols - 1);
                 self.wrap_pending = false;
             }
-            b'd' => {
-                self.cy = (p0 - 1).min(rows - 1);
-                self.wrap_pending = false;
-            }
-            b'H' | b'f' => {
-                self.cy = (p0 - 1).min(rows - 1);
-                self.cx = (p1 - 1).min(cols - 1);
-                self.wrap_pending = false;
-            }
+            b'd' => self.move_to(p0 - 1, self.cx),
+            b'H' | b'f' => self.move_to(p0 - 1, p1 - 1),
             b'J' => match params.first().copied().unwrap_or(0) {
                 0 => {
                     self.clear_region(self.cy, self.cx, rows - 1, cols - 1);
@@ -1301,9 +1307,7 @@ impl Term {
                 if top < bot {
                     self.scroll_top = top;
                     self.scroll_bot = bot;
-                    self.cx = 0;
-                    self.cy = 0;
-                    self.wrap_pending = false;
+                    self.move_to(0, 0);
                 }
             }
             b's' => self.save_cursor(),
@@ -1311,7 +1315,8 @@ impl Term {
             b'm' => self.sgr(buf),
             b'n' => {
                 if params.first() == Some(&6) {
-                    let rep = format!("\x1b[{};{}R", self.cy + 1, self.cx + 1);
+                    let rep =
+                        format!("\x1b[{};{}R", self.cy - self.cursor_rows().0 + 1, self.cx + 1);
                     self.replies.extend_from_slice(rep.as_bytes());
                 }
             }
@@ -1346,6 +1351,23 @@ impl Term {
             _ => format!("\x1b[?{item};1;0S"),
         };
         self.replies.extend_from_slice(rep.as_bytes());
+    }
+
+    /// The first and last row that the cursor can be sent to.
+    fn cursor_rows(&self) -> (usize, usize) {
+        if self.origin {
+            (self.scroll_top, self.scroll_bot)
+        } else {
+            (0, self.rows - 1)
+        }
+    }
+
+    /// CUP: goes to a row and column, counted from 0.
+    fn move_to(&mut self, row: usize, col: usize) {
+        let (top, bot) = self.cursor_rows();
+        self.cy = (top + row).min(bot);
+        self.cx = col.min(self.cols - 1);
+        self.wrap_pending = false;
     }
 
     /// CUU and CUD stop at a margin when they start on its inner side, and else at the edge of
@@ -1788,6 +1810,12 @@ impl Term {
 #[cfg(any(test, feature = "test-queries"))]
 #[allow(dead_code)]
 impl Term {
+    /// The row that DECRC goes to, and whether it turns origin mode on.
+    pub fn saved_row(&self) -> (usize, bool) {
+        let s = &self.saved[self.in_alt as usize];
+        (s.cy, s.origin)
+    }
+
     /// DEC's last column flag: the next printed character wraps first.
     pub fn wrap_pending(&self) -> bool {
         self.wrap_pending

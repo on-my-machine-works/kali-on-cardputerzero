@@ -799,7 +799,6 @@ fn vertical_moves_outside_the_margins_reach_the_edge() {
 /// VT510 DECOM: rows count from the top margin, the cursor cannot leave the region, and
 /// CPR reports the same numbers. Setting and resetting the mode homes the cursor.
 #[test]
-#[ignore = "BUG(modes): origin mode (?6) is not supported, term.rs:1015"]
 fn origin_mode_addresses_the_region() {
     let mut t = with_margins(12);
     t.feed(b"\x1b[?6h");
@@ -809,6 +808,59 @@ fn origin_mode_addresses_the_region() {
     assert_eq!(String::from_utf8_lossy(&t.replies), "\x1b[6;5R");
     t.feed(b"\x1b[?6l");
     assert_eq!(cursor(&t), (0, 0, false));
+}
+
+/// VT510 DECOM: VPA and HVP count from the top margin too, and DECSTBM homes the cursor to
+/// the corner of the new region. Every move stays inside.
+#[test]
+fn origin_mode_keeps_the_cursor_in_the_region() {
+    for (op, row) in [
+        ("\x1b[2d", 3),
+        ("\x1b[99d", 7),
+        ("\x1b[3;4f", 4),
+        ("\x1b[H", 2),
+        ("\x1b[H\x1b[9A", 2),
+        ("\x1b[H\x1bM", 2),
+        ("\x1b[9B\n\n", 7),
+        ("\x1b[5;9r", 4),
+        ("\x1b[?1049h", 2),
+    ] {
+        let mut t = with_margins(12);
+        t.feed(format!("\x1b[?6h{op}").as_bytes());
+        assert_eq!(t.cy, row, "{op:?}");
+    }
+}
+
+/// VT510 DECSC: origin mode is saved and restored. xterm (`CursorSet`): a row that is now
+/// outside the margins becomes the nearest one inside. DECRC without a save turns it off.
+#[test]
+fn decrc_restores_origin_mode() {
+    let mut t = with_margins(12);
+    t.feed(b"\x1b[?6h\x1b[2;5H\x1b7\x1b[?6l\x1b[H\x1b8");
+    assert_eq!(cursor(&t), (4, 3, false));
+    t.feed(b"\x1b[6n\x1b[H");
+    assert_eq!((&t.replies[..], t.cy), (&b"\x1b[2;5R"[..], 2));
+    t.feed(b"\x1b[7;9r\x1b8");
+    assert_eq!(cursor(&t), (4, 6, false));
+    let mut t = with_margins(12);
+    t.feed(b"\x1b[?6h\x1b8\x1b[2;2H");
+    assert_eq!(cursor(&t), (1, 1, false));
+}
+
+/// The margins are the whole screen after a resize and a reset, so CUP counts from its first
+/// row again. A reset turns the mode off too.
+#[test]
+fn origin_mode_ends_with_its_region() {
+    for op in ["\x1b[!p\x1b[3;5r", "\x1bc\x1b[3;5r", "\x1b[r"] {
+        let mut t = with_margins(12);
+        t.feed(format!("\x1b[?6h{op}\x1b[H").as_bytes());
+        assert_eq!(t.cy, 0, "{op:?}");
+    }
+    let mut t = with_margins(12);
+    t.feed(b"\x1b[?6h\x1b[99;1H");
+    t.resize(53, 5);
+    t.feed(b"\x1b[6n\x1b[H");
+    assert_eq!((&t.replies[..], t.cy), (&b"\x1b[5;1R"[..], 0));
 }
 
 /// VT510 IND and DECSTBM: a line feed below the region moves down, and stops on the last

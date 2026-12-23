@@ -502,7 +502,8 @@ fn op() -> impl Strategy<Value = Op> {
         8 => vec(glyph, 1..90).prop_map(|s| Op::Text(s.into_iter().collect())),
         4 => select(vec!["\r", "\n", "\r\n", "\x08", "\t", "\x0b", "\x1bD", "\x1bE", "\x1bM"])
             .prop_map(Op::Control),
-        1 => select(vec!["\x1b[?7l", "\x1b[?7h", "\x1b7", "\x1b8"]).prop_map(Op::Control),
+        1 => select(vec!["\x1b[?7l", "\x1b[?7h", "\x1b7", "\x1b8", "\x1bc"]).prop_map(Op::Control),
+        1 => select(vec!["\x1b[?6l", "\x1b[?6h", "\x1b[?6h"]).prop_map(Op::Control),
         5 => (select("ABCDEFGd".chars().collect::<Vec<_>>()), count.clone())
             .prop_map(|(end, n)| Op::Csi(end, vec![n])),
         4 => place.prop_map(|(r, c)| Op::Csi('H', vec![r, c])),
@@ -534,6 +535,12 @@ fn oracle_is_wrong(op: &Op, t: &Term) -> bool {
         },
         // It keeps the LCF through a DECAWM reset too.
         Op::Control("\x1b[?7l") => t.wrap_pending(),
+        // It restores a row outside the margins with origin mode on. In xterm (`CursorSet`) the
+        // cursor cannot leave them.
+        Op::Control("\x1b8") => {
+            let ((top, bottom), (row, origin)) = (t.margins(), t.saved_row());
+            origin && !(top..=bottom).contains(&row)
+        }
         // A wide character that does not fit in the last column. No source gives the colours
         // of the blank it leaves there.
         Op::Text(s) if is_wide(s) && t.cx + 1 == t.cols && !t.wrap_pending() => true,

@@ -4,12 +4,6 @@
 
 # Bugs. Each has a test in spec_probes.rs that shows it with few bytes.
 
-# No origin mode: origin_mode_addresses_the_region. These need left and right margins too.
-CHATests.test_CHA_RespectsOriginMode
-CUPTests.test_CUP_RespectsOriginMode
-DECSET_DECOM_Tests.test_DECSET_DECOM
-DECSET_DECOM_Tests.test_DECSET_DECOM_DECRQCRA
-
 # Fixed tab stops, no CBT and no CHT: tab_stops_can_be_set_cleared_and_used_backwards
 CBTTests.test_CBT_ExplicitParameter
 CBTTests.test_CBT_IgnoresRegion
@@ -48,14 +42,18 @@ BSTests.test_BS_WrapsInWraparoundMode
 BSTests.test_BS_ReverseWrapWithLeftRight
 BSTests.test_BS_ReversewrapFromLeftEdgeToRightMargin
 BSTests.test_BS_StopsAtLeftMargin
+CHATests.test_CHA_RespectsOriginMode
 CUBTests.test_CUB_StopsAtLeftMarginInScrollRegion
 CUFTests.test_CUF_StopsAtRightMarginInScrollRegion
+CUPTests.test_CUP_RespectsOriginMode
 DCHTests.test_DCH_DeleteAllWithMargins
 DCHTests.test_DCH_DoesNothingOutsideLeftRightMargin
 DCHTests.test_DCH_RespectsMargins
 DECSET_DECAWM_Tests.test_DECSET_DECAWM_NoLineWrapOnTabWithLeftRightMargin
 DECSET_DECAWM_Tests.test_DECSET_DECAWM_OffRespectsLeftRightMargin
 DECSET_DECAWM_Tests.test_DECSET_DECAWM_OnRespectsLeftRightMargin
+DECSET_DECOM_Tests.test_DECSET_DECOM
+DECSET_DECOM_Tests.test_DECSET_DECOM_DECRQCRA
 DLTests.test_DL_ClearOutLeftRightAndTopBottomScrollRegion
 DLTests.test_DL_InLeftRightAndTopBottomScrollRegion
 DLTests.test_DL_InLeftRightScrollRegion
