@@ -23,7 +23,7 @@ pub const SERVICES: [(u16, &str); 8] = [
     (445, "smb"),
     (3389, "rdp"),
     (8080, "http-alt"),
-    (8899, "flipctl"),
+    (8899, "czctl"),
 ];
 const CONNECT: Duration = Duration::from_millis(120);
 /// How long the kernel needs to give up on a neighbor that no longer answers:
@@ -350,7 +350,7 @@ mod tests {
         assert!(probe(ip("10.0.0.1"), false, None, &refused).unwrap().ports.is_empty());
         let open = net(|p| if p == 22 || p == 8899 { Reply::Open } else { Reply::None });
         let h = probe(ip("10.0.0.1"), false, Some(&"aa:bb:cc:00:11:22".into()), &open).unwrap();
-        assert_eq!(h.ports.iter().map(|p| (p.port, p.service.as_str())).collect::<Vec<_>>(), [(22, "ssh"), (8899, "flipctl")]);
+        assert_eq!(h.ports.iter().map(|p| (p.port, p.service.as_str())).collect::<Vec<_>>(), [(22, "ssh"), (8899, "czctl")]);
         assert_eq!(h.mac, "AA:BB:CC:00:11:22", "as nmap writes it");
     }
 }
