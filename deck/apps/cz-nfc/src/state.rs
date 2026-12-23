@@ -812,7 +812,7 @@ impl Model {
                     softkeys: vec![
                         close,
                         Softkey::none(),
-                        Softkey::new("->Hub"),
+                        Softkey::new("ToHub"),
                         Softkey::none(),
                         Softkey::new("Save"),
                     ],
