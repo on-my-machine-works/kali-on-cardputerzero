@@ -257,7 +257,6 @@ fn bs_and_cub_move_left_from_the_last_column() {
 /// ctlseqs mode 45, reverse wrap: a step back from a pending wrap stays in the last
 /// column. esctest2 has the same rule in `test_BS_ReverseWrapStartingInDoWrapPosition`.
 #[test]
-#[ignore = "BUG(modes): reverse wrap (?45) is not supported, term.rs:1015"]
 fn reverse_wrap_steps_back_onto_the_last_column() {
     resets_wrap_in_place("\x1b[?45h\x08", |_, _, _| {});
     resets_wrap_in_place("\x1b[?45h\x1b[D", |_, _, _| {});
@@ -265,13 +264,37 @@ fn reverse_wrap_steps_back_onto_the_last_column() {
 
 /// ctlseqs mode 45: at the left edge of a wrapped line, BS goes back to the row above.
 #[test]
-#[ignore = "BUG(modes): reverse wrap (?45) is not supported, term.rs:1015"]
 fn reverse_wrap_goes_back_over_a_soft_wrap() {
     on_every_grid(|cols, rows| {
         let mut t = Term::new(cols, rows);
         t.feed(format!("\x1b[?45h{}Q\x08\x08", line(cols)).as_bytes());
         assert_eq!((t.cx, t.cy), (cols - 1, 0));
     });
+}
+
+/// ctlseqs mode 45: "reverse-wraparound mode", within the line only since xterm patch 383. It
+/// stops where the line starts, needs autowrap, and works on the alternate screen too.
+#[test]
+fn reverse_wrap_stays_in_the_line() {
+    let long = line(53 * 2 + 5);
+    for (op, to) in [
+        // The cursor is 5 columns into the third row of the line, which starts on row 2.
+        ("\x1b[6D", (52, 2)),
+        ("\x1b[58D", (0, 2)),
+        ("\x1b[59D", (52, 1)),
+        ("\x1b[2147483647D", (0, 1)),
+        ("\x1b[?7l\x1b[99D", (0, 3)),
+        ("\x1b[?45l\x1b[99D", (0, 3)),
+        ("\x1b[!p\x1b[99D", (0, 3)),
+        // Origin mode keeps the cursor inside the margins.
+        ("\x1b[3;9r\x1b[?6h\x1b[2;1H\x1b[99D", (0, 2)),
+    ] {
+        for screen in ["", "\x1b[?1047h"] {
+            let mut t = Term::new(53, 12);
+            t.feed(format!("{screen}\x1b[?45h\x1b[2;1H{long}{op}").as_bytes());
+            assert_eq!((t.cx, t.cy), to, "{op:?} {screen:?}");
+        }
+    }
 }
 
 /// STD-070: HT resets the LCF, and there is no tab stop after the last column. xterm
@@ -958,6 +981,17 @@ fn a_footer_keeps_its_row_when_the_scrollback_is_full() {
 }
 
 // The alternate screen and the command marks.
+
+/// Each screen has its own soft wraps.
+#[test]
+fn the_alternate_screen_keeps_the_soft_wraps_of_the_normal_one() {
+    let mut t = Term::new(53, 12);
+    t.feed(format!("{}\x1b[?45;1049h\x08", line(60)).as_bytes());
+    assert_eq!((t.cx, t.cy), (0, 0));
+    t.feed(format!("\x1b[5;1H{}\x1b[?1049l", line(60)).as_bytes());
+    assert_eq!(t.row_wrapped.map(usize::from).iter().sum::<usize>(), 1);
+    assert!(t.row_wrapped[0]);
+}
 
 /// ctlseqs: the alternate screen has no saved lines, and the normal screen is as it was.
 #[test]

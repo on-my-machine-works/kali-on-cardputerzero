@@ -195,6 +195,8 @@ pub struct Term {
     pub grid: Box<[Row; MAX_ROWS]>,
     alt_grid: Box<[Row; MAX_ROWS]>,
     pub row_wrapped: [bool; MAX_ROWS],
+    /// `row_wrapped` of the main screen, while the alternate one shows.
+    main_wrapped: [bool; MAX_ROWS],
     pub row_marks: [u8; MAX_ROWS],
     pub row_cmd_id: [i16; MAX_ROWS],
 
@@ -224,6 +226,8 @@ pub struct Term {
     pub cursor_vis: bool,
     pub app_cursor: bool,
     autowrap: bool,
+    /// Mode 45: BS and CUB go back over a soft wrap.
+    reverse_wrap: bool,
     /// DECOM: rows count from the top margin, and the cursor stays inside the margins.
     origin: bool,
     wrap_pending: bool,
@@ -276,6 +280,7 @@ impl Term {
             grid: Box::new([[Cell::BLANK; MAX_COLS]; MAX_ROWS]),
             alt_grid: Box::new([[Cell::BLANK; MAX_COLS]; MAX_ROWS]),
             row_wrapped: [false; MAX_ROWS],
+            main_wrapped: [false; MAX_ROWS],
             row_marks: [0; MAX_ROWS],
             row_cmd_id: [-1; MAX_ROWS],
             sb: VecDeque::new(),
@@ -298,6 +303,7 @@ impl Term {
             cursor_vis: true,
             app_cursor: false,
             autowrap: true,
+            reverse_wrap: false,
             origin: false,
             wrap_pending: false,
             in_alt: false,
@@ -439,10 +445,10 @@ impl Term {
             for c in sc..=ec {
                 self.grid[r][c] = bl;
             }
-            if ec >= self.cols - 1 && !self.in_alt {
+            if ec >= self.cols - 1 {
                 // Without its end, the row does not go on in the next one.
                 self.row_wrapped[r] = false;
-                if sc == 0 {
+                if sc == 0 && !self.in_alt {
                     self.row_marks[r] = 0;
                     self.row_cmd_id[r] = self.active_cmd_id as i16;
                 }
@@ -461,8 +467,8 @@ impl Term {
     fn blank_row(&mut self, r: usize) {
         let bl = self.blank();
         self.grid[r] = [bl; MAX_COLS];
+        self.row_wrapped[r] = false;
         if !self.in_alt {
-            self.row_wrapped[r] = false;
             self.row_marks[r] = 0;
             self.row_cmd_id[r] = self.active_cmd_id as i16;
         }
@@ -470,8 +476,8 @@ impl Term {
 
     fn copy_row(&mut self, from: usize, to: usize) {
         self.grid[to] = self.grid[from];
+        self.row_wrapped[to] = self.row_wrapped[from];
         if !self.in_alt {
-            self.row_wrapped[to] = self.row_wrapped[from];
             self.row_marks[to] = self.row_marks[from];
             self.row_cmd_id[to] = self.row_cmd_id[from];
         }
@@ -559,6 +565,7 @@ impl Term {
         self.cursor_vis = true;
         self.app_cursor = false;
         self.autowrap = true;
+        self.reverse_wrap = false;
         self.origin = false;
         self.g0_acs = false;
         self.g1_acs = false;
@@ -636,7 +643,7 @@ impl Term {
     fn wrap_now(&mut self) {
         self.cx = 0;
         // On the last row, below the region, there is no next row for the line to go on in.
-        if !self.in_alt && (self.cy == self.scroll_bot || self.cy < self.rows - 1) {
+        if self.cy == self.scroll_bot || self.cy < self.rows - 1 {
             self.row_wrapped[self.cy] = true;
         }
         if self.cy == self.scroll_bot {
@@ -815,6 +822,7 @@ impl Term {
                 self.move_to(0, 0);
             }
             *self.alt_grid = *self.grid;
+            self.main_wrapped = self.row_wrapped;
             self.main_size = (self.cols, self.rows);
             self.in_alt = true;
             self.alt_changed = true;
@@ -823,6 +831,7 @@ impl Term {
             self.wrap_pending = false;
         } else if !enter && self.in_alt {
             *self.grid = *self.alt_grid;
+            self.row_wrapped = self.main_wrapped;
             self.in_alt = false;
             self.alt_changed = true;
             self.gfx.alt.clear();
@@ -1177,6 +1186,7 @@ impl Term {
                             self.wrap_pending &= set;
                         }
                         25 => self.cursor_vis = set,
+                        45 => self.reverse_wrap = set,
                         47 | 1047 | 1049 => self.enter_alt(set, p == 1049),
                         _ => {}
                     }
@@ -1193,10 +1203,7 @@ impl Term {
                 self.cx = (self.cx + p0).min(cols - 1);
                 self.wrap_pending = false;
             }
-            b'D' => {
-                self.cx = self.cx.saturating_sub(p0);
-                self.wrap_pending = false;
-            }
+            b'D' => self.move_left(p0),
             b'E' => {
                 self.move_down(p0);
                 self.cx = 0;
@@ -1292,9 +1299,7 @@ impl Term {
                 let cy = self.cy;
                 self.clear_region(cy, cx, cy, cx + n - 1);
                 self.grid[cy][cx..cols].rotate_left(n);
-                if !self.in_alt {
-                    self.row_wrapped[cy] = false;
-                }
+                self.row_wrapped[cy] = false;
                 self.wrap_pending = false;
             }
             b'S' => self.scroll_up(self.scroll_top, self.scroll_bot, p0),
@@ -1384,6 +1389,22 @@ impl Term {
         self.wrap_pending = false;
     }
 
+    /// BS and CUB. Reverse wrap needs autowrap too, and goes back only over a soft wrap, as in
+    /// xterm since patch 383 (`CursorBack`). A pending wrap takes the first step.
+    fn move_left(&mut self, mut n: usize) {
+        if self.reverse_wrap && self.autowrap {
+            n -= usize::from(self.wrap_pending);
+            let top = self.cursor_rows().0;
+            while n > self.cx && self.cy > top && self.row_wrapped[self.cy - 1] {
+                n -= self.cx + 1;
+                self.cy -= 1;
+                self.cx = self.cols - 1;
+            }
+        }
+        self.cx = self.cx.saturating_sub(n);
+        self.wrap_pending = false;
+    }
+
     fn index_down(&mut self) {
         if self.cy == self.scroll_bot {
             self.scroll_up(self.scroll_top, self.scroll_bot, 1);
@@ -1425,9 +1446,7 @@ impl Term {
                 }
             }
             b'E' => {
-                if !self.in_alt {
-                    self.row_wrapped[self.cy] = false;
-                }
+                self.row_wrapped[self.cy] = false;
                 self.cx = 0;
                 self.wrap_pending = false;
                 self.index_down();
@@ -1742,9 +1761,7 @@ impl Term {
                 return;
             }
             b'\n' | 0x0B | 0x0C => {
-                if !self.in_alt {
-                    self.row_wrapped[self.cy] = false;
-                }
+                self.row_wrapped[self.cy] = false;
                 self.wrap_pending = false;
                 self.index_down();
                 let cy = self.cy;
@@ -1754,8 +1771,7 @@ impl Term {
                 return;
             }
             0x08 => {
-                self.cx = self.cx.saturating_sub(1);
-                self.wrap_pending = false;
+                self.move_left(1);
                 return;
             }
             b'\t' => {

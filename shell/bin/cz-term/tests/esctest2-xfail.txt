@@ -20,12 +20,6 @@ TBCTests.test_TBC_Default
 # No insert mode: insert_mode_moves_the_rest_of_the_row
 SMTests.test_SM_IRM
 
-# No reverse wrap (?45): reverse_wrap_goes_back_over_a_soft_wrap
-BSTests.test_BS_AfterNoWrappedInlines
-BSTests.test_BS_AfterOneWrappedInline
-CUBTests.test_CUB_AfterNoWrappedInlines
-CUBTests.test_CUB_AfterOneWrappedInline
-
 # Not supported, and the terminal does not say that it is (DA1 reports a VT220).
 
 # Line feed mode (LNM). DECALN, which fills the screen first, is missing too.
