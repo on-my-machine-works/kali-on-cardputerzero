@@ -38,6 +38,10 @@ WANT_PKGS=(
     libsndfile1
     pipewire-bin
     alsa-utils
+    tio
+    microsocks
+    rtl-sdr
+    rtl-433
 )
 
 pkg_installed() {
