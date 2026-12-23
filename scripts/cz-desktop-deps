@@ -102,6 +102,9 @@ flock -w 30 9 || exit 1
 trap 'rm -f "$STATUS_FILE"' EXIT
 printf "installing\n" > "$STATUS_FILE"
 
+# A restart during an earlier install leaves dpkg interrupted, and apt-get then refuses to run.
+DEBIAN_FRONTEND=noninteractive dpkg --force-confdef --force-confold --configure -a || true
+
 # 1. Install any bundled zero-churn offline `.deb`s if not yet installed
 if [[ -d "$OFFLINE_DEBS_DIR" ]] && compgen -G "$OFFLINE_DEBS_DIR/*.deb" >/dev/null; then
     need_debs=()
