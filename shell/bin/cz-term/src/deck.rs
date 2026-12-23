@@ -158,6 +158,21 @@ impl Deck {
         }
     }
 
+    /// Resizes the grid. The view stays on the command that it jumped to, or else the row below
+    /// it stays there, as in VTE. `prefs` has the new layout.
+    pub fn resize(&mut self, t: &mut Term, prefs: &Prefs, (cols, rows): (usize, usize)) {
+        let mut below = t.sb_base_abs + t.total_vrows().saturating_sub(self.scroll_off) as u64;
+        if !t.resize_with(cols, rows, &mut below) || t.in_alt || self.scroll_off == 0 {
+            return;
+        }
+        let below = below.saturating_sub(t.sb_base_abs) as usize;
+        self.scroll_off = t.total_vrows().saturating_sub(below);
+        match self.focused {
+            Some(at) => self.scroll_to_cmd(t, prefs, at),
+            None => self.clamp(t, prefs),
+        }
+    }
+
     fn top_abs(&self, t: &Term, rows: usize) -> u64 {
         let top_v = t.total_vrows().saturating_sub(rows).saturating_sub(self.scroll_off);
         t.sb_base_abs + top_v as u64
@@ -407,6 +422,40 @@ mod tests {
             let saved = t.rows_saved();
             t.feed(b"\x1b[3J");
             assert_eq!(t.rows_saved(), saved);
+        }
+    }
+
+    #[test]
+    fn a_resize_keeps_the_view_on_its_text() {
+        let mut t = Term::new(53, 13);
+        for n in 0..SB_CAP {
+            let text = format!("\x1b]133;A\x07{n:04}\r\n\x1b]133;C\x07{}\r\n", "x".repeat(n % 90));
+            t.feed(text.as_bytes());
+        }
+        let mut d = Deck { mode: Mode::Deck, ..Deck::default() };
+        d.scroll_off = (30..)
+            .find(|&off| seen(&t, &Deck { scroll_off: off, ..d.clone() }).starts_with("20"))
+            .unwrap();
+        let view = seen(&t, &d);
+        let sizes = [
+            (Font::Pf15, (45, 11)),
+            (Font::Dense, (80, 24)),
+            (Font::Pf12, (53, 13)),
+            (Font::Pf12, (53, 14)),
+        ];
+        for (font, size) in sizes {
+            let prefs = Prefs::defaults(font, false);
+            d.resize(&mut t, &prefs, size);
+            assert_eq!(((t.cols, t.rows), seen(&t, &d)), (size, view.clone()));
+        }
+        // After a jump, the prompt stays the first row.
+        d.jump_cmd(&t, &Prefs::defaults(Font::Pf12, false), -1);
+        let at = d.focused.unwrap();
+        for (font, size) in sizes {
+            let prefs = Prefs::defaults(font, false);
+            d.resize(&mut t, &prefs, size);
+            let first = d.top_abs(&t, Deck::deck_geom_rows(&prefs));
+            assert_eq!((d.focused, first), (Some(at), t.cmds[at].prompt_abs), "{size:?}");
         }
     }
 

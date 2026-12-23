@@ -339,7 +339,7 @@ impl App {
         self.term.screen_sizes = Some([(main_g.cols, main_g.rows), (alt_g.cols, alt_g.rows)]);
         let g = if self.term.in_alt { alt_g } else { main_g };
         self.term.cell = (g.cw, g.ch);
-        self.term.resize(g.cols, g.rows);
+        self.deck.resize(&mut self.term, &self.prefs, (g.cols, g.rows));
         let dims = (self.term.cols, self.term.rows, self.term.cell);
         if dims != self.pty_dims {
             self.pty_dims = dims;
