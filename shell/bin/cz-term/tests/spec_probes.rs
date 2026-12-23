@@ -727,7 +727,6 @@ fn decstbm_ignores_an_empty_region() {
 /// VT510 DECSTBM: the largest region is the page, so a larger bottom means the last row.
 /// Programs send `CSI 1 ; 999 r` for "everything".
 #[test]
-#[ignore = "BUG(margins): DECSTBM with a bottom past the screen is ignored, term.rs:1128"]
 fn decstbm_limits_the_bottom_to_the_screen() {
     let mut t = with_margins(12);
     t.feed(b"\x1b[2;999r");

@@ -1258,8 +1258,10 @@ impl Term {
             b'T' => self.scroll_down(self.scroll_top, self.scroll_bot, p0),
             b'r' => {
                 let top = if np >= 1 && params[0] > 0 { params[0] as usize - 1 } else { 0 };
-                let bot = if np >= 2 && params[1] > 0 { params[1] as usize - 1 } else { rows - 1 };
-                if bot < rows && top < bot {
+                let bot = if np >= 2 && params[1] > 0 { params[1] as usize } else { rows };
+                // A bottom past the screen means its last row, as in `CSI 1 ; 999 r`.
+                let bot = bot.min(rows) - 1;
+                if top < bot {
                     self.scroll_top = top;
                     self.scroll_bot = bot;
                     self.cx = 0;

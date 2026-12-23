@@ -563,7 +563,6 @@ fn known_bug(op: &Op, t: &Term) -> bool {
     match op {
         Op::Csi('L' | 'M', _) => t.cx != 0,
         Op::Csi('A' | 'B' | 'E' | 'F', _) => region,
-        Op::Csi('r', p) => p[1] as usize > t.rows,
         _ => false,
     }
 }
