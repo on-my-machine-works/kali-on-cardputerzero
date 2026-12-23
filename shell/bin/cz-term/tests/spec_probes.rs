@@ -1278,11 +1278,51 @@ fn overlong_utf8_is_not_decoded() {
 /// terminfo `rep`, ECMA-48 8.3.103 REP: repeat the character before. ncurses uses it for
 /// runs, such as the line of a box.
 #[test]
-#[ignore = "BUG(terminfo): REP (CSI b) is not supported, term.rs:1167"]
 fn rep_repeats_the_last_character() {
     let mut t = Term::new(53, 12);
     t.feed(b"a-\x1b[9bz");
     assert_eq!(text(&t, 0), "a----------z");
+}
+
+/// ECMA-48 8.3.103 defines REP only right after a character. As in xterm and VTE, a control
+/// or a sequence in between, also another REP, leaves nothing to repeat.
+#[test]
+fn rep_repeats_nothing_after_a_control() {
+    for between in ["\r", "\x07", "\x1b[m", "\x1b(B", "\x1b7", "\x1b]0;x\x07", "\x1b[\x18"] {
+        let mut t = Term::new(53, 12);
+        t.feed(format!("a{between}\x1b[5b").as_bytes());
+        assert_eq!(text(&t, 0), "a", "{between:?}");
+    }
+    let mut t = Term::new(53, 12);
+    t.feed(b"\x1b[5ba\x1b[2b\x1b[2b\x1b[0b.");
+    assert_eq!(text(&t, 0), "aaa.");
+}
+
+/// The repeated character goes through the same steps as one that is sent: the character set,
+/// the pen, the width, insert mode and the wrap.
+#[test]
+fn rep_prints_as_text_does() {
+    for (rep, sent) in [
+        ("\x1b(0q\x1b[4b", "\x1b(0qqqqq".to_string()),
+        ("\x1b[1;31m中\x1b[30b", format!("\x1b[1;31m{}", "中".repeat(31))),
+        ("end\r\x1b[4hx\x1b[2b", "end\r\x1b[4hxxx".into()),
+        ("\x1b[?7lx\x1b[99b", format!("\x1b[?7l{}", "x".repeat(100))),
+        ("\x1b[12;50Hx\x1b[60b", format!("\x1b[12;50H{}", "x".repeat(61))),
+    ] {
+        let (mut a, mut b) = (Term::new(53, 12), Term::new(53, 12));
+        a.feed(rep.as_bytes());
+        b.feed(sent.as_bytes());
+        assert_eq!(snapshot(&a), snapshot(&b), "{rep:?}");
+    }
+}
+
+/// A count as large as it gets fills the screen, and is done at once.
+#[test]
+fn rep_with_a_huge_count_only_fills_the_screen() {
+    let mut t = Term::new(80, 24);
+    t.feed("x\x1b[2147483647b".repeat(100).as_bytes());
+    assert!(t.sb_count() <= 100 * 24 + 1);
+    assert_eq!(text(&t, 23), "x".repeat(text(&t, 23).len()));
 }
 
 /// terminfo `smir` and `rmir`, ECMA-48 7.2.10 IRM: insert mode.

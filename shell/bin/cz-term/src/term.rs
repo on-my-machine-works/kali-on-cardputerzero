@@ -260,6 +260,8 @@ pub struct Term {
     /// OSC ended with BEL, so the reply ends with BEL too.
     osc_bel: bool,
     pub title: String,
+    /// The character that REP repeats, or 0 when something else came after it.
+    last_cp: u32,
     utf8_cp: u32,
     utf8_rem: u8,
     /// The range of the next byte. The second one can have a smaller range, which leaves out
@@ -328,6 +330,7 @@ impl Term {
             osc: Vec::with_capacity(OSC_MAX),
             osc_bel: false,
             title: String::new(),
+            last_cp: 0,
             utf8_cp: 0,
             utf8_rem: 0,
             utf8_next: (0x80, 0xBF),
@@ -676,6 +679,7 @@ impl Term {
     }
 
     fn put_cp(&mut self, cp: u32) {
+        let typed = cp;
         let acs = if self.shift_out { self.g1_acs } else { self.g0_acs };
         let cp = if acs && (0x5F..=0x7E).contains(&cp) { map_acs(cp) } else { cp };
         let width = if cp < 0x7F {
@@ -689,6 +693,7 @@ impl Term {
             }
         };
         let width = if self.cols < 2 { 1 } else { width };
+        self.last_cp = typed;
         if self.wrap_pending {
             if self.autowrap {
                 self.wrap_now();
@@ -1163,6 +1168,7 @@ impl Term {
     fn exec_csi(&mut self, fin: u8) {
         let csi = std::mem::take(&mut self.csi);
         self.exec_csi_bytes(&csi, fin);
+        self.last_cp = 0;
         self.csi = csi;
         self.csi.clear();
     }
@@ -1334,6 +1340,12 @@ impl Term {
                 self.row_wrapped[cy] = false;
                 self.wrap_pending = false;
             }
+            b'b' if self.last_cp != 0 => {
+                // The count can be huge. This is enough to fill the screen.
+                for _ in 0..p0.min(cols * rows) {
+                    self.put_cp(self.last_cp);
+                }
+            }
             b'S' => self.scroll_up(self.scroll_top, self.scroll_bot, p0),
             b'T' => self.scroll_down(self.scroll_top, self.scroll_bot, p0),
             b'r' => {
@@ -1464,6 +1476,9 @@ impl Term {
 
     fn exec_esc(&mut self, b: u8) {
         self.state = State::Ground;
+        if b != b'[' {
+            self.last_cp = 0;
+        }
         match b {
             b'[' => {
                 self.state = State::Csi;
@@ -1736,6 +1751,10 @@ impl Term {
         if b == 0x1B {
             self.state = State::Esc;
             return;
+        }
+        if b < 0x20 {
+            // Only a character right before REP is repeated, as in xterm and VTE.
+            self.last_cp = 0;
         }
         match self.state {
             State::Ground => {}
