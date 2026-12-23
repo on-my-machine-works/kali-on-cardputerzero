@@ -1,11 +1,11 @@
 use std::env;
 use std::ffi::CString;
 use std::fs::{self, File};
-use std::io::Write;
+use std::io::{Read, Seek, SeekFrom, Write};
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::io::{AsRawFd, FromRawFd, RawFd};
 use std::path::{Path, PathBuf};
-use std::process::{self, Command, Stdio};
+use std::process::{self, Child, Command, Stdio};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -16,6 +16,8 @@ const TARGET_UID: u32 = 1000;
 const TARGET_GID: u32 = 1000;
 const TARGET_HOME: &str = "/home/kali";
 const LEAF: &str = "cz-wardrive";
+/// How long hcxdumptool gets to fail. It refuses an adapter within this time.
+const HCX_SETTLE: Duration = Duration::from_millis(600);
 
 #[derive(Serialize, Deserialize)]
 struct MonState {
@@ -70,10 +72,6 @@ fn validate_stamp(stamp: &str) -> Result<(), String> {
 fn is_wireless_iface(iface: &str) -> bool {
     let base = Path::new("/sys/class/net").join(iface);
     base.join("wireless").exists() || base.join("phy80211").exists()
-}
-
-fn stealth_active() -> bool {
-    cz_cap::stealth_active()
 }
 
 #[cfg(test)]
@@ -216,6 +214,20 @@ fn create_private_file_at(dir_fd: RawFd, name: &str, uid: u32, gid: u32) -> Resu
         }
     }
     Ok(())
+}
+
+fn remove_empty_file_at(dir_fd: RawFd, name: &str) {
+    let Ok(c) = CString::new(name) else { return };
+    // SAFETY: `c` is NUL-terminated and `st` is written by fstatat before it is read.
+    unsafe {
+        let mut st: libc::stat = std::mem::zeroed();
+        if libc::fstatat(dir_fd, c.as_ptr(), &mut st, libc::AT_SYMLINK_NOFOLLOW) == 0
+            && st.st_mode & libc::S_IFMT == libc::S_IFREG
+            && st.st_size == 0
+        {
+            libc::unlinkat(dir_fd, c.as_ptr(), 0);
+        }
+    }
 }
 
 fn finalize_regular_file_at(dir_fd: RawFd, name: &str, uid: u32, gid: u32) -> Result<(), String> {
@@ -493,9 +505,51 @@ fn cmd_stop(iface: &str) -> Result<(), String> {
     Ok(())
 }
 
+/// `--rcascan` is a scan of its own: hcxdumptool 7.1.2 does not write a capture with it.
+fn hcxdumptool_args(iface: &str, pcapng: &Path) -> Vec<String> {
+    let pcapng = pcapng.display().to_string();
+    ["-i", iface, "-w", &pcapng, "-F", "--rds=0"]
+        .map(String::from)
+        .to_vec()
+}
+
+/// An unnamed file for what the tool says. A pipe would end the capture with SIGPIPE once
+/// this helper has exited.
+fn message_file() -> Option<File> {
+    // SAFETY: the name is a NUL-terminated literal, and the new descriptor is owned here.
+    let fd = unsafe { libc::memfd_create(c"cz-wardrive-mon".as_ptr(), libc::MFD_CLOEXEC) };
+    (fd >= 0).then(|| unsafe { File::from_raw_fd(fd) })
+}
+
+/// Wait `settle` for a start that fails, and return why it did.
+fn check_started(child: &mut Child, said: Option<File>, settle: Duration) -> Result<(), String> {
+    let until = Instant::now() + settle;
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(status)) => break status,
+            Ok(None) if Instant::now() < until => thread::sleep(Duration::from_millis(25)),
+            Ok(None) => return Ok(()),
+            Err(e) => return Err(format!("hcxdumptool: {e}")),
+        }
+    };
+    let mut text = String::new();
+    if let Some(mut file) = said {
+        let _ = file.seek(SeekFrom::Start(0));
+        let mut raw = Vec::new();
+        let _ = file.take(4096).read_to_end(&mut raw);
+        text = String::from_utf8_lossy(&raw).into_owned();
+    }
+    let why = text.lines().map(str::trim).rfind(|l| !l.is_empty());
+    let why = why.unwrap_or("it gave no reason. Does the adapter support monitor mode?");
+    Err(format!("hcxdumptool stopped ({status}): {why}"))
+}
+
 fn cmd_start(iface: &str, stamp: &str) -> Result<(), String> {
     validate_iface(iface)?;
     validate_stamp(stamp)?;
+    if cz_cap::passive_enabled() {
+        return Err("Passive is on: handshake capture is locked".into());
+    }
     if !is_wireless_iface(iface) {
         return Err(format!(
             "interface '{iface}' is not a present wireless device"
@@ -525,26 +579,30 @@ fn cmd_start(iface: &str, stamp: &str) -> Result<(), String> {
         libc::umask(0o077);
     }
 
-    let mut hcx_cmd = Command::new("/usr/bin/hcxdumptool");
-    hcx_cmd
-        .args([
-            "-i",
-            iface,
-            "-w",
-            &pcapng.display().to_string(),
-            "-F",
-            "--rds=0",
-        ])
+    let said = message_file();
+    let started = Command::new("/usr/bin/hcxdumptool")
+        .args(hcxdumptool_args(iface, &pcapng))
         .stdin(Stdio::null())
         .stdout(Stdio::null())
-        .stderr(Stdio::null());
-    if stealth_active() {
-        hcx_cmd.arg("--rcascan=passive");
-    }
-    let hcx_child = hcx_cmd
+        .stderr(
+            said.as_ref()
+                .and_then(|f| f.try_clone().ok())
+                .map_or_else(Stdio::null, Stdio::from),
+        )
         .spawn()
-        .map_err(|e| format!("spawn hcxdumptool: {e}"))?;
-    let hcx_pid = hcx_child.id();
+        .map_err(|e| format!("cannot start hcxdumptool: {e}"))
+        .and_then(|mut child| check_started(&mut child, said, HCX_SETTLE).map(|()| child.id()));
+    let hcx_pid = match started {
+        Ok(pid) => pid,
+        Err(e) => {
+            // Leave nothing of a capture that never ran.
+            restore_iface(iface, old_managed);
+            for name in [&pcapng_name, &tsv_name, &nmea_name] {
+                remove_empty_file_at(loot_dir_fd.as_raw_fd(), name);
+            }
+            return Err(e);
+        }
+    };
 
     let nmea_child = Command::new("/usr/bin/hcxnmealog")
         .args([
@@ -632,6 +690,52 @@ mod tests {
         ] {
             assert!(validate_iface(bad).is_err(), "should reject {bad}");
         }
+    }
+
+    #[test]
+    fn a_capture_never_asks_for_a_scan_only_run() {
+        let args = hcxdumptool_args("wlan1", Path::new("/x/hs_1.pcapng"));
+        assert_eq!(args[..4], ["-i", "wlan1", "-w", "/x/hs_1.pcapng"]);
+        assert!(!args.iter().any(|a| a.contains("rcascan")), "{args:?}");
+    }
+
+    #[test]
+    fn a_tool_that_stops_at_once_says_why() {
+        let start = |script: &str, settle: u64| {
+            let said = message_file().unwrap();
+            let mut child = Command::new("/bin/sh")
+                .args(["-c", script])
+                .stderr(said.try_clone().unwrap())
+                .spawn()
+                .unwrap();
+            let res = check_started(&mut child, Some(said), Duration::from_millis(settle));
+            let _ = child.kill();
+            let _ = child.wait();
+            res
+        };
+        let err = start("echo start >&2; echo no monitor mode >&2; exit 1", 5000).unwrap_err();
+        assert!(
+            err.contains("exit status: 1") && err.ends_with("no monitor mode"),
+            "{err}"
+        );
+        assert!(start("exit 0", 5000)
+            .unwrap_err()
+            .contains("gave no reason"));
+        assert_eq!(start("exec sleep 5", 80), Ok(()));
+    }
+
+    #[test]
+    fn only_an_empty_capture_file_is_removed() {
+        let dir = env::temp_dir().join(format!("cz-mon-empty-{}", process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(dir.join("empty"), "").unwrap();
+        fs::write(dir.join("full"), "data").unwrap();
+        let fd = File::open(&dir).unwrap();
+        for name in ["empty", "full", "absent"] {
+            remove_empty_file_at(fd.as_raw_fd(), name);
+        }
+        assert!(!dir.join("empty").exists() && dir.join("full").exists());
+        fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]
