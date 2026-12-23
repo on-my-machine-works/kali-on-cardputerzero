@@ -14,6 +14,8 @@ use qrcodegen::{QrCode, QrCodeEcc, QrSegment, Version};
 use super::session::{self, SessionError};
 
 pub const MAX_FERRY_BYTES: usize = 4096;
+#[cfg_attr(not(feature = "slint"), allow(dead_code))]
+pub const RECEIVER_URL: &str = "https://qrss.netlify.app/scan";
 /// The panel height, less a frame and a margin of 1 px each.
 pub const QR_CANVAS_MAX: u32 = 166;
 pub const QR_CANVAS_X: u32 = 2;
@@ -738,7 +740,13 @@ impl QrFerryScreen {
             return ["", "", "", "", ""];
         }
         let can_export = self.entries.get(self.selected).is_some_and(|e| !e.oversized);
-        ["Back", "Refresh", "", self.density.short_label(), if can_export { "Export" } else { "" }]
+        [
+            "Back",
+            "Refresh",
+            "Page",
+            self.density.short_label(),
+            if can_export { "Export" } else { "" },
+        ]
     }
 
     pub fn rows(&self) -> Vec<flipper_ui::ui::DetailRow> {
@@ -815,6 +823,14 @@ impl QrFerryScreen {
         self.notice = None;
         self.dirty.set(true);
         Ok(())
+    }
+
+    fn open_receiver(&mut self) {
+        let url = RECEIVER_URL.as_bytes().to_vec();
+        if let Err(err) = self.start_export_bytes("Receiver page", "for phone", url) {
+            self.notice = Some(err.to_string());
+            self.dirty.set(true);
+        }
     }
 
     fn open_selected(&mut self) {
@@ -942,6 +958,7 @@ impl QrFerryScreen {
                 self.density = self.density.toggle();
                 self.dirty.set(true);
             }
+            FlipperKey::Power => self.open_receiver(),
             FlipperKey::Ok | FlipperKey::Run => self.open_selected(),
             _ => {}
         }
@@ -1086,6 +1103,18 @@ mod tests {
         let file = qrs_file("a\"\\é😀\n", b"");
         let meta = br#"{"filename":"a\u0022\u005c\u00e9\ud83d\ude00\u000a"}"#;
         assert_eq!(&file[4..file.len() - 4], meta);
+    }
+
+    #[cfg(feature = "slint")]
+    #[test]
+    fn key_6_shows_the_address_of_qrs() {
+        let mut screen = QrFerryScreen::open();
+        assert_eq!(screen.buttons()[2], "Page");
+        screen.handle_key(flipper_ui::FlipperKey::Power);
+        let export = screen.export.borrow();
+        let plan = &export.as_ref().unwrap().plan;
+        assert_eq!(plan.frames.len(), 1);
+        assert_eq!(plan.frames[0].payload, RECEIVER_URL);
     }
 
     #[test]
