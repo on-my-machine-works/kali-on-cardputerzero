@@ -731,9 +731,21 @@ impl Inner {
         self.ext_job = Some(cz_runner::collect(spec, move |c| {
             let ok = c.ok();
             let err = c.stderr.trim().to_string();
+            let started = serde_json::from_str::<serde_json::Value>(c.stdout.trim()).ok();
             post(move |i| {
                 i.ext_job = None;
                 if ok {
+                    // The helper picks the folder itself, so its answer is the one to follow.
+                    if let Some(tsv) = started
+                        .as_ref()
+                        .and_then(|started| started["tsv"].as_str())
+                        .map(PathBuf::from)
+                    {
+                        if i.ext_tsv_path.as_ref() != Some(&tsv) {
+                            i.ext_tsv_offset = 0;
+                            i.ext_tsv_path = Some(tsv);
+                        }
+                    }
                     i.model
                         .push_log(format!("USB monitor active on {iface_log}"));
                 } else {

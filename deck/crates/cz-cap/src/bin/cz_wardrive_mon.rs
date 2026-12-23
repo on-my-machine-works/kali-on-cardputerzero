@@ -15,6 +15,7 @@ const STATE_DIR_NAME: &str = "cz-wardrive-mon";
 const TARGET_UID: u32 = 1000;
 const TARGET_GID: u32 = 1000;
 const TARGET_HOME: &str = "/home/kali";
+const LEAF: &str = "cz-wardrive";
 
 #[derive(Serialize, Deserialize)]
 struct MonState {
@@ -262,7 +263,27 @@ fn finalize_regular_file_at(dir_fd: RawFd, name: &str, uid: u32, gid: u32) -> Re
     Ok(())
 }
 
-fn open_loot_dir(locked: bool) -> Result<(PathBuf, File), String> {
+fn active_session() -> Option<String> {
+    let hub = format!("/run/user/{TARGET_UID}/cz-targets.json");
+    cz_hub::session::active_session_in(Path::new(&hub))
+}
+
+fn open_captures_leaf(
+    caps: File,
+    session: Option<&str>,
+    uid: u32,
+    gid: u32,
+) -> Result<File, String> {
+    let mut dir = caps;
+    if let Some(name) = session {
+        for part in ["sessions", name, "artifacts"] {
+            dir = open_or_create_dir_nofollow(dir.as_raw_fd(), part, 0o700, uid, gid)?;
+        }
+    }
+    open_or_create_dir_nofollow(dir.as_raw_fd(), LEAF, 0o700, uid, gid)
+}
+
+fn open_loot_dir(locked: bool, session: Option<&str>) -> Result<(PathBuf, File), String> {
     if locked {
         let rt_root = PathBuf::from(format!("/run/user/{TARGET_UID}"));
         let parent = open_dir_nofollow(&rt_root)?;
@@ -273,14 +294,9 @@ fn open_loot_dir(locked: bool) -> Result<(PathBuf, File), String> {
             TARGET_UID,
             TARGET_GID,
         )?;
-        let leaf = open_or_create_dir_nofollow(
-            base.as_raw_fd(),
-            "cz-wardrive",
-            0o700,
-            TARGET_UID,
-            TARGET_GID,
-        )?;
-        Ok((rt_root.join("cz-loot").join("cz-wardrive"), leaf))
+        let leaf =
+            open_or_create_dir_nofollow(base.as_raw_fd(), LEAF, 0o700, TARGET_UID, TARGET_GID)?;
+        Ok((rt_root.join("cz-loot").join(LEAF), leaf))
     } else {
         let home = open_dir_nofollow(Path::new(TARGET_HOME))?;
         let caps = open_or_create_dir_nofollow(
@@ -290,30 +306,34 @@ fn open_loot_dir(locked: bool) -> Result<(PathBuf, File), String> {
             TARGET_UID,
             TARGET_GID,
         )?;
-        let leaf = open_or_create_dir_nofollow(
-            caps.as_raw_fd(),
-            "cz-wardrive",
-            0o700,
-            TARGET_UID,
-            TARGET_GID,
-        )?;
-        Ok((
-            Path::new(TARGET_HOME).join("captures").join("cz-wardrive"),
-            leaf,
-        ))
+        let leaf = open_captures_leaf(caps, session, TARGET_UID, TARGET_GID)?;
+        Ok((captures_leaf(session), leaf))
     }
 }
 
-fn open_existing_loot_dir(loot_dir: &str) -> Result<File, String> {
-    let tmpfs_expected = format!("/run/user/{TARGET_UID}/cz-loot/cz-wardrive");
-    let vault_expected = format!("{TARGET_HOME}/captures/cz-wardrive");
-    if loot_dir == tmpfs_expected {
-        Ok(open_loot_dir(true)?.1)
-    } else if loot_dir == vault_expected {
-        Ok(open_loot_dir(false)?.1)
-    } else {
-        Err(format!("unexpected loot_dir '{loot_dir}'"))
+fn captures_leaf(session: Option<&str>) -> PathBuf {
+    let captures = Path::new(TARGET_HOME).join("captures");
+    cz_hub::session::captures_path(&captures, session, LEAF)
+}
+
+/// `Some(None)` is the folder outside of a session.
+fn session_of(loot_dir: &str) -> Option<Option<String>> {
+    if Path::new(loot_dir) == captures_leaf(None) {
+        return Some(None);
     }
+    let name = loot_dir
+        .strip_prefix(&format!("{TARGET_HOME}/captures/sessions/"))?
+        .strip_suffix(&format!("/artifacts/{LEAF}"))?;
+    (cz_hub::session::sanitize_session_name(name) == Some(name)).then(|| Some(name.to_owned()))
+}
+
+fn open_existing_loot_dir(loot_dir: &str) -> Result<File, String> {
+    if loot_dir == format!("/run/user/{TARGET_UID}/cz-loot/{LEAF}") {
+        return Ok(open_loot_dir(true, None)?.1);
+    }
+    let session =
+        session_of(loot_dir).ok_or_else(|| format!("unexpected loot_dir '{loot_dir}'"))?;
+    Ok(open_loot_dir(false, session.as_deref())?.1)
 }
 
 fn open_state_dir() -> Result<File, String> {
@@ -484,7 +504,7 @@ fn cmd_start(iface: &str, stamp: &str) -> Result<(), String> {
     let _ = cmd_stop(iface);
 
     let state_dir = open_state_dir()?;
-    let (loot_dir_path, loot_dir_fd) = open_loot_dir(vault_locked())?;
+    let (loot_dir_path, loot_dir_fd) = open_loot_dir(vault_locked(), active_session().as_deref())?;
     let pcapng_name = format!("hs_{stamp}.pcapng");
     let tsv_name = format!("ext_{stamp}.tsv");
     let nmea_name = format!("ext_{stamp}.nmea");
@@ -641,6 +661,34 @@ mod tests {
             Some(false)
         );
         assert_eq!(parse_vault_status_text("unknown\n"), None);
+    }
+
+    #[test]
+    fn a_capture_goes_to_the_session_and_is_found_again() {
+        for session in [None, Some("ops-1")] {
+            let dir = captures_leaf(session).display().to_string();
+            assert_eq!(session_of(&dir), Some(session.map(str::to_owned)), "{dir}");
+        }
+        for bad in [
+            "/etc",
+            "/home/kali/captures/sessions/../artifacts/cz-wardrive",
+            "/home/kali/captures/sessions/a/b/artifacts/cz-wardrive",
+            "/home/kali/captures/sessions//artifacts/cz-wardrive",
+        ] {
+            assert_eq!(session_of(bad), None, "{bad}");
+        }
+
+        // SAFETY: neither has preconditions.
+        let (uid, gid) = unsafe { (libc::geteuid(), libc::getegid()) };
+        let base = std::env::temp_dir().join(format!("cz-wmon-session-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&base);
+        fs::create_dir_all(&base).unwrap();
+        let open = || open_dir_nofollow(&base).unwrap();
+        open_captures_leaf(open(), Some("ops-1"), uid, gid).unwrap();
+        assert!(base.join("sessions/ops-1/artifacts/cz-wardrive").is_dir());
+        symlink("/tmp", base.join("sessions/ops-2")).unwrap();
+        assert!(open_captures_leaf(open(), Some("ops-2"), uid, gid).is_err());
+        let _ = fs::remove_dir_all(&base);
     }
 
     #[test]
