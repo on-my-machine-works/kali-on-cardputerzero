@@ -931,7 +931,6 @@ fn the_alternate_screen_leaves_the_normal_one_alone() {
 /// terminal gives the two screens different sizes, so the size has to change back as well,
 /// or the last rows are behind the soft keys.
 #[test]
-#[ignore = "BUG(reset): RIS leaves the alternate screen without its resize, term.rs:482"]
 fn ris_on_the_alternate_screen_gives_the_normal_size_back() {
     let mut t = Term::new(53, 13);
     t.screen_sizes = Some([(53, 13), (53, 14)]);
@@ -940,6 +939,24 @@ fn ris_on_the_alternate_screen_gives_the_normal_size_back() {
     t.alt_changed = false;
     t.feed(b"\x1bc");
     assert_eq!((t.in_alt, t.rows, t.alt_changed), (false, 13, true));
+}
+
+/// VT510 RIS: the modes, the margins and the saved cursor go back to their defaults. The rows
+/// that scrolled off stay, but the last of them does not run on into new text.
+#[test]
+fn ris_clears_both_screens_and_the_modes() {
+    let mut t = Term::new(53, 13);
+    t.screen_sizes = Some([(53, 13), (53, 14)]);
+    t.feed(format!("{}\r\n", line(53 * 14)).as_bytes());
+    let saved = t.sb_count();
+    assert!(t.vrow(saved - 1).unwrap().wrapped);
+    t.feed(b"\x1b[?1049h\x1b[3;5r\x1b[?1h\x1b[?7l\x1b[?25l\x1b[31mfull screen\x1b7\x1bc");
+    assert_eq!((snapshot(&t), t.sb_count()), (snapshot(&Term::new(53, 13)), saved));
+    assert_eq!((t.margins(), t.cursor_vis, t.app_cursor), ((0, 12), true, false));
+    // The text that comes next is not part of the last saved line.
+    assert!(!t.vrow(saved - 1).unwrap().wrapped);
+    t.feed(format!("\x1b8{}Z", line(53)).as_bytes());
+    assert_eq!((text(&t, 0), text(&t, 1)), (line(53), "Z".into()));
 }
 
 /// VT510 DECSTR: a soft reset ends insert mode, the margins and the colours, and shows the

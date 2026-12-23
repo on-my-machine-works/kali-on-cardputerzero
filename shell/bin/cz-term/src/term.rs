@@ -561,13 +561,16 @@ impl Term {
 
     /// RIS: the state after power-up, on an empty normal screen. Only the scrollback stays.
     fn full_reset(&mut self) {
-        self.in_alt = false;
+        if self.in_alt {
+            self.enter_alt(false, false);
+        }
         self.soft_reset();
         self.saved = [SavedCursor::HOME; 2];
         self.cx = 0;
         self.cy = 0;
         self.wrap_pending = false;
         self.gfx.reset();
+        self.end_saved_wrap();
         self.clear_region(0, 0, self.rows - 1, MAX_COLS - 1);
     }
 
