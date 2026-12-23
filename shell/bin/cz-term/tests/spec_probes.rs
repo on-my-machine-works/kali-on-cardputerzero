@@ -12,9 +12,9 @@
 //! - terminfo: the `xterm-256color` entry. The terminal sets `$TERM` to it, so programs use
 //!   what it lists.
 //!
-//! A test with `#[ignore = "BUG(area): cause"]` states what the standard asks for, and
-//! fails. `cargo test -p cz-term -- --ignored` runs them. Fix the bug, then remove the
-//! attribute; do not change the assertion.
+//! All of them pass. A test for a bug that is not fixed yet states what the standard asks for
+//! and gets `#[ignore = "BUG(area): cause"]`. Fix the bug, then remove the attribute; do not
+//! change the assertion.
 
 include!("support/crate_root.rs");
 #[allow(dead_code)]
