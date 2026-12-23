@@ -205,7 +205,7 @@ Icon=cz-radio
 Categories=Network;Utility;HamRadio;
 Terminal=false
 X-FlipCTL-App=cz-radio
-X-FlipCTL-Category=Wireless
+X-FlipCTL-Category=SDR
 X-FlipCTL-Manifest=/usr/share/cz-radio/app.toml
 EOF
 

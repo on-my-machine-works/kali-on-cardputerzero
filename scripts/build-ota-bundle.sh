@@ -552,6 +552,7 @@ rm -f /usr/bin/flipctl-sysmon /usr/bin/flipctl-recorder /usr/bin/flipctl-radio \
       /usr/share/czctl/apps/Network/net-matrix.fap.sh \
       /usr/share/czctl/apps/Network/pkt-sniff.fap.sh \
       /usr/share/czctl/apps/Wireless/wifi-recon.fap.sh \
+      /usr/share/czctl/apps/Wireless/cz-radio.fap.sh \
       /usr/share/czctl/apps/Network/cz-*-aarch64.fap.AppImage \
       /usr/share/czctl/apps/Tools/cz-*-aarch64.fap.AppImage
 

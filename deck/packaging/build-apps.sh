@@ -106,7 +106,7 @@ meta() {
         cz-pktlens)   echo "Network|Network;Monitor;|Packet Lens|Passive conversation and broadcast monitor|tshark" ;;
         cz-spiflash)  echo "Tools|Utility;HardwareSettings;|SPI Flash|Read-only SPI flash dump, verify and map|flashrom binwalk" ;;
         cz-probe)     echo "Tools|Utility;HardwareSettings;|Probe Bench|I2C address matrix and zero-TX auto-baud UART monitor|i2c-tools tio" ;;
-        cz-radio)     echo "Wireless|Network;Utility;HamRadio;|Radio SDR|RTL-SDR ISM sensor sniffer, sweep histogram, and rtl_tcp offload|rtl-sdr rtl-433" ;;
+        cz-radio)     echo "SDR|Network;Utility;HamRadio;|Radio SDR|RTL-SDR ISM sensor sniffer, sweep histogram, and rtl_tcp offload|rtl-sdr rtl-433" ;;
         *) echo "build-apps.sh: unknown app $1" >&2; exit 2 ;;
     esac
 }

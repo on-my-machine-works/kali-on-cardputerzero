@@ -1348,7 +1348,7 @@ mod tests {
             .rows
             .iter()
             .any(|r| r.label == "Probe Bench" && matches!(r.act, Act::HostApp("cz:probe"))));
-        let radio = [app("Wireless-cz-radio", "cz-radio.fap.sh")];
+        let radio = [app("SDR-cz-radio", "cz-radio.fap.sh")];
         assert_eq!(find_host_app(&radio, "cz:radio"), Some(0));
         assert_eq!(find_host_app(&radio, "cz-radio"), Some(0));
         assert_eq!(find_host_app(&radio, "radio"), Some(0));
