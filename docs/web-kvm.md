@@ -127,7 +127,7 @@ The `App Deck` page has three lists. Each list loads on its own, so you can use 
 </p>
 
 - **Installed**: the apps on the device. You can run or remove them.
-- **CardputerZero App Deck**: apps from the [Flipper App Store](https://github.com/flipperdevices/flipctl-apps). They are made for Flipper One, and they also run on the CardputerZero. You can install them.
+- **Flipper One Apps**: apps from the [Flipper App Store](https://github.com/flipperdevices/flipctl-apps). They are made for Flipper One, and they also run on the CardputerZero. You can install them.
 - **M5 Store**: the apps in the official [CardputerZero AppStore](https://cardputer.cc/). You can install and update them. Each app shows its author, its version, its share code, and what it uses (for example, the network or the camera). Open a category, or type in the filter to find an app.
 
 About the **M5 Store** list:
