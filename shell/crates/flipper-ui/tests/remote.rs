@@ -845,6 +845,15 @@ fn tunnel_dropzone_imports_ephemeral_profiles_and_honours_pin_auth() {
         (status, set_cookie, resp_body)
     };
 
+    let (pac_st, pac) = request(addr, &format!("GET /proxy.pac HTTP/1.1\r\nHost: {host}\r\n\r\n"));
+    assert!(pac_st.contains("200"), "{pac_st}");
+    assert!(String::from_utf8_lossy(&pac).contains("FindProxyForURL"));
+    for req in ["GET /", "GET /proxy/status", "POST /proxy.pac", "POST /login"] {
+        let (st, _) =
+            request(addr, &format!("{req} HTTP/1.1\r\nHost: {host}\r\nContent-Length: 0\r\n\r\n"));
+        assert!(st.contains("403"), "{req}: {st}");
+    }
+
     // Unauthenticated callers cannot read tunnel status or import profiles over HTTPS either.
     let (unauth_st, _, _) = https_req("GET /tunnel/status", "", "");
     assert!(unauth_st.contains("401"), "unauthenticated status: {unauth_st}");

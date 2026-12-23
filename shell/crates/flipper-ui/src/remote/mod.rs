@@ -767,7 +767,9 @@ fn serve(
     let path = target.split('?').next().unwrap_or("/");
 
     if let Some(cfg) = auth {
-        if tls.is_some() && !secure {
+        // The PAC fetcher of an OS or browser sends no session cookie and trusts no local CA.
+        let pac_usb_bypass = method == "GET" && path == "/proxy.pac" && peer_usb_or_local;
+        if tls.is_some() && !secure && !pac_usb_bypass {
             return write_response(
                 &mut stream,
                 "403 Forbidden",
@@ -840,8 +842,6 @@ fn serve(
             return stream.flush();
         }
 
-        // The PAC fetcher of an OS or browser does not send the session cookie.
-        let pac_usb_bypass = method == "GET" && path == "/proxy.pac" && peer_usb_or_local;
         if !pac_usb_bypass && !has_valid_cookie(&cookie_hdr, cookie_name, &cfg.session_token) {
             let login_page = include_str!("login.html");
             if method == "GET"
