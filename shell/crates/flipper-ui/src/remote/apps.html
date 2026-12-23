@@ -438,11 +438,10 @@ loadInterfaces();
 // running at once would each rediscover the apps folder mid-change, and the page
 // would then redraw from whichever finished second.
 let busy = false;
-// The last answer, kept so filtering redraws from it rather than asking the
-// device again: a keystroke should not cost a catalogue fetch.
-let latest = { installed: [], offered: [] };
-// The same for the M5 Store, which takes seconds to answer. null until it has.
-let store = null;
+// The last answer for each list, null until it comes, kept so filtering redraws from
+// it rather than asking the device again: a keystroke should not cost a catalogue
+// fetch. The lists load apart, so what is on the device never waits for a server.
+const latest = { installed: null, offered: null, store: null };
 // The refusal of the last action, kept with the row it was asked on so a redraw
 // leaves it there. Cleared by the next action.
 let note = null;
@@ -657,7 +656,15 @@ async function act(action, button, app) {
     location.href = '/';
     return;
   }
-  await Promise.all([load(), loadStore()]);
+  // What changed is known, so its row says so now. The lists follow, each when it can.
+  if (answer.ok && action.label === 'Remove') {
+    latest.installed.apps = latest.installed.apps.filter((a) => a !== app);
+  } else if (answer.ok) {
+    app.installed = true;
+    app.update = false;
+  }
+  render();
+  loadAll();
 }
 
 function fill(list, items, note, bad) {
@@ -672,89 +679,78 @@ function fill(list, items, note, bad) {
   for (const item of items) list.appendChild(item);
 }
 
-function render() {
-  const wantL = el('find-installed').value.trim().toLowerCase();
-  const installed = (latest.installed || []).filter((a) => matches(a, wantL));
+// Draw one list: its filter, its rows from `make`, and its count. Where it has none,
+// the reason lives in the column it emptied, rather than in the header too.
+function show(list, none, make) {
+  const got = latest[list];
+  const want = el('find-' + list).value.trim().toLowerCase();
+  const apps = ((got && got.apps) || []).filter((a) => matches(a, want));
+  const error = got && got.error;
   fill(
-    el('installed'),
-    grouped('installed', installed, Boolean(wantL), (a) =>
-      row(a, a.size, '', [
-        { label: 'Run', doing: 'Starting', url: 'apps/run', body: { key: a.key }, watch: true },
-      ].concat(a.shipped ? [] : [
-        { label: 'Remove', doing: 'Removing', url: 'apps/remove', body: { key: a.key } },
-      ]))
-    ),
-    wantL ? 'nothing matches' : 'nothing installed'
+    el(list),
+    grouped(list, apps, Boolean(want), make),
+    !got ? 'loading' : error || (want ? 'nothing matches' : none),
+    Boolean(error)
   );
-  el('n-installed').textContent = installed.length;
-
-  const wantR = el('find-offered').value.trim().toLowerCase();
-  const offered = (latest.offered || []).filter((a) => matches(a, wantR));
-  fill(
-    el('offered'),
-    grouped('offered', offered, Boolean(wantR), (a) =>
-      row(a, a.installed ? 'installed' : a.size, a.installed ? 'have' : '',
-        a.installed ? [] : [
-          { label: 'Install', doing: 'Installing', url: 'apps/install', body: { path: a.path } },
-        ])
-    ),
-    // The reason lives in the column it emptied, rather than in the header too.
-    latest.error || (wantR ? 'nothing matches' : 'nothing on offer'),
-    Boolean(latest.error)
-  );
-  el('n-offered').textContent = latest.error ? '' : offered.length;
-
-  const wantS = el('find-store').value.trim().toLowerCase();
-  const apps = ((store && store.apps) || []).filter((a) => matches(a, wantS));
-  fill(
-    el('store'),
-    grouped('store', apps, Boolean(wantS), (a) => {
-      const done = a.installed && !a.update;
-      return row(a, done ? 'installed' : a.size, done ? 'have' : '', done ? [] : [
-        {
-          label: a.update ? 'Update' : 'Install',
-          doing: a.update ? 'Updating' : 'Installing',
-          url: 'apps/store',
-          body: { path: a.package },
-        },
-      ]);
-    }),
-    !store ? 'loading' : store.error || 'nothing matches',
-    Boolean(store && store.error)
-  );
-  el('n-store').textContent = store && !store.error ? apps.length : '';
+  el('n-' + list).textContent = got && !error ? apps.length : '';
 }
 
-// Hundreds of apps, so the folders start closed.
-async function loadStore() {
+// How each list is drawn. A list that arrives redraws itself only, so it cannot reset
+// a button at work in another one.
+const draw = {
+  installed: () => show('installed', 'nothing installed', (a) =>
+    row(a, a.size, '', [
+      { label: 'Run', doing: 'Starting', url: 'apps/run', body: { key: a.key }, watch: true },
+    ].concat(a.shipped ? [] : [
+      { label: 'Remove', doing: 'Removing', url: 'apps/remove', body: { key: a.key } },
+    ]))
+  ),
+  offered: () => show('offered', 'nothing on offer', (a) =>
+    row(a, a.installed ? 'installed' : a.size, a.installed ? 'have' : '',
+      a.installed ? [] : [
+        { label: 'Install', doing: 'Installing', url: 'apps/install', body: { path: a.path } },
+      ])
+  ),
+  store: () => show('store', 'nothing on offer', (a) => {
+    const done = a.installed && !a.update;
+    return row(a, done ? 'installed' : a.size, done ? 'have' : '', done ? [] : [
+      {
+        label: a.update ? 'Update' : 'Install',
+        doing: a.update ? 'Updating' : 'Installing',
+        url: 'apps/store',
+        body: { path: a.package },
+      },
+    ]);
+  }),
+};
+
+function render() {
+  for (const list in draw) draw[list]();
+}
+
+async function load(list, url) {
   let got;
   try {
-    const res = await fetch('apps/store.json', { cache: 'no-store' });
+    const res = await fetch(url, { cache: 'no-store' });
     if (!res.ok) throw new Error(res.status);
     got = await res.json();
   } catch (e) {
     got = { apps: [], error: 'the device did not answer' };
   }
-  if (!store || store.error) folded.store = new Set(got.apps.map(folderOf));
-  store = got;
-  render();
+  // The store has hundreds of apps, so its folders start closed.
+  const first = !latest[list] || latest[list].error;
+  if (list === 'store' && first) folded.store = new Set(got.apps.map(folderOf));
+  latest[list] = got;
+  draw[list]();
 }
 
-async function load() {
-  try {
-    const res = await fetch('apps.json', { cache: 'no-store' });
-    if (!res.ok) throw new Error(res.status);
-    latest = await res.json();
-  } catch (e) {
-    say('the device did not answer', true);
-    return;
-  }
-  render();
+function loadAll() {
+  load('installed', 'apps.json');
+  load('offered', 'apps/catalog.json');
+  load('store', 'apps/store.json');
 }
 
-for (const id of ['find-installed', 'find-offered', 'find-store']) {
-  el(id).addEventListener('input', render);
-}
-load();
-loadStore();
+for (const list in draw) el('find-' + list).addEventListener('input', draw[list]);
+render();
+loadAll();
 </script>

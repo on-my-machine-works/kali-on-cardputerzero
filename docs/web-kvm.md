@@ -119,7 +119,7 @@ While the desktop runs, it uses approximately 80 MB more RAM.
 
 ## App Deck
 
-The `App Deck` page has three lists:
+The `App Deck` page has three lists. Each list loads on its own, so you can use the installed apps while the online lists load, or when the device is offline:
 
 <p align="center">
   <img src="media/web-kvm-app-deck.png" width="100%" alt="Web KVM App Deck: installed apps on the left, Flipper One apps on the right" /><br />

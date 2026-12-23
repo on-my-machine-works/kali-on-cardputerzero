@@ -946,18 +946,24 @@ fn serve(
         ("GET", "/apps") | ("GET", "/apps.html") => {
             write_response(&mut stream, "200 OK", "text/html; charset=utf-8", apps_page.as_bytes())
         }
-        // Both lists, answered from the same code the panel reads them with.
+        // The lists, answered from the same code the panel reads them with, and each on
+        // its own: what is installed must not wait for a server.
         //
-        // The catalogue is a network round trip, taken on this connection's own
+        // The online ones are a network round trip, taken on this connection's own
         // thread: a viewer waits for their page, and nothing the panel is doing
         // waits for them.
         ("GET", "/apps.json") => write_response(
             &mut stream,
             "200 OK",
             "application/json; charset=utf-8",
-            apps_json().as_bytes(),
+            installed_json().as_bytes(),
         ),
-        // On its own, since the registry takes seconds and the other lists do not.
+        ("GET", "/apps/catalog.json") => write_response(
+            &mut stream,
+            "200 OK",
+            "application/json; charset=utf-8",
+            catalog_json().as_bytes(),
+        ),
         ("GET", "/apps/store.json") => write_response(
             &mut stream,
             "200 OK",
@@ -1232,11 +1238,6 @@ fn serve(
     }
 }
 
-/// Both app lists as JSON: what is installed, and what the catalogue offers.
-///
-/// Written by hand rather than derived, which is how the manifests behind both of
-/// these are read too: the document is two fixed shapes, and deriving it would put
-/// the crate's only serialisation dependency here.
 /// The PNG an installed app draws on its row, found by its key. An icon is 14px
 /// wide and a strip of frames at most, so anything larger is not one.
 fn app_icon(key: &str) -> Option<Vec<u8>> {
@@ -1246,12 +1247,16 @@ fn app_icon(key: &str) -> Option<Vec<u8>> {
     (std::fs::metadata(&path).ok()?.len() <= MOST).then(|| std::fs::read(&path).ok())?
 }
 
-fn apps_json() -> String {
+/// What is installed, as JSON. Nothing here goes to the network.
+///
+/// Written by hand rather than derived, which is how the manifests behind this and
+/// [`catalog_json`] are read too: each document is one fixed shape.
+fn installed_json() -> String {
     use crate::app::human_size;
 
     let roots = crate::bundle::roots();
     let installed = crate::bundle::discover_all(&roots);
-    let mut out = String::from("{\"installed\":[");
+    let mut out = String::from("{\"apps\":[");
     for (i, app) in installed.iter().enumerate() {
         if i > 0 {
             out.push(',');
@@ -1283,7 +1288,16 @@ fn apps_json() -> String {
             app.icon_path().is_some_and(|p| p.is_file())
         ));
     }
-    out.push_str("],\"offered\":[");
+    out.push_str("]}");
+    out
+}
+
+/// What the catalogue on the server offers, as JSON.
+fn catalog_json() -> String {
+    use crate::app::human_size;
+
+    let roots = crate::bundle::roots();
+    let mut out = String::from("{\"apps\":[");
     let offered = crate::catalogue::fetch_index();
     if let Ok(offers) = &offered {
         for (i, offer) in offers.iter().enumerate() {
