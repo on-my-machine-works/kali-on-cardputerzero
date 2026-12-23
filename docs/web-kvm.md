@@ -106,8 +106,9 @@ The `Desktop` page opens the [Kali desktop](desktop.md) in the browser tab with 
 
 - **Start and stop.** The page starts the desktop if needed. The first start takes about 6 seconds. By default, the desktop stops about 30 seconds after you close the last `Desktop` tab unless an HDMI monitor is connected or Remote VNC is enabled.
 - **Remote VNC.** The page also works when `Remote VNC (:5900)` is `Off`. It opens no additional network port. Changing the VNC password leaves this page connected.
-- **Size**: the desktop keeps the size from `Menu -> Kali Desktop -> Display Mode`. `Auto` is `1280x720`. The page scales the desktop to fit the window.
+- **Size**: the desktop keeps the size from `Menu -> Kali Desktop -> Display Mode`. `Auto` is `1024x600`, which uses less memory and CPU than `1280x720`. The page scales the desktop to fit the window.
 - **`Fit window`**: when this button is on, the desktop changes its size to match the window. A large desktop uses more RAM. Each browser keeps its own choice.
+- **Frame rate**: the desktop updates up to 15 times each second, here and in a VNC viewer, to save CPU.
 - **Full screen**: the same as on the `Screen` page.
 
 On a phone or a tablet, a bar under the desktop gives the keys that a phone keyboard does not have, such as `Esc`, `Tab`, `Ctrl`, `Alt`, `Super`, and the arrows. `Type` opens the phone keyboard. A tap on the desktop is a mouse click.
@@ -135,10 +136,27 @@ The `App Deck` page has two lists:
 Wireshark on your computer can show the live traffic of the device. The **Live host Wireshark** card shows only when you open the Web KVM over USB, at `10.55.0.1`.
 
 1. Open the card on the `App Deck` page.
-2. In **Interface**, select the USB network or the local services (`lo`).
+2. In **Interface**, select one of the interfaces that the device has now, such as `wlan0`, `lan0`, `usb0`, or a tunnel. If you connect an adapter later, select **Refresh**.
 3. Copy the command, and run it in a terminal on your computer.
 
-As an alternative, set **Format** to **Wireshark sshdump settings**. Then type these settings in the **SSH remote capture** dialog of Wireshark. In both cases, your computer logs in over SSH. The capture does not include SSH or Web KVM traffic.
+As an alternative, set **Format** to **Wireshark sshdump settings**. Then type these settings in the **SSH remote capture** dialog of Wireshark. In both cases, your computer logs in over SSH. The capture does not include SSH or Web KVM traffic. On an adapter in monitor mode, it includes everything.
+
+### Use the Network of the Device from Your Computer
+
+**Proxy Pivot** gives your computer access to the networks of the CardputerZero over the USB-C cable. For example, you can open a page on the Wi-Fi network that the device uses, while your computer stays on its own network.
+
+1. [Connect the USB-C cable](usb-and-wireless.md#usb-c-otg-gadget--badusb-cz-usb-gadget--cz-badusb), and open the Web KVM at `10.55.0.1`.
+2. On the `App Deck` page, under **Proxy Pivot**, select **Start**.
+3. In the browser or the program on your computer, set the SOCKS5 proxy to `10.55.0.1`, port `1080`. As an alternative, set the automatic proxy address to `http://10.55.0.1:8899/proxy.pac`.
+4. When you are done, select **Stop**.
+
+For one command, use for example `curl --socks5-hostname 10.55.0.1:1080 http://192.168.1.1/`.
+
+- The proxy listens on the USB-C address only. It has no password, so every program and user on the connected computer can use it.
+- It stops when the USB-C network stops, and it is off after a restart.
+- With `proxy.pac`, your computer connects directly again when the proxy is off.
+
+This is the opposite of [`sidekick`](tunnel.md#scene-1-sidekick-borrow-a-host-proxy-over-usb-c), where the device uses a proxy on your computer.
 
 ## Tunnel Profile Import
 
