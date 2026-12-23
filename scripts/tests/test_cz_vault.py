@@ -632,7 +632,7 @@ class EmergencyWipeLuks2Tests(unittest.TestCase):
             stdin_bytes=self.UNLOCK_PASS + b"\ncorrect-horse-99\n",
         )
         self.assertEqual(too_close.returncode, 1)
-        self.assertIn(b"distance <= 2", too_close.stderr)
+        self.assertIn(b"too close to the vault passphrase", too_close.stderr)
 
         ok = self.run_cli(
             "set-wipe-pin", "--container", str(self.container),

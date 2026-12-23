@@ -307,15 +307,10 @@ def validate_wipe_pin(unlock_key, wipe_pin):
         raise Refused(f"wipe PIN must be at least {MIN_WIPE_PIN} characters")
     if wipe_pin == unlock_key or wipe_text == unlock_text:
         raise Refused("wipe PIN must not equal the vault passphrase")
-    if (len(unlock_text) == len(wipe_text)
-            and hamming_distance(unlock_text, wipe_text) <= MAX_WIPE_EDIT_DISTANCE):
-        raise Refused(
-            f"wipe PIN is too close to the vault passphrase (Hamming distance <= {MAX_WIPE_EDIT_DISTANCE})"
-        )
-    if levenshtein_distance(unlock_text, wipe_text) <= MAX_WIPE_EDIT_DISTANCE:
-        raise Refused(
-            f"wipe PIN is too close to the vault passphrase (edit distance <= {MAX_WIPE_EDIT_DISTANCE})"
-        )
+    near = len(unlock_text) == len(wipe_text) and \
+        hamming_distance(unlock_text, wipe_text) <= MAX_WIPE_EDIT_DISTANCE
+    if near or levenshtein_distance(unlock_text, wipe_text) <= MAX_WIPE_EDIT_DISTANCE:
+        raise Refused("wipe PIN is too close to the vault passphrase")
 
 
 def derive_wipe_verifier(pin_bytes, salt, n=SCRYPT_N, r=SCRYPT_R, p=SCRYPT_P):

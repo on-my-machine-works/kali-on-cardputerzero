@@ -5236,6 +5236,8 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
         LowBattery,
         CreateVault,
         RemoveVault,
+        SetWipePin,
+        ClearWipePin,
     }
     /// A change that rests on the login password: it waits for the password to be
     /// confirmed on the panel.
@@ -5374,6 +5376,19 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
                 "Cancel",
                 "Next",
                 DialogAct::CreateVault,
+            ),
+            Row::WipePin if cz::vault::wipe_pin_set() => {
+                (["Turn off the wipe PIN?", "", ""], "Cancel", "Turn Off", DialogAct::ClearWipePin)
+            }
+            Row::WipePin => (
+                [
+                    "Set a wipe PIN?",
+                    "Unlock the vault with it, and",
+                    "all its files are lost for good.",
+                ],
+                "Cancel",
+                "Next",
+                DialogAct::SetWipePin,
             ),
             _ => (
                 ["Delete the vault?", "Every file in ~/captures", "is lost for good."],
@@ -6611,7 +6626,10 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
                             false
                         } else if matches!(
                             purpose,
-                            Purpose::Change | Purpose::ChangeVnc | Purpose::ChangeVault
+                            Purpose::Change
+                                | Purpose::ChangeVnc
+                                | Purpose::ChangeVault
+                                | Purpose::WipePin
                         ) {
                             let change = panel.change(purpose, &mut frame)?;
                             if change.is_some() && harden.is_some() {
@@ -6621,6 +6639,9 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
                                     cz::vnc_password::change(change.new)
                                 } else if purpose == Purpose::ChangeVault {
                                     cz::vault::change_passphrase(change, false)
+                                } else if purpose == Purpose::WipePin {
+                                    eprintln!("vault          setting the wipe PIN");
+                                    cz::vault::set_wipe_pin(change)
                                 } else if hardening {
                                     eprintln!("security       hardening, with a new password");
                                     cz::security::harden(Some(change), None)
@@ -10997,6 +11018,15 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
                         } else {
                             confirm_for = Some(Confirmed::CreateVault);
                         }
+                    } else if slot == Some(4) && d.act == DialogAct::SetWipePin {
+                        change_password = Some(cz::unlock::Purpose::WipePin);
+                    } else if slot == Some(4) && d.act == DialogAct::ClearWipePin {
+                        if harden.is_some() {
+                            dialog = Some(busy_dialog());
+                        } else {
+                            eprintln!("vault          turning the wipe PIN off");
+                            harden = Some(cz::vault::clear_wipe_pin());
+                        }
                     } else if slot == Some(4) && d.act == DialogAct::RemoveVault {
                         if harden.is_some() {
                             dialog = Some(busy_dialog());
@@ -12072,7 +12102,7 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
                         menus::Act::Vault(row) => {
                             use cz::{unlock::Purpose, vault::Row};
                             match row {
-                                Row::Create | Row::Remove => dialog = Some(vault_dialog(*row)),
+                                Row::Create | Row::WipePin | Row::Remove => dialog = Some(vault_dialog(*row)),
                                 Row::Unlock => change_password = Some(Purpose::OpenVault),
                                 Row::Change => change_password = Some(Purpose::ChangeVault),
                                 Row::UseLogin => confirm_for = Some(Confirmed::LinkVault),

@@ -26,11 +26,15 @@ pub enum Purpose {
     ChangeVault,
     /// The current passphrase, before the login password takes its place.
     LinkVault,
+    WipePin,
 }
 
 impl Purpose {
     pub fn vault(self) -> bool {
-        matches!(self, Self::OpenVault | Self::NewVault | Self::ChangeVault | Self::LinkVault)
+        matches!(
+            self,
+            Self::OpenVault | Self::NewVault | Self::ChangeVault | Self::LinkVault | Self::WipePin
+        )
     }
 }
 
@@ -133,6 +137,15 @@ impl Kind {
                 super::vnc_password::warning(text)
             }
             Self::NewPassword { .. } if text.is_empty() => "Enter a password.",
+            Self::NewPassword { purpose: Purpose::WipePin, .. } => {
+                if text.chars().count() < super::vault::MIN_WIPE_PIN {
+                    "Use 4 or more characters."
+                } else if text.len() > flipper_ui::admin::MAX_PASSWORD {
+                    "PIN too long."
+                } else {
+                    ""
+                }
+            }
             Self::NewPassword { purpose, .. }
                 if purpose.vault() && text.chars().count() < super::vault::MIN_PASSPHRASE =>
             {
@@ -189,7 +202,7 @@ impl Kind {
                         Purpose::Change => "Enter your current password.",
                         Purpose::ChangeVnc | Purpose::Apply => "Confirm your login password.",
                         Purpose::OpenVault | Purpose::NewVault => "Enter the vault passphrase.",
-                        Purpose::ChangeVault | Purpose::LinkVault => {
+                        Purpose::ChangeVault | Purpose::LinkVault | Purpose::WipePin => {
                             "Enter the current passphrase."
                         }
                     }
@@ -201,6 +214,7 @@ impl Kind {
                     Purpose::Change
                     | Purpose::ChangeVnc
                     | Purpose::ChangeVault
+                    | Purpose::WipePin
                     | Purpose::NewVault => "Next",
                     Purpose::Apply | Purpose::LinkVault => "Apply",
                 };
@@ -209,9 +223,12 @@ impl Kind {
             }
             Self::NewPassword { purpose, again, note } => {
                 let vnc = purpose == Purpose::ChangeVnc;
+                let wipe = purpose == Purpose::WipePin;
                 let hint = note.unwrap_or(if again {
                     if vnc {
                         "Change disconnects viewers."
+                    } else if wipe {
+                        "Unlocking with it erases the vault."
                     } else if purpose.vault() {
                         "If you forget it, the files are lost."
                     } else {
@@ -219,6 +236,8 @@ impl Kind {
                     }
                 } else if vnc {
                     "12-32 ASCII, no spaces."
+                } else if wipe {
+                    "Use 4 or more characters."
                 } else if purpose.vault() {
                     "Use 8 or more characters."
                 } else {
@@ -227,9 +246,16 @@ impl Kind {
                 let verb = match (again, purpose) {
                     (false, _) => "Next",
                     (true, Purpose::NewVault) => "Create",
+                    (true, Purpose::WipePin) => "Set",
                     (true, _) => "Change",
                 };
-                let example = if purpose.vault() { "New passphrase" } else { "New password" };
+                let example = if wipe {
+                    "Wipe PIN"
+                } else if purpose.vault() {
+                    "New passphrase"
+                } else {
+                    "New password"
+                };
                 (Screen::Detail, verb, example, hint.into())
             }
             Self::Pin => {

@@ -308,6 +308,17 @@ You can keep the encrypted LUKS2 container file on a mounted USB drive while sti
 
 You can set an optional emergency wipe PIN that permanently revokes every LUKS2 keyslot if the device is lost or seized. It is disabled by default.
 
+On the device:
+
+1. Unlock the vault.
+2. Open `Menu -> Settings -> Security -> Encrypted Storage -> Wipe PIN`.
+3. Enter your current vault passphrase, then enter the wipe PIN two times.
+4. To turn the wipe PIN off later, select `Wipe PIN` again.
+
+The menu shows this row only while the vault is unlocked. Thus, a person who takes the locked device does not see that a wipe PIN is set.
+
+In a terminal:
+
 1. Run `sudo cz-vault set-wipe-pin` (add `--container <path>` for a non-default container).
 2. Enter your current vault passphrase, then enter the emergency wipe PIN.
 3. To turn the wipe PIN off later, run `sudo cz-vault clear-wipe-pin`.

@@ -4,7 +4,7 @@ use std::path::{Path, PathBuf};
 
 const IMAGE: &str = "/var/lib/cz-vault/vault.img";
 const CONTAINER_CONF: &str = "/var/lib/cz-vault/container.conf";
-const WIPE_PIN: &str = "/var/lib/cz-vault/wipe-pin.json";
+pub const WIPE_PIN: &str = "/var/lib/cz-vault/wipe-pin.json";
 const MAPPER: &str = "/dev/mapper/cz_vault";
 
 pub const LOCKED: &str = "Unlock Storage Vault first";
@@ -23,6 +23,10 @@ pub fn state() -> State {
         Path::new(WIPE_PIN),
         Path::new(MAPPER),
     )
+}
+
+pub fn external_container() -> Option<PathBuf> {
+    configured_container_in(Path::new(CONTAINER_CONF), Path::new(IMAGE))
 }
 
 fn configured_container_in(conf: &Path, default_image: &Path) -> Option<PathBuf> {

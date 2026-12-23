@@ -104,7 +104,9 @@ impl Entry {
             Purpose::Unlock => "Device locked",
             Purpose::Confirm => "Password lock",
             Purpose::Change | Purpose::ChangeVnc | Purpose::Apply => "Login password",
-            Purpose::OpenVault | Purpose::ChangeVault | Purpose::LinkVault => "Storage vault",
+            Purpose::OpenVault | Purpose::ChangeVault | Purpose::LinkVault | Purpose::WipePin => {
+                "Storage vault"
+            }
             Purpose::NewVault => "New passphrase",
         })
     }
@@ -348,6 +350,7 @@ impl Panel<'_> {
         let vnc = purpose == Purpose::ChangeVnc;
         let title = match purpose {
             Purpose::ChangeVnc => "New VNC password",
+            Purpose::WipePin => "New wipe PIN",
             p if p.vault() => "New passphrase",
             _ => "New password",
         };
@@ -493,6 +496,8 @@ impl Panel<'_> {
                         if current.as_ref().is_some_and(|c| c.as_str() == typed.as_str()) {
                             note = Some(if vnc {
                                 "Choose a different password."
+                            } else if purpose == Purpose::WipePin {
+                                "That is the passphrase."
                             } else if purpose.vault() {
                                 "That is the current passphrase."
                             } else {
@@ -503,6 +508,8 @@ impl Panel<'_> {
                             first = Some(Zeroizing::new(std::mem::take(&mut entry.input.text)));
                             entry = Entry::titled(if vnc {
                                 "Repeat VNC password"
+                            } else if purpose == Purpose::WipePin {
+                                "Wipe PIN again"
                             } else if purpose.vault() {
                                 "New passphrase again"
                             } else {
@@ -534,7 +541,7 @@ impl Panel<'_> {
                             Some(Zeroizing::new(std::mem::take(&mut entry.input.text)));
                         break;
                     }
-                    Step::Submit if purpose == Purpose::ChangeVault => {
+                    Step::Submit if matches!(purpose, Purpose::ChangeVault | Purpose::WipePin) => {
                         current = Some(Zeroizing::new(std::mem::take(&mut entry.input.text)));
                         entry = Entry::titled(title);
                         stage = Stage::New;

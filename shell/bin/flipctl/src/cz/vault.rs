@@ -11,6 +11,7 @@ use super::security::{self, stdin_line, Change, Job};
 
 const HELPER: &str = "/usr/bin/cz-vault";
 pub const MIN_PASSPHRASE: usize = 8;
+pub const MIN_WIPE_PIN: usize = 4;
 const WRONG_PASSPHRASE: i32 = 3;
 
 const MIB: u64 = 1 << 20;
@@ -34,6 +35,7 @@ pub enum Row {
     UnlockWithScreen,
     Change,
     UseLogin,
+    WipePin,
     Remove,
 }
 
@@ -43,7 +45,8 @@ impl Row {
             Row::Status => true,
             Row::Size | Row::Passphrase | Row::Create => state == State::Off,
             Row::Unlock => state == State::Locked,
-            Row::Lock => state == State::Open,
+            // A locked vault must not show that a wipe PIN is set.
+            Row::Lock | Row::WipePin => state == State::Open,
             Row::UnlockWithScreen => state != State::Off && login,
             Row::UseLogin => state != State::Off && !login,
             Row::LockWithScreen | Row::Change | Row::Remove => state != State::Off,
@@ -57,7 +60,7 @@ impl Row {
     pub fn verb(self) -> &'static str {
         match self {
             Row::Status => "",
-            Row::Size | Row::Passphrase | Row::Change | Row::UseLogin => "Change",
+            Row::Size | Row::Passphrase | Row::Change | Row::UseLogin | Row::WipePin => "Change",
             Row::Create => "Create",
             Row::Unlock => "Unlock",
             Row::Lock => "Lock",
@@ -145,6 +148,33 @@ pub fn toggle(row: Row) {
     let _ = write_pref(name, if on { "off\n" } else { "on\n" });
 }
 
+fn wipe_pin_file(container: &std::path::Path) -> Option<std::path::PathBuf> {
+    use std::os::unix::ffi::OsStrExt;
+    let mut child = Command::new("/usr/bin/sha256sum")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .ok()?;
+    let sent = child.stdin.take()?.write_all(container.as_os_str().as_bytes());
+    let out = child.wait_with_output().ok()?;
+    sent.ok()?;
+    let sum = String::from_utf8(out.stdout).ok()?;
+    let name = format!("wipe-pin-{}.json", sum.get(..16)?);
+    Some(std::path::Path::new(cz_hub::vault::WIPE_PIN).with_file_name(name))
+}
+
+pub fn wipe_pin_set() -> bool {
+    static EXTERNAL: Mutex<Option<(std::path::PathBuf, std::path::PathBuf)>> = Mutex::new(None);
+    let Some(container) = cz_hub::vault::external_container() else {
+        return std::path::Path::new(cz_hub::vault::WIPE_PIN).exists();
+    };
+    let mut known = EXTERNAL.lock().unwrap();
+    if known.as_ref().is_none_or(|(of, _)| *of != container) {
+        *known = wipe_pin_file(&container).map(|file| (container, file));
+    }
+    known.as_ref().is_some_and(|(_, file)| file.exists())
+}
+
 static RUNNING: Mutex<usize> = Mutex::new(0);
 static IDLE: Condvar = Condvar::new();
 
@@ -210,6 +240,7 @@ pub fn row_status(row: Row) -> String {
         Row::Passphrase => PASSPHRASES[usize::from(own_passphrase())].into(),
         Row::LockWithScreen => on_off(locks_with_screen()),
         Row::UnlockWithScreen => on_off(unlocks_with_screen()),
+        Row::WipePin => if wipe_pin_set() { "ON" } else { "OFF" }.into(),
         Row::Create | Row::Unlock | Row::Lock | Row::Change | Row::UseLogin | Row::Remove => {
             String::new()
         }
@@ -277,6 +308,37 @@ pub fn change_passphrase(change: Change, login: bool) -> Job {
         move || {
             let _busy = busy;
             set_with_login(login);
+            Vec::new()
+        },
+    )
+}
+
+pub fn set_wipe_pin(change: Change) -> Job {
+    let busy = Busy::new();
+    let stdin = Some(two_lines(&change));
+    security::spawn_job(
+        Action::Vault,
+        [HELPER, "set-wipe-pin"],
+        Feed { answer: with_login().then_some(change.current), stdin },
+        "Wipe PIN set.",
+        "The wipe PIN was not set.",
+        move || {
+            let _busy = busy;
+            Vec::new()
+        },
+    )
+}
+
+pub fn clear_wipe_pin() -> Job {
+    let busy = Busy::new();
+    security::spawn_job(
+        Action::Vault,
+        [HELPER, "clear-wipe-pin"],
+        Feed::default(),
+        "Wipe PIN turned off.",
+        "The wipe PIN is still set.",
+        move || {
+            let _busy = busy;
             Vec::new()
         },
     )
@@ -450,7 +512,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn every_state_fits_on_one_screen() {
+    fn a_locked_vault_fits_on_one_screen_and_hides_the_wipe_pin() {
         use Row::*;
         let all = [
             Status,
@@ -463,6 +525,7 @@ mod tests {
             UnlockWithScreen,
             Change,
             UseLogin,
+            WipePin,
             Remove,
         ];
         let shown =
@@ -475,13 +538,19 @@ mod tests {
         );
         assert_eq!(
             shown(State::Open, true),
-            [Status, Lock, LockWithScreen, UnlockWithScreen, Change, Remove]
+            [Status, Lock, LockWithScreen, UnlockWithScreen, Change, WipePin, Remove]
         );
-        for state in [State::Off, State::Locked, State::Open] {
+        for state in [State::Off, State::Locked] {
             let rows = flipper_ui::theme::count::LIST_VISIBLE_ROWS as usize;
             assert!(shown(state, true).len() <= rows);
             assert!(shown(state, false).len() <= rows);
         }
+    }
+
+    #[test]
+    fn the_wipe_pin_file_of_a_container_is_the_one_cz_vault_uses() {
+        let file = wipe_pin_file(std::path::Path::new("/media/kali/USB/vault.img")).unwrap();
+        assert_eq!(file.to_str(), Some("/var/lib/cz-vault/wipe-pin-b98a559f07615698.json"));
     }
 
     #[test]
