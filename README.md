@@ -88,6 +88,7 @@ Every part of the system fits the handheld screen, thumb keyboard, and hardware 
 - `cz-term` shows pictures (kitty graphics and sixel) and Chinese, Japanese, and Korean text. `Menu -> Web Browser` opens [Chawan](https://chawan.net/), a text web browser with page layouts and images.
 - `Menu -> Camera` takes inspection photos of cabinets and labels, with tags, barcodes, and voice memos. The files go to `~/captures/photos`, which the [storage vault](docs/vault.md) can encrypt.
 - `Menu -> QR Scanner` reads text, Wi-Fi, WireGuard, and SSH key codes with the camera. `Fn + V` pastes recent values in the terminal, `Looking Glass`, and `Net Map`.
+- `Menu -> Kali Arsenal` has [field tools](docs/field-tools.md) for networks and circuit boards, and [radio apps](docs/radio.md) for RTL-SDR dongles (experimental) and Caps (NFC, Sub-GHz, LoRa, Meshtastic, and GPS). `Engagement Session` keeps the commands and files of one job together, with a report.
 - Built-in menus control Wi-Fi (with QR scan and share), Bluetooth, infrared, audio, the 8 MP camera, 5V Grove/EXT rails, and 14-pin Caps.
 - One USB-C cable runs private Ethernet (`10.55.0.1`) alongside BadUSB keystrokes (`cz-badusb`), [MTP](https://github.com/Viveris/uMTP-Responder) files, `.iso` images, or FAT32 drives.
 - `Net Sharing` turns the device into a pocket travel router: it shares Ethernet as a WPA2 Wi-Fi hotspot, or shares Wi-Fi with a wired device on the Ethernet port.
@@ -176,8 +177,8 @@ Download `kali-cardputerzero-arm64.img.xz` from the [latest release](https://git
   </tr>
   <tr>
     <td width="50%" align="center">
-      <img src="docs/media/screen-wifi-recon.png" width="380" alt="Wi-Fi Recon Hosted App" /><br />
-      <sub><b>Wi-Fi Recon</b>: RSSI/channel/security scanner + one-key USB monitor mode</sub>
+      <img src="docs/media/screen-jack-devices.png" width="380" alt="Jack Profiler list of the devices seen on an Ethernet port" /><br />
+      <sub><b>Jack Profiler</b>: the devices, VLANs, and switch behind an Ethernet port</sub>
     </td>
     <td width="50%" align="center">
       <img src="docs/media/screen-app-switcher.png" width="380" alt="Live Tab App Switcher" /><br />
@@ -239,6 +240,7 @@ Board support combines [Raspberry Pi Linux](https://github.com/raspberrypi/linux
 | :--- | :--- |
 | [Install and First Boot](docs/install.md) | Dual-Boot or Full Replace from Stock OS, flashing from a PC, default access |
 | [Controls, Menus and App Stores](docs/controls.md) | Keymap, built-in menus, text editor, M5 Launcher, `App Manager` |
+| [Field Tools and Sessions](docs/field-tools.md) | `Net Map`, `Jack Profiler`, `Packet Lens`, `Probe Bench`, engagement sessions and reports |
 | [Radio SDR and Cap Apps](docs/radio.md) | RTL-SDR (experimental), NFC, Sub-GHz, GPS, Meshtastic, wardriving, LoRa |
 | [Camera and QR Codes](docs/camera.md) | Field Camera, QR Scanner, `QR Ferry` file transfer |
 | [Terminal, Sessions and Web Browser](docs/terminal.md) | Scrollback, sessions, `DECK` mode, the `ov` pager, `tldr`, pictures, the Chawan web browser |

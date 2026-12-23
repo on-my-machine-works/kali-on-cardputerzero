@@ -60,6 +60,10 @@ defaults:
     values:
       description: Encrypt captures on the CardputerZero with the cz-vault storage vault, keep it on a USB drive, and set an emergency wipe PIN.
   - scope:
+      path: docs/field-tools.md
+    values:
+      description: Map networks, profile Ethernet jacks, find I2C devices and UART speeds, and keep each job in a session with a report on the CardputerZero.
+  - scope:
       path: docs/radio.md
     values:
       description: Use RTL-SDR dongles and the CC1101, NFC, LoRa, and GPS Caps on the CardputerZero, with Meshtastic and wardriving apps.

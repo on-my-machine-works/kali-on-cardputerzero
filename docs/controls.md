@@ -26,7 +26,7 @@ If the panel asks for your login password, press `Enter` to approve or `Esc` to 
 
 ## Built-In Menus, Terminals & App Stores
 
-- **Kali Arsenal (`[8]` from Idle)**:
+- **Kali Arsenal (`[8]` from Idle)**: see [Field Tools and Sessions](field-tools.md) and [Radio SDR and Cap Apps](radio.md).
   - **`Recon & Mapping`**: `Looking Glass`, `Net Map` (live ARP neighbors, `Quick` scan, and subnet diff), `Jack Profiler`, and `Field Camera`.
   - **`Packets & Tunnels`**: `Packet Lens` (conversation stats, `Raw` packet view, and `.pcapng` capture) and `Tunnel / VPN` (see [Proxy, Tunnel and VPN](tunnel.md)).
   - **`Wireless & RF`**: `Bluetooth & BLE`, `IR Arsenal`, `Radio SDR` (experimental), and **`Cap Expansion`** (`NFC`, `Sub-GHz Scout`, `GNSS & Time`, `Mesh`, `Wardrive` with `Channels` view and WiGLE/GPX recording, and `LoRa Inspector`).
