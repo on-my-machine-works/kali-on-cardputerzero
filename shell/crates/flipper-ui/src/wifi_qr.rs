@@ -48,9 +48,9 @@ pub fn connect_qr(qr: &WifiQr) -> Result<(), String> {
 
     match attempt() {
         Ok(()) => Ok(()),
-        // Stealth Mode sends no sweep of its own.
+        // You asked for this join, so it can sweep unless Passive is on.
         Err(first)
-            if first.contains("No network with SSID") && !crate::leds::cz::stealth_enabled() =>
+            if first.contains("No network with SSID") && !crate::leds::cz::passive_enabled() =>
         {
             let _ = output(&["nmcli", "device", "wifi", "rescan"]);
             attempt()

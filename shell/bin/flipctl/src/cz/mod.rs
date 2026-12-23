@@ -75,7 +75,7 @@ pub struct CzState {
     pub active_kvm_cfg: Option<(flipper_ui::leds::cz::WebKvmMode, String, usize)>,
     #[cfg(feature = "remote")]
     pub kvm_sync_now: bool,
-    pub last_stealth_shown: bool,
+    pub last_posture_shown: flipper_ui::leds::cz::Posture,
     pub was_desktop_live: bool,
     pub last_vnc_shown: &'static str,
     pub cfg_watch: flipper_ui::xdg::ConfigWatch,
@@ -107,7 +107,7 @@ impl CzState {
             active_kvm_cfg: None,
             #[cfg(feature = "remote")]
             kvm_sync_now: false,
-            last_stealth_shown: flipper_ui::leds::cz::stealth_enabled(),
+            last_posture_shown: flipper_ui::leds::cz::posture(),
             was_desktop_live: flipper_ui::desktop::socket_live(),
             last_vnc_shown: flipper_ui::desktop::vnc_mode(),
             cfg_watch: flipper_ui::xdg::ConfigWatch::new(),
@@ -128,17 +128,21 @@ pub fn sync_managed_web_kvm(
     use flipper_ui::remote::{AuthConfig, RemoteView};
 
     let raw_mode = cz::web_kvm_mode();
-    let stealth = cz::stealth_enabled();
+    let posture = cz::posture();
     let effective = match raw_mode {
         WebKvmMode::Off => WebKvmMode::Off,
-        WebKvmMode::Lan if stealth => WebKvmMode::Off,
+        WebKvmMode::Lan if posture != cz::Posture::Off => WebKvmMode::Off,
         other => other,
     };
 
     if effective == WebKvmMode::Off {
         if web.is_some() {
             *web = None;
-            eprintln!("remote view    disabled (mode={} stealth={})", raw_mode.as_str(), stealth);
+            eprintln!(
+                "remote view    disabled (mode={} posture={})",
+                raw_mode.as_str(),
+                posture.label()
+            );
         }
         *active_cfg = None;
         return;

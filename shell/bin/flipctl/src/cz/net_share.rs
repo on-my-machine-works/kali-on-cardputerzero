@@ -54,8 +54,8 @@ pub struct Snap {
     pub clients: Vec<String>,
     /// The hotspot password, read once while the hotspot is up.
     pub psk: Option<String>,
-    /// Stealth Mode is on, so the hotspot cannot be started.
-    pub stealth: bool,
+    /// Passive is on, so the hotspot cannot be started.
+    pub passive: bool,
 }
 
 pub fn watch() -> Watch<Snap> {
@@ -73,7 +73,7 @@ pub fn watch() -> Watch<Snap> {
             upstream: default_iface(&route, &state.iface).unwrap_or_default(),
             clients: hw::share_clients(),
             psk: known.clone().filter(|_| hotspot),
-            stealth: hw::stealth_enabled(),
+            passive: hw::passive_enabled(),
             state,
         }
     })
@@ -109,8 +109,8 @@ pub fn rows(s: &Snap) -> Vec<DetailRow> {
             out.extend(wrapped(&why));
         }
         out.push(divider());
-        out.push(if s.stealth {
-            dim("Hotspot", "Locked by Stealth Mode")
+        out.push(if s.passive {
+            dim("Hotspot", "Locked by Passive")
         } else {
             row("Hotspot", "Wired or modem to Wi-Fi")
         });
@@ -190,7 +190,7 @@ mod tests {
             upstream: "lan0".into(),
             clients: vec!["10.42.0.23 phone".into(), "- aa:bb:cc:dd:ee:ff".into()],
             psk: psk.map(String::from),
-            stealth: false,
+            passive: false,
         }
     }
 
@@ -239,13 +239,13 @@ mod tests {
     }
 
     #[test]
-    fn off_page_says_the_hotspot_is_locked_in_stealth_mode() {
-        let hotspot = |stealth| {
-            let s = Snap { stealth, ..Snap::default() };
+    fn off_page_says_the_hotspot_is_locked_in_passive() {
+        let hotspot = |passive| {
+            let s = Snap { passive, ..Snap::default() };
             rows(&s).into_iter().find(|r| r.label == "Hotspot").unwrap()
         };
         assert!(!hotspot(false).dim);
-        assert_eq!(hotspot(true).value, "Locked by Stealth Mode");
+        assert_eq!(hotspot(true).value, "Locked by Passive");
         assert!(hotspot(true).dim);
     }
 }

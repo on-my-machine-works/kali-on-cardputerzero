@@ -2494,7 +2494,7 @@ mod wifi {
         keep_row_visible, next_selectable, one_line, page_rows, qr_layout, reason, saved_content_h,
         saved_layout, saved_match, saved_names, saved_rows, selectable, visible_layout,
         visible_rows, Act, DetailAct, DetailView, Layout, PASSIVE_TAB, SAVED_TAB, SCAN_QR_TAB,
-        SHARE_QR_TAB, VISIBLE_TAB,
+        SHARE_QR_TAB, STEALTH_TAB, VISIBLE_TAB,
     };
     use flipper_ui::wifi::{DetailRow, Details, NetRow, Row, Saved};
 
@@ -4021,10 +4021,11 @@ fn apply_idle(
     screen.set_battery_temp(idle.battery_temp.unwrap_or(UNKNOWN));
     screen.set_cpu_temp(idle.cpu_temp.unwrap_or(UNKNOWN));
     screen.set_power_mw(idle.power_mw.unwrap_or(UNKNOWN));
-    let host_label = if flipper_ui::leds::cz::stealth_enabled() {
-        format!("{} [STEALTH]", idle.hostname)
-    } else {
+    let posture = flipper_ui::leds::cz::posture();
+    let host_label = if posture == flipper_ui::leds::cz::Posture::Off {
         idle.hostname.clone()
+    } else {
+        format!("{} [{}]", idle.hostname, posture.label().to_uppercase())
     };
     screen.set_hostname(host_label.as_str().into());
     screen.set_profile(idle.profile.as_str().into());
@@ -4143,7 +4144,11 @@ fn apply_wifi(
                 layout.row_w(needs_scroll),
                 last,
             )));
-            let tab = if scan.passive { wifi::PASSIVE_TAB } else { wifi::VISIBLE_TAB };
+            let tab = match (scan.cached, flipper_ui::leds::cz::passive_enabled()) {
+                (false, _) => wifi::VISIBLE_TAB,
+                (true, false) => wifi::STEALTH_TAB,
+                (true, true) => wifi::PASSIVE_TAB,
+            };
             screen.set_wifi_modal_tab(tab.into());
             screen.set_wifi_modal_signal(true);
             // Waiting for the sweep, which is not the same as its having come back
@@ -4325,7 +4330,7 @@ fn png(
         };
         // The Network menu's 5G Modem entries come from ModemManager, which the
         // watcher reads on a thread of its own: give it its first reading.
-        if matches!(name, "network" | "network-links") {
+        if matches!(name, "network" | "network-drop" | "network-links") {
             let until = std::time::Instant::now() + Duration::from_secs(3);
             let _ = flipper_ui::mm::modems();
             while flipper_ui::mm::generation() == 0 && std::time::Instant::now() < until {
@@ -4342,7 +4347,7 @@ fn png(
             "desktop" => &menus::DESKTOP,
             "vnc-password" => &menus::VNC_PASSWORD,
             "hardware" | "hw" => &menus::HARDWARE,
-            "network" => &menus::NETWORK,
+            "network" | "network-drop" => &menus::NETWORK,
             "network-links" => &menus::NETWORK_LINKS,
             "net-sharing" => &menus::NET_SHARING,
             "browser" => &menus::BROWSER,
@@ -4373,7 +4378,7 @@ fn png(
                 } else {
                     screen.set_hdmi(cz::desktop_hud::hdmi_info(
                         &flipper_ui::desktop::probe_live(),
-                        flipper_ui::leds::cz::stealth_enabled(),
+                        flipper_ui::leds::cz::posture(),
                     ));
                     apply_idle(&screen, &flipper_ui::status::Idle::read_all(), 0);
                 }
@@ -4395,7 +4400,11 @@ fn png(
             // The selected row's dropdown, open.
             if matches!(
                 name,
-                "security-drop" | "security-access-drop" | "tunnel-drop" | "power-drop"
+                "security-drop"
+                    | "security-access-drop"
+                    | "tunnel-drop"
+                    | "power-drop"
+                    | "network-drop"
             ) {
                 let row = &menus::rows(menu)[at.max(0) as usize];
                 if let Some(choice) = menus::dropdown_of(&row.act) {
@@ -7849,9 +7858,9 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
             }
         }
         if cz.cfg_dirty {
-            let stealth_now = flipper_ui::leds::cz::stealth_enabled();
-            if stealth_now != cz.last_stealth_shown {
-                cz.last_stealth_shown = stealth_now;
+            let posture = flipper_ui::leds::cz::posture();
+            if posture != cz.last_posture_shown {
+                cz.last_posture_shown = posture;
                 link_scroll = apply_idle(&screen, &idle, link_scroll);
                 if screen.get_screen() == Screen::Menu {
                     menus::apply_stack(&screen, &stack, &net_now);
@@ -9642,13 +9651,27 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
                                 cz::vault::set_own_passphrase(at == 1);
                                 menus::apply_stack(&screen, &stack, &net_now);
                             }
-                            // Keys only shows the keys that will still log in first,
-                            // or says that none would.
+                            Some((cz::dropdown::Choice::Posture, at)) => {
+                                dropdown = None;
+                                let to = flipper_ui::leds::cz::Posture::ALL[at];
+                                if flipper_ui::leds::cz::set_posture(to) {
+                                    eprintln!("stealth        set to {}", to.label());
+                                    cz.last_posture_shown = to;
+                                    link_scroll = apply_idle(&screen, &idle, link_scroll);
+                                    #[cfg(feature = "remote")]
+                                    {
+                                        cz.kvm_sync_now = true;
+                                    }
+                                }
+                                menus::apply_stack(&screen, &stack, &net_now);
+                            }
                             Some((cz::dropdown::Choice::LowBattery, at)) => {
                                 dropdown = None;
                                 cz::low_battery::set_threshold(cz::low_battery::THRESHOLDS[at]);
                                 menus::apply_stack(&screen, &stack, &net_now);
                             }
+                            // Keys only shows the keys that will still log in first,
+                            // or says that none would.
                             Some((cz::dropdown::Choice::Ssh, at)) => {
                                 use cz::security::Ssh;
                                 dropdown = None;
@@ -9945,6 +9968,20 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
                             // nmcli is busy with the last one.
                             FlipperKey::Ok | FlipperKey::Run if count > 0 && wifi_op.is_none() => {
                                 press.row(FlipperKey::Ok, Instant::now() + flash);
+                                wifi_dirty = true;
+                            }
+                            // In Stealth the list only sweeps when you ask for it here.
+                            FlipperKey::Power if scan.cached => {
+                                let passive = flipper_ui::leds::cz::passive_enabled();
+                                if let Some(live) = wifi_live.as_ref().filter(|_| !passive) {
+                                    live.scan.sweep();
+                                }
+                                let said =
+                                    if passive { "Locked by Passive" } else { "Scanning..." };
+                                wifi_toast = Some((
+                                    said.into(),
+                                    Instant::now() + Duration::from_millis(timing::TOAST_MS as u64),
+                                ));
                                 wifi_dirty = true;
                             }
                             _ if leaving => {
@@ -10454,7 +10491,6 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
                 menus::Act::Airplane
                     | menus::Act::DebugMode
                     | menus::Act::Rail(_)
-                    | menus::Act::Stealth
                     | menus::Act::CapUart
                     | menus::Act::LockAtBoot
             ) || matches!(row.act, menus::Act::Vault(v) if v.toggles());
@@ -10553,16 +10589,6 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
                         }
                         menus::Act::LockAtBoot => cz::security::toggle_lock_at_boot(),
                         menus::Act::Vault(row) => cz::vault::toggle(row),
-                        menus::Act::Stealth => {
-                            if flipper_ui::leds::cz::toggle_stealth() {
-                                cz.last_stealth_shown = flipper_ui::leds::cz::stealth_enabled();
-                                link_scroll = apply_idle(&screen, &idle, link_scroll);
-                                #[cfg(feature = "remote")]
-                                {
-                                    cz.kvm_sync_now = true;
-                                }
-                            }
-                        }
                         menus::Act::CapUart => {
                             if let Some(next) = flipper_ui::leds::cz::toggle_cap_uart() {
                                 if next != flipper_ui::leds::cz::cap_uart_live() {
@@ -10731,16 +10757,6 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
                         }
                         menus::Act::LockAtBoot => cz::security::toggle_lock_at_boot(),
                         menus::Act::Vault(row) => cz::vault::toggle(row),
-                        menus::Act::Stealth => {
-                            if flipper_ui::leds::cz::toggle_stealth() {
-                                cz.last_stealth_shown = flipper_ui::leds::cz::stealth_enabled();
-                                link_scroll = apply_idle(&screen, &idle, link_scroll);
-                                #[cfg(feature = "remote")]
-                                {
-                                    cz.kvm_sync_now = true;
-                                }
-                            }
-                        }
                         menus::Act::CapUart => {
                             if let Some(next) = flipper_ui::leds::cz::toggle_cap_uart() {
                                 if next != flipper_ui::leds::cz::cap_uart_live() {
@@ -13203,7 +13219,7 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
                 if !was_shown && !lock.sealed {
                     cz.backlight.wake(Instant::now());
                 }
-                cz::desktop_hud::hdmi_info(&flipper_ui::desktop::snapshot(), cz.last_stealth_shown)
+                cz::desktop_hud::hdmi_info(&flipper_ui::desktop::snapshot(), cz.last_posture_shown)
             } else {
                 hdmi.clone()
             };

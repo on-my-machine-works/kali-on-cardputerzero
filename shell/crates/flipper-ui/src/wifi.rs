@@ -13,7 +13,7 @@
 
 use std::io::Read;
 use std::process::{Command, Stdio};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -56,8 +56,8 @@ pub struct Network {
 pub struct Scan {
     pub ready: bool,
     pub networks: Vec<Network>,
-    /// Read from NetworkManager's cache with no sweep, as Stealth Mode wants.
-    pub passive: bool,
+    /// Read from NetworkManager's cache, as Stealth and Passive want.
+    pub cached: bool,
 }
 
 /// A profile NetworkManager has saved, i.e. a network this device has joined.
@@ -306,11 +306,11 @@ fn parse_details(name: &str, text: &str) -> Details {
 }
 
 /// The scan list's command. Left to itself `list` sweeps when its cache is over 30
-/// seconds old, so Stealth Mode has to say no.
-fn list_args(stealth: bool) -> Vec<&'static str> {
+/// seconds old, so Stealth and Passive have to say no.
+fn list_args(cached: bool) -> Vec<&'static str> {
     let mut args =
         vec!["nmcli", "-t", "-f", "SSID,SIGNAL,SECURITY", "device", "wifi", "list", "--rescan"];
-    args.push(if stealth { "no" } else { "auto" });
+    args.push(if cached { "no" } else { "auto" });
     args
 }
 
@@ -321,10 +321,14 @@ fn list_args(stealth: bool) -> Vec<&'static str> {
 /// so the fetch has to remember when it last asked.
 pub struct ScanSource {
     watch: Watch<Scan>,
+    /// Set by [`Self::sweep`], and taken by the next read.
+    asked: Arc<AtomicBool>,
 }
 
 impl ScanSource {
     pub fn spawn() -> Self {
+        let asked_for = Arc::new(AtomicBool::new(false));
+        let sweep_now = Arc::clone(&asked_for);
         let started = Instant::now();
         // Milliseconds since `started`, or 0 for "never". An atomic rather than a
         // mutex because the fetch closure has to be `Fn`.
@@ -336,12 +340,17 @@ impl ScanSource {
         let watch = Watch::spawn("watch-wifi-scan", SCAN_EVERY, Scan::default(), move || {
             let since = started.elapsed().as_millis() as u64;
             let asked = last_rescan.load(Ordering::Relaxed);
-            // A sweep sends probe requests, so Stealth Mode shows what NetworkManager
-            // last heard. The first read after it is off sweeps at once.
-            let stealth = crate::leds::cz::stealth_enabled();
-            if stealth {
+            // A sweep sends probe requests, so Stealth shows what NetworkManager last
+            // heard until you ask for one. The first read after it is off sweeps at once.
+            let cached = crate::leds::cz::stealth_enabled();
+            let wanted =
+                sweep_now.swap(false, Ordering::Relaxed) && !crate::leds::cz::passive_enabled();
+            if cached && !wanted {
                 last_rescan.store(0, Ordering::Relaxed);
-            } else if asked == 0 || since.saturating_sub(asked) >= RESCAN_EVERY.as_millis() as u64 {
+            } else if wanted
+                || asked == 0
+                || since.saturating_sub(asked) >= RESCAN_EVERY.as_millis() as u64
+            {
                 last_rescan.store(since.max(1), Ordering::Relaxed);
                 // Blocking, so the first read of the list is of a fresh sweep
                 // rather than of whatever was cached from before the page opened.
@@ -351,22 +360,28 @@ impl ScanSource {
                     rescanned.store(1, Ordering::Relaxed);
                 }
             }
-            let Some(text) = output(&list_args(stealth)) else {
+            let Some(text) = output(&list_args(cached)) else {
                 return last.lock().unwrap().clone();
             };
             let networks = parse_scan(&text);
             // An empty list is the genuine state once a sweep has completed, or
             // once the grace window has passed on a machine where none ever will.
-            // In Stealth Mode there is no sweep to wait for.
-            let ready = stealth
+            // In Stealth there is no sweep to wait for.
+            let ready = cached
                 || !networks.is_empty()
                 || rescanned.load(Ordering::Relaxed) == 1
                 || started.elapsed() >= SCAN_GRACE;
-            let fresh = Scan { ready, networks, passive: stealth };
+            let fresh = Scan { ready, networks, cached };
             *last.lock().unwrap() = fresh.clone();
             fresh
         });
-        Self { watch }
+        Self { watch, asked: asked_for }
+    }
+
+    /// Sweep once, now. Passive does not.
+    pub fn sweep(&self) {
+        self.asked.store(true, Ordering::Relaxed);
+        self.watch.refresh_now();
     }
 
     pub fn get(&self) -> Scan {
@@ -646,8 +661,10 @@ pub fn security_label(sec: &str) -> String {
 /// The tab a modal hangs from. Its own width is what stops the saved-networks
 /// modal shrinking below its title.
 pub const VISIBLE_TAB: &str = "Visible networks";
-/// The same list in Stealth Mode, when nothing asks the radio for a fresh one.
-pub const PASSIVE_TAB: &str = "Cached (Stealth)";
+/// The same list in Stealth, where only key 6 asks the radio for a fresh one, and in
+/// Passive, where nothing does.
+pub const STEALTH_TAB: &str = "Cached. 6: Rescan";
+pub const PASSIVE_TAB: &str = "Cached (Passive)";
 pub const SAVED_TAB: &str = "Saved networks";
 pub const SCAN_QR_TAB: &str = "Scan Wi-Fi QR";
 pub const SHARE_QR_TAB: &str = "Share Wi-Fi QR";

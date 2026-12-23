@@ -850,7 +850,7 @@ pub fn item_status(item: Item) -> String {
             None => checking(),
         },
         Item::WebKvm => match cz::web_kvm_status() {
-            "OFF" | "OFF (Stealth)" => "OFF".into(),
+            off if off.starts_with("OFF") => "OFF".into(),
             mode => format!("{} + PIN", super::menus::kvm_summary(mode)),
         },
     }
@@ -894,16 +894,21 @@ fn access_summary_of(audit: Option<Audit>) -> String {
     "Checking".into()
 }
 
-fn ports_summary_of(stealth: bool, kvm_on: bool, usb_on: bool) -> String {
-    match (stealth, kvm_on, usb_on) {
-        (true, false, false) => "Stealth".into(),
-        (true, true, false) => "Stealth, KVM".into(),
-        (true, false, true) => "Stealth, USB".into(),
-        (true, true, true) => "Stealth, KVM+USB".into(),
-        (false, false, false) => "All OFF".into(),
-        (false, true, false) => "Web KVM".into(),
-        (false, false, true) => "USB on".into(),
-        (false, true, true) => "Web KVM + USB".into(),
+fn ports_summary_of(posture: flipper_ui::leds::cz::Posture, kvm_on: bool, usb_on: bool) -> String {
+    if posture != flipper_ui::leds::cz::Posture::Off {
+        let open = match (kvm_on, usb_on) {
+            (false, false) => "",
+            (true, false) => ", KVM",
+            (false, true) => ", USB",
+            (true, true) => ", KVM+USB",
+        };
+        return format!("{}{open}", posture.label());
+    }
+    match (kvm_on, usb_on) {
+        (false, false) => "All OFF".into(),
+        (true, false) => "Web KVM".into(),
+        (false, true) => "USB on".into(),
+        (true, true) => "Web KVM + USB".into(),
     }
 }
 
@@ -939,9 +944,9 @@ pub fn summary_status(summary: Summary) -> String {
         Summary::Lock => lock_summary_of(settings()),
         Summary::Access => access_summary_of(audit()),
         Summary::Ports => {
-            let kvm_on = !matches!(cz::web_kvm_status(), "OFF" | "OFF (Stealth)");
+            let kvm_on = !cz::web_kvm_status().starts_with("OFF");
             let usb_on = cz::usb_gadget_mode() != "off";
-            ports_summary_of(cz::stealth_enabled(), kvm_on, usb_on)
+            ports_summary_of(cz::posture(), kvm_on, usb_on)
         }
         Summary::Vault => super::vault::summary().into(),
         Summary::Harden => harden_summary_of(settings(), audit()),
@@ -1128,9 +1133,11 @@ mod tests {
         );
         assert_eq!(access_summary_of(Some(hard_a)), "Hardened");
 
-        assert_eq!(ports_summary_of(false, false, false), "All OFF");
-        assert_eq!(ports_summary_of(false, true, true), "Web KVM + USB");
-        assert_eq!(ports_summary_of(true, false, true), "Stealth, USB");
+        use flipper_ui::leds::cz::Posture;
+        assert_eq!(ports_summary_of(Posture::Off, false, false), "All OFF");
+        assert_eq!(ports_summary_of(Posture::Off, true, true), "Web KVM + USB");
+        assert_eq!(ports_summary_of(Posture::Stealth, false, true), "Stealth, USB");
+        assert_eq!(ports_summary_of(Posture::Passive, false, false), "Passive");
 
         assert_eq!(harden_summary_of(def_s, None), "Checking");
         assert_eq!(harden_summary_of(def_s, Some(def_a)), "Default");

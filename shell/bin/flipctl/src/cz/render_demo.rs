@@ -60,7 +60,7 @@ pub fn hdmi() -> flipper_ui::ui::HdmiInfo {
         zram_total_mb: 208,
         ..Default::default()
     };
-    super::desktop_hud::hdmi_info(&snap, false)
+    super::desktop_hud::hdmi_info(&snap, Default::default())
 }
 
 /// Wi-Fi on and connected to a made-up network.
@@ -84,7 +84,7 @@ pub fn package_installed(i: usize) -> Option<bool> {
 /// made-up status bar.
 pub fn row_status(stat: &Stat) -> Option<String> {
     match stat {
-        Stat::Stealth if on() => Some("ON".into()),
+        Stat::Stealth if on() => Some("Stealth".into()),
         Stat::Bluetooth if on() => Some("OFF".into()),
         Stat::KvmMenu if on() => Some("USB / HTTPS".into()),
         Stat::WebKvm if on() => Some("< USB >".into()),

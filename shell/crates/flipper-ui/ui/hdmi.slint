@@ -9,7 +9,8 @@ export struct HdmiInfo {
     cpu: int,
     ram: int,
     zram: int,
-    stealth: bool,
+    // Stealth or Passive, and empty when both are off.
+    posture: string,
 }
 
 component Rule inherits Rectangle {
@@ -103,11 +104,11 @@ export component HdmiPanel inherits Rectangle {
         width: 100%;
         height: FlipperTheme.idle_line_h;
         background: transparent;
-        // The hostname that normally carries the stealth mark is covered.
-        property <length> split: root.info.stealth ? FlipperTheme.hdmi_stealth_w : 0px;
-        if root.info.stealth: CentredPair {
+        // The hostname that normally carries the mode is covered.
+        property <length> split: root.info.posture != "" ? FlipperTheme.hdmi_stealth_w : 0px;
+        if root.info.posture != "": CentredPair {
             x: 0; y: 0; width: hint.split;
-            label: "Stealth:";
+            label: root.info.posture + ":";
             value: "ON";
         }
         CentredPair {

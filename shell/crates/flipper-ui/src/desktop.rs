@@ -396,8 +396,10 @@ fn read_cpu_temp_c() -> Option<i32> {
 }
 
 fn read_net_line() -> (String, String) {
-    if crate::leds::cz::stealth_enabled() {
-        return ("STEALTH".into(), String::new());
+    use crate::leds::cz::Posture;
+    let posture = crate::leds::cz::posture();
+    if posture != Posture::Off {
+        return (posture.label().to_uppercase(), String::new());
     }
     let map = crate::status::ipv4_by_interface();
     let mut entries: Vec<(u8, String, String)> = Vec::new();

@@ -1146,7 +1146,7 @@ pub fn row_status(stat: &Stat, net: &flipper_ui::net::Net) -> String {
         Stat::DesktopLayout => flipper_ui::desktop::layout_status(),
         Stat::DesktopAudioSink => flipper_ui::desktop::audio_sink_status(),
         Stat::DesktopRes => flipper_ui::desktop::resolution_status(),
-        Stat::Stealth => cz::stealth_status(),
+        Stat::Stealth => super::dropdown::Choice::Posture.status(),
         Stat::KvmMenu => kvm_summary(cz::web_kvm_status()),
         Stat::WebKvm => format!("< {} >", cz::web_kvm_status()),
         #[cfg(feature = "remote")]
@@ -1210,6 +1210,7 @@ pub fn dropdown_of(act: &Act) -> Option<super::dropdown::Choice> {
         Act::SudoMode => Some(super::dropdown::Choice::Sudo),
         Act::VncEncryption => Some(super::dropdown::Choice::VncEncryption),
         Act::LowBattery => Some(super::dropdown::Choice::LowBattery),
+        Act::Stealth => Some(super::dropdown::Choice::Posture),
         Act::TunnelRow(super::tunnel::TunnelRow::Scene) => {
             Some(super::dropdown::Choice::TunnelScene)
         }
@@ -1234,9 +1235,7 @@ pub fn menu_buttons(menu: &'static Menu, selected: i32) -> [&'static str; 5] {
     let right = rows(menu)
         .get(selected.max(0) as usize)
         .map(|r| match r.act {
-            Act::Airplane | Act::Rail(_) | Act::Stealth | Act::CapUart | Act::LockAtBoot => {
-                "Toggle"
-            }
+            Act::Airplane | Act::Rail(_) | Act::CapUart | Act::LockAtBoot => "Toggle",
             Act::DesktopAudioSink => "Switch",
             Act::LockMode
             | Act::ChangePassword
@@ -1245,6 +1244,7 @@ pub fn menu_buttons(menu: &'static Menu, selected: i32) -> [&'static str; 5] {
             | Act::SshLogin
             | Act::SudoMode
             | Act::LowBattery
+            | Act::Stealth
             | Act::ShareUplink => "Change",
             Act::GenerateVncPassword
             | Act::ShowVncPassword
@@ -1424,7 +1424,21 @@ mod tests {
             assert!(entries.next().is_none());
         }
         assert_eq!(kvm_summary("OFF"), "OFF");
-        assert_eq!(kvm_summary("OFF (Stealth)"), "OFF (Stealth)");
+        for off in ["OFF (Stealth)", "OFF (Passive)"] {
+            assert_eq!(kvm_summary(off), off);
+        }
+    }
+
+    #[test]
+    fn stealth_mode_is_picked_from_a_dropdown_and_never_stepped() {
+        use super::super::dropdown::Choice;
+        for menu in [&NETWORK, &SECURITY_PORTS] {
+            let at = menu.rows.iter().position(|row| row.label == "Stealth mode").unwrap();
+            assert_eq!(dropdown_of(&menu.rows[at].act), Some(Choice::Posture));
+            assert_eq!(menu_buttons(menu, at as i32)[4], "Change");
+        }
+        let status = Choice::Posture.status();
+        assert!(Choice::Posture.options().contains(&status.as_str()), "no < > around {status}");
     }
 
     #[test]

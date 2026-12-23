@@ -963,52 +963,93 @@ pub mod cz {
         true
     }
 
-    // ── Hostile-Network Stealth Mode (`cz-stealth`) & `:8899` Web KVM Policy ──
+    // ── Network posture (`cz-stealth`) & `:8899` Web KVM Policy ──
 
-    fn pending_stealth() -> &'static Mutex<Option<(bool, std::time::Instant)>> {
-        static PENDING: OnceLock<Mutex<Option<(bool, std::time::Instant)>>> = OnceLock::new();
-        PENDING.get_or_init(|| Mutex::new(None))
+    /// How quiet the device is. Stealth hides it from the network, and Passive also
+    /// keeps the apps from transmitting.
+    #[derive(Copy, Clone, Default, PartialEq, Eq, Debug)]
+    pub enum Posture {
+        #[default]
+        Off,
+        Stealth,
+        Passive,
     }
 
-    pub fn stealth_enabled() -> bool {
-        if let Ok(mut guard) = pending_stealth().lock() {
-            if let Some((on, until)) = *guard {
+    impl Posture {
+        pub const ALL: [Self; 3] = [Self::Off, Self::Stealth, Self::Passive];
+
+        pub fn label(self) -> &'static str {
+            match self {
+                Self::Off => "OFF",
+                Self::Stealth => "Stealth",
+                Self::Passive => "Passive",
+            }
+        }
+
+        /// The word that `cz-stealth` takes.
+        fn arg(self) -> &'static str {
+            match self {
+                Self::Off => "off",
+                Self::Stealth => "stealth",
+                Self::Passive => "passive",
+            }
+        }
+
+        /// `/etc/default/cz-stealth`, read as `cz-stealth` reads it: the last value of a
+        /// key counts, and Passive is `PASSIVE_MODE=on` on top of `STEALTH_MODE=on`.
+        pub fn parse(text: &str) -> Self {
+            let get = |key: &str| {
+                text.lines()
+                    .rev()
+                    .find_map(|l| l.trim().strip_prefix(key)?.strip_prefix('='))
+                    .map_or("", |v| v.trim().trim_matches(['"', '\'']))
+            };
+            match get("STEALTH_MODE") {
+                "on" | "stealth" if get("PASSIVE_MODE") == "on" => Self::Passive,
+                "on" | "stealth" => Self::Stealth,
+                "passive" => Self::Passive,
+                _ => Self::Off,
+            }
+        }
+    }
+
+    fn pending_posture() -> &'static Mutex<Option<(Posture, std::time::Instant)>> {
+        static PENDING: Mutex<Option<(Posture, std::time::Instant)>> = Mutex::new(None);
+        &PENDING
+    }
+
+    pub fn posture() -> Posture {
+        if let Ok(mut guard) = pending_posture().lock() {
+            if let Some((to, until)) = *guard {
                 if std::time::Instant::now() < until {
-                    return on;
+                    return to;
                 }
                 *guard = None;
             }
         }
-        if let Ok(text) = std::fs::read_to_string("/etc/default/cz-stealth") {
-            for line in text.lines() {
-                if let Some(val) = line.trim().strip_prefix("STEALTH_MODE=") {
-                    return val.trim_matches('"') == "on";
-                }
-            }
-        }
-        false
+        std::fs::read_to_string("/etc/default/cz-stealth")
+            .map_or(Posture::Off, |text| Posture::parse(&text))
     }
 
-    pub fn stealth_status() -> String {
-        if stealth_enabled() {
-            "< ON >".into()
-        } else {
-            "< OFF >".into()
-        }
+    /// The device hides from the network: in Stealth and in Passive.
+    pub fn stealth_enabled() -> bool {
+        posture() != Posture::Off
     }
 
-    pub fn toggle_stealth() -> bool {
+    /// The apps do not transmit or probe: in Passive only.
+    pub fn passive_enabled() -> bool {
+        posture() == Posture::Passive
+    }
+
+    pub fn set_posture(to: Posture) -> bool {
         let Some(tool) = crate::xdg::cz_bin("cz-stealth") else {
             return false;
         };
-        let next = !stealth_enabled();
-        if let Ok(mut guard) = pending_stealth().lock() {
-            *guard =
-                Some((next, std::time::Instant::now() + std::time::Duration::from_millis(2500)));
+        if let Ok(mut guard) = pending_posture().lock() {
+            *guard = Some((to, std::time::Instant::now() + std::time::Duration::from_millis(2500)));
         }
-        let arg = if next { "on" } else { "off" };
         thread::spawn(move || {
-            let _ = Command::new("sudo").arg("-n").arg(tool).arg(arg).status();
+            let _ = Command::new("sudo").arg("-n").arg(tool).arg(to.arg()).status();
         });
         true
     }
@@ -1117,8 +1158,11 @@ pub mod cz {
         match web_kvm_mode() {
             WebKvmMode::Off => "OFF",
             WebKvmMode::Usb => "USB",
-            WebKvmMode::Lan if stealth_enabled() => "OFF (Stealth)",
-            WebKvmMode::Lan => "LAN",
+            WebKvmMode::Lan => match posture() {
+                Posture::Off => "LAN",
+                Posture::Stealth => "OFF (Stealth)",
+                Posture::Passive => "OFF (Passive)",
+            },
         }
     }
 
@@ -1153,13 +1197,13 @@ pub mod cz {
             }
         }
 
-        /// The mode a step goes to. In Stealth Mode the hotspot is passed over: it
+        /// The mode a step goes to. In Passive the hotspot is passed over: it
         /// would announce the device by name to everyone in range.
-        pub(crate) fn next(self, forward: bool, stealth: bool) -> Self {
+        pub(crate) fn next(self, forward: bool, passive: bool) -> Self {
             let n = Self::ALL.len();
             let step = if forward { 1 } else { n - 1 };
             let mut idx = (self as usize + step) % n;
-            if stealth && Self::ALL[idx] == Self::Hotspot {
+            if passive && Self::ALL[idx] == Self::Hotspot {
                 idx = (idx + step) % n;
             }
             Self::ALL[idx]
@@ -1302,11 +1346,11 @@ pub mod cz {
     }
 
     /// Step the row. `cz-share` runs once the row has rested for [`SHARE_SETTLE`], and
-    /// not at all when the mode chosen is the one already up. Stealth Mode leaves
+    /// not at all when the mode chosen is the one already up. Passive leaves
     /// Hotspot out: see [`ShareMode::next`].
     pub fn step_share(forward: bool) -> ShareMode {
         static STEPS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-        let next = share_mode_shown().next(forward, stealth_enabled());
+        let next = share_mode_shown().next(forward, passive_enabled());
         let step = STEPS.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
         if let Ok(mut guard) = pending_share().lock() {
             *guard = Some((next, step));
@@ -1319,8 +1363,8 @@ pub mod cz {
             }
             let st = ShareState::read();
             let up = st.active().unwrap_or(ShareMode::Off);
-            // Stealth Mode may have come on while the row rested.
-            let allowed = next != ShareMode::Hotspot || !stealth_enabled();
+            // Passive may have come on while the row rested.
+            let allowed = next != ShareMode::Hotspot || !passive_enabled();
             if up != next && allowed {
                 if let Some(tool) = crate::xdg::cz_bin("cz-share") {
                     let _ = Command::new("sudo")
@@ -1441,7 +1485,28 @@ mod tests {
     }
 
     #[test]
-    fn stealth_mode_steps_past_the_hotspot() {
+    fn a_posture_is_read_as_cz_stealth_saves_it() {
+        use super::cz::Posture::{self, Off, Passive, Stealth};
+        for (text, want) in [
+            ("", Off),
+            ("STEALTH_MODE=off\nPASSIVE_MODE=off\n", Off),
+            ("STEALTH_MODE=on\nPASSIVE_MODE=off\n", Stealth),
+            ("STEALTH_MODE=on\nPASSIVE_MODE=on\n", Passive),
+            // Written by an older release, or by hand.
+            ("STEALTH_MODE=\"on\"\n", Stealth),
+            ("STEALTH_MODE=stealth\n", Stealth),
+            ("STEALTH_MODE=passive\n", Passive),
+            ("STEALTH_MODE=off\nPASSIVE_MODE=on\n", Off),
+            ("STEALTH_MODE=on\nSTEALTH_MODE=off\n", Off),
+            ("# STEALTH_MODE=on\n", Off),
+        ] {
+            assert_eq!(Posture::parse(text), want, "{text:?}");
+        }
+        assert_eq!(Posture::ALL.map(Posture::label), ["OFF", "Stealth", "Passive"]);
+    }
+
+    #[test]
+    fn passive_steps_past_the_hotspot() {
         use super::cz::ShareMode::{self, Hotspot, Lan, Off};
         for (i, mode) in ShareMode::ALL.into_iter().enumerate() {
             assert_eq!(mode as usize, i, "steps count on this order");

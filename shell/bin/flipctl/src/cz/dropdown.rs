@@ -35,6 +35,8 @@ pub enum Choice {
     LowBattery,
     VaultSize,
     VaultPassphrase,
+    /// Network / Settings > Security > Network & USB > Stealth mode.
+    Posture,
 }
 
 /// What each SSH entry sets, in the order of [`Choice::options`].
@@ -68,6 +70,7 @@ impl Choice {
             }
             Choice::LowBattery => &["OFF", "5%", "10%", "15%", "20%"],
             Choice::VaultPassphrase => &super::vault::PASSPHRASES,
+            Choice::Posture => &["OFF", "Stealth", "Passive"],
             Choice::TunnelProfile | Choice::ShareUplink | Choice::VaultSize => &[],
         }
     }
@@ -80,7 +83,8 @@ impl Choice {
             | Choice::Ssh
             | Choice::Sudo
             | Choice::LowBattery
-            | Choice::VaultPassphrase => {
+            | Choice::VaultPassphrase
+            | Choice::Posture => {
                 let cur = self.current()?;
                 let opts: Vec<String> = self.options().iter().map(|s| (*s).to_string()).collect();
                 let vals = opts.clone();
@@ -157,6 +161,7 @@ impl Choice {
                 super::low_battery::THRESHOLDS.iter().position(|&at| at == level)
             }
             Choice::VaultPassphrase => Some(usize::from(super::vault::own_passphrase())),
+            Choice::Posture => Some(flipper_ui::leds::cz::posture() as usize),
             Choice::Ssh => {
                 audit().and_then(|a| a.ssh).and_then(|ssh| SSH_AT.iter().position(|&at| at == ssh))
             }
@@ -353,6 +358,11 @@ mod tests {
         assert_eq!(Choice::Sudo.options()[1], "Asks password");
         assert_eq!(super::super::low_battery::THRESHOLDS.len(), Choice::LowBattery.options().len());
         assert!(!SUDO_OPEN_AT[1]);
+        use flipper_ui::leds::cz::Posture;
+        assert_eq!(Choice::Posture.options(), Posture::ALL.map(Posture::label));
+        for (i, posture) in Posture::ALL.into_iter().enumerate() {
+            assert_eq!(posture as usize, i, "the entry in use is found by this order");
+        }
     }
 
     fn open(row: usize) -> Open {

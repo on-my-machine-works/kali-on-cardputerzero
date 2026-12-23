@@ -23,8 +23,9 @@ fn gauge(label: &str, percent: i32) -> DetailRow {
 /// Passive HDMI companion. The handheld keeps its usual idle keys and lock.
 pub fn hdmi_info(
     snap: &flipper_ui::desktop::DesktopSnap,
-    stealth: bool,
+    posture: flipper_ui::leds::cz::Posture,
 ) -> flipper_ui::ui::HdmiInfo {
+    use flipper_ui::leds::cz::Posture;
     let zram = snap.zram_used_mb.saturating_mul(100).checked_div(snap.zram_total_mb).unwrap_or(0);
     // Empty until Sway first answers.
     let output = if snap.output_label.is_empty() { "HDMI" } else { &snap.output_label };
@@ -35,7 +36,10 @@ pub fn hdmi_info(
         cpu: snap.cpu_pct.clamp(0, 100),
         ram: snap.ram_pct.clamp(0, 100),
         zram: zram.min(100) as i32,
-        stealth,
+        posture: match posture {
+            Posture::Off => "".into(),
+            on => on.label().into(),
+        },
     }
 }
 
@@ -572,8 +576,9 @@ mod tests {
     #[test]
     fn companion_names_the_output_and_handles_no_swap() {
         let mut snap = flipper_ui::desktop::DesktopSnap { vnc: "off", ..Default::default() };
-        let info = hdmi_info(&snap, false);
-        assert!(info.shown && !info.stealth);
+        use flipper_ui::leds::cz::Posture;
+        let info = hdmi_info(&snap, Posture::Off);
+        assert!(info.shown && info.posture.is_empty());
         assert_eq!(info.zram, 0, "no swap is not a division by zero");
         assert_eq!(info.output.as_str(), "HDMI", "before Sway has answered");
 
@@ -584,8 +589,8 @@ mod tests {
         snap.occupied_mask = 0b0111;
         snap.output_label = "HDMI".into();
         snap.vnc = "lan";
-        let info = hdmi_info(&snap, true);
-        assert_eq!((info.cpu, info.zram, info.stealth), (100, 25, true));
+        let info = hdmi_info(&snap, Posture::Passive);
+        assert_eq!((info.cpu, info.zram, info.posture.as_str()), (100, 25, "Passive"));
         assert_eq!(info.workspace.as_str(), "3", "only the active one");
         assert_eq!(info.output.as_str(), "HDMI+VNC");
     }
