@@ -267,6 +267,10 @@ impl Canvas {
             if vd {
                 self.fill_rect(px + mx, py + my, 1, ch - my, fg);
             }
+        } else if (0x23BA..=0x23BD).contains(&cp) {
+            // Horizontal scan lines from top to bottom, which DejaVu does not have.
+            let quarter = [0, 1, 3, 4][(cp - 0x23BA) as usize];
+            self.fill_rect(px, py + (ch - 1) * quarter / 4, cw, 1, fg);
         } else if (0x2580..=0x259F).contains(&cp) {
             match cp {
                 0x2580 => self.fill_rect(px, py, cw, ch / 2, fg),

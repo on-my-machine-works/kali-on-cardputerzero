@@ -202,7 +202,11 @@ pub struct Term {
     /// takes the new size as soon as the screen changes, because programs often ask
     /// for the size in the same write.
     pub screen_sizes: Option<[(usize, usize); 2]>,
+    /// The character set of G0 and of G1: DEC Special Graphics, or ASCII.
     g0_acs: bool,
+    g1_acs: bool,
+    /// After SO, text uses G1.
+    shift_out: bool,
 
     state: State,
     csi: Vec<u8>,
@@ -268,6 +272,8 @@ impl Term {
             alt_changed: false,
             screen_sizes: None,
             g0_acs: false,
+            g1_acs: false,
+            shift_out: false,
             state: State::Ground,
             csi: Vec::with_capacity(CSI_MAX),
             osc: Vec::with_capacity(OSC_MAX),
@@ -486,6 +492,8 @@ impl Term {
         self.wrap_pending = false;
         self.in_alt = false;
         self.g0_acs = false;
+        self.g1_acs = false;
+        self.shift_out = false;
         self.gfx.reset();
         self.clear_region(0, 0, self.rows - 1, MAX_COLS - 1);
     }
@@ -546,7 +554,8 @@ impl Term {
     }
 
     fn put_cp(&mut self, cp: u32) {
-        let cp = if self.g0_acs && (0x5F..=0x7E).contains(&cp) { map_acs(cp) } else { cp };
+        let acs = if self.shift_out { self.g1_acs } else { self.g0_acs };
+        let cp = if acs && (0x5F..=0x7E).contains(&cp) { map_acs(cp) } else { cp };
         let width = if cp < 0x7F {
             1
         } else {
@@ -1522,8 +1531,10 @@ impl Term {
                     self.state = State::EscInter(0);
                     return;
                 }
-                if inter == b'(' {
-                    self.g0_acs = b == b'0';
+                match inter {
+                    b'(' => self.g0_acs = b == b'0',
+                    b')' => self.g1_acs = b == b'0',
+                    _ => {}
                 }
                 self.state = State::Ground;
                 return;
@@ -1577,11 +1588,11 @@ impl Term {
                 return;
             }
             0x0E => {
-                self.g0_acs = true;
+                self.shift_out = true;
                 return;
             }
             0x0F => {
-                self.g0_acs = false;
+                self.shift_out = false;
                 return;
             }
             _ if b < 0x20 || b == 0x7F => return,
@@ -1794,6 +1805,7 @@ fn atoi(s: &[u8]) -> i32 {
     (if neg { -v } else { v }) as i32
 }
 
+/// DEC Special Graphics, as in the VT510 manual.
 fn map_acs(ch: u32) -> u32 {
     match ch as u8 {
         b'j' => 0x2518,
@@ -1808,7 +1820,28 @@ fn map_acs(ch: u32) -> u32 {
         b'w' => 0x252C,
         b'x' => 0x2502,
         b'a' => 0x2592,
-        b'`' | b'+' | b'-' | b'.' => b'*' as u32,
+        b'_' => b' ' as u32,
+        b'`' => 0x25C6,
+        // HT, FF, CR, LF, NL and VT as small letters.
+        b'b' => 0x2409,
+        b'c' => 0x240C,
+        b'd' => 0x240D,
+        b'e' => 0x240A,
+        b'h' => 0x2424,
+        b'i' => 0x240B,
+        b'f' => 0xB0,
+        b'g' => 0xB1,
+        // Scan lines 1, 3, 7 and 9. `q` is the one in the middle.
+        b'o' => 0x23BA,
+        b'p' => 0x23BB,
+        b'r' => 0x23BC,
+        b's' => 0x23BD,
+        b'y' => 0x2264,
+        b'z' => 0x2265,
+        b'{' => 0x3C0,
+        b'|' => 0x2260,
+        b'}' => 0xA3,
+        b'~' => 0xB7,
         _ => ch,
     }
 }

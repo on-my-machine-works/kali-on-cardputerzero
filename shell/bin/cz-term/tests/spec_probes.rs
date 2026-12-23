@@ -1081,7 +1081,6 @@ fn tab_stops_can_be_set_cleared_and_used_backwards() {
 /// terminfo `acsc`, VT510 DEC Special Graphics: ncurses draws the degree sign, the diamond
 /// and the scan lines with these.
 #[test]
-#[ignore = "BUG(terminfo): part of DEC Special Graphics is missing, term.rs:1738"]
 fn dec_special_graphics_are_complete() {
     let mut t = Term::new(53, 12);
     t.feed(b"\x1b(0`afgjklmnopqrstuvwxyz{|}~\x1b(B");
@@ -1091,11 +1090,21 @@ fn dec_special_graphics_are_complete() {
 /// ECMA-35 and VT510: SO picks G1, which is ASCII until a program changes it. A stray SO in
 /// binary output must not turn the text into lines.
 #[test]
-#[ignore = "BUG(charset): SO always picks line drawing, term.rs:1521"]
 fn so_uses_the_g1_character_set() {
     let mut t = Term::new(53, 12);
     t.feed(b"\x0eqx\x0f\x1b)0\x0eqx\x0f");
     assert_eq!(text(&t, 0), "qx─│");
+}
+
+/// VT510 SCS: `ESC (` sets G0 and `ESC )` sets G1, whichever of the two is in use. RIS makes
+/// both ASCII and goes back to G0.
+#[test]
+fn g0_and_g1_are_set_apart() {
+    let mut t = Term::new(53, 12);
+    t.feed(b"\x1b)0q\x0eq\x1b(0\x1b)Bq\x0fq\x1b(Bq");
+    assert_eq!(text(&t, 0), "q─q─q");
+    t.feed(b"\x1b(0\x1b)0\x0e\x1bcq\x0eq");
+    assert_eq!(text(&t, 0), "qq");
 }
 
 /// ECMA-48 8.3.35 DSR: `CSI 5 n` asks if the terminal is ready, and it says `CSI 0 n`.
