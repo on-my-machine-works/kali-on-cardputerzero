@@ -8082,8 +8082,13 @@ def cmd_reconcile(args: argparse.Namespace) -> int:
                 if not cur.get("active"):
                     return 0
                 sw = cur.get("switches") or {}
+            cur_scene = str(cur.get("scene") or "")
+            cur_iface = _state_hook_iface(cur)
+            if _set_hook_marker("cz-tunnel-low-batt", is_battery_low()):
+                pending_hooks.append(("low_batt", cur_scene, cur_iface))
             unit = cur.get("worker_unit")
             # If systemd is in the middle of an auto-restart backoff, give it a brief window to recover
+            restarting = False
             if unit and not is_test_sandbox():
                 sub = subprocess.run(
                     ["/usr/bin/systemctl", "show", "-p", "SubState", "--value", unit],
@@ -8091,22 +8096,17 @@ def cmd_reconcile(args: argparse.Namespace) -> int:
                     text=True,
                     check=False,
                 )
-                if sub.stdout.strip() == "auto-restart":
-                    return 0
-            cur_scene = str(cur.get("scene") or "")
-            cur_iface = _state_hook_iface(cur)
-            healthy, reason = inspect_runtime_health(cur)
-            if not healthy:
-                if sw.get("killswitch") == "strict":
+                restarting = sub.stdout.strip() == "auto-restart"
+            if not restarting:
+                healthy, reason = inspect_runtime_health(cur)
+                if healthy:
+                    _set_hook_marker("cz-tunnel-reconnect-fail", False)
+                elif sw.get("killswitch") == "strict":
                     enter_killswitch_hold_on_failure_locked(cur, reason, run_hooks=False)
                     _verify_killswitch_hold_firewall()
                     pending_hooks.append(("reconnect_fail", cur_scene, cur_iface))
                 elif _set_hook_marker("cz-tunnel-reconnect-fail", True):
                     pending_hooks.append(("reconnect_fail", cur_scene, cur_iface))
-            else:
-                _set_hook_marker("cz-tunnel-reconnect-fail", False)
-            if _set_hook_marker("cz-tunnel-low-batt", is_battery_low()):
-                pending_hooks.append(("low_batt", cur_scene, cur_iface))
     except BlockingIOError:
         return 0
     for ev, sc, ifc in pending_hooks:

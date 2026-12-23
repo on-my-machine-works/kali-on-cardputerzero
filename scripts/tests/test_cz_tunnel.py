@@ -3451,6 +3451,26 @@ _cz_tunnel_precmd
 
         self.assertEqual(log_file.read_text(encoding="utf-8").splitlines(), ["up|shield|wg0"])
 
+        # `czctl` calls `_reconcile` when the battery gets low, and again when it recovers.
+        log_file.unlink()
+        state = {"active": True, "status": "up", "scene": "dropbox", "tun_iface": "wg0", "switches": {}}
+        self.run_dir.mkdir(parents=True, exist_ok=True)
+        (self.run_dir / "state.json").write_text(json.dumps(state), encoding="utf-8")
+        (marker_dir / "cz-tunnel-low-batt").unlink()
+
+        def low_batt_events() -> list[str]:
+            res = self.run_cli("_reconcile", extra_env=hook_env)
+            self.assertEqual(res.returncode, 0, res.stderr)
+            lines = log_file.read_text(encoding="utf-8").splitlines() if log_file.exists() else []
+            return [ln for ln in lines if ln.startswith("low_batt")]
+
+        self.assertEqual(low_batt_events(), ["low_batt|dropbox|wg0"])
+        self.assertEqual(len(low_batt_events()), 1, "once for each low battery")
+        (bat0 / "status").write_text("Charging\n", encoding="utf-8")
+        self.assertEqual(len(low_batt_events()), 1)
+        (bat0 / "status").write_text("Discharging\n", encoding="utf-8")
+        self.assertEqual(len(low_batt_events()), 2)
+
 
 class patch_env:
     def __init__(self, new_env: dict[str, str]) -> None:
