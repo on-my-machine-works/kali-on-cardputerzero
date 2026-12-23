@@ -401,7 +401,10 @@ impl Term {
             }
             let sc = if r == r0 { c0 } else { 0 };
             let ec = if r == r1 { c1 } else { self.cols - 1 };
-            for c in sc..=ec.min(self.cols - 1) {
+            let ec = ec.min(self.cols - 1);
+            self.split_wide(r, sc);
+            self.split_wide(r, ec + 1);
+            for c in sc..=ec {
                 self.grid[r][c] = bl;
             }
             if ec >= self.cols - 1 && !self.in_alt {
@@ -552,6 +555,16 @@ impl Term {
         }
     }
 
+    /// Blanks a double-width character that has its halves on both sides of the left edge
+    /// of column `c`, before the cells on one side are erased or moved.
+    fn split_wide(&mut self, r: usize, c: usize) {
+        if c > 0 && c < MAX_COLS && self.grid[r][c].attr & ATTR_SPACER != 0 {
+            for cell in &mut self.grid[r][c - 1..=c] {
+                *cell = Cell { ch: b' ' as u32, attr: 0, ..*cell };
+            }
+        }
+    }
+
     fn wrap_now(&mut self) {
         if !self.in_alt {
             self.row_wrapped[self.cy] = true;
@@ -585,8 +598,10 @@ impl Term {
             self.wrap_pending = false;
         }
         if width == 2 && self.cx + 1 >= self.cols {
-            // No room for both halves: wrap first, as xterm does.
+            // No room for both halves: wrap first, as xterm does. The column left over is
+            // not part of the text, so what was in it goes.
             if self.autowrap {
+                self.clear_region(self.cy, self.cx, self.cy, self.cx);
                 self.wrap_now();
             } else {
                 self.cx = self.cols - 2;
@@ -1153,19 +1168,22 @@ impl Term {
             b'@' => {
                 let cx = self.cx.min(cols - 1);
                 let n = p0.min(cols - cx);
-                let row = &mut self.grid[self.cy.min(MAX_ROWS - 1)];
-                row.copy_within(cx..cols - n, cx + n);
                 let cy = self.cy;
+                self.split_wide(cy, cx);
+                self.split_wide(cy, cols - n);
+                self.grid[cy].copy_within(cx..cols - n, cx + n);
                 self.clear_region(cy, cx, cy, cx + n - 1);
                 self.wrap_pending = false;
             }
             b'P' => {
                 let cx = self.cx.min(cols - 1);
                 let n = p0.min(cols - cx);
-                let row = &mut self.grid[self.cy.min(MAX_ROWS - 1)];
-                row.copy_within(cx + n..cols, cx);
                 let cy = self.cy;
-                self.clear_region(cy, cols - n, cy, cols - 1);
+                self.clear_region(cy, cx, cy, cx + n - 1);
+                self.grid[cy][cx..cols].rotate_left(n);
+                if !self.in_alt {
+                    self.row_wrapped[cy] = false;
+                }
                 self.wrap_pending = false;
             }
             b'S' => self.scroll_up(self.scroll_top, self.scroll_bot, p0),

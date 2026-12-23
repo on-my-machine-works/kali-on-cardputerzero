@@ -215,8 +215,8 @@ proptest! {
         prop_assert_eq!(state(&whole), state(&split));
     }
 
-    /// Printing, moving and scrolling never leave half a wide character. Erasing, ICH, DCH
-    /// and a narrower screen do: see the ignored test below.
+    /// Printing, moving and scrolling never leave half a wide character. A narrower screen
+    /// does: see the ignored test below.
     #[test]
     fn printing_and_scrolling_keep_wide_characters_whole(
         size in grid(),
@@ -240,7 +240,7 @@ proptest! {
 
     /// The same for every sequence and size.
     #[test]
-    #[ignore = "BUG(wide): erases, ICH, DCH and resizes split wide characters, term.rs:385"]
+    #[ignore = "BUG(wide): a narrower screen cuts a wide character in half, term.rs:489"]
     fn nothing_leaves_half_a_wide_character(size in grid(), steps in program()) {
         let mut t = Term::new(size.0, size.1);
         for step in &steps {

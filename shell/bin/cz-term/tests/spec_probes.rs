@@ -475,7 +475,6 @@ fn a_wide_character_wraps_whole_from_the_last_column() {
 /// The column that is too small is not part of the text. An old character that stays there
 /// shows up in the middle of the line, on the screen and in copied text.
 #[test]
-#[ignore = "BUG(wide): the column a wide character skips keeps its old text, term.rs:565"]
 fn the_column_a_wide_character_skips_is_blanked() {
     on_every_grid(|cols, rows| {
         let mut t = Term::new(cols, rows);
@@ -527,7 +526,6 @@ fn printing_over_half_a_wide_character_blanks_the_other_half() {
 }
 
 #[test]
-#[ignore = "BUG(wide): clear_region leaves half a wide character, term.rs:385"]
 fn ech_over_half_a_wide_character_blanks_the_other_half() {
     for op in ["\x1b[1;5H\x1b[X", "\x1b[1;6H\x1b[X", "\x1b[1;1H\x1b[5X"] {
         no_half_is_left(op);
@@ -535,7 +533,6 @@ fn ech_over_half_a_wide_character_blanks_the_other_half() {
 }
 
 #[test]
-#[ignore = "BUG(wide): clear_region leaves half a wide character, term.rs:385"]
 fn el_and_ed_through_a_wide_character_blank_both_halves() {
     for op in ["\x1b[1;6H\x1b[K", "\x1b[1;5H\x1b[1K", "\x1b[1;6H\x1b[J", "\x1b[1;5H\x1b[1J"] {
         no_half_is_left(op);
@@ -543,7 +540,6 @@ fn el_and_ed_through_a_wide_character_blank_both_halves() {
 }
 
 #[test]
-#[ignore = "BUG(wide): ICH and DCH split wide characters, term.rs:1111 and term.rs:1119"]
 fn ich_and_dch_through_a_wide_character_blank_both_halves() {
     for op in ["\x1b[1;6H\x1b[@", "\x1b[1;6H\x1b[P", "\x1b[1;5H\x1b[P", "\x1b[1;1H\x1b[48@"] {
         no_half_is_left(op);
