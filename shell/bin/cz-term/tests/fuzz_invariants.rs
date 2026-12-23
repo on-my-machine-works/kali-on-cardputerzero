@@ -1,0 +1,576 @@
+//! Random and hostile input: what must hold for every stream of bytes, and where the
+//! screen differs from another emulator's.
+//!
+//! The runs repeat: the seed is fixed. Set `PROPTEST_RNG_SEED` for another one, and
+//! `PROPTEST_CASES` for longer runs. A failure prints the smallest input it found.
+//!
+//! The other emulator is `termelon-vt`, which models xterm and kitty. It is not a standard:
+//! where it and the sources in `spec_probes.rs` disagree, `oracle_is_wrong` skips the step.
+//! `known_bug` skips the steps that reach a bug with a test of its own, so new differences
+//! fail at once. The ignored tests at the end run without that list.
+
+include!("support/crate_root.rs");
+#[allow(dead_code)]
+#[path = "support/screen.rs"]
+mod screen;
+
+use std::time::{Duration, Instant};
+
+use proptest::collection::vec;
+use proptest::prelude::*;
+use proptest::sample::select;
+use proptest::test_runner::RngSeed;
+use screen::{snapshot, wide_pairs};
+use term::{
+    cspec_idx, cspec_rgb, Term, ATTR_BOLD, ATTR_DIM, ATTR_INVIS, ATTR_ITALIC, ATTR_OVERLINE,
+    ATTR_REV, ATTR_SPACER, ATTR_STRIKE, ATTR_ULINE, ATTR_WIDE, CSPEC_DEF_BG, CSPEC_DEF_FG,
+    MAX_COLS, MAX_ROWS, SB_CAP,
+};
+use termelon_vt::{Color, Emulator, Profile, Underline};
+
+fn config(cases: u32) -> ProptestConfig {
+    let set = |name| std::env::var_os(name).is_some();
+    let defaults = ProptestConfig::default();
+    ProptestConfig {
+        cases: if set("PROPTEST_CASES") { defaults.cases } else { cases },
+        rng_seed: if set("PROPTEST_RNG_SEED") {
+            defaults.rng_seed
+        } else {
+            RngSeed::Fixed(0x635A_7465_726D)
+        },
+        failure_persistence: None,
+        ..defaults
+    }
+}
+
+type Bytes = Vec<u8>;
+
+fn grid() -> impl Strategy<Value = (usize, usize)> {
+    select(vec![(53, 12), (53, 14), (45, 11), (80, 24), (2, 2), (1, 1)])
+}
+
+/// Counts and positions, with the values that overflow a small integer.
+fn number() -> impl Strategy<Value = u32> {
+    prop_oneof![4 => 0u32..60, 1 => select(vec![0, 255, 32767, 65535, 65536, i32::MAX as u32, u32::MAX])]
+}
+
+fn characters() -> impl Strategy<Value = Bytes> {
+    let mixed = select(vec![
+        'a',
+        'Z',
+        ' ',
+        '~',
+        'é',
+        '中',
+        '文',
+        '한',
+        '😀',
+        '❤',
+        '\u{301}',
+        '\u{fe0f}',
+        '\u{200d}',
+        '\u{1f1ef}',
+        '│',
+        '\u{a0}',
+        '\u{ff9e}',
+    ]);
+    prop_oneof![
+        vec(b' '..=b'~', 1..70),
+        vec(mixed, 1..30).prop_map(|s| s.into_iter().collect::<String>().into_bytes()),
+    ]
+}
+
+/// CSI sequences, known and unknown, with any parameters.
+fn control_sequence() -> impl Strategy<Value = Bytes> {
+    let lead = select(vec!["", "", "", "", "?", ">", "="]);
+    let middle = select(vec!["", "", "", "", "", " ", "!", "$", "*"]);
+    let params = vec(prop_oneof![number().prop_map(|n| n.to_string()), Just(String::new())], 0..5);
+    (lead, params, middle, b'@'..=b'~').prop_map(|(lead, params, middle, end)| {
+        format!("\x1b[{lead}{}{middle}{}", params.join(";"), end as char).into_bytes()
+    })
+}
+
+fn mode() -> impl Strategy<Value = Bytes> {
+    let modes = select(vec![1, 6, 7, 25, 45, 47, 1047, 1049, 2004, 2026]);
+    (modes, any::<bool>())
+        .prop_map(|(m, on)| format!("\x1b[?{m}{}", if on { 'h' } else { 'l' }).into_bytes())
+}
+
+/// OSC, sixel and kitty strings, whole or not closed.
+fn string_sequence() -> impl Strategy<Value = Bytes> {
+    let body = select(vec![
+        "\x1b]0;title",
+        "\x1b]8;;http://10.55.0.1/",
+        "\x1b]52;c;aGVsbG8=",
+        "\x1b]133;A",
+        "\x1b]133;B",
+        "\x1b]133;C",
+        "\x1b]133;D;1",
+        "\x1b]11;?",
+        "\x1bPq\"1;1;12;12#1;2;100;0;0!12~-!12~",
+        "\x1bP+q544e",
+        "\x1b_Ga=T,f=32,s=1,v=1,i=1;/////w==",
+        "\x1b_Ga=q,i=2,s=1,v=1,f=24;AAAA",
+        "\x1b^private",
+    ]);
+    (body, select(vec!["\x07", "\x1b\\", "\x1b\\", "\x1b\\", ""]))
+        .prop_map(|(body, end)| format!("{body}{end}").into_bytes())
+}
+
+fn escape() -> impl Strategy<Value = Bytes> {
+    select(vec!["\x1b7", "\x1b8", "\x1bD", "\x1bE", "\x1bM", "\x1bc", "\x1b(0", "\x1b(B", "\x1b="])
+        .prop_map(|s| s.as_bytes().to_vec())
+}
+
+/// One piece of a program's output.
+fn piece() -> impl Strategy<Value = Bytes> {
+    prop_oneof![
+        6 => characters(),
+        4 => vec(0u8..0x20, 1..4),
+        2 => Just(b"\r\n".to_vec()),
+        6 => control_sequence(),
+        2 => mode(),
+        3 => string_sequence(),
+        2 => escape(),
+        1 => vec(any::<u8>(), 1..12),
+    ]
+}
+
+#[derive(Clone, Debug)]
+enum Step {
+    Feed(Bytes),
+    Resize(usize, usize),
+}
+
+fn program() -> impl Strategy<Value = Vec<Step>> {
+    let resize = (1..=MAX_COLS, 1..=MAX_ROWS).prop_map(|(c, r)| Step::Resize(c, r));
+    vec(prop_oneof![12 => piece().prop_map(Step::Feed), 1 => resize], 1..40)
+}
+
+/// All that a program or the user can see, and what the next byte depends on.
+fn state(t: &Term) -> String {
+    let mut out = snapshot(t);
+    out += &format!(
+        "{:?} {:?} {:?} {} {}",
+        t.margins(),
+        t.in_alt,
+        t.title,
+        t.cursor_vis,
+        t.sb_base_abs
+    );
+    out += &format!(" {:?} {:?}", t.row_marks, String::from_utf8_lossy(&t.replies));
+    for v in 0..t.total_vrows() {
+        let row = t.vrow(v).expect("every row of the view is there");
+        out += &format!("\n{:?}{}{}", row.wrapped, row.marks, row.cmd_id);
+        out.extend(row.cells.iter().map(|c| char::from_u32(c.ch).unwrap_or('\u{FFFD}')));
+    }
+    let cmds = t.cmds.iter().map(|b| (b.id, b.prompt_abs, b.end_abs, b.state, b.exit_code));
+    out + &format!("\n{:?}", cmds.collect::<Vec<_>>())
+}
+
+fn inside(t: &Term) -> Result<(), TestCaseError> {
+    let (top, bottom) = t.margins();
+    prop_assert!(t.cx < t.cols && t.cy < t.rows, "cursor outside\n{}", snapshot(t));
+    prop_assert!(top <= bottom && bottom < t.rows, "margins {top}..{bottom} of {}", t.rows);
+    prop_assert!(t.sb_count() <= SB_CAP);
+    Ok(())
+}
+
+proptest! {
+    #![proptest_config(config(400))]
+
+    /// A program's writes reach the terminal in pieces of any size, so the pieces must not
+    /// matter. The cursor and the margins stay on the screen after each one.
+    #[test]
+    fn the_size_of_the_reads_does_not_matter(
+        size in grid(),
+        steps in program(),
+        cuts in vec(1usize..=7, 1..64),
+    ) {
+        let mut whole = Term::new(size.0, size.1);
+        let mut split = Term::new(size.0, size.1);
+        let mut cuts = cuts.into_iter().cycle();
+        for step in &steps {
+            match step {
+                Step::Resize(cols, rows) => {
+                    whole.resize(*cols, *rows);
+                    split.resize(*cols, *rows);
+                }
+                Step::Feed(bytes) => {
+                    whole.feed(bytes);
+                    let mut rest = &bytes[..];
+                    while !rest.is_empty() {
+                        let n = cuts.next().unwrap().min(rest.len());
+                        split.feed(&rest[..n]);
+                        rest = &rest[n..];
+                        inside(&split)?;
+                    }
+                }
+            }
+            inside(&whole)?;
+        }
+        prop_assert_eq!(state(&whole), state(&split));
+    }
+
+    /// Printing, moving and scrolling never leave half a wide character. Erasing, ICH, DCH
+    /// and a narrower screen do: see the ignored test below.
+    #[test]
+    fn printing_and_scrolling_keep_wide_characters_whole(
+        size in grid(),
+        pieces in vec(prop_oneof![
+            4 => characters(),
+            1 => Just(b"\r\n".to_vec()),
+            1 => (1u32..14, 1u32..60).prop_map(|(r, c)| format!("\x1b[{r};{c}H").into_bytes()),
+            1 => (1u32..9, select(vec!['L', 'M', 'S', 'T', 'A', 'B', 'C', 'D']))
+                .prop_map(|(n, c)| format!("\x1b[{n}{c}").into_bytes()),
+            1 => select(vec!["\x1b[?7l", "\x1b[?7h", "\x1b[2J", "\x1b[?1049h", "\x1b[?1049l"])
+                .prop_map(|s| s.as_bytes().to_vec()),
+        ], 1..40),
+    ) {
+        let mut t = Term::new(size.0, size.1);
+        for p in &pieces {
+            t.feed(p);
+            let pairs = wide_pairs(&t);
+            prop_assert!(pairs.is_ok(), "after {:?}: {:?}\n{}", String::from_utf8_lossy(p), pairs, snapshot(&t));
+        }
+    }
+
+    /// The same for every sequence and size.
+    #[test]
+    #[ignore = "BUG(wide): erases, ICH, DCH and resizes split wide characters, term.rs:385"]
+    fn nothing_leaves_half_a_wide_character(size in grid(), steps in program()) {
+        let mut t = Term::new(size.0, size.1);
+        for step in &steps {
+            match step {
+                Step::Feed(bytes) => t.feed(bytes),
+                Step::Resize(cols, rows) => { t.resize(*cols, *rows); }
+            }
+            let pairs = wide_pairs(&t);
+            prop_assert!(pairs.is_ok(), "after {step:?}: {pairs:?}\n{}", snapshot(&t));
+        }
+    }
+}
+
+// Hostile input.
+
+/// Feeds 8 MiB in reads of 4 KiB, as the PTY gives them.
+fn flood(start: &[u8], fill: &[u8]) -> (Term, Duration) {
+    let mut t = Term::new(53, 12);
+    let chunk: Bytes = fill.iter().copied().cycle().take(4096).collect();
+    let started = Instant::now();
+    t.feed(start);
+    for _ in 0..2048 {
+        t.feed(&chunk);
+    }
+    (t, started.elapsed())
+}
+
+/// Debug builds on a busy runner are slow; a release build needs a small part of this.
+const SOON: Duration = Duration::from_secs(1);
+
+/// A string that is never closed takes a fixed amount of memory. Only a kitty picture may be
+/// large, up to the limit in `gfx.rs`.
+#[test]
+fn unclosed_strings_use_bounded_memory() {
+    for (start, limit) in [
+        (&b"\x1b]0;"[..], 4096),
+        (b"\x1b]52;c;", 4096),
+        (b"\x1b]8;;", 4096),
+        (b"\x1bPq", 4096),
+        (b"\x1bPq\"1;1;4096;1024#1", 4096),
+        (b"\x1bP+q", 4096),
+        (b"\x1bPz", 4096),
+        (b"\x1b^", 4096),
+        (b"\x1bX", 4096),
+        (b"\x1b_G", gfx::MAX_DATA),
+        (b"\x1b_x", gfx::MAX_DATA),
+        (b"\x1b[", 4096),
+    ] {
+        let fill = if start == b"\x1b[" { &b"1;"[..] } else { b"~4B1" };
+        let (mut t, took) = flood(start, fill);
+        let name = String::from_utf8_lossy(start).into_owned();
+        assert!(t.held_bytes() <= limit, "{name:?} holds {} bytes", t.held_bytes());
+        assert!(took < SOON, "{name:?} took {took:?}");
+        // CSI ends at its first letter, the others at ST.
+        t.feed(b"m\x1b\\\x1b[2J\x1b[Hok");
+        assert_eq!(screen::text(&t, 0), "ok", "{name:?}");
+    }
+}
+
+/// Counts far past the screen stop at its edge at once.
+#[test]
+fn huge_counts_finish_at_once() {
+    let started = Instant::now();
+    for (cols, rows) in [(53, 12), (80, 24)] {
+        for end in "@ABCDEFGHIJKLMPSTXZ`abdefgr".chars() {
+            for n in ["9999999", "2147483647", "4294967295", "99999999999999999999"] {
+                let mut t = Term::new(cols, rows);
+                t.feed(format!("text\x1b[3;5H\x1b[{n}{end}\x1b[{n};{n}{end}").as_bytes());
+                // SU and DL save the rows they move off the screen: one screen each time.
+                assert!(t.cx < cols && t.cy < rows && t.sb_count() <= 2 * rows, "{n}{end}");
+            }
+        }
+    }
+    assert!(started.elapsed() < SOON, "{:?}", started.elapsed());
+}
+
+/// Queries give more bytes than they take. One read must still give a limited reply.
+#[test]
+fn replies_grow_with_the_input_only() {
+    let mut t = Term::new(53, 12);
+    let flood = b"\x1b[6n\x1b[c\x1b[>c\x1b[14t\x1b[18t\x1b]4;1;?\x07\x1b[>q".repeat(100);
+    t.feed(&flood);
+    assert!(t.replies.len() < flood.len() * 8, "{} for {}", t.replies.len(), flood.len());
+}
+
+// Against termelon-vt.
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Seen {
+    ch: char,
+    wide: bool,
+    fg: u16,
+    bg: u16,
+    attr: u16,
+}
+
+/// The attributes both emulators have, on screens of the same size.
+const SHARED: u16 = ATTR_BOLD
+    | ATTR_DIM
+    | ATTR_ITALIC
+    | ATTR_ULINE
+    | ATTR_REV
+    | ATTR_INVIS
+    | ATTR_STRIKE
+    | ATTR_OVERLINE;
+
+fn colour(c: Color, default: u16) -> u16 {
+    match c {
+        Color::Default => default,
+        Color::Indexed(n) => cspec_idx(n),
+        Color::Rgb(r, g, b) => cspec_rgb(r, g, b),
+        named => cspec_idx(named.named_index().expect("a palette name")),
+    }
+}
+
+fn ours(t: &Term, r: usize, c: usize) -> Seen {
+    let cell = &t.grid[r][c];
+    let ch = char::from_u32(cell.ch).unwrap_or('\u{FFFD}');
+    let fg = if ch == ' ' { CSPEC_DEF_FG } else { cell.fg };
+    Seen { ch, wide: cell.attr & ATTR_WIDE != 0, fg, bg: cell.bg, attr: cell.attr & SHARED }
+}
+
+fn theirs(e: &Emulator, r: usize, c: usize) -> Seen {
+    let cell = e.cell(c as u16, r as u16).expect("inside the screen");
+    let s = cell.style();
+    // Marks after the first character are a known difference (BUG(grapheme)).
+    let ch = cell.text().chars().next().unwrap_or(' ');
+    let attr = [
+        (s.bold, ATTR_BOLD),
+        (s.dim, ATTR_DIM),
+        (s.italic, ATTR_ITALIC),
+        (s.underline != Underline::None, ATTR_ULINE),
+        (s.reverse, ATTR_REV),
+        (s.hidden, ATTR_INVIS),
+        (s.strike, ATTR_STRIKE),
+        (s.overline, ATTR_OVERLINE),
+    ];
+    Seen {
+        ch,
+        wide: cell.width() == 2,
+        fg: if ch == ' ' { CSPEC_DEF_FG } else { colour(s.fg, CSPEC_DEF_FG) },
+        bg: colour(s.bg, CSPEC_DEF_BG),
+        attr: attr.iter().filter(|(on, _)| *on).map(|(_, bit)| bit).sum(),
+    }
+}
+
+/// The first difference between the two screens, if there is one.
+fn difference(t: &Term, e: &Emulator) -> Option<String> {
+    let c = e.cursor();
+    let (us, them) = ((t.cx, t.cy, t.wrap_pending()), (c.x as usize, c.y as usize, c.pending_wrap));
+    if us != them {
+        return Some(format!("cursor: ours {us:?}, theirs {them:?}"));
+    }
+    (0..t.rows).flat_map(|r| (0..t.cols).map(move |c| (r, c))).find_map(|(r, c)| {
+        let (us, them) = (ours(t, r, c), theirs(e, r, c));
+        (us != them).then(|| format!("row {r} col {c}: ours {us:?}, theirs {them:?}"))
+    })
+}
+
+/// One sequence for both emulators. ICH, DCH and ECH are missing, because termelon-vt does
+/// not have them. The probes and esctest2 cover those.
+#[derive(Clone, Debug)]
+enum Op {
+    Text(String),
+    Control(&'static str),
+    Csi(char, Vec<u32>),
+}
+
+impl Op {
+    fn bytes(&self) -> Bytes {
+        match self {
+            Op::Text(s) => s.clone().into_bytes(),
+            Op::Control(s) => s.as_bytes().to_vec(),
+            Op::Csi(end, p) => {
+                let p: Vec<String> = p.iter().map(u32::to_string).collect();
+                format!("\x1b[{}{end}", p.join(";")).into_bytes()
+            }
+        }
+    }
+}
+
+fn op() -> impl Strategy<Value = Op> {
+    let glyph = select("abcXYZ019 ~|é中文한😀│".chars().collect::<Vec<_>>());
+    let count = prop_oneof![6 => 0u32..8, 1 => select(vec![53, 80, 999, 65535])];
+    let place = (0u32..26, 0u32..84);
+    let sgr = select(vec![
+        vec![0],
+        vec![1],
+        vec![2],
+        vec![3],
+        vec![4],
+        vec![7],
+        vec![9],
+        vec![21],
+        vec![22],
+        vec![24],
+        vec![27],
+        vec![31],
+        vec![94],
+        vec![39],
+        vec![42],
+        vec![103],
+        vec![49],
+        vec![38, 5, 200],
+        vec![48, 2, 10, 200, 30],
+        vec![1, 33, 44],
+    ]);
+    prop_oneof![
+        8 => vec(glyph, 1..90).prop_map(|s| Op::Text(s.into_iter().collect())),
+        4 => select(vec!["\r", "\n", "\r\n", "\x08", "\t", "\x0b", "\x1bD", "\x1bE", "\x1bM"])
+            .prop_map(Op::Control),
+        1 => select(vec!["\x1b[?7l", "\x1b[?7h", "\x1b7", "\x1b8"]).prop_map(Op::Control),
+        5 => (select("ABCDEFGd".chars().collect::<Vec<_>>()), count.clone())
+            .prop_map(|(end, n)| Op::Csi(end, vec![n])),
+        4 => place.prop_map(|(r, c)| Op::Csi('H', vec![r, c])),
+        5 => (select("LMST".chars().collect::<Vec<_>>()), count)
+            .prop_map(|(end, n)| Op::Csi(end, vec![n])),
+        3 => (select(vec!['J', 'K']), 0u32..3).prop_map(|(end, n)| Op::Csi(end, vec![n])),
+        1 => (0u32..14, 0u32..26).prop_map(|(top, bottom)| Op::Csi('r', vec![top, bottom])),
+        4 => sgr.prop_map(|p| Op::Csi('m', p)),
+    ]
+}
+
+/// The wide characters that `op` picks from.
+fn is_wide(s: &str) -> bool {
+    s.contains(['中', '文', '한', '😀'])
+}
+
+/// Steps where termelon-vt does not do what the sources in `spec_probes.rs` say.
+fn oracle_is_wrong(op: &Op, t: &Term) -> bool {
+    let here = t.grid[t.cy][t.cx].attr;
+    match op {
+        // It keeps the LCF through EL 1, EL 2, ED 1 and ED 2, which STD-070 resets, and it
+        // has xterm's EL 0, not the one of VTE and kitty.
+        Op::Csi('J' | 'K', _) if t.wrap_pending() => true,
+        // Half of a wide character is erased, as with text below.
+        Op::Csi('J' | 'K', p) => match p[0] {
+            0 => here & ATTR_SPACER != 0,
+            1 => here & ATTR_WIDE != 0,
+            _ => false,
+        },
+        // It keeps the LCF through a DECAWM reset too.
+        Op::Control("\x1b[?7l") => t.wrap_pending(),
+        // A wide character that does not fit in the last column. No source gives the colours
+        // of the blank it leaves there.
+        Op::Text(s) if is_wide(s) && t.cx + 1 == t.cols && !t.wrap_pending() => true,
+        // Text over half a wide character blanks the other half. No source says if that
+        // blank stays bold or underlined: there it does, and here it does not.
+        Op::Text(s) => {
+            let end = usize::from(is_wide(s));
+            let below = (t.cy + 1).min(t.rows - 1);
+            // Without autowrap, a wide character in the last column moves left.
+            let left = t.cx.min(t.cols - 1 - end);
+            [(t.cy, t.cx), (t.cy, left), (below, 0)].iter().any(|&(r, c)| {
+                let row = &t.grid[r][..t.cols];
+                let right = row.get(c + end).is_some_and(|cell| cell.attr & ATTR_WIDE != 0);
+                row[c].attr & ATTR_SPACER != 0 || right
+            })
+        }
+        _ => false,
+    }
+}
+
+/// Steps that reach a bug with an ignored test in `spec_probes.rs` or below.
+fn known_bug(op: &Op, t: &Term) -> bool {
+    let (top, bottom) = t.margins();
+    let region = (top, bottom) != (0, t.rows - 1);
+    match op {
+        Op::Control("\x1bD" | "\x1bE" | "\x1bM") => t.wrap_pending(),
+        Op::Control("\x1b7" | "\x1b8") => true,
+        Op::Csi('L' | 'M', _) => t.cx != 0,
+        Op::Csi('A' | 'B' | 'E' | 'F', _) => region,
+        Op::Csi('r', p) => p[1] as usize > t.rows,
+        _ => false,
+    }
+}
+
+/// Text goes in one character at a time, so that `known_bug` sees each cursor position.
+fn single(op: &Op) -> Vec<Op> {
+    match op {
+        Op::Text(s) => s.chars().map(|c| Op::Text(c.to_string())).collect(),
+        _ => vec![op.clone()],
+    }
+}
+
+/// Runs the steps in both emulators and compares them after each one.
+fn compare(
+    profile: Profile,
+    (cols, rows): (usize, usize),
+    ops: &[Op],
+    skip: impl Fn(&Op, &Term) -> bool,
+) -> Result<(), String> {
+    let mut t = Term::new(cols, rows);
+    let mut e = Emulator::with_profile(profile, cols as u16, rows as u16);
+    e.set_record_events(false);
+    for op in ops {
+        let before = snapshot(&t);
+        for step in single(op) {
+            if oracle_is_wrong(&step, &t) || skip(&step, &t) {
+                continue;
+            }
+            t.feed(&step.bytes());
+            // It fails on a sequence it does not have, so `op` can pick only what both know.
+            e.feed(&step.bytes()).map_err(|e| e.to_string())?;
+        }
+        if let Some(d) = difference(&t, &e) {
+            return Err(format!("after {op:?}: {d}\nbefore: {before}after: {}", snapshot(&t)));
+        }
+    }
+    Ok(())
+}
+
+fn sizes() -> impl Strategy<Value = (usize, usize)> {
+    select(vec![(53, 12), (80, 24)])
+}
+
+proptest! {
+    #![proptest_config(config(600))]
+
+    #[test]
+    fn the_screen_is_the_same_as_in_xterm(size in sizes(), ops in vec(op(), 1..50)) {
+        compare(Profile::xterm(), size, &ops, known_bug).map_err(TestCaseError::fail)?;
+    }
+
+    #[test]
+    fn the_screen_is_the_same_as_in_kitty(size in sizes(), ops in vec(op(), 1..50)) {
+        compare(Profile::kitty(), size, &ops, known_bug).map_err(TestCaseError::fail)?;
+    }
+
+    /// Passes when every difference the fuzzer found is fixed. Then `known_bug` can go.
+    #[test]
+    #[ignore = "BUG(differential): differs from xterm on the steps in known_bug, term.rs:989"]
+    fn no_step_differs_from_xterm(size in sizes(), ops in vec(op(), 1..50)) {
+        compare(Profile::xterm(), size, &ops, |_, _| false).map_err(TestCaseError::fail)?;
+    }
+}

@@ -1,0 +1,1135 @@
+//! What the standards say a terminal does, checked on the grids of the CardputerZero.
+//!
+//! Sources, by the names the tests use:
+//! - ECMA-48, 5th edition: the control functions.
+//! - ECMA-35: escape sequences with intermediate bytes.
+//! - STD-070: DEC STD-070, Video Systems Reference Manual. Its Last Column Flag (LCF) is
+//!   `wrap_pending` here. The operations that reset it are listed in section 5, and in the
+//!   README of <https://github.com/mattiase/wraptest>.
+//! - VT510: the VT510 Video Terminal Programmer Information.
+//! - ctlseqs: XTerm Control Sequences.
+//! - UAX #11, UAX #29 and the Unicode core specification: widths, clusters and UTF-8.
+//! - terminfo: the `xterm-256color` entry. The terminal sets `$TERM` to it, so programs use
+//!   what it lists.
+//!
+//! A test with `#[ignore = "BUG(area): cause"]` states what the standard asks for, and
+//! fails. `cargo test -p cz-term -- --ignored` runs them. Fix the bug, then remove the
+//! attribute; do not change the assertion.
+
+include!("support/crate_root.rs");
+#[allow(dead_code)]
+#[path = "support/screen.rs"]
+mod screen;
+
+use prefs::{calc_geom, Font};
+use screen::{blank, ch, cursor, erased, snapshot, text, wide_pairs};
+use term::{
+    cspec_idx, CmdState, Term, ATTR_BOLD, ATTR_REV, ATTR_SPACER, ATTR_WIDE, MARK_PROMPT, SB_CAP,
+};
+
+/// Every grid the fonts and bars give, from 45x9 to 80x24.
+fn presets() -> Vec<(usize, usize)> {
+    let mut out = Vec::new();
+    for font in (0..prefs::FONT_COUNT).map(Font::from_index) {
+        for (top, bottom) in [(false, false), (false, true), (true, true)] {
+            let g = calc_geom(font, top, bottom);
+            out.push((g.cols, g.rows));
+        }
+    }
+    out.sort_unstable();
+    out.dedup();
+    out
+}
+
+/// `abc…` across a whole row.
+fn line(cols: usize) -> String {
+    ('a'..='z').cycle().take(cols).collect()
+}
+
+fn last(cols: usize) -> char {
+    line(cols).chars().last().unwrap()
+}
+
+/// Every row full of `=`, then row 1 full of letters, so the cursor is in the last column
+/// of row 1 with a wrap pending.
+fn at_margin(cols: usize, rows: usize) -> Term {
+    let mut t = Term::new(cols, rows);
+    for r in 1..=rows {
+        t.feed(format!("\x1b[{r};1H{}", "=".repeat(cols)).as_bytes());
+    }
+    t.feed(format!("\x1b[2;1H{}", line(cols)).as_bytes());
+    assert_eq!(cursor(&t), (cols - 1, 1, true), "a full row leaves a wrap pending");
+    t
+}
+
+fn on_every_grid(check: impl Fn(usize, usize)) {
+    for (cols, rows) in presets() {
+        check(cols, rows);
+    }
+}
+
+/// Feeds `op` at the margin of every grid, checks the screen, then checks that `Z` goes to
+/// the last column and not to the next row: `op` ended the pending wrap in place.
+fn resets_wrap_in_place(op: &str, check: impl Fn(&Term, usize, usize)) {
+    on_every_grid(|cols, rows| {
+        let mut t = at_margin(cols, rows);
+        t.feed(op.as_bytes());
+        check(&t, cols, rows);
+        assert_eq!(cursor(&t), (cols - 1, 1, false), "{op:?}\n{}", snapshot(&t));
+        t.feed(b"Z");
+        assert_eq!(ch(&t, 1, cols - 1), 'Z', "{op:?}\n{}", snapshot(&t));
+        assert_eq!(cursor(&t), (cols - 1, 1, true));
+    });
+}
+
+/// Feeds `op` at the margin of every grid and checks that nothing at all changed, and that
+/// `Z` still wraps.
+fn changes_nothing(op: &str) {
+    on_every_grid(|cols, rows| {
+        let mut t = at_margin(cols, rows);
+        let before = snapshot(&t);
+        t.feed(op.as_bytes());
+        assert_eq!(snapshot(&t), before, "{op:?}");
+        t.feed(b"Z");
+        assert_eq!((ch(&t, 1, cols - 1), ch(&t, 2, 0)), (last(cols), 'Z'), "{op:?}");
+    });
+}
+
+#[test]
+fn the_presets_are_the_grids_the_screen_can_have() {
+    let all = presets();
+    for size in [(53, 12), (53, 13), (53, 14), (53, 15), (45, 11), (80, 24)] {
+        assert!(all.contains(&size), "{size:?} not in {all:?}");
+    }
+}
+
+// The pending wrap: erasing.
+
+/// EL 0 with a wrap pending does nothing.
+///
+/// STD-070 and xterm erase the last column and reset the LCF. VTE and kitty do not: GNU
+/// grep sends EL 0 after each colour change (<https://bugzilla.gnome.org/show_bug.cgi?id=740789>),
+/// and TUIs end a line with it, so each row that is exactly full would lose its last
+/// character. With 45 or 53 columns that is common, so this terminal follows VTE and kitty.
+#[test]
+#[ignore = "BUG(wrap): EL 0 erases the last column with a wrap pending, term.rs:1085"]
+fn el0_with_a_wrap_pending_does_nothing() {
+    changes_nothing("\x1b[K");
+    changes_nothing("\x1b[0K");
+}
+
+/// ECMA-48 8.3.41: EL 0 without a wrap pending does erase the last column.
+#[test]
+fn el0_in_the_last_column_erases_it() {
+    on_every_grid(|cols, rows| {
+        let mut t = at_margin(cols, rows);
+        t.feed(format!("\x1b[2;{cols}H\x1b[K").as_bytes());
+        assert_eq!(text(&t, 1), line(cols - 1));
+        assert_eq!(cursor(&t), (cols - 1, 1, false));
+    });
+}
+
+/// ECMA-48 8.3.41: EL 1 erases up to and with the cursor. STD-070: EL resets the LCF.
+#[test]
+#[ignore = "BUG(wrap): EL 1 keeps wrap_pending, term.rs:1087"]
+fn el1_erases_the_row_and_resets_the_wrap() {
+    resets_wrap_in_place("\x1b[1K", |t, cols, _| {
+        assert!(blank(t, 1, 0, cols));
+        assert_eq!((text(t, 0), text(t, 2)), ("=".repeat(cols), "=".repeat(cols)));
+    });
+}
+
+/// ECMA-48 8.3.41: EL 2 erases the row. STD-070: EL resets the LCF.
+#[test]
+#[ignore = "BUG(wrap): EL 2 keeps wrap_pending, term.rs:1089"]
+fn el2_erases_the_row_and_resets_the_wrap() {
+    resets_wrap_in_place("\x1b[2K", |t, cols, _| {
+        assert!(blank(t, 1, 0, cols));
+        assert_eq!((text(t, 0), text(t, 2)), ("=".repeat(cols), "=".repeat(cols)));
+    });
+}
+
+/// ECMA-48 8.3.41 defines 0, 1 and 2. A value that is not defined does nothing.
+#[test]
+#[ignore = "BUG(erase): EL with an unknown value erases the row, term.rs:1088"]
+fn el_with_an_unknown_value_does_nothing() {
+    changes_nothing("\x1b[99K");
+    changes_nothing("\x1b[3K");
+}
+
+/// ECMA-48 8.3.39: ED 0 erases from the cursor on. STD-070: ED resets the LCF. xterm and
+/// VTE do both. kitty erases only the rows below, as for EL 0.
+#[test]
+#[ignore = "BUG(wrap): ED 0 keeps wrap_pending, term.rs:1071"]
+fn ed0_erases_from_the_last_column_and_resets_the_wrap() {
+    resets_wrap_in_place("\x1b[J", |t, cols, rows| {
+        assert_eq!((text(t, 0), text(t, 1)), ("=".repeat(cols), line(cols - 1)));
+        assert!((2..rows).all(|r| blank(t, r, 0, cols)));
+    });
+}
+
+/// ECMA-48 8.3.39 and STD-070, as for ED 0.
+#[test]
+#[ignore = "BUG(wrap): ED 1 keeps wrap_pending, term.rs:1073"]
+fn ed1_erases_up_to_the_cursor_and_resets_the_wrap() {
+    resets_wrap_in_place("\x1b[1J", |t, cols, rows| {
+        assert!((0..=1).all(|r| blank(t, r, 0, cols)));
+        assert!((2..rows).all(|r| text(t, r) == "=".repeat(cols)));
+    });
+}
+
+/// ECMA-48 8.3.39 and STD-070, as for ED 0. The cursor stays.
+#[test]
+#[ignore = "BUG(wrap): ED 2 keeps wrap_pending, term.rs:1078"]
+fn ed2_erases_the_screen_and_resets_the_wrap() {
+    resets_wrap_in_place("\x1b[2J", |t, cols, rows| {
+        assert!((0..rows).all(|r| blank(t, r, 0, cols)));
+    });
+}
+
+/// ctlseqs: ED 3 erases the saved lines. It touches neither the screen nor the wrap.
+#[test]
+fn ed3_erases_only_the_scrollback() {
+    on_every_grid(|cols, rows| {
+        let mut t = Term::new(cols, rows);
+        t.feed("x\r\n".repeat(rows + 5).as_bytes());
+        t.feed(line(cols).as_bytes());
+        assert!(t.sb_count() > 0);
+        let before = snapshot(&t);
+        t.feed(b"\x1b[3J");
+        assert_eq!((t.sb_count(), snapshot(&t)), (0, before));
+    });
+    changes_nothing("\x1b[3J");
+}
+
+/// ctlseqs: ED 3 erases the saved lines, and the alternate screen has none.
+#[test]
+#[ignore = "BUG(erase): ED 3 on the alternate screen clears it, term.rs:1066"]
+fn ed3_leaves_the_alternate_screen_alone() {
+    let mut t = Term::new(53, 12);
+    t.feed(b"\x1b[?1049hkeep\x1b[3J");
+    assert_eq!(text(&t, 0), "keep");
+}
+
+/// ECMA-48 8.3.39 defines 0, 1 and 2, and ctlseqs adds 3. Other values do nothing.
+#[test]
+#[ignore = "BUG(erase): ED with an unknown value clears the screen, term.rs:1074"]
+fn ed_with_an_unknown_value_does_nothing() {
+    changes_nothing("\x1b[99J");
+}
+
+/// ECMA-48 8.3.38: ECH erases from the cursor on. STD-070: ECH resets the LCF.
+#[test]
+#[ignore = "BUG(wrap): ECH keeps wrap_pending, term.rs:1095"]
+fn ech_erases_the_last_column_and_resets_the_wrap() {
+    resets_wrap_in_place("\x1b[X", |t, cols, _| assert_eq!(text(t, 1), line(cols - 1)));
+}
+
+/// ECMA-48 8.3.26: DCH takes out the character at the cursor. STD-070: DCH resets the LCF.
+#[test]
+#[ignore = "BUG(wrap): DCH keeps wrap_pending, term.rs:1121"]
+fn dch_deletes_the_last_column_and_resets_the_wrap() {
+    resets_wrap_in_place("\x1b[P", |t, cols, _| assert_eq!(text(t, 1), line(cols - 1)));
+}
+
+/// ECMA-48 8.3.64: ICH puts a blank at the cursor. STD-070: ICH resets the LCF.
+#[test]
+#[ignore = "BUG(wrap): ICH keeps wrap_pending, term.rs:1113"]
+fn ich_blanks_the_last_column_and_resets_the_wrap() {
+    resets_wrap_in_place("\x1b[@", |t, cols, _| assert_eq!(text(t, 1), line(cols - 1)));
+}
+
+// The pending wrap: moving.
+
+/// STD-070: BS and CUB reset the LCF and move left from the last column.
+#[test]
+fn bs_and_cub_move_left_from_the_last_column() {
+    for op in ["\x08", "\x1b[D", "\x1b[?45l\x08", "\x1b[?45l\x1b[D"] {
+        on_every_grid(|cols, rows| {
+            let mut t = at_margin(cols, rows);
+            t.feed(op.as_bytes());
+            assert_eq!(cursor(&t), (cols - 2, 1, false), "{op:?}");
+            t.feed(b"Z");
+            assert_eq!((ch(&t, 1, cols - 2), ch(&t, 1, cols - 1)), ('Z', last(cols)));
+        });
+    }
+}
+
+/// ctlseqs mode 45, reverse wrap: a step back from a pending wrap stays in the last
+/// column. esctest2 has the same rule in `test_BS_ReverseWrapStartingInDoWrapPosition`.
+#[test]
+#[ignore = "BUG(modes): reverse wrap (?45) is not supported, term.rs:1015"]
+fn reverse_wrap_steps_back_onto_the_last_column() {
+    resets_wrap_in_place("\x1b[?45h\x08", |_, _, _| {});
+    resets_wrap_in_place("\x1b[?45h\x1b[D", |_, _, _| {});
+}
+
+/// ctlseqs mode 45: at the left edge of a wrapped line, BS goes back to the row above.
+#[test]
+#[ignore = "BUG(modes): reverse wrap (?45) is not supported, term.rs:1015"]
+fn reverse_wrap_goes_back_over_a_soft_wrap() {
+    on_every_grid(|cols, rows| {
+        let mut t = Term::new(cols, rows);
+        t.feed(format!("\x1b[?45h{}Q\x08\x08", line(cols)).as_bytes());
+        assert_eq!((t.cx, t.cy), (cols - 1, 0));
+    });
+}
+
+/// STD-070: HT resets the LCF, and there is no tab stop after the last column. xterm
+/// keeps the LCF here; the VT220 and VT100 do not.
+#[test]
+fn ht_stays_in_the_last_column_and_resets_the_wrap() {
+    resets_wrap_in_place("\t", |t, cols, _| assert_eq!(text(t, 1), line(cols)));
+}
+
+/// STD-070: CR resets the LCF.
+#[test]
+fn cr_goes_to_the_first_column() {
+    on_every_grid(|cols, rows| {
+        let mut t = at_margin(cols, rows);
+        t.feed(b"\r");
+        assert_eq!(cursor(&t), (0, 1, false));
+        t.feed(b"Z");
+        assert_eq!((ch(&t, 1, 0), ch(&t, 1, cols - 1)), ('Z', last(cols)));
+    });
+}
+
+/// Feeds `op` at the margin, then `Z`, and checks where both leave the cursor.
+fn moves_to(op: &str, to: (usize, usize)) {
+    on_every_grid(|cols, rows| {
+        let mut t = at_margin(cols, rows);
+        let x = if to.0 == usize::MAX { cols - 1 } else { to.0 };
+        t.feed(op.as_bytes());
+        assert_eq!(cursor(&t), (x, to.1, false), "{op:?}\n{}", snapshot(&t));
+        t.feed(b"Z");
+        assert_eq!(ch(&t, to.1, x), 'Z', "{op:?}\n{}", snapshot(&t));
+    });
+}
+
+const LAST: usize = usize::MAX;
+
+/// STD-070: LF, VT and FF reset the LCF and keep the column.
+#[test]
+fn lf_vt_and_ff_keep_the_column_and_reset_the_wrap() {
+    for op in ["\n", "\x0b", "\x0c"] {
+        moves_to(op, (LAST, 2));
+    }
+}
+
+/// STD-070: IND resets the LCF, as LF does.
+#[test]
+#[ignore = "BUG(wrap): IND keeps wrap_pending, term.rs:1221"]
+fn ind_keeps_the_column_and_resets_the_wrap() {
+    moves_to("\x1bD", (LAST, 2));
+}
+
+/// STD-070: NEL resets the LCF. With the wrap still pending, the text after it goes one
+/// row too far.
+#[test]
+#[ignore = "BUG(wrap): NEL keeps wrap_pending, term.rs:1229"]
+fn nel_starts_the_next_row_and_resets_the_wrap() {
+    moves_to("\x1bE", (0, 2));
+}
+
+/// STD-070: RI resets the LCF.
+#[test]
+#[ignore = "BUG(wrap): RI keeps wrap_pending, term.rs:1222"]
+fn ri_goes_up_and_resets_the_wrap() {
+    moves_to("\x1bM", (LAST, 0));
+}
+
+/// STD-070: the cursor moves and DECSTBM reset the LCF, also when the cursor stays.
+#[test]
+fn cursor_moves_reset_the_wrap() {
+    for (op, to) in [
+        ("\x1b[A", (LAST, 0)),
+        ("\x1b[B", (LAST, 2)),
+        ("\x1b[C", (LAST, 1)),
+        ("\x1b[E", (0, 2)),
+        ("\x1b[F", (0, 0)),
+        ("\x1b[G", (0, 1)),
+        ("\x1b[999G", (LAST, 1)),
+        ("\x1b[d", (LAST, 0)),
+        ("\x1b[2;999H", (LAST, 1)),
+        ("\x1b[r", (0, 0)),
+    ] {
+        moves_to(op, to);
+    }
+}
+
+/// STD-070 lists what resets the LCF, and these are not on the list.
+#[test]
+fn other_controls_keep_the_wrap() {
+    for op in ["\0", "\x07", "\x1b[m", "\x1b[1;31m\x1b[m", "\x1b7", "\x1b[6n", "\x1b[?25h"] {
+        changes_nothing(op);
+    }
+}
+
+/// STD-070: resetting DECAWM resets the LCF, so setting it again does not bring the wrap
+/// back.
+#[test]
+#[ignore = "BUG(wrap): DECAWM reset keeps wrap_pending, term.rs:1013"]
+fn decawm_reset_ends_the_pending_wrap() {
+    resets_wrap_in_place("\x1b[?7l\x1b[?7h", |_, _, _| {});
+}
+
+/// VT510 DECAWM: with autowrap off, characters past the margin replace the last column.
+#[test]
+fn autowrap_off_overwrites_the_last_column() {
+    on_every_grid(|cols, rows| {
+        let mut t = Term::new(cols, rows);
+        t.feed(format!("\x1b[?7l{}XYZ", line(cols)).as_bytes());
+        assert_eq!(text(&t, 0), line(cols - 1) + "Z");
+        assert_eq!((t.cx, t.cy), (cols - 1, 0));
+    });
+}
+
+/// STD-070: CPR gives the last column with a wrap pending, not the one after it.
+#[test]
+fn cpr_with_a_wrap_pending_reports_the_last_column() {
+    on_every_grid(|cols, rows| {
+        let mut t = at_margin(cols, rows);
+        t.feed(b"\x1b[6n");
+        assert_eq!(String::from_utf8_lossy(&t.replies), format!("\x1b[2;{cols}R"));
+    });
+}
+
+// Saving the cursor.
+
+/// STD-070 and VT510 DECSC: the LCF is saved and restored.
+#[test]
+#[ignore = "BUG(cursor): DECRC drops the saved wrap_pending, term.rs:1219"]
+fn decrc_restores_the_pending_wrap() {
+    changes_nothing("\x1b7\x1b[4;4H\x1b8");
+}
+
+/// VT510 DECSC: the character attributes and the character set are saved too.
+/// terminfo lists these as `sc` and `rc`.
+#[test]
+#[ignore = "BUG(cursor): DECSC saves only the position, term.rs:1212"]
+fn decrc_restores_the_colours_and_the_character_set() {
+    let mut t = Term::new(53, 12);
+    t.feed(b"\x1b[1;31m\x1b7\x1b[0;44m\x1b(0\x1b8q");
+    let cell = t.grid[0][0];
+    assert_eq!((cell.ch, cell.fg, cell.attr), ('q' as u32, cspec_idx(1), ATTR_BOLD));
+    assert!(erased(&t.grid[0][1], term::CSPEC_DEF_BG));
+}
+
+/// ctlseqs: the normal and the alternate screen each have a saved cursor.
+#[test]
+#[ignore = "BUG(cursor): one saved cursor for both screens, term.rs:1213"]
+fn each_screen_has_its_own_saved_cursor() {
+    let mut t = Term::new(53, 12);
+    t.feed(b"\x1b[3;10H\x1b7\x1b[?1047h\x1b[6;20H\x1b7\x1b[?1047l\x1b[H\x1b8");
+    assert_eq!((t.cx, t.cy), (9, 2));
+    t.feed(b"\x1b[?1047h\x1b[H\x1b8");
+    assert_eq!((t.cx, t.cy), (19, 5));
+}
+
+/// ctlseqs mode 1049 saves the cursor as DECSC does, so the wrap comes back with it: a
+/// pager opened and closed on a full row must not lose the row's last character.
+#[test]
+#[ignore = "BUG(cursor): leaving the alternate screen drops wrap_pending, term.rs:690"]
+fn the_alternate_screen_gives_the_pending_wrap_back() {
+    changes_nothing("\x1b[?1049h\x1b[2J\x1b[Hpager\x1b[?1049l");
+}
+
+/// VT510 DECRC: with nothing saved, the cursor goes home.
+#[test]
+fn decrc_without_a_save_goes_home() {
+    let mut t = Term::new(53, 12);
+    t.feed(b"\x1b[5;5H\x1b8");
+    assert_eq!(cursor(&t), (0, 0, false));
+}
+
+// Wide characters and clusters.
+
+/// UAX #11: a CJK character is two cells. It fits in the last two columns, and leaves a
+/// wrap pending there.
+#[test]
+fn a_wide_character_fits_in_the_last_two_columns() {
+    on_every_grid(|cols, rows| {
+        let mut t = Term::new(cols, rows);
+        t.feed(format!("\x1b[1;{}H中", cols - 1).as_bytes());
+        assert_eq!(ch(&t, 0, cols - 2), '中');
+        assert_eq!(t.grid[0][cols - 2].attr & ATTR_WIDE, ATTR_WIDE);
+        assert_eq!(t.grid[0][cols - 1].attr & ATTR_SPACER, ATTR_SPACER);
+        assert_eq!(cursor(&t), (cols - 1, 0, true));
+        t.feed("文".as_bytes());
+        assert_eq!((ch(&t, 1, 0), cursor(&t)), ('文', (2, 1, false)));
+        assert!(t.row_wrapped[0]);
+        wide_pairs(&t).unwrap();
+    });
+}
+
+/// UAX #11 and DECAWM: one column is too small, so the character goes to the next row
+/// whole, and the last column stays blank.
+#[test]
+fn a_wide_character_wraps_whole_from_the_last_column() {
+    on_every_grid(|cols, rows| {
+        let mut t = Term::new(cols, rows);
+        t.feed(format!("{}中", line(cols - 1)).as_bytes());
+        assert_eq!(text(&t, 0), line(cols - 1));
+        assert!(blank(&t, 0, cols - 1, cols));
+        assert_eq!((ch(&t, 1, 0), cursor(&t)), ('中', (2, 1, false)));
+        assert!(t.row_wrapped[0]);
+        wide_pairs(&t).unwrap();
+    });
+}
+
+/// The column that is too small is not part of the text. An old character that stays there
+/// shows up in the middle of the line, on the screen and in copied text.
+#[test]
+#[ignore = "BUG(wide): the column a wide character skips keeps its old text, term.rs:565"]
+fn the_column_a_wide_character_skips_is_blanked() {
+    on_every_grid(|cols, rows| {
+        let mut t = Term::new(cols, rows);
+        t.feed(format!("{}\x1b[1;{cols}H中", "=".repeat(cols)).as_bytes());
+        assert_eq!(text(&t, 0), "=".repeat(cols - 1), "{}", snapshot(&t));
+    });
+}
+
+/// UAX #11: the skipped column is there for the layout only, so copied text has no space.
+#[test]
+#[ignore = "BUG(wide): copied text has a space where a wide character wrapped, term.rs:764"]
+fn copied_text_has_no_gap_where_a_wide_character_wrapped() {
+    let mut t = Term::new(53, 12);
+    let long = line(52) + "中文";
+    t.feed(long.as_bytes());
+    assert_eq!(t.extract_clean_span(0, 1, 0, None, None).unwrap().trim_end(), long);
+}
+
+/// With DECAWM off terminals differ: xterm drops the character and kitty moves it left.
+/// Both keep it on the row and never leave half of it.
+#[test]
+fn a_wide_character_in_the_last_column_without_autowrap_is_safe() {
+    on_every_grid(|cols, rows| {
+        for x in [cols - 1, cols] {
+            let mut t = Term::new(cols, rows);
+            t.feed(format!("\x1b[?7l\x1b[1;{x}H中文x").as_bytes());
+            wide_pairs(&t).unwrap();
+            assert_eq!((t.cy, text(&t, 1)), (0, String::new()));
+        }
+    });
+}
+
+/// `中` in columns 4 and 5 of `....中....`, then `op`. Whatever part of the character is
+/// gone takes the rest with it: half a character cannot be shown (UAX #11), and xterm, VTE
+/// and kitty all blank the other half.
+fn no_half_is_left(op: &str) {
+    let mut t = Term::new(53, 12);
+    t.feed("....中....".as_bytes());
+    t.feed(op.as_bytes());
+    wide_pairs(&t).unwrap_or_else(|e| panic!("{op:?}: {e}\n{}", snapshot(&t)));
+    assert!(!text(&t, 0).contains('中'), "{op:?}\n{}", snapshot(&t));
+}
+
+#[test]
+fn printing_over_half_a_wide_character_blanks_the_other_half() {
+    for op in ["\x1b[1;5Hx", "\x1b[1;6Hx", "\x1b[1;4H文", "\x1b[1;6H文"] {
+        no_half_is_left(op);
+    }
+}
+
+#[test]
+#[ignore = "BUG(wide): clear_region leaves half a wide character, term.rs:385"]
+fn ech_over_half_a_wide_character_blanks_the_other_half() {
+    for op in ["\x1b[1;5H\x1b[X", "\x1b[1;6H\x1b[X", "\x1b[1;1H\x1b[5X"] {
+        no_half_is_left(op);
+    }
+}
+
+#[test]
+#[ignore = "BUG(wide): clear_region leaves half a wide character, term.rs:385"]
+fn el_and_ed_through_a_wide_character_blank_both_halves() {
+    for op in ["\x1b[1;6H\x1b[K", "\x1b[1;5H\x1b[1K", "\x1b[1;6H\x1b[J", "\x1b[1;5H\x1b[1J"] {
+        no_half_is_left(op);
+    }
+}
+
+#[test]
+#[ignore = "BUG(wide): ICH and DCH split wide characters, term.rs:1111 and term.rs:1119"]
+fn ich_and_dch_through_a_wide_character_blank_both_halves() {
+    for op in ["\x1b[1;6H\x1b[@", "\x1b[1;6H\x1b[P", "\x1b[1;5H\x1b[P", "\x1b[1;1H\x1b[48@"] {
+        no_half_is_left(op);
+    }
+}
+
+/// UAX #29: a combining mark belongs to the character before it. With a wrap pending that
+/// is the last column, so nothing moves.
+#[test]
+fn zero_width_characters_do_not_wrap() {
+    for mark in ["\u{301}", "\u{fe0f}", "\u{200d}"] {
+        changes_nothing(mark);
+    }
+}
+
+/// UAX #29: the mark stays with its character, so text that is copied or saved has it. The
+/// same goes for Thai, Hindi and file names in NFD.
+#[test]
+#[ignore = "BUG(grapheme): zero-width characters are dropped, term.rs:550"]
+fn combining_marks_stay_with_their_character() {
+    for s in ["e\u{301}", "❤\u{fe0f}", "กี่"] {
+        let mut t = Term::new(53, 12);
+        t.feed(s.as_bytes());
+        assert_eq!(t.extract_clean_span(0, 0, 0, None, None).unwrap().trim_end(), s);
+    }
+}
+
+// Background colour erase and attributes.
+
+/// Rows of `=`, then the pen: bold, underlined, struck through, red on blue, in a link.
+fn with_a_loud_pen(rows: usize) -> Term {
+    let mut t = Term::new(53, rows);
+    for r in 1..=rows {
+        t.feed(format!("\x1b[{r};1H{}", "=".repeat(53)).as_bytes());
+    }
+    t.feed(b"\x1b]8;;http://10.55.0.1/\x1b\\\x1b[1;4;9;31;44m");
+    t
+}
+
+/// ctlseqs and terminfo `bce`: a blank from an erase or a scroll has the current background
+/// and nothing else of the pen.
+#[test]
+fn blanks_take_only_the_background_of_the_pen() {
+    // The sequence, then the rows and columns it leaves blank.
+    let cases: [(&str, std::ops::Range<usize>, std::ops::Range<usize>); 13] = [
+        ("\x1b[3;10H\x1b[K", 2..3, 9..53),
+        ("\x1b[3;10H\x1b[1K", 2..3, 0..10),
+        ("\x1b[3;10H\x1b[2K", 2..3, 0..53),
+        ("\x1b[3;10H\x1b[J", 3..12, 0..53),
+        ("\x1b[3;10H\x1b[1J", 0..2, 0..53),
+        ("\x1b[2J", 0..12, 0..53),
+        ("\x1b[3;10H\x1b[4X", 2..3, 9..13),
+        ("\x1b[3;10H\x1b[4@", 2..3, 9..13),
+        ("\x1b[3;10H\x1b[4P", 2..3, 49..53),
+        ("\x1b[3;1H\x1b[2L", 2..4, 0..53),
+        ("\x1b[3;1H\x1b[2M", 10..12, 0..53),
+        ("\x1b[2S", 10..12, 0..53),
+        ("\x1b[2T", 0..2, 0..53),
+    ];
+    for (op, rows, cols) in cases {
+        let mut t = with_a_loud_pen(12);
+        t.feed(op.as_bytes());
+        for r in rows {
+            let clean = t.grid[r][cols.clone()].iter().all(|c| erased(c, cspec_idx(4)));
+            assert!(clean, "{op:?} row {r}\n{}", snapshot(&t));
+        }
+    }
+    for op in ["\x1b[12;1H\n", "\x1b[12;1H\x1bD", "\x1b[12;1H\x1bE"] {
+        let mut t = with_a_loud_pen(12);
+        t.feed(op.as_bytes());
+        assert!(t.grid[11][..53].iter().all(|c| erased(c, cspec_idx(4))), "{op:?}");
+    }
+    let mut t = with_a_loud_pen(12);
+    t.feed(b"\x1b[H\x1bM");
+    assert!(t.grid[0][..53].iter().all(|c| erased(c, cspec_idx(4))));
+}
+
+/// ctlseqs, as xterm does it: reverse video does not swap the colours of an erase. The
+/// blank has the background as set, and is not reversed.
+#[test]
+fn reverse_video_does_not_reach_blanks() {
+    for op in ["\x1b[2K", "\x1b[2J", "\x1b[53X", "\x1b[1L"] {
+        let mut t = Term::new(53, 12);
+        t.feed(format!("\x1b[7;31;44mX\r{op}").as_bytes());
+        assert_eq!(t.grid[0][0].attr & ATTR_REV, 0, "{op:?}");
+        assert!(t.grid[0][..53].iter().all(|c| erased(c, cspec_idx(4))), "{op:?}");
+    }
+}
+
+/// ECMA-48 8.3.117: an SGR takes as many parameters as it is given, and xterm takes 30.
+/// This one sets three RGB colours and some styles, as TUIs do.
+#[test]
+#[ignore = "BUG(parser): a CSI is cut after 63 bytes and still runs, term.rs:155"]
+fn a_long_sgr_is_used_whole() {
+    let sgr = "0;38;2;255;255;255;48;2;128;128;128;58;2;200;200;200;1;3;4;9;53;38;5;196";
+    let mut t = Term::new(53, 12);
+    t.feed(format!("\x1b[{sgr}mX").as_bytes());
+    assert_eq!(t.grid[0][0].fg, cspec_idx(196), "{}", snapshot(&t));
+}
+
+// Margins and origin mode.
+
+/// Rows `0`, `1`, `2`… with the scroll region on rows 3 to 8, and the cursor at home.
+fn with_margins(rows: usize) -> Term {
+    let mut t = Term::new(53, rows);
+    for r in 0..rows {
+        t.feed(format!("\x1b[{};1H{r}", r + 1).as_bytes());
+    }
+    t.feed(b"\x1b[3;8r");
+    assert_eq!((t.margins(), cursor(&t)), ((2, 7), (0, 0, false)));
+    t
+}
+
+/// VT510 DECSTBM: the top must be above the bottom, or nothing happens.
+#[test]
+fn decstbm_ignores_an_empty_region() {
+    for op in ["\x1b[5;5r", "\x1b[8;3r"] {
+        let mut t = with_margins(12);
+        t.feed(format!("\x1b[4;4H{op}").as_bytes());
+        assert_eq!((t.margins(), cursor(&t)), ((2, 7), (3, 3, false)), "{op:?}");
+    }
+}
+
+/// VT510 DECSTBM: the largest region is the page, so a larger bottom means the last row.
+/// Programs send `CSI 1 ; 999 r` for "everything".
+#[test]
+#[ignore = "BUG(margins): DECSTBM with a bottom past the screen is ignored, term.rs:1128"]
+fn decstbm_limits_the_bottom_to_the_screen() {
+    let mut t = with_margins(12);
+    t.feed(b"\x1b[2;999r");
+    assert_eq!(t.margins(), (1, 11));
+}
+
+/// ECMA-48 8.3.67 and 8.3.32, and VT510: IL and DL outside the margins do nothing.
+#[test]
+fn il_and_dl_outside_the_margins_do_nothing() {
+    for row in [1, 2, 9, 12] {
+        for op in ["\x1b[L", "\x1b[M", "\x1b[99L", "\x1b[99M"] {
+            let mut t = with_margins(12);
+            t.feed(format!("\x1b[{row};4H").as_bytes());
+            let before = snapshot(&t);
+            t.feed(op.as_bytes());
+            assert_eq!(snapshot(&t), before, "{op:?} on row {row}");
+        }
+    }
+}
+
+#[test]
+fn il_and_dl_move_only_the_rows_inside_the_margins() {
+    let rows = |t: &Term| (0..12).map(|r| text(t, r)).collect::<Vec<_>>().join(",");
+    let mut t = with_margins(12);
+    t.feed(b"\x1b[4;1H\x1b[2L");
+    assert_eq!(rows(&t), "0,1,2,,,3,4,5,8,9,10,11");
+    let mut t = with_margins(12);
+    t.feed(b"\x1b[4;1H\x1b[2M");
+    assert_eq!(rows(&t), "0,1,2,5,6,7,,,8,9,10,11");
+}
+
+/// VT510 IL and DL: the cursor goes to the first column.
+#[test]
+#[ignore = "BUG(margins): IL and DL keep the column, term.rs:1097"]
+fn il_and_dl_go_to_the_first_column() {
+    for op in ["\x1b[L", "\x1b[M"] {
+        let mut t = with_margins(12);
+        t.feed(format!("\x1b[4;20H{op}").as_bytes());
+        assert_eq!(cursor(&t), (0, 3, false), "{op:?}");
+    }
+}
+
+/// VT510 CUU, CUD, CNL and CPL: a move that starts on the inner side of a margin stops
+/// at it.
+#[test]
+#[ignore = "BUG(margins): CUU, CUD, CNL and CPL ignore the margins, term.rs:1025"]
+fn vertical_moves_stop_at_the_margins() {
+    for (from, op, to) in [
+        (5, "\x1b[99A", 3),
+        (5, "\x1b[99F", 3),
+        (12, "\x1b[99A", 3),
+        (5, "\x1b[99B", 8),
+        (5, "\x1b[99E", 8),
+        (1, "\x1b[99B", 8),
+    ] {
+        let mut t = with_margins(12);
+        t.feed(format!("\x1b[{from};1H{op}").as_bytes());
+        assert_eq!(t.cy + 1, to, "{op:?} from row {from}");
+    }
+}
+
+/// VT510 CUU and CUD: a cursor already past the margin moves on to the edge of the screen.
+#[test]
+fn vertical_moves_outside_the_margins_reach_the_edge() {
+    for (from, op, to) in [(2, "\x1b[99A", 1), (9, "\x1b[99B", 12), (10, "\x1b[A", 9)] {
+        let mut t = with_margins(12);
+        t.feed(format!("\x1b[{from};1H{op}").as_bytes());
+        assert_eq!(t.cy + 1, to, "{op:?} from row {from}");
+    }
+}
+
+/// VT510 DECOM: rows count from the top margin, the cursor cannot leave the region, and
+/// CPR reports the same numbers. Setting and resetting the mode homes the cursor.
+#[test]
+#[ignore = "BUG(modes): origin mode (?6) is not supported, term.rs:1015"]
+fn origin_mode_addresses_the_region() {
+    let mut t = with_margins(12);
+    t.feed(b"\x1b[?6h");
+    assert_eq!(cursor(&t), (0, 2, false));
+    t.feed(b"\x1b[99;5H\x1b[6n");
+    assert_eq!((t.cx, t.cy), (4, 7));
+    assert_eq!(String::from_utf8_lossy(&t.replies), "\x1b[6;5R");
+    t.feed(b"\x1b[?6l");
+    assert_eq!(cursor(&t), (0, 0, false));
+}
+
+/// VT510 IND and DECSTBM: a line feed below the region moves down, and stops on the last
+/// row without a scroll.
+#[test]
+fn a_line_feed_below_the_margins_does_not_scroll() {
+    let mut t = with_margins(12);
+    t.feed(b"\x1b[11;1H\n\n\n");
+    assert_eq!((t.cy, text(&t, 11), text(&t, 2)), (11, "11".into(), "2".into()));
+}
+
+/// ctlseqs, as xterm, VTE and kitty do it: rows that scroll off a region that starts on the
+/// first row are saved, also when a status line below keeps still. `apt` draws its progress
+/// bar this way.
+#[test]
+#[ignore = "BUG(scrollback): a region with a footer scrolls without saving, term.rs:429"]
+fn rows_scrolled_off_above_a_footer_are_saved() {
+    let mut t = Term::new(53, 12);
+    t.feed(b"\x1b[1;11r");
+    t.feed((0..30).map(|n| format!("line {n}\r\n")).collect::<String>().as_bytes());
+    assert_eq!(t.sb_count(), 20);
+    assert_eq!(t.vrow(0).unwrap().cells[5].ch, '0' as u32);
+}
+
+// The alternate screen and the command marks.
+
+/// ctlseqs: the alternate screen has no saved lines, and the normal screen is as it was.
+#[test]
+fn the_alternate_screen_leaves_the_normal_one_alone() {
+    on_every_grid(|cols, rows| {
+        let mut t = Term::new(cols, rows);
+        t.feed(b"\x1b]133;A\x07$ \x1b]133;B\x07less x\r\n\x1b]133;C\x07");
+        t.feed("out\r\n".repeat(rows).as_bytes());
+        let state = |t: &Term| (snapshot(t), t.sb_count(), t.row_marks, t.row_cmd_id, t.cmds.len());
+        let before = state(&t);
+        t.feed(b"\x1b[?1049h");
+        t.feed("alt\r\n".repeat(rows * 3).as_bytes());
+        t.feed(b"\x1b]133;A\x07\x1b[2J\x1b[5S\x1b[5T\x1b[3;5r\x1b[H\x1b[9M\x1b[r");
+        t.feed(b"\x1b[?1049l");
+        assert_eq!(state(&t), before);
+        assert_eq!(t.cmds[0].state, CmdState::Running);
+        t.feed(b"\r\n\x1b]133;D;0\x07\x1b]133;A\x07");
+        assert_eq!((t.cmds.len(), t.row_marks[t.cy] & MARK_PROMPT), (2, MARK_PROMPT));
+    });
+}
+
+/// VT510 RIS goes back to the state after power-up, which is the normal screen. The
+/// terminal gives the two screens different sizes, so the size has to change back as well,
+/// or the last rows are behind the soft keys.
+#[test]
+#[ignore = "BUG(reset): RIS leaves the alternate screen without its resize, term.rs:482"]
+fn ris_on_the_alternate_screen_gives_the_normal_size_back() {
+    let mut t = Term::new(53, 13);
+    t.screen_sizes = Some([(53, 13), (53, 14)]);
+    t.feed(b"\x1b[?1049h");
+    assert_eq!(t.rows, 14);
+    t.alt_changed = false;
+    t.feed(b"\x1bc");
+    assert_eq!((t.in_alt, t.rows, t.alt_changed), (false, 13, true));
+}
+
+/// VT510 DECSTR: a soft reset ends insert mode, the margins and the colours, and shows the
+/// cursor. terminfo has it in `is2` and `rs2`, so `tput init` and `tput reset` rely on it.
+#[test]
+#[ignore = "BUG(reset): DECSTR (CSI ! p) is not supported, term.rs:993"]
+fn decstr_resets_the_margins_the_pen_and_the_cursor() {
+    let mut t = with_margins(12);
+    t.feed(b"\x1b[?25l\x1b[1;31m\x1b[!pX");
+    assert_eq!((t.margins(), t.cursor_vis), ((0, 11), true));
+    assert_eq!((t.grid[0][0].fg, t.grid[0][0].attr), (term::CSPEC_DEF_FG, 0));
+}
+
+// Resizing: the font and bar shortcuts, and a TUI that opens.
+
+/// VT510: the margins are the whole page after its size changes.
+#[test]
+fn a_resize_resets_the_margins_and_keeps_the_cursor_inside() {
+    let mut t = with_margins(12);
+    t.feed(format!("\x1b[8;1H{}", line(53)).as_bytes());
+    for (cols, rows) in [(80, 24), (53, 12), (45, 11), (45, 9), (53, 14)] {
+        t.resize(cols, rows);
+        assert_eq!(t.margins(), (0, rows - 1));
+        assert!(t.cx < cols && t.cy < rows, "{}", snapshot(&t));
+        t.feed(b"\x1b[3;5r");
+        assert_eq!(t.margins(), (2, 4));
+    }
+}
+
+/// STD-070 does not list a change of rows as a reset of the LCF, and the cursor is still
+/// in the last column. Showing the bars must not make the next character replace the last.
+#[test]
+#[ignore = "BUG(resize): a change of rows drops wrap_pending, term.rs:516"]
+fn a_change_of_rows_keeps_the_pending_wrap() {
+    let mut t = Term::new(53, 14);
+    t.feed(line(53).as_bytes());
+    t.resize(53, 12);
+    t.feed(b"Z");
+    assert_eq!((text(&t, 0), text(&t, 1)), (line(53), "Z".into()), "{}", snapshot(&t));
+}
+
+/// The cursor is after the last character. On a wider screen that is a real column, so the
+/// next character goes there, as in VTE and kitty, and does not replace the last one.
+#[test]
+#[ignore = "BUG(resize): a wider screen puts the cursor on the last character, term.rs:516"]
+fn a_wider_screen_continues_after_a_full_row() {
+    let mut t = Term::new(53, 12);
+    t.feed(line(53).as_bytes());
+    t.resize(80, 24);
+    t.feed(b"Z");
+    assert!(t.grid[0][52].ch == last(53) as u32, "{}", snapshot(&t));
+}
+
+/// ECMA-48 8.3.39: ED 2 erases the page. What a narrower screen hides must not come back
+/// after it.
+#[test]
+#[ignore = "BUG(resize): columns past the width keep old text, term.rs:395"]
+fn erased_text_does_not_come_back_on_a_wider_screen() {
+    let mut t = Term::new(53, 12);
+    t.feed(line(53).as_bytes());
+    t.resize(45, 11);
+    t.feed(b"\x1b[2J\x1b[Hnew");
+    t.resize(53, 12);
+    assert_eq!(text(&t, 0), "new");
+}
+
+/// UAX #11: a narrower screen that cuts a wide character cannot show half of it.
+#[test]
+#[ignore = "BUG(wide): a narrower screen cuts a wide character in half, term.rs:489"]
+fn a_narrower_screen_leaves_no_half_character() {
+    let mut t = Term::new(53, 12);
+    t.feed("\x1b[1;45H中\r\n".as_bytes());
+    t.resize(45, 12);
+    wide_pairs(&t).unwrap();
+}
+
+/// No standard asks for reflow and xterm has none. VTE and kitty join and split soft-wrapped
+/// rows, and without it the large font hides the end of every line.
+#[test]
+#[ignore = "BUG(reflow): resize cuts rows and does not wrap them again, term.rs:489"]
+fn soft_wrapped_rows_reflow_and_hard_ones_do_not() {
+    let mut t = Term::new(53, 12);
+    let long = line(70);
+    t.feed(format!("{long}\r\nshort\r\n").as_bytes());
+    for (cols, rows) in [(80, 24), (53, 12), (45, 11)] {
+        t.resize(cols, rows);
+        let split = long.len().div_ceil(cols);
+        let joined: String = (0..split).map(|r| text(&t, r)).collect();
+        assert_eq!(joined, long, "at {cols}x{rows}\n{}", snapshot(&t));
+        assert_eq!(text(&t, split), "short", "at {cols}x{rows}\n{}", snapshot(&t));
+    }
+}
+
+// The parser.
+
+/// ECMA-35 13.2: an escape sequence can have intermediate bytes, 02/00 to 02/15, before
+/// its final byte. `ESC % G` (use UTF-8) and `ESC # 8` print nothing of themselves.
+#[test]
+#[ignore = "BUG(parser): the byte after ESC % or ESC # is printed, term.rs:1237"]
+fn escape_sequences_with_an_intermediate_print_nothing() {
+    for op in ["\x1b%G", "\x1b%@", "\x1b F", "\x1b#3", "\x1b-A", "\x1b.A"] {
+        let mut t = Term::new(53, 12);
+        t.feed(op.as_bytes());
+        assert_eq!((text(&t, 0), t.cx), (String::new(), 0), "{op:?}");
+    }
+}
+
+/// ECMA-48 8.3.6 CAN, and VT510: CAN and SUB end a sequence that is not complete.
+#[test]
+#[ignore = "BUG(parser): CAN and SUB do not end a CSI, term.rs:1481"]
+fn can_and_sub_end_a_sequence() {
+    for end in ["\x18", "\x1a"] {
+        let mut t = Term::new(53, 12);
+        t.feed(format!("\x1b[31{end}5Cx").as_bytes());
+        assert!(text(&t, 0).ends_with("5Cx"), "{end:?}\n{}", snapshot(&t));
+    }
+}
+
+/// STD-070 and VT510: a C0 control inside a sequence runs at once, then the sequence goes
+/// on. vttest checks it too.
+#[test]
+#[ignore = "BUG(parser): C0 controls inside a CSI are dropped, term.rs:1485"]
+fn controls_inside_a_sequence_run() {
+    let mut t = Term::new(53, 12);
+    t.feed(b"\x1b[1;11H\x1b[2\x08C");
+    assert_eq!(t.cx, 11);
+}
+
+/// ECMA-48 8.3.89: ESC cannot be part of an OSC, so one that is not ST ends it and starts a
+/// new sequence. If not, a title that is cut off hides all output up to the next BEL or ST.
+#[test]
+#[ignore = "BUG(parser): an ESC inside an OSC does not end it, term.rs:1419"]
+fn an_escape_sequence_ends_an_unclosed_osc() {
+    let mut t = Term::new(53, 12);
+    t.feed(b"\x1b]0;cut off\x1b[2;1Hhello\r\nworld");
+    assert_eq!((text(&t, 1), text(&t, 2)), ("hello".into(), "world".into()));
+}
+
+/// ECMA-48 8.3.27 and 8.3.143: the same for the other strings, which do get it right.
+#[test]
+fn an_escape_sequence_ends_the_other_strings() {
+    for start in ["\x1bPz", "\x1b_G", "\x1b^", "\x1bX", "\x1bP1;2;3q"] {
+        let mut t = Term::new(53, 12);
+        t.feed(format!("{start}junk\x1b[2;1Hhello").as_bytes());
+        assert_eq!((text(&t, 0), text(&t, 1)), (String::new(), "hello".into()), "{start:?}");
+    }
+}
+
+/// VT510: DEL in the text is ignored. It is not a backspace.
+#[test]
+#[ignore = "BUG(parser): DEL moves the cursor left, term.rs:1511"]
+fn del_is_ignored() {
+    let mut t = Term::new(53, 12);
+    t.feed(b"ab\x7fc");
+    assert_eq!(text(&t, 0), "abc");
+}
+
+/// Unicode core specification 3.9, table 3-7 and D93b: bytes that are not UTF-8 show as
+/// U+FFFD, so the user sees that something was there.
+#[test]
+#[ignore = "BUG(utf8): bytes that are not UTF-8 vanish, term.rs:1542"]
+fn bad_utf8_shows_as_the_replacement_character() {
+    for (bytes, want) in [
+        (&b"a\xffb"[..], "a\u{FFFD}b"),
+        (b"a\x80b", "a\u{FFFD}b"),
+        (b"a\xe4\xb8b", "a\u{FFFD}b"),
+        (b"a\xe4\xb8\r\nb", "a\u{FFFD}"),
+    ] {
+        let mut t = Term::new(53, 12);
+        t.feed(bytes);
+        assert_eq!(text(&t, 0), want, "{bytes:?}");
+    }
+}
+
+/// Unicode core specification 3.9: a longer form of a character is not UTF-8. `C0 AF`
+/// must never read as `/`.
+#[test]
+#[ignore = "BUG(utf8): overlong forms are decoded, term.rs:1546"]
+fn overlong_utf8_is_not_decoded() {
+    for bytes in [&b"\xc0\xaf"[..], b"\xe0\x80\xaf", b"\xf0\x80\x80\xaf", b"\xe0\x80\x9b"] {
+        let mut t = Term::new(53, 12);
+        t.feed(bytes);
+        let row = text(&t, 0);
+        assert!(!row.contains(['/', '\x1b']), "{bytes:?} gave {row:?}");
+    }
+}
+
+// What terminfo promises.
+
+/// terminfo `rep`, ECMA-48 8.3.103 REP: repeat the character before. ncurses uses it for
+/// runs, such as the line of a box.
+#[test]
+#[ignore = "BUG(terminfo): REP (CSI b) is not supported, term.rs:1167"]
+fn rep_repeats_the_last_character() {
+    let mut t = Term::new(53, 12);
+    t.feed(b"a-\x1b[9bz");
+    assert_eq!(text(&t, 0), "a----------z");
+}
+
+/// terminfo `smir` and `rmir`, ECMA-48 7.2.10 IRM: insert mode.
+#[test]
+#[ignore = "BUG(terminfo): insert mode (CSI 4 h) is not supported, term.rs:1167"]
+fn insert_mode_moves_the_rest_of_the_row() {
+    let mut t = Term::new(53, 12);
+    t.feed(b"abc\r\x1b[4hXY\x1b[4lZ");
+    assert_eq!(text(&t, 0), "XYZbc");
+}
+
+/// terminfo `hts`, `tbc` and `cbt`, ECMA-48 8.3.62, 8.3.154 and 8.3.7: `tabs -4` sets
+/// stops, and ncurses goes back with CBT.
+#[test]
+#[ignore = "BUG(terminfo): tab stops and CBT are not supported, term.rs:1517"]
+fn tab_stops_can_be_set_cleared_and_used_backwards() {
+    let mut t = Term::new(53, 12);
+    t.feed(b"\x1b[3g\x1b[5G\x1bH\x1b[21G\x1bH\r\t");
+    assert_eq!(t.cx, 4);
+    t.feed(b"\t");
+    assert_eq!(t.cx, 20);
+    t.feed(b"\x1b[Z");
+    assert_eq!(t.cx, 4);
+}
+
+/// terminfo `acsc`, VT510 DEC Special Graphics: ncurses draws the degree sign, the diamond
+/// and the scan lines with these.
+#[test]
+#[ignore = "BUG(terminfo): part of DEC Special Graphics is missing, term.rs:1738"]
+fn dec_special_graphics_are_complete() {
+    let mut t = Term::new(53, 12);
+    t.feed(b"\x1b(0`afgjklmnopqrstuvwxyz{|}~\x1b(B");
+    assert_eq!(text(&t, 0), "◆▒°±┘┐┌└┼⎺⎻─⎼⎽├┤┴┬│≤≥π≠£·");
+}
+
+/// ECMA-35 and VT510: SO picks G1, which is ASCII until a program changes it. A stray SO in
+/// binary output must not turn the text into lines.
+#[test]
+#[ignore = "BUG(charset): SO always picks line drawing, term.rs:1521"]
+fn so_uses_the_g1_character_set() {
+    let mut t = Term::new(53, 12);
+    t.feed(b"\x0eqx\x0f\x1b)0\x0eqx\x0f");
+    assert_eq!(text(&t, 0), "qx─│");
+}
+
+/// ECMA-48 8.3.35 DSR: `CSI 5 n` asks if the terminal is ready, and it says `CSI 0 n`.
+#[test]
+#[ignore = "BUG(replies): DSR 5 gets no answer, term.rs:1147"]
+fn dsr_reports_that_the_terminal_is_ready() {
+    let mut t = Term::new(53, 12);
+    t.feed(b"\x1b[5n");
+    assert_eq!(String::from_utf8_lossy(&t.replies), "\x1b[0n");
+}
+
+/// ctlseqs, as xterm, VTE and kitty do it: EL 0 cuts the row, so it does not run on into the
+/// next one. If it does, copied text joins two lines with a gap between them.
+#[test]
+#[ignore = "BUG(wrap): EL 0 keeps the soft-wrap mark of the row, term.rs:396"]
+fn el0_ends_the_soft_wrap_of_the_row() {
+    let mut t = Term::new(53, 12);
+    t.feed(format!("{}\x1b[1;10H\x1b[K", line(60)).as_bytes());
+    assert!(!t.row_wrapped[0], "{}", snapshot(&t));
+}
+
+// What programs on the device send.
+
+/// Issue #15: `dst` writes its prompt, fills the row and sends EL 0. The character just
+/// typed must show.
+#[test]
+#[ignore = "BUG(wrap): EL 0 erases the last column with a wrap pending, term.rs:1085"]
+fn dst_shows_the_last_character_of_a_full_prompt() {
+    let mut t = Term::new(53, 12);
+    let typed = line(51);
+    t.feed(format!("\x1b[1;33m> \x1b[0m{typed}\x1b[K").as_bytes());
+    assert_eq!(text(&t, 0), format!("> {typed}"));
+}
+
+/// GNU grep `--color` sends EL 0 after each SGR. A match that ends in the last column must
+/// keep its last character, and the text after it goes on in the next row.
+#[test]
+#[ignore = "BUG(wrap): EL 0 erases the last column with a wrap pending, term.rs:1085"]
+fn grep_shows_a_match_that_ends_in_the_last_column() {
+    let mut t = Term::new(53, 12);
+    let before = "x".repeat(48);
+    t.feed(format!("{before}\x1b[01;31m\x1b[Kmatch\x1b[m\x1b[Ktail\r\n").as_bytes());
+    assert_eq!((text(&t, 0), text(&t, 1)), (format!("{before}match"), "tail".into()));
+}
+
+/// Synchronized output, mode 2026: a program that dies after `CSI ? 2026 h` must not stop
+/// the screen. This terminal ignores the mode, so there is nothing to time out.
+#[test]
+fn an_unclosed_synchronized_update_does_not_stall() {
+    let mut t = Term::new(53, 12);
+    t.feed(b"\x1b[?2026hframe\x1b[6n");
+    assert_eq!((text(&t, 0), &t.replies[..]), ("frame".into(), &b"\x1b[1;6R"[..]));
+}
+
+// Safety.
+
+/// ctlseqs DECRQCRA reads the screen back as checksums, so a file shown with `cat` could
+/// learn what is on it. Without the `test-queries` feature it gets no answer.
+#[cfg(not(feature = "test-queries"))]
+#[test]
+fn decrqcra_gets_no_answer() {
+    let mut t = Term::new(53, 12);
+    t.feed(b"secret\x1b[1;1;1;1;1;1*y\x1b[1;0;1;1;12;53*y\x1b[*y");
+    assert!(t.replies.is_empty(), "{:?}", String::from_utf8_lossy(&t.replies));
+    assert_eq!(text(&t, 0), "secret");
+}
+
+/// The scrollback has a fixed size, whatever a program prints.
+#[test]
+fn the_scrollback_is_bounded() {
+    let mut t = Term::new(53, 12);
+    t.feed("x\n".repeat(SB_CAP * 2).as_bytes());
+    assert_eq!(t.sb_count(), SB_CAP);
+}

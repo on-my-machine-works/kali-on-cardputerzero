@@ -991,6 +991,8 @@ impl Term {
         }
         // Sequences with intermediate bytes (' ', '$', '"', '\'', '*', '+') are ignored.
         if buf.iter().any(|b| (0x20..=0x2F).contains(b)) {
+            #[cfg(feature = "test-queries")]
+            self.rect_checksum(buf, fin);
             return;
         }
         let private = lead == b'?';
@@ -1561,6 +1563,59 @@ impl Term {
             self.utf8_cp = (b & 0x07) as u32;
             self.utf8_rem = 3;
         }
+    }
+}
+
+/// Read-only views of private state for the tests in `tests/`, which build this file into
+/// their own crate. No release build has them.
+#[cfg(any(test, feature = "test-queries"))]
+#[allow(dead_code)]
+impl Term {
+    /// DEC's last column flag: the next printed character wraps first.
+    pub fn wrap_pending(&self) -> bool {
+        self.wrap_pending
+    }
+
+    /// The scroll region's first and last row, from 0.
+    pub fn margins(&self) -> (usize, usize) {
+        (self.scroll_top, self.scroll_bot)
+    }
+
+    /// Bytes held for a sequence that has not ended.
+    pub fn held_bytes(&self) -> usize {
+        self.csi.capacity()
+            + self.osc.capacity()
+            + self.dcs_head.capacity()
+            + self.str_buf.capacity()
+    }
+}
+
+/// DECRQCRA (`CSI Pi ; Pg ; Pt ; Pl ; Pb ; Pr * y`), which esctest2 reads the screen with.
+/// It tells any program what other programs printed, so a release build must not have it.
+#[cfg(feature = "test-queries")]
+impl Term {
+    /// The checksum is the negated 16-bit sum of the characters, as on a VT420 and in
+    /// xterm before patch 279. An erased cell counts as a space. Attributes are left out,
+    /// because esctest2 compares characters only.
+    fn rect_checksum(&mut self, buf: &[u8], fin: u8) {
+        let Some(args) = buf.strip_suffix(b"*").filter(|_| fin == b'y') else { return };
+        let params = parse_params(args);
+        let at = |i: usize, default: usize| match params.get(i) {
+            Some(&v) if v > 0 => v as usize,
+            _ => default,
+        };
+        let (top, left) = (at(2, 1), at(3, 1));
+        let (bottom, right) = (at(4, self.rows).min(self.rows), at(5, self.cols).min(self.cols));
+        let mut sum = 0u16;
+        for r in top..=bottom {
+            for c in left..=right {
+                sum = sum.wrapping_add(self.grid[r - 1][c - 1].ch as u16);
+            }
+        }
+        // run-conformance.sh looks for this text in the release build.
+        std::hint::black_box("cz-term answers DECRQCRA");
+        let rep = format!("\x1bP{}!~{:04X}\x1b\\", at(0, 0), sum.wrapping_neg());
+        self.replies.extend_from_slice(rep.as_bytes());
     }
 }
 

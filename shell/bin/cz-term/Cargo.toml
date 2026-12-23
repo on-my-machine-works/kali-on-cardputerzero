@@ -10,11 +10,27 @@ repository.workspace = true
 name = "cz-term"
 path = "src/main.rs"
 
+[features]
+# DECRQCRA for esctest2. It lets a program read the screen, so never build it into a release.
+test-queries = []
+
+# Runs a command on a PTY with the terminal and no LCD, for scripts/run-conformance.sh.
+[[example]]
+name = "headless"
+required-features = ["test-queries"]
+
 [dependencies]
-cz-hub = { path = "../../../deck/crates/cz-hub" }
 ab_glyph = { version = "0.2.32", default-features = false, features = ["std"] }
 libc = "0.2.189"
 miniz_oxide = "0.8.9"
 png = "0.17.16"
 qrcodegen = "1.8"
 unicode-width = { version = "0.2.2", default-features = false }
+
+# The terminal needs Linux, but the headless example also builds on macOS.
+[target.'cfg(target_os = "linux")'.dependencies]
+cz-hub = { path = "../../../deck/crates/cz-hub" }
+
+[dev-dependencies]
+proptest = { version = "1.12", default-features = false, features = ["std"] }
+termelon-vt = "0.1.1"

@@ -1,0 +1,63 @@
+name: cz-term tests
+
+on:
+  push:
+    branches: ['**']
+    tags-ignore: ['**']
+    paths:
+      - 'shell/bin/cz-term/**'
+      - '.github/workflows/cz-term-tests.yml'
+  pull_request:
+    paths:
+      - 'shell/bin/cz-term/**'
+      - '.github/workflows/cz-term-tests.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: cz-term-tests-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: '0'
+  CARGO_PROFILE_DEV_DEBUG: '0'
+  CARGO_PROFILE_TEST_DEBUG: '0'
+  CZ_TERM_SUITE_CACHE_DIR: /tmp/cz-term-suites
+
+jobs:
+  test:
+    name: Tests and conformance
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: shell
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+
+      # The script has the commits, so the key follows them.
+      - name: Read the commits of the test suites
+        id: suites
+        run: sed -nE 's/^(WRAPTEST|ESCTEST2)_SHA=/\L\1=/p' shell/bin/cz-term/scripts/run-conformance.sh >> "$GITHUB_OUTPUT"
+
+      - uses: actions/cache@v7
+        with:
+          path: ${{ env.CZ_TERM_SUITE_CACHE_DIR }}
+          key: cz-term-suites-${{ steps.suites.outputs.wraptest }}-${{ steps.suites.outputs.esctest2 }}
+
+      - name: Run all checks
+        run: shell/bin/cz-term/scripts/run-conformance.sh
+
+      - name: List the known bugs
+        if: always()
+        continue-on-error: true
+        run: shell/bin/cz-term/scripts/run-conformance.sh --summary >> "$GITHUB_STEP_SUMMARY"
