@@ -232,17 +232,16 @@ pub fn save_tag(dir: &Path, tag: &NfcTag, stamp: &str) -> io::Result<PathBuf> {
     atomic_write_private(dir, &filename, content.as_bytes())
 }
 
-pub fn load_vault_tags(dir: &Path) -> Vec<NfcTag> {
-    let Ok(rd) = fs::read_dir(dir) else {
-        return Vec::new();
-    };
-    let mut paths: Vec<PathBuf> = rd
+pub fn load_saved_tags(dirs: &[&Path]) -> Vec<NfcTag> {
+    let mut paths: Vec<PathBuf> = dirs
+        .iter()
+        .filter_map(|dir| fs::read_dir(dir).ok())
+        .flatten()
         .flatten()
         .map(|e| e.path())
         .filter(|p| p.extension().is_some_and(|ext| ext == "nfc"))
         .collect();
-    paths.sort();
-    paths.reverse();
+    paths.sort_by(|a, b| b.file_name().cmp(&a.file_name()));
     let mut out = Vec::new();
     for p in paths {
         if let Ok(text) = fs::read_to_string(&p) {

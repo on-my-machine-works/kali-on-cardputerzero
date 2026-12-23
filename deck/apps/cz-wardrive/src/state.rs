@@ -1194,7 +1194,7 @@ impl Model {
                     Kv::new("Hardware", "Built-in Wi-Fi/BLE + optional Cap GPS"),
                     Kv::new("Record", "Goes on in the background, saves on Stop"),
                     Kv::new("Sync", "Sets the UTC clock from a 3D fix"),
-                    Kv::new("Storage", "CSV in Vault/RAM, GPX in Vault"),
+                    Kv::new("Storage", "Session or captures, RAM if vault locked"),
                     Kv::new("Tip", "Plug USB Wi-Fi for handshake mode"),
                 ];
                 Screen {

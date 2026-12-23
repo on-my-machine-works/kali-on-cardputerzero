@@ -115,53 +115,39 @@ pub fn atomic_write_private(dir: &Path, filename: &str, bytes: &[u8]) -> io::Res
     Ok(final_path)
 }
 
-pub fn resolve(app_subdir: &str) -> io::Result<LootDir> {
-    if let Some(dir) = std::env::var_os("CZ_CAPTURES_DIR").filter(|s| !s.is_empty()) {
-        if std::env::var_os("CZ_MOCK_VAULT").is_none() {
-            let path = PathBuf::from(dir).join(app_subdir);
-            ensure_private_dir(&path)?;
-            return Ok(LootDir {
-                path,
-                mode: StorageMode::Local,
-            });
-        }
+fn current_mode() -> StorageMode {
+    let mocked = std::env::var_os("CZ_MOCK_VAULT").is_some();
+    let captures_set = std::env::var_os("CZ_CAPTURES_DIR").is_some_and(|s| !s.is_empty());
+    if captures_set && !mocked {
+        return StorageMode::Local;
     }
+    match current_vault_state() {
+        cz_hub::vault::State::Off => StorageMode::Local,
+        cz_hub::vault::State::Open if mocked || cz_hub::vault::check().is_ok() => {
+            StorageMode::Vault
+        }
+        cz_hub::vault::State::Open | cz_hub::vault::State::Locked => StorageMode::TmpfsFallback,
+    }
+}
 
-    let state = current_vault_state();
-    match state {
-        cz_hub::vault::State::Off => {
-            let path = captures_base().join(app_subdir);
-            ensure_private_dir(&path)?;
-            Ok(LootDir {
-                path,
-                mode: StorageMode::Local,
-            })
-        }
-        cz_hub::vault::State::Open => {
-            if std::env::var_os("CZ_MOCK_VAULT").is_none() && cz_hub::vault::check().is_err() {
-                let path = tmpfs_base().join(app_subdir);
-                ensure_private_dir(&path)?;
-                return Ok(LootDir {
-                    path,
-                    mode: StorageMode::TmpfsFallback,
-                });
-            }
-            let path = captures_base().join(app_subdir);
-            ensure_private_dir(&path)?;
-            Ok(LootDir {
-                path,
-                mode: StorageMode::Vault,
-            })
-        }
-        cz_hub::vault::State::Locked => {
-            let path = tmpfs_base().join(app_subdir);
-            ensure_private_dir(&path)?;
-            Ok(LootDir {
-                path,
-                mode: StorageMode::TmpfsFallback,
-            })
-        }
-    }
+pub fn resolve(app_subdir: &str) -> io::Result<LootDir> {
+    let mode = current_mode();
+    let path = match mode {
+        StorageMode::TmpfsFallback => tmpfs_base().join(app_subdir),
+        StorageMode::Vault | StorageMode::Local => cz_hub::session::captures_path(
+            &captures_base(),
+            cz_hub::session::active_session().as_deref(),
+            app_subdir,
+        ),
+    };
+    ensure_private_dir(&path)?;
+    Ok(LootDir { path, mode })
+}
+
+/// Files saved before the session are there.
+pub fn outside_session(app_subdir: &str, dir: &LootDir) -> Option<PathBuf> {
+    let shared = captures_base().join(app_subdir);
+    (dir.mode != StorageMode::TmpfsFallback && shared != dir.path).then_some(shared)
 }
 
 #[cfg(test)]
@@ -178,6 +164,8 @@ mod tests {
         let tmpfs = base.join("tmpfs");
         std::env::set_var("CZ_CAPTURES_DIR", &cap);
         std::env::set_var("CZ_LOOT_TMPFS_DIR", &tmpfs);
+        let hub = base.join("hub.json");
+        std::env::set_var("CZ_HUB_PATH", &hub);
 
         std::env::set_var("CZ_MOCK_VAULT", "off");
         let local = resolve("cz-wardrive").unwrap();
@@ -197,6 +185,21 @@ mod tests {
             "only an open vault is called one"
         );
 
+        fs::write(
+            &hub,
+            r#"{"version":1,"updated_at":0,"active_session":"ops-1","recent_targets":[]}"#,
+        )
+        .unwrap();
+        let session = resolve("cz-nfc").unwrap();
+        assert_eq!(session.path, cap.join("sessions/ops-1/artifacts/cz-nfc"));
+        assert_eq!(session.mode, StorageMode::Vault);
+        assert_eq!(
+            outside_session("cz-nfc", &session),
+            Some(cap.join("cz-nfc")),
+            "earlier files stay readable"
+        );
+        assert_eq!(outside_session("cz-wardrive", &vault), None);
+
         std::env::set_var("CZ_MOCK_VAULT", "locked");
         let fb = resolve("cz-wardrive").unwrap();
         assert_eq!(fb.mode, StorageMode::TmpfsFallback);
@@ -210,6 +213,7 @@ mod tests {
         std::env::remove_var("CZ_MOCK_VAULT");
         std::env::remove_var("CZ_CAPTURES_DIR");
         std::env::remove_var("CZ_LOOT_TMPFS_DIR");
+        std::env::remove_var("CZ_HUB_PATH");
         let _ = fs::remove_dir_all(&base);
     }
 

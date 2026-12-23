@@ -29,7 +29,7 @@ pub mod state;
 
 use an10833::{parse_ndef_from_pages, NfcProtocol, NfcTag};
 #[cfg(feature = "gui")]
-use flipper_nfc::{build_pt_a_memory, build_pt_f_memory, load_vault_tags, save_tag};
+use flipper_nfc::{build_pt_a_memory, build_pt_f_memory, load_saved_tags, save_tag};
 use st25::St25;
 #[cfg(feature = "gui")]
 use state::{Effect, Model, TITLE};
@@ -366,6 +366,15 @@ mod gui {
         INNER.with(|c| c.try_borrow_mut().ok().and_then(|mut g| g.as_mut().map(f)))
     }
 
+    fn saved_tags(dir: &loot::LootDir) -> Vec<NfcTag> {
+        let shared = loot::outside_session(APP, dir);
+        let dirs: Vec<_> = [Some(dir.path.as_path()), shared.as_deref()]
+            .into_iter()
+            .flatten()
+            .collect();
+        load_saved_tags(&dirs)
+    }
+
     fn post(f: impl FnOnce(&mut Inner) + Send + 'static) {
         let _ = slint::invoke_from_event_loop(move || {
             with(|i| {
@@ -596,7 +605,6 @@ mod gui {
                         Ok(path) => {
                             self.model.toast = dir.mode.saved().into();
                             if dir.mode == StorageMode::TmpfsFallback {
-                                self.model.toast = "Saved to temp RAM".into();
                                 self.model.push_log(
                                     "Vault locked: saved in temporary RAM (clears on power-off)",
                                 );
@@ -619,7 +627,7 @@ mod gui {
 
         fn reload_vault(&mut self) {
             if let Ok(dir) = loot::resolve(APP) {
-                let tags = load_vault_tags(&dir.path);
+                let tags = saved_tags(&dir);
                 self.model.loot = Some(dir);
                 if tags.is_empty() && self.model.demo {
                     self.model.set_vault_tags(mock_tags());
@@ -654,7 +662,7 @@ mod gui {
             let mut model = Model::new(demo, preflight, loot.clone());
             model.stealth = cz_kit::system::stealth_active();
             if let Some(dir) = &loot {
-                let tags = load_vault_tags(&dir.path);
+                let tags = saved_tags(dir);
                 if tags.is_empty() && demo {
                     model.set_vault_tags(mock_tags());
                 } else {

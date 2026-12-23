@@ -828,7 +828,7 @@ impl Model {
                     Kv::new("What", "Read, save & emulate NFC tags"),
                     Kv::new("Hardware", "Cap CC1101 + NFC (built-in antenna)"),
                     Kv::new("Stealth", "Locks reading and emulation"),
-                    Kv::new("Storage", "Vault when unlocked, else temp RAM"),
+                    Kv::new("Storage", "Session or captures, RAM if vault locked"),
                     Kv::new("Tip", "Keep the tag flat for one second"),
                 ];
                 Screen {
