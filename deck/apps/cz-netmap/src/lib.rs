@@ -214,7 +214,7 @@ impl App {
         let mut model = Model::new(
             db::Store::default(),
             cz_kit::picker::local_cidr_presets(APP),
-            cz_kit::system::stealth_active(),
+            cz_kit::system::passive_enabled(),
             nmap_privileged(),
             cz_hub::time::now_unix(),
         );
@@ -311,9 +311,9 @@ impl App {
                 i.model.picker.set_presets(presets);
                 dirty = true;
             }
-            let stealth = cz_kit::system::stealth_active();
-            if stealth != i.model.stealth {
-                i.model.stealth = stealth;
+            let passive = cz_kit::system::passive_enabled();
+            if passive != i.model.passive {
+                i.model.passive = passive;
                 dirty = true;
             }
             if dirty {

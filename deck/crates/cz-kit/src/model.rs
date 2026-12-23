@@ -88,7 +88,7 @@ impl Kv {
 pub struct Softkey {
     pub label: String,
     pub enabled: bool,
-    /// Rendered as `[LOCKED]`: an active probe while Stealth Mode is on.
+    /// Rendered as `[LOCKED]`: an active probe while Passive is on.
     pub locked: bool,
     /// Rendered inverted: a toggle that is currently on.
     pub active: bool,
@@ -114,9 +114,9 @@ impl Softkey {
         Self::new(if back { "Back" } else { "Close" })
     }
 
-    /// An active-probe key: locked while Stealth Mode is on.
-    pub fn probe(label: impl Into<String>, stealth: bool) -> Self {
-        Self { locked: stealth, ..Self::new(label) }
+    /// A key that transmits or probes: locked while Passive is on.
+    pub fn probe(label: impl Into<String>, passive: bool) -> Self {
+        Self { locked: passive, ..Self::new(label) }
     }
 
     pub fn active(mut self, on: bool) -> Self {
@@ -135,7 +135,7 @@ impl Softkey {
     }
 }
 
-/// One status-strip chip, e.g. `[PASSIVE]`.
+/// One status-strip chip, e.g. `[OBSERVE]`.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Chip {
     pub text: String,
@@ -261,7 +261,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn probe_keys_lock_under_stealth() {
+    fn probe_keys_lock_in_passive() {
         assert!(Softkey::probe("Lease", false).usable());
         let locked = Softkey::probe("Lease", true);
         assert!(locked.locked && !locked.usable());

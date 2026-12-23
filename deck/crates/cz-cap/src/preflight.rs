@@ -11,7 +11,7 @@ use crate::pins::UART_DEV;
 use crate::probe::{mock_from_env, run_probe, run_probe_in, CapKind, ProbeOptions};
 use crate::setup::{gpsd_bin, meshtasticd_bin, network_online, usb_serial_nodes};
 use crate::sysfs::{
-    lock_status, read_rails, read_uart, spidev_nfc_present, stealth_active, sysfs_root, CapSession,
+    lock_status, read_rails, read_uart, spidev_nfc_present, sysfs_root, CapSession,
 };
 
 const GPS_CAP: &str = "Cap LoRa-1262 (GPS)";
@@ -192,7 +192,7 @@ fn mock_preflight(hw: ExpectedHardware, raw: &str) -> PreflightCheck {
         "setup-offline" => PreflightCheck {
             ready: false,
             expected: "Cap LoRa-1262 detected".into(),
-            detected: "Connect Wi-Fi & disable Stealth first".into(),
+            detected: "Connect Wi-Fi & disable Passive first".into(),
             fix_hint: "sudo cz-cap setup meshtastic".into(),
             can_pause_mesh: false,
             mesh_stage: MeshStage0::SetupNeeded,
@@ -887,14 +887,14 @@ fn check_mesh_waterfall() -> PreflightCheck {
 
     // Step 3: Service binary check.
     if meshtasticd_bin().is_none() {
-        let online_ready = !stealth_active() && network_online();
+        let online_ready = !cz_hub::posture::passive_enabled() && network_online();
         return PreflightCheck {
             ready: false,
             expected: hw_label,
             detected: if online_ready {
                 "Ready to install over Wi-Fi".into()
             } else {
-                "Connect Wi-Fi & disable Stealth first".into()
+                "Connect Wi-Fi & disable Passive first".into()
             },
             fix_hint: "sudo cz-cap setup meshtastic".into(),
             can_pause_mesh: false,
@@ -912,7 +912,7 @@ fn check_mesh_waterfall() -> PreflightCheck {
         fix_hint: "Attach the RP-SMA antenna first".into(),
         can_pause_mesh: false,
         mesh_stage: MeshStage0::ServiceStopped,
-        online_ready: !stealth_active(),
+        online_ready: !cz_hub::posture::passive_enabled(),
         wifi_ready: false,
     }
 }

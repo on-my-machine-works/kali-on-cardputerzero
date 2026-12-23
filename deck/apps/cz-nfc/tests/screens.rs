@@ -96,15 +96,15 @@ fn nfc_four_stage_progressive_flow_and_shots() {
     assert!(app.inspect(|m| m.render().text()).unwrap().contains("ATQA"));
     save("3_advanced");
 
-    // Stealth Mode locks the RF keys of every view.
-    std::env::set_var("CZ_STEALTH", "on");
+    // Passive locks the RF keys of every view.
+    std::env::set_var("CZ_STEALTH", "passive");
     shot::press(w, DeckKey::Soft(0));
     assert_eq!(app.inspect(|m| m.view()).unwrap(), View::Emulate);
     assert!(!app.inspect(|m| m.emulating).unwrap());
     assert!(app.inspect(|m| m.render().softkeys[4].locked).unwrap());
     let f = shot::capture();
     f.assert_chrome();
-    f.save_png(shot::shot_dir().join("cz-nfc_3a_stealth.png"));
+    f.save_png(shot::shot_dir().join("cz-nfc_3a_passive.png"));
     std::env::set_var("CZ_STEALTH", "off");
 
     // Help card via '?' (DeckKey::Help).

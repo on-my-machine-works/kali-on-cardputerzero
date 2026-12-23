@@ -1,5 +1,5 @@
 //! cz-jack state: everything a switch port reveals to a silent listener, the
-//! zero-TX guard, and the explicit (stealth-locked) DHCP lease mode.
+//! zero-TX guard, and the explicit DHCP lease mode.
 //!
 //! A port that is idle when the app opens is isolated at once. A link that is
 //! already in use is only observed until the user asks to isolate it.
@@ -156,7 +156,7 @@ pub struct Model {
     pub ifaces: Vec<String>,
     pub view: View,
     pub mode: Mode,
-    pub stealth: bool,
+    pub passive: bool,
     pub toast: String,
     pub now_unix: u64,
     pub capturing: bool,
@@ -193,13 +193,13 @@ pub struct Model {
 }
 
 impl Model {
-    pub fn new(iface: String, ifaces: Vec<String>, stealth: bool, now_unix: u64) -> Self {
+    pub fn new(iface: String, ifaces: Vec<String>, passive: bool, now_unix: u64) -> Self {
         Self {
             iface,
             ifaces,
             view: View::Switch,
             mode: Mode::Passive,
-            stealth,
+            passive,
             toast: String::new(),
             now_unix,
             capturing: false,
@@ -621,7 +621,7 @@ impl Model {
         v.push(Kv::new("TX since start", tx).tone(tone));
         let mode_str = match self.mode {
             Mode::Observe => "Observe, link untouched",
-            Mode::Passive => "Passive, isolated",
+            Mode::Passive => "Silent, isolated",
             Mode::Lease => "DHCP lease",
             Mode::Clone => "MAC override + DHCP",
         };
@@ -752,7 +752,7 @@ impl Model {
     fn soft(&mut self, n: u8, out: &mut Vec<Effect>) -> bool {
         let Some(sk) = self.softkeys().into_iter().nth(n as usize) else { return false };
         if sk.locked {
-            self.toast = format!("Stealth: {} locked", sk.label.to_lowercase());
+            self.toast = format!("Passive: {} locked", sk.label.to_lowercase());
             return true;
         }
         match sk.label.as_str() {
@@ -1014,7 +1014,7 @@ impl Model {
     pub fn softkeys(&self) -> Vec<Softkey> {
         let primary = match self.mode {
             Mode::Clone => Softkey::new("Restore").active(true),
-            _ if self.view == View::Neighbors => Softkey::probe("Clone", self.stealth).enabled(!self.endpoints.is_empty()),
+            _ if self.view == View::Neighbors => Softkey::probe("Clone", self.passive).enabled(!self.endpoints.is_empty()),
             Mode::Observe | Mode::Lease => Softkey::new("Isolate"),
             Mode::Passive if self.guard == Some(false) && !self.iface.starts_with("wl") => Softkey::new("Isolate"),
             Mode::Passive => Softkey::new("Listen").enabled(!self.capturing),
@@ -1025,7 +1025,7 @@ impl Model {
                 View::Switch | View::Health => "Iface",
                 View::Vlans | View::Neighbors => "ToHub",
             }),
-            Softkey::probe("Lease", self.stealth && self.mode != Mode::Lease)
+            Softkey::probe("Lease", self.passive && self.mode != Mode::Lease)
                 .active(self.mode == Mode::Lease)
                 .enabled(self.mode != Mode::Clone),
             Softkey::new("Save"),
@@ -1126,7 +1126,7 @@ impl Model {
                 let kvs = self.health_kvs();
                 let state = match (&self.mode, &self.clone_override) {
                     (Mode::Observe, _) => "OBSERVE".to_string(),
-                    (Mode::Passive, _) => "PASSIVE".to_string(),
+                    (Mode::Passive, _) => "SILENT".to_string(),
                     (Mode::Lease, _) => "LEASE".to_string(),
                     (Mode::Clone, Some(ov)) => format!("CLONED ..{}", mac_suffix(&ov.mac)),
                     (Mode::Clone, None) => "CLONED".to_string(),
@@ -1138,8 +1138,8 @@ impl Model {
             (Mode::Clone, Some(ov)) => Chip::new(format!("[CLONED {}]", mac_suffix(&ov.mac)), Tone::Warn),
             (Mode::Clone, None) => Chip::new("[CLONED]", Tone::Warn),
             (Mode::Observe, _) => Chip::new("[OBSERVE]", Tone::Accent),
-            (Mode::Passive, _) if self.stealth => Chip::new("[STEALTH]", Tone::Warn),
-            (Mode::Passive, _) => Chip::new("[PASSIVE]", Tone::Ok),
+            (Mode::Passive, _) if self.passive => Chip::new("[PASSIVE]", Tone::Warn),
+            (Mode::Passive, _) => Chip::new("[SILENT]", Tone::Ok),
             (Mode::Lease, _) => Chip::new("[LEASE]", Tone::Warn),
         };
         Screen {
@@ -1240,7 +1240,7 @@ mod tests {
         press(&mut m, DeckKey::Left);
         assert_eq!(m.view, View::Health);
         assert_eq!(m.dot1x().1, Tone::Bad, "{:?}", m.dot1x());
-        assert_eq!(m.render().chips[0].text, "[PASSIVE]");
+        assert_eq!(m.render().chips[0].text, "[SILENT]");
         assert_eq!(m.render().chips[1].text, "[TX: --]");
         let c = Counters { tx_packets: 1000, rx_packets: 50, rx_multicast: 10 };
         m.apply(Msg::Counters { t: 100.0, c });
@@ -1264,7 +1264,7 @@ mod tests {
     }
 
     #[test]
-    fn lease_mode_and_stealth() {
+    fn lease_mode_and_passive() {
         let mut m = model();
         assert_eq!(labels(&m), ["Close", "Iface", "Lease", "Save", "Listen"]);
         let out = press(&mut m, DeckKey::Soft(2));
@@ -1282,11 +1282,11 @@ mod tests {
         }
 
         let mut m = model();
-        m.stealth = true;
+        m.passive = true;
         assert!(press(&mut m, DeckKey::Soft(2)).is_empty());
         assert!(m.render().softkeys[2].locked);
-        assert_eq!(m.render().toast, "Stealth: lease locked");
-        assert_eq!(m.render().chips[0].text, "[STEALTH]");
+        assert_eq!(m.render().toast, "Passive: lease locked");
+        assert_eq!(m.render().chips[0].text, "[PASSIVE]");
     }
 
     #[test]
@@ -1327,7 +1327,7 @@ mod tests {
         assert_eq!((s.chips[0].text.as_str(), s.chips[1].tone), ("[OBSERVE]", Tone::Dim), "its own traffic is no alarm");
         assert!(s.text().contains("Observing eth0"), "{}", s.text());
         assert_eq!(labels(&m), ["Close", "Iface", "Lease", "Save", "Isolate"]);
-        m.stealth = true;
+        m.passive = true;
         assert_eq!(m.render().chips[0].text, "[OBSERVE]");
         assert!(m.softkeys()[4].usable(), "going silent is never locked");
 
@@ -1442,7 +1442,7 @@ mod tests {
     }
 
     #[test]
-    fn clone_softkey_stealth_lock_and_restore_tracking() {
+    fn clone_softkey_passive_lock_and_restore_tracking() {
         let mut m = model();
         // Switch -> Vlans -> Neighbors
         press(&mut m, DeckKey::Right);
@@ -1451,14 +1451,14 @@ mod tests {
         assert_eq!(m.permaddr.as_deref(), Some("52:54:00:f6:8a:7a"));
         assert_eq!(m.softkeys()[4].label, "Clone");
 
-        m.stealth = true;
+        m.passive = true;
         let sk = &m.softkeys()[4];
         assert!(sk.locked && !sk.usable());
         assert!(press(&mut m, DeckKey::Soft(4)).is_empty());
         assert_eq!(m.mode, Mode::Passive);
-        assert_eq!(m.render().toast, "Stealth: clone locked");
+        assert_eq!(m.render().toast, "Passive: clone locked");
 
-        m.stealth = false;
+        m.passive = false;
         let idx = m.endpoints.iter().position(|e| e.mac == "00:50:56:aa:30:07").unwrap();
         for _ in 0..idx {
             press(&mut m, DeckKey::Down);
@@ -1469,8 +1469,8 @@ mod tests {
         assert_eq!(m.render().chips[0].text, "[CLONED aa:30:07]");
         assert_eq!(m.softkeys()[4].label, "Restore");
 
-        // Even if stealth turns on mid-clone, [Restore] remains usable.
-        m.stealth = true;
+        // Even if Passive turns on mid-clone, [Restore] remains usable.
+        m.passive = true;
         assert!(m.softkeys()[4].usable());
 
         let fx = m.apply(Msg::CloneLease(Ok(LeaseInfo {
@@ -1500,7 +1500,7 @@ mod tests {
         assert!(m.clone_override.is_none());
         assert_eq!(m.link.as_ref().unwrap().mac, "52:54:00:f6:8a:7a");
 
-        m.stealth = false;
+        m.passive = false;
         press(&mut m, DeckKey::Soft(4));
         let out = press(&mut m, DeckKey::Esc);
         assert_eq!(out, vec![Effect::StopCapture, Effect::Guard { iface: "eth0".into(), on: false }, Effect::Quit]);

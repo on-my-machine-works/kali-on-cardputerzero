@@ -61,7 +61,7 @@ fn renders_all_views_and_verifies_end_to_end_flows() {
         assert!(app.inspect(|m| !m.i2c_busy && m.i2c_scan.is_none()).unwrap());
         save("i2c_passive");
 
-        std::env::set_var("CZ_STEALTH", "on");
+        std::env::set_var("CZ_STEALTH", "passive");
         cz_probe::App::tick();
         assert!(app.inspect(|m| m.render().softkeys[4].locked).unwrap());
         shot::press(w, DeckKey::Soft(4));
@@ -159,9 +159,9 @@ fn renders_all_views_and_verifies_end_to_end_flows() {
 
         shot::press(w, DeckKey::Soft(2));
         assert_eq!(app.inspect(|m| m.view).unwrap(), View::I2c);
-        std::env::set_var("CZ_STEALTH", "on");
+        std::env::set_var("CZ_STEALTH", "passive");
         cz_probe::App::tick();
-        save("i2c_stealth");
+        save("i2c_locked");
         std::env::set_var("CZ_STEALTH", "off");
         shot::press(w, DeckKey::Help);
         save("help");

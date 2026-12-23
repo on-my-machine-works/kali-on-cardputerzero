@@ -1,4 +1,4 @@
-//! What the device is doing around an app: Stealth Mode, remote viewers
+//! What the device is doing around an app: its network posture, remote viewers
 //! (Web KVM :8899, SSH, VNC :5900) and interface addressing.
 //!
 //! Every probe reads files only (no subprocess), so it is cheap enough to
@@ -16,27 +16,11 @@ fn env_flag(name: &str) -> Option<bool> {
     }
 }
 
-/// Parse `STEALTH_MODE=on` out of `/etc/default/cz-stealth` text.
-pub fn parse_stealth(text: &str) -> bool {
-    text.lines()
-        .filter_map(|l| l.trim().strip_prefix("STEALTH_MODE="))
-        .next_back()
-        .map(|v| v.trim().trim_matches('"').trim_matches('\'') == "on")
-        .unwrap_or(false)
-}
-
-/// System Stealth Mode (`cz-stealth on`). Active probe softkeys must render
-/// `[LOCKED]` while this is true. Override with `CZ_STEALTH=on|off` or
-/// `CZ_STEALTH_FILE=/path`.
-pub fn stealth_active() -> bool {
-    if let Some(v) = env_flag("CZ_STEALTH") {
-        return v;
-    }
-    let path = std::env::var_os("CZ_STEALTH_FILE")
-        .map(PathBuf::from)
-        .unwrap_or_else(|| PathBuf::from("/etc/default/cz-stealth"));
-    std::fs::read_to_string(path).map(|t| parse_stealth(&t)).unwrap_or(false)
-}
+/// The network posture (`cz-stealth`). A key that transmits or probes must render
+/// `[LOCKED]` while [`passive_enabled`] is true. Stealth locks nothing: it only stops
+/// what an app would send on its own. Override with `CZ_STEALTH=off|stealth|passive`
+/// or `CZ_STEALTH_FILE=/path`.
+pub use cz_hub::posture::{passive_enabled, stealth_enabled, Posture};
 
 /// TCP sockets from `/proc/net/tcp{,6}` text: (local_port, remote_port, state).
 pub fn parse_proc_tcp(text: &str) -> Vec<(u16, u16, u8)> {
@@ -646,15 +630,6 @@ mod tests {
             "apply_screen cuts it"
         );
         assert_eq!(save_error("Freeze", "No space left on device", 17).chars().count(), 17);
-    }
-
-    #[test]
-    fn stealth_file() {
-        assert!(parse_stealth("# x\nSTEALTH_MODE=on\n"));
-        assert!(parse_stealth("STEALTH_MODE=\"on\""));
-        assert!(!parse_stealth("STEALTH_MODE=off"));
-        assert!(!parse_stealth(""));
-        assert!(!parse_stealth("STEALTH_MODE=on\nSTEALTH_MODE=off"));
     }
 
     #[test]

@@ -11,7 +11,9 @@ use serde::{Deserialize, Serialize};
 use crate::io::I2cDev;
 use crate::pi4ioe::{is_valid_chip_id, ExpanderRegs, Pi4ioe};
 use crate::pins::{I2C_BUS, PI4IOE_ADDR};
-use crate::sysfs::{lock_status, read_rails, stealth_active, sysfs_root, write_ext_5v, CapLock};
+use cz_hub::posture::passive_enabled;
+
+use crate::sysfs::{lock_status, read_rails, sysfs_root, write_ext_5v, CapLock};
 
 pub const MESHTASTIC_CONFIG_PATH: &str =
     "/etc/meshtasticd/config.d/cardputerzero-cap-lora1262.yaml";
@@ -55,7 +57,7 @@ pub struct SetupPackages {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SetupCheckReport {
     pub ok: bool,
-    pub stealth_active: bool,
+    pub passive: bool,
     pub network_online: bool,
     pub ready_to_install: bool,
     pub usb_serial_nodes: Vec<String>,
@@ -197,7 +199,7 @@ fn systemd_is(action: &str, unit: &str) -> bool {
 }
 
 pub fn collect_setup_check() -> SetupCheckReport {
-    let stealth = stealth_active();
+    let passive = passive_enabled();
     let online = network_online();
     let mesh_bin = meshtasticd_bin();
     let gps_bin = gpsd_bin();
@@ -205,9 +207,9 @@ pub fn collect_setup_check() -> SetupCheckReport {
 
     SetupCheckReport {
         ok: true,
-        stealth_active: stealth,
+        passive,
         network_online: online,
-        ready_to_install: !stealth && online,
+        ready_to_install: !passive && online,
         usb_serial_nodes: usb_serial_nodes(),
         packages: SetupPackages {
             meshtasticd: DaemonSetupState {
@@ -468,10 +470,9 @@ pub fn setup_meshtastic_root() -> Result<(), String> {
     if unsafe { libc::geteuid() } != 0 {
         return Err("root privileges required; run `sudo cz-cap setup meshtastic`".into());
     }
-    if stealth_active() {
-        return Err(
-            "Stealth Mode is active; disable Stealth Mode before installing packages".into(),
-        );
+    // The node transmits as soon as it runs.
+    if passive_enabled() {
+        return Err("Passive is on; turn it off before installing packages".into());
     }
     if !network_online() {
         return Err(

@@ -153,10 +153,10 @@ fn renders_all_three_presets_and_missing_hardware_state() {
 
         shot::press(w, DeckKey::Soft(4));
         assert_eq!(app.inspect(|m| m.running).unwrap(), None);
-        std::env::set_var("CZ_STEALTH", "on");
+        std::env::set_var("CZ_STEALTH", "passive");
         cz_radio::App::tick();
         assert!(app.inspect(|m| m.render().softkeys[2].locked).unwrap());
-        save("tcp_stealth_locked");
+        save("tcp_passive_locked");
 
         std::env::set_var("CZ_STEALTH", "off");
         cz_radio::App::tick();

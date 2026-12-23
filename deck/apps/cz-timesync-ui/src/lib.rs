@@ -193,7 +193,7 @@ impl Inner {
         if self.sync_hidden() {
             return;
         }
-        self.model.stealth = cz_kit::system::stealth_active();
+        self.model.stealth = cz_kit::system::stealth_enabled();
         if !self.model.demo {
             self.model.sys_epoch_ms = cz_cap::gpsd::system_epoch_ms();
         }
@@ -275,7 +275,7 @@ impl App {
         chrome.set_app_title(TITLE.into());
 
         let demo = mock_enabled();
-        let stealth = cz_kit::system::stealth_active();
+        let stealth = cz_kit::system::stealth_enabled();
         let sync_preflight = demo || std::env::var_os("CZ_MOCK_PREFLIGHT").is_some();
         let preflight = if sync_preflight {
             check_preflight(ExpectedHardware::GnssUart, demo)
@@ -309,7 +309,7 @@ impl App {
                     return false;
                 };
                 with(|i| {
-                    i.model.stealth = cz_kit::system::stealth_active();
+                    i.model.stealth = cz_kit::system::stealth_enabled();
                     let eff = i.model.on_key(key);
                     i.run_effects(eff);
                     i.render();
@@ -322,12 +322,15 @@ impl App {
             if (ready || !sync_preflight) && !i.hidden {
                 i.start_link();
             }
-            i.hide_timer
-                .start(slint::TimerMode::Repeated, Duration::from_millis(20), || {
+            i.hide_timer.start(
+                slint::TimerMode::Repeated,
+                Duration::from_millis(20),
+                || {
                     with(|i| {
                         i.sync_hidden();
                     });
-                });
+                },
+            );
             i.tick
                 .start(slint::TimerMode::Repeated, Duration::from_secs(1), || {
                     with(Inner::on_tick);

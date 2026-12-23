@@ -429,10 +429,10 @@ impl Sx1262Radio {
         &mut self,
         cfg: RadioConfig,
         interlock: &TxInterlock,
-        stealth_active: bool,
+        passive: bool,
     ) -> Result<(), String> {
         interlock
-            .check_tx("868/915 MHz", stealth_active)
+            .check_tx("868/915 MHz", passive)
             .map_err(|e| e.to_string())?;
         let payload = b"CZ-LORA-PING";
         self.cmd(&mut [CMD_SET_STANDBY, 0x00])?;

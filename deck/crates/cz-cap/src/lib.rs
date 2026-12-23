@@ -36,8 +36,8 @@ pub use setup::{
 pub use sysfs::{
     auto_heal_shared_spi0_rail, emergency_teardown, ensure_nfc_spidev, exit_code_for_io,
     exit_code_for_msg, lock_path, lock_status, read_rails, read_uart, reset_lcd_panel, set_rail,
-    spidev_nfc_present, stealth_active, uart_node_present, user_runtime_dir, write_ext_5v, CapLock,
-    CapSession, LockOwner, LockStatus, Rail, RailError, RailStatus, UartStatus,
+    spidev_nfc_present, uart_node_present, user_runtime_dir, write_ext_5v, CapLock, CapSession,
+    LockOwner, LockStatus, Rail, RailError, RailStatus, UartStatus,
 };
 
 /// Tests that set or read `CZ_*` variables hold this: the environment is shared by all test threads.

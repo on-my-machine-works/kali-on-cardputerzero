@@ -46,7 +46,7 @@ pub enum Msg {
         buses: Vec<I2cBusInfo>,
         i2c_lock: Option<PinLockReason>,
         uart: UartDiscovery,
-        stealth: bool,
+        passive: bool,
         now_unix: u64,
     },
     I2cFinished {
@@ -116,7 +116,7 @@ const RAILS: [Rail; 3] = [Rail::Grove5v, Rail::GroveI2c, Rail::Ext5v];
 pub struct Model {
     pub view: View,
     pub help: bool,
-    pub stealth: bool,
+    pub passive: bool,
     pub now_unix: u64,
     pub toast: String,
 
@@ -156,7 +156,7 @@ impl Model {
         buses: Vec<I2cBusInfo>,
         i2c_lock: Option<PinLockReason>,
         uart_disc: UartDiscovery,
-        stealth: bool,
+        passive: bool,
         now_unix: u64,
     ) -> Self {
         let mut i2c_main = ListNav::compact_table();
@@ -174,7 +174,7 @@ impl Model {
         Self {
             view: View::I2c,
             help: false,
-            stealth,
+            passive,
             now_unix,
             toast: String::new(),
             buses,
@@ -404,8 +404,8 @@ impl Model {
     }
 
     fn trigger_i2c_scan(&mut self, out: &mut Vec<Effect>) {
-        if self.stealth {
-            self.toast = "Stealth: scan locked".into();
+        if self.passive {
+            self.toast = "Passive: scan locked".into();
             return;
         }
         if let Some(reason) = &self.i2c_lock {
@@ -674,7 +674,7 @@ impl Model {
                 buses,
                 i2c_lock,
                 uart,
-                stealth,
+                passive,
                 now_unix,
             } => {
                 let prev_bus = self.current_bus_num();
@@ -700,7 +700,7 @@ impl Model {
                 } else {
                     self.uart_idx = 0;
                 }
-                self.stealth = stealth;
+                self.passive = passive;
                 self.now_unix = now_unix;
             }
             Msg::I2cFinished { bus, result } => {
@@ -960,7 +960,7 @@ impl Model {
                     Softkey::new(k5_label).enabled(k5_enabled),
                     Softkey::new("UART"),
                     Softkey::new("Save").enabled(self.i2c_scan.is_some() && !self.i2c_busy),
-                    Softkey::probe("Scan", self.stealth)
+                    Softkey::probe("Scan", self.passive)
                         .enabled(!self.i2c_busy && self.i2c_lock.is_none()),
                 ]
             }
@@ -973,7 +973,7 @@ impl Model {
                     Softkey::new("Bus").enabled(self.buses.len() > 1),
                     Softkey::new("ToHub").enabled(ext_sel),
                     Softkey::new("Save").enabled(self.i2c_scan.is_some() && !self.i2c_busy),
-                    Softkey::probe("Scan", self.stealth)
+                    Softkey::probe("Scan", self.passive)
                         .enabled(!self.i2c_busy && self.i2c_lock.is_none()),
                 ]
             }
@@ -1037,8 +1037,8 @@ impl Model {
             View::I2c | View::I2cDetail => {
                 if let Some(reason) = &self.i2c_lock {
                     chips.push(Chip::new(reason.chip_label(), Tone::Warn));
-                } else if self.stealth {
-                    chips.push(Chip::new("[STEALTH]", Tone::Warn));
+                } else if self.passive {
+                    chips.push(Chip::new("[PASSIVE]", Tone::Warn));
                 }
                 chips.extend(self.grove_chip(true));
             }
@@ -1072,7 +1072,7 @@ impl Model {
             Kv::new("I2C", "Enter opens the address map"),
             Kv::new("UART", "Only receives, never sends"),
             Kv::new("Rails", "Port power, Grove on I2C or UART"),
-            Kv::new("Stealth", "Locks the I2C scan"),
+            Kv::new("Passive", "Locks the I2C scan"),
         ];
         Screen {
             title: "Help".into(),
@@ -1142,8 +1142,8 @@ impl Model {
                         err.clone()
                     } else if self.i2c_busy {
                         format!("Scanning /dev/i2c-{bus_num}...")
-                    } else if self.stealth {
-                        "Stealth Mode locks the scan".into()
+                    } else if self.passive {
+                        "Passive locks the scan".into()
                     } else {
                         "Not scanned yet".into()
                     };
@@ -1276,7 +1276,7 @@ mod tests {
     use crate::arb::I2cBusInfo;
     use crate::i2c::parse_i2cdetect;
 
-    fn sample_model(stealth: bool, locked: Option<PinLockReason>) -> Model {
+    fn sample_model(passive: bool, locked: Option<PinLockReason>) -> Model {
         Model::new(
             vec![I2cBusInfo { bus: 1, adapter: "bcm2835".into(), present: true }],
             locked,
@@ -1288,17 +1288,17 @@ mod tests {
                 }],
                 skipped: Vec::new(),
             },
-            stealth,
+            passive,
             1_797_929_100,
         )
     }
 
     #[test]
-    fn passive_startup_stealth_lock_and_cap_banner() {
+    fn opens_idle_and_locks_in_passive_or_for_a_cap() {
         let mut m = sample_model(true, None);
         let s = m.render();
         assert_eq!(s.softkeys[0].label, "Close");
-        assert!(s.softkeys[4].locked, "Scan must lock under Stealth Mode");
+        assert!(s.softkeys[4].locked, "Scan must lock under Passive");
         let mut out = Vec::new();
         m.key(DeckKey::Soft(4), &mut out);
         assert!(out.is_empty());

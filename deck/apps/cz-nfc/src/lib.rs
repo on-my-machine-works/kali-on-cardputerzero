@@ -12,7 +12,7 @@ use cz_cap::io::{release_as_input, GpioLine, LineMode, Spi};
 use cz_cap::pins::{GPIO_CC1101_POWER_EN, SPI_CAP_PRIMARY, SPI_NFC};
 #[cfg(feature = "gui")]
 use cz_cap::{check_preflight, loot, passive_preflight, ExpectedHardware, StorageMode};
-use cz_cap::{exit_code_for_msg, spidev_nfc_present, stealth_active, CapSession};
+use cz_cap::{exit_code_for_msg, passive_enabled, spidev_nfc_present, CapSession};
 #[cfg(feature = "gui")]
 use cz_hub::Hub;
 #[cfg(feature = "gui")]
@@ -213,13 +213,13 @@ pub fn probe_hardware(mock: bool) -> NfcProbeReport {
             message: "ST25R3916 id=0x2a field_ok=true (mock)".into(),
         };
     }
-    if stealth_active() {
+    if passive_enabled() {
         return NfcProbeReport {
             ok: false,
             mock: false,
             identity: None,
             field_ok: false,
-            message: "TX blocked: Stealth Mode is active".into(),
+            message: "TX blocked: Passive is on".into(),
         };
     }
     match open_st25_session() {
@@ -257,12 +257,12 @@ pub fn poll_once(mock: bool) -> NfcPollReport {
             tags,
         };
     }
-    if stealth_active() {
+    if passive_enabled() {
         return NfcPollReport {
             ok: false,
             mock: false,
             tags: Vec::new(),
-            message: "TX blocked: Stealth Mode is active".into(),
+            message: "TX blocked: Passive is on".into(),
         };
     }
     match open_st25_session() {
@@ -406,10 +406,10 @@ mod gui {
             self.shown_toast = screen.toast;
         }
 
-        fn check_stealth(&mut self) {
-            let on = cz_kit::system::stealth_active();
-            if on != self.model.stealth {
-                let eff = self.model.set_stealth(on);
+        fn check_passive(&mut self) {
+            let on = cz_kit::system::passive_enabled();
+            if on != self.model.passive {
+                let eff = self.model.set_passive(on);
                 self.run_effects(eff);
                 self.render();
             }
@@ -500,8 +500,8 @@ mod gui {
                     Ok(pair) => pair,
                     Err(e) => return Self::explain_failure(e),
                 };
-                // The UI also stops this worker in Stealth Mode, but the field must not wait for it.
-                while !flag.load(Ordering::Relaxed) && !stealth_active() {
+                // The UI also stops this worker in Passive, but the field must not wait for it.
+                while !flag.load(Ordering::Relaxed) && !passive_enabled() {
                     let tags = st25.poll_all();
                     if let Some(first) = tags.into_iter().next() {
                         post(move |i| {
@@ -575,7 +575,7 @@ mod gui {
                     }
                 };
                 post(move |i| i.model.reader_field = initial);
-                while !flag.load(Ordering::Relaxed) && !stealth_active() {
+                while !flag.load(Ordering::Relaxed) && !passive_enabled() {
                     let st = st25.poll_listen_status();
                     if st.field_changed || st.activated {
                         post(move |i| {
@@ -660,7 +660,7 @@ mod gui {
             };
             let loot = loot::resolve(APP).ok();
             let mut model = Model::new(demo, preflight, loot.clone());
-            model.stealth = cz_kit::system::stealth_active();
+            model.passive = cz_kit::system::passive_enabled();
             if let Some(dir) = &loot {
                 let tags = saved_tags(dir);
                 if tags.is_empty() && demo {
@@ -694,7 +694,7 @@ mod gui {
                         return false;
                     };
                     with(|i| {
-                        i.check_stealth();
+                        i.check_passive();
                         let eff = i.model.on_key(key);
                         i.run_effects(eff);
                         i.render();
@@ -713,7 +713,7 @@ mod gui {
                 }
                 i.tick
                     .start(slint::TimerMode::Repeated, Duration::from_secs(1), || {
-                        with(Inner::check_stealth);
+                        with(Inner::check_passive);
                     });
                 i.render();
             });

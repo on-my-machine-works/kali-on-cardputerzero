@@ -95,7 +95,7 @@ pub struct PipeInfo {
 pub struct Model {
     pub stack: ViewStack<View>,
     pub demo: bool,
-    pub stealth: bool,
+    pub passive: bool,
     pub preflight: PreflightCheck,
     pub messages: VecDeque<ChatMessage>,
     pub nodes: Vec<MeshNode>,
@@ -119,7 +119,7 @@ pub struct Model {
 }
 
 impl Model {
-    pub fn new(demo: bool, stealth: bool, preflight: PreflightCheck) -> Self {
+    pub fn new(demo: bool, passive: bool, preflight: PreflightCheck) -> Self {
         let mut pre_nav = ListNav::detail();
         pre_nav.set_len(3);
         let mut guide_nav = ListNav::detail();
@@ -142,7 +142,7 @@ impl Model {
         Self {
             stack: ViewStack::new(root),
             demo,
-            stealth,
+            passive,
             preflight,
             messages: VecDeque::new(),
             nodes: Vec::new(),
@@ -181,7 +181,7 @@ impl Model {
     }
 
     pub fn tx_armed(&self) -> bool {
-        !self.stealth && self.interlock.is_armed_for("868/915 MHz")
+        !self.passive && self.interlock.is_armed_for("868/915 MHz")
     }
 
     /// Takes the position only while the receiver has a fix.
@@ -191,8 +191,8 @@ impl Model {
     }
 
     fn open_compose(&mut self) {
-        if self.stealth {
-            self.toast = "Stealth active".into();
+        if self.passive {
+            self.toast = "Locked by Passive".into();
             return;
         }
         self.compose_nav.select(0);
@@ -207,8 +207,8 @@ impl Model {
     }
 
     fn request_start_service(&mut self) -> Vec<Effect> {
-        if self.stealth {
-            self.toast = "Stealth active".into();
+        if self.passive {
+            self.toast = "Locked by Passive".into();
             return Vec::new();
         }
         if !self.tx_armed() {
@@ -253,8 +253,8 @@ impl Model {
     }
 
     fn request_send(&mut self, text: String) -> Vec<Effect> {
-        if self.stealth {
-            self.toast = "Stealth active".into();
+        if self.passive {
+            self.toast = "Locked by Passive".into();
             return Vec::new();
         }
         if !self.tx_armed() {
@@ -273,8 +273,8 @@ impl Model {
     }
 
     fn request_pipe_action(&mut self, action: PendingTx) -> Vec<Effect> {
-        if self.stealth {
-            self.toast = "Stealth active".into();
+        if self.passive {
+            self.toast = "Locked by Passive".into();
             return Vec::new();
         }
         if !self.tx_armed() {
@@ -483,8 +483,8 @@ impl Model {
                     Vec::new()
                 }
                 DeckKey::Enter | DeckKey::Soft(4) => match self.compose_nav.sel {
-                    0 if self.stealth => {
-                        self.toast = "Stealth active".into();
+                    0 if self.passive => {
+                        self.toast = "Locked by Passive".into();
                         Vec::new()
                     }
                     0 => vec![Effect::OpenInput],
@@ -517,8 +517,8 @@ impl Model {
             },
             View::TxConfirm => match key {
                 DeckKey::Enter | DeckKey::Soft(4) => {
-                    if self.stealth {
-                        self.toast = "Stealth active".into();
+                    if self.passive {
+                        self.toast = "Locked by Passive".into();
                         return Vec::new();
                     }
                     self.interlock.confirm_antenna("868/915 MHz");
@@ -586,8 +586,8 @@ impl Model {
         if self.demo {
             chips.push(Chip::new("DEMO", Tone::Warn));
         }
-        if self.stealth {
-            chips.push(Chip::new("STEALTH", Tone::Bad));
+        if self.passive {
+            chips.push(Chip::new("PASSIVE", Tone::Bad));
         } else if self.tx_armed() {
             chips.push(Chip::new("TX:OK", Tone::Ok));
         }
@@ -597,11 +597,11 @@ impl Model {
         match self.stack.current() {
             View::Preflight => match self.preflight.mesh_stage {
                 MeshStage0::SetupNeeded => {
-                    let online = !self.stealth && self.preflight.online_ready;
+                    let online = !self.passive && self.preflight.online_ready;
                     let (readiness, r_tone) = if online {
                         ("Ready to install over Wi-Fi", Tone::Ok)
                     } else {
-                        ("Connect Wi-Fi & disable Stealth first", Tone::Warn)
+                        ("Connect Wi-Fi & disable Passive first", Tone::Warn)
                     };
                     let items = vec![
                         Kv::new("Hardware", self.preflight.expected.clone()).tone(Tone::Ok),
@@ -640,7 +640,7 @@ impl Model {
                             Softkey::none(),
                             Softkey::new("Demo"),
                             Softkey::new("Retry"),
-                            Softkey::probe("Start", self.stealth),
+                            Softkey::probe("Start", self.passive),
                         ],
                         toast: self.toast.clone(),
                         body: Body::Detail(
@@ -719,7 +719,7 @@ impl Model {
                         Softkey::none(),
                         Softkey::new("View"),
                         Softkey::new("Adv"),
-                        Softkey::probe("Msg", self.stealth),
+                        Softkey::probe("Msg", self.passive),
                     ],
                     toast: self.toast.clone(),
                     body: Body::Table(table),
@@ -757,15 +757,15 @@ impl Model {
                 let items = vec![
                     Kv::new(
                         "Forwarding",
-                        if self.stealth {
-                            "BLOCKED (Stealth Mode)"
+                        if self.passive {
+                            "BLOCKED (Passive)"
                         } else if self.pipe.enabled {
                             "ON · Sending recon alerts"
                         } else {
                             "OFF · Paused"
                         },
                     )
-                    .tone(if self.stealth {
+                    .tone(if self.passive {
                         Tone::Bad
                     } else if self.pipe.enabled {
                         Tone::Ok
@@ -781,14 +781,14 @@ impl Model {
                 let toggle = if self.pipe.enabled {
                     Softkey::new("Disable").active(true)
                 } else {
-                    Softkey::probe("Enable", self.stealth)
+                    Softkey::probe("Enable", self.passive)
                 };
                 Screen {
                     title: "Alert Pipe".into(),
                     chips,
                     softkeys: vec![
                         close,
-                        Softkey::probe("Test", self.stealth),
+                        Softkey::probe("Test", self.passive),
                         Softkey::new("View"),
                         Softkey::new("Adv"),
                         toggle,
@@ -819,7 +819,7 @@ impl Model {
                         Softkey::none(),
                         Softkey::none(),
                         Softkey::none(),
-                        Softkey::probe("Send", self.stealth),
+                        Softkey::probe("Send", self.passive),
                     ],
                     toast: self.toast.clone(),
                     body: Body::Table(table),
@@ -850,7 +850,7 @@ impl Model {
                         Softkey::none(),
                         Softkey::none(),
                         Softkey::new("Adv"),
-                        Softkey::probe("Msg", self.stealth),
+                        Softkey::probe("Msg", self.passive),
                     ],
                     toast: self.toast.clone(),
                     body: Body::Detail(
@@ -863,14 +863,14 @@ impl Model {
                 let items = vec![
                     Kv::new("Antenna", "868/915 MHz RP-SMA whip attached?").tone(Tone::Warn),
                     Kv::new(
-                        "Stealth",
-                        if self.stealth {
+                        "Passive",
+                        if self.passive {
                             "ACTIVE (Locked)"
                         } else {
                             "OFF"
                         },
                     )
-                    .tone(if self.stealth { Tone::Bad } else { Tone::Ok }),
+                    .tone(if self.passive { Tone::Bad } else { Tone::Ok }),
                     Kv::new(
                         "Action",
                         match &self.pending_tx {
@@ -891,7 +891,7 @@ impl Model {
                         Softkey::none(),
                         Softkey::none(),
                         Softkey::none(),
-                        Softkey::probe("Arm TX", self.stealth),
+                        Softkey::probe("Arm TX", self.passive),
                     ],
                     toast: self.toast.clone(),
                     body: Body::Detail(
@@ -1008,7 +1008,7 @@ mod tests {
     }
 
     #[test]
-    fn stealth_locks_every_way_to_a_message() {
+    fn passive_locks_every_way_to_a_message() {
         let mut m = Model::new(
             true,
             true,
@@ -1018,11 +1018,11 @@ mod tests {
         m.on_key(DeckKey::Soft(4));
         assert_eq!(m.view(), View::Chat);
 
-        // Stealth comes on while the message list is open.
-        m.stealth = false;
+        // Passive comes on while the message list is open.
+        m.passive = false;
         m.on_key(DeckKey::Soft(4));
         assert_eq!(m.view(), View::Compose);
-        m.stealth = true;
+        m.passive = true;
         assert!(m.render().softkeys[4].locked);
         for _ in 0..3 {
             assert!(m.on_key(DeckKey::Enter).is_empty());

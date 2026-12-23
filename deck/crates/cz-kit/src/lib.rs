@@ -9,7 +9,7 @@
 //!   `ensure-row-visible` contract) and yields only the visible window.
 //! * [`theme`]: the shell's own palette (Kali Dark / OG Flipper / Flipper
 //!   Mono / Catppuccin Mocha) and status bar, kept live with [`attach_panel!`].
-//! * [`system`]: Stealth Mode, Web KVM / SSH presence, interface addresses.
+//! * [`system`]: Stealth and Passive, Web KVM / SSH presence, interface addresses.
 //! * [`screen`]: a whole screen as plain data, pushed to the window with
 //!   [`apply_screen!`] (`DeckBody` + the `DeckView` global).
 //! * [`shutdown`]: SIGTERM/SIGINT -> quit the Slint loop, with cleanup hooks.

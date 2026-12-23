@@ -208,7 +208,7 @@ impl Inner {
                             hw: hw::discover_hardware(),
                             endpoints: tcp::discover_endpoints(),
                             tcp_proc_clients: tcp::count_established_clients(),
-                            stealth: cz_kit::system::stealth_active(),
+                            passive: cz_kit::system::passive_enabled(),
                             now_unix: cz_hub::time::now_unix(),
                         },
                         &mut out,
@@ -281,7 +281,7 @@ impl App {
         let model = Model::new(
             hw::discover_hardware(),
             tcp::discover_endpoints(),
-            cz_kit::system::stealth_active(),
+            cz_kit::system::passive_enabled(),
             cz_hub::time::now_unix(),
         );
 
@@ -333,7 +333,7 @@ impl App {
                     hw: hw::discover_hardware(),
                     endpoints: tcp::discover_endpoints(),
                     tcp_proc_clients: tcp::count_established_clients(),
-                    stealth: cz_kit::system::stealth_active(),
+                    passive: cz_kit::system::passive_enabled(),
                     now_unix: cz_hub::time::now_unix(),
                 },
                 &mut out,

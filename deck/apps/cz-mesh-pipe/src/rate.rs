@@ -12,7 +12,7 @@ pub const BURST_WINDOW_SECS: u64 = 600;
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum GateVerdict {
     Allow,
-    StealthBlocked,
+    PassiveBlocked,
     MinIntervalWait(u64),
     DuplicateCooldown(u64),
     BurstLimited,
@@ -24,7 +24,8 @@ pub struct PipeState {
     pub host: String,
     pub rate_limit_secs: u64,
     pub input_path: String,
-    pub stealth_active: bool,
+    #[serde(default)]
+    pub passive: bool,
     pub forwarded: u64,
     pub dropped: u64,
     pub last_offset: u64,
@@ -74,10 +75,10 @@ impl PipeState {
         }
     }
 
-    pub fn check(&mut self, key: &str, now_secs: u64, stealth: bool) -> GateVerdict {
-        self.stealth_active = stealth;
-        if stealth {
-            return GateVerdict::StealthBlocked;
+    pub fn check(&mut self, key: &str, now_secs: u64, passive: bool) -> GateVerdict {
+        self.passive = passive;
+        if passive {
+            return GateVerdict::PassiveBlocked;
         }
         while let Some(&ts) = self.recent_sends.front() {
             if now_secs.saturating_sub(ts) >= BURST_WINDOW_SECS {
@@ -119,40 +120,17 @@ impl PipeState {
     }
 }
 
-pub fn parse_stealth(text: &str) -> bool {
-    text.lines()
-        .filter_map(|l| l.trim().strip_prefix("STEALTH_MODE="))
-        .next_back()
-        .map(|v| v.trim().trim_matches('"').trim_matches('\'') == "on")
-        .unwrap_or(false)
-}
-
-pub fn stealth_active() -> bool {
-    if let Ok(v) = std::env::var("CZ_STEALTH") {
-        return matches!(
-            v.trim().to_ascii_lowercase().as_str(),
-            "1" | "on" | "true" | "yes"
-        );
-    }
-    let path = std::env::var_os("CZ_STEALTH_FILE")
-        .map(PathBuf::from)
-        .unwrap_or_else(|| PathBuf::from("/etc/default/cz-stealth"));
-    fs::read_to_string(path)
-        .map(|t| parse_stealth(&t))
-        .unwrap_or(false)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
-    fn enforces_stealth_interval_dedupe_and_burst() {
+    fn enforces_passive_interval_dedupe_and_burst() {
         let mut s = PipeState {
             rate_limit_secs: 60,
             ..Default::default()
         };
-        assert_eq!(s.check("aa", 100, true), GateVerdict::StealthBlocked);
+        assert_eq!(s.check("aa", 100, true), GateVerdict::PassiveBlocked);
         assert_eq!(s.check("aa", 100, false), GateVerdict::Allow);
         s.record_sent("aa", "m1", 100);
         assert_eq!(s.check("bb", 120, false), GateVerdict::MinIntervalWait(40));

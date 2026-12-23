@@ -303,10 +303,10 @@ impl Cc1101Radio {
         band: BandPreset,
         preset: FifoPreset,
         interlock: &TxInterlock,
-        stealth_active: bool,
+        passive: bool,
     ) -> Result<(), String> {
         interlock
-            .check_tx(band.antenna_label(), stealth_active)
+            .check_tx(band.antenna_label(), passive)
             .map_err(|e| e.to_string())?;
         if self.uart_conflict {
             return Err("TX blocked: disable 14P Cap UART (GPIO14 RF_SW0 conflict)".into());

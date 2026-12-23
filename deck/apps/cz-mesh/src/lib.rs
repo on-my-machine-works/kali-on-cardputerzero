@@ -304,7 +304,7 @@ impl Inner {
 
     fn on_tick(&mut self) {
         self.ticks = self.ticks.wrapping_add(1);
-        self.model.stealth = cz_kit::system::stealth_active();
+        self.model.passive = cz_kit::system::passive_enabled();
         if self.listening {
             let hidden = self.sync_hidden();
             if !hidden
@@ -416,9 +416,9 @@ impl Inner {
                     }
                 }
                 Effect::StartService => {
-                    if cz_kit::system::stealth_active() {
-                        self.model.stealth = true;
-                        self.model.toast = "Stealth active".into();
+                    if cz_kit::system::passive_enabled() {
+                        self.model.passive = true;
+                        self.model.toast = "Locked by Passive".into();
                     } else {
                         self.model.toast = "Starting mesh..".into();
                         thread::spawn(move || {
@@ -475,9 +475,9 @@ impl Inner {
                 Effect::SendText(text) => {
                     if self.model.demo {
                         self.model.toast = "Sent (demo)".into();
-                    } else if cz_kit::system::stealth_active() {
-                        self.model.stealth = true;
-                        self.model.toast = "Stealth active".into();
+                    } else if cz_kit::system::passive_enabled() {
+                        self.model.passive = true;
+                        self.model.toast = "Locked by Passive".into();
                     } else {
                         self.model.toast = "Sending..".into();
                         let id = SystemTime::now()
@@ -509,9 +509,9 @@ impl Inner {
                     } else if self.model.demo {
                         self.model.pipe.enabled = true;
                         self.model.toast = "Alerts ON (demo)".into();
-                    } else if cz_kit::system::stealth_active() {
-                        self.model.stealth = true;
-                        self.model.toast = "Stealth active".into();
+                    } else if cz_kit::system::passive_enabled() {
+                        self.model.passive = true;
+                        self.model.toast = "Locked by Passive".into();
                     } else {
                         match Command::new("/usr/bin/cz-mesh-pipe")
                             .arg("--daemon")
@@ -538,9 +538,9 @@ impl Inner {
                     if self.model.demo {
                         self.model.pipe.forwarded += 1;
                         self.model.toast = "Test alert sent".into();
-                    } else if cz_kit::system::stealth_active() {
-                        self.model.stealth = true;
-                        self.model.toast = "Stealth active".into();
+                    } else if cz_kit::system::passive_enabled() {
+                        self.model.passive = true;
+                        self.model.toast = "Locked by Passive".into();
                     } else {
                         self.model.toast = "Sending alert..".into();
                         thread::spawn(move || {
@@ -618,7 +618,7 @@ impl App {
         chrome.set_app_title(TITLE.into());
 
         let demo = mock_enabled();
-        let stealth = cz_kit::system::stealth_active();
+        let passive = cz_kit::system::passive_enabled();
         let sync_preflight = demo || std::env::var_os("CZ_MOCK_PREFLIGHT").is_some();
         let preflight = if sync_preflight {
             check_preflight(ExpectedHardware::MeshtasticDaemon, demo)
@@ -627,7 +627,7 @@ impl App {
         };
         let ready = preflight.ready;
         let backend: Arc<dyn MeshBackend> = Arc::new(MeshtasticTcp::default());
-        let mut model = Model::new(demo, stealth, preflight);
+        let mut model = Model::new(demo, passive, preflight);
         model.pipe.backend_name = backend.name().into();
         model.pipe.host = backend.endpoint();
 
@@ -676,7 +676,7 @@ impl App {
                 return false;
             };
             with(|i| {
-                i.model.stealth = cz_kit::system::stealth_active();
+                i.model.passive = cz_kit::system::passive_enabled();
                 let eff = i.model.on_key(key);
                 i.run_effects(eff);
                 i.render();
@@ -691,12 +691,15 @@ impl App {
             } else if !sync_preflight {
                 i.run_effects(vec![Effect::RetryPreflight]);
             }
-            i.hide_timer
-                .start(slint::TimerMode::Repeated, Duration::from_millis(20), || {
+            i.hide_timer.start(
+                slint::TimerMode::Repeated,
+                Duration::from_millis(20),
+                || {
                     with(|i| {
                         i.sync_hidden();
                     });
-                });
+                },
+            );
             i.tick
                 .start(slint::TimerMode::Repeated, Duration::from_secs(1), || {
                     with(Inner::on_tick);

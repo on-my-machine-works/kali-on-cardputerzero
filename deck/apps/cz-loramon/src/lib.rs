@@ -381,7 +381,8 @@ mod gui {
     fn resume_mesh_if_paused() {
         // Strictly release SX1262 SPI/GPIO + CapSession BEFORE starting meshtasticd.service.
         stop_worker_blocking();
-        if PAUSED_MESH.swap(false, Ordering::AcqRel) {
+        // Passive may have come on since. The node transmits on its own, so it stays stopped.
+        if PAUSED_MESH.swap(false, Ordering::AcqRel) && !cz_kit::system::passive_enabled() {
             let _ = Command::new("sudo")
                 .args(["-n", "/usr/bin/systemctl", "start", "meshtasticd.service"])
                 .stdin(Stdio::null())
@@ -670,8 +671,8 @@ mod gui {
                             self.model
                                 .push_log(format!("DEMO TX ping @ {:.1}M", cfg.freq_mhz));
                         } else {
-                            let stealth = cz_kit::system::stealth_active();
-                            self.model.stealth = stealth;
+                            let passive = cz_kit::system::passive_enabled();
+                            self.model.passive = passive;
                             let was_rx = self.model.running;
                             self.mock_timer.stop();
                             self.model.running = false;
@@ -679,7 +680,7 @@ mod gui {
                             thread::spawn(move || {
                                 stop_worker_blocking();
                                 let res = Sx1262Radio::open(cfg)
-                                    .and_then(|mut r| r.tx_ping(cfg, &lock, stealth));
+                                    .and_then(|mut r| r.tx_ping(cfg, &lock, passive));
                                 let _ = slint::invoke_from_event_loop(move || {
                                     with(|i| {
                                         match res {
@@ -746,9 +747,9 @@ mod gui {
             } else {
                 cz_cap::PreflightCheck::ok(ExpectedHardware::Lora1262)
             };
-            let stealth = cz_kit::system::stealth_active();
+            let passive = cz_kit::system::passive_enabled();
             let loot = loot::resolve(APP).ok();
-            let model = Model::new(demo, stealth, preflight, loot);
+            let model = Model::new(demo, passive, preflight, loot);
 
             INNER.with(|c| {
                 *c.borrow_mut() = Some(Inner {
@@ -774,7 +775,7 @@ mod gui {
                         return false;
                     };
                     with(|i| {
-                        i.model.stealth = cz_kit::system::stealth_active();
+                        i.model.passive = cz_kit::system::passive_enabled();
                         let eff = i.model.on_key(key);
                         i.run_effects(eff);
                         i.render();
@@ -790,9 +791,9 @@ mod gui {
                 i.tick
                     .start(slint::TimerMode::Repeated, Duration::from_secs(1), || {
                         with(|i| {
-                            let stealth = cz_kit::system::stealth_active();
-                            if stealth != i.model.stealth {
-                                i.model.stealth = stealth;
+                            let passive = cz_kit::system::passive_enabled();
+                            if passive != i.model.passive {
+                                i.model.passive = passive;
                                 i.render();
                             }
                         });

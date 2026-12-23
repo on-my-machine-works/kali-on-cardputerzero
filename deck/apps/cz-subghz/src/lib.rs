@@ -588,8 +588,8 @@ mod gui {
                             self.model
                                 .push_log(format!("DEMO TX @ {}", band.antenna_label()));
                         } else {
-                            let stealth = cz_kit::system::stealth_active();
-                            self.model.stealth = stealth;
+                            let passive = cz_kit::system::passive_enabled();
+                            self.model.passive = passive;
                             let was_run = self.model.running;
                             self.mock_timer.stop();
                             self.model.running = false;
@@ -597,7 +597,7 @@ mod gui {
                             thread::spawn(move || {
                                 stop_worker_blocking();
                                 let res = Cc1101Radio::open().and_then(|mut r| {
-                                    r.tx_test_beacon(band, preset, &lock, stealth)
+                                    r.tx_test_beacon(band, preset, &lock, passive)
                                 });
                                 let _ = slint::invoke_from_event_loop(move || {
                                     with(|i| {
@@ -657,9 +657,9 @@ mod gui {
             } else {
                 cz_cap::PreflightCheck::ok(ExpectedHardware::Cc1101Subghz)
             };
-            let stealth = cz_kit::system::stealth_active();
+            let passive = cz_kit::system::passive_enabled();
             let loot = loot::resolve(APP).ok();
-            let model = Model::new(demo, preflight, stealth, loot);
+            let model = Model::new(demo, preflight, passive, loot);
 
             INNER.with(|c| {
                 *c.borrow_mut() = Some(Inner {
@@ -685,7 +685,7 @@ mod gui {
                         return false;
                     };
                     with(|i| {
-                        i.model.stealth = cz_kit::system::stealth_active();
+                        i.model.passive = cz_kit::system::passive_enabled();
                         let eff = i.model.on_key(key);
                         i.run_effects(eff);
                         i.render();
@@ -701,9 +701,9 @@ mod gui {
                 i.tick
                     .start(slint::TimerMode::Repeated, Duration::from_secs(1), || {
                         with(|i| {
-                            let stealth = cz_kit::system::stealth_active();
-                            if stealth != i.model.stealth {
-                                i.model.stealth = stealth;
+                            let passive = cz_kit::system::passive_enabled();
+                            if passive != i.model.passive {
+                                i.model.passive = passive;
                                 i.render();
                             }
                         });

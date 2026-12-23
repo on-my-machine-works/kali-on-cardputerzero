@@ -353,7 +353,7 @@ impl App {
         let present = cz_kit::system::interfaces();
         let ifaces = cz_kit::system::wired_first(present);
         let iface = std::env::var("CZ_JACK_IFACE").ok().or_else(|| ifaces.first().cloned()).unwrap_or_else(|| cz_kit::system::LAN.into());
-        let mut model = Model::new(iface, ifaces, cz_kit::system::stealth_active(), cz_hub::time::now_unix());
+        let mut model = Model::new(iface, ifaces, cz_kit::system::passive_enabled(), cz_hub::time::now_unix());
         model.assess();
         INNER.with(|c| {
             *c.borrow_mut() = Some(Inner {
@@ -395,7 +395,7 @@ impl App {
         with(|i| f(&i.model))
     }
 
-    /// Once a second: sysfs counters, link speed, Stealth Mode.
+    /// Once a second: sysfs counters, link speed, Passive.
     pub fn tick() {
         with(|i| {
             let iface = i.model.iface.clone();
@@ -410,7 +410,7 @@ impl App {
                 effects.extend(i.model.apply(Msg::Speed(l.summary())));
             }
             i.run(effects);
-            i.model.stealth = cz_kit::system::stealth_active();
+            i.model.passive = cz_kit::system::passive_enabled();
             i.model.now_unix = t as u64;
             i.render();
         });

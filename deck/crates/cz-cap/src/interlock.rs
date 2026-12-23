@@ -8,7 +8,7 @@ pub enum TxState {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum InterlockError {
-    StealthLocked,
+    PassiveLocked,
     AntennaUnconfirmed { expected_band: String },
     BandMismatch { armed: String, requested: String },
 }
@@ -16,7 +16,7 @@ pub enum InterlockError {
 impl fmt::Display for InterlockError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::StealthLocked => write!(f, "TX blocked while Stealth Mode is active"),
+            Self::PassiveLocked => write!(f, "TX blocked: Passive is on"),
             Self::AntennaUnconfirmed { expected_band } => {
                 write!(
                     f,
@@ -81,9 +81,9 @@ impl TxInterlock {
         format!("Confirm matched RP-SMA antenna attached ({band})")
     }
 
-    pub fn check_tx(&self, band: &str, stealth_active: bool) -> Result<(), InterlockError> {
-        if stealth_active {
-            return Err(InterlockError::StealthLocked);
+    pub fn check_tx(&self, band: &str, passive: bool) -> Result<(), InterlockError> {
+        if passive {
+            return Err(InterlockError::PassiveLocked);
         }
         match &self.state {
             TxState::SafeRxOnly => Err(InterlockError::AntennaUnconfirmed {
@@ -122,7 +122,7 @@ mod tests {
         assert!(lock.check_tx("433 MHz", false).is_ok());
         assert_eq!(
             lock.check_tx("433 MHz", true),
-            Err(InterlockError::StealthLocked)
+            Err(InterlockError::PassiveLocked)
         );
         assert_eq!(
             lock.check_tx("915 MHz", false),

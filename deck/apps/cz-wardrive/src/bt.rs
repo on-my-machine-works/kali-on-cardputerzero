@@ -19,6 +19,9 @@ pub enum Bt {
     On,
     Off,
     Missing,
+    /// Stealth, until you ask for a scan.
+    Waiting,
+    /// Passive.
     Locked,
 }
 
@@ -28,6 +31,7 @@ impl Bt {
             Bt::Checking | Bt::On => None,
             Bt::Off => Some("off"),
             Bt::Missing => Some("no radio"),
+            Bt::Waiting => Some("not scanned"),
             Bt::Locked => Some("locked"),
         }
     }

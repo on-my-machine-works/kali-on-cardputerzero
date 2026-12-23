@@ -10,8 +10,9 @@ use std::process::{self, Command};
 use std::thread;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+use cz_cap::passive_enabled;
 use proto::{encode_text_to_radio, frame_tcp_packet, MAX_ALERT_BYTES};
-use rate::{stealth_active, GateVerdict, PipeState, DEFAULT_MIN_INTERVAL_SECS};
+use rate::{GateVerdict, PipeState, DEFAULT_MIN_INTERVAL_SECS};
 use serde::Serialize;
 
 const DEFAULT_HOST: &str = "127.0.0.1:4403";
@@ -186,7 +187,7 @@ fn process_new_lines(
     }
     state.last_offset += buf.len() as u64;
 
-    let stealth = stealth_active();
+    let passive = passive_enabled();
     let mut sent = 0u64;
     let mut dropped = 0u64;
     let mut last_tx = "none".to_string();
@@ -201,7 +202,7 @@ fn process_new_lines(
             continue;
         };
         let ts = now_secs();
-        match state.check(&key, ts, stealth) {
+        match state.check(&key, ts, passive) {
             GateVerdict::Allow => match deliver(&state.host, &msg, dry_run, mock) {
                 Ok(tr) => {
                     state.record_sent(&key, &msg, ts);
@@ -213,8 +214,8 @@ fn process_new_lines(
                     dropped += 1;
                 }
             },
-            GateVerdict::StealthBlocked => {
-                state.record_drop("blocked: Stealth Mode active");
+            GateVerdict::PassiveBlocked => {
+                state.record_drop("blocked: Passive is on");
                 dropped += 1;
             }
             GateVerdict::MinIntervalWait(rem) => {
@@ -263,17 +264,17 @@ fn main() {
         .unwrap_or_else(default_input_path);
     let state_path = default_state_path();
     let mut state = PipeState::load(&state_path, &host, rate_secs, &input.display().to_string());
-    state.stealth_active = stealth_active();
+    state.passive = passive_enabled();
 
     if args.iter().any(|a| a == "--status") {
         if as_json {
             println!("{}", serde_json::to_string_pretty(&state).unwrap());
         } else {
             println!(
-                "host={} rate={}s stealth={} fwd={} drop={} input={}",
+                "host={} rate={}s passive={} fwd={} drop={} input={}",
                 state.host,
                 state.rate_limit_secs,
-                state.stealth_active,
+                state.passive,
                 state.forwarded,
                 state.dropped,
                 state.input_path
@@ -284,7 +285,7 @@ fn main() {
 
     if let Some(text) = flag_val(&args, "--send") {
         let ts = now_secs();
-        let rep = match state.check(&text, ts, state.stealth_active) {
+        let rep = match state.check(&text, ts, state.passive) {
             GateVerdict::Allow => match deliver(&state.host, &text, dry_run, mock) {
                 Ok(tr) => {
                     state.record_sent(&text, &text, ts);

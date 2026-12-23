@@ -110,33 +110,33 @@ pub fn tcp_spec(dev_idx: usize, bind: TcpBind, endpoints: &NetEndpoints) -> Spec
         .fixture("radio/rtl_tcp.log")
 }
 
-/// `[6]`: USB or LAN address. Stealth Mode locks the step to LAN.
+/// `[6]`: USB or LAN address. Passive locks the step to LAN.
 pub fn bind_toggle_softkey(
     bind: TcpBind,
     endpoints: &NetEndpoints,
     running: bool,
-    stealth: bool,
+    passive: bool,
 ) -> Softkey {
     match bind {
         TcpBind::UsbGadget => {
-            Softkey::probe("LAN IP", stealth).enabled(!running && (stealth || !endpoints.lan_ifaces.is_empty()))
+            Softkey::probe("LAN IP", passive).enabled(!running && (passive || !endpoints.lan_ifaces.is_empty()))
         }
         TcpBind::Lan(_) => Softkey::new("USB IP").enabled(!running),
     }
 }
 
-/// `[8]`: start or stop. Stealth Mode locks a start on LAN.
+/// `[8]`: start or stop. Passive locks a start on LAN.
 pub fn stream_softkey(
     bind: TcpBind,
     running: bool,
     sdr_ready: bool,
-    stealth: bool,
+    passive: bool,
 ) -> Softkey {
     if running {
         return Softkey::new("Stop").active(true);
     }
     if bind.is_lan() {
-        Softkey::probe("Stream", stealth).enabled(sdr_ready)
+        Softkey::probe("Stream", passive).enabled(sdr_ready)
     } else {
         Softkey::new("Stream").enabled(sdr_ready)
     }
@@ -284,7 +284,7 @@ mod tests {
     }
 
     #[test]
-    fn stealth_gates_lan_toggle_and_lan_stream_start() {
+    fn passive_gates_lan_toggle_and_lan_stream_start() {
         let eps = parse_mock_ifaces("lan0=10.0.20.15/24,usb0=10.55.0.1/24");
 
         assert!(stream_softkey(TcpBind::UsbGadget, false, true, true).usable());

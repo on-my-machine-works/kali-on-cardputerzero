@@ -77,7 +77,7 @@ pub struct Model {
     pub demo: bool,
     pub preflight: PreflightCheck,
     pub running: bool,
-    pub stealth: bool,
+    pub passive: bool,
     pub band: BandPreset,
     pub preset: FifoPreset,
     pub squelch_dbm: i16,
@@ -103,7 +103,7 @@ impl Model {
     pub fn new(
         demo: bool,
         preflight: PreflightCheck,
-        stealth: bool,
+        passive: bool,
         loot: Option<LootDir>,
     ) -> Self {
         let band = BandPreset::default();
@@ -125,7 +125,7 @@ impl Model {
             demo,
             preflight,
             running: false,
-            stealth,
+            passive,
             band,
             preset: FifoPreset::default(),
             squelch_dbm: -85,
@@ -167,7 +167,7 @@ impl Model {
     }
 
     pub fn tx_armed_for_band(&self) -> bool {
-        !self.stealth && self.interlock.is_armed_for(self.band.antenna_label())
+        !self.passive && self.interlock.is_armed_for(self.band.antenna_label())
     }
 
     pub fn push_log(&mut self, line: impl Into<String>) {
@@ -400,8 +400,8 @@ impl Model {
                     vec![Effect::PresetChanged(self.preset)]
                 }
                 DeckKey::Soft(2) => {
-                    if self.stealth {
-                        self.toast = "Stealth active".into();
+                    if self.passive {
+                        self.toast = "Locked by Passive".into();
                     } else {
                         self.stack.push(View::TxConfirm);
                     }
@@ -424,8 +424,8 @@ impl Model {
             },
             View::TxConfirm => match key {
                 DeckKey::Enter | DeckKey::Soft(4) => {
-                    if self.stealth {
-                        self.toast = "Stealth active".into();
+                    if self.passive {
+                        self.toast = "Locked by Passive".into();
                         return Vec::new();
                     }
                     if self.tx_armed_for_band() {
@@ -519,8 +519,8 @@ impl Model {
         if self.demo {
             chips.push(Chip::new("DEMO", Tone::Warn));
         }
-        if self.stealth {
-            chips.push(Chip::new("STEALTH", Tone::Bad));
+        if self.passive {
+            chips.push(Chip::new("PASSIVE", Tone::Bad));
         }
         chips.push(self.storage_chip());
 
@@ -695,7 +695,7 @@ impl Model {
                     softkeys: vec![
                         close,
                         Softkey::none(),
-                        Softkey::probe("TX Gate", self.stealth),
+                        Softkey::probe("TX Gate", self.passive),
                         Softkey::new("Clear"),
                         Softkey::new("Preset"),
                     ],
@@ -715,26 +715,26 @@ impl Model {
                     )
                     .tone(Tone::Warn),
                     Kv::new(
-                        "Stealth",
-                        if self.stealth {
+                        "Passive",
+                        if self.passive {
                             "ACTIVE (Locked)"
                         } else {
                             "OFF"
                         },
                     )
-                    .tone(if self.stealth { Tone::Bad } else { Tone::Ok }),
+                    .tone(if self.passive { Tone::Bad } else { Tone::Ok }),
                     Kv::new("TX State", if armed { "ARMED" } else { "SAFE RX ONLY" })
                         .tone(if armed { Tone::Warn } else { Tone::Ok }),
                     Kv::new("Warning", "Never TX without a matched RP-SMA load"),
                 ];
-                let arm = if self.stealth {
+                let arm = if self.passive {
                     Softkey::probe("Confirm", true)
                 } else if armed {
                     Softkey::new("Disarm").active(true)
                 } else {
                     Softkey::new("Confirm")
                 };
-                let ping = if self.stealth {
+                let ping = if self.passive {
                     Softkey::probe("Beacon", true)
                 } else if armed {
                     Softkey::new("Beacon")

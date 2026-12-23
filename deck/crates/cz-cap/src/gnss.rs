@@ -287,10 +287,7 @@ fn stream(
     }
 }
 
-fn watch(
-    stop: &AtomicBool,
-    socket: &Mutex<Option<TcpStream>>,
-) -> Option<BufReader<TcpStream>> {
+fn watch(stop: &AtomicBool, socket: &Mutex<Option<TcpStream>>) -> Option<BufReader<TcpStream>> {
     let addr: SocketAddr = gpsd_addr().parse().ok()?;
     let mut stream = TcpStream::connect_timeout(&addr, Duration::from_millis(600)).ok()?;
     stream.set_read_timeout(Some(READ_TIMEOUT)).ok()?;
@@ -342,9 +339,9 @@ fn read_lines(
 
 #[cfg(test)]
 mod tests {
-    use crate::preflight::open_gnss;
     use super::*;
     use crate::pins::LED_EXT_5V;
+    use crate::preflight::open_gnss;
     use crate::ENV_LOCK;
     use std::fs;
     use std::io::Read;

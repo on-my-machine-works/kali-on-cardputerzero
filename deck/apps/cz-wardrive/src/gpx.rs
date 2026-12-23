@@ -68,8 +68,8 @@ pub fn track_points_from_sightings(entries: &[Sighting]) -> Vec<TrackPoint> {
             if !valid_coord(lat, lon) {
                 return None;
             }
-            let time = normalize_gpx_time(&s.first_seen)
-                .or_else(|| normalize_gpx_time(&s.last_seen));
+            let time =
+                normalize_gpx_time(&s.first_seen).or_else(|| normalize_gpx_time(&s.last_seen));
             let name = (!s.name.trim().is_empty()).then(|| s.name.clone());
             Some((
                 s,
@@ -316,7 +316,11 @@ mod tests {
             .unwrap()
             .filter_map(Result::ok)
             .collect();
-        assert_eq!(files.len(), 1, "no temporary file should remain after rename");
+        assert_eq!(
+            files.len(),
+            1,
+            "no temporary file should remain after rename"
+        );
 
         match prev_cap {
             Some(v) => std::env::set_var("CZ_CAPTURES_DIR", v),
@@ -349,9 +353,19 @@ mod tests {
             watch_hit: false,
         };
         let pts = track_points_from_sightings(&[
-            mk("AA:AA:AA:AA:AA:02", "2026-12-21T10:16:00Z", Some(37.2), Some(-122.2)),
+            mk(
+                "AA:AA:AA:AA:AA:02",
+                "2026-12-21T10:16:00Z",
+                Some(37.2),
+                Some(-122.2),
+            ),
             mk("AA:AA:AA:AA:AA:03", "2026-12-21T10:14:00Z", None, None),
-            mk("AA:AA:AA:AA:AA:01", "2026-12-21T10:15:00Z", Some(37.1), Some(-122.1)),
+            mk(
+                "AA:AA:AA:AA:AA:01",
+                "2026-12-21T10:15:00Z",
+                Some(37.1),
+                Some(-122.1),
+            ),
         ]);
         assert_eq!(pts.len(), 2);
         assert_eq!(pts[0].lat, 37.1);

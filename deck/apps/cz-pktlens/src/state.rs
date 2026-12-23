@@ -759,7 +759,7 @@ impl Model {
         if self.recording {
             chips.push(Chip::new("[REC]", Tone::Bad));
         }
-        chips.push(if self.running { Chip::new("[PASSIVE]", Tone::Ok) } else { Chip::new("[PAUSED]", Tone::Dim) });
+        chips.push(if self.running { Chip::new("[LISTEN]", Tone::Ok) } else { Chip::new("[PAUSED]", Tone::Dim) });
         Screen {
             title: format!("< {} >", self.lens.title()),
             chips,

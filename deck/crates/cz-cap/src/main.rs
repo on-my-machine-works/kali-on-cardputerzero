@@ -363,8 +363,8 @@ fn main() {
                     println!("{}", serde_json::to_string_pretty(&rep).unwrap());
                 } else {
                     println!(
-                        "Network     : online={} stealth={} ready_to_install={}",
-                        rep.network_online, rep.stealth_active, rep.ready_to_install
+                        "Network     : online={} passive={} ready_to_install={}",
+                        rep.network_online, rep.passive, rep.ready_to_install
                     );
                     println!(
                         "meshtasticd : installed={} active={} enabled={} config={} dropin={}",

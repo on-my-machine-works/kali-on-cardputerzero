@@ -10,6 +10,7 @@ use cz_cap::{
     app_hidden, check_preflight, hardware_key, lock_status, loot, set_app_background_active,
     stop_gpsd_service, ExpectedHardware, GnssLink, LinkEvent, LockOwner, StorageMode,
 };
+use cz_hub::posture::Posture;
 use cz_hub::Hub;
 use cz_kit::keys::{self, KeyCtx};
 use cz_runner::{Job, Spec};
@@ -220,12 +221,11 @@ pub fn cli(args: &[String]) -> Option<i32> {
     }
     if args.iter().any(|a| a == "--scan-once") {
         let (aps, devs) = if mock {
-            (
-                parse::parse_iw_scan(MOCK_IW),
-                bt::parse_objects(MOCK_BT).1,
-            )
+            (parse::parse_iw_scan(MOCK_IW), bt::parse_objects(MOCK_BT).1)
         } else {
-            let iw_args: &[&str] = if cz_kit::system::stealth_active() {
+            // A command that you type is a scan that you asked for.
+            let passive = cz_kit::system::passive_enabled();
+            let iw_args: &[&str] = if passive {
                 &["-n", "/usr/sbin/iw", "dev", "wlan0", "scan", "passive"]
             } else {
                 &["-n", "/usr/sbin/iw", "dev", "wlan0", "scan"]
@@ -236,7 +236,7 @@ pub fn cli(args: &[String]) -> Option<i32> {
                 .ok()
                 .map(|o| String::from_utf8_lossy(&o.stdout).into_owned())
                 .unwrap_or_default();
-            let devs = if cz_kit::system::stealth_active() {
+            let devs = if passive {
                 Vec::new()
             } else {
                 let scan = cz_runner::job::collect_blocking(bt::scan_spec(), BT_SCAN_LIMIT);
@@ -271,6 +271,7 @@ pub fn cli(args: &[String]) -> Option<i32> {
 struct Inner {
     ui: slint::Weak<AppWindow>,
     model: Model,
+    posture: Posture,
     hub: Hub,
     scan_job: Option<Job>,
     bt_job: Option<Job>,
@@ -492,15 +493,16 @@ impl Inner {
         if self.sync_hidden() {
             return;
         }
-        let stealth = cz_kit::system::stealth_active();
-        if stealth != self.model.stealth {
-            self.model.stealth = stealth;
-            if self.model.mode == CaptureMode::ExtMonitor {
-                // The capture tool takes its scan type at the start.
-                self.start_survey();
-            } else if stealth && !self.model.demo {
-                self.stop_bt();
-                self.model.bt = Bt::Locked;
+        let posture = cz_hub::posture::current();
+        if posture != self.posture {
+            self.posture = posture;
+            let capture = self.model.mode;
+            if self.model.set_posture(posture) && !self.model.demo {
+                if capture != self.model.mode {
+                    self.start_survey();
+                } else if self.model.listen_only && capture == CaptureMode::Passive {
+                    self.stop_scans();
+                }
             }
         }
         if self.model.gps == Gps::Off
@@ -659,7 +661,7 @@ impl Inner {
 
     fn trigger_passive_scans(&mut self) {
         if self.scan_job.is_none() {
-            let iw_args: &[&str] = if cz_kit::system::stealth_active() {
+            let iw_args: &[&str] = if self.model.listen_only {
                 &["-n", "/usr/sbin/iw", "dev", "wlan0", "scan", "passive"]
             } else {
                 &["-n", "/usr/sbin/iw", "dev", "wlan0", "scan"]
@@ -685,10 +687,9 @@ impl Inner {
                 });
             }));
         }
-        // A Bluetooth scan sends requests; there is no passive one to use in Stealth Mode.
-        if cz_kit::system::stealth_active() {
-            self.stop_bt();
-            self.model.bt = Bt::Locked;
+        // A Bluetooth scan sends requests, and there is no way to only listen.
+        if self.model.listen_only {
+            self.hold_bt();
         } else if self.bt_job.is_none() {
             self.bt_job = Some(cz_runner::collect(bt::scan_spec(), |c| {
                 let (state, devs) = bt::parse_objects(&c.stdout);
@@ -716,6 +717,22 @@ impl Inner {
     fn stop_bt(&mut self) {
         self.bt_job = None;
         bt::release();
+    }
+
+    /// End the scans that transmit. The next round only listens.
+    fn stop_scans(&mut self) {
+        self.scan_job = None;
+        self.hold_bt();
+    }
+
+    /// Passive and Stealth keep Bluetooth off the air.
+    fn hold_bt(&mut self) {
+        self.stop_bt();
+        self.model.bt = if self.model.passive {
+            Bt::Locked
+        } else {
+            Bt::Waiting
+        };
     }
 
     fn start_ext_monitor(&mut self) {
@@ -771,12 +788,16 @@ impl Inner {
                     if let Ok(mut g) = ACTIVE_MON.lock() {
                         *g = None;
                     }
-                    i.model.toast = "USB mon failed".into();
                     i.model.push_log(if err.is_empty() {
                         "cz-wardrive-mon start failed".into()
                     } else {
                         err
                     });
+                    if i.model.mode == CaptureMode::ExtMonitor {
+                        i.model.mode = CaptureMode::Passive;
+                        i.start_survey();
+                    }
+                    i.model.toast = "Capture failed: see Raw".into();
                 }
             });
         }));
@@ -957,12 +978,14 @@ impl App {
         let watchlist = wigle::load_watchlist(None);
         let mut model = Model::new(demo, preflight, ext_ifaces, loot, watchlist);
         model.uart_live = std::path::Path::new(cz_cap::pins::UART_DEV).exists();
-        model.stealth = cz_kit::system::stealth_active();
+        let posture = cz_hub::posture::current();
+        model.set_posture(posture);
 
         INNER.with(|c| {
             *c.borrow_mut() = Some(Inner {
                 ui: ui.as_weak(),
                 model,
+                posture,
                 hub: Hub::open(),
                 scan_job: None,
                 bt_job: None,
@@ -1002,12 +1025,15 @@ impl App {
             });
 
         with(|i| {
-            i.hide_timer
-                .start(slint::TimerMode::Repeated, Duration::from_millis(20), || {
+            i.hide_timer.start(
+                slint::TimerMode::Repeated,
+                Duration::from_millis(20),
+                || {
                     with(|i| {
                         i.sync_hidden();
                     });
-                });
+                },
+            );
             i.tick
                 .start(slint::TimerMode::Repeated, Duration::from_secs(1), || {
                     with(Inner::on_tick);

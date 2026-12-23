@@ -84,7 +84,7 @@ pub enum Msg {
         hw: HardwareStatus,
         endpoints: NetEndpoints,
         tcp_proc_clients: u32,
-        stealth: bool,
+        passive: bool,
         now_unix: u64,
     },
     IsmBatch(Vec<String>),
@@ -119,7 +119,7 @@ pub struct Model {
     pub help: bool,
     pub hw: HardwareStatus,
     pub endpoints: NetEndpoints,
-    pub stealth: bool,
+    pub passive: bool,
     pub now_unix: u64,
     pub toast: String,
     pub running: Option<Preset>,
@@ -146,7 +146,7 @@ impl Model {
     pub fn new(
         hw: HardwareStatus,
         endpoints: NetEndpoints,
-        stealth: bool,
+        passive: bool,
         now_unix: u64,
     ) -> Self {
         let mut ism_nav = ListNav::table();
@@ -167,7 +167,7 @@ impl Model {
             help: false,
             hw,
             endpoints,
-            stealth,
+            passive,
             now_unix,
             toast: String::new(),
             running: None,
@@ -297,10 +297,10 @@ impl Model {
             self.toast = "Stop stream to change IP".into();
             return;
         }
-        let sk = bind_toggle_softkey(self.tcp_bind, &self.endpoints, false, self.stealth);
+        let sk = bind_toggle_softkey(self.tcp_bind, &self.endpoints, false, self.passive);
         if !sk.usable() {
             if sk.locked {
-                self.toast = "Stealth locks LAN IQ".into();
+                self.toast = "Passive locks LAN IQ".into();
             } else {
                 self.toast = "No active LAN IP".into();
             }
@@ -371,9 +371,9 @@ impl Model {
                 });
             }
             Preset::Tcp => {
-                let sk = stream_softkey(self.tcp_bind, false, true, self.stealth);
+                let sk = stream_softkey(self.tcp_bind, false, true, self.passive);
                 if !sk.usable() {
-                    self.toast = "Stealth locks LAN IQ".into();
+                    self.toast = "Passive locks LAN IQ".into();
                     return;
                 }
                 self.running = Some(Preset::Tcp);
@@ -566,24 +566,24 @@ impl Model {
                 hw,
                 endpoints,
                 tcp_proc_clients,
-                stealth,
+                passive,
                 now_unix,
             } => {
-                let became_stealth = stealth && !self.stealth;
+                let became_passive = passive && !self.passive;
                 self.hw = hw;
                 self.endpoints = endpoints;
                 self.tcp_proc_clients = tcp_proc_clients;
-                self.stealth = stealth;
+                self.passive = passive;
                 self.now_unix = now_unix;
                 if let TcpBind::Lan(i) = self.tcp_bind {
                     if i >= self.endpoints.lan_ifaces.len() && self.running != Some(Preset::Tcp) {
                         self.tcp_bind = TcpBind::UsbGadget;
                     }
                 }
-                if became_stealth && self.running == Some(Preset::Tcp) && self.tcp_bind.is_lan() {
+                if became_passive && self.running == Some(Preset::Tcp) && self.tcp_bind.is_lan() {
                     self.stop_active(out);
                     self.tcp_bind = TcpBind::UsbGadget;
-                    self.toast = "Stealth: LAN IQ off".into();
+                    self.toast = "Passive: LAN IQ off".into();
                 }
             }
             Msg::IsmBatch(lines) => {
@@ -730,7 +730,7 @@ impl Model {
                 vec![
                     Softkey::close(false),
                     Softkey::new("Mode"),
-                    bind_toggle_softkey(self.tcp_bind, &self.endpoints, running, self.stealth),
+                    bind_toggle_softkey(self.tcp_bind, &self.endpoints, running, self.passive),
                     Softkey::new("ToHub"),
                     if !sdr_ok {
                         Softkey::new("Check")
@@ -739,7 +739,7 @@ impl Model {
                             self.tcp_bind,
                             running,
                             sdr_ok && self.hw.tools.rtl_tcp,
-                            self.stealth,
+                            self.passive,
                         )
                     },
                 ]
@@ -756,12 +756,12 @@ impl Model {
         } else {
             chips.push(Chip::new("[NO SDR]", Tone::Warn));
         }
-        if self.stealth {
-            chips.push(Chip::new("[STEALTH]", Tone::Warn));
+        if self.passive {
+            chips.push(Chip::new("[PASSIVE]", Tone::Warn));
         } else if self.running.is_some() {
             chips.push(Chip::new("[RX LIVE]", Tone::Ok));
         } else {
-            chips.push(Chip::new("[PASSIVE]", Tone::Ok));
+            chips.push(Chip::new("[IDLE]", Tone::Ok));
         }
         chips
     }
@@ -828,7 +828,7 @@ impl Model {
         };
         let (exp_text, exp_tone) = match self.tcp_bind {
             TcpBind::UsbGadget => ("USB-C gadget offload only", Tone::Ok),
-            TcpBind::Lan(_) if self.stealth => ("LAN locked by Stealth", Tone::Warn),
+            TcpBind::Lan(_) if self.passive => ("LAN locked by Passive", Tone::Warn),
             TcpBind::Lan(_) => ("Explicit LAN interface IP", Tone::Warn),
         };
         let dev_text = match self.hw.usable_device() {
@@ -867,7 +867,7 @@ impl Model {
             Kv::new("Modes", "ISM packets, sweep, IQ server"),
             Kv::new("Keys", "Left/Right: frequency, band or IP"),
             Kv::new("Server", "On USB-C, or on one LAN address"),
-            Kv::new("Stealth", "Locks the IQ server on LAN"),
+            Kv::new("Passive", "Locks the IQ server on LAN"),
         ];
         Screen {
             title: "Help".into(),
@@ -1096,7 +1096,7 @@ mod tests {
     }
 
     #[test]
-    fn stealth_mode_stops_running_lan_tcp_listener() {
+    fn passive_stops_running_lan_tcp_listener() {
         let eps = NetEndpoints {
             usb_gadget_up: true,
             lan_ifaces: vec![tcp::LanEndpoint {
@@ -1121,7 +1121,7 @@ mod tests {
                 hw: mock_hw(true),
                 endpoints: eps,
                 tcp_proc_clients: 0,
-                stealth: true,
+                passive: true,
                 now_unix: 1_796_311_801,
             },
             &mut out,
@@ -1129,7 +1129,7 @@ mod tests {
         assert!(out.contains(&Effect::StopJob));
         assert_eq!(m.running, None);
         assert_eq!(m.tcp_bind, TcpBind::UsbGadget);
-        assert!(m.toast.contains("Stealth"));
+        assert!(m.toast.contains("Passive"));
     }
 
     #[test]

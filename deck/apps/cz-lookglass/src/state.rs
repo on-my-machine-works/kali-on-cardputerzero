@@ -123,7 +123,7 @@ pub struct Model {
     pub picker: TargetPicker,
     pub resolvers: Vec<Resolver>,
     pub resolver: usize,
-    pub stealth: bool,
+    pub passive: bool,
     pub toast: String,
     pub now_unix: u64,
     gen: u64,
@@ -182,7 +182,7 @@ fn wrap_px(text: &str, max_px: u32) -> Vec<String> {
 }
 
 impl Model {
-    pub fn new(resolvers: Vec<Resolver>, stealth: bool, now_unix: u64) -> Self {
+    pub fn new(resolvers: Vec<Resolver>, passive: bool, now_unix: u64) -> Self {
         Self {
             target: None,
             view: View::Dns,
@@ -190,7 +190,7 @@ impl Model {
             picker: TargetPicker::new(&[Kind::Fqdn, Kind::Ip]),
             resolvers,
             resolver: 0,
-            stealth,
+            passive,
             toast: String::new(),
             now_unix,
             gen: 0,
@@ -273,8 +273,8 @@ impl Model {
     /// Run the probe behind the current view (if it has not run yet, or `force`).
     fn fetch_view(&mut self, force: bool, out: &mut Vec<Effect>) {
         let Some(t) = self.target.as_ref().map(|t| t.value.clone()) else { return };
-        if self.stealth {
-            self.toast("Stealth: probes locked");
+        if self.passive {
+            self.toast("Passive: probes locked");
             return;
         }
         match self.view {
@@ -524,7 +524,7 @@ impl Model {
                 let keys = self.softkeys();
                 if !keys.get(n as usize).map(Softkey::usable).unwrap_or(false) {
                     if keys.get(n as usize).map(|s| s.locked).unwrap_or(false) {
-                        self.toast("Stealth: probes locked");
+                        self.toast("Passive: probes locked");
                     }
                     return true;
                 }
@@ -666,7 +666,7 @@ impl Model {
     pub fn softkeys(&self) -> Vec<Softkey> {
         let has = self.target.is_some();
         let export = Softkey::new("Export").enabled(has);
-        let query = Softkey::probe("Query", self.stealth);
+        let query = Softkey::probe("Query", self.passive);
         let leave = Softkey::close(self.stack.len() > 1);
         match self.level() {
             Level::Results => vec![leave, Softkey::new("Rslvr"), Softkey::new("Pivot").enabled(has), export, query],
@@ -763,12 +763,12 @@ impl Model {
     }
 
     fn chips(&self) -> Vec<Chip> {
-        if self.stealth {
-            vec![Chip::new("[STEALTH]", Tone::Warn)]
+        if self.passive {
+            vec![Chip::new("[PASSIVE]", Tone::Warn)]
         } else if self.busy() {
             vec![Chip::new("[ACTIVE]", Tone::Warn)]
         } else {
-            vec![Chip::new("[PASSIVE]", Tone::Ok)]
+            vec![Chip::new("[IDLE]", Tone::Ok)]
         }
     }
 
@@ -1090,17 +1090,17 @@ mod tests {
     }
 
     #[test]
-    fn stealth_locks_probes() {
+    fn passive_locks_probes() {
         let mut m = Model::new(resolvers(None), true, 0);
         let mut out = Vec::new();
         m.set_target(Target::new(Kind::Fqdn, "kali.org", "x", ""), &mut out);
-        assert!(out.is_empty(), "no packets under stealth: {out:?}");
+        assert!(out.is_empty(), "no packets under passive: {out:?}");
         let s = m.render();
         assert!(s.softkeys[4].locked);
-        assert_eq!(s.chips[0].text, "[STEALTH]");
+        assert_eq!(s.chips[0].text, "[PASSIVE]");
         assert!(press(&mut m, DeckKey::Soft(4)).is_empty());
         assert_eq!(m.level(), Level::Results);
-        assert_eq!(m.render().toast, "Stealth: probes locked");
+        assert_eq!(m.render().toast, "Passive: probes locked");
         assert!(press(&mut m, DeckKey::Right).is_empty());
     }
 

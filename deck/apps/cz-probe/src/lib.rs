@@ -160,7 +160,7 @@ impl Inner {
                             buses,
                             i2c_lock,
                             uart: uart_disc,
-                            stealth: cz_kit::system::stealth_active(),
+                            passive: cz_kit::system::passive_enabled(),
                             now_unix: cz_hub::time::now_unix(),
                         },
                         &mut out,
@@ -279,7 +279,7 @@ impl App {
             buses,
             i2c_lock,
             uart_disc,
-            cz_kit::system::stealth_active(),
+            cz_kit::system::passive_enabled(),
             cz_hub::time::now_unix(),
         );
 
@@ -320,7 +320,7 @@ impl App {
 
     pub fn tick() {
         with(|i| {
-            i.model.stealth = cz_kit::system::stealth_active();
+            i.model.passive = cz_kit::system::passive_enabled();
             i.model.now_unix = cz_hub::time::now_unix();
             i.read_rails();
             i.render();

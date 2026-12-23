@@ -106,7 +106,7 @@ impl Results {
 }
 
 pub struct Model {
-    pub stealth: bool,
+    pub passive: bool,
     pub toast: String,
     pub now_unix: u64,
     /// nmap has raw-socket capabilities: pass `--privileged` (ARP sweep, SYN scan).
@@ -139,11 +139,11 @@ pub struct Model {
 }
 
 impl Model {
-    pub fn new(store: Store, presets: Vec<Target>, stealth: bool, privileged: bool, now_unix: u64) -> Self {
+    pub fn new(store: Store, presets: Vec<Target>, passive: bool, privileged: bool, now_unix: u64) -> Self {
         let mut picker = TargetPicker::new(&[Kind::Cidr, Kind::Ip, Kind::Fqdn]);
         picker.set_presets(presets);
         Self {
-            stealth,
+            passive,
             toast: String::new(),
             now_unix,
             privileged,
@@ -235,8 +235,8 @@ impl Model {
     }
 
     fn start_scan(&mut self, target: &str, out: &mut Vec<Effect>) {
-        if self.stealth {
-            self.toast("Stealth: scan locked");
+        if self.passive {
+            self.toast("Passive: scan locked");
             return;
         }
         let preset = PRESETS[self.preset].0.to_string();
@@ -477,7 +477,7 @@ impl Model {
                 let keys = self.softkeys();
                 match keys.get(n as usize) {
                     Some(s) if s.usable() => self.soft(n, out),
-                    Some(s) if s.locked => self.toast("Stealth: scan locked"),
+                    Some(s) if s.locked => self.toast("Passive: scan locked"),
                     _ => {}
                 }
             }
@@ -683,7 +683,7 @@ impl Model {
     /// `[4]` leaves, `[8]` is the main action (`Stop` while a scan runs), and
     /// Left and Right step the preset or the filter in the header.
     pub fn softkeys(&self) -> Vec<Softkey> {
-        let s = self.stealth;
+        let s = self.passive;
         let stop_or = |k: Softkey| if self.running { Softkey::new("Stop").active(true) } else { k };
         let cmd = Softkey::new("Cmd").active(self.show_cmd);
         match self.level() {
@@ -794,12 +794,12 @@ impl Model {
                 (format!("Hist {}", self.history_cidr), Body::Table(t))
             }
         };
-        let chips = if self.stealth {
-            vec![Chip::new("[STEALTH]", Tone::Warn)]
+        let chips = if self.passive {
+            vec![Chip::new("[PASSIVE]", Tone::Warn)]
         } else if self.running {
             vec![Chip::new("[ACTIVE]", Tone::Warn)]
         } else {
-            vec![Chip::new("[PASSIVE]", Tone::Ok)]
+            vec![Chip::new("[IDLE]", Tone::Ok)]
         };
         Screen {
             title,
@@ -1075,9 +1075,9 @@ mod tests {
     }
 
     #[test]
-    fn stealth_locks_scans_but_not_history() {
+    fn passive_locks_scans_but_not_history() {
         let mut m = model_with_baseline();
-        m.stealth = true;
+        m.passive = true;
         assert!(press(&mut m, DeckKey::Enter).is_empty());
         assert!(press(&mut m, DeckKey::Soft(4)).is_empty());
         assert!(m.render().softkeys[4].locked);

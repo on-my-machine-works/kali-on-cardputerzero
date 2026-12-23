@@ -38,7 +38,7 @@ fn a_live_link_opens_in_observe_mode() {
 
     shot::press(w, DeckKey::Soft(4));
     assert!(shot::pump_until(|| app.inspect(|m| m.guard == Some(true)).unwrap(), Duration::from_secs(5)));
-    assert_eq!(chip(), "[PASSIVE]");
+    assert_eq!(chip(), "[SILENT]");
     save("isolated");
     cz_runner::shutdown();
     let _ = std::fs::remove_dir_all(&dir);

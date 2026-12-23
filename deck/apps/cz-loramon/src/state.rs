@@ -168,7 +168,7 @@ pub struct Model {
     pub demo: bool,
     pub preflight: PreflightCheck,
     pub running: bool,
-    pub stealth: bool,
+    pub passive: bool,
     pub cfg: RadioConfig,
     pub frames: Vec<LoraPacket>,
     pub selected_frame: usize,
@@ -189,7 +189,7 @@ pub struct Model {
 impl Model {
     pub fn new(
         demo: bool,
-        stealth: bool,
+        passive: bool,
         preflight: PreflightCheck,
         loot: Option<LootDir>,
     ) -> Self {
@@ -210,7 +210,7 @@ impl Model {
             demo,
             preflight,
             running: false,
-            stealth,
+            passive,
             cfg: Preset::Meshtastic.config(),
             frames: Vec::new(),
             selected_frame: 0,
@@ -258,7 +258,7 @@ impl Model {
     }
 
     pub fn tx_armed(&self) -> bool {
-        !self.stealth && self.interlock.is_armed_for("868/915 MHz")
+        !self.passive && self.interlock.is_armed_for("868/915 MHz")
     }
 
     pub fn set_preflight(&mut self, check: PreflightCheck) {
@@ -486,8 +486,8 @@ impl Model {
             },
             View::Advanced => match key {
                 DeckKey::Soft(1) => {
-                    if self.stealth {
-                        self.toast = "Blocked in Stealth Mode".into();
+                    if self.passive {
+                        self.toast = "Locked by Passive".into();
                         return Vec::new();
                     }
                     if self.tx_armed() {
@@ -501,8 +501,8 @@ impl Model {
                     Vec::new()
                 }
                 DeckKey::Soft(2) => {
-                    if self.stealth {
-                        self.toast = "Blocked in Stealth Mode".into();
+                    if self.passive {
+                        self.toast = "Locked by Passive".into();
                         Vec::new()
                     } else if self.tx_armed() {
                         vec![Effect::SendPing(self.cfg)]
@@ -620,8 +620,8 @@ impl Model {
         if self.tx_armed() {
             chips.push(Chip::new("TX:ARM", Tone::Warn));
         }
-        if self.stealth {
-            chips.push(Chip::new("STEALTH", Tone::Bad));
+        if self.passive {
+            chips.push(Chip::new("PASSIVE", Tone::Bad));
         }
         chips.push(self.storage_chip());
 
@@ -738,14 +738,14 @@ impl Model {
                     )
                     .tone(if armed { Tone::Warn } else { Tone::Dim }),
                     Kv::new(
-                        "Stealth",
-                        if self.stealth {
+                        "Passive",
+                        if self.passive {
                             "Active (TX locked)"
                         } else {
                             "Off"
                         },
                     )
-                    .tone(if self.stealth { Tone::Bad } else { Tone::Ok }),
+                    .tone(if self.passive { Tone::Bad } else { Tone::Ok }),
                 ];
                 if let Some(p) = self.frames.get(self.selected_frame) {
                     for (k, v) in &p.decoded.fields {
@@ -759,14 +759,14 @@ impl Model {
                 }
                 let mut nav = self.adv_nav;
                 nav.set_len(items.len());
-                let arm_sk = if self.stealth {
+                let arm_sk = if self.passive {
                     Softkey::probe("Arm TX", true)
                 } else if armed {
                     Softkey::new("Disarm").active(true)
                 } else {
                     Softkey::new("Arm TX")
                 };
-                let ping_sk = if self.stealth {
+                let ping_sk = if self.passive {
                     Softkey::probe("Ping", true)
                 } else if armed {
                     Softkey::new("Ping")
@@ -824,7 +824,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn progressive_flow_pause_mesh_and_stealth_lock() {
+    fn progressive_flow_pause_mesh_and_passive_lock() {
         let mut m = Model::new(
             false,
             false,

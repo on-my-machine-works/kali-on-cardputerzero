@@ -4,6 +4,7 @@ use std::time::{Duration, Instant};
 use cz_cap::gpsd::{fresh_time, FixMode, GnssFix, MAX_FIX_AGE};
 use cz_cap::loot::{LootDir, StorageMode};
 use cz_cap::PreflightCheck;
+use cz_hub::posture::Posture;
 use cz_hub::{Kind, Target};
 use cz_kit::geometry::fit_px;
 use cz_kit::keys::DeckKey;
@@ -158,7 +159,10 @@ pub struct Model {
     /// Keeps the survey going in the background and writes it to a file.
     pub recording: bool,
     pub demo: bool,
-    pub stealth: bool,
+    /// Passive: scans only listen, and a handshake capture is locked.
+    pub passive: bool,
+    /// The survey only listens. Stealth opens this way, and `Scan` ends it.
+    pub listen_only: bool,
     pub bt: crate::bt::Bt,
     pub gps: Gps,
     pub gps_note: String,
@@ -211,7 +215,8 @@ impl Model {
             running: false,
             recording: false,
             demo,
-            stealth: false,
+            passive: false,
+            listen_only: false,
             bt: Default::default(),
             gps: Gps::Checking,
             gps_note: String::new(),
@@ -595,7 +600,30 @@ impl Model {
         self.stack.push(View::Raw);
     }
 
+    /// Follow `cz-stealth`. True when the running scan has to change.
+    pub fn set_posture(&mut self, posture: Posture) -> bool {
+        let before = (self.passive, self.listen_only, self.mode);
+        self.passive = posture.passive();
+        self.listen_only = posture.stealth();
+        if self.passive && self.mode == CaptureMode::ExtMonitor {
+            self.mode = CaptureMode::Passive;
+            self.toast = "Passive: capture stopped".into();
+        }
+        before != (self.passive, self.listen_only, self.mode)
+    }
+
+    /// True, with a notice, when Passive locks a scan that transmits.
+    fn locked(&mut self) -> bool {
+        if self.passive {
+            self.toast = "Locked by Passive".into();
+        }
+        self.passive
+    }
+
     fn toggle_mode(&mut self) -> Vec<Effect> {
+        if self.locked() {
+            return Vec::new();
+        }
         if self.ext_ifaces.is_empty() {
             self.toast = "No USB Wi-Fi adapter".into();
             return Vec::new();
@@ -727,7 +755,13 @@ impl Model {
                     self.open_raw();
                     Vec::new()
                 }
-                DeckKey::Soft(4) => vec![Effect::StartSurvey],
+                DeckKey::Soft(4) => {
+                    if self.locked() {
+                        return Vec::new();
+                    }
+                    self.listen_only = false;
+                    vec![Effect::StartSurvey]
+                }
                 _ => Vec::new(),
             },
             View::Targets => match key {
@@ -985,10 +1019,11 @@ impl Model {
                         if self.ext_ifaces.is_empty() {
                             Softkey::none()
                         } else {
-                            Softkey::new("Mode").active(self.mode == CaptureMode::ExtMonitor)
+                            Softkey::probe("Mode", self.passive)
+                                .active(self.mode == CaptureMode::ExtMonitor)
                         },
                         Softkey::new("Raw"),
-                        Softkey::new("Scan"),
+                        Softkey::probe("Scan", self.passive),
                     ],
                     busy: self.running,
                     toast: self.toast.clone(),
@@ -1142,10 +1177,10 @@ impl Model {
                 };
                 items.push(Kv::new(
                     "Scan",
-                    if self.stealth {
-                        "Passive (Stealth Mode)"
-                    } else {
-                        "Active"
+                    match (self.passive, self.listen_only) {
+                        (true, _) => "Only listens (Passive)",
+                        (false, true) => "Only listens (Stealth)",
+                        (false, false) => "Active",
                     },
                 ));
                 items.push(Kv::new("Coords", coords));
@@ -1347,6 +1382,40 @@ mod tests {
         assert_eq!(m.ble_text(), "4 (locked)");
         m.bt = Bt::On;
         assert_eq!(m.ble_text(), "4");
+    }
+
+    #[test]
+    fn stealth_only_listens_until_you_scan_and_passive_locks_it() {
+        let mut m = passive_model();
+        m.ext_ifaces = vec!["wlan1".into()];
+        m.on_key(DeckKey::Soft(2));
+        assert_eq!(m.view(), View::Channels);
+
+        assert!(m.set_posture(Posture::Stealth));
+        assert!(m.listen_only && m.render().softkeys[4].usable());
+        assert_eq!(m.on_key(DeckKey::Soft(4)), vec![Effect::StartSurvey]);
+        assert!(!m.listen_only, "you asked for this scan");
+        assert!(m.render().softkeys[2].usable());
+        assert_eq!(m.on_key(DeckKey::Soft(2)), vec![Effect::StartSurvey]);
+        assert_eq!(m.mode, CaptureMode::ExtMonitor);
+
+        assert!(m.set_posture(Posture::Passive));
+        assert_eq!(
+            m.mode,
+            CaptureMode::Passive,
+            "the capture transmits, so it ends"
+        );
+        let sk = m.render().softkeys;
+        assert!(sk[2].locked && sk[4].locked);
+        for key in [DeckKey::Soft(2), DeckKey::Soft(4)] {
+            assert!(m.on_key(key).is_empty());
+            assert_eq!(m.toast, "Locked by Passive");
+        }
+        assert_eq!(m.mode, CaptureMode::Passive);
+        assert!(!m.set_posture(Posture::Passive), "nothing new");
+
+        assert!(m.set_posture(Posture::Off));
+        assert!(!m.listen_only && m.render().softkeys[4].usable());
     }
 
     #[test]

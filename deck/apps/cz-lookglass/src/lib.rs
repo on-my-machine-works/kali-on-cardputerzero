@@ -258,7 +258,7 @@ impl App {
         let lan = ["/run/systemd/resolve/resolv.conf", "/etc/resolv.conf"]
             .iter()
             .find_map(|p| std::fs::read_to_string(p).ok().and_then(|t| state::lan_resolver(&t)));
-        let mut model = Model::new(state::resolvers(lan), cz_kit::system::stealth_active(), cz_hub::time::now_unix());
+        let mut model = Model::new(state::resolvers(lan), cz_kit::system::passive_enabled(), cz_hub::time::now_unix());
         let hub = Hub::open();
         model.refresh_hub(&hub.read());
 
@@ -344,10 +344,10 @@ impl App {
         with(|i| f(&i.model))
     }
 
-    /// Re-read Stealth Mode, active interface IPv4, and the clock; re-render on change.
+    /// Re-read Passive, active interface IPv4, and the clock; re-render on change.
     pub fn tick() {
         with(|i| {
-            let stealth = cz_kit::system::stealth_active();
+            let passive = cz_kit::system::passive_enabled();
             i.model.now_unix = cz_hub::time::now_unix();
             let iface = cz_kit::system::default_route().map(|(n, _)| n).unwrap_or_else(|| cz_kit::system::LAN.into());
             let ip = cz_kit::system::iface_ipv4(&iface).map(|a| a.addr.to_string());
@@ -358,8 +358,8 @@ impl App {
                     c.set_iface_label(label.into());
                 }
             }
-            if stealth != i.model.stealth {
-                i.model.stealth = stealth;
+            if passive != i.model.passive {
+                i.model.passive = passive;
                 i.render();
             }
         });
@@ -382,8 +382,8 @@ pub fn run() -> Result<(), slint::PlatformError> {
     cz_kit::shutdown::install();
     cz_kit::shutdown::on_exit(cz_runner::shutdown);
     let app = App::new()?;
-    let stealth = slint::Timer::default();
-    stealth.start(slint::TimerMode::Repeated, Duration::from_secs(1), App::tick);
+    let posture = slint::Timer::default();
+    posture.start(slint::TimerMode::Repeated, Duration::from_secs(1), App::tick);
     if let Some(t) = std::env::args().nth(1) {
         let w = app.ui.as_weak();
         slint::Timer::single_shot(Duration::ZERO, move || {

@@ -85,7 +85,7 @@ pub fn plain_card_title(tag: &NfcTag) -> String {
 pub struct Model {
     pub stack: ViewStack<View>,
     pub demo: bool,
-    pub stealth: bool,
+    pub passive: bool,
     pub preflight: PreflightCheck,
     pub polling: bool,
     pub emulating: bool,
@@ -125,7 +125,7 @@ impl Model {
         Self {
             stack: ViewStack::new(root),
             demo,
-            stealth: false,
+            passive: false,
             preflight,
             polling: false,
             emulating: false,
@@ -192,13 +192,13 @@ impl Model {
         }
     }
 
-    /// Stealth Mode can come on at any time. A field or an emulation that runs then has to stop.
-    pub fn set_stealth(&mut self, on: bool) -> Vec<Effect> {
-        self.stealth = on;
+    /// Passive can come on at any time. A field or an emulation that runs then has to stop.
+    pub fn set_passive(&mut self, on: bool) -> Vec<Effect> {
+        self.passive = on;
         if !on || !(self.polling || self.emulating) {
             return Vec::new();
         }
-        self.toast = "Stopped: Stealth ON".into();
+        self.toast = "Stopped: Passive ON".into();
         let mut eff = Vec::new();
         if std::mem::take(&mut self.polling) {
             eff.push(Effect::StopPoll);
@@ -210,12 +210,12 @@ impl Model {
         eff
     }
 
-    /// True, with a notice, when Stealth Mode forbids the RF field.
+    /// True, with a notice, when Passive forbids the RF field.
     fn blocked(&mut self) -> bool {
-        if self.stealth {
-            self.toast = "Blocked: Stealth ON".into();
+        if self.passive {
+            self.toast = "Blocked: Passive ON".into();
         }
-        self.stealth
+        self.passive
     }
 
     fn start_read(&mut self) -> Vec<Effect> {
@@ -548,8 +548,8 @@ impl Model {
         if self.demo {
             chips.push(Chip::new("DEMO", Tone::Warn));
         }
-        if self.stealth {
-            chips.push(Chip::new("STEALTH", Tone::Bad));
+        if self.passive {
+            chips.push(Chip::new("PASSIVE", Tone::Bad));
         }
         chips.push(self.storage_chip());
         let close = Softkey::close(!self.stack.at_root());
@@ -611,8 +611,8 @@ impl Model {
                         close,
                         Softkey::none(),
                         Softkey::new("Saved"),
-                        Softkey::probe("Emulate", self.stealth),
-                        Softkey::probe("Read", self.stealth),
+                        Softkey::probe("Emulate", self.passive),
+                        Softkey::probe("Read", self.passive),
                     ],
                     toast: self.toast.clone(),
                     body: Body::Table(table),
@@ -656,7 +656,7 @@ impl Model {
                         if self.polling {
                             Softkey::new("Pause")
                         } else {
-                            Softkey::probe("Scan", self.stealth)
+                            Softkey::probe("Scan", self.passive)
                         },
                     ],
                     busy: self.polling,
@@ -695,8 +695,8 @@ impl Model {
                     chips,
                     softkeys: vec![
                         close,
-                        Softkey::probe("Rescan", self.stealth),
-                        Softkey::probe("Emulate", self.stealth).enabled(emul_ok),
+                        Softkey::probe("Rescan", self.passive),
+                        Softkey::probe("Emulate", self.passive).enabled(emul_ok),
                         Softkey::new("Raw"),
                         Softkey::new("Save"),
                     ],
@@ -724,7 +724,7 @@ impl Model {
                     softkeys: vec![
                         close,
                         Softkey::none(),
-                        Softkey::probe("Emulate", self.stealth),
+                        Softkey::probe("Emulate", self.passive),
                         Softkey::none(),
                         Softkey::new("Open"),
                     ],
@@ -767,7 +767,7 @@ impl Model {
                         if self.emulating {
                             Softkey::new("Stop").active(true)
                         } else {
-                            Softkey::probe("Start", self.stealth)
+                            Softkey::probe("Start", self.passive)
                         },
                     ],
                     busy: self.emulating,
@@ -827,7 +827,7 @@ impl Model {
                 let items = vec![
                     Kv::new("What", "Read, save & emulate NFC tags"),
                     Kv::new("Hardware", "Cap CC1101 + NFC (built-in antenna)"),
-                    Kv::new("Stealth", "Locks reading and emulation"),
+                    Kv::new("Passive", "Locks reading and emulation"),
                     Kv::new("Storage", "Session or captures, RAM if vault locked"),
                     Kv::new("Tip", "Keep the tag flat for one second"),
                 ];
@@ -924,9 +924,9 @@ mod tests {
     }
 
     #[test]
-    fn stealth_locks_every_key_that_makes_a_field() {
+    fn passive_locks_every_key_that_makes_a_field() {
         let mut m = ready_model();
-        assert!(m.set_stealth(true).is_empty());
+        assert!(m.set_passive(true).is_empty());
 
         // Home: Read, Quick Emulate and the row under the cursor.
         let sk = m.render().softkeys;
@@ -951,20 +951,20 @@ mod tests {
     }
 
     #[test]
-    fn stealth_stops_a_running_field_and_keeps_it_off() {
+    fn passive_stops_a_running_field_and_keeps_it_off() {
         let mut m = ready_model();
         assert_eq!(m.on_key(DeckKey::Soft(4)), vec![Effect::StartPoll]);
-        assert_eq!(m.set_stealth(true), vec![Effect::StopPoll]);
+        assert_eq!(m.set_passive(true), vec![Effect::StopPoll]);
         assert!(!m.polling);
         assert!(m.render().softkeys[4].locked);
         assert!(m.on_key(DeckKey::Soft(4)).is_empty());
 
-        m.set_stealth(false);
+        m.set_passive(false);
         m.on_key(DeckKey::Soft(0));
         m.on_key(DeckKey::Soft(3));
         assert_eq!(m.view(), View::Emulate);
         assert!(m.emulating);
-        assert_eq!(m.set_stealth(true), vec![Effect::StopEmulate]);
+        assert_eq!(m.set_passive(true), vec![Effect::StopEmulate]);
         // Start stays locked in the view that was already open.
         assert!(m.render().softkeys[4].locked);
         assert!(m.on_key(DeckKey::Enter).is_empty());

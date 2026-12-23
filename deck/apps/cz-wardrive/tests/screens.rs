@@ -101,7 +101,10 @@ fn wardrive_progressive_screens_and_csv() {
     // Recording, then the file: the vault is locked, so it goes to tmpfs only
     shot::press(w, DeckKey::Soft(4));
     assert!(app.inspect(|m| m.recording).unwrap());
-    assert!(active_note.exists(), "recording marks app background-active");
+    assert!(
+        active_note.exists(),
+        "recording marks app background-active"
+    );
     fs::write(&hidden_note, "").unwrap();
     assert!(
         !shot::pump_until(
@@ -114,7 +117,10 @@ fn wardrive_progressive_screens_and_csv() {
     shot::capture().save_png(shot::shot_dir().join("cz-wardrive_2_active.png"));
     shot::press(w, DeckKey::Soft(4));
     assert!(!app.inspect(|m| m.recording).unwrap());
-    assert!(!active_note.exists(), "stopping recording clears active note");
+    assert!(
+        !active_note.exists(),
+        "stopping recording clears active note"
+    );
     assert_eq!(fs::read_dir(tmpfs.join("cz-wardrive")).unwrap().count(), 1);
     assert!(!captures.join("cz-wardrive").exists());
 

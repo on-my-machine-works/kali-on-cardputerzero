@@ -133,26 +133,6 @@ pub fn emergency_teardown() {
     }
 }
 
-pub fn stealth_active() -> bool {
-    if let Ok(v) = std::env::var("CZ_STEALTH") {
-        match v.trim().to_ascii_lowercase().as_str() {
-            "1" | "on" | "yes" | "true" => return true,
-            "0" | "off" | "no" | "false" => return false,
-            _ => {}
-        }
-    }
-    let path = std::env::var_os("CZ_STEALTH_FILE")
-        .filter(|s| !s.is_empty())
-        .map(PathBuf::from)
-        .unwrap_or_else(|| PathBuf::from("/etc/default/cz-stealth"));
-    fs::read_to_string(path).ok().is_some_and(|text| {
-        text.lines()
-            .filter_map(|l| l.trim().strip_prefix("STEALTH_MODE="))
-            .next_back()
-            .is_some_and(|v| v.trim().trim_matches('"').trim_matches('\'') == "on")
-    })
-}
-
 pub fn spidev_nfc_present() -> bool {
     if std::env::var_os("CZ_CAP_SYSFS_ROOT").is_some_and(|s| !s.is_empty()) {
         return sysfs_root().join("dev/spidev0.2").exists();
