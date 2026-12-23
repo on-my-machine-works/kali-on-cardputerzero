@@ -11,6 +11,7 @@ pub mod rf_switch;
 pub mod setup;
 pub mod sysfs;
 
+pub use cz_hub::posture::{passive_enabled, stealth_enabled};
 pub use gnss::{
     app_hidden, hardware_key, set_app_background_active, stop_gpsd_service, GnssLink, LinkEvent,
     GNSS_CAP,
