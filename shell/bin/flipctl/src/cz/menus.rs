@@ -448,6 +448,7 @@ pub enum Stat {
     Backlight,
     LcdTimeout,
     LowBattery,
+    Update,
     Audio,
     Bluetooth,
     Rail(cz::Rail),
@@ -980,7 +981,7 @@ pub static SETTINGS_APPS: Menu = Menu {
     rows: &[
         Row { label: "App Manager", icon: 3, frames: 9, stat: Stat::None, act: Act::Manager },
         Row { label: "Extra Packages", icon: 4, frames: 10, stat: Stat::None, act: Act::Sub(&PACKAGES) },
-        Row { label: "Update Kali CZ", icon: 45, frames: 1, stat: Stat::None, act: Act::Detail(Detail::Update) },
+        Row { label: "Update Kali CZ", icon: 45, frames: 1, stat: Stat::Update, act: Act::Detail(Detail::Update) },
     ],
 };
 
@@ -1129,6 +1130,7 @@ pub fn row_status(stat: &Stat, net: &flipper_ui::net::Net) -> String {
         Stat::Backlight => cz::backlight_status(),
         Stat::LcdTimeout => cz::lcd_timeout_status(),
         Stat::LowBattery => super::dropdown::Choice::LowBattery.status(),
+        Stat::Update => super::restart_notice::row_status().into(),
         Stat::Audio => flipper_ui::audio::status(),
         Stat::Bluetooth => flipper_ui::audio::bluetooth_status(),
         Stat::Rail(rail) => rail.status(),

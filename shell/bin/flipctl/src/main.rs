@@ -4743,6 +4743,13 @@ fn png(
         screen.set_modal_left(cz::low_battery::DISMISS_LABEL.into());
         screen.set_modal_right("".into());
     }
+    if which.as_deref() == Some("restart-notice") {
+        let lines: Vec<slint::SharedString> =
+            cz::restart_notice::dialog_lines("v0.13.0").into_iter().map(Into::into).collect();
+        screen.set_modal_lines(slint::ModelRc::new(slint::VecModel::from(lines)));
+        screen.set_modal_left(cz::restart_notice::LATER.into());
+        screen.set_modal_right(cz::restart_notice::REBOOT.into());
+    }
     if modal {
         screen.set_modal_lines(slint::ModelRc::new(slint::VecModel::from(vec![
             slint::SharedString::from("To use 5G Modem you need"),
@@ -5953,6 +5960,7 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
     let mut lock_prev_wl: Option<String> = None;
     let mut lock_prev_dialog: Option<Dialog> = None;
     let mut low_battery = cz::low_battery::LowBattery::new();
+    cz::restart_notice::watch();
     let mut sleeping_bat_touch = Instant::now();
     #[cfg(feature = "wayland")]
     let mut low_bat_prev_wl: Option<String> = None;
@@ -8558,6 +8566,21 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
                 window.request_redraw();
                 eprintln!("battery        showing {lvl:?} battery popup ({pct}%)");
             }
+            #[cfg(feature = "wayland")]
+            let in_app = wl_front.is_some();
+            #[cfg(not(feature = "wayland"))]
+            let in_app = false;
+            if can_show_low_bat && !in_app && dialog.is_none() && cz::restart_notice::take_ask() {
+                dialog = Some(Dialog {
+                    lines: cz::restart_notice::dialog_lines(&detail::AboutInfo::load().version),
+                    left: cz::restart_notice::LATER,
+                    right: cz::restart_notice::REBOOT,
+                    act: DialogAct::RebootNow,
+                });
+                press.cancel();
+                window.request_redraw();
+                eprintln!("update         asking to restart the device");
+            }
         }
 
         // The Apps list, drawn again once it is the screen: after a rediscovery, or
@@ -10868,7 +10891,7 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
                             }
                         }
                     } else if slot == Some(4) && d.act == DialogAct::RebootNow {
-                        eprintln!("action         rebooting to apply Cap UART setting");
+                        eprintln!("action         rebooting to apply a change");
                         if power.is_none() {
                             power = Some(flipper_ui::system::power(false));
                         }

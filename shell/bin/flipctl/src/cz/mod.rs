@@ -43,6 +43,8 @@ pub mod qr_scanner;
 #[cfg(feature = "slint")]
 pub mod render_demo;
 #[cfg(feature = "slint")]
+pub mod restart_notice;
+#[cfg(feature = "slint")]
 pub mod search_engine;
 #[cfg(feature = "slint")]
 pub mod security;
