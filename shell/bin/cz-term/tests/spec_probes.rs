@@ -149,7 +149,6 @@ fn el2_erases_the_row_and_resets_the_wrap() {
 
 /// ECMA-48 8.3.41 defines 0, 1 and 2. A value that is not defined does nothing.
 #[test]
-#[ignore = "BUG(erase): EL with an unknown value erases the row, term.rs:1088"]
 fn el_with_an_unknown_value_does_nothing() {
     changes_nothing("\x1b[99K");
     changes_nothing("\x1b[3K");
@@ -199,16 +198,24 @@ fn ed3_erases_only_the_scrollback() {
 
 /// ctlseqs: ED 3 erases the saved lines, and the alternate screen has none.
 #[test]
-#[ignore = "BUG(erase): ED 3 on the alternate screen clears it, term.rs:1066"]
 fn ed3_leaves_the_alternate_screen_alone() {
     let mut t = Term::new(53, 12);
     t.feed(b"\x1b[?1049hkeep\x1b[3J");
     assert_eq!(text(&t, 0), "keep");
 }
 
+/// xterm (`do_erase_display`) and VTE (`drop_scrollback`): the saved lines go also when the
+/// alternate screen shows.
+#[test]
+fn ed3_on_the_alternate_screen_erases_the_saved_lines() {
+    let mut t = Term::new(53, 12);
+    t.feed("x\r\n".repeat(20).as_bytes());
+    t.feed(b"\x1b[?1049h\x1b[3J\x1b[?1049l");
+    assert_eq!((t.sb_count(), text(&t, 0)), (0, "x".into()));
+}
+
 /// ECMA-48 8.3.39 defines 0, 1 and 2, and ctlseqs adds 3. Other values do nothing.
 #[test]
-#[ignore = "BUG(erase): ED with an unknown value clears the screen, term.rs:1074"]
 fn ed_with_an_unknown_value_does_nothing() {
     changes_nothing("\x1b[99J");
 }
@@ -1106,10 +1113,32 @@ fn dsr_reports_that_the_terminal_is_ready() {
 /// ctlseqs, as xterm, VTE and kitty do it: EL 0 cuts the row, so it does not run on into the
 /// next one. If it does, copied text joins two lines with a gap between them.
 #[test]
-#[ignore = "BUG(wrap): EL 0 keeps the soft-wrap mark of the row, term.rs:396"]
 fn el0_ends_the_soft_wrap_of_the_row() {
     let mut t = Term::new(53, 12);
     t.feed(format!("{}\x1b[1;10H\x1b[K", line(60)).as_bytes());
+    assert!(!t.row_wrapped[0], "{}", snapshot(&t));
+}
+
+/// VTE (`clear_above_current`): when the first row is erased, the saved line above it does
+/// not run on into the next text there.
+#[test]
+fn ed1_and_ed2_end_the_soft_wrap_of_the_last_saved_line() {
+    for op in ["\x1b[2;1H\x1b[1J", "\x1b[2J"] {
+        let mut t = Term::new(53, 12);
+        t.feed(format!("{}{}", line(60), "\r\n".repeat(11)).as_bytes());
+        assert!(t.vrow(0).unwrap().wrapped && t.sb_count() == 1);
+        t.feed(op.as_bytes());
+        assert!(!t.vrow(0).unwrap().wrapped, "{op:?}");
+    }
+}
+
+/// xterm and VTE: DCH takes the end of the row away from the next one, and ICH does not.
+#[test]
+fn dch_ends_the_soft_wrap_of_the_row() {
+    let mut t = Term::new(53, 12);
+    t.feed(format!("{}\x1b[1;1H\x1b[@", line(60)).as_bytes());
+    assert!(t.row_wrapped[0], "{}", snapshot(&t));
+    t.feed(b"\x1b[P");
     assert!(!t.row_wrapped[0], "{}", snapshot(&t));
 }
 

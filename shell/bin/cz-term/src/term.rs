@@ -404,11 +404,22 @@ impl Term {
             for c in sc..=ec.min(self.cols - 1) {
                 self.grid[r][c] = bl;
             }
-            if sc == 0 && ec >= self.cols - 1 && !self.in_alt {
+            if ec >= self.cols - 1 && !self.in_alt {
+                // Without its end, the row does not go on in the next one.
                 self.row_wrapped[r] = false;
-                self.row_marks[r] = 0;
-                self.row_cmd_id[r] = self.active_cmd_id as i16;
+                if sc == 0 {
+                    self.row_marks[r] = 0;
+                    self.row_cmd_id[r] = self.active_cmd_id as i16;
+                }
             }
+        }
+    }
+
+    /// Ends the soft wrap of the newest scrollback row, because the row it goes on in is
+    /// erased. VTE does this too.
+    fn end_saved_wrap(&mut self) {
+        if let Some(row) = self.sb.back_mut().filter(|_| !self.in_alt) {
+            row.wrapped = false;
         }
     }
 
@@ -1078,42 +1089,49 @@ impl Term {
                 self.cx = (p1 - 1).min(cols - 1);
                 self.wrap_pending = false;
             }
-            b'J' => {
-                let mode = params.first().copied().unwrap_or(0);
-                if mode == 3 && !self.in_alt {
-                    self.sb_base_abs += self.sb.len() as u64;
-                    self.sb.clear();
-                    self.gfx.prune(self.screen_top(), self.cell);
-                } else if mode == 0 {
+            b'J' => match params.first().copied().unwrap_or(0) {
+                0 => {
                     self.clear_region(self.cy, self.cx, rows - 1, cols - 1);
                     self.wrap_pending = false;
-                } else if mode == 1 {
+                }
+                1 => {
+                    self.end_saved_wrap();
                     self.clear_region(0, 0, self.cy, self.cx);
                     self.wrap_pending = false;
-                } else {
+                }
+                2 => {
                     // As in kitty, clearing the screen removes the images on it.
                     let t0 = self.screen_top();
                     self.gfx.clear_rows(self.in_alt, t0, t0 + rows as i64 - 1);
+                    self.end_saved_wrap();
                     self.clear_region(0, 0, rows - 1, cols - 1);
                     self.wrap_pending = false;
                 }
-            }
+                3 => {
+                    // Also from the alternate screen, as in xterm and VTE.
+                    self.sb_base_abs += self.sb.len() as u64;
+                    self.sb.clear();
+                    self.gfx.prune(self.cur_abs_row(0) as i64, self.cell);
+                }
+                _ => {}
+            },
             b'K' => {
-                let mode = params.first().copied().unwrap_or(0);
                 let cy = self.cy;
-                if mode == 0 {
+                match params.first().copied().unwrap_or(0) {
                     // Nothing with a wrap pending, as in VTE and kitty: grep and many
                     // prompts send EL 0 after the text, and a row that is exactly full
                     // would lose its last character.
-                    if !self.wrap_pending {
-                        self.clear_region(cy, self.cx, cy, cols - 1);
+                    0 if self.wrap_pending => {}
+                    0 => self.clear_region(cy, self.cx, cy, cols - 1),
+                    1 => {
+                        self.clear_region(cy, 0, cy, self.cx);
+                        self.wrap_pending = false;
                     }
-                } else if mode == 1 {
-                    self.clear_region(cy, 0, cy, self.cx);
-                    self.wrap_pending = false;
-                } else {
-                    self.clear_region(cy, 0, cy, cols - 1);
-                    self.wrap_pending = false;
+                    2 => {
+                        self.clear_region(cy, 0, cy, cols - 1);
+                        self.wrap_pending = false;
+                    }
+                    _ => {}
                 }
             }
             b'X' => {
