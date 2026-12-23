@@ -89,7 +89,7 @@ On an Android phone, a key gives a short vibration when you press it. After a lo
 
 ## Terminal
 
-Set Web KVM to **USB**. On the computer connected by USB-C, log in at `10.55.0.1:8899` and select **Terminal**. The browser opens `term1` and fits the text to your window. This page accepts a shell connection only in USB mode, from USB-C or loopback.
+Set Web KVM to **USB**. On the computer connected by USB-C, log in at `10.55.0.1:8899` and select **Terminal**. The browser opens `term1` and fits the text to your window. This page accepts a shell connection only in USB mode, from USB-C or loopback. In LAN mode, it shows how to connect.
 
 - Select `term1` through `term6` to open or rejoin that [handheld session](terminal.md). **New** starts the first unused session.
 - Only one browser terminal can be attached at a time. The handheld and browser share input and output when attached to the same session.

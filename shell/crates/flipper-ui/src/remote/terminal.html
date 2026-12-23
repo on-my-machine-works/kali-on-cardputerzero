@@ -1,4 +1,5 @@
 <!doctype html>
+<html lang="en" data-mode="usb">
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,interactive-widget=resizes-content">
 <title>Kali Cyberdeck Terminal</title>
@@ -18,6 +19,13 @@
   main { flex:1; margin:10px 12px; min-height:0; overflow:hidden; }
   .xterm { height:100%; }
   @media (max-width:550px) { #dims { display:none; } }
+  #lan { display:none; max-width:34em; margin:auto; padding:24px; line-height:1.55; }
+  #lan h1 { margin:0 0 8px; font-size:20px; }
+  #lan li { margin:6px 0; }
+  #lan a { color:#38bcff; }
+  #lan code { color:#26da84; overflow-wrap:anywhere; }
+  [data-mode=lan] body > header, [data-mode=lan] #view { display:none; }
+  [data-mode=lan] #lan { display:block; }
 </style>
 <header>
   <select id="session" aria-label="Session"></select>
@@ -27,6 +35,16 @@
   <span id="dims"></span>
 </header>
 <main id="view"></main>
+<section id="lan">
+  <h1>Terminal works only over USB-C</h1>
+  <p>Web KVM is in LAN mode. This page opens a full shell, so it stays closed on Wi-Fi and Ethernet.</p>
+  <ol>
+    <li>On the device, open <b>Network &gt; Web KVM</b> and set <b>Mode</b> to <b>USB</b>. This closes the LAN page.</li>
+    <li>Set the USB switch on the left side of the device to <b>SLAVE</b>. Connect this computer with a USB-C cable to the right-side port.</li>
+    <li>Open <a id="usb-url"></a> and log in with the PIN.</li>
+  </ol>
+  <p>No cable? If SSH is on, run <code id="ssh"></code> on this computer. You can also open the terminal on the device and type in it from the <a href="./">Screen</a> page.</p>
+</section>
 <script src="remote.js"></script>
 <script src="terminal/xterm.js"></script>
 <script src="terminal/addon-fit.js"></script>
@@ -123,5 +141,11 @@ if (window.BroadcastChannel) {
   const logout = new BroadcastChannel('cz-logout');
   logout.onmessage = () => { detach(); location.reload(); };
 }
-attach(select.value);
+if (document.documentElement.dataset.mode === 'lan') {
+  const link = byId('usb-url');
+  link.href = link.textContent = location.protocol + '//10.55.0.1:8899/terminal';
+  byId('ssh').textContent = 'ssh kali@' + location.hostname.replace(/^\[|\]$/g, '');
+} else {
+  attach(select.value);
+}
 </script>

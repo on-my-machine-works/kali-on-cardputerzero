@@ -606,6 +606,16 @@ fn accept_loop(
     }
 }
 
+/// The Terminal page. In LAN mode it says how to connect, as the shell is USB only.
+fn terminal_page(usb_only: bool) -> std::borrow::Cow<'static, str> {
+    let page = include_str!("terminal.html");
+    if usb_only {
+        page.into()
+    } else {
+        page.replacen("data-mode=\"usb\"", "data-mode=\"lan\"", 1).into()
+    }
+}
+
 fn is_usb_or_loopback_peer(addr: std::net::SocketAddr) -> bool {
     match addr.ip() {
         std::net::IpAddr::V4(v4) => {
@@ -1021,7 +1031,7 @@ fn serve(
             &mut stream,
             "200 OK",
             "text/html; charset=utf-8",
-            include_bytes!("terminal.html"),
+            terminal_page(auth.is_some_and(|cfg| cfg.usb_only)).as_bytes(),
         ),
         ("GET", "/terminal/ws") => {
             // Require the managed USB listener, which is bound to lo or usb0
@@ -1869,6 +1879,13 @@ fn pump(stream: &mut Wire, viewer: &Arc<ViewerQueue>, shared: &Arc<Shared>) -> s
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn the_terminal_page_explains_itself_in_lan_mode() {
+        let (usb, lan) = (super::terminal_page(true), super::terminal_page(false));
+        assert!(usb.contains("<html lang=\"en\" data-mode=\"usb\">"));
+        assert!(lan.contains("<html lang=\"en\" data-mode=\"lan\">"));
+        assert!(lan.contains("Terminal works only over USB-C"));
+    }
 
     #[test]
     fn vpn_actions_have_a_fixed_argument_list() {
