@@ -131,7 +131,6 @@ fn el0_in_the_last_column_erases_it() {
 
 /// ECMA-48 8.3.41: EL 1 erases up to and with the cursor. STD-070: EL resets the LCF.
 #[test]
-#[ignore = "BUG(wrap): EL 1 keeps wrap_pending, term.rs:1087"]
 fn el1_erases_the_row_and_resets_the_wrap() {
     resets_wrap_in_place("\x1b[1K", |t, cols, _| {
         assert!(blank(t, 1, 0, cols));
@@ -141,7 +140,6 @@ fn el1_erases_the_row_and_resets_the_wrap() {
 
 /// ECMA-48 8.3.41: EL 2 erases the row. STD-070: EL resets the LCF.
 #[test]
-#[ignore = "BUG(wrap): EL 2 keeps wrap_pending, term.rs:1089"]
 fn el2_erases_the_row_and_resets_the_wrap() {
     resets_wrap_in_place("\x1b[2K", |t, cols, _| {
         assert!(blank(t, 1, 0, cols));
@@ -160,7 +158,6 @@ fn el_with_an_unknown_value_does_nothing() {
 /// ECMA-48 8.3.39: ED 0 erases from the cursor on. STD-070: ED resets the LCF. xterm and
 /// VTE do both. kitty erases only the rows below, as for EL 0.
 #[test]
-#[ignore = "BUG(wrap): ED 0 keeps wrap_pending, term.rs:1071"]
 fn ed0_erases_from_the_last_column_and_resets_the_wrap() {
     resets_wrap_in_place("\x1b[J", |t, cols, rows| {
         assert_eq!((text(t, 0), text(t, 1)), ("=".repeat(cols), line(cols - 1)));
@@ -170,7 +167,6 @@ fn ed0_erases_from_the_last_column_and_resets_the_wrap() {
 
 /// ECMA-48 8.3.39 and STD-070, as for ED 0.
 #[test]
-#[ignore = "BUG(wrap): ED 1 keeps wrap_pending, term.rs:1073"]
 fn ed1_erases_up_to_the_cursor_and_resets_the_wrap() {
     resets_wrap_in_place("\x1b[1J", |t, cols, rows| {
         assert!((0..=1).all(|r| blank(t, r, 0, cols)));
@@ -180,7 +176,6 @@ fn ed1_erases_up_to_the_cursor_and_resets_the_wrap() {
 
 /// ECMA-48 8.3.39 and STD-070, as for ED 0. The cursor stays.
 #[test]
-#[ignore = "BUG(wrap): ED 2 keeps wrap_pending, term.rs:1078"]
 fn ed2_erases_the_screen_and_resets_the_wrap() {
     resets_wrap_in_place("\x1b[2J", |t, cols, rows| {
         assert!((0..rows).all(|r| blank(t, r, 0, cols)));
@@ -220,21 +215,18 @@ fn ed_with_an_unknown_value_does_nothing() {
 
 /// ECMA-48 8.3.38: ECH erases from the cursor on. STD-070: ECH resets the LCF.
 #[test]
-#[ignore = "BUG(wrap): ECH keeps wrap_pending, term.rs:1095"]
 fn ech_erases_the_last_column_and_resets_the_wrap() {
     resets_wrap_in_place("\x1b[X", |t, cols, _| assert_eq!(text(t, 1), line(cols - 1)));
 }
 
 /// ECMA-48 8.3.26: DCH takes out the character at the cursor. STD-070: DCH resets the LCF.
 #[test]
-#[ignore = "BUG(wrap): DCH keeps wrap_pending, term.rs:1121"]
 fn dch_deletes_the_last_column_and_resets_the_wrap() {
     resets_wrap_in_place("\x1b[P", |t, cols, _| assert_eq!(text(t, 1), line(cols - 1)));
 }
 
 /// ECMA-48 8.3.64: ICH puts a blank at the cursor. STD-070: ICH resets the LCF.
 #[test]
-#[ignore = "BUG(wrap): ICH keeps wrap_pending, term.rs:1113"]
 fn ich_blanks_the_last_column_and_resets_the_wrap() {
     resets_wrap_in_place("\x1b[@", |t, cols, _| assert_eq!(text(t, 1), line(cols - 1)));
 }
@@ -318,7 +310,6 @@ fn lf_vt_and_ff_keep_the_column_and_reset_the_wrap() {
 
 /// STD-070: IND resets the LCF, as LF does.
 #[test]
-#[ignore = "BUG(wrap): IND keeps wrap_pending, term.rs:1221"]
 fn ind_keeps_the_column_and_resets_the_wrap() {
     moves_to("\x1bD", (LAST, 2));
 }
@@ -326,14 +317,12 @@ fn ind_keeps_the_column_and_resets_the_wrap() {
 /// STD-070: NEL resets the LCF. With the wrap still pending, the text after it goes one
 /// row too far.
 #[test]
-#[ignore = "BUG(wrap): NEL keeps wrap_pending, term.rs:1229"]
 fn nel_starts_the_next_row_and_resets_the_wrap() {
     moves_to("\x1bE", (0, 2));
 }
 
 /// STD-070: RI resets the LCF.
 #[test]
-#[ignore = "BUG(wrap): RI keeps wrap_pending, term.rs:1222"]
 fn ri_goes_up_and_resets_the_wrap() {
     moves_to("\x1bM", (LAST, 0));
 }
@@ -368,7 +357,6 @@ fn other_controls_keep_the_wrap() {
 /// STD-070: resetting DECAWM resets the LCF, so setting it again does not bring the wrap
 /// back.
 #[test]
-#[ignore = "BUG(wrap): DECAWM reset keeps wrap_pending, term.rs:1013"]
 fn decawm_reset_ends_the_pending_wrap() {
     resets_wrap_in_place("\x1b[?7l\x1b[?7h", |_, _, _| {});
 }

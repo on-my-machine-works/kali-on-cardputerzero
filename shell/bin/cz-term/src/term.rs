@@ -1024,7 +1024,10 @@ impl Term {
                 for &p in &params {
                     match p {
                         1 => self.app_cursor = set,
-                        7 => self.autowrap = set,
+                        7 => {
+                            self.autowrap = set;
+                            self.wrap_pending &= set;
+                        }
                         25 => self.cursor_vis = set,
                         47 | 1047 | 1049 => self.enter_alt(set),
                         _ => {}
@@ -1083,13 +1086,16 @@ impl Term {
                     self.gfx.prune(self.screen_top(), self.cell);
                 } else if mode == 0 {
                     self.clear_region(self.cy, self.cx, rows - 1, cols - 1);
+                    self.wrap_pending = false;
                 } else if mode == 1 {
                     self.clear_region(0, 0, self.cy, self.cx);
+                    self.wrap_pending = false;
                 } else {
                     // As in kitty, clearing the screen removes the images on it.
                     let t0 = self.screen_top();
                     self.gfx.clear_rows(self.in_alt, t0, t0 + rows as i64 - 1);
                     self.clear_region(0, 0, rows - 1, cols - 1);
+                    self.wrap_pending = false;
                 }
             }
             b'K' => {
@@ -1104,14 +1110,17 @@ impl Term {
                     }
                 } else if mode == 1 {
                     self.clear_region(cy, 0, cy, self.cx);
+                    self.wrap_pending = false;
                 } else {
                     self.clear_region(cy, 0, cy, cols - 1);
+                    self.wrap_pending = false;
                 }
             }
             b'X' => {
                 let end = (self.cx + p0 - 1).min(cols - 1);
                 let cy = self.cy;
                 self.clear_region(cy, self.cx, cy, end);
+                self.wrap_pending = false;
             }
             b'L' => {
                 if self.cy >= self.scroll_top && self.cy <= self.scroll_bot {
@@ -1130,6 +1139,7 @@ impl Term {
                 row.copy_within(cx..cols - n, cx + n);
                 let cy = self.cy;
                 self.clear_region(cy, cx, cy, cx + n - 1);
+                self.wrap_pending = false;
             }
             b'P' => {
                 let cx = self.cx.min(cols - 1);
@@ -1138,6 +1148,7 @@ impl Term {
                 row.copy_within(cx + n..cols, cx);
                 let cy = self.cy;
                 self.clear_region(cy, cols - n, cy, cols - 1);
+                self.wrap_pending = false;
             }
             b'S' => self.scroll_up(self.scroll_top, self.scroll_bot, p0),
             b'T' => self.scroll_down(self.scroll_top, self.scroll_bot, p0),
@@ -1236,8 +1247,12 @@ impl Term {
                 self.cy = self.saved_cy.min(self.rows - 1);
                 self.wrap_pending = false;
             }
-            b'D' => self.index_down(),
+            b'D' => {
+                self.wrap_pending = false;
+                self.index_down();
+            }
             b'M' => {
+                self.wrap_pending = false;
                 if self.cy == self.scroll_top {
                     self.scroll_down(self.scroll_top, self.scroll_bot, 1);
                 } else if self.cy > 0 {
@@ -1249,6 +1264,7 @@ impl Term {
                     self.row_wrapped[self.cy] = false;
                 }
                 self.cx = 0;
+                self.wrap_pending = false;
                 self.index_down();
             }
             b'c' => self.soft_reset(),

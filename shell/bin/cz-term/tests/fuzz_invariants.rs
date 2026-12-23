@@ -561,7 +561,6 @@ fn known_bug(op: &Op, t: &Term) -> bool {
     let (top, bottom) = t.margins();
     let region = (top, bottom) != (0, t.rows - 1);
     match op {
-        Op::Control("\x1bD" | "\x1bE" | "\x1bM") => t.wrap_pending(),
         Op::Control("\x1b7" | "\x1b8") => true,
         Op::Csi('L' | 'M', _) => t.cx != 0,
         Op::Csi('A' | 'B' | 'E' | 'F', _) => region,
