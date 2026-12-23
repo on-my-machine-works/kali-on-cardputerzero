@@ -15,6 +15,11 @@ on:
         required: false
         default: ''
         type: string
+      ota_notes:
+        description: 'Short notes for the update screen on the device, \n between lines, 12 lines at most (empty = release_summary)'
+        required: false
+        default: ''
+        type: string
       runner:
         description: 'Runner image'
         required: false
@@ -172,6 +177,7 @@ jobs:
           DATE_SLUG: ${{ steps.meta.outputs.date_slug }}
           BUILD_NUM: ${{ steps.meta.outputs.build_num }}
           RELEASE_SUMMARY: ${{ inputs.release_summary || '' }}
+          OTA_NOTES: ${{ inputs.ota_notes || inputs.release_summary || '' }}
           OTA_SIGNING_KEY: ${{ secrets.OTA_SIGNING_PRIVATE_KEY }}
         run: |
           tag="${RELEASE_TAG}"
@@ -184,7 +190,7 @@ jobs:
           fi
 
           short_sha="$(printf '%.7s' "${{ steps.lockfile.outputs.target_sha }}")"
-          OTA_VERSION="$tag" OTA_BUILD_NUM="$BUILD_NUM" OTA_COMMIT="$short_sha" OTA_NOTES="${RELEASE_SUMMARY}" ./scripts/build-ota-bundle.sh
+          OTA_VERSION="$tag" OTA_BUILD_NUM="$BUILD_NUM" OTA_COMMIT="$short_sha" ./scripts/build-ota-bundle.sh
           ota_archive="output/ota/kali-cz-ota-${tag}-arm64.tar.xz"
           ota_sha="$(awk '{print $1}' "${ota_archive}.sha256")"
           ota_size="$(du -h "$ota_archive" | awk '{print $1}')"
@@ -222,7 +228,7 @@ jobs:
             echo ""
             echo "**No PC needed**: install **Kali Cyberdeck** from the [CardputerZero AppStore](https://cardputer.cc/#/apps/KALI) on Stock OS. In the AppStore, press \`5\` (\`Share Code\`) and enter \`KALI\`. It installs Kali next to Stock OS (Dual-Boot) or in its place. Each release also has a microSD image to flash from a PC, and a signed OTA bundle for devices that already run Kali Cyberdeck."
             if [[ -n "${RELEASE_SUMMARY}" ]]; then
-              # The summary is also the OTA notes, which the device shows line by
+              # Without ota_notes, the summary is also what the device shows line by
               # line: the heading is printed here, so it stays out of the notes.
               echo ""
               echo "### What's New"
