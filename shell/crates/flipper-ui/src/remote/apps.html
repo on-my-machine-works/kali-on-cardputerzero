@@ -106,7 +106,7 @@
   }
   .find::placeholder { color: var(--dim); }
   .find:focus { outline: none; border-color: var(--amber); }
-  .empty, .error { padding: 14px; color: var(--dim); }
+  .empty, .error { padding: 14px; color: var(--dim); justify-content: space-between; }
   .error { color: var(--bad); }
   #proxy-pivot { grid-column: 1 / -1; }
   #proxy-pivot h2 {
@@ -442,6 +442,10 @@ let busy = false;
 // it rather than asking the device again: a keystroke should not cost a catalogue
 // fetch. The lists load apart, so what is on the device never waits for a server.
 const latest = { installed: null, offered: null, store: null };
+// Where each list comes from. The online ones are asked for only when the person
+// presses Load, so opening the page contacts no server.
+const from = { installed: 'apps.json', offered: 'apps/catalog.json', store: 'apps/store.json' };
+const wanted = new Set(['installed']);
 // The refusal of the last action, kept with the row it was asked on so a redraw
 // leaves it there. Cleared by the next action.
 let note = null;
@@ -636,7 +640,7 @@ async function act(action, button, app) {
   if (busy) return;
   busy = true;
   note = null;
-  for (const b of document.querySelectorAll('ul button')) b.disabled = true;
+  for (const b of document.querySelectorAll('.actions button')) b.disabled = true;
   button.textContent = action.doing;
   say(action.doing + ' ' + app.name);
   let answer;
@@ -700,10 +704,24 @@ function show(list, none, make) {
   fill(
     el(list),
     grouped(list, apps, Boolean(want), make),
-    !got ? 'loading' : error || (want ? 'nothing matches' : none),
+    !wanted.has(list) ? 'Not loaded. This list comes from the Internet.'
+      : !got ? 'loading' : error || (want ? 'nothing matches' : none),
     Boolean(error)
   );
   el('n-' + list).textContent = got && !error ? apps.length : '';
+  // Nothing to filter yet, and a way to get it.
+  el('find-' + list).hidden = !got || Boolean(error);
+  if (!wanted.has(list) || error) {
+    const b = document.createElement('button');
+    b.textContent = error ? 'Try again' : 'Load';
+    b.addEventListener('click', () => {
+      wanted.add(list);
+      latest[list] = null;
+      draw[list]();
+      load(list);
+    });
+    el(list).firstChild.appendChild(b);
+  }
 }
 
 // How each list is drawn. A list that arrives redraws itself only, so it cannot reset
@@ -739,10 +757,10 @@ function render() {
   for (const list in draw) draw[list]();
 }
 
-async function load(list, url) {
+async function load(list) {
   let got;
   try {
-    const res = await fetch(url, { cache: 'no-store' });
+    const res = await fetch(from[list], { cache: 'no-store' });
     if (!res.ok) throw new Error(res.status);
     got = await res.json();
   } catch (e) {
@@ -756,9 +774,7 @@ async function load(list, url) {
 }
 
 function loadAll() {
-  load('installed', 'apps.json');
-  load('offered', 'apps/catalog.json');
-  load('store', 'apps/store.json');
+  for (const list of wanted) load(list);
 }
 
 for (const list in draw) el('find-' + list).addEventListener('input', draw[list]);

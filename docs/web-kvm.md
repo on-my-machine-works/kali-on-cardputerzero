@@ -119,16 +119,16 @@ While the desktop runs, it uses approximately 80 MB more RAM.
 
 ## App Deck
 
-The `App Deck` page has three lists. Each list loads on its own, so you can use the installed apps while the online lists load, or when the device is offline:
+The `App Deck` page has three lists. **Installed** loads when you open the page. The other two come from the Internet, so they load only when you select **Load**:
 
 <p align="center">
-  <img src="media/web-kvm-app-deck.png" width="100%" alt="Web KVM App Deck: installed apps on the left, Flipper One apps on the right" /><br />
-  <sub><b>App Deck</b>: run the installed apps, or install Flipper One apps from the Flipper App Store</sub>
+  <img src="media/web-kvm-app-deck.png" width="100%" alt="Web KVM App Deck: installed apps on the left, the M5 Store on the right" /><br />
+  <sub><b>App Deck</b>: run the installed apps, or install apps from the M5 Store and the Flipper App Store</sub>
 </p>
 
 - **Installed**: the apps on the device. You can run or remove them.
-- **Flipper One Apps**: apps from the [Flipper App Store](https://github.com/flipperdevices/flipctl-apps). They are made for Flipper One, and they also run on the CardputerZero. You can install them.
 - **M5 Store**: the apps in the official [CardputerZero AppStore](https://cardputer.cc/). You can install and update them. Each app shows its author, its version, its share code, and what it uses (for example, the network or the camera). Open a category, or type in the filter to find an app.
+- **Flipper One Apps**: apps from the [Flipper App Store](https://github.com/flipperdevices/flipctl-apps). They are made for Flipper One, and they also run on the CardputerZero. You can install them.
 
 About the **M5 Store** list:
 
