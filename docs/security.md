@@ -323,7 +323,7 @@ During `set-wipe-pin`, `cz-vault` checks your normal passphrase against the LUKS
 When `Unlock Vault` (`sudo cz-vault open` or `sudo cz-vault unlock`) receives the wipe PIN:
 
 1. `cz-vault` closes active writers and unmounts `~/captures`, keeping `FS_IMMUTABLE_FL` on the underlying mountpoint so subsequent writes cannot leak plaintext.
-2. It runs `cryptsetup erase --batch-mode` on the LUKS2 container header to destroy all keyslots, and removes the wipe-PIN verifier file.
+2. It runs `cryptsetup erase --batch-mode` on the LUKS2 container header to destroy all keyslots. If that fails, it overwrites the 16 MiB header. Then it removes the wipe-PIN verifier file.
 3. It clears user files in `/tmp`, `/run/user/1000/cz-targets.json`, and `~/.bash_history`, `~/.zsh_history`, and `~/.lesshst`.
 4. It enables Stealth Mode (`cz-stealth on`) and runs `cz-boot-stock` to reboot into Stock M5 OS.
 

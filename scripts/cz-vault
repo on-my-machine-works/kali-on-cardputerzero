@@ -1132,7 +1132,7 @@ def clear_shell_histories(home_path):
             os.close(hfd)
 
 
-def dispatch_system_hook(override, default_argv, default_arg=None, timeout=0.75):
+def dispatch_system_hook(override, default_argv, default_arg=None, timeout=5):
     if override is not None:
         raw = override.strip()
         if not raw:
@@ -1161,6 +1161,23 @@ def dispatch_system_hook(override, default_argv, default_arg=None, timeout=0.75)
         )
 
 
+def revoke_keyslots(container):
+    erased = False
+    with contextlib.suppress(OSError, subprocess.SubprocessError):
+        erased = run("cryptsetup", "erase", "--batch-mode", container, timeout=1.2).returncode == 0
+    fd = os.open(container, os.O_RDWR | os.O_NOFOLLOW | os.O_CLOEXEC)
+    try:
+        if not erased:
+            # The salts and the first keyslot are in the first MiB: sync it before the rest.
+            left = min(LUKS_HEADER, os.fstat(fd).st_size)
+            while left > 0:
+                left -= os.write(fd, bytes(min(MIB, left)))
+                os.fsync(fd)
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+
+
 def emergency_wipe(container):
     with contextlib.suppress(Exception):
         lock_vault(force=True, container=container, emergency=True)
@@ -1173,38 +1190,36 @@ def emergency_wipe(container):
             finally:
                 os.close(under)
 
-    # Without its keyslots, nobody can open the volume again.
-    if os.path.exists(container):
-        with contextlib.suppress(OSError):
+    revoked = not os.path.exists(container)
+    if not revoked:
+        with contextlib.suppress(Exception):
             verify_regular_container_file(container, "missing")
-            run("cryptsetup", "erase", "--batch-mode", container, timeout=1.2)
-            cfd = os.open(container, os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC)
-            try:
-                os.fsync(cfd)
-            finally:
-                os.close(cfd)
-    clear_wipe_pin(container)
+            revoke_keyslots(container)
+            revoked = True
+    if revoked:
+        clear_wipe_pin(container)
 
-    target_uid = owner()[0]
-    clear_tmp_artifacts(
-        effective_tmp(),
-        target_uid,
-        clear_all=bool(os.environ.get("CZ_VAULT_TMP")),
-    )
-    clear_runtime_targets(target_uid)
-    clear_shell_histories(effective_home())
+    for step in (
+        lambda: clear_tmp_artifacts(effective_tmp(), owner()[0],
+                                    clear_all=bool(os.environ.get("CZ_VAULT_TMP"))),
+        lambda: clear_runtime_targets(owner()[0]),
+        lambda: clear_shell_histories(effective_home()),
+    ):
+        with contextlib.suppress(Exception):
+            step()
 
+    # Cut short, boot-stock can leave a card that does not start.
     dispatch_system_hook(
         os.environ.get("CZ_VAULT_STEALTH_CMD"),
         ["/usr/bin/cz-stealth", "on"],
         default_arg="on",
-        timeout=0.65,
+        timeout=5,
     )
     dispatch_system_hook(
         os.environ.get("CZ_VAULT_REBOOT_STOCK_CMD"),
         ["/usr/bin/cz-boot-stock"],
         default_arg=None,
-        timeout=0.75,
+        timeout=30,
     )
 
 

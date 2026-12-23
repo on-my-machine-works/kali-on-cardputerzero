@@ -780,6 +780,41 @@ class EmergencyWipeLuks2Tests(unittest.TestCase):
             ["stealth:on", "boot-stock:"],
         )
 
+    def test_a_wipe_goes_on_when_the_erase_fails_or_hangs(self):
+        real_run = vault.run
+        for broken in (subprocess.TimeoutExpired("cryptsetup", 1.2), OSError("gone"), 1):
+            def run(*args, **kwargs):
+                if args[:2] != ("cryptsetup", "erase"):
+                    return real_run(*args, **kwargs)
+                if isinstance(broken, Exception):
+                    raise broken
+                return subprocess.CompletedProcess(args, broken, b"", b"")
+
+            with self.subTest(broken=broken), \
+                    mock.patch.dict(os.environ, self.env, clear=False), \
+                    mock.patch.object(vault, "run", run), \
+                    mock.patch.object(vault, "lock_vault"):
+                vault.store_wipe_verifier(str(self.container), self.WIPE_PIN)
+                self.hook_log.unlink(missing_ok=True)
+                (self.home / ".bash_history").write_text("secret\n", encoding="utf-8")
+                self.container.write_bytes(b"\xa5" * 17 * MIB)
+                vault.emergency_wipe(str(self.container))
+                self.assertFalse(any(self.container.read_bytes()[:16 * MIB]))
+                self.assertFalse(Path(vault.wipe_pin_path(str(self.container))).exists())
+                self.assertFalse((self.home / ".bash_history").exists())
+                self.assertEqual(self.hook_log.read_text(encoding="utf-8").splitlines(),
+                                 ["stealth:on", "boot-stock:"])
+
+    def test_the_wipe_pin_stays_when_the_keys_could_not_be_erased(self):
+        with mock.patch.dict(os.environ, self.env, clear=False), \
+                mock.patch.object(vault, "lock_vault"), \
+                mock.patch.object(vault, "revoke_keyslots", side_effect=OSError("read-only")):
+            vault.store_wipe_verifier(str(self.container), self.WIPE_PIN)
+            vault.emergency_wipe(str(self.container))
+            self.assertTrue(Path(vault.wipe_pin_path(str(self.container))).exists())
+        self.assertEqual(self.hook_log.read_text(encoding="utf-8").splitlines(),
+                         ["stealth:on", "boot-stock:"])
+
     def test_emergency_wipe_unmounts_and_preserves_immutable_guard(self):
         with mock.patch.dict(os.environ, self.env, clear=False), \
                 mock.patch.object(vault.os, "geteuid", return_value=0), \
