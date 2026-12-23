@@ -167,7 +167,7 @@ sudo cz-tunnel up --scene dropbox --profile c2-ts
 
 ### Scene 6: `iot-tap` (`lan0` Quarantine and Remote MITM Forwarder)
 
-Use `iot-tap` to inspect an IoT device on `lan0` without running heavy Java or Python proxies in the 414 MiB RAM. Connect `wlan0` (or a VPN) to your lab network, set the physical USB switch to `HOST`, and plug the target device into `lan0`.
+Use `iot-tap` to inspect an IoT device on `lan0` without running heavy Java or Python proxies in the 430 MiB RAM. Connect `wlan0` (or a VPN) to your lab network, set the physical USB switch to `HOST`, and plug the target device into `lan0`.
 
 `cz-tunnel` assigns `10.66.0.1/24` to `lan0`, and gives the target an address from `10.66.0.10` to `10.66.0.50` (DHCP). Then these rules apply to the target:
 

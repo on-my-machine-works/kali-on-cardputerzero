@@ -29,7 +29,7 @@ For the camera modes, the memory that they use, and the barcode formats, see [Ca
 
 ## Hardware Video
 
-`ffmpeg` (`h264_v4l2m2m`) and `rpicam-vid` can use the hardware H.264 codec. It works in the 48 MiB that `gpu_mem` in `config.txt` gives to the firmware.
+`ffmpeg` (`h264_v4l2m2m`) and `rpicam-vid` can use the hardware H.264 codec. It works in the 48 MiB that `gpu_mem` in `config.txt` gives to the firmware. The firmware default is 64 MiB, so Linux gets 16 MiB more RAM.
 
 - **720p** works at any time. Use it while an HDMI monitor is connected: `rpicam-vid -n --codec h264 --width 1280 --height 720 -t 10000 -o video.h264`.
 - **1080p** works only while the HDMI desktop is off. With a 1080p desktop, the shared CMA memory is not sufficient, and the recording fails.

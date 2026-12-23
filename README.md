@@ -101,7 +101,7 @@ Every part of the system fits the handheld screen, thumb keyboard, and hardware 
 
 ## Boot Time, Memory, Disk, and Battery Life
 
-The CardputerZero has a quad-core Cortex-A53 processor and 512 MB of LPDDR2 RAM. Linux gets about 414 MiB of it, and the system adds about 310 MiB of ZRAM (compressed swap in RAM). These numbers are rounded from measurements on a CardputerZero, and change a little from release to release:
+The CardputerZero has a quad-core Cortex-A53 processor and 512 MB of LPDDR2 RAM. Linux gets about 430 MiB of it, and the system adds about 320 MiB of ZRAM (compressed swap in RAM). These numbers are rounded from measurements on a CardputerZero, and change a little from release to release:
 
 | Metric | Approximate Value | Notes |
 | :--- | :--- | :--- |
