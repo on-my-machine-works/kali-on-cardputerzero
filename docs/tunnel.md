@@ -106,7 +106,7 @@ sudo cz-tunnel up --scene sidekick --scope global-tun --engine hev --upstream so
 
 `shield` routes traffic from the CardputerZero itself through a WireGuard, SOCKS5 TUN (`hev`), `sing-box`, or `tor` interface. `travel-router` forwards [Net Sharing](sharing.md) traffic (`Hotspot` or `To LAN`) into the tunnel. It also clamps TCP MSS values to match the tunnel MTU.
 
-Both scenes load an isolated `nftables` table named `inet cz_tunnel`. The table never flushes Stealth Mode or Net Sharing rules. Under `--killswitch strict` and `--dns tunnel-strict`, `cz_tunnel` drops direct DNS on ports `53` and `853` and unencrypted packets on physical links. Loopback (`lo`) and `usb0` (`10.55.0.0/24`) stay open.
+Both scenes load an isolated `nftables` table named `inet cz_tunnel`. The table never flushes Stealth or Net Sharing rules. Under `--killswitch strict` and `--dns tunnel-strict`, `cz_tunnel` drops direct DNS on ports `53` and `853` and unencrypted packets on physical links. Loopback (`lo`) and `usb0` (`10.55.0.0/24`) stay open.
 
 ```bash
 # Start full-device WireGuard protection with strict kill-switch and DNS rules:
@@ -148,7 +148,7 @@ px git clone https://github.com/example/repo.git
 
 Use `dropbox` when you leave the CardputerZero on USB-C wall power in `HOST` mode with `lan0` plugged into a switch. The CardputerZero keeps its `lan0` DHCP default gateway for local VLANs and your external server. An outbound worker calls home with automatic retry backoff.
 
-`dropbox` turns on `--stealth-couple on` and `--storage ephemeral` by default. Incoming packets to ports `22`, `5900`, and `8899` on `lan0` and `wlan0` drop at the firewall. Web KVM in `USB` mode listens only on loopback and USB-C (`usb0`). Starting a tunnel does not open Web KVM on it. Global Stealth Mode still disables `LAN` mode.
+`dropbox` turns on `--stealth-couple on` and `--storage ephemeral` by default. Incoming packets to ports `22`, `5900`, and `8899` on `lan0` and `wlan0` drop at the firewall. Web KVM in `USB` mode listens only on loopback and USB-C (`usb0`). Starting a tunnel does not open Web KVM on it. Global Stealth still disables `LAN` mode.
 
 For `--engine ssh`, the worker runs without prompts. You can pass `--ssh-key` and `--ssh-known-hosts`. Without `--ssh-key`, `cz-tunnel` uses the keys in the `.ssh` directory of the `sudo` user or of `root`, and stages them in `/run/cz-tunnel/workers/` with `0600` permissions.
 

@@ -48,7 +48,7 @@ If the panel asks for your login password, press `Enter` to approve or `Esc` to 
   - **`Net Sharing`**: `Mode`, `Uplink`, and `Sharing info` (see [Hotspot and Network Sharing](sharing.md)).
   - **`Tunnel / VPN`**: VPN and proxy scenes (see [Proxy, Tunnel and VPN](tunnel.md)).
   - **`Web KVM`**: mode, PIN, and HTTPS controls for `:8899` (see [Web KVM in a Browser](web-kvm.md)).
-  - **`Stealth mode`**: on or off (see [Stealth Mode and Web KVM](security.md#stealth-mode-and-web-kvm)).
+  - **`Stealth mode`**: `OFF`, `Stealth`, or `Passive`. Press **OK** to open the list, and **OK** again to use the selected mode. `Esc` or `4` closes the list and changes nothing (see [Stealth, Passive and Web KVM](security.md#stealth-passive-and-web-kvm)).
 - **Cardputer HW (`Menu -> Cardputer HW`)**:
   - Screen and sound: `Audio Volume`, `LCD Backlight`, `LCD Timeout`, and `HDMI Desktop`.
   - Power rails and ports: `EXT 5V Rail`, `Grove 5V Out`, `Grove Pin Mode` (`UART` or `I2C`), `USB OTG Gadget`, `USB-C OTG Mux`, and `14P Cap UART`. For the settings that a Cap needs, see [14-Pin Header and Caps](hardware.md#14-pin-header-and-caps).
@@ -71,7 +71,7 @@ If the panel asks for your login password, press `Enter` to approve or `Esc` to 
   ```bash
   sudo cz-ui-mode czctl       # Return to Kali Cyberdeck Shell (always the default boot screen)
   sudo cz-ui-mode applaunch   # Open a temporary M5 Launcher session from SSH or terminal
-  cz-ui-mode status           # Show which screen is active, Stealth Mode, and Web KVM status
+  cz-ui-mode status           # Show which screen is active, the Stealth mode, and Web KVM status
   ```
 
 <table>

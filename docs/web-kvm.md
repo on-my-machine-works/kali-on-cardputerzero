@@ -24,14 +24,14 @@ The Web KVM shows the CardputerZero in a browser on a computer or a phone. It ha
   </tr>
 </table>
 
-The Web KVM is off by default. A PIN protects it. [Stealth Mode and Web KVM](security.md#stealth-mode-and-web-kvm) explains how the PIN works.
+The Web KVM is off by default. A PIN protects it. [Stealth, Passive and Web KVM](security.md#stealth-passive-and-web-kvm) explains how the PIN works.
 
 ## Turn On the Web KVM
 
 1. Open **Web KVM** from **Network** (or **Settings → Security → Network & USB**). Both open the same menu.
 2. On **Mode**, press Left or Right to choose `USB` or `LAN`.
    - `USB` is open only over the USB-C cable. [USB-C OTG Gadget](usb-and-wireless.md) tells how to connect the cable.
-   - `LAN` is open on Wi-Fi and Ethernet. Stealth Mode turns it off.
+   - `LAN` is open on Wi-Fi and Ethernet. `Stealth` and `Passive` turn it off.
 3. Read the **PIN** just below **Mode**.
 4. For [HTTPS](#https-and-sudo), open `https://10.55.0.1:8899/` over USB or `https://<device-ip>:8899/` over LAN. With HTTPS off, use `http://` on a trusted connection.
 5. Enter the PIN.

@@ -72,7 +72,7 @@ When you close the app, it restores the settings of the port.
 > [!CAUTION]
 > Use `Clone` only with permission. If the other device is on the same network, the two devices with one MAC address can interrupt each other.
 
-Stealth Mode locks `Lease` and `Clone`.
+`Passive` locks `Lease` and `Clone`.
 
 ## Packet Lens
 
@@ -114,7 +114,7 @@ If an app uses the Cap, the rails are locked.
 
 `8` (`Scan`) finds the devices on the bus. `[EXT]` is a device that you connected, and `[SYS]` is a part of the CardputerZero. The name is a guess from the address, because many parts share an address. `Enter` shows the map of all addresses. `7` (`Save`) writes a report to `~/captures/probe`.
 
-To scan the Grove port, set `Grove pins` to `I2C` and turn on `Grove 5V` in `Rails`. Stealth Mode locks the scan.
+To scan the Grove port, set `Grove pins` to `I2C` and turn on `Grove 5V` in `Rails`. `Passive` locks the scan.
 
 ### UART RX
 

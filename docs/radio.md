@@ -76,7 +76,7 @@ The server listens on one address only. It has no password, so anyone who can re
 
 - **USB address**: the app starts with the USB-C address (`10.55.0.1`). A dongle in the USB-A port cannot use it. The USB-C network needs the `SLAVE` position of the switch, and that position turns the USB-A port off.
 - **Slow Wi-Fi**: the default 2.048 MS/s needs about 4 MB/s, which can be more than Wi-Fi carries. If the sound has gaps, select 1.024 MS/s in the SDR program, or use Ethernet.
-- **Stealth Mode** locks the LAN address and stops a running stream.
+- **`Passive`** locks the LAN address and stops a running stream.
 
 ## NFC
 
@@ -113,7 +113,7 @@ The first page shows your position, altitude, satellites, and the difference bet
 
 `Mesh` is a client for [Meshtastic](https://meshtastic.org/). The Meshtastic service (`meshtasticd`) is not part of the image. Install it one time:
 
-1. Turn Stealth Mode off, and connect to the internet.
+1. If [`Passive`](security.md#what-passive-locks) is on, turn it off. Then connect to the internet.
 2. Run `sudo cz-cap setup meshtastic`. It adds the Meshtastic package source, installs the service, and configures it for the Cap LoRa-1262.
 3. Connect the 868/915 MHz antenna to the Cap.
 4. Open `Mesh`, press `8` (`Start`), and confirm the antenna.
@@ -132,6 +132,8 @@ Meshtastic does not transmit until you set your region, and `Mesh` has no settin
 
 The app also scans for Bluetooth LE devices. If Bluetooth is off, the app turns it on, and turns it off again when you leave. If a Bluetooth device is connected at that time, Bluetooth stays on. Many phones and tags change their address often, so one device can be in the list more than once.
 
+In [`Stealth`](security.md#stealth-passive-and-web-kvm), the survey only listens for Wi-Fi and does not use Bluetooth. To start the normal scans, press `6` (`Chan`), then `8` (`Scan`). `Passive` locks them.
+
 <p align="center">
   <img src="media/screen-wardrive.png" width="380" alt="Wardrive survey list with one watchlist alert" /><br />
   <sub><b><code>Wardrive</code></b>: the survey, with one device from the watchlist</sub>
@@ -149,7 +151,7 @@ The app also scans for Bluetooth LE devices. If Bluetooth is off, the app turns 
 **Handshakes**: with a [USB Wi-Fi adapter that supports monitor mode](usb-and-wireless.md#wireless-monitor-mode--kali-toolsets), the `Chan` page also shows `Mode`. It captures handshakes with `hcxdumptool` into an `hs_<time>.pcapng` file.
 
 > [!CAUTION]
-> Use the handshake mode only on networks that you have permission to test. `hcxdumptool` sends packets to the networks near you. In Stealth Mode, it only listens.
+> Use the handshake mode only on networks that you have permission to test. `hcxdumptool` sends packets to the networks near you. It also does this in `Stealth`. `Passive` locks this mode, and stops a capture that is running.
 
 ## LoRa Inspector
 

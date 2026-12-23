@@ -1,30 +1,38 @@
-# Security: Device Lock, Stealth Mode and Web KVM
+# Security: Device Lock, Stealth and Web KVM
 
-[Kali Cyberdeck Edition](../README.md) / [Docs](README.md) / Security: Device Lock, Stealth Mode and Web KVM
+[Kali Cyberdeck Edition](../README.md) / [Docs](README.md) / Security: Device Lock, Stealth and Web KVM
 
 This page has two parts:
 
-- [Stealth Mode and Web KVM](#stealth-mode-and-web-kvm): what other people on the network can reach, and how the PIN protects the Web KVM.
+- [Stealth, Passive and Web KVM](#stealth-passive-and-web-kvm): what other people on the network can reach, and how the PIN protects the Web KVM.
 - [Lock the Device](#lock-the-device): what a person who holds the device can do. It covers the lock, the login and [VNC passwords](#vnc-password), SSH, `sudo`, the **`Harden`** preset, and [encrypted storage](#encrypted-storage-cz-vault) for `~/captures`.
 
-## Stealth Mode and Web KVM
+## Stealth, Passive and Web KVM
 
 On an unknown or hostile network, you can close incoming access in seconds:
 
-- **Turn on Stealth Mode**:
-  - **On the screen**: open `Menu -> Network -> Stealth mode` (or `Settings -> Security -> Network & USB -> Stealth mode`) and switch it to **`ON`**. The home screen will show **`[STEALTH]`** at the top.
-  - **In a terminal**: run `sudo cz-stealth on` (use `sudo cz-stealth off` to turn it off, or `cz-stealth status` to check).
-- **What Stealth Mode does**:
-  - **Blocks incoming connections** on Wi-Fi, Ethernet, and modem links. Other people on the network cannot scan your open ports, connect to SSH, or ping your device.
-  - **Keeps your connections working**: web requests and the tools that you run in a terminal work as usual. The USB-C link (`10.55.0.1`) stays open, so you cannot lock yourself out.
-  - **Keeps sharing working**: [Net Sharing](sharing.md) still gives its devices addresses (DHCP), names (DNS), and ping.
-  - **Hides your identity**: each time you join a network, the device uses a new random MAC address. NetworkManager randomizes Wi-Fi scan probes. By default, NetworkManager and the Jack Profiler lease test omit the DHCP hostname. Saved network settings can override the NetworkManager default.
-  - **Turns off LAN Web KVM** until you turn Stealth Mode off. Web KVM over `USB` still works.
-  - **Locks the functions that transmit** in the menus and apps. The [list](#what-stealth-mode-locks) shows them.
-- **M5 AppStore install reports are off**, with or without Stealth Mode. Newer versions of the M5 AppStore can tell M5Stack which apps you install, with a hash of the device serial number. Kali Cyberdeck sets `M5APPSTORE_INSTALL_REPORT_URL=off` to prevent this.
+- **Choose a mode**:
+
+  | Mode | What it does |
+  | :--- | :--- |
+  | **`OFF`** | Normal operation |
+  | **`Stealth`** | Hides your identity and blocks incoming connections. It locks no tool |
+  | **`Passive`** | Does all that `Stealth` does, and also locks the functions that transmit |
+
+  - **On the screen**: open `Menu -> Network -> Stealth mode` (or `Settings -> Security -> Network & USB -> Stealth mode`). Press **OK** to open the list, select a mode, then press **OK** again. `Esc` or `4` closes the list and changes nothing. The top of the home screen shows **`[STEALTH]`** or **`[PASSIVE]`**.
+  - **In a terminal**: run `sudo cz-stealth stealth`, `sudo cz-stealth passive`, or `sudo cz-stealth off`. `cz-stealth status` shows the mode. `cz-stealth on` is the same as `stealth`.
+- **What `Stealth` and `Passive` do**:
+  - **Block incoming connections** on Wi-Fi, Ethernet, and modem links. Other people on the network cannot scan your open ports, connect to SSH, or ping your device.
+  - **Keep your connections working**: web requests and the tools that you run in a terminal work as usual. The USB-C link (`10.55.0.1`) stays open, so you cannot lock yourself out.
+  - **Keep sharing working**: [Net Sharing](sharing.md) still gives its devices addresses (DHCP), names (DNS), and ping.
+  - **Hide your identity**: each time you join a network, the device uses a new random MAC address. NetworkManager randomizes Wi-Fi scan probes. By default, NetworkManager and the Jack Profiler lease test omit the DHCP hostname. Saved network settings can override the NetworkManager default.
+  - **Turn off LAN Web KVM** until you select `OFF`. Web KVM over `USB` still works.
+  - **Start no scan on their own**: the `Wi-Fi` list shows the networks that the device already knows about, and `Wardrive` only listens.
+- **What only `Passive` does**: it [locks the functions that transmit](#what-passive-locks) in the menus and apps. In `Stealth`, these functions work when you start them. For example, press `6` in the `Wi-Fi` list to scan.
+- **M5 AppStore install reports are off**, in all modes. Newer versions of the M5 AppStore can tell M5Stack which apps you install, with a hash of the device serial number. Kali Cyberdeck sets `M5APPSTORE_INSTALL_REPORT_URL=off` to prevent this.
 - **Using Web KVM (`:8899`) safely**:
   - Web KVM is **off by default**, so nothing listens on port `8899`.
-  - Open **Web KVM** from **Network**, and set **Mode** to **`USB`** (loopback and USB-C only, including while a tunnel is active) or **`LAN`** (Wi-Fi and Ethernet, when Stealth Mode is off).
+  - Open **Web KVM** from **Network**, and set **Mode** to **`USB`** (loopback and USB-C only, including while a tunnel is active) or **`LAN`** (Wi-Fi and Ethernet, in the `OFF` mode).
   - Enter the **PIN** shown below **Mode** in your browser. Over HTTP, the PIN and the session are not encrypted. On shared networks, use [HTTPS](web-kvm.md#https-and-sudo).
   - When you are done, set **Mode** to **OFF**. Port `8899` closes immediately. `Log out` in the top bar ends the login in one browser only.
 - **Choosing the PIN** in **Web KVM**:
@@ -37,19 +45,21 @@ On an unknown or hostile network, you can close incoming access in seconds:
   - After 10 wrong PINs in a row, it refuses all logins for 5 minutes, also with the right PIN.
 - **The `Desktop` page** opens the Kali desktop over the same PIN-protected connection. It opens no new port on the network, and does not change your `Remote VNC (:5900)` setting.
 
-### What Stealth Mode Locks
+### What Passive Locks
 
-In the apps, a locked button shows `[LOCKED]`. The tools that you run in a terminal are not locked.
+In the apps, a locked button shows `[LOCKED]`. The tools that you run in a terminal are not locked. `Stealth` locks nothing in this table.
 
 | Where | Locked | Still works |
 | :--- | :--- | :--- |
 | `Wi-Fi` | New scans. The list shows only the networks that the device already knows about | Joining and using a network |
 | `Net Sharing` | Starting the hotspot. A hotspot that is already on stays on | Sharing over Ethernet |
 | `Bluetooth & BLE` | Turning on Bluetooth, scanning, pairing, and connecting | Turning Bluetooth off |
+| `BT/USB HID Pad` | Bluetooth | USB-C |
+| `IR Arsenal` | `Send` | `Learn` |
 | `NFC` | Reading and emulating tags. A running action stops | Saved tags |
 | `Sub-GHz Scout`, `LoRa Inspector` | Transmitting | Receiving |
-| `Mesh` | Starting the service, sending messages, and `Alert Pipe` | Reading messages |
-| `Wardrive` | The Bluetooth scan | The Wi-Fi scan, which then only listens |
+| `Mesh` | The Meshtastic service. `Passive` stops it, and you start it again yourself later | Reading saved messages |
+| `Wardrive` | Active scans, the Bluetooth scan, and the handshake capture | The Wi-Fi scan, which then only listens |
 | `Radio SDR` | The `IQ Server` on Wi-Fi and Ethernet | Receiving |
 | `Net Map`, `Looking Glass` | Scans and queries | The list of known neighbors, and older results |
 | `Jack Profiler` | `Lease` and `Clone` | Listening |
@@ -61,7 +71,7 @@ Open `Settings -> Security` to review or change these settings.
 
 - **`Device Lock`** lets you choose how to unlock the device, how long it waits before locking automatically, and whether it locks at boot.
 - **`Login & Access`**: manages the login and VNC passwords, **`sudo`**, **`SSH`**, and the SSH host keys.
-- **`Network & USB`**: toggles **`Stealth mode`**, opens **`Web KVM`**, and cycles **`USB Gadget`**.
+- **`Network & USB`**: sets **`Stealth mode`**, opens **`Web KVM`**, and cycles **`USB Gadget`**.
 - **`Encrypted Storage`**: keeps `~/captures` in an [encrypted vault](#encrypted-storage-cz-vault).
 - **`Hardening`**: opens **`Harden`** (all drop-box changes in one step) and **`Undo Harden`** (the image defaults).
 
@@ -113,7 +123,7 @@ Open `Settings -> Security` to review or change these settings.
   - **`sudo`**: **`No password`** or **`Asks password`**. Press **OK** to open the list. See [Make sudo ask for the password](#make-sudo-ask-for-the-password).
   - **`SSH`**: **`OFF`** (also after a reboot), **`Password login`**, or **`Keys only`** (see [Let only your keys log in over SSH](#let-only-your-keys-log-in-over-ssh)). Press **OK** to open the list.
 - **`Network & USB`** shows and controls external ports:
-  - **`Stealth mode`**: **`ON`** or **`OFF`**. Press **OK** or Left/Right to switch incoming network filtering on or off.
+  - **`Stealth mode`**: **`OFF`**, **`Stealth`**, or **`Passive`**. Press **OK** to open the list. See [Stealth, Passive and Web KVM](#stealth-passive-and-web-kvm).
   - **`Web KVM`**: **`OFF`**, or the mode and the protocol with **`+ PIN`**, for example `USB / HTTPS + PIN`. Press **OK** to open the Web KVM menu.
   - **`USB Gadget`**: **`OFF`**, or the active USB mode (`NET`, `HID`, `COMBO`, `MTP`). Press Left/Right or **OK** to cycle it.
 
@@ -227,7 +237,7 @@ The device shows `Device hardened.` If nothing is left to change, the device sho
 
 If a step fails, the device shows `Hardening stopped.` and the cause. Earlier changes stay in place. If **Harden** or **Undo Harden** cannot turn off [Remote VNC](desktop.md), it stops before changing the VNC password or encryption. Resolve the VNC error, then run the preset again.
 
-Both presets leave Web KVM, the USB gadget, and Stealth Mode unchanged. Turn off Web KVM separately to close browser sessions.
+Both presets leave Web KVM, the USB gadget, and Stealth mode unchanged. Turn off Web KVM separately to close browser sessions.
 
 In a terminal, `sudo cz-harden harden` applies the VNC, SSH, and `sudo` changes. Change the login password first with `passwd`. Use the menu to apply the lock settings too.
 

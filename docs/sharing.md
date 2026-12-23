@@ -51,9 +51,9 @@ With a tunneled uplink, the badge shows `GW`, and the kill-switch blocks traffic
 ## Security
 
 - **The shared side reaches the internet, not the device.** Devices on the shared side get addresses (DHCP), names (DNS), and ping from the device. SSH, the Web KVM, and all other services on the device are closed to them.
-- **Manage the device from another link.** While the hotspot is on, SSH is open on the upstream side (when Stealth Mode is off) and on USB-C (`ssh kali@10.55.0.1`). To open SSH to the shared side, set `SHARE_ALLOW_SSH="yes"` in `/etc/default/cz-share`, then start sharing again.
-- **Stealth Mode locks the start of the hotspot**, because a hotspot shows its name to everyone near you. If the hotspot is already on, it stays on.
-- **Stealth Mode stays on for the other ports.** With Stealth Mode on, the upstream port drops incoming connections, and the shared port still gets only DHCP, DNS, and ping.
+- **Manage the device from another link.** While the hotspot is on, SSH is open on the upstream side (when `Stealth mode` is `OFF`) and on USB-C (`ssh kali@10.55.0.1`). To open SSH to the shared side, set `SHARE_ALLOW_SSH="yes"` in `/etc/default/cz-share`, then start sharing again.
+- **`Passive` locks the start of the hotspot**, because a hotspot shows its name to everyone near you. If the hotspot is already on, it stays on.
+- **`Stealth` and `Passive` stay on for the other ports.** With one of them on, the upstream port drops incoming connections, and the shared port still gets only DHCP, DNS, and ping.
 - **`To LAN` runs a DHCP server on `lan0`.** A second DHCP server on a network gives wrong addresses to the other devices on it. Connect `lan0` only to the device that you share with, or to a switch with no router on it. As a guard, `cz-share`:
   - refuses to start when another DHCP server answers on `lan0`;
   - stops sharing when another DHCP server answers later (it checks every minute);

@@ -93,7 +93,7 @@ Every part of the system fits the handheld screen, thumb keyboard, and hardware 
 - One USB-C cable runs private Ethernet (`10.55.0.1`) alongside BadUSB keystrokes (`cz-badusb`), [MTP](https://github.com/Viveris/uMTP-Responder) files, `.iso` images, or FAT32 drives.
 - `Net Sharing` turns the device into a pocket travel router: it shares Ethernet as a WPA2 Wi-Fi hotspot, or shares Wi-Fi with a wired device on the Ethernet port.
 - `Tunnel / VPN` (`cz-tunnel`) has six proxy and VPN scenes. For example, borrow the proxy of a laptop over USB-C, send all traffic through WireGuard, or wrap one command with `px`. It uses no RAM when it is off.
-- `Stealth mode` randomizes your MAC address, hides your hostname, and drops incoming Wi-Fi, Ethernet, and modem traffic while keeping your terminal tools and USB-C link active. It also [locks the functions that transmit](docs/security.md#what-stealth-mode-locks).
+- `Stealth mode` randomizes your MAC address, hides your hostname, and drops incoming Wi-Fi, Ethernet, and modem traffic while keeping your tools and USB-C link active. Its `Passive` setting also [locks the functions that transmit](docs/security.md#what-passive-locks).
 - The browser Web KVM (`:8899`) is off by default. A PIN protects the live screen, the remote keyboard, and the Kali desktop.
 - `Menu -> Apps` groups Kali, M5, and Flipper apps by category. `App Manager` installs or removes apps from both stores.
 - By default, Sway stays running while an HDMI monitor is connected, Remote VNC is enabled, or a Web KVM `Desktop` tab is open. Closing a VNC viewer leaves Remote VNC enabled.
@@ -144,11 +144,11 @@ Download `kali-cardputerzero-arm64.img.xz` from the [latest release](https://git
 
 - **Login**: `kali` / `kali` (passwordless `sudo` enabled)
 - **SSH**: `ssh kali@<cardputer-ip>` (or `ssh kali@10.55.0.1` over USB-C OTG). `Settings -> Security -> Login & Access -> SSH` can accept [keys only](docs/security.md#let-only-your-keys-log-in-over-ssh).
-- **Web KVM (`:8899`)**: **Off by default**. See [Security: Device Lock, Stealth Mode and Web KVM](docs/security.md).
+- **Web KVM (`:8899`)**: **Off by default**. See [Security: Device Lock, Stealth and Web KVM](docs/security.md).
 - **Device lock**: hold `Tab` to lock, and press `Tab` or `Enter` to unlock. The lock can ask for your login password instead. See [Lock the Device](docs/security.md#lock-the-device).
 
 > [!IMPORTANT]
-> Like upstream Kali ARM images, SSH and passwordless `sudo` ship with `kali` / `kali`. Change the password on first login (`Settings -> Security -> Login & Access -> Login Password`, or `passwd` in a terminal). Before you leave the device somewhere, [harden it](docs/security.md#harden-the-device). Turn on **Stealth Mode** before connecting to untrusted networks.
+> Like upstream Kali ARM images, SSH and passwordless `sudo` ship with `kali` / `kali`. Change the password on first login (`Settings -> Security -> Login & Access -> Login Password`, or `passwd` in a terminal). Before you leave the device somewhere, [harden it](docs/security.md#harden-the-device). Turn on **Stealth** before connecting to untrusted networks.
 
 ---
 
@@ -157,7 +157,7 @@ Download `kali-cardputerzero-arm64.img.xz` from the [latest release](https://git
 <table>
   <tr>
     <td width="50%" align="center">
-      <img src="docs/media/screen-idle-stealth.png" width="380" alt="Idle Home Dashboard in Stealth Mode" /><br />
+      <img src="docs/media/screen-idle-stealth.png" width="380" alt="Idle Home Dashboard in Stealth" /><br />
       <sub><b>Idle Dashboard (<code>[STEALTH]</code>)</b>: battery, SoC thermal, power draw, and live link IPs</sub>
     </td>
     <td width="50%" align="center">
@@ -191,8 +191,8 @@ Download `kali-cardputerzero-arm64.img.xz` from the [latest release](https://git
       <sub><b>USB Arsenal</b>: composite <code>usb0</code> + BadUSB HID, MTP, bootable ISOs, and FAT32 loot</sub>
     </td>
     <td width="50%" align="center">
-      <img src="docs/media/screen-network-security.png" width="380" alt="Stealth Mode and PIN-Protected Web KVM" /><br />
-      <sub><b>Network Security</b>: one-toggle Stealth Mode + PIN-protected Web KVM (<code>:8899</code>)</sub>
+      <img src="docs/media/screen-network-security.png" width="380" alt="Stealth mode and PIN-Protected Web KVM" /><br />
+      <sub><b>Network Security</b>: Stealth mode + PIN-protected Web KVM (<code>:8899</code>)</sub>
     </td>
   </tr>
   <tr>
@@ -245,7 +245,7 @@ Board support combines [Raspberry Pi Linux](https://github.com/raspberrypi/linux
 | [Camera and QR Codes](docs/camera.md) | Field Camera, QR Scanner, `QR Ferry` file transfer |
 | [Terminal, Sessions and Web Browser](docs/terminal.md) | Scrollback, sessions, `DECK` mode, the `ov` pager, `tldr`, pictures, the Chawan web browser |
 | [Web KVM in a Browser](docs/web-kvm.md) | The device, the Kali desktop, and the App Deck in a browser |
-| [Security](docs/security.md) | Device lock, login password, SSH keys, `sudo`, one-step hardening, Stealth Mode, Web KVM PIN |
+| [Security](docs/security.md) | Device lock, login password, SSH keys, `sudo`, one-step hardening, Stealth and Passive, Web KVM PIN |
 | [Encrypted Storage](docs/vault.md) | The `cz-vault` storage vault, USB drives, emergency wipe PIN |
 | [OTA Updates](docs/updates.md) | Signed `cz-ota` updates, offline install, rollback |
 | [USB-C OTG, BadUSB and Wireless](docs/usb-and-wireless.md) | `usb0` Ethernet, BadUSB, MTP, bootable ISOs, monitor mode, Kali metapackages |

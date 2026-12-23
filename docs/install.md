@@ -67,4 +67,4 @@ Once the write finishes successfully, eject the card, insert it into the Cardput
 - **Web KVM (`:8899`)**: **Off by default**. Open `Network -> Web KVM`, set `Mode` to `USB` or `LAN`, and enter the PIN shown below it in your browser. See [Web KVM in a Browser](web-kvm.md).
 
 > [!IMPORTANT]
-> Like upstream Kali ARM images, SSH and passwordless `sudo` ship with `kali` / `kali`. Run `passwd` on first login to set your own password. Before you leave the device somewhere, [harden it](security.md#harden-the-device). Turn on **Stealth Mode** before connecting to untrusted networks.
+> Like upstream Kali ARM images, SSH and passwordless `sudo` ship with `kali` / `kali`. Run `passwd` on first login to set your own password. Before you leave the device somewhere, [harden it](security.md#harden-the-device). Turn on **Stealth** before connecting to untrusted networks.
