@@ -968,9 +968,75 @@ pub fn pick_share_uplink(target: String) -> TunnelJob {
     })
 }
 
+/// `LOW_BATT_THRESHOLD_PCT` in `cz-tunnel`.
+#[cfg(any(feature = "device", test))]
+const HOOK_LOW_PERCENT: i64 = 20;
+
+/// For the `low_batt` hook scripts: `cz-tunnel` itself runs only when something calls it.
+#[cfg(any(feature = "device", test))]
+#[derive(Default)]
+pub struct BatteryHook {
+    /// The badge of the tunnel that was told about a low battery.
+    told: Option<&'static str>,
+}
+
+#[cfg(any(feature = "device", test))]
+impl BatteryHook {
+    /// Also true when the battery recovers, so that `cz-tunnel` arms the hook again.
+    fn observe(&mut self, badge: &'static str, low: bool) -> bool {
+        let now = (low && !badge.is_empty()).then_some(badge);
+        let look = now != self.told && (now.is_some() || !low);
+        self.told = now;
+        look
+    }
+}
+
+#[cfg(feature = "device")]
+impl BatteryHook {
+    pub fn poll(&mut self) {
+        let low = flipper_ui::battery::latest().is_some_and(|pack| {
+            pack.get("status").is_some_and(|s| s == "Discharging")
+                && pack
+                    .get("capacity")
+                    .and_then(|s| s.parse::<i64>().ok())
+                    .is_some_and(|percent| percent <= HOOK_LOW_PERCENT)
+        });
+        let (badge, _) = flipper_ui::status::tunnel_badge();
+        if !self.observe(badge, low) || !Path::new("/etc/cz-hooks/tunnel-event.d").is_dir() {
+            return;
+        }
+        let Some(tool) = flipper_ui::xdg::cz_bin("cz-tunnel") else { return };
+        let _ = std::thread::Builder::new().name("tunnel-battery".into()).spawn(move || {
+            let _ = Command::new("sudo")
+                .arg("-n")
+                .arg(tool)
+                .arg("_reconcile")
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .status();
+        });
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_low_battery_is_reported_once_for_each_tunnel() {
+        let mut hook = BatteryHook::default();
+        assert!(!hook.observe("", true), "no tunnel");
+        assert!(!hook.observe("VPN", false));
+        assert!(hook.observe("VPN", true));
+        assert!(!hook.observe("VPN", true), "once");
+        assert!(hook.observe("SSH", true), "another tunnel");
+        assert!(!hook.observe("", true), "off");
+        assert!(hook.observe("VPN", true), "on again");
+        assert!(hook.observe("VPN", false), "charging: arm it again");
+        assert!(!hook.observe("VPN", false));
+        assert!(hook.observe("VPN", true));
+    }
 
     #[test]
     fn scene_choices_use_uppercase_off_and_map_cli_names() {

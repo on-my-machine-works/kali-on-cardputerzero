@@ -5960,6 +5960,7 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
     let mut lock_prev_wl: Option<String> = None;
     let mut lock_prev_dialog: Option<Dialog> = None;
     let mut low_battery = cz::low_battery::LowBattery::new();
+    let mut tunnel_battery = cz::tunnel::BatteryHook::default();
     cz::restart_notice::watch();
     let mut sleeping_bat_touch = Instant::now();
     #[cfg(feature = "wayland")]
@@ -7744,6 +7745,7 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
             sleeping_bat_touch = Instant::now();
             flipper_ui::battery::touch_cache();
         }
+        tunnel_battery.poll();
         {
             let (bat_pct, bat_charging) = flipper_ui::status::battery();
             if low_battery.observe_at(bat_pct, bat_charging, cz::low_battery::threshold())
