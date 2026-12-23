@@ -1,9 +1,9 @@
 #!/bin/bash
 # Build the deck apps as panel AppImages and install them under
-# ~/Apps/{Network,Tools,Wireless} for czctl Menu -> Apps.
+# ~/Apps/{Network,SDR,Tools} for czctl Menu -> Apps.
 #
 #   packaging/build-apps.sh [options] [app...]        default: every app
-#     --apps DIR      install into DIR/{Network,Tools,Wireless} instead of $CZ_APPS_DIR or ~/Apps
+#     --apps DIR      install into DIR/{Network,SDR,Tools} instead of $CZ_APPS_DIR or ~/Apps
 #     --no-install    leave the bundles in target/appimage
 #     --appdir-only   stage the AppDirs, do not pack (no runtime download)
 #   sudo packaging/build-apps.sh --system [--user NAME]

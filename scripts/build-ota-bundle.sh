@@ -554,7 +554,8 @@ rm -f /usr/bin/flipctl-sysmon /usr/bin/flipctl-recorder /usr/bin/flipctl-radio \
       /usr/share/czctl/apps/Wireless/wifi-recon.fap.sh \
       /usr/share/czctl/apps/Wireless/cz-radio.fap.sh \
       /usr/share/czctl/apps/Network/cz-*-aarch64.fap.AppImage \
-      /usr/share/czctl/apps/Tools/cz-*-aarch64.fap.AppImage
+      /usr/share/czctl/apps/Tools/cz-*-aarch64.fap.AppImage \
+      /usr/share/czctl/apps/SDR/cz-*-aarch64.fap.AppImage
 
 # Clean unused Pi 5 BCM2712 kernel only from Kali's own boot directory (never Stock OS root on dual-boot)
 _kali_boot="/boot/firmware"
@@ -595,8 +596,9 @@ rm -rf /home/kali/Apps/System/unleashed.fap.sh /home/kali/Apps/System/.cz-unleas
        /home/kali/Apps/Network/cz-pktlens-aarch64.fap.AppImage \
        /home/kali/Apps/Tools/cz-spiflash-aarch64.fap.AppImage \
        /home/kali/Apps/Tools/cz-probe-aarch64.fap.AppImage \
-       /home/kali/Apps/Wireless/cz-radio-aarch64.fap.AppImage
-rmdir /home/kali/Apps/Network /home/kali/Apps/Tools /home/kali/Apps/Wireless 2>/dev/null || true
+       /home/kali/Apps/Wireless/cz-radio-aarch64.fap.AppImage \
+       /home/kali/Apps/SDR/cz-radio-aarch64.fap.AppImage
+rmdir /home/kali/Apps/Network /home/kali/Apps/Tools /home/kali/Apps/Wireless /home/kali/Apps/SDR 2>/dev/null || true
 [[ -d /home/kali/Apps/System ]] && chmod 0755 /home/kali/Apps/System || true
 [[ -d /usr/share/czctl ]] && chown -R 0:0 /usr/share/czctl && chmod -R go-w /usr/share/czctl || true
 if [[ -f /etc/bluetooth/main.conf ]]; then
