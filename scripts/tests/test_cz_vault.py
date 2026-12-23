@@ -670,6 +670,13 @@ class EmergencyWipeLuks2Tests(unittest.TestCase):
             h.write_text("sensitive command --token secret\n", encoding="utf-8")
         targets_file = self.runtime_dir / "cz-targets.json"
         targets_file.write_text('{"targets":["192.0.2.99"]}\n', encoding="utf-8")
+        # Captures of a locked vault, and a link in them that leads out.
+        ram_captures = self.runtime_dir / "cz-loot" / "wardrive"
+        ram_captures.mkdir(parents=True)
+        (ram_captures / "handshake.pcapng").write_bytes(b"frame")
+        (ram_captures / "escape").symlink_to(outside_keep)
+        other_runtime = self.runtime_dir / "wayland-1"
+        other_runtime.write_text("", encoding="utf-8")
         nested_tmp = self.tmp_dir / "cz-pktlens-session" / "sub"
         nested_tmp.mkdir(parents=True)
         artifact = nested_tmp / "capture.tmp"
@@ -728,6 +735,7 @@ class EmergencyWipeLuks2Tests(unittest.TestCase):
         for h in histories:
             self.assertFalse(h.exists(), f"{h} was not removed")
         self.assertFalse(targets_file.exists())
+        self.assertEqual(list(self.runtime_dir.iterdir()), [other_runtime])
         self.assertEqual(list(self.tmp_dir.iterdir()), [])
         self.assertEqual(outside_keep.read_text(encoding="utf-8"), "must survive symlink unlink")
 
@@ -804,6 +812,65 @@ class EmergencyWipeLuks2Tests(unittest.TestCase):
                 self.assertFalse((self.home / ".bash_history").exists())
                 self.assertEqual(self.hook_log.read_text(encoding="utf-8").splitlines(),
                                  ["stealth:on", "boot-stock:"])
+
+    def test_a_link_in_place_of_the_ram_captures_is_removed_and_not_followed(self):
+        kept = self.root / "elsewhere"
+        kept.mkdir()
+        (kept / "file").write_text("must survive", encoding="utf-8")
+        (self.runtime_dir / "cz-loot").symlink_to(kept)
+        vault.clear_runtime_dir(str(self.runtime_dir))
+        self.assertFalse((self.runtime_dir / "cz-loot").is_symlink())
+        self.assertTrue((kept / "file").exists())
+
+    def test_status_does_not_tell_that_a_wipe_pin_is_set(self):
+        def shown():
+            return [self.run_cli("status", *extra, "--container", str(self.container)).stdout
+                    for extra in ((), ("--json",))]
+
+        before = shown()
+        self.assertIn("locked", before[0].decode())
+        with mock.patch.dict(os.environ, self.env, clear=False):
+            vault.store_wipe_verifier(str(self.container), self.WIPE_PIN)
+        self.assertEqual(shown(), before)
+        self.assertNotIn(b"wipe", b"".join(before).lower())
+
+    def test_the_wipe_restarts_kali_when_there_is_no_stock_os(self):
+        stock, systemctl, reboot = "/usr/bin/cz-boot-stock", "/usr/bin/systemctl", "/usr/sbin/reboot"
+        for present, failing, want in (
+            ({stock, systemctl, reboot}, set(), [stock]),
+            ({systemctl, reboot}, set(), [systemctl]),
+            ({stock, systemctl, reboot}, {stock}, [stock, systemctl]),
+            ({systemctl, reboot}, {systemctl}, [systemctl, reboot]),
+        ):
+            ran = []
+
+            def run(argv, ran=ran, failing=failing, **_):
+                ran.append(argv)
+                return subprocess.CompletedProcess(argv, int(argv[0] in failing))
+
+            # subprocess.run is replaced, so nothing here can restart this computer.
+            with self.subTest(present=present, failing=failing), \
+                    mock.patch.dict(os.environ, {}, clear=True), \
+                    mock.patch.object(vault.os, "access", lambda p, _, present=present: p in present), \
+                    mock.patch.object(vault.subprocess, "run", run):
+                vault.reboot_after_wipe()
+            self.assertEqual([argv[0] for argv in ran], want)
+            self.assertTrue(all(argv[1:] == ["reboot"] for argv in ran if argv[0] == systemctl))
+
+        # The test hook alone decides, also when it fails.
+        with mock.patch.dict(os.environ, {"CZ_VAULT_REBOOT_STOCK_CMD": "/bin/false"}, clear=True), \
+                mock.patch.object(vault.subprocess, "run", return_value=mock.Mock(returncode=1)) as run:
+            vault.reboot_after_wipe()
+        self.assertEqual([c.args[0] for c in run.call_args_list], [["/bin/false"]])
+
+    def test_the_wipe_keeps_passive(self):
+        saved = self.root / "posture"
+        with mock.patch.dict(os.environ, {}, clear=True), mock.patch.object(vault, "POSTURE", str(saved)):
+            self.assertEqual(vault.wipe_posture(), "on")
+            for text, want in (("STEALTH_MODE=off\nPASSIVE_MODE=off\n", "on"),
+                               ("STEALTH_MODE=on\nPASSIVE_MODE=on\n", "passive")):
+                saved.write_text(text, encoding="utf-8")
+                self.assertEqual(vault.wipe_posture(), want)
 
     def test_the_wipe_pin_stays_when_the_keys_could_not_be_erased(self):
         with mock.patch.dict(os.environ, self.env, clear=False), \

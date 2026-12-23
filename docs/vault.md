@@ -78,7 +78,7 @@ On the device:
 3. Enter your current vault passphrase, then enter the wipe PIN two times.
 4. To turn the wipe PIN off later, select `Wipe PIN` again.
 
-The menu shows this row only while the vault is unlocked. Thus, a person who takes the locked device does not see that a wipe PIN is set.
+The menu shows this row only while the vault is unlocked, and `cz-vault status` never mentions the wipe PIN. Thus, a person who takes the locked device does not see that a wipe PIN is set.
 
 In a terminal:
 
@@ -98,8 +98,9 @@ When `Unlock Vault` (`sudo cz-vault open` or `sudo cz-vault unlock`) receives th
 
 1. `cz-vault` closes active writers and unmounts `~/captures`, keeping `FS_IMMUTABLE_FL` on the underlying mountpoint so subsequent writes cannot leak plaintext.
 2. It runs `cryptsetup erase --batch-mode` on the LUKS2 container header to destroy all keyslots. If that fails, it overwrites the 16 MiB header. Then it removes the wipe-PIN verifier file.
-3. It clears user files in `/tmp`, `/run/user/1000/cz-targets.json`, and `~/.bash_history`, `~/.zsh_history`, and `~/.lesshst`.
-4. It enables Stealth Mode (`cz-stealth on`) and runs `cz-boot-stock` to reboot into Stock M5 OS.
+3. It clears user files in `/tmp`, the recent values in `/run/user/1000/cz-targets.json`, the captures in `/run/user/1000/cz-loot`, and `~/.bash_history`, `~/.zsh_history`, and `~/.lesshst`.
+4. It enables `Stealth` (`cz-stealth on`), or keeps `Passive` if it is on.
+5. It runs `cz-boot-stock` to reboot into Stock M5 OS. If the card has only Kali, or if this fails, it restarts Kali. A restart also clears the RAM.
 
 > [!CAUTION]
 > Entering the emergency wipe PIN permanently erases all LUKS2 keyslots in the vault header. Even with your normal passphrase, nobody can recover the files in the container unless you kept a backup on another computer.

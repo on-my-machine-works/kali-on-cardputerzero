@@ -45,6 +45,8 @@ IMAGE = f"{VAULT_DIR}/vault.img"
 NEW_IMAGE = f"{VAULT_DIR}/new.img"
 STAGE = "/run/cz-vault/mnt"
 LOCK = "/run/cz-vault.lock"
+POSTURE = "/etc/default/cz-stealth"
+RAM_CAPTURES = "cz-loot"
 NAME = "cz_vault"
 MAPPER = f"/dev/mapper/{NAME}"
 
@@ -502,7 +504,6 @@ def status(cli_container=None):
         "size_bytes": size,
         "usage": usage,
         "lock_with_screen": lock_with_screen(),
-        "wipe_pin": wipe_pin_configured(container),
     }
 
 
@@ -522,8 +523,6 @@ def print_status(now, as_json):
         used, total = (now["usage"][k] // MIB for k in ("used_bytes", "total_bytes"))
         print(f"Used: {used} of {total} MiB in {now['mountpoint']}")
     print(f"Lock with Screen: {'on' if now['lock_with_screen'] else 'off'}")
-    if now.get("wipe_pin"):
-        print("Emergency Wipe PIN: configured")
 
 
 def run(*args, keys=(), timeout=None):
@@ -1078,7 +1077,8 @@ def clear_tmp_artifacts(tmp_path, target_uid, clear_all=False):
             os.close(tfd)
 
 
-def clear_targets_in_dir(runtime_dir):
+# The recent values, and the captures that the apps keep in RAM while the vault is locked.
+def clear_runtime_dir(runtime_dir):
     if not runtime_dir or not os.path.isdir(runtime_dir):
         return
     with contextlib.suppress(OSError):
@@ -1088,30 +1088,36 @@ def clear_targets_in_dir(runtime_dir):
                 if (name in ("cz-targets.json", "cz-targets.json.lock")
                         or name.startswith(".cz-targets.json.tmp")):
                     erase_regular_file_at(rfd, name)
+                elif name == RAM_CAPTURES:
+                    with contextlib.suppress(OSError):
+                        if stat.S_ISDIR(os.stat(name, dir_fd=rfd, follow_symlinks=False).st_mode):
+                            remove_tree_nofollow(rfd, name)
+                        else:
+                            erase_regular_file_at(rfd, name)
             os.fsync(rfd)
         finally:
             os.close(rfd)
 
 
-def clear_runtime_targets(target_uid):
+def clear_runtime_files(target_uid):
     if hub := os.environ.get("CZ_HUB_PATH"):
         erase_file_path(hub)
         erase_file_path(f"{hub}.lock")
     if rt_override := os.environ.get("CZ_VAULT_RUNTIME_DIR"):
-        clear_targets_in_dir(rt_override)
+        clear_runtime_dir(rt_override)
     if harness_active():
         xdg_rt = os.environ.get("XDG_RUNTIME_DIR", "")
         if xdg_rt and not xdg_rt.startswith("/run/"):
-            clear_targets_in_dir(xdg_rt)
+            clear_runtime_dir(xdg_rt)
         if env_tmp := os.environ.get("CZ_VAULT_TMP"):
-            clear_targets_in_dir(env_tmp)
-            clear_targets_in_dir(f"{env_tmp}/run/user/{target_uid}")
-            clear_targets_in_dir(f"{env_tmp}/user/{target_uid}")
+            clear_runtime_dir(env_tmp)
+            clear_runtime_dir(f"{env_tmp}/run/user/{target_uid}")
+            clear_runtime_dir(f"{env_tmp}/user/{target_uid}")
         if env_home := os.environ.get("CZ_VAULT_HOME"):
-            clear_targets_in_dir(env_home)
+            clear_runtime_dir(env_home)
         return
     for uid in {target_uid, 1000}:
-        clear_targets_in_dir(f"/run/user/{uid}")
+        clear_runtime_dir(f"/run/user/{uid}")
 
 
 def clear_shell_histories(home_path):
@@ -1127,33 +1133,54 @@ def clear_shell_histories(home_path):
             os.close(hfd)
 
 
+def wipe_posture():
+    """Stealth for the wipe, or Passive if it is already on."""
+    if not harness_active():
+        with contextlib.suppress(OSError):
+            with open(POSTURE, encoding="utf-8", errors="replace") as f:
+                saved = f.read().replace('"', "").split()
+            if "PASSIVE_MODE=on" in saved or "STEALTH_MODE=passive" in saved:
+                return "passive"
+    return "on"
+
+
 def dispatch_system_hook(override, default_argv, default_arg=None, timeout=5):
     if override is not None:
-        raw = override.strip()
-        if not raw:
-            return
-        parts = shlex.split(raw)
+        parts = shlex.split(override)
         if not parts:
-            return
+            return False
         if len(parts) == 1 and default_arg is not None:
             argv = [parts[0], default_arg]
         else:
             argv = parts
     else:
         if harness_active():
-            return
+            return False
         if not os.access(default_argv[0], os.X_OK):
-            return
+            return False
         argv = list(default_argv)
     with contextlib.suppress(OSError, subprocess.TimeoutExpired):
-        subprocess.run(
+        return subprocess.run(
             argv,
             stdin=subprocess.DEVNULL,
             stdout=subprocess.DEVNULL,
             stderr=subprocess.DEVNULL,
             timeout=timeout,
             check=False,
-        )
+        ).returncode == 0
+    return False
+
+
+def reboot_after_wipe():
+    override = os.environ.get("CZ_VAULT_REBOOT_STOCK_CMD")
+    # Cut short, boot-stock can leave a card that does not start.
+    if dispatch_system_hook(override, ["/usr/bin/cz-boot-stock"], timeout=30):
+        return
+    # A card with only Kali has no Stock OS to boot. A restart still clears the RAM.
+    if override is None:
+        for argv in (["/usr/bin/systemctl", "reboot"], ["/usr/sbin/reboot"]):
+            if dispatch_system_hook(None, argv, timeout=10):
+                return
 
 
 def revoke_keyslots(container):
@@ -1197,25 +1224,19 @@ def emergency_wipe(container):
     for step in (
         lambda: clear_tmp_artifacts(effective_tmp(), owner()[0],
                                     clear_all=bool(os.environ.get("CZ_VAULT_TMP"))),
-        lambda: clear_runtime_targets(owner()[0]),
+        lambda: clear_runtime_files(owner()[0]),
         lambda: clear_shell_histories(effective_home()),
     ):
         with contextlib.suppress(Exception):
             step()
 
-    # Cut short, boot-stock can leave a card that does not start.
     dispatch_system_hook(
         os.environ.get("CZ_VAULT_STEALTH_CMD"),
-        ["/usr/bin/cz-stealth", "on"],
+        ["/usr/bin/cz-stealth", wipe_posture()],
         default_arg="on",
         timeout=5,
     )
-    dispatch_system_hook(
-        os.environ.get("CZ_VAULT_REBOOT_STOCK_CMD"),
-        ["/usr/bin/cz-boot-stock"],
-        default_arg=None,
-        timeout=30,
-    )
+    reboot_after_wipe()
 
 
 def missing_container_message(container, explicit):
