@@ -1,2 +1,3 @@
-# CardputerZero Hostile-Network Stealth Mode: on | off
+# CardputerZero network posture, set with: sudo cz-stealth off | stealth | passive
 STEALTH_MODE=off
+PASSIVE_MODE=off

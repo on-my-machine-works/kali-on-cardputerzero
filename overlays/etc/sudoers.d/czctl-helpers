@@ -5,8 +5,8 @@
 # opens it, checks that what it opened is that user's own regular file there, and gives
 # the kernel that open file, so a link swapped in cannot point it anywhere else.
 Cmnd_Alias CZ_NETWORK = \
-    /usr/bin/cz-stealth ^(on|off)$, \
-    /usr/local/bin/cz-stealth ^(on|off)$, \
+    /usr/bin/cz-stealth ^(on|off|stealth|passive)$, \
+    /usr/local/bin/cz-stealth ^(on|off|stealth|passive)$, \
     /usr/bin/cz-share ^(hotspot|lan|off|psk)$, \
     /usr/local/bin/cz-share ^(hotspot|lan|off|psk)$, \
     /usr/bin/cz-share ^set-uplink (direct|[A-Za-z0-9_][A-Za-z0-9_.-]{0,63})$, \

@@ -5,7 +5,7 @@
 #   applaunch - Launch a temporary on-demand M5 APPLaunch session (keeps czctl as boot UI)
 #   sanitize  - Ensure APPLaunch.service is disabled/stopped while czctl owns the panel
 #   ensure    - Boot self-heal: enforce czctl.service active and APPLaunch.service disabled
-#   status    - Show active LCD owner, Stealth Mode, and :8899 Web KVM state
+#   status    - Show active LCD owner, Stealth mode, and :8899 Web KVM state
 
 set -euo pipefail
 
@@ -147,22 +147,31 @@ sanitize_applaunch_service() {
     ensure_return_card
 }
 
+# OFF, STEALTH or PASSIVE, as cz-stealth saved it.
+posture() {
+    local conf=/etc/default/cz-stealth
+    if ! grep -qE "^STEALTH_MODE=[\"']?(on|stealth|passive)" "$conf" 2>/dev/null; then
+        echo OFF
+    elif grep -qE "^(PASSIVE_MODE=[\"']?on|STEALTH_MODE=[\"']?passive)" "$conf"; then
+        echo PASSIVE
+    else
+        echo STEALTH
+    fi
+}
+
 web_kvm_summary() {
-    local mode="off"
-    local stealth="off"
+    local mode="off" posture
+    posture="$(posture)"
     if [[ -f /home/kali/.config/flipctl/web_kvm_mode ]]; then
         mode="$(tr -d '[:space:]' < /home/kali/.config/flipctl/web_kvm_mode || echo off)"
-    fi
-    if [[ -f /etc/default/cz-stealth ]] && grep -q '^STEALTH_MODE=.*on' /etc/default/cz-stealth 2>/dev/null; then
-        stealth="on"
     fi
     case "$mode" in
         usb)
             echo "USB-only (http://10.55.0.1:8899/ , 6-digit PIN in Network -> Web KVM)"
             ;;
         lan)
-            if [[ "$stealth" == "on" ]]; then
-                echo "OFF (suppressed while Stealth Mode is ON)"
+            if [[ "$posture" != OFF ]]; then
+                echo "OFF (suppressed in ${posture} mode)"
             else
                 local ip4
                 ip4="$(hostname -I 2>/dev/null | awk '{print $1}')"
@@ -290,11 +299,7 @@ case "$cmd" in
         fi
         echo "LCD DRM node      : $(ls -l /dev/dri/cardputer-zero-internal 2>/dev/null || echo missing)"
         echo "LCD fbdev node    : $(ls -l /dev/fb_lcd 2>/dev/null || echo missing)"
-        if [[ -f /etc/default/cz-stealth ]] && grep -q '^STEALTH_MODE=.*on' /etc/default/cz-stealth 2>/dev/null; then
-            echo "Stealth Mode      : ON"
-        else
-            echo "Stealth Mode      : OFF"
-        fi
+        echo "Stealth mode      : $(posture)"
         echo "Web KVM (:8899)   : $(web_kvm_summary)"
         ;;
     *)

@@ -1,40 +1,64 @@
 #!/usr/bin/env bash
-# cz-stealth - Hostile-network Stealth Mode & MAC/DHCP privacy guard for CardputerZero
+# cz-stealth - Stealth and Passive modes, and the MAC/DHCP privacy guard for CardputerZero
 #
 # Usage:
-#   sudo cz-stealth on       # Drop unsolicited inbound traffic on Wi-Fi/RJ45, hide ping, randomize MAC
-#   sudo cz-stealth off      # Restore normal inbound LAN/Wi-Fi reachability (e.g. home lab SSH)
-#   sudo cz-stealth toggle   # Flip between on and off
-#   sudo cz-stealth apply    # Re-apply saved state from /etc/default/cz-stealth (boot hook)
-#   cz-stealth status        # Show current Stealth Mode, firewall, ping, and MAC/DHCP privacy state
+#   sudo cz-stealth off      # Normal inbound LAN/Wi-Fi reachability (e.g. home lab SSH)
+#   sudo cz-stealth stealth  # Drop unsolicited inbound traffic on Wi-Fi/RJ45, hide ping, randomize MAC,
+#                            # no mDNS. The apps can still transmit when you tell them to ("on" is the same)
+#   sudo cz-stealth passive  # Stealth, and the apps do not transmit or probe. Stops meshtasticd
+#   sudo cz-stealth toggle   # Off when a mode is on, else stealth
+#   sudo cz-stealth apply    # Re-apply the saved mode from /etc/default/cz-stealth (boot hook)
+#   cz-stealth status        # Show the mode, firewall, ping, and MAC/DHCP privacy state
 
 set -euo pipefail
 
-CONF_FILE="/etc/default/cz-stealth"
-NM_PRIVACY="/etc/NetworkManager/conf.d/25-cz-privacy.conf"
-NM_STEALTH="/etc/NetworkManager/conf.d/90-cz-stealth.conf"
+# A directory that stands in for / in the tests. sudo does not pass it on.
+ROOT="${CZ_STEALTH_ROOT:-}"
+CONF_FILE="$ROOT/etc/default/cz-stealth"
+NM_PRIVACY="$ROOT/etc/NetworkManager/conf.d/25-cz-privacy.conf"
+NM_STEALTH="$ROOT/etc/NetworkManager/conf.d/90-cz-stealth.conf"
 CHAIN="CZ_STEALTH"
+USB_IP="10.55.0.1"
+# The Radio SDR IQ server (rtl_tcp).
+IQ_PORT=1234
 
+conf_get() {
+    [[ -f "$CONF_FILE" ]] || return 0
+    awk -F= -v key="$1" '$1==key{gsub(/["\047[:space:]]/, "", $2); print $2}' "$CONF_FILE" | tail -n1
+}
+
+# off, stealth or passive. Passive is saved as STEALTH_MODE=on with PASSIVE_MODE=on:
+# a release without Passive reads that as on, which locks the radios there too.
 read_mode() {
-    if [[ -f "$CONF_FILE" ]]; then
-        local m
-        m="$(awk -F= '/^STEALTH_MODE=/{gsub(/"/, "", $2); print $2}' "$CONF_FILE" | tail -n1)"
-        if [[ "$m" == "on" ]]; then
-            echo "on"
-            return
-        fi
-    fi
-    echo "off"
+    case "$(conf_get STEALTH_MODE)" in
+        on|stealth)
+            if [[ "$(conf_get PASSIVE_MODE)" == on ]]; then echo passive; else echo stealth; fi
+            ;;
+        passive) echo passive ;;
+        *) echo off ;;
+    esac
+}
+
+save_mode() {
+    local stealth=on passive=off
+    [[ "$1" == off ]] && stealth=off
+    [[ "$1" == passive ]] && passive=on
+    cat > "$CONF_FILE" <<EOF
+# CardputerZero network posture, set with: sudo cz-stealth off | stealth | passive
+STEALTH_MODE=$stealth
+PASSIVE_MODE=$passive
+EOF
 }
 
 require_root() {
+    [[ -n "$ROOT" ]] && return 0
     if [[ $EUID -ne 0 ]]; then
         exec sudo "$0" "$@"
     fi
 }
 
 ensure_base_privacy() {
-    install -d -m 755 /etc/default /etc/NetworkManager/conf.d
+    install -d -m 755 "$ROOT/etc/default" "$ROOT/etc/NetworkManager/conf.d"
     local tmp
     tmp="$(mktemp)"
     cat > "$tmp" <<'EOF'
@@ -76,7 +100,7 @@ shared_iface() {
 }
 
 apply_firewall() {
-    local shared
+    local mode="$1" shared
     shared="$(shared_iface)"
     flush_firewall
 
@@ -87,6 +111,9 @@ apply_firewall() {
         iptables -A "$CHAIN" -m conntrack --ctstate ESTABLISHED,RELATED -j ACCEPT
         iptables -A "$CHAIN" -p udp --sport 67 --dport 68 -j ACCEPT
         [[ -n "$shared" ]] && iptables -A "$CHAIN" -i "$shared" -j RETURN
+        # The IQ server that the user started on the LAN. The port answers only while it listens.
+        [[ "$mode" == stealth ]] && { iptables -A "$CHAIN" ! -d "$USB_IP" -p tcp --dport "$IQ_PORT" \
+            -m socket --nowildcard -j ACCEPT 2>/dev/null || true; }
         iptables -A "$CHAIN" -i wlan+ -j DROP
         iptables -A "$CHAIN" -i wlx+ -j DROP
         iptables -A "$CHAIN" -i lan+ -j DROP
@@ -121,6 +148,7 @@ apply_firewall() {
 }
 
 notify_czctl() {
+    [[ -n "$ROOT" ]] && return 0
     for sock in /run/user/*/flipctl.sock; do
         [[ -S "$sock" ]] || continue
         local rt_dir uid_num
@@ -130,66 +158,74 @@ notify_czctl() {
     done
 }
 
+# The Meshtastic node transmits on its own. Leaving Passive does not start it again.
+# At boot this also cancels a start that still waits.
+stop_mesh_node() {
+    timeout 10 systemctl stop meshtasticd.service >/dev/null 2>&1 || true
+}
+
 enable_stealth() {
+    local mode="$1"
     ensure_base_privacy
-    cat > "$CONF_FILE" <<'EOF'
-# CardputerZero Hostile-Network Stealth Mode: on | off
-STEALTH_MODE=on
-EOF
+    save_mode "$mode"
     cat > "$NM_STEALTH" <<'EOF'
 [connection-stealth]
 wifi.cloned-mac-address=random
 ethernet.cloned-mac-address=random
 ipv6.ip6-privacy=2
+connection.mdns=0
+connection.llmnr=0
 EOF
     sysctl -qw net.ipv4.icmp_echo_ignore_all=1 2>/dev/null || true
     sysctl -qw net.ipv6.conf.all.use_tempaddr=2 2>/dev/null || true
     sysctl -qw net.ipv6.conf.default.use_tempaddr=2 2>/dev/null || true
-    apply_firewall
+    apply_firewall "$mode"
+    [[ "$mode" == passive ]] && stop_mesh_node
     nmcli general reload 2>/dev/null || true
     notify_czctl
-    echo "Stealth Mode: ON (inbound Wi-Fi/Ethernet dropped, ping silent, random association MAC armed)"
+    if [[ "$mode" == passive ]]; then
+        echo "Mode: PASSIVE (Stealth, and the apps do not transmit or probe)"
+    else
+        echo "Mode: STEALTH (inbound Wi-Fi/Ethernet dropped, ping silent, random association MAC armed)"
+    fi
 }
 
 disable_stealth() {
     ensure_base_privacy
-    cat > "$CONF_FILE" <<'EOF'
-# CardputerZero Hostile-Network Stealth Mode: on | off
-STEALTH_MODE=off
-EOF
+    save_mode off
     rm -f "$NM_STEALTH"
     sysctl -qw net.ipv4.icmp_echo_ignore_all=0 2>/dev/null || true
     flush_firewall
     nmcli general reload 2>/dev/null || true
     notify_czctl
-    echo "Stealth Mode: OFF (normal LAN/Wi-Fi inbound access restored; USB-C usb0 always allowed)"
+    echo "Mode: OFF (normal LAN/Wi-Fi inbound access restored; USB-C usb0 always allowed)"
+}
+
+set_mode() {
+    if [[ "$1" == off ]]; then disable_stealth; else enable_stealth "$1"; fi
 }
 
 cmd="${1:-status}"
 case "$cmd" in
-    on|enable)
+    on|enable|stealth)
         require_root "$@"
-        enable_stealth
+        set_mode stealth
+        ;;
+    passive)
+        require_root "$@"
+        set_mode passive
         ;;
     off|disable)
         require_root "$@"
-        disable_stealth
+        set_mode off
         ;;
     toggle)
         require_root "$@"
-        if [[ "$(read_mode)" == "on" ]]; then
-            disable_stealth
-        else
-            enable_stealth
-        fi
+        if [[ "$(read_mode)" == off ]]; then set_mode stealth; else set_mode off; fi
         ;;
     apply)
         require_root "$@"
-        if [[ "$(read_mode)" == "on" ]]; then
-            enable_stealth
-        else
-            disable_stealth
-        fi
+        set_mode "$(read_mode)"
         ;;
     status)
         mode="$(read_mode)"
@@ -201,14 +237,15 @@ case "$cmd" in
             fw="active (DROP unsolicited on Wi-Fi, Ethernet and modem)"
         fi
         icmp="$(cat /proc/sys/net/ipv4/icmp_echo_ignore_all 2>/dev/null || echo 0)"
-        echo "Stealth Mode      : ${mode^^}"
+        echo "Mode              : ${mode^^}"
+        echo "Transmit Lock     : $([[ "$mode" == passive ]] && echo "ON (apps do not transmit or probe)" || echo "OFF")"
         echo "Inbound Firewall  : $fw"
         echo "ICMP Ping Silence : $([[ "$icmp" == "1" ]] && echo "ON (silent)" || echo "OFF (replies)")"
         echo "Assoc MAC Mode    : $([[ -f "$NM_STEALTH" ]] && echo "random per connection" || echo "default (scan probes randomized)")"
         echo "DHCP Hostname     : suppressed (never broadcasts hostname)"
         ;;
     *)
-        echo "Usage: $0 {on|off|toggle|apply|status}" >&2
+        echo "Usage: $0 {off|stealth|passive|toggle|apply|status}" >&2
         exit 1
         ;;
 esac

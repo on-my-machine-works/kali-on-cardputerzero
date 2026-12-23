@@ -18,7 +18,7 @@ CONVERTER = shutil.which("cvtsudoers.ws") or shutil.which("cvtsudoers")
 # Also used for sudo -ll checks on the device. Each command represents a real
 # caller. The keyboard layout also accepts an optional variant.
 ALLOWED = [
-    "cz-stealth on", "cz-stealth off", "cz-share hotspot", "cz-share lan",
+    "cz-stealth on", "cz-stealth off", "cz-stealth stealth", "cz-stealth passive", "cz-share hotspot", "cz-share lan",
     "cz-share off", "cz-share psk", "cz-share set-uplink direct",
     "cz-share set-uplink hotel_wg.1", "cz-tunnel up --scene sidekick",
     "cz-tunnel up --scene shield --profile office_wg.1 --storage persistent",

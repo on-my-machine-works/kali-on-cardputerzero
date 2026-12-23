@@ -980,7 +980,9 @@ for setting in lock_unlock:keys lock_boot:off lock_auto:off; do
 done
 echo 'Harden, Undo, lock files, sudo and sshd passed'
 
-cz-stealth on
+cz-stealth stealth
+grep -qx 'STEALTH_MODE=on' /etc/default/cz-stealth
+grep -qx 'PASSIVE_MODE=off' /etc/default/cz-stealth
 policy=/etc/NetworkManager/conf.d/90-cz-stealth.conf
 grep -qx 'wifi.cloned-mac-address=random' "$policy"
 grep -qx 'ethernet.cloned-mac-address=random' "$policy"
@@ -989,6 +991,9 @@ for family in ip ip6; do
     grep -q 'iifname "lo".*accept' /run/chain
     grep -q 'iifname "usb[*]".*accept' /run/chain
 done
+cz-stealth passive
+grep -qx 'STEALTH_MODE=on' /etc/default/cz-stealth
+grep -qx 'PASSIVE_MODE=on' /etc/default/cz-stealth
 cz-stealth off
 test ! -e "$policy"
 nft list ruleset > /run/rules

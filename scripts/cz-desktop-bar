@@ -224,8 +224,11 @@ def audio_pill() -> str:
 
 
 def net_pill() -> tuple[str, str]:
-    stealth = read_first("/etc/default/cz-stealth")
-    if "STEALTH_MODE=on" in stealth or 'STEALTH_MODE="on"' in stealth:
+    # cz-stealth writes both keys. Passive also has STEALTH_MODE=on.
+    saved = read_first("/etc/default/cz-stealth").replace('"', "").splitlines()
+    if "STEALTH_MODE=passive" in saved or {"STEALTH_MODE=on", "PASSIVE_MODE=on"} <= set(saved):
+        return "PASSIVE", "#fac430"
+    if "STEALTH_MODE=on" in saved or "STEALTH_MODE=stealth" in saved:
         return "STEALTH", "#fac430"
     try:
         ifaces = [n for n in os.listdir("/sys/class/net") if n != "lo"]
