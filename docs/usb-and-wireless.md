@@ -48,7 +48,7 @@ If MTP cannot confirm lock protection, sharing stays off. Run `sudo cz-usb-gadge
   - **Power Saving** is off by default. Turn it on to conserve battery.
   - **Connection Retries**: with **Auto Join** on, choose **Unlimited** to keep trying until the network is back.
   - **IPv4 / IPv6**: press **Enter** to edit the address or DNS, then **[8] Apply**. If you do not press **[8] Keep** within 30 seconds, the previous settings return. A new address can interrupt SSH.
-- **Monitor mode and injection (`wlan1`)**: plug a supported adapter (`RTL8812AU`/`RTL8821AU` with [`rtl8812au`](https://github.com/aircrack-ng/rtl8812au), `MT7612U`, or `AR9271`) into USB-A. Then open `Wi-Fi Recon`, or run `sudo monstart`, `sudo wifite`, and `sudo monstop`.
+- **Monitor mode and injection (`wlan1`)**: plug a supported adapter (`RTL8812AU`/`RTL8821AU` with [`rtl8812au`](https://github.com/aircrack-ng/rtl8812au), `MT7612U`, or `AR9271`) into USB-A. Then run `sudo monstart`, `sudo wifite`, and `sudo monstop`. To record networks and capture handshakes on the screen, use [`Wardrive`](radio.md#wardrive).
 - **Kali Metapackages (`cz-kali-pkgs`)**:
   ```bash
   sudo cz-kali-pkgs install wireless   # kali-tools-802-11 + bluetooth + rfid (~2 GB)

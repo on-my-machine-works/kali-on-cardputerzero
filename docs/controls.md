@@ -111,7 +111,7 @@ Each row shows `Installed` or the estimated disk space required. Select a row to
 
 ## How to Use `App Manager` & the Two App Stores
 
-All installed apps appear in **`Menu -> Apps`**, in category folders (`Media`, `Network`, `System`, `Tools`, `USB`, `Wireless`, `Games`). A badge shows the type of the app: `f1` (Flipper), `m5` (M5), or `py` and `sh` (scripts).
+All installed apps appear in **`Menu -> Apps`**, in category folders (`Media`, `Network`, `SDR`, `System`, `Tools`, `USB`, `Wireless`, `Games`). A badge shows the type of the app: `f1` (Flipper), `m5` (M5), or `py` and `sh` (scripts).
 
 To install new apps or remove ones you no longer want, open **`Menu -> Settings -> Apps & Updates -> App Manager`**:
 
