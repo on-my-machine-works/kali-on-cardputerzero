@@ -8,6 +8,7 @@
 
 pub mod bus;
 pub mod recent;
+pub mod session;
 pub mod target;
 pub mod time;
 pub mod vault;

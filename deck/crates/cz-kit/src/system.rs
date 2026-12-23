@@ -397,25 +397,7 @@ pub fn is_vault_locked_error(err: &std::io::Error) -> bool {
         || err.to_string() == cz_hub::vault::LOCKED
 }
 
-/// The name becomes a directory name, so it must be one safe path component.
-pub fn sanitize_session_name(raw: &str) -> Option<&str> {
-    let s = raw.trim();
-    if s.is_empty()
-        || s.len() > 255
-        || s.starts_with('.')
-        || s.contains("..")
-        || s.contains('/')
-        || s.contains('\\')
-        || s.chars().any(char::is_control)
-    {
-        return None;
-    }
-    let mut comps = Path::new(s).components();
-    match (comps.next(), comps.next()) {
-        (Some(std::path::Component::Normal(_)), None) => Some(s),
-        _ => None,
-    }
-}
+pub use cz_hub::session::{active_session_in, sanitize_session_name};
 
 fn sanitize_capture_subdir(sub: &str) -> Option<&str> {
     let trimmed = sub.trim();
@@ -451,14 +433,6 @@ fn targets_json_path() -> PathBuf {
     PathBuf::from(DEFAULT_TARGETS_JSON)
 }
 
-pub fn active_session_in(targets_json: &Path) -> Option<String> {
-    let file = cz_hub::Hub::at(targets_json).read();
-    file.active_session
-        .as_deref()
-        .and_then(sanitize_session_name)
-        .map(str::to_owned)
-}
-
 pub fn active_session() -> Option<String> {
     active_session_in(&targets_json_path())
 }
@@ -471,14 +445,12 @@ pub fn resolve_captures_path_in(
 ) -> Result<PathBuf, CapturePathError> {
     let clean_sub = sanitize_capture_subdir(sub)
         .ok_or_else(|| CapturePathError::InvalidSubdir(sub.to_string()))?;
-    Ok(match active_session_in(targets_json) {
-        Some(session) => captures_root
-            .join("sessions")
-            .join(session)
-            .join("artifacts")
-            .join(clean_sub),
-        None => captures_root.join(clean_sub),
-    })
+    let session = active_session_in(targets_json);
+    Ok(cz_hub::session::captures_path(
+        captures_root,
+        session.as_deref(),
+        clean_sub,
+    ))
 }
 
 pub fn try_captures_dir_in(
