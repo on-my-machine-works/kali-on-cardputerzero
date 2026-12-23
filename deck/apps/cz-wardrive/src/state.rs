@@ -159,6 +159,7 @@ pub struct Model {
     pub recording: bool,
     pub demo: bool,
     pub stealth: bool,
+    pub bt: crate::bt::Bt,
     pub gps: Gps,
     pub gps_note: String,
     pub preflight: PreflightCheck,
@@ -211,6 +212,7 @@ impl Model {
             recording: false,
             demo,
             stealth: false,
+            bt: Default::default(),
             gps: Gps::Checking,
             gps_note: String::new(),
             preflight,
@@ -253,6 +255,15 @@ impl Model {
             .values()
             .filter(|e| e.sighting.radio == RadioType::Ble)
             .count()
+    }
+
+    fn ble_text(&self) -> String {
+        let count = self.ble_count();
+        match self.bt.note() {
+            None => count.to_string(),
+            Some(why) if count == 0 => why.into(),
+            Some(why) => format!("{count} ({why})"),
+        }
     }
 
     pub fn watch_count(&self) -> usize {
@@ -875,16 +886,10 @@ impl Model {
                 let recent = self.recent_entries(3);
                 let mut nav = self.survey_nav;
                 nav.set_len(recent.len());
-                let header = if self.watch_count() > 0 {
-                    format!(
-                        "Wi-Fi: {}   BLE: {}   Alert: {}",
-                        self.wifi_count(),
-                        self.ble_count(),
-                        self.watch_count()
-                    )
-                } else {
-                    format!("Wi-Fi: {}   BLE: {}", self.wifi_count(), self.ble_count())
-                };
+                let mut header = format!("Wi-Fi: {}   BLE: {}", self.wifi_count(), self.ble_text());
+                if self.watch_count() > 0 {
+                    header.push_str(&format!("   Alert: {}", self.watch_count()));
+                }
                 let table = Table::windowed(LIST_COLS, &nav, |i| {
                     let s = &recent[i];
                     let badge = if s.watch_hit {
@@ -1321,6 +1326,27 @@ mod tests {
         m.on_key(DeckKey::Enter);
         assert_eq!(m.view(), View::Targets);
         assert!(m.render().text().contains("Channel 6 (3)"));
+    }
+
+    #[test]
+    fn the_survey_says_why_bluetooth_finds_nothing() {
+        use crate::bt::Bt;
+        let mut m = Model::new(
+            false,
+            PreflightCheck::ok(cz_cap::ExpectedHardware::WifiBle),
+            Vec::new(),
+            None,
+            Vec::new(),
+        );
+        assert_eq!(m.ble_text(), "0");
+        m.bt = Bt::Off;
+        assert_eq!(m.ble_text(), "off");
+        let json = cz_runner::fixture::read_fixture(crate::bt::FIXTURE).unwrap();
+        m.record_sightings(crate::bt::parse_objects(&json).1);
+        m.bt = Bt::Locked;
+        assert_eq!(m.ble_text(), "4 (locked)");
+        m.bt = Bt::On;
+        assert_eq!(m.ble_text(), "4");
     }
 
     #[test]

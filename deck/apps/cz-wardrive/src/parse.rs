@@ -238,86 +238,6 @@ pub fn parse_iw_scan(text: &str) -> Vec<Sighting> {
     out
 }
 
-fn parse_rssi_value(text: &str) -> Option<i32> {
-    if let Some(idx) = text.find('(') {
-        let end = text[idx + 1..].find(')')?;
-        return text[idx + 1..idx + 1 + end].trim().parse::<i32>().ok();
-    }
-    text.split_whitespace().next()?.parse::<i32>().ok()
-}
-
-pub fn parse_bt_devices(text: &str) -> Vec<Sighting> {
-    let mut out: Vec<Sighting> = Vec::new();
-    let mut last_idx: Option<usize> = None;
-
-    let upsert = |out: &mut Vec<Sighting>, mac: &str, name: &str, rssi: Option<i32>| -> usize {
-        let norm = mac.trim().to_ascii_uppercase();
-        if let Some(idx) = out.iter().position(|e| e.mac == norm) {
-            if !name.is_empty() && name != norm && out[idx].name.is_empty() {
-                out[idx].name = name.to_string();
-            }
-            if let Some(r) = rssi {
-                out[idx].rssi = r;
-            }
-            idx
-        } else {
-            let clean_name = if name.eq_ignore_ascii_case(&norm)
-                || name.replace(':', "-") == norm.replace(':', "-")
-            {
-                String::new()
-            } else {
-                name.to_string()
-            };
-            out.push(Sighting {
-                mac: norm,
-                name: clean_name,
-                auth_mode: "[BTLE]".into(),
-                channel: 0,
-                freq_mhz: 2402,
-                rssi: rssi.unwrap_or(-90),
-                radio: RadioType::Ble,
-                first_seen: String::new(),
-                last_seen: String::new(),
-                lat: None,
-                lon: None,
-                alt_m: None,
-                hdop: None,
-                hits: 1,
-                watch_hit: false,
-            });
-            out.len() - 1
-        }
-    };
-
-    for raw in text.lines() {
-        let t = raw.trim();
-        let body = t
-            .strip_prefix("[NEW] ")
-            .or_else(|| t.strip_prefix("[CHG] "))
-            .unwrap_or(t);
-        if let Some(rest) = body.strip_prefix("Device ") {
-            let Some((mac, tail)) = rest.split_once(' ') else {
-                continue;
-            };
-            if mac.len() != 17 {
-                continue;
-            }
-            if let Some(rssi_part) = tail.strip_prefix("RSSI:") {
-                let idx = upsert(&mut out, mac, "", parse_rssi_value(rssi_part));
-                last_idx = Some(idx);
-            } else {
-                let idx = upsert(&mut out, mac, tail.trim(), None);
-                last_idx = Some(idx);
-            }
-        } else if let Some(rssi_part) = t.strip_prefix("RSSI:") {
-            if let (Some(idx), Some(r)) = (last_idx, parse_rssi_value(rssi_part)) {
-                out[idx].rssi = r;
-            }
-        }
-    }
-    out
-}
-
 fn format_bssid(raw: &str) -> String {
     let hex: String = raw
         .chars()
@@ -453,11 +373,6 @@ mod tests {
 
     #[test]
     fn parses_bt_and_tsv_fixtures() {
-        let bt = cz_runner::fixture::read_fixture("wardrive/bt_devices.txt").unwrap();
-        let devs = parse_bt_devices(&bt);
-        assert_eq!(devs.len(), 4);
-        assert_eq!(devs[0].rssi, -58);
-
         let tsv = cz_runner::fixture::read_fixture("wardrive/hcxnmealog.tsv").unwrap();
         let rows: Vec<Sighting> = tsv.lines().filter_map(parse_hcxnmealog_tsv).collect();
         assert_eq!(rows.len(), 3);

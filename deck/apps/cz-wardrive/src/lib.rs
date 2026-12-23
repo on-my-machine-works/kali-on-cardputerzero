@@ -16,11 +16,13 @@ use cz_runner::{Job, Spec};
 use serde::Serialize;
 use slint::ComponentHandle;
 
+pub mod bt;
 pub mod gpx;
 pub mod parse;
 pub mod state;
 pub mod wigle;
 
+use bt::Bt;
 use state::{CaptureMode, Effect, Gps, Model, APP, TITLE};
 
 slint::include_modules!();
@@ -33,6 +35,7 @@ static GPS_LOG: Mutex<Option<Child>> = Mutex::new(None);
 const ZMX: &str = "/usr/bin/zmx";
 const GPS_LOG_SESSION: &str = "cz-wardrive";
 const AUTOSAVE: Duration = Duration::from_secs(60);
+const BT_SCAN_LIMIT: Duration = Duration::from_secs(15);
 
 fn close_link() {
     let link = LINK.lock().ok().and_then(|mut g| g.take());
@@ -124,12 +127,7 @@ BSS aa:bb:cc:11:22:03(on wlan0)
 \t\t * Authentication suites: IEEE 802.1X
 ";
 
-const MOCK_BT: &str = "\
-[NEW] Device 10:20:30:40:50:01 WatchTag-01
-[CHG] Device 10:20:30:40:50:01 RSSI: 0xffffffc6 (-58)
-[NEW] Device 10:20:30:40:50:02 Earbuds-LE
-[CHG] Device 10:20:30:40:50:02 RSSI: 0xffffffb6 (-74)
-";
+const MOCK_BT: &str = include_str!("../../../fixtures/wardrive/bt_objects.json");
 
 fn mock_enabled() -> bool {
     if std::env::args().any(|a| a == "--mock") {
@@ -224,7 +222,7 @@ pub fn cli(args: &[String]) -> Option<i32> {
         let (aps, devs) = if mock {
             (
                 parse::parse_iw_scan(MOCK_IW),
-                parse::parse_bt_devices(MOCK_BT),
+                bt::parse_objects(MOCK_BT).1,
             )
         } else {
             let iw_args: &[&str] = if cz_kit::system::stealth_active() {
@@ -238,13 +236,15 @@ pub fn cli(args: &[String]) -> Option<i32> {
                 .ok()
                 .map(|o| String::from_utf8_lossy(&o.stdout).into_owned())
                 .unwrap_or_default();
-            let bt = Command::new("bluetoothctl")
-                .args(["devices"])
-                .output()
-                .ok()
-                .map(|o| String::from_utf8_lossy(&o.stdout).into_owned())
-                .unwrap_or_default();
-            (parse::parse_iw_scan(&iw), parse::parse_bt_devices(&bt))
+            let devs = if cz_kit::system::stealth_active() {
+                Vec::new()
+            } else {
+                let scan = cz_runner::job::collect_blocking(bt::scan_spec(), BT_SCAN_LIMIT);
+                bt::release();
+                scan.map(|c| bt::parse_objects(&c.stdout).1)
+                    .unwrap_or_default()
+            };
+            (parse::parse_iw_scan(&iw), devs)
         };
         let wifi_count = aps.len();
         let ble_count = devs.len();
@@ -338,8 +338,9 @@ impl Inner {
                         self.model.recording = false;
                         self.save_recording(true);
                     }
-                    self.stop_link();
+                    self.stop_bt();
                     self.stop_survey();
+                    self.stop_link();
                     cz_kit::shutdown::quit();
                 }
                 Effect::RetryPreflight => {
@@ -460,8 +461,10 @@ impl Inner {
         if hidden != self.hidden {
             self.hidden = hidden;
             if hidden {
-                self.stop_link();
+                // czctl freezes the app soon, and the link can take longer than that.
+                self.stop_bt();
                 self.stop_survey();
+                self.stop_link();
             } else {
                 self.start_survey();
                 self.start_link();
@@ -495,6 +498,9 @@ impl Inner {
             if self.model.mode == CaptureMode::ExtMonitor {
                 // The capture tool takes its scan type at the start.
                 self.start_survey();
+            } else if stealth && !self.model.demo {
+                self.stop_bt();
+                self.model.bt = Bt::Locked;
             }
         }
         if self.model.gps == Gps::Off
@@ -621,10 +627,11 @@ impl Inner {
             CaptureMode::Passive => {
                 let iw_text = cz_runner::fixture::read_fixture("wardrive/iw_scan.txt")
                     .unwrap_or_else(|_| MOCK_IW.to_string());
-                let bt_text = cz_runner::fixture::read_fixture("wardrive/bt_devices.txt")
+                let bt_text = cz_runner::fixture::read_fixture(bt::FIXTURE)
                     .unwrap_or_else(|_| MOCK_BT.to_string());
                 let aps = parse::parse_iw_scan(&iw_text);
-                let devs = parse::parse_bt_devices(&bt_text);
+                let (state, devs) = bt::parse_objects(&bt_text);
+                self.model.bt = state;
                 self.model
                     .push_log(format!("demo scan: {} APs, {} BLE", aps.len(), devs.len()));
                 let hits = self.model.record_sightings(aps) + self.model.record_sightings(devs);
@@ -678,15 +685,22 @@ impl Inner {
                 });
             }));
         }
-        if self.bt_job.is_none() {
-            let spec = Spec::new("bluetoothctl")
-                .args(["devices"])
-                .fixture("wardrive/bt_devices.txt");
-            self.bt_job = Some(cz_runner::collect(spec, |c| {
-                let devs = parse::parse_bt_devices(&c.stdout);
+        // A Bluetooth scan sends requests; there is no passive one to use in Stealth Mode.
+        if cz_kit::system::stealth_active() {
+            self.stop_bt();
+            self.model.bt = Bt::Locked;
+        } else if self.bt_job.is_none() {
+            self.bt_job = Some(cz_runner::collect(bt::scan_spec(), |c| {
+                let (state, devs) = bt::parse_objects(&c.stdout);
                 let n = devs.len();
                 post(move |i| {
                     i.bt_job = None;
+                    if i.model.bt != state {
+                        i.model.bt = state;
+                        if let Some(why) = state.note() {
+                            i.model.push_log(format!("bt hci0: {why}"));
+                        }
+                    }
                     if n > 0 {
                         let hits = i.model.record_sightings(devs);
                         i.model.push_log(format!("bt hci0: {n} devs"));
@@ -697,6 +711,11 @@ impl Inner {
                 });
             }));
         }
+    }
+
+    fn stop_bt(&mut self) {
+        self.bt_job = None;
+        bt::release();
     }
 
     fn start_ext_monitor(&mut self) {
@@ -1021,6 +1040,7 @@ impl Drop for App {
         with(|i| {
             i.stop_link();
             i.stop_survey();
+            i.stop_bt();
         });
         INNER.with(|c| {
             if let Ok(mut g) = c.try_borrow_mut() {
@@ -1039,6 +1059,7 @@ pub fn run() -> Result<(), slint::PlatformError> {
         stop_gps_log();
         stop_active_mon();
         cz_runner::shutdown();
+        bt::release();
         cz_cap::emergency_teardown();
     });
     let app = App::new()?;
