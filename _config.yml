@@ -56,6 +56,10 @@ defaults:
     values:
       description: Stealth Mode blocks incoming connections and randomizes the MAC address on hostile networks. The Web KVM is off by default and PIN-protected.
   - scope:
+      path: docs/vault.md
+    values:
+      description: Encrypt captures on the CardputerZero with the cz-vault storage vault, keep it on a USB drive, and set an emergency wipe PIN.
+  - scope:
       path: docs/updates.md
     values:
       description: Update Kali Cyberdeck Edition over the air with Ed25519-signed cz-ota bundles, install updates offline, and roll back.

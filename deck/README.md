@@ -86,7 +86,7 @@ and they never touch the state directly.
 3. **No modals or overlays**: a picker, a pivot sheet, or a confirmation replaces the body view (as a drilldown level). It never draws over the body.
 4. **Every cell is fit to its column** with `geometry::fit`. Do not use horizontal scrollbars. Show long values in full in a detail drilldown (Enter).
 5. **Hub**: publish findings with `Target` values that set `source` to the app name and a short label. Watch the hub so the picker refreshes when another app writes to it.
-6. **Files**: write to `~/captures/<app>/` (`system::captures_dir`, which fails while the [storage vault](../docs/security.md#encrypted-storage-cz-vault) is locked). Show a failed save with `system::save_error`. Write temp files to `/tmp/cz-<app>*`, and `register_temp` them.
+6. **Files**: write to `~/captures/<app>/` (`system::captures_dir`, which fails while the [storage vault](../docs/vault.md) is locked). Show a failed save with `system::save_error`. Write temp files to `/tmp/cz-<app>*`, and `register_temp` them.
 7. **Errors**: show a tool failure on screen (empty-text or toast), for example `dig: not installed`. Do not panic.
 
 ## 5. Tests you must ship
