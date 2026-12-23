@@ -7,7 +7,7 @@
 //! ```
 //!
 //! and gets `200` with `{"claimed":"<resource>"}` once the thing is the app's user's,
-//! or `404`, `409` or `500` with `{"error":"..."}`. The `200` has no length: the
+//! or `403`, `404`, `409` or `500` with `{"error":"..."}`. The `200` has no length: the
 //! connection stays open, and the resource is the app's for as long as it does. Close,
 //! a kill and a crash all close it, so all of them give it back, which is the point of
 //! asking flipctl rather than holding it from the app itself.
@@ -24,6 +24,9 @@
 //! | `usb/<port>` | the usbfs node of a device in a socket, e.g. `usb/1-1.2` | the device, re-enumerated onto its own driver |
 //! | `usbip-share/<port>` | a device in a socket, served by USB/IP on port 3240 | the device to its own driver; usbipd stopped if we started it |
 //! | `usbip-attach/<ipv4>/<busid>` | a device another machine serves, attached here; where it landed is in `/run/flipctl-usbip-attach-<ipv4>+<busid>` | detached |
+//!
+//! Passive refuses `bt-hid` and `bt-le`, which make the radio transmit. An app that
+//! already has one keeps it.
 //!
 //! A hold that outlives flipctl is given back when flipctl starts again. Cleanup
 //! has its own sudo operation, limited to restoring a named resource from
@@ -912,7 +915,16 @@ pub fn serve(first: String, rest: Vec<u8>, stream: UnixStream) {
     });
 }
 
-fn handle(first: &str, rest: &[u8], mut stream: UnixStream) -> std::io::Result<()> {
+fn handle(first: &str, rest: &[u8], stream: UnixStream) -> std::io::Result<()> {
+    handle_in(crate::leds::cz::passive_enabled(), first, rest, stream)
+}
+
+fn handle_in(
+    passive: bool,
+    first: &str,
+    rest: &[u8],
+    mut stream: UnixStream,
+) -> std::io::Result<()> {
     let mut reader = BufReader::new(rest.chain(stream.try_clone()?).take(MAX_HEAD as u64));
     // The headers say nothing a claim needs, but they are read so the reply is not sent
     // over a request still arriving.
@@ -930,6 +942,9 @@ fn handle(first: &str, rest: &[u8], mut stream: UnixStream) -> std::io::Result<(
     };
     if method != "POST" {
         return reply(&mut stream, 405, "Method Not Allowed", &error("a claim is a POST"));
+    }
+    if passive && matches!(resource, Resource::BtHid | Resource::BtLe) {
+        return reply(&mut stream, 403, "Forbidden", &error("Passive is on: Bluetooth is locked"));
     }
     if let Resource::WifiMonitor(pid) = &mut resource {
         match borrower(&stream) {
@@ -1108,6 +1123,20 @@ mod tests {
     }
 
     /// Anything but a claim of a known resource is answered without touching anything.
+    #[test]
+    fn passive_refuses_the_bluetooth_radio() {
+        for name in ["bt-hid", "bt-le"] {
+            let (mut a, b) = UnixStream::pair().unwrap();
+            a.write_all(b"Host: flipctl\r\n\r\n").unwrap();
+            handle_in(true, &format!("POST /claim/{name} HTTP/1.1"), b"", b).unwrap();
+            let mut answer = String::new();
+            a.read_to_string(&mut answer).unwrap();
+            assert!(answer.starts_with("HTTP/1.1 403 "), "{name}: {answer}");
+            assert!(answer.contains("Bluetooth is locked"), "{answer}");
+            assert!(!OUT.lock().unwrap().contains(name), "refused, so not lent");
+        }
+    }
+
     #[test]
     fn a_wrong_request_is_refused() {
         for (first, code) in [
