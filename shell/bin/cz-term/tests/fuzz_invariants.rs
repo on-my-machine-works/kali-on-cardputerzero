@@ -27,6 +27,7 @@ use term::{
     MAX_COLS, MAX_ROWS, SB_CAP,
 };
 use termelon_vt::{Color, Emulator, Profile, Underline};
+use unicode_width::UnicodeWidthChar;
 
 fn config(cases: u32) -> ProptestConfig {
     let set = |name| std::env::var_os(name).is_some();
@@ -249,6 +250,58 @@ proptest! {
             }
             let pairs = wide_pairs(&t);
             prop_assert!(pairs.is_ok(), "after {step:?}: {pairs:?}\n{}", snapshot(&t));
+        }
+    }
+}
+
+/// Characters, whole or cut off, and bytes that are not UTF-8. No controls.
+fn broken_text() -> impl Strategy<Value = Bytes> {
+    let edges = select(vec![
+        &b"\xc0\xaf"[..],
+        b"\xc1\xbf",
+        b"\xe0\x9f\xbf",
+        b"\xe0\xa0\x80",
+        b"\xed\x9f\xbf",
+        b"\xed\xa0\x80",
+        b"\xf0\x8f\xbf\xbf",
+        b"\xf0\x90\x80\x80",
+        b"\xf4\x8f\xbf\xbf",
+        b"\xf4\x90\x80\x80",
+        b"\xf5\x80\x80\x80",
+    ]);
+    let whole = any::<char>().prop_filter("a control", |c| !c.is_ascii_control());
+    let part = prop_oneof![
+        3 => (whole, 1usize..=4).prop_map(|(c, n)| {
+            let s = c.to_string().into_bytes();
+            s[..n.min(s.len())].to_vec()
+        }),
+        1 => edges.prop_map(<[u8]>::to_vec),
+        2 => prop_oneof![b' '..=b'~', 0x80..=0xffu8].prop_map(|b| vec![b]),
+    ];
+    vec(part, 1..200).prop_map(|p| p.concat())
+}
+
+proptest! {
+    #![proptest_config(config(400))]
+
+    /// Bytes that are not UTF-8 show as U+FFFD, one for each maximal part of a character, as
+    /// the Unicode core specification 3.9 advises and the standard library does it.
+    #[test]
+    fn broken_utf8_reads_as_in_the_standard_library(bytes in broken_text(), cut in 0usize..800) {
+        // Characters without a width have no cell. Spaces are left out: there is one in the
+        // last column where a wide character did not fit.
+        let shown = |c: &char| !c.is_whitespace() && UnicodeWidthChar::width(*c).is_some_and(|w| w > 0);
+        // A letter ends a character that is cut off at the end.
+        let bytes = [&bytes[..], b"."].concat();
+        let want: String = String::from_utf8_lossy(&bytes).chars().filter(shown).collect();
+        // `cut` falls on every kind of byte. The second screen gets one byte at a time.
+        let (a, b) = bytes.split_at(cut.min(bytes.len()));
+        for reads in [vec![a, b], bytes.chunks(1).collect()] {
+            let mut t = Term::new(80, 24);
+            reads.iter().for_each(|r| t.feed(r));
+            prop_assert_eq!(t.sb_count(), 0);
+            let got: String = (0..t.rows).map(|r| screen::text(&t, r)).collect();
+            prop_assert_eq!(got.replace(char::is_whitespace, ""), &want[..], "{}", snapshot(&t));
         }
     }
 }

@@ -1018,7 +1018,6 @@ fn del_is_ignored() {
 /// Unicode core specification 3.9, table 3-7 and D93b: bytes that are not UTF-8 show as
 /// U+FFFD, so the user sees that something was there.
 #[test]
-#[ignore = "BUG(utf8): bytes that are not UTF-8 vanish, term.rs:1542"]
 fn bad_utf8_shows_as_the_replacement_character() {
     for (bytes, want) in [
         (&b"a\xffb"[..], "a\u{FFFD}b"),
@@ -1035,7 +1034,6 @@ fn bad_utf8_shows_as_the_replacement_character() {
 /// Unicode core specification 3.9: a longer form of a character is not UTF-8. `C0 AF`
 /// must never read as `/`.
 #[test]
-#[ignore = "BUG(utf8): overlong forms are decoded, term.rs:1546"]
 fn overlong_utf8_is_not_decoded() {
     for bytes in [&b"\xc0\xaf"[..], b"\xe0\x80\xaf", b"\xf0\x80\x80\xaf", b"\xe0\x80\x9b"] {
         let mut t = Term::new(53, 12);

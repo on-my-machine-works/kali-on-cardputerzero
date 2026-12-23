@@ -212,6 +212,9 @@ pub struct Term {
     pub title: String,
     utf8_cp: u32,
     utf8_rem: u8,
+    /// The range of the next byte. The second one can have a smaller range, which leaves out
+    /// overlong forms, surrogates and what is past U+10FFFF.
+    utf8_next: (u8, u8),
     dcs_head: Vec<u8>,
     str_kind: StrKind,
     str_buf: Vec<u8>,
@@ -272,6 +275,7 @@ impl Term {
             title: String::new(),
             utf8_cp: 0,
             utf8_rem: 0,
+            utf8_next: (0x80, 0xBF),
             dcs_head: Vec::new(),
             str_kind: StrKind::Skip,
             str_buf: Vec::new(),
@@ -1416,6 +1420,20 @@ impl Term {
     }
 
     fn step(&mut self, b: u8) {
+        if self.utf8_rem > 0 {
+            if (self.utf8_next.0..=self.utf8_next.1).contains(&b) {
+                self.utf8_cp = (self.utf8_cp << 6) | (b & 0x3F) as u32;
+                self.utf8_rem -= 1;
+                self.utf8_next = (0x80, 0xBF);
+                if self.utf8_rem == 0 {
+                    self.put_cp(self.utf8_cp);
+                }
+                return;
+            }
+            // The character is cut off, and `b` starts something new.
+            self.utf8_rem = 0;
+            self.put_cp(char::REPLACEMENT_CHARACTER as u32);
+        }
         match self.state {
             State::Osc | State::OscEsc | State::Str | State::StrEsc if matches!(b, 0x18 | 0x1A) => {
                 self.cancel_str();
@@ -1463,7 +1481,6 @@ impl Term {
         }
         if b == 0x1B {
             self.state = State::Esc;
-            self.utf8_rem = 0;
             return;
         }
         match self.state {
@@ -1571,28 +1588,32 @@ impl Term {
             _ => {}
         }
 
-        if self.utf8_rem > 0 {
-            if b & 0xC0 == 0x80 {
-                self.utf8_cp = (self.utf8_cp << 6) | (b & 0x3F) as u32;
-                self.utf8_rem -= 1;
-                if self.utf8_rem == 0 {
-                    self.put_cp(self.utf8_cp);
-                }
-                return;
-            }
-            self.utf8_rem = 0;
-        }
         if b & 0x80 == 0 {
             self.put_cp(b as u32);
-        } else if b & 0xE0 == 0xC0 {
-            self.utf8_cp = (b & 0x1F) as u32;
-            self.utf8_rem = 1;
-        } else if b & 0xF0 == 0xE0 {
-            self.utf8_cp = (b & 0x0F) as u32;
-            self.utf8_rem = 2;
-        } else if b & 0xF8 == 0xF0 {
-            self.utf8_cp = (b & 0x07) as u32;
-            self.utf8_rem = 3;
+            return;
+        }
+        // RFC 3629, section 4.
+        self.utf8_next = match b {
+            0xE0 => (0xA0, 0xBF),
+            0xED => (0x80, 0x9F),
+            0xF0 => (0x90, 0xBF),
+            0xF4 => (0x80, 0x8F),
+            _ => (0x80, 0xBF),
+        };
+        match b {
+            0xC2..=0xDF => {
+                self.utf8_cp = (b & 0x1F) as u32;
+                self.utf8_rem = 1;
+            }
+            0xE0..=0xEF => {
+                self.utf8_cp = (b & 0x0F) as u32;
+                self.utf8_rem = 2;
+            }
+            0xF0..=0xF4 => {
+                self.utf8_cp = (b & 0x07) as u32;
+                self.utf8_rem = 3;
+            }
+            _ => self.put_cp(char::REPLACEMENT_CHARACTER as u32),
         }
     }
 }
