@@ -520,7 +520,7 @@ pub fn render_split_frame(
     let badge_w = i32::from(TITLE.text_width(mode_badge));
     canvas.draw_text(&TITLE, mode_badge, (rx + rw - 4) as i32 - badge_w, 3, bar_fg);
 
-    let fit_name = font::fit(&font::ascii(file_name), text_budget);
+    let fit_name = font::fit_in(&ROW_ACTIVE, &font::ascii(file_name), text_budget);
     canvas.draw_text(&ROW_ACTIVE, &fit_name, tx, 18, ink);
     let meta = format!("{}  {}", format_bytes(plan.byte_len as u64), source_tag);
     let fit_meta = font::fit(&meta, text_budget);
@@ -750,7 +750,7 @@ impl QrFerryScreen {
     }
 
     pub fn rows(&self) -> Vec<flipper_ui::ui::DetailRow> {
-        use flipper_ui::font::ROW;
+        use flipper_ui::font::{ascii, fit_in, ROW};
         use flipper_ui::theme::metric::MARGIN_H;
         use flipper_ui::ui::DetailRow;
 
@@ -772,14 +772,14 @@ impl QrFerryScreen {
             out.push(make(3, "VAULT LOCKED - unlock Storage Vault", "", false));
             return out;
         }
+        let room = i32::from(flipper_ui::PANEL_W) - 2 * MARGIN_H - 8;
         if let Some(msg) = &self.notice {
-            out.push(make(3, msg, "", false));
+            out.push(make(3, &fit_in(&ROW, &ascii(msg), room), "", false));
         }
         if self.entries.is_empty() {
             out.push(make(3, "No files found under ~/captures/", "", true));
             return out;
         }
-        let room = i32::from(flipper_ui::PANEL_W) - 2 * MARGIN_H - 8;
         for entry in &self.entries {
             let prefix = if entry.oversized {
                 "[>4KB] "
@@ -794,7 +794,7 @@ impl QrFerryScreen {
             let name_budget =
                 (room - i32::from(ROW.text_width(prefix)) - i32::from(ROW.text_width(&tail)))
                     .max(24);
-            let shown_name = fit_row_font(&entry.file_name, name_budget);
+            let shown_name = fit_in(&ROW, &ascii(&entry.file_name), name_budget);
             let label = format!("{prefix}{shown_name}{tail}");
             out.push(make(11, &label, "", entry.oversized));
         }
@@ -838,11 +838,8 @@ impl QrFerryScreen {
             return;
         };
         if entry.oversized {
-            self.notice = Some(format!(
-                "Oversized: {} ({} > 4 KB max)",
-                entry.file_name,
-                format_bytes(entry.size)
-            ));
+            self.notice =
+                Some(format!("Over 4 KB ({}): {}", format_bytes(entry.size), entry.file_name));
             self.dirty.set(true);
             return;
         }
@@ -964,27 +961,6 @@ impl QrFerryScreen {
         }
         FerryKeyResult::Handled
     }
-}
-
-#[cfg(feature = "slint")]
-fn fit_row_font(text: &str, budget: i32) -> String {
-    use flipper_ui::font::{ascii, ROW};
-    let clean = ascii(text);
-    if i32::from(ROW.text_width(&clean)) <= budget {
-        return clean;
-    }
-    let tail_w = i32::from(ROW.text_width(".."));
-    let mut out = String::new();
-    for ch in clean.chars() {
-        let mut probe = out.clone();
-        probe.push(ch);
-        if i32::from(ROW.text_width(&probe)) + tail_w > budget {
-            break;
-        }
-        out = probe;
-    }
-    out.push_str("..");
-    out
 }
 
 #[cfg(test)]
@@ -1115,6 +1091,49 @@ mod tests {
         let plan = &export.as_ref().unwrap().plan;
         assert_eq!(plan.frames.len(), 1);
         assert_eq!(plan.frames[0].payload, RECEIVER_URL);
+    }
+
+    #[cfg(feature = "slint")]
+    #[test]
+    fn a_long_file_name_stays_inside_its_frame() {
+        use flipper_ui::font::ROW;
+        let name = format!("{}.pcap", "Wardrive_2026-12-24_".repeat(6));
+        let plan = plan_transfer("a", &[0, 255], Density::Safe3px).unwrap();
+        let draw = |name: &str| {
+            let img = render_split_frame(name, "[SESS]", &plan, 0, 2, true, Density::Safe3px);
+            img.to_rgb8().unwrap()
+        };
+        let (short, long) = (draw("a"), draw(&name));
+        let margin = short.width() as usize - 6;
+        for (y, (a, b)) in short
+            .as_slice()
+            .chunks(short.width() as usize)
+            .zip(long.as_slice().chunks(long.width() as usize))
+            .enumerate()
+        {
+            assert_eq!(a[margin..], b[margin..], "row {y}");
+        }
+
+        let mut screen = QrFerryScreen::open();
+        screen.vault_locked = false;
+        screen.entries = vec![FerryFileEntry {
+            path: PathBuf::from("/nonexistent"),
+            rel_display: name.clone(),
+            file_name: name,
+            size: 5000,
+            oversized: true,
+            active_session_item: false,
+            is_note: false,
+            modified_unix: 0,
+        }];
+        screen.selected = 0;
+        screen.open_selected();
+        let rows = screen.rows();
+        assert_eq!(rows.len(), 3);
+        for row in rows {
+            let width = i32::from(ROW.text_width(&row.label));
+            assert!(width <= i32::from(flipper_ui::PANEL_W) - 16, "{}: {width}", row.label);
+        }
     }
 
     #[test]

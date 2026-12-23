@@ -200,6 +200,12 @@ pub fn ascii(text: &str) -> String {
 /// of them is printable ASCII and the prototype's own table substitutes "?" for
 /// anything else, so a truncated SSID would read "MyNetwo?" on the device.
 pub fn fit(text: &str, budget: i32) -> String {
+    fit_in(&TITLE, text, budget)
+}
+
+/// [`fit`] for text drawn in `font`.
+pub fn fit_in(font: &BitmapFont, text: &str, budget: i32) -> String {
+    let tw = |text: &str| i32::from(font.text_width(text));
     if budget <= 0 {
         return String::new();
     }
