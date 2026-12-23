@@ -4,12 +4,6 @@
 
 # Bugs. Each has a test in spec_probes.rs that shows it with few bytes.
 
-# CUU, CUD, CNL and CPL ignore the margins: vertical_moves_stop_at_the_margins
-CNLTests.test_CNL_StopsAtBottomMarginInScrollRegion
-CPLTests.test_CPL_StopsAtTopMarginInScrollRegion
-CUDTests.test_CUD_StopsAtBottomMarginInScrollRegion
-CUUTests.test_CUU_StopsAtTopMarginInScrollRegion
-
 # No origin mode: origin_mode_addresses_the_region. These need left and right margins too.
 CHATests.test_CHA_RespectsOriginMode
 CUPTests.test_CUP_RespectsOriginMode

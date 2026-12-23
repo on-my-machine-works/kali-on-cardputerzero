@@ -772,7 +772,6 @@ fn il_and_dl_go_to_the_first_column() {
 /// VT510 CUU, CUD, CNL and CPL: a move that starts on the inner side of a margin stops
 /// at it.
 #[test]
-#[ignore = "BUG(margins): CUU, CUD, CNL and CPL ignore the margins, term.rs:1025"]
 fn vertical_moves_stop_at_the_margins() {
     for (from, op, to) in [
         (5, "\x1b[99A", 3),

@@ -1133,14 +1133,8 @@ impl Term {
 
         let (rows, cols) = (self.rows, self.cols);
         match fin {
-            b'A' => {
-                self.cy = self.cy.saturating_sub(p0);
-                self.wrap_pending = false;
-            }
-            b'B' => {
-                self.cy = (self.cy + p0).min(rows - 1);
-                self.wrap_pending = false;
-            }
+            b'A' => self.move_up(p0),
+            b'B' => self.move_down(p0),
             b'C' => {
                 self.cx = (self.cx + p0).min(cols - 1);
                 self.wrap_pending = false;
@@ -1150,14 +1144,12 @@ impl Term {
                 self.wrap_pending = false;
             }
             b'E' => {
-                self.cy = (self.cy + p0).min(rows - 1);
+                self.move_down(p0);
                 self.cx = 0;
-                self.wrap_pending = false;
             }
             b'F' => {
-                self.cy = self.cy.saturating_sub(p0);
+                self.move_up(p0);
                 self.cx = 0;
-                self.wrap_pending = false;
             }
             b'G' => {
                 self.cx = (p0 - 1).min(cols - 1);
@@ -1309,6 +1301,20 @@ impl Term {
             _ => format!("\x1b[?{item};1;0S"),
         };
         self.replies.extend_from_slice(rep.as_bytes());
+    }
+
+    /// CUU and CUD stop at a margin when they start on its inner side, and else at the edge of
+    /// the screen.
+    fn move_up(&mut self, n: usize) {
+        let stop = if self.cy >= self.scroll_top { self.scroll_top } else { 0 };
+        self.cy = self.cy.saturating_sub(n).max(stop);
+        self.wrap_pending = false;
+    }
+
+    fn move_down(&mut self, n: usize) {
+        let stop = if self.cy <= self.scroll_bot { self.scroll_bot } else { self.rows - 1 };
+        self.cy = (self.cy + n).min(stop);
+        self.wrap_pending = false;
     }
 
     fn index_down(&mut self) {

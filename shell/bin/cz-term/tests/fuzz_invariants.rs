@@ -558,11 +558,8 @@ fn oracle_is_wrong(op: &Op, t: &Term) -> bool {
 
 /// Steps that reach a bug with an ignored test in `spec_probes.rs` or below.
 fn known_bug(op: &Op, t: &Term) -> bool {
-    let (top, bottom) = t.margins();
-    let region = (top, bottom) != (0, t.rows - 1);
     match op {
         Op::Csi('L' | 'M', _) => t.cx != 0,
-        Op::Csi('A' | 'B' | 'E' | 'F', _) => region,
         _ => false,
     }
 }
