@@ -21,8 +21,12 @@ fn set_common_env(dir: &std::path::Path) {
     std::env::remove_var("CZ_PROBE_MOCK_CAP_LOCK");
     std::env::remove_var("CZ_PROBE_MOCK_GPSD_DEVS");
     std::env::remove_var("CZ_PROBE_MOCK_CONSOLES");
-    std::env::remove_var("CZ_PROBE_DEV_ROOT");
-    std::env::remove_var("CZ_PROBE_SYSFS_ROOT");
+    // The machine that runs the tests can have serial ports of its own.
+    let dev = dir.join("dev");
+    fs::create_dir_all(&dev).unwrap();
+    fs::write(dev.join("ttyUSB0"), "").unwrap();
+    std::env::set_var("CZ_PROBE_DEV_ROOT", dev);
+    std::env::set_var("CZ_PROBE_SYSFS_ROOT", dir.join("sys"));
     std::env::set_var("CZ_PROBE_TIO_BIN", "none");
     for (led, value) in
         [("ext_5v_out", "1"), ("ext_usb_gpio_fun", "0"), ("grove_5v_out", "0"), ("grove_fun", "0")]
@@ -185,6 +189,8 @@ fn renders_all_views_and_verifies_end_to_end_flows() {
         "CZ_THEME",
         "CZ_PROBE_UART_FIXTURE",
         "CZ_PROBE_MOCK_CAP_LOCK",
+        "CZ_PROBE_DEV_ROOT",
+        "CZ_PROBE_SYSFS_ROOT",
         "CZ_PROBE_TIO_BIN",
         "CZ_PROBE_TERM_BIN",
         "CZ_CAP_SYSFS_ROOT",
