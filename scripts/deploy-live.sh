@@ -845,6 +845,7 @@ for udev_dir in /sys/bus/usb/devices/*; do
 done
 exec 9>&-
 systemctl daemon-reload
+/usr/bin/cz-stealth apply >/dev/null 2>&1 || true
 systemctl mask serial-getty@ttyS0.service 2>/dev/null || true
 systemctl stop serial-getty@ttyS0.service 2>/dev/null || true
 systemctl disable gpsd.service 2>/dev/null || true
