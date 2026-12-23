@@ -481,11 +481,13 @@ impl Term {
         }
     }
 
-    /// Ends the soft wrap of the newest scrollback row, because the row it goes on in is
-    /// erased. VTE does this too.
-    fn end_saved_wrap(&mut self) {
-        if let Some(row) = self.sb.back_mut().filter(|_| !self.in_alt) {
-            row.wrapped = false;
+    /// Sets if the row above row `r` goes on in it. Above the first one that is the newest
+    /// scrollback row, but the alternate screen has none.
+    fn set_wrap_above(&mut self, r: usize, wrapped: bool) {
+        if r > 0 {
+            self.row_wrapped[r - 1] = wrapped;
+        } else if let Some(row) = self.sb.back_mut().filter(|_| !self.in_alt) {
+            row.wrapped = wrapped;
         }
     }
 
@@ -536,6 +538,12 @@ impl Term {
         for r in bot + 1 - n..=bot {
             self.blank_row(r);
         }
+        // Where rows were cut out or came in, the row above goes on in one that has moved. VTE
+        // does this with `set_hard_wrapped`.
+        if top > 0 {
+            self.set_wrap_above(top, false);
+        }
+        self.set_wrap_above(bot + 1 - n, false);
     }
 
     /// The rows from `from` on stayed on the screen while `n` rows above them were saved,
@@ -576,6 +584,8 @@ impl Term {
         for r in top..top + n {
             self.blank_row(r);
         }
+        self.set_wrap_above(top, false);
+        self.row_wrapped[bot] = false;
     }
 
     /// DECSTR: the modes, the margins and the pen go back to their defaults. The text and the
@@ -610,7 +620,7 @@ impl Term {
         self.cy = 0;
         self.wrap_pending = false;
         self.gfx.reset();
-        self.end_saved_wrap();
+        self.set_wrap_above(0, false);
         self.clear_region(0, 0, self.rows - 1, MAX_COLS - 1);
     }
 
@@ -678,15 +688,15 @@ impl Term {
 
     fn wrap_now(&mut self) {
         self.cx = 0;
-        // On the last row, below the region, there is no next row for the line to go on in.
-        if self.cy == self.scroll_bot || self.cy < self.rows - 1 {
-            self.row_wrapped[self.cy] = true;
-        }
         if self.cy == self.scroll_bot {
             self.scroll_up(self.scroll_top, self.scroll_bot, 1);
         } else if self.cy < self.rows - 1 {
             self.cy += 1;
+        } else {
+            // On the last row, below the region, there is no next row for the line to go on in.
+            return;
         }
+        self.set_wrap_above(self.cy, true);
     }
 
     /// A zero-width character joins the character before the cursor, as in VTE and kitty. In
@@ -1098,6 +1108,11 @@ impl Term {
         let arg = &osc[4..];
         let cur_abs = self.cur_abs_row(self.cy);
         let cy = self.cy.min(MAX_ROWS - 1);
+        if self.cx == 0 && matches!(arg.first(), Some(b'A' | b'C')) {
+            // A prompt and an output start a line of their own. zsh fills the row before its
+            // prompt with spaces (PROMPT_SP), which wrap when the output had no line end.
+            self.set_wrap_above(cy, false);
+        }
         match arg.first() {
             Some(b'A') => {
                 let mut reuse = false;
@@ -1313,7 +1328,7 @@ impl Term {
                     self.wrap_pending = false;
                 }
                 1 => {
-                    self.end_saved_wrap();
+                    self.set_wrap_above(0, false);
                     self.clear_region(0, 0, self.cy, self.cx);
                     self.wrap_pending = false;
                 }
@@ -1321,7 +1336,7 @@ impl Term {
                     // As in kitty, clearing the screen removes the images on it.
                     let t0 = self.screen_top();
                     self.gfx.clear_rows(self.in_alt, t0, t0 + rows as i64 - 1);
-                    self.end_saved_wrap();
+                    self.set_wrap_above(0, false);
                     self.clear_region(0, 0, rows - 1, cols - 1);
                     self.wrap_pending = false;
                 }

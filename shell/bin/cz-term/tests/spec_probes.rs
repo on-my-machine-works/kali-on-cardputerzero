@@ -1611,6 +1611,59 @@ fn ed1_and_ed2_end_the_soft_wrap_of_the_last_saved_line() {
     }
 }
 
+/// VTE (`scroll_text_up`, `scroll_text_down`): rows that move away from each other, or next to
+/// a new one, are not one line any more, and those that move together still are.
+#[test]
+fn rows_that_move_apart_end_the_soft_wrap() {
+    // Two lines on two rows each, in rows 2 to 5 of the screen.
+    let lines = format!("\x1b[2;1H{}\x1b[4;1H{}", line(60), line(60).to_uppercase());
+    for (op, want) in [
+        ("", vec![1, 3]),
+        // IL, DL and scrolling from the second row of a line.
+        ("\x1b[3;1H\x1b[L", vec![4]),
+        ("\x1b[3;1H\x1b[M", vec![2]),
+        ("\x1b[2;1H\x1b[L", vec![2, 4]),
+        ("\x1b[2;1H\x1b[2M", vec![1]),
+        ("\x1b[3;12r\x1b[S", vec![2]),
+        ("\x1b[3;12r\x1b[T", vec![4]),
+        ("\x1b[3;12r\x1b[3;1H\x1bM", vec![4]),
+        ("\x1b[3;12r\x1b[12;1H\n", vec![2]),
+        // The bottom margin between two rows of a line.
+        ("\x1b[1;4r\x1b[S", vec![0]),
+        ("\x1b[1;4r\x1b[T", vec![2]),
+        ("\x1b[2;4r\x1b[2;1H\x1b[M", vec![]),
+        ("\x1b[1;4r\x1b[99S", vec![]),
+        // On the whole screen.
+        ("\x1b[T", vec![2, 4]),
+    ] {
+        let mut t = Term::new(53, 12);
+        t.feed(format!("{lines}{op}").as_bytes());
+        let wrapped: Vec<usize> = (0..12).filter(|&r| t.row_wrapped[r]).collect();
+        assert_eq!(wrapped, want, "{op:?}\n{}", snapshot(&t));
+        let saved = t.sb_count();
+        assert!(op != "\x1b[1;4r\x1b[99S" || !t.vrow(saved - 1).unwrap().wrapped, "{op:?}");
+    }
+    // The first row goes on in the scrollback.
+    for (op, wrapped) in [("", true), ("\x1b[H\x1b[L", false), ("\x1b[H\x1bM", false)] {
+        let mut t = Term::new(53, 12);
+        t.feed(format!("{}{}{op}", line(60), "\r\n".repeat(11)).as_bytes());
+        assert_eq!((t.sb_count(), t.vrow(0).unwrap().wrapped), (1, wrapped), "{op:?}");
+    }
+}
+
+/// OSC 133 A starts a prompt, and C an output, on a line of its own. zsh prints `%` and a
+/// row of spaces before the prompt, to go to the next row when the output had no line end.
+#[test]
+fn a_prompt_is_not_part_of_the_line_above() {
+    let mut t = Term::new(53, 12);
+    let sp = format!("%{}\r \r", " ".repeat(52));
+    t.feed(format!("\x1b]133;C\x07out{sp}\x1b]133;D;0\x07").as_bytes());
+    assert!(t.row_wrapped[0]);
+    t.feed(b"\x1b]133;A\x07$ ");
+    assert!(!t.row_wrapped[0], "{}", snapshot(&t));
+    assert_eq!((text(&t, 0), text(&t, 1)), ("out%".into(), "$".into()));
+}
+
 /// xterm and VTE: DCH takes the end of the row away from the next one, and ICH does not.
 #[test]
 fn dch_ends_the_soft_wrap_of_the_row() {
