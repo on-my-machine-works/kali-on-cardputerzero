@@ -376,6 +376,11 @@ impl Term {
         self.sb.len()
     }
 
+    /// The rows that ever went into the scrollback, also those that dropped out of it.
+    pub fn rows_saved(&self) -> u64 {
+        self.cur_abs_row(0)
+    }
+
     fn cur_abs_row(&self, grid_r: usize) -> u64 {
         self.sb_base_abs + self.sb.len() as u64 + grid_r as u64
     }

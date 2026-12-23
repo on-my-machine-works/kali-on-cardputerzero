@@ -1546,8 +1546,9 @@ fn run(args: Args, prefs: Prefs, sys_theme: Theme) -> i32 {
         let hangup = |i: usize| fds[i].revents & (libc::POLLHUP | libc::POLLERR) != 0;
 
         if ready(0) {
-            let prev_sb = app.term.sb_count();
+            let saved = app.term.rows_saved();
             let mut got = app.drain_main() == Some(true);
+            app.deck.follow_output(&app.term, &app.prefs, saved);
             if app.term.alt_changed {
                 app.term.alt_changed = false;
                 if app.term.in_alt && app.deck.mode == Mode::Deck {
@@ -1557,18 +1558,8 @@ fn run(args: Args, prefs: Prefs, sys_theme: Theme) -> i32 {
                 app.sync_live_geom();
                 got = true;
             }
-            if got {
-                // While scrolled back, new output must not move the view.
-                if app.deck.mode == Mode::Deck
-                    && app.deck.scroll_off > 0
-                    && app.term.sb_count() > prev_sb
-                {
-                    app.deck.scroll_off += app.term.sb_count() - prev_sb;
-                    app.deck.clamp(&app.term, &app.prefs);
-                }
-                if app.ov.is_none() {
-                    app.dirty = true;
-                }
+            if got && app.ov.is_none() {
+                app.dirty = true;
             }
             if hangup(0) && !got && !app.client_gone(app.pty.pid) {
                 break;

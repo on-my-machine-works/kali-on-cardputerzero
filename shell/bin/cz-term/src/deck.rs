@@ -148,6 +148,16 @@ impl Deck {
         self.clamp(t, prefs);
     }
 
+    /// While scrolled back, new output must not move the view. `saved` is what `rows_saved`
+    /// gave before it. The length of the scrollback does not grow any more when it is full.
+    pub fn follow_output(&mut self, t: &Term, prefs: &Prefs, saved: u64) {
+        let new = t.rows_saved().saturating_sub(saved) as usize;
+        if self.scroll_off > 0 && new > 0 && !t.in_alt {
+            self.scroll_off += new;
+            self.clamp(t, prefs);
+        }
+    }
+
     fn top_abs(&self, t: &Term, rows: usize) -> u64 {
         let top_v = t.total_vrows().saturating_sub(rows).saturating_sub(self.scroll_off);
         t.sb_base_abs + top_v as u64
@@ -371,6 +381,33 @@ mod tests {
         let (buf, cap) = export_cmd_or_all(&t, &Deck::default(), false).unwrap();
         assert_eq!(cap, "[#20 exit:1] cmd19");
         assert_eq!(String::from_utf8(buf).unwrap(), "\x1b[0;31mout19\x1b[0m\n");
+    }
+
+    /// The row below the view.
+    fn seen(t: &Term, d: &Deck) -> String {
+        let row = t.vrow(t.total_vrows() - d.scroll_off).unwrap();
+        row.cells.iter().map(|c| char::from_u32(c.ch).unwrap()).collect::<String>().trim().into()
+    }
+
+    #[test]
+    fn new_output_does_not_move_the_view() {
+        let prefs = Prefs::defaults(Font::Pf12, false);
+        for before in [100, SB_CAP + 100] {
+            let mut t = Term::new(53, 13);
+            t.feed((0..before).map(|n| format!("line {n}\r\n")).collect::<String>().as_bytes());
+            let mut d = Deck { mode: Mode::Deck, scroll_off: 40, ..Deck::default() };
+            let view = seen(&t, &d);
+            for _ in 0..10 {
+                let saved = t.rows_saved();
+                t.feed(b"more\r\nand more\r\n");
+                d.follow_output(&t, &prefs, saved);
+                assert_eq!(seen(&t, &d), view);
+            }
+            // Erasing the scrollback saves nothing.
+            let saved = t.rows_saved();
+            t.feed(b"\x1b[3J");
+            assert_eq!(t.rows_saved(), saved);
+        }
     }
 
     #[test]
