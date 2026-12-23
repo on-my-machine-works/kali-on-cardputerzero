@@ -125,4 +125,4 @@ To install new apps or remove ones you no longer want, open **`Menu -> Settings 
 - **Check size, run, or uninstall an app (`[8] View` or `Enter`)**:
   1. On the **`Installed`** list in `App Manager`, highlight an app and press **`Enter`** (or **`8`** / **`View`**) to see its type, location, and disk space used.
   2. Press **`7`** (**`Run`**) to launch it, or **`8`** (**`Uninstall`**) to remove it. Preinstalled system apps do not show `Uninstall`.
-  3. You can also manage apps from a computer, in the [App Deck](web-kvm.md#app-deck) of the Web KVM.
+  3. You can also manage apps from a computer, and install apps from both stores, in the [App Deck](web-kvm.md#app-deck) of the Web KVM.

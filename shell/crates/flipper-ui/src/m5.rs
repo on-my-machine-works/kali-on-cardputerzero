@@ -901,6 +901,11 @@ fn downsample_rgba_to_14(rgba: &[[u8; 4]], w: usize, h: usize) -> Vec<u8> {
 
 const MAX_STORE_JSON_BYTES: u64 = 4 * 1024 * 1024;
 
+/// Where the App Deck page keeps the categories of the store apps that it installed.
+pub fn web_categories() -> PathBuf {
+    app::xdg_home("XDG_CACHE_HOME", ".cache").join("flipctl/m5-store/categories.json")
+}
+
 /// Load package/slug/title -> categories from M5 AppStore's local cache files if present.
 pub fn load_store_categories() -> HashMap<String, Vec<String>> {
     let mut out = HashMap::new();
@@ -911,6 +916,7 @@ pub fn load_store_categories() -> HashMap<String, Vec<String>> {
     if installed.is_file() {
         files.push(installed);
     }
+    files.push(web_categories());
 
     let cache_root = app::xdg_home("XDG_CACHE_HOME", ".cache").join("cardputerzero-appstore");
     collect_json_files(&cache_root, 2, &mut files);

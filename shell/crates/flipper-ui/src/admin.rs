@@ -267,6 +267,36 @@ pub fn run(action: Action, args: &[&str], log: impl FnMut(String)) -> Result<(),
     run_fed(action, args, Feed::default(), log)
 }
 
+/// [`run`] for a request from the Web KVM. Only a `secure` page can show sudo's
+/// question; for another one the command runs if sudo asks nothing, or else fails with
+/// `refusal`, which says where to do it.
+pub fn run_from_page(
+    action: Action,
+    args: &[&str],
+    secure: bool,
+    refusal: &str,
+) -> Result<(), String> {
+    if secure {
+        return run(action, args, |_| {});
+    }
+    let out = Command::new("/usr/bin/sudo")
+        .args(["-n", "--"])
+        .args(args)
+        .env("LC_ALL", "C")
+        .stdin(Stdio::null())
+        .output()
+        .map_err(|e| e.to_string())?;
+    if out.status.success() {
+        return Ok(());
+    }
+    let error = String::from_utf8_lossy(&out.stderr);
+    Err(if error.contains("password is required") {
+        refusal.to_string()
+    } else {
+        error.lines().last().unwrap_or("The package command failed.").to_string()
+    })
+}
+
 /// [`run`], with a password for sudo and data for the child's stdin.
 pub fn run_fed(
     action: Action,

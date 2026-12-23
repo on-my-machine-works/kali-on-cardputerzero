@@ -565,25 +565,13 @@ impl AppEntry {
                 ));
             }
             let args = ["/usr/bin/apt-get", "remove", "-y", "--", &deb.name];
-            if interactive {
-                crate::admin::run(crate::admin::Action::Remove, &args, |_| {})
-                    .map_err(std::io::Error::other)?;
-            } else {
-                let out = Command::new("/usr/bin/sudo")
-                    .args(["-n", "--"])
-                    .args(args)
-                    .env("LC_ALL", "C")
-                    .stdin(Stdio::null())
-                    .output()?;
-                if !out.status.success() {
-                    let error = String::from_utf8_lossy(&out.stderr);
-                    return Err(std::io::Error::other(if error.contains("password is required") {
-                        "Remove this package in App Manager on the device.".to_string()
-                    } else {
-                        error.lines().last().unwrap_or("Package removal failed.").to_string()
-                    }));
-                }
-            }
+            crate::admin::run_from_page(
+                crate::admin::Action::Remove,
+                &args,
+                interactive,
+                "Remove this package in App Manager on the device.",
+            )
+            .map_err(std::io::Error::other)?;
         } else {
             std::fs::remove_file(&self.bundle)?;
         }

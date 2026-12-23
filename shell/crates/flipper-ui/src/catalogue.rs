@@ -246,7 +246,7 @@ fn unpack_icon(app: &Listing) -> Option<PathBuf> {
 /// Why the catalogue did not answer: the device being offline, as NetworkManager
 /// sees it, or else the server. A device on nothing but the USB link to a PC is
 /// `limited`, which is the case that read as a server fault.
-fn unreachable_why() -> Unavailable {
+pub(crate) fn unreachable_why() -> Unavailable {
     use crate::net::Connectivity;
     match crate::net::connectivity() {
         Connectivity::None | Connectivity::Limited | Connectivity::Portal => Unavailable::Offline,

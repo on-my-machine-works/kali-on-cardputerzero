@@ -957,6 +957,13 @@ fn serve(
             "application/json; charset=utf-8",
             apps_json().as_bytes(),
         ),
+        // On its own, since the registry takes seconds and the other lists do not.
+        ("GET", "/apps/store.json") => write_response(
+            &mut stream,
+            "200 OK",
+            "application/json; charset=utf-8",
+            crate::m5_store::json().as_bytes(),
+        ),
         ("GET", "/net/interfaces") => write_response(
             &mut stream,
             "200 OK",
@@ -1111,12 +1118,20 @@ fn serve(
         // Synchronous, on this connection's thread: an install is a download the
         // page is waiting for, and a status it can show beats a job id it would
         // have to poll for. Nothing the panel is doing waits on either.
-        ("POST", "/apps/install") | ("POST", "/apps/remove") | ("POST", "/apps/run") => {
+        ("POST", "/apps/install" | "/apps/store" | "/apps/remove" | "/apps/run") => {
             let mut body = vec![0; content_length.min(MAX_ACTION_BODY)];
             reader.read_exact(&mut body)?;
             let said = String::from_utf8_lossy(&body);
             let done = match (path, field(&said, "path"), field(&said, "key")) {
                 ("/apps/install", Some(want), _) => install_one(shared, &want),
+                ("/apps/store", Some(want), _) => {
+                    let running = |id: &str| {
+                        shared.running.lock().is_ok_and(|r| r.iter().any(|open| open == id))
+                    };
+                    let done = crate::m5_store::install(&want, secure, running);
+                    shared.apps_changed.store(true, Ordering::Relaxed);
+                    done
+                }
                 ("/apps/remove", _, Some(want)) => remove_one(shared, &want, secure),
                 ("/apps/run", _, Some(want)) => run_one(shared, &want),
                 _ => Err("no app was named".into()),

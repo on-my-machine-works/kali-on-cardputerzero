@@ -25,6 +25,8 @@ pub mod layout;
 pub mod leds;
 pub mod log;
 pub mod m5;
+#[cfg(feature = "remote")]
+pub mod m5_store;
 pub mod mascot;
 pub mod mm;
 pub mod modem;

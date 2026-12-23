@@ -7,7 +7,7 @@ The Web KVM shows the CardputerZero in a browser on a computer or a phone. It ha
 - **Screen**: the live screen in a picture of the device. You can type on it with your own keyboard, or tap its keys.
 - **Terminal** opens a full-size shell over USB-C.
 - **Desktop**: the Kali desktop in the browser tab, with no VNC viewer to install.
-- **App Deck**: the apps on the device, and the Flipper One apps that you can install.
+- **App Deck**: the apps on the device, and the apps that you can install: Flipper One apps, and the apps in the official CardputerZero AppStore.
 
 <table>
   <tr>
@@ -119,7 +119,7 @@ While the desktop runs, it uses approximately 80 MB more RAM.
 
 ## App Deck
 
-The `App Deck` page has two lists:
+The `App Deck` page has three lists:
 
 <p align="center">
   <img src="media/web-kvm-app-deck.png" width="100%" alt="Web KVM App Deck: installed apps on the left, Flipper One apps on the right" /><br />
@@ -127,7 +127,16 @@ The `App Deck` page has two lists:
 </p>
 
 - **Installed**: the apps on the device. You can run or remove them.
-- **Flipper One Apps**: apps from the [Flipper App Store](https://github.com/flipperdevices/flipctl-apps). They are made for Flipper One, and they also run on the CardputerZero. You can install them.
+- **CardputerZero App Deck**: apps from the [Flipper App Store](https://github.com/flipperdevices/flipctl-apps). They are made for Flipper One, and they also run on the CardputerZero. You can install them.
+- **M5 Store**: the apps in the official [CardputerZero AppStore](https://cardputer.cc/). You can install and update them. Each app shows its author, its version, its share code, and what it uses (for example, the network or the camera). Open a category, or type in the filter to find an app.
+
+About the **M5 Store** list:
+
+- The AppStore has two servers with the same apps: a global server, and a mirror in China. The device uses the server that you selected in the settings of the AppStore. If you did not select one, the time zone decides. If the server does not answer, the device uses the other server.
+- The device downloads the list and the packages over HTTPS. It compares each package with the SHA-256 checksum in the list, and then installs it with `apt`.
+- The apps come from their authors, and installation scripts run as root. Install only the apps that you trust.
+- Your browser gets the app icons directly from the AppStore server. Without Internet access on the computer, the list works, but it has no icons.
+- An installation that you start here sends no install report to M5Stack.
 
 [Controls, Menus and App Stores](controls.md) tells how to manage apps on the device.
 
