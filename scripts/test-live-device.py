@@ -994,6 +994,8 @@ done
 cz-stealth passive
 grep -qx 'STEALTH_MODE=on' /etc/default/cz-stealth
 grep -qx 'PASSIVE_MODE=on' /etc/default/cz-stealth
+nft list chain ip filter CZ_USB_GUARD > /run/chain
+grep -q 'iifname "usb0".*return' /run/chain
 cz-stealth off
 test ! -e "$policy"
 nft list ruleset > /run/rules

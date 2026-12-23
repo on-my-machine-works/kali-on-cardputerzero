@@ -109,6 +109,14 @@ class CzStealthTests(unittest.TestCase):
         self.assertIn("-m socket", rule)
         self.assertIn("! -d 10.55.0.1", rule)
 
+    def test_the_usb_proxy_is_guarded_in_every_mode(self):
+        for mode in ("off", "stealth", "passive"):
+            with self.subTest(mode):
+                chain = [c.split("-A CZ_USB_GUARD ")[1] for c in self.run_tool(mode)[1] if "-A CZ_USB_GUARD" in c]
+                self.assertEqual(chain, ["-i lo -j RETURN", "-i usb0 -j RETURN", "-i flipusb0 -j RETURN", "-j DROP"])
+                self.assertIn("iptables -I INPUT 1 -d 10.55.0.1 -p tcp --dport 1080 -j CZ_USB_GUARD",
+                              self.calls.read_text())
+
     def test_toggle_leaves_any_mode_first(self):
         for start, after in (("off", "STEALTH"), ("stealth", "OFF"), ("passive", "OFF")):
             with self.subTest(start):

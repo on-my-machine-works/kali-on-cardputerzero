@@ -18,8 +18,10 @@ CONF_FILE="$ROOT/etc/default/cz-stealth"
 NM_PRIVACY="$ROOT/etc/NetworkManager/conf.d/25-cz-privacy.conf"
 NM_STEALTH="$ROOT/etc/NetworkManager/conf.d/90-cz-stealth.conf"
 CHAIN="CZ_STEALTH"
+USB_CHAIN="CZ_USB_GUARD"
 USB_IP="10.55.0.1"
-# The Radio SDR IQ server (rtl_tcp).
+# Proxy Pivot (microsocks) and the Radio SDR IQ server (rtl_tcp).
+PROXY_PORT=1080
 IQ_PORT=1234
 
 conf_get() {
@@ -85,6 +87,23 @@ flush_firewall() {
         "$ipt" -F "$CHAIN" 2>/dev/null || true
         "$ipt" -X "$CHAIN" 2>/dev/null || true
     done
+}
+
+# Linux accepts a packet for 10.55.0.1 on every interface, so a neighbor on Wi-Fi or
+# Ethernet could reach the USB proxy. The guard is up in every mode.
+guard_usb_proxy() {
+    command -v iptables >/dev/null 2>&1 || return 0
+    local match=(-d "$USB_IP" -p tcp --dport "$PROXY_PORT" -j "$USB_CHAIN")
+    while iptables -C INPUT "${match[@]}" 2>/dev/null; do
+        iptables -D INPUT "${match[@]}" 2>/dev/null || break
+    done
+    iptables -N "$USB_CHAIN" 2>/dev/null || iptables -F "$USB_CHAIN"
+    local iface
+    for iface in lo usb0 flipusb0; do
+        iptables -A "$USB_CHAIN" -i "$iface" -j RETURN
+    done
+    iptables -A "$USB_CHAIN" -j DROP
+    iptables -I INPUT 1 "${match[@]}"
 }
 
 # The port cz-share serves while sharing is on. Its own CZ_SHARE chain lets DHCP and DNS in
@@ -179,6 +198,7 @@ EOF
     sysctl -qw net.ipv4.icmp_echo_ignore_all=1 2>/dev/null || true
     sysctl -qw net.ipv6.conf.all.use_tempaddr=2 2>/dev/null || true
     sysctl -qw net.ipv6.conf.default.use_tempaddr=2 2>/dev/null || true
+    guard_usb_proxy
     apply_firewall "$mode"
     [[ "$mode" == passive ]] && stop_mesh_node
     nmcli general reload 2>/dev/null || true
@@ -196,6 +216,7 @@ disable_stealth() {
     rm -f "$NM_STEALTH"
     sysctl -qw net.ipv4.icmp_echo_ignore_all=0 2>/dev/null || true
     flush_firewall
+    guard_usb_proxy
     nmcli general reload 2>/dev/null || true
     notify_czctl
     echo "Mode: OFF (normal LAN/Wi-Fi inbound access restored; USB-C usb0 always allowed)"
