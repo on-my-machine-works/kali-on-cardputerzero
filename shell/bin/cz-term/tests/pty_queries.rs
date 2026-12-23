@@ -1,5 +1,5 @@
 //! The terminal on a real PTY: the size a program sees, and queries it sends faster than it
-//! reads the answers.
+//! reads the answers. Also pastes that do not fit in the PTY.
 
 include!("support/crate_root.rs");
 #[path = "support/pty.rs"]
@@ -84,4 +84,56 @@ fn a_flood_of_queries_gets_every_answer() {
     let got = std::fs::read(dir.0.join("replies")).unwrap_or_default().len();
     assert!(status.is_some(), "{got} of {want} bytes of answers came");
     assert_eq!(got, want);
+}
+
+/// The program is busy when the paste comes, so most of it has to wait. Keys that follow go
+/// behind it.
+#[test]
+fn a_long_paste_arrives_whole_and_in_order() {
+    let dir = Scratch::new("paste");
+    let mut paste = b"\x1b[200~".to_vec();
+    paste.extend((0..).flat_map(|n: u32| format!("{n:07} ").into_bytes()).take(65536));
+    paste.extend_from_slice(b"\x1b[201~");
+    let keys = b"\x1b[Aq";
+    let len = paste.len() + keys.len();
+    let script =
+        format!("stty raw -echo; printf '\\033[?2004hready'; sleep 0.3; head -c {len} > got");
+    let mut s = Session::start(53, 12, sh(&script, &dir.0)).expect("a PTY");
+    assert!(s.run_until(Duration::from_secs(3), |t| screen::text(t, 0) == "ready"));
+    s.write(&paste);
+    assert!(s.queued() > 0, "the PTY took it all, so this tests nothing");
+    s.write(keys);
+    let status = s.run(Duration::from_secs(3)).expect("a child");
+    let got = std::fs::read(dir.0.join("got")).unwrap_or_default();
+    assert!(status.is_some(), "{} bytes of {len} came", got.len());
+    let want = [&paste[..], keys].concat();
+    let differs = got.iter().zip(&want).position(|(a, b)| a != b);
+    assert_eq!((got.len(), differs), (len, None));
+    assert_eq!(s.queued(), 0);
+}
+
+/// Without a cap, a program that asks and never reads would fill the memory. This one asks
+/// for twice what fits, and reads only once a key has come after all that.
+#[test]
+fn replies_nobody_reads_stay_under_the_cap() {
+    let dir = Scratch::new("cap");
+    let (query, reply) = (b"\x1b[c", b"\x1b[?62;4;22c");
+    let asked = 2 * tx::REPLY_CAP / reply.len();
+    std::fs::write(dir.0.join("flood"), query.repeat(asked)).unwrap();
+    let script = "stty raw -echo; cat flood; printf done; \
+        while [ ! -e go ]; do sleep 0.01; done; head -n 1 > replies";
+    let mut s = Session::start(53, 12, sh(script, &dir.0)).expect("a PTY");
+    assert!(s.run_until(Duration::from_secs(3), |t| screen::text(t, 0) == "done"));
+    let queued = s.queued();
+    assert!(queued <= tx::REPLY_CAP, "{queued} bytes wait");
+    assert!(queued > tx::REPLY_CAP / 2, "only {queued} bytes wait");
+    s.write(b"\n");
+    assert_eq!(s.queued(), queued + 1, "a key was dropped");
+    std::fs::write(dir.0.join("go"), "").unwrap();
+    let status = s.run(Duration::from_secs(3)).expect("a child");
+    let got = std::fs::read(dir.0.join("replies")).unwrap_or_default();
+    assert!(status.is_some(), "{} bytes came", got.len());
+    let replies = got.strip_suffix(b"\n").expect("the key comes last");
+    assert!(replies.len() > queued);
+    assert!(replies.chunks(reply.len()).all(|r| r == reply), "a reply was cut");
 }

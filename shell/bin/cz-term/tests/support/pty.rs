@@ -162,6 +162,30 @@ impl Session {
         Ok(None)
     }
 
+    /// Runs the loop until the terminal is as `done` wants it; false when the time is up.
+    #[cfg(test)]
+    pub fn run_until(&mut self, limit: Duration, done: impl Fn(&Term) -> bool) -> bool {
+        let end = Instant::now() + limit;
+        while !done(&self.term) {
+            if Instant::now() >= end || self.pump(20).is_none() {
+                return false;
+            }
+        }
+        true
+    }
+
+    /// What the user types or pastes.
+    #[cfg(test)]
+    pub fn write(&mut self, data: &[u8]) {
+        self.pty.write(data);
+    }
+
+    /// How many bytes the command has not taken yet.
+    #[cfg(test)]
+    pub fn queued(&self) -> usize {
+        self.pty.queued()
+    }
+
     /// One turn of the main loop in main.rs, with the same order: write what waits, read, feed
     /// the terminal, reply. How much it read, or `None` when the PTY is closed.
     fn pump(&mut self, wait_ms: libc::c_int) -> Option<usize> {
