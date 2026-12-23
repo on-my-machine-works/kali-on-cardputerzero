@@ -141,6 +141,35 @@ enum StrKind {
     Sixel,
 }
 
+/// What DECSC saves and DECRC restores.
+#[derive(Clone, Copy)]
+struct SavedCursor {
+    cx: usize,
+    cy: usize,
+    wrap_pending: bool,
+    fg: u16,
+    bg: u16,
+    attr: u16,
+    g0_acs: bool,
+    g1_acs: bool,
+    shift_out: bool,
+}
+
+impl SavedCursor {
+    /// What DECRC gives when nothing is saved.
+    const HOME: SavedCursor = SavedCursor {
+        cx: 0,
+        cy: 0,
+        wrap_pending: false,
+        fg: CSPEC_DEF_FG,
+        bg: CSPEC_DEF_BG,
+        attr: 0,
+        g0_acs: false,
+        g1_acs: false,
+        shift_out: false,
+    };
+}
+
 /// Colours a program can ask for with OSC 4, 10, 11 and 12, as 8-bit RGB.
 #[derive(Clone)]
 pub struct Colors {
@@ -181,10 +210,10 @@ pub struct Term {
     pub rows: usize,
     pub cx: usize,
     pub cy: usize,
-    saved_cx: usize,
-    saved_cy: usize,
-    alt_saved_cx: usize,
-    alt_saved_cy: usize,
+    /// The saved cursors of the main and the alternate screen.
+    saved: [SavedCursor; 2],
+    /// The size of the main screen's rows in `alt_grid`, while the alternate one shows.
+    main_size: (usize, usize),
     scroll_top: usize,
     scroll_bot: usize,
     cur_fg: u16,
@@ -255,10 +284,8 @@ impl Term {
             rows,
             cx: 0,
             cy: 0,
-            saved_cx: 0,
-            saved_cy: 0,
-            alt_saved_cx: 0,
-            alt_saved_cy: 0,
+            saved: [SavedCursor::HOME; 2],
+            main_size: (cols, rows),
             scroll_top: 0,
             scroll_bot: rows - 1,
             cur_fg: CSPEC_DEF_FG,
@@ -493,8 +520,7 @@ impl Term {
     fn soft_reset(&mut self) {
         self.cx = 0;
         self.cy = 0;
-        self.saved_cx = 0;
-        self.saved_cy = 0;
+        self.saved = [SavedCursor::HOME; 2];
         self.cur_fg = CSPEC_DEF_FG;
         self.cur_bg = CSPEC_DEF_BG;
         self.cur_attr = 0;
@@ -704,30 +730,72 @@ impl Term {
         }
     }
 
-    fn enter_alt(&mut self, enter: bool) {
+    fn save_cursor(&mut self) {
+        self.saved[self.in_alt as usize] = SavedCursor {
+            cx: self.cx,
+            cy: self.cy,
+            wrap_pending: self.wrap_pending,
+            fg: self.cur_fg,
+            bg: self.cur_bg,
+            attr: self.cur_attr,
+            g0_acs: self.g0_acs,
+            g1_acs: self.g1_acs,
+            shift_out: self.shift_out,
+        };
+    }
+
+    fn restore_cursor(&mut self) {
+        let s = self.saved[self.in_alt as usize];
+        self.cx = s.cx.min(self.cols - 1);
+        self.cy = s.cy.min(self.rows - 1);
+        // On a grid of another width, the saved column may not be the last one.
+        self.wrap_pending = s.wrap_pending && s.cx + 1 == self.cols;
+        self.cur_fg = s.fg;
+        self.cur_bg = s.bg;
+        self.cur_attr = s.attr;
+        self.g0_acs = s.g0_acs;
+        self.g1_acs = s.g1_acs;
+        self.shift_out = s.shift_out;
+    }
+
+    /// Modes 47, 1047 and 1049. As in xterm, only 1049 (`cursor`) saves the cursor and
+    /// brings it back; with the others it stays where it is.
+    fn enter_alt(&mut self, enter: bool, cursor: bool) {
+        let size = self.screen_sizes.map_or((self.cols, self.rows), |s| s[enter as usize]);
         if enter && !self.in_alt {
+            if cursor {
+                self.save_cursor();
+                self.cx = 0;
+                self.cy = 0;
+            }
             *self.alt_grid = *self.grid;
-            self.alt_saved_cx = self.cx;
-            self.alt_saved_cy = self.cy;
+            self.main_size = (self.cols, self.rows);
             self.in_alt = true;
             self.alt_changed = true;
             self.gfx.alt.clear();
             self.clear_region(0, 0, MAX_ROWS - 1, MAX_COLS - 1);
-            self.cx = 0;
-            self.cy = 0;
+            self.wrap_pending = false;
         } else if !enter && self.in_alt {
             *self.grid = *self.alt_grid;
-            self.cx = self.alt_saved_cx.min(self.cols - 1);
-            self.cy = self.alt_saved_cy.min(self.rows - 1);
             self.in_alt = false;
             self.alt_changed = true;
             self.gfx.alt.clear();
+            // The main screen comes back at its own size, so that the resize below does
+            // not push its rows away or drop a wrap that was pending there.
+            if self.main_size != (self.cols, self.rows) {
+                (self.cols, self.rows) = self.main_size;
+                self.scroll_top = 0;
+                self.scroll_bot = self.rows - 1;
+            }
+            if cursor {
+                self.restore_cursor();
+            } else {
+                self.cx = self.cx.min(self.cols - 1);
+                self.cy = self.cy.min(self.rows - 1);
+                self.wrap_pending = false;
+            }
         }
-        if let Some(sizes) = self.screen_sizes {
-            let (cols, rows) = sizes[self.in_alt as usize];
-            self.resize(cols, rows);
-        }
-        self.wrap_pending = false;
+        self.resize(size.0, size.1);
     }
 
     fn capture_preview(&self, input_abs: u64, input_col: usize) -> String {
@@ -1055,7 +1123,7 @@ impl Term {
                             self.wrap_pending &= set;
                         }
                         25 => self.cursor_vis = set,
-                        47 | 1047 | 1049 => self.enter_alt(set),
+                        47 | 1047 | 1049 => self.enter_alt(set, p == 1049),
                         _ => {}
                     }
                 }
@@ -1199,15 +1267,8 @@ impl Term {
                     self.wrap_pending = false;
                 }
             }
-            b's' => {
-                self.saved_cx = self.cx;
-                self.saved_cy = self.cy;
-            }
-            b'u' => {
-                self.cx = self.saved_cx.min(cols - 1);
-                self.cy = self.saved_cy.min(rows - 1);
-                self.wrap_pending = false;
-            }
+            b's' => self.save_cursor(),
+            b'u' => self.restore_cursor(),
             b'm' => self.sgr(buf),
             b'n' => {
                 if params.first() == Some(&6) {
@@ -1274,15 +1335,8 @@ impl Term {
             b'_' => self.begin_str(StrKind::Apc),
             b'X' | b'^' => self.begin_str(StrKind::Skip),
             0x20..=0x2F => self.state = State::EscInter(b),
-            b'7' => {
-                self.saved_cx = self.cx;
-                self.saved_cy = self.cy;
-            }
-            b'8' => {
-                self.cx = self.saved_cx.min(self.cols - 1);
-                self.cy = self.saved_cy.min(self.rows - 1);
-                self.wrap_pending = false;
-            }
+            b'7' => self.save_cursor(),
+            b'8' => self.restore_cursor(),
             b'D' => {
                 self.wrap_pending = false;
                 self.index_down();

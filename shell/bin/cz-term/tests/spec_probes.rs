@@ -393,7 +393,6 @@ fn cpr_with_a_wrap_pending_reports_the_last_column() {
 
 /// STD-070 and VT510 DECSC: the LCF is saved and restored.
 #[test]
-#[ignore = "BUG(cursor): DECRC drops the saved wrap_pending, term.rs:1219"]
 fn decrc_restores_the_pending_wrap() {
     changes_nothing("\x1b7\x1b[4;4H\x1b8");
 }
@@ -401,7 +400,6 @@ fn decrc_restores_the_pending_wrap() {
 /// VT510 DECSC: the character attributes and the character set are saved too.
 /// terminfo lists these as `sc` and `rc`.
 #[test]
-#[ignore = "BUG(cursor): DECSC saves only the position, term.rs:1212"]
 fn decrc_restores_the_colours_and_the_character_set() {
     let mut t = Term::new(53, 12);
     t.feed(b"\x1b[1;31m\x1b7\x1b[0;44m\x1b(0\x1b8q");
@@ -412,7 +410,6 @@ fn decrc_restores_the_colours_and_the_character_set() {
 
 /// ctlseqs: the normal and the alternate screen each have a saved cursor.
 #[test]
-#[ignore = "BUG(cursor): one saved cursor for both screens, term.rs:1213"]
 fn each_screen_has_its_own_saved_cursor() {
     let mut t = Term::new(53, 12);
     t.feed(b"\x1b[3;10H\x1b7\x1b[?1047h\x1b[6;20H\x1b7\x1b[?1047l\x1b[H\x1b8");
@@ -424,9 +421,62 @@ fn each_screen_has_its_own_saved_cursor() {
 /// ctlseqs mode 1049 saves the cursor as DECSC does, so the wrap comes back with it: a
 /// pager opened and closed on a full row must not lose the row's last character.
 #[test]
-#[ignore = "BUG(cursor): leaving the alternate screen drops wrap_pending, term.rs:690"]
 fn the_alternate_screen_gives_the_pending_wrap_back() {
     changes_nothing("\x1b[?1049h\x1b[2J\x1b[Hpager\x1b[?1049l");
+}
+
+/// The same on the device, where the alternate screen has more rows than the main one.
+#[test]
+fn an_alternate_screen_of_another_size_gives_the_pending_wrap_back() {
+    let mut t = at_margin(53, 12);
+    t.screen_sizes = Some([(53, 12), (53, 14)]);
+    let before = snapshot(&t);
+    t.feed(b"\x1b[?1049h\x1b[14;1Hpager\x1b[?1049l");
+    assert_eq!((snapshot(&t), t.sb_count()), (before, 0));
+}
+
+/// VT510 DECSC: it also saves the character sets of G0 and G1, and which one is in use.
+#[test]
+fn decrc_restores_g1_and_the_shift() {
+    let mut t = Term::new(53, 12);
+    t.feed(b"\x1b)0\x0e\x1b7\x0f\x1b)B\x1b8q");
+    assert_eq!(text(&t, 0), "─");
+}
+
+/// xterm and VTE: modes 47 and 1047 only change the screen, and the cursor stays.
+#[test]
+fn modes_47_and_1047_do_not_save_the_cursor() {
+    for mode in [47, 1047] {
+        let mut t = Term::new(53, 12);
+        t.feed(format!("\x1b[3;10H\x1b7\x1b[4;4H\x1b[?{mode}h").as_bytes());
+        assert_eq!(cursor(&t), (3, 3, false));
+        t.feed(format!("\x1b[5;5H\x1b[?{mode}l").as_bytes());
+        assert_eq!(cursor(&t), (4, 4, false));
+        t.feed(b"\x1b8");
+        assert_eq!(cursor(&t), (9, 2, false));
+    }
+}
+
+/// A saved column that is no longer the last one has no wrap pending.
+#[test]
+fn decrc_after_a_resize_stays_on_the_screen() {
+    for cols in [45, 80] {
+        let mut t = at_margin(53, 12);
+        t.feed(b"\x1b7");
+        t.resize(cols, 12);
+        t.feed(b"\x1b8");
+        assert_eq!(cursor(&t), (52.min(cols - 1), 1, false));
+    }
+}
+
+/// A program that quits after its window changed leaves the main screen at the new size.
+#[test]
+fn a_resize_on_the_alternate_screen_stays_after_it() {
+    let mut t = Term::new(53, 12);
+    t.feed(b"main\x1b[?1049h");
+    t.resize(45, 11);
+    t.feed(b"\x1b[?1049l");
+    assert_eq!((t.cols, t.rows, text(&t, 0)), (45, 11, "main".into()));
 }
 
 /// VT510 DECRC: with nothing saved, the cursor goes home.
