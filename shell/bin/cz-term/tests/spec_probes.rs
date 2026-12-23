@@ -24,7 +24,8 @@ mod screen;
 use prefs::{calc_geom, Font};
 use screen::{blank, ch, cursor, erased, snapshot, text, wide_pairs};
 use term::{
-    cspec_idx, CmdState, Term, ATTR_BOLD, ATTR_REV, ATTR_SPACER, ATTR_WIDE, MARK_PROMPT, SB_CAP,
+    cspec_idx, CmdState, Term, ATTR_BOLD, ATTR_REV, ATTR_SPACER, ATTR_WIDE, CSPEC_DEF_FG,
+    MARK_PROMPT, SB_CAP,
 };
 
 /// Every grid the fonts and bars give, from 45x9 to 80x24.
@@ -641,12 +642,23 @@ fn reverse_video_does_not_reach_blanks() {
 /// ECMA-48 8.3.117: an SGR takes as many parameters as it is given, and xterm takes 30.
 /// This one sets three RGB colours and some styles, as TUIs do.
 #[test]
-#[ignore = "BUG(parser): a CSI is cut after 63 bytes and still runs, term.rs:155"]
 fn a_long_sgr_is_used_whole() {
     let sgr = "0;38;2;255;255;255;48;2;128;128;128;58;2;200;200;200;1;3;4;9;53;38;5;196";
     let mut t = Term::new(53, 12);
     t.feed(format!("\x1b[{sgr}mX").as_bytes());
     assert_eq!(t.grid[0][0].fg, cspec_idx(196), "{}", snapshot(&t));
+}
+
+/// No source says what a terminal does past its limit. Part of a sequence can mean something
+/// else, so none of it runs.
+#[test]
+fn a_csi_past_the_limit_is_ignored_whole() {
+    // 85 parameters in 256 bytes, then one byte more.
+    for (extra, fg) in [("", cspec_idx(1)), ("0", CSPEC_DEF_FG)] {
+        let mut t = Term::new(53, 12);
+        t.feed(format!("\x1b[{}{extra}31mX", "01;".repeat(84) + "1;").as_bytes());
+        assert_eq!((text(&t, 0), t.grid[0][0].fg), ("X".into(), fg), "{extra:?}");
+    }
 }
 
 // Margins and origin mode.

@@ -118,6 +118,8 @@ enum State {
     /// more: no such sequence is known.
     EscInter(u8),
     Csi,
+    /// A CSI longer than `CSI_MAX`, up to its final byte. Part of one must not run.
+    CsiIgnore,
     Osc,
     OscEsc,
     /// After `ESC P`: the DCS parameters, up to the byte that names the string.
@@ -151,7 +153,7 @@ pub struct Colors {
 /// Colours in the xterm palette, and sixel colour registers.
 pub const PALETTE: usize = 256; // not-a-panel-dimension
 
-const CSI_MAX: usize = 63;
+const CSI_MAX: usize = 256; // not-a-panel-dimension
 const DCS_HEAD_MAX: usize = 32;
 const TCAP_MAX: usize = 512;
 const OSC_MAX: usize = 159;
@@ -1515,6 +1517,14 @@ impl Term {
                     self.state = State::Ground;
                 } else if self.csi.len() < CSI_MAX {
                     self.csi.push(b);
+                } else {
+                    self.state = State::CsiIgnore;
+                }
+                return;
+            }
+            State::CsiIgnore => {
+                if (0x40..=0x7E).contains(&b) {
+                    self.state = State::Ground;
                 }
                 return;
             }
@@ -1653,11 +1663,11 @@ pub fn trimmed_len(row: &[Cell], max_c: usize) -> usize {
 }
 
 /// CSI parameters: numbers split by `;` or `:`, an empty field is 0, a trailing
-/// separator adds nothing, other bytes are skipped; at most 16.
+/// separator adds nothing, other bytes are skipped. `CSI_MAX` limits their number.
 fn parse_params(s: &[u8]) -> Vec<i32> {
     let mut out = Vec::new();
     let mut i = 0;
-    while i < s.len() && out.len() < 16 {
+    while i < s.len() {
         if s[i].is_ascii_digit() {
             let mut v: i64 = 0;
             while i < s.len() && s[i].is_ascii_digit() {
@@ -1680,7 +1690,7 @@ fn parse_params(s: &[u8]) -> Vec<i32> {
 
 /// SGR parameters: `;` splits parameters and `:` splits one into sub-parameters
 /// (`4:3`, `38:2::r:g:b`). An empty field is 0, and a trailing `;` adds nothing.
-/// Every parameter has at least one number; at most 32 parameters.
+/// Every parameter has at least one number. `CSI_MAX` limits how many there are.
 fn sgr_params(s: &[u8]) -> Vec<Vec<i32>> {
     let mut out: Vec<Vec<i32>> = vec![Vec::new()];
     let mut cur: Option<i64> = None;
@@ -1695,9 +1705,6 @@ fn sgr_params(s: &[u8]) -> Vec<Vec<i32>> {
             }
             b';' => {
                 out.last_mut().expect("never empty").push(cur.take().unwrap_or(0) as i32);
-                if out.len() >= 32 {
-                    return out;
-                }
                 out.push(Vec::new());
             }
             _ => {}
