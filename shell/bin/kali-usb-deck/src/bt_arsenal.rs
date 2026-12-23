@@ -5,7 +5,7 @@ use std::time::{Duration, Instant};
 
 use flipctl_app::{heading, item, pair, redraw, rule, text, App, Key, Page, Ui};
 
-use crate::stealth;
+use crate::passive;
 
 // ── Bluetooth & BLE Manager (`--bt-deck`) ──────────────────────────────────
 
@@ -36,7 +36,7 @@ enum Job {
 }
 
 impl Job {
-    /// Whether it puts the radio on the air, which Stealth Mode forbids.
+    /// Whether it puts the radio on the air, which Passive forbids.
     fn transmits(&self) -> bool {
         matches!(self, Job::PowerOn | Job::Scan | Job::Connect(_) | Job::Pair(_))
     }
@@ -80,10 +80,10 @@ impl Job {
         }
     }
 
-    /// Run its commands. False when Stealth Mode, asked before each one, stopped it.
-    fn run(&self, stealth: &dyn Fn() -> bool, run: &mut dyn FnMut(&[&str])) -> bool {
+    /// Run its commands. False when Passive, asked before each one, stopped it.
+    fn run(&self, passive: &dyn Fn() -> bool, run: &mut dyn FnMut(&[&str])) -> bool {
         for command in self.commands() {
-            if self.transmits() && stealth() {
+            if self.transmits() && passive() {
                 return false;
             }
             run(&command);
@@ -110,7 +110,7 @@ pub struct BtArsenal {
     note: String,
     radio: Arc<Mutex<Radio>>,
     worker: Sender<Job>,
-    stealth: fn() -> bool,
+    passive: fn() -> bool,
 }
 
 impl BtArsenal {
@@ -118,14 +118,14 @@ impl BtArsenal {
     /// for none of it.
     pub fn new() -> Self {
         let (worker, jobs) = channel();
-        let mut app = Self::with(worker, stealth::active);
+        let mut app = Self::with(worker, passive::active);
         let radio = Arc::clone(&app.radio);
         std::thread::spawn(move || work(&jobs, &radio));
         app.start(Job::Refresh);
         app
     }
 
-    fn with(worker: Sender<Job>, stealth: fn() -> bool) -> Self {
+    fn with(worker: Sender<Job>, passive: fn() -> bool) -> Self {
         Self {
             powered: None,
             devices: Vec::new(),
@@ -133,14 +133,14 @@ impl BtArsenal {
             note: String::new(),
             radio: Arc::default(),
             worker,
-            stealth,
+            passive,
         }
     }
 
-    /// Queue a job, unless it is waiting already or Stealth Mode forbids it.
+    /// Queue a job, unless it is waiting already or Passive forbids it.
     fn start(&mut self, job: Job) {
-        if job.transmits() && (self.stealth)() {
-            self.note = stealth::WHY.into();
+        if job.transmits() && (self.passive)() {
+            self.note = passive::WHY.into();
             return;
         }
         let Ok(mut radio) = self.radio.lock() else { return };
@@ -245,7 +245,7 @@ impl App for BtArsenal {
 
         let state = self.doing().unwrap_or(match self.powered {
             Some(true) => "ON",
-            Some(false) if (self.stealth)() => stealth::LOCKED,
+            Some(false) if (self.passive)() => passive::LOCKED,
             Some(false) => "OFF",
             None => "READING..",
         });
@@ -272,8 +272,8 @@ impl App for BtArsenal {
     }
 
     fn buttons(&self) -> [&str; 5] {
-        let locked = (self.stealth)();
-        let active = |label| if locked { stealth::LOCKED } else { label };
+        let locked = (self.passive)();
+        let active = |label| if locked { passive::LOCKED } else { label };
         if let Some(d) = self.opened() {
             let link = if d.connected { "Disconn" } else { active("Connect") };
             return ["Back", "Refresh", active("Pair"), "Remove", link];
@@ -326,14 +326,14 @@ impl App for BtArsenal {
 /// The worker: each job as it comes, then the adapter read again. Ends with the app.
 fn work(jobs: &Receiver<Job>, radio: &Mutex<Radio>) {
     for job in jobs {
-        let stop = || job.transmits() && stealth::active();
-        let done = job.run(&stealth::active, &mut |command| run_command(command, &stop)) && !stop();
+        let stop = || job.transmits() && passive::active();
+        let done = job.run(&passive::active, &mut |command| run_command(command, &stop)) && !stop();
         let found = read_bt_snapshot();
         if let Ok(mut radio) = radio.lock() {
             radio.jobs.remove(0);
             radio.found = Some(found);
             if !done {
-                radio.note = Some(stealth::WHY.into());
+                radio.note = Some(passive::WHY.into());
             }
         }
         redraw();
@@ -416,9 +416,9 @@ mod tests {
 
     const MAC: &str = "AA:BB:CC:DD:EE:01";
 
-    fn app(stealth: fn() -> bool, connected: bool) -> (BtArsenal, Receiver<Job>) {
+    fn app(passive: fn() -> bool, connected: bool) -> (BtArsenal, Receiver<Job>) {
         let (worker, jobs) = channel();
-        let mut app = BtArsenal::with(worker, stealth);
+        let mut app = BtArsenal::with(worker, passive);
         app.powered = Some(false);
         app.devices = vec![BtDevice {
             mac: MAC.into(),
@@ -432,13 +432,13 @@ mod tests {
     }
 
     #[test]
-    fn stealth_mode_keeps_the_radio_off_the_air() {
+    fn passive_keeps_the_radio_off_the_air() {
         let mut ui = Ui::default();
         let (mut app, jobs) = app(|| true, false);
         assert_eq!(app.buttons(), ["Close", "Info", "[LOCKED]", "SaveLog", "[LOCKED]"]);
         for key in [Key::Run, Key::Power, Key::Ok] {
             assert!(app.key(key, &mut ui));
-            assert_eq!(app.note, stealth::WHY);
+            assert_eq!(app.note, passive::WHY);
         }
         app.detail = Some(MAC.into());
         assert_eq!(app.buttons(), ["Back", "Refresh", "[LOCKED]", "Remove", "[LOCKED]"]);
@@ -473,7 +473,7 @@ mod tests {
     }
 
     #[test]
-    fn stealth_mode_turned_on_during_a_job_stops_it() {
+    fn passive_turned_on_during_a_job_stops_it() {
         let ran = std::cell::RefCell::new(Vec::new());
         let mut run = |command: &[&str]| ran.borrow_mut().push(command.join(" "));
         assert!(!Job::Scan.run(&|| ran.borrow().len() >= 2, &mut run));
@@ -482,7 +482,7 @@ mod tests {
             ["rfkill unblock bluetooth", "sudo -n systemctl start bluetooth"]
         );
         assert!(Job::PowerOff.run(&|| true, &mut |_| {}));
-        assert!(!Job::PowerOn.run(&|| true, &mut |_| panic!("ran under Stealth Mode")));
+        assert!(!Job::PowerOn.run(&|| true, &mut |_| panic!("ran under Passive")));
     }
 
     #[test]

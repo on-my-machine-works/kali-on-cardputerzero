@@ -21,7 +21,7 @@ use std::time::Duration;
 use zbus::zvariant::{ObjectPath, OwnedObjectPath, OwnedValue, Value};
 use zbus::{interface, Connection, Proxy};
 
-use crate::stealth;
+use crate::passive;
 
 /// Where this app's objects live on the bus.
 const ROOT: &str = "/flipctl/hid";
@@ -363,10 +363,10 @@ fn run(rx: Receiver<Vec<u8>>, state: Arc<Mutex<String>>, subscribed: Arc<Mutex<b
         eprintln!("usb-keyboard-touchpad: Bluetooth: {why}");
         set("failed");
     };
-    // Stealth Mode allows no advertisement. The claim is what powers the radio, so it
+    // Passive allows no advertisement. The claim is what powers the radio, so it
     // is asked before that, before advertising, and for as long as this runs.
-    if stealth::active() {
-        return set(stealth::LOCKED);
+    if passive::active() {
+        return set(passive::LOCKED);
     }
     // Held for as long as the thread runs: closing it gives the radio back
     let _claim = match flipctl_app::claim("bt-hid") {
@@ -377,15 +377,15 @@ fn run(rx: Receiver<Vec<u8>>, state: Arc<Mutex<String>>, subscribed: Arc<Mutex<b
         Ok(c) => c,
         Err(e) => return fail(format!("D-Bus: {e}")),
     };
-    if stealth::active() {
-        return set(stealth::LOCKED);
+    if passive::active() {
+        return set(passive::LOCKED);
     }
     if let Err(e) = zbus::block_on(register(&conn)) {
         zbus::block_on(unregister(&conn));
         return fail(format!("BlueZ: {e}"));
     }
     set("ready");
-    while !stealth::active() {
+    while !passive::active() {
         match rx.recv_timeout(Duration::from_millis(500)) {
             Ok(report) => {
                 let Some((&id, body)) = report.split_first() else { continue };
@@ -398,7 +398,7 @@ fn run(rx: Receiver<Vec<u8>>, state: Arc<Mutex<String>>, subscribed: Arc<Mutex<b
         }
     }
     zbus::block_on(unregister(&conn));
-    set(if stealth::active() { stealth::LOCKED } else { "idle" });
+    set(if passive::active() { passive::LOCKED } else { "idle" });
 }
 
 #[cfg(test)]

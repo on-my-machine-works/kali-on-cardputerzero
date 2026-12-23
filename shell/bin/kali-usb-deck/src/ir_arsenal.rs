@@ -6,6 +6,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use crate::net_util::*;
+use crate::passive;
 use flipctl_app::{heading, item, pair, redraw, rule, text, App, Item, Key, Page, Row, Ui};
 
 // ── LIRC Infrared Remote & Learner (`--ir-deck`) ───────────────────────────
@@ -28,6 +29,7 @@ pub struct IrArsenal {
     reload: Arc<Mutex<bool>>,
     tx_dev: Option<String>,
     rx_dev: Option<String>,
+    passive: fn() -> bool,
 }
 
 impl IrArsenal {
@@ -42,6 +44,7 @@ impl IrArsenal {
             reload: Arc::new(Mutex::new(false)),
             tx_dev,
             rx_dev,
+            passive: passive::active,
         };
         app.rescan();
         app
@@ -65,6 +68,12 @@ impl IrArsenal {
     }
 
     fn send_signal(&mut self, idx: usize) {
+        if (self.passive)() {
+            if let Ok(mut m) = self.status_msg.lock() {
+                *m = "Passive: TX locked".into();
+            }
+            return;
+        }
         if self.busy.lock().map(|b| *b).unwrap_or(false) {
             return;
         }
@@ -197,7 +206,9 @@ impl App for IrArsenal {
         if busy {
             ["Close", "Wait..", "", "", ""]
         } else {
-            ["Close", "Learn", "Next.ir", "Reload", "Send"]
+            // Learning only receives.
+            let send = if (self.passive)() { passive::LOCKED } else { "Send" };
+            ["Close", "Learn", "Next.ir", "Reload", send]
         }
     }
 
@@ -635,4 +646,32 @@ pub(crate) fn parse_flipper_ir(text: &str) -> Vec<IrSignal> {
         }
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn passive_locks_send_and_keeps_learn() {
+        let mut app = IrArsenal::new();
+        app.signals = vec![IrSignal {
+            name: "Power".into(),
+            carrier_hz: 38_000,
+            duty_cycle: 33,
+            pulses: vec![9000, 4500],
+            label: "NEC".into(),
+        }];
+        // A node that does not exist, so nothing can leave this computer.
+        app.tx_dev = Some("/nonexistent/lirc0".into());
+        app.passive = || true;
+        assert_eq!(app.buttons(), ["Close", "Learn", "Next.ir", "Reload", passive::LOCKED]);
+        let mut ui = Ui::default();
+        assert!(app.key(Key::Run, &mut ui));
+        assert_eq!(*app.status_msg.lock().unwrap(), "Passive: TX locked");
+        assert!(!*app.busy.lock().unwrap());
+
+        app.passive = || false;
+        assert_eq!(app.buttons()[4], "Send");
+    }
 }

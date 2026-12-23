@@ -24,13 +24,13 @@ use slint::ComponentHandle;
 use self::bt::Bluetooth;
 use self::usb::Usb;
 use crate::flipctl_pages::{BtHidWindow, FlipperTheme, PanelStatus};
-use crate::stealth;
+use crate::passive;
 use crate::usb_arsenal::UsbArsenal;
 
 const TAP: Duration = Duration::from_millis(250);
 const TAP_TRAVEL: i32 = 40;
 const MOUSE_STEP: i8 = 14;
-/// How often Stealth Mode and what a USB connection would stop are looked at.
+/// How often Passive and what a USB connection would stop are looked at.
 const LOOK: Duration = Duration::from_secs(1);
 const IDLE: &str = "idle";
 const FAILED: &str = "failed";
@@ -64,7 +64,7 @@ struct State {
     /// What connecting over USB-C would stop, for the page to say first.
     pauses: String,
     looked: Instant,
-    stealth: fn() -> bool,
+    passive: fn() -> bool,
 }
 
 /// What the `hid` claim takes away for as long as it is held.
@@ -105,7 +105,7 @@ impl State {
             last_sent: PRESS_ENTER.into(),
             pauses: pauses_now(),
             looked: Instant::now(),
-            stealth: stealth::active,
+            passive: passive::active,
         }
     }
 
@@ -115,7 +115,7 @@ impl State {
     }
 
     fn locked(&self) -> bool {
-        self.link == Link::Bluetooth && (self.stealth)()
+        self.link == Link::Bluetooth && (self.passive)()
     }
 
     /// Let go of the host. Closing the claim puts the USB network, the 5V power and
@@ -134,7 +134,7 @@ impl State {
             return;
         }
         if self.locked() {
-            self.release(stealth::LOCKED, stealth::WHY);
+            self.release(passive::LOCKED, passive::WHY);
             return;
         }
         match self.link {
@@ -156,7 +156,7 @@ impl State {
     fn buttons(&self) -> [&'static str; 5] {
         let connect = match (self.live(), self.locked()) {
             (true, _) => "",
-            (false, true) => stealth::LOCKED,
+            (false, true) => passive::LOCKED,
             (false, false) => "Connect",
         };
         let mode = if self.to_host { "Keys" } else { "Mouse" };
@@ -167,7 +167,7 @@ impl State {
     fn hint(&self) -> &str {
         match (self.live(), self.link) {
             (false, Link::Usb) => &self.pauses,
-            (false, Link::Bluetooth) if self.locked() => "Off while Stealth Mode is on",
+            (false, Link::Bluetooth) if self.locked() => "Off while Passive is on",
             (false, Link::Bluetooth) => "Visible to nearby devices while open",
             (true, _) if self.to_host => "Arrows move, Enter clicks, 5/7 volume",
             (true, _) => "",
@@ -188,7 +188,7 @@ impl State {
         self.link = if self.link == Link::Usb { Link::Bluetooth } else { Link::Usb };
         self.pauses = pauses_now();
         if self.locked() {
-            self.release(stealth::LOCKED, stealth::WHY);
+            self.release(passive::LOCKED, passive::WHY);
         } else {
             self.release(IDLE, PRESS_ENTER);
         }
@@ -368,15 +368,15 @@ impl State {
         false
     }
 
-    /// Once a second: end a Bluetooth connection when Stealth Mode comes on, and
+    /// Once a second: end a Bluetooth connection when Passive comes on, and
     /// unlock the page when it goes off. True when the page changed.
     fn look(&mut self) -> bool {
         let locked = self.locked();
-        if locked && (self.live() || self.state != stealth::LOCKED) {
-            self.release(stealth::LOCKED, stealth::WHY);
+        if locked && (self.live() || self.state != passive::LOCKED) {
+            self.release(passive::LOCKED, passive::WHY);
             return true;
         }
-        if !locked && self.state == stealth::LOCKED {
+        if !locked && self.state == passive::LOCKED {
             self.release(IDLE, PRESS_ENTER);
             return true;
         }
@@ -546,8 +546,8 @@ mod tests {
         frame
     }
 
-    fn idle(stealth: fn() -> bool) -> State {
-        State { stealth, port: "USB-C1".into(), ..State::new() }
+    fn idle(passive: fn() -> bool) -> State {
+        State { passive, port: "USB-C1".into(), ..State::new() }
     }
 
     #[test]
@@ -593,12 +593,12 @@ mod tests {
     }
 
     #[test]
-    fn stealth_mode_never_starts_bluetooth() {
+    fn passive_never_starts_bluetooth() {
         let mut s = idle(|| true);
         assert_eq!(s.buttons()[1], "Connect", "USB-C is not a radio");
         assert!(s.handle_typed(TypedEvent::F8));
         assert_eq!(s.buttons(), ["Close", "[LOCKED]", "Mouse", "", "USB"]);
-        assert_eq!((s.state.as_str(), s.last_sent.as_str()), (stealth::LOCKED, stealth::WHY));
+        assert_eq!((s.state.as_str(), s.last_sent.as_str()), (passive::LOCKED, passive::WHY));
         for typed in [TypedEvent::Enter, TypedEvent::F5] {
             assert!(s.handle_typed(typed));
             assert!(!s.live());
@@ -606,12 +606,12 @@ mod tests {
         assert!(key(&mut s, Key::View, true));
         assert!(!s.live());
         shot(&s);
-        s.stealth = || false;
+        s.passive = || false;
         assert!(s.look());
         assert_eq!((s.state.as_str(), s.last_sent.as_str()), (IDLE, PRESS_ENTER));
-        s.stealth = || true;
+        s.passive = || true;
         assert!(s.look(), "coming on, it ends what Bluetooth was doing");
-        assert_eq!(s.state, stealth::LOCKED);
+        assert_eq!(s.state, passive::LOCKED);
     }
 
     #[test]

@@ -8,7 +8,7 @@ mod bt_hid;
 mod forward;
 mod ir_arsenal;
 mod net_util;
-mod stealth;
+mod passive;
 mod sysmon;
 mod usb_arsenal;
 
