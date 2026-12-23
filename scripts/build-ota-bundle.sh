@@ -446,7 +446,7 @@ Version: ${SONAME_VER}-3
 Section: libs
 Priority: optional
 Architecture: arm64
-Maintainer: Kali Cyberdeck Edition <noreply@kali.org>
+Maintainer: Lwrless <Lwrless@users.noreply.github.com>
 Depends: libc6, libdw1t64, libgcc-s1, libgnutls30t64, liblttng-ust1t64, libstdc++6, libudev1, libyaml-0-2
 Provides: libcamera${ABI_XY} (= ${SONAME_VER}), libcamera0.8 (= 0.8.0), libcamera0.7 (= 0.7.2), libcamera-ipa (= ${SONAME_VER}), librpicam-app1 (= 1.15.0), rpicam-apps-core (= 1.15.0), rpicam-apps-lite (= 1.15.0), libcamera-apps-lite (= 1.15.0)
 Description: Isolated Raspberry Pi libcamera & rpicam-apps runtime virtual provider

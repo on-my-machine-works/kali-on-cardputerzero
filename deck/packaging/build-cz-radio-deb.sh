@@ -258,12 +258,12 @@ Section: hamradio
 Priority: optional
 Architecture: arm64
 Installed-Size: ${installed_kb}
-Maintainer: Kali Cyberdeck Edition <noreply@kali.org>
+Maintainer: Lwrless <Lwrless@users.noreply.github.com>
 Depends: libc6, libgcc-s1, rtl-sdr, rtl-433
 Description: Handheld RTL-SDR receiver and spectrum micro-app for CardputerZero
  Provides a 320x170 Wayland interface with three RTL2832U receiver presets:
  ISM sensor sniffer (rtl_433), bounded spectrum sweep bar (rtl_power),
- and USB-gadget-first IQ server (rtl_tcp) with Stealth Mode LAN gating.
+ and USB-gadget-first IQ server (rtl_tcp) that Passive locks on the LAN.
  Includes non-conflicting DVB blacklist and udev rules for stock Debian.
 EOF
 
