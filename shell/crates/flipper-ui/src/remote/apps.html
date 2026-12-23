@@ -501,7 +501,7 @@ function grouped(list, apps, filtering, make) {
     head.append(caret, n);
     head.addEventListener('click', () => {
       if (folded[list].has(f)) folded[list].delete(f); else folded[list].add(f);
-      render();
+      draw[list]();
     });
     rows.push(head);
     if (open) {
@@ -520,7 +520,17 @@ function grouped(list, apps, filtering, make) {
 // whole pixels so the pixel art stays sharp, and inked in the page's text colour,
 // since an icon is only a shape. The slot is kept for an app without one, so the
 // names down the list stay in line.
+//
+// Kept once made, and moved to the new row on a redraw: making it again would fetch
+// it again, and the whole column would blink.
+const icons = new Map();
 function icon(app) {
+  const id = idOf(app) + ' ' + app.icon;
+  if (!icons.has(id)) icons.set(id, makeIcon(app));
+  return icons.get(id);
+}
+
+function makeIcon(app) {
   if (app.package !== undefined) {
     const img = document.createElement('img');
     img.className = 'icon';
