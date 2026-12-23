@@ -46,7 +46,7 @@ defaults:
   - scope:
       path: docs/controls.md
     values:
-      description: The CardputerZero keymap, built-in menus, M5 Launcher, and App Manager for M5 and Flipper apps in Kali Cyberdeck Edition.
+      description: The CardputerZero keymap, built-in menus, text editor, M5 Launcher, and App Manager for M5 and Flipper apps in Kali Cyberdeck Edition.
   - scope:
       path: docs/terminal.md
     values:
@@ -59,6 +59,10 @@ defaults:
       path: docs/vault.md
     values:
       description: Encrypt captures on the CardputerZero with the cz-vault storage vault, keep it on a USB drive, and set an emergency wipe PIN.
+  - scope:
+      path: docs/camera.md
+    values:
+      description: Take inspection photos, scan QR codes and barcodes, and send small files to a phone as QR codes with the CardputerZero.
   - scope:
       path: docs/updates.md
     values:

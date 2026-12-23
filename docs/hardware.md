@@ -23,23 +23,9 @@ Board support combines [Raspberry Pi Linux](https://github.com/raspberrypi/linux
 | **USB OTG + Power Mux** | `dwc2` USB 2.0 OTG + `M5IOE1` (`0x4f` I2C1) | `m5ioe1.ko`, `libcomposite`, `/sys/class/leds/{ext_usb_gpio_fun,ext_5v_out,grove_5v_out,grove_fun}` | `USB Arsenal`, `cz-usb-gadget` / `cz-flipper-gadget`, `cz-badusb`, `umtprd` MTP, `czctl` 5V/mux toggles |
 | **14-Pin Cap & Grove** | SPI0 (`CS1` + `GPIO22` `CS2`), mini UART (`/dev/ttyS0` on `GPIO14`/`GPIO15`), I2C1, GPIO + PWM | `gpio-forwarder.ko`, `spi0-spidev2-gpio22-overlay.dtbo`, `raspi-utils-dt`, [`pigpio`](https://github.com/joan2937/pigpio) (`pigpiod`) | LoRa `SX1262` + `ATGM336H` GNSS (`gpsd.socket` on `/dev/ttyS0`), `CC1101` Sub-GHz + NFC (`libnfc`, `mfoc`, `mfcuk`) |
 
-## QR Scanner
+## Camera and QR Scanner
 
-The camera scanner (`cz-qr-scan`) has these modes and limits:
-
-- **Standard mode** is the default. The target is 30 FPS. The sensor combines each 2×2 block of pixels.
-- **High-resolution mode** (`--hi-res`) has a target of 15 FPS. It reads all 3280×2464 pixels, so the 2× zoom keeps the full detail. Tunnel scans (`--tunnel-only`) use this mode, unless you add `--fast`. If the camera memory is not sufficient, the scanner uses the standard mode.
-- **Formats**: By default, the scanner reads QR, EAN-13, UPC-A, Code 128, and Code 39. With `--all-barcodes`, it reads all the formats that `zbar` knows. Wi-Fi and tunnel scans read only QR codes.
-- **Range**: The lens has a fixed focus. It is sharp at about 40–50 cm.
-
-## Field Camera
-
-[`Field Camera`](controls.md#field-camera) (`cz-deck --camera`) starts `cz-camera-engine` for the sensor, the JPEG files, and the barcodes. Nothing runs when the app is closed.
-
-- The 188×141 viewfinder preserves the picture’s proportions. At full resolution, `1X` uses all 3280×2464 pixels, `2X` the middle 1640×1232, and `4X` the middle 820×616. In Review, `1:1` maps one photo pixel to one screen pixel.
-- **Camera memory**: the camera and the HDMI desktop share 64 MiB of CMA memory. When full resolution is unavailable, `2 MP` under **Zoom** indicates a 1640×1232 sensor mode. Zoom crops that smaller frame.
-- **One app at a time**: if another app uses the camera, `Field Camera` shows `Camera busy` and tries again each second. It releases the camera when another app is in front, or when the screen is off.
-- **Sound**: voice memos are mono Opus files at 16 kHz. The app reads the headphone switch of the `ES8389` codec (`GPIO17`) before and during playback, and disables the speaker amplifier (`GPIO24`) before starting audio. Playback requires a confirmed headphone connection and speaker mute.
+For the camera modes, the memory that they use, and the barcode formats, see [Camera and QR Codes](camera.md#camera-details).
 
 ## Hardware Video
 

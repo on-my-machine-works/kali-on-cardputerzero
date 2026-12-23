@@ -9,7 +9,8 @@ These pages explain how to install, use, and build Kali Linux Cyberdeck Edition 
 ## Use the Device
 
 - [Install and First Boot](install.md): install from Stock CardputerZero OS with no PC, or flash the image from a computer.
-- [Controls, Menus and App Stores](controls.md): the keymap, the built-in menus, the Field Camera, the QR Scanner, the M5 Launcher, and the `App Manager`.
+- [Controls, Menus and App Stores](controls.md): the keymap, the built-in menus, the text editor, the M5 Launcher, and the `App Manager`.
+- [Camera and QR Codes](camera.md): the Field Camera, the QR Scanner, and `QR Ferry`.
 - [Terminal, Sessions and Web Browser](terminal.md): scrollback, sessions, `DECK` mode, the `ov` pager, `tldr` pages, pictures, and the Chawan web browser.
 - [Web KVM in a Browser](web-kvm.md): the device, the Kali desktop, and the App Deck in a browser on a computer or phone.
 - [Security: Device Lock, Stealth Mode and Web KVM](security.md): the device lock, login password, SSH keys, `sudo`, one-step hardening, Stealth Mode, and the Web KVM PIN.
@@ -22,7 +23,7 @@ These pages explain how to install, use, and build Kali Linux Cyberdeck Edition 
 - [Hotspot and Network Sharing](sharing.md): share Ethernet as a Wi-Fi hotspot, or share Wi-Fi with a wired device on `lan0`.
 - [Proxy, Tunnel and VPN](tunnel.md): six `cz-tunnel` scenes for proxies and VPNs, the `px` command wrapper, and profile import.
 - [Kali Desktop over HDMI or VNC](desktop.md): the on-demand Sway desktop, and how to drive it from the CardputerZero keyboard.
-- [Hardware Support](hardware.md): the chip, driver, and tools for each part, camera limits, notes on the ports, [Cap and 14-pin header settings](hardware.md#14-pin-header-and-caps), and measured battery life.
+- [Hardware Support](hardware.md): the chip, driver, and tools for each part, hardware video, notes on the ports, [Cap and 14-pin header settings](hardware.md#14-pin-header-and-caps), and measured battery life.
 - [Flipper Zero Unleashed](flipper-zero-unleashed.md): the experimental Flipper Zero system emulator and its hardware bridges.
 
 ## Develop
