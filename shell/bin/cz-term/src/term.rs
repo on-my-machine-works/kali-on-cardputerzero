@@ -233,6 +233,8 @@ pub struct Term {
     /// Tab stops, bit 0 for the first column. A resize keeps them, and new columns have the
     /// default ones.
     tabs: u128,
+    /// IRM: a new character moves the rest of the row to the right.
+    insert: bool,
     /// Mode 45: BS and CUB go back over a soft wrap.
     reverse_wrap: bool,
     /// DECOM: rows count from the top margin, and the cursor stays inside the margins.
@@ -311,6 +313,7 @@ impl Term {
             app_cursor: false,
             autowrap: true,
             tabs: DEFAULT_TABS,
+            insert: false,
             reverse_wrap: false,
             origin: false,
             wrap_pending: false,
@@ -573,6 +576,7 @@ impl Term {
         self.cursor_vis = true;
         self.app_cursor = false;
         self.autowrap = true;
+        self.insert = false;
         self.reverse_wrap = false;
         self.origin = false;
         self.g0_acs = false;
@@ -649,6 +653,15 @@ impl Term {
         }
     }
 
+    /// Moves the cells from the cursor on `n` columns to the right. The old text stays in the
+    /// first `n` cells.
+    fn shift_right(&mut self, n: usize) {
+        let (cy, cx, cols) = (self.cy, self.cx, self.cols);
+        self.split_wide(cy, cx);
+        self.split_wide(cy, cols - n);
+        self.grid[cy].copy_within(cx..cols - n, cx + n);
+    }
+
     fn wrap_now(&mut self) {
         self.cx = 0;
         // On the last row, below the region, there is no next row for the line to go on in.
@@ -693,6 +706,10 @@ impl Term {
             }
         }
         let (cy, cx) = (self.cy.min(MAX_ROWS - 1), self.cx.min(MAX_COLS - 1));
+        if self.insert {
+            self.shift_right(width);
+            self.grid[cy][cx..cx + width].fill(Cell::BLANK);
+        }
         self.break_wide(cy, cx);
         let attr = if width == 2 { self.cur_attr | ATTR_WIDE } else { self.cur_attr };
         self.grid[cy][cx] = Cell { ch: cp, fg: self.cur_fg, bg: self.cur_bg, attr, img: 0 };
@@ -1304,9 +1321,7 @@ impl Term {
                 let cx = self.cx.min(cols - 1);
                 let n = p0.min(cols - cx);
                 let cy = self.cy;
-                self.split_wide(cy, cx);
-                self.split_wide(cy, cols - n);
-                self.grid[cy].copy_within(cx..cols - n, cx + n);
+                self.shift_right(n);
                 self.clear_region(cy, cx, cy, cx + n - 1);
                 self.wrap_pending = false;
             }
@@ -1335,6 +1350,7 @@ impl Term {
             b's' => self.save_cursor(),
             b'u' => self.restore_cursor(),
             b'm' => self.sgr(buf),
+            b'h' | b'l' if params.contains(&4) => self.insert = fin == b'h',
             b'n' => {
                 if params.first() == Some(&6) {
                     let rep =

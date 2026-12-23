@@ -4,9 +4,6 @@
 
 # Bugs. Each has a test in spec_probes.rs that shows it with few bytes.
 
-# No insert mode: insert_mode_moves_the_rest_of_the_row
-SMTests.test_SM_IRM
-
 # Not supported, and the terminal does not say that it is (DA1 reports a VT220).
 
 # Line feed mode (LNM). DECALN, which fills the screen first, is missing too.

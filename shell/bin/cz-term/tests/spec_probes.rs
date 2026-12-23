@@ -1287,11 +1287,49 @@ fn rep_repeats_the_last_character() {
 
 /// terminfo `smir` and `rmir`, ECMA-48 7.2.10 IRM: insert mode.
 #[test]
-#[ignore = "BUG(terminfo): insert mode (CSI 4 h) is not supported, term.rs:1167"]
 fn insert_mode_moves_the_rest_of_the_row() {
     let mut t = Term::new(53, 12);
     t.feed(b"abc\r\x1b[4hXY\x1b[4lZ");
     assert_eq!(text(&t, 0), "XYZbc");
+}
+
+/// VT510 IRM: what goes past the last column is lost, and a wide character moves the row by
+/// two. As xterm does it (`InsertChar`), no half of a wide character stays at either edge, and
+/// a pending wrap comes first.
+#[test]
+fn insert_mode_keeps_wide_characters_whole() {
+    let abc = line(53);
+    for (row, op, first, second) in [
+        // Between two characters, then in the middle of one.
+        ("中文c", "\x1b[1;3HX", "中X文c".into(), "next"),
+        ("中文c", "\x1b[1;4HX", "中 X c".into(), "next"),
+        ("abc", "\x1b[1;2H文", "a文bc".into(), "next"),
+        ("中文c", "\x1b[1;2H한", " 한 文c".into(), "next"),
+        // At the right edge the row ends in `z中`, and one column is not enough for it.
+        ("\x1b[1;51Hz中", "\x1b[1;1HX", format!("X{}z", " ".repeat(50)), "next"),
+        (&abc, "\x1b[1;1HX", format!("X{}", &abc[..52]), "next"),
+        (&abc, "\x1b[1;1H文", format!("文{}", &abc[..51]), "next"),
+        // In the last column, with a wrap pending and without, and when it is too small.
+        (&abc, "X", abc.clone(), "Xnext"),
+        (&abc, "文", abc.clone(), "文next"),
+        (&abc, "\x1b[1;53HX", format!("{}X", &abc[..52]), "next"),
+        (&abc, "\x1b[1;53H文", abc[..52].into(), "文next"),
+    ] {
+        let mut t = Term::new(53, 12);
+        t.feed(format!("\x1b[2;1Hnext\x1b[H{row}\x1b[4h{op}").as_bytes());
+        assert_eq!((text(&t, 0), text(&t, 1)), (first, second.into()), "{row:?} {op:?}");
+        wide_pairs(&t).unwrap();
+    }
+}
+
+/// VT510 DECSTR and RIS end insert mode, and CUP does not.
+#[test]
+fn resets_end_insert_mode() {
+    for (op, want) in [("\x1b[H", "Xabc"), ("\x1b[!p\x1b[H", "Xbc"), ("\x1bcabc\r", "Xbc")] {
+        let mut t = Term::new(53, 12);
+        t.feed(format!("abc\x1b[4h{op}X").as_bytes());
+        assert_eq!(text(&t, 0), want, "{op:?}");
+    }
 }
 
 /// terminfo `hts`, `tbc` and `cbt`, ECMA-48 8.3.62, 8.3.154 and 8.3.7: `tabs -4` sets
