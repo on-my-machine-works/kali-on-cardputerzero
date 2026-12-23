@@ -106,7 +106,7 @@ The CardputerZero has a quad-core Cortex-A53 processor and 512 MB of LPDDR2 RAM.
 | Metric | Approximate Value | Notes |
 | :--- | :--- | :--- |
 | Cold power-switch boot | ~10 s to backlight and splash, ~13 s to the live `czctl` UI | About 5 s of VideoCore firmware, then about 8 s of Linux to the first frame |
-| Idle handheld RAM | ~110 MiB used, ~300 MiB available | `czctl` itself holds about 10 MiB |
+| Idle handheld RAM | ~110 MiB used, ~320 MiB available | `czctl` itself holds about 10 MiB |
 | Active Sway desktop RAM | ~150 MiB used | Shared by HDMI, Remote VNC, and the Web KVM `Desktop` page |
 | Installed system (`/`) | 3 to 4 GiB, about 900 packages | Fits 16 GB cards |
 | Boot partition (`/boot/firmware`) | ~110 MiB used of 512 MiB | Kali files sit under `os_prefix=kali/` on Dual-Boot cards |
