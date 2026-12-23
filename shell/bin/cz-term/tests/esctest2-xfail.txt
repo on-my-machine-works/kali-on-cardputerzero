@@ -16,10 +16,6 @@ CUPTests.test_CUP_RespectsOriginMode
 DECSET_DECOM_Tests.test_DECSET_DECOM
 DECSET_DECOM_Tests.test_DECSET_DECOM_DECRQCRA
 
-# One saved cursor for both screens: each_screen_has_its_own_saved_cursor
-DECRCTests.test_SaveRestoreCursor_AltVsMain
-SCORCTests.test_SaveRestoreCursor_AltVsMain
-
 # No DECSTR: decstr_resets_the_margins_the_pen_and_the_cursor
 DECRCTests.test_SaveRestoreCursor_Reset
 SCORCTests.test_SaveRestoreCursor_Reset

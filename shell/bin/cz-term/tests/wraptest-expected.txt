@@ -3,8 +3,7 @@
 # The answer, then "ok" or "xfail" (the terminal gives the other answer: a known bug), then
 # the row. The answers are those of DEC STD-070, the "DEC" column of wraptest's results.txt,
 # but for EL: cz-term follows VTE and kitty there (el0_with_a_wrap_pending_does_nothing in
-# spec_probes.rs). That row is "ok" today although EL erases the last column: wraptest looks
-# at the wrap only.
+# spec_probes.rs).
 
 yes  ok     wrap works
 yes  ok     wrap is deferred
@@ -16,18 +15,18 @@ yes  ok     TAB cancels wrap
 yes  ok     NL cancels wrap
 no   ok     NUL cancels wrap
 no   ok     BEL cancels wrap
-yes  xfail  RI cancels wrap  # ri_goes_up_and_resets_the_wrap
+yes  ok     RI cancels wrap
 no   ok     SGR cancels wrap
 no   ok     SM cancels wrap
 yes  ok     CUP cancels wrap
 yes  ok     CUF cancels wrap
 no   ok     EL cancels wrap
-yes  xfail  ED cancels wrap  # ed0_erases_from_the_last_column_and_resets_the_wrap
-yes  xfail  DCH cancels wrap  # dch_deletes_the_last_column_and_resets_the_wrap
-yes  xfail  ICH cancels wrap  # ich_blanks_the_last_column_and_resets_the_wrap
-yes  xfail  ECH cancels wrap  # ech_erases_the_last_column_and_resets_the_wrap
+yes  ok     ED cancels wrap
+yes  ok     DCH cancels wrap
+yes  ok     ICH cancels wrap
+yes  ok     ECH cancels wrap
 no   ok     CPR cancels wrap
 no   ok     DECSC cancels wrap
-yes  xfail  DECRC restores wrap  # decrc_restores_the_pending_wrap
+yes  ok     DECRC restores wrap
 no   ok     DECRC restores decawm=on
 no   ok     DECRC restores decawm=off
