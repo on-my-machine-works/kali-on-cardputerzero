@@ -11,6 +11,8 @@ use cz_runner::Spec;
 pub const USB_GADGET_IP: &str = "10.55.0.1";
 pub const RTL_TCP_PORT: u16 = 1234;
 const TCP_ESTABLISHED: u8 = 0x01;
+/// With the default of 500, a client on slow Wi-Fi hears a new frequency half a minute late.
+const MAX_QUEUED_BUFFERS: &str = "8";
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct LanEndpoint {
@@ -91,14 +93,19 @@ impl TcpBind {
 /// Always one address, never `0.0.0.0`.
 pub fn tcp_spec(dev_idx: usize, bind: TcpBind, endpoints: &NetEndpoints) -> Spec {
     let ip = bind.ip_string(endpoints);
-    Spec::new("rtl_tcp")
+    // Into a pipe, `rtl_tcp` holds back "listening" until 4 KiB are full.
+    Spec::new("stdbuf")
         .args([
+            "-oL",
+            "rtl_tcp",
             "-d",
             &dev_idx.to_string(),
             "-a",
             &ip,
             "-p",
             &RTL_TCP_PORT.to_string(),
+            "-n",
+            MAX_QUEUED_BUFFERS,
         ])
         .fixture("radio/rtl_tcp.log")
 }
@@ -225,6 +232,10 @@ impl TcpClientState {
     }
 }
 
+pub fn is_queue_line(line: &str) -> bool {
+    line.starts_with("ll+") || line.starts_with("ll-")
+}
+
 pub fn count_established_clients_in(proc_root: &Path, port: u16) -> u32 {
     ["net/tcp", "net/tcp6"]
         .iter()
@@ -258,6 +269,18 @@ mod tests {
 
         let lan_spec = tcp_spec(0, TcpBind::Lan(0), &eps);
         assert!(lan_spec.display().contains("-a 10.0.20.15"));
+    }
+
+    #[test]
+    fn a_slow_client_never_waits_behind_a_long_queue() {
+        let spec = tcp_spec(0, TcpBind::UsbGadget, &NetEndpoints::default());
+        let queued: u32 = spec.args[spec.args.iter().position(|a| a == "-n").unwrap() + 1]
+            .parse()
+            .unwrap();
+        // 0 is no limit.
+        assert!((1..=16).contains(&queued));
+        assert!(is_queue_line("ll+, now 9") && is_queue_line("ll-, now 8"));
+        assert!(!is_queue_line("set freq 433920000"));
     }
 
     #[test]

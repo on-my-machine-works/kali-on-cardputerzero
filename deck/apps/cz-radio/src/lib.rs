@@ -61,6 +61,7 @@ struct Inner {
     active_job: Option<Job>,
     toast_timer: slint::Timer,
     shown_toast: String,
+    kept_active: bool,
 }
 
 thread_local! {
@@ -118,7 +119,7 @@ impl Inner {
                 }
                 if let Some(t) = &throttle {
                     t.push(line);
-                } else {
+                } else if !tcp::is_queue_line(&line) {
                     post_if_gen(gen, Msg::TcpLine(line));
                 }
             }
@@ -137,7 +138,16 @@ impl Inner {
         self.active_job = Some(job);
     }
 
+    /// czctl freezes a hidden app, and `rtl_tcp` stops when nobody reads its output.
+    fn keep_active(&mut self, active: bool) {
+        if self.kept_active != active {
+            self.kept_active = active;
+            cz_cap::gnss::set_app_background_active(active);
+        }
+    }
+
     fn render(&mut self) {
+        self.keep_active(self.model.running == Some(Preset::Tcp));
         let Some(ui) = self.ui.upgrade() else { return };
         let screen = self.model.render();
         cz_kit::apply_screen!(ui, &screen);
@@ -240,6 +250,7 @@ impl Inner {
                     self.model.apply(Msg::Saved(res), &mut out);
                 }
                 Effect::Quit => {
+                    self.keep_active(false);
                     self.stop_job();
                     cz_kit::shutdown::quit();
                 }
@@ -250,6 +261,7 @@ impl Inner {
 
 impl Drop for Inner {
     fn drop(&mut self) {
+        self.keep_active(false);
         self.stop_job();
     }
 }
@@ -281,6 +293,7 @@ impl App {
                 active_job: None,
                 toast_timer: slint::Timer::default(),
                 shown_toast: String::new(),
+                kept_active: false,
             })
         });
         ui.global::<DeckChrome>()
