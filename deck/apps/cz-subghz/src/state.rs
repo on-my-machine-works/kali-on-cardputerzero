@@ -159,10 +159,10 @@ impl Model {
     }
 
     fn storage_chip(&self) -> Chip {
-        if self.vault_locked() {
-            Chip::new("TMP", Tone::Dim)
-        } else {
-            Chip::new("VAULT", Tone::Ok)
+        match self.loot.as_ref().map(|l| l.mode) {
+            Some(StorageMode::Vault) => Chip::new(StorageMode::Vault.label(), Tone::Ok),
+            Some(mode) => Chip::new(mode.label(), Tone::Dim),
+            None => Chip::new("NO SAVE", Tone::Warn),
         }
     }
 

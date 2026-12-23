@@ -834,10 +834,12 @@ impl Model {
         }
         if self.recording {
             out.push(Chip::new("REC", Tone::Bad));
-        } else if self.vault_locked() {
-            out.push(Chip::new("TMP", Tone::Dim));
         } else {
-            out.push(Chip::new("VAULT", Tone::Ok));
+            out.push(match self.loot.as_ref().map(|l| l.mode) {
+                Some(StorageMode::Vault) => Chip::new(StorageMode::Vault.label(), Tone::Ok),
+                Some(mode) => Chip::new(mode.label(), Tone::Dim),
+                None => Chip::new("NO SAVE", Tone::Warn),
+            });
         }
         out
     }

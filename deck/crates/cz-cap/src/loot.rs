@@ -26,6 +26,32 @@ impl LootDir {
     }
 }
 
+impl StorageMode {
+    pub fn label(self) -> &'static str {
+        match self {
+            StorageMode::Vault => "VAULT",
+            StorageMode::Local => "SD",
+            StorageMode::TmpfsFallback => "TMP",
+        }
+    }
+
+    pub fn describe(self) -> &'static str {
+        match self {
+            StorageMode::Vault => "Vault (encrypted)",
+            StorageMode::Local => "SD card (not encrypted)",
+            StorageMode::TmpfsFallback => "Temp RAM (vault locked)",
+        }
+    }
+
+    pub fn saved(self) -> &'static str {
+        match self {
+            StorageMode::Vault => "Saved to Vault",
+            StorageMode::Local => "Saved to SD card",
+            StorageMode::TmpfsFallback => "Saved to temp RAM",
+        }
+    }
+}
+
 fn current_vault_state() -> cz_hub::vault::State {
     if let Ok(v) = std::env::var("CZ_MOCK_VAULT") {
         match v.trim().to_ascii_lowercase().as_str() {
@@ -164,6 +190,12 @@ mod tests {
         assert_eq!(vault.mode, StorageMode::Vault);
         assert_eq!(vault.banner(), None);
         assert_eq!(vault.path, cap.join("cz-wardrive"));
+
+        assert_eq!(
+            [&local, &vault].map(|d| (d.mode.label(), d.mode.saved())),
+            [("SD", "Saved to SD card"), ("VAULT", "Saved to Vault")],
+            "only an open vault is called one"
+        );
 
         std::env::set_var("CZ_MOCK_VAULT", "locked");
         let fb = resolve("cz-wardrive").unwrap();

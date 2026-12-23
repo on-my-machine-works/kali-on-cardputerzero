@@ -703,13 +703,11 @@ mod gui {
                     }
                     Effect::SaveLoot => match save_loot(&self.model) {
                         Ok((path, dir)) => {
+                            self.model.toast = dir.mode.saved().into();
                             if dir.mode == StorageMode::TmpfsFallback {
-                                self.model.toast = "Saved to temp RAM".into();
                                 self.model.push_log(
                                     "Vault locked: saved in temporary RAM (clears on power-off)",
                                 );
-                            } else {
-                                self.model.toast = "Saved to Vault".into();
                             }
                             self.model.loot = Some(dir);
                             self.model.push_log(format!("saved {}", path.display()));

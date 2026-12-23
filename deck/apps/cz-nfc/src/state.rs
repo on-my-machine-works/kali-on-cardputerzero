@@ -159,10 +159,20 @@ impl Model {
     }
 
     fn storage_chip(&self) -> Chip {
-        if self.vault_locked() {
-            Chip::new("TMP", Tone::Dim)
-        } else {
-            Chip::new("VAULT", Tone::Ok)
+        match self.loot.as_ref().map(|l| l.mode) {
+            Some(StorageMode::Vault) => Chip::new(StorageMode::Vault.label(), Tone::Ok),
+            Some(mode) => Chip::new(mode.label(), Tone::Dim),
+            None => Chip::new("NO SAVE", Tone::Warn),
+        }
+    }
+
+    fn storage_row(&self) -> Kv {
+        match self.loot.as_ref().map(|l| l.mode) {
+            Some(StorageMode::Vault) => {
+                Kv::new("Storage", StorageMode::Vault.describe()).tone(Tone::Ok)
+            }
+            Some(mode) => Kv::new("Storage", mode.describe()).tone(Tone::Dim),
+            None => Kv::new("Storage", "Not available").tone(Tone::Warn),
         }
     }
 
@@ -676,19 +686,7 @@ impl Model {
                                     "Read-only format"
                                 },
                             ),
-                            Kv::new(
-                                "Storage",
-                                if self.vault_locked() {
-                                    "Temp RAM (vault locked)"
-                                } else {
-                                    "Unlocked Vault"
-                                },
-                            )
-                            .tone(if self.vault_locked() {
-                                Tone::Dim
-                            } else {
-                                Tone::Ok
-                            }),
+                            self.storage_row(),
                         ]
                     })
                     .unwrap_or_default();

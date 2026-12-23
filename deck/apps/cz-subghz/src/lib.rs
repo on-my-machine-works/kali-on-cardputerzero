@@ -17,8 +17,7 @@ use std::time::Duration;
 use cz_cap::exit_code_for_msg;
 #[cfg(feature = "gui")]
 use cz_cap::{
-    atomic_write_private, check_preflight, loot, passive_preflight, ExpectedHardware, StorageMode,
-    TxInterlock,
+    atomic_write_private, check_preflight, loot, passive_preflight, ExpectedHardware, TxInterlock,
 };
 #[cfg(feature = "gui")]
 use cz_hub::Hub;
@@ -620,13 +619,8 @@ mod gui {
                     }
                     Effect::SaveSnapshot => match save_snapshot(&self.model) {
                         Ok((path, dir)) => {
-                            let tmp = dir.mode == StorageMode::TmpfsFallback;
+                            self.model.toast = dir.mode.saved().into();
                             self.model.loot = Some(dir);
-                            self.model.toast = if tmp {
-                                "Saved to temp RAM".into()
-                            } else {
-                                "Saved to Vault".into()
-                            };
                             self.model.push_log(format!("saved {}", path.display()));
                         }
                         Err(e) => {
