@@ -456,14 +456,15 @@ function say(text, bad) {
 // where it was found, an offered one where it would go.
 function folderOf(app) {
   if (app.folder !== undefined) return app.folder;
-  return (app.location || '').replace(/^Apps\/?/, '');
+  // A store app also names its package there, which is no folder of its own.
+  return (app.location || '').replace(/^Apps\/?/, '').replace(/^M5 Store \(.*/, 'M5 Store');
 }
 
 // Case-insensitive, and over the folder as well as the name, so "test tools"
 // finds what is filed there and "runtime" finds both of them.
 function matches(app, needle) {
   if (!needle) return true;
-  return [app.name, folderOf(app), app.package, app.code, app.author, app.summary]
+  return [app.name, folderOf(app), app.location, app.package, app.code, app.author, app.summary]
     .concat(app.categories).join(' ').toLowerCase().includes(needle);
 }
 
