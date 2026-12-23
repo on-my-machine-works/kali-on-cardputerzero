@@ -917,7 +917,6 @@ fn soft_wrapped_rows_reflow_and_hard_ones_do_not() {
 /// ECMA-35 13.2: an escape sequence can have intermediate bytes, 02/00 to 02/15, before
 /// its final byte. `ESC % G` (use UTF-8) and `ESC # 8` print nothing of themselves.
 #[test]
-#[ignore = "BUG(parser): the byte after ESC % or ESC # is printed, term.rs:1237"]
 fn escape_sequences_with_an_intermediate_print_nothing() {
     for op in ["\x1b%G", "\x1b%@", "\x1b F", "\x1b#3", "\x1b-A", "\x1b.A"] {
         let mut t = Term::new(53, 12);
@@ -928,7 +927,6 @@ fn escape_sequences_with_an_intermediate_print_nothing() {
 
 /// ECMA-48 8.3.6 CAN, and VT510: CAN and SUB end a sequence that is not complete.
 #[test]
-#[ignore = "BUG(parser): CAN and SUB do not end a CSI, term.rs:1481"]
 fn can_and_sub_end_a_sequence() {
     for end in ["\x18", "\x1a"] {
         let mut t = Term::new(53, 12);
@@ -940,7 +938,6 @@ fn can_and_sub_end_a_sequence() {
 /// STD-070 and VT510: a C0 control inside a sequence runs at once, then the sequence goes
 /// on. vttest checks it too.
 #[test]
-#[ignore = "BUG(parser): C0 controls inside a CSI are dropped, term.rs:1485"]
 fn controls_inside_a_sequence_run() {
     let mut t = Term::new(53, 12);
     t.feed(b"\x1b[1;11H\x1b[2\x08C");
@@ -950,7 +947,6 @@ fn controls_inside_a_sequence_run() {
 /// ECMA-48 8.3.89: ESC cannot be part of an OSC, so one that is not ST ends it and starts a
 /// new sequence. If not, a title that is cut off hides all output up to the next BEL or ST.
 #[test]
-#[ignore = "BUG(parser): an ESC inside an OSC does not end it, term.rs:1419"]
 fn an_escape_sequence_ends_an_unclosed_osc() {
     let mut t = Term::new(53, 12);
     t.feed(b"\x1b]0;cut off\x1b[2;1Hhello\r\nworld");
@@ -967,9 +963,40 @@ fn an_escape_sequence_ends_the_other_strings() {
     }
 }
 
+/// ECMA-48 8.3.6 and 8.3.148: CAN and SUB end a string too, and nothing of it runs.
+#[test]
+fn can_and_sub_cancel_a_string() {
+    for start in ["\x1b]0;", "\x1bP+q", "\x1bPq", "\x1b_G", "\x1b^"] {
+        for end in ["\x18", "\x1a", "\x1b\x18"] {
+            let mut t = Term::new(53, 12);
+            t.feed(format!("{start}524742{end}ok\x07\x1b\\").as_bytes());
+            assert_eq!((text(&t, 0), t.title.as_str()), ("ok".into(), ""), "{start:?} {end:?}");
+            assert!(t.replies.is_empty(), "{start:?} {end:?}");
+        }
+    }
+}
+
+/// ctlseqs: xterm lets BEL end an OSC, but no other string. ST ends all of them, also when
+/// a string starts right after one that was cut off.
+#[test]
+fn bel_ends_only_an_osc() {
+    for (bytes, title, row) in [
+        ("\x1b]0;a\x07b", "a", "b"),
+        ("\x1b]0;a\x1b\\b", "a", "b"),
+        ("\x1bPza\x07b\x1b\\c", "", "c"),
+        ("\x1b_xa\x07b\x1b\\c", "", "c"),
+        ("\x1b]0;a\x1b]0;b\x07c", "b", "c"),
+        ("\x1bPza\x1b\x1b]0;b\x07c", "b", "c"),
+        ("\x1b]0;a\x1b[mb", "", "b"),
+    ] {
+        let mut t = Term::new(53, 12);
+        t.feed(bytes.as_bytes());
+        assert_eq!((t.title.as_str(), text(&t, 0).as_str()), (title, row), "{bytes:?}");
+    }
+}
+
 /// VT510: DEL in the text is ignored. It is not a backspace.
 #[test]
-#[ignore = "BUG(parser): DEL moves the cursor left, term.rs:1511"]
 fn del_is_ignored() {
     let mut t = Term::new(53, 12);
     t.feed(b"ab\x7fc");

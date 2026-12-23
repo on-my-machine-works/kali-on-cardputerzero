@@ -118,8 +118,10 @@ fn string_sequence() -> impl Strategy<Value = Bytes> {
 }
 
 fn escape() -> impl Strategy<Value = Bytes> {
-    select(vec!["\x1b7", "\x1b8", "\x1bD", "\x1bE", "\x1bM", "\x1bc", "\x1b(0", "\x1b(B", "\x1b="])
-        .prop_map(|s| s.as_bytes().to_vec())
+    let whole = ["\x1b7", "\x1b8", "\x1bD", "\x1bE", "\x1bM", "\x1bc", "\x1b(0", "\x1b(B", "\x1b="];
+    let more =
+        ["\x1b)0", "\x1b)B", "\x1b%G", "\x1b #8", "\x1b", "\x1b(", "\x1b[1;", "\x18", "\x7f"];
+    select([whole, more].concat()).prop_map(|s| s.as_bytes().to_vec())
 }
 
 /// One piece of a program's output.

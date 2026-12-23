@@ -114,13 +114,12 @@ pub struct CmdBlock {
 enum State {
     Ground,
     Esc,
+    /// After `ESC` and this intermediate byte, up to the final byte. 0 when there were
+    /// more: no such sequence is known.
+    EscInter(u8),
     Csi,
     Osc,
     OscEsc,
-    /// After `ESC (`: the next byte picks the G0 character set.
-    CharsetG0,
-    /// After `ESC )`, `ESC *` or `ESC +`: the next byte is skipped.
-    CharsetOther,
     /// After `ESC P`: the DCS parameters, up to the byte that names the string.
     DcsEntry,
     /// Inside a DCS, SOS, PM or APC string, up to its ST; `str_kind` says what it
@@ -1217,8 +1216,7 @@ impl Term {
             }
             b'_' => self.begin_str(StrKind::Apc),
             b'X' | b'^' => self.begin_str(StrKind::Skip),
-            b'(' => self.state = State::CharsetG0,
-            b')' | b'*' | b'+' => self.state = State::CharsetOther,
+            0x20..=0x2F => self.state = State::EscInter(b),
             b'7' => {
                 self.saved_cx = self.cx;
                 self.saved_cy = self.cy;
@@ -1253,9 +1251,10 @@ impl Term {
         let mut i = 0;
         while i < buf.len() {
             if self.state == State::Str {
-                // String data goes in whole runs, up to the next ESC or BEL.
+                // String data goes in whole runs, up to the next ESC, CAN or SUB.
                 let rest = &buf[i..];
-                let n = rest.iter().position(|&b| b == 0x1B || b == 0x07).unwrap_or(rest.len());
+                let end = |b: &u8| matches!(b, 0x18 | 0x1A | 0x1B);
+                let n = rest.iter().position(end).unwrap_or(rest.len());
                 if n > 0 {
                     self.str_data(&rest[..n]);
                     i += n;
@@ -1305,6 +1304,14 @@ impl Term {
             self.str_buf = data;
             self.str_buf.clear();
         }
+    }
+
+    /// CAN or SUB in an OSC or another string: it does nothing.
+    fn cancel_str(&mut self) {
+        self.state = State::Ground;
+        self.sixel = None;
+        // Image data can be megabytes.
+        self.str_buf = Vec::new();
     }
 
     /// Cuts a sixel picture into cell tiles from the cursor down, scrolling at the
@@ -1408,6 +1415,10 @@ impl Term {
 
     fn step(&mut self, b: u8) {
         match self.state {
+            State::Osc | State::OscEsc | State::Str | State::StrEsc if matches!(b, 0x18 | 0x1A) => {
+                self.cancel_str();
+                return;
+            }
             State::Osc => {
                 if b == 0x07 {
                     self.osc_bel = true;
@@ -1425,16 +1436,14 @@ impl Term {
                     self.osc_bel = false;
                     self.exec_osc();
                     self.state = State::Ground;
-                } else {
-                    self.state = State::Osc;
+                    return;
                 }
-                return;
+                // Any other escape ends an OSC that was cut off. Half a command must not run.
+                self.state = State::Esc;
             }
             State::Str => {
                 if b == 0x1B {
                     self.state = State::StrEsc;
-                } else if b == 0x07 {
-                    self.end_str();
                 } else {
                     self.str_data(&[b]);
                 }
@@ -1443,10 +1452,10 @@ impl Term {
             State::StrEsc => {
                 // ST ends the string; any other ESC ends it and starts a new sequence.
                 self.end_str();
-                if b != b'\\' {
-                    self.exec_esc(b);
+                if b == b'\\' {
+                    return;
                 }
-                return;
+                self.state = State::Esc;
             }
             _ => {}
         }
@@ -1456,16 +1465,8 @@ impl Term {
             return;
         }
         match self.state {
-            State::Esc => {
-                self.exec_esc(b);
-                return;
-            }
-            State::CharsetG0 => {
-                self.g0_acs = b == b'0';
-                self.state = State::Ground;
-                return;
-            }
-            State::CharsetOther => {
+            State::Ground => {}
+            _ if matches!(b, 0x18 | 0x1A) => {
                 self.state = State::Ground;
                 return;
             }
@@ -1486,6 +1487,26 @@ impl Term {
                     }
                     _ => {}
                 }
+                return;
+            }
+            // Other controls run at once, and the sequence goes on.
+            _ if b < 0x20 => {}
+            _ if b == 0x7F => return,
+            // Not part of any escape sequence: it is text again.
+            State::Esc | State::EscInter(_) if b >= 0x80 => self.state = State::Ground,
+            State::Esc => {
+                self.exec_esc(b);
+                return;
+            }
+            State::EscInter(inter) => {
+                if b < 0x30 {
+                    self.state = State::EscInter(0);
+                    return;
+                }
+                if inter == b'(' {
+                    self.g0_acs = b == b'0';
+                }
+                self.state = State::Ground;
                 return;
             }
             State::Csi => {
@@ -1518,7 +1539,7 @@ impl Term {
                 }
                 return;
             }
-            0x08 | 0x7F => {
+            0x08 => {
                 self.cx = self.cx.saturating_sub(1);
                 self.wrap_pending = false;
                 return;
@@ -1536,7 +1557,7 @@ impl Term {
                 self.g0_acs = false;
                 return;
             }
-            _ if b < 0x20 => return,
+            _ if b < 0x20 || b == 0x7F => return,
             _ => {}
         }
 
