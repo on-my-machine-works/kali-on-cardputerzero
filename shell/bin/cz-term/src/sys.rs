@@ -4,11 +4,13 @@
 use std::ffi::CString;
 use std::fs::File;
 use std::io::{Read, Write};
+use std::mem::ManuallyDrop;
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd};
 use std::path::Path;
 
 use crate::prefs::{LCD_H, LCD_W};
 use crate::render::rgb_of;
+use crate::tx::{TxQueue, READ_MAX};
 
 const FBIOGET_VSCREENINFO: libc::c_ulong = 0x4600;
 const FBIOGET_FSCREENINFO: libc::c_ulong = 0x4602;
@@ -260,10 +262,12 @@ pub fn monotonic() -> f64 {
     }
 }
 
-/// A child on a PTY: the master end and the child's pid (also its process group).
+/// A child on a PTY: the master end, the child's pid (also its process group), and what
+/// the child has not taken yet.
 pub struct Pty {
     pub master: OwnedFd,
     pub pid: libc::pid_t,
+    tx: TxQueue,
 }
 
 /// What a PTY child runs, prepared before the fork so the child does not allocate.
@@ -289,6 +293,11 @@ pub fn winsize(cols: usize, rows: usize, cell: (usize, usize)) -> libc::winsize 
 }
 
 impl Pty {
+    pub fn new(master: OwnedFd, pid: libc::pid_t) -> Pty {
+        set_nonblocking(master.as_raw_fd());
+        Pty { master, pid, tx: TxQueue::default() }
+    }
+
     pub fn spawn(cols: usize, rows: usize, cell: (usize, usize), s: &Spawn) -> Option<Pty> {
         let ws = winsize(cols, rows, cell);
         let mut master: libc::c_int = -1;
@@ -346,8 +355,7 @@ impl Pty {
         }
         // SAFETY: forkpty returned a new descriptor that nothing else owns.
         let master = unsafe { OwnedFd::from_raw_fd(master) };
-        set_nonblocking(master.as_raw_fd());
-        Some(Pty { master, pid })
+        Some(Pty::new(master, pid))
     }
 
     pub fn resize(&self, cols: usize, rows: usize, cell: (usize, usize)) {
@@ -361,33 +369,63 @@ impl Pty {
         }
     }
 
-    /// Everything readable now. `None` once the PTY is closed and empty.
-    pub fn read_all(&self, out: &mut Vec<u8>) -> Option<usize> {
-        let mut f =
-            std::mem::ManuallyDrop::new(unsafe { File::from_raw_fd(self.master.as_raw_fd()) });
+    fn file(&self) -> ManuallyDrop<File> {
+        // SAFETY: the descriptor stays open, and ManuallyDrop keeps the File from closing it.
+        ManuallyDrop::new(unsafe { File::from_raw_fd(self.master.as_raw_fd()) })
+    }
+
+    /// What is readable now, up to `READ_MAX`. `None` once the PTY is closed and empty.
+    /// Then nobody is left to take the queue, and a write would not say so: Linux accepts it.
+    pub fn read_all(&mut self, out: &mut Vec<u8>) -> Option<usize> {
+        let mut f = self.file();
         let mut buf = [0u8; 4096];
         let mut got = 0;
-        loop {
+        while got < READ_MAX {
             match f.read(&mut buf) {
-                Ok(0) => return if got > 0 { Some(got) } else { None },
-                Ok(n) => {
+                Ok(n) if n > 0 => {
                     out.extend_from_slice(&buf[..n]);
                     got += n;
                 }
                 Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => return Some(got),
                 Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
-                Err(_) => return if got > 0 { Some(got) } else { None },
+                _ if got > 0 => break,
+                _ => {
+                    self.tx.clear();
+                    return None;
+                }
             }
         }
+        Some(got)
     }
 
-    pub fn write(&self, data: &[u8]) {
-        if data.is_empty() {
-            return;
-        }
-        let mut f =
-            std::mem::ManuallyDrop::new(unsafe { File::from_raw_fd(self.master.as_raw_fd()) });
-        let _ = f.write_all(data);
+    /// Sends what the user types or pastes.
+    pub fn write(&mut self, data: &[u8]) {
+        self.tx.push(data);
+        self.flush();
+    }
+
+    /// Sends the terminal's own answers and empties `replies`.
+    pub fn reply(&mut self, replies: &mut Vec<u8>) {
+        self.flush();
+        self.tx.push_replies(replies);
+        replies.clear();
+        self.flush();
+    }
+
+    /// Writes as much of the queue as the PTY takes; for when `poll_fd` has an event.
+    pub fn flush(&mut self) {
+        let mut f = self.file();
+        self.tx.flush(&mut *f);
+    }
+
+    pub fn poll_fd(&self) -> libc::pollfd {
+        libc::pollfd { fd: self.master.as_raw_fd(), events: self.tx.events(), revents: 0 }
+    }
+
+    /// How many bytes the child has not taken yet.
+    #[cfg(test)]
+    pub fn queued(&self) -> usize {
+        self.tx.len()
     }
 
     /// The name of the PTY's foreground process group leader, such as `cha`.
@@ -532,5 +570,28 @@ mod tests {
         // SAFETY: waitpid on the child this test started.
         unsafe { libc::waitpid(pty.pid, std::ptr::null_mut(), 0) };
         assert_eq!(name.as_deref(), Some("sleep"));
+    }
+
+    #[test]
+    fn a_full_pty_keeps_the_rest_until_it_closes() {
+        let c = |s: &str| CString::new(s).unwrap();
+        let spawn = Spawn {
+            programs: vec![(c("sleep"), vec![c("sleep"), c("5")])],
+            env: Vec::new(),
+            unset: Vec::new(),
+            chdir: None,
+            stdin_fd: None,
+        };
+        let mut pty = Pty::spawn(80, 24, (6, 12), &spawn).expect("forkpty");
+        assert_eq!(pty.poll_fd().events, libc::POLLIN);
+        pty.write(&[b'\n'; 300_000]);
+        assert!((1..300_000).contains(&pty.queued()), "{} bytes wait", pty.queued());
+        assert_eq!(pty.poll_fd().events, libc::POLLIN | libc::POLLOUT);
+        pty.signal(libc::SIGKILL, false);
+        // SAFETY: waitpid on the child this test started.
+        unsafe { libc::waitpid(pty.pid, std::ptr::null_mut(), 0) };
+        let mut echo = Vec::new();
+        while pty.read_all(&mut echo).is_some() {}
+        assert_eq!((pty.queued(), pty.poll_fd().events), (0, libc::POLLIN));
     }
 }

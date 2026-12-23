@@ -72,7 +72,6 @@ fn a_flood_of_queries_does_not_deadlock() {
 /// The answers a program has not read yet must wait for it. xterm and VTE keep them in a
 /// buffer of their own when the PTY is full.
 #[test]
-#[ignore = "BUG(pty): replies are lost when the PTY is full, sys.rs:390"]
 fn a_flood_of_queries_gets_every_answer() {
     let dir = Scratch::new("answers");
     std::fs::write(dir.0.join("flood"), queries()).unwrap();

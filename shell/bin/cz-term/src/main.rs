@@ -22,6 +22,7 @@ mod sixel;
 mod sys;
 mod term;
 mod theme;
+mod tx;
 mod uifont;
 
 use std::ffi::{CString, OsString};
@@ -264,11 +265,12 @@ impl App {
         }
     }
 
-    fn flush_replies(&mut self) {
-        if !self.term.replies.is_empty() {
-            self.pty.write(&self.term.replies);
-            self.term.replies.clear();
-        }
+    /// Every PTY to poll: the one on the screen, the overlay's, then the parked sessions'.
+    fn ptys(&mut self) -> impl Iterator<Item = &mut Pty> {
+        let parked = self.sessions.iter_mut().filter_map(|s| s.parked.as_mut());
+        std::iter::once(&mut self.pty)
+            .chain(self.ov.as_mut().map(|ov| &mut ov.pty))
+            .chain(parked.map(|l| &mut l.pty))
     }
 
     /// Notices Chawan coming to the front or leaving it. Output is checked at
@@ -320,7 +322,7 @@ impl App {
             let shell = self.sessions.get(self.cur).map_or(Some(self.pty.pid), |s| s.shell);
             save::note_folder(&mut self.term, shell);
             self.session_log.log_completed(&mut self.term);
-            self.flush_replies();
+            self.pty.reply(&mut self.term.replies);
         }
         r.map(|n| n > 0)
     }
@@ -681,8 +683,7 @@ impl App {
             live.term.feed(&buf);
             save::note_folder(&mut live.term, shell);
             self.session_log.log_completed(&mut live.term);
-            live.pty.write(&live.term.replies);
-            live.term.replies.clear();
+            live.pty.reply(&mut live.term.replies);
             self.share_image_memory();
         }
         open
@@ -759,7 +760,7 @@ impl App {
 
     fn send_tapped_esc(&mut self) {
         let bytes = self.esc.tapped();
-        self.ov.as_ref().map_or(&self.pty, |ov| &ov.pty).write(&bytes);
+        self.ov.as_mut().map_or(&mut self.pty, |ov| &mut ov.pty).write(&bytes);
     }
 
     fn focus(&self) -> Focus {
@@ -988,7 +989,7 @@ impl App {
         }
 
         // 2. The ov overlay gets every other key.
-        if let Some(ov) = &self.ov {
+        if let Some(ov) = &mut self.ov {
             let bytes = input::key_bytes(
                 code,
                 &self.mods,
@@ -1510,23 +1511,10 @@ fn run(args: Args, prefs: Prefs, sys_theme: Theme) -> i32 {
             app.dirty = false;
         }
 
-        let mut fds =
-            vec![libc::pollfd { fd: app.pty.master.as_raw_fd(), events: libc::POLLIN, revents: 0 }];
-        let ov_idx = app.ov.as_ref().map(|ov| {
-            fds.push(libc::pollfd {
-                fd: ov.pty.master.as_raw_fd(),
-                events: libc::POLLIN,
-                revents: 0,
-            });
-            fds.len() - 1
-        });
-        let parked_base = fds.len();
-        let mut parked = Vec::new();
-        for pty in app.sessions.iter().filter_map(|s| s.parked.as_ref()).map(|l| &l.pty) {
-            parked.push(pty.pid);
-            let fd = pty.master.as_raw_fd();
-            fds.push(libc::pollfd { fd, events: libc::POLLIN, revents: 0 });
-        }
+        let mut fds: Vec<_> = app.ptys().map(|pty| pty.poll_fd()).collect();
+        let ov_idx = app.ov.is_some().then_some(1);
+        let parked_base = 1 + usize::from(app.ov.is_some());
+        let parked: Vec<_> = app.ptys().skip(parked_base).map(|pty| pty.pid).collect();
         let in_base = fds.len();
         for d in &app.inputs {
             fds.push(libc::pollfd { fd: d.fd(), events: libc::POLLIN, revents: 0 });
@@ -1535,6 +1523,12 @@ fn run(args: Args, prefs: Prefs, sys_theme: Theme) -> i32 {
         // SAFETY: fds is a valid array of pollfd for the duration of the call.
         let prc = unsafe { libc::poll(fds.as_mut_ptr(), fds.len() as libc::nfds_t, wait) };
 
+        // Before anything below can close or swap a PTY.
+        for (pty, fd) in app.ptys().zip(&fds) {
+            if fd.revents != 0 {
+                pty.flush();
+            }
+        }
         if app.esc.held(sys::monotonic()) {
             break;
         }
@@ -1545,6 +1539,7 @@ fn run(args: Args, prefs: Prefs, sys_theme: Theme) -> i32 {
             continue;
         }
 
+        // `POLLOUT` alone is neither: `flush` above was for that.
         let ready = |i: usize| fds[i].revents & (libc::POLLIN | libc::POLLHUP | libc::POLLERR) != 0;
         let hangup = |i: usize| fds[i].revents & (libc::POLLHUP | libc::POLLERR) != 0;
 
@@ -1581,13 +1576,10 @@ fn run(args: Args, prefs: Prefs, sys_theme: Theme) -> i32 {
         if let Some(i) = ov_idx.filter(|&i| ready(i)) {
             let mut buf = Vec::new();
             let got =
-                app.ov.as_ref().and_then(|ov| ov.pty.read_all(&mut buf)).is_some_and(|n| n > 0);
+                app.ov.as_mut().and_then(|ov| ov.pty.read_all(&mut buf)).is_some_and(|n| n > 0);
             if let Some(ov) = &mut app.ov {
                 ov.term.feed(&buf);
-                if !ov.term.replies.is_empty() {
-                    ov.pty.write(&ov.term.replies);
-                    ov.term.replies.clear();
-                }
+                ov.pty.reply(&mut ov.term.replies);
             }
             if got {
                 app.dirty = true;

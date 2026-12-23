@@ -19,20 +19,32 @@ mod sys;
 #[cfg(not(target_os = "linux"))]
 mod sys {
     use std::fs::File;
-    use std::io::{ErrorKind, Read, Write};
-    use std::os::fd::OwnedFd;
+    use std::io::{ErrorKind, Read};
+    use std::os::fd::{AsRawFd, OwnedFd};
+
+    use crate::tx::{TxQueue, READ_MAX};
 
     pub struct Pty {
         pub master: OwnedFd,
         pub pid: libc::pid_t,
+        tx: TxQueue,
     }
 
     impl Pty {
-        pub fn read_all(&self, out: &mut Vec<u8>) -> Option<usize> {
+        pub fn new(master: OwnedFd, pid: libc::pid_t) -> Pty {
+            // SAFETY: fcntl on a descriptor this process owns.
+            unsafe {
+                let flags = libc::fcntl(master.as_raw_fd(), libc::F_GETFL, 0);
+                libc::fcntl(master.as_raw_fd(), libc::F_SETFL, flags | libc::O_NONBLOCK);
+            }
+            Pty { master, pid, tx: TxQueue::default() }
+        }
+
+        pub fn read_all(&mut self, out: &mut Vec<u8>) -> Option<usize> {
             let mut f = File::from(self.master.try_clone().ok()?);
             let mut buf = [0u8; 4096];
             let mut got = 0;
-            loop {
+            while got < READ_MAX {
                 match f.read(&mut buf) {
                     Ok(n) if n > 0 => {
                         out.extend_from_slice(&buf[..n]);
@@ -40,23 +52,41 @@ mod sys {
                     }
                     Err(e) if e.kind() == ErrorKind::WouldBlock => return Some(got),
                     Err(e) if e.kind() == ErrorKind::Interrupted => continue,
-                    _ => return if got > 0 { Some(got) } else { None },
+                    _ if got > 0 => break,
+                    _ => {
+                        self.tx.clear();
+                        return None;
+                    }
                 }
             }
+            Some(got)
         }
 
-        pub fn write(&self, data: &[u8]) {
+        pub fn write(&mut self, data: &[u8]) {
+            self.tx.push(data);
+            self.flush();
+        }
+
+        pub fn reply(&mut self, replies: &mut Vec<u8>) {
+            self.flush();
+            self.tx.push_replies(replies);
+            replies.clear();
+            self.flush();
+        }
+
+        pub fn flush(&mut self) {
             if let Ok(fd) = self.master.try_clone() {
-                let _ = File::from(fd).write_all(data);
+                self.tx.flush(&mut File::from(fd));
             }
         }
-    }
 
-    pub fn set_nonblocking(fd: libc::c_int) {
-        // SAFETY: fcntl on a descriptor this process owns.
-        unsafe {
-            let flags = libc::fcntl(fd, libc::F_GETFL, 0);
-            libc::fcntl(fd, libc::F_SETFL, flags | libc::O_NONBLOCK);
+        pub fn poll_fd(&self) -> libc::pollfd {
+            libc::pollfd { fd: self.master.as_raw_fd(), events: self.tx.events(), revents: 0 }
+        }
+
+        #[cfg(test)]
+        pub fn queued(&self) -> usize {
+            self.tx.len()
         }
     }
 }
@@ -105,26 +135,24 @@ impl Session {
             });
         }
         let child = cmd.spawn()?;
-        sys::set_nonblocking(master.as_raw_fd());
-        let pty = Pty { master, pid: child.id() as libc::pid_t };
+        let pty = Pty::new(master, child.id() as libc::pid_t);
         Ok(Session { term: Term::new(cols, rows), pty, child })
     }
 
-    /// Reads, feeds the terminal and writes its replies, in the order of `App::drain_main` in
-    /// main.rs, until the command is done. `None` when it is not done in time; then it is
-    /// killed.
+    /// Runs the loop until the command is done. `None` when it is not done in time; then it
+    /// is killed.
     pub fn run(&mut self, limit: Duration) -> io::Result<Option<ExitStatus>> {
         let end = Instant::now() + limit;
         let mut open = true;
         while Instant::now() < end {
             if open {
-                open = self.pump(20);
+                open = self.pump(20).is_some();
             } else {
                 std::thread::sleep(Duration::from_millis(2));
             }
             if let Some(status) = self.child.try_wait()? {
                 // What it wrote last is still in the PTY.
-                self.pump(0);
+                while Instant::now() < end && self.pump(0).is_some_and(|n| n > 0) {}
                 return Ok(Some(status));
             }
         }
@@ -134,21 +162,22 @@ impl Session {
         Ok(None)
     }
 
-    /// One turn of the loop; false when the PTY is closed.
-    fn pump(&mut self, wait_ms: libc::c_int) -> bool {
-        let mut fd =
-            libc::pollfd { fd: self.pty.master.as_raw_fd(), events: libc::POLLIN, revents: 0 };
+    /// One turn of the main loop in main.rs, with the same order: write what waits, read, feed
+    /// the terminal, reply. How much it read, or `None` when the PTY is closed.
+    fn pump(&mut self, wait_ms: libc::c_int) -> Option<usize> {
+        let mut fd = self.pty.poll_fd();
         // SAFETY: one valid pollfd.
         if unsafe { libc::poll(&mut fd, 1, wait_ms) } <= 0 {
-            return true;
+            return Some(0);
+        }
+        self.pty.flush();
+        if fd.revents & (libc::POLLIN | libc::POLLHUP | libc::POLLERR) == 0 {
+            return Some(0);
         }
         let mut buf = Vec::new();
         let got = self.pty.read_all(&mut buf);
         self.term.feed(&buf);
-        if !self.term.replies.is_empty() {
-            self.pty.write(&self.term.replies);
-            self.term.replies.clear();
-        }
-        got.is_some()
+        self.pty.reply(&mut self.term.replies);
+        got
     }
 }

@@ -17,6 +17,9 @@ mod term;
 #[allow(dead_code)]
 #[path = "../../src/theme.rs"]
 mod theme;
+#[allow(dead_code)]
+#[path = "../../src/tx.rs"]
+mod tx;
 
 /// All that the modules above use from the renderer, which would bring in the fonts and
 /// the input code.
