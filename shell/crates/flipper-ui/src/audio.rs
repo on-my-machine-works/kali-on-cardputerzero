@@ -5,7 +5,7 @@
 
 use std::path::Path;
 use std::process::Command;
-use std::sync::{Mutex, OnceLock};
+use std::sync::{mpsc, Mutex, OnceLock};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -19,9 +19,11 @@ struct AudioSnapshot {
 
 fn cache() -> &'static Mutex<AudioSnapshot> {
     static CACHE: OnceLock<Mutex<AudioSnapshot>> = OnceLock::new();
-    CACHE.get_or_init(|| {
-        Mutex::new(AudioSnapshot { percent: 60, muted: false, at: None, inflight: false })
-    })
+    CACHE.get_or_init(|| Mutex::new(AudioSnapshot::UNKNOWN))
+}
+
+impl AudioSnapshot {
+    const UNKNOWN: Self = Self { percent: 60, muted: false, at: None, inflight: false };
 }
 
 fn runtime_dir() -> String {
@@ -89,44 +91,47 @@ fn query_live() -> Option<(u8, bool)> {
     None
 }
 
+/// How long the first look at the volume may hold the screen. A healthy PipeWire needs 0.1 s, or
+/// up to 0.4 s right after the start. One that hangs does not answer at all.
+const FIRST_WAIT: Duration = Duration::from_millis(400);
+
 fn ensure_fresh() -> (u8, bool) {
-    let mut should_spawn = false;
-    let snap = {
-        let mut g = cache().lock().unwrap_or_else(|e| e.into_inner());
+    refresh(cache(), query_live)
+}
+
+fn refresh(
+    cache: &'static Mutex<AudioSnapshot>,
+    query: impl FnOnce() -> Option<(u8, bool)> + Send + 'static,
+) -> (u8, bool) {
+    let lock = || cache.lock().unwrap_or_else(|e| e.into_inner());
+    let first = {
+        let mut g = lock();
         let stale = g.at.is_none_or(|t| t.elapsed() >= Duration::from_secs(3));
-        if stale && !g.inflight {
-            if g.at.is_none() {
-                // Seed synchronously once on first visit so initial render shows true volume.
-                g.inflight = true;
-                drop(g);
-                let initial = query_live().unwrap_or((60, false));
-                let mut g2 = cache().lock().unwrap_or_else(|e| e.into_inner());
-                g2.percent = initial.0;
-                g2.muted = initial.1;
-                g2.at = Some(Instant::now());
-                g2.inflight = false;
-                return initial;
-            }
-            g.inflight = true;
-            should_spawn = true;
+        if !stale || g.inflight {
+            return (g.percent, g.muted);
         }
-        (g.percent, g.muted)
+        g.inflight = true;
+        g.at.is_none()
     };
-    if should_spawn {
-        thread::spawn(|| {
-            let res = query_live();
-            let mut g = cache().lock().unwrap_or_else(|e| e.into_inner());
-            if let Some((pct, muted)) = res {
-                g.percent = pct;
-                g.muted = muted;
-                g.at = Some(Instant::now());
-            } else {
-                g.at = Some(Instant::now());
-            }
-            g.inflight = false;
-        });
+    let (done, answered) = mpsc::channel();
+    thread::spawn(move || {
+        let res = query();
+        let mut g = cache.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some((pct, muted)) = res {
+            g.percent = pct;
+            g.muted = muted;
+        }
+        g.at = Some(Instant::now());
+        g.inflight = false;
+        drop(g);
+        let _ = done.send(());
+    });
+    if first {
+        // So that the row does not show a made-up volume for a moment.
+        let _ = answered.recv_timeout(FIRST_WAIT);
     }
-    snap
+    let g = lock();
+    (g.percent, g.muted)
 }
 
 pub fn status() -> String {
@@ -233,6 +238,30 @@ pub fn bluetooth_status() -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_first_look_waits_for_the_volume_but_not_for_a_pipewire_that_hangs() {
+        fn new() -> &'static Mutex<AudioSnapshot> {
+            Box::leak(Box::new(Mutex::new(AudioSnapshot::UNKNOWN)))
+        }
+        assert_eq!(refresh(new(), || Some((35, true))), (35, true));
+
+        let cache = new();
+        let (answer, hangs) = mpsc::channel();
+        let start = Instant::now();
+        assert_eq!(refresh(cache, move || hangs.recv().ok()), (60, false));
+        assert!(start.elapsed() < FIRST_WAIT * 3, "{:?}", start.elapsed());
+        // One question at a time, and no second wait.
+        let start = Instant::now();
+        assert_eq!(refresh(cache, || unreachable!()), (60, false));
+        assert!(start.elapsed() < FIRST_WAIT / 2, "{:?}", start.elapsed());
+
+        answer.send((20, false)).unwrap();
+        while cache.lock().unwrap().inflight {
+            thread::sleep(Duration::from_millis(5));
+        }
+        assert_eq!(refresh(cache, || unreachable!()), (20, false));
+    }
 
     #[test]
     fn parses_wpctl_and_amixer_outputs() {
