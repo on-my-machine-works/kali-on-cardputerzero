@@ -118,27 +118,20 @@ fn mock_preflight(hw: ExpectedHardware, raw: &str) -> PreflightCheck {
     let wardrive = matches!(hw, ExpectedHardware::WardriveGnss);
     match val.as_str() {
         "ok" | "ready" => PreflightCheck::ok(hw),
-        "no-wifi" => PreflightCheck {
-            ready: false,
-            expected: "Wireless adapter (wlan0)".into(),
-            detected: "No Wi-Fi adapter found".into(),
-            fix_hint: "Enable Wi-Fi or attach USB adapter".into(),
-            can_pause_mesh: false,
-            mesh_stage: MeshStage0::Generic,
-            online_ready: false,
-            wifi_ready: false,
-        },
+        "no-wifi" => PreflightCheck::blocked(
+            "Wireless adapter (wlan0)",
+            "No Wi-Fi adapter found",
+            "Enable Wi-Fi or attach USB adapter",
+        ),
         "wrong-cap" | "wrong" => {
             if matches!(hw, ExpectedHardware::MeshtasticDaemon) {
                 return PreflightCheck {
-                    ready: false,
-                    expected: "Cap LoRa-1262 (or USB node)".into(),
-                    detected: "Cap CC1101 + NFC".into(),
-                    fix_hint: "Power off, attach LoRa Cap or USB node".into(),
-                    can_pause_mesh: false,
                     mesh_stage: MeshStage0::WrongHardware,
-                    online_ready: false,
-                    wifi_ready: false,
+                    ..PreflightCheck::blocked(
+                        "Cap LoRa-1262 (or USB node)",
+                        "Cap CC1101 + NFC",
+                        "Power off, attach LoRa Cap or USB node",
+                    )
                 };
             }
             if matches!(
@@ -146,158 +139,121 @@ fn mock_preflight(hw: ExpectedHardware, raw: &str) -> PreflightCheck {
                 ExpectedHardware::GnssUart | ExpectedHardware::WardriveGnss
             ) {
                 return PreflightCheck {
-                    ready: false,
-                    expected: "Cap LoRa-1262 (GPS)".into(),
-                    detected: "Cap CC1101 + NFC (no GPS)".into(),
-                    fix_hint: "Power off & attach LoRa-1262 Cap".into(),
-                    can_pause_mesh: false,
-                    mesh_stage: MeshStage0::Generic,
-                    online_ready: false,
                     wifi_ready: wardrive,
+                    ..PreflightCheck::blocked(
+                        "Cap LoRa-1262 (GPS)",
+                        "Cap CC1101 + NFC (no GPS)",
+                        "Power off & attach LoRa-1262 Cap",
+                    )
                 };
             }
             let other = match hw {
                 ExpectedHardware::Cc1101Nfc | ExpectedHardware::Cc1101Subghz => "Cap LoRa-1262",
                 _ => "Cap CC1101 + NFC",
             };
-            PreflightCheck {
-                ready: false,
-                expected: format!("{} on 14-pin port", hw.label()),
-                detected: format!("{other} attached"),
-                fix_hint: "Power off, swap 14-pin Cap & retry".into(),
-                can_pause_mesh: false,
-                mesh_stage: MeshStage0::Generic,
-                online_ready: false,
-                wifi_ready: false,
-            }
+            PreflightCheck::blocked(
+                format!("{} on 14-pin port", hw.label()),
+                format!("{other} attached"),
+                "Power off, swap 14-pin Cap & retry",
+            )
         }
-        "uart-conflict" => PreflightCheck {
-            ready: false,
-            expected: "14P Cap UART OFF (GPIO14 RF switch)".into(),
-            detected: "14P Cap UART is ON (pin conflict)".into(),
-            fix_hint: "Turn OFF 14P Cap UART in Settings".into(),
-            can_pause_mesh: false,
-            mesh_stage: MeshStage0::Generic,
-            online_ready: false,
-            wifi_ready: false,
-        },
+        "uart-conflict" => PreflightCheck::blocked(
+            "14P Cap UART OFF (GPIO14 RF switch)",
+            "14P Cap UART is ON (pin conflict)",
+            "Turn OFF 14P Cap UART in Settings",
+        ),
         "setup-needed" | "setup-online" => PreflightCheck {
-            ready: false,
-            expected: "Cap LoRa-1262 detected".into(),
-            detected: "Ready to install over Wi-Fi".into(),
-            fix_hint: "sudo cz-cap setup meshtastic".into(),
-            can_pause_mesh: false,
             mesh_stage: MeshStage0::SetupNeeded,
             online_ready: true,
-            wifi_ready: false,
+            ..PreflightCheck::blocked(
+                "Cap LoRa-1262 detected",
+                "Ready to install over Wi-Fi",
+                "sudo cz-cap setup meshtastic",
+            )
         },
         "setup-offline" => PreflightCheck {
-            ready: false,
-            expected: "Cap LoRa-1262 detected".into(),
-            detected: "Connect Wi-Fi & disable Passive first".into(),
-            fix_hint: "sudo cz-cap setup meshtastic".into(),
-            can_pause_mesh: false,
             mesh_stage: MeshStage0::SetupNeeded,
-            online_ready: false,
-            wifi_ready: false,
+            ..PreflightCheck::blocked(
+                "Cap LoRa-1262 detected",
+                "Connect Wi-Fi & disable Passive first",
+                "sudo cz-cap setup meshtastic",
+            )
         },
         "uart-off" | "no-uart" => PreflightCheck {
-            ready: false,
-            expected: "14-pin GPS serial port enabled".into(),
-            detected: "14P Cap UART is OFF".into(),
-            fix_hint: "Enable 14P Cap UART in Settings -> HW".into(),
-            can_pause_mesh: false,
-            mesh_stage: MeshStage0::Generic,
-            online_ready: false,
             wifi_ready: wardrive,
+            ..PreflightCheck::blocked(
+                "14-pin GPS serial port enabled",
+                "14P Cap UART is OFF",
+                "Enable 14P Cap UART in Settings -> HW",
+            )
         },
-        "usb-otg" => PreflightCheck {
-            ready: false,
-            expected: "USB-C port set to Host mode".into(),
-            detected: "USB-C Mux is set to OTG".into(),
-            fix_hint: "Set USB-C Host in Settings -> HW".into(),
-            can_pause_mesh: false,
-            mesh_stage: MeshStage0::Generic,
-            online_ready: false,
-            wifi_ready: false,
-        },
+        "usb-otg" => PreflightCheck::blocked(
+            "USB-C port set to Host mode",
+            "USB-C Mux is set to OTG",
+            "Set USB-C Host in Settings -> HW",
+        ),
         "lock-busy" | "busy" => {
             let can_pause_mesh = matches!(hw, ExpectedHardware::Lora1262);
             PreflightCheck {
-                ready: false,
-                expected: format!("Exclusive access to {}", hw.label()),
-                detected: if can_pause_mesh {
-                    "Radio held by meshtasticd / Mesh".into()
-                } else {
-                    "Another Cap app is using this radio".into()
-                },
-                fix_hint: if can_pause_mesh {
-                    "Pause Meshtastic to inspect raw RF".into()
-                } else {
-                    "Close the other Cap app & retry".into()
-                },
                 can_pause_mesh,
                 mesh_stage: MeshStage0::NoHardware,
-                online_ready: false,
                 wifi_ready: wardrive,
+                ..PreflightCheck::blocked(
+                    format!("Exclusive access to {}", hw.label()),
+                    if can_pause_mesh {
+                        "Radio held by meshtasticd / Mesh"
+                    } else {
+                        "Another Cap app is using this radio"
+                    },
+                    if can_pause_mesh {
+                        "Pause Meshtastic to inspect raw RF"
+                    } else {
+                        "Close the other Cap app & retry"
+                    },
+                )
             }
         }
         "mesh-offline" | "service-stopped" => PreflightCheck {
-            ready: false,
-            expected: "Cap LoRa-1262 ready".into(),
-            detected: "meshtasticd service is stopped".into(),
-            fix_hint: "Attach the RP-SMA antenna first".into(),
-            can_pause_mesh: false,
             mesh_stage: MeshStage0::ServiceStopped,
             online_ready: true,
-            wifi_ready: false,
+            ..PreflightCheck::blocked(
+                "Cap LoRa-1262 ready",
+                "meshtasticd service is stopped",
+                "Attach the RP-SMA antenna first",
+            )
         },
         _ if matches!(hw, ExpectedHardware::MeshtasticDaemon) => PreflightCheck {
-            ready: false,
-            expected: "Cap LoRa-1262 (or USB node)".into(),
-            detected: "No LoRa Cap or USB node detected".into(),
-            fix_hint: "Attach Cap LoRa-1262 or USB Mesh node".into(),
-            can_pause_mesh: false,
             mesh_stage: MeshStage0::NoHardware,
-            online_ready: false,
-            wifi_ready: false,
+            ..PreflightCheck::blocked(
+                "Cap LoRa-1262 (or USB node)",
+                "No LoRa Cap or USB node detected",
+                "Attach Cap LoRa-1262 or USB Mesh node",
+            )
         },
-        _ if matches!(hw, ExpectedHardware::WifiBle) => PreflightCheck {
-            ready: false,
-            expected: "Wireless adapter (wlan0)".into(),
-            detected: "No Wi-Fi adapter found".into(),
-            fix_hint: "Enable Wi-Fi or attach USB adapter".into(),
-            can_pause_mesh: false,
-            mesh_stage: MeshStage0::Generic,
-            online_ready: false,
-            wifi_ready: false,
-        },
+        _ if matches!(hw, ExpectedHardware::WifiBle) => PreflightCheck::blocked(
+            "Wireless adapter (wlan0)",
+            "No Wi-Fi adapter found",
+            "Enable Wi-Fi or attach USB adapter",
+        ),
         _ if matches!(
             hw,
             ExpectedHardware::GnssUart | ExpectedHardware::WardriveGnss
         ) =>
         {
             PreflightCheck {
-                ready: false,
-                expected: "Cap LoRa-1262 (GPS)".into(),
-                detected: "No GPS Cap detected".into(),
-                fix_hint: "Seat Cap LoRa-1262 on 14-pin port".into(),
-                can_pause_mesh: false,
-                mesh_stage: MeshStage0::Generic,
-                online_ready: false,
                 wifi_ready: wardrive,
+                ..PreflightCheck::blocked(
+                    "Cap LoRa-1262 (GPS)",
+                    "No GPS Cap detected",
+                    "Seat Cap LoRa-1262 on 14-pin port",
+                )
             }
         }
-        _ => PreflightCheck {
-            ready: false,
-            expected: format!("{} on 14-pin port", hw.label()),
-            detected: "No Cap detected".into(),
-            fix_hint: "Seat Cap on 14-pin port & retry".into(),
-            can_pause_mesh: false,
-            mesh_stage: MeshStage0::Generic,
-            online_ready: false,
-            wifi_ready: false,
-        },
+        _ => PreflightCheck::blocked(
+            format!("{} on 14-pin port", hw.label()),
+            "No Cap detected",
+            "Seat Cap on 14-pin port & retry",
+        ),
     }
 }
 
@@ -616,16 +572,11 @@ pub fn passive_preflight(hw: ExpectedHardware) -> Option<PreflightCheck> {
                 | ExpectedHardware::Lora1262
         )
     {
-        return Some(PreflightCheck {
-            ready: false,
-            expected: "USB-C port set to Host mode".into(),
-            detected: "USB-C Mux is set to OTG".into(),
-            fix_hint: "Set USB-C Host in Settings -> HW".into(),
-            can_pause_mesh: false,
-            mesh_stage: MeshStage0::Generic,
-            online_ready: false,
-            wifi_ready: false,
-        });
+        return Some(PreflightCheck::blocked(
+            "USB-C port set to Host mode",
+            "USB-C Mux is set to OTG",
+            "Set USB-C Host in Settings -> HW",
+        ));
     }
 
     let lock = lock_status();
@@ -638,31 +589,27 @@ pub fn passive_preflight(hw: ExpectedHardware) -> Option<PreflightCheck> {
             .unwrap_or_else(|| "another Cap app".into());
         let is_mesh = holder.contains("mesh") || matches!(hw, ExpectedHardware::Lora1262);
         return Some(PreflightCheck {
-            ready: false,
-            expected: format!("Exclusive access to {}", hw.label()),
-            detected: format!("Busy: {holder}"),
-            fix_hint: if is_mesh {
-                "Pause Meshtastic to inspect raw RF".into()
-            } else {
-                "Close the other Cap app & retry".into()
-            },
             can_pause_mesh: is_mesh && matches!(hw, ExpectedHardware::Lora1262),
-            mesh_stage: MeshStage0::Generic,
-            online_ready: false,
-            wifi_ready: false,
+            ..PreflightCheck::blocked(
+                format!("Exclusive access to {}", hw.label()),
+                format!("Busy: {holder}"),
+                if is_mesh {
+                    "Pause Meshtastic to inspect raw RF"
+                } else {
+                    "Close the other Cap app & retry"
+                },
+            )
         });
     }
 
     if matches!(hw, ExpectedHardware::Lora1262) && meshtastic_radio_live() {
         return Some(PreflightCheck {
-            ready: false,
-            expected: "Exclusive access to Cap LoRa-1262".into(),
-            detected: "Radio held by meshtasticd".into(),
-            fix_hint: "Pause Meshtastic to inspect raw RF".into(),
             can_pause_mesh: true,
-            mesh_stage: MeshStage0::Generic,
-            online_ready: false,
-            wifi_ready: false,
+            ..PreflightCheck::blocked(
+                "Exclusive access to Cap LoRa-1262",
+                "Radio held by meshtasticd",
+                "Pause Meshtastic to inspect raw RF",
+            )
         });
     }
     if matches!(hw, ExpectedHardware::Cc1101Subghz) && spidev_nfc_present() && read_uart().live {
@@ -741,32 +688,22 @@ fn full_check(hw: ExpectedHardware, mock: bool, stop: Option<&AtomicBool>) -> Pr
                 },
             ) => {
                 if !nfc_spidev_ready || st25_identity.is_none() {
-                    PreflightCheck {
-                        ready: false,
-                        expected: "ST25R3916 NFC on /dev/spidev0.2".into(),
-                        detected: "NFC chip did not respond".into(),
-                        fix_hint: "Re-seat Cap CC1101 + NFC & retry".into(),
-                        can_pause_mesh: false,
-                        mesh_stage: MeshStage0::Generic,
-                        online_ready: false,
-                        wifi_ready: false,
-                    }
+                    PreflightCheck::blocked(
+                        "ST25R3916 NFC on /dev/spidev0.2",
+                        "NFC chip did not respond",
+                        "Re-seat Cap CC1101 + NFC & retry",
+                    )
                 } else {
                     PreflightCheck::ok(hw)
                 }
             }
             (ExpectedHardware::Cc1101Subghz, CapKind::Cc1101Nfc { cc1101_version, .. }) => {
                 if *cc1101_version == 0 {
-                    PreflightCheck {
-                        ready: false,
-                        expected: "CC1101 radio on /dev/spidev0.1".into(),
-                        detected: "CC1101 did not respond".into(),
-                        fix_hint: "Re-seat Cap CC1101 + NFC & retry".into(),
-                        can_pause_mesh: false,
-                        mesh_stage: MeshStage0::Generic,
-                        online_ready: false,
-                        wifi_ready: false,
-                    }
+                    PreflightCheck::blocked(
+                        "CC1101 radio on /dev/spidev0.1",
+                        "CC1101 did not respond",
+                        "Re-seat Cap CC1101 + NFC & retry",
+                    )
                 } else if uart.live {
                     cc1101_uart_conflict()
                 } else {
@@ -777,37 +714,22 @@ fn full_check(hw: ExpectedHardware, mock: bool, stop: Option<&AtomicBool>) -> Pr
                 ExpectedHardware::Lora1262,
                 CapKind::Lora1262 { .. } | CapKind::Lora868Legacy { .. },
             ) => PreflightCheck::ok(hw),
-            (_, CapKind::None) => PreflightCheck {
-                ready: false,
-                expected: format!("{} on 14-pin port", hw.label()),
-                detected: "No Cap detected".into(),
-                fix_hint: "Seat Cap on 14-pin port & retry".into(),
-                can_pause_mesh: false,
-                mesh_stage: MeshStage0::Generic,
-                online_ready: false,
-                wifi_ready: false,
-            },
-            (_, other) => PreflightCheck {
-                ready: false,
-                expected: format!("{} on 14-pin port", hw.label()),
-                detected: format!("{} attached", cap_kind_name(other)),
-                fix_hint: "Power off, swap 14-pin Cap & retry".into(),
-                can_pause_mesh: false,
-                mesh_stage: MeshStage0::Generic,
-                online_ready: false,
-                wifi_ready: false,
-            },
+            (_, CapKind::None) => PreflightCheck::blocked(
+                format!("{} on 14-pin port", hw.label()),
+                "No Cap detected",
+                "Seat Cap on 14-pin port & retry",
+            ),
+            (_, other) => PreflightCheck::blocked(
+                format!("{} on 14-pin port", hw.label()),
+                format!("{} attached", cap_kind_name(other)),
+                "Power off, swap 14-pin Cap & retry",
+            ),
         },
-        Err(e) => PreflightCheck {
-            ready: false,
-            expected: format!("{} on 14-pin port", hw.label()),
-            detected: e,
-            fix_hint: "Check Cap seating & retry".into(),
-            can_pause_mesh: false,
-            mesh_stage: MeshStage0::Generic,
-            online_ready: false,
-            wifi_ready: false,
-        },
+        Err(e) => PreflightCheck::blocked(
+            format!("{} on 14-pin port", hw.label()),
+            e,
+            "Check Cap seating & retry",
+        ),
     }
 }
 
@@ -833,14 +755,12 @@ fn check_mesh_waterfall(stop: Option<&AtomicBool>) -> PreflightCheck {
     } else {
         if read_rails().ext_usb_gpio_fun == Some(true) {
             return PreflightCheck {
-                ready: false,
-                expected: "USB-C port set to Host mode".into(),
-                detected: "USB-C Mux is set to OTG".into(),
-                fix_hint: "Set USB-C Host in Settings -> HW".into(),
-                can_pause_mesh: false,
                 mesh_stage: MeshStage0::NoHardware,
-                online_ready: false,
-                wifi_ready: false,
+                ..PreflightCheck::blocked(
+                    "USB-C port set to Host mode",
+                    "USB-C Mux is set to OTG",
+                    "Set USB-C Host in Settings -> HW",
+                )
             };
         }
         let lock = lock_status();
@@ -852,14 +772,12 @@ fn check_mesh_waterfall(stop: Option<&AtomicBool>) -> PreflightCheck {
                 .or(lock.holder)
                 .unwrap_or_else(|| "another Cap app".into());
             return PreflightCheck {
-                ready: false,
-                expected: "Cap LoRa-1262 (or USB node)".into(),
-                detected: format!("Radio busy: {holder}"),
-                fix_hint: "Close the other Cap app & retry".into(),
-                can_pause_mesh: false,
                 mesh_stage: MeshStage0::NoHardware,
-                online_ready: false,
-                wifi_ready: false,
+                ..PreflightCheck::blocked(
+                    "Cap LoRa-1262 (or USB node)",
+                    format!("Radio busy: {holder}"),
+                    "Close the other Cap app & retry",
+                )
             };
         }
         let opts = ProbeOptions {
@@ -875,39 +793,33 @@ fn check_mesh_waterfall(stop: Option<&AtomicBool>) -> PreflightCheck {
                 CapKind::Lora868Legacy { .. } => "Cap LoRa868 (legacy) detected".into(),
                 CapKind::Cc1101Nfc { .. } => {
                     return PreflightCheck {
-                        ready: false,
-                        expected: "Cap LoRa-1262 (or USB node)".into(),
-                        detected: "Cap CC1101 + NFC".into(),
-                        fix_hint: "Power off, attach LoRa Cap or USB node".into(),
-                        can_pause_mesh: false,
                         mesh_stage: MeshStage0::WrongHardware,
-                        online_ready: false,
-                        wifi_ready: false,
+                        ..PreflightCheck::blocked(
+                            "Cap LoRa-1262 (or USB node)",
+                            "Cap CC1101 + NFC",
+                            "Power off, attach LoRa Cap or USB node",
+                        )
                     };
                 }
                 CapKind::None => {
                     return PreflightCheck {
-                        ready: false,
-                        expected: "Cap LoRa-1262 (or USB node)".into(),
-                        detected: "No LoRa Cap or USB node detected".into(),
-                        fix_hint: "Attach Cap LoRa-1262 or USB Mesh node".into(),
-                        can_pause_mesh: false,
                         mesh_stage: MeshStage0::NoHardware,
-                        online_ready: false,
-                        wifi_ready: false,
+                        ..PreflightCheck::blocked(
+                            "Cap LoRa-1262 (or USB node)",
+                            "No LoRa Cap or USB node detected",
+                            "Attach Cap LoRa-1262 or USB Mesh node",
+                        )
                     };
                 }
             },
             Err(e) => {
                 return PreflightCheck {
-                    ready: false,
-                    expected: "Cap LoRa-1262 (or USB node)".into(),
-                    detected: e,
-                    fix_hint: "Check Cap seating & retry".into(),
-                    can_pause_mesh: false,
                     mesh_stage: MeshStage0::NoHardware,
-                    online_ready: false,
-                    wifi_ready: false,
+                    ..PreflightCheck::blocked(
+                        "Cap LoRa-1262 (or USB node)",
+                        e,
+                        "Check Cap seating & retry",
+                    )
                 };
             }
         }
@@ -922,31 +834,29 @@ fn check_mesh_waterfall(stop: Option<&AtomicBool>) -> PreflightCheck {
     ) {
         let online_ready = !cz_hub::posture::passive_enabled() && network_online();
         return PreflightCheck {
-            ready: false,
-            expected: hw_label,
-            detected: if online_ready {
-                "Ready to install over Wi-Fi".into()
-            } else {
-                "Connect Wi-Fi & disable Passive first".into()
-            },
-            fix_hint: "sudo cz-cap setup meshtastic".into(),
-            can_pause_mesh: false,
             mesh_stage: MeshStage0::SetupNeeded,
             online_ready,
-            wifi_ready: false,
+            ..PreflightCheck::blocked(
+                hw_label,
+                if online_ready {
+                    "Ready to install over Wi-Fi"
+                } else {
+                    "Connect Wi-Fi & disable Passive first"
+                },
+                "sudo cz-cap setup meshtastic",
+            )
         };
     }
 
     // Hardware + binary present, service inactive.
     PreflightCheck {
-        ready: false,
-        expected: hw_label,
-        detected: "meshtasticd service is stopped".into(),
-        fix_hint: "Attach the RP-SMA antenna first".into(),
-        can_pause_mesh: false,
         mesh_stage: MeshStage0::ServiceStopped,
         online_ready: !cz_hub::posture::passive_enabled(),
-        wifi_ready: false,
+        ..PreflightCheck::blocked(
+            hw_label,
+            "meshtasticd service is stopped",
+            "Attach the RP-SMA antenna first",
+        )
     }
 }
 
