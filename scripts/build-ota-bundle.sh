@@ -211,7 +211,6 @@ echo "[1/4] Compiling ARMv8.0 Cortex-A53 C framebuffer utilities & shim ..."
 cp "$REPO_ROOT/src/Makefile" \
    "$REPO_ROOT/src/libcz_fb_lcd.c" \
    "$REPO_ROOT/src/libcz_mtp_gate.c" \
-   "$REPO_ROOT/src/cz_ui.h" \
    "$REPO_ROOT/src/cz-splash.c" \
    "$CSRC/"
 

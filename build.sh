@@ -1292,7 +1292,6 @@ stage_launcher() {
     install -m 755 "$SCRIPT_DIR/scripts/bench-cma-stress.sh" "$MNT_ROOT/usr/local/bin/bench-cma-stress.sh"
 
     cp -f "$SCRIPT_DIR/src/Makefile" \
-          "$SCRIPT_DIR/src/cz_ui.h" \
           "$SCRIPT_DIR/src/cz-splash.c" \
           "$MNT_ROOT/usr/src/cz-kali/"
 
