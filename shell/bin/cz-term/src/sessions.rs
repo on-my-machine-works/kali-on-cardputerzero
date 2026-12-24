@@ -10,6 +10,7 @@ use std::process::{Command, Stdio};
 use crate::sys::{self, Pty};
 use crate::term::{CmdState, Term};
 use crate::theme::Theme;
+use unicode_width::UnicodeWidthStr;
 
 /// How many sessions `Fn+T` opens. Sessions made elsewhere can add to these.
 pub const MAX_SESSIONS: usize = 6;
@@ -219,12 +220,12 @@ fn folder_of(pid: libc::pid_t) -> String {
 
 /// The end of a path, which tells folders apart, in at most `max` characters.
 pub fn path_tail(path: &str, max: usize) -> String {
-    let n = path.chars().count();
-    if n <= max {
+    if path.width() <= max {
         return path.to_string();
     }
-    let tail: String = path.chars().skip(n - max.saturating_sub(2)).collect();
-    format!("..{tail}")
+    let fits = |&(at, _): &(usize, char)| path[at..].width() <= max.saturating_sub(2);
+    let start = path.char_indices().rev().take_while(fits).last().map_or(path.len(), |(at, _)| at);
+    format!("..{}", &path[start..])
 }
 
 pub struct Picker {
@@ -282,6 +283,11 @@ mod tests {
     fn long_paths_keep_their_end() {
         assert_eq!(path_tail("~/a", 8), "~/a");
         assert_eq!(path_tail("~/loot/scans", 8), "../scans");
+        assert_eq!(path_tail("~/loot/中文", 8), "..t/中文");
+        assert_eq!(
+            (path_tail("~/中文", 6), path_tail("~/中文", 5)),
+            ("~/中文".into(), "..文".into())
+        );
     }
 
     #[test]

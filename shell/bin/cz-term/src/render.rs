@@ -14,6 +14,7 @@ use crate::term::{
 };
 use crate::theme::{rgb565, Theme};
 use crate::uifont::{FONT3X6, UI_FONT5X7};
+use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
 const SOFTKEY_X: [i32; 5] = [48, 104, 160, 216, 272];
 
@@ -79,22 +80,49 @@ impl Canvas {
         self.fill_rect(x + w - 1, y, 1, h, col);
     }
 
-    /// Chrome text in the 5x7 font, 6 px per character, at most `max_chars`.
-    fn ui_str_clip(&mut self, mut x: i32, y: i32, s: &str, max_chars: usize, col: u16) {
-        for b in s.bytes().take(max_chars) {
-            if x > LCD_W as i32 - 5 {
-                break;
-            }
-            let b = if (32..=126).contains(&b) { b } else { b'?' };
-            let g = &UI_FONT5X7[(b - 32) as usize];
-            for (cx, bits) in g.iter().enumerate() {
-                for cy in 0..7 {
-                    if (bits >> cy) & 1 != 0 {
-                        self.set(x + cx as i32, y + cy, col);
+    /// Chrome text, at most `cols` columns of 6 px. ASCII is in the 5x7 font, and the rest has
+    /// the grid's fallback glyphs, two columns wide where it is so in the grid.
+    fn ui_str_clip(&mut self, mut x: i32, y: i32, s: &str, cols: usize, col: u16) {
+        const CW: usize = 6;
+        const CH: usize = 12;
+        // Both fonts on one baseline: the row after the 7 of the small one, and row 10 of a cell.
+        let cell_y = y - 3;
+        let mut base = None;
+        for c in ui_label(s, cols).chars() {
+            let cells = c.width().unwrap_or(0);
+            let w = (cells * CW) as i32;
+            if cells == 0 {
+                // A combining mark goes over the character before it.
+                if let Some((px, span)) = base.filter(|_| !is_invisible(c as u32)) {
+                    if let Some(m) = self.glyphs.get(c as u32, CW, CH, span) {
+                        self.draw_mask(px, cell_y, &m, (span * CW) as i32, col, 0);
                     }
                 }
+                continue;
             }
-            x += 6;
+            // The small font leaves its last column empty.
+            let small = matches!(c, ' '..='~');
+            if x + w - small as i32 > LCD_W as i32 {
+                break;
+            }
+            if small {
+                let g = &UI_FONT5X7[c as usize - 32];
+                for (cx, bits) in g.iter().enumerate() {
+                    for cy in 0..7 {
+                        if (bits >> cy) & 1 != 0 {
+                            self.set(x + cx as i32, y + cy, col);
+                        }
+                    }
+                }
+            } else {
+                match self.glyphs.get(c as u32, CW, CH, cells) {
+                    Some(m) => self.draw_mask(x, cell_y, &m, w, col, 0),
+                    // No font has it: an empty box, as in the grid.
+                    None => self.draw_rect(x, y, w - 1, 7, col),
+                }
+            }
+            base = Some((x, cells));
+            x += w;
         }
     }
 
@@ -614,7 +642,7 @@ impl Canvas {
         let cp = th.chrome();
         self.fill_rect(0, 0, LCD_W as i32, LCD_H as i32, th.bg());
         self.ui_str(6, 5, &format!("Sessions   {} of {}", picker.sel + 1, rows.len()), cp.accent);
-        let nx = LCD_W as i32 - 6 - name.len().min(24) as i32 * 6;
+        let nx = LCD_W as i32 - 6 - name.width().min(24) as i32 * 6;
         self.ui_str_clip(nx, 5, name, 24, cp.text);
         for (n, row) in rows.iter().enumerate().skip(picker.top()).take(PICKER_ROWS) {
             let y = 19 + (n - picker.top()) as i32 * 22;
@@ -907,6 +935,25 @@ impl Canvas {
     }
 }
 
+/// `s` as a label of at most `cols` columns: one line, cut between two characters. A run of
+/// control characters, such as a line end, is one space.
+fn ui_label(s: &str, cols: usize) -> String {
+    let mut out = String::new();
+    let (mut used, mut in_controls) = (0, false);
+    for c in s.chars() {
+        if std::mem::replace(&mut in_controls, c.is_control()) && in_controls {
+            continue;
+        }
+        let c = if in_controls { ' ' } else { c };
+        used += c.width().unwrap_or(0);
+        if used > cols {
+            break;
+        }
+        out.push(c);
+    }
+    out
+}
+
 /// Zero-width characters that only change how others look: joiners, variation selectors, tags.
 /// Fonts give some of them a picture, which is for editors. The vowels and finals of a Hangul
 /// syllable are here too, because their glyphs only fit in a font that joins them.
@@ -992,6 +1039,81 @@ mod mark_tests {
         let cells = &t.grid[0][..t.cols];
         canvas.draw_row(0, 0, Font::Pf12, Theme::KaliDark, cells, t.cols, None, Some(&t));
         canvas.buf
+    }
+
+    #[test]
+    fn labels_keep_every_script_on_one_line() {
+        for s in ["中文测试", "中文测试 Kali 123", "café", "cafe\u{301} かな 한글 naïve", ""]
+        {
+            assert_eq!(ui_label(s, 43), s);
+        }
+        assert_eq!(ui_label("one\r\ntwo\tthree\x1b\x07\u{9b}四", 43), "one two three 四");
+        assert_eq!(ui_label("\n中\n", 43), " 中 ");
+    }
+
+    /// The width counts columns, and the cut is never inside a character.
+    #[test]
+    fn labels_are_cut_between_characters() {
+        for (cols, want) in [
+            (0, ""),
+            (1, ""),
+            (2, "中"),
+            (3, "中"),
+            (4, "中文"),
+            (5, "中文x"),
+            (6, "中文x"),
+            (7, "中文x测"),
+        ] {
+            assert_eq!(ui_label("中文x测试", cols), want, "{cols}");
+        }
+        // A mark stays with the last character that fits.
+        assert_eq!(ui_label("cafe\u{301}s", 4), "cafe\u{301}");
+        for s in ["中文测试 Kali 123 中文", "cafe\u{301} été 中", "a\r\n中\tb"] {
+            for cols in 0..30 {
+                let cut = ui_label(s, cols);
+                assert!(cut.width() <= cols && (cut.width() + 2 > cols || cut == ui_label(s, 99)));
+            }
+        }
+    }
+
+    fn ui(x: i32, s: &str, cols: usize) -> Vec<u16> {
+        let mut canvas = Canvas::default();
+        canvas.ui_str_clip(x, 40, s, cols, u16::MAX);
+        canvas.buf
+    }
+
+    /// Each character takes its own columns, with or without a font that has it.
+    #[test]
+    fn labels_draw_wide_characters_in_two_columns() {
+        for (s, x) in [("中A", 12), ("é中A", 18), ("e\u{301}A", 6), ("中文测试A", 48)] {
+            let both = ui(4, s, 43);
+            let alone = ui(4 + x, "A", 1);
+            for (i, &p) in both.iter().enumerate().filter(|(i, _)| (i % LCD_W) as i32 >= 4 + x) {
+                assert_eq!(p, alone[i], "{s:?}");
+            }
+        }
+        assert!(ui(4, "中", 43) != ui(4, "??", 43) && ui(4, "中", 43) != ui(4, "", 43));
+    }
+
+    #[test]
+    fn labels_end_at_their_right_border() {
+        for s in ["中".repeat(60), format!("x{}", "中".repeat(60)), "x".repeat(99)] {
+            for (x, cols) in [(52, 43), (52, 42), (52, 64), (126, 23)] {
+                let end = (x + cols as i32 * 6).min(LCD_W as i32);
+                let buf = ui(x, &s, cols);
+                let lit = (0..buf.len()).filter(|&i| buf[i] != 0).map(|i| (i % LCD_W) as i32);
+                let last = lit.max().unwrap();
+                assert!((end - 13..end).contains(&last), "{x} {cols}: {last}");
+            }
+        }
+        // At the edge of the screen too, a character is whole or not there.
+        for x in LCD_W as i32 - 30..LCD_W as i32 - 12 {
+            let whole = (LCD_W as i32 - x) / 12;
+            assert!(ui(x, "中中中", 9) == ui(x, &"中".repeat(whole as usize), 9), "{x}");
+        }
+        let edge = LCD_W as i32 - 5;
+        assert!(ui(edge, "x", 9).iter().any(|&p| p != 0));
+        assert!(ui(edge + 1, "x", 9).iter().all(|&p| p == 0));
     }
 
     #[test]
