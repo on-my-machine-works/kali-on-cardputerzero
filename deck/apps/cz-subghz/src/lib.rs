@@ -8,16 +8,15 @@ use std::cell::RefCell;
 #[cfg(feature = "gui")]
 use std::path::PathBuf;
 #[cfg(feature = "gui")]
-use std::sync::atomic::{AtomicBool, Ordering};
-#[cfg(feature = "gui")]
-use std::sync::{Arc, Mutex};
+use std::sync::atomic::Ordering;
 use std::thread;
 use std::time::Duration;
 
 use cz_cap::exit_code_for_msg;
 #[cfg(feature = "gui")]
 use cz_cap::{
-    atomic_write_private, check_preflight, loot, passive_preflight, ExpectedHardware, TxInterlock,
+    atomic_write_private, check_preflight, check_preflight_until, loot, passive_preflight,
+    ExpectedHardware, PreflightCheck, TxInterlock, Worker, EXIT_WAIT,
 };
 #[cfg(feature = "gui")]
 use cz_hub::Hub;
@@ -374,15 +373,7 @@ mod gui {
         Ok((path, dir))
     }
 
-    static WORKER: Mutex<Option<(Arc<AtomicBool>, thread::JoinHandle<()>)>> = Mutex::new(None);
-
-    fn stop_worker_blocking() {
-        let active = WORKER.lock().ok().and_then(|mut g| g.take());
-        if let Some((flag, handle)) = active {
-            flag.store(true, Ordering::Relaxed);
-            let _ = handle.join();
-        }
-    }
+    static WORKER: Worker = Worker::new();
 
     struct Inner {
         ui: slint::Weak<AppWindow>,
@@ -403,6 +394,18 @@ mod gui {
 
     fn with<R>(f: impl FnOnce(&mut Inner) -> R) -> Option<R> {
         INNER.with(|c| c.try_borrow_mut().ok().and_then(|mut g| g.as_mut().map(f)))
+    }
+
+    /// Hands a result of worker `no` to the screen, unless another worker took its place.
+    fn post(no: u32, f: impl FnOnce(&mut Inner) + Send + 'static) {
+        let _ = slint::invoke_from_event_loop(move || {
+            with(|i| {
+                if i.rx_no == no {
+                    f(i);
+                    i.render();
+                }
+            });
+        });
     }
 
     impl Inner {
@@ -448,10 +451,11 @@ mod gui {
             self.shown_toast = screen.toast;
         }
 
+        /// Does not wait: the radio is free when the worker has seen its flag.
         fn stop_worker(&mut self) {
             self.rx_no = self.rx_no.wrapping_add(1);
             self.mock_timer.stop();
-            stop_worker_blocking();
+            WORKER.stop();
             self.model.running = false;
         }
 
@@ -480,74 +484,59 @@ mod gui {
                 );
                 return;
             }
-            let stop = Arc::new(AtomicBool::new(false));
-            let flag = Arc::clone(&stop);
             let band = self.model.band;
             let preset = self.model.preset;
             let want_fifo = self.model.stack.contains(View::Packets);
             let no = self.rx_no;
-            let handle = thread::spawn(move || {
+            WORKER.start(move |stop| {
                 // The full check powers and probes the Cap, so it runs only to explain a failure.
                 let hw = ExpectedHardware::Cc1101Subghz;
-                let opened = match passive_preflight(hw) {
-                    Some(blocked) => Err((blocked.detected.clone(), blocked)),
-                    None => Cc1101Radio::open().map_err(|e| (e, check_preflight(hw, false))),
-                };
-                let mut radio = match opened {
-                    Ok(r) => r,
-                    Err((e, check)) => {
-                        let _ = slint::invoke_from_event_loop(move || {
-                            with(|i| {
-                                if i.rx_no != no {
-                                    return;
-                                }
-                                i.model.running = false;
-                                i.model.toast = "Cap unavailable".into();
-                                i.model.push_log(e);
-                                i.model.set_preflight(check);
-                                i.render();
-                            });
-                        });
-                        return;
-                    }
-                };
-                let _ = slint::invoke_from_event_loop(move || {
-                    with(|i| {
-                        if i.rx_no == no {
-                            i.model.set_preflight(cz_cap::PreflightCheck::ok(hw));
-                            i.render();
+                let fail = |e: String, check: PreflightCheck| {
+                    post(no, move |i| {
+                        i.model.running = false;
+                        i.model.toast = if check.ready {
+                            "Radio stopped"
+                        } else {
+                            "Cap unavailable"
                         }
+                        .into();
+                        i.model.push_log(e);
+                        i.model.set_preflight(check);
                     });
-                });
-                if want_fifo && radio.enter_fifo_rx(band, preset).is_err() {
-                    return;
+                };
+                let explain = || check_preflight_until(hw, false, Some(stop));
+                if let Some(blocked) = passive_preflight(hw) {
+                    return fail(blocked.detected.clone(), blocked);
                 }
-                while !flag.load(Ordering::Relaxed) {
+                let mut radio = match Cc1101Radio::open() {
+                    Ok(r) => r,
+                    Err(e) => return fail(e, explain()),
+                };
+                post(no, move |i| i.model.set_preflight(PreflightCheck::ok(hw)));
+                if want_fifo {
+                    if let Err(e) = radio.enter_fifo_rx(band, preset) {
+                        drop(radio);
+                        return fail(e, explain());
+                    }
+                }
+                while !stop.load(Ordering::Relaxed) {
                     if want_fifo {
                         if let Some(pkt) = radio.poll_fifo_packet(band, preset) {
-                            let _ = slint::invoke_from_event_loop(move || {
-                                with(|i| {
-                                    i.model.record_packet(pkt);
-                                    i.render();
-                                });
-                            });
+                            post(no, move |i| i.model.record_packet(pkt));
                         }
                         thread::sleep(Duration::from_millis(25));
-                    } else if let Ok(sample) = radio.sweep_band(band) {
-                        let _ = slint::invoke_from_event_loop(move || {
-                            with(|i| {
-                                i.model.apply_sweep(sample);
-                                i.render();
-                            });
-                        });
-                    } else {
-                        break;
+                        continue;
+                    }
+                    match radio.sweep_band(band) {
+                        Ok(sample) => post(no, move |i| i.model.apply_sweep(sample)),
+                        Err(e) => {
+                            // The check needs the lock that the radio holds.
+                            drop(radio);
+                            return fail(e, explain());
+                        }
                     }
                 }
             });
-            if let Ok(mut g) = WORKER.lock() {
-                *g = Some((stop, handle));
-            }
         }
 
         fn run_effects(&mut self, effects: Vec<Effect>) {
@@ -564,7 +553,10 @@ mod gui {
                             self.model.set_preflight(chk);
                         } else {
                             self.model.toast = "Checking Cap..".into();
-                            self.start_worker();
+                            // The check that runs now answers this press too.
+                            if !self.model.running {
+                                self.start_worker();
+                            }
                         }
                     }
                     Effect::EnterDemo => {
@@ -591,11 +583,10 @@ mod gui {
                             let passive = cz_kit::system::passive_enabled();
                             self.model.passive = passive;
                             let was_run = self.model.running;
-                            self.mock_timer.stop();
-                            self.model.running = false;
+                            self.stop_worker();
+                            let no = self.rx_no;
                             self.model.toast = "Sending ping..".into();
-                            thread::spawn(move || {
-                                stop_worker_blocking();
+                            WORKER.start(move |_| {
                                 let res = Cc1101Radio::open().and_then(|mut r| {
                                     r.tx_test_beacon(band, preset, &lock, passive)
                                 });
@@ -608,7 +599,7 @@ mod gui {
                                                 i.model.push_log(e);
                                             }
                                         }
-                                        if was_run {
+                                        if was_run && i.rx_no == no {
                                             i.start_worker();
                                         }
                                         i.render();
@@ -721,6 +712,7 @@ mod gui {
     impl Drop for App {
         fn drop(&mut self) {
             with(Inner::stop_worker);
+            WORKER.finish(EXIT_WAIT);
             INNER.with(|c| {
                 if let Ok(mut g) = c.try_borrow_mut() {
                     *g = None;
@@ -733,7 +725,7 @@ mod gui {
         cz_kit::init_backend_env();
         cz_kit::shutdown::install();
         cz_kit::shutdown::on_exit(|| {
-            stop_worker_blocking();
+            WORKER.finish(EXIT_WAIT);
             cz_cap::emergency_teardown();
         });
         let app = App::new()?;
