@@ -70,6 +70,14 @@ pub const PADDING: u16 = u16::MAX;
 impl Cell {
     pub const BLANK: Cell =
         Cell { ch: b' ' as u32, fg: CSPEC_DEF_FG, bg: CSPEC_DEF_BG, attr: 0, comb: 0, img: 0 };
+
+    /// Makes a half of a wide character that lost the other one a space. It keeps its colours
+    /// and style, as in xterm (`ScrnWriteText`) and VTE (`cleanup_fragments`).
+    fn blank_half(&mut self) {
+        self.ch = b' ' as u32;
+        self.attr &= !(ATTR_WIDE | ATTR_SPACER);
+        self.comb = 0;
+    }
 }
 
 pub type Row = [Cell; MAX_COLS];
@@ -853,9 +861,9 @@ impl Term {
     fn break_wide(&mut self, r: usize, c: usize) {
         let attr = self.grid[r][c].attr;
         if attr & ATTR_SPACER != 0 && c > 0 {
-            self.grid[r][c - 1] = Cell { ch: b' ' as u32, attr: 0, comb: 0, ..self.grid[r][c - 1] };
+            self.grid[r][c - 1].blank_half();
         } else if attr & ATTR_WIDE != 0 && c + 1 < MAX_COLS {
-            self.grid[r][c + 1] = Cell { ch: b' ' as u32, attr: 0, comb: 0, ..self.grid[r][c + 1] };
+            self.grid[r][c + 1].blank_half();
         }
     }
 
@@ -863,9 +871,7 @@ impl Term {
     /// of column `c`, before the cells on one side are erased or moved.
     fn split_wide(&mut self, r: usize, c: usize) {
         if c > 0 && c < MAX_COLS && self.grid[r][c].attr & ATTR_SPACER != 0 {
-            for cell in &mut self.grid[r][c - 1..=c] {
-                *cell = Cell { ch: b' ' as u32, attr: 0, comb: 0, ..*cell };
-            }
+            self.grid[r][c - 1..=c].iter_mut().for_each(Cell::blank_half);
         }
     }
 
@@ -2619,6 +2625,19 @@ mod tests {
         t.feed("e\u{301}\x1b[1;1;1;1;1;1*y".as_bytes());
         let sum = (0x65u16 + 0x301).wrapping_neg();
         assert_eq!(String::from_utf8_lossy(&t.replies), format!("\x1bP1!~{sum:04X}\x1b\\"));
+    }
+
+    /// xterm (`ScrnWriteText`) and VTE (`cleanup_fragments`) put a space in the half that is
+    /// left, and keep its style.
+    #[test]
+    fn half_a_wide_character_leaves_a_space_with_its_style() {
+        for (op, blank) in [("\x1b[1;1Hx", 1), ("\x1b[1;2Hx", 0), ("\x1b[1;2H\x1b[K", 0)] {
+            let mut t = Term::new(6, 1);
+            t.feed(format!("\x1b[4;7;31;44m中\x1b[m{op}").as_bytes());
+            let c = t.grid[0][blank];
+            let style = (ATTR_ULINE | ATTR_REV, cspec_idx(1), cspec_idx(4));
+            assert_eq!((c.ch, (c.attr, c.fg, c.bg)), (b' ' as u32, style), "{op:?}");
+        }
     }
 
     /// Random bytes, sizes and resizes must never panic.
