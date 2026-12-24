@@ -751,6 +751,7 @@ done
 [[ -x /usr/bin/cz-ui-mode ]] && /usr/bin/cz-ui-mode sanitize >/dev/null 2>&1 || true
 systemctl --no-block start cz-hdmi-hotplug.service 2>/dev/null || true
 systemctl --no-block start cz-desktop-deps.service 2>/dev/null || true
+systemctl --no-block start cz-zcompdump.service 2>/dev/null || true
 sysctl --system >/dev/null 2>&1 || sysctl -qw "net.ipv4.ping_group_range=0 2147483647" 2>/dev/null || true
 if [[ -x /usr/bin/ping ]] && command -v setcap >/dev/null 2>&1; then
     setcap cap_net_raw+ep /usr/bin/ping 2>/dev/null || true
@@ -874,6 +875,7 @@ install -m 644 "$REPO_ROOT/overlays/systemd/cz-desktop-web.service" "$PAYLOAD/et
 install -m 644 "$REPO_ROOT/overlays/systemd/cz-desktop-deps.service" "$PAYLOAD/etc/systemd/system/cz-desktop-deps.service"
 install -m 644 "$REPO_ROOT/overlays/systemd/cz-hdmi-hotplug.service" "$PAYLOAD/etc/systemd/system/cz-hdmi-hotplug.service"
 install -m 644 "$REPO_ROOT/overlays/systemd/cz-stealth.service" "$PAYLOAD/etc/systemd/system/cz-stealth.service"
+install -m 644 "$REPO_ROOT/overlays/systemd/cz-zcompdump.service" "$PAYLOAD/etc/systemd/system/cz-zcompdump.service"
 install -m 644 "$REPO_ROOT/overlays/systemd/cz-ui-ensure.service" "$PAYLOAD/etc/systemd/system/cz-ui-ensure.service"
 install -m 644 "$REPO_ROOT/overlays/systemd/cz-vault-shutdown.service" "$PAYLOAD/etc/systemd/system/cz-vault-shutdown.service"
 install -m 644 "$REPO_ROOT/overlays/systemd/cz-tunnel-ssh@.service" "$PAYLOAD/etc/systemd/system/cz-tunnel-ssh@.service"
@@ -936,6 +938,8 @@ install -m 644 "$REPO_ROOT/overlays/rootfs/etc/profile.d/cz-tunnel.sh" \
     "$PAYLOAD/etc/profile.d/cz-tunnel.sh"
 install -D -m 644 "$REPO_ROOT/overlays/rootfs/etc/apt/apt.conf.d/90cz-tunnel" \
     "$PAYLOAD/etc/apt/apt.conf.d/90cz-tunnel"
+install -m 644 "$REPO_ROOT/overlays/rootfs/etc/apt/apt.conf.d/91cz-zcompdump" \
+    "$PAYLOAD/etc/apt/apt.conf.d/91cz-zcompdump"
 install -D -m 755 "$REPO_ROOT/overlays/rootfs/usr/lib/czctl/apt-proxy-detect" \
     "$PAYLOAD/usr/lib/czctl/apt-proxy-detect"
 install -m 644 "$REPO_ROOT/overlays/rootfs/etc/udev/rules.d/90-cz-tunnel-usb.rules" \

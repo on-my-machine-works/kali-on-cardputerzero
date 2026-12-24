@@ -1,0 +1,9 @@
+[Unit]
+Description=Refresh the zsh Completion Cache
+
+[Service]
+Type=oneshot
+User=kali
+ExecStart=/usr/bin/zsh -fc 'mkdir -p ~/.cache; autoload -Uz compinit; compinit -d ~/.cache/zcompdump'
+Nice=19
+IOSchedulingClass=idle

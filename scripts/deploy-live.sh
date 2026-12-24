@@ -174,6 +174,7 @@ cp -a "$REPO_ROOT/overlays/systemd/cz-desktop-web.service" "$TMP_BUNDLE/etc/syst
 cp -a "$REPO_ROOT/overlays/systemd/cz-desktop-deps.service" "$TMP_BUNDLE/etc/systemd/system/cz-desktop-deps.service"
 cp -a "$REPO_ROOT/overlays/systemd/cz-hdmi-hotplug.service" "$TMP_BUNDLE/etc/systemd/system/cz-hdmi-hotplug.service"
 cp -a "$REPO_ROOT/overlays/systemd/cz-stealth.service" "$TMP_BUNDLE/etc/systemd/system/cz-stealth.service"
+cp -a "$REPO_ROOT/overlays/systemd/cz-zcompdump.service" "$TMP_BUNDLE/etc/systemd/system/cz-zcompdump.service"
 cp -a "$REPO_ROOT/overlays/systemd/cz-ui-ensure.service" "$TMP_BUNDLE/etc/systemd/system/cz-ui-ensure.service"
 cp -a "$REPO_ROOT/overlays/systemd/cz-vault-shutdown.service" "$TMP_BUNDLE/etc/systemd/system/cz-vault-shutdown.service"
 cp -a "$REPO_ROOT/overlays/systemd/cz-splash.service" "$TMP_BUNDLE/etc/systemd/system/cz-splash.service"
@@ -499,6 +500,7 @@ install -m 644 rootfs-overlay/etc/profile.d/cz-cli-qol.sh /etc/profile.d/cz-cli-
 install -m 644 rootfs-overlay/etc/profile.d/cz-editor.sh /etc/profile.d/cz-editor.sh
 install -m 644 rootfs-overlay/etc/profile.d/cz-tunnel.sh /etc/profile.d/cz-tunnel.sh
 install -D -m 644 rootfs-overlay/etc/apt/apt.conf.d/90cz-tunnel /etc/apt/apt.conf.d/90cz-tunnel
+install -D -m 644 rootfs-overlay/etc/apt/apt.conf.d/91cz-zcompdump /etc/apt/apt.conf.d/91cz-zcompdump
 install -D -m 755 rootfs-overlay/usr/lib/czctl/apt-proxy-detect /usr/lib/czctl/apt-proxy-detect
 install -D -m 644 rootfs-overlay/etc/tmpfiles.d/cz-tunnel.conf /etc/tmpfiles.d/cz-tunnel.conf
 install -D -m 755 rootfs-overlay/etc/NetworkManager/dispatcher.d/90-cz-tunnel /etc/NetworkManager/dispatcher.d/90-cz-tunnel
@@ -541,6 +543,7 @@ install -m 644 etc/systemd/system/cz-desktop-web.service /etc/systemd/system/cz-
 install -m 644 etc/systemd/system/cz-desktop-deps.service /etc/systemd/system/cz-desktop-deps.service
 install -m 644 etc/systemd/system/cz-hdmi-hotplug.service /etc/systemd/system/cz-hdmi-hotplug.service
 install -m 644 etc/systemd/system/cz-stealth.service /etc/systemd/system/cz-stealth.service
+install -m 644 etc/systemd/system/cz-zcompdump.service /etc/systemd/system/cz-zcompdump.service
 install -m 644 etc/systemd/system/cz-ui-ensure.service /etc/systemd/system/cz-ui-ensure.service
 install -m 644 etc/systemd/system/cz-vault-shutdown.service /etc/systemd/system/cz-vault-shutdown.service
 install -m 644 etc/systemd/system/cz-splash.service /etc/systemd/system/cz-splash.service
@@ -855,6 +858,7 @@ if [[ -f /lib/systemd/system/gpsd.socket || -f /usr/lib/systemd/system/gpsd.sock
     systemctl start gpsd.socket 2>/dev/null || true
 fi
 systemctl try-restart cz-desktop-vnc.service cz-desktop-web.service
+systemctl --no-block start cz-zcompdump.service 2>/dev/null || true
 /usr/bin/cz-stealth apply >/dev/null 2>&1 || true
 systemctl stop fb_load.service 2>/dev/null || true
 /usr/bin/cz-hdmi-hotplug sync 2>/dev/null || true
