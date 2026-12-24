@@ -125,7 +125,6 @@ impl Inner {
             .flatten();
         let msg = Msg::Rails {
             rails: cz_cap::read_rails(),
-            shared_spi: cz_cap::spidev_nfc_present(),
             holder,
         };
         self.model.apply(msg, &mut Vec::new());

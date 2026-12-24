@@ -6,6 +6,7 @@ use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
 
+use crate::bus::{check_bus, BusFault};
 use crate::gnss::gpsd_addr;
 use crate::pins::UART_DEV;
 use crate::probe::{mock_from_env, run_probe_in, run_probe_until, CapKind, ProbeOptions};
@@ -17,6 +18,10 @@ use crate::sysfs::{
 };
 
 const GPS_CAP: &str = "Cap LoRa-1262 (GPS)";
+/// A Cap that goes in or out while the header has power can stop the keyboard bus.
+const POWER_OFF_FIRST: &str = "Power off before attaching a Cap";
+const RESEAT: &str = "Power off, then re-seat the Cap";
+const CAP_OR_USB_NODE: &str = "USB node, or power off & attach Cap";
 const GPSD_SERVICE: &str = "gpsd service (127.0.0.1:2947)";
 /// Long enough for `gpsd.socket` to start the service on the CM0.
 const GPSD_START: Duration = Duration::from_millis(3000);
@@ -67,9 +72,31 @@ pub struct PreflightCheck {
     pub online_ready: bool,
     #[serde(default)]
     pub wifi_ready: bool,
+    /// The keyboard bus stopped. A retry cannot help while the fault is there.
+    #[serde(default)]
+    pub bus_fault: Option<BusFault>,
 }
 
 impl PreflightCheck {
+    pub fn bus_conflict(fault: BusFault) -> Self {
+        Self {
+            bus_fault: Some(fault),
+            ..Self::blocked(
+                "Keyboard bus i2c-1 free",
+                fault.to_string(),
+                "Power off, check Cap and its Grove",
+            )
+        }
+    }
+
+    /// For an error of a session or a probe.
+    fn failed(expected: impl Into<String>, err: &std::io::Error) -> Self {
+        match BusFault::of(err) {
+            Some(fault) => Self::bus_conflict(fault),
+            None => Self::blocked(expected, err.to_string(), RESEAT),
+        }
+    }
+
     fn blocked(
         expected: impl Into<String>,
         detected: impl Into<String>,
@@ -88,28 +115,16 @@ impl PreflightCheck {
             ready: true,
             expected: hw.label().into(),
             detected: format!("{} ready", hw.label()),
-            fix_hint: String::new(),
-            can_pause_mesh: false,
-            mesh_stage: MeshStage0::Generic,
-            online_ready: false,
             wifi_ready: matches!(
                 hw,
                 ExpectedHardware::WifiBle | ExpectedHardware::WardriveGnss
             ),
+            ..Self::default()
         }
     }
 
     pub fn checking(hw: ExpectedHardware) -> Self {
-        Self {
-            ready: false,
-            expected: hw.label().into(),
-            detected: "Checking hardware...".into(),
-            fix_hint: String::new(),
-            can_pause_mesh: false,
-            mesh_stage: MeshStage0::Generic,
-            online_ready: false,
-            wifi_ready: false,
-        }
+        Self::blocked(hw.label(), "Checking hardware...", "")
     }
 }
 
@@ -187,6 +202,8 @@ fn mock_preflight(hw: ExpectedHardware, raw: &str) -> PreflightCheck {
                 "Enable 14P Cap UART in Settings -> HW",
             )
         },
+        "bus-scl" => PreflightCheck::bus_conflict(BusFault::SclStuckOrTimeout),
+        "bus-sda" => PreflightCheck::bus_conflict(BusFault::SdaStuckLow),
         "usb-otg" => PreflightCheck::blocked(
             "USB-C port set to Host mode",
             "USB-C Mux is set to OTG",
@@ -227,7 +244,7 @@ fn mock_preflight(hw: ExpectedHardware, raw: &str) -> PreflightCheck {
             ..PreflightCheck::blocked(
                 "Cap LoRa-1262 (or USB node)",
                 "No LoRa Cap or USB node detected",
-                "Attach Cap LoRa-1262 or USB Mesh node",
+                CAP_OR_USB_NODE,
             )
         },
         _ if matches!(hw, ExpectedHardware::WifiBle) => PreflightCheck::blocked(
@@ -245,14 +262,14 @@ fn mock_preflight(hw: ExpectedHardware, raw: &str) -> PreflightCheck {
                 ..PreflightCheck::blocked(
                     "Cap LoRa-1262 (GPS)",
                     "No GPS Cap detected",
-                    "Seat Cap LoRa-1262 on 14-pin port",
+                    POWER_OFF_FIRST,
                 )
             }
         }
         _ => PreflightCheck::blocked(
             format!("{} on 14-pin port", hw.label()),
             "No Cap detected",
-            "Seat Cap on 14-pin port & retry",
+            POWER_OFF_FIRST,
         ),
     }
 }
@@ -428,7 +445,7 @@ fn open_gnss_at(
 
 fn gnss_lock_error(hw: ExpectedHardware, err: &std::io::Error) -> PreflightCheck {
     if err.kind() != ErrorKind::WouldBlock {
-        return PreflightCheck::blocked(GPS_CAP, err.to_string(), "Check Cap seating & retry");
+        return PreflightCheck::failed(GPS_CAP, err);
     }
     let lock = lock_status();
     if lock
@@ -494,14 +511,14 @@ fn check_gnss(
         },
         stop,
     )
-    .map_err(|e| PreflightCheck::blocked(GPS_CAP, e, "Check Cap seating & retry"))?;
+    .map_err(|e| PreflightCheck::failed(GPS_CAP, &e))?;
     match probe.detected {
         CapKind::Cc1101Nfc { .. } => return Err(no_gps_on_cc1101()),
         CapKind::None => {
             return Err(PreflightCheck::blocked(
                 GPS_CAP,
                 "No GPS Cap detected",
-                "Seat Cap LoRa-1262 on 14-pin port",
+                POWER_OFF_FIRST,
             ))
         }
         CapKind::Lora1262 { .. } | CapKind::Lora868Legacy { .. } => {}
@@ -560,9 +577,13 @@ fn mock_preflight_env() -> Option<String> {
         .filter(|s| !s.trim().is_empty())
 }
 
-/// The checks that read state only: no rail, no overlay, no SPI or I2C traffic. `None` means
+/// The checks that read state only: no rail, no overlay, no traffic to the Cap. `None` means
 /// that nothing speaks against opening the Cap.
 pub fn passive_preflight(hw: ExpectedHardware) -> Option<PreflightCheck> {
+    // Each read of a rail takes seconds on a blocked bus.
+    if let Err(fault) = check_bus() {
+        return Some(PreflightCheck::bus_conflict(fault));
+    }
     let rails = read_rails();
     if rails.ext_usb_gpio_fun == Some(true)
         && matches!(
@@ -691,7 +712,7 @@ fn full_check(hw: ExpectedHardware, mock: bool, stop: Option<&AtomicBool>) -> Pr
                     PreflightCheck::blocked(
                         "ST25R3916 NFC on /dev/spidev0.2",
                         "NFC chip did not respond",
-                        "Re-seat Cap CC1101 + NFC & retry",
+                        RESEAT,
                     )
                 } else {
                     PreflightCheck::ok(hw)
@@ -702,7 +723,7 @@ fn full_check(hw: ExpectedHardware, mock: bool, stop: Option<&AtomicBool>) -> Pr
                     PreflightCheck::blocked(
                         "CC1101 radio on /dev/spidev0.1",
                         "CC1101 did not respond",
-                        "Re-seat Cap CC1101 + NFC & retry",
+                        RESEAT,
                     )
                 } else if uart.live {
                     cc1101_uart_conflict()
@@ -717,7 +738,7 @@ fn full_check(hw: ExpectedHardware, mock: bool, stop: Option<&AtomicBool>) -> Pr
             (_, CapKind::None) => PreflightCheck::blocked(
                 format!("{} on 14-pin port", hw.label()),
                 "No Cap detected",
-                "Seat Cap on 14-pin port & retry",
+                POWER_OFF_FIRST,
             ),
             (_, other) => PreflightCheck::blocked(
                 format!("{} on 14-pin port", hw.label()),
@@ -725,11 +746,7 @@ fn full_check(hw: ExpectedHardware, mock: bool, stop: Option<&AtomicBool>) -> Pr
                 "Power off, swap 14-pin Cap & retry",
             ),
         },
-        Err(e) => PreflightCheck::blocked(
-            format!("{} on 14-pin port", hw.label()),
-            e,
-            "Check Cap seating & retry",
-        ),
+        Err(e) => PreflightCheck::failed(format!("{} on 14-pin port", hw.label()), &e),
     }
 }
 
@@ -753,6 +770,12 @@ fn check_mesh_waterfall(stop: Option<&AtomicBool>) -> PreflightCheck {
     let hw_label = if let Some(usb) = usb_nodes.first() {
         format!("USB Mesh node ({usb})")
     } else {
+        if let Err(fault) = check_bus() {
+            return PreflightCheck {
+                mesh_stage: MeshStage0::NoHardware,
+                ..PreflightCheck::bus_conflict(fault)
+            };
+        }
         if read_rails().ext_usb_gpio_fun == Some(true) {
             return PreflightCheck {
                 mesh_stage: MeshStage0::NoHardware,
@@ -807,7 +830,7 @@ fn check_mesh_waterfall(stop: Option<&AtomicBool>) -> PreflightCheck {
                         ..PreflightCheck::blocked(
                             "Cap LoRa-1262 (or USB node)",
                             "No LoRa Cap or USB node detected",
-                            "Attach Cap LoRa-1262 or USB Mesh node",
+                            CAP_OR_USB_NODE,
                         )
                     };
                 }
@@ -815,11 +838,7 @@ fn check_mesh_waterfall(stop: Option<&AtomicBool>) -> PreflightCheck {
             Err(e) => {
                 return PreflightCheck {
                     mesh_stage: MeshStage0::NoHardware,
-                    ..PreflightCheck::blocked(
-                        "Cap LoRa-1262 (or USB node)",
-                        e,
-                        "Check Cap seating & retry",
-                    )
+                    ..PreflightCheck::failed("Cap LoRa-1262 (or USB node)", &e)
                 };
             }
         }

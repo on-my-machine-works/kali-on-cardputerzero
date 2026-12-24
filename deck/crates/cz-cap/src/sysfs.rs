@@ -13,18 +13,24 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
 
+use crate::bus::{check_bus, BusFault};
 use crate::gnss;
-use crate::io::{GpioLine, LineMode};
+use crate::io::{make_input_fd, GpioLine, LineMode};
 use crate::pins::{
     GPIO_CC1101_POWER_EN, LCD_SPI_RESET, LED_EXT_5V, LED_EXT_USB_MUX, LED_GROVE_5V, LED_GROVE_FUN,
     NFC_OVERLAY, SPI_NFC, UART_DEV,
 };
+use crate::power::{power_down, RAIL_FALL};
+use crate::worker::ended;
 
 const SIG_PATH_CAP: usize = 512;
 static mut SIG_EXT5V_PATH: [u8; SIG_PATH_CAP] = [0; SIG_PATH_CAP];
 static SIG_ACTIVE: AtomicBool = AtomicBool::new(false);
 static SIG_RESTORE_ZERO: AtomicBool = AtomicBool::new(false);
+/// The session has begun to give the Cap back by itself.
+static SIG_RESTORING: AtomicBool = AtomicBool::new(false);
 static SIG_LOCK_FD: AtomicI32 = AtomicI32::new(-1);
+static SIG_POWER_EN_FD: AtomicI32 = AtomicI32::new(-1);
 static SIG_STOP_GPSD: AtomicBool = AtomicBool::new(false);
 static SIG_INSTALLED: Once = Once::new();
 
@@ -33,14 +39,24 @@ extern "C" fn handle_exit_signal(sig: libc::c_int) {
         if SIG_RESTORE_ZERO.swap(false, Ordering::AcqRel) {
             // SAFETY: `SIG_EXT5V_PATH` is NUL-terminated before `SIG_ACTIVE` is released.
             let path_ptr = std::ptr::addr_of!(SIG_EXT5V_PATH).cast::<libc::c_char>();
-            // SAFETY: `open`/`write`/`close` are async-signal-safe POSIX syscalls.
+            // SAFETY: `open`/`write`/`close`/`nanosleep` are async-signal-safe POSIX syscalls.
             unsafe {
                 let fd = libc::open(path_ptr, libc::O_WRONLY | libc::O_CLOEXEC);
                 if fd >= 0 {
                     let _ = libc::write(fd, b"0".as_ptr().cast(), 1);
                     libc::close(fd);
                 }
+                let fall = libc::timespec {
+                    tv_sec: 0,
+                    tv_nsec: RAIL_FALL.subsec_nanos() as _,
+                };
+                libc::nanosleep(&fall, std::ptr::null_mut());
             }
+        }
+        // `GPIO26` comes after the rail, see `power`.
+        let power_en = SIG_POWER_EN_FD.swap(-1, Ordering::AcqRel);
+        if power_en >= 0 {
+            let _ = make_input_fd(power_en);
         }
         let lock_fd = SIG_LOCK_FD.swap(-1, Ordering::AcqRel);
         if lock_fd >= 0 {
@@ -104,22 +120,29 @@ fn install_signal_handlers() {
     });
 }
 
-/// Non-exiting emergency teardown for GUI `cz_kit::shutdown::on_exit` hooks.
+/// How long the end of an app waits for the rail. Only a blocked `i2c-1` takes longer, and the
+/// write is lost then anyway.
+const TEARDOWN_WAIT: Duration = Duration::from_millis(500);
+
+/// Teardown for the `cz_kit::shutdown::on_exit` hooks, when the worker with the session did not
+/// end in time.
 pub fn emergency_teardown() {
-    if !SIG_ACTIVE.swap(false, Ordering::AcqRel) {
+    if SIG_RESTORING.load(Ordering::Acquire) || !SIG_ACTIVE.swap(false, Ordering::AcqRel) {
         return;
     }
-    if SIG_RESTORE_ZERO.swap(false, Ordering::AcqRel) && !spidev_nfc_present() {
-        let path_ptr = std::ptr::addr_of!(SIG_EXT5V_PATH).cast::<libc::c_char>();
-        // SAFETY: `SIG_EXT5V_PATH` is NUL-terminated before `SIG_ACTIVE` was published.
-        unsafe {
-            let fd = libc::open(path_ptr, libc::O_WRONLY | libc::O_CLOEXEC);
-            if fd >= 0 {
-                let _ = libc::write(fd, b"0".as_ptr().cast(), 1);
-                libc::close(fd);
-            }
+    let off = SIG_RESTORE_ZERO.swap(false, Ordering::AcqRel);
+    let power_en = SIG_POWER_EN_FD.swap(-1, Ordering::AcqRel);
+    let ext_5v = sysfs_root().join(LED_EXT_5V);
+    let teardown = thread::spawn(move || {
+        if off {
+            let _ = fs::write(ext_5v, "0");
+            thread::sleep(RAIL_FALL);
         }
-    }
+        if power_en >= 0 {
+            let _ = make_input_fd(power_en);
+        }
+    });
+    ended(&teardown, TEARDOWN_WAIT);
     let lock_fd = SIG_LOCK_FD.swap(-1, Ordering::AcqRel);
     if lock_fd >= 0 {
         // SAFETY: truncate and unlock the advisory lock without closing the fd owned by `File`.
@@ -143,22 +166,6 @@ pub fn spidev_nfc_present() -> bool {
 pub fn reset_lcd_panel() -> io::Result<()> {
     let p = sysfs_root().join(LCD_SPI_RESET);
     fs::write(&p, "1")
-}
-
-/// If `spidev0.2` (Cap CC1101+NFC) is already loaded while `ext_5v_out == 0`, re-enable
-/// the shared rail and pulse the ST7789 panel reset so SPI0 polarity recovers cleanly.
-pub fn auto_heal_shared_spi0_rail() -> bool {
-    if !spidev_nfc_present() {
-        return false;
-    }
-    if read_rails().ext_5v_out != Some(false) {
-        return false;
-    }
-    let _ = write_ext_5v(true);
-    thread::sleep(Duration::from_millis(35));
-    let _ = GpioLine::request(GPIO_CC1101_POWER_EN, LineMode::Output(true), "cz-cap-heal");
-    let _ = reset_lcd_panel();
-    true
 }
 
 pub fn sysfs_root() -> PathBuf {
@@ -217,7 +224,12 @@ pub fn lock_path() -> PathBuf {
     user_runtime_dir().join("cz-cap.lock")
 }
 
-pub fn write_ext_5v(on: bool) -> io::Result<()> {
+/// Switches the header off for a caller that has made sure that no Cap app runs.
+pub fn power_off_header() -> io::Result<()> {
+    power_down(&sysfs_root().join(LED_EXT_5V), None)
+}
+
+pub(crate) fn write_ext_5v(on: bool) -> io::Result<()> {
     let p = sysfs_root().join(LED_EXT_5V);
     fs::write(&p, if on { "1" } else { "0" })
 }
@@ -245,8 +257,8 @@ impl Rail {
 pub enum RailError {
     /// A Cap app holds the lock.
     Busy(String),
-    /// The CC1101 + NFC Cap shares the SPI bus of the display. Without power it freezes the screen.
-    SharedSpi,
+    /// The keyboard bus does not work, or it stopped with this switch.
+    Bus(BusFault),
     Io(String),
 }
 
@@ -259,14 +271,23 @@ pub fn set_rail(app: &str, rail: Rail, on: bool) -> Result<(), RailError> {
             RailError::Io(e.to_string())
         }
     })?;
-    if rail == Rail::Ext5v && spidev_nfc_present() {
-        if !on {
-            return Err(RailError::SharedSpi);
-        }
-        auto_heal_shared_spi0_rail();
+    // The Grove switch is a pin of the CPU and works without the bus.
+    if rail != Rail::GroveI2c {
+        check_bus().map_err(RailError::Bus)?;
     }
-    fs::write(sysfs_root().join(rail.led()), if on { "1" } else { "0" })
-        .map_err(|e| RailError::Io(e.to_string()))?;
+    let path = sysfs_root().join(rail.led());
+    let switch = |on: bool| match rail {
+        Rail::Ext5v if !on => power_down(&path, None),
+        _ => fs::write(&path, if on { "1" } else { "0" }),
+    };
+    switch(on).map_err(|e| RailError::Io(e.to_string()))?;
+    if on {
+        thread::sleep(RAIL_RAMP);
+        if let Err(fault) = check_bus() {
+            let _ = switch(false);
+            return Err(RailError::Bus(fault));
+        }
+    }
     if read_led(rail.led()) == Some(on) {
         Ok(())
     } else {
@@ -525,7 +546,9 @@ pub struct CapSession {
     ext_5v_path: PathBuf,
     prev_ext_5v: Option<bool>,
     changed_ext_5v: AtomicBool,
-    retain_ext_5v: AtomicBool,
+    off_at_end: bool,
+    power_en: Option<GpioLine>,
+    bus_failed: bool,
     uses_gpsd: AtomicBool,
     usb_mux_otg: bool,
     rails_before: RailStatus,
@@ -536,14 +559,15 @@ impl CapSession {
         Self::acquire_for(app, "auto")
     }
 
+    /// Takes the Cap lock. Fails with a `BusFault` when the keyboard bus does not work: each read
+    /// of a rail takes seconds then.
     pub fn acquire_for(app: &str, cap: &str) -> io::Result<Self> {
         install_signal_handlers();
         let lock = CapLock::acquire_with_cap(app, cap)?;
-        auto_heal_shared_spi0_rail();
+        check_bus()?;
         let rails_before = read_rails();
         let ext_5v_path = sysfs_root().join(LED_EXT_5V);
         let usb_mux_otg = rails_before.ext_usb_gpio_fun == Some(true);
-        let retain = spidev_nfc_present();
 
         if let Ok(cpath) = CString::new(ext_5v_path.as_os_str().as_bytes()) {
             let bytes = cpath.as_bytes_with_nul();
@@ -555,7 +579,9 @@ impl CapSession {
             }
         }
         SIG_RESTORE_ZERO.store(false, Ordering::Release);
+        SIG_RESTORING.store(false, Ordering::Release);
         SIG_STOP_GPSD.store(false, Ordering::Release);
+        SIG_POWER_EN_FD.store(-1, Ordering::Release);
         SIG_LOCK_FD.store(lock.fd(), Ordering::Release);
         SIG_ACTIVE.store(true, Ordering::Release);
 
@@ -564,16 +590,53 @@ impl CapSession {
             ext_5v_path,
             prev_ext_5v: rails_before.ext_5v_out,
             changed_ext_5v: AtomicBool::new(false),
-            retain_ext_5v: AtomicBool::new(retain),
+            off_at_end: false,
+            power_en: None,
+            bus_failed: false,
             uses_gpsd: AtomicBool::new(false),
             usb_mux_otg,
             rails_before,
         })
     }
 
-    pub fn retain_shared_spi0_rail(&self) {
-        self.retain_ext_5v.store(true, Ordering::Release);
-        SIG_RESTORE_ZERO.store(false, Ordering::Release);
+    /// Turns the rail off at the end even when it was on before, so that the header of an idle
+    /// device has no power. Only `meshtasticd` works without the lock and keeps its rail.
+    pub fn power_off_at_end(&mut self) {
+        if self.prev_ext_5v.is_some() && !gnss::process_running("meshtasticd") {
+            self.off_at_end = true;
+            SIG_RESTORE_ZERO.store(true, Ordering::Release);
+        }
+    }
+
+    /// Drives `GPIO26` high for a Cap that did not answer without it. Returns whether the pin was
+    /// free. The end of the session releases it after the rail.
+    pub fn assert_power_en(&mut self) -> Result<bool, BusFault> {
+        if self.power_en.is_none() {
+            let Ok(line) =
+                GpioLine::request(GPIO_CC1101_POWER_EN, LineMode::Output(true), "cz-cap-power")
+            else {
+                return Ok(false);
+            };
+            SIG_POWER_EN_FD.store(line.fd(), Ordering::Release);
+            self.power_en = Some(line);
+            thread::sleep(RAIL_RAMP);
+        }
+        self.check_bus()?;
+        Ok(true)
+    }
+
+    /// Leaves `GPIO26` to the Cap while the rail stays on.
+    pub(crate) fn release_power_en(&mut self) {
+        if let Some(line) = self.power_en.take() {
+            SIG_POWER_EN_FD.store(-1, Ordering::Release);
+            let _ = line.make_input();
+        }
+    }
+
+    fn check_bus(&mut self) -> Result<(), BusFault> {
+        let state = check_bus();
+        self.bus_failed = state.is_err();
+        state
     }
 
     pub fn rails_before(&self) -> RailStatus {
@@ -596,7 +659,8 @@ impl CapSession {
         self.power_ext_5v(if wait_ramp { RAIL_RAMP } else { Duration::ZERO })
     }
 
-    /// Turns the rail on once per session, and waits only when this session turned it on.
+    /// Turns the rail on once per session, and waits only when this session turned it on. Fails
+    /// with a `BusFault` when the keyboard bus stops with it.
     pub fn power_ext_5v(&mut self, settle: Duration) -> io::Result<()> {
         self.power_ext_5v_until(settle, None)
     }
@@ -607,11 +671,9 @@ impl CapSession {
         stop: Option<&AtomicBool>,
     ) -> io::Result<()> {
         if self.prev_ext_5v == Some(false) && !self.changed_ext_5v.load(Ordering::Acquire) {
-            fs::write(&self.ext_5v_path, "1")?;
             self.changed_ext_5v.store(true, Ordering::Release);
-            if !self.retain_ext_5v.load(Ordering::Acquire) && !spidev_nfc_present() {
-                SIG_RESTORE_ZERO.store(true, Ordering::Release);
-            }
+            SIG_RESTORE_ZERO.store(true, Ordering::Release);
+            fs::write(&self.ext_5v_path, "1")?;
             let started = Instant::now();
             while started.elapsed() < settle {
                 if stop.is_some_and(|s| s.load(Ordering::Acquire)) {
@@ -620,6 +682,7 @@ impl CapSession {
                 let rem = settle.saturating_sub(started.elapsed());
                 thread::sleep(rem.min(Duration::from_millis(10)));
             }
+            self.check_bus()?;
         }
         Ok(())
     }
@@ -630,20 +693,42 @@ impl CapSession {
             return Ok(false);
         }
         fs::write(&self.ext_5v_path, "1")?;
+        thread::sleep(RAIL_RAMP);
+        if let Err(fault) = check_bus() {
+            let _ = fs::write(&self.ext_5v_path, "0");
+            return Err(fault.into());
+        }
         Ok(true)
     }
 
+    /// Gives the Cap back. After a bus fault that takes seconds, so another thread does it and the
+    /// lock stays taken until then.
     pub fn restore(&mut self) {
-        if self.changed_ext_5v.swap(false, Ordering::AcqRel) {
-            SIG_RESTORE_ZERO.store(false, Ordering::Release);
-            if !self.retain_ext_5v.load(Ordering::Acquire) && !spidev_nfc_present() {
-                let _ = fs::write(&self.ext_5v_path, "0");
+        let Some(lock) = self.lock.take() else {
+            return;
+        };
+        SIG_RESTORING.store(true, Ordering::Release);
+        let ext_5v = std::mem::take(&mut self.ext_5v_path);
+        let power_en = self.power_en.take();
+        let off = self.off_at_end || self.changed_ext_5v.swap(false, Ordering::AcqRel);
+        let release = move || {
+            if off {
+                let _ = power_down(&ext_5v, power_en);
+            } else if let Some(line) = power_en {
+                let _ = line.make_input();
             }
+            SIG_ACTIVE.store(false, Ordering::Release);
+            SIG_RESTORE_ZERO.store(false, Ordering::Release);
+            SIG_POWER_EN_FD.store(-1, Ordering::Release);
+            SIG_LOCK_FD.store(-1, Ordering::Release);
+            SIG_STOP_GPSD.store(false, Ordering::Release);
+            drop(lock);
+        };
+        if self.bus_failed {
+            thread::spawn(release);
+        } else {
+            release();
         }
-        SIG_ACTIVE.store(false, Ordering::Release);
-        SIG_LOCK_FD.store(-1, Ordering::Release);
-        SIG_STOP_GPSD.store(false, Ordering::Release);
-        self.lock.take();
         if self.uses_gpsd.swap(false, Ordering::AcqRel) && !gnss::held_by_other_gnss_app() {
             gnss::stop_gpsd_service();
         }
@@ -725,70 +810,89 @@ mod tests {
         std::env::remove_var("XDG_RUNTIME_DIR");
     }
 
-    #[test]
-    fn session_restores_rail_without_nfc_and_retains_when_flagged() {
-        let _g = ENV_LOCK.lock().unwrap();
-        let dir = make_fake_sysfs("restore", "0", false);
-        let lock = dir.join("cz-cap.lock");
-        std::env::set_var("CZ_CAP_SYSFS_ROOT", &dir);
-        std::env::set_var("CZ_CAP_LOCK", &lock);
+    fn rail(dir: &Path) -> String {
+        fs::read_to_string(dir.join(LED_EXT_5V))
+            .unwrap()
+            .trim()
+            .into()
+    }
 
-        {
-            let mut s = CapSession::acquire_for("test", "lora1262").unwrap();
-            s.enable_ext_5v(false).unwrap();
-            assert_eq!(
-                fs::read_to_string(dir.join(LED_EXT_5V)).unwrap().trim(),
-                "1"
-            );
-        }
-        assert_eq!(
-            fs::read_to_string(dir.join(LED_EXT_5V)).unwrap().trim(),
-            "0"
-        );
+    fn use_fake(dir: &Path) {
+        std::env::set_var("CZ_CAP_SYSFS_ROOT", dir);
+        std::env::set_var("CZ_CAP_LOCK", dir.join("cz-cap.lock"));
+    }
 
-        {
-            let mut s = CapSession::acquire_for("test", "cc1101-nfc").unwrap();
-            s.enable_ext_5v(false).unwrap();
-            s.retain_shared_spi0_rail();
-        }
-        assert_eq!(
-            fs::read_to_string(dir.join(LED_EXT_5V)).unwrap().trim(),
-            "1"
-        );
-
+    fn drop_fake(dir: &Path) {
         std::env::remove_var("CZ_CAP_SYSFS_ROOT");
         std::env::remove_var("CZ_CAP_LOCK");
-        let _ = fs::remove_dir_all(&dir);
+        let _ = fs::remove_dir_all(dir);
     }
 
     #[test]
-    fn session_auto_heals_dropped_rail_when_spidev2_present() {
+    fn the_rail_goes_off_at_the_end_with_or_without_the_nfc_device() {
         let _g = ENV_LOCK.lock().unwrap();
-        let dir = make_fake_sysfs("heal", "0", true);
-        let lock = dir.join("cz-cap.lock");
-        std::env::set_var("CZ_CAP_SYSFS_ROOT", &dir);
-        std::env::set_var("CZ_CAP_LOCK", &lock);
-
-        {
-            let s = CapSession::acquire_for("test", "cc1101-nfc").unwrap();
-            assert_eq!(s.rails_before().ext_5v_out, Some(true));
-            assert_eq!(
-                fs::read_to_string(dir.join(LED_EXT_5V)).unwrap().trim(),
-                "1"
-            );
-            assert_eq!(
-                fs::read_to_string(dir.join(LCD_SPI_RESET)).unwrap().trim(),
-                "1"
-            );
+        for with_spidev2 in [false, true] {
+            let dir = make_fake_sysfs("restore", "0", with_spidev2);
+            use_fake(&dir);
+            let mut s = CapSession::acquire_for("test", "cc1101-nfc").unwrap();
+            assert_eq!(s.rails_before().ext_5v_out, Some(false));
+            assert_eq!(rail(&dir), "0");
+            s.enable_ext_5v(false).unwrap();
+            assert_eq!(rail(&dir), "1");
+            drop(s);
+            assert_eq!(rail(&dir), "0");
+            assert!(!lock_status().locked);
+            drop_fake(&dir);
         }
-        assert_eq!(
-            fs::read_to_string(dir.join(LED_EXT_5V)).unwrap().trim(),
-            "1"
-        );
+    }
 
-        std::env::remove_var("CZ_CAP_SYSFS_ROOT");
-        std::env::remove_var("CZ_CAP_LOCK");
-        let _ = fs::remove_dir_all(&dir);
+    #[test]
+    fn a_rail_that_was_on_stays_on_unless_the_app_turns_it_off() {
+        let _g = ENV_LOCK.lock().unwrap();
+        let dir = make_fake_sysfs("keep", "1", true);
+        use_fake(&dir);
+        let mut s = CapSession::acquire_for("test", "lora1262").unwrap();
+        s.enable_ext_5v(false).unwrap();
+        drop(s);
+        assert_eq!(rail(&dir), "1");
+
+        let mut s = CapSession::acquire_for("test", "cc1101-nfc").unwrap();
+        s.enable_ext_5v(false).unwrap();
+        s.power_off_at_end();
+        drop(s);
+        assert_eq!(rail(&dir), "0");
+        drop_fake(&dir);
+    }
+
+    #[test]
+    fn a_dead_keyboard_bus_ends_the_session() {
+        let _g = ENV_LOCK.lock().unwrap();
+        let dir = make_fake_sysfs("bus", "0", true);
+        use_fake(&dir);
+        let answer = dir.join("dev/i2c-1");
+
+        // Dead before: the rail is not touched.
+        fs::write(&answer, "timeout").unwrap();
+        let err = CapSession::acquire("test").err().unwrap();
+        assert_eq!(BusFault::of(&err), Some(BusFault::SclStuckOrTimeout));
+        assert_eq!(rail(&dir), "0");
+        assert!(!lock_status().locked);
+
+        // Dead with the power: the rail goes off again, on a thread of its own.
+        fs::write(&answer, "25").unwrap();
+        let mut s = CapSession::acquire("test").unwrap();
+        fs::write(&answer, "0").unwrap();
+        let err = s.enable_ext_5v(true).unwrap_err();
+        assert_eq!(BusFault::of(&err), Some(BusFault::SdaStuckLow));
+        assert_eq!(rail(&dir), "1");
+        drop(s);
+        let start = Instant::now();
+        while lock_status().locked && start.elapsed() < Duration::from_secs(5) {
+            thread::sleep(Duration::from_millis(5));
+        }
+        assert_eq!(rail(&dir), "0");
+        assert!(!lock_status().locked);
+        drop_fake(&dir);
     }
 
     #[test]
@@ -818,15 +922,22 @@ mod tests {
         drop(other);
         assert_eq!(read_rails().grove_5v_out, Some(true));
 
-        // The CC1101 + NFC Cap keeps its power even when no app uses it.
-        fs::write(dir.join(LED_EXT_5V), "1").unwrap();
+        // The Cap CC1101 + NFC does not keep the rail on when no app uses it.
         fs::create_dir_all(dir.join("dev")).unwrap();
         fs::write(dir.join("dev/spidev0.2"), "").unwrap();
-        assert_eq!(
-            set_rail("test", Rail::Ext5v, false),
-            Err(RailError::SharedSpi)
-        );
-        assert_eq!(read_rails().ext_5v_out, Some(true));
+        set_rail("test", Rail::Ext5v, true).unwrap();
+        set_rail("test", Rail::Ext5v, false).unwrap();
+        assert_eq!(read_rails().ext_5v_out, Some(false));
+
+        // Only the Grove switch works without the bus.
+        fs::write(dir.join("dev/i2c-1"), "timeout").unwrap();
+        let fault = Err(RailError::Bus(BusFault::SclStuckOrTimeout));
+        assert_eq!(set_rail("test", Rail::Ext5v, true), fault);
+        assert_eq!(read_rails().ext_5v_out, Some(false));
+        set_rail("test", Rail::GroveI2c, false).unwrap();
+        // The bus stopped with this switch, so it goes back.
+        assert_eq!(set_rail("test", Rail::GroveI2c, true), fault);
+        assert_eq!(read_rails().grove_fun, Some(false));
 
         std::env::remove_var("CZ_CAP_SYSFS_ROOT");
         std::env::remove_var("CZ_CAP_LOCK");

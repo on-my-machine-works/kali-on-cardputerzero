@@ -128,6 +128,7 @@ const _: () = assert!(std::mem::size_of::<GpioV2LineRequest>() == 592);
 const _: () = assert!(std::mem::size_of::<GpioV2LineEvent>() == 48);
 
 const GPIO_V2_GET_LINE_IOCTL: libc::c_ulong = 0xC250_B407;
+const GPIO_V2_LINE_SET_CONFIG_IOCTL: libc::c_ulong = 0xC110_B40D;
 const GPIO_V2_LINE_GET_VALUES_IOCTL: libc::c_ulong = 0xC010_B40E;
 const GPIO_V2_LINE_SET_VALUES_IOCTL: libc::c_ulong = 0xC010_B40F;
 const GPIO_V2_LINE_FLAG_INPUT: u64 = 1 << 2;
@@ -228,6 +229,11 @@ impl GpioLine {
         Ok(())
     }
 
+    /// Stops driving the line. It keeps this direction after the drop too.
+    pub fn make_input(&self) -> io::Result<()> {
+        make_input_fd(self.fd())
+    }
+
     pub fn read_events(&mut self, out: &mut Vec<GpioV2LineEvent>) -> io::Result<usize> {
         let mut raw = [GpioV2LineEvent::default(); 64];
         // SAFETY: `GpioV2LineEvent` is `#[repr(C)]` plain integers with no padding invariants.
@@ -239,6 +245,20 @@ impl GpioLine {
         out.extend_from_slice(&raw[..k]);
         Ok(k)
     }
+}
+
+/// Only one ioctl, so that a signal handler may call it.
+pub(crate) fn make_input_fd(fd: i32) -> io::Result<()> {
+    let mut config = GpioV2LineConfig {
+        flags: GPIO_V2_LINE_FLAG_INPUT,
+        ..Default::default()
+    };
+    // SAFETY: `config` matches `struct gpio_v2_line_config` (272 bytes).
+    let rc = unsafe { libc::ioctl(fd, GPIO_V2_LINE_SET_CONFIG_IOCTL as _, &mut config) };
+    if rc < 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(())
 }
 
 /// Drive low briefly and switch back to input so BCM2835/2837 pads do not stay latched high.
@@ -285,8 +305,103 @@ struct I2cRdwrIoctlData {
 const _: () = assert!(std::mem::size_of::<I2cMsg>() == 16);
 const _: () = assert!(std::mem::size_of::<I2cRdwrIoctlData>() == 16);
 
+const I2C_SLAVE: libc::c_ulong = 0x0703;
+const I2C_FUNCS: libc::c_ulong = 0x0705;
+const I2C_SLAVE_FORCE: libc::c_ulong = 0x0706;
 const I2C_RDWR: libc::c_ulong = 0x0707;
+const I2C_SMBUS: libc::c_ulong = 0x0720;
 const I2C_M_RD: u16 = 0x0001;
+
+const SMBUS_WRITE: u8 = 0;
+const SMBUS_READ: u8 = 1;
+const SMBUS_QUICK: u32 = 0;
+const SMBUS_BYTE: u32 = 1;
+const SMBUS_BYTE_DATA: u32 = 2;
+const FUNC_SMBUS_QUICK: libc::c_ulong = 0x0001_0000;
+
+#[repr(C)]
+struct I2cSmbusIoctlData {
+    read_write: u8,
+    command: u8,
+    size: u32,
+    data: *mut u8,
+}
+
+const _: () = assert!(std::mem::size_of::<I2cSmbusIoctlData>() == 16);
+
+/// Single SMBus transfers, for looking at a bus without knowing its chips.
+pub struct SmbusDev {
+    file: File,
+}
+
+impl SmbusDev {
+    pub fn open(path: &str) -> io::Result<Self> {
+        let file = OpenOptions::new().read(true).write(true).open(path)?;
+        Ok(Self { file })
+    }
+
+    fn set_address(&self, request: libc::c_ulong, addr: u16) -> io::Result<()> {
+        // SAFETY: both requests take the address by value.
+        let rc = unsafe {
+            libc::ioctl(
+                self.file.as_raw_fd(),
+                request as _,
+                libc::c_ulong::from(addr),
+            )
+        };
+        if rc < 0 {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(())
+    }
+
+    /// Fails with `EBUSY` when a kernel driver owns the address.
+    pub fn select(&self, addr: u16) -> io::Result<()> {
+        self.set_address(I2C_SLAVE, addr)
+    }
+
+    /// Also takes an address that a kernel driver owns. For reads without side effects only.
+    pub fn select_forced(&self, addr: u16) -> io::Result<()> {
+        self.set_address(I2C_SLAVE_FORCE, addr)
+    }
+
+    /// Whether the adapter can send an address without data.
+    pub fn has_quick(&self) -> bool {
+        let mut funcs: libc::c_ulong = 0;
+        // SAFETY: `I2C_FUNCS` writes one `unsigned long`.
+        let rc = unsafe { libc::ioctl(self.file.as_raw_fd(), I2C_FUNCS as _, &mut funcs) };
+        rc >= 0 && funcs & FUNC_SMBUS_QUICK != 0
+    }
+
+    fn transfer(&self, read_write: u8, command: u8, size: u32) -> io::Result<u8> {
+        // `union i2c_smbus_data` is 34 bytes.
+        let mut data = [0u8; 34];
+        let mut args = I2cSmbusIoctlData {
+            read_write,
+            command,
+            size,
+            data: data.as_mut_ptr(),
+        };
+        // SAFETY: `args` and `data` live for the duration of the synchronous ioctl.
+        let rc = unsafe { libc::ioctl(self.file.as_raw_fd(), I2C_SMBUS as _, &mut args) };
+        if rc < 0 {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(data[0])
+    }
+
+    pub fn write_quick(&self) -> io::Result<()> {
+        self.transfer(SMBUS_WRITE, 0, SMBUS_QUICK).map(drop)
+    }
+
+    pub fn read_byte(&self) -> io::Result<u8> {
+        self.transfer(SMBUS_READ, 0, SMBUS_BYTE)
+    }
+
+    pub fn read_byte_data(&self, reg: u8) -> io::Result<u8> {
+        self.transfer(SMBUS_READ, reg, SMBUS_BYTE_DATA)
+    }
+}
 
 pub struct I2cDev {
     file: File,

@@ -11,10 +11,10 @@ use std::time::{Duration, Instant};
 use serde::{Deserialize, Serialize};
 
 use crate::gnss;
-use crate::io::{release_as_input, GpioLine, I2cDev, LineMode, Spi};
+use crate::io::{I2cDev, Spi};
 use crate::loot::{self, LootDir};
 use crate::pi4ioe::{self, ExpanderRegs, Pi4ioe};
-use crate::pins::{GPIO_CC1101_POWER_EN, I2C_BUS, PI4IOE_ADDR, SPI_CAP_PRIMARY, SPI_NFC, UART_DEV};
+use crate::pins::{I2C_BUS, PI4IOE_ADDR, SPI_CAP_PRIMARY, SPI_NFC, UART_DEV};
 use crate::sysfs::{
     ensure_nfc_spidev, lock_status, read_rails, read_uart, spidev_nfc_present, CapSession,
     LockStatus, RailStatus, UartStatus, RAIL_RAMP,
@@ -429,7 +429,8 @@ fn stopped(stop: Option<&AtomicBool>) -> bool {
     stop.is_some_and(|s| s.load(Ordering::Acquire))
 }
 
-pub fn run_probe(opts: ProbeOptions) -> Result<ProbeReport, String> {
+/// An error can be a `BusFault`.
+pub fn run_probe(opts: ProbeOptions) -> io::Result<ProbeReport> {
     run_probe_until(opts, None)
 }
 
@@ -437,24 +438,24 @@ pub fn run_probe(opts: ProbeOptions) -> Result<ProbeReport, String> {
 pub(crate) fn run_probe_until(
     opts: ProbeOptions,
     stop: Option<&AtomicBool>,
-) -> Result<ProbeReport, String> {
+) -> io::Result<ProbeReport> {
     if opts.mock.is_some() {
         return run_mock_probe(opts);
     }
-    let mut session = CapSession::acquire("cz-cap").map_err(|e| e.to_string())?;
+    let mut session = CapSession::acquire("cz-cap")?;
     let report = run_probe_in(&mut session, opts, stop)?;
     hold_for(opts.hold_ms);
     session.restore();
     Ok(report)
 }
 
-fn run_mock_probe(opts: ProbeOptions) -> Result<ProbeReport, String> {
+fn run_mock_probe(opts: ProbeOptions) -> io::Result<ProbeReport> {
     let kind = opts.mock.unwrap_or(MockCap::None);
     let touch_sysfs = std::env::var_os("CZ_CAP_SYSFS_ROOT").is_some() || opts.hold_ms > 0;
     let mut session = None;
     if touch_sysfs {
-        let mut s = CapSession::acquire("cz-cap").map_err(|e| e.to_string())?;
-        s.enable_ext_5v(false).map_err(|e| e.to_string())?;
+        let mut s = CapSession::acquire("cz-cap")?;
+        s.enable_ext_5v(false)?;
         session = Some(s);
     }
     let report = mock_report(kind, opts.verify_lna);
@@ -470,7 +471,7 @@ pub(crate) fn run_probe_in(
     session: &mut CapSession,
     opts: ProbeOptions,
     stop: Option<&AtomicBool>,
-) -> Result<ProbeReport, String> {
+) -> io::Result<ProbeReport> {
     if let Some(kind) = opts.mock {
         return Ok(mock_report(kind, opts.verify_lna));
     }
@@ -485,9 +486,7 @@ pub(crate) fn run_probe_in(
         warnings.push(w.clone());
     }
 
-    session
-        .power_ext_5v_until(RAIL_RAMP, stop)
-        .map_err(|e| e.to_string())?;
+    session.power_ext_5v_until(RAIL_RAMP, stop)?;
 
     let uart = read_uart();
     let detected = if let Ok(dev) = I2cDev::open(I2C_BUS, PI4IOE_ADDR) {
@@ -546,15 +545,12 @@ pub(crate) fn run_probe_in(
                     lna_check,
                 }
             }
-            Err(_) => detect_without_expander(session, &uart, opts.skip_nmea, stop, &mut warnings),
+            Err(_) => detect_without_expander(session, &uart, opts.skip_nmea, stop, &mut warnings)?,
         }
     } else {
-        detect_without_expander(session, &uart, opts.skip_nmea, stop, &mut warnings)
+        detect_without_expander(session, &uart, opts.skip_nmea, stop, &mut warnings)?
     };
 
-    if matches!(detected, CapKind::Cc1101Nfc { .. }) || spidev_nfc_present() {
-        session.retain_shared_spi0_rail();
-    }
     Ok(ProbeReport {
         detected,
         rails_before,
@@ -565,22 +561,15 @@ pub(crate) fn run_probe_in(
 }
 
 fn detect_without_expander(
-    session: &CapSession,
+    session: &mut CapSession,
     uart: &UartStatus,
     skip_nmea: bool,
     stop: Option<&AtomicBool>,
     warnings: &mut Vec<String>,
-) -> CapKind {
+) -> io::Result<CapKind> {
     let mut ver = probe_cc1101();
-    let mut asserted_gpio26 = false;
-    if ver.is_none() && !session.usb_mux_otg() {
-        if let Ok(_pwr) =
-            GpioLine::request(GPIO_CC1101_POWER_EN, LineMode::Output(true), "cz-cap-power")
-        {
-            asserted_gpio26 = true;
-            thread::sleep(Duration::from_millis(30));
-            ver = probe_cc1101();
-        }
+    if ver.is_none() && !session.usb_mux_otg() && session.assert_power_en()? {
+        ver = probe_cc1101();
     }
     if let Some(cc1101_version) = ver {
         let nfc_spidev_ready = match ensure_nfc_spidev() {
@@ -596,12 +585,12 @@ fn detect_without_expander(
             warnings
                 .push("14P Cap UART is ON (GPIO14/GPIO15 conflict with CC1101 RF_SW0/GDO0)".into());
         }
-        return CapKind::Cc1101Nfc {
+        return Ok(CapKind::Cc1101Nfc {
             cc1101_version,
             st25_identity,
             nfc_spidev_ready,
             uart_conflict,
-        };
+        });
     }
 
     if spidev_nfc_present() {
@@ -612,26 +601,23 @@ fn detect_without_expander(
                     "14P Cap UART is ON (GPIO14/GPIO15 conflict with CC1101 RF_SW0/GDO0)".into(),
                 );
             }
-            return CapKind::Cc1101Nfc {
+            return Ok(CapKind::Cc1101Nfc {
                 cc1101_version: 0,
                 st25_identity: Some(st25_id),
                 nfc_spidev_ready: true,
                 uart_conflict,
-            };
+            });
         }
     }
 
-    // No CC1101 answered: release GPIO26 back to low/input before ext_5v_out restores to 0.
-    if asserted_gpio26 && !spidev_nfc_present() {
-        release_as_input(GPIO_CC1101_POWER_EN);
-    }
-
+    // A LoRa Cap resets its radio with this pin.
+    session.release_power_en();
     let nmea_sample = if skip_nmea {
         None
     } else {
         peek_nmea(session, stop)
     };
-    if nmea_sample.is_some() {
+    Ok(if nmea_sample.is_some() {
         warnings.push(
             "Cap LoRa868 (legacy board without 0x43 expander); LoRa1262 I2C calls disabled".into(),
         );
@@ -642,7 +628,7 @@ fn detect_without_expander(
         }
     } else {
         CapKind::None
-    }
+    })
 }
 
 #[cfg(test)]

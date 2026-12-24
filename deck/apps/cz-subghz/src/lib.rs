@@ -10,13 +10,13 @@ use std::path::PathBuf;
 #[cfg(feature = "gui")]
 use std::sync::atomic::Ordering;
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use cz_cap::exit_code_for_msg;
 #[cfg(feature = "gui")]
 use cz_cap::{
     atomic_write_private, check_preflight, check_preflight_until, loot, passive_preflight,
-    ExpectedHardware, PreflightCheck, TxInterlock, Worker, EXIT_WAIT,
+    BusFault, ExpectedHardware, PreflightCheck, TxInterlock, Worker, EXIT_WAIT,
 };
 #[cfg(feature = "gui")]
 use cz_hub::Hub;
@@ -175,7 +175,7 @@ pub fn probe_hardware(mock: bool) -> ProbeReport {
             mock: false,
             cc1101_version: None,
             uart_conflict: false,
-            message: e,
+            message: e.to_string(),
         },
     }
 }
@@ -195,7 +195,8 @@ pub fn sweep_once(band: BandPreset, mock: bool) -> SweepReport {
             sample: Some(sample),
         };
     }
-    match Cc1101Radio::open().and_then(|mut r| r.sweep_band(band)) {
+    let opened = Cc1101Radio::open().map_err(|e| e.to_string());
+    match opened.and_then(|mut r| r.sweep_band(band)) {
         Ok(sample) => SweepReport {
             ok: true,
             mock: false,
@@ -235,7 +236,7 @@ pub fn fifo_once(band: BandPreset, preset: FifoPreset, mock: bool, timeout_ms: u
                 ok: false,
                 mock: false,
                 packets: Vec::new(),
-                message: e,
+                message: e.to_string(),
             };
         }
     };
@@ -248,7 +249,7 @@ pub fn fifo_once(band: BandPreset, preset: FifoPreset, mock: bool, timeout_ms: u
         };
     }
     let mut packets = Vec::new();
-    let start = std::time::Instant::now();
+    let start = Instant::now();
     while start.elapsed() < Duration::from_millis(timeout_ms) {
         if let Some(pkt) = radio.poll_fifo_packet(band, preset) {
             packets.push(pkt);
@@ -510,7 +511,12 @@ mod gui {
                 }
                 let mut radio = match Cc1101Radio::open() {
                     Ok(r) => r,
-                    Err(e) => return fail(e, explain()),
+                    Err(e) => {
+                        // After a bus fault the Cap must not get power again.
+                        let check =
+                            BusFault::of(&e).map_or_else(explain, PreflightCheck::bus_conflict);
+                        return fail(e.to_string(), check);
+                    }
                 };
                 post(no, move |i| i.model.set_preflight(PreflightCheck::ok(hw)));
                 if want_fifo {
@@ -519,10 +525,19 @@ mod gui {
                         return fail(e, explain());
                     }
                 }
+                let mut answered = Instant::now();
                 while !stop.load(Ordering::Relaxed) {
                     if want_fifo {
                         if let Some(pkt) = radio.poll_fifo_packet(band, preset) {
                             post(no, move |i| i.model.record_packet(pkt));
+                        }
+                        // An empty FIFO looks the same as a radio that is gone.
+                        if answered.elapsed() >= Duration::from_secs(1) {
+                            if !radio.answers() {
+                                drop(radio);
+                                return fail("CC1101 stopped answering".into(), explain());
+                            }
+                            answered = Instant::now();
                         }
                         thread::sleep(Duration::from_millis(25));
                         continue;
@@ -552,11 +567,7 @@ mod gui {
                             let chk = check_preflight(ExpectedHardware::Cc1101Subghz, demo);
                             self.model.set_preflight(chk);
                         } else {
-                            self.model.toast = "Checking Cap..".into();
-                            // The check that runs now answers this press too.
-                            if !self.model.running {
-                                self.start_worker();
-                            }
+                            self.start_worker();
                         }
                     }
                     Effect::EnterDemo => {
@@ -587,11 +598,17 @@ mod gui {
                             let no = self.rx_no;
                             self.model.toast = "Sending ping..".into();
                             WORKER.start(move |_| {
-                                let res = Cc1101Radio::open().and_then(|mut r| {
+                                let opened = Cc1101Radio::open();
+                                let fault = opened.as_ref().err().and_then(BusFault::of);
+                                let res = opened.map_err(|e| e.to_string()).and_then(|mut r| {
                                     r.tx_test_beacon(band, preset, &lock, passive)
                                 });
                                 let _ = slint::invoke_from_event_loop(move || {
                                     with(|i| {
+                                        if let Some(fault) = fault {
+                                            i.model
+                                                .set_preflight(PreflightCheck::bus_conflict(fault));
+                                        }
                                         match res {
                                             Ok(()) => i.model.toast = "Ping sent".into(),
                                             Err(e) => {
@@ -599,7 +616,7 @@ mod gui {
                                                 i.model.push_log(e);
                                             }
                                         }
-                                        if was_run && i.rx_no == no {
+                                        if was_run && fault.is_none() && i.rx_no == no {
                                             i.start_worker();
                                         }
                                         i.render();

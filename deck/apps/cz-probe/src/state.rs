@@ -60,8 +60,6 @@ pub enum Msg {
     Uart(UartEvent),
     Rails {
         rails: RailStatus,
-        /// The Cap that shares the SPI bus of the display is in use, so it must keep its power.
-        shared_spi: bool,
         holder: Option<String>,
     },
     RailSet {
@@ -145,7 +143,6 @@ pub struct Model {
     pub uart_main_nav: ListNav,
 
     pub rails: RailStatus,
-    pub shared_spi: bool,
     pub rail_holder: Option<String>,
     pub rail_nav: ListNav,
     pub help_nav: ListNav,
@@ -200,7 +197,6 @@ impl Model {
             uart_detail_nav,
             uart_main_nav,
             rails: RailStatus::default(),
-            shared_spi: false,
             rail_holder: None,
             rail_nav,
             help_nav,
@@ -297,7 +293,6 @@ impl Model {
         match self.rail_on(rail) {
             None => Some("No such rail here"),
             _ if self.rail_holder.is_some() => Some("Locked: Cap in use"),
-            Some(true) if rail == Rail::Ext5v && self.shared_spi => Some("The Cap needs 14P 5V"),
             _ => None,
         }
     }
@@ -786,9 +781,8 @@ impl Model {
                     self.toast = "UART error".into();
                 }
             },
-            Msg::Rails { rails, shared_spi, holder } => {
+            Msg::Rails { rails, holder } => {
                 self.rails = rails;
-                self.shared_spi = shared_spi;
                 self.rail_holder = holder;
             }
             Msg::RailSet { rail, on, result } => {
@@ -797,7 +791,7 @@ impl Model {
                     (Ok(()), Rail::GroveI2c) => format!("Grove on {}", grove_bus(on)),
                     (Ok(()), Rail::Ext5v) => format!("14P 5V {}", on_off(on)),
                     (Err(RailError::Busy(_)), _) => "Locked: Cap in use".into(),
-                    (Err(RailError::SharedSpi), _) => "The Cap needs 14P 5V".into(),
+                    (Err(RailError::Bus(fault)), _) => fault.to_string(),
                     (Err(RailError::Io(e)), _) => cz_kit::fit(&e, 24),
                 };
                 out.push(Effect::ReadRails);
@@ -1098,9 +1092,6 @@ impl Model {
                     Rail::Grove5v => ("Grove 5V", "Power on the Grove port"),
                     Rail::GroveI2c if on => ("Grove pins", "I2C bus 1 on GPIO2/3"),
                     Rail::GroveI2c => ("Grove pins", "UART on GPIO14/15"),
-                    Rail::Ext5v if self.shared_spi => {
-                        ("14P 5V", "Stays on: the Cap shares the display bus")
-                    }
                     Rail::Ext5v => ("14P 5V", "Power for the Cap and its UART"),
                 };
                 let badge = match (rail, state) {
@@ -1375,7 +1366,7 @@ mod tests {
             grove_5v_out: Some(false),
             grove_fun: Some(false),
         };
-        m.apply(Msg::Rails { rails, shared_spi: true, holder: None }, &mut out);
+        m.apply(Msg::Rails { rails, holder: None }, &mut out);
         // The Grove pins are on the UART, so an I2C scan would not reach the port.
         assert!(m.render().chips.iter().any(|c| c.text == "[Grove UART off]" && c.tone == Tone::Warn));
 
@@ -1395,17 +1386,13 @@ mod tests {
             ]
         );
 
-        // A Cap on the SPI bus of the display keeps its power.
         out.clear();
         m.key(DeckKey::Down, &mut out);
-        assert!(!m.softkeys()[4].enabled);
         m.key(DeckKey::Soft(4), &mut out);
-        assert!(out.is_empty());
+        assert_eq!(out, vec![Effect::SetRail { rail: Rail::Ext5v, on: false }]);
 
-        m.apply(
-            Msg::Rails { rails, shared_spi: false, holder: Some("cz-loramon (pid 99)".into()) },
-            &mut out,
-        );
+        out.clear();
+        m.apply(Msg::Rails { rails, holder: Some("cz-loramon (pid 99)".into()) }, &mut out);
         m.key(DeckKey::Soft(4), &mut out);
         assert!(out.is_empty());
         assert!(m.render().text().contains("cz-loramon (pid 99)"));

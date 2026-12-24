@@ -1,8 +1,9 @@
+use std::io;
 use std::thread;
 use std::time::{Duration, Instant};
 
 use cz_cap::io::{release_as_input, GpioLine, LineMode, Spi};
-use cz_cap::pins::{GPIO_CC1101_POWER_EN, GPIO_CC1101_RF_SW0, SPI_CAP_PRIMARY};
+use cz_cap::pins::{GPIO_CC1101_RF_SW0, SPI_CAP_PRIMARY};
 use cz_cap::{antenna_path, read_uart, CapSession, TxInterlock};
 
 use crate::bands::{
@@ -38,62 +39,52 @@ pub struct Cc1101Radio {
     _session: CapSession,
     spi: Spi,
     rf_sw0: Option<GpioLine>,
-    // Held output-high if asserted; never released back to input on CC1101+NFC Cap.
-    _power_en: Option<GpioLine>,
     pub version: u8,
     pub uart_conflict: bool,
 }
 
 impl Cc1101Radio {
-    pub fn open() -> Result<Self, String> {
-        let mut session =
-            CapSession::acquire_for("cz-subghz", "cc1101-nfc").map_err(|e| e.to_string())?;
+    /// The header has power only while the radio exists. An error can be a `BusFault`.
+    pub fn open() -> io::Result<Self> {
+        let mut session = CapSession::acquire_for("cz-subghz", "cc1101-nfc")?;
         if session.usb_mux_otg() {
-            return Err(
-                "USB-C OTG Mux is OTG (GPIO23/GPIO26 disconnected); switch to Host in Cardputer HW"
-                    .into(),
-            );
+            return Err(io::Error::other(
+                "USB-C OTG Mux is OTG (GPIO23/GPIO26 disconnected); switch to Host in Cardputer HW",
+            ));
         }
-        session.enable_ext_5v(true).map_err(|e| e.to_string())?;
+        session.enable_ext_5v(true)?;
         if !cz_cap::spidev_nfc_present() && cz_cap::lora1262_expander_present() {
-            return Err("Cap LoRa-1262 attached (expected Cap CC1101 + NFC)".into());
+            return Err(io::Error::other(
+                "Cap LoRa-1262 attached (expected Cap CC1101 + NFC)",
+            ));
         }
+        session.power_off_at_end();
         let uart_conflict = read_uart().live;
 
         let spi = Spi::open(SPI_CAP_PRIMARY, 0, 4_000_000)
-            .map_err(|e| format!("open {SPI_CAP_PRIMARY}: {e}"))?;
+            .map_err(|e| io::Error::other(format!("open {SPI_CAP_PRIMARY}: {e}")))?;
         let mut ver = probe_version(&spi);
-        let mut power_en = None;
-        if ver == 0 {
-            if let Ok(line) = GpioLine::request(
-                GPIO_CC1101_POWER_EN,
-                LineMode::Output(true),
-                "cz-subghz-pwr",
-            ) {
-                thread::sleep(Duration::from_millis(30));
-                ver = probe_version(&spi);
-                power_en = Some(line);
-            }
+        if ver == 0 && session.assert_power_en()? {
+            ver = probe_version(&spi);
         }
         if ver == 0 {
-            drop(power_en);
-            if !cz_cap::spidev_nfc_present() {
-                release_as_input(GPIO_CC1101_POWER_EN);
-            }
-            return Err("no CC1101 answered on /dev/spidev0.1".into());
+            return Err(io::Error::other("no CC1101 answered on /dev/spidev0.1"));
         }
-        session.retain_shared_spi0_rail();
 
         let radio = Self {
             _session: session,
             spi,
             rf_sw0: None,
-            _power_en: power_en,
             version: ver,
             uart_conflict,
         };
         radio.reset();
         Ok(radio)
+    }
+
+    /// Whether the chip still answers. Without it every register reads as zeros or ones.
+    pub fn answers(&self) -> bool {
+        probe_version(&self.spi) != 0
     }
 
     fn strobe(&self, cmd: u8) -> u8 {
@@ -345,7 +336,7 @@ impl Drop for Cc1101Radio {
     fn drop(&mut self) {
         self.idle();
         self.strobe(SPWD);
-        // Release RF_SW0 (GPIO14) only; never touch GPIO26 POWER_EN.
+        // The session ends after this: the rail goes off, and then GPIO26.
         if self.rf_sw0.take().is_some() {
             release_as_input(GPIO_CC1101_RF_SW0);
         }

@@ -1,14 +1,11 @@
 use std::env;
 use std::process;
-use std::thread;
-use std::time::Duration;
 
-use cz_cap::io::release_as_input;
-use cz_cap::pins::GPIO_CC1101_POWER_EN;
 use cz_cap::{
-    collect_setup_check, collect_status, exit_code_for_msg, lock_status, lora_power_on,
-    mock_from_env, parse_mock_value, read_rails, reset_lcd_panel, run_probe, setup_meshtastic_root,
-    spidev_nfc_present, write_ext_5v, CapKind, LockStatus, MockCap, ProbeOptions, ProbeReport,
+    check_bus, collect_setup_check, collect_status, exit_code_for_io, exit_code_for_msg,
+    lock_status, lora_power_on, mock_from_env, parse_mock_value, power_off_header, read_rails,
+    reset_lcd_panel, run_probe, setup_meshtastic_root, CapKind, LockStatus, MockCap, ProbeOptions,
+    ProbeReport,
 };
 use serde::Serialize;
 
@@ -50,7 +47,7 @@ fn usage() {
   cz-cap setup         --check [--json]
   cz-cap setup         meshtastic
   cz-cap lora-power-on [--json]
-  cz-cap release       [--force] [--json]
+  cz-cap release       [--json]
   cz-cap reset-lcd     [--json]
   cz-cap gpspipe       [-w | -r | -R] [-n count] [-x sec] [-o file] [server[:port[:device]]]"
     );
@@ -82,7 +79,6 @@ fn main() {
     let mut mock = mock_from_env();
     let mut hold_ms: u64 = 0;
     let mut verify_lna = false;
-    let mut force = false;
     let mut check_only = false;
     let mut setup_target: Option<String> = None;
 
@@ -94,7 +90,7 @@ fn main() {
         } else if arg == "--verify-lna" {
             verify_lna = true;
         } else if arg == "--force" {
-            force = true;
+            // `release` needed it for the Cap CC1101 + NFC once.
         } else if cmd == "setup" && !arg.starts_with('-') && setup_target.is_none() {
             setup_target = Some(arg);
         } else if arg == "--mock" {
@@ -195,7 +191,7 @@ fn main() {
             }) {
                 Ok(r) => r,
                 Err(e) => {
-                    let code = exit_code_for_msg(&e);
+                    let code = exit_code_for_io(&e);
                     if as_json {
                         let out = ProbeErrJson {
                             ok: false,
@@ -278,67 +274,36 @@ fn main() {
         }
         "release" => {
             let lock = lock_status();
-            if lock.locked {
-                let who = lock
-                    .holder
-                    .clone()
-                    .unwrap_or_else(|| "another process".into());
-                let msg = format!("refused: cz-cap.lock held by {who}");
+            let refused = |code: i32, ext_5v_out: Option<bool>, message: String| -> ! {
                 if as_json {
                     let out = ReleaseJson {
                         ok: false,
                         released: false,
-                        ext_5v_out: read_rails().ext_5v_out,
-                        lock,
-                        message: msg,
+                        ext_5v_out,
+                        lock: lock.clone(),
+                        message,
                     };
                     println!("{}", serde_json::to_string_pretty(&out).unwrap());
                 } else {
-                    eprintln!("cz-cap: {msg}");
+                    eprintln!("cz-cap: {message}");
                 }
-                process::exit(3);
+                process::exit(code);
+            };
+            // Each read of a rail takes seconds on a blocked bus.
+            if let Err(fault) = check_bus() {
+                refused(1, None, format!("cannot switch ext_5v_out: {fault}"));
             }
             let rails = read_rails();
-            let nfc_active = spidev_nfc_present();
-            if nfc_active && !force {
-                let msg = "refused: spidev0.2 active on shared LCD SPI0 bus (pass --force to release GPIO26 and reset LCD)".to_string();
-                if as_json {
-                    let out = ReleaseJson {
-                        ok: false,
-                        released: false,
-                        ext_5v_out: rails.ext_5v_out,
-                        lock,
-                        message: msg,
-                    };
-                    println!("{}", serde_json::to_string_pretty(&out).unwrap());
-                } else {
-                    eprintln!("cz-cap: {msg}");
-                }
-                process::exit(1);
-            }
-            if nfc_active && force {
-                release_as_input(GPIO_CC1101_POWER_EN);
+            if lock.locked {
+                let who = lock.holder.as_deref().unwrap_or("another process");
+                let msg = format!("refused: cz-cap.lock held by {who}");
+                refused(3, rails.ext_5v_out, msg);
             }
             if rails.ext_5v_out.is_some() {
-                if let Err(e) = write_ext_5v(false) {
-                    if as_json {
-                        let out = ReleaseJson {
-                            ok: false,
-                            released: false,
-                            ext_5v_out: rails.ext_5v_out,
-                            lock,
-                            message: format!("failed to turn off ext_5v_out: {e}"),
-                        };
-                        println!("{}", serde_json::to_string_pretty(&out).unwrap());
-                    } else {
-                        eprintln!("cz-cap: failed to turn off ext_5v_out: {e}");
-                    }
-                    process::exit(1);
+                if let Err(e) = power_off_header() {
+                    let msg = format!("failed to turn off ext_5v_out: {e}");
+                    refused(1, rails.ext_5v_out, msg);
                 }
-            }
-            if nfc_active && force {
-                thread::sleep(Duration::from_millis(25));
-                let _ = reset_lcd_panel();
             }
             let after = read_rails();
             if as_json {
@@ -432,44 +397,38 @@ fn main() {
                 process::exit(code);
             }
         },
-        "reset-lcd" => {
-            if spidev_nfc_present() && read_rails().ext_5v_out == Some(false) {
-                let _ = write_ext_5v(true);
-                thread::sleep(Duration::from_millis(35));
-            }
-            match reset_lcd_panel() {
-                Ok(()) => {
-                    let after = read_rails();
-                    if as_json {
-                        let out = ResetLcdJson {
-                            ok: true,
-                            ext_5v_out: after.ext_5v_out,
-                            message: "ST7789 LCD panel reset pulsed".into(),
-                        };
-                        println!("{}", serde_json::to_string_pretty(&out).unwrap());
-                    } else {
-                        println!(
-                            "LCD   : panel reset pulsed (ext_5v={})",
-                            opt_label(after.ext_5v_out)
-                        );
-                    }
-                }
-                Err(e) => {
-                    let after = read_rails();
-                    if as_json {
-                        let out = ResetLcdJson {
-                            ok: false,
-                            ext_5v_out: after.ext_5v_out,
-                            message: format!("LCD reset failed: {e}"),
-                        };
-                        println!("{}", serde_json::to_string_pretty(&out).unwrap());
-                    } else {
-                        eprintln!("cz-cap: LCD reset failed: {e}");
-                    }
-                    process::exit(1);
+        "reset-lcd" => match reset_lcd_panel() {
+            Ok(()) => {
+                let after = read_rails();
+                if as_json {
+                    let out = ResetLcdJson {
+                        ok: true,
+                        ext_5v_out: after.ext_5v_out,
+                        message: "ST7789 LCD panel reset pulsed".into(),
+                    };
+                    println!("{}", serde_json::to_string_pretty(&out).unwrap());
+                } else {
+                    println!(
+                        "LCD   : panel reset pulsed (ext_5v={})",
+                        opt_label(after.ext_5v_out)
+                    );
                 }
             }
-        }
+            Err(e) => {
+                let after = read_rails();
+                if as_json {
+                    let out = ResetLcdJson {
+                        ok: false,
+                        ext_5v_out: after.ext_5v_out,
+                        message: format!("LCD reset failed: {e}"),
+                    };
+                    println!("{}", serde_json::to_string_pretty(&out).unwrap());
+                } else {
+                    eprintln!("cz-cap: LCD reset failed: {e}");
+                }
+                process::exit(1);
+            }
+        },
         _ => {
             eprintln!("cz-cap: unknown command '{cmd}'");
             usage();

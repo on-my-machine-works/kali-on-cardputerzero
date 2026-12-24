@@ -6,14 +6,14 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread;
 use std::time::Duration;
 
-use cz_cap::io::{release_as_input, GpioLine, LineMode, Spi};
-use cz_cap::pins::{GPIO_CC1101_POWER_EN, SPI_CAP_PRIMARY, SPI_NFC};
+use cz_cap::io::Spi;
+use cz_cap::pins::{SPI_CAP_PRIMARY, SPI_NFC};
 #[cfg(feature = "gui")]
 use cz_cap::{
     check_preflight, check_preflight_until, loot, passive_preflight, ExpectedHardware, StorageMode,
     Worker, EXIT_WAIT,
 };
-use cz_cap::{exit_code_for_msg, passive_enabled, spidev_nfc_present, CapSession};
+use cz_cap::{exit_code_for_msg, passive_enabled, CapSession};
 #[cfg(feature = "gui")]
 use cz_hub::Hub;
 #[cfg(feature = "gui")]
@@ -170,37 +170,32 @@ fn open_st25_session() -> Result<(CapSession, St25), String> {
         return Err("USB-C Mux is set to OTG; set Host in Settings -> Hardware".into());
     }
     session.enable_ext_5v(true).map_err(|e| e.to_string())?;
-    if !Path::new(SPI_NFC).exists() {
-        if cz_cap::lora1262_expander_present() {
-            return Err("Cap LoRa-1262 attached (expected Cap CC1101 + NFC)".into());
-        }
+    let nfc_node = Path::new(SPI_NFC).exists();
+    if !nfc_node && cz_cap::lora1262_expander_present() {
+        return Err("Cap LoRa-1262 attached (expected Cap CC1101 + NFC)".into());
+    }
+    session.power_off_at_end();
+    if !nfc_node {
         // Only load spidev0.2 after verifying CC1101 so GPIO22 stays free for LoRa Caps.
         let spi = Spi::open(SPI_CAP_PRIMARY, 0, 4_000_000)
             .map_err(|e| format!("spidev0.1 open failed: {e}"))?;
         let mut found = probe_cc1101_on_spi(&spi);
-        let mut asserted_gpio26 = false;
-        if !found {
-            if let Ok(_pwr) =
-                GpioLine::request(GPIO_CC1101_POWER_EN, LineMode::Output(true), "cz-nfc-power")
-            {
-                asserted_gpio26 = true;
-                thread::sleep(Duration::from_millis(30));
-                found = probe_cc1101_on_spi(&spi);
-            }
+        if !found && session.assert_power_en().map_err(|e| e.to_string())? {
+            found = probe_cc1101_on_spi(&spi);
         }
         if !found {
-            if asserted_gpio26 && !spidev_nfc_present() {
-                release_as_input(GPIO_CC1101_POWER_EN);
-            }
             return Err("no CC1101+NFC Cap detected on spidev0.1".into());
         }
         if !cz_cap::ensure_nfc_spidev()? {
             return Err("spidev0.2 unavailable".into());
         }
     }
-    let mut st25 = St25::open().map_err(|e| e.to_string())?;
+    let mut st25 = match St25::open() {
+        Err(_) if session.assert_power_en().map_err(|e| e.to_string())? => St25::open(),
+        opened => opened,
+    }
+    .map_err(|e| e.to_string())?;
     st25.init().map_err(|e| e.to_string())?;
-    session.retain_shared_spi0_rail();
     Ok((session, st25))
 }
 

@@ -47,6 +47,10 @@ pub fn gpsd_addr() -> String {
 
 /// Looks for the process: a connection to the socket would start it.
 pub fn gpsd_active() -> bool {
+    process_running("gpsd")
+}
+
+pub(crate) fn process_running(name: &str) -> bool {
     let Ok(entries) = std::fs::read_dir("/proc") else {
         return false;
     };
@@ -56,7 +60,7 @@ pub fn gpsd_active() -> bool {
             .first()
             .is_some_and(u8::is_ascii_digit)
             && std::fs::read_to_string(e.path().join("comm"))
-                .is_ok_and(|c| c.trim().trim_matches(['(', ')']) == "gpsd")
+                .is_ok_and(|c| c.trim().trim_matches(['(', ')']) == name)
     })
 }
 

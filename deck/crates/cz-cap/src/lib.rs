@@ -1,3 +1,4 @@
+pub mod bus;
 pub mod gnss;
 pub mod gpsd;
 pub mod gpspipe;
@@ -6,6 +7,7 @@ pub mod io;
 pub mod loot;
 pub mod pi4ioe;
 pub mod pins;
+mod power;
 pub mod preflight;
 pub mod probe;
 pub mod rf_switch;
@@ -13,6 +15,7 @@ pub mod setup;
 pub mod sysfs;
 pub mod worker;
 
+pub use bus::{check_bus, BusFault};
 pub use cz_hub::posture::{passive_enabled, stealth_enabled};
 pub use gnss::{
     app_hidden, finish_links, hardware_key, set_app_background_active, stop_gpsd_service, GnssLink,
@@ -26,8 +29,8 @@ pub use preflight::{
     MeshStage0, PreflightCheck,
 };
 pub use probe::{
-    collect_status, lora1262_expander_present, mock_from_env, parse_mock_value, run_probe,
-    CapKind, CapStatus, LnaCheck, MockCap, ProbeOptions, ProbeReport,
+    collect_status, lora1262_expander_present, mock_from_env, parse_mock_value, run_probe, CapKind,
+    CapStatus, LnaCheck, MockCap, ProbeOptions, ProbeReport,
 };
 pub use rf_switch::{antenna_path, in_cc1101_band, RfBand, RfSwitchPath};
 pub use setup::{
@@ -37,10 +40,10 @@ pub use setup::{
     MESHTASTIC_CONFIG_PATH, MESHTASTIC_DROPIN_PATH,
 };
 pub use sysfs::{
-    auto_heal_shared_spi0_rail, emergency_teardown, ensure_nfc_spidev, exit_code_for_io,
-    exit_code_for_msg, lock_path, lock_status, read_rails, read_uart, reset_lcd_panel, set_rail,
-    spidev_nfc_present, uart_node_present, user_runtime_dir, write_ext_5v, CapLock, CapSession,
-    LockOwner, LockStatus, Rail, RailError, RailStatus, UartStatus,
+    emergency_teardown, ensure_nfc_spidev, exit_code_for_io, exit_code_for_msg, lock_path,
+    lock_status, power_off_header, read_rails, read_uart, reset_lcd_panel, set_rail,
+    spidev_nfc_present, uart_node_present, user_runtime_dir, CapLock, CapSession, LockOwner,
+    LockStatus, Rail, RailError, RailStatus, UartStatus,
 };
 pub use worker::{Worker, EXIT_WAIT};
 

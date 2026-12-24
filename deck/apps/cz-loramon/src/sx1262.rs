@@ -181,7 +181,6 @@ impl Sx1262Radio {
         }
         session.enable_ext_5v(true).map_err(|e| e.to_string())?;
         if cz_cap::spidev_nfc_present() {
-            session.retain_shared_spi0_rail();
             return Err("Cap CC1101 + NFC attached (expected Cap LoRa-1262)".into());
         }
 
@@ -221,7 +220,6 @@ impl Sx1262Radio {
                 && ver[1] != 0x00
                 && ver[1] != 0xFF
             {
-                session.retain_shared_spi0_rail();
                 return Err("Cap CC1101 + NFC attached (expected Cap LoRa-1262)".into());
             }
         }
