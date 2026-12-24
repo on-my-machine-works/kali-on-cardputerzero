@@ -144,7 +144,7 @@ About the **M5 Store** list:
 
 ### Capture Traffic with Wireshark
 
-Wireshark on your computer can show the live traffic of the device. The **Live host Wireshark** card shows only when you open the Web KVM over USB, at `10.55.0.1`.
+Wireshark on your computer can show the live traffic of the device. The **Live host Wireshark** card works over USB (`10.55.0.1`) and over LAN. The command uses the address that is open in your browser.
 
 1. Open the card on the `App Deck` page.
 2. In **Interface**, select one of the interfaces that the device has now, such as `wlan0`, `lan0`, `usb0`, or a tunnel. If you connect an adapter later, select **Refresh**.

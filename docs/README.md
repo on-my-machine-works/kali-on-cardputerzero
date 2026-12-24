@@ -14,7 +14,7 @@ These pages explain how to install, use, and build Kali Linux Cyberdeck Edition 
 - [Radio SDR and Cap Apps](radio.md): RTL-SDR dongles (experimental), and the NFC, Sub-GHz, GPS, Meshtastic, wardriving, and LoRa apps.
 - [Camera and QR Codes](camera.md): the Field Camera, the QR Scanner, and `QR Ferry`.
 - [Terminal, Sessions and Web Browser](terminal.md): scrollback, sessions, `DECK` mode, the `ov` pager, `tldr` pages, pictures, and the Chawan web browser.
-- [Web KVM in a Browser](web-kvm.md): the device, the Kali desktop, and the App Deck in a browser on a computer or phone, Wireshark captures, and a proxy into the networks of the device.
+- [Web KVM in a Browser](web-kvm.md): the `Screen`, `Terminal`, `Desktop`, and `App Deck` pages in a browser on a computer or phone, Wireshark captures, and a proxy into the networks of the device.
 - [Security: Device Lock, Stealth and Web KVM](security.md): the device lock, login password, SSH keys, `sudo`, one-step hardening, Stealth and Passive, and the Web KVM PIN.
 - [Encrypted Storage](vault.md): the storage vault for `~/captures`, USB drives, and the emergency wipe PIN.
 - [Over-the-Air and Offline Updates](updates.md): signed `cz-ota` updates and rollback.

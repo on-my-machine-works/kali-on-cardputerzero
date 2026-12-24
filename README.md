@@ -53,7 +53,7 @@ The screen wakes in under 10 seconds, and the `320x170` handheld shell (`czctl`)
 
 | Remote access | Port | What you get |
 | :--- | :--- | :--- |
-| [Web KVM](docs/web-kvm.md) | `:8899` | The device screen, the Kali desktop, and the App Deck in a browser on a computer or phone. Off by default, and protected by a PIN. |
+| [Web KVM](docs/web-kvm.md) | `:8899` | Four pages in a browser on a computer or phone: `Screen`, `Terminal` (USB only), `Desktop`, and `App Deck`. Off by default, and protected by a PIN. |
 | [VNC](docs/desktop.md) | `:5900` | The Kali desktop in a VNC viewer. Off by default. [Harden requires an encrypted connection](docs/security.md#vnc-password). |
 | SSH | `:22` | A shell, as on any Kali system. |
 
@@ -244,7 +244,7 @@ Board support combines [Raspberry Pi Linux](https://github.com/raspberrypi/linux
 | [Radio SDR and Cap Apps](docs/radio.md) | RTL-SDR (experimental), NFC, Sub-GHz, GPS, Meshtastic, wardriving, LoRa |
 | [Camera and QR Codes](docs/camera.md) | Field Camera, QR Scanner, `QR Ferry` file transfer |
 | [Terminal, Sessions and Web Browser](docs/terminal.md) | Scrollback, sessions, `DECK` mode, the `ov` pager, `tldr`, pictures, the Chawan web browser |
-| [Web KVM in a Browser](docs/web-kvm.md) | The device, the Kali desktop, and the App Deck in a browser |
+| [Web KVM in a Browser](docs/web-kvm.md) | The `Screen`, `Terminal`, `Desktop`, and `App Deck` pages in a browser, and Wireshark captures |
 | [Security](docs/security.md) | Device lock, login password, SSH keys, `sudo`, one-step hardening, Stealth and Passive, Web KVM PIN |
 | [Encrypted Storage](docs/vault.md) | The `cz-vault` storage vault, USB drives, emergency wipe PIN |
 | [OTA Updates](docs/updates.md) | Signed `cz-ota` updates, offline install, rollback |
