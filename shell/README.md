@@ -10,9 +10,20 @@ Rust and Slint UI workspace for **Kali Linux Cyberdeck Edition on M5Stack Cardpu
 | `crates/flipper-tokens/` | Build-time Rust and Slint theme code generator driven by `tokens.toml`. |
 | `crates/flipper-ui/` | Shared UI library: DRM/KMS sink, `TCA8418` + `/dev/uinput` input, `:8899` Web KVM, headless `sway` Wayland host, Wi-Fi/Bluetooth/USB/sysinfo backends, `.fap.sh` / AppImage / M5 `.desktop` discovery, `14×14` icon cache, and Flipper App Store client. |
 | `crates/flipctl-app/` | Shared framework for hosted `320×170` Wayland apps (`app!`, `pages!`, `run`). |
-| `bin/flipctl/` | Primary `czctl` shell binary (`/usr/bin/czctl`). |
-| `bin/kali-usb-deck/` | Unified Wayland deck binary (`/usr/bin/kali-usb-deck`) powering the 5 built-in apps `USB Arsenal`, `BT/USB HID Pad`, `Bluetooth & BLE`, `IR Arsenal`, and `System Monitor`. The network, tool, and radio apps are in [`deck/`](../deck/README.md). |
+| `bin/flipctl/` | Primary `czctl` shell binary (`/usr/bin/czctl`). `czctl desktop-bar` prints the status bar of the Sway desktop. |
+| `bin/kali-usb-deck/` | Unified Wayland deck binary (`/usr/bin/kali-usb-deck`) powering the 5 built-in apps `USB Arsenal`, `BT/USB HID Pad`, `Bluetooth & BLE`, `IR Arsenal`, and `System Monitor`. `--badusb` runs DuckyScript payloads. The network, tool, and radio apps are in [`deck/`](../deck/README.md). |
+| `bin/cz-term/` | Framebuffer terminal (`/usr/bin/cz-term`, with the `cz-flipper-term` symlink): sessions, scrollback, `DECK` mode, pictures, and the `ov` overlay. See [Terminal, Sessions and Web Browser](../docs/terminal.md). |
 | `ci/no-raw-colours.sh` | Checks that no raw hex colours or hardcoded panel dimensions exist outside `tokens.toml`. |
+
+## Commands Without a Window
+
+Two small scripts in `/usr/bin` start these commands:
+
+| Command | Script | What it does |
+| :--- | :--- | :--- |
+| `czctl desktop-bar` | `cz-desktop-bar` | Writes the desktop status bar to standard output in the i3bar protocol, and reads the clicks from standard input. `swaybar` starts it from `overlays/desktop/sway-config`. |
+| `kali-usb-deck --badusb [--dry-run] <payload.duck>` | `cz-badusb` | Types a DuckyScript payload through `/dev/hidg0`. `--dry-run` reads the payload and types nothing. |
+| `kali-usb-deck --badusb --menu` | `cz-badusb --menu` | Opens the text menu for payloads, disk images, and USB modes. |
 
 ## Build & Test
 
