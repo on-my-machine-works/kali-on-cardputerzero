@@ -1,29 +1,40 @@
-# zsh completion for a small screen and a slow CPU. Sourced from shell-integration.sh,
-# which runs before ~/.zshrc, so settings that ~/.zshrc also makes wait for the first
-# prompt. Only Kali's stock values are replaced: a user's own settings stay.
+# Runs before ~/.zshrc, so the setup waits for the first prompt. It replaces only Kali's
+# stock values: a user's own settings stay.
 
 _cz_completion_setup() {
     add-zsh-hook -d precmd _cz_completion_setup
     local -a val
 
-    # As an alias, --color=auto becomes a word that the completion of ip cannot parse.
+    # The completion of ip cannot parse the alias.
     if [[ ${aliases[ip]-} == 'ip --color=auto' ]]; then
         unalias ip
         function ip { command ip --color=auto "$@" }
     fi
 
-    # A list longer than the screen opens as a menu that typing filters.
     zstyle -g val ':completion:*:*:*:*:*' menu
     if [[ "$val" == select ]]; then
         zstyle ':completion:*:*:*:*:*' menu yes=long-list select=long-list select interactive
-        # Without this, zsh prints the whole list when the word is already ambiguous.
         setopt no_list_ambiguous
         zmodload zsh/complist
-        [[ "$(bindkey -M menuselect '^[')" == *undefined-key ]] && bindkey -M menuselect '^[' send-break
+        bindkey -M menuselect '^[[Z' reverse-menu-complete '^[' send-break
+        # Tab cannot move while the filter is on: turn it off (vi-insert), move, turn it on.
+        # If the menu closes halfway, the prompt gets the rest of the codes.
+        bindkey -M menuselect '^[[990~' vi-insert '^[[991~' complete-word
+        bindkey -M menuselect -s '^I' '^[[990~^[[991~^[[990~'
+        zle -N _cz_ignore_key
+        bindkey '^[[990~' _cz_ignore_key '^[[991~' _cz_ignore_key
         zstyle -g val ':completion:*' select-prompt
         [[ "$val" == '%SScrolling active: current selection at %p%s' ]] &&
             zstyle ':completion:*' select-prompt '%S%p  Enter: pick  Esc: close%s'
     fi
+
+    zstyle -g val ':completion:*' format
+    [[ "$val" == 'Completing %d' ]] && zstyle ':completion:*:warnings' format 'No matches'
+
+    # /usr/bin/X11 links to its own folder: each Tab would add one more /X11.
+    zstyle -g val ':completion:*' ignored-patterns ||
+        zstyle -e ':completion:*' ignored-patterns '
+            [[ ${PREFIX%${PREFIX##*/}}X11 -ef ${${PREFIX%${PREFIX##*/}}:-.} ]] && reply=(X11 "*/X11") || reply=()'
 
     zstyle -g val ':completion:*' completer
     [[ "$val" == '_expand _complete' ]] &&
@@ -32,13 +43,25 @@ _cz_completion_setup() {
 autoload -Uz add-zsh-hook
 add-zsh-hook precmd _cz_completion_setup
 
+_cz_ignore_key() { : }
+
 _cz_completing() {
     zle -R 'Completing...'
+    comppostfuncs+=(_cz_insert_shared_letters)
     return 1
 }
 
-# zsh needs 7-9 s to list all 73,000 packages. Ask apt for the typed prefix only, and
-# list nothing while too many packages match.
+# KEYS is not Tab when typing filters an open menu.
+_cz_insert_shared_letters() {
+    local common=$compstate[unambiguous]
+    if [[ $KEYS == $'\t' && $compstate[insert] == *menu* ]] &&
+        (( $#common > $#PREFIX )) && [[ ${(L)common} == ${(L)PREFIX}* ]]; then
+        compstate[insert]=unambiguous
+        compstate[list]=
+    fi
+}
+
+# Listing all 73,000 packages takes 7-9 s.
 _deb_packages() {
     unfunction _deb_packages
     autoload -Uz +X _deb_packages
@@ -64,8 +87,7 @@ _deb_packages() {
     _deb_packages "$@"
 }
 
-# systemd's completion keeps functions that already exist. Its own versions ask systemd
-# to load every unit file (2-9 s). The file names are enough here.
+# These replace systemd's own functions, which load every unit file (2-9 s).
 _systemctl_really_all_units() {
     local scope=${_sys_service_mgr##*--}
     local -a dirs=( ${(s.:.)"$(systemd-path systemd-search-${scope:-system}-unit)"} )
