@@ -35,7 +35,7 @@ version = "0.1.0"
 # pin `slint = "1.19"` below; Cargo only accepts Rust editions here.)
 edition = "2021"
 rust-version = "1.88"
-license = "GPL-3.0-only"
+license = "MIT"
 repository = "https://github.com/on-my-machine-works/kali-on-cardputerzero"
 publish = false
 
