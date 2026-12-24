@@ -1,6 +1,6 @@
 [package]
 name = "cz-mesh-pipe"
-description = "Rate-limited Kali-to-Meshtastic TCP/CLI alert forwarder"
+description = "Rate-limited Kali-to-Meshtastic alert forwarder"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

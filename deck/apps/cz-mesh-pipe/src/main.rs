@@ -6,7 +6,7 @@ use std::fs::File;
 use std::io::{Read, Seek, SeekFrom, Write};
 use std::net::{TcpStream, ToSocketAddrs};
 use std::path::{Path, PathBuf};
-use std::process::{self, Command};
+use std::process;
 use std::thread;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -114,6 +114,12 @@ struct PipeReport {
     message: String,
 }
 
+/// Names the daemon, and the host only when it is not this device.
+fn unreachable(host: &str, why: &std::io::Error) -> String {
+    let at = if host == DEFAULT_HOST { ":4403" } else { host };
+    format!("meshtasticd ({at}) unreachable: {why}")
+}
+
 fn send_tcp(host: &str, text: &str, channel: u8, packet_id: u32) -> Result<(), String> {
     let addr = host
         .to_socket_addrs()
@@ -121,28 +127,15 @@ fn send_tcp(host: &str, text: &str, channel: u8, packet_id: u32) -> Result<(), S
         .next()
         .ok_or_else(|| format!("no address for {host}"))?;
     let mut stream = TcpStream::connect_timeout(&addr, Duration::from_millis(800))
-        .map_err(|e| format!("connect {host}: {e}"))?;
+        .map_err(|e| unreachable(host, &e))?;
     let _ = stream.set_write_timeout(Some(Duration::from_millis(800)));
     let pb = encode_text_to_radio(text, channel, packet_id, 3);
     let framed = frame_tcp_packet(&pb);
     stream
         .write_all(&framed)
-        .map_err(|e| format!("write {host}: {e}"))?;
+        .map_err(|e| unreachable(host, &e))?;
     let _ = stream.flush();
     Ok(())
-}
-
-fn send_cli_fallback(host: &str, text: &str) -> Result<(), String> {
-    let bare = host.split(':').next().unwrap_or(host);
-    let st = Command::new("meshtastic")
-        .args(["--host", bare, "--sendtext", text])
-        .status()
-        .map_err(|e| format!("meshtastic cli unavailable: {e}"))?;
-    if st.success() {
-        Ok(())
-    } else {
-        Err(format!("meshtastic cli exited {st}"))
-    }
 }
 
 fn deliver(host: &str, text: &str, dry_run: bool, mock: bool) -> Result<&'static str, String> {
@@ -153,13 +146,7 @@ fn deliver(host: &str, text: &str, dry_run: bool, mock: bool) -> Result<&'static
         return Ok("mock");
     }
     let id = (now_secs() as u32) ^ (process::id().wrapping_mul(2654435761));
-    match send_tcp(host, text, 0, id) {
-        Ok(()) => Ok("tcp"),
-        Err(tcp_err) => match send_cli_fallback(host, text) {
-            Ok(()) => Ok("cli"),
-            Err(cli_err) => Err(format!("{tcp_err}; {cli_err}")),
-        },
-    }
+    send_tcp(host, text, 0, id).map(|()| "tcp")
 }
 
 fn process_new_lines(
@@ -396,5 +383,24 @@ mod tests {
         let plen = ((rx[2] as usize) << 8) | rx[3] as usize;
         assert_eq!(plen, rx.len() - 4);
         assert!(rx[4..].windows(8).any(|w| w == b"CZ ALERT"));
+    }
+
+    #[test]
+    fn a_daemon_that_is_down_is_named_and_nothing_else_is_tried() {
+        let refused = std::io::Error::from_raw_os_error(libc::ECONNREFUSED);
+        assert_eq!(
+            unreachable(DEFAULT_HOST, &refused),
+            format!("meshtasticd (:4403) unreachable: {refused}")
+        );
+
+        let free = TcpListener::bind("127.0.0.1:0").unwrap();
+        let host = free.local_addr().unwrap().to_string();
+        drop(free);
+        let err = deliver(&host, "CZ ALERT", false, false).unwrap_err();
+        assert_eq!(
+            err,
+            format!("meshtasticd ({host}) unreachable: {refused}"),
+            "one reason only"
+        );
     }
 }
