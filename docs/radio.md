@@ -193,7 +193,7 @@ If `meshtasticd` uses the radio, the `Setup` page shows `Pause`. It stops the se
 | `Wardrive` | `~/captures/cz-wardrive`, and `~/captures/wardrive` for tracks |
 
 > [!IMPORTANT]
-> While the [storage vault](vault.md) is locked, `NFC`, `Sub-GHz Scout`, `LoRa Inspector`, and `Wardrive` save to RAM, in `/run/user/1000/cz-loot`. The top of the screen shows `TMP`. These files are gone after a restart. To keep them, unlock the vault first, or copy the files.
+> While the [storage vault](vault.md) is locked, `NFC`, `Sub-GHz Scout`, `LoRa Inspector`, and `Wardrive` save to RAM, in `/run/user/1000/cz-loot`. The top of the screen shows `TMP`. These files are gone after a restart. To keep them, unlock the vault: the device then [moves them](vault.md#lock-and-unlock-the-vault) into `~/captures`.
 
 The label at the top of these apps shows where the files go: `VAULT` (encrypted), `SD` (not encrypted, because there is no vault), or `TMP` (RAM).
 

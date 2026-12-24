@@ -39,7 +39,18 @@ Field Camera shows `Local` for unencrypted storage and `Vault` for the open vaul
 
 While the vault is locked, no program can write to `~/captures`. Most apps, such as `Terminal`, `Packet Lens`, and `Field Camera`, show `Unlock Storage Vault first` and do not save the file. `Net Map` can scan, but it does not save the scan or show older ones.
 
-Four apps save to RAM instead: `NFC`, `Sub-GHz Scout`, `LoRa Inspector`, and `Wardrive`. Their files go to `/run/user/1000/cz-loot`, and are gone after a restart. The files are not encrypted, and unlocking the vault does not move them. To keep them, copy them to `~/captures` after you unlock the vault.
+Four apps save to RAM instead: `NFC`, `Sub-GHz Scout`, `LoRa Inspector`, and `Wardrive`. Their files go to `/run/user/1000/cz-loot`. They are not encrypted, and are gone after a restart.
+
+When you unlock the vault, the device moves these files into `~/captures`:
+
+- Each file keeps its app folder. For example, `cz-loot/cz-nfc` goes to `~/captures/cz-nfc`.
+- A file never replaces a file in the vault. If the name is in use, the new file gets a suffix.
+- A file that a program still writes stays in RAM. To move it later, stop the program, and run `sudo cz-vault adopt-loot`.
+- Links and other special files stay in RAM. So do files that do not fit in the vault, or that take longer than four seconds in total.
+
+The screen shows how many files moved and how many stayed. `cz-vault status` shows how many are still in RAM.
+
+To unlock the vault and leave the files in RAM, run `sudo cz-vault open --no-adopt-loot`.
 
 Shut down from the menu to give the vault time to close. The power switch leaves about eight seconds before power runs out. The device allows up to four seconds to close the vault before it flushes the SD card. You can lose recent writes if the card is slow or a program has unsaved changes.
 
@@ -52,7 +63,7 @@ Shut down from the menu to give the vault time to close. The power switch leaves
 - **`Use Login Password`** shows for a vault with a separate passphrase. It asks for the login password, then the vault passphrase. After that, the vault opens with the login password, and **`Unlock with Screen`** is available again.
 - **`Remove Vault`** closes the vault and deletes all its files, even if you forgot the passphrase. Copy anything you want to keep first. The terminal command is `sudo cz-vault reset --delete-data`. Type `DELETE` to confirm. After reset, `~/captures` is writable and unencrypted.
 
-In a terminal, use `cz-vault status`, `sudo cz-vault open` (or `sudo cz-vault unlock`), `sudo cz-vault lock`, and `sudo cz-vault --help` for the other commands. `cz-vault` reads the passphrase from the keyboard or from standard input, never from the command line.
+In a terminal, use `cz-vault status`, `sudo cz-vault open` (or `sudo cz-vault unlock`), `sudo cz-vault lock`, `sudo cz-vault adopt-loot`, and `sudo cz-vault --help` for the other commands. `cz-vault` reads the passphrase from the keyboard or from standard input, never from the command line.
 
 > [!NOTE]
 > The default vault is a LUKS2 file at `/var/lib/cz-vault/vault.img` (`xchacha20,aes-adiantum-plain64`, 32 MiB Argon2id KDF, 0 MiB background RAM while locked). On a Linux computer with Adiantum support, run `sudo cryptsetup open vault.img captures`, then mount `/dev/mapper/captures`.
