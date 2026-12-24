@@ -2,7 +2,7 @@
 # cz-jack-guard: keep an Ethernet port silent while cz-jack listens.
 #   cz-jack-guard on|off|restore|lease IFACE
 #   cz-jack-guard clone IFACE MAC
-# Runs as root via a narrow sudoers rule (see packaging/sudoers.d/cz-jack).
+# Runs as root via a narrow sudoers rule (see overlays/etc/sudoers.d/czctl-helpers).
 #   on       snapshot original interface state to tmpfs, quiesce ARP/IPv6/DHCP
 #            so the port stays silent (zero TX) during passive inspection
 #   restore  revert any cloned MAC to hardware permaddr and re-enter passive mode

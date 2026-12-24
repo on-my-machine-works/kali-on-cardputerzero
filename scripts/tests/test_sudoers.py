@@ -10,7 +10,6 @@ import unittest
 
 ROOT = Path(__file__).resolve().parents[2]
 POLICY = ROOT / "overlays/etc/sudoers.d/czctl-helpers"
-JACK = ROOT / "deck/packaging/sudoers.d/cz-jack"
 INSTALLER = ROOT / "installer/libexec/kali-cz-engine.sh"
 BOOT_RULE = next(line for line in INSTALLER.read_text().splitlines(True) if line.startswith("%sudo "))
 CONVERTER = shutil.which("cvtsudoers.ws") or shutil.which("cvtsudoers")
@@ -147,8 +146,6 @@ class Sudoers(unittest.TestCase):
         self.assertEqual(matched, set(rules), "add a positive case for each new rule")
 
     def test_standalone_rules(self):
-        jack = commands(JACK.read_text().replace("@USER@", "kali"))
-        self.assertEqual(jack, [r for r in commands(POLICY.read_text()) if r.startswith("/usr/bin/cz-jack-guard ")])
         self.assertEqual(commands(BOOT_RULE), [f'{d}/cz-boot-stock ""' for d in ("/usr/bin", "/usr/local/bin")])
 
 

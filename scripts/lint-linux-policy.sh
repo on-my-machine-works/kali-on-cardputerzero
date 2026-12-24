@@ -79,7 +79,6 @@ done
 # visudo does not parse argument regexes. Validate with the image dialect.
 if checker="$(command -v visudo.ws || command -v visudo)"; then
     "$checker" -cqf overlays/etc/sudoers.d/czctl-helpers || err "Invalid CZ sudoers"
-    sed 's/@USER@/kali/' deck/packaging/sudoers.d/cz-jack | "$checker" -cqf - || err "Invalid Jack sudoers"
 fi
 if find overlays -name '__pycache__' -o -name '*.pyc' | grep -q .; then
     err "Host Python bytecode (__pycache__ / *.pyc) found under overlays/"

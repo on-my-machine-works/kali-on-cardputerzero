@@ -8,7 +8,7 @@
 #     --appdir-only   stage the AppDirs, do not pack (no runtime download)
 #   sudo packaging/build-apps.sh --system [--user NAME]
 #                   device setup, once: narrow capture capabilities for dumpcap
-#                   and nmap, the cz-jack-guard helper and its sudoers rule
+#                   and nmap, and the cz-jack-guard helper
 #
 # A bundle is the type-2 AppImage runtime with a squashfs behind it whose root
 # holds the app.toml flipctl reads (wayland = "./AppRun", icon = "icon.png"),
@@ -70,15 +70,8 @@ system_setup() {
         setcap cap_net_raw,cap_net_admin,cap_net_bind_service=eip "$nmap"
         echo "setcap   $nmap: $(getcap "$nmap" | cut -d' ' -f2-)"
     fi
-    # The zero-TX guard: a fixed helper, the only thing the rule allows.
+    # The zero-TX guard. The image's czctl-helpers sudoers file lets the user run it.
     install -m 0755 -o root -g root "$HERE/apps/cz-jack/helper/cz-jack-guard" /usr/bin/cz-jack-guard
-    local rule
-    rule=$(mktemp)
-    sed "s/@USER@/$user/" "$HERE/packaging/sudoers.d/cz-jack" > "$rule"
-    visudo -cqf "$rule"
-    install -m 0440 -o root -g root "$rule" /etc/sudoers.d/cz-jack
-    rm -f "$rule"
-    echo "sudoers  /etc/sudoers.d/cz-jack: $user may run /usr/bin/cz-jack-guard"
     for grp in i2c dialout plugdev; do
         getent group "$grp" >/dev/null && usermod -aG "$grp" "$user"
     done

@@ -1,7 +1,0 @@
-# cz-jack: the deck user may toggle the zero-TX guard, restore hardware MAC
-# state, request one RFC 7844 DHCP lease, or apply a unicast MAC override
-# through this one fixed helper and nothing else. Installed by
-# packaging/build-apps.sh --system (@USER@ is replaced there).
-@USER@ ALL=(root) CWD=/ NOPASSWD: NOSETENV: \
-    /usr/bin/cz-jack-guard ^(on|off|restore|lease) [a-zA-Z0-9_][a-zA-Z0-9_.-]{0,14}$, \
-    /usr/bin/cz-jack-guard ^clone [a-zA-Z0-9_][a-zA-Z0-9_.-]{0,14} [0-9A-Fa-f][02468ACEace]:([0-9A-Fa-f]{2}:){4}[0-9A-Fa-f]{2}$
