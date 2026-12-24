@@ -180,13 +180,15 @@ Start here if the board uses the Grove port or the header.
 - **`Grove pins`**: `I2C` or `UART`. They need different settings.
 - **`14P 5V`**: the power of the 14-pin header. The UART pins of the header also need it.
 
-If an app uses the Cap, the rails are locked.
+If an app uses the Cap, the rails are locked. `[?]` means that the app cannot read a rail, because the I2C bus of the keyboard is blocked.
 
 ### I2C Matrix
 
 `8` (`Scan`) finds the devices on the bus. `[EXT]` is a device that you connected, and `[SYS]` is a part of the CardputerZero. The name is a guess from the address, because many parts share an address. `Enter` shows the map of all addresses. `7` (`Save`) writes a report to `~/captures/probe`.
 
 To scan the Grove port, set `Grove pins` to `I2C` and turn on `Grove 5V` in `Rails`. `Passive` locks the scan.
+
+If something holds a wire of the bus low, the scan stops after a few seconds and names the wire: `SDA held low` or `SCL stuck / timeout`. On `i2c-1`, the keys do not work then. See [14-Pin Header and Caps](hardware.md#14-pin-header-and-caps).
 
 ### UART RX
 

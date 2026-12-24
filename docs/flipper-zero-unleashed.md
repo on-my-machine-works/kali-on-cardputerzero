@@ -98,10 +98,14 @@ The `CC1101 + NFC` Cap has the same two radio chips as a Flipper Zero. When the 
 
 The emulated firmware runs about four times slower than a real Flipper. This speed causes the slow NFC reads and the emulation limit.
 
+Turn off the device before you attach or remove the Cap. If no Cap answers when the app starts, the app turns off the 5V rail of the header until you open the app again. It also turns off the rail when it closes.
+
 The side rails of the app show two status pills. Press key `8` (`Info`) to read the full status of each chip:
 
 - `SUB`: gray when no Cap answers, lit when the `CC1101` is ready, green while it receives, yellow while it transmits, and red on an error.
 - `NFC`: gray when no Cap answers, lit when the `ST25R3916` is ready, yellow while the field is on, and green while it reads a card or talks to a reader.
+
+If the keyboard bus is blocked, a notice comes up over the Flipper screen, because no key works then. [14-Pin Header and Caps](hardware.md#14-pin-header-and-caps) tells you what to do.
 
 The Cap shares its power and pins with other functions. Do not use them at the same time as the Cap (see [14-Pin Header and Caps](hardware.md#14-pin-header-and-caps)):
 

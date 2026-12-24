@@ -44,7 +44,12 @@ For the camera modes, the memory that they use, and the barcode formats, see [Ca
 
 ## 14-Pin Header and Caps
 
-Turn off the device before you install or remove a Cap. Then set these items in `Menu -> Cardputer HW`:
+> [!CAUTION]
+> Caps are not hot-swappable. Slide the power switch to off before you attach or remove a Cap.
+>
+> Attach a Cap with screws of `M2 x 4 mm` or shorter. A longer screw can press into the internal circuit board.
+
+Set these items in `Menu -> Cardputer HW`:
 
 | Setting | Value for a Cap | Function |
 | :--- | :--- | :--- |
@@ -54,8 +59,21 @@ Turn off the device before you install or remove a Cap. Then set these items in 
 
 - **M5Stack `LoRa` and `GPS` apps** turn on the 5V rail when they start, and restore it when they close. The GPS app also needs `14P Cap UART`.
 - **LoRa Caps**: the M5Stack `LoRa` app supports the [Cap LoRa-1262](https://docs.m5stack.com/en/cap/Cap_LoRa-1262). It does not support the older [Cap LoRa868](https://docs.m5stack.com/en/cap/Cap_LoRa868), which has GPS but no Grove port. With that Cap, the app shows `0x43 not found`.
-- **CC1101 + NFC Cap**: use the `NFC` and `Sub-GHz Scout` apps, or [Flipper Zero Unleashed](flipper-zero-unleashed.md#cc1101--nfc-cap-partial).
+- **CC1101 + NFC Cap**: use the `NFC` and `Sub-GHz Scout` apps, or [Flipper Zero Unleashed](flipper-zero-unleashed.md#cc1101--nfc-cap-partial). They turn off the 5V rail when they stop using the Cap and when they find no Cap, also if you turned it on before.
 - **Built-in Cap apps**: [Radio SDR and Cap Apps](radio.md) lists the apps, the Cap that each one needs, and how to use them. They turn on the 5V rail when they start.
+
+The two Grove ports are not wired in the same way:
+
+| Port | Connection |
+| :--- | :--- |
+| Grove port on the side of the CardputerZero | Behind a switch (`GPIO4`). It carries the UART until you set `Grove Pin Mode` to `I2C` |
+| Grove port on the CC1101 + NFC Cap | Directly on the internal I2C bus (`i2c-1`, `GPIO2`/`GPIO3`) while the 5V rail is on. The keyboard (`0x34`) and the `M5IOE1` power and backlight chip (`0x4f`) use the same bus |
+
+If a cable, a device, or a Cap with a bad connection holds one of these two wires low, no key works. `Sub-GHz Scout` and `Flipper Zero Unleashed` check the bus after they turn on the rail, and name the wire (`SCL` or `SDA`). Then:
+
+1. Slide the power switch to off. Do not pull the Cap while the device is on. The Web KVM and SSH still work, so you can save your work and close the app first.
+2. Disconnect the Grove cable from the Cap, and check that the Cap sits correctly.
+3. Turn on the device.
 
 To use the header pins as GPIO, remove the Cap. For `GPIO14` or `GPIO15`, also set `14P Cap UART` to `OFF` and reboot, because the UART uses these pins. Then turn on the 5V rail:
 

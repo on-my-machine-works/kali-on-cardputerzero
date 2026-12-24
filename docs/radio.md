@@ -32,11 +32,11 @@ These apps receive radio signals with a USB dongle or with a Cap on the 14-pin h
 
 ## Before You Start
 
-1. For a Cap, turn off the device before you install or remove it.
+1. For a Cap, turn off the device before you attach or remove it. Caps are [not hot-swappable](hardware.md#14-pin-header-and-caps).
 2. Set the Cap options in `Menu -> Cardputer HW`. [14-Pin Header and Caps](hardware.md#14-pin-header-and-caps) lists them.
    - For GPS (`GNSS & Time`, `Wardrive`), set `14P Cap UART` to `ON`, and reboot.
    - For `Sub-GHz Scout`, set `14P Cap UART` to `OFF`, and reboot. The two use the same pins.
-3. Open the app. If the hardware is not ready, the `Setup` page shows what it needs, what it found, and the next step. Then press `8` (`Retry`).
+3. Open the app. If the hardware is not ready, the `Setup` page shows what it needs, what it found, and the next step. Then press `8` (`Retry`). If the Cap is missing, turn off the device before you attach it.
 
 The `Setup` page also has a `Demo` key. It opens the app with sample data, so you can look at it without the hardware.
 
