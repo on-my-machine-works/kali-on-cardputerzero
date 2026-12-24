@@ -6,7 +6,7 @@ use std::time::Duration;
 
 use cz_hub::Hub;
 use cz_kit::keys::{self, KeyCtx};
-use cz_runner::{Event, Job, Throttle};
+use cz_runner::{Ending, Event, Job, Throttle};
 use slint::{ComponentHandle, ModelRc, VecModel};
 
 pub mod hw;
@@ -59,6 +59,8 @@ struct Inner {
     model: Model,
     hub: Hub,
     active_job: Option<Job>,
+    /// The last receiver job, which can still be on its way out.
+    ending: Option<Ending>,
     toast_timer: slint::Timer,
     shown_toast: String,
     kept_active: bool,
@@ -90,9 +92,12 @@ fn deliver(msg: Msg) {
 }
 
 impl Inner {
+    /// Does not wait: every step through the bands restarts the receiver.
     fn stop_job(&mut self) {
         JOB_GEN.fetch_add(1, Ordering::AcqRel);
-        let _ = self.active_job.take();
+        if let Some(job) = self.active_job.take() {
+            self.ending = Some(job.end());
+        }
     }
 
     fn spawn_stream(&mut self, spec: cz_runner::Spec, preset: Preset) {
@@ -112,6 +117,8 @@ impl Inner {
             })),
             Preset::Tcp => None,
         };
+        // Only one program at a time can have the receiver.
+        let spec = spec.after(self.ending.take());
         let job = cz_runner::spawn(spec, move |ev| match ev {
             Event::Line(line) => {
                 if JOB_GEN.load(Ordering::Acquire) != gen {
@@ -291,6 +298,7 @@ impl App {
                 model,
                 hub: Hub::open(),
                 active_job: None,
+                ending: None,
                 toast_timer: slint::Timer::default(),
                 shown_toast: String::new(),
                 kept_active: false,
