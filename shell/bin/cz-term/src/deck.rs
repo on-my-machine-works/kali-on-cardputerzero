@@ -48,8 +48,9 @@ pub struct Deck {
     /// 2D pan over whole logical lines instead of wrapped rows.
     pub unwrap: bool,
     pub pan_x: usize,
-    /// Index into the command list, or None to follow the scroll position.
-    pub focused: Option<usize>,
+    /// The `id` of a command, or None to follow the scroll position. Not its place in the list,
+    /// which changes when old commands drop out.
+    pub focused: Option<i32>,
     /// [`HELP_KEYS`], [`HELP_OV`] or [`HELP_TOGGLES`].
     pub help_tab: usize,
     pub help_sel: usize,
@@ -151,6 +152,7 @@ impl Deck {
     /// While scrolled back, new output must not move the view. `saved` is what `rows_saved`
     /// gave before it. The length of the scrollback does not grow any more when it is full.
     pub fn follow_output(&mut self, t: &Term, prefs: &Prefs, saved: u64) {
+        self.focused = self.focused_at(t).map(|at| t.cmds[at].id);
         if self.scroll_off == 0 || t.in_alt {
             return;
         }
@@ -168,7 +170,7 @@ impl Deck {
         }
         let below = below.saturating_sub(t.sb_base_abs) as usize;
         self.scroll_off = t.total_vrows().saturating_sub(below);
-        match self.focused {
+        match self.focused_at(t) {
             Some(at) => self.scroll_to_cmd(t, prefs, at),
             None => self.clamp(t, prefs),
         }
@@ -179,13 +181,21 @@ impl Deck {
         t.sb_base_abs + top_v as u64
     }
 
+    /// Where the focused command is in the list. Only the oldest ones drop out, so when it is
+    /// gone, the oldest one left is the nearest.
+    fn focused_at(&self, t: &Term) -> Option<usize> {
+        let id = self.focused?;
+        let at = t.cmds.iter().position(|b| b.id == id).unwrap_or(0);
+        (at < t.cmds.len()).then_some(at)
+    }
+
     /// The command the view is on: the focused one, else the last one whose prompt is
     /// at or above the top row, else the last finished one.
     pub fn focused_cmd<'a>(&self, t: &'a Term) -> Option<&'a CmdBlock> {
         if t.cmds.is_empty() {
             return None;
         }
-        if let Some(i) = self.focused.filter(|&i| i < t.cmds.len()) {
+        if let Some(i) = self.focused_at(t) {
             return t.cmds.get(i);
         }
         if self.scroll_off == 0 {
@@ -200,7 +210,7 @@ impl Deck {
         let rows = Self::deck_geom_rows(prefs) as i64;
         let target_v = (b.prompt_abs.max(t.sb_base_abs) - t.sb_base_abs) as i64;
         self.scroll_off = (t.total_vrows() as i64 - rows - target_v).max(0) as usize;
-        self.focused = Some(idx);
+        self.focused = Some(b.id);
         self.clamp(t, prefs);
     }
 
@@ -214,7 +224,7 @@ impl Deck {
             return;
         }
         let n = t.cmds.len();
-        let cur = match self.focused.filter(|&i| i < n) {
+        let cur = match self.focused_at(t) {
             Some(i) => i as isize,
             None if self.scroll_off == 0 => n as isize,
             None => {
@@ -380,6 +390,7 @@ pub fn export_cmd_or_all(t: &Term, deck: &Deck, all: bool) -> Option<(Vec<u8>, S
 mod tests {
     use super::*;
     use crate::prefs::Font;
+    use crate::term::CMD_CAP;
 
     fn session() -> Term {
         let mut t = Term::new(20, 5);
@@ -453,12 +464,122 @@ mod tests {
         }
         // After a jump, the prompt stays the first row.
         d.jump_cmd(&t, &Prefs::defaults(Font::Pf12, false), -1);
-        let at = d.focused.unwrap();
+        let id = d.focused.unwrap();
         for (font, size) in sizes {
             let prefs = Prefs::defaults(font, false);
             d.resize(&mut t, &prefs, size);
             let first = d.top_abs(&t, Deck::deck_geom_rows(&prefs));
-            assert_eq!((d.focused, first), (Some(at), t.cmds[at].prompt_abs), "{size:?}");
+            let prompt = t.cmd_by_id(id).unwrap().prompt_abs;
+            assert_eq!((d.focused, first), (Some(id), prompt), "{size:?}");
+        }
+    }
+
+    /// Runs the commands `from..to`, whose output is their number. The view follows each write.
+    fn run(t: &mut Term, d: &mut Deck, prefs: &Prefs, numbers: std::ops::Range<usize>) {
+        for n in numbers {
+            let saved = t.rows_saved();
+            t.feed(format!("\x1b]133;A\x07$ \x1b]133;B\x07run {n}\r\n\x1b]133;C\x07").as_bytes());
+            t.feed(format!("{n}\r\n\x1b]133;D;0\x07").as_bytes());
+            d.follow_output(t, prefs, saved);
+        }
+    }
+
+    fn focus(d: &Deck, t: &Term) -> String {
+        d.focused_cmd(t).map_or(String::new(), |b| b.preview.clone())
+    }
+
+    /// The list holds `CMD_CAP` commands. When old ones drop out, the focus and the view stay on
+    /// the same command, and all that acts on the focus finds it.
+    #[test]
+    fn the_focus_stays_on_its_command_when_old_ones_drop_out() {
+        let prefs = Prefs::defaults(Font::Pf12, false);
+        let (mut t, mut d) = (Term::new(53, 12), Deck::default());
+        run(&mut t, &mut d, &prefs, 0..CMD_CAP);
+        d.mode = Mode::Deck;
+        for _ in 0..10 {
+            d.jump_cmd(&t, &prefs, -1);
+        }
+        let want = format!("run {}", CMD_CAP - 10);
+        assert_eq!(focus(&d, &t), want);
+        for n in 0..CMD_CAP - 10 {
+            run(&mut t, &mut d, &prefs, CMD_CAP + n..CMD_CAP + n + 1);
+            assert_eq!((t.cmds.len(), focus(&d, &t)), (CMD_CAP, want.clone()));
+            let rows = Deck::deck_geom_rows(&prefs);
+            assert_eq!(d.top_abs(&t, rows), d.focused_cmd(&t).unwrap().prompt_abs);
+        }
+        let (out, _) = export_cmd_or_all(&t, &d, false).unwrap();
+        assert_eq!(out, format!("{}\n", CMD_CAP - 10).as_bytes());
+        // It is the oldest one now, and the next one is its neighbour still.
+        assert_eq!(t.cmds[0].preview, want);
+        d.jump_cmd(&t, &prefs, 1);
+        assert_eq!(focus(&d, &t), format!("run {}", CMD_CAP - 9));
+    }
+
+    /// The focused command itself drops out: the focus goes to the oldest one left.
+    #[test]
+    fn the_focus_moves_to_the_oldest_command_when_its_own_drops_out() {
+        let prefs = Prefs::defaults(Font::Pf12, false);
+        let (mut t, mut d) = (Term::new(53, 12), Deck::default());
+        run(&mut t, &mut d, &prefs, 0..CMD_CAP);
+        d.mode = Mode::Deck;
+        for _ in 0..CMD_CAP + 3 {
+            d.jump_cmd(&t, &prefs, -1);
+        }
+        assert_eq!(focus(&d, &t), "run 0");
+        for n in 1..=5 {
+            run(&mut t, &mut d, &prefs, CMD_CAP + n - 1..CMD_CAP + n);
+            assert_eq!((focus(&d, &t), d.focused), (format!("run {n}"), Some(t.cmds[0].id)));
+        }
+        // Many at once, without a look at the list in between.
+        let saved = t.rows_saved();
+        run(&mut t, &mut Deck::default(), &prefs, 0..CMD_CAP);
+        assert_eq!(focus(&d, &t), "run 0");
+        d.follow_output(&t, &prefs, saved);
+        assert_eq!(d.focused, Some(t.cmds[0].id));
+        d.jump_cmd(&t, &prefs, 1);
+        assert_eq!(focus(&d, &t), "run 1");
+    }
+
+    /// RIS and ED 3 take the rows and RIS the commands away under the view. Every key still works,
+    /// before and after the main loop has looked at the new output.
+    #[test]
+    fn the_deck_works_after_ris_and_ed3() {
+        let prefs = Prefs::defaults(Font::Pf12, false);
+        for clear in ["\x1bc", "\x1b[3J", "\x1b[?1049h\x1bc", "\x1bc\x1b]133;A\x07$ "] {
+            for follow in [false, true] {
+                let (mut t, mut d) = (Term::new(53, 12), Deck::default());
+                run(&mut t, &mut d, &prefs, 0..CMD_CAP + 5);
+                d.mode = Mode::Deck;
+                for _ in 0..20 {
+                    d.jump_cmd(&t, &prefs, -1);
+                }
+                assert!(d.focused.is_some() && d.scroll_off > 0);
+                let saved = t.rows_saved();
+                t.feed(clear.as_bytes());
+                if follow {
+                    d.follow_output(&t, &prefs, saved);
+                    let max = t.total_vrows() - Deck::deck_geom_rows(&prefs);
+                    assert!(d.scroll_off <= max, "{clear:?}: {}", d.scroll_off);
+                }
+                if clear.ends_with('c') {
+                    assert_eq!(focus(&d, &t), "", "{clear:?}");
+                    assert!(!follow || d.focused.is_none(), "{clear:?}");
+                }
+                for dir in [-1, -1, 1, 1, 1, -1] {
+                    d.focused_cmd(&t);
+                    export_cmd_or_all(&t, &d, false);
+                    d.jump_cmd(&t, &prefs, dir);
+                    d.scroll_by(&t, &prefs, dir * 3);
+                }
+                d.go_top(&t, &prefs);
+                d.resize(&mut t, &prefs, (45, 11));
+                d.jump_cmd(&t, &prefs, 1);
+                run(&mut t, &mut d, &prefs, 900..903);
+                d.scroll_off = 0;
+                d.focused = None;
+                d.jump_cmd(&t, &prefs, -1);
+                assert_eq!(focus(&d, &t), "run 902", "{clear:?}");
+            }
         }
     }
 
