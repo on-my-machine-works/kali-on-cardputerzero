@@ -443,6 +443,13 @@ pub mod cz {
         true
     }
 
+    pub fn backlight_off() -> bool {
+        let Some(dir) = backlight_dir() else { return false };
+        let read = |name| std::fs::read_to_string(dir.join(name)).ok();
+        read("brightness").is_some_and(|s| s.trim() == "0")
+            || read("bl_power").is_some_and(|s| s.trim() != "0")
+    }
+
     /// Restore the ST7789v3 PWM backlight after sleep, screen lock, or service restart.
     pub fn wake_backlight() -> bool {
         ensure_m5ioe1_backlight_off_level();

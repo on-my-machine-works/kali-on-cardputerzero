@@ -454,6 +454,10 @@ fn watch(
         #[cfg(feature = "remote")]
         if let Some(view) = web.as_mut() {
             use flipper_ui::{FrameSink, InputSource};
+            // Only a terminal spends a key on waking the panel.
+            if view.dark() && !(is_term && flipper_ui::leds::cz::backlight_off()) {
+                view.set_dark(false);
+            }
             while let Some(ev) = view.poll() {
                 if ev.key == flipper_ui::FlipperKey::Back {
                     remote_esc_since = ev.down.then(Instant::now);

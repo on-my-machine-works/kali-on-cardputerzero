@@ -2,6 +2,8 @@
 //
 // Frames arrive as an 8-byte little-endian header (x, y, w, h) followed by
 // `w * h * 2` bytes of native little-endian 16-bit RGB565 pixels (320x170).
+// With w = 0 it is a heartbeat: x and y are the device's clock, h is 1 while its
+// screen is off.
 const FLIPPER_HEADER = 8;
 
 class GreyBlitter {
@@ -43,7 +45,7 @@ function flipperNow() {
   return (flipperClock.device + Math.round(performance.now() - flipperClock.at)) >>> 0;
 }
 
-function flipperStream(onFrame, onStatus) {
+function flipperStream(onFrame, onStatus, onDark) {
   const say = (text, ok) => { if (onStatus) onStatus(text, ok); };
   let ctl = null;
   let heard = 0;
@@ -81,7 +83,10 @@ function flipperStream(onFrame, onStatus) {
             const need = FLIPPER_HEADER + w * h * 2;
             if (buf.length < need) break;
             if (w !== 0 && h !== 0) onFrame(buf.subarray(FLIPPER_HEADER, need), x, y, w, h);
-            else flipperClock = { device: (x | (y << 16)) >>> 0, at: performance.now() };
+            else {
+              flipperClock = { device: (x | (y << 16)) >>> 0, at: performance.now() };
+              if (onDark) onDark(h === 1);
+            }
             buf = buf.subarray(need);
           }
         }

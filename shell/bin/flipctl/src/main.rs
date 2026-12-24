@@ -7656,6 +7656,10 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
         #[cfg(not(feature = "remote"))]
         let active_viewers = 0usize;
         let just_woke_lcd = cz.backlight.take_just_woke();
+        #[cfg(feature = "remote")]
+        if let Some(view) = web.as_ref() {
+            view.set_dark(cz.backlight.key_only_wakes());
+        }
 
         if screen.get_screen() == Screen::Menu
             && menus::lists_tunnel_profiles(stack.last().unwrap().0)

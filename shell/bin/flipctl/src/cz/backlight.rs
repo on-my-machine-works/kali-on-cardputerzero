@@ -67,6 +67,11 @@ impl<P: Panel> Backlight<P> {
         self.asleep
     }
 
+    /// Not under a sealed lock, which stays dark and lets the Web KVM's keys through.
+    pub fn key_only_wakes(&self) -> bool {
+        self.asleep && !self.held_dark
+    }
+
     /// Something was used: the idle timeout starts again.
     pub fn touch(&mut self, now: Instant) {
         self.last_activity = now;
@@ -232,7 +237,9 @@ mod tests {
         assert_eq!(bl.panel.wakes, 0);
         bl.sleep();
         let later = t + Duration::from_secs(40);
+        assert!(bl.key_only_wakes());
         assert!(bl.wake_if_asleep(later));
+        assert!(!bl.key_only_wakes());
         assert_eq!(bl.panel.wakes, 1);
         assert_eq!(
             bl.idle_due(later + Duration::from_secs(29), false, false),
@@ -247,6 +254,7 @@ mod tests {
         let mut bl = lit(30, t);
         bl.hold_dark(true);
         assert!(bl.asleep());
+        assert!(!bl.key_only_wakes(), "the Web KVM's keys still work the shell");
         bl.wake(t);
         assert!(!bl.wake_if_asleep(t));
         assert!(!bl.wake_for_key(t, false), "the key is left for the lock");

@@ -77,6 +77,8 @@ In [Terminal](terminal.md#keyboard-shortcuts), tap `fn` followed by `T` to start
 
 If a held key stops repeating after 10 seconds, release it and press it again. The [repeat limit](controls.md#physical-keymap--gestures) prevents a lost key release from typing indefinitely.
 
+**When the device screen is off**, the page shows `SCREEN OFF` over the picture. The first key only turns the screen on. Then the keys work as usual. While the device is [locked with a password](security.md#lock-the-device), its screen stays dark, but the page and its keys continue to work.
+
 **Use the buttons beside the screen.** The left side has the arrows and `OK`. The right side has `Apps` (the app switcher), `Enter`, and `Esc`.
 
 **Full screen.** The `Full screen` button shows only the device, as large as possible:

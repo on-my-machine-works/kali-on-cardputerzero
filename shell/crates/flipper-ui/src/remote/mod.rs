@@ -126,6 +126,7 @@ struct Shared {
     last: Mutex<Option<StoredFrame>>,
     generation: AtomicU64,
     viewers: AtomicUsize,
+    dark: AtomicBool,
     /// What the device's millisecond clock counts from. Every heartbeat carries it,
     /// and the page stamps each key event with its reading of it.
     epoch: Instant,
@@ -393,6 +394,7 @@ impl RemoteView {
             approvals: approval::Approvals::default(),
             generation: AtomicU64::new(0),
             viewers: AtomicUsize::new(0),
+            dark: AtomicBool::new(false),
             epoch: Instant::now(),
             dropped: Mutex::new(Vec::new()),
             viewer_queues: Mutex::new(Vec::new()),
@@ -493,6 +495,22 @@ impl RemoteView {
         if let Ok(mut running) = self.shared.running.lock() {
             *running = names;
         }
+    }
+
+    pub fn set_dark(&self, dark: bool) {
+        if self.shared.dark.swap(dark, Ordering::SeqCst) == dark {
+            return;
+        }
+        let viewers = self.shared.viewer_queues.lock().unwrap_or_else(|e| e.into_inner());
+        for viewer in viewers.iter() {
+            // Locked, so a pump between its check and its wait cannot miss this.
+            let _queue = viewer.frames.lock().unwrap_or_else(|e| e.into_inner());
+            viewer.ready.notify_all();
+        }
+    }
+
+    pub fn dark(&self) -> bool {
+        self.shared.dark.load(Ordering::SeqCst)
     }
 
     /// The app the page asked to start, if any. Taking it clears it.
@@ -1816,19 +1834,23 @@ fn stream_frames(mut stream: Wire, shared: &Arc<Shared>, id: u32) -> std::io::Re
 
 /// An 8-byte header describing a zero-area region, which makes a vanished viewer
 /// show up as a write error. Its x and y carry the device clock, low half and high
-/// half, which the page stamps key events with.
-fn write_heartbeat(stream: &mut Wire, shared: &Shared) -> std::io::Result<()> {
+/// half, which the page stamps key events with. Its height is 1 while the panel is
+/// dark, which is also returned.
+fn write_heartbeat(stream: &mut Wire, shared: &Shared) -> std::io::Result<bool> {
+    let dark = shared.dark.load(Ordering::SeqCst);
     let mut head = [0u8; HEADER];
     head[..4].copy_from_slice(&clock_ms(shared).to_le_bytes());
+    head[6..].copy_from_slice(&u16::from(dark).to_le_bytes());
     write!(stream, "{:x}\r\n", HEADER)?;
     stream.write_all(&head)?;
     stream.write_all(b"\r\n")?;
-    stream.flush()
+    stream.flush()?;
+    Ok(dark)
 }
 
 fn pump(stream: &mut Wire, viewer: &Arc<ViewerQueue>, shared: &Arc<Shared>) -> std::io::Result<()> {
     // The clock first, so the page can stamp a key press before anything moves.
-    write_heartbeat(stream, shared)?;
+    let mut told_dark = write_heartbeat(stream, shared)?;
     let frame_time = Duration::from_millis(1000 / MAX_FPS);
     let mut body = Vec::new();
     // When the last frame went out, so the rate limit can be a minimum interval
@@ -1844,6 +1866,12 @@ fn pump(stream: &mut Wire, viewer: &Arc<ViewerQueue>, shared: &Arc<Shared>) -> s
         loop {
             if shared.stopped.load(Ordering::SeqCst) {
                 return Ok(());
+            }
+            if shared.dark.load(Ordering::SeqCst) != told_dark {
+                drop(queue);
+                told_dark = write_heartbeat(stream, shared)?;
+                queue = viewer.frames.lock().unwrap_or_else(|e| e.into_inner());
+                continue;
             }
             if !queue.is_empty() {
                 break;
@@ -1863,7 +1891,7 @@ fn pump(stream: &mut Wire, viewer: &Arc<ViewerQueue>, shared: &Arc<Shared>) -> s
                 // must be noticed. An empty region does both: the page skips it,
                 // and a dead socket surfaces here as a write error.
                 drop(queue);
-                write_heartbeat(stream, shared)?;
+                told_dark = write_heartbeat(stream, shared)?;
                 queue = viewer.frames.lock().unwrap_or_else(|e| e.into_inner());
             }
         }

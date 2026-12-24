@@ -52,6 +52,14 @@
     width: 0; animation: dots 1.2s steps(4, end) infinite;
   }
   @keyframes dots { to { width: 4ch; } }
+  #dark {
+    position: absolute; inset: 0; display: none; container-type: inline-size;
+    flex-direction: column; align-items: center; justify-content: center;
+    background: rgba(3, 5, 10, .86); font-family: monospace; text-align: center;
+  }
+  #dark b { font-size: 6.4cqw; letter-spacing: .12em; color: #ebf3ff; }
+  #dark span { margin-top: 1.6cqw; font-size: 4.2cqw; color: #8fd0ff; }
+  body.dark:not(.waiting):not(.nosignal) #dark { display: flex; }
   /* A key that is down: the keycap lights as in the docs pictures. */
   #dev g.key, #dev g.ctl { cursor: pointer; }
   #dev { touch-action: manipulation; -webkit-tap-highlight-color: transparent; }
@@ -590,6 +598,7 @@
     </svg>
     <div id="screen">
       <canvas id="panel" width="320" height="170"></canvas>
+      <div id="dark" role="status"><b>SCREEN OFF</b><span>Press a key to wake</span></div>
       <div id="nosignal"><span class="lost">NO SIGNAL</span><span class="wait">CONNECTING<span class="dots"></span></span></div>
     </div>
   </div>
@@ -1074,6 +1083,7 @@ flipperStream(
       document.body.classList.remove('waiting');
       document.body.classList.add('nosignal');
     }
-  }
+  },
+  (dark) => document.body.classList.toggle('dark', dark)
 );
 </script>

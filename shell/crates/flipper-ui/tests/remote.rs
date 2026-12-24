@@ -354,6 +354,35 @@ fn an_unchanged_screen_is_sent_once() {
     assert_eq!(first_pixels, [Gray8::WHITE.0, Gray8::BLACK.0]);
 }
 
+#[test]
+fn the_page_is_told_at_once_when_the_panel_goes_dark() {
+    let view = view();
+    view.set_dark(true);
+    let mut stream = TcpStream::connect(view.addr()).expect("connect");
+    stream.write_all(b"GET /stream HTTP/1.1\r\nHost: x\r\n\r\n").expect("write");
+    stream.set_read_timeout(Some(Duration::from_secs(10))).expect("timeout");
+    let mut reader = BufReader::new(stream);
+    let mut line = String::new();
+    while line != "\r\n" {
+        line.clear();
+        reader.read_line(&mut line).expect("header");
+    }
+    let mut heartbeat = || {
+        let mut chunk = [0; 13];
+        reader.read_exact(&mut chunk).expect("heartbeat");
+        assert_eq!(&chunk[..3], b"8\r\n");
+        assert_eq!(chunk[7..9], [0, 0], "no width: not a frame");
+        u16::from_le_bytes([chunk[9], chunk[10]])
+    };
+    assert_eq!(heartbeat(), 1, "a viewer that joins a dark panel");
+    for dark in [false, true] {
+        let changed = std::time::Instant::now();
+        view.set_dark(dark);
+        while heartbeat() != u16::from(dark) {}
+        assert!(changed.elapsed() < Duration::from_millis(500), "waited for the next beat");
+    }
+}
+
 /// The case a shared damage accumulator got wrong: a viewer that connects after
 /// another has already drained it must still receive a complete screen.
 #[test]
