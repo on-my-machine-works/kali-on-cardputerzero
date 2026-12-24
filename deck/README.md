@@ -32,6 +32,17 @@ apps/cz-foo/
 Put the parsers and the state machine in the library, and keep them free of
 Slint where possible. Then `cargo test` can cover them without a window.
 
+### One program for every app
+
+`apps/cz-deck/` links all the apps into one program, `/usr/bin/cz-deck`. The image has one copy of Slint, the fonts, and the shared crates, not one for each app. `cz-deck` selects the app from its first argument (`cz-deck --netmap`), or from the name that starts it (the `/usr/bin/cz-nfc` symlink starts `NFC`).
+
+* **Launchers**: each `/usr/share/czctl/apps/<folder>/<app>.fap.sh` is a small script with the name and the icon for the menu. Its last line is, for example, `exec /usr/bin/cz-deck --netmap`. The sources are in [`overlays/apps/`](../overlays/apps/).
+* **Library only** (no `src/main.rs`): `cz-wardrive`, `cz-timesync-ui`, `cz-nfc`, `cz-subghz`, `cz-loramon`, and `cz-mesh`. They run only through `cz-deck`.
+* **Library and a program of its own**: `cz-lookglass`, `cz-jack`, `cz-netmap`, `cz-pktlens`, `cz-spiflash`, `cz-camera`, `cz-probe`, and `cz-radio`. The image does not use these programs. They are for `cargo run -p <app>`, and `packaging/build-apps.sh` makes AppImages from all of them except `cz-camera`.
+* **Command only**, separate from `cz-deck`: `cz-timesync` and `cz-mesh-pipe`.
+
+A new app needs a library with `run()`, a line in `dispatch()` in `apps/cz-deck/src/main.rs`, and a launcher in `overlays/apps/`.
+
 ## 3. Foundation API summary
 
 ### cz-kit (`use cz_kit::...`)
@@ -43,13 +54,17 @@ Slint where possible. Then `cargo test` can cover them without a window.
   * `DeckSpark` (1 px columns, values 0..1), `DeckTabs` (13 px tab line), `DeckBanner` (one 13 px line, for example a command preview).
   * You can stack small widgets in the body, for example a `DeckSpark` inside the 12 px header band. The total body height must stay at 128 px.
 * Rust:
-  * `keys::map(text, ctrl, KeyCtx{input_focused, search_view}) -> Option<DeckKey>`. `DeckKey` values: `Up`, `Down`, `Left`, `Right`, `PageUp`, `PageDown`, `Enter`, `Back`, `Esc`, `Soft(0..=4)`, `Search`, `TypeChar(char)`.
+  * `keys::map(text, ctrl, KeyCtx{input_focused, search_view}) -> Option<DeckKey>`. `DeckKey` values: `Up`, `Down`, `Left`, `Right`, `PageUp`, `PageDown`, `Enter`, `Back`, `Esc`, `Soft(0..=4)`, `Help`, `Search`, `TypeChar(char)`. `Help` is the `?` key, when no input field is open. The Cap apps, `cz-probe`, and `cz-radio` show a help page for it.
   * `nav::ListNav`: `table()` (4 two-line rows), `compact_table()` (5 single-line rows), or `detail()` (9 lines). Methods: `set_len`, `up`, `down`, `page_*`, `select`, `visible()`, `window(&items)`, `sel_in_window()`, `selected(&items)`. This is the `ensure-row-visible` contract: always pass `nav.window(..)` rows plus `sel_in_window()`.
   * `model::{Row, Kv, Softkey, Chip, Tone}` and `model::iface_label()`. Softkeys: `Softkey::new`, `::close(back)` (`Back` inside drilldowns, `Close` on root pickers), `::none()` (an empty slot), `::disabled`, `::probe(label, passive)` (shows `[LOCKED]` when Passive is on), `.active(bool)`, and `.usable()` (check this before you act on a key).
   * Macros that convert Rust models to generated Slint types: `slint_rows!(DeckRow, &rows)`, `slint_kvs!(DeckKv, &kvs)`, `slint_softkeys!(DeckSoftkey, &keys)`, `slint_chips!(DeckChip, &chips)`, `slint_cols!(DeckCol, &[("Title", x, w, right)])`, `apply_theme!(ui, FlipperTheme)`, and `attach_panel!(&ui, PanelStatus, FlipperTheme)`, which fills the shell's status bar and follows the palette chosen in czctl (keep the returned timer). Also `model::floats(&[f32])` and `model::strings(&[..])`.
   * `screen::{Screen, Body, Table, Detail}` + `apply_screen!(ui, &screen)`: render the state machine to a plain `Screen` (title, chips, softkeys, busy, progress, toast, and a table or detail body), then push it in one call. The `.slint` only needs `DeckBody {}` in the window, and it must re-export `DeckView` next to `DeckChrome`. `Table::windowed(cols, &nav, |i| row)` builds only the visible rows. `Screen::text()` flattens the body so tests can assert on what is shown.
   * `geometry::{fit_px, fit_title_px, row_px, title_px, fit, pad, cols, fits, human_bytes, human_rate}`. Rows use the panel font `Busy9px` (proportional) and titles use `HaxrCorp 4090`: call `fit_px(text, col_w_px)` on every cell so text is trimmed to exact pixel widths. The scaffold embeds `Δ → ← ↑ ↓ … × · — – ✓ ✗` alongside Latin-1.
   * `system::{passive_enabled, stealth_enabled, remote_viewers, ipv4_addrs, iface_ipv4, default_route, interfaces, link, sys_attr, iface_counter, captures_dir, save_error, stamp_now, rfc3339, network_cidr}`.
+    * `try_captures_dir(sub)` is `captures_dir` with a `CapturePathError`, so an app can tell a locked vault (`VaultLocked`) from other errors.
+    * `link_live(iface)` is true when the interface has a carrier and an IPv4 or global IPv6 address. Ask it before you take a link down.
+    * `arp_neighbors()` returns the hosts that the kernel already knows. It sends nothing.
+    * `wired_first(names)` sorts interfaces for a wired tool: `lan0`, other Ethernet ports, the USB gadget, Wi-Fi, then the rest.
   * `shutdown::{install, on_exit, quit, cleanup, exiting}`.
   * `picker::TargetPicker` (feature `hub`): the cz-targets.json MRU list, presets, a filter, and typed input. Also `picker::local_cidr_presets()`.
   * `shot` (dev feature `shot`): `install()`, `capture() -> Frame`, `press(window, DeckKey)`, `type_text`, `press_ctrl`, `Frame::assert_chrome()`, `Frame::save_png(shot_dir().join("cz-foo_view.png"))`.
@@ -76,6 +91,7 @@ Slint where possible. Then `cargo test` can cover them without a window.
 * `open_gnss(app, hardware)` does the check for GPS and returns the session that it used. The rail stays on, so the receiver keeps its fix. `GnssLink` then streams the positions from `gpsd`.
 * `TxInterlock` keeps the transmitter off. Call `confirm_antenna(band)` after the user confirms the antenna. Call `check_tx(band, passive_enabled())` before each transmission. `select_band` with a different band turns the transmitter off again.
 * `loot::resolve(app)` returns the folder for the files of a Cap app. While the vault is locked, this folder is in RAM. `atomic_write_private(dir, name, bytes)` writes a file that only the user can read.
+* `cz-cap gpspipe` prints what `gpsd` sends: JSON (`-w`), NMEA (`-r`), or raw data (`-R`). `-n <count>` and `-x <seconds>` stop it, and `-o <file>` writes to a file. `/usr/local/bin/gpspipe` starts it. If `gpsd-clients` is installed, its own `gpspipe` runs instead.
 * To test without a Cap, set `CZ_MOCK_CAP` to `lora1262`, `lora868`, `cc1101`, or `none`.
 
 ### cz-runner
