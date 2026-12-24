@@ -1081,7 +1081,8 @@ impl Term {
     fn restore_cursor(&mut self) {
         let s = self.saved[self.in_alt as usize];
         self.origin = s.origin;
-        // The margins may have changed since then.
+        // The margins may have changed since then. VT510, DECOM: "The cursor cannot move outside
+        // of the margins." xterm keeps it above the bottom one only, and VTE and kitty not at all.
         let (top, bot) = self.cursor_rows();
         self.cx = s.cx.min(self.cols - 1);
         self.cy = s.cy.clamp(top, bot);
@@ -2167,6 +2168,11 @@ impl Term {
     pub fn saved_row(&self) -> (usize, bool) {
         let s = &self.saved[self.in_alt as usize];
         (s.cy, s.origin)
+    }
+
+    /// The attributes of the pen.
+    pub fn pen_attr(&self) -> u16 {
+        self.cur_attr
     }
 
     /// DEC's last column flag: the next printed character wraps first.

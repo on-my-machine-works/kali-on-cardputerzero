@@ -955,8 +955,9 @@ fn origin_mode_keeps_the_cursor_in_the_region() {
     }
 }
 
-/// VT510 DECSC: origin mode is saved and restored. xterm (`CursorSet`): a row that is now
-/// outside the margins becomes the nearest one inside. DECRC without a save turns it off.
+/// VT510 DECSC: origin mode is saved and restored. DECRC without a save turns it off. VT510
+/// DECOM: "The cursor cannot move outside of the margins", so a saved row that is outside them
+/// now becomes the nearest one inside. xterm (`CursorSet`) does that at the bottom margin only.
 #[test]
 fn decrc_restores_origin_mode() {
     let mut t = with_margins(12);

@@ -21,8 +21,8 @@ use proptest::test_runner::RngSeed;
 use screen::{snapshot, wide_pairs};
 use term::{
     cspec_idx, cspec_rgb, Term, ATTR_BOLD, ATTR_DIM, ATTR_INVIS, ATTR_ITALIC, ATTR_OVERLINE,
-    ATTR_REV, ATTR_SPACER, ATTR_STRIKE, ATTR_ULINE, ATTR_WIDE, CSPEC_DEF_BG, CSPEC_DEF_FG,
-    MAX_COLS, MAX_ROWS, SB_CAP,
+    ATTR_REV, ATTR_STRIKE, ATTR_ULINE, ATTR_WIDE, CSPEC_DEF_BG, CSPEC_DEF_FG, MAX_COLS, MAX_ROWS,
+    SB_CAP,
 };
 use termelon_vt::{Color, Emulator, Profile, Underline};
 use unicode_width::UnicodeWidthChar;
@@ -721,47 +721,72 @@ fn is_wide(s: &str) -> bool {
     s.contains(['中', '文', '한', '😀'])
 }
 
-/// Steps where termelon-vt does not do what the sources in `spec_probes.rs` say.
+/// Steps where termelon-vt 0.1.1 does not do what the sources in `spec_probes.rs` say. Each one
+/// names the sequence, the source, and what cz-term does.
 fn oracle_is_wrong(op: &Op, t: &Term) -> bool {
-    let here = t.grid[t.cy][t.cx].attr;
+    let soft_wrapped = t.cy > 0 && t.row_wrapped[t.cy - 1];
     match op {
-        // It keeps the LCF through EL 1, EL 2, ED 1 and ED 2, which STD-070 resets, and it
-        // has xterm's EL 0, not the one of VTE and kitty.
-        Op::Csi('J' | 'K', _) if t.wrap_pending() => true,
-        // Half of a wide character is erased, as with text below.
-        Op::Csi('J' | 'K', p) => match p[0] {
-            0 => here & ATTR_SPACER != 0,
-            1 => here & ATTR_WIDE != 0,
-            _ => false,
-        },
-        // It keeps the LCF through a DECAWM reset too.
+        // `CSI K` with the LCF set. It erases the last column, as xterm (`ClearRight`) does. In
+        // VTE (`clear_to_eol`) and kitty the cursor is past that column, so nothing is erased.
+        // cz-term does that on purpose: `EL 0` after a full row must not take its last character.
+        Op::Csi('K', p) if p[0] == 0 => t.wrap_pending(),
+        // `CSI 1 K`, `CSI 2 K`, `CSI 1 J` and `CSI 2 J` with the LCF set. It keeps the LCF. STD-070
+        // resets it on every EL and ED, and so does xterm (`ClearInLine2`, `ClearScreen`).
+        Op::Csi('J' | 'K', p) if p[0] != 0 => t.wrap_pending(),
+        // `CSI ? 7 l` with the LCF set. It keeps the LCF, as xterm does. STD-070 has DECRST DECAWM
+        // in the list of what resets it, and wraptest checks that.
         Op::Control("\x1b[?7l") => t.wrap_pending(),
-        // It restores a row outside the margins with origin mode on. In xterm (`CursorSet`) the
-        // cursor cannot leave them.
+        // `CSI ? 6 h ESC 7 CSI Pt ; Pb r ESC 8` with the saved row outside the new margins. It
+        // goes to that row. VT510, DECOM: "The cursor cannot move outside of the margins."
         Op::Control("\x1b8") => {
             let ((top, bottom), (row, origin)) = (t.margins(), t.saved_row());
             origin && !(top..=bottom).contains(&row)
         }
-        // It drops a mark in the first column. VTE joins it to the row above, if that one goes
-        // on here.
-        Op::Text(s) if s.starts_with(['\u{301}', '\u{323}']) => t.cx == 0 && !t.wrap_pending(),
-        // A wide character that does not fit in the last column. No source gives the colours
-        // of the blank it leaves there.
-        Op::Text(s) if is_wide(s) && t.cx + 1 == t.cols && !t.wrap_pending() => true,
-        // Text over half a wide character blanks the other half. No source says if that
-        // blank stays bold or underlined: there it does, and here it does not.
-        Op::Text(s) => {
-            let end = usize::from(is_wide(s));
-            let below = (t.cy + 1).min(t.rows - 1);
-            // Without autowrap, a wide character in the last column moves left.
-            let left = t.cx.min(t.cols - 1 - end);
-            [(t.cy, t.cx), (t.cy, left), (below, 0)].iter().any(|&(r, c)| {
-                let row = &t.grid[r][..t.cols];
-                let right = row.get(c + end).is_some_and(|cell| cell.attr & ATTR_WIDE != 0);
-                row[c].attr & ATTR_SPACER != 0 || right
-            })
+        // A combining mark in the first column (`CSI G U+0301`) of a row that the row above goes on
+        // in. It drops the mark. VTE (`insert_char`) joins it to the last character above.
+        Op::Text(s) if s.starts_with(['\u{301}', '\u{323}']) => {
+            t.cx == 0 && !t.wrap_pending() && soft_wrapped
+        }
+        // A wide character in the last column (`CSI 1 m CSI 53 G U+4E2D`), which wraps. The column
+        // it leaves gets the style of the pen there, and only its colours in cz-term. No standard
+        // says what goes there: xterm and VTE leave what was in it, and kitty too.
+        Op::Text(s) if is_wide(s) && t.cx + 1 == t.cols && !t.wrap_pending() => {
+            t.pen_attr() & SHARED != 0
         }
         _ => false,
+    }
+}
+
+/// Each skip above is for a real difference: these are its sequences, and the two emulators do
+/// not agree after them. One that agrees here has no reason to be skipped any more.
+#[test]
+fn the_oracle_differs_in_every_skipped_case() {
+    let full = "x".repeat(53);
+    for (before, op, after) in [
+        (full.clone(), Op::Csi('K', vec![0]), ""),
+        (full.clone(), Op::Csi('K', vec![1]), ""),
+        (full.clone(), Op::Csi('K', vec![2]), ""),
+        (full.clone(), Op::Csi('J', vec![1]), ""),
+        (full.clone(), Op::Csi('J', vec![2]), ""),
+        (full.clone(), Op::Control("\x1b[?7l"), ""),
+        // The LCF decides where the next character goes.
+        (full.clone(), Op::Control("\x1b[?7l"), "\x1b[?7hy"),
+        ("\x1b[?6h\x1b7\x1b[4;9r".into(), Op::Control("\x1b8"), ""),
+        ("\x1b[?6h\x1b[9;1H\x1b7\x1b[4;6r".into(), Op::Control("\x1b8"), ""),
+        (format!("{full}y\r"), Op::Text("\u{301}".into()), ""),
+        ("\x1b[1m\x1b[53G".into(), Op::Text("中".into()), ""),
+    ] {
+        let mut t = Term::new(53, 12);
+        let mut e = Emulator::with_profile(Profile::xterm(), 53, 12);
+        t.feed(before.as_bytes());
+        e.feed(before.as_bytes()).unwrap();
+        assert_eq!(difference(&t, &e), None, "before {op:?}");
+        assert!(oracle_is_wrong(&op, &t), "{op:?} after {before:?} is not skipped");
+        for bytes in [&op.bytes()[..], after.as_bytes()] {
+            t.feed(bytes);
+            e.feed(bytes).unwrap();
+        }
+        assert!(difference(&t, &e).is_some(), "no difference: {op:?} after {before:?}");
     }
 }
 
