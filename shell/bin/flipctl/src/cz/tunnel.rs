@@ -990,6 +990,8 @@ pub fn pick_share_uplink(target: String) -> TunnelJob {
 /// `LOW_BATT_THRESHOLD_PCT` in `cz-tunnel`.
 #[cfg(any(feature = "device", test))]
 const HOOK_LOW_PERCENT: i64 = 20;
+#[cfg(feature = "device")]
+const HOOK_EVERY: Duration = Duration::from_secs(5);
 
 /// For the `low_batt` hook scripts: `cz-tunnel` itself runs only when something calls it.
 #[cfg(any(feature = "device", test))]
@@ -997,6 +999,7 @@ const HOOK_LOW_PERCENT: i64 = 20;
 pub struct BatteryHook {
     /// The badge of the tunnel that was told about a low battery.
     told: Option<&'static str>,
+    looked: Option<Instant>,
 }
 
 #[cfg(any(feature = "device", test))]
@@ -1013,6 +1016,10 @@ impl BatteryHook {
 #[cfg(feature = "device")]
 impl BatteryHook {
     pub fn poll(&mut self) {
+        if self.looked.is_some_and(|at| at.elapsed() < HOOK_EVERY) {
+            return;
+        }
+        self.looked = Some(Instant::now());
         let low = flipper_ui::battery::latest().is_some_and(|pack| {
             pack.get("status").is_some_and(|s| s == "Discharging")
                 && pack
