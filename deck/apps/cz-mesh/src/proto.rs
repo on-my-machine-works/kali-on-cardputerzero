@@ -5,6 +5,11 @@ pub const FRAME_START_2: u8 = 0xC3;
 pub const BROADCAST_ADDR: u32 = 0xFFFF_FFFF;
 pub const PORT_TEXT_MESSAGE_APP: u64 = 1;
 pub const PORT_POSITION_APP: u64 = 3;
+pub const PORT_ADMIN_APP: u64 = 6;
+/// `want_config_id` that leaves out the node list.
+pub const NONCE_ONLY_CONFIG: u32 = 69420;
+/// `Config.LoRaConfig.region`.
+const LORA_REGION: u64 = 7;
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum FromRadioMsg {
@@ -35,6 +40,9 @@ pub enum FromRadioMsg {
         lon: Option<f64>,
     },
     MyNodeNum(u32),
+    /// The `Config.LoRaConfig` bytes as they came.
+    LoraConfig(Vec<u8>),
+    ConfigComplete(u32),
     Other,
 }
 
@@ -53,7 +61,7 @@ fn push_varint(out: &mut Vec<u8>, mut v: u64) {
 }
 
 fn push_bytes(out: &mut Vec<u8>, field: u8, data: &[u8]) {
-    out.push((field << 3) | 2);
+    push_varint(out, u64::from(field) << 3 | 2);
     push_varint(out, data.len() as u64);
     out.extend_from_slice(data);
 }
@@ -100,6 +108,78 @@ pub fn encode_text(text: &str, to: u32, channel: u8, id: u32) -> Vec<u8> {
     let mut to_radio = Vec::with_capacity(pkt.len() + 4);
     push_bytes(&mut to_radio, 1, &pkt);
     frame_tcp(&to_radio)
+}
+
+/// `LoRaConfig.region`. The protocol leaves out a field that is zero, so a missing one is 0 (unset).
+/// `None` when the bytes are damaged.
+pub fn lora_region(lora: &[u8]) -> Option<u32> {
+    let mut pos = 0;
+    let mut region = 0;
+    while pos < lora.len() {
+        let tag = read_varint(lora, &mut pos)?;
+        if tag == LORA_REGION << 3 {
+            region = read_varint(lora, &mut pos)? as u32;
+        } else {
+            skip_field(lora, &mut pos, tag & 7)?;
+        }
+    }
+    Some(region)
+}
+
+/// `lora` with another region. Every other field, also one that this code does not know, keeps
+/// its bytes and its place.
+pub fn with_lora_region(lora: &[u8], region: u32) -> Option<Vec<u8>> {
+    let mut out = Vec::with_capacity(lora.len() + 3);
+    let mut pos = 0;
+    let mut done = false;
+    while pos < lora.len() {
+        let start = pos;
+        let tag = read_varint(lora, &mut pos)?;
+        skip_field(lora, &mut pos, tag & 7)?;
+        if tag != LORA_REGION << 3 {
+            out.extend_from_slice(&lora[start..pos]);
+        } else if !done {
+            push_varint_field(&mut out, LORA_REGION as u8, u64::from(region));
+            done = true;
+        }
+    }
+    if !done {
+        push_varint_field(&mut out, LORA_REGION as u8, u64::from(region));
+    }
+    Some(out)
+}
+
+/// `AdminMessage.set_config` for the node itself. It has no `from`, which is how the service
+/// knows a local client, and it does not go on the air.
+pub fn encode_set_lora_config(lora: &[u8], node: u32, id: u32) -> Vec<u8> {
+    let mut config = Vec::with_capacity(lora.len() + 4);
+    push_bytes(&mut config, 6, lora);
+    let mut admin = Vec::with_capacity(config.len() + 4);
+    push_bytes(&mut admin, 34, &config);
+    let mut data = Vec::with_capacity(admin.len() + 6);
+    push_varint_field(&mut data, 1, PORT_ADMIN_APP);
+    push_bytes(&mut data, 2, &admin);
+    let mut pkt = Vec::with_capacity(data.len() + 16);
+    push_fixed32(&mut pkt, 2, node);
+    push_bytes(&mut pkt, 4, &data);
+    push_fixed32(&mut pkt, 6, id);
+    let mut to_radio = Vec::with_capacity(pkt.len() + 4);
+    push_bytes(&mut to_radio, 1, &pkt);
+    frame_tcp(&to_radio)
+}
+
+/// The first `field` with a length, such as one message in another.
+fn sub_message(buf: &[u8], field: u64) -> Option<&[u8]> {
+    let mut pos = 0;
+    while pos < buf.len() {
+        let tag = read_varint(buf, &mut pos)?;
+        if tag == field << 3 | 2 {
+            let len = read_varint(buf, &mut pos)?;
+            return take_slice(buf, &mut pos, len);
+        }
+        skip_field(buf, &mut pos, tag & 7)?;
+    }
+    None
 }
 
 fn read_varint(buf: &[u8], pos: &mut usize) -> Option<u64> {
@@ -383,6 +463,23 @@ pub fn decode_from_radio(pb: &[u8]) -> FromRadioMsg {
                     return msg;
                 }
             }
+            (5, 2) => {
+                let Some(l) = read_varint(pb, &mut pos) else {
+                    break;
+                };
+                let Some(slice) = take_slice(pb, &mut pos, l) else {
+                    break;
+                };
+                if let Some(lora) = sub_message(slice, 6) {
+                    return FromRadioMsg::LoraConfig(lora.to_vec());
+                }
+            }
+            (7, 0) => {
+                let Some(id) = read_varint(pb, &mut pos) else {
+                    break;
+                };
+                return FromRadioMsg::ConfigComplete(id as u32);
+            }
             _ => {
                 if skip_field(pb, &mut pos, wire).is_none() {
                     break;
@@ -394,8 +491,120 @@ pub fn decode_from_radio(pb: &[u8]) -> FromRadioMsg {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
+
+    /// A `LoRaConfig` in the order and with the values that a real node sends, plus field 200,
+    /// which no version has.
+    pub(crate) fn sample_lora(region: Option<u32>) -> Vec<u8> {
+        let mut lora = Vec::new();
+        push_varint_field(&mut lora, 1, 1); // use_preset
+        if let Some(r) = region {
+            push_varint_field(&mut lora, 7, u64::from(r));
+        }
+        push_varint_field(&mut lora, 8, 3); // hop_limit
+        push_varint_field(&mut lora, 9, 1); // tx_enabled
+        push_varint_field(&mut lora, 10, 22); // tx_power
+        push_fixed32(&mut lora, 14, 906.875f32.to_bits()); // override_frequency
+        push_bytes(&mut lora, 200, b"later");
+        lora
+    }
+
+    pub(crate) fn from_radio_config(lora: &[u8]) -> Vec<u8> {
+        let mut config = Vec::new();
+        push_bytes(&mut config, 6, lora);
+        let mut fr = Vec::new();
+        push_varint_field(&mut fr, 1, 9); // id
+        push_bytes(&mut fr, 5, &config);
+        frame_tcp(&fr)
+    }
+
+    pub(crate) fn from_radio_my_node(node: u32) -> Vec<u8> {
+        let mut info = Vec::new();
+        push_varint_field(&mut info, 1, u64::from(node));
+        let mut fr = Vec::new();
+        push_bytes(&mut fr, 3, &info);
+        frame_tcp(&fr)
+    }
+
+    pub(crate) fn from_radio_complete(nonce: u32) -> Vec<u8> {
+        let mut fr = Vec::new();
+        push_varint_field(&mut fr, 7, u64::from(nonce));
+        frame_tcp(&fr)
+    }
+
+    /// The `LoRaConfig` in a framed `ToRadio` admin packet for `node`, or `None` for any other.
+    pub(crate) fn lora_in_admin(frame: &[u8], node: u32) -> Option<Vec<u8>> {
+        let packet = sub_message(frame.get(4..)?, 1)?;
+        assert_eq!(packet[..5], [&[0x15], &node.to_le_bytes()[..]].concat());
+        let data = sub_message(packet, 4)?;
+        let (port, admin) = parse_data(data);
+        assert_eq!(port, PORT_ADMIN_APP);
+        Some(sub_message(sub_message(admin, 34)?, 6)?.to_vec())
+    }
+
+    #[test]
+    fn a_new_region_leaves_every_other_byte_alone() {
+        // In its place, with a field that no version has.
+        let old = sample_lora(Some(1));
+        assert_eq!(lora_region(&old), Some(1));
+        assert_eq!(with_lora_region(&old, 3), Some(sample_lora(Some(3))));
+
+        // A node without a region does not send the field.
+        let unset = sample_lora(None);
+        assert_eq!(lora_region(&unset), Some(0));
+        let new = with_lora_region(&unset, 10).unwrap();
+        assert_eq!(new, [&unset[..], &[0x38, 10]].concat());
+        assert_eq!(lora_region(&new), Some(10));
+
+        // The last one of two counts, so both must go.
+        let twice = [&old[..], &[0x38, 2]].concat();
+        assert_eq!(lora_region(&twice), Some(2));
+        assert_eq!(with_lora_region(&twice, 3), Some(sample_lora(Some(3))));
+
+        // Damaged bytes are not sent back.
+        assert_eq!(with_lora_region(&old[..old.len() - 2], 3), None);
+        assert_eq!(lora_region(&[0x38]), None);
+    }
+
+    #[test]
+    fn the_admin_packet_has_the_bytes_that_the_service_reads() {
+        let frame = encode_set_lora_config(&[0x38, 0x03], 0x1122_3344, 7);
+        assert_eq!(
+            frame,
+            [
+                0x94, 0xC3, 0, 25, // frame
+                0x0A, 23, // ToRadio.packet
+                0x15, 0x44, 0x33, 0x22, 0x11, // to
+                0x22, 11, // decoded
+                0x08, 6, // portnum ADMIN_APP
+                0x12, 7, // payload
+                0x92, 0x02, 4, // AdminMessage.set_config (34)
+                0x32, 2, // Config.lora
+                0x38, 0x03, // region
+                0x35, 7, 0, 0, 0, // id
+            ]
+        );
+        assert_eq!(lora_in_admin(&frame, 0x1122_3344), Some(vec![0x38, 0x03]));
+    }
+
+    #[test]
+    fn decodes_the_config_and_its_end() {
+        let lora = sample_lora(Some(3));
+        assert_eq!(
+            decode_from_radio(&from_radio_config(&lora)[4..]),
+            FromRadioMsg::LoraConfig(lora)
+        );
+        assert_eq!(
+            decode_from_radio(&from_radio_complete(NONCE_ONLY_CONFIG)[4..]),
+            FromRadioMsg::ConfigComplete(NONCE_ONLY_CONFIG)
+        );
+        // Config.device
+        assert_eq!(
+            decode_from_radio(&[0x2A, 0x02, 0x0A, 0x00]),
+            FromRadioMsg::Other
+        );
+    }
 
     #[test]
     fn round_trips_text_and_node_info() {

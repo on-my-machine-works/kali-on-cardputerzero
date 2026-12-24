@@ -1,5 +1,6 @@
 pub mod backend;
 pub mod proto;
+pub mod region;
 pub mod state;
 
 use std::cell::RefCell;
