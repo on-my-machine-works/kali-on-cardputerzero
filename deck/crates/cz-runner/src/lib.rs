@@ -12,10 +12,12 @@
 //!   them to the Slint event loop at most 15 times a second.
 //! * [`shutdown`] SIGTERMs every live process group, SIGKILLs stragglers,
 //!   and returns within 300 ms; it also deletes registered temp files.
+//! * [`handoff::open_in_term`] shows an interactive program in cz-term.
 //! * `CZ_FIXTURE_DIR=/path` replays recorded output instead of running
 //!   anything, so every screen is testable offline without privileges.
 
 pub mod fixture;
+pub mod handoff;
 pub mod job;
 pub mod rt;
 pub mod stream;

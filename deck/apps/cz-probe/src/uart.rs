@@ -1,17 +1,16 @@
 //! RX-only auto-baud UART monitor, and the handoff to `tio`.
 
-use std::fs::{self, DirBuilder, OpenOptions};
-use std::io::{self, Read, Write};
+use std::fs::OpenOptions;
+use std::io::{self, Read};
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
-use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt};
-use std::os::unix::net::UnixStream;
-use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::os::unix::fs::OpenOptionsExt;
+use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
+use cz_runner::handoff::{self, find_executable, TermJob};
 use serde::{Deserialize, Serialize};
 
 use crate::arb::{self, PinLockReason};
@@ -645,32 +644,6 @@ fn run_live_worker(
     drop(file);
 }
 
-fn find_executable(env_override: &str, candidates: &[&str], name: &str) -> Option<PathBuf> {
-    if let Ok(raw) = std::env::var(env_override) {
-        let trimmed = raw.trim();
-        if trimmed.is_empty() || trimmed == "none" {
-            return None;
-        }
-        let p = PathBuf::from(trimmed);
-        return p.is_file().then_some(p);
-    }
-    for cand in candidates {
-        let p = PathBuf::from(cand);
-        if p.is_file() {
-            return Some(p);
-        }
-    }
-    if let Some(paths) = std::env::var_os("PATH") {
-        for dir in std::env::split_paths(&paths) {
-            let p = dir.join(name);
-            if p.is_file() {
-                return Some(p);
-            }
-        }
-    }
-    None
-}
-
 pub const TIO_BAUDS: [u32; 11] = [
     1_200, 2_400, 4_800, 9_600, 19_200, 38_400, 57_600, 115_200, 230_400, 460_800, 921_600,
 ];
@@ -715,126 +688,15 @@ pub fn is_safe_dev_path(dev: &str) -> bool {
     }
 }
 
-fn is_safe_exec_path(path: &Path) -> bool {
-    let Some(s) = path.to_str() else {
-        return false;
-    };
-    path.is_absolute()
-        && !s.is_empty()
-        && s.len() <= 256
-        && !s.bytes().any(|b| b.is_ascii_control() || matches!(b, b'"' | b'\'' | b'\\'))
-}
-
-fn shell_quote(s: &str) -> String {
-    let mut out = String::with_capacity(s.len() + 2);
-    out.push('\'');
-    for ch in s.chars() {
-        if ch == '\'' {
-            out.push_str("'\\''");
-        } else {
-            out.push(ch);
-        }
-    }
-    out.push('\'');
-    out
-}
-
-/// The `.fap.sh` that czctl opens to show `tio` in cz-term.
-pub fn build_tio_launcher_script(term_bin: &Path, tio_bin: &Path, baud: u32, dev: &str) -> String {
-    let term_s = term_bin.display().to_string();
-    let tio_s = tio_bin.display().to_string();
-    let baud_s = baud.to_string();
-    format!(
-        "#!/bin/sh\n\
-# /// flipctl\n\
-# name = \"UART tio\"\n\
-# runtime = \"\"\n\
-# fbdev = \"{term_s}\"\n\
-# fbdev_args = [\"--\", \"{tio_s}\", \"-b\", \"{baud_s}\", \"{dev}\"]\n\
-# ///\n\
-exec {} -- {} -b {} {}\n",
-        shell_quote(&term_s),
-        shell_quote(&tio_s),
-        shell_quote(&baud_s),
-        shell_quote(dev),
-    )
-}
-
-fn verify_private_dir(path: &Path, expected_uid: u32) -> Result<(), String> {
-    let meta = fs::symlink_metadata(path).map_err(|e| format!("handoff stat {}: {e}", path.display()))?;
-    if meta.file_type().is_symlink() || !meta.file_type().is_dir() {
-        return Err("handoff runtime path is not a directory".into());
-    }
-    if meta.uid() != expected_uid {
-        return Err("handoff runtime dir owner mismatch".into());
-    }
-    if (meta.mode() & 0o077) != 0 {
-        return Err("handoff runtime dir must be mode 0700".into());
-    }
-    Ok(())
-}
-
-fn write_tio_handoff_script_in(
-    runtime_root: &Path,
-    expected_uid: u32,
-    term_bin: &Path,
-    tio_bin: &Path,
-    baud: u32,
-    dev: &str,
-) -> Result<PathBuf, String> {
-    if !runtime_root.is_absolute()
-        || runtime_root == Path::new("/tmp")
-        || runtime_root.starts_with("/var/tmp")
-    {
-        return Err("refusing unprotected handoff runtime path".into());
-    }
-    verify_private_dir(runtime_root, expected_uid)?;
-
-    let dir = runtime_root.join("cz-probe");
-    if !dir.exists() {
-        DirBuilder::new()
-            .mode(0o700)
-            .create(&dir)
-            .map_err(|e| format!("handoff dir: {e}"))?;
-    }
-    fs::set_permissions(&dir, fs::Permissions::from_mode(0o700))
-        .map_err(|e| format!("handoff dir chmod: {e}"))?;
-    verify_private_dir(&dir, expected_uid)?;
-
-    let content = build_tio_launcher_script(term_bin, tio_bin, baud, dev);
-    let tmp_path = dir.join(format!(".uart-tio.{}.fap.sh", std::process::id()));
-    let _ = fs::remove_file(&tmp_path);
-    let mut file = OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .mode(0o700)
-        .custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC)
-        .open(&tmp_path)
-        .map_err(|e| format!("handoff script open: {e}"))?;
-    if let Err(e) = file
-        .write_all(content.as_bytes())
-        .and_then(|()| file.set_permissions(fs::Permissions::from_mode(0o700)))
-        .and_then(|()| file.flush())
-    {
-        drop(file);
-        let _ = fs::remove_file(&tmp_path);
-        return Err(format!("handoff script write: {e}"));
-    }
-    drop(file);
-
-    let script_path = dir.join("uart-tio.fap.sh");
-    if fs::symlink_metadata(&script_path)
-        .ok()
-        .is_some_and(|m| m.file_type().is_symlink())
-    {
-        let _ = fs::remove_file(&tmp_path);
-        return Err("refusing symlinked handoff script".into());
-    }
-    fs::rename(&tmp_path, &script_path).map_err(|e| {
-        let _ = fs::remove_file(&tmp_path);
-        format!("handoff script commit: {e}")
-    })?;
-    Ok(script_path)
+/// Shows `tio` on the port. The caller has checked `dev` and `baud`.
+fn with_tio_job<R>(tio_bin: &Path, baud: u32, dev: &str, f: impl FnOnce(&TermJob) -> R) -> R {
+    let (tio, baud) = (tio_bin.display().to_string(), baud.to_string());
+    f(&TermJob {
+        app: "cz-probe",
+        file: "uart-tio",
+        title: "UART tio",
+        argv: &[&tio, "-b", &baud, dev],
+    })
 }
 
 /// The caller closes its `UartSession` first: tio needs the port to itself.
@@ -854,41 +716,8 @@ pub fn launch_tio_in_cz_term(dev: &str, baud: u32) -> Result<String, String> {
         "cz-term",
     )
     .ok_or_else(|| "cz-term not installed".to_string())?;
-    if !is_safe_exec_path(&tio_bin) || !is_safe_exec_path(&term_bin) {
-        return Err("invalid launcher executable path".into());
-    }
-
-    if let Some(sock_path) = std::env::var_os("FLIPCTL_SOCKET").filter(|s| !s.is_empty()) {
-        // SAFETY: `getuid` has no preconditions.
-        let uid = unsafe { libc::getuid() };
-        let runtime_root = PathBuf::from(format!("/run/user/{uid}"));
-        let script_path =
-            write_tio_handoff_script_in(&runtime_root, uid, &term_bin, &tio_bin, baud, dev)?;
-        cz_runner::register_temp(script_path.clone());
-
-        let mut stream =
-            UnixStream::connect(&sock_path).map_err(|e| format!("czctl sock: {e}"))?;
-        let line = format!("open {}\n", script_path.display());
-        stream
-            .write_all(line.as_bytes())
-            .map_err(|e| format!("czctl send: {e}"))?;
-        let _ = stream.flush();
-        // Not on the UI thread: czctl answers only after the app ends.
-        thread::spawn(move || {
-            let mut reply = [0u8; 128];
-            let _ = stream.read(&mut reply);
-        });
-        return Ok(format!("tio {baud} -> cz-term"));
-    }
-
-    Command::new(&term_bin)
-        .args(["--", &tio_bin.display().to_string(), "-b", &baud.to_string(), dev])
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .spawn()
-        .map_err(|e| format!("cz-term launch: {e}"))?;
-    Ok(format!("tio {baud} launched"))
+    let on_panel = with_tio_job(&tio_bin, baud, dev, |job| handoff::open_in_term(&term_bin, job))?;
+    Ok(if on_panel { format!("tio {baud} -> cz-term") } else { format!("tio {baud} launched") })
 }
 
 #[cfg(test)]
@@ -1027,18 +856,15 @@ $GPRMC,120000.00,A,3746.4940,N,12225.1640,W,0.0,0.0,211226,,,A*6B\r\n";
             None => std::env::remove_var("CZ_PROBE_TIO_BIN"),
         }
 
-        let script = build_tio_launcher_script(
-            Path::new("/usr/bin/cz-term"),
-            Path::new("/usr/bin/tio"),
-            115_200,
-            "/dev/ttyUSB0",
-        );
+        let script = with_tio_job(Path::new("/usr/bin/tio"), 115_200, "/dev/ttyUSB0", |job| {
+            handoff::launcher_script(Path::new("/usr/bin/cz-term"), job).unwrap()
+        });
         assert!(script.contains("# fbdev = \"/usr/bin/cz-term\""));
-        assert!(script.contains("exec '/usr/bin/cz-term' -- '/usr/bin/tio' -b '115200' '/dev/ttyUSB0'"));
+        assert!(script.contains("exec '/usr/bin/cz-term' -- '/usr/bin/tio' '-b' '115200' '/dev/ttyUSB0'"));
     }
 
     #[test]
-    fn strict_dev_baud_and_private_runtime_handoff_validation() {
+    fn only_serial_ports_and_known_speeds_are_opened() {
         for ok_dev in [
             "/dev/ttyUSB0",
             "/dev/ttyACM1",
@@ -1078,32 +904,5 @@ $GPRMC,120000.00,A,3746.4940,N,12225.1640,W,0.0,0.0,211226,,,A*6B\r\n";
             launch_tio_in_cz_term("/dev/ttyUSB0", 12_345).unwrap_err(),
             "invalid serial target"
         );
-
-        let uid = unsafe { libc::getuid() };
-        let term = Path::new("/usr/bin/cz-term");
-        let tio = Path::new("/usr/bin/tio");
-        assert!(write_tio_handoff_script_in(Path::new("/tmp"), uid, term, tio, 115_200, "/dev/ttyUSB0").is_err());
-        assert!(write_tio_handoff_script_in(Path::new("/var/tmp"), uid, term, tio, 115_200, "/dev/ttyUSB0").is_err());
-        assert!(write_tio_handoff_script_in(Path::new("/var/tmp/cz-probe-rt"), uid, term, tio, 115_200, "/dev/ttyUSB0").is_err());
-
-        let base = std::env::temp_dir().join(format!("cz-probe-rt-{}", std::process::id()));
-        let _ = fs::remove_dir_all(&base);
-        fs::create_dir_all(&base).unwrap();
-        fs::set_permissions(&base, fs::Permissions::from_mode(0o755)).unwrap();
-        assert!(
-            write_tio_handoff_script_in(&base, uid, term, tio, 115_200, "/dev/ttyUSB0").is_err(),
-            "world-readable 0755 runtime root must be rejected"
-        );
-
-        fs::set_permissions(&base, fs::Permissions::from_mode(0o700)).unwrap();
-        let script_path =
-            write_tio_handoff_script_in(&base, uid, term, tio, 115_200, "/dev/ttyUSB0").unwrap();
-        let dir_mode = fs::symlink_metadata(base.join("cz-probe")).unwrap().mode() & 0o777;
-        let file_mode = fs::symlink_metadata(&script_path).unwrap().mode() & 0o777;
-        assert_eq!(dir_mode, 0o700);
-        assert_eq!(file_mode, 0o700);
-        let body = fs::read_to_string(&script_path).unwrap();
-        assert!(body.contains("exec '/usr/bin/cz-term' -- '/usr/bin/tio' -b '115200' '/dev/ttyUSB0'"));
-        let _ = fs::remove_dir_all(&base);
     }
 }
