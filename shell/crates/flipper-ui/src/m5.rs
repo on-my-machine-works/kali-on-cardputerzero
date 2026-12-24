@@ -13,7 +13,9 @@
 //! 2. Known preinstalled `.desktop` stems and `.desktop` `Categories=` tags.
 //! 3. Owning Debian package `Section:` from `dpkg-query` (cached alongside file mtime).
 
+use std::cell::OnceCell;
 use std::collections::HashMap;
+use std::ffi::OsStr;
 use std::fs;
 use std::io::BufReader;
 use std::path::{Path, PathBuf};
@@ -71,8 +73,9 @@ pub fn discover_from(
             .collect();
         paths.sort();
 
-        for path in paths {
-            if let Some(entry) = read_desktop_entry(&path, applaunch_root, store_cats) {
+        let owners = Owners::of(&paths);
+        for path in &paths {
+            if let Some(entry) = read_desktop_entry(path, applaunch_root, &owners, store_cats) {
                 if entry.key == "m5-calculator"
                     || entry
                         .fbdev
@@ -462,54 +465,99 @@ fn mtime_nanos(meta: &fs::Metadata) -> u128 {
     meta.modified().ok().and_then(|t| t.duration_since(UNIX_EPOCH).ok()).map_or(0, |d| d.as_nanos())
 }
 
-fn query_dpkg_owner(path: &Path) -> (String, String, u64) {
-    if !path.starts_with("/usr/") {
-        return (String::new(), String::new(), 0);
-    }
-    let Ok(out) = Command::new("dpkg-query")
-        .arg("-S")
-        .arg(path)
-        .stdin(Stdio::null())
-        .stderr(Stdio::null())
-        .output()
-    else {
-        return (String::new(), String::new(), 0);
-    };
-    let stdout = String::from_utf8_lossy(&out.stdout);
-    let Some(first) = stdout.lines().next() else {
-        return (String::new(), String::new(), 0);
-    };
-    let Some((lhs, _)) = first.split_once(':') else {
-        return (String::new(), String::new(), 0);
-    };
-    let pkg = lhs.split(',').next().unwrap_or("").trim().to_string();
-    if pkg.is_empty() {
-        return (String::new(), String::new(), 0);
-    }
-    let (section, bytes) = query_dpkg_pkg_info(&pkg);
-    (pkg, section, bytes)
+/// The Debian packages that own `paths`. One question for all files, because dpkg reads the file
+/// list of every package for each question, and that takes 0.2 s on the device.
+struct Owners<'a> {
+    paths: &'a [PathBuf],
+    found: OnceCell<HashMap<PathBuf, PkgInfo>>,
 }
 
-fn query_dpkg_pkg_info(pkg: &str) -> (String, u64) {
-    let Ok(out) = Command::new("dpkg-query")
-        .args(["-W", "-f=${Section}\t${Installed-Size}\n", pkg])
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+struct PkgInfo {
+    name: String,
+    section: String,
+    installed_bytes: u64,
+}
+
+impl<'a> Owners<'a> {
+    fn of(paths: &'a [PathBuf]) -> Self {
+        Self { paths, found: OnceCell::new() }
+    }
+
+    /// Asks dpkg only when the first file without a stamp comes up.
+    fn get(&self, path: &Path) -> PkgInfo {
+        self.found
+            .get_or_init(|| query_dpkg_owners(self.paths))
+            .get(path)
+            .cloned()
+            .unwrap_or_default()
+    }
+}
+
+fn dpkg_query<S: AsRef<OsStr>>(args: impl IntoIterator<Item = S>) -> String {
+    // It also fails when only one of the files has no owner, so the status says nothing here.
+    Command::new("dpkg-query")
+        .args(args)
         .stdin(Stdio::null())
         .stderr(Stdio::null())
         .output()
-    else {
-        return (String::new(), 0);
-    };
-    let text = String::from_utf8_lossy(&out.stdout);
-    let line = text.lines().next().unwrap_or("");
-    let mut parts = line.split('\t');
-    let section = parts.next().unwrap_or("").trim().to_string();
-    let kib: u64 = parts.next().unwrap_or("0").trim().parse().unwrap_or(0);
-    (section, kib.saturating_mul(1024))
+        .map(|out| String::from_utf8_lossy(&out.stdout).into_owned())
+        .unwrap_or_default()
+}
+
+fn query_dpkg_owners(paths: &[PathBuf]) -> HashMap<PathBuf, PkgInfo> {
+    let system: Vec<&OsStr> =
+        paths.iter().filter(|p| p.starts_with("/usr/")).map(|p| p.as_os_str()).collect();
+    if system.is_empty() {
+        return HashMap::new();
+    }
+    let owners = parse_dpkg_owners(&dpkg_query([OsStr::new("-S")].into_iter().chain(system)));
+    if owners.is_empty() {
+        return HashMap::new();
+    }
+    let format = "-f=${Package}\t${Section}\t${Installed-Size}\n";
+    let names = owners.values().map(String::as_str);
+    let infos = parse_dpkg_infos(&dpkg_query(["-W", format].into_iter().chain(names)));
+    owners
+        .into_iter()
+        .map(|(path, name)| {
+            let info = infos.get(&name).cloned();
+            (path, info.unwrap_or(PkgInfo { name, ..Default::default() }))
+        })
+        .collect()
+}
+
+/// `dpkg-query -S`: `package[:arch][, package...]: /path`.
+fn parse_dpkg_owners(out: &str) -> HashMap<PathBuf, String> {
+    let mut owners = HashMap::new();
+    for line in out.lines().filter(|l| !l.starts_with("diversion by ")) {
+        let Some((packages, path)) = line.split_once(": ") else { continue };
+        let name = packages.split([',', ':']).next().unwrap_or_default().trim();
+        if !name.is_empty() {
+            owners.entry(PathBuf::from(path)).or_insert_with(|| name.to_string());
+        }
+    }
+    owners
+}
+
+/// `dpkg-query -W` with name, section and size in KiB, by name.
+fn parse_dpkg_infos(out: &str) -> HashMap<String, PkgInfo> {
+    out.lines()
+        .filter_map(|line| {
+            let mut fields = line.split('\t').map(str::trim);
+            let name = fields.next().filter(|n| !n.is_empty())?.to_string();
+            let section = fields.next().unwrap_or_default().to_string();
+            let kib: u64 = fields.next().and_then(|k| k.parse().ok()).unwrap_or(0);
+            let info = PkgInfo { name, section, installed_bytes: kib.saturating_mul(1024) };
+            Some((info.name.clone(), info))
+        })
+        .collect()
 }
 
 fn read_desktop_entry(
     path: &Path,
     applaunch_root: &Path,
+    owners: &Owners,
     store_cats: &HashMap<String, Vec<String>>,
 ) -> Option<AppEntry> {
     let meta = fs::metadata(path).ok()?;
@@ -555,7 +603,7 @@ fn read_desktop_entry(
         // By today's rule, not the one of the version that kept it.
         Some(c) => CachedPkgMeta { shipped: is_shipped_m5_package(&c.pkg_name, &stem), ..c },
         None => {
-            let (pkg_name, section, installed_bytes) = query_dpkg_owner(path);
+            let PkgInfo { name: pkg_name, section, installed_bytes } = owners.get(path);
             let shipped = is_shipped_m5_package(&pkg_name, &stem);
             let built = CachedPkgMeta {
                 desktop_size: d_size,
@@ -1211,6 +1259,28 @@ Exec=/bin/false
         assert_eq!(display_name_override("cap-lora-1262", "LoRa"), "LoRa");
         assert_eq!(display_name_override("cap-lora-1262-gps", "GPS"), "GPS");
         assert_eq!(display_name_override("compass", "Compass"), "Compass");
+    }
+
+    #[test]
+    fn dpkg_answers_for_many_files_go_to_the_right_app() {
+        let owners = parse_dpkg_owners(
+            "diversion by dash from: /usr/share/a.desktop\n\
+             camera: /usr/share/a.desktop\n\
+             game:arm64, game-data: /usr/share/b: c.desktop\n\
+             not an answer\n",
+        );
+        assert_eq!(owners.len(), 2, "{owners:?}");
+        assert_eq!(owners[Path::new("/usr/share/a.desktop")], "camera");
+        assert_eq!(owners[Path::new("/usr/share/b: c.desktop")], "game");
+
+        let infos = parse_dpkg_infos("camera\tvideo\t12\ngame\t\t\n");
+        let info = |name: &str, section: &str, installed_bytes| PkgInfo {
+            name: name.into(),
+            section: section.into(),
+            installed_bytes,
+        };
+        assert_eq!(infos["camera"], info("camera", "video", 12 * 1024));
+        assert_eq!(infos["game"], info("game", "", 0));
     }
 
     #[test]
