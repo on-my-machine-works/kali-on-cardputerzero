@@ -7,7 +7,7 @@ use std::thread;
 use std::time::Duration;
 
 use cz_cap::gpsd::{ConstellationStat, ConstellationSummary, FixMode, GnssFix};
-use cz_cap::{app_hidden, check_preflight, ExpectedHardware, GnssLink, LinkEvent};
+use cz_cap::{app_hidden, check_preflight, finish_links, ExpectedHardware, GnssLink, LinkEvent};
 use cz_kit::keys::{self, KeyCtx};
 use slint::ComponentHandle;
 
@@ -71,6 +71,11 @@ static LINK: Mutex<Option<GnssLink>> = Mutex::new(None);
 fn close_link() {
     let link = LINK.lock().ok().and_then(|mut g| g.take());
     drop(link);
+}
+
+fn link_running() -> bool {
+    LINK.lock()
+        .is_ok_and(|g| g.as_ref().is_some_and(GnssLink::running))
 }
 
 struct Inner {
@@ -213,7 +218,10 @@ impl Inner {
                         self.model.set_preflight(chk);
                     } else {
                         self.model.toast = "Checking GPS..".into();
-                        self.start_link();
+                        // The check that runs now answers this press too.
+                        if !link_running() {
+                            self.start_link();
+                        }
                     }
                 }
                 Effect::EnterDemo => {
@@ -348,6 +356,7 @@ impl App {
 impl Drop for App {
     fn drop(&mut self) {
         with(Inner::stop_link);
+        finish_links();
         INNER.with(|c| {
             if let Ok(mut g) = c.try_borrow_mut() {
                 *g = None;
@@ -361,6 +370,7 @@ pub fn run() -> Result<(), slint::PlatformError> {
     cz_kit::shutdown::install();
     cz_kit::shutdown::on_exit(|| {
         close_link();
+        finish_links();
         cz_cap::emergency_teardown();
     });
     let app = App::new()?;
