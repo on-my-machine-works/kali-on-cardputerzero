@@ -63,6 +63,21 @@ Slint where possible. Then `cargo test` can cover them without a window.
 * `classify(&str)` returns the kind of a string. `extract(&str)` returns every IP, CIDR, MAC, and FQDN token in a piece of text, which feeds `[7] Pivot`.
 * `store` (feature `store`, cz-netmap only) opens SQLite: `open_at(path)`, `open_memory`, `migrate(conn, &steps)`. Open the file for one operation, then close it: the storage vault closes an app that holds a file open.
 
+* `session` finds the active [engagement session](../docs/field-tools.md#engagement-sessions). `session::active_session()` returns its name, and `session::captures_path(root, session, sub)` returns the folder for a file. `cz_kit::system::captures_dir` calls these for you, so most apps do not need them.
+* `posture::current()` returns `Off`, `Stealth`, or `Passive`. The file is small, so read it each time that you need the value.
+
+### cz-cap
+
+`cz-cap` controls the Cap on the 14-pin header: the 5 V rail, the lock, the setup checks, and the transmit lock. It has no UI. The `cz-cap` command uses the same code (`cz-cap status`, `cz-cap probe`).
+
+* `CapSession::acquire_for(app, cap)` takes the Cap lock. Only one app can hold it. `power_ext_5v(settle)` turns on the 5 V rail. When the session drops, it restores the rail and releases the lock. Keep the session while the app uses the radio.
+* **CAUTION**: do not write to the 5 V rail directly. The CC1101 + NFC Cap shares the SPI bus of the screen, and without power it stops the screen. Use `CapSession`, or `set_rail(app, rail, on)` for a manual switch.
+* `check_preflight(hardware, mock)` returns a `PreflightCheck` for the `Setup` page. `passive_preflight(hardware)` reads the state only, and does not touch the bus.
+* `open_gnss(app, hardware)` does the check for GPS and returns the session that it used. The rail stays on, so the receiver keeps its fix. `GnssLink` then streams the positions from `gpsd`.
+* `TxInterlock` keeps the transmitter off. Call `confirm_antenna(band)` after the user confirms the antenna. Call `check_tx(band, passive_enabled())` before each transmission. `select_band` with a different band turns the transmitter off again.
+* `loot::resolve(app)` returns the folder for the files of a Cap app. While the vault is locked, this folder is in RAM. `atomic_write_private(dir, name, bytes)` writes a file that only the user can read.
+* To test without a Cap, set `CZ_MOCK_CAP` to `lora1262`, `lora868`, `cc1101`, or `none`.
+
 ### cz-runner
 
 * `Spec::new("dig").args([..]).fixture("lookglass/dig_kali.org_A.txt")`. Set a fixture on **every** spec. In fixture mode, a spec without a fixture fails with exit code 127.

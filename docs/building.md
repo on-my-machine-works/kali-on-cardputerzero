@@ -47,6 +47,15 @@ The deployer rebuilds the shell if the staged build has no source fingerprint or
 # Shell: rustfmt, clippy, tests, a build without the device, colour tokens, and the OTA install plan:
 sh shell/ci/cz-check.sh
 
+# All scripts, workflows, themes, and system files (about two minutes, no Rust build):
+./scripts/ci/fast-checks.sh
+
+# cz-term: its tests, and two public terminal test suites that the script downloads:
+shell/bin/cz-term/scripts/run-conformance.sh
+
+# License notices: make sure that they list every Rust crate in the binaries:
+python3 scripts/ci/check_crate_notices.py
+
 # Check MTP and live deployment without connecting a device
 python3 -m unittest scripts.tests.test_cz_flipper_gadget scripts.tests.test_deploy_live
 
@@ -56,6 +65,13 @@ CARGO_PROFILE_TEST_DEBUG=0 cargo test --manifest-path emulation/cz-unleashed/Car
 ./scripts/build-cz-shell.sh
 make -C src
 make -C installer check
+```
+
+If you change a Rust dependency, update the license notices. Install `cargo-about` one time, then run the generator:
+
+```bash
+cargo install cargo-about --features cli
+sh shell/scripts/gen-third-party-licenses.sh
 ```
 
 Opt-in tests check that the tunnel and the vault each add less than 5 MiB to the image. They need ARM64 builds of older commits. See [`scripts/tests/footprint.py`](../scripts/tests/footprint.py) for the setup.
