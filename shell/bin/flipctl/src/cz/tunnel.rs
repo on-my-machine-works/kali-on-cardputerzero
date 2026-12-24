@@ -278,6 +278,16 @@ struct ProfileHeld {
     changes: u64,
 }
 
+impl ProfileHeld {
+    /// The helper costs 1.5 s of CPU, so an old list waits until somebody is `watching`.
+    fn wants_query(&self, watching: bool, now: Instant) -> bool {
+        !self.running
+            && self
+                .at
+                .is_none_or(|at| watching && now.saturating_duration_since(at) >= PROFILE_FRESH)
+    }
+}
+
 static PROFILE_HELD: Mutex<ProfileHeld> =
     Mutex::new(ProfileHeld { names: None, at: None, running: false, changes: 0 });
 static TUNNEL_DONE: AtomicU64 = AtomicU64::new(0);
@@ -359,7 +369,17 @@ fn reconcile_draft_with_profiles(live: &LiveState, found: &[String]) {
 
 /// Non-blocking profile lookup for UI rendering & dropdown opening.
 /// Returns `None` only while the very first background helper query is in flight.
+/// It does not follow later changes: see [`watch_profiles`].
 pub fn profiles() -> Option<Vec<String>> {
+    look_up_profiles(false)
+}
+
+#[cfg(any(feature = "device", test))]
+pub fn watch_profiles() {
+    let _ = look_up_profiles(true);
+}
+
+fn look_up_profiles(watching: bool) -> Option<Vec<String>> {
     if super::render_demo::on() {
         return Some(Vec::new());
     }
@@ -372,8 +392,7 @@ pub fn profiles() -> Option<Vec<String>> {
     }
 
     let mut held = PROFILE_HELD.lock().unwrap_or_else(|e| e.into_inner());
-    let stale = held.at.is_none_or(|at| at.elapsed() >= PROFILE_FRESH);
-    if stale && !held.running {
+    if held.wants_query(watching, Instant::now()) {
         held.running = true;
         let since = held.changes;
         std::thread::spawn(move || {
@@ -1022,6 +1041,23 @@ impl BatteryHook {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_old_profile_list_is_asked_for_again_only_while_watched() {
+        let now = Instant::now();
+        let mut held = ProfileHeld { names: None, at: None, running: false, changes: 0 };
+        assert!(held.wants_query(false, now), "never asked");
+        held.running = true;
+        assert!(!held.wants_query(true, now), "one at a time");
+        held.running = false;
+        held.at = Some(now);
+        assert!(!held.wants_query(true, now), "fresh");
+        let later = now + PROFILE_FRESH;
+        assert!(held.wants_query(true, later));
+        assert!(!held.wants_query(false, later), "nobody looks at it");
+        held.at = None;
+        assert!(held.wants_query(false, later), "invalidated");
+    }
 
     #[test]
     fn a_low_battery_is_reported_once_for_each_tunnel() {

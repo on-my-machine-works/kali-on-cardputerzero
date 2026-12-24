@@ -7657,6 +7657,13 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
         let active_viewers = 0usize;
         let just_woke_lcd = cz.backlight.take_just_woke();
 
+        if screen.get_screen() == Screen::Menu
+            && menus::lists_tunnel_profiles(stack.last().unwrap().0)
+            && (!cz.backlight.asleep() || active_viewers > 0)
+        {
+            cz::tunnel::watch_profiles();
+        }
+
         // Apps that are never frozen are told here when nobody sees them, and the one in
         // front may ask for a dim panel.
         #[cfg(feature = "wayland")]

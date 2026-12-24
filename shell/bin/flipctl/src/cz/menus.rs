@@ -923,6 +923,10 @@ pub fn is_network_menu(menu: &'static Menu) -> bool {
         || std::ptr::eq(menu, &WEB_KVM)
 }
 
+pub fn lists_tunnel_profiles(menu: &'static Menu) -> bool {
+    std::ptr::eq(menu, &TUNNEL_VPN) || std::ptr::eq(menu, &NET_SHARING)
+}
+
 pub fn is_kali_menu(menu: &'static Menu) -> bool {
     std::ptr::eq(menu, &KALI)
         || std::ptr::eq(menu, &KALI_RECON)
