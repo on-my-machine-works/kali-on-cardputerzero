@@ -1,7 +1,7 @@
 //! The canonical pixel format for the M5Stack CardputerZero 320x170 ST7789v3 panel.
 //!
 //! CardputerZero's `panel-mipi-dbi` DRM driver natively accepts 16-bit `DRM_FORMAT_RGB565`
-//! (`320 * 170 * 2 = 108,800` bytes per frame), matching `/dev/fb_lcd` and `cz_ui.h`.
+//! (`320 * 170 * 2 = 108,800` bytes per frame), matching `/dev/fb_lcd`.
 //! Keeping the type name `Gray8` preserves compatibility across all upstream `flipctl`
 //! modules while upgrading every screen, icon, hosted app, and remote stream to true
 //! 16-bit RGB565 Kali Dark color with zero per-pixel format conversion on KMS commit.
@@ -51,7 +51,7 @@ impl Gray8 {
         crate::theme_choice::ground_and_ink().1
     }
 
-    /// Pack 8-bit RGB into 16-bit RGB565 (`cz_ui.h` `rgb565(r, g, b)`).
+    /// Pack 8-bit RGB into 16-bit RGB565.
     #[inline]
     pub const fn from_rgb(r: u8, g: u8, b: u8) -> Self {
         Self(((r as u16 >> 3) << 11) | ((g as u16 >> 2) << 5) | (b as u16 >> 3))

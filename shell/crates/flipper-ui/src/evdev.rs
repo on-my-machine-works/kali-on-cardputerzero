@@ -1,7 +1,7 @@
 //! Raw evdev input source for CardputerZero's TCA8418 46-key I2C matrix keyboard,
 //! external USB/Bluetooth keyboards, and Flipper One button devices.
 //!
-//! Preserves full compatibility with CardputerZero interactions (`cz_ui.h`):
+//! Preserves full compatibility with CardputerZero interactions:
 //!   - Discovers `/dev/input/cardputer-zero-internal` (`platform-3f804000.i2c-event`)
 //!     and any attached USB/Bluetooth keyboards, deduplicating symlinks by `st_rdev`
 //!     while ignoring HDMI/audio/power-only dummy nodes.
@@ -1295,7 +1295,7 @@ fn has_key_bit(caps: &str, bit: usize) -> bool {
 
 fn load_tca8418_sym_map(path: &Path) -> [u8; SYM_MAX] {
     let mut m = [0u8; SYM_MAX];
-    // Defaults matched to `cz_tca8418_sym_defaults()` in `src/cz_ui.h`.
+    // The keypad's `Sym` layer, for a device that has no keymap file.
     m[26] = b'!';
     m[27] = b'@';
     m[39] = b'#';

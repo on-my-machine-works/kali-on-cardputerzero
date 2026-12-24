@@ -128,7 +128,7 @@ fn button_bar_centers_align_with_physical_keys_4_to_8() {
 
     assert_eq!(FlipperKey::SOFT_ROW.len(), 5);
     assert_eq!([0, 1, 2, 3, 4].map(soft_slot_x), [22, 78, 134, 190, 246]);
-    // Exact centers from `cz_ui.h` `CZ_SOFTKEY_X = {48, 104, 160, 216, 272}`.
+    // The centers of the physical keys 4 to 8 under the panel.
     assert_eq!([0, 1, 2, 3, 4].map(soft_slot_center_x), [48, 104, 160, 216, 272]);
 }
 
