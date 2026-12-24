@@ -11,7 +11,7 @@
 #   04. Populate rootfs, install CM0 bootloader + RPi 6.18.39 kernel + Wi-Fi/BT fw
 #   05. Compile all M5Stack CardputerZero kernel modules & DT overlays from source,
 #       install Kali tools + HDMI LXDE + native 320x170 Kali Cyberdeck Shell (czctl) +
-#       9 Wayland apps + Flipper App Store + composite USB-C OTG Arsenal + APPLaunch integration,
+#       5 Wayland apps + Flipper App Store + composite USB-C OTG Arsenal + APPLaunch integration,
 #       run automated verification, zerofree & compress.
 #
 # Usage:
@@ -1253,7 +1253,7 @@ CHROOT
 
 # ─── Stage 08: Build 320x170 Shell, Wayland Apps, LCD Utilities & Launcher ───
 stage_launcher() {
-    log "Installing Kali Cyberdeck Shell (czctl), 9 Wayland apps, C utilities & APPLaunch"
+    log "Installing Kali Cyberdeck Shell (czctl), 5 Wayland apps, C utilities & APPLaunch"
 
     install -d -m 755 "$MNT_ROOT/usr/bin" \
                       "$MNT_ROOT/usr/local/bin" \
@@ -1427,7 +1427,7 @@ EOF
     python3 "$SCRIPT_DIR/scripts/configure-kali-launcher.py" "$MNT_ROOT"
     chown -R 1000:1000 "$MNT_ROOT/home/kali/.config"
 
-    ok "czctl shell, 9 Wayland apps, USB OTG Arsenal, C utilities & on-demand stock M5 APPLaunch installed"
+    ok "czctl shell, 5 Wayland apps, USB OTG Arsenal, C utilities & on-demand stock M5 APPLaunch installed"
 }
 
 # ─── Stage 09: Boot Partition Configuration (config.txt, cmdline.txt, splash) ─
@@ -1863,7 +1863,7 @@ CHROOT
         vcheck "[[ -L '$MNT_ROOT/usr/lib/aarch64-linux-gnu/rpicam-apps-preview' && -L '$MNT_ROOT/usr/lib/aarch64-linux-gnu/rpicam-apps-postproc' && -L '$MNT_ROOT/usr/share/rpi-camera-assets' ]]" "Missing rpicam-apps plugin/asset symlinks"
     fi
 
-    # Cortex-A53 czctl shell, ARMv8.0 binaries (unguarded LSE gate), 9 Wayland apps & :8899 Web KVM
+    # Cortex-A53 czctl shell, ARMv8.0 binaries (unguarded LSE gate), 5 Wayland apps & :8899 Web KVM
     local objdump_bin="objdump"
     [[ "$HOST_ARCH" != "aarch64" ]] && objdump_bin="aarch64-linux-gnu-objdump"
     local verify_bins=(/usr/bin/czctl /usr/bin/kali-usb-deck /usr/bin/cz-deck /usr/bin/cz-cap /usr/bin/cz-wardrive-mon /usr/bin/cz-timesync /usr/bin/cz-mesh-pipe /usr/bin/cz-term /usr/bin/zmx.real /usr/lib/cz-unleashed/panel /usr/lib/cz-unleashed/qemu-system-arm)

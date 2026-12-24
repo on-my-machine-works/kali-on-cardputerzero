@@ -4,7 +4,7 @@
 # Builds & deploys in one idempotent SSH session:
 #   1. Cortex-A53 ARM64 `czctl` shell (with `flipctl` symlink), unified `kali-usb-deck`,
 #      and `cz-term` (`cz-flipper-term`)
-#   2. 9 Wayland `.fap.sh` bundles, `:8899` Web KVM assets, `.duck` & `.ir` payloads, `umtprd.conf`
+#   2. App `.fap.sh` bundles, `:8899` Web KVM assets, `.duck` & `.ir` payloads, `umtprd.conf`
 #   3. Native `320x170` C framebuffer utilities (`libcz_fb_lcd.so`),
 #      Kali boot splash, and stock on-demand M5 `APPLaunch` (`0.6.111+` + `Kali Cyberdeck` return card)
 #   4. Composite USB-C OTG Arsenal (`cz-usb-gadget`, `cz-flipper-gadget`, `cz-badusb`) & `cz-ui-mode`

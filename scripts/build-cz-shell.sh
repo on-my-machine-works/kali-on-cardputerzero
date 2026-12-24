@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # build-cz-shell.sh — Build & stage Cortex-A53 ARM64 `czctl` (with `flipctl` symlink),
-# unified `kali-usb-deck` (9 built-in Wayland apps), and `cz-term` (`cz-flipper-term`)
+# unified `kali-usb-deck` (5 Wayland apps), and `cz-term` (`cz-flipper-term`)
 # for M5Stack CardputerZero (Kali Dark 320x170 RGB565 + :8899 Web KVM).
 #
 # Enforces `-C target-cpu=cortex-a53` (ARMv8.0-A) and `-march=armv8-a+crc` plus an
