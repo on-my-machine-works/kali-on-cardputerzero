@@ -49,7 +49,7 @@ jobs:
         id: suites
         run: sed -nE 's/^(WRAPTEST|ESCTEST2)_SHA=/\L\1=/p' shell/bin/cz-term/scripts/run-conformance.sh >> "$GITHUB_OUTPUT"
 
-      - uses: actions/cache@v7
+      - uses: actions/cache@v6
         with:
           path: ${{ env.CZ_TERM_SUITE_CACHE_DIR }}
           key: cz-term-suites-${{ steps.suites.outputs.wraptest }}-${{ steps.suites.outputs.esctest2 }}
