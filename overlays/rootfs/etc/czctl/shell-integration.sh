@@ -85,6 +85,13 @@ elif [ -n "${BASH_VERSION:-}" ] && ! declare -F command_not_found_handle >/dev/n
     }
 fi
 
+# A login shell also reads this file in sh mode, where zsh syntax fails.
+if [ -n "${ZSH_VERSION:-}" ] && [ "$(emulate)" = "zsh" ] && [ "${TERM:-dumb}" != "dumb" ] \
+    && [ -r /etc/czctl/completion.zsh ]; then
+    # shellcheck source=/dev/null
+    . /etc/czctl/completion.zsh
+fi
+
 if [ "${TERM:-dumb}" = "dumb" ] || [ -n "${CZ_OSC133_LOADED:-}" ]; then
     return 0 2>/dev/null || true
 fi

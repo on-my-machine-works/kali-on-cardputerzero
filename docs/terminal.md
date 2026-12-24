@@ -77,6 +77,18 @@ ssh -t kali@10.55.0.1 zmx attach term1
 
 The session resizes to the terminal where you last typed. If lines wrap incorrectly on the other screen, press a key there.
 
+## Tab Completion
+
+Press `Tab` to complete a command, a file name, or an option. If the matches do not fit on the screen, they open as a menu:
+
+- Type more letters to filter the matches.
+- Use the arrow keys to move, then press `Enter` to pick. `Enter` does not run the command until you press it again. `Space` also picks the selected match.
+- Press `Esc` to close the menu and keep what you typed.
+
+For `apt install`, type the first letters of the package before you press `Tab`. If more than 3,000 packages match, the terminal asks for more letters.
+
+These settings replace only Kali's defaults. If you change a completion setting in `~/.zshrc`, your setting stays.
+
 ## Pictures, Wide Characters, and the Web Browser
 
 `cz-term` shows more than plain text:
