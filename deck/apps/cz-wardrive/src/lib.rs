@@ -7,8 +7,9 @@ use std::time::{Duration, Instant};
 
 use cz_cap::gpsd::{parse_gpsd_line, GpsdEvent};
 use cz_cap::{
-    app_hidden, check_preflight, hardware_key, lock_status, loot, set_app_background_active,
-    stop_gpsd_service, ExpectedHardware, GnssLink, LinkEvent, LockOwner, StorageMode,
+    app_hidden, check_preflight, finish_links, hardware_key, lock_status, loot,
+    set_app_background_active, stop_gpsd_service, ExpectedHardware, GnssLink, LinkEvent, LockOwner,
+    StorageMode,
 };
 use cz_hub::posture::Posture;
 use cz_hub::Hub;
@@ -29,6 +30,8 @@ use state::{CaptureMode, Effect, Gps, Model, APP, TITLE};
 slint::include_modules!();
 
 static ACTIVE_MON: Mutex<Option<String>> = Mutex::new(None);
+/// The helper that gives the adapter back after a capture. It takes a while.
+static MON_STOP: Mutex<Option<thread::JoinHandle<()>>> = Mutex::new(None);
 static LINK: Mutex<Option<GnssLink>> = Mutex::new(None);
 /// The client of the `zmx` session that logs the GPS stream.
 static GPS_LOG: Mutex<Option<Child>> = Mutex::new(None);
@@ -67,6 +70,25 @@ fn stop_gps_log_client(mut client: Child) {
     let _ = client.wait();
 }
 
+fn start_gps_log() -> bool {
+    let cmd = format!(
+        "gpspipe -w 2>&1 | tee -a /run/user/{}/cz-wardrive-gps.jsonl",
+        // SAFETY: `getuid` has no preconditions.
+        unsafe { libc::getuid() }
+    );
+    let client = Command::new(ZMX)
+        .args(["attach", GPS_LOG_SESSION, "sh", "-c", &cmd])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn();
+    let ok = client.is_ok();
+    if let (Ok(c), Ok(mut g)) = (client, GPS_LOG.lock()) {
+        *g = Some(c);
+    }
+    ok
+}
+
 fn stop_gps_log() {
     let client = GPS_LOG.lock().ok().and_then(|mut g| g.take());
     if let Some(client) = client {
@@ -84,16 +106,39 @@ fn stop_gps_log_async() {
     }
 }
 
+/// Ends the capture in the background, after an earlier one that is still ending.
 fn stop_active_mon() {
-    if let Ok(mut g) = ACTIVE_MON.lock() {
-        if let Some(iface) = g.take() {
-            let _ = Command::new("sudo")
-                .args(["-n", "/usr/bin/cz-wardrive-mon", "stop", &iface])
-                .stdin(Stdio::null())
-                .stdout(Stdio::null())
-                .stderr(Stdio::null())
-                .status();
+    let Some(iface) = ACTIVE_MON.lock().ok().and_then(|mut g| g.take()) else {
+        return;
+    };
+    let Ok(mut stopping) = MON_STOP.lock() else {
+        return;
+    };
+    let before = stopping.take();
+    *stopping = Some(thread::spawn(move || {
+        if let Some(before) = before {
+            let _ = before.join();
         }
+        let _ = Command::new("sudo")
+            .args(["-n", "/usr/bin/cz-wardrive-mon", "stop", &iface])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status();
+    }));
+}
+
+fn mon_stopping() -> bool {
+    MON_STOP
+        .lock()
+        .is_ok_and(|g| g.as_ref().is_some_and(|t| !t.is_finished()))
+}
+
+/// For the end of the app: the adapter must not stay in monitor mode.
+fn wait_for_mon_stop() {
+    let stopping = MON_STOP.lock().ok().and_then(|mut g| g.take());
+    if let Some(stopping) = stopping {
+        let _ = stopping.join();
     }
 }
 
@@ -290,6 +335,7 @@ struct Inner {
     /// What the last failed GNSS check depended on.
     gps_key: String,
     record_stamp: String,
+    log_starting: bool,
     recorded_at: Instant,
 }
 
@@ -736,6 +782,20 @@ impl Inner {
     }
 
     fn start_ext_monitor(&mut self) {
+        if mon_stopping() {
+            // The last capture still has the adapter. `stop_survey` ends this timer.
+            self.scan_timer.start(
+                slint::TimerMode::SingleShot,
+                Duration::from_millis(50),
+                || {
+                    with(|i| {
+                        i.start_ext_monitor();
+                        i.render();
+                    });
+                },
+            );
+            return;
+        }
         let Some(iface) = self.model.ext_iface().map(String::from) else {
             self.model.toast = "No USB Wi-Fi".into();
             self.model.mode = CaptureMode::Passive;
@@ -842,12 +902,7 @@ impl Inner {
         self.scan_job = None;
         self.bt_job = None;
         self.ext_job = None;
-        let had_mon = ACTIVE_MON.lock().ok().is_some_and(|g| g.is_some());
-        if had_mon {
-            thread::spawn(|| {
-                stop_active_mon();
-            });
-        }
+        stop_active_mon();
         self.model.running = false;
     }
 
@@ -913,31 +968,31 @@ impl Inner {
             self.model.toast = "zmx missing".into();
             return;
         }
-        stop_gps_log();
-        let cmd = format!(
-            "gpspipe -w 2>&1 | tee -a /run/user/{}/cz-wardrive-gps.jsonl",
-            // SAFETY: `getuid` has no preconditions.
-            unsafe { libc::getuid() }
-        );
-        let client = Command::new(ZMX)
-            .args(["attach", GPS_LOG_SESSION, "sh", "-c", &cmd])
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .spawn();
-        let ok = client.is_ok();
-        if let (Ok(c), Ok(mut g)) = (client, GPS_LOG.lock()) {
-            *g = Some(c);
+        if self.log_starting {
+            return;
         }
-        self.model.toast = if ok {
-            "zmx launched".into()
-        } else {
-            "zmx failed".into()
-        };
-        self.model.push_log(format!("zmx handoff ok={ok}"));
+        self.log_starting = true;
+        self.model.toast = "Starting zmx..".into();
+        let last = GPS_LOG.lock().ok().and_then(|mut g| g.take());
+        let no = self.link_no;
+        thread::spawn(move || {
+            if let Some(last) = last {
+                stop_gps_log_client(last);
+            }
+            let ok = !cz_kit::shutdown::exiting() && start_gps_log();
+            post(move |i| {
+                i.log_starting = false;
+                if i.link_no != no {
+                    // The link it belongs to closed in the meantime.
+                    stop_gps_log_async();
+                    return;
+                }
+                i.model.toast = if ok { "zmx launched" } else { "zmx failed" }.into();
+                i.model.push_log(format!("zmx handoff ok={ok}"));
+            });
+        });
     }
 }
-
 pub struct App {
     pub ui: AppWindow,
     _panel: slint::Timer,
@@ -1002,6 +1057,7 @@ impl App {
                 link_no: 0,
                 gps_key: String::new(),
                 record_stamp: String::new(),
+                log_starting: false,
                 recorded_at: Instant::now(),
             });
         });
@@ -1068,6 +1124,7 @@ impl Drop for App {
             i.stop_survey();
             i.stop_bt();
         });
+        finish_links();
         INNER.with(|c| {
             if let Ok(mut g) = c.try_borrow_mut() {
                 *g = None;
@@ -1082,8 +1139,10 @@ pub fn run() -> Result<(), slint::PlatformError> {
     cz_kit::shutdown::on_exit(|| {
         set_app_background_active(false);
         close_link();
-        stop_gps_log();
         stop_active_mon();
+        stop_gps_log();
+        wait_for_mon_stop();
+        finish_links();
         cz_runner::shutdown();
         bt::release();
         cz_cap::emergency_teardown();
