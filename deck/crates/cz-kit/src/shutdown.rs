@@ -1,8 +1,7 @@
 //! Clean shutdown: Esc at root depth, SIGTERM from the Tab switcher's
 //! `[4] Kill`, SIGINT/SIGHUP, a panic, or the compositor closing the window
 //! all funnel into [`cleanup`], which runs the registered hooks exactly once
-//! (cz-runner's process-group reaper, temp-file removal) and then leaves the
-//! Slint event loop.
+//! (cz-runner's process-group reaper, temp-file removal).
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
@@ -12,6 +11,7 @@ type Hook = Box<dyn FnOnce() + Send>;
 
 static HOOKS: Mutex<Vec<Hook>> = Mutex::new(Vec::new());
 static DONE: AtomicBool = AtomicBool::new(false);
+static QUITTING: AtomicBool = AtomicBool::new(false);
 static INSTALLED: AtomicBool = AtomicBool::new(false);
 
 /// Register a cleanup hook (run in registration order, once).
@@ -32,15 +32,16 @@ pub fn cleanup() {
     }
 }
 
-/// Whether [`cleanup`] has started (workers should stop producing).
+/// Whether the app is on its way out (workers should stop producing).
 pub fn exiting() -> bool {
-    DONE.load(Ordering::SeqCst)
+    QUITTING.load(Ordering::SeqCst) || DONE.load(Ordering::SeqCst)
 }
 
-/// Clean up and leave the Slint event loop (call from the UI thread, e.g. on
-/// Esc at root depth).
+/// Leave the Slint event loop (call from the UI thread, e.g. on Esc at root
+/// depth). The app calls [`cleanup`] after the loop: a hook can wait for
+/// hardware, and the window must not stay on the screen for that time.
 pub fn quit() {
-    cleanup();
+    QUITTING.store(true, Ordering::SeqCst);
     let _ = slint::quit_event_loop();
 }
 
