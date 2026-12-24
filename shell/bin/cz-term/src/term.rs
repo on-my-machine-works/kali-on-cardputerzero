@@ -636,7 +636,9 @@ impl Term {
         self.shift_out = false;
     }
 
-    /// RIS: the state after power-up, on an empty normal screen. Only the scrollback stays.
+    /// RIS: the state after power-up, on an empty normal screen. The scrollback goes too, as in
+    /// xterm (`VTReset` with `saved`) and VTE, with all that names a row or a cell in it. The
+    /// numbers of rows and commands go on, so an old one never names something new.
     fn full_reset(&mut self) {
         if self.in_alt {
             self.enter_alt(false, false);
@@ -647,9 +649,21 @@ impl Term {
         self.cx = 0;
         self.cy = 0;
         self.wrap_pending = false;
+        self.sb_base_abs += self.sb.len() as u64;
+        self.sb = VecDeque::new();
+        self.cmds.clear();
+        self.completed_cmds.clear();
+        self.active_cmd_id = -1;
+        for r in 0..MAX_ROWS {
+            self.grid[r] = [Cell::BLANK; MAX_COLS];
+            self.alt_grid[r] = [Cell::BLANK; MAX_COLS];
+        }
+        self.row_wrapped = [false; MAX_ROWS];
+        self.main_wrapped = [false; MAX_ROWS];
+        self.row_marks = [0; MAX_ROWS];
+        self.row_cmd_id = [-1; MAX_ROWS];
+        self.marks = Marks::default();
         self.gfx.reset();
-        self.set_wrap_above(0, false);
-        self.clear_region(0, 0, self.rows - 1, MAX_COLS - 1);
     }
 
     /// Changes the grid size. A new width wraps the lines of the main screen again. The

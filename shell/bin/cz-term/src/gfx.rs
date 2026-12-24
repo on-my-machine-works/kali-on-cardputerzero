@@ -511,10 +511,9 @@ impl Gfx {
         });
     }
 
-    /// Kitty state goes; sixel tiles stay, as scrollback cells may show them.
+    /// All pictures go. The numbers go on.
     pub fn reset(&mut self) {
-        let tiles = std::mem::take(&mut self.tiles);
-        *self = Gfx { next_id: self.next_id, next_tile: self.next_tile, tiles, ..Gfx::default() };
+        *self = Gfx { next_id: self.next_id, next_tile: self.next_tile, ..Gfx::default() };
     }
 
     pub fn add_tile(&mut self, tile: Tile) -> u32 {

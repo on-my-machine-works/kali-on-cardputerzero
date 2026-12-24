@@ -151,11 +151,12 @@ impl Deck {
     /// While scrolled back, new output must not move the view. `saved` is what `rows_saved`
     /// gave before it. The length of the scrollback does not grow any more when it is full.
     pub fn follow_output(&mut self, t: &Term, prefs: &Prefs, saved: u64) {
-        let new = t.rows_saved().saturating_sub(saved) as usize;
-        if self.scroll_off > 0 && new > 0 && !t.in_alt {
-            self.scroll_off += new;
-            self.clamp(t, prefs);
+        if self.scroll_off == 0 || t.in_alt {
+            return;
         }
+        self.scroll_off += t.rows_saved().saturating_sub(saved) as usize;
+        // ED 3 and RIS make the scrollback shorter.
+        self.clamp(t, prefs);
     }
 
     /// Resizes the grid. The view stays on the command that it jumped to, or else the row below
@@ -422,6 +423,8 @@ mod tests {
             let saved = t.rows_saved();
             t.feed(b"\x1b[3J");
             assert_eq!(t.rows_saved(), saved);
+            d.follow_output(&t, &prefs, saved);
+            assert_eq!(d.scroll_off, t.total_vrows() - Deck::deck_geom_rows(&prefs));
         }
     }
 

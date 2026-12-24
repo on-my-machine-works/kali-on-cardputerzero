@@ -1129,22 +1129,60 @@ fn ris_on_the_alternate_screen_gives_the_normal_size_back() {
     assert_eq!((t.in_alt, t.rows, t.alt_changed), (false, 13, true));
 }
 
-/// VT510 RIS: the modes, the margins and the saved cursor go back to their defaults. The rows
-/// that scrolled off stay, but the last of them does not run on into new text.
+/// VT510 RIS: the modes, the margins and the saved cursor go back to their defaults, and "all
+/// data stored in page memory is lost". xterm and VTE clear the scrollback with it.
 #[test]
 fn ris_clears_both_screens_and_the_modes() {
     let mut t = Term::new(53, 13);
     t.screen_sizes = Some([(53, 13), (53, 14)]);
     t.feed(format!("{}\r\n", line(53 * 14)).as_bytes());
-    let saved = t.sb_count();
-    assert!(t.vrow(saved - 1).unwrap().wrapped);
+    assert!(t.sb_count() > 0);
     t.feed(b"\x1b[?1049h\x1b[3;5r\x1b[?1h\x1b[?7l\x1b[?25l\x1b[31mfull screen\x1b7\x1bc");
-    assert_eq!((snapshot(&t), t.sb_count()), (snapshot(&Term::new(53, 13)), saved));
+    assert_eq!((snapshot(&t), t.sb_count()), (snapshot(&Term::new(53, 13)), 0));
     assert_eq!((t.margins(), t.cursor_vis, t.app_cursor), ((0, 12), true, false));
-    // The text that comes next is not part of the last saved line.
-    assert!(!t.vrow(saved - 1).unwrap().wrapped);
     t.feed(format!("\x1b8{}Z", line(53)).as_bytes());
     assert_eq!((text(&t, 0), text(&t, 1)), (line(53), "Z".into()));
+}
+
+/// Nothing that names a row, a command, a picture or a mark is left after RIS, on either screen,
+/// and the terminal goes on as a new one.
+#[test]
+fn ris_leaves_nothing_that_names_an_old_row() {
+    let session = "\x1b]133;A\x07$ \x1b]133;B\x07ls\r\n\x1b]133;C\x07e\u{301}\r\n\x1b]133;D;1\x07";
+    let sixel = "\x1bPq#1;2;100;0;0#1~~~~~~\x1b\\";
+    let kitty = "\x1b_Ga=T,f=24,s=1,v=1,i=7;/wAA\x1b\\";
+    for screen in ["", "\x1b[?1049h", "\x1b[?47h"] {
+        let mut t = Term::new(53, 12);
+        t.feed(format!("{sixel}{kitty}{}", session.repeat(300)).as_bytes());
+        t.feed(format!("\x1b]133;A\x07$ \x1b]133;B\x07vi\r\n\x1b]133;C\x07{kitty}").as_bytes());
+        t.feed(format!("{screen}{sixel}{kitty}o\u{308}").as_bytes());
+        let (saved, last_id) = (t.rows_saved(), t.cmds.back().unwrap().id);
+        assert!(t.sb_count() > 0 && !t.gfx.tiles.is_empty() && !t.gfx.images.is_empty());
+        t.replies.clear();
+        t.feed(b"\x1bc");
+        assert_eq!((t.in_alt, t.sb_count(), t.total_vrows()), (false, 0, 12), "{screen:?}");
+        assert!(t.cmds.is_empty() && t.completed_cmds.is_empty(), "{screen:?}");
+        assert!(t.gfx.tiles.is_empty() && t.gfx.images.is_empty(), "{screen:?}");
+        assert!(t.gfx.placements(false).is_empty() && t.gfx.placements(true).is_empty());
+        assert_eq!(t.marks.bytes(), 0, "{screen:?}");
+        for v in 0..12 {
+            let row = t.vrow(v).unwrap();
+            assert_eq!((row.wrapped, row.marks, row.cmd_id), (false, 0, -1), "{screen:?}");
+            assert!(row.cells.iter().all(|c| *c == term::Cell::BLANK), "{screen:?}");
+        }
+        // The end of the command that sent it belongs to no block.
+        t.feed(b"\x1b]133;D;0\x07");
+        assert!(t.cmds.is_empty() && t.completed_cmds.is_empty());
+        // Nor do the rows that come next.
+        t.feed("plain\r\n".repeat(20).as_bytes());
+        assert!((0..t.total_vrows()).all(|v| t.vrow(v).unwrap().cmd_id == -1), "{screen:?}");
+        t.feed(session.as_bytes());
+        let b = &t.cmds[0];
+        assert_eq!((t.cmds.len(), b.exit_code, t.completed_cmds.len()), (1, 1, 1));
+        assert!(b.id > last_id && b.prompt_abs >= saved);
+        let out = t.extract_clean_span(b.output_abs, b.end_abs, 0, b.end_col, None);
+        assert_eq!(out.as_deref(), Some("e\u{301}\n"));
+    }
 }
 
 /// VT510 DECSTR: a soft reset ends insert mode, the margins and the colours, and shows the
