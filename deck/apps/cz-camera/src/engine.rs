@@ -6,6 +6,7 @@ use std::os::fd::AsRawFd;
 use std::os::fd::{FromRawFd, OwnedFd, RawFd};
 use std::process::{Child, ChildStdin, Command, Stdio};
 use std::sync::atomic::{fence, AtomicU32, Ordering};
+use std::time::{Duration, Instant};
 
 pub const VIEW_W: u32 = 188;
 pub const VIEW_H: u32 = 141;
@@ -213,12 +214,23 @@ impl Engine {
     }
 }
 
+/// The camera stops in far less. A camera driver that hangs keeps the engine until a reboot, and
+/// the screen must not wait for that.
+const STOP_WAIT: Duration = Duration::from_secs(1);
+
 impl Drop for Engine {
     fn drop(&mut self) {
         // It removes the file it is writing and stops the camera.
         // SAFETY: the child is not reaped yet, so the pid is still its own.
         unsafe { libc::kill(self.child.id() as libc::pid_t, libc::SIGTERM) };
-        let _ = self.child.wait();
+        let until = Instant::now() + STOP_WAIT;
+        while matches!(self.child.try_wait(), Ok(None)) {
+            if Instant::now() >= until {
+                eprintln!("cz-camera: the engine does not end");
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
     }
 }
 
