@@ -51,7 +51,8 @@ fn usage() {
   cz-cap setup         meshtastic
   cz-cap lora-power-on [--json]
   cz-cap release       [--force] [--json]
-  cz-cap reset-lcd     [--json]"
+  cz-cap reset-lcd     [--json]
+  cz-cap gpspipe       [-w | -r | -R] [-n count] [-x sec] [-o file] [server[:port[:device]]]"
     );
 }
 
@@ -72,6 +73,9 @@ fn main() {
     if cmd == "-h" || cmd == "--help" {
         usage();
         return;
+    }
+    if cmd == "gpspipe" {
+        process::exit(cz_cap::gpspipe::run(&args.collect::<Vec<_>>()));
     }
 
     let mut as_json = false;

@@ -1,5 +1,6 @@
 pub mod gnss;
 pub mod gpsd;
+pub mod gpspipe;
 pub mod interlock;
 pub mod io;
 pub mod loot;
