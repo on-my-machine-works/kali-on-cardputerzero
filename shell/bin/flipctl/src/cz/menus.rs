@@ -902,6 +902,11 @@ pub static SECURITY: Menu = Menu {
     ],
 };
 
+/// The menu with the rows of the 5V rails and the muxes.
+pub fn is_hardware_menu(menu: &'static Menu) -> bool {
+    std::ptr::eq(menu, &HARDWARE)
+}
+
 pub fn is_security_menu(menu: &'static Menu) -> bool {
     std::ptr::eq(menu, &SECURITY)
         || std::ptr::eq(menu, &SECURITY_LOCK)

@@ -14,7 +14,7 @@
 //! equivalent of `exit()`: closing a screen drops its watch and the polling stops.
 
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Condvar, Mutex};
+use std::sync::{mpsc, Arc, Condvar, Mutex, MutexGuard};
 use std::thread;
 use std::time::Duration;
 
@@ -99,5 +99,118 @@ impl<T: Send + 'static> Drop for Watch<T> {
     fn drop(&mut self) {
         *self.shared.stop.lock().unwrap() = true;
         self.shared.wake.notify_all();
+    }
+}
+
+/// What `fetch` gives within `limit`, for a read that is quick unless the hardware is
+/// stuck. One that is stuck goes on without the caller.
+pub fn soon<T: Send + 'static>(
+    limit: Duration,
+    fetch: impl FnOnce() -> T + Send + 'static,
+) -> Option<T> {
+    let (tx, rx) = mpsc::channel();
+    let spawned = thread::Builder::new().name("soon".into()).spawn(move || tx.send(fetch()));
+    spawned.ok().and_then(|_| rx.recv_timeout(limit).ok())
+}
+
+struct Slot<T> {
+    next: Option<T>,
+    writing: Option<T>,
+}
+
+/// A value written on a thread of its own, only ever the newest: one that is replaced
+/// before its turn is never written, so slow writes do not queue up. The thread stays
+/// for as long as the process.
+pub struct Latest<T> {
+    shared: Arc<(Mutex<Slot<T>>, Condvar)>,
+}
+
+impl<T: Copy + Send + 'static> Latest<T> {
+    /// `prepare` runs once on the thread, before the first write.
+    pub fn spawn(
+        name: &str,
+        prepare: impl FnOnce() + Send + 'static,
+        mut write: impl FnMut(T) + Send + 'static,
+    ) -> Self {
+        let shared = Arc::new((Mutex::new(Slot { next: None, writing: None }), Condvar::new()));
+        let s = Arc::clone(&shared);
+        let run = move || {
+            prepare();
+            loop {
+                let value = {
+                    let mut slot = s.1.wait_while(held(&s.0), |slot| slot.next.is_none()).unwrap();
+                    slot.writing = slot.next.take();
+                    slot.writing
+                };
+                value.into_iter().for_each(&mut write);
+                held(&s.0).writing = None;
+            }
+        };
+        if let Err(e) = thread::Builder::new().name(name.into()).spawn(run) {
+            eprintln!("{name:<14} no thread, nothing is written: {e}");
+        }
+        Self { shared }
+    }
+
+    /// Have `value` written next, in place of one still waiting.
+    pub fn set(&self, value: T) {
+        held(&self.shared.0).next = Some(value);
+        self.shared.1.notify_one();
+    }
+
+    /// The value that will be there once the writes are done. None: they are.
+    pub fn pending(&self) -> Option<T> {
+        let slot = held(&self.shared.0);
+        slot.next.or(slot.writing)
+    }
+}
+
+fn held<T>(slot: &Mutex<Slot<T>>) -> MutexGuard<'_, Slot<T>> {
+    slot.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const LONG: Duration = Duration::from_secs(5);
+
+    #[test]
+    fn only_the_newest_value_waits_for_a_slow_write() {
+        let (started, seen) = mpsc::channel();
+        let (go, wait) = mpsc::channel();
+        let writer = Latest::spawn(
+            "test-latest",
+            || {},
+            move |value: u32| {
+                started.send(value).unwrap();
+                wait.recv().unwrap();
+            },
+        );
+        assert_eq!(writer.pending(), None);
+        writer.set(0);
+        assert_eq!(seen.recv_timeout(LONG).unwrap(), 0);
+        assert_eq!(writer.pending(), Some(0), "still being written");
+
+        // The bus hangs, and none of these waits for it.
+        for value in 1..=100 {
+            writer.set(value);
+        }
+        assert_eq!(writer.pending(), Some(100));
+        go.send(()).unwrap();
+        assert_eq!(seen.recv_timeout(LONG).unwrap(), 100, "1 to 99 are never written");
+        go.send(()).unwrap();
+        while writer.pending().is_some() {
+            thread::yield_now();
+        }
+        assert!(seen.try_recv().is_err());
+    }
+
+    #[test]
+    fn soon_does_not_wait_for_a_stuck_read() {
+        assert_eq!(soon(LONG, || 7), Some(7));
+        let (go, wait) = mpsc::channel::<()>();
+        assert_eq!(soon(Duration::from_millis(10), move || wait.recv()), None);
+        drop(go);
     }
 }

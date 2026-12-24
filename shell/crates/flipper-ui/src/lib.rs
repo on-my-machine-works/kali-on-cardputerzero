@@ -16,6 +16,7 @@ pub mod dropdown;
 pub mod evdev;
 pub mod fetch;
 pub mod font;
+pub mod i2c_bus;
 pub mod ipc;
 pub mod key;
 pub mod keyboard;

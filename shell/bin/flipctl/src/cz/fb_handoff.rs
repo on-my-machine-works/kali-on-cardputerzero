@@ -455,7 +455,7 @@ fn watch(
         if let Some(view) = web.as_mut() {
             use flipper_ui::{FrameSink, InputSource};
             // Only a terminal spends a key on waking the panel.
-            if view.dark() && !(is_term && flipper_ui::leds::cz::backlight_off()) {
+            if view.dark() && !(is_term && flipper_ui::leds::cz::backlight_is_off()) {
                 view.set_dark(false);
             }
             while let Some(ev) = view.poll() {

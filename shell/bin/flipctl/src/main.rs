@@ -5969,6 +5969,7 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
     // The Security and Tunnel menus' status lines, drawn again when an async look comes in.
     let mut security_seen = cz::security::audit_generation();
     let mut tunnel_seen = cz::tunnel::generation();
+    let mut rails_seen = flipper_ui::leds::cz::rails_generation();
     // What the lock banner covers, put back by the unlock: the app in front and the
     // dialog.
     #[cfg(feature = "wayland")]
@@ -7370,6 +7371,15 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
         if seen != security_seen {
             security_seen = seen;
             if screen.get_screen() == Screen::Menu && menus::is_security_menu(current) {
+                redraw_rows!();
+            }
+        }
+
+        // A rail was read or switched later than its row was drawn.
+        let seen = flipper_ui::leds::cz::rails_generation();
+        if seen != rails_seen {
+            rails_seen = seen;
+            if screen.get_screen() == Screen::Menu && menus::is_hardware_menu(current) {
                 redraw_rows!();
             }
         }

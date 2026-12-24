@@ -10,9 +10,10 @@
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Mutex, OnceLock};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Condvar, Mutex, MutexGuard, OnceLock};
 use std::thread;
+use std::time::{Duration, Instant};
 
 // ── CardputerZero Hardware, Backlight, M5IOE1 Rails & Kali Helpers ─────────
 
@@ -37,11 +38,27 @@ pub mod cz {
             }
         }
 
+        const ALL: [Rail; 4] = [Rail::Ext5v, Rail::Grove5v, Rail::GroveMode, Rail::UsbMux];
+
+        /// The Grove mux is a pin of the CPU. The others are behind `i2c-1`.
+        fn on_i2c(self) -> bool {
+            self != Rail::GroveMode
+        }
+
+        /// The row's value, as last read. An old one is read again on a thread, and
+        /// [`rails_generation`] tells when that found a change.
         pub fn status(self) -> String {
-            let Ok(text) = std::fs::read_to_string(self.path()) else {
-                return "N/A".into();
-            };
-            self.label(text.trim().parse::<u32>().unwrap_or(0) != 0).into()
+            let mut rails = rails();
+            if !rails.busy && rails.read_at.is_none_or(|at| at.elapsed() >= RAILS_FRESH) {
+                start_rails(&mut rails, None);
+                rails = rails_soon(rails);
+            }
+            match rails.shown[self as usize] {
+                Shown::Unread => "...".into(),
+                Shown::Missing => "N/A".into(),
+                Shown::Blocked => "I2C fault".into(),
+                Shown::Is(on) => self.label(on).into(),
+            }
         }
 
         /// What the rail's value means, for a value that is set (`on`) or `0`.
@@ -72,27 +89,109 @@ pub mod cz {
             }
         }
 
-        /// Switch the rail over. The Cap's 5V stays on while an app uses the Cap, and
-        /// the error is that app.
-        pub fn toggle(self) -> Result<(), crate::cap_lock::Owner> {
-            let p = Path::new(self.path());
-            let Ok(text) = std::fs::read_to_string(p) else { return Ok(()) };
-            let on = text.trim().parse::<u32>().unwrap_or(0) != 0;
-            let write = |value: &str| {
-                let _ = std::fs::write(p, value);
-            };
-            match (self, on) {
-                (Rail::Ext5v, true) => crate::cap_lock::while_free(|| write("0")),
-                (_, true) => {
-                    write("0");
-                    Ok(())
-                }
-                (_, false) => {
-                    write("1");
-                    Ok(())
-                }
+        fn read(self) -> Shown {
+            match std::fs::read_to_string(self.path()) {
+                Ok(text) => Shown::Is(text.trim().parse::<u32>().unwrap_or(0) != 0),
+                Err(_) => Shown::Missing,
             }
         }
+
+        fn write(self, on: bool) {
+            let _ = std::fs::write(self.path(), if on { "1" } else { "0" });
+        }
+
+        /// Switch the rail over, on a thread, and not while an earlier switch is on its
+        /// way. The Cap's 5V stays on while an app uses the Cap, and the error is that
+        /// app.
+        pub fn toggle(self) -> Result<(), crate::cap_lock::Owner> {
+            let mut rails = rails();
+            if rails.busy {
+                return Ok(());
+            }
+            if self == Rail::Ext5v && rails.shown[self as usize] == Shown::Is(true) {
+                if let Some(owner) = crate::cap_lock::owner() {
+                    return Err(owner);
+                }
+            }
+            start_rails(&mut rails, Some(self));
+            drop(rails_soon(rails));
+            Ok(())
+        }
+
+        fn switch(self) {
+            match (self, self.read()) {
+                (Rail::Ext5v, Shown::Is(true)) => {
+                    let _ = crate::cap_lock::while_free(|| self.write(false));
+                }
+                (_, Shown::Is(on)) => self.write(!on),
+                _ => {}
+            }
+        }
+    }
+
+    #[derive(Copy, Clone, Debug, PartialEq, Eq)]
+    enum Shown {
+        Unread,
+        /// This device has no such rail.
+        Missing,
+        /// `i2c-1` does not work.
+        Blocked,
+        Is(bool),
+    }
+
+    struct Rails {
+        /// By `Rail as usize`.
+        shown: [Shown; 4],
+        read_at: Option<Instant>,
+        /// A thread reads or switches them.
+        busy: bool,
+    }
+
+    static RAILS: Mutex<Rails> =
+        Mutex::new(Rails { shown: [Shown::Unread; 4], read_at: None, busy: false });
+    static RAILS_DONE: Condvar = Condvar::new();
+    static RAILS_CHANGED: AtomicU64 = AtomicU64::new(0);
+    /// One menu draws several rails.
+    const RAILS_FRESH: Duration = Duration::from_millis(300);
+    /// A switch and a read of all take 5 ms, so most draws show the new values at once.
+    /// On a blocked bus the row says so later.
+    const RAILS_SOON: Duration = Duration::from_millis(40);
+
+    fn rails() -> MutexGuard<'static, Rails> {
+        RAILS.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    fn rails_soon(rails: MutexGuard<'static, Rails>) -> MutexGuard<'static, Rails> {
+        match RAILS_DONE.wait_timeout_while(rails, RAILS_SOON, |r| r.busy) {
+            Ok((rails, _)) => rails,
+            Err(e) => e.into_inner().0,
+        }
+    }
+
+    /// Counts the changes found, so the menu can be drawn again when one comes in.
+    pub fn rails_generation() -> u64 {
+        RAILS_CHANGED.load(Ordering::Relaxed)
+    }
+
+    fn start_rails(rails: &mut Rails, switch: Option<Rail>) {
+        let work = move || {
+            // The LEDs of a blocked bus take many seconds each to read.
+            let blocked = crate::i2c_bus::fault().is_some();
+            if let Some(rail) = switch.filter(|rail| !(blocked && rail.on_i2c())) {
+                rail.switch();
+            }
+            let shown = Rail::ALL.map(|rail| match blocked && rail.on_i2c() {
+                true => Shown::Blocked,
+                false => rail.read(),
+            });
+            let mut rails = self::rails();
+            if rails.shown != shown {
+                RAILS_CHANGED.fetch_add(1, Ordering::Relaxed);
+            }
+            *rails = Rails { shown, read_at: Some(Instant::now()), busy: false };
+            RAILS_DONE.notify_all();
+        };
+        rails.busy = thread::Builder::new().name("rails".into()).spawn(work).is_ok();
     }
 
     fn backlight_dir() -> Option<PathBuf> {
@@ -108,9 +207,38 @@ pub mod cz {
         SAVED.get_or_init(|| Mutex::new(None))
     }
 
+    static BACKLIGHT: OnceLock<crate::watch::Latest<u32>> = OnceLock::new();
+
+    /// The thread that writes the backlight. Its PWM is on the M5IOE1, so a write takes
+    /// seconds when `i2c-1` is blocked.
+    fn backlight_writer() -> &'static crate::watch::Latest<u32> {
+        BACKLIGHT.get_or_init(|| {
+            crate::watch::Latest::spawn(
+                "backlight",
+                ensure_m5ioe1_backlight_off_level,
+                |level: u32| {
+                    if let Some(dir) = backlight_dir() {
+                        write_backlight_now(&dir, level);
+                    }
+                },
+            )
+        })
+    }
+
+    fn backlight_wanted() -> Option<u32> {
+        BACKLIGHT.get()?.pending()
+    }
+
+    /// The panel's level, or the one on its way to it. The driver keeps it in memory, so
+    /// this does not touch the bus.
+    fn backlight_level(dir: &Path) -> Option<u32> {
+        backlight_wanted()
+            .or_else(|| std::fs::read_to_string(dir.join("brightness")).ok()?.trim().parse().ok())
+    }
+
     pub fn backlight_percent() -> Option<u8> {
         let dir = backlight_dir()?;
-        let cur: u32 = std::fs::read_to_string(dir.join("brightness")).ok()?.trim().parse().ok()?;
+        let cur = backlight_level(&dir)?;
         let max: u32 = std::fs::read_to_string(dir.join("max_brightness"))
             .ok()?
             .trim()
@@ -212,14 +340,19 @@ pub mod cz {
         }
     }
 
-    /// Show the user's level `raw_val`, or turn the panel off with 0.
+    /// Show the user's level `raw_val`, or turn the panel off with 0. Does not wait for
+    /// the write.
     fn write_backlight_raw(dir: &Path, raw_val: u32) {
-        ensure_m5ioe1_backlight_off_level();
         let max = std::fs::read_to_string(dir.join("max_brightness"))
             .ok()
             .and_then(|s| s.trim().parse::<u32>().ok())
             .unwrap_or(100);
         let raw_val = if raw_val == 0 { 0 } else { shown_level(raw_val, max, dimmed()) };
+        backlight_writer().set(raw_val);
+    }
+
+    fn write_backlight_now(dir: &Path, raw_val: u32) {
+        ensure_m5ioe1_backlight_off_level();
         if raw_val > 0 {
             let bl_power = dir.join("bl_power");
             if std::fs::read_to_string(&bl_power).ok().is_some_and(|s| s.trim() != "0") {
@@ -419,6 +552,9 @@ pub mod cz {
     /// Whether the ST7789v3 PWM backlight is currently turned off (`brightness == 0`
     /// or `bl_power != 0`). Returns `false` when no sysfs backlight node exists.
     pub fn backlight_is_off() -> bool {
+        if let Some(level) = backlight_wanted() {
+            return level == 0;
+        }
         let Some(dir) = backlight_dir() else { return false };
         let Ok(cur_txt) = std::fs::read_to_string(dir.join("brightness")) else { return false };
         let cur = cur_txt.trim().parse::<u32>().unwrap_or(0);
@@ -432,8 +568,7 @@ pub mod cz {
     /// both in memory and in `$XDG_RUNTIME_DIR/czctl/saved-backlight` across service/OTA restarts.
     pub fn sleep_backlight() -> bool {
         let Some(dir) = backlight_dir() else { return false };
-        let Ok(cur_txt) = std::fs::read_to_string(dir.join("brightness")) else { return false };
-        let cur = cur_txt.trim().parse::<u32>().unwrap_or(0);
+        let Some(cur) = backlight_level(&dir) else { return false };
         if cur > 0 {
             if !dimmed() {
                 persist_saved_backlight(cur);
@@ -443,22 +578,12 @@ pub mod cz {
         true
     }
 
-    pub fn backlight_off() -> bool {
-        let Some(dir) = backlight_dir() else { return false };
-        let read = |name| std::fs::read_to_string(dir.join(name)).ok();
-        read("brightness").is_some_and(|s| s.trim() == "0")
-            || read("bl_power").is_some_and(|s| s.trim() != "0")
-    }
-
     /// Restore the ST7789v3 PWM backlight after sleep, screen lock, or service restart.
     pub fn wake_backlight() -> bool {
-        ensure_m5ioe1_backlight_off_level();
         let Some(dir) = backlight_dir() else { return false };
-        let Ok(cur_txt) = std::fs::read_to_string(dir.join("brightness")) else { return false };
-        let cur = cur_txt.trim().parse::<u32>().unwrap_or(0);
-        let bl_off =
-            std::fs::read_to_string(dir.join("bl_power")).ok().is_some_and(|s| s.trim() != "0");
-        if cur > 0 && !bl_off {
+        backlight_writer(); // its thread sets the off level once
+        let Some(cur) = backlight_level(&dir) else { return false };
+        if !backlight_is_off() {
             return false;
         }
         let max = std::fs::read_to_string(dir.join("max_brightness"))
