@@ -177,6 +177,18 @@ disable_tunnel_boot_daemons() {
     sudo systemctl daemon-reload >/dev/null 2>&1 || true
 }
 
+# meshtasticd has its own package source, and the Cap settings go with it.
+if [ "$*" = meshtasticd ]; then
+    if ! sudo /usr/bin/cz-cap setup meshtastic; then
+        echo
+        echo "$name is not set up."
+        done_wait 1
+    fi
+    echo
+    echo "$name is set up. Start it in Mesh."
+    done_wait 0
+fi
+
 if ! installed "$@"; then
     echo "Installing $name ($*)."
     echo

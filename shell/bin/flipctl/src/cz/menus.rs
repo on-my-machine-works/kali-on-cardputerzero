@@ -814,6 +814,7 @@ pub static PACKAGES: Menu = Menu {
         Row { label: "Ligolo-ng", icon: 55, frames: 1, stat: Stat::Package(8), act: Act::Package(8) },
         Row { label: "Tailscale", icon: 56, frames: 1, stat: Stat::Package(9), act: Act::Package(9) },
         Row { label: "Tor", icon: 57, frames: 1, stat: Stat::Package(10), act: Act::Package(10) },
+        Row { label: "Meshtastic Daemon", icon: 64, frames: 1, stat: Stat::Package(11), act: Act::Package(11) },
         Row { label: "Text Editors", icon: 16, frames: 1, stat: Stat::TextEditor, act: Act::Sub(&EDITORS) },
         Row { label: "Kali Packages", icon: 4, frames: 10, stat: Stat::None, act: Act::FbApp { prog: "/usr/bin/cz-flipper-term", args: &["/usr/bin/cz-kali-pkgs"], check_bin: None } },
     ],

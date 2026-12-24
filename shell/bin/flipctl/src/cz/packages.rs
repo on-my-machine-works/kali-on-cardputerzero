@@ -23,7 +23,7 @@ pub struct Package {
 pub const BROWSER: usize = 0;
 
 /// The rows of the Extra Packages menu, in this order.
-pub const PACKAGES: [Package; 11] = [
+pub const PACKAGES: [Package; 12] = [
     Package { name: "Web Browser", debs: &["chawan"], files: &["/usr/bin/cha"], mb: 7 },
     Package { name: "Man Pages", debs: &["man-db"], files: &["/usr/bin/man"], mb: 9 },
     // The size includes the pages that `cz-pkg` downloads after tealdeer.
@@ -56,6 +56,16 @@ pub const PACKAGES: [Package; 11] = [
         mb: 45,
     },
     Package { name: "Tor", debs: &["tor"], files: &["/usr/bin/tor"], mb: 8 },
+    // `cz-pkg` runs `cz-cap setup meshtastic` for this one, which also writes the Cap file.
+    Package {
+        name: "Meshtastic Daemon",
+        debs: &["meshtasticd"],
+        files: &[
+            "/usr/bin/meshtasticd",
+            "/etc/meshtasticd/config.d/cardputerzero-cap-lora1262.yaml",
+        ],
+        mb: 15,
+    },
 ];
 
 pub fn installed(i: usize) -> bool {
