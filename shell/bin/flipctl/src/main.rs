@@ -4344,6 +4344,7 @@ fn png(
             "kali-wireless" => &menus::KALI_WIRELESS,
             "kali-usb" => &menus::KALI_USB_HW,
             "kali-cli" => &menus::KALI_CLI,
+            "kali-caps" => &menus::KALI_CAPS,
             "desktop" => &menus::DESKTOP,
             "vnc-password" => &menus::VNC_PASSWORD,
             "hardware" | "hw" => &menus::HARDWARE,

@@ -1290,7 +1290,7 @@ pub fn cli(args: &[String]) -> ExitCode {
 #[cfg(feature = "slint")]
 pub fn menu_summary() -> String {
     if super::render_demo::on() {
-        return "OFF".into();
+        return "ops-20261222-1643".into();
     }
     if cz_hub::vault::state() == cz_hub::vault::State::Locked {
         return VAULT_LOCKED_BANNER.into();
