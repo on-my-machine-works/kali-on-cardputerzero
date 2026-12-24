@@ -1082,11 +1082,9 @@ impl Term {
                     self.sb.clear();
                     self.gfx.prune(self.screen_top(), self.cell);
                 } else if mode == 0 {
-                    let c0 = (self.cx + usize::from(self.wrap_pending)).min(cols);
-                    self.clear_region(self.cy, c0, rows - 1, cols - 1);
+                    self.clear_region(self.cy, self.cx, rows - 1, cols - 1);
                 } else if mode == 1 {
-                    let c1 = (self.cx + usize::from(self.wrap_pending)).min(cols - 1);
-                    self.clear_region(0, 0, self.cy, c1);
+                    self.clear_region(0, 0, self.cy, self.cx);
                 } else {
                     // As in kitty, clearing the screen removes the images on it.
                     let t0 = self.screen_top();
@@ -1097,26 +1095,23 @@ impl Term {
             b'K' => {
                 let mode = params.first().copied().unwrap_or(0);
                 let cy = self.cy;
-                let pending = usize::from(self.wrap_pending);
                 if mode == 0 {
-                    let start = self.cx + pending;
-                    if start < cols {
-                        self.clear_region(cy, start, cy, cols - 1);
+                    // Nothing with a wrap pending, as in VTE and kitty: grep and many
+                    // prompts send EL 0 after the text, and a row that is exactly full
+                    // would lose its last character.
+                    if !self.wrap_pending {
+                        self.clear_region(cy, self.cx, cy, cols - 1);
                     }
                 } else if mode == 1 {
-                    let end = (self.cx + pending).min(cols - 1);
-                    self.clear_region(cy, 0, cy, end);
+                    self.clear_region(cy, 0, cy, self.cx);
                 } else {
                     self.clear_region(cy, 0, cy, cols - 1);
                 }
             }
             b'X' => {
+                let end = (self.cx + p0 - 1).min(cols - 1);
                 let cy = self.cy;
-                let start = self.cx + usize::from(self.wrap_pending);
-                let end = (start + p0 - 1).min(cols - 1);
-                if start <= end {
-                    self.clear_region(cy, start, cy, end);
-                }
+                self.clear_region(cy, self.cx, cy, end);
             }
             b'L' => {
                 if self.cy >= self.scroll_top && self.cy <= self.scroll_bot {
@@ -1870,7 +1865,7 @@ mod tests {
     }
 
     #[test]
-    fn erase_in_pending_wrap_treats_cursor_as_after_the_line() {
+    fn el0_in_pending_wrap_keeps_the_last_character() {
         let mut t = Term::new(5, 2);
         t.feed(b"abcde");
         assert!(t.wrap_pending);
@@ -1878,11 +1873,12 @@ mod tests {
         assert_eq!(text(&t, 0), "abcde");
         t.feed(b"\x1b[1K");
         assert_eq!(text(&t, 0), "");
-        t.feed(b"\r\x1b[2Kabcde");
-        t.feed(b"\x1b[J");
-        assert_eq!(text(&t, 0), "abcde");
-        t.feed(b"\x1b[1X");
-        assert_eq!(text(&t, 0), "abcde");
+        // ED and ECH follow STD-070: they erase the last column.
+        for erase in ["\x1b[J", "\x1b[1X"] {
+            t.feed(b"\r\x1b[2Kabcde");
+            t.feed(erase.as_bytes());
+            assert_eq!(text(&t, 0), "abcd", "{erase:?}");
+        }
     }
 
     #[test]

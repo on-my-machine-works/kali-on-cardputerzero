@@ -113,7 +113,6 @@ fn the_presets_are_the_grids_the_screen_can_have() {
 /// and TUIs end a line with it, so each row that is exactly full would lose its last
 /// character. With 45 or 53 columns that is common, so this terminal follows VTE and kitty.
 #[test]
-#[ignore = "BUG(wrap): EL 0 erases the last column with a wrap pending, term.rs:1085"]
 fn el0_with_a_wrap_pending_does_nothing() {
     changes_nothing("\x1b[K");
     changes_nothing("\x1b[0K");
@@ -1131,7 +1130,6 @@ fn el0_ends_the_soft_wrap_of_the_row() {
 /// Issue #15: `dst` writes its prompt, fills the row and sends EL 0. The character just
 /// typed must show.
 #[test]
-#[ignore = "BUG(wrap): EL 0 erases the last column with a wrap pending, term.rs:1085"]
 fn dst_shows_the_last_character_of_a_full_prompt() {
     let mut t = Term::new(53, 12);
     let typed = line(51);
@@ -1142,7 +1140,6 @@ fn dst_shows_the_last_character_of_a_full_prompt() {
 /// GNU grep `--color` sends EL 0 after each SGR. A match that ends in the last column must
 /// keep its last character, and the text after it goes on in the next row.
 #[test]
-#[ignore = "BUG(wrap): EL 0 erases the last column with a wrap pending, term.rs:1085"]
 fn grep_shows_a_match_that_ends_in_the_last_column() {
     let mut t = Term::new(53, 12);
     let before = "x".repeat(48);
