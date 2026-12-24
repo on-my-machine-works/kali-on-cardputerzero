@@ -632,7 +632,7 @@ impl Idle {
         let mut idle = Self::default();
         idle.read_identity();
         idle.refresh_sensors();
-        idle.power_mw = charger_power_mw();
+        idle.power_mw = power_soon();
         idle.refresh_links();
         idle
     }
@@ -756,6 +756,12 @@ pub fn charger_power_mw() -> Option<i32> {
         return Some(quantize_10mw(((i * v) / 1_000_000_000) as i32));
     }
     crate::battery::num("power_avg").map(|uw| quantize_10mw((uw / 1_000) as i32))
+}
+
+/// [`charger_power_mw`] for the render loop: two reads of the gauge take 2 ms, and on a
+/// blocked bus seconds. The idle screen's watch brings a value that comes later.
+pub fn power_soon() -> Option<i32> {
+    crate::watch::soon(Duration::from_millis(50), charger_power_mw).flatten()
 }
 
 /// The bq257xx driver's fixed supply name.

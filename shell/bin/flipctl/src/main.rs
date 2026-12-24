@@ -7779,7 +7779,7 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
         }
         if just_woke_lcd && screen.get_screen() == Screen::Idle {
             idle.refresh_sensors();
-            idle.power_mw = flipper_ui::status::charger_power_mw();
+            idle.power_mw = flipper_ui::status::power_soon();
             idle.refresh_links();
             link_scroll = apply_idle(&screen, &idle, link_scroll);
             sensor_poll = Instant::now();
@@ -8546,7 +8546,7 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
                 }
                 if was_asleep && cur_screen == Screen::Idle {
                     idle.refresh_sensors();
-                    idle.power_mw = flipper_ui::status::charger_power_mw();
+                    idle.power_mw = flipper_ui::status::power_soon();
                     idle.refresh_links();
                     link_scroll = apply_idle(&screen, &idle, link_scroll);
                     sensor_poll = Instant::now();

@@ -10,12 +10,19 @@
 //! own poll or half a second after the charger reports one. Between those the
 //! numbers stand still. The one read of the gauge is at startup, through its
 //! `uevent` file, which costs what one announcement does.
+//!
+//! On the CardputerZero a Cap can block the gauge's bus. A read then takes seconds, or
+//! gives zeros that look like an empty pack, so every read is off the caller's thread
+//! and a snapshot like that is dropped (see [`judge`]).
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{mpsc, Arc, Mutex, OnceLock};
 use std::thread;
+use std::time::Duration;
 
+use crate::i2c_bus::Fault;
 use crate::netlink::Socket;
 
 /// `NETLINK_KOBJECT_UEVENT`, and its one group: the kernel's own broadcast.
@@ -33,7 +40,7 @@ fn cell() -> &'static Mutex<Option<Arc<Props>>> {
 }
 
 /// The pack's last snapshot, or None with no gauge. The first call starts the
-/// listener and reads the gauge once.
+/// listener, which reads the gauge once.
 pub fn latest() -> Option<Arc<Props>> {
     static STARTED: OnceLock<()> = OnceLock::new();
     STARTED.get_or_init(start);
@@ -46,20 +53,30 @@ pub fn latest() -> Option<Arc<Props>> {
 pub fn refresh() -> Option<Arc<Props>> {
     static STARTED: OnceLock<()> = OnceLock::new();
     STARTED.get_or_init(start);
-    let fresh = read_pack();
-    if fresh.is_some() {
-        store(fresh);
+    if let Some(fresh) = read_pack() {
+        take(fresh, false);
     }
     cell().lock().ok()?.clone()
 }
 
 /// A read of `capacity` makes the bq27xxx driver, which polls every 360 s, refresh its
-/// cache and announce a change.
+/// cache and announce a change. On a thread, and one at a time: the driver asks the
+/// chip in the caller's.
 pub fn touch_cache() {
     static STARTED: OnceLock<()> = OnceLock::new();
+    static TOUCHING: AtomicBool = AtomicBool::new(false);
     STARTED.get_or_init(start);
-    if let Some(dir) = pack_dir() {
-        let _ = std::fs::read_to_string(dir.join("capacity"));
+    if TOUCHING.swap(true, Ordering::AcqRel) {
+        return;
+    }
+    let touch = || {
+        if let Some(dir) = pack_dir() {
+            let _ = std::fs::read_to_string(dir.join("capacity"));
+        }
+        TOUCHING.store(false, Ordering::Release);
+    };
+    if thread::Builder::new().name("touch-battery".into()).spawn(touch).is_err() {
+        TOUCHING.store(false, Ordering::Release);
     }
 }
 
@@ -79,18 +96,99 @@ fn store(props: Option<Props>) {
     }
 }
 
-fn start() {
-    // Subscribed before the gauge is read, so an announcement in between is not lost.
-    let socket = Socket::subscribe(KOBJECT_UEVENT, UEVENT_KERNEL);
-    store(read_pack());
-    let socket = match socket {
-        Ok(socket) => socket,
-        Err(e) => {
-            eprintln!("battery        no uevents, not following: {e}");
-            return;
+#[derive(Debug, PartialEq)]
+enum Verdict {
+    Keep,
+    /// Empty at once: true only if the gauge still says so when it is asked again.
+    Again,
+    Drop(String),
+}
+
+/// Whether a snapshot can be the pack's. With the bus's data line held low the gauge
+/// reads as an empty pack at 0 V, and with the clock held low as one with no charge
+/// level. A pack at 0 % still has a voltage.
+fn judge(
+    last: Option<&Props>,
+    fresh: &Props,
+    asked_again: bool,
+    bus: impl FnOnce() -> Option<Fault>,
+) -> Verdict {
+    let num = |props: &Props, name: &str| props.get(name)?.parse::<i64>().ok();
+    let no_voltage = num(fresh, "voltage_now") == Some(0);
+    let level = num(fresh, "capacity");
+    if !no_voltage && level.is_some_and(|level| level > 0) {
+        return Verdict::Keep;
+    }
+    if let Some(fault) = bus() {
+        return Verdict::Drop(fault.to_string());
+    }
+    if no_voltage {
+        return Verdict::Drop("the gauge says 0 V".into());
+    }
+    // The driver keeps its last answer for 5 s, so for as long after a fault.
+    let was = last.and_then(|last| num(last, "capacity"));
+    match level {
+        Some(_) if !asked_again && was.is_some_and(|was| was > 5) => Verdict::Again,
+        _ => Verdict::Keep,
+    }
+}
+
+/// Keep `fresh` in place of the last snapshot unless it cannot be true. False: ask the
+/// gauge again.
+fn take(fresh: Props, asked_again: bool) -> bool {
+    static DROPPED: Mutex<Option<String>> = Mutex::new(None);
+    let last = cell().lock().ok().and_then(|held| held.clone());
+    let verdict = judge(last.as_deref(), &fresh, asked_again, crate::i2c_bus::fault);
+    let why = match verdict {
+        Verdict::Again => return false,
+        Verdict::Keep => {
+            store(Some(fresh));
+            None
         }
+        Verdict::Drop(why) => Some(why),
     };
+    // Said once, however many readings follow.
+    let mut dropped = DROPPED.lock().unwrap_or_else(|e| e.into_inner());
+    if *dropped != why {
+        match &why {
+            Some(why) => eprintln!("battery        reading dropped, last one kept: {why}"),
+            None => eprintln!("battery        readings are good again"),
+        }
+        *dropped = why;
+    }
+    true
+}
+
+/// [`take`], and the second question to the gauge. Only on the listener's thread.
+fn take_or_ask_again(fresh: Props) {
+    if take(fresh, false) {
+        return;
+    }
+    thread::sleep(Duration::from_secs(6));
+    if let Some(fresh) = read_pack() {
+        take(fresh, true);
+    }
+}
+
+/// How long the first call waits for the gauge, which takes about 20 ms.
+const FIRST_READ: Duration = Duration::from_millis(200);
+
+fn start() {
+    let (read, first) = mpsc::channel::<()>();
     let spawned = thread::Builder::new().name("watch-battery".into()).spawn(move || {
+        // Subscribed before the gauge is read, so an announcement in between is not lost.
+        let socket = Socket::subscribe(KOBJECT_UEVENT, UEVENT_KERNEL);
+        if let Some(fresh) = read_pack() {
+            take(fresh, false);
+        }
+        drop(read);
+        let socket = match socket {
+            Ok(socket) => socket,
+            Err(e) => {
+                eprintln!("battery        no uevents, not following: {e}");
+                return;
+            }
+        };
         let mut buf = vec![0u8; 8192];
         loop {
             let got = match socket.recv(&mut buf) {
@@ -102,14 +200,16 @@ fn start() {
                 Err(_) => return,
             };
             match pack_event(&buf[..got]) {
-                Some(Event::Changed(props)) => store(Some(props)),
+                Some(Event::Changed(props)) => take_or_ask_again(props),
                 Some(Event::Removed) => store(None),
                 None => {}
             }
         }
     });
-    if let Err(e) = spawned {
-        eprintln!("battery        no thread, not following: {e}");
+    match spawned {
+        // An answer or the end of the read, whichever is first.
+        Ok(_) => drop(first.recv_timeout(FIRST_READ)),
+        Err(e) => eprintln!("battery        no thread, not following: {e}"),
     }
 }
 
@@ -226,6 +326,48 @@ mod tests {
         assert_eq!(pack_event(&typec), None);
         let gone = event(&["ACTION=remove", "SUBSYSTEM=power_supply", "POWER_SUPPLY_TYPE=Battery"]);
         assert_eq!(pack_event(&gone), Some(Event::Removed));
+    }
+
+    fn snapshot(fields: &[(&str, &str)]) -> Props {
+        fields.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect()
+    }
+
+    #[test]
+    fn zeros_from_a_blocked_bus_are_not_an_empty_pack() {
+        let last = snapshot(&[("capacity", "87"), ("voltage_now", "3900000")]);
+        let zeros = snapshot(&[("capacity", "0"), ("voltage_now", "0"), ("temp", "-2731")]);
+        let drop = |why: &str| Verdict::Drop(why.into());
+        let sda = || Some(Fault::Sda);
+        assert_eq!(judge(Some(&last), &zeros, false, sda), drop("i2c-1 SDA held low"));
+        assert_eq!(judge(None, &zeros, true, sda), drop("i2c-1 SDA held low"));
+        // The bus was freed after the read.
+        assert_eq!(judge(Some(&last), &zeros, true, || None), drop("the gauge says 0 V"));
+        // The level is still the driver's, the voltage is not.
+        let half = snapshot(&[("capacity", "87"), ("voltage_now", "0")]);
+        assert_eq!(judge(Some(&last), &half, false, sda), drop("i2c-1 SDA held low"));
+        // With the clock held low the driver leaves out what it could not read.
+        let none = snapshot(&[("status", "Discharging")]);
+        let scl = judge(Some(&last), &none, false, || Some(Fault::Scl));
+        assert_eq!(scl, drop("i2c-1 SCL stuck / timeout"));
+    }
+
+    #[test]
+    fn a_low_pack_is_believed() {
+        let never = || panic!("a plain reading costs no look at the bus");
+        let low = snapshot(&[("capacity", "4"), ("voltage_now", "3300000")]);
+        assert_eq!(judge(None, &low, false, never), Verdict::Keep);
+
+        let empty = snapshot(&[("capacity", "0"), ("voltage_now", "3100000")]);
+        let ok = || None;
+        assert_eq!(judge(Some(&low), &empty, false, ok), Verdict::Keep, "from 4 % to 0 %");
+        assert_eq!(judge(None, &empty, false, ok), Verdict::Keep);
+        // From 87 % to 0 % only when the gauge says it twice.
+        let last = snapshot(&[("capacity", "87"), ("voltage_now", "3900000")]);
+        assert_eq!(judge(Some(&last), &empty, false, ok), Verdict::Again);
+        assert_eq!(judge(Some(&last), &empty, true, ok), Verdict::Keep);
+        // A gauge that has no level or no voltage to say.
+        let other = snapshot(&[("status", "Full")]);
+        assert_eq!(judge(None, &other, false, ok), Verdict::Keep);
     }
 
     #[test]
