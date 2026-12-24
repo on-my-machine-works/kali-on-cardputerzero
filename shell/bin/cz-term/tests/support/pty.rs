@@ -62,6 +62,7 @@ mod sys {
             Some(got)
         }
 
+        #[cfg(test)]
         pub fn write(&mut self, data: &[u8]) {
             self.tx.push(data);
             self.flush();
