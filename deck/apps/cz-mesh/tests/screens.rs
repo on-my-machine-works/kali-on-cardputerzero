@@ -119,10 +119,8 @@ fn mesh_progressive_chat_nodes_pipe_and_shots() {
         assert_eq!(app.inspect(|m| m.view()).unwrap(), View::TxConfirm);
         save("5c_region_confirm");
         shot::press(w, DeckKey::Soft(0));
-        for _ in 0..7 {
-            shot::press(w, DeckKey::Down);
-        }
-        save("5d_region_uk");
+        shot::press(w, DeckKey::Up);
+        save("5d_region_eu_uk");
         shot::press(w, DeckKey::Soft(4));
         shot::press(w, DeckKey::Soft(4));
         assert_eq!(app.inspect(|m| m.view()).unwrap(), View::Region);

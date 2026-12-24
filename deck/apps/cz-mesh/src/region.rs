@@ -31,9 +31,9 @@ impl Region {
     }
 }
 
-/// The regions that the app offers. Meshtastic has no region of its own for the UK, which uses the
-/// European one.
-pub const REGIONS: [Region; 10] = [
+/// The regions that the app offers, each with a code of its own, so the node reads back what a
+/// person chose. Meshtastic has no code for the UK, which uses the European one.
+pub const REGIONS: [Region; 9] = [
     Region {
         name: "US",
         code: 1,
@@ -44,7 +44,7 @@ pub const REGIONS: [Region; 10] = [
         name: "EU_868",
         code: 3,
         band: "869.4-869.65",
-        place: "Europe",
+        place: "EU / UK 868 MHz",
     },
     Region {
         name: "EU_433",
@@ -87,12 +87,6 @@ pub const REGIONS: [Region; 10] = [
         code: 10,
         band: "865-867",
         place: "India",
-    },
-    Region {
-        name: "UK_868",
-        code: 3,
-        band: "869.4-869.65",
-        place: "UK, sets EU_868",
     },
 ];
 
@@ -356,16 +350,11 @@ mod tests {
             ("KR", 7),
             ("TW", 8),
             ("IN", 10),
-            ("UK_868", 3),
         ];
         assert_eq!(REGIONS.map(|r| (r.name, r.code)), expected);
         for r in &REGIONS {
-            let upstream = name(r.code);
-            assert!(
-                upstream == r.name || (r.name, upstream.as_str()) == ("UK_868", "EU_868"),
-                "{}: {upstream}",
-                r.name
-            );
+            assert_eq!(name(r.code), r.name, "the node reads back what was set");
+            assert_eq!(REGIONS.iter().filter(|o| o.code == r.code).count(), 1);
         }
         assert_eq!(
             (name(0), name(9), name(26)),
