@@ -44,7 +44,7 @@ echo "[2/4] Compiling czctl, kali-usb-deck, cz-term, Deck Suite & Flipper Zero U
     CFLAGS="${CFLAGS:-} -march=armv8-a+crc" \
     CXXFLAGS="${CXXFLAGS:-} -march=armv8-a+crc" \
     RUSTFLAGS="${RUSTFLAGS:-} -C target-cpu=cortex-a53 -C target-feature=-lse,-aes,-sha2,-sha3,-sm4,+crc" \
-        cargo build --release "${CARGO_TARGET_ARGS[@]}" \
+        cargo build --release --locked "${CARGO_TARGET_ARGS[@]}" \
             -p flipctl --features flipctl/device,flipctl/slint,flipctl/remote,flipctl/wayland \
             -p kali-usb-deck \
             -p cz-term
@@ -66,7 +66,7 @@ UNLEASHED_CACHE="${CZ_UNLEASHED_CACHE_DIR:-$REPO_ROOT/cache/unleashed}"
     cd "$UNLEASHED_SRC"
     CARGO_PROFILE_RELEASE_DEBUG=0 \
     RUSTFLAGS="${RUSTFLAGS:-} -C target-cpu=cortex-a53 -C target-feature=-lse,-aes,-sha2,-sha3,-sm4,+crc -C link-arg=-Wl,-z,relro,-z,now" \
-        cargo build --release "${CARGO_TARGET_ARGS[@]}"
+        cargo build --release --locked "${CARGO_TARGET_ARGS[@]}"
 )
 CZ_UNLEASHED_CACHE_DIR="$UNLEASHED_CACHE" "$UNLEASHED_SRC/tools/build-qemu.sh" "$UNLEASHED_CACHE/prebuilt"
 
