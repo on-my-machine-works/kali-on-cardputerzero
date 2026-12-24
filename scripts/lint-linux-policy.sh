@@ -39,7 +39,6 @@ bad_local_bin="$(grep -rn '/usr/local/bin/cz-' shell/bin shell/crates overlays s
     | grep -v '^scripts/build-ota-bundle\.sh:.*cz-wifiscan' \
     | grep -v '^scripts/build-ota-bundle\.sh:.*cz-pktsniff' \
     | grep -v '^scripts/test-live-device\.py:' \
-    | grep -v '^scripts/cz-badusb:.*else "/usr/local/bin/cz-flipper-gadget"' \
     | grep -v '^scripts/cz-usb-gadget:' \
     | grep -v '^scripts/cz-ota:.*cz-stealth apply' \
     || true)"
