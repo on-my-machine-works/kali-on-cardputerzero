@@ -1,7 +1,7 @@
 MIT License
 
 Copyright (c) 2026 On My Machine Works
-Portions of shell/ and overlays/btrfs-tools/ Copyright (c) 2026 Flipper Devices (see shell/LICENSE, shell/REUSE.toml, and overlays/btrfs-tools/LICENSE; compiled Slint UI binaries are distributed under GPL-3.0-only, HaxrCorp 4090 font glyphs under CC-BY-SA-3.0, ProFont under MIT in src/fonts/LICENSE-ProFont.txt, and flipper-bls.sh under LGPL-2.1-or-later)
+Portions of shell/ Copyright (c) 2026 Flipper Devices (see shell/LICENSE, shell/REUSE.toml, and docs/licenses.md; exceptions include src/powerfail_suo.c under GPL-2.0, emulation/cz-unleashed/qemu-flipper/ under BSD-3-Clause, compiled Slint UI binaries under GPL-3.0-only, HaxrCorp 4090 font glyphs under CC-BY-SA-3.0, helvb08 font glyphs under X11/Adobe-DEC, Busy9px and ProFont under MIT, Web KVM noVNC core under MPL-2.0, and third-party icons in shell/crates/flipper-ui/assets/icons/NOTICE.md)
 
 Permission is hereby granted, free of charge, to any person obtaining a copy
 of this software and associated documentation files (the "Software"), to deal

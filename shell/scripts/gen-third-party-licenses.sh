@@ -1,5 +1,5 @@
 #!/bin/sh
-# Regenerate THIRD-PARTY-LICENSES.md from the current Cargo.lock.
+# Regenerate THIRD-PARTY-LICENSES.md in shell/, deck/, and emulation/cz-unleashed/.
 #
 # Run this whenever dependencies change. Requires `cargo-about`:
 #     cargo install cargo-about --features cli
@@ -23,4 +23,12 @@ fi
 cargo about generate --fail --workspace \
     --features flipctl/device,flipctl/slint,flipctl/remote,flipctl/wayland \
     -c about.toml about.hbs -o THIRD-PARTY-LICENSES.md
-echo "wrote THIRD-PARTY-LICENSES.md"
+echo "wrote shell/THIRD-PARTY-LICENSES.md"
+
+cd ../deck
+cargo about generate --fail --workspace \
+    -c ../shell/about.toml about.hbs -o THIRD-PARTY-LICENSES.md
+echo "wrote deck/THIRD-PARTY-LICENSES.md"
+
+cd ../emulation/cz-unleashed
+python3 tools/gen-third-party-licenses.py

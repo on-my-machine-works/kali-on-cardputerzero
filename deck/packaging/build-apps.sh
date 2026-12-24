@@ -307,11 +307,41 @@ for a in "${apps[@]}"; do
     # shellcheck disable=SC2206
     apt_list=($apt)
     appdir=$OUT/$a/AppDir
+    doc=$appdir/usr/share/doc/$a
+    shell=$HERE/../shell
     rm -rf "$OUT/$a"
-    mkdir -p "$appdir/usr/bin"
+    mkdir -p "$appdir/usr/bin" "$doc"
     install -m 0755 "$bindir/$a" "$appdir/usr/bin/$a"
     "$strip_tool" --strip-unneeded "$appdir/usr/bin/$a"
     write_icon_png "$a" "$appdir/icon.png"
+
+    install -m 0644 "$HERE/../LICENSE" "$doc/LICENSE"
+    install -m 0644 "$HERE/THIRD-PARTY-LICENSES.md" "$doc/THIRD-PARTY-LICENSES.md"
+    install -m 0644 "$shell/crates/flipper-ui/assets/icons/NOTICE.md" "$doc/NOTICE-icons.md"
+    install -m 0644 "$shell/LICENSES/CC-BY-SA-4.0.txt" "$doc/LICENSE-CC-BY-SA-4.0.txt"
+    install -m 0644 "$shell/third_party/flipctl-fonts/HaxrCorp4090-FlipCTL/LICENSE" \
+        "$doc/LICENSE-HaxrCorp4090-CC-BY-SA-3.0.txt"
+    install -m 0644 "$shell/third_party/flipctl-fonts/Busy9px-FlipCTL/LICENSE" \
+        "$doc/LICENSE-Busy9px-MIT.txt"
+    cat > "$doc/copyright" <<EOF
+$a ($name)
+Source: https://github.com/on-my-machine-works/kali-on-cardputerzero (deck/apps/$a)
+
+- Source code: MIT License (see LICENSE)
+- Compiled binary: GPL-3.0-only, because it links Slint (see /usr/share/common-licenses/GPL-3)
+- AppImage type2-runtime: MIT License (https://github.com/AppImage/type2-runtime, which also has the source and build instructions). It contains:
+  - libfuse: LGPL-2.1 (https://github.com/libfuse/libfuse; see /usr/share/common-licenses/LGPL-2.1)
+  - musl libc: MIT License (https://musl.libc.org)
+  - mimalloc: MIT License (https://github.com/microsoft/mimalloc)
+  - squashfuse: BSD-2-Clause (https://github.com/vasi/squashfuse)
+  - libzstd: BSD-3-Clause (https://github.com/facebook/zstd)
+  - zlib: zlib License (https://zlib.net)
+- Rust crates in the deck workspace (superset of $a): see THIRD-PARTY-LICENSES.md
+- HaxrCorp 4090 font: CC-BY-SA-3.0 (sahwar and Flipper Devices; see LICENSE-HaxrCorp4090-CC-BY-SA-3.0.txt)
+- Busy9px font: MIT License (Yana Odobesku, Lunev Mikhail, and Flipper Devices; see LICENSE-Busy9px-MIT.txt)
+- Born2bSportyV2 font: The Unlicense (JapanYoshi and Flipper Devices)
+- Icons: see NOTICE-icons.md
+EOF
 
     cat > "$appdir/AppRun" <<EOF
 #!/bin/sh

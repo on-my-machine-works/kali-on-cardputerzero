@@ -1,0 +1,35 @@
+# Third-party licenses of the Deck apps
+
+The programs in the `deck/` workspace use the Rust crates in the list below (resolved for `aarch64-unknown-linux-gnu`, including compile-time build and macro crates, excluding dev-dependencies):
+
+- `cz-deck` and the standalone `cz-radio` package also link the [Slint](https://slint.dev) toolkit under the GNU General Public License v3.0. We have no other Slint license. Thus **each Slint GUI binary as a whole is `GPL-3.0-only`**.
+- `cz-cap`, `cz-wardrive-mon`, `cz-timesync`, and `cz-mesh-pipe` do not link Slint. They are `MIT`.
+- Standalone single-app packages (`cz-radio.deb` and `.fap.AppImage` bundles) include this workspace notice file. It lists every crate in `deck/`, which is a superset of the crates in any single app binary.
+
+The source code in `deck/` is `MIT`.
+
+Some parts are not crates, so the list does not include them:
+
+- **SQLite**: `libsqlite3-sys` compiles the [SQLite](https://www.sqlite.org/copyright.html) source into `cz-deck` (for Net Map). SQLite is in the public domain.
+- **Fonts and icons**: they come from `shell/third_party/flipctl-fonts` and `shell/crates/flipper-ui/assets/icons`. `docs/licenses.md` gives their licenses.
+
+`shell/scripts/gen-third-party-licenses.sh` makes this file from `deck/Cargo.lock`. Do not edit it by hand.
+
+{{#each overview}}
+- **{{{name}}}**: {{count}} crate(s)
+{{/each}}
+
+{{#each licenses}}
+--------------------------------------------------------------------------------
+
+## {{{name}}} ({{{id}}})
+
+Used by:
+{{#each used_by}}
+  * {{{crate.name}}} {{{crate.version}}} ({{#if crate.repository}}{{{crate.repository}}}{{else}}https://crates.io/crates/{{{crate.name}}}{{/if}})
+{{/each}}
+
+```
+{{{text}}}
+```
+{{/each}}

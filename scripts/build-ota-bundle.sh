@@ -263,12 +263,7 @@ install -m 644 "$REPO_ROOT/overlays/desktop/earlyoom.default" "$PAYLOAD/etc/defa
 install -m 644 "$REPO_ROOT/overlays/desktop/cz-tiling-tutorial.desktop" "$PAYLOAD/usr/share/applications/cz-tiling-tutorial.desktop"
 install -m 644 "$REPO_ROOT/overlays/rootfs/usr/share/czctl/assets/emblem-kali.png" \
     "$PAYLOAD/usr/share/czctl/assets/emblem-kali.png"
-install -m 644 "$REPO_ROOT/overlays/rootfs/usr/share/doc/czctl/copyright" \
-    "$PAYLOAD/usr/share/doc/czctl/copyright"
-install -m 644 "$REPO_ROOT/shell/LICENSES/CC-BY-SA-4.0.txt" \
-    "$PAYLOAD/usr/share/doc/czctl/LICENSE-CC-BY-SA-4.0.txt"
-install -m 644 "$REPO_ROOT/shell/crates/flipper-ui/assets/icons/NOTICE.md" \
-    "$PAYLOAD/usr/share/doc/czctl/NOTICE-icons.md"
+"$REPO_ROOT/scripts/install-notices.sh" "$PAYLOAD/usr/share/doc/czctl"
 python3 "$REPO_ROOT/scripts/gen-kali-splash.py" \
     --emblem "$REPO_ROOT/overlays/rootfs/usr/share/czctl/assets/emblem-kali.png" \
     --bmp "$PAYLOAD/usr/share/czctl/assets/splash.bmp" \
@@ -419,7 +414,12 @@ mkdir -p "$PAYLOAD/opt/rpi-libcamera"
 for cdeb in "$CAM_CACHE_DIR/"*.deb; do
     [[ -f "$cdeb" ]] && dpkg-deb -x "$cdeb" "$PAYLOAD/opt/rpi-libcamera"
 done
-rm -rf "$PAYLOAD/opt/rpi-libcamera/usr/share/doc" "$PAYLOAD/opt/rpi-libcamera/usr/share/lintian" "$PAYLOAD/opt/rpi-libcamera/usr/share/locale"
+if [[ -d "$PAYLOAD/opt/rpi-libcamera/usr/share/doc" ]]; then
+    find "$PAYLOAD/opt/rpi-libcamera/usr/share/doc" -type f ! -name copyright -delete
+    find "$PAYLOAD/opt/rpi-libcamera/usr/share/doc" -xtype l -delete
+    find "$PAYLOAD/opt/rpi-libcamera/usr/share/doc" -depth -type d -empty -delete
+fi
+rm -rf "$PAYLOAD/opt/rpi-libcamera/usr/share/lintian" "$PAYLOAD/opt/rpi-libcamera/usr/share/locale"
 
 CAM_UNPACK="$STAGE_TMP/cam-app-unpack"
 mkdir -p "$CAM_UNPACK"

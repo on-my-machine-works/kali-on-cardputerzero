@@ -16,6 +16,7 @@ on:
       - 'emulation/**'
       - 'overlays/apps/System/terminal.fap.sh'
       - 'overlays/payloads/tv-universal.ir'
+      - 'scripts/ci/check_crate_notices.py'
       - 'scripts/cz-tunnel'
       - 'src/**'
       - '.github/workflows/rust.yml'
@@ -26,6 +27,7 @@ on:
       - 'emulation/**'
       - 'overlays/apps/System/terminal.fap.sh'
       - 'overlays/payloads/tv-universal.ir'
+      - 'scripts/ci/check_crate_notices.py'
       - 'scripts/cz-tunnel'
       - 'src/**'
       - '.github/workflows/rust.yml'
@@ -86,6 +88,9 @@ jobs:
         working-directory: shell
         run: cargo fmt --check
 
+      - name: License notices list every crate
+        run: python3 -I scripts/ci/check_crate_notices.py shell
+
       - name: Web KVM keyboard shortcuts
         run: node --test shell/crates/flipper-ui/tests/remote-keyboard.test.mjs
 
@@ -132,6 +137,9 @@ jobs:
           workspaces: deck
           save-if: ${{ github.ref == 'refs/heads/main' }}
 
+      - name: License notices list every crate
+        run: python3 -I scripts/ci/check_crate_notices.py deck
+
       # Run from the repo root, as the release build does: deck/.cargo/config.toml
       # sets a cross linker meant for x86_64 hosts, which a native arm64 runner lacks.
       - name: Tests (recorded fixtures)
@@ -160,6 +168,9 @@ jobs:
         with:
           workspaces: emulation/cz-unleashed
           save-if: ${{ github.ref == 'refs/heads/main' }}
+
+      - name: License notices list every crate
+        run: python3 -I scripts/ci/check_crate_notices.py unleashed
 
       - name: Tests
         run: cargo test --manifest-path emulation/cz-unleashed/Cargo.toml --locked

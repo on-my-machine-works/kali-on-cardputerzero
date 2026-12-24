@@ -1,19 +1,23 @@
 # Third-party licenses
 
-The shell's binaries (`czctl`, `kali-usb-deck` and `cz-term`) statically link
-the Rust crates listed below. Our own source is MIT-licensed, but because
-`czctl` and `kali-usb-deck` link the [Slint](https://slint.dev) GUI toolkit
-under the GNU General Public License v3.0 (we hold no separate Slint license
-agreement), **those two distributed binaries as a whole are licensed under
-GPL-3.0-only**. `cz-term` does not link Slint. All sources remain publicly
-buildable.
+The shell binaries (`czctl`, `kali-usb-deck`, and `cz-term`) use the Rust crates
+listed below (resolved for `aarch64-unknown-linux-gnu`, including compile-time
+build and macro crates, excluding dev-dependencies). Our own source is
+MIT-licensed, but because `czctl` and `kali-usb-deck` link the
+[Slint](https://slint.dev) GUI toolkit under the GNU General Public License v3.0
+(we hold no separate Slint license agreement), **those two distributed binaries
+as a whole are licensed under GPL-3.0-only**. `cz-term` does not link Slint and
+is `MIT`. All sources remain publicly buildable.
 
-The panel's three pixel fonts and its icon assets are not crates and are not
-covered in the crate list below: the fonts live in `third_party/flipctl-fonts`
-(HaxrCorp 4090 is CC BY-SA 3.0), and the icons in `crates/flipper-ui/assets/icons`
-combine `flipctl` (`MIT`), `flipperone-mcu-firmware` (`CC-BY-SA-4.0`),
-`flipperzero-firmware` (`GPL-3.0-only`), `pixelarticons` (`MIT`), and
-first-party (`MIT`) glyphs as listed in `crates/flipper-ui/assets/icons/NOTICE.md`.
+The panel's pixel fonts and icon assets are not crates and are not covered in
+the crate list below: the embedded fonts live in `third_party/flipctl-fonts`
+(`HaxrCorp 4090` is `CC-BY-SA-3.0`, `Busy9px` is `MIT`, and `Born2bSportyV2` is
+`Unlicense`, while `helvb08` under `X11 / Adobe-DEC` is in the source tree only
+and is not used by these binaries) and `bin/cz-term/fonts` (`ProFont` is `MIT`),
+and the icons in `crates/flipper-ui/assets/icons` combine `flipctl` (`MIT`),
+`flipperone-mcu-firmware` (`CC-BY-SA-4.0`), `flipperzero-firmware`
+(`GPL-3.0-only`), `pixelarticons` (`MIT`), and first-party (`MIT`) glyphs as
+listed in `crates/flipper-ui/assets/icons/NOTICE.md`.
 
 This file is generated from `Cargo.lock` by `scripts/gen-third-party-licenses.sh`.
 Do not edit it by hand.

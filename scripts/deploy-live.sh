@@ -148,10 +148,7 @@ CZREL
 
 cp -a "$REPO_ROOT/overlays/rootfs" "$TMP_BUNDLE/rootfs-overlay"
 find "$TMP_BUNDLE/rootfs-overlay" \( -name '__pycache__' -o -name '*.pyc' \) -prune -exec rm -rf {} +
-install -m 644 "$REPO_ROOT/shell/LICENSES/CC-BY-SA-4.0.txt" \
-    "$TMP_BUNDLE/rootfs-overlay/usr/share/doc/czctl/LICENSE-CC-BY-SA-4.0.txt"
-install -m 644 "$REPO_ROOT/shell/crates/flipper-ui/assets/icons/NOTICE.md" \
-    "$TMP_BUNDLE/rootfs-overlay/usr/share/doc/czctl/NOTICE-icons.md"
+"$REPO_ROOT/scripts/install-notices.sh" "$TMP_BUNDLE/rootfs-overlay/usr/share/doc/czctl"
 cp -a "$REPO_ROOT/overlays/defaults" "$TMP_BUNDLE/defaults-overlay"
 cp -a "$REPO_ROOT/overlays/etc/sudoers.d/czctl-helpers" "$TMP_BUNDLE/etc/sudoers.d/czctl-helpers"
 for s in cz-kali-menu cz-kali-pkgs cz-usb-gadget cz-flipper-gadget cz-badusb cz-ui-mode cz-hw-status cz-hdmi-hotplug cz-desktop-session cz-desktop-ctl cz-desktop-bar cz-desktop-deps cz-tiling-tutorial gen-kali-wallpaper.py cz-stealth cz-share cz-tunnel px cz-ota cz-cap-uart monstart monstop cz-ov cz-term80 cz-keyboard-layout cz-browser cz-pkg cz-camera cz-session cz-harden cz-vault; do
@@ -528,9 +525,7 @@ install -m 644 etc/default/earlyoom /etc/default/earlyoom
 install -m 644 -o 0 -g 0 usr/share/applications/cz-tiling-tutorial.desktop /usr/share/applications/cz-tiling-tutorial.desktop
 install -m 644 rootfs-overlay/usr/share/czctl/assets/emblem-kali.png /usr/share/czctl/assets/emblem-kali.png
 install -d -m 755 /usr/share/doc/czctl
-install -m 644 rootfs-overlay/usr/share/doc/czctl/copyright /usr/share/doc/czctl/copyright
-install -m 644 rootfs-overlay/usr/share/doc/czctl/LICENSE-CC-BY-SA-4.0.txt /usr/share/doc/czctl/LICENSE-CC-BY-SA-4.0.txt
-install -m 644 rootfs-overlay/usr/share/doc/czctl/NOTICE-icons.md /usr/share/doc/czctl/NOTICE-icons.md
+install -m 644 rootfs-overlay/usr/share/doc/czctl/* /usr/share/doc/czctl/
 /usr/bin/gen-kali-wallpaper.py >/dev/null 2>&1 || true
 
 rm -f /etc/systemd/system/flipctl.service \
@@ -675,7 +670,12 @@ if [[ -d camera-debs/runtime ]]; then
     for d in camera-debs/runtime/*.deb; do
         [[ -f "\$d" ]] && dpkg-deb -x "\$d" /opt/rpi-libcamera
     done
-    rm -rf /opt/rpi-libcamera/usr/share/doc /opt/rpi-libcamera/usr/share/lintian /opt/rpi-libcamera/usr/share/locale
+    if [[ -d /opt/rpi-libcamera/usr/share/doc ]]; then
+        find /opt/rpi-libcamera/usr/share/doc -type f ! -name copyright -delete
+        find /opt/rpi-libcamera/usr/share/doc -xtype l -delete
+        find /opt/rpi-libcamera/usr/share/doc -depth -type d -empty -delete
+    fi
+    rm -rf /opt/rpi-libcamera/usr/share/lintian /opt/rpi-libcamera/usr/share/locale
     if [[ -f camera-debs/cz-rpi-libcamera.deb ]]; then
         DEBIAN_FRONTEND=noninteractive dpkg -i camera-debs/cz-rpi-libcamera.deb >/dev/null
     fi

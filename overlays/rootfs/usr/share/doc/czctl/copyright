@@ -1,21 +1,32 @@
 Kali Linux Cyberdeck Edition Shell (czctl) & Hosted Wayland Apps
 Source repository: https://github.com/on-my-machine-works/kali-on-cardputerzero
 
-- Repository scripts, C utilities, shell/, and emulation/cz-unleashed/ host Rust source code: MIT License (see LICENSE)
-  Adapted in part from https://github.com/flipperdevices/flipctl (MIT)
-- Compiled czctl and hosted Slint Wayland binaries: GPL-3.0-only (links Slint; see /usr/share/common-licenses/GPL-3)
+- Repository scripts, user-space C/C++ utilities, shell/, deck/, and emulation/cz-unleashed/ host Rust source code: MIT License (see /usr/share/doc/czctl/LICENSE)
+  Adapted in part from https://github.com/flipperdevices/flipctl (MIT). Exception: src/powerfail_suo.c is a Linux kernel module under GPL-2.0
+- Compiled czctl, kali-usb-deck, and cz-deck Slint Wayland binaries: GPL-3.0-only (links Slint; see /usr/share/common-licenses/GPL-3)
+- Compiled cz-term, cz-cap, cz-wardrive-mon, cz-timesync, and cz-mesh-pipe binaries: MIT License (they do not link Slint)
+- Rust crates in these binaries: see /usr/share/doc/czctl/THIRD-PARTY-LICENSES.md (czctl, kali-usb-deck, cz-term) and /usr/share/doc/czctl/THIRD-PARTY-LICENSES-deck.md (cz-deck and the other Deck programs)
+- SQLite in cz-deck: public domain (https://www.sqlite.org/copyright.html)
+- CardputerZero board drivers (/usr/lib/modules/*/extra/): GPL-2.0 (M5Stack and the Linux kernel authors, https://github.com/m5stack/m5stack-linux-dtoverlays; see /usr/share/common-licenses/GPL-2). src/powerfail_suo.c (GPL-2.0) comes from the source repository. The upstream source commit is in upstream.lock.json, and the source archive is on GitHub Releases
+- pigpio library and daemon (/usr/local/bin/pigpiod, /usr/lib/python3/dist-packages/pigpio.py): The Unlicense (Public Domain; https://github.com/joan2937/pigpio)
 - Flipper Zero Unleashed host wrapper (/usr/lib/cz-unleashed/panel): MIT License (separate process over pipes and Unix sockets; crate and font notices in /usr/share/doc/cz-unleashed/THIRD-PARTY-LICENSES.md)
 - Flipper Zero Unleashed virtual machine (/usr/lib/cz-unleashed/qemu-system-arm): GPL-2.0 (QEMU 11.1.3) + BSD-3-Clause (FlipperZeroEmu STM32WB55 machine by Kara Zajac, https://github.com/KaraZajac/FlipperZeroEmu) + BSD-2-Clause (libfdt); see /usr/share/doc/cz-unleashed/ and corresponding source archives on GitHub Releases
 - Unleashed / Flipper Zero firmware (GPL-3.0): Not bundled; downloaded by the user on demand from https://github.com/DarkFlippers/unleashed-firmware
-- HaxrCorp 4090 font & title glyph table: CC-BY-SA-3.0 (sahwar & Flipper Devices; https://fontstruct.com/fontstructions/show/192981/haxrcorp_4089)
-- Busy9px font & ProFont terminal bitmaps: MIT License
-- Born2bSportyV2 font: The Unlicense (Public Domain)
+- Embedded pixel and terminal fonts:
+  - HaxrCorp 4090 font & title glyph table: CC-BY-SA-3.0 (sahwar & Flipper Devices; https://fontstruct.com/fontstructions/show/192981/haxrcorp_4089; see /usr/share/doc/czctl/LICENSE-HaxrCorp4090-CC-BY-SA-3.0.txt)
+  - Busy9px font: MIT License (Yana Odobesku, Lunev Mikhail, & Flipper Devices; see /usr/share/doc/czctl/LICENSE-Busy9px-MIT.txt)
+  - ProFont terminal bitmaps: MIT License (Carl Osterwald, Stephen Gilardi, Andrew Welch, & Tobias Jung; see /usr/share/doc/czctl/LICENSE-ProFont.txt)
+  - Born2bSportyV2 font: The Unlicense (Public Domain; JapanYoshi & Flipper Devices)
 - Shell menu and status-bar icons (see /usr/share/doc/czctl/NOTICE-icons.md):
   - Flipper One flipctl UI & app icons (https://github.com/flipperdevices/flipctl): MIT License (Copyright Flipper Devices Inc.)
   - Flipper One MCU icons auto_off.png and power_button.png (https://github.com/flipperdevices/flipperone-mcu-firmware): CC-BY-SA-4.0 (Copyright 2024-2026 Flipper FZCO; see /usr/share/doc/czctl/LICENSE-CC-BY-SA-4.0.txt)
   - Flipper Zero icons key.png, ssh_key.png, undo.png, and update.png (https://github.com/flipperdevices/flipperzero-firmware): GPL-3.0-only (Copyright Flipper Devices Inc.; see /usr/share/common-licenses/GPL-3)
   - Pixelarticons tunnel, QR, uplink, and package icons mesh_grid.png, pivot_branch.png, portal_login.png, proxy_box.png, qr_code.png, sliders.png, tor_privacy.png, tunnel_link.png, and uplink.png (https://github.com/halfmage/pixelarticons): MIT License (Copyright 2019 Gerrit Halfmann)
-- Catppuccin Mocha theme colours (UI, cz-term and Flipper Zero Unleashed LCD palettes): MIT License (Copyright 2021 Catppuccin; https://github.com/catppuccin/catppuccin)
+- Web KVM browser clients (/usr/share/czctl/assets/remote/):
+  - noVNC 1.6.0 core (https://github.com/novnc/noVNC): MPL-2.0 (see /usr/share/czctl/assets/remote/novnc-1.6.0/LICENSE.txt and /usr/share/common-licenses/MPL-2.0) and bundled pako: MIT License (Copyright 2014-2016 Vitaly Puzrin; see novnc-1.6.0/vendor/pako/LICENSE)
+  - @xterm/xterm 5.5.0 and @xterm/addon-fit 0.10.0 (https://github.com/xtermjs/xterm.js): MIT License (see /usr/share/czctl/assets/remote/xterm/LICENSE-xterm and LICENSE-addon-fit)
+- Bundled CLI helpers: ov (MIT; see /usr/share/doc/ov/copyright), hev-socks5-tunnel (MIT; see /usr/share/doc/hev-socks5-tunnel/copyright), and zmx with libghostty-vt (MIT; see /usr/share/doc/zmx/copyright)
+- Catppuccin Mocha theme colours (UI, cz-term, and Flipper Zero Unleashed LCD palettes): MIT License (Copyright 2021 Catppuccin; https://github.com/catppuccin/catppuccin)
 - Kali Dragon boot splash emblem (/usr/share/czctl/assets/emblem-kali.png): GPL-3.0+ (Copyright 2015-2019 Offensive Security, from kali-themes; see /usr/share/common-licenses/GPL-3 and https://www.kali.org/trademark-policy/)
 
 Trademark Notice:

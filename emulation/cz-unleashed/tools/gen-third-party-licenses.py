@@ -43,6 +43,32 @@ def find_license_files(crate_dir: pathlib.Path) -> list[tuple[str, str]]:
     return found
 
 
+def active_crates() -> set[tuple[str, str]]:
+    out = subprocess.check_output(
+        [
+            "cargo",
+            "tree",
+            "--locked",
+            "--offline",
+            "--target",
+            "aarch64-unknown-linux-gnu",
+            "-e",
+            "normal,build",
+            "--prefix",
+            "none",
+            "--format",
+            "{p}",
+        ],
+        cwd=HERE,
+        text=True,
+    )
+    return {
+        tuple(line.replace(" v", " ", 1).split()[:2])
+        for line in out.splitlines()
+        if line
+    }
+
+
 def main() -> int:
     raw = subprocess.check_output(
         [
@@ -59,14 +85,13 @@ def main() -> int:
         text=True,
     )
     meta = json.loads(raw)
-    pkgs_by_id = {p["id"]: p for p in meta["packages"]}
+    active = active_crates()
 
-    # Walk runtime (non-dev, non-build-only if needed, though including build proc-macros is even safer)
-    resolved_ids = {n["id"] for n in meta["resolve"]["nodes"]}
     third_party = []
-    for pid in sorted(resolved_ids):
-        p = pkgs_by_id[pid]
+    for p in meta["packages"]:
         if p["name"] == "cz-unleashed-panel":
+            continue
+        if (p["name"], p["version"]) not in active:
             continue
         lic = p.get("license") or "UNKNOWN"
         if lic not in APPROVED:

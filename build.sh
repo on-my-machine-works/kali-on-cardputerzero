@@ -634,6 +634,8 @@ stage_drivers() {
     mkdir -p "$WORK_DIR/prebuilt-kmod/$KVER" "$WORK_DIR/prebuilt-kmod/udev"
     cp -f "$MNT_ROOT/usr/lib/modules/$KVER/extra/"*.ko "$WORK_DIR/prebuilt-kmod/$KVER/"
     cp -f "$MNT_ROOT/etc/udev/rules.d/"99-cardputer*-keyboard.rules "$WORK_DIR/prebuilt-kmod/udev/"
+    # For the driver source archive in the release
+    cut -d: -f1 "$src/.built-commit" > "$WORK_DIR/prebuilt-kmod/source-commit"
     if [[ -f "$MNT_BOOT/overlays/cardputerzero-v5-overlay.dtbo" ]]; then
         cp -f "$MNT_BOOT/overlays/cardputerzero-v5-overlay.dtbo" "$WORK_DIR/prebuilt-kmod/cardputerzero-v5-overlay.dtbo"
     fi
@@ -1025,7 +1027,12 @@ stage_apps() {
 rm -rf "$RPI_LIBCAMERA_DIR"
 mkdir -p "$RPI_LIBCAMERA_DIR" /usr/lib/cz-kali
 for d in "$@"; do dpkg-deb -x "$d" "$RPI_LIBCAMERA_DIR"; done
-rm -rf "$RPI_LIBCAMERA_DIR/usr/share/doc" "$RPI_LIBCAMERA_DIR/usr/share/lintian" "$RPI_LIBCAMERA_DIR/usr/share/locale" /var/cache/cz-build/camera
+if [ -d "$RPI_LIBCAMERA_DIR/usr/share/doc" ]; then
+    find "$RPI_LIBCAMERA_DIR/usr/share/doc" -type f ! -name copyright -delete
+    find "$RPI_LIBCAMERA_DIR/usr/share/doc" -xtype l -delete
+    find "$RPI_LIBCAMERA_DIR/usr/share/doc" -depth -type d -empty -delete
+fi
+rm -rf "$RPI_LIBCAMERA_DIR/usr/share/lintian" "$RPI_LIBCAMERA_DIR/usr/share/locale" /var/cache/cz-build/camera
 
 # Build & install cz-rpi-libcamera virtual provider so M5 CameraApp's libcamera0.x
 # dpkg dependency is satisfied cleanly without conflicting with Kali system libraries
@@ -1209,7 +1216,12 @@ CHROOT
                    "$MNT_ROOT$RPI_LIBCAMERA_DIR/usr/share/rpi-camera-assets"
             dpkg-deb -x "$CACHE_DIR/camera/$deb07" "$MNT_ROOT$RPI_LIBCAMERA_DIR"
             dpkg-deb -x "$CACHE_DIR/camera/$ipa07" "$MNT_ROOT$RPI_LIBCAMERA_DIR"
-            rm -rf "$MNT_ROOT$RPI_LIBCAMERA_DIR/usr/share/doc" "$MNT_ROOT$RPI_LIBCAMERA_DIR/usr/share/lintian"
+            if [[ -d "$MNT_ROOT$RPI_LIBCAMERA_DIR/usr/share/doc" ]]; then
+                find "$MNT_ROOT$RPI_LIBCAMERA_DIR/usr/share/doc" -type f ! -name copyright -delete
+                find "$MNT_ROOT$RPI_LIBCAMERA_DIR/usr/share/doc" -xtype l -delete
+                find "$MNT_ROOT$RPI_LIBCAMERA_DIR/usr/share/doc" -depth -type d -empty -delete
+            fi
+            rm -rf "$MNT_ROOT$RPI_LIBCAMERA_DIR/usr/share/lintian"
         fi
     fi
 
@@ -1328,19 +1340,7 @@ CHROOT
     ln -sfn czctl "$MNT_ROOT/usr/share/flipctl"
     install -m 644 "$SCRIPT_DIR/overlays/etc/umtprd/umtprd.conf" "$MNT_ROOT/etc/umtprd/umtprd.conf"
 
-    # Install source/binary license & third-party attribution notices (MIT, GPL-3.0 Slint/icons, CC-BY-SA-3.0 font, CC-BY-SA-4.0 icons, ProFont)
-    install -d -m 755 "$MNT_ROOT/usr/share/doc/czctl"
-    install -m 644 "$SCRIPT_DIR/LICENSE" "$MNT_ROOT/usr/share/doc/czctl/LICENSE"
-    install -m 644 "$SCRIPT_DIR/shell/THIRD-PARTY-LICENSES.md" "$MNT_ROOT/usr/share/doc/czctl/THIRD-PARTY-LICENSES.md"
-    install -m 644 "$SCRIPT_DIR/shell/third_party/flipctl-fonts/HaxrCorp4090-FlipCTL/LICENSE" \
-        "$MNT_ROOT/usr/share/doc/czctl/LICENSE-HaxrCorp4090-CC-BY-SA-3.0.txt"
-    install -m 644 "$SCRIPT_DIR/shell/LICENSES/CC-BY-SA-4.0.txt" \
-        "$MNT_ROOT/usr/share/doc/czctl/LICENSE-CC-BY-SA-4.0.txt"
-    install -m 644 "$SCRIPT_DIR/shell/crates/flipper-ui/assets/icons/NOTICE.md" \
-        "$MNT_ROOT/usr/share/doc/czctl/NOTICE-icons.md"
-    install -m 644 "$SCRIPT_DIR/shell/bin/cz-term/fonts/LICENSE-ProFont.txt" "$MNT_ROOT/usr/share/doc/czctl/LICENSE-ProFont.txt"
-    install -m 644 "$SCRIPT_DIR/overlays/rootfs/usr/share/doc/czctl/copyright" \
-        "$MNT_ROOT/usr/share/doc/czctl/copyright"
+    "$SCRIPT_DIR/scripts/install-notices.sh" "$MNT_ROOT/usr/share/doc/czctl"
 
     for p in "$MNT_ROOT/usr/share/czctl/payloads/"*.duck; do
         [[ -f "$p" ]] && install -m 644 -o 1000 -g 1000 "$p" "$MNT_ROOT/home/kali/payloads/$(basename "$p")"
@@ -1905,6 +1905,7 @@ CHROOT
     vcheck "[[ -f '$MNT_ROOT/home/kali/ir/tv-universal.ir' && -f '$MNT_ROOT/etc/umtprd/umtprd.conf' ]]" "Missing tv-universal.ir or /etc/umtprd/umtprd.conf"
     vcheck "[[ -f '$MNT_ROOT/etc/systemd/system/czctl.service' && -f '$MNT_ROOT/etc/udev/rules.d/72-seat-cardputer-czctl.rules' ]] && ! grep -q -- '--remote' '$MNT_ROOT/etc/systemd/system/czctl.service'" "Missing czctl.service / seat rule, or czctl.service exposes unauthenticated --remote at boot"
     vcheck "[[ -f '$MNT_ROOT/etc/systemd/system/cz-stealth.service' && -f '$MNT_ROOT/etc/default/cz-stealth' && -f '$MNT_ROOT/etc/NetworkManager/conf.d/25-cz-privacy.conf' ]]" "Missing cz-stealth.service, /etc/default/cz-stealth, or 25-cz-privacy.conf"
+    vcheck "[[ -s '$MNT_ROOT/usr/share/doc/czctl/copyright' && -s '$MNT_ROOT/usr/share/doc/czctl/THIRD-PARTY-LICENSES.md' && -s '$MNT_ROOT/usr/share/doc/czctl/THIRD-PARTY-LICENSES-deck.md' && -s '$MNT_ROOT/usr/share/doc/czctl/LICENSE-Busy9px-MIT.txt' ]]" "Missing license notices in /usr/share/doc/czctl"
     vcheck "[[ -f '$MNT_ROOT/etc/cz-release' && -f '$MNT_ROOT/usr/share/czctl/ota-pub.pem' ]]" "Missing /etc/cz-release or /usr/share/czctl/ota-pub.pem"
     vcheck "[[ -f '$MNT_ROOT/etc/sysctl.d/50-cz-network.conf' ]] && getcap '$MNT_ROOT/usr/bin/ping' | grep -q 'cap_net_raw' && getcap '$MNT_ROOT/usr/bin/dumpcap' | grep -q 'cap_net_raw'" "Missing 50-cz-network.conf ping_group_range or cap_net_raw on ping/dumpcap"
     vcheck "grep -qx 'uinput' '$MNT_ROOT/etc/modules-load.d/cardputerzero.conf' && grep -q 'KERNEL==\"uinput\"' '$MNT_ROOT/etc/udev/rules.d/70-cardputerzero-peripherals.rules'" "Missing uinput autoload or udev rule"

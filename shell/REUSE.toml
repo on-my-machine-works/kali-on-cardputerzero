@@ -90,3 +90,85 @@ path = [
 precedence = "override"
 SPDX-FileCopyrightText = "JapanYoshi; 2026 Flipper Devices Inc. (FlipCTL glyphs)"
 SPDX-License-Identifier = "Unlicense"
+
+# helvb08: FlipCTL additions on top of u8g2's u8g2_font_helvB08_tf, derived from
+# the X11 Adobe Helvetica Bold bitmap font under the Adobe/DEC permissive notice.
+[[annotations]]
+path = [
+    "third_party/flipctl-fonts/helvb08-FlipCTL/**",
+    "crates/flipper-ui/src/font/helvb08.rs",
+]
+precedence = "override"
+SPDX-FileCopyrightText = "1984, 1987 Adobe Systems Incorporated; 1988, 1991 Digital Equipment Corporation; 2026 Flipper Devices Inc."
+SPDX-License-Identifier = "LicenseRef-Adobe-DEC"
+
+# ProFont terminal bitmaps in cz-term.
+[[annotations]]
+path = [
+    "bin/cz-term/fonts/**",
+]
+precedence = "override"
+SPDX-FileCopyrightText = "Carl Osterwald, Stephen Gilardi, Andrew Welch, Tobias Jung"
+SPDX-License-Identifier = "MIT"
+
+# Third-party menu and status-bar icons (see crates/flipper-ui/assets/icons/NOTICE.md).
+[[annotations]]
+path = [
+    "crates/flipper-ui/assets/icons/auto_off.png",
+    "crates/flipper-ui/assets/icons/power_button.png",
+]
+precedence = "override"
+SPDX-FileCopyrightText = "2024-2026 Flipper FZCO"
+SPDX-License-Identifier = "CC-BY-SA-4.0"
+
+[[annotations]]
+path = [
+    "crates/flipper-ui/assets/icons/key.png",
+    "crates/flipper-ui/assets/icons/ssh_key.png",
+    "crates/flipper-ui/assets/icons/undo.png",
+    "crates/flipper-ui/assets/icons/update.png",
+]
+precedence = "override"
+SPDX-FileCopyrightText = "Flipper Devices Inc."
+SPDX-License-Identifier = "GPL-3.0-only"
+
+[[annotations]]
+path = [
+    "crates/flipper-ui/assets/icons/mesh_grid.png",
+    "crates/flipper-ui/assets/icons/pivot_branch.png",
+    "crates/flipper-ui/assets/icons/portal_login.png",
+    "crates/flipper-ui/assets/icons/proxy_box.png",
+    "crates/flipper-ui/assets/icons/qr_code.png",
+    "crates/flipper-ui/assets/icons/sliders.png",
+    "crates/flipper-ui/assets/icons/tor_privacy.png",
+    "crates/flipper-ui/assets/icons/tunnel_link.png",
+    "crates/flipper-ui/assets/icons/uplink.png",
+]
+precedence = "override"
+SPDX-FileCopyrightText = "2019 Gerrit Halfmann"
+SPDX-License-Identifier = "MIT"
+
+# Web KVM vendored browser assets (noVNC 1.6.0, pako, and xterm.js).
+[[annotations]]
+path = [
+    "crates/flipper-ui/src/remote/novnc-1.6.0/**",
+]
+precedence = "override"
+SPDX-FileCopyrightText = "2022 The noVNC authors"
+SPDX-License-Identifier = "MPL-2.0"
+
+[[annotations]]
+path = [
+    "crates/flipper-ui/src/remote/novnc-1.6.0/vendor/pako/**",
+]
+precedence = "override"
+SPDX-FileCopyrightText = "2014-2016 Vitaly Puzrin"
+SPDX-License-Identifier = "MIT"
+
+[[annotations]]
+path = [
+    "crates/flipper-ui/src/remote/xterm/**",
+]
+precedence = "override"
+SPDX-FileCopyrightText = "2017-2019 The xterm.js authors; 2014-2016 SourceLair Private Company; 2012-2013 Christopher Jeffrey"
+SPDX-License-Identifier = "MIT"
