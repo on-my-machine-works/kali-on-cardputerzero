@@ -31,6 +31,7 @@ import struct
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 from pathlib import Path
 
@@ -84,6 +85,17 @@ def mem_available_mib() -> int:
             if line.startswith("MemAvailable:"):
                 return int(line.split()[1]) // 1024
     return 0
+
+
+def settled_mem_mib() -> int:
+    """The middle of five readings, with the file cache written out and dropped."""
+    sudo_sh("sync; echo 3 > /proc/sys/vm/drop_caches")
+    time.sleep(1.5)
+    readings = []
+    for _ in range(5):
+        readings.append(mem_available_mib())
+        time.sleep(0.3)
+    return sorted(readings)[2]
 
 
 def rss_mib_of_pid(pid: int) -> float:
@@ -922,6 +934,7 @@ def stage_desktop_and_ota() -> None:
     vnc_cfg = "/home/kali/.config/czctl/desktop_vnc_mode"
     saved_vnc = SavedPref(Path(vnc_cfg))
     was_active = sudo_sh("systemctl is-active --quiet cz-desktop.service").returncode == 0
+    idle = settled_mem_mib()
     try:
         if not was_active:
             os.makedirs(os.path.dirname(vnc_cfg), exist_ok=True)
@@ -938,6 +951,22 @@ def stage_desktop_and_ota() -> None:
                     break
             time.sleep(0.25)
         check(st, sock_ok, "cz-desktop.service started Sway and answered swaymsg get_outputs")
+        bars = {}
+        for _ in range(20):
+            bars = {pid: args for pid, args in commands().items() if args[1:2] == ["desktop-bar"]}
+            if bars:
+                break
+            time.sleep(0.25)
+        time.sleep(5)
+        left = python_runs("cz-desktop-bar")
+        check(st, len(bars) == 1 and not left,
+              f"Sway runs one native status bar ({sum(map(rss_mib_of_pid, bars)):.1f} MiB RSS) and no Python bar",
+              f"Status bars: {bars}, Python bars: {left}")
+        if not was_active:
+            busy = settled_mem_mib()
+            total = int(sh("awk '/^MemTotal/{print $2}' /proc/meminfo").stdout) // 1024
+            check(st, busy > 0 and idle > 0,
+                  f"RAM in use: {total - idle} MiB idle, {total - busy} MiB with headless Sway ({idle - busy} MiB more)")
     finally:
         if not was_active:
             try:
@@ -1116,6 +1145,225 @@ def stage_sessions():
               "Detached zmx shell survived czctl restart and reattached with the same PID")
     finally:
         subprocess.run(["zmx", "kill", name], env=env, timeout=5, check=True)
+
+
+def commands():
+    """The command line of every process, by pid."""
+    found = {}
+    for path in glob.glob("/proc/[0-9]*/cmdline"):
+        with contextlib.suppress(OSError):
+            args = Path(path).read_bytes().decode(errors="replace").split("\0")[:-1]
+            if args:
+                found[int(path.split("/")[2])] = args
+    return found
+
+
+def python_runs(*scripts):
+    return [args for args in commands().values()
+            if "python" in os.path.basename(args[0]) and any(s in a for a in args[1:] for s in scripts)]
+
+
+def read_lines(proc, count, timeout=8.0):
+    """Read `count` lines, or fewer when the program stops or stays quiet."""
+    data = b""
+    until = time.monotonic() + timeout
+    while data.count(b"\n") < count:
+        if not select.select([proc.stdout], [], [], max(0, until - time.monotonic()))[0]:
+            break
+        chunk = os.read(proc.stdout.fileno(), 65536)
+        if not chunk:
+            break
+        data += chunk
+    return data.decode(errors="replace").splitlines()
+
+
+def gpsd_double(server, watched):
+    """Answer one client as gpsd does, with a report and two NMEA sentences."""
+    client = server.accept()[0]
+    with client:
+        client.sendall(b'{"class":"VERSION","release":"test"}\n')
+        watched.append(client.recv(4096).decode())
+        client.sendall(b'{"class":"TPV","mode":3}\n$GPGGA,1\r\n$GPRMC,2\r\n')
+        client.settimeout(8)
+        with contextlib.suppress(OSError):
+            client.recv(1)
+
+
+def stage_native_helpers():
+    st = "Native helpers"
+    print(f"\n=== [{st}] Desktop bar, BadUSB, GPS and Mesh commands ===", flush=True)
+
+    shims = {
+        "/usr/bin/cz-desktop-bar": "exec /usr/bin/czctl desktop-bar",
+        "/usr/bin/cz-badusb": "exec /usr/bin/kali-usb-deck --badusb",
+        "/usr/local/bin/gpspipe": "exec /usr/bin/cz-cap gpspipe",
+    }
+    wrong = [path for path, line in shims.items()
+             if not Path(path).read_text().startswith("#!/bin/sh\n") or line not in Path(path).read_text()
+             or os.stat(path).st_mode & 0o7777 != 0o755]
+    check(st, not wrong, "cz-desktop-bar, cz-badusb and gpspipe start native programs", f"Wrong wrappers: {wrong}")
+
+    with subprocess.Popen(["/usr/bin/cz-desktop-bar"], stdin=subprocess.PIPE, stdout=subprocess.PIPE) as bar:
+        lines = read_lines(bar, 3)
+        exe = os.readlink(f"/proc/{bar.pid}/exe")
+        rss = rss_mib_of_pid(bar.pid)
+        bar.stdin.close()
+        try:
+            ended = bar.wait(5)
+        except subprocess.TimeoutExpired:
+            bar.kill()
+            ended = None
+    try:
+        names = [block["name"] for block in json.loads(lines[2])]
+        header = json.loads(lines[0])
+    except (IndexError, KeyError, ValueError):
+        names, header = [], {}
+    wanted = ["apps", "term", "guide", "audio", "net", "ram", "temp", "bat", "clock"]
+    check(st, exe == "/usr/bin/czctl" and header == {"version": 1, "click_events": True} and lines[1] == "["
+          and [n for n in names if n != "tunnel"] == wanted and ended == 0,
+          f"Desktop bar sends its status blocks, uses {rss:.1f} MiB and stops with its input",
+          f"Desktop bar: exe={exe}, exit={ended}, lines={lines[:3]}")
+
+    before = sh("systemctl is-active gpsd.service").stdout
+    results = []
+    for args, count in ((["-w", "-n", "2"], 2), (["-r", "-n", "2"], 2)):
+        watched = []
+        with socket.create_server(("127.0.0.1", 0)) as server:
+            double = threading.Thread(target=gpsd_double, args=(server, watched), daemon=True)
+            double.start()
+            r = subprocess.run(["/usr/local/bin/gpspipe", *args, f"127.0.0.1:{server.getsockname()[1]}"],
+                               capture_output=True, text=True, timeout=10)
+            double.join(10)
+        results.append((r.returncode, r.stdout.splitlines(), "".join(watched)))
+    check(st, results[0][:2] == (0, ['{"class":"VERSION","release":"test"}', '{"class":"TPV","mode":3}'])
+          and '"json":true' in results[0][2].replace(" ", "")
+          and results[1][:2] == (0, ["$GPGGA,1", "$GPRMC,2"]) and '"nmea":true' in results[1][2].replace(" ", ""),
+          "gpspipe reads JSON and NMEA from a local gpsd double", f"gpspipe: {results}")
+    usage = sh("/usr/local/bin/gpspipe -h")
+    check(st, usage.returncode == 0 and "-w" in usage.stdout and "-r" in usage.stdout
+          and sh("systemctl is-active gpsd.service").stdout == before,
+          "gpspipe -h answers, and gpsd.service is as it was", f"gpspipe -h: {usage}")
+
+    with tempfile.TemporaryDirectory() as temp:
+        good, bad = Path(temp, "good.duck"), Path(temp, "bad.duck")
+        good.write_text("REM test\nDEFAULT_DELAY 5\nSTRING id\nREPEAT 2\nCTRL ALT t\nDELAY 10\n")
+        bad.write_text("STRING id\nDELAY soon\n")
+        run = {f: subprocess.run(["/usr/bin/cz-badusb", "--dry-run", str(f)], capture_output=True, text=True,
+                                 timeout=10) for f in (good, bad)}
+        check(st, run[good].returncode == 0 and run[good].stdout.count("STRING 'id'") == 3
+              and "KEY CTRL+ALT+t" in run[good].stdout and run[bad].returncode == 1
+              and "2" in run[bad].stderr and "Traceback" not in run[bad].stderr,
+              "cz-badusb --dry-run plays a good payload and refuses a bad one", f"cz-badusb: {run}")
+        with subprocess.Popen(["/usr/bin/cz-badusb", "--menu"], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                              env={**os.environ, "TERM": "linux"}) as menu:
+            read_lines(menu, 8)
+            exe = os.readlink(f"/proc/{menu.pid}/exe")
+            menu.stdin.write(b"q\n")
+            menu.stdin.close()
+            menu.stdout.read()
+            check(st, exe == "/usr/bin/kali-usb-deck" and menu.wait(5) == 0, "cz-badusb --menu opens and quits",
+                  f"cz-badusb --menu: {exe}, {menu.returncode}")
+
+        # Never send to a radio that is on: use :4403 only when nothing listens there.
+        with socket.socket() as probe:
+            probe.settimeout(1)
+            radio_on = probe.connect_ex(("127.0.0.1", 4403)) == 0
+        saved = Path("/etc/default/cz-stealth").read_text()
+        if not radio_on and "PASSIVE_MODE=on" not in saved and "STEALTH_MODE=passive" not in saved:
+            pipe = subprocess.run(["/usr/bin/cz-mesh-pipe", "--send", "test", "--json"], capture_output=True, text=True,
+                                  timeout=10, env={**os.environ, "CZ_MESH_PIPE_STATE": f"{temp}/state.json"})
+            text = pipe.stdout + pipe.stderr
+            check(st, pipe.returncode == 1 and "meshtasticd (:4403) unreachable" in text and "cli" not in text,
+                  "cz-mesh-pipe says that meshtasticd is unreachable", f"cz-mesh-pipe: {pipe}")
+
+    left = python_runs("cz-desktop-bar", "cz-badusb", "gpspipe")
+    check(st, not left, "None of these commands started Python", f"Python still runs: {left}")
+
+    gpsd = Path("/etc/default/gpsd").read_text()
+    check(st, 'GPSD_OPTIONS="-b -s 115200"' in gpsd, "gpsd opens the Cap read-only at 115200 baud", gpsd)
+    guard = sudo_sh("nft list chain ip filter CZ_USB_GUARD; nft list chain ip filter INPUT").stdout
+    check(st, "ip daddr 10.55.0.1 tcp dport 1080" in guard and 'iifname "usb0"' in guard and "drop" in guard,
+          "Only the USB cable reaches the proxy on 10.55.0.1:1080", f"USB guard rules:\n{guard}")
+
+
+def stage_ram_captures():
+    """Captures that waited in RAM move into the vault on unlock.
+
+    The vault, its mount point and the RAM folder are all in a folder of their own, so the
+    captures of the device are not touched.
+    """
+    st = "RAM captures"
+    print(f"\n=== [{st}] Captures in RAM move into the vault on unlock ===", flush=True)
+    if os.path.exists("/dev/mapper/cz_vault"):
+        fail(st, "Lock the vault of the device first")
+        return
+    folder = Path(tempfile.mkdtemp(prefix="cz-qa-", dir="/home/kali"))
+    home, ram = folder / "home", folder / "run/cz-loot"
+    captures = home / "captures"
+    for path in (captures, ram):
+        path.mkdir(parents=True)
+    env = ["env", f"CZ_VAULT_HOME={home}", f"CZ_VAULT_RUNTIME_DIR={ram.parent}",
+           f"CZ_VAULT_STATE_DIR={folder}/state"]
+    box = ["--container", str(folder / "vault.img")]
+    key = os.urandom(12).hex() + "\n"
+    before = sorted(os.listdir(CAPTURES))
+
+    def vault(*args, stdin=key):
+        return subprocess.run(["sudo", "-n", *env, "/usr/bin/cz-vault", *args, *box], input=stdin,
+                              text=True, capture_output=True, timeout=60)
+
+    def private(path, data):
+        info = path.stat()
+        return (path.read_bytes() == data and (info.st_uid, info.st_mode & 0o7777) == (1000, 0o600)
+                and path.parent.stat().st_mode & 0o7777 == 0o700)
+
+    made = False
+    try:
+        r = vault("init", "--size-mb", "64")
+        made = r.returncode == 0
+        if not check(st, made and vault("lock").returncode == 0, "Made and locked a vault in a folder of its own",
+                     f"init: {r}"):
+            return
+        samples = {"cz-nfc/card.json": b"nfc", "cz-wardrive/log.csv": b"wifi", "cz-loramon/deep/frame.bin": b"lora"}
+        for name, data in samples.items():
+            (ram / name).parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+            (ram / name).write_bytes(data)
+        link = ram / "cz-nfc/link"
+        link.symlink_to("/etc/passwd")
+        r = vault("open")
+        good = os.path.ismount(captures) and all((captures / n).is_file() and private(captures / n, d)
+                                                 for n, d in samples.items())
+        gone = not any((ram / name).exists() for name in samples)
+        check(st, r.returncode == 0 and good and gone and "Moved 3 RAM captures into ~/captures." in r.stdout,
+              "Unlock moved 3 files from RAM into the vault, private and owned by kali", f"open: {r}, {good=}, {gone=}")
+        check(st, link.is_symlink() and not os.path.lexists(captures / "cz-nfc/link")
+              and "Left 1 file in RAM: not a plain file." in r.stdout, "A link in RAM stayed behind", r.stdout)
+        link.unlink()
+
+        vault("lock")
+        again = ram / "cz-nfc/card.json"
+        again.write_bytes(b"second")
+        r = vault("open", "--no-adopt-loot")
+        kept = r.returncode == 0 and again.read_bytes() == b"second" and "Moved" not in r.stdout
+        with again.open("ab"):
+            busy = vault("adopt-loot", stdin="").stdout.strip() == "Left 1 file in RAM: in use." and again.exists()
+        r = vault("adopt-loot", stdin="")
+        texts = sorted(f.read_bytes() for f in (captures / "cz-nfc").iterdir())
+        check(st, kept and busy and r.returncode == 0 and not again.exists() and texts == [b"nfc", b"second"],
+              "adopt-loot leaves a file in use, then keeps both files of one name",
+              f"adopt-loot: {r}, {kept=}, {busy=}, {texts=}")
+        r = vault("lock")
+        check(st, r.returncode == 0 and not os.path.ismount(captures) and not os.path.exists("/dev/mapper/cz_vault"),
+              "Locked again", f"lock: {r}")
+    finally:
+        if made:
+            r = vault("reset", "--delete-data", stdin="DELETE\n")
+            check(st, r.returncode == 0 and not os.path.ismount(captures)
+                  and not os.path.exists("/dev/mapper/cz_vault"), "Deleted the test vault", f"reset: {r}")
+        if not os.path.ismount(captures) and folder.name.startswith("cz-qa-"):
+            sudo_sh(f"rm -rf --one-file-system {folder}")
+        check(st, not folder.exists() and sorted(os.listdir(CAPTURES)) == before,
+              "The test folder is gone, and ~/captures is as it was", f"Left: {folder}")
 
 
 def wait_for_czctl():
@@ -1386,12 +1634,15 @@ def main() -> int:
     stage_hardware()
     stage_binaries()
     stage_shell_ipc_and_renders()
+    stage_native_helpers()
     if DESTRUCTIVE and not FAILURES:
         stage_isolated()
         if not FAILURES:
             stage_sessions()
         if not FAILURES:
             stage_vault()
+        if not FAILURES:
+            stage_ram_captures()
     if not DESTRUCTIVE or not FAILURES:
         stage_live_ui_and_wayland()
     if not DESTRUCTIVE or not FAILURES:
