@@ -443,6 +443,35 @@ proptest! {
     }
 }
 
+proptest! {
+    #![proptest_config(config(400))]
+
+    /// OSC 133 B: the command is what is typed after the prompt, and nothing of the prompt. Every
+    /// second prompt fills its last row, and the size can change before the first key.
+    #[test]
+    fn a_command_starts_after_any_prompt(
+        size in new_size(),
+        above in 0usize..30,
+        (prompt, full) in (1usize..165, any::<bool>()),
+        sizes in vec(new_size(), 0..3),
+        command in text_line(),
+    ) {
+        let mut t = Term::new(size.0, size.1);
+        t.feed("old\r\n".repeat(above).as_bytes());
+        let prompt = "$".repeat(if full { size.0 * (1 + prompt % 2) } else { prompt });
+        t.feed(format!("\x1b]133;A\x07{prompt}\x1b]133;B\x07").as_bytes());
+        for (cols, rows) in sizes {
+            t.resize(cols, rows);
+        }
+        t.feed(format!("{command}\x1b[m\r\n\x1b]133;C\x07out\r\n\x1b]133;D;0\x07").as_bytes());
+        let typed = ["\x1b[31m", "\x1b[1;32m", "\x1b[0m"].iter().fold(command, |c, sgr| c.replace(sgr, ""));
+        let b = &t.cmds[0];
+        prop_assert_eq!(b.command_text.as_deref(), Some(typed.trim()), "{}", snapshot(&t));
+        let out = t.extract_clean_span(b.output_abs, b.end_abs, 0, b.end_col, None);
+        prop_assert_eq!(out.as_deref(), Some("out\n"));
+    }
+}
+
 /// Characters, whole or cut off, and bytes that are not UTF-8. No controls.
 fn broken_text() -> impl Strategy<Value = Bytes> {
     let edges = select(vec![

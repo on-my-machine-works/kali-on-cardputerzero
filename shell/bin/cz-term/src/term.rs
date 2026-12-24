@@ -232,6 +232,8 @@ pub struct Term {
     main_wrapped: [bool; MAX_ROWS],
     pub row_marks: [u8; MAX_ROWS],
     pub row_cmd_id: [i16; MAX_ROWS],
+    /// An OSC 133 mark came with a wrap pending, so its row gets the mark when it begins.
+    late_mark: bool,
 
     sb: VecDeque<SbRow>,
     /// Absolute number of the oldest row still in the scrollback.
@@ -329,6 +331,7 @@ impl Term {
             main_wrapped: [false; MAX_ROWS],
             row_marks: [0; MAX_ROWS],
             row_cmd_id: [-1; MAX_ROWS],
+            late_mark: false,
             sb: VecDeque::new(),
             sb_base_abs: 0,
             cmds: VecDeque::new(),
@@ -590,8 +593,12 @@ impl Term {
             if !new_row && b.output_abs >= from {
                 b.output_abs += n;
             }
-            for abs in [&mut b.prompt_abs, &mut b.input_abs] {
-                *abs += if *abs >= from { n } else { 0 };
+            // The same for an input that starts after a full row, below its prompt.
+            if b.input_abs >= from && !(b.prompt_abs < from && b.input_abs == from) {
+                b.input_abs += n;
+            }
+            if b.prompt_abs >= from {
+                b.prompt_abs += n;
             }
         }
         self.gfx.shift_main(from as i64, n as i64);
@@ -666,6 +673,7 @@ impl Term {
         self.main_wrapped = [false; MAX_ROWS];
         self.row_marks = [0; MAX_ROWS];
         self.row_cmd_id = [-1; MAX_ROWS];
+        self.late_mark = false;
         self.marks = Marks::default();
         self.gfx.reset();
     }
@@ -753,6 +761,12 @@ impl Term {
         };
 
         let old = |abs: u64| abs.saturating_sub(base) as usize;
+        // A part of a command that waits for the pending wrap goes where the cursor goes.
+        let waits = (self.wrap_pending && self.autowrap).then(|| self.next_place());
+        let place = |abs: u64, col: usize| match waits {
+            Some(next) if next == (abs, col) => Place { row: cursor_row, col: cursor_col },
+            _ => Place { row: old(abs), col },
+        };
         let mut cursor = Place { row: cursor_row, col: cursor_col };
         let mut top = Place { row: saved, col: 0 };
         let mut below = Place { row: saved + line_end, col: 0 };
@@ -768,9 +782,9 @@ impl Term {
                 b.end_col = len.map(|(len, _)| len);
             }
             cmds.push([
-                Place { row: old(b.prompt_abs), col: 0 },
-                Place { row: old(b.input_abs), col: b.input_col },
-                Place { row: old(b.output_abs), col: 0 },
+                place(b.prompt_abs, 0),
+                place(b.input_abs, b.input_col),
+                place(b.output_abs, 0),
                 Place { row: last, col: b.end_col.map_or(MAX_COLS, |c| c.saturating_sub(1)) },
             ]);
         }
@@ -793,7 +807,15 @@ impl Term {
         let first = top.saturating_sub(SB_CAP);
         let new =
             |old_abs: u64, p: Place| if old_abs < base { old_abs } else { base + p.row as u64 };
-        for (b, [prompt, input, output, last]) in self.cmds.iter_mut().zip(cmds) {
+        for (b, [mut prompt, mut input, mut output, last]) in self.cmds.iter_mut().zip(cmds) {
+            if b.id == self.active_cmd_id && (waits.is_some() || b.state == CmdState::Prompt) {
+                // With the wrap pending at the new width, it waits for the next row.
+                for p in [&mut prompt, &mut input, &mut output] {
+                    if (p.row, p.col) == (cursor.row, cols) {
+                        *p = Place { row: p.row + 1, col: 0 };
+                    }
+                }
+            }
             b.prompt_abs = new(b.prompt_abs, prompt);
             if b.input_abs >= base {
                 b.input_col = input.col;
@@ -848,6 +870,9 @@ impl Term {
         self.cy = cursor.row - top;
         self.cx = cursor.col.min(cols - 1);
         self.wrap_pending = cursor.col == cols;
+        if !self.wrap_pending {
+            self.put_late_mark();
+        }
     }
 
     /// Puts a new row on the screen, if it is on it.
@@ -917,6 +942,44 @@ impl Term {
             return;
         }
         self.set_wrap_above(self.cy, true);
+        self.put_late_mark();
+    }
+
+    /// Where the next character goes: its absolute row, and its column. With a wrap pending that
+    /// is the start of the next row, also when the row only comes in as the screen scrolls.
+    fn next_place(&self) -> (u64, usize) {
+        let row = self.cur_abs_row(self.cy);
+        if !self.wrap_pending || !self.autowrap {
+            return (row, self.cx);
+        }
+        // A region below the first row scrolls in place: the new row has the same number.
+        let down =
+            if self.cy == self.scroll_bot { self.scroll_top == 0 } else { self.cy + 1 < self.rows };
+        (row + u64::from(down), 0)
+    }
+
+    /// Marks the row of the cursor if the part of a command that waited for it begins there.
+    fn put_late_mark(&mut self) {
+        if !self.late_mark || self.in_alt {
+            return;
+        }
+        let (row, cy) = (self.cur_abs_row(self.cy), self.cy);
+        let Some(b) = self.cmds.back().filter(|b| b.id == self.active_cmd_id) else { return };
+        let (starts, mark) = match b.state {
+            CmdState::Prompt if b.input_abs != b.prompt_abs => (b.input_abs, MARK_INPUT),
+            CmdState::Prompt => (b.prompt_abs, MARK_PROMPT),
+            _ => (b.output_abs, MARK_OUTPUT),
+        };
+        if starts != row {
+            return;
+        }
+        self.late_mark = false;
+        self.row_marks[cy] |= mark;
+        self.row_cmd_id[cy] = b.id as i16;
+        if mark != MARK_INPUT {
+            // As with these marks in the first column: a line of its own.
+            self.set_wrap_above(cy, false);
+        }
     }
 
     /// A zero-width character joins the character before the cursor, as in VTE and kitty. In
@@ -1319,6 +1382,14 @@ impl Term {
         }
     }
 
+    fn mark_row(&mut self, cy: usize, mark: u8, id: i32, late: bool) {
+        self.late_mark = late;
+        if !late {
+            self.row_marks[cy] |= mark;
+            self.row_cmd_id[cy] = id as i16;
+        }
+    }
+
     fn exec_osc_bytes(&mut self, osc: &[u8]) {
         if self.color_query(osc) {
             return;
@@ -1336,8 +1407,9 @@ impl Term {
             return;
         }
         let arg = &osc[4..];
-        let cur_abs = self.cur_abs_row(self.cy);
+        let (cur_abs, cx) = self.next_place();
         let cy = self.cy.min(MAX_ROWS - 1);
+        let late = self.wrap_pending && self.autowrap;
         if self.cx == 0 && matches!(arg.first(), Some(b'A' | b'C')) {
             // A prompt and an output start a line of their own. zsh fills the row before its
             // prompt with spaces (PROMPT_SP), which wrap when the output had no line end.
@@ -1364,7 +1436,6 @@ impl Term {
                     self.completed_cmds.push(id);
                 }
                 let idx = if reuse { self.cmds.len() - 1 } else { self.new_cmd() };
-                let cx = self.cx;
                 let b = &mut self.cmds[idx];
                 b.prompt_abs = cur_abs;
                 b.input_abs = cur_abs;
@@ -1382,17 +1453,14 @@ impl Term {
                 b.command_text = None;
                 let id = b.id;
                 self.active_cmd_id = id;
-                self.row_marks[cy] |= MARK_PROMPT;
-                self.row_cmd_id[cy] = id as i16;
+                self.mark_row(cy, MARK_PROMPT, id, late);
             }
             Some(b'B') => {
-                let cx = self.cx;
                 if let Some(b) = self.cmd_by_id_mut(self.active_cmd_id) {
                     b.input_abs = cur_abs;
                     b.input_col = cx;
                     let id = b.id;
-                    self.row_marks[cy] |= MARK_INPUT;
-                    self.row_cmd_id[cy] = id as i16;
+                    self.mark_row(cy, MARK_INPUT, id, late);
                 }
             }
             Some(b'C') => {
@@ -1408,8 +1476,13 @@ impl Term {
                 };
                 let input_abs = self.cmds[pos].input_abs;
                 let input_col = self.cmds[pos].input_col;
-                let preview = self.capture_preview(input_abs, input_col);
-                let cx = self.cx;
+                // Nothing was typed after an input that starts on a row of its own. What is
+                // there now is older text.
+                let preview = if (cur_abs, cx, input_col) == (input_abs, 0, 0) {
+                    String::new()
+                } else {
+                    self.capture_preview(input_abs, input_col)
+                };
                 let output_abs = if cur_abs == input_abs && cx > 0 { cur_abs + 1 } else { cur_abs };
                 let command_text = if output_abs > input_abs {
                     self.extract_clean_span(input_abs, output_abs - 1, input_col, None, Some(4096))
@@ -1427,11 +1500,12 @@ impl Term {
                 b.started_at = Some(std::time::Instant::now());
                 b.duration_ms = None;
                 let id = b.id;
-                self.row_marks[cy] |= MARK_OUTPUT;
-                self.row_cmd_id[cy] = id as i16;
+                self.mark_row(cy, MARK_OUTPUT, id, late);
             }
             Some(b'D') => {
                 let ec = if arg.get(1) == Some(&b';') { atoi(&arg[2..]) } else { 0 };
+                // The end is behind the last character, and not where the next one goes.
+                let cur_abs = self.cur_abs_row(self.cy);
                 let cx = self.cx + usize::from(self.wrap_pending);
                 let mut finished_id = None;
                 if let Some(b) = self.cmd_by_id_mut(self.active_cmd_id) {
@@ -2138,6 +2212,7 @@ impl Term {
                 self.row_wrapped[self.cy] = false;
                 self.wrap_pending = false;
                 self.index_down();
+                self.put_late_mark();
                 let cy = self.cy;
                 if !self.in_alt && self.active_cmd_id > 0 && self.row_cmd_id[cy] <= 0 {
                     self.row_cmd_id[cy] = self.active_cmd_id as i16;

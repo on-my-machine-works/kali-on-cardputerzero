@@ -1877,6 +1877,128 @@ fn rows_that_move_apart_end_the_soft_wrap() {
     }
 }
 
+/// The text of a command, as the log and the copy of it have it: from OSC 133 B to C.
+fn typed(t: &Term, b: &term::CmdBlock) -> String {
+    t.extract_clean_span(b.input_abs, b.output_abs - 1, b.input_col, None, None).unwrap()
+}
+
+/// OSC 133 B after a prompt that fills its row: the command starts in the first column of the
+/// next one, where its first character goes. On the last row that one comes in when the screen
+/// scrolls, and the row numbers go on.
+#[test]
+fn a_command_after_a_full_prompt_starts_on_the_next_row() {
+    let prompt = line(53);
+    for row in [0, 5, 10, 11] {
+        for command in ["ls -l", "x", &line(60), &line(53)] {
+            let mut t = Term::new(53, 12);
+            // Older text, which must not come into the command.
+            t.feed("old\r\n".repeat(11).as_bytes());
+            t.feed(format!("\x1b[{};1H\x1b]133;A\x07{prompt}\x1b]133;B\x07", row + 1).as_bytes());
+            assert_eq!(cursor(&t), (52, row, true));
+            let start = t.rows_saved() + row as u64 + 1;
+            let b = &t.cmds[0];
+            assert_eq!((b.prompt_abs, b.input_abs, b.input_col), (start - 1, start, 0));
+            t.feed(format!("{command}\x1b[K").as_bytes());
+            let first = t.vrow((start - t.sb_base_abs) as usize).unwrap();
+            assert_eq!((first.cells[0].ch, first.cmd_id), (command.as_bytes()[0].into(), 1));
+            t.feed(b"\r\n\x1b]133;C\x07out\r\n\x1b]133;D;0\x07");
+            let b = &t.cmds[0];
+            assert_eq!(b.command_text.as_deref(), Some(command), "on row {row}");
+            assert_eq!(typed(&t, b), format!("{command}\n"));
+            assert_eq!(b.preview, command[..command.len().min(35)]);
+            let out = t.extract_clean_span(b.output_abs, b.end_abs, 0, b.end_col, None);
+            assert_eq!(out.as_deref(), Some("out\n"));
+            // The prompt is one line with the command.
+            assert!(t.vrow((b.prompt_abs - t.sb_base_abs) as usize).unwrap().wrapped);
+        }
+    }
+}
+
+/// The same with nothing typed: the output starts there, and the command has no text.
+#[test]
+fn enter_after_a_full_prompt_is_an_empty_command() {
+    for row in [0, 5, 11] {
+        let mut t = Term::new(53, 12);
+        t.feed("old\r\n".repeat(11).as_bytes());
+        let prompt = line(53);
+        t.feed(format!("\x1b[{};1H\x1b]133;A\x07{prompt}\x1b]133;B\x07", row + 1).as_bytes());
+        t.feed(b"\r\n\x1b]133;C\x07\x1b[Kout\r\n\x1b]133;D;0\x07");
+        let b = &t.cmds[0];
+        assert_eq!((b.command_text.as_deref(), b.preview.as_str()), (Some(""), ""), "row {row}");
+        let out = t.extract_clean_span(b.output_abs, b.end_abs, 0, b.end_col, None);
+        assert_eq!(out.as_deref(), Some("out\n"));
+    }
+}
+
+/// Between B and the first character, the start of the command goes with the cursor to each
+/// width. It is behind the prompt where that does not fill its row any more.
+#[test]
+fn a_resize_moves_the_start_of_a_command_with_the_cursor() {
+    for sizes in [&[80][..], &[45], &[45, 80], &[80, 45, 53], &[53, 30], &[27, 53]] {
+        for (above, len) in [(0, 53), (11, 53), (20, 53), (11, 106), (3, 45)] {
+            let mut t = Term::new(53, 12);
+            let prompt = line(len);
+            t.feed("old\r\n".repeat(above).as_bytes());
+            t.feed(format!("\x1b]133;A\x07{prompt}\x1b]133;B\x07").as_bytes());
+            for &cols in sizes {
+                t.resize(cols, 12);
+                let at = t.rows_saved() + t.cy as u64;
+                let want = if t.wrap_pending() { (at + 1, 0) } else { (at, t.cx) };
+                let b = &t.cmds[0];
+                assert_eq!((b.input_abs, b.input_col), want, "{len} at {cols} of {sizes:?}");
+            }
+            t.feed(b"make all\r\n\x1b]133;C\x07out\r\n\x1b]133;D;0\x07");
+            let b = &t.cmds[0];
+            assert_eq!(b.command_text.as_deref(), Some("make all"), "{sizes:?} {len}");
+            // The preview is what fits in the first row.
+            assert!("make all".starts_with(&b.preview) && !b.preview.is_empty(), "{:?}", b.preview);
+            t.resize(53, 12);
+            assert_eq!(typed(&t, &t.cmds[0]), "make all\n", "{sizes:?} {len}");
+        }
+    }
+}
+
+/// With a row below the scroll region, the new row comes in above that one.
+#[test]
+fn a_command_after_a_full_prompt_starts_above_a_footer() {
+    let mut t = Term::new(53, 12);
+    t.feed(format!("\x1b[12;1Hfoot\x1b[1;11r\x1b[11;1H\x1b]133;A\x07{}", line(53)).as_bytes());
+    t.feed(b"\x1b]133;B\x07make\r\n\x1b]133;C\x07out\r\n\x1b]133;D;0\x07");
+    let b = &t.cmds[0];
+    assert_eq!((b.command_text.as_deref(), typed(&t, b)), (Some("make"), "make\n".into()));
+    assert_eq!(text(&t, 11), "foot");
+}
+
+/// A and C with a wrap pending: the output before A filled its row and had no line end, so the
+/// next prompt starts below it, and all of the output is still in its block. The row of the
+/// prompt gets the mark, and the output does not run on in it.
+#[test]
+fn a_prompt_after_a_full_row_of_output_starts_on_the_next_row() {
+    for above in [0, 5, 20] {
+        // With and without a D before the next A.
+        for end in ["\x1b]133;D;0\x07", ""] {
+            let mut t = Term::new(53, 12);
+            t.feed("old\r\n".repeat(above).as_bytes());
+            let (out, prompt) = (line(53), "\x1b]133;A\x07$ \x1b]133;B\x07");
+            t.feed(format!("{prompt}ls\r\n\x1b]133;C\x07{out}{end}{prompt}id").as_bytes());
+            let (a, b) = (&t.cmds[0], &t.cmds[1]);
+            assert_eq!((a.end_abs, b.prompt_abs), (a.output_abs, a.output_abs + 1));
+            let copied = t.extract_clean_span(a.output_abs, a.end_abs, 0, a.end_col, None);
+            assert_eq!(copied, Some(format!("{out}\n")));
+            let row = t.vrow((b.prompt_abs - t.sb_base_abs) as usize).unwrap();
+            assert_eq!((row.marks & MARK_PROMPT, row.cmd_id), (MARK_PROMPT, 2));
+            let above = t.vrow((a.output_abs - t.sb_base_abs) as usize).unwrap();
+            assert_eq!((above.marks & MARK_PROMPT, above.cmd_id, above.wrapped), (0, 1, false));
+        }
+    }
+    // C right after a command that fills its row.
+    let mut t = Term::new(53, 12);
+    let command = line(51);
+    t.feed(format!("\x1b]133;A\x07$ \x1b]133;B\x07{command}\x1b]133;C\x07out").as_bytes());
+    let b = &t.cmds[0];
+    assert_eq!((b.command_text.as_ref(), b.output_abs), (Some(&command), b.input_abs + 1));
+}
+
 /// OSC 133 A starts a prompt, and C an output, on a line of its own. zsh prints `%` and a
 /// row of spaces before the prompt, to go to the next row when the output had no line end.
 #[test]
