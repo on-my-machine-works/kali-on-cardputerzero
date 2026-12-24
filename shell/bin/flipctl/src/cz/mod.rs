@@ -7,6 +7,7 @@ pub mod app_notes;
 pub mod auth;
 #[cfg(all(feature = "device", feature = "slint"))]
 pub mod backlight;
+pub mod desktop_bar;
 #[cfg(feature = "slint")]
 pub mod desktop_hud;
 #[cfg(all(feature = "device", feature = "slint"))]

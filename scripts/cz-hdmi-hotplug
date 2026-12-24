@@ -131,15 +131,15 @@ desktop_rss_mib() {
     python3 - <<'PY'
 import glob
 total_kb = 0
-targets = {"swaybg", "swaybar", "cz-desktop-bar", "fuzzel", "wayvnc", "Xwayland"}
+targets = {"swaybg", "swaybar", "fuzzel", "wayvnc", "Xwayland"}
 for status_path in glob.glob("/proc/[0-9]*/status"):
     pid = status_path.split("/")[2]
     try:
         cmdline = open(f"/proc/{pid}/cmdline", "rb").read().decode("utf-8", "ignore")
         comm = open(f"/proc/{pid}/comm", "r", encoding="utf-8", errors="ignore").read().strip()
         is_desktop_sway = (comm == "sway" and "sway-config" in cmdline)
-        is_bar_py = (comm == "python3" and "cz-desktop-bar" in cmdline)
-        if not (is_desktop_sway or is_bar_py or comm in targets):
+        is_bar = cmdline.split("\0")[1:2] == ["desktop-bar"]
+        if not (is_desktop_sway or is_bar or comm in targets):
             continue
         kb = 0
         try:

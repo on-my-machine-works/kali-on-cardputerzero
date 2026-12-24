@@ -20,4 +20,5 @@ flipper-ui.workspace = true
 libc = "0.2"
 png = { version = "0.17", optional = true }
 qrcodegen = "1.8"
+serde_json = "1"
 slint = { version = "1.17", default-features = false, features = ["compat-1-2", "renderer-software", "std", "unsafe-single-threaded"], optional = true }

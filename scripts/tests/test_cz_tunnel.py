@@ -1309,47 +1309,7 @@ class CzTunnelPhase1Tests(unittest.TestCase):
         self.assertFalse(self.etc_dir.exists(), "dropbox ephemeral touched /etc/cz-tunnel!")
         self.run_cli("down", extra_env=xenv)
 
-    # ── T7: Sway Bar inotify HUD Pill, 0.0 MiB Idle Boot & < 5 MiB Footprint ─
-
-    def test_desktop_bar_inotify_watch_and_badge_tones(self) -> None:
-        import select
-
-        bar_path = REPO_ROOT / "scripts" / "cz-desktop-bar"
-        loader = importlib.machinery.SourceFileLoader("cz_desktop_bar_mod", str(bar_path))
-        spec = importlib.util.spec_from_loader("cz_desktop_bar_mod", loader)
-        assert spec and spec.loader
-        bar_mod = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(bar_mod)
-
-        watch = bar_mod.TunnelStateWatch(str(self.run_dir))
-        try:
-            self.assertGreaterEqual(watch.fd, 0)
-            self.assertEqual(watch.current(), ("", "off"))
-            bar_mod._TUNNEL_WATCH = watch
-            self.assertFalse(any(b.get("name") == "tunnel" for b in bar_mod.build_blocks()))
-
-            # Create run_dir after watcher init to exercise parent-dir inotify attachment too
-            self.run_dir.mkdir(parents=True, exist_ok=True)
-            cases = [
-                ({"badge": "HPRX", "badge_tone": "ok"}, ("HPRX", "ok"), "#26da84", "#102a38"),
-                ({"badge": "PORTAL", "badge_tone": "warn"}, ("PORTAL", "warn"), "#fac430", "#2b2110"),
-                ({"badge": "KILL", "badge_tone": "crit"}, ("KILL", "crit"), "#080c16", "#f84e5c"),
-            ]
-            for payload, expected, fg, bg in cases:
-                tmp = self.run_dir / "state.json.tmp"
-                tmp.write_text(json.dumps(payload), encoding="utf-8")
-                tmp.replace(self.run_dir / "state.json")
-                r, _, _ = select.select([watch.fd], [], [], 1.0)
-                self.assertIn(watch.fd, r)
-                self.assertTrue(watch.drain_events())
-                self.assertEqual(watch.current(), expected)
-                pill = next(b for b in bar_mod.build_blocks() if b.get("name") == "tunnel")
-                self.assertEqual(pill["full_text"], f" {payload['badge']} ")
-                self.assertEqual(pill["color"], fg)
-                self.assertEqual(pill["background"], bg)
-        finally:
-            bar_mod._TUNNEL_WATCH = None
-            watch.close()
+    # ── 0.0 MiB Idle Boot & < 5 MiB Footprint ────────────────────────────────
 
     def test_tunnel_units_disabled_at_boot(self) -> None:
         units = sorted((REPO_ROOT / "overlays" / "systemd").glob("cz-tunnel*.service"))

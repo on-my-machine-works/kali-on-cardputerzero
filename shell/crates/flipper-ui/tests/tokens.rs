@@ -147,9 +147,8 @@ fn the_list_fits_above_the_soft_button_strip() {
     assert!(sub_bottom <= strip_top);
 }
 
-/// The HDMI desktop's files hold colours of their own, as sway, foot, fuzzel and
-/// cz-desktop-bar read nothing else. Each is a Kali Dark token, except the terminal
-/// colours that have none.
+/// The HDMI desktop's files hold colours of their own, as sway, foot and fuzzel read
+/// nothing else. Each is a Kali Dark token, except the terminal colours that have none.
 #[test]
 fn the_desktop_uses_kali_dark_tokens() {
     // foot's magenta and bright colours, the same as cz-term's.
@@ -162,7 +161,6 @@ fn the_desktop_uses_kali_dark_tokens() {
         ("overlays/desktop/foot.ini", false),
         ("overlays/desktop/fuzzel.ini", true),
         ("overlays/desktop/sway-config", false),
-        ("scripts/cz-desktop-bar", false),
     ] {
         let text = std::fs::read_to_string(format!("{repo}/{file}")).expect(file);
         let mut seen = 0;
