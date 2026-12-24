@@ -10,6 +10,7 @@
 //!     (e.g. Wi-Fi passphrases, profile renames, and app prompts).
 //!   - Tracks physical `ESC` hold duration so holding `ESC` rescues any hung foreground app.
 
+use std::cell::LazyCell;
 use std::collections::VecDeque;
 use std::fs::{File, OpenOptions};
 use std::io::Read;
@@ -133,6 +134,10 @@ impl<K: Copy> KeyRepeat<K> {
 
     pub fn stop(&mut self) {
         self.held = None;
+    }
+
+    pub fn armed(&self) -> bool {
+        self.held.is_some()
     }
 
     pub fn not_typing(&mut self) {
@@ -786,7 +791,8 @@ impl EvdevSource {
     fn drain(&mut self) {
         self.refresh_hotplug();
         self.refresh_owner(false);
-        let bl_off = crate::leds::cz::backlight_is_off();
+        // Two sysfs reads, so only for a key: the shell drains hundreds of times a second.
+        let bl_off = LazyCell::new(crate::leds::cz::backlight_is_off);
         let mut dead: Vec<usize> = Vec::new();
         for i in 0..self.devices.len() {
             let is_tca8418 = self.devices[i].is_tca8418;
@@ -826,9 +832,9 @@ impl EvdevSource {
                             self.repeat.edge(code, value == 1, key, typing, Instant::now());
                         }
                         if external {
-                            self.process_external_key(code, value, bl_off, at);
+                            self.process_external_key(code, value, *bl_off, at);
                         } else {
-                            self.process_ev_key(is_tca8418, code, value, bl_off, at);
+                            self.process_ev_key(is_tca8418, code, value, *bl_off, at);
                         }
                     }
                 }
@@ -851,19 +857,23 @@ impl EvdevSource {
                 self.ext.alt = false;
             }
         }
-        self.repeat_held(bl_off);
+        self.repeat_held(|| *bl_off);
     }
 
-    fn repeat_held(&mut self, bl_off: bool) {
-        if bl_off {
+    fn repeat_held(&mut self, bl_off: impl FnOnce() -> bool) {
+        if !self.repeat.armed() {
+            return;
+        }
+        if bl_off() {
             self.repeat.stop();
+            return;
         }
         let Some((key, typing)) = self.repeat.due(Instant::now()) else { return };
         let (typed, queued) = (self.typed.len(), self.queue.len());
         if key.external {
-            self.process_external_key(key.code, 2, bl_off, None);
+            self.process_external_key(key.code, 2, false, None);
         } else {
-            self.process_ev_key(key.is_tca8418, key.code, 2, bl_off, None);
+            self.process_ev_key(key.is_tca8418, key.code, 2, false, None);
         }
         if !typing {
             self.typed.truncate(typed);
@@ -1980,20 +1990,20 @@ mod tests {
     fn a_held_keypad_key_types_in_a_field_and_moves_in_a_menu() {
         let mut ev = dummy_source();
         hold(&mut ev, 6);
-        ev.repeat_held(false);
+        ev.repeat_held(|| false);
         assert_eq!((ev.typed.pop_front(), ev.queue.len()), (Some(TypedEvent::Char('5')), 0));
 
         // The soft key that opened a field types nothing in it.
         hold(&mut ev, 6);
         ev.repeat.not_typing();
-        ev.repeat_held(false);
+        ev.repeat_held(|| false);
         assert!(ev.typed.is_empty() && ev.queue.is_empty());
 
         hold(&mut ev, 108);
-        ev.repeat_held(false);
+        ev.repeat_held(|| false);
         assert_eq!(ev.queue.pop_front(), Some(KeyEvent { key: FlipperKey::Down, down: true }));
         hold(&mut ev, 106);
-        ev.repeat_held(false);
+        ev.repeat_held(|| false);
         assert!(ev.queue.is_empty());
     }
 
@@ -2002,18 +2012,18 @@ mod tests {
         let mut ev = dummy_source();
         ev.set_ext_passthrough(true);
         hold(&mut ev, 108);
-        ev.repeat_held(false);
+        ev.repeat_held(|| false);
         assert!(ev.queue.is_empty());
         ev.set_ext_passthrough(false);
 
         hold(&mut ev, 108);
-        ev.repeat_held(true);
+        ev.repeat_held(|| true);
         assert!(ev.queue.is_empty() && ev.repeat.held.is_none());
 
         hold(&mut ev, 108);
         ev.keys.edge(108, true, Instant::now(), None);
         ev.swallow_wake_and_clear();
-        ev.repeat_held(false);
+        ev.repeat_held(|| false);
         assert!(ev.queue.is_empty() && ev.typed.is_empty());
     }
 
@@ -2045,6 +2055,17 @@ mod tests {
         assert!(ev.typed.is_empty() && ev.queue.is_empty());
         ev.process_ev_key(true, v, 1, false, None);
         assert_eq!(ev.typed.pop_front(), Some(TypedEvent::Char('v')));
+    }
+
+    #[test]
+    fn the_backlight_is_read_only_while_a_key_is_held() {
+        let mut ev = dummy_source();
+        ev.repeat_held(|| panic!("no key is held"));
+        // A key that wakes the panel does not repeat once the panel is lit.
+        let key = DevKey { code: 108, is_tca8418: true, external: false };
+        ev.repeat.edge(108, true, key, true, Instant::now());
+        ev.repeat_held(|| true);
+        assert!(!ev.repeat.armed());
     }
 
     #[test]
