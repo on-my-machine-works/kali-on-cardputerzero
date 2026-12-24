@@ -894,7 +894,9 @@ name = "cz-deck"
 version = "0.1.0"
 dependencies = [
  "cz-camera",
+ "cz-cap",
  "cz-jack",
+ "cz-kit",
  "cz-lookglass",
  "cz-loramon",
  "cz-mesh",

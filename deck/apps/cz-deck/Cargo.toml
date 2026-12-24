@@ -27,3 +27,7 @@ cz-loramon = { path = "../cz-loramon" }
 cz-mesh = { path = "../cz-mesh" }
 cz-probe = { path = "../cz-probe" }
 cz-radio = { path = "../cz-radio" }
+
+[dev-dependencies]
+cz-cap = { workspace = true }
+cz-kit = { workspace = true, features = ["shot"] }
