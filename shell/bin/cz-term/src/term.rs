@@ -607,6 +607,62 @@ impl Term {
         self.gfx.shift_main(from as i64, n as i64);
     }
 
+    /// The whole screen was erased, as `clear` does. The running command can go on above the row
+    /// where it began, so its output starts at the top now. A finished command keeps only what
+    /// it has in the scrollback. The alternate screen has no commands.
+    fn commands_left_the_screen(&mut self) {
+        if self.in_alt {
+            return;
+        }
+        let top = self.cur_abs_row(0);
+        self.drop_commands(|b| b.output_abs >= top);
+        let mut mark = None;
+        for b in &mut self.cmds {
+            if b.state == CmdState::Done {
+                if b.end_abs >= top {
+                    (b.end_abs, b.end_col) = (top.saturating_sub(1), None);
+                }
+                continue;
+            }
+            b.prompt_abs = b.prompt_abs.min(top);
+            if b.output_abs >= top {
+                // The command line is gone, and `command_text` has what it was.
+                (b.input_abs, b.output_abs, b.end_abs) = (top, top, top);
+                b.input_col = 0;
+                mark = Some(if b.has_output { MARK_OUTPUT } else { MARK_PROMPT });
+            }
+        }
+        if let Some(mark) = mark {
+            self.row_marks[0] |= mark;
+            self.late_mark = false;
+        }
+    }
+
+    /// The scrollback was erased, also from the alternate screen. Rows keep their numbers, so
+    /// only what named an erased row changes.
+    fn commands_left_the_scrollback(&mut self) {
+        let first = self.sb_base_abs;
+        self.drop_commands(|b| b.end_abs < first);
+        for b in &mut self.cmds {
+            b.prompt_abs = b.prompt_abs.max(first);
+            if b.input_abs < first {
+                b.output_abs = b.output_abs.max(first);
+                b.end_abs = b.end_abs.max(first);
+                (b.input_abs, b.input_col) = (b.output_abs, 0);
+            }
+        }
+    }
+
+    /// Drops the finished commands that `erased` picks, but not one that the session log has yet
+    /// to see.
+    fn drop_commands(&mut self, erased: impl Fn(&CmdBlock) -> bool) {
+        let unseen = &self.completed_cmds;
+        self.cmds.retain(|b| b.state != CmdState::Done || unseen.contains(&b.id) || !erased(b));
+        if self.cmd_by_id(self.active_cmd_id).is_none() {
+            self.active_cmd_id = -1;
+        }
+    }
+
     fn scroll_down(&mut self, top: usize, bot: usize, n: usize) {
         let bot = bot.min(self.rows - 1);
         if n == 0 || top > bot {
@@ -1634,6 +1690,9 @@ impl Term {
                 0 => {
                     self.clear_region(self.cy, self.cx, rows - 1, cols - 1);
                     self.wrap_pending = false;
+                    if (self.cx, self.cy) == (0, 0) {
+                        self.commands_left_the_screen();
+                    }
                 }
                 1 => {
                     self.set_wrap_above(0, false);
@@ -1647,12 +1706,14 @@ impl Term {
                     self.set_wrap_above(0, false);
                     self.clear_region(0, 0, rows - 1, cols - 1);
                     self.wrap_pending = false;
+                    self.commands_left_the_screen();
                 }
                 3 => {
                     // Also from the alternate screen, as in xterm and VTE.
                     self.sb_base_abs += self.sb.len() as u64;
                     self.sb.clear();
                     self.gfx.prune(self.cur_abs_row(0) as i64, self.cell);
+                    self.commands_left_the_scrollback();
                 }
                 _ => {}
             },

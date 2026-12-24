@@ -25,7 +25,7 @@ use prefs::{calc_geom, Font};
 use screen::{blank, ch, cursor, erased, snapshot, text, wide_pairs};
 use term::{
     cspec_idx, CmdState, Term, ATTR_BOLD, ATTR_REV, ATTR_SPACER, ATTR_WIDE, CSPEC_DEF_FG,
-    MARK_PROMPT, SB_CAP,
+    MARK_INPUT, MARK_OUTPUT, MARK_PROMPT, SB_CAP,
 };
 
 /// Every grid the fonts and bars give, from 45x9 to 80x24.
@@ -1183,6 +1183,151 @@ fn ris_leaves_nothing_that_names_an_old_row() {
         let out = t.extract_clean_span(b.output_abs, b.end_abs, 0, b.end_col, None);
         assert_eq!(out.as_deref(), Some("e\u{301}\n"));
     }
+}
+
+/// The output of command `b`, as `->OV`, DECK and the saved file read it.
+fn output(t: &Term, b: &term::CmdBlock) -> String {
+    t.extract_clean_span(b.output_abs, b.end_abs, 0, b.end_col, None).unwrap_or_default()
+}
+
+fn numbers(range: std::ops::RangeInclusive<usize>) -> (String, String) {
+    let lines: String = range.map(|n| format!("{n}\n")).collect();
+    (lines.replace('\n', "\r\n"), lines)
+}
+
+/// `clear; seq 1 15`: OSC 133 C comes before `clear`, which moves the output above that row.
+#[test]
+fn a_command_that_clears_first_has_all_its_output() {
+    for above in [0, 3, 9, 30] {
+        let mut t = Term::new(53, 12);
+        t.feed("old\r\n".repeat(above).as_bytes());
+        t.feed(b"\x1b]133;A\x07$ \x1b]133;B\x07clear; seq 1 15\r\n\x1b]133;C\x07");
+        t.feed(b"\x1b[H\x1b[2J\x1b[3J");
+        let (sent, want) = numbers(1..=15);
+        t.feed(sent.as_bytes());
+        t.feed(b"\x1b]133;D;0\x07\x1b]133;A\x07$ ");
+        assert_eq!(output(&t, &t.cmds[0]), want, "{above}");
+        assert_eq!(t.cmds[0].command_text.as_deref(), Some("clear; seq 1 15"));
+        assert_eq!(t.vrow(0).unwrap().marks & MARK_OUTPUT, MARK_OUTPUT);
+    }
+}
+
+/// Without ED 3 the scrollback stays, and the output still starts on the first row. ED 0 from
+/// the first cell erases the same.
+#[test]
+fn a_command_that_erases_the_screen_starts_at_its_top() {
+    for clear in ["\x1b[2J\x1b[H", "\x1b[H\x1b[J", "\x1b[H\x1b[0J"] {
+        let mut t = Term::new(53, 12);
+        t.feed("old\r\n".repeat(20).as_bytes());
+        t.feed(b"\x1b[H\x1b[J\x1b[9;1H\x1b]133;A\x07$ \x1b]133;B\x07x\r\n\x1b]133;C\x07");
+        assert_eq!((t.cy, t.cmds[0].output_abs), (9, t.rows_saved() + 9));
+        let saved = t.rows_saved();
+        t.feed(clear.as_bytes());
+        let (sent, want) = numbers(1..=5);
+        t.feed(sent.as_bytes());
+        t.feed(b"\x1b]133;D;0\x07");
+        let b = &t.cmds[0];
+        assert_eq!((b.output_abs, b.end_abs, t.sb_count()), (saved, saved + 4, 9), "{clear:?}");
+        assert_eq!(output(&t, b), want, "{clear:?}");
+    }
+}
+
+/// What the command printed before `clear` is gone, and what comes after it is its output.
+#[test]
+fn output_before_clear_is_gone() {
+    for before in ["before\r\n".to_string(), "before\r\n".repeat(40), "no line end".into()] {
+        let mut t = Term::new(53, 12);
+        t.feed(b"\x1b]133;A\x07$ \x1b]133;B\x07x\r\n\x1b]133;C\x07");
+        t.feed(format!("{before}\x1b[H\x1b[2J\x1b[3Jafter\r\n").as_bytes());
+        t.feed(b"\x1b]133;D;0\x07\x1b]133;A\x07");
+        assert_eq!(output(&t, &t.cmds[0]), "after\n");
+    }
+    // Without ED 3, what has scrolled off by then still counts, as it is still there.
+    let mut t = Term::new(53, 12);
+    t.feed(b"\x1b]133;A\x07$ \x1b]133;B\x07x\r\n\x1b]133;C\x07");
+    let (sent, _) = numbers(1..=20);
+    t.feed(format!("{sent}\x1b[H\x1b[2Jafter\r\n\x1b]133;D;0\x07").as_bytes());
+    let out = output(&t, &t.cmds[0]);
+    assert!(out.starts_with("1\n2\n") && out.ends_with("9\nafter\n"), "{out:?}");
+}
+
+/// A program on the alternate screen erases that one. The rows above the prompt are not its
+/// output, also when it erases the scrollback from there.
+#[test]
+fn erasing_the_alternate_screen_moves_no_command() {
+    for alt in ["\x1b[2J", "\x1b[H\x1b[J", "\x1b[2J\x1b[H\x1b[J text\r\n"] {
+        let mut t = Term::new(53, 12);
+        t.feed(b"above the prompt\r\n\r\n\x1b]133;A\x07$ \x1b]133;B\x07vim\r\n\x1b]133;C\x07");
+        let state = |t: &Term| {
+            let b = &t.cmds[0];
+            (b.prompt_abs, b.input_abs, b.output_abs, t.row_marks, snapshot(t))
+        };
+        let before = state(&t);
+        t.feed(format!("\x1b[?1049h{alt}\x1b[?1049l").as_bytes());
+        assert_eq!(state(&t), before, "{alt:?}");
+        t.feed(b"\x1b]133;D;0\x07\x1b]133;A\x07$ ");
+        assert_eq!(output(&t, &t.cmds[0]).trim(), "", "{alt:?}");
+        let (mut t, mut same) = (Term::new(53, 12), Term::new(53, 12));
+        for (t, clear) in [(&mut t, "\x1b[3J"), (&mut same, "")] {
+            t.feed("above\r\n".repeat(20).as_bytes());
+            t.feed(b"\x1b]133;A\x07$ \x1b]133;B\x07vim\r\n\x1b]133;C\x07");
+            t.feed(format!("\x1b[?1049h{clear}{alt}\x1b[?1049lbye\r\n\x1b]133;D;0\x07").as_bytes());
+        }
+        // One row scrolls off after the erasure, with the end of the last line.
+        assert_eq!((t.sb_count(), output(&t, &t.cmds[0])), (1, "bye\n".into()), "{alt:?}");
+        assert_eq!(t.cmds[0].output_abs, same.cmds[0].output_abs);
+    }
+}
+
+/// Finished commands go with their rows. One that is partly erased keeps the rest, and one
+/// that the session log has not seen yet stays for it.
+#[test]
+fn finished_commands_go_with_their_rows() {
+    let list = |t: &Term| t.cmds.iter().map(|b| b.preview.clone()).collect::<Vec<_>>();
+    let cmd = |t: &mut Term, name: &str, lines: usize| {
+        t.feed(format!("\x1b]133;A\x07$ \x1b]133;B\x07{name}\r\n\x1b]133;C\x07").as_bytes());
+        t.feed(format!("{name}\r\n").repeat(lines).as_bytes());
+        t.feed(b"\x1b]133;D;0\x07");
+    };
+    let three = || {
+        let mut t = Term::new(53, 12);
+        for (name, lines) in [("saved", 3), ("both", 20), ("screen", 3)] {
+            cmd(&mut t, name, lines);
+        }
+        t.completed_cmds.clear();
+        t
+    };
+    let mut t = three();
+    t.feed(b"\x1b[H\x1b[2J");
+    assert_eq!(list(&t), ["saved", "both"]);
+    let rest = output(&t, &t.cmds[1]);
+    assert_eq!((rest.lines().count(), rest.lines().all(|l| l == "both")), (13, true));
+    t.feed(b"new text\r\n\x1b[3J");
+    assert!(t.cmds.is_empty());
+    cmd(&mut t, "next", 1);
+    assert_eq!((list(&t), output(&t, &t.cmds[0])), (vec!["next".into()], "next\n".into()));
+
+    // ED 3 alone: the screen keeps its rows, and with them the commands.
+    let mut t = three();
+    t.feed(b"\x1b[3J");
+    assert_eq!(list(&t), ["both", "screen"]);
+    assert_eq!(output(&t, &t.cmds[0]), "both\n".repeat(7));
+    cmd(&mut t, "unseen", 1);
+    t.feed(b"\x1b[H\x1b[2J\x1b[3J");
+    assert_eq!(list(&t), ["unseen"]);
+}
+
+/// Ctrl+L: the shell erases the screen and draws its prompt again at the top. zsh sends OSC 133
+/// B with the prompt but A only once, before it.
+#[test]
+fn the_prompt_moves_up_with_ctrl_l() {
+    let mut t = Term::new(53, 12);
+    t.feed(b"a\r\nb\r\nc\r\n\x1b]133;A\x07$ \x1b]133;B\x07");
+    t.feed(b"\x1b[H\x1b[2J$ \x1b]133;B\x07ls\r\n\x1b]133;C\x07out\r\n\x1b]133;D;0\x07");
+    let b = &t.cmds[0];
+    assert_eq!((t.cmds.len(), b.prompt_abs, b.input_abs, b.output_abs), (1, 0, 0, 1));
+    assert_eq!((b.preview.as_str(), output(&t, b)), ("ls", "out\n".into()));
+    assert_eq!(t.row_marks[0] & (MARK_PROMPT | MARK_INPUT), MARK_PROMPT | MARK_INPUT);
 }
 
 /// VT510 DECSTR: a soft reset ends insert mode, the margins and the colours, and shows the

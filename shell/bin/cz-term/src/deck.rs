@@ -181,12 +181,13 @@ impl Deck {
         t.sb_base_abs + top_v as u64
     }
 
-    /// Where the focused command is in the list. Only the oldest ones drop out, so when it is
-    /// gone, the oldest one left is the nearest.
+    /// Where the focused command is in the list. The oldest ones drop out of the scrollback and
+    /// the newest ones go when the screen is erased, so without it one of the ends is nearest.
     fn focused_at(&self, t: &Term) -> Option<usize> {
         let id = self.focused?;
-        let at = t.cmds.iter().position(|b| b.id == id).unwrap_or(0);
-        (at < t.cmds.len()).then_some(at)
+        let last = t.cmds.len().checked_sub(1)?;
+        let nearest = if t.cmds[last].id < id { last } else { 0 };
+        Some(t.cmds.iter().position(|b| b.id == id).unwrap_or(nearest))
     }
 
     /// The command the view is on: the focused one, else the last one whose prompt is
@@ -581,6 +582,77 @@ mod tests {
                 assert_eq!(focus(&d, &t), "run 902", "{clear:?}");
             }
         }
+    }
+
+    /// What `->OV` shows for the last command, without the colours.
+    fn last_output(t: &Term) -> String {
+        String::from_utf8(export_cmd_or_all(t, &Deck::default(), false).unwrap().0).unwrap()
+    }
+
+    /// `clear` as terminfo, BusyBox and other programs send it. What comes after it is the
+    /// output of the command, in `->OV` and in DECK, wherever the command began.
+    #[test]
+    fn the_output_after_clear_is_whole() {
+        let prefs = Prefs::defaults(Font::Pf12, false);
+        let clears = [
+            "\x1b[H\x1b[2J\x1b[3J",
+            "\x1b[3J\x1b[H\x1b[2J",
+            "\x1b[H\x1b[J",
+            "\x1b[2J\x1b[H",
+            "\x1b[H\x1b[J\x1b[3J",
+        ];
+        for clear in clears {
+            for (before, count) in [(0, 5), (4, 15), (9, 5), (9, 40), (60, 5), (60, 40)] {
+                let (mut t, mut d) = (Term::new(53, 12), Deck::default());
+                run(&mut t, &mut d, &prefs, 0..3);
+                t.completed_cmds.clear();
+                t.feed("x\r\n".repeat(before).as_bytes());
+                t.feed(b"\x1b]133;A\x07$ \x1b]133;B\x07clear; seq\r\n\x1b]133;C\x07before\r\n");
+                t.feed(clear.as_bytes());
+                let want: String = (1..=count).map(|n| format!("{n}\n")).collect();
+                t.feed(want.replace('\n', "\r\n").as_bytes());
+                // While it runs, DECK is on it; `->OV` takes the last finished one.
+                d.mode = Mode::Deck;
+                let (out, _) = export_cmd_or_all(&t, &d, false).unwrap();
+                assert_eq!(out, want.as_bytes(), "{clear:?} {before} live");
+                t.feed(b"\x1b]133;D;0\x07\x1b]133;A\x07$ \x1b]133;B\x07");
+                assert_eq!(last_output(&t), want, "{clear:?} {before}");
+                // DECK jumps to its first line, and no older command shows its text.
+                d.jump_cmd(&t, &prefs, -1);
+                assert_eq!(focus(&d, &t), "clear; seq");
+                let (out, _) = export_cmd_or_all(&t, &d, false).unwrap();
+                assert_eq!(out, want.as_bytes());
+                if count == 40 {
+                    let rows = Deck::deck_geom_rows(&prefs);
+                    let v = (d.top_abs(&t, rows) - t.sb_base_abs) as usize;
+                    assert_eq!(t.vrow(v).unwrap().cells[0].ch, '1' as u32);
+                }
+                let at = t.cmds.iter().position(|b| b.preview == "clear; seq").unwrap();
+                for b in t.cmds.range(..at) {
+                    let kept = t.sb_base_abs..t.cmds[at].output_abs;
+                    assert!(kept.contains(&b.end_abs), "{clear:?} {before}: {b:?}");
+                }
+            }
+        }
+    }
+
+    /// The focus goes to the nearest command when the screen is erased under it.
+    #[test]
+    fn the_focus_survives_an_erased_screen() {
+        let prefs = Prefs::defaults(Font::Pf12, false);
+        let (mut t, mut d) = (Term::new(53, 12), Deck::default());
+        run(&mut t, &mut d, &prefs, 0..20);
+        t.completed_cmds.clear();
+        d.mode = Mode::Deck;
+        d.jump_cmd(&t, &prefs, -1);
+        assert_eq!(focus(&d, &t), "run 19");
+        t.feed(b"\x1b[H\x1b[2J");
+        let last = t.cmds.back().unwrap().preview.clone();
+        assert!(last != "run 19" && last != "run 0");
+        assert_eq!(focus(&d, &t), last);
+        t.feed(b"\x1b[3J");
+        assert!(t.cmds.is_empty() && focus(&d, &t).is_empty());
+        d.jump_cmd(&t, &prefs, -1);
     }
 
     #[test]

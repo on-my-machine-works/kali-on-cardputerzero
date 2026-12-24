@@ -484,11 +484,13 @@ fn capture(t: &Term, b: &CmdBlock, stamp: &str) -> io::Result<Log> {
     if !b.has_output || b.state != CmdState::Done {
         return Err(io::Error::other("Select a finished command"));
     }
-    if b.input_abs >= b.output_abs {
-        return Err(io::Error::other("Command text unavailable"));
-    }
-    let input = text(t, b.input_abs, b.output_abs - 1, b.input_col, None)?;
-    let command = input.trim().replace('\n', "\\n");
+    let command = if b.input_abs < b.output_abs {
+        text(t, b.input_abs, b.output_abs - 1, b.input_col, None)?.trim().replace('\n', "\\n")
+    } else {
+        // `clear` erased the command line.
+        let kept = b.command_text.clone().filter(|s| !s.is_empty());
+        kept.ok_or_else(|| io::Error::other("Command text unavailable"))?
+    };
     let slug: String = command
         .split_whitespace()
         .next()
@@ -668,6 +670,22 @@ mod tests {
         let (buf, _) = crate::deck::export_rows(&t, 1, 4).unwrap();
         let clean = strip_ansi(std::str::from_utf8(&buf).unwrap());
         assert_eq!(clean, "012345678中e\u{301}\n012345678 中\n");
+    }
+
+    /// `clear` erases the command line with the rest, but its output is there to save.
+    #[test]
+    fn saves_the_output_after_clear() {
+        for clear in ["\x1b[H\x1b[2J\x1b[3J", "\x1b[3J\x1b[H\x1b[2J", "\x1b[H\x1b[J"] {
+            let mut t = Term::new(20, 5);
+            t.feed("old\r\n".repeat(9).as_bytes());
+            t.feed(b"\x1b]133;A\x07$ \x1b]133;B\x07clear; seq 1 9\r\n\x1b]133;C\x07");
+            t.feed(format!("{clear}1\r\n2\r\n3\r\n4\r\n5\r\n6\r\n").as_bytes());
+            t.feed(b"\x1b]133;D;0\x07\x1b]133;A\x07$ ");
+            let log = capture(&t, &t.cmds[0], "now").unwrap();
+            assert_eq!(log.stem, "now-clear");
+            let end = "Command: clear; seq 1 9\nExit: 0\n\n1\n2\n3\n4\n5\n6\n";
+            assert!(log.text.ends_with(end), "{clear:?}: {:?}", log.text);
+        }
     }
 
     #[test]
