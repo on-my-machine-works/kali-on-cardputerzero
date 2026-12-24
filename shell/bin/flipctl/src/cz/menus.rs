@@ -318,11 +318,9 @@ pub fn find_host_app(apps: &[flipper_ui::app::AppEntry], name: &str) -> Option<u
     })
 }
 
-#[allow(dead_code)]
 pub enum Act {
     Sub(&'static Menu),
     Airplane,
-    DebugMode,
     Apps,
     Manager,
     HostApp(&'static str),
@@ -398,7 +396,6 @@ pub enum Act {
         args: &'static [&'static str],
         check_bin: Option<&'static str>,
     },
-    Nothing,
 }
 
 #[derive(Copy, Clone, PartialEq, Eq, Debug)]
@@ -438,7 +435,6 @@ impl Detail {
     }
 }
 
-#[allow(dead_code)]
 pub enum Stat {
     None,
     Airplane,
@@ -487,7 +483,6 @@ pub enum Stat {
     Editor(usize),
     Package(usize),
     Modem,
-    DebugMode,
     LockMode,
     AutoLock,
     LockAtBoot,
@@ -1110,9 +1105,6 @@ pub fn row_status(stat: &Stat, net: &flipper_ui::net::Net) -> String {
     match stat {
         Stat::None => String::new(),
         Stat::Airplane => if net.airplane { "< ON >" } else { "< OFF >" }.into(),
-        Stat::DebugMode => {
-            if flipper_ui::settings::debug_mode() { "< ON >" } else { "< OFF >" }.into()
-        }
         Stat::Ethernet => match flipper_ui::status::ethernet() {
             flipper_ui::Ethernet::Real => "Connected".into(),
             flipper_ui::Ethernet::Usb => "Connected (USB)".into(),
@@ -1299,7 +1291,6 @@ pub fn menu_buttons(menu: &'static Menu, selected: i32) -> [&'static str; 5] {
             Act::LockScreen => "Lock",
             Act::Reboot => "Reboot",
             Act::Shutdown => "Off",
-            Act::Nothing => "",
             _ => "Open",
         })
         .unwrap_or("Open");

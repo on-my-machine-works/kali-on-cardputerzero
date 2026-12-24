@@ -6391,42 +6391,12 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
         }};
     }
 
-    // Flip a toggle row. Debug Mode adds or drops rows above it and in the main menu,
-    // so each level of the stack, the open one included, is pointed back at the row
-    // it had selected.
-    macro_rules! toggle {
-        ($row:expr) => {{
-            match $row.act {
-                menus::Act::DebugMode => {
-                    let top = stack.last_mut().unwrap();
-                    (top.1, top.2) = (selected, scroll);
-                    let held: Vec<_> = stack
-                        .iter()
-                        .map(|(menu, sel, _)| menus::rows(menu).get(*sel as usize).copied())
-                        .collect();
-                    let on = !flipper_ui::settings::debug_mode();
-                    flipper_ui::settings::set_debug_mode(on);
-                    eprintln!("settings       debug mode {}", if on { "on" } else { "off" });
-                    for ((menu, sel, scroll), row) in stack.iter_mut().zip(held) {
-                        let Some(row) = row else { continue };
-                        if let Some(at) =
-                            menus::rows(menu).iter().position(|r| std::ptr::eq(*r, row))
-                        {
-                            let moved = at as i32 - *sel;
-                            *sel += moved;
-                            *scroll = (*scroll + moved).max(0);
-                        }
-                    }
-                    (_, selected, scroll) = *stack.last().unwrap();
-                    menus::apply_stack(&screen, &stack, &net_now);
-                }
-                _ => {
-                    net.set_airplane(!net_now.airplane);
-                    // Back on, every modem starts its search afresh.
-                    if net_now.airplane {
-                        flipper_ui::mm::reset_all_after(flipper_ui::mm::RADIO_SETTLE);
-                    }
-                }
+    macro_rules! toggle_airplane {
+        () => {{
+            net.set_airplane(!net_now.airplane);
+            // Back on, every modem starts its search afresh.
+            if net_now.airplane {
+                flipper_ui::mm::reset_all_after(flipper_ui::mm::RADIO_SETTLE);
             }
         }};
     }
@@ -10501,7 +10471,6 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
             let is_toggle = matches!(
                 row.act,
                 menus::Act::Airplane
-                    | menus::Act::DebugMode
                     | menus::Act::Rail(_)
                     | menus::Act::CapUart
                     | menus::Act::LockAtBoot
@@ -10593,7 +10562,7 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
                 }
                 (true, FlipperKey::Left) | (true, FlipperKey::Right) if is_toggle => {
                     match row.act {
-                        menus::Act::Airplane | menus::Act::DebugMode => toggle!(row),
+                        menus::Act::Airplane => toggle_airplane!(),
                         menus::Act::Rail(rail) => {
                             if let Err(owner) = rail.toggle() {
                                 cap_busy!(row.label.to_string(), &owner);
@@ -10761,7 +10730,7 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
                 }
                 (true, FlipperKey::Ok) | (true, FlipperKey::Run) if is_toggle => {
                     match row.act {
-                        menus::Act::Airplane | menus::Act::DebugMode => toggle!(row),
+                        menus::Act::Airplane => toggle_airplane!(),
                         menus::Act::Rail(rail) => {
                             if let Err(owner) = rail.toggle() {
                                 cap_busy!(row.label.to_string(), &owner);
@@ -12440,9 +12409,7 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
                                 window.request_redraw();
                             }
                         }
-                        menus::Act::Nothing
-                        | menus::Act::Airplane
-                        | menus::Act::DebugMode
+                        menus::Act::Airplane
                         | menus::Act::Theme
                         | menus::Act::AppScale
                         | menus::Act::Backlight
