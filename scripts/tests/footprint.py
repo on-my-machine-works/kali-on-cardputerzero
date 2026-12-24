@@ -4,7 +4,9 @@ Each check compares the two commits in REVISIONS, so later features do not count
 against an earlier budget. check_budget() holds the limits. The tests use
 temporary directories and need no root access.
 
-    CZ_TEST_TUNNEL_FOOTPRINT=1 CZ_TEST_VAULT_FOOTPRINT=1 CZ_TEST_CAMERA_FOOTPRINT=1 python3 -m unittest discover -s scripts/tests -k footprint
+    CZ_TEST_TUNNEL_FOOTPRINT=1 CZ_TEST_VAULT_FOOTPRINT=1 CZ_TEST_CAMERA_FOOTPRINT=1 python3 scripts/tests/footprint.py
+
+Without the variables, only the fast tests of these checks run.
 
 Setup, with the same ARM64 build environment for both commits:
 
@@ -44,6 +46,7 @@ import shutil
 import stat
 import subprocess
 import tempfile
+import unittest
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -368,3 +371,8 @@ def check_feature(feature):
                 sizes["OTA"] = ota_size(src, binaries, debs, module, abi)
             results.append(sizes)
         check_budget(feature, *results)
+
+
+if __name__ == "__main__":
+    # The tests have a file of their own, because discovery takes only test_*.py.
+    unittest.main(module="test_footprint")

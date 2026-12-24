@@ -56,6 +56,14 @@ class FootprintTests(unittest.TestCase):
             with patch.object(fp, "output", return_value="current"), self.assertRaisesRegex(AssertionError, "stale"):
                 fp.prebuilt(src)
 
+    @unittest.skipUnless(os.environ.get("CZ_TEST_TUNNEL_FOOTPRINT") == "1", "See footprint.py for ARM64 fixtures")
+    def test_tunnel_footprint(self):
+        fp.check_feature("tunnel")
+
+    @unittest.skipUnless(os.environ.get("CZ_TEST_VAULT_FOOTPRINT") == "1", "See footprint.py for ARM64 fixtures")
+    def test_vault_footprint(self):
+        fp.check_feature("vault")
+
     @unittest.skipUnless(os.environ.get("CZ_TEST_CAMERA_FOOTPRINT") == "1", "See footprint.py for ARM64 fixtures")
     def test_camera_footprint(self):
         fp.check_feature("camera")

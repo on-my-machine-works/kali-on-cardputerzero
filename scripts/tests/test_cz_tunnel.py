@@ -1333,14 +1333,6 @@ class CzTunnelPhase1Tests(unittest.TestCase):
         self.assertIn("systemctl disable redsocks.service", ota_sh)
         self.assertIn("systemctl disable redsocks.service", deps_sh)
 
-    @unittest.skipUnless(os.environ.get("CZ_TEST_TUNNEL_FOOTPRINT") == "1", "See scripts/tests/footprint.py for ARM64 fixtures")
-    def test_base_footprint_under_5mib(self):
-        if __package__:
-            from . import footprint
-        else:
-            import footprint
-        footprint.check_feature("tunnel")
-
     # ── Code Review Regression Coverage (P0 #1-#4, P1 #5-#10, P2 #11-#16) ────
 
     def test_p0_1_killswitch_hold_precedence_over_portal_grace(self) -> None:

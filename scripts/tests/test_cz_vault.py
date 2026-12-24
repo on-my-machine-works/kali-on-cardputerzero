@@ -344,14 +344,6 @@ class NetMapHistory(unittest.TestCase):
 class Integration(unittest.TestCase):
     UNIT = "cz-vault-shutdown.service"
 
-    @unittest.skipUnless(os.environ.get("CZ_TEST_VAULT_FOOTPRINT") == "1", "See scripts/tests/footprint.py for ARM64 fixtures")
-    def test_vault_footprint(self):
-        if __package__:
-            from . import footprint
-        else:
-            import footprint
-        footprint.check_feature("vault")
-
     def test_every_install_path_ships_the_helper_and_its_unit(self):
         for script in ("build.sh", "scripts/deploy-live.sh", "scripts/build-ota-bundle.sh"):
             text = (ROOT / script).read_text()
