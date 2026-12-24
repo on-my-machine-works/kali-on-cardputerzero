@@ -6,21 +6,21 @@ pub mod sx1262;
 #[cfg(feature = "gui")]
 use std::cell::RefCell;
 #[cfg(feature = "gui")]
+use std::os::unix::process::CommandExt;
+#[cfg(feature = "gui")]
 use std::path::PathBuf;
 #[cfg(feature = "gui")]
 use std::process::{Command, Stdio};
 #[cfg(feature = "gui")]
 use std::sync::atomic::{AtomicBool, Ordering};
-#[cfg(feature = "gui")]
-use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
 use cz_cap::exit_code_for_msg;
 #[cfg(feature = "gui")]
 use cz_cap::{
-    atomic_write_private, check_preflight, loot, passive_preflight, ExpectedHardware, StorageMode,
-    TxInterlock,
+    atomic_write_private, check_preflight, check_preflight_until, loot, passive_preflight,
+    ExpectedHardware, StorageMode, TxInterlock, Worker, EXIT_WAIT,
 };
 #[cfg(feature = "gui")]
 use cz_hub::Hub;
@@ -362,33 +362,21 @@ mod gui {
     use super::*;
 
     static PAUSED_MESH: AtomicBool = AtomicBool::new(false);
-    static WORKER_STOP: Mutex<Option<Arc<AtomicBool>>> = Mutex::new(None);
-    static WORKER_JOIN: Mutex<Option<thread::JoinHandle<()>>> = Mutex::new(None);
+    static WORKER: Worker = Worker::new();
 
-    fn stop_worker_blocking() {
-        if let Ok(mut g) = WORKER_STOP.lock() {
-            if let Some(flag) = g.take() {
-                flag.store(true, Ordering::Relaxed);
-            }
-        }
-        if let Ok(mut g) = WORKER_JOIN.lock() {
-            if let Some(handle) = g.take() {
-                let _ = handle.join();
-            }
-        }
-    }
-
+    /// For the end of the app. The service needs the radio, so it starts after the worker ended.
     fn resume_mesh_if_paused() {
-        // Strictly release SX1262 SPI/GPIO + CapSession BEFORE starting meshtasticd.service.
-        stop_worker_blocking();
+        WORKER.finish(EXIT_WAIT);
         // Passive may have come on since. The node transmits on its own, so it stays stopped.
         if PAUSED_MESH.swap(false, Ordering::AcqRel) && !cz_kit::system::passive_enabled() {
+            // Not waited for, and in its own group, so that it goes on when the app is gone.
             let _ = Command::new("sudo")
                 .args(["-n", "/usr/bin/systemctl", "start", "meshtasticd.service"])
                 .stdin(Stdio::null())
                 .stdout(Stdio::null())
                 .stderr(Stdio::null())
-                .status();
+                .process_group(0)
+                .spawn();
         }
     }
 
@@ -429,6 +417,18 @@ mod gui {
 
     fn with<R>(f: impl FnOnce(&mut Inner) -> R) -> Option<R> {
         INNER.with(|c| c.try_borrow_mut().ok().and_then(|mut g| g.as_mut().map(f)))
+    }
+
+    /// Hands a result of worker `no` to the screen, unless another worker took its place.
+    fn post(no: u32, f: impl FnOnce(&mut Inner) + Send + 'static) {
+        let _ = slint::invoke_from_event_loop(move || {
+            with(|i| {
+                if i.rx_no == no {
+                    f(i);
+                    i.render();
+                }
+            });
+        });
     }
 
     impl Inner {
@@ -485,10 +485,11 @@ mod gui {
             }
         }
 
+        /// Does not wait: the radio is free when the worker has seen its flag.
         fn stop_worker(&mut self) {
             self.rx_no = self.rx_no.wrapping_add(1);
             self.mock_timer.stop();
-            stop_worker_blocking();
+            WORKER.stop();
             self.model.running = false;
         }
 
@@ -528,74 +529,43 @@ mod gui {
                 return;
             }
 
-            let stop = Arc::new(AtomicBool::new(false));
-            let stop_bg = Arc::clone(&stop);
             let no = self.rx_no;
             let cfg = self.model.cfg;
-            if let Ok(mut g) = WORKER_STOP.lock() {
-                *g = Some(stop);
-            }
-            let handle = thread::spawn(move || {
+            WORKER.start(move |stop| {
                 // The full check powers and probes the Cap, so it runs only to explain a failure.
-                let opened = match passive_preflight(ExpectedHardware::Lora1262) {
+                let hw = ExpectedHardware::Lora1262;
+                let opened = match passive_preflight(hw) {
                     Some(blocked) => Err((blocked.detected.clone(), blocked)),
                     None => Sx1262Radio::open(cfg)
-                        .map_err(|e| (e, check_preflight(ExpectedHardware::Lora1262, false))),
+                        .map_err(|e| (e, check_preflight_until(hw, false, Some(stop)))),
                 };
                 let radio = match opened {
                     Ok(r) => r,
                     Err((e, check)) => {
-                        let _ = slint::invoke_from_event_loop(move || {
-                            with(|i| {
-                                if i.rx_no != no {
-                                    return;
-                                }
-                                i.model.running = false;
-                                i.model.toast = "Radio unavailable".into();
-                                i.model.push_log(format!("open err: {e}"));
-                                i.model.set_preflight(check);
-                                i.render();
-                            });
+                        return post(no, move |i| {
+                            i.model.running = false;
+                            i.model.toast = "Radio unavailable".into();
+                            i.model.push_log(format!("open err: {e}"));
+                            i.model.set_preflight(check);
                         });
-                        return;
                     }
                 };
-                let _ = slint::invoke_from_event_loop(move || {
-                    with(|i| {
-                        if i.rx_no != no {
-                            return;
-                        }
-                        i.model
-                            .set_preflight(cz_cap::PreflightCheck::ok(ExpectedHardware::Lora1262));
-                        i.render();
-                    });
+                post(no, move |i| {
+                    i.model.set_preflight(cz_cap::PreflightCheck::ok(hw));
                 });
                 let mut ticks = 0u32;
-                while !stop_bg.load(Ordering::Relaxed) {
+                while !stop.load(Ordering::Relaxed) {
                     if let Some(pkt) = radio.poll_rx(cfg) {
-                        let _ = slint::invoke_from_event_loop(move || {
-                            with(|i| {
-                                i.model.record_frame(pkt);
-                                i.render();
-                            });
-                        });
+                        post(no, move |i| i.model.record_frame(pkt));
                     } else if ticks.is_multiple_of(8) {
                         if let Ok(rssi) = radio.rssi_inst_dbm() {
-                            let _ = slint::invoke_from_event_loop(move || {
-                                with(|i| {
-                                    i.model.push_spark(rssi, -1.0);
-                                    i.render();
-                                });
-                            });
+                            post(no, move |i| i.model.push_spark(rssi, -1.0));
                         }
                     }
                     ticks = ticks.wrapping_add(1);
                     thread::sleep(Duration::from_millis(40));
                 }
             });
-            if let Ok(mut g) = WORKER_JOIN.lock() {
-                *g = Some(handle);
-            }
         }
 
         fn pause_mesh(&mut self) {
@@ -605,7 +575,9 @@ mod gui {
                 return;
             }
             self.model.toast = "Pausing mesh..".into();
-            thread::spawn(move || {
+            self.stop_worker();
+            let no = self.rx_no;
+            WORKER.start(move |_| {
                 let ok = Command::new("sudo")
                     .args(["-n", "/usr/bin/systemctl", "stop", "meshtasticd.service"])
                     .stdin(Stdio::null())
@@ -616,17 +588,14 @@ mod gui {
                 if ok {
                     PAUSED_MESH.store(true, Ordering::Release);
                 }
-                let _ = slint::invoke_from_event_loop(move || {
-                    with(|i| {
-                        if ok {
-                            i.model.toast = "meshtasticd paused".into();
-                            i.model.push_log("stopped meshtasticd.service");
-                        } else {
-                            i.model.toast = "Could not stop mesh".into();
-                        }
-                        i.start_rx();
-                        i.render();
-                    });
+                post(no, move |i| {
+                    if ok {
+                        i.model.toast = "meshtasticd paused".into();
+                        i.model.push_log("stopped meshtasticd.service");
+                    } else {
+                        i.model.toast = "Could not stop mesh".into();
+                    }
+                    i.start_rx();
                 });
             });
         }
@@ -636,7 +605,6 @@ mod gui {
                 match eff {
                     Effect::Quit => {
                         self.stop_worker();
-                        resume_mesh_if_paused();
                         cz_kit::shutdown::quit();
                     }
                     Effect::RetryPreflight => {
@@ -646,7 +614,10 @@ mod gui {
                             self.model.set_preflight(chk);
                         } else {
                             self.model.toast = "Checking Cap..".into();
-                            self.start_rx();
+                            // The check that runs now answers this press too.
+                            if !self.model.running {
+                                self.start_rx();
+                            }
                         }
                     }
                     Effect::PauseMesh => self.pause_mesh(),
@@ -674,11 +645,10 @@ mod gui {
                             let passive = cz_kit::system::passive_enabled();
                             self.model.passive = passive;
                             let was_rx = self.model.running;
-                            self.mock_timer.stop();
-                            self.model.running = false;
+                            self.stop_worker();
+                            let no = self.rx_no;
                             self.model.toast = "Sending ping..".into();
-                            thread::spawn(move || {
-                                stop_worker_blocking();
+                            WORKER.start(move |_| {
                                 let res = Sx1262Radio::open(cfg)
                                     .and_then(|mut r| r.tx_ping(cfg, &lock, passive));
                                 let _ = slint::invoke_from_event_loop(move || {
@@ -693,7 +663,7 @@ mod gui {
                                                 i.model.push_log(format!("TX err: {e}"));
                                             }
                                         }
-                                        if was_rx {
+                                        if was_rx && i.rx_no == no {
                                             i.start_rx();
                                         }
                                         i.render();
