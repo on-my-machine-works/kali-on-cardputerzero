@@ -403,15 +403,24 @@ pub(crate) fn engine_state(pid: i32) -> Option<char> {
 }
 
 /// The CC1101, reset, if one answers: with the 5 V rail on, and POWER_EN
-/// driven high (kept in `power`) if it does not answer without.
+/// driven high (kept in `power`) if it does not answer without. If none does,
+/// the header has no power again.
 fn open_cc1101(power: &mut Option<GpioLine>) -> Option<Cc1101> {
-    cap::ensure_ext5v();
-    let chip = Cc1101::open().ok().or_else(|| {
-        if power.is_none() {
-            *power = cap::assert_power_en();
+    if !cap::power_up(power) {
+        return None;
+    }
+    let mut chip = Cc1101::open().ok();
+    if chip.is_none() {
+        if !cap::assert_power_en(power) {
+            return None;
         }
-        Cc1101::open().ok()
-    })?;
+        chip = Cc1101::open().ok();
+    }
+    let Some(chip) = chip else {
+        eprintln!("cz-cap: no CC1101 answers on {}", cap::CC1101_SPI);
+        cap::no_cap(power);
+        return None;
+    };
     eprintln!("cz-cap: CC1101 VERSION=0x{:02X} on {}", chip.version, cap::CC1101_SPI);
     cap::cap_seen();
     chip.reset();
@@ -468,7 +477,7 @@ impl Bridge {
             c.sleep();
             write_status("IDLE");
         } else {
-            write_status("NONE");
+            write_status(cap::absent());
         }
     }
 
@@ -512,7 +521,7 @@ impl Bridge {
             return;
         }
         let Some(chip) = self.chip() else {
-            write_status("NONE");
+            write_status(cap::absent());
             return;
         };
         if !chip.load_tx(&cfg.regs, &cfg.pa, cfg.freq) {
@@ -674,7 +683,7 @@ impl Bridge {
         // what was heard at the old set-up is the old epoch's
         self.flush_timeline(cap::monotonic_ns());
         let Some(chip) = self.chip() else {
-            write_status("NONE");
+            write_status(cap::absent());
             self.send(&format!("rssi {} {RSSI_FLOOR}\n", cfg.epoch));
             return;
         };
@@ -700,6 +709,11 @@ impl Bridge {
         }
     }
 
+    /// The chip was there and does not answer now.
+    fn lost(&self) -> bool {
+        self.chip.as_ref().is_some_and(|c| c.probe() == 0)
+    }
+
     /// Engine stopped or gone, Cap power, chip still there.
     fn check(&mut self, engine_pid: i32) -> bool {
         let st = engine_state(engine_pid);
@@ -714,18 +728,22 @@ impl Bridge {
             self.write_paused();
         } else if !stopped && self.frozen {
             self.frozen = false;
+            if self.lost() {
+                self.chip = None; // (another app had the Cap and turned it off)
+            }
             self.apply();
         }
         let rx = self.cap.is_some();
         if (rx || self.no_power) && !self.frozen {
-            let lost = cap::usb_device_mode()
-                || self.chip.as_ref().is_some_and(|c| c.probe() == 0);
+            // the bus first: on a blocked one the mux takes seconds to read
+            let lost =
+                !cap::bus_ok(&mut self._power) || cap::usb_device_mode() || self.lost();
             if lost && rx {
                 eprintln!("cz-cap: the Cap lost power");
                 self.cap = None;
                 self.chip = None;
                 self.no_power = true;
-                write_status("USB");
+                write_status(cap::absent());
             } else if !lost && self.no_power {
                 self.apply();
             }
@@ -862,15 +880,13 @@ pub fn run_cap_bridge(dir: &Path, engine_pid: i32) -> i32 {
     // needs the Cap's power on too.
     let mut power = None;
     let mut chip = None;
-    if cap::usb_device_mode() {
-        write_status("USB");
-    } else {
+    if cap::bus_ok(&mut power) && !cap::usb_device_mode() {
         chip = open_cc1101(&mut power);
         if let Some(c) = &chip {
             c.sleep();
         }
-        write_status(if chip.is_some() { "IDLE" } else { "NONE" });
     }
+    write_status(if chip.is_some() { "IDLE" } else { cap::absent() });
     // the Cap's NFC reader, on its own link and thread (its own SPI device)
     let nfc = thread::Builder::new()
         .name("cz-cap-nfc".into())
@@ -912,6 +928,7 @@ pub fn run_cap_bridge(dir: &Path, engine_pid: i32) -> i32 {
     if let Some(h) = nfc {
         let _ = h.join();
     }
+    cap::close_header(&mut power);
     0
 }
 

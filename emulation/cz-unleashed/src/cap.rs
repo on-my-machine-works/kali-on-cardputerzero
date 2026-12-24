@@ -12,10 +12,15 @@
 //! (`spi0-spidev2-gpio22-overlay`) is loaded once a CC1101 has answered, so
 //! GPIO22 stays free for other Caps (see `ensure_nfc_spidev`).
 //!
-//! Power: `GPIO26` (POWER_EN, also on the LCD's shared SPI bus, so never driven
-//! low here) and the M5IOE1 `ext_5v_out` rail. The M5IOE1 `ext_usb_gpio_fun`
-//! mux routes the header's P0/P1 to GPIO26/GPIO23 only at `0`: in USB-C device
-//! mode (`1`) the Cap has no power at all.
+//! Power: `GPIO26` (POWER_EN) and the M5IOE1 `ext_5v_out` rail. The radios share
+//! the LCD's SPI bus and load it while the rail is on and POWER_EN is low, so
+//! POWER_EN is never driven low, and it is let go only after the rail is off.
+//! The M5IOE1 `ext_usb_gpio_fun` mux routes the header's P0/P1 to GPIO26/GPIO23
+//! only at `0`: in USB-C device mode (`1`) the Cap has no power at all.
+//!
+//! With the rail on, the Cap's Grove port and the header's I2C pins are on
+//! `i2c-1`, the bus of the keyboard and of the M5IOE1 itself: a fault there
+//! stops the keys (see `check_bus`).
 //!
 //! Everything here is plain `ioctl(2)`s on `spidev` and the GPIO character
 //! device (uAPI v2), so the panel needs no extra crate or library.
@@ -23,9 +28,10 @@
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Read};
 use std::os::unix::io::AsRawFd;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Mutex, MutexGuard};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -299,25 +305,225 @@ fn led_on(path: &str) -> Option<bool> {
         .map(|v| v != 0)
 }
 
-/// USB-C in device mode: the Cap's POWER_EN is not routed to GPIO26.
+/// USB-C in device mode: the Cap's POWER_EN is not routed to GPIO26. A header
+/// that was given up is not asked: on a blocked bus that takes seconds.
 pub fn usb_device_mode() -> bool {
-    led_on(LED_USB_MUX).unwrap_or(false)
+    !given_up() && led_on(LED_USB_MUX).unwrap_or(false)
 }
 
-/// Turn the 5 V rail on if it is off (it is left on: the LCD's bus shares it).
-pub fn ensure_ext5v() {
-    if led_on(LED_EXT5V) == Some(false) {
-        let _ = fs::write(LED_EXT5V, "1");
-        thread::sleep(Duration::from_millis(20));
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum BusFault {
+    /// a transfer fails, after a second when SCL is held low
+    Scl,
+    /// SDA is held low: every read gives zeros, with no error
+    Sda,
+}
+
+/// The 14-pin header, for as long as this process runs.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Header {
+    Untouched,
+    InUse,
+    /// No CC1101 answered. A Cap must not be attached while the device is on,
+    /// so there is no reason to power the header and ask again.
+    NoCap,
+    Fault(BusFault),
+}
+
+static HEADER: Mutex<Header> = Mutex::new(Header::Untouched);
+
+fn header() -> MutexGuard<'static, Header> {
+    HEADER.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// A copy: the lock is not held on.
+fn header_state() -> Header {
+    *header()
+}
+
+/// The header stays without power until the app is opened again.
+pub fn given_up() -> bool {
+    matches!(header_state(), Header::NoCap | Header::Fault(_))
+}
+
+/// The status word for a radio that is not there.
+pub fn absent() -> &'static str {
+    match header_state() {
+        Header::Fault(BusFault::Scl) => "SCL",
+        Header::Fault(BusFault::Sda) => "SDA",
+        _ if usb_device_mode() => "USB",
+        _ => "NONE",
     }
 }
 
-/// Drive POWER_EN high. Only called when the CC1101 does not answer: a
-/// request as an input would turn the pin around and cut the Cap's rail.
-pub fn assert_power_en() -> Option<GpioLine> {
-    let l = GpioLine::request(GPIO_POWER_EN, LineMode::Output(true), "cz-cap-power").ok()?;
-    thread::sleep(Duration::from_millis(30));
-    Some(l)
+const I2C_BUS: &str = "/dev/i2c-1";
+const I2C_SLAVE_FORCE: libc::c_ulong = 0x0706;
+const I2C_SMBUS: libc::c_ulong = 0x0720;
+const KEYPAD_ADDR: libc::c_ulong = 0x34;
+/// The TCA8418's configuration register: the keyboard driver sets it to 0x19.
+const KEYPAD_CFG: u8 = 0x01;
+const RAIL_SETTLE: Duration = Duration::from_millis(20);
+
+#[repr(C)]
+struct SmbusIoctl {
+    read_write: u8,
+    command: u8,
+    size: u32,
+    data: *mut u8,
+}
+
+fn classify(read: &io::Result<u8>) -> Result<(), BusFault> {
+    match read {
+        Ok(0x00) => Err(BusFault::Sda),
+        Ok(0xFF) | Err(_) => Err(BusFault::Scl),
+        Ok(_) => Ok(()),
+    }
+}
+
+/// Read one register of the keyboard controller, one that takes no key event
+/// from the driver: 0.6 ms, or a second with SCL held low.
+pub fn check_bus() -> Result<(), BusFault> {
+    let Ok(dev) = OpenOptions::new().read(true).write(true).open(I2C_BUS) else {
+        return Ok(()); // (nothing is known)
+    };
+    // SAFETY: the address goes by value. The driver owns it, hence "force".
+    if unsafe { libc::ioctl(dev.as_raw_fd(), I2C_SLAVE_FORCE as _, KEYPAD_ADDR) } < 0 {
+        return Ok(());
+    }
+    let read = || {
+        let mut data = [0u8; 34]; // (union i2c_smbus_data)
+        // I2C_SMBUS_READ, I2C_SMBUS_BYTE_DATA
+        let mut args =
+            SmbusIoctl { read_write: 1, command: KEYPAD_CFG, size: 2, data: data.as_mut_ptr() };
+        // SAFETY: both buffers outlive the call.
+        if unsafe { libc::ioctl(dev.as_raw_fd(), I2C_SMBUS as _, &mut args) } < 0 {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(data[0])
+    };
+    let t0 = Instant::now();
+    let first = classify(&read());
+    if first.is_ok() || t0.elapsed() > Duration::from_millis(100) {
+        return first;
+    }
+    thread::sleep(Duration::from_millis(5)); // (a rail coming up can spoil one read)
+    classify(&read())
+}
+
+/// True while the bus works. A fault gives the header up: the rail is asked to
+/// go off, on a thread, as the M5IOE1 that switches it is on the blocked bus.
+pub fn bus_ok(power: &mut Option<GpioLine>) -> bool {
+    let mut state = header();
+    if let Header::Fault(_) = *state {
+        return false;
+    }
+    let Err(fault) = check_bus() else { return true };
+    eprintln!("cz-cap: i2c-1 {fault:?} is stuck: the header is given up");
+    *state = Header::Fault(fault);
+    let line = power.take();
+    thread::spawn(move || power_down(line));
+    false
+}
+
+/// Turn the 5 V rail on if it is off, with the keyboard's bus checked before
+/// and after. False for a header that was given up.
+pub fn power_up(power: &mut Option<GpioLine>) -> bool {
+    if given_up() || !bus_ok(power) {
+        return false;
+    }
+    *header() = Header::InUse;
+    if led_on(LED_EXT5V) == Some(false) {
+        let _ = fs::write(LED_EXT5V, "1");
+        thread::sleep(RAIL_SETTLE);
+    }
+    bus_ok(power)
+}
+
+/// Drive POWER_EN high, for a CC1101 that does not answer without it. False
+/// when that broke the bus.
+pub fn assert_power_en(power: &mut Option<GpioLine>) -> bool {
+    if power.is_none() {
+        *power = GpioLine::request(GPIO_POWER_EN, LineMode::Output(true), "cz-cap-power").ok();
+        thread::sleep(Duration::from_millis(30));
+    }
+    bus_ok(power)
+}
+
+/// No Cap here: the header goes cold until the app is opened again.
+pub fn no_cap(power: &mut Option<GpioLine>) {
+    *header() = Header::NoCap;
+    power_down(power.take());
+}
+
+/// The end of the bridge. After a fault the rail was already asked to go off.
+pub fn close_header(power: &mut Option<GpioLine>) {
+    if header_state() == Header::InUse {
+        power_down(power.take());
+    } else if power.take().is_some() {
+        release_as_input(GPIO_POWER_EN);
+    }
+}
+
+/// For a bridge that was killed and could not do it.
+pub fn close_header_after_bridge() {
+    if check_bus().is_ok() {
+        power_down(None);
+    }
+}
+
+/// The 5 V rail off, then POWER_EN let go (as an input: the Cap ties it to its
+/// own 5 V, so it falls with the rail). Not while another app has the Cap.
+fn power_down(power: Option<GpioLine>) {
+    let Some(_lock) = CapLock::take() else { return };
+    if process_running("meshtasticd") {
+        return; // (it uses a Cap without the lock)
+    }
+    let _ = fs::write(LED_EXT5V, "0");
+    thread::sleep(RAIL_SETTLE);
+    drop(power);
+    release_as_input(GPIO_POWER_EN);
+}
+
+fn process_running(name: &str) -> bool {
+    let Ok(entries) = fs::read_dir("/proc") else { return false };
+    entries
+        .flatten()
+        .any(|e| fs::read_to_string(e.path().join("comm")).is_ok_and(|c| c.trim() == name))
+}
+
+/// The deck apps' `cz-cap.lock`, held for the moment of a power-down.
+struct CapLock(Option<File>);
+
+impl CapLock {
+    /// None while another app has the Cap.
+    fn take() -> Option<CapLock> {
+        let var = |name| std::env::var_os(name).filter(|v| !v.is_empty()).map(PathBuf::from);
+        let path = var("CZ_CAP_LOCK").unwrap_or_else(|| {
+            // SAFETY: no preconditions.
+            let own = || PathBuf::from(format!("/run/user/{}", unsafe { libc::getuid() }));
+            var("CZ_RUNTIME_DIR").unwrap_or_else(own).join("cz-cap.lock")
+        });
+        CapLock::take_at(&path)
+    }
+
+    fn take_at(path: &Path) -> Option<CapLock> {
+        let Ok(file) = File::open(path) else {
+            return Some(CapLock(None)); // (no app has used a Cap since boot)
+        };
+        // SAFETY: `file` is open.
+        let rc = unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) };
+        (rc == 0).then_some(CapLock(Some(file)))
+    }
+}
+
+impl Drop for CapLock {
+    fn drop(&mut self) {
+        if let Some(file) = &self.0 {
+            // By name: a child that is being started has a copy of the file.
+            // SAFETY: `file` is open.
+            unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_UN) };
+        }
+    }
 }
 
 pub fn spi_nodes_present() -> bool {
@@ -599,6 +805,39 @@ mod tests {
         assert_eq!(antenna_path(433_920_000), (true, 0x2F));
         assert_eq!(antenna_path(868_350_000), (true, 0x6F));
         assert_eq!(antenna_path(915_000_000), (true, 0x6F));
+    }
+
+    #[test]
+    fn a_bus_read_says_which_line_is_stuck() {
+        let errno = |n| Err(io::Error::from_raw_os_error(n));
+        assert_eq!(classify(&Ok(0x19)), Ok(()));
+        assert_eq!(classify(&Ok(0x00)), Err(BusFault::Sda));
+        assert_eq!(classify(&Ok(0xFF)), Err(BusFault::Scl));
+        assert_eq!(classify(&errno(libc::ETIMEDOUT)), Err(BusFault::Scl));
+        assert_eq!(classify(&errno(libc::EREMOTEIO)), Err(BusFault::Scl));
+    }
+
+    #[test]
+    fn the_rail_is_left_alone_while_another_app_has_the_cap() {
+        let path = std::env::temp_dir().join(format!("cz-unleashed-lock-{}", std::process::id()));
+        assert!(CapLock::take_at(&path).is_some(), "no lock file: free");
+        fs::write(&path, "").unwrap();
+        let other = CapLock::take_at(&path).unwrap();
+        assert!(CapLock::take_at(&path).is_none());
+        drop(other);
+        assert!(CapLock::take_at(&path).is_some());
+        fs::remove_file(&path).unwrap();
+    }
+
+    #[test]
+    fn a_header_that_was_given_up_is_not_powered_again() {
+        *header() = Header::NoCap;
+        assert!(!power_up(&mut None));
+        assert_eq!(absent(), "NONE");
+        *header() = Header::Fault(BusFault::Sda);
+        assert!(!power_up(&mut None) && !bus_ok(&mut None) && !usb_device_mode());
+        assert_eq!(absent(), "SDA");
+        *header() = Header::Untouched;
     }
 
     #[test]

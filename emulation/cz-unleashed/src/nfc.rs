@@ -169,17 +169,15 @@ pub fn ats_fwt_us(ats: &[u8]) -> u64 {
     ((4096u64 << fwi) * 1_000_000).div_ceil(13_560_000) + 1_000
 }
 
-/// Whether an ST25R3916 answers, said in `nfc.status` ("IDLE", "NONE", or
-/// "USB" without the Cap's power), before the firmware first uses it. Its
-/// identity is read only: the chip stays off till then.
+/// Whether an ST25R3916 answers, said in `nfc.status` ("IDLE", or why not:
+/// `cap::absent`), before the firmware first uses it. Its identity is read
+/// only: the chip stays off till then.
 fn probe_status() -> bool {
-    if cap::usb_device_mode() {
-        write_status("USB");
-        return false;
-    }
-    cap::ensure_ext5v();
-    let ok = cap::ensure_nfc_spidev() && St25::open().is_ok();
-    write_status(if ok { "IDLE" } else { "NONE" });
+    let ok = !cap::usb_device_mode()
+        && cap::power_up(&mut None)
+        && cap::ensure_nfc_spidev()
+        && St25::open().is_ok();
+    write_status(if ok { "IDLE" } else { cap::absent() });
     ok
 }
 
@@ -316,7 +314,11 @@ impl NfcBridge {
             return None;
         }
         if self.chip.is_none() && Instant::now() >= self.next_open {
-            cap::ensure_ext5v();
+            if !cap::power_up(&mut None) {
+                self.present = false;
+                write_status(cap::absent());
+                return None;
+            }
             cap::ensure_nfc_spidev();
             match St25::open().and_then(|mut c| c.init().map(|_| c)) {
                 Ok(c) => {
@@ -635,20 +637,22 @@ impl NfcBridge {
             }
         } else if !stopped && self.frozen {
             self.frozen = false;
-            if self.chip.is_some() {
-                write_status("IDLE");
-            } else {
-                self.present = probe_status();
-            }
+            // Set up again at the next use: another app may have had the Cap,
+            // and the chip has lost its registers if the power was off.
+            self.chip = None;
+            self.present = probe_status();
             self.listen_apply();
         }
-        if self.chip.is_some() && cap::usb_device_mode() {
+        // (the bus first: on a blocked one the mux takes seconds to read)
+        if (self.present && cap::given_up())
+            || (self.chip.is_some() && (!cap::bus_ok(&mut None) || cap::usb_device_mode()))
+        {
             eprintln!("cz-cap: the Cap lost power (NFC)");
             self.chip = None;
             self.present = false;
             self.reader = false;
             self.active = false;
-            write_status("USB");
+            write_status(cap::absent());
         }
         true
     }
@@ -788,7 +792,17 @@ const BIT_US: f64 = 128.0 / 13.56;
 /// through the same raw path the bridge uses, and time a read of an
 /// NTAG215's 135 pages (34 READs) on the chip alone; field off.
 pub fn probe() -> i32 {
-    cap::ensure_ext5v();
+    let mut power = None;
+    if !cap::power_up(&mut power) {
+        eprintln!("i2c-1 is blocked: check the Cap's Grove port and seating");
+        return 1;
+    }
+    let rc = read_card();
+    cap::close_header(&mut power);
+    rc
+}
+
+fn read_card() -> i32 {
     let mut c = match St25::open().and_then(|mut c| c.init().map(|_| c)) {
         Ok(c) => c,
         Err(e) => {

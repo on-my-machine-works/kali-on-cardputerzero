@@ -623,6 +623,18 @@ impl Framebuffer {
         }
     }
 
+    /// The Cap's fault that stops every key, over the lower part of the LCD: it
+    /// comes up by itself, as no key can ask for it.
+    fn draw_bus_notice(&mut self, fault: &str, th: &CzTheme) {
+        self.chamfer_frame(31, 97, 258, 53, 3, true, th.white, th.status_low, false);
+        let warn = if is_dark(th) { th.status_low } else { th.black };
+        let title = format!("{fault}: keys do not work");
+        for (i, line) in std::iter::once(title.as_str()).chain(BUS_NOTICE).enumerate() {
+            let col = if i == 0 { warn } else { th.black };
+            self.text(38, 100 + 12 * i as i32, line, col);
+        }
+    }
+
     fn draw_info_modal(&mut self, p: &PanelState, ui: &CzUiState<'_>, th: &CzTheme) {
         let dark = is_dark(th);
         self.scrim_band(13, 155, th.overlay, 204);
@@ -876,8 +888,13 @@ impl Framebuffer {
             SetupCard::None => {
                 if ui.show_info {
                     self.draw_info_modal(p, ui, th);
-                } else if ui.paused || faulted {
-                    self.draw_pause_modal(faulted, th);
+                } else {
+                    if ui.paused || faulted {
+                        self.draw_pause_modal(faulted, th);
+                    }
+                    if let Some(fault) = bus_fault(ui.cap_state).or(bus_fault(ui.nfc_state)) {
+                        self.draw_bus_notice(fault, th);
+                    }
                 }
             }
             card => {
@@ -1028,14 +1045,30 @@ pub fn lcd_colors(lcd_mode: usize, light: u32) -> (u32, u32) {
     }
 }
 
+const BUS_NOTICE: [&str; 3] = [
+    "Power off with the switch. Do not pull the Cap.",
+    "Then check the Cap's Grove port and seating.",
+    "Web KVM or SSH can still close the app.",
+];
+
+/// The keyboard's bus is blocked (`cap.status`, `nfc.status`), and by which line.
+fn bus_fault(st: &str) -> Option<&'static str> {
+    match st {
+        "SCL" => Some("i2c-1 SCL stuck / timeout"),
+        "SDA" => Some("i2c-1 SDA held low"),
+        _ => None,
+    }
+}
+
 /// The Info modal's Sub-GHz line, from the Cap bridge's `cap.status`.
 pub fn cap_state_desc(st: &str) -> String {
     match st {
+        "SCL" | "SDA" => bus_fault(st).unwrap_or_default().to_string(),
         "" => "Not connected".to_string(),
         "IDLE" => "CC1101 idle".to_string(),
         "PAUSED" => "CC1101 asleep while paused".to_string(),
         "USB" => "No power: USB-C is in device mode".to_string(),
-        "NONE" => "No Cap answers on /dev/spidev0.1".to_string(),
+        "NONE" => "None: power off before attaching a Cap".to_string(),
         "BUSY" => "GDO0 (GPIO15) busy: Cap UART on?".to_string(),
         "ERR" => "CC1101 did not enter RX/TX".to_string(),
         s => {
@@ -1053,11 +1086,12 @@ pub fn cap_state_desc(st: &str) -> String {
 /// The Info modal's NFC line, from the Cap bridge's `nfc.status`.
 pub fn nfc_state_desc(st: &str) -> &str {
     match st {
+        "SCL" | "SDA" => bus_fault(st).unwrap_or_default(),
         "" => "Not connected",
         "IDLE" => "ST25R3916 idle",
         "PAUSED" => "ST25R3916 off while paused",
         "USB" => "No power: USB-C is in device mode",
-        "NONE" => "No ST25R3916 on /dev/spidev0.2",
+        "NONE" => "No ST25R3916 answers",
         "FIELD" => "Reading: field on, no card yet",
         "FIELD?" => "No field: another reader nearby?",
         "CARD" => "Reading a card (ST25R3916)",
@@ -1073,7 +1107,7 @@ pub fn nfc_state_desc(st: &str) -> &str {
 pub fn cap_pill(st: &str, th: &CzTheme) -> (bool, bool, u32) {
     match st {
         "" | "NONE" | "USB" => (false, false, th.accent),
-        "BUSY" | "ERR" => (true, true, th.status_low),
+        "BUSY" | "ERR" | "SCL" | "SDA" => (true, true, th.status_low),
         s if s.starts_with("RX ") => (true, true, th.ok_green),
         s if s.starts_with("TX ") => (true, true, th.warn_yellow),
         _ => (true, false, th.accent),
@@ -1086,6 +1120,7 @@ pub fn cap_pill(st: &str, th: &CzTheme) -> (bool, bool, u32) {
 pub fn nfc_pill(st: &str, th: &CzTheme) -> (bool, bool, u32) {
     match st {
         "" | "NONE" | "USB" => (false, false, th.accent),
+        "SCL" | "SDA" => (true, true, th.status_low),
         "FIELD" => (true, true, th.warn_yellow),
         "CARD" | "READER" => (true, true, th.ok_green),
         "LISTEN" => (true, true, th.accent),
@@ -1165,6 +1200,7 @@ mod tests {
             ("RX 433.92", "CARD", th.ok_green, th.ok_green),
             ("TX 433.92", "FIELD", th.warn_yellow, th.warn_yellow),
             ("ERR", "READER", th.status_low, th.ok_green),
+            ("SCL", "SDA", th.status_low, th.status_low),
         ];
         let mut fb = Framebuffer::default();
         for (cap, nfc, sub_bar, nfc_bar) in cases {
@@ -1198,6 +1234,18 @@ mod tests {
             // each pill's bar: 6 px above its bottom edge
             assert_eq!(fb.get(15, 88 + 30 - 6) & 0x00ff_ffff, sub_bar, "SUB for {cap:?}");
             assert_eq!(fb.get(15, 121 + 29 - 6) & 0x00ff_ffff, nfc_bar, "NFC for {nfc:?}");
+        }
+        // the frame of the notice, which comes up by itself, and its text
+        assert_eq!(fb.get(160, 97) & 0x00ff_ffff, th.status_low);
+        for fault in ["SCL", "SDA"].map(|st| bus_fault(st).unwrap()) {
+            assert!(text_width(&format!("{fault}: keys do not work")) <= 244);
+        }
+        assert!(BUS_NOTICE.iter().all(|line| text_width(line) <= 244));
+        for st in ["NONE", "SCL", "SDA", "USB"] {
+            assert!(text_width(&cap_state_desc(st)) <= 220, "{st}");
+        }
+        if let Some(dir) = std::env::var_os("CZ_SHOT_DIR") {
+            fb.save_bmp(&Path::new(&dir).join("unleashed_bus_fault.bmp")).unwrap();
         }
         assert_eq!(nfc_state_desc("LISTEN"), "Emulating a card, no reader yet");
         assert_eq!(cap_state_desc("RX 433.92"), "Receiving  433.92 MHz (CC1101)");

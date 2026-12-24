@@ -440,8 +440,14 @@ fn finish_process(pid: libc::pid_t, timeout_ms: u32) -> i32 {
     }
     unsafe {
         let _ = libc::kill(pid, libc::SIGKILL);
+    }
+    // Not for long: one in a transfer on a blocked i2c-1 ends seconds later.
+    for _ in 0..50 {
         let mut status: libc::c_int = 0;
-        let _ = libc::waitpid(pid, &mut status, 0);
+        if unsafe { libc::waitpid(pid, &mut status, libc::WNOHANG) } != 0 {
+            break;
+        }
+        thread::sleep(Duration::from_millis(10));
     }
     1
 }
@@ -1982,7 +1988,10 @@ fn run_single_vm_session(
         let _ = h.join();
     }
     // the radio sleeps before the engine goes
-    let _ = finish_process(cap_bridge_pid.swap(0, Ordering::Relaxed), 1500);
+    let bridge = cap_bridge_pid.swap(0, Ordering::Relaxed);
+    if cap_wanted && (bridge == 0 || finish_process(bridge, 1500) != 0) {
+        cap::close_header_after_bridge();
+    }
     let bpid = *ble_child_pid.lock().unwrap();
     if bpid > 0 {
         let _ = finish_process(bpid, 1500);
