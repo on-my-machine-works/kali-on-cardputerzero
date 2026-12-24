@@ -10,7 +10,7 @@ Unplugging HDMI leaves Sway running if Remote VNC is enabled or a Web KVM Deskto
   <tr>
     <td colspan="2" align="center">
       <img src="media/desktop-sway-tiling.png" width="100%" alt="Kali Sway Tiling Desktop with foot terminal and Interactive Tiling Guide" /><br />
-      <sub><b>Sway Tiling Desktop + Tiling Guide</b>: <code>foot</code> terminal, live status bar, and interactive tutorial (~120-150 MiB RAM)</sub>
+      <sub><b>Sway Tiling Desktop + Tiling Guide</b>: <code>foot</code> terminal, live status bar, and interactive tutorial (~180 MiB of RAM used in total)</sub>
     </td>
   </tr>
   <tr>

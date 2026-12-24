@@ -117,7 +117,7 @@ On a phone or a tablet, a bar under the desktop gives the keys that a phone keyb
 
 When a phone or a tablet opens the page, the device asks `Use Cardputer as keyboard & mouse?`. Select `Use Input` to type on the CardputerZero keyboard and see the desktop on the phone.
 
-While the desktop runs, it uses approximately 80 MB more RAM.
+While the desktop runs, the device uses about 180 MiB of RAM in total, with the tutorial open. This is about 60 MiB more than when it is idle.
 
 ## App Deck
 

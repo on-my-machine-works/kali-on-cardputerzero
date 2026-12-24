@@ -226,7 +226,7 @@ jobs:
             echo ""
             echo "Kali Rolling (\`arm64\`) for the M5Stack CardputerZero (\`v5\` / CM0), with Linux \`${kver}\`. Use it three ways:"
             echo ""
-            echo "- **Cyberdeck**: the \`320x170\` handheld shell and pixel terminal, ready about 13 seconds after power-on. It uses about 110 MiB of RAM at idle, and the battery lasts about 9.5 to 11.5 hours."
+            echo "- **Cyberdeck**: the \`320x170\` handheld shell and pixel terminal, ready about 13 seconds after power-on. It uses about 120 MiB of RAM at idle, and the battery lasts about 9.5 to 11.5 hours."
             echo "- **Desktop**: the Kali tiling desktop over HDMI or VNC, with the built-in keyboard or a USB keyboard and mouse. It runs only while you use it."
             echo "- **Remote**: the PIN-protected Web KVM, VNC, and SSH, over Wi-Fi, Ethernet, or one USB-C cable."
             echo ""

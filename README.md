@@ -10,7 +10,7 @@ Cyberdeck Edition is an opinionated [Kali Linux](https://www.kali.org/) remix bu
 
 My CardputerZero arrived after a long wait from its Kickstarter campaign. Once I held it, I saw that the hardware fit this kind of system well. While also waiting for [Flipper One](https://docs.flipper.net/one), I combined its handheld UI ([`flipctl`](https://github.com/flipperdevices/flipctl)), `arm64` Kali tools, and M5Stack drivers.
 
-The screen wakes in under 10 seconds, and the `320x170` handheld shell (`czctl`) is ready about 13 seconds after you flip the power switch. It uses about 110 MiB of RAM at idle. From it, you open pixel terminals (`cz-term`), hardware switches, and Kali, M5, and [Flipper App Store](https://github.com/flipperdevices/flipctl-apps) apps. The [Kali desktop](docs/desktop.md) starts on demand for HDMI, Remote VNC, or the Web KVM `Desktop` page.
+The screen wakes in under 10 seconds, and the `320x170` handheld shell (`czctl`) is ready about 13 seconds after you flip the power switch. It uses about 120 MiB of RAM at idle. From it, you open pixel terminals (`cz-term`), hardware switches, and Kali, M5, and [Flipper App Store](https://github.com/flipperdevices/flipctl-apps) apps. The [Kali desktop](docs/desktop.md) starts on demand for HDMI, Remote VNC, or the Web KVM `Desktop` page.
 
 <p align="center">
   <img src="docs/media/czctl-demo.gif" width="662" alt="Animated walkthrough of Kali Linux Cyberdeck Edition on CardputerZero" />
@@ -36,7 +36,7 @@ The screen wakes in under 10 seconds, and the `320x170` handheld shell (`czctl`)
     <td width="33%" align="center" valign="top">
       <img src="docs/media/screen-profont-term.png" width="100%" alt="cz-term pixel terminal on the CardputerZero screen" /><br />
       <b>Cyberdeck</b><br />
-      <sub>The <code>320x170</code> handheld shell and pixel terminal. About 110 MiB of RAM at idle, and 9.5 to 11.5 hours on battery.</sub>
+      <sub>The <code>320x170</code> handheld shell and pixel terminal. About 120 MiB of RAM at idle, and 9.5 to 11.5 hours on battery.</sub>
     </td>
     <td width="33%" align="center" valign="top">
       <img src="docs/media/desktop-sway-tiling.png" width="100%" alt="Kali Sway tiling desktop" /><br />
@@ -106,8 +106,8 @@ The CardputerZero has a quad-core Cortex-A53 processor and 512 MB of LPDDR2 RAM.
 | Metric | Approximate Value | Notes |
 | :--- | :--- | :--- |
 | Cold power-switch boot | ~10 s to backlight and splash, ~13 s to the live `czctl` UI | About 5 s of VideoCore firmware, then about 8 s of Linux to the first frame |
-| Idle handheld RAM | ~110 MiB used, ~320 MiB available | `czctl` itself holds about 10 MiB |
-| Active Sway desktop RAM | ~150 MiB used | Shared by HDMI, Remote VNC, and the Web KVM `Desktop` page |
+| Idle handheld RAM | ~120 MiB used, ~310 MiB available | `czctl` itself holds about 10 MiB |
+| Active Sway desktop RAM | ~180 MiB used | About 60 MiB more than idle, with the tutorial open. Shared by HDMI, Remote VNC, and the Web KVM `Desktop` page |
 | Installed system (`/`) | 3 to 4 GiB, about 900 packages | Fits 16 GB cards |
 | Boot partition (`/boot/firmware`) | ~110 MiB used of 512 MiB | Kali files sit under `os_prefix=kali/` on Dual-Boot cards |
 | Battery life (1,750 mAh) | ~9.5 h idle with the screen on, ~11.5 h with it off, ~2.5 h with all four cores busy | Wi-Fi connected, default settings. See [Battery Life](docs/hardware.md#battery-life) |
