@@ -76,6 +76,8 @@ pub struct Model {
     pub stack: ViewStack<View>,
     pub demo: bool,
     pub preflight: PreflightCheck,
+    /// A `Retry` is in flight. More presses do nothing until its answer is here.
+    pub probing: bool,
     pub running: bool,
     pub passive: bool,
     pub band: BandPreset,
@@ -107,8 +109,6 @@ impl Model {
         loot: Option<LootDir>,
     ) -> Self {
         let band = BandPreset::default();
-        let mut pre_nav = ListNav::detail();
-        pre_nav.set_len(3);
         let mut adv_nav = ListNav::detail();
         adv_nav.set_len(6);
         let mut tx_nav = ListNav::detail();
@@ -120,10 +120,11 @@ impl Model {
         } else {
             View::Preflight
         };
-        Self {
+        let mut model = Self {
             stack: ViewStack::new(root),
             demo,
             preflight,
+            probing: false,
             running: false,
             passive,
             band,
@@ -139,13 +140,15 @@ impl Model {
             loot,
             toast: String::new(),
             logs: VecDeque::with_capacity(MAX_LOG_LINES),
-            pre_nav,
+            pre_nav: ListNav::detail(),
             pkt_nav: ListNav::table(),
             detail_nav: ListNav::detail(),
             adv_nav,
             tx_nav,
             help_nav,
-        }
+        };
+        model.pre_nav.set_len(model.setup_items().1.len());
+        model
     }
 
     pub fn view(&self) -> View {
@@ -179,11 +182,44 @@ impl Model {
 
     pub fn set_preflight(&mut self, check: PreflightCheck) {
         self.preflight = check;
+        self.probing = false;
+        self.pre_nav.set_len(self.setup_items().1.len());
         if self.preflight.ready && self.stack.root() == View::Preflight {
             self.stack
                 .replace_in_place(View::Preflight, View::BandActivity);
         } else if !self.preflight.ready && !self.demo && self.stack.current() != View::Help {
             self.stack.reset(View::Preflight);
+        }
+    }
+
+    fn setup_items(&self) -> (&'static str, Vec<Kv>) {
+        let detected = |text: String, tone| {
+            if self.probing {
+                Kv::new("Detected", "Probing...").tone(Tone::Accent)
+            } else {
+                Kv::new("Detected", text).tone(tone)
+            }
+        };
+        let check = &self.preflight;
+        match check.bus_fault {
+            None => (
+                "Hardware Check",
+                vec![
+                    Kv::new("Required", check.expected.clone()).tone(Tone::Accent),
+                    detected(check.detected.clone(), Tone::Warn),
+                    Kv::new("Next Step", check.fix_hint.clone()),
+                ],
+            ),
+            Some(fault) => (
+                "Keyboard Bus Conflict",
+                vec![
+                    detected(fault.to_string(), Tone::Bad),
+                    Kv::new("Warning", "Do not pull the Cap live").tone(Tone::Warn),
+                    Kv::new("First", "Power off with the switch"),
+                    Kv::new("Then", "Check Cap Grove port and seating"),
+                    Kv::new("No Keys?", "Web KVM or SSH can close the app").tone(Tone::Dim),
+                ],
+            ),
         }
     }
 
@@ -279,9 +315,14 @@ impl Model {
         }
         match self.stack.current() {
             View::Preflight => match key {
-                DeckKey::Enter | DeckKey::Soft(4) => vec![Effect::RetryPreflight],
+                DeckKey::Enter | DeckKey::Soft(4) if self.probing => Vec::new(),
+                DeckKey::Enter | DeckKey::Soft(4) => {
+                    self.probing = true;
+                    vec![Effect::RetryPreflight]
+                }
                 DeckKey::Soft(2) => {
                     self.demo = true;
+                    self.probing = false;
                     self.preflight.ready = true;
                     self.stack.reset(View::BandActivity);
                     vec![Effect::EnterDemo]
@@ -528,11 +569,7 @@ impl Model {
 
         match self.stack.current() {
             View::Preflight => {
-                let items = vec![
-                    Kv::new("Required", self.preflight.expected.clone()).tone(Tone::Accent),
-                    Kv::new("Detected", self.preflight.detected.clone()).tone(Tone::Warn),
-                    Kv::new("Next Step", self.preflight.fix_hint.clone()),
-                ];
+                let (heading, items) = self.setup_items();
                 Screen {
                     title: "Setup".into(),
                     chips,
@@ -541,12 +578,14 @@ impl Model {
                         Softkey::none(),
                         Softkey::new("Demo"),
                         Softkey::none(),
-                        Softkey::new("Retry"),
+                        if self.probing {
+                            Softkey::disabled("Retry")
+                        } else {
+                            Softkey::new("Retry")
+                        },
                     ],
                     toast: self.toast.clone(),
-                    body: Body::Detail(
-                        Detail::windowed("Hardware Check", &self.pre_nav, &items).key_w(68),
-                    ),
+                    body: Body::Detail(Detail::windowed(heading, &self.pre_nav, &items).key_w(68)),
                     ..Default::default()
                 }
             }
@@ -788,7 +827,7 @@ impl Model {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use cz_cap::ExpectedHardware;
+    use cz_cap::{BusFault, ExpectedHardware};
 
     #[test]
     fn lands_on_activity_and_a_new_band_disarms_tx() {
@@ -814,6 +853,47 @@ mod tests {
         m.on_key(DeckKey::Soft(0)); // BandActivity
         m.on_key(DeckKey::Soft(2)); // Switch band -> auto-disarm
         assert!(!m.tx_armed_for_band());
+    }
+
+    #[test]
+    fn retry_is_single_flight() {
+        let missing = || cz_cap::PreflightCheck {
+            detected: "No Cap detected".into(),
+            fix_hint: "Power off before attaching a Cap".into(),
+            ..Default::default()
+        };
+        let mut m = Model::new(false, missing(), false, None);
+        assert_eq!(m.view(), View::Preflight);
+        assert!(m.render().text().contains("Power off before"));
+
+        assert_eq!(m.on_key(DeckKey::Soft(4)), vec![Effect::RetryPreflight]);
+        assert!(m.render().text().contains("Probing..."));
+        for _ in 0..10 {
+            assert!(m.on_key(DeckKey::Soft(4)).is_empty());
+            assert!(m.on_key(DeckKey::Enter).is_empty());
+        }
+        assert_eq!(m.on_key(DeckKey::Soft(0)), vec![Effect::Quit]);
+
+        // The answer makes room for the next try.
+        m.set_preflight(missing());
+        assert!(!m.render().text().contains("Probing..."));
+        assert_eq!(m.on_key(DeckKey::Enter), vec![Effect::RetryPreflight]);
+    }
+
+    #[test]
+    fn a_bus_conflict_says_which_line_and_what_not_to_do() {
+        let ready = PreflightCheck::ok(ExpectedHardware::Cc1101Subghz);
+        let mut m = Model::new(false, ready, false, None);
+        for (fault, line) in [
+            (BusFault::SclStuckOrTimeout, "SCL"),
+            (BusFault::SdaStuckLow, "SDA"),
+        ] {
+            m.set_preflight(PreflightCheck::bus_conflict(fault));
+            assert_eq!(m.view(), View::Preflight);
+            let text = m.render().text();
+            assert!(text.contains(line), "{text}");
+            assert!(text.contains("Do not pull the Cap live"), "{text}");
+        }
     }
 
     #[test]

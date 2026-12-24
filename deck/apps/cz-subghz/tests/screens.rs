@@ -50,6 +50,18 @@ fn subghz_progressive_flow_and_shots() {
         f.save_png(shot::shot_dir().join("cz-subghz_0a_uart_conflict.png"));
     }
 
+    std::env::set_var("CZ_MOCK_PREFLIGHT", "bus-scl");
+    {
+        let app = cz_subghz::App::new().unwrap();
+        app.ui.show().unwrap();
+        let txt = app.inspect(|m| m.render().text()).unwrap();
+        assert!(txt.contains("SCL stuck"), "{txt}");
+        assert_native_softkeys(&app);
+        let f = shot::capture();
+        f.assert_chrome();
+        f.save_png(shot::shot_dir().join("cz-subghz_0b_bus_conflict.png"));
+    }
+
     std::env::set_var("CZ_MOCK_PREFLIGHT", "missing");
 
     let app = cz_subghz::App::new().unwrap();
