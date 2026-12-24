@@ -10,7 +10,7 @@ These pages explain how to install, use, and build Kali Linux Cyberdeck Edition 
 
 - [Install and First Boot](install.md): install from Stock CardputerZero OS with no PC, or flash the image from a computer.
 - [Controls, Menus and App Stores](controls.md): the keymap, the built-in menus, the text editor, the M5 Launcher, and the `App Manager`.
-- [Field Tools and Sessions](field-tools.md): `Net Map`, `Jack Profiler`, `Packet Lens`, `Probe Bench`, and engagement sessions with a report.
+- [Field Tools and Sessions](field-tools.md): `Looking Glass`, `Net Map`, `Jack Profiler`, `Packet Lens`, `SPI Flash`, `Probe Bench`, Bluetooth, infrared, the HID pad, and engagement sessions with a report.
 - [Radio SDR and Cap Apps](radio.md): RTL-SDR dongles (experimental), and the NFC, Sub-GHz, GPS, Meshtastic, wardriving, and LoRa apps.
 - [Camera and QR Codes](camera.md): the Field Camera, the QR Scanner, and `QR Ferry`.
 - [Terminal, Sessions and Web Browser](terminal.md): scrollback, sessions, `DECK` mode, the `ov` pager, `tldr` pages, pictures, and the Chawan web browser.

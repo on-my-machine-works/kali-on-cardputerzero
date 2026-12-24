@@ -2,15 +2,21 @@
 
 [Kali Cyberdeck Edition](../README.md) / [Docs](README.md) / Field Tools and Sessions
 
-These apps help you examine a network or a circuit board, and keep the results of a job together. They are in `Menu -> Kali Arsenal`.
+These apps help you examine a network or a circuit board, and keep the results of a job together. They are in `Menu -> Kali Arsenal`, except `System Monitor`, which is `7` (`SysMon`) on the home screen.
 
 | App | Menu | What it does |
 | :--- | :--- | :--- |
+| [`Looking Glass`](#looking-glass) | `Recon & Mapping` | Looks up DNS records, the network path, and the TLS certificate of a host |
 | [`Net Map`](#net-map) | `Recon & Mapping` | Lists the devices on a network, and shows what changed since the last scan |
 | [`Jack Profiler`](#jack-profiler) | `Recon & Mapping` | Tells you what an Ethernet port reveals, without sending anything |
 | [`Packet Lens`](#packet-lens) | `Packets & Tunnels` | Shows live traffic, and records it |
+| [`SPI Flash`](#spi-flash) | `USB & Hardware` | Reads a flash chip two times, compares the copies, and lists what is in it |
 | [`Probe Bench`](#probe-bench) | `USB & Hardware` | Finds I2C devices and the speed of a serial port |
+| [`Bluetooth & BLE`](#bluetooth--ble) | `Wireless & RF` | Finds, pairs, and connects Bluetooth devices |
+| [`IR Arsenal`](#ir-arsenal) | `Wireless & RF` | Sends and learns infrared remote signals |
+| [`BT/USB HID Pad`](#btusb-hid-pad) | `USB & Hardware` | Makes the device a keyboard and mouse for another computer |
 | [`Engagement Session`](#engagement-sessions) | `CLI Toolsets` | Keeps the commands and files of one job in one folder, with a report |
+| [`System Monitor`](#system-monitor) | Home screen | Shows the CPU, the memory, and the programs that use them |
 
 Use these tools only on networks and hardware that you have permission to test. For radio tools, see [Radio SDR and Cap Apps](radio.md).
 
@@ -28,6 +34,28 @@ In each app, keys `4` to `8` press the buttons at the bottom of the screen, and 
     </td>
   </tr>
 </table>
+
+## Looking Glass
+
+`Looking Glass` examines one host name or IP address. Left and Right change between three views:
+
+| View | What it shows |
+| :--- | :--- |
+| `DNS` | The DNS records of the name (`dig`) |
+| `MTR` | Each hop on the path to the host, with the packet loss and the delay (`mtr`, five rounds) |
+| `TLS` | The HTTP redirects, the TLS version, and the certificate on port 443 (`curl` and `openssl`) |
+
+1. Select a recent value, or press `6` (`Type`) and enter a name or an address.
+2. Press `8` (`Query`). The `DNS` view starts immediately. The other views start when you open them.
+3. `Enter` on a DNS record or a hop shows all of its details.
+4. `6` (`Pivot`) lists the names and addresses in the selected line. `8` (`Query`) examines the selected one, and `6` (`ToHub`) adds it to the recent values.
+5. `7` (`Export`) writes the results to `~/captures/lookglass/<target>_<time>.json`.
+
+- `4` (`Back`) goes back one page. On the first page, it is `Close`. `Esc` does the same.
+- `5` (`Rslvr`) changes the DNS server: the system setting, the server of the local network, `1.1.1.1`, or `9.9.9.9`.
+- In the results, `8` (`Query`) opens the list again, for the next host.
+
+The queries go to the network and to the host. `Passive` locks `Query`.
 
 ## Net Map
 
@@ -93,6 +121,50 @@ To save traffic:
 
 To see the traffic live in Wireshark on your computer, use the [Web KVM](web-kvm.md#capture-traffic-with-wireshark).
 
+## SPI Flash
+
+`SPI Flash` copies the contents of an SPI flash chip, such as the firmware chip of a router. It uses [`flashrom`](https://www.flashrom.org/) and only reads. It cannot erase or write a chip.
+
+> [!CAUTION]
+> Check the voltage of the chip before you connect it. Many chips use 3.3 V, and some use 1.8 V. Turn off the power of the board first.
+>
+> The signals of the 14-pin header are 3.3 V, but its power pins (`5V IN` and `5V OUT`) are 5 V. Do not connect them to the chip.
+
+The app has four steps. Left and Right, or `6` (`Step`), change the step.
+
+1. **`Bus Picker`**: select how the chip is connected: `14-pin EXT SPI`, `USB-A CH341A`, or `USB Serprog` (`/dev/ttyACM0`). `Dummy Self-Test` works without a chip. `5` (`Speed`) sets the speed of `EXT SPI`, from 500 kHz to 8 MHz.
+2. **`Probe Chip`**: `8` (`Probe`) finds the chip, and shows its name and size.
+3. **`Dual-Read`**: `8` (`Read`) reads the chip two times, and compares the SHA-256 checksums. If they are different, the app shows `MISMATCH: check clip`. Fix the connection, and read again.
+4. **`Partitions`**: opens only after the two copies match. `8` (`Scan`) finds known data in the copy with [`binwalk`](https://github.com/ReFirmLabs/binwalk).
+
+To save the copy, press `5` (`Save`) in step 3 or 4. `7` (`Detail`) shows more about the selected line, and `4` (`Back`) goes back. In step 1, `4` is `Close`.
+
+The files go to `~/captures/firmware/spi-<chip>-<time>`:
+
+| File | Contents |
+| :--- | :--- |
+| `firmware.bin` | The contents of the chip |
+| `partition_map.json` | The chip, the speed, the size, the SHA-256 checksum, and the partitions |
+
+Save before you leave the app. When you close it, it deletes the two copies in `/tmp/cz-spiflash`.
+
+### Connect a Chip to the 14-Pin Header
+
+Turn off the device and remove the Cap first. A Cap uses the same pins. Then connect the chip:
+
+| Chip | Header |
+| :--- | :--- |
+| `CS` | `G7` (`CS1`) |
+| `CLK` | `G11` |
+| `DI` (`MOSI`) | `G10` (`MO`) |
+| `DO` (`MISO`) | `G9` (`MI`) |
+| `GND` | `G` |
+| `VCC`, `WP`, `HOLD` | None. Connect them to a separate 3.3 V supply that shares the ground |
+
+- `14-pin EXT SPI` reads the chip through `/dev/spidev0.1`. The display uses the same SPI bus, with a chip select of its own.
+- The app turns on the `EXT 5V Rail` while it reads, because the rail connects the pins to the header. Then it sets the rail back.
+- If the app shows `Header in use by`, close the app with that name, then try again. If it names a Cap, or shows `Unknown chip`, make sure that no Cap is on the header.
+
 ## Probe Bench
 
 `Probe Bench` helps you connect to a circuit board through the Grove port, the 14-pin header, or a USB serial adapter. It has three views.
@@ -132,6 +204,39 @@ If the board uses another speed, run `tio -b <speed> <port>` in a terminal, for 
   <img src="media/screen-probe-uart.png" width="380" alt="Probe Bench UART view locked at 115200 baud with boot messages from a board" /><br />
   <sub><b>UART RX</b>: the app found 115200 baud, and shows the last lines</sub>
 </p>
+
+## Bluetooth & BLE
+
+`8` (`Scan`) looks for Bluetooth devices for five seconds. If Bluetooth is off, the app turns it on. Each line shows the state of the device or the strength of its signal.
+
+- `Enter` opens a device. There, `6` (`Pair`) pairs it, `8` (`Connect` or `Disconn`) connects it or closes the connection, and `7` (`Remove`) deletes the pairing.
+- `6` (`PwrOn` or `PwrOff`) turns Bluetooth on or off.
+- `7` (`SaveLog`) writes the list to `~/captures/bt_devices_<number>.txt`.
+
+`Passive` locks `PwrOn`, `Scan`, `Pair`, and `Connect`. The app is also in `Menu -> Network -> Links & Radios -> Bluetooth`.
+
+## IR Arsenal
+
+`IR Arsenal` sends the signals in `.ir` files through the built-in infrared transmitter. The files are in `~/ir`. `tv-universal.ir` is there from the start.
+
+- `6` (`Next.ir`) changes the file. `Enter` or `8` (`Send`) sends the selected signal.
+- `5` (`Learn`) waits six seconds for a signal. Point the remote at the device, and press a key. The app adds the signal to `~/ir/learned.ir`, with the newest one first.
+- `7` (`Reload`) reads the files again.
+
+`Passive` locks `Send`. `Learn` only receives.
+
+## BT/USB HID Pad
+
+With this app, the CardputerZero is a keyboard and mouse for another computer, over USB-C or Bluetooth. The digits are typed, so the buttons are `Fn + 4` to `Fn + 8`.
+
+1. `Fn + 8` (`BT` or `USB`) selects the connection. For USB, [connect the USB-C cable](usb-and-wireless.md#usb-c-otg-gadget--badusb-cz-usb-gadget--cz-badusb) first.
+2. Press `Enter` or `Fn + 5` (`Connect`). The app first says what the connection stops. For example, USB pauses the USB network (`10.55.0.1`) and the 5 V power of the Cap. Both come back when you close the app.
+3. For Bluetooth, pair with `Kali CZ HID` on the other computer.
+4. Type. The computer receives each key.
+
+`Fn + 6` (`Mouse` or `Keys`) changes the mode. In mouse mode, the arrows move the pointer, `Enter` is the left button, `Backspace` is the right button, and `5` and `7` change the volume. `Fn + 4` or `Esc` closes the app. `Passive` locks Bluetooth.
+
+To run a prepared script, use [`cz-badusb`](usb-and-wireless.md#usb-c-otg-gadget--badusb-cz-usb-gadget--cz-badusb).
 
 ## Engagement Sessions
 
@@ -186,3 +291,14 @@ cz-session list              # List all sessions
 A name cannot have spaces, `/`, `..`, or a dot at the start.
 
 To send a small file, such as the report, to a phone without a network, use [`QR Ferry`](camera.md#qr-ferry).
+
+## System Monitor
+
+Press `7` (`SysMon`) on the home screen. The app reads the values one time each second. Left and Right, or the keys, change the page:
+
+- `5` (`CPU`): the load of each core
+- `6` (`Mem`): the memory, the swap, and the caches
+- `7` (`Graph`): the CPU and the memory over the last minutes
+- `8` (`Procs`): the programs, with the highest CPU use first
+
+`4` (`Close`) or `Esc` closes the app. It saves no files.
