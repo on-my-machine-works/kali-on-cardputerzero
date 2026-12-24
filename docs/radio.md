@@ -114,13 +114,23 @@ The first page shows your position, altitude, satellites, and the difference bet
 `Mesh` is a client for [Meshtastic](https://meshtastic.org/). The Meshtastic service (`meshtasticd`) is not part of the image. Install it one time:
 
 1. If [`Passive`](security.md#what-passive-locks) is on, turn it off. Then connect to the internet.
-2. Run `sudo cz-cap setup meshtastic`. It adds the Meshtastic package source, installs the service, and configures it for the Cap LoRa-1262.
+2. Open `Mesh`, and press `8` (`Setup`). A terminal opens and runs `sudo cz-cap setup meshtastic`. It adds the Meshtastic package source, installs the service, and configures it for the Cap LoRa-1262. `Meshtastic Daemon` in [`Extra Packages`](controls.md#text-editor-and-extra-packages) does the same.
 3. Connect the 868/915 MHz antenna to the Cap.
 4. Open `Mesh`, press `8` (`Start`), and confirm the antenna.
 
 The service does not start at boot, so the Cap does not transmit before you connect the antenna.
 
-Meshtastic does not transmit until you set your region, and `Mesh` has no setting for it. Set it with a Meshtastic client, as in the [Meshtastic LoRa settings](https://meshtastic.org/docs/configuration/radio/lora/).
+Meshtastic does not transmit until you set your region:
+
+1. In `Mesh`, press `5` (`Region`) in `Chat`, or press `7` (`Adv`) and then `5`. The page shows the region that the radio uses now, or `UNSET`.
+2. Select the region for the country that you are in: `US`, `EU_868`, `EU_433`, `CN`, `JP`, `ANZ`, `KR`, `TW`, or `IN`. In the UK, select `EU_868` (`EU / UK 868 MHz`): Meshtastic has no separate code for the UK.
+3. Press `8` (`Apply`), and confirm the antenna if the app asks. The radio starts again, and the page shows the region that it has then. This can take a minute.
+
+`ANT` marks `EU_433` and `CN`: the 868/915 MHz Cap and its antenna are not made for these bands.
+
+For a region that is not in the list, use a Meshtastic client, as in the [Meshtastic LoRa settings](https://meshtastic.org/docs/configuration/radio/lora/).
+
+`Passive` locks `Setup` and `Apply`. You can still see the region.
 
 - Left and Right change between `Chat`, `Nodes`, and `Alert Pipe`.
 - `8` (`Msg`) sends a message that you type, a check-in, or your GPS position.
