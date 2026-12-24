@@ -20,15 +20,15 @@ echo "== rustfmt"
 cargo fmt --check
 
 echo "== clippy"
-cargo clippy --workspace --all-targets --features "$features" -- -D warnings
+cargo clippy --workspace --all-targets --locked --features "$features" -- -D warnings
 
 echo "== tests"
-cargo test --workspace --features "$features"
+cargo test --workspace --locked --features "$features"
 
 echo "== build without the device"
 # The Slint shell alone, as a desktop preview builds it: nothing that reads the
 # keypad may leak in. Upstream's own code warns here, so only errors count.
-cargo check -p flipctl --all-targets --features flipctl/slint
+cargo check -p flipctl --all-targets --locked --features flipctl/slint
 
 echo "== colour tokens"
 sh ci/no-raw-colours.sh

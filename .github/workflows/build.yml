@@ -131,7 +131,7 @@ jobs:
           for f in scripts/*; do [[ -f "$f" ]] && head -n1 "$f" | grep -qE '^#!.*(ba)?sh' && shell_files+=("$f") || true; done
           shellcheck -S error "${shell_files[@]}"
           python3 -I scripts/ci/check_crate_notices.py
-          CARGO_PROFILE_TEST_DEBUG=0 cargo test --manifest-path shell/Cargo.toml --workspace --features flipctl/device,flipctl/slint,flipctl/remote,flipctl/wayland
+          CARGO_PROFILE_TEST_DEBUG=0 cargo test --manifest-path shell/Cargo.toml --workspace --locked --features flipctl/device,flipctl/slint,flipctl/remote,flipctl/wayland
           CZ_FIXTURE_DIR="$PWD/deck/fixtures" CARGO_PROFILE_TEST_DEBUG=0 cargo test --manifest-path deck/Cargo.toml --workspace --locked
           ./scripts/build-cz-shell.sh
           rm -rf deck/target shell/target
