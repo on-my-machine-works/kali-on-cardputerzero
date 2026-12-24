@@ -8,7 +8,12 @@ fn assert_native_softkeys(app: &cz_mesh::App) {
     assert_eq!(sk.len(), 5);
     assert!(matches!(sk[0].label.as_str(), "Close" | "Back"));
     let primary = match app.inspect(|m| m.view()).unwrap() {
-        View::Preflight | View::SetupGuide => "Retry",
+        View::SetupGuide => "Setup",
+        View::Preflight => match app.inspect(|m| m.preflight.mesh_stage).unwrap() {
+            cz_cap::MeshStage0::SetupNeeded => "Setup",
+            cz_cap::MeshStage0::ServiceStopped => "Start",
+            _ => "Retry",
+        },
         View::Chat | View::NodeDetail => "Msg",
         View::Nodes => "Detail",
         View::AlertPipe => "Disable",
@@ -16,16 +21,6 @@ fn assert_native_softkeys(app: &cz_mesh::App) {
         View::TxConfirm => "Arm TX",
         View::Advanced => "Refresh",
         View::Help => "",
-    };
-    // A stopped service has its own primary key.
-    let stopped = app
-        .inspect(|m| m.preflight.mesh_stage == cz_cap::MeshStage0::ServiceStopped)
-        .unwrap();
-    let preflight = app.inspect(|m| m.view()).unwrap() == View::Preflight;
-    let primary = if stopped && preflight {
-        "Start"
-    } else {
-        primary
     };
     assert_eq!(sk[4].label, primary);
 }
@@ -59,6 +54,7 @@ fn mesh_progressive_chat_nodes_pipe_and_shots() {
         let w = app.ui.window();
         assert_eq!(app.inspect(|m| m.view()).unwrap(), View::Preflight);
         let sk = app.inspect(|m| m.render().softkeys).unwrap();
+        assert_eq!(sk[1].label, "Retry");
         assert_eq!(sk[3].label, "Guide");
         assert_native_softkeys(&app);
         let f = shot::capture();
@@ -74,6 +70,28 @@ fn mesh_progressive_chat_nodes_pipe_and_shots() {
 
         shot::press(w, DeckKey::Soft(0));
         assert_eq!(app.inspect(|m| m.view()).unwrap(), View::Preflight);
+
+        // [8] Setup says why it cannot open the terminal.
+        std::env::set_var("CZ_MESH_TERM_BIN", "none");
+        for (online, why) in [
+            ("off", "Connect Wi-Fi first"),
+            ("on", "cz-term not installed"),
+        ] {
+            std::env::set_var("CZ_NETWORK_ONLINE", online);
+            shot::press(w, DeckKey::Soft(4));
+            assert_eq!(app.inspect(|m| m.toast.clone()).unwrap(), why);
+        }
+        shot::capture().save_png(shot::shot_dir().join("cz-mesh_0d_setup_toast.png"));
+
+        std::env::set_var("CZ_STEALTH", "passive");
+        shot::press(w, DeckKey::Soft(4));
+        assert_eq!(
+            app.inspect(|m| m.toast.clone()).unwrap(),
+            "Locked by Passive"
+        );
+        assert!(app.inspect(|m| m.render().softkeys[4].locked).unwrap());
+        shot::capture().save_png(shot::shot_dir().join("cz-mesh_0e_setup_passive.png"));
+        std::env::set_var("CZ_STEALTH", "off");
     }
 
     // 0c. Service Stopped (hardware + binary ready; [8] Start requires TxConfirm).
@@ -132,7 +150,13 @@ fn mesh_progressive_chat_nodes_pipe_and_shots() {
     assert_eq!(app.inspect(|m| m.view()).unwrap(), View::Help);
     save("4_help");
 
-    for k in ["CZ_MOCK_PREFLIGHT", "CZ_STEALTH", "CZ_THEME"] {
+    for k in [
+        "CZ_MOCK_PREFLIGHT",
+        "CZ_STEALTH",
+        "CZ_THEME",
+        "CZ_MESH_TERM_BIN",
+        "CZ_NETWORK_ONLINE",
+    ] {
         std::env::remove_var(k);
     }
 }

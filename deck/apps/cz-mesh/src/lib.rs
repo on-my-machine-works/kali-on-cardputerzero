@@ -16,6 +16,7 @@ use cz_cap::{
     PreflightCheck,
 };
 use cz_kit::keys::{self, KeyCtx};
+use cz_runner::handoff::{self, find_executable, TermJob};
 use serde::{Deserialize, Serialize};
 use slint::ComponentHandle;
 
@@ -195,6 +196,32 @@ fn stop_pipe_child() {
     }
 }
 
+/// `cz-cap` asks for the password itself. The terminal closes with its program, so it waits.
+const SETUP: &str = "sudo /usr/bin/cz-cap setup meshtastic && echo Done. || echo Setup failed.; \
+    echo Press Enter to close.; read -r _";
+
+fn open_setup() -> Result<(), String> {
+    if cz_kit::system::passive_enabled() {
+        return Err("Locked by Passive".into());
+    }
+    if !cz_cap::network_online() {
+        return Err("Connect Wi-Fi first".into());
+    }
+    let term = find_executable(
+        "CZ_MESH_TERM_BIN",
+        &["/usr/bin/cz-term", "/usr/bin/cz-flipper-term"],
+        "cz-term",
+    )
+    .ok_or("cz-term not installed")?;
+    let job = TermJob {
+        app: "cz-mesh",
+        file: "mesh-setup",
+        title: "Mesh Setup",
+        argv: &["/bin/sh", "-c", SETUP],
+    };
+    handoff::open_in_term(&term, &job).map(|_| ())
+}
+
 struct Inner {
     ui: slint::Weak<AppWindow>,
     model: Model,
@@ -210,6 +237,8 @@ struct Inner {
     gps_no: u32,
     /// What the last failed GNSS check depended on.
     gps_key: Option<String>,
+    /// Setup was opened: look for what it installs.
+    setup_open: bool,
 }
 
 thread_local! {
@@ -314,6 +343,13 @@ impl Inner {
                 self.start_gps();
             }
             self.refresh_pipe_state();
+        }
+        if self.setup_open
+            && cz_cap::meshtasticd_bin().is_some()
+            && cz_cap::meshtasticd_configured()
+        {
+            self.setup_open = false;
+            self.run_effects(vec![Effect::RetryPreflight]);
         }
         self.render();
     }
@@ -468,6 +504,16 @@ impl Inner {
                         });
                     }
                 }
+                Effect::OpenSetup => match open_setup() {
+                    Ok(()) => {
+                        self.setup_open = true;
+                        self.model.toast = "Opening setup..".into();
+                    }
+                    Err(why) => {
+                        self.model.toast.clone_from(&why);
+                        self.model.logs.push_back(why);
+                    }
+                },
                 Effect::EnterDemo => {
                     self.model.demo = true;
                     self.start_listener();
@@ -645,6 +691,7 @@ impl App {
                 hidden: app_hidden(),
                 gps_no: 0,
                 gps_key: None,
+                setup_open: false,
             });
         });
 
@@ -737,6 +784,8 @@ pub fn run() -> Result<(), slint::PlatformError> {
         stop_pipe_child();
         cz_cap::emergency_teardown();
     });
+    // Removes the setup script.
+    cz_kit::shutdown::on_exit(cz_runner::shutdown);
     let app = App::new()?;
     app.ui.run()?;
     cz_kit::shutdown::cleanup();

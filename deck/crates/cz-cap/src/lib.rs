@@ -30,9 +30,9 @@ pub use probe::{
 pub use rf_switch::{antenna_path, in_cc1101_band, RfBand, RfSwitchPath};
 pub use setup::{
     cardputerzero_meshtastic_dropin, cardputerzero_meshtastic_yaml, collect_setup_check, gpsd_bin,
-    hcxdumptool_bins, lora_power_on, meshtasticd_bin, network_online, setup_meshtastic_root,
-    usb_serial_nodes, LoraPowerReport, SetupCheckReport, MESHTASTIC_CONFIG_PATH,
-    MESHTASTIC_DROPIN_PATH,
+    hcxdumptool_bins, lora_power_on, meshtasticd_bin, meshtasticd_configured, network_online,
+    setup_meshtastic_root, usb_serial_nodes, LoraPowerReport, SetupCheckReport,
+    MESHTASTIC_CONFIG_PATH, MESHTASTIC_DROPIN_PATH,
 };
 pub use sysfs::{
     auto_heal_shared_spi0_rail, emergency_teardown, ensure_nfc_spidev, exit_code_for_io,

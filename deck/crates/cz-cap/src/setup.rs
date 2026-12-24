@@ -96,6 +96,11 @@ pub fn meshtasticd_bin() -> Option<PathBuf> {
     ])
 }
 
+/// Whether `cz-cap setup meshtastic` wrote the radio config and the power hook.
+pub fn meshtasticd_configured() -> bool {
+    Path::new(MESHTASTIC_CONFIG_PATH).is_file() && Path::new(MESHTASTIC_DROPIN_PATH).is_file()
+}
+
 pub fn gpsd_bin() -> Option<PathBuf> {
     find_bin(&["/usr/sbin/gpsd", "/usr/bin/gpsd"])
 }

@@ -34,6 +34,7 @@ pub enum Effect {
     Quit,
     RetryPreflight,
     StartService,
+    OpenSetup,
     EnterDemo,
     SendText(String),
     TogglePipe,
@@ -219,6 +220,15 @@ impl Model {
         vec![Effect::StartService]
     }
 
+    /// Installing needs the network, and the node transmits as soon as it runs.
+    fn request_setup(&mut self) -> Vec<Effect> {
+        if self.passive {
+            self.toast = "Locked by Passive".into();
+            return Vec::new();
+        }
+        vec![Effect::OpenSetup]
+    }
+
     pub fn push_message(&mut self, msg: ChatMessage) {
         if self.messages.len() >= 64 {
             self.messages.pop_back();
@@ -333,12 +343,13 @@ impl Model {
         }
         match self.stack.current() {
             View::Preflight => match key {
-                DeckKey::Enter | DeckKey::Soft(4) => {
-                    if self.preflight.mesh_stage == MeshStage0::ServiceStopped {
-                        self.request_start_service()
-                    } else {
-                        vec![Effect::RetryPreflight]
-                    }
+                DeckKey::Enter | DeckKey::Soft(4) => match self.preflight.mesh_stage {
+                    MeshStage0::ServiceStopped => self.request_start_service(),
+                    MeshStage0::SetupNeeded => self.request_setup(),
+                    _ => vec![Effect::RetryPreflight],
+                },
+                DeckKey::Soft(1) if self.preflight.mesh_stage == MeshStage0::SetupNeeded => {
+                    vec![Effect::RetryPreflight]
                 }
                 DeckKey::Soft(2) => {
                     self.demo = true;
@@ -366,7 +377,8 @@ impl Model {
                 _ => Vec::new(),
             },
             View::SetupGuide => match key {
-                DeckKey::Enter | DeckKey::Soft(4) => vec![Effect::RetryPreflight],
+                DeckKey::Enter | DeckKey::Soft(4) => self.request_setup(),
+                DeckKey::Soft(1) => vec![Effect::RetryPreflight],
                 DeckKey::Soft(2) => {
                     self.demo = true;
                     self.preflight.ready = true;
@@ -613,10 +625,10 @@ impl Model {
                         chips,
                         softkeys: vec![
                             close,
-                            Softkey::none(),
+                            Softkey::new("Retry"),
                             Softkey::new("Demo"),
                             Softkey::new("Guide"),
-                            Softkey::new("Retry"),
+                            Softkey::probe("Setup", self.passive),
                         ],
                         toast: self.toast.clone(),
                         body: Body::Detail(
@@ -679,7 +691,7 @@ impl Model {
             },
             View::SetupGuide => {
                 let items = vec![
-                    Kv::new("1. Run", "sudo cz-cap setup meshtastic").tone(Tone::Accent),
+                    Kv::new("1. Setup", "[8] runs sudo cz-cap setup meshtastic").tone(Tone::Accent),
                     Kv::new("2. Config", "Writes SX1262 SPI0 + 0x43 LNA hook"),
                     Kv::new("3. Safety", "Boot auto-start OFF (protects PA)").tone(Tone::Ok),
                 ];
@@ -688,10 +700,10 @@ impl Model {
                     chips,
                     softkeys: vec![
                         close,
-                        Softkey::none(),
+                        Softkey::new("Retry"),
                         Softkey::new("Demo"),
                         Softkey::none(),
-                        Softkey::new("Retry"),
+                        Softkey::probe("Setup", self.passive),
                     ],
                     toast: self.toast.clone(),
                     body: Body::Detail(
@@ -1029,6 +1041,33 @@ mod tests {
             m.on_key(DeckKey::Down);
         }
         assert_eq!(m.view(), View::Compose);
+    }
+
+    #[test]
+    fn setup_opens_from_both_screens_and_passive_locks_it() {
+        let stage = |mesh_stage| PreflightCheck {
+            mesh_stage,
+            ..PreflightCheck::checking(ExpectedHardware::MeshtasticDaemon)
+        };
+        let mut m = Model::new(false, false, stage(MeshStage0::SetupNeeded));
+        assert_eq!(m.on_key(DeckKey::Soft(4)), vec![Effect::OpenSetup]);
+        assert_eq!(m.on_key(DeckKey::Soft(1)), vec![Effect::RetryPreflight]);
+        m.on_key(DeckKey::Soft(3));
+        assert_eq!(m.view(), View::SetupGuide);
+        assert_eq!(m.on_key(DeckKey::Enter), vec![Effect::OpenSetup]);
+
+        m.passive = true;
+        assert!(m.render().softkeys[4].locked);
+        assert!(m.on_key(DeckKey::Soft(4)).is_empty());
+        assert_eq!(m.toast, "Locked by Passive");
+        m.on_key(DeckKey::Back);
+        assert!(m.render().softkeys[4].locked);
+        assert!(m.on_key(DeckKey::Enter).is_empty());
+
+        // The other stages keep their own key.
+        let mut m = Model::new(false, false, stage(MeshStage0::NoHardware));
+        assert_eq!(m.on_key(DeckKey::Soft(4)), vec![Effect::RetryPreflight]);
+        assert!(m.on_key(DeckKey::Soft(1)).is_empty());
     }
 
     #[test]

@@ -9,7 +9,9 @@ use serde::{Deserialize, Serialize};
 use crate::gnss::gpsd_addr;
 use crate::pins::UART_DEV;
 use crate::probe::{mock_from_env, run_probe, run_probe_in, CapKind, ProbeOptions};
-use crate::setup::{gpsd_bin, meshtasticd_bin, network_online, usb_serial_nodes};
+use crate::setup::{
+    gpsd_bin, meshtasticd_bin, meshtasticd_configured, network_online, usb_serial_nodes,
+};
 use crate::sysfs::{
     lock_status, read_rails, read_uart, spidev_nfc_present, sysfs_root, CapSession,
 };
@@ -787,18 +789,22 @@ pub fn check_preflight(hw: ExpectedHardware, mock: bool) -> PreflightCheck {
     }
 }
 
+fn mesh_setup_needed(installed: bool, configured: bool, usb_node: bool) -> bool {
+    !installed || (!configured && !usb_node)
+}
+
 /// 4-step asynchronous preflight waterfall for `cz-mesh`:
 /// 1. Fast-path active `127.0.0.1:4403` daemon without touching SPI/I2C.
 /// 2. Probe 14-pin Cap (`cz-cap`, preserving `.208` `&spi0` rail on CC1101+NFC) + USB serial nodes.
-/// 3. Check `meshtasticd` binary presence (`SetupNeeded` if missing).
+/// 3. Check `meshtasticd` binary presence and its Cap config (`SetupNeeded` if missing).
 /// 4. Report `ServiceStopped` when LoRa hardware + binary exist while `:4403` is inactive.
 fn check_mesh_waterfall() -> PreflightCheck {
-    // Step 1: Active daemon fast-path (verifies live FromRadio 0x94 0xC3 stream).
+    // Active daemon fast-path (verifies live FromRadio 0x94 0xC3 stream).
     if meshtastic_radio_live() {
         return PreflightCheck::ok(ExpectedHardware::MeshtasticDaemon);
     }
 
-    // Step 2: Physical hardware check (USB serial node or 14-pin LoRa Cap).
+    // Physical hardware check (USB serial node or 14-pin LoRa Cap).
     let usb_nodes = usb_serial_nodes();
     let hw_label = if let Some(usb) = usb_nodes.first() {
         format!("USB Mesh node ({usb})")
@@ -885,8 +891,13 @@ fn check_mesh_waterfall() -> PreflightCheck {
         }
     };
 
-    // Step 3: Service binary check.
-    if meshtasticd_bin().is_none() {
+    // For the Cap, the config of `cz-cap setup` counts too: without it the service does not know
+    // the radio.
+    if mesh_setup_needed(
+        meshtasticd_bin().is_some(),
+        meshtasticd_configured(),
+        !usb_nodes.is_empty(),
+    ) {
         let online_ready = !cz_hub::posture::passive_enabled() && network_online();
         return PreflightCheck {
             ready: false,
@@ -904,7 +915,7 @@ fn check_mesh_waterfall() -> PreflightCheck {
         };
     }
 
-    // Step 4: Hardware + binary present, service inactive.
+    // Hardware + binary present, service inactive.
     PreflightCheck {
         ready: false,
         expected: hw_label,
@@ -962,6 +973,18 @@ mod tests {
 
         let mesh_stopped = mock_preflight(ExpectedHardware::MeshtasticDaemon, "service-stopped");
         assert_eq!(mesh_stopped.mesh_stage, MeshStage0::ServiceStopped);
+    }
+
+    #[test]
+    fn mesh_setup_is_needed_without_the_service_or_the_cap_config() {
+        assert!(mesh_setup_needed(false, false, false));
+        assert!(mesh_setup_needed(false, true, true));
+        assert!(mesh_setup_needed(true, false, false));
+        assert!(
+            !mesh_setup_needed(true, false, true),
+            "a USB node has no Cap"
+        );
+        assert!(!mesh_setup_needed(true, true, false));
     }
 
     #[test]
