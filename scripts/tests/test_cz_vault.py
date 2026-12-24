@@ -634,9 +634,12 @@ class EmergencyWipeLuks2Tests(unittest.TestCase):
         self.assertEqual(too_close.returncode, 1)
         self.assertIn(b"too close to the vault passphrase", too_close.stderr)
 
+        # Not a hex string: the file holds a random hex salt and verifier, and
+        # those contain "9911" by chance about once in 700 runs.
+        wipe_pin = b"wipe-9911"
         ok = self.run_cli(
             "set-wipe-pin", "--container", str(self.container),
-            stdin_bytes=self.UNLOCK_PASS + b"\n" + self.WIPE_PIN + b"\n",
+            stdin_bytes=self.UNLOCK_PASS + b"\n" + wipe_pin + b"\n",
         )
         self.assertEqual(ok.returncode, 0, ok.stderr)
         self.assertEqual(self.active_keyslot_count(), 1)
@@ -646,7 +649,7 @@ class EmergencyWipeLuks2Tests(unittest.TestCase):
         self.assertTrue(vpath.is_file())
         self.assertEqual(vpath.stat().st_mode & 0o777, 0o600)
         raw_verifier = vpath.read_bytes()
-        self.assertNotIn(self.WIPE_PIN, raw_verifier)
+        self.assertNotIn(wipe_pin, raw_verifier)
         self.assertNotIn(self.UNLOCK_PASS, raw_verifier)
         parsed = json.loads(raw_verifier.decode())
         self.assertEqual(parsed["kdf"], "scrypt")
