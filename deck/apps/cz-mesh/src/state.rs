@@ -8,11 +8,14 @@ use cz_kit::model::{Chip, Kv, Row, Softkey, Tone};
 use cz_kit::nav::{ListNav, ViewStack};
 use cz_kit::screen::{Body, Col, Detail, Screen, Table};
 
+use crate::region::{self, Region, REGIONS};
+
 pub const APP: &str = "cz-mesh";
 pub const TITLE: &str = "Mesh";
 
 const CHAT_COLS: &[Col] = &[("Chat", 6, 300, false)];
 const NODE_COLS: &[Col] = &[("Node", 6, 232, false)];
+const REGION_COLS: &[Col] = &[("LoRa Region", 6, 232, false)];
 const PRESET_COLS: &[Col] = &[("Send Message", 6, 300, false)];
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
@@ -25,6 +28,7 @@ pub enum View {
     Compose,
     NodeDetail,
     TxConfirm,
+    Region,
     Advanced,
     Help,
 }
@@ -37,6 +41,7 @@ pub enum Effect {
     OpenSetup,
     EnterDemo,
     SendText(String),
+    SetRegion(&'static Region),
     TogglePipe,
     SendTestAlert,
     OpenInput,
@@ -81,6 +86,7 @@ pub enum PendingTx {
     Text(String),
     EnablePipe,
     TestAlert,
+    SetRegion(&'static Region),
 }
 
 #[derive(Clone, Debug, Default)]
@@ -102,6 +108,10 @@ pub struct Model {
     pub nodes: Vec<MeshNode>,
     pub my_fix: Option<GnssFix>,
     pub pipe: PipeInfo,
+    /// The region code of the node, once it said so. 0 is no region.
+    pub region: Option<u32>,
+    /// The region that is being set. The service restarts for it.
+    pub region_busy: Option<&'static Region>,
     pub interlock: TxInterlock,
     pub selected_node: Option<MeshNode>,
     pub pending_tx: Option<PendingTx>,
@@ -113,6 +123,7 @@ pub struct Model {
     pub node_nav: ListNav,
     pub pipe_nav: ListNav,
     pub compose_nav: ListNav,
+    pub region_nav: ListNav,
     pub detail_nav: ListNav,
     pub tx_nav: ListNav,
     pub adv_nav: ListNav,
@@ -124,17 +135,19 @@ impl Model {
         let mut pre_nav = ListNav::detail();
         pre_nav.set_len(3);
         let mut guide_nav = ListNav::detail();
-        guide_nav.set_len(3);
+        guide_nav.set_len(4);
         let mut pipe_nav = ListNav::detail();
         pipe_nav.set_len(3);
         let mut compose_nav = ListNav::table();
         compose_nav.set_len(3);
+        let mut region_nav = ListNav::table();
+        region_nav.set_len(REGIONS.len());
         let mut tx_nav = ListNav::detail();
         tx_nav.set_len(4);
         let mut adv_nav = ListNav::detail();
         adv_nav.set_len(5);
         let mut help_nav = ListNav::detail();
-        help_nav.set_len(5);
+        help_nav.set_len(6);
         let root = if preflight.ready {
             View::Chat
         } else {
@@ -159,6 +172,8 @@ impl Model {
                     .display()
                     .to_string(),
             },
+            region: None,
+            region_busy: None,
             interlock: TxInterlock::new(),
             selected_node: None,
             pending_tx: None,
@@ -170,6 +185,7 @@ impl Model {
             node_nav: ListNav::table(),
             pipe_nav,
             compose_nav,
+            region_nav,
             detail_nav: ListNav::detail(),
             tx_nav,
             adv_nav,
@@ -198,6 +214,50 @@ impl Model {
         }
         self.compose_nav.select(0);
         self.stack.push(View::Compose);
+    }
+
+    fn open_region(&mut self) {
+        let current = REGIONS.iter().position(|r| Some(r.code) == self.region);
+        self.region_nav.select(current.unwrap_or(0));
+        self.stack.push(View::Region);
+    }
+
+    /// A node with a region transmits by itself, so the antenna check comes first.
+    fn request_region(&mut self, to: &'static Region) -> Vec<Effect> {
+        if self.passive {
+            self.toast = "Locked by Passive".into();
+        } else if self.region_busy.is_some() {
+            self.toast = "Radio is restarting".into();
+        } else if self.region == Some(to.code) {
+            self.toast = format!("Already {}", region::name(to.code));
+        } else if !self.tx_armed() {
+            self.pending_tx = Some(PendingTx::SetRegion(to));
+            self.stack.push(View::TxConfirm);
+        } else {
+            self.region_busy = Some(to);
+            return vec![Effect::SetRegion(to)];
+        }
+        Vec::new()
+    }
+
+    /// Shows what the node has now, which is not always what was asked for.
+    pub fn region_done(&mut self, result: Result<u32, String>) {
+        let asked = self.region_busy.take();
+        match result {
+            Ok(code) => {
+                self.region = Some(code);
+                self.toast = if asked.is_some_and(|r| r.code != code) {
+                    format!("Refused: still {}", region::name(code))
+                } else {
+                    format!("Region: {}", region::name(code))
+                };
+            }
+            Err(why) => {
+                self.region = None;
+                self.toast = "Region failed: see Adv".into();
+                self.logs.push_back(why);
+            }
+        }
     }
 
     pub fn set_preflight(&mut self, check: PreflightCheck) {
@@ -297,6 +357,7 @@ impl Model {
             PendingTx::EnablePipe => vec![Effect::TogglePipe],
             PendingTx::TestAlert => vec![Effect::SendTestAlert],
             PendingTx::Text(text) => self.request_send(text),
+            PendingTx::SetRegion(to) => self.request_region(to),
         }
     }
 
@@ -398,6 +459,10 @@ impl Model {
             View::Chat => match key {
                 DeckKey::Enter | DeckKey::Soft(4) => {
                     self.open_compose();
+                    Vec::new()
+                }
+                DeckKey::Soft(1) => {
+                    self.open_region();
                     Vec::new()
                 }
                 DeckKey::Right | DeckKey::Soft(2) => {
@@ -540,6 +605,7 @@ impl Model {
                         Some(PendingTx::Text(msg)) => self.request_send(msg),
                         Some(PendingTx::EnablePipe) => vec![Effect::TogglePipe],
                         Some(PendingTx::TestAlert) => vec![Effect::SendTestAlert],
+                        Some(PendingTx::SetRegion(to)) => self.request_region(to),
                         None => Vec::new(),
                     }
                 }
@@ -553,7 +619,25 @@ impl Model {
                 }
                 _ => Vec::new(),
             },
+            View::Region => match key {
+                DeckKey::Enter | DeckKey::Soft(4) => {
+                    self.request_region(&REGIONS[self.region_nav.sel])
+                }
+                DeckKey::Up => {
+                    self.region_nav.up();
+                    Vec::new()
+                }
+                DeckKey::Down => {
+                    self.region_nav.down();
+                    Vec::new()
+                }
+                _ => Vec::new(),
+            },
             View::Advanced => match key {
+                DeckKey::Soft(1) => {
+                    self.open_region();
+                    Vec::new()
+                }
                 DeckKey::Enter | DeckKey::Soft(4) => vec![Effect::RetryPreflight],
                 DeckKey::Up => {
                     self.adv_nav.up();
@@ -694,6 +778,7 @@ impl Model {
                     Kv::new("1. Setup", "[8] runs sudo cz-cap setup meshtastic").tone(Tone::Accent),
                     Kv::new("2. Config", "Writes SX1262 SPI0 + 0x43 LNA hook"),
                     Kv::new("3. Safety", "Boot auto-start OFF (protects PA)").tone(Tone::Ok),
+                    Kv::new("4. Region", "Start the service, then [5] in Chat"),
                 ];
                 Screen {
                     title: "Guide".into(),
@@ -722,13 +807,17 @@ impl Model {
                         .tone(if m.mine { Tone::Accent } else { Tone::Fg })
                 })
                 .header(format!("Mesh Chat ({} messages)", self.messages.len()))
-                .empty("No messages yet");
+                .empty(if self.region == Some(0) {
+                    "Set a region first: [5] Region"
+                } else {
+                    "No messages yet"
+                });
                 Screen {
                     title: "Chat".into(),
                     chips,
                     softkeys: vec![
                         close,
-                        Softkey::none(),
+                        Softkey::new("Region"),
                         Softkey::new("View"),
                         Softkey::new("Adv"),
                         Softkey::probe("Msg", self.passive),
@@ -872,8 +961,14 @@ impl Model {
                 }
             }
             View::TxConfirm => {
+                let antenna = match &self.pending_tx {
+                    Some(PendingTx::SetRegion(r)) if !r.fits_cap() => {
+                        format!("{} MHz, not the 868/915 whip?", r.band)
+                    }
+                    _ => "868/915 MHz RP-SMA whip attached?".into(),
+                };
                 let items = vec![
-                    Kv::new("Antenna", "868/915 MHz RP-SMA whip attached?").tone(Tone::Warn),
+                    Kv::new("Antenna", antenna).tone(Tone::Warn),
                     Kv::new(
                         "Passive",
                         if self.passive {
@@ -890,10 +985,13 @@ impl Model {
                             Some(PendingTx::Text(t)) => t.clone(),
                             Some(PendingTx::EnablePipe) => "Enable Alert Pipe".into(),
                             Some(PendingTx::TestAlert) => "Send Test Alert".into(),
+                            Some(PendingTx::SetRegion(r)) => {
+                                format!("Set region {}, radio restarts", r.name)
+                            }
                             None => String::new(),
                         },
                     ),
-                    Kv::new("Warning", "Transmitting without antenna can damage PA"),
+                    Kv::new("Warning", "TX without antenna can damage the PA"),
                 ];
                 Screen {
                     title: "Antenna".into(),
@@ -909,6 +1007,46 @@ impl Model {
                     body: Body::Detail(
                         Detail::windowed("Confirm RP-SMA Antenna", &self.tx_nav, &items).key_w(64),
                     ),
+                    ..Default::default()
+                }
+            }
+            View::Region => {
+                let header = match (self.region_busy, self.region) {
+                    (Some(to), _) => format!("Setting {}, radio restarts..", to.name),
+                    (None, None) => "LoRa Region: not read yet".into(),
+                    (None, Some(0)) => "LoRa Region: UNSET (radio stays silent)".into(),
+                    (None, Some(code)) => format!("LoRa Region: {}", region::name(code)),
+                };
+                let table = Table::windowed(REGION_COLS, &self.region_nav, |i| {
+                    let r = &REGIONS[i];
+                    let row =
+                        Row::new([format!("{} · {}", r.name, r.place)]).sub(if r.fits_cap() {
+                            format!("{} MHz", r.band)
+                        } else {
+                            format!("{} MHz · not for the 868/915 Cap", r.band)
+                        });
+                    if self.region == Some(r.code) {
+                        row.badge("[NOW]", Tone::Ok)
+                    } else if r.fits_cap() {
+                        row
+                    } else {
+                        row.badge("[ANT]", Tone::Warn)
+                    }
+                })
+                .header(header)
+                .badge(250, 60);
+                Screen {
+                    title: "Region".into(),
+                    chips,
+                    softkeys: vec![
+                        close,
+                        Softkey::none(),
+                        Softkey::none(),
+                        Softkey::none(),
+                        Softkey::probe("Apply", self.passive).enabled(self.region_busy.is_none()),
+                    ],
+                    toast: self.toast.clone(),
+                    body: Body::Table(table),
                     ..Default::default()
                 }
             }
@@ -934,7 +1072,7 @@ impl Model {
                     chips,
                     softkeys: vec![
                         close,
-                        Softkey::none(),
+                        Softkey::new("Region"),
                         Softkey::none(),
                         Softkey::none(),
                         Softkey::new("Refresh"),
@@ -952,6 +1090,7 @@ impl Model {
                     Kv::new("Hardware", "Cap LoRa-1262 with 868/915 MHz whip"),
                     Kv::new("Keys", "Left/Right switches Chat, Nodes, Alerts"),
                     Kv::new("Alerts", "Forwards Wardrive hits with rate limits"),
+                    Kv::new("Region", "[5] in Chat sets the LoRa region"),
                     Kv::new("Safety", "Confirms RP-SMA antenna before first TX"),
                 ];
                 Screen {
@@ -1068,6 +1207,110 @@ mod tests {
         let mut m = Model::new(false, false, stage(MeshStage0::NoHardware));
         assert_eq!(m.on_key(DeckKey::Soft(4)), vec![Effect::RetryPreflight]);
         assert!(m.on_key(DeckKey::Soft(1)).is_empty());
+    }
+
+    #[test]
+    fn a_region_change_needs_the_antenna_and_shows_what_the_node_has() {
+        let mut m = Model::new(
+            false,
+            false,
+            PreflightCheck::ok(ExpectedHardware::MeshtasticDaemon),
+        );
+        m.region = Some(0);
+        assert!(format!("{:?}", m.render()).contains("Set a region first"));
+        m.on_key(DeckKey::Soft(1));
+        assert_eq!(m.view(), View::Region);
+        assert!(format!("{:?}", m.render()).contains("UNSET"));
+
+        // The antenna check comes first, and Back drops the change.
+        assert!(m.on_key(DeckKey::Soft(4)).is_empty());
+        assert_eq!(m.view(), View::TxConfirm);
+        m.on_key(DeckKey::Soft(0));
+        assert_eq!((m.view(), m.pending_tx.clone()), (View::Region, None));
+
+        m.on_key(DeckKey::Enter);
+        assert_eq!(
+            m.on_key(DeckKey::Enter),
+            vec![Effect::SetRegion(&REGIONS[0])]
+        );
+        assert_eq!(m.view(), View::Region);
+        assert!(!m.render().softkeys[4].usable(), "one change at a time");
+        assert!(m.on_key(DeckKey::Enter).is_empty());
+
+        m.region_done(Ok(1));
+        assert_eq!((m.region, m.toast.as_str()), (Some(1), "Region: US"));
+        assert!(m.on_key(DeckKey::Enter).is_empty());
+        assert_eq!(m.toast, "Already US");
+
+        // The node kept its own.
+        m.on_key(DeckKey::Down);
+        assert_eq!(
+            m.on_key(DeckKey::Enter),
+            vec![Effect::SetRegion(&REGIONS[1])]
+        );
+        m.region_done(Ok(1));
+        assert_eq!((m.region, m.toast.as_str()), (Some(1), "Refused: still US"));
+
+        // Nobody knows the region after a failure.
+        m.on_key(DeckKey::Enter);
+        m.region_done(Err("no answer".into()));
+        assert_eq!((m.region, m.region_busy.is_none()), (None, true));
+    }
+
+    #[test]
+    fn passive_shows_the_region_but_does_not_change_it() {
+        let mut m = Model::new(
+            false,
+            true,
+            PreflightCheck::ok(ExpectedHardware::MeshtasticDaemon),
+        );
+        m.region = Some(9);
+        m.on_key(DeckKey::Soft(1));
+        assert_eq!(m.view(), View::Region);
+        let screen = m.render();
+        assert!(format!("{screen:?}").contains("LoRa Region: RU"));
+        assert!(screen.softkeys[4].locked);
+        assert!(m.on_key(DeckKey::Soft(4)).is_empty());
+        assert_eq!(
+            (m.view(), m.toast.as_str()),
+            (View::Region, "Locked by Passive")
+        );
+
+        // Passive comes on during the antenna check.
+        m.passive = false;
+        m.on_key(DeckKey::Enter);
+        assert_eq!(m.view(), View::TxConfirm);
+        m.passive = true;
+        assert!(m.on_key(DeckKey::Enter).is_empty());
+        assert!(m.region_busy.is_none());
+    }
+
+    #[test]
+    fn region_texts_fit_the_panel() {
+        use cz_kit::geometry::fit_title_px;
+        let mut m = Model::new(
+            false,
+            false,
+            PreflightCheck::ok(ExpectedHardware::MeshtasticDaemon),
+        );
+        m.on_key(DeckKey::Soft(1));
+        for r in &REGIONS {
+            for busy in [None, Some(r)] {
+                for now in [None, Some(0), Some(r.code)] {
+                    (m.region_busy, m.region) = (busy, now);
+                    let Body::Table(t) = m.render().body else {
+                        panic!("not a table");
+                    };
+                    assert_eq!(fit_title_px(&t.header, 300), t.header);
+                }
+            }
+            m.region_busy = Some(r);
+            for result in [Ok(r.code), Ok(99), Err("no answer".into())] {
+                m.region_done(result);
+                let px = cz_kit::screen::TOAST_PX;
+                assert_eq!(fit_title_px(&m.toast, px), m.toast);
+            }
+        }
     }
 
     #[test]

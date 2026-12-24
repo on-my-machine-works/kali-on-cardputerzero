@@ -6,20 +6,25 @@ use std::thread::{self, JoinHandle};
 use std::time::Duration;
 
 use crate::proto::{
-    decode_from_radio, encode_text, encode_want_config, FromRadioMsg, BROADCAST_ADDR,
+    decode_from_radio, encode_text, encode_want_config, lora_region, FromRadioMsg, BROADCAST_ADDR,
 };
+use crate::region;
 use crate::state::{ChatMessage, MeshNode};
 
 #[derive(Clone, Debug)]
 pub enum MeshEvent {
     Message(ChatMessage),
     Node(MeshNode),
+    Region(u32),
 }
 
 pub trait MeshBackend: Send + Sync + 'static {
     fn name(&self) -> &'static str;
     fn endpoint(&self) -> String;
     fn send_broadcast_text(&self, text: &str, packet_id: u32) -> Result<(), String>;
+    /// Changes the LoRa region and returns the one that the node has afterwards. The listener must
+    /// not run: the service serves one client. Refused in Passive.
+    fn set_region(&self, code: u32) -> Result<u32, String>;
     fn spawn_listener(
         &self,
         stop: Arc<AtomicBool>,
@@ -53,6 +58,10 @@ impl MeshtasticTcp {
     pub fn new(addr: SocketAddr) -> Self {
         Self { addr }
     }
+
+    pub fn addr(&self) -> SocketAddr {
+        self.addr
+    }
 }
 
 impl MeshBackend for MeshtasticTcp {
@@ -71,6 +80,15 @@ impl MeshBackend for MeshtasticTcp {
         stream.write_all(&frame).map_err(|e| e.to_string())?;
         let _ = stream.flush();
         Ok(())
+    }
+
+    fn set_region(&self, code: u32) -> Result<u32, String> {
+        region::set(
+            self.addr,
+            code,
+            &cz_cap::passive_enabled,
+            &region::Timing::default(),
+        )
     }
 
     fn spawn_listener(
@@ -139,6 +157,11 @@ impl MeshBackend for MeshtasticTcp {
                                         lon,
                                     }));
                                 }
+                                FromRadioMsg::LoraConfig(lora) => {
+                                    if let Some(code) = lora_region(&lora) {
+                                        on_event(MeshEvent::Region(code));
+                                    }
+                                }
                                 _ => {}
                             }
                         }
@@ -190,6 +213,10 @@ impl MeshBackend for MeshCoreCompanion {
         Err("MeshCore Companion TX transport is scheduled for v1.1; use LoRa Inspector MeshCore presets for RF RX".into())
     }
 
+    fn set_region(&self, _code: u32) -> Result<u32, String> {
+        Err("MeshCore Companion has no region setting".into())
+    }
+
     fn spawn_listener(
         &self,
         stop: Arc<AtomicBool>,
@@ -217,5 +244,6 @@ mod tests {
         assert_eq!(mc.name(), "MeshCore Companion (v1.1)");
         assert_eq!(mc.endpoint(), "/dev/ttyACM0");
         assert!(mc.send_broadcast_text("ping", 1).is_err());
+        assert!(mc.set_region(1).is_err());
     }
 }

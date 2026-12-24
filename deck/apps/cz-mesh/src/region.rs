@@ -14,6 +14,7 @@ use crate::proto::{
     FromRadioMsg, FRAME_START_1, FRAME_START_2, NONCE_ONLY_CONFIG,
 };
 
+#[derive(Debug, PartialEq)]
 pub struct Region {
     pub name: &'static str,
     /// `Config.LoRaConfig.RegionCode`.

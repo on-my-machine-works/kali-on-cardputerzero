@@ -19,6 +19,7 @@ fn assert_native_softkeys(app: &cz_mesh::App) {
         View::AlertPipe => "Disable",
         View::Compose => "Send",
         View::TxConfirm => "Arm TX",
+        View::Region => "Apply",
         View::Advanced => "Refresh",
         View::Help => "",
     };
@@ -94,8 +95,49 @@ fn mesh_progressive_chat_nodes_pipe_and_shots() {
         std::env::set_var("CZ_STEALTH", "off");
     }
 
-    // 0c. Service Stopped (hardware + binary ready; [8] Start requires TxConfirm).
+    // The region in the demo, with an app of its own: the antenna check is asked once.
     std::env::set_var("CZ_MOCK_PREFLIGHT", "service-stopped");
+    {
+        let app = cz_mesh::App::new().unwrap();
+        app.ui.show().unwrap();
+        let w = app.ui.window();
+        let save = |name: &str| {
+            assert_native_softkeys(&app);
+            let f = shot::capture();
+            f.assert_chrome();
+            f.save_png(shot::shot_dir().join(format!("cz-mesh_{name}.png")));
+        };
+        shot::press(w, DeckKey::Soft(2));
+        // Region via [5]: the current one, then a change behind the antenna check.
+        shot::press(w, DeckKey::Soft(1));
+        assert_eq!(app.inspect(|m| m.view()).unwrap(), View::Region);
+        save("5_region");
+        shot::press(w, DeckKey::Down);
+        shot::press(w, DeckKey::Down);
+        save("5b_region_antenna");
+        shot::press(w, DeckKey::Soft(4));
+        assert_eq!(app.inspect(|m| m.view()).unwrap(), View::TxConfirm);
+        save("5c_region_confirm");
+        shot::press(w, DeckKey::Soft(0));
+        for _ in 0..7 {
+            shot::press(w, DeckKey::Down);
+        }
+        save("5d_region_uk");
+        shot::press(w, DeckKey::Soft(4));
+        shot::press(w, DeckKey::Soft(4));
+        assert_eq!(app.inspect(|m| m.view()).unwrap(), View::Region);
+        assert_eq!(app.inspect(|m| m.region).unwrap(), Some(3));
+        save("5e_region_set");
+        std::env::set_var("CZ_STEALTH", "passive");
+        shot::press(w, DeckKey::Up);
+        assert!(app.inspect(|m| m.render().softkeys[4].locked).unwrap());
+        save("5f_region_passive");
+        std::env::set_var("CZ_STEALTH", "off");
+        shot::press(w, DeckKey::Soft(0));
+        assert_eq!(app.inspect(|m| m.view()).unwrap(), View::Chat);
+    }
+
+    // 0c. Service Stopped (hardware + binary ready; [8] Start requires TxConfirm).
     let app = cz_mesh::App::new().unwrap();
     app.ui.show().unwrap();
     let w = app.ui.window();

@@ -49,8 +49,27 @@ pub fn mock_enabled() -> bool {
 
 pub fn cli(args: &[String]) -> Option<i32> {
     if args.iter().any(|a| a == "-h" || a == "--help") {
-        eprintln!("Usage:\n  cz-deck --mesh [--mock]\n  cz-deck --mesh --status [--json] [--mock]");
+        eprintln!("Usage:\n  cz-deck --mesh [--mock]\n  cz-deck --mesh --status [--json] [--mock]\n  cz-deck --mesh --region [--json]");
         return Some(0);
+    }
+    if args.iter().any(|a| a == "--region") {
+        let addr = MeshtasticTcp::default().addr();
+        let read = region::read(addr, &region::Timing::default());
+        if args.iter().any(|a| a == "--json") {
+            let out = match &read {
+                Ok(code) => serde_json::json!({
+                    "ok": true, "code": code, "region": region::name(*code)
+                }),
+                Err(why) => serde_json::json!({ "ok": false, "error": why }),
+            };
+            println!("{out}");
+        } else {
+            match &read {
+                Ok(code) => println!("{}", region::name(*code)),
+                Err(why) => eprintln!("{why}"),
+            }
+        }
+        return Some(i32::from(read.is_err()));
     }
     if args.iter().any(|a| a == "--status") {
         let mock = args.iter().any(|a| a == "--mock") || mock_enabled();
@@ -74,6 +93,7 @@ pub fn cli(args: &[String]) -> Option<i32> {
 }
 
 fn seed_demo(model: &mut Model) {
+    model.region = Some(1);
     model.my_fix = Some(GnssFix {
         mode: FixMode::Fix3D,
         lat: Some(37.7749),
@@ -393,6 +413,7 @@ impl Inner {
                     with(|i| {
                         match ev {
                             MeshEvent::Message(msg) => i.model.push_message(msg),
+                            MeshEvent::Region(code) => i.model.region = Some(code),
                             MeshEvent::Node(node) => {
                                 if let Some(pos) =
                                     i.model.nodes.iter().position(|n| n.num == node.num)
@@ -548,6 +569,25 @@ impl Inner {
                             });
                         });
                     }
+                }
+                Effect::SetRegion(to) => {
+                    if self.model.demo {
+                        self.model.region_done(Ok(to.code));
+                        continue;
+                    }
+                    // The service serves one client: the chat stops and comes back after.
+                    self.stop_worker();
+                    let backend = Arc::clone(&self.backend);
+                    thread::spawn(move || {
+                        let res = backend.set_region(to.code);
+                        let _ = slint::invoke_from_event_loop(move || {
+                            with(|i| {
+                                i.start_listener();
+                                i.model.region_done(res);
+                                i.render();
+                            });
+                        });
+                    });
                 }
                 Effect::TogglePipe => {
                     if self.model.pipe.enabled {
