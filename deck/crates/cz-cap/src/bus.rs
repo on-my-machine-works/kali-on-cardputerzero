@@ -9,6 +9,8 @@
 
 use std::fmt;
 use std::io;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Mutex;
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -59,9 +61,29 @@ impl From<BusFault> for io::Error {
     }
 }
 
+static FAILED: AtomicBool = AtomicBool::new(false);
+static RUNNING: Mutex<Option<Instant>> = Mutex::new(None);
+
+fn running() -> std::sync::MutexGuard<'static, Option<Instant>> {
+    RUNNING.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// Whether the last check failed, or one hangs now. It does not touch the bus.
+pub(crate) fn bus_blocked() -> bool {
+    FAILED.load(Ordering::Acquire) || running().is_some_and(|start| start.elapsed() >= TIMED_OUT)
+}
+
 /// Reads the keyboard controller. A bus that this process may not open counts as healthy, because
 /// nothing is known about it.
 pub fn check_bus() -> Result<(), BusFault> {
+    *running() = Some(Instant::now());
+    let state = read_keypad();
+    FAILED.store(state.is_err(), Ordering::Release);
+    *running() = None;
+    state
+}
+
+fn read_keypad() -> Result<(), BusFault> {
     if !real_hardware() {
         return check_with(fake_read);
     }

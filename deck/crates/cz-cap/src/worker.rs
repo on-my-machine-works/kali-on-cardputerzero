@@ -9,6 +9,8 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
+use crate::bus::bus_blocked;
+
 /// How long an app waits at its end for the Cap to be given back.
 pub const EXIT_WAIT: Duration = Duration::from_secs(2);
 
@@ -83,11 +85,12 @@ impl Default for Worker {
     }
 }
 
-/// Waits for `thread` until `limit`. `JoinHandle::join` has no limit.
+/// Waits for `thread` until `limit`. `JoinHandle::join` has no limit. On a blocked keyboard bus
+/// there is nothing to wait for: a transfer cannot be stopped, and it changes no rail.
 pub(crate) fn ended(thread: &JoinHandle<()>, limit: Duration) -> bool {
     let start = Instant::now();
     while !thread.is_finished() {
-        if start.elapsed() >= limit {
+        if start.elapsed() >= limit || bus_blocked() {
             return false;
         }
         thread::sleep(Duration::from_millis(5));
@@ -98,6 +101,7 @@ pub(crate) fn ended(thread: &JoinHandle<()>, limit: Duration) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::ENV_LOCK;
     use std::sync::atomic::AtomicUsize;
     use std::sync::mpsc;
 
@@ -105,6 +109,7 @@ mod tests {
 
     #[test]
     fn starts_and_stops_do_not_wait_and_only_the_last_worker_runs() {
+        let _g = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         static RUNS: AtomicUsize = AtomicUsize::new(0);
         static AT_ONCE: AtomicUsize = AtomicUsize::new(0);
         let worker = Worker::new();
@@ -139,6 +144,7 @@ mod tests {
 
     #[test]
     fn finish_has_a_limit() {
+        let _g = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let worker = Worker::new();
         assert!(worker.finish(Duration::ZERO));
         let (release, held) = mpsc::channel::<()>();
@@ -150,6 +156,19 @@ mod tests {
         });
         running.recv_timeout(LONG).unwrap();
         assert!(!worker.finish(Duration::from_millis(20)));
+
+        // A worker that hangs in a transfer on the blocked bus is left behind.
+        let dir = std::env::temp_dir().join(format!("cz-cap-blocked-{}", std::process::id()));
+        std::fs::create_dir_all(dir.join("dev")).unwrap();
+        std::fs::write(dir.join("dev/i2c-1"), "timeout").unwrap();
+        std::env::set_var("CZ_CAP_SYSFS_ROOT", &dir);
+        assert!(crate::check_bus().is_err());
+        let start = Instant::now();
+        assert!(!worker.finish(LONG));
+        assert!(start.elapsed() < Duration::from_secs(1));
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert!(crate::check_bus().is_ok());
+        std::env::remove_var("CZ_CAP_SYSFS_ROOT");
         release.send(()).unwrap();
         assert!(worker.finish(LONG));
     }

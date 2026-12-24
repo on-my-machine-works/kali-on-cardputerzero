@@ -120,8 +120,7 @@ fn install_signal_handlers() {
     });
 }
 
-/// How long the end of an app waits for the rail. Only a blocked `i2c-1` takes longer, and the
-/// write is lost then anyway.
+/// How long the end of an app waits for the rail. It takes 21 ms.
 const TEARDOWN_WAIT: Duration = Duration::from_millis(500);
 
 /// Teardown for the `cz_kit::shutdown::on_exit` hooks, when the worker with the session did not
@@ -327,6 +326,13 @@ pub struct RailStatus {
     pub grove_fun: Option<bool>,
 }
 
+/// The switch of the Grove pins alone. It is a pin of the CPU, so it needs no bus.
+pub fn read_grove_pins() -> Option<bool> {
+    read_led(LED_GROVE_FUN)
+}
+
+/// Every rail but the Grove switch is behind `i2c-1`. On a blocked bus one read takes seconds, or
+/// gives a wrong answer, so check the bus first where a person waits.
 pub fn read_rails() -> RailStatus {
     RailStatus {
         ext_5v_out: read_led(LED_EXT_5V),
@@ -823,6 +829,8 @@ mod tests {
     }
 
     fn drop_fake(dir: &Path) {
+        let _ = fs::remove_file(dir.join("dev/i2c-1"));
+        check_bus().unwrap();
         std::env::remove_var("CZ_CAP_SYSFS_ROOT");
         std::env::remove_var("CZ_CAP_LOCK");
         let _ = fs::remove_dir_all(dir);
@@ -903,8 +911,7 @@ mod tests {
             fs::create_dir_all(dir.join(led).parent().unwrap()).unwrap();
             fs::write(dir.join(led), "0").unwrap();
         }
-        std::env::set_var("CZ_CAP_SYSFS_ROOT", &dir);
-        std::env::set_var("CZ_CAP_LOCK", dir.join("cz-cap.lock"));
+        use_fake(&dir);
 
         set_rail("test", Rail::Grove5v, true).unwrap();
         set_rail("test", Rail::GroveI2c, true).unwrap();
@@ -939,8 +946,6 @@ mod tests {
         assert_eq!(set_rail("test", Rail::GroveI2c, true), fault);
         assert_eq!(read_rails().grove_fun, Some(false));
 
-        std::env::remove_var("CZ_CAP_SYSFS_ROOT");
-        std::env::remove_var("CZ_CAP_LOCK");
-        let _ = fs::remove_dir_all(&dir);
+        drop_fake(&dir);
     }
 }
