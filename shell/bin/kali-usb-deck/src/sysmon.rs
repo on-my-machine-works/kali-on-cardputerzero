@@ -1,6 +1,8 @@
 //! System Monitor (`kali-usb-deck --sysmon`): four live pages (CPU, Memory, Graph, Procs)
 //! read directly from `/proc` and `/sys` once per second.
 
+use std::collections::BTreeSet;
+use std::io::Read;
 use std::time::{Duration, Instant};
 
 use flipctl_app::paint::Surface;
@@ -10,6 +12,8 @@ use slint::{ComponentHandle, ModelRc, SharedString, VecModel};
 use crate::flipctl_pages::{CanvasText, DetailRow, FlipperTheme, PanelStatus, SysmonWindow};
 
 const TICK: Duration = Duration::from_secs(1);
+/// Over less time than this, one jiffy reads as several percent.
+const SHORTEST_SPAN: Duration = Duration::from_millis(500);
 const HISTORY: usize = theme::PANEL_W as usize - 6;
 const WINDOW: usize = theme::count::DETAIL_VISIBLE_ROWS_BARE as usize;
 const PANEL_W: usize = theme::PANEL_W as usize;
@@ -121,34 +125,64 @@ struct Proc {
     rss_kb: u64,
 }
 
-fn processes() -> Vec<Proc> {
-    let Ok(entries) = std::fs::read_dir("/proc") else {
-        return Vec::new();
-    };
-    let mut out = Vec::new();
-    for entry in entries.filter_map(Result::ok) {
-        let Some(pid) = entry.file_name().to_str().and_then(|n| n.parse::<u32>().ok()) else {
-            continue;
-        };
-        let stat = read(&format!("/proc/{pid}/stat"));
-        let (Some(open), Some(close)) = (stat.find('('), stat.rfind(')')) else {
-            continue;
-        };
-        let name = stat[open + 1..close].to_string();
-        let rest: Vec<&str> = stat[close + 1..].split_whitespace().collect();
-        if rest.len() < 22 {
-            continue;
-        }
-        const PF_KTHREAD: u64 = 0x0020_0000;
-        if rest[6].parse::<u64>().unwrap_or(0) & PF_KTHREAD != 0 {
-            continue;
-        }
-        let utime: u64 = rest[11].parse().unwrap_or(0);
-        let stime: u64 = rest[12].parse().unwrap_or(0);
-        let rss_pages: u64 = rest[21].parse().unwrap_or(0);
-        out.push(Proc { pid, name, jiffies: utime + stime, rss_kb: rss_pages * 4 });
+enum Stat {
+    KernelThread,
+    Process(Proc),
+}
+
+fn parse_stat(pid: u32, stat: &str) -> Option<Stat> {
+    const PF_KTHREAD: u64 = 0x0020_0000;
+    let (open, close) = (stat.find('(')?, stat.rfind(')')?);
+    let rest: Vec<&str> = stat[close + 1..].split_whitespace().collect();
+    if rest.len() < 22 {
+        return None;
     }
-    out
+    let number = |at: usize| rest[at].parse::<u64>().unwrap_or(0);
+    if number(6) & PF_KTHREAD != 0 {
+        return Some(Stat::KernelThread);
+    }
+    Some(Stat::Process(Proc {
+        pid,
+        name: stat[open + 1..close].to_string(),
+        jiffies: number(11) + number(12),
+        rss_kb: number(21) * 4,
+    }))
+}
+
+/// Three of four processes are kernel threads, which are not listed: each is read once.
+#[derive(Default)]
+struct Scanner {
+    kernel_threads: BTreeSet<u32>,
+}
+
+impl Scanner {
+    fn scan(&mut self) -> Vec<Proc> {
+        let Ok(entries) = std::fs::read_dir("/proc") else {
+            return Vec::new();
+        };
+        let pids: BTreeSet<u32> =
+            entries.flatten().filter_map(|e| e.file_name().to_str()?.parse().ok()).collect();
+        // A process may get the pid of a thread that ended.
+        self.kernel_threads.retain(|pid| pids.contains(pid));
+        let mut out = Vec::new();
+        let mut buf = [0; 1024];
+        for pid in pids {
+            if self.kernel_threads.contains(&pid) {
+                continue;
+            }
+            let read = std::fs::File::open(format!("/proc/{pid}/stat"))
+                .and_then(|mut file| file.read(&mut buf));
+            let Ok(len) = read else { continue };
+            match parse_stat(pid, &String::from_utf8_lossy(&buf[..len])) {
+                Some(Stat::KernelThread) => {
+                    self.kernel_threads.insert(pid);
+                }
+                Some(Stat::Process(process)) => out.push(process),
+                None => {}
+            }
+        }
+        out
+    }
 }
 
 #[derive(Copy, Clone, PartialEq)]
@@ -187,6 +221,8 @@ struct Monitor {
     loads: Vec<i32>,
     mem: Vec<(String, u64)>,
     temps: Vec<(String, i32)>,
+    scanner: Scanner,
+    scanned: Instant,
     procs: Vec<Proc>,
     proc_load: Vec<(u32, String, i32, u64)>,
     cpu_history: Vec<i32>,
@@ -205,7 +241,9 @@ impl Monitor {
             loads: Vec::new(),
             mem: meminfo(),
             temps: temperatures(),
-            procs: processes(),
+            scanner: Scanner::default(),
+            scanned: Instant::now(),
+            procs: Vec::new(),
             proc_load: Vec::new(),
             cpu_history: Vec::new(),
             mem_history: Vec::new(),
@@ -214,14 +252,39 @@ impl Monitor {
         }
     }
 
-    fn tick(&mut self, elapsed: Duration) {
+    fn show(&mut self, page: View) {
+        if page == self.page {
+            return;
+        }
+        self.page = page;
+        self.scroll = 0;
+        if page == View::Procs {
+            self.proc_load.clear();
+            self.procs = self.scanner.scan();
+            self.scanned = Instant::now();
+        }
+    }
+
+    fn tick(&mut self) {
         let cpu = read_cpu();
         self.loads = load(&cpu, &self.cpu);
         self.cpu = cpu;
         self.mem = meminfo();
         self.temps = temperatures();
+        if self.page == View::Procs {
+            self.charge_processes();
+        }
+        let cpu_now = self.loads.first().copied().unwrap_or(0);
+        self.push(cpu_now);
+    }
 
-        let procs = processes();
+    fn charge_processes(&mut self) {
+        let elapsed = self.scanned.elapsed();
+        if elapsed < SHORTEST_SPAN {
+            return;
+        }
+        let procs = self.scanner.scan();
+        self.scanned = Instant::now();
         let span = (elapsed.as_secs_f64() * self.hz as f64 * self.cores as f64).max(1.0);
         let mut charged: Vec<(u32, String, i32, u64)> = procs
             .iter()
@@ -239,9 +302,6 @@ impl Monitor {
         charged.sort_by(|a, b| b.2.cmp(&a.2).then(b.3.cmp(&a.3)));
         self.proc_load = charged;
         self.procs = procs;
-
-        let cpu_now = self.loads.first().copied().unwrap_or(0);
-        self.push(cpu_now);
     }
 
     fn push(&mut self, cpu_now: i32) {
@@ -483,7 +543,6 @@ pub fn run() -> Result<(), slint::PlatformError> {
     let monitor = std::rc::Rc::new(std::cell::RefCell::new(m));
     let ticking = ui.as_weak();
     let watched = monitor.clone();
-    let mut last = Instant::now();
     let tick = slint::Timer::default();
     tick.start(slint::TimerMode::Repeated, TICK, move || {
         let Some(ui) = ticking.upgrade() else {
@@ -494,10 +553,8 @@ pub fn run() -> Result<(), slint::PlatformError> {
             cur_theme = next_theme;
             flipctl_app::apply_slint_palette!(ui.global::<FlipperTheme>(), cur_theme.palette());
         }
-        let elapsed = last.elapsed();
-        last = Instant::now();
         let mut m = watched.borrow_mut();
-        m.tick(elapsed);
+        m.tick();
         draw(&ui, &mut m);
         if let Some(now) = status.poll() {
             flipctl_app::apply_status!(&ui, PanelStatus, now);
@@ -521,7 +578,6 @@ pub fn run() -> Result<(), slint::PlatformError> {
             return;
         }
         let mut m = pressed.borrow_mut();
-        let was = m.page;
         match key {
             Key::Escape | Key::Back => {
                 let _ = slint::quit_event_loop();
@@ -532,10 +588,10 @@ pub fn run() -> Result<(), slint::PlatformError> {
                 m.scroll = (m.scroll + 1).min(last);
             }
             Key::Up => m.scroll = m.scroll.saturating_sub(1),
-            _ => m.page = page_for(key, was),
-        }
-        if m.page != was {
-            m.scroll = 0;
+            _ => {
+                let page = page_for(key, m.page);
+                m.show(page);
+            }
         }
         draw(&ui, &mut m);
     });
@@ -566,13 +622,41 @@ mod tests {
     }
 
     #[test]
+    fn a_stat_line_is_a_process_or_a_kernel_thread() {
+        let line = |name: &str, flags: u64| {
+            format!("7 ({name}) S 1 7 7 0 -1 {flags} 0 0 0 0 30 12 0 0 20 0 1 0 5 9000 250 0")
+        };
+        let Some(Stat::Process(p)) = parse_stat(7, &line("a (b) c", 0x0040_0000)) else {
+            panic!("a process");
+        };
+        assert_eq!((p.pid, p.name.as_str(), p.jiffies, p.rss_kb), (7, "a (b) c", 42, 1000));
+        assert!(matches!(parse_stat(7, &line("kworker", 0x0420_8060)), Some(Stat::KernelThread)));
+        assert!(parse_stat(7, "").is_none());
+    }
+
+    #[test]
+    fn processes_are_scanned_only_on_their_page() {
+        let mut m = Monitor::new();
+        m.tick();
+        assert!(m.procs.is_empty());
+
+        m.show(View::Procs);
+        assert!(m.procs.iter().any(|p| p.pid == std::process::id()));
+        m.tick();
+        assert!(m.proc_load.is_empty(), "too soon to tell");
+        m.scanned -= TICK;
+        m.tick();
+        assert!(!m.proc_load.is_empty());
+    }
+
+    #[test]
     fn sysmon_renders_detail_and_graph_pages() {
         let window = flipctl_app::render::panel();
         let ui = SysmonWindow::new().expect("create SysmonWindow");
         let cur = flipctl_app::theme_choice::load();
         flipctl_app::apply_slint_palette!(ui.global::<FlipperTheme>(), cur.palette());
         let mut m = Monitor::new();
-        m.tick(Duration::from_millis(50));
+        m.tick();
         draw(&ui, &mut m);
         ui.show().expect("show");
         let frame_bytes =
@@ -580,7 +664,7 @@ mod tests {
         let frame = flipctl_app::render::frame(&window);
         assert_eq!(frame.len(), frame_bytes);
 
-        m.page = View::Graph;
+        m.show(View::Graph);
         draw(&ui, &mut m);
         let graph_frame = flipctl_app::render::frame(&window);
         assert_eq!(graph_frame.len(), frame_bytes);
