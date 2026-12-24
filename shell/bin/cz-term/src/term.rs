@@ -504,8 +504,8 @@ impl Term {
             let ec = ec.min(self.cols - 1);
             self.split_wide(r, sc);
             self.split_wide(r, ec + 1);
-            for c in sc..=ec {
-                self.grid[r][c] = bl;
+            for cell in self.grid[r].iter_mut().take(ec + 1).skip(sc) {
+                *cell = bl;
             }
             if ec >= self.cols - 1 {
                 // Without its end, the row does not go on in the next one.
