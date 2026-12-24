@@ -1,8 +1,7 @@
 use std::io::{Read, Write};
 use std::net::{SocketAddr, TcpStream};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Arc;
-use std::thread::{self, JoinHandle};
+use std::thread;
 use std::time::Duration;
 
 use crate::proto::{
@@ -22,14 +21,10 @@ pub trait MeshBackend: Send + Sync + 'static {
     fn name(&self) -> &'static str;
     fn endpoint(&self) -> String;
     fn send_broadcast_text(&self, text: &str, packet_id: u32) -> Result<(), String>;
-    /// Changes the LoRa region and returns the one that the node has afterwards. The listener must
-    /// not run: the service serves one client. Refused in Passive.
+    /// Changes the LoRa region and returns the one that the node has afterwards. `listen` must not
+    /// run at that time: the service serves one client. Refused in Passive.
     fn set_region(&self, code: u32) -> Result<u32, String>;
-    fn spawn_listener(
-        &self,
-        stop: Arc<AtomicBool>,
-        on_event: Box<dyn Fn(MeshEvent) + Send + Sync>,
-    ) -> JoinHandle<()>;
+    fn listen(&self, stop: &AtomicBool, on_event: &dyn Fn(MeshEvent));
 }
 
 fn sleep_interruptible(flag: &AtomicBool, total_ms: u64) {
@@ -91,90 +86,83 @@ impl MeshBackend for MeshtasticTcp {
         )
     }
 
-    fn spawn_listener(
-        &self,
-        stop: Arc<AtomicBool>,
-        on_event: Box<dyn Fn(MeshEvent) + Send + Sync>,
-    ) -> JoinHandle<()> {
-        let addr = self.addr;
-        thread::spawn(move || {
-            let mut hdr = [0u8; 4];
+    fn listen(&self, stop: &AtomicBool, on_event: &dyn Fn(MeshEvent)) {
+        let mut hdr = [0u8; 4];
+        while !stop.load(Ordering::Relaxed) {
+            let Ok(mut stream) = TcpStream::connect_timeout(&self.addr, Duration::from_millis(800))
+            else {
+                sleep_interruptible(stop, 1500);
+                continue;
+            };
+            let _ = stream.set_read_timeout(Some(Duration::from_millis(400)));
+            let _ = stream.write_all(&encode_want_config(101));
             while !stop.load(Ordering::Relaxed) {
-                let Ok(mut stream) = TcpStream::connect_timeout(&addr, Duration::from_millis(800))
-                else {
-                    sleep_interruptible(&stop, 1500);
-                    continue;
-                };
-                let _ = stream.set_read_timeout(Some(Duration::from_millis(400)));
-                let _ = stream.write_all(&encode_want_config(101));
-                while !stop.load(Ordering::Relaxed) {
-                    match stream.read_exact(&mut hdr) {
-                        Ok(()) if hdr[0] == 0x94 && hdr[1] == 0xC3 => {
-                            let len = ((hdr[2] as usize) << 8) | hdr[3] as usize;
-                            if len == 0 || len > 4096 {
-                                continue;
+                match stream.read_exact(&mut hdr) {
+                    Ok(()) if hdr[0] == 0x94 && hdr[1] == 0xC3 => {
+                        let len = ((hdr[2] as usize) << 8) | hdr[3] as usize;
+                        if len == 0 || len > 4096 {
+                            continue;
+                        }
+                        let mut body = vec![0u8; len];
+                        if stream.read_exact(&mut body).is_err() {
+                            break;
+                        }
+                        match decode_from_radio(&body) {
+                            FromRadioMsg::TextMessage { from, text, .. } => {
+                                on_event(MeshEvent::Message(ChatMessage {
+                                    sender: format!("!{from:04x}"),
+                                    body: text,
+                                    age: "now".into(),
+                                    mine: false,
+                                }));
                             }
-                            let mut body = vec![0u8; len];
-                            if stream.read_exact(&mut body).is_err() {
-                                break;
-                            }
-                            match decode_from_radio(&body) {
-                                FromRadioMsg::TextMessage { from, text, .. } => {
-                                    on_event(MeshEvent::Message(ChatMessage {
-                                        sender: format!("!{from:04x}"),
-                                        body: text,
-                                        age: "now".into(),
-                                        mine: false,
-                                    }));
-                                }
-                                FromRadioMsg::NodeInfo {
+                            FromRadioMsg::NodeInfo {
+                                num,
+                                long_name,
+                                short_name,
+                                snr,
+                                hops_away,
+                                lat,
+                                lon,
+                                ..
+                            } => {
+                                on_event(MeshEvent::Node(MeshNode {
                                     num,
-                                    long_name,
-                                    short_name,
+                                    short_name: if short_name.is_empty() {
+                                        format!("{num:04X}")
+                                    } else {
+                                        short_name
+                                    },
+                                    long_name: if long_name.is_empty() {
+                                        "Mesh Node".into()
+                                    } else {
+                                        long_name
+                                    },
                                     snr,
-                                    hops_away,
+                                    rssi: 0,
+                                    hops: hops_away,
+                                    age_label: "live".into(),
                                     lat,
                                     lon,
-                                    ..
-                                } => {
-                                    on_event(MeshEvent::Node(MeshNode {
-                                        num,
-                                        short_name: if short_name.is_empty() {
-                                            format!("{num:04X}")
-                                        } else {
-                                            short_name
-                                        },
-                                        long_name: if long_name.is_empty() {
-                                            "Mesh Node".into()
-                                        } else {
-                                            long_name
-                                        },
-                                        snr,
-                                        rssi: 0,
-                                        hops: hops_away,
-                                        age_label: "live".into(),
-                                        lat,
-                                        lon,
-                                    }));
-                                }
-                                FromRadioMsg::LoraConfig(lora) => {
-                                    if let Some(code) = lora_region(&lora) {
-                                        on_event(MeshEvent::Region(code));
-                                    }
-                                }
-                                _ => {}
+                                }));
                             }
+                            FromRadioMsg::LoraConfig(lora) => {
+                                if let Some(code) = lora_region(&lora) {
+                                    on_event(MeshEvent::Region(code));
+                                }
+                            }
+                            _ => {}
                         }
-                        Ok(()) => {}
-                        Err(e)
-                            if e.kind() == std::io::ErrorKind::WouldBlock
-                                || e.kind() == std::io::ErrorKind::TimedOut => {}
-                        Err(_) => break,
                     }
+                    Ok(()) => {}
+                    Err(e)
+                        if e.kind() == std::io::ErrorKind::WouldBlock
+                            || e.kind() == std::io::ErrorKind::TimedOut => {}
+                    Err(_) => break,
                 }
-                sleep_interruptible(&stop, 1500);
             }
-        })
+            sleep_interruptible(stop, 1500);
+        }
     }
 }
 
@@ -217,16 +205,10 @@ impl MeshBackend for MeshCoreCompanion {
         Err("MeshCore Companion has no region setting".into())
     }
 
-    fn spawn_listener(
-        &self,
-        stop: Arc<AtomicBool>,
-        _on_event: Box<dyn Fn(MeshEvent) + Send + Sync>,
-    ) -> JoinHandle<()> {
-        thread::spawn(move || {
-            while !stop.load(Ordering::Relaxed) {
-                sleep_interruptible(&stop, 1000);
-            }
-        })
+    fn listen(&self, stop: &AtomicBool, _on_event: &dyn Fn(MeshEvent)) {
+        while !stop.load(Ordering::Relaxed) {
+            sleep_interruptible(stop, 1000);
+        }
     }
 }
 

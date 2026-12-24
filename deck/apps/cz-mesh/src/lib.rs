@@ -5,7 +5,6 @@ pub mod state;
 
 use std::cell::RefCell;
 use std::process::{Child, Command, Stdio};
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -13,8 +12,8 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use backend::{MeshBackend, MeshEvent, MeshtasticTcp};
 use cz_cap::gpsd::{ConstellationSummary, FixMode, GnssFix};
 use cz_cap::{
-    app_hidden, check_preflight, hardware_key, ExpectedHardware, GnssLink, LinkEvent, MeshStage0,
-    PreflightCheck,
+    app_hidden, check_preflight, finish_links, hardware_key, ExpectedHardware, GnssLink, LinkEvent,
+    MeshStage0, PreflightCheck, Worker,
 };
 use cz_kit::keys::{self, KeyCtx};
 use cz_runner::handoff::{self, find_executable, TermJob};
@@ -166,18 +165,9 @@ fn seed_demo(model: &mut Model) {
     model.pipe.rate_limited = 1;
 }
 
-#[derive(Default)]
-struct MeshRuntime {
-    stop: Option<Arc<AtomicBool>>,
-    workers: Vec<thread::JoinHandle<()>>,
-    pipe_child: Option<Child>,
-}
-
-static RUNTIME: Mutex<MeshRuntime> = Mutex::new(MeshRuntime {
-    stop: None,
-    workers: Vec::new(),
-    pipe_child: None,
-});
+/// The one connection to the service, which serves one client.
+static WORKER: Worker = Worker::new();
+static PIPE: Mutex<Option<Child>> = Mutex::new(None);
 
 /// The position stream. It is separate from the mesh worker, because it stops while nobody looks
 /// and the chat does not.
@@ -196,21 +186,8 @@ struct PipeStateFile {
     dropped_count: u64,
 }
 
-fn stop_workers_blocking() {
-    let (stop, workers) = match RUNTIME.lock() {
-        Ok(mut rt) => (rt.stop.take(), std::mem::take(&mut rt.workers)),
-        Err(_) => (None, Vec::new()),
-    };
-    if let Some(flag) = stop {
-        flag.store(true, Ordering::Relaxed);
-    }
-    for h in workers {
-        let _ = h.join();
-    }
-}
-
 fn stop_pipe_child() {
-    let child = RUNTIME.lock().ok().and_then(|mut rt| rt.pipe_child.take());
+    let child = PIPE.lock().ok().and_then(|mut g| g.take());
     if let Some(mut c) = child {
         let _ = c.kill();
         let _ = c.wait();
@@ -260,6 +237,8 @@ struct Inner {
     gps_key: Option<String>,
     /// Setup was opened: look for what it installs.
     setup_open: bool,
+    /// A check, or the start of the service, is on its way.
+    checking: bool,
 }
 
 thread_local! {
@@ -292,7 +271,7 @@ impl Inner {
     fn stop_worker(&mut self) {
         self.listening = false;
         self.stop_gps();
-        stop_workers_blocking();
+        WORKER.stop();
     }
 
     fn stop_gps(&mut self) {
@@ -381,10 +360,10 @@ impl Inner {
     }
 
     fn refresh_pipe_state(&mut self) {
-        if let Ok(mut rt) = RUNTIME.lock() {
-            if let Some(child) = rt.pipe_child.as_mut() {
+        if let Ok(mut pipe) = PIPE.lock() {
+            if let Some(child) = pipe.as_mut() {
                 if let Ok(Some(_)) = child.try_wait() {
-                    rt.pipe_child = None;
+                    *pipe = None;
                     self.model.pipe.enabled = false;
                 }
             }
@@ -405,10 +384,9 @@ impl Inner {
             return;
         }
         self.listening = true;
-        let stop = Arc::new(AtomicBool::new(false));
-        let mesh_handle = self.backend.spawn_listener(
-            Arc::clone(&stop),
-            Box::new(|ev| {
+        let backend = Arc::clone(&self.backend);
+        WORKER.start(move |stop| {
+            backend.listen(stop, &|ev| {
                 let _ = slint::invoke_from_event_loop(move || {
                     with(|i| {
                         match ev {
@@ -428,13 +406,8 @@ impl Inner {
                         i.render();
                     });
                 });
-            }),
-        );
-
-        if let Ok(mut rt) = RUNTIME.lock() {
-            rt.stop = Some(stop);
-            rt.workers = vec![mesh_handle];
-        }
+            });
+        });
         self.hidden = app_hidden();
         if !self.hidden {
             self.start_gps();
@@ -459,12 +432,18 @@ impl Inner {
                         }
                     } else {
                         self.model.toast = "Checking mesh..".into();
+                        if self.checking {
+                            continue;
+                        }
+                        self.checking = true;
                         thread::spawn(move || {
                             let chk = check_preflight(ExpectedHardware::MeshtasticDaemon, false);
                             let _ = slint::invoke_from_event_loop(move || {
                                 with(|i| {
+                                    i.checking = false;
                                     i.model.set_preflight(chk);
-                                    if i.model.preflight.ready {
+                                    // A region change starts the chat again itself.
+                                    if i.model.preflight.ready && i.model.region_busy.is_none() {
                                         i.start_listener();
                                     }
                                     i.render();
@@ -479,6 +458,10 @@ impl Inner {
                         self.model.toast = "Locked by Passive".into();
                     } else {
                         self.model.toast = "Starting mesh..".into();
+                        if self.checking {
+                            continue;
+                        }
+                        self.checking = true;
                         thread::spawn(move || {
                             let started = Command::new("sudo")
                                 .args(["-n", "/usr/bin/systemctl", "start", "meshtasticd.service"])
@@ -513,6 +496,7 @@ impl Inner {
                             }
                             let _ = slint::invoke_from_event_loop(move || {
                                 with(|i| {
+                                    i.checking = false;
                                     i.model.set_preflight(chk);
                                     if i.model.preflight.ready {
                                         i.start_listener();
@@ -578,7 +562,7 @@ impl Inner {
                     // The service serves one client: the chat stops and comes back after.
                     self.stop_worker();
                     let backend = Arc::clone(&self.backend);
-                    thread::spawn(move || {
+                    WORKER.start(move |_| {
                         let res = backend.set_region(to.code);
                         let _ = slint::invoke_from_event_loop(move || {
                             with(|i| {
@@ -608,8 +592,8 @@ impl Inner {
                             .spawn()
                         {
                             Ok(child) => {
-                                if let Ok(mut rt) = RUNTIME.lock() {
-                                    rt.pipe_child = Some(child);
+                                if let Ok(mut pipe) = PIPE.lock() {
+                                    *pipe = Some(child);
                                 }
                                 self.model.pipe.enabled = true;
                                 self.model.toast = "Alerts ON".into();
@@ -733,6 +717,7 @@ impl App {
                 gps_no: 0,
                 gps_key: None,
                 setup_open: false,
+                checking: false,
             });
         });
 
@@ -808,6 +793,7 @@ impl Drop for App {
             i.stop_worker();
             i.stop_pipe();
         });
+        finish_links();
         INNER.with(|c| {
             if let Ok(mut g) = c.try_borrow_mut() {
                 *g = None;
@@ -821,8 +807,10 @@ pub fn run() -> Result<(), slint::PlatformError> {
     cz_kit::shutdown::install();
     cz_kit::shutdown::on_exit(|| {
         close_gps();
-        stop_workers_blocking();
+        // The connection holds nothing, so it ends with the app.
+        WORKER.stop();
         stop_pipe_child();
+        finish_links();
         cz_cap::emergency_teardown();
     });
     // Removes the setup script.
