@@ -4,8 +4,10 @@
 Usage:
   cz-vault status [--json] [--container <path>]            # No root needed
   sudo cz-vault init --size-mb N [--container <path>]      # Passphrase on stdin. Moves ~/captures in
-  sudo cz-vault open [--container <path>]                  # Passphrase on stdin
-  sudo cz-vault unlock [--container <path>]                # Alias for open
+  sudo cz-vault open [--no-adopt-loot] [--container <path>]  # Passphrase on stdin. Then moves
+                                                           # the captures kept in RAM into the vault
+  sudo cz-vault unlock ...                                 # Alias for open
+  sudo cz-vault adopt-loot [--container <path>]            # Moves the RAM captures of an open vault
   sudo cz-vault lock [--force] [--container <path>]        # --force first closes programs that use it
   sudo cz-vault passwd [--container <path>]                # Old and new passphrase on stdin
   sudo cz-vault set-wipe-pin [--container <path>]          # Vault passphrase and wipe PIN on stdin
@@ -18,6 +20,7 @@ On a terminal, each one asks for what it reads. Exit status: 0 done, 1 refused o
 failed, 3 wrong passphrase, 64 wrong usage.
 """
 
+import collections
 import contextlib
 import ctypes
 import errno
@@ -28,6 +31,7 @@ import hmac
 import json
 import os
 import pwd
+import re
 import shlex
 import signal
 import stat
@@ -47,6 +51,10 @@ STAGE = "/run/cz-vault/mnt"
 LOCK = "/run/cz-vault.lock"
 POSTURE = "/etc/default/cz-stealth"
 RAM_CAPTURES = "cz-loot"
+ADOPTED = "/run/cz-vault-adopted"
+# Less than the time that another command waits for this one (see `exclusive`).
+ADOPT_SECONDS = 4
+MAX_DEPTH = 32
 NAME = "cz_vault"
 MAPPER = f"/dev/mapper/{NAME}"
 
@@ -102,6 +110,10 @@ class Refused(Exception):
         self.code = code
 
 
+class Stopped(Refused):
+    pass
+
+
 def harness_active():
     return any(
         os.environ.get(k)
@@ -155,6 +167,10 @@ def lock_file_path():
         os.makedirs(base, mode=0o700, exist_ok=True)
         return f"{base}/cz-vault.lock"
     return LOCK
+
+
+def adopted_path():
+    return f"{state_dir()}/adopted" if harness_active() else ADOPTED
 
 
 def container_conf_path():
@@ -504,6 +520,8 @@ def status(cli_container=None):
         "size_bytes": size,
         "usage": usage,
         "lock_with_screen": lock_with_screen(),
+        "ram_captures": ram_captures(),
+        "adopted_captures": adopted_captures(),
     }
 
 
@@ -523,6 +541,10 @@ def print_status(now, as_json):
         used, total = (now["usage"][k] // MIB for k in ("used_bytes", "total_bytes"))
         print(f"Used: {used} of {total} MiB in {now['mountpoint']}")
     print(f"Lock with Screen: {'on' if now['lock_with_screen'] else 'off'}")
+    if now["ram_captures"]:
+        print(f"Captures in RAM: {now['ram_captures']}")
+    if now["adopted_captures"]:
+        print(f"Moved from RAM since the last unlock: {now['adopted_captures']}")
 
 
 def run(*args, keys=(), timeout=None):
@@ -948,6 +970,7 @@ def close_users(dev, signals, wait):
 def lock_vault(force, container=None, emergency=False):
     dev = mapping_dev()
     if dev is None:
+        forget_adopted()
         return
     if container is None:
         with contextlib.suppress(Refused):
@@ -976,6 +999,7 @@ def lock_vault(force, container=None, emergency=False):
                 pass
             elif not emergency:
                 raise Refused("vault still in use. Leave the folder and try again")
+    forget_adopted()
     close_mapping(quiet=emergency)
 
 
@@ -1278,6 +1302,292 @@ def open_vault(key, cli_container=None):
     return False
 
 
+def runtime_dir():
+    if override := os.environ.get("CZ_VAULT_RUNTIME_DIR"):
+        return override
+    if harness_active():
+        xdg_rt = os.environ.get("XDG_RUNTIME_DIR", "")
+        return None if xdg_rt.startswith("/run/") else xdg_rt or None
+    return f"/run/user/{owner()[0]}"
+
+
+def open_ram_loot():
+    """The folder of the RAM captures, or None. A link in its place is not followed."""
+    if not (base := runtime_dir()):
+        return None
+    with contextlib.suppress(OSError):
+        parent = folder(base)
+        try:
+            return folder(RAM_CAPTURES, parent)
+        finally:
+            os.close(parent)
+    return None
+
+
+def count_files(src, depth=0):
+    count, dev = 0, os.fstat(src).st_dev
+    for name in os.listdir(src):
+        with contextlib.suppress(OSError):
+            st = os.stat(name, dir_fd=src, follow_symlinks=False)
+            if stat.S_ISREG(st.st_mode):
+                count += 1
+            elif stat.S_ISDIR(st.st_mode) and st.st_dev == dev and depth < MAX_DEPTH:
+                here = folder(name, src)
+                try:
+                    count += count_files(here, depth + 1)
+                finally:
+                    os.close(here)
+    return count
+
+
+def ram_captures():
+    loot = open_ram_loot()
+    if loot is None:
+        return 0
+    try:
+        return count_files(loot)
+    except OSError:
+        return 0
+    finally:
+        os.close(loot)
+
+
+def adopted_captures():
+    with contextlib.suppress(OSError, ValueError):
+        fd = os.open(adopted_path(), os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC)
+        with os.fdopen(fd) as f:
+            return int(f.read(16))
+    return 0
+
+
+def remember_adopted(count):
+    with contextlib.suppress(OSError):
+        total = adopted_captures() + count
+        fd = os.open(adopted_path(), os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW
+                     | os.O_CLOEXEC, 0o644)
+        with os.fdopen(fd, "w") as f:
+            f.write(f"{total}\n")
+
+
+def forget_adopted():
+    with contextlib.suppress(OSError):
+        os.unlink(adopted_path())
+
+
+@contextlib.contextmanager
+def as_owner():
+    """Files are moved with the rights of their owner, so that a link swapped in on
+    either side reaches nothing that the owner could not reach."""
+    if os.geteuid():
+        yield
+        return
+    uid, gid = owner()
+    groups, group = os.getgroups(), os.getegid()
+    os.setgroups([])
+    os.setegid(gid)
+    os.seteuid(uid)
+    try:
+        yield
+    finally:
+        os.seteuid(0)
+        os.setegid(group)
+        os.setgroups(groups)
+
+
+class Adoption:
+    """Moves RAM captures into the vault. Each file is safe there before it leaves the RAM."""
+
+    IN_USE = "in use"
+    ODD = "not a plain file"
+    FULL = "the vault is full"
+    LATE = "out of time"
+    FAILED = "could not be copied"
+
+    def __init__(self, vault):
+        self.vault = vault
+        self.dev = os.fstat(vault).st_dev
+        self.until = time.monotonic() + ADOPT_SECONDS
+        self.moved, self.left, self.stopped = 0, collections.Counter(), False
+
+    def run(self, loot):
+        # Opening a file for writing breaks our lease on it, which sends SIGIO.
+        before = signal.signal(signal.SIGIO, signal.SIG_IGN)
+        try:
+            self.uid = os.geteuid()
+            self.tree(loot, lambda: os.dup(self.vault))
+        finally:
+            signal.signal(signal.SIGIO, before)
+
+    def subfolder(self, name, at):
+        with contextlib.suppress(FileExistsError):
+            os.mkdir(name, 0o700, dir_fd=at)
+            os.fsync(at)
+        fd = folder(name, at)
+        if os.fstat(fd).st_dev != self.dev:
+            os.close(fd)
+            raise OSError(errno.EXDEV, "not in the vault")
+        return fd
+
+    def tree(self, src, into, depth=0):
+        opened = []
+
+        # The first file makes the folder, so an empty one is not copied.
+        def dst():
+            if not opened:
+                opened.append(into())
+            return opened[0]
+
+        dev = os.fstat(src).st_dev
+        try:
+            for name in sorted(os.listdir(src)):
+                try:
+                    st = os.stat(name, dir_fd=src, follow_symlinks=False)
+                    if stat.S_ISDIR(st.st_mode) and st.st_dev == dev and depth < MAX_DEPTH:
+                        here = folder(name, src)
+                        try:
+                            self.tree(here, lambda name=name: self.subfolder(name, dst()), depth + 1)
+                        finally:
+                            os.close(here)
+                        continue
+                    why = self.file(name, st, src, dst)
+                except Stopped:
+                    self.stopped, why = True, "stopped"
+                except OSError as e:
+                    if e.errno == errno.ENOENT and name not in os.listdir(src):
+                        continue
+                    full = e.errno in (errno.ENOSPC, errno.EDQUOT)
+                    why = self.FULL if full else self.FAILED
+                except Refused:
+                    why = self.FAILED
+                if why:
+                    self.left[why] += 1
+                else:
+                    self.moved += 1
+        finally:
+            for fd in opened:
+                os.close(fd)
+
+    def file(self, name, st, src, dst):
+        """Why the file stays in RAM, or None if it moved."""
+        if self.stopped:
+            return "stopped"
+        if time.monotonic() >= self.until:
+            return self.LATE
+        if not (stat.S_ISREG(st.st_mode) and st.st_nlink == 1 and st.st_uid == self.uid
+                and st.st_dev == os.fstat(src).st_dev):
+            return self.ODD
+        # An app renames this file to its real name in a moment (`atomic_write_private`).
+        unfinished = re.fullmatch(r"\..+\.tmp\.([0-9]+)", name, re.S)
+        if unfinished and os.path.exists(f"/proc/{unfinished[1]}"):
+            return self.IN_USE
+        fd = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC, dir_fd=src)
+        try:
+            # The kernel gives a read lease only on a file that nobody has open for
+            # writing, and a program that opens it for writing later breaks the lease.
+            try:
+                fcntl.fcntl(fd, fcntl.F_SETLEASE, fcntl.F_RDLCK)
+            except OSError:
+                return self.IN_USE
+
+            def unchanged():
+                now = os.stat(name, dir_fd=src, follow_symlinks=False)
+                return (signature(os.fstat(fd)) == signature(now) == signature(st)
+                        and fcntl.fcntl(fd, fcntl.F_GETLEASE) == fcntl.F_RDLCK)
+
+            if not unchanged():
+                return self.IN_USE
+            into = dst()
+            fs = os.fstatvfs(into)
+            if st.st_size + MIB > fs.f_bavail * fs.f_frsize:
+                return self.FULL
+            # It has no name until it is complete, so a power cut leaves no half file.
+            out = os.open(".", os.O_TMPFILE | os.O_RDWR | os.O_CLOEXEC, 0o600, dir_fd=into)
+            try:
+                while chunk := os.read(fd, MIB):
+                    view = memoryview(chunk)
+                    while view:
+                        view = view[os.write(out, view):]
+                os.utime(out, ns=(st.st_atime_ns, st.st_mtime_ns))
+                os.fsync(out)
+                os.posix_fadvise(out, 0, 0, os.POSIX_FADV_DONTNEED)
+                if os.fstat(out).st_size != st.st_size or not unchanged():
+                    return self.IN_USE
+
+                def taken(other):
+                    try:
+                        os.link(f"/proc/self/fd/{out}", other, dst_dir_fd=into)
+                    except FileExistsError:
+                        return True
+                    return False
+
+                if taken(name):
+                    free_name(name, taken)
+                os.fsync(into)
+            finally:
+                os.close(out)
+            if not unchanged():
+                return self.IN_USE
+            os.unlink(name, dir_fd=src)
+        finally:
+            os.close(fd)
+        return None
+
+    def lines(self):
+        if self.moved:
+            what = "1 RAM capture" if self.moved == 1 else f"{self.moved} RAM captures"
+            yield f"Moved {what} into ~/{CAPTURES}."
+        if count := self.left.total():
+            why = ", ".join(self.left if len(self.left) == 1 else
+                            (f"{n} {reason}" for reason, n in self.left.items()))
+            yield f"Left {count} file{'s' * (count != 1)} in RAM: {why}."
+
+
+def open_vault_root():
+    target = effective_target()
+    if os.geteuid() != 0 and userland_harness_active():
+        return open_captures()
+    dev = mapping_dev()
+    if target not in mounts_of(dev):
+        raise Refused("open the vault first")
+    vault = folder(target)
+    if os.fstat(vault).st_dev != os.makedev(*dev):
+        os.close(vault)
+        raise Refused("open the vault first")
+    return vault
+
+
+def adopt_loot():
+    """What it did, for the user. The files that it cannot move stay in RAM."""
+    vault = open_vault_root()
+    try:
+        loot = open_ram_loot()
+        if loot is None:
+            return []
+        try:
+            adoption = Adoption(vault)
+            try:
+                with as_owner():
+                    adoption.run(loot)
+            finally:
+                if adoption.moved:
+                    remember_adopted(adoption.moved)
+            return list(adoption.lines())
+        finally:
+            os.close(loot)
+    finally:
+        os.close(vault)
+
+
+def adopt_after_open():
+    # The vault is open whatever happens here.
+    try:
+        return adopt_loot()
+    except (Refused, OSError) as e:
+        why = "stopped" if isinstance(e, Stopped) else Adoption.FAILED
+        count = ram_captures()
+        return [f"Left {count} file{'s' * (count != 1)} in RAM: {why}."] if count else []
+
+
 def set_wipe_pin(unlock_key, wipe_pin, cli_container=None):
     container, explicit = resolve_container(cli_container)
     verify_regular_container_file(container, missing_container_message(container, explicit))
@@ -1507,7 +1817,7 @@ def parse_cli(argv):
 
 
 def interrupted(*_):
-    raise Refused("stopped")
+    raise Stopped("stopped")
 
 
 def main(argv):
@@ -1531,7 +1841,10 @@ def main(argv):
     clear_cont = rest == ["clear-container"] and cli_container is None
     valid_other = rest in (
         ["open"],
+        ["open", "--no-adopt-loot"],
         ["unlock"],
+        ["unlock", "--no-adopt-loot"],
+        ["adopt-loot"],
         ["lock"],
         ["lock", "--force"],
         ["passwd"],
@@ -1555,8 +1868,8 @@ def main(argv):
 
     command = rest[0]
     os.chdir("/")
-    if command not in ("lock", "clear-wipe-pin", "set-container", "clear-container") and \
-            not os.path.exists("/usr/sbin/cryptsetup"):
+    if command not in ("lock", "clear-wipe-pin", "set-container", "clear-container",
+                       "adopt-loot") and not os.path.exists("/usr/sbin/cryptsetup"):
         raise Refused("cryptsetup is missing: sudo apt install cryptsetup-bin")
 
     if command == "init":
@@ -1572,9 +1885,18 @@ def main(argv):
             raise Refused(missing_container_message(container, explicit))
         key, = read_secrets("Vault passphrase")
         with exclusive():
-            wiped = open_vault(key, cli_container=cli_container)
-        if not wiped:
-            print("Vault open.")
+            if open_vault(key, cli_container=cli_container):
+                return 0
+            print("Vault open.", flush=True)
+            if "--no-adopt-loot" not in rest:
+                for line in adopt_after_open():
+                    print(line)
+    elif command == "adopt-loot":
+        resolve_container(cli_container)
+        with exclusive():
+            lines = adopt_loot()
+        for line in lines or ["No RAM captures to move."]:
+            print(line)
     elif command == "lock":
         container, _ = resolve_container(cli_container)
         with exclusive():

@@ -118,12 +118,15 @@ class Commands(unittest.TestCase):
                      ["init", "--size-mb", "٥٠٠"], ["status", "--json", "x"], ["passwd", "a", "b"],
                      ["status", "--container"], ["status", "--container="],
                      ["open", "--container", "/a", "--container", "/b"],
-                     ["set-wipe-pin", "1234"], ["clear-container", "/a"]):
+                     ["set-wipe-pin", "1234"], ["clear-container", "/a"],
+                     ["lock", "--no-adopt-loot"], ["adopt-loot", "--no-adopt-loot"],
+                     ["--no-adopt-loot", "open"], ["adopt-loot", "/a"]):
             self.assertEqual(self.run_helper(*args).returncode, vault.USAGE, args)
 
     @unittest.skipUnless(os.geteuid(), "needs a normal user")
     def test_changes_need_root(self):
-        for args in (["open"], ["unlock"], ["lock", "--force"], ["passwd"],
+        for args in (["open"], ["unlock"], ["open", "--no-adopt-loot"], ["adopt-loot"],
+                     ["lock", "--force"], ["passwd"],
                      ["set-wipe-pin"], ["clear-wipe-pin"],
                      ["set-container", "/media/usb/vault.img"], ["clear-container"],
                      ["reset", "--delete-data"], ["init", "--size-mb", "64"]):
@@ -675,9 +678,14 @@ class EmergencyWipeLuks2Tests(unittest.TestCase):
         targets_file.write_text('{"targets":["192.0.2.99"]}\n', encoding="utf-8")
         # Captures of a locked vault, and a link in them that leads out.
         ram_captures = self.runtime_dir / "cz-loot" / "wardrive"
-        ram_captures.mkdir(parents=True)
-        (ram_captures / "handshake.pcapng").write_bytes(b"frame")
-        (ram_captures / "escape").symlink_to(outside_keep)
+
+        def fill_ram_captures():
+            ram_captures.mkdir(parents=True, exist_ok=True)
+            (ram_captures / "handshake.pcapng").write_bytes(b"frame")
+            if not (ram_captures / "escape").is_symlink():
+                (ram_captures / "escape").symlink_to(outside_keep)
+
+        fill_ram_captures()
         other_runtime = self.runtime_dir / "wayland-1"
         other_runtime.write_text("", encoding="utf-8")
         nested_tmp = self.tmp_dir / "cz-pktlens-session" / "sub"
@@ -703,7 +711,10 @@ class EmergencyWipeLuks2Tests(unittest.TestCase):
             stdin_bytes=self.UNLOCK_PASS + b"\n",
         )
         self.assertEqual(normal.returncode, 0, normal.stderr)
+        adopted = self.home / "captures" / "wardrive"
+        self.assertEqual([p.name for p in adopted.iterdir()], ["handshake.pcapng"])
         self.assertEqual(self.active_keyslot_count(), 1)
+        fill_ram_captures()
         self.assertTrue(all(h.exists() for h in histories))
         self.assertTrue(targets_file.exists())
         self.assertTrue(artifact.exists())
@@ -738,6 +749,7 @@ class EmergencyWipeLuks2Tests(unittest.TestCase):
         for h in histories:
             self.assertFalse(h.exists(), f"{h} was not removed")
         self.assertFalse(targets_file.exists())
+        self.assertEqual([p.name for p in adopted.iterdir()], ["handshake.pcapng"])
         self.assertEqual(list(self.runtime_dir.iterdir()), [other_runtime])
         self.assertEqual(list(self.tmp_dir.iterdir()), [])
         self.assertEqual(outside_keep.read_text(encoding="utf-8"), "must survive symlink unlink")
@@ -790,6 +802,207 @@ class EmergencyWipeLuks2Tests(unittest.TestCase):
             self.hook_log.read_text(encoding="utf-8").splitlines(),
             ["stealth:on", "boot-stock:"],
         )
+
+    def ram(self, path, data=b"frame"):
+        file = self.runtime_dir / "cz-loot" / path
+        file.parent.mkdir(parents=True, exist_ok=True)
+        file.write_bytes(data)
+        os.utime(file, (1_700_000_000, 1_700_000_000))
+        return file
+
+    def unlock(self, *args):
+        done = self.run_cli("unlock", *args, "--container", str(self.container),
+                            stdin_bytes=self.UNLOCK_PASS + b"\n")
+        self.assertEqual((done.returncode, done.stderr), (0, b""))
+        return done.stdout.decode().splitlines()
+
+    def status(self):
+        done = self.run_cli("status", "--json", "--container", str(self.container))
+        now = json.loads(done.stdout)
+        return now["ram_captures"], now["adopted_captures"]
+
+    def test_unlocking_moves_the_ram_captures_of_every_app(self):
+        captures = self.home / "captures"
+        files = {"nfc/card.json": b"uid", "wardrive/hs_1.pcapng": os.urandom(3 * MIB + 7),
+                 "subghz/a/b/raw.sub": b""}
+        sources = [self.ram(path, data) for path, data in files.items()]
+        (self.runtime_dir / "cz-loot" / "loramon").mkdir()
+        self.assertEqual(self.status(), (3, 0))
+
+        self.assertEqual(self.unlock(), ["Vault open.", "Moved 3 RAM captures into ~/captures."])
+        self.assertFalse(any(p.exists() for p in sources))
+        for path, data in files.items():
+            st = (captures / path).stat()
+            self.assertEqual((captures / path).read_bytes(), data)
+            self.assertEqual((st.st_mode & 0o7777, st.st_uid, st.st_nlink, int(st.st_mtime)),
+                             (0o600, os.getuid(), 1, 1_700_000_000))
+            self.assertEqual((captures / path).parent.stat().st_mode & 0o7777, 0o700)
+        self.assertFalse((captures / "loramon").exists())
+        self.assertEqual(self.status(), (0, 3))
+
+        self.assertEqual(self.unlock(), ["Vault open."])
+        self.ram("nfc/two.json")
+        self.assertEqual(self.unlock(), ["Vault open.", "Moved 1 RAM capture into ~/captures."])
+        self.assertEqual(self.status(), (0, 4))
+        with mock.patch.dict(os.environ, self.env):
+            vault.lock_vault(force=True)
+        self.assertEqual(self.status(), (0, 0))
+
+    def test_no_adopt_loot_leaves_them_until_adopt_loot(self):
+        kept = self.ram("nfc/card.json")
+        self.assertEqual(self.unlock("--no-adopt-loot"), ["Vault open."])
+        self.assertTrue(kept.exists())
+        self.assertEqual(self.status(), (1, 0))
+        for want in ("Moved 1 RAM capture into ~/captures.", "No RAM captures to move."):
+            done = self.run_cli("adopt-loot", "--container", str(self.container))
+            self.assertEqual((done.returncode, done.stdout.decode()), (0, want + "\n"))
+        self.assertFalse(kept.exists())
+
+    def test_a_wrong_passphrase_moves_nothing(self):
+        kept = self.ram("nfc/card.json")
+        done = self.run_cli("unlock", "--container", str(self.container), stdin_bytes=b"not this\n")
+        self.assertEqual((done.returncode, done.stdout), (vault.WRONG_PASSPHRASE, b""))
+        self.assertTrue(kept.exists())
+        self.assertFalse((self.home / "captures" / "nfc").exists())
+
+    def test_the_same_name_gets_a_number_and_replaces_nothing(self):
+        for i in range(3):
+            self.ram("wardrive/hs_1.pcapng", b"%d" % i)
+            self.unlock()
+        folder = self.home / "captures" / "wardrive"
+        self.assertEqual({p.name: p.read_bytes() for p in folder.iterdir()},
+                         {"hs_1.pcapng": b"0", "hs_1-1.pcapng": b"1", "hs_1-2.pcapng": b"2"})
+
+    def test_links_and_odd_files_stay_in_ram(self):
+        secret = self.root / "secret"
+        secret.mkdir()
+        (secret / "key").write_bytes(b"not a capture")
+        self.ram("nfc/card.json")
+        loot = self.runtime_dir / "cz-loot"
+        (loot / "nfc" / "link").symlink_to(secret / "key")
+        (loot / "linked").symlink_to(secret)
+        os.mkfifo(loot / "nfc" / "fifo")
+        os.link(self.ram("nfc/twice"), loot / "nfc" / "twice-2")
+        self.assertEqual(self.unlock(), ["Vault open.", "Moved 1 RAM capture into ~/captures.",
+                                         "Left 5 files in RAM: not a plain file."])
+        captures = self.home / "captures"
+        self.assertEqual(sorted(str(p.relative_to(captures)) for p in captures.rglob("*")),
+                         ["nfc", "nfc/card.json"])
+        self.assertEqual((secret / "key").read_bytes(), b"not a capture")
+
+    def test_a_link_in_the_vault_is_not_followed(self):
+        outside = self.root / "outside"
+        outside.mkdir()
+        (self.home / "captures").mkdir(exist_ok=True)
+        (self.home / "captures" / "nfc").symlink_to(outside)
+        kept = self.ram("nfc/card.json")
+        self.assertEqual(self.unlock(),
+                         ["Vault open.", "Left 1 file in RAM: could not be copied."])
+        self.assertTrue(kept.exists())
+        self.assertEqual(list(outside.iterdir()), [])
+
+    def test_a_link_in_place_of_the_ram_folder_is_not_followed(self):
+        outside = self.root / "outside"
+        outside.mkdir()
+        (outside / "file").write_bytes(b"x")
+        (self.runtime_dir / "cz-loot").symlink_to(outside)
+        self.assertEqual(self.unlock(), ["Vault open."])
+        self.assertTrue((outside / "file").exists())
+        self.assertEqual(self.status(), (0, 0))
+
+    def test_no_ram_folder_is_no_work(self):
+        self.assertEqual(self.unlock(), ["Vault open."])
+        done = self.run_cli("adopt-loot")
+        self.assertEqual((done.returncode, done.stdout), (0, b"No RAM captures to move.\n"))
+        self.assertEqual(self.status(), (0, 0))
+
+    def test_a_file_that_is_being_written_stays(self):
+        busy, half = self.ram("wardrive/hs_2.pcapng"), self.ram(f"nfc/.card.json.tmp.{os.getpid()}")
+        self.ram("wardrive/hs_1.pcapng")
+        with open(busy, "ab") as writer:
+            self.assertEqual(self.unlock(), ["Vault open.", "Moved 1 RAM capture into ~/captures.",
+                                             "Left 2 files in RAM: in use."])
+            writer.write(b" and more")
+        half.unlink()
+        self.assertEqual(self.unlock(), ["Vault open.", "Moved 1 RAM capture into ~/captures."])
+        self.assertEqual((self.home / "captures/wardrive/hs_2.pcapng").read_bytes(),
+                         b"frame and more")
+
+    def adopt(self):
+        with mock.patch.dict(os.environ, self.env):
+            return vault.adopt_loot()
+
+    def test_a_file_that_changes_during_the_copy_stays(self):
+        kept = self.ram("nfc/log.csv")
+        real = os.fsync
+
+        def fsync(fd):
+            # Opening it for writing would wait for the lease, so do not wait.
+            with contextlib.suppress(BlockingIOError):
+                os.open(kept, os.O_WRONLY | os.O_NONBLOCK)
+            real(fd)
+
+        with mock.patch.object(vault.os, "fsync", fsync):
+            self.assertEqual(self.adopt(), ["Left 1 file in RAM: in use."])
+        self.assertTrue(kept.exists())
+        self.assertEqual(list((self.home / "captures" / "nfc").iterdir()), [])
+
+    def test_a_copy_is_on_disk_before_its_source_goes(self):
+        kept = self.ram("nfc/card.json")
+        steps, real_sync, real_unlink = [], os.fsync, os.unlink
+
+        def fsync(fd):
+            real_sync(fd)
+            steps.append(("sync", os.path.basename(os.readlink(f"/proc/self/fd/{fd}")).split()[0]))
+
+        def unlink(name, **at):
+            real_unlink(name, **at)
+            steps.append(("unlink", name))
+
+        with mock.patch.multiple(vault.os, fsync=fsync, unlink=unlink):
+            self.assertEqual(self.adopt(), ["Moved 1 RAM capture into ~/captures."])
+        self.assertFalse(kept.exists())
+        self.assertEqual(steps[-3][0], "sync")
+        self.assertEqual(steps[-2:], [("sync", "nfc"), ("unlink", "card.json")])
+        self.assertEqual(steps[0], ("sync", "captures"))
+
+    def test_an_error_a_full_vault_and_a_late_one_keep_the_source(self):
+        class Full:
+            f_bavail, f_frsize = 1, 4096
+
+        def failing(*_, **__):
+            raise OSError(5, "I/O error")
+
+        def stopping(*_, **__):
+            vault.interrupted()
+
+        for name, patch, why in (
+            ("error", mock.patch.object(vault.os, "utime", failing), "could not be copied"),
+            ("full", mock.patch.object(vault.os, "fstatvfs", lambda _: Full), "the vault is full"),
+            ("late", mock.patch.object(vault, "ADOPT_SECONDS", 0), "out of time"),
+            ("stop", mock.patch.object(vault.os, "utime", stopping), "stopped"),
+        ):
+            with self.subTest(name):
+                files = [self.ram(f"{name}/{i}") for i in range(2)]
+                with patch:
+                    self.assertEqual(self.adopt(), [f"Left 2 files in RAM: {why}."])
+                self.assertTrue(all(f.exists() for f in files))
+                there = self.home / "captures" / name
+                self.assertEqual(list(there.iterdir()) if there.exists() else [], [])
+                shutil.rmtree(self.runtime_dir / "cz-loot")
+
+    def test_a_failed_move_does_not_fail_the_unlock(self):
+        self.ram("nfc/card.json")
+        with mock.patch.dict(os.environ, self.env), \
+                mock.patch.object(vault, "open_vault_root", side_effect=OSError(5, "I/O error")):
+            self.assertEqual(vault.adopt_after_open(),
+                             ["Left 1 file in RAM: could not be copied."])
+
+    def test_adopt_loot_needs_an_open_vault(self):
+        with mock.patch.object(vault, "userland_harness_active", lambda: False), \
+                mock.patch.object(vault, "mapping_dev", lambda: None), \
+                self.assertRaisesRegex(vault.Refused, "open the vault first"):
+            vault.adopt_loot()
 
     def test_a_wipe_goes_on_when_the_erase_fails_or_hangs(self):
         real_run = vault.run
