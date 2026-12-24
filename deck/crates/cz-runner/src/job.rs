@@ -37,6 +37,8 @@ pub struct Spec {
     pub cwd: Option<PathBuf>,
     /// Files removed when the job exits or the app shuts down.
     pub temp_paths: Vec<PathBuf>,
+    /// The job that has to be gone first.
+    pub after: Option<Ending>,
 }
 
 impl Spec {
@@ -52,6 +54,7 @@ impl Spec {
             env: Vec::new(),
             cwd: None,
             temp_paths: Vec::new(),
+            after: None,
         }
     }
 
@@ -86,6 +89,12 @@ impl Spec {
 
     pub fn temp(mut self, p: impl Into<PathBuf>) -> Self {
         self.temp_paths.push(p.into());
+        self
+    }
+
+    /// Start only when `ending` is gone, for tools that use the same device.
+    pub fn after(mut self, ending: Option<Ending>) -> Self {
+        self.after = ending;
         self
     }
 
@@ -238,6 +247,20 @@ pub fn shutdown() {
     }
 }
 
+/// A job that [`Job::end`] told to stop.
+#[derive(Clone, Debug)]
+pub struct Ending(Arc<AtomicBool>);
+
+impl Ending {
+    async fn gone(&self) {
+        // The job that ends has KILL_BUDGET twice: for its group, and for what is left of it.
+        let start = Instant::now();
+        while !self.0.load(Ordering::SeqCst) && start.elapsed() < 3 * KILL_BUDGET {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    }
+}
+
 /// Handle on a running job. Dropping it kills the job's process group.
 pub struct Job {
     id: u64,
@@ -268,6 +291,15 @@ impl Job {
         if let Some(g) = self.pgid() {
             reap_groups(&[g], KILL_BUDGET);
         }
+    }
+
+    /// Kill the job without waiting for it, on a key press for example. The next job on the same
+    /// device waits instead, with [`Spec::after`].
+    pub fn end(self) -> Ending {
+        let ending = Ending(self.done.clone());
+        self.cancel.store(true, Ordering::SeqCst);
+        std::thread::spawn(move || drop(self));
+        ending
     }
 
     /// Send a signal to the group without waiting (e.g. SIGINT so nmap
@@ -365,6 +397,10 @@ async fn run(
     done: Arc<AtomicBool>,
     id: u64,
 ) {
+    // Also for a job that was cancelled by now: the next one waits only for this one.
+    if let Some(ending) = &spec.after {
+        ending.gone().await;
+    }
     let code = if let Some(dir) = fixture::fixture_dir() {
         replay(&spec, &dir, &mut on_event, &cancel).await
     } else {

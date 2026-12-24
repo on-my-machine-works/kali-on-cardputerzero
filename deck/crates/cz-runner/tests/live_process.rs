@@ -83,6 +83,40 @@ fn dropping_a_job_kills_it() {
     assert!(!group_alive(pgid));
 }
 
+/// `[Right]` pressed again and again while a receiver runs.
+#[test]
+fn ending_a_job_does_not_wait_and_the_next_one_starts_after_it() {
+    live();
+    let (tx, rx) = std::sync::mpsc::channel();
+    let gone = std::env::temp_dir().join(format!("cz-runner-gone-{}", std::process::id()));
+    let gone = gone.to_str().unwrap().to_string();
+    // It needs 200 ms to stop, like a receiver that lets go of its USB device.
+    let slow = "trap 'sleep 0.2; : > \"$1\"; exit' TERM; echo up; while :; do sleep 0.01; done";
+    let first = tx.clone();
+    let mut job = spawn(Spec::new("sh").args(["-c", slow, "sh", &gone]), move |ev| {
+        let _ = first.send(ev);
+    });
+    while !matches!(rx.recv_timeout(Duration::from_secs(5)).unwrap(), Event::Line(_)) {}
+
+    let start = Instant::now();
+    for n in 0..10 {
+        let tx = tx.clone();
+        let script = format!("[ -e \"$1\" ] && echo job {n}; exec sleep 30");
+        let spec = Spec::new("sh").args(["-c", &script, "sh", &gone]);
+        job = spawn(spec.after(Some(job.end())), move |ev| {
+            let _ = tx.send(ev);
+        });
+    }
+    let took = start.elapsed();
+    assert!(took < Duration::from_millis(150), "ten restarts took {took:?}");
+
+    // The job says its number only when the first one is gone.
+    let said = |ev| matches!(ev, Event::Line(l) if l == "job 9");
+    while !said(rx.recv_timeout(Duration::from_secs(5)).expect("job 9 came too early")) {}
+    drop(job);
+    let _ = std::fs::remove_file(gone);
+}
+
 #[test]
 fn started_event_reports_unscoped_fallback() {
     live();

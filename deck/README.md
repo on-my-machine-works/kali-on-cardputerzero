@@ -98,6 +98,7 @@ A new app needs a library with `run()`, a line in `dispatch()` in `apps/cz-deck/
 
 * `Spec::new("dig").args([..]).fixture("lookglass/dig_kali.org_A.txt")`. Set a fixture on **every** spec. In fixture mode, a spec without a fixture fails with exit code 127.
 * `spawn(spec, |Event| ..) -> Job`. Events: `Started{pid,scoped}`, `Line`, `Stderr`, `Exit(code)`. Callbacks run on the runner thread, never on the UI thread. Job methods: `.kill()` (300 ms budget), `.signal(sig)`, `.is_running()`, `.command()`. Dropping a `Job` kills it.
+* `job.end()` kills a job without the wait, for example on a key press. It returns an `Ending`. If the next job uses the same device, give the `Ending` to `Spec::after`. That job then starts after the first one is gone.
 * `collect(spec, |Collected| ..)` collects all output of a short command. `job::collect_blocking` exists for tests only.
 * `JsonLinesReader<T>`, `XmlIncrementalReader::new(&["host","taskprogress"])` (`feed_line` returns complete fragments), and `XmlNode::parse(fragment)` (`attr`, `child`, `children_named`, `descendants`).
 * `Throttle::to_event_loop(move |batch: Vec<T>| { /* on the UI thread */ })` delivers batches at no more than 15 Hz. Use it for any stream that can burst, such as tshark, mtr --raw, or nmap.
