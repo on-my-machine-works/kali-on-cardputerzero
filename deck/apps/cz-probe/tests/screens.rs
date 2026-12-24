@@ -57,6 +57,8 @@ fn renders_all_views_and_verifies_end_to_end_flows() {
         let app = cz_probe::App::new().unwrap();
         app.ui.show().unwrap();
         let w = app.ui.window();
+        let read = || app.inspect(|m| m.rails.is_some()).unwrap();
+        assert!(shot::pump_until(read, Duration::from_secs(5)));
         assert_eq!(app.inspect(|m| m.view).unwrap(), View::I2c);
         assert!(app.inspect(|m| !m.i2c_busy && m.i2c_scan.is_none()).unwrap());
         save("i2c_passive");
@@ -142,10 +144,13 @@ fn renders_all_views_and_verifies_end_to_end_flows() {
         shot::press(w, DeckKey::Soft(2));
         assert_eq!(app.inspect(|m| m.view).unwrap(), View::Rails);
         save("rails_off");
+        let switched = || app.inspect(|m| m.rail_busy.is_none()).unwrap();
         shot::press(w, DeckKey::Soft(4));
+        assert!(shot::pump_until(switched, Duration::from_secs(5)));
         assert_eq!(led("grove_5v_out"), "1");
         shot::press(w, DeckKey::Down);
         shot::press(w, DeckKey::Enter);
+        assert!(shot::pump_until(switched, Duration::from_secs(5)));
         assert_eq!(led("grove_fun"), "1");
         save("rails_on");
 
@@ -156,6 +161,14 @@ fn renders_all_views_and_verifies_end_to_end_flows() {
         assert_eq!(led("grove_fun"), "1");
         save("rails_locked");
         drop(other);
+
+        // Something holds SCL low.
+        fs::write(dir.join("dev/i2c-1"), "timeout").unwrap();
+        cz_probe::App::tick();
+        let faulty = || app.inspect(|m| m.rail_fault.is_some()).unwrap();
+        assert!(shot::pump_until(faulty, Duration::from_secs(5)));
+        save("rails_bus_fault");
+        fs::remove_file(dir.join("dev/i2c-1")).unwrap();
 
         shot::press(w, DeckKey::Soft(2));
         assert_eq!(app.inspect(|m| m.view).unwrap(), View::I2c);

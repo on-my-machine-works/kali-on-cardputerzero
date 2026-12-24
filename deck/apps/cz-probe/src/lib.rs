@@ -1,10 +1,11 @@
 //! cz-probe: I2C address matrix and RX-only auto-baud UART monitor.
 
 use std::cell::RefCell;
+use std::sync::atomic::Ordering;
 use std::sync::Mutex;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
-use cz_cap::CapLock;
+use cz_cap::Worker;
 use cz_hub::Hub;
 use cz_kit::keys::{self, KeyCtx};
 use cz_runner::{Job, Spec};
@@ -12,11 +13,13 @@ use slint::ComponentHandle;
 
 pub mod arb;
 pub mod i2c;
+pub mod rails;
 pub mod save;
 pub mod state;
 pub mod uart;
 
 pub use state::{APP, TITLE};
+use rails::{Poll, RailWorker};
 use state::{Effect, Model, Msg};
 use uart::UartSession;
 
@@ -31,6 +34,7 @@ pub fn cli(args: &[String]) -> Option<i32> {
     None
 }
 
+static SCAN: Worker = Worker::new();
 static ACTIVE_UART_CLOSE: Mutex<Option<UartSession>> = Mutex::new(None);
 
 fn take_and_close_active_uart() {
@@ -46,7 +50,8 @@ struct Inner {
     model: Model,
     hub: Hub,
     i2c_job: Option<Job>,
-    i2c_guard: Option<CapLock>,
+    rails: RailWorker,
+    rail_poll: Poll,
     toast_timer: slint::Timer,
     shown_toast: String,
 }
@@ -65,6 +70,9 @@ fn post(msg: Msg) {
 
 fn deliver(msg: Msg) {
     with(|i| {
+        if let Msg::Rails { fault, .. } = &msg {
+            i.rail_poll.answered(fault.is_some(), Instant::now());
+        }
         let mut out = Vec::new();
         i.model.apply(msg, &mut out);
         i.run(out);
@@ -75,7 +83,7 @@ fn deliver(msg: Msg) {
 impl Inner {
     fn stop_i2c(&mut self) {
         let _ = self.i2c_job.take();
-        let _ = self.i2c_guard.take();
+        SCAN.stop();
     }
 
     fn stop_uart(&mut self) {
@@ -91,7 +99,6 @@ impl Inner {
         let Some(ui) = self.ui.upgrade() else { return };
         if self.i2c_job.as_ref().is_some_and(|j| !j.is_running()) {
             let _ = self.i2c_job.take();
-            let _ = self.i2c_guard.take();
         }
         let screen = self.model.render();
         cz_kit::apply_screen!(ui, &screen);
@@ -119,30 +126,29 @@ impl Inner {
     }
 
     fn read_rails(&mut self) {
-        // An I2C scan of this app holds the lock too, but never while the rails show.
-        let holder = (self.model.view == state::View::Rails)
-            .then(arb::cap_lock_holder)
-            .flatten();
-        let msg = Msg::Rails {
-            rails: cz_cap::read_rails(),
-            holder,
-        };
-        self.model.apply(msg, &mut Vec::new());
+        // An I2C scan of this app holds the lock too, but never while the rails show, and its own
+        // switch does not count.
+        let shown = self.model.view == state::View::Rails && self.model.rail_busy.is_none();
+        self.model.rail_holder = shown.then(arb::cap_lock_holder).flatten();
+        self.rails.read();
+    }
+
+    /// `i2cdetect` and its recorded output, for the tests.
+    fn replay_i2c_scan(&mut self, bus: u32) {
+        let spec = Spec::new("i2cdetect")
+            .args(["-y", &bus.to_string()])
+            .fixture(format!("probe/i2cdetect_{bus}.txt"));
+        self.i2c_job = Some(cz_runner::collect(spec, move |c| {
+            let result = i2c::parse_i2cdetect(bus, &c.stdout);
+            post(Msg::I2cFinished { bus, result });
+        }));
     }
 
     fn run(&mut self, effects: Vec<Effect>) {
         for e in effects {
             match e {
                 Effect::ReadRails => self.read_rails(),
-                Effect::SetRail { rail, on } => {
-                    let result = match arb::cap_lock_holder() {
-                        Some(holder) => Err(cz_cap::RailError::Busy(holder)),
-                        None => cz_cap::set_rail(APP, rail, on),
-                    };
-                    let mut out = Vec::new();
-                    self.model.apply(Msg::RailSet { rail, on, result }, &mut out);
-                    self.run(out);
-                }
+                Effect::SetRail { rail, on } => self.rails.set(rail, on),
                 Effect::RefreshArb => {
                     let buses = arb::enumerate_i2c_buses();
                     let bus_num = self
@@ -170,33 +176,21 @@ impl Inner {
                 }
                 Effect::StartI2cScan { bus } => {
                     self.stop_i2c();
-                    match arb::try_acquire_i2c_guard(bus) {
-                        Ok(guard) => {
-                            self.i2c_guard = guard;
-                            let spec = Spec::new("i2cdetect")
-                                .args(["-y", &bus.to_string()])
-                                .fixture(format!("probe/i2cdetect_{bus}.txt"));
-                            self.i2c_job = Some(cz_runner::collect(spec, move |c| {
-                                let res = if c.ok() {
-                                    i2c::parse_i2cdetect(bus, &c.stdout)
-                                } else {
-                                    let msg = c
-                                        .stderr
-                                        .lines()
-                                        .map(str::trim)
-                                        .find(|l| !l.is_empty())
-                                        .map(|l| cz_kit::fit(l, 48))
-                                        .unwrap_or_else(|| "i2cdetect failed".into());
-                                    Err(msg)
-                                };
-                                post(Msg::I2cFinished { bus, result: res });
-                            }));
-                        }
-                        Err(reason) => {
-                            let mut out = Vec::new();
-                            self.model.apply(Msg::I2cBlocked { bus, reason }, &mut out);
-                        }
+                    if cz_runner::fixture_mode() {
+                        self.replay_i2c_scan(bus);
+                        continue;
                     }
+                    // The lock is free again when the scan before this one has ended.
+                    SCAN.start(move |stop| {
+                        let _guard = match arb::try_acquire_i2c_guard(bus) {
+                            Ok(guard) => guard,
+                            Err(reason) => return post(Msg::I2cBlocked { bus, reason }),
+                        };
+                        let result = i2c::scan(bus, stop);
+                        if let Some(result) = result.filter(|_| !stop.load(Ordering::Acquire)) {
+                            post(Msg::I2cFinished { bus, result });
+                        }
+                    });
                 }
                 Effect::StopI2cScan => {
                     self.stop_i2c();
@@ -288,7 +282,8 @@ impl App {
                 model,
                 hub: Hub::open(),
                 i2c_job: None,
-                i2c_guard: None,
+                rails: RailWorker::start(post),
+                rail_poll: Poll::default(),
                 toast_timer: slint::Timer::default(),
                 shown_toast: String::new(),
             })
@@ -321,7 +316,9 @@ impl App {
         with(|i| {
             i.model.passive = cz_kit::system::passive_enabled();
             i.model.now_unix = cz_hub::time::now_unix();
-            i.read_rails();
+            if i.rail_poll.due(Instant::now()) {
+                i.read_rails();
+            }
             i.render();
         });
     }

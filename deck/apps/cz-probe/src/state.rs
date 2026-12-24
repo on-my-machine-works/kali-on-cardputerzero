@@ -1,6 +1,6 @@
 //! State machine and view models, without Slint.
 
-use cz_cap::{Rail, RailError, RailStatus};
+use cz_cap::{BusFault, Rail, RailError, RailStatus};
 use cz_hub::{Kind, Target};
 use cz_kit::geometry::fit_px;
 use cz_kit::keys::DeckKey;
@@ -10,7 +10,7 @@ use cz_kit::{Chip, Kv, Row, Softkey, Tone};
 use serde::Serialize;
 
 use crate::arb::{I2cBusInfo, PinLockReason, SkippedUartPort, UartDiscovery, UartPortInfo};
-use crate::i2c::{I2cResponder, I2cScanResult, ResponderClass};
+use crate::i2c::{fault_text, I2cResponder, I2cScanResult, ResponderClass, KEYBOARD_BUS};
 use crate::uart::{self, UartEvent};
 
 pub const APP: &str = "cz-probe";
@@ -60,7 +60,7 @@ pub enum Msg {
     Uart(UartEvent),
     Rails {
         rails: RailStatus,
-        holder: Option<String>,
+        fault: Option<BusFault>,
     },
     RailSet {
         rail: Rail,
@@ -142,7 +142,10 @@ pub struct Model {
     pub uart_detail_nav: ListNav,
     pub uart_main_nav: ListNav,
 
-    pub rails: RailStatus,
+    /// `None` until the first read is done.
+    pub rails: Option<RailStatus>,
+    pub rail_fault: Option<BusFault>,
+    pub rail_busy: Option<Rail>,
     pub rail_holder: Option<String>,
     pub rail_nav: ListNav,
     pub help_nav: ListNav,
@@ -196,7 +199,9 @@ impl Model {
             uart_hub_published: None,
             uart_detail_nav,
             uart_main_nav,
-            rails: RailStatus::default(),
+            rails: None,
+            rail_fault: None,
+            rail_busy: None,
             rail_holder: None,
             rail_nav,
             help_nav,
@@ -280,20 +285,23 @@ impl Model {
     }
 
     fn rail_on(&self, rail: Rail) -> Option<bool> {
+        let rails = self.rails.as_ref()?;
         match rail {
-            Rail::Grove5v => self.rails.grove_5v_out,
-            Rail::GroveI2c => self.rails.grove_fun,
-            Rail::Ext5v => self.rails.ext_5v_out,
+            Rail::Grove5v => rails.grove_5v_out,
+            Rail::GroveI2c => rails.grove_fun,
+            Rail::Ext5v => rails.ext_5v_out,
         }
     }
 
     /// Why the selected rail cannot change now.
     fn rail_blocked(&self) -> Option<&'static str> {
-        let rail = self.selected_rail();
-        match self.rail_on(rail) {
-            None => Some("No such rail here"),
+        match self.rail_on(self.selected_rail()) {
+            _ if self.rail_busy.is_some() => Some("Switching..."),
             _ if self.rail_holder.is_some() => Some("Locked: Cap in use"),
-            _ => None,
+            Some(_) => None,
+            None if self.rails.is_none() => Some("Reading the rails..."),
+            None if self.rail_fault.is_some() => Some("i2c-1 is blocked"),
+            None => Some("No such rail here"),
         }
     }
 
@@ -304,6 +312,7 @@ impl Model {
         }
         let rail = self.selected_rail();
         let on = self.rail_on(rail) == Some(false);
+        self.rail_busy = Some(rail);
         out.push(Effect::SetRail { rail, on });
     }
 
@@ -713,6 +722,9 @@ impl Model {
                         self.toast = format!("{ext} EXT / {sys} SYS");
                     }
                     Err(e) => {
+                        // An older result would hide the error.
+                        self.i2c_scan = None;
+                        self.i2c_nav.set_len(0);
                         self.i2c_error = Some(e);
                         self.toast = "I2C scan error".into();
                     }
@@ -781,11 +793,19 @@ impl Model {
                     self.toast = "UART error".into();
                 }
             },
-            Msg::Rails { rails, holder } => {
-                self.rails = rails;
-                self.rail_holder = holder;
+            Msg::Rails { rails, fault } => {
+                self.rails = Some(rails);
+                self.rail_fault = fault;
             }
             Msg::RailSet { rail, on, result } => {
+                self.rail_busy = None;
+                if let (Ok(()), Some(rails)) = (&result, &mut self.rails) {
+                    match rail {
+                        Rail::Grove5v => rails.grove_5v_out = Some(on),
+                        Rail::GroveI2c => rails.grove_fun = Some(on),
+                        Rail::Ext5v => rails.ext_5v_out = Some(on),
+                    }
+                }
                 self.toast = match (result, rail) {
                     (Ok(()), Rail::Grove5v) => format!("Grove 5V {}", on_off(on)),
                     (Ok(()), Rail::GroveI2c) => format!("Grove on {}", grove_bus(on)),
@@ -1014,8 +1034,11 @@ impl Model {
 
     /// Where the Grove pins go and whether the port has power, for the bus that `want_i2c` names.
     fn grove_chip(&self, want_i2c: bool) -> Option<Chip> {
-        let i2c = self.rails.grove_fun?;
-        let power = self.rails.grove_5v_out?;
+        if self.rail_fault.is_some() {
+            return Some(Chip::new("[BUS FAULT]", Tone::Warn));
+        }
+        let i2c = self.rail_on(Rail::GroveI2c)?;
+        let power = self.rail_on(Rail::Grove5v)?;
         let tone = match (i2c == want_i2c, power) {
             (false, _) => Tone::Warn,
             (true, false) => Tone::Dim,
@@ -1079,9 +1102,10 @@ impl Model {
     }
 
     fn rails_body(&self) -> Body {
-        let header = match &self.rail_holder {
-            Some(holder) => fit_px(&format!("In use by {holder}"), 300),
-            None => "Grove port and 14-pin header".into(),
+        let header = match (&self.rail_holder, self.rail_fault) {
+            (_, Some(fault)) => fault_text(KEYBOARD_BUS, fault),
+            (Some(holder), _) => fit_px(&format!("In use by {holder}"), 300),
+            _ => "Grove port and 14-pin header".into(),
         };
         Body::Table(
             Table::windowed(RAIL_COLS, &self.rail_nav, |i| {
@@ -1090,11 +1114,14 @@ impl Model {
                 let on = state == Some(true);
                 let (title, sub) = match rail {
                     Rail::Grove5v => ("Grove 5V", "Power on the Grove port"),
+                    Rail::GroveI2c if state.is_none() => ("Grove pins", "I2C bus 1 or UART"),
                     Rail::GroveI2c if on => ("Grove pins", "I2C bus 1 on GPIO2/3"),
                     Rail::GroveI2c => ("Grove pins", "UART on GPIO14/15"),
                     Rail::Ext5v => ("14P 5V", "Power for the Cap and its UART"),
                 };
                 let badge = match (rail, state) {
+                    _ if self.rail_busy == Some(rail) || self.rails.is_none() => "[...]",
+                    (_, None) if self.rail_fault.is_some() => "[?]",
                     (_, None) => "[N/A]",
                     (Rail::GroveI2c, Some(true)) => "[I2C]",
                     (Rail::GroveI2c, Some(false)) => "[UART]",
@@ -1193,6 +1220,8 @@ impl Model {
                     for (k, v, tone) in scan.matrix_rows() {
                         items.push(Kv::new(k, v).tone(tone));
                     }
+                } else if let Some(err) = &self.i2c_error {
+                    items.push(Kv::new("Err", err.clone()).tone(Tone::Warn));
                 }
                 let mut nav = self.i2c_detail_nav;
                 nav.set_len(items.len());
@@ -1366,7 +1395,11 @@ mod tests {
             grove_5v_out: Some(false),
             grove_fun: Some(false),
         };
-        m.apply(Msg::Rails { rails, holder: None }, &mut out);
+        m.view = View::Rails;
+        m.key(DeckKey::Soft(4), &mut out);
+        assert!(out.is_empty() && m.render().text().contains("[...]"), "nothing is read yet");
+        m.view = View::I2c;
+        m.apply(Msg::Rails { rails, fault: None }, &mut out);
         // The Grove pins are on the UART, so an I2C scan would not reach the port.
         assert!(m.render().chips.iter().any(|c| c.text == "[Grove UART off]" && c.tone == Tone::Warn));
 
@@ -1375,9 +1408,15 @@ mod tests {
         assert!(out.contains(&Effect::StopI2cScan) && out.contains(&Effect::StopUart));
         out.clear();
         m.key(DeckKey::Soft(4), &mut out);
+        m.key(DeckKey::Soft(4), &mut out);
+        assert_eq!(out.len(), 1, "one switch at a time");
+        let mut done = Vec::new();
+        m.apply(Msg::RailSet { rail: Rail::Grove5v, on: true, result: Ok(()) }, &mut done);
+        assert_eq!((done, m.rail_on(Rail::Grove5v)), (vec![Effect::ReadRails], Some(true)));
         m.key(DeckKey::Down, &mut out);
         assert_eq!(m.softkeys()[4].label, "To I2C");
         m.key(DeckKey::Enter, &mut out);
+        m.apply(Msg::RailSet { rail: Rail::GroveI2c, on: true, result: Ok(()) }, &mut Vec::new());
         assert_eq!(
             out,
             vec![
@@ -1390,12 +1429,40 @@ mod tests {
         m.key(DeckKey::Down, &mut out);
         m.key(DeckKey::Soft(4), &mut out);
         assert_eq!(out, vec![Effect::SetRail { rail: Rail::Ext5v, on: false }]);
+        m.apply(Msg::RailSet { rail: Rail::Ext5v, on: false, result: Ok(()) }, &mut Vec::new());
 
         out.clear();
-        m.apply(Msg::Rails { rails, holder: Some("cz-loramon (pid 99)".into()) }, &mut out);
+        m.rail_holder = Some("cz-loramon (pid 99)".into());
         m.key(DeckKey::Soft(4), &mut out);
         assert!(out.is_empty());
         assert!(m.render().text().contains("cz-loramon (pid 99)"));
+    }
+
+    #[test]
+    fn a_blocked_bus_is_named_and_the_grove_switch_still_works() {
+        let mut m = sample_model(false, None);
+        let mut out = Vec::new();
+        let raw = include_str!("../tests/fixtures/probe/i2cdetect_1.txt");
+        m.apply(Msg::I2cFinished { bus: 1, result: parse_i2cdetect(1, raw) }, &mut out);
+        let error = fault_text(1, BusFault::SclStuckOrTimeout);
+        assert_eq!(fit_px(&error, 300), error, "the whole text fits");
+        m.apply(Msg::I2cFinished { bus: 1, result: Err(error.clone()) }, &mut out);
+        let text = m.render().text();
+        assert!(text.contains(&error) && !text.contains("0x3c"), "{text}");
+
+        let rails = RailStatus { grove_fun: Some(false), ..RailStatus::default() };
+        let fault = Some(BusFault::SclStuckOrTimeout);
+        m.apply(Msg::Rails { rails, fault }, &mut out);
+        assert!(m.chips().iter().any(|c| c.text == "[BUS FAULT]"));
+        m.switch_to_rails(&mut out);
+        let text = m.render().text();
+        assert!(text.contains("SCL stuck") && text.contains("[?]"), "{text}");
+        out.clear();
+        m.key(DeckKey::Enter, &mut out);
+        assert_eq!((out.len(), m.toast.as_str()), (0, "i2c-1 is blocked"));
+        m.key(DeckKey::Down, &mut out);
+        m.key(DeckKey::Enter, &mut out);
+        assert_eq!(out, vec![Effect::SetRail { rail: Rail::GroveI2c, on: true }]);
     }
 
     #[test]

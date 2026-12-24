@@ -438,7 +438,7 @@ pub fn check_uart_node_arbitration(path: &Path, allow_net_query: bool) -> Result
         }
         if std::env::var_os("CZ_PROBE_DEV_ROOT").is_none()
             && cz_cap::spidev_nfc_present()
-            && cz_cap::read_rails().grove_fun != Some(false)
+            && cz_cap::read_grove_pins() != Some(false)
         {
             return Err(PinLockReason::CzCap("Cap CC1101+NFC (GPIO14/15)".into()));
         }

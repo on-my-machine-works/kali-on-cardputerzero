@@ -1,12 +1,24 @@
-//! `i2cdetect -y <bus>` output: the parser, the onboard and external parts, and the
-//! address matrix.
+//! The scan of an I2C bus: it asks the addresses that `i2cdetect -y <bus>` asks, in the same
+//! way. Also the parser of the `i2cdetect` output that the tests use, the onboard and external
+//! parts, and the address matrix.
 
+use std::io;
+use std::sync::atomic::{AtomicBool, Ordering};
+
+use cz_cap::io::SmbusDev;
+use cz_cap::BusFault;
 use cz_hub::{Kind, Target};
 use cz_kit::Tone;
 use serde::{Deserialize, Serialize};
 
 pub const MIN_PROBE_ADDR: u8 = 0x03;
 pub const MAX_PROBE_ADDR: u8 = 0x77;
+/// The addresses below are reserved, and `i2cdetect` leaves them out too.
+const FIRST_SCAN_ADDR: u8 = 0x08;
+/// The bus of the keyboard, the rails, the 14-pin header, and the Grove port of a Cap.
+pub(crate) const KEYBOARD_BUS: u32 = 1;
+/// A blocked bus costs a second for each address.
+const MAX_TIMEOUTS: u8 = 3;
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum I2cCell {
@@ -248,14 +260,92 @@ fn parse_row_tokens(base: u8, after_colon: &str) -> Option<[I2cCell; 16]> {
     Some(row)
 }
 
-pub fn parse_i2cdetect(bus: u32, stdout: &str) -> Result<I2cScanResult, String> {
-    let mut cells = vec![I2cCell::Empty; 128];
-    for (addr, slot) in cells.iter_mut().enumerate() {
-        let a = addr as u8;
-        if !(MIN_PROBE_ADDR..=MAX_PROBE_ADDR).contains(&a) {
-            *slot = I2cCell::OutOfRange;
+fn empty_cells() -> Vec<I2cCell> {
+    (0..128u8)
+        .map(|addr| match addr {
+            MIN_PROBE_ADDR..=MAX_PROBE_ADDR => I2cCell::Empty,
+            _ => I2cCell::OutOfRange,
+        })
+        .collect()
+}
+
+pub(crate) fn fault_text(bus: u32, fault: BusFault) -> String {
+    match fault {
+        BusFault::SdaStuckLow => format!("i2c-{bus} SDA held low"),
+        BusFault::SclStuckOrTimeout if bus == KEYBOARD_BUS => {
+            format!("i2c-{bus} SCL stuck / timeout (check Cap & Grove)")
+        }
+        BusFault::SclStuckOrTimeout => format!("i2c-{bus} SCL stuck / timeout"),
+    }
+}
+
+fn ask(dev: &SmbusDev, quick: bool, addr: u8) -> io::Result<I2cCell> {
+    match dev.select(u16::from(addr)) {
+        Err(e) if e.raw_os_error() == Some(libc::EBUSY) => return Ok(I2cCell::Claimed),
+        other => other?,
+    }
+    // An empty write can change an EEPROM, and an empty read can block some other chips.
+    let answer = match addr {
+        0x30..=0x37 | 0x50..=0x5f => dev.read_byte().map(drop),
+        _ if quick => dev.write_quick(),
+        _ => dev.read_byte().map(drop),
+    };
+    match answer {
+        Ok(()) => Ok(I2cCell::Ack(addr)),
+        Err(e) if e.raw_os_error() == Some(libc::ETIMEDOUT) => Err(e),
+        Err(_) => Ok(I2cCell::Empty),
+    }
+}
+
+/// Scans a bus. `None` when `stop` ended it.
+pub fn scan(bus: u32, stop: &AtomicBool) -> Option<Result<I2cScanResult, String>> {
+    let dev = match SmbusDev::open(&format!("/dev/i2c-{bus}")) {
+        Ok(dev) => dev,
+        Err(e) => return Some(Err(format!("/dev/i2c-{bus}: {e}"))),
+    };
+    let quick = dev.has_quick();
+    sweep(bus, stop, cz_cap::check_bus, |addr| ask(&dev, quick, addr))
+}
+
+fn sweep(
+    bus: u32,
+    stop: &AtomicBool,
+    check: impl Fn() -> Result<(), BusFault>,
+    mut ask: impl FnMut(u8) -> io::Result<I2cCell>,
+) -> Option<Result<I2cScanResult, String>> {
+    let failed = |fault| Some(Err(fault_text(bus, fault)));
+    let anchor = || if bus == KEYBOARD_BUS { check() } else { Ok(()) };
+    if let Err(fault) = anchor() {
+        return failed(fault);
+    }
+    let mut cells = empty_cells();
+    let mut timeouts = 0;
+    for addr in FIRST_SCAN_ADDR..=MAX_PROBE_ADDR {
+        if stop.load(Ordering::Acquire) {
+            return None;
+        }
+        match ask(addr) {
+            Ok(cell) => {
+                timeouts = 0;
+                cells[usize::from(addr)] = cell;
+            }
+            Err(_) => {
+                timeouts += 1;
+                if timeouts == MAX_TIMEOUTS {
+                    return failed(BusFault::SclStuckOrTimeout);
+                }
+            }
         }
     }
+    // With SDA held low every address seems to answer.
+    match anchor() {
+        Err(fault) => failed(fault),
+        Ok(()) => Some(Ok(result_of(bus, cells))),
+    }
+}
+
+pub fn parse_i2cdetect(bus: u32, stdout: &str) -> Result<I2cScanResult, String> {
+    let mut cells = empty_cells();
 
     let mut rows_seen = 0u8;
     for line in stdout.lines() {
@@ -282,7 +372,10 @@ pub fn parse_i2cdetect(bus: u32, stdout: &str) -> Result<I2cScanResult, String> 
     if rows_seen == 0 {
         return Err("invalid i2cdetect output".into());
     }
+    Ok(result_of(bus, cells))
+}
 
+fn result_of(bus: u32, cells: Vec<I2cCell>) -> I2cScanResult {
     let mut responders = Vec::new();
     for addr in MIN_PROBE_ADDR..=MAX_PROBE_ADDR {
         let cell = cells[usize::from(addr)];
@@ -306,7 +399,7 @@ pub fn parse_i2cdetect(bus: u32, stdout: &str) -> Result<I2cScanResult, String> 
 
     // External parts first, so they show without scrolling.
     responders.sort_by_key(|r| (u8::from(r.class == ResponderClass::Sys), r.addr));
-    Ok(I2cScanResult { bus, cells, responders })
+    I2cScanResult { bus, cells, responders }
 }
 
 #[cfg(test)]
@@ -358,6 +451,69 @@ mod tests {
         assert_eq!(sys_0x55.class, ResponderClass::Sys);
         assert!(sys_0x55.claimed);
         assert!(sys_0x55.hub_target().is_none());
+    }
+
+    fn timeout() -> io::Error {
+        io::Error::from_raw_os_error(libc::ETIMEDOUT)
+    }
+
+    #[test]
+    fn a_blocked_keyboard_bus_ends_the_scan_at_once() {
+        let go = AtomicBool::new(false);
+        for (fault, text) in [
+            (BusFault::SdaStuckLow, "i2c-1 SDA held low"),
+            (BusFault::SclStuckOrTimeout, "i2c-1 SCL stuck / timeout (check Cap & Grove)"),
+        ] {
+            let got = sweep(1, &go, || Err(fault), |_| panic!("no address is asked"));
+            assert_eq!(got, Some(Err(text.into())));
+        }
+        // Another bus has no keyboard to ask.
+        assert!(sweep(2, &go, || panic!("not checked"), |_| Ok(I2cCell::Empty)).unwrap().is_ok());
+    }
+
+    #[test]
+    fn three_timeouts_in_a_row_end_the_scan() {
+        let go = AtomicBool::new(false);
+        let mut asked = Vec::new();
+        let got = sweep(1, &go, || Ok(()), |addr| {
+            asked.push(addr);
+            if addr < 0x10 { Ok(I2cCell::Empty) } else { Err(timeout()) }
+        });
+        assert_eq!(got, Some(Err("i2c-1 SCL stuck / timeout (check Cap & Grove)".into())));
+        assert_eq!(asked.last(), Some(&0x12));
+
+        // Single timeouts are no fault of the bus.
+        let got = sweep(2, &go, || Ok(()), |addr| match addr {
+            0x3c => Ok(I2cCell::Ack(addr)),
+            _ if addr % 3 == 0 => Ok(I2cCell::Empty),
+            _ => Err(timeout()),
+        });
+        let found = got.unwrap().unwrap().responders;
+        assert_eq!(found.iter().map(|r| r.addr).collect::<Vec<_>>(), [0x3c]);
+    }
+
+    #[test]
+    fn a_bus_that_stops_during_the_scan_gives_no_result() {
+        let go = AtomicBool::new(false);
+        let checks = std::cell::Cell::new(0);
+        let check = || {
+            checks.set(checks.get() + 1);
+            if checks.get() == 1 { Ok(()) } else { Err(BusFault::SdaStuckLow) }
+        };
+        let got = sweep(1, &go, check, |addr| Ok(I2cCell::Ack(addr)));
+        assert_eq!(got, Some(Err("i2c-1 SDA held low".into())));
+    }
+
+    #[test]
+    fn a_stopped_scan_has_no_result() {
+        let stop = AtomicBool::new(false);
+        let mut asked = 0;
+        let got = sweep(1, &stop, || Ok(()), |_| {
+            asked += 1;
+            stop.store(true, Ordering::Release);
+            Ok(I2cCell::Empty)
+        });
+        assert_eq!((got, asked), (None, 1));
     }
 
     #[test]
