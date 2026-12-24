@@ -53,7 +53,7 @@ If the panel asks for your login password, press `Enter` to approve or `Esc` to 
   - Screen and sound: `Audio Volume`, `LCD Backlight`, `LCD Timeout`, and `HDMI Desktop`.
   - Power rails and ports: `EXT 5V Rail`, `Grove 5V Out`, `Grove Pin Mode` (`UART` or `I2C`), `USB OTG Gadget`, `USB-C OTG Mux`, and `14P Cap UART`. For the settings that a Cap needs, see [14-Pin Header and Caps](hardware.md#14-pin-header-and-caps).
 - **Web Browser (`Menu -> Web Browser`)**:
-  - Opens [Chawan](terminal.md#pictures-wide-characters-and-the-web-browser) at the `Start Page` or the `Bookmarks`, and selects the `Search Engine`. If Chawan is not installed, the menu shows `Install Browser`.
+  - Opens [Chawan](terminal.md#pictures-wide-characters-and-the-web-browser) at the `Start Page` or the `Bookmarks`, and selects the `Search Engine`. `Browser Help` opens the help page of Chawan, and `Browser Settings` opens its settings file. If Chawan is not installed, the menu shows `Install Browser`.
 - **Camera (`Menu -> Camera`)**:
   - Takes inspection photos with tags, barcodes, and voice memos (see [Field Camera](camera.md#field-camera)).
 - **QR Scanner (`Menu -> QR Scanner`)**:
@@ -66,7 +66,7 @@ If the panel asks for your login password, press `Enter` to approve or `Esc` to 
   - **`Display & Sound`**: `LCD Backlight`, `LCD Timeout`, `Audio Volume`, `UI Theme` (`Kali Dark`, `OG Flipper`, `Flipper Mono`, `Catppuccin Mocha`), and `App Scaling` (`Reflow`, `Fit`, `Center` for `256x144` Flipper apps).
   - **`Input & Editor`**: `Ext. Kbd Layout` (the layout of a USB keyboard) and [`Text Editor`](#text-editor-and-extra-packages).
   - **`Apps & Updates`**: `App Manager`, [`Extra Packages`](#text-editor-and-extra-packages), and [`Update Kali CZ`](updates.md).
-  - **`Security`**: `Device Lock`, `Login & Access`, `Network & USB`, and `Hardening` (see [Lock the Device](security.md#lock-the-device)).
+  - **`Security`**: `Device Lock`, `Login & Access`, `Network & USB`, [`Encrypted Storage`](vault.md), and `Hardening` (see [Lock the Device](security.md#lock-the-device)).
   - **`System Info`**: `System info` (with `[5] Revisions`), `Battery info`, `Disk info`, `Help` (these pages, in Chawan), and `About` (version, licenses, and credits).
   - **`Power`**: `Low Battery Warning` (`OFF`, or a level from `5%` to `20%`), `Lock Screen`, `Reboot`, and `Shutdown`.
 - **M5 Launcher (`Menu -> M5 Launcher`)**:
@@ -110,6 +110,8 @@ Install optional software from **`Settings -> Apps & Updates -> Extra Packages`*
 - **Reading**: `Web Browser` (Chawan), `Man Pages`, and `tldr Pages`.
 - **Development**: `Git`, `Build Tools` (`gcc` and `make`), `Search Tools` (`rg`, `fdfind`, and `batcat`), and `Python Dev` (`pip` and `venv`).
 - **Network**: `sing-box`, `Ligolo-ng`, `Tailscale`, and `Tor`.
+- **Radio**: `Meshtastic Daemon`, the service for [`Mesh`](radio.md#mesh). It runs `sudo cz-cap setup meshtastic`.
+- **More menus**: `Text Editors` opens the `Text Editor` menu, and `Kali Packages` opens the [Kali tool sets](usb-and-wireless.md#wireless-monitor-mode--kali-toolsets).
 
 Each row shows `Installed` or the estimated disk space required. Select a row to install it. To remove a package, use `sudo apt remove`. Both menus install in a terminal and need a network connection.
 
