@@ -80,6 +80,9 @@ impl Cell {
     }
 }
 
+/// Six sessions with a full scrollback have a million cells.
+const _: () = assert!(std::mem::size_of::<Cell>() == 16);
+
 pub type Row = [Cell; MAX_COLS];
 
 /// A row that scrolled off the top of the main screen.
