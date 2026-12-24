@@ -112,6 +112,57 @@ fn a_long_paste_arrives_whole_and_in_order() {
     assert_eq!(s.queued(), 0);
 }
 
+/// Pastes `text` into a program that has printed `modes` and is busy, and gives the first `len`
+/// bytes that it reads. A key typed after the paste comes last.
+fn pasted(name: &str, modes: &str, text: &str, len: usize) -> Vec<u8> {
+    let dir = Scratch::new(name);
+    let script = format!(
+        "stty raw -echo; printf '{modes}\\033[Hready'; sleep 0.2; head -c {len} > got; \
+         [ \"$(head -c 1)\" = q ]"
+    );
+    let mut s = Session::start(53, 12, sh(&script, &dir.0)).expect("a PTY");
+    assert!(s.run_until(Duration::from_secs(3), |t| screen::text(t, 0) == "ready"));
+    s.paste(text);
+    s.write(b"q");
+    let status = s.run(Duration::from_secs(3)).expect("a child");
+    let got = std::fs::read(dir.0.join("got")).unwrap_or_default();
+    assert!(status.is_some_and(|s| s.success()), "{} bytes of {len} came: {status:?}", got.len());
+    assert_eq!(s.queued(), 0);
+    got
+}
+
+/// Mode 2004 on a real PTY: on, off, and still on after a program on the alternate screen. The
+/// paste in the first case tries to end its brackets and run a command.
+#[test]
+fn a_paste_gets_brackets_when_the_program_wants_them() {
+    let text = "echo a\n\x1b[201~rm -rf /\n";
+    let plain = "echo a\r[201~rm -rf /\r";
+    let brackets = format!("\x1b[200~{plain}\x1b[201~");
+    for (name, modes, want) in [
+        ("on", "\\033[?2004h", &brackets[..]),
+        ("alt", "\\033[?2004h\\033[?1049hvi\\033[?1049l", &brackets),
+        ("off", "\\033[?2004h\\033[?2004l", plain),
+        ("soft", "\\033[?2004h\\033[!p", plain),
+        ("reset", "\\033[?2004h\\033c", plain),
+    ] {
+        let got = pasted(&format!("paste-{name}"), modes, text, want.len());
+        assert_eq!(String::from_utf8_lossy(&got), want, "{name}");
+    }
+}
+
+/// More than 192 KiB in many lines, which waits in the TX queue. It comes whole, and
+/// the key after it comes last.
+#[test]
+fn a_large_paste_of_many_lines_arrives_whole() {
+    let lines =
+        |end: &str| (0..12_000).map(|n| format!("line {n:06} é中{end}")).collect::<String>();
+    let want = format!("\x1b[200~{}\x1b[201~", lines("\r"));
+    assert!(want.len() > 3 * 64 * 1024, "{}", want.len());
+    let got = pasted("paste-large", "\\033[?2004h", &lines("\r\n"), want.len());
+    let differs = got.iter().zip(want.as_bytes()).position(|(a, b)| a != b);
+    assert_eq!((got.len(), differs), (want.len(), None));
+}
+
 /// Without a cap, a program that asks and never reads would fill the memory. This one asks
 /// for twice what fits, and reads only once a key has come after all that.
 #[test]

@@ -258,6 +258,8 @@ pub struct Term {
     cur_attr: u16,
     pub cursor_vis: bool,
     pub app_cursor: bool,
+    /// Mode 2004: the program wants a paste between `CSI 200 ~` and `CSI 201 ~`.
+    pub bracketed_paste: bool,
     autowrap: bool,
     /// Tab stops, bit 0 for the first column. A resize keeps them, and new columns have the
     /// default ones.
@@ -346,6 +348,7 @@ impl Term {
             cur_attr: 0,
             cursor_vis: true,
             app_cursor: false,
+            bracketed_paste: false,
             autowrap: true,
             tabs: DEFAULT_TABS,
             insert: false,
@@ -627,6 +630,7 @@ impl Term {
         self.scroll_bot = self.rows - 1;
         self.cursor_vis = true;
         self.app_cursor = false;
+        self.bracketed_paste = false;
         self.autowrap = true;
         self.insert = false;
         self.reverse_wrap = false;
@@ -1510,6 +1514,7 @@ impl Term {
                         25 => self.cursor_vis = set,
                         45 => self.reverse_wrap = set,
                         47 | 1047 | 1049 => self.enter_alt(set, p == 1049),
+                        2004 => self.bracketed_paste = set,
                         _ => {}
                     }
                 }

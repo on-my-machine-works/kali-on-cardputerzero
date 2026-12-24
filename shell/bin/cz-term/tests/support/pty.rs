@@ -175,7 +175,13 @@ impl Session {
         true
     }
 
-    /// What the user types or pastes.
+    /// What the user pastes, as in main.rs.
+    #[cfg(test)]
+    pub fn paste(&mut self, text: &str) {
+        self.pty.write(&crate::tx::paste_bytes(text, self.term.bracketed_paste));
+    }
+
+    /// What the user types.
     #[cfg(test)]
     pub fn write(&mut self, data: &[u8]) {
         self.pty.write(data);

@@ -873,7 +873,8 @@ impl App {
                 key::ENTER | key::KPENTER if press => {
                     self.wake_swallow = Some(code);
                     if let Some(value) = recent.value() {
-                        self.pty.write(value.as_bytes());
+                        let bytes = tx::paste_bytes(value, self.term.bracketed_paste);
+                        self.pty.write(&bytes);
                     }
                     self.recent = None;
                 }

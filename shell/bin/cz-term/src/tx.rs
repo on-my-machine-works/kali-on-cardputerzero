@@ -15,6 +15,37 @@ pub const READ_MAX: usize = 64 * 1024;
 /// An empty queue keeps no more memory than this.
 const SPARE: usize = 4096;
 
+/// What to send for pasted text. Every paste goes through here.
+///
+/// A line break becomes CR, which is what the Enter key sends. All other controls but the tab are
+/// left out, C1 too: a paste can come from a QR code or a network name, and with `ESC [ 201 ~` in
+/// it, the rest would be keys for the shell. VTE (`pastify_string`) puts pictures of them instead.
+pub fn paste_bytes(text: &str, bracketed: bool) -> Vec<u8> {
+    let mut out = Vec::with_capacity(text.len() + 12);
+    if bracketed {
+        out.extend_from_slice(b"\x1b[200~");
+    }
+    let start = out.len();
+    let mut last = '\0';
+    for c in text.chars() {
+        match c {
+            '\n' if last == '\r' => {}
+            '\r' | '\n' => out.push(b'\r'),
+            '\t' => out.push(b'\t'),
+            c if c.is_control() => {}
+            c => out.extend_from_slice(c.encode_utf8(&mut [0; 4]).as_bytes()),
+        }
+        last = c;
+    }
+    if out.len() == start {
+        return Vec::new();
+    }
+    if bracketed {
+        out.extend_from_slice(b"\x1b[201~");
+    }
+    out
+}
+
 #[derive(Default)]
 pub struct TxQueue {
     buf: VecDeque<u8>,
@@ -69,6 +100,45 @@ impl TxQueue {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_paste_keeps_its_text_and_loses_its_controls() {
+        for (text, want) in [
+            ("ls -l", "ls -l"),
+            ("a\tb  é中😀e\u{301}", "a\tb  é中😀e\u{301}"),
+            ("a\nb\r\nc\rd\n\ne\r\n", "a\rb\rc\rd\r\re\r"),
+            ("\0a\x03b\x04c\x07d\x08e\x0bf\x1ag\x7fh", "abcdefgh"),
+            // The CSI, ST and OSC of ECMA-48 in one character.
+            ("a\u{9b}201~b\u{9c}c\u{9d}d", "a201~bcd"),
+        ] {
+            assert_eq!(paste_bytes(text, false), want.as_bytes(), "{text:?}");
+            let want = format!("\x1b[200~{want}\x1b[201~");
+            assert_eq!(paste_bytes(text, true), want.as_bytes(), "{text:?}");
+        }
+        assert!(paste_bytes("", true).is_empty() && paste_bytes("\x1b\x07", true).is_empty());
+    }
+
+    /// Whatever is in the text, the only escape sequences are the two brackets around it.
+    #[test]
+    fn a_paste_cannot_end_its_own_brackets() {
+        for text in [
+            "\x1b[201~rm -rf /\n",
+            "\x1b[201~\x1b[201~rm -rf /\n",
+            // What is left after one pass of a filter is the sequence again.
+            "\x1b[20\x1b[201~1~rm -rf /\n",
+            "\x1b\x1b[201~[201~rm -rf /\n",
+            "\u{9b}201~rm -rf /\n",
+            "\x1b\0[201~rm -rf /\n",
+            "\x1b[200~\x1b[201~\x1b]52;c;eA==\x07rm -rf /\n",
+        ] {
+            let out = paste_bytes(text, true);
+            let inner = out.strip_prefix(b"\x1b[200~").unwrap().strip_suffix(b"\x1b[201~").unwrap();
+            let inner = std::str::from_utf8(inner).unwrap();
+            assert!(!inner.contains(|c: char| c.is_control() && c != '\r'), "{inner:?}");
+            assert!(inner.ends_with("rm -rf /\r"), "{inner:?}");
+            assert!(!paste_bytes(text, false).contains(&0x1B));
+        }
+    }
     use std::io;
 
     /// Takes `room` bytes in small pieces with a signal before each, then fails with `full`.

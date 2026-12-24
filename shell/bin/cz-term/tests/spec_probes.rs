@@ -1195,6 +1195,31 @@ fn decstr_resets_the_margins_the_pen_and_the_cursor() {
     assert_eq!((t.grid[0][0].fg, t.grid[0][0].attr), (term::CSPEC_DEF_FG, 0));
 }
 
+/// ctlseqs, mode 2004: a paste gets brackets only while the program wants them. A shell asks for
+/// them once, so they stay when a full-screen program comes and goes. DECSTR and RIS end them.
+#[test]
+fn bracketed_paste_stays_on_until_a_reset() {
+    let mut t = Term::new(53, 12);
+    for (op, on) in [
+        ("", false),
+        ("\x1b[?2004h", true),
+        ("\x1b[?1049h", true),
+        ("\x1b[?1049l", true),
+        ("\x1b[?47h\x1b[?47l\x1b7\x1b8", true),
+        ("\x1b[?2004l", false),
+        ("\x1b[2004h", false),
+        ("\x1b[?1049h\x1b[?2004h", true),
+        ("\x1b[?1049l", true),
+        ("\x1b[!p", false),
+        ("\x1b[?1;2004h", true),
+        ("\x1bc", false),
+        ("\x1b[?2004h\x1b[?1049h\x1bc", false),
+    ] {
+        t.feed(op.as_bytes());
+        assert_eq!(t.bracketed_paste, on, "after {op:?}");
+    }
+}
+
 /// VT510 DECSTR: the saved cursor is the home position after it, and neither the text nor the
 /// cursor moves. xterm and VTE turn autowrap on, and xterm keeps the wrap that is pending.
 #[test]
