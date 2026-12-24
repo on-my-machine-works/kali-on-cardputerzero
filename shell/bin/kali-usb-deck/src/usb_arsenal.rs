@@ -47,6 +47,10 @@ const MODES: &[(&str, &str, ModeAction)] = &[
     ("Disable (Host)", "OTG off", ModeAction::Gadget(&["off"])),
 ];
 
+/// Payloads that come with the system. A file of the same name in `~/payloads` wins.
+pub(crate) const SYSTEM_PAYLOADS: [&str; 2] =
+    ["/usr/share/czctl/payloads", "/usr/share/flipctl/payloads"];
+
 impl UsbArsenal {
     pub fn new() -> Self {
         let mut app = Self {
@@ -67,10 +71,8 @@ impl UsbArsenal {
         // Scan ~/isos, flagging symlinks, foreign files, or names the helper/sudoers refuse.
         let euid = unsafe { libc_euid() };
         self.isos = scan_isos(Path::new(&home_isos), euid);
-        self.payloads = scan_files(
-            &[&home_payloads, "/usr/share/czctl/payloads", "/usr/share/flipctl/payloads"],
-            &["duck", "txt"],
-        );
+        self.payloads =
+            scan_files(&[&home_payloads, SYSTEM_PAYLOADS[0], SYSTEM_PAYLOADS[1]], &["duck", "txt"]);
     }
 
     pub(crate) fn active_gadget_summary() -> String {
@@ -395,7 +397,7 @@ impl App for UsbArsenal {
 }
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
-enum ImageIssue {
+pub(crate) enum ImageIssue {
     DirSymlink,
     Symlink,
     NotRegular,
@@ -404,7 +406,7 @@ enum ImageIssue {
 }
 
 impl ImageIssue {
-    fn badge(self) -> &'static str {
+    pub(crate) fn badge(self) -> &'static str {
         match self {
             Self::DirSymlink => "~/isos link",
             Self::Symlink => "symlink",
@@ -415,7 +417,7 @@ impl ImageIssue {
     }
 
     /// What to do about it, in one line of the log page.
-    fn hint(self, name: &str) -> String {
+    pub(crate) fn hint(self, name: &str) -> String {
         match self {
             Self::DirSymlink => "Make ~/isos a real folder, not a link".into(),
             Self::Symlink => "Copy the image itself into ~/isos".into(),
@@ -432,7 +434,7 @@ impl ImageIssue {
     }
 }
 
-fn scan_isos(dir: &Path, euid: u32) -> Vec<(PathBuf, Option<ImageIssue>)> {
+pub(crate) fn scan_isos(dir: &Path, euid: u32) -> Vec<(PathBuf, Option<ImageIssue>)> {
     let Ok(dir_meta) = std::fs::symlink_metadata(dir) else { return Vec::new() };
     let dir_link = dir_meta.file_type().is_symlink();
     let Ok(rd) = std::fs::read_dir(dir) else { return Vec::new() };

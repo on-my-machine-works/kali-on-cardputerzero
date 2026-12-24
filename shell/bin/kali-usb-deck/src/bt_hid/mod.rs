@@ -11,7 +11,7 @@
 //! the other; `Fn+4` and `Esc` close the app.
 
 mod bt;
-mod hid;
+pub(crate) mod hid;
 mod usb;
 
 use std::cell::RefCell;

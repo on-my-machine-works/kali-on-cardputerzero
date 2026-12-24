@@ -3,6 +3,7 @@
 //! Packs the USB, Bluetooth, IR and system monitor apps into one binary so Slint and
 //! pixel fonts are linked once. Modes that moved to other apps are passed on to them.
 
+mod badusb;
 mod bt_arsenal;
 mod bt_hid;
 mod forward;
@@ -58,6 +59,9 @@ flipctl_app::pages!();
 
 fn main() -> Result<(), slint::PlatformError> {
     let args: Vec<String> = std::env::args().skip(1).collect();
+    if args.first().is_some_and(|a| a == "--badusb") {
+        std::process::exit(badusb::main(&args[1..]));
+    }
     if let Err(why) = forward::exec_moved(&args) {
         eprintln!("kali-usb-deck: {why}");
         std::process::exit(1);
