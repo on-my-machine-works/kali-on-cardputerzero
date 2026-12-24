@@ -17,7 +17,7 @@ use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
-use std::time::{Duration, SystemTime};
+use std::time::{Duration, Instant, SystemTime};
 
 use serde::{Deserialize, Serialize};
 
@@ -26,6 +26,9 @@ use crate::target::Target;
 /// Ring buffer capacity.
 pub const CAP: usize = 32;
 pub const FILE_NAME: &str = "cz-targets.json";
+/// A write takes a few milliseconds. The shell can freeze an app in the middle of one, and the
+/// others must not wait for that app: they write from the thread that draws the screen.
+const LOCK_WAIT: Duration = Duration::from_millis(500);
 
 fn default_version() -> u32 {
     1
@@ -176,8 +179,17 @@ impl Hub {
             .read(true)
             .write(true)
             .open(self.sibling(".lock"))?;
-        if unsafe { libc::flock(lock.as_raw_fd(), libc::LOCK_EX) } != 0 {
-            return Err(io::Error::last_os_error());
+        let asked = Instant::now();
+        while unsafe { libc::flock(lock.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } != 0 {
+            let error = io::Error::last_os_error();
+            match error.kind() {
+                io::ErrorKind::WouldBlock if asked.elapsed() >= LOCK_WAIT => {
+                    return Err(io::Error::new(io::ErrorKind::TimedOut, "Hub is busy"));
+                }
+                io::ErrorKind::WouldBlock => std::thread::sleep(Duration::from_millis(2)),
+                io::ErrorKind::Interrupted => {}
+                _ => return Err(error),
+            }
         }
         let mut file = self.read();
         f(&mut file);
@@ -412,6 +424,19 @@ mod tests {
             h.join().unwrap();
         }
         assert_eq!(hub.read().recent_targets.len(), 24);
+    }
+
+    #[test]
+    fn a_lock_that_stays_does_not_hold_the_writer() {
+        let hub = tmp_hub("stuck");
+        let held = fs::File::create(hub.sibling(".lock")).unwrap();
+        assert_eq!(unsafe { libc::flock(held.as_raw_fd(), libc::LOCK_EX) }, 0);
+        let asked = Instant::now();
+        let error = hub.push(Target::new(Kind::Ip, "10.0.0.1", "t", "")).unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::TimedOut);
+        assert!(asked.elapsed() < Duration::from_secs(5));
+        drop(held);
+        hub.push(Target::new(Kind::Ip, "10.0.0.1", "t", "")).unwrap();
     }
 
     #[test]
