@@ -4,6 +4,7 @@ use std::net::{SocketAddr, TcpStream};
 use std::os::unix::fs::OpenOptionsExt;
 use std::os::unix::io::AsRawFd;
 use std::path::Path;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -16,7 +17,7 @@ use crate::pi4ioe::{self, ExpanderRegs, Pi4ioe};
 use crate::pins::{GPIO_CC1101_POWER_EN, I2C_BUS, PI4IOE_ADDR, SPI_CAP_PRIMARY, SPI_NFC, UART_DEV};
 use crate::sysfs::{
     ensure_nfc_spidev, lock_status, read_rails, read_uart, spidev_nfc_present, CapSession,
-    LockStatus, RailStatus, UartStatus,
+    LockStatus, RailStatus, UartStatus, RAIL_RAMP,
 };
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -327,7 +328,7 @@ fn open_nmea_serial(path: &Path) -> Option<File> {
     (rc == 0).then_some(file)
 }
 
-fn peek_nmea_serial(timeout: Duration) -> Option<String> {
+fn peek_nmea_serial(timeout: Duration, stop: Option<&AtomicBool>) -> Option<String> {
     let file = open_nmea_serial(Path::new(UART_DEV))?;
     let fd = file.as_raw_fd();
     // SAFETY: configuring raw 115200 8N1 on a valid tty fd.
@@ -345,14 +346,14 @@ fn peek_nmea_serial(timeout: Duration) -> Option<String> {
     let mut buf = Vec::with_capacity(512);
     let mut chunk = [0u8; 256];
     let mut f = file;
-    while start.elapsed() < timeout {
+    while start.elapsed() < timeout && !stopped(stop) {
         let mut pfd = libc::pollfd {
             fd,
             events: libc::POLLIN,
             revents: 0,
         };
         // SAFETY: `pfd` points to a single valid stack struct.
-        let rc = unsafe { libc::poll(&mut pfd, 1, 100) };
+        let rc = unsafe { libc::poll(&mut pfd, 1, 50) };
         if rc > 0 && (pfd.revents & libc::POLLIN) != 0 {
             match f.read(&mut chunk) {
                 Ok(n) if n > 0 => {
@@ -372,15 +373,15 @@ fn peek_nmea_serial(timeout: Duration) -> Option<String> {
     None
 }
 
-fn peek_nmea_gpsd(timeout: Duration) -> Option<String> {
+fn peek_nmea_gpsd(timeout: Duration, stop: Option<&AtomicBool>) -> Option<String> {
     let addr: SocketAddr = "127.0.0.1:2947".parse().ok()?;
     let mut stream = TcpStream::connect_timeout(&addr, Duration::from_millis(300)).ok()?;
-    let _ = stream.set_read_timeout(Some(Duration::from_millis(150)));
+    let _ = stream.set_read_timeout(Some(Duration::from_millis(50)));
     let _ = stream.write_all(b"?WATCH={\"enable\":true,\"nmea\":true};\n");
     let start = Instant::now();
     let mut buf = Vec::with_capacity(512);
     let mut chunk = [0u8; 256];
-    while start.elapsed() < timeout {
+    while start.elapsed() < timeout && !stopped(stop) {
         match stream.read(&mut chunk) {
             Ok(n) if n > 0 => {
                 buf.extend_from_slice(&chunk[..n]);
@@ -402,16 +403,19 @@ fn peek_nmea_gpsd(timeout: Duration) -> Option<String> {
     None
 }
 
-fn peek_nmea(session: &CapSession) -> Option<String> {
+fn peek_nmea(session: &CapSession, stop: Option<&AtomicBool>) -> Option<String> {
     if !Path::new(UART_DEV).exists() {
         return None;
     }
-    peek_nmea_serial(Duration::from_millis(1100)).or_else(|| {
+    peek_nmea_serial(Duration::from_millis(1100), stop).or_else(|| {
+        if stopped(stop) {
+            return None;
+        }
         if !gnss::gpsd_active() {
             // The connection below starts the service.
             session.mark_uses_gpsd();
         }
-        peek_nmea_gpsd(Duration::from_millis(450))
+        peek_nmea_gpsd(Duration::from_millis(450), stop)
     })
 }
 
@@ -421,12 +425,24 @@ fn hold_for(ms: u64) {
     }
 }
 
+fn stopped(stop: Option<&AtomicBool>) -> bool {
+    stop.is_some_and(|s| s.load(Ordering::Acquire))
+}
+
 pub fn run_probe(opts: ProbeOptions) -> Result<ProbeReport, String> {
+    run_probe_until(opts, None)
+}
+
+/// `run_probe` for a check that may end early. A stopped probe knows nothing about the Cap.
+pub(crate) fn run_probe_until(
+    opts: ProbeOptions,
+    stop: Option<&AtomicBool>,
+) -> Result<ProbeReport, String> {
     if opts.mock.is_some() {
         return run_mock_probe(opts);
     }
     let mut session = CapSession::acquire("cz-cap").map_err(|e| e.to_string())?;
-    let report = run_probe_in(&mut session, opts)?;
+    let report = run_probe_in(&mut session, opts, stop)?;
     hold_for(opts.hold_ms);
     session.restore();
     Ok(report)
@@ -450,7 +466,11 @@ fn run_mock_probe(opts: ProbeOptions) -> Result<ProbeReport, String> {
 }
 
 /// Classifies the Cap inside a session that the caller keeps, so the rail stays on afterwards.
-pub fn run_probe_in(session: &mut CapSession, opts: ProbeOptions) -> Result<ProbeReport, String> {
+pub(crate) fn run_probe_in(
+    session: &mut CapSession,
+    opts: ProbeOptions,
+    stop: Option<&AtomicBool>,
+) -> Result<ProbeReport, String> {
     if let Some(kind) = opts.mock {
         return Ok(mock_report(kind, opts.verify_lna));
     }
@@ -465,7 +485,9 @@ pub fn run_probe_in(session: &mut CapSession, opts: ProbeOptions) -> Result<Prob
         warnings.push(w.clone());
     }
 
-    session.enable_ext_5v(true).map_err(|e| e.to_string())?;
+    session
+        .power_ext_5v_until(RAIL_RAMP, stop)
+        .map_err(|e| e.to_string())?;
 
     let uart = read_uart();
     let detected = if let Ok(dev) = I2cDev::open(I2C_BUS, PI4IOE_ADDR) {
@@ -510,7 +532,7 @@ pub fn run_probe_in(session: &mut CapSession, opts: ProbeOptions) -> Result<Prob
                 let nmea_sample = if opts.skip_nmea || opts.fast_classify {
                     None
                 } else {
-                    peek_nmea(session)
+                    peek_nmea(session, stop)
                 };
                 CapKind::Lora1262 {
                     pi4ioe_chip_id: state.chip_id,
@@ -524,10 +546,10 @@ pub fn run_probe_in(session: &mut CapSession, opts: ProbeOptions) -> Result<Prob
                     lna_check,
                 }
             }
-            Err(_) => detect_without_expander(session, &uart, opts.skip_nmea, &mut warnings),
+            Err(_) => detect_without_expander(session, &uart, opts.skip_nmea, stop, &mut warnings),
         }
     } else {
-        detect_without_expander(session, &uart, opts.skip_nmea, &mut warnings)
+        detect_without_expander(session, &uart, opts.skip_nmea, stop, &mut warnings)
     };
 
     if matches!(detected, CapKind::Cc1101Nfc { .. }) || spidev_nfc_present() {
@@ -546,6 +568,7 @@ fn detect_without_expander(
     session: &CapSession,
     uart: &UartStatus,
     skip_nmea: bool,
+    stop: Option<&AtomicBool>,
     warnings: &mut Vec<String>,
 ) -> CapKind {
     let mut ver = probe_cc1101();
@@ -603,7 +626,11 @@ fn detect_without_expander(
         release_as_input(GPIO_CC1101_POWER_EN);
     }
 
-    let nmea_sample = if skip_nmea { None } else { peek_nmea(session) };
+    let nmea_sample = if skip_nmea {
+        None
+    } else {
+        peek_nmea(session, stop)
+    };
     if nmea_sample.is_some() {
         warnings.push(
             "Cap LoRa868 (legacy board without 0x43 expander); LoRa1262 I2C calls disabled".into(),

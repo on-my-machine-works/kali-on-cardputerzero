@@ -517,6 +517,9 @@ impl Drop for CapLock {
     }
 }
 
+/// The rail needs this long before a chip on it answers.
+pub(crate) const RAIL_RAMP: Duration = Duration::from_millis(30);
+
 pub struct CapSession {
     lock: Option<CapLock>,
     ext_5v_path: PathBuf,
@@ -590,11 +593,7 @@ impl CapSession {
     }
 
     pub fn enable_ext_5v(&mut self, wait_ramp: bool) -> io::Result<()> {
-        self.power_ext_5v(if wait_ramp {
-            Duration::from_millis(30)
-        } else {
-            Duration::ZERO
-        })
+        self.power_ext_5v(if wait_ramp { RAIL_RAMP } else { Duration::ZERO })
     }
 
     /// Turns the rail on once per session, and waits only when this session turned it on.

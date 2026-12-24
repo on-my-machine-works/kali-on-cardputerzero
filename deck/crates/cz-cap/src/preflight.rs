@@ -8,7 +8,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::gnss::gpsd_addr;
 use crate::pins::UART_DEV;
-use crate::probe::{mock_from_env, run_probe, run_probe_in, CapKind, ProbeOptions};
+use crate::probe::{mock_from_env, run_probe_in, run_probe_until, CapKind, ProbeOptions};
 use crate::setup::{
     gpsd_bin, meshtasticd_bin, meshtasticd_configured, network_online, usb_serial_nodes,
 };
@@ -536,6 +536,7 @@ fn check_gnss(
             skip_nmea: !uart.live,
             fast_classify: true,
         },
+        stop,
     )
     .map_err(|e| PreflightCheck::blocked(GPS_CAP, e, "Check Cap seating & retry"))?;
     match probe.detected {
@@ -672,8 +673,28 @@ pub fn passive_preflight(hw: ExpectedHardware) -> Option<PreflightCheck> {
 
 /// One complete check. For the GNSS receiver, `open_gnss` also keeps the session it used.
 pub fn check_preflight(hw: ExpectedHardware, mock: bool) -> PreflightCheck {
+    check_preflight_until(hw, mock, None)
+}
+
+/// A check that ends early once `stop` is set. Its answer is then only `checking`.
+pub fn check_preflight_until(
+    hw: ExpectedHardware,
+    mock: bool,
+    stop: Option<&AtomicBool>,
+) -> PreflightCheck {
     if let Some(raw) = mock_preflight_env() {
         return mock_preflight(hw, &raw);
+    }
+    let check = full_check(hw, mock, stop);
+    if stop.is_some_and(|s| s.load(Ordering::Acquire)) {
+        return PreflightCheck::checking(hw);
+    }
+    check
+}
+
+fn full_check(hw: ExpectedHardware, mock: bool, stop: Option<&AtomicBool>) -> PreflightCheck {
+    if stop.is_some_and(|s| s.load(Ordering::Acquire)) {
+        return PreflightCheck::checking(hw);
     }
     if mock {
         return PreflightCheck::ok(hw);
@@ -687,14 +708,14 @@ pub fn check_preflight(hw: ExpectedHardware, mock: bool) -> PreflightCheck {
     }
 
     if matches!(hw, ExpectedHardware::MeshtasticDaemon) {
-        return check_mesh_waterfall();
+        return check_mesh_waterfall(stop);
     }
 
     if matches!(
         hw,
         ExpectedHardware::GnssUart | ExpectedHardware::WardriveGnss
     ) {
-        return open_gnss("cz-cap", hw).0;
+        return open_gnss_until("cz-cap", hw, stop).0;
     }
 
     if let Some(blocked) = passive_preflight(hw) {
@@ -702,13 +723,14 @@ pub fn check_preflight(hw: ExpectedHardware, mock: bool) -> PreflightCheck {
     }
 
     let uart = read_uart();
-    match run_probe(ProbeOptions {
+    let opts = ProbeOptions {
         mock: mock_from_env(),
         hold_ms: 0,
         verify_lna: false,
         skip_nmea: !uart.live,
         fast_classify: true,
-    }) {
+    };
+    match run_probe_until(opts, stop) {
         Ok(report) => match (hw, &report.detected) {
             (
                 ExpectedHardware::Cc1101Nfc,
@@ -798,7 +820,7 @@ fn mesh_setup_needed(installed: bool, configured: bool, usb_node: bool) -> bool 
 /// 2. Probe 14-pin Cap (`cz-cap`, preserving `.208` `&spi0` rail on CC1101+NFC) + USB serial nodes.
 /// 3. Check `meshtasticd` binary presence and its Cap config (`SetupNeeded` if missing).
 /// 4. Report `ServiceStopped` when LoRa hardware + binary exist while `:4403` is inactive.
-fn check_mesh_waterfall() -> PreflightCheck {
+fn check_mesh_waterfall(stop: Option<&AtomicBool>) -> PreflightCheck {
     // Active daemon fast-path (verifies live FromRadio 0x94 0xC3 stream).
     if meshtastic_radio_live() {
         return PreflightCheck::ok(ExpectedHardware::MeshtasticDaemon);
@@ -840,14 +862,14 @@ fn check_mesh_waterfall() -> PreflightCheck {
                 wifi_ready: false,
             };
         }
-        let skip_nmea = !read_uart().live;
-        match run_probe(ProbeOptions {
+        let opts = ProbeOptions {
             mock: mock_from_env(),
             hold_ms: 0,
             verify_lna: false,
-            skip_nmea,
+            skip_nmea: !read_uart().live,
             fast_classify: true,
-        }) {
+        };
+        match run_probe_until(opts, stop) {
             Ok(rep) => match rep.detected {
                 CapKind::Lora1262 { .. } => "Cap LoRa-1262 detected".into(),
                 CapKind::Lora868Legacy { .. } => "Cap LoRa868 (legacy) detected".into(),
@@ -931,6 +953,49 @@ fn check_mesh_waterfall() -> PreflightCheck {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_stopped_check_gives_the_cap_back() {
+        let _g = crate::ENV_LOCK.lock().unwrap();
+        let dir = std::env::temp_dir().join(format!("cz-cap-stop-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        for led in ["ext_5v_out", "ext_usb_gpio_fun"] {
+            let led = dir.join("sys/class/leds").join(led);
+            std::fs::create_dir_all(&led).unwrap();
+            std::fs::write(led.join("brightness"), "0").unwrap();
+        }
+        let rail = dir.join("sys/class/leds/ext_5v_out/brightness");
+        std::env::remove_var("CZ_MOCK_CAP");
+        std::env::set_var("CZ_CAP_SYSFS_ROOT", &dir);
+        std::env::set_var("CZ_CAP_LOCK", dir.join("cz-cap.lock"));
+
+        let hw = ExpectedHardware::Cc1101Subghz;
+        // Stopped while the rail comes up: the flag goes up when the check has turned it on.
+        let stop = AtomicBool::new(false);
+        let check = std::thread::scope(|s| {
+            s.spawn(|| {
+                let start = std::time::Instant::now();
+                while start.elapsed().as_secs() < 5 {
+                    if std::fs::read_to_string(&rail).is_ok_and(|v| v.trim() == "1") {
+                        break;
+                    }
+                }
+                stop.store(true, Ordering::Release);
+            });
+            check_preflight_until(hw, false, Some(&stop))
+        });
+        let (value, locked) = (
+            std::fs::read_to_string(&rail).unwrap(),
+            crate::lock_status().locked,
+        );
+        std::env::remove_var("CZ_CAP_SYSFS_ROOT");
+        std::env::remove_var("CZ_CAP_LOCK");
+        let _ = std::fs::remove_dir_all(&dir);
+
+        assert_eq!(check.detected, PreflightCheck::checking(hw).detected);
+        assert_eq!(value.trim(), "0", "the rail stayed on");
+        assert!(!locked, "the lock stayed");
+    }
 
     #[test]
     fn mock_preflight_variants_return_plain_english() {

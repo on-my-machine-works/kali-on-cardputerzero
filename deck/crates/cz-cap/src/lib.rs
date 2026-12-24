@@ -11,21 +11,23 @@ pub mod probe;
 pub mod rf_switch;
 pub mod setup;
 pub mod sysfs;
+pub mod worker;
 
 pub use cz_hub::posture::{passive_enabled, stealth_enabled};
 pub use gnss::{
-    app_hidden, hardware_key, set_app_background_active, stop_gpsd_service, GnssLink, LinkEvent,
-    GNSS_CAP,
+    app_hidden, finish_links, hardware_key, set_app_background_active, stop_gpsd_service, GnssLink,
+    LinkEvent, GNSS_CAP,
 };
 pub use interlock::{InterlockError, TxInterlock, TxState};
 pub use loot::{atomic_write_private, LootDir, StorageMode, VAULT_LOCKED_BANNER};
 pub use pi4ioe::{ExpanderRegs, Pi4ioe};
 pub use preflight::{
-    check_preflight, open_gnss, passive_preflight, ExpectedHardware, MeshStage0, PreflightCheck,
+    check_preflight, check_preflight_until, open_gnss, passive_preflight, ExpectedHardware,
+    MeshStage0, PreflightCheck,
 };
 pub use probe::{
     collect_status, lora1262_expander_present, mock_from_env, parse_mock_value, run_probe,
-    run_probe_in, CapKind, CapStatus, LnaCheck, MockCap, ProbeOptions, ProbeReport,
+    CapKind, CapStatus, LnaCheck, MockCap, ProbeOptions, ProbeReport,
 };
 pub use rf_switch::{antenna_path, in_cc1101_band, RfBand, RfSwitchPath};
 pub use setup::{
@@ -40,6 +42,7 @@ pub use sysfs::{
     spidev_nfc_present, uart_node_present, user_runtime_dir, write_ext_5v, CapLock, CapSession,
     LockOwner, LockStatus, Rail, RailError, RailStatus, UartStatus,
 };
+pub use worker::{Worker, EXIT_WAIT};
 
 /// Tests that set or read `CZ_*` variables hold this: the environment is shared by all test threads.
 #[cfg(test)]

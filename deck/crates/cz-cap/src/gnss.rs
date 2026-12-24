@@ -19,6 +19,7 @@ use crate::gpsd::{parse_gpsd_line, GnssFix, GpsdEvent};
 use crate::preflight::{open_gnss_until, ExpectedHardware, PreflightCheck};
 use crate::setup::usb_serial_nodes;
 use crate::sysfs::{lock_status, spidev_nfc_present, uart_node_present, CapSession};
+use crate::worker::ended;
 
 pub const GNSS_CAP: &str = "lora1262-gnss";
 /// Cold start of the receiver after the rail comes on.
@@ -29,7 +30,7 @@ const READ_TIMEOUT: Duration = Duration::from_millis(50);
 const STOP_WAIT: Duration = Duration::from_millis(600);
 
 static GPSD_STOP: Mutex<Option<JoinHandle<()>>> = Mutex::new(None);
-/// Links that were told to stop but had not ended when their owner went on.
+/// Links that were told to stop. The next link waits for them, and so does the end of the app.
 static ENDING: Mutex<Vec<JoinHandle<()>>> = Mutex::new(Vec::new());
 
 /// False in tests that use a fake `/sys` tree.
@@ -228,6 +229,7 @@ impl GnssLink {
 }
 
 impl Drop for GnssLink {
+    /// Returns at once. The thread gives the Cap back by itself.
     fn drop(&mut self) {
         self.stop.store(true, Ordering::Release);
         if let Some(sock) = self.socket.lock().ok().and_then(|mut g| g.take()) {
@@ -236,14 +238,24 @@ impl Drop for GnssLink {
         let Some(worker) = self.worker.take() else {
             return;
         };
-        let start = Instant::now();
-        while !worker.is_finished() && start.elapsed() < STOP_WAIT {
-            thread::sleep(Duration::from_millis(5));
-        }
-        if worker.is_finished() {
-            let _ = worker.join();
-        } else if let Ok(mut g) = ENDING.lock() {
+        if let Ok(mut g) = ENDING.lock() {
+            g.retain(|w| !w.is_finished());
             g.push(worker);
+        }
+    }
+}
+
+/// Waits until the dropped links have given the Cap back. For the end of the app only: it can
+/// take as long as `STOP_WAIT`.
+pub fn finish_links() {
+    let start = Instant::now();
+    let ending = ENDING
+        .lock()
+        .map(|mut g| std::mem::take(&mut *g))
+        .unwrap_or_default();
+    for worker in ending {
+        if ended(&worker, STOP_WAIT.saturating_sub(start.elapsed())) {
+            let _ = worker.join();
         }
     }
 }
@@ -524,6 +536,7 @@ mod tests {
         assert_eq!(b.rail(), "1");
 
         drop(link);
+        finish_links();
         assert!(!lock_status().locked);
         assert_eq!(b.rail(), "0");
         assert!(b.sudo_log().contains("stop gpsd.service"));
@@ -544,6 +557,7 @@ mod tests {
             Ok(LinkEvent::Update { .. })
         ));
         drop(link);
+        finish_links();
         assert!(b.rail_at_connect.try_iter().all(|rail| rail == "1"));
     }
 
@@ -610,6 +624,7 @@ mod tests {
 
         let drop_at = Instant::now();
         drop(link);
+        finish_links();
         let released_in = drop_at.elapsed();
         assert!(!lock_status().locked, "lock still held after drop");
         assert!(
