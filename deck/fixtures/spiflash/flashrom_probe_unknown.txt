@@ -1,0 +1,17 @@
+flashrom v1.8.0 on Linux 6.18.39+rpt-rpi-v8 (aarch64)
+flashrom is free software, get the source code at https://flashrom.org
+
+Found Generic flash chip "unknown SPI chip (RDID)" (0 kB, SPI) on linux_spi.
+===
+This flash part has status NOT WORKING for operations: PROBE READ ERASE WRITE
+This flash part has status UNTESTED for operations: WP
+The test status of this chip may have been updated in the latest development
+version of flashrom. If you are running the latest development version,
+please email a report to flashrom@flashrom.org if any of the above operations
+work correctly for you with this flash chip. Please include the flashrom log
+file for all operations you tested (see the man page for details), and mention
+which mainboard or programmer you tested in the subject line.
+You can also try to follow the instructions here:
+https://www.flashrom.org/contrib_howtos/how_to_mark_chip_tested.html
+Thanks for your help!
+No operations were specified.

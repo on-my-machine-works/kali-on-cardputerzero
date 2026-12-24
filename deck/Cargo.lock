@@ -1081,6 +1081,7 @@ dependencies = [
 name = "cz-spiflash"
 version = "0.1.0"
 dependencies = [
+ "cz-cap",
  "cz-hub",
  "cz-kit",
  "cz-runner",

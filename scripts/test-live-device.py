@@ -220,6 +220,15 @@ def stage_hardware() -> None:
         f"Display/splash missing: drm={os.path.exists('/dev/dri/cardputer-zero-internal')}, fb={os.path.exists('/dev/fb_lcd')}, splash={splash_ok}",
     )
 
+    spi = {n: os.path.basename(os.path.realpath(f"/sys/bus/spi/devices/spi0.{n}/driver")) for n in (0, 1)}
+    check(
+        st,
+        spi == {0: "panel-mipi-dbi-spi", 1: "spidev"} and not os.path.exists("/dev/spidev0.0")
+        and os.access("/dev/spidev0.1", os.R_OK | os.W_OK),
+        "SPI0: the display has chip select 0, and the 14-pin header has /dev/spidev0.1",
+        f"SPI0 chip selects: {spi}, {glob.glob('/dev/spidev*')}",
+    )
+
     bl_dirs = glob.glob("/sys/class/backlight/*")
     bl_ok = bool(bl_dirs) and all(
         kali_writable(os.path.join(bl_dirs[0], attr)) for attr in ("brightness", "bl_power")

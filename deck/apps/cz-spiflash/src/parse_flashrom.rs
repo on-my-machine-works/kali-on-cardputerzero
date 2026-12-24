@@ -81,8 +81,13 @@ pub fn parse_probe(output: &str) -> ProbeResult {
         }
     }
 
-    if let Some(chip) = found {
-        return ProbeResult::Found(chip);
+    match found {
+        // Something answered, such as the radio of a Cap, but flashrom does not know what.
+        Some(chip) if chip.size_kb == 0 => {
+            return ProbeResult::NotFound("Unknown chip: check the clip or Cap".into());
+        }
+        Some(chip) => return ProbeResult::Found(chip),
+        None => {}
     }
     if not_found {
         return ProbeResult::NotFound("No flash chip found: check clip".into());
@@ -219,6 +224,14 @@ mod tests {
         let text = read_fixture("spiflash/flashrom_probe_none.txt").expect("fixture");
         let res = parse_probe(&text);
         assert_eq!(res, ProbeResult::NotFound("No flash chip found: check clip".into()));
+    }
+
+    /// Recorded with a Cap LoRa-1262 on the header.
+    #[test]
+    fn a_radio_is_not_a_flash_chip() {
+        let text = read_fixture("spiflash/flashrom_probe_unknown.txt").expect("fixture");
+        assert!(text.contains("unknown SPI chip"));
+        assert_eq!(parse_probe(&text), ProbeResult::NotFound("Unknown chip: check the clip or Cap".into()));
     }
 
     #[test]

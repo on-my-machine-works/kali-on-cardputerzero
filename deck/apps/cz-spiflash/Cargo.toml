@@ -14,6 +14,7 @@ path = "src/main.rs"
 [dependencies]
 cz-kit = { workspace = true, features = ["hub"] }
 cz-hub = { workspace = true }
+cz-cap = { workspace = true }
 cz-runner = { workspace = true }
 slint = { workspace = true }
 serde = { workspace = true }

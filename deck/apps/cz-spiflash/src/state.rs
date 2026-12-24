@@ -128,7 +128,7 @@ impl ProgrammerPreset {
     pub fn flashrom_arg(self, speed: SpiSpeed) -> String {
         match self {
             ProgrammerPreset::ExtSpi => {
-                format!("linux_spi:dev=/dev/spidev0.0,spispeed={}", speed.khz())
+                format!("linux_spi:dev={},spispeed={}", crate::header::DEVICE, speed.khz())
             }
             ProgrammerPreset::Ch341a => "ch341a_spi".into(),
             ProgrammerPreset::Serprog => "serprog:dev=/dev/ttyACM0:115200".into(),
@@ -637,17 +637,21 @@ impl State {
     /// Open full-screen `DeckDetail` for the active step's selected item.
     pub fn open_detail(&mut self) {
         let (heading, items) = match self.step {
-            Step::Bus => (
-                format!("Programmer: {}", self.programmer.name()),
-                vec![
+            Step::Bus => {
+                let mut items = vec![
                     Kv::new("Preset", self.programmer.name()).tone(Tone::Accent),
                     Kv::new("Arg", self.programmer_arg()),
                     Kv::new("SPI Speed", self.speed.label()),
                     Kv::new("Safety", "READ-ONLY (no erase/write)").tone(Tone::Ok),
                     Kv::new("Probe cmd", format!("flashrom -p {}", self.programmer_arg())),
                     Kv::new("Temp dir", crate::work_dir().display().to_string()),
-                ],
-            ),
+                ];
+                if self.programmer == ProgrammerPreset::ExtSpi {
+                    items.insert(2, Kv::new("Pins", "G7 CS1, G11 CLK, G10 MO, G9 MI"));
+                    items.insert(3, Kv::new("Levels", "3.3 V signals, 5 V power pins").tone(Tone::Warn));
+                }
+                (format!("Programmer: {}", self.programmer.name()), items)
+            }
             Step::Probe => (
                 "Chip Probe Detail".into(),
                 self.probe_detail_kvs(),
@@ -1085,17 +1089,24 @@ mod tests {
         let mut st = State::new();
         assert_eq!(st.programmer, ProgrammerPreset::ExtSpi);
         assert_eq!(st.speed, SpiSpeed::Mhz2);
-        assert_eq!(st.programmer_arg(), "linux_spi:dev=/dev/spidev0.0,spispeed=2000");
+        assert_eq!(st.programmer_arg(), "linux_spi:dev=/dev/spidev0.1,spispeed=2000");
 
         st.on_key(DeckKey::Soft(1)); // 4 MHz
         assert_eq!(st.speed, SpiSpeed::Mhz4);
-        assert_eq!(st.programmer_arg(), "linux_spi:dev=/dev/spidev0.0,spispeed=4000");
+        assert_eq!(st.programmer_arg(), "linux_spi:dev=/dev/spidev0.1,spispeed=4000");
 
         st.on_key(DeckKey::Soft(1)); // 8 MHz
         assert_eq!(st.speed, SpiSpeed::Mhz8);
         st.on_key(DeckKey::Soft(1)); // 500 kHz
         assert_eq!(st.speed, SpiSpeed::Khz500);
-        assert_eq!(st.programmer_arg(), "linux_spi:dev=/dev/spidev0.0,spispeed=500");
+        assert_eq!(st.programmer_arg(), "linux_spi:dev=/dev/spidev0.1,spispeed=500");
+    }
+
+    #[test]
+    fn no_preset_uses_the_chip_select_of_the_display() {
+        for p in ProgrammerPreset::ALL {
+            assert!(!p.flashrom_arg(SpiSpeed::Mhz2).contains("spidev0.0"), "{p:?}");
+        }
     }
 
     #[test]

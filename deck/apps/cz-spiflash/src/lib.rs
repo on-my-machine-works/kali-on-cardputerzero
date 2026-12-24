@@ -8,16 +8,18 @@ use std::cell::RefCell;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+use cz_cap::CapSession;
 use cz_kit::keys::{self, KeyCtx};
 use cz_runner::{Job, Spec};
 use slint::ComponentHandle;
 
+pub mod header;
 pub mod parse_binwalk;
 pub mod parse_flashrom;
 pub mod state;
 pub mod verify;
 
-use state::{Action, State};
+use state::{Action, ProgrammerPreset, State};
 
 slint::include_modules!();
 
@@ -51,6 +53,10 @@ struct Inner {
     ui: slint::Weak<AppWindow>,
     state: State,
     job: Option<Job>,
+    /// The header, during a probe or both reads. After `job`, so flashrom ends first.
+    header: Option<CapSession>,
+    /// The programmer of the run, as the picker can change before it ends.
+    prog: String,
     toast_timer: slint::Timer,
     shown_toast: String,
 }
@@ -103,13 +109,18 @@ impl Inner {
             Action::None => {}
             Action::Quit => {
                 self.job = None;
+                self.header = None;
                 cz_kit::shutdown::quit();
             }
             Action::RunProbe => {
+                if let Err(e) = self.connect() {
+                    self.state.apply_probe(parse_flashrom::ProbeResult::Error(e));
+                    return;
+                }
                 self.state.busy = true;
                 self.state.probe = None;
                 self.state.progress = "probe".into();
-                let argv = probe_argv(&self.state.programmer_arg());
+                let argv = probe_argv(&self.prog);
                 self.job = Some(cz_runner::collect(spec(&argv, "spiflash/flashrom_probe.txt"), |c| {
                     post(Msg::Probe(parse_flashrom::parse_probe(&combined(&c))));
                 }));
@@ -118,6 +129,10 @@ impl Inner {
                 let dir = work_dir();
                 if let Err(e) = prepare(&dir) {
                     self.state.apply_dual_read_error(format!("{}: {e}", dir.display()));
+                    return;
+                }
+                if let Err(e) = self.connect() {
+                    self.state.apply_dual_read_error(e);
                     return;
                 }
                 self.state.busy = true;
@@ -141,11 +156,19 @@ impl Inner {
         }
     }
 
+    fn connect(&mut self) -> Result<(), String> {
+        self.prog = self.state.programmer_arg();
+        if self.state.programmer == ProgrammerPreset::ExtSpi && header::in_use() {
+            self.header = Some(header::connect()?);
+        }
+        Ok(())
+    }
+
     /// Start read `n` of 2 into `read{n}.bin`.
     fn read(&mut self, n: u8) {
         let path = work_dir().join(format!("read{n}.bin"));
         self.state.progress = format!("read {n}/2");
-        let argv = read_argv(&self.state.programmer_arg(), &path);
+        let argv = read_argv(&self.prog, &path);
         self.job = Some(cz_runner::collect(spec(&argv, "spiflash/flashrom_read.txt"), move |c| {
             let out = parse_flashrom::parse_read(&combined(&c));
             let r = match (c.ok() && out.done, out.error) {
@@ -167,6 +190,9 @@ impl Inner {
 
     fn apply(&mut self, m: Msg) {
         self.job = None;
+        if !matches!(m, Msg::Read(1, Ok(()))) {
+            self.header = None;
+        }
         match m {
             Msg::Probe(r) => self.state.apply_probe(r),
             Msg::Read(_, Err(e)) => self.state.apply_dual_read_error(e),
@@ -211,6 +237,8 @@ impl App {
                 ui: ui.as_weak(),
                 state: State::new(),
                 job: None,
+                header: None,
+                prog: String::new(),
                 toast_timer: slint::Timer::default(),
                 shown_toast: String::new(),
             })
@@ -247,7 +275,10 @@ impl Drop for App {
 pub fn run() -> Result<(), slint::PlatformError> {
     cz_kit::init_backend_env();
     cz_kit::shutdown::install();
-    cz_kit::shutdown::on_exit(cz_runner::shutdown);
+    cz_kit::shutdown::on_exit(|| {
+        cz_runner::shutdown();
+        cz_cap::emergency_teardown();
+    });
     let app = App::new()?;
     app.ui.run()?;
     cz_kit::shutdown::cleanup();
@@ -260,7 +291,7 @@ mod tests {
 
     #[test]
     fn argv_is_read_only() {
-        for p in state::ProgrammerPreset::ALL {
+        for p in ProgrammerPreset::ALL {
             let prog = p.flashrom_arg(state::SpiSpeed::Mhz2);
             let all: Vec<String> = probe_argv(&prog).into_iter().chain(read_argv(&prog, Path::new("/tmp/x.bin"))).collect();
             for bad in ["-w", "--write", "-E", "--erase", "-v", "--verify", "--wp-enable", "--wp-disable"] {
