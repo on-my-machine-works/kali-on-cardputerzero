@@ -3,8 +3,8 @@
 
 use std::ffi::{c_char, c_int, c_void, CString};
 use std::fs::File;
-use std::io::Read;
-use std::os::fd::{AsRawFd, RawFd};
+use std::io::{ErrorKind, Read};
+use std::os::fd::{AsRawFd, FromRawFd, RawFd};
 use std::os::unix::fs::{FileTypeExt, MetadataExt, OpenOptionsExt};
 
 pub mod key {
@@ -105,6 +105,7 @@ const EV_REP: u16 = 20;
 const KEYPAD_PATH: &str = "/dev/input/by-path/platform-3f804000.i2c-event";
 const KEYPAD_LINK: &str = "/dev/input/cardputer-zero-internal";
 const KEYMAP_PATH: &str = "/usr/share/keymaps/tca8418_keypad_m5stack_keymap.map";
+const INPUT_DIR: &str = "/dev/input";
 const MAX_INPUTS: usize = 12;
 pub const SYM_MAX: usize = 256; // one per keycode byte; not-a-panel-dimension
 
@@ -123,9 +124,16 @@ pub struct InputDev {
     file: File,
     pub is_keypad: bool,
     pub kernel_repeats: bool,
+    /// Unplugged. Its descriptor is ready for ever, so it must leave the poll set.
+    gone: bool,
 }
 
 impl InputDev {
+    fn new(file: File) -> InputDev {
+        let (is_keypad, kernel_repeats) = (is_keypad(&file), has_ev(&file, EV_REP));
+        InputDev { file, is_keypad, kernel_repeats, gone: false }
+    }
+
     pub fn fd(&self) -> RawFd {
         self.file.as_raw_fd()
     }
@@ -149,10 +157,107 @@ impl InputDev {
                         }
                     }
                 }
-                _ => break,
+                Err(e) if e.kind() == ErrorKind::Interrupted => {}
+                Err(e) if e.kind() == ErrorKind::WouldBlock => break,
+                // ENODEV, or the end of the file.
+                _ => {
+                    self.gone = true;
+                    break;
+                }
             }
         }
         out
+    }
+}
+
+/// Every device with keys. Keyboards come and go while the terminal runs: a Bluetooth one
+/// leaves each time it goes to sleep.
+pub struct Inputs {
+    pub devs: Vec<InputDev>,
+    /// Says when a device node appears, or when udev opens one up to this user.
+    watch: Option<File>,
+}
+
+impl Inputs {
+    pub fn open() -> Inputs {
+        // The watch comes first, so no device can slip in between.
+        let mut inputs = Inputs { devs: Vec::new(), watch: watch_dir(INPUT_DIR) };
+        inputs.scan();
+        inputs
+    }
+
+    /// What to poll: one entry for each device in `devs`, then the watch.
+    pub fn poll_fds(&self) -> Vec<libc::pollfd> {
+        let fds = self.devs.iter().map(InputDev::fd).chain(self.watch.iter().map(File::as_raw_fd));
+        fds.map(|fd| libc::pollfd { fd, events: libc::POLLIN, revents: 0 }).collect()
+    }
+
+    /// The keys of device `di` after a poll. The device stays in its place until `settle`, so
+    /// the numbers of the others hold for the whole pass.
+    pub fn read(&mut self, di: usize, revents: libc::c_short) -> Vec<KeyEvent> {
+        let dev = &mut self.devs[di];
+        let keys = if revents & libc::POLLIN != 0 { dev.read_keys() } else { Vec::new() };
+        dev.gone |= revents & (libc::POLLHUP | libc::POLLERR | libc::POLLNVAL) != 0;
+        keys
+    }
+
+    /// Ends a pass: closes the devices that are gone and opens new ones. `watch` is what poll
+    /// said about the watch. Returns the numbers that the closed ones had, the highest first.
+    pub fn settle(&mut self, watch: libc::c_short) -> Vec<usize> {
+        let gone: Vec<usize> = (0..self.devs.len()).rev().filter(|&i| self.devs[i].gone).collect();
+        for &i in &gone {
+            self.devs.remove(i);
+        }
+        if watch != 0 {
+            let mut buf = [0u8; 4096];
+            let end = self.watch.as_mut().map(|w| loop {
+                match w.read(&mut buf) {
+                    Ok(n) if n > 0 => {}
+                    Err(e) if e.kind() == ErrorKind::Interrupted => {}
+                    Err(e) => break e.kind(),
+                    Ok(_) => break ErrorKind::UnexpectedEof,
+                }
+            });
+            if end != Some(ErrorKind::WouldBlock) {
+                self.watch = None;
+            }
+        }
+        // Also after a loss: the device can be back already, with the number of the old one.
+        if watch != 0 || !gone.is_empty() {
+            self.scan();
+        }
+        gone
+    }
+
+    /// Opens the devices with keys that are not open yet, the keypad first.
+    fn scan(&mut self) {
+        let mut seen: Vec<u64> =
+            self.devs.iter().filter_map(|d| d.file.metadata().ok()).map(|m| m.rdev()).collect();
+        let nodes = std::fs::read_dir(INPUT_DIR).into_iter().flatten().flatten();
+        let nodes = nodes.filter(|e| e.file_name().to_string_lossy().starts_with("event"));
+        for path in std::iter::once(KEYPAD_PATH.into()).chain(nodes.map(|e| e.path())) {
+            if self.devs.len() >= MAX_INPUTS {
+                break;
+            }
+            let Some(f) = open_nb(&path) else { continue };
+            let Ok(m) = f.metadata() else { continue };
+            if seen.contains(&m.rdev()) || !has_ev(&f, EV_KEY) {
+                continue;
+            }
+            seen.push(m.rdev());
+            self.devs.push(InputDev::new(f));
+        }
+    }
+}
+
+fn watch_dir(dir: &str) -> Option<File> {
+    let dir = std::ffi::CString::new(dir).ok()?;
+    // SAFETY: a new descriptor that only this File owns, and a string that outlives the call.
+    unsafe {
+        let fd = libc::inotify_init1(libc::IN_NONBLOCK | libc::IN_CLOEXEC);
+        let file = (fd >= 0).then(|| File::from_raw_fd(fd))?;
+        let mask = libc::IN_CREATE | libc::IN_ATTRIB;
+        (libc::inotify_add_watch(fd, dir.as_ptr(), mask) >= 0).then_some(file)
     }
 }
 
@@ -195,40 +300,6 @@ fn is_keypad(f: &File) -> bool {
     }
     let name = String::from_utf8_lossy(&name).to_ascii_lowercase();
     name.contains("tca84")
-}
-
-/// The keypad first, then every other device with keys, each device once.
-pub fn open_inputs() -> Vec<InputDev> {
-    let mut out: Vec<InputDev> = Vec::new();
-    let mut seen: Vec<u64> = Vec::new();
-    if let Some(f) = open_nb(std::path::Path::new(KEYPAD_PATH)) {
-        if let Ok(m) = f.metadata() {
-            seen.push(m.rdev());
-            out.push(InputDev { file: f, is_keypad: false, kernel_repeats: false });
-        }
-    }
-    if let Ok(dir) = std::fs::read_dir("/dev/input") {
-        for e in dir.flatten() {
-            if out.len() >= MAX_INPUTS {
-                break;
-            }
-            if !e.file_name().to_string_lossy().starts_with("event") {
-                continue;
-            }
-            let Some(f) = open_nb(&e.path()) else { continue };
-            let Ok(m) = f.metadata() else { continue };
-            if seen.contains(&m.rdev()) || !has_ev(&f, EV_KEY) {
-                continue;
-            }
-            seen.push(m.rdev());
-            out.push(InputDev { file: f, is_keypad: false, kernel_repeats: false });
-        }
-    }
-    for d in &mut out {
-        d.is_keypad = is_keypad(&d.file);
-        d.kernel_repeats = has_ev(&d.file, EV_REP);
-    }
-    out
 }
 
 /// Shift, Ctrl and Alt as held now on any device.
@@ -461,6 +532,17 @@ impl Xkb {
         }
     }
 
+    /// Lets go of every modifier key, for a keyboard that went away with one down.
+    pub fn release_modifiers(&self) {
+        use key::*;
+        const META: [u16; 2] = [125, 126];
+        for code in
+            [LEFTSHIFT, RIGHTSHIFT, LEFTCTRL, RIGHTCTRL, LEFTALT, RIGHTALT].iter().chain(&META)
+        {
+            self.update(*code, false);
+        }
+    }
+
     /// The text the key types now, with Ctrl applied; empty for dead keys.
     pub fn utf8(&self, code: u16) -> Vec<u8> {
         let mut buf = [0u8; 8];
@@ -610,6 +692,15 @@ impl<F: PartialEq> KeyRepeat<F> {
 
     pub fn stop(&mut self) {
         *self = Self::default();
+    }
+
+    /// Device `dev` was closed. The ones after it move up by one.
+    pub fn device_gone(&mut self, dev: usize) {
+        match &mut self.held {
+            Some(h) if h.0 == dev => self.stop(),
+            Some(h) if h.0 > dev => h.0 -= 1,
+            _ => {}
+        }
     }
 
     /// Keeps repeating where the key itself has just led.
@@ -808,6 +899,112 @@ pub fn key_bytes(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::io::Write;
+    use std::os::unix::net::UnixStream;
+
+    /// A device whose events come from the other end of a socket.
+    fn plugged() -> (InputDev, UnixStream) {
+        let (here, there) = UnixStream::pair().unwrap();
+        here.set_nonblocking(true).unwrap();
+        (InputDev::new(File::from(std::os::fd::OwnedFd::from(here))), there)
+    }
+
+    fn send(to: &mut UnixStream, code: u16) {
+        // SAFETY: all-zero bytes are a valid input_event, and it is read as plain bytes.
+        let bytes = unsafe {
+            let mut ev: libc::input_event = std::mem::zeroed();
+            (ev.type_, ev.code, ev.value) = (EV_KEY, code, 1);
+            let p = &ev as *const libc::input_event as *const u8;
+            std::slice::from_raw_parts(p, std::mem::size_of_val(&ev)).to_vec()
+        };
+        to.write_all(&bytes).unwrap();
+    }
+
+    /// One pass of the main loop: how many descriptors woke it, the keys, and what it closed.
+    fn pass(inputs: &mut Inputs) -> (i32, Vec<(usize, u16)>, Vec<usize>) {
+        let mut fds = inputs.poll_fds();
+        // SAFETY: fds is a valid array for the call.
+        let woke = unsafe { libc::poll(fds.as_mut_ptr(), fds.len() as libc::nfds_t, 30) };
+        let mut keys = Vec::new();
+        for (di, fd) in fds.iter().enumerate() {
+            keys.extend(inputs.read(di, fd.revents).iter().map(|k| (di, k.code)));
+        }
+        (woke, keys, inputs.settle(0))
+    }
+
+    /// Linux keeps an unplugged device ready for ever (POLLHUP and POLLERR), so one that stays
+    /// in the poll set makes the main loop spin.
+    #[test]
+    fn an_unplugged_device_leaves_the_poll_set_at_once() {
+        let (devs, mut ends): (Vec<_>, Vec<_>) = (0..4).map(|_| plugged()).unzip();
+        let mut inputs = Inputs { devs, watch: None };
+        assert_eq!(pass(&mut inputs), (0, vec![], vec![]));
+        // The first and the third go. The last key of the third still counts, and so do
+        // the keys that come at the same time from the devices around it.
+        for (i, code) in [(1, key::B), (2, key::C), (3, key::D)] {
+            send(&mut ends[i], code);
+        }
+        ends.remove(2);
+        ends.remove(0);
+        let keys = vec![(1, key::B), (2, key::C), (3, key::D)];
+        assert_eq!(pass(&mut inputs), (4, keys, vec![2, 0]));
+        // No spin: nothing is ready, and poll waits its whole time.
+        let start = std::time::Instant::now();
+        assert_eq!(pass(&mut inputs), (0, vec![], vec![]));
+        assert!(start.elapsed().as_millis() >= 25);
+        send(&mut ends[1], key::E);
+        assert_eq!(pass(&mut inputs), (1, vec![(1, key::E)], vec![]));
+        drop(ends);
+        assert_eq!(pass(&mut inputs).2, [1, 0]);
+        assert!(inputs.poll_fds().is_empty());
+    }
+
+    #[test]
+    fn a_device_is_gone_after_an_error_and_not_without_events() {
+        for revents in [libc::POLLHUP, libc::POLLERR, libc::POLLNVAL, libc::POLLIN] {
+            let (dev, _end) = plugged();
+            let mut inputs = Inputs { devs: vec![dev], watch: None };
+            inputs.read(0, revents);
+            let gone = if revents == libc::POLLIN { vec![] } else { vec![0] };
+            assert_eq!(inputs.settle(0), gone, "{revents}");
+        }
+        // A read that fails without EAGAIN, as ENODEV does.
+        let mut dev = InputDev::new(File::open("/").unwrap());
+        assert!(dev.read_keys().is_empty() && dev.gone);
+    }
+
+    /// A new device node wakes the main loop once, and so does udev when it opens it up.
+    #[test]
+    fn a_new_device_node_wakes_the_watch() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = std::env::temp_dir().join(format!("cz-term-input-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut inputs = Inputs { devs: Vec::new(), watch: watch_dir(dir.to_str().unwrap()) };
+        let mut woke = || {
+            let mut fds = inputs.poll_fds();
+            // SAFETY: fds is a valid array for the call.
+            unsafe { libc::poll(fds.as_mut_ptr(), fds.len() as libc::nfds_t, 0) };
+            inputs.settle(fds[0].revents);
+            fds[0].revents & libc::POLLIN != 0
+        };
+        assert!(!woke());
+        std::fs::write(dir.join("event9"), "").unwrap();
+        assert_eq!((woke(), woke()), (true, false));
+        let mode = std::fs::Permissions::from_mode(0o600);
+        std::fs::set_permissions(dir.join("event9"), mode).unwrap();
+        assert_eq!((woke(), woke()), (true, false));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_held_key_stops_with_its_device() {
+        for (gone, left) in [(0, Some((1, key::X))), (2, None), (3, Some((2, key::X)))] {
+            let mut r = KeyRepeat::default();
+            r.press(2, key::X, 'a', false, 1.0);
+            r.device_gone(gone);
+            assert_eq!(r.due(2.0, 'a'), left, "{gone}");
+        }
+    }
 
     fn mods(shift: bool, ctrl: bool, alt: bool) -> Mods {
         Mods { shift, ctrl, alt, fn_layer: false }

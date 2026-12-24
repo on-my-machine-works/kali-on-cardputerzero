@@ -36,7 +36,7 @@ use deck::{
     export_cmd_or_all, help_softkey, Deck, HelpKey, Mode, HELP_KEYS, HELP_OV, HELP_TABS,
     HELP_TOGGLES,
 };
-use input::{key, EscKey, InputDev, KeyEvent, KeyRepeat, Mods, Xkb, SYM_MAX};
+use input::{key, EscKey, Inputs, KeyEvent, KeyRepeat, Mods, Xkb, SYM_MAX};
 use prefs::{calc_geom, ChromeMode, Font, Prefs, CHROME_COUNT, OV_PRESET_COUNT};
 use render::Canvas;
 use sessions::{Live, Picker, Session, MAX_SESSIONS};
@@ -231,7 +231,7 @@ struct App {
     fg_checked: f64,
     pty: Pty,
     ov: Option<Overlay>,
-    inputs: Vec<InputDev>,
+    inputs: Inputs,
     sym: [u8; SYM_MAX],
     xkb: Option<Xkb>,
     /// The shell sessions, oldest first; none when the terminal runs one given command.
@@ -362,18 +362,30 @@ impl App {
     /// may have changed, and the screen holds czctl's last frame.
     fn show_again(&mut self) {
         self.hidden = false;
-        for d in &mut self.inputs {
+        for d in &mut self.inputs.devs {
             d.read_keys();
         }
-        (self.mods.shift, self.mods.ctrl, self.mods.alt) = input::sync_modifiers(&self.inputs);
+        (self.mods.shift, self.mods.ctrl, self.mods.alt) = input::sync_modifiers(&self.inputs.devs);
         self.esc.cancel();
         self.wake_swallow = None;
         self.dirty = true;
     }
 
+    /// Device `di` was unplugged, so the keys that were down on it never come up.
+    fn device_gone(&mut self, di: usize) {
+        self.repeat.device_gone(di);
+        self.esc.cancel();
+        self.wake_swallow = None;
+        (self.mods.shift, self.mods.ctrl, self.mods.alt) = input::sync_modifiers(&self.inputs.devs);
+        self.mods.fn_layer &= self.inputs.devs.iter().any(|d| d.is_keypad);
+        if let Some(x) = &self.xkb {
+            x.release_modifiers();
+        }
+    }
+
     fn close_overlay(&mut self) {
         self.ov = None;
-        (self.mods.shift, self.mods.ctrl, self.mods.alt) = input::sync_modifiers(&self.inputs);
+        (self.mods.shift, self.mods.ctrl, self.mods.alt) = input::sync_modifiers(&self.inputs.devs);
         self.dirty = true;
     }
 
@@ -776,7 +788,7 @@ impl App {
         match ev.value {
             0 => self.repeat.release(di, ev.code),
             1 => {
-                let by_kernel = self.inputs[di].kernel_repeats;
+                let by_kernel = self.inputs.devs[di].kernel_repeats;
                 self.repeat.press(di, ev.code, focus, by_kernel, sys::monotonic());
             }
             _ => return self.repeat.is_held_in(di, ev.code, focus),
@@ -787,7 +799,7 @@ impl App {
     /// One key event from device `di`. Returns false to stop reading this device's
     /// events (after Ctrl/Alt+F10).
     fn handle_key(&mut self, di: usize, ev: KeyEvent, ext_on_desktop: &mut Option<bool>) -> bool {
-        let is_keypad = self.inputs[di].is_keypad;
+        let is_keypad = self.inputs.devs[di].is_keypad;
         let code = ev.code;
         if is_keypad && code == key::CZ_FN {
             self.mods.fn_layer = ev.value != 0;
@@ -1353,8 +1365,8 @@ fn run(args: Args, prefs: Prefs, sys_theme: Theme) -> i32 {
         }
     }
 
-    let inputs = input::open_inputs();
-    let (shift, ctrl, alt) = input::sync_modifiers(&inputs);
+    let inputs = Inputs::open();
+    let (shift, ctrl, alt) = input::sync_modifiers(&inputs.devs);
     let (battery, charging) = sys::battery();
     let session = (cur + 1, shells.len());
     let mut app = App {
@@ -1519,9 +1531,7 @@ fn run(args: Args, prefs: Prefs, sys_theme: Theme) -> i32 {
         let parked_base = 1 + usize::from(app.ov.is_some());
         let parked: Vec<_> = app.ptys().skip(parked_base).map(|pty| pty.pid).collect();
         let in_base = fds.len();
-        for d in &app.inputs {
-            fds.push(libc::pollfd { fd: d.fd(), events: libc::POLLIN, revents: 0 });
-        }
+        fds.extend(app.inputs.poll_fds());
         let wait = app.repeat.wait_ms(sys::monotonic(), 40);
         // SAFETY: fds is a valid array of pollfd for the duration of the call.
         let prc = unsafe { libc::poll(fds.as_mut_ptr(), fds.len() as libc::nfds_t, wait) };
@@ -1594,11 +1604,9 @@ fn run(args: Args, prefs: Prefs, sys_theme: Theme) -> i32 {
         }
 
         let mut ext_on_desktop = None;
-        for di in 0..app.inputs.len() {
-            if fds[in_base + di].revents & libc::POLLIN == 0 {
-                continue;
-            }
-            let keys = app.inputs[di].read_keys();
+        let watch_at = in_base + app.inputs.devs.len();
+        for di in 0..app.inputs.devs.len() {
+            let keys = app.inputs.read(di, fds[in_base + di].revents);
             if app.hidden {
                 continue;
             }
@@ -1607,6 +1615,9 @@ fn run(args: Args, prefs: Prefs, sys_theme: Theme) -> i32 {
                     break;
                 }
             }
+        }
+        for di in app.inputs.settle(fds.get(watch_at).map_or(0, |fd| fd.revents)) {
+            app.device_gone(di);
         }
     }
 
