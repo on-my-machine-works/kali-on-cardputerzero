@@ -5,7 +5,7 @@
   <sub><b>Flipper Zero Unleashed</b>: the Flipper desktop with the <code>CC1101 + NFC</code> Cap on the <code>SUB</code> and <code>NFC</code> rails</sub>
 </p>
 
-`Flipper Zero Unleashed` runs Flipper Zero `F7` firmware inside a virtual `STM32WB55` microcontroller on Kali Linux Cyberdeck Edition. The operating system includes only the `9.6 MiB` host wrapper and a trimmed `qemu-system-arm` engine. No third-party firmware or virtual SD card image ships inside the Kali image.
+`Flipper Zero Unleashed` runs Flipper Zero `F7` firmware inside a virtual `STM32WB55` microcontroller on Kali Linux Cyberdeck Edition. The operating system includes only two programs for it, about `9.5 MiB` together: the host panel (`1.8 MiB`) and a trimmed `qemu-system-arm` engine (`7.7 MiB`). No third-party firmware or virtual SD card image ships inside the Kali image.
 
 ## Why Emulate Flipper Zero Here?
 
