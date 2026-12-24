@@ -88,7 +88,7 @@ mkdir -p "$DESKTOP_OTA_CACHE"
 need_desktop_debs=0
 for dpkg_name in seatd swaybg grim wl-clipboard earlyoom libzbar0t64 libturbojpeg0 libsndfile1 pipewire-bin alsa-utils \
                  libnftables1 nftables wireguard-tools libproxychains4 proxychains4 libevent-core-2.1-7t64 redsocks \
-                 libcryptsetup12 cryptsetup-bin; do
+                 libcryptsetup12 cryptsetup-bin tio microsocks; do
     compgen -G "$DESKTOP_OTA_CACHE/${dpkg_name}_*.deb" >/dev/null || need_desktop_debs=1
 done
 if (( need_desktop_debs )); then
@@ -121,6 +121,8 @@ want = {
     "redsocks",
     "libcryptsetup12",
     "cryptsetup-bin",
+    "tio",
+    "microsocks",
 }
 mirror = "https://http.kali.org/kali"
 idx_url = f"{mirror}/dists/kali-rolling/main/binary-arm64/Packages.gz"
