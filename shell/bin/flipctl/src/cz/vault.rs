@@ -430,6 +430,28 @@ fn classify_open_output(
     }
 }
 
+/// What the last unlock moved, until the main loop shows it.
+static NOTICE: Mutex<Option<Vec<String>>> = Mutex::new(None);
+
+pub fn take_notice() -> Option<Vec<String>> {
+    NOTICE.lock().unwrap().take()
+}
+
+/// `Moved 3 RAM captures into ~/captures.` and `Left 2 files in RAM: ...`, for a dialog.
+fn moved_lines(stdout: &[u8]) -> Option<Vec<String>> {
+    let text = String::from_utf8_lossy(stdout);
+    let count = |verb| {
+        text.lines().find_map(|l| l.strip_prefix(verb)?.split(' ').next()?.parse::<u32>().ok())
+    };
+    let files = |n| if n == 1 { "1 file".to_string() } else { format!("{n} files") };
+    let (moved, left) = (count("Moved "), count("Left "));
+    moved.or(left)?;
+    let mut lines = vec!["Vault unlocked".to_string()];
+    lines.extend(moved.map(|n| format!("Moved {} from RAM.", files(n))));
+    lines.extend(left.map(|n| format!("{} stayed in RAM.", files(n))));
+    Some(lines)
+}
+
 pub fn open(secret: &mut String) -> Answer {
     let _busy = Busy::new();
     let line = stdin_line(secret);
@@ -450,7 +472,11 @@ pub fn open(secret: &mut String) -> Answer {
         Ok(out) => out,
         Err(e) => return Answer::Failed(e.to_string()),
     };
-    classify_open_output(out.status, &out.stdout, &out.stderr, state())
+    let answer = classify_open_output(out.status, &out.stdout, &out.stderr, state());
+    if answer == Answer::Right {
+        *NOTICE.lock().unwrap() = moved_lines(&out.stdout);
+    }
+    answer
 }
 
 static SCREEN_LOCKED: AtomicBool = AtomicBool::new(false);
@@ -575,6 +601,22 @@ mod tests {
         let secret = |s: &str| Zeroizing::new(s.to_string());
         let change = Change { current: secret("old one"), new: secret("new one") };
         assert_eq!(two_lines(&change).as_slice(), b"old one\nnew one\n");
+    }
+
+    #[test]
+    fn an_unlock_says_what_left_ram() {
+        assert_eq!(moved_lines(b"Vault open.\n"), None);
+        assert_eq!(
+            moved_lines(b"Vault open.\nMoved 1 RAM capture into ~/captures.\n").unwrap(),
+            ["Vault unlocked", "Moved 1 file from RAM."]
+        );
+        assert_eq!(
+            moved_lines(
+                b"Vault open.\nMoved 12 RAM captures into ~/captures.\nLeft 2 files in RAM: in use.\n"
+            )
+            .unwrap(),
+            ["Vault unlocked", "Moved 12 files from RAM.", "2 files stayed in RAM."]
+        );
     }
 
     #[test]

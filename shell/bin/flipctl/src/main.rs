@@ -8579,6 +8579,13 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
                 window.request_redraw();
                 eprintln!("update         asking to restart the device");
             }
+            if can_show_low_bat && !in_app && dialog.is_none() {
+                if let Some(lines) = cz::vault::take_notice() {
+                    dialog = Some(Dialog { lines, left: "Back", right: "", act: DialogAct::None });
+                    press.cancel();
+                    window.request_redraw();
+                }
+            }
         }
 
         // The Apps list, drawn again once it is the screen: after a rediscovery, or
