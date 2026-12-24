@@ -3,15 +3,16 @@ use std::cell::RefCell;
 use std::path::Path;
 #[cfg(feature = "gui")]
 use std::sync::atomic::{AtomicBool, Ordering};
-#[cfg(feature = "gui")]
-use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::Duration;
 
 use cz_cap::io::{release_as_input, GpioLine, LineMode, Spi};
 use cz_cap::pins::{GPIO_CC1101_POWER_EN, SPI_CAP_PRIMARY, SPI_NFC};
 #[cfg(feature = "gui")]
-use cz_cap::{check_preflight, loot, passive_preflight, ExpectedHardware, StorageMode};
+use cz_cap::{
+    check_preflight, check_preflight_until, loot, passive_preflight, ExpectedHardware, StorageMode,
+    Worker, EXIT_WAIT,
+};
 use cz_cap::{exit_code_for_msg, passive_enabled, spidev_nfc_present, CapSession};
 #[cfg(feature = "gui")]
 use cz_hub::Hub;
@@ -338,15 +339,7 @@ pub fn cli(args: &[String]) -> Option<i32> {
 mod gui {
     use super::*;
 
-    static WORKER: Mutex<Option<(Arc<AtomicBool>, thread::JoinHandle<()>)>> = Mutex::new(None);
-
-    fn stop_worker_blocking() {
-        let active = WORKER.lock().ok().and_then(|mut g| g.take());
-        if let Some((flag, handle)) = active {
-            flag.store(true, Ordering::Relaxed);
-            let _ = handle.join();
-        }
-    }
+    static WORKER: Worker = Worker::new();
 
     struct Inner {
         ui: slint::Weak<AppWindow>,
@@ -356,6 +349,9 @@ mod gui {
         mock_timer: slint::Timer,
         shown_toast: String,
         tick: slint::Timer,
+        /// Counts the workers, so that a late result of an earlier one is not taken for the new.
+        work_no: u32,
+        checking: bool,
     }
 
     thread_local! {
@@ -381,6 +377,15 @@ mod gui {
                 f(i);
                 i.render();
             });
+        });
+    }
+
+    /// `post` for a result of worker `no`, unless another worker took its place.
+    fn post_for(no: u32, f: impl FnOnce(&mut Inner) + Send + 'static) {
+        post(move |i| {
+            if i.work_no == no {
+                f(i);
+            }
         });
     }
 
@@ -415,9 +420,29 @@ mod gui {
             }
         }
 
+        /// Does not wait: the Cap is free when the worker has seen its flag.
         fn stop_worker(&mut self) {
+            self.work_no = self.work_no.wrapping_add(1);
+            self.checking = false;
             self.mock_timer.stop();
-            stop_worker_blocking();
+            WORKER.stop();
+        }
+
+        fn check_cap(&mut self) {
+            self.model.toast = "Checking Cap..".into();
+            if self.checking {
+                return;
+            }
+            self.stop_worker();
+            self.checking = true;
+            let no = self.work_no;
+            WORKER.start(move |stop| {
+                let chk = check_preflight_until(ExpectedHardware::Cc1101Nfc, false, Some(stop));
+                post_for(no, move |i| {
+                    i.checking = false;
+                    i.model.set_preflight(chk);
+                });
+            });
         }
 
         fn run_effects(&mut self, effects: Vec<Effect>) {
@@ -433,13 +458,7 @@ mod gui {
                             let chk = check_preflight(ExpectedHardware::Cc1101Nfc, demo);
                             self.model.set_preflight(chk);
                         } else {
-                            self.model.toast = "Checking Cap..".into();
-                            thread::spawn(move || {
-                                let chk = check_preflight(ExpectedHardware::Cc1101Nfc, false);
-                                post(move |i| {
-                                    i.model.set_preflight(chk);
-                                });
-                            });
+                            self.check_cap();
                         }
                     }
                     Effect::EnterDemo => {
@@ -465,9 +484,9 @@ mod gui {
 
         /// Says why the Cap did not open. The full check powers and probes it, so it runs only
         /// after a failure.
-        fn explain_failure(e: String) {
-            let check = check_preflight(ExpectedHardware::Cc1101Nfc, false);
-            post(move |i| {
+        fn explain_failure(no: u32, stop: &AtomicBool, e: String) {
+            let check = check_preflight_until(ExpectedHardware::Cc1101Nfc, false, Some(stop));
+            post_for(no, move |i| {
                 i.model.polling = false;
                 i.model.emulating = false;
                 i.model.toast = "Cap unavailable".into();
@@ -493,24 +512,23 @@ mod gui {
                 );
                 return;
             }
-            let stop = Arc::new(AtomicBool::new(false));
-            let flag = Arc::clone(&stop);
-            let handle = thread::spawn(move || {
+            let no = self.work_no;
+            WORKER.start(move |stop| {
                 let (mut session, mut st25) = match open_st25_session() {
                     Ok(pair) => pair,
-                    Err(e) => return Self::explain_failure(e),
+                    Err(e) => return Self::explain_failure(no, stop, e),
                 };
                 // The UI also stops this worker in Passive, but the field must not wait for it.
-                while !flag.load(Ordering::Relaxed) && !passive_enabled() {
+                while !stop.load(Ordering::Relaxed) && !passive_enabled() {
                     let tags = st25.poll_all();
                     if let Some(first) = tags.into_iter().next() {
-                        post(move |i| {
+                        post_for(no, move |i| {
                             i.model.record_tag(first);
                         });
                         break;
                     }
                     for _ in 0..5 {
-                        if flag.load(Ordering::Relaxed) {
+                        if stop.load(Ordering::Relaxed) {
                             break;
                         }
                         thread::sleep(Duration::from_millis(40));
@@ -519,9 +537,6 @@ mod gui {
                 drop(st25);
                 session.restore();
             });
-            if let Ok(mut g) = WORKER.lock() {
-                *g = Some((stop, handle));
-            }
         }
 
         fn start_emulate(&mut self, tag: NfcTag) {
@@ -529,12 +544,11 @@ mod gui {
             if self.model.demo {
                 return;
             }
-            let stop = Arc::new(AtomicBool::new(false));
-            let flag = Arc::clone(&stop);
-            let handle = thread::spawn(move || {
+            let no = self.work_no;
+            WORKER.start(move |stop| {
                 let (mut session, mut st25) = match open_st25_session() {
                     Ok(pair) => pair,
-                    Err(e) => return Self::explain_failure(e),
+                    Err(e) => return Self::explain_failure(no, stop, e),
                 };
                 let initial = match tag.protocol {
                     NfcProtocol::NfcA => {
@@ -543,7 +557,7 @@ mod gui {
                         let Some((id7, pt)) = build_pt_a_memory(&tag.uid, atqa, sak) else {
                             drop(st25);
                             session.restore();
-                            post(|i| {
+                            post_for(no, |i| {
                                 i.model.emulating = false;
                                 i.model.toast = "Need 4/7B UID".into();
                             });
@@ -555,7 +569,7 @@ mod gui {
                         let Some(idm) = tag.idm else {
                             drop(st25);
                             session.restore();
-                            post(|i| {
+                            post_for(no, |i| {
                                 i.model.emulating = false;
                                 i.model.toast = "Missing FeliCa ID".into();
                             });
@@ -567,18 +581,18 @@ mod gui {
                     _ => {
                         drop(st25);
                         session.restore();
-                        post(|i| {
+                        post_for(no, |i| {
                             i.model.emulating = false;
                             i.model.toast = "NFC-A/F only".into();
                         });
                         return;
                     }
                 };
-                post(move |i| i.model.reader_field = initial);
-                while !flag.load(Ordering::Relaxed) && !passive_enabled() {
+                post_for(no, move |i| i.model.reader_field = initial);
+                while !stop.load(Ordering::Relaxed) && !passive_enabled() {
                     let st = st25.poll_listen_status();
                     if st.field_changed || st.activated {
-                        post(move |i| {
+                        post_for(no, move |i| {
                             i.model.reader_field = st.field_present;
                             if st.activated {
                                 i.model.activations += 1;
@@ -591,9 +605,6 @@ mod gui {
                 drop(st25);
                 session.restore();
             });
-            if let Ok(mut g) = WORKER.lock() {
-                *g = Some((stop, handle));
-            }
         }
 
         fn save_tag(&mut self, tag: &NfcTag) {
@@ -681,6 +692,8 @@ mod gui {
                     mock_timer: slint::Timer::default(),
                     shown_toast: String::new(),
                     tick: slint::Timer::default(),
+                    work_no: 0,
+                    checking: false,
                 });
             });
 
@@ -728,6 +741,7 @@ mod gui {
     impl Drop for App {
         fn drop(&mut self) {
             with(Inner::stop_worker);
+            WORKER.finish(EXIT_WAIT);
             INNER.with(|c| {
                 if let Ok(mut g) = c.try_borrow_mut() {
                     *g = None;
@@ -740,7 +754,7 @@ mod gui {
         cz_kit::init_backend_env();
         cz_kit::shutdown::install();
         cz_kit::shutdown::on_exit(|| {
-            stop_worker_blocking();
+            WORKER.finish(EXIT_WAIT);
             cz_cap::emergency_teardown();
         });
         let app = App::new()?;
