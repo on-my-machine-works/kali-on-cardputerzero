@@ -219,7 +219,8 @@ const _: () = assert!(MAX_COLS <= u128::BITS as usize);
 const CSI_MAX: usize = 256; // not-a-panel-dimension
 const DCS_HEAD_MAX: usize = 32;
 const TCAP_MAX: usize = 512;
-const OSC_MAX: usize = 159;
+/// A long OSC 8 link or a path fits. A longer OSC is dropped whole.
+const OSC_MAX: usize = 4096;
 const TITLE_MAX: usize = 47;
 const PREVIEW_MAX: usize = 35;
 
@@ -285,6 +286,8 @@ pub struct Term {
     state: State,
     csi: Vec<u8>,
     osc: Vec<u8>,
+    /// The OSC is longer than `OSC_MAX`. Part of one must not run.
+    osc_overflowed: bool,
     /// OSC ended with BEL, so the reply ends with BEL too.
     osc_bel: bool,
     pub title: String,
@@ -357,7 +360,8 @@ impl Term {
             shift_out: false,
             state: State::Ground,
             csi: Vec::with_capacity(CSI_MAX),
-            osc: Vec::with_capacity(OSC_MAX),
+            osc: Vec::new(),
+            osc_overflowed: false,
             osc_bel: false,
             title: String::new(),
             last_cp: 0,
@@ -1244,9 +1248,16 @@ impl Term {
 
     fn exec_osc(&mut self) {
         let osc = std::mem::take(&mut self.osc);
-        self.exec_osc_bytes(&osc);
+        if !std::mem::take(&mut self.osc_overflowed) {
+            self.exec_osc_bytes(&osc);
+        }
         self.osc = osc;
         self.osc.clear();
+    }
+
+    fn drop_osc(&mut self) {
+        self.osc.clear();
+        self.osc_overflowed = false;
     }
 
     fn color_reply(&mut self, what: &str, rgb: [u8; 3]) {
@@ -1756,7 +1767,7 @@ impl Term {
             }
             b']' => {
                 self.state = State::Osc;
-                self.osc.clear();
+                self.drop_osc();
             }
             b'P' => {
                 self.state = State::DcsEntry;
@@ -1854,6 +1865,7 @@ impl Term {
     /// CAN or SUB in an OSC or another string: it does nothing.
     fn cancel_str(&mut self) {
         self.state = State::Ground;
+        self.drop_osc();
         self.sixel = None;
         // Image data can be megabytes.
         self.str_buf = Vec::new();
@@ -1985,7 +1997,10 @@ impl Term {
                     self.state = State::Ground;
                 } else if b == 0x1B {
                     self.state = State::OscEsc;
-                } else if self.osc.len() < OSC_MAX {
+                } else if self.osc.len() >= OSC_MAX {
+                    self.osc_overflowed = true;
+                    self.osc = Vec::new();
+                } else if !self.osc_overflowed {
                     self.osc.push(b);
                 }
                 return;
@@ -1998,6 +2013,7 @@ impl Term {
                     return;
                 }
                 // Any other escape ends an OSC that was cut off. Half a command must not run.
+                self.drop_osc();
                 self.state = State::Esc;
             }
             State::Str => {

@@ -1397,6 +1397,68 @@ fn an_escape_sequence_ends_an_unclosed_osc() {
     assert_eq!((text(&t, 1), text(&t, 2)), ("hello".into(), "world".into()));
 }
 
+/// An OSC of 512 bytes runs whole. Each of them needs its end: the title has its text there,
+/// the query its last colour, and a link must not leave its end on the screen.
+#[test]
+fn a_long_osc_runs_whole() {
+    let padded = |start: &str, end: &str| {
+        let fill = "é".repeat((512 - start.len() - end.len()) / 2);
+        format!("{start}{fill}{end}")
+    };
+    for end in ["\x07", "\x1b\\"] {
+        let mut t = Term::new(53, 12);
+        t.feed(format!("\x1b]{}{end}", padded("0;", "the end.")).as_bytes());
+        assert_eq!(t.title, "the end.");
+        let link = padded("8;;https://10.55.0.1/", "/a.");
+        t.feed(format!("\x1b]{link}{end}link\x1b]8;;{end}").as_bytes());
+        assert_eq!((text(&t, 0), t.title.as_str()), ("link".into(), "the end."));
+        let query = format!("4;{}7;?", "1;x;".repeat(127));
+        t.feed(format!("\x1b]{query}{end}").as_bytes());
+        assert_eq!(query.len(), 513);
+        assert!(t.replies.starts_with(b"\x1b]4;7;rgb:"), "{:?}", t.replies.escape_ascii());
+    }
+}
+
+/// An OSC past the limit does nothing at all, however it ends. Its start alone would be another
+/// command: another title, exit code or answer. The one that comes next runs.
+#[test]
+fn an_osc_past_the_limit_is_dropped_whole() {
+    let fits = 4096;
+    for end in ["\x07", "\x1b\\", "\x18", "\x1a", "\x1b\x18"] {
+        let mut t = Term::new(53, 12);
+        t.feed(b"\x1b]0;old\x07\x1b]133;A\x07$ \x1b]133;B\x07ls\r\n\x1b]133;C\x07");
+        let before = snapshot(&t);
+        for start in ["0;new", "2;new", "8;;http://10.55.0.1/", "133;D;1;", "4;1;?;", "11;?;"] {
+            for len in [fits + 1, 3 * fits] {
+                let fill = "x".repeat(len - start.len());
+                t.feed(format!("\x1b]{start}{fill}{end}").as_bytes());
+                assert_eq!((snapshot(&t), t.title.as_str()), (before.clone(), "old"), "{start}");
+                assert_eq!(t.cmds[0].state, CmdState::Running, "{start}");
+                assert!(t.replies.is_empty(), "{start}");
+            }
+        }
+        t.feed(b"\x1b]0;new\x07ok");
+        assert_eq!((t.title.as_str(), text(&t, 1)), ("new", "ok".into()), "{end:?}");
+    }
+    // One that is as long as the limit runs.
+    let mut t = Term::new(53, 12);
+    t.feed(format!("\x1b]0;{}end\x07", "é".repeat((fits - 5) / 2)).as_bytes());
+    assert_eq!(t.title, "end");
+}
+
+/// ECMA-48 8.3.89 again, for an OSC that is past the limit: the sequence that ends it runs, and
+/// so does an OSC that starts there.
+#[test]
+fn an_escape_sequence_ends_an_osc_past_the_limit() {
+    let long = format!("\x1b]0;{}", "x".repeat(5000));
+    let mut t = Term::new(53, 12);
+    t.feed(format!("{long}\x1b[3;5Hhello").as_bytes());
+    assert_eq!((text(&t, 2), t.title.as_str()), ("    hello".into(), ""));
+    t.feed(format!("{long}\x1b]0;next\x07").as_bytes());
+    assert_eq!(t.title, "next");
+    assert!((0..12).all(|r| !text(&t, r).contains('x')), "{}", snapshot(&t));
+}
+
 /// ECMA-48 8.3.27 and 8.3.143: the same for the other strings, which do get it right.
 #[test]
 fn an_escape_sequence_ends_the_other_strings() {
