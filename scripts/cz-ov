@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# cz-ov — CardputerZero-tuned `ov` section & 2D table pager wrapper
+# cz-ov - CardputerZero-tuned `ov` section & 2D table pager wrapper
 #
 # Profiles:
 #   cz-ov --cli     Section-aware CLI output (^[^[:space:]], sticky section header)
@@ -12,7 +12,7 @@
 
 set -euo pipefail
 
-OV_BIN="/usr/bin/ov"
+OV_BIN="${CZ_OV_BIN:-/usr/bin/ov}"
 if [[ ! -x "$OV_BIN" ]]; then
     OV_BIN="$(command -v ov 2>/dev/null || true)"
 fi
@@ -22,7 +22,15 @@ fi
 
 CFG_ARGS=()
 USER_CFG="${XDG_CONFIG_HOME:-${HOME:-/root}/.config}/ov/config.yaml"
-SYS_CFG="${CZ_OV_CONFIG:-/etc/czctl/ov-config.yaml}"
+SYS_ROOT="${CZ_OV_ROOT:-}"
+SYS_ROOT="${SYS_ROOT%/}"
+if [[ -n "${CZ_OV_CONFIG:-}" ]]; then
+    SYS_CFG="$CZ_OV_CONFIG"
+elif [[ -f "${SYS_ROOT}/usr/share/czctl/ov/config.yaml" ]]; then
+    SYS_CFG="${SYS_ROOT}/usr/share/czctl/ov/config.yaml"
+else
+    SYS_CFG="${SYS_ROOT}/etc/czctl/ov-config.yaml"
+fi
 if [[ ! -f "$USER_CFG" && -f "$SYS_CFG" ]]; then
     CFG_ARGS=(--config "$SYS_CFG")
 fi

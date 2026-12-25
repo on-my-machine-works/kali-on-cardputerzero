@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# cz-desktop-session — Launch Kali Cyberdeck Sway Wayland session on CardputerZero
+# cz-desktop-session - Launch Kali Cyberdeck Sway Wayland session on CardputerZero
 #
 # - Strictly binds DRM output to `vc4` HDMI (`platform-soc:gpu-card`), never touching
 #   the internal 320x170 SPI ST7789v3 panel (`/dev/dri/cardputer-zero-internal`).
@@ -10,9 +10,10 @@
 set -euo pipefail
 export PATH="/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:/usr/games"
 
+uid="$(id -u)"
 export HOME="${HOME:-/home/kali}"
 export USER="${USER:-kali}"
-export XDG_RUNTIME_DIR="${XDG_RUNTIME_DIR:-/run/user/1000}"
+export XDG_RUNTIME_DIR="${XDG_RUNTIME_DIR:-/run/user/$uid}"
 export XDG_CURRENT_DESKTOP=sway
 export XDG_SESSION_TYPE=wayland
 export WLR_RENDERER=pixman
@@ -78,13 +79,44 @@ if [[ -r /etc/default/keyboard ]]; then
     [[ -n "${XKBOPTIONS:-}" ]] && export XKB_DEFAULT_OPTIONS="$XKBOPTIONS"
 fi
 
-rm -f "$XDG_RUNTIME_DIR/cz-desktop-sway.sock" "$XDG_RUNTIME_DIR/cz-desktop-env"
-unset WAYLAND_DISPLAY WAYLAND_SOCKET DISPLAY SWAYSOCK
-
-sway_cfg="/etc/czctl/desktop/sway-config"
-if [[ ! -x /usr/bin/Xwayland ]]; then
-    sway_cfg="$XDG_RUNTIME_DIR/cz-desktop-sway-config"
-    sed 's/^xwayland enable$/xwayland disable/' /etc/czctl/desktop/sway-config > "$sway_cfg"
+ctl_bin="${CZ_DESKTOP_CTL_BIN:-/usr/bin/cz-desktop-ctl}"
+[[ -x "$ctl_bin" ]] || ctl_bin="$(cd "$(dirname "${BASH_SOURCE[0]:-$0}")" && pwd)/cz-desktop-ctl"
+if [[ -x "$ctl_bin" ]]; then
+    "$ctl_bin" ensure-xdg || true
 fi
 
-exec /usr/bin/sway -c "$sway_cfg"
+rm -f "$XDG_RUNTIME_DIR/cz-desktop-sway.sock" \
+      "$XDG_RUNTIME_DIR/cz-desktop-env" \
+      "$XDG_RUNTIME_DIR/cz-desktop-sway-config"
+unset WAYLAND_DISPLAY WAYLAND_SOCKET DISPLAY SWAYSOCK
+
+runtime_dir="${CZ_SWAY_RUNTIME_DIR:-/run/user/${uid}}"
+if [[ ! -d "$runtime_dir" || ! -w "$runtime_dir" ]]; then
+    runtime_dir="$XDG_RUNTIME_DIR"
+    mkdir -p "$runtime_dir" 2>/dev/null || true
+fi
+rm -f "$runtime_dir"/cz-sway-runtime-*.conf
+runtime_conf="$runtime_dir/cz-sway-runtime-${uid}.conf"
+xwayland_bin="${CZ_XWAYLAND_BIN:-/usr/bin/Xwayland}"
+if [[ -x "$xwayland_bin" ]] || { [[ -z "${CZ_XWAYLAND_BIN:-}" ]] && command -v Xwayland >/dev/null 2>&1; }; then
+    printf '# Xwayland available\n' > "$runtime_conf"
+else
+    printf 'xwayland disable\n' > "$runtime_conf"
+fi
+
+sway_bin="${CZ_SWAY_BIN:-/usr/bin/sway}"
+user_sway_cfg="${XDG_CONFIG_HOME:-$HOME/.config}/sway/config"
+if [[ -f "$user_sway_cfg" ]]; then
+    exec "$sway_bin"
+elif [[ -f /usr/share/czctl/desktop/sway-config ]]; then
+    exec "$sway_bin" -c /usr/share/czctl/desktop/sway-config
+elif [[ -f /etc/czctl/desktop/sway-config ]]; then
+    legacy_cfg="/etc/czctl/desktop/sway-config"
+    if [[ ! -x /usr/bin/Xwayland ]] && ! command -v Xwayland >/dev/null 2>&1; then
+        legacy_cfg="$XDG_RUNTIME_DIR/cz-desktop-sway-config"
+        sed 's/^xwayland enable$/xwayland disable/' /etc/czctl/desktop/sway-config > "$legacy_cfg"
+    fi
+    exec "$sway_bin" -c "$legacy_cfg"
+else
+    exec "$sway_bin"
+fi

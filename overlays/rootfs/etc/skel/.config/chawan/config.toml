@@ -4,7 +4,7 @@
 # starts. For all options, see:
 #   man cha-config
 #
-# Defaults: /etc/czctl/chawan/config.toml
+# Defaults: /usr/share/czctl/chawan/base.toml
 # Your copy: ~/.config/chawan/config.toml
 # To reset, delete your copy. The browser
 # copies the defaults again at the next
@@ -28,7 +28,7 @@ images = true
 
 [external]
 # cz-search sends web searches to the
-# engine that you choose in the Flipper UI:
+# engine that you choose in the handheld UI:
 # Web Browser > Search Engine.
 cgi-dir = [
   "$CHA_DIR/cgi-bin",

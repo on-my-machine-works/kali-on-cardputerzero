@@ -1,23 +1,29 @@
 #!/bin/sh
-# cz-browser — Chawan, the text web browser, with the CardputerZero settings.
+# cz-browser - Chawan, the text web browser, with the CardputerZero settings.
 #
 #   cz-browser [cha options] [URL...]   open Chawan (the start page when no URL is given)
 #   cz-browser --bookmarks              the bookmarks
 #   cz-browser --settings               edit the Chawan settings
 #
-# On first use it copies /etc/czctl/chawan/config.toml to ~/.config/chawan/, so the
+# On first use it copies /usr/share/czctl/chawan/base.toml to ~/.config/chawan/, so the
 # settings are the user's own file, and makes an empty bookmark file. While Chawan is in front, cz-term's soft keys
 # (^F4..^F7) are Back, URL, Links and Search. Searches go through cz-search
-# (/usr/lib/czctl/chawan/cgi-bin), to the engine chosen in the Flipper UI.
+# (/usr/lib/czctl/chawan/cgi-bin), to the engine chosen in the handheld UI.
 
 conf_dir="${XDG_CONFIG_HOME:-$HOME/.config}/chawan"
 if [ -r /run/cz-tunnel/proxy.env ]; then
     # shellcheck source=/dev/null
     . /run/cz-tunnel/proxy.env
 fi
+sys_root="${CZ_CHAWAN_ROOT:-}"
+sys_root="${sys_root%/}"
+base_conf="${CZ_CHAWAN_BASE_CONFIG:-${sys_root}/usr/share/czctl/chawan/base.toml}"
+if [ ! -f "$base_conf" ] && [ -f "${sys_root}/etc/czctl/chawan/config.toml" ]; then
+    base_conf="${sys_root}/etc/czctl/chawan/config.toml"
+fi
 if [ -z "${CHA_DIR:-}" ] && [ ! -f "$conf_dir/config.toml" ] \
-    && [ ! -f "$HOME/.chawan/config.toml" ] && [ -f /etc/czctl/chawan/config.toml ]; then
-    mkdir -p "$conf_dir" && cp /etc/czctl/chawan/config.toml "$conf_dir/config.toml"
+    && [ ! -f "$HOME/.chawan/config.toml" ] && [ -f "$base_conf" ]; then
+    mkdir -p "$conf_dir" && cp "$base_conf" "$conf_dir/config.toml"
 fi
 
 # An empty bookmark file, as Chawan makes it, with one section: with no section,

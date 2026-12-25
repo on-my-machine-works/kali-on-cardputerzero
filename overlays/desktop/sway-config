@@ -1,5 +1,5 @@
 # ==============================================================================
-# Kali Linux Cyberdeck Edition — Sway Wayland Desktop Config (CardputerZero)
+# Kali Linux Cyberdeck Edition - Sway Wayland Desktop Config (CardputerZero)
 # ==============================================================================
 # Designed for BOTH:
 #   - Built-in 46-key CardputerZero thumbpad (via `Alt` / Mod1)
@@ -41,8 +41,10 @@ input "*gpio_ir*" events disabled
 input "7531:261:czctl-desktop-hid" xkb_layout us
 input "type:pointer" accel_profile adaptive
 
-# Enable lazy Xwayland (0 MiB RAM until an X11-only GUI tool is launched)
+# Enable lazy Xwayland (0 MiB RAM until an X11-only GUI tool is launched).
+# cz-desktop-session writes xwayland disable to its runtime drop-in when Xwayland is absent.
 xwayland enable
+include /run/user/*/cz-sway-runtime-*.conf
 
 floating_modifier Mod1 normal
 
@@ -154,7 +156,7 @@ bindsym XF86AudioMute        exec wpctl set-mute @DEFAULT_AUDIO_SINK@ toggle
 bindsym Mod1+Shift+r         reload
 
 # ─── Kali Cyberdeck Top Bar (Clickable + Live Telemetry) ─────────────────────
-bar {
+bar bar-0 {
     position top
     height 26
     font pango:DejaVu Sans Mono 9.5

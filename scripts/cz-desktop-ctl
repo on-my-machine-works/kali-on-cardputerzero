@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# cz-desktop-ctl — Unified helper for Kali Sway Wayland Desktop, Audio Sink & VNC
+# cz-desktop-ctl - Unified helper for Kali Sway Wayland Desktop, Audio Sink & VNC
 set -euo pipefail
 export PATH="/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:/usr/games"
 
@@ -16,6 +16,302 @@ VNC_RUN_DIR="/run/user/1000"
 VNC_APPLIED="$VNC_RUN_DIR/cz-desktop-vnc.mode"
 # Left by czctl while a Web KVM Desktop tab is open.
 WEB_FLAG="$XDG_RUNTIME_DIR/cz-desktop-web"
+
+STOCK_SWAY_SHA256=(
+    "9d46edd545637699bee3360e493336a2b0737d2bb9037f8cb4a9b7f0508192b9"
+    "f0e171fd088bebca1cdd033e8c8021f3aa55bca782413a66ca8785309007a13f"
+    "fa094f6dc67c1ed7f439d1c744b5a8b5cf277bfc55ad838e535a541156b9f3b4"
+    "e7a49a9c8578e4eeb8cd15b4ae4bc1fb2c04c77ddb912a68ef60af5fc16c3dd4"
+    "adc04943438a7796e2bfced08d4e82c8c8d7ea1918f65a48d655835e00a924a3"
+    "ce35ae9fcfd8e26fa656906b3ecfba13beaa14918bc5e874d4220412e38edff4"
+)
+STOCK_FOOT_SHA256=(
+    "4cb5d2e061466f4ae1ebe9d3d0bcd3b6ae038967345831df3b81c8a9585b10db"
+    "e577bd13ffb6e79685e925db88e5aeae301a95bbedc0f7c572fd079ff94668ea"
+)
+STOCK_FUZZEL_SHA256=(
+    "a441c609621f9a4b63f720453465ee53b1aae87a1f9633879be51a663416d93e"
+    "aca6d5f461c09ec3c91981a3d6f659029fa68baf172200c361c186c2f20dc4be"
+)
+STOCK_CHAWAN_SHA256=(
+    "8b359723b5716eb3c7fdd65937db583a1b95ac3a4a5dede774e45bf033b67b71"
+    "8b17512ece0b19bf8080667665284f42af16ac5a893efd837e1d63ccfacd756c"
+)
+
+file_sha256() {
+    local sha _rest
+    read -r sha _rest < <(sha256sum "$1")
+    printf '%s' "$sha"
+}
+
+hash_in_list() {
+    local needle="$1" h
+    shift
+    for h in "$@"; do
+        [[ "$h" == "$needle" ]] && return 0
+    done
+    return 1
+}
+
+ensure_dir_targeted() {
+    local d="$1" owner="$2"
+    if [[ ! -d "$d" ]]; then
+        mkdir -p "$d"
+        chmod 0755 "$d" 2>/dev/null || true
+        if [[ -n "$owner" && "$(id -u)" -eq 0 ]]; then
+            chown "$owner" "$d"
+        fi
+    fi
+}
+
+copy_file_targeted() {
+    local src="$1" dest="$2" owner="$3"
+    local tmp="${dest}.tmp.$$"
+    cp "$src" "$tmp"
+    chmod 0644 "$tmp"
+    if [[ -n "$owner" && "$(id -u)" -eq 0 ]]; then
+        chown "$owner" "$tmp"
+    fi
+    mv -f "$tmp" "$dest"
+}
+
+write_xdg_stub() {
+    local kind="$1" skel_src="$2" dest="$3" owner="$4"
+    local tmp="${dest}.tmp.$$"
+    if [[ -f "$skel_src" ]]; then
+        cp "$skel_src" "$tmp"
+    else
+        case "$kind" in
+            sway)
+                cat > "$tmp" <<'EOF'
+# Kali Cyberdeck Sway user configuration.
+# Base defaults live in /usr/share/czctl/desktop/sway-config.
+# Add overrides below or drop *.conf files into ~/.config/sway/config.d/
+# (target `bar bar-0 { ... }` to customize the top bar without adding a second bar).
+
+include /usr/share/czctl/desktop/sway-config
+include ~/.config/sway/config.d/*.conf
+EOF
+                ;;
+            foot)
+                cat > "$tmp" <<'EOF'
+# Kali Cyberdeck foot terminal user configuration.
+# Base defaults live in /usr/share/czctl/desktop/foot.ini.
+# Add [main], [colors-dark], [key-bindings], etc. sections below to override defaults.
+
+include=/usr/share/czctl/desktop/foot.ini
+EOF
+                ;;
+            fuzzel)
+                cat > "$tmp" <<'EOF'
+# Kali Cyberdeck fuzzel launcher user configuration.
+# Base defaults live in /usr/share/czctl/desktop/fuzzel.ini.
+# Add [main], [colors], [border], etc. sections below to override defaults.
+
+include=/usr/share/czctl/desktop/fuzzel.ini
+EOF
+                ;;
+        esac
+    fi
+    chmod 0644 "$tmp"
+    if [[ -n "$owner" && "$(id -u)" -eq 0 ]]; then
+        chown "$owner" "$tmp"
+    fi
+    mv -f "$tmp" "$dest"
+}
+
+migrate_legacy_desktop_file() {
+    local kind="$1" src="$2" dest="$3" owner="$4"
+    local tmp="${dest}.tmp.$$"
+    sed \
+        -e 's| -c /etc/czctl/desktop/foot\.ini||g' \
+        -e 's| --config=/etc/czctl/desktop/fuzzel\.ini||g' \
+        -e 's|/etc/czctl/desktop/|/usr/share/czctl/desktop/|g' \
+        "$src" > "$tmp"
+    if [[ "$kind" == "sway" ]] && grep -q '^xwayland enable$' "$tmp" \
+       && ! grep -q 'cz-sway-runtime-' "$tmp"; then
+        sed -i '/^xwayland enable$/a include /run/user/*/cz-sway-runtime-*.conf' "$tmp"
+    fi
+    chmod 0644 "$tmp"
+    if [[ -n "$owner" && "$(id -u)" -eq 0 ]]; then
+        chown "$owner" "$tmp"
+    fi
+    mv -f "$tmp" "$dest"
+}
+
+ensure_xdg() {
+    local opt_root="/" opt_user="" explicit_root=0 explicit_user=0 reset_mode=0
+    while (($# > 0)); do
+        case "$1" in
+            --root)
+                [[ $# -ge 2 ]] || { echo "cz-desktop-ctl ensure-xdg: --root requires a directory" >&2; return 2; }
+                opt_root="$2"
+                explicit_root=1
+                shift 2
+                ;;
+            --root=*)
+                opt_root="${1#--root=}"
+                explicit_root=1
+                shift
+                ;;
+            --user)
+                [[ $# -ge 2 ]] || { echo "cz-desktop-ctl ensure-xdg: --user requires a username" >&2; return 2; }
+                opt_user="$2"
+                explicit_user=1
+                shift 2
+                ;;
+            --user=*)
+                opt_user="${1#--user=}"
+                explicit_user=1
+                shift
+                ;;
+            --reset)
+                reset_mode=1
+                shift
+                ;;
+            *)
+                echo "Usage: cz-desktop-ctl ensure-xdg [--root DIR] [--user USER] [--reset]" >&2
+                return 2
+                ;;
+        esac
+    done
+
+    local root_prefix="${opt_root%/}"
+    local target_user="" target_home="" target_cfg_home="" target_owner=""
+    if (( explicit_root || explicit_user )) || [[ "$(id -u)" -eq 0 ]]; then
+        target_user="${opt_user:-kali}"
+        local pw_line="" pw_uid="" pw_gid="" pw_home=""
+        if [[ -r "${root_prefix}/etc/passwd" ]]; then
+            pw_line="$(awk -F: -v u="$target_user" '$1 == u { printf "%s:%s:%s", $3, $4, $6; exit }' "${root_prefix}/etc/passwd")"
+            if [[ -n "$pw_line" ]]; then
+                IFS=':' read -r pw_uid pw_gid pw_home <<<"$pw_line"
+            fi
+        fi
+        if [[ -n "$pw_home" ]]; then
+            target_home="${root_prefix}${pw_home}"
+        elif [[ "$target_user" == "root" ]]; then
+            target_home="${root_prefix}/root"
+        else
+            target_home="${root_prefix}/home/${target_user}"
+        fi
+        target_cfg_home="${target_home}/.config"
+
+        if [[ -n "$pw_uid" && -n "$pw_gid" ]]; then
+            target_owner="${pw_uid}:${pw_gid}"
+        elif [[ -d "$target_home" ]]; then
+            target_owner="$(stat -c '%u:%g' "$target_home" 2>/dev/null || true)"
+        elif (( ! explicit_root )) && id -u "$target_user" >/dev/null 2>&1; then
+            target_owner="$(id -u "$target_user"):$(id -g "$target_user")"
+        elif [[ "$target_user" == "kali" ]]; then
+            target_owner="1000:1000"
+        fi
+        mkdir -p "$(dirname "$target_home")"
+    else
+        target_home="${HOME:-/home/${USER:-kali}}"
+        target_cfg_home="${XDG_CONFIG_HOME:-${target_home}/.config}"
+    fi
+
+    local skel_cfg="${root_prefix}/etc/skel/.config"
+    local chawan_base="${root_prefix}/usr/share/czctl/chawan/base.toml"
+    local chawan_skel="${skel_cfg}/chawan/config.toml"
+    local chawan_seed="$chawan_base"
+    if (( reset_mode )) && [[ -f "$chawan_skel" ]]; then
+        chawan_seed="$chawan_skel"
+    elif [[ ! -f "$chawan_seed" && -f "$chawan_skel" ]]; then
+        chawan_seed="$chawan_skel"
+    fi
+
+    if (( reset_mode )); then
+        ensure_dir_targeted "$target_home" "$target_owner"
+        ensure_dir_targeted "$target_cfg_home" "$target_owner"
+        ensure_dir_targeted "$target_cfg_home/sway" "$target_owner"
+        ensure_dir_targeted "$target_cfg_home/foot" "$target_owner"
+        ensure_dir_targeted "$target_cfg_home/fuzzel" "$target_owner"
+        write_xdg_stub "sway" "$skel_cfg/sway/config" "$target_cfg_home/sway/config" "$target_owner"
+        write_xdg_stub "foot" "$skel_cfg/foot/foot.ini" "$target_cfg_home/foot/foot.ini" "$target_owner"
+        write_xdg_stub "fuzzel" "$skel_cfg/fuzzel/fuzzel.ini" "$target_cfg_home/fuzzel/fuzzel.ini" "$target_owner"
+        if [[ -f "$chawan_seed" ]]; then
+            ensure_dir_targeted "$target_cfg_home/chawan" "$target_owner"
+            copy_file_targeted "$chawan_seed" "$target_cfg_home/chawan/config.toml" "$target_owner"
+        fi
+        return 0
+    fi
+
+    local kind rel legacy_name dest legacy skel legacy_sha
+    for kind in sway foot fuzzel; do
+        local -a stock_hashes=()
+        case "$kind" in
+            sway)
+                rel="sway/config"
+                legacy_name="sway-config"
+                stock_hashes=("${STOCK_SWAY_SHA256[@]}")
+                ;;
+            foot)
+                rel="foot/foot.ini"
+                legacy_name="foot.ini"
+                stock_hashes=("${STOCK_FOOT_SHA256[@]}")
+                ;;
+            fuzzel)
+                rel="fuzzel/fuzzel.ini"
+                legacy_name="fuzzel.ini"
+                stock_hashes=("${STOCK_FUZZEL_SHA256[@]}")
+                ;;
+        esac
+        dest="${target_cfg_home}/${rel}"
+        legacy="${root_prefix}/etc/czctl/desktop/${legacy_name}"
+        skel="${skel_cfg}/${rel}"
+        if [[ ! -f "$dest" && ! -L "$dest" ]]; then
+            ensure_dir_targeted "$target_home" "$target_owner"
+            ensure_dir_targeted "$target_cfg_home" "$target_owner"
+            ensure_dir_targeted "$(dirname "$dest")" "$target_owner"
+            if [[ -f "$legacy" ]]; then
+                legacy_sha="$(file_sha256 "$legacy")"
+                if ! hash_in_list "$legacy_sha" "${stock_hashes[@]}"; then
+                    migrate_legacy_desktop_file "$kind" "$legacy" "$dest" "$target_owner"
+                else
+                    write_xdg_stub "$kind" "$skel" "$dest" "$target_owner"
+                fi
+            else
+                write_xdg_stub "$kind" "$skel" "$dest" "$target_owner"
+            fi
+        fi
+    done
+
+    local chawan_dest="${target_cfg_home}/chawan/config.toml"
+    local chawan_legacy="${root_prefix}/etc/czctl/chawan/config.toml"
+    if [[ -f "$chawan_dest" ]]; then
+        if [[ -f "$chawan_seed" ]] && hash_in_list "$(file_sha256 "$chawan_dest")" "${STOCK_CHAWAN_SHA256[@]}"; then
+            copy_file_targeted "$chawan_seed" "$chawan_dest" "$target_owner"
+        fi
+    elif [[ ! -L "$chawan_dest" && ! -f "${target_home}/.chawan/config.toml" ]]; then
+        if [[ -f "$chawan_legacy" ]] && ! hash_in_list "$(file_sha256 "$chawan_legacy")" "${STOCK_CHAWAN_SHA256[@]}"; then
+            ensure_dir_targeted "$target_home" "$target_owner"
+            ensure_dir_targeted "$target_cfg_home" "$target_owner"
+            ensure_dir_targeted "$target_cfg_home/chawan" "$target_owner"
+            copy_file_targeted "$chawan_legacy" "$chawan_dest" "$target_owner"
+        elif [[ -f "$chawan_seed" ]]; then
+            ensure_dir_targeted "$target_home" "$target_owner"
+            ensure_dir_targeted "$target_cfg_home" "$target_owner"
+            ensure_dir_targeted "$target_cfg_home/chawan" "$target_owner"
+            copy_file_targeted "$chawan_seed" "$chawan_dest" "$target_owner"
+        fi
+    fi
+
+    if [[ "$(id -u)" -eq 0 ]] || (( explicit_root )); then
+        rm -f \
+            "${root_prefix}/etc/czctl/desktop/sway-config" \
+            "${root_prefix}/etc/czctl/desktop/foot.ini" \
+            "${root_prefix}/etc/czctl/desktop/fuzzel.ini" \
+            "${root_prefix}/etc/czctl/chawan/config.toml" \
+            "${root_prefix}/etc/czctl/ov-config.yaml" \
+            "${root_prefix}/etc/czctl/tealdeer/config.toml"
+        rmdir \
+            "${root_prefix}/etc/czctl/desktop" \
+            "${root_prefix}/etc/czctl/chawan" \
+            "${root_prefix}/etc/czctl/tealdeer" \
+            "${root_prefix}/etc/czctl" 2>/dev/null || true
+    fi
+}
 
 load_desktop_env() {
     export HOME="/home/kali"
@@ -157,7 +453,7 @@ apply_vnc_mode() {
 }
 
 find_sink_ids() {
-    # Output format: "<es_id>|<hdmi_id>|<default_name>" (pure POSIX awk — no python3 fork)
+    # Output format: "<es_id>|<hdmi_id>|<default_name>" (pure POSIX awk - no python3 fork)
     run_as_kali env XDG_RUNTIME_DIR=/run/user/1000 wpctl status 2>/dev/null | awk '
         /Sinks:/ { in_sinks = 1; next }
         in_sinks && /(Sources:|Filters:|Streams:|Video)/ { exit }
@@ -194,6 +490,10 @@ cmd="${1:-status}"
 shift || true
 
 case "$cmd" in
+    ensure-xdg)
+        ensure_xdg "$@"
+        ;;
+
     on-ready)
         if [[ -n "${SWAYSOCK:-}" && -S "${SWAYSOCK:-}" ]]; then
             ln -sfn "$SWAYSOCK" "$SOCK_LINK"
@@ -217,8 +517,7 @@ case "$cmd" in
 
     launch-term)
         if command -v foot >/dev/null 2>&1; then
-            sway_exec exec "/usr/bin/foot -c /etc/czctl/desktop/foot.ini" || \
-                exec /usr/bin/foot -c /etc/czctl/desktop/foot.ini
+            sway_exec exec "/usr/bin/foot" || exec /usr/bin/foot
         else
             sway_exec exec "/usr/bin/qterminal" || exec /usr/bin/qterminal
         fi
@@ -228,8 +527,7 @@ case "$cmd" in
         if pgrep -u kali -x fuzzel >/dev/null 2>&1; then
             pkill -u kali -x fuzzel || true
         elif command -v fuzzel >/dev/null 2>&1; then
-            sway_exec exec "/usr/bin/fuzzel --config=/etc/czctl/desktop/fuzzel.ini" || \
-                exec /usr/bin/fuzzel --config=/etc/czctl/desktop/fuzzel.ini
+            sway_exec exec "/usr/bin/fuzzel" || exec /usr/bin/fuzzel
         elif [[ -x /usr/bin/cz-desktop-deps ]]; then
             sudo -n systemctl --no-block start cz-desktop-deps.service 2>/dev/null || true
             sway_exec exec "/usr/bin/qterminal" || true
@@ -253,8 +551,7 @@ case "$cmd" in
             # The editor from Settings > Input & Editor > Text Editor; with no choice, the system one.
             ed=editor
             [ ! -r "$HOME/.selected_editor" ] || ed=sensible-editor
-            sway_exec exec "/usr/bin/foot -c /etc/czctl/desktop/foot.ini $ed" || \
-                exec /usr/bin/foot -c /etc/czctl/desktop/foot.ini "$ed"
+            sway_exec exec "/usr/bin/foot $ed" || exec /usr/bin/foot "$ed"
         fi
         ;;
 
@@ -412,7 +709,7 @@ case "$cmd" in
         ;;
 
     *)
-        echo "Usage: cz-desktop-ctl {status|on-ready|launch-term|launch-menu|launch-browser|launch-tutorial|screenshot|audio-status|audio-toggle|vnc|sway}" >&2
+        echo "Usage: cz-desktop-ctl {status|on-ready|ensure-xdg|launch-term|launch-menu|launch-browser|launch-editor|launch-tutorial|screenshot|audio-status|audio-toggle|vnc|web-vnc|sway}" >&2
         exit 2
         ;;
 esac

@@ -1,0 +1,7 @@
+# Kali Cyberdeck Sway user configuration.
+# Base defaults live in /usr/share/czctl/desktop/sway-config.
+# Add overrides below or drop *.conf files into ~/.config/sway/config.d/
+# (target `bar bar-0 { ... }` to customize the top bar without adding a second bar).
+
+include /usr/share/czctl/desktop/sway-config
+include ~/.config/sway/config.d/*.conf
