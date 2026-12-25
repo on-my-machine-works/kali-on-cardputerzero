@@ -132,7 +132,7 @@ To see the traffic live in Wireshark on your computer, use the [Web KVM](web-kvm
 
 The app has four steps. Left and Right, or `6` (`Step`), change the step.
 
-1. **`Bus Picker`**: select how the chip is connected: `14-pin EXT SPI`, `USB-A CH341A`, or `USB Serprog` (`/dev/ttyACM0`). `Dummy Self-Test` works without a chip. `5` (`Speed`) sets the speed of `EXT SPI`, from 500 kHz to 8 MHz.
+1. **`Bus Picker`**: select how the chip is connected: `14-pin EXT SPI`, `USB-A CH341A`, or `USB Serprog` (`/dev/ttyACM0`). `Dummy Self-Test` works without a chip. `5` (`Speed`) sets the speed of `EXT SPI`, from 500 kHz to 8 MHz. For `EXT SPI`, turn off the device and remove the Cap first: the app does not read a chip while it finds a `CC1101 + NFC` or `LoRa-1262` Cap on the header.
 2. **`Probe Chip`**: `8` (`Probe`) finds the chip, and shows its name and size.
 3. **`Dual-Read`**: `8` (`Read`) reads the chip two times, and compares the SHA-256 checksums. If they are different, the app shows `MISMATCH: check clip`. Fix the connection, and read again.
 4. **`Partitions`**: opens only after the two copies match. `8` (`Scan`) finds known data in the copy with [`binwalk`](https://github.com/ReFirmLabs/binwalk).
