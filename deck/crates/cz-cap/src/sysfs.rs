@@ -16,9 +16,10 @@ use serde::{Deserialize, Serialize};
 use crate::bus::{check_bus, BusFault};
 use crate::gnss;
 use crate::io::{make_input_fd, GpioLine, LineMode};
+use crate::lcd::check_lcd;
 use crate::pins::{
-    GPIO_CC1101_POWER_EN, LCD_SPI_RESET, LED_EXT_5V, LED_EXT_USB_MUX, LED_GROVE_5V, LED_GROVE_FUN,
-    NFC_OVERLAY, SPI_NFC, UART_DEV,
+    GPIO_CC1101_POWER_EN, LED_EXT_5V, LED_EXT_USB_MUX, LED_GROVE_5V, LED_GROVE_FUN, NFC_OVERLAY,
+    SPI_NFC, UART_DEV,
 };
 use crate::power::{power_down, rail_on, raise_nfc_select, release_nfc_select, RAIL_FALL};
 use crate::worker::ended;
@@ -166,11 +167,6 @@ pub fn spidev_nfc_present() -> bool {
     Path::new(SPI_NFC).exists()
 }
 
-pub fn reset_lcd_panel() -> io::Result<()> {
-    let p = sysfs_root().join(LCD_SPI_RESET);
-    fs::write(&p, "1")
-}
-
 pub fn sysfs_root() -> PathBuf {
     std::env::var_os("CZ_CAP_SYSFS_ROOT")
         .filter(|s| !s.is_empty())
@@ -229,7 +225,9 @@ pub fn lock_path() -> PathBuf {
 
 /// Switches the header off for a caller that has made sure that no Cap app runs.
 pub fn power_off_header() -> io::Result<()> {
-    power_down(&sysfs_root().join(LED_EXT_5V), None)
+    let off = power_down(&sysfs_root().join(LED_EXT_5V), None);
+    check_lcd();
+    off
 }
 
 /// The rails and pin switches that a person may set by hand.
@@ -286,6 +284,9 @@ pub fn set_rail(app: &str, rail: Rail, on: bool) -> Result<(), RailError> {
             let _ = switch(false);
             return Err(RailError::Bus(fault));
         }
+    }
+    if rail == Rail::Ext5v {
+        check_lcd();
     }
     if read_led(rail.led()) == Some(on) {
         Ok(())
@@ -645,6 +646,9 @@ impl CapSession {
             SIG_POWER_EN_FD.store(line.fd(), Ordering::Release);
             self.power_en = Some(line);
             thread::sleep(RAIL_RAMP);
+            self.check_bus()?;
+            check_lcd();
+            return Ok(true);
         }
         self.check_bus()?;
         Ok(true)
@@ -710,6 +714,7 @@ impl CapSession {
                 thread::sleep(rem.min(Duration::from_millis(10)));
             }
             self.check_bus()?;
+            check_lcd();
         }
         Ok(())
     }
@@ -725,6 +730,7 @@ impl CapSession {
             let _ = fs::write(&self.ext_5v_path, "0");
             return Err(fault.into());
         }
+        check_lcd();
         Ok(true)
     }
 
@@ -750,6 +756,10 @@ impl CapSession {
             SIG_LOCK_FD.store(-1, Ordering::Release);
             SIG_STOP_GPSD.store(false, Ordering::Release);
             drop(lock);
+            // Without the lock, so the next app does not wait for this.
+            if off {
+                check_lcd();
+            }
         };
         if self.bus_failed {
             thread::spawn(release);
@@ -812,6 +822,7 @@ pub fn ensure_nfc_spidev() -> Result<bool, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::pins::LCD_SPI_RESET;
     use crate::ENV_LOCK;
 
     fn make_fake_sysfs(tag: &str, ext5v: &str, with_spidev2: bool) -> PathBuf {

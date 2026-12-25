@@ -85,6 +85,7 @@ pinctrl set 15 ip                                # Set it back to an input
 
 - If the rail is off, `pinctrl get 15` still shows `hi`, but the level does not reach the header. `GPIO22`, `GPIO23`, and `GPIO26` do not go through the level shifters, so they do not need the rail.
 - The NFC device `/dev/spidev0.2` holds `GPIO22` at 3.3V. The Cap apps load this device only while they need it, because the pin sends about 18 mA into a Cap without power. If you load it by hand, unload it after use with `sudo dtoverlay -r spi0-spidev2-gpio22-overlay`, and then set the pin back with `pinctrl set 22 ip`.
+- A Cap can stop the LCD while its 5V rises: the backlight stays on, but the picture is gone. The Cap apps send no data to the LCD during that time. After each switch of the 5V, they also check the frame signal of the LCD on `GPIO5`, and reset an LCD that has stopped. To do this check yourself, run `cz-cap check-lcd`. To reset the LCD in any case, run `cz-cap reset-lcd`.
 - Do not drive `GPIO2`/`GPIO3` (I2C) or `GPIO7`, `GPIO9`, `GPIO10`, and `GPIO11` (SPI). The keyboard and the LCD use the same buses.
 - For the pin positions, see the [M5Stack CardputerZero page](https://docs.m5stack.com/en/CardputerZero).
 

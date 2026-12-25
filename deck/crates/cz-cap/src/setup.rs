@@ -14,6 +14,7 @@ use crate::pins::{I2C_BUS, LED_EXT_5V, PI4IOE_ADDR};
 use cz_hub::posture::passive_enabled;
 
 use crate::bus::check_bus;
+use crate::lcd::check_lcd;
 use crate::power::rail_on;
 use crate::sysfs::{lock_status, power_off_header, read_rails, sysfs_root, CapLock};
 
@@ -270,6 +271,7 @@ pub fn lora_power_on() -> Result<LoraPowerReport, String> {
             let _ = power_off_header();
             return Err(fault.to_string());
         }
+        check_lcd();
     }
     let after = read_rails();
 

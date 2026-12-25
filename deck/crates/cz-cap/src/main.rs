@@ -2,10 +2,10 @@ use std::env;
 use std::process;
 
 use cz_cap::{
-    check_bus, collect_setup_check, collect_status, exit_code_for_io, exit_code_for_msg,
+    check_bus, check_lcd, collect_setup_check, collect_status, exit_code_for_io, exit_code_for_msg,
     lock_status, lora_power_on, mock_from_env, parse_mock_value, power_off_header, read_rails,
-    reset_lcd_panel, run_probe, setup_meshtastic_root, CapKind, LockStatus, MockCap, ProbeOptions,
-    ProbeReport,
+    reset_lcd_panel, run_probe, setup_meshtastic_root, CapKind, LcdState, LockStatus, MockCap,
+    ProbeOptions, ProbeReport,
 };
 use serde::Serialize;
 
@@ -33,6 +33,12 @@ struct ReleaseJson {
 }
 
 #[derive(Serialize)]
+struct CheckLcdJson {
+    ok: bool,
+    state: &'static str,
+}
+
+#[derive(Serialize)]
 struct ResetLcdJson {
     ok: bool,
     ext_5v_out: Option<bool>,
@@ -48,6 +54,7 @@ fn usage() {
   cz-cap setup         meshtastic
   cz-cap lora-power-on [--json]
   cz-cap release       [--json]
+  cz-cap check-lcd     [--json]
   cz-cap reset-lcd     [--json]
   cz-cap gpspipe       [-w | -r | -R] [-n count] [-x sec] [-o file] [server[:port[:device]]]"
     );
@@ -397,6 +404,24 @@ fn main() {
                 process::exit(code);
             }
         },
+        "check-lcd" => {
+            let (state, text) = match check_lcd() {
+                LcdState::Running => ("running", "running"),
+                LcdState::Recovered => ("recovered", "had stopped, running again after a reset"),
+                LcdState::Silent => ("silent", "stopped, and a reset does not help"),
+                LcdState::Unknown => ("unknown", "cannot tell"),
+            };
+            let ok = state != "silent";
+            if as_json {
+                let out = CheckLcdJson { ok, state };
+                println!("{}", serde_json::to_string_pretty(&out).unwrap());
+            } else {
+                println!("LCD   : {text}");
+            }
+            if !ok {
+                process::exit(1);
+            }
+        }
         "reset-lcd" => match reset_lcd_panel() {
             Ok(()) => {
                 let after = read_rails();

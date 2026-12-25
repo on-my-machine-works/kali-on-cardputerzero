@@ -1,7 +1,7 @@
 use std::fs::{File, OpenOptions};
 use std::io::{self, Read};
 use std::os::unix::io::{AsRawFd, FromRawFd};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use crate::pins::GPIOCHIP;
 
@@ -266,6 +266,28 @@ impl GpioLine {
     /// Stops driving the line. It keeps this direction after the drop too.
     pub fn make_input(&self) -> io::Result<()> {
         make_input_fd(self.fd())
+    }
+
+    /// For a line with edge detection. Takes the edge, so that the next call waits for another one.
+    pub fn wait_for_edge(&mut self, limit: Duration) -> bool {
+        let start = Instant::now();
+        loop {
+            let left = limit.saturating_sub(start.elapsed());
+            let mut fds = libc::pollfd {
+                fd: self.fd(),
+                events: libc::POLLIN,
+                revents: 0,
+            };
+            // SAFETY: one valid `pollfd`.
+            match unsafe { libc::poll(&mut fds, 1, left.as_millis() as i32) } {
+                0 => return false,
+                n if n > 0 => return self.read_events(&mut Vec::new()).is_ok_and(|n| n > 0),
+                _ if io::Error::last_os_error().kind() != io::ErrorKind::Interrupted => {
+                    return false;
+                }
+                _ => {}
+            }
+        }
     }
 
     pub fn read_events(&mut self, out: &mut Vec<GpioV2LineEvent>) -> io::Result<usize> {

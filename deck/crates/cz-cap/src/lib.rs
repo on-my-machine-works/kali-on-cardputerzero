@@ -4,6 +4,7 @@ pub mod gpsd;
 pub mod gpspipe;
 pub mod interlock;
 pub mod io;
+pub mod lcd;
 pub mod loot;
 pub mod pi4ioe;
 pub mod pins;
@@ -22,6 +23,7 @@ pub use gnss::{
     LinkEvent, GNSS_CAP,
 };
 pub use interlock::{InterlockError, TxInterlock, TxState};
+pub use lcd::{check_lcd, reset_lcd_panel, LcdState};
 pub use loot::{atomic_write_private, LootDir, StorageMode, VAULT_LOCKED_BANNER};
 pub use pi4ioe::{ExpanderRegs, Pi4ioe};
 pub use preflight::{
@@ -41,9 +43,9 @@ pub use setup::{
 };
 pub use sysfs::{
     emergency_teardown, ensure_nfc_spidev, exit_code_for_io, exit_code_for_msg, lock_path,
-    lock_status, power_off_header, read_grove_pins, read_rails, read_uart, reset_lcd_panel,
-    set_rail, spidev_nfc_present, uart_node_present, user_runtime_dir, CapLock, CapSession,
-    LockOwner, LockStatus, Rail, RailError, RailStatus, UartStatus,
+    lock_status, power_off_header, read_grove_pins, read_rails, read_uart, set_rail,
+    spidev_nfc_present, uart_node_present, user_runtime_dir, CapLock, CapSession, LockOwner,
+    LockStatus, Rail, RailError, RailStatus, UartStatus,
 };
 pub use worker::{Worker, EXIT_WAIT};
 

@@ -2,7 +2,8 @@
 //!
 //! While its 5 V rises, a Cap disturbs the data lines that it shares with the display. A command
 //! for the display that is sent 4 to 13 ms after the switch can arrive broken, and about one in 10
-//! of them stopped the display. So `rail_on` keeps the bus quiet for that time.
+//! of them stopped the display. So `rail_on` keeps the bus quiet for that time, and `lcd` checks
+//! the display after it.
 //!
 //! The Cap CC1101 + NFC shares `SPI0` with the display. While its 5 V is on and `GPIO26` is low,
 //! its chips have no supply and load the lines of the display, and the picture goes blank or

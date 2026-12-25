@@ -231,6 +231,8 @@ def stage_hardware() -> None:
         "ST7789v3 DRM (/dev/dri/cardputer-zero-internal), /dev/fb_lcd, and early 320x170 splash ready",
         f"Display/splash missing: drm={os.path.exists('/dev/dri/cardputer-zero-internal')}, fb={os.path.exists('/dev/fb_lcd')}, splash={splash_ok}",
     )
+    lcd = sh("cz-cap check-lcd --json").stdout
+    check(st, '"running"' in lcd, "The LCD sends its frame signal", f"LCD check: {' '.join(lcd.split())}")
 
     spi = {n: os.path.basename(os.path.realpath(f"/sys/bus/spi/devices/spi0.{n}/driver")) for n in (0, 1)}
     check(
