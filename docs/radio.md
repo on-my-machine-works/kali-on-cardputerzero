@@ -105,7 +105,7 @@ cz-nfc-cli mifare-desfire-info           # From NFC Freefare Tools
 
 To run more than one command, keep the bridge open, and start the tools without `cz-nfc-cli`:
 
-- **On the screen**: open `NFC`, and press `5` (`Bridge`). The page shows the field, the last tag, and the number of frames. Then use `Terminal` or SSH. The bridge pauses while the LCD is off or while an app other than `Terminal` is in front. The tools then report `No NFC device found`.
+- **On the screen**: open `NFC`, and press `5` (`Bridge`). The page shows the field, the last tag, and the number of frames. Press `Tab`, select `Terminal`, and run the tools there, or use SSH. The bridge also works while another app is in front and while the LCD is off. It has the Cap until you go back to `NFC` and press `4` (`Back`) or `8` (`Stop`). Until then, other Cap apps say that `cz-nfc` uses the Cap. The bridge stops by itself in Passive mode, or when the NFC chip no longer answers.
 - **In a terminal**: run `cz-cap nfc-bridge`. It ends with `Ctrl+C`, or after 5 minutes without a command. `--idle-timeout` changes this time in seconds, and `0` turns it off.
 
 | Function | With the bridge |

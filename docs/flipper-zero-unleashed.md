@@ -105,6 +105,8 @@ The side rails of the app show two status pills. Press key `8` (`Info`) to read 
 - `SUB`: gray when no Cap answers, lit when the `CC1101` is ready, green while it receives, yellow while it transmits, and red on an error.
 - `NFC`: gray when no Cap answers, lit when the `ST25R3916` is ready, yellow while the field is on, and green while it reads a card or talks to a reader.
 
+If an app that works in the background has the Cap, such as the [`libnfc` bridge](radio.md#libnfc-tools) of `NFC`, both pills are red, and `Info` shows `Another app uses the Cap: close it`. The pills change by themselves when that app is done.
+
 If the keyboard bus is blocked, a notice comes up over the Flipper screen, because no key works then. [14-Pin Header and Caps](hardware.md#14-pin-header-and-caps) tells you what to do.
 
 The Cap shares its power and pins with other functions. Do not use them at the same time as the Cap (see [14-Pin Header and Caps](hardware.md#14-pin-header-and-caps)):
