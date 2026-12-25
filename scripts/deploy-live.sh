@@ -11,7 +11,7 @@
 #   5. IMX219 camera `/opt/rpi-libcamera` `0.7.2` SONAME alignment & `/usr/bin/camera_app` fix
 #
 # Usage:
-#   ./scripts/deploy-live.sh kali@<cardputer-ip> [--rebuild] [--skip-apt] [--keep-applaunch]
+#   ./scripts/deploy-live.sh kali@<cardputer-ip> [--rebuild] [--skip-apt] [--keep-applaunch] [--reset-configs]
 
 set -euo pipefail
 umask 022
@@ -21,35 +21,45 @@ REPO_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
 PREBUILT_DIR="${PREBUILT_SHELL_DIR:-$REPO_ROOT/work/prebuilt-shell}"
 CAM_CACHE_DIR="$REPO_ROOT/cache/camera"
 
-TARGET=""
-REBUILD=0
-SKIP_APT=0
-UI_MODE="czctl"
+parse_deploy_args() {
+    TARGET=""
+    REBUILD=0
+    SKIP_APT=0
+    RESET_CONFIGS=0
+    UI_MODE="czctl"
 
-for arg in "$@"; do
-    case "$arg" in
-        --rebuild)        REBUILD=1 ;;
-        --skip-apt)       SKIP_APT=1 ;;
-        --keep-applaunch) UI_MODE="applaunch" ;;
-        -h|--help)
-            echo "Usage: $0 kali@<cardputer-ip> [--rebuild] [--skip-apt] [--keep-applaunch]"
-            exit 0
-            ;;
-        *)
-            if [[ -z "$TARGET" ]]; then
-                TARGET="$arg"
-            else
-                echo "Unknown argument: $arg" >&2
+    local arg
+    for arg in "$@"; do
+        case "$arg" in
+            --rebuild)        REBUILD=1 ;;
+            --skip-apt)       SKIP_APT=1 ;;
+            --keep-applaunch) UI_MODE="applaunch" ;;
+            --reset-configs)  RESET_CONFIGS=1 ;;
+            -h|--help)
+                echo "Usage: $0 kali@<cardputer-ip> [--rebuild] [--skip-apt] [--keep-applaunch] [--reset-configs]"
+                exit 0
+                ;;
+            -*)
+                echo "Unknown option: $arg" >&2
                 exit 1
-            fi
-            ;;
-    esac
-done
+                ;;
+            *)
+                if [[ -z "$TARGET" ]]; then
+                    TARGET="$arg"
+                else
+                    echo "Unknown argument: $arg" >&2
+                    exit 1
+                fi
+                ;;
+        esac
+    done
 
-if [[ -z "$TARGET" ]]; then
-    echo "Usage: $0 kali@<cardputer-ip> [--rebuild] [--skip-apt] [--keep-applaunch]" >&2
-    exit 1
-fi
+    if [[ -z "$TARGET" ]]; then
+        echo "Usage: $0 kali@<cardputer-ip> [--rebuild] [--skip-apt] [--keep-applaunch] [--reset-configs]" >&2
+        exit 1
+    fi
+}
+parse_deploy_args "$@"
 
 need_build="$REBUILD"
 for sb in czctl kali-usb-deck cz-deck cz-cap cz-wardrive-mon cz-timesync cz-mesh-pipe cz-term cz-qr-scan cz-camera-engine cz-unleashed cz-jack-guard ov hev-socks5-tunnel zmx zmx.real; do
@@ -230,10 +240,363 @@ rm -rf "$SHIM_STAGE"
 cp -a "$REPO_ROOT/scripts/camera_app.wrapper" "$TMP_BUNDLE/camera-debs/camera_app.wrapper"
 cp -a "$REPO_ROOT/scripts/rpicam.wrapper" "$TMP_BUNDLE/camera-debs/rpicam.wrapper"
 
+cat > "$TMP_BUNDLE/_deploy_helpers.sh" <<'HELPERS'
+#!/usr/bin/env bash
+
+deploy_conffile() {
+    local src="$1" rel="$2" mode="${3:-0644}"
+    python3 - "$src" "$rel" "$mode" "${RESET_CONFIGS:-0}" "${CZ_DEPLOY_ROOT:-/}" <<'PY'
+import hashlib
+import os
+import shutil
+import stat
+import sys
+
+src, rel, mode_str, reset_flag, root_arg = sys.argv[1:6]
+rel = rel.lstrip("/")
+mode = int(mode_str, 8)
+reset = (reset_flag == "1")
+ROOT = os.path.join(root_arg or "/", "")
+
+KNOWN_STOCK_SHA256 = dict((
+    ("etc/default/gpsd", {
+        "64cda65ebc52eb08665bcc8c605436db86c6917e3b382dee833bb5986af9888d",
+        "8e8284ef6c7d0b4d6ac3de6b32fd1ff927e57050f7af330edc2f567241c2cdb3",
+    }),
+    ("etc/default/earlyoom", {
+        "166c9bbbb69eda6916e32cbc5f2857a042b9a2639f23209b9e198005f5e204f2",
+    }),
+    ("etc/default/zramswap", {
+        "44a399c502dbf8682baf178055ca843d9ad03b4fbf51667c177478ce0f781e49",
+    }),
+    ("etc/umtprd/umtprd.conf", {
+        "6fd32a8144a920918d6b69ecbc1a2133b2939874f7e7dd795589f3ee68f775e9",
+        "61e6395dd66aac91a715d713a047025ede00a54b0935842686966ede30b47d34",
+    }),
+    ("etc/gtk-3.0/settings.ini", {
+        "06b9a60b2a92561f286cc1792c54926c8150c8d3a9eb1add735a125b47458e67",
+    }),
+    ("etc/xdg/mimeapps.list", {
+        "13fe1fb5aef8dca97129d709706346f4ca2172ee821fa18f5b220f45abea88b8",
+    }),
+    ("etc/initramfs-tools/modules", {
+        "42dea09196618a91511121a155f9b258e953fd29564613c0f3ca5d628279464b",
+    }),
+    ("etc/chromium.d/zz-cz-lowram", {
+        "292ebdb6bf9c8b4e846c6520aed3c2de9a78b2a46d4665fd21216126522b9305",
+    }),
+    ("etc/chromium.d/50-cz-lowram", {
+        "292ebdb6bf9c8b4e846c6520aed3c2de9a78b2a46d4665fd21216126522b9305",
+    }),
+))
+
+def sha256_file(path):
+    h = hashlib.sha256()
+    with open(path, "rb") as f:
+        for chunk in iter(lambda: f.read(65536), b""):
+            h.update(chunk)
+    return h.hexdigest()
+
+def atomic_install(sp, dp, fmode):
+    parent = os.path.dirname(dp)
+    os.makedirs(parent, exist_ok=True)
+    tmp = os.path.join(parent, f".{os.path.basename(dp)}.deploy.{os.getpid()}")
+    try:
+        shutil.copy2(sp, tmp, follow_symlinks=False)
+        os.chmod(tmp, fmode)
+        os.replace(tmp, dp)
+    finally:
+        if os.path.lexists(tmp):
+            try:
+                os.unlink(tmp)
+            except OSError:
+                pass
+
+def read_old_shipped_sha(rec_path, target_rel):
+    try:
+        with open(rec_path, encoding="utf-8") as f:
+            lines = [ln.rstrip("\n") for ln in f if ln.strip()]
+    except FileNotFoundError:
+        return None
+    for ln in lines:
+        parts = ln.split("\t")
+        if len(parts) == 6 and parts[0] in ("f", "l") and parts[5].strip().lstrip("/") == target_rel:
+            return parts[2].strip() or None
+        if len(parts) == 4 and parts[0].strip().lstrip("/") == target_rel:
+            return parts[3].strip() or None
+    return None
+
+def update_installed_record(rec_path, target_rel, new_sha, fmode, dp):
+    if not os.path.isfile(rec_path):
+        return
+    try:
+        st = os.lstat(dp)
+    except OSError:
+        return
+    with open(rec_path, encoding="utf-8") as f:
+        lines = [ln.rstrip("\n") for ln in f if ln.strip()]
+    out = []
+    updated = False
+    for ln in lines:
+        parts = ln.split("\t")
+        if len(parts) == 6 and parts[0] in ("f", "l") and parts[5].strip().lstrip("/") == target_rel:
+            out.append(f"f\t{fmode:04o}\t{new_sha}\t{st.st_size}\t{st.st_mtime_ns}\t{target_rel}")
+            updated = True
+        elif len(parts) == 4 and parts[0].strip().lstrip("/") == target_rel:
+            out.append(f"{target_rel}\t{st.st_size}\t{st.st_mtime_ns}\t{new_sha}")
+            updated = True
+        elif len(parts) == 3 and parts[0].strip().lstrip("/") == target_rel:
+            out.append(f"{target_rel}\t{st.st_size}\t{st.st_mtime_ns}\t{new_sha}")
+            updated = True
+        else:
+            out.append(ln)
+    if not updated:
+        out.append(f"f\t{fmode:04o}\t{new_sha}\t{st.st_size}\t{st.st_mtime_ns}\t{target_rel}")
+    tmp = rec_path + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as f:
+        for ln in out:
+            f.write(ln + "\n")
+    os.replace(tmp, rec_path)
+
+if not os.path.isfile(src):
+    raise SystemExit(0)
+
+dp = ROOT + rel
+rec_path = ROOT + "var/lib/cz-ota/installed.files"
+new_sha = sha256_file(src)
+
+if reset:
+    atomic_install(src, dp, mode)
+    if os.path.lexists(dp + ".cz-new"):
+        try:
+            os.unlink(dp + ".cz-new")
+        except OSError:
+            pass
+    update_installed_record(rec_path, rel, new_sha, mode, dp)
+    raise SystemExit(0)
+
+if not os.path.lexists(dp):
+    atomic_install(src, dp, mode)
+    update_installed_record(rec_path, rel, new_sha, mode, dp)
+    raise SystemExit(0)
+
+st_dp = os.lstat(dp)
+old_sha = read_old_shipped_sha(rec_path, rel)
+stock_set = KNOWN_STOCK_SHA256.get(rel, set())
+
+if stat.S_ISREG(st_dp.st_mode):
+    disk_sha = sha256_file(dp)
+    if old_sha is not None:
+        unmodified = (disk_sha == old_sha)
+        upstream_changed = (new_sha != old_sha)
+    else:
+        unmodified = (disk_sha in stock_set) or (disk_sha == new_sha)
+        upstream_changed = (new_sha not in stock_set and new_sha != disk_sha)
+else:
+    disk_sha = None
+    unmodified = False
+    upstream_changed = (new_sha != old_sha) if old_sha is not None else (new_sha not in stock_set)
+
+if unmodified:
+    if disk_sha != new_sha or f"{stat.S_IMODE(st_dp.st_mode):04o}" != f"{mode:04o}":
+        atomic_install(src, dp, mode)
+else:
+    if upstream_changed and disk_sha != new_sha:
+        atomic_install(src, dp + ".cz-new", mode)
+
+update_installed_record(rec_path, rel, new_sha, mode, dp)
+PY
+}
+
+cleanup_legacy_chromium_lowram() {
+    local root="${CZ_DEPLOY_ROOT:-}"
+    rm -f "$root/etc/chromium.d/99-cz-lowram"
+    local p50="$root/etc/chromium.d/50-cz-lowram"
+    if [[ "${RESET_CONFIGS:-0}" == "1" ]]; then
+        rm -f "$p50" "${p50}.cz-new"
+    elif [[ -f "$p50" && ! -L "$p50" ]]; then
+        local sha
+        sha="$(sha256sum "$p50" | awk '{print $1}')"
+        if [[ "$sha" == "292ebdb6bf9c8b4e846c6520aed3c2de9a78b2a46d4665fd21216126522b9305" ]]; then
+            rm -f "$p50"
+        fi
+    fi
+}
+
+clear_cz_new_sidecars() {
+    local root="${CZ_DEPLOY_ROOT:-}"
+    local rel
+    for rel in \
+        etc/default/gpsd \
+        etc/default/earlyoom \
+        etc/default/zramswap \
+        etc/umtprd/umtprd.conf \
+        etc/gtk-3.0/settings.ini \
+        etc/xdg/mimeapps.list \
+        etc/initramfs-tools/modules \
+        etc/bluetooth/main.conf \
+        etc/chromium.d/50-cz-lowram \
+        etc/chromium.d/zz-cz-lowram \
+        etc/zsh/zshrc \
+        etc/bash.bashrc \
+        etc/czctl/desktop/sway-config \
+        etc/czctl/desktop/foot.ini \
+        etc/czctl/desktop/fuzzel.ini \
+        etc/czctl/chawan/config.toml; do
+        rm -f "$root/${rel}.cz-new"
+    done
+    rm -f "$root/var/lib/cz-ota/last-cz-new.list"
+}
+
+sync_boot_config_file() {
+    local _bcfg="$1"
+    [[ -f "$_bcfg" && -w "$_bcfg" ]] || return 0
+    if ! grep -qxF 'dtparam=act_led_trigger=mmc0' "$_bcfg"; then
+        sed -i '/^dtparam=audio=off$/a dtparam=act_led_trigger=mmc0' "$_bcfg"
+    fi
+    sed -i '/^arm_freq_min=/d' "$_bcfg"
+    if [[ "${RESET_CONFIGS:-0}" == "1" ]]; then
+        sed -i '/^arm_boost=/d' "$_bcfg"
+        python3 - "$_bcfg" <<'PY'
+import sys
+p = sys.argv[1]
+with open(p, encoding="utf-8", errors="surrogateescape") as f:
+    lines = f.readlines()
+out = []
+in_fence = False
+for ln in lines:
+    s = ln.rstrip("\r\n")
+    if s == "# BEGIN CZ-MANAGED":
+        in_fence = True
+    elif s == "# END CZ-MANAGED":
+        in_fence = False
+    elif not in_fence and s.startswith("core_freq_min="):
+        continue
+    out.append(ln)
+with open(p, "w", encoding="utf-8", errors="surrogateescape") as f:
+    f.writelines(out)
+PY
+        if grep -qE '^gpu_mem=' "$_bcfg"; then
+            sed -i 's|^gpu_mem=.*|gpu_mem=48|' "$_bcfg"
+        fi
+    fi
+    if ! grep -qE '^gpu_mem=' "$_bcfg"; then
+        sed -i '/^dtoverlay=vc4-kms-v3d/a gpu_mem=48' "$_bcfg"
+    fi
+    local kv k
+    for kv in "auto_initramfs=0" "display_auto_detect=0" "ignore_lcd=1" "force_eeprom_read=0" "disable_splash=1" \
+              "enable_tvout=0" "boot_delay=0" "disable_poe_fan=1" "initial_turbo=20"; do
+        k="${kv%%=*}"
+        if grep -qE "^${k}=" "$_bcfg"; then
+            sed -i "s|^${k}=.*|${kv}|" "$_bcfg"
+        else
+            sed -i "/^disable_overscan=1$/a ${kv}" "$_bcfg"
+        fi
+    done
+    for kv in "arm_freq=1000" "gpu_freq_min=150" "sdram_freq_min=250" "over_voltage_min=-2"; do
+        k="${kv%%=*}"
+        if grep -qE "^${k}=" "$_bcfg"; then
+            if [[ "${RESET_CONFIGS:-0}" == "1" ]]; then
+                sed -i "s|^${k}=.*|${kv}|" "$_bcfg"
+            fi
+        elif grep -q '^disable_overscan=1$' "$_bcfg"; then
+            sed -i "/^disable_overscan=1$/a ${kv}" "$_bcfg"
+        else
+            printf '%s\n' "$kv" >> "$_bcfg"
+        fi
+    done
+}
+
+patch_deploy_cmdline() {
+    local cmd_file="$1"
+    [[ -f "$cmd_file" && -w "$cmd_file" ]] || return 0
+    local line changed=0 tok
+    line="$(tr -d '\r\n' < "$cmd_file")"
+    if [[ "${RESET_CONFIGS:-0}" == "1" ]]; then
+        local out_tokens=() had_loglevel=0
+        for tok in $line; do
+            case "$tok" in
+                debug) changed=1 ;;
+                loglevel=*)
+                    if (( ! had_loglevel )); then
+                        out_tokens+=("loglevel=3")
+                        had_loglevel=1
+                        [[ "$tok" != "loglevel=3" ]] && changed=1
+                    else
+                        changed=1
+                    fi
+                    ;;
+                *) out_tokens+=("$tok") ;;
+            esac
+        done
+        if (( ! had_loglevel )); then
+            out_tokens+=("loglevel=3")
+            changed=1
+        fi
+        line="${out_tokens[*]}"
+    else
+        if [[ ! " $line " =~ [[:space:]](loglevel=[^[:space:]]+|debug)[[:space:]] ]]; then
+            line="${line:+$line }loglevel=3"
+            changed=1
+        fi
+    fi
+    for tok in "logo.nologo" "vt.global_cursor_default=0"; do
+        if [[ " $line " != *" $tok "* ]]; then
+            line="${line:+$line }$tok"
+            changed=1
+        fi
+    done
+    (( changed )) && printf '%s\n' "$line" > "$cmd_file"
+    return 0
+}
+
+sync_kali_user_configs() {
+    local launcher_py="${1:-}"
+    local root="${CZ_DEPLOY_ROOT:-}"
+    local khome="$root/home/kali"
+    local kcfg="$khome/.config"
+    local has_kali=0
+    if [[ -z "$root" ]] && id kali >/dev/null 2>&1; then
+        has_kali=1
+    fi
+
+    if [[ "${RESET_CONFIGS:-0}" == "1" ]]; then
+        if [[ -d "$khome" && ! -L "$khome" ]]; then
+            : > "$khome/.hushlogin"
+            (( has_kali )) && chown -h kali:kali "$khome/.hushlogin"
+            local xd
+            for xd in sway foot fuzzel chawan; do
+                rm -rf "${kcfg:?}/$xd"
+                if [[ -d "$root/etc/skel/.config/$xd" ]]; then
+                    mkdir -p -m 755 "$kcfg"
+                    cp -a --no-preserve=ownership "$root/etc/skel/.config/$xd" "$kcfg/$xd"
+                    (( has_kali )) && chown -R kali:kali "$kcfg/$xd"
+                fi
+            done
+            rm -f "$kcfg/cardputerzero/config.json"
+        fi
+    fi
+
+    if [[ -n "$launcher_py" && -f "$launcher_py" && -d "$root/usr/share/APPLaunch" ]]; then
+        local had_kcfg=0 had_czcfg=0
+        [[ -e "$kcfg" || -L "$kcfg" ]] && had_kcfg=1
+        [[ -e "$kcfg/cardputerzero" || -L "$kcfg/cardputerzero" ]] && had_czcfg=1
+        python3 "$launcher_py" "${root:-/}"
+        if (( has_kali )); then
+            (( ! had_kcfg )) && [[ -d "$kcfg" && ! -L "$kcfg" ]] && chown -h kali:kali "$kcfg"
+            (( ! had_czcfg )) && [[ -d "$kcfg/cardputerzero" && ! -L "$kcfg/cardputerzero" ]] && chown -h kali:kali "$kcfg/cardputerzero"
+            [[ -f "$kcfg/cardputerzero/config.json" && ! -L "$kcfg/cardputerzero/config.json" ]] && chown -h kali:kali "$kcfg/cardputerzero/config.json"
+        fi
+    fi
+}
+HELPERS
+chmod 755 "$TMP_BUNDLE/_deploy_helpers.sh"
+
 cat > "$TMP_BUNDLE/_deploy_remote.sh" <<REMOTE
 #!/usr/bin/env bash
 set -euo pipefail
 umask 022
+RESET_CONFIGS="$RESET_CONFIGS"
 # A running responder keeps its old library when the panel is replaced.
 check_mtp_idle() {
     if [[ -e /sys/kernel/config/usb_gadget/kali_cz/configs/c.1/ffs.mtp ]] ||
@@ -247,6 +610,10 @@ flock -n 9 || { echo "ERROR: MTP startup or another deployment is in progress." 
 check_mtp_idle
 rm -rf /tmp/cz-live-sync
 cd "\$(dirname "\$0")"
+source ./_deploy_helpers.sh
+if [[ "\$RESET_CONFIGS" == "1" ]]; then
+    clear_cz_new_sidecars
+fi
 visudo -cqf etc/sudoers.d/czctl-helpers
 
 # 1. Remove excluded standalone demo packages & undo legacy APPLaunch/ZClaw/splash diversions
@@ -485,11 +852,12 @@ install -d -m 755 /usr/share/czctl/board
 install -m 644 usr/share/czctl/board/*.dtbo /usr/share/czctl/board/
 install -m 755 usr/share/czctl/ota-tools/*.py /usr/share/czctl/ota-tools/
 ln -sfn czctl /usr/share/flipctl
-install -m 644 etc/umtprd/umtprd.conf /etc/umtprd/umtprd.conf
+deploy_conffile etc/umtprd/umtprd.conf etc/umtprd/umtprd.conf 0644
 install -m 644 etc/cz-release /etc/cz-release
 install -d -m 755 /etc/czctl/desktop /etc/czctl/tealdeer /etc/gtk-3.0 /etc/xdg /usr/share/applications /etc/default /etc/profile.d /usr/share/doc/ov
-install -m 644 rootfs-overlay/etc/gtk-3.0/settings.ini /etc/gtk-3.0/settings.ini
-install -m 644 rootfs-overlay/etc/xdg/mimeapps.list /etc/xdg/mimeapps.list
+deploy_conffile rootfs-overlay/etc/gtk-3.0/settings.ini etc/gtk-3.0/settings.ini 0644
+deploy_conffile rootfs-overlay/etc/xdg/mimeapps.list etc/xdg/mimeapps.list 0644
+[[ -f rootfs-overlay/etc/default/zramswap ]] && deploy_conffile rootfs-overlay/etc/default/zramswap etc/default/zramswap 0644
 install -m 644 rootfs-overlay/etc/czctl/ov-config.yaml /etc/czctl/ov-config.yaml
 install -m 644 rootfs-overlay/etc/czctl/tealdeer/config.toml /etc/czctl/tealdeer/config.toml
 install -d -m 755 /etc/czctl/chawan /usr/share/czctl/browser /usr/lib/czctl/chawan/cgi-bin
@@ -516,7 +884,7 @@ for _lowram_svc in sing-box.service tailscaled.service tor.service tor@default.s
     install -D -m 644 "rootfs-overlay/etc/systemd/system/\${_lowram_svc}.d/90-cz-lowram.conf" \
         "/etc/systemd/system/\${_lowram_svc}.d/90-cz-lowram.conf"
 done
-install -D -m 644 rootfs-overlay/etc/default/gpsd /etc/default/gpsd
+deploy_conffile rootfs-overlay/etc/default/gpsd etc/default/gpsd 0644
 install -D -m 644 rootfs-overlay/etc/systemd/system/gpsd.service.d/cz-gnss.conf \
     /etc/systemd/system/gpsd.service.d/cz-gnss.conf
 install -d -m 755 /run/cz-tunnel
@@ -530,7 +898,7 @@ done
 install -m 644 etc/czctl/desktop/sway-config /etc/czctl/desktop/sway-config
 install -m 644 etc/czctl/desktop/foot.ini /etc/czctl/desktop/foot.ini
 install -m 644 etc/czctl/desktop/fuzzel.ini /etc/czctl/desktop/fuzzel.ini
-install -m 644 etc/default/earlyoom /etc/default/earlyoom
+deploy_conffile etc/default/earlyoom etc/default/earlyoom 0644
 install -m 644 -o 0 -g 0 usr/share/applications/cz-tiling-tutorial.desktop /usr/share/applications/cz-tiling-tutorial.desktop
 install -m 644 rootfs-overlay/usr/share/czctl/assets/emblem-kali.png /usr/share/czctl/assets/emblem-kali.png
 install -d -m 755 /usr/share/doc/czctl
@@ -591,7 +959,7 @@ modprobe uinput 2>/dev/null || true
 install -d -m 755 /etc/modules-load.d /etc/initramfs-tools/conf.d /etc/initramfs-tools/hooks
 install -m 644 -o 0 -g 0 rootfs-overlay/etc/modules-load.d/cardputerzero.conf /etc/modules-load.d/cardputerzero.conf
 install -m 644 -o 0 -g 0 rootfs-overlay/etc/initramfs-tools/conf.d/cz-slim.conf /etc/initramfs-tools/conf.d/cz-slim.conf
-install -m 644 -o 0 -g 0 rootfs-overlay/etc/initramfs-tools/modules /etc/initramfs-tools/modules
+deploy_conffile rootfs-overlay/etc/initramfs-tools/modules etc/initramfs-tools/modules 0644
 install -m 755 -o 0 -g 0 rootfs-overlay/etc/initramfs-tools/hooks/zz-cz-slim /etc/initramfs-tools/hooks/zz-cz-slim
 if [[ -f "\$_kali_boot/kernel8.img" ]] && command -v gzip >/dev/null 2>&1 && gzip -t "\$_kali_boot/kernel8.img" 2>/dev/null; then
     echo "[*] Uncompressing \$_kali_boot/kernel8.img to skip 2.5s VideoCore VPU gunzip ..."
@@ -636,7 +1004,6 @@ if id kali >/dev/null 2>&1; then
         dest="/home/kali/ir/\$(basename "\$p")"
         [[ -e "\$dest" ]] || install -m 644 -o kali -g kali "\$p" "\$dest"
     done
-    touch /home/kali/.hushlogin && chown kali:kali /home/kali/.hushlogin
 fi
 
 # Preserve the device's existing sudo policy, including a removed blanket grant.
@@ -658,8 +1025,7 @@ fi
 
 if [[ -d /usr/share/APPLaunch ]]; then
     /usr/bin/cz-ui-mode sanitize 2>/dev/null || true
-    python3 configure-kali-launcher.py /
-    id kali >/dev/null 2>&1 && chown -R kali:kali /home/kali/.config
+    sync_kali_user_configs configure-kali-launcher.py
     install -d /etc/systemd/user /etc/systemd/user/APPLaunch.service.d
     install -m 644 rootfs-overlay/etc/systemd/user/APPLaunch.service.d/wait-for-udev.conf \
         /etc/systemd/user/APPLaunch.service.d/wait-for-udev.conf
@@ -672,6 +1038,8 @@ if [[ -d /usr/share/APPLaunch ]]; then
     if [[ "\$_kali_boot" != "/boot/firmware" && -f /boot/firmware/splash.bmp ]]; then
         install -m 644 /usr/share/czctl/assets/splash.bmp /boot/firmware/splash.bmp 2>/dev/null || true
     fi
+elif [[ "\$RESET_CONFIGS" == "1" ]]; then
+    sync_kali_user_configs ""
 fi
 
 # 7. Install isolated /opt/rpi-libcamera 0.8 runtime, cz-rpi-libcamera shim, CameraApp 1.0.4+ & wrapper
@@ -767,8 +1135,9 @@ if [[ -x /usr/bin/nmap ]]; then
     _nmap_bin="\$(readlink -f /usr/bin/nmap)"
     [[ -x "\$_nmap_bin" ]] && setcap cap_net_raw,cap_net_admin,cap_net_bind_service=eip "\$_nmap_bin" 2>/dev/null || true
 fi
-rm -f /etc/chromium.d/50-cz-lowram /etc/chromium.d/99-cz-lowram /etc/systemd/journald.conf.d/persist.conf
-install -m 644 rootfs-overlay/etc/chromium.d/zz-cz-lowram /etc/chromium.d/zz-cz-lowram
+rm -f /etc/systemd/journald.conf.d/persist.conf
+cleanup_legacy_chromium_lowram
+deploy_conffile rootfs-overlay/etc/chromium.d/zz-cz-lowram etc/chromium.d/zz-cz-lowram 0644
 install -m 644 rootfs-overlay/etc/sysctl.d/50-cz-network.conf /etc/sysctl.d/50-cz-network.conf
 install -m 644 rootfs-overlay/etc/systemd/journald.conf.d/volatile.conf /etc/systemd/journald.conf.d/volatile.conf
 install -m 644 rootfs-overlay/etc/NetworkManager/conf.d/20-wifi-powersave.conf /etc/NetworkManager/conf.d/20-wifi-powersave.conf
@@ -795,25 +1164,7 @@ if [[ ! -f /etc/default/cz-cap-uart ]]; then
     fi
 fi
 for _bcfg in /boot/firmware/config.txt /boot/firmware/config.kali.txt /boot/firmware/kali/config.txt; do
-    [[ -f "\$_bcfg" && -w "\$_bcfg" ]] || continue
-    sed -i '/^arm_boost=1$/d' "\$_bcfg"
-    if ! grep -qxF 'dtparam=act_led_trigger=mmc0' "\$_bcfg"; then
-        sed -i '/^dtparam=audio=off$/a dtparam=act_led_trigger=mmc0' "\$_bcfg"
-    fi
-    sed -i '/^arm_freq_min=/d' "\$_bcfg"
-    if ! grep -qE '^gpu_mem=' "\$_bcfg"; then
-        sed -i '/^dtoverlay=vc4-kms-v3d/a gpu_mem=48' "\$_bcfg"
-    fi
-    for kv in "auto_initramfs=0" "display_auto_detect=0" "ignore_lcd=1" "force_eeprom_read=0" "disable_splash=1" \
-              "enable_tvout=0" "boot_delay=0" "disable_poe_fan=1" "initial_turbo=20" "arm_freq=1000" \
-              "gpu_freq_min=150" "sdram_freq_min=250" "over_voltage_min=-2"; do
-        k="\${kv%%=*}"
-        if grep -qE "^\${k}=" "\$_bcfg"; then
-            sed -i "s|^\${k}=.*|\${kv}|" "\$_bcfg"
-        else
-            sed -i "/^disable_overscan=1$/a \${kv}" "\$_bcfg"
-        fi
-    done
+    sync_boot_config_file "\$_bcfg"
 done
 if [[ -f /boot/firmware/config.txt && -w /boot/firmware/config.txt ]]; then
     if grep -q '^CAP_UART_MODE=.*on' /etc/default/cz-cap-uart 2>/dev/null; then
@@ -823,17 +1174,7 @@ if [[ -f /boot/firmware/config.txt && -w /boot/firmware/config.txt ]]; then
     fi
 fi
 /usr/bin/cz-board apply || true
-if [[ -f "\$_kali_boot/cmdline.txt" && -w "\$_kali_boot/cmdline.txt" ]]; then
-    _cmd_line="\$(tr -d '\r\n' < "\$_kali_boot/cmdline.txt")"
-    _cmd_changed=0
-    for _ctok in "loglevel=3" "logo.nologo" "vt.global_cursor_default=0"; do
-        if [[ " \$_cmd_line " != *" \$_ctok "* ]]; then
-            _cmd_line="\$_cmd_line \$_ctok"
-            _cmd_changed=1
-        fi
-    done
-    (( _cmd_changed )) && printf '%s\n' "\$_cmd_line" > "\$_kali_boot/cmdline.txt"
-fi
+patch_deploy_cmdline "\$_kali_boot/cmdline.txt"
 [[ -w /sys/class/leds/ACT/trigger ]] && echo mmc0 > /sys/class/leds/ACT/trigger 2>/dev/null || true
 
 install -d -m 755 /etc/default /etc/systemd/system/lightdm.service.d /etc/systemd/system/fb_load.service.d
