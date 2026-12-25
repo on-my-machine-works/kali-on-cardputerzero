@@ -492,8 +492,18 @@ cat > "$PAYLOAD/usr/share/czctl/ota-tools/postinstall.sh" <<'POSTEOF'
 # Idempotent post-OTA migration hook shipped inside each signed OTA bundle so
 # devices jumping across many versions pick up new units, masks, or sysctl/udev
 # tweaks even when started by an older on-device cz-ota script.
-set -euo pipefail
+set -Eeuo pipefail
 umask 022
+
+# An updater up to v0.13 ignores a failure here, so "cz-ota status" shows what this file says.
+FAILED_MARK="${CZ_OTA_ROOT:-}/var/lib/cz-ota/postinstall.failed"
+report_failure() {
+    echo "postinstall.sh: line $1 failed: $2" >&2
+    install -d -m 755 "${FAILED_MARK%/*}"
+    printf 'line %s: %s\n' "$1" "${2%%$'\n'*}" > "$FAILED_MARK"
+}
+trap 'report_failure "$LINENO" "$BASH_COMMAND"' ERR
+rm -f "$FAILED_MARK"
 
 rescue_v013_conffiles() {
     python3 - <<'PY'
@@ -1003,7 +1013,7 @@ systemctl stop gpsd.service 2>/dev/null || true
 if [[ -f /lib/systemd/system/gpsd.socket || -f /usr/lib/systemd/system/gpsd.socket ]]; then
     systemctl start gpsd.socket 2>/dev/null || true
 fi
-systemctl try-restart cz-desktop-vnc.service cz-desktop-web.service
+systemctl try-restart cz-desktop-vnc.service cz-desktop-web.service || true
 # Update inherited power saving without reactivating the link carrying the OTA.
 nmcli general reload conf 2>/dev/null || true
 wifi_uuid=$(nmcli -g GENERAL.CON-UUID device show wlan0 2>/dev/null || true)
@@ -1156,6 +1166,7 @@ install -d -m 0755 -o kali -g kali /run/cz-nfc 2>/dev/null || mkdir -p -m 0755 /
 POSTEOF
 cat "$REPO_ROOT/scripts/migrate-boot-stock-sudoers.sh" >> "$PAYLOAD/usr/share/czctl/ota-tools/postinstall.sh"
 cat "$REPO_ROOT/scripts/migrate-ext4-noinit-itable.sh" >> "$PAYLOAD/usr/share/czctl/ota-tools/postinstall.sh"
+echo 'rm -f "$FAILED_MARK"' >> "$PAYLOAD/usr/share/czctl/ota-tools/postinstall.sh"
 chmod 755 "$PAYLOAD/usr/share/czctl/ota-tools/postinstall.sh"
 
 install -d -m 755 "$PAYLOAD/usr/share/czctl/ota-tools/defaults"

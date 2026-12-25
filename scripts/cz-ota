@@ -874,23 +874,63 @@ os.replace(tmp, dest)
 PY
 }
 
-restore_rollback_files() {
-    [[ -f "$ROLLBACK_DIR/prev.tar.gz" ]] || { echo "No rollback archive found" >&2; return 1; }
-    local rstage="$STATE_DIR/rollback-unpack"
+pack_rollback_archive() {
+    local out="$1" rpack="$STATE_DIR/rollback-stage" extra=()
+    rm -rf "$rpack"
+    mkdir -p "$rpack"
+    cp "$PLAN_DIR/present.list" "$rpack/FILELIST.present"
+    cp "$PLAN_DIR/added.list" "$rpack/NEWLY_ADDED.list"
+    if [[ -f "$INSTALLED_FILES" ]]; then
+        cp "$INSTALLED_FILES" "$rpack/PREV_INSTALLED.files"
+        extra=(PREV_INSTALLED.files)
+    fi
+    tar -cf - -C "$rpack" FILELIST.present NEWLY_ADDED.list "${extra[@]}" \
+        -C "${CZ_OTA_ROOT:-/}" --no-recursion --verbatim-files-from -T "$rpack/FILELIST.present" \
+        | gzip -1 > "$out"
+    rm -rf "$rpack"
+}
+
+restore_rollback_tree() {
+    local rstage="$1" root="${CZ_OTA_ROOT:-}" rel
     rm -rf "$rstage"
     mkdir -p "$rstage"
     gzip -dc "$ROLLBACK_DIR/prev.tar.gz" | tar -xf - -C "$rstage"
-    if [[ -f "$rstage/FILELIST.present" ]]; then
-        atomic_install_tree "$rstage" "$rstage/FILELIST.present"
+    if [[ -f "$STATE_DIR/last-cz-new.list" ]]; then
+        while IFS= read -r rel; do
+            [[ "$rel" == *.cz-new ]] && rm -f "$root/${rel#/}"
+        done < "$STATE_DIR/last-cz-new.list"
+        rm -f "$STATE_DIR/last-cz-new.list"
     fi
+    if [[ -f "$rstage/FILELIST.present" ]]; then
+        atomic_install_tree "$rstage" "$rstage/FILELIST.present" rollback "$INSTALLED_FILES"
+    fi
+    if [[ -f "$rstage/NEWLY_ADDED.list" ]]; then
+        while IFS= read -r rel; do
+            [[ -z "$rel" ]] || rm -f "$root/${rel#/}" 2>/dev/null || true
+        done < "$rstage/NEWLY_ADDED.list"
+    fi
+    if [[ -f "$rstage/PREV_INSTALLED.files" ]]; then
+        install -m 644 "$rstage/PREV_INSTALLED.files" "$INSTALLED_FILES"
+    else
+        # The record describes the release rolled away from: the next update writes every file.
+        rm -f "$INSTALLED_FILES"
+    fi
+    # What the other migrations did is still in place, so they stay done. This one is needed
+    # again: an updater without conffile_policy_py overwrites the edited files.
+    if ! grep -qs '^conffile_policy_py()' "$root/usr/bin/cz-ota"; then
+        rm -f "$STATE_DIR/migrations/v014-conffile-rescue.done"
+    fi
+    rm -f "$STATE_DIR/postinstall.failed"
+}
+
+restore_rollback_files() {
+    [[ -f "$ROLLBACK_DIR/prev.tar.gz" ]] || { echo "No rollback archive found" >&2; return 1; }
+    local rstage="$STATE_DIR/rollback-unpack"
+    restore_rollback_tree "$rstage"
     if [[ -f "$rstage/NEWLY_ADDED.list" ]]; then
         if grep -q '^etc/systemd/system/cz-desktop\.service$' "$rstage/NEWLY_ADDED.list" 2>/dev/null; then
             systemctl stop cz-desktop-vnc.service cz-desktop.service cz-desktop-deps.service 2>/dev/null || true
         fi
-        while IFS= read -r added_rel; do
-            [[ -n "$added_rel" ]] || continue
-            rm -f "/${added_rel#/}" 2>/dev/null || true
-        done < "$rstage/NEWLY_ADDED.list"
     fi
     depmod -a 2>/dev/null || true
     if [[ -f "$ROLLBACK_DIR/prev.cz-release" ]]; then
@@ -900,8 +940,6 @@ restore_rollback_files() {
         install -m 644 "$ROLLBACK_DIR/prev.installed.list" "$STATE_DIR/installed.list"
     fi
     rm -rf "$rstage" "$ROLLBACK_DIR/prev.tar.gz" "$ROLLBACK_DIR/prev.cz-release" "$ROLLBACK_DIR/prev.installed.list"
-    # The record describes the release rolled away from: the next update writes every file.
-    rm -f "$INSTALLED_FILES"
     udevadm control --reload-rules 2>/dev/null || true
     # Remove sysinit.target symlink if rolling back to a pre-sysinit czctl.service without DefaultDependencies=no
     if [[ -L /etc/systemd/system/sysinit.target.wants/czctl.service ]] && ! grep -qx 'DefaultDependencies=no' /etc/systemd/system/czctl.service 2>/dev/null; then
@@ -951,10 +989,24 @@ run_ota_commit_unit() {
             sleep 0.5
         done
     else
+        # The caller reads the result from the status file.
         systemd-run --wait --collect --unit="$unit_name" \
             --setenv="CZ_OTA_NO_RESTART=${CZ_OTA_NO_RESTART:-0}" \
-            /usr/bin/cz-ota "$sub_action"
+            /usr/bin/cz-ota "$sub_action" || true
     fi
+}
+
+# Uses czctl_was_active of commit_staged_internal.
+roll_back_failed_update() {
+    echo "ERROR: $2; auto-rolling back!" >&2
+    restore_rollback_files || true
+    rm -rf "$STAGING_DIR"
+    if (( czctl_was_active )) && [[ "${CZ_OTA_NO_RESTART:-0}" != "1" ]]; then
+        systemctl restart czctl.service || true
+    fi
+    echo "rolled_back $1" > /run/cz-ota-commit.status
+    touch /run/cz-ota-commit.done
+    exit 1
 }
 
 commit_staged_internal() {
@@ -980,8 +1032,9 @@ commit_staged_internal() {
     record_installed_files
 
     # Run signed bundle's postinstall.sh hook so multi-version jumps pick up future migrations
-    if [[ -x /usr/share/czctl/ota-tools/postinstall.sh ]]; then
-        /usr/share/czctl/ota-tools/postinstall.sh || true
+    if [[ -x /usr/share/czctl/ota-tools/postinstall.sh ]] &&
+        ! /usr/share/czctl/ota-tools/postinstall.sh; then
+        roll_back_failed_update setup "The setup step of the update failed"
     fi
 
     # Seed non-destructive kali user payloads if new ones arrived
@@ -1047,12 +1100,7 @@ commit_staged_internal() {
             systemctl is-active --quiet czctl.service 2>/dev/null || healthy=0
         fi
         if (( ! healthy )); then
-            echo "ERROR: Updated czctl.service failed health check; auto-rolling back!" >&2
-            restore_rollback_files || true
-            systemctl restart czctl.service || true
-            echo "rolled_back" > /run/cz-ota-commit.status
-            touch /run/cz-ota-commit.done
-            exit 1
+            roll_back_failed_update health "Updated czctl.service failed health check"
         fi
     elif [[ "${CZ_OTA_NO_RESTART:-0}" != "1" ]] && [[ -x /usr/bin/cz-ui-mode ]]; then
         /usr/bin/cz-ui-mode ensure >/dev/null 2>&1 || true
@@ -1156,15 +1204,8 @@ stage_and_apply_bundle() {
     read_current_release
     # Only the files this update replaces or prunes, read straight from / by one tar.
     # restore_rollback_files puts FILELIST.present back and deletes NEWLY_ADDED.list.
-    local rpack="$STATE_DIR/rollback-stage"
-    rm -rf "$rpack"
-    mkdir -p "$rpack"
-    cp "$PLAN_DIR/present.list" "$rpack/FILELIST.present"
-    cp "$PLAN_DIR/added.list" "$rpack/NEWLY_ADDED.list"
-    tar -cf - -C "$rpack" FILELIST.present NEWLY_ADDED.list \
-        -C / --no-recursion --verbatim-files-from -T "$rpack/FILELIST.present" \
-        | gzip -1 > "$ROLLBACK_DIR/prev.tar.gz.tmp"
-    rm -rf "$rpack" "$PLAN_DIR"
+    pack_rollback_archive "$ROLLBACK_DIR/prev.tar.gz.tmp"
+    rm -rf "$PLAN_DIR"
     [[ -f "$STATE_DIR/installed.list" ]] && cp -a "$STATE_DIR/installed.list" "$ROLLBACK_DIR/prev.installed.list" || rm -f "$ROLLBACK_DIR/prev.installed.list"
     if [[ -f "$CZ_RELEASE_FILE" ]]; then
         cp -a "$CZ_RELEASE_FILE" "$ROLLBACK_DIR/prev.cz-release.tmp"
@@ -1192,10 +1233,21 @@ EOF
     say_prog 95 5 "Installing & restarting shell" "${writing} files"
     run_ota_commit_unit "cz-ota-commit" "_commit-staged" "$from_ui"
 
-    if [[ "$(cat /run/cz-ota-commit.status 2>/dev/null || echo failed)" != "ok" ]]; then
-        echo "Update failed health check and rolled back to ${CUR_VERSION}" >&2
-        exit 1
-    fi
+    case "$(cat /run/cz-ota-commit.status 2>/dev/null || echo failed)" in
+        ok) ;;
+        "rolled_back setup")
+            echo "Update setup failed and rolled back to ${CUR_VERSION}. See: journalctl -u cz-ota-commit" >&2
+            exit 1
+            ;;
+        "rolled_back health")
+            echo "Update failed health check and rolled back to ${CUR_VERSION}" >&2
+            exit 1
+            ;;
+        *)
+            echo "The update did not finish. See: journalctl -u cz-ota-commit" >&2
+            exit 1
+            ;;
+    esac
 
     local cz_new_count=0
     if [[ -s "$STATE_DIR/last-cz-new.list" ]]; then

@@ -335,6 +335,111 @@ class ConffileThreeWayTests(unittest.TestCase):
         self.assertIn("Preserved Configs : 2 (*.cz-new pending review)", txt_out)
 
 
+class StockHashTests(unittest.TestCase):
+    """A default that a table does not know looks like an edit, so it is never updated."""
+
+    SHIPPED = {
+        "etc/default/gpsd": "overlays/rootfs/etc/default/gpsd",
+        "etc/default/earlyoom": "overlays/desktop/earlyoom.default",
+        "etc/umtprd/umtprd.conf": "overlays/etc/umtprd/umtprd.conf",
+        "etc/gtk-3.0/settings.ini": "overlays/rootfs/etc/gtk-3.0/settings.ini",
+        "etc/xdg/mimeapps.list": "overlays/rootfs/etc/xdg/mimeapps.list",
+        "etc/initramfs-tools/modules": "overlays/rootfs/etc/initramfs-tools/modules",
+        "etc/chromium.d/50-cz-lowram": "overlays/rootfs/etc/chromium.d/50-cz-lowram",
+    }
+
+    @staticmethod
+    def table(path: Path, name: str) -> dict[str, set[str]]:
+        m = re.search(rf"^{name} = (dict\(\(\n.*?^\)\))\n", path.read_text(encoding="utf-8"), re.M | re.S)
+        assert m, f"{name} not found in {path}"
+        return {rel: hashes for rel, hashes in eval(m.group(1), {"dict": dict, "set": set}).items() if hashes}
+
+    def test_every_table_knows_what_we_ship(self):
+        deploy = REPO_ROOT / "scripts/deploy-live.sh"
+        known = self.table(CZ_OTA, "KNOWN_STOCK_SHA256")
+        for rel, src in self.SHIPPED.items():
+            self.assertIn(sha256_bytes((REPO_ROOT / src).read_bytes()), known[rel], rel)
+        for path in (BUILD_OTA, deploy):
+            self.assertEqual(self.table(path, "KNOWN_STOCK_SHA256"), known, path.name)
+
+    def test_retired_files_match_in_every_script(self):
+        retired = self.table(BUILD_OTA, "RETIRED_STOCK_SHA256")
+        deploy = (REPO_ROOT / "scripts/deploy-live.sh").read_text(encoding="utf-8")
+        rows = dict(re.findall(r"^(etc/\S+?):([0-9a-f,]+)$", deploy, re.M))
+        rows.pop("etc/chromium.d/zz-cz-lowram")
+        self.assertEqual({rel: set(hashes.split(",")) for rel, hashes in rows.items()}, retired)
+        desktop = self.table(BUILD_OTA, "LEGACY_DESKTOP_STOCK_SHA256")
+        moved = re.search(r"^MOVED_FROM_ETC = set\(\((.*?)^\)\)", CZ_OTA.read_text(encoding="utf-8"), re.M | re.S)
+        self.assertEqual(set(re.findall(r'"(etc/\S+)"', moved.group(1))), {*retired, *desktop})
+        ctl = (REPO_ROOT / "scripts/cz-desktop-ctl").read_text(encoding="utf-8")
+        for rel in ("etc/czctl/ov-config.yaml", "etc/czctl/tealdeer/config.toml", *desktop):
+            for digest in {**retired, **desktop}[rel]:
+                self.assertIn(digest, ctl, rel)
+
+
+class FailedSetupTests(unittest.TestCase):
+    def test_a_failed_setup_step_rolls_the_update_back(self):
+        with tempfile.TemporaryDirectory() as td:
+            base = Path(td)
+            for d in ("staging", "run", "tools"):
+                (base / d).mkdir()
+            (base / "staging/FILELIST.txt").write_text("etc/x\n")
+            hook = base / "tools/postinstall.sh"
+            hook.write_text("#!/bin/sh\nexit 1\n")
+            hook.chmod(0o755)
+            body = extract_function(CZ_OTA, "roll_back_failed_update") + extract_function(CZ_OTA, "commit_staged_internal")
+            body = body.replace("/usr/share/czctl/ota-tools", str(base / "tools")).replace("/run/cz-ota", f"{base}/run/cz-ota")
+            script = (
+                "set -euo pipefail\n"
+                f'STAGING_DIR="{base}/staging"\nSTATE_DIR="{base}"\nINSTALLED_FILES="{base}/installed.files"\n'
+                f'log() {{ echo "$*" >> "{base}/log"; }}\n'
+                'systemctl() { log "systemctl $*"; }\nprune_obsolete_files() { :; }\natomic_install_tree() { log install; }\n'
+                "record_installed_files() { :; }\nrestore_rollback_files() { log restore; }\n" + body + "commit_staged_internal\n"
+            )
+            res = subprocess.run(["bash", "-c", script], capture_output=True, text=True)
+            self.assertEqual(res.returncode, 1, res.stderr)
+            self.assertIn("auto-rolling back", res.stderr)
+            self.assertEqual((base / "run/cz-ota-commit.status").read_text(), "rolled_back setup\n")
+            self.assertTrue((base / "run/cz-ota-commit.done").exists())
+            self.assertEqual(
+                (base / "log").read_text().splitlines(),
+                ["systemctl is-active --quiet czctl.service", "install", "restore", "systemctl restart czctl.service"],
+            )
+
+    def test_a_terminal_update_says_why_it_failed(self):
+        source = CZ_OTA.read_text(encoding="utf-8")
+        start = source.index('    run_ota_commit_unit "cz-ota-commit"')
+        report = source[start:source.index("    local cz_new_count=0", start)]
+        body = extract_function(CZ_OTA, "run_ota_commit_unit") + "apply() {\n" + report + "}\n"
+        for status, message in (
+            ("rolled_back setup", "Update setup failed and rolled back to v1"),
+            ("rolled_back health", "Update failed health check and rolled back to v1"),
+            ("", "The update did not finish"),
+        ):
+            with self.subTest(status=status), tempfile.TemporaryDirectory() as td:
+                script = (
+                    "set -euo pipefail\nCUR_VERSION=v1\nfrom_ui=0\nwait_ota_units_idle() { :; }\n"
+                    f'systemd-run() {{ [[ -z "{status}" ]] || echo "{status}" > "{td}/cz-ota-commit.status"; return 1; }}\n'
+                    + body.replace("/run/cz-ota", f"{td}/cz-ota") + "apply\n"
+                )
+                res = subprocess.run(["bash", "-c", script], capture_output=True, text=True)
+                self.assertEqual(res.returncode, 1)
+                self.assertIn(message, res.stderr)
+
+    def test_the_setup_step_leaves_a_mark_for_an_older_updater(self):
+        text = BUILD_OTA.read_text(encoding="utf-8")
+        head = text[text.index("set -Eeuo pipefail\numask 022\n"):text.index("\nrescue_v013_conffiles() {")]
+        with tempfile.TemporaryDirectory() as td:
+            mark = Path(td) / "var/lib/cz-ota/postinstall.failed"
+            env = {**os.environ, "CZ_OTA_ROOT": td}
+            run = lambda body: subprocess.run(["bash", "-c", f"{head}\n{body}\n"], env=env, capture_output=True, text=True)
+            self.assertNotEqual(run("step() { ls /none/such; }\nstep").returncode, 0)
+            self.assertIn("ls /none/such", mark.read_text())
+            res = run("step() { [[ a == b ]] && true; return 0; }\nstep\nfalse || true")
+            self.assertEqual((res.returncode, res.stderr), (0, ""))
+            self.assertFalse(mark.exists())
+
+
 class RollbackRescueV013Tests(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
