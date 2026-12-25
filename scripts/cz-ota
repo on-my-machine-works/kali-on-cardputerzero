@@ -90,7 +90,7 @@ restart_pending() {
         [[ -r "$name" ]] || continue
         [[ "$(cat "$name")" == "$(modinfo -F srcversion "$ko")" ]] || return 0
     done
-    return 1
+    cz-board status 2>/dev/null | grep '^Reboot Pending *: YES' >/dev/null
 }
 
 require_root() {
