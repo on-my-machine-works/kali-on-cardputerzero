@@ -147,7 +147,7 @@ pub fn nrt_value(us: u64) -> (u16, bool) {
 }
 
 /// Wait up to `ms` for the IRQ line's rising edges and take them (the
-/// registers say what they were). The line's fd blocks: read only when ready.
+/// registers say what they were).
 fn drain_events(l: &mut GpioLine, ms: i32) {
     let mut ev: Vec<GpioV2LineEvent> = Vec::new();
     let mut wait = ms;

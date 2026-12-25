@@ -31,7 +31,7 @@ use std::time::{Duration, Instant};
 
 use crate::cap;
 use crate::st25::{St25, I_EOF, I_EON, I_RXE, I_WU_A, I_WU_A_X};
-use crate::subghz::{engine_state, quitting};
+use crate::subghz::{engine_state, pause, quit_pollfd, quitting, RETRY};
 
 const CHECK_MS: u64 = 250;
 /// No answer from a short frame (REQA/WUPA) after this: no card.
@@ -605,16 +605,20 @@ impl NfcBridge {
                 self.line(&l);
             }
             let left = end.saturating_duration_since(Instant::now());
-            if left.is_zero() || self.closed {
+            if left.is_zero() || self.closed || quitting() {
                 return None;
             }
-            let mut p = libc::pollfd {
-                fd: self.sock.as_raw_fd(),
-                events: libc::POLLIN,
-                revents: 0,
-            };
+            let mut p = [
+                libc::pollfd {
+                    fd: self.sock.as_raw_fd(),
+                    events: libc::POLLIN,
+                    revents: 0,
+                },
+                quit_pollfd(),
+            ];
             let ms = left.as_millis().clamp(1, i32::MAX as u128) as i32;
-            if unsafe { libc::poll(&mut p, 1, ms) } > 0 && self.read_sock().is_err() {
+            let rc = unsafe { libc::poll(p.as_mut_ptr(), p.len() as _, ms) };
+            if rc > 0 && p[0].revents != 0 && self.read_sock().is_err() {
                 self.closed = true;
             }
         }
@@ -707,8 +711,9 @@ impl NfcBridge {
                     events: libc::POLLIN,
                     revents: 0,
                 },
+                quit_pollfd(),
             ];
-            let rc = unsafe { libc::poll(fds.as_mut_ptr(), 2, ms.max(1)) };
+            let rc = unsafe { libc::poll(fds.as_mut_ptr(), fds.len() as _, ms.max(1)) };
             if rc < 0 && io::Error::last_os_error().kind() != io::ErrorKind::Interrupted {
                 return Err(io::Error::last_os_error());
             }
@@ -750,7 +755,7 @@ pub fn run(engine_pid: i32) {
             break;
         }
         let Ok(sock) = UnixStream::connect("nfc.sock") else {
-            thread::sleep(Duration::from_millis(250));
+            pause(RETRY);
             continue;
         };
         let _ = sock.set_write_timeout(Some(Duration::from_millis(250)));
@@ -785,7 +790,7 @@ pub fn run(engine_pid: i32) {
         if !again {
             break;
         }
-        thread::sleep(Duration::from_millis(250));
+        pause(RETRY);
     }
     drop(chip); // (field off, oscillator stopped)
     let _ = fs::remove_file("nfc.status");

@@ -30,7 +30,7 @@ use std::io::{self, Read, Write};
 use std::os::unix::io::AsRawFd;
 use std::os::unix::net::UnixStream;
 use std::path::Path;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
 use std::sync::{mpsc, Arc};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -43,6 +43,8 @@ const FLUSH_MS: u64 = 20;
 const SETTLE_NS: u64 = 5_000_000;
 const RSSI_MS: u64 = 100;
 const CHECK_MS: u64 = 250;
+/// Between two tries to reach the emulator's socket.
+pub(crate) const RETRY: Duration = Duration::from_millis(250);
 const RSSI_FLOOR: f64 = -120.0;
 /// A transmission goes on the air this far behind its first chunk (the
 /// emulator streams every 10 ms of its time): the jitter buffer. At 50 ms
@@ -57,8 +59,38 @@ const TX_SPIN_NS: u64 = 1_500_000;
 
 static QUIT: AtomicBool = AtomicBool::new(false);
 
+/// Ready to read once the bridge winds down. Nobody reads it, so it stays ready
+/// and wakes every thread, not only the one that got the signal.
+static QUIT_FD: AtomicI32 = AtomicI32::new(-1);
+
 extern "C" fn on_quit(_: libc::c_int) {
+    quit();
+}
+
+/// Called by a signal handler: only what is safe there.
+fn quit() {
     QUIT.store(true, Ordering::Relaxed);
+    let one = 1u64;
+    // SAFETY: eight bytes that outlive the call. Without an eventfd it fails.
+    unsafe {
+        libc::write(QUIT_FD.load(Ordering::Relaxed), (&raw const one).cast(), 8);
+    }
+}
+
+/// For a `poll` that must not hold up the end of the bridge.
+pub(crate) fn quit_pollfd() -> libc::pollfd {
+    libc::pollfd {
+        fd: QUIT_FD.load(Ordering::Relaxed),
+        events: libc::POLLIN,
+        revents: 0,
+    }
+}
+
+/// A sleep that the end of the bridge cuts short.
+pub(crate) fn pause(limit: Duration) {
+    let mut p = quit_pollfd();
+    // SAFETY: one valid `pollfd`.
+    unsafe { libc::poll(&mut p, 1, limit.as_millis() as i32) };
 }
 
 /// SIGTERM/INT/HUP came: every part of the bridge winds down.
@@ -813,9 +845,10 @@ impl Bridge {
                     events: libc::POLLIN,
                     revents: 0,
                 },
+                quit_pollfd(),
             ];
             let ms = timeout.as_millis().min(1000) as i32;
-            let rc = unsafe { libc::poll(pfds.as_mut_ptr(), 2, ms) };
+            let rc = unsafe { libc::poll(pfds.as_mut_ptr(), pfds.len() as _, ms) };
             if rc < 0 && io::Error::last_os_error().kind() != io::ErrorKind::Interrupted {
                 return Err(io::Error::last_os_error());
             }
@@ -890,6 +923,8 @@ pub fn run_cap_bridge(dir: &Path, engine_pid: i32) -> i32 {
         return 1;
     }
     unsafe {
+        let fd = libc::eventfd(0, libc::EFD_NONBLOCK | libc::EFD_CLOEXEC);
+        QUIT_FD.store(fd, Ordering::Relaxed);
         libc::setsid(); // out of the app's process group: czctl's SIGSTOP misses us
         libc::signal(libc::SIGPIPE, libc::SIG_IGN);
         for sig in [libc::SIGTERM, libc::SIGINT, libc::SIGHUP] {
@@ -922,7 +957,7 @@ pub fn run_cap_bridge(dir: &Path, engine_pid: i32) -> i32 {
             break;
         }
         let Ok(sock) = UnixStream::connect("subghz.sock") else {
-            thread::sleep(Duration::from_millis(250));
+            pause(RETRY);
             continue;
         };
         let _ = sock.set_write_timeout(Some(Duration::from_millis(250)));
@@ -945,11 +980,11 @@ pub fn run_cap_bridge(dir: &Path, engine_pid: i32) -> i32 {
         b.stop_rx();
         chip = b.chip.take();
         power = b._power.take();
-        thread::sleep(Duration::from_millis(250));
+        pause(RETRY);
     }
     drop(chip); // (sleeps the chip, hands RF_SW0 back)
     let _ = fs::remove_file("cap.status");
-    QUIT.store(true, Ordering::Relaxed); // (the NFC thread too)
+    quit(); // (the NFC thread too)
     if let Some(h) = nfc {
         let _ = h.join();
     }
@@ -960,6 +995,102 @@ pub fn run_cap_bridge(dir: &Path, engine_pid: i32) -> i32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::os::fd::OwnedFd;
+
+    /// A capture on a line with no edges, and the end that can send some.
+    fn quiet_capture() -> (Capture, UnixStream) {
+        let (here, there) = UnixStream::pair().unwrap();
+        let line = GpioLine::from_file(OwnedFd::from(here).into()).unwrap();
+        let capture = Capture {
+            line,
+            tl: Timeline::new(false, 0),
+            epoch: 1,
+            events: Vec::new(),
+        };
+        (capture, there)
+    }
+
+    /// What `work` gives, unless it hangs.
+    fn in_time<T: Send + 'static>(work: impl FnOnce() -> T + Send + 'static) -> T {
+        let (done, result) = mpsc::channel();
+        thread::spawn(move || done.send(work()));
+        result
+            .recv_timeout(Duration::from_secs(5))
+            .expect("still waiting for an edge")
+    }
+
+    #[test]
+    fn a_quiet_line_does_not_hold_up_a_read() {
+        let (mut c, mut pin) = quiet_capture();
+        c = in_time(move || {
+            c.drain();
+            c
+        });
+        assert!(c.tl.take_line(1).is_none());
+
+        // As many edges as one read takes, so a second read finds none.
+        for i in 0..64u64 {
+            let mut event = [0u8; size_of::<GpioV2LineEvent>()];
+            event[..8].copy_from_slice(&((i + 1) * 500_000).to_ne_bytes());
+            event[8..12].copy_from_slice(&(1 + i as u32 % 2).to_ne_bytes());
+            pin.write_all(&event).unwrap();
+        }
+        c = in_time(move || {
+            c.drain();
+            c
+        });
+        let line = c.tl.take_line(1).unwrap();
+        assert_eq!(line, format!("rx 1{}\n", " -500 +500".repeat(32)));
+
+        c = in_time(move || {
+            c.retune(2);
+            c
+        });
+        assert_eq!(c.epoch, 2);
+    }
+
+    #[test]
+    fn the_bridge_ends_at_once_on_a_quiet_line() {
+        // SAFETY: a new descriptor, closed below.
+        let fd = unsafe { libc::eventfd(0, libc::EFD_NONBLOCK | libc::EFD_CLOEXEC) };
+        QUIT_FD.store(fd, Ordering::Relaxed);
+        let (here, link) = UnixStream::pair().unwrap();
+        let (capture, _pin) = quiet_capture();
+        let (done, ended) = mpsc::channel();
+        thread::spawn(move || {
+            let mut b = Bridge {
+                sock: here,
+                chip: None,
+                _power: None,
+                cap: Some(capture),
+                tx: None,
+                tx_done_epoch: None,
+                want: None,
+                frozen: false,
+                no_power: false,
+            };
+            let result = b.session(std::process::id() as i32);
+            b.stop_rx();
+            done.send((result.is_ok(), b.cap.is_none())).unwrap();
+        });
+        // The silence itself is still reported, flush after flush.
+        link.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+        let silence = std::io::BufRead::lines(io::BufReader::new(&link))
+            .map(|l| l.expect("the bridge waits for an edge"))
+            .filter(|l| l.starts_with("rx 1 -"));
+        assert_eq!(silence.take(3).count(), 3);
+
+        let start = Instant::now();
+        quit();
+        assert_eq!(ended.recv_timeout(Duration::from_secs(5)), Ok((true, true)));
+        pause(Duration::from_secs(5)); // (where the NFC thread may be)
+        assert!(start.elapsed() < Duration::from_millis(100));
+
+        QUIT.store(false, Ordering::Relaxed);
+        QUIT_FD.store(-1, Ordering::Relaxed);
+        // SAFETY: opened above, and nobody has it now.
+        unsafe { libc::close(fd) };
+    }
 
     #[test]
     fn parses_transmit_lines() {

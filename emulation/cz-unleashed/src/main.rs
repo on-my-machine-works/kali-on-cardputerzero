@@ -420,15 +420,20 @@ fn log_contains(path: &str, needle: &str) -> bool {
         .unwrap_or(false)
 }
 
-fn finish_process(pid: libc::pid_t, timeout_ms: u32) -> i32 {
+fn ask_to_end(pid: libc::pid_t) {
+    if pid > 0 {
+        unsafe {
+            let _ = libc::kill(pid, libc::SIGCONT);
+            let _ = libc::kill(pid, libc::SIGTERM);
+        }
+    }
+}
+
+fn wait_for_end(pid: libc::pid_t, timeout_ms: u32) -> i32 {
     if pid <= 0 {
         return 0;
     }
-    unsafe {
-        let _ = libc::kill(pid, libc::SIGCONT);
-        let _ = libc::kill(pid, libc::SIGTERM);
-    }
-    let steps = timeout_ms / 10;
+    let steps = timeout_ms / 2;
     for _ in 0..steps {
         let mut status: libc::c_int = 0;
         let got = unsafe { libc::waitpid(pid, &mut status, libc::WNOHANG) };
@@ -442,7 +447,7 @@ fn finish_process(pid: libc::pid_t, timeout_ms: u32) -> i32 {
         if got < 0 && std::io::Error::last_os_error().kind() != std::io::ErrorKind::Interrupted {
             return 1;
         }
-        thread::sleep(Duration::from_millis(10));
+        thread::sleep(Duration::from_millis(2));
     }
     unsafe {
         let _ = libc::kill(pid, libc::SIGKILL);
@@ -2003,21 +2008,22 @@ fn run_single_vm_session(
     if let Some(h) = ir_handle {
         let _ = h.join();
     }
-    // the radio sleeps before the engine goes
+    // All at once: an engine that still runs would slow the others down.
     let bridge = cap_bridge_pid.swap(0, Ordering::Relaxed);
-    if cap_wanted && (bridge == 0 || finish_process(bridge, 1500) != 0) {
+    let bpid = *ble_child_pid.lock().unwrap();
+    for pid in [bridge, bpid, engine_pid] {
+        ask_to_end(pid);
+    }
+    if cap_wanted && (bridge == 0 || wait_for_end(bridge, 1500) != 0) {
         cap::close_header_after_bridge();
     }
-    let bpid = *ble_child_pid.lock().unwrap();
-    if bpid > 0 {
-        let _ = finish_process(bpid, 1500);
-    }
+    let _ = wait_for_end(bpid, 1500);
     if let Some(h) = ble_handle {
         let _ = h.join();
     }
 
     drop(audio);
-    if finish_process(engine_pid, 3000) != 0 && requested_outcome.is_none() {
+    if wait_for_end(engine_pid, 3000) != 0 && requested_outcome.is_none() {
         result = 1;
     }
     unsafe {

@@ -39,7 +39,7 @@ use std::fs::{self, File, OpenOptions};
 use std::io::{self, Read};
 use std::os::unix::io::AsRawFd;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, MutexGuard};
 use std::thread;
@@ -278,7 +278,21 @@ impl GpioLine {
         if rc < 0 || req.fd < 0 {
             return Err(io::Error::last_os_error());
         }
-        let file = unsafe { <File as std::os::unix::io::FromRawFd>::from_raw_fd(req.fd) };
+        GpioLine::from_file(unsafe { <File as std::os::unix::io::FromRawFd>::from_raw_fd(req.fd) })
+    }
+
+    /// The kernel hands out lines whose reads block until the next edge, and a
+    /// CC1101 with nothing to say, or one that lost its power, sends none.
+    pub(crate) fn from_file(file: File) -> io::Result<GpioLine> {
+        let fd = file.as_raw_fd();
+        // SAFETY: both calls take the flags by value, on a file this owns.
+        let rc = unsafe {
+            let flags = libc::fcntl(fd, libc::F_GETFL);
+            libc::fcntl(fd, libc::F_SETFL, flags | libc::O_NONBLOCK)
+        };
+        if rc < 0 {
+            return Err(io::Error::last_os_error());
+        }
         Ok(GpioLine { file })
     }
 
@@ -318,7 +332,7 @@ impl GpioLine {
         unsafe { libc::poll(&mut fds, 1, limit.as_millis() as i32) == 1 }
     }
 
-    /// Edge events queued so far (non-blocking: the fd is polled by the caller).
+    /// Edge events queued so far. Never waits: without one it is `WouldBlock`.
     pub fn read_events(&mut self, out: &mut Vec<GpioV2LineEvent>) -> io::Result<usize> {
         let mut raw = [GpioV2LineEvent::default(); 64];
         let bytes = unsafe {
@@ -578,28 +592,44 @@ fn power_down(power: Option<GpioLine>) {
         return; // (it uses a Cap without the lock)
     }
     let _ = fs::write(LED_EXT5V, "0");
+    // sudo alone takes longer to start than the rail to fall, and without the
+    // overlay the select pin keeps its level.
+    let overlay = remove_nfc_overlay();
     thread::sleep(RAIL_FALL);
     drop(power);
     release_as_input(GPIO_POWER_EN);
+    let alive = lcd_alive();
+    if let Some(mut removal) = overlay {
+        let _ = removal.wait();
+    }
     release_nfc_select();
-    drop(lock); // (the next app does not wait for the LCD)
-    check_lcd();
+    drop(lock); // (the next app does not wait for a reset of the LCD)
+    if !alive {
+        reset_lcd();
+    }
 }
 
 /// Three frames of the LCD.
 const PULSE_WAIT: Duration = Duration::from_millis(50);
 
-/// After the Cap got or lost its power: a working LCD sends a pulse within 16
-/// ms. Without one, or with the pin in use, `cz-cap` looks closer and resets it.
+/// After the Cap got or lost its power: a working LCD sends a pulse within 16 ms.
+fn lcd_alive() -> bool {
+    GpioLine::request(GPIO_LCD_TE, LineMode::InputRising, "cz-cap-lcd")
+        .is_ok_and(|te| te.wait_for_edge(PULSE_WAIT))
+}
+
+/// Without a pulse, or with the pin in use: `cz-cap` looks closer and resets it.
+fn reset_lcd() {
+    let _ = Command::new("/usr/bin/cz-cap")
+        .arg("check-lcd")
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .status();
+}
+
 fn check_lcd() {
-    let alive = GpioLine::request(GPIO_LCD_TE, LineMode::InputRising, "cz-cap-lcd")
-        .is_ok_and(|te| te.wait_for_edge(PULSE_WAIT));
-    if !alive {
-        let _ = Command::new("/usr/bin/cz-cap")
-            .arg("check-lcd")
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .status();
+    if !lcd_alive() {
+        reset_lcd();
     }
 }
 
@@ -615,15 +645,20 @@ fn raise_nfc_select() {
     ));
 }
 
-/// The overlay goes, and the pin, which keeps its level then, becomes an input.
-fn release_nfc_select() {
-    if Path::new(NFC_SPI).exists() {
-        let _ = Command::new("sudo")
-            .args(["-n", "/usr/bin/dtoverlay", "-r", NFC_OVERLAY])
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .status();
+fn remove_nfc_overlay() -> Option<Child> {
+    if !Path::new(NFC_SPI).exists() {
+        return None;
     }
+    Command::new("sudo")
+        .args(["-n", "/usr/bin/dtoverlay", "-r", NFC_OVERLAY])
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .ok()
+}
+
+/// The NFC chip's select pin becomes an input, once its overlay is gone.
+fn release_nfc_select() {
     drop(GpioLine::request(
         GPIO_NFC_CS,
         LineMode::InputPullDown,
