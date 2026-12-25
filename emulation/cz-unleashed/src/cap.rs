@@ -27,6 +27,11 @@
 //! The deck apps have the same bus check, power order and pin handling in
 //! `deck/crates/cz-cap/src/{bus,power,sysfs}.rs`. Change both together.
 //!
+//! While the 5 V of the Cap rises, a command for the LCD can arrive broken and
+//! stop it. `rail_on` keeps the bus quiet for that time. After it, `check_lcd`
+//! looks for the LCD's sign of life, and `cz-cap check-lcd` does the rest
+//! (`deck/crates/cz-cap/src/{power,lcd}.rs`).
+//!
 //! Everything here is plain `ioctl(2)`s on `spidev` and the GPIO character
 //! device (uAPI v2), so the panel needs no extra crate or library.
 
@@ -41,11 +46,15 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 pub const CC1101_SPI: &str = "/dev/spidev0.1";
+/// Counts the messages of `CC1101_SPI`, each when it begins.
+const CC1101_MESSAGES: &str = "/sys/bus/spi/devices/spi0.1/statistics/messages";
 pub const GPIOCHIP: &str = "/dev/gpiochip0";
 pub const GPIO_RF_SW0: u32 = 14;
 pub const GPIO_GDO0: u32 = 15;
 pub const GPIO_POWER_EN: u32 = 26;
 const GPIO_NFC_CS: u32 = 22;
+/// Not on the header: the LCD sends a pulse here for each frame.
+const GPIO_LCD_TE: u32 = 5;
 const LED_EXT5V: &str = "/sys/class/leds/ext_5v_out/brightness";
 const LED_USB_MUX: &str = "/sys/class/leds/ext_usb_gpio_fun/brightness";
 
@@ -72,6 +81,8 @@ const SPI_IOC_MESSAGE_1: libc::c_ulong = 0x4020_6B00; // _IOW('k', 0, char[32])
 const SPI_IOC_WR_MODE: libc::c_ulong = 0x4001_6B01;
 const SPI_IOC_WR_BITS_PER_WORD: libc::c_ulong = 0x4001_6B03;
 const SPI_IOC_WR_MAX_SPEED_HZ: libc::c_ulong = 0x4004_6B04;
+/// The mode of a device without a chip select.
+const SPI_NO_CS: u8 = 0x40;
 
 pub struct Spi {
     file: File,
@@ -110,6 +121,21 @@ impl Spi {
             return Err(io::Error::last_os_error());
         }
         Ok(())
+    }
+
+    /// Send one byte, then keep the bus for `time`: no other device gets a
+    /// message through. For `SPI_NO_CS`, so that no chip takes the byte.
+    fn hold_bus(&self, time: Duration) {
+        let byte = 0u8;
+        let tr = SpiIocTransfer {
+            tx_buf: &byte as *const u8 as u64,
+            len: 1,
+            speed_hz: self.speed_hz,
+            delay_usecs: time.as_micros() as u16,
+            bits_per_word: 8,
+            ..Default::default()
+        };
+        unsafe { libc::ioctl(self.file.as_raw_fd(), SPI_IOC_MESSAGE_1, &tr) };
     }
 }
 
@@ -281,6 +307,17 @@ impl GpioLine {
         Ok(())
     }
 
+    /// For a line with edge detection.
+    pub fn wait_for_edge(&self, limit: Duration) -> bool {
+        let mut fds = libc::pollfd {
+            fd: self.fd(),
+            events: libc::POLLIN,
+            revents: 0,
+        };
+        // SAFETY: one valid `pollfd`.
+        unsafe { libc::poll(&mut fds, 1, limit.as_millis() as i32) == 1 }
+    }
+
     /// Edge events queued so far (non-blocking: the fd is polled by the caller).
     pub fn read_events(&mut self, out: &mut Vec<GpioV2LineEvent>) -> io::Result<usize> {
         let mut raw = [GpioV2LineEvent::default(); 64];
@@ -380,6 +417,10 @@ const KEYPAD_CFG: u8 = 0x01;
 const RAIL_RAMP: Duration = Duration::from_millis(30);
 /// The 5 V of the Cap is gone 2.4 ms after the switch.
 const RAIL_FALL: Duration = Duration::from_millis(20);
+/// Longer than the rail rises, and shorter than `RAIL_RAMP`.
+const QUIET: Duration = Duration::from_millis(20);
+/// A full picture of the LCD takes 38 ms.
+const PICTURE: Duration = Duration::from_millis(60);
 /// How long to wait for a deck app that gives the Cap back at its end.
 const HANDOFF: Duration = Duration::from_millis(500);
 
@@ -461,11 +502,38 @@ pub fn power_up(power: &mut Option<GpioLine>) -> bool {
         let _lock = CapLock::wait(HANDOFF);
         raise_nfc_select();
         if led_on(LED_EXT5V) == Some(false) {
-            let _ = fs::write(LED_EXT5V, "1");
+            rail_on();
             thread::sleep(RAIL_RAMP);
         }
     }
-    bus_ok(power)
+    let ok = bus_ok(power);
+    if ok {
+        check_lcd();
+    }
+    ok
+}
+
+/// Switch the 5 V on while the LCD gets no data.
+fn rail_on() {
+    let switch = || {
+        let _ = fs::write(LED_EXT5V, "1");
+    };
+    let Ok(spi) = Spi::open(CC1101_SPI, SPI_NO_CS, 4_000_000) else {
+        return switch();
+    };
+    let messages = || fs::read_to_string(CC1101_MESSAGES).ok();
+    let before = messages();
+    thread::scope(|s| {
+        s.spawn(|| spi.hold_bus(QUIET));
+        // (a piece of a picture that is on its way comes first)
+        let start = Instant::now();
+        while before.is_some() && messages() == before && start.elapsed() < PICTURE {
+            thread::sleep(Duration::from_micros(300));
+        }
+        switch();
+    });
+    // The device keeps its mode for the next program.
+    let _ = Spi::open(CC1101_SPI, 0, 4_000_000);
 }
 
 /// Drive POWER_EN high, for a CC1101 that does not answer without it. False
@@ -474,6 +542,7 @@ pub fn assert_power_en(power: &mut Option<GpioLine>) -> bool {
     if power.is_none() {
         *power = GpioLine::request(GPIO_POWER_EN, LineMode::Output(true), "cz-cap-power").ok();
         thread::sleep(Duration::from_millis(30));
+        check_lcd();
     }
     bus_ok(power)
 }
@@ -504,7 +573,7 @@ pub fn close_header_after_bridge() {
 /// own 5 V, so it falls with the rail), then the NFC chip's select pin. Not
 /// while another app has the Cap.
 fn power_down(power: Option<GpioLine>) {
-    let Some(_lock) = CapLock::take() else { return };
+    let Some(lock) = CapLock::take() else { return };
     if process_running("meshtasticd") {
         return; // (it uses a Cap without the lock)
     }
@@ -513,6 +582,25 @@ fn power_down(power: Option<GpioLine>) {
     drop(power);
     release_as_input(GPIO_POWER_EN);
     release_nfc_select();
+    drop(lock); // (the next app does not wait for the LCD)
+    check_lcd();
+}
+
+/// Three frames of the LCD.
+const PULSE_WAIT: Duration = Duration::from_millis(50);
+
+/// After the Cap got or lost its power: a working LCD sends a pulse within 16
+/// ms. Without one, or with the pin in use, `cz-cap` looks closer and resets it.
+fn check_lcd() {
+    let alive = GpioLine::request(GPIO_LCD_TE, LineMode::InputRising, "cz-cap-lcd")
+        .is_ok_and(|te| te.wait_for_edge(PULSE_WAIT));
+    if !alive {
+        let _ = Command::new("/usr/bin/cz-cap")
+            .arg("check-lcd")
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .status();
+    }
 }
 
 /// Pull the NFC chip's select pin up, for a header that gets power: the Cap has
