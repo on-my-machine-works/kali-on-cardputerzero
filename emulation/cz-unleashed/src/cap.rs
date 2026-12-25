@@ -285,10 +285,7 @@ impl GpioLine {
     pub fn read_events(&mut self, out: &mut Vec<GpioV2LineEvent>) -> io::Result<usize> {
         let mut raw = [GpioV2LineEvent::default(); 64];
         let bytes = unsafe {
-            std::slice::from_raw_parts_mut(
-                raw.as_mut_ptr() as *mut u8,
-                std::mem::size_of_val(&raw),
-            )
+            std::slice::from_raw_parts_mut(raw.as_mut_ptr() as *mut u8, std::mem::size_of_val(&raw))
         };
         let n = self.file.read(bytes)?;
         let k = n / std::mem::size_of::<GpioV2LineEvent>();
@@ -414,9 +411,13 @@ pub fn check_bus() -> Result<(), BusFault> {
     }
     let read = || {
         let mut data = [0u8; 34]; // (union i2c_smbus_data)
-        // I2C_SMBUS_READ, I2C_SMBUS_BYTE_DATA
-        let mut args =
-            SmbusIoctl { read_write: 1, command: KEYPAD_CFG, size: 2, data: data.as_mut_ptr() };
+                                  // I2C_SMBUS_READ, I2C_SMBUS_BYTE_DATA
+        let mut args = SmbusIoctl {
+            read_write: 1,
+            command: KEYPAD_CFG,
+            size: 2,
+            data: data.as_mut_ptr(),
+        };
         // SAFETY: both buffers outlive the call.
         if unsafe { libc::ioctl(dev.as_raw_fd(), I2C_SMBUS as _, &mut args) } < 0 {
             return Err(io::Error::last_os_error());
@@ -519,7 +520,11 @@ fn power_down(power: Option<GpioLine>) {
 /// a pull, as the pin is an output of a LoRa Cap. With the overlay loaded, its
 /// driver holds the pin and this does nothing.
 fn raise_nfc_select() {
-    drop(GpioLine::request(GPIO_NFC_CS, LineMode::InputPullUp, "cz-cap-select"));
+    drop(GpioLine::request(
+        GPIO_NFC_CS,
+        LineMode::InputPullUp,
+        "cz-cap-select",
+    ));
 }
 
 /// The overlay goes, and the pin, which keeps its level then, becomes an input.
@@ -531,11 +536,17 @@ fn release_nfc_select() {
             .stderr(Stdio::null())
             .status();
     }
-    drop(GpioLine::request(GPIO_NFC_CS, LineMode::InputPullDown, "cz-cap-release"));
+    drop(GpioLine::request(
+        GPIO_NFC_CS,
+        LineMode::InputPullDown,
+        "cz-cap-release",
+    ));
 }
 
 fn process_running(name: &str) -> bool {
-    let Ok(entries) = fs::read_dir("/proc") else { return false };
+    let Ok(entries) = fs::read_dir("/proc") else {
+        return false;
+    };
     entries
         .flatten()
         .any(|e| fs::read_to_string(e.path().join("comm")).is_ok_and(|c| c.trim() == name))
@@ -559,11 +570,17 @@ impl CapLock {
 
     /// None while another app has the Cap.
     fn take() -> Option<CapLock> {
-        let var = |name| std::env::var_os(name).filter(|v| !v.is_empty()).map(PathBuf::from);
+        let var = |name| {
+            std::env::var_os(name)
+                .filter(|v| !v.is_empty())
+                .map(PathBuf::from)
+        };
         let path = var("CZ_CAP_LOCK").unwrap_or_else(|| {
             // SAFETY: no preconditions.
             let own = || PathBuf::from(format!("/run/user/{}", unsafe { libc::getuid() }));
-            var("CZ_RUNTIME_DIR").unwrap_or_else(own).join("cz-cap.lock")
+            var("CZ_RUNTIME_DIR")
+                .unwrap_or_else(own)
+                .join("cz-cap.lock")
         });
         CapLock::take_at(&path)
     }
@@ -607,7 +624,13 @@ pub fn cap_seen() {
 /// failed) and wait for udev to give the node to the `spi` group. True if it
 /// can be opened.
 pub fn ensure_nfc_spidev() -> bool {
-    let usable = || OpenOptions::new().read(true).write(true).open(NFC_SPI).is_ok();
+    let usable = || {
+        OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(NFC_SPI)
+            .is_ok()
+    };
     if Path::new(NFC_SPI).exists() || !CAP_SEEN.load(Ordering::Relaxed) {
         return usable();
     }

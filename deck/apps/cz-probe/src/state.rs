@@ -29,14 +29,28 @@ pub enum View {
 pub enum Effect {
     RefreshArb,
     ReadRails,
-    SetRail { rail: Rail, on: bool },
-    StartI2cScan { bus: u32 },
+    SetRail {
+        rail: Rail,
+        on: bool,
+    },
+    StartI2cScan {
+        bus: u32,
+    },
     StopI2cScan,
-    StartUart { dev: String, fixed_baud: Option<u32> },
+    StartUart {
+        dev: String,
+        fixed_baud: Option<u32>,
+    },
     StopUart,
-    LaunchTio { dev: String, baud: u32 },
+    LaunchTio {
+        dev: String,
+        baud: u32,
+    },
     Publish(Target),
-    SaveReport { prefix: String, json: String },
+    SaveReport {
+        prefix: String,
+        json: String,
+    },
     Quit,
 }
 
@@ -393,7 +407,9 @@ impl Model {
             timestamp_utc: cz_kit::system::rfc3339(self.now_unix),
             kind: "uart",
             dev: &port.path,
-            baud: self.uart_locked_baud.or(self.uart_manual_baud_idx.map(|i| uart::BAUDS[i])),
+            baud: self
+                .uart_locked_baud
+                .or(self.uart_manual_baud_idx.map(|i| uart::BAUDS[i])),
             rx_only: true,
             score: self.uart_locked_score,
             rx_bytes: self.uart_rx_bytes,
@@ -518,7 +534,10 @@ impl Model {
                 }
             }
             DeckKey::Soft(1) => {
-                if self.selected_responder().is_some_and(|r| r.class == ResponderClass::Ext) {
+                if self
+                    .selected_responder()
+                    .is_some_and(|r| r.class == ResponderClass::Ext)
+                {
                     self.push_selected_i2c_hub(out);
                 } else if self.buses.len() > 1 {
                     self.cycle_bus(out);
@@ -1045,7 +1064,10 @@ impl Model {
             (true, true) => Tone::Ok,
         };
         let power = if power { "5V" } else { "off" };
-        Some(Chip::new(format!("[Grove {} {power}]", grove_bus(i2c)), tone))
+        Some(Chip::new(
+            format!("[Grove {} {power}]", grove_bus(i2c)),
+            tone,
+        ))
     }
 
     pub fn chips(&self) -> Vec<Chip> {
@@ -1283,11 +1305,19 @@ impl Model {
 }
 
 fn on_off(on: bool) -> &'static str {
-    if on { "on" } else { "off" }
+    if on {
+        "on"
+    } else {
+        "off"
+    }
 }
 
 fn grove_bus(i2c: bool) -> &'static str {
-    if i2c { "I2C" } else { "UART" }
+    if i2c {
+        "I2C"
+    } else {
+        "UART"
+    }
 }
 
 #[cfg(test)]
@@ -1298,7 +1328,11 @@ mod tests {
 
     fn sample_model(passive: bool, locked: Option<PinLockReason>) -> Model {
         Model::new(
-            vec![I2cBusInfo { bus: 1, adapter: "bcm2835".into(), present: true }],
+            vec![I2cBusInfo {
+                bus: 1,
+                adapter: "bcm2835".into(),
+                present: true,
+            }],
             locked,
             UartDiscovery {
                 usable: vec![UartPortInfo {
@@ -1323,7 +1357,10 @@ mod tests {
         m.key(DeckKey::Soft(4), &mut out);
         assert!(out.is_empty());
 
-        let m_locked = sample_model(false, Some(PinLockReason::CzCap("cz-loramon (pid 99)".into())));
+        let m_locked = sample_model(
+            false,
+            Some(PinLockReason::CzCap("cz-loramon (pid 99)".into())),
+        );
         let sl = m_locked.render();
         assert!(sl.text().contains("BUS LOCKED"), "{}", sl.text());
         assert!(sl.text().contains("cz-loramon (pid 99)"), "{}", sl.text());
@@ -1340,10 +1377,18 @@ mod tests {
         .unwrap();
         let scan = parse_i2cdetect(1, &raw).unwrap();
         let mut out = Vec::new();
-        m.apply(Msg::I2cFinished { bus: 1, result: Ok(scan) }, &mut out);
+        m.apply(
+            Msg::I2cFinished {
+                bus: 1,
+                result: Ok(scan),
+            },
+            &mut out,
+        );
         out.clear();
         m.key(DeckKey::Soft(1), &mut out);
-        assert!(matches!(&out[0], Effect::Publish(t) if t.value == "i2c-1:0x3c" && t.kind == Kind::Serial));
+        assert!(
+            matches!(&out[0], Effect::Publish(t) if t.value == "i2c-1:0x3c" && t.kind == Kind::Serial)
+        );
 
         out.clear();
         m.key(DeckKey::Soft(3), &mut out);
@@ -1356,7 +1401,9 @@ mod tests {
 
         out.clear();
         m.key(DeckKey::Soft(4), &mut out);
-        assert!(matches!(&out[0], Effect::StartUart { dev, fixed_baud: None } if dev == "/dev/ttyUSB0"));
+        assert!(
+            matches!(&out[0], Effect::StartUart { dev, fixed_baud: None } if dev == "/dev/ttyUSB0")
+        );
 
         out.clear();
         m.apply(
@@ -1369,7 +1416,9 @@ mod tests {
             }),
             &mut out,
         );
-        assert!(matches!(&out[0], Effect::Publish(t) if t.value == "/dev/ttyUSB0@115200" && t.kind == Kind::Serial));
+        assert!(
+            matches!(&out[0], Effect::Publish(t) if t.value == "/dev/ttyUSB0@115200" && t.kind == Kind::Serial)
+        );
 
         out.clear();
         m.key(DeckKey::Soft(3), &mut out);
@@ -1397,11 +1446,18 @@ mod tests {
         };
         m.view = View::Rails;
         m.key(DeckKey::Soft(4), &mut out);
-        assert!(out.is_empty() && m.render().text().contains("[...]"), "nothing is read yet");
+        assert!(
+            out.is_empty() && m.render().text().contains("[...]"),
+            "nothing is read yet"
+        );
         m.view = View::I2c;
         m.apply(Msg::Rails { rails, fault: None }, &mut out);
         // The Grove pins are on the UART, so an I2C scan would not reach the port.
-        assert!(m.render().chips.iter().any(|c| c.text == "[Grove UART off]" && c.tone == Tone::Warn));
+        assert!(m
+            .render()
+            .chips
+            .iter()
+            .any(|c| c.text == "[Grove UART off]" && c.tone == Tone::Warn));
 
         m.key(DeckKey::Left, &mut out);
         assert_eq!(m.view, View::Rails);
@@ -1411,25 +1467,61 @@ mod tests {
         m.key(DeckKey::Soft(4), &mut out);
         assert_eq!(out.len(), 1, "one switch at a time");
         let mut done = Vec::new();
-        m.apply(Msg::RailSet { rail: Rail::Grove5v, on: true, result: Ok(()) }, &mut done);
-        assert_eq!((done, m.rail_on(Rail::Grove5v)), (vec![Effect::ReadRails], Some(true)));
+        m.apply(
+            Msg::RailSet {
+                rail: Rail::Grove5v,
+                on: true,
+                result: Ok(()),
+            },
+            &mut done,
+        );
+        assert_eq!(
+            (done, m.rail_on(Rail::Grove5v)),
+            (vec![Effect::ReadRails], Some(true))
+        );
         m.key(DeckKey::Down, &mut out);
         assert_eq!(m.softkeys()[4].label, "To I2C");
         m.key(DeckKey::Enter, &mut out);
-        m.apply(Msg::RailSet { rail: Rail::GroveI2c, on: true, result: Ok(()) }, &mut Vec::new());
+        m.apply(
+            Msg::RailSet {
+                rail: Rail::GroveI2c,
+                on: true,
+                result: Ok(()),
+            },
+            &mut Vec::new(),
+        );
         assert_eq!(
             out,
             vec![
-                Effect::SetRail { rail: Rail::Grove5v, on: true },
-                Effect::SetRail { rail: Rail::GroveI2c, on: true },
+                Effect::SetRail {
+                    rail: Rail::Grove5v,
+                    on: true
+                },
+                Effect::SetRail {
+                    rail: Rail::GroveI2c,
+                    on: true
+                },
             ]
         );
 
         out.clear();
         m.key(DeckKey::Down, &mut out);
         m.key(DeckKey::Soft(4), &mut out);
-        assert_eq!(out, vec![Effect::SetRail { rail: Rail::Ext5v, on: false }]);
-        m.apply(Msg::RailSet { rail: Rail::Ext5v, on: false, result: Ok(()) }, &mut Vec::new());
+        assert_eq!(
+            out,
+            vec![Effect::SetRail {
+                rail: Rail::Ext5v,
+                on: false
+            }]
+        );
+        m.apply(
+            Msg::RailSet {
+                rail: Rail::Ext5v,
+                on: false,
+                result: Ok(()),
+            },
+            &mut Vec::new(),
+        );
 
         out.clear();
         m.rail_holder = Some("cz-loramon (pid 99)".into());
@@ -1443,14 +1535,29 @@ mod tests {
         let mut m = sample_model(false, None);
         let mut out = Vec::new();
         let raw = include_str!("../tests/fixtures/probe/i2cdetect_1.txt");
-        m.apply(Msg::I2cFinished { bus: 1, result: parse_i2cdetect(1, raw) }, &mut out);
+        m.apply(
+            Msg::I2cFinished {
+                bus: 1,
+                result: parse_i2cdetect(1, raw),
+            },
+            &mut out,
+        );
         let error = fault_text(1, BusFault::SclStuckOrTimeout);
         assert_eq!(fit_px(&error, 300), error, "the whole text fits");
-        m.apply(Msg::I2cFinished { bus: 1, result: Err(error.clone()) }, &mut out);
+        m.apply(
+            Msg::I2cFinished {
+                bus: 1,
+                result: Err(error.clone()),
+            },
+            &mut out,
+        );
         let text = m.render().text();
         assert!(text.contains(&error) && !text.contains("0x3c"), "{text}");
 
-        let rails = RailStatus { grove_fun: Some(false), ..RailStatus::default() };
+        let rails = RailStatus {
+            grove_fun: Some(false),
+            ..RailStatus::default()
+        };
         let fault = Some(BusFault::SclStuckOrTimeout);
         m.apply(Msg::Rails { rails, fault }, &mut out);
         assert!(m.chips().iter().any(|c| c.text == "[BUS FAULT]"));
@@ -1462,7 +1569,13 @@ mod tests {
         assert_eq!((out.len(), m.toast.as_str()), (0, "i2c-1 is blocked"));
         m.key(DeckKey::Down, &mut out);
         m.key(DeckKey::Enter, &mut out);
-        assert_eq!(out, vec![Effect::SetRail { rail: Rail::GroveI2c, on: true }]);
+        assert_eq!(
+            out,
+            vec![Effect::SetRail {
+                rail: Rail::GroveI2c,
+                on: true
+            }]
+        );
     }
 
     #[test]
@@ -1473,7 +1586,10 @@ mod tests {
         out.clear();
         m.key(DeckKey::Help, &mut out);
         let s = m.render();
-        assert_eq!((s.title.as_str(), s.softkeys[0].label.as_str()), ("Help", "Back"));
+        assert_eq!(
+            (s.title.as_str(), s.softkeys[0].label.as_str()),
+            ("Help", "Back")
+        );
         assert!(s.softkeys[1..].iter().all(|k| k.label.is_empty()));
         m.key(DeckKey::Soft(0), &mut out);
         assert!(!m.help && m.view == View::Uart && out.is_empty());

@@ -265,7 +265,13 @@ fn spawn_cap_bridge_child(self_exe: &Path, engine_pid: libc::pid_t) -> Option<li
     let a1 = CString::new("--cap-bridge").unwrap();
     let a2 = CString::new(".").unwrap();
     let a3 = CString::new(engine_pid.to_string()).unwrap();
-    let argv = [c_exe.as_ptr(), a1.as_ptr(), a2.as_ptr(), a3.as_ptr(), std::ptr::null()];
+    let argv = [
+        c_exe.as_ptr(),
+        a1.as_ptr(),
+        a2.as_ptr(),
+        a3.as_ptr(),
+        std::ptr::null(),
+    ];
 
     let parent = unsafe { libc::getpid() };
     let pid = unsafe { libc::fork() };
@@ -674,10 +680,9 @@ fn execute_wayland_download_and_flash(
                 return;
             }
             let tx2 = prog_tx.clone();
-            let res =
-                firmware::install_update_tgz_opts(&part, Path::new("."), clean_wipe, |p| {
-                    let _ = tx2.send(Ok(p));
-                });
+            let res = firmware::install_update_tgz_opts(&part, Path::new("."), clean_wipe, |p| {
+                let _ = tx2.send(Ok(p));
+            });
             let _ = fs::remove_file(&part);
             let _ = prog_tx.send(Err(res));
         })
@@ -839,7 +844,10 @@ enum SessionOutcome {
 fn run_panel_supervisor(qemu_exe: &Path, self_exe: &Path, smoke_test: bool) -> i32 {
     unsafe {
         libc::signal(libc::SIGPIPE, libc::SIG_IGN);
-        libc::signal(libc::SIGTERM, on_quit_sig as *const () as libc::sighandler_t);
+        libc::signal(
+            libc::SIGTERM,
+            on_quit_sig as *const () as libc::sighandler_t,
+        );
         libc::signal(libc::SIGINT, on_quit_sig as *const () as libc::sighandler_t);
         libc::signal(
             libc::SIGCONT,
@@ -940,8 +948,7 @@ fn run_panel_supervisor(qemu_exe: &Path, self_exe: &Path, smoke_test: bool) -> i
             SessionOutcome::Reinstall { asset, clean_wipe } => {
                 if let Some(w) = wl_win.as_mut() {
                     let mut hs = poll_host_status();
-                    let eff_lcd =
-                        lcd_override.unwrap_or_else(|| os_theme_to_lcd_mode(hs.os_theme));
+                    let eff_lcd = lcd_override.unwrap_or_else(|| os_theme_to_lcd_mode(hs.os_theme));
                     let _ = execute_wayland_download_and_flash(
                         w,
                         &mut fb,
@@ -1034,9 +1041,8 @@ fn run_single_vm_session(
         }
     };
 
-    let cap_wanted = !smoke_test
-        && env::var_os("CZ_UNLEASHED_NO_CAP").is_none()
-        && cap::spi_nodes_present();
+    let cap_wanted =
+        !smoke_test && env::var_os("CZ_UNLEASHED_NO_CAP").is_none() && cap::spi_nodes_present();
     let cap_bridge_pid = Arc::new(AtomicI32::new(if cap_wanted {
         spawn_cap_bridge_child(self_exe, engine_pid).unwrap_or(0)
     } else {
@@ -1105,7 +1111,10 @@ fn run_single_vm_session(
                     let mut wake_hw = false;
                     if local.ir_tx_seq != last_ir_seq {
                         last_ir_seq = local.ir_tx_seq;
-                        ir_fl.store(start_t.elapsed().as_millis() as u64 + 550, Ordering::Relaxed);
+                        ir_fl.store(
+                            start_t.elapsed().as_millis() as u64 + 550,
+                            Ordering::Relaxed,
+                        );
                         wake_hw = true;
                     }
                     let mut wake_usb = false;
@@ -1267,74 +1276,71 @@ fn run_single_vm_session(
         let st = Arc::clone(&shared);
         thread::Builder::new()
             .name("cz-usb".into())
-            .spawn(move || {
-                loop {
-                    let mut pfds = [
-                        libc::pollfd {
-                            fd: stop_r,
-                            events: libc::POLLIN,
-                            revents: 0,
-                        },
-                        libc::pollfd {
-                            fd: usb_wake_r,
-                            events: libc::POLLIN,
-                            revents: 0,
-                        },
-                    ];
-                    let rc = unsafe { libc::poll(pfds.as_mut_ptr(), 2, 5000) };
-                    if rc < 0 {
-                        if std::io::Error::last_os_error().kind() == std::io::ErrorKind::Interrupted
-                        {
-                            continue;
-                        }
-                        break;
-                    }
-                    if (pfds[0].revents & (libc::POLLIN | libc::POLLHUP | libc::POLLERR)) != 0 {
-                        break;
-                    }
-                    if (pfds[1].revents & libc::POLLIN) != 0 {
-                        drain_fd(usb_wake_r);
-                    }
-                    if PAUSED_FLAG.load(Ordering::Relaxed) {
+            .spawn(move || loop {
+                let mut pfds = [
+                    libc::pollfd {
+                        fd: stop_r,
+                        events: libc::POLLIN,
+                        revents: 0,
+                    },
+                    libc::pollfd {
+                        fd: usb_wake_r,
+                        events: libc::POLLIN,
+                        revents: 0,
+                    },
+                ];
+                let rc = unsafe { libc::poll(pfds.as_mut_ptr(), 2, 5000) };
+                if rc < 0 {
+                    if std::io::Error::last_os_error().kind() == std::io::ErrorKind::Interrupted {
                         continue;
                     }
+                    break;
+                }
+                if (pfds[0].revents & (libc::POLLIN | libc::POLLHUP | libc::POLLERR)) != 0 {
+                    break;
+                }
+                if (pfds[1].revents & libc::POLLIN) != 0 {
+                    drain_fd(usb_wake_r);
+                }
+                if PAUSED_FLAG.load(Ordering::Relaxed) {
+                    continue;
+                }
 
-                    let (hello, cur_attached, dev_desc) = {
-                        let g = st.lock().unwrap();
-                        (g.panel.hello, g.panel.usb_attached, g.panel.usb_dev.clone())
-                    };
-                    if !hello {
-                        continue;
-                    }
+                let (hello, cur_attached, dev_desc) = {
+                    let g = st.lock().unwrap();
+                    (g.panel.hello, g.panel.usb_attached, g.panel.usb_dev.clone())
+                };
+                if !hello {
+                    continue;
+                }
 
-                    let want = usb::should_attach();
-                    if want != cur_attached {
-                        let cmd = format!(
-                            "qom-set /machine/soc/usb attached {}\n",
-                            if want { "true" } else { "false" }
-                        );
-                        if hmp_exec_lines(Path::new("monitor.sock"), &cmd) {
-                            if let Some(bat) = battery_read_host() {
-                                let _ = hmp_exec_lines(
-                                    Path::new("monitor.sock"),
-                                    &battery_format_hmp(&bat),
-                                );
-                            }
-                        }
-                        continue;
-                    }
-                    if !cur_attached {
-                        continue;
-                    }
-                    if let Some(hid_out) = usb::hid_target_path() {
-                        if dev_desc.contains("HID") {
-                            usb::forward_hid_session(Path::new("usbip.sock"), &hid_out, stop_r);
-                            continue;
+                let want = usb::should_attach();
+                if want != cur_attached {
+                    let cmd = format!(
+                        "qom-set /machine/soc/usb attached {}\n",
+                        if want { "true" } else { "false" }
+                    );
+                    if hmp_exec_lines(Path::new("monitor.sock"), &cmd) {
+                        if let Some(bat) = battery_read_host() {
+                            let _ = hmp_exec_lines(
+                                Path::new("monitor.sock"),
+                                &battery_format_hmp(&bat),
+                            );
                         }
                     }
-                    if dev_desc.contains("CDC ACM") {
-                        usb::relay_ttygs0_session(Path::new("usb.sock"), stop_r);
+                    continue;
+                }
+                if !cur_attached {
+                    continue;
+                }
+                if let Some(hid_out) = usb::hid_target_path() {
+                    if dev_desc.contains("HID") {
+                        usb::forward_hid_session(Path::new("usbip.sock"), &hid_out, stop_r);
+                        continue;
                     }
+                }
+                if dev_desc.contains("CDC ACM") {
+                    usb::relay_ttygs0_session(Path::new("usb.sock"), stop_r);
                 }
             })
             .ok()
@@ -1354,7 +1360,10 @@ fn run_single_vm_session(
                     stop_r,
                     &PAUSED_FLAG,
                     || {
-                        ir_fl.store(start_t.elapsed().as_millis() as u64 + 550, Ordering::Relaxed);
+                        ir_fl.store(
+                            start_t.elapsed().as_millis() as u64 + 550,
+                            Ordering::Relaxed,
+                        );
                         st.lock().unwrap().visual_dirty = true;
                         ping_fd(ui_wake_w);
                     },
@@ -1451,7 +1460,9 @@ fn run_single_vm_session(
         }
 
         let cur_ms = now_ms();
-        let ir_rem = ir_flash_until_ms.load(Ordering::Relaxed).saturating_sub(cur_ms);
+        let ir_rem = ir_flash_until_ms
+            .load(Ordering::Relaxed)
+            .saturating_sub(cur_ms);
         let flash_rem = if flash_slot.is_some() {
             flash_until_ms.saturating_sub(cur_ms)
         } else {
@@ -1847,7 +1858,10 @@ fn run_single_vm_session(
             };
             fb.draw_cyberdeck(&panel, &ui);
             if let Some(w) = wl_win.as_mut() {
-                match w.present(fb.as_bytes(), (panel.hello && panel.lit) || guest_fault || show_info) {
+                match w.present(
+                    fb.as_bytes(),
+                    (panel.hello && panel.lit) || guest_fault || show_info,
+                ) {
                     Ok(def) => deferred = def,
                     Err(e) => {
                         eprintln!("cz-unleashed: Wayland frame submission failed: {e}");
@@ -1860,7 +1874,9 @@ fn run_single_vm_session(
         }
 
         let elapsed_ms = now_ms();
-        if smoke_test && ((!panel.hello && elapsed_ms > 20_000) || elapsed_ms > 60_000 || panel.halted) {
+        if smoke_test
+            && ((!panel.hello && elapsed_ms > 20_000) || elapsed_ms > 60_000 || panel.halted)
+        {
             eprintln!("Boot timeout or firmware halt. Inspect engine.log and uart.log.");
             result = 1;
             break;
@@ -2288,7 +2304,10 @@ mod tests {
             let (paper, ink) = lcd_colors(lm, 255);
             let p_lum = ((paper >> 16) & 0xff) * 3 + ((paper >> 8) & 0xff) * 6 + (paper & 0xff);
             let i_lum = ((ink >> 16) & 0xff) * 3 + ((ink >> 8) & 0xff) * 6 + (ink & 0xff);
-            assert!(p_lum > i_lum * 4, "LCD mode {lm} must not be photo-negative");
+            assert!(
+                p_lum > i_lum * 4,
+                "LCD mode {lm} must not be photo-negative"
+            );
         }
 
         assert_eq!(os_theme_to_lcd_mode(0), 1); // Kali Dark -> LCD:Kali
@@ -2432,7 +2451,11 @@ mod tests {
             h2.set_mode(0o644);
             h2.set_cksum();
             outer
-                .append_data(&mut h2, format!("{dir_prefix}/firmware.dfu"), dfu.as_slice())
+                .append_data(
+                    &mut h2,
+                    format!("{dir_prefix}/firmware.dfu"),
+                    dfu.as_slice(),
+                )
                 .unwrap();
 
             let mut h3 = tar::Header::new_gnu();
@@ -2535,7 +2558,10 @@ mod tests {
         assert!(freed >= (firmware::FLASH_SIZE as u64) + firmware::SD_SIZE);
         assert!(!firmware::profile_has_images(&prof));
         assert!(firmware::read_installed_version(&prof).is_none());
-        assert_eq!(fs::read_to_string(prof.join("lcd.theme")).unwrap(), "kali\n");
+        assert_eq!(
+            fs::read_to_string(prof.join("lcd.theme")).unwrap(),
+            "kali\n"
+        );
 
         let _ = fs::remove_dir_all(&dir);
     }
@@ -2554,7 +2580,9 @@ mod tests {
 
         let ad = parse_ad_structures("0201060d09466c6970706572204b616c690303823005ffe1000680");
         assert_eq!(ad.name.as_deref(), Some("Flipper Kali"));
-        assert!(ad.uuids.contains(&"00003082-0000-1000-8000-00805f9b34fb".to_string()));
+        assert!(ad
+            .uuids
+            .contains(&"00003082-0000-1000-8000-00805f9b34fb".to_string()));
 
         let mut devs = BTreeSet::new();
         devs.insert("/org/bluez/hci0/dev_AA_BB_CC_DD_EE_FF".to_string());
@@ -2601,7 +2629,9 @@ mod tests {
         client.close();
         let seen = srv.join().unwrap();
         let _ = fs::remove_dir_all(&dir);
-        assert!(seen.iter().any(|l| l == "pair io=yesno bond=1 sc=1 mitm=1 pin=482910"));
+        assert!(seen
+            .iter()
+            .any(|l| l == "pair io=yesno bond=1 sc=1 mitm=1 pin=482910"));
         assert!(seen.iter().any(|l| l == "mtu 512"));
     }
 }

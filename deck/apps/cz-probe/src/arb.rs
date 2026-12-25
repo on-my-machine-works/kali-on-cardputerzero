@@ -95,9 +95,12 @@ fn sysfs_root() -> PathBuf {
 }
 
 fn mock_hw_enabled() -> bool {
-    std::env::var("CZ_MOCK_HW")
-        .ok()
-        .is_some_and(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "1" | "true" | "yes" | "on"))
+    std::env::var("CZ_MOCK_HW").ok().is_some_and(|v| {
+        matches!(
+            v.trim().to_ascii_lowercase().as_str(),
+            "1" | "true" | "yes" | "on"
+        )
+    })
 }
 
 fn mock_cap_lock() -> Option<String> {
@@ -145,22 +148,38 @@ pub fn enumerate_i2c_buses() -> Vec<I2cBusInfo> {
     if let Ok(entries) = fs::read_dir(&dev) {
         for entry in entries.flatten() {
             let name = entry.file_name().to_string_lossy().to_string();
-            let Some(num_str) = name.strip_prefix("i2c-") else { continue };
-            let Ok(bus) = num_str.parse::<u32>() else { continue };
+            let Some(num_str) = name.strip_prefix("i2c-") else {
+                continue;
+            };
+            let Ok(bus) = num_str.parse::<u32>() else {
+                continue;
+            };
             let adapter = fs::read_to_string(sys.join(format!("class/i2c-adapter/i2c-{bus}/name")))
                 .ok()
                 .map(|s| s.trim().to_string())
                 .filter(|s| !s.is_empty())
                 .unwrap_or_else(|| format!("i2c-{bus}"));
-            buses.push(I2cBusInfo { bus, adapter, present: true });
+            buses.push(I2cBusInfo {
+                bus,
+                adapter,
+                present: true,
+            });
         }
     }
     buses.sort_by_key(|b| (u8::from(b.bus != 1), b.bus));
     if buses.is_empty() {
         if cz_runner::fixture_mode() || mock_hw_enabled() {
-            buses.push(I2cBusInfo { bus: 1, adapter: "bcm2835-i2c1".into(), present: true });
+            buses.push(I2cBusInfo {
+                bus: 1,
+                adapter: "bcm2835-i2c1".into(),
+                present: true,
+            });
         } else {
-            buses.push(I2cBusInfo { bus: 1, adapter: "i2c-dev absent".into(), present: false });
+            buses.push(I2cBusInfo {
+                bus: 1,
+                adapter: "i2c-dev absent".into(),
+                present: false,
+            });
         }
     }
     buses
@@ -188,7 +207,9 @@ pub fn try_acquire_i2c_guard(bus: u32) -> Result<Option<cz_cap::CapLock>, PinLoc
             let holder = cap_lock_holder().unwrap_or_else(|| "active Cap app".into());
             Err(PinLockReason::CzCap(holder))
         }
-        Err(err) if err.kind() == ErrorKind::PermissionDenied || err.kind() == ErrorKind::NotFound => {
+        Err(err)
+            if err.kind() == ErrorKind::PermissionDenied || err.kind() == ErrorKind::NotFound =>
+        {
             Ok(None)
         }
         Err(_) => Ok(None),
@@ -244,7 +265,10 @@ fn is_phantom_8250(sys: &Path, name: &str) -> bool {
 
 fn is_console_tty(dev: &Path, sys: &Path, name: &str) -> bool {
     let mock = mock_csv_set("CZ_PROBE_MOCK_CONSOLES");
-    if mock.iter().any(|c| c == name || c.ends_with(&format!("/{name}"))) {
+    if mock
+        .iter()
+        .any(|c| c == name || c.ends_with(&format!("/{name}")))
+    {
         return true;
     }
     let active_path = sys.join("class/tty/console/active");
@@ -277,11 +301,17 @@ fn is_bluetooth_hci_tty(sys: &Path, name: &str) -> bool {
     if let Ok(entries) = fs::read_dir("/proc") {
         for entry in entries.flatten() {
             let pid_name = entry.file_name();
-            if !pid_name.to_string_lossy().chars().all(|c| c.is_ascii_digit()) {
+            if !pid_name
+                .to_string_lossy()
+                .chars()
+                .all(|c| c.is_ascii_digit())
+            {
                 continue;
             }
             let p = entry.path();
-            let Ok(comm) = fs::read_to_string(p.join("comm")) else { continue };
+            let Ok(comm) = fs::read_to_string(p.join("comm")) else {
+                continue;
+            };
             let comm = comm.trim();
             if comm != "btattach" && comm != "hciattach" && comm != "btuart" {
                 continue;
@@ -300,7 +330,9 @@ fn is_bluetooth_hci_tty(sys: &Path, name: &str) -> bool {
 fn parse_gpsd_default_devices(text: &str) -> Vec<String> {
     for line in text.lines() {
         let t = line.trim();
-        let Some(rest) = t.strip_prefix("DEVICES=") else { continue };
+        let Some(rest) = t.strip_prefix("DEVICES=") else {
+            continue;
+        };
         let inner = rest.trim().trim_matches('"').trim_matches('\'');
         return inner
             .split_whitespace()
@@ -353,14 +385,21 @@ fn gpsd_devices_socket_query() -> Vec<String> {
 
 fn gpsd_owns_node(node_path: &str, name: &str, allow_net_query: bool) -> bool {
     let mocked = mock_csv_set("CZ_PROBE_MOCK_GPSD_DEVS");
-    if mocked.iter().any(|p| p == node_path || p.ends_with(&format!("/{name}"))) {
+    if mocked
+        .iter()
+        .any(|p| p == node_path || p.ends_with(&format!("/{name}")))
+    {
         return true;
     }
     let mut gpsd_pids = Vec::new();
     if let Ok(entries) = fs::read_dir("/proc") {
         for entry in entries.flatten() {
             let pid_name = entry.file_name();
-            if !pid_name.to_string_lossy().chars().all(|c| c.is_ascii_digit()) {
+            if !pid_name
+                .to_string_lossy()
+                .chars()
+                .all(|c| c.is_ascii_digit())
+            {
                 continue;
             }
             let p = entry.path();
@@ -402,8 +441,12 @@ fn gpsd_owns_node(node_path: &str, name: &str, allow_net_query: bool) -> bool {
 fn uucp_lock_owner(name: &str) -> Option<String> {
     for dir in ["/run/lock", "/var/lock"] {
         let p = Path::new(dir).join(format!("LCK..{name}"));
-        let Ok(raw) = fs::read_to_string(&p) else { continue };
-        let Ok(pid) = raw.trim().parse::<i32>() else { continue };
+        let Ok(raw) = fs::read_to_string(&p) else {
+            continue;
+        };
+        let Ok(pid) = raw.trim().parse::<i32>() else {
+            continue;
+        };
         if pid <= 0 {
             continue;
         }
@@ -417,7 +460,10 @@ fn uucp_lock_owner(name: &str) -> Option<String> {
     None
 }
 
-pub fn check_uart_node_arbitration(path: &Path, allow_net_query: bool) -> Result<(), PinLockReason> {
+pub fn check_uart_node_arbitration(
+    path: &Path,
+    allow_net_query: bool,
+) -> Result<(), PinLockReason> {
     let name = path
         .file_name()
         .map(|n| n.to_string_lossy().to_string())
@@ -548,7 +594,10 @@ mod tests {
 
         let disc = discover_uart_ports(false);
         assert!(disc.usable.is_empty(), "{disc:?}");
-        assert!(disc.skipped.iter().all(|p| p.name != "ttyS1"), "phantom 8250 must be hidden");
+        assert!(
+            disc.skipped.iter().all(|p| p.name != "ttyS1"),
+            "phantom 8250 must be hidden"
+        );
         assert!(disc
             .skipped
             .iter()

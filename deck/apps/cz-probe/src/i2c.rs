@@ -349,12 +349,16 @@ pub fn parse_i2cdetect(bus: u32, stdout: &str) -> Result<I2cScanResult, String> 
 
     let mut rows_seen = 0u8;
     for line in stdout.lines() {
-        let Some((prefix, rest)) = line.split_once(':') else { continue };
+        let Some((prefix, rest)) = line.split_once(':') else {
+            continue;
+        };
         let p = prefix.trim();
         if p.len() != 2 || !p.chars().all(|c| c.is_ascii_hexdigit()) {
             continue;
         }
-        let Ok(base) = u8::from_str_radix(p, 16) else { continue };
+        let Ok(base) = u8::from_str_radix(p, 16) else {
+            continue;
+        };
         if base > 0x70 || (base & 0x0f) != 0 {
             continue;
         }
@@ -399,7 +403,11 @@ fn result_of(bus: u32, cells: Vec<I2cCell>) -> I2cScanResult {
 
     // External parts first, so they show without scrolling.
     responders.sort_by_key(|r| (u8::from(r.class == ResponderClass::Sys), r.addr));
-    I2cScanResult { bus, cells, responders }
+    I2cScanResult {
+        bus,
+        cells,
+        responders,
+    }
 }
 
 #[cfg(test)]
@@ -462,32 +470,56 @@ mod tests {
         let go = AtomicBool::new(false);
         for (fault, text) in [
             (BusFault::SdaStuckLow, "i2c-1 SDA held low"),
-            (BusFault::SclStuckOrTimeout, "i2c-1 SCL stuck / timeout (check Cap & Grove)"),
+            (
+                BusFault::SclStuckOrTimeout,
+                "i2c-1 SCL stuck / timeout (check Cap & Grove)",
+            ),
         ] {
             let got = sweep(1, &go, || Err(fault), |_| panic!("no address is asked"));
             assert_eq!(got, Some(Err(text.into())));
         }
         // Another bus has no keyboard to ask.
-        assert!(sweep(2, &go, || panic!("not checked"), |_| Ok(I2cCell::Empty)).unwrap().is_ok());
+        assert!(
+            sweep(2, &go, || panic!("not checked"), |_| Ok(I2cCell::Empty))
+                .unwrap()
+                .is_ok()
+        );
     }
 
     #[test]
     fn three_timeouts_in_a_row_end_the_scan() {
         let go = AtomicBool::new(false);
         let mut asked = Vec::new();
-        let got = sweep(1, &go, || Ok(()), |addr| {
-            asked.push(addr);
-            if addr < 0x10 { Ok(I2cCell::Empty) } else { Err(timeout()) }
-        });
-        assert_eq!(got, Some(Err("i2c-1 SCL stuck / timeout (check Cap & Grove)".into())));
+        let got = sweep(
+            1,
+            &go,
+            || Ok(()),
+            |addr| {
+                asked.push(addr);
+                if addr < 0x10 {
+                    Ok(I2cCell::Empty)
+                } else {
+                    Err(timeout())
+                }
+            },
+        );
+        assert_eq!(
+            got,
+            Some(Err("i2c-1 SCL stuck / timeout (check Cap & Grove)".into()))
+        );
         assert_eq!(asked.last(), Some(&0x12));
 
         // Single timeouts are no fault of the bus.
-        let got = sweep(2, &go, || Ok(()), |addr| match addr {
-            0x3c => Ok(I2cCell::Ack(addr)),
-            _ if addr % 3 == 0 => Ok(I2cCell::Empty),
-            _ => Err(timeout()),
-        });
+        let got = sweep(
+            2,
+            &go,
+            || Ok(()),
+            |addr| match addr {
+                0x3c => Ok(I2cCell::Ack(addr)),
+                _ if addr % 3 == 0 => Ok(I2cCell::Empty),
+                _ => Err(timeout()),
+            },
+        );
         let found = got.unwrap().unwrap().responders;
         assert_eq!(found.iter().map(|r| r.addr).collect::<Vec<_>>(), [0x3c]);
     }
@@ -498,7 +530,11 @@ mod tests {
         let checks = std::cell::Cell::new(0);
         let check = || {
             checks.set(checks.get() + 1);
-            if checks.get() == 1 { Ok(()) } else { Err(BusFault::SdaStuckLow) }
+            if checks.get() == 1 {
+                Ok(())
+            } else {
+                Err(BusFault::SdaStuckLow)
+            }
         };
         let got = sweep(1, &go, check, |addr| Ok(I2cCell::Ack(addr)));
         assert_eq!(got, Some(Err("i2c-1 SDA held low".into())));
@@ -508,11 +544,16 @@ mod tests {
     fn a_stopped_scan_has_no_result() {
         let stop = AtomicBool::new(false);
         let mut asked = 0;
-        let got = sweep(1, &stop, || Ok(()), |_| {
-            asked += 1;
-            stop.store(true, Ordering::Release);
-            Ok(I2cCell::Empty)
-        });
+        let got = sweep(
+            1,
+            &stop,
+            || Ok(()),
+            |_| {
+                asked += 1;
+                stop.store(true, Ordering::Release);
+                Ok(I2cCell::Empty)
+            },
+        );
         assert_eq!((got, asked), (None, 1));
     }
 
@@ -532,11 +573,19 @@ mod tests {
         assert_eq!(res1.cells[0x03], I2cCell::Ack(0x03));
         assert_eq!(res1.cells[0x77], I2cCell::Ack(0x77));
         assert_eq!(
-            res1.responders.iter().find(|r| r.addr == 0x55).unwrap().class,
+            res1.responders
+                .iter()
+                .find(|r| r.addr == 0x55)
+                .unwrap()
+                .class,
             ResponderClass::Sys
         );
         assert_eq!(
-            res1.responders.iter().find(|r| r.addr == 0x68).unwrap().class,
+            res1.responders
+                .iter()
+                .find(|r| r.addr == 0x68)
+                .unwrap()
+                .class,
             ResponderClass::Sys
         );
 

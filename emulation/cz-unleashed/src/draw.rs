@@ -77,10 +77,7 @@ impl Framebuffer {
     #[inline]
     pub fn as_bytes(&self) -> &[u8] {
         unsafe {
-            std::slice::from_raw_parts(
-                self.pixels.as_ptr() as *const u8,
-                PANEL_W * PANEL_H * 4,
-            )
+            std::slice::from_raw_parts(self.pixels.as_ptr() as *const u8, PANEL_W * PANEL_H * 4)
         }
     }
 
@@ -284,12 +281,12 @@ impl Framebuffer {
 
         self.text(lx, 1, "Unleashed", th.bar_fg);
         lx += text_width("Unleashed") + 4;
-        let ver_c = if is_dark(th) {
-            th.accent
+        let ver_c = if is_dark(th) { th.accent } else { th.bar_fg };
+        let badge = if ui.fw_badge.is_empty() {
+            "F7"
         } else {
-            th.bar_fg
+            ui.fw_badge
         };
-        let badge = if ui.fw_badge.is_empty() { "F7" } else { ui.fw_badge };
         self.text(lx, 1, badge, ver_c);
         lx += text_width(badge) + 6;
 
@@ -373,18 +370,30 @@ impl Framebuffer {
     ) {
         let dark = is_dark(th);
         let fill = if active {
-            if dark { th.pill } else { th.sel_bg }
+            if dark {
+                th.pill
+            } else {
+                th.sel_bg
+            }
         } else {
             th.disabled_bg
         };
         let edge = if active {
-            if dark { active_col } else { th.black }
+            if dark {
+                active_col
+            } else {
+                th.black
+            }
         } else {
             th.divider
         };
         let ink = if active {
             if dark {
-                if highlight { active_col } else { th.black }
+                if highlight {
+                    active_col
+                } else {
+                    th.black
+                }
             } else {
                 th.black
             }
@@ -417,7 +426,11 @@ impl Framebuffer {
             th.divider
         };
         let led_ring = if p.led != 0 {
-            if dark { th.black } else { 0x000000 }
+            if dark {
+                th.black
+            } else {
+                0x000000
+            }
         } else {
             th.divider
         };
@@ -440,11 +453,35 @@ impl Framebuffer {
         );
 
         let (sub_on, sub_hi, sub_c) = cap_pill(ui.cap_state, th);
-        self.draw_side_pill(3, 88, 24, 30, "SUB", sub_on, sub_hi, if dark { sub_c } else { th.black }, th);
+        self.draw_side_pill(
+            3,
+            88,
+            24,
+            30,
+            "SUB",
+            sub_on,
+            sub_hi,
+            if dark { sub_c } else { th.black },
+            th,
+        );
         let (nfc_on, nfc_hi, nfc_c) = nfc_pill(ui.nfc_state, th);
-        self.draw_side_pill(3, 121, 24, 29, "NFC", nfc_on, nfc_hi, if dark { nfc_c } else { th.black }, th);
+        self.draw_side_pill(
+            3,
+            121,
+            24,
+            29,
+            "NFC",
+            nfc_on,
+            nfc_hi,
+            if dark { nfc_c } else { th.black },
+            th,
+        );
 
-        let bs = if ui.ble_state.is_empty() { "OFF" } else { ui.ble_state };
+        let bs = if ui.ble_state.is_empty() {
+            "OFF"
+        } else {
+            ui.ble_state
+        };
         let ble_pin = bs.starts_with("PIN ");
         let ble_conn = bs == "BLE ON" || ble_pin;
         let ble_adv = !ble_conn && bs != "OFF";
@@ -457,7 +494,17 @@ impl Framebuffer {
         } else {
             th.accent
         };
-        self.draw_side_pill(293, 20, 24, 30, "BLE", ble_conn || ble_adv, ble_conn, ble_col, th);
+        self.draw_side_pill(
+            293,
+            20,
+            24,
+            30,
+            "BLE",
+            ble_conn || ble_adv,
+            ble_conn,
+            ble_col,
+            th,
+        );
 
         let ir_ready = !ui.ir_tx_node.is_empty() || !ui.ir_rx_node.is_empty();
         let ir_col = if !dark {
@@ -574,8 +621,16 @@ impl Framebuffer {
                     24,
                     3,
                     true,
-                    if *can_install { th.sel_bg } else { th.disabled_bg },
-                    if *can_install { th.sel_edge } else { th.divider },
+                    if *can_install {
+                        th.sel_bg
+                    } else {
+                        th.disabled_bg
+                    },
+                    if *can_install {
+                        th.sel_edge
+                    } else {
+                        th.divider
+                    },
                     false,
                 );
                 self.text(mx + (mw - cw) / 2, my + 84, cta, th.black);
@@ -629,7 +684,10 @@ impl Framebuffer {
         self.chamfer_frame(31, 97, 258, 53, 3, true, th.white, th.status_low, false);
         let warn = if is_dark(th) { th.status_low } else { th.black };
         let title = format!("{fault}: keys do not work");
-        for (i, line) in std::iter::once(title.as_str()).chain(BUS_NOTICE).enumerate() {
+        for (i, line) in std::iter::once(title.as_str())
+            .chain(BUS_NOTICE)
+            .enumerate()
+        {
             let col = if i == 0 { warn } else { th.black };
             self.text(38, 100 + 12 * i as i32, line, col);
         }
@@ -671,7 +729,11 @@ impl Framebuffer {
         self.text(vx, ry, &fw_line, fw_val_col);
         ry += 13;
 
-        let bs = if ui.ble_state.is_empty() { "OFF" } else { ui.ble_state };
+        let bs = if ui.ble_state.is_empty() {
+            "OFF"
+        } else {
+            ui.ble_state
+        };
         let ble_desc = if bs.starts_with("PIN ") {
             bs
         } else if bs == "BLE ON" {
@@ -825,17 +887,15 @@ impl Framebuffer {
     }
 
     pub fn draw_cyberdeck(&mut self, p: &PanelState, ui: &CzUiState<'_>) {
-        let th = CZ_THEMES.get(ui.os_theme).unwrap_or(&CZ_THEMES[CZ_THEME_KALI_DARK]);
+        let th = CZ_THEMES
+            .get(ui.os_theme)
+            .unwrap_or(&CZ_THEMES[CZ_THEME_KALI_DARK]);
 
         self.rect(0, 13, 320, 157, th.white);
         self.draw_status_bar(p, ui, th);
         self.draw_side_rails(p, ui, th);
 
-        let bezel_edge = if is_dark(th) {
-            th.divider
-        } else {
-            th.black
-        };
+        let bezel_edge = if is_dark(th) { th.divider } else { th.black };
         self.chamfer_frame(
             30,
             19,
@@ -843,11 +903,7 @@ impl Framebuffer {
             132,
             3,
             true,
-            if is_dark(th) {
-                th.overlay
-            } else {
-                0x000000
-            },
+            if is_dark(th) { th.overlay } else { 0x000000 },
             bezel_edge,
             true,
         );
@@ -1175,7 +1231,18 @@ mod tests {
                 fb.draw_cyberdeck(&p, &ui_for(th, lm));
                 let (paper, ink) = lcd_colors(lm, 255);
                 let px = |x, y| fb.get(x, y) & 0x00ff_ffff;
-                for (x, y) in [(31, 21), (31, 148), (288, 21), (288, 148), (32, 20), (287, 20), (32, 149), (287, 149), (160, 20), (31, 85)] {
+                for (x, y) in [
+                    (31, 21),
+                    (31, 148),
+                    (288, 21),
+                    (288, 148),
+                    (32, 20),
+                    (287, 20),
+                    (32, 149),
+                    (287, 149),
+                    (160, 20),
+                    (31, 85),
+                ] {
                     assert_eq!(px(x, y), paper, "ring at ({x},{y})");
                 }
                 for (x, y) in [(32, 21), (287, 148)] {
@@ -1232,8 +1299,16 @@ mod tests {
             };
             fb.draw_cyberdeck(&p, &ui);
             // each pill's bar: 6 px above its bottom edge
-            assert_eq!(fb.get(15, 88 + 30 - 6) & 0x00ff_ffff, sub_bar, "SUB for {cap:?}");
-            assert_eq!(fb.get(15, 121 + 29 - 6) & 0x00ff_ffff, nfc_bar, "NFC for {nfc:?}");
+            assert_eq!(
+                fb.get(15, 88 + 30 - 6) & 0x00ff_ffff,
+                sub_bar,
+                "SUB for {cap:?}"
+            );
+            assert_eq!(
+                fb.get(15, 121 + 29 - 6) & 0x00ff_ffff,
+                nfc_bar,
+                "NFC for {nfc:?}"
+            );
         }
         // the frame of the notice, which comes up by itself, and its text
         assert_eq!(fb.get(160, 97) & 0x00ff_ffff, th.status_low);
@@ -1245,9 +1320,13 @@ mod tests {
             assert!(text_width(&cap_state_desc(st)) <= 220, "{st}");
         }
         if let Some(dir) = std::env::var_os("CZ_SHOT_DIR") {
-            fb.save_bmp(&Path::new(&dir).join("unleashed_bus_fault.bmp")).unwrap();
+            fb.save_bmp(&Path::new(&dir).join("unleashed_bus_fault.bmp"))
+                .unwrap();
         }
         assert_eq!(nfc_state_desc("LISTEN"), "Emulating a card, no reader yet");
-        assert_eq!(cap_state_desc("RX 433.92"), "Receiving  433.92 MHz (CC1101)");
+        assert_eq!(
+            cap_state_desc("RX 433.92"),
+            "Receiving  433.92 MHz (CC1101)"
+        );
     }
 }

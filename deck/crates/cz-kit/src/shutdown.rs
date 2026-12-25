@@ -26,7 +26,10 @@ pub fn cleanup() {
     if DONE.swap(true, Ordering::SeqCst) {
         return;
     }
-    let hooks: Vec<Hook> = HOOKS.lock().map(|mut h| std::mem::take(&mut *h)).unwrap_or_default();
+    let hooks: Vec<Hook> = HOOKS
+        .lock()
+        .map(|mut h| std::mem::take(&mut *h))
+        .unwrap_or_default();
     for hook in hooks {
         hook();
     }
@@ -56,16 +59,19 @@ pub fn install() {
     use signal_hook::consts::{SIGHUP, SIGINT, SIGTERM};
     match signal_hook::iterator::Signals::new([SIGTERM, SIGINT, SIGHUP]) {
         Ok(mut signals) => {
-            let _ = std::thread::Builder::new().name("cz-signals".into()).stack_size(64 * 1024).spawn(move || {
-                if let Some(sig) = signals.forever().next() {
-                    cleanup();
-                    let _ = slint::invoke_from_event_loop(|| {
-                        let _ = slint::quit_event_loop();
-                    });
-                    std::thread::sleep(Duration::from_millis(1000));
-                    std::process::exit(128 + sig);
-                }
-            });
+            let _ = std::thread::Builder::new()
+                .name("cz-signals".into())
+                .stack_size(64 * 1024)
+                .spawn(move || {
+                    if let Some(sig) = signals.forever().next() {
+                        cleanup();
+                        let _ = slint::invoke_from_event_loop(|| {
+                            let _ = slint::quit_event_loop();
+                        });
+                        std::thread::sleep(Duration::from_millis(1000));
+                        std::process::exit(128 + sig);
+                    }
+                });
         }
         Err(e) => eprintln!("cz-kit: signal handlers unavailable: {e}"),
     }

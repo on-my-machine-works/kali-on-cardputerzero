@@ -207,7 +207,8 @@ impl Capture {
             match self.line.read_events(&mut self.events) {
                 Ok(n) if n > 0 => {
                     for ev in &self.events {
-                        self.tl.edge(ev.id == cap::GPIO_EVENT_RISING, ev.timestamp_ns);
+                        self.tl
+                            .edge(ev.id == cap::GPIO_EVENT_RISING, ev.timestamp_ns);
                     }
                     if n < 64 {
                         break;
@@ -238,10 +239,17 @@ pub fn parse_tx_line(line: &str) -> Option<TxLine> {
     if let Some(rest) = line.strip_prefix("txd ") {
         let mut it = rest.split_ascii_whitespace();
         let id = it.next()?.parse().ok()?;
-        let levels = it.filter_map(|v| v.parse::<i32>().ok()).filter(|&v| v != 0).collect();
+        let levels = it
+            .filter_map(|v| v.parse::<i32>().ok())
+            .filter(|&v| v != 0)
+            .collect();
         return Some(TxLine::Data(id, levels));
     }
-    line.strip_prefix("txend ")?.trim().parse().ok().map(TxLine::End)
+    line.strip_prefix("txend ")?
+        .trim()
+        .parse()
+        .ok()
+        .map(TxLine::End)
 }
 
 enum TxMsg {
@@ -341,7 +349,11 @@ fn play(line: GpioLine, rx: mpsc::Receiver<TxMsg>, abort: Arc<AtomicBool>) -> (G
                         st.underruns += 1;
                     }
                     // (re-buffered: the lead is what keeps it whole)
-                    t = if t == 0 || now > t { now + TX_LEAD_NS } else { t };
+                    t = if t == 0 || now > t {
+                        now + TX_LEAD_NS
+                    } else {
+                        t
+                    };
                 }
                 Ok(TxMsg::End) => ended = true,
                 Err(mpsc::RecvTimeoutError::Timeout) => {
@@ -421,7 +433,11 @@ fn open_cc1101(power: &mut Option<GpioLine>) -> Option<Cc1101> {
         cap::no_cap(power);
         return None;
     };
-    eprintln!("cz-cap: CC1101 VERSION=0x{:02X} on {}", chip.version, cap::CC1101_SPI);
+    eprintln!(
+        "cz-cap: CC1101 VERSION=0x{:02X} on {}",
+        chip.version,
+        cap::CC1101_SPI
+    );
     cap::cap_seen();
     chip.reset();
     Some(chip)
@@ -631,7 +647,11 @@ impl Bridge {
         }
         if !abort {
             // (a freeze's abort is taken up again when the engine runs)
-            self.tx_done_epoch = self.want.as_ref().filter(|w| w.state == "tx").map(|w| w.epoch);
+            self.tx_done_epoch = self
+                .want
+                .as_ref()
+                .filter(|w| w.state == "tx")
+                .map(|w| w.epoch);
         }
         if self.frozen {
             self.write_paused();
@@ -641,7 +661,9 @@ impl Bridge {
     }
 
     fn tx_finished(&self) -> bool {
-        self.tx.as_ref().is_some_and(|t| t.player.as_ref().is_none_or(|h| h.is_finished()))
+        self.tx
+            .as_ref()
+            .is_some_and(|t| t.player.as_ref().is_none_or(|h| h.is_finished()))
     }
 
     fn apply(&mut self) {
@@ -736,8 +758,7 @@ impl Bridge {
         let rx = self.cap.is_some();
         if (rx || self.no_power) && !self.frozen {
             // the bus first: on a blocked one the mux takes seconds to read
-            let lost =
-                !cap::bus_ok(&mut self._power) || cap::usb_device_mode() || self.lost();
+            let lost = !cap::bus_ok(&mut self._power) || cap::usb_device_mode() || self.lost();
             if lost && rx {
                 eprintln!("cz-cap: the Cap lost power");
                 self.cap = None;
@@ -886,7 +907,11 @@ pub fn run_cap_bridge(dir: &Path, engine_pid: i32) -> i32 {
             c.sleep();
         }
     }
-    write_status(if chip.is_some() { "IDLE" } else { cap::absent() });
+    write_status(if chip.is_some() {
+        "IDLE"
+    } else {
+        cap::absent()
+    });
     // the Cap's NFC reader, on its own link and thread (its own SPI device)
     let nfc = thread::Builder::new()
         .name("cz-cap-nfc".into())

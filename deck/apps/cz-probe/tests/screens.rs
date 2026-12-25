@@ -28,9 +28,12 @@ fn set_common_env(dir: &std::path::Path) {
     std::env::set_var("CZ_PROBE_DEV_ROOT", dev);
     std::env::set_var("CZ_PROBE_SYSFS_ROOT", dir.join("sys"));
     std::env::set_var("CZ_PROBE_TIO_BIN", "none");
-    for (led, value) in
-        [("ext_5v_out", "1"), ("ext_usb_gpio_fun", "0"), ("grove_5v_out", "0"), ("grove_fun", "0")]
-    {
+    for (led, value) in [
+        ("ext_5v_out", "1"),
+        ("ext_usb_gpio_fun", "0"),
+        ("grove_5v_out", "0"),
+        ("grove_fun", "0"),
+    ] {
         let led = dir.join("sys/class/leds").join(led);
         fs::create_dir_all(&led).unwrap();
         fs::write(led.join("brightness"), value).unwrap();
@@ -60,24 +63,33 @@ fn renders_all_views_and_verifies_end_to_end_flows() {
         let read = || app.inspect(|m| m.rails.is_some()).unwrap();
         assert!(shot::pump_until(read, Duration::from_secs(5)));
         assert_eq!(app.inspect(|m| m.view).unwrap(), View::I2c);
-        assert!(app.inspect(|m| !m.i2c_busy && m.i2c_scan.is_none()).unwrap());
+        assert!(app
+            .inspect(|m| !m.i2c_busy && m.i2c_scan.is_none())
+            .unwrap());
         save("i2c_passive");
 
         std::env::set_var("CZ_STEALTH", "passive");
         cz_probe::App::tick();
         assert!(app.inspect(|m| m.render().softkeys[4].locked).unwrap());
         shot::press(w, DeckKey::Soft(4));
-        assert!(app.inspect(|m| !m.i2c_busy && m.i2c_scan.is_none()).unwrap());
+        assert!(app
+            .inspect(|m| !m.i2c_busy && m.i2c_scan.is_none())
+            .unwrap());
         std::env::set_var("CZ_STEALTH", "off");
         cz_probe::App::tick();
 
         shot::press(w, DeckKey::Soft(4));
         assert!(shot::pump_until(
-            || app.inspect(|m| !m.i2c_busy && m.i2c_scan.is_some()).unwrap(),
+            || app
+                .inspect(|m| !m.i2c_busy && m.i2c_scan.is_some())
+                .unwrap(),
             Duration::from_secs(5)
         ));
         let txt = app.inspect(|m| m.render().text()).unwrap();
-        assert!(txt.contains("0x3c") && txt.contains("[EXT]") && txt.contains("OLED"), "{txt}");
+        assert!(
+            txt.contains("0x3c") && txt.contains("[EXT]") && txt.contains("OLED"),
+            "{txt}"
+        );
         save("i2c_scanned");
 
         shot::press(w, DeckKey::Soft(1));
@@ -102,7 +114,9 @@ fn renders_all_views_and_verifies_end_to_end_flows() {
         assert_eq!(app.inspect(|m| m.view).unwrap(), View::Uart);
         shot::press(w, DeckKey::Soft(4));
         assert!(shot::pump_until(
-            || app.inspect(|m| m.uart_locked_baud == Some(115_200)).unwrap(),
+            || app
+                .inspect(|m| m.uart_locked_baud == Some(115_200))
+                .unwrap(),
             Duration::from_secs(5)
         ));
         save("uart_locked");
@@ -112,7 +126,10 @@ fn renders_all_views_and_verifies_end_to_end_flows() {
         assert_eq!(hub.recent_targets[0].value, "/dev/ttyUSB0@115200");
 
         shot::press(w, DeckKey::Soft(3));
-        assert_eq!(app.inspect(|m| m.toast.clone()).unwrap(), "tio not installed");
+        assert_eq!(
+            app.inspect(|m| m.toast.clone()).unwrap(),
+            "tio not installed"
+        );
 
         let fake_tio = dir.join("fake-tio");
         let fake_term = dir.join("fake-cz-term");
@@ -129,7 +146,10 @@ fn renders_all_views_and_verifies_end_to_end_flows() {
         std::env::set_var("CZ_PROBE_TERM_BIN", &fake_term);
         shot::press(w, DeckKey::Soft(3));
         assert!(app.inspect(|m| !m.uart_scanning).unwrap());
-        assert_eq!(app.inspect(|m| m.toast.clone()).unwrap(), "tio 115200 launched");
+        assert_eq!(
+            app.inspect(|m| m.toast.clone()).unwrap(),
+            "tio 115200 launched"
+        );
         let deadline = std::time::Instant::now() + Duration::from_secs(2);
         while !marker.exists() && std::time::Instant::now() < deadline {
             std::thread::sleep(Duration::from_millis(20));
@@ -190,7 +210,10 @@ fn renders_all_views_and_verifies_end_to_end_flows() {
         let app = cz_probe::App::new().unwrap();
         app.ui.show().unwrap();
         let txt = app.inspect(|m| m.render().text()).unwrap();
-        assert!(txt.contains("BUS LOCKED") && txt.contains("cz-loramon (pid 1234)"), "{txt}");
+        assert!(
+            txt.contains("BUS LOCKED") && txt.contains("cz-loramon (pid 1234)"),
+            "{txt}"
+        );
         save("i2c_cap_locked");
     }
 

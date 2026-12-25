@@ -99,7 +99,10 @@ fn unhex(s: &str) -> Option<Vec<u8>> {
     if !s.len().is_multiple_of(2) {
         return None;
     }
-    (0..s.len()).step_by(2).map(|i| u8::from_str_radix(&s[i..i + 2], 16).ok()).collect()
+    (0..s.len())
+        .step_by(2)
+        .map(|i| u8::from_str_radix(&s[i..i + 2], 16).ok())
+        .collect()
 }
 
 pub struct Poll {
@@ -113,7 +116,10 @@ pub struct Poll {
 /// `poll NBITS DATA [PARITY] mode=M [nrt=US]` (PARITY is absent for a frame
 /// shorter than a byte)
 pub fn parse_poll(line: &str) -> Option<Poll> {
-    let mut it = line.strip_prefix("poll ")?.split_ascii_whitespace().peekable();
+    let mut it = line
+        .strip_prefix("poll ")?
+        .split_ascii_whitespace()
+        .peekable();
     let nbits: usize = it.next()?.parse().ok()?;
     let data = unhex(it.next()?)?;
     if data.len() < nbits.div_ceil(8) {
@@ -161,7 +167,10 @@ pub fn wait_us(p: &Poll, iso_dep_us: u64) -> u64 {
 pub fn ats_fwt_us(ats: &[u8]) -> u64 {
     let fwi = match ats {
         [_, t0, rest @ ..] if t0 & 0x20 != 0 => {
-            let tb = rest.get(usize::from(t0 & 0x10 != 0)).copied().unwrap_or(0x40);
+            let tb = rest
+                .get(usize::from(t0 & 0x10 != 0))
+                .copied()
+                .unwrap_or(0x40);
             u32::from((tb >> 4).min(14))
         }
         _ => 4,
@@ -213,7 +222,9 @@ pub fn parse_listen(line: &str) -> Option<Listen> {
 
 /// `reader answer NBITS DATA [PARITY]` -> (data, bits, parity)
 pub fn parse_answer(line: &str) -> Option<(Vec<u8>, usize, Vec<u8>)> {
-    let mut it = line.strip_prefix("reader answer ")?.split_ascii_whitespace();
+    let mut it = line
+        .strip_prefix("reader answer ")?
+        .split_ascii_whitespace();
     let nbits: usize = it.next()?.parse().ok()?;
     let data = unhex(it.next()?)?;
     let par = it.next().and_then(unhex).unwrap_or_default();
@@ -322,7 +333,11 @@ impl NfcBridge {
             cap::ensure_nfc_spidev();
             match St25::open().and_then(|mut c| c.init().map(|_| c)) {
                 Ok(c) => {
-                    eprintln!("cz-cap: ST25R3916 identity 0x{:02X} on {}", c.identity, crate::st25::ST25_SPI);
+                    eprintln!(
+                        "cz-cap: ST25R3916 identity 0x{:02X} on {}",
+                        c.identity,
+                        crate::st25::ST25_SPI
+                    );
                     self.chip = Some(c);
                     self.present = true;
                     write_status("IDLE");
@@ -512,7 +527,10 @@ impl NfcBridge {
             return;
         };
         let t0 = Instant::now();
-        self.send(&format!("reader send {nbits} {}\n", hex(&data[..nbits.div_ceil(8)])));
+        self.send(&format!(
+            "reader send {nbits} {}\n",
+            hex(&data[..nbits.div_ceil(8)])
+        ));
         let reply = self.await_reply(Duration::from_millis(REPLY_MS));
         let us = t0.elapsed().as_micros() as u64;
         if self.stats.shown.len() < 6 {
@@ -521,7 +539,12 @@ impl NfcBridge {
                 Some(r) => r.strip_prefix("reader ").unwrap_or(r).to_string(),
                 None => "nothing".into(),
             };
-            self.stats.shown.push(format!("{} {} -> {what} ({:.1} ms)", nbits, hex(&data), us as f64 / 1000.0));
+            self.stats.shown.push(format!(
+                "{} {} -> {what} ({:.1} ms)",
+                nbits,
+                hex(&data),
+                us as f64 / 1000.0
+            ));
         }
         self.stats.frames += 1;
         self.stats.sum_us += us;
@@ -663,7 +686,11 @@ impl NfcBridge {
         let mut next_irq_read = Instant::now();
         while !quitting() {
             let listening = self.chip.as_ref().is_some_and(|c| c.listening());
-            let irq_fd = if listening { self.chip.as_ref().and_then(|c| c.irq_fd()) } else { None };
+            let irq_fd = if listening {
+                self.chip.as_ref().and_then(|c| c.irq_fd())
+            } else {
+                None
+            };
             let mut wake = next_check;
             if listening {
                 wake = wake.min(next_irq_read);
@@ -693,7 +720,8 @@ impl NfcBridge {
                     self.line(&l);
                 }
             }
-            if listening && (fds[1].revents & libc::POLLIN != 0 || Instant::now() >= next_irq_read) {
+            if listening && (fds[1].revents & libc::POLLIN != 0 || Instant::now() >= next_irq_read)
+            {
                 next_irq_read = Instant::now() + Duration::from_millis(LISTEN_POLL_MS);
                 self.on_chip();
             }
@@ -824,7 +852,8 @@ fn read_card() -> i32 {
         }
         let n = if crc { d.len() * 8 } else { nbits };
         let (air, an) = air_join(&d, n, &odd_parity(&d));
-        c.transceive_raw(&air, an, nrt_us).map(|(rx, rbits)| air_split(&rx, rbits))
+        c.transceive_raw(&air, an, nrt_us)
+            .map(|(rx, rbits)| air_split(&rx, rbits))
     };
     let mut atqa = None;
     for _ in 0..3 {
@@ -894,8 +923,16 @@ fn read_card() -> i32 {
         fetch as f64 / nf / 1000.0,
         worst as f64 / 1000.0
     );
-    println!("READ on the air by ISO14443A: {:.2} ms each, {:.1} ms for all {n}", frame_us / 1000.0, frame_us * nf / 1000.0);
-    if ok == n { 0 } else { 2 }
+    println!(
+        "READ on the air by ISO14443A: {:.2} ms each, {:.1} ms for all {n}",
+        frame_us / 1000.0,
+        frame_us * nf / 1000.0
+    );
+    if ok == n {
+        0
+    } else {
+        2
+    }
 }
 
 #[cfg(test)]
@@ -919,7 +956,10 @@ mod tests {
     #[test]
     fn parses_polls() {
         let p = parse_poll("poll 7 52  mode=a nrt=0").unwrap();
-        assert_eq!((p.nbits, p.data.clone(), p.par.len(), p.mode.as_str()), (7, vec![0x52], 0, "a"));
+        assert_eq!(
+            (p.nbits, p.data.clone(), p.par.len(), p.mode.as_str()),
+            (7, vec![0x52], 0, "a")
+        );
         assert_eq!(wait_us(&p, 0), SHORT_NRT_US);
         let p = parse_poll("poll 16 9320 01 mode=a nrt=2000").unwrap();
         assert_eq!((p.par.clone(), p.nrt_us), (vec![0x01], 2000));
@@ -947,13 +987,23 @@ mod tests {
     fn parses_listen_and_answers() {
         let l = parse_listen("listen a sense 7 04C7D763D32A810000004400040000").unwrap();
         assert!(!l.sleep && l.id7);
-        assert_eq!((l.pt[0], l.pt[10], l.pt[11], l.pt[12]), (0x04, 0x44, 0x00, 0x04));
-        assert!(parse_listen("listen a sleep 4 000000000000000000000000000000").unwrap().sleep);
+        assert_eq!(
+            (l.pt[0], l.pt[10], l.pt[11], l.pt[12]),
+            (0x04, 0x44, 0x00, 0x04)
+        );
+        assert!(
+            parse_listen("listen a sleep 4 000000000000000000000000000000")
+                .unwrap()
+                .sleep
+        );
         assert!(parse_listen("listen a sense 7 0000").is_none());
         assert!(parse_listen("listen off").is_none());
         let (d, n, p) = parse_answer("reader answer 80 0004040201001103019E E100").unwrap();
         assert_eq!((d.len(), n, p), (10, 80, vec![0xE1, 0x00]));
         // a 4-bit ACK: no parity at all
-        assert_eq!(parse_answer("reader answer 4 0A ").unwrap(), (vec![0x0A], 4, vec![]));
+        assert_eq!(
+            parse_answer("reader answer 4 0A ").unwrap(),
+            (vec![0x0A], 4, vec![])
+        );
     }
 }

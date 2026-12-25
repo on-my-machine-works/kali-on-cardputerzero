@@ -18,9 +18,9 @@ pub mod save;
 pub mod state;
 pub mod uart;
 
-pub use state::{APP, TITLE};
 use rails::{Poll, RailWorker};
 use state::{Effect, Model, Msg};
+pub use state::{APP, TITLE};
 use uart::UartSession;
 
 slint::include_modules!();
@@ -115,12 +115,16 @@ impl Inner {
         };
         ui.global::<DeckChrome>().set_iface_label(label.into());
         if !screen.toast.is_empty() && screen.toast != self.shown_toast {
-            self.toast_timer.start(slint::TimerMode::SingleShot, Duration::from_millis(2500), || {
-                with(|i| {
-                    i.model.toast.clear();
-                    i.render();
-                });
-            });
+            self.toast_timer.start(
+                slint::TimerMode::SingleShot,
+                Duration::from_millis(2500),
+                || {
+                    with(|i| {
+                        i.model.toast.clear();
+                        i.render();
+                    });
+                },
+            );
         }
         self.shown_toast = screen.toast;
     }
@@ -288,19 +292,27 @@ impl App {
                 shown_toast: String::new(),
             })
         });
-        ui.global::<DeckChrome>().on_deck_key(|text, ctrl, _shift, input_focused| {
-            let Some(key) = keys::map(&text, ctrl, KeyCtx { input_focused, search_view: false }) else {
-                return false;
-            };
-            with(|i| {
-                let mut out = Vec::new();
-                let handled = i.model.key(key, &mut out);
-                i.run(out);
-                i.render();
-                handled
-            })
-            .unwrap_or(false)
-        });
+        ui.global::<DeckChrome>()
+            .on_deck_key(|text, ctrl, _shift, input_focused| {
+                let Some(key) = keys::map(
+                    &text,
+                    ctrl,
+                    KeyCtx {
+                        input_focused,
+                        search_view: false,
+                    },
+                ) else {
+                    return false;
+                };
+                with(|i| {
+                    let mut out = Vec::new();
+                    let handled = i.model.key(key, &mut out);
+                    i.run(out);
+                    i.render();
+                    handled
+                })
+                .unwrap_or(false)
+            });
         with(|i| {
             i.read_rails();
             i.render();
@@ -342,7 +354,11 @@ pub fn run() -> Result<(), slint::PlatformError> {
     cz_kit::shutdown::on_exit(cz_runner::shutdown);
     let app = App::new()?;
     let t = slint::Timer::default();
-    t.start(slint::TimerMode::Repeated, Duration::from_secs(1), App::tick);
+    t.start(
+        slint::TimerMode::Repeated,
+        Duration::from_secs(1),
+        App::tick,
+    );
     app.ui.run()?;
     take_and_close_active_uart();
     cz_kit::shutdown::cleanup();
