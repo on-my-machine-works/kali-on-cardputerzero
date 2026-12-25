@@ -43,9 +43,13 @@ if [ -n "${ZSH_VERSION:-}" ] && [ -z "${_CZ_TUNNEL_HOOK_LOADED:-}" ]; then
     _CZ_PREV_PX_PREFIX=""
 
     _cz_tunnel_precmd() {
+        local _cz_ec=$?
+        if command -v _cz_precmd_ensure_tail >/dev/null 2>&1; then
+            _cz_precmd_ensure_tail "$_cz_ec"
+        fi
         _cz_tunnel_sync_env
-        _cz_tag=""
-        _cz_tag_file="${CZ_TUNNEL_RUN_DIR:-/run/cz-tunnel}/prompt.tag"
+        local _cz_tag="" _cz_new_px=""
+        local _cz_tag_file="${CZ_TUNNEL_RUN_DIR:-/run/cz-tunnel}/prompt.tag"
         if [ -r "$_cz_tag_file" ]; then
             IFS= read -r _cz_tag < "$_cz_tag_file" || _cz_tag=""
         fi
@@ -67,14 +71,18 @@ if [ -n "${ZSH_VERSION:-}" ] && [ -z "${_CZ_TUNNEL_HOOK_LOADED:-}" ]; then
                 _CZ_PREV_PX_PREFIX=""
                 ;;
             \[px:*\])
-                _CZ_PREV_PX_PREFIX="%F{cyan}${_cz_tag}%f "
-                PROMPT="${_CZ_PREV_PX_PREFIX}${PROMPT:-}"
+                _cz_new_px="%F{cyan}${_cz_tag}%f "
+                case "${PROMPT:-}" in
+                    "${_cz_new_px}"*) ;;
+                    *) PROMPT="${_cz_new_px}${PROMPT:-}" ;;
+                esac
+                _CZ_PREV_PX_PREFIX="$_cz_new_px"
                 ;;
             *)
                 _CZ_PREV_PX_PREFIX=""
                 ;;
         esac
-        unset _cz_tag _cz_tag_file
+        return "$_cz_ec"
     }
 
     autoload -Uz add-zsh-hook 2>/dev/null || true
@@ -86,9 +94,13 @@ elif [ -n "${BASH_VERSION:-}" ] && [ -z "${_CZ_TUNNEL_HOOK_LOADED:-}" ]; then
     _CZ_PREV_PX_PREFIX=""
 
     _cz_tunnel_precmd() {
+        local _cz_ec=$?
+        if command -v _cz_precmd_ensure_tail >/dev/null 2>&1; then
+            _cz_precmd_ensure_tail "$_cz_ec"
+        fi
         _cz_tunnel_sync_env
-        _cz_tag=""
-        _cz_tag_file="${CZ_TUNNEL_RUN_DIR:-/run/cz-tunnel}/prompt.tag"
+        local _cz_tag="" _cz_new_px=""
+        local _cz_tag_file="${CZ_TUNNEL_RUN_DIR:-/run/cz-tunnel}/prompt.tag"
         if [ -r "$_cz_tag_file" ]; then
             IFS= read -r _cz_tag < "$_cz_tag_file" || _cz_tag=""
         fi
@@ -110,19 +122,33 @@ elif [ -n "${BASH_VERSION:-}" ] && [ -z "${_CZ_TUNNEL_HOOK_LOADED:-}" ]; then
                 _CZ_PREV_PX_PREFIX=""
                 ;;
             \[px:*\])
-                _CZ_PREV_PX_PREFIX="\[\e[36m\]${_cz_tag}\[\e[0m\] "
-                PS1="${_CZ_PREV_PX_PREFIX}${PS1:-}"
+                _cz_new_px="\[\e[36m\]${_cz_tag}\[\e[0m\] "
+                case "${PS1:-}" in
+                    "${_cz_new_px}"*) ;;
+                    *) PS1="${_cz_new_px}${PS1:-}" ;;
+                esac
+                _CZ_PREV_PX_PREFIX="$_cz_new_px"
                 ;;
             *)
                 _CZ_PREV_PX_PREFIX=""
                 ;;
         esac
-        unset _cz_tag _cz_tag_file
+        return "$_cz_ec"
     }
 
-    case "${PROMPT_COMMAND:-}" in
-        *_cz_tunnel_precmd*) ;;
-        "") PROMPT_COMMAND="_cz_tunnel_precmd" ;;
-        *)  PROMPT_COMMAND="_cz_tunnel_precmd; ${PROMPT_COMMAND}" ;;
+    case "$(declare -p PROMPT_COMMAND 2>/dev/null)" in
+        "declare -a "*)
+            eval 'case " ${PROMPT_COMMAND[*]} " in
+                *" _cz_tunnel_precmd "* | *"_cz_tunnel_precmd;"*) ;;
+                *) PROMPT_COMMAND+=(_cz_tunnel_precmd) ;;
+            esac'
+            ;;
+        *)
+            case "${PROMPT_COMMAND:-}" in
+                *_cz_tunnel_precmd*) ;;
+                "") PROMPT_COMMAND="_cz_tunnel_precmd" ;;
+                *)  PROMPT_COMMAND="${PROMPT_COMMAND%;}; _cz_tunnel_precmd" ;;
+            esac
+            ;;
     esac
 fi
