@@ -35,6 +35,7 @@
 //! Everything here is plain `ioctl(2)`s on `spidev` and the GPIO character
 //! device (uAPI v2), so the panel needs no extra crate or library.
 
+use std::cell::Cell;
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Read};
 use std::os::unix::io::AsRawFd;
@@ -411,9 +412,26 @@ pub fn given_up() -> bool {
     matches!(header_state(), Header::NoCap | Header::Fault(_))
 }
 
+thread_local! {
+    /// Each radio asks on its own thread, and tries again on its own.
+    static HELD: Cell<bool> = const { Cell::new(false) };
+}
+
+/// The app that had the Cap when this thread last asked for it is done with it.
+pub fn released() -> bool {
+    HELD.get() && !taken()
+}
+
+/// Whether another app works with the Cap now.
+pub fn taken() -> bool {
+    let path = lock_path();
+    CapLock::take_at(&path).is_none() && owner_runs(&path)
+}
+
 /// The status word for a radio that is not there.
 pub fn absent() -> &'static str {
     match header_state() {
+        _ if HELD.get() => "HELD",
         Header::Fault(BusFault::Scl) => "SCL",
         Header::Fault(BusFault::Sda) => "SDA",
         _ if usb_device_mode() => "USB",
@@ -506,14 +524,24 @@ pub fn bus_ok(power: &mut Option<GpioLine>) -> bool {
 /// Turn the 5 V rail on if it is off, with the keyboard's bus checked before
 /// and after. False for a header that was given up.
 pub fn power_up(power: &mut Option<GpioLine>) -> bool {
+    let waited = HELD.replace(false);
     if given_up() || !bus_ok(power) {
         return false;
     }
-    *header() = Header::InUse;
     {
-        // An app that is closing turns the rail off at its end. One that is
-        // only hidden keeps the lock, and the Cap is used without it.
-        let _lock = CapLock::wait(HANDOFF);
+        // An app that is closing turns the rail off at its end. A hidden one is
+        // stopped and keeps the lock: the Cap is used without it. One that works
+        // in the background (the libnfc bridge) still talks to the chips.
+        let limit = if waited { Duration::ZERO } else { HANDOFF };
+        let path = lock_path();
+        let _lock = match CapLock::wait(&path, limit) {
+            None if owner_runs(&path) => {
+                HELD.set(true);
+                return false;
+            }
+            lock => lock,
+        };
+        *header() = Header::InUse;
         raise_nfc_select();
         if led_on(LED_EXT5V) == Some(false) {
             rail_on();
@@ -587,7 +615,9 @@ pub fn close_header_after_bridge() {
 /// own 5 V, so it falls with the rail), then the NFC chip's select pin. Not
 /// while another app has the Cap.
 fn power_down(power: Option<GpioLine>) {
-    let Some(lock) = CapLock::take() else { return };
+    let Some(lock) = CapLock::take_at(&lock_path()) else {
+        return;
+    };
     if process_running("meshtasticd") {
         return; // (it uses a Cap without the lock)
     }
@@ -675,15 +705,44 @@ fn process_running(name: &str) -> bool {
         .any(|e| fs::read_to_string(e.path().join("comm")).is_ok_and(|c| c.trim() == name))
 }
 
+fn lock_path() -> PathBuf {
+    let var = |name| {
+        std::env::var_os(name)
+            .filter(|v| !v.is_empty())
+            .map(PathBuf::from)
+    };
+    var("CZ_CAP_LOCK").unwrap_or_else(|| {
+        // SAFETY: no preconditions.
+        let own = || PathBuf::from(format!("/run/user/{}", unsafe { libc::getuid() }));
+        var("CZ_RUNTIME_DIR")
+            .unwrap_or_else(own)
+            .join("cz-cap.lock")
+    })
+}
+
+/// Whether the app that has the lock (`{"pid":N,...}`) runs, so not one that
+/// czctl has stopped. An owner that is not known counts as running.
+fn owner_runs(path: &Path) -> bool {
+    let owner = fs::read_to_string(path).unwrap_or_default();
+    let pid = owner.split_once("\"pid\":").and_then(|(_, rest)| {
+        let end = rest.find([',', '}'])?;
+        rest[..end].trim().parse().ok()
+    });
+    !matches!(
+        pid.and_then(crate::subghz::engine_state),
+        Some('T' | 't' | 'Z')
+    )
+}
+
 /// The deck apps' `cz-cap.lock`, held while the rail is switched.
 struct CapLock(Option<File>);
 
 impl CapLock {
     /// None when another app keeps the Cap for all of `limit`.
-    fn wait(limit: Duration) -> Option<CapLock> {
+    fn wait(path: &Path, limit: Duration) -> Option<CapLock> {
         let t0 = Instant::now();
         loop {
-            let lock = CapLock::take();
+            let lock = CapLock::take_at(path);
             if lock.is_some() || t0.elapsed() >= limit {
                 return lock;
             }
@@ -692,22 +751,6 @@ impl CapLock {
     }
 
     /// None while another app has the Cap.
-    fn take() -> Option<CapLock> {
-        let var = |name| {
-            std::env::var_os(name)
-                .filter(|v| !v.is_empty())
-                .map(PathBuf::from)
-        };
-        let path = var("CZ_CAP_LOCK").unwrap_or_else(|| {
-            // SAFETY: no preconditions.
-            let own = || PathBuf::from(format!("/run/user/{}", unsafe { libc::getuid() }));
-            var("CZ_RUNTIME_DIR")
-                .unwrap_or_else(own)
-                .join("cz-cap.lock")
-        });
-        CapLock::take_at(&path)
-    }
-
     fn take_at(path: &Path) -> Option<CapLock> {
         let Ok(file) = File::open(path) else {
             return Some(CapLock(None)); // (no app has used a Cap since boot)
@@ -1038,6 +1081,38 @@ mod tests {
         drop(other);
         assert!(CapLock::take_at(&path).is_some());
         fs::remove_file(&path).unwrap();
+    }
+
+    #[test]
+    fn a_stopped_owner_does_not_use_the_cap_and_a_running_one_does() {
+        let path = std::env::temp_dir().join(format!("cz-unleashed-owner-{}", std::process::id()));
+        let mut app = std::process::Command::new("sleep")
+            .arg("60")
+            .spawn()
+            .unwrap();
+        let pid = app.id() as i32;
+        fs::write(&path, format!(r#"{{"pid":{pid},"app":"cz-nfc","ts":1}}"#)).unwrap();
+        assert!(owner_runs(&path));
+        // SAFETY: the child of this test.
+        unsafe { libc::kill(pid, libc::SIGSTOP) };
+        let t0 = Instant::now();
+        while owner_runs(&path) && t0.elapsed() < Duration::from_secs(5) {
+            thread::sleep(Duration::from_millis(2));
+        }
+        assert!(!owner_runs(&path));
+        app.kill().unwrap();
+        app.wait().unwrap();
+        fs::write(&path, "").unwrap();
+        assert!(owner_runs(&path), "not known who");
+        fs::remove_file(&path).unwrap();
+    }
+
+    #[test]
+    fn one_radio_that_gets_the_cap_does_not_end_the_wait_of_the_other() {
+        HELD.set(true);
+        assert_eq!(absent(), "HELD");
+        thread::spawn(|| assert!(!HELD.get())).join().unwrap();
+        assert!(HELD.replace(false));
     }
 
     #[test]

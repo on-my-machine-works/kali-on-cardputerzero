@@ -662,7 +662,7 @@ impl NfcBridge {
             if self.present {
                 write_status("PAUSED");
             }
-        } else if !stopped && self.frozen {
+        } else if !stopped && (self.frozen || cap::released()) {
             self.frozen = false;
             // Set up again at the next use: another app may have had the Cap,
             // and the chip has lost its registers if the power was off.

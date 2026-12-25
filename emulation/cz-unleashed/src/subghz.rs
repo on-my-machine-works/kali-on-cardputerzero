@@ -780,10 +780,10 @@ impl Bridge {
             self.finish_tx(true);
             self.stop_rx();
             self.write_paused();
-        } else if !stopped && self.frozen {
+        } else if !stopped && (self.frozen || cap::released()) {
             self.frozen = false;
-            if self.lost() {
-                self.chip = None; // (another app had the Cap and turned it off)
+            if self.lost() || cap::taken() {
+                self.chip = None; // (another app had the Cap, or has it)
             }
             self.apply();
         }

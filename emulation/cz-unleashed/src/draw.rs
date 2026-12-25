@@ -1116,6 +1116,9 @@ fn bus_fault(st: &str) -> Option<&'static str> {
     }
 }
 
+/// The libnfc bridge or `cz-cap` works with the Cap.
+const HELD: &str = "Another app uses the Cap: close it";
+
 /// The Info modal's Sub-GHz line, from the Cap bridge's `cap.status`.
 pub fn cap_state_desc(st: &str) -> String {
     match st {
@@ -1126,6 +1129,7 @@ pub fn cap_state_desc(st: &str) -> String {
         "USB" => "No power: USB-C is in device mode".to_string(),
         "NONE" => "None: power off before attaching a Cap".to_string(),
         "BUSY" => "GDO0 (GPIO15) busy: Cap UART on?".to_string(),
+        "HELD" => HELD.to_string(),
         "ERR" => "CC1101 did not enter RX/TX".to_string(),
         s => {
             if let Some(mhz) = s.strip_prefix("RX ") {
@@ -1148,6 +1152,7 @@ pub fn nfc_state_desc(st: &str) -> &str {
         "PAUSED" => "ST25R3916 off while paused",
         "USB" => "No power: USB-C is in device mode",
         "NONE" => "No ST25R3916 answers",
+        "HELD" => HELD,
         "FIELD" => "Reading: field on, no card yet",
         "FIELD?" => "No field: another reader nearby?",
         "CARD" => "Reading a card (ST25R3916)",
@@ -1163,7 +1168,7 @@ pub fn nfc_state_desc(st: &str) -> &str {
 pub fn cap_pill(st: &str, th: &CzTheme) -> (bool, bool, u32) {
     match st {
         "" | "NONE" | "USB" => (false, false, th.accent),
-        "BUSY" | "ERR" | "SCL" | "SDA" => (true, true, th.status_low),
+        "BUSY" | "HELD" | "ERR" | "SCL" | "SDA" => (true, true, th.status_low),
         s if s.starts_with("RX ") => (true, true, th.ok_green),
         s if s.starts_with("TX ") => (true, true, th.warn_yellow),
         _ => (true, false, th.accent),
@@ -1176,7 +1181,7 @@ pub fn cap_pill(st: &str, th: &CzTheme) -> (bool, bool, u32) {
 pub fn nfc_pill(st: &str, th: &CzTheme) -> (bool, bool, u32) {
     match st {
         "" | "NONE" | "USB" => (false, false, th.accent),
-        "SCL" | "SDA" => (true, true, th.status_low),
+        "HELD" | "SCL" | "SDA" => (true, true, th.status_low),
         "FIELD" => (true, true, th.warn_yellow),
         "CARD" | "READER" => (true, true, th.ok_green),
         "LISTEN" => (true, true, th.accent),
@@ -1316,7 +1321,7 @@ mod tests {
             assert!(text_width(&format!("{fault}: keys do not work")) <= 244);
         }
         assert!(BUS_NOTICE.iter().all(|line| text_width(line) <= 244));
-        for st in ["NONE", "SCL", "SDA", "USB"] {
+        for st in ["NONE", "SCL", "SDA", "USB", "HELD"] {
             assert!(text_width(&cap_state_desc(st)) <= 220, "{st}");
         }
         if let Some(dir) = std::env::var_os("CZ_SHOT_DIR") {
