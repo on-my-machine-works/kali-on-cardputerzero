@@ -1,6 +1,6 @@
 [Unit]
-Description=Ensure Kali Cyberdeck Shell (czctl) is active and APPLaunch stays on-demand
-After=systemd-logind.service czctl.service
+Description=Ensure Kali Cyberdeck Shell (czctl) or alternate access is available at boot
+After=systemd-logind.service czctl.service ssh.service sshd.service cz-desktop.service display-manager.service
 
 [Service]
 Type=oneshot

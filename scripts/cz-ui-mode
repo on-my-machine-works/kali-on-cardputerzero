@@ -1,23 +1,122 @@
 #!/usr/bin/env bash
 # cz-ui-mode - Manage Kali Cyberdeck Shell (czctl, primary boot UI) and
 #              on-demand M5Stack APPLaunch secondary sessions:
-#   czctl     - Return to / activate Kali Cyberdeck Shell (default boot UI; alias: flipctl)
+#   czctl     - Return to / activate Kali Cyberdeck Shell (default boot UI)
 #   applaunch - Launch a temporary on-demand M5 APPLaunch session (keeps czctl as boot UI)
 #   sanitize  - Ensure APPLaunch.service is disabled/stopped while czctl owns the panel
-#   ensure    - Boot self-heal: enforce czctl.service active and APPLaunch.service disabled
+#   ensure    - Boot anti-lockout guard respecting headless, SSH, APPLaunch, and DM setups
 #   status    - Show active LCD owner, Stealth mode, and :8899 Web KVM state
 
 set -euo pipefail
 
+ROOT="${CZ_UI_MODE_ROOT:-}"
+[[ "$ROOT" == "/" ]] && ROOT=""
+UI_MODE_CONF="$ROOT/etc/default/cz-ui-mode"
+
 require_root() {
+    [[ -n "$ROOT" ]] && return 0
     if [[ $EUID -ne 0 ]]; then
         exec sudo -n "$0" "$@" 2>/dev/null || exec sudo "$0" "$@"
     fi
 }
 
+unit_in_list() {
+    local needle="$1" raw="${2:-}" item
+    raw="${raw//,/ }"
+    for item in $raw; do
+        [[ "$item" == "$needle" ]] && return 0
+    done
+    return 1
+}
+
+run_systemctl() {
+    if [[ -n "${CZ_UI_SYSTEMCTL:-}" ]]; then
+        "$CZ_UI_SYSTEMCTL" "$@"
+        return
+    fi
+    if [[ -z "$ROOT" ]]; then
+        systemctl "$@"
+        return
+    fi
+    local bin
+    bin="$(command -v systemctl 2>/dev/null || true)"
+    if [[ -n "$bin" && "$bin" != "/usr/bin/systemctl" && "$bin" != "/bin/systemctl" ]]; then
+        "$bin" "$@"
+        return
+    fi
+    # Isolated CZ_UI_MODE_ROOT without a mock systemctl: never touch real PID 1.
+    local subcmd="${1:-}" last="${*: -1}"
+    case "$subcmd" in
+        is-active)
+            if unit_in_list "$last" "${CZ_UI_ACTIVE_UNITS:-}"; then
+                [[ " $* " == *" --quiet "* ]] || echo "active"
+                return 0
+            fi
+            [[ " $* " == *" --quiet "* ]] || echo "inactive"
+            return 3
+            ;;
+        is-enabled)
+            if unit_in_list "$last" "${CZ_UI_MASKED_UNITS:-}"; then
+                [[ " $* " == *" --quiet "* ]] || echo "masked"
+                return 1
+            fi
+            if unit_in_list "$last" "${CZ_UI_ENABLED_UNITS:-}"; then
+                [[ " $* " == *" --quiet "* ]] || echo "enabled"
+                return 0
+            fi
+            return 1
+            ;;
+        *)
+            return 0
+            ;;
+    esac
+}
+
+run_logger() {
+    if [[ -n "${CZ_UI_LOGGER:-}" ]]; then
+        "$CZ_UI_LOGGER" "$@" 2>/dev/null || true
+        return 0
+    fi
+    if [[ -z "$ROOT" ]]; then
+        command -v logger >/dev/null 2>&1 && logger "$@" 2>/dev/null || true
+        return 0
+    fi
+    local bin
+    bin="$(command -v logger 2>/dev/null || true)"
+    if [[ -n "$bin" && "$bin" != "/usr/bin/logger" && "$bin" != "/bin/logger" ]]; then
+        "$bin" "$@" 2>/dev/null || true
+    fi
+}
+
+ui_mode_conf_get() {
+    [[ -f "$UI_MODE_CONF" ]] || return 0
+    awk -v key="$1" '
+        /^[[:space:]]*#/ { next }
+        {
+            line = $0
+            sub(/[[:space:]]+#.*$/, "", line)
+            eq = index(line, "=")
+            if (eq == 0) next
+            k = substr(line, 1, eq - 1)
+            sub(/^[[:space:]]*export[[:space:]]+/, "", k)
+            gsub(/[[:space:]]/, "", k)
+            if (k == key) {
+                v = substr(line, eq + 1)
+                sub(/^[[:space:]]+/, "", v)
+                sub(/[[:space:]]+$/, "", v)
+                if ((v ~ /^".*"$/) || (v ~ /^\047.*\047$/)) {
+                    v = substr(v, 2, length(v) - 2)
+                }
+                print v
+            }
+        }
+    ' "$UI_MODE_CONF" | tail -n1
+}
+
 # Escape czctl.service / flipctl.service / APPLaunch.service cgroups before stopping
 # any UI process/service so systemd's control-group SIGTERM never kills this helper mid-flight.
 detach_from_ui_cgroup() {
+    [[ -n "$ROOT" ]] && return 0
     [[ "${CZ_UI_DETACHED:-0}" == "1" ]] && return 0
     local cg=""
     [[ -r /proc/$$/cgroup ]] && cg="$(cat /proc/$$/cgroup 2>/dev/null || true)"
@@ -34,6 +133,7 @@ detach_from_ui_cgroup() {
 }
 
 ensure_kali_user_manager() {
+    [[ -n "$ROOT" ]] && return 0
     if ! id kali >/dev/null 2>&1; then
         return 1
     fi
@@ -51,6 +151,33 @@ ensure_kali_user_manager() {
 }
 
 user_systemctl() {
+    if [[ -n "${CZ_UI_USER_SYSTEMCTL:-}" ]]; then
+        "$CZ_UI_USER_SYSTEMCTL" "$@"
+        return
+    fi
+    if [[ -n "$ROOT" ]]; then
+        local subcmd="${1:-}" last="${*: -1}"
+        case "$subcmd" in
+            is-active)
+                if unit_in_list "$last" "${CZ_UI_ACTIVE_USER_UNITS:-}"; then
+                    [[ " $* " == *" --quiet "* ]] || echo "active"
+                    return 0
+                fi
+                [[ " $* " == *" --quiet "* ]] || echo "inactive"
+                return 3
+                ;;
+            is-enabled)
+                if unit_in_list "$last" "${CZ_UI_ENABLED_USER_UNITS:-}"; then
+                    [[ " $* " == *" --quiet "* ]] || echo "enabled"
+                    return 0
+                fi
+                return 1
+                ;;
+            *)
+                return 0
+                ;;
+        esac
+    fi
     if ! id kali >/dev/null 2>&1; then
         return 1
     fi
@@ -73,7 +200,7 @@ user_systemctl() {
 }
 
 wake_lcd_backlight() {
-    local bl="/sys/class/backlight/backlight"
+    local bl="$ROOT/sys/class/backlight/backlight"
     if [[ -d "$bl" ]]; then
         [[ -w "$bl/bl_power" ]] && echo 0 > "$bl/bl_power" 2>/dev/null || true
         if [[ -r "$bl/brightness" && -w "$bl/brightness" ]]; then
@@ -87,41 +214,185 @@ wake_lcd_backlight() {
 }
 
 enable_czctl_links() {
-    install -d -m 755 /etc/systemd/system/sysinit.target.wants \
-                      /etc/systemd/system/multi-user.target.wants \
-                      /etc/systemd/system/graphical.target.wants
-    if [[ -f /etc/systemd/system/flipctl.service && ! -L /etc/systemd/system/flipctl.service ]]; then
-        systemctl disable --now flipctl.service 2>/dev/null || true
-        rm -f /etc/systemd/system/flipctl.service
+    install -d -m 755 "$ROOT/etc/systemd/system/sysinit.target.wants" \
+                      "$ROOT/etc/systemd/system/multi-user.target.wants" \
+                      "$ROOT/etc/systemd/system/graphical.target.wants"
+    if [[ -f "$ROOT/etc/systemd/system/flipctl.service" && ! -L "$ROOT/etc/systemd/system/flipctl.service" ]]; then
+        run_systemctl disable --now flipctl.service 2>/dev/null || true
+        rm -f "$ROOT/etc/systemd/system/flipctl.service"
     fi
-    rm -f /etc/systemd/system/sysinit.target.wants/fb_load.service
-    ln -sfn /etc/systemd/system/czctl.service /etc/systemd/system/flipctl.service
-    ln -sfn /etc/systemd/system/czctl.service /etc/systemd/system/sysinit.target.wants/czctl.service
-    ln -sfn /etc/systemd/system/czctl.service /etc/systemd/system/multi-user.target.wants/czctl.service
-    ln -sfn /etc/systemd/system/czctl.service /etc/systemd/system/graphical.target.wants/czctl.service
+    rm -f "$ROOT/etc/systemd/system/sysinit.target.wants/fb_load.service" \
+          "$ROOT/etc/systemd/system/sysinit.target.wants/flipctl.service" \
+          "$ROOT/etc/systemd/system/multi-user.target.wants/flipctl.service" \
+          "$ROOT/etc/systemd/system/graphical.target.wants/flipctl.service" \
+          "$ROOT/run/systemd/system/sysinit.target.wants/flipctl.service" \
+          "$ROOT/run/systemd/system/multi-user.target.wants/flipctl.service" \
+          "$ROOT/run/systemd/system/graphical.target.wants/flipctl.service"
+    ln -sfn /etc/systemd/system/czctl.service "$ROOT/etc/systemd/system/flipctl.service"
+    ln -sfn /etc/systemd/system/czctl.service "$ROOT/etc/systemd/system/sysinit.target.wants/czctl.service"
+    ln -sfn /etc/systemd/system/czctl.service "$ROOT/etc/systemd/system/multi-user.target.wants/czctl.service"
+    ln -sfn /etc/systemd/system/czctl.service "$ROOT/etc/systemd/system/graphical.target.wants/czctl.service"
 }
 
 disable_applaunch_links() {
-    rm -f /home/kali/.config/systemd/user/default.target.wants/APPLaunch.service \
-          /etc/systemd/user/default.target.wants/APPLaunch.service
+    rm -f "$ROOT/home/kali/.config/systemd/user/default.target.wants/APPLaunch.service" \
+          "$ROOT/etc/systemd/user/default.target.wants/APPLaunch.service"
+}
+
+system_unit_is_masked() {
+    local unit="$1" p
+    for p in "$ROOT/etc/systemd/system/$unit" "$ROOT/run/systemd/system/$unit"; do
+        if [[ -L "$p" && "$(readlink "$p" 2>/dev/null || true)" == "/dev/null" ]]; then
+            return 0
+        fi
+        if [[ -f "$p" && ! -L "$p" && ! -s "$p" ]]; then
+            return 0
+        fi
+    done
+    local st
+    st="$(run_systemctl is-enabled "$unit" 2>/dev/null || true)"
+    [[ "$st" == "masked" || "$st" == "masked-runtime" ]]
+}
+
+czctl_is_masked() {
+    system_unit_is_masked czctl.service
+}
+
+system_unit_is_active() {
+    local unit="$1" st
+    st="$(run_systemctl is-active "$unit" 2>/dev/null || true)"
+    [[ "$st" == "active" || "$st" == "activating" || "$st" == "reloading" ]]
+}
+
+system_unit_is_enabled() {
+    local unit="$1" link
+    system_unit_is_masked "$unit" && return 1
+    for link in "$ROOT/etc/systemd/system"/*.target.wants/"$unit" \
+                "$ROOT/run/systemd/system"/*.target.wants/"$unit"; do
+        if [[ -L "$link" || -f "$link" ]]; then
+            [[ "$(readlink "$link" 2>/dev/null || true)" == "/dev/null" ]] && continue
+            return 0
+        fi
+    done
+    if [[ "$unit" == "display-manager.service" && -L "$ROOT/etc/systemd/system/display-manager.service" ]]; then
+        if [[ "$(readlink "$ROOT/etc/systemd/system/display-manager.service" 2>/dev/null || true)" != "/dev/null" ]]; then
+            return 0
+        fi
+    fi
+    local st
+    st="$(run_systemctl is-enabled "$unit" 2>/dev/null || true)"
+    [[ "$st" == "enabled" || "$st" == "enabled-runtime" ]]
+}
+
+system_unit_enabled_or_active() {
+    local unit="$1"
+    system_unit_is_enabled "$unit" || system_unit_is_active "$unit"
 }
 
 czctl_is_enabled() {
-    [[ -L /etc/systemd/system/sysinit.target.wants/czctl.service ]] || \
-    [[ -L /etc/systemd/system/multi-user.target.wants/czctl.service ]] || \
-    [[ -L /etc/systemd/system/graphical.target.wants/czctl.service ]]
+    czctl_is_masked && return 1
+    system_unit_is_enabled czctl.service
 }
 
 applaunch_is_enabled() {
-    [[ -L /home/kali/.config/systemd/user/default.target.wants/APPLaunch.service ]] || \
-    [[ -L /etc/systemd/user/default.target.wants/APPLaunch.service ]]
+    local link
+    for link in "$ROOT/home/kali/.config/systemd/user/default.target.wants/APPLaunch.service" \
+                "$ROOT/etc/systemd/user/default.target.wants/APPLaunch.service"; do
+        if [[ -L "$link" || -f "$link" ]]; then
+            [[ "$(readlink "$link" 2>/dev/null || true)" == "/dev/null" ]] && continue
+            return 0
+        fi
+    done
+    local ust
+    ust="$(user_systemctl is-enabled APPLaunch.service 2>/dev/null || true)"
+    if [[ "$ust" == "enabled" || "$ust" == "enabled-runtime" ]]; then
+        return 0
+    fi
+    system_unit_is_enabled APPLaunch.service
+}
+
+applaunch_is_active() {
+    local ust
+    ust="$(user_systemctl is-active APPLaunch.service 2>/dev/null || true)"
+    if [[ "$ust" == "active" || "$ust" == "activating" ]]; then
+        return 0
+    fi
+    if system_unit_is_active APPLaunch.service; then
+        return 0
+    fi
+    if [[ -n "$ROOT" ]]; then
+        [[ "${CZ_UI_APPLAUNCH_RUNNING:-0}" == "1" ]]
+        return
+    fi
+    pgrep -f '^/usr/share/APPLaunch/bin/M5CardputerZero-APPLaunch' >/dev/null 2>&1
+}
+
+applaunch_enabled_or_active() {
+    local cfg_mode
+    cfg_mode="$(ui_mode_conf_get UI_MODE | tr '[:upper:]' '[:lower:]')"
+    [[ "$cfg_mode" == "stock" || "$cfg_mode" == "applaunch" ]] && return 0
+    applaunch_is_enabled || applaunch_is_active
+}
+
+ssh_enabled_or_active() {
+    local unit
+    for unit in ssh.service sshd.service ssh.socket; do
+        if system_unit_enabled_or_active "$unit"; then
+            return 0
+        fi
+    done
+    return 1
+}
+
+alternate_dm_enabled_or_active() {
+    local unit
+    for unit in display-manager.service cz-desktop.service greetd.service \
+                lightdm.service gdm.service gdm3.service sddm.service; do
+        if system_unit_enabled_or_active "$unit"; then
+            return 0
+        fi
+    done
+    return 1
+}
+
+migrate_legacy_flipctl_if_enabled() {
+    local has_wants=0 standalone_active=0 link
+    for link in "$ROOT/etc/systemd/system/sysinit.target.wants/flipctl.service" \
+                "$ROOT/etc/systemd/system/multi-user.target.wants/flipctl.service" \
+                "$ROOT/etc/systemd/system/graphical.target.wants/flipctl.service" \
+                "$ROOT/run/systemd/system/sysinit.target.wants/flipctl.service" \
+                "$ROOT/run/systemd/system/multi-user.target.wants/flipctl.service" \
+                "$ROOT/run/systemd/system/graphical.target.wants/flipctl.service"; do
+        if [[ -L "$link" || -f "$link" ]]; then
+            [[ "$(readlink "$link" 2>/dev/null || true)" == "/dev/null" ]] && continue
+            has_wants=1
+            break
+        fi
+    done
+    if [[ -f "$ROOT/etc/systemd/system/flipctl.service" && ! -L "$ROOT/etc/systemd/system/flipctl.service" ]]; then
+        if [[ -s "$ROOT/etc/systemd/system/flipctl.service" ]] && \
+           { (( has_wants )) || system_unit_is_active flipctl.service; }; then
+            standalone_active=1
+        fi
+    fi
+    if (( has_wants || standalone_active )); then
+        enable_czctl_links
+        run_systemctl daemon-reload 2>/dev/null || true
+    fi
 }
 
 ensure_return_card() {
-    if [[ -d /usr/share/APPLaunch && ! -f /usr/share/APPLaunch/applications/kali-czctl.desktop ]] && \
-       [[ -f /usr/share/czctl/ota-tools/configure-kali-launcher.py ]]; then
-        python3 /usr/share/czctl/ota-tools/configure-kali-launcher.py / >/dev/null 2>&1 || true
-        id kali >/dev/null 2>&1 && chown -R kali:kali /home/kali/.config 2>/dev/null || true
+    if [[ -d "$ROOT/usr/share/APPLaunch" && ! -f "$ROOT/usr/share/APPLaunch/applications/kali-czctl.desktop" ]] && \
+       [[ -f "$ROOT/usr/share/czctl/ota-tools/configure-kali-launcher.py" ]]; then
+        local had_kcfg=0 had_czcfg=0
+        [[ -e "$ROOT/home/kali/.config" || -L "$ROOT/home/kali/.config" ]] && had_kcfg=1
+        [[ -e "$ROOT/home/kali/.config/cardputerzero" || -L "$ROOT/home/kali/.config/cardputerzero" ]] && had_czcfg=1
+        python3 "$ROOT/usr/share/czctl/ota-tools/configure-kali-launcher.py" "${ROOT:-/}" >/dev/null 2>&1 || true
+        if [[ -z "$ROOT" ]] && id kali >/dev/null 2>&1; then
+            (( ! had_kcfg )) && [[ -d /home/kali/.config && ! -L /home/kali/.config ]] && chown -h kali:kali /home/kali/.config 2>/dev/null || true
+            (( ! had_czcfg )) && [[ -d /home/kali/.config/cardputerzero && ! -L /home/kali/.config/cardputerzero ]] && chown -h kali:kali /home/kali/.config/cardputerzero 2>/dev/null || true
+            [[ -f /home/kali/.config/cardputerzero/config.json && ! -L /home/kali/.config/cardputerzero/config.json ]] && chown -h kali:kali /home/kali/.config/cardputerzero/config.json 2>/dev/null || true
+        fi
     fi
 }
 
@@ -129,6 +400,7 @@ stop_applaunch_processes() {
     disable_applaunch_links
     user_systemctl daemon-reload 2>/dev/null || true
     user_systemctl stop APPLaunch.service 2>/dev/null || true
+    [[ -n "$ROOT" ]] && return 0
     if pgrep -f '^/usr/share/APPLaunch/bin/M5CardputerZero-APPLaunch' >/dev/null 2>&1; then
         pkill -TERM -f '^/usr/share/APPLaunch/bin/M5CardputerZero-APPLaunch' 2>/dev/null || true
         local i
@@ -147,9 +419,48 @@ sanitize_applaunch_service() {
     ensure_return_card
 }
 
+ensure_boot_ui() {
+    local cfg_mode
+    cfg_mode="$(ui_mode_conf_get UI_MODE | tr '[:upper:]' '[:lower:]')"
+
+    if czctl_is_masked || [[ "$cfg_mode" == "headless" ]]; then
+        return 0
+    fi
+
+    migrate_legacy_flipctl_if_enabled
+
+    if czctl_is_enabled || system_unit_is_active czctl.service; then
+        if [[ "$cfg_mode" == "stock" || "$cfg_mode" == "applaunch" ]] && applaunch_enabled_or_active; then
+            ensure_return_card
+            return 0
+        fi
+        sanitize_applaunch_service
+        if ! system_unit_is_active czctl.service; then
+            run_systemctl stop fb_load.service 2>/dev/null || true
+            run_systemctl reset-failed czctl.service 2>/dev/null || true
+            run_systemctl start czctl.service 2>/dev/null || true
+        fi
+        return 0
+    fi
+
+    if ssh_enabled_or_active || applaunch_enabled_or_active || alternate_dm_enabled_or_active; then
+        return 0
+    fi
+
+    local warn_msg="neither czctl.service, an alternate UI, nor ssh is enabled; re-enabling and starting czctl.service to prevent lockout"
+    echo "cz-ui-ensure: WARNING: $warn_msg" >&2
+    run_logger -t cz-ui-ensure -p daemon.warning "$warn_msg"
+    sanitize_applaunch_service
+    enable_czctl_links
+    run_systemctl daemon-reload 2>/dev/null || true
+    run_systemctl stop fb_load.service 2>/dev/null || true
+    run_systemctl reset-failed czctl.service 2>/dev/null || true
+    run_systemctl start czctl.service 2>/dev/null || true
+}
+
 # OFF, STEALTH or PASSIVE, as cz-stealth saved it.
 posture() {
-    local conf=/etc/default/cz-stealth
+    local conf="$ROOT/etc/default/cz-stealth"
     if ! grep -qE "^STEALTH_MODE=[\"']?(on|stealth|passive)" "$conf" 2>/dev/null; then
         echo OFF
     elif grep -qE "^(PASSIVE_MODE=[\"']?on|STEALTH_MODE=[\"']?passive)" "$conf"; then
@@ -162,8 +473,10 @@ posture() {
 web_kvm_summary() {
     local mode="off" posture
     posture="$(posture)"
-    if [[ -f /home/kali/.config/flipctl/web_kvm_mode ]]; then
-        mode="$(tr -d '[:space:]' < /home/kali/.config/flipctl/web_kvm_mode || echo off)"
+    if [[ -f "$ROOT/home/kali/.config/czctl/web_kvm_mode" ]]; then
+        mode="$(tr -d '[:space:]' < "$ROOT/home/kali/.config/czctl/web_kvm_mode" || echo off)"
+    elif [[ -f "$ROOT/home/kali/.config/flipctl/web_kvm_mode" ]]; then
+        mode="$(tr -d '[:space:]' < "$ROOT/home/kali/.config/flipctl/web_kvm_mode" || echo off)"
     fi
     case "$mode" in
         usb)
@@ -186,10 +499,10 @@ web_kvm_summary() {
 
 switch_to_czctl() {
     local was_active=0
-    systemctl is-active --quiet czctl.service 2>/dev/null && was_active=1
+    system_unit_is_active czctl.service && was_active=1
 
     enable_czctl_links
-    systemctl daemon-reload 2>/dev/null || true
+    run_systemctl daemon-reload 2>/dev/null || true
     stop_applaunch_processes
     ensure_return_card
 
@@ -200,15 +513,16 @@ switch_to_czctl() {
         return 0
     fi
 
-    systemctl stop fb_load.service 2>/dev/null || true
-    systemctl reset-failed czctl.service 2>/dev/null || true
-    systemctl start czctl.service
+    run_systemctl stop fb_load.service 2>/dev/null || true
+    run_systemctl reset-failed czctl.service 2>/dev/null || true
+    run_systemctl start czctl.service
     wake_lcd_backlight
     echo "Active LCD UI: czctl (Kali Cyberdeck Shell; Web KVM: $(web_kvm_summary))"
 }
 
 launch_applaunch_session() {
-    if [[ ! -f /usr/lib/systemd/user/APPLaunch.service || ! -x /usr/share/APPLaunch/bin/M5CardputerZero-APPLaunch ]] || ! id kali >/dev/null 2>&1; then
+    if [[ ! -f "$ROOT/usr/lib/systemd/user/APPLaunch.service" || ! -x "$ROOT/usr/share/APPLaunch/bin/M5CardputerZero-APPLaunch" ]] || \
+       { [[ -z "$ROOT" ]] && ! id kali >/dev/null 2>&1; }; then
         echo "ERROR: M5 APPLaunch is not installed; keeping czctl.service active" >&2
         exit 1
     fi
@@ -219,11 +533,11 @@ launch_applaunch_session() {
     # Keep czctl.service enabled as the boot UI (APPLaunch is strictly on-demand!)
     enable_czctl_links
     disable_applaunch_links
-    systemctl daemon-reload
+    run_systemctl daemon-reload
     user_systemctl daemon-reload 2>/dev/null || true
 
-    systemctl stop fb_load.service 2>/dev/null || true
-    systemctl stop czctl.service 2>/dev/null || true
+    run_systemctl stop fb_load.service 2>/dev/null || true
+    run_systemctl stop czctl.service 2>/dev/null || true
 
     wake_lcd_backlight
     user_systemctl reset-failed APPLaunch.service 2>/dev/null || true
@@ -231,8 +545,7 @@ launch_applaunch_session() {
 
     local ok=0 i
     for i in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15; do
-        if user_systemctl is-active --quiet APPLaunch.service 2>/dev/null && \
-           pgrep -f '^/usr/share/APPLaunch/bin/M5CardputerZero-APPLaunch' >/dev/null 2>&1; then
+        if applaunch_is_active; then
             ok=1
             break
         fi
@@ -242,8 +555,8 @@ launch_applaunch_session() {
     if (( ! ok )); then
         echo "ERROR: APPLaunch session failed to start; restoring czctl.service" >&2
         stop_applaunch_processes
-        systemctl reset-failed czctl.service 2>/dev/null || true
-        systemctl start czctl.service
+        run_systemctl reset-failed czctl.service 2>/dev/null || true
+        run_systemctl start czctl.service
         wake_lcd_backlight
         exit 1
     fi
@@ -253,21 +566,21 @@ launch_applaunch_session() {
 
 cmd="${1:-status}"
 case "$cmd" in
-    czctl|flipctl)
+    czctl|kali|flipctl)
         require_root "$@"
         detach_from_ui_cgroup "$@"
         switch_to_czctl
         ;;
-    applaunch)
+    applaunch|stock)
         require_root "$@"
         detach_from_ui_cgroup "$@"
         launch_applaunch_session
         ;;
     sanitize)
-        if [[ ! -L /home/kali/.config/systemd/user/default.target.wants/APPLaunch.service && \
-              ! -L /etc/systemd/user/default.target.wants/APPLaunch.service && \
-              ! -S /run/user/1000/bus ]] && \
-           { [[ ! -d /usr/share/APPLaunch ]] || [[ -f /usr/share/APPLaunch/applications/kali-czctl.desktop ]]; }; then
+        if [[ ! -L "$ROOT/home/kali/.config/systemd/user/default.target.wants/APPLaunch.service" && \
+              ! -L "$ROOT/etc/systemd/user/default.target.wants/APPLaunch.service" && \
+              ( -n "$ROOT" || ! -S /run/user/1000/bus ) ]] && \
+           { [[ ! -d "$ROOT/usr/share/APPLaunch" ]] || [[ -f "$ROOT/usr/share/APPLaunch/applications/kali-czctl.desktop" ]]; }; then
             exit 0
         fi
         require_root "$@"
@@ -275,35 +588,26 @@ case "$cmd" in
         ;;
     ensure)
         require_root "$@"
-        sanitize_applaunch_service
-        if ! czctl_is_enabled; then
-            enable_czctl_links
-            systemctl daemon-reload 2>/dev/null || true
-        fi
-        if ! systemctl is-active --quiet czctl.service 2>/dev/null; then
-            systemctl stop fb_load.service 2>/dev/null || true
-            systemctl reset-failed czctl.service 2>/dev/null || true
-            systemctl start czctl.service 2>/dev/null || true
-        fi
+        ensure_boot_ui
         ;;
     status)
-        echo "czctl.service     : $(systemctl is-active czctl.service 2>/dev/null || true) ($(systemctl is-enabled czctl.service 2>/dev/null || true))"
-        if id kali >/dev/null 2>&1; then
+        echo "czctl.service     : $(run_systemctl is-active czctl.service 2>/dev/null || true) ($(run_systemctl is-enabled czctl.service 2>/dev/null || true))"
+        if [[ -n "$ROOT" ]] || id kali >/dev/null 2>&1; then
             app_st="$(user_systemctl is-active APPLaunch.service 2>/dev/null || true)"
-            if [[ "${app_st:-inactive}" != "active" ]] && pgrep -f '^/usr/share/APPLaunch/bin/M5CardputerZero-APPLaunch' >/dev/null 2>&1; then
+            if [[ "${app_st:-inactive}" != "active" ]] && applaunch_is_active; then
                 app_st="on-demand (foreground)"
             fi
             app_en="on-demand"
             applaunch_is_enabled && app_en="enabled"
             echo "M5 APPLaunch      : ${app_st:-inactive} (${app_en})"
         fi
-        echo "LCD DRM node      : $(ls -l /dev/dri/cardputer-zero-internal 2>/dev/null || echo missing)"
-        echo "LCD fbdev node    : $(ls -l /dev/fb_lcd 2>/dev/null || echo missing)"
+        echo "LCD DRM node      : $(ls -l "$ROOT/dev/dri/cardputer-zero-internal" 2>/dev/null || echo missing)"
+        echo "LCD fbdev node    : $(ls -l "$ROOT/dev/fb_lcd" 2>/dev/null || echo missing)"
         echo "Stealth mode      : $(posture)"
         echo "Web KVM (:8899)   : $(web_kvm_summary)"
         ;;
     *)
-        echo "Usage: $0 {czctl|flipctl|applaunch|sanitize|ensure|status}" >&2
+        echo "Usage: $0 {czctl|applaunch|sanitize|ensure|status}" >&2
         exit 1
         ;;
 esac
