@@ -20,6 +20,7 @@ PROFILE_CLI_QOL_SH = OVERLAY_ROOTFS / "etc" / "profile.d" / "cz-cli-qol.sh"
 PROFILE_EDITOR_SH = OVERLAY_ROOTFS / "etc" / "profile.d" / "cz-editor.sh"
 PROFILE_TUNNEL_SH = OVERLAY_ROOTFS / "etc" / "profile.d" / "cz-tunnel.sh"
 ZCOMPDUMP_SERVICE = REPO_ROOT / "overlays" / "systemd" / "cz-zcompdump.service"
+ZCOMPDUMP_REFRESH = OVERLAY_ROOTFS / "usr" / "lib" / "czctl" / "zcompdump-refresh"
 
 
 def _find_zsh() -> tuple[str | None, Path | None]:
@@ -230,6 +231,35 @@ class ShellIntegrationTests(unittest.TestCase):
         if ZSH_BIN is None:
             self.skipTest("zsh binary not available")
         return ZSH_BIN
+
+    def test_any_prompt_command_of_the_user_keeps_working_bash(self) -> None:
+        self._write_tunnel_active("[px:test]")
+        for tail in ("", ";", " ; ", " &", "\n", " # note"):
+            for when in ("before", "after"):
+                with self.subTest(tail=tail, when=when):
+                    log = self.tmp / "pc.log"
+                    log.unlink(missing_ok=True)
+                    old = "$PROMPT_COMMAND; " if when == "after" else ""
+                    user = f'mine() {{ echo x >> {log}; }}\nPROMPT_COMMAND="{old}mine{tail}"\n'
+                    rc = self._prepare_bashrc(user if when == "after" else "")
+                    if when == "before":
+                        rc.write_text(user + rc.read_text(encoding="utf-8"), encoding="utf-8")
+                    pty_sess = PtySession([BASH_BIN, "--noprofile", "--rcfile", str(rc), "-i"], self._base_env())
+                    try:
+                        out = b""
+                        for cmd in (b"true\r", b"(exit 7)\r", b"echo done\r"):
+                            out += pty_sess.read_until(b"\x1b]133;B\x07")
+                            pty_sess.send(cmd)
+                        out += pty_sess.read_until(b"\x1b]133;B\x07")
+                    finally:
+                        pty_sess.close()
+                    self.assertNotIn(b"syntax error", out)
+                    self.assertIn(b"\x1b]133;D;7\x07", out)
+                    self.assertIn(b"[px:test]", out)
+                    deadline = time.monotonic() + 3
+                    while time.monotonic() < deadline and log.read_text().count("x") < 4:
+                        time.sleep(0.02)
+                    self.assertEqual(log.read_text().count("x"), 4)
 
     def test_starship_precmd_retains_osc133_and_px_across_prompts_bash(self) -> None:
         self._write_tunnel_active("[px:test]")
@@ -625,8 +655,9 @@ class ShellIntegrationTests(unittest.TestCase):
             check=True,
         )
         self.assertIn(
-            f"ED=/usr/bin/micro|VIS=/usr/bin/micro|PG=cz-ov|TD={reloc_td}",
+            f"ED=/usr/bin/micro|VIS=/usr/bin/micro|PG=cz-ov|TD={self.rootfs}/etc/czctl/tealdeer",
             res_b.stdout,
+            "a copy in /etc is the user's edit",
         )
 
         res_b_custom = subprocess.run(
@@ -647,7 +678,7 @@ class ShellIntegrationTests(unittest.TestCase):
         )
         self.assertIn("ED=/usr/bin/nvim|VIS=UNSET", res_b_custom.stdout)
 
-        (reloc_td / "config.toml").unlink()
+        (self.rootfs / "etc/czctl/tealdeer/config.toml").unlink()
         res_td_fallback = subprocess.run(
             [
                 BASH_BIN,
@@ -664,7 +695,7 @@ class ShellIntegrationTests(unittest.TestCase):
             text=True,
             check=True,
         )
-        self.assertIn(f"TD={self.rootfs}/etc/czctl/tealdeer", res_td_fallback.stdout)
+        self.assertIn(f"TD={reloc_td}", res_td_fallback.stdout)
 
         if ZSH_BIN is not None:
             zdot = self._prepare_zdotdir("")
@@ -763,10 +794,7 @@ class ShellIntegrationTests(unittest.TestCase):
     def test_cz_zcompdump_service_respects_chsh_custom_zshrc_and_opt_outs(self) -> None:
         unit_txt = ZCOMPDUMP_SERVICE.read_text(encoding="utf-8")
         exec_lines = [ln for ln in unit_txt.splitlines() if ln.startswith("ExecStart=")]
-        self.assertEqual(len(exec_lines), 1)
-        raw_cmd = exec_lines[0].split("/bin/sh -c ", 1)[1].strip()
-        self.assertTrue(raw_cmd.startswith("'") and raw_cmd.endswith("'"))
-        sh_script = raw_cmd[1:-1].replace("$$", "$")
+        self.assertEqual(exec_lines, [f"ExecStart=/{ZCOMPDUMP_REFRESH.relative_to(OVERLAY_ROOTFS)}"])
 
         fake_bin = self.tmp / "zcd-bin"
         fake_bin.mkdir()
@@ -798,11 +826,17 @@ class ShellIntegrationTests(unittest.TestCase):
                 "HOME": str(self.home),
                 "CZ_ZSH_BIN": str(fake_zsh),
             }
-            r = subprocess.run(["/bin/sh", "-c", sh_script], env=env, capture_output=True, text=True)
+            r = subprocess.run([str(ZCOMPDUMP_REFRESH)], env=env, capture_output=True, text=True)
             self.assertEqual(r.returncode, 0, r.stderr)
             return ran_marker.exists()
 
-        self.assertTrue(run_unit("/usr/bin/zsh", "autoload -Uz compinit\ncompinit -d ~/.cache/zcompdump\n"))
+        for our_rc in (
+            "autoload -Uz compinit\ncompinit -d ~/.cache/zcompdump\n",
+            'compinit -u -d "$HOME/.cache/zcompdump"; bindkey -e\n',
+            "compinit -d ${HOME}/.cache/zcompdump\n",
+            "# export ZSH=$HOME/.oh-my-zsh\nalias ll='ls -l'\n",
+        ):
+            self.assertTrue(run_unit("/usr/bin/zsh", our_rc), our_rc)
 
         for non_zsh in ("/bin/bash", "/usr/bin/fish", "/usr/bin/nu"):
             self.assertFalse(run_unit(non_zsh, "compinit -d ~/.cache/zcompdump\n"))

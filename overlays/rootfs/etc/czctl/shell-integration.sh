@@ -36,10 +36,11 @@ if [ "$_cz_tuning_enabled" -eq 1 ]; then
 
     if [ -z "${TEALDEER_CONFIG_DIR:-}" ] \
         && [ ! -f "${XDG_CONFIG_HOME:-${HOME:-/root}/.config}/tealdeer/config.toml" ]; then
-        if [ -f "${CZ_ROOTFS:-}/usr/share/czctl/tealdeer/config.toml" ]; then
-            export TEALDEER_CONFIG_DIR="${CZ_ROOTFS:-}/usr/share/czctl/tealdeer"
-        elif [ -f "${CZ_ROOTFS:-}/etc/czctl/tealdeer/config.toml" ]; then
+        # The file in /etc is there only when the user edited it: our default is in /usr/share.
+        if [ -f "${CZ_ROOTFS:-}/etc/czctl/tealdeer/config.toml" ]; then
             export TEALDEER_CONFIG_DIR="${CZ_ROOTFS:-}/etc/czctl/tealdeer"
+        elif [ -f "${CZ_ROOTFS:-}/usr/share/czctl/tealdeer/config.toml" ]; then
+            export TEALDEER_CONFIG_DIR="${CZ_ROOTFS:-}/usr/share/czctl/tealdeer"
         fi
     fi
 fi
@@ -236,7 +237,7 @@ if [ -z "${_CZ_PRECMD_ORDER_LOADED:-}" ]; then
                     esac
                 elif [ "$_cz_n" -eq 1 ]; then
                     case "${PROMPT_COMMAND:-}" in
-                        "_cz_capture_ec; ${_cz_want_last}" | "_cz_capture_ec; "*"; ${_cz_want_last}")
+                        "_cz_capture_ec; ${_cz_want_last}" | "_cz_capture_ec; "*$'\n'"${_cz_want_last}")
                             return "$_cz_ec"
                             ;;
                     esac
@@ -264,7 +265,7 @@ if [ -z "${_CZ_PRECMD_ORDER_LOADED:-}" ]; then
                 for _cz_el in "${PROMPT_COMMAND[@]}"; do
                     while [[ $_cz_el =~ $_cz_re_lead ]]; do _cz_el="${_cz_el#"${BASH_REMATCH[0]}"}"; done
                     while [[ $_cz_el =~ $_cz_re_trail ]]; do _cz_el="${_cz_el%"${BASH_REMATCH[0]}"}"; done
-                    while [[ $_cz_el =~ $_cz_re_mid ]]; do _cz_el="${_cz_el/"${BASH_REMATCH[0]}"/; }"; done
+                    while [[ $_cz_el =~ $_cz_re_mid ]]; do _cz_el="${_cz_el/"${BASH_REMATCH[0]}"/$_cz_nl}"; done
                     [[ $_cz_el =~ $_cz_re_only ]] && _cz_el=""
                     if [ -n "$_cz_el" ]; then
                         _cz_clean+=("$_cz_el")
@@ -279,7 +280,8 @@ if [ -z "${_CZ_PRECMD_ORDER_LOADED:-}" ]; then
                 fi
                 while [[ $_cz_s =~ $_cz_re_lead ]]; do _cz_s="${_cz_s#"${BASH_REMATCH[0]}"}"; done
                 while [[ $_cz_s =~ $_cz_re_trail ]]; do _cz_s="${_cz_s%"${BASH_REMATCH[0]}"}"; done
-                while [[ $_cz_s =~ $_cz_re_mid ]]; do _cz_s="${_cz_s/"${BASH_REMATCH[0]}"/; }"; done
+                while [[ $_cz_s =~ $_cz_re_mid ]]; do _cz_s="${_cz_s/"${BASH_REMATCH[0]}"/$_cz_nl}"; done
+                while [[ $_cz_s == *[\;[:space:]] ]]; do _cz_s="${_cz_s%?}"; done
                 [[ $_cz_s =~ $_cz_re_only ]] && _cz_s=""
                 if [ "$_cz_had_after" -eq 1 ] && [ -n "$_cz_s" ]; then
                     _cz_last_tok="${_cz_s##*;}"
@@ -290,7 +292,8 @@ if [ -z "${_CZ_PRECMD_ORDER_LOADED:-}" ]; then
                     _cz_joined="${_cz_joined:+$_cz_joined; }$_cz_h"
                 done
                 if [ -n "$_cz_s" ]; then
-                    PROMPT_COMMAND="_cz_capture_ec; ${_cz_s}; ${_cz_joined}"
+                    # On its own line: the user's text may end in ";", "&" or a comment.
+                    PROMPT_COMMAND="_cz_capture_ec; ${_cz_s}${_cz_nl}${_cz_joined}"
                 else
                     PROMPT_COMMAND="_cz_capture_ec; ${_cz_joined}"
                 fi
@@ -511,7 +514,7 @@ elif [ -n "${BASH_VERSION:-}" ]; then
             case "${PROMPT_COMMAND:-}" in
                 *_cz_osc133_precmd*) ;;
                 "") PROMPT_COMMAND="_cz_capture_ec; _cz_osc133_precmd" ;;
-                *)  PROMPT_COMMAND="_cz_capture_ec; ${PROMPT_COMMAND%;}; _cz_osc133_precmd" ;;
+                *)  PROMPT_COMMAND="_cz_capture_ec; ${PROMPT_COMMAND}"$'\n'"_cz_osc133_precmd" ;;
             esac
             ;;
     esac

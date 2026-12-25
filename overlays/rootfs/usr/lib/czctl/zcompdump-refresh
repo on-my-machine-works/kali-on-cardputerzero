@@ -1,0 +1,30 @@
+#!/bin/sh
+# Refresh the zsh completion cache (~/.cache/zcompdump) that our shell setup reads.
+
+zsh_bin="${CZ_ZSH_BIN:-/usr/bin/zsh}"
+[ -x "$zsh_bin" ] || exit 0
+pw=$(getent passwd "${CZ_ZCOMPDUMP_USER:-kali}" 2>/dev/null) || exit 0
+case "${pw##*:}" in
+    */zsh) ;;
+    *) exit 0 ;;
+esac
+
+h="${HOME:-/home/kali}"
+cfg="${XDG_CONFIG_HOME:-$h/.config}/czctl"
+if [ -e "$cfg/no-shell-integration" ] || [ -e "$cfg/no-shell-tuning" ]; then
+    exit 0
+fi
+
+if [ -r "$h/.zshrc" ]; then
+    clean=$(sed 's/^[[:space:]]*#.*//' "$h/.zshrc")
+    # A framework or an own fpath: its completion set differs from ours.
+    printf '%s\n' "$clean" | grep -qE '(^|[[:space:];])(export[[:space:]]+)?(ZSH|ZIM_HOME|FPATH)=|(^|[[:space:];])fpath[+=(]|(^|[^[:alnum:]_])(zinit|antidote)([^[:alnum:]_]|$)' && exit 0
+    # compinit with another cache file.
+    home_re='(~|\$HOME|\$\{HOME\}|/home/kali)'
+    printf '%s\n' "$clean" |
+        grep -E '(^|[[:space:];])compinit([[:space:]]+-[A-Za-z]+)*[[:space:]]+-d([[:space:]]|$)' |
+        grep -qvE -- "-d[[:space:]]+${home_re}/\\.cache/zcompdump([[:space:];]|\$)|-d[[:space:]]+\"${home_re}/\\.cache/zcompdump\"([[:space:];]|\$)" && exit 0
+fi
+
+mkdir -p "$h/.cache"
+exec "$zsh_bin" -fc 'autoload -Uz compinit; compinit -d ~/.cache/zcompdump'

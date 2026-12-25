@@ -147,7 +147,9 @@ elif [ -n "${BASH_VERSION:-}" ] && [ -z "${_CZ_TUNNEL_HOOK_LOADED:-}" ]; then
             case "${PROMPT_COMMAND:-}" in
                 *_cz_tunnel_precmd*) ;;
                 "") PROMPT_COMMAND="_cz_tunnel_precmd" ;;
-                *)  PROMPT_COMMAND="${PROMPT_COMMAND%;}; _cz_tunnel_precmd" ;;
+                # On its own line: the user's text may end in ";", "&" or a comment.
+                *)  PROMPT_COMMAND="${PROMPT_COMMAND}
+_cz_tunnel_precmd" ;;
             esac
             ;;
     esac

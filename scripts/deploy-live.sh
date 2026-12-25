@@ -945,6 +945,7 @@ install -m 644 rootfs-overlay/etc/profile.d/cz-tunnel.sh /etc/profile.d/cz-tunne
 install -D -m 644 rootfs-overlay/etc/apt/apt.conf.d/90cz-tunnel /etc/apt/apt.conf.d/90cz-tunnel
 install -D -m 644 rootfs-overlay/etc/apt/apt.conf.d/91cz-zcompdump /etc/apt/apt.conf.d/91cz-zcompdump
 install -D -m 755 rootfs-overlay/usr/lib/czctl/apt-proxy-detect /usr/lib/czctl/apt-proxy-detect
+install -m 755 rootfs-overlay/usr/lib/czctl/zcompdump-refresh /usr/lib/czctl/zcompdump-refresh
 install -D -m 644 rootfs-overlay/etc/tmpfiles.d/cz-tunnel.conf /etc/tmpfiles.d/cz-tunnel.conf
 install -D -m 644 rootfs-overlay/etc/tmpfiles.d/cz-nfc.conf /etc/tmpfiles.d/cz-nfc.conf
 install -D -m 644 rootfs-overlay/etc/nfc/devices.d/cardputerzero-cap.conf /etc/nfc/devices.d/cardputerzero-cap.conf

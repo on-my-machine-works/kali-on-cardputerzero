@@ -1262,6 +1262,8 @@ install -m 644 "$REPO_ROOT/overlays/rootfs/etc/apt/apt.conf.d/91cz-zcompdump" \
     "$PAYLOAD/etc/apt/apt.conf.d/91cz-zcompdump"
 install -D -m 755 "$REPO_ROOT/overlays/rootfs/usr/lib/czctl/apt-proxy-detect" \
     "$PAYLOAD/usr/lib/czctl/apt-proxy-detect"
+install -m 755 "$REPO_ROOT/overlays/rootfs/usr/lib/czctl/zcompdump-refresh" \
+    "$PAYLOAD/usr/lib/czctl/zcompdump-refresh"
 install -m 644 "$REPO_ROOT/overlays/rootfs/etc/udev/rules.d/90-cz-tunnel-usb.rules" \
     "$PAYLOAD/etc/udev/rules.d/90-cz-tunnel-usb.rules"
 install -D -m 755 "$REPO_ROOT/overlays/rootfs/etc/NetworkManager/dispatcher.d/90-cz-tunnel" \
