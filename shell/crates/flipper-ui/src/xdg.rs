@@ -165,7 +165,7 @@ pub fn cz_bin_str(name: &str) -> String {
         .unwrap_or_else(|| format!("/usr/bin/{name}"))
 }
 
-/// Non-blocking Linux `inotify` watcher for XDG config, runtime socket, `/run/cz-tunnel`, and `/etc/default` updates.
+/// Non-blocking Linux `inotify` watcher for XDG config, runtime socket, `/run/cz-tunnel`, `/etc/default`, and `/dev/input` updates.
 pub struct ConfigWatch {
     fd: i32,
     tunnel_dir: Option<PathBuf>,
@@ -220,6 +220,11 @@ impl ConfigWatch {
             }
         }
         Self { fd, tunnel_dir: None, tunnel_watched: false }
+    }
+
+    /// To poll for the next change, or `None` without `inotify`.
+    pub fn fd(&self) -> Option<i32> {
+        (self.fd >= 0).then_some(self.fd)
     }
 
     /// Drain all queued `inotify` events; returns `true` if any watched file changed.

@@ -3,7 +3,7 @@
 //!
 //! Preserves full compatibility with CardputerZero interactions:
 //!   - Discovers `/dev/input/cardputer-zero-internal` (`platform-3f804000.i2c-event`)
-//!     and any attached USB/Bluetooth keyboards, deduplicating symlinks by `st_rdev`
+//!     and any attached USB/Bluetooth keyboards, deduplicating symlinks by inode
 //!     while ignoring HDMI/audio/power-only dummy nodes.
 //!   - Translates all 32 `TCA8418` `Sym` (`linux,keymap1`) keycodes and `/usr/share/keymaps/tca8418_keypad_m5stack_keymap.map`
 //!     entries plus `Shift` + US QWERTY so physical typing works natively inside `TextInput`
@@ -13,12 +13,13 @@
 use std::cell::LazyCell;
 use std::collections::VecDeque;
 use std::fs::{File, OpenOptions};
-use std::io::Read;
+use std::io::{ErrorKind, Read};
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use crate::platform::{InputSource, Touch};
+use crate::xdg::ConfigWatch;
 use crate::{FlipperKey, KeyEvent};
 
 const EVENT_SIZE: usize = 24;
@@ -178,7 +179,8 @@ struct DevKey {
 
 struct DevEntry {
     file: File,
-    rdev: u64,
+    /// The device and inode of its node.
+    node: (u64, u64),
     kernel_repeats: bool,
     is_tca8418: bool,
     /// A keyboard of its own (USB, Bluetooth), not the keypad or Flipper buttons.
@@ -251,6 +253,12 @@ impl KeyState {
     }
 }
 
+/// Where the nodes and their descriptions are.
+struct InputDirs {
+    dev: PathBuf,
+    sys: PathBuf,
+}
+
 pub struct EvdevSource {
     devices: Vec<DevEntry>,
     queue: VecDeque<KeyEvent>,
@@ -269,7 +277,9 @@ pub struct EvdevSource {
     had_key_press: bool,
     /// `Alt+Tab` was pressed: the switcher's key in a terminal, which keeps `Tab`.
     alt_tab: bool,
-    input_dir_mtime: Option<std::time::SystemTime>,
+    dirs: InputDirs,
+    /// Says when a node appears, or when udev opens one up to this user.
+    nodes: ConfigWatch,
     exclusive: bool,
     last_hotplug_check: Instant,
     buf: [u8; EVENT_SIZE * 32],
@@ -339,46 +349,12 @@ fn external_nav(code: u16) -> Option<FlipperKey> {
 
 impl EvdevSource {
     pub fn open() -> std::io::Result<Self> {
-        let candidates = Self::find_devices()?;
-        if candidates.is_empty() {
-            return Err(std::io::Error::other(
-                "no CardputerZero keypad or keyboard input devices found",
-            ));
-        }
+        Self::open_in(InputDirs { dev: "/dev/input".into(), sys: "/sys/class/input".into() })
+    }
 
-        // Deliberately opened without EVIOCGRAB: `72-seat-cardputer-czctl.rules`
-        // already isolates TCA8418 from tty1/Sway, and shared non-exclusive reads
-        // let `czctl` watch `Hold Esc` rescue while `raw_keyboard` / `/dev/fb_lcd`
-        // child apps read the 46-key keypad directly.
-        let input_dir_mtime = std::fs::metadata("/dev/input").and_then(|m| m.modified()).ok();
-        let mut seen_rdev = Vec::new();
-        let mut devices = Vec::new();
-        for (path, is_tca8418, external) in candidates {
-            let Ok(file) =
-                OpenOptions::new().read(true).custom_flags(libc_o_nonblock()).open(&path)
-            else {
-                continue;
-            };
-            let mut rdev = 0;
-            if let Ok(meta) = file.metadata() {
-                rdev = meta.rdev();
-                if rdev != 0 && seen_rdev.contains(&rdev) {
-                    continue;
-                }
-                seen_rdev.push(rdev);
-            }
-            let kernel_repeats = has_repeat(&file);
-            devices.push(DevEntry { file, rdev, kernel_repeats, is_tca8418, external });
-        }
-
-        if devices.is_empty() {
-            return Err(std::io::Error::other(
-                "found keyboard input devices but could not open any of them",
-            ));
-        }
-
-        Ok(Self {
-            devices,
+    fn open_in(dirs: InputDirs) -> std::io::Result<Self> {
+        let mut source = Self {
+            devices: Vec::new(),
             queue: VecDeque::new(),
             typed: VecDeque::new(),
             raw_keys: VecDeque::new(),
@@ -394,12 +370,53 @@ impl EvdevSource {
             swallowed_codes: Vec::new(),
             had_key_press: false,
             alt_tab: false,
-            input_dir_mtime,
+            // Before the search, so no device can slip in between.
+            nodes: ConfigWatch::watch_dirs(std::slice::from_ref(&dirs.dev)),
+            dirs,
             exclusive: false,
             last_hotplug_check: Instant::now(),
             buf: [0; EVENT_SIZE * 32],
             ext: External::default(),
-        })
+        };
+        let candidates = Self::find_devices(&source.dirs)?;
+        if candidates.is_empty() {
+            return Err(std::io::Error::other(
+                "no CardputerZero keypad or keyboard input devices found",
+            ));
+        }
+        source.attach(candidates);
+        if source.devices.is_empty() {
+            return Err(std::io::Error::other(
+                "found keyboard input devices but could not open any of them",
+            ));
+        }
+        Ok(source)
+    }
+
+    /// Open the devices that are not open yet.
+    ///
+    /// Deliberately without EVIOCGRAB: `72-seat-cardputer-czctl.rules` already isolates
+    /// TCA8418 from tty1/Sway, and shared non-exclusive reads let `czctl` watch `Hold Esc`
+    /// rescue while `raw_keyboard` / `/dev/fb_lcd` child apps read the 46-key keypad directly.
+    fn attach(&mut self, candidates: Vec<(PathBuf, bool, bool)>) {
+        for (path, is_tca8418, external) in candidates {
+            let Ok(file) =
+                OpenOptions::new().read(true).custom_flags(libc_o_nonblock()).open(&path)
+            else {
+                continue;
+            };
+            let Ok(meta) = file.metadata() else {
+                continue;
+            };
+            // Not the device number: a keyboard that is plugged in again can get the number
+            // of the old one before that one is closed here. Its node is always a new one.
+            let node = (meta.dev(), meta.ino());
+            if self.devices.iter().any(|d| d.node == node) {
+                continue;
+            }
+            let kernel_repeats = has_repeat(&file);
+            self.devices.push(DevEntry { file, node, kernel_repeats, is_tca8418, external });
+        }
     }
 
     /// Compile the system layout again if `/etc/default/keyboard` has changed.
@@ -469,7 +486,7 @@ impl EvdevSource {
     }
 
     /// `(node, is the TCA8418 keypad, is an external keyboard)`.
-    fn find_devices() -> std::io::Result<Vec<(PathBuf, bool, bool)>> {
+    fn find_devices(dirs: &InputDirs) -> std::io::Result<Vec<(PathBuf, bool, bool)>> {
         let mut found = Vec::new();
 
         if let Ok(explicit) = std::env::var("FLIPCTL_INPUT_DEVICE") {
@@ -484,16 +501,14 @@ impl EvdevSource {
             }
         }
 
-        for primary in
-            ["/dev/input/cardputer-zero-internal", "/dev/input/by-path/platform-3f804000.i2c-event"]
-        {
-            let p = Path::new(primary);
+        for primary in ["cardputer-zero-internal", "by-path/platform-3f804000.i2c-event"] {
+            let p = dirs.dev.join(primary);
             if p.exists() {
-                found.push((p.to_path_buf(), true, false));
+                found.push((p, true, false));
             }
         }
 
-        if let Ok(entries) = std::fs::read_dir("/sys/class/input") {
+        if let Ok(entries) = std::fs::read_dir(&dirs.sys) {
             let mut sys_nodes: Vec<(PathBuf, bool, bool)> = Vec::new();
             for entry in entries.flatten() {
                 let node = entry.file_name();
@@ -531,11 +546,7 @@ impl EvdevSource {
                         .is_some_and(|caps| has_key_bit(&caps, 28));
 
                 if is_tca || is_flipper || is_kbd || has_enter {
-                    sys_nodes.push((
-                        PathBuf::from("/dev/input").join(node),
-                        is_tca,
-                        !is_tca && !is_flipper,
-                    ));
+                    sys_nodes.push((dirs.dev.join(node), is_tca, !is_tca && !is_flipper));
                 }
             }
             sys_nodes.sort_by(|a, b| a.0.cmp(&b.0));
@@ -568,37 +579,24 @@ impl EvdevSource {
         if self.exclusive {
             return;
         }
-        if self.last_hotplug_check.elapsed() < Duration::from_millis(1500) {
+        let due = self.last_hotplug_check.elapsed() >= Duration::from_millis(1500);
+        if due {
+            self.last_hotplug_check = Instant::now();
+            self.refresh_layout();
+        }
+        // The kernel makes a node for root alone, and udev lets this user in up to 90 ms later.
+        // That is a change of its own, so a node that could not be opened is tried again.
+        let mut changed = self.nodes.poll_changed();
+        if due && (self.nodes.fd().is_none() || self.devices.is_empty()) {
+            // No inotify, or the folder went away with its last node.
+            self.nodes = ConfigWatch::watch_dirs(std::slice::from_ref(&self.dirs.dev));
+            changed = true;
+        }
+        if !changed || std::env::var_os("FLIPCTL_INPUT_DEVICE").is_some() {
             return;
         }
-        self.last_hotplug_check = Instant::now();
-        self.refresh_layout();
-        if std::env::var_os("FLIPCTL_INPUT_DEVICE").is_some() {
-            return;
-        }
-        let mtime = std::fs::metadata("/dev/input").and_then(|m| m.modified()).ok();
-        if mtime == self.input_dir_mtime && !self.devices.is_empty() {
-            return;
-        }
-        self.input_dir_mtime = mtime;
-        let Ok(candidates) = Self::find_devices() else {
-            return;
-        };
-        for (path, is_tca8418, external) in candidates {
-            let Ok(file) =
-                OpenOptions::new().read(true).custom_flags(libc_o_nonblock()).open(&path)
-            else {
-                continue;
-            };
-            let Ok(meta) = file.metadata() else {
-                continue;
-            };
-            let rdev = meta.rdev();
-            if rdev != 0 && self.devices.iter().any(|d| d.rdev == rdev) {
-                continue;
-            }
-            let kernel_repeats = has_repeat(&file);
-            self.devices.push(DevEntry { file, rdev, kernel_repeats, is_tca8418, external });
+        if let Ok(candidates) = Self::find_devices(&self.dirs) {
+            self.attach(candidates);
         }
     }
 
@@ -799,12 +797,15 @@ impl EvdevSource {
             let external = self.devices[i].external;
             loop {
                 let read = match self.devices[i].file.read(&mut self.buf) {
-                    Ok(0) => break,
-                    Ok(n) => n,
-                    Err(e) => {
-                        if e.raw_os_error() == Some(libc::ENODEV) {
-                            dead.push(i);
-                        }
+                    Ok(n) if n > 0 => n,
+                    Err(e)
+                        if matches!(e.kind(), ErrorKind::WouldBlock | ErrorKind::Interrupted) =>
+                    {
+                        break;
+                    }
+                    // ENODEV, or the end of the file: poll reports it as ready for ever.
+                    _ => {
+                        dead.push(i);
                         break;
                     }
                 };
@@ -1202,8 +1203,9 @@ impl EvdevSource {
         self.devices.iter().map(|d| d.file.as_fd()).collect()
     }
 
-    /// Block up to `timeout` until any keyboard evdev fd becomes readable (`POLLIN`),
-    /// waking the UI loop in <0.1ms on physical TCA8418 keypresses while keeping CPU idle.
+    /// Block up to `timeout` until any keyboard evdev fd becomes readable (`POLLIN`) or a
+    /// device node changes, waking the UI loop in <0.1ms on physical TCA8418 keypresses
+    /// while keeping CPU idle.
     pub fn wait(&self, timeout: Duration) {
         use std::os::fd::AsRawFd;
         if !self.queue.is_empty()
@@ -1213,10 +1215,14 @@ impl EvdevSource {
         {
             return;
         }
+        // A frozen device set leaves the watch unread, so it would be ready all the time.
+        let nodes = self.nodes.fd().filter(|_| !self.exclusive);
         let mut pfds: Vec<libc::pollfd> = self
             .devices
             .iter()
-            .map(|d| libc::pollfd { fd: d.file.as_raw_fd(), events: libc::POLLIN, revents: 0 })
+            .map(|d| d.file.as_raw_fd())
+            .chain(nodes)
+            .map(|fd| libc::pollfd { fd, events: libc::POLLIN, revents: 0 })
             .collect();
         if pfds.is_empty() {
             std::thread::sleep(timeout);
@@ -1852,12 +1858,137 @@ mod tests {
             swallowed_codes: Vec::new(),
             had_key_press: false,
             alt_tab: false,
-            input_dir_mtime: None,
+            nodes: ConfigWatch::watch_dirs(&[]),
+            dirs: InputDirs { dev: PathBuf::new(), sys: PathBuf::new() },
             exclusive: false,
             last_hotplug_check: Instant::now(),
             buf: [0; EVENT_SIZE * 32],
             ext: External { owner_checked: Some(Instant::now()), ..External::default() },
         }
+    }
+
+    /// A place for device nodes, which are pipes here. The writer of one is its keyboard:
+    /// without it a read finds the end of the file, as it finds ENODEV on a real node.
+    struct Port {
+        root: PathBuf,
+    }
+
+    impl Port {
+        fn new(name: &str) -> (Self, EvdevSource) {
+            let root = std::env::temp_dir().join(format!("cz-evdev-{name}-{}", std::process::id()));
+            let dirs = InputDirs { dev: root.join("dev"), sys: root.join("sys") };
+            std::fs::create_dir_all(&dirs.dev).unwrap();
+            let device = dirs.sys.join("event7/device");
+            std::fs::create_dir_all(&device).unwrap();
+            std::fs::write(device.join("name"), "USB Keyboard\n").unwrap();
+            let nodes = ConfigWatch::watch_dirs(std::slice::from_ref(&dirs.dev));
+            assert!(nodes.fd().is_some());
+            (Self { root }, EvdevSource { nodes, dirs, ..dummy_source() })
+        }
+
+        fn node(&self) -> PathBuf {
+            self.root.join("dev/event7")
+        }
+
+        fn plug_in(&self) -> File {
+            let path = std::ffi::CString::new(self.node().as_os_str().as_encoded_bytes()).unwrap();
+            // SAFETY: a string that outlives the call.
+            assert_eq!(unsafe { libc::mkfifo(path.as_ptr(), 0o600) }, 0);
+            OpenOptions::new().read(true).write(true).open(self.node()).unwrap()
+        }
+
+        fn unplug(&self, keyboard: File) {
+            std::fs::remove_file(self.node()).unwrap();
+            drop(keyboard);
+        }
+    }
+
+    impl Drop for Port {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.root);
+        }
+    }
+
+    fn typed_a(ev: &mut EvdevSource, keyboard: &mut File) -> bool {
+        use std::io::Write;
+        for value in [1i32, 0] {
+            let mut event = [0u8; EVENT_SIZE];
+            event[16..18].copy_from_slice(&EV_KEY.to_ne_bytes());
+            event[18..20].copy_from_slice(&30u16.to_ne_bytes());
+            event[20..24].copy_from_slice(&value.to_ne_bytes());
+            keyboard.write_all(&event).unwrap();
+        }
+        ev.poll_typed() == Some(TypedEvent::Char('a')) && ev.poll_typed().is_none()
+    }
+
+    /// Read until this many devices are open. A program that another test starts has a copy
+    /// of the pipe until it runs, so the end of the file can come a little later.
+    fn settle(ev: &mut EvdevSource, devices: usize) {
+        let start = Instant::now();
+        while ev.devices.len() != devices {
+            assert!(start.elapsed() < Duration::from_secs(5), "{} open", ev.devices.len());
+            ev.wait(Duration::from_millis(10));
+            ev.drain();
+        }
+    }
+
+    /// How long `wait` takes when it may take `limit`.
+    fn waited(ev: &EvdevSource, limit: u64) -> Duration {
+        let start = Instant::now();
+        ev.wait(Duration::from_millis(limit));
+        start.elapsed()
+    }
+
+    #[test]
+    fn a_keyboard_is_opened_when_udev_gives_the_permission() {
+        use std::os::unix::fs::PermissionsExt;
+        let (port, mut ev) = Port::new("permission");
+        let mode = |bits| {
+            std::fs::set_permissions(port.node(), std::fs::Permissions::from_mode(bits)).unwrap();
+        };
+        let mut keyboard = port.plug_in();
+        mode(0o000);
+        if File::open(port.node()).is_ok() {
+            return; // root opens it anyway
+        }
+        assert!(waited(&ev, 900) < Duration::from_millis(500), "a new node wakes the shell");
+        ev.drain();
+        assert!(!ev.connected());
+        assert!(waited(&ev, 60) >= Duration::from_millis(55), "no spin while udev works");
+        mode(0o600);
+        assert!(waited(&ev, 900) < Duration::from_millis(500), "so does its permission");
+        assert!(typed_a(&mut ev, &mut keyboard));
+        assert!(waited(&ev, 60) >= Duration::from_millis(55));
+    }
+
+    #[test]
+    fn a_keyboard_that_comes_back_on_the_same_node_is_opened_again() {
+        let (port, mut ev) = Port::new("replug");
+        let mut keyboard = port.plug_in();
+        assert!(typed_a(&mut ev, &mut keyboard));
+        for _ in 0..25 {
+            // Out and in again before the shell looks.
+            port.unplug(keyboard);
+            keyboard = port.plug_in();
+            assert!(typed_a(&mut ev, &mut keyboard));
+            settle(&mut ev, 1);
+        }
+        port.unplug(keyboard);
+        settle(&mut ev, 0);
+        ev.drain();
+        assert!(waited(&ev, 60) >= Duration::from_millis(55), "no spin without it");
+    }
+
+    #[test]
+    fn a_keyboard_plugged_in_during_a_login_prompt_is_opened_after_it() {
+        let (port, mut ev) = Port::new("prompt");
+        ev.exclusive = true;
+        let mut keyboard = port.plug_in();
+        assert!(waited(&ev, 60) >= Duration::from_millis(55), "no spin during the prompt");
+        ev.drain();
+        assert!(!ev.connected());
+        ev.exclusive = false;
+        assert!(typed_a(&mut ev, &mut keyboard));
     }
 
     #[test]
