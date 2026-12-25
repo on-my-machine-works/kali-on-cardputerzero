@@ -236,8 +236,22 @@ class DesktopXdgEnsureTests(unittest.TestCase):
         )
         self.assertFalse((self.root / "etc/czctl/desktop").exists())
         self.assertFalse((self.root / "etc/czctl/chawan").exists())
-        self.assertFalse((self.root / "etc/czctl/tealdeer").exists())
-        self.assertFalse((self.root / "etc/czctl/ov-config.yaml").exists())
+        self.assertEqual((self.root / "etc/czctl/ov-config.yaml").read_text(encoding="utf-8"), "QuitSmall: true\n")
+        self.assertTrue((self.root / "etc/czctl/tealdeer/config.toml").exists(), "edited, and nothing else holds it")
+
+    def test_an_edit_in_etc_goes_only_when_the_user_config_has_it(self):
+        legacy = self.root / "etc/czctl/desktop/foot.ini"
+        legacy.parent.mkdir(parents=True)
+        legacy.write_text("[main]\nfont=mine\n", encoding="utf-8")
+        own = self.root / "home/kali/.config/foot/foot.ini"
+        own.parent.mkdir(parents=True)
+        own.write_text("[main]\nfont=other\n", encoding="utf-8")
+        self.run_ensure()
+        self.assertEqual(legacy.read_text(encoding="utf-8"), "[main]\nfont=mine\n")
+        self.assertEqual(own.read_text(encoding="utf-8"), "[main]\nfont=other\n")
+        own.write_text("[main]\nfont=mine\n", encoding="utf-8")
+        self.run_ensure()
+        self.assertFalse(legacy.exists())
 
     def test_never_overwrites_user_xdg_edits_unless_reset_is_passed(self):
         self.run_ensure()
@@ -298,6 +312,13 @@ class RuntimeCallersTests(unittest.TestCase):
             text=True,
         ).splitlines()
         self.assertEqual(out, ["--config", str(share_cfg), "-m", "cli", "sample.txt"])
+
+        edited = sys_root / "etc/czctl/ov-config.yaml"
+        edited.parent.mkdir(parents=True)
+        edited.write_text("QuitSmall: false\n", encoding="utf-8")
+        out = subprocess.check_output(["bash", str(OV_SCRIPT), "--cli", "sample.txt"], env=env, text=True).splitlines()
+        self.assertEqual(out[:2], ["--config", str(edited)])
+        edited.unlink()
 
         user_ov = home / ".config/ov/config.yaml"
         user_ov.parent.mkdir(parents=True)
@@ -419,6 +440,45 @@ class RuntimeCallersTests(unittest.TestCase):
             text=True,
         )
         self.assertEqual(rt_conf.read_text(encoding="utf-8").strip(), "# Xwayland available")
+
+    def test_on_ready_runs_once_with_and_without_the_base_config(self):
+        for base_config in (True, False):
+            with self.subTest(base_config=base_config):
+                run_dir = self.tmp / f"run-{base_config}"
+                run_dir.mkdir()
+                calls = run_dir / "calls"
+                fake_sway = run_dir / "sway"
+                # The real sway names its socket after its pid, which the session script hands over.
+                fake_sway.write_text(
+                    "#!/usr/bin/python3\nimport os, socket, time\n"
+                    f"s = socket.socket(socket.AF_UNIX); s.bind(f'{run_dir}/sway-ipc.{{os.getuid()}}.{{os.getpid()}}.sock')\n"
+                    + (f"os.symlink(s.getsockname(), '{run_dir}/cz-desktop-sway.sock')\n" if base_config else "")
+                    + f"end = time.time() + {1 if base_config else 8}\n"
+                    f"while time.time() < end and not os.path.exists('{calls}'): time.sleep(0.05)\n",
+                    encoding="utf-8",
+                )
+                fake_msg = run_dir / "swaymsg"
+                fake_msg.write_text(f'#!/bin/sh\necho "$*" >> "{calls}"\n', encoding="utf-8")
+                for f in (fake_sway, fake_msg):
+                    f.chmod(0o755)
+                home = run_dir / "home"
+                (home / ".config/sway").mkdir(parents=True)
+                config = home / ".config/sway/config"
+                config.write_text("# my own\n", encoding="utf-8")
+                subprocess.run(
+                    ["bash", str(SESSION_SCRIPT)],
+                    env={
+                        **os.environ, "HOME": str(home), "XDG_CONFIG_HOME": str(home / ".config"),
+                        "XDG_RUNTIME_DIR": str(run_dir), "CZ_SWAY_RUNTIME_DIR": str(run_dir),
+                        "CZ_DESKTOP_CTL_BIN": str(CTL_SCRIPT), "CZ_SWAY_BIN": str(fake_sway), "CZ_SWAYMSG_BIN": str(fake_msg),
+                    },
+                    check=True, capture_output=True,
+                )
+                self.assertEqual(config.read_text(encoding="utf-8"), "# my own\n")
+                if base_config:
+                    self.assertFalse(calls.exists())
+                else:
+                    self.assertRegex(calls.read_text(encoding="utf-8"), r"^-s \S+/sway-ipc\.\d+\.\d+\.sock exec \S+cz-desktop-ctl on-ready\n$")
 
 
 if __name__ == "__main__":

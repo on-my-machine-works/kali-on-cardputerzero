@@ -26,10 +26,11 @@ SYS_ROOT="${CZ_OV_ROOT:-}"
 SYS_ROOT="${SYS_ROOT%/}"
 if [[ -n "${CZ_OV_CONFIG:-}" ]]; then
     SYS_CFG="$CZ_OV_CONFIG"
-elif [[ -f "${SYS_ROOT}/usr/share/czctl/ov/config.yaml" ]]; then
-    SYS_CFG="${SYS_ROOT}/usr/share/czctl/ov/config.yaml"
-else
+elif [[ -f "${SYS_ROOT}/etc/czctl/ov-config.yaml" ]]; then
+    # Only there when the user edited it: our default is in /usr/share.
     SYS_CFG="${SYS_ROOT}/etc/czctl/ov-config.yaml"
+else
+    SYS_CFG="${SYS_ROOT}/usr/share/czctl/ov/config.yaml"
 fi
 if [[ ! -f "$USER_CFG" && -f "$SYS_CFG" ]]; then
     CFG_ARGS=(--config "$SYS_CFG")

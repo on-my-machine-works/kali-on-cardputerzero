@@ -38,6 +38,12 @@ STOCK_CHAWAN_SHA256=(
     "8b17512ece0b19bf8080667665284f42af16ac5a893efd837e1d63ccfacd756c"
 )
 
+STOCK_OV_SHA256=("f0f3d10d3cf7a10e8d76095837f69e533cffa157b9a684002e37a2cef553ea0d")
+STOCK_TEALDEER_SHA256=(
+    "607c33ee73ac1c0e1f79df816391b253126ff5868e5e79d416b11bf23765a858"
+    "ec0f004abc58cfec141d99304b6743d471bb03210609bd0628dd82490e57ccf0"
+)
+
 file_sha256() {
     local sha _rest
     read -r sha _rest < <(sha256sum "$1")
@@ -120,9 +126,8 @@ EOF
     mv -f "$tmp" "$dest"
 }
 
-migrate_legacy_desktop_file() {
-    local kind="$1" src="$2" dest="$3" owner="$4"
-    local tmp="${dest}.tmp.$$"
+convert_legacy_desktop_file() {
+    local kind="$1" src="$2" tmp="$3"
     sed \
         -e 's| -c /etc/czctl/desktop/foot\.ini||g' \
         -e 's| --config=/etc/czctl/desktop/fuzzel\.ini||g' \
@@ -132,6 +137,12 @@ migrate_legacy_desktop_file() {
        && ! grep -q 'cz-sway-runtime-' "$tmp"; then
         sed -i '/^xwayland enable$/a include /run/user/*/cz-sway-runtime-*.conf' "$tmp"
     fi
+}
+
+migrate_legacy_desktop_file() {
+    local kind="$1" src="$2" dest="$3" owner="$4"
+    local tmp="${dest}.tmp.$$"
+    convert_legacy_desktop_file "$kind" "$src" "$tmp"
     chmod 0644 "$tmp"
     if [[ -n "$owner" && "$(id -u)" -eq 0 ]]; then
         chown "$owner" "$tmp"
@@ -251,7 +262,9 @@ ensure_xdg() {
         return 0
     fi
 
-    local kind rel legacy_name dest legacy skel legacy_sha
+    # A file in /etc/czctl stays if it has an edit that is not in ~/.config.
+    local -a retired=()
+    local kind rel legacy_name dest legacy skel legacy_sha converted
     for kind in sway foot fuzzel; do
         local -a stock_hashes=()
         case "$kind" in
@@ -289,6 +302,14 @@ ensure_xdg() {
                 write_xdg_stub "$kind" "$skel" "$dest" "$target_owner"
             fi
         fi
+        if [[ -f "$legacy" ]]; then
+            converted="$(mktemp)"
+            convert_legacy_desktop_file "$kind" "$legacy" "$converted"
+            if hash_in_list "$(file_sha256 "$legacy")" "${stock_hashes[@]}" || cmp -s "$converted" "$dest"; then
+                retired+=("$legacy")
+            fi
+            rm -f "$converted"
+        fi
     done
 
     local chawan_dest="${target_cfg_home}/chawan/config.toml"
@@ -311,14 +332,20 @@ ensure_xdg() {
         fi
     fi
 
+    if [[ -f "$chawan_legacy" ]] &&
+        { hash_in_list "$(file_sha256 "$chawan_legacy")" "${STOCK_CHAWAN_SHA256[@]}" || cmp -s "$chawan_legacy" "$chawan_dest"; }; then
+        retired+=("$chawan_legacy")
+    fi
+    local ov_legacy="${root_prefix}/etc/czctl/ov-config.yaml" tldr_legacy="${root_prefix}/etc/czctl/tealdeer/config.toml"
+    if [[ -f "$ov_legacy" ]] && hash_in_list "$(file_sha256 "$ov_legacy")" "${STOCK_OV_SHA256[@]}"; then
+        retired+=("$ov_legacy")
+    fi
+    if [[ -f "$tldr_legacy" ]] && hash_in_list "$(file_sha256 "$tldr_legacy")" "${STOCK_TEALDEER_SHA256[@]}"; then
+        retired+=("$tldr_legacy")
+    fi
+
     if [[ "$(id -u)" -eq 0 ]] || (( explicit_root )); then
-        rm -f \
-            "${root_prefix}/etc/czctl/desktop/sway-config" \
-            "${root_prefix}/etc/czctl/desktop/foot.ini" \
-            "${root_prefix}/etc/czctl/desktop/fuzzel.ini" \
-            "${root_prefix}/etc/czctl/chawan/config.toml" \
-            "${root_prefix}/etc/czctl/ov-config.yaml" \
-            "${root_prefix}/etc/czctl/tealdeer/config.toml"
+        (( ${#retired[@]} == 0 )) || rm -f "${retired[@]}"
         rmdir \
             "${root_prefix}/etc/czctl/desktop" \
             "${root_prefix}/etc/czctl/chawan" \

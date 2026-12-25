@@ -104,6 +104,23 @@ else
     printf 'xwayland disable\n' > "$runtime_conf"
 fi
 
+# Our base config runs "on-ready", which gives the panel and VNC the socket of sway. A config of
+# the user's own may not include the base: then run it from here, in the environment of sway.
+ready_without_base_config() {
+    local pid="$1" sock="$XDG_RUNTIME_DIR/sway-ipc.$uid.$1.sock" _
+    until [[ -S "$sock" ]]; do
+        kill -0 "$pid" 2>/dev/null || return 0
+        sleep 0.2
+    done
+    for _ in {1..25}; do
+        [[ ! -S "$XDG_RUNTIME_DIR/cz-desktop-sway.sock" ]] || return 0
+        sleep 0.2
+    done
+    "${CZ_SWAYMSG_BIN:-/usr/bin/swaymsg}" -s "$sock" exec "$ctl_bin on-ready"
+}
+# sway keeps this pid. The second fork keeps the helper from being a child of sway.
+( ready_without_base_config $$ </dev/null >/dev/null 2>&1 & )
+
 sway_bin="${CZ_SWAY_BIN:-/usr/bin/sway}"
 user_sway_cfg="${XDG_CONFIG_HOME:-$HOME/.config}/sway/config"
 if [[ -f "$user_sway_cfg" ]]; then
