@@ -111,6 +111,7 @@ Install optional software from **`Settings -> Apps & Updates -> Extra Packages`*
 - **Development**: `Git`, `Build Tools` (`gcc` and `make`), `Search Tools` (`rg`, `fdfind`, and `batcat`), and `Python Dev` (`pip` and `venv`).
 - **Network**: `sing-box`, `Ligolo-ng`, `Tailscale`, and `Tor`.
 - **Radio**: `Meshtastic Daemon`, the service for [`Mesh`](radio.md#mesh). It runs `sudo cz-cap setup meshtastic`.
+- **NFC**: `NFC Freefare Tools` (`libfreefare-bin`), commands for MIFARE Ultralight and DESFire cards. They use the Cap through the [`libnfc` bridge](radio.md#libnfc-tools).
 - **More menus**: `Text Editors` opens the `Text Editor` menu, and `Kali Packages` opens the [Kali tool sets](usb-and-wireless.md#wireless-monitor-mode--kali-toolsets).
 
 Each row shows `Installed` or the estimated disk space required. Select a row to install it. To remove a package, use `sudo apt remove`. Both menus install in a terminal and need a network connection.

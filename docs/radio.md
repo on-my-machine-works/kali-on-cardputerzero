@@ -7,7 +7,7 @@ These apps receive radio signals with a USB dongle or with a Cap on the 14-pin h
 | App | Hardware | What it does |
 | :--- | :--- | :--- |
 | [`Radio SDR`](#radio-sdr) (experimental) | RTL-SDR USB dongle | Reads wireless sensors, shows signals in a band, and streams radio samples to a computer |
-| [`NFC`](#nfc) | Cap CC1101 + NFC | Reads, saves, and emulates NFC tags |
+| [`NFC`](#nfc) | Cap CC1101 + NFC | Reads, saves, and emulates NFC tags, and connects [`libnfc` tools](#libnfc-tools) to the Cap |
 | [`Sub-GHz Scout`](#sub-ghz-scout) | Cap CC1101 + NFC, with an antenna | Shows live signals and packets at 315, 433, 868, and 915 MHz |
 | [`GNSS & Time`](#gnss--time) | Cap LoRa-1262 | Shows your position and satellites, and sets the clock |
 | [`Mesh`](#mesh) | Cap LoRa-1262, or a USB Meshtastic node | Sends and receives Meshtastic messages |
@@ -87,6 +87,34 @@ The server listens on one address only. It has no password, so anyone who can re
 3. Press `8` (`Save`). The file has the Flipper `.nfc` format.
 
 `Quick Emulate` shows the UID of a saved tag to a reader. Some tag types are read-only, and the `Emulate` line on the tag page tells you. For the same Cap in the Flipper emulator, see [CC1101 + NFC Cap](flipper-zero-unleashed.md#cc1101--nfc-cap-partial).
+
+### `libnfc` Tools
+
+Terminal tools that use [`libnfc`](https://github.com/nfc-tools/libnfc), such as `nfc-list`, can use the NFC chip of the Cap. A bridge makes the chip look like a PN532 reader at `/run/cz-nfc/pn532`. It runs only while you use it. After it closes, nothing stays in memory, and the 14-pin header has no power.
+
+To run one command, put `cz-nfc-cli` before it:
+
+```bash
+cz-nfc-cli nfc-scan-device -v            # Show the reader
+cz-nfc-cli nfc-list                      # Find a tag
+cz-nfc-cli nfc-mfultralight r tag.mfd    # Save an Ultralight or NTAG tag
+cz-nfc-cli mifare-desfire-info           # From NFC Freefare Tools
+```
+
+`mifare-desfire-info` and the other `libfreefare` commands come with `NFC Freefare Tools` in [`Extra Packages`](controls.md#text-editor-and-extra-packages).
+
+To run more than one command, keep the bridge open, and start the tools without `cz-nfc-cli`:
+
+- **On the screen**: open `NFC`, and press `5` (`Bridge`). The page shows the field, the last tag, and the number of frames. Then use `Terminal` or SSH. The bridge pauses while the LCD is off or while an app other than `Terminal` is in front. The tools then report `No NFC device found`.
+- **In a terminal**: run `cz-cap nfc-bridge`. It ends with `Ctrl+C`, or after 5 minutes without a command. `--idle-timeout` changes this time in seconds, and `0` turns it off.
+
+| Function | With the bridge |
+| :--- | :--- |
+| Find a tag | NFC-A, NFC-B, and NFC-F (FeliCa) |
+| Read and write | NFC Forum Type 2 (MIFARE Ultralight and NTAG), and Type 4 over ISO-DEP (such as MIFARE DESFire with `libfreefare`) |
+| Not supported | MIFARE Classic data (`nfc-mfclassic`, `mfoc`, `mfcuk`), card emulation, and ISO 15693 (NFC-V) |
+
+To emulate a tag or to read an ISO 15693 tag, use the `NFC` app itself. Only one program can use the Cap at a time. In `Passive`, the bridge does not start, and a bridge that runs turns its field off.
 
 ## Sub-GHz Scout
 

@@ -59,7 +59,7 @@ Set these items in `Menu -> Cardputer HW`:
 
 - **M5Stack `LoRa` and `GPS` apps** turn on the 5V rail when they start, and restore it when they close. The GPS app also needs `14P Cap UART`.
 - **LoRa Caps**: the M5Stack `LoRa` app supports the [Cap LoRa-1262](https://docs.m5stack.com/en/cap/Cap_LoRa-1262). It does not support the older [Cap LoRa868](https://docs.m5stack.com/en/cap/Cap_LoRa868), which has GPS but no Grove port. With that Cap, the app shows `0x43 not found`.
-- **CC1101 + NFC Cap**: use the `NFC` and `Sub-GHz Scout` apps, or [Flipper Zero Unleashed](flipper-zero-unleashed.md#cc1101--nfc-cap-partial). They turn off the 5V rail when they stop using the Cap and when they find no Cap, also if you turned it on before.
+- **CC1101 + NFC Cap**: use the `NFC` and `Sub-GHz Scout` apps, or [Flipper Zero Unleashed](flipper-zero-unleashed.md#cc1101--nfc-cap-partial). They turn off the 5V rail when they stop using the Cap and when they find no Cap, also if you turned it on before. [`cz-nfc-cli`](radio.md#libnfc-tools) does the same for one `libnfc` command.
 - **Built-in Cap apps**: [Radio SDR and Cap Apps](radio.md) lists the apps, the Cap that each one needs, and how to use them. They turn on the 5V rail when they start.
 
 The two Grove ports are not wired in the same way:
