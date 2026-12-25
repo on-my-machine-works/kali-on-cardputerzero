@@ -21,8 +21,8 @@ pub mod worker;
 pub use bus::{check_bus, BusFault};
 pub use cz_hub::posture::{passive_enabled, stealth_enabled};
 pub use gnss::{
-    app_hidden, finish_links, hardware_key, set_app_background_active, stop_gpsd_service, GnssLink,
-    LinkEvent, GNSS_CAP,
+    app_hidden, finish_links, hardware_key, set_app_background_active, stop_gpsd_service,
+    BackgroundWork, GnssLink, LinkEvent, GNSS_CAP,
 };
 pub use interlock::{InterlockError, TxInterlock, TxState};
 pub use lcd::{check_lcd, reset_lcd_panel, LcdState};

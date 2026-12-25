@@ -166,6 +166,22 @@ pub fn set_app_background_active(active: bool) {
     };
 }
 
+/// While it lives, czctl does not freeze this app when nobody sees it.
+pub struct BackgroundWork(());
+
+impl BackgroundWork {
+    pub fn start() -> Self {
+        set_app_background_active(true);
+        Self(())
+    }
+}
+
+impl Drop for BackgroundWork {
+    fn drop(&mut self) {
+        set_app_background_active(false);
+    }
+}
+
 #[derive(Clone, Debug)]
 pub enum LinkEvent {
     /// The answer of the hardware check. When it is not ready, the link has ended.
@@ -585,6 +601,10 @@ mod tests {
         set_app_background_active(true);
         assert!(active_note.exists());
         set_app_background_active(false);
+        assert!(!active_note.exists());
+        let work = BackgroundWork::start();
+        assert!(active_note.exists());
+        drop(work);
         assert!(!active_note.exists());
         fs::remove_file(&hidden_note).unwrap();
         assert!(!app_hidden());

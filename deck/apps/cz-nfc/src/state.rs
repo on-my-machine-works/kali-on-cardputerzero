@@ -127,7 +127,7 @@ impl Model {
         let mut emul_nav = ListNav::detail();
         emul_nav.set_len(4);
         let mut bridge_nav = ListNav::detail();
-        bridge_nav.set_len(4);
+        bridge_nav.set_len(5);
         let root = if preflight.ready {
             View::Home
         } else {
@@ -883,6 +883,7 @@ impl Model {
                         Tone::Dim
                     }),
                     Kv::new("Frames", self.bridge_frames.to_string()),
+                    Kv::new("Use", "Press Tab, run nfc-list in Terminal"),
                 ];
                 Screen {
                     title: "libnfc Bridge".into(),

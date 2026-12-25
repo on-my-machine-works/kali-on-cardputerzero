@@ -244,7 +244,7 @@ fn run_exec_with_backend<B: NfcBackend>(
     let child_exit = AtomicI32::new(1);
     let telem = BridgeTelemetry::new(pty_path);
 
-    thread::scope(|s| {
+    let served = thread::scope(|s| {
         let waiter = s.spawn(|| {
             let code = match child.wait() {
                 Ok(st) => st.code().unwrap_or_else(|| 128 + st.signal().unwrap_or(1)),
@@ -255,10 +255,12 @@ fn run_exec_with_backend<B: NfcBackend>(
             sig_pipe.wake();
         });
 
-        let _ = pty.serve_loop(engine, &telem, &stop, Some(sig_pipe.read_fd()), None);
+        let served = pty.serve_loop(engine, &telem, &stop, Some(sig_pipe.read_fd()), None);
 
         if !stop.load(Ordering::Acquire) {
-            if let Some(sig) = sig_pipe.caught() {
+            // Without the bridge the command can wait for an answer for ever.
+            let broken = served.is_err().then_some(libc::SIGTERM);
+            if let Some(sig) = sig_pipe.caught().or(broken) {
                 // SAFETY: `kill` takes both by value.
                 unsafe {
                     let _ = libc::kill(child_pid, sig);
@@ -277,11 +279,14 @@ fn run_exec_with_backend<B: NfcBackend>(
             }
         }
         let _ = waiter.join();
+        served
     });
 
     pty.scrub_cclaimed();
     if let Some(sig) = sig_pipe.caught() {
         Ok(128 + sig)
+    } else if let Err(e) = served {
+        Err((1, e.to_string()))
     } else {
         Ok(child_exit.load(Ordering::Acquire))
     }

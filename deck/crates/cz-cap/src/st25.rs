@@ -641,6 +641,10 @@ where
 }
 
 pub trait NfcBackend {
+    /// Whether the chip still answers. It does not when the Cap has lost its 5V.
+    fn answers(&mut self) -> bool {
+        true
+    }
     fn set_field(&mut self, on: bool) -> bool;
     fn field_active(&self) -> bool;
     fn power_down(&mut self);
@@ -1541,6 +1545,10 @@ impl St25 {
 }
 
 impl NfcBackend for St25 {
+    fn answers(&mut self) -> bool {
+        (0..2).any(|_| self.rd(REG_IC_IDENTITY) & 0xF8 == 0x28)
+    }
+
     fn set_field(&mut self, on: bool) -> bool {
         if on {
             self.ensure_field_on()

@@ -7,8 +7,8 @@ use std::time::Duration;
 
 #[cfg(feature = "gui")]
 use cz_cap::{
-    check_preflight, check_preflight_until, loot, passive_preflight, ExpectedHardware, StorageMode,
-    Worker, EXIT_WAIT,
+    app_hidden, check_preflight, check_preflight_until, loot, passive_preflight,
+    set_app_background_active, BackgroundWork, ExpectedHardware, StorageMode, Worker, EXIT_WAIT,
 };
 use cz_cap::{exit_code_for_msg, passive_enabled};
 #[cfg(feature = "gui")]
@@ -574,6 +574,9 @@ mod gui {
                 slint::TimerMode::Repeated,
                 Duration::from_millis(250),
                 move || {
+                    if app_hidden() {
+                        return;
+                    }
                     let snap = telem_ui.snapshot();
                     with(|i| {
                         if i.model.bridging
@@ -591,6 +594,9 @@ mod gui {
             );
             let no = self.work_no;
             WORKER.start(move |stop| {
+                // The tools run in another app. This is the last value to go: czctl must not
+                // freeze the app before the Cap is off and its lock is free.
+                let _live = BackgroundWork::start();
                 let (mut session, st25) = match open_st25_session(APP) {
                     Ok(pair) => pair,
                     Err(e) => return Self::explain_failure(no, stop, e),
@@ -611,10 +617,14 @@ mod gui {
                         return;
                     }
                 };
-                let _ = pty.serve_loop(&mut engine, &telem, stop, None, None);
+                let end = pty.serve_loop(&mut engine, &telem, stop, None, None);
                 drop(pty);
                 drop(engine);
                 session.restore();
+                drop(session);
+                if let Err(e) = end {
+                    Self::explain_failure(no, stop, format!("bridge: {e}"));
+                }
             });
         }
 
@@ -768,6 +778,7 @@ mod gui {
         cz_kit::shutdown::on_exit(|| {
             WORKER.finish(EXIT_WAIT);
             cz_cap::emergency_teardown();
+            set_app_background_active(false);
         });
         let app = App::new()?;
         app.ui.run()?;

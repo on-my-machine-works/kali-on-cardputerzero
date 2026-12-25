@@ -331,8 +331,12 @@ impl<B: NfcBackend> Pn532Engine<B> {
         self.backend.set_field(false);
     }
 
+    pub fn chip_answers(&mut self) -> bool {
+        self.backend.answers()
+    }
+
     pub fn enforce_passive(&mut self) {
-        if passive_enabled() && self.backend.field_active() {
+        if self.backend.field_active() && passive_enabled() {
             self.active_target = None;
             self.backend.set_field(false);
         }
@@ -878,6 +882,7 @@ pub struct MockNfcBackend {
     pub nfc_b: Option<SelectedNfcB>,
     pub nfc_f: Option<SelectedNfcF>,
     pub apdu_reply: Vec<u8>,
+    pub answers: bool,
 }
 
 impl Default for MockNfcBackend {
@@ -909,11 +914,16 @@ impl Default for MockNfcBackend {
             nfc_b: None,
             nfc_f: None,
             apdu_reply: vec![0x90, 0x00],
+            answers: true,
         }
     }
 }
 
 impl NfcBackend for MockNfcBackend {
+    fn answers(&mut self) -> bool {
+        self.answers
+    }
+
     fn set_field(&mut self, on: bool) -> bool {
         if on && passive_enabled() {
             self.field = false;
@@ -1253,6 +1263,9 @@ fn write_all_nonblocking(fd: RawFd, mut data: &[u8]) -> io::Result<()> {
     Ok(())
 }
 
+/// How often the bridge asks the chip whether it is still there.
+const HEALTH: Duration = Duration::from_secs(1);
+
 pub struct Pn532Pty {
     master: OwnedFd,
     guard_slave: Option<OwnedFd>,
@@ -1346,6 +1359,7 @@ impl Pn532Pty {
         }
     }
 
+    /// Answers clients until `stop`. An error is a chip that no longer answers, or a PTY fault.
     pub fn serve_loop<B: NfcBackend>(
         &mut self,
         engine: &mut Pn532Engine<B>,
@@ -1357,6 +1371,8 @@ impl Pn532Pty {
         let mut parser = HsuParser::default();
         let mut last_response = Vec::<u8>::new();
         let mut last_activity = Instant::now();
+        let mut last_health = Instant::now();
+        let mut result = Ok(());
         let mut guard_claimed_ticks = 0u8;
         let mut rx_buf = [0u8; 512];
 
@@ -1372,6 +1388,14 @@ impl Pn532Pty {
 
             if let Some(limit) = idle_timeout {
                 if !limit.is_zero() && last_activity.elapsed() >= limit {
+                    break;
+                }
+            }
+
+            if last_health.elapsed() >= HEALTH {
+                last_health = Instant::now();
+                if !engine.chip_answers() {
+                    result = Err(io::Error::other("the NFC chip does not answer"));
                     break;
                 }
             }
@@ -1492,7 +1516,7 @@ impl Pn532Pty {
         engine.on_client_disconnect();
         telemetry.set_field(false);
         self.scrub_cclaimed();
-        Ok(())
+        result
     }
 }
 
@@ -1701,6 +1725,30 @@ mod tests {
             eng.handle_command(0x4A, &[0x01, 0x04]),
             vec![0xD5, 0x4B, 0x00]
         );
+    }
+
+    #[test]
+    fn the_bridge_ends_with_an_error_when_the_chip_is_gone() {
+        let link = std::env::temp_dir().join(format!("cz-pn532-gone-{}", std::process::id()));
+        let mut pty = Pn532Pty::bind(&link).unwrap();
+        let mut eng = Pn532Engine::new(MockNfcBackend {
+            answers: false,
+            field: true,
+            ..Default::default()
+        });
+        let started = Instant::now();
+        let end = pty.serve_loop(
+            &mut eng,
+            &BridgeTelemetry::new(&link),
+            &AtomicBool::new(false),
+            None,
+            Some(Duration::from_secs(10)),
+        );
+        assert!(end.unwrap_err().to_string().contains("does not answer"));
+        assert!(started.elapsed() < HEALTH * 3);
+        assert!(!eng.field_active());
+        drop(pty);
+        assert!(fs::symlink_metadata(&link).is_err());
     }
 
     #[test]
