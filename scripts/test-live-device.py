@@ -1388,8 +1388,79 @@ PRAGMA user_version = 1;
 """
 
 
+def folder_modes(root):
+    """Every folder under `root` with its mode."""
+    return {os.path.relpath(os.path.join(at, name), root): os.lstat(os.path.join(at, name)).st_mode & 0o777
+            for at, names, _ in os.walk(root) for name in names}
+
+
+def has_files(path):
+    """Whether `path` holds, or is, anything but folders. One that cannot be read may."""
+    def unread(error):
+        raise error
+
+    if os.path.islink(path) or not os.path.isdir(path):
+        return True
+    try:
+        return any(files or any(os.path.islink(os.path.join(at, name)) for name in names)
+                   for at, names, files in os.walk(path, onerror=unread))
+    except OSError:
+        return True
+
+
+@contextlib.contextmanager
+def used_device(captures, history, aside):
+    """What a used device has in `captures`, during a test that deletes the vault at its end.
+
+    Files, and the old Net Map history, wait in `aside`. Empty folders stay: they have to
+    move into the vault like on a device that gets the vault with an update.
+    """
+    os.mkdir(aside, 0o700)  # (one that is there holds the captures of a run that was killed)
+    moved = []
+    try:
+        full = [os.path.join(captures, name) for name in sorted(os.listdir(captures))]
+        for path in [p for p in full if has_files(p)] + [history] * os.path.lexists(history):
+            wait = os.path.join(aside, f"{len(moved)}-{os.path.basename(path)}")
+            os.rename(path, wait)
+            moved.append((wait, path))
+        folders = folder_modes(captures)
+        try:
+            yield folders
+        finally:
+            for name, mode in sorted(folders.items()):
+                with contextlib.suppress(OSError):
+                    os.makedirs(os.path.join(captures, name), exist_ok=True)
+                    os.chmod(os.path.join(captures, name), mode)
+    finally:
+        for wait, path in moved:
+            with contextlib.suppress(OSError):
+                if not os.path.lexists(path):
+                    os.rename(wait, path)
+        with contextlib.suppress(OSError):
+            os.rmdir(aside)
+
+
 def stage_vault():
     st = "Encrypted storage"
+    old_scans = "/home/kali/.local/share/cz-deck"
+    aside = "/home/kali/.cz-qa-captures"
+    if (json.loads(sh("cz-vault status --json").stdout)["state"] != "unconfigured"
+            or sh("pgrep -fx '/usr/bin/cz-deck --netmap'").stdout or os.path.islink(CAPTURES)
+            or os.path.ismount(CAPTURES) or os.path.exists("/dev/mapper/cz_vault")
+            or os.path.exists("/var/lib/cz-vault/new.img")):
+        fail(st, "Use a test unit with no vault, and close Net Map")
+        return
+    if os.path.lexists(aside):
+        fail(st, f"Put the captures in {aside} back first: an earlier run was stopped")
+        return
+    before = sorted(os.listdir(CAPTURES))
+    with used_device(CAPTURES, old_scans, aside) as folders:
+        check_vault(st, folders)
+    check(st, not os.path.lexists(aside) and sorted(os.listdir(CAPTURES)) == before,
+          f"~/captures is as it was ({len(before)} entries)", f"Look for captures in {aside}")
+
+
+def check_vault(st, folders):
     image = "/var/lib/cz-vault/vault.img"
     marker = b"qa-plaintext-" + os.urandom(8).hex().encode()
     key = os.urandom(12).hex().encode()
@@ -1452,11 +1523,6 @@ def stage_vault():
                     break
                 time.sleep(0.1)
 
-    if (state() != "unconfigured" or old_scans.parent.exists() or net_map() or os.listdir(CAPTURES) or os.path.islink(CAPTURES)
-            or os.path.ismount(CAPTURES) or os.path.exists("/dev/mapper/cz_vault")
-            or os.path.exists("/var/lib/cz-vault/new.img")):
-        fail(st, "Use a test unit with no vault and nothing in ~/captures")
-        return
     prefs = [SavedPref(Path("/home/kali/.config", d, n))
              for d in ("czctl", "flipctl") for n in
              ("lock_boot", "lock_auto", "vault_lock", "web_kvm_mode", "remote_pin")]
@@ -1485,7 +1551,7 @@ def stage_vault():
 
     note = Path(CAPTURES, "notes/qa.log")
     try:
-        note.parent.mkdir()
+        note.parent.mkdir(exist_ok=True)
         note.write_bytes(marker)
         old_scans.parent.mkdir(parents=True)
         db = sqlite3.connect(old_scans)
@@ -1501,6 +1567,10 @@ def stage_vault():
               f"init: {rc} {why} {mounted}"):
             return
         check(st, scans.is_file() and not old_scans.parent.exists(), "Moved the old Net Map history into the vault")
+        inside = folder_modes(CAPTURES)
+        check(st, all(inside.get(name) == mode for name, mode in folders.items()),
+              f"Empty folders that were in ~/captures are in the vault ({len(folders)})",
+              f"{folders} became {inside}")
 
         rc, why, _, _ = vault("lock")
         if not check(st, rc == 0 and closed(), "Locked with no mapping or underlying files",

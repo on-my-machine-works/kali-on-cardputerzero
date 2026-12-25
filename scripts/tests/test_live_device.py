@@ -68,6 +68,44 @@ class LiveChecks(unittest.TestCase):
             absent.restore()
             self.assertFalse(path.exists())
 
+    def test_the_vault_test_keeps_the_captures_of_a_used_device(self):
+        used = load("REMOTE_SUITE")["used_device"]
+        with tempfile.TemporaryDirectory() as temp:
+            captures, history, aside = (Path(temp, name) for name in ("captures", "cz-deck", "aside"))
+            for name in ("cz-nfc", "photos/2026", "notes", "netmap", "linked"):
+                (captures / name).mkdir(parents=True)
+            (captures / "cz-nfc").chmod(0o700)
+            (captures / "notes/a.log").write_text("mine")
+            (captures / "linked/x").symlink_to("/nowhere")
+            (captures / "b.pcap").write_text("mine too")
+            history.mkdir()
+            (history / "netmap.db").write_text("scans")
+
+            def state():
+                return {str(p.relative_to(temp)): (p.lstat().st_mode, p.read_text() if p.is_file() else "")
+                        for p in Path(temp).rglob("*")}
+
+            before = state()
+            with used(str(captures), str(history), str(aside)) as folders:
+                self.assertEqual(sorted(folders), ["cz-nfc", "netmap", "photos", "photos/2026"])
+                self.assertEqual(sorted(p.name for p in captures.iterdir()), ["cz-nfc", "netmap", "photos"])
+                self.assertFalse(history.exists())
+                for left in captures.iterdir():
+                    shutil.rmtree(left)  # (the vault is deleted with all that is in it)
+            self.assertEqual(state(), before)
+
+            aside.mkdir()  # an earlier run was killed: its captures are not mixed with these
+            with self.assertRaises(FileExistsError), used(str(captures), str(history), str(aside)):
+                self.fail("ran")
+            aside.rmdir()
+            self.assertEqual(state(), before)
+
+            with self.assertRaises(ZeroDivisionError), used(str(captures), str(history), str(aside)):
+                (captures / "b.pcap").write_text("made by the test")
+                raise ZeroDivisionError
+            self.assertEqual((captures / "b.pcap").read_text(), "made by the test")
+            self.assertEqual([p.read_text() for p in aside.iterdir()], ["mine too"])
+
     def test_destructive_option_propagates_and_peer_waits_for_success(self):
         argv = ["test-live-device.py", "--destructive", "--peer-host", "a", "b"]
         for result in (1, 0):

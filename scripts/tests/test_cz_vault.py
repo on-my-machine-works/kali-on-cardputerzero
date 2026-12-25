@@ -192,6 +192,18 @@ class Migration(unittest.TestCase):
         self.assertEqual((moved.st_mode & 0o777, moved.st_mtime), (0o640, 1000))
         self.assertEqual(list(self.src.iterdir()), [])
 
+    def test_empty_app_folders_move_and_leave_nothing_under_the_mount(self):
+        for name, mode in (("cz-nfc", 0o700), ("photos/2026", 0o750), ("notes", 0o755)):
+            (self.src / name).mkdir(parents=True)
+            (self.src / name).chmod(mode)
+        (self.dst / "notes").mkdir()  # (the vault has captures of this app already)
+        (self.dst / "notes/a.log").write_text("kept")
+        vault.absorb(*self.fds, {})
+        self.assertEqual(list(self.src.iterdir()), [])
+        modes = {str(p.relative_to(self.dst)): p.stat().st_mode & 0o777 for p in self.dst.rglob("*") if p.is_dir()}
+        self.assertEqual((modes["cz-nfc"], modes["photos/2026"], modes["notes"]), (0o700, 0o750, 0o755))
+        self.assertEqual(self.tree(self.dst), {"notes/a.log": b"kept"})
+
     def test_a_bad_copy_keeps_the_original(self):
         (self.src / "a").write_text("plain")
         digests = iter([b"one", b"two"])
@@ -839,6 +851,16 @@ class EmergencyWipeLuks2Tests(unittest.TestCase):
         with mock.patch.dict(os.environ, self.env):
             vault.lock_vault(force=True)
         self.assertEqual(self.status(), (0, 0))
+
+    def test_a_ram_capture_goes_into_an_empty_folder_of_its_app(self):
+        captures = self.home / "captures"
+        for name in ("nfc", "photos"):
+            (captures / name).mkdir(parents=True, mode=0o755)
+        self.ram("nfc/card.json", b"uid")
+        self.assertEqual(self.unlock(), ["Vault open.", "Moved 1 RAM capture into ~/captures."])
+        self.assertEqual((captures / "nfc/card.json").read_bytes(), b"uid")
+        self.assertEqual(sorted(p.name for p in captures.iterdir()), ["nfc", "photos"])
+        self.assertEqual((captures / "nfc").stat().st_mode & 0o777, 0o755)
 
     def test_no_adopt_loot_leaves_them_until_adopt_loot(self):
         kept = self.ram("nfc/card.json")
