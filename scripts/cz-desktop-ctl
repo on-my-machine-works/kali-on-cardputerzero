@@ -234,6 +234,20 @@ ensure_xdg() {
             ensure_dir_targeted "$target_cfg_home/chawan" "$target_owner"
             copy_file_targeted "$chawan_seed" "$target_cfg_home/chawan/config.toml" "$target_owner"
         fi
+        if [[ "$(id -u)" -eq 0 ]] || (( explicit_root )); then
+            rm -f \
+                "${root_prefix}/etc/czctl/desktop/sway-config" \
+                "${root_prefix}/etc/czctl/desktop/foot.ini" \
+                "${root_prefix}/etc/czctl/desktop/fuzzel.ini" \
+                "${root_prefix}/etc/czctl/chawan/config.toml" \
+                "${root_prefix}/etc/czctl/ov-config.yaml" \
+                "${root_prefix}/etc/czctl/tealdeer/config.toml"
+            rmdir \
+                "${root_prefix}/etc/czctl/desktop" \
+                "${root_prefix}/etc/czctl/chawan" \
+                "${root_prefix}/etc/czctl/tealdeer" \
+                "${root_prefix}/etc/czctl" 2>/dev/null || true
+        fi
         return 0
     fi
 

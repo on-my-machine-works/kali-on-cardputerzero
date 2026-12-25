@@ -233,12 +233,12 @@ case " $* " in
 esac
 
 # tealdeer comes without pages. They download from GitHub to the cache that
-# /etc/czctl/tealdeer/config.toml names, unless the user has a config of their own.
+# /usr/share/czctl/tealdeer/config.toml names, unless the user has a config of their own.
 case " $* " in
     *" tealdeer "*)
         # shellcheck source=/dev/null
         [ -r /etc/czctl/shell-integration.sh ] && . /etc/czctl/shell-integration.sh
-        if [ "${TEALDEER_CONFIG_DIR:-}" = /etc/czctl/tealdeer ]; then
+        if [ "${TEALDEER_CONFIG_DIR:-}" = /usr/share/czctl/tealdeer ] || [ "${TEALDEER_CONFIG_DIR:-}" = /etc/czctl/tealdeer ]; then
             sudo install -d -o "$(id -u)" -g "$(id -g)" /var/cache/tealdeer
         fi
         pages=$(tldr --show-paths 2>/dev/null | sed -n 's/^Pages dir: *//p')

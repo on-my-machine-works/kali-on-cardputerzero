@@ -265,7 +265,7 @@ class ConffileThreeWayTests(unittest.TestCase):
     def test_never_prunes_user_modified_conffiles_runtime_state_or_cz_new_sidecars(self):
         v1 = {
             "etc/chromium.d/50-cz-lowram": (
-                (REPO_ROOT / "overlays/rootfs/etc/chromium.d/zz-cz-lowram").read_bytes(),
+                (REPO_ROOT / "overlays/rootfs/etc/chromium.d/50-cz-lowram").read_bytes(),
                 0o644,
             ),
             "etc/default/gpsd": (
@@ -284,7 +284,7 @@ class ConffileThreeWayTests(unittest.TestCase):
 
         v2 = {
             "etc/chromium.d/zz-cz-lowram": (
-                (REPO_ROOT / "overlays/rootfs/etc/chromium.d/zz-cz-lowram").read_bytes(),
+                (REPO_ROOT / "overlays/rootfs/etc/chromium.d/50-cz-lowram").read_bytes(),
                 0o644,
             ),
         }
@@ -346,9 +346,47 @@ class RollbackRescueV013Tests(unittest.TestCase):
     def test_rescues_customized_conffiles_and_legacy_desktop_configs_once(self):
         stock_gpsd = (REPO_ROOT / "overlays/rootfs/etc/default/gpsd").read_bytes()
         stock_earlyoom = (REPO_ROOT / "overlays/desktop/earlyoom.default").read_bytes()
-        stock_sway = (REPO_ROOT / "overlays/desktop/sway-config").read_bytes()
-        stock_chawan = (REPO_ROOT / "overlays/rootfs/etc/czctl/chawan/config.toml").read_bytes()
-        stock_foot = (REPO_ROOT / "overlays/desktop/foot.ini").read_bytes()
+        stock_sway = (
+            (REPO_ROOT / "overlays/desktop/sway-config")
+            .read_text(encoding="utf-8")
+            .replace("Edition - Sway", "Edition \u2014 Sway", 1)
+            .replace(
+                "# Enable lazy Xwayland (0 MiB RAM until an X11-only GUI tool is launched).\n"
+                "# cz-desktop-session writes xwayland disable to its runtime drop-in when Xwayland is absent.\n"
+                "xwayland enable\n"
+                "include /run/user/*/cz-sway-runtime-*.conf",
+                "# Enable lazy Xwayland (0 MiB RAM until an X11-only GUI tool is launched)\n"
+                "xwayland enable",
+                1,
+            )
+            .replace("bar bar-0 {", "bar {", 1)
+            .encode("utf-8")
+        )
+        stock_chawan = (
+            (REPO_ROOT / "overlays/rootfs/usr/share/czctl/chawan/base.toml")
+            .read_text(encoding="utf-8")
+            .replace("/usr/share/czctl/chawan/base.toml", "/etc/czctl/chawan/config.toml", 1)
+            .replace("handheld UI", "\x46lipper UI", 1)
+            .encode("utf-8")
+        )
+        stock_foot = (
+            (REPO_ROOT / "overlays/desktop/foot.ini")
+            .read_text(encoding="utf-8")
+            .replace("Dark - foot", "Dark \u2014 foot", 1)
+            .encode("utf-8")
+        )
+        self.assertEqual(
+            hashlib.sha256(stock_sway).hexdigest(),
+            "9d46edd545637699bee3360e493336a2b0737d2bb9037f8cb4a9b7f0508192b9",
+        )
+        self.assertEqual(
+            hashlib.sha256(stock_chawan).hexdigest(),
+            "8b359723b5716eb3c7fdd65937db583a1b95ac3a4a5dede774e45bf033b67b71",
+        )
+        self.assertEqual(
+            hashlib.sha256(stock_foot).hexdigest(),
+            "4cb5d2e061466f4ae1ebe9d3d0bcd3b6ae038967345831df3b81c8a9585b10db",
+        )
 
         user_gpsd = b'DEVICES="/dev/ttyAMA1"\n'
         user_earlyoom = b'EARLYOOM_ARGS="-r 15"\n'

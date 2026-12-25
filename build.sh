@@ -669,8 +669,8 @@ stage_drivers() {
     # The built-in Ethernet port is lan0 whatever else is plugged in at boot.
     install -d "$MNT_ROOT/etc/systemd/network"
     install -m 644 "$SCRIPT_DIR/overlays/systemd/10-cz-lan0.link" "$MNT_ROOT/etc/systemd/network/10-cz-lan0.link"
-    install -m 644 "$SCRIPT_DIR/overlays/rootfs/etc/modules-load.d/cardputerzero.conf" \
-        "$MNT_ROOT/etc/modules-load.d/cardputerzero.conf"
+    install -D -m 644 "$SCRIPT_DIR/overlays/rootfs/usr/lib/modules-load.d/cardputerzero.conf" \
+        "$MNT_ROOT/usr/lib/modules-load.d/cardputerzero.conf"
     install -d "$MNT_ROOT/usr/lib/systemd/system-shutdown"
     install -m 755 "$SCRIPT_DIR/overlays/rootfs/usr/lib/systemd/system-shutdown/cz-cyw43439-reset" \
         "$MNT_ROOT/usr/lib/systemd/system-shutdown/cz-cyw43439-reset"
@@ -1362,10 +1362,10 @@ CHROOT
     done
 
     # Install czctl.service, cz-desktop.service, cz-desktop-vnc.service, cz-stealth.service, cz-ui-ensure.service
-    install -d -m 755 "$MNT_ROOT/etc/czctl/desktop" "$MNT_ROOT/usr/share/applications" "$MNT_ROOT/etc/default"
-    install -m 644 "$SCRIPT_DIR/overlays/desktop/sway-config" "$MNT_ROOT/etc/czctl/desktop/sway-config"
-    install -m 644 "$SCRIPT_DIR/overlays/desktop/foot.ini" "$MNT_ROOT/etc/czctl/desktop/foot.ini"
-    install -m 644 "$SCRIPT_DIR/overlays/desktop/fuzzel.ini" "$MNT_ROOT/etc/czctl/desktop/fuzzel.ini"
+    install -d -m 755 "$MNT_ROOT/usr/share/czctl/desktop" "$MNT_ROOT/usr/share/applications" "$MNT_ROOT/etc/default"
+    install -m 644 "$SCRIPT_DIR/overlays/desktop/sway-config" "$MNT_ROOT/usr/share/czctl/desktop/sway-config"
+    install -m 644 "$SCRIPT_DIR/overlays/desktop/foot.ini" "$MNT_ROOT/usr/share/czctl/desktop/foot.ini"
+    install -m 644 "$SCRIPT_DIR/overlays/desktop/fuzzel.ini" "$MNT_ROOT/usr/share/czctl/desktop/fuzzel.ini"
     install -m 644 "$SCRIPT_DIR/overlays/desktop/earlyoom.default" "$MNT_ROOT/etc/default/earlyoom"
     install -m 644 "$SCRIPT_DIR/overlays/desktop/cz-tiling-tutorial.desktop" "$MNT_ROOT/usr/share/applications/cz-tiling-tutorial.desktop"
     python3 "$SCRIPT_DIR/scripts/gen-kali-wallpaper.py" \
@@ -1649,6 +1649,17 @@ EOF
     : > "$MNT_ROOT/etc/skel/.hushlogin"
     install -m 644 -o 1000 -g 1000 "$MNT_ROOT/etc/skel/.hushlogin" "$MNT_ROOT/home/kali/.hushlogin"
 
+    install -d -m 755 -o 1000 -g 1000 \
+        "$MNT_ROOT/home/kali/.config" \
+        "$MNT_ROOT/home/kali/.config/sway" \
+        "$MNT_ROOT/home/kali/.config/foot" \
+        "$MNT_ROOT/home/kali/.config/fuzzel" \
+        "$MNT_ROOT/home/kali/.config/chawan"
+    install -m 644 -o 1000 -g 1000 "$MNT_ROOT/etc/skel/.config/sway/config" "$MNT_ROOT/home/kali/.config/sway/config"
+    install -m 644 -o 1000 -g 1000 "$MNT_ROOT/etc/skel/.config/foot/foot.ini" "$MNT_ROOT/home/kali/.config/foot/foot.ini"
+    install -m 644 -o 1000 -g 1000 "$MNT_ROOT/etc/skel/.config/fuzzel/fuzzel.ini" "$MNT_ROOT/home/kali/.config/fuzzel/fuzzel.ini"
+    install -m 644 -o 1000 -g 1000 "$MNT_ROOT/etc/skel/.config/chawan/config.toml" "$MNT_ROOT/home/kali/.config/chawan/config.toml"
+
     # Point shipped APT configuration to official HTTPS GeoIP load-balanced mirror
     cat > "$MNT_ROOT/etc/apt/sources.list" <<'EOF'
 deb https://http.kali.org/kali kali-rolling main contrib non-free non-free-firmware
@@ -1889,8 +1900,8 @@ CHROOT
     vcheck "[[ ! -e '$MNT_ROOT/etc/modules-load.d/rtw88xxau.conf' && -f '$MNT_ROOT/etc/udev/rules.d/99-rtw88xxau.rules' ]]" "88XXau must be hotplug-only (no boot modules-load)"
     vcheck "grep -qx 'AutoEnable=false' '$MNT_ROOT/etc/bluetooth/main.conf'" "Bluetooth AutoEnable=false not set in /etc/bluetooth/main.conf"
     vcheck "grep -q 'KERNEL==\"rfkill\"' '$MNT_ROOT/etc/udev/rules.d/70-cardputerzero-peripherals.rules'" "Missing rfkill netdev permission rule"
-    vcheck "grep -q '0fe6' '$MNT_ROOT/etc/udev/rules.d/70-cardputerzero-peripherals.rules' && [[ -f '$MNT_ROOT/etc/NetworkManager/conf.d/20-wifi-powersave.conf' && -f '$MNT_ROOT/etc/systemd/journald.conf.d/volatile.conf' ]]" "Missing USB LAN autosuspend, Wi-Fi powersave, or volatile journald config"
-    vcheck "[[ -f '$MNT_ROOT/etc/czctl/desktop/sway-config' && -f '$MNT_ROOT/etc/czctl/desktop/foot.ini' && -f '$MNT_ROOT/etc/czctl/desktop/fuzzel.ini' ]]" "Missing Sway/foot/fuzzel desktop configs"
+    vcheck "grep -q '0fe6' '$MNT_ROOT/etc/udev/rules.d/70-cardputerzero-peripherals.rules' && [[ -f '$MNT_ROOT/usr/lib/NetworkManager/conf.d/20-wifi-powersave.conf' && -f '$MNT_ROOT/usr/lib/systemd/journald.conf.d/50-cz-volatile.conf' ]]" "Missing USB LAN autosuspend, Wi-Fi powersave, or volatile journald config"
+    vcheck "[[ -f '$MNT_ROOT/usr/share/czctl/desktop/sway-config' && -f '$MNT_ROOT/usr/share/czctl/desktop/foot.ini' && -f '$MNT_ROOT/usr/share/czctl/desktop/fuzzel.ini' && -f '$MNT_ROOT/home/kali/.config/sway/config' && -f '$MNT_ROOT/home/kali/.config/foot/foot.ini' && -f '$MNT_ROOT/home/kali/.config/fuzzel/fuzzel.ini' ]]" "Missing Sway/foot/fuzzel desktop base or XDG user configs"
     vcheck "[[ -f '$MNT_ROOT/usr/share/applications/cz-tiling-tutorial.desktop' && -f '$MNT_ROOT/usr/share/czctl/assets/kali-sway-wallpaper.png' ]]" "Missing Tiling Guide .desktop or Sway wallpaper"
     vcheck "[[ -f '$MNT_ROOT/etc/systemd/system/cz-desktop.service' && -f '$MNT_ROOT/etc/systemd/system/cz-hdmi-hotplug.service' && -f '$MNT_ROOT/etc/default/cz-hdmi-desktop' ]]" "Missing on-demand Sway desktop units/config"
     vcheck "[[ -f '$MNT_ROOT/var/lib/systemd/linger/kali' ]]" "Missing systemd linger for kali"
@@ -1931,8 +1942,8 @@ CHROOT
     done
     vcheck "[[ -x '$MNT_ROOT/usr/bin/ov' ]] && { '$objdump_bin' -d '$MNT_ROOT/usr/bin/ov' 2>/dev/null || true; } | grep -qE '[[:space:]]ldaxr[[:space:]]'" "Missing /usr/bin/ov or ARMv8.0 ldaxr fallback in ov"
     vcheck "[[ -x '$MNT_ROOT/usr/bin/zmx' && -x '$MNT_ROOT/usr/bin/zmx.real' && -f '$MNT_ROOT/usr/share/doc/zmx/copyright' ]]" "Missing zmx session keeper, its wrapper, or its license"
-    vcheck "[[ -f '$MNT_ROOT/etc/czctl/ov-config.yaml' && -f '$MNT_ROOT/etc/czctl/tealdeer/config.toml' && -f '$MNT_ROOT/etc/czctl/shell-integration.sh' && -f '$MNT_ROOT/etc/czctl/completion.zsh' && -f '$MNT_ROOT/etc/apt/apt.conf.d/91cz-zcompdump' && -f '$MNT_ROOT/etc/systemd/system/cz-zcompdump.service' && -f '$MNT_ROOT/etc/profile.d/cz-cli-qol.sh' && -f '$MNT_ROOT/etc/profile.d/cz-editor.sh' ]]" "Missing Cardputer ov/tealdeer config, OSC 133 shell integration, zsh completion setup, or the editor choice"
-    vcheck "[[ -f '$MNT_ROOT/etc/czctl/chawan/config.toml' && -f '$MNT_ROOT/usr/share/czctl/browser/start.html' && -x '$MNT_ROOT/usr/lib/czctl/chawan/cgi-bin/cz-search' && -x '$MNT_ROOT/usr/lib/czctl/chawan/cgi-bin/cz-help' && -x '$MNT_ROOT/usr/bin/cz-pkg' ]]" "Missing the Chawan config, start page, search/help CGI helpers, or cz-pkg (Settings > Apps & Updates > Extra Packages)"
+    vcheck "[[ -f '$MNT_ROOT/usr/share/czctl/ov/config.yaml' && -f '$MNT_ROOT/usr/share/czctl/tealdeer/config.toml' && -f '$MNT_ROOT/etc/czctl/shell-integration.sh' && -f '$MNT_ROOT/etc/czctl/completion.zsh' && -f '$MNT_ROOT/etc/apt/apt.conf.d/91cz-zcompdump' && -f '$MNT_ROOT/etc/systemd/system/cz-zcompdump.service' && -f '$MNT_ROOT/etc/profile.d/cz-cli-qol.sh' && -f '$MNT_ROOT/etc/profile.d/cz-editor.sh' ]]" "Missing Cardputer ov/tealdeer config, OSC 133 shell integration, zsh completion setup, or the editor choice"
+    vcheck "[[ -f '$MNT_ROOT/usr/share/czctl/chawan/base.toml' && -f '$MNT_ROOT/home/kali/.config/chawan/config.toml' && -f '$MNT_ROOT/usr/share/czctl/browser/start.html' && -x '$MNT_ROOT/usr/lib/czctl/chawan/cgi-bin/cz-search' && -x '$MNT_ROOT/usr/lib/czctl/chawan/cgi-bin/cz-help' && -x '$MNT_ROOT/usr/bin/cz-pkg' ]]" "Missing the Chawan base/user config, start page, search/help CGI helpers, or cz-pkg (Settings > Apps & Updates > Extra Packages)"
     vcheck "[[ -L '$MNT_ROOT/usr/bin/flipctl' && -L '$MNT_ROOT/usr/bin/cz-flipper-term' && -L '$MNT_ROOT/usr/bin/cz-probe' && -L '$MNT_ROOT/usr/bin/cz-radio' && -L '$MNT_ROOT/usr/share/flipctl' ]]" "Missing compatibility symlinks for czctl/cz-term/cz-probe/cz-radio"
     for fap in Network/lookglass.fap.sh Network/jack.fap.sh Network/netmap.fap.sh Network/pktlens.fap.sh \
                Tools/spiflash.fap.sh Tools/cz-probe.fap.sh Tools/field-camera.fap.sh \
@@ -1950,12 +1961,12 @@ CHROOT
     vcheck "[[ -f '$MNT_ROOT/etc/systemd/network/10-cz-lan0.link' ]]" "Missing 10-cz-lan0.link: the built-in Ethernet port would take whatever ethN is free"
     vcheck "[[ -f '$MNT_ROOT/home/kali/ir/tv-universal.ir' && -f '$MNT_ROOT/etc/umtprd/umtprd.conf' ]]" "Missing tv-universal.ir or /etc/umtprd/umtprd.conf"
     vcheck "[[ -f '$MNT_ROOT/etc/systemd/system/czctl.service' && -f '$MNT_ROOT/etc/udev/rules.d/72-seat-cardputer-czctl.rules' ]] && ! grep -q -- '--remote' '$MNT_ROOT/etc/systemd/system/czctl.service'" "Missing czctl.service / seat rule, or czctl.service exposes unauthenticated --remote at boot"
-    vcheck "[[ -f '$MNT_ROOT/etc/systemd/system/cz-stealth.service' && -f '$MNT_ROOT/etc/default/cz-stealth' && -f '$MNT_ROOT/etc/NetworkManager/conf.d/25-cz-privacy.conf' ]]" "Missing cz-stealth.service, /etc/default/cz-stealth, or 25-cz-privacy.conf"
+    vcheck "[[ -f '$MNT_ROOT/etc/systemd/system/cz-stealth.service' && -f '$MNT_ROOT/etc/default/cz-stealth' && -f '$MNT_ROOT/usr/lib/NetworkManager/conf.d/25-cz-privacy.conf' ]]" "Missing cz-stealth.service, /etc/default/cz-stealth, or 25-cz-privacy.conf"
     vcheck "[[ -s '$MNT_ROOT/usr/share/doc/czctl/copyright' && -s '$MNT_ROOT/usr/share/doc/czctl/THIRD-PARTY-LICENSES.md' && -s '$MNT_ROOT/usr/share/doc/czctl/THIRD-PARTY-LICENSES-deck.md' && -s '$MNT_ROOT/usr/share/doc/czctl/LICENSE-Busy9px-MIT.txt' ]]" "Missing license notices in /usr/share/doc/czctl"
     vcheck "[[ -f '$MNT_ROOT/etc/cz-release' && -f '$MNT_ROOT/usr/share/czctl/ota-pub.pem' ]]" "Missing /etc/cz-release or /usr/share/czctl/ota-pub.pem"
-    vcheck "[[ -f '$MNT_ROOT/etc/sysctl.d/50-cz-network.conf' ]] && getcap '$MNT_ROOT/usr/bin/ping' | grep -q 'cap_net_raw' && getcap '$MNT_ROOT/usr/bin/dumpcap' | grep -q 'cap_net_raw'" "Missing 50-cz-network.conf ping_group_range or cap_net_raw on ping/dumpcap"
-    vcheck "grep -qx 'uinput' '$MNT_ROOT/etc/modules-load.d/cardputerzero.conf' && grep -q 'KERNEL==\"uinput\"' '$MNT_ROOT/etc/udev/rules.d/70-cardputerzero-peripherals.rules'" "Missing uinput autoload or udev rule"
-    vcheck "dpkg_installed i2c-tools && dpkg_installed tio && grep -qx 'i2c-dev' '$MNT_ROOT/etc/modules-load.d/cardputerzero.conf' && grep -q 'SUBSYSTEM==\"i2c-dev\"' '$MNT_ROOT/etc/udev/rules.d/70-cardputerzero-peripherals.rules'" "Missing i2c-tools, tio, or i2c-dev autoload/udev rule"
+    vcheck "[[ -f '$MNT_ROOT/usr/lib/sysctl.d/50-cz-network.conf' ]] && getcap '$MNT_ROOT/usr/bin/ping' | grep -q 'cap_net_raw' && getcap '$MNT_ROOT/usr/bin/dumpcap' | grep -q 'cap_net_raw'" "Missing 50-cz-network.conf ping_group_range or cap_net_raw on ping/dumpcap"
+    vcheck "grep -qx 'uinput' '$MNT_ROOT/usr/lib/modules-load.d/cardputerzero.conf' && grep -q 'KERNEL==\"uinput\"' '$MNT_ROOT/etc/udev/rules.d/70-cardputerzero-peripherals.rules'" "Missing uinput autoload or udev rule"
+    vcheck "dpkg_installed i2c-tools && dpkg_installed tio && grep -qx 'i2c-dev' '$MNT_ROOT/usr/lib/modules-load.d/cardputerzero.conf' && grep -q 'SUBSYSTEM==\"i2c-dev\"' '$MNT_ROOT/etc/udev/rules.d/70-cardputerzero-peripherals.rules'" "Missing i2c-tools, tio, or i2c-dev autoload/udev rule"
     vcheck "dpkg_installed sway && dpkg_installed foot && dpkg_installed fuzzel && dpkg_installed xwayland && dpkg_installed wayvnc && dpkg_installed seatd && dpkg_installed earlyoom && dpkg_installed umtp-responder && dpkg_installed usbip && dpkg_installed fuse3 && dpkg_installed iperf3 && dpkg_installed zstd" "Missing sway/foot/fuzzel/xwayland/wayvnc/seatd/earlyoom/umtp-responder/usbip/fuse3/iperf3/zstd"
     vcheck "dpkg_installed cryptsetup-bin && dpkg_installed e2fsprogs && dpkg_installed mount && dpkg_installed psmisc && [[ -f '$MNT_ROOT/etc/systemd/system/cz-vault-shutdown.service' && -L '$MNT_ROOT/etc/systemd/system/shutdown.target.wants/cz-vault-shutdown.service' ]]" "Missing cryptsetup-bin, e2fsprogs, mount, psmisc or cz-vault-shutdown.service"
     vcheck "dpkg_installed python3-requests && dpkg_installed kali-tweaks" "Missing python3-requests or kali-tweaks"

@@ -103,7 +103,7 @@ mkdir -p "$TMP_BUNDLE/c-src" \
          "$TMP_BUNDLE/usr/share/czctl/assets" \
          "$TMP_BUNDLE/usr/share/czctl/apps" \
          "$TMP_BUNDLE/usr/share/czctl/payloads" \
-         "$TMP_BUNDLE/etc/czctl/desktop" \
+         "$TMP_BUNDLE/usr/share/czctl/desktop" \
          "$TMP_BUNDLE/etc/default" \
          "$TMP_BUNDLE/etc/sudoers.d" \
          "$TMP_BUNDLE/etc/umtprd" \
@@ -171,9 +171,9 @@ done
 cp -a "$REPO_ROOT/scripts/gpspipe" "$TMP_BUNDLE/usr/local/bin/gpspipe"
 cp -a "$REPO_ROOT/scripts/bench-cma-stress.sh" "$TMP_BUNDLE/usr/local/bin/bench-cma-stress.sh"
 
-cp -a "$REPO_ROOT/overlays/desktop/sway-config" "$TMP_BUNDLE/etc/czctl/desktop/sway-config"
-cp -a "$REPO_ROOT/overlays/desktop/foot.ini" "$TMP_BUNDLE/etc/czctl/desktop/foot.ini"
-cp -a "$REPO_ROOT/overlays/desktop/fuzzel.ini" "$TMP_BUNDLE/etc/czctl/desktop/fuzzel.ini"
+cp -a "$REPO_ROOT/overlays/desktop/sway-config" "$TMP_BUNDLE/usr/share/czctl/desktop/sway-config"
+cp -a "$REPO_ROOT/overlays/desktop/foot.ini" "$TMP_BUNDLE/usr/share/czctl/desktop/foot.ini"
+cp -a "$REPO_ROOT/overlays/desktop/fuzzel.ini" "$TMP_BUNDLE/usr/share/czctl/desktop/fuzzel.ini"
 cp -a "$REPO_ROOT/overlays/desktop/earlyoom.default" "$TMP_BUNDLE/etc/default/earlyoom"
 cp -a "$REPO_ROOT/overlays/desktop/cz-tiling-tutorial.desktop" "$TMP_BUNDLE/usr/share/applications/cz-tiling-tutorial.desktop"
 
@@ -419,19 +419,44 @@ update_installed_record(rec_path, rel, new_sha, mode, dp)
 PY
 }
 
-cleanup_legacy_chromium_lowram() {
+cleanup_legacy_vendor_etc_dropins() {
     local root="${CZ_DEPLOY_ROOT:-}"
     rm -f "$root/etc/chromium.d/99-cz-lowram"
+    local pzz="$root/etc/chromium.d/zz-cz-lowram"
     local p50="$root/etc/chromium.d/50-cz-lowram"
+    local stock_chr="292ebdb6bf9c8b4e846c6520aed3c2de9a78b2a46d4665fd21216126522b9305"
     if [[ "${RESET_CONFIGS:-0}" == "1" ]]; then
-        rm -f "$p50" "${p50}.cz-new"
-    elif [[ -f "$p50" && ! -L "$p50" ]]; then
+        rm -f "$pzz" "${pzz}.cz-new" \
+              "$root/etc/NetworkManager/conf.d/20-wifi-powersave.conf" \
+              "$root/etc/NetworkManager/conf.d/25-cz-privacy.conf" \
+              "$root/etc/sysctl.d/50-cz-network.conf" \
+              "$root/etc/systemd/journald.conf.d/volatile.conf" \
+              "$root/etc/modules-load.d/cardputerzero.conf"
+        return 0
+    fi
+    if [[ -f "$pzz" && ! -L "$pzz" ]]; then
         local sha
-        sha="$(sha256sum "$p50" | awk '{print $1}')"
-        if [[ "$sha" == "292ebdb6bf9c8b4e846c6520aed3c2de9a78b2a46d4665fd21216126522b9305" ]]; then
-            rm -f "$p50"
+        sha="$(sha256sum "$pzz" | awk '{print $1}')"
+        if [[ "$sha" == "$stock_chr" ]]; then
+            rm -f "$pzz"
+        elif [[ ! -e "$p50" ]]; then
+            mv -f "$pzz" "$p50"
         fi
     fi
+    local pair path want_sha got_sha
+    for pair in \
+        "etc/NetworkManager/conf.d/20-wifi-powersave.conf:9382eae12d1827043efdc6a11f42bd9ccedb99eabc6b0447a7daac87d953faee" \
+        "etc/NetworkManager/conf.d/25-cz-privacy.conf:dbe031b742dfbaca19133e07c9b1a0a6ec2b8ff6e45c2b388ff5719386ea5f46" \
+        "etc/sysctl.d/50-cz-network.conf:2d7e11231f1728cb152799107dfc329a6b05a739ae4e335c5386dd5f123d2f29" \
+        "etc/systemd/journald.conf.d/volatile.conf:b86aaef6227a5824e04d89c3ce772d8479fadd5e6a1e13d908cce627bfd5f7cc" \
+        "etc/modules-load.d/cardputerzero.conf:a1b0b368b2d7c3ac0ee06ba9e842fc24686edb078ce84b403fa410617124eb1e"; do
+        path="$root/${pair%%:*}"
+        want_sha="${pair#*:}"
+        if [[ -f "$path" && ! -L "$path" ]]; then
+            got_sha="$(sha256sum "$path" | awk '{print $1}')"
+            [[ "$got_sha" == "$want_sha" ]] && rm -f "$path"
+        fi
+    done
 }
 
 clear_cz_new_sidecars() {
@@ -592,7 +617,11 @@ sync_kali_user_configs() {
         local had_kcfg=0 had_czcfg=0
         [[ -e "$kcfg" || -L "$kcfg" ]] && had_kcfg=1
         [[ -e "$kcfg/cardputerzero" || -L "$kcfg/cardputerzero" ]] && had_czcfg=1
-        python3 "$launcher_py" "${root:-/}"
+        if [[ "${RESET_CONFIGS:-0}" == "1" ]]; then
+            python3 "$launcher_py" --reset "${root:-/}"
+        else
+            python3 "$launcher_py" "${root:-/}"
+        fi
         if (( has_kali )); then
             (( ! had_kcfg )) && [[ -d "$kcfg" && ! -L "$kcfg" ]] && chown -h kali:kali "$kcfg"
             (( ! had_czcfg )) && [[ -d "$kcfg/cardputerzero" && ! -L "$kcfg/cardputerzero" ]] && chown -h kali:kali "$kcfg/cardputerzero"
@@ -871,14 +900,18 @@ install -m 755 usr/share/czctl/ota-tools/*.py /usr/share/czctl/ota-tools/
 ln -sfn czctl /usr/share/flipctl
 deploy_conffile etc/umtprd/umtprd.conf etc/umtprd/umtprd.conf 0644
 install -m 644 etc/cz-release /etc/cz-release
-install -d -m 755 /etc/czctl/desktop /etc/czctl/tealdeer /etc/gtk-3.0 /etc/xdg /usr/share/applications /etc/default /etc/profile.d /usr/share/doc/ov
+install -d -m 755 /etc/czctl /usr/share/czctl/desktop /usr/share/czctl/ov /usr/share/czctl/tealdeer /usr/share/czctl/chawan /etc/gtk-3.0 /etc/xdg /usr/share/applications /etc/default /etc/profile.d /usr/share/doc/ov
 deploy_conffile rootfs-overlay/etc/gtk-3.0/settings.ini etc/gtk-3.0/settings.ini 0644
 deploy_conffile rootfs-overlay/etc/xdg/mimeapps.list etc/xdg/mimeapps.list 0644
 [[ -f rootfs-overlay/etc/default/zramswap ]] && deploy_conffile rootfs-overlay/etc/default/zramswap etc/default/zramswap 0644
-install -m 644 rootfs-overlay/etc/czctl/ov-config.yaml /etc/czctl/ov-config.yaml
-install -m 644 rootfs-overlay/etc/czctl/tealdeer/config.toml /etc/czctl/tealdeer/config.toml
-install -d -m 755 /etc/czctl/chawan /usr/share/czctl/browser /usr/lib/czctl/chawan/cgi-bin
-install -m 644 rootfs-overlay/etc/czctl/chawan/config.toml /etc/czctl/chawan/config.toml
+install -m 644 rootfs-overlay/usr/share/czctl/ov/config.yaml /usr/share/czctl/ov/config.yaml
+install -m 644 rootfs-overlay/usr/share/czctl/tealdeer/config.toml /usr/share/czctl/tealdeer/config.toml
+install -d -m 755 /usr/share/czctl/browser /usr/lib/czctl/chawan/cgi-bin
+install -m 644 rootfs-overlay/usr/share/czctl/chawan/base.toml /usr/share/czctl/chawan/base.toml
+install -D -m 644 rootfs-overlay/etc/skel/.config/sway/config /etc/skel/.config/sway/config
+install -D -m 644 rootfs-overlay/etc/skel/.config/foot/foot.ini /etc/skel/.config/foot/foot.ini
+install -D -m 644 rootfs-overlay/etc/skel/.config/fuzzel/fuzzel.ini /etc/skel/.config/fuzzel/fuzzel.ini
+install -D -m 644 rootfs-overlay/etc/skel/.config/chawan/config.toml /etc/skel/.config/chawan/config.toml
 install -m 644 rootfs-overlay/usr/share/czctl/browser/start.html /usr/share/czctl/browser/start.html
 install -m 755 rootfs-overlay/usr/lib/czctl/chawan/cgi-bin/cz-search /usr/lib/czctl/chawan/cgi-bin/cz-search
 install -m 755 rootfs-overlay/usr/lib/czctl/chawan/cgi-bin/cz-help /usr/lib/czctl/chawan/cgi-bin/cz-help
@@ -915,9 +948,14 @@ if deploy_migration_needed shell-integration-rc; then
     done
     mark_deploy_migration_done shell-integration-rc
 fi
-install -m 644 etc/czctl/desktop/sway-config /etc/czctl/desktop/sway-config
-install -m 644 etc/czctl/desktop/foot.ini /etc/czctl/desktop/foot.ini
-install -m 644 etc/czctl/desktop/fuzzel.ini /etc/czctl/desktop/fuzzel.ini
+install -m 644 usr/share/czctl/desktop/sway-config /usr/share/czctl/desktop/sway-config
+install -m 644 usr/share/czctl/desktop/foot.ini /usr/share/czctl/desktop/foot.ini
+install -m 644 usr/share/czctl/desktop/fuzzel.ini /usr/share/czctl/desktop/fuzzel.ini
+if [[ "\$RESET_CONFIGS" == "1" ]]; then
+    /usr/bin/cz-desktop-ctl ensure-xdg --reset
+else
+    /usr/bin/cz-desktop-ctl ensure-xdg
+fi
 deploy_conffile etc/default/earlyoom etc/default/earlyoom 0644
 install -m 644 -o 0 -g 0 usr/share/applications/cz-tiling-tutorial.desktop /usr/share/applications/cz-tiling-tutorial.desktop
 install -m 644 rootfs-overlay/usr/share/czctl/assets/emblem-kali.png /usr/share/czctl/assets/emblem-kali.png
@@ -976,8 +1014,8 @@ install -D -m 644 -o 0 -g 0 rootfs-overlay/etc/modprobe.d/blacklist-rtlsdr.conf 
 install -D -m 755 -o 0 -g 0 rootfs-overlay/usr/lib/systemd/system-shutdown/cz-cyw43439-reset /usr/lib/systemd/system-shutdown/cz-cyw43439-reset
 
 modprobe uinput 2>/dev/null || true
-install -d -m 755 /etc/modules-load.d /etc/initramfs-tools/conf.d /etc/initramfs-tools/hooks
-install -m 644 -o 0 -g 0 rootfs-overlay/etc/modules-load.d/cardputerzero.conf /etc/modules-load.d/cardputerzero.conf
+install -d -m 755 /usr/lib/modules-load.d /etc/initramfs-tools/conf.d /etc/initramfs-tools/hooks
+install -m 644 -o 0 -g 0 rootfs-overlay/usr/lib/modules-load.d/cardputerzero.conf /usr/lib/modules-load.d/cardputerzero.conf
 install -m 644 -o 0 -g 0 rootfs-overlay/etc/initramfs-tools/conf.d/cz-slim.conf /etc/initramfs-tools/conf.d/cz-slim.conf
 deploy_conffile rootfs-overlay/etc/initramfs-tools/modules etc/initramfs-tools/modules 0644
 install -m 755 -o 0 -g 0 rootfs-overlay/etc/initramfs-tools/hooks/zz-cz-slim /etc/initramfs-tools/hooks/zz-cz-slim
@@ -1144,7 +1182,7 @@ rm -f /etc/systemd/system/multi-user.target.wants/ModemManager.service \
       /etc/systemd/system/dbus-org.freedesktop.ModemManager1.service
 
 # Stage declarative journald, NetworkManager, sysctl & Chromium low-RAM drop-ins
-install -d -m 755 /etc/systemd/journald.conf.d /etc/NetworkManager/conf.d /etc/sysctl.d /etc/chromium.d
+install -d -m 755 /usr/lib/systemd/journald.conf.d /usr/lib/NetworkManager/conf.d /usr/lib/sysctl.d /etc/chromium.d
 if deploy_migration_needed apt-sources-https && [[ -x /usr/lib/apt/methods/https && -s /etc/ssl/certs/ca-certificates.crt ]]; then
     for apt_src in /etc/apt/sources.list /etc/apt/sources.list.d/*.list /etc/apt/sources.list.d/*.sources; do
         [[ -f "\$apt_src" ]] || continue
@@ -1161,12 +1199,12 @@ if [[ -x /usr/bin/nmap ]]; then
     [[ -x "\$_nmap_bin" ]] && setcap cap_net_raw,cap_net_admin,cap_net_bind_service=eip "\$_nmap_bin" 2>/dev/null || true
 fi
 rm -f /etc/systemd/journald.conf.d/persist.conf
-cleanup_legacy_chromium_lowram
-deploy_conffile rootfs-overlay/etc/chromium.d/zz-cz-lowram etc/chromium.d/zz-cz-lowram 0644
-install -m 644 rootfs-overlay/etc/sysctl.d/50-cz-network.conf /etc/sysctl.d/50-cz-network.conf
-install -m 644 rootfs-overlay/etc/systemd/journald.conf.d/volatile.conf /etc/systemd/journald.conf.d/volatile.conf
-install -m 644 rootfs-overlay/etc/NetworkManager/conf.d/20-wifi-powersave.conf /etc/NetworkManager/conf.d/20-wifi-powersave.conf
-install -m 644 rootfs-overlay/etc/NetworkManager/conf.d/25-cz-privacy.conf /etc/NetworkManager/conf.d/25-cz-privacy.conf
+cleanup_legacy_vendor_etc_dropins
+deploy_conffile rootfs-overlay/etc/chromium.d/50-cz-lowram etc/chromium.d/50-cz-lowram 0644
+install -m 644 rootfs-overlay/usr/lib/sysctl.d/50-cz-network.conf /usr/lib/sysctl.d/50-cz-network.conf
+install -m 644 rootfs-overlay/usr/lib/systemd/journald.conf.d/50-cz-volatile.conf /usr/lib/systemd/journald.conf.d/50-cz-volatile.conf
+install -m 644 rootfs-overlay/usr/lib/NetworkManager/conf.d/20-wifi-powersave.conf /usr/lib/NetworkManager/conf.d/20-wifi-powersave.conf
+install -m 644 rootfs-overlay/usr/lib/NetworkManager/conf.d/25-cz-privacy.conf /usr/lib/NetworkManager/conf.d/25-cz-privacy.conf
 sysctl --system >/dev/null 2>&1 || sysctl -qw "net.ipv4.ping_group_range=0 2147483647" 2>/dev/null || true
 [[ -x /usr/bin/ping ]] && command -v setcap >/dev/null 2>&1 && setcap cap_net_raw+ep /usr/bin/ping 2>/dev/null || true
 systemctl restart systemd-journald.service 2>/dev/null || true

@@ -138,7 +138,7 @@ class ShellIntegrationTests(unittest.TestCase):
         shutil.copy2(SHELL_INTEGRATION_SH, root / "etc" / "czctl" / "shell-integration.sh")
         shutil.copy2(COMPLETION_ZSH, root / "etc" / "czctl" / "completion.zsh")
         shutil.copy2(
-            OVERLAY_ROOTFS / "etc" / "czctl" / "tealdeer" / "config.toml",
+            OVERLAY_ROOTFS / "usr" / "share" / "czctl" / "tealdeer" / "config.toml",
             root / "etc" / "czctl" / "tealdeer" / "config.toml",
         )
         shutil.copy2(PROFILE_CLI_QOL_SH, root / "etc" / "profile.d" / "cz-cli-qol.sh")

@@ -199,14 +199,24 @@ mkdir -p "$PAYLOAD/usr/bin" \
          "$PAYLOAD/usr/share/czctl/apps" \
          "$PAYLOAD/usr/share/czctl/payloads" \
          "$PAYLOAD/usr/share/czctl/ota-tools/desktop-debs" \
-         "$PAYLOAD/etc/czctl/desktop" \
+         "$PAYLOAD/usr/share/czctl/desktop" \
+         "$PAYLOAD/usr/share/czctl/ov" \
+         "$PAYLOAD/usr/share/czctl/tealdeer" \
+         "$PAYLOAD/usr/share/czctl/chawan" \
+         "$PAYLOAD/etc/czctl" \
+         "$PAYLOAD/etc/skel/.config/sway" \
+         "$PAYLOAD/etc/skel/.config/foot" \
+         "$PAYLOAD/etc/skel/.config/fuzzel" \
+         "$PAYLOAD/etc/skel/.config/chawan" \
          "$PAYLOAD/etc/default" \
          "$PAYLOAD/etc/sudoers.d" \
          "$PAYLOAD/etc/umtprd" \
          "$PAYLOAD/etc/systemd/system" \
          "$PAYLOAD/etc/udev/rules.d" \
-         "$PAYLOAD/etc/NetworkManager/conf.d" \
-         "$PAYLOAD/etc/sysctl.d" \
+         "$PAYLOAD/usr/lib/NetworkManager/conf.d" \
+         "$PAYLOAD/usr/lib/sysctl.d" \
+         "$PAYLOAD/usr/lib/systemd/journald.conf.d" \
+         "$PAYLOAD/usr/lib/modules-load.d" \
          "$CSRC"
 
 echo "[1/4] Compiling ARMv8.0 Cortex-A53 C framebuffer utilities & shim ..."
@@ -261,9 +271,9 @@ for ddeb in "$DESKTOP_OTA_CACHE/"*.deb; do
     [[ -f "$ddeb" ]] && install -m 644 "$ddeb" "$PAYLOAD/usr/share/czctl/ota-tools/desktop-debs/$(basename "$ddeb")"
 done
 
-install -m 644 "$REPO_ROOT/overlays/desktop/sway-config" "$PAYLOAD/etc/czctl/desktop/sway-config"
-install -m 644 "$REPO_ROOT/overlays/desktop/foot.ini" "$PAYLOAD/etc/czctl/desktop/foot.ini"
-install -m 644 "$REPO_ROOT/overlays/desktop/fuzzel.ini" "$PAYLOAD/etc/czctl/desktop/fuzzel.ini"
+install -m 644 "$REPO_ROOT/overlays/desktop/sway-config" "$PAYLOAD/usr/share/czctl/desktop/sway-config"
+install -m 644 "$REPO_ROOT/overlays/desktop/foot.ini" "$PAYLOAD/usr/share/czctl/desktop/foot.ini"
+install -m 644 "$REPO_ROOT/overlays/desktop/fuzzel.ini" "$PAYLOAD/usr/share/czctl/desktop/fuzzel.ini"
 install -m 644 "$REPO_ROOT/overlays/desktop/earlyoom.default" "$PAYLOAD/etc/default/earlyoom"
 install -m 644 "$REPO_ROOT/overlays/desktop/cz-tiling-tutorial.desktop" "$PAYLOAD/usr/share/applications/cz-tiling-tutorial.desktop"
 install -m 644 "$REPO_ROOT/overlays/rootfs/usr/share/czctl/assets/emblem-kali.png" \
@@ -677,7 +687,7 @@ mark_migration_done() {
     printf '1\n' > "$MIGRATIONS_DIR/$1.done"
 }
 
-install -d -m 755 /etc/default /etc/systemd/system/multi-user.target.wants /etc/modules-load.d /usr/lib/cz-kali
+install -d -m 755 /etc/default /etc/systemd/system/multi-user.target.wants /usr/lib/modules-load.d /usr/lib/cz-kali
 for def_f in cz-stealth cz-hdmi-desktop; do
     if [[ ! -f "/etc/default/$def_f" && -f "/usr/share/czctl/ota-tools/defaults/$def_f" ]]; then
         install -m 644 "/usr/share/czctl/ota-tools/defaults/$def_f" "/etc/default/$def_f"
@@ -690,8 +700,31 @@ if [[ ! -f /etc/default/cz-cap-uart ]]; then
         printf '# CardputerZero 14-pin Cap UART (/dev/ttyS0 for LoRa/GNSS GPS): on | off\nCAP_UART_MODE=off\n' > /etc/default/cz-cap-uart
     fi
 fi
-if ! grep -qx 'uinput' /etc/modules-load.d/cardputerzero.conf 2>/dev/null; then
-    echo "uinput" >> /etc/modules-load.d/cardputerzero.conf
+prune_stock_etc_dropin() {
+    local p="$1" want_sha="$2"
+    if [[ -f "$p" && ! -L "$p" ]]; then
+        local got_sha
+        got_sha="$(sha256sum "$p" | awk '{print $1}')"
+        [[ "$got_sha" == "$want_sha" ]] && rm -f "$p"
+    fi
+}
+prune_stock_etc_dropin /etc/NetworkManager/conf.d/20-wifi-powersave.conf 9382eae12d1827043efdc6a11f42bd9ccedb99eabc6b0447a7daac87d953faee
+prune_stock_etc_dropin /etc/NetworkManager/conf.d/25-cz-privacy.conf dbe031b742dfbaca19133e07c9b1a0a6ec2b8ff6e45c2b388ff5719386ea5f46
+prune_stock_etc_dropin /etc/sysctl.d/50-cz-network.conf 2d7e11231f1728cb152799107dfc329a6b05a739ae4e335c5386dd5f123d2f29
+prune_stock_etc_dropin /etc/systemd/journald.conf.d/volatile.conf b86aaef6227a5824e04d89c3ce772d8479fadd5e6a1e13d908cce627bfd5f7cc
+prune_stock_etc_dropin /etc/modules-load.d/cardputerzero.conf a1b0b368b2d7c3ac0ee06ba9e842fc24686edb078ce84b403fa410617124eb1e
+rm -f /etc/chromium.d/99-cz-lowram
+if [[ -f /etc/chromium.d/zz-cz-lowram && ! -L /etc/chromium.d/zz-cz-lowram ]]; then
+    _zz_sha="$(sha256sum /etc/chromium.d/zz-cz-lowram | awk '{print $1}')"
+    if [[ "$_zz_sha" == "292ebdb6bf9c8b4e846c6520aed3c2de9a78b2a46d4665fd21216126522b9305" ]]; then
+        rm -f /etc/chromium.d/zz-cz-lowram
+    elif [[ ! -e /etc/chromium.d/50-cz-lowram || "$(sha256sum /etc/chromium.d/50-cz-lowram 2>/dev/null | awk '{print $1}')" == "292ebdb6bf9c8b4e846c6520aed3c2de9a78b2a46d4665fd21216126522b9305" ]]; then
+        [[ -f /etc/chromium.d/50-cz-lowram ]] && cp -a /etc/chromium.d/50-cz-lowram /etc/chromium.d/50-cz-lowram.cz-new 2>/dev/null || true
+        mv -f /etc/chromium.d/zz-cz-lowram /etc/chromium.d/50-cz-lowram
+    fi
+fi
+if [[ -x /usr/bin/cz-desktop-ctl ]]; then
+    /usr/bin/cz-desktop-ctl ensure-xdg >/dev/null 2>&1 || true
 fi
 modprobe uinput 2>/dev/null || true
 
@@ -1142,11 +1175,11 @@ for s in monstart monstop; do
     install -m 755 "$REPO_ROOT/scripts/$s" "$PAYLOAD/usr/bin/$s"
     ln -sfn "../../bin/$s" "$PAYLOAD/usr/local/bin/$s"
 done
-mkdir -p "$PAYLOAD/etc/chromium.d" "$PAYLOAD/etc/systemd/journald.conf.d" "$PAYLOAD/etc/systemd/system/fb_load.service.d" "$PAYLOAD/etc/profile.d" "$PAYLOAD/etc/czctl/tealdeer" "$PAYLOAD/etc/czctl/chawan" "$PAYLOAD/usr/share/czctl/browser" "$PAYLOAD/usr/lib/czctl/chawan/cgi-bin" "$PAYLOAD/etc/gtk-3.0" "$PAYLOAD/etc/xdg" "$PAYLOAD/etc/modules-load.d" "$PAYLOAD/etc/initramfs-tools/conf.d" "$PAYLOAD/etc/initramfs-tools/hooks" "$PAYLOAD/usr/share/doc/ov"
+mkdir -p "$PAYLOAD/etc/chromium.d" "$PAYLOAD/etc/systemd/system/fb_load.service.d" "$PAYLOAD/etc/profile.d" "$PAYLOAD/etc/czctl" "$PAYLOAD/usr/share/czctl/ov" "$PAYLOAD/usr/share/czctl/tealdeer" "$PAYLOAD/usr/share/czctl/chawan" "$PAYLOAD/usr/share/czctl/browser" "$PAYLOAD/usr/lib/czctl/chawan/cgi-bin" "$PAYLOAD/etc/gtk-3.0" "$PAYLOAD/etc/xdg" "$PAYLOAD/usr/lib/modules-load.d" "$PAYLOAD/usr/lib/NetworkManager/conf.d" "$PAYLOAD/usr/lib/sysctl.d" "$PAYLOAD/usr/lib/systemd/journald.conf.d" "$PAYLOAD/etc/initramfs-tools/conf.d" "$PAYLOAD/etc/initramfs-tools/hooks" "$PAYLOAD/usr/share/doc/ov"
 install -m 644 "$REPO_ROOT/overlays/rootfs/etc/systemd/system/fb_load.service.d/kali-splash.conf" \
     "$PAYLOAD/etc/systemd/system/fb_load.service.d/kali-splash.conf"
-install -m 644 "$REPO_ROOT/overlays/rootfs/etc/modules-load.d/cardputerzero.conf" \
-    "$PAYLOAD/etc/modules-load.d/cardputerzero.conf"
+install -m 644 "$REPO_ROOT/overlays/rootfs/usr/lib/modules-load.d/cardputerzero.conf" \
+    "$PAYLOAD/usr/lib/modules-load.d/cardputerzero.conf"
 install -m 644 "$REPO_ROOT/overlays/rootfs/etc/initramfs-tools/conf.d/cz-slim.conf" \
     "$PAYLOAD/etc/initramfs-tools/conf.d/cz-slim.conf"
 install -m 644 "$REPO_ROOT/overlays/rootfs/etc/initramfs-tools/modules" \
@@ -1157,14 +1190,22 @@ install -m 644 "$REPO_ROOT/overlays/rootfs/etc/gtk-3.0/settings.ini" \
     "$PAYLOAD/etc/gtk-3.0/settings.ini"
 install -m 644 "$REPO_ROOT/overlays/rootfs/etc/xdg/mimeapps.list" \
     "$PAYLOAD/etc/xdg/mimeapps.list"
-install -m 644 "$REPO_ROOT/overlays/rootfs/etc/czctl/ov-config.yaml" \
-    "$PAYLOAD/etc/czctl/ov-config.yaml"
+install -m 644 "$REPO_ROOT/overlays/rootfs/usr/share/czctl/ov/config.yaml" \
+    "$PAYLOAD/usr/share/czctl/ov/config.yaml"
 # Chawan and tealdeer are extra packages, from Settings > Apps & Updates > Extra Packages:
 # their settings, start page and search/help helpers come here for when they are installed.
-install -m 644 "$REPO_ROOT/overlays/rootfs/etc/czctl/tealdeer/config.toml" \
-    "$PAYLOAD/etc/czctl/tealdeer/config.toml"
-install -m 644 "$REPO_ROOT/overlays/rootfs/etc/czctl/chawan/config.toml" \
-    "$PAYLOAD/etc/czctl/chawan/config.toml"
+install -m 644 "$REPO_ROOT/overlays/rootfs/usr/share/czctl/tealdeer/config.toml" \
+    "$PAYLOAD/usr/share/czctl/tealdeer/config.toml"
+install -m 644 "$REPO_ROOT/overlays/rootfs/usr/share/czctl/chawan/base.toml" \
+    "$PAYLOAD/usr/share/czctl/chawan/base.toml"
+install -D -m 644 "$REPO_ROOT/overlays/rootfs/etc/skel/.config/sway/config" \
+    "$PAYLOAD/etc/skel/.config/sway/config"
+install -D -m 644 "$REPO_ROOT/overlays/rootfs/etc/skel/.config/foot/foot.ini" \
+    "$PAYLOAD/etc/skel/.config/foot/foot.ini"
+install -D -m 644 "$REPO_ROOT/overlays/rootfs/etc/skel/.config/fuzzel/fuzzel.ini" \
+    "$PAYLOAD/etc/skel/.config/fuzzel/fuzzel.ini"
+install -D -m 644 "$REPO_ROOT/overlays/rootfs/etc/skel/.config/chawan/config.toml" \
+    "$PAYLOAD/etc/skel/.config/chawan/config.toml"
 install -m 644 "$REPO_ROOT/overlays/rootfs/usr/share/czctl/browser/start.html" \
     "$PAYLOAD/usr/share/czctl/browser/start.html"
 install -m 755 "$REPO_ROOT/overlays/rootfs/usr/lib/czctl/chawan/cgi-bin/cz-search" \
@@ -1221,16 +1262,16 @@ install -D -m 644 "$REPO_ROOT/overlays/rootfs/etc/modprobe.d/blacklist-rtlsdr.co
     "$PAYLOAD/etc/modprobe.d/blacklist-rtlsdr.conf"
 install -D -m 755 "$REPO_ROOT/overlays/rootfs/usr/lib/systemd/system-shutdown/cz-cyw43439-reset" \
     "$PAYLOAD/usr/lib/systemd/system-shutdown/cz-cyw43439-reset"
-install -m 644 "$REPO_ROOT/overlays/rootfs/etc/NetworkManager/conf.d/20-wifi-powersave.conf" \
-    "$PAYLOAD/etc/NetworkManager/conf.d/20-wifi-powersave.conf"
-install -m 644 "$REPO_ROOT/overlays/rootfs/etc/NetworkManager/conf.d/25-cz-privacy.conf" \
-    "$PAYLOAD/etc/NetworkManager/conf.d/25-cz-privacy.conf"
-install -m 644 "$REPO_ROOT/overlays/rootfs/etc/chromium.d/zz-cz-lowram" \
-    "$PAYLOAD/etc/chromium.d/zz-cz-lowram"
-install -m 644 "$REPO_ROOT/overlays/rootfs/etc/sysctl.d/50-cz-network.conf" \
-    "$PAYLOAD/etc/sysctl.d/50-cz-network.conf"
-install -m 644 "$REPO_ROOT/overlays/rootfs/etc/systemd/journald.conf.d/volatile.conf" \
-    "$PAYLOAD/etc/systemd/journald.conf.d/volatile.conf"
+install -m 644 "$REPO_ROOT/overlays/rootfs/usr/lib/NetworkManager/conf.d/20-wifi-powersave.conf" \
+    "$PAYLOAD/usr/lib/NetworkManager/conf.d/20-wifi-powersave.conf"
+install -m 644 "$REPO_ROOT/overlays/rootfs/usr/lib/NetworkManager/conf.d/25-cz-privacy.conf" \
+    "$PAYLOAD/usr/lib/NetworkManager/conf.d/25-cz-privacy.conf"
+install -m 644 "$REPO_ROOT/overlays/rootfs/etc/chromium.d/50-cz-lowram" \
+    "$PAYLOAD/etc/chromium.d/50-cz-lowram"
+install -m 644 "$REPO_ROOT/overlays/rootfs/usr/lib/sysctl.d/50-cz-network.conf" \
+    "$PAYLOAD/usr/lib/sysctl.d/50-cz-network.conf"
+install -m 644 "$REPO_ROOT/overlays/rootfs/usr/lib/systemd/journald.conf.d/50-cz-volatile.conf" \
+    "$PAYLOAD/usr/lib/systemd/journald.conf.d/50-cz-volatile.conf"
 
 cat > "$PAYLOAD/etc/cz-release" <<EOF
 CZ_VERSION="${OTA_VERSION}"
