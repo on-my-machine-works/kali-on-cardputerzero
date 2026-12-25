@@ -92,7 +92,7 @@ These settings replace only Kali's defaults. They step aside automatically if `~
 
 ## Shell Integration and Login Shell
 
-`/etc/czctl/shell-integration.sh` adds `OSC 133` command marks, syncs [`cz-tunnel`](tunnel.md) `[px:*]` prompt tags, loads `~/.selected_editor` in both login and desktop terminals, and points `ov` and `tldr` at `/usr/share/czctl/{ov,tealdeer}` when you have no config of your own. It runs after prompt tools such as Starship and preserves `$?` for trailing Bash `PROMPT_COMMAND` hooks.
+`/etc/czctl/shell-integration.sh` adds `OSC 133` command marks, syncs [`cz-tunnel`](tunnel.md) `[px:*]` prompt tags, loads `~/.selected_editor` in both login and desktop terminals, and points `ov` and `tldr` at `/usr/share/czctl/{ov,tealdeer}` when you have no config of your own in `~/.config` or, from an older release, in `/etc/czctl`. It runs after prompt tools such as Starship and preserves `$?` for trailing Bash `PROMPT_COMMAND` hooks.
 
 - **Keep `OSC 133` and proxy sync, skip aliases/completion/pager defaults**: set `CZ_SHELL_TUNING=0` or create `~/.config/czctl/no-shell-tuning`.
 - **Turn off all `/etc/czctl/` shell hooks**: set `CZ_SHELL_INTEGRATION=0` or create `~/.config/czctl/no-shell-integration`.

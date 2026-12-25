@@ -181,7 +181,7 @@ If you lose your key, use the keyboard of the device or the [Web KVM](web-kvm.md
 > [!NOTE]
 > The SSH settings are in `/etc/ssh/sshd_config.d/10-cz-harden.conf`. The device tests each change with `sshd -t` before SSH uses it. A connection that is open stays open.
 
-- **Headless setups and lockout recovery (`cz-ui-ensure`)**: if you disable `czctl.service` while `ssh.service` (or `APPLaunch` / a display manager) is enabled or active, `cz-ui-ensure` keeps `czctl.service` off. To opt out unconditionally, set `UI_MODE=headless` in `/etc/default/cz-ui-mode` or run `sudo systemctl mask czctl.service`. If `czctl.service`, SSH, and all alternate UIs are disabled at once, `cz-ui-ensure` logs a warning and re-enables `czctl.service` at boot so the pocket unit is never left without local or remote access.
+- **Headless setups and lockout recovery (`cz-ui-ensure`)**: if you disable `czctl.service` while `ssh.service` (or `APPLaunch` / a display manager) is enabled or active, `cz-ui-ensure` keeps `czctl.service` off. To opt out unconditionally, set `UI_MODE=headless` in `/etc/default/cz-ui-mode` and run `sudo systemctl disable --now czctl.service`. (`systemctl mask` does not work for this unit, because its file is in `/etc/systemd/system`.) If `czctl.service`, SSH, and all alternate UIs are disabled at once, `cz-ui-ensure` logs a warning and re-enables `czctl.service` at boot so the pocket unit is never left without local or remote access.
 
 ### Replace the SSH Host Keys
 
