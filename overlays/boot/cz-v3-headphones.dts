@@ -1,0 +1,56 @@
+/*
+ * The headphone amplifier (TPA6130A2) of the pre-release CardputerZero (V0.3).
+ *
+ * Load this after cardputerzero-v5-overlay, and only if the amplifier answers at 0x60.
+ * The wiring comes from an early M5Stack overlay (m5stack-linux-dtoverlays, commit 0073a816c).
+ */
+/dts-v1/;
+/plugin/;
+
+/ {
+	compatible = "brcm,bcm2835";
+
+	fragment@0 {
+		target = <&i2c1>;
+		__overlay__ {
+			#address-cells = <1>;
+			#size-cells = <0>;
+
+			cz_hpamp: hpamp@60 {
+				compatible = "ti,tpa6130a2";
+				reg = <0x60>;
+				sound-name-prefix = "TPA6130A2";
+			};
+		};
+	};
+
+	fragment@1 {
+		target-path = "/";
+		__overlay__ {
+			/* An overlay cannot reference a node of another overlay, so replace the switch. */
+			spk-mute-switch {
+				status = "disabled";
+			};
+
+			cz_spk_switch: cz-spk-switch {
+				compatible = "simple-audio-amplifier";
+				m5stack,mono;
+				enable-gpios = <&gpio 24 0>;
+				sound-name-prefix = "Speaker Switch";
+			};
+
+			sound {
+				simple-audio-card,aux-devs = <&cz_spk_switch>, <&cz_hpamp>;
+				simple-audio-card,routing =
+					"TPA6130A2 LEFTIN", "HPOL",
+					"TPA6130A2 RIGHTIN", "HPOR",
+					"Headphones", "TPA6130A2 HPLEFT",
+					"Headphones", "TPA6130A2 HPRIGHT",
+					"INPUT1", "Mic Jack",
+					"INPUT2", "Mic Jack",
+					"Speaker Switch DRV", "HPOL",
+					"Speaker", "Speaker Switch DRV";
+			};
+		};
+	};
+};

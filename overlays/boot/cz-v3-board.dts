@@ -1,0 +1,48 @@
+/*
+ * The camera, the battery, and the speaker of the pre-release CardputerZero (V0.3).
+ *
+ * Load this after bq27220_v5, and only on a V0.3 board: the battery driver writes
+ * the capacity into the gauge. The values come from M5Stack's bq27220_v3,
+ * camera-gpio16-high, and cardputerzero-v3 overlays.
+ */
+/dts-v1/;
+/plugin/;
+
+/ {
+	compatible = "brcm,bcm2835";
+
+	fragment@0 {
+		target = <&i2c1>;
+		__overlay__ {
+			bq27220@55 {
+				ti,design-capacity-nanoamp-hours = /bits/ 64 <1200000000>;
+			};
+		};
+	};
+
+	/* GPIO16 turns on the camera. On the retail board it is the reset pin of the M5IOE1. */
+	fragment@1 {
+		target = <&gpio>;
+		__overlay__ {
+			cz_cam_on: cz-cam-on {
+				gpio-hog;
+				gpios = <16 0>;
+				output-high;
+				line-name = "cz-cam-on";
+			};
+		};
+	};
+
+	/*
+	 * GPIO17 detects headphones only on the retail board. On V0.3, its pull-up can
+	 * read as "plugged in" and turn the speaker off.
+	 */
+	fragment@2 {
+		target-path = "/";
+		__overlay__ {
+			sound {
+				simple-audio-card,hp-det-gpios = <0>;
+			};
+		};
+	};
+};

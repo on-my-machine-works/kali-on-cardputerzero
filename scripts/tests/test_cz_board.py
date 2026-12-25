@@ -7,6 +7,8 @@ import unittest
 
 ROOT = Path(__file__).resolve().parents[2]
 KEYS_DTS = ROOT / "overlays/boot/cz-v3-keys.dts"
+BOARD_DTS = ROOT / "overlays/boot/cz-v3-board.dts"
+HEADPHONES_DTS = ROOT / "overlays/boot/cz-v3-headphones.dts"
 SYMBOLS = ROOT / "shell/crates/flipper-ui/src/evdev.rs"
 RETAIL_E, V3_E = 0x01020046, 0x01020048  # Sym + E: _ and +
 
@@ -64,7 +66,7 @@ class OverlayTests(unittest.TestCase):
 
     @unittest.skipUnless(shutil.which("dtc"), "dtc is not installed")
     def test_the_overlays_compile(self):
-        for source in (KEYS_DTS,):
+        for source in (KEYS_DTS, BOARD_DTS, HEADPHONES_DTS):
             done = subprocess.run(
                 ["dtc", "-@", "-I", "dts", "-O", "dtb", "-o", "/dev/null", source], capture_output=True, text=True, check=False
             )
