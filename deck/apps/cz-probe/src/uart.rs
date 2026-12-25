@@ -259,7 +259,10 @@ pub fn pick_best_baud(windows: &[(u32, &[u8])]) -> Option<(u32, BaudScore)> {
         return Some((best_baud, best));
     }
     let runner_up = scored.get(1).map(|(_, s)| s.score).unwrap_or(0);
-    if best.total >= MIN_LOCK_BYTES && best.score >= 70 && best.score >= runner_up.saturating_add(15) {
+    if best.total >= MIN_LOCK_BYTES
+        && best.score >= 70
+        && best.score >= runner_up.saturating_add(15)
+    {
         return Some((best_baud, best));
     }
     None
@@ -318,7 +321,10 @@ fn baud_to_speed(baud: u32) -> Option<libc::speed_t> {
 
 fn configure_rx_only_termios(fd: libc::c_int, baud: u32) -> io::Result<()> {
     let Some(speed) = baud_to_speed(baud) else {
-        return Err(io::Error::new(io::ErrorKind::InvalidInput, "unsupported baud rate"));
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "unsupported baud rate",
+        ));
     };
     // SAFETY: `termios` is initialized by `tcgetattr` on a valid open tty fd.
     unsafe {
@@ -330,7 +336,8 @@ fn configure_rx_only_termios(fd: libc::c_int, baud: u32) -> io::Result<()> {
         tio.c_cflag |= libc::CLOCAL | libc::CREAD | libc::CS8;
         tio.c_cflag &= !(libc::PARENB | libc::CSTOPB | libc::CRTSCTS);
         tio.c_iflag &= !(libc::IXON | libc::IXOFF | libc::IXANY);
-        tio.c_lflag &= !(libc::ECHO | libc::ECHOE | libc::ECHOK | libc::ECHONL | libc::ICANON | libc::ISIG);
+        tio.c_lflag &=
+            !(libc::ECHO | libc::ECHOE | libc::ECHOK | libc::ECHONL | libc::ICANON | libc::ISIG);
         tio.c_cc[libc::VMIN] = 0;
         tio.c_cc[libc::VTIME] = 0;
         if libc::cfsetispeed(&mut tio, speed) != 0 || libc::cfsetospeed(&mut tio, speed) != 0 {
@@ -432,12 +439,18 @@ fn run_fixture_worker(
         return;
     }
     let baud = fixed_baud.unwrap_or(115_200);
-    emit(UartEvent::TestingBaud { dev: dev.clone(), baud, score: None, rx_bytes: 0 });
+    emit(UartEvent::TestingBaud {
+        dev: dev.clone(),
+        baud,
+        score: None,
+        rx_bytes: 0,
+    });
     thread::sleep(Duration::from_millis(30));
     if stop.load(Ordering::Acquire) {
         return;
     }
-    let sample = b"U-Boot 2025.01 (CardputerZero target)\r\nStarting kernel ...\r\nOpenWrt login: \r\n";
+    let sample =
+        b"U-Boot 2025.01 (CardputerZero target)\r\nStarting kernel ...\r\nOpenWrt login: \r\n";
     let sc = score_baud_sample(sample);
     let preview = sanitize_rx_lines(sample, 3);
     emit(UartEvent::Locked {
@@ -545,8 +558,16 @@ fn run_live_worker(
         }
 
         let mut pfds = [
-            libc::pollfd { fd, events: libc::POLLIN, revents: 0 },
-            libc::pollfd { fd: wake_fd, events: libc::POLLIN, revents: 0 },
+            libc::pollfd {
+                fd,
+                events: libc::POLLIN,
+                revents: 0,
+            },
+            libc::pollfd {
+                fd: wake_fd,
+                events: libc::POLLIN,
+                revents: 0,
+            },
         ];
         // SAFETY: `pfds` points to 2 valid stack structs.
         let prc = unsafe { libc::poll(pfds.as_mut_ptr(), 2, 40) };
@@ -677,12 +698,16 @@ pub fn is_safe_dev_path(dev: &str) -> bool {
         [node] => {
             for prefix in ["ttyUSB", "ttyACM", "ttyS", "ttyAMA"] {
                 if let Some(num) = node.strip_prefix(prefix) {
-                    return !num.is_empty() && num.len() <= 4 && num.bytes().all(|b| b.is_ascii_digit());
+                    return !num.is_empty()
+                        && num.len() <= 4
+                        && num.bytes().all(|b| b.is_ascii_digit());
                 }
             }
             false
         }
-        ["pts", num] => !num.is_empty() && num.len() <= 6 && num.bytes().all(|b| b.is_ascii_digit()),
+        ["pts", num] => {
+            !num.is_empty() && num.len() <= 6 && num.bytes().all(|b| b.is_ascii_digit())
+        }
         ["serial", "by-id" | "by-path", name] => is_safe_segment(name),
         _ => false,
     }
@@ -716,8 +741,14 @@ pub fn launch_tio_in_cz_term(dev: &str, baud: u32) -> Result<String, String> {
         "cz-term",
     )
     .ok_or_else(|| "cz-term not installed".to_string())?;
-    let on_panel = with_tio_job(&tio_bin, baud, dev, |job| handoff::open_in_term(&term_bin, job))?;
-    Ok(if on_panel { format!("tio {baud} -> cz-term") } else { format!("tio {baud} launched") })
+    let on_panel = with_tio_job(&tio_bin, baud, dev, |job| {
+        handoff::open_in_term(&term_bin, job)
+    })?;
+    Ok(if on_panel {
+        format!("tio {baud} -> cz-term")
+    } else {
+        format!("tio {baud} launched")
+    })
 }
 
 #[cfg(test)]
@@ -754,7 +785,10 @@ $GPRMC,120000.00,A,3746.4940,N,12225.1640,W,0.0,0.0,211226,,,A*6B\r\n";
         assert!(s_nmea.confident && s_nmea.score >= 85, "{s_nmea:?}");
         assert!(s_ansi.confident && s_ansi.score >= 80, "{s_ansi:?}");
         assert!(!s_junk.confident && s_junk.score <= 20, "{s_junk:?}");
-        assert!(!s_rep.confident, "repeated char illusion must not lock: {s_rep:?}");
+        assert!(
+            !s_rep.confident,
+            "repeated char illusion must not lock: {s_rep:?}"
+        );
 
         let picked = pick_best_baud(&[(57_600, &garbage), (115_200, bootlog), (9_600, repeated)]);
         assert_eq!(picked.unwrap().0, 115_200);
@@ -832,11 +866,18 @@ $GPRMC,120000.00,A,3746.4940,N,12225.1640,W,0.0,0.0,211226,,,A*6B\r\n";
                 seen_events.push(ev);
             }
         }
-        assert!(locked, "expected PTY monitor to auto-lock at 115200: {seen_events:?}");
+        assert!(
+            locked,
+            "expected PTY monitor to auto-lock at 115200: {seen_events:?}"
+        );
 
         let mut tx_check = [0u8; 64];
         let n = unsafe { libc::read(master, tx_check.as_mut_ptr().cast(), tx_check.len()) };
-        assert!(n <= 0, "expected zero TX bytes, got {n}: {:?}", &tx_check[..n.max(0) as usize]);
+        assert!(
+            n <= 0,
+            "expected zero TX bytes, got {n}: {:?}",
+            &tx_check[..n.max(0) as usize]
+        );
 
         session.close_now();
         assert!(session.is_fd_closed());
@@ -860,7 +901,8 @@ $GPRMC,120000.00,A,3746.4940,N,12225.1640,W,0.0,0.0,211226,,,A*6B\r\n";
             handoff::launcher_script(Path::new("/usr/bin/cz-term"), job).unwrap()
         });
         assert!(script.contains("# fbdev = \"/usr/bin/cz-term\""));
-        assert!(script.contains("exec '/usr/bin/cz-term' -- '/usr/bin/tio' '-b' '115200' '/dev/ttyUSB0'"));
+        assert!(script
+            .contains("exec '/usr/bin/cz-term' -- '/usr/bin/tio' '-b' '115200' '/dev/ttyUSB0'"));
     }
 
     #[test]
@@ -873,7 +915,10 @@ $GPRMC,120000.00,A,3746.4940,N,12225.1640,W,0.0,0.0,211226,,,A*6B\r\n";
             "/dev/pts/4",
             "/dev/serial/by-id/usb-FTDI_FT232R_USB_UART-if00-port0",
         ] {
-            assert!(is_safe_dev_path(ok_dev), "expected valid serial dev: {ok_dev}");
+            assert!(
+                is_safe_dev_path(ok_dev),
+                "expected valid serial dev: {ok_dev}"
+            );
         }
         for bad_dev in [
             "",
@@ -890,11 +935,17 @@ $GPRMC,120000.00,A,3746.4940,N,12225.1640,W,0.0,0.0,211226,,,A*6B\r\n";
             "/dev/ttyUSB0\"x",
             "/dev/.ttyUSB0",
         ] {
-            assert!(!is_safe_dev_path(bad_dev), "expected rejected dev: {bad_dev}");
+            assert!(
+                !is_safe_dev_path(bad_dev),
+                "expected rejected dev: {bad_dev}"
+            );
         }
         assert!(is_valid_tio_baud(9_600) && is_valid_tio_baud(115_200));
         for bad_baud in [0, 1, 75, 12_345, 999_999_999] {
-            assert!(!is_valid_tio_baud(bad_baud), "expected rejected baud: {bad_baud}");
+            assert!(
+                !is_valid_tio_baud(bad_baud),
+                "expected rejected baud: {bad_baud}"
+            );
         }
         assert_eq!(
             launch_tio_in_cz_term("/etc/passwd", 115_200).unwrap_err(),

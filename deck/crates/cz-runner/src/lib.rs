@@ -25,7 +25,9 @@ pub mod throttle;
 pub mod xml;
 
 pub use fixture::{fixture_dir, fixture_mode};
-pub use job::{collect, register_temp, running_pgids, shutdown, spawn, Collected, Ending, Event, Job, Spec};
+pub use job::{
+    collect, register_temp, running_pgids, shutdown, spawn, Collected, Ending, Event, Job, Spec,
+};
 pub use stream::{JsonLinesReader, XmlIncrementalReader};
 pub use throttle::Throttle;
 pub use xml::XmlNode;

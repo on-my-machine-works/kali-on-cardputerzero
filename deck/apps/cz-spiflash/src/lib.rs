@@ -29,7 +29,10 @@ pub const TITLE: &str = "SPI Flash";
 
 /// Dual-read directory: `$CZ_SPIFLASH_DIR` or [`state::TEMP_DIR`].
 pub fn work_dir() -> PathBuf {
-    std::env::var_os("CZ_SPIFLASH_DIR").filter(|d| !d.is_empty()).map(PathBuf::from).unwrap_or_else(|| PathBuf::from(state::TEMP_DIR))
+    std::env::var_os("CZ_SPIFLASH_DIR")
+        .filter(|d| !d.is_empty())
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from(state::TEMP_DIR))
 }
 
 /// argv of the read-only flashrom probe.
@@ -39,7 +42,13 @@ pub fn probe_argv(prog: &str) -> Vec<String> {
 
 /// argv of one read-only flashrom dump into `path`.
 pub fn read_argv(prog: &str, path: &Path) -> Vec<String> {
-    vec!["flashrom".into(), "-p".into(), prog.into(), "-r".into(), path.display().to_string()]
+    vec![
+        "flashrom".into(),
+        "-p".into(),
+        prog.into(),
+        "-r".into(),
+        path.display().to_string(),
+    ]
 }
 
 enum Msg {
@@ -79,7 +88,9 @@ fn post(msg: Msg) {
 }
 
 fn spec(argv: &[String], fixture: &str) -> Spec {
-    Spec::new(&argv[0]).args(argv[1..].iter().cloned()).fixture(fixture)
+    Spec::new(&argv[0])
+        .args(argv[1..].iter().cloned())
+        .fixture(fixture)
 }
 
 fn combined(c: &cz_runner::Collected) -> String {
@@ -90,16 +101,21 @@ impl Inner {
     fn render(&mut self) {
         let Some(ui) = self.ui.upgrade() else { return };
         let s = &self.state;
-        ui.global::<DeckChrome>().set_iface_label(s.programmer.strip_label(s.speed).as_str().into());
+        ui.global::<DeckChrome>()
+            .set_iface_label(s.programmer.strip_label(s.speed).as_str().into());
         let screen = s.render();
         cz_kit::apply_screen!(ui, &screen);
         if !s.toast.is_empty() && s.toast != self.shown_toast {
-            self.toast_timer.start(slint::TimerMode::SingleShot, Duration::from_millis(2500), || {
-                with(|i| {
-                    i.state.toast.clear();
-                    i.render();
-                });
-            });
+            self.toast_timer.start(
+                slint::TimerMode::SingleShot,
+                Duration::from_millis(2500),
+                || {
+                    with(|i| {
+                        i.state.toast.clear();
+                        i.render();
+                    });
+                },
+            );
         }
         self.shown_toast = s.toast.clone();
     }
@@ -114,21 +130,26 @@ impl Inner {
             }
             Action::RunProbe => {
                 if let Err(e) = self.connect() {
-                    self.state.apply_probe(parse_flashrom::ProbeResult::Error(e));
+                    self.state
+                        .apply_probe(parse_flashrom::ProbeResult::Error(e));
                     return;
                 }
                 self.state.busy = true;
                 self.state.probe = None;
                 self.state.progress = "probe".into();
                 let argv = probe_argv(&self.prog);
-                self.job = Some(cz_runner::collect(spec(&argv, "spiflash/flashrom_probe.txt"), |c| {
-                    post(Msg::Probe(parse_flashrom::parse_probe(&combined(&c))));
-                }));
+                self.job = Some(cz_runner::collect(
+                    spec(&argv, "spiflash/flashrom_probe.txt"),
+                    |c| {
+                        post(Msg::Probe(parse_flashrom::parse_probe(&combined(&c))));
+                    },
+                ));
             }
             Action::RunDualRead => {
                 let dir = work_dir();
                 if let Err(e) = prepare(&dir) {
-                    self.state.apply_dual_read_error(format!("{}: {e}", dir.display()));
+                    self.state
+                        .apply_dual_read_error(format!("{}: {e}", dir.display()));
                     return;
                 }
                 if let Err(e) = self.connect() {
@@ -141,17 +162,34 @@ impl Inner {
                 self.read(1);
             }
             Action::RunBinwalk => {
-                let Some(path) = self.state.dual_read.as_ref().and_then(|r| r.verified_path()).map(Path::to_path_buf) else { return };
+                let Some(path) = self
+                    .state
+                    .dual_read
+                    .as_ref()
+                    .and_then(|r| r.verified_path())
+                    .map(Path::to_path_buf)
+                else {
+                    return;
+                };
                 let total = self.state.total_image_bytes();
                 self.state.busy = true;
                 self.state.progress = "binwalk".into();
                 let argv = vec!["binwalk".to_string(), path.display().to_string()];
-                self.job = Some(cz_runner::collect(spec(&argv, "spiflash/binwalk.txt"), move |c| {
-                    let entries = parse_binwalk::parse_binwalk(&c.stdout, Some(total));
-                    let err = (!c.ok() && entries.is_empty())
-                        .then(|| c.stderr.lines().map(str::trim).find(|l| !l.is_empty()).map(|l| cz_kit::fit(l, 52)).unwrap_or_else(|| "binwalk failed".into()));
-                    post(Msg::Map(entries, err));
-                }));
+                self.job = Some(cz_runner::collect(
+                    spec(&argv, "spiflash/binwalk.txt"),
+                    move |c| {
+                        let entries = parse_binwalk::parse_binwalk(&c.stdout, Some(total));
+                        let err = (!c.ok() && entries.is_empty()).then(|| {
+                            c.stderr
+                                .lines()
+                                .map(str::trim)
+                                .find(|l| !l.is_empty())
+                                .map(|l| cz_kit::fit(l, 52))
+                                .unwrap_or_else(|| "binwalk failed".into())
+                        });
+                        post(Msg::Map(entries, err));
+                    },
+                ));
             }
         }
     }
@@ -169,23 +207,37 @@ impl Inner {
         let path = work_dir().join(format!("read{n}.bin"));
         self.state.progress = format!("read {n}/2");
         let argv = read_argv(&self.prog, &path);
-        self.job = Some(cz_runner::collect(spec(&argv, "spiflash/flashrom_read.txt"), move |c| {
-            let out = parse_flashrom::parse_read(&combined(&c));
-            let r = match (c.ok() && out.done, out.error) {
-                (true, _) => {
-                    if cz_runner::fixture_mode() {
-                        // The recorded run cannot write the file: use the recorded image.
-                        let src = cz_runner::fixture::fixture_path("spiflash/firmware.bin");
-                        src.ok_or_else(|| "no fixture image".to_string()).and_then(|s| std::fs::copy(s, &path).map(|_| ()).map_err(|e| e.to_string()))
-                    } else {
-                        Ok(())
+        self.job = Some(cz_runner::collect(
+            spec(&argv, "spiflash/flashrom_read.txt"),
+            move |c| {
+                let out = parse_flashrom::parse_read(&combined(&c));
+                let r = match (c.ok() && out.done, out.error) {
+                    (true, _) => {
+                        if cz_runner::fixture_mode() {
+                            // The recorded run cannot write the file: use the recorded image.
+                            let src = cz_runner::fixture::fixture_path("spiflash/firmware.bin");
+                            src.ok_or_else(|| "no fixture image".to_string())
+                                .and_then(|s| {
+                                    std::fs::copy(s, &path)
+                                        .map(|_| ())
+                                        .map_err(|e| e.to_string())
+                                })
+                        } else {
+                            Ok(())
+                        }
                     }
-                }
-                (false, Some(e)) => Err(e),
-                (false, None) => Err(c.stderr.lines().map(str::trim).find(|l| !l.is_empty()).map(|l| cz_kit::fit(l, 52)).unwrap_or_else(|| "flashrom read failed".into())),
-            };
-            post(Msg::Read(n, r));
-        }));
+                    (false, Some(e)) => Err(e),
+                    (false, None) => Err(c
+                        .stderr
+                        .lines()
+                        .map(str::trim)
+                        .find(|l| !l.is_empty())
+                        .map(|l| cz_kit::fit(l, 52))
+                        .unwrap_or_else(|| "flashrom read failed".into())),
+                };
+                post(Msg::Read(n, r));
+            },
+        ));
     }
 
     fn apply(&mut self, m: Msg) {
@@ -243,16 +295,26 @@ impl App {
                 shown_toast: String::new(),
             })
         });
-        ui.global::<DeckChrome>().on_deck_key(|text, ctrl, _shift, input_focused| {
-            let Some(key) = keys::map(&text, ctrl, KeyCtx { input_focused, search_view: false }) else { return false };
-            with(|i| {
-                let a = i.state.on_key(key);
-                i.act(a);
-                i.render();
-                true
-            })
-            .unwrap_or(false)
-        });
+        ui.global::<DeckChrome>()
+            .on_deck_key(|text, ctrl, _shift, input_focused| {
+                let Some(key) = keys::map(
+                    &text,
+                    ctrl,
+                    KeyCtx {
+                        input_focused,
+                        search_view: false,
+                    },
+                ) else {
+                    return false;
+                };
+                with(|i| {
+                    let a = i.state.on_key(key);
+                    i.act(a);
+                    i.render();
+                    true
+                })
+                .unwrap_or(false)
+            });
         with(Inner::render);
         Ok(Self { ui, _panel: panel })
     }
@@ -293,8 +355,20 @@ mod tests {
     fn argv_is_read_only() {
         for p in ProgrammerPreset::ALL {
             let prog = p.flashrom_arg(state::SpiSpeed::Mhz2);
-            let all: Vec<String> = probe_argv(&prog).into_iter().chain(read_argv(&prog, Path::new("/tmp/x.bin"))).collect();
-            for bad in ["-w", "--write", "-E", "--erase", "-v", "--verify", "--wp-enable", "--wp-disable"] {
+            let all: Vec<String> = probe_argv(&prog)
+                .into_iter()
+                .chain(read_argv(&prog, Path::new("/tmp/x.bin")))
+                .collect();
+            for bad in [
+                "-w",
+                "--write",
+                "-E",
+                "--erase",
+                "-v",
+                "--verify",
+                "--wp-enable",
+                "--wp-disable",
+            ] {
                 assert!(!all.iter().any(|a| a == bad), "{p:?} {all:?}");
             }
         }

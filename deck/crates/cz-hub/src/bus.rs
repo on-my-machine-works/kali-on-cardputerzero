@@ -36,7 +36,11 @@ fn default_version() -> u32 {
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct HubFile {
-    #[serde(default = "default_version", rename = "schema_version", alias = "version")]
+    #[serde(
+        default = "default_version",
+        rename = "schema_version",
+        alias = "version"
+    )]
     pub version: u32,
     #[serde(default, deserialize_with = "timestamp")]
     pub updated_at: u64,
@@ -241,11 +245,14 @@ impl Hub {
         let stop = Arc::new(AtomicBool::new(false));
         let hub = self.clone();
         let flag = stop.clone();
-        let _ = std::thread::Builder::new().name("cz-hub-watch".into()).stack_size(128 * 1024).spawn(move || {
-            if !watch_inotify(&hub, &flag, &on_change) {
-                watch_poll(&hub, &flag, &on_change);
-            }
-        });
+        let _ = std::thread::Builder::new()
+            .name("cz-hub-watch".into())
+            .stack_size(128 * 1024)
+            .spawn(move || {
+                if !watch_inotify(&hub, &flag, &on_change) {
+                    watch_poll(&hub, &flag, &on_change);
+                }
+            });
         Watcher { stop }
     }
 }
@@ -280,23 +287,37 @@ fn watch_poll(hub: &Hub, stop: &AtomicBool, cb: &dyn Fn(HubFile)) {
 /// inotify on the parent directory (the file itself is replaced by rename,
 /// so a watch on it would go stale after the first write).
 fn watch_inotify(hub: &Hub, stop: &AtomicBool, cb: &dyn Fn(HubFile)) -> bool {
-    let Some(dir) = hub.path.parent() else { return false };
+    let Some(dir) = hub.path.parent() else {
+        return false;
+    };
     let _ = fs::create_dir_all(dir);
-    let Some(name) = hub.path.file_name().map(|n| n.to_os_string()) else { return false };
-    let Ok(cdir) = std::ffi::CString::new(dir.as_os_str().as_encoded_bytes()) else { return false };
+    let Some(name) = hub.path.file_name().map(|n| n.to_os_string()) else {
+        return false;
+    };
+    let Ok(cdir) = std::ffi::CString::new(dir.as_os_str().as_encoded_bytes()) else {
+        return false;
+    };
     unsafe {
         let fd = libc::inotify_init1(libc::IN_NONBLOCK | libc::IN_CLOEXEC);
         if fd < 0 {
             return false;
         }
-        let wd = libc::inotify_add_watch(fd, cdir.as_ptr(), libc::IN_MOVED_TO | libc::IN_CLOSE_WRITE | libc::IN_DELETE);
+        let wd = libc::inotify_add_watch(
+            fd,
+            cdir.as_ptr(),
+            libc::IN_MOVED_TO | libc::IN_CLOSE_WRITE | libc::IN_DELETE,
+        );
         if wd < 0 {
             libc::close(fd);
             return false;
         }
         let mut buf = [0u8; 4096];
         while !stop.load(Ordering::SeqCst) {
-            let mut pfd = libc::pollfd { fd, events: libc::POLLIN, revents: 0 };
+            let mut pfd = libc::pollfd {
+                fd,
+                events: libc::POLLIN,
+                revents: 0,
+            };
             let r = libc::poll(&mut pfd, 1, 500);
             if r <= 0 {
                 continue;
@@ -346,18 +367,28 @@ mod tests {
         let hub = tmp_hub("mru");
         assert!(hub.read().recent_targets.is_empty());
         for i in 0..40 {
-            hub.push(Target::new(Kind::Ip, format!("10.0.0.{i}"), "test", "")).unwrap();
+            hub.push(Target::new(Kind::Ip, format!("10.0.0.{i}"), "test", ""))
+                .unwrap();
         }
         let f = hub.read();
         assert_eq!(f.recent_targets.len(), CAP);
         assert_eq!(f.recent_targets[0].value, "10.0.0.39");
-        hub.push(Target::new(Kind::Ip, "10.0.0.20", "cz-jack", "Default GW")).unwrap();
+        hub.push(Target::new(Kind::Ip, "10.0.0.20", "cz-jack", "Default GW"))
+            .unwrap();
         let f = hub.read();
         assert_eq!(f.recent_targets.len(), CAP);
         assert_eq!(f.recent_targets[0].label, "Default GW");
-        assert_eq!(f.recent_targets.iter().filter(|t| t.value == "10.0.0.20").count(), 1);
+        assert_eq!(
+            f.recent_targets
+                .iter()
+                .filter(|t| t.value == "10.0.0.20")
+                .count(),
+            1
+        );
         let name = hub.path.file_name().unwrap().to_string_lossy();
-        let tmp = hub.path.with_file_name(format!(".{name}.tmp.{}", std::process::id()));
+        let tmp = hub
+            .path
+            .with_file_name(format!(".{name}.tmp.{}", std::process::id()));
         assert!(!tmp.exists(), "tmp file must be renamed away");
         assert_eq!(f.version, 1);
         assert!(f.updated_at > 0);
@@ -388,8 +419,17 @@ mod tests {
         .unwrap();
         let f = hub.read();
         let vals: Vec<&str> = f.recent_targets.iter().map(|t| t.value.as_str()).collect();
-        assert_eq!(vals, ["api.example.com", "10.0.20.0/24", "10.0.20.1", "intranet.lan"]);
-        let raw: serde_json::Value = serde_json::from_slice(&fs::read(hub.path()).unwrap()).unwrap();
+        assert_eq!(
+            vals,
+            [
+                "api.example.com",
+                "10.0.20.0/24",
+                "10.0.20.1",
+                "intranet.lan"
+            ]
+        );
+        let raw: serde_json::Value =
+            serde_json::from_slice(&fs::read(hub.path()).unwrap()).unwrap();
         assert_eq!(raw["schema_version"], 1);
         assert_eq!(raw["targets"][1]["kind"], "cidr");
         assert_eq!(raw["targets"][2]["kind"], "host");
@@ -403,7 +443,8 @@ mod tests {
         let hub = tmp_hub("corrupt");
         fs::write(hub.path(), "{not json").unwrap();
         assert_eq!(hub.read(), HubFile::default());
-        hub.push(Target::new(Kind::Fqdn, "intranet.lan", "t", "")).unwrap();
+        hub.push(Target::new(Kind::Fqdn, "intranet.lan", "t", ""))
+            .unwrap();
         assert_eq!(hub.read().recent_targets.len(), 1);
     }
 
@@ -415,7 +456,8 @@ mod tests {
                 let hub = hub.clone();
                 std::thread::spawn(move || {
                     for i in 0..6 {
-                        hub.push(Target::new(Kind::Ip, format!("10.{w}.0.{i}"), "t", "")).unwrap();
+                        hub.push(Target::new(Kind::Ip, format!("10.{w}.0.{i}"), "t", ""))
+                            .unwrap();
                     }
                 })
             })
@@ -432,11 +474,14 @@ mod tests {
         let held = fs::File::create(hub.sibling(".lock")).unwrap();
         assert_eq!(unsafe { libc::flock(held.as_raw_fd(), libc::LOCK_EX) }, 0);
         let asked = Instant::now();
-        let error = hub.push(Target::new(Kind::Ip, "10.0.0.1", "t", "")).unwrap_err();
+        let error = hub
+            .push(Target::new(Kind::Ip, "10.0.0.1", "t", ""))
+            .unwrap_err();
         assert_eq!(error.kind(), io::ErrorKind::TimedOut);
         assert!(asked.elapsed() < Duration::from_secs(5));
         drop(held);
-        hub.push(Target::new(Kind::Ip, "10.0.0.1", "t", "")).unwrap();
+        hub.push(Target::new(Kind::Ip, "10.0.0.1", "t", ""))
+            .unwrap();
     }
 
     #[test]
@@ -447,8 +492,17 @@ mod tests {
             let _ = tx.send(f);
         });
         std::thread::sleep(Duration::from_millis(100));
-        Hub::at(hub.path()).push(Target::new(Kind::Cidr, "10.0.20.0/24", "cz-jack", "VLAN 20")).unwrap();
-        let f = rx.recv_timeout(Duration::from_secs(3)).expect("watch event");
+        Hub::at(hub.path())
+            .push(Target::new(
+                Kind::Cidr,
+                "10.0.20.0/24",
+                "cz-jack",
+                "VLAN 20",
+            ))
+            .unwrap();
+        let f = rx
+            .recv_timeout(Duration::from_secs(3))
+            .expect("watch event");
         assert_eq!(f.recent_targets[0].value, "10.0.20.0/24");
     }
 }

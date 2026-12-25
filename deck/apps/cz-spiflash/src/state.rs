@@ -128,7 +128,11 @@ impl ProgrammerPreset {
     pub fn flashrom_arg(self, speed: SpiSpeed) -> String {
         match self {
             ProgrammerPreset::ExtSpi => {
-                format!("linux_spi:dev={},spispeed={}", crate::header::DEVICE, speed.khz())
+                format!(
+                    "linux_spi:dev={},spispeed={}",
+                    crate::header::DEVICE,
+                    speed.khz()
+                )
             }
             ProgrammerPreset::Ch341a => "ch341a_spi".into(),
             ProgrammerPreset::Serprog => "serprog:dev=/dev/ttyACM0:115200".into(),
@@ -579,10 +583,7 @@ impl State {
         }
         match self.save_capture() {
             Ok(dir) => {
-                let name = dir
-                    .file_name()
-                    .and_then(|n| n.to_str())
-                    .unwrap_or("saved");
+                let name = dir.file_name().and_then(|n| n.to_str()).unwrap_or("saved");
                 self.toast = format!("Saved {}", fit(name, 11));
                 self.last_saved = Some(dir);
             }
@@ -643,23 +644,23 @@ impl State {
                     Kv::new("Arg", self.programmer_arg()),
                     Kv::new("SPI Speed", self.speed.label()),
                     Kv::new("Safety", "READ-ONLY (no erase/write)").tone(Tone::Ok),
-                    Kv::new("Probe cmd", format!("flashrom -p {}", self.programmer_arg())),
+                    Kv::new(
+                        "Probe cmd",
+                        format!("flashrom -p {}", self.programmer_arg()),
+                    ),
                     Kv::new("Temp dir", crate::work_dir().display().to_string()),
                 ];
                 if self.programmer == ProgrammerPreset::ExtSpi {
                     items.insert(2, Kv::new("Pins", "G7 CS1, G11 CLK, G10 MO, G9 MI"));
-                    items.insert(3, Kv::new("Levels", "3.3 V signals, 5 V power pins").tone(Tone::Warn));
+                    items.insert(
+                        3,
+                        Kv::new("Levels", "3.3 V signals, 5 V power pins").tone(Tone::Warn),
+                    );
                 }
                 (format!("Programmer: {}", self.programmer.name()), items)
             }
-            Step::Probe => (
-                "Chip Probe Detail".into(),
-                self.probe_detail_kvs(),
-            ),
-            Step::DualRead => (
-                "Dual-Read Verification".into(),
-                self.dual_read_detail_kvs(),
-            ),
+            Step::Probe => ("Chip Probe Detail".into(), self.probe_detail_kvs()),
+            Step::DualRead => ("Dual-Read Verification".into(), self.dual_read_detail_kvs()),
             Step::Map => {
                 if let Some(p) = self.map_nav.selected(&self.partitions) {
                     (
@@ -712,7 +713,10 @@ impl State {
         let text = match self.step {
             Step::Bus => format!("cmd: flashrom -p {}", self.programmer_arg()),
             Step::Probe => format!("probe: flashrom -p {}", self.programmer_arg()),
-            Step::DualRead => format!("2x read -> {}/read{{1,2}}.bin + SHA-256", crate::work_dir().display()),
+            Step::DualRead => format!(
+                "2x read -> {}/read{{1,2}}.bin + SHA-256",
+                crate::work_dir().display()
+            ),
             Step::Map => {
                 let chip = self
                     .chip_info()
@@ -735,7 +739,13 @@ impl State {
     pub fn softkeys(&self) -> [Softkey; 5] {
         let save = Softkey::new("Save").enabled(self.can_save());
         if self.in_detail {
-            return [Softkey::close(true), Softkey::none(), Softkey::none(), Softkey::none(), save];
+            return [
+                Softkey::close(true),
+                Softkey::none(),
+                Softkey::none(),
+                Softkey::none(),
+                save,
+            ];
         }
         let run_label = match self.step {
             Step::Bus | Step::Probe => "Probe",
@@ -771,7 +781,11 @@ impl State {
                     fit_px(&speed_cell, 66),
                 ])
                 .sub(fit_px(&p.flashrom_arg(self.speed), 300))
-                .tone(if p == self.programmer { Tone::Accent } else { Tone::Fg })
+                .tone(if p == self.programmer {
+                    Tone::Accent
+                } else {
+                    Tone::Fg
+                })
             })
             .collect();
         self.bus_nav.window(&all).to_vec()
@@ -785,7 +799,13 @@ impl State {
                 Kv::new("Status", fit("CHIP DETECTED", val_cols)).tone(Tone::Ok),
                 Kv::new("Vendor", fit(&c.vendor, val_cols)),
                 Kv::new("Chip", fit(&c.display_name(), val_cols)).tone(Tone::Accent),
-                Kv::new("Size", fit(&format!("{} kB ({})", c.size_kb, human_bytes(c.size_bytes())), val_cols)),
+                Kv::new(
+                    "Size",
+                    fit(
+                        &format!("{} kB ({})", c.size_kb, human_bytes(c.size_bytes())),
+                        val_cols,
+                    ),
+                ),
                 Kv::new("Bus", fit(&c.bus, val_cols)),
                 Kv::new("Prog", fit(&self.programmer_arg(), val_cols)).tone(Tone::Dim),
                 Kv::new("Next", fit("Step 3 Dual-Read", val_cols)).tone(Tone::Ok),
@@ -802,8 +822,18 @@ impl State {
                 Kv::new("Prog", fit(&self.programmer_arg(), val_cols)).tone(Tone::Dim),
             ],
             None => vec![
-                Kv::new("Status", fit(if self.busy { "Probing JEDEC ID..." } else { "Ready to probe" }, val_cols))
-                    .tone(if self.busy { Tone::Warn } else { Tone::Dim }),
+                Kv::new(
+                    "Status",
+                    fit(
+                        if self.busy {
+                            "Probing JEDEC ID..."
+                        } else {
+                            "Ready to probe"
+                        },
+                        val_cols,
+                    ),
+                )
+                .tone(if self.busy { Tone::Warn } else { Tone::Dim }),
                 Kv::new("Preset", fit(self.programmer.name(), val_cols)),
                 Kv::new("Arg", fit(&self.programmer_arg(), val_cols)).tone(Tone::Dim),
                 Kv::new("Mode", fit("READ-ONLY (probe only)", val_cols)).tone(Tone::Ok),
@@ -846,17 +876,43 @@ impl State {
                     Kv::new("Verdict", fit(r.verdict(), val_cols)).tone(verdict_tone),
                     Kv::new("Read 1", fit(&r.read1_sha256, val_cols)).tone(Tone::Fg),
                     Kv::new("Read 2", fit(&r.read2_sha256, val_cols)).tone(verdict_tone),
-                    Kv::new("Size", fit(&format!("{} B ({})", r.read1_bytes, human_bytes(r.read1_bytes)), val_cols)),
-                    Kv::new("Chip", fit(&self.chip_info().map(ChipInfo::display_name).unwrap_or_else(|| self.programmer.name().into()), val_cols)),
+                    Kv::new(
+                        "Size",
+                        fit(
+                            &format!("{} B ({})", r.read1_bytes, human_bytes(r.read1_bytes)),
+                            val_cols,
+                        ),
+                    ),
+                    Kv::new(
+                        "Chip",
+                        fit(
+                            &self
+                                .chip_info()
+                                .map(ChipInfo::display_name)
+                                .unwrap_or_else(|| self.programmer.name().into()),
+                            val_cols,
+                        ),
+                    ),
                     Kv::new("Step 4", fit(step4_msg, val_cols)).tone(verdict_tone),
                 ]
             }
             None => vec![
-                Kv::new("Verdict", fit(if self.busy { "Reading flash (2x)..." } else { "Not yet read" }, val_cols))
-                    .tone(if self.busy { Tone::Warn } else { Tone::Dim }),
+                Kv::new(
+                    "Verdict",
+                    fit(
+                        if self.busy {
+                            "Reading flash (2x)..."
+                        } else {
+                            "Not yet read"
+                        },
+                        val_cols,
+                    ),
+                )
+                .tone(if self.busy { Tone::Warn } else { Tone::Dim }),
                 Kv::new("Read 1", fit("--", val_cols)).tone(Tone::Dim),
                 Kv::new("Read 2", fit("--", val_cols)).tone(Tone::Dim),
-                Kv::new("Policy", fit("2 identical reads unlock Step 4", val_cols)).tone(Tone::Accent),
+                Kv::new("Policy", fit("2 identical reads unlock Step 4", val_cols))
+                    .tone(Tone::Accent),
             ],
         }
     }
@@ -925,12 +981,17 @@ impl State {
     pub fn render(&self) -> Screen {
         let (banner, _) = self.banner();
         let body = if self.in_detail {
-            Body::Detail(Detail::windowed(&self.detail_heading, &self.detail_nav, &self.detail_items).key_w(82))
+            Body::Detail(
+                Detail::windowed(&self.detail_heading, &self.detail_nav, &self.detail_items)
+                    .key_w(82),
+            )
         } else {
             match self.step {
                 Step::Bus => {
                     let rows = self.bus_rows();
-                    let mut t = Table::windowed(Self::BUS_COLUMNS, &self.bus_nav, |_| Row::default()).header(banner);
+                    let mut t =
+                        Table::windowed(Self::BUS_COLUMNS, &self.bus_nav, |_| Row::default())
+                            .header(banner);
                     t.rows = rows;
                     Body::Table(t)
                 }
@@ -947,15 +1008,19 @@ impl State {
                     Body::Detail(Detail::windowed(banner, &nav, &all).key_w(82))
                 }
                 Step::Map => {
-                    let empty = self
-                        .binwalk_error
-                        .clone()
-                        .unwrap_or_else(|| if self.busy { "Scanning…".into() } else { "No signatures found".into() });
+                    let empty = self.binwalk_error.clone().unwrap_or_else(|| {
+                        if self.busy {
+                            "Scanning…".into()
+                        } else {
+                            "No signatures found".into()
+                        }
+                    });
                     let rows = self.map_rows();
-                    let mut t = Table::windowed(Self::MAP_COLUMNS, &self.map_nav, |_| Row::default())
-                        .bar(264, 42)
-                        .header(banner)
-                        .empty(empty);
+                    let mut t =
+                        Table::windowed(Self::MAP_COLUMNS, &self.map_nav, |_| Row::default())
+                            .bar(264, 42)
+                            .header(banner)
+                            .empty(empty);
                     t.rows = rows;
                     Body::Table(t)
                 }
@@ -1031,7 +1096,11 @@ fn partition_detail_kvs(p: &PartitionEntry) -> Vec<Kv> {
     let mut out = vec![
         Kv::new("Offset Hex", p.hex_offset.clone()).tone(Tone::Accent),
         Kv::new("Offset Dec", p.offset.to_string()),
-        Kv::new("Size/Gap", format!("{} B ({})", p.size_gap, human_bytes(p.size_gap))).tone(Tone::Ok),
+        Kv::new(
+            "Size/Gap",
+            format!("{} B ({})", p.size_gap, human_bytes(p.size_gap)),
+        )
+        .tone(Tone::Ok),
         Kv::new("Type", fit(&p.kind, 38)).tone(partition_tone(&p.kind)),
     ];
     for (idx, chunk) in wrap_text(&p.description, 38).into_iter().enumerate() {
@@ -1089,23 +1158,35 @@ mod tests {
         let mut st = State::new();
         assert_eq!(st.programmer, ProgrammerPreset::ExtSpi);
         assert_eq!(st.speed, SpiSpeed::Mhz2);
-        assert_eq!(st.programmer_arg(), "linux_spi:dev=/dev/spidev0.1,spispeed=2000");
+        assert_eq!(
+            st.programmer_arg(),
+            "linux_spi:dev=/dev/spidev0.1,spispeed=2000"
+        );
 
         st.on_key(DeckKey::Soft(1)); // 4 MHz
         assert_eq!(st.speed, SpiSpeed::Mhz4);
-        assert_eq!(st.programmer_arg(), "linux_spi:dev=/dev/spidev0.1,spispeed=4000");
+        assert_eq!(
+            st.programmer_arg(),
+            "linux_spi:dev=/dev/spidev0.1,spispeed=4000"
+        );
 
         st.on_key(DeckKey::Soft(1)); // 8 MHz
         assert_eq!(st.speed, SpiSpeed::Mhz8);
         st.on_key(DeckKey::Soft(1)); // 500 kHz
         assert_eq!(st.speed, SpiSpeed::Khz500);
-        assert_eq!(st.programmer_arg(), "linux_spi:dev=/dev/spidev0.1,spispeed=500");
+        assert_eq!(
+            st.programmer_arg(),
+            "linux_spi:dev=/dev/spidev0.1,spispeed=500"
+        );
     }
 
     #[test]
     fn no_preset_uses_the_chip_select_of_the_display() {
         for p in ProgrammerPreset::ALL {
-            assert!(!p.flashrom_arg(SpiSpeed::Mhz2).contains("spidev0.0"), "{p:?}");
+            assert!(
+                !p.flashrom_arg(SpiSpeed::Mhz2).contains("spidev0.0"),
+                "{p:?}"
+            );
         }
     }
 
@@ -1209,7 +1290,10 @@ mod tests {
         let cap_root = std::env::temp_dir().join(format!("cz-spiflash-cap-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&cap_root);
         std::env::set_var("CZ_CAPTURES_DIR", &cap_root);
-        assert_eq!(st.softkeys().map(|k| k.label), ["Back", "Save", "Step", "Detail", "Scan"]);
+        assert_eq!(
+            st.softkeys().map(|k| k.label),
+            ["Back", "Save", "Step", "Detail", "Scan"]
+        );
         st.on_key(DeckKey::Soft(1));
         let saved_dir = st.last_saved.clone().expect("saved dir");
         assert!(saved_dir.join("firmware.bin").exists());
@@ -1219,11 +1303,18 @@ mod tests {
         assert!(json_txt.contains("Squashfs filesystem"));
 
         // [4] and Esc step back, and leave the app from the first step only.
-        for (key, step) in [(DeckKey::Soft(0), Step::DualRead), (DeckKey::Esc, Step::Probe), (DeckKey::Soft(0), Step::Bus)] {
+        for (key, step) in [
+            (DeckKey::Soft(0), Step::DualRead),
+            (DeckKey::Esc, Step::Probe),
+            (DeckKey::Soft(0), Step::Bus),
+        ] {
             assert_eq!(st.on_key(key), Action::None);
             assert_eq!(st.step, step);
         }
-        assert_eq!(st.softkeys().map(|k| k.label), ["Close", "Speed", "Step", "Detail", "Probe"]);
+        assert_eq!(
+            st.softkeys().map(|k| k.label),
+            ["Close", "Speed", "Step", "Detail", "Probe"]
+        );
         assert_eq!(st.on_key(DeckKey::Soft(0)), Action::Quit);
         assert_eq!(st.on_key(DeckKey::Esc), Action::Quit);
 

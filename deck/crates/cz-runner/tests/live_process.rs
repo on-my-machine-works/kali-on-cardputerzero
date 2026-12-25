@@ -40,7 +40,10 @@ fn kill_reaps_whole_group_within_budget() {
     let (tx, rx) = std::sync::mpsc::channel();
     // A tool that forks helpers (like tshark -> dumpcap) and ignores SIGTERM in one of them.
     let job = spawn(
-        Spec::new("sh").args(["-c", "sleep 30 & (trap '' TERM; sleep 30) & echo ready; wait"]),
+        Spec::new("sh").args([
+            "-c",
+            "sleep 30 & (trap '' TERM; sleep 30) & echo ready; wait",
+        ]),
         move |ev| {
             let _ = tx.send(ev);
         },
@@ -74,10 +77,16 @@ fn kill_reaps_whole_group_within_budget() {
 fn dropping_a_job_kills_it() {
     live();
     let (tx, rx) = std::sync::mpsc::channel();
-    let job = spawn(Spec::new("sh").args(["-c", "echo up; exec sleep 30"]), move |ev| {
-        let _ = tx.send(ev);
-    });
-    while !matches!(rx.recv_timeout(Duration::from_secs(5)).unwrap(), Event::Line(_)) {}
+    let job = spawn(
+        Spec::new("sh").args(["-c", "echo up; exec sleep 30"]),
+        move |ev| {
+            let _ = tx.send(ev);
+        },
+    );
+    while !matches!(
+        rx.recv_timeout(Duration::from_secs(5)).unwrap(),
+        Event::Line(_)
+    ) {}
     let pgid = job.pgid().unwrap();
     drop(job);
     assert!(!group_alive(pgid));
@@ -96,7 +105,10 @@ fn ending_a_job_does_not_wait_and_the_next_one_starts_after_it() {
     let mut job = spawn(Spec::new("sh").args(["-c", slow, "sh", &gone]), move |ev| {
         let _ = first.send(ev);
     });
-    while !matches!(rx.recv_timeout(Duration::from_secs(5)).unwrap(), Event::Line(_)) {}
+    while !matches!(
+        rx.recv_timeout(Duration::from_secs(5)).unwrap(),
+        Event::Line(_)
+    ) {}
 
     let start = Instant::now();
     for n in 0..10 {
@@ -108,11 +120,17 @@ fn ending_a_job_does_not_wait_and_the_next_one_starts_after_it() {
         });
     }
     let took = start.elapsed();
-    assert!(took < Duration::from_millis(150), "ten restarts took {took:?}");
+    assert!(
+        took < Duration::from_millis(150),
+        "ten restarts took {took:?}"
+    );
 
     // The job says its number only when the first one is gone.
     let said = |ev| matches!(ev, Event::Line(l) if l == "job 9");
-    while !said(rx.recv_timeout(Duration::from_secs(5)).expect("job 9 came too early")) {}
+    while !said(
+        rx.recv_timeout(Duration::from_secs(5))
+            .expect("job 9 came too early"),
+    ) {}
     drop(job);
     let _ = std::fs::remove_file(gone);
 }
@@ -155,5 +173,8 @@ fn scope_argv_matches_brief() {
         ]
     );
     assert_eq!(s.argv(false), ["nmap", "-sn", "10.0.20.0/24"]);
-    assert_eq!(Spec::new("tshark").args(["-f", "not port 22"]).display(), "tshark -f 'not port 22'");
+    assert_eq!(
+        Spec::new("tshark").args(["-f", "not port 22"]).display(),
+        "tshark -f 'not port 22'"
+    );
 }

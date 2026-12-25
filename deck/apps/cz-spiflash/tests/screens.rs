@@ -34,31 +34,57 @@ fn guided_read_verify_map_flow() {
     assert_eq!(app.inspect(|s| s.step).unwrap(), Step::DualRead);
     save("locked");
     shot::press(w, DeckKey::Soft(1));
-    assert_eq!(app.inspect(|s| s.toast.clone()).unwrap(), "Verify dump first");
+    assert_eq!(
+        app.inspect(|s| s.toast.clone()).unwrap(),
+        "Verify dump first"
+    );
 
     shot::press(w, DeckKey::Left);
     save("unprobed");
     shot::press(w, DeckKey::Soft(4));
-    assert!(shot::pump_until(|| idle() && app.inspect(|s| s.chip_info().is_some()).unwrap(), Duration::from_secs(5)));
+    assert!(shot::pump_until(
+        || idle() && app.inspect(|s| s.chip_info().is_some()).unwrap(),
+        Duration::from_secs(5)
+    ));
     save("probe");
 
     shot::press(w, DeckKey::Enter);
     shot::press(w, DeckKey::Enter);
-    assert!(shot::pump_until(|| idle() && app.inspect(|s| s.dual_read.is_some()).unwrap(), Duration::from_secs(5)));
-    assert!(app.inspect(|s| s.step4_unlocked()).unwrap(), "{:?}", app.inspect(|s| s.dual_read_error.clone()));
+    assert!(shot::pump_until(
+        || idle() && app.inspect(|s| s.dual_read.is_some()).unwrap(),
+        Duration::from_secs(5)
+    ));
+    assert!(
+        app.inspect(|s| s.step4_unlocked()).unwrap(),
+        "{:?}",
+        app.inspect(|s| s.dual_read_error.clone())
+    );
     save("verified");
 
     shot::press(w, DeckKey::Enter);
-    assert!(shot::pump_until(|| idle() && app.inspect(|s| !s.partitions.is_empty()).unwrap(), Duration::from_secs(5)));
+    assert!(shot::pump_until(
+        || idle() && app.inspect(|s| !s.partitions.is_empty()).unwrap(),
+        Duration::from_secs(5)
+    ));
     assert_eq!(app.inspect(|s| s.step).unwrap(), Step::Map);
     save("map");
     shot::press(w, DeckKey::Enter);
     save("detail");
 
     shot::press(w, DeckKey::Soft(4));
-    let saved = std::fs::read_dir(dir.join("captures/firmware")).unwrap().next().unwrap().unwrap().path();
-    assert_eq!(std::fs::metadata(saved.join("firmware.bin")).unwrap().len(), 393_216);
-    assert!(std::fs::read_to_string(saved.join("partition_map.json")).unwrap().contains("Squashfs"));
+    let saved = std::fs::read_dir(dir.join("captures/firmware"))
+        .unwrap()
+        .next()
+        .unwrap()
+        .unwrap()
+        .path();
+    assert_eq!(
+        std::fs::metadata(saved.join("firmware.bin")).unwrap().len(),
+        393_216
+    );
+    assert!(std::fs::read_to_string(saved.join("partition_map.json"))
+        .unwrap()
+        .contains("Squashfs"));
 
     // Out of the detail, then back through the steps.
     for _ in 0..4 {
@@ -96,10 +122,18 @@ fn ext_spi_takes_the_header_and_gives_it_back() {
     };
     let busy = || app.inspect(|s| s.busy).unwrap();
     // The rail and the lock, which go together.
-    let held = || (std::fs::read_to_string(&rail).unwrap() == "1", cz_cap::lock_status().locked);
+    let held = || {
+        (
+            std::fs::read_to_string(&rail).unwrap() == "1",
+            cz_cap::lock_status().locked,
+        )
+    };
     let finish = || assert!(shot::pump_until(|| !busy(), Duration::from_secs(5)));
     let refused = |why: &str| {
-        assert_eq!(app.inspect(|s| s.probe.clone()).unwrap(), Some(ProbeResult::Error(why.into())));
+        assert_eq!(
+            app.inspect(|s| s.probe.clone()).unwrap(),
+            Some(ProbeResult::Error(why.into()))
+        );
         assert!(!busy(), "flashrom did not start");
     };
     shot::press(w, DeckKey::Soft(3));
@@ -127,7 +161,10 @@ fn ext_spi_takes_the_header_and_gives_it_back() {
     shot::press(w, DeckKey::Left);
     shot::press(w, DeckKey::Left);
     shot::press(w, DeckKey::Down);
-    assert!(shot::pump_until(|| app.inspect(|s| s.progress == "read 2/2").unwrap(), Duration::from_secs(5)));
+    assert!(shot::pump_until(
+        || app.inspect(|s| s.progress == "read 2/2").unwrap(),
+        Duration::from_secs(5)
+    ));
     assert_eq!(held(), (true, true));
     finish();
     assert!(app.inspect(|s| s.step4_unlocked()).unwrap());

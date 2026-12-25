@@ -28,9 +28,19 @@ impl ChipInfo {
         let s: String = self
             .name
             .chars()
-            .map(|c| if c.is_ascii_alphanumeric() || c == '.' || c == '-' || c == '_' { c } else { '_' })
+            .map(|c| {
+                if c.is_ascii_alphanumeric() || c == '.' || c == '-' || c == '_' {
+                    c
+                } else {
+                    '_'
+                }
+            })
             .collect();
-        if s.is_empty() { "unknown".into() } else { s }
+        if s.is_empty() {
+            "unknown".into()
+        } else {
+            s
+        }
     }
 
     /// Expected size in bytes.
@@ -223,7 +233,10 @@ mod tests {
     fn parses_probe_none_fixture() {
         let text = read_fixture("spiflash/flashrom_probe_none.txt").expect("fixture");
         let res = parse_probe(&text);
-        assert_eq!(res, ProbeResult::NotFound("No flash chip found: check clip".into()));
+        assert_eq!(
+            res,
+            ProbeResult::NotFound("No flash chip found: check clip".into())
+        );
     }
 
     /// Recorded with a Cap LoRa-1262 on the header.
@@ -231,7 +244,10 @@ mod tests {
     fn a_radio_is_not_a_flash_chip() {
         let text = read_fixture("spiflash/flashrom_probe_unknown.txt").expect("fixture");
         assert!(text.contains("unknown SPI chip"));
-        assert_eq!(parse_probe(&text), ProbeResult::NotFound("Unknown chip: check the clip or Cap".into()));
+        assert_eq!(
+            parse_probe(&text),
+            ProbeResult::NotFound("Unknown chip: check the clip or Cap".into())
+        );
     }
 
     #[test]

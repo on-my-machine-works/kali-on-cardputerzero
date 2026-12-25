@@ -16,8 +16,8 @@ pub mod state;
 pub mod sweep;
 pub mod tcp;
 
-pub use state::{APP, TITLE};
 use state::{Effect, Model, Msg, Preset};
+pub use state::{APP, TITLE};
 
 slint::include_modules!();
 
@@ -47,7 +47,10 @@ pub fn cli(args: &[String]) -> Option<i32> {
                 "Rails  : ext_usb_gpio_fun={:?} ext_5v_out={:?} spidev0.2={}",
                 st.rails.ext_usb_gpio_fun, st.rails.ext_5v_out, st.spi0_nfc_present
             );
-            println!("Tools  : 433={} power={} tcp={}", st.tools.rtl_433, st.tools.rtl_power, st.tools.rtl_tcp);
+            println!(
+                "Tools  : 433={} power={} tcp={}",
+                st.tools.rtl_433, st.tools.rtl_power, st.tools.rtl_tcp
+            );
         }
         return Some(0);
     }
@@ -104,17 +107,20 @@ impl Inner {
         self.stop_job();
         let gen = JOB_GEN.load(Ordering::Acquire);
         let throttle = match preset {
-            Preset::Ism | Preset::Sweep => Some(Throttle::new(cz_runner::throttle::UI_HZ, move |batch: Vec<String>| {
-                if JOB_GEN.load(Ordering::Acquire) != gen {
-                    return;
-                }
-                let msg = match preset {
-                    Preset::Ism => Msg::IsmBatch(batch),
-                    Preset::Sweep => Msg::SweepBatch(batch),
-                    Preset::Tcp => return,
-                };
-                post_if_gen(gen, msg);
-            })),
+            Preset::Ism | Preset::Sweep => Some(Throttle::new(
+                cz_runner::throttle::UI_HZ,
+                move |batch: Vec<String>| {
+                    if JOB_GEN.load(Ordering::Acquire) != gen {
+                        return;
+                    }
+                    let msg = match preset {
+                        Preset::Ism => Msg::IsmBatch(batch),
+                        Preset::Sweep => Msg::SweepBatch(batch),
+                        Preset::Tcp => return,
+                    };
+                    post_if_gen(gen, msg);
+                },
+            )),
             Preset::Tcp => None,
         };
         // Only one program at a time can have the receiver.
@@ -369,7 +375,11 @@ pub fn run() -> Result<(), slint::PlatformError> {
     cz_kit::shutdown::on_exit(cz_runner::shutdown);
     let app = App::new()?;
     let t = slint::Timer::default();
-    t.start(slint::TimerMode::Repeated, Duration::from_secs(1), App::tick);
+    t.start(
+        slint::TimerMode::Repeated,
+        Duration::from_secs(1),
+        App::tick,
+    );
     app.ui.run()?;
     cz_runner::shutdown();
     cz_kit::shutdown::cleanup();

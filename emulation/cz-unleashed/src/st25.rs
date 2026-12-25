@@ -87,8 +87,8 @@ const OP_EN_FD_MASK: u8 = 0x03;
 const OP_EN_FD_CA: u8 = 0x01;
 const OP_EN_FD_AUTO: u8 = 0x03;
 const MODE_TARGET_A: u8 = 0x88; // target, NFC-A (om0)
-// fdel 5 (the firmware's), no AP2P, no 212/424 kbit/s; bit 0: no automatic
-// anticollision (set once active, as the firmware does)
+                                // fdel 5 (the firmware's), no AP2P, no 212/424 kbit/s; bit 0: no automatic
+                                // anticollision (set once active, as the firmware does)
 const PT_LISTEN: u8 = 0x5C;
 const PT_D_106_AC_A: u8 = 0x01;
 const AUX_NFC_ID_MASK: u8 = 0x30;
@@ -190,7 +190,10 @@ impl St25 {
             thread::sleep(Duration::from_millis(20));
         }
         if c.identity & 0xF8 != 0x28 {
-            return Err(io::Error::new(io::ErrorKind::NotFound, "no ST25R3916 answers"));
+            return Err(io::Error::new(
+                io::ErrorKind::NotFound,
+                "no ST25R3916 answers",
+            ));
         }
         c.irq = GpioLine::request(GPIO_NFC_IRQ, LineMode::InputRising, "cz-cap-nfc-irq").ok();
         Ok(c)
@@ -291,8 +294,8 @@ impl St25 {
         thread::sleep(Duration::from_millis(2));
         self.cmd(CMD_SET_DEFAULT);
         self.xfer(&mut [CMD_TEST_ACCESS, 0x04, 0x10]); // errata: right after Set Default
-        // IO_CONF2: MISO pull-downs selected and deselected (the CardputerZero's
-        // translated bus needs both), VDD from +5 V (sup3V = 0)
+                                                       // IO_CONF2: MISO pull-downs selected and deselected (the CardputerZero's
+                                                       // translated bus needs both), VDD from +5 V (sup3V = 0)
         self.wr_n(REG_IO_CONF1, &[0x07, 0x24 | 0x08 | 0x10]);
         self.wr(REG_TX_DRIVER, 0xD0);
         self.wr_b(REGB_RES_AM_MOD, 0x80);
@@ -347,7 +350,11 @@ impl St25 {
     /// needs to power up. False if another field is there, or it failed.
     pub fn field_on(&mut self) -> bool {
         self.cmd(CMD_STOP_ALL);
-        self.modify(REG_OP_CONTROL, OP_EN_FD_CA, OP_TX_EN | OP_RX_EN | OP_WU | OP_EN_FD_MASK);
+        self.modify(
+            REG_OP_CONTROL,
+            OP_EN_FD_CA,
+            OP_TX_EN | OP_RX_EN | OP_WU | OP_EN_FD_MASK,
+        );
         self.wr_b(REGB_FIELD_ON_GT, 33); // 75 us + 33 x 151 us
         self.clear_irqs();
         self.cmd(CMD_INITIAL_FIELD_ON);
@@ -378,7 +385,12 @@ impl St25 {
     /// One frame as bits on the air (`air`, LSB first, a parity bit after each
     /// full byte, the CRC in it), and the card's answer the same way: None if
     /// none came within `nrt_us` of the end of transmission.
-    pub fn transceive_raw(&mut self, air: &[u8], nbits: usize, nrt_us: u64) -> Option<(Vec<u8>, usize)> {
+    pub fn transceive_raw(
+        &mut self,
+        air: &[u8],
+        nbits: usize,
+        nrt_us: u64,
+    ) -> Option<(Vec<u8>, usize)> {
         if nbits == 0 || nbits > 512 * 8 || air.len() < nbits.div_ceil(8) {
             return None;
         }
@@ -426,7 +438,11 @@ impl St25 {
         rd[0] = OP_FIFO_READ;
         self.xfer(&mut rd);
         rd.remove(0);
-        let bits = if last_bits == 0 { bytes * 8 } else { (bytes - 1) * 8 + last_bits };
+        let bits = if last_bits == 0 {
+            bytes * 8
+        } else {
+            (bytes - 1) * 8 + last_bits
+        };
         self.last.fetch_us = t2.elapsed().as_micros() as u64;
         Some((rd, bits))
     }
@@ -502,7 +518,11 @@ impl St25 {
         self.modify(REG_AUX, 0, AUX_NO_CRC_RX);
         self.modify(REG_PASSIVE_TARGET, 0, PT_D_106_AC_A);
         self.cmd(CMD_STOP_ALL);
-        self.cmd(if sleep { CMD_GOTO_SLEEP } else { CMD_GOTO_SENSE });
+        self.cmd(if sleep {
+            CMD_GOTO_SLEEP
+        } else {
+            CMD_GOTO_SENSE
+        });
     }
 
     /// Selected (WU_A): every frame now goes to the FIFO, and answers go
@@ -526,7 +546,11 @@ impl St25 {
         rd[0] = OP_FIFO_READ;
         self.xfer(&mut rd);
         rd.remove(0);
-        let bits = if last_bits == 0 { bytes * 8 } else { (bytes - 1) * 8 + last_bits };
+        let bits = if last_bits == 0 {
+            bytes * 8
+        } else {
+            (bytes - 1) * 8 + last_bits
+        };
         Some((rd, bits))
     }
 

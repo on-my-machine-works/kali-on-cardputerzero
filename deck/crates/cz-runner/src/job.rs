@@ -143,7 +143,10 @@ impl Spec {
 
 /// Quote one word for display.
 pub fn shell_quote(s: &str) -> String {
-    if !s.is_empty() && s.chars().all(|c| c.is_ascii_alphanumeric() || "-_./:=,@%+".contains(c)) {
+    if !s.is_empty()
+        && s.chars()
+            .all(|c| c.is_ascii_alphanumeric() || "-_./:=,@%+".contains(c))
+    {
         s.to_string()
     } else {
         format!("'{}'", s.replace('\'', "'\\''"))
@@ -199,7 +202,12 @@ fn remove_path(p: &PathBuf) {
 pub fn running_pgids() -> Vec<i32> {
     registry()
         .lock()
-        .map(|r| r.values().map(|e| e.pgid.load(Ordering::SeqCst)).filter(|&p| p > 0).collect())
+        .map(|r| {
+            r.values()
+                .map(|e| e.pgid.load(Ordering::SeqCst))
+                .filter(|&p| p > 0)
+                .collect()
+        })
         .unwrap_or_default()
 }
 
@@ -234,14 +242,25 @@ fn reap_groups(pgids: &[i32], budget: Duration) {
 pub fn shutdown() {
     let entries: Vec<(Arc<AtomicI32>, Arc<AtomicBool>)> = registry()
         .lock()
-        .map(|r| r.values().map(|e| (e.pgid.clone(), e.cancel.clone())).collect())
+        .map(|r| {
+            r.values()
+                .map(|e| (e.pgid.clone(), e.cancel.clone()))
+                .collect()
+        })
         .unwrap_or_default();
     for (_, c) in &entries {
         c.store(true, Ordering::SeqCst);
     }
-    let pgids: Vec<i32> = entries.iter().map(|(p, _)| p.load(Ordering::SeqCst)).filter(|&p| p > 0).collect();
+    let pgids: Vec<i32> = entries
+        .iter()
+        .map(|(p, _)| p.load(Ordering::SeqCst))
+        .filter(|&p| p > 0)
+        .collect();
     reap_groups(&pgids, KILL_BUDGET);
-    let paths: Vec<PathBuf> = temps().lock().map(|mut t| std::mem::take(&mut *t)).unwrap_or_default();
+    let paths: Vec<PathBuf> = temps()
+        .lock()
+        .map(|mut t| std::mem::take(&mut *t))
+        .unwrap_or_default();
     for p in &paths {
         remove_path(p);
     }
@@ -348,17 +367,33 @@ async fn scope_available() -> bool {
     let ok = match std::env::var("CZ_RUNNER_SCOPE").ok().as_deref() {
         Some("0") | Some("off") | Some("no") => false,
         Some("1") | Some("on") | Some("yes") => true,
-        _ => match (user_runtime_dir(), std::path::Path::new("/run/systemd/system").exists()) {
+        _ => match (
+            user_runtime_dir(),
+            std::path::Path::new("/run/systemd/system").exists(),
+        ) {
             (Some(rt), true) => {
                 let mut probe = Command::new("systemd-run");
                 probe
-                    .args(["--user", "--scope", "--quiet", "--collect", "-p", "MemoryMax=96M", "--", "true"])
+                    .args([
+                        "--user",
+                        "--scope",
+                        "--quiet",
+                        "--collect",
+                        "-p",
+                        "MemoryMax=96M",
+                        "--",
+                        "true",
+                    ])
                     .env("XDG_RUNTIME_DIR", &rt)
                     .stdin(Stdio::null())
                     .stdout(Stdio::null())
                     .stderr(Stdio::null());
-                if std::env::var_os("DBUS_SESSION_BUS_ADDRESS").is_none() && rt.join("bus").exists() {
-                    probe.env("DBUS_SESSION_BUS_ADDRESS", format!("unix:path={}/bus", rt.display()));
+                if std::env::var_os("DBUS_SESSION_BUS_ADDRESS").is_none() && rt.join("bus").exists()
+                {
+                    probe.env(
+                        "DBUS_SESSION_BUS_ADDRESS",
+                        format!("unix:path={}/bus", rt.display()),
+                    );
                 }
                 tokio::time::timeout(Duration::from_secs(3), probe.status())
                     .await
@@ -382,9 +417,21 @@ pub fn spawn(spec: Spec, on_event: impl FnMut(Event) + Send + 'static) -> Job {
     let cancel = Arc::new(AtomicBool::new(false));
     let done = Arc::new(AtomicBool::new(false));
     if let Ok(mut r) = registry().lock() {
-        r.insert(id, Entry { pgid: pgid.clone(), cancel: cancel.clone() });
+        r.insert(
+            id,
+            Entry {
+                pgid: pgid.clone(),
+                cancel: cancel.clone(),
+            },
+        );
     }
-    let job = Job { id, pgid: pgid.clone(), cancel: cancel.clone(), done: done.clone(), command: spec.display() };
+    let job = Job {
+        id,
+        pgid: pgid.clone(),
+        cancel: cancel.clone(),
+        done: done.clone(),
+        command: spec.display(),
+    };
     crate::rt::spawn(run(spec, on_event, pgid, cancel, done, id));
     job
 }
@@ -417,20 +464,34 @@ async fn run(
     on_event(Event::Exit(code));
 }
 
-async fn replay(spec: &Spec, dir: &std::path::Path, on_event: &mut (impl FnMut(Event) + Send), cancel: &AtomicBool) -> Option<i32> {
+async fn replay(
+    spec: &Spec,
+    dir: &std::path::Path,
+    on_event: &mut (impl FnMut(Event) + Send),
+    cancel: &AtomicBool,
+) -> Option<i32> {
     let Some(name) = &spec.fixture else {
-        on_event(Event::Stderr(format!("cz-runner: no fixture for `{}` in fixture mode", spec.display())));
+        on_event(Event::Stderr(format!(
+            "cz-runner: no fixture for `{}` in fixture mode",
+            spec.display()
+        )));
         return Some(127);
     };
     let path = dir.join(name);
     let text = match tokio::fs::read_to_string(&path).await {
         Ok(t) => t,
         Err(e) => {
-            on_event(Event::Stderr(format!("cz-runner: fixture {}: {e}", path.display())));
+            on_event(Event::Stderr(format!(
+                "cz-runner: fixture {}: {e}",
+                path.display()
+            )));
             return Some(127);
         }
     };
-    on_event(Event::Started { pid: None, scoped: false });
+    on_event(Event::Started {
+        pid: None,
+        scoped: false,
+    });
     let pace = spec.fixture_pace.unwrap_or_else(fixture::default_pace);
     for line in text.lines() {
         if cancel.load(Ordering::SeqCst) {
@@ -466,7 +527,10 @@ async fn execute(
         if let Some(rt) = user_runtime_dir() {
             cmd.env("XDG_RUNTIME_DIR", &rt);
             if std::env::var_os("DBUS_SESSION_BUS_ADDRESS").is_none() && rt.join("bus").exists() {
-                cmd.env("DBUS_SESSION_BUS_ADDRESS", format!("unix:path={}/bus", rt.display()));
+                cmd.env(
+                    "DBUS_SESSION_BUS_ADDRESS",
+                    format!("unix:path={}/bus", rt.display()),
+                );
             }
         }
     }
@@ -481,8 +545,17 @@ async fn execute(
             // Die with the UI even if it is SIGKILLed, bias kernel/earlyoom
             // toward reaping runaway CLI workers before czctl or the GUI, and
             // start with a clean signal mask.
-            libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGTERM as libc::c_ulong, 0, 0, 0);
-            let oom_fd = libc::open(c"/proc/self/oom_score_adj".as_ptr(), libc::O_WRONLY | libc::O_CLOEXEC);
+            libc::prctl(
+                libc::PR_SET_PDEATHSIG,
+                libc::SIGTERM as libc::c_ulong,
+                0,
+                0,
+                0,
+            );
+            let oom_fd = libc::open(
+                c"/proc/self/oom_score_adj".as_ptr(),
+                libc::O_WRONLY | libc::O_CLOEXEC,
+            );
             if oom_fd >= 0 {
                 let _ = libc::write(oom_fd, b"500".as_ptr().cast(), 3);
                 libc::close(oom_fd);
@@ -597,7 +670,9 @@ pub fn collect_blocking(spec: Spec, timeout: Duration) -> io::Result<Collected> 
     let job = collect(spec, move |c| {
         let _ = tx.send(c);
     });
-    let r = rx.recv_timeout(timeout).map_err(|_| io::Error::new(io::ErrorKind::TimedOut, "cz-runner: timeout"));
+    let r = rx
+        .recv_timeout(timeout)
+        .map_err(|_| io::Error::new(io::ErrorKind::TimedOut, "cz-runner: timeout"));
     drop(job);
     r
 }
