@@ -298,6 +298,7 @@ mkdir -p "$PAYLOAD/usr/lib/modules/$OTA_KERNEL_ABI/extra" "$PAYLOAD/etc/modprobe
 install -m 644 "$KMOD_DIR/$OTA_KERNEL_ABI/"*.ko "$PAYLOAD/usr/lib/modules/$OTA_KERNEL_ABI/extra/"
 rm -f "$PAYLOAD/usr/lib/modules/$OTA_KERNEL_ABI/extra/powerfail_suo.ko"
 install -m 644 "$KMOD_DIR/udev/"*.rules "$PAYLOAD/etc/udev/rules.d/"
+install -D -m 644 "$KMOD_DIR/cardputerzero,st7789v_lcd.bin" "$PAYLOAD/usr/lib/firmware/cardputerzero,st7789v_lcd.bin"
 install -m 644 "$REPO_ROOT/overlays/rootfs/etc/modprobe.d/cz-battery.conf" "$PAYLOAD/etc/modprobe.d/cz-battery.conf"
 
 # Stage prebuilt powerfail_suo.ko (when built earlier in the release pipeline) & 150 ms DT overlay

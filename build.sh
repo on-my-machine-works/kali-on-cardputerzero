@@ -629,9 +629,17 @@ stage_drivers() {
         fi
     fi
 
-    # Export the drivers, their keyboard rules & the 150 ms DT overlay for build-ota-bundle.sh
+    # The LCD pulses GPIO5 for each frame after this command (TEON, 1 parameter). The driver sends
+    # the file at boot and at each LCD reset, and `cz-cap check-lcd` looks for the pulses.
+    local lcd_init="$MNT_ROOT/usr/lib/firmware/cardputerzero,st7789v_lcd.bin"
+    if [[ "$(tail -c 3 "$lcd_init" | od -An -tx1 | tr -d ' ')" != 350100 ]]; then
+        printf '\x35\x01\x00' >> "$lcd_init"
+    fi
+
+    # Export the drivers, their keyboard rules, the LCD init file & the 150 ms DT overlay for build-ota-bundle.sh
     rm -rf "$WORK_DIR/prebuilt-kmod"
     mkdir -p "$WORK_DIR/prebuilt-kmod/$KVER" "$WORK_DIR/prebuilt-kmod/udev"
+    cp -f "$lcd_init" "$WORK_DIR/prebuilt-kmod/"
     cp -f "$MNT_ROOT/usr/lib/modules/$KVER/extra/"*.ko "$WORK_DIR/prebuilt-kmod/$KVER/"
     cp -f "$MNT_ROOT/etc/udev/rules.d/"99-cardputer*-keyboard.rules "$WORK_DIR/prebuilt-kmod/udev/"
     # For the driver source archive in the release
@@ -1796,7 +1804,7 @@ CHROOT
         vcheck "[[ -f '$MNT_ROOT/usr/lib/modules/$KVER/extra/$m.ko' ]]" "Missing CZ module: $m.ko"
     done
     vcheck "grep -q 'extra/panel-mipi-dbi-m.ko' '$MNT_ROOT/usr/lib/modules/$KVER/modules.dep'" "depmod missing CZ extra modules"
-    vcheck "[[ -f '$MNT_ROOT/usr/lib/firmware/cardputerzero,st7789v_lcd.bin' ]]" "Missing ST7789v3 panel init firmware"
+    vcheck "[[ \"\$(tail -c 3 '$MNT_ROOT/usr/lib/firmware/cardputerzero,st7789v_lcd.bin' | od -An -tx1 | tr -d ' ')\" == 350100 ]]" "ST7789v3 panel init firmware missing, or without TEON for cz-cap check-lcd"
     vcheck "[[ -f '$MNT_ROOT/usr/lib/firmware/bmi270-init-data.fw' ]]" "Missing BMI270 IMU firmware"
     vcheck "[[ -x '$MNT_ROOT/usr/sbin/fb_load' ]]" "Missing fb_load splash binary"
     vcheck "[[ -x '$MNT_ROOT/usr/local/bin/pigpiod' ]]" "Missing pigpiod GPIO PWM daemon"
