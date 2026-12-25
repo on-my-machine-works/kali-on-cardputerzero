@@ -246,9 +246,13 @@ for s in cz-kali-menu cz-kali-pkgs cz-usb-gadget cz-flipper-gadget cz-badusb \
          cz-ui-mode cz-hw-status cz-hdmi-hotplug cz-desktop-session cz-desktop-ctl \
          cz-desktop-bar cz-desktop-deps cz-tiling-tutorial gen-kali-wallpaper.py \
          cz-stealth cz-share cz-tunnel px cz-ota cz-cap-uart cz-ov cz-term80 cz-keyboard-layout cz-browser cz-pkg \
-         cz-camera cz-session cz-nfc-cli cz-harden cz-vault; do
+         cz-camera cz-session cz-nfc-cli cz-board cz-harden cz-vault; do
     install -m 755 "$REPO_ROOT/scripts/$s" "$PAYLOAD/usr/bin/$s"
     ln -sfn "../../bin/$s" "$PAYLOAD/usr/local/bin/$s"
+done
+install -d -m 755 "$PAYLOAD/usr/share/czctl/board"
+for s in cz-v3-keys cz-v3-board cz-v3-headphones; do
+    dtc -@ -q -I dts -O dtb -o "$PAYLOAD/usr/share/czctl/board/$s.dtbo" "$REPO_ROOT/overlays/boot/$s.dts"
 done
 install -m 755 "$REPO_ROOT/scripts/gpspipe" "$PAYLOAD/usr/local/bin/gpspipe"
 install -m 755 "$REPO_ROOT/scripts/bench-cma-stress.sh" "$PAYLOAD/usr/local/bin/bench-cma-stress.sh"
@@ -632,6 +636,8 @@ ln -sfn /etc/systemd/system/czctl.service /etc/systemd/system/flipctl.service
     ln -sfn /etc/systemd/system/cz-stealth.service /etc/systemd/system/multi-user.target.wants/cz-stealth.service
 [[ -f /etc/systemd/system/cz-ui-ensure.service ]] && \
     ln -sfn /etc/systemd/system/cz-ui-ensure.service /etc/systemd/system/multi-user.target.wants/cz-ui-ensure.service
+[[ -f /etc/systemd/system/cz-board.service ]] && \
+    ln -sfn /etc/systemd/system/cz-board.service /etc/systemd/system/multi-user.target.wants/cz-board.service
 if [[ -f /etc/systemd/system/cz-vault-shutdown.service ]]; then
     install -d -m 755 /etc/systemd/system/shutdown.target.wants
     ln -sfn /etc/systemd/system/cz-vault-shutdown.service /etc/systemd/system/shutdown.target.wants/cz-vault-shutdown.service
@@ -784,6 +790,7 @@ for _bcfg in /boot/firmware/config.txt /boot/firmware/config.kali.txt /boot/firm
         fi
     done
 done
+[[ -x /usr/bin/cz-board ]] && { /usr/bin/cz-board apply || true; }
 if [[ -f "$_kali_boot/cmdline.txt" && -w "$_kali_boot/cmdline.txt" ]]; then
     _cmd_line="$(tr -d '\r\n' < "$_kali_boot/cmdline.txt")"
     _cmd_changed=0
@@ -882,6 +889,7 @@ install -m 644 "$REPO_ROOT/overlays/systemd/cz-desktop-deps.service" "$PAYLOAD/e
 install -m 644 "$REPO_ROOT/overlays/systemd/cz-hdmi-hotplug.service" "$PAYLOAD/etc/systemd/system/cz-hdmi-hotplug.service"
 install -m 644 "$REPO_ROOT/overlays/systemd/cz-stealth.service" "$PAYLOAD/etc/systemd/system/cz-stealth.service"
 install -m 644 "$REPO_ROOT/overlays/systemd/cz-zcompdump.service" "$PAYLOAD/etc/systemd/system/cz-zcompdump.service"
+install -m 644 "$REPO_ROOT/overlays/systemd/cz-board.service" "$PAYLOAD/etc/systemd/system/cz-board.service"
 install -m 644 "$REPO_ROOT/overlays/systemd/cz-ui-ensure.service" "$PAYLOAD/etc/systemd/system/cz-ui-ensure.service"
 install -m 644 "$REPO_ROOT/overlays/systemd/cz-vault-shutdown.service" "$PAYLOAD/etc/systemd/system/cz-vault-shutdown.service"
 install -m 644 "$REPO_ROOT/overlays/systemd/cz-tunnel-ssh@.service" "$PAYLOAD/etc/systemd/system/cz-tunnel-ssh@.service"

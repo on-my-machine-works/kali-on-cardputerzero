@@ -1292,9 +1292,14 @@ stage_launcher() {
              cz-hdmi-hotplug cz-desktop-session cz-desktop-ctl cz-desktop-bar \
              cz-desktop-deps cz-tiling-tutorial gen-kali-wallpaper.py \
              cz-stealth cz-share cz-tunnel px cz-ota cz-cap-uart cz-kali-menu cz-kali-pkgs cz-ov cz-term80 cz-browser cz-pkg \
-             cz-keyboard-layout cz-camera cz-session cz-nfc-cli cz-harden cz-vault; do
+             cz-keyboard-layout cz-camera cz-session cz-nfc-cli cz-board cz-harden cz-vault; do
         install -m 755 "$SCRIPT_DIR/scripts/$s" "$MNT_ROOT/usr/bin/$s"
         ln -sfn "../../bin/$s" "$MNT_ROOT/usr/local/bin/$s"
+    done
+    # cz-board copies these to the boot partition of a V0.3 board
+    install -d -m 755 "$MNT_ROOT/usr/share/czctl/board"
+    for s in cz-v3-keys cz-v3-board cz-v3-headphones; do
+        dtc -@ -q -I dts -O dtb -o "$MNT_ROOT/usr/share/czctl/board/$s.dtbo" "$SCRIPT_DIR/overlays/boot/$s.dts"
     done
     install -m 755 "$SCRIPT_DIR/scripts/gpspipe" "$MNT_ROOT/usr/local/bin/gpspipe"
     install -m 755 "$SCRIPT_DIR/scripts/bench-cma-stress.sh" "$MNT_ROOT/usr/local/bin/bench-cma-stress.sh"
@@ -1374,6 +1379,7 @@ CHROOT
     install -m 644 "$SCRIPT_DIR/overlays/systemd/cz-desktop-deps.service" "$MNT_ROOT/etc/systemd/system/cz-desktop-deps.service"
     install -m 644 "$SCRIPT_DIR/overlays/systemd/cz-stealth.service" "$MNT_ROOT/etc/systemd/system/cz-stealth.service"
     install -m 644 "$SCRIPT_DIR/overlays/systemd/cz-zcompdump.service" "$MNT_ROOT/etc/systemd/system/cz-zcompdump.service"
+    install -m 644 "$SCRIPT_DIR/overlays/systemd/cz-board.service" "$MNT_ROOT/etc/systemd/system/cz-board.service"
     install -m 644 "$SCRIPT_DIR/overlays/systemd/cz-ui-ensure.service" "$MNT_ROOT/etc/systemd/system/cz-ui-ensure.service"
     install -m 644 "$SCRIPT_DIR/overlays/systemd/cz-vault-shutdown.service" "$MNT_ROOT/etc/systemd/system/cz-vault-shutdown.service"
     install -m 644 "$SCRIPT_DIR/overlays/systemd/cz-splash.service" "$MNT_ROOT/etc/systemd/system/cz-splash.service"
@@ -1392,6 +1398,7 @@ CHROOT
     ln -sfn /etc/systemd/system/cz-desktop-deps.service "$MNT_ROOT/etc/systemd/system/multi-user.target.wants/cz-desktop-deps.service"
     ln -sfn /etc/systemd/system/cz-stealth.service "$MNT_ROOT/etc/systemd/system/multi-user.target.wants/cz-stealth.service"
     ln -sfn /etc/systemd/system/cz-ui-ensure.service "$MNT_ROOT/etc/systemd/system/multi-user.target.wants/cz-ui-ensure.service"
+    ln -sfn /etc/systemd/system/cz-board.service "$MNT_ROOT/etc/systemd/system/multi-user.target.wants/cz-board.service"
     install -d -m 755 "$MNT_ROOT/etc/systemd/system/shutdown.target.wants"
     ln -sfn /etc/systemd/system/cz-vault-shutdown.service "$MNT_ROOT/etc/systemd/system/shutdown.target.wants/cz-vault-shutdown.service"
     install -m 644 "$SCRIPT_DIR/overlays/defaults/cz-stealth" "$MNT_ROOT/etc/default/cz-stealth"
@@ -1929,9 +1936,11 @@ CHROOT
     vcheck "dpkg_installed rtl-sdr && dpkg_installed rtl-433 && dpkg_installed microsocks && ! compgen -G '$MNT_ROOT/etc/systemd/system/*.target.wants/rtl*' >/dev/null" "Missing rtl-sdr, rtl-433, or microsocks package, or unexpected boot-enabled rtl* daemon"
     vcheck "dpkg_installed wireguard-tools && dpkg_installed proxychains4 && dpkg_installed nftables && dpkg_installed redsocks && ! compgen -G '$MNT_ROOT/etc/systemd/system/*.target.wants/cz-tunnel*' >/dev/null && [[ ! -e '$MNT_ROOT/etc/systemd/system/multi-user.target.wants/redsocks.service' ]]" "Missing cz-tunnel base APT packages or unexpected boot-enabled tunnel/redsocks daemon"
     vcheck "[[ -f '$MNT_ROOT/etc/tmpfiles.d/cz-nfc.conf' && -f '$MNT_ROOT/etc/nfc/devices.d/cardputerzero-cap.conf' ]]" "Missing cz-nfc tmpfiles or libnfc devices.d config"
-    for kbin in cz-deck cz-probe cz-radio cz-cap cz-nfc-cli cz-wardrive-mon cz-timesync cz-mesh-pipe cz-term cz-ov cz-unleashed cz-jack-guard cz-kali-menu cz-kali-pkgs cz-usb-gadget cz-flipper-gadget cz-badusb cz-ui-mode cz-hw-status cz-hdmi-hotplug cz-desktop-session cz-desktop-ctl cz-desktop-bar cz-desktop-deps cz-tiling-tutorial gen-kali-wallpaper.py cz-stealth cz-share cz-tunnel px cz-ota cz-cap-uart cz-keyboard-layout cz-browser cz-pkg cz-harden cz-vault cz-session cz-camera cz-camera-engine monstart monstop; do
+    for kbin in cz-deck cz-probe cz-radio cz-cap cz-nfc-cli cz-wardrive-mon cz-timesync cz-mesh-pipe cz-term cz-ov cz-unleashed cz-jack-guard cz-kali-menu cz-kali-pkgs cz-usb-gadget cz-flipper-gadget cz-badusb cz-ui-mode cz-hw-status cz-hdmi-hotplug cz-desktop-session cz-desktop-ctl cz-desktop-bar cz-desktop-deps cz-tiling-tutorial gen-kali-wallpaper.py cz-stealth cz-share cz-tunnel px cz-ota cz-cap-uart cz-board cz-keyboard-layout cz-browser cz-pkg cz-harden cz-vault cz-session cz-camera cz-camera-engine monstart monstop; do
         vcheck "[[ -x '$MNT_ROOT/usr/bin/$kbin' && -x '$MNT_ROOT/usr/local/bin/$kbin' ]]" "Missing helper binary/script: /usr/bin/$kbin"
     done
+    vcheck "[[ -s '$MNT_ROOT/usr/share/czctl/board/cz-v3-keys.dtbo' && -s '$MNT_ROOT/usr/share/czctl/board/cz-v3-board.dtbo' && -s '$MNT_ROOT/usr/share/czctl/board/cz-v3-headphones.dtbo' && -L '$MNT_ROOT/etc/systemd/system/multi-user.target.wants/cz-board.service' && -f '$MNT_ROOT/etc/systemd/system/cz-board.service' ]]" "Missing cz-board.service or the V0.3 overlays in /usr/share/czctl/board"
+    vcheck "compgen -G '$MNT_ROOT/usr/lib/modules/*/kernel/sound/soc/codecs/snd-soc-tpa6130a2.ko*' >/dev/null" "Missing the V0.3 headphone amplifier driver (snd-soc-tpa6130a2)"
     vcheck "[[ -x '$MNT_ROOT/usr/local/bin/bench-cma-stress.sh' ]]" "Missing CMA stress diagnostic helper: /usr/local/bin/bench-cma-stress.sh"
     vcheck "[[ -x '$MNT_ROOT/usr/bin/cz-session' && \"\$(stat -c '%a' '$MNT_ROOT/usr/bin/cz-session')\" == '755' ]]" "/usr/bin/cz-session missing or not mode 0755"
     for leg_dt in kali-wifi.desktop kali-term80.desktop kali-zsh.desktop kali-menu.desktop kali-btop.desktop kali-lanscan.desktop kali-pktsniff.desktop kali-usbgadget.desktop kali-pkgs.desktop; do

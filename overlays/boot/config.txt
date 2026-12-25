@@ -66,7 +66,7 @@ dtoverlay=dwc2
 #   - Epson RX8130CE RTC (0x32), Power-fail Shutdown (GPIO6), GPIO Forwarder (SPI0 CS2)
 #   - M5IOE1 5V Grove/Ext power switches & USB/Grove muxes
 dtoverlay=cardputerzero-v5-overlay
-# (For early prototype v3 boards only, swap v5 above for cardputerzero-v3-overlay + bq27220_v3)
+# On a pre-release V0.3 board, cz-board adds cz-v3-* overlays below the bq27220 line
 dtoverlay=bq27220_v5
 dtoverlay=bmi270_bmm150_overlay
 

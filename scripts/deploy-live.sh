@@ -150,9 +150,13 @@ find "$TMP_BUNDLE/rootfs-overlay" \( -name '__pycache__' -o -name '*.pyc' \) -pr
 "$REPO_ROOT/scripts/install-notices.sh" "$TMP_BUNDLE/rootfs-overlay/usr/share/doc/czctl"
 cp -a "$REPO_ROOT/overlays/defaults" "$TMP_BUNDLE/defaults-overlay"
 cp -a "$REPO_ROOT/overlays/etc/sudoers.d/czctl-helpers" "$TMP_BUNDLE/etc/sudoers.d/czctl-helpers"
-for s in cz-kali-menu cz-kali-pkgs cz-usb-gadget cz-flipper-gadget cz-badusb cz-ui-mode cz-hw-status cz-hdmi-hotplug cz-desktop-session cz-desktop-ctl cz-desktop-bar cz-desktop-deps cz-tiling-tutorial gen-kali-wallpaper.py cz-stealth cz-share cz-tunnel px cz-ota cz-cap-uart monstart monstop cz-ov cz-term80 cz-keyboard-layout cz-browser cz-pkg cz-camera cz-session cz-nfc-cli cz-harden cz-vault; do
+for s in cz-kali-menu cz-kali-pkgs cz-usb-gadget cz-flipper-gadget cz-badusb cz-ui-mode cz-hw-status cz-hdmi-hotplug cz-desktop-session cz-desktop-ctl cz-desktop-bar cz-desktop-deps cz-tiling-tutorial gen-kali-wallpaper.py cz-stealth cz-share cz-tunnel px cz-ota cz-cap-uart monstart monstop cz-ov cz-term80 cz-keyboard-layout cz-browser cz-pkg cz-camera cz-session cz-nfc-cli cz-board cz-harden cz-vault; do
     cp -a "$REPO_ROOT/scripts/$s" "$TMP_BUNDLE/usr/bin/$s"
     ln -sfn "../../bin/$s" "$TMP_BUNDLE/usr/local/bin/$s"
+done
+mkdir -p "$TMP_BUNDLE/usr/share/czctl/board"
+for s in cz-v3-keys cz-v3-board cz-v3-headphones; do
+    dtc -@ -q -I dts -O dtb -o "$TMP_BUNDLE/usr/share/czctl/board/$s.dtbo" "$REPO_ROOT/overlays/boot/$s.dts"
 done
 cp -a "$REPO_ROOT/scripts/gpspipe" "$TMP_BUNDLE/usr/local/bin/gpspipe"
 cp -a "$REPO_ROOT/scripts/bench-cma-stress.sh" "$TMP_BUNDLE/usr/local/bin/bench-cma-stress.sh"
@@ -171,6 +175,7 @@ cp -a "$REPO_ROOT/overlays/systemd/cz-desktop-deps.service" "$TMP_BUNDLE/etc/sys
 cp -a "$REPO_ROOT/overlays/systemd/cz-hdmi-hotplug.service" "$TMP_BUNDLE/etc/systemd/system/cz-hdmi-hotplug.service"
 cp -a "$REPO_ROOT/overlays/systemd/cz-stealth.service" "$TMP_BUNDLE/etc/systemd/system/cz-stealth.service"
 cp -a "$REPO_ROOT/overlays/systemd/cz-zcompdump.service" "$TMP_BUNDLE/etc/systemd/system/cz-zcompdump.service"
+cp -a "$REPO_ROOT/overlays/systemd/cz-board.service" "$TMP_BUNDLE/etc/systemd/system/cz-board.service"
 cp -a "$REPO_ROOT/overlays/systemd/cz-ui-ensure.service" "$TMP_BUNDLE/etc/systemd/system/cz-ui-ensure.service"
 cp -a "$REPO_ROOT/overlays/systemd/cz-vault-shutdown.service" "$TMP_BUNDLE/etc/systemd/system/cz-vault-shutdown.service"
 cp -a "$REPO_ROOT/overlays/systemd/cz-splash.service" "$TMP_BUNDLE/etc/systemd/system/cz-splash.service"
@@ -476,6 +481,8 @@ rmdir /home/kali/Apps/Network /home/kali/Apps/Tools /home/kali/Apps/Wireless /ho
 [[ -d /home/kali/Apps/System ]] && chmod 0755 /home/kali/Apps/System || true
 install -m 644 usr/share/czctl/payloads/* /usr/share/czctl/payloads/
 install -m 644 usr/share/czctl/ota-pub.pem /usr/share/czctl/ota-pub.pem
+install -d -m 755 /usr/share/czctl/board
+install -m 644 usr/share/czctl/board/*.dtbo /usr/share/czctl/board/
 install -m 755 usr/share/czctl/ota-tools/*.py /usr/share/czctl/ota-tools/
 ln -sfn czctl /usr/share/flipctl
 install -m 644 etc/umtprd/umtprd.conf /etc/umtprd/umtprd.conf
@@ -542,6 +549,7 @@ install -m 644 etc/systemd/system/cz-desktop-deps.service /etc/systemd/system/cz
 install -m 644 etc/systemd/system/cz-hdmi-hotplug.service /etc/systemd/system/cz-hdmi-hotplug.service
 install -m 644 etc/systemd/system/cz-stealth.service /etc/systemd/system/cz-stealth.service
 install -m 644 etc/systemd/system/cz-zcompdump.service /etc/systemd/system/cz-zcompdump.service
+install -m 644 etc/systemd/system/cz-board.service /etc/systemd/system/cz-board.service
 install -m 644 etc/systemd/system/cz-ui-ensure.service /etc/systemd/system/cz-ui-ensure.service
 install -m 644 etc/systemd/system/cz-vault-shutdown.service /etc/systemd/system/cz-vault-shutdown.service
 install -m 644 etc/systemd/system/cz-splash.service /etc/systemd/system/cz-splash.service
@@ -562,6 +570,7 @@ ln -sfn /etc/systemd/system/cz-splash.service /etc/systemd/system/sysinit.target
 ln -sfn /etc/systemd/system/czctl.service /etc/systemd/system/sysinit.target.wants/czctl.service
 ln -sfn /etc/systemd/system/cz-stealth.service /etc/systemd/system/multi-user.target.wants/cz-stealth.service
 ln -sfn /etc/systemd/system/cz-ui-ensure.service /etc/systemd/system/multi-user.target.wants/cz-ui-ensure.service
+ln -sfn /etc/systemd/system/cz-board.service /etc/systemd/system/multi-user.target.wants/cz-board.service
 install -d -m 755 /etc/systemd/system/shutdown.target.wants
 ln -sfn /etc/systemd/system/cz-vault-shutdown.service /etc/systemd/system/shutdown.target.wants/cz-vault-shutdown.service
 ln -sfn /etc/systemd/system/cz-desktop.service /etc/systemd/system/graphical.target.wants/cz-desktop.service
@@ -813,6 +822,7 @@ if [[ -f /boot/firmware/config.txt && -w /boot/firmware/config.txt ]]; then
         /usr/bin/cz-cap-uart off >/dev/null 2>&1 || true
     fi
 fi
+/usr/bin/cz-board apply || true
 if [[ -f "\$_kali_boot/cmdline.txt" && -w "\$_kali_boot/cmdline.txt" ]]; then
     _cmd_line="\$(tr -d '\r\n' < "\$_kali_boot/cmdline.txt")"
     _cmd_changed=0
