@@ -1,0 +1,59 @@
+/*
+ * The Sym and Fn layers for the pre-release CardputerZero (V0.3).
+ *
+ * Load this after cardputerzero-v5-overlay. Only the positions of the key codes change,
+ * so the symbol table in /usr/share/keymaps and the Fn shortcuts of the apps work on both
+ * boards. M5Stack's own cardputerzero-v3-overlay sends other codes: do not use it.
+ *
+ * A cell is row << 24 | column << 16 | key code.
+ */
+/dts-v1/;
+/plugin/;
+
+/ {
+	compatible = "brcm,bcm2835";
+
+	fragment@0 {
+		target = <&i2c1>;
+		__overlay__ {
+			tca8418@34 {
+				/* Sym */
+				linux,keymap1 = <
+					/* 2 3 4 5 6 7 8 9 0 Backspace */
+					0x0000001b 0x00010027 0x00020028 0x00030029 0x0004002b
+					0x00050033 0x00060034 0x00070035 0x0008005e 0x0009000e
+					/* Q W E R T Y U I O P */
+					0x01000037 0x01010045 0x01020048 0x01030047 0x0104005c
+					0x01050056 0x0106004c 0x0107004d 0x0108004a 0x0109004b
+					/* A S D F G H J K L Enter */
+					0x0200005a 0x0201005b 0x02020059 0x02030067 0x02040049
+					0x02050050 0x0206004f 0x02070046 0x0208005d 0x0209001c
+					/* Ctrl Alt Z X C V B N M Space */
+					0x0300001d 0x03010038 0x03020069 0x0303006c 0x0304006a
+					0x03050053 0x03060055 0x03070051 0x03080052 0x03090039
+					/* Esc Shift Sym Fn 1 Tab */
+					0x04000001 0x0401004e 0x04020185 0x0403017f 0x0404001a
+					0x0409000f
+				>;
+				/* Fn: the retail layer, with PgUp, PgDn, Home, Ins, and End on K, L, N, M, and B */
+				linux,keymap2 = <
+					/* 2 3 4 5 6 7 8 9 0 Backspace */
+					0x0000003c 0x0001003d 0x0002003e 0x0003003f 0x00040040
+					0x00050041 0x00060042 0x00070043 0x00080044 0x0009006f
+					/* Q W E R T Y U I O P */
+					0x010000a4 0x010100a5 0x010200a3 0x01030013 0x01040014
+					0x01050015 0x010600e0 0x010700e1 0x01080057 0x01090058
+					/* A S D F G H J K L Enter */
+					0x02000071 0x02010072 0x02020073 0x02030067 0x02040022
+					0x0205008a 0x02060063 0x02070068 0x0208006d 0x0209001c
+					/* Ctrl Alt Z X C V B N M Space */
+					0x0300001d 0x03010038 0x03020069 0x0303006c 0x0304006a
+					0x0305002f 0x0306006b 0x03070066 0x0308006e 0x03090039
+					/* Esc Shift Sym Fn 1 Tab */
+					0x04000001 0x0401002a 0x04020185 0x0403017f 0x0404003b
+					0x0409000f
+				>;
+			};
+		};
+	};
+};

@@ -37,7 +37,7 @@ jobs:
         run: |
           sudo apt-get update -qq
           sudo DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
-            shellcheck python3 python3-yaml python3-pil build-essential sudo openssh-client iproute2
+            shellcheck python3 python3-yaml python3-pil build-essential sudo openssh-client iproute2 device-tree-compiler
           # Pinned, so a new actionlint release cannot turn the gate red by itself.
           python3 -m pip install --user --break-system-packages 'actionlint-py==1.7.12.25'
           echo "$HOME/.local/bin" >> "$GITHUB_PATH"
