@@ -479,6 +479,49 @@ def stage_binaries() -> None:
             f"~/captures: uid={folder.st_uid}, mode={oct(folder.st_mode & 0o777)}, immutable={immutable}",
         )
 
+    xdg_bases = (
+        "/usr/share/czctl/desktop/sway-config",
+        "/usr/share/czctl/desktop/foot.ini",
+        "/usr/share/czctl/desktop/fuzzel.ini",
+        "/usr/share/czctl/chawan/base.toml",
+        "/usr/share/czctl/ov/config.yaml",
+        "/usr/share/czctl/tealdeer/config.toml",
+    )
+    vendor_dropins = (
+        "/usr/lib/NetworkManager/conf.d/20-wifi-powersave.conf",
+        "/usr/lib/NetworkManager/conf.d/25-cz-privacy.conf",
+        "/usr/lib/sysctl.d/50-cz-network.conf",
+        "/usr/lib/systemd/journald.conf.d/50-cz-volatile.conf",
+        "/usr/lib/modules-load.d/cardputerzero.conf",
+        "/etc/chromium.d/50-cz-lowram",
+    )
+    xdg_users = (
+        ("/home/kali/.config/sway/config", "/usr/share/czctl/desktop/sway-config"),
+        ("/home/kali/.config/foot/foot.ini", "/usr/share/czctl/desktop/foot.ini"),
+        ("/home/kali/.config/fuzzel/fuzzel.ini", "/usr/share/czctl/desktop/fuzzel.ini"),
+    )
+    bcfg_path = f"{kali_boot}/config.txt" if os.path.isfile(f"{kali_boot}/config.txt") else "/boot/firmware/config.txt"
+    bcfg_txt = open(bcfg_path, encoding="utf-8", errors="ignore").read() if os.path.isfile(bcfg_path) else ""
+    xdg_ok = (
+        all(os.path.isfile(p) for p in (*xdg_bases, *vendor_dropins))
+        and not os.path.exists("/etc/czctl/desktop")
+        and "# BEGIN CZ-MANAGED" in bcfg_txt
+        and "# END CZ-MANAGED" in bcfg_txt
+        and all(
+            os.path.isfile(u) and inc in open(u, encoding="utf-8", errors="ignore").read()
+            for u, inc in xdg_users
+        )
+    )
+    sway_chk = sh("sway -C")
+    foot_chk = sh("foot --check-config")
+    fuzzel_chk = sh("fuzzel --check-config")
+    check(
+        st,
+        xdg_ok and sway_chk.returncode == 0 and foot_chk.returncode == 0 and fuzzel_chk.returncode == 0,
+        "XDG ~/.config -> /usr/share/czctl/desktop includes, /usr/lib/*.d drop-ins, fenced config.txt, and sway/foot/fuzzel config checks passed",
+        f"XDG/vendor check failed: files={xdg_ok}, sway={sway_chk.returncode}:{sway_chk.stderr.strip()}, foot={foot_chk.returncode}:{foot_chk.stderr.strip()}, fuzzel={fuzzel_chk.returncode}:{fuzzel_chk.stderr.strip()}",
+    )
+
 
 # ── Stage 4: czctl Service, IPC Socket & Headless Theme Renders ──────────────
 def stage_shell_ipc_and_renders() -> None:
@@ -973,6 +1016,10 @@ def stage_desktop_and_ota() -> None:
         check(st, len(bars) == 1 and not left,
               f"Sway runs one native status bar ({sum(map(rss_mib_of_pid, bars)):.1f} MiB RSS) and no Python bar",
               f"Status bars: {bars}, Python bars: {left}")
+        bar_ids = sh("SWAYSOCK=/run/user/1000/cz-desktop-sway.sock swaymsg -t get_bar_config").stdout
+        check(st, "bar-0" in bar_ids,
+              "Sway exposes explicit bar-0 ID from XDG ~/.config/sway/config include chain",
+              f"Unexpected Sway bar IDs: {bar_ids.strip()}")
         if not was_active:
             busy = settled_mem_mib()
             total = int(sh("awk '/^MemTotal/{print $2}' /proc/meminfo").stdout) // 1024
@@ -1029,9 +1076,12 @@ for setting in lock_unlock:keys lock_boot:off lock_auto:off; do
 done
 echo 'Harden, Undo, lock files, sudo and sshd passed'
 
+printf '\n# qa-stealth-comment\nCZ_QA_EXTRA=keep\n' >> /etc/default/cz-stealth
 cz-stealth stealth
 grep -qx 'STEALTH_MODE=on' /etc/default/cz-stealth
 grep -qx 'PASSIVE_MODE=off' /etc/default/cz-stealth
+grep -qx '# qa-stealth-comment' /etc/default/cz-stealth
+grep -qx 'CZ_QA_EXTRA=keep' /etc/default/cz-stealth
 policy=/etc/NetworkManager/conf.d/90-cz-stealth.conf
 grep -qx 'wifi.cloned-mac-address=random' "$policy"
 grep -qx 'ethernet.cloned-mac-address=random' "$policy"
@@ -1046,6 +1096,8 @@ grep -qx 'PASSIVE_MODE=on' /etc/default/cz-stealth
 nft list chain ip filter CZ_USB_GUARD > /run/chain
 grep -q 'iifname "usb0".*return' /run/chain
 cz-stealth off
+grep -qx '# qa-stealth-comment' /etc/default/cz-stealth
+grep -qx 'CZ_QA_EXTRA=keep' /etc/default/cz-stealth
 test ! -e "$policy"
 nft list ruleset > /run/rules
 if grep -q CZ_STEALTH /run/rules; then exit 1; fi
@@ -1095,6 +1147,46 @@ cz-jack-guard off czqa0
 test -z "$(ls /run/dhcp)"
 if ls /run/dhclient* 2>/dev/null || kill -0 "$(cat /run/client)" 2>/dev/null; then exit 1; fi
 echo 'Jack Profiler lease stayed in RAM and stopped'
+
+mkdir -p /run/ui-harness/etc/systemd/system/sysinit.target.wants \
+         /run/ui-harness/etc/systemd/system/multi-user.target.wants \
+         /run/ui-harness/etc/default
+cp /etc/systemd/system/czctl.service /run/ui-harness/etc/systemd/system/czctl.service
+cat > /run/ui-systemctl <<'MOCKSC'
+#!/usr/bin/env bash
+echo "$*" >> /run/ui-systemctl.calls
+cmd=""
+for a in "$@"; do
+    [[ "$a" == -* ]] && continue
+    cmd="$a"
+    break
+done
+unit="${!#}"
+case "$cmd" in
+    is-active)
+        [[ " ${CZ_UI_ACTIVE_UNITS:-} " == *" $unit "* ]] && { echo active; exit 0; }
+        echo inactive; exit 3 ;;
+    is-enabled)
+        [[ " ${CZ_UI_MASKED_UNITS:-} " == *" $unit "* ]] && { echo masked; exit 1; }
+        [[ " ${CZ_UI_ENABLED_UNITS:-} " == *" $unit "* ]] && { echo enabled; exit 0; }
+        echo disabled; exit 1 ;;
+    *) exit 0 ;;
+esac
+MOCKSC
+chmod 755 /run/ui-systemctl
+: > /run/ui-systemctl.calls
+CZ_UI_MODE_ROOT=/run/ui-harness CZ_UI_SYSTEMCTL=/run/ui-systemctl CZ_UI_ENABLED_UNITS="ssh.service" /usr/bin/cz-ui-mode ensure
+test ! -e /run/ui-harness/etc/systemd/system/multi-user.target.wants/czctl.service
+if grep -q 'start czctl.service' /run/ui-systemctl.calls; then exit 1; fi
+echo 'UI_MODE=headless' > /run/ui-harness/etc/default/cz-ui-mode
+CZ_UI_MODE_ROOT=/run/ui-harness CZ_UI_SYSTEMCTL=/run/ui-systemctl CZ_UI_ENABLED_UNITS="" /usr/bin/cz-ui-mode ensure
+test ! -e /run/ui-harness/etc/systemd/system/multi-user.target.wants/czctl.service
+rm -f /run/ui-harness/etc/default/cz-ui-mode
+CZ_UI_MODE_ROOT=/run/ui-harness CZ_UI_SYSTEMCTL=/run/ui-systemctl CZ_UI_ENABLED_UNITS="" CZ_UI_ACTIVE_UNITS="" /usr/bin/cz-ui-mode ensure 2>/run/ui-warn
+test -L /run/ui-harness/etc/systemd/system/multi-user.target.wants/czctl.service
+grep -q 'start czctl.service' /run/ui-systemctl.calls
+grep -qi 'WARNING' /run/ui-warn
+echo 'cz-ui-mode ensure headless respect and anti-brick recovery passed'
 """
 
 
@@ -1103,7 +1195,7 @@ def stage_isolated():
     result = subprocess.run(
         ["sudo", "-n", "unshare", "--net", "--mount", "--propagation", "private", "--",
          "bash", "-es"], input=ISOLATED_CHECKS, timeout=90, capture_output=True, text=True)
-    check(st, result.returncode == 0, "Harden, lock, Stealth, px, nftables and the Jack Profiler lease passed in isolation",
+    check(st, result.returncode == 0, "Harden, lock, Stealth, px, nftables, Jack Profiler lease and cz-ui-mode ensure passed in isolation",
           f"Isolated check failed: {result.stdout[-500:]} {result.stderr[-500:]}")
 
 
@@ -1933,7 +2025,84 @@ def run_pair(target, peer):
             return client.wait() or observer.wait()
 
 
+def verify_deploy_config_preservation(target: str) -> int:
+    from pathlib import Path
+
+    deploy_sh = Path(__file__).resolve().with_name("deploy-live.sh")
+    if not deploy_sh.is_file():
+        print(f"  [FAIL] Missing {deploy_sh}", flush=True)
+        return 1
+
+    print("\n=== [0/6 Deploy Respect] Live deploy-live.sh Preserve vs --reset-configs ===", flush=True)
+    gpsd_mark = "# cz-qa-gpsd-preserve-marker"
+    foot_mark = "# cz-qa-foot-preserve-marker"
+    ssh_base = ["ssh", "-o", "StrictHostKeyChecking=accept-new", "--", target]
+
+    def remote_sh(script: str) -> subprocess.CompletedProcess:
+        return subprocess.run([*ssh_base, script], text=True, capture_output=True, timeout=60)
+
+    need_reset = True
+    try:
+        prep = remote_sh(
+            f"set -euo pipefail; "
+            f"grep -qxF '{gpsd_mark}' /etc/default/gpsd || printf '\\n{gpsd_mark}\\n' | sudo -n tee -a /etc/default/gpsd >/dev/null; "
+            f"mkdir -p ~/.config/foot; "
+            f"test -f ~/.config/foot/foot.ini || cp /etc/skel/.config/foot/foot.ini ~/.config/foot/foot.ini; "
+            f"grep -qxF '{foot_mark}' ~/.config/foot/foot.ini || printf '\\n[main]\\npad=10x8\\n{foot_mark}\\n' >> ~/.config/foot/foot.ini; "
+            f"foot --check-config"
+        )
+        if prep.returncode != 0:
+            print(f"  [FAIL] Failed to stage QA config edits on {target}: {prep.stderr.strip()}", flush=True)
+            return 1
+
+        d1 = subprocess.run([str(deploy_sh), "--skip-apt", target], text=True, capture_output=True, timeout=300)
+        if d1.returncode != 0:
+            print(f"  [FAIL] Default deploy-live.sh failed (rc={d1.returncode}): {d1.stderr[-400:]}", flush=True)
+            return 1
+
+        chk1 = remote_sh(
+            f"set -euo pipefail; "
+            f"grep -qxF '{gpsd_mark}' /etc/default/gpsd; "
+            f"grep -qxF '{foot_mark}' ~/.config/foot/foot.ini; "
+            f"grep -qxF 'include=/usr/share/czctl/desktop/foot.ini' ~/.config/foot/foot.ini; "
+            f"foot --check-config; sway -C"
+        )
+        if chk1.returncode != 0:
+            print(f"  [FAIL] Default deploy-live.sh did not preserve /etc/default/gpsd or ~/.config/foot/foot.ini: {chk1.stderr.strip()}", flush=True)
+            return 1
+        print("  [PASS] Default deploy-live.sh preserved /etc/default/gpsd and ~/.config/foot/foot.ini edits", flush=True)
+
+        d2 = subprocess.run([str(deploy_sh), "--reset-configs", "--skip-apt", target], text=True, capture_output=True, timeout=300)
+        if d2.returncode != 0:
+            print(f"  [FAIL] deploy-live.sh --reset-configs failed (rc={d2.returncode}): {d2.stderr[-400:]}", flush=True)
+            return 1
+        need_reset = False
+
+        chk2 = remote_sh(
+            f"set -euo pipefail; "
+            f"! grep -qF '{gpsd_mark}' /etc/default/gpsd; "
+            f"! test -e /etc/default/gpsd.cz-new; "
+            f"! grep -qF '{foot_mark}' ~/.config/foot/foot.ini; "
+            f"cmp -s /etc/skel/.config/foot/foot.ini ~/.config/foot/foot.ini; "
+            f"test -f ~/.hushlogin; "
+            f"foot --check-config; sway -C; "
+            f"for _ in $(seq 1 40); do systemctl is-active --quiet czctl.service && test -S /run/user/1000/flipctl.sock && exit 0; sleep 0.25; done; exit 1"
+        )
+        if chk2.returncode != 0:
+            print(f"  [FAIL] deploy-live.sh --reset-configs did not restore clean baseline: {chk2.stderr.strip()}", flush=True)
+            return 1
+        print("  [PASS] deploy-live.sh --reset-configs restored factory /etc/default/gpsd, XDG ~/.config, and czctl readiness", flush=True)
+        return 0
+    finally:
+        if need_reset:
+            subprocess.run([str(deploy_sh), "--reset-configs", "--skip-apt", target], text=True, capture_output=True, timeout=300)
+
+
 def run_remote(target: str, flags: list[str], password: str | None) -> int:
+    if "--destructive" in flags and "--fast" not in flags and not password:
+        rc = verify_deploy_config_preservation(target)
+        if rc != 0:
+            return rc
     remote_cmd = shlex.join(["python3", "-", *flags])
     ssh_argv = ["ssh", "-o", "StrictHostKeyChecking=accept-new", "--", target, remote_cmd]
 

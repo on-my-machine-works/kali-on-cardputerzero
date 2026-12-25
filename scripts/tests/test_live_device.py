@@ -205,5 +205,21 @@ class LiveChecks(unittest.TestCase):
                 worker.join()
 
 
+    def test_deploy_config_preservation_helper_runs_default_then_reset(self):
+        helper = LIVE["verify_deploy_config_preservation"]
+        calls = []
+
+        def fake_run(argv, **kwargs):
+            calls.append(list(argv))
+            return subprocess.CompletedProcess(argv, 0, "", "")
+
+        with contextlib.redirect_stdout(io.StringIO()), patch.object(LIVE["subprocess"], "run", side_effect=fake_run):
+            self.assertEqual(helper("kali@198.51.100.10"), 0)
+        deploy_calls = [c for c in calls if Path(c[0]).name == "deploy-live.sh"]
+        self.assertEqual(len(deploy_calls), 2)
+        self.assertNotIn("--reset-configs", deploy_calls[0])
+        self.assertIn("--reset-configs", deploy_calls[1])
+
+
 if __name__ == "__main__":
     unittest.main()
