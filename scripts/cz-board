@@ -1,0 +1,307 @@
+#!/usr/bin/env bash
+# cz-board - Support for the pre-release CardputerZero (V0.3) on top of the retail setup
+#
+# It adds these Device Tree overlays after the retail ones:
+#   cz-v3-keys        The Sym and Fn layers. Safe on any board
+#   cz-v3-board       The camera, the battery, and the speaker. Only for a V0.3 board
+#   cz-v3-headphones  The amplifier, on a V0.3 board where it answers
+#
+# Usage:
+#   cz-board status           # Show the board, the setting, and the key layout in use
+#   sudo cz-board auto        # Use the settings for the board that is found (default)
+#   sudo cz-board v3          # Always use the V0.3 key layout
+#   sudo cz-board retail      # Always use the retail settings
+#   sudo cz-board apply       # Apply the saved setting (cz-board.service and updates run this)
+
+set -euo pipefail
+
+ROOT="${CZ_BOARD_ROOT:-}"
+STATE="$ROOT/etc/default/cz-board"
+SOUND_RESET="$ROOT/var/lib/cz-board/sound-reset"
+BOOT="$ROOT/boot/firmware"
+OVERLAYS="$ROOT/usr/share/czctl/board"
+I2C_NODE="$ROOT/sys/firmware/devicetree/base/soc/i2c@7e804000"
+SOUND_NODE="$ROOT/sys/firmware/devicetree/base/sound"
+KEYPAD=1-0034
+KEYPAD_DRIVER="$ROOT/sys/bus/i2c/drivers/tca8418_keypad"
+NOTE="# CardputerZero V0.3 (set by cz-board)"
+CARD=ES8389Audio
+
+die() { echo "cz-board: $*" >&2; exit 1; }
+
+require_root() {
+    if [[ -z "$ROOT" && $EUID -ne 0 ]]; then
+        exec sudo "$0" "$@"
+    fi
+}
+
+# Older M5IOE1 firmware has no board ID. It gives the board version as a voltage.
+find_board() {
+    local id="" dev mv
+    { read -r id < "$ROOT/proc/cardputerzero_hw_id"; } 2>/dev/null || id=""
+    id="${id%$'\r'}"
+    case "${id,,}" in
+        0x03) echo v3; return ;;
+        0x06) echo retail; return ;;
+        ""|0x00|0xff) ;;
+        *) echo "$id"; return ;;
+    esac
+    for dev in "$ROOT"/sys/bus/iio/devices/iio:device*; do
+        [[ "$(cat "$dev/name" 2>/dev/null)" == m5ioe1 ]] || continue
+        mv="$({ for _ in 1 2 3 4 5; do cat "$dev/in_voltage0_raw"; done | sort -n | sed -n 3p
+                cat "$dev/in_voltage0_scale"; } 2>/dev/null | awk 'NR == 1 {raw = $1} NR == 2 {printf "%d", raw * $1}')" || mv=""
+        if [[ -n "$mv" ]] && (( mv >= 2400 && mv <= 2600 )); then echo v3; return; fi
+        if [[ -n "$mv" ]] && (( mv >= 1900 && mv <= 2100 )); then echo retail; return; fi
+    done
+    echo unknown
+}
+
+board_name() {
+    case "$1" in
+        v3) echo "V0.3 (pre-release)" ;;
+        retail) echo "V0.6 (retail)" ;;
+        0x*) echo "unknown ($1)" ;;
+        *) echo "unknown" ;;
+    esac
+}
+
+saved_mode() {
+    local mode=""
+    [[ -r "$STATE" ]] && mode="$(sed -n 's/^BOARD_MODE=//p' "$STATE" | tail -n 1)"
+    mode="${mode%$'\r'}"
+    case "$mode" in v3|retail) echo "$mode" ;; *) echo auto ;; esac
+}
+
+# A new board gets the retail settings, because the V0.3 battery size must not stay on it.
+# "unknown" can be a read error, so it must not change anything.
+wanted_overlays() {
+    case "$1:$2" in
+        auto:v3|v3:v3) echo "cz-v3-keys cz-v3-board" ;;
+        v3:*) echo "cz-v3-keys" ;;
+        retail:*|auto:retail|auto:0x*) echo "" ;;
+        *) return 1 ;;
+    esac
+}
+
+# The TPA6130A2 driver also loads without a chip, so ask the chip. A loaded driver keeps 0x60
+# busy, so look at the live sound routing first.
+has_headphone_amp() {
+    grep -qs TPA6130A2 "$SOUND_NODE/simple-audio-card,routing" && return 0
+    grep -qsE $'^dtoverlay=cz-v3-headphones\r?$' "$@" && return 0
+    for _ in 1 2 3; do
+        i2cget -y 1 0x60 4 >/dev/null 2>&1 && return 0
+        sleep 0.1
+    done
+    return 1
+}
+
+is_dual_boot() {
+    [[ -d "$BOOT/kali" ]] && grep -qsE $'^os_prefix=kali/\r?$' "$BOOT/config.txt" "$BOOT/config.kali.txt"
+}
+
+# On a dual-boot card, config.txt can be the one of the stock OS.
+kali_configs() {
+    local f
+    if is_dual_boot; then
+        for f in "$BOOT/config.txt" "$BOOT/config.kali.txt"; do
+            grep -qsE $'^os_prefix=kali/\r?$' "$f" && echo "$f"
+        done
+        [[ -f "$BOOT/kali/config.txt" ]] && echo "$BOOT/kali/config.txt"
+    elif [[ -f "$BOOT/config.txt" ]]; then
+        echo "$BOOT/config.txt"
+    fi
+    return 0
+}
+
+configured_overlays() {
+    awk -F= '{ sub(/\r$/, "") } /^dtoverlay=cz-v3-(keys|board|headphones)$/ { printf "%s%s", sep, $2; sep = " " }' "$1"
+}
+
+# M5Stack's own V0.3 overlays send key codes that no app here knows, so the retail ones replace them.
+write_config() {
+    local file="$1" want="$2" tmp
+    tmp="$(dirname "$file")/.cz-board.tmp"
+    if ! awk -v want="$want" -v note="$NOTE" '
+        { sub(/\r$/, "") }
+        $0 == note || /^dtoverlay=cz-v3-(keys|board|headphones)$/ { next }
+        want != "" {
+            sub(/^dtoverlay=cardputerzero-v3-overlay$/, "dtoverlay=cardputerzero-v5-overlay")
+            sub(/^dtoverlay=bq27220_v3$/, "dtoverlay=bq27220_v5")
+        }
+        { line[++n] = $0 }
+        /^dtoverlay=(cardputerzero-v5-overlay|bq27220_v5)$/ { at = n }
+        END {
+            if (want != "" && !at) exit 1
+            for (i = 1; i <= n; i++) {
+                print line[i]
+                if (want != "" && i == at) {
+                    print note
+                    count = split(want, name, " ")
+                    for (k = 1; k <= count; k++) print "dtoverlay=" name[k]
+                }
+            }
+        }' "$file" > "$tmp"; then
+        rm -f "$tmp"
+        die "$file does not load cardputerzero-v5-overlay. Nothing changed."
+    fi
+    sync "$tmp"
+    mv -f "$tmp" "$file"
+    sync "$(dirname "$file")"
+}
+
+copy_overlays() {
+    local dir="$BOOT/overlays" name
+    is_dual_boot && dir="$BOOT/kali/overlays"
+    for name in $1; do
+        cmp -s "$OVERLAYS/$name.dtbo" "$dir/$name.dtbo" && continue
+        cp -f "$OVERLAYS/$name.dtbo" "$dir/$name.dtbo" || die "Cannot copy $name.dtbo to $dir. Nothing changed."
+        sync "$dir/$name.dtbo"
+    done
+}
+
+property_hex() { od -An -v -tx1 "$1" 2>/dev/null | tr -d ' \n'; }
+
+# With Sym, the E key gives + (code 72) on V0.3 and _ (code 70) on the retail board.
+keys_in_use() {
+    local cells
+    cells="$(od -An -v -tx1 -w4 "$I2C_NODE/tca8418@34/linux,keymap1" 2>/dev/null | tr -d ' ')" || cells=""
+    if grep -qx 01020048 <<<"$cells"; then echo v3
+    elif [[ -n "$cells" ]]; then echo retail
+    else echo unknown; fi
+}
+
+overlays_in_use() {
+    local list=()
+    [[ "$(keys_in_use)" == v3 ]] && list+=(cz-v3-keys)
+    [[ "$(property_hex "$I2C_NODE/bq27220@55/ti,design-capacity-nanoamp-hours")" == 0000000047868c00 ]] && list+=(cz-v3-board)
+    grep -qs TPA6130A2 "$SOUND_NODE/simple-audio-card,routing" && list+=(cz-v3-headphones)
+    echo "${list[*]}"
+}
+
+reboot_needed() { [[ "$(overlays_in_use)" != "$1" ]]; }
+
+restart_keypad() {
+    [[ -e "$KEYPAD_DRIVER/$KEYPAD" ]] || return 1
+    echo "$KEYPAD" > "$KEYPAD_DRIVER/unbind" || return 1
+    for _ in 1 2 3; do
+        echo "$KEYPAD" > "$KEYPAD_DRIVER/bind" 2>/dev/null && return 0
+        sleep 0.2
+    done
+    return 1
+}
+
+switch_keys_now() {
+    local keys=retail
+    [[ " $1 " == *" cz-v3-keys "* ]] && keys=v3
+    [[ "$(keys_in_use)" != "$keys" ]] || return 0
+    command -v dtoverlay >/dev/null || return 0
+    if [[ "$keys" == v3 ]]; then
+        dtoverlay -d "$OVERLAYS" cz-v3-keys >/dev/null 2>&1 || return 0
+    else
+        # An overlay from the boot config stays until the reboot
+        dtoverlay -l 2>/dev/null | grep -q 'cz-v3-keys$' || return 0
+        dtoverlay -r cz-v3-keys >/dev/null 2>&1 || return 0
+    fi
+    restart_keypad || echo "cz-board: the keypad did not start again. Reboot to use it." >&2
+}
+
+# Without cz-v3-board, GPIO17 can read "headphones are in" and turn the speaker off, and the
+# shutdown saves this. So go back to the driver defaults one time, after the reboot.
+reset_sound() {
+    amixer -q -c "$CARD" sset Speaker on &&
+        amixer -q -c "$CARD" sset 'PGAL Select' DifferentialL &&
+        amixer -q -c "$CARD" sset 'PGAR Select' DifferentialR &&
+        alsactl store "$CARD" &&
+        install -d -m 755 "$(dirname "$SOUND_RESET")" &&
+        : > "$SOUND_RESET"
+} >/dev/null 2>&1
+
+# The amplifier starts at -59.5 dB, which is silent. 32 (-11.5 dB) is the level that M5Stack used.
+set_headphone_level() {
+    local control="name=TPA6130A2 Headphone Playback Volume"
+    amixer -c "$CARD" cget "$control" 2>/dev/null | grep -q ': values=0$' || return 0
+    amixer -q -c "$CARD" cset "$control" 32 >/dev/null 2>&1 && alsactl store "$CARD" >/dev/null 2>&1
+}
+
+apply() {
+    local mode board want file changed=0
+    mode="$(saved_mode)"
+    board="$(find_board)"
+    if ! want="$(wanted_overlays "$mode" "$board")"; then
+        echo "Board version not found. Nothing changed."
+        return 0
+    fi
+    local files=()
+    mapfile -t files < <(kali_configs)
+    if (( ${#files[@]} == 0 )); then
+        [[ -z "$want" ]] && return 0
+        die "No Kali boot config found in $BOOT."
+    fi
+    if [[ "$want" == *cz-v3-board* ]] && has_headphone_amp "${files[@]}"; then
+        want+=" cz-v3-headphones"
+    fi
+    [[ -z "$want" ]] || copy_overlays "$want"
+    for file in "${files[@]}"; do
+        [[ "$(configured_overlays "$file")" == "$want" ]] && continue
+        write_config "$file" "$want"
+        changed=1
+    done
+    [[ -z "$want" && $changed == 0 ]] || switch_keys_now "$want"
+    if [[ "$want" != *cz-v3-board* ]]; then
+        if [[ -e "$SOUND_RESET" ]]; then rm -f "$SOUND_RESET"; fi
+    elif [[ ! -e "$SOUND_RESET" && " $(overlays_in_use) " == *" cz-v3-board "* ]]; then
+        reset_sound || true
+    fi
+    [[ "$want" == *cz-v3-headphones* ]] && { set_headphone_level || true; }
+    (( changed )) || return 0
+    if [[ -n "$want" ]]; then
+        echo "The V0.3 settings are on (${want// /, })."
+    else
+        echo "The retail settings are on."
+    fi
+    if reboot_needed "$want"; then
+        echo "Reboot to finish the change."
+    fi
+}
+
+set_mode() {
+    install -d -m 755 "$(dirname "$STATE")"
+    printf '# CardputerZero board settings: auto | v3 | retail (see cz-board)\nBOARD_MODE=%s\n' "$1" > "$STATE"
+    apply
+    show_status
+}
+
+show_status() {
+    local board config="" files=()
+    board="$(find_board)"
+    mapfile -t files < <(kali_configs)
+    (( ${#files[@]} )) && config="$(configured_overlays "${files[0]}")"
+    echo "Board          : $(board_name "$board")"
+    echo "Setting        : $(saved_mode)"
+    echo "Boot overlays  : ${config:-retail only}"
+    echo "Key layout     : $(keys_in_use)"
+    if reboot_needed "$config"; then
+        echo "Reboot Pending : YES (run 'sudo reboot' to apply)"
+    else
+        echo "Reboot Pending : no"
+    fi
+}
+
+cmd="${1:-status}"
+case "$cmd" in
+    auto|v3|retail)
+        require_root "$@"
+        set_mode "$cmd"
+        ;;
+    apply)
+        require_root "$@"
+        apply
+        ;;
+    status)
+        show_status
+        ;;
+    *)
+        echo "Usage: $0 {auto|v3|retail|status}" >&2
+        exit 1
+        ;;
+esac

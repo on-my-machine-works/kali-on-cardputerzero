@@ -1,0 +1,12 @@
+[Unit]
+Description=CardputerZero Board Version Setup
+ConditionPathExists=/boot/firmware/config.txt
+# Restore the saved volumes first, so that the default headphone level does not replace them
+After=alsa-restore.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/cz-board apply
+
+[Install]
+WantedBy=multi-user.target
