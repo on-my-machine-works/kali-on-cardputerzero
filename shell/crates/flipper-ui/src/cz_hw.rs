@@ -9,7 +9,7 @@
 //!   - `ext_usb_gpio_fun` : USB-C OTG mux (`0` = Host, `1` = Device/OTG)
 
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Condvar, Mutex, MutexGuard, OnceLock};
 use std::thread;
@@ -120,13 +120,27 @@ pub mod cz {
 
         fn switch(self) {
             match (self, self.read()) {
+                // `cz-cap` also lets go of the Cap's pins, which feed a Cap without power.
                 (Rail::Ext5v, Shown::Is(true)) => {
-                    let _ = crate::cap_lock::while_free(|| self.write(false));
+                    if !cz_cap_release() {
+                        let _ = crate::cap_lock::while_free(|| self.write(false));
+                    }
                 }
                 (_, Shown::Is(on)) => self.write(!on),
                 _ => {}
             }
         }
+    }
+
+    /// Whether `cz-cap` turned the Cap's 5V off. It does not while an app uses the Cap.
+    fn cz_cap_release() -> bool {
+        Command::new("/usr/bin/cz-cap")
+            .arg("release")
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status()
+            .is_ok_and(|s| s.success())
     }
 
     #[derive(Copy, Clone, Debug, PartialEq, Eq)]
