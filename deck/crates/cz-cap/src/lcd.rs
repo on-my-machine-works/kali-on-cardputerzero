@@ -285,6 +285,21 @@ mod tests {
         assert!(!has_command(b"", TEAR_ON));
     }
 
+    /// After an update and before the restart, the driver still has the old init file.
+    #[test]
+    fn a_new_init_file_counts_after_the_next_start() {
+        let _g = ENV_LOCK.lock().unwrap();
+        let root = std::env::temp_dir().join(format!("cz-cap-init-{}", std::process::id()));
+        let path = root.join(LCD_INIT);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(&path, [INIT, b"\x35\x01\x00"].concat()).unwrap();
+        std::env::set_var("CZ_CAP_SYSFS_ROOT", &root);
+        assert!(has_command(&fs::read(&path).unwrap(), TEAR_ON));
+        assert!(!init_starts_pulses());
+        std::env::remove_var("CZ_CAP_SYSFS_ROOT");
+        let _ = fs::remove_dir_all(&root);
+    }
+
     #[test]
     fn the_kernel_tells_whether_the_display_is_on() {
         let _g = ENV_LOCK.lock().unwrap();
