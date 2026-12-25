@@ -86,6 +86,8 @@ pub enum Request {
     Ping,
     /// Reload managed configuration and status badges immediately.
     Reload,
+    /// Send the whole picture to the panel again: `cz-cap` has reset the LCD.
+    Repaint,
     /// Open a sealed lock without the password. Only root may ask: any process of the
     /// panel's own user can reach this socket. See [`take_unseal`].
     Unseal,
@@ -106,7 +108,8 @@ pub enum Request {
     ScreenRecord { pid: u32 },
 }
 
-/// One line into a request: `ping`, `reload`, `unseal`, or `open` and an absolute path.
+/// One line into a request: `ping`, `reload`, `repaint`, `unseal`, or `open` and an
+/// absolute path.
 pub fn parse(line: &str) -> Result<Request, String> {
     let line = line.trim_end_matches(['\r', '\n']);
     if line.len() > MAX_LINE {
@@ -115,6 +118,7 @@ pub fn parse(line: &str) -> Result<Request, String> {
     match line.split_once(' ') {
         None if line == "ping" => Ok(Request::Ping),
         None if line == "reload" => Ok(Request::Reload),
+        None if line == "repaint" => Ok(Request::Repaint),
         None if line == "unseal" => Ok(Request::Unseal),
         Some(("open", path)) if Path::new(path.trim()).is_absolute() => {
             Ok(Request::Open(PathBuf::from(path.trim())))
@@ -405,6 +409,7 @@ pub fn send_to(path: &Path, request: &Request) -> Reply {
     let line = match request {
         Request::Ping => "ping".to_string(),
         Request::Reload => "reload".to_string(),
+        Request::Repaint => "repaint".to_string(),
         Request::Unseal => "unseal".to_string(),
         Request::Open(path) => format!("open {}", path.display()),
         Request::OpenTarget(target) => format!("open-target {target}"),
@@ -434,6 +439,7 @@ mod tests {
     #[test]
     fn a_line_is_a_request_or_refused() {
         assert_eq!(parse("ping\n"), Ok(Request::Ping));
+        assert_eq!(parse("repaint\n"), Ok(Request::Repaint));
         assert_eq!(
             parse("open /home/user/Apps/radio.AppImage\n"),
             Ok(Request::Open(PathBuf::from("/home/user/Apps/radio.AppImage")))

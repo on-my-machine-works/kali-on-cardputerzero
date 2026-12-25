@@ -6806,6 +6806,17 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
                     req.ok("reloaded");
                     continue;
                 }
+                flipper_ui::ipc::Request::Repaint => {
+                    // As when the panel comes back from an app.
+                    #[cfg(feature = "wayland")]
+                    {
+                        wl_fresh = true;
+                    }
+                    was_app_panel = true;
+                    window.request_redraw();
+                    req.ok("repainted");
+                    continue;
+                }
                 // Answered on the socket's own thread.
                 flipper_ui::ipc::Request::Unseal => continue,
                 flipper_ui::ipc::Request::Open(path) => (Some(path), None),
