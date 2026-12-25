@@ -6,6 +6,8 @@
 //!
 //! The check reads one configuration register of the keyboard controller. It writes nothing, and
 //! it stays away from the registers that take a key event from the driver.
+//!
+//! `check_bus` in `emulation/cz-unleashed/src/cap.rs` is a copy of this check. Change both together.
 
 use std::fmt;
 use std::io;

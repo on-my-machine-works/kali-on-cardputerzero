@@ -44,6 +44,7 @@ ALLOWED = [
     "cz-flipper-gadget create-loot 64",
     "cz-cap-uart on", "cz-cap-uart off", "cz-keyboard-layout set us",
     "cz-keyboard-layout set us intl", "dtoverlay spi0-spidev2-gpio22-overlay",
+    "dtoverlay -r spi0-spidev2-gpio22-overlay",
     "czctl sd-modes", "czctl release-hardware usb/1-1.2",
     "czctl release-hardware usbip-share/2-1", "czctl release-hardware usbip-attach/192.0.2.1/1-2",
     "cz-desktop-deps", "cz-ui-mode czctl", "cz-ui-mode applaunch", "cz-ui-mode sanitize",

@@ -223,7 +223,8 @@ impl Sx1262Radio {
                 return Err("Cap CC1101 + NFC attached (expected Cap LoRa-1262)".into());
             }
         }
-        let busy = GpioLine::request(GPIO_LORA_BUSY, LineMode::Input, "cz-lora-busy")
+        // Pulled down, so that a missing radio does not look like a busy one.
+        let busy = GpioLine::request(GPIO_LORA_BUSY, LineMode::InputPullDown, "cz-lora-busy")
             .map_err(|e| format!("GPIO{GPIO_LORA_BUSY} BUSY: {e}"))?;
         let rst = GpioLine::request(GPIO_LORA_RST, LineMode::Output(true), "cz-lora-rst")
             .map_err(|e| format!("GPIO{GPIO_LORA_RST} RST: {e}"))?;

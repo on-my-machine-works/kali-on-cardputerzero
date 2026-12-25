@@ -57,6 +57,7 @@ Cmnd_Alias CZ_DEVICE = \
     /usr/bin/cz-keyboard-layout ^set [a-z][a-z0-9_-]{0,15}( [A-Za-z0-9_-]{1,32})?$, \
     /usr/local/bin/cz-keyboard-layout ^set [a-z][a-z0-9_-]{0,15}( [A-Za-z0-9_-]{1,32})?$, \
     /usr/bin/dtoverlay spi0-spidev2-gpio22-overlay, \
+    /usr/bin/dtoverlay -r spi0-spidev2-gpio22-overlay, \
     /usr/bin/czctl sd-modes, \
     /usr/bin/czctl sim-sel
 

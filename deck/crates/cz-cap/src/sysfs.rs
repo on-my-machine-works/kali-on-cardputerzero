@@ -20,7 +20,7 @@ use crate::pins::{
     GPIO_CC1101_POWER_EN, LCD_SPI_RESET, LED_EXT_5V, LED_EXT_USB_MUX, LED_GROVE_5V, LED_GROVE_FUN,
     NFC_OVERLAY, SPI_NFC, UART_DEV,
 };
-use crate::power::{power_down, RAIL_FALL};
+use crate::power::{power_down, raise_nfc_select, release_nfc_select, RAIL_FALL};
 use crate::worker::ended;
 
 const SIG_PATH_CAP: usize = 512;
@@ -120,7 +120,8 @@ fn install_signal_handlers() {
     });
 }
 
-/// How long the end of an app waits for the rail. It takes 21 ms.
+/// How long the end of an app waits for the header. It takes 21 ms, and about 0.1 s with
+/// `/dev/spidev0.2` loaded.
 const TEARDOWN_WAIT: Duration = Duration::from_millis(500);
 
 /// Teardown for the `cz_kit::shutdown::on_exit` hooks, when the worker with the session did not
@@ -139,6 +140,9 @@ pub fn emergency_teardown() {
         }
         if power_en >= 0 {
             let _ = make_input_fd(power_en);
+        }
+        if off && gnss::real_hardware() {
+            release_nfc_select();
         }
     });
     ended(&teardown, TEARDOWN_WAIT);
@@ -695,6 +699,9 @@ impl CapSession {
         settle: Duration,
         stop: Option<&AtomicBool>,
     ) -> io::Result<()> {
+        if gnss::real_hardware() {
+            raise_nfc_select();
+        }
         if self.prev_ext_5v == Some(false) && !self.changed_ext_5v.load(Ordering::Acquire) {
             self.changed_ext_5v.store(true, Ordering::Release);
             SIG_RESTORE_ZERO.store(true, Ordering::Release);
@@ -763,6 +770,17 @@ impl CapSession {
 impl Drop for CapSession {
     fn drop(&mut self) {
         self.restore();
+    }
+}
+
+/// Unloads the device of the NFC chip. The next app loads it again in 0.2 s.
+pub(crate) fn unload_nfc_spidev() {
+    if Path::new(SPI_NFC).exists() {
+        let _ = Command::new("sudo")
+            .args(["-n", "/usr/bin/dtoverlay", "-r", NFC_OVERLAY])
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status();
     }
 }
 

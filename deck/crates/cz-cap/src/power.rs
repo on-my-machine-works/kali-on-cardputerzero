@@ -3,6 +3,13 @@
 //! The Cap CC1101 + NFC shares `SPI0` with the display. While its 5 V is on and `GPIO26` is low,
 //! its chips have no supply and load the lines of the display, and the picture goes blank or
 //! inverted. So the 5 V goes first, and `GPIO26` follows after the rail has fallen.
+//!
+//! `GPIO22`, the select pin of the NFC chip, comes last. It does not go through the level
+//! shifters, and the driver of `/dev/spidev0.2` holds it at 3.3 V. That sends 18 mA into a Cap
+//! without power.
+//!
+//! Flipper Zero Unleashed has its own copy of this order, of the pin handling and of `bus`, in
+//! `emulation/cz-unleashed/src/cap.rs`. Change both together.
 
 use std::fs;
 use std::io;
@@ -12,7 +19,8 @@ use std::time::Duration;
 
 use crate::gnss::real_hardware;
 use crate::io::{GpioLine, LineMode};
-use crate::pins::GPIO_CC1101_POWER_EN;
+use crate::pins::{GPIO_CC1101_POWER_EN, GPIO_NFC_CS2};
+use crate::sysfs::unload_nfc_spidev;
 
 /// The 5 V of the Cap is gone 2.4 ms after the switch.
 pub(crate) const RAIL_FALL: Duration = Duration::from_millis(20);
@@ -22,6 +30,7 @@ trait Header {
     fn wait(&mut self);
     /// Stops driving `GPIO26`, and does not pull it low: the Cap ties it to its own 5 V.
     fn release_power_en(&mut self);
+    fn release_nfc_select(&mut self);
 }
 
 struct Pins<'a> {
@@ -50,12 +59,33 @@ impl Header for Pins<'_> {
             None => {}
         }
     }
+
+    fn release_nfc_select(&mut self) {
+        if real_hardware() {
+            release_nfc_select();
+        }
+    }
+}
+
+/// Pulls the select pin of the NFC chip up, for a header that gets power. The Cap has no resistor
+/// on it, and a chip that is selected takes the data of the display as commands. On a LoRa Cap the
+/// pin is an output of the radio, so it is only pulled and not driven. With `/dev/spidev0.2`
+/// loaded, its driver holds the pin and this does nothing.
+pub(crate) fn raise_nfc_select() {
+    let _ = GpioLine::request(GPIO_NFC_CS2, LineMode::InputPullUp, "cz-cap-select");
+}
+
+/// The pin keeps its level when the driver lets go of it, so it is made an input after that.
+pub(crate) fn release_nfc_select() {
+    unload_nfc_spidev();
+    let _ = GpioLine::request(GPIO_NFC_CS2, LineMode::InputPullDown, "cz-cap-release");
 }
 
 fn switch_off(header: &mut impl Header) -> io::Result<()> {
     let off = header.rail_off();
     header.wait();
     header.release_power_en();
+    header.release_nfc_select();
     off
 }
 
@@ -91,17 +121,29 @@ mod tests {
         fn release_power_en(&mut self) {
             self.steps.push("GPIO26 released");
         }
+
+        fn release_nfc_select(&mut self) {
+            self.steps.push("GPIO22 released");
+        }
     }
 
     #[test]
-    fn the_rail_falls_before_gpio26_is_released() {
+    fn the_rail_falls_before_the_pins_are_released() {
         for rail_error in [false, true] {
             let mut header = Recorder {
                 steps: Vec::new(),
                 rail_error,
             };
             assert_eq!(switch_off(&mut header).is_err(), rail_error);
-            assert_eq!(header.steps, ["ext_5v_out off", "wait", "GPIO26 released"]);
+            assert_eq!(
+                header.steps,
+                [
+                    "ext_5v_out off",
+                    "wait",
+                    "GPIO26 released",
+                    "GPIO22 released"
+                ]
+            );
         }
     }
 }

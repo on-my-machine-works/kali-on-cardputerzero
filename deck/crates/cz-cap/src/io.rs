@@ -135,6 +135,8 @@ const GPIO_V2_LINE_FLAG_INPUT: u64 = 1 << 2;
 const GPIO_V2_LINE_FLAG_OUTPUT: u64 = 1 << 3;
 const GPIO_V2_LINE_FLAG_EDGE_RISING: u64 = 1 << 4;
 const GPIO_V2_LINE_FLAG_EDGE_FALLING: u64 = 1 << 5;
+const GPIO_V2_LINE_FLAG_BIAS_PULL_UP: u64 = 1 << 8;
+const GPIO_V2_LINE_FLAG_BIAS_PULL_DOWN: u64 = 1 << 9;
 const GPIO_V2_LINE_ATTR_ID_OUTPUT_VALUES: u32 = 2;
 
 pub const GPIO_EVENT_RISING: u32 = 1;
@@ -147,6 +149,9 @@ pub struct GpioLine {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum LineMode {
     Input,
+    /// The pull stays after the line is given back.
+    InputPullUp,
+    InputPullDown,
     InputRising,
     InputBothEdges,
     Output(bool),
@@ -170,6 +175,12 @@ impl GpioLine {
         }
         match mode {
             LineMode::Input => req.config.flags = GPIO_V2_LINE_FLAG_INPUT,
+            LineMode::InputPullUp => {
+                req.config.flags = GPIO_V2_LINE_FLAG_INPUT | GPIO_V2_LINE_FLAG_BIAS_PULL_UP;
+            }
+            LineMode::InputPullDown => {
+                req.config.flags = GPIO_V2_LINE_FLAG_INPUT | GPIO_V2_LINE_FLAG_BIAS_PULL_DOWN;
+            }
             LineMode::InputRising => {
                 req.config.flags = GPIO_V2_LINE_FLAG_INPUT | GPIO_V2_LINE_FLAG_EDGE_RISING;
             }
