@@ -25,9 +25,7 @@ I2C_NODE="$ROOT/sys/firmware/devicetree/base/soc/i2c@7e804000"
 SOUND_NODE="$ROOT/sys/firmware/devicetree/base/sound"
 KEYPAD=1-0034
 KEYPAD_DRIVER="$ROOT/sys/bus/i2c/drivers/tca8418_keypad"
-NOTE="# CardputerZero V0.3 (set by cz-board)"
-BEGIN_FENCE="# BEGIN CZ-MANAGED"
-END_FENCE="# END CZ-MANAGED"
+BOOT_CONFIG="$(dirname "$(readlink -f "$0")")/cz-boot-config"
 CARD=ES8389Audio
 
 die() { echo "cz-board: $*" >&2; exit 1; }
@@ -68,10 +66,31 @@ board_name() {
     esac
 }
 
+# scripts/tests/data/conf-values.tsv has the rules.
+conf_get() {
+    [[ -r "$1" ]] || return 0
+    awk -v key="$2" '
+        { sub(/\r$/, ""); sub(/^[[:space:]]*/, ""); sub(/^export[[:space:]]+/, "") }
+        index($0, key) == 1 {
+            v = substr($0, length(key) + 1)
+            if (!sub(/^[[:space:]]*=[[:space:]]*/, "", v)) next
+            q = substr(v, 1, 1)
+            if (q == "\"" || q == "\047") {
+                v = substr(v, 2)
+                if (index(v, q)) v = substr(v, 1, index(v, q) - 1)
+            } else {
+                sub(/(^|[[:space:]]+)#.*$/, "", v)
+                sub(/[[:space:]]+$/, "", v)
+            }
+            value = v
+        }
+        END { print value }
+    ' "$1"
+}
+
 saved_mode() {
-    local mode=""
-    [[ -r "$STATE" ]] && mode="$(sed -n 's/^BOARD_MODE=//p' "$STATE" | tail -n 1)"
-    mode="${mode%$'\r'}"
+    local mode
+    mode="$(conf_get "$STATE" BOARD_MODE)"
     case "$mode" in v3|retail) echo "$mode" ;; *) echo auto ;; esac
 }
 
@@ -120,109 +139,10 @@ configured_overlays() {
     awk -F= '{ sub(/\r$/, "") } /^dtoverlay=cz-v3-(keys|board|headphones)$/ { printf "%s%s", sep, $2; sep = " " }' "$1"
 }
 
-has_managed_fence() {
-    grep -qsE $'^# BEGIN CZ-MANAGED\r?$' "$1" && grep -qsE $'^# END CZ-MANAGED\r?$' "$1"
-}
-
-# M5Stack's own V0.3 overlays send key codes that no app here knows, so the retail ones replace them.
 write_config() {
-    local file="$1" want="$2" tmp
-    tmp="$(dirname "$file")/.cz-board.tmp"
-    if ! python3 - "$file" "$tmp" "$want" "$NOTE" "$BEGIN_FENCE" "$END_FENCE" <<'PY'
-import re
-import sys
-
-src_path, dst_path, want_str, note, begin_fence, end_fence = sys.argv[1:7]
-want = [w for w in want_str.split() if w]
-
-with open(src_path, "r", encoding="utf-8", errors="surrogateescape") as f:
-    raw_lines = [ln.rstrip("\r\n") for ln in f]
-
-v3_ovl_re = re.compile(r"^dtoverlay=cz-v3-(keys|board|headphones)$")
-base_ovl_re = re.compile(r"^dtoverlay=(cardputerzero-v5-overlay|bq27220_v5)$")
-legacy_uart_re = re.compile(r"^enable_uart=(0|1)$")
-legacy_uart_note_re = re.compile(r"^# CardputerZero Cap( GNSS/LoRa)? UART\b")
-
-has_fence = (begin_fence in raw_lines and end_fence in raw_lines)
-
-out_lines = []
-fence_other = []
-in_fence = False
-has_base_ovl = False
-legacy_uart = None
-legacy_core150 = False
-
-for ln in raw_lines:
-    if has_fence:
-        if ln == begin_fence and not in_fence:
-            in_fence = True
-            out_lines.append(ln)
-            continue
-        if ln == end_fence and in_fence:
-            for kept in fence_other:
-                out_lines.append(kept)
-            if want:
-                out_lines.append(note)
-                for name in want:
-                    out_lines.append(f"dtoverlay={name}")
-            out_lines.append(ln)
-            in_fence = False
-            continue
-        if in_fence:
-            if ln == note or v3_ovl_re.match(ln):
-                continue
-            fence_other.append(ln)
-            continue
-
-    if not has_fence:
-        if ln == note or v3_ovl_re.match(ln) or legacy_uart_note_re.match(ln):
-            continue
-        if legacy_uart_re.match(ln):
-            legacy_uart = ln
-            continue
-        if ln == "core_freq_min=150":
-            legacy_core150 = True
-            continue
-
-    if want:
-        if ln == "dtoverlay=cardputerzero-v3-overlay":
-            ln = "dtoverlay=cardputerzero-v5-overlay"
-        elif ln == "dtoverlay=bq27220_v3":
-            ln = "dtoverlay=bq27220_v5"
-    if base_ovl_re.match(ln):
-        has_base_ovl = True
-    out_lines.append(ln)
-
-if want and not has_base_ovl:
-    sys.exit(1)
-
-if not has_fence:
-    while out_lines and out_lines[-1] == "":
-        out_lines.pop()
-    if out_lines:
-        out_lines.append("")
-    out_lines.append(begin_fence)
-    if legacy_uart is not None:
-        out_lines.append(legacy_uart)
-    if legacy_core150 and legacy_uart != "enable_uart=1":
-        out_lines.append("core_freq_min=150")
-    if want:
-        out_lines.append(note)
-        for name in want:
-            out_lines.append(f"dtoverlay={name}")
-    out_lines.append(end_fence)
-
-with open(dst_path, "w", encoding="utf-8", errors="surrogateescape") as out:
-    for ln in out_lines:
-        out.write(ln + "\n")
-PY
-    then
-        rm -f "$tmp"
+    local file="$1" want="$2"
+    "$BOOT_CONFIG" "$file" board "$want" ||
         die "$file does not load cardputerzero-v5-overlay. Nothing changed."
-    fi
-    sync "$tmp"
-    mv -f "$tmp" "$file"
-    sync "$(dirname "$file")"
 }
 
 copy_overlays() {
@@ -323,7 +243,7 @@ apply() {
     fi
     [[ -z "$want" ]] || copy_overlays "$want"
     for file in "${files[@]}"; do
-        if [[ "$(configured_overlays "$file")" == "$want" ]] && has_managed_fence "$file"; then
+        if [[ "$(configured_overlays "$file")" == "$want" ]] && "$BOOT_CONFIG" "$file" check; then
             continue
         fi
         write_config "$file" "$want"
@@ -361,7 +281,7 @@ update_state_kv() {
     local tmp
     tmp="$(dirname "$file")/.$(basename "$file").tmp.$$"
     awk -v k="$key" -v v="$val" '
-        $0 ~ "^[[:space:]]*" k "=" {
+        $0 ~ "^[[:space:]]*(export[[:space:]]+)?" k "[[:space:]]*=" {
             if (!done) {
                 print k "=" v
                 done = 1

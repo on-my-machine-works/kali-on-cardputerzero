@@ -1291,7 +1291,7 @@ stage_launcher() {
     for s in cz-usb-gadget cz-flipper-gadget cz-badusb cz-ui-mode cz-hw-status \
              cz-hdmi-hotplug cz-desktop-session cz-desktop-ctl cz-desktop-bar \
              cz-desktop-deps cz-tiling-tutorial gen-kali-wallpaper.py \
-             cz-stealth cz-share cz-tunnel px cz-ota cz-cap-uart cz-kali-menu cz-kali-pkgs cz-ov cz-term80 cz-browser cz-pkg \
+             cz-stealth cz-share cz-tunnel px cz-ota cz-cap-uart cz-boot-config cz-kali-menu cz-kali-pkgs cz-ov cz-term80 cz-browser cz-pkg \
              cz-keyboard-layout cz-camera cz-session cz-nfc-cli cz-board cz-harden cz-vault; do
         install -m 755 "$SCRIPT_DIR/scripts/$s" "$MNT_ROOT/usr/bin/$s"
         ln -sfn "../../bin/$s" "$MNT_ROOT/usr/local/bin/$s"
@@ -1979,7 +1979,7 @@ CHROOT
     vcheck "dpkg_installed rtl-sdr && dpkg_installed rtl-433 && dpkg_installed microsocks && ! compgen -G '$MNT_ROOT/etc/systemd/system/*.target.wants/rtl*' >/dev/null" "Missing rtl-sdr, rtl-433, or microsocks package, or unexpected boot-enabled rtl* daemon"
     vcheck "dpkg_installed wireguard-tools && dpkg_installed proxychains4 && dpkg_installed nftables && dpkg_installed redsocks && ! compgen -G '$MNT_ROOT/etc/systemd/system/*.target.wants/cz-tunnel*' >/dev/null && [[ ! -e '$MNT_ROOT/etc/systemd/system/multi-user.target.wants/redsocks.service' ]]" "Missing cz-tunnel base APT packages or unexpected boot-enabled tunnel/redsocks daemon"
     vcheck "[[ -f '$MNT_ROOT/etc/tmpfiles.d/cz-nfc.conf' && -f '$MNT_ROOT/etc/nfc/devices.d/cardputerzero-cap.conf' ]]" "Missing cz-nfc tmpfiles or libnfc devices.d config"
-    for kbin in cz-deck cz-probe cz-radio cz-cap cz-nfc-cli cz-wardrive-mon cz-timesync cz-mesh-pipe cz-term cz-ov cz-unleashed cz-jack-guard cz-kali-menu cz-kali-pkgs cz-usb-gadget cz-flipper-gadget cz-badusb cz-ui-mode cz-hw-status cz-hdmi-hotplug cz-desktop-session cz-desktop-ctl cz-desktop-bar cz-desktop-deps cz-tiling-tutorial gen-kali-wallpaper.py cz-stealth cz-share cz-tunnel px cz-ota cz-cap-uart cz-board cz-keyboard-layout cz-browser cz-pkg cz-harden cz-vault cz-session cz-camera cz-camera-engine monstart monstop; do
+    for kbin in cz-deck cz-probe cz-radio cz-cap cz-nfc-cli cz-wardrive-mon cz-timesync cz-mesh-pipe cz-term cz-ov cz-unleashed cz-jack-guard cz-kali-menu cz-kali-pkgs cz-usb-gadget cz-flipper-gadget cz-badusb cz-ui-mode cz-hw-status cz-hdmi-hotplug cz-desktop-session cz-desktop-ctl cz-desktop-bar cz-desktop-deps cz-tiling-tutorial gen-kali-wallpaper.py cz-stealth cz-share cz-tunnel px cz-ota cz-cap-uart cz-boot-config cz-board cz-keyboard-layout cz-browser cz-pkg cz-harden cz-vault cz-session cz-camera cz-camera-engine monstart monstop; do
         vcheck "[[ -x '$MNT_ROOT/usr/bin/$kbin' && -x '$MNT_ROOT/usr/local/bin/$kbin' ]]" "Missing helper binary/script: /usr/bin/$kbin"
     done
     vcheck "[[ -s '$MNT_ROOT/usr/share/czctl/board/cz-v3-keys.dtbo' && -s '$MNT_ROOT/usr/share/czctl/board/cz-v3-board.dtbo' && -s '$MNT_ROOT/usr/share/czctl/board/cz-v3-headphones.dtbo' && -L '$MNT_ROOT/etc/systemd/system/multi-user.target.wants/cz-board.service' && -f '$MNT_ROOT/etc/systemd/system/cz-board.service' ]]" "Missing cz-board.service or the V0.3 overlays in /usr/share/czctl/board"

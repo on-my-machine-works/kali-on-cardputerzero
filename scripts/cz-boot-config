@@ -1,0 +1,230 @@
+#!/usr/bin/env python3
+"""cz-boot-config - Edit the CZ-MANAGED block of a Raspberry Pi config.txt.
+
+Used by cz-board and cz-cap-uart. Lines outside the block belong to the user.
+
+  cz-boot-config FILE check                Succeeds if the block is whole and takes effect
+  cz-boot-config FILE uart-get             Print the UART setting the firmware uses: on | off
+  cz-boot-config FILE uart on|off          Set the UART
+  cz-boot-config FILE uart-sync on|off     Keep the UART as config.txt has it, else use this value;
+                                           print the result
+  cz-boot-config FILE board "OVERLAY..."   Set the V0.3 overlays; "" removes them
+
+The firmware uses the last value of a key, and a [section] line filters every line
+below it, up to the next one. So the block must not end up under somebody's [cm5].
+"""
+
+import os
+import re
+import sys
+
+BEGIN = "# BEGIN CZ-MANAGED"
+END = "# END CZ-MANAGED"
+BOARD_NOTE = "# CardputerZero V0.3 (set by cz-board)"
+
+SECTION = re.compile(r"^\[([^\]]*)\]")
+UART = re.compile(r"^\s*enable_uart\s*=\s*(\S*)")
+CORE_MIN = re.compile(r"^\s*core_freq_min\s*=")
+V3_OVERLAY = re.compile(r"^dtoverlay=(cz-v3-(?:keys|board|headphones))$")
+BASE_OVERLAY = re.compile(r"^dtoverlay=(cardputerzero-v5-overlay|bq27220_v5)$")
+# What releases without the block wrote.
+OLD_UART = re.compile(r"^enable_uart=[01]$")
+OLD_CORE_MIN = "core_freq_min=150"
+OLD_UART_NOTE = re.compile(r"^# CardputerZero Cap( GNSS/LoRa)? UART\b")
+
+
+def applies(section):
+    return section in ("all", "cm0")
+
+
+def with_sections(lines, section="all"):
+    for line in lines:
+        m = SECTION.match(line.strip())
+        if m:
+            section = m.group(1).strip().lower()
+        yield line, applies(section)
+
+
+def last_section(lines):
+    section = "all"
+    for line in lines:
+        m = SECTION.match(line.strip())
+        if m:
+            section = m.group(1).strip().lower()
+    return section
+
+
+def uart_value(sectioned):
+    value = None
+    for line, on in sectioned:
+        m = UART.match(line)
+        if m and on:
+            value = "on" if m.group(1) == "1" else "off"
+    return value
+
+
+class BootConfig:
+    def __init__(self, lines):
+        self.lines = lines
+        marks = [i for i, ln in enumerate(lines) if ln in (BEGIN, END)]
+        self.whole = [lines[i] for i in marks] == [BEGIN, END]
+        self.uart = self.core_min = None
+        self.overlays = []
+        self.other = []
+        self.header = False
+        if self.whole:
+            begin, end = marks
+            self.before, self.after = lines[:begin], lines[end + 1:]
+            for line in lines[begin + 1:end]:
+                if not self.other and not self.header and line.strip().lower() == "[all]":
+                    self.header = True
+                elif not self.take(line, UART.match, CORE_MIN.match):
+                    self.other.append(line)
+            self.in_effect = self.header or applies(last_section(self.before))
+            if not self.in_effect:
+                # Under another board's filter: only the block moves.
+                self.before += self.other + self.after
+                self.other, self.after = [], []
+        else:
+            # No block yet, or a damaged one.
+            self.in_effect = False
+            self.before, self.after = [], []
+            for line, on in with_sections(lines):
+                if line in (BEGIN, END):
+                    continue
+                if self.take(line, OLD_UART.match if on else None,
+                             (lambda ln: ln == OLD_CORE_MIN) if on else None):
+                    continue
+                self.before.append(line)
+            if self.uart == "on":
+                self.core_min = None
+
+    def take(self, line, is_uart, is_core_min):
+        overlay = V3_OVERLAY.match(line)
+        if overlay:
+            self.overlays.append(overlay.group(1))
+        elif is_uart and is_uart(line):
+            self.uart = "on" if UART.match(line).group(1) == "1" else "off"
+        elif is_core_min and is_core_min(line):
+            self.core_min = line.strip()
+        elif line != BOARD_NOTE and not OLD_UART_NOTE.match(line):
+            return False
+        return True
+
+    def section_after(self):
+        header = ["[all]"] if self.header else []
+        return last_section(self.before + header + self.other)
+
+    def user_lines(self):
+        yield from with_sections(self.before)
+        yield from with_sections(self.after, self.section_after())
+
+    def user_uart(self):
+        return uart_value(self.user_lines())
+
+    def set_uart(self, mode):
+        self.uart = mode
+        # Without the UART, the core clock may go down when idle.
+        if self.core_min in (None, OLD_CORE_MIN):
+            own = any(on and CORE_MIN.match(ln) for ln, on in self.user_lines())
+            self.core_min = OLD_CORE_MIN if mode == "off" and not own else None
+
+    def drop_user_uart(self):
+        def kept(lines, section):
+            return [ln for ln, on in with_sections(lines, section) if not (on and UART.match(ln))]
+        after_section = self.section_after()
+        self.before, self.after = kept(self.before, "all"), kept(self.after, after_section)
+
+    def set_board(self, want):
+        self.overlays = want
+        if not want:
+            return True
+        # M5Stack's own V0.3 overlays send key codes that no app here knows.
+        swap = {"dtoverlay=cardputerzero-v3-overlay": "dtoverlay=cardputerzero-v5-overlay",
+                "dtoverlay=bq27220_v3": "dtoverlay=bq27220_v5"}
+        self.before = [swap.get(ln, ln) for ln in self.before]
+        self.after = [swap.get(ln, ln) for ln in self.after]
+        return any(BASE_OVERLAY.match(ln) for ln in self.before + self.after)
+
+    def render(self):
+        before = list(self.before)
+        header = self.header and self.whole
+        if not self.in_effect:
+            while before and not before[-1].strip():
+                before.pop()
+            header = not applies(last_section(before))
+            if before:
+                before.append("")
+        block = [BEGIN]
+        if header:
+            block.append("[all]")
+        if self.uart:
+            block.append("enable_uart=1" if self.uart == "on" else "enable_uart=0")
+        if self.core_min:
+            block.append(self.core_min)
+        if self.overlays:
+            block.append(BOARD_NOTE)
+            block += [f"dtoverlay={name}" for name in self.overlays]
+        return before + block + self.other + [END] + self.after
+
+
+def read_lines(path):
+    with open(path, encoding="utf-8", errors="surrogateescape", newline="") as f:
+        return [ln.rstrip("\r") for ln in f.read().split("\n")]
+
+
+def save(path, lines):
+    text = "\n".join(lines).rstrip("\n") + "\n"
+    with open(path, encoding="utf-8", errors="surrogateescape", newline="") as f:
+        if f.read() == text:
+            return
+    tmp = os.path.join(os.path.dirname(path) or ".", f".cz-boot-config.{os.getpid()}")
+    try:
+        with open(tmp, "w", encoding="utf-8", errors="surrogateescape", newline="") as f:
+            f.write(text)
+            f.flush()
+            os.fsync(f.fileno())
+        os.chmod(tmp, 0o644)
+        os.replace(tmp, path)
+        folder = os.open(os.path.dirname(path) or ".", os.O_RDONLY)
+        try:
+            os.fsync(folder)
+        finally:
+            os.close(folder)
+    finally:
+        if os.path.lexists(tmp):
+            os.unlink(tmp)
+
+
+def main(argv):
+    if len(argv) < 3:
+        print(__doc__, file=sys.stderr)
+        return 2
+    path, cmd, args = argv[1], argv[2], argv[3:]
+    lines = read_lines(path)
+    cfg = BootConfig(lines)
+    if cmd == "check":
+        return 0 if cfg.whole and cfg.in_effect else 1
+    if cmd == "uart-get":
+        print(uart_value(with_sections(lines)) or "off")
+        return 0
+    if cmd in ("uart", "uart-sync") and args and args[0] in ("on", "off"):
+        mode = args[0]
+        if cmd == "uart":
+            cfg.drop_user_uart()
+        else:
+            mode = cfg.user_uart() or cfg.uart or mode
+            print(mode)
+        cfg.set_uart(mode)
+    elif cmd == "board" and len(args) == 1:
+        if not cfg.set_board(args[0].split()):
+            return 3
+    else:
+        print(__doc__, file=sys.stderr)
+        return 2
+    save(path, cfg.render())
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv))

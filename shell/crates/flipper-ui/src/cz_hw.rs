@@ -1598,10 +1598,23 @@ pub mod cz {
 
     // ── 14-Pin Cap Header UART (`/dev/ttyS0` for LoRa/GNSS GPS) ───────────────
 
+    /// As the firmware and `cz-boot-config` read it: the last line for this board counts.
+    fn uart_enabled(config: &str) -> bool {
+        let (mut ours, mut on) = (true, false);
+        for line in config.lines().map(str::trim) {
+            if let Some(section) = line.strip_prefix('[').and_then(|l| l.split(']').next()) {
+                ours = matches!(section.trim().to_ascii_lowercase().as_str(), "all" | "cm0");
+            } else if let Some(v) = line.strip_prefix("enable_uart=").filter(|_| ours) {
+                on = v.trim() == "1";
+            }
+        }
+        on
+    }
+
     pub fn cap_uart_configured() -> bool {
         for p in ["/boot/firmware/config.txt", "/boot/config.txt"] {
             if let Ok(text) = std::fs::read_to_string(p) {
-                return text.lines().any(|l| l.trim() == "enable_uart=1");
+                return uart_enabled(&text);
             }
         }
         false

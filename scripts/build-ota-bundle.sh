@@ -255,7 +255,7 @@ install -m 440 "$REPO_ROOT/overlays/etc/sudoers.d/czctl-helpers" "$PAYLOAD/etc/s
 for s in cz-kali-menu cz-kali-pkgs cz-usb-gadget cz-flipper-gadget cz-badusb \
          cz-ui-mode cz-hw-status cz-hdmi-hotplug cz-desktop-session cz-desktop-ctl \
          cz-desktop-bar cz-desktop-deps cz-tiling-tutorial gen-kali-wallpaper.py \
-         cz-stealth cz-share cz-tunnel px cz-ota cz-cap-uart cz-ov cz-term80 cz-keyboard-layout cz-browser cz-pkg \
+         cz-stealth cz-share cz-tunnel px cz-ota cz-cap-uart cz-boot-config cz-ov cz-term80 cz-keyboard-layout cz-browser cz-pkg \
          cz-camera cz-session cz-nfc-cli cz-board cz-harden cz-vault; do
     install -m 755 "$REPO_ROOT/scripts/$s" "$PAYLOAD/usr/bin/$s"
     ln -sfn "../../bin/$s" "$PAYLOAD/usr/local/bin/$s"
@@ -1023,22 +1023,17 @@ for _bcfg in /boot/firmware/config.txt /boot/firmware/config.kali.txt /boot/firm
     if ! grep -qE '^gpu_mem=' "$_bcfg"; then
         sed -i '/^dtoverlay=vc4-kms-v3d/a gpu_mem=48' "$_bcfg"
     fi
-    for _kv in "auto_initramfs=0" "display_auto_detect=0" "ignore_lcd=1" "force_eeprom_read=0" "disable_splash=1" "boot_delay=0" "disable_poe_fan=1" "initial_turbo=20"; do
+    # A value that differs from ours and from an old default (after the colon) is the user's.
+    for _kv in "auto_initramfs=0:1" "display_auto_detect=0:1" "ignore_lcd=1" "force_eeprom_read=0" "disable_splash=1" "boot_delay=0" "disable_poe_fan=1" "initial_turbo=20:15"; do
         _k="${_kv%%=*}"
-        if grep -qE "^${_k}=" "$_bcfg"; then
-            sed -i "s|^${_k}=.*|${_kv}|" "$_bcfg"
-        else
-            sed -i "/^disable_overscan=1$/a ${_kv}" "$_bcfg"
+        if ! grep -qE "^${_k}=" "$_bcfg"; then
+            sed -i "/^disable_overscan=1$/a ${_kv%:*}" "$_bcfg"
+        elif [[ "$_kv" == *:* ]]; then
+            sed -i "s|^${_k}=${_kv#*:}\$|${_kv%:*}|" "$_bcfg"
         fi
     done
 done
-if [[ -x /usr/bin/cz-cap-uart && -f /boot/firmware/config.txt && -w /boot/firmware/config.txt ]]; then
-    if grep -q '^CAP_UART_MODE=.*on' /etc/default/cz-cap-uart 2>/dev/null; then
-        /usr/bin/cz-cap-uart on >/dev/null 2>&1 || true
-    else
-        /usr/bin/cz-cap-uart off >/dev/null 2>&1 || true
-    fi
-fi
+[[ -x /usr/bin/cz-cap-uart ]] && { /usr/bin/cz-cap-uart sync || true; }
 [[ -x /usr/bin/cz-board ]] && { /usr/bin/cz-board apply || true; }
 patch_ota_cmdline() {
     local cmd_file="$1"

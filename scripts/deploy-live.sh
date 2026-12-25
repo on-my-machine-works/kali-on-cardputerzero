@@ -160,7 +160,7 @@ find "$TMP_BUNDLE/rootfs-overlay" \( -name '__pycache__' -o -name '*.pyc' \) -pr
 "$REPO_ROOT/scripts/install-notices.sh" "$TMP_BUNDLE/rootfs-overlay/usr/share/doc/czctl"
 cp -a "$REPO_ROOT/overlays/defaults" "$TMP_BUNDLE/defaults-overlay"
 cp -a "$REPO_ROOT/overlays/etc/sudoers.d/czctl-helpers" "$TMP_BUNDLE/etc/sudoers.d/czctl-helpers"
-for s in cz-kali-menu cz-kali-pkgs cz-usb-gadget cz-flipper-gadget cz-badusb cz-ui-mode cz-hw-status cz-hdmi-hotplug cz-desktop-session cz-desktop-ctl cz-desktop-bar cz-desktop-deps cz-tiling-tutorial gen-kali-wallpaper.py cz-stealth cz-share cz-tunnel px cz-ota cz-cap-uart monstart monstop cz-ov cz-term80 cz-keyboard-layout cz-browser cz-pkg cz-camera cz-session cz-nfc-cli cz-board cz-harden cz-vault; do
+for s in cz-kali-menu cz-kali-pkgs cz-usb-gadget cz-flipper-gadget cz-badusb cz-ui-mode cz-hw-status cz-hdmi-hotplug cz-desktop-session cz-desktop-ctl cz-desktop-bar cz-desktop-deps cz-tiling-tutorial gen-kali-wallpaper.py cz-stealth cz-share cz-tunnel px cz-ota cz-cap-uart cz-boot-config monstart monstop cz-ov cz-term80 cz-keyboard-layout cz-browser cz-pkg cz-camera cz-session cz-nfc-cli cz-board cz-harden cz-vault; do
     cp -a "$REPO_ROOT/scripts/$s" "$TMP_BUNDLE/usr/bin/$s"
     ln -sfn "../../bin/$s" "$TMP_BUNDLE/usr/local/bin/$s"
 done
@@ -520,13 +520,16 @@ PY
         sed -i '/^dtoverlay=vc4-kms-v3d/a gpu_mem=48' "$_bcfg"
     fi
     local kv k
-    for kv in "auto_initramfs=0" "display_auto_detect=0" "ignore_lcd=1" "force_eeprom_read=0" "disable_splash=1" \
-              "enable_tvout=0" "boot_delay=0" "disable_poe_fan=1" "initial_turbo=20"; do
+    # A value that differs from ours and from an old default (after the colon) is the user's.
+    for kv in "auto_initramfs=0:1" "display_auto_detect=0:1" "ignore_lcd=1" "force_eeprom_read=0" "disable_splash=1" \
+              "enable_tvout=0" "boot_delay=0" "disable_poe_fan=1" "initial_turbo=20:15"; do
         k="${kv%%=*}"
-        if grep -qE "^${k}=" "$_bcfg"; then
-            sed -i "s|^${k}=.*|${kv}|" "$_bcfg"
-        else
-            sed -i "/^disable_overscan=1$/a ${kv}" "$_bcfg"
+        if ! grep -qE "^${k}=" "$_bcfg"; then
+            sed -i "/^disable_overscan=1$/a ${kv%:*}" "$_bcfg"
+        elif [[ "${RESET_CONFIGS:-0}" == "1" ]]; then
+            sed -i "s|^${k}=.*|${kv%:*}|" "$_bcfg"
+        elif [[ "$kv" == *:* ]]; then
+            sed -i "s|^${k}=${kv#*:}\$|${kv%:*}|" "$_bcfg"
         fi
     done
     for kv in "arm_freq=1000" "gpu_freq_min=150" "sdram_freq_min=250" "over_voltage_min=-2"; do
@@ -1219,23 +1222,10 @@ fi
 
 # Boot config.txt DVFS & ACT LED tuning (preserves user's cz-cap-uart ON/OFF choice!)
 install -d -m 755 /etc/default
-if [[ ! -f /etc/default/cz-cap-uart ]]; then
-    if [[ -f /boot/firmware/config.txt ]] && grep -qx 'enable_uart=1' /boot/firmware/config.txt 2>/dev/null; then
-        printf '# CardputerZero 14-pin Cap UART (/dev/ttyS0 for LoRa/GNSS GPS): on | off\nCAP_UART_MODE=on\n' > /etc/default/cz-cap-uart
-    else
-        printf '# CardputerZero 14-pin Cap UART (/dev/ttyS0 for LoRa/GNSS GPS): on | off\nCAP_UART_MODE=off\n' > /etc/default/cz-cap-uart
-    fi
-fi
 for _bcfg in /boot/firmware/config.txt /boot/firmware/config.kali.txt /boot/firmware/kali/config.txt; do
     sync_boot_config_file "\$_bcfg"
 done
-if [[ -f /boot/firmware/config.txt && -w /boot/firmware/config.txt ]]; then
-    if grep -q '^CAP_UART_MODE=.*on' /etc/default/cz-cap-uart 2>/dev/null; then
-        /usr/bin/cz-cap-uart on >/dev/null 2>&1 || true
-    else
-        /usr/bin/cz-cap-uart off >/dev/null 2>&1 || true
-    fi
-fi
+/usr/bin/cz-cap-uart sync || true
 /usr/bin/cz-board apply || true
 patch_deploy_cmdline "\$_kali_boot/cmdline.txt"
 [[ -w /sys/class/leds/ACT/trigger ]] && echo mmc0 > /sys/class/leds/ACT/trigger 2>/dev/null || true

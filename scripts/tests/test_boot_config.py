@@ -183,6 +183,102 @@ class FencedBootConfigTests(unittest.TestCase):
         self.assertIn("core_freq_min=150", inside_s)
         self.assertIn("dtoverlay=cz-v3-keys", inside_s)
 
+    def uart_state(self) -> str:
+        return (self.root / "etc/default/cz-cap-uart").read_text(encoding="utf-8")
+
+    def test_an_update_keeps_a_uart_set_by_hand(self):
+        state = self.root / "etc/default/cz-cap-uart"
+        state.parent.mkdir(parents=True)
+        fenced = "arm_freq=1000\n# BEGIN CZ-MANAGED\nenable_uart=0\ncore_freq_min=150\n# END CZ-MANAGED\n"
+        for name, config, before_or_after in (
+            ("before the managed block existed", "arm_freq=1000\ncore_freq_min=150\n[all]\nenable_uart=1\n", None),
+            ("inside the block", fenced.replace("uart=0", "uart=1"), None),
+            ("above the block", "enable_uart=1\n" + fenced, 0),
+            ("below the block", fenced + "[all]\nenable_uart=1\n", 2),
+        ):
+            with self.subTest(name):
+                state.write_text("# mine\nCAP_UART_MODE=off\n", encoding="utf-8")
+                self.config.write_text(config, encoding="utf-8")
+                for _ in range(2):
+                    self.run_uart("sync")
+                    self.assertEqual(self.split_fence()[1], ["enable_uart=1"])
+                    if before_or_after is not None:
+                        self.assertIn("enable_uart=1\n", self.split_fence()[before_or_after])
+                    self.assertEqual(self.uart_state(), "# mine\nCAP_UART_MODE=on\n")
+                self.assertIn("(config.txt) : ON", self.run_uart("status"))
+                self.run_uart("off")
+                text = self.config.read_text(encoding="utf-8")
+                self.assertNotIn("enable_uart=1", text)
+                self.run_uart("sync")
+                self.assertEqual(self.config.read_text(encoding="utf-8"), text)
+                self.assertEqual(self.uart_state(), "# mine\nCAP_UART_MODE=off\n")
+
+    def test_sync_uses_the_saved_mode_only_when_config_has_none(self):
+        state = self.root / "etc/default/cz-cap-uart"
+        state.parent.mkdir(parents=True)
+        state.write_text("export CAP_UART_MODE='on' # LoRa\n", encoding="utf-8")
+        self.config.write_text("arm_freq=1000\n", encoding="utf-8")
+        self.run_uart("sync")
+        self.assertEqual(self.split_fence()[1], ["enable_uart=1"])
+        self.assertEqual(self.uart_state(), "export CAP_UART_MODE='on' # LoRa\n")
+
+    def test_the_block_never_lands_under_the_filter_of_another_board(self):
+        user = "[all]\ndtoverlay=cardputerzero-v5-overlay\nenable_uart=0\n[cm5]\nenable_uart=1\ndtoverlay=foo\n"
+        moved = (
+            "[all]\ndtoverlay=cardputerzero-v5-overlay\n[cm5]\nenable_uart=1\ndtoverlay=foo\n\n"
+            "# BEGIN CZ-MANAGED\n[all]\nenable_uart={}\n# END CZ-MANAGED\n"
+        )
+        self.config.write_text(user, encoding="utf-8")
+        self.assertIn("(config.txt) : OFF", self.run_uart("status"))
+        self.run_uart("on")
+        self.assertEqual(self.config.read_text(encoding="utf-8"), moved.format(1))
+        self.assertIn("(config.txt) : ON", self.run_uart("status"))
+
+        self.config.write_text(moved.format(1) + "dtoverlay=bar\n", encoding="utf-8")
+        self.hw_id.write_text("0x03\n", encoding="utf-8")
+        self.run_board("apply")
+        before, inside, after = self.split_fence()
+        self.assertEqual(before, moved.split("# BEGIN")[0])
+        self.assertEqual(inside[:2], ["[all]", "enable_uart=1"])
+        self.assertIn("dtoverlay=cz-v3-keys", inside)
+        self.assertEqual(after, "dtoverlay=bar\n")
+
+        self.config.write_text(
+            "dtoverlay=cardputerzero-v5-overlay\n[cm5]\n# BEGIN CZ-MANAGED\nenable_uart=0\n"
+            "dtoverlay=cz-v3-keys\ndtoverlay=cz-v3-board\n# END CZ-MANAGED\ndtoverlay=mine\n",
+            encoding="utf-8",
+        )
+        self.run_board("apply")
+        self.assertEqual(
+            self.config.read_text(encoding="utf-8"),
+            "dtoverlay=cardputerzero-v5-overlay\n[cm5]\ndtoverlay=mine\n\n# BEGIN CZ-MANAGED\n[all]\n"
+            "enable_uart=0\n# CardputerZero V0.3 (set by cz-board)\ndtoverlay=cz-v3-keys\n"
+            "dtoverlay=cz-v3-board\n# END CZ-MANAGED\n",
+        )
+
+    def test_a_damaged_block_loses_no_lines(self):
+        begin, end = "# BEGIN CZ-MANAGED\n", "# END CZ-MANAGED\n"
+        for name, config in (
+            ("second start, no end", begin + "enable_uart=0\n" + end + begin + "dtoverlay=important\narm_freq=900\n"),
+            ("no end", "arm_freq=900\n" + begin + "enable_uart=0\ndtoverlay=important\n"),
+            ("no start", "enable_uart=0\ndtoverlay=important\n" + end + "arm_freq=900\n"),
+            ("wrong order", end + "dtoverlay=important\n" + begin + "arm_freq=900\n"),
+            ("two blocks", (begin + "enable_uart=0\ndtoverlay=important\n" + end) + (begin + "arm_freq=900\n" + end)),
+        ):
+            with self.subTest(name):
+                self.config.write_text(config, encoding="utf-8")
+                self.run_uart("off")
+                before, inside, after = self.split_fence()
+                self.assertEqual(inside, ["enable_uart=0", "core_freq_min=150"])
+                for line in ("dtoverlay=important\n", "arm_freq=900\n"):
+                    self.assertIn(line, before + after)
+
+    def test_a_core_clock_minimum_written_in_the_block_stays(self):
+        self.config.write_text(STOCK_CONFIG.replace("core_freq_min=150", "core_freq_min=250"), encoding="utf-8")
+        for mode in ("off", "on", "off"):
+            self.run_uart(mode)
+            self.assertIn("core_freq_min=250", self.split_fence()[1])
+
     def test_headphone_init_stamp_runs_once_and_preserves_intentional_mute(self):
         self.hw_id.write_text("0x03\n", encoding="utf-8")
         (self.root / "amp").touch()

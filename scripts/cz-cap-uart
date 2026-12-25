@@ -20,8 +20,8 @@ CONF_STATE="$ROOT/etc/default/cz-cap-uart"
 BOOT_CFG="$ROOT/boot/firmware/config.txt"
 [[ -f "$BOOT_CFG" ]] || BOOT_CFG="$ROOT/boot/config.txt"
 DEV_TTYS0="$ROOT/dev/ttyS0"
-BEGIN_FENCE="# BEGIN CZ-MANAGED"
-END_FENCE="# END CZ-MANAGED"
+BOOT_CONFIG="$(dirname "$(readlink -f "$0")")/cz-boot-config"
+STATE_HEADER="# CardputerZero 14-pin Cap UART (/dev/ttyS0 for LoRa/GNSS GPS): on | off"
 
 require_root() {
     if [[ -z "$ROOT" && $EUID -ne 0 ]]; then
@@ -30,10 +30,29 @@ require_root() {
 }
 
 is_configured_on() {
-    if [[ -f "$BOOT_CFG" ]] && grep -qxE $'enable_uart=1\r?' "$BOOT_CFG" 2>/dev/null; then
-        return 0
-    fi
-    return 1
+    [[ -r "$BOOT_CFG" && "$("$BOOT_CONFIG" "$BOOT_CFG" uart-get)" == on ]]
+}
+
+# scripts/tests/data/conf-values.tsv has the rules.
+conf_get() {
+    [[ -r "$1" ]] || return 0
+    awk -v key="$2" '
+        { sub(/\r$/, ""); sub(/^[[:space:]]*/, ""); sub(/^export[[:space:]]+/, "") }
+        index($0, key) == 1 {
+            v = substr($0, length(key) + 1)
+            if (!sub(/^[[:space:]]*=[[:space:]]*/, "", v)) next
+            q = substr(v, 1, 1)
+            if (q == "\"" || q == "\047") {
+                v = substr(v, 2)
+                if (index(v, q)) v = substr(v, 1, index(v, q) - 1)
+            } else {
+                sub(/(^|[[:space:]]+)#.*$/, "", v)
+                sub(/[[:space:]]+$/, "", v)
+            }
+            value = v
+        }
+        END { print value }
+    ' "$1"
 }
 
 update_state_kv() {
@@ -46,7 +65,7 @@ update_state_kv() {
     local tmp
     tmp="$(dirname "$file")/.$(basename "$file").tmp.$$"
     awk -v k="$key" -v v="$val" '
-        $0 ~ "^[[:space:]]*" k "=" {
+        $0 ~ "^[[:space:]]*(export[[:space:]]+)?" k "[[:space:]]*=" {
             if (!done) {
                 print k "=" v
                 done = 1
@@ -63,109 +82,13 @@ update_state_kv() {
 }
 
 write_uart_config() {
-    local file="$1" mode="$2"
-    [[ -f "$file" && -w "$file" ]] || return 0
-    local tmp
-    tmp="$(dirname "$file")/.cz-cap-uart.tmp.$$"
-    python3 - "$file" "$tmp" "$mode" "$BEGIN_FENCE" "$END_FENCE" <<'PY'
-import re
-import sys
-
-src_path, dst_path, mode, begin_fence, end_fence = sys.argv[1:6]
-with open(src_path, "r", encoding="utf-8", errors="surrogateescape") as f:
-    raw_lines = [ln.rstrip("\r\n") for ln in f]
-
-has_fence = (begin_fence in raw_lines and end_fence in raw_lines)
-uart_re = re.compile(r"^enable_uart=")
-core_re = re.compile(r"^core_freq_min=")
-uart_note_re = re.compile(r"^# CardputerZero Cap( GNSS/LoRa)? UART\b")
-board_note = "# CardputerZero V0.3 (set by cz-board)"
-board_ovl_re = re.compile(r"^dtoverlay=cz-v3-(keys|board|headphones)$")
-
-has_unfenced_core = False
-in_fence = False
-for ln in raw_lines:
-    if has_fence:
-        if ln == begin_fence and not in_fence:
-            in_fence = True
-            continue
-        if ln == end_fence and in_fence:
-            in_fence = False
-            continue
-        if in_fence:
-            continue
-        if core_re.match(ln):
-            has_unfenced_core = True
-    else:
-        if core_re.match(ln) and ln != "core_freq_min=150":
-            has_unfenced_core = True
-
-def managed_uart_lines():
-    if mode == "on":
-        return ["enable_uart=1"]
-    res = ["enable_uart=0"]
-    if not has_unfenced_core:
-        res.append("core_freq_min=150")
-    return res
-
-out_lines = []
-fence_preserved = []
-migrated_board = []
-in_fence = False
-
-for ln in raw_lines:
-    if has_fence:
-        if ln == begin_fence and not in_fence:
-            in_fence = True
-            out_lines.append(ln)
-            continue
-        if ln == end_fence and in_fence:
-            for uln in managed_uart_lines():
-                out_lines.append(uln)
-            for pln in fence_preserved:
-                out_lines.append(pln)
-            out_lines.append(ln)
-            in_fence = False
-            continue
-        if in_fence:
-            if uart_re.match(ln) or core_re.match(ln) or uart_note_re.match(ln):
-                continue
-            fence_preserved.append(ln)
-            continue
-        out_lines.append(ln)
-    else:
-        if re.match(r"^enable_uart=(0|1)$", ln) or ln == "core_freq_min=150" or uart_note_re.match(ln):
-            continue
-        if ln == board_note or board_ovl_re.match(ln):
-            migrated_board.append(ln)
-            continue
-        out_lines.append(ln)
-
-if not has_fence:
-    while out_lines and out_lines[-1] == "":
-        out_lines.pop()
-    if out_lines:
-        out_lines.append("")
-    out_lines.append(begin_fence)
-    for uln in managed_uart_lines():
-        out_lines.append(uln)
-    for bln in migrated_board:
-        out_lines.append(bln)
-    out_lines.append(end_fence)
-
-with open(dst_path, "w", encoding="utf-8", errors="surrogateescape") as out:
-    for ln in out_lines:
-        out.write(ln + "\n")
-PY
-    chmod 0644 "$tmp"
-    sync "$tmp" 2>/dev/null || true
-    mv -f "$tmp" "$file"
-    sync "$(dirname "$file")" 2>/dev/null || true
+    [[ -f "$BOOT_CFG" && -w "$BOOT_CFG" ]] || return 0
+    "$BOOT_CONFIG" "$BOOT_CFG" uart "$1"
 }
 
 set_mode_on() {
-    update_state_kv "$CONF_STATE" "CAP_UART_MODE" "on" "# CardputerZero 14-pin Cap UART (/dev/ttyS0 for LoRa/GNSS GPS): on | off"
-    write_uart_config "$BOOT_CFG" "on"
+    update_state_kv "$CONF_STATE" "CAP_UART_MODE" "on" "$STATE_HEADER"
+    write_uart_config on
     if [[ -c "$DEV_TTYS0" ]]; then
         echo "14P Cap UART (/dev/ttyS0): ON (active)"
     else
@@ -174,13 +97,25 @@ set_mode_on() {
 }
 
 set_mode_off() {
-    update_state_kv "$CONF_STATE" "CAP_UART_MODE" "off" "# CardputerZero 14-pin Cap UART (/dev/ttyS0 for LoRa/GNSS GPS): on | off"
-    write_uart_config "$BOOT_CFG" "off"
+    update_state_kv "$CONF_STATE" "CAP_UART_MODE" "off" "$STATE_HEADER"
+    write_uart_config off
     if [[ ! -c "$DEV_TTYS0" ]]; then
         echo "14P Cap UART (/dev/ttyS0): OFF (150 MHz idle / 400 MHz turbo VPU active)"
     else
         echo "14P Cap UART (/dev/ttyS0): OFF (reboot required to release /dev/ttyS0)"
     fi
+}
+
+# For an update: config.txt is what the device boots with, so a value set there by hand wins
+# over the saved mode.
+sync_mode() {
+    local mode=off
+    [[ "$(conf_get "$CONF_STATE" CAP_UART_MODE)" == on ]] && mode=on
+    if [[ -f "$BOOT_CFG" && -w "$BOOT_CFG" ]]; then
+        mode="$("$BOOT_CONFIG" "$BOOT_CFG" uart-sync "$mode")"
+    fi
+    [[ "$(conf_get "$CONF_STATE" CAP_UART_MODE)" == "$mode" ]] ||
+        update_state_kv "$CONF_STATE" "CAP_UART_MODE" "$mode" "$STATE_HEADER"
 }
 
 cmd="${1:-status}"
@@ -200,6 +135,10 @@ case "$cmd" in
         else
             set_mode_on
         fi
+        ;;
+    sync)
+        require_root "$@"
+        sync_mode
         ;;
     status)
         cfg="off"
