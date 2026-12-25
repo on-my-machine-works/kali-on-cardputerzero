@@ -1,33 +1,52 @@
-# Sourced from /etc/czctl/shell-integration.sh — OSC 133 semantic prompt marks & CardputerZero `cz-ov` pager setup
+# Sourced from /etc/czctl/shell-integration.sh - OSC 133 semantic prompt marks & CardputerZero `cz-ov` pager setup
 # Safe to source from interactive Zsh, Bash, and POSIX login profiles (idempotent).
 
-if [ -x /usr/bin/cz-ov ] && [ -x /usr/bin/ov ]; then
-    : "${PAGER:=cz-ov}"
-    : "${MANPAGER:=cz-ov --man}"
-    : "${GIT_PAGER:=cz-ov --git}"
-    : "${SYSTEMD_PAGER:=cz-ov --cli}"
-    export PAGER MANPAGER GIT_PAGER SYSTEMD_PAGER
+if [ "${CZ_SHELL_INTEGRATION:-1}" = "0" ] \
+    || { [ -n "${XDG_CONFIG_HOME:-}${HOME:-}" ] && [ -e "${XDG_CONFIG_HOME:-${HOME:-}/.config}/czctl/no-shell-integration" ]; }; then
+    return 0 2>/dev/null || exit 0
 fi
 
-if [ -z "${TEALDEER_CONFIG_DIR:-}" ] \
-    && [ ! -f "${XDG_CONFIG_HOME:-${HOME:-/root}/.config}/tealdeer/config.toml" ] \
-    && [ -f /etc/czctl/tealdeer/config.toml ]; then
-    export TEALDEER_CONFIG_DIR=/etc/czctl/tealdeer
+_cz_tuning_enabled=1
+if [ "${CZ_SHELL_TUNING:-1}" = "0" ] \
+    || { [ -n "${XDG_CONFIG_HOME:-}${HOME:-}" ] && [ -e "${XDG_CONFIG_HOME:-${HOME:-}/.config}/czctl/no-shell-tuning" ]; }; then
+    _cz_tuning_enabled=0
+fi
+
+if [ "$_cz_tuning_enabled" -eq 1 ]; then
+    if [ -x "${CZ_ROOTFS:-}/usr/bin/cz-ov" ] && [ -x "${CZ_ROOTFS:-}/usr/bin/ov" ]; then
+        : "${PAGER:=cz-ov}"
+        : "${MANPAGER:=cz-ov --man}"
+        : "${GIT_PAGER:=cz-ov --git}"
+        : "${SYSTEMD_PAGER:=cz-ov --cli}"
+        export PAGER MANPAGER GIT_PAGER SYSTEMD_PAGER
+    fi
+
+    if [ -z "${TEALDEER_CONFIG_DIR:-}" ] \
+        && [ ! -f "${XDG_CONFIG_HOME:-${HOME:-/root}/.config}/tealdeer/config.toml" ]; then
+        if [ -f "${CZ_ROOTFS:-}/usr/share/czctl/tealdeer/config.toml" ]; then
+            export TEALDEER_CONFIG_DIR="${CZ_ROOTFS:-}/usr/share/czctl/tealdeer"
+        elif [ -f "${CZ_ROOTFS:-}/etc/czctl/tealdeer/config.toml" ]; then
+            export TEALDEER_CONFIG_DIR="${CZ_ROOTFS:-}/etc/czctl/tealdeer"
+        fi
+    fi
 fi
 
 # Sync cz-tunnel sidekick proxy environment & surgical [px:*] prompt hook in login and non-login shells
-if [ -r /etc/profile.d/cz-tunnel.sh ]; then
+if [ -r "${CZ_ROOTFS:-}/etc/profile.d/cz-tunnel.sh" ]; then
     # shellcheck source=/dev/null
-    . /etc/profile.d/cz-tunnel.sh
+    . "${CZ_ROOTFS:-}/etc/profile.d/cz-tunnel.sh"
 fi
 
 # Only install interactive aliases & OSC 133 hooks in interactive TTY shells
 case "$-" in
     *i*) ;;
-    *) return 0 2>/dev/null || exit 0 ;;
+    *)
+        unset _cz_tuning_enabled
+        return 0 2>/dev/null || exit 0
+        ;;
 esac
 
-if [ -x /usr/bin/cz-ov ]; then
+if [ "$_cz_tuning_enabled" -eq 1 ] && [ -x "${CZ_ROOTFS:-}/usr/bin/cz-ov" ]; then
     alias ovs='cz-ov --cli'
     alias ovt='cz-ov --table'
     alias ovn='cz-ov --nmap'
@@ -72,26 +91,29 @@ _cz_not_found() {
     unset _cz_set
 }
 
-if [ -n "${ZSH_VERSION:-}" ] && ! typeset -f command_not_found_handler >/dev/null 2>&1; then
-    command_not_found_handler() {
-        echo "zsh: command not found: $1" >&2
-        _cz_not_found "$1"
-        return 127
-    }
-elif [ -n "${BASH_VERSION:-}" ] && ! declare -F command_not_found_handle >/dev/null 2>&1; then
-    command_not_found_handle() {
-        echo "bash: $1: command not found" >&2
-        _cz_not_found "$1"
-        return 127
-    }
-fi
+if [ "$_cz_tuning_enabled" -eq 1 ]; then
+    if [ -n "${ZSH_VERSION:-}" ] && ! typeset -f command_not_found_handler >/dev/null 2>&1; then
+        command_not_found_handler() {
+            echo "zsh: command not found: $1" >&2
+            _cz_not_found "$1"
+            return 127
+        }
+    elif [ -n "${BASH_VERSION:-}" ] && ! declare -F command_not_found_handle >/dev/null 2>&1; then
+        command_not_found_handle() {
+            echo "bash: $1: command not found" >&2
+            _cz_not_found "$1"
+            return 127
+        }
+    fi
 
-# A login shell also reads this file in sh mode, where zsh syntax fails.
-if [ -n "${ZSH_VERSION:-}" ] && [ "$(emulate)" = "zsh" ] && [ "${TERM:-dumb}" != "dumb" ] \
-    && [ -r /etc/czctl/completion.zsh ]; then
-    # shellcheck source=/dev/null
-    . /etc/czctl/completion.zsh
+    # A login shell also reads this file in sh mode, where zsh syntax fails.
+    if [ -n "${ZSH_VERSION:-}" ] && [ "$(emulate)" = "zsh" ] && [ "${TERM:-dumb}" != "dumb" ] \
+        && [ -r "${CZ_ROOTFS:-}/etc/czctl/completion.zsh" ]; then
+        # shellcheck source=/dev/null
+        . "${CZ_ROOTFS:-}/etc/czctl/completion.zsh"
+    fi
 fi
+unset _cz_tuning_enabled
 
 if [ "${TERM:-dumb}" = "dumb" ] || [ -n "${CZ_OSC133_LOADED:-}" ]; then
     return 0 2>/dev/null || true

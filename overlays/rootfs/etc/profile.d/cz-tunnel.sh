@@ -1,5 +1,5 @@
 # shellcheck shell=sh
-# /etc/profile.d/cz-tunnel.sh — Dynamic Scene 1 (sidekick) proxy env & Scene 4 (surgical) prompt marker.
+# /etc/profile.d/cz-tunnel.sh - Dynamic Scene 1 (sidekick) proxy env & Scene 4 (surgical) prompt marker.
 # Pure POSIX sh (passes dash + bash + zsh) with zero subprocess forks.
 
 _cz_tunnel_sync_env() {
@@ -32,6 +32,11 @@ case "$-" in
     *i*) ;;
     *) return 0 2>/dev/null || exit 0 ;;
 esac
+
+if [ "${CZ_SHELL_INTEGRATION:-1}" = "0" ] \
+    || { [ -n "${XDG_CONFIG_HOME:-}${HOME:-}" ] && [ -e "${XDG_CONFIG_HOME:-${HOME:-}/.config}/czctl/no-shell-integration" ]; }; then
+    return 0 2>/dev/null || exit 0
+fi
 
 if [ -n "${ZSH_VERSION:-}" ] && [ -z "${_CZ_TUNNEL_HOOK_LOADED:-}" ]; then
     _CZ_TUNNEL_HOOK_LOADED=1

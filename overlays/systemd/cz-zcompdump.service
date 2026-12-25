@@ -4,6 +4,6 @@ Description=Refresh the zsh Completion Cache
 [Service]
 Type=oneshot
 User=kali
-ExecStart=/usr/bin/zsh -fc 'mkdir -p ~/.cache; autoload -Uz compinit; compinit -d ~/.cache/zcompdump'
+ExecStart=/bin/sh -c 'zsh_bin="$${CZ_ZSH_BIN:-/usr/bin/zsh}"; [ -x "$$zsh_bin" ] || exit 0; pw=$$(getent passwd "$${CZ_ZCOMPDUMP_USER:-kali}" 2>/dev/null) || exit 0; case "$${pw##*:}" in */zsh) ;; *) exit 0 ;; esac; h="$${HOME:-/home/kali}"; cfg="$${XDG_CONFIG_HOME:-$$h/.config}/czctl"; [ ! -e "$$cfg/no-shell-integration" ] && [ ! -e "$$cfg/no-shell-tuning" ] || exit 0; if [ -r "$$h/.zshrc" ]; then clean=$$(sed "s/^[[:space:]]*#.*//" "$$h/.zshrc"); printf "%s\n" "$$clean" | grep -qE "(^|[[:space:];])(export[[:space:]]+)?(ZSH|ZIM_HOME|FPATH)=|(^|[[:space:];])fpath[+=(]|(^|[^[:alnum:]_])(zinit|antidote)([^[:alnum:]_]|$$)" && exit 0; printf "%s\n" "$$clean" | grep -E "(^|[[:space:];])compinit([[:space:]]+-[A-Za-z]+)*[[:space:]]+-d([[:space:]]|$$)" | grep -qvE -- "-d[[:space:]]+(~|\\$$HOME|\\$$\\{HOME\\}|/home/kali)/\\.cache/zcompdump([[:space:];]|$$)|-d[[:space:]]+\"(\\$$HOME|\\$$\\{HOME\\}|/home/kali)/\\.cache/zcompdump\"([[:space:];]|$$)" && exit 0; fi; mkdir -p "$$h/.cache"; exec "$$zsh_bin" -fc "autoload -Uz compinit; compinit -d ~/.cache/zcompdump"'
 Nice=19
 IOSchedulingClass=idle
