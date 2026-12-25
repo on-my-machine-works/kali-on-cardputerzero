@@ -3513,6 +3513,188 @@ _cz_tunnel_precmd
         self.assertFalse((self.run_dir / "resolv.conf.bak").exists())
 
 
+class VendorDropInAndStealthHotplugConfigTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.root = Path(self.tmp.name)
+        self.calls = self.root / "calls.log"
+        self.bin_dir = self.root / "bin"
+        self.bin_dir.mkdir()
+        fake_tool = '#!/bin/sh\necho "${0##*/} $*" >> "$CALLS"\ncase "$*" in *" -C "*|"-C "*) exit 1 ;; esac\n'
+        for name in ("iptables", "ip6tables", "nmcli", "sysctl", "systemctl", "sudo"):
+            p = self.bin_dir / name
+            p.write_text(fake_tool, encoding="utf-8")
+            p.chmod(0o755)
+        self.stealth_env = {
+            "PATH": f"{self.bin_dir}:/usr/bin:/bin",
+            "CALLS": str(self.calls),
+            "CZ_STEALTH_ROOT": str(self.root),
+        }
+
+    def run_stealth(self, *args: str) -> list[str]:
+        self.calls.write_text("", encoding="utf-8")
+        proc = subprocess.run(
+            [str(REPO_ROOT / "scripts" / "cz-stealth"), *args],
+            env=self.stealth_env,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        return self.calls.read_text(encoding="utf-8").splitlines()
+
+    def test_vendor_dropins_relocated_to_usr_lib_and_50_chromium(self) -> None:
+        expected_present = [
+            "overlays/rootfs/usr/lib/NetworkManager/conf.d/20-wifi-powersave.conf",
+            "overlays/rootfs/usr/lib/NetworkManager/conf.d/25-cz-privacy.conf",
+            "overlays/rootfs/usr/lib/sysctl.d/50-cz-network.conf",
+            "overlays/rootfs/usr/lib/systemd/journald.conf.d/50-cz-volatile.conf",
+            "overlays/rootfs/usr/lib/modules-load.d/cardputerzero.conf",
+            "overlays/rootfs/etc/chromium.d/50-cz-lowram",
+        ]
+        expected_absent = [
+            "overlays/rootfs/etc/NetworkManager/conf.d/20-wifi-powersave.conf",
+            "overlays/rootfs/etc/NetworkManager/conf.d/25-cz-privacy.conf",
+            "overlays/rootfs/etc/sysctl.d/50-cz-network.conf",
+            "overlays/rootfs/etc/systemd/journald.conf.d/volatile.conf",
+            "overlays/rootfs/etc/modules-load.d/cardputerzero.conf",
+            "overlays/rootfs/etc/chromium.d/zz-cz-lowram",
+        ]
+        for rel in expected_present:
+            self.assertTrue((REPO_ROOT / rel).is_file(), f"missing relocated vendor drop-in {rel}")
+        for rel in expected_absent:
+            self.assertFalse((REPO_ROOT / rel).exists(), f"old /etc vendor drop-in still present: {rel}")
+
+    def test_cz_stealth_restores_use_tempaddr_baseline_and_does_not_rewrite_25_cz_privacy(self) -> None:
+        nm_etc_dir = self.root / "etc/NetworkManager/conf.d"
+        nm_privacy = nm_etc_dir / "25-cz-privacy.conf"
+
+        calls_stealth = self.run_stealth("stealth")
+        self.assertIn("sysctl -qw net.ipv6.conf.all.use_tempaddr=2", calls_stealth)
+        self.assertIn("sysctl -qw net.ipv6.conf.default.use_tempaddr=2", calls_stealth)
+        self.assertFalse(nm_privacy.exists(), "cz-stealth must not create /etc/NetworkManager/conf.d/25-cz-privacy.conf")
+
+        calls_off_default = self.run_stealth("off")
+        self.assertIn("sysctl -qw net.ipv6.conf.all.use_tempaddr=0", calls_off_default)
+        self.assertIn("sysctl -qw net.ipv6.conf.default.use_tempaddr=0", calls_off_default)
+        self.assertFalse(nm_privacy.exists())
+
+        usr_sysctl = self.root / "usr/lib/sysctl.d"
+        etc_sysctl = self.root / "etc/sysctl.d"
+        usr_sysctl.mkdir(parents=True, exist_ok=True)
+        etc_sysctl.mkdir(parents=True, exist_ok=True)
+        (usr_sysctl / "50-vendor.conf").write_text(
+            "net.ipv6.conf.all.use_tempaddr = 2\nnet.ipv6.conf.default.use_tempaddr = 2\n",
+            encoding="utf-8",
+        )
+        (etc_sysctl / "90-local.conf").write_text(
+            "# Local admin preference\nnet.ipv6.conf.all.use_tempaddr = 1\nnet/ipv6/conf/default/use_tempaddr = 1\n",
+            encoding="utf-8",
+        )
+        calls_off_override = self.run_stealth("off")
+        self.assertIn("sysctl -qw net.ipv6.conf.all.use_tempaddr=1", calls_off_override)
+        self.assertIn("sysctl -qw net.ipv6.conf.default.use_tempaddr=1", calls_off_override)
+
+        (etc_sysctl / "90-local.conf").unlink()
+        (etc_sysctl / "90-local.conf").symlink_to("/dev/null")
+        (self.root / "etc/sysctl.conf").write_text("net.ipv6.conf.default.use_tempaddr=0\n", encoding="utf-8")
+        calls_off_masked = self.run_stealth("off")
+        self.assertIn("sysctl -qw net.ipv6.conf.all.use_tempaddr=2", calls_off_masked)
+        self.assertIn("sysctl -qw net.ipv6.conf.default.use_tempaddr=0", calls_off_masked)
+
+        nm_etc_dir.mkdir(parents=True, exist_ok=True)
+        stock_bytes = (REPO_ROOT / "overlays/rootfs/usr/lib/NetworkManager/conf.d/25-cz-privacy.conf").read_bytes()
+        nm_privacy.write_bytes(stock_bytes)
+        user_override = nm_etc_dir / "90-user.conf"
+        user_override.write_text("[connection]\nipv4.dhcp-send-hostname=1\n", encoding="utf-8")
+        self.run_stealth("apply")
+        self.assertFalse(nm_privacy.exists(), "unmodified stock v0.13.0 duplicate in /etc should be removed")
+        self.assertEqual(user_override.read_text(encoding="utf-8"), "[connection]\nipv4.dhcp-send-hostname=1\n")
+
+        custom_privacy = "# User customized\n[device]\nwifi.scan-rand-mac-address=no\n"
+        nm_privacy.write_text(custom_privacy, encoding="utf-8")
+        self.run_stealth("stealth")
+        self.run_stealth("off")
+        self.assertEqual(nm_privacy.read_text(encoding="utf-8"), custom_privacy)
+
+    def test_comment_preserving_cz_stealth_and_cz_hdmi_desktop_writers(self) -> None:
+        stealth_conf = self.root / "etc/default/cz-stealth"
+        stealth_conf.parent.mkdir(parents=True, exist_ok=True)
+        stealth_conf.write_text(
+            "# Operator header note\n"
+            "\n"
+            "CUSTOM_VAR=1\n"
+            "STEALTH_MODE=off\n"
+            "# Keep this middle comment\n"
+            "PASSIVE_MODE=off\n"
+            'EXTRA_TAG="field-kit"\n'
+            "\n"
+            "# Trailing comment\n",
+            encoding="utf-8",
+        )
+        stealth_conf.chmod(0o644)
+
+        self.run_stealth("passive")
+        self.assertEqual(
+            stealth_conf.read_text(encoding="utf-8"),
+            "# Operator header note\n"
+            "\n"
+            "CUSTOM_VAR=1\n"
+            "STEALTH_MODE=on\n"
+            "# Keep this middle comment\n"
+            "PASSIVE_MODE=on\n"
+            'EXTRA_TAG="field-kit"\n'
+            "\n"
+            "# Trailing comment\n",
+        )
+        self.assertEqual(stat.S_IMODE(stealth_conf.stat().st_mode), 0o644)
+
+        self.run_stealth("off")
+        self.assertIn("# Operator header note\n\nCUSTOM_VAR=1\nSTEALTH_MODE=off\n", stealth_conf.read_text(encoding="utf-8"))
+        self.assertIn("# Keep this middle comment\nPASSIVE_MODE=off\n", stealth_conf.read_text(encoding="utf-8"))
+        self.assertIn('EXTRA_TAG="field-kit"\n\n# Trailing comment\n', stealth_conf.read_text(encoding="utf-8"))
+        self.assertEqual([p.name for p in stealth_conf.parent.iterdir()], ["cz-stealth"])
+
+        hdmi_helper = (REPO_ROOT / "scripts" / "cz-hdmi-hotplug").read_text(encoding="utf-8")
+        functions, found, _ = hdmi_helper.partition('\ncmd="${1:-status}"')
+        self.assertTrue(found)
+
+        hdmi_conf = self.root / "etc/default/cz-hdmi-desktop"
+        hdmi_conf.write_text(
+            "# Desk monitor configuration\n"
+            "\n"
+            "CUSTOM_VAR=1\n"
+            "HDMI_DESKTOP_MODE=auto\n"
+            "# Custom debounce seconds\n"
+            "HDMI_UNPLUG_DELAY=12\n"
+            "\n"
+            "# End of file\n",
+            encoding="utf-8",
+        )
+        hdmi_conf.chmod(0o644)
+
+        for target_mode in ("always", "off", "auto"):
+            subprocess.run(
+                ["bash", "-c", functions + f'\nwrite_mode "{target_mode}"\n'],
+                env={**os.environ, "CZ_HDMI_CONF": str(hdmi_conf)},
+                check=True,
+            )
+            self.assertEqual(
+                hdmi_conf.read_text(encoding="utf-8"),
+                "# Desk monitor configuration\n"
+                "\n"
+                "CUSTOM_VAR=1\n"
+                f"HDMI_DESKTOP_MODE={target_mode}\n"
+                "# Custom debounce seconds\n"
+                "HDMI_UNPLUG_DELAY=12\n"
+                "\n"
+                "# End of file\n",
+            )
+            self.assertEqual(stat.S_IMODE(hdmi_conf.stat().st_mode), 0o644)
+        self.assertEqual([p.name for p in hdmi_conf.parent.iterdir() if "hdmi" in p.name], ["cz-hdmi-desktop"])
+
+
 class patch_env:
     def __init__(self, new_env: dict[str, str]) -> None:
         self._new = new_env

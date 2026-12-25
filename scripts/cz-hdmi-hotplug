@@ -1,11 +1,11 @@
 #!/usr/bin/env bash
-# cz-hdmi-hotplug — On-demand Kali Sway Wayland desktop manager for CardputerZero
+# cz-hdmi-hotplug - On-demand Kali Sway Wayland desktop manager for CardputerZero
 #
 # Modes (/etc/default/cz-hdmi-desktop):
-#   auto   — Start `cz-desktop.service` (sway) automatically when HDMI is connected;
+#   auto   - Start `cz-desktop.service` (sway) automatically when HDMI is connected;
 #            stop after unplug debounce (default 5s) unless headless VNC is active
-#   always — Keep `cz-desktop.service` running even when HDMI is unplugged (1280x720 headless)
-#   off    — Keep `cz-desktop.service` stopped unless headless VNC is explicitly enabled
+#   always - Keep `cz-desktop.service` running even when HDMI is unplugged (1280x720 headless)
+#   off    - Keep `cz-desktop.service` stopped unless headless VNC is explicitly enabled
 
 set -euo pipefail
 export PATH="${PATH:+$PATH:}/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
@@ -168,15 +168,89 @@ require_root() {
     fi
 }
 
+write_kv_conf() {
+    local file="$1" header="$2"
+    shift 2
+    local dir base tmp
+    dir="$(dirname "$file")"
+    base="$(basename "$file")"
+    install -d -m 755 "$dir"
+    tmp="$(mktemp "$dir/.${base}.XXXXXX")"
+    if [[ ! -f "$file" ]]; then
+        {
+            [[ -n "$header" ]] && printf '%s\n' "$header"
+            local pair
+            for pair in "$@"; do
+                printf '%s\n' "$pair"
+            done
+        } > "$tmp"
+    else
+        if ! CZ_KV_UPDATES="$(printf '%s\n' "$@")" awk '
+            BEGIN {
+                n = split(ENVIRON["CZ_KV_UPDATES"], pairs, "\n")
+                count = 0
+                for (i = 1; i <= n; i++) {
+                    if (pairs[i] == "") continue
+                    eq = index(pairs[i], "=")
+                    if (eq == 0) continue
+                    k = substr(pairs[i], 1, eq - 1)
+                    v = substr(pairs[i], eq + 1)
+                    keys[++count] = k
+                    vals[k] = v
+                    seen[k] = 0
+                }
+            }
+            {
+                line = $0
+                if (line ~ /^[[:space:]]*#/) {
+                    print line
+                    next
+                }
+                eq = index(line, "=")
+                if (eq > 0) {
+                    k = substr(line, 1, eq - 1)
+                    sub(/^[[:space:]]*export[[:space:]]+/, "", k)
+                    gsub(/[[:space:]]/, "", k)
+                    if (k in vals) {
+                        if (!seen[k]) {
+                            print k "=" vals[k]
+                            seen[k] = 1
+                        }
+                        next
+                    }
+                }
+                print line
+            }
+            END {
+                for (i = 1; i <= count; i++) {
+                    k = keys[i]
+                    if (!seen[k]) {
+                        print k "=" vals[k]
+                    }
+                }
+            }
+        ' "$file" > "$tmp"; then
+            rm -f "$tmp"
+            return 1
+        fi
+    fi
+    if [[ -f "$file" ]]; then
+        chmod --reference="$file" "$tmp" 2>/dev/null || chmod 0644 "$tmp"
+        chown --reference="$file" "$tmp" 2>/dev/null || true
+    else
+        chmod 0644 "$tmp"
+    fi
+    mv -f "$tmp" "$file"
+}
+
 write_mode() {
     local new_mode="$1"
     load_conf
-    mkdir -p "$(dirname "$CONF_FILE")"
-    cat > "$CONF_FILE" <<EOF
-# CardputerZero HDMI desktop policy: auto | always | off
-HDMI_DESKTOP_MODE=${new_mode}
-HDMI_UNPLUG_DELAY=${HDMI_UNPLUG_DELAY}
-EOF
+    write_kv_conf \
+        "$CONF_FILE" \
+        "# CardputerZero HDMI desktop policy: auto | always | off" \
+        "HDMI_DESKTOP_MODE=${new_mode}" \
+        "HDMI_UNPLUG_DELAY=${HDMI_UNPLUG_DELAY}"
 }
 
 do_sync() {
