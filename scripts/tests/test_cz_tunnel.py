@@ -1,17 +1,17 @@
 #!/usr/bin/env python3
-"""Unit and live-socket integration tests for Phase 1 of cz-tunnel (T1 & T2).
+"""Unit and live-socket integration tests for cz-tunnel.
 
-Covers:
-  - T1: Master Scene-to-Switch Matrix presets & CLI overrides, atomic state.json,
-        credential redaction, 0600 profile storage, 0 files outside /run/cz-tunnel
-        under --storage ephemeral, missing Extra-engine actionable messages,
-        and 0 persistent background processes.
-  - T2: Scene 1 (sidekick) <250ms concurrent host-auto SOCKS5/HTTP prober,
-        proxy.env + /etc/profile.d/cz-tunnel.sh live sync/unset, conditional APT
-        Proxy-Auto-Detect + apt-helper download over proxy with offline DNS,
-        <1s USB unplug / Host-flip auto-teardown & WAIT-LAN transitions, and
-        Scene 4 (surgical) proxychains.conf + px wrapper + ssh worker config +
-        byte-identical /etc/resolv.conf & ip route + cz-tunnel verify --json.
+Covers, among others:
+  - Master Scene-to-Switch Matrix presets & CLI overrides, atomic state.json,
+    credential redaction, 0600 profile storage, 0 files outside /run/cz-tunnel
+    under --storage ephemeral, missing Extra-engine actionable messages,
+    and 0 persistent background processes.
+  - Scene 1 (sidekick) <250ms concurrent host-auto SOCKS5/HTTP prober,
+    proxy.env + /etc/profile.d/cz-tunnel.sh live sync/unset, conditional APT
+    Proxy-Auto-Detect + apt-helper download over proxy with offline DNS,
+    <1s USB unplug / Host-flip auto-teardown & WAIT-LAN transitions, and
+    Scene 4 (surgical) proxychains.conf + px wrapper + ssh worker config +
+    byte-identical /etc/resolv.conf & ip route + cz-tunnel verify --json.
 """
 
 from __future__ import annotations
@@ -216,7 +216,7 @@ class MockHTTPProxyServer:
         self._srv.server_close()
 
 
-class CzTunnelPhase1Tests(unittest.TestCase):
+class CzTunnelTests(unittest.TestCase):
     def setUp(self) -> None:
         self.tmp = tempfile.TemporaryDirectory()
         self.base = Path(self.tmp.name)
@@ -264,7 +264,7 @@ class CzTunnelPhase1Tests(unittest.TestCase):
         tmp.write_text(json.dumps(state), encoding="utf-8")
         tmp.replace(self.run_dir / "state.json")
 
-    # ── T1: Master Matrix, Switches, Ephemeral Isolation, Extra Engines ──────
+    # ── Master Matrix, Switches, Ephemeral Isolation, Extra Engines ──────────
 
     def test_master_scene_matrix_and_badges(self) -> None:
         expected_badges = {
@@ -395,7 +395,7 @@ class CzTunnelPhase1Tests(unittest.TestCase):
             self.assertIn("Extra Packages", r2.stderr)
             self.assertIn("cz-pkg install", r2.stderr)
 
-    # ── T2: Scene 1 (sidekick), Host-Auto, Shell Env, APT Hook, USB Flip ─────
+    # ── Scene 1 (sidekick), Host-Auto, Shell Env, APT Hook, USB Flip ─────────
 
     def test_sidekick_host_auto_curl_and_apt_over_offline_dns(self) -> None:
         target = MockTargetHTTPServer(exit_ip="203.0.113.77")
@@ -569,7 +569,7 @@ class CzTunnelPhase1Tests(unittest.TestCase):
         self.run_cli("_usb-event", "add", "lan0")
         self.assertEqual(self.run_cli("status", "--badge").stdout.strip(), "GW")
 
-    # ── T2: Scene 4 (surgical + px), Route/DNS Invariance, SSH Config ────────
+    # ── Scene 4 (surgical + px), Route/DNS Invariance, SSH Config ────────────
 
     def test_surgical_preserves_routes_and_resolv_conf_and_runs_px(self) -> None:
         target = MockTargetHTTPServer(exit_ip="198.51.100.99")
@@ -702,7 +702,7 @@ class CzTunnelPhase1Tests(unittest.TestCase):
             socks.close()
             target.close()
 
-    # ── T3: nftables Guard, Policy Routing (0x55/155), Shield & Portal-Grace ─
+    # ── nftables Guard, Policy Routing (0x55/155), Shield & Portal-Grace ─────
 
     def _sample_wg_conf(
         self,
@@ -907,7 +907,7 @@ class CzTunnelPhase1Tests(unittest.TestCase):
 
         self.run_cli("down")
 
-    # ── T4: Scene 2B (travel-router) & Scene 5 (iot-tap + :8088/ca.crt) ──────
+    # ── Scene 2B (travel-router) & Scene 5 (iot-tap + :8088/ca.crt) ──────────
 
     def test_travel_router_mss_clamping_masquerade_and_forward_killswitch(self) -> None:
         share_state = self.base / "cz-share-state"
@@ -1050,9 +1050,9 @@ class CzTunnelPhase1Tests(unittest.TestCase):
 
         self.run_cli("down")
 
-    # ── Phase 3 (T5 & T6): Camera QR / Stdin Importer, sing-box, Dropbox ─────
+    # ── Camera QR / Stdin Importer, sing-box, Dropbox ────────────────────────
 
-    def test_t5_camera_qr_and_stdin_import_wg_hev_and_singbox_0600_ephemeral(self) -> None:
+    def test_camera_qr_and_stdin_import_wg_hev_and_singbox_0600_ephemeral(self) -> None:
         qr_payload_file = self.base / "mock_qr_payload.txt"
         mock_qr = self.base / "mock-cz-qr-scan"
         mock_qr.write_text(
@@ -1149,7 +1149,7 @@ class CzTunnelPhase1Tests(unittest.TestCase):
         for secret in ("s3cr3t", "sspass123", "trpass", "hypass", "b831381d"):
             self.assertNotIn(secret, listed_raw)
 
-    def test_t6_singbox_tun_and_surgical_and_go_systemd_memory_guardrails(self) -> None:
+    def test_singbox_tun_and_surgical_and_go_systemd_memory_limits(self) -> None:
         # Audit every Go systemd unit & drop-in for GOGC=25, GOMEMLIMIT=48MiB, MemoryMax=64M
         go_units = [
             REPO_ROOT / "overlays/systemd/cz-tunnel-singbox@.service",
@@ -1200,7 +1200,7 @@ class CzTunnelPhase1Tests(unittest.TestCase):
         self.assertEqual((self.run_dir / "prompt.tag").read_text(encoding="utf-8").strip(), "[px:sing-box]")
         self.run_cli("down")
 
-    def test_t6_dropbox_reverse_pivot_wg_ssh_ligolo_tailscale_stealth_and_wait_lan(self) -> None:
+    def test_dropbox_reverse_pivot_wg_ssh_ligolo_tailscale_stealth_and_wait_lan(self) -> None:
         # Audit exponential backoff (Restart=always, RestartSec=5s, RestartMaxDelaySec=60s)
         for unit_name in ("cz-tunnel-ssh@.service", "cz-tunnel-ligolo@.service", "cz-tunnel-tailscale@.service"):
             utxt = (REPO_ROOT / "overlays/systemd" / unit_name).read_text(encoding="utf-8")
@@ -1333,21 +1333,21 @@ class CzTunnelPhase1Tests(unittest.TestCase):
         self.assertIn("systemctl disable redsocks.service", ota_sh)
         self.assertIn("systemctl disable redsocks.service", deps_sh)
 
-    # ── Code Review Regression Coverage (P0 #1-#4, P1 #5-#10, P2 #11-#16) ────
+    # ── Regressions: Fail-Closed Rules, Rollback, Ownership & Input Checks ───
 
-    def test_p0_1_killswitch_hold_precedence_over_portal_grace(self) -> None:
+    def test_killswitch_hold_precedence_over_portal_grace(self) -> None:
         self.run_cli(
             "import",
             "--from",
             "stdin",
             "--name",
-            "p01-wg",
+            "hold-wg",
             "--storage",
             "ephemeral",
             stdin_text=self._sample_wg_conf(),
         )
         self.assertEqual(
-            self.run_cli("up", "--scene", "shield", "--profile", "p01-wg", "--storage", "ephemeral").returncode,
+            self.run_cli("up", "--scene", "shield", "--profile", "hold-wg", "--storage", "ephemeral").returncode,
             0,
         )
         self.assertEqual(self.run_cli("status", "--badge").stdout.strip(), "WG")
@@ -1377,7 +1377,7 @@ class CzTunnelPhase1Tests(unittest.TestCase):
         self.assertTrue(any("drop" in r for r in fwd_rules), fwd_rules)
         self.run_cli("down")
 
-    def test_p0_2_transactional_scene_switching_preflight_and_mid_activation_rollback(self) -> None:
+    def test_transactional_scene_switching_preflight_and_mid_activation_rollback(self) -> None:
         stub_resolv = self.base / "stub-resolv.conf"
         stub_resolv.write_text("nameserver 127.0.0.53\n", encoding="utf-8")
         fake_resolv = self.base / "etc-resolv.conf"
@@ -1436,7 +1436,7 @@ class CzTunnelPhase1Tests(unittest.TestCase):
         self.assertIn("ip daddr 203.0.113.55 udp dport 51820 accept", nft_restored)
         self.assertIn("nameserver 1.1.1.1", fake_resolv.read_text(encoding="utf-8"))
 
-        # 3. Tear down to OFF -> symlinked resolv.conf must be restored as an actual symlink (P2-11)
+        # 3. Tear down to OFF -> symlinked resolv.conf must be restored as an actual symlink
         self.assertEqual(self.run_cli("down", extra_env=extra).returncode, 0)
         self.assertTrue(os.path.islink(fake_resolv))
         self.assertEqual(os.readlink(fake_resolv), "stub-resolv.conf")
@@ -1455,7 +1455,7 @@ class CzTunnelPhase1Tests(unittest.TestCase):
         self.assertTrue(os.path.islink(fake_resolv))
         self.assertEqual(os.readlink(fake_resolv), "stub-resolv.conf")
 
-    def test_p0_3_travel_router_and_cz_share_fail_closed_both_directions(self) -> None:
+    def test_travel_router_and_cz_share_fail_closed_both_directions(self) -> None:
         share_run = self.base / "run-cz-share"
         share_conf = self.base / "cz-share.conf"
         (self.sys_net / "wlan0").mkdir()
@@ -1608,7 +1608,7 @@ class CzTunnelPhase1Tests(unittest.TestCase):
         self.assertFalse(rev_st["active"])
         self.assertEqual(rev_st["status"], "off")
 
-    def test_p0_4_strict_profile_schemas_reject_untrusted_fields_and_injections(self) -> None:
+    def test_strict_profile_schemas_reject_untrusted_fields_and_injections(self) -> None:
         bad_profiles = [
             {"name": "p1", "engine": "hev", "upstream": "socks5://10.55.0.2:1080", "unexpected_field": "evil"},
             {
@@ -1665,9 +1665,9 @@ class CzTunnelPhase1Tests(unittest.TestCase):
         r_tampered = self.run_cli("up", "--scene", "surgical", "--profile", "tampered")
         self.assertNotEqual(r_tampered.returncode, 0)
 
-    def test_p1_6_portal_grace_expires_across_usb_wait_lan_and_watcher_failure_rolls_back(self) -> None:
+    def test_portal_grace_expires_across_usb_wait_lan_and_watcher_failure_rolls_back(self) -> None:
         (self.sys_net / "lan0").mkdir()
-        share_state = self.base / "p16-share-state"
+        share_state = self.base / "share-state"
         share_state.write_text("MODE=lan\nIFACE=lan0\nADDR=10.42.0.1/24\n", encoding="utf-8")
         extra = {"CZ_SHARE_STATE_FILE": str(share_state)}
 
@@ -1676,14 +1676,14 @@ class CzTunnelPhase1Tests(unittest.TestCase):
             "--from",
             "stdin",
             "--name",
-            "p16-wg",
+            "wait-lan-wg",
             "--storage",
             "ephemeral",
             stdin_text=self._sample_wg_conf(),
             extra_env=extra,
         )
         self.assertEqual(
-            self.run_cli("up", "--scene", "travel-router", "--profile", "p16-wg", "--storage", "ephemeral", extra_env=extra).returncode,
+            self.run_cli("up", "--scene", "travel-router", "--profile", "wait-lan-wg", "--storage", "ephemeral", extra_env=extra).returncode,
             0,
         )
         self.assertEqual(self.run_cli("status", "--badge", extra_env=extra).stdout.strip(), "GW")
@@ -1736,7 +1736,7 @@ class CzTunnelPhase1Tests(unittest.TestCase):
         self.assertIn('oifname { "wlan*", "wlx*", "lan*", "eth*", "en*", "ppp*", "wwan*" } drop', nft_resumed)
         self.run_cli("down", extra_env=extra)
 
-    def test_p1_7_forward_guard_drops_precede_conntrack_established_accept(self) -> None:
+    def test_forward_guard_drops_precede_conntrack_established_accept(self) -> None:
         # 1. travel-router strict forward_guard
         gw_nft = CZ_MOD.render_nftables_ruleset(
             switches=CZ_MOD.SCENE_PRESETS["travel-router"],
@@ -1764,7 +1764,7 @@ class CzTunnelPhase1Tests(unittest.TestCase):
             self.assertLess(rfc_drop_idx, cti, f"RFC1918 quarantine drop must precede ct established accept: {tap_fwd}")
             self.assertIn('iifname "tun66"', tap_fwd[cti])
 
-    def test_p1_8_incompatible_switch_combinations_rejected_before_touching_state(self) -> None:
+    def test_incompatible_switch_combinations_rejected_before_touching_state(self) -> None:
         self.assertEqual(
             self.run_cli("up", "--scene", "sidekick", "--upstream", "http://10.55.0.2:7890").returncode,
             0,
@@ -1782,7 +1782,7 @@ class CzTunnelPhase1Tests(unittest.TestCase):
             self.assertEqual(self.run_cli("status", "--badge").stdout.strip(), "HPRX")
         self.run_cli("down")
 
-    def test_p1_9_verify_structural_dns_check_and_unexpected_worker_loss_sets_kill(self) -> None:
+    def test_verify_structural_dns_check_and_unexpected_worker_loss_sets_kill(self) -> None:
         target = MockTargetHTTPServer(exit_ip="198.51.100.123")
         try:
             self.run_cli(
@@ -1790,13 +1790,13 @@ class CzTunnelPhase1Tests(unittest.TestCase):
                 "--from",
                 "stdin",
                 "--name",
-                "p19-wg",
+                "verify-wg",
                 "--storage",
                 "ephemeral",
                 stdin_text=self._sample_wg_conf(),
             )
             self.assertEqual(
-                self.run_cli("up", "--scene", "shield", "--profile", "p19-wg", "--storage", "ephemeral").returncode,
+                self.run_cli("up", "--scene", "shield", "--profile", "verify-wg", "--storage", "ephemeral").returncode,
                 0,
             )
 
@@ -1842,7 +1842,7 @@ class CzTunnelPhase1Tests(unittest.TestCase):
         finally:
             target.close()
 
-    def test_p1_10_ownership_preserves_foreign_wg0_routing_rules_and_ip_forward(self) -> None:
+    def test_ownership_preserves_foreign_wg0_routing_rules_and_ip_forward(self) -> None:
         ip_fwd_file = self.base / "proc_ip_forward"
         ip_fwd_file.write_text("0\n", encoding="utf-8")
         extra = {"CZ_TUNNEL_PROC_IP_FORWARD": str(ip_fwd_file)}
@@ -1852,7 +1852,7 @@ class CzTunnelPhase1Tests(unittest.TestCase):
             "--from",
             "stdin",
             "--name",
-            "p110-wg",
+            "foreign-wg",
             "--storage",
             "ephemeral",
             stdin_text=self._sample_wg_conf(),
@@ -1861,7 +1861,7 @@ class CzTunnelPhase1Tests(unittest.TestCase):
 
         # 1. Pre-existing foreign wg0 must NOT be deleted or overwritten!
         (self.sys_net / "wg0").mkdir()
-        r_foreign_wg = self.run_cli("up", "--scene", "shield", "--profile", "p110-wg", "--storage", "ephemeral", extra_env=extra)
+        r_foreign_wg = self.run_cli("up", "--scene", "shield", "--profile", "foreign-wg", "--storage", "ephemeral", extra_env=extra)
         self.assertNotEqual(r_foreign_wg.returncode, 0)
         self.assertIn("not managed by cz-tunnel", r_foreign_wg.stderr)
         ops_wg = [" ".join(a) for a in self._read_net_ops()]
@@ -1874,7 +1874,7 @@ class CzTunnelPhase1Tests(unittest.TestCase):
             "--scene",
             "shield",
             "--profile",
-            "p110-wg",
+            "foreign-wg",
             "--storage",
             "ephemeral",
             extra_env={**extra, "CZ_TUNNEL_FOREIGN_RULE_PRIOS": "155"},
@@ -1901,7 +1901,7 @@ class CzTunnelPhase1Tests(unittest.TestCase):
         self.assertEqual(self.run_cli("down", extra_env=extra).returncode, 0)
         self.assertEqual(ip_fwd_file.read_text(encoding="utf-8").strip(), "0")
 
-    def test_p2_15_cz_pkg_singbox_github_fallback_enforces_mandatory_sha256(self) -> None:
+    def test_cz_pkg_singbox_github_fallback_enforces_mandatory_sha256(self) -> None:
         import hashlib
 
         cz_pkg_txt = (REPO_ROOT / "scripts" / "cz-pkg").read_text(encoding="utf-8")
@@ -2003,19 +2003,19 @@ class CzTunnelPhase1Tests(unittest.TestCase):
             finally:
                 srv.shutdown()
 
-    # ── Round 2 PR Review Regression Coverage (P0 #1-#3, P1 #4-#7, P2 #8-#9) ──
+    # ── Regressions: Deadlocks, Portal Expiry, Status Parity & Proxy Import ──
 
     def _setup_mock_cz_share_env(self) -> tuple[Path, Path, Path, dict[str, str]]:
-        share_run = self.base / "r2-run-cz-share"
-        share_conf = self.base / "r2-cz-share.conf"
+        share_run = self.base / "run-cz-share"
+        share_conf = self.base / "cz-share.conf"
         (self.sys_net / "wlan0").mkdir(exist_ok=True)
-        nm_state_dir = self.base / "r2-mock-nm"
+        nm_state_dir = self.base / "mock-nm"
         nm_state_dir.mkdir(exist_ok=True)
         wifi_radio_file = nm_state_dir / "wifi_radio"
         wifi_radio_file.write_text("enabled\n", encoding="utf-8")
         con_up_file = nm_state_dir / "con_active"
 
-        fake_bin = self.base / "r2-fake-share-bin"
+        fake_bin = self.base / "fake-share-bin"
         fake_bin.mkdir(exist_ok=True)
         mock_nmcli = fake_bin / "nmcli"
         mock_nmcli.write_text(
@@ -2062,7 +2062,7 @@ class CzTunnelPhase1Tests(unittest.TestCase):
         )
         return cz_share_script, share_run, con_up_file, share_env
 
-    def test_r2_p0_1_travel_router_teardown_and_transitions_no_deadlock(self) -> None:
+    def test_travel_router_teardown_and_transitions_no_deadlock(self) -> None:
         cz_share_script, share_run, con_up_file, share_env = self._setup_mock_cz_share_env()
 
         def run_tunnel_bounded(*args: str, stdin_text: str | None = None) -> subprocess.CompletedProcess[str]:
@@ -2091,7 +2091,7 @@ class CzTunnelPhase1Tests(unittest.TestCase):
             "--from",
             "stdin",
             "--name",
-            "r2-tr-wg",
+            "travel-wg",
             "--storage",
             "ephemeral",
             stdin_text=self._sample_wg_conf(),
@@ -2100,11 +2100,11 @@ class CzTunnelPhase1Tests(unittest.TestCase):
 
         # ── Entry Point A: `cz-tunnel up --scene travel-router` (auto_started_share=True) ──
         # A1. Startup -> ordinary `cz-tunnel down`
-        r_up = run_tunnel_bounded("up", "--scene", "travel-router", "--profile", "r2-tr-wg")
+        r_up = run_tunnel_bounded("up", "--scene", "travel-router", "--profile", "travel-wg")
         self.assertEqual(r_up.returncode, 0, r_up.stderr)
         self.assertTrue(con_up_file.exists())
         self.assertIn("MODE=hotspot", (share_run / "state").read_text(encoding="utf-8"))
-        self.assertIn("UPLINK=r2-tr-wg", (share_run / "state").read_text(encoding="utf-8"))
+        self.assertIn("UPLINK=travel-wg", (share_run / "state").read_text(encoding="utf-8"))
         st_up = json.loads((self.run_dir / "state.json").read_text(encoding="utf-8"))
         self.assertEqual(st_up["status"], "up")
         self.assertEqual(st_up["badge"], "GW")
@@ -2119,8 +2119,8 @@ class CzTunnelPhase1Tests(unittest.TestCase):
         self.assertEqual(st_off["status"], "off")
         self.assertFalse((self.run_dir / "nftables.conf").exists())
 
-        # A2. Startup -> `cz-tunnel down --keep-killswitch` (exact deadlock reproduction from Round 2!)
-        self.assertEqual(run_tunnel_bounded("up", "--scene", "travel-router", "--profile", "r2-tr-wg").returncode, 0)
+        # A2. Startup -> `cz-tunnel down --keep-killswitch` (this used to deadlock)
+        self.assertEqual(run_tunnel_bounded("up", "--scene", "travel-router", "--profile", "travel-wg").returncode, 0)
         self.assertTrue(con_up_file.exists())
         r_hold = run_tunnel_bounded("down", "--keep-killswitch")
         self.assertEqual(r_hold.returncode, 0, r_hold.stderr)
@@ -2137,9 +2137,9 @@ class CzTunnelPhase1Tests(unittest.TestCase):
         self.assertEqual(run_tunnel_bounded("down").returncode, 0)
 
         # A3. Startup -> scene replacement (`travel-router` -> `shield`)
-        self.assertEqual(run_tunnel_bounded("up", "--scene", "travel-router", "--profile", "r2-tr-wg").returncode, 0)
+        self.assertEqual(run_tunnel_bounded("up", "--scene", "travel-router", "--profile", "travel-wg").returncode, 0)
         self.assertTrue(con_up_file.exists())
-        r_rep = run_tunnel_bounded("up", "--scene", "shield", "--profile", "r2-tr-wg")
+        r_rep = run_tunnel_bounded("up", "--scene", "shield", "--profile", "travel-wg")
         self.assertEqual(r_rep.returncode, 0, r_rep.stderr)
         self.assertFalse(con_up_file.exists())
         self.assertIn("MODE=off", (share_run / "state").read_text(encoding="utf-8"))
@@ -2150,8 +2150,8 @@ class CzTunnelPhase1Tests(unittest.TestCase):
         self.assertNotIn('oifname "wlan0" ip daddr 10.42.0.0/24 accept', (self.run_dir / "nftables.conf").read_text())
         self.assertEqual(run_tunnel_bounded("down").returncode, 0)
 
-        # ── Entry Point B: `cz-share set-uplink r2-tr-wg && cz-share hotspot` ──
-        self.assertEqual(run_share_bounded("set-uplink", "r2-tr-wg").returncode, 0)
+        # ── Entry Point B: `cz-share set-uplink travel-wg && cz-share hotspot` ──
+        self.assertEqual(run_share_bounded("set-uplink", "travel-wg").returncode, 0)
         # B1. Shutdown via `cz-share off`
         self.assertEqual(run_share_bounded("hotspot").returncode, 0)
         self.assertTrue(con_up_file.exists())
@@ -2181,13 +2181,13 @@ class CzTunnelPhase1Tests(unittest.TestCase):
         self.assertEqual(json.loads((self.run_dir / "state.json").read_text())["status"], "off")
 
         self.assertEqual(run_share_bounded("hotspot").returncode, 0)
-        self.assertEqual(run_tunnel_bounded("up", "--scene", "shield", "--profile", "r2-tr-wg").returncode, 0)
+        self.assertEqual(run_tunnel_bounded("up", "--scene", "shield", "--profile", "travel-wg").returncode, 0)
         self.assertFalse(con_up_file.exists())
         self.assertIn("MODE=off", (share_run / "state").read_text(encoding="utf-8"))
         self.assertEqual(json.loads((self.run_dir / "state.json").read_text())["scene"], "shield")
         self.assertEqual(run_tunnel_bounded("down").returncode, 0)
 
-    def test_r2_p0_2_portal_grace_cold_start_stale_state_skipped_unit_and_auto_expiry(self) -> None:
+    def test_portal_grace_cold_start_stale_state_skipped_unit_and_auto_expiry(self) -> None:
         unit_text = (REPO_ROOT / "overlays" / "systemd" / "cz-tunnel-portal-grace.service").read_text(encoding="utf-8")
         self.assertNotIn("ConditionPathExists", unit_text)
 
@@ -2196,7 +2196,7 @@ class CzTunnelPhase1Tests(unittest.TestCase):
             "--from",
             "stdin",
             "--name",
-            "r2-pg-wg",
+            "grace-wg",
             "--storage",
             "ephemeral",
             stdin_text=self._sample_wg_conf(),
@@ -2218,7 +2218,7 @@ class CzTunnelPhase1Tests(unittest.TestCase):
                 "--scene",
                 "shield",
                 "--profile",
-                "r2-pg-wg",
+                "grace-wg",
                 "--dns",
                 "portal-grace=30",
                 "--storage",
@@ -2236,7 +2236,7 @@ class CzTunnelPhase1Tests(unittest.TestCase):
                 "--scene",
                 "shield",
                 "--profile",
-                "r2-pg-wg",
+                "grace-wg",
                 "--dns",
                 "portal-grace=5",
                 "--storage",
@@ -2275,7 +2275,7 @@ class CzTunnelPhase1Tests(unittest.TestCase):
                 "--scene",
                 "shield",
                 "--profile",
-                "r2-pg-wg",
+                "grace-wg",
                 "--dns",
                 "portal-grace=5",
                 "--storage",
@@ -2310,13 +2310,13 @@ class CzTunnelPhase1Tests(unittest.TestCase):
         finally:
             self.run_cli("down", extra_env=watch_env)
 
-    def test_r2_p0_3_portal_expiration_fails_closed_on_routing_conflict_or_dns_failure(self) -> None:
+    def test_portal_expiration_fails_closed_on_routing_conflict_or_dns_failure(self) -> None:
         self.run_cli(
             "import",
             "--from",
             "stdin",
             "--name",
-            "r2-p03-wg",
+            "expiry-wg",
             "--storage",
             "ephemeral",
             stdin_text=self._sample_wg_conf(),
@@ -2329,7 +2329,7 @@ class CzTunnelPhase1Tests(unittest.TestCase):
                 "--scene",
                 "shield",
                 "--profile",
-                "r2-p03-wg",
+                "expiry-wg",
                 "--dns",
                 "portal-grace=120",
                 "--storage",
@@ -2361,7 +2361,7 @@ class CzTunnelPhase1Tests(unittest.TestCase):
         self.assertEqual(self.run_cli("_portal-grace-watch", extra_env=conflict_env).returncode, 0)
         self.assertEqual(self.run_cli("_reconcile", extra_env=conflict_env).returncode, 0)
         self.assertEqual(self.run_cli("status", "--badge", extra_env=conflict_env).stdout.strip(), "KILL")
-        r_retry = self.run_cli("up", "--scene", "shield", "--profile", "r2-p03-wg", extra_env=conflict_env)
+        r_retry = self.run_cli("up", "--scene", "shield", "--profile", "expiry-wg", extra_env=conflict_env)
         self.assertNotEqual(r_retry.returncode, 0)
         self.assertEqual(json.loads((self.run_dir / "state.json").read_text())["status"], "killswitch-hold")
         self.assertIn('oifname { "wlan*", "wlx*", "lan*", "eth*", "en*", "ppp*", "wwan*" } drop', (self.run_dir / "nftables.conf").read_text())
@@ -2381,7 +2381,7 @@ class CzTunnelPhase1Tests(unittest.TestCase):
                         "--scene",
                         "shield",
                         "--profile",
-                        "r2-p03-wg",
+                        "expiry-wg",
                         "--dns",
                         "portal-grace=120",
                         "--storage",
@@ -2411,7 +2411,7 @@ class CzTunnelPhase1Tests(unittest.TestCase):
                 self.run_cli("down", extra_env=dns_env)
 
         # ── Case C: Detached watcher subprocess expiring into conflict does NOT self-SIGTERM ──
-        net_state_c = self.base / "fake_net_p03_spawn.json"
+        net_state_c = self.base / "fake_net_watcher_spawn.json"
         net_state_c.write_text(
             json.dumps(
                 {
@@ -2441,7 +2441,7 @@ class CzTunnelPhase1Tests(unittest.TestCase):
                     "--scene",
                     "shield",
                     "--profile",
-                    "r2-p03-wg",
+                    "expiry-wg",
                     "--dns",
                     "portal-grace=120",
                     "--storage",
@@ -2473,8 +2473,8 @@ class CzTunnelPhase1Tests(unittest.TestCase):
         finally:
             self.run_cli("down", extra_env=spawn_env)
 
-    def test_r2_p1_4_incremental_routing_rollback_at_every_operation_boundary(self) -> None:
-        net_state_file = self.base / "fake_net_state_p14.json"
+    def test_incremental_routing_rollback_at_every_operation_boundary(self) -> None:
+        net_state_file = self.base / "fake_net_state_rollback.json"
         initial_net = {
             "ifaces": {
                 "lo": {"addrs": ["127.0.0.1/8"], "up": True},
@@ -2509,7 +2509,7 @@ class CzTunnelPhase1Tests(unittest.TestCase):
             "--from",
             "stdin",
             "--name",
-            "p14-wg-a",
+            "rollback-wg-a",
             "--storage",
             "ephemeral",
             stdin_text=self._sample_wg_conf(endpoint="203.0.113.10:51820"),
@@ -2520,7 +2520,7 @@ class CzTunnelPhase1Tests(unittest.TestCase):
             "--from",
             "stdin",
             "--name",
-            "p14-wg-b",
+            "rollback-wg-b",
             "--storage",
             "ephemeral",
             stdin_text=self._sample_wg_conf(endpoint="203.0.113.20:51820"),
@@ -2543,7 +2543,7 @@ class CzTunnelPhase1Tests(unittest.TestCase):
                 "--scene",
                 "shield",
                 "--profile",
-                "p14-wg-a",
+                "rollback-wg-a",
                 "--lan-bypass",
                 "on",
                 "--storage",
@@ -2581,7 +2581,7 @@ class CzTunnelPhase1Tests(unittest.TestCase):
                 "--scene",
                 "shield",
                 "--profile",
-                "p14-wg-b",
+                "rollback-wg-b",
                 "--lan-bypass",
                 "on",
                 "--storage",
@@ -2603,8 +2603,8 @@ class CzTunnelPhase1Tests(unittest.TestCase):
         self.assertEqual(self.run_cli("down", extra_env=extra).returncode, 0)
         self.assertEqual(json.loads(net_state_file.read_text(encoding="utf-8")), initial_net)
 
-    def test_r2_p1_5_complete_ipv4_ipv6_rule_route_and_table_ownership(self) -> None:
-        net_state_file = self.base / "fake_net_state_p15.json"
+    def test_complete_ipv4_ipv6_rule_route_and_table_ownership(self) -> None:
+        net_state_file = self.base / "fake_net_state_ownership.json"
         seeded_net = {
             "ifaces": {
                 "lo": {"addrs": ["127.0.0.1/8"], "up": True},
@@ -2641,7 +2641,7 @@ class CzTunnelPhase1Tests(unittest.TestCase):
             "ip_forward": "0",
         }
         net_state_file.write_text(json.dumps(seeded_net, indent=2) + "\n", encoding="utf-8")
-        ip_fwd_file = self.base / "p15_ip_forward"
+        ip_fwd_file = self.base / "proc_ip_forward"
         ip_fwd_file.write_text("0\n", encoding="utf-8")
         (self.sys_net / "lan0").mkdir(exist_ok=True)
         extra = {
@@ -2654,7 +2654,7 @@ class CzTunnelPhase1Tests(unittest.TestCase):
             "--from",
             "stdin",
             "--name",
-            "p15-wg",
+            "owner-wg",
             "--storage",
             "ephemeral",
             stdin_text=self._sample_wg_conf(allowed_ips="10.200.0.0/24"),
@@ -2667,7 +2667,7 @@ class CzTunnelPhase1Tests(unittest.TestCase):
             "--scene",
             "shield",
             "--profile",
-            "p15-wg",
+            "owner-wg",
             "--storage",
             "ephemeral",
             extra_env={**extra, "CZ_TUNNEL_FOREIGN_RULE_PRIOS_V6": "155"},
@@ -2685,7 +2685,7 @@ class CzTunnelPhase1Tests(unittest.TestCase):
             "--scene",
             "shield",
             "--profile",
-            "p15-wg",
+            "owner-wg",
             "--storage",
             "ephemeral",
             extra_env=extra,
@@ -2702,7 +2702,7 @@ class CzTunnelPhase1Tests(unittest.TestCase):
             "--scene",
             "shield",
             "--profile",
-            "p15-wg",
+            "owner-wg",
             "--storage",
             "ephemeral",
             extra_env={**extra, "CZ_TUNNEL_FAKE_NET_FAIL_MATCH": "/usr/sbin/ip -6"},
@@ -2753,7 +2753,7 @@ class CzTunnelPhase1Tests(unittest.TestCase):
 
         # 5. Pre-existing `10.200.0.0/24` route in `main` overwritten by `dropbox` is restored verbatim on `down`!
         self.assertEqual(
-            self.run_cli("up", "--scene", "dropbox", "--profile", "p15-wg", "--storage", "ephemeral", extra_env=extra).returncode,
+            self.run_cli("up", "--scene", "dropbox", "--profile", "owner-wg", "--storage", "ephemeral", extra_env=extra).returncode,
             0,
         )
         self.assertEqual(
@@ -2763,19 +2763,19 @@ class CzTunnelPhase1Tests(unittest.TestCase):
         self.assertEqual(self.run_cli("down", extra_env=extra).returncode, 0)
         self.assertEqual(json.loads(net_state_file.read_text(encoding="utf-8")), seeded_net)
 
-    def test_r2_p1_6_unprivileged_vs_privileged_status_persisted_state_and_hud_parity(self) -> None:
+    def test_unprivileged_vs_privileged_status_persisted_state_and_hud_parity(self) -> None:
         self.run_cli(
             "import",
             "--from",
             "stdin",
             "--name",
-            "p16-wg",
+            "status-wg",
             "--storage",
             "ephemeral",
             stdin_text=self._sample_wg_conf(),
         )
         self.assertEqual(
-            self.run_cli("up", "--scene", "shield", "--profile", "p16-wg", "--storage", "ephemeral").returncode,
+            self.run_cli("up", "--scene", "shield", "--profile", "status-wg", "--storage", "ephemeral").returncode,
             0,
         )
 
@@ -2843,8 +2843,8 @@ class CzTunnelPhase1Tests(unittest.TestCase):
         self.assertEqual(hud_k, "KILL")
         self.assertIn("dport { 53, 853 } drop", (self.run_dir / "nftables.conf").read_text(encoding="utf-8"))
 
-    def test_r2_p1_7_strict_replacement_and_rollback_with_hostname_vpn_profiles(self) -> None:
-        dns_file = self.base / "fake_dns_p17.json"
+    def test_strict_replacement_and_rollback_with_hostname_vpn_profiles(self) -> None:
+        dns_file = self.base / "fake_dns_hostnames.json"
         dns_file.write_text(
             json.dumps(
                 {
@@ -2923,7 +2923,7 @@ class CzTunnelPhase1Tests(unittest.TestCase):
         dns_log = json.loads(dns_file.read_text(encoding="utf-8"))
         self.assertTrue(all(q["ok"] for q in dns_log["queries"]), f"Unexpected post-teardown DNS lookup under hold: {dns_log['queries']}")
 
-    def test_r2_p2_8_http_proxy_import_and_cross_scene_reuse(self) -> None:
+    def test_http_proxy_import_and_cross_scene_reuse(self) -> None:
         # 1. Import via stdin, uri, and file across USB HTTP, non-USB HTTP, authenticated HTTPS, and SOCKS5
         r_usb = self.run_cli(
             "import",
@@ -2992,7 +2992,7 @@ class CzTunnelPhase1Tests(unittest.TestCase):
         self.assertIn("ip = 192.0.2.20;", rs_conf)
         self.assertEqual(self.run_cli("down").returncode, 0)
 
-    def test_audit_iot_tap_quic_reject_gateway_ordering_and_redsocks_http_connect(self) -> None:
+    def test_iot_tap_quic_reject_gateway_ordering_and_redsocks_http_connect(self) -> None:
         (self.sys_net / "lan0").mkdir(exist_ok=True)
         ca_file = self.base / "mitm-ca.crt"
         ca_file.write_text("-----BEGIN CERTIFICATE-----\nMIIB\n-----END CERTIFICATE-----\n", encoding="utf-8")
@@ -3059,7 +3059,7 @@ class CzTunnelPhase1Tests(unittest.TestCase):
 
             self.assertEqual(self.run_cli("down").returncode, 0)
 
-    def test_audit_dropbox_ssh_headless_key_staging_known_hosts_and_unit_flags(self) -> None:
+    def test_dropbox_ssh_headless_key_staging_known_hosts_and_unit_flags(self) -> None:
         ssh_unit = (REPO_ROOT / "overlays" / "systemd" / "cz-tunnel-ssh@.service").read_text(encoding="utf-8")
         for opt in (
             "-NT",
@@ -3130,7 +3130,7 @@ class CzTunnelPhase1Tests(unittest.TestCase):
         self.assertIn(f"IdentityFile {self.run_dir / 'workers' / 'ssh-dropbox.key'}", pin_cfg)
         self.assertEqual(self.run_cli("down").returncode, 0)
 
-    def test_audit_sidekick_live_env_sync_and_subshell_unset(self) -> None:
+    def test_sidekick_live_env_sync_and_subshell_unset(self) -> None:
         shell_env = {
             "PATH": os.environ.get("PATH", "/usr/bin:/bin"),
             "CZ_TUNNEL_RUN_DIR": str(self.run_dir),
@@ -3168,7 +3168,7 @@ _cz_tunnel_precmd
         self.assertEqual(res.returncode, 0, f"stdout={res.stdout}\nstderr={res.stderr}")
         self.run_cli("down")
 
-    def test_audit_docs_tunnel_cli_flags_match_help_and_switch_table(self) -> None:
+    def test_docs_tunnel_cli_flags_match_help_and_switch_table(self) -> None:
         doc_path = REPO_ROOT / "docs" / "tunnel.md"
         doc_txt = doc_path.read_text(encoding="utf-8")
 

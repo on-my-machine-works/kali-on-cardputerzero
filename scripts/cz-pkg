@@ -154,7 +154,7 @@ PY
     installed sing-box
 }
 
-# Memory guardrail (Section 0.3): Go arm64 binaries must never be UPX-packed
+# Go arm64 binaries must never be UPX-packed,
 # because UPX decompresses into non-evictable anonymous RAM pages on 414 MiB CM0.
 verify_no_upx_go_binaries() {
     for gobin in /usr/bin/sing-box /usr/bin/ligolo-agent /usr/bin/tailscale /usr/sbin/tailscaled; do

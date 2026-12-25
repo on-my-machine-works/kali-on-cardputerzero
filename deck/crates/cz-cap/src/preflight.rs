@@ -756,7 +756,7 @@ fn mesh_setup_needed(installed: bool, configured: bool, usb_node: bool) -> bool 
 
 /// 4-step asynchronous preflight waterfall for `cz-mesh`:
 /// 1. Fast-path active `127.0.0.1:4403` daemon without touching SPI/I2C.
-/// 2. Probe 14-pin Cap (`cz-cap`, preserving `.208` `&spi0` rail on CC1101+NFC) + USB serial nodes.
+/// 2. Probe 14-pin Cap (`cz-cap`) + USB serial nodes.
 /// 3. Check `meshtasticd` binary presence and its Cap config (`SetupNeeded` if missing).
 /// 4. Report `ServiceStopped` when LoRa hardware + binary exist while `:4403` is inactive.
 fn check_mesh_waterfall(stop: Option<&AtomicBool>) -> PreflightCheck {

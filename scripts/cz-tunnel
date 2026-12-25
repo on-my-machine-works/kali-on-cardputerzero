@@ -118,7 +118,7 @@ NO_PROXY_VALUE = "localhost,127.0.0.1,::1,10.55.0.0/24,10.55.0.1,10.55.0.2"
 DEFAULT_SURGICAL_PORT = 1080
 DEFAULT_TOR_PORT = 9050
 
-# Policy-routing & fwmark constants (Section 4.1 & Section 5 T3/T4)
+# Policy-routing & fwmark constants
 FWMARK_TUNNEL_WORKER = 0x55  # 85 decimal
 ROUTE_TABLE_TUNNEL = 155
 FWMARK_IOT_TAP = 0x66  # 102 decimal
@@ -138,7 +138,7 @@ IOT_TAP_DHCP_END = "10.66.0.50"
 IOT_TAP_CA_PORT = 8088
 IOT_TAP_REDSOCKS_PORT = 10866
 
-# Section 2: Master Scene-to-Switch Matrix baseline presets
+# Master Scene-to-Switch Matrix baseline presets
 SCENE_PRESETS: dict[str, dict[str, str]] = {
     "sidekick": {
         "scope": "env-only",
@@ -997,7 +997,7 @@ def compute_badge(
     switches: dict[str, str],
     status: str = "up",
 ) -> tuple[str, str]:
-    """Return (badge, badge_tone) per Section 2 and Section 4.3."""
+    """Return (badge, badge_tone) for these switches and this status."""
     if status == "off":
         return "", "off"
     if status == "killswitch-hold":
@@ -2315,7 +2315,7 @@ def parse_uri_to_profile(uri: str, name: str | None = None) -> dict[str, Any]:
 
 
 def validate_and_sanitize_profile(raw_prof: dict[str, Any]) -> dict[str, Any]:
-    """Enforce strict engine-specific schemas on every imported and loaded profile (P0-4)."""
+    """Enforce strict engine-specific schemas on every imported and loaded profile."""
     if not isinstance(raw_prof, dict):
         raise TunnelError("Profile must be a JSON object")
     unknown_top = set(raw_prof.keys()) - ALLOWED_PROFILE_KEYS
@@ -2579,7 +2579,7 @@ def save_profile(profile: dict[str, Any], storage: str) -> Path:
     ensure_dir(pdir, 0o700)
     dest = pdir / f"{name}.json"
 
-    # Companion 0600 native configs per Section 3 Scene 2 & Section 5 T5:
+    # Companion 0600 native configs:
     # - WireGuard: <name>.conf (sanitized wg-quick config) + <name>.json
     # - SOCKS5/hev: <name>.yml (re-rendered hev-socks5-tunnel YAML) + <name>.json
     # - sing-box: <name>.json IS a pure valid sing-box JSON config rendered from sanitized outbound
@@ -2736,7 +2736,7 @@ def share_has_tunneled_uplink() -> bool:
     return bool(read_share_info()) and read_share_uplink_setting() != "direct"
 
 
-# ─── Phase 2: Isolated `table inet cz_tunnel` nftables Guard ─────────────────
+# ─── Isolated `table inet cz_tunnel` nftables Guard ──────────────────────────
 
 
 def render_nftables_ruleset(
@@ -3083,7 +3083,7 @@ def remove_nftables() -> None:
     nftables_conf_path().unlink(missing_ok=True)
 
 
-# ─── Phase 2: Policy Routing (`table 155` / `table 166`), Ownership & DNS ────
+# ─── Policy Routing (`table 155` / `table 166`), Ownership & DNS ─────────────
 
 
 def assert_interface_available(ifname: str, prev_owned_ifaces: list[str] | set[str] | None = None) -> None:
@@ -6167,7 +6167,7 @@ def activate_dropbox(
     ssh_key_arg: str | None = None,
     ssh_known_hosts_arg: str | None = None,
 ) -> dict[str, Any]:
-    """Scene 3: Headless leave-behind closet dropbox & L3 reverse-pivot (T6)."""
+    """Scene 3: Headless leave-behind closet dropbox & L3 reverse-pivot."""
     if switches["scope"] != "reverse-pivot":
         raise TunnelError(f"Scene 'dropbox' requires --scope reverse-pivot (got {switches['scope']!r})")
 

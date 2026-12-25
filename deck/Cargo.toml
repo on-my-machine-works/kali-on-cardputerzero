@@ -31,8 +31,6 @@ members = [
 
 [workspace.package]
 version = "0.1.0"
-# Rust edition. (The brief's `edition = "1.19"` is the Slint language level: we
-# pin `slint = "1.19"` below; Cargo only accepts Rust editions here.)
 edition = "2021"
 rust-version = "1.88"
 license = "MIT"

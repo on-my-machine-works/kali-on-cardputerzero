@@ -1340,9 +1340,9 @@ mod tests {
         };
         let legacy = [m5_entry.clone(), app("Wireless-nfc", "nfc.fap.sh")];
         assert_eq!(find_host_app(&legacy, "nfc"), Some(1), "never shadows with M5 app");
-        let wave2 = [m5_entry.clone(), app("Wireless-cz-nfc", "cz-nfc.fap.sh")];
-        assert_eq!(find_host_app(&wave2, "cz-nfc"), Some(1), "exact native fap match");
-        assert_eq!(find_host_app(&wave2, "cz:nfc"), Some(1), "namespaced AppId match");
+        let native = [m5_entry.clone(), app("Wireless-cz-nfc", "cz-nfc.fap.sh")];
+        assert_eq!(find_host_app(&native, "cz-nfc"), Some(1), "exact native fap match");
+        assert_eq!(find_host_app(&native, "cz:nfc"), Some(1), "namespaced AppId match");
         let probe = [app("Tools-cz-probe", "cz-probe.fap.sh")];
         assert_eq!(find_host_app(&probe, "cz:probe"), Some(0));
         assert_eq!(find_host_app(&probe, "cz-probe"), Some(0));

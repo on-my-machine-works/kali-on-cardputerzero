@@ -364,8 +364,8 @@ mod tests {
     }
 
     #[test]
-    fn brief_example_round_trips() {
-        let hub = tmp_hub("brief");
+    fn a_file_of_every_kind_round_trips() {
+        let hub = tmp_hub("example");
         let example = r#"{
           "version": 1,
           "updated_at": "2026-12-03T15:30:00Z",
