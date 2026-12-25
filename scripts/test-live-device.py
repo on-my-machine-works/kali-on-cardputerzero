@@ -263,6 +263,15 @@ def stage_hardware() -> None:
         f"Input setup mismatch: seat1={'ID_SEAT=seat1' in seat_info}, tty1={tty1_state}",
     )
 
+    board = sh("cz-board status").stdout
+    board_svc = sh("systemctl show -p Result --value cz-board.service; systemctl is-enabled cz-board.service").stdout.split()
+    check(
+        st,
+        "Board          : V0." in board and "Reboot Pending : no" in board and board_svc == ["success", "enabled"],
+        "cz-board knows the board version and its key layout is in use",
+        f"cz-board: {board_svc}\n{board}",
+    )
+
     bat_caps = glob.glob("/sys/class/power_supply/*/capacity")
     cap_ok = False
     cap_desc = "missing"
