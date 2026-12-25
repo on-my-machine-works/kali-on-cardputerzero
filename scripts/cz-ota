@@ -35,6 +35,8 @@ PLAN_DIR="$STATE_DIR/plan"
 # What the last update installed: the bundle's FILEHASH.txt lines plus each file's size and
 # mtime right after it was written, so the next update can skip the files that did not change.
 INSTALLED_FILES="$STATE_DIR/installed.files"
+# Edited files of an earlier release that an update renamed to .cz-save.
+SAVED_LIST="$STATE_DIR/saved-configs.list"
 MIN_FREE_MB=150
 
 read_current_release() {
@@ -398,6 +400,21 @@ TRACKED_CONFFILES = set((
     "etc/bash.bashrc",
 ))
 
+# An edited copy still applies from /etc, so it stays there.
+MOVED_FROM_ETC = set((
+    "etc/NetworkManager/conf.d/20-wifi-powersave.conf",
+    "etc/NetworkManager/conf.d/25-cz-privacy.conf",
+    "etc/sysctl.d/50-cz-network.conf",
+    "etc/systemd/journald.conf.d/volatile.conf",
+    "etc/modules-load.d/cardputerzero.conf",
+    "etc/czctl/ov-config.yaml",
+    "etc/czctl/tealdeer/config.toml",
+    "etc/czctl/desktop/sway-config",
+    "etc/czctl/desktop/foot.ini",
+    "etc/czctl/desktop/fuzzel.ini",
+    "etc/czctl/chawan/config.toml",
+))
+
 KNOWN_STOCK_SHA256 = dict((
     ("etc/default/gpsd", {
         "64cda65ebc52eb08665bcc8c605436db86c6917e3b382dee833bb5986af9888d",
@@ -426,6 +443,7 @@ KNOWN_STOCK_SHA256 = dict((
         "292ebdb6bf9c8b4e846c6520aed3c2de9a78b2a46d4665fd21216126522b9305",
     }),
     ("etc/chromium.d/50-cz-lowram", {
+        "5f3e3d60950ec84cb30cd2f28efd2403b5aa4575862639c6698fed08d3850405",
         "292ebdb6bf9c8b4e846c6520aed3c2de9a78b2a46d4665fd21216126522b9305",
     }),
 ))
@@ -474,6 +492,29 @@ def is_user_modified_conffile(rel, disk_path, old_rec):
     if old_sha is not None:
         return disk_sha != old_sha
     return disk_sha not in KNOWN_STOCK_SHA256.get(rel, set())
+
+def beside_name(rel, suffix):
+    # Chromium reads every file in its folder but *.dpkg*.
+    return rel + (".dpkg" if rel.startswith("etc/chromium.d/") else "") + suffix
+
+def masked_by_user(rel, disk_path):
+    return rel.startswith("etc/systemd/") and os.path.islink(disk_path) \
+        and os.readlink(disk_path) == "/dev/null"
+
+def retired_action(rel, disk_path, old_rec):
+    # "save" renames to .cz-save, so that a unit or rule without its program is not used.
+    if not os.path.lexists(disk_path) or os.path.isdir(disk_path) and not os.path.islink(disk_path):
+        return "keep"
+    if not rel.startswith("etc/"):
+        return "remove"
+    if masked_by_user(rel, disk_path) or is_user_modified_conffile(rel, disk_path, old_rec):
+        return "keep"
+    if os.path.islink(disk_path) or not os.path.isfile(disk_path):
+        return "remove"
+    disk_sha = file_sha256(disk_path)
+    if disk_sha in KNOWN_STOCK_SHA256.get(rel, set()) or (old_rec is not None and old_rec[3] == disk_sha):
+        return "remove"
+    return "keep" if rel in MOVED_FROM_ETC else "save"
 
 def conffile_decision(rel, disk_path, old_rec, new_sha, want_mode=None, full=False):
     try:
@@ -527,11 +568,19 @@ extra = set((
     "etc/czctl/chawan/config.toml",
 ))
 for rel in sorted(TRACKED_CONFFILES | extra):
-    sidecar = ROOT + rel + ".cz-new"
-    if os.path.lexists(sidecar) and not os.path.isdir(sidecar):
-        print("/" + rel + ".cz-new")
+    sidecar = beside_name(rel, ".cz-new")
+    if os.path.lexists(ROOT + sidecar) and not os.path.isdir(ROOT + sidecar):
+        print("/" + sidecar)
 PY
     } | python3 -
+}
+
+list_saved_configs() {
+    local f
+    [[ -f "$SAVED_LIST" ]] || return 0
+    while IFS= read -r f; do
+        if [[ -f "${CZ_OTA_ROOT:-}$f" ]]; then echo "$f"; fi
+    done < "$SAVED_LIST" | sort -u
 }
 
 prune_obsolete_files() {
@@ -543,7 +592,7 @@ prune_obsolete_files() {
         cat <<'PY'
 import os, sys
 
-old_path, new_path, rec_path = sys.argv[1:4]
+old_path, new_path, rec_path, saved_list = sys.argv[1:5]
 ROOT = os.path.join(os.environ.get("CZ_OTA_ROOT", "/"), "")
 old_set = {l.strip().lstrip("/") for l in open(old_path, encoding="utf-8") if l.strip()}
 new_set = {l.strip().lstrip("/") for l in open(new_path, encoding="utf-8") if l.strip()}
@@ -553,15 +602,21 @@ for obsolete in sorted(old_set - new_set - NEVER_PRUNE):
     if obsolete.startswith("usr/lib/modules/") or obsolete.endswith(".cz-new"):
         continue
     p = ROOT + obsolete
-    if is_user_modified_conffile(obsolete, p, old_records.get(obsolete)):
-        continue
-    if os.path.lexists(p) and not os.path.isdir(p):
-        try:
+    action = retired_action(obsolete, p, old_records.get(obsolete))
+    try:
+        if action == "remove":
             os.unlink(p)
-        except OSError:
-            pass
+        elif action == "save":
+            # Some folders run every executable file in them.
+            os.chmod(p, stat.S_IMODE(os.stat(p).st_mode) & ~0o111)
+            saved = beside_name(obsolete, ".cz-save")
+            os.replace(p, ROOT + saved)
+            with open(saved_list, "a", encoding="utf-8") as f:
+                f.write("/" + saved + "\n")
+    except OSError:
+        pass
 PY
-    } | python3 - "$old_list" "$new_list" "$installed_rec"
+    } | python3 - "$old_list" "$new_list" "$installed_rec" "$SAVED_LIST"
 }
 
 atomic_install_tree() {
@@ -580,8 +635,9 @@ import sys
 
 src_root, list_path, merge_flag, rec_path, cz_new_out = sys.argv[1:6]
 merge_conffiles = (merge_flag == "1")
+rollback = (merge_flag == "rollback")
 ROOT = os.path.join(os.environ.get("CZ_OTA_ROOT", "/"), "")
-old_records = parse_installed_files(rec_path) if merge_conffiles else {}
+old_records = parse_installed_files(rec_path) if merge_conffiles or rollback else {}
 
 with open(list_path, "r", encoding="utf-8") as f:
     rel_paths = [line.strip() for line in f if line.strip()]
@@ -616,6 +672,16 @@ for rel in rel_paths:
     sp = os.path.join(src_root, rel)
     if not os.path.lexists(sp):
         continue
+    if merge_conffiles and masked_by_user(rel, dp):
+        continue
+    if rollback:
+        # An edit made since the update is newer than the copy in the backup.
+        if rel in MOVED_FROM_ETC and os.path.lexists(dp) or \
+                is_user_modified_conffile(rel, dp, old_records.get(rel)):
+            continue
+        saved = ROOT + beside_name(rel, ".cz-save")
+        if os.path.isfile(saved) and os.path.isfile(sp) and file_sha256(saved) == file_sha256(sp):
+            os.unlink(saved)
     if merge_conffiles and rel in TRACKED_CONFFILES:
         st_sp = os.lstat(sp)
         new_sha = (
@@ -630,8 +696,9 @@ for rel in rel_paths:
         if action in ("keep", "unchanged"):
             continue
         if action == "cz_new":
-            atomic_copy(sp, dp + ".cz-new")
-            written_cz_new.append("/" + rel + ".cz-new")
+            sidecar = beside_name(rel, ".cz-new")
+            atomic_copy(sp, ROOT + sidecar)
+            written_cz_new.append("/" + sidecar)
             continue
     atomic_copy(sp, dp)
 
@@ -719,8 +786,12 @@ old = old_records if (full != "1" and has_all_hashes) else {}
 def exists(rel):
     return os.path.lexists(ROOT + rel) and not os.path.isdir(ROOT + rel)
 
+beside = set()
+
 def unchanged(rel):
     if full != "1" and rel in PRESERVE_IF_EXISTS and exists(rel):
+        return True
+    if masked_by_user(rel, ROOT + rel):
         return True
     if rel in TRACKED_CONFFILES:
         if not has_all_hashes:
@@ -732,6 +803,8 @@ def unchanged(rel):
             rel, ROOT + rel, old_records.get(rel), want[2],
             want_mode=want[1] if want[0] == "f" else None, full=(full == "1"),
         )
+        if action == "cz_new":
+            beside.add(rel)
         return action in ("unchanged", "keep")
     want, had = new_hash.get(rel), old.get(rel)
     if want is None or had is None or had[0] != want:
@@ -751,8 +824,9 @@ pruned = sorted(
     rel for rel in {l.strip().lstrip("/") for l in lines(installed_list)} - set(new_list) - NEVER_PRUNE
     if not rel.startswith("usr/lib/modules/")
     and not rel.endswith(".cz-new")
-    and not is_user_modified_conffile(rel, ROOT + rel, old_records.get(rel))
+    and retired_action(rel, ROOT + rel, old_records.get(rel)) != "keep"
 )
+written = [beside_name(rel, ".cz-new") if rel in beside else rel for rel in changed]
 
 os.makedirs(plan_dir, exist_ok=True)
 with open(os.path.join(plan_dir, "extract.list"), "w", encoding="utf-8") as f:
@@ -762,11 +836,11 @@ with open(os.path.join(plan_dir, "extract.list"), "w", encoding="utf-8") as f:
         for rel in ["FILELIST.txt", "FILEHASH.txt"] + changed:
             f.write(f"./{rel}\n")
 with open(os.path.join(plan_dir, "present.list"), "w", encoding="utf-8") as f:
-    for rel in sorted(set(changed) | set(pruned)):
+    for rel in sorted(set(written) | set(pruned)):
         if exists(rel):
             f.write(rel + "\n")
 with open(os.path.join(plan_dir, "added.list"), "w", encoding="utf-8") as f:
-    for rel in changed:
+    for rel in written:
         if not exists(rel):
             f.write(rel + "\n")
 print(len(changed), len(new_list))
@@ -1339,6 +1413,7 @@ case "$subcmd" in
         read_rollback_release
         mapfile -t PRESERVED_CZ_NEW < <(list_preserved_cz_new)
         PRESERVED_COUNT="${#PRESERVED_CZ_NEW[@]}"
+        mapfile -t SAVED_CONFIGS < <(list_saved_configs)
         PENDING_FLAG=0
         if restart_pending; then
             PENDING_FLAG=1
@@ -1346,10 +1421,11 @@ case "$subcmd" in
         if (( STATUS_JSON )); then
             python3 - "$CUR_VERSION" "$CUR_BUILD_NUM" "$CUR_COMMIT" "$CUR_CHANNEL" "$(uname -r)" \
                 "$KEPT_VERSION" "$KEPT_BUILD_NUM" "$KEPT_COMMIT" "$PENDING_FLAG" \
-                "${PRESERVED_CZ_NEW[@]}" <<'PY'
+                "$([[ -f "$STATE_DIR/postinstall.failed" ]] && echo 1 || echo 0)" "$PRESERVED_COUNT" \
+                "${PRESERVED_CZ_NEW[@]}" "${SAVED_CONFIGS[@]}" <<'PY'
 import json, sys
-ver, bnum, commit, ch, kabi, kver, kbnum, kcommit, pend = sys.argv[1:10]
-cz_new = sys.argv[10:]
+ver, bnum, commit, ch, kabi, kver, kbnum, kcommit, pend, setup_failed, count = sys.argv[1:12]
+cz_new, cz_save = sys.argv[12:12 + int(count)], sys.argv[12 + int(count):]
 print(json.dumps({
     "version": ver,
     "build_num": int(bnum) if bnum.isdigit() else bnum,
@@ -1362,6 +1438,8 @@ print(json.dumps({
     "restart_pending": pend == "1",
     "preserved_cz_new_count": len(cz_new),
     "preserved_cz_new": cz_new,
+    "retired_cz_save": cz_save,
+    "setup_failed": setup_failed == "1",
 }))
 PY
             exit 0
@@ -1376,6 +1454,12 @@ PY
         fi
         if (( PRESERVED_COUNT > 0 )); then
             echo "Preserved Configs : ${PRESERVED_COUNT} (*.cz-new pending review)"
+        fi
+        if (( ${#SAVED_CONFIGS[@]} > 0 )); then
+            echo "Retired Configs   : ${#SAVED_CONFIGS[@]} (your edits are in *.cz-save)"
+        fi
+        if [[ -f "$STATE_DIR/postinstall.failed" ]]; then
+            echo "Last Update       : setup did not finish ($(< "$STATE_DIR/postinstall.failed"))"
         fi
         if (( PENDING_FLAG )); then
             echo "Restart           : needed, to finish the update"

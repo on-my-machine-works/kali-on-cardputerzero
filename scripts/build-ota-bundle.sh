@@ -499,11 +499,59 @@ rescue_v013_conffiles() {
     python3 - <<'PY'
 import hashlib
 import os
-import pwd
+import re
 import stat
 import tarfile
 
 ROOT = os.path.join(os.environ.get("CZ_OTA_ROOT", "/"), "")
+RETIRED_STOCK_SHA256 = dict((
+    ("etc/NetworkManager/conf.d/20-wifi-powersave.conf", {
+        "9382eae12d1827043efdc6a11f42bd9ccedb99eabc6b0447a7daac87d953faee",
+    }),
+    ("etc/NetworkManager/conf.d/25-cz-privacy.conf", {
+        "dbe031b742dfbaca19133e07c9b1a0a6ec2b8ff6e45c2b388ff5719386ea5f46",
+    }),
+    ("etc/sysctl.d/50-cz-network.conf", {
+        "2d7e11231f1728cb152799107dfc329a6b05a739ae4e335c5386dd5f123d2f29",
+    }),
+    ("etc/systemd/journald.conf.d/volatile.conf", {
+        "b86aaef6227a5824e04d89c3ce772d8479fadd5e6a1e13d908cce627bfd5f7cc",
+    }),
+    ("etc/modules-load.d/cardputerzero.conf", {
+        "9fb4fd38f16afb08ecadcbc5e090dbd34ab19a6290b86296ef153fc13bff4680",
+        "a1b0b368b2d7c3ac0ee06ba9e842fc24686edb078ce84b403fa410617124eb1e",
+        "ae611e8b8ec902a879609c4084f0ca1351ea89634b0a10cd41ba9d46deeb6f74",
+    }),
+    ("etc/czctl/ov-config.yaml", {
+        "f0f3d10d3cf7a10e8d76095837f69e533cffa157b9a684002e37a2cef553ea0d",
+    }),
+    ("etc/czctl/tealdeer/config.toml", {
+        "607c33ee73ac1c0e1f79df816391b253126ff5868e5e79d416b11bf23765a858",
+        "ec0f004abc58cfec141d99304b6743d471bb03210609bd0628dd82490e57ccf0",
+    }),
+))
+
+def file_sha256(path):
+    with open(path, "rb") as f:
+        return hashlib.sha256(f.read()).hexdigest()
+
+# "wifi.powersave = 3" was our default up to this build. After it, only a user writes that.
+WIFI_SAVING_ON = "77b1584f71b7ae30085df5c8df25f09d81e3910ce99d1b72b1f87047671efc3d"
+WIFI_SAVING_ON_UNTIL = 1797175033
+try:
+    with open(os.path.join(ROOT, "var/lib/cz-ota/rollback/prev.cz-release"), encoding="utf-8") as f:
+        prev_build = int(re.search(r'^CZ_BUILD_NUM="?(\d+)', f.read(), re.M).group(1))
+except (OSError, AttributeError):
+    prev_build = WIFI_SAVING_ON_UNTIL
+if prev_build < WIFI_SAVING_ON_UNTIL:
+    RETIRED_STOCK_SHA256["etc/NetworkManager/conf.d/20-wifi-powersave.conf"].add(WIFI_SAVING_ON)
+
+# Our own copies in /etc hide the defaults that are now in /usr.
+for rel, stock in RETIRED_STOCK_SHA256.items():
+    path = os.path.join(ROOT, rel)
+    if os.path.isfile(path) and not os.path.islink(path) and file_sha256(path) in stock:
+        os.unlink(path)
+
 stamp = os.path.join(ROOT, "var/lib/cz-ota/migrations/v014-conffile-rescue.done")
 if os.path.isfile(stamp):
     raise SystemExit(0)
@@ -536,6 +584,7 @@ KNOWN_STOCK_SHA256 = dict((
         "292ebdb6bf9c8b4e846c6520aed3c2de9a78b2a46d4665fd21216126522b9305",
     }),
     ("etc/chromium.d/50-cz-lowram", {
+        "5f3e3d60950ec84cb30cd2f28efd2403b5aa4575862639c6698fed08d3850405",
         "292ebdb6bf9c8b4e846c6520aed3c2de9a78b2a46d4665fd21216126522b9305",
     }),
     ("etc/bluetooth/main.conf", set()),
@@ -566,14 +615,11 @@ LEGACY_DESKTOP_STOCK_SHA256 = dict((
     }),
 ))
 
-LEGACY_XDG_TARGETS = dict((
-    ("etc/czctl/desktop/sway-config", "home/kali/.config/sway/config"),
-    ("etc/czctl/desktop/foot.ini", "home/kali/.config/foot/foot.ini"),
-    ("etc/czctl/desktop/fuzzel.ini", "home/kali/.config/fuzzel/fuzzel.ini"),
-    ("etc/czctl/chawan/config.toml", "home/kali/.config/chawan/config.toml"),
-))
+def beside_name(rel, suffix):
+    # Chromium reads every file in its folder but *.dpkg*.
+    return rel + (".dpkg" if rel.startswith("etc/chromium.d/") else "") + suffix
 
-def atomic_write(path, data, mode=0o644, uid_gid=None):
+def atomic_write(path, data, mode=0o644):
     parent = os.path.dirname(path)
     os.makedirs(parent, exist_ok=True)
     tmp = os.path.join(parent, f".{os.path.basename(path)}.rescue.{os.getpid()}")
@@ -581,8 +627,6 @@ def atomic_write(path, data, mode=0o644, uid_gid=None):
         with open(tmp, "wb") as f:
             f.write(data)
         os.chmod(tmp, mode)
-        if uid_gid is not None and os.geteuid() == 0:
-            os.lchown(tmp, uid_gid[0], uid_gid[1])
         os.replace(tmp, path)
     finally:
         if os.path.lexists(tmp):
@@ -591,13 +635,7 @@ def atomic_write(path, data, mode=0o644, uid_gid=None):
             except OSError:
                 pass
 
-def kali_ids():
-    try:
-        pw = pwd.getpwnam("kali")
-        return (pw.pw_uid, pw.pw_gid)
-    except KeyError:
-        return (1000, 1000)
-
+STOCK = {**KNOWN_STOCK_SHA256, **LEGACY_DESKTOP_STOCK_SHA256, **RETIRED_STOCK_SHA256}
 prev_tar = os.path.join(ROOT, "var/lib/cz-ota/rollback/prev.tar.gz")
 rescued_cz_new = []
 if os.path.isfile(prev_tar):
@@ -611,54 +649,21 @@ if os.path.isfile(prev_tar):
                 if not member.isfile():
                     continue
                 rel = member.name.lstrip("./")
-                if rel not in KNOWN_STOCK_SHA256 and rel not in LEGACY_DESKTOP_STOCK_SHA256:
+                if rel not in STOCK:
                     continue
-                fobj = tf.extractfile(member)
-                if fobj is None:
-                    continue
-                prev_bytes = fobj.read()
+                prev_bytes = tf.extractfile(member).read()
                 prev_sha = hashlib.sha256(prev_bytes).hexdigest()
-                mode = stat.S_IMODE(member.mode) or 0o644
                 disk_path = os.path.join(ROOT, rel)
-                disk_bytes = None
-                disk_sha = None
-                if os.path.isfile(disk_path) and not os.path.islink(disk_path):
+                on_disk = os.path.isfile(disk_path) and not os.path.islink(disk_path)
+                disk_sha = file_sha256(disk_path) if on_disk else None
+                if prev_sha in STOCK[rel] or prev_sha == disk_sha:
+                    continue
+                if on_disk and disk_sha not in STOCK[rel]:
+                    sidecar = beside_name(rel, ".cz-new")
                     with open(disk_path, "rb") as df:
-                        disk_bytes = df.read()
-                    disk_sha = hashlib.sha256(disk_bytes).hexdigest()
-
-                if rel in KNOWN_STOCK_SHA256:
-                    stock_set = KNOWN_STOCK_SHA256[rel]
-                    if prev_sha in stock_set or prev_sha == disk_sha:
-                        continue
-                    if disk_bytes is not None and disk_sha not in stock_set:
-                        atomic_write(disk_path + ".cz-new", disk_bytes, 0o644)
-                        rescued_cz_new.append("/" + rel + ".cz-new")
-                    atomic_write(disk_path, prev_bytes, mode)
-                elif rel in LEGACY_DESKTOP_STOCK_SHA256:
-                    stock_set = LEGACY_DESKTOP_STOCK_SHA256[rel]
-                    if prev_sha in stock_set:
-                        continue
-                    if prev_sha != disk_sha:
-                        if disk_bytes is not None and disk_sha not in stock_set:
-                            atomic_write(disk_path + ".cz-new", disk_bytes, 0o644)
-                            rescued_cz_new.append("/" + rel + ".cz-new")
-                        atomic_write(disk_path, prev_bytes, mode)
-                    kali_home = os.path.join(ROOT, "home/kali")
-                    xdg_rel = LEGACY_XDG_TARGETS[rel]
-                    xdg_path = os.path.join(ROOT, xdg_rel)
-                    if os.path.isdir(kali_home) and not os.path.islink(kali_home) and not os.path.lexists(xdg_path):
-                        ug = kali_ids()
-                        cfg_root = os.path.join(kali_home, ".config")
-                        xdg_dir = os.path.dirname(xdg_path)
-                        if any(os.path.islink(d) for d in (cfg_root, xdg_dir) if os.path.lexists(d)):
-                            continue
-                        new_dirs = [d for d in (cfg_root, xdg_dir) if not os.path.exists(d)]
-                        os.makedirs(xdg_dir, mode=0o755, exist_ok=True)
-                        if os.geteuid() == 0:
-                            for d in new_dirs:
-                                os.lchown(d, ug[0], ug[1])
-                        atomic_write(xdg_path, prev_bytes, 0o644, uid_gid=ug)
+                        atomic_write(os.path.join(ROOT, sidecar), df.read())
+                    rescued_cz_new.append("/" + sidecar)
+                atomic_write(disk_path, prev_bytes, stat.S_IMODE(member.mode) or 0o644)
 
 if rescued_cz_new:
     cz_new_list = os.path.join(ROOT, "var/lib/cz-ota/last-cz-new.list")
@@ -730,36 +735,23 @@ for def_f in cz-stealth cz-hdmi-desktop; do
         install -m 644 "/usr/share/czctl/ota-tools/defaults/$def_f" "/etc/default/$def_f"
     fi
 done
-if [[ ! -f /etc/default/cz-cap-uart ]]; then
-    if [[ -f /boot/firmware/config.txt ]] && grep -qx 'enable_uart=1' /boot/firmware/config.txt 2>/dev/null; then
-        printf '# CardputerZero 14-pin Cap UART (/dev/ttyS0 for LoRa/GNSS GPS): on | off\nCAP_UART_MODE=on\n' > /etc/default/cz-cap-uart
-    else
-        printf '# CardputerZero 14-pin Cap UART (/dev/ttyS0 for LoRa/GNSS GPS): on | off\nCAP_UART_MODE=off\n' > /etc/default/cz-cap-uart
-    fi
-fi
-prune_stock_etc_dropin() {
-    local p="$1" want_sha="$2"
-    if [[ -f "$p" && ! -L "$p" ]]; then
-        local got_sha
-        got_sha="$(sha256sum "$p" | awk '{print $1}')"
-        [[ "$got_sha" == "$want_sha" ]] && rm -f "$p"
-    fi
-}
-prune_stock_etc_dropin /etc/NetworkManager/conf.d/20-wifi-powersave.conf 9382eae12d1827043efdc6a11f42bd9ccedb99eabc6b0447a7daac87d953faee
-prune_stock_etc_dropin /etc/NetworkManager/conf.d/25-cz-privacy.conf dbe031b742dfbaca19133e07c9b1a0a6ec2b8ff6e45c2b388ff5719386ea5f46
-prune_stock_etc_dropin /etc/sysctl.d/50-cz-network.conf 2d7e11231f1728cb152799107dfc329a6b05a739ae4e335c5386dd5f123d2f29
-prune_stock_etc_dropin /etc/systemd/journald.conf.d/volatile.conf b86aaef6227a5824e04d89c3ce772d8479fadd5e6a1e13d908cce627bfd5f7cc
-prune_stock_etc_dropin /etc/modules-load.d/cardputerzero.conf a1b0b368b2d7c3ac0ee06ba9e842fc24686edb078ce84b403fa410617124eb1e
 rm -f /etc/chromium.d/99-cz-lowram
-if [[ -f /etc/chromium.d/zz-cz-lowram && ! -L /etc/chromium.d/zz-cz-lowram ]]; then
-    _zz_sha="$(sha256sum /etc/chromium.d/zz-cz-lowram | awk '{print $1}')"
-    if [[ "$_zz_sha" == "292ebdb6bf9c8b4e846c6520aed3c2de9a78b2a46d4665fd21216126522b9305" ]]; then
-        rm -f /etc/chromium.d/zz-cz-lowram
-    elif [[ ! -e /etc/chromium.d/50-cz-lowram || "$(sha256sum /etc/chromium.d/50-cz-lowram 2>/dev/null | awk '{print $1}')" == "292ebdb6bf9c8b4e846c6520aed3c2de9a78b2a46d4665fd21216126522b9305" ]]; then
-        [[ -f /etc/chromium.d/50-cz-lowram ]] && cp -a /etc/chromium.d/50-cz-lowram /etc/chromium.d/50-cz-lowram.cz-new 2>/dev/null || true
-        mv -f /etc/chromium.d/zz-cz-lowram /etc/chromium.d/50-cz-lowram
+# The file was called zz-cz-lowram up to v0.13.
+move_chromium_conf() {
+    local dir="${CZ_OTA_ROOT:-}/etc/chromium.d" stock=" 5f3e3d60950ec84cb30cd2f28efd2403b5aa4575862639c6698fed08d3850405 292ebdb6bf9c8b4e846c6520aed3c2de9a78b2a46d4665fd21216126522b9305 " sha sha50
+    [[ -f "$dir/zz-cz-lowram" && ! -L "$dir/zz-cz-lowram" ]] || return 0
+    sha="$(sha256sum < "$dir/zz-cz-lowram")"
+    if [[ "$stock" == *" ${sha%% *} "* ]]; then
+        rm -f "$dir/zz-cz-lowram"
+        return 0
     fi
-fi
+    if [[ -f "$dir/50-cz-lowram" ]]; then
+        sha50="$(sha256sum < "$dir/50-cz-lowram")"
+        [[ "$sha50" == "$sha" || "$stock" == *" ${sha50%% *} "* ]] || return 0
+    fi
+    mv -f "$dir/zz-cz-lowram" "$dir/50-cz-lowram"
+}
+move_chromium_conf
 if [[ -x /usr/bin/cz-desktop-ctl ]]; then
     /usr/bin/cz-desktop-ctl ensure-xdg >/dev/null 2>&1 || true
 fi

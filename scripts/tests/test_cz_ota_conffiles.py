@@ -88,6 +88,7 @@ class ConffileThreeWayTests(unittest.TestCase):
             f'STATE_DIR="{self.state}"\n'
             f'PLAN_DIR="{self.state}/plan"\n'
             f'INSTALLED_FILES="{self.state}/installed.files"\n'
+            f'SAVED_LIST="{self.state}/saved-configs.list"\n'
             + OTA_FUNCTIONS
             + body
             + "\n"
@@ -297,6 +298,22 @@ class ConffileThreeWayTests(unittest.TestCase):
         self.assertEqual((self.root / "etc/default/cz-board").read_bytes(), b"# my comment\nBOARD_MODE=v3\n")
         self.assertTrue((self.root / "etc/default/cz-ui-mode").exists())
 
+    def test_chromium_does_not_read_the_new_default_next_to_an_edit(self):
+        rel = "etc/chromium.d/50-cz-lowram"
+        self.stage_bundle({rel: (b"export CHROMIUM_FLAGS=one\n", 0o644)})
+        self.commit_staged()
+        (self.root / rel).write_bytes(b"export CHROMIUM_FLAGS=mine\n")
+        self.stage_bundle({rel: (b"export CHROMIUM_FLAGS=two\n", 0o644)})
+        self.commit_staged()
+        # The loop in Debian's /usr/bin/chromium.
+        flags = subprocess.run(
+            ["sh", "-c", 'for file in "$1"/*; do expr $file : ".*\\.dpkg" > /dev/null || . $file; done; echo $CHROMIUM_FLAGS',
+             "sh", str(self.root / "etc/chromium.d")],
+            capture_output=True, text=True, check=True,
+        ).stdout.strip()
+        self.assertEqual(flags, "mine")
+        self.assertEqual(self.run_ota_bash("list_preserved_cz_new").strip(), f"/{rel}.dpkg.cz-new")
+
     def test_status_json_and_text_surface_preserved_cz_new_count(self):
         (self.root / "etc/default").mkdir(parents=True)
         (self.root / "etc/default/gpsd.cz-new").write_text("new\n", encoding="utf-8")
@@ -420,12 +437,10 @@ class RollbackRescueV013Tests(unittest.TestCase):
         self.assertEqual((self.root / "etc/default/earlyoom.cz-new").read_bytes(), new_v014_earlyoom)
 
         self.assertEqual((self.root / "etc/czctl/desktop/sway-config").read_bytes(), user_sway)
-        self.assertEqual((self.root / "home/kali/.config/sway/config").read_bytes(), user_sway)
         self.assertEqual((self.root / "etc/czctl/chawan/config.toml").read_bytes(), user_chawan)
-        self.assertEqual((self.root / "home/kali/.config/chawan/config.toml").read_bytes(), user_chawan)
 
         self.assertEqual((self.root / "etc/czctl/desktop/foot.ini").read_bytes(), stock_foot)
-        self.assertFalse((self.root / "home/kali/.config/foot/foot.ini").exists())
+        self.assertFalse((self.root / "home/kali/.config").exists(), "cz-desktop-ctl ensure-xdg moves these")
 
         stamp = self.root / "var/lib/cz-ota/migrations/v014-conffile-rescue.done"
         self.assertTrue(stamp.is_file())

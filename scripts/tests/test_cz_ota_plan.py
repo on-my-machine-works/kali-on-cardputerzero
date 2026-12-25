@@ -92,6 +92,7 @@ class Plan(unittest.TestCase):
             "set -euo pipefail\n"
             f'STAGING_DIR="{self.staging}"\nSTATE_DIR="{self.state}"\n'
             f'PLAN_DIR="{self.state}/plan"\nINSTALLED_FILES="{self.state}/installed.files"\n'
+            f'SAVED_LIST="{self.state}/saved-configs.list"\n'
             + FUNCTIONS
             + call
             + "\n"

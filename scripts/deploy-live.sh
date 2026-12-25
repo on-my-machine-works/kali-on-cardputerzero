@@ -297,9 +297,14 @@ KNOWN_STOCK_SHA256 = dict((
         "292ebdb6bf9c8b4e846c6520aed3c2de9a78b2a46d4665fd21216126522b9305",
     }),
     ("etc/chromium.d/50-cz-lowram", {
+        "5f3e3d60950ec84cb30cd2f28efd2403b5aa4575862639c6698fed08d3850405",
         "292ebdb6bf9c8b4e846c6520aed3c2de9a78b2a46d4665fd21216126522b9305",
     }),
 ))
+
+def beside_name(rel, suffix):
+    # Chromium reads every file in its folder but *.dpkg*.
+    return rel + (".dpkg" if rel.startswith("etc/chromium.d/") else "") + suffix
 
 def sha256_file(path):
     h = hashlib.sha256()
@@ -338,14 +343,17 @@ def read_old_shipped_sha(rec_path, target_rel):
     return None
 
 def update_installed_record(rec_path, target_rel, new_sha, fmode, dp):
-    if not os.path.isfile(rec_path):
-        return
     try:
         st = os.lstat(dp)
     except OSError:
         return
-    with open(rec_path, encoding="utf-8") as f:
-        lines = [ln.rstrip("\n") for ln in f if ln.strip()]
+    # A device that never had an OTA has no record. Without one, the next OTA cannot tell
+    # this default from an edit.
+    lines = []
+    if os.path.isfile(rec_path):
+        with open(rec_path, encoding="utf-8") as f:
+            lines = [ln.rstrip("\n") for ln in f if ln.strip()]
+    os.makedirs(os.path.dirname(rec_path), exist_ok=True)
     out = []
     updated = False
     for ln in lines:
@@ -378,9 +386,9 @@ new_sha = sha256_file(src)
 
 if reset:
     atomic_install(src, dp, mode)
-    if os.path.lexists(dp + ".cz-new"):
+    if os.path.lexists(ROOT + beside_name(rel, ".cz-new")):
         try:
-            os.unlink(dp + ".cz-new")
+            os.unlink(ROOT + beside_name(rel, ".cz-new"))
         except OSError:
             pass
     update_installed_record(rec_path, rel, new_sha, mode, dp)
@@ -413,50 +421,52 @@ if unmodified:
         atomic_install(src, dp, mode)
 else:
     if upstream_changed and disk_sha != new_sha:
-        atomic_install(src, dp + ".cz-new", mode)
+        atomic_install(src, ROOT + beside_name(rel, ".cz-new"), mode)
 
 update_installed_record(rec_path, rel, new_sha, mode, dp)
 PY
 }
 
+# Our own copies in /etc hide the defaults that are now in /usr.
 cleanup_legacy_vendor_etc_dropins() {
-    local root="${CZ_DEPLOY_ROOT:-}"
+    local root="${CZ_DEPLOY_ROOT:-}" row path sha
+    local zz="$root/etc/chromium.d/zz-cz-lowram" new50="$root/etc/chromium.d/50-cz-lowram"
     rm -f "$root/etc/chromium.d/99-cz-lowram"
-    local pzz="$root/etc/chromium.d/zz-cz-lowram"
-    local p50="$root/etc/chromium.d/50-cz-lowram"
-    local stock_chr="292ebdb6bf9c8b4e846c6520aed3c2de9a78b2a46d4665fd21216126522b9305"
-    if [[ "${RESET_CONFIGS:-0}" == "1" ]]; then
-        rm -f "$pzz" "${pzz}.cz-new" \
-              "$root/etc/NetworkManager/conf.d/20-wifi-powersave.conf" \
-              "$root/etc/NetworkManager/conf.d/25-cz-privacy.conf" \
-              "$root/etc/sysctl.d/50-cz-network.conf" \
-              "$root/etc/systemd/journald.conf.d/volatile.conf" \
-              "$root/etc/modules-load.d/cardputerzero.conf"
-        return 0
-    fi
-    if [[ -f "$pzz" && ! -L "$pzz" ]]; then
-        local sha
-        sha="$(sha256sum "$pzz" | awk '{print $1}')"
-        if [[ "$sha" == "$stock_chr" ]]; then
-            rm -f "$pzz"
-        elif [[ ! -e "$p50" ]]; then
-            mv -f "$pzz" "$p50"
+    while read -r row; do
+        [[ -n "$row" ]] || continue
+        path="$root/${row%%:*}"
+        [[ -f "$path" && ! -L "$path" ]] || continue
+        sha="$(sha256sum < "$path")"
+        if [[ "${RESET_CONFIGS:-0}" == "1" || "${row#*:}" == *"${sha%% *}"* ]]; then
+            rm -f "$path"
         fi
+    done <<'ROWS'
+etc/chromium.d/zz-cz-lowram:5f3e3d60950ec84cb30cd2f28efd2403b5aa4575862639c6698fed08d3850405,292ebdb6bf9c8b4e846c6520aed3c2de9a78b2a46d4665fd21216126522b9305
+etc/NetworkManager/conf.d/20-wifi-powersave.conf:9382eae12d1827043efdc6a11f42bd9ccedb99eabc6b0447a7daac87d953faee
+etc/NetworkManager/conf.d/25-cz-privacy.conf:dbe031b742dfbaca19133e07c9b1a0a6ec2b8ff6e45c2b388ff5719386ea5f46
+etc/sysctl.d/50-cz-network.conf:2d7e11231f1728cb152799107dfc329a6b05a739ae4e335c5386dd5f123d2f29
+etc/systemd/journald.conf.d/volatile.conf:b86aaef6227a5824e04d89c3ce772d8479fadd5e6a1e13d908cce627bfd5f7cc
+etc/modules-load.d/cardputerzero.conf:9fb4fd38f16afb08ecadcbc5e090dbd34ab19a6290b86296ef153fc13bff4680,a1b0b368b2d7c3ac0ee06ba9e842fc24686edb078ce84b403fa410617124eb1e,ae611e8b8ec902a879609c4084f0ca1351ea89634b0a10cd41ba9d46deeb6f74
+etc/czctl/ov-config.yaml:f0f3d10d3cf7a10e8d76095837f69e533cffa157b9a684002e37a2cef553ea0d
+etc/czctl/tealdeer/config.toml:607c33ee73ac1c0e1f79df816391b253126ff5868e5e79d416b11bf23765a858,ec0f004abc58cfec141d99304b6743d471bb03210609bd0628dd82490e57ccf0
+ROWS
+    # What is left at the old name is an edit.
+    [[ -f "$zz" && ! -L "$zz" ]] || return 0
+    if [[ -f "$new50" ]]; then
+        sha="$(sha256sum < "$new50")"
+        [[ "$sha" == "$(sha256sum < "$zz")" || "5f3e3d60950ec84cb30cd2f28efd2403b5aa4575862639c6698fed08d3850405 292ebdb6bf9c8b4e846c6520aed3c2de9a78b2a46d4665fd21216126522b9305" == *"${sha%% *}"* ]] || return 0
     fi
-    local pair path want_sha got_sha
-    for pair in \
-        "etc/NetworkManager/conf.d/20-wifi-powersave.conf:9382eae12d1827043efdc6a11f42bd9ccedb99eabc6b0447a7daac87d953faee" \
-        "etc/NetworkManager/conf.d/25-cz-privacy.conf:dbe031b742dfbaca19133e07c9b1a0a6ec2b8ff6e45c2b388ff5719386ea5f46" \
-        "etc/sysctl.d/50-cz-network.conf:2d7e11231f1728cb152799107dfc329a6b05a739ae4e335c5386dd5f123d2f29" \
-        "etc/systemd/journald.conf.d/volatile.conf:b86aaef6227a5824e04d89c3ce772d8479fadd5e6a1e13d908cce627bfd5f7cc" \
-        "etc/modules-load.d/cardputerzero.conf:a1b0b368b2d7c3ac0ee06ba9e842fc24686edb078ce84b403fa410617124eb1e"; do
-        path="$root/${pair%%:*}"
-        want_sha="${pair#*:}"
-        if [[ -f "$path" && ! -L "$path" ]]; then
-            got_sha="$(sha256sum "$path" | awk '{print $1}')"
-            [[ "$got_sha" == "$want_sha" ]] && rm -f "$path"
-        fi
+    mv -f "$zz" "$new50"
+}
+
+boot_unit_off() {
+    local dir="${CZ_DEPLOY_ROOT:-}/etc/systemd/system" link
+    [[ -e "$dir/$1" || -L "$dir/$1" ]] || return 1
+    [[ "$(readlink "$dir/$1" 2>/dev/null)" != /dev/null ]] || return 0
+    for link in "$dir"/*.target.wants/"$1" "$dir"/*.target.wants/"${2:-$1}"; do
+        [[ ! -L "$link" ]] || return 1
     done
+    return 0
 }
 
 clear_cz_new_sidecars() {
@@ -479,7 +489,7 @@ clear_cz_new_sidecars() {
         etc/czctl/desktop/foot.ini \
         etc/czctl/desktop/fuzzel.ini \
         etc/czctl/chawan/config.toml; do
-        rm -f "$root/${rel}.cz-new"
+        rm -f "$root/$rel.cz-new" "$root/$rel.dpkg.cz-new"
     done
     rm -f "$root/var/lib/cz-ota/last-cz-new.list"
 }
@@ -1276,7 +1286,7 @@ systemctl stop gpsd.service 2>/dev/null || true
 if [[ -f /lib/systemd/system/gpsd.socket || -f /usr/lib/systemd/system/gpsd.socket ]]; then
     systemctl start gpsd.socket 2>/dev/null || true
 fi
-systemctl try-restart cz-desktop-vnc.service cz-desktop-web.service
+systemctl try-restart cz-desktop-vnc.service cz-desktop-web.service || true
 systemctl --no-block start cz-zcompdump.service 2>/dev/null || true
 /usr/bin/cz-stealth apply >/dev/null 2>&1 || true
 systemctl stop fb_load.service 2>/dev/null || true

@@ -1,5 +1,6 @@
 """Exercise the live deploy checks without building or updating a device."""
 
+import hashlib
 import os
 from pathlib import Path
 import shutil
@@ -149,6 +150,119 @@ class DeployConfigRespectTests(unittest.TestCase):
 
         r_bad = parse("--unknown-flag", "kali@198.51.100.10")
         self.assertNotEqual(r_bad.returncode, 0)
+
+    def run_helper(self, root: Path, body: str, reset: int = 0) -> subprocess.CompletedProcess:
+        return subprocess.run(
+            ["bash", "-c", f"set -euo pipefail\n{self.helpers}\n{body}\n"],
+            env={**os.environ, "CZ_DEPLOY_ROOT": str(root), "RESET_CONFIGS": str(reset)},
+            capture_output=True, text=True,
+        )
+
+    def test_a_device_without_an_update_record_gets_one(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root, src = Path(tmp) / "root", Path(tmp) / "gpsd"
+            src.write_bytes(b"DEVICES=ours\n")
+            res = self.run_helper(root, f'deploy_conffile "{src}" etc/default/gpsd 0644')
+            self.assertEqual(res.returncode, 0, res.stderr)
+            record = (root / "var/lib/cz-ota/installed.files").read_text().split("\t")
+            self.assertEqual(record[:3], ["f", "0644", hashlib.sha256(b"DEVICES=ours\n").hexdigest()])
+            self.assertEqual(record[5], "etc/default/gpsd\n")
+
+    def test_edited_drop_ins_stay_and_do_not_stop_the_deploy(self):
+        shipped = SCRIPTS.parent / "overlays/rootfs/etc/chromium.d/50-cz-lowram"
+        rels = {
+            "etc/NetworkManager/conf.d/20-wifi-powersave.conf": b"[connection]\nwifi.powersave = 3\n",
+            "etc/modules-load.d/cardputerzero.conf": b"mine\n",
+            "etc/czctl/tealdeer/config.toml": b"mine\n",
+        }
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            for rel, data in {**rels, "etc/chromium.d/zz-cz-lowram": b"mine\n"}.items():
+                (root / rel).parent.mkdir(parents=True, exist_ok=True)
+                (root / rel).write_bytes(data)
+            stock = root / "etc/sysctl.d/50-cz-network.conf"
+            stock.parent.mkdir(parents=True)
+            stock.write_bytes((SCRIPTS.parent / "overlays/rootfs/usr/lib/sysctl.d/50-cz-network.conf").read_bytes())
+            shutil.copy(shipped, root / "etc/chromium.d/50-cz-lowram")
+            res = self.run_helper(root, "cleanup_legacy_vendor_etc_dropins\necho finished")
+            self.assertEqual((res.returncode, res.stdout), (0, "finished\n"), res.stderr)
+            for rel, data in rels.items():
+                self.assertEqual((root / rel).read_bytes(), data)
+            self.assertFalse(stock.exists())
+            self.assertEqual((root / "etc/chromium.d/50-cz-lowram").read_bytes(), b"mine\n")
+            self.assertFalse((root / "etc/chromium.d/zz-cz-lowram").exists())
+            self.assertEqual(self.run_helper(root, "cleanup_legacy_vendor_etc_dropins", reset=1).returncode, 0)
+            self.assertFalse([rel for rel in rels if (root / rel).exists()])
+
+    def test_the_old_chromium_file_moves_the_same_way_in_a_deploy_and_an_update(self):
+        ota = (SCRIPTS / "build-ota-bundle.sh").read_text()
+        start = ota.index("move_chromium_conf() {")
+        update = ota[start:ota.index("\n}\n", start) + 3] + "move_chromium_conf"
+        stock = (SCRIPTS.parent / "overlays/rootfs/etc/chromium.d/50-cz-lowram").read_bytes()
+        for old, new, want in (
+            (stock, stock, {"50": stock}),
+            (b"mine\n", None, {"50": b"mine\n"}),
+            (b"mine\n", stock, {"50": b"mine\n"}),
+            (b"mine\n", b"mine\n", {"50": b"mine\n"}),
+            (b"mine\n", b"other\n", {"50": b"other\n", "zz": b"mine\n"}),
+        ):
+            for how in ("deploy", "update"):
+                with self.subTest(how=how, old=old[:8], new=new and new[:8]), tempfile.TemporaryDirectory() as tmp:
+                    folder = Path(tmp) / "etc/chromium.d"
+                    folder.mkdir(parents=True)
+                    (folder / "zz-cz-lowram").write_bytes(old)
+                    if new is not None:
+                        (folder / "50-cz-lowram").write_bytes(new)
+                    if how == "deploy":
+                        res = self.run_helper(Path(tmp), "cleanup_legacy_vendor_etc_dropins")
+                    else:
+                        res = subprocess.run(["bash", "-euo", "pipefail", "-c", update], capture_output=True,
+                                             text=True, env={**os.environ, "CZ_OTA_ROOT": tmp})
+                    self.assertEqual(res.returncode, 0, res.stderr)
+                    self.assertEqual({p.name[:2]: p.read_bytes() for p in folder.iterdir()}, want)
+
+    def test_a_service_that_the_user_turned_off_is_noticed(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            units = Path(tmp) / "etc/systemd/system"
+            wants = units / "multi-user.target.wants"
+            wants.mkdir(parents=True)
+
+            def off() -> bool:
+                return self.run_helper(Path(tmp), "boot_unit_off czctl.service flipctl.service").returncode == 0
+
+            self.assertFalse(off(), "not installed yet")
+            unit = units / "czctl.service"
+            unit.write_text("[Service]\n")
+            self.assertTrue(off())
+            for name in ("czctl.service", "flipctl.service"):
+                (wants / name).symlink_to(unit)
+                self.assertFalse(off(), name)
+                (wants / name).unlink()
+            unit.unlink()
+            unit.symlink_to("/dev/null")
+            (wants / "czctl.service").symlink_to(unit)
+            self.assertTrue(off(), "masked")
+
+    def test_boot_values_of_the_user_stay(self):
+        old = "[all]\ndisable_overscan=1\ninitial_turbo=15\nauto_initramfs=1\nboot_delay=2\ndisable_splash=0\n"
+        ota = (SCRIPTS / "build-ota-bundle.sh").read_text()
+        loop = ota[ota.index("for _bcfg in /boot/firmware/config.txt"):]
+        loop = loop[:loop.index("\ndone\n") + 6]
+        with tempfile.TemporaryDirectory() as tmp:
+            config = Path(tmp) / "config.txt"
+            for name, body in (
+                ("deploy", f'sync_boot_config_file "{config}"'),
+                ("ota", loop.replace("/boot/firmware/config.txt /boot/firmware/config.kali.txt /boot/firmware/kali/config.txt", str(config))),
+            ):
+                with self.subTest(name):
+                    config.write_text(old)
+                    for _ in range(2):
+                        res = self.run_helper(Path(tmp), body)
+                        self.assertEqual(res.returncode, 0, res.stderr)
+                    lines = config.read_text().splitlines()
+                    for want in ("initial_turbo=20", "auto_initramfs=0", "boot_delay=2", "disable_splash=0", "ignore_lcd=1"):
+                        self.assertEqual(lines.count(want), 1, want)
+                    self.assertFalse({"initial_turbo=15", "auto_initramfs=1", "boot_delay=0"} & set(lines))
 
     def test_default_preserves_conffiles_boot_tuning_hushlogin_and_xdg_while_reset_restores_baseline(self):
         repo_root = SCRIPTS.parent
