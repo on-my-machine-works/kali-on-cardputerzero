@@ -122,9 +122,15 @@ pub mod cz {
             match (self, self.read()) {
                 // `cz-cap` also lets go of the Cap's pins, which feed a Cap without power.
                 (Rail::Ext5v, Shown::Is(true)) => {
-                    if !cz_cap_release() {
+                    if !cz_cap("release") {
                         let _ = crate::cap_lock::while_free(|| self.write(false));
                     }
+                }
+                // The LCD can stop when a Cap gets its power.
+                (Rail::Ext5v, Shown::Is(false)) => {
+                    self.write(true);
+                    thread::sleep(CAP_RAMP);
+                    cz_cap("check-lcd");
                 }
                 (_, Shown::Is(on)) => self.write(!on),
                 _ => {}
@@ -132,10 +138,14 @@ pub mod cz {
         }
     }
 
-    /// Whether `cz-cap` turned the Cap's 5V off. It does not while an app uses the Cap.
-    fn cz_cap_release() -> bool {
+    /// The 5V of the header needs this long.
+    const CAP_RAMP: Duration = Duration::from_millis(30);
+
+    /// Whether `cz-cap` did it. `release` turns the Cap's 5V off, and not while an app uses
+    /// the Cap.
+    fn cz_cap(command: &str) -> bool {
         Command::new("/usr/bin/cz-cap")
-            .arg("release")
+            .arg(command)
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::null())
