@@ -28,7 +28,14 @@ def function(name: str) -> str:
     return m.group(0)
 
 
-FUNCTIONS = function("plan_staged_update") + function("record_installed_files")
+FUNCTIONS = (
+    function("conffile_policy_py")
+    + function("list_preserved_cz_new")
+    + function("prune_obsolete_files")
+    + function("atomic_install_tree")
+    + function("plan_staged_update")
+    + function("record_installed_files")
+)
 
 
 class Plan(unittest.TestCase):
@@ -203,10 +210,9 @@ class Plan(unittest.TestCase):
         self.assertEqual(added, ["usr/lib/modules/6.18.65/extra/keypad.ko"])
         self.assertEqual(present, [])
 
-        prune = re.search(r"<<'PY'\n(import os, sys\nold_set = .*?)^PY$", CZ_OTA.read_text(), re.M | re.S)
-        script = prune.group(1).replace('p = "/" + obsolete', f'p = "{self.root}/" + obsolete')
-        lists = [str(self.state / "installed.list"), str(self.staging / "FILELIST.txt")]
-        subprocess.run(["python3", "-", *lists], input=script, text=True, check=True)
+        self.run_bash(
+            f'prune_obsolete_files "{self.state}/installed.list" "{self.staging}/FILELIST.txt"'
+        )
         self.assertTrue((self.root / "usr/lib/modules/6.18.39/extra/keypad.ko").exists())
 
     def test_a_full_update_writes_every_file(self):

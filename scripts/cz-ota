@@ -56,7 +56,9 @@ read_current_release() {
     elif [[ -f /etc/os-release ]]; then
         local bid
         bid="$(awk -F= '/^BUILD_ID=/{gsub(/"/,"",$2); print $2}' /etc/os-release | head -n1)"
-        [[ -n "$bid" ]] && CUR_VERSION="$bid"
+        if [[ -n "$bid" ]]; then
+            CUR_VERSION="$bid"
+        fi
     fi
 }
 
@@ -365,33 +367,226 @@ for m in items:
 PY
 }
 
+conffile_policy_py() {
+    cat <<'PY'
+import hashlib
+import os
+import stat
+
+PRESERVE_IF_EXISTS = set((
+    "etc/default/cz-stealth",
+    "etc/default/cz-hdmi-desktop",
+    "etc/default/cz-cap-uart",
+    "etc/default/cz-board",
+    "etc/default/cz-ui-mode",
+))
+
+NEVER_PRUNE = {"etc/cz-release"} | PRESERVE_IF_EXISTS
+
+TRACKED_CONFFILES = set((
+    "etc/default/gpsd",
+    "etc/default/earlyoom",
+    "etc/default/zramswap",
+    "etc/umtprd/umtprd.conf",
+    "etc/gtk-3.0/settings.ini",
+    "etc/xdg/mimeapps.list",
+    "etc/initramfs-tools/modules",
+    "etc/bluetooth/main.conf",
+    "etc/chromium.d/50-cz-lowram",
+    "etc/chromium.d/zz-cz-lowram",
+    "etc/zsh/zshrc",
+    "etc/bash.bashrc",
+))
+
+KNOWN_STOCK_SHA256 = dict((
+    ("etc/default/gpsd", {
+        "64cda65ebc52eb08665bcc8c605436db86c6917e3b382dee833bb5986af9888d",
+        "8e8284ef6c7d0b4d6ac3de6b32fd1ff927e57050f7af330edc2f567241c2cdb3",
+    }),
+    ("etc/default/earlyoom", {
+        "166c9bbbb69eda6916e32cbc5f2857a042b9a2639f23209b9e198005f5e204f2",
+    }),
+    ("etc/default/zramswap", {
+        "44a399c502dbf8682baf178055ca843d9ad03b4fbf51667c177478ce0f781e49",
+    }),
+    ("etc/umtprd/umtprd.conf", {
+        "6fd32a8144a920918d6b69ecbc1a2133b2939874f7e7dd795589f3ee68f775e9",
+        "61e6395dd66aac91a715d713a047025ede00a54b0935842686966ede30b47d34",
+    }),
+    ("etc/gtk-3.0/settings.ini", {
+        "06b9a60b2a92561f286cc1792c54926c8150c8d3a9eb1add735a125b47458e67",
+    }),
+    ("etc/xdg/mimeapps.list", {
+        "13fe1fb5aef8dca97129d709706346f4ca2172ee821fa18f5b220f45abea88b8",
+    }),
+    ("etc/initramfs-tools/modules", {
+        "42dea09196618a91511121a155f9b258e953fd29564613c0f3ca5d628279464b",
+    }),
+    ("etc/chromium.d/zz-cz-lowram", {
+        "292ebdb6bf9c8b4e846c6520aed3c2de9a78b2a46d4665fd21216126522b9305",
+    }),
+    ("etc/chromium.d/50-cz-lowram", {
+        "292ebdb6bf9c8b4e846c6520aed3c2de9a78b2a46d4665fd21216126522b9305",
+    }),
+))
+
+def file_sha256(path):
+    h = hashlib.sha256()
+    with open(path, "rb") as f:
+        for chunk in iter(lambda: f.read(65536), b""):
+            h.update(chunk)
+    return h.hexdigest()
+
+def parse_installed_files(path):
+    rec = {}
+    try:
+        with open(path, encoding="utf-8") as f:
+            raw_lines = [l.rstrip("\n") for l in f if l.strip()]
+    except FileNotFoundError:
+        return rec
+    for l in raw_lines:
+        parts = l.split("\t")
+        if len(parts) == 6 and parts[0] in ("f", "l"):
+            kind, mode, digest, size, mtime, rel = parts
+            rel = rel.strip().lstrip("/")
+            rec[rel] = ((kind, mode, digest), int(size), int(mtime), digest.strip() or None)
+        elif len(parts) == 4:
+            rel, size, mtime, digest = parts
+            rel = rel.strip().lstrip("/")
+            rec[rel] = (None, int(size), int(mtime), digest.strip() or None)
+        elif len(parts) == 3:
+            rel, size, mtime = parts
+            rel = rel.strip().lstrip("/")
+            rec[rel] = (None, int(size), int(mtime), None)
+    return rec
+
+def is_user_modified_conffile(rel, disk_path, old_rec):
+    if rel not in TRACKED_CONFFILES:
+        return False
+    try:
+        st = os.lstat(disk_path)
+    except OSError:
+        return False
+    if not stat.S_ISREG(st.st_mode):
+        return True
+    disk_sha = file_sha256(disk_path)
+    old_sha = old_rec[3] if old_rec is not None else None
+    if old_sha is not None:
+        return disk_sha != old_sha
+    return disk_sha not in KNOWN_STOCK_SHA256.get(rel, set())
+
+def conffile_decision(rel, disk_path, old_rec, new_sha, want_mode=None, full=False):
+    try:
+        st = os.lstat(disk_path)
+    except OSError:
+        return "install"
+    old_sha = old_rec[3] if old_rec is not None else None
+    stock_set = KNOWN_STOCK_SHA256.get(rel, set())
+    if not stat.S_ISREG(st.st_mode):
+        if old_sha is not None:
+            return "cz_new" if (new_sha is None or new_sha != old_sha) else "keep"
+        return "cz_new" if (new_sha is None or new_sha not in stock_set) else "keep"
+
+    disk_sha = file_sha256(disk_path)
+    if old_sha is not None:
+        unmodified = (disk_sha == old_sha)
+        upstream_changed = (new_sha is None or new_sha != old_sha)
+    else:
+        unmodified = (disk_sha in stock_set) or (new_sha is not None and disk_sha == new_sha)
+        upstream_changed = (new_sha is None) or (new_sha not in stock_set and new_sha != disk_sha)
+
+    if unmodified:
+        if (
+            not full
+            and new_sha is not None
+            and disk_sha == new_sha
+            and (want_mode is None or f"{stat.S_IMODE(st.st_mode):04o}" == want_mode)
+        ):
+            return "unchanged"
+        return "install"
+
+    if new_sha is not None and disk_sha == new_sha:
+        return "keep"
+    if not upstream_changed:
+        return "keep"
+    return "cz_new"
+PY
+}
+
+list_preserved_cz_new() {
+    {
+        conffile_policy_py
+        cat <<'PY'
+import os, sys
+
+ROOT = os.path.join(os.environ.get("CZ_OTA_ROOT", "/"), "")
+extra = set((
+    "etc/czctl/desktop/sway-config",
+    "etc/czctl/desktop/foot.ini",
+    "etc/czctl/desktop/fuzzel.ini",
+    "etc/czctl/chawan/config.toml",
+))
+for rel in sorted(TRACKED_CONFFILES | extra):
+    sidecar = ROOT + rel + ".cz-new"
+    if os.path.lexists(sidecar) and not os.path.isdir(sidecar):
+        print("/" + rel + ".cz-new")
+PY
+    } | python3 -
+}
+
+prune_obsolete_files() {
+    local old_list="$1"
+    local new_list="$2"
+    local installed_rec="${3:-$INSTALLED_FILES}"
+    {
+        conffile_policy_py
+        cat <<'PY'
+import os, sys
+
+old_path, new_path, rec_path = sys.argv[1:4]
+ROOT = os.path.join(os.environ.get("CZ_OTA_ROOT", "/"), "")
+old_set = {l.strip().lstrip("/") for l in open(old_path, encoding="utf-8") if l.strip()}
+new_set = {l.strip().lstrip("/") for l in open(new_path, encoding="utf-8") if l.strip()}
+old_records = parse_installed_files(rec_path)
+
+for obsolete in sorted(old_set - new_set - NEVER_PRUNE):
+    if obsolete.startswith("usr/lib/modules/") or obsolete.endswith(".cz-new"):
+        continue
+    p = ROOT + obsolete
+    if is_user_modified_conffile(obsolete, p, old_records.get(obsolete)):
+        continue
+    if os.path.lexists(p) and not os.path.isdir(p):
+        try:
+            os.unlink(p)
+        except OSError:
+            pass
+PY
+    } | python3 - "$old_list" "$new_list" "$installed_rec"
+}
+
 atomic_install_tree() {
     local src_dir="$1"
     local filelist="$2"
-    python3 - "$src_dir" "$filelist" <<'PY'
+    local merge_mode="${3:-0}"
+    local installed_rec="${4:-$INSTALLED_FILES}"
+    local cz_new_out="${5:-}"
+    {
+        conffile_policy_py
+        cat <<'PY'
 import os
 import shutil
 import stat
 import sys
 
-src_root, list_path = sys.argv[1:3]
-preserve_if_exists = {
-    "etc/default/cz-stealth",
-    "etc/default/cz-hdmi-desktop",
-    "etc/default/cz-cap-uart",
-}
+src_root, list_path, merge_flag, rec_path, cz_new_out = sys.argv[1:6]
+merge_conffiles = (merge_flag == "1")
+ROOT = os.path.join(os.environ.get("CZ_OTA_ROOT", "/"), "")
+old_records = parse_installed_files(rec_path) if merge_conffiles else {}
 
 with open(list_path, "r", encoding="utf-8") as f:
     rel_paths = [line.strip() for line in f if line.strip()]
 
-for rel in rel_paths:
-    rel = rel.lstrip("/")
-    if rel in preserve_if_exists and os.path.lexists("/" + rel):
-        continue
-    sp = os.path.join(src_root, rel)
-    dp = "/" + rel
-    if not os.path.lexists(sp):
-        continue
+def atomic_copy(sp, dp):
     parent = os.path.dirname(dp)
     os.makedirs(parent, exist_ok=True)
     tmp = os.path.join(parent, f".{os.path.basename(dp)}.ota.{os.getpid()}")
@@ -411,7 +606,48 @@ for rel in rel_paths:
                 os.unlink(tmp)
             except OSError:
                 pass
+
+written_cz_new = []
+for rel in rel_paths:
+    rel = rel.lstrip("/")
+    dp = ROOT + rel
+    if rel in PRESERVE_IF_EXISTS and os.path.lexists(dp):
+        continue
+    sp = os.path.join(src_root, rel)
+    if not os.path.lexists(sp):
+        continue
+    if merge_conffiles and rel in TRACKED_CONFFILES:
+        st_sp = os.lstat(sp)
+        new_sha = (
+            hashlib.sha256(os.fsencode(os.readlink(sp))).hexdigest()
+            if stat.S_ISLNK(st_sp.st_mode)
+            else file_sha256(sp)
+        )
+        action = conffile_decision(
+            rel, dp, old_records.get(rel), new_sha,
+            want_mode=f"{stat.S_IMODE(st_sp.st_mode):04o}", full=True,
+        )
+        if action in ("keep", "unchanged"):
+            continue
+        if action == "cz_new":
+            atomic_copy(sp, dp + ".cz-new")
+            written_cz_new.append("/" + rel + ".cz-new")
+            continue
+    atomic_copy(sp, dp)
+
+if cz_new_out:
+    if written_cz_new:
+        os.makedirs(os.path.dirname(cz_new_out), exist_ok=True)
+        with open(cz_new_out, "w", encoding="utf-8") as out:
+            for item in written_cz_new:
+                out.write(item + "\n")
+    elif os.path.lexists(cz_new_out):
+        try:
+            os.unlink(cz_new_out)
+        except OSError:
+            pass
 PY
+    } | python3 - "$src_dir" "$filelist" "$merge_mode" "$installed_rec" "$cz_new_out"
 }
 
 tar_stream() {
@@ -454,8 +690,10 @@ extract_bundle_index() {
 # Drivers are never pruned: a bundle for another kernel has none for the one running here.
 # Prints "<files to write> <files in bundle>".
 plan_staged_update() {
-    python3 - "$STAGING_DIR" "$INSTALLED_FILES" "$STATE_DIR/installed.list" "$PLAN_DIR" "${CZ_OTA_FULL:-0}" <<'PY'
-import hashlib, os, stat, sys
+    {
+        conffile_policy_py
+        cat <<'PY'
+import sys
 
 staging, installed_files, installed_list, plan_dir, full = sys.argv[1:6]
 # CZ_OTA_ROOT: the tree the files are installed under, / but in a test.
@@ -473,13 +711,28 @@ new_hash = {}
 for l in lines(os.path.join(staging, "FILEHASH.txt")):
     kind, mode, digest, rel = l.split("\t", 3)
     new_hash[rel] = (kind, mode, digest)
-old = {}
-if full != "1" and set(new_hash) == set(new_list):
-    for l in lines(installed_files):
-        kind, mode, digest, size, mtime, rel = l.split("\t", 5)
-        old[rel] = ((kind, mode, digest), int(size), int(mtime))
+
+has_all_hashes = (set(new_hash) == set(new_list))
+old_records = parse_installed_files(installed_files)
+old = old_records if (full != "1" and has_all_hashes) else {}
+
+def exists(rel):
+    return os.path.lexists(ROOT + rel) and not os.path.isdir(ROOT + rel)
 
 def unchanged(rel):
+    if full != "1" and rel in PRESERVE_IF_EXISTS and exists(rel):
+        return True
+    if rel in TRACKED_CONFFILES:
+        if not has_all_hashes:
+            return False
+        want = new_hash.get(rel)
+        if want is None:
+            return False
+        action = conffile_decision(
+            rel, ROOT + rel, old_records.get(rel), want[2],
+            want_mode=want[1] if want[0] == "f" else None, full=(full == "1"),
+        )
+        return action in ("unchanged", "keep")
     want, had = new_hash.get(rel), old.get(rel)
     if want is None or had is None or had[0] != want:
         return False
@@ -493,13 +746,12 @@ def unchanged(rel):
     return stat.S_ISREG(st.st_mode) and f"{stat.S_IMODE(st.st_mode):04o}" == want[1] \
         and st.st_size == had[1] and st.st_mtime_ns == had[2]
 
-def exists(rel):
-    return os.path.lexists(ROOT + rel) and not os.path.isdir(ROOT + rel)
-
 changed = [rel for rel in new_list if not unchanged(rel)]
 pruned = sorted(
-    rel for rel in {l.strip().lstrip("/") for l in lines(installed_list)} - set(new_list)
+    rel for rel in {l.strip().lstrip("/") for l in lines(installed_list)} - set(new_list) - NEVER_PRUNE
     if not rel.startswith("usr/lib/modules/")
+    and not rel.endswith(".cz-new")
+    and not is_user_modified_conffile(rel, ROOT + rel, old_records.get(rel))
 )
 
 os.makedirs(plan_dir, exist_ok=True)
@@ -519,6 +771,7 @@ with open(os.path.join(plan_dir, "added.list"), "w", encoding="utf-8") as f:
             f.write(rel + "\n")
 print(len(changed), len(new_list))
 PY
+    } | python3 - "$STAGING_DIR" "$INSTALLED_FILES" "$STATE_DIR/installed.list" "$PLAN_DIR" "${CZ_OTA_FULL:-0}"
 }
 
 # Record what was just installed, for plan_staged_update on the next update.
@@ -643,25 +896,12 @@ commit_staged_internal() {
 
     # Prune any managed file from a previous OTA that was removed/renamed in the new bundle
     if [[ -f "$STATE_DIR/installed.list" ]]; then
-        python3 - "$STATE_DIR/installed.list" "$STAGING_DIR/FILELIST.txt" <<'PY'
-import os, sys
-old_set = {l.strip().lstrip("/") for l in open(sys.argv[1], encoding="utf-8") if l.strip()}
-new_set = {l.strip().lstrip("/") for l in open(sys.argv[2], encoding="utf-8") if l.strip()}
-never_prune = {"etc/cz-release", "etc/default/cz-stealth", "etc/default/cz-hdmi-desktop", "etc/default/cz-cap-uart"}
-for obsolete in sorted(old_set - new_set - never_prune):
-    if obsolete.startswith("usr/lib/modules/"):
-        continue
-    p = "/" + obsolete
-    if os.path.lexists(p) and not os.path.isdir(p):
-        try:
-            os.unlink(p)
-        except OSError:
-            pass
-PY
+        prune_obsolete_files "$STATE_DIR/installed.list" "$STAGING_DIR/FILELIST.txt" "$INSTALLED_FILES"
     fi
 
     # Staging holds only the files plan_staged_update picked; atomic_install_tree skips the rest.
-    atomic_install_tree "$STAGING_DIR" "$STAGING_DIR/FILELIST.txt"
+    rm -f "$STATE_DIR/last-cz-new.list"
+    atomic_install_tree "$STAGING_DIR" "$STAGING_DIR/FILELIST.txt" 1 "$INSTALLED_FILES" "$STATE_DIR/last-cz-new.list"
     install -m 644 "$STAGING_DIR/FILELIST.txt" "$STATE_DIR/installed.list"
     record_installed_files
 
@@ -883,10 +1123,22 @@ EOF
         exit 1
     fi
 
+    local cz_new_count=0
+    if [[ -s "$STATE_DIR/last-cz-new.list" ]]; then
+        cz_new_count="$(awk 'NF {c++} END {print c+0}' "$STATE_DIR/last-cz-new.list")"
+    fi
+
     if (( progress_mode )); then
-        echo "@progress 100"
+        if (( cz_new_count > 0 )); then
+            echo "@progress 100 ${cz_new_count} .cz-new config(s)"
+        else
+            echo "@progress 100"
+        fi
     else
         echo "[OK] Updated Kali Cyberdeck Edition: ${CUR_VERSION} -> ${new_ver}"
+        if (( cz_new_count > 0 )); then
+            echo "[i] Preserved ${cz_new_count} customized config(s); new defaults written to *.cz-new"
+        fi
         if restart_pending; then
             echo "[i] Restart the device to finish the update."
         fi
@@ -1076,8 +1328,44 @@ shift || true
 
 case "$subcmd" in
     status)
+        STATUS_JSON=0
+        while [[ $# -gt 0 ]]; do
+            case "$1" in
+                --json) STATUS_JSON=1 ;;
+            esac
+            shift || true
+        done
         read_current_release
         read_rollback_release
+        mapfile -t PRESERVED_CZ_NEW < <(list_preserved_cz_new)
+        PRESERVED_COUNT="${#PRESERVED_CZ_NEW[@]}"
+        PENDING_FLAG=0
+        if restart_pending; then
+            PENDING_FLAG=1
+        fi
+        if (( STATUS_JSON )); then
+            python3 - "$CUR_VERSION" "$CUR_BUILD_NUM" "$CUR_COMMIT" "$CUR_CHANNEL" "$(uname -r)" \
+                "$KEPT_VERSION" "$KEPT_BUILD_NUM" "$KEPT_COMMIT" "$PENDING_FLAG" \
+                "${PRESERVED_CZ_NEW[@]}" <<'PY'
+import json, sys
+ver, bnum, commit, ch, kabi, kver, kbnum, kcommit, pend = sys.argv[1:10]
+cz_new = sys.argv[10:]
+print(json.dumps({
+    "version": ver,
+    "build_num": int(bnum) if bnum.isdigit() else bnum,
+    "commit": commit,
+    "channel": ch,
+    "kernel_abi": kabi,
+    "rollback_version": kver or None,
+    "rollback_build_num": int(kbnum) if kbnum.isdigit() else (kbnum or None),
+    "rollback_commit": kcommit or None,
+    "restart_pending": pend == "1",
+    "preserved_cz_new_count": len(cz_new),
+    "preserved_cz_new": cz_new,
+}))
+PY
+            exit 0
+        fi
         echo "Installed Version : ${CUR_VERSION} (commit ${CUR_COMMIT:0:7}, build ${CUR_BUILD_NUM})"
         echo "Channel           : ${CUR_CHANNEL}"
         echo "Kernel ABI        : $(uname -r)"
@@ -1086,7 +1374,10 @@ case "$subcmd" in
         else
             echo "Rollback Backup   : none"
         fi
-        if restart_pending; then
+        if (( PRESERVED_COUNT > 0 )); then
+            echo "Preserved Configs : ${PRESERVED_COUNT} (*.cz-new pending review)"
+        fi
+        if (( PENDING_FLAG )); then
             echo "Restart           : needed, to finish the update"
         fi
         echo "OTA Public Key    : $([[ -f "$PUBKEY_FILE" ]] && echo "present ($PUBKEY_FILE)" || echo "missing")"

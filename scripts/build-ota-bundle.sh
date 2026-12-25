@@ -485,6 +485,189 @@ cat > "$PAYLOAD/usr/share/czctl/ota-tools/postinstall.sh" <<'POSTEOF'
 set -euo pipefail
 umask 022
 
+rescue_v013_conffiles() {
+    python3 - <<'PY'
+import hashlib
+import os
+import pwd
+import stat
+import tarfile
+
+ROOT = os.path.join(os.environ.get("CZ_OTA_ROOT", "/"), "")
+stamp = os.path.join(ROOT, "var/lib/cz-ota/migrations/v014-conffile-rescue.done")
+if os.path.isfile(stamp):
+    raise SystemExit(0)
+
+KNOWN_STOCK_SHA256 = dict((
+    ("etc/default/gpsd", {
+        "64cda65ebc52eb08665bcc8c605436db86c6917e3b382dee833bb5986af9888d",
+        "8e8284ef6c7d0b4d6ac3de6b32fd1ff927e57050f7af330edc2f567241c2cdb3",
+    }),
+    ("etc/default/earlyoom", {
+        "166c9bbbb69eda6916e32cbc5f2857a042b9a2639f23209b9e198005f5e204f2",
+    }),
+    ("etc/default/zramswap", {
+        "44a399c502dbf8682baf178055ca843d9ad03b4fbf51667c177478ce0f781e49",
+    }),
+    ("etc/umtprd/umtprd.conf", {
+        "6fd32a8144a920918d6b69ecbc1a2133b2939874f7e7dd795589f3ee68f775e9",
+        "61e6395dd66aac91a715d713a047025ede00a54b0935842686966ede30b47d34",
+    }),
+    ("etc/gtk-3.0/settings.ini", {
+        "06b9a60b2a92561f286cc1792c54926c8150c8d3a9eb1add735a125b47458e67",
+    }),
+    ("etc/xdg/mimeapps.list", {
+        "13fe1fb5aef8dca97129d709706346f4ca2172ee821fa18f5b220f45abea88b8",
+    }),
+    ("etc/initramfs-tools/modules", {
+        "42dea09196618a91511121a155f9b258e953fd29564613c0f3ca5d628279464b",
+    }),
+    ("etc/chromium.d/zz-cz-lowram", {
+        "292ebdb6bf9c8b4e846c6520aed3c2de9a78b2a46d4665fd21216126522b9305",
+    }),
+    ("etc/chromium.d/50-cz-lowram", {
+        "292ebdb6bf9c8b4e846c6520aed3c2de9a78b2a46d4665fd21216126522b9305",
+    }),
+    ("etc/bluetooth/main.conf", set()),
+    ("etc/zsh/zshrc", set()),
+    ("etc/bash.bashrc", set()),
+))
+
+LEGACY_DESKTOP_STOCK_SHA256 = dict((
+    ("etc/czctl/desktop/sway-config", {
+        "9d46edd545637699bee3360e493336a2b0737d2bb9037f8cb4a9b7f0508192b9",
+        "f0e171fd088bebca1cdd033e8c8021f3aa55bca782413a66ca8785309007a13f",
+        "fa094f6dc67c1ed7f439d1c744b5a8b5cf277bfc55ad838e535a541156b9f3b4",
+        "e7a49a9c8578e4eeb8cd15b4ae4bc1fb2c04c77ddb912a68ef60af5fc16c3dd4",
+        "adc04943438a7796e2bfced08d4e82c8c8d7ea1918f65a48d655835e00a924a3",
+        "ce35ae9fcfd8e26fa656906b3ecfba13beaa14918bc5e874d4220412e38edff4",
+    }),
+    ("etc/czctl/desktop/foot.ini", {
+        "4cb5d2e061466f4ae1ebe9d3d0bcd3b6ae038967345831df3b81c8a9585b10db",
+        "e577bd13ffb6e79685e925db88e5aeae301a95bbedc0f7c572fd079ff94668ea",
+    }),
+    ("etc/czctl/desktop/fuzzel.ini", {
+        "a441c609621f9a4b63f720453465ee53b1aae87a1f9633879be51a663416d93e",
+        "aca6d5f461c09ec3c91981a3d6f659029fa68baf172200c361c186c2f20dc4be",
+    }),
+    ("etc/czctl/chawan/config.toml", {
+        "8b359723b5716eb3c7fdd65937db583a1b95ac3a4a5dede774e45bf033b67b71",
+        "8b17512ece0b19bf8080667665284f42af16ac5a893efd837e1d63ccfacd756c",
+    }),
+))
+
+LEGACY_XDG_TARGETS = dict((
+    ("etc/czctl/desktop/sway-config", "home/kali/.config/sway/config"),
+    ("etc/czctl/desktop/foot.ini", "home/kali/.config/foot/foot.ini"),
+    ("etc/czctl/desktop/fuzzel.ini", "home/kali/.config/fuzzel/fuzzel.ini"),
+    ("etc/czctl/chawan/config.toml", "home/kali/.config/chawan/config.toml"),
+))
+
+def atomic_write(path, data, mode=0o644, uid_gid=None):
+    parent = os.path.dirname(path)
+    os.makedirs(parent, exist_ok=True)
+    tmp = os.path.join(parent, f".{os.path.basename(path)}.rescue.{os.getpid()}")
+    try:
+        with open(tmp, "wb") as f:
+            f.write(data)
+        os.chmod(tmp, mode)
+        if uid_gid is not None and os.geteuid() == 0:
+            os.lchown(tmp, uid_gid[0], uid_gid[1])
+        os.replace(tmp, path)
+    finally:
+        if os.path.lexists(tmp):
+            try:
+                os.unlink(tmp)
+            except OSError:
+                pass
+
+def kali_ids():
+    try:
+        pw = pwd.getpwnam("kali")
+        return (pw.pw_uid, pw.pw_gid)
+    except KeyError:
+        return (1000, 1000)
+
+prev_tar = os.path.join(ROOT, "var/lib/cz-ota/rollback/prev.tar.gz")
+rescued_cz_new = []
+if os.path.isfile(prev_tar):
+    try:
+        tf_ctx = tarfile.open(prev_tar, "r:gz")
+    except (tarfile.TarError, OSError):
+        tf_ctx = None
+    if tf_ctx is not None:
+        with tf_ctx as tf:
+            for member in tf.getmembers():
+                if not member.isfile():
+                    continue
+                rel = member.name.lstrip("./")
+                if rel not in KNOWN_STOCK_SHA256 and rel not in LEGACY_DESKTOP_STOCK_SHA256:
+                    continue
+                fobj = tf.extractfile(member)
+                if fobj is None:
+                    continue
+                prev_bytes = fobj.read()
+                prev_sha = hashlib.sha256(prev_bytes).hexdigest()
+                mode = stat.S_IMODE(member.mode) or 0o644
+                disk_path = os.path.join(ROOT, rel)
+                disk_bytes = None
+                disk_sha = None
+                if os.path.isfile(disk_path) and not os.path.islink(disk_path):
+                    with open(disk_path, "rb") as df:
+                        disk_bytes = df.read()
+                    disk_sha = hashlib.sha256(disk_bytes).hexdigest()
+
+                if rel in KNOWN_STOCK_SHA256:
+                    stock_set = KNOWN_STOCK_SHA256[rel]
+                    if prev_sha in stock_set or prev_sha == disk_sha:
+                        continue
+                    if disk_bytes is not None and disk_sha not in stock_set:
+                        atomic_write(disk_path + ".cz-new", disk_bytes, 0o644)
+                        rescued_cz_new.append("/" + rel + ".cz-new")
+                    atomic_write(disk_path, prev_bytes, mode)
+                elif rel in LEGACY_DESKTOP_STOCK_SHA256:
+                    stock_set = LEGACY_DESKTOP_STOCK_SHA256[rel]
+                    if prev_sha in stock_set:
+                        continue
+                    if prev_sha != disk_sha:
+                        if disk_bytes is not None and disk_sha not in stock_set:
+                            atomic_write(disk_path + ".cz-new", disk_bytes, 0o644)
+                            rescued_cz_new.append("/" + rel + ".cz-new")
+                        atomic_write(disk_path, prev_bytes, mode)
+                    kali_home = os.path.join(ROOT, "home/kali")
+                    xdg_rel = LEGACY_XDG_TARGETS[rel]
+                    xdg_path = os.path.join(ROOT, xdg_rel)
+                    if os.path.isdir(kali_home) and not os.path.islink(kali_home) and not os.path.lexists(xdg_path):
+                        ug = kali_ids()
+                        cfg_root = os.path.join(kali_home, ".config")
+                        xdg_dir = os.path.dirname(xdg_path)
+                        if any(os.path.islink(d) for d in (cfg_root, xdg_dir) if os.path.lexists(d)):
+                            continue
+                        new_dirs = [d for d in (cfg_root, xdg_dir) if not os.path.exists(d)]
+                        os.makedirs(xdg_dir, mode=0o755, exist_ok=True)
+                        if os.geteuid() == 0:
+                            for d in new_dirs:
+                                os.lchown(d, ug[0], ug[1])
+                        atomic_write(xdg_path, prev_bytes, 0o644, uid_gid=ug)
+
+if rescued_cz_new:
+    cz_new_list = os.path.join(ROOT, "var/lib/cz-ota/last-cz-new.list")
+    os.makedirs(os.path.dirname(cz_new_list), exist_ok=True)
+    existing = set()
+    if os.path.isfile(cz_new_list):
+        with open(cz_new_list, encoding="utf-8") as f:
+            existing = {l.strip() for l in f if l.strip()}
+    with open(cz_new_list, "w", encoding="utf-8") as f:
+        for p in sorted(existing | set(rescued_cz_new)):
+            f.write(p + "\n")
+
+os.makedirs(os.path.dirname(stamp), mode=0o755, exist_ok=True)
+with open(stamp, "w", encoding="utf-8") as f:
+    f.write("1\n")
+PY
+}
+rescue_v013_conffiles || true
+
 install -d -m 755 /etc/default /etc/systemd/system/multi-user.target.wants /etc/modules-load.d /usr/lib/cz-kali
 for def_f in cz-stealth cz-hdmi-desktop; do
     if [[ ! -f "/etc/default/$def_f" && -f "/usr/share/czctl/ota-tools/defaults/$def_f" ]]; then
