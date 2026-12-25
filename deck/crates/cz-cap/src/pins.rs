@@ -1,5 +1,7 @@
 pub const SPI_CAP_PRIMARY: &str = "/dev/spidev0.1";
 pub const SPI_NFC: &str = "/dev/spidev0.2";
+/// Counts the messages of `SPI_CAP_PRIMARY`, each when it begins.
+pub const SPI_CAP_MESSAGES: &str = "/sys/bus/spi/devices/spi0.1/statistics/messages";
 pub const I2C_BUS: &str = "/dev/i2c-1";
 pub const PI4IOE_ADDR: u16 = 0x43;
 pub const UART_DEV: &str = "/dev/ttyS0";

@@ -10,11 +10,12 @@ use serde::{Deserialize, Serialize};
 
 use crate::io::I2cDev;
 use crate::pi4ioe::{is_valid_chip_id, ExpanderRegs, Pi4ioe};
-use crate::pins::{I2C_BUS, PI4IOE_ADDR};
+use crate::pins::{I2C_BUS, LED_EXT_5V, PI4IOE_ADDR};
 use cz_hub::posture::passive_enabled;
 
 use crate::bus::check_bus;
-use crate::sysfs::{lock_status, power_off_header, read_rails, sysfs_root, write_ext_5v, CapLock};
+use crate::power::rail_on;
+use crate::sysfs::{lock_status, power_off_header, read_rails, sysfs_root, CapLock};
 
 pub const MESHTASTIC_CONFIG_PATH: &str =
     "/etc/meshtasticd/config.d/cardputerzero-cap-lora1262.yaml";
@@ -263,7 +264,7 @@ pub fn lora_power_on() -> Result<LoraPowerReport, String> {
     let before = read_rails();
     let usb_mux_otg = before.ext_usb_gpio_fun == Some(true);
     if before.ext_5v_out == Some(false) {
-        write_ext_5v(true).map_err(|e| format!("enable ext_5v_out: {e}"))?;
+        rail_on(&sysfs_root().join(LED_EXT_5V)).map_err(|e| format!("enable ext_5v_out: {e}"))?;
         thread::sleep(Duration::from_millis(35));
         if let Err(fault) = check_bus() {
             let _ = power_off_header();

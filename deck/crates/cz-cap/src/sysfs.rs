@@ -20,7 +20,7 @@ use crate::pins::{
     GPIO_CC1101_POWER_EN, LCD_SPI_RESET, LED_EXT_5V, LED_EXT_USB_MUX, LED_GROVE_5V, LED_GROVE_FUN,
     NFC_OVERLAY, SPI_NFC, UART_DEV,
 };
-use crate::power::{power_down, raise_nfc_select, release_nfc_select, RAIL_FALL};
+use crate::power::{power_down, rail_on, raise_nfc_select, release_nfc_select, RAIL_FALL};
 use crate::worker::ended;
 
 const SIG_PATH_CAP: usize = 512;
@@ -232,11 +232,6 @@ pub fn power_off_header() -> io::Result<()> {
     power_down(&sysfs_root().join(LED_EXT_5V), None)
 }
 
-pub(crate) fn write_ext_5v(on: bool) -> io::Result<()> {
-    let p = sysfs_root().join(LED_EXT_5V);
-    fs::write(&p, if on { "1" } else { "0" })
-}
-
 /// The rails and pin switches that a person may set by hand.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Rail {
@@ -280,7 +275,8 @@ pub fn set_rail(app: &str, rail: Rail, on: bool) -> Result<(), RailError> {
     }
     let path = sysfs_root().join(rail.led());
     let switch = |on: bool| match rail {
-        Rail::Ext5v if !on => power_down(&path, None),
+        Rail::Ext5v if on => rail_on(&path).map(drop),
+        Rail::Ext5v => power_down(&path, None),
         _ => fs::write(&path, if on { "1" } else { "0" }),
     };
     switch(on).map_err(|e| RailError::Io(e.to_string()))?;
@@ -705,8 +701,7 @@ impl CapSession {
         if self.prev_ext_5v == Some(false) && !self.changed_ext_5v.load(Ordering::Acquire) {
             self.changed_ext_5v.store(true, Ordering::Release);
             SIG_RESTORE_ZERO.store(true, Ordering::Release);
-            fs::write(&self.ext_5v_path, "1")?;
-            let started = Instant::now();
+            let started = rail_on(&self.ext_5v_path)?;
             while started.elapsed() < settle {
                 if stop.is_some_and(|s| s.load(Ordering::Acquire)) {
                     return Err(io::Error::new(io::ErrorKind::Interrupted, "stopped"));
@@ -724,7 +719,7 @@ impl CapSession {
         if read_led(LED_EXT_5V) != Some(false) {
             return Ok(false);
         }
-        fs::write(&self.ext_5v_path, "1")?;
+        rail_on(&self.ext_5v_path)?;
         thread::sleep(RAIL_RAMP);
         if let Err(fault) = check_bus() {
             let _ = fs::write(&self.ext_5v_path, "0");

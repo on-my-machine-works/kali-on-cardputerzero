@@ -1,4 +1,8 @@
-//! The one way to switch the 14-pin header off.
+//! The one way to switch the 14-pin header on and off.
+//!
+//! While its 5 V rises, a Cap disturbs the data lines that it shares with the display. A command
+//! for the display that is sent 4 to 13 ms after the switch can arrive broken, and about one in 10
+//! of them stopped the display. So `rail_on` keeps the bus quiet for that time.
 //!
 //! The Cap CC1101 + NFC shares `SPI0` with the display. While its 5 V is on and `GPIO26` is low,
 //! its chips have no supply and load the lines of the display, and the picture goes blank or
@@ -15,15 +19,19 @@ use std::fs;
 use std::io;
 use std::path::Path;
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use crate::gnss::real_hardware;
-use crate::io::{GpioLine, LineMode};
-use crate::pins::{GPIO_CC1101_POWER_EN, GPIO_NFC_CS2};
+use crate::io::{GpioLine, LineMode, Spi, SPI_NO_CS};
+use crate::pins::{GPIO_CC1101_POWER_EN, GPIO_NFC_CS2, SPI_CAP_MESSAGES, SPI_CAP_PRIMARY};
 use crate::sysfs::unload_nfc_spidev;
 
 /// The 5 V of the Cap is gone 2.4 ms after the switch.
 pub(crate) const RAIL_FALL: Duration = Duration::from_millis(20);
+/// Longer than the 5 V rises, and shorter than the wait for the chips after it.
+const QUIET: Duration = Duration::from_millis(20);
+/// A full picture takes 38 ms.
+const PICTURE: Duration = Duration::from_millis(60);
 
 trait Header {
     fn rail_off(&mut self) -> io::Result<()>;
@@ -65,6 +73,31 @@ impl Header for Pins<'_> {
             release_nfc_select();
         }
     }
+}
+
+/// Switches the 5 V on while the display gets no data. Returns the time of the switch.
+pub(crate) fn rail_on(ext_5v: &Path) -> io::Result<Instant> {
+    let switch = || fs::write(ext_5v, "1").map(|()| Instant::now());
+    if !real_hardware() {
+        return switch();
+    }
+    let Ok(spi) = Spi::open(SPI_CAP_PRIMARY, SPI_NO_CS, 4_000_000) else {
+        return switch();
+    };
+    let messages = || fs::read_to_string(SPI_CAP_MESSAGES).ok();
+    let before = messages();
+    let switched = thread::scope(|s| {
+        s.spawn(|| spi.hold_bus(QUIET));
+        // A piece of a picture that is on its way comes first.
+        let start = Instant::now();
+        while before.is_some() && messages() == before && start.elapsed() < PICTURE {
+            thread::sleep(Duration::from_micros(300));
+        }
+        switch()
+    });
+    // The device keeps its mode for the next program.
+    let _ = Spi::open(SPI_CAP_PRIMARY, 0, 4_000_000);
+    switched
 }
 
 /// Pulls the select pin of the NFC chip up, for a header that gets power. The Cap has no resistor

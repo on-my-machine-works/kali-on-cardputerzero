@@ -1,6 +1,7 @@
 use std::fs::{File, OpenOptions};
 use std::io::{self, Read};
 use std::os::unix::io::{AsRawFd, FromRawFd};
+use std::time::Duration;
 
 use crate::pins::GPIOCHIP;
 
@@ -26,6 +27,9 @@ const SPI_IOC_WR_MODE: libc::c_ulong = 0x4001_6B01;
 const SPI_IOC_WR_BITS_PER_WORD: libc::c_ulong = 0x4001_6B03;
 const SPI_IOC_WR_MAX_SPEED_HZ: libc::c_ulong = 0x4004_6B04;
 
+/// The mode of a device without a chip select.
+pub(crate) const SPI_NO_CS: u8 = 0x40;
+
 pub struct Spi {
     file: File,
     speed_hz: u32,
@@ -46,6 +50,25 @@ impl Spi {
             }
         }
         Ok(Self { file, speed_hz })
+    }
+
+    /// Sends one byte, and then keeps the bus for `time`: no other device gets a message through.
+    /// For `SPI_NO_CS`, so that no chip takes the byte.
+    pub(crate) fn hold_bus(&self, time: Duration) -> io::Result<()> {
+        let byte = 0u8;
+        let tr = SpiIocTransfer {
+            tx_buf: &byte as *const u8 as u64,
+            len: 1,
+            speed_hz: self.speed_hz,
+            delay_usecs: time.as_micros() as u16,
+            bits_per_word: 8,
+            ..Default::default()
+        };
+        // SAFETY: as in `xfer`. Without `rx_buf` nothing is written.
+        if unsafe { libc::ioctl(self.file.as_raw_fd(), SPI_IOC_MESSAGE_1 as _, &tr) } < 0 {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(())
     }
 
     pub fn speed_hz(&self) -> u32 {
