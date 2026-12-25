@@ -211,11 +211,16 @@ for ln in raw_lines:
                 kept_lines.append(public_line)
                 inserted_public = True
             continue
+        if share_path.startswith("/home/kali/") and '"' in share_path:
+            # systemd has no way to write this character in a bind path.
+            print(f"cz-flipper-gadget: not shared over MTP, its name has a quote: {share_path}", file=sys.stderr)
+            continue
         kept_lines.append(ln if ln.endswith("\n") else ln + "\n")
         if share_path.startswith("/home/kali/") and os.path.isdir(share_path) and not os.path.islink(share_path):
             flags = tokens[3].lower() if len(tokens) >= 4 else "rw"
             prop = "BindReadOnlyPaths" if "ro" in flags else "BindPaths"
-            extra_home_binds.append(f"--property={prop}={share_path}:{share_path}:norbind")
+            escaped = re.sub(r"[\\:\s']", r"\\\g<0>", share_path)
+            extra_home_binds.append(f"--property={prop}={escaped}:{escaped}:norbind")
         continue
     kept_lines.append(ln)
 

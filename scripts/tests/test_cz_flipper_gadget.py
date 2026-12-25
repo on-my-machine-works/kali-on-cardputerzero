@@ -9,6 +9,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+import unittest.mock
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -114,6 +115,26 @@ device_serial() { echo DEVICE; }
             ],
         )
         self.assertIn('serial "DEVICE"', generated)
+
+    def test_a_share_name_that_systemd_would_split(self):
+        fcntl.flock(self.permit, fcntl.LOCK_EX)
+        names = ["My Files", "a:b", "it's", "back\\\\slash", 'say \\"hi\\"']
+        with self.config.open("a") as template:
+            for name in names:
+                template.write(f'storage "/home/kali/{name}" "Share" "rw"\n')
+        with unittest.mock.patch.dict(os.environ, {"PYTHONPATH": str(self.base)}):
+            # The folders do not exist here: let the helper see them in the temporary home.
+            (self.base / "sitecustomize.py").write_text(
+                "import os.path\n_isdir = os.path.isdir\n"
+                "os.path.isdir = lambda p: str(p).startswith('/home/kali/') or _isdir(p)\n"
+            )
+            result = self.run_helper("prepare_mtp; add_mtp_func")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        for path in (r"My\ Files", r"a\:b", r"it\'s", r"back\\slash"):
+            self.assertIn(f"--property=BindPaths=/home/kali/{path}:/home/kali/{path}:norbind", result.stdout)
+        self.assertNotIn("hi", result.stdout)
+        self.assertNotIn("hi", (self.base / "generated").read_text())
+        self.assertIn("its name has a quote", result.stderr)
 
     def test_refuses_to_share_without_the_gate(self):
         fcntl.flock(self.permit, fcntl.LOCK_EX)
