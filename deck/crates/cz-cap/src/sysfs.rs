@@ -459,6 +459,26 @@ pub fn lock_status() -> LockStatus {
     }
 }
 
+/// How long to wait for another app that gives the Cap back at its end. An app that keeps the Cap
+/// is not worth a longer wait.
+const HANDOFF: Duration = Duration::from_millis(500);
+
+/// `flock` without a queue: tries until `limit`.
+fn lock_file(file: &File, limit: Duration) -> io::Result<()> {
+    let start = Instant::now();
+    loop {
+        // SAFETY: `flock` operates on a valid open fd.
+        if unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } == 0 {
+            return Ok(());
+        }
+        let err = io::Error::last_os_error();
+        if err.raw_os_error() != Some(libc::EWOULDBLOCK) || start.elapsed() >= limit {
+            return Err(err);
+        }
+        thread::sleep(Duration::from_millis(10));
+    }
+}
+
 pub struct CapLock {
     file: File,
     path: PathBuf,
@@ -481,10 +501,7 @@ impl CapLock {
             .truncate(false)
             .mode(0o600)
             .open(&path)?;
-        // SAFETY: `flock` operates on a valid open fd.
-        let rc = unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) };
-        if rc != 0 {
-            let err = io::Error::last_os_error();
+        if let Err(err) = lock_file(&file, HANDOFF) {
             if err.raw_os_error() == Some(libc::EWOULDBLOCK) {
                 let mut raw = String::new();
                 let _ = file.read_to_string(&mut raw);
@@ -569,8 +586,10 @@ impl CapSession {
     /// of a rail takes seconds then.
     pub fn acquire_for(app: &str, cap: &str) -> io::Result<Self> {
         install_signal_handlers();
-        let lock = CapLock::acquire_with_cap(app, cap)?;
+        let lock = CapLock::acquire_with_cap(app, cap);
+        // First, because a blocked bus also keeps the lock: the last app cannot give the Cap back.
         check_bus()?;
+        let lock = lock?;
         let rails_before = read_rails();
         let ext_5v_path = sysfs_root().join(LED_EXT_5V);
         let usb_mux_otg = rails_before.ext_usb_gpio_fun == Some(true);
@@ -852,6 +871,32 @@ mod tests {
             assert!(!lock_status().locked);
             drop_fake(&dir);
         }
+    }
+
+    #[test]
+    fn a_new_app_waits_for_one_that_is_closing() {
+        let _g = ENV_LOCK.lock().unwrap();
+        let dir = make_fake_sysfs("handoff", "0", false);
+        use_fake(&dir);
+        let old = CapLock::acquire("old").unwrap();
+        let closing = thread::spawn(move || {
+            thread::sleep(Duration::from_millis(100));
+            drop(old);
+        });
+        let new = CapSession::acquire_for("new", "cc1101-nfc").unwrap();
+        closing.join().unwrap();
+        assert_eq!(lock_status().owner.unwrap().app, "new");
+
+        // One that keeps the Cap is named, and a blocked bus comes before that.
+        let refused = CapLock::acquire("third").err().unwrap();
+        assert_eq!(refused.kind(), io::ErrorKind::WouldBlock);
+        assert!(refused.to_string().contains("busy: new"));
+        fs::create_dir_all(dir.join("dev")).unwrap();
+        fs::write(dir.join("dev/i2c-1"), "0").unwrap();
+        let fault = CapSession::acquire("third").err().unwrap();
+        assert_eq!(BusFault::of(&fault), Some(BusFault::SdaStuckLow));
+        drop(new);
+        drop_fake(&dir);
     }
 
     #[test]
