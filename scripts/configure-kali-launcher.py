@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-configure-kali-launcher.py — Keep M5 CardputerZero APPLaunch stock as a secondary
+configure-kali-launcher.py - Keep M5 CardputerZero APPLaunch stock as a secondary
 on-demand launcher on Kali Cyberdeck Edition while providing a crisp 1-click
 "Kali Cyberdeck" card to exit APPLaunch and return to czctl:
 
@@ -9,14 +9,18 @@ on-demand launcher on Kali Cyberdeck Edition while providing a crisp 1-click
   2. Render a crisp 72x72 8-bit RGBA (6x6-SSAA) "Kali Cyberdeck" return icon
      matched 1:1 to APPLaunch's carousel slot buffer geometry.
   3. Install /usr/share/APPLaunch/applications/kali-czctl.desktop ->
-     `/usr/bin/cz-ui-mode czctl` and enable it in config.json.
+     `/usr/bin/cz-ui-mode czctl` and enable it in config.json when absent
+     (preserving explicit user `0` overrides unless `--reset` is passed).
 """
 
+import argparse
 import json
 import math
 import os
+import pwd
 import struct
 import sys
+import tempfile
 import zlib
 from pathlib import Path
 
@@ -60,6 +64,87 @@ def desktop_config_key(filename: str) -> str:
         h ^= b
         h = (h * 16777619) & 0xFFFFFFFF
     return f"app_desktop_{''.join(sanitized)}_{h:08x}"
+
+
+def resolve_user_ugid(root: Path, username: str = "kali") -> tuple[int, int]:
+    passwd_file = root / "etc/passwd"
+    if passwd_file.is_file():
+        for line in passwd_file.read_text(encoding="utf-8", errors="replace").splitlines():
+            parts = line.split(":")
+            if len(parts) >= 4 and parts[0] == username:
+                try:
+                    return (int(parts[2]), int(parts[3]))
+                except ValueError:
+                    break
+
+    if root == Path("/"):
+        try:
+            pw = pwd.getpwnam(username)
+            return (pw.pw_uid, pw.pw_gid)
+        except KeyError:
+            pass
+
+    home_dir = root / "home" / username
+    if home_dir.exists():
+        st = home_dir.stat()
+        if st.st_uid != 0:
+            return (st.st_uid, st.st_gid)
+
+    return (1000, 1000)
+
+
+def ensure_dir_owned(
+    path: Path,
+    uid_gid: tuple[int, int] | None,
+    *,
+    stop_above: Path | None = None,
+    chown_fn=os.chown,
+    is_root: bool | None = None,
+) -> None:
+    effective_root = (os.geteuid() == 0) if is_root is None else is_root
+    if stop_above is not None and not stop_above.parent.exists():
+        stop_above.parent.mkdir(parents=True, exist_ok=True)
+
+    missing: list[Path] = []
+    cur = path
+    while not cur.exists():
+        missing.append(cur)
+        if (stop_above is not None and cur == stop_above) or cur.parent == cur:
+            break
+        cur = cur.parent
+
+    for d in reversed(missing):
+        d.mkdir(mode=0o755, exist_ok=True)
+        if uid_gid is not None and effective_root:
+            chown_fn(d, uid_gid[0], uid_gid[1])
+
+
+def write_text_atomic(
+    path: Path,
+    content: str,
+    uid_gid: tuple[int, int] | None = None,
+    *,
+    chown_fn=os.chown,
+    is_root: bool | None = None,
+) -> None:
+    effective_root = (os.geteuid() == 0) if is_root is None else is_root
+    fd, tmp_name = tempfile.mkstemp(
+        prefix=f".{path.name}.tmp.",
+        dir=str(path.parent),
+    )
+    tmp_path = Path(tmp_name)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            fh.write(content)
+            fh.flush()
+            os.fsync(fh.fileno())
+        os.chmod(tmp_path, 0o644)
+        if uid_gid is not None and effective_root:
+            chown_fn(tmp_path, uid_gid[0], uid_gid[1])
+        os.replace(tmp_path, path)
+    except Exception:
+        tmp_path.unlink(missing_ok=True)
+        raise
 
 
 def _clamp(v: float, lo: float = 0.0, hi: float = 1.0) -> float:
@@ -218,8 +303,28 @@ def clean_tsv(tsv_path: Path, apps_dir: Path) -> None:
         tsv_path.write_text("\n".join(kept_lines) + "\n", encoding="utf-8")
 
 
-def main() -> int:
-    root = Path(sys.argv[1]).resolve() if len(sys.argv) > 1 else Path("/")
+def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
+    parser = argparse.ArgumentParser(
+        description="Configure stock M5 APPLaunch with the Kali Cyberdeck return card."
+    )
+    parser.add_argument("root_pos", nargs="?", default=None, help="Target root directory (default: /)")
+    parser.add_argument("--root", dest="root_opt", default=None, help="Target root directory")
+    parser.add_argument(
+        "--reset",
+        action="store_true",
+        help="Reset Kali Cyberdeck return card visibility to enabled",
+    )
+    return parser.parse_args(argv)
+
+
+def configure_launcher(
+    root: Path,
+    *,
+    reset: bool = False,
+    chown_fn=os.chown,
+    is_root: bool | None = None,
+) -> int:
+    root = root.resolve()
     applaunch_dir = root / "usr/share/APPLaunch"
     apps_dir = applaunch_dir / "applications"
     imgs_dir = applaunch_dir / "share/images"
@@ -262,22 +367,31 @@ def main() -> int:
                 encoding="utf-8",
             )
 
-    # 3. Update config.json non-destructively: purge legacy Kali keys, restore M5 built-ins
-    #    if migrating from an older modded Kali config, and ensure Kali Cyberdeck return card is enabled.
     legacy_keys = {desktop_config_key(fn) for fn in LEGACY_KALI_DESKTOPS}
     return_key = desktop_config_key(RETURN_DESKTOP)
     zclaw_key = desktop_config_key("zclaw.desktop")
+    kali_ugid = resolve_user_ugid(root, "kali")
 
-    for cfg_dir in (
-        root / "home/kali/.config/cardputerzero",
-        root / "etc/skel/.config/cardputerzero",
-    ):
-        cfg_dir.mkdir(parents=True, exist_ok=True)
+    targets: tuple[tuple[Path, tuple[int, int] | None, Path | None], ...] = (
+        (root / "home/kali/.config/cardputerzero", kali_ugid, root / "home/kali"),
+        (root / "etc/skel/.config/cardputerzero", None, None),
+    )
+
+    for cfg_dir, uid_gid, stop_above in targets:
+        ensure_dir_owned(
+            cfg_dir,
+            uid_gid,
+            stop_above=stop_above,
+            chown_fn=chown_fn,
+            is_root=is_root,
+        )
         cfg_file = cfg_dir / "config.json"
         existing = {}
         if cfg_file.exists():
             try:
-                existing = json.loads(cfg_file.read_text(encoding="utf-8"))
+                loaded = json.loads(cfg_file.read_text(encoding="utf-8"))
+                if isinstance(loaded, dict):
+                    existing = loaded
             except Exception:
                 existing = {}
 
@@ -290,14 +404,27 @@ def main() -> int:
                 if cleaned.get(builtin_key) == 0:
                     cleaned[builtin_key] = 1
 
-        cleaned[return_key] = 1
+        if reset or return_key not in cleaned:
+            cleaned[return_key] = 1
         if (apps_dir / "zclaw.desktop").exists() and zclaw_key not in cleaned:
             cleaned[zclaw_key] = 1
 
-        cfg_file.write_text(json.dumps(cleaned, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+        write_text_atomic(
+            cfg_file,
+            json.dumps(cleaned, indent=2, sort_keys=True) + "\n",
+            uid_gid=uid_gid,
+            chown_fn=chown_fn,
+            is_root=is_root,
+        )
 
     print("[OK] Configured stock M5 APPLaunch + Kali Cyberdeck return card (kali-czctl.desktop)")
     return 0
+
+
+def main(argv: list[str] | None = None) -> int:
+    args = parse_args(argv)
+    raw_root = args.root_opt if args.root_opt is not None else (args.root_pos if args.root_pos is not None else "/")
+    return configure_launcher(Path(raw_root), reset=args.reset)
 
 
 if __name__ == "__main__":
