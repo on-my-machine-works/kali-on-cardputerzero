@@ -35,8 +35,11 @@ sudo DEPLOY_SSH_DEV=/dev/sdX DEPLOY_SSH_PUBKEY=~/.ssh/id_ed25519.pub ./build.sh 
 Live deployment stops if [MTP](usb-and-wireless.md#share-files-over-mtp) is active. Finish any copies, then run `sudo cz-usb-gadget net` on the device. If you use SSH over USB, reconnect at `10.55.0.1` after the switch.
 
 ```bash
-# Run on the build host
+# Run on the build host (preserves edited /etc configs, ~/.config/*, and config.txt clock tuning)
 ./scripts/deploy-live.sh kali@<cardputer-ip>
+
+# Dedicated QA unit only: reset tracked /etc configs, boot tuning, and XDG desktop configs to defaults
+./scripts/deploy-live.sh --reset-configs kali@<cardputer-ip>
 ```
 
 The deployer rebuilds the shell if the staged build has no source fingerprint or if an input was added, changed, renamed or removed. Add `--rebuild` to force a fresh build.
@@ -109,6 +112,6 @@ In `tcpdump`, `Hostname (12)` under `Parameter-Request (55)` is safe. The client
 - [`shell/`](../shell/): Rust and Slint workspace for `czctl` (launcher, `:8899` Web KVM, headless `sway` host, and `cz/` modules), `kali-usb-deck` (per-app Wayland deck), and `cz-term` (framebuffer terminal).
 - [`deck/`](../deck/): handheld diagnostic and hardware GUI suite (network, camera, probe, SDR, and Cap apps in `apps/`), and the shared `cz-kit`, `cz-hub`, `cz-runner`, and `cz-cap` crates. All the apps are in one program, `/usr/bin/cz-deck`. The launchers in `/usr/share/czctl/apps/` start it with the name of the app. See the [developer guide](../deck/README.md#one-program-for-every-app).
 - [`emulation/cz-unleashed/`](../emulation/cz-unleashed/): pure-Rust Wayland `wl_shm` host wrapper, GitHub Extra firmware installer, hardware bridges, and trimmed `STM32WB55` QEMU overlay for [`Flipper Zero Unleashed`](flipper-zero-unleashed.md).
-- [`overlays/`](../overlays/): `/etc` rootfs drop-ins (`rootfs/`), boot configuration (`boot/`), sudoers (`etc/`), 21 `.fap.sh` launchers, Sway and GTK3 configuration files, payloads, and systemd units.
+- [`overlays/`](../overlays/): rootfs drop-ins and base configs under `/etc`, `/usr/lib`, and `/usr/share/czctl` (`rootfs/`), boot configuration (`boot/`), sudoers (`etc/`), 21 `.fap.sh` launchers, Sway and GTK3 configuration files, payloads, and systemd units.
 - [`src/`](../src/): `320x170` C and C++ tools (`cz-splash.c`, `cz-qr-scan.cpp`, `cz-camera-engine.cpp`), `libcz_fb_lcd.c` framebuffer shim, `libcz_mtp_gate.c` MTP pause for the password lock, and `powerfail_suo.c` power-switch cutoff driver.
 - [`scripts/`](../scripts/): build, OTA, sync, lint, deploy, and live-test tools (`build-cz-shell.sh`, `build-ota-bundle.sh`, `lint-linux-policy.sh`, `sync-flipctl.py`, `deploy-live.sh`, `test-live-device.py`), plus `/usr/bin/cz-*` helpers.

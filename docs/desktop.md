@@ -49,3 +49,6 @@ Unplugging HDMI leaves Sway running if Remote VNC is enabled or a Web KVM Deskto
   - If the menu shows **`Reboot needed`** or `cz-desktop-ctl vnc status` reports `stuck`, the new setting was saved but VNC failed to stop. Reboot the device to apply the saved setting.
 - **Open the desktop in a browser**: turn on the [Web KVM](web-kvm.md) and open its [**`Desktop`**](web-kvm.md#desktop) page. It uses your Web KVM PIN and works even when `Remote VNC (:5900)` is `Off`.
 - **Built-in Tiling Guide**: press **`Fn + H`** (`[HELP]`), or click **`[? Guide]`** in the top bar, for an interactive guide and a shortcut list.
+- **Customize Sway, `foot`, and `fuzzel`**: the shipped Kali Dark base files live in `/usr/share/czctl/desktop/{sway-config,foot.ini,fuzzel.ini}`. Your files in `~/.config/sway/config`, `~/.config/foot/foot.ini`, and `~/.config/fuzzel/fuzzel.ini` start with an `include` line for those defaults:
+  - Add Sway bindings or startup rules in `~/.config/sway/config` or `~/.config/sway/config.d/*.conf`. Use `bar bar-0 { ... }` to adjust the top bar without starting a second bar.
+  - Add font, padding, or color overrides below `include=` in `~/.config/foot/foot.ini` and `~/.config/fuzzel/fuzzel.ini`. System updates refresh `/usr/share/czctl/desktop/` and leave `~/.config/` untouched.

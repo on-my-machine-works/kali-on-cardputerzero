@@ -18,6 +18,12 @@ You can update the Cyberdeck shell, apps, and scripts without this repository an
   sudo cz-ota install ~/kali-cz-ota-v*.tar.xz         # Offline install (with ota-manifest.json + .sig)
   ```
 
+## How Updates Keep Your Settings
+
+- **Tracked `/etc` configs (`.cz-new`)**: `cz-ota` checks the SHA-256 hash of user-editable `/etc` files (such as `/etc/default/gpsd`, `/etc/default/earlyoom`, `/etc/umtprd/umtprd.conf`, `/etc/zsh/zshrc`, and `/etc/bash.bashrc`). If you edited a file and an update ships a newer default, `cz-ota` keeps your file, writes the new default to `<file>.cz-new`, and shows the count in `cz-ota status`.
+- **Vendor drop-ins (`/usr/lib/*.d/`)**: system defaults for NetworkManager, `sysctl`, `journald`, and `modules-load.d` live under `/usr/lib/`. Put your own overrides in `/etc/*.d/90-local.conf` so updates never overwrite them.
+- **Boot settings (`# BEGIN CZ-MANAGED`)**: `cz-board` and `cz-cap-uart` only edit lines between `# BEGIN CZ-MANAGED` and `# END CZ-MANAGED` in `/boot/firmware/config.txt`. Clock settings and extra overlays outside that block stay untouched, and `cmdline.txt` keeps any custom `loglevel=*` or `debug` option.
+
 <p align="center">
   <img src="media/screen-ota-update.png" width="380" alt="Update Kali CZ screen showing installed version, available signed release, and Rollback and Update buttons" /><br />
   <sub><b><code>Update Kali CZ</code></b>: installed and rollback versions, signed release notes, and one-key update or rollback</sub>

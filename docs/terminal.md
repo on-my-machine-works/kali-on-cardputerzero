@@ -88,7 +88,15 @@ Press `Tab` to complete a command, a file name, or an option. `Tab` first adds t
 
 For `apt install`, type the first letters of the package before you press `Tab`. If more than 3,000 packages match, the terminal asks for more letters.
 
-These settings replace only Kali's defaults. If you change a completion setting in `~/.zshrc`, your setting stays.
+These settings replace only Kali's defaults. They step aside automatically if `~/.zshrc` loads Oh-My-Zsh, zimfw, `fzf-tab`, `zsh-autocomplete`, or a custom `Tab` binding.
+
+## Shell Integration and Login Shell
+
+`/etc/czctl/shell-integration.sh` adds `OSC 133` command marks, syncs [`cz-tunnel`](tunnel.md) `[px:*]` prompt tags, loads `~/.selected_editor` in both login and desktop terminals, and points `ov` and `tldr` at `/usr/share/czctl/{ov,tealdeer}` when you have no config of your own. It runs after prompt tools such as Starship and preserves `$?` for trailing Bash `PROMPT_COMMAND` hooks.
+
+- **Keep `OSC 133` and proxy sync, skip aliases/completion/pager defaults**: set `CZ_SHELL_TUNING=0` or create `~/.config/czctl/no-shell-tuning`.
+- **Turn off all `/etc/czctl/` shell hooks**: set `CZ_SHELL_INTEGRATION=0` or create `~/.config/czctl/no-shell-integration`.
+- **Change your login shell**: `chsh -s /bin/bash` (or another shell in `/etc/shells` such as `fish` or `nu`) takes effect in the next `cz-term` or Web KVM session without a reboot.
 
 ## Pictures, Wide Characters, and the Web Browser
 
@@ -119,4 +127,4 @@ Web searches use DuckDuckGo Lite by default. To change this, go to `Menu -> Web 
 
 To use another engine, such as a SearXNG server, put its search address in `~/.config/czctl/search_url`, with `%s` for the words. Then select `Custom`.
 
-On first use, `cz-browser` copies `/etc/czctl/chawan/config.toml` to `~/.config/chawan/config.toml`. Edit that copy to change the browser. For example, set `images = false` to save data and memory. JavaScript is off, as in Chawan's default settings. With `Man Pages` installed, `man cha-config` lists all options.
+On first use, `cz-browser` copies `/usr/share/czctl/chawan/base.toml` to `~/.config/chawan/config.toml` if you do not already have one. Edit `~/.config/chawan/config.toml` to change the browser. For example, set `images = false` to save data and memory. JavaScript is off, as in Chawan's default settings. With `Man Pages` installed, `man cha-config` lists all options.
