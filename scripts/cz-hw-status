@@ -5,6 +5,7 @@ set -u
 
 printf "=== CardputerZero Kali Hardware Status ===\n"
 printf "Host/Kernel : %s (%s)\n" "$(hostname)" "$(uname -r)"
+cz-board status 2>/dev/null | sed -n -E 's/^(Board|Key layout) +: /\1\t/p' | awk -F'\t' '{printf "%-12s: %s\n", $1, $2}'
 if [[ -r /sys/class/thermal/thermal_zone0/temp ]]; then
     t=$(cat /sys/class/thermal/thermal_zone0/temp)
     printf "SoC Temp    : %d.%d C\n" "$((t/1000))" "$(((t%1000)/100))"
