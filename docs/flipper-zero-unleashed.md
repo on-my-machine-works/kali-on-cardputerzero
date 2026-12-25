@@ -73,7 +73,7 @@ The host wrapper connects virtual Flipper peripherals to physical CardputerZero 
 | USB BadUSB HID and CDC CLI | `dwc2` USB-C OTG (`/dev/hidg0`, `/dev/ttyGS0`) | Keeps the virtual USB cable detached on battery for `FreeRTOS` `WFI` sleep and forwards boot keyboard reports during BadUSB |
 | Battery Gauge (`BQ27520`) | `TI BQ27220` (`/sys/class/power_supply/`) | Syncs real charge percentage, voltage, current, charging state, and temperature every `15` seconds |
 | Sub-GHz radio (`CC1101`) | `CC1101 + NFC` Cap (`/dev/spidev0.1`, `GDO0` on `GPIO15`) | Opens the Cap only while a Sub-GHz app uses the radio. Receives and transmits through the real chip (partial, see below) |
-| NFC (`ST25R3916`) | `CC1101 + NFC` Cap (`/dev/spidev0.2`, `IRQ` on `GPIO23`) | Loads the `spi0-spidev2-gpio22` overlay when the Cap answers. Reads cards through the real chip (partial, see below) |
+| NFC (`ST25R3916`) | `CC1101 + NFC` Cap (`/dev/spidev0.2`, `IRQ` on `GPIO23`) | Loads the `spi0-spidev2-gpio22` overlay when the Cap answers, and unloads it with the power. Reads cards through the real chip (partial, see below) |
 
 To pair the Flipper Mobile App over Bluetooth LE, follow these four steps:
 

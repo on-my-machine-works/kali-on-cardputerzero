@@ -10,7 +10,9 @@
 //!
 //! `/dev/spidev0.2` is not in the boot config: its overlay
 //! (`spi0-spidev2-gpio22-overlay`) is loaded once a CC1101 has answered, so
-//! GPIO22 stays free for other Caps (see `ensure_nfc_spidev`).
+//! GPIO22 stays free for other Caps (see `ensure_nfc_spidev`). It is unloaded
+//! with the power: its driver holds GPIO22 at 3.3 V, which sends 18 mA into a
+//! Cap without power.
 //!
 //! Power: `GPIO26` (POWER_EN) and the M5IOE1 `ext_5v_out` rail. The radios share
 //! the LCD's SPI bus and load it while the rail is on and POWER_EN is low, so
@@ -21,6 +23,9 @@
 //! With the rail on, the Cap's Grove port and the header's I2C pins are on
 //! `i2c-1`, the bus of the keyboard and of the M5IOE1 itself: a fault there
 //! stops the keys (see `check_bus`).
+//!
+//! The deck apps have the same bus check, power order and pin handling in
+//! `deck/crates/cz-cap/src/{bus,power,sysfs}.rs`. Change both together.
 //!
 //! Everything here is plain `ioctl(2)`s on `spidev` and the GPIO character
 //! device (uAPI v2), so the panel needs no extra crate or library.
@@ -40,6 +45,7 @@ pub const GPIOCHIP: &str = "/dev/gpiochip0";
 pub const GPIO_RF_SW0: u32 = 14;
 pub const GPIO_GDO0: u32 = 15;
 pub const GPIO_POWER_EN: u32 = 26;
+const GPIO_NFC_CS: u32 = 22;
 const LED_EXT5V: &str = "/sys/class/leds/ext_5v_out/brightness";
 const LED_USB_MUX: &str = "/sys/class/leds/ext_usb_gpio_fun/brightness";
 
@@ -173,6 +179,8 @@ const GPIO_V2_LINE_FLAG_INPUT: u64 = 1 << 2;
 const GPIO_V2_LINE_FLAG_OUTPUT: u64 = 1 << 3;
 const GPIO_V2_LINE_FLAG_EDGE_RISING: u64 = 1 << 4;
 const GPIO_V2_LINE_FLAG_EDGE_FALLING: u64 = 1 << 5;
+const GPIO_V2_LINE_FLAG_BIAS_PULL_UP: u64 = 1 << 8;
+const GPIO_V2_LINE_FLAG_BIAS_PULL_DOWN: u64 = 1 << 9;
 const GPIO_V2_LINE_ATTR_ID_OUTPUT_VALUES: u32 = 2;
 pub const GPIO_EVENT_RISING: u32 = 1;
 
@@ -184,6 +192,9 @@ pub struct GpioLine {
 
 pub enum LineMode {
     Input,
+    /// the pull stays after the line is given back
+    InputPullUp,
+    InputPullDown,
     InputBothEdges,
     InputRising,
     Output(bool),
@@ -207,6 +218,12 @@ impl GpioLine {
         }
         match mode {
             LineMode::Input => req.config.flags = GPIO_V2_LINE_FLAG_INPUT,
+            LineMode::InputPullUp => {
+                req.config.flags = GPIO_V2_LINE_FLAG_INPUT | GPIO_V2_LINE_FLAG_BIAS_PULL_UP;
+            }
+            LineMode::InputPullDown => {
+                req.config.flags = GPIO_V2_LINE_FLAG_INPUT | GPIO_V2_LINE_FLAG_BIAS_PULL_DOWN;
+            }
             LineMode::InputBothEdges => {
                 req.config.flags = GPIO_V2_LINE_FLAG_INPUT
                     | GPIO_V2_LINE_FLAG_EDGE_RISING
@@ -362,7 +379,12 @@ const I2C_SMBUS: libc::c_ulong = 0x0720;
 const KEYPAD_ADDR: libc::c_ulong = 0x34;
 /// The TCA8418's configuration register: the keyboard driver sets it to 0x19.
 const KEYPAD_CFG: u8 = 0x01;
-const RAIL_SETTLE: Duration = Duration::from_millis(20);
+/// The rail needs this long before a chip on it answers.
+const RAIL_RAMP: Duration = Duration::from_millis(30);
+/// The 5 V of the Cap is gone 2.4 ms after the switch.
+const RAIL_FALL: Duration = Duration::from_millis(20);
+/// How long to wait for a deck app that gives the Cap back at its end.
+const HANDOFF: Duration = Duration::from_millis(500);
 
 #[repr(C)]
 struct SmbusIoctl {
@@ -432,9 +454,15 @@ pub fn power_up(power: &mut Option<GpioLine>) -> bool {
         return false;
     }
     *header() = Header::InUse;
-    if led_on(LED_EXT5V) == Some(false) {
-        let _ = fs::write(LED_EXT5V, "1");
-        thread::sleep(RAIL_SETTLE);
+    {
+        // An app that is closing turns the rail off at its end. One that is
+        // only hidden keeps the lock, and the Cap is used without it.
+        let _lock = CapLock::wait(HANDOFF);
+        raise_nfc_select();
+        if led_on(LED_EXT5V) == Some(false) {
+            let _ = fs::write(LED_EXT5V, "1");
+            thread::sleep(RAIL_RAMP);
+        }
     }
     bus_ok(power)
 }
@@ -472,16 +500,38 @@ pub fn close_header_after_bridge() {
 }
 
 /// The 5 V rail off, then POWER_EN let go (as an input: the Cap ties it to its
-/// own 5 V, so it falls with the rail). Not while another app has the Cap.
+/// own 5 V, so it falls with the rail), then the NFC chip's select pin. Not
+/// while another app has the Cap.
 fn power_down(power: Option<GpioLine>) {
     let Some(_lock) = CapLock::take() else { return };
     if process_running("meshtasticd") {
         return; // (it uses a Cap without the lock)
     }
     let _ = fs::write(LED_EXT5V, "0");
-    thread::sleep(RAIL_SETTLE);
+    thread::sleep(RAIL_FALL);
     drop(power);
     release_as_input(GPIO_POWER_EN);
+    release_nfc_select();
+}
+
+/// Pull the NFC chip's select pin up, for a header that gets power: the Cap has
+/// no resistor on it, and a selected chip takes the LCD's data as commands. Only
+/// a pull, as the pin is an output of a LoRa Cap. With the overlay loaded, its
+/// driver holds the pin and this does nothing.
+fn raise_nfc_select() {
+    drop(GpioLine::request(GPIO_NFC_CS, LineMode::InputPullUp, "cz-cap-select"));
+}
+
+/// The overlay goes, and the pin, which keeps its level then, becomes an input.
+fn release_nfc_select() {
+    if Path::new(NFC_SPI).exists() {
+        let _ = Command::new("sudo")
+            .args(["-n", "/usr/bin/dtoverlay", "-r", NFC_OVERLAY])
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status();
+    }
+    drop(GpioLine::request(GPIO_NFC_CS, LineMode::InputPullDown, "cz-cap-release"));
 }
 
 fn process_running(name: &str) -> bool {
@@ -491,10 +541,22 @@ fn process_running(name: &str) -> bool {
         .any(|e| fs::read_to_string(e.path().join("comm")).is_ok_and(|c| c.trim() == name))
 }
 
-/// The deck apps' `cz-cap.lock`, held for the moment of a power-down.
+/// The deck apps' `cz-cap.lock`, held while the rail is switched.
 struct CapLock(Option<File>);
 
 impl CapLock {
+    /// None when another app keeps the Cap for all of `limit`.
+    fn wait(limit: Duration) -> Option<CapLock> {
+        let t0 = Instant::now();
+        loop {
+            let lock = CapLock::take();
+            if lock.is_some() || t0.elapsed() >= limit {
+                return lock;
+            }
+            thread::sleep(Duration::from_millis(10));
+        }
+    }
+
     /// None while another app has the Cap.
     fn take() -> Option<CapLock> {
         let var = |name| std::env::var_os(name).filter(|v| !v.is_empty()).map(PathBuf::from);
@@ -532,7 +594,7 @@ pub fn spi_nodes_present() -> bool {
 
 /// A CC1101 has answered: this is the CC1101 + NFC Cap.
 static CAP_SEEN: AtomicBool = AtomicBool::new(false);
-static NFC_OVERLAY_TRIED: AtomicBool = AtomicBool::new(false);
+static NFC_OVERLAY_FAILED: AtomicBool = AtomicBool::new(false);
 pub const NFC_SPI: &str = "/dev/spidev0.2";
 const NFC_OVERLAY: &str = "spi0-spidev2-gpio22-overlay";
 
@@ -541,14 +603,15 @@ pub fn cap_seen() {
 }
 
 /// The ST25R3916's `spidev`: with the Cap seen and no node yet, load its
-/// overlay (once: `sudo -n dtoverlay`, allowed by czctl-helpers) and wait for
-/// udev to give the node to the `spi` group. True if it can be opened.
+/// overlay (`sudo -n dtoverlay`, allowed by czctl-helpers, not again after it
+/// failed) and wait for udev to give the node to the `spi` group. True if it
+/// can be opened.
 pub fn ensure_nfc_spidev() -> bool {
     let usable = || OpenOptions::new().read(true).write(true).open(NFC_SPI).is_ok();
     if Path::new(NFC_SPI).exists() || !CAP_SEEN.load(Ordering::Relaxed) {
         return usable();
     }
-    if NFC_OVERLAY_TRIED.swap(true, Ordering::Relaxed) {
+    if NFC_OVERLAY_FAILED.load(Ordering::Relaxed) {
         return false;
     }
     let loaded = Command::new("sudo")
@@ -558,6 +621,7 @@ pub fn ensure_nfc_spidev() -> bool {
         .status()
         .is_ok_and(|s| s.success());
     if !loaded {
+        NFC_OVERLAY_FAILED.store(true, Ordering::Relaxed);
         eprintln!("cz-cap: could not load the {NFC_OVERLAY} overlay for {NFC_SPI}");
         return false;
     }
@@ -569,6 +633,7 @@ pub fn ensure_nfc_spidev() -> bool {
         }
         thread::sleep(Duration::from_millis(50));
     }
+    NFC_OVERLAY_FAILED.store(true, Ordering::Relaxed);
     eprintln!("cz-cap: {NFC_SPI} not usable after loading {NFC_OVERLAY}");
     false
 }
