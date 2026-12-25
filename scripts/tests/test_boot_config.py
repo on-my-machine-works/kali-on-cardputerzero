@@ -1,0 +1,274 @@
+#!/usr/bin/env python3
+"""Tests for fenced config.txt management (cz-board + cz-cap-uart) and cmdline.txt loglevel preservation."""
+
+import os
+import re
+import subprocess
+import tempfile
+import unittest
+from pathlib import Path
+
+REPO_ROOT = Path(__file__).resolve().parents[2]
+CZ_BOARD = REPO_ROOT / "scripts/cz-board"
+CZ_CAP_UART = REPO_ROOT / "scripts/cz-cap-uart"
+BUILD_SH = REPO_ROOT / "build.sh"
+BUILD_OTA = REPO_ROOT / "scripts/build-ota-bundle.sh"
+STOCK_CONFIG = (REPO_ROOT / "overlays/boot/config.txt").read_text(encoding="utf-8")
+
+
+def extract_function(path: Path, name: str) -> str:
+    text = path.read_text(encoding="utf-8")
+    m = re.search(rf"^{name}\(\) \{{\n.*?^\}}\n", text, re.M | re.S)
+    assert m, f"{name} not found in {path}"
+    return m.group(0)
+
+
+class FencedBootConfigTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.root = Path(self.tmp.name)
+        self.boot = self.root / "boot/firmware"
+        self.config = self.boot / "config.txt"
+        self.hw_id = self.root / "proc/cardputerzero_hw_id"
+        self.nodes = self.root / "sys/firmware/devicetree/base/soc/i2c@7e804000"
+        self.sound = self.root / "sys/firmware/devicetree/base/sound"
+        self.driver = self.root / "sys/bus/i2c/drivers/tca8418_keypad"
+        self.calls = self.root / "calls"
+        store = self.root / "usr/share/czctl/board"
+        for p in (
+            self.boot / "overlays",
+            self.hw_id.parent,
+            store,
+            self.nodes / "tca8418@34",
+            self.nodes / "bq27220@55",
+            self.sound,
+            self.driver / "1-0034",
+            self.root / "bin",
+        ):
+            p.mkdir(parents=True, exist_ok=True)
+        for name in ("cz-v3-keys", "cz-v3-board", "cz-v3-headphones"):
+            (store / f"{name}.dtbo").write_text(name, encoding="utf-8")
+        self.config.write_text(STOCK_CONFIG, encoding="utf-8")
+        self.hw_id.write_text("0x06\n", encoding="utf-8")
+        (self.sound / "simple-audio-card,routing").write_text("Headphones\0HPOL\0", encoding="utf-8")
+        (self.nodes / "tca8418@34/linux,keymap1").write_bytes((0x01020046).to_bytes(4, "big"))
+        (self.nodes / "bq27220@55/ti,design-capacity-nanoamp-hours").write_bytes(
+            (1750 * 10**6).to_bytes(8, "big")
+        )
+        self._install_stub("i2cget", '[ -e "$CZ_BOARD_ROOT/amp" ]')
+        self._install_stub("dtoverlay", "exit 0")
+        self._install_stub("alsactl", 'echo "alsactl $*" >> "$CZ_BOARD_ROOT/calls"')
+        self._install_stub(
+            "amixer",
+            'echo "amixer $*" >> "$CZ_BOARD_ROOT/calls"\n'
+            'case "$*" in\n'
+            '  *cget*) cat "$CZ_BOARD_ROOT/level" ;;\n'
+            '  *cset*) echo "  : values=32" > "$CZ_BOARD_ROOT/level" ;;\n'
+            "esac\n",
+        )
+
+    def _install_stub(self, name: str, body: str):
+        p = self.root / "bin" / name
+        p.write_text(f"#!/bin/sh\n{body}\n", encoding="utf-8")
+        p.chmod(0o755)
+
+    def run_board(self, *args: str) -> str:
+        self.calls.write_text("", encoding="utf-8")
+        env = {
+            **os.environ,
+            "PATH": f"{self.root}/bin:/usr/bin:/bin",
+            "CZ_BOARD_ROOT": str(self.root),
+        }
+        res = subprocess.run([str(CZ_BOARD), *args], env=env, capture_output=True, text=True, check=True)
+        return res.stdout
+
+    def run_uart(self, *args: str) -> str:
+        env = {
+            **os.environ,
+            "PATH": f"{self.root}/bin:/usr/bin:/bin",
+            "CZ_CAP_UART_ROOT": str(self.root),
+        }
+        res = subprocess.run([str(CZ_CAP_UART), *args], env=env, capture_output=True, text=True, check=True)
+        return res.stdout
+
+    def split_fence(self) -> tuple[str, list[str], str]:
+        txt = self.config.read_text(encoding="utf-8")
+        m = re.search(
+            r"^(.*?\n)# BEGIN CZ-MANAGED\n(.*?)# END CZ-MANAGED\n(.*)$",
+            txt,
+            re.S,
+        )
+        self.assertIsNotNone(m, f"Missing single CZ-MANAGED fence in:\n{txt}")
+        assert m is not None
+        before, inside, after = m.group(1), m.group(2), m.group(3)
+        self.assertEqual(txt.count("# BEGIN CZ-MANAGED"), 1)
+        self.assertEqual(txt.count("# END CZ-MANAGED"), 1)
+        return before, [ln for ln in inside.splitlines() if ln], after
+
+    def test_fenced_updates_preserve_user_core_freq_min_200_and_custom_overlays(self):
+        customized = STOCK_CONFIG.replace(
+            "arm_freq=1000\n",
+            "arm_freq=1000\ncore_freq_min=200\ndtoverlay=i2c-rtc,ds3231\n",
+        ) + "\n# User tail overlay\ndtoverlay=pps-gpio,gpiopin=18\n"
+        self.config.write_text(customized, encoding="utf-8")
+        self.hw_id.write_text("0x03\n", encoding="utf-8")
+
+        self.run_uart("on")
+        self.run_board("apply")
+        before, inside_on_v3, after = self.split_fence()
+        self.assertIn("core_freq_min=200\n", before)
+        self.assertIn("dtoverlay=i2c-rtc,ds3231\n", before)
+        self.assertIn("dtoverlay=pps-gpio,gpiopin=18\n", after)
+        self.assertIn("enable_uart=1", inside_on_v3)
+        self.assertIn("dtoverlay=cz-v3-keys", inside_on_v3)
+        self.assertIn("dtoverlay=cz-v3-board", inside_on_v3)
+        self.assertNotIn("core_freq_min=150", inside_on_v3)
+
+        self.run_uart("off")
+        before2, inside_off_v3, after2 = self.split_fence()
+        self.assertEqual(before2, before)
+        self.assertEqual(after2, after)
+        self.assertIn("enable_uart=0", inside_off_v3)
+        self.assertIn("dtoverlay=cz-v3-keys", inside_off_v3)
+        self.assertIn("dtoverlay=cz-v3-board", inside_off_v3)
+        self.assertNotIn("core_freq_min=150", inside_off_v3)
+
+        self.run_board("retail")
+        before3, inside_off_retail, after3 = self.split_fence()
+        self.assertEqual(before3, before)
+        self.assertEqual(after3, after)
+        self.assertEqual(inside_off_retail, ["enable_uart=0"])
+
+    def test_legacy_unfenced_config_migrates_stock_lines_and_keeps_custom_core_freq_min(self):
+        legacy_custom = (
+            "arm_freq=1000\n"
+            "core_freq_min=200\n"
+            "dtoverlay=my-custom-spi\n"
+            "[all]\n"
+            "# CardputerZero Cap GNSS/LoRa UART\n"
+            "enable_uart=0\n"
+            "dtoverlay=cardputerzero-v5-overlay\n"
+            "dtoverlay=bq27220_v5\n"
+            "# CardputerZero V0.3 (set by cz-board)\n"
+            "dtoverlay=cz-v3-keys\n"
+            "dtoverlay=cz-v3-board\n"
+        )
+        self.config.write_text(legacy_custom, encoding="utf-8")
+        self.run_uart("on")
+        before, inside, _ = self.split_fence()
+        self.assertIn("core_freq_min=200\n", before)
+        self.assertIn("dtoverlay=my-custom-spi\n", before)
+        self.assertNotIn("enable_uart=", before)
+        self.assertNotIn("cz-v3-", before)
+        self.assertIn("enable_uart=1", inside)
+        self.assertIn("dtoverlay=cz-v3-keys", inside)
+        self.assertIn("dtoverlay=cz-v3-board", inside)
+
+        legacy_stock = (
+            "arm_freq=1000\n"
+            "core_freq_min=150\n"
+            "[all]\n"
+            "enable_uart=0\n"
+            "dtoverlay=cardputerzero-v5-overlay\n"
+            "dtoverlay=bq27220_v5\n"
+        )
+        self.config.write_text(legacy_stock, encoding="utf-8")
+        self.hw_id.write_text("0x03\n", encoding="utf-8")
+        self.run_board("apply")
+        before_s, inside_s, _ = self.split_fence()
+        self.assertNotIn("core_freq_min=150", before_s)
+        self.assertNotIn("enable_uart=0", before_s)
+        self.assertIn("enable_uart=0", inside_s)
+        self.assertIn("core_freq_min=150", inside_s)
+        self.assertIn("dtoverlay=cz-v3-keys", inside_s)
+
+    def test_headphone_init_stamp_runs_once_and_preserves_intentional_mute(self):
+        self.hw_id.write_text("0x03\n", encoding="utf-8")
+        (self.root / "amp").touch()
+        self.run_board("apply")
+
+        (self.sound / "simple-audio-card,routing").write_text("TPA6130A2 LEFTIN\0HPOL\0", encoding="utf-8")
+        (self.nodes / "tca8418@34/linux,keymap1").write_bytes((0x01020048).to_bytes(4, "big"))
+        (self.nodes / "bq27220@55/ti,design-capacity-nanoamp-hours").write_bytes(
+            (1200 * 10**6).to_bytes(8, "big")
+        )
+        (self.root / "level").write_text("  : values=0\n", encoding="utf-8")
+
+        self.run_board("apply")
+        self.assertEqual((self.root / "level").read_text(encoding="utf-8").strip(), ": values=32")
+        self.assertTrue((self.root / "var/lib/cz-board/headphone-init").is_file())
+
+        (self.root / "level").write_text("  : values=0\n", encoding="utf-8")
+        self.run_board("apply")
+        self.assertEqual((self.root / "level").read_text(encoding="utf-8").strip(), ": values=0")
+        self.assertNotIn("cset", self.calls.read_text(encoding="utf-8"))
+
+    def test_comment_preserving_etc_default_writers(self):
+        board_state = self.root / "etc/default/cz-board"
+        uart_state = self.root / "etc/default/cz-cap-uart"
+        board_state.parent.mkdir(parents=True, exist_ok=True)
+        board_state.write_text(
+            "# Custom operator note for board config\n"
+            "EXTRA_BOARD_VAR=keep_me\n"
+            "BOARD_MODE=auto\n",
+            encoding="utf-8",
+        )
+        uart_state.write_text(
+            "# Custom operator note for LoRa Cap\n"
+            "CAP_UART_MODE=off\n"
+            "CAP_BAUD_HINT=115200\n",
+            encoding="utf-8",
+        )
+
+        self.run_board("v3")
+        self.assertEqual(
+            board_state.read_text(encoding="utf-8"),
+            "# Custom operator note for board config\n"
+            "EXTRA_BOARD_VAR=keep_me\n"
+            "BOARD_MODE=v3\n",
+        )
+
+        self.run_uart("on")
+        self.assertEqual(
+            uart_state.read_text(encoding="utf-8"),
+            "# Custom operator note for LoRa Cap\n"
+            "CAP_UART_MODE=on\n"
+            "CAP_BAUD_HINT=115200\n",
+        )
+
+
+class CmdlineTokenPatchTests(unittest.TestCase):
+    def _run_patcher(self, fn_src: str, fn_name: str, initial: str) -> str:
+        with tempfile.TemporaryDirectory() as td:
+            cmd_path = Path(td) / "cmdline.txt"
+            cmd_path.write_text(initial, encoding="utf-8")
+            subprocess.run(
+                ["bash", "-c", f"set -euo pipefail\n{fn_src}\n{fn_name} \"{cmd_path}\"\n"],
+                check=True,
+            )
+            return cmd_path.read_text(encoding="utf-8").strip()
+
+    def test_preserves_custom_loglevel_and_debug_in_build_and_ota(self):
+        patchers = [
+            (extract_function(BUILD_SH, "patch_cmdline_tokens"), "patch_cmdline_tokens"),
+            (extract_function(BUILD_OTA, "patch_ota_cmdline"), "patch_ota_cmdline"),
+        ]
+        for fn_src, fn_name in patchers:
+            with self.subTest(patcher=fn_name):
+                out7 = self._run_patcher(fn_src, fn_name, "console=tty1 loglevel=7\n")
+                self.assertIn("loglevel=7", out7.split())
+                self.assertNotIn("loglevel=3", out7.split())
+                self.assertIn("logo.nologo", out7.split())
+                self.assertIn("vt.global_cursor_default=0", out7.split())
+
+                out_dbg = self._run_patcher(fn_src, fn_name, "console=tty1 debug\n")
+                self.assertIn("debug", out_dbg.split())
+                self.assertNotIn("loglevel=3", out_dbg.split())
+
+                out_def = self._run_patcher(fn_src, fn_name, "console=tty1 quiet mydebug=1\n")
+                self.assertIn("loglevel=3", out_def.split())
+
+
+if __name__ == "__main__":
+    unittest.main()

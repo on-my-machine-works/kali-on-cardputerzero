@@ -138,8 +138,8 @@ class CzBoardTests(unittest.TestCase):
         return done.stdout + done.stderr
 
     def expected(self, *lines, base=CONFIG):
-        gauge = "\ndtoverlay=bq27220_v5\n"
-        return base.replace(gauge, gauge + "".join(lines))
+        end_fence = "# END CZ-MANAGED\n"
+        return base.replace(end_fence, "".join(lines) + end_fence)
 
     def assert_status(self, **rows):
         shown = dict(re.findall(r"(?m)^([\w ]+?) +: (.*)$", self.run_tool("status")))

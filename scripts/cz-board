@@ -18,6 +18,7 @@ set -euo pipefail
 ROOT="${CZ_BOARD_ROOT:-}"
 STATE="$ROOT/etc/default/cz-board"
 SOUND_RESET="$ROOT/var/lib/cz-board/sound-reset"
+HEADPHONE_INIT="$ROOT/var/lib/cz-board/headphone-init"
 BOOT="$ROOT/boot/firmware"
 OVERLAYS="$ROOT/usr/share/czctl/board"
 I2C_NODE="$ROOT/sys/firmware/devicetree/base/soc/i2c@7e804000"
@@ -25,6 +26,8 @@ SOUND_NODE="$ROOT/sys/firmware/devicetree/base/sound"
 KEYPAD=1-0034
 KEYPAD_DRIVER="$ROOT/sys/bus/i2c/drivers/tca8418_keypad"
 NOTE="# CardputerZero V0.3 (set by cz-board)"
+BEGIN_FENCE="# BEGIN CZ-MANAGED"
+END_FENCE="# END CZ-MANAGED"
 CARD=ES8389Audio
 
 die() { echo "cz-board: $*" >&2; exit 1; }
@@ -117,30 +120,103 @@ configured_overlays() {
     awk -F= '{ sub(/\r$/, "") } /^dtoverlay=cz-v3-(keys|board|headphones)$/ { printf "%s%s", sep, $2; sep = " " }' "$1"
 }
 
+has_managed_fence() {
+    grep -qsE $'^# BEGIN CZ-MANAGED\r?$' "$1" && grep -qsE $'^# END CZ-MANAGED\r?$' "$1"
+}
+
 # M5Stack's own V0.3 overlays send key codes that no app here knows, so the retail ones replace them.
 write_config() {
     local file="$1" want="$2" tmp
     tmp="$(dirname "$file")/.cz-board.tmp"
-    if ! awk -v want="$want" -v note="$NOTE" '
-        { sub(/\r$/, "") }
-        $0 == note || /^dtoverlay=cz-v3-(keys|board|headphones)$/ { next }
-        want != "" {
-            sub(/^dtoverlay=cardputerzero-v3-overlay$/, "dtoverlay=cardputerzero-v5-overlay")
-            sub(/^dtoverlay=bq27220_v3$/, "dtoverlay=bq27220_v5")
-        }
-        { line[++n] = $0 }
-        /^dtoverlay=(cardputerzero-v5-overlay|bq27220_v5)$/ { at = n }
-        END {
-            if (want != "" && !at) exit 1
-            for (i = 1; i <= n; i++) {
-                print line[i]
-                if (want != "" && i == at) {
-                    print note
-                    count = split(want, name, " ")
-                    for (k = 1; k <= count; k++) print "dtoverlay=" name[k]
-                }
-            }
-        }' "$file" > "$tmp"; then
+    if ! python3 - "$file" "$tmp" "$want" "$NOTE" "$BEGIN_FENCE" "$END_FENCE" <<'PY'
+import re
+import sys
+
+src_path, dst_path, want_str, note, begin_fence, end_fence = sys.argv[1:7]
+want = [w for w in want_str.split() if w]
+
+with open(src_path, "r", encoding="utf-8", errors="surrogateescape") as f:
+    raw_lines = [ln.rstrip("\r\n") for ln in f]
+
+v3_ovl_re = re.compile(r"^dtoverlay=cz-v3-(keys|board|headphones)$")
+base_ovl_re = re.compile(r"^dtoverlay=(cardputerzero-v5-overlay|bq27220_v5)$")
+legacy_uart_re = re.compile(r"^enable_uart=(0|1)$")
+legacy_uart_note_re = re.compile(r"^# CardputerZero Cap( GNSS/LoRa)? UART\b")
+
+has_fence = (begin_fence in raw_lines and end_fence in raw_lines)
+
+out_lines = []
+fence_other = []
+in_fence = False
+has_base_ovl = False
+legacy_uart = None
+legacy_core150 = False
+
+for ln in raw_lines:
+    if has_fence:
+        if ln == begin_fence and not in_fence:
+            in_fence = True
+            out_lines.append(ln)
+            continue
+        if ln == end_fence and in_fence:
+            for kept in fence_other:
+                out_lines.append(kept)
+            if want:
+                out_lines.append(note)
+                for name in want:
+                    out_lines.append(f"dtoverlay={name}")
+            out_lines.append(ln)
+            in_fence = False
+            continue
+        if in_fence:
+            if ln == note or v3_ovl_re.match(ln):
+                continue
+            fence_other.append(ln)
+            continue
+
+    if not has_fence:
+        if ln == note or v3_ovl_re.match(ln) or legacy_uart_note_re.match(ln):
+            continue
+        if legacy_uart_re.match(ln):
+            legacy_uart = ln
+            continue
+        if ln == "core_freq_min=150":
+            legacy_core150 = True
+            continue
+
+    if want:
+        if ln == "dtoverlay=cardputerzero-v3-overlay":
+            ln = "dtoverlay=cardputerzero-v5-overlay"
+        elif ln == "dtoverlay=bq27220_v3":
+            ln = "dtoverlay=bq27220_v5"
+    if base_ovl_re.match(ln):
+        has_base_ovl = True
+    out_lines.append(ln)
+
+if want and not has_base_ovl:
+    sys.exit(1)
+
+if not has_fence:
+    while out_lines and out_lines[-1] == "":
+        out_lines.pop()
+    if out_lines:
+        out_lines.append("")
+    out_lines.append(begin_fence)
+    if legacy_uart is not None:
+        out_lines.append(legacy_uart)
+    if legacy_core150 and legacy_uart != "enable_uart=1":
+        out_lines.append("core_freq_min=150")
+    if want:
+        out_lines.append(note)
+        for name in want:
+            out_lines.append(f"dtoverlay={name}")
+    out_lines.append(end_fence)
+
+with open(dst_path, "w", encoding="utf-8", errors="surrogateescape") as out:
+    for ln in out_lines:
+        out.write(ln + "\n")
+PY
+    then
         rm -f "$tmp"
         die "$file does not load cardputerzero-v5-overlay. Nothing changed."
     fi
@@ -218,9 +294,14 @@ reset_sound() {
 
 # The amplifier starts at -59.5 dB, which is silent. 32 (-11.5 dB) is the level that M5Stack used.
 set_headphone_level() {
-    local control="name=TPA6130A2 Headphone Playback Volume"
-    amixer -c "$CARD" cget "$control" 2>/dev/null | grep -q ': values=0$' || return 0
-    amixer -q -c "$CARD" cset "$control" 32 >/dev/null 2>&1 && alsactl store "$CARD" >/dev/null 2>&1
+    local control="name=TPA6130A2 Headphone Playback Volume" out
+    out="$(amixer -c "$CARD" cget "$control" 2>/dev/null)" || return 1
+    if grep -q ': values=0$' <<<"$out"; then
+        amixer -q -c "$CARD" cset "$control" 32 >/dev/null 2>&1 &&
+            alsactl store "$CARD" >/dev/null 2>&1 || return 1
+    fi
+    install -d -m 755 "$(dirname "$HEADPHONE_INIT")" &&
+        : > "$HEADPHONE_INIT"
 }
 
 apply() {
@@ -242,7 +323,9 @@ apply() {
     fi
     [[ -z "$want" ]] || copy_overlays "$want"
     for file in "${files[@]}"; do
-        [[ "$(configured_overlays "$file")" == "$want" ]] && continue
+        if [[ "$(configured_overlays "$file")" == "$want" ]] && has_managed_fence "$file"; then
+            continue
+        fi
         write_config "$file" "$want"
         changed=1
     done
@@ -252,7 +335,11 @@ apply() {
     elif [[ ! -e "$SOUND_RESET" && " $(overlays_in_use) " == *" cz-v3-board "* ]]; then
         reset_sound || true
     fi
-    [[ "$want" == *cz-v3-headphones* ]] && { set_headphone_level || true; }
+    if [[ "$want" != *cz-v3-headphones* ]]; then
+        if [[ -e "$HEADPHONE_INIT" ]]; then rm -f "$HEADPHONE_INIT"; fi
+    elif [[ ! -e "$HEADPHONE_INIT" && " $(overlays_in_use) " == *" cz-v3-headphones "* ]]; then
+        set_headphone_level || true
+    fi
     (( changed )) || return 0
     if [[ -n "$want" ]]; then
         echo "The V0.3 settings are on (${want// /, })."
@@ -264,9 +351,34 @@ apply() {
     fi
 }
 
+update_state_kv() {
+    local file="$1" key="$2" val="$3" header="$4"
+    install -d -m 755 "$(dirname "$file")"
+    if [[ ! -f "$file" ]]; then
+        printf '%s\n%s=%s\n' "$header" "$key" "$val" > "$file"
+        return 0
+    fi
+    local tmp
+    tmp="$(dirname "$file")/.$(basename "$file").tmp.$$"
+    awk -v k="$key" -v v="$val" '
+        $0 ~ "^[[:space:]]*" k "=" {
+            if (!done) {
+                print k "=" v
+                done = 1
+            }
+            next
+        }
+        { print }
+        END {
+            if (!done) print k "=" v
+        }
+    ' "$file" > "$tmp"
+    chmod 0644 "$tmp"
+    mv -f "$tmp" "$file"
+}
+
 set_mode() {
-    install -d -m 755 "$(dirname "$STATE")"
-    printf '# CardputerZero board settings: auto | v3 | retail (see cz-board)\nBOARD_MODE=%s\n' "$1" > "$STATE"
+    update_state_kv "$STATE" "BOARD_MODE" "$1" "# CardputerZero board settings: auto | v3 | retail (see cz-board)"
     apply
     show_status
 }

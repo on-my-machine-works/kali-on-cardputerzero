@@ -973,18 +973,33 @@ for _bcfg in /boot/firmware/config.txt /boot/firmware/config.kali.txt /boot/firm
         fi
     done
 done
+if [[ -x /usr/bin/cz-cap-uart && -f /boot/firmware/config.txt && -w /boot/firmware/config.txt ]]; then
+    if grep -q '^CAP_UART_MODE=.*on' /etc/default/cz-cap-uart 2>/dev/null; then
+        /usr/bin/cz-cap-uart on >/dev/null 2>&1 || true
+    else
+        /usr/bin/cz-cap-uart off >/dev/null 2>&1 || true
+    fi
+fi
 [[ -x /usr/bin/cz-board ]] && { /usr/bin/cz-board apply || true; }
-if [[ -f "$_kali_boot/cmdline.txt" && -w "$_kali_boot/cmdline.txt" ]]; then
-    _cmd_line="$(tr -d '\r\n' < "$_kali_boot/cmdline.txt")"
-    _cmd_changed=0
-    for _ctok in "loglevel=3" "logo.nologo" "vt.global_cursor_default=0"; do
-        if [[ " $_cmd_line " != *" $_ctok "* ]]; then
-            _cmd_line="$_cmd_line $_ctok"
-            _cmd_changed=1
+patch_ota_cmdline() {
+    local cmd_file="$1"
+    [[ -f "$cmd_file" && -w "$cmd_file" ]] || return 0
+    local line changed=0 tok
+    line="$(tr -d '\r\n' < "$cmd_file")"
+    if [[ ! " $line " =~ [[:space:]](loglevel=[^[:space:]]+|debug)[[:space:]] ]]; then
+        line="${line:+$line }loglevel=3"
+        changed=1
+    fi
+    for tok in "logo.nologo" "vt.global_cursor_default=0"; do
+        if [[ " $line " != *" $tok "* ]]; then
+            line="${line:+$line }$tok"
+            changed=1
         fi
     done
-    (( _cmd_changed )) && printf '%s\n' "$_cmd_line" > "$_kali_boot/cmdline.txt"
-fi
+    (( changed )) && printf '%s\n' "$line" > "$cmd_file"
+    return 0
+}
+patch_ota_cmdline "$_kali_boot/cmdline.txt"
 if [[ -f "$_kali_boot/kernel8.img" ]] && command -v gzip >/dev/null 2>&1 && gzip -t "$_kali_boot/kernel8.img" 2>/dev/null; then
     if gzip -dc "$_kali_boot/kernel8.img" > "$_kali_boot/kernel8.img.raw" 2>/dev/null && [[ -s "$_kali_boot/kernel8.img.raw" ]]; then
         mv -f "$_kali_boot/kernel8.img.raw" "$_kali_boot/kernel8.img"

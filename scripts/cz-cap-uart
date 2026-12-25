@@ -15,39 +15,158 @@
 
 set -euo pipefail
 
-CONF_STATE="/etc/default/cz-cap-uart"
-BOOT_CFG="/boot/firmware/config.txt"
-[[ -f "$BOOT_CFG" ]] || BOOT_CFG="/boot/config.txt"
+ROOT="${CZ_CAP_UART_ROOT:-}"
+CONF_STATE="$ROOT/etc/default/cz-cap-uart"
+BOOT_CFG="$ROOT/boot/firmware/config.txt"
+[[ -f "$BOOT_CFG" ]] || BOOT_CFG="$ROOT/boot/config.txt"
+DEV_TTYS0="$ROOT/dev/ttyS0"
+BEGIN_FENCE="# BEGIN CZ-MANAGED"
+END_FENCE="# END CZ-MANAGED"
 
 require_root() {
-    if [[ $EUID -ne 0 ]]; then
+    if [[ -z "$ROOT" && $EUID -ne 0 ]]; then
         exec sudo "$0" "$@"
     fi
 }
 
 is_configured_on() {
-    if [[ -f "$BOOT_CFG" ]] && grep -qx 'enable_uart=1' "$BOOT_CFG" 2>/dev/null; then
+    if [[ -f "$BOOT_CFG" ]] && grep -qxE $'enable_uart=1\r?' "$BOOT_CFG" 2>/dev/null; then
         return 0
     fi
     return 1
 }
 
-set_mode_on() {
-    install -d -m 755 /etc/default
-    cat > "$CONF_STATE" <<'EOF'
-# CardputerZero 14-pin Cap UART (/dev/ttyS0 for LoRa/GNSS GPS): on | off
-CAP_UART_MODE=on
-EOF
-    if [[ -f "$BOOT_CFG" && -w "$BOOT_CFG" ]]; then
-        sed -i '/^core_freq_min=/d' "$BOOT_CFG"
-        if grep -q '^enable_uart=' "$BOOT_CFG"; then
-            sed -i 's/^enable_uart=.*/enable_uart=1/' "$BOOT_CFG"
-        else
-            printf '\nenable_uart=1\n' >> "$BOOT_CFG"
-        fi
-        sync
+update_state_kv() {
+    local file="$1" key="$2" val="$3" header="$4"
+    install -d -m 755 "$(dirname "$file")"
+    if [[ ! -f "$file" ]]; then
+        printf '%s\n%s=%s\n' "$header" "$key" "$val" > "$file"
+        return 0
     fi
-    if [[ -c /dev/ttyS0 ]]; then
+    local tmp
+    tmp="$(dirname "$file")/.$(basename "$file").tmp.$$"
+    awk -v k="$key" -v v="$val" '
+        $0 ~ "^[[:space:]]*" k "=" {
+            if (!done) {
+                print k "=" v
+                done = 1
+            }
+            next
+        }
+        { print }
+        END {
+            if (!done) print k "=" v
+        }
+    ' "$file" > "$tmp"
+    chmod 0644 "$tmp"
+    mv -f "$tmp" "$file"
+}
+
+write_uart_config() {
+    local file="$1" mode="$2"
+    [[ -f "$file" && -w "$file" ]] || return 0
+    local tmp
+    tmp="$(dirname "$file")/.cz-cap-uart.tmp.$$"
+    python3 - "$file" "$tmp" "$mode" "$BEGIN_FENCE" "$END_FENCE" <<'PY'
+import re
+import sys
+
+src_path, dst_path, mode, begin_fence, end_fence = sys.argv[1:6]
+with open(src_path, "r", encoding="utf-8", errors="surrogateescape") as f:
+    raw_lines = [ln.rstrip("\r\n") for ln in f]
+
+has_fence = (begin_fence in raw_lines and end_fence in raw_lines)
+uart_re = re.compile(r"^enable_uart=")
+core_re = re.compile(r"^core_freq_min=")
+uart_note_re = re.compile(r"^# CardputerZero Cap( GNSS/LoRa)? UART\b")
+board_note = "# CardputerZero V0.3 (set by cz-board)"
+board_ovl_re = re.compile(r"^dtoverlay=cz-v3-(keys|board|headphones)$")
+
+has_unfenced_core = False
+in_fence = False
+for ln in raw_lines:
+    if has_fence:
+        if ln == begin_fence and not in_fence:
+            in_fence = True
+            continue
+        if ln == end_fence and in_fence:
+            in_fence = False
+            continue
+        if in_fence:
+            continue
+        if core_re.match(ln):
+            has_unfenced_core = True
+    else:
+        if core_re.match(ln) and ln != "core_freq_min=150":
+            has_unfenced_core = True
+
+def managed_uart_lines():
+    if mode == "on":
+        return ["enable_uart=1"]
+    res = ["enable_uart=0"]
+    if not has_unfenced_core:
+        res.append("core_freq_min=150")
+    return res
+
+out_lines = []
+fence_preserved = []
+migrated_board = []
+in_fence = False
+
+for ln in raw_lines:
+    if has_fence:
+        if ln == begin_fence and not in_fence:
+            in_fence = True
+            out_lines.append(ln)
+            continue
+        if ln == end_fence and in_fence:
+            for uln in managed_uart_lines():
+                out_lines.append(uln)
+            for pln in fence_preserved:
+                out_lines.append(pln)
+            out_lines.append(ln)
+            in_fence = False
+            continue
+        if in_fence:
+            if uart_re.match(ln) or core_re.match(ln) or uart_note_re.match(ln):
+                continue
+            fence_preserved.append(ln)
+            continue
+        out_lines.append(ln)
+    else:
+        if re.match(r"^enable_uart=(0|1)$", ln) or ln == "core_freq_min=150" or uart_note_re.match(ln):
+            continue
+        if ln == board_note or board_ovl_re.match(ln):
+            migrated_board.append(ln)
+            continue
+        out_lines.append(ln)
+
+if not has_fence:
+    while out_lines and out_lines[-1] == "":
+        out_lines.pop()
+    if out_lines:
+        out_lines.append("")
+    out_lines.append(begin_fence)
+    for uln in managed_uart_lines():
+        out_lines.append(uln)
+    for bln in migrated_board:
+        out_lines.append(bln)
+    out_lines.append(end_fence)
+
+with open(dst_path, "w", encoding="utf-8", errors="surrogateescape") as out:
+    for ln in out_lines:
+        out.write(ln + "\n")
+PY
+    chmod 0644 "$tmp"
+    sync "$tmp" 2>/dev/null || true
+    mv -f "$tmp" "$file"
+    sync "$(dirname "$file")" 2>/dev/null || true
+}
+
+set_mode_on() {
+    update_state_kv "$CONF_STATE" "CAP_UART_MODE" "on" "# CardputerZero 14-pin Cap UART (/dev/ttyS0 for LoRa/GNSS GPS): on | off"
+    write_uart_config "$BOOT_CFG" "on"
+    if [[ -c "$DEV_TTYS0" ]]; then
         echo "14P Cap UART (/dev/ttyS0): ON (active)"
     else
         echo "14P Cap UART (/dev/ttyS0): ON (reboot required to activate /dev/ttyS0)"
@@ -55,27 +174,9 @@ EOF
 }
 
 set_mode_off() {
-    install -d -m 755 /etc/default
-    cat > "$CONF_STATE" <<'EOF'
-# CardputerZero 14-pin Cap UART (/dev/ttyS0): on | off
-CAP_UART_MODE=off
-EOF
-    if [[ -f "$BOOT_CFG" && -w "$BOOT_CFG" ]]; then
-        if grep -q '^enable_uart=' "$BOOT_CFG"; then
-            sed -i 's/^enable_uart=.*/enable_uart=0/' "$BOOT_CFG"
-        else
-            printf '\nenable_uart=0\n' >> "$BOOT_CFG"
-        fi
-        if ! grep -q '^core_freq_min=' "$BOOT_CFG"; then
-            if grep -q '^arm_freq=' "$BOOT_CFG"; then
-                sed -i '/^arm_freq=/a core_freq_min=150' "$BOOT_CFG"
-            else
-                printf 'core_freq_min=150\n' >> "$BOOT_CFG"
-            fi
-        fi
-        sync
-    fi
-    if [[ ! -c /dev/ttyS0 ]]; then
+    update_state_kv "$CONF_STATE" "CAP_UART_MODE" "off" "# CardputerZero 14-pin Cap UART (/dev/ttyS0 for LoRa/GNSS GPS): on | off"
+    write_uart_config "$BOOT_CFG" "off"
+    if [[ ! -c "$DEV_TTYS0" ]]; then
         echo "14P Cap UART (/dev/ttyS0): OFF (150 MHz idle / 400 MHz turbo VPU active)"
     else
         echo "14P Cap UART (/dev/ttyS0): OFF (reboot required to release /dev/ttyS0)"
@@ -104,7 +205,7 @@ case "$cmd" in
         cfg="off"
         is_configured_on && cfg="on"
         live="absent"
-        [[ -c /dev/ttyS0 ]] && live="present"
+        [[ -c "$DEV_TTYS0" ]] && live="present"
         echo "Configured (config.txt) : ${cfg^^}"
         echo "Live /dev/ttyS0 node    : ${live}"
         if [[ "$cfg" == "on" && "$live" == "absent" ]] || [[ "$cfg" == "off" && "$live" == "present" ]]; then
