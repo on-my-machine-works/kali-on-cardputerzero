@@ -1654,6 +1654,18 @@ EOF
 deb https://http.kali.org/kali kali-rolling main contrib non-free non-free-firmware
 EOF
 
+    # Fresh images already include these migrations.
+    install -d -m 755 "$MNT_ROOT/var/lib/cz-ota/migrations"
+    for _mig in \
+        v014-conffile-rescue \
+        purge-mousepad-bloat \
+        apt-sources-https \
+        bt-deviceid-off \
+        retire-legacy-user-apps \
+        shell-integration-rc; do
+        printf '1\n' > "$MNT_ROOT/var/lib/cz-ota/migrations/${_mig}.done"
+    done
+
     # Restore critical directory permissions defensively
     chmod 755 "$MNT_ROOT" "$MNT_ROOT/usr" "$MNT_ROOT/usr/bin" "$MNT_ROOT/usr/sbin" \
               "$MNT_ROOT/usr/lib" "$MNT_ROOT/etc" "$MNT_ROOT/var" "$MNT_ROOT/var/lib" \

@@ -52,13 +52,42 @@ ensure_kernel_holds() {
     fi
 }
 
-disable_heavy_boot_daemons() {
+PRE_ENABLED_HEAVY_SERVICES=()
+
+is_service_enabled() {
+    local st
+    st="$(systemctl is-enabled "$1" 2>/dev/null || true)"
+    [[ "$st" == "enabled" || "$st" == "enabled-runtime" ]]
+}
+
+snapshot_enabled_heavy_daemons() {
+    PRE_ENABLED_HEAVY_SERVICES=()
     local svc
     for svc in "${HEAVY_BOOT_SERVICES[@]}"; do
-        if systemctl list-unit-files "$svc" >/dev/null 2>&1; then
+        if is_service_enabled "$svc"; then
+            PRE_ENABLED_HEAVY_SERVICES+=("$svc")
+        fi
+    done
+}
+
+disable_newly_enabled_heavy_daemons() {
+    local svc pre already
+    for svc in "${HEAVY_BOOT_SERVICES[@]}"; do
+        already=0
+        for pre in "${PRE_ENABLED_HEAVY_SERVICES[@]}"; do
+            if [[ "$pre" == "$svc" ]]; then
+                already=1
+                break
+            fi
+        done
+        if (( ! already )) && is_service_enabled "$svc"; then
             sudo systemctl disable --now "$svc" >/dev/null 2>&1 || true
         fi
     done
+}
+
+disable_heavy_boot_daemons() {
+    disable_newly_enabled_heavy_daemons
 }
 
 resolve_preset() {
@@ -110,6 +139,8 @@ install_packages() {
     echo "[*] Updating APT package lists..."
     sudo apt-get update
 
+    snapshot_enabled_heavy_daemons
+
     echo "[*] Installing: ${pkgs[*]}"
     sudo DEBIAN_FRONTEND=noninteractive apt-get install -y \
         -o Dpkg::Options::="--force-confdef" \
@@ -117,7 +148,7 @@ install_packages() {
         "${pkgs[@]}"
     local rc=$?
 
-    disable_heavy_boot_daemons
+    disable_newly_enabled_heavy_daemons
     sudo apt-get clean
     if (( rc == 0 )); then
         echo "[+] Done! Free SD space: $(free_human)"
@@ -130,13 +161,14 @@ install_packages() {
 run_upgrade() {
     echo "[*] Preserving CM0 kernel/firmware holds..."
     ensure_kernel_holds
+    snapshot_enabled_heavy_daemons
     sudo apt-get update && \
     sudo DEBIAN_FRONTEND=noninteractive apt-get full-upgrade -y \
         -o Dpkg::Options::="--force-confdef" \
         -o Dpkg::Options::="--force-confold" && \
     sudo apt-get autoremove -y && \
     sudo apt-get clean
-    disable_heavy_boot_daemons
+    disable_newly_enabled_heavy_daemons
     echo "[+] Upgrade complete (Free: $(free_human))"
 }
 

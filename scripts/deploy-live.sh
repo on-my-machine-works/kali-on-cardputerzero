@@ -243,6 +243,17 @@ cp -a "$REPO_ROOT/scripts/rpicam.wrapper" "$TMP_BUNDLE/camera-debs/rpicam.wrappe
 cat > "$TMP_BUNDLE/_deploy_helpers.sh" <<'HELPERS'
 #!/usr/bin/env bash
 
+deploy_migration_needed() {
+    local root="${CZ_DEPLOY_ROOT:-}"
+    [[ "${RESET_CONFIGS:-0}" == "1" || ! -f "$root/var/lib/cz-ota/migrations/$1.done" ]]
+}
+
+mark_deploy_migration_done() {
+    local root="${CZ_DEPLOY_ROOT:-}"
+    install -d -m 755 "$root/var/lib/cz-ota/migrations"
+    printf '1\n' > "$root/var/lib/cz-ota/migrations/$1.done"
+}
+
 deploy_conffile() {
     local src="$1" rel="$2" mode="${3:-0644}"
     python3 - "$src" "$rel" "$mode" "${RESET_CONFIGS:-0}" "${CZ_DEPLOY_ROOT:-/}" <<'PY'
@@ -750,15 +761,18 @@ install -d -m 755 -o 0 -g 0 /usr/lib/cz-unleashed /usr/share/doc/cz-unleashed
 install -m 755 usr/lib/cz-unleashed/panel /usr/lib/cz-unleashed/panel
 install -m 755 usr/lib/cz-unleashed/qemu-system-arm /usr/lib/cz-unleashed/qemu-system-arm
 install -m 644 usr/share/doc/cz-unleashed/* /usr/share/doc/cz-unleashed/
-rm -rf /home/kali/Apps/System/unleashed.fap.sh /home/kali/Apps/System/.cz-unleashed /etc/systemd/system/czctl.service.d/pixman.conf
-if [[ -f /etc/bluetooth/main.conf ]]; then
-    if grep -qE '^#?[[:space:]]*DeviceID[[:space:]]*=' /etc/bluetooth/main.conf; then
-        sed -i -E 's/^#?[[:space:]]*DeviceID[[:space:]]*=.*/DeviceID = false/' /etc/bluetooth/main.conf
-    elif grep -q '^\[General\]' /etc/bluetooth/main.conf; then
-        sed -i '/^\[General\]/a DeviceID = false' /etc/bluetooth/main.conf
-    else
-        printf '\n[General]\nDeviceID = false\n' >> /etc/bluetooth/main.conf
+rm -rf /etc/systemd/system/czctl.service.d/pixman.conf
+if deploy_migration_needed bt-deviceid-off; then
+    if [[ -f /etc/bluetooth/main.conf ]]; then
+        if grep -qE '^#?[[:space:]]*DeviceID[[:space:]]*=' /etc/bluetooth/main.conf; then
+            sed -i -E 's/^#?[[:space:]]*DeviceID[[:space:]]*=.*/DeviceID = false/' /etc/bluetooth/main.conf
+        elif grep -q '^\[General\]' /etc/bluetooth/main.conf; then
+            sed -i '/^\[General\]/a DeviceID = false' /etc/bluetooth/main.conf
+        else
+            printf '\n[General]\nDeviceID = false\n' >> /etc/bluetooth/main.conf
+        fi
     fi
+    mark_deploy_migration_done bt-deviceid-off
 fi
 
 for f in usr/local/bin/*; do
@@ -828,24 +842,27 @@ cp -a usr/share/czctl/apps/. /usr/share/czctl/apps/
 chown -R 0:0 /usr/share/czctl
 chmod -R go-w /usr/share/czctl
 find /usr/share/czctl/apps -type f \( -name '*.fap.sh' -o -name '*.AppImage' \) -exec chmod 0755 {} +
-if [[ -f /home/kali/Apps/boot-stock-os.fap.sh ]]; then
-    mkdir -p -m 755 /home/kali/Apps/System
-    mv -f /home/kali/Apps/boot-stock-os.fap.sh /home/kali/Apps/System/boot-stock-os.fap.sh
-    sed -i '/^# folder = /d' /home/kali/Apps/System/boot-stock-os.fap.sh 2>/dev/null || true
-    chown -R kali:kali /home/kali/Apps/System 2>/dev/null || true
+rm -rf /etc/systemd/system/czctl.service.d/pixman.conf /etc/sudoers.d/cz-jack
+if deploy_migration_needed retire-legacy-user-apps; then
+    if [[ -f /home/kali/Apps/boot-stock-os.fap.sh ]]; then
+        mkdir -p -m 755 /home/kali/Apps/System
+        mv -f /home/kali/Apps/boot-stock-os.fap.sh /home/kali/Apps/System/boot-stock-os.fap.sh
+        sed -i '/^# folder = /d' /home/kali/Apps/System/boot-stock-os.fap.sh 2>/dev/null || true
+        chown -R kali:kali /home/kali/Apps/System 2>/dev/null || true
+    fi
+    rm -rf /home/kali/Apps/System/unleashed.fap.sh /home/kali/Apps/System/.cz-unleashed \
+           /home/kali/Apps/Network/cz-lookglass-aarch64.fap.AppImage \
+           /home/kali/Apps/Network/cz-jack-aarch64.fap.AppImage \
+           /home/kali/Apps/Network/cz-netmap-aarch64.fap.AppImage \
+           /home/kali/Apps/Network/cz-pktlens-aarch64.fap.AppImage \
+           /home/kali/Apps/Tools/cz-spiflash-aarch64.fap.AppImage \
+           /home/kali/Apps/Tools/cz-probe-aarch64.fap.AppImage \
+           /home/kali/Apps/Wireless/cz-radio-aarch64.fap.AppImage \
+           /home/kali/Apps/SDR/cz-radio-aarch64.fap.AppImage
+    rmdir /home/kali/Apps/Network /home/kali/Apps/Tools /home/kali/Apps/Wireless /home/kali/Apps/SDR 2>/dev/null || true
+    [[ -d /home/kali/Apps/System ]] && chmod 0755 /home/kali/Apps/System || true
+    mark_deploy_migration_done retire-legacy-user-apps
 fi
-rm -rf /home/kali/Apps/System/unleashed.fap.sh /home/kali/Apps/System/.cz-unleashed \
-       /etc/systemd/system/czctl.service.d/pixman.conf /etc/sudoers.d/cz-jack \
-       /home/kali/Apps/Network/cz-lookglass-aarch64.fap.AppImage \
-       /home/kali/Apps/Network/cz-jack-aarch64.fap.AppImage \
-       /home/kali/Apps/Network/cz-netmap-aarch64.fap.AppImage \
-       /home/kali/Apps/Network/cz-pktlens-aarch64.fap.AppImage \
-       /home/kali/Apps/Tools/cz-spiflash-aarch64.fap.AppImage \
-       /home/kali/Apps/Tools/cz-probe-aarch64.fap.AppImage \
-       /home/kali/Apps/Wireless/cz-radio-aarch64.fap.AppImage \
-       /home/kali/Apps/SDR/cz-radio-aarch64.fap.AppImage
-rmdir /home/kali/Apps/Network /home/kali/Apps/Tools /home/kali/Apps/Wireless /home/kali/Apps/SDR 2>/dev/null || true
-[[ -d /home/kali/Apps/System ]] && chmod 0755 /home/kali/Apps/System || true
 install -m 644 usr/share/czctl/payloads/* /usr/share/czctl/payloads/
 install -m 644 usr/share/czctl/ota-pub.pem /usr/share/czctl/ota-pub.pem
 install -d -m 755 /usr/share/czctl/board
@@ -890,11 +907,14 @@ install -D -m 644 rootfs-overlay/etc/systemd/system/gpsd.service.d/cz-gnss.conf 
 install -d -m 755 /run/cz-tunnel
 install -d -m 755 -o kali -g kali /run/cz-nfc 2>/dev/null || install -d -m 755 /run/cz-nfc
 install -m 644 rootfs-overlay/usr/share/doc/ov/copyright /usr/share/doc/ov/copyright
-for _rc in /etc/zsh/zshrc /etc/bash.bashrc; do
-    if [[ -f "\$_rc" ]] && ! grep -qF '/etc/czctl/shell-integration.sh' "\$_rc"; then
-        printf '\n# CardputerZero CLI QoL (OSC 133 semantic prompts & cz-ov pager)\n[ -r /etc/czctl/shell-integration.sh ] && . /etc/czctl/shell-integration.sh\n' >> "\$_rc"
-    fi
-done
+if deploy_migration_needed shell-integration-rc; then
+    for _rc in /etc/zsh/zshrc /etc/bash.bashrc; do
+        if [[ -f "\$_rc" ]] && ! grep -qF '/etc/czctl/shell-integration.sh' "\$_rc"; then
+            printf '\n# CardputerZero CLI QoL (OSC 133 semantic prompts & cz-ov pager)\n[ -r /etc/czctl/shell-integration.sh ] && . /etc/czctl/shell-integration.sh\n' >> "\$_rc"
+        fi
+    done
+    mark_deploy_migration_done shell-integration-rc
+fi
 install -m 644 etc/czctl/desktop/sway-config /etc/czctl/desktop/sway-config
 install -m 644 etc/czctl/desktop/foot.ini /etc/czctl/desktop/foot.ini
 install -m 644 etc/czctl/desktop/fuzzel.ini /etc/czctl/desktop/fuzzel.ini
@@ -1082,28 +1102,32 @@ if [[ -d camera-debs/runtime ]]; then
     fi
 fi
 
-# Purge retired X11/Xfce/matplotlib/Pi5-2712 bloat (~380 MiB) on upgraded live devices
-keep_manual=()
-for kp in gpsd-tools python3-gps python3-pil python3-gi gir1.2-gtk-3.0; do
-    dpkg-query -W -f='\${Status}' "\$kp" 2>/dev/null | grep -qx 'install ok installed' && keep_manual+=("\$kp")
-done
-(( \${#keep_manual[@]} > 0 )) && apt-mark manual "\${keep_manual[@]}" >/dev/null 2>&1 || true
+# Purge retired X11/Xfce/matplotlib/Pi5-2712 bloat (~380 MiB) once on upgraded live devices
+if deploy_migration_needed purge-mousepad-bloat; then
+    keep_manual=()
+    for kp in gpsd-tools python3-gps python3-pil python3-gi gir1.2-gtk-3.0; do
+        dpkg-query -W -f='\${Status}' "\$kp" 2>/dev/null | grep -qx 'install ok installed' && keep_manual+=("\$kp")
+    done
+    (( \${#keep_manual[@]} > 0 )) && apt-mark manual "\${keep_manual[@]}" >/dev/null 2>&1 || true
 
-purge_list=()
-for bp in kali-menu kali-themes-common kali-wallpapers-2024 kali-wallpapers-2026 \
-          python3-gi-cairo gpsd-clients python3-matplotlib python3-sympy python3-fonttools \
-          python3-tk python3.14-tk libtk8.6 mousepad libgtksourceview-4-0 \
-          libgtksourceview-4-common libxfce4ui-2-0 libxfce4ui-common xfconf \
-          linux-image-rpi-2712 linux-headers-rpi-2712 linux-base-rpi-2712; do
-    dpkg-query -W -f='\${Status}' "\$bp" 2>/dev/null | grep -qx 'install ok installed' && purge_list+=("\$bp")
-done
-while read -r k2712; do
-    [[ -n "\$k2712" ]] && purge_list+=("\$k2712")
-done < <(dpkg-query -W -f='\${Package}\t\${Status}\n' 'linux-*+rpt-rpi-2712' 2>/dev/null | awk -F'\t' '\$2 == "install ok installed" {print \$1}')
-if (( \${#purge_list[@]} > 0 )); then
-    echo "[*] Purging retired desktop/Pi5 bloat (\${purge_list[*]}) ..."
-    DEBIAN_FRONTEND=noninteractive apt-get purge -y --autoremove --allow-change-held-packages "\${purge_list[@]}" || true
-    apt-get clean || true
+    purge_list=()
+    for bp in kali-menu kali-themes-common kali-wallpapers-2024 kali-wallpapers-2026 \
+              python3-gi-cairo gpsd-clients python3-matplotlib python3-sympy python3-fonttools \
+              python3-tk python3.14-tk libtk8.6 mousepad libgtksourceview-4-0 \
+              libgtksourceview-4-common libxfce4ui-2-0 libxfce4ui-common xfconf \
+              linux-image-rpi-2712 linux-headers-rpi-2712 linux-base-rpi-2712; do
+        dpkg-query -W -f='\${Status}' "\$bp" 2>/dev/null | grep -qx 'install ok installed' && purge_list+=("\$bp")
+    done
+    while read -r k2712; do
+        [[ -n "\$k2712" ]] && purge_list+=("\$k2712")
+    done < <(dpkg-query -W -f='\${Package}\t\${Status}\n' 'linux-*+rpt-rpi-2712' 2>/dev/null | awk -F'\t' '\$2 == "install ok installed" {print \$1}')
+    _purge_ok=1
+    if (( \${#purge_list[@]} > 0 )); then
+        echo "[*] Purging retired desktop/Pi5 bloat (\${purge_list[*]}) ..."
+        DEBIAN_FRONTEND=noninteractive apt-get purge -y --autoremove --allow-change-held-packages "\${purge_list[@]}" || _purge_ok=0
+        apt-get clean || true
+    fi
+    (( _purge_ok )) && mark_deploy_migration_done purge-mousepad-bloat
 fi
 
 # 8. Idle power, RAM/CPU hygiene & on-demand HDMI hotplug sync
@@ -1121,11 +1145,12 @@ rm -f /etc/systemd/system/multi-user.target.wants/ModemManager.service \
 
 # Stage declarative journald, NetworkManager, sysctl & Chromium low-RAM drop-ins
 install -d -m 755 /etc/systemd/journald.conf.d /etc/NetworkManager/conf.d /etc/sysctl.d /etc/chromium.d
-if [[ -x /usr/lib/apt/methods/https && -s /etc/ssl/certs/ca-certificates.crt ]]; then
+if deploy_migration_needed apt-sources-https && [[ -x /usr/lib/apt/methods/https && -s /etc/ssl/certs/ca-certificates.crt ]]; then
     for apt_src in /etc/apt/sources.list /etc/apt/sources.list.d/*.list /etc/apt/sources.list.d/*.sources; do
         [[ -f "\$apt_src" ]] || continue
         sed -i -E 's#http://(http\.kali\.org|kali\.download)/kali#https://\1/kali#g' "\$apt_src"
     done
+    mark_deploy_migration_done apt-sources-https
 fi
 if [[ -x /usr/bin/dumpcap ]]; then
     getent group wireshark >/dev/null && chgrp wireshark /usr/bin/dumpcap && chmod 0750 /usr/bin/dumpcap

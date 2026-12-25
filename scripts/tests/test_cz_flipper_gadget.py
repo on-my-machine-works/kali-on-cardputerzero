@@ -94,6 +94,27 @@ device_serial() { echo DEVICE; }
                       if s.strip().lower().startswith("storage")]
             self.assertEqual(stores, ['storage "/home/kali/Public" "Public" "rw"'])
 
+    def test_preserves_user_defined_non_default_storage_shares(self):
+        fcntl.flock(self.permit, fcntl.LOCK_EX)
+        with self.config.open("a") as template:
+            template.write('storage "/mnt/loot" "Loot" "rw"\n')
+            template.write('storage "/srv/drop" "Drop" "ro"\n')
+        result = self.run_helper("prepare_mtp; add_mtp_func")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        generated = (self.base / "generated").read_text()
+        stores = [
+            s.strip() for s in generated.splitlines() if s.strip().lower().startswith("storage")
+        ]
+        self.assertEqual(
+            stores,
+            [
+                'storage "/home/kali/Public" "Public" "rw"',
+                'storage "/mnt/loot" "Loot" "rw"',
+                'storage "/srv/drop" "Drop" "ro"',
+            ],
+        )
+        self.assertIn('serial "DEVICE"', generated)
+
     def test_refuses_to_share_without_the_gate(self):
         fcntl.flock(self.permit, fcntl.LOCK_EX)
         self.gate.unlink()

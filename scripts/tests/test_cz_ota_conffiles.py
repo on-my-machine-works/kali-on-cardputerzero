@@ -396,5 +396,113 @@ class RollbackRescueV013Tests(unittest.TestCase):
         self.assertEqual((self.root / "etc/default/gpsd").read_bytes(), b'DEVICES="/dev/ttyS0"\n')
 
 
+class KaliPkgsAndMigrationsTests(unittest.TestCase):
+    def test_cz_kali_pkgs_disables_only_newly_enabled_heavy_services(self):
+        kali_pkgs = (REPO_ROOT / "scripts/cz-kali-pkgs").read_text(encoding="utf-8")
+        defs = kali_pkgs.split('case "${1:-menu}" in')[0]
+
+        with tempfile.TemporaryDirectory() as td:
+            state_dir = Path(td) / "svc"
+            state_dir.mkdir()
+            disabled_log = Path(td) / "disabled.log"
+
+            (state_dir / "tailscaled.service").write_text("enabled\n", encoding="utf-8")
+            (state_dir / "postgresql.service").write_text("enabled-runtime\n", encoding="utf-8")
+            (state_dir / "apache2.service").write_text("disabled\n", encoding="utf-8")
+
+            harness = (
+                "set -uo pipefail\n"
+                f'SVC_DIR="{state_dir}"\n'
+                f'DISABLED_LOG="{disabled_log}"\n'
+                "sudo() { \"$@\"; }\n"
+                "systemctl() {\n"
+                '    if [[ "$1" == "is-enabled" ]]; then\n'
+                '        [[ -f "$SVC_DIR/$2" ]] && cat "$SVC_DIR/$2" || echo "not-found"\n'
+                "        return 0\n"
+                "    fi\n"
+                '    if [[ "$1" == "disable" && "$2" == "--now" ]]; then\n'
+                '        echo "$3" >> "$DISABLED_LOG"\n'
+                '        echo "disabled" > "$SVC_DIR/$3"\n'
+                "        return 0\n"
+                "    fi\n"
+                "    return 0\n"
+                "}\n"
+                + defs
+                + "\n"
+                "snapshot_enabled_heavy_daemons\n"
+                'echo "enabled" > "$SVC_DIR/apache2.service"\n'
+                'echo "enabled" > "$SVC_DIR/tor.service"\n'
+                "disable_newly_enabled_heavy_daemons\n"
+            )
+            subprocess.run(["bash", "-c", harness], check=True)
+
+            disabled = disabled_log.read_text(encoding="utf-8").splitlines()
+            self.assertEqual(sorted(disabled), ["apache2.service", "tor.service"])
+            self.assertEqual(
+                (state_dir / "tailscaled.service").read_text(encoding="utf-8").strip(), "enabled"
+            )
+            self.assertEqual(
+                (state_dir / "postgresql.service").read_text(encoding="utf-8").strip(),
+                "enabled-runtime",
+            )
+
+    def test_desktop_deps_uses_install_without_overriding_manual_terminal_choice(self):
+        desktop_deps = (REPO_ROOT / "scripts/cz-desktop-deps").read_text(encoding="utf-8")
+        self.assertIn(
+            "update-alternatives --install /usr/bin/x-terminal-emulator x-terminal-emulator /usr/bin/foot 50",
+            desktop_deps,
+        )
+        self.assertNotIn("update-alternatives --set x-terminal-emulator", desktop_deps)
+
+    def test_one_time_migration_stamps_match_across_build_ota_and_deploy(self):
+        build_sh = (REPO_ROOT / "build.sh").read_text(encoding="utf-8")
+        ota_sh = BUILD_OTA.read_text(encoding="utf-8")
+        deploy_sh = (REPO_ROOT / "scripts/deploy-live.sh").read_text(encoding="utf-8")
+
+        for mig in (
+            "purge-mousepad-bloat",
+            "apt-sources-https",
+            "bt-deviceid-off",
+            "retire-legacy-user-apps",
+            "shell-integration-rc",
+        ):
+            with self.subTest(migration=mig):
+                self.assertIn(mig, build_sh)
+                self.assertIn(mig, ota_sh)
+                self.assertIn(mig, deploy_sh)
+        self.assertIn("v014-conffile-rescue", build_sh)
+        self.assertIn("v014-conffile-rescue", ota_sh)
+
+        m_need = extract_function(REPO_ROOT / "scripts/deploy-live.sh", "deploy_migration_needed")
+        m_mark = extract_function(REPO_ROOT / "scripts/deploy-live.sh", "mark_deploy_migration_done")
+        with tempfile.TemporaryDirectory() as td:
+            env = {**os.environ, "CZ_DEPLOY_ROOT": td, "RESET_CONFIGS": "0"}
+            fn_code = "set -euo pipefail\n" + m_need + m_mark
+            r1 = subprocess.run(
+                ["bash", "-c", fn_code + 'deploy_migration_needed bt-deviceid-off && echo RUN && mark_deploy_migration_done bt-deviceid-off'],
+                env=env,
+                capture_output=True,
+                text=True,
+                check=True,
+            )
+            self.assertEqual(r1.stdout.strip(), "RUN")
+            r2 = subprocess.run(
+                ["bash", "-c", fn_code + 'if deploy_migration_needed bt-deviceid-off; then echo RUN; else echo SKIP; fi'],
+                env=env,
+                capture_output=True,
+                text=True,
+                check=True,
+            )
+            self.assertEqual(r2.stdout.strip(), "SKIP")
+            r3 = subprocess.run(
+                ["bash", "-c", fn_code + 'if deploy_migration_needed bt-deviceid-off; then echo RUN; else echo SKIP; fi'],
+                env={**env, "RESET_CONFIGS": "1"},
+                capture_output=True,
+                text=True,
+                check=True,
+            )
+            self.assertEqual(r3.stdout.strip(), "RUN")
+
+
 if __name__ == "__main__":
     unittest.main()

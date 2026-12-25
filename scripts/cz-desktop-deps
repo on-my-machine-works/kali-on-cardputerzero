@@ -80,7 +80,7 @@ finalize_services() {
     systemctl disable redsocks.service >/dev/null 2>&1 || true
     rm -f /etc/systemd/system/multi-user.target.wants/redsocks.service
     if [[ -x /usr/bin/foot ]]; then
-        update-alternatives --set x-terminal-emulator /usr/bin/foot >/dev/null 2>&1 || true
+        update-alternatives --install /usr/bin/x-terminal-emulator x-terminal-emulator /usr/bin/foot 50 >/dev/null 2>&1 || true
     fi
     if [[ -x /usr/bin/netsurf-gtk ]]; then
         update-alternatives --install /usr/bin/x-www-browser x-www-browser /usr/bin/netsurf-gtk 50 >/dev/null 2>&1 || true

@@ -176,10 +176,61 @@ add_mtp_func() {
     mkdir -p "$GADGET_DIR/functions/ffs.mtp" "$FFS_DIR"
     ln -sf "$GADGET_DIR/functions/ffs.mtp" "$GADGET_DIR/configs/c.1/"
 
-    # Also narrow an old configuration on a partially upgraded image.
-    sed -E '/^[[:space:]]*storage[[:space:]]/Id; s/^serial .*/serial "'"$(device_serial)"'"/' \
-        /etc/umtprd/umtprd.conf > /run/umtprd.conf
-    echo 'storage "/home/kali/Public" "Public" "rw"' >> /run/umtprd.conf
+    local extra_binds=()
+    mapfile -t extra_binds < <(
+        python3 - /etc/umtprd/umtprd.conf /run/umtprd.conf "$(device_serial)" <<'PY'
+import os
+import re
+import shlex
+import sys
+
+src_path, dst_path, serial = sys.argv[1:4]
+with open(src_path, encoding="utf-8", errors="surrogateescape") as f:
+    raw_lines = f.readlines()
+
+storage_re = re.compile(r"^\s*storage\s+", re.I)
+serial_re = re.compile(r"^\s*serial\s+.*$", re.I)
+
+kept_lines = []
+extra_home_binds = []
+inserted_public = False
+public_line = 'storage "/home/kali/Public" "Public" "rw"\n'
+
+for ln in raw_lines:
+    if serial_re.match(ln):
+        kept_lines.append(f'serial "{serial}"\n')
+        continue
+    if storage_re.match(ln):
+        try:
+            tokens = shlex.split(ln, comments=True)
+        except ValueError:
+            tokens = ln.split()
+        share_path = os.path.normpath(tokens[1]) if len(tokens) >= 2 else ""
+        if share_path in ("/home/kali/Public", "/home/kali"):
+            if share_path == "/home/kali/Public" and not inserted_public:
+                kept_lines.append(public_line)
+                inserted_public = True
+            continue
+        kept_lines.append(ln if ln.endswith("\n") else ln + "\n")
+        if share_path.startswith("/home/kali/") and os.path.isdir(share_path) and not os.path.islink(share_path):
+            flags = tokens[3].lower() if len(tokens) >= 4 else "rw"
+            prop = "BindReadOnlyPaths" if "ro" in flags else "BindPaths"
+            extra_home_binds.append(f"--property={prop}={share_path}:{share_path}:norbind")
+        continue
+    kept_lines.append(ln)
+
+if not inserted_public:
+    if kept_lines and not kept_lines[-1].endswith("\n"):
+        kept_lines[-1] += "\n"
+    kept_lines.append(public_line)
+
+with open(dst_path, "w", encoding="utf-8", errors="surrogateescape") as out:
+    out.writelines(kept_lines)
+
+for b in extra_home_binds:
+    print(b)
+PY
+    )
     chmod 0644 /run/umtprd.conf
     grep -q " $FFS_DIR functionfs " /proc/mounts \
         || mount -t functionfs -o "uid=$(id -u "$MTP_USER"),gid=$(id -g "$MTP_USER")" mtp "$FFS_DIR"
@@ -190,6 +241,7 @@ add_mtp_func() {
         --service-type=notify --property=NotifyAccess=main --property=TimeoutStartSec=5s \
         --property=NoNewPrivileges=yes --property=ProtectHome=tmpfs \
         --property=BindPaths=/home/kali/Public:/home/kali/Public:norbind \
+        "${extra_binds[@]}" \
         --property=BindReadOnlyPaths="$(mtp_permit)" \
         --setenv=LD_PRELOAD="$MTP_GATE" --setenv=CZ_MTP_PERMIT="$(mtp_permit)" \
         "$(command -v umtprd)" -conf /run/umtprd.conf || {
