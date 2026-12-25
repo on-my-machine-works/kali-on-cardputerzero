@@ -6,12 +6,13 @@ use super::{
     write_response,
 };
 use std::{
+    ffi::{CStr, CString},
     fs::File,
     io::{self, BufReader, Read, Write},
     net::Shutdown,
     os::{
         fd::{AsRawFd, FromRawFd},
-        unix::process::CommandExt,
+        unix::{fs::PermissionsExt, process::CommandExt},
     },
     path::Path,
     process::{Child, Command},
@@ -23,8 +24,55 @@ use std::{
 };
 
 const NAMES: [&str; 6] = ["term1", "term2", "term3", "term4", "term5", "term6"];
+const DEFAULT_SHELL: &str = "/usr/bin/zsh";
 static ACTIVE: Mutex<()> = Mutex::new(());
 const MAX_INPUT: u64 = 4096;
+
+fn valid_login_shell(path: &str) -> bool {
+    !path.is_empty()
+        && Path::new(path).is_absolute()
+        && std::fs::metadata(path)
+            .is_ok_and(|m| m.is_file() && (m.permissions().mode() & 0o111 != 0))
+        && CString::new(path).is_ok_and(|c| unsafe { libc::access(c.as_ptr(), libc::X_OK) == 0 })
+}
+
+fn passwd_shell_with_cap(uid: libc::uid_t, mut cap: usize) -> Option<String> {
+    cap = cap.max(1);
+    loop {
+        // SAFETY: zeroed libc::passwd is valid initial storage for getpwuid_r.
+        let mut pwd = unsafe { std::mem::zeroed::<libc::passwd>() };
+        let mut result: *mut libc::passwd = std::ptr::null_mut();
+        let mut buf = vec![0 as libc::c_char; cap];
+        // SAFETY: pwd, buf, and result live across getpwuid_r; pw_shell points into buf.
+        let rc =
+            unsafe { libc::getpwuid_r(uid, &mut pwd, buf.as_mut_ptr(), buf.len(), &mut result) };
+        if rc == libc::ERANGE {
+            cap = cap.checked_mul(2).filter(|&n| n <= (1 << 20))?;
+            continue;
+        }
+        if rc != 0 || result.is_null() || pwd.pw_shell.is_null() {
+            return None;
+        }
+        // SAFETY: getpwuid_r succeeded and NUL-terminated pw_shell inside buf.
+        let sh = unsafe { CStr::from_ptr(pwd.pw_shell) }.to_str().ok()?;
+        return (!sh.is_empty()).then(|| sh.to_owned());
+    }
+}
+
+fn resolve_login_shell_from(pw_shell: Option<&str>, env_shell: Option<&str>) -> String {
+    pw_shell
+        .filter(|s| valid_login_shell(s))
+        .or_else(|| env_shell.filter(|s| valid_login_shell(s)))
+        .unwrap_or(DEFAULT_SHELL)
+        .to_owned()
+}
+
+fn resolve_login_shell() -> String {
+    let uid = unsafe { libc::geteuid() };
+    let pw = passwd_shell_with_cap(uid, 1024);
+    let env = std::env::var("SHELL").ok();
+    resolve_login_shell_from(pw.as_deref(), env.as_deref())
+}
 
 fn select(request: &str, dir: &Path) -> Option<&'static str> {
     NAMES.into_iter().find(|name| {
@@ -107,6 +155,7 @@ fn attach(name: &str, dir: &Path) -> io::Result<Client> {
     if unsafe { libc::geteuid() } == 0 {
         return Err(io::Error::other("a user session is required"));
     }
+    let resolved_shell = resolve_login_shell();
     let zmx = "/usr/bin/zmx";
     let mut cmd =
         if !dir.join(name).exists() && crate::xdg::runtime_dir().join("systemd/private").exists() {
@@ -117,7 +166,7 @@ fn attach(name: &str, dir: &Path) -> io::Result<Client> {
             Command::new(zmx)
         };
     cmd.args(["attach", name])
-        .env("SHELL", "/usr/bin/zsh")
+        .env("SHELL", &resolved_shell)
         .env("TERM", "xterm-256color")
         .env("COLORTERM", "truecolor")
         .env("ZMX_DIR", dir)
@@ -288,5 +337,40 @@ mod tests {
         let pid = client.child.id();
         drop(client);
         assert!(!Path::new(&format!("/proc/{pid}")).exists());
+    }
+
+    #[test]
+    fn resolves_live_login_shell_with_env_and_default_fallbacks() {
+        let dir = std::env::temp_dir().join(format!("cz-sh-res-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+
+        let exec_pw = dir.join("custom-shell");
+        std::fs::write(&exec_pw, b"#!/bin/sh\n").unwrap();
+        std::fs::set_permissions(&exec_pw, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let exec_pw_s = exec_pw.to_str().unwrap();
+
+        let non_exec = dir.join("non-exec-shell");
+        std::fs::write(&non_exec, b"#!/bin/sh\n").unwrap();
+        std::fs::set_permissions(&non_exec, std::fs::Permissions::from_mode(0o644)).unwrap();
+        let non_exec_s = non_exec.to_str().unwrap();
+
+        assert_eq!(resolve_login_shell_from(Some(exec_pw_s), Some("/bin/sh")), exec_pw_s);
+        assert_eq!(resolve_login_shell_from(Some("/no/such/shell"), Some("/bin/sh")), "/bin/sh");
+        assert_eq!(resolve_login_shell_from(Some(non_exec_s), Some("/bin/sh")), "/bin/sh");
+        assert_eq!(resolve_login_shell_from(Some("relative/sh"), Some("/bin/sh")), "/bin/sh");
+        assert_eq!(
+            resolve_login_shell_from(Some(dir.to_str().unwrap()), Some("/bin/sh")),
+            "/bin/sh"
+        );
+        assert_eq!(resolve_login_shell_from(None, Some("/no/such/shell")), DEFAULT_SHELL);
+        assert_eq!(resolve_login_shell_from(Some(""), Some("")), DEFAULT_SHELL);
+
+        let uid = unsafe { libc::geteuid() };
+        let grown = passwd_shell_with_cap(uid, 1);
+        let direct = passwd_shell_with_cap(uid, 1024);
+        assert_eq!(grown, direct);
+
+        std::fs::remove_dir_all(dir).unwrap();
     }
 }

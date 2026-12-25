@@ -1,11 +1,12 @@
 //! The Linux side: the framebuffer, backlight and battery files, PTYs, and the
 //! child processes. All `unsafe` code of the terminal is in this file.
 
-use std::ffi::CString;
+use std::ffi::{CStr, CString};
 use std::fs::File;
 use std::io::{Read, Write};
 use std::mem::ManuallyDrop;
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd};
+use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 
 use crate::prefs::{LCD_H, LCD_W};
@@ -533,6 +534,53 @@ pub fn executable(p: &str) -> bool {
     CString::new(p).is_ok_and(|c| unsafe { libc::access(c.as_ptr(), libc::X_OK) == 0 })
 }
 
+pub const DEFAULT_SHELL: &str = "/usr/bin/zsh";
+
+pub fn valid_login_shell(p: &str) -> bool {
+    !p.is_empty()
+        && Path::new(p).is_absolute()
+        && std::fs::metadata(p).is_ok_and(|m| m.is_file() && (m.permissions().mode() & 0o111 != 0))
+        && executable(p)
+}
+
+fn passwd_shell_with_cap(uid: libc::uid_t, mut cap: usize) -> Option<String> {
+    cap = cap.max(1);
+    loop {
+        // SAFETY: zeroed libc::passwd is valid initial storage for getpwuid_r.
+        let mut pwd = unsafe { std::mem::zeroed::<libc::passwd>() };
+        let mut result: *mut libc::passwd = std::ptr::null_mut();
+        let mut buf = vec![0 as libc::c_char; cap];
+        // SAFETY: pwd, buf, and result live across getpwuid_r; pw_shell points into buf.
+        let rc =
+            unsafe { libc::getpwuid_r(uid, &mut pwd, buf.as_mut_ptr(), buf.len(), &mut result) };
+        if rc == libc::ERANGE {
+            cap = cap.checked_mul(2).filter(|&n| n <= (1 << 20))?;
+            continue;
+        }
+        if rc != 0 || result.is_null() || pwd.pw_shell.is_null() {
+            return None;
+        }
+        // SAFETY: getpwuid_r succeeded and NUL-terminated pw_shell inside buf.
+        let sh = unsafe { CStr::from_ptr(pwd.pw_shell) }.to_str().ok()?;
+        return (!sh.is_empty()).then(|| sh.to_owned());
+    }
+}
+
+pub fn login_shell_from(pw_shell: Option<&str>, env_shell: Option<&str>) -> String {
+    pw_shell
+        .filter(|s| valid_login_shell(s))
+        .or_else(|| env_shell.filter(|s| valid_login_shell(s)))
+        .unwrap_or(DEFAULT_SHELL)
+        .to_owned()
+}
+
+pub fn login_shell() -> String {
+    let uid = unsafe { libc::geteuid() };
+    let pw = passwd_shell_with_cap(uid, 1024);
+    let env = std::env::var("SHELL").ok();
+    login_shell_from(pw.as_deref(), env.as_deref())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -593,5 +641,35 @@ mod tests {
         let mut echo = Vec::new();
         while pty.read_all(&mut echo).is_some() {}
         assert_eq!((pty.queued(), pty.poll_fd().events), (0, libc::POLLIN));
+    }
+
+    #[test]
+    fn login_shell_prefers_live_passwd_then_env_then_zsh() {
+        let dir = std::env::temp_dir().join(format!("cz-term-sh-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+
+        let custom = dir.join("my-shell");
+        std::fs::write(&custom, b"#!/bin/sh\n").unwrap();
+        std::fs::set_permissions(&custom, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let custom_s = custom.to_str().unwrap();
+
+        let non_exec = dir.join("plain-file");
+        std::fs::write(&non_exec, b"not executable\n").unwrap();
+        std::fs::set_permissions(&non_exec, std::fs::Permissions::from_mode(0o644)).unwrap();
+        let non_exec_s = non_exec.to_str().unwrap();
+
+        assert_eq!(login_shell_from(Some(custom_s), Some("/bin/sh")), custom_s);
+        assert_eq!(login_shell_from(Some("/no/such/bin"), Some("/bin/sh")), "/bin/sh");
+        assert_eq!(login_shell_from(Some(non_exec_s), Some("/bin/sh")), "/bin/sh");
+        assert_eq!(login_shell_from(Some("rel/sh"), Some("/bin/sh")), "/bin/sh");
+        assert_eq!(login_shell_from(Some(dir.to_str().unwrap()), Some("/bin/sh")), "/bin/sh");
+        assert_eq!(login_shell_from(None, Some("/no/such/bin")), DEFAULT_SHELL);
+        assert_eq!(login_shell_from(Some(""), None), DEFAULT_SHELL);
+
+        let uid = unsafe { libc::geteuid() };
+        assert_eq!(passwd_shell_with_cap(uid, 1), passwd_shell_with_cap(uid, 1024));
+
+        std::fs::remove_dir_all(dir).unwrap();
     }
 }

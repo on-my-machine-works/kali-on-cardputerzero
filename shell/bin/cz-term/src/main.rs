@@ -1289,25 +1289,22 @@ fn home_dir() -> Option<CString> {
 }
 
 fn shell_path() -> String {
-    std::env::var("SHELL")
-        .ok()
-        .filter(|s| !s.is_empty() && sys::executable(s))
-        .unwrap_or_else(|| "/usr/bin/zsh".into())
+    sys::login_shell()
 }
 
 fn session_spawn(name: &str, zmx: bool, create: bool, chdir: Option<CString>) -> Spawn {
     let sh = shell_path();
     let mut programs = Vec::new();
     let mut env = child_env();
+    env.push((cstr("SHELL"), cstr(&sh)));
     if zmx {
         for argv in sessions::programs(name, create) {
             programs.push((cstr(&argv[0]), argv.iter().map(cstr).collect()));
         }
-        env.push((cstr("SHELL"), cstr(&sh)));
         // Holding Esc puts the terminal away, so Ctrl+\ stays with the program.
         env.push((cstr("ZMX_NO_DETACH_KEY"), cstr("1")));
     } else {
-        if sys::executable(&sh) {
+        if sys::valid_login_shell(&sh) {
             programs.push((cstr(&sh), vec![cstr(&sh), cstr("-l")]));
         }
         programs.push((cstr("/bin/bash"), vec![cstr("bash"), cstr("-l")]));
@@ -1713,6 +1710,16 @@ mod tests {
             assert_eq!(c.to_ppm().len(), 163215);
             demo_sessions(&mut c, &t, Theme::KaliDark);
             assert_eq!(c.to_ppm().len(), 163215);
+        }
+    }
+
+    #[test]
+    fn session_spawn_exports_resolved_shell_with_and_without_zmx() {
+        let expected = cstr(shell_path());
+        for zmx in [false, true] {
+            let sp = session_spawn("term1", zmx, true, None);
+            let sh_env = sp.env.iter().find(|(k, _)| k.as_bytes() == b"SHELL").map(|(_, v)| v);
+            assert_eq!(sh_env, Some(&expected));
         }
     }
 }
