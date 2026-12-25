@@ -21,7 +21,7 @@ fn assert_native_softkeys(app: &cz_nfc::App) {
         View::ReadWait => "Pause",
         View::TagSummary | View::Raw => "Save",
         View::Saved => "Open",
-        View::Emulate => "Stop",
+        View::Emulate | View::Bridge => "Stop",
         View::Help => "",
     };
     assert_eq!(sk[4].label, primary);
@@ -111,6 +111,23 @@ fn nfc_four_stage_progressive_flow_and_shots() {
     shot::press(w, DeckKey::Help);
     assert_eq!(app.inspect(|m| m.view()).unwrap(), View::Help);
     save("4_help");
+
+    shot::press(w, DeckKey::Soft(0));
+    shot::press(w, DeckKey::Soft(0));
+    shot::press(w, DeckKey::Soft(0));
+    assert_eq!(app.inspect(|m| m.view()).unwrap(), View::Home);
+    shot::press(w, DeckKey::Soft(1));
+    assert_eq!(app.inspect(|m| m.view()).unwrap(), View::Bridge);
+    assert!(app.inspect(|m| m.bridging).unwrap());
+    let bridge_text = app.inspect(|m| m.render().text()).unwrap();
+    assert!(bridge_text.contains("/run/cz-nfc/pn532"), "{bridge_text}");
+    assert!(bridge_text.contains("Idle"), "{bridge_text}");
+    assert!(bridge_text.contains("NTAG215"), "{bridge_text}");
+    save("2c_bridge");
+
+    shot::press(w, DeckKey::Soft(0));
+    assert_eq!(app.inspect(|m| m.view()).unwrap(), View::Home);
+    assert!(!app.inspect(|m| m.bridging).unwrap());
 
     for k in [
         "CZ_HUB_PATH",

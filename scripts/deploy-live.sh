@@ -150,7 +150,7 @@ find "$TMP_BUNDLE/rootfs-overlay" \( -name '__pycache__' -o -name '*.pyc' \) -pr
 "$REPO_ROOT/scripts/install-notices.sh" "$TMP_BUNDLE/rootfs-overlay/usr/share/doc/czctl"
 cp -a "$REPO_ROOT/overlays/defaults" "$TMP_BUNDLE/defaults-overlay"
 cp -a "$REPO_ROOT/overlays/etc/sudoers.d/czctl-helpers" "$TMP_BUNDLE/etc/sudoers.d/czctl-helpers"
-for s in cz-kali-menu cz-kali-pkgs cz-usb-gadget cz-flipper-gadget cz-badusb cz-ui-mode cz-hw-status cz-hdmi-hotplug cz-desktop-session cz-desktop-ctl cz-desktop-bar cz-desktop-deps cz-tiling-tutorial gen-kali-wallpaper.py cz-stealth cz-share cz-tunnel px cz-ota cz-cap-uart monstart monstop cz-ov cz-term80 cz-keyboard-layout cz-browser cz-pkg cz-camera cz-session cz-harden cz-vault; do
+for s in cz-kali-menu cz-kali-pkgs cz-usb-gadget cz-flipper-gadget cz-badusb cz-ui-mode cz-hw-status cz-hdmi-hotplug cz-desktop-session cz-desktop-ctl cz-desktop-bar cz-desktop-deps cz-tiling-tutorial gen-kali-wallpaper.py cz-stealth cz-share cz-tunnel px cz-ota cz-cap-uart monstart monstop cz-ov cz-term80 cz-keyboard-layout cz-browser cz-pkg cz-camera cz-session cz-nfc-cli cz-harden cz-vault; do
     cp -a "$REPO_ROOT/scripts/$s" "$TMP_BUNDLE/usr/bin/$s"
     ln -sfn "../../bin/$s" "$TMP_BUNDLE/usr/local/bin/$s"
 done
@@ -278,7 +278,7 @@ if [[ "$SKIP_APT" -eq 0 ]]; then
     command -v mkfs.vfat >/dev/null 2>&1 || missing_pkgs+=(dosfstools)
     command -v fusermount3 >/dev/null 2>&1 || missing_pkgs+=(fuse3)
     command -v usbip >/dev/null 2>&1 || missing_pkgs+=(usbip)
-    for pkg in python3-requests python3-scapy kali-tweaks gpsd-tools python3-gps python3-pil python3-gi gir1.2-gtk-3.0 swaybg foot fuzzel xwayland wayvnc grim wl-clipboard seatd netsurf-gtk earlyoom libzbar0t64 libturbojpeg0 libsndfile1 pipewire-bin alsa-utils proxychains4 wireguard-tools nftables redsocks cryptsetup-bin e2fsprogs mount psmisc tio microsocks rtl-sdr rtl-433; do
+    for pkg in python3-requests python3-scapy kali-tweaks gpsd-tools python3-gps python3-pil python3-gi gir1.2-gtk-3.0 swaybg foot fuzzel xwayland wayvnc grim wl-clipboard seatd netsurf-gtk earlyoom libzbar0t64 libturbojpeg0 libsndfile1 pipewire-bin alsa-utils proxychains4 wireguard-tools nftables redsocks cryptsetup-bin e2fsprogs mount psmisc tio microsocks rtl-sdr rtl-433 libnfc-bin; do
         dpkg -s "\$pkg" >/dev/null 2>&1 || missing_pkgs+=("\$pkg")
     done
     if dpkg -s chromium >/dev/null 2>&1 && ! dpkg -s chromium-headless-shell >/dev/null 2>&1; then
@@ -500,6 +500,8 @@ install -D -m 644 rootfs-overlay/etc/apt/apt.conf.d/90cz-tunnel /etc/apt/apt.con
 install -D -m 644 rootfs-overlay/etc/apt/apt.conf.d/91cz-zcompdump /etc/apt/apt.conf.d/91cz-zcompdump
 install -D -m 755 rootfs-overlay/usr/lib/czctl/apt-proxy-detect /usr/lib/czctl/apt-proxy-detect
 install -D -m 644 rootfs-overlay/etc/tmpfiles.d/cz-tunnel.conf /etc/tmpfiles.d/cz-tunnel.conf
+install -D -m 644 rootfs-overlay/etc/tmpfiles.d/cz-nfc.conf /etc/tmpfiles.d/cz-nfc.conf
+install -D -m 644 rootfs-overlay/etc/nfc/devices.d/cardputerzero-cap.conf /etc/nfc/devices.d/cardputerzero-cap.conf
 install -D -m 755 rootfs-overlay/etc/NetworkManager/dispatcher.d/90-cz-tunnel /etc/NetworkManager/dispatcher.d/90-cz-tunnel
 install -D -m 644 rootfs-overlay/usr/share/doc/hev-socks5-tunnel/copyright /usr/share/doc/hev-socks5-tunnel/copyright
 install -D -m 644 rootfs-overlay/usr/share/doc/zmx/copyright /usr/share/doc/zmx/copyright
@@ -511,6 +513,7 @@ install -D -m 644 rootfs-overlay/etc/default/gpsd /etc/default/gpsd
 install -D -m 644 rootfs-overlay/etc/systemd/system/gpsd.service.d/cz-gnss.conf \
     /etc/systemd/system/gpsd.service.d/cz-gnss.conf
 install -d -m 755 /run/cz-tunnel
+install -d -m 755 -o kali -g kali /run/cz-nfc 2>/dev/null || install -d -m 755 /run/cz-nfc
 install -m 644 rootfs-overlay/usr/share/doc/ov/copyright /usr/share/doc/ov/copyright
 for _rc in /etc/zsh/zshrc /etc/bash.bashrc; do
     if [[ -f "\$_rc" ]] && ! grep -qF '/etc/czctl/shell-integration.sh' "\$_rc"; then

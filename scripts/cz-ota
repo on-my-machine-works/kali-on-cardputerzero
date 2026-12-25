@@ -702,6 +702,7 @@ PY
     udevadm control --reload-rules 2>/dev/null || true
     udevadm trigger --subsystem-match=backlight --subsystem-match=leds --subsystem-match=gpio --subsystem-match=misc 2>/dev/null || true
     systemd-tmpfiles --create /etc/tmpfiles.d/cz-tunnel.conf 2>/dev/null || mkdir -p -m 0755 /run/cz-tunnel 2>/dev/null || true
+    systemd-tmpfiles --create /etc/tmpfiles.d/cz-nfc.conf 2>/dev/null || install -d -m 0755 -o kali -g kali /run/cz-nfc 2>/dev/null || mkdir -p -m 0755 /run/cz-nfc 2>/dev/null || true
     systemctl daemon-reload
     systemctl mask serial-getty@ttyS0.service 2>/dev/null || true
     systemctl stop serial-getty@ttyS0.service 2>/dev/null || true

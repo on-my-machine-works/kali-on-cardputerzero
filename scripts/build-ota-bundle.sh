@@ -246,7 +246,7 @@ for s in cz-kali-menu cz-kali-pkgs cz-usb-gadget cz-flipper-gadget cz-badusb \
          cz-ui-mode cz-hw-status cz-hdmi-hotplug cz-desktop-session cz-desktop-ctl \
          cz-desktop-bar cz-desktop-deps cz-tiling-tutorial gen-kali-wallpaper.py \
          cz-stealth cz-share cz-tunnel px cz-ota cz-cap-uart cz-ov cz-term80 cz-keyboard-layout cz-browser cz-pkg \
-         cz-camera cz-session cz-harden cz-vault; do
+         cz-camera cz-session cz-nfc-cli cz-harden cz-vault; do
     install -m 755 "$REPO_ROOT/scripts/$s" "$PAYLOAD/usr/bin/$s"
     ln -sfn "../../bin/$s" "$PAYLOAD/usr/local/bin/$s"
 done
@@ -857,6 +857,10 @@ if command -v systemd-run >/dev/null 2>&1; then
 else
     /run/cz-ota-slim.sh || true
 fi
+if [[ -f /etc/tmpfiles.d/cz-nfc.conf ]] && command -v systemd-tmpfiles >/dev/null 2>&1; then
+    systemd-tmpfiles --create /etc/tmpfiles.d/cz-nfc.conf 2>/dev/null || true
+fi
+install -d -m 0755 -o kali -g kali /run/cz-nfc 2>/dev/null || mkdir -p -m 0755 /run/cz-nfc 2>/dev/null || true
 POSTEOF
 cat "$REPO_ROOT/scripts/migrate-boot-stock-sudoers.sh" >> "$PAYLOAD/usr/share/czctl/ota-tools/postinstall.sh"
 cat "$REPO_ROOT/scripts/migrate-ext4-noinit-itable.sh" >> "$PAYLOAD/usr/share/czctl/ota-tools/postinstall.sh"
@@ -952,6 +956,10 @@ install -D -m 755 "$REPO_ROOT/overlays/rootfs/etc/NetworkManager/dispatcher.d/90
     "$PAYLOAD/etc/NetworkManager/dispatcher.d/90-cz-tunnel"
 install -D -m 644 "$REPO_ROOT/overlays/rootfs/etc/tmpfiles.d/cz-tunnel.conf" \
     "$PAYLOAD/etc/tmpfiles.d/cz-tunnel.conf"
+install -D -m 644 "$REPO_ROOT/overlays/rootfs/etc/tmpfiles.d/cz-nfc.conf" \
+    "$PAYLOAD/etc/tmpfiles.d/cz-nfc.conf"
+install -D -m 644 "$REPO_ROOT/overlays/rootfs/etc/nfc/devices.d/cardputerzero-cap.conf" \
+    "$PAYLOAD/etc/nfc/devices.d/cardputerzero-cap.conf"
 for _lowram_svc in sing-box.service tailscaled.service tor.service tor@default.service; do
     install -D -m 644 "$REPO_ROOT/overlays/rootfs/etc/systemd/system/${_lowram_svc}.d/90-cz-lowram.conf" \
         "$PAYLOAD/etc/systemd/system/${_lowram_svc}.d/90-cz-lowram.conf"

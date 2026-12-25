@@ -26,6 +26,7 @@ pub enum View {
     TagSummary,
     Saved,
     Emulate,
+    Bridge,
     Raw,
     Help,
 }
@@ -41,6 +42,8 @@ pub enum Effect {
     ReloadVault,
     StartEmulate(NfcTag),
     StopEmulate,
+    StartBridge,
+    StopBridge,
     PushHub(Target),
 }
 
@@ -89,6 +92,11 @@ pub struct Model {
     pub preflight: PreflightCheck,
     pub polling: bool,
     pub emulating: bool,
+    pub bridging: bool,
+    pub bridge_pty: String,
+    pub bridge_field: bool,
+    pub bridge_frames: u64,
+    pub bridge_tag: Option<String>,
     pub reader_field: bool,
     pub activations: u32,
     pub read_tags: Vec<NfcTag>,
@@ -102,6 +110,7 @@ pub struct Model {
     pub saved_nav: ListNav,
     pub summary_nav: ListNav,
     pub emul_nav: ListNav,
+    pub bridge_nav: ListNav,
     pub raw_nav: ListNav,
     pub help_nav: ListNav,
     pub pre_nav: ListNav,
@@ -110,13 +119,15 @@ pub struct Model {
 impl Model {
     pub fn new(demo: bool, preflight: PreflightCheck, loot: Option<LootDir>) -> Self {
         let mut home_nav = ListNav::table();
-        home_nav.set_len(3);
+        home_nav.set_len(4);
         let mut pre_nav = ListNav::detail();
         pre_nav.set_len(3);
         let mut help_nav = ListNav::detail();
         help_nav.set_len(5);
         let mut emul_nav = ListNav::detail();
         emul_nav.set_len(4);
+        let mut bridge_nav = ListNav::detail();
+        bridge_nav.set_len(4);
         let root = if preflight.ready {
             View::Home
         } else {
@@ -129,6 +140,11 @@ impl Model {
             preflight,
             polling: false,
             emulating: false,
+            bridging: false,
+            bridge_pty: cz_cap::pn532::DEFAULT_PTY_PATH.into(),
+            bridge_field: false,
+            bridge_frames: 0,
+            bridge_tag: None,
             reader_field: false,
             activations: 0,
             read_tags: Vec::new(),
@@ -142,6 +158,7 @@ impl Model {
             saved_nav: ListNav::table(),
             summary_nav: ListNav::detail(),
             emul_nav,
+            bridge_nav,
             raw_nav: ListNav::detail(),
             help_nav,
             pre_nav,
@@ -195,7 +212,7 @@ impl Model {
     /// Passive can come on at any time. A field or an emulation that runs then has to stop.
     pub fn set_passive(&mut self, on: bool) -> Vec<Effect> {
         self.passive = on;
-        if !on || !(self.polling || self.emulating) {
+        if !on || !(self.polling || self.emulating || self.bridging) {
             return Vec::new();
         }
         self.toast = "Stopped: Passive ON".into();
@@ -206,6 +223,10 @@ impl Model {
         if std::mem::take(&mut self.emulating) {
             self.reader_field = false;
             eff.push(Effect::StopEmulate);
+        }
+        if std::mem::take(&mut self.bridging) {
+            self.bridge_field = false;
+            eff.push(Effect::StopBridge);
         }
         eff
     }
@@ -309,6 +330,25 @@ impl Model {
         }
     }
 
+    fn start_bridge(&mut self) -> Vec<Effect> {
+        if self.blocked() {
+            return Vec::new();
+        }
+        self.polling = false;
+        self.emulating = false;
+        self.bridging = true;
+        self.bridge_field = false;
+        self.bridge_frames = if self.demo { 4 } else { 0 };
+        if self.demo && self.bridge_tag.is_none() {
+            self.bridge_tag = Some("NTAG215 04:A1:B2:C3:D4:E5:F6".into());
+        }
+        self.bridge_nav.select(0);
+        if self.stack.current() != View::Bridge {
+            self.stack.push(View::Bridge);
+        }
+        vec![Effect::StartBridge]
+    }
+
     fn open_home_selection(&mut self) -> Vec<Effect> {
         match self.home_nav.sel {
             0 => self.start_read(),
@@ -316,7 +356,8 @@ impl Model {
                 self.stack.push(View::Saved);
                 vec![Effect::ReloadVault]
             }
-            _ => self.quick_emulate(),
+            2 => self.quick_emulate(),
+            _ => self.start_bridge(),
         }
     }
 
@@ -332,6 +373,11 @@ impl Model {
                     self.emulating = false;
                     self.reader_field = false;
                     vec![Effect::StopEmulate]
+                }
+                View::Bridge if self.bridging => {
+                    self.bridging = false;
+                    self.bridge_field = false;
+                    vec![Effect::StopBridge]
                 }
                 _ => Vec::new(),
             }
@@ -381,6 +427,7 @@ impl Model {
                     Vec::new()
                 }
                 DeckKey::Enter => self.open_home_selection(),
+                DeckKey::Soft(1) => self.start_bridge(),
                 DeckKey::Soft(4) => self.start_read(),
                 DeckKey::Soft(2) => {
                     self.stack.push(View::Saved);
@@ -498,6 +545,26 @@ impl Model {
                 }
                 _ => Vec::new(),
             },
+            View::Bridge => match key {
+                DeckKey::Enter | DeckKey::Soft(4) => {
+                    if self.bridging {
+                        self.bridging = false;
+                        self.bridge_field = false;
+                        vec![Effect::StopBridge]
+                    } else {
+                        self.start_bridge()
+                    }
+                }
+                DeckKey::Up => {
+                    self.bridge_nav.up();
+                    Vec::new()
+                }
+                DeckKey::Down => {
+                    self.bridge_nav.down();
+                    Vec::new()
+                }
+                _ => Vec::new(),
+            },
             View::Raw => match key {
                 DeckKey::Enter | DeckKey::Soft(4) => {
                     if let Some(tag) = self.selected_tag.clone() {
@@ -596,6 +663,11 @@ impl Model {
                         "Present a saved tag ID to a reader",
                         if self.emulating { "[ON]" } else { "" },
                     ),
+                    (
+                        "4. libnfc Bridge",
+                        "Run nfc-list / libfreefare in terminal",
+                        if self.bridging { "[ON]" } else { "" },
+                    ),
                 ];
                 let table = Table::windowed(HOME_COLS, &self.home_nav, |i| {
                     let (title, sub, badge) = rows[i];
@@ -609,7 +681,7 @@ impl Model {
                     chips,
                     softkeys: vec![
                         close,
-                        Softkey::none(),
+                        Softkey::probe("Bridge", self.passive),
                         Softkey::new("Saved"),
                         Softkey::probe("Emulate", self.passive),
                         Softkey::probe("Read", self.passive),
@@ -778,6 +850,62 @@ impl Model {
                     ..Default::default()
                 }
             }
+            View::Bridge => {
+                let field_label = if !self.bridging {
+                    "Stopped"
+                } else if self.bridge_field {
+                    "Active"
+                } else {
+                    "Idle"
+                };
+                let field_tone = if !self.bridging {
+                    Tone::Dim
+                } else if self.bridge_field {
+                    Tone::Ok
+                } else {
+                    Tone::Accent
+                };
+                let tag_text = self
+                    .bridge_tag
+                    .as_deref()
+                    .map(|s| fit_px(s, 224))
+                    .unwrap_or_else(|| "None detected".into());
+                let items = vec![
+                    Kv::new("Device", self.bridge_pty.clone()).tone(if self.bridging {
+                        Tone::Accent
+                    } else {
+                        Tone::Dim
+                    }),
+                    Kv::new("RF Field", field_label).tone(field_tone),
+                    Kv::new("Tag", tag_text).tone(if self.bridge_tag.is_some() {
+                        Tone::Ok
+                    } else {
+                        Tone::Dim
+                    }),
+                    Kv::new("Frames", self.bridge_frames.to_string()),
+                ];
+                Screen {
+                    title: "libnfc Bridge".into(),
+                    chips,
+                    softkeys: vec![
+                        close,
+                        Softkey::none(),
+                        Softkey::none(),
+                        Softkey::none(),
+                        if self.bridging {
+                            Softkey::new("Stop").active(true)
+                        } else {
+                            Softkey::probe("Start", self.passive)
+                        },
+                    ],
+                    busy: self.bridging && self.bridge_field,
+                    toast: self.toast.clone(),
+                    body: Body::Detail(
+                        Detail::windowed("PN532 PTY Bridge", &self.bridge_nav, &items).key_w(64),
+                    ),
+                    ..Default::default()
+                }
+            }
             View::Raw => {
                 let mut items = Vec::new();
                 if let Some(t) = &self.selected_tag {
@@ -825,7 +953,7 @@ impl Model {
             }
             View::Help => {
                 let items = vec![
-                    Kv::new("What", "Read, save & emulate NFC tags"),
+                    Kv::new("What", "Read, save, emulate & libnfc bridge"),
                     Kv::new("Hardware", "Cap CC1101 + NFC (built-in antenna)"),
                     Kv::new("Passive", "Locks reading and emulation"),
                     Kv::new("Storage", "Session or captures, RAM if vault locked"),
@@ -928,10 +1056,15 @@ mod tests {
         let mut m = ready_model();
         assert!(m.set_passive(true).is_empty());
 
-        // Home: Read, Quick Emulate and the row under the cursor.
+        // Home: Bridge, Read, Quick Emulate and the row under the cursor.
         let sk = m.render().softkeys;
-        assert!(sk[3].locked && sk[4].locked);
-        for key in [DeckKey::Soft(4), DeckKey::Soft(3), DeckKey::Enter] {
+        assert!(sk[1].locked && sk[3].locked && sk[4].locked);
+        for key in [
+            DeckKey::Soft(1),
+            DeckKey::Soft(4),
+            DeckKey::Soft(3),
+            DeckKey::Enter,
+        ] {
             assert!(m.on_key(key).is_empty());
             assert_eq!(m.view(), View::Home);
         }
@@ -969,5 +1102,15 @@ mod tests {
         assert!(m.render().softkeys[4].locked);
         assert!(m.on_key(DeckKey::Enter).is_empty());
         assert!(!m.emulating);
+
+        m.set_passive(false);
+        m.on_key(DeckKey::Soft(0));
+        assert_eq!(m.on_key(DeckKey::Soft(1)), vec![Effect::StartBridge]);
+        assert_eq!(m.view(), View::Bridge);
+        assert!(m.bridging);
+        assert!(m.render().text().contains("/run/cz-nfc/pn532"));
+        assert_eq!(m.set_passive(true), vec![Effect::StopBridge]);
+        assert!(!m.bridging);
+        assert!(m.render().softkeys[4].locked);
     }
 }

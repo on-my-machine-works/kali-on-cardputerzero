@@ -23,7 +23,7 @@ pub struct Package {
 pub const BROWSER: usize = 0;
 
 /// The rows of the Extra Packages menu, in this order.
-pub const PACKAGES: [Package; 12] = [
+pub const PACKAGES: [Package; 13] = [
     Package { name: "Web Browser", debs: &["chawan"], files: &["/usr/bin/cha"], mb: 7 },
     Package { name: "Man Pages", debs: &["man-db"], files: &["/usr/bin/man"], mb: 9 },
     // The size includes the pages that `cz-pkg` downloads after tealdeer.
@@ -65,6 +65,12 @@ pub const PACKAGES: [Package; 12] = [
             "/etc/meshtasticd/config.d/cardputerzero-cap-lora1262.yaml",
         ],
         mb: 15,
+    },
+    Package {
+        name: "NFC Freefare Tools",
+        debs: &["libfreefare-bin"],
+        files: &["/usr/bin/mifare-ultralight-info", "/usr/bin/mifare-desfire-info"],
+        mb: 2,
     },
 ];
 

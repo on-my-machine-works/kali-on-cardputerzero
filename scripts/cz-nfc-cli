@@ -1,0 +1,18 @@
+#!/usr/bin/env bash
+# SPDX-License-Identifier: MIT
+# Run a single libnfc / libfreefare command against the ST25R3916 PN532 PTY bridge.
+set -euo pipefail
+
+if [[ $# -eq 0 || "${1:-}" == "-h" || "${1:-}" == "--help" ]]; then
+    cat >&2 <<'EOF'
+Usage: cz-nfc-cli [--pty PATH] [--mock] [--] <cmd> [args...]
+
+Examples:
+  cz-nfc-cli nfc-scan-device -v
+  cz-nfc-cli nfc-list
+  cz-nfc-cli nfc-mfultralight r tag.mfd
+EOF
+    [[ $# -eq 0 ]] && exit 2 || exit 0
+fi
+
+exec /usr/bin/cz-cap nfc-exec "$@"

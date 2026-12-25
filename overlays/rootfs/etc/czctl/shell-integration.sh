@@ -51,6 +51,7 @@ _cz_extra_pkg() {
         ligolo-agent | ligolo-proxy | ligolo-ng) echo "Ligolo-ng|ligolo-ng" ;;
         tailscale | tailscaled) echo "Tailscale|tailscale" ;;
         tor) echo "Tor|tor" ;;
+        mifare-ultralight-info | mifare-desfire-* | mifare-classic-*) echo "NFC Freefare Tools|libfreefare-bin" ;;
         *) return 1 ;;
     esac
 }

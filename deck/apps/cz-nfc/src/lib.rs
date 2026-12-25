@@ -1,19 +1,16 @@
 #[cfg(feature = "gui")]
 use std::cell::RefCell;
-use std::path::Path;
 #[cfg(feature = "gui")]
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread;
 use std::time::Duration;
 
-use cz_cap::io::Spi;
-use cz_cap::pins::{SPI_CAP_PRIMARY, SPI_NFC};
 #[cfg(feature = "gui")]
 use cz_cap::{
     check_preflight, check_preflight_until, loot, passive_preflight, ExpectedHardware, StorageMode,
     Worker, EXIT_WAIT,
 };
-use cz_cap::{exit_code_for_msg, passive_enabled, CapSession};
+use cz_cap::{exit_code_for_msg, passive_enabled};
 #[cfg(feature = "gui")]
 use cz_hub::Hub;
 #[cfg(feature = "gui")]
@@ -31,7 +28,7 @@ pub mod state;
 use an10833::{parse_ndef_from_pages, NfcProtocol, NfcTag};
 #[cfg(feature = "gui")]
 use flipper_nfc::{build_pt_a_memory, build_pt_f_memory, load_saved_tags, save_tag};
-use st25::St25;
+use st25::open_st25_session;
 #[cfg(feature = "gui")]
 use state::{Effect, Model, TITLE};
 
@@ -153,52 +150,6 @@ pub fn mock_tags() -> Vec<NfcTag> {
     ]
 }
 
-fn probe_cc1101_on_spi(spi: &Spi) -> bool {
-    let mut nop = [0x3D];
-    let _ = spi.xfer(&mut nop);
-    thread::sleep(Duration::from_micros(300));
-    let mut part = [0xF0, 0x00];
-    let mut ver = [0xF1, 0x00];
-    let _ = spi.xfer(&mut part);
-    let _ = spi.xfer(&mut ver);
-    part[1] == 0x00 && ver[1] != 0x00 && ver[1] != 0xFF
-}
-
-fn open_st25_session() -> Result<(CapSession, St25), String> {
-    let mut session = CapSession::acquire_for(APP, "cc1101-nfc").map_err(|e| e.to_string())?;
-    if session.usb_mux_otg() {
-        return Err("USB-C Mux is set to OTG; set Host in Settings -> Hardware".into());
-    }
-    session.enable_ext_5v(true).map_err(|e| e.to_string())?;
-    let nfc_node = Path::new(SPI_NFC).exists();
-    if !nfc_node && cz_cap::lora1262_expander_present() {
-        return Err("Cap LoRa-1262 attached (expected Cap CC1101 + NFC)".into());
-    }
-    session.power_off_at_end();
-    if !nfc_node {
-        // Only load spidev0.2 after verifying CC1101 so GPIO22 stays free for LoRa Caps.
-        let spi = Spi::open(SPI_CAP_PRIMARY, 0, 4_000_000)
-            .map_err(|e| format!("spidev0.1 open failed: {e}"))?;
-        let mut found = probe_cc1101_on_spi(&spi);
-        if !found && session.assert_power_en().map_err(|e| e.to_string())? {
-            found = probe_cc1101_on_spi(&spi);
-        }
-        if !found {
-            return Err("no CC1101+NFC Cap detected on spidev0.1".into());
-        }
-        if !cz_cap::ensure_nfc_spidev()? {
-            return Err("spidev0.2 unavailable".into());
-        }
-    }
-    let mut st25 = match St25::open() {
-        Err(_) if session.assert_power_en().map_err(|e| e.to_string())? => St25::open(),
-        opened => opened,
-    }
-    .map_err(|e| e.to_string())?;
-    st25.init().map_err(|e| e.to_string())?;
-    Ok((session, st25))
-}
-
 pub fn probe_hardware(mock: bool) -> NfcProbeReport {
     if mock {
         return NfcProbeReport {
@@ -218,7 +169,7 @@ pub fn probe_hardware(mock: bool) -> NfcProbeReport {
             message: "TX blocked: Passive is on".into(),
         };
     }
-    match open_st25_session() {
+    match open_st25_session(APP) {
         Ok((mut session, mut st25)) => {
             let id = st25.identity;
             let field_ok = st25.field_on();
@@ -261,7 +212,7 @@ pub fn poll_once(mock: bool) -> NfcPollReport {
             message: "TX blocked: Passive is on".into(),
         };
     }
-    match open_st25_session() {
+    match open_st25_session(APP) {
         Ok((mut session, mut st25)) => {
             let tags = st25.poll_all();
             let count = tags.len();
@@ -342,6 +293,7 @@ mod gui {
         hub: Hub,
         toast_timer: slint::Timer,
         mock_timer: slint::Timer,
+        bridge_timer: slint::Timer,
         shown_toast: String,
         tick: slint::Timer,
         /// Counts the workers, so that a late result of an earlier one is not taken for the new.
@@ -420,6 +372,7 @@ mod gui {
             self.work_no = self.work_no.wrapping_add(1);
             self.checking = false;
             self.mock_timer.stop();
+            self.bridge_timer.stop();
             WORKER.stop();
         }
 
@@ -465,10 +418,13 @@ mod gui {
                         self.model.selected_tag = tags.first().cloned();
                     }
                     Effect::StartPoll => self.start_poll(),
-                    Effect::StopPoll | Effect::StopEmulate => self.stop_worker(),
+                    Effect::StopPoll | Effect::StopEmulate | Effect::StopBridge => {
+                        self.stop_worker()
+                    }
                     Effect::SaveTag(tag) => self.save_tag(&tag),
                     Effect::ReloadVault => self.reload_vault(),
                     Effect::StartEmulate(tag) => self.start_emulate(tag),
+                    Effect::StartBridge => self.start_bridge(),
                     Effect::PushHub(target) => match self.hub.push(target) {
                         Ok(_) => self.model.push_log("pushed UID to Hub"),
                         Err(e) => self.model.toast = format!("Hub: {e}"),
@@ -482,8 +438,11 @@ mod gui {
         fn explain_failure(no: u32, stop: &AtomicBool, e: String) {
             let check = check_preflight_until(ExpectedHardware::Cc1101Nfc, false, Some(stop));
             post_for(no, move |i| {
+                i.bridge_timer.stop();
                 i.model.polling = false;
                 i.model.emulating = false;
+                i.model.bridging = false;
+                i.model.bridge_field = false;
                 i.model.toast = "Cap unavailable".into();
                 i.model.push_log(e);
                 i.model.set_preflight(check);
@@ -509,7 +468,7 @@ mod gui {
             }
             let no = self.work_no;
             WORKER.start(move |stop| {
-                let (mut session, mut st25) = match open_st25_session() {
+                let (mut session, mut st25) = match open_st25_session(APP) {
                     Ok(pair) => pair,
                     Err(e) => return Self::explain_failure(no, stop, e),
                 };
@@ -541,7 +500,7 @@ mod gui {
             }
             let no = self.work_no;
             WORKER.start(move |stop| {
-                let (mut session, mut st25) = match open_st25_session() {
+                let (mut session, mut st25) = match open_st25_session(APP) {
                     Ok(pair) => pair,
                     Err(e) => return Self::explain_failure(no, stop, e),
                 };
@@ -598,6 +557,63 @@ mod gui {
                 }
                 st25.listen_stop();
                 drop(st25);
+                session.restore();
+            });
+        }
+
+        fn start_bridge(&mut self) {
+            self.stop_worker();
+            let pty_path = cz_cap::pn532::default_pty_path();
+            self.model.bridge_pty = pty_path.display().to_string();
+            if self.model.demo {
+                return;
+            }
+            let telem = cz_cap::pn532::BridgeTelemetry::new(&pty_path);
+            let telem_ui = telem.clone();
+            self.bridge_timer.start(
+                slint::TimerMode::Repeated,
+                Duration::from_millis(250),
+                move || {
+                    let snap = telem_ui.snapshot();
+                    with(|i| {
+                        if i.model.bridging
+                            && (i.model.bridge_field != snap.field_active
+                                || i.model.bridge_frames != snap.frames
+                                || i.model.bridge_tag != snap.active_tag)
+                        {
+                            i.model.bridge_field = snap.field_active;
+                            i.model.bridge_frames = snap.frames;
+                            i.model.bridge_tag = snap.active_tag;
+                            i.render();
+                        }
+                    });
+                },
+            );
+            let no = self.work_no;
+            WORKER.start(move |stop| {
+                let (mut session, st25) = match open_st25_session(APP) {
+                    Ok(pair) => pair,
+                    Err(e) => return Self::explain_failure(no, stop, e),
+                };
+                let mut engine = cz_cap::pn532::Pn532Engine::new(st25);
+                let mut pty = match cz_cap::pn532::Pn532Pty::bind(&pty_path) {
+                    Ok(p) => p,
+                    Err(e) => {
+                        drop(engine);
+                        session.restore();
+                        post_for(no, move |i| {
+                            i.bridge_timer.stop();
+                            i.model.bridging = false;
+                            i.model.bridge_field = false;
+                            i.model.toast = "PTY bind failed".into();
+                            i.model.push_log(format!("bridge pty: {e}"));
+                        });
+                        return;
+                    }
+                };
+                let _ = pty.serve_loop(&mut engine, &telem, stop, None, None);
+                drop(pty);
+                drop(engine);
                 session.restore();
             });
         }
@@ -685,6 +701,7 @@ mod gui {
                     hub: Hub::open(),
                     toast_timer: slint::Timer::default(),
                     mock_timer: slint::Timer::default(),
+                    bridge_timer: slint::Timer::default(),
                     shown_toast: String::new(),
                     tick: slint::Timer::default(),
                     work_no: 0,
