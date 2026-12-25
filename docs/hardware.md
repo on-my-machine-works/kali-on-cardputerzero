@@ -9,7 +9,7 @@ Board support combines [Raspberry Pi Linux](https://github.com/raspberrypi/linux
 | **SoC & Boot** | Raspberry Pi CM0 Lite (`RP3A0` / `BCM2837`, Cortex-A53 `arm64`, 512 MB LPDDR2) | `bcm2710-rpi-cm0.dtb`, `raspi-firmware`, Linux `6.18.39+rpt-rpi-v8` (`apt-mark hold`), `zstd` ZRAM (75%) | `ext4` (`noatime`), `cz-firstboot-resize`, SSH host keygen, strict ARMv8.0 LSE gate |
 | **1.9" IPS LCD** | `ST7789v3` `320x170` RGB565 on SPI0 CS0 (`GPIO25` DC) + `M5IOE1` PWM3 backlight | `panel-mipi-dbi-m.ko`, `st7789v_m5stack.ko`, `pwm_bl_m5stack.ko`, `cardputerzero,st7789v_lcd.bin`, `fb_load.service` | `czctl` DRM/KMS shell + headless `sway` Wayland host + `/dev/fb_lcd` (`cz-term`, `APPLaunch`), `fbcon=map:99` |
 | **HDMI Output** | VideoCore IV KMS (`vc4-kms-v3d,cma-64`) | `vc4`, `zz-cardputerzero-hdmi-display.rules`, `91-cz-hdmi-hotplug.rules` | On-demand Sway Wayland desktop & `:5900` VNC (`cz-hdmi-hotplug`, `cz-desktop-ctl`), `VT2`-`VT6` consoles |
-| **46-Key Keypad + LEDs** | `TCA8418` (`0x34` I2C1, IRQ `GPIO27`) + Caps/Fn/Tab LEDs on `M5IOE1` | `tca8418_keypad_m5stack.ko` (`cardputerzero-v5-overlay.dtbo`) | Isolated on `seat1` (`72-seat-cardputer-czctl.rules`), `tty1` masked, `/dev/uinput` Web KVM & desktop input |
+| **46-Key Keypad + LEDs** | `TCA8418` (`0x34` I2C1, IRQ `GPIO27`) + Caps/Fn/Tab LEDs on `M5IOE1` | `tca8418_keypad_m5stack.ko` (`cardputerzero-v5-overlay.dtbo`, and `cz-v3-keys.dtbo` on a [V0.3 board](#pre-release-board-v03)) | Isolated on `seat1` (`72-seat-cardputer-czctl.rules`), `tty1` masked, `/dev/uinput` Web KVM & desktop input |
 | **Audio** | Everest `ES8389` (`0x10` I2C1 + I2S), 1W speaker (`GPIO24`), mic, 3.5mm jack detect (`GPIO17`) | `es8389_m5stack.ko`, `simple-amplifier.ko`, `cardputerzero-audio.ko` | PipeWire + WirePlumber + RTKit (ES8389 prioritized over HDMI) |
 | **Onboard Wi-Fi** | `BCM43439` / `CYW4343A2` SDIO (`wlan0`, 2.4 GHz) | `brcmfmac` + CM0 `cyfmac43439-sdio.txt` (`boardflags3=0x04000000`, `nexmon` excluded) | `NetworkManager`, `czctl` Wi-Fi UI (30 FPS QR scan & profile QR share), `Wardrive` |
 | **Wired Ethernet** | CoreChips USB 10/100 LAN (`0fe6:9900`) on internal USB hub port `1-1.1` | `r8152` (registers first as `cdc_ether`), `10-cz-lan0.link` | Always named `lan0`, `NetworkManager`, `Ethernet / OTG` page, `Jack Profiler` |
@@ -22,6 +22,46 @@ Board support combines [Raspberry Pi Linux](https://github.com/raspberrypi/linux
 | **Infrared** | IR TX (`GPIO12`) + IR RX (`GPIO13`) | `gpio-ir-tx` & `gpio-ir` (`/dev/lirc0`, `/dev/lirc1`, group `video`) | `IR Arsenal` (LIRC TX/RX + `~/ir/tv-universal.ir`), `ir-ctl`, M5 `IR Remote` & `IR Chat` |
 | **USB OTG + Power Mux** | `dwc2` USB 2.0 OTG + `M5IOE1` (`0x4f` I2C1) | `m5ioe1.ko`, `libcomposite`, `/sys/class/leds/{ext_usb_gpio_fun,ext_5v_out,grove_5v_out,grove_fun}` | `USB Arsenal`, `cz-usb-gadget` / `cz-flipper-gadget`, `cz-badusb`, `umtprd` MTP, `czctl` 5V/mux toggles |
 | **14-Pin Cap & Grove** | SPI0 (`CS1` + `GPIO22` `CS2`), mini UART (`/dev/ttyS0` on `GPIO14`/`GPIO15`), I2C1, GPIO + PWM | `gpio-forwarder.ko`, `spi0-spidev2-gpio22-overlay.dtbo`, `raspi-utils-dt`, [`pigpio`](https://github.com/joan2937/pigpio) (`pigpiod`) | [Cap apps](radio.md), `Probe Bench`, LoRa `SX1262` + `ATGM336H` GNSS (`gpsd.socket` on `/dev/ttyS0`), `CC1101` Sub-GHz + NFC (`libnfc`, `mfoc`, `mfcuk`) |
+
+## Pre-Release Board (V0.3)
+
+M5Stack made a V0.3 board before the retail board (V0.6). When the device starts, `cz-board` reads the board version. On a V0.3 board, it changes these settings:
+
+- **Keys**: the `Sym` layer gives the symbols printed on the V0.3 keys. On the `Fn` layer, `PgUp`, `PgDn`, `Home`, `Ins`, and `End` are on `K`, `L`, `N`, `M`, and `B`. The shortcuts of the apps, such as `Fn + T`, stay the same.
+- **Camera**: `GPIO16` turns on the camera.
+- **Battery**: the battery gauge uses 1,200 mAh.
+- **Headphones**: if the headphone amplifier (`TPA6130A2`, `0x60` on I2C1) answers, it becomes part of the sound card.
+- **Speaker**: the board cannot detect headphones, so the speaker stays on when you plug them in. [Voice memos](camera.md#tags-and-voice-memos) do not play.
+
+The keys change at the first start. Reboot one time for the other settings.
+
+> [!CAUTION]
+> Select `Menu -> Settings -> Power -> Shutdown` before you slide the power switch of a V0.3 board to off. This switch does not warn the system before the power goes off, so you can lose data.
+
+> [!NOTE]
+> These settings are not tested on a real V0.3 board yet. They come from the driver files of M5Stack, and the key layout matches the photo in [issue 19](https://github.com/on-my-machine-works/kali-on-cardputerzero/issues/19).
+
+### Key Layout
+
+To see the board version and the key layout, run `cz-board`. If the layout is wrong, set it yourself:
+
+```bash
+sudo cz-board v3       # V0.3 keys
+sudo cz-board retail   # Retail settings
+sudo cz-board auto     # Choose by the board version (default)
+```
+
+On a retail board, `sudo cz-board v3` changes only the keys. If `cz-board` does not know the board version, it uses the retail settings and shows the ID of the board.
+
+### Headphones and Speaker
+
+On a V0.3 board, set the headphone level and turn off the speaker with the mixer:
+
+```bash
+amixer -c ES8389Audio sset 'TPA6130A2 Headphone' 40   # 0 to 63 (default: 32)
+amixer -c ES8389Audio sset Speaker off                # Use only the headphones
+sudo alsactl store                                    # Keep both settings after a power cut
+```
 
 ## Camera and QR Scanner
 

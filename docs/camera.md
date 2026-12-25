@@ -57,7 +57,7 @@ Left and Right change the photo, and the newest is first. `5` changes between th
 In the voice memo screen, use the number keys without Fn. Recording starts immediately if the photo has no memo and stops at 20 seconds. Press **`8`** to save or **`4`** to discard the take. With a saved memo, **`5`** plays or stops it, **`6`** then **`5`** deletes it, and **`8`** starts a replacement. The original stays until you save.
 
 > [!NOTE]
-> A memo plays only in headphones in the 3.5 mm jack. The speaker is off while it plays. If you remove the headphones, the sound stops and the app shows `Plug in headphones to play`. The app makes no other sounds.
+> A memo plays only in headphones in the 3.5 mm jack. The speaker is off while it plays. If you remove the headphones, the sound stops and the app shows `Plug in headphones to play`. The app makes no other sounds. A pre-release [V0.3 board](hardware.md#pre-release-board-v03) cannot detect headphones, so memos do not play on it.
 
 ### Files
 
