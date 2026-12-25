@@ -737,26 +737,73 @@ pub mod cz {
         (s == 0, s >= 600)
     }
 
+    pub(super) fn write_text_atomic(path: &Path, contents: &str) -> std::io::Result<()> {
+        use std::io::Write;
+        let parent = path.parent().ok_or_else(|| {
+            std::io::Error::new(std::io::ErrorKind::InvalidInput, "missing parent directory")
+        })?;
+        std::fs::create_dir_all(parent)?;
+        let existing_perms = std::fs::metadata(path).ok().map(|m| m.permissions());
+
+        static TMP_SEQ: AtomicU64 = AtomicU64::new(0);
+        let seq = TMP_SEQ.fetch_add(1, Ordering::Relaxed);
+        let file_name = path.file_name().and_then(|n| n.to_str()).unwrap_or("config.json");
+        let tmp_path = parent.join(format!(".{file_name}.tmp.{}.{seq}", std::process::id()));
+
+        let write_res = (|| -> std::io::Result<()> {
+            let mut opts = std::fs::OpenOptions::new();
+            opts.write(true).create_new(true);
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::OpenOptionsExt;
+                opts.mode(0o644);
+            }
+            let mut file = opts.open(&tmp_path)?;
+            if let Some(perms) = existing_perms {
+                let _ = file.set_permissions(perms);
+            }
+            file.write_all(contents.as_bytes())?;
+            file.sync_all()?;
+            drop(file);
+            std::fs::rename(&tmp_path, path)?;
+            Ok(())
+        })();
+
+        if write_res.is_err() {
+            let _ = std::fs::remove_file(&tmp_path);
+        } else if let Ok(dir) = std::fs::File::open(parent) {
+            let _ = dir.sync_all();
+        }
+        write_res
+    }
+
+    pub(super) fn write_config_json_atomic(cfg_path: &Path, secs: u32) -> std::io::Result<()> {
+        static WRITE_LOCK: Mutex<()> = Mutex::new(());
+        let _guard = WRITE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let existing = match std::fs::read_to_string(cfg_path) {
+            Ok(s) => s,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
+            Err(e) => return Err(e),
+        };
+        let updated = update_dark_time_json(&existing, secs);
+        write_text_atomic(cfg_path, &updated)
+    }
+
     fn persist_lcd_timeout(secs: u32) {
         if let Ok(mut g) = timeout_cache().lock() {
             *g = secs;
         }
         thread::spawn(move || {
+            let latest = lcd_timeout_secs();
             let cfg_path = cz_config_json_path();
             if let Some(parent) = cfg_path.parent() {
-                if parent.exists() || crate::xdg::user_home().is_dir() {
-                    let _ = std::fs::create_dir_all(parent);
-                    let existing = std::fs::read_to_string(&cfg_path).unwrap_or_default();
-                    let updated = update_dark_time_json(&existing, secs);
-                    if std::fs::write(&cfg_path, &updated).is_ok() {
-                        return;
-                    }
+                if (parent.exists() || crate::xdg::user_home().is_dir())
+                    && write_config_json_atomic(&cfg_path, latest).is_ok()
+                {
+                    return;
                 }
             }
-            if let Some(parent) = Path::new(FALLBACK_TIMEOUT_FILE).parent() {
-                let _ = std::fs::create_dir_all(parent);
-            }
-            let _ = std::fs::write(FALLBACK_TIMEOUT_FILE, format!("{secs}\n"));
+            let _ = write_text_atomic(Path::new(FALLBACK_TIMEOUT_FILE), &format!("{latest}\n"));
         });
     }
 
@@ -1740,6 +1787,51 @@ mod tests {
         std::fs::write(&cfg, "{\n  \"dark_time\": 300\n}\n").unwrap();
         cz::reload_lcd_timeout_from(&cfg, &fb);
         assert_eq!(cz::lcd_timeout_secs(), 300);
+
+        let _ = std::fs::remove_dir_all(&td);
+    }
+
+    #[test]
+    fn write_config_json_atomic_preserves_keys_and_leaves_no_temp_files() {
+        let td = std::env::temp_dir().join(format!("cz-atomic-cfg-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&td);
+        let cfg_dir = td.join("cardputerzero");
+        let cfg = cfg_dir.join("config.json");
+        let fb = td.join("lcd-timeout");
+
+        cz::write_config_json_atomic(&cfg, 120).unwrap();
+        assert_eq!(cz::read_lcd_timeout_from_paths(&cfg, &fb), 120);
+
+        std::fs::write(
+            &cfg,
+            "{\n  \"app_CLI\": 1,\n  \"app_Game\": 0,\n  \"dark_time\": 120,\n  \"volume\": 65\n}\n",
+        )
+        .unwrap();
+        cz::write_config_json_atomic(&cfg, 30).unwrap();
+        cz::write_config_json_atomic(&cfg, 600).unwrap();
+
+        let saved = std::fs::read_to_string(&cfg).unwrap();
+        assert_eq!(cz::parse_dark_time_json(&saved), Some(600));
+        assert_eq!(cz::read_lcd_timeout_from_paths(&cfg, &fb), 600);
+        assert!(saved.contains("\"app_CLI\": 1"));
+        assert!(saved.contains("\"app_Game\": 0"));
+        assert!(saved.contains("\"volume\": 65"));
+
+        let entries: Vec<String> = std::fs::read_dir(&cfg_dir)
+            .unwrap()
+            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(entries, vec!["config.json"]);
+
+        let blocked = cfg_dir.join("dir-target");
+        std::fs::create_dir_all(&blocked).unwrap();
+        assert!(cz::write_text_atomic(&blocked, "{}\n").is_err());
+        let mut after_err: Vec<String> = std::fs::read_dir(&cfg_dir)
+            .unwrap()
+            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        after_err.sort();
+        assert_eq!(after_err, vec!["config.json", "dir-target"]);
 
         let _ = std::fs::remove_dir_all(&td);
     }
