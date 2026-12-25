@@ -2,7 +2,12 @@
 # SPDX-License-Identifier: MIT
 # NetworkManager link/carrier/DHCP dispatcher for cz-tunnel auto-teardown, WAIT-LAN, & strict DNS.
 
-[ -f /run/cz-tunnel/state.json ] || exit 0
+if [ ! -f /run/cz-tunnel/state.json ]; then
+    if [ -f /var/lib/cz-tunnel/resolv.conf.meta.json ] || [ -f /var/lib/cz-tunnel/resolv.conf.bak ]; then
+        /usr/bin/cz-tunnel _reconcile --nonblock >/dev/null 2>&1 || true
+    fi
+    exit 0
+fi
 
 IFACE="${1:-}"
 ACTION="${2:-}"

@@ -262,6 +262,15 @@ def etc_dir() -> Path:
     return Path(os.environ.get("CZ_TUNNEL_ETC_DIR", "/etc/cz-tunnel"))
 
 
+def var_lib_dir() -> Path:
+    override = os.environ.get("CZ_TUNNEL_VAR_LIB_DIR", "").strip()
+    if override:
+        return Path(override)
+    if is_test_sandbox():
+        return run_dir().parent / "var-lib-cz-tunnel"
+    return Path("/var/lib/cz-tunnel")
+
+
 def share_state_path() -> Path:
     return Path(os.environ.get("CZ_SHARE_STATE_FILE", "/run/cz-share/state"))
 
@@ -313,11 +322,28 @@ def tunnel_resolv_path() -> Path:
 
 
 def resolv_backup_path() -> Path:
-    return run_dir() / "resolv.conf.bak"
+    return var_lib_dir() / "resolv.conf.bak"
 
 
 def resolv_backup_meta_path() -> Path:
+    return var_lib_dir() / "resolv.conf.meta.json"
+
+
+def legacy_resolv_backup_path() -> Path:
+    return run_dir() / "resolv.conf.bak"
+
+
+def legacy_resolv_backup_meta_path() -> Path:
     return run_dir() / "resolv.conf.meta.json"
+
+
+def has_resolv_backup() -> bool:
+    return (
+        resolv_backup_meta_path().is_file()
+        or resolv_backup_path().is_file()
+        or legacy_resolv_backup_meta_path().is_file()
+        or legacy_resolv_backup_path().is_file()
+    )
 
 
 def proc_ip_forward_path() -> Path:
@@ -434,6 +460,20 @@ def _inplace_overwrite_existing(path: Path, content: str, mode: int | None = Non
         os.close(fd)
 
 
+def fsync_dir(dir_path: Path) -> None:
+    flags = os.O_RDONLY | getattr(os, "O_CLOEXEC", 0) | getattr(os, "O_DIRECTORY", 0)
+    try:
+        dfd = os.open(str(dir_path), flags)
+    except OSError:
+        return
+    try:
+        os.fsync(dfd)
+    except OSError:
+        pass
+    finally:
+        os.close(dfd)
+
+
 def atomic_write(path: Path, content: str, mode: int = 0o644, group: str | None = None) -> None:
     global _FAKE_ENOSPC_WRITE_COUNT
     if not path.parent.is_dir():
@@ -453,7 +493,7 @@ def atomic_write(path: Path, content: str, mode: int = 0o644, group: str | None 
     fd, tmp_name = tempfile.mkstemp(prefix=f".{path.name}.", dir=str(path.parent))
     tmp = Path(tmp_name)
     try:
-        with os.fdopen(fd, "w", encoding="utf-8") as f:
+        with os.fdopen(fd, "w", encoding="utf-8", errors="surrogateescape") as f:
             f.write(content)
             f.flush()
             os.fsync(f.fileno())
@@ -483,6 +523,8 @@ def emergency_write(path: Path, content: str, mode: int = 0o644) -> None:
         if path.is_file() and not os.path.islink(path):
             _inplace_overwrite_existing(path, content, mode=mode)
             return
+        if os.path.islink(path):
+            path.unlink(missing_ok=True)
         ensure_dir(path.parent, 0o700 if (mode & 0o077) == 0 else 0o755)
         fd = os.open(str(path), os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_CLOEXEC, mode)
         try:
@@ -3704,12 +3746,23 @@ def restore_ip_forward_tracked(prev_saved: str | None) -> None:
 
 
 def system_resolv_target(storage: str) -> Path | None:
+    if storage == "ephemeral":
+        # Under --storage ephemeral, output_dns_nat redirects :53 in kernel memory
+        # so zero files outside /run/cz-tunnel/ are written!
+        return None
     override = os.environ.get("CZ_TUNNEL_RESOLV_CONF")
     if override:
         return Path(override)
-    if is_test_sandbox() or storage == "ephemeral":
-        # Under --storage ephemeral, output_dns_nat redirects :53 in kernel memory
-        # so zero files outside /run/cz-tunnel/ are written!
+    if is_test_sandbox():
+        return None
+    return Path("/etc/resolv.conf")
+
+
+def _system_resolv_restore_target() -> Path | None:
+    override = os.environ.get("CZ_TUNNEL_RESOLV_CONF")
+    if override:
+        return Path(override)
+    if is_test_sandbox():
         return None
     return Path("/etc/resolv.conf")
 
@@ -3732,34 +3785,49 @@ def apply_tunnel_dns(
     target = system_resolv_target(storage)
     if target is None:
         return True
+    vdir = var_lib_dir()
+    ensure_dir(vdir, 0o700)
     bak = resolv_backup_path()
     meta_p = resolv_backup_meta_path()
-    if not meta_p.is_file() and not bak.is_file():
+    if not has_resolv_backup():
         if os.path.islink(target):
             meta = {"kind": "symlink", "target": os.readlink(target)}
             atomic_write(meta_p, json.dumps(meta) + "\n", mode=0o600)
         elif target.is_file():
             fmode = stat.S_IMODE(target.lstat().st_mode)
-            atomic_write(bak, target.read_text(encoding="utf-8"), mode=0o644)
+            atomic_write(
+                bak,
+                target.read_text(encoding="utf-8", errors="surrogateescape"),
+                mode=0o600,
+            )
             atomic_write(meta_p, json.dumps({"kind": "file", "mode": fmode}) + "\n", mode=0o600)
         else:
             atomic_write(meta_p, json.dumps({"kind": "missing"}) + "\n", mode=0o600)
+        fsync_dir(vdir)
     if emergency_run_inplace:
         emergency_write(target, content, mode=0o644)
     else:
         atomic_write(target, content, mode=0o644)
+    fsync_dir(target.parent)
     return True
 
 
-def restore_tunnel_dns(keep_backup: bool = False) -> None:
+def restore_tunnel_dns(keep_backup: bool = False) -> bool:
     bak = resolv_backup_path()
     meta_p = resolv_backup_meta_path()
-    override = os.environ.get("CZ_TUNNEL_RESOLV_CONF")
-    target = Path(override) if override else (None if is_test_sandbox() else Path("/etc/resolv.conf"))
-    if target is not None:
+    legacy_bak = legacy_resolv_backup_path()
+    legacy_meta_p = legacy_resolv_backup_meta_path()
+    if meta_p.is_file() or bak.is_file():
+        use_meta, use_bak = meta_p, bak
+    else:
+        use_meta, use_bak = legacy_meta_p, legacy_bak
+
+    target = _system_resolv_restore_target()
+    restored_ok = True
+    if target is not None and (use_meta.is_file() or use_bak.is_file()):
         try:
-            if meta_p.is_file():
-                meta = json.loads(meta_p.read_text(encoding="utf-8"))
+            if use_meta.is_file():
+                meta = json.loads(use_meta.read_text(encoding="utf-8"))
                 kind = meta.get("kind")
                 if kind == "symlink" and isinstance(meta.get("target"), str):
                     ensure_dir(target.parent, 0o755)
@@ -3770,18 +3838,71 @@ def restore_tunnel_dns(keep_backup: bool = False) -> None:
                         os.replace(tmp_link, target)
                     finally:
                         tmp_link.unlink(missing_ok=True)
-                elif kind == "file" and bak.is_file():
-                    atomic_write(target, bak.read_text(encoding="utf-8"), mode=int(meta.get("mode", 0o644)))
-                elif kind == "missing" and not os.path.islink(target):
-                    target.unlink(missing_ok=True)
-            elif bak.is_file():
-                atomic_write(target, bak.read_text(encoding="utf-8"), mode=0o644)
-        except OSError:
-            pass
+                    fsync_dir(target.parent)
+                elif kind == "file" and use_bak.is_file():
+                    raw_bak = use_bak.read_text(encoding="utf-8", errors="surrogateescape")
+                    atomic_write(target, raw_bak, mode=int(meta.get("mode", 0o644)))
+                    fsync_dir(target.parent)
+                elif kind == "missing":
+                    if os.path.islink(target) or target.exists():
+                        target.unlink(missing_ok=True)
+                        fsync_dir(target.parent)
+            elif use_bak.is_file():
+                raw_bak = use_bak.read_text(encoding="utf-8", errors="surrogateescape")
+                atomic_write(target, raw_bak, mode=0o644)
+                fsync_dir(target.parent)
+        except (OSError, ValueError):
+            restored_ok = False
     if not keep_backup:
-        bak.unlink(missing_ok=True)
-        meta_p.unlink(missing_ok=True)
         tunnel_resolv_path().unlink(missing_ok=True)
+        if restored_ok:
+            for p in (bak, meta_p, legacy_bak, legacy_meta_p):
+                p.unlink(missing_ok=True)
+            if var_lib_dir().is_dir():
+                fsync_dir(var_lib_dir())
+    return restored_ok
+
+
+def _active_session_owns_resolv_backup(st: dict[str, Any]) -> bool:
+    if not st.get("active") or st.get("status") in ("off", "killswitch-hold"):
+        return False
+    owned = st.get("owned") or {}
+    if owned.get("dns_modified"):
+        return True
+    sw = st.get("switches") or {}
+    if sw.get("storage") == "persistent":
+        dns_mode = str(sw.get("dns", ""))
+        if (
+            dns_mode == "tunnel-strict"
+            or dns_mode.startswith("portal-grace")
+            or st.get("status") == "portal-grace"
+        ):
+            return True
+    return False
+
+
+def recover_orphaned_resolv_conf_locked(st: dict[str, Any] | None = None) -> bool:
+    if not has_resolv_backup():
+        return False
+    cur = st if st is not None else read_state()
+    if _active_session_owns_resolv_backup(cur):
+        return False
+    return restore_tunnel_dns(keep_backup=False)
+
+
+def recover_orphaned_resolv_conf(*, nonblock: bool = False) -> bool:
+    if not is_effectively_privileged():
+        return False
+    try:
+        if not has_resolv_backup():
+            return False
+    except OSError:
+        return False
+    try:
+        with StateLock(nonblock=nonblock):
+            return recover_orphaned_resolv_conf_locked()
+    except BlockingIOError:
+        return False
 
 
 # ─── Endpoint Resolution & C-TUN / WireGuard / Redsocks Workers ──────────────
@@ -5042,8 +5163,7 @@ def _release_owned_resources(
     remove_owned_policy_routing(owned)
     if (
         owned.get("dns_modified")
-        or resolv_backup_meta_path().is_file()
-        or resolv_backup_path().is_file()
+        or has_resolv_backup()
         or tunnel_resolv_path().is_file()
     ):
         restore_tunnel_dns(keep_backup=keep_dns_backup)
@@ -6628,6 +6748,24 @@ def _try_privileged_reconcile() -> bool:
 def reconcile_live_state() -> dict[str, Any]:
     """Expire elapsed portal-grace deadlines and transition dead strict workers into verified KILL."""
     st = read_state()
+    if not _active_session_owns_resolv_backup(st):
+        if is_effectively_privileged():
+            recover_orphaned_resolv_conf()
+        else:
+            target = _system_resolv_restore_target()
+            try:
+                needs_priv_dns_recover = (
+                    target is not None
+                    and not os.path.islink(target)
+                    and target.is_file()
+                    and target.read_text(encoding="utf-8", errors="ignore").startswith(
+                        "# Generated by cz-tunnel"
+                    )
+                )
+            except OSError:
+                needs_priv_dns_recover = False
+            if needs_priv_dns_recover:
+                _try_privileged_reconcile()
     sw = st.get("switches") or {}
     grace_until = st.get("portal_grace_until")
     has_grace = isinstance(grace_until, int) or str(sw.get("dns", "")).startswith("portal-grace")
@@ -7133,6 +7271,7 @@ def preflight_validate_up(
 def cmd_up(args: argparse.Namespace) -> int:
     require_root()
     with StateLock():
+        recover_orphaned_resolv_conf_locked()
         profile_obj: dict[str, Any] | None = None
         if args.profile:
             if "://" in args.profile:
@@ -7869,7 +8008,10 @@ def cmd_reassert_dns(_args: argparse.Namespace) -> int:
         return 1
     with StateLock():
         st = read_state()
-        if not st.get("active") or st.get("status") != "up":
+        if not st.get("active"):
+            recover_orphaned_resolv_conf_locked(st)
+            return 0
+        if st.get("status") != "up":
             return 0
         sw = st.get("switches") or {}
         if sw.get("dns") == "tunnel-strict" and st.get("tunnel_dns"):
@@ -7945,6 +8087,7 @@ def cmd_usb_event(args: argparse.Namespace) -> int:
     if not is_test_sandbox() and os.geteuid() != 0:
         return 1
     if not state_path().is_file():
+        recover_orphaned_resolv_conf()
         return 0
 
     action = args.action.lower()
@@ -7954,6 +8097,7 @@ def cmd_usb_event(args: argparse.Namespace) -> int:
     with StateLock():
         st = read_state()
         if not st.get("active"):
+            recover_orphaned_resolv_conf_locked(st)
             return 0
 
         sw = st.get("switches") or {}
@@ -8066,6 +8210,7 @@ def cmd_reconcile(args: argparse.Namespace) -> int:
     if not is_test_sandbox() and os.geteuid() != 0:
         return 1
     if not state_path().is_file():
+        recover_orphaned_resolv_conf(nonblock=bool(args.nonblock))
         return 0
     pending_hooks: list[tuple[str, str, str]] = []
     try:
@@ -8073,6 +8218,7 @@ def cmd_reconcile(args: argparse.Namespace) -> int:
         with lock:
             cur = read_state()
             if not cur.get("active"):
+                recover_orphaned_resolv_conf_locked(cur)
                 return 0
             sw = cur.get("switches") or {}
             grace_until = cur.get("portal_grace_until")

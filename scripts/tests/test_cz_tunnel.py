@@ -222,6 +222,7 @@ class CzTunnelTests(unittest.TestCase):
         self.base = Path(self.tmp.name)
         self.run_dir = self.base / "run-cz-tunnel"
         self.etc_dir = self.base / "etc-cz-tunnel"
+        self.var_lib_dir = self.base / "var-lib-cz-tunnel"
         self.sys_net = self.base / "sys-net"
         self.sys_udc = self.base / "sys-udc"
         self.sys_net.mkdir()
@@ -234,6 +235,7 @@ class CzTunnelTests(unittest.TestCase):
         e = dict(os.environ)
         e["CZ_TUNNEL_RUN_DIR"] = str(self.run_dir)
         e["CZ_TUNNEL_ETC_DIR"] = str(self.etc_dir)
+        e["CZ_TUNNEL_VAR_LIB_DIR"] = str(self.var_lib_dir)
         e["CZ_TUNNEL_SYS_NET"] = str(self.sys_net)
         e["CZ_TUNNEL_SYS_UDC"] = str(self.sys_udc)
         e["CZ_TUNNEL_FAKE_SYSTEMD"] = "1"
@@ -761,10 +763,12 @@ class CzTunnelTests(unittest.TestCase):
         self.assertNotIn("Address", wg0_conf)
         self.assertIn("FwMark = 0x55", wg0_conf)
 
-        # 2. Verify resolv.conf switched to tunnel DNS and backup stored
+        # 2. Verify resolv.conf switched to tunnel DNS and backup stored in persistent /var/lib/cz-tunnel
         self.assertIn("nameserver 1.1.1.1", fake_resolv.read_text(encoding="utf-8"))
+        self.assertEqual(stat.S_IMODE(self.var_lib_dir.stat().st_mode), 0o700)
+        self.assertFalse((self.run_dir / "resolv.conf.bak").exists())
         self.assertEqual(
-            (self.run_dir / "resolv.conf.bak").read_text(encoding="utf-8"),
+            (self.var_lib_dir / "resolv.conf.bak").read_text(encoding="utf-8"),
             "nameserver 192.168.1.1\n",
         )
 
@@ -3422,6 +3426,91 @@ _cz_tunnel_precmd
         self.assertEqual(len(low_batt_events()), 1)
         (bat0 / "status").write_text("Discharging\n", encoding="utf-8")
         self.assertEqual(len(low_batt_events()), 2)
+
+    def test_persistent_resolv_backup_power_cut_crash_recovery_and_active_guard(self) -> None:
+        etc_sub = self.base / "sim-etc"
+        etc_sub.mkdir()
+        fake_resolv = etc_sub / "resolv.conf"
+        extra = {"CZ_TUNNEL_RESOLV_CONF": str(fake_resolv)}
+
+        self.assertEqual(
+            self.run_cli(
+                "import",
+                "--from",
+                "stdin",
+                "--name",
+                "crash-wg",
+                "--storage",
+                "persistent",
+                stdin_text=self._sample_wg_conf(),
+                extra_env=extra,
+            ).returncode,
+            0,
+        )
+
+        os.symlink("../run/NetworkManager/resolv.conf", fake_resolv)
+        self.assertEqual(
+            self.run_cli("up", "--scene", "shield", "--profile", "crash-wg", extra_env=extra).returncode,
+            0,
+        )
+        self.assertFalse(os.path.islink(fake_resolv))
+        self.assertIn("nameserver 1.1.1.1", fake_resolv.read_text(encoding="utf-8"))
+        self.assertEqual(stat.S_IMODE(self.var_lib_dir.stat().st_mode), 0o700)
+        self.assertTrue((self.var_lib_dir / "resolv.conf.meta.json").is_file())
+        self.assertFalse((self.run_dir / "resolv.conf.meta.json").exists())
+
+        self.assertEqual(self.run_cli("_reconcile", extra_env=extra).returncode, 0)
+        self.assertEqual(self.run_cli("status", "--badge", extra_env=extra).stdout.strip(), "WG")
+        self.assertFalse(os.path.islink(fake_resolv))
+        self.assertIn("nameserver 1.1.1.1", fake_resolv.read_text(encoding="utf-8"))
+        self.assertTrue((self.var_lib_dir / "resolv.conf.meta.json").is_file())
+
+        shutil.rmtree(self.run_dir)
+        self.assertFalse(self.run_dir.exists())
+        self.assertTrue((self.var_lib_dir / "resolv.conf.meta.json").is_file())
+
+        self.assertEqual(self.run_cli("_reconcile", extra_env=extra).returncode, 0)
+        self.assertTrue(os.path.islink(fake_resolv))
+        self.assertEqual(os.readlink(fake_resolv), "../run/NetworkManager/resolv.conf")
+        self.assertFalse((self.var_lib_dir / "resolv.conf.meta.json").exists())
+        self.assertFalse((self.var_lib_dir / "resolv.conf.bak").exists())
+
+        self.assertEqual(self.run_cli("_reconcile", extra_env=extra).returncode, 0)
+        self.assertTrue(os.path.islink(fake_resolv))
+        self.assertEqual(os.readlink(fake_resolv), "../run/NetworkManager/resolv.conf")
+
+        fake_resolv.unlink()
+        orig_resolv_body = "# Custom static resolver\nnameserver 10.42.0.53\noptions edns0\n"
+        fake_resolv.write_text(orig_resolv_body, encoding="utf-8")
+        fake_resolv.chmod(0o640)
+
+        self.assertEqual(
+            self.run_cli("up", "--scene", "shield", "--profile", "crash-wg", extra_env=extra).returncode,
+            0,
+        )
+        self.assertIn("nameserver 1.1.1.1", fake_resolv.read_text(encoding="utf-8"))
+        self.assertTrue((self.var_lib_dir / "resolv.conf.meta.json").is_file())
+        self.assertTrue((self.var_lib_dir / "resolv.conf.bak").is_file())
+
+        shutil.rmtree(self.run_dir)
+        self.assertEqual(self.run_cli("status", extra_env=extra).returncode, 0)
+        self.assertFalse(os.path.islink(fake_resolv))
+        self.assertEqual(fake_resolv.read_text(encoding="utf-8"), orig_resolv_body)
+        self.assertEqual(stat.S_IMODE(fake_resolv.lstat().st_mode), 0o640)
+        self.assertFalse((self.var_lib_dir / "resolv.conf.meta.json").exists())
+        self.assertFalse((self.var_lib_dir / "resolv.conf.bak").exists())
+
+        self.assertEqual(
+            self.run_cli("up", "--scene", "shield", "--profile", "crash-wg", extra_env=extra).returncode,
+            0,
+        )
+        shutil.move(str(self.var_lib_dir / "resolv.conf.meta.json"), str(self.run_dir / "resolv.conf.meta.json"))
+        shutil.move(str(self.var_lib_dir / "resolv.conf.bak"), str(self.run_dir / "resolv.conf.bak"))
+        self.assertEqual(self.run_cli("down", extra_env=extra).returncode, 0)
+        self.assertEqual(fake_resolv.read_text(encoding="utf-8"), orig_resolv_body)
+        self.assertEqual(stat.S_IMODE(fake_resolv.lstat().st_mode), 0o640)
+        self.assertFalse((self.run_dir / "resolv.conf.meta.json").exists())
+        self.assertFalse((self.run_dir / "resolv.conf.bak").exists())
 
 
 class patch_env:
