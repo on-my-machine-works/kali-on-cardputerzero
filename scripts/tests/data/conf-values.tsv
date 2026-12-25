@@ -1,0 +1,30 @@
+# How every reader of a KEY=VALUE settings file (shell, Python and Rust) must read KEY.
+# Columns: the file, with \n for a line end | the value, or - when KEY is not set.
+KEY=on	on
+KEY=on\n	on
+KEY="on"	on
+KEY='on'	on
+KEY=on\r\n	on
+  KEY=on	on
+export KEY=on	on
+  export  KEY="on"	on
+KEY = on	on
+KEY=on # note	on
+KEY="on" # note	on
+KEY=on	# note	on
+KEY=on  	on
+KEY=a#b	a#b
+KEY="a # b"	a # b
+KEY=off\nKEY=on	on
+KEY=on\nKEY=off	off
+KEY=on\nKEY=	
+KEY=""	
+KEY= # note	
+# KEY=on	-
+  # KEY=on	-
+#KEY=on	-
+KEYS=on	-
+MY_KEY=on	-
+exportKEY=on	-
+OTHER=KEY=on	-
+	-

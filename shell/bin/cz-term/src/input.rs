@@ -453,23 +453,11 @@ impl Xkb {
         let (mut model, mut layout, mut variant, mut options) =
             ("pc105".to_string(), "us".to_string(), String::new(), String::new());
         if let Ok(text) = std::fs::read_to_string("/etc/default/keyboard") {
-            for line in text.lines() {
-                let Some((k, v)) = line.split_once('=') else { continue };
-                let mut v = v.trim_end_matches(['\r', '\n']);
-                if v.len() >= 2
-                    && (v.starts_with('"') || v.starts_with('\''))
-                    && v.ends_with(&v[..1])
-                {
-                    v = &v[1..v.len() - 1];
-                }
-                match k.trim_start_matches([' ', '\t']) {
-                    "XKBMODEL" if !v.is_empty() => model = v.into(),
-                    "XKBLAYOUT" if !v.is_empty() => layout = v.into(),
-                    "XKBVARIANT" => variant = v.into(),
-                    "XKBOPTIONS" => options = v.into(),
-                    _ => {}
-                }
-            }
+            let get = |key| cz_hub::conf::get(&text, key).map(str::to_string);
+            model = get("XKBMODEL").filter(|v| !v.is_empty()).unwrap_or(model);
+            layout = get("XKBLAYOUT").filter(|v| !v.is_empty()).unwrap_or(layout);
+            variant = get("XKBVARIANT").unwrap_or(variant);
+            options = get("XKBOPTIONS").unwrap_or(options);
         }
         let c = |s: &str| CString::new(s).ok();
         let (rules, model, layout, variant, options) =

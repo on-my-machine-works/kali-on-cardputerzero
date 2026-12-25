@@ -7,6 +7,7 @@
 //! ```
 
 pub mod bus;
+pub mod conf;
 pub mod recent;
 pub mod session;
 pub mod target;

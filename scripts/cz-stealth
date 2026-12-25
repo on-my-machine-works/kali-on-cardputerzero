@@ -25,33 +25,34 @@ USB_IP="10.55.0.1"
 PROXY_PORT=1080
 IQ_PORT=1234
 
+# scripts/tests/data/conf-values.tsv has the rules.
 conf_get() {
-    [[ -f "$CONF_FILE" ]] || return 0
-    awk -v key="$1" '
-        /^[[:space:]]*#/ { next }
-        {
-            line = $0
-            sub(/[[:space:]]+#.*$/, "", line)
-            eq = index(line, "=")
-            if (eq == 0) next
-            k = substr(line, 1, eq - 1)
-            sub(/^[[:space:]]*export[[:space:]]+/, "", k)
-            gsub(/[[:space:]]/, "", k)
-            if (k == key) {
-                v = substr(line, eq + 1)
-                gsub(/["\047[:space:]]/, "", v)
-                print v
+    [[ -r "$1" ]] || return 0
+    awk -v key="$2" '
+        { sub(/\r$/, ""); sub(/^[[:space:]]*/, ""); sub(/^export[[:space:]]+/, "") }
+        index($0, key) == 1 {
+            v = substr($0, length(key) + 1)
+            if (!sub(/^[[:space:]]*=[[:space:]]*/, "", v)) next
+            q = substr(v, 1, 1)
+            if (q == "\"" || q == "\047") {
+                v = substr(v, 2)
+                if (index(v, q)) v = substr(v, 1, index(v, q) - 1)
+            } else {
+                sub(/(^|[[:space:]]+)#.*$/, "", v)
+                sub(/[[:space:]]+$/, "", v)
             }
+            value = v
         }
-    ' "$CONF_FILE" | tail -n1
+        END { print value }
+    ' "$1"
 }
 
 # off, stealth or passive. Passive is saved as STEALTH_MODE=on with PASSIVE_MODE=on:
 # a release without Passive reads that as on, which locks the radios there too.
 read_mode() {
-    case "$(conf_get STEALTH_MODE)" in
+    case "$(conf_get "$CONF_FILE" STEALTH_MODE)" in
         on|stealth)
-            if [[ "$(conf_get PASSIVE_MODE)" == on ]]; then echo passive; else echo stealth; fi
+            if [[ "$(conf_get "$CONF_FILE" PASSIVE_MODE)" == on ]]; then echo passive; else echo stealth; fi
             ;;
         passive) echo passive ;;
         *) echo off ;;

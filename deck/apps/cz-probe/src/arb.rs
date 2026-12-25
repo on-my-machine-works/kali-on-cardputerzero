@@ -328,19 +328,8 @@ fn is_bluetooth_hci_tty(sys: &Path, name: &str) -> bool {
 }
 
 fn parse_gpsd_default_devices(text: &str) -> Vec<String> {
-    for line in text.lines() {
-        let t = line.trim();
-        let Some(rest) = t.strip_prefix("DEVICES=") else {
-            continue;
-        };
-        let inner = rest.trim().trim_matches('"').trim_matches('\'');
-        return inner
-            .split_whitespace()
-            .filter(|s| !s.is_empty())
-            .map(String::from)
-            .collect();
-    }
-    Vec::new()
+    let devices = cz_hub::conf::get(text, "DEVICES").unwrap_or_default();
+    devices.split_whitespace().map(String::from).collect()
 }
 
 fn gpsd_devices_socket_query() -> Vec<String> {

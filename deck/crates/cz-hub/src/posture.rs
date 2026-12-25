@@ -30,12 +30,7 @@ impl Posture {
 /// The file as `cz-stealth` reads it: the last value of a key counts, and Passive is
 /// `PASSIVE_MODE=on` on top of `STEALTH_MODE=on`.
 pub fn parse(text: &str) -> Posture {
-    let get = |key: &str| {
-        text.lines()
-            .rev()
-            .find_map(|l| l.trim().strip_prefix(key)?.strip_prefix('='))
-            .map_or("", |v| v.trim().trim_matches(['"', '\'']))
-    };
+    let get = |key: &str| crate::conf::get(text, key).unwrap_or_default();
     match get("STEALTH_MODE") {
         "on" | "stealth" if get("PASSIVE_MODE") == "on" => Posture::Passive,
         "on" | "stealth" => Posture::Stealth,
@@ -89,6 +84,7 @@ mod tests {
             ("# x\nSTEALTH_MODE=on\n", Posture::Stealth),
             ("STEALTH_MODE=\"on\"", Posture::Stealth),
             ("STEALTH_MODE='passive'", Posture::Passive),
+            ("export STEALTH_MODE=on\nPASSIVE_MODE=on # lab rule\n", Posture::Passive),
             ("STEALTH_MODE=off\nPASSIVE_MODE=on\n", Posture::Off),
             ("STEALTH_MODE=on\nSTEALTH_MODE=off", Posture::Off),
             ("# STEALTH_MODE=on\n", Posture::Off),

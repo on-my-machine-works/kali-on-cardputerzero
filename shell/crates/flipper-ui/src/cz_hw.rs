@@ -956,18 +956,12 @@ pub mod cz {
                 *guard = None;
             }
         }
-        if let Ok(text) = std::fs::read_to_string("/etc/default/cz-hdmi-desktop") {
-            for line in text.lines() {
-                if let Some(val) = line.trim().strip_prefix("HDMI_DESKTOP_MODE=") {
-                    return match val.trim_matches('"') {
-                        "always" => "always",
-                        "off" => "off",
-                        _ => "auto",
-                    };
-                }
-            }
+        let text = std::fs::read_to_string("/etc/default/cz-hdmi-desktop").unwrap_or_default();
+        match cz_hub::conf::get(&text, "HDMI_DESKTOP_MODE") {
+            Some("always") => "always",
+            Some("off") => "off",
+            _ => "auto",
         }
-        "auto"
     }
 
     pub fn hdmi_status() -> String {
@@ -1201,12 +1195,7 @@ pub mod cz {
         /// `/etc/default/cz-stealth`, read as `cz-stealth` reads it: the last value of a
         /// key counts, and Passive is `PASSIVE_MODE=on` on top of `STEALTH_MODE=on`.
         pub fn parse(text: &str) -> Self {
-            let get = |key: &str| {
-                text.lines()
-                    .rev()
-                    .find_map(|l| l.trim().strip_prefix(key)?.strip_prefix('='))
-                    .map_or("", |v| v.trim().trim_matches(['"', '\'']))
-            };
+            let get = |key: &str| cz_hub::conf::get(text, key).unwrap_or_default();
             match get("STEALTH_MODE") {
                 "on" | "stealth" if get("PASSIVE_MODE") == "on" => Self::Passive,
                 "on" | "stealth" => Self::Stealth,

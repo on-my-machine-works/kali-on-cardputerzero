@@ -54,18 +54,15 @@ impl Names {
     /// assignments of `/etc/default/keyboard`.
     pub fn parse(text: &str) -> Self {
         let mut names = Self::default();
-        for line in text.lines() {
-            let line = line.trim();
-            let Some((key, value)) = line.split_once('=') else { continue };
-            let value = value.trim().trim_matches(|c| c == '"' || c == '\'').trim().to_string();
-            match key.trim() {
-                "XKBMODEL" if !value.is_empty() => names.model = value,
-                "XKBLAYOUT" if !value.is_empty() => names.layout = value,
-                "XKBVARIANT" => names.variant = value,
-                "XKBOPTIONS" => names.options = value,
-                _ => {}
-            }
+        let get = |key| cz_hub::conf::get(text, key).map(|v| v.trim().to_string());
+        if let Some(model) = get("XKBMODEL").filter(|v| !v.is_empty()) {
+            names.model = model;
         }
+        if let Some(layout) = get("XKBLAYOUT").filter(|v| !v.is_empty()) {
+            names.layout = layout;
+        }
+        names.variant = get("XKBVARIANT").unwrap_or(names.variant);
+        names.options = get("XKBOPTIONS").unwrap_or(names.options);
         names
     }
 }

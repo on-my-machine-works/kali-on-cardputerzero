@@ -1157,13 +1157,28 @@ def clear_shell_histories(home_path):
             os.close(hfd)
 
 
+def conf_get(text, key):
+    # scripts/tests/data/conf-values.tsv has the rules.
+    value = None
+    for line in text.splitlines():
+        m = re.match(rf"\s*(?:export\s+)?{re.escape(key)}\s*=\s*(.*)$", line)
+        if m:
+            v = m.group(1)
+            if v[:1] in ('"', "'"):
+                value = v[1:].split(v[0], 1)[0]
+            else:
+                value = re.sub(r"(^|\s+)#.*$", "", v).rstrip()
+    return value
+
+
 def wipe_posture():
     """Stealth for the wipe, or Passive if it is already on."""
     if not harness_active():
         with contextlib.suppress(OSError):
             with open(POSTURE, encoding="utf-8", errors="replace") as f:
-                saved = f.read().replace('"', "").split()
-            if "PASSIVE_MODE=on" in saved or "STEALTH_MODE=passive" in saved:
+                saved = f.read()
+            stealth = conf_get(saved, "STEALTH_MODE")
+            if stealth == "passive" or (stealth in ("on", "stealth") and conf_get(saved, "PASSIVE_MODE") == "on"):
                 return "passive"
     return "on"
 

@@ -37,11 +37,7 @@ fn file() -> PathBuf {
 
 /// The `SELECTED_EDITOR` value in the file's text, without quotes.
 fn selected(text: &str) -> Option<&str> {
-    text.lines().rev().find_map(|line| {
-        let v = line.trim().strip_prefix("SELECTED_EDITOR=")?;
-        let v = v.trim_matches(|c| c == '"' || c == '\'');
-        (!v.is_empty()).then_some(v)
-    })
+    cz_hub::conf::get(text, "SELECTED_EDITOR").filter(|v| !v.is_empty())
 }
 
 /// The program the choice names: `editor` or no choice means the system `editor`.

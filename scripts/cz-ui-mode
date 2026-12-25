@@ -88,29 +88,26 @@ run_logger() {
     fi
 }
 
-ui_mode_conf_get() {
-    [[ -f "$UI_MODE_CONF" ]] || return 0
-    awk -v key="$1" '
-        /^[[:space:]]*#/ { next }
-        {
-            line = $0
-            sub(/[[:space:]]+#.*$/, "", line)
-            eq = index(line, "=")
-            if (eq == 0) next
-            k = substr(line, 1, eq - 1)
-            sub(/^[[:space:]]*export[[:space:]]+/, "", k)
-            gsub(/[[:space:]]/, "", k)
-            if (k == key) {
-                v = substr(line, eq + 1)
-                sub(/^[[:space:]]+/, "", v)
+# scripts/tests/data/conf-values.tsv has the rules.
+conf_get() {
+    [[ -r "$1" ]] || return 0
+    awk -v key="$2" '
+        { sub(/\r$/, ""); sub(/^[[:space:]]*/, ""); sub(/^export[[:space:]]+/, "") }
+        index($0, key) == 1 {
+            v = substr($0, length(key) + 1)
+            if (!sub(/^[[:space:]]*=[[:space:]]*/, "", v)) next
+            q = substr(v, 1, 1)
+            if (q == "\"" || q == "\047") {
+                v = substr(v, 2)
+                if (index(v, q)) v = substr(v, 1, index(v, q) - 1)
+            } else {
+                sub(/(^|[[:space:]]+)#.*$/, "", v)
                 sub(/[[:space:]]+$/, "", v)
-                if ((v ~ /^".*"$/) || (v ~ /^\047.*\047$/)) {
-                    v = substr(v, 2, length(v) - 2)
-                }
-                print v
             }
+            value = v
         }
-    ' "$UI_MODE_CONF" | tail -n1
+        END { print value }
+    ' "$1"
 }
 
 # Escape czctl.service / flipctl.service / APPLaunch.service cgroups before stopping
@@ -419,7 +416,7 @@ sanitize_applaunch_service() {
 
 ensure_boot_ui() {
     local cfg_mode
-    cfg_mode="$(ui_mode_conf_get UI_MODE | tr '[:upper:]' '[:lower:]')"
+    cfg_mode="$(conf_get "$UI_MODE_CONF" UI_MODE | tr '[:upper:]' '[:lower:]')"
 
     if czctl_is_masked || [[ "$cfg_mode" == "headless" ]]; then
         return 0
@@ -459,13 +456,13 @@ ensure_boot_ui() {
 # OFF, STEALTH or PASSIVE, as cz-stealth saved it.
 posture() {
     local conf="$ROOT/etc/default/cz-stealth"
-    if ! grep -qE "^STEALTH_MODE=[\"']?(on|stealth|passive)" "$conf" 2>/dev/null; then
-        echo OFF
-    elif grep -qE "^(PASSIVE_MODE=[\"']?on|STEALTH_MODE=[\"']?passive)" "$conf"; then
-        echo PASSIVE
-    else
-        echo STEALTH
-    fi
+    case "$(conf_get "$conf" STEALTH_MODE)" in
+        on|stealth)
+            if [[ "$(conf_get "$conf" PASSIVE_MODE)" == on ]]; then echo PASSIVE; else echo STEALTH; fi
+            ;;
+        passive) echo PASSIVE ;;
+        *) echo OFF ;;
+    esac
 }
 
 web_kvm_summary() {

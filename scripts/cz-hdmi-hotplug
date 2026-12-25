@@ -22,20 +22,36 @@ CPU_HELD="${CZ_HDMI_CPU_HELD:-/run/cz-hdmi-cpu-held}"
 HDMI_DESKTOP_MODE="auto"
 HDMI_UNPLUG_DELAY="5"
 
+# scripts/tests/data/conf-values.tsv has the rules.
+conf_get() {
+    [[ -r "$1" ]] || return 0
+    awk -v key="$2" '
+        { sub(/\r$/, ""); sub(/^[[:space:]]*/, ""); sub(/^export[[:space:]]+/, "") }
+        index($0, key) == 1 {
+            v = substr($0, length(key) + 1)
+            if (!sub(/^[[:space:]]*=[[:space:]]*/, "", v)) next
+            q = substr(v, 1, 1)
+            if (q == "\"" || q == "\047") {
+                v = substr(v, 2)
+                if (index(v, q)) v = substr(v, 1, index(v, q) - 1)
+            } else {
+                sub(/(^|[[:space:]]+)#.*$/, "", v)
+                sub(/[[:space:]]+$/, "", v)
+            }
+            value = v
+        }
+        END { print value }
+    ' "$1"
+}
+
 load_conf() {
-    HDMI_DESKTOP_MODE="auto"
-    HDMI_UNPLUG_DELAY="5"
-    if [[ -r "$CONF_FILE" ]]; then
-        # shellcheck disable=SC1090
-        source "$CONF_FILE"
-    fi
-    case "${HDMI_DESKTOP_MODE:-auto}" in
+    HDMI_DESKTOP_MODE="$(conf_get "$CONF_FILE" HDMI_DESKTOP_MODE)"
+    case "$HDMI_DESKTOP_MODE" in
         auto|always|off) ;;
         *) HDMI_DESKTOP_MODE="auto" ;;
     esac
-    if ! [[ "${HDMI_UNPLUG_DELAY:-5}" =~ ^[0-9]+$ ]]; then
-        HDMI_UNPLUG_DELAY="5"
-    fi
+    HDMI_UNPLUG_DELAY="$(conf_get "$CONF_FILE" HDMI_UNPLUG_DELAY)"
+    [[ "$HDMI_UNPLUG_DELAY" =~ ^[0-9]+$ ]] || HDMI_UNPLUG_DELAY="5"
 }
 
 vnc_wanted() {
