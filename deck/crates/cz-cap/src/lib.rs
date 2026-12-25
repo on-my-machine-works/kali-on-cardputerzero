@@ -8,11 +8,13 @@ pub mod lcd;
 pub mod loot;
 pub mod pi4ioe;
 pub mod pins;
+pub mod pn532;
 mod power;
 pub mod preflight;
 pub mod probe;
 pub mod rf_switch;
 pub mod setup;
+pub mod st25;
 pub mod sysfs;
 pub mod worker;
 

@@ -1,0 +1,1896 @@
+use std::io;
+use std::path::Path;
+use std::thread;
+use std::time::{Duration, Instant};
+
+use serde::{Deserialize, Serialize};
+
+use crate::io::{GpioLine, GpioV2LineEvent, LineMode, Spi};
+use crate::passive_enabled;
+use crate::pins::{GPIO_NFC_IRQ, SPI_CAP_PRIMARY, SPI_NFC};
+use crate::probe::lora1262_expander_present;
+use crate::sysfs::{ensure_nfc_spidev, CapSession};
+
+const SPI_HZ: u32 = 5_000_000;
+
+const REG_IO_CONF1: u8 = 0x00;
+const REG_OP_CONTROL: u8 = 0x02;
+const REG_MODE: u8 = 0x03;
+const REG_BIT_RATE: u8 = 0x04;
+const REG_ISO14443A: u8 = 0x05;
+const REG_PASSIVE_TARGET: u8 = 0x08;
+const REG_AUX: u8 = 0x0A;
+const REG_RX_CONF1: u8 = 0x0B;
+const REG_MASK_RX_TIMER: u8 = 0x0F;
+const REG_NRT1: u8 = 0x10;
+const REG_TIMER_EMV: u8 = 0x12;
+const REG_IRQ_MASK_MAIN: u8 = 0x16;
+const REG_IRQ_MAIN: u8 = 0x1A;
+const REG_FIFO_STATUS1: u8 = 0x1E;
+const REG_NUM_TX1: u8 = 0x22;
+const REG_ANT_TUNE1: u8 = 0x26;
+const REG_TX_DRIVER: u8 = 0x28;
+const REG_PT_MOD: u8 = 0x29;
+const REG_EXT_FIELD_ON: u8 = 0x2A;
+const REG_EXT_FIELD_OFF: u8 = 0x2B;
+const REG_AUX_DISPLAY: u8 = 0x31;
+const REG_IC_IDENTITY: u8 = 0x3F;
+
+const REGB_EMD_SUPPRESSION: u8 = 0x05;
+const REGB_CORR_CONF1: u8 = 0x0C;
+const REGB_FIELD_ON_GT: u8 = 0x15;
+const REGB_AUX_MOD: u8 = 0x28;
+const REGB_RES_AM_MOD: u8 = 0x2A;
+const REGB_OVERSHOOT1: u8 = 0x30;
+
+const CMD_SET_DEFAULT: u8 = 0xC1;
+const CMD_STOP_ALL: u8 = 0xC2;
+const CMD_TRANSMIT_WITH_CRC: u8 = 0xC4;
+const CMD_TRANSMIT_WITHOUT_CRC: u8 = 0xC5;
+const CMD_TRANSMIT_REQA: u8 = 0xC6;
+const CMD_TRANSMIT_WUPA: u8 = 0xC7;
+const CMD_INITIAL_FIELD_ON: u8 = 0xC8;
+const CMD_GOTO_SENSE: u8 = 0xCD;
+const CMD_RESET_RX_GAIN: u8 = 0xD5;
+const CMD_ADJUST_REGULATORS: u8 = 0xD6;
+const CMD_CLEAR_FIFO: u8 = 0xDB;
+const CMD_SPACE_B: u8 = 0xFB;
+const CMD_TEST_ACCESS: u8 = 0xFC;
+
+const OP_READ: u8 = 0x40;
+const OP_FIFO_LOAD: u8 = 0x80;
+const OP_FIFO_READ: u8 = 0x9F;
+const OP_PT_A_LOAD: u8 = 0xA0;
+const OP_PT_F_LOAD: u8 = 0xA8;
+
+const OP_EN: u8 = 0x80;
+const OP_RX_EN: u8 = 0x40;
+const OP_TX_EN: u8 = 0x08;
+const OP_WU: u8 = 0x04;
+const OP_EN_FD_MASK: u8 = 0x03;
+const OP_EN_FD_CA: u8 = 0x01;
+const OP_EN_FD_AUTO: u8 = 0x03;
+
+const MODE_INIT_A: u8 = 0x08;
+const MODE_INIT_B: u8 = 0x10;
+const MODE_INIT_F: u8 = 0x18;
+const MODE_INIT_V: u8 = 0x30;
+const MODE_TARGET_A: u8 = 0x88;
+const MODE_TARGET_F: u8 = 0x98;
+
+const PT_LISTEN: u8 = 0x5C;
+const AUX_NFC_ID_MASK: u8 = 0x30;
+const AUX_NFC_ID_7: u8 = 0x10;
+const AUX_MOD_LM: u8 = 0x30;
+const AUX_DISPLAY_EFD_O: u8 = 0x40;
+const AUX_DISPLAY_OSC_OK: u8 = 0x10;
+const AUX_DIS_CORR: u8 = 0x04;
+const AUX_NO_CRC_RX: u8 = 0x80;
+const ISO14443A_ANTCL: u8 = 0x01;
+const TIMER_NRT_STEP_4096: u8 = 0x01;
+const TIMER_NRT_EMV: u8 = 0x02;
+
+const I_OSC: u32 = 0x8000_0000;
+const I_RXE: u32 = 0x1000_0000;
+const I_NRE: u32 = 0x0040_0000;
+const I_EON: u32 = 0x0010_0000;
+const I_EOF: u32 = 0x0008_0000;
+const I_CAC: u32 = 0x0004_0000;
+const I_CAT: u32 = 0x0002_0000;
+const I_PAR: u32 = 0x0000_4000;
+const I_ERR2: u32 = 0x0000_2000;
+const I_ERR1: u32 = 0x0000_1000;
+const I_WU_A: u32 = 0x0000_0001;
+const I_WU_A_X: u32 = 0x0000_0002;
+const I_WU_F: u32 = 0x0000_0010;
+
+const FC_HZ: u64 = 13_560_000;
+const FSC_TABLE: [usize; 9] = [16, 24, 32, 40, 48, 64, 96, 128, 256];
+
+#[repr(u8)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub enum Pn532Status {
+    Ok = 0x00,
+    Timeout = 0x01,
+    Crc = 0x02,
+    Parity = 0x03,
+    Framing = 0x05,
+    OpNotAllowed = 0x26,
+    InvalidCmd = 0x27,
+    TargetReleased = 0x29,
+}
+
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum NfcProtocol {
+    NfcA,
+    NfcB,
+    NfcF,
+    NfcV,
+}
+
+impl NfcProtocol {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::NfcA => "NFC-A",
+            Self::NfcB => "NFC-B",
+            Self::NfcF => "NFC-F",
+            Self::NfcV => "NFC-V",
+        }
+    }
+
+    pub fn badge(self) -> &'static str {
+        match self {
+            Self::NfcA => "[NFC-A]",
+            Self::NfcB => "[NFC-B]",
+            Self::NfcF => "[NFC-F]",
+            Self::NfcV => "[NFC-V]",
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct NdefRecord {
+    pub kind: String,
+    pub summary: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct NfcTag {
+    pub protocol: NfcProtocol,
+    pub card_type: String,
+    pub uid: Vec<u8>,
+    pub atqa: Option<[u8; 2]>,
+    pub sak: Option<u8>,
+    pub pupi: Option<[u8; 4]>,
+    pub app_data: Option<[u8; 4]>,
+    pub prot_info: Option<[u8; 3]>,
+    pub idm: Option<[u8; 8]>,
+    pub pmm: Option<[u8; 8]>,
+    pub dsfid: Option<u8>,
+    pub pages: Vec<[u8; 4]>,
+    pub pages_total: usize,
+    pub ndef: Vec<NdefRecord>,
+    pub source_file: Option<String>,
+}
+
+impl NfcTag {
+    pub fn uid_hex(&self) -> String {
+        format_hex_spaced(&self.uid)
+    }
+
+    pub fn uid_compact(&self) -> String {
+        self.uid.iter().map(|b| format!("{b:02X}")).collect()
+    }
+
+    pub fn emulatable(&self) -> bool {
+        match self.protocol {
+            NfcProtocol::NfcA => matches!(self.uid.len(), 4 | 7),
+            NfcProtocol::NfcF => self.idm.is_some(),
+            NfcProtocol::NfcB | NfcProtocol::NfcV => false,
+        }
+    }
+}
+
+pub fn format_hex_spaced(bytes: &[u8]) -> String {
+    bytes
+        .iter()
+        .map(|b| format!("{b:02X}"))
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+/// NXP AN10833 SAK/ATQA classification rules, refined with GET_VERSION for NTAG21x.
+pub fn classify_nfc_a(atqa: [u8; 2], sak: u8, get_version: Option<&[u8]>) -> String {
+    match sak {
+        0x00 => {
+            if let Some(ver) = get_version {
+                if ver.len() >= 7 {
+                    return match ver[6] {
+                        0x0F => "NTAG213".into(),
+                        0x11 => "NTAG215".into(),
+                        0x13 => "NTAG216".into(),
+                        _ => "MIFARE Ultralight / NTAG".into(),
+                    };
+                }
+            }
+            "MIFARE Ultralight / NTAG".into()
+        }
+        0x08 => "MIFARE Classic 1K".into(),
+        0x09 => "MIFARE Mini".into(),
+        0x18 => "MIFARE Classic 4K".into(),
+        0x20 => {
+            if atqa == [0x44, 0x03] {
+                "MIFARE DESFire".into()
+            } else {
+                "ISO14443-4 Smartcard".into()
+            }
+        }
+        0x28 | 0x38 => "MIFARE Classic + ISO-4".into(),
+        0x88 => "Infineon MIFARE 1K".into(),
+        _ => format!("ISO14443-3A (SAK 0x{sak:02X})"),
+    }
+}
+
+pub fn ntag_page_count(get_version: Option<&[u8]>) -> usize {
+    if let Some(ver) = get_version {
+        if ver.len() >= 7 {
+            return match ver[6] {
+                0x0F => 45,
+                0x11 => 135,
+                0x13 => 231,
+                _ => 45,
+            };
+        }
+    }
+    45
+}
+
+const URI_PREFIXES: &[&str] = &[
+    "",
+    "http://www.",
+    "https://www.",
+    "http://",
+    "https://",
+    "tel:",
+    "mailto:",
+    "ftp://anonymous:anonymous@",
+    "ftp://ftp.",
+    "ftps://",
+    "sftp://",
+    "smb://",
+    "nfs://",
+    "ftp://",
+    "dav://",
+    "news:",
+    "telnet://",
+    "imap:",
+    "rtsp://",
+    "urn:",
+    "pop:",
+    "sip:",
+    "sips:",
+    "tftp:",
+    "btspp://",
+    "btl2cap://",
+    "btgoep://",
+    "tcpobex://",
+    "irdaobex://",
+    "file://",
+    "urn:epc:id:",
+    "urn:epc:tag:",
+    "urn:epc:pat:",
+    "urn:epc:raw:",
+    "urn:epc:",
+    "urn:nfc:",
+];
+
+pub fn parse_ndef_from_pages(pages: &[[u8; 4]]) -> Vec<NdefRecord> {
+    if pages.len() <= 4 {
+        return Vec::new();
+    }
+    let mut mem = Vec::with_capacity((pages.len() - 4) * 4);
+    for page in &pages[4..] {
+        mem.extend_from_slice(page);
+    }
+    let mut out = Vec::new();
+    let mut i = 0;
+    while i < mem.len() {
+        let tlv_type = mem[i];
+        i += 1;
+        match tlv_type {
+            0x00 => continue,
+            0xFE => break,
+            0x03 => {
+                if i >= mem.len() {
+                    break;
+                }
+                let len = if mem[i] == 0xFF {
+                    if i + 2 >= mem.len() {
+                        break;
+                    }
+                    let v = ((mem[i + 1] as usize) << 8) | (mem[i + 2] as usize);
+                    i += 3;
+                    v
+                } else {
+                    let v = mem[i] as usize;
+                    i += 1;
+                    v
+                };
+                if i + len > mem.len() {
+                    break;
+                }
+                parse_ndef_message(&mem[i..i + len], &mut out);
+                i += len;
+            }
+            _ => {
+                if i >= mem.len() {
+                    break;
+                }
+                let skip = if mem[i] == 0xFF {
+                    if i + 2 >= mem.len() {
+                        break;
+                    }
+                    let v = ((mem[i + 1] as usize) << 8) | (mem[i + 2] as usize);
+                    i += 3;
+                    v
+                } else {
+                    let v = mem[i] as usize;
+                    i += 1;
+                    v
+                };
+                i = i.saturating_add(skip);
+            }
+        }
+    }
+    out
+}
+
+fn parse_ndef_message(msg: &[u8], out: &mut Vec<NdefRecord>) {
+    let mut pos = 0;
+    while pos < msg.len() {
+        let hdr = msg[pos];
+        pos += 1;
+        let me = (hdr & 0x40) != 0;
+        let sr = (hdr & 0x10) != 0;
+        let il = (hdr & 0x08) != 0;
+        let tnf = hdr & 0x07;
+
+        if pos >= msg.len() {
+            break;
+        }
+        let type_len = msg[pos] as usize;
+        pos += 1;
+
+        let payload_len = if sr {
+            if pos >= msg.len() {
+                break;
+            }
+            let v = msg[pos] as usize;
+            pos += 1;
+            v
+        } else {
+            if pos + 4 > msg.len() {
+                break;
+            }
+            let v =
+                u32::from_be_bytes([msg[pos], msg[pos + 1], msg[pos + 2], msg[pos + 3]]) as usize;
+            pos += 4;
+            v
+        };
+
+        let id_len = if il {
+            if pos >= msg.len() {
+                break;
+            }
+            let v = msg[pos] as usize;
+            pos += 1;
+            v
+        } else {
+            0
+        };
+
+        if pos + type_len + id_len + payload_len > msg.len() {
+            break;
+        }
+        let rec_type = &msg[pos..pos + type_len];
+        pos += type_len + id_len;
+        let payload = &msg[pos..pos + payload_len];
+        pos += payload_len;
+
+        match tnf {
+            0x01 if rec_type == b"U" && !payload.is_empty() => {
+                let prefix = URI_PREFIXES.get(payload[0] as usize).copied().unwrap_or("");
+                let rest = String::from_utf8_lossy(&payload[1..]);
+                out.push(NdefRecord {
+                    kind: "URI".into(),
+                    summary: format!("{prefix}{rest}"),
+                });
+            }
+            0x01 if rec_type == b"T" && !payload.is_empty() => {
+                let lang_len = (payload[0] & 0x3F) as usize;
+                let text_start = (1 + lang_len).min(payload.len());
+                let text = String::from_utf8_lossy(&payload[text_start..]).into_owned();
+                out.push(NdefRecord {
+                    kind: "Text".into(),
+                    summary: text,
+                });
+            }
+            0x02 => {
+                out.push(NdefRecord {
+                    kind: "MIME".into(),
+                    summary: format!("{} ({}B)", String::from_utf8_lossy(rec_type), payload.len()),
+                });
+            }
+            0x04 => {
+                out.push(NdefRecord {
+                    kind: "Ext".into(),
+                    summary: format!("{} ({}B)", String::from_utf8_lossy(rec_type), payload.len()),
+                });
+            }
+            _ => {}
+        }
+        if me {
+            break;
+        }
+    }
+}
+
+/// ISO/IEC 14443-3 Type A CRC_A (`[lo, hi]`, initial `0x6363`).
+pub fn crc_a(data: &[u8]) -> [u8; 2] {
+    let mut w: u16 = 0x6363;
+    for &b in data {
+        let mut x = b ^ (w as u8);
+        x ^= x << 4;
+        let x16 = u16::from(x);
+        w = (w >> 8) ^ (x16 << 8) ^ (x16 << 3) ^ (x16 >> 4);
+    }
+    [w as u8, (w >> 8) as u8]
+}
+
+pub fn fsc_from_code(code: u8) -> usize {
+    FSC_TABLE.get(usize::from(code)).copied().unwrap_or(256)
+}
+
+pub fn fwt_us_from_fwi(fwi: u8) -> u64 {
+    let shift = fwi.min(14);
+    ((302u64 << shift) + 15_000).clamp(25_000, 5_000_000)
+}
+
+/// Extracts `(fsc, fwt_us)` from an ISO/IEC 14443-4 ATS (`[TL, T0, ...]`).
+pub fn parse_ats_params(ats: &[u8]) -> (usize, u64) {
+    if ats.len() < 2 {
+        return (32, fwt_us_from_fwi(4));
+    }
+    let t0 = ats[1];
+    let fsc = fsc_from_code(t0 & 0x0F);
+    let mut idx = 2usize;
+    if t0 & 0x10 != 0 {
+        idx += 1;
+    }
+    let fwi = if t0 & 0x20 != 0 && idx < ats.len() {
+        (ats[idx] >> 4) & 0x0F
+    } else {
+        4
+    };
+    (fsc, fwt_us_from_fwi(fwi))
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct IsoDepState {
+    pub block_num: u8,
+    pub fsc: usize,
+    pub fwt_us: u64,
+}
+
+impl Default for IsoDepState {
+    fn default() -> Self {
+        Self {
+            block_num: 0,
+            fsc: 32,
+            fwt_us: fwt_us_from_fwi(4),
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SelectedNfcA {
+    pub atqa: [u8; 2],
+    pub sak: u8,
+    pub uid: Vec<u8>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SelectedNfcB {
+    pub atqb: [u8; 12],
+    pub attrib_res: Vec<u8>,
+    pub isodep: IsoDepState,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SelectedNfcF {
+    pub baud_424: bool,
+    pub sensf_res: Vec<u8>,
+    pub idm: [u8; 8],
+    pub pmm: [u8; 8],
+}
+
+/// ISO/IEC 14443-4 half-duplex T=CL APDU exchange with TX/RX I-block chaining,
+/// `S(WTX)` waiting-time extensions, and `R(NAK)` retransmission.
+pub fn isodep_exchange<F>(
+    state: &mut IsoDepState,
+    apdu: &[u8],
+    mut tx_rx: F,
+) -> Result<Vec<u8>, Pn532Status>
+where
+    F: FnMut(&[u8], u64) -> Result<Vec<u8>, Pn532Status>,
+{
+    let max_inf = state.fsc.saturating_sub(3).max(1);
+    let total_chunks = if apdu.is_empty() {
+        1
+    } else {
+        apdu.len().div_ceil(max_inf)
+    };
+    let mut rx_apdu = Vec::new();
+
+    for chunk_idx in 0..total_chunks {
+        let more_tx = chunk_idx + 1 < total_chunks;
+        let slice = if apdu.is_empty() {
+            &[][..]
+        } else {
+            let start = chunk_idx * max_inf;
+            let end = (start + max_inf).min(apdu.len());
+            &apdu[start..end]
+        };
+        let pcb = 0x02 | (state.block_num & 1) | if more_tx { 0x10 } else { 0x00 };
+        let mut i_block = Vec::with_capacity(1 + slice.len());
+        i_block.push(pcb);
+        i_block.extend_from_slice(slice);
+
+        let rx = send_tcl_step(state, &i_block, &mut tx_rx)?;
+        if rx.is_empty() {
+            return Err(Pn532Status::Framing);
+        }
+        let rx_pcb = rx[0];
+        if more_tx {
+            // Expect R(ACK) matching current PCD block number, then toggle (PCD Rule B).
+            if (rx_pcb & 0xF6) != 0xA2 || (rx_pcb & 1) != (state.block_num & 1) {
+                return Err(Pn532Status::Framing);
+            }
+            state.block_num ^= 1;
+            continue;
+        }
+
+        // Final TX chunk: expect an I-block (possibly RX-chained by the PICC).
+        let mut cur_rx = rx;
+        for _ in 0..64 {
+            let c_pcb = cur_rx[0];
+            if (c_pcb & 0xE2) != 0x02 || (c_pcb & 1) != (state.block_num & 1) {
+                return Err(Pn532Status::Framing);
+            }
+            // Toggle PCD block number before any subsequent R(ACK) or next APDU (PCD Rule B).
+            state.block_num ^= 1;
+            let hdr_len = 1 + usize::from(c_pcb & 0x08 != 0) + usize::from(c_pcb & 0x04 != 0);
+            if cur_rx.len() < hdr_len {
+                return Err(Pn532Status::Framing);
+            }
+            rx_apdu.extend_from_slice(&cur_rx[hdr_len..]);
+            if (c_pcb & 0x10) == 0 {
+                return Ok(rx_apdu);
+            }
+            let r_ack = [0xA2 | (state.block_num & 1)];
+            cur_rx = send_tcl_step(state, &r_ack, &mut tx_rx)?;
+            if cur_rx.is_empty() {
+                return Err(Pn532Status::Framing);
+            }
+        }
+        return Err(Pn532Status::Framing);
+    }
+
+    Ok(rx_apdu)
+}
+
+fn send_tcl_step<F>(
+    state: &IsoDepState,
+    initial_tx: &[u8],
+    tx_rx: &mut F,
+) -> Result<Vec<u8>, Pn532Status>
+where
+    F: FnMut(&[u8], u64) -> Result<Vec<u8>, Pn532Status>,
+{
+    let mut tx = initial_tx.to_vec();
+    let mut timeout_us = state.fwt_us;
+    let mut nak_retries = 0u8;
+    let mut wtx_count = 0u8;
+
+    loop {
+        match tx_rx(&tx, timeout_us) {
+            Ok(rx) if !rx.is_empty() => {
+                // S(WTX): 1111_0010 (0xF2) or with CID (0xFA)
+                if (rx[0] & 0xF7) == 0xF2 {
+                    let wtx_idx = 1 + usize::from(rx[0] & 0x08 != 0);
+                    let Some(&raw_wtxm) = rx.get(wtx_idx) else {
+                        return Err(Pn532Status::Framing);
+                    };
+                    wtx_count += 1;
+                    if wtx_count > 32 {
+                        return Err(Pn532Status::Timeout);
+                    }
+                    let wtxm = (raw_wtxm & 0x3F).max(1);
+                    timeout_us = state.fwt_us.saturating_mul(u64::from(wtxm)).min(5_000_000);
+                    tx = if rx[0] & 0x08 != 0 && rx.len() >= 3 {
+                        vec![0xFA, rx[1], raw_wtxm & 0x3F]
+                    } else {
+                        vec![0xF2, raw_wtxm & 0x3F]
+                    };
+                    continue;
+                }
+                return Ok(rx);
+            }
+            Ok(_) => return Err(Pn532Status::Framing),
+            Err(err @ (Pn532Status::Timeout | Pn532Status::Crc | Pn532Status::Parity)) => {
+                if nak_retries >= 2 {
+                    return Err(err);
+                }
+                nak_retries += 1;
+                timeout_us = state.fwt_us;
+                tx = vec![0xB2 | (state.block_num & 1)];
+            }
+            Err(other) => return Err(other),
+        }
+    }
+}
+
+pub trait NfcBackend {
+    fn set_field(&mut self, on: bool) -> bool;
+    fn field_active(&self) -> bool;
+    fn power_down(&mut self);
+    fn select_nfc_a(
+        &mut self,
+        use_wupa: bool,
+        cascaded_uid: Option<&[u8]>,
+        reset_if_active: bool,
+    ) -> Option<SelectedNfcA>;
+    fn select_nfc_b(&mut self, afi: u8) -> Option<SelectedNfcB>;
+    fn select_nfc_f(&mut self, baud_424: bool, payload: &[u8]) -> Option<SelectedNfcF>;
+    fn halt_nfc_a(&mut self);
+    fn rats(&mut self) -> Result<(Vec<u8>, IsoDepState), Pn532Status>;
+    fn type2_transceive(&mut self, cmd: &[u8]) -> Result<Vec<u8>, Pn532Status>;
+    fn raw_crc_a_transceive(&mut self, cmd: &[u8], nrt_us: u64) -> Result<Vec<u8>, Pn532Status>;
+    fn raw_nfc_b_transceive(&mut self, cmd: &[u8], nrt_us: u64) -> Result<Vec<u8>, Pn532Status>;
+    fn raw_nfc_f_transceive(
+        &mut self,
+        baud_424: bool,
+        cmd: &[u8],
+        nrt_us: u64,
+    ) -> Result<Vec<u8>, Pn532Status>;
+
+    fn isodep_transceive(
+        &mut self,
+        protocol: NfcProtocol,
+        state: &mut IsoDepState,
+        apdu: &[u8],
+    ) -> Result<Vec<u8>, Pn532Status> {
+        isodep_exchange(state, apdu, |frame, timeout_us| match protocol {
+            NfcProtocol::NfcA => self.raw_crc_a_transceive(frame, timeout_us),
+            NfcProtocol::NfcB => self.raw_nfc_b_transceive(frame, timeout_us),
+            _ => Err(Pn532Status::OpNotAllowed),
+        })
+    }
+
+    fn isodep_presence(
+        &mut self,
+        protocol: NfcProtocol,
+        state: &IsoDepState,
+    ) -> Result<(), Pn532Status> {
+        let r_nak = [0xB2 | (state.block_num & 1)];
+        let resp = match protocol {
+            NfcProtocol::NfcA => self.raw_crc_a_transceive(&r_nak, state.fwt_us)?,
+            NfcProtocol::NfcB => self.raw_nfc_b_transceive(&r_nak, state.fwt_us)?,
+            _ => return Err(Pn532Status::OpNotAllowed),
+        };
+        if resp.first().is_some_and(|&b| (b & 0xF6) == 0xA2) {
+            Ok(())
+        } else {
+            Err(Pn532Status::Framing)
+        }
+    }
+
+    fn isodep_deselect(&mut self, protocol: NfcProtocol) {
+        let s_deselect = [0xC2];
+        match protocol {
+            NfcProtocol::NfcA => {
+                let _ = self.raw_crc_a_transceive(&s_deselect, 10_000);
+            }
+            NfcProtocol::NfcB => {
+                let _ = self.raw_nfc_b_transceive(&s_deselect, 10_000);
+            }
+            _ => {}
+        }
+    }
+}
+
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
+pub struct ListenStatus {
+    pub field_present: bool,
+    pub activated: bool,
+    pub field_changed: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum NfcARx {
+    Ack,
+    Data(Vec<u8>),
+}
+
+fn nrt_value(us: u64) -> (u16, bool) {
+    let fc = us * FC_HZ / 1_000_000 + 1;
+    if fc.div_ceil(64) <= 0xFFFF {
+        (fc.div_ceil(64).max(1) as u16, false)
+    } else {
+        (fc.div_ceil(4096).min(0xFFFF) as u16, true)
+    }
+}
+
+fn drain_events(line: &mut GpioLine, ms: i32) {
+    let mut ev = Vec::<GpioV2LineEvent>::new();
+    let mut wait = ms;
+    loop {
+        let mut p = libc::pollfd {
+            fd: line.fd(),
+            events: libc::POLLIN,
+            revents: 0,
+        };
+        // SAFETY: `p` is a valid stack `pollfd`.
+        if unsafe { libc::poll(&mut p, 1, wait) } <= 0 || p.revents & libc::POLLIN == 0 {
+            return;
+        }
+        ev.clear();
+        if !matches!(line.read_events(&mut ev), Ok(n) if n > 0) {
+            return;
+        }
+        wait = 0;
+    }
+}
+
+fn probe_cc1101_on_spi(spi: &Spi) -> bool {
+    let mut nop = [0x3D];
+    let _ = spi.xfer(&mut nop);
+    thread::sleep(Duration::from_micros(300));
+    let mut part = [0xF0, 0x00];
+    let mut ver = [0xF1, 0x00];
+    let _ = spi.xfer(&mut part);
+    let _ = spi.xfer(&mut ver);
+    part[1] == 0x00 && ver[1] != 0x00 && ver[1] != 0xFF
+}
+
+/// Lock the Cap, turn its 5V on, and start the NFC chip once the CC1101 shows that it is
+/// the CC1101 + NFC Cap and not a LoRa one.
+pub fn open_st25_session(app_name: &str) -> Result<(CapSession, St25), String> {
+    let mut session = CapSession::acquire_for(app_name, "cc1101-nfc").map_err(|e| e.to_string())?;
+    if session.usb_mux_otg() {
+        return Err("USB-C Mux is set to OTG; set Host in Settings -> Hardware".into());
+    }
+    session.enable_ext_5v(true).map_err(|e| e.to_string())?;
+    let nfc_node = Path::new(SPI_NFC).exists();
+    if !nfc_node && lora1262_expander_present() {
+        return Err("Cap LoRa-1262 attached (expected Cap CC1101 + NFC)".into());
+    }
+    session.power_off_at_end();
+    if !nfc_node {
+        // The node takes GPIO22, which a LoRa Cap needs, so the CC1101 is asked first.
+        let spi = Spi::open(SPI_CAP_PRIMARY, 0, 4_000_000)
+            .map_err(|e| format!("spidev0.1 open failed: {e}"))?;
+        let mut found = probe_cc1101_on_spi(&spi);
+        if !found && session.assert_power_en().map_err(|e| e.to_string())? {
+            found = probe_cc1101_on_spi(&spi);
+        }
+        if !found {
+            return Err("no CC1101+NFC Cap detected on spidev0.1".into());
+        }
+        if !ensure_nfc_spidev()? {
+            return Err("spidev0.2 unavailable".into());
+        }
+    }
+    let mut st25 = match St25::open() {
+        Err(_) if session.assert_power_en().map_err(|e| e.to_string())? => St25::open(),
+        opened => opened,
+    }
+    .map_err(|e| e.to_string())?;
+    st25.init().map_err(|e| e.to_string())?;
+    Ok((session, st25))
+}
+
+pub struct St25 {
+    spi: Spi,
+    irq: Option<GpioLine>,
+    pending: u32,
+    pub identity: u8,
+    field: bool,
+    mode: u8,
+    listening: bool,
+    was_active: bool,
+}
+
+impl St25 {
+    pub fn open() -> io::Result<Self> {
+        let spi = Spi::open(SPI_NFC, 1, SPI_HZ)?;
+        let mut c = Self {
+            spi,
+            irq: None,
+            pending: 0,
+            identity: 0,
+            field: false,
+            mode: 0,
+            listening: false,
+            was_active: false,
+        };
+        for _ in 0..5 {
+            c.identity = c.rd(REG_IC_IDENTITY);
+            if c.identity & 0xF8 == 0x28 {
+                break;
+            }
+            thread::sleep(Duration::from_millis(20));
+        }
+        if c.identity & 0xF8 != 0x28 {
+            return Err(io::Error::new(
+                io::ErrorKind::NotFound,
+                format!("no ST25R3916 answers (id=0x{:02x})", c.identity),
+            ));
+        }
+        c.irq = GpioLine::request(GPIO_NFC_IRQ, LineMode::InputRising, "cz-nfc-irq").ok();
+        Ok(c)
+    }
+
+    fn xfer(&self, b: &mut [u8]) {
+        let _ = self.spi.xfer(b);
+    }
+
+    fn rd(&self, reg: u8) -> u8 {
+        let mut b = [OP_READ | (reg & 0x3F), 0];
+        self.xfer(&mut b);
+        b[1]
+    }
+
+    fn rd_n(&self, reg: u8, out: &mut [u8]) {
+        let mut b = vec![0u8; out.len() + 1];
+        b[0] = OP_READ | (reg & 0x3F);
+        self.xfer(&mut b);
+        out.copy_from_slice(&b[1..]);
+    }
+
+    fn wr(&self, reg: u8, v: u8) {
+        self.xfer(&mut [reg & 0x3F, v]);
+    }
+
+    fn wr_n(&self, reg: u8, v: &[u8]) {
+        let mut b = Vec::with_capacity(v.len() + 1);
+        b.push(reg & 0x3F);
+        b.extend_from_slice(v);
+        self.xfer(&mut b);
+    }
+
+    fn wr_b(&self, reg: u8, v: u8) {
+        self.xfer(&mut [CMD_SPACE_B, reg & 0x3F, v]);
+    }
+
+    fn rd_b(&self, reg: u8) -> u8 {
+        let mut b = [CMD_SPACE_B, OP_READ | (reg & 0x3F), 0];
+        self.xfer(&mut b);
+        b[2]
+    }
+
+    fn cmd(&self, c: u8) {
+        self.xfer(&mut [c]);
+    }
+
+    fn modify(&self, reg: u8, set: u8, clear: u8) {
+        let cur = self.rd(reg);
+        let new = (cur & !clear) | set;
+        if new != cur {
+            self.wr(reg, new);
+        }
+    }
+
+    fn read_irqs(&self) -> u32 {
+        let mut m = [0u8; 4];
+        self.rd_n(REG_IRQ_MAIN, &mut m);
+        (m[0] as u32) << 24 | (m[1] as u32) << 16 | (m[2] as u32) << 8 | m[3] as u32
+    }
+
+    fn clear_irqs(&mut self) {
+        self.pending = 0;
+        let _ = self.read_irqs();
+        if let Some(l) = self.irq.as_mut() {
+            drain_events(l, 0);
+        }
+    }
+
+    fn wait_irq(&mut self, mask: u32, timeout: Duration) -> u32 {
+        let t0 = Instant::now();
+        loop {
+            self.pending |= self.read_irqs();
+            let hit = self.pending & mask;
+            if hit != 0 {
+                self.pending &= !hit;
+                return hit;
+            }
+            let left = timeout.saturating_sub(t0.elapsed());
+            if left.is_zero() {
+                return 0;
+            }
+            let slice = left.min(Duration::from_millis(2));
+            match self.irq.as_mut() {
+                Some(l) => drain_events(l, slice.as_millis().max(1) as i32),
+                None => thread::sleep(slice.min(Duration::from_micros(500))),
+            }
+        }
+    }
+
+    /// The register values are for the level-shifted SPI bus and the 5V supply of this device.
+    pub fn init(&mut self) -> io::Result<()> {
+        self.cmd(CMD_STOP_ALL);
+        self.modify(REG_OP_CONTROL, 0, OP_TX_EN | OP_RX_EN);
+        thread::sleep(Duration::from_millis(2));
+        self.cmd(CMD_SET_DEFAULT);
+        self.xfer(&mut [CMD_TEST_ACCESS, 0x04, 0x10]);
+        self.wr_n(REG_IO_CONF1, &[0x07, 0x24 | 0x08 | 0x10]);
+        self.wr(REG_TX_DRIVER, 0xD0);
+        self.wr_b(REGB_RES_AM_MOD, 0x80);
+        self.wr_b(REGB_RES_AM_MOD, 0x00);
+        self.wr(REG_EXT_FIELD_ON, 0x13);
+        self.wr(REG_EXT_FIELD_OFF, 0x02);
+        self.modify(REG_PASSIVE_TARGET, 0x50, 0xF0);
+        self.wr(REG_PT_MOD, 0x5F);
+        self.wr_b(REGB_EMD_SUPPRESSION, 0x40);
+        self.wr_n(REG_ANT_TUNE1, &[0x82, 0x82]);
+        self.cmd(CMD_CLEAR_FIFO);
+
+        self.wr_n(REG_IRQ_MASK_MAIN, &[0x7F, 0xFF, 0xFF, 0xFF]);
+        self.clear_irqs();
+        self.modify(REG_OP_CONTROL, OP_EN, 0);
+        self.wait_irq(I_OSC, Duration::from_millis(50));
+        let t0 = Instant::now();
+        while self.rd(REG_AUX_DISPLAY) & AUX_DISPLAY_OSC_OK == 0 {
+            if t0.elapsed() > Duration::from_millis(20) {
+                return Err(io::Error::other("ST25R3916 oscillator not stable"));
+            }
+            thread::sleep(Duration::from_millis(1));
+        }
+        self.wr_n(REG_IRQ_MASK_MAIN, &[0, 0, 0, 0]);
+        self.cmd(CMD_ADJUST_REGULATORS);
+        thread::sleep(Duration::from_millis(5));
+        self.clear_irqs();
+        self.field = false;
+        self.mode = 0;
+        self.listening = false;
+        Ok(())
+    }
+
+    pub fn field_active(&self) -> bool {
+        self.field
+    }
+
+    pub fn field_on(&mut self) -> bool {
+        if passive_enabled() {
+            self.field_off();
+            return false;
+        }
+        self.cmd(CMD_STOP_ALL);
+        self.modify(
+            REG_OP_CONTROL,
+            OP_EN_FD_CA,
+            OP_TX_EN | OP_RX_EN | OP_WU | OP_EN_FD_MASK,
+        );
+        self.wr_b(REGB_FIELD_ON_GT, 33);
+        self.clear_irqs();
+        self.cmd(CMD_INITIAL_FIELD_ON);
+        let hit = self.wait_irq(I_CAT | I_CAC, Duration::from_millis(20));
+        if hit & I_CAC != 0 || hit & I_CAT == 0 {
+            self.field_off();
+            return false;
+        }
+        self.modify(REG_OP_CONTROL, OP_RX_EN, OP_WU);
+        self.field = self.rd(REG_OP_CONTROL) & OP_TX_EN != 0;
+        self.field
+    }
+
+    pub fn ensure_field_on(&mut self) -> bool {
+        if passive_enabled() {
+            self.field_off();
+            return false;
+        }
+        if self.field {
+            true
+        } else {
+            self.field_on()
+        }
+    }
+
+    pub fn field_off(&mut self) {
+        self.cmd(CMD_STOP_ALL);
+        self.modify(REG_OP_CONTROL, 0, OP_TX_EN | OP_RX_EN);
+        self.field = false;
+    }
+
+    pub fn power_down(&mut self) {
+        self.cmd(CMD_STOP_ALL);
+        self.wr(REG_OP_CONTROL, 0);
+        self.wr_n(REG_IRQ_MASK_MAIN, &[0xFF, 0xFF, 0xFF, 0xFF]);
+        self.field = false;
+        self.mode = 0;
+        self.listening = false;
+    }
+
+    pub fn external_field_detected(&self) -> bool {
+        self.rd(REG_AUX_DISPLAY) & AUX_DISPLAY_EFD_O != 0
+    }
+
+    fn set_nrt(&mut self, us: u64) {
+        let (nrt, slow) = nrt_value(us);
+        self.modify(
+            REG_TIMER_EMV,
+            if slow { TIMER_NRT_STEP_4096 } else { 0 },
+            TIMER_NRT_EMV | if slow { 0 } else { TIMER_NRT_STEP_4096 },
+        );
+        self.wr_n(REG_NRT1, &nrt.to_be_bytes());
+    }
+
+    fn read_fifo_with_bits(&self) -> Option<(Vec<u8>, usize)> {
+        let mut st = [0u8; 2];
+        self.rd_n(REG_FIFO_STATUS1, &mut st);
+        let bytes = st[0] as usize | ((st[1] as usize & 0xC0) << 2);
+        let last_bits = ((st[1] >> 1) & 7) as usize;
+        if bytes == 0 {
+            return None;
+        }
+        let mut rd = vec![0u8; bytes + 1];
+        rd[0] = OP_FIFO_READ;
+        self.xfer(&mut rd);
+        rd.remove(0);
+        Some((rd, last_bits))
+    }
+
+    fn read_fifo(&self) -> Option<Vec<u8>> {
+        self.read_fifo_with_bits().map(|(rd, _)| rd)
+    }
+
+    fn load_and_send(&mut self, tx: &[u8], with_crc: bool, nrt_us: u64) -> u32 {
+        self.cmd(CMD_STOP_ALL);
+        self.cmd(CMD_RESET_RX_GAIN);
+        self.set_nrt(nrt_us);
+        self.clear_irqs();
+        self.cmd(CMD_CLEAR_FIFO);
+        if !tx.is_empty() {
+            let mut load = Vec::with_capacity(tx.len() + 1);
+            load.push(OP_FIFO_LOAD);
+            load.extend_from_slice(tx);
+            self.xfer(&mut load);
+            let nbits = tx.len() * 8;
+            let num = ((nbits / 8) as u16) << 3 | (nbits % 8) as u16;
+            self.wr_n(REG_NUM_TX1, &num.to_be_bytes());
+        }
+        self.cmd(if with_crc {
+            CMD_TRANSMIT_WITH_CRC
+        } else {
+            CMD_TRANSMIT_WITHOUT_CRC
+        });
+        let tx_us = (tx.len() as u64).saturating_mul(80);
+        self.wait_irq(
+            I_RXE | I_NRE,
+            Duration::from_micros(nrt_us + tx_us + 25_000),
+        )
+    }
+
+    fn transceive(&mut self, tx: &[u8], with_crc: bool, nrt_us: u64) -> Option<Vec<u8>> {
+        let hit = self.load_and_send(tx, with_crc, nrt_us);
+        if hit & I_RXE == 0 {
+            return None;
+        }
+        self.read_fifo()
+    }
+
+    /// The chip adds the CRC of the request but leaves the one of the answer in the FIFO: a
+    /// Type 2 ACK is 4 bits and has no CRC that the chip could check.
+    fn transceive_nfc_a_frame(&mut self, tx: &[u8], nrt_us: u64) -> Result<NfcARx, Pn532Status> {
+        if passive_enabled() {
+            self.field_off();
+            return Err(Pn532Status::OpNotAllowed);
+        }
+        if self.mode != MODE_INIT_A {
+            self.configure_nfc_a();
+        }
+        if !self.ensure_field_on() {
+            return Err(Pn532Status::Timeout);
+        }
+        self.wr(REG_ISO14443A, 0x00);
+        self.modify(REG_AUX, AUX_NO_CRC_RX, 0);
+        let hit = self.load_and_send(tx, true, nrt_us);
+        let errs = self.pending | self.read_irqs();
+        self.pending = 0;
+        if hit & I_RXE == 0 {
+            return Err(Pn532Status::Timeout);
+        }
+        let Some((rd, last_bits)) = self.read_fifo_with_bits() else {
+            return Err(Pn532Status::Timeout);
+        };
+        if rd.len() == 1 && last_bits == 4 {
+            return if rd[0] & 0x0F == 0x0A {
+                Ok(NfcARx::Ack)
+            } else {
+                Err(Pn532Status::Framing)
+            };
+        }
+        if last_bits != 0 || rd.len() < 2 {
+            return Err(Pn532Status::Framing);
+        }
+        if errs & I_PAR != 0 {
+            return Err(Pn532Status::Parity);
+        }
+        if errs & (I_ERR1 | I_ERR2) != 0 {
+            return Err(Pn532Status::Framing);
+        }
+        let (payload, rx_crc) = rd.split_at(rd.len() - 2);
+        if crc_a(payload) != [rx_crc[0], rx_crc[1]] {
+            return Err(Pn532Status::Crc);
+        }
+        Ok(NfcARx::Data(payload.to_vec()))
+    }
+
+    fn configure_nfc_a(&mut self) {
+        if self.listening {
+            self.listen_stop();
+        }
+        self.cmd(CMD_STOP_ALL);
+        self.modify(REG_OP_CONTROL, 0, OP_WU);
+        self.wr(REG_MODE, MODE_INIT_A);
+        self.wr(REG_BIT_RATE, 0x00);
+        self.wr(REG_ISO14443A, 0x00);
+        self.modify(REG_AUX, 0, AUX_DIS_CORR | AUX_NO_CRC_RX);
+        self.xfer(&mut [CMD_SPACE_B, REGB_OVERSHOOT1, 0x40, 0x03, 0x40, 0x03]);
+        self.xfer(&mut [CMD_SPACE_B, REGB_CORR_CONF1, 0x47, 0x00]);
+        self.wr_n(REG_RX_CONF1, &[0x08, 0x2D, 0xD8, 0x22]);
+        self.cmd(CMD_RESET_RX_GAIN);
+        self.mode = MODE_INIT_A;
+    }
+
+    fn configure_nfc_b(&mut self) {
+        if self.listening {
+            self.listen_stop();
+        }
+        self.cmd(CMD_STOP_ALL);
+        self.wr(REG_MODE, MODE_INIT_B);
+        self.wr(REG_BIT_RATE, 0x00);
+        self.modify(REG_AUX, 0, AUX_NO_CRC_RX);
+        self.cmd(CMD_RESET_RX_GAIN);
+        self.mode = MODE_INIT_B;
+    }
+
+    fn configure_nfc_f(&mut self, baud_424: bool) {
+        if self.listening {
+            self.listen_stop();
+        }
+        self.cmd(CMD_STOP_ALL);
+        self.wr(REG_MODE, MODE_INIT_F);
+        self.wr(REG_BIT_RATE, if baud_424 { 0x22 } else { 0x11 });
+        self.modify(REG_AUX, 0, AUX_NO_CRC_RX);
+        self.cmd(CMD_RESET_RX_GAIN);
+        self.mode = if baud_424 {
+            MODE_INIT_F | 1
+        } else {
+            MODE_INIT_F
+        };
+    }
+
+    fn request_atqa(&mut self, use_wupa: bool) -> Option<[u8; 2]> {
+        self.wr(REG_ISO14443A, 0x00);
+        self.modify(REG_AUX, 0, AUX_NO_CRC_RX);
+        self.set_nrt(5_000);
+        self.clear_irqs();
+        self.cmd(CMD_CLEAR_FIFO);
+        self.cmd(if use_wupa {
+            CMD_TRANSMIT_WUPA
+        } else {
+            CMD_TRANSMIT_REQA
+        });
+        let hit = self.wait_irq(I_RXE | I_NRE, Duration::from_millis(25));
+        let raw = (hit & I_RXE != 0).then(|| self.read_fifo()).flatten()?;
+        (raw.len() >= 2).then(|| [raw[0], raw[1]])
+    }
+
+    fn select_nfc_a_once(
+        &mut self,
+        use_wupa: bool,
+        cascaded_uid: Option<&[u8]>,
+    ) -> Option<SelectedNfcA> {
+        let mut atqa = self.request_atqa(use_wupa);
+        if atqa.is_none() && !use_wupa {
+            atqa = self.request_atqa(true);
+        }
+        let atqa = atqa?;
+
+        let direct_cascade = cascaded_uid.filter(|c| matches!(c.len(), 4 | 8 | 12));
+        let mut uid = Vec::new();
+        let mut sak = 0u8;
+
+        for (lvl, &sel) in [0x93u8, 0x95u8, 0x97u8].iter().enumerate() {
+            let cl_bytes: [u8; 4] = if let Some(req) = direct_cascade {
+                let start = lvl * 4;
+                if start + 4 > req.len() {
+                    return None;
+                }
+                [req[start], req[start + 1], req[start + 2], req[start + 3]]
+            } else {
+                self.wr(REG_ISO14443A, ISO14443A_ANTCL);
+                self.modify(REG_AUX, AUX_NO_CRC_RX, 0);
+                let anticol = self.transceive(&[sel, 0x20], false, 5_000)?;
+                if anticol.len() < 5 {
+                    return None;
+                }
+                let bcc = anticol[0] ^ anticol[1] ^ anticol[2] ^ anticol[3];
+                if bcc != anticol[4] {
+                    return None;
+                }
+                [anticol[0], anticol[1], anticol[2], anticol[3]]
+            };
+
+            let bcc = cl_bytes[0] ^ cl_bytes[1] ^ cl_bytes[2] ^ cl_bytes[3];
+            self.wr(REG_ISO14443A, 0x00);
+            self.modify(REG_AUX, 0, AUX_NO_CRC_RX);
+            let select_cmd = [
+                sel,
+                0x70,
+                cl_bytes[0],
+                cl_bytes[1],
+                cl_bytes[2],
+                cl_bytes[3],
+                bcc,
+            ];
+            let sel_resp = self.transceive(&select_cmd, true, 5_000)?;
+            if sel_resp.is_empty() {
+                return None;
+            }
+            sak = sel_resp[0];
+            if cl_bytes[0] == 0x88 {
+                uid.extend_from_slice(&cl_bytes[1..4]);
+            } else {
+                uid.extend_from_slice(&cl_bytes[0..4]);
+            }
+            if (sak & 0x04) == 0 {
+                break;
+            }
+        }
+
+        if let Some(req) = cascaded_uid {
+            if direct_cascade.is_none() && uid != req {
+                let _ = self.transceive(&[0x50, 0x00], true, 2_000);
+                return None;
+            }
+        }
+
+        Some(SelectedNfcA { atqa, sak, uid })
+    }
+
+    pub fn poll_nfc_a(&mut self) -> Option<NfcTag> {
+        let Some(sel) = self.select_nfc_a(true, None, false) else {
+            self.field_off();
+            return None;
+        };
+
+        let mut get_ver = None;
+        let mut pages = Vec::new();
+        let mut pages_total = 0usize;
+        if sel.sak == 0x00 {
+            if let Ok(ver) = self.type2_transceive(&[0x60]) {
+                if ver.len() >= 8 {
+                    get_ver = Some(ver);
+                }
+            }
+            pages_total = ntag_page_count(get_ver.as_deref());
+            let mut page = 0usize;
+            while page < pages_total.min(64) {
+                let Ok(block) = self.type2_transceive(&[0x30, page as u8]) else {
+                    break;
+                };
+                if block.len() < 16 {
+                    break;
+                }
+                for &chunk in block[..16].as_chunks::<4>().0 {
+                    if pages.len() < pages_total {
+                        pages.push(chunk);
+                    }
+                }
+                page += 4;
+            }
+        }
+        self.halt_nfc_a();
+        self.field_off();
+
+        let card_type = classify_nfc_a(sel.atqa, sel.sak, get_ver.as_deref());
+        let ndef = parse_ndef_from_pages(&pages);
+        Some(NfcTag {
+            protocol: NfcProtocol::NfcA,
+            card_type,
+            uid: sel.uid,
+            atqa: Some(sel.atqa),
+            sak: Some(sel.sak),
+            pupi: None,
+            app_data: None,
+            prot_info: None,
+            idm: None,
+            pmm: None,
+            dsfid: None,
+            pages,
+            pages_total,
+            ndef,
+            source_file: None,
+        })
+    }
+
+    pub fn poll_nfc_b(&mut self) -> Option<NfcTag> {
+        self.configure_nfc_b();
+        if !self.field_on() {
+            return None;
+        }
+        let resp = self.transceive(&[0x05, 0x00, 0x00], true, 10_000);
+        self.field_off();
+        let data = resp?;
+        if data.len() < 12 || data[0] != 0x50 {
+            return None;
+        }
+        let pupi = [data[1], data[2], data[3], data[4]];
+        let app_data = [data[5], data[6], data[7], data[8]];
+        let prot_info = [data[9], data[10], data[11]];
+        Some(NfcTag {
+            protocol: NfcProtocol::NfcB,
+            card_type: "ISO14443-B".into(),
+            uid: pupi.to_vec(),
+            atqa: None,
+            sak: None,
+            pupi: Some(pupi),
+            app_data: Some(app_data),
+            prot_info: Some(prot_info),
+            idm: None,
+            pmm: None,
+            dsfid: None,
+            pages: Vec::new(),
+            pages_total: 0,
+            ndef: Vec::new(),
+            source_file: None,
+        })
+    }
+
+    pub fn poll_nfc_f(&mut self) -> Option<NfcTag> {
+        self.configure_nfc_f(false);
+        if !self.field_on() {
+            return None;
+        }
+        // SENSF_REQ: len=6, cmd=0x00, SC=0xFFFF, RC=0x01, TSN=0x00
+        let resp = self.transceive(&[0x06, 0x00, 0xFF, 0xFF, 0x01, 0x00], true, 15_000);
+        self.field_off();
+        let data = resp?;
+        if data.len() < 18 || data[1] != 0x01 {
+            return None;
+        }
+        let idm: [u8; 8] = data[2..10].try_into().ok()?;
+        let pmm: [u8; 8] = data[10..18].try_into().ok()?;
+        Some(NfcTag {
+            protocol: NfcProtocol::NfcF,
+            card_type: "FeliCa".into(),
+            uid: idm.to_vec(),
+            atqa: None,
+            sak: None,
+            pupi: None,
+            app_data: None,
+            prot_info: None,
+            idm: Some(idm),
+            pmm: Some(pmm),
+            dsfid: None,
+            pages: Vec::new(),
+            pages_total: 0,
+            ndef: Vec::new(),
+            source_file: None,
+        })
+    }
+
+    pub fn poll_nfc_v(&mut self) -> Option<NfcTag> {
+        if self.listening {
+            self.listen_stop();
+        }
+        self.cmd(CMD_STOP_ALL);
+        self.wr(REG_MODE, MODE_INIT_V);
+        self.wr(REG_BIT_RATE, 0x00);
+        self.modify(REG_AUX, 0, AUX_NO_CRC_RX);
+        self.cmd(CMD_RESET_RX_GAIN);
+        self.mode = MODE_INIT_V;
+        if !self.field_on() {
+            return None;
+        }
+        // ISO15693 single-slot Inventory
+        let resp = self.transceive(&[0x26, 0x01, 0x00], true, 20_000);
+        self.field_off();
+        let data = resp?;
+        if data.len() < 10 {
+            return None;
+        }
+        let dsfid = data[1];
+        let mut uid = data[2..10].to_vec();
+        uid.reverse();
+        Some(NfcTag {
+            protocol: NfcProtocol::NfcV,
+            card_type: "ISO15693".into(),
+            uid,
+            atqa: None,
+            sak: None,
+            pupi: None,
+            app_data: None,
+            prot_info: None,
+            idm: None,
+            pmm: None,
+            dsfid: Some(dsfid),
+            pages: Vec::new(),
+            pages_total: 0,
+            ndef: Vec::new(),
+            source_file: None,
+        })
+    }
+
+    pub fn poll_all(&mut self) -> Vec<NfcTag> {
+        let mut found = Vec::new();
+        if let Some(t) = self.poll_nfc_a() {
+            found.push(t);
+        }
+        if let Some(t) = self.poll_nfc_b() {
+            found.push(t);
+        }
+        if let Some(t) = self.poll_nfc_f() {
+            found.push(t);
+        }
+        if let Some(t) = self.poll_nfc_v() {
+            found.push(t);
+        }
+        found
+    }
+
+    pub fn listen_start_a(&mut self, id7: bool, pt: &[u8; 15]) -> bool {
+        self.cmd(CMD_STOP_ALL);
+        self.field = false;
+        self.mode = MODE_TARGET_A;
+        self.wr(REG_OP_CONTROL, OP_EN | OP_RX_EN | OP_EN_FD_AUTO);
+        self.wr(REG_MODE, MODE_TARGET_A);
+        self.wr(REG_BIT_RATE, 0x00);
+        self.wr(REG_ISO14443A, 0x00);
+        self.wr(REG_PASSIVE_TARGET, PT_LISTEN);
+        self.wr(REG_PT_MOD, 0x0F);
+        let aux_mod = self.rd_b(REGB_AUX_MOD);
+        self.wr_b(REGB_AUX_MOD, aux_mod | AUX_MOD_LM);
+        self.wr(REG_MASK_RX_TIMER, 0x02);
+        self.modify(
+            REG_AUX,
+            if id7 { AUX_NFC_ID_7 } else { 0 },
+            AUX_NFC_ID_MASK | AUX_NO_CRC_RX,
+        );
+        self.wr_n(REG_RX_CONF1, &[0x08, 0x2D, 0x00, 0x00]);
+        self.xfer(&mut [CMD_SPACE_B, REGB_CORR_CONF1, 0x51, 0x00]);
+        let mut load = [0u8; 16];
+        load[0] = OP_PT_A_LOAD;
+        load[1..].copy_from_slice(pt);
+        self.xfer(&mut load);
+        self.wr_n(REG_IRQ_MASK_MAIN, &[!0x10, !0x18, !0xF0, !0x13]);
+        self.clear_irqs();
+        self.cmd(CMD_GOTO_SENSE);
+        self.listening = true;
+        self.was_active = false;
+        self.external_field_detected()
+    }
+
+    pub fn listen_start_f(&mut self, pt_f: &[u8; 21]) -> bool {
+        self.cmd(CMD_STOP_ALL);
+        self.field = false;
+        self.mode = MODE_TARGET_F;
+        self.wr(REG_OP_CONTROL, OP_EN | OP_RX_EN | OP_EN_FD_AUTO);
+        self.wr(REG_MODE, MODE_TARGET_F);
+        self.wr(REG_BIT_RATE, 0x11);
+        self.wr(REG_PASSIVE_TARGET, PT_LISTEN);
+        self.wr(REG_PT_MOD, 0x0F);
+        let aux_mod = self.rd_b(REGB_AUX_MOD);
+        self.wr_b(REGB_AUX_MOD, aux_mod | AUX_MOD_LM);
+        let mut load = [0u8; 22];
+        load[0] = OP_PT_F_LOAD;
+        load[1..].copy_from_slice(pt_f);
+        self.xfer(&mut load);
+        self.wr_n(REG_IRQ_MASK_MAIN, &[!0x10, !0x18, !0xF0, !0x13]);
+        self.clear_irqs();
+        self.cmd(CMD_GOTO_SENSE);
+        self.listening = true;
+        self.was_active = false;
+        self.external_field_detected()
+    }
+
+    pub fn poll_listen_status(&mut self) -> ListenStatus {
+        if !self.listening {
+            return ListenStatus::default();
+        }
+        if let Some(l) = self.irq.as_mut() {
+            drain_events(l, 0);
+        }
+        let irqs = self.pending | self.read_irqs();
+        self.pending = 0;
+        let field_present =
+            self.external_field_detected() || (irqs & I_EON != 0 && irqs & I_EOF == 0);
+        let activated = irqs & (I_WU_A | I_WU_A_X | I_WU_F) != 0;
+        if activated {
+            self.was_active = true;
+        }
+        if self.was_active && !field_present {
+            self.was_active = false;
+            self.cmd(CMD_GOTO_SENSE);
+        }
+        ListenStatus {
+            field_present,
+            activated,
+            field_changed: (irqs & (I_EON | I_EOF)) != 0,
+        }
+    }
+
+    pub fn listen_stop(&mut self) {
+        self.cmd(CMD_STOP_ALL);
+        self.wr_n(REG_IRQ_MASK_MAIN, &[0xFF, 0xFF, 0xFF, 0xFF]);
+        self.listening = false;
+        self.was_active = false;
+    }
+}
+
+impl NfcBackend for St25 {
+    fn set_field(&mut self, on: bool) -> bool {
+        if on {
+            self.ensure_field_on()
+        } else {
+            self.field_off();
+            true
+        }
+    }
+
+    fn field_active(&self) -> bool {
+        self.field
+    }
+
+    fn power_down(&mut self) {
+        St25::power_down(self);
+    }
+
+    fn select_nfc_a(
+        &mut self,
+        use_wupa: bool,
+        cascaded_uid: Option<&[u8]>,
+        reset_if_active: bool,
+    ) -> Option<SelectedNfcA> {
+        if passive_enabled() {
+            self.field_off();
+            return None;
+        }
+        self.configure_nfc_a();
+        if reset_if_active && self.field {
+            // A card that is selected ignores REQA and WUPA until HLTA or a new field.
+            self.halt_nfc_a();
+        }
+        if !self.ensure_field_on() {
+            return None;
+        }
+        if let Some(sel) = self.select_nfc_a_once(use_wupa, cascaded_uid) {
+            return Some(sel);
+        }
+        if reset_if_active {
+            self.field_off();
+            thread::sleep(Duration::from_millis(6));
+            if self.field_on() {
+                return self.select_nfc_a_once(true, cascaded_uid);
+            }
+        }
+        None
+    }
+
+    fn select_nfc_b(&mut self, afi: u8) -> Option<SelectedNfcB> {
+        if passive_enabled() {
+            self.field_off();
+            return None;
+        }
+        self.configure_nfc_b();
+        if !self.ensure_field_on() {
+            return None;
+        }
+        let resp = self
+            .transceive(&[0x05, afi, 0x00], true, 12_000)
+            .or_else(|| self.transceive(&[0x05, afi, 0x08], true, 12_000))?;
+        if resp.len() < 12 || resp[0] != 0x50 {
+            return None;
+        }
+        let mut atqb = [0u8; 12];
+        atqb.copy_from_slice(&resp[..12]);
+        let pupi = &atqb[1..5];
+        let prot = &atqb[9..12];
+        let fsc = fsc_from_code((prot[1] >> 4) & 0x0F);
+        let fwt_us = fwt_us_from_fwi((prot[2] >> 4) & 0x0F);
+        let iso4_flag = if (prot[1] & 0x01) != 0 { 0x01 } else { 0x00 };
+        let attrib_cmd = [
+            0x1D, pupi[0], pupi[1], pupi[2], pupi[3], 0x00, 0x08, iso4_flag, 0x00,
+        ];
+        let attrib_res = self.transceive(&attrib_cmd, true, fwt_us)?;
+        Some(SelectedNfcB {
+            atqb,
+            attrib_res,
+            isodep: IsoDepState {
+                block_num: 0,
+                fsc,
+                fwt_us,
+            },
+        })
+    }
+
+    fn select_nfc_f(&mut self, baud_424: bool, payload: &[u8]) -> Option<SelectedNfcF> {
+        if passive_enabled() {
+            self.field_off();
+            return None;
+        }
+        let req_body = if payload.len() >= 5 {
+            &payload[..5]
+        } else {
+            &[0x00, 0xFF, 0xFF, 0x01, 0x00][..]
+        };
+        let mut req = Vec::with_capacity(1 + req_body.len());
+        req.push((1 + req_body.len()) as u8);
+        req.extend_from_slice(req_body);
+
+        self.configure_nfc_f(baud_424);
+        if !self.ensure_field_on() {
+            return None;
+        }
+        let data = self.transceive(&req, true, 15_000)?;
+        if data.len() < 18 || data[1] != 0x01 {
+            return None;
+        }
+        let idm: [u8; 8] = data[2..10].try_into().ok()?;
+        let pmm: [u8; 8] = data[10..18].try_into().ok()?;
+        Some(SelectedNfcF {
+            baud_424,
+            sensf_res: data,
+            idm,
+            pmm,
+        })
+    }
+
+    fn halt_nfc_a(&mut self) {
+        if self.field && self.mode == MODE_INIT_A {
+            self.wr(REG_ISO14443A, 0x00);
+            self.modify(REG_AUX, 0, AUX_NO_CRC_RX);
+            let _ = self.transceive(&[0x50, 0x00], true, 2_000);
+        }
+    }
+
+    fn rats(&mut self) -> Result<(Vec<u8>, IsoDepState), Pn532Status> {
+        // FSDI = 8 (256-byte PCD buffer), CID = 0.
+        match self.transceive_nfc_a_frame(&[0xE0, 0x80], 15_000)? {
+            NfcARx::Data(ats) if !ats.is_empty() => {
+                let (fsc, fwt_us) = parse_ats_params(&ats);
+                Ok((
+                    ats,
+                    IsoDepState {
+                        block_num: 0,
+                        fsc,
+                        fwt_us,
+                    },
+                ))
+            }
+            _ => Err(Pn532Status::Framing),
+        }
+    }
+
+    fn type2_transceive(&mut self, cmd: &[u8]) -> Result<Vec<u8>, Pn532Status> {
+        let Some(&op) = cmd.first() else {
+            return Err(Pn532Status::InvalidCmd);
+        };
+        match (op, cmd.len()) {
+            // READ, READ_CNT, READ_SIG
+            (0x30 | 0x39 | 0x3C, 2) => match self.transceive_nfc_a_frame(cmd, 10_000)? {
+                NfcARx::Data(d) => Ok(d),
+                NfcARx::Ack => Err(Pn532Status::Framing),
+            },
+            // FAST_READ
+            (0x3A, 3) => match self.transceive_nfc_a_frame(cmd, 25_000)? {
+                NfcARx::Data(d) => Ok(d),
+                NfcARx::Ack => Err(Pn532Status::Framing),
+            },
+            // GET_VERSION. A longer 0x60 is a MIFARE Classic authentication.
+            (0x60, 1) => match self.transceive_nfc_a_frame(cmd, 10_000)? {
+                NfcARx::Data(d) => Ok(d),
+                NfcARx::Ack => Err(Pn532Status::Framing),
+            },
+            // PWD_AUTH
+            (0x1B, 5) => match self.transceive_nfc_a_frame(cmd, 10_000)? {
+                NfcARx::Data(d) => Ok(d),
+                NfcARx::Ack => Err(Pn532Status::Framing),
+            },
+            // WRITE
+            (0xA2, 6) => match self.transceive_nfc_a_frame(cmd, 15_000)? {
+                NfcARx::Ack => Ok(Vec::new()),
+                NfcARx::Data(_) => Err(Pn532Status::Framing),
+            },
+            // COMPATIBILITY_WRITE, from nfc-mfultralight: the card acknowledges both halves.
+            (0xA0, 18) => {
+                match self.transceive_nfc_a_frame(&cmd[..2], 10_000)? {
+                    NfcARx::Ack => {}
+                    NfcARx::Data(_) => return Err(Pn532Status::Framing),
+                }
+                match self.transceive_nfc_a_frame(&cmd[2..18], 15_000)? {
+                    NfcARx::Ack => Ok(Vec::new()),
+                    NfcARx::Data(_) => Err(Pn532Status::Framing),
+                }
+            }
+            // Also MIFARE Classic, as the chip has no Crypto1.
+            _ => Err(Pn532Status::OpNotAllowed),
+        }
+    }
+
+    fn raw_crc_a_transceive(&mut self, cmd: &[u8], nrt_us: u64) -> Result<Vec<u8>, Pn532Status> {
+        match self.transceive_nfc_a_frame(cmd, nrt_us)? {
+            NfcARx::Data(d) => Ok(d),
+            NfcARx::Ack => Ok(Vec::new()),
+        }
+    }
+
+    fn raw_nfc_b_transceive(&mut self, cmd: &[u8], nrt_us: u64) -> Result<Vec<u8>, Pn532Status> {
+        if passive_enabled() {
+            self.field_off();
+            return Err(Pn532Status::OpNotAllowed);
+        }
+        if self.mode != MODE_INIT_B {
+            self.configure_nfc_b();
+        }
+        if !self.ensure_field_on() {
+            return Err(Pn532Status::Timeout);
+        }
+        self.transceive(cmd, true, nrt_us)
+            .ok_or(Pn532Status::Timeout)
+    }
+
+    fn raw_nfc_f_transceive(
+        &mut self,
+        baud_424: bool,
+        cmd: &[u8],
+        nrt_us: u64,
+    ) -> Result<Vec<u8>, Pn532Status> {
+        if passive_enabled() {
+            self.field_off();
+            return Err(Pn532Status::OpNotAllowed);
+        }
+        let want_mode = if baud_424 {
+            MODE_INIT_F | 1
+        } else {
+            MODE_INIT_F
+        };
+        if self.mode != want_mode {
+            self.configure_nfc_f(baud_424);
+        }
+        if !self.ensure_field_on() {
+            return Err(Pn532Status::Timeout);
+        }
+        self.transceive(cmd, true, nrt_us)
+            .ok_or(Pn532Status::Timeout)
+    }
+}
+
+impl Drop for St25 {
+    fn drop(&mut self) {
+        self.power_down();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn crc_a_matches_iso14443_standard_vectors() {
+        assert_eq!(crc_a(&[0x50, 0x00]), [0x57, 0xCD]);
+        assert_eq!(crc_a(&[0x30, 0x00]), [0x02, 0xA8]);
+        assert_eq!(crc_a(&[0x60]), [0xF8, 0x32]);
+    }
+
+    #[test]
+    fn ats_parser_extracts_fsc_and_fwt() {
+        // From a DESFire EV1: FSCI 5 is 64 bytes, FWI 8
+        let (fsc, fwt) = parse_ats_params(&[0x06, 0x75, 0x77, 0x81, 0x02, 0x80]);
+        assert_eq!(fsc, 64);
+        assert_eq!(fwt, (302u64 << 8) + 15_000);
+    }
+
+    #[test]
+    fn isodep_tcl_handles_tx_rx_chaining_wtx_and_nak_retry() {
+        let mut state = IsoDepState {
+            block_num: 0,
+            fsc: 10, // 7 bytes of the APDU in each block
+            fwt_us: 30_000,
+        };
+        let mut step = 0usize;
+        let resp = isodep_exchange(&mut state, &[1, 2, 3, 4, 5, 6, 7, 8, 9], |tx, _t| {
+            step += 1;
+            match step {
+                1 => {
+                    // I(0), more to come
+                    assert_eq!(tx, &[0x12, 1, 2, 3, 4, 5, 6, 7]);
+                    Ok(vec![0xA2]) // R(ACK)(0)
+                }
+                2 => {
+                    // I(1), the last one
+                    assert_eq!(tx, &[0x03, 8, 9]);
+                    Err(Pn532Status::Crc)
+                }
+                3 => {
+                    // R(NAK)(1). The card asks for more time with S(WTX).
+                    assert_eq!(tx, &[0xB3]);
+                    Ok(vec![0xF2, 0x03])
+                }
+                4 => {
+                    // The answer comes in two blocks.
+                    assert_eq!(tx, &[0xF2, 0x03]);
+                    Ok(vec![0x13, 0xAA, 0xBB])
+                }
+                5 => {
+                    // R(ACK)(0)
+                    assert_eq!(tx, &[0xA2]);
+                    Ok(vec![0x02, 0x90, 0x00])
+                }
+                _ => unreachable!(),
+            }
+        })
+        .unwrap();
+        assert_eq!(resp, vec![0xAA, 0xBB, 0x90, 0x00]);
+        assert_eq!(state.block_num, 1);
+    }
+
+    #[test]
+    fn classifies_an10833_and_ntag_versions() {
+        assert_eq!(
+            classify_nfc_a([0x04, 0x00], 0x08, None),
+            "MIFARE Classic 1K"
+        );
+        assert_eq!(
+            classify_nfc_a([0x02, 0x00], 0x18, None),
+            "MIFARE Classic 4K"
+        );
+        assert_eq!(classify_nfc_a([0x44, 0x03], 0x20, None), "MIFARE DESFire");
+        assert_eq!(
+            classify_nfc_a(
+                [0x44, 0x00],
+                0x00,
+                Some(&[0x00, 0x04, 0x04, 0x02, 0x01, 0x00, 0x11, 0x03])
+            ),
+            "NTAG215"
+        );
+        assert_eq!(
+            ntag_page_count(Some(&[0x00, 0x04, 0x04, 0x02, 0x01, 0x00, 0x11, 0x03])),
+            135
+        );
+    }
+
+    #[test]
+    fn parses_ndef_uri_and_text_from_pages() {
+        let mut pages = vec![[0u8; 4]; 4];
+        let mut user = vec![0x03, 0x0D, 0xD1, 0x01, 0x09, b'U', 0x04];
+        user.extend_from_slice(b"kali.org");
+        user.push(0xFE);
+        while !user.len().is_multiple_of(4) {
+            user.push(0x00);
+        }
+        for &chunk in user.as_chunks::<4>().0 {
+            pages.push(chunk);
+        }
+        let recs = parse_ndef_from_pages(&pages);
+        assert_eq!(
+            recs,
+            vec![NdefRecord {
+                kind: "URI".into(),
+                summary: "https://kali.org".into()
+            }]
+        );
+    }
+}

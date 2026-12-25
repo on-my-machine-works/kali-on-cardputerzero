@@ -1,11 +1,21 @@
 use std::env;
-use std::process;
+use std::os::unix::process::ExitStatusExt;
+use std::path::{Path, PathBuf};
+use std::process::{self, Command};
+use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
+use std::thread;
+use std::time::{Duration, Instant};
 
+use cz_cap::pn532::{
+    default_pty_path, BridgeTelemetry, MockNfcBackend, Pn532Engine, Pn532Pty, SignalPipe,
+    DEFAULT_PTY_PATH,
+};
+use cz_cap::st25::{open_st25_session, NfcBackend};
 use cz_cap::{
     check_bus, check_lcd, collect_setup_check, collect_status, exit_code_for_io, exit_code_for_msg,
-    lock_status, lora_power_on, mock_from_env, parse_mock_value, power_off_header, read_rails,
-    reset_lcd_panel, run_probe, setup_meshtastic_root, CapKind, LcdState, LockStatus, MockCap,
-    ProbeOptions, ProbeReport,
+    lock_status, lora_power_on, mock_from_env, parse_mock_value, passive_enabled, power_off_header,
+    read_rails, reset_lcd_panel, run_probe, setup_meshtastic_root, CapKind, LcdState, LockStatus,
+    MockCap, ProbeOptions, ProbeReport,
 };
 use serde::Serialize;
 
@@ -56,8 +66,334 @@ fn usage() {
   cz-cap release       [--json]
   cz-cap check-lcd     [--json]
   cz-cap reset-lcd     [--json]
+  cz-cap nfc-bridge    [--idle-timeout N] [--pty PATH] [--mock]
+  cz-cap nfc-exec      [--pty PATH] [--mock] [--] <cmd> [args...]
   cz-cap gpspipe       [-w | -r | -R] [-n count] [-x sec] [-o file] [server[:port[:device]]]"
     );
+}
+
+fn nfc_mock_env() -> bool {
+    matches!(mock_from_env(), Some(MockCap::Cc1101Nfc))
+        || env::var("CZ_MOCK_HW").is_ok_and(|v| {
+            matches!(
+                v.trim().to_ascii_lowercase().as_str(),
+                "1" | "true" | "yes" | "on"
+            )
+        })
+}
+
+fn run_nfc_bridge(raw_args: &[String]) -> i32 {
+    let mut idle_secs: u64 = 300;
+    let mut pty_path: PathBuf = default_pty_path();
+    let mut mock = nfc_mock_env();
+    let mut it = raw_args.iter();
+    while let Some(arg) = it.next() {
+        if arg == "-h" || arg == "--help" {
+            eprintln!("Usage: cz-cap nfc-bridge [--idle-timeout SECS] [--pty PATH] [--mock]");
+            return 0;
+        } else if arg == "--mock" || arg.starts_with("--mock=") {
+            mock = true;
+        } else if arg == "--idle-timeout" {
+            let Some(val) = it.next() else {
+                eprintln!("cz-cap nfc-bridge: --idle-timeout requires seconds");
+                return 2;
+            };
+            let Ok(v) = val.parse::<u64>() else {
+                eprintln!("cz-cap nfc-bridge: invalid --idle-timeout '{val}'");
+                return 2;
+            };
+            idle_secs = v;
+        } else if let Some(val) = arg.strip_prefix("--idle-timeout=") {
+            let Ok(v) = val.parse::<u64>() else {
+                eprintln!("cz-cap nfc-bridge: invalid --idle-timeout '{val}'");
+                return 2;
+            };
+            idle_secs = v;
+        } else if arg == "--pty" {
+            let Some(val) = it.next() else {
+                eprintln!("cz-cap nfc-bridge: --pty requires a path");
+                return 2;
+            };
+            pty_path = PathBuf::from(val);
+        } else if let Some(val) = arg.strip_prefix("--pty=") {
+            pty_path = PathBuf::from(val);
+        } else {
+            eprintln!("cz-cap nfc-bridge: unknown argument '{arg}'");
+            return 2;
+        }
+    }
+
+    if !mock && passive_enabled() {
+        eprintln!("cz-cap nfc-bridge: TX blocked: Passive is on");
+        return 1;
+    }
+
+    let sig_pipe = match SignalPipe::install() {
+        Ok(p) => p,
+        Err(e) => {
+            eprintln!("cz-cap nfc-bridge: signal setup failed: {e}");
+            return 1;
+        }
+    };
+    let idle_opt = (idle_secs > 0).then(|| Duration::from_secs(idle_secs));
+    let stop = AtomicBool::new(false);
+    let telem = BridgeTelemetry::new(&pty_path);
+
+    if mock {
+        let mut pty = match Pn532Pty::bind(&pty_path) {
+            Ok(p) => p,
+            Err(e) => {
+                eprintln!(
+                    "cz-cap nfc-bridge: failed to bind {}: {e}",
+                    pty_path.display()
+                );
+                return 1;
+            }
+        };
+        eprintln!(
+            "cz-cap: PN532 mock bridge ready at {} (Ctrl-C to stop)",
+            pty.link_path().display()
+        );
+        let mut engine = Pn532Engine::new(MockNfcBackend::default());
+        let res = pty.serve_loop(
+            &mut engine,
+            &telem,
+            &stop,
+            Some(sig_pipe.read_fd()),
+            idle_opt,
+        );
+        drop(pty);
+        if let Err(e) = res {
+            eprintln!("cz-cap nfc-bridge: {e}");
+            return 1;
+        }
+        return 0;
+    }
+
+    let (mut session, st25) = match open_st25_session("cz-cap") {
+        Ok(pair) => pair,
+        Err(e) => {
+            let code = exit_code_for_msg(&e);
+            eprintln!("cz-cap nfc-bridge: {e}");
+            return code;
+        }
+    };
+    let mut engine = Pn532Engine::new(st25);
+    let mut pty = match Pn532Pty::bind(&pty_path) {
+        Ok(p) => p,
+        Err(e) => {
+            drop(engine);
+            session.restore();
+            eprintln!(
+                "cz-cap nfc-bridge: failed to bind {}: {e}",
+                pty_path.display()
+            );
+            return 1;
+        }
+    };
+    eprintln!(
+        "cz-cap: PN532 bridge ready at {} (Ctrl-C to stop)",
+        pty.link_path().display()
+    );
+    let res = pty.serve_loop(
+        &mut engine,
+        &telem,
+        &stop,
+        Some(sig_pipe.read_fd()),
+        idle_opt,
+    );
+    drop(pty);
+    drop(engine);
+    session.restore();
+    if let Err(e) = res {
+        eprintln!("cz-cap nfc-bridge: {e}");
+        return 1;
+    }
+    0
+}
+
+fn run_exec_with_backend<B: NfcBackend>(
+    pty: &mut Pn532Pty,
+    engine: &mut Pn532Engine<B>,
+    sig_pipe: &SignalPipe,
+    pty_path: &Path,
+    cmd_args: &[String],
+) -> Result<i32, (i32, String)> {
+    let mut cmd = Command::new(&cmd_args[0]);
+    cmd.args(&cmd_args[1..]);
+    let devices_conf = Path::new("/etc/nfc/devices.d/cardputerzero-cap.conf").exists();
+    if (pty_path != Path::new(DEFAULT_PTY_PATH) || !devices_conf)
+        && env::var_os("LIBNFC_DEFAULT_DEVICE").is_none()
+    {
+        cmd.env(
+            "LIBNFC_DEFAULT_DEVICE",
+            format!("pn532_uart:{}:115200", pty_path.display()),
+        );
+    }
+
+    let mut child = cmd.spawn().map_err(|e| {
+        let code = if e.kind() == std::io::ErrorKind::NotFound {
+            127
+        } else {
+            126
+        };
+        (code, format!("{}: {e}", cmd_args[0]))
+    })?;
+    let child_pid = child.id() as libc::pid_t;
+    let stop = AtomicBool::new(false);
+    let child_exit = AtomicI32::new(1);
+    let telem = BridgeTelemetry::new(pty_path);
+
+    thread::scope(|s| {
+        let waiter = s.spawn(|| {
+            let code = match child.wait() {
+                Ok(st) => st.code().unwrap_or_else(|| 128 + st.signal().unwrap_or(1)),
+                Err(_) => 1,
+            };
+            child_exit.store(code, Ordering::Release);
+            stop.store(true, Ordering::Release);
+            sig_pipe.wake();
+        });
+
+        let _ = pty.serve_loop(engine, &telem, &stop, Some(sig_pipe.read_fd()), None);
+
+        if !stop.load(Ordering::Acquire) {
+            if let Some(sig) = sig_pipe.caught() {
+                // SAFETY: `kill` takes both by value.
+                unsafe {
+                    let _ = libc::kill(child_pid, sig);
+                }
+                let t0 = Instant::now();
+                while !stop.load(Ordering::Acquire) && t0.elapsed() < Duration::from_millis(500) {
+                    thread::sleep(Duration::from_millis(10));
+                }
+                if !stop.load(Ordering::Acquire) {
+                    // The rail cannot go off while the command still talks to the card.
+                    // SAFETY: as above.
+                    unsafe {
+                        let _ = libc::kill(child_pid, libc::SIGKILL);
+                    }
+                }
+            }
+        }
+        let _ = waiter.join();
+    });
+
+    pty.scrub_cclaimed();
+    if let Some(sig) = sig_pipe.caught() {
+        Ok(128 + sig)
+    } else {
+        Ok(child_exit.load(Ordering::Acquire))
+    }
+}
+
+fn run_nfc_exec(raw_args: &[String]) -> i32 {
+    let mut pty_path: PathBuf = default_pty_path();
+    let mut mock = nfc_mock_env();
+    let mut cmd_args = Vec::<String>::new();
+    let mut idx = 0usize;
+    while idx < raw_args.len() {
+        let arg = &raw_args[idx];
+        if arg == "--" {
+            cmd_args.extend_from_slice(&raw_args[idx + 1..]);
+            break;
+        } else if !arg.starts_with('-') {
+            cmd_args.extend_from_slice(&raw_args[idx..]);
+            break;
+        } else if arg == "-h" || arg == "--help" {
+            eprintln!("Usage: cz-cap nfc-exec [--pty PATH] [--mock] [--] <cmd> [args...]");
+            return 0;
+        } else if arg == "--mock" || arg.starts_with("--mock=") {
+            mock = true;
+            idx += 1;
+        } else if arg == "--pty" {
+            let Some(val) = raw_args.get(idx + 1) else {
+                eprintln!("cz-cap nfc-exec: --pty requires a path");
+                return 2;
+            };
+            pty_path = PathBuf::from(val);
+            idx += 2;
+        } else if let Some(val) = arg.strip_prefix("--pty=") {
+            pty_path = PathBuf::from(val);
+            idx += 1;
+        } else {
+            eprintln!("cz-cap nfc-exec: unknown flag '{arg}'");
+            return 2;
+        }
+    }
+
+    if cmd_args.is_empty() {
+        eprintln!("Usage: cz-cap nfc-exec [--pty PATH] [--mock] [--] <cmd> [args...]");
+        return 2;
+    }
+    if !mock && passive_enabled() {
+        eprintln!("cz-cap nfc-exec: TX blocked: Passive is on");
+        return 1;
+    }
+
+    let sig_pipe = match SignalPipe::install() {
+        Ok(p) => p,
+        Err(e) => {
+            eprintln!("cz-cap nfc-exec: signal setup failed: {e}");
+            return 1;
+        }
+    };
+
+    if mock {
+        let mut pty = match Pn532Pty::bind(&pty_path) {
+            Ok(p) => p,
+            Err(e) => {
+                eprintln!(
+                    "cz-cap nfc-exec: failed to bind {}: {e}",
+                    pty_path.display()
+                );
+                return 1;
+            }
+        };
+        let mut engine = Pn532Engine::new(MockNfcBackend::default());
+        let res = run_exec_with_backend(&mut pty, &mut engine, &sig_pipe, &pty_path, &cmd_args);
+        drop(pty);
+        return match res {
+            Ok(code) => code,
+            Err((code, msg)) => {
+                eprintln!("cz-cap nfc-exec: {msg}");
+                code
+            }
+        };
+    }
+
+    let (mut session, st25) = match open_st25_session("cz-cap") {
+        Ok(pair) => pair,
+        Err(e) => {
+            let code = exit_code_for_msg(&e);
+            eprintln!("cz-cap nfc-exec: {e}");
+            return code;
+        }
+    };
+    let mut engine = Pn532Engine::new(st25);
+    let mut pty = match Pn532Pty::bind(&pty_path) {
+        Ok(p) => p,
+        Err(e) => {
+            drop(engine);
+            session.restore();
+            eprintln!(
+                "cz-cap nfc-exec: failed to bind {}: {e}",
+                pty_path.display()
+            );
+            return 1;
+        }
+    };
+    let res = run_exec_with_backend(&mut pty, &mut engine, &sig_pipe, &pty_path, &cmd_args);
+    drop(pty);
+    drop(engine);
+    session.restore();
+    match res {
+        Ok(code) => code,
+        Err((code, msg)) => {
+            eprintln!("cz-cap nfc-exec: {msg}");
+            code
+        }
+    }
 }
 
 fn opt_label(v: Option<bool>) -> &'static str {
@@ -80,6 +416,12 @@ fn main() {
     }
     if cmd == "gpspipe" {
         process::exit(cz_cap::gpspipe::run(&args.collect::<Vec<_>>()));
+    }
+    if cmd == "nfc-bridge" {
+        process::exit(run_nfc_bridge(&args.collect::<Vec<_>>()));
+    }
+    if cmd == "nfc-exec" {
+        process::exit(run_nfc_exec(&args.collect::<Vec<_>>()));
     }
 
     let mut as_json = false;
