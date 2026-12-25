@@ -327,10 +327,8 @@ applaunch_is_active() {
     pgrep -f '^/usr/share/APPLaunch/bin/M5CardputerZero-APPLaunch' >/dev/null 2>&1
 }
 
+# UI_MODE alone does not count: it says what the user wants, not that anything will start.
 applaunch_enabled_or_active() {
-    local cfg_mode
-    cfg_mode="$(ui_mode_conf_get UI_MODE | tr '[:upper:]' '[:lower:]')"
-    [[ "$cfg_mode" == "stock" || "$cfg_mode" == "applaunch" ]] && return 0
     applaunch_is_enabled || applaunch_is_active
 }
 

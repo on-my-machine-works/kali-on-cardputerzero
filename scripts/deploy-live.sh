@@ -659,6 +659,14 @@ if [[ "\$RESET_CONFIGS" == "1" ]]; then
 fi
 visudo -cqf etc/sudoers.d/czctl-helpers
 
+# Read before the install below puts the boot links back.
+czctl_off=0
+desktop_off=0
+if [[ "\$RESET_CONFIGS" != "1" ]]; then
+    boot_unit_off czctl.service flipctl.service && czctl_off=1
+    boot_unit_off cz-desktop.service && desktop_off=1
+fi
+
 # 1. Remove excluded standalone demo packages & undo legacy APPLaunch/ZClaw/splash diversions
 dpkg --purge m5cardputerzero-music m5cardputerzero-piano m5cardputerzero-keyboard-guide 2>/dev/null || true
 rm -f /usr/share/APPLaunch/applications/{music,piano,keyboard-guide}.desktop
@@ -970,7 +978,8 @@ rm -f /etc/systemd/system/flipctl.service \
       /etc/systemd/system/multi-user.target.wants/flipctl.service \
       /etc/systemd/system/graphical.target.wants/flipctl.service \
       /etc/udev/rules.d/72-seat-cardputer-flipctl.rules
-install -m 644 etc/systemd/system/czctl.service /etc/systemd/system/czctl.service
+[[ "\$(readlink /etc/systemd/system/czctl.service)" == /dev/null ]] ||
+    install -m 644 etc/systemd/system/czctl.service /etc/systemd/system/czctl.service
 install -m 644 etc/systemd/system/cz-desktop.service /etc/systemd/system/cz-desktop.service
 install -m 644 etc/systemd/system/cz-desktop-vnc.service /etc/systemd/system/cz-desktop-vnc.service
 install -m 644 etc/systemd/system/cz-desktop-web.service /etc/systemd/system/cz-desktop-web.service
@@ -996,15 +1005,18 @@ ln -sfn /etc/systemd/system/czctl.service /etc/systemd/system/flipctl.service
 install -d -m 755 /etc/systemd/system/sysinit.target.wants /etc/systemd/system/multi-user.target.wants /etc/systemd/system/graphical.target.wants
 rm -f /etc/systemd/system/sysinit.target.wants/fb_load.service
 ln -sfn /etc/systemd/system/cz-splash.service /etc/systemd/system/sysinit.target.wants/cz-splash.service
-ln -sfn /etc/systemd/system/czctl.service /etc/systemd/system/sysinit.target.wants/czctl.service
+(( czctl_off )) || ln -sfn /etc/systemd/system/czctl.service /etc/systemd/system/sysinit.target.wants/czctl.service
 ln -sfn /etc/systemd/system/cz-stealth.service /etc/systemd/system/multi-user.target.wants/cz-stealth.service
 ln -sfn /etc/systemd/system/cz-ui-ensure.service /etc/systemd/system/multi-user.target.wants/cz-ui-ensure.service
 ln -sfn /etc/systemd/system/cz-board.service /etc/systemd/system/multi-user.target.wants/cz-board.service
 install -d -m 755 /etc/systemd/system/shutdown.target.wants
 ln -sfn /etc/systemd/system/cz-vault-shutdown.service /etc/systemd/system/shutdown.target.wants/cz-vault-shutdown.service
-ln -sfn /etc/systemd/system/cz-desktop.service /etc/systemd/system/graphical.target.wants/cz-desktop.service
-systemctl stop lightdm.service 2>/dev/null || true
-systemctl disable lightdm.service redsocks.service 2>/dev/null || true
+if (( ! desktop_off )); then
+    ln -sfn /etc/systemd/system/cz-desktop.service /etc/systemd/system/graphical.target.wants/cz-desktop.service
+    systemctl stop lightdm.service 2>/dev/null || true
+    systemctl disable lightdm.service 2>/dev/null || true
+fi
+systemctl disable redsocks.service 2>/dev/null || true
 systemctl enable seatd.service earlyoom.service 2>/dev/null || true
 systemctl restart seatd.service earlyoom.service 2>/dev/null || true
 install -m 644 -o 0 -g 0 etc/udev/rules.d/72-seat-cardputer-czctl.rules /etc/udev/rules.d/72-seat-cardputer-czctl.rules
@@ -1270,7 +1282,11 @@ systemctl --no-block start cz-zcompdump.service 2>/dev/null || true
 systemctl stop fb_load.service 2>/dev/null || true
 /usr/bin/cz-hdmi-hotplug sync 2>/dev/null || true
 
-/usr/bin/cz-ui-mode "$UI_MODE"
+if (( czctl_off )); then
+    echo "[i] czctl.service is turned off on this device and stays off. To turn it on: sudo cz-ui-mode czctl"
+else
+    /usr/bin/cz-ui-mode "$UI_MODE"
+fi
 /usr/bin/cz-ui-mode status
 free -m | awk 'NR==1 || NR==2 {print}'
 REMOTE

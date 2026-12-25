@@ -687,6 +687,43 @@ mark_migration_done() {
     printf '1\n' > "$MIGRATIONS_DIR/$1.done"
 }
 
+ROLLBACK_TAR="${CZ_OTA_ROOT:-}/var/lib/cz-ota/rollback/prev.tar.gz"
+UPDATE_ADDED="$(tar -xzOf "$ROLLBACK_TAR" NEWLY_ADDED.list 2>/dev/null || true)"
+was_added() {
+    [[ $'\n'"$UPDATE_ADDED"$'\n' == *$'\n'"$1"$'\n'* ]]
+}
+
+# A unit that was here before the update with no link was turned off by the user, so it stays off.
+link_unit() {
+    local unit="$1" dir="${CZ_OTA_ROOT:-}/etc/systemd/system" target rel on=0
+    shift
+    [[ -f "$dir/$unit" ]] || return 0
+    was_added "etc/systemd/system/$unit" && on=1
+    for target in "$@"; do
+        rel="etc/systemd/system/$target.wants/$unit"
+        [[ -L "$dir/$target.wants/$unit" ]] && ! was_added "$rel" && on=1
+    done
+    for target in "$@"; do
+        rel="etc/systemd/system/$target.wants/$unit"
+        if (( on )); then
+            install -d -m 755 "$dir/$target.wants"
+            ln -sfn "/etc/systemd/system/$unit" "$dir/$target.wants/$unit"
+        elif was_added "$rel"; then
+            rm -f "$dir/$target.wants/$unit"
+        fi
+    done
+}
+
+# An updater up to v0.13 replaces the /dev/null link of a masked unit with the unit.
+restore_masked_units() {
+    local dir="${CZ_OTA_ROOT:-}/etc/systemd/system" unit
+    while IFS= read -r unit; do
+        ln -sfn /dev/null "$dir/$unit"
+    done < <({ tar -tvzf "$ROLLBACK_TAR" 2>/dev/null || true; } |
+        sed -n 's#^l.* \(\./\)\{0,1\}etc/systemd/system/\([^/ ]*\) -> /dev/null$#\2#p')
+}
+restore_masked_units
+
 install -d -m 755 /etc/default /etc/systemd/system/multi-user.target.wants /usr/lib/modules-load.d /usr/lib/cz-kali
 for def_f in cz-stealth cz-hdmi-desktop; do
     if [[ ! -f "/etc/default/$def_f" && -f "/usr/share/czctl/ota-tools/defaults/$def_f" ]]; then
@@ -914,15 +951,10 @@ fi
 
 install -d -m 755 /etc/systemd/system/sysinit.target.wants /etc/systemd/system/graphical.target.wants /etc/systemd/system/multi-user.target.wants
 rm -f /etc/systemd/system/sysinit.target.wants/fb_load.service
-[[ -f /etc/systemd/system/cz-splash.service ]] && \
-    ln -sfn /etc/systemd/system/cz-splash.service /etc/systemd/system/sysinit.target.wants/cz-splash.service
-ln -sfn /etc/systemd/system/czctl.service /etc/systemd/system/sysinit.target.wants/czctl.service
-ln -sfn /etc/systemd/system/czctl.service /etc/systemd/system/multi-user.target.wants/czctl.service
-ln -sfn /etc/systemd/system/czctl.service /etc/systemd/system/graphical.target.wants/czctl.service
-[[ -f /etc/systemd/system/cz-desktop.service ]] && \
-    ln -sfn /etc/systemd/system/cz-desktop.service /etc/systemd/system/graphical.target.wants/cz-desktop.service
-[[ -f /etc/systemd/system/cz-desktop-deps.service ]] && \
-    ln -sfn /etc/systemd/system/cz-desktop-deps.service /etc/systemd/system/multi-user.target.wants/cz-desktop-deps.service
+link_unit cz-splash.service sysinit.target
+link_unit czctl.service sysinit.target multi-user.target graphical.target
+link_unit cz-desktop.service graphical.target
+link_unit cz-desktop-deps.service multi-user.target
 
 # Install bundled zero-churn core Sway packages (`seatd`, `swaybg`, `grim`, `wl-clipboard`, `earlyoom`)
 # immediately offline if upgrading from an earlier LXDE image
@@ -950,15 +982,17 @@ for _tun_req in nftables wireguard-tools proxychains4 libproxychains4 redsocks c
     fi
 done
 
-# Retire LightDM + display-manager symlink + legacy LXDE/Xorg configs so LightDM never steals HDMI on boot
-systemctl stop lightdm.service 2>/dev/null || true
-systemctl disable lightdm.service 2>/dev/null || true
-rm -f /etc/systemd/system/display-manager.service \
-      /etc/systemd/system/graphical.target.wants/lightdm.service \
-      /etc/X11/xorg.conf.d/40-cardputerzero-no-grab.conf \
-      /etc/X11/xorg.conf.d/98-vc4-no-glamor.conf \
-      /etc/lightdm/lightdm.conf.d/lightdm-autologin-greeter.conf
-rm -rf /etc/systemd/system/lightdm.service.d
+# LightDM would take HDMI at boot. Where the Sway desktop was here before, it is the user's own.
+if was_added etc/systemd/system/cz-desktop.service; then
+    systemctl stop lightdm.service 2>/dev/null || true
+    systemctl disable lightdm.service 2>/dev/null || true
+    rm -f /etc/systemd/system/display-manager.service \
+          /etc/systemd/system/graphical.target.wants/lightdm.service \
+          /etc/X11/xorg.conf.d/40-cardputerzero-no-grab.conf \
+          /etc/X11/xorg.conf.d/98-vc4-no-glamor.conf \
+          /etc/lightdm/lightdm.conf.d/lightdm-autologin-greeter.conf
+    rm -rf /etc/systemd/system/lightdm.service.d
+fi
 if [[ -f /home/kali/.xsession ]] && grep -qx 'exec startlxde' /home/kali/.xsession 2>/dev/null; then
     rm -f /home/kali/.xsession
 fi

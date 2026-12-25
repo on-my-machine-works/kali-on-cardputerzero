@@ -194,6 +194,18 @@ class CzUiModeEnsureTests(unittest.TestCase):
             self.assertFalse(link.exists() or link.is_symlink())
         self.assertFalse(any("start czctl.service" in c for c in calls), calls)
 
+    def test_a_ui_mode_that_nothing_starts_does_not_lock_the_user_out(self) -> None:
+        conf = self.root / "etc/default/cz-ui-mode"
+        conf.parent.mkdir(parents=True, exist_ok=True)
+        for line in ("UI_MODE=stock\n", "export UI_MODE='applaunch' # M5\n"):
+            with self.subTest(line):
+                conf.write_text(line, encoding="utf-8")
+                proc, calls = self.run_ui_mode("ensure")
+                self.assertIn("WARNING:", proc.stderr)
+                self.assertIn("systemctl start czctl.service", calls)
+                for link in self.czctl_wants_links():
+                    link.unlink()
+
     def test_disabled_czctl_with_alternate_display_manager_is_respected(self) -> None:
         dm_link = self.root / "etc/systemd/system/display-manager.service"
         dm_link.symlink_to("/usr/lib/systemd/system/greetd.service")
