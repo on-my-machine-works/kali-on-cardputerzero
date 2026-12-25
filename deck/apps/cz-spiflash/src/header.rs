@@ -13,7 +13,8 @@ pub use cz_cap::pins::SPI_CAP_PRIMARY as DEVICE;
 
 /// Whether to use the header: a recorded run does not, unless a test has a fake one.
 pub fn in_use() -> bool {
-    !cz_runner::fixture_mode() || std::env::var_os("CZ_CAP_SYSFS_ROOT").is_some_and(|s| !s.is_empty())
+    !cz_runner::fixture_mode()
+        || std::env::var_os("CZ_CAP_SYSFS_ROOT").is_some_and(|s| !s.is_empty())
 }
 
 /// Locks the header and turns its rail on. A drop of the session gives both back.
@@ -23,15 +24,20 @@ pub fn connect() -> Result<CapSession, String> {
             return format!("Header lock: {e}");
         }
         let owner = cz_cap::lock_status().owner;
-        format!("Header in use by {}", owner.map_or("another app".into(), |o| o.app))
+        format!(
+            "Header in use by {}",
+            owner.map_or("another app".into(), |o| o.app)
+        )
     })?;
+    session
+        .enable_ext_5v(true)
+        .map_err(|e| format!("EXT 5V Rail: {e}"))?;
     // A radio on this chip select would answer in place of a flash chip.
-    if cz_cap::spidev_nfc_present() {
-        return Err("CC1101 + NFC Cap is on the header".into());
-    }
-    session.enable_ext_5v(true).map_err(|e| format!("EXT 5V Rail: {e}"))?;
     if cz_cap::lora1262_expander_present() {
         return Err("Cap LoRa-1262 is on the header".into());
+    }
+    if cz_cap::cc1101_present(&mut session).map_err(|e| format!("Cap check: {e}"))? {
+        return Err("CC1101 + NFC Cap is on the header".into());
     }
     Ok(session)
 }

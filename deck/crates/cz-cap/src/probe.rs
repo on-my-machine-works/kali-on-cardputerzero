@@ -10,6 +10,7 @@ use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
 
+use crate::bus::BusFault;
 use crate::gnss;
 use crate::io::{I2cDev, Spi};
 use crate::loot::{self, LootDir};
@@ -278,6 +279,29 @@ fn probe_cc1101() -> Option<u8> {
     } else {
         None
     }
+}
+
+/// The version of the CC1101, with `GPIO26` high for a Cap that does not answer without it.
+fn find_cc1101(session: &mut CapSession) -> Result<Option<u8>, BusFault> {
+    let mut ver = probe_cc1101();
+    if ver.is_none() && !session.usb_mux_otg() && session.assert_power_en()? {
+        ver = probe_cc1101();
+    }
+    Ok(ver)
+}
+
+/// Whether a CC1101 has the chip select of the header, for an app that wants to use it for
+/// another chip. The session has turned the rail on. Reads two registers of the CC1101, and sends
+/// nothing that changes a flash chip.
+pub fn cc1101_present(session: &mut CapSession) -> io::Result<bool> {
+    if let Some(cap) = mock_from_env() {
+        return Ok(cap == MockCap::Cc1101Nfc);
+    }
+    let present = find_cc1101(session)?.is_some();
+    if !present {
+        session.release_power_en();
+    }
+    Ok(present)
 }
 
 fn probe_st25() -> Option<u8> {
@@ -567,11 +591,7 @@ fn detect_without_expander(
     stop: Option<&AtomicBool>,
     warnings: &mut Vec<String>,
 ) -> io::Result<CapKind> {
-    let mut ver = probe_cc1101();
-    if ver.is_none() && !session.usb_mux_otg() && session.assert_power_en()? {
-        ver = probe_cc1101();
-    }
-    if let Some(cc1101_version) = ver {
+    if let Some(cc1101_version) = find_cc1101(session)? {
         let nfc_spidev_ready = match ensure_nfc_spidev() {
             Ok(ok) => ok,
             Err(e) => {

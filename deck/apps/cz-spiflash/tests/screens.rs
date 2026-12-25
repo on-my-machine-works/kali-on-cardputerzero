@@ -133,18 +133,19 @@ fn ext_spi_takes_the_header_and_gives_it_back() {
     assert!(app.inspect(|s| s.step4_unlocked()).unwrap());
     assert_eq!(held(), (false, false));
 
-    // The CC1101 has the chip select of the header. Its rail stays on.
-    std::fs::create_dir_all(dir.join("dev")).unwrap();
-    std::fs::write(dir.join("dev/spidev0.2"), "").unwrap();
-    std::fs::write(&rail, "1").unwrap();
+    // The CC1101 has the chip select of the header. The rail goes back to what it was.
+    std::env::set_var("CZ_MOCK_CAP", "cc1101-nfc");
     shot::press(w, DeckKey::Up);
-    shot::press(w, DeckKey::Soft(4));
-    refused("CC1101 + NFC Cap is on the header");
-    assert_eq!(held(), (true, false));
+    for before in ["0", "1"] {
+        std::fs::write(&rail, before).unwrap();
+        shot::press(w, DeckKey::Soft(4));
+        refused("CC1101 + NFC Cap is on the header");
+        assert_eq!(held(), (before == "1", false));
+    }
 
     drop(app);
     cz_runner::shutdown();
-    for k in ["CZ_CAP_SYSFS_ROOT", "CZ_CAP_LOCK"] {
+    for k in ["CZ_CAP_SYSFS_ROOT", "CZ_CAP_LOCK", "CZ_MOCK_CAP"] {
         std::env::remove_var(k);
     }
     let _ = std::fs::remove_dir_all(&dir);

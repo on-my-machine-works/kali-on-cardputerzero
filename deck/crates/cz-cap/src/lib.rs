@@ -31,8 +31,8 @@ pub use preflight::{
     MeshStage0, PreflightCheck,
 };
 pub use probe::{
-    collect_status, lora1262_expander_present, mock_from_env, parse_mock_value, run_probe, CapKind,
-    CapStatus, LnaCheck, MockCap, ProbeOptions, ProbeReport,
+    cc1101_present, collect_status, lora1262_expander_present, mock_from_env, parse_mock_value,
+    run_probe, CapKind, CapStatus, LnaCheck, MockCap, ProbeOptions, ProbeReport,
 };
 pub use rf_switch::{antenna_path, in_cc1101_band, RfBand, RfSwitchPath};
 pub use setup::{
