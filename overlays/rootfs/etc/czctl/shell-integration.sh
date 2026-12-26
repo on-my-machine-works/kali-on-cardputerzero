@@ -58,6 +58,13 @@ case "$-" in
         ;;
 esac
 
+# A login zsh reads this in sh mode first. Hooks defined then would run the user's
+# plugins in sh mode too.
+if [ -n "${ZSH_VERSION:-}" ] && [ "$(emulate)" != "zsh" ]; then
+    unset _cz_tuning_enabled
+    return 0
+fi
+
 if [ "$_cz_tuning_enabled" -eq 1 ] && [ -x "${CZ_ROOTFS:-}/usr/bin/cz-ov" ]; then
     alias ovs='cz-ov --cli'
     alias ovt='cz-ov --table'
@@ -118,8 +125,7 @@ if [ "$_cz_tuning_enabled" -eq 1 ]; then
         }
     fi
 
-    # A login shell also reads this file in sh mode, where zsh syntax fails.
-    if [ -n "${ZSH_VERSION:-}" ] && [ "$(emulate)" = "zsh" ] && [ "${TERM:-dumb}" != "dumb" ] \
+    if [ -n "${ZSH_VERSION:-}" ] && [ "${TERM:-dumb}" != "dumb" ] \
         && [ -r "${CZ_ROOTFS:-}/etc/czctl/completion.zsh" ]; then
         # shellcheck source=/dev/null
         . "${CZ_ROOTFS:-}/etc/czctl/completion.zsh"

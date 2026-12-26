@@ -38,7 +38,8 @@ if [ "${CZ_SHELL_INTEGRATION:-1}" = "0" ] \
     return 0 2>/dev/null || exit 0
 fi
 
-if [ -n "${ZSH_VERSION:-}" ] && [ -z "${_CZ_TUNNEL_HOOK_LOADED:-}" ]; then
+# posix_identifiers: a login zsh reads this in sh mode first.
+if [ -n "${ZSH_VERSION:-}" ] && [ -z "${_CZ_TUNNEL_HOOK_LOADED:-}" ] && [[ ! -o posix_identifiers ]]; then
     _CZ_TUNNEL_HOOK_LOADED=1
     _CZ_PREV_PX_PREFIX=""
 

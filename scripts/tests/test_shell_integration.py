@@ -342,6 +342,34 @@ class ShellIntegrationTests(unittest.TestCase):
         self.assertEqual(prompt3_tail.count(b"[px:test]"), 1)
         self.assertEqual(prompt3_tail.count(b"\x1b]133;B\x07"), 1)
 
+    def test_login_zsh_keeps_sh_mode_out_of_the_plugins_of_the_user(self) -> None:
+        zsh = self._require_zsh()
+        self._write_tunnel_active("[px:test]")
+        zdot = self._prepare_zdotdir(
+            "plugin_start() {\n"
+            "  eval 'plugin_key() {\n"
+            "    local text=abc\n"
+            "    print -r -- \"MODE=$(emulate) LEN=$(( $#text ))\"\n"
+            "  }'\n"
+            "}\n"
+            "precmd_functions+=(plugin_start)\n"
+        )
+        (zdot / ".zprofile").write_text(
+            f"""emulate sh -c 'for f in "{self.rootfs}"/etc/profile.d/*.sh; do . "$f"; done'\n""",
+            encoding="utf-8",
+        )
+        env = self._base_env({"ZDOTDIR": str(zdot)})
+        pty_sess = PtySession([zsh, "--no-globalrcs", "-l", "-i"], env)
+        self.addCleanup(pty_sess.close)
+
+        prompt = pty_sess.read_until(b"\x1b]133;B\x07")
+        for _ in range(2):
+            self.assertEqual(prompt.count(b"\x1b]133;A\x07"), 1)
+            self.assertEqual(prompt.count(b"[px:test]"), 1)
+            pty_sess.send(b"plugin_key\r")
+            prompt = pty_sess.read_until(b"\x1b]133;B\x07")
+            self.assertIn(b"MODE=zsh LEN=3", prompt)
+
     def test_static_prompt_no_duplication_and_proxy_removal_strips_tag_bash_and_zsh(self) -> None:
         self._write_tunnel_active("[px:test]")
         rc = self._prepare_bashrc("PS1='STATIC_B$ '\n")
