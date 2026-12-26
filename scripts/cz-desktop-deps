@@ -40,6 +40,7 @@ WANT_PKGS=(
     alsa-utils
     tio
     microsocks
+    wget
     rtl-sdr
     rtl-433
 )

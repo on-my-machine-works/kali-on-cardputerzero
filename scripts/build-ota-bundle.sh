@@ -88,7 +88,7 @@ mkdir -p "$DESKTOP_OTA_CACHE"
 need_desktop_debs=0
 for dpkg_name in seatd swaybg grim wl-clipboard earlyoom libzbar0t64 libturbojpeg0 libsndfile1 pipewire-bin alsa-utils \
                  libnftables1 nftables wireguard-tools libproxychains4 proxychains4 libevent-core-2.1-7t64 redsocks \
-                 libcryptsetup12 cryptsetup-bin tio microsocks; do
+                 libcryptsetup12 cryptsetup-bin tio microsocks wget; do
     compgen -G "$DESKTOP_OTA_CACHE/${dpkg_name}_*.deb" >/dev/null || need_desktop_debs=1
 done
 if (( need_desktop_debs )); then
@@ -123,6 +123,7 @@ want = {
     "cryptsetup-bin",
     "tio",
     "microsocks",
+    "wget",
 }
 mirror = "https://http.kali.org/kali"
 idx_url = f"{mirror}/dists/kali-rolling/main/binary-arm64/Packages.gz"
@@ -977,7 +978,7 @@ fi
 systemctl stop redsocks.service 2>/dev/null || true
 systemctl disable redsocks.service 2>/dev/null || true
 rm -f /etc/systemd/system/multi-user.target.wants/redsocks.service
-for _tun_req in nftables wireguard-tools proxychains4 libproxychains4 redsocks cryptsetup-bin libzbar0t64 libturbojpeg0 libsndfile1 pipewire-bin alsa-utils tio microsocks rtl-sdr rtl-433; do
+for _tun_req in nftables wireguard-tools proxychains4 libproxychains4 redsocks cryptsetup-bin libzbar0t64 libturbojpeg0 libsndfile1 pipewire-bin alsa-utils tio microsocks wget rtl-sdr rtl-433; do
     if ! dpkg-query -W -f='${Status}' "$_tun_req" 2>/dev/null | grep -qx 'install ok installed'; then
         rm -f /var/lib/cz-ota/sway-desktop-deps.ok
         break

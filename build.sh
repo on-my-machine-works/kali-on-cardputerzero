@@ -873,6 +873,7 @@ eatmydata apt-get install -y --no-install-recommends \
     nftables \
     redsocks \
     microsocks \
+    wget \
     firmware-atheros \
     firmware-realtek \
     firmware-mediatek \
