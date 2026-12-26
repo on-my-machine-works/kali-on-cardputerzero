@@ -32,6 +32,7 @@ pub fn status() -> Status {
         modem_quality: 0,
         tunnel_badge: "",
         tunnel_tone: 0,
+        clock: Some(flipper_ui::clock::Time { hour: 13, minute: 37, twelve: false }),
     }
 }
 

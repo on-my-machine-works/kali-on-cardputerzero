@@ -176,7 +176,7 @@ fn dump_demo(path: &str, prefs: &Prefs, th: Theme) -> i32 {
         None => t.feed(DEMO.as_bytes()),
     }
     let (battery, charging) = sys::battery();
-    let mut d = Deck { battery, charging, ..Deck::default() };
+    let mut d = Deck { battery, charging, clock: sys::clock(), ..Deck::default() };
     match std::env::var("CZ_DUMP_MODE").as_deref() {
         Ok("deck") => {
             d.mode = Mode::Deck;
@@ -191,7 +191,7 @@ fn dump_demo(path: &str, prefs: &Prefs, th: Theme) -> i32 {
     if std::env::var("CZ_DUMP_MODE").as_deref() == Ok("sessions") {
         demo_sessions(&mut c, &t, th);
     } else {
-        c.render_ui(&t, prefs, &d, th, sys::local_hm());
+        c.render_ui(&t, prefs, &d, th);
     }
     if std::fs::write(path, c.to_ppm()).is_ok() {
         0
@@ -1380,7 +1380,7 @@ fn run(args: Args, prefs: Prefs, sys_theme: Theme) -> i32 {
         pty_dims: live.pty_dims,
         fg_checked: 0.0,
         prefs,
-        deck: Deck { battery, charging, session, ..Deck::default() },
+        deck: Deck { battery, charging, session, clock: sys::clock(), ..Deck::default() },
         sys_theme,
         pty: live.pty,
         ov: None,
@@ -1484,6 +1484,11 @@ fn run(args: Args, prefs: Prefs, sys_theme: Theme) -> i32 {
             if app.theme() != before {
                 app.dirty = true;
             }
+            let clock = sys::clock();
+            if clock != app.deck.clock {
+                app.deck.clock = clock;
+                app.dirty |= app.prefs.chrome == ChromeMode::Bars;
+            }
         }
         if now - last_hw_poll >= 10.0 {
             last_hw_poll = now;
@@ -1522,7 +1527,7 @@ fn run(args: Args, prefs: Prefs, sys_theme: Theme) -> i32 {
             } else if let Some(ov) = &app.ov {
                 canvas.render_overlay(&ov.term, &app.prefs, th);
             } else {
-                canvas.render_ui(&app.term, &app.prefs, &app.deck, th, sys::local_hm());
+                canvas.render_ui(&app.term, &app.prefs, &app.deck, th);
                 if let Some((_, message)) = &app.save_notice {
                     canvas.save_footer(message, th);
                 }
@@ -1715,7 +1720,7 @@ mod tests {
                 d.help_tab = mode.strip_prefix("help").and_then(|n| n.parse().ok()).unwrap_or(0);
             }
             let mut c = Canvas::default();
-            c.render_ui(&t, &prefs, &d, Theme::KaliDark, (12, 34));
+            c.render_ui(&t, &prefs, &d, Theme::KaliDark);
             assert_eq!(c.to_ppm().len(), 163215);
             demo_sessions(&mut c, &t, Theme::KaliDark);
             assert_eq!(c.to_ppm().len(), 163215);

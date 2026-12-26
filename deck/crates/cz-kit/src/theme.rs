@@ -52,7 +52,11 @@ pub fn load() -> ThemeChoice {
 /// Normalise a `Status` reading so headless CI / fixture captures without
 /// `/sys/class/power_supply` still render a complete Flipper status bar.
 pub fn normalize_status(mut s: flipctl_app::Status) -> flipctl_app::Status {
-    if s.battery < 0 && std::env::var_os("CZ_FIXTURE_DIR").is_some() {
+    if std::env::var_os("CZ_FIXTURE_DIR").is_none() {
+        return s;
+    }
+    s.clock = Some(flipctl_app::clock::Time { hour: 13, minute: 37, twelve: false });
+    if s.battery < 0 {
         s.battery = 94;
         if matches!(s.ethernet, flipctl_app::Ethernet::Down) && !s.wifi_connected {
             s.ethernet = flipctl_app::Ethernet::Real;

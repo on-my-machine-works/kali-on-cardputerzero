@@ -38,7 +38,7 @@ pub use flipper_ui::key::FlipperKey;
 pub use flipper_ui::platform::Touch;
 pub use flipper_ui::status::{Status, StatusSource};
 pub use flipper_ui::{
-    apply_slint_palette, dropdown, font, keyboard, paint, pixel, theme, theme_choice, xdg,
+    apply_slint_palette, clock, dropdown, font, keyboard, paint, pixel, theme, theme_choice, xdg,
     Ethernet, Rotate,
 };
 
@@ -88,6 +88,7 @@ macro_rules! apply_status {
         bar.set_modem_quality(s.modem_quality);
         bar.set_tunnel_badge(s.tunnel_badge.into());
         bar.set_tunnel_tone(i32::from(s.tunnel_tone));
+        bar.set_clock(s.clock_text().into());
     }};
 }
 

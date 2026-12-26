@@ -56,6 +56,7 @@ pub struct Deck {
     pub help_sel: usize,
     pub battery: Option<u8>,
     pub charging: bool,
+    pub clock: String,
     /// Chawan is the program in front: the soft keys drive it, and its screen
     /// keeps the bottom bar.
     pub browser: bool,
@@ -76,6 +77,7 @@ impl Default for Deck {
             help_sel: 0,
             battery: None,
             charging: false,
+            clock: String::new(),
             browser: false,
             session: (1, 1),
         }

@@ -4287,6 +4287,7 @@ fn apply_status(screen: &flipper_ui::ui::Root, s: flipper_ui::Status) {
     let bar = screen.global::<flipper_ui::ui::PanelStatus>();
     bar.set_tunnel_badge(s.tunnel_badge.into());
     bar.set_tunnel_tone(i32::from(s.tunnel_tone));
+    bar.set_clock(s.clock_text().into());
 }
 
 #[cfg(feature = "slint")]

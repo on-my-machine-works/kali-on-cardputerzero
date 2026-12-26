@@ -444,15 +444,7 @@ impl Canvas {
         }
     }
 
-    fn top_statusbar(
-        &mut self,
-        t: &Term,
-        prefs: &Prefs,
-        d: &Deck,
-        th: Theme,
-        vis_rows: usize,
-        clock: (u32, u32),
-    ) {
+    fn top_statusbar(&mut self, t: &Term, prefs: &Prefs, d: &Deck, th: Theme, vis_rows: usize) {
         let cp = th.chrome();
         self.fill_rect(0, 0, LCD_W as i32, TOP_BAR_H as i32, cp.bar_bg);
         self.fill_rect(0, TOP_BAR_H as i32 - 1, LCD_W as i32, 1, cp.border);
@@ -520,10 +512,8 @@ impl Canvas {
         self.ui_str_clip(33, 2, &clip(&mid, 63), 33, mid_col);
 
         let right = match d.battery {
-            Some(b) => {
-                format!("{}{}% {:02}:{:02}", if d.charging { "+" } else { "" }, b, clock.0, clock.1)
-            }
-            None => format!("{:02}:{:02}", clock.0, clock.1),
+            Some(b) => format!("{}{}% {}", if d.charging { "+" } else { "" }, b, d.clock),
+            None => d.clock.clone(),
         };
         let rx = LCD_W as i32 - right.len() as i32 * 6 - 2;
         let low = matches!(d.battery, Some(b) if b <= 15) && !d.charging;
@@ -776,7 +766,7 @@ impl Canvas {
     }
 
     /// The main view: the live grid or DECK, plus the bars the layout shows.
-    pub fn render_ui(&mut self, t: &Term, prefs: &Prefs, d: &Deck, th: Theme, clock: (u32, u32)) {
+    pub fn render_ui(&mut self, t: &Term, prefs: &Prefs, d: &Deck, th: Theme) {
         if d.mode == Mode::Help {
             self.help_modal(prefs, d, th);
             return;
@@ -839,7 +829,7 @@ impl Canvas {
         }
 
         if g.show_top {
-            self.top_statusbar(t, prefs, d, th, g.rows, clock);
+            self.top_statusbar(t, prefs, d, th, g.rows);
         }
         if g.show_bot {
             let hint = match d.session {

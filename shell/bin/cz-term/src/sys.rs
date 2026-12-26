@@ -244,14 +244,33 @@ pub fn battery() -> (Option<u8>, bool) {
     (pct, charging)
 }
 
-pub fn local_hm() -> (u32, u32) {
-    // SAFETY: localtime_r writes only into the given struct.
-    unsafe {
+pub fn clock() -> String {
+    // SAFETY: localtime_r writes only into the given struct. tzset picks up a changed
+    // time zone.
+    let tm = unsafe {
+        tzset();
         let now = libc::time(std::ptr::null_mut());
         let mut tm: libc::tm = std::mem::zeroed();
         libc::localtime_r(&now, &mut tm);
-        (tm.tm_hour as u32, tm.tm_min as u32)
+        tm
+    };
+    let format = crate::prefs::czctl_file("clock_format")
+        .and_then(|p| std::fs::read_to_string(p).ok())
+        .unwrap_or_default();
+    clock_text(tm.tm_hour, tm.tm_min, format.trim() == "12h")
+}
+
+fn clock_text(hour: i32, minute: i32, twelve: bool) -> String {
+    if twelve {
+        let half = if hour < 12 { "AM" } else { "PM" };
+        format!("{}:{minute:02} {half}", (hour + 11) % 12 + 1)
+    } else {
+        format!("{hour:02}:{minute:02}")
     }
+}
+
+extern "C" {
+    fn tzset();
 }
 
 pub fn monotonic() -> f64 {
@@ -584,6 +603,18 @@ pub fn login_shell() -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_clock_has_two_formats() {
+        for (hour, minute, long, short) in [
+            (0, 5, "00:05", "12:05 AM"),
+            (12, 0, "12:00", "12:00 PM"),
+            (23, 59, "23:59", "11:59 PM"),
+        ] {
+            assert_eq!(clock_text(hour, minute, false), long);
+            assert_eq!(clock_text(hour, minute, true), short);
+        }
+    }
 
     #[test]
     fn reads_the_foreground_group_and_state() {

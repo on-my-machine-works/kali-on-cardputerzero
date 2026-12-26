@@ -40,6 +40,8 @@ export global PanelStatus {
     in property <string> tunnel_badge: "";
     // 0 off, 1 ok (cyan/green), 2 warn (amber), 3 crit (inverted KILL).
     in property <int> tunnel_tone: 0;
+    // "17:05" or "5:05 PM", or empty for none.
+    in property <string> clock: "";
 }
 
 export component StatusBar inherits Rectangle {
@@ -55,6 +57,7 @@ export component StatusBar inherits Rectangle {
     in property <int> modem_quality;
     in property <string> tunnel_badge: PanelStatus.tunnel_badge;
     in property <int> tunnel_tone: PanelStatus.tunnel_tone;
+    in property <string> clock: PanelStatus.clock;
 
     // Inverted by default. A scene may override the pair; Desktop passes a light
     // ground with dark ink.
@@ -184,7 +187,8 @@ export component StatusBar inherits Rectangle {
         ? FlipperTheme.status_low
         : root.ink;
 
-    if root.has_battery: Text {
+    percent := Text {
+        visible: root.has_battery;
         x: root.battery_x - 1px - (self.width - 1px);
         y: root.top - 2px;
         text: root.battery + "%";
@@ -228,5 +232,20 @@ export component StatusBar inherits Rectangle {
         height: 9px;
         source: @image-url("../assets/icons/charging_status_bar_fill.png");
         colorize: root.ink;
+    }
+
+    // The clock, in the middle of the bar. A narrow bar can have no room for it between
+    // the two clusters.
+    property <length> left_end: root.show_tunnel ? root.tun_x + tun_ref.width + 5px
+        : root.rec_x + (root.recording ? 7px : 0px);
+    property <length> right_start: root.has_battery ? percent.x : root.width;
+
+    Text {
+        x: Math.floor((root.width - (self.width - 1px)) / 2px) * 1px;
+        y: root.top - 2px;
+        visible: self.x >= root.left_end + 4px && self.x + self.width + 3px <= root.right_start;
+        text: root.clock;
+        font-size: 16px;
+        color: root.ink;
     }
 }

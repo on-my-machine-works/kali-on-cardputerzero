@@ -9,6 +9,7 @@ pub mod bundle;
 pub mod cap_lock;
 pub mod catalogue;
 pub mod claim;
+pub mod clock;
 pub mod cz_hw;
 pub mod desktop;
 pub mod dropdown;

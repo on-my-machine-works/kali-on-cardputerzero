@@ -46,6 +46,8 @@ pub struct Status {
     pub tunnel_badge: &'static str,
     /// `0` off, `1` ok (cyan/green), `2` warn (amber), `3` crit (inverted KILL).
     pub tunnel_tone: u8,
+    /// The local time, or `None` with `Show Clock` off.
+    pub clock: Option<crate::clock::Time>,
 }
 
 impl Default for Status {
@@ -61,6 +63,7 @@ impl Default for Status {
             modem_quality: 0,
             tunnel_badge: "",
             tunnel_tone: 0,
+            clock: None,
         }
     }
 }
@@ -69,6 +72,8 @@ impl Default for Status {
 pub struct StatusSource {
     interval: Duration,
     last: Instant,
+    /// The minute of the last reading. A new one is due when it ends, for the clock.
+    minute: u64,
     current: Status,
     /// Whether `poll` has handed a reading over yet: the first is always handed over.
     reported: bool,
@@ -100,6 +105,7 @@ impl StatusSource {
             interval,
             // Force a read on the first poll rather than waiting out one interval.
             last: Instant::now() - interval,
+            minute: 0,
             current: take(),
             reported: false,
         }
@@ -108,18 +114,10 @@ impl StatusSource {
     /// Returns `Some` only when something changed, so a caller can avoid marking
     /// the screen dirty for an unchanged battery reading.
     pub fn poll(&mut self) -> Option<Status> {
-        if self.last.elapsed() < self.interval {
+        if self.last.elapsed() < self.interval && self.minute == crate::clock::minute() {
             return None;
         }
-        self.last = Instant::now();
-
-        let fresh = take();
-        if fresh == self.current && self.reported {
-            return None;
-        }
-        self.current = fresh;
-        self.reported = true;
-        Some(fresh)
+        self.refresh_now()
     }
 
     pub fn current(&self) -> Status {
@@ -129,6 +127,7 @@ impl StatusSource {
     /// Force an immediate status refresh (e.g. when `inotify` reports `/run/cz-tunnel/state.json` changed).
     pub fn refresh_now(&mut self) -> Option<Status> {
         self.last = Instant::now();
+        self.minute = crate::clock::minute();
         let fresh = take();
         if fresh == self.current && self.reported {
             return None;
@@ -178,6 +177,10 @@ fn ask(path: &Path) -> Option<Status> {
 }
 
 impl Status {
+    pub fn clock_text(&self) -> String {
+        self.clock.map(|time| time.to_string()).unwrap_or_default()
+    }
+
     /// The reading as `GET /status` answers it: one flat JSON object.
     pub(crate) fn to_json(self) -> String {
         let ethernet = match self.ethernet {
@@ -188,7 +191,7 @@ impl Status {
         format!(
             "{{\"battery\":{},\"charging\":{},\"wifi_connected\":{},\"wifi_quality\":{},\
              \"ethernet\":\"{ethernet}\",\"modem_available\":{},\"access_tech\":\"{}\",\
-             \"modem_quality\":{},\"tunnel_badge\":\"{}\",\"tunnel_tone\":{}}}",
+             \"modem_quality\":{},\"tunnel_badge\":\"{}\",\"tunnel_tone\":{},\"clock\":\"{}\"}}",
             self.battery,
             self.charging,
             self.wifi_connected,
@@ -198,6 +201,7 @@ impl Status {
             self.modem_quality,
             self.tunnel_badge,
             self.tunnel_tone,
+            self.clock_text(),
         )
     }
 
@@ -237,6 +241,7 @@ impl Status {
                         KNOWN_TUNNEL_BADGES.into_iter().find(|w| *w == text).unwrap_or("")
                 }
                 "tunnel_tone" => s.tunnel_tone = value.parse::<u8>().ok()?.min(3),
+                "clock" => s.clock = crate::clock::Time::parse(text),
                 _ => {}
             }
         }
@@ -264,6 +269,7 @@ fn read_status() -> Status {
         modem_quality,
         tunnel_badge,
         tunnel_tone,
+        clock: crate::clock::shown().then(crate::clock::local).flatten(),
     }
 }
 
@@ -1031,6 +1037,7 @@ mod served_tests {
             modem_quality: 42,
             tunnel_badge: "WG",
             tunnel_tone: 1,
+            clock: Some(crate::clock::Time { hour: 21, minute: 5, twelve: true }),
         }
     }
 
@@ -1069,6 +1076,15 @@ mod served_tests {
         let odd = sample().to_json().replace("\"4G\"", "\"6G\"").replace('}', ",\"x\":1}");
         assert_eq!(Status::from_json(&odd).map(|s| s.access_tech), Some("--"));
         assert_eq!(Status::from_json("not json"), None);
+    }
+
+    #[test]
+    fn a_new_minute_is_read_before_the_interval_is_over() {
+        let mut source = StatusSource::new(Duration::from_secs(60));
+        source.poll();
+        source.minute = 0;
+        source.poll();
+        assert_ne!(source.minute, 0);
     }
 
     /// An app's `StatusSource` gets flipctl's reading over the socket.

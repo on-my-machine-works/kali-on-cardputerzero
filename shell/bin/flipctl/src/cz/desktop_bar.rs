@@ -15,6 +15,7 @@ use std::process::{Child, Command, ExitCode, Stdio};
 use std::time::{Duration, Instant};
 
 use cz_hub::posture::Posture;
+use flipper_ui::clock;
 use flipper_ui::theme::palette::DEFAULT as KALI_DARK;
 
 const HEADER: &str = "{\"version\": 1, \"click_events\": true}\n[\n";
@@ -244,24 +245,6 @@ fn network(posture: Posture) -> Pill {
         }
     }
     ("offline".into(), KALI_DARK.disabled_fg)
-}
-
-fn clock() -> String {
-    // SAFETY: `now` and `tm` are distinct, initialized stack variables. `tzset` picks up
-    // a changed time zone.
-    unsafe {
-        tzset();
-        let now = libc::time(std::ptr::null_mut());
-        let mut tm: libc::tm = std::mem::zeroed();
-        if libc::localtime_r(&now, &mut tm).is_null() {
-            return "--:--".into();
-        }
-        format!("{:02}:{:02}", tm.tm_hour, tm.tm_min)
-    }
-}
-
-extern "C" {
-    fn tzset();
 }
 
 #[derive(Copy, Clone, PartialEq, Eq, Debug)]
@@ -561,7 +544,7 @@ fn bar(input: i32, out: &mut impl Write, mut audio: Audio) -> io::Result<()> {
                 ram: memory(meminfo.as_deref(), &read("/proc/swaps").unwrap_or_default()),
                 temp: cpu_temp(read("/sys/class/thermal/thermal_zone0/temp").as_deref()),
                 battery: battery(Path::new("/sys/class/power_supply")),
-                clock: clock(),
+                clock: clock::local().map_or_else(|| "--:--".into(), |time| time.to_string()),
             });
             writeln!(out, "{comma}{shown}")?;
             out.flush()?;
