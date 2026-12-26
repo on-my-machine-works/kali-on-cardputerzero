@@ -4947,6 +4947,8 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
     let mut pad =
         if headless || wayland { None } else { flipper_ui::evdev::TouchpadSource::open().ok() };
     let mut cz = cz::CzState::new(headless, wayland);
+    // An older version saved timeouts that the M5 Launcher does not know.
+    flipper_ui::leds::cz::reload_lcd_timeout();
 
     // The browser view is a second sink over the same frames and a second source
     // of the same key events, so nothing downstream can tell a remote click from

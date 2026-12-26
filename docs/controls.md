@@ -79,6 +79,7 @@ If the panel asks for your login password, press `Enter` to approve or `Esc` to 
   sudo cz-ui-mode applaunch   # Open a temporary M5 Launcher session from SSH or terminal
   cz-ui-mode status           # Show which screen is active, the Stealth mode, and Web KVM status
   ```
+  - The launcher shares the `LCD Timeout` setting and shows it as `Settings -> Screen -> DarkTime`. It has no `2m` or `10m`, so it uses `1m` or `5m` for them. If you change the time in the launcher, `LCD Timeout` changes too.
 
 <table>
   <tr>

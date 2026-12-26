@@ -627,10 +627,13 @@ pub mod cz {
     // ── LCD Idle Timeout (`dark_time` synced with M5 CardputerZero config.json) ──
 
     pub const TIMEOUT_STEPS: [u32; 7] = [0, 10, 30, 60, 120, 300, 600];
+    /// The M5 Launcher reads any other `dark_time` as 30 s.
+    const LAUNCHER_TIMEOUTS: [u32; 5] = [0, 10, 30, 60, 300];
+    const LCD_TIMEOUT_PREF: &str = "lcd_timeout";
     const FALLBACK_TIMEOUT_FILE: &str = "/var/lib/flipctl/lcd-timeout";
 
-    fn cz_config_json_path() -> PathBuf {
-        crate::xdg::config_dir().join("cardputerzero/config.json")
+    fn cz_config_json_in(base: &Path) -> PathBuf {
+        base.join("cardputerzero/config.json")
     }
 
     pub fn parse_dark_time_json(json: &str) -> Option<u32> {
@@ -674,46 +677,85 @@ pub mod cz {
         }
     }
 
-    fn normalize_timeout(raw: u32) -> u32 {
-        if raw == 0 {
+    fn nearest_timeout(steps: &[u32], secs: u32) -> u32 {
+        if secs == 0 {
             return 0;
         }
-        TIMEOUT_STEPS.iter().copied().skip(1).min_by_key(|&s| s.abs_diff(raw)).unwrap_or(120)
+        steps.iter().copied().filter(|&s| s > 0).min_by_key(|s| s.abs_diff(secs)).unwrap_or(secs)
     }
 
-    pub(super) fn read_lcd_timeout_from_paths(cfg_json: &Path, fallback: &Path) -> u32 {
-        std::fs::read_to_string(cfg_json)
+    /// Our timeout, and the `dark_time` that stands for it. A different `dark_time` later
+    /// was set in the launcher.
+    pub(super) type LcdTimeout = (u32, Option<u32>);
+
+    pub(super) fn with_dark_time(secs: u32) -> LcdTimeout {
+        (secs, Some(nearest_timeout(&LAUNCHER_TIMEOUTS, secs)))
+    }
+
+    fn parse_lcd_timeout(text: &str) -> Option<LcdTimeout> {
+        let mut numbers = text.split_whitespace().map_while(|w| w.parse::<u32>().ok());
+        Some((nearest_timeout(&TIMEOUT_STEPS, numbers.next()?), numbers.next()))
+    }
+
+    /// The timeout in use, and whether it must be saved.
+    pub(super) fn load_lcd_timeout_in(base: &Path, fallback: &Path) -> (LcdTimeout, bool) {
+        let ours = crate::xdg::read_pref_in(base, LCD_TIMEOUT_PREF)
+            .and_then(|text| parse_lcd_timeout(&text));
+        let dark_time = std::fs::read_to_string(cz_config_json_in(base))
             .ok()
-            .and_then(|s| parse_dark_time_json(&s))
-            .or_else(|| {
-                std::fs::read_to_string(fallback).ok().and_then(|s| s.trim().parse::<u32>().ok())
-            })
-            .map(normalize_timeout)
-            .unwrap_or(120)
-    }
-
-    fn read_lcd_timeout_from_disk() -> u32 {
-        read_lcd_timeout_from_paths(&cz_config_json_path(), Path::new(FALLBACK_TIMEOUT_FILE))
-    }
-
-    fn timeout_cache() -> &'static Mutex<u32> {
-        static TIMEOUT: OnceLock<Mutex<u32>> = OnceLock::new();
-        TIMEOUT.get_or_init(|| Mutex::new(read_lcd_timeout_from_disk()))
-    }
-
-    pub(super) fn reload_lcd_timeout_from(cfg_json: &Path, fallback: &Path) {
-        let fresh = read_lcd_timeout_from_paths(cfg_json, fallback);
-        if let Ok(mut g) = timeout_cache().lock() {
-            *g = fresh;
+            .and_then(|s| parse_dark_time_json(&s));
+        match (ours, dark_time) {
+            (Some(ours), None) => (ours, false),
+            (Some(ours), Some(d)) if ours.1 == Some(d) => (ours, false),
+            // An older version gave the launcher our own steps.
+            (None, Some(d)) if TIMEOUT_STEPS.contains(&d) => (with_dark_time(d), true),
+            // Set in the launcher, and never rounded there: it may know steps that we do not.
+            (_, Some(d)) => ((nearest_timeout(&TIMEOUT_STEPS, d), Some(d)), true),
+            (None, None) => {
+                let saved = std::fs::read_to_string(fallback).ok();
+                let secs = saved.and_then(|text| parse_lcd_timeout(&text)).map_or(120, |t| t.0);
+                ((secs, None), true)
+            }
         }
     }
 
+    pub(super) fn save_lcd_timeout_in(base: &Path, timeout: LcdTimeout) -> std::io::Result<()> {
+        let (secs, dark_time) = timeout;
+        let Some(dark_time) = dark_time else {
+            return crate::xdg::write_pref_in(base, LCD_TIMEOUT_PREF, &format!("{secs}\n"));
+        };
+        crate::xdg::write_pref_in(base, LCD_TIMEOUT_PREF, &format!("{secs} {dark_time}\n"))?;
+        write_config_json_atomic(&cz_config_json_in(base), dark_time)
+    }
+
+    fn timeout_cache() -> &'static Mutex<LcdTimeout> {
+        static TIMEOUT: OnceLock<Mutex<LcdTimeout>> = OnceLock::new();
+        TIMEOUT.get_or_init(|| {
+            let base = crate::xdg::config_dir();
+            Mutex::new(load_lcd_timeout_in(&base, Path::new(FALLBACK_TIMEOUT_FILE)).0)
+        })
+    }
+
+    /// While one is under way, the files are older than the choice.
+    static TIMEOUT_SAVES: AtomicU64 = AtomicU64::new(0);
+    static TIMEOUT_SAVE_FAILED: AtomicBool = AtomicBool::new(false);
+
     pub fn reload_lcd_timeout() {
-        reload_lcd_timeout_from(&cz_config_json_path(), Path::new(FALLBACK_TIMEOUT_FILE));
+        if TIMEOUT_SAVES.load(Ordering::Acquire) > 0 {
+            return;
+        }
+        let base = crate::xdg::config_dir();
+        let (timeout, save) = load_lcd_timeout_in(&base, Path::new(FALLBACK_TIMEOUT_FILE));
+        // A failed save changes the watched folder too, and would come back here for ever.
+        if save && !TIMEOUT_SAVE_FAILED.load(Ordering::Relaxed) {
+            persist_lcd_timeout(timeout);
+        } else if let Ok(mut g) = timeout_cache().lock() {
+            *g = timeout;
+        }
     }
 
     pub fn lcd_timeout_secs() -> u32 {
-        timeout_cache().lock().map(|g| *g).unwrap_or(120)
+        timeout_cache().lock().map(|g| g.0).unwrap_or(120)
     }
 
     pub fn format_timeout(secs: u32) -> &'static str {
@@ -786,24 +828,29 @@ pub mod cz {
             Err(e) => return Err(e),
         };
         let updated = update_dark_time_json(&existing, secs);
+        if updated == existing {
+            return Ok(());
+        }
         write_text_atomic(cfg_path, &updated)
     }
 
-    fn persist_lcd_timeout(secs: u32) {
+    fn persist_lcd_timeout(timeout: LcdTimeout) {
         if let Ok(mut g) = timeout_cache().lock() {
-            *g = secs;
+            *g = timeout;
         }
+        TIMEOUT_SAVES.fetch_add(1, Ordering::AcqRel);
         thread::spawn(move || {
-            let latest = lcd_timeout_secs();
-            let cfg_path = cz_config_json_path();
-            if let Some(parent) = cfg_path.parent() {
-                if (parent.exists() || crate::xdg::user_home().is_dir())
-                    && write_config_json_atomic(&cfg_path, latest).is_ok()
-                {
-                    return;
-                }
+            static ONE_AT_A_TIME: Mutex<()> = Mutex::new(());
+            let guard = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
+            let latest = *timeout_cache().lock().unwrap_or_else(|e| e.into_inner());
+            let saved = save_lcd_timeout_in(&crate::xdg::config_dir(), latest);
+            TIMEOUT_SAVE_FAILED.store(saved.is_err(), Ordering::Relaxed);
+            if saved.is_err() {
+                let _ =
+                    write_text_atomic(Path::new(FALLBACK_TIMEOUT_FILE), &format!("{}\n", latest.0));
             }
-            let _ = write_text_atomic(Path::new(FALLBACK_TIMEOUT_FILE), &format!("{latest}\n"));
+            drop(guard);
+            TIMEOUT_SAVES.fetch_sub(1, Ordering::AcqRel);
         });
     }
 
@@ -817,7 +864,7 @@ pub mod cz {
         if next == cur {
             return false;
         }
-        persist_lcd_timeout(next);
+        persist_lcd_timeout(with_dark_time(next));
         true
     }
 
@@ -825,7 +872,7 @@ pub mod cz {
         let cur = lcd_timeout_secs();
         let idx = TIMEOUT_STEPS.iter().position(|&s| s == cur).unwrap_or(0);
         let next = TIMEOUT_STEPS[(idx + 1) % TIMEOUT_STEPS.len()];
-        persist_lcd_timeout(next);
+        persist_lcd_timeout(with_dark_time(next));
         true
     }
 
@@ -1774,23 +1821,52 @@ mod tests {
     }
 
     #[test]
-    fn reload_lcd_timeout_picks_up_external_config_json_edits() {
-        let td = std::env::temp_dir().join(format!("cz-timeout-reload-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&td);
-        std::fs::create_dir_all(&td).unwrap();
-        let cfg = td.join("config.json");
-        let fb = td.join("lcd-timeout");
+    fn lcd_timeout_is_rounded_for_the_launcher_and_kept_exact_here() {
+        let base = std::env::temp_dir().join(format!("cz-timeout-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let cfg = base.join("cardputerzero/config.json");
+        let in_launcher = |secs: u32| {
+            std::fs::create_dir_all(cfg.parent().unwrap()).unwrap();
+            std::fs::write(&cfg, format!("{{\n  \"dark_time\": {secs}\n}}\n")).unwrap();
+        };
+        let launcher =
+            || std::fs::read_to_string(&cfg).ok().and_then(|json| cz::parse_dark_time_json(&json));
+        let settle = || {
+            let (first, save) = cz::load_lcd_timeout_in(&base, &base.join("no-fallback"));
+            if save {
+                cz::save_lcd_timeout_in(&base, first).unwrap();
+            }
+            let again = cz::load_lcd_timeout_in(&base, &base.join("no-fallback"));
+            assert_eq!(again, (first, false));
+            (first.0, launcher())
+        };
 
-        std::fs::write(&cfg, "{\n  \"dark_time\": 60\n}\n").unwrap();
-        cz::reload_lcd_timeout_from(&cfg, &fb);
-        assert_eq!(cz::lcd_timeout_secs(), 60);
+        // From an older version.
+        for (old, rounded) in [(60, 60), (120, 60), (600, 300)] {
+            let _ = std::fs::remove_dir_all(&base);
+            in_launcher(old);
+            assert_eq!(settle(), (old, Some(rounded)));
+        }
 
-        // Simulate external edit (e.g. M5 APPLaunch updating dark_time after OnceLock init)
-        std::fs::write(&cfg, "{\n  \"dark_time\": 300\n}\n").unwrap();
-        cz::reload_lcd_timeout_from(&cfg, &fb);
-        assert_eq!(cz::lcd_timeout_secs(), 300);
+        // A new device.
+        std::fs::remove_dir_all(&base).unwrap();
+        assert_eq!(settle(), (120, None));
 
-        let _ = std::fs::remove_dir_all(&td);
+        for (ours, rounded) in
+            [(0, 0), (10, 10), (30, 30), (60, 60), (120, 60), (300, 300), (600, 300)]
+        {
+            cz::save_lcd_timeout_in(&base, cz::with_dark_time(ours)).unwrap();
+            assert_eq!(settle(), (ours, Some(rounded)));
+        }
+
+        // Set in the launcher, which does not have 120, 180 and 600 today.
+        for (theirs, ours) in
+            [(60, 60), (300, 300), (120, 120), (60, 60), (600, 600), (300, 300), (180, 120)]
+        {
+            in_launcher(theirs);
+            assert_eq!(settle(), (ours, Some(theirs)));
+        }
+        let _ = std::fs::remove_dir_all(&base);
     }
 
     #[test]
@@ -1799,10 +1875,10 @@ mod tests {
         let _ = std::fs::remove_dir_all(&td);
         let cfg_dir = td.join("cardputerzero");
         let cfg = cfg_dir.join("config.json");
-        let fb = td.join("lcd-timeout");
 
         cz::write_config_json_atomic(&cfg, 120).unwrap();
-        assert_eq!(cz::read_lcd_timeout_from_paths(&cfg, &fb), 120);
+        let first = std::fs::read_to_string(&cfg).unwrap();
+        assert_eq!(cz::parse_dark_time_json(&first), Some(120));
 
         std::fs::write(
             &cfg,
@@ -1814,7 +1890,6 @@ mod tests {
 
         let saved = std::fs::read_to_string(&cfg).unwrap();
         assert_eq!(cz::parse_dark_time_json(&saved), Some(600));
-        assert_eq!(cz::read_lcd_timeout_from_paths(&cfg, &fb), 600);
         assert!(saved.contains("\"app_CLI\": 1"));
         assert!(saved.contains("\"app_Game\": 0"));
         assert!(saved.contains("\"volume\": 65"));
