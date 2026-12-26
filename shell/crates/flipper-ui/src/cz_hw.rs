@@ -303,6 +303,63 @@ pub mod cz {
         let _ = std::fs::write(saved_bl_path(), format!("{raw_val}\n"));
     }
 
+    /// In the `config.json` of the M5 Launcher, which sets the panel to it at each start,
+    /// and to 100 without one.
+    const BRIGHTNESS: &str = "brightness";
+
+    fn save_backlight(percent: u32) {
+        let config = cz_config_json_in(&crate::xdg::config_dir());
+        if let Err(e) = write_config_json_atomic(&config, BRIGHTNESS, percent) {
+            eprintln!("display        brightness not saved: {e}");
+        }
+    }
+
+    /// Off the main loop, as the write waits for the card.
+    fn save_backlight_soon(percent: u8) {
+        static SAVES: OnceLock<crate::watch::Latest<u32>> = OnceLock::new();
+        SAVES
+            .get_or_init(|| crate::watch::Latest::spawn("backlight-save", || {}, save_backlight))
+            .set(percent.into());
+    }
+
+    /// Before the M5 Launcher, so that it keeps the level, and after, as it can change it.
+    pub fn save_current_backlight() {
+        if let Some(percent) = backlight_percent() {
+            save_backlight(percent.into());
+        }
+    }
+
+    pub(super) fn backlight_choice(percent: u32, max: u32) -> Option<u32> {
+        (1..=100).contains(&percent).then(|| ((percent * max + 50) / 100).max(1))
+    }
+
+    /// Only at the first start after a boot, when udev has set a level of its own and the
+    /// runtime directory has none yet.
+    pub fn restore_saved_backlight() -> bool {
+        if load_saved_backlight().is_some() {
+            return false;
+        }
+        let Some(dir) = backlight_dir() else { return false };
+        let Some(max) = std::fs::read_to_string(dir.join("max_brightness"))
+            .ok()
+            .and_then(|s| s.trim().parse::<u32>().ok())
+            .filter(|&m| m > 0)
+        else {
+            return false;
+        };
+        let config = cz_config_json_in(&crate::xdg::config_dir());
+        let Some(level) = std::fs::read_to_string(config)
+            .ok()
+            .and_then(|json| config_number(&json, BRIGHTNESS))
+            .and_then(|percent| backlight_choice(percent, max))
+        else {
+            return false;
+        };
+        persist_saved_backlight(level);
+        write_backlight_raw(&dir, level);
+        true
+    }
+
     fn load_saved_backlight() -> Option<u32> {
         if let Some(v) = saved_backlight_raw().lock().ok().and_then(|g| *g) {
             return Some(v);
@@ -553,6 +610,7 @@ pub mod cz {
         }
         let raw_val = ((u32::from(next_pct) * max + 50) / 100).clamp(1, max);
         persist_saved_backlight(raw_val);
+        save_backlight_soon(next_pct);
         write_backlight_raw(&dir, raw_val);
         true
     }
@@ -569,6 +627,7 @@ pub mod cz {
         let next_pct = CYCLE.into_iter().find(|&p| p > cur_pct + 5).unwrap_or(CYCLE[0]);
         let raw_val = ((u32::from(next_pct) * max + 50) / 100).clamp(1, max);
         persist_saved_backlight(raw_val);
+        save_backlight_soon(next_pct);
         write_backlight_raw(&dir, raw_val);
         true
     }
@@ -636,20 +695,23 @@ pub mod cz {
         base.join("cardputerzero/config.json")
     }
 
-    pub fn parse_dark_time_json(json: &str) -> Option<u32> {
-        let key_pos = json.find("\"dark_time\"")?;
-        let after_key = &json[key_pos + "\"dark_time\"".len()..];
+    const DARK_TIME: &str = "dark_time";
+
+    pub fn config_number(json: &str, key: &str) -> Option<u32> {
+        let key = format!("\"{key}\"");
+        let after_key = &json[json.find(&key)? + key.len()..];
         let colon = after_key.find(':')?;
         let val_part = after_key[colon + 1..].trim_start();
         let digits: String = val_part.chars().take_while(|c| c.is_ascii_digit()).collect();
         digits.parse::<u32>().ok()
     }
 
-    pub fn update_dark_time_json(json: &str, secs: u32) -> String {
-        if let Some(key_pos) = json.find("\"dark_time\"") {
-            let after_key = &json[key_pos + "\"dark_time\"".len()..];
+    pub fn with_config_number(json: &str, key: &str, value: u32) -> String {
+        let quoted = format!("\"{key}\"");
+        if let Some(key_pos) = json.find(&quoted) {
+            let after_key = &json[key_pos + quoted.len()..];
             if let Some(colon_rel) = after_key.find(':') {
-                let val_start = key_pos + "\"dark_time\"".len() + colon_rel + 1;
+                let val_start = key_pos + quoted.len() + colon_rel + 1;
                 let rest = &json[val_start..];
                 let ws_len = rest.len() - rest.trim_start().len();
                 let num_start = val_start + ws_len;
@@ -661,7 +723,7 @@ pub mod cz {
                 if num_len > 0 {
                     let mut out = String::with_capacity(json.len() + 8);
                     out.push_str(&json[..num_start]);
-                    out.push_str(&secs.to_string());
+                    out.push_str(&value.to_string());
                     out.push_str(&json[num_start + num_len..]);
                     return out;
                 }
@@ -671,9 +733,9 @@ pub mod cz {
         if let Some(without_brace) = trimmed.strip_suffix('}') {
             let body = without_brace.trim_end();
             let sep = if body.ends_with('{') { "\n" } else { ",\n" };
-            format!("{body}{sep}  \"dark_time\": {secs}\n}}\n")
+            format!("{body}{sep}  \"{key}\": {value}\n}}\n")
         } else {
-            format!("{{\n  \"dark_time\": {secs}\n}}\n")
+            format!("{{\n  \"{key}\": {value}\n}}\n")
         }
     }
 
@@ -703,7 +765,7 @@ pub mod cz {
             .and_then(|text| parse_lcd_timeout(&text));
         let dark_time = std::fs::read_to_string(cz_config_json_in(base))
             .ok()
-            .and_then(|s| parse_dark_time_json(&s));
+            .and_then(|s| config_number(&s, DARK_TIME));
         match (ours, dark_time) {
             (Some(ours), None) => (ours, false),
             (Some(ours), Some(d)) if ours.1 == Some(d) => (ours, false),
@@ -725,7 +787,7 @@ pub mod cz {
             return crate::xdg::write_pref_in(base, LCD_TIMEOUT_PREF, &format!("{secs}\n"));
         };
         crate::xdg::write_pref_in(base, LCD_TIMEOUT_PREF, &format!("{secs} {dark_time}\n"))?;
-        write_config_json_atomic(&cz_config_json_in(base), dark_time)
+        write_config_json_atomic(&cz_config_json_in(base), DARK_TIME, dark_time)
     }
 
     fn timeout_cache() -> &'static Mutex<LcdTimeout> {
@@ -819,7 +881,11 @@ pub mod cz {
         write_res
     }
 
-    pub(super) fn write_config_json_atomic(cfg_path: &Path, secs: u32) -> std::io::Result<()> {
+    pub(super) fn write_config_json_atomic(
+        cfg_path: &Path,
+        key: &str,
+        value: u32,
+    ) -> std::io::Result<()> {
         static WRITE_LOCK: Mutex<()> = Mutex::new(());
         let _guard = WRITE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let existing = match std::fs::read_to_string(cfg_path) {
@@ -827,7 +893,7 @@ pub mod cz {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
             Err(e) => return Err(e),
         };
-        let updated = update_dark_time_json(&existing, secs);
+        let updated = with_config_number(&existing, key, value);
         if updated == existing {
             return Ok(());
         }
@@ -1707,6 +1773,27 @@ mod tests {
         assert_eq!(shown_level(1, 7, true), 1);
     }
 
+    #[test]
+    fn a_saved_backlight_never_turns_the_panel_off() {
+        use super::cz::backlight_choice;
+        assert_eq!(backlight_choice(30, 100), Some(30));
+        assert_eq!(backlight_choice(50, 255), Some(128));
+        assert_eq!(backlight_choice(10, 4), Some(1));
+        assert_eq!(backlight_choice(0, 100), None);
+        assert_eq!(backlight_choice(101, 100), None);
+    }
+
+    #[test]
+    fn brightness_and_dark_time_do_not_touch_each_other() {
+        let json = cz::with_config_number("{\n  \"app_CLI\": 1\n}\n", "brightness", 30);
+        let json = cz::with_config_number(&json, "dark_time", 300);
+        let json = cz::with_config_number(&json, "brightness", 80);
+        assert_eq!(json, "{\n  \"app_CLI\": 1,\n  \"brightness\": 80,\n  \"dark_time\": 300\n}\n");
+        assert_eq!(cz::config_number(&json, "brightness"), Some(80));
+        assert_eq!(cz::config_number(&json, "dark_time"), Some(300));
+        assert_eq!(cz::config_number("{}", "brightness"), None);
+    }
+
     /// The Net Sharing row reads `cz-share`'s state file: the mode that is up, the one
     /// on its way, and why sharing stopped. A step just asked for shows before any of
     /// them, since `cz-share` has yet to run.
@@ -1808,14 +1895,14 @@ mod tests {
     #[test]
     fn dark_time_json_round_trips_preserving_other_keys() {
         let sample = "{\n  \"app_CLI\": 1,\n  \"dark_time\": 300,\n  \"volume\": 50\n}\n";
-        assert_eq!(cz::parse_dark_time_json(sample), Some(300));
-        let updated = cz::update_dark_time_json(sample, 60);
-        assert_eq!(cz::parse_dark_time_json(&updated), Some(60));
+        assert_eq!(cz::config_number(sample, "dark_time"), Some(300));
+        let updated = cz::with_config_number(sample, "dark_time", 60);
+        assert_eq!(cz::config_number(&updated, "dark_time"), Some(60));
         assert!(updated.contains("\"app_CLI\": 1"));
         assert!(updated.contains("\"volume\": 50"));
 
-        let fresh = cz::update_dark_time_json("", 0);
-        assert_eq!(cz::parse_dark_time_json(&fresh), Some(0));
+        let fresh = cz::with_config_number("", "dark_time", 0);
+        assert_eq!(cz::config_number(&fresh, "dark_time"), Some(0));
         assert_eq!(cz::format_timeout(0), "Never");
         assert_eq!(cz::format_timeout(300), "5m");
     }
@@ -1829,8 +1916,11 @@ mod tests {
             std::fs::create_dir_all(cfg.parent().unwrap()).unwrap();
             std::fs::write(&cfg, format!("{{\n  \"dark_time\": {secs}\n}}\n")).unwrap();
         };
-        let launcher =
-            || std::fs::read_to_string(&cfg).ok().and_then(|json| cz::parse_dark_time_json(&json));
+        let launcher = || {
+            std::fs::read_to_string(&cfg)
+                .ok()
+                .and_then(|json| cz::config_number(&json, "dark_time"))
+        };
         let settle = || {
             let (first, save) = cz::load_lcd_timeout_in(&base, &base.join("no-fallback"));
             if save {
@@ -1876,20 +1966,20 @@ mod tests {
         let cfg_dir = td.join("cardputerzero");
         let cfg = cfg_dir.join("config.json");
 
-        cz::write_config_json_atomic(&cfg, 120).unwrap();
+        cz::write_config_json_atomic(&cfg, "dark_time", 120).unwrap();
         let first = std::fs::read_to_string(&cfg).unwrap();
-        assert_eq!(cz::parse_dark_time_json(&first), Some(120));
+        assert_eq!(cz::config_number(&first, "dark_time"), Some(120));
 
         std::fs::write(
             &cfg,
             "{\n  \"app_CLI\": 1,\n  \"app_Game\": 0,\n  \"dark_time\": 120,\n  \"volume\": 65\n}\n",
         )
         .unwrap();
-        cz::write_config_json_atomic(&cfg, 30).unwrap();
-        cz::write_config_json_atomic(&cfg, 600).unwrap();
+        cz::write_config_json_atomic(&cfg, "dark_time", 30).unwrap();
+        cz::write_config_json_atomic(&cfg, "dark_time", 600).unwrap();
 
         let saved = std::fs::read_to_string(&cfg).unwrap();
-        assert_eq!(cz::parse_dark_time_json(&saved), Some(600));
+        assert_eq!(cz::config_number(&saved, "dark_time"), Some(600));
         assert!(saved.contains("\"app_CLI\": 1"));
         assert!(saved.contains("\"app_Game\": 0"));
         assert!(saved.contains("\"volume\": 65"));

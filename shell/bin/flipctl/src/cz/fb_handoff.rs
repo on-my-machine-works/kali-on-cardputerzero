@@ -222,6 +222,12 @@ pub fn run_fb_app(
         cmd.current_dir(home);
     }
 
+    let is_term = prog.ends_with("cz-term") || prog.ends_with("cz-flipper-term");
+    let m5_ui =
+        prog.ends_with("M5CardputerZero-APPLaunch") || prog.ends_with("M5CardputerZero-AppStore");
+    if m5_ui {
+        flipper_ui::leds::cz::save_current_backlight();
+    }
     let child = match cmd.spawn() {
         Ok(c) => c,
         Err(e) => {
@@ -232,9 +238,6 @@ pub fn run_fb_app(
             return Err(format!("could not spawn {label}: {e}"));
         }
     };
-    let is_term = prog.ends_with("cz-term") || prog.ends_with("cz-flipper-term");
-    let m5_ui =
-        prog.ends_with("M5CardputerZero-APPLaunch") || prog.ends_with("M5CardputerZero-AppStore");
     watch(
         label,
         child,
@@ -565,6 +568,7 @@ fn watch(
     if m5_ui {
         // It takes most of a second, so the panel does not wait for it.
         std::thread::spawn(|| {
+            flipper_ui::leds::cz::save_current_backlight();
             let ui_mode = flipper_ui::xdg::cz_bin_str("cz-ui-mode");
             let _ = Command::new("sudo").args(["-n", &ui_mode, "sanitize"]).status();
         });

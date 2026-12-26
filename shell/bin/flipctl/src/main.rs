@@ -5935,6 +5935,9 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
     let mut pending_remote: Vec<flipper_ui::KeyEvent> = Vec::new();
     #[cfg(feature = "remote")]
     let mut pending_remote_raw: Vec<flipper_ui::remote::RawKeyEvent> = Vec::new();
+    if !bench && flipper_ui::leds::cz::restore_saved_backlight() {
+        eprintln!("display        restored the saved LCD brightness");
+    }
     if !bench && flipper_ui::leds::cz::wake_backlight() {
         eprintln!("display        restored LCD backlight on startup");
     }
