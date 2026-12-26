@@ -913,6 +913,12 @@ mod tests {
         to.write_all(&bytes).unwrap();
     }
 
+    /// Closing the socket is not enough: a program that another test starts at that moment
+    /// holds a copy of it until its exec.
+    fn unplug(end: UnixStream) {
+        end.shutdown(std::net::Shutdown::Both).unwrap();
+    }
+
     /// One pass of the main loop: how many descriptors woke it, the keys, and what it closed.
     fn pass(inputs: &mut Inputs) -> (i32, Vec<(usize, u16)>, Vec<usize>) {
         let mut fds = inputs.poll_fds();
@@ -937,8 +943,8 @@ mod tests {
         for (i, code) in [(1, key::B), (2, key::C), (3, key::D)] {
             send(&mut ends[i], code);
         }
-        ends.remove(2);
-        ends.remove(0);
+        unplug(ends.remove(2));
+        unplug(ends.remove(0));
         let keys = vec![(1, key::B), (2, key::C), (3, key::D)];
         assert_eq!(pass(&mut inputs), (4, keys, vec![2, 0]));
         // No spin: nothing is ready, and poll waits its whole time.
@@ -947,7 +953,7 @@ mod tests {
         assert!(start.elapsed().as_millis() >= 25);
         send(&mut ends[1], key::E);
         assert_eq!(pass(&mut inputs), (1, vec![(1, key::E)], vec![]));
-        drop(ends);
+        ends.into_iter().for_each(unplug);
         assert_eq!(pass(&mut inputs).2, [1, 0]);
         assert!(inputs.poll_fds().is_empty());
     }
