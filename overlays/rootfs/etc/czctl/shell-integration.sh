@@ -133,6 +133,9 @@ if [ "$_cz_tuning_enabled" -eq 1 ]; then
 fi
 unset _cz_tuning_enabled
 
+# dash cannot parse the arrays below.
+[ -n "${ZSH_VERSION:-}${BASH_VERSION:-}" ] || return 0
+
 # Run after prompt generators added in ~/.zshrc or ~/.bashrc (such as starship).
 if [ -z "${_CZ_PRECMD_ORDER_LOADED:-}" ]; then
     _cz_ret() { return "$1"; }

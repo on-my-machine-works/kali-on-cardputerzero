@@ -370,6 +370,21 @@ class ShellIntegrationTests(unittest.TestCase):
             prompt = pty_sess.read_until(b"\x1b]133;B\x07")
             self.assertIn(b"MODE=zsh LEN=3", prompt)
 
+    def test_interactive_dash_reads_the_file_without_a_syntax_error(self) -> None:
+        dash = shutil.which("dash")
+        if dash is None:
+            self.skipTest("dash not available")
+        done = subprocess.run(
+            [dash, "-ic", '. "$CZ_ROOTFS/etc/czctl/shell-integration.sh"; alias ovs; echo went-on'],
+            env=self._base_env(),
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            text=True,
+            timeout=10,
+        )
+        self.assertNotIn("Syntax error", done.stderr)
+        self.assertEqual(done.stdout.split("\n")[:2], ["ovs='cz-ov --cli'", "went-on"])
+
     def test_static_prompt_no_duplication_and_proxy_removal_strips_tag_bash_and_zsh(self) -> None:
         self._write_tunnel_active("[px:test]")
         rc = self._prepare_bashrc("PS1='STATIC_B$ '\n")
