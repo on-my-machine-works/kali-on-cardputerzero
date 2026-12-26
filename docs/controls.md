@@ -18,7 +18,7 @@
 | `Ctrl+K` (or Flipper on-screen keyboard) | Toggle `KBD` mode to type into an app (`Esc` exits). Flipper text prompts accept typing without it | N/A |
 | `Alt` (left Alt on an external keyboard) | Wi-Fi password and Web KVM PIN prompts | Tap to show or hide. Hold to peek. Web KVM viewers can see what you reveal. |
 | Hold `Tab` (`1.2s`) | Lock the keypad and turn off the LCD (see [Lock the Device](security.md#lock-the-device)) | N/A |
-| Hold `Esc` (`2.8s`) | Force-close a hung `/dev/fb_lcd` app (`M5 Launcher`, `M5 Store`, `Camera`) and reclaim the LCD | Exit `cz-term`, also from `ov`. `Ctrl/Alt+F10` closes `ov` first |
+| Hold `Esc` (`1.6s`, or [your choice](#hold-esc-to-quit)) | Force-close a hung `/dev/fb_lcd` app (`M5 Launcher`, `M5 Store`, `Camera`) and reclaim the LCD | Exit `cz-term`, also from `ov`. `Ctrl/Alt+F10` closes `ov` first |
 
 **Pre-release keyboard.** The pre-release CardputerZero (V0.3) has other symbols on its keys. The device finds this board and changes the `Sym` layer to match. The `Fn` shortcuts in the table stay the same. See [Pre-Release Board](hardware.md#pre-release-board-v03).
 
@@ -66,14 +66,14 @@ If the panel asks for your login password, press `Enter` to approve or `Esc` to 
   - Keeps the commands and files of one job in one folder, with a report (see [Engagement Sessions](field-tools.md#engagement-sessions)). It is also in `Kali Arsenal -> CLI Toolsets`.
 - **Settings (`Menu -> Settings`)**:
   - **`Display & Sound`**: `LCD Backlight`, `LCD Timeout`, `Audio Volume`, `UI Theme` (`Kali Dark`, `OG Flipper`, `Flipper Mono`, `Catppuccin Mocha`), and `App Scaling` (`Reflow`, `Fit`, `Center` for `256x144` Flipper apps).
-  - **`Input & Editor`**: `Ext. Kbd Layout` (the layout of a USB keyboard) and [`Text Editor`](#text-editor-and-extra-packages).
+  - **`Input & Editor`**: `Ext. Kbd Layout` (the layout of a USB keyboard), [`Hold Esc to Quit`](#hold-esc-to-quit), and [`Text Editor`](#text-editor-and-extra-packages).
   - **`Apps & Updates`**: `App Manager`, [`Extra Packages`](#text-editor-and-extra-packages), and [`Update Kali CZ`](updates.md).
   - **`Security`**: `Device Lock`, `Login & Access`, `Network & USB`, [`Encrypted Storage`](vault.md), and `Hardening` (see [Lock the Device](security.md#lock-the-device)).
   - **`System Info`**: `System info` (with `[5] Revisions`), `Battery info`, `Disk info`, `Help` (these pages, in Chawan), and `About` (version, licenses, and credits).
   - **`Power`**: `Low Battery Warning` (`OFF`, or a level from `5%` to `20%`), `Lock Screen`, `Reboot`, and `Shutdown`.
 - **M5 Launcher (`Menu -> M5 Launcher`)**:
   - Opens the stock M5 `APPLaunch` carousel (`STORE`, `ZClaw`, built-in M5 apps, and community `.deb` apps). It uses no CPU or battery until you open it.
-  - To go back to Kali, pick the **`Kali Cyberdeck`** card, or hold **`Esc`** for `2.8s`. You can also switch from a terminal:
+  - To go back to Kali, pick the **`Kali Cyberdeck`** card, or [hold **`Esc`**](#hold-esc-to-quit). You can also switch from a terminal:
   ```bash
   sudo cz-ui-mode czctl       # Return to Kali Cyberdeck Shell (always the default boot screen)
   sudo cz-ui-mode applaunch   # Open a temporary M5 Launcher session from SSH or terminal
@@ -103,6 +103,14 @@ If the panel asks for your login password, press `Enter` to approve or `Esc` to 
   </tr>
 </table>
 
+## Hold Esc to Quit
+
+Hold `Esc` to leave the terminal, or to close the `M5 Launcher`, the `M5 Store`, or an app that does not respond. **`Hold Esc to Quit`** (`Settings -> Input & Editor`) sets how long: `1.0s`, `1.6s` (the default), `2.2s`, or `2.8s`.
+
+- A shorter press goes to the program, as usual.
+- Your shells keep running when you leave the terminal. An app that you close this way stops, so save your work first.
+- The longest time is `2.8s` because the M5 Launcher uses a hold of 3 seconds to go to its own home screen.
+
 ## Text Editor and Extra Packages
 
 **`Text Editor`** (`Settings -> Input & Editor`) selects the editor that terminal programs open, such as `sudoedit`. Choose `vim` (the default), `nano`, `Neovim`, `micro`, or `Helix`. If the editor is not installed, the menu shows its size and installs it. The choice is in `~/.selected_editor`, the file that `select-editor` writes. New shells set `EDITOR` and `VISUAL` from it, unless you set them yourself.
@@ -126,7 +134,7 @@ To install new apps or remove ones you no longer want, open **`Menu -> Settings 
 
 - **Install M5 CardputerZero apps (`[6] M5 Store`)**:
   1. Press physical key **`6`** (**`M5 Store`**) to open the CardputerZero AppStore right on the screen.
-  2. Browse or search, install any M5 app, and exit back to `App Manager` (`Esc` from the store's main screen, or hold `Esc` for `2.8s`).
+  2. Browse or search, install any M5 app, and exit back to `App Manager` (`Esc` from the store's main screen, or [hold `Esc`](#hold-esc-to-quit)).
   3. Newly installed M5 apps show up right away in `App Manager` and inside **`Menu -> Apps`** under their matching category folder.
 - **Install Flipper apps (`[7] Catalog`)**:
   1. Press physical key **`7`** (**`Catalog`**) to switch to the [`flipperdevices/flipctl-apps`](https://github.com/flipperdevices/flipctl-apps) catalogue (press **`7`** / **`Installed`** anytime to switch back).

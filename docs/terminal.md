@@ -65,7 +65,7 @@ Press **`Fn + T`** to start a new shell, or **`Fn + G`** to open the session pic
 - To switch to another session, press its number in the picker or use Up and Down, then `Enter`.
 - To end a session and its programs, type `exit` in the shell or select the session in the picker and press `Backspace` twice.
 
-To close the terminal and leave your shells running, hold `Esc` for 2.8 seconds. [`zmx`](https://github.com/neurosnap/zmx) keeps sessions alive even if `czctl` restarts. Rebooting or turning off the device ends them.
+To close the terminal and leave your shells running, hold `Esc` for 1.6 seconds, or for [the time that you set](controls.md#hold-esc-to-quit). [`zmx`](https://github.com/neurosnap/zmx) keeps sessions alive even if `czctl` restarts. Rebooting or turning off the device ends them.
 
 When you reopen Terminal, the last session’s text returns. Pictures disappear, and `DECK` can only jump to commands you run after reopening.
 

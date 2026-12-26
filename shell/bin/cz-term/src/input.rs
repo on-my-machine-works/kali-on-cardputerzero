@@ -637,10 +637,6 @@ pub fn ascii_of(code: u16, shift: bool, is_keypad: bool, sym: &[u8; SYM_MAX]) ->
     us_qwerty(code, shift)
 }
 
-/// How long a press of Esc leaves the terminal: as long as czctl takes to close the
-/// other full-screen apps (`fb_handoff.rs`).
-const ESC_HOLD: f64 = 2.8;
-
 const REPEAT_DELAY: f64 = 0.5;
 const REPEAT_PERIOD: f64 = 1.0 / 30.0;
 /// A release can get lost, as when a Web KVM viewer drops off the network.
@@ -724,13 +720,14 @@ impl<F: PartialEq> KeyRepeat<F> {
 /// only when the key comes up.
 #[derive(Default)]
 pub struct EscKey {
-    down_at: Option<f64>,
+    held_at: Option<f64>,
     tap: Vec<u8>,
 }
 
 impl EscKey {
-    pub fn press(&mut self, now: f64) {
-        *self = EscKey { down_at: Some(now), tap: Vec::new() };
+    /// `hold` is how long a press has to be to leave the terminal, in seconds.
+    pub fn press(&mut self, now: f64, hold: f64) {
+        *self = EscKey { held_at: Some(now + hold), tap: Vec::new() };
     }
 
     pub fn set_tap(&mut self, bytes: Vec<u8>) {
@@ -749,7 +746,7 @@ impl EscKey {
 
     /// True once per press.
     pub fn held(&mut self, now: f64) -> bool {
-        let held = self.down_at.is_some_and(|t| now - t >= ESC_HOLD);
+        let held = self.held_at.is_some_and(|t| now >= t);
         if held {
             self.cancel();
         }
@@ -1035,15 +1032,15 @@ mod tests {
     #[test]
     fn esc_is_a_tap_or_a_hold() {
         let mut e = EscKey::default();
-        e.press(10.0);
+        e.press(10.0, 2.8);
         e.set_tap(vec![27]);
         assert!(!e.held(12.7));
         assert_eq!(e.tapped(), [27]);
         assert!(!e.held(20.0) && e.tapped().is_empty());
 
-        e.press(30.0);
+        e.press(30.0, 1.0);
         e.set_tap(vec![27]);
-        assert!(e.held(32.9) && !e.held(33.0));
+        assert!(!e.held(30.9) && e.held(31.1) && !e.held(31.2));
         assert!(e.tapped().is_empty());
     }
 

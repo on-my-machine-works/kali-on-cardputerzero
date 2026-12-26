@@ -5,7 +5,7 @@
 //! Live shortcuts (`Fn` is sticky; pair it with Ctrl or Alt, and `1..0/O/P` are F1..F12):
 //! Fn+H help; Fn+Q/W/E DECK, previous command, ov; Ctrl/Alt+F4 DECK at the previous
 //! command, F5 ov, F6 font, F7 DECK, F1/F8 help, F2 bars, F3 theme, F9/F11/F12 fonts,
-//! F10 closes ov or exits, and holding Esc 2.8 s exits from anywhere. Fn+T opens another
+//! F10 closes ov or exits, and holding Esc exits from anywhere. Fn+T opens another
 //! shell session and Fn+G picks one; with `zmx` installed they keep running after the
 //! terminal exits.
 
@@ -80,7 +80,15 @@ Fn+H  Help            Ctrl+F8 on an external keyboard\n\
 Ctrl/Alt+F4..F8  Previous command, ov, font, DECK, help\n\
 Ctrl/Alt+F2      Toggle bars\n\
 Ctrl/Alt+F10     Close ov or exit the terminal\n\
-Hold Esc (2.8s)  Exit the terminal";
+Hold Esc         Exit the terminal";
+
+/// How long Esc is held to leave the terminal, in seconds. Read at each press, so a
+/// terminal brought back from the switcher follows a new choice.
+fn esc_hold() -> f64 {
+    let text = prefs::czctl_file(cz_hub::esc_hold::PREF)
+        .and_then(|path| std::fs::read_to_string(path).ok());
+    f64::from(cz_hub::esc_hold::parse(text.as_deref())) / 1000.0
+}
 
 struct Args {
     font: Font,
@@ -853,7 +861,7 @@ impl App {
                 self.mods.alt = ev.value != 0;
                 return true;
             }
-            key::ESC if ev.value == 1 => self.esc.press(sys::monotonic()),
+            key::ESC if ev.value == 1 => self.esc.press(sys::monotonic(), esc_hold()),
             _ if ev.value == 1 => self.send_tapped_esc(),
             _ => {}
         }

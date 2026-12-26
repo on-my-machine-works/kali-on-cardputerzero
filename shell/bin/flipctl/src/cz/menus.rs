@@ -332,6 +332,7 @@ pub enum Act {
     AppScale,
     Backlight,
     LcdTimeout,
+    EscHold,
     LowBattery,
     LockScreen,
     /// `Security -> Unlock With`: keys, or the login password.
@@ -443,6 +444,7 @@ pub enum Stat {
     AppScale,
     Backlight,
     LcdTimeout,
+    EscHold,
     LowBattery,
     Update,
     Audio,
@@ -968,13 +970,14 @@ pub static SETTINGS_DISPLAY: Menu = Menu {
     ],
 };
 
-/// External USB keyboard layout and default terminal text editor
-/// (`Settings -> Input & Editor`).
+/// External USB keyboard layout, how long `Esc` is held to quit an app, and the default
+/// terminal text editor (`Settings -> Input & Editor`).
 #[rustfmt::skip]
 pub static SETTINGS_INPUT: Menu = Menu {
     title: "Input & Editor",
     rows: &[
         Row { label: "Ext. Kbd Layout", icon: 38, frames: 1, stat: Stat::KbdLayout, act: Act::KbdLayout },
+        Row { label: "Hold Esc to Quit", icon: 40, frames: 1, stat: Stat::EscHold, act: Act::EscHold },
         Row { label: "Text Editor", icon: 16, frames: 1, stat: Stat::TextEditor, act: Act::Sub(&EDITORS) },
     ],
 };
@@ -1132,6 +1135,7 @@ pub fn row_status(stat: &Stat, net: &flipper_ui::net::Net) -> String {
         Stat::AppScale => flipper_ui::scale::status_text(),
         Stat::Backlight => cz::backlight_status(),
         Stat::LcdTimeout => cz::lcd_timeout_status(),
+        Stat::EscHold => super::esc_hold::status(),
         Stat::LowBattery => super::dropdown::Choice::LowBattery.status(),
         Stat::Update => super::restart_notice::row_status().into(),
         Stat::Audio => flipper_ui::audio::status(),
@@ -1199,6 +1203,7 @@ fn row_ends(stat: &Stat) -> (bool, bool) {
     match stat {
         Stat::Backlight => cz::backlight_ends(),
         Stat::LcdTimeout => cz::lcd_timeout_ends(),
+        Stat::EscHold => super::esc_hold::ends(),
         Stat::AutoLock => super::security::auto_lock_ends(),
         Stat::Audio => flipper_ui::audio::ends(),
         _ => (false, false),
@@ -1262,6 +1267,7 @@ pub fn menu_buttons(menu: &'static Menu, selected: i32) -> [&'static str; 5] {
             | Act::AppScale
             | Act::Backlight
             | Act::LcdTimeout
+            | Act::EscHold
             | Act::AutoLock
             | Act::UsbGadget
             | Act::HdmiMode

@@ -101,7 +101,7 @@ pub fn auto_lock_secs() -> u32 {
     settings().auto_lock
 }
 
-fn step_in(steps: &[u32], cur: u32, up: bool) -> u32 {
+pub(super) fn step_in(steps: &[u32], cur: u32, up: bool) -> u32 {
     if up {
         steps.iter().copied().find(|&s| s > cur).unwrap_or(cur)
     } else {

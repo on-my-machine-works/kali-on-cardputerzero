@@ -14,6 +14,8 @@ pub mod desktop_hud;
 pub mod direct_kbd;
 #[cfg(feature = "slint")]
 pub mod dropdown;
+#[cfg(feature = "slint")]
+pub mod esc_hold;
 #[cfg(all(feature = "device", feature = "slint"))]
 pub mod fb_handoff;
 #[cfg(feature = "slint")]

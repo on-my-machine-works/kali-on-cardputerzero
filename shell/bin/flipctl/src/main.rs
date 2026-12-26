@@ -10514,6 +10514,7 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
                     | menus::Act::AppScale
                     | menus::Act::Backlight
                     | menus::Act::LcdTimeout
+                    | menus::Act::EscHold
                     | menus::Act::AutoLock
                     | menus::Act::Audio
                     | menus::Act::UsbGadget
@@ -10647,6 +10648,7 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
                         }
                         menus::Act::Backlight => flipper_ui::leds::cz::step_backlight(right),
                         menus::Act::LcdTimeout => flipper_ui::leds::cz::step_lcd_timeout(right),
+                        menus::Act::EscHold => cz::esc_hold::step(right),
                         menus::Act::AutoLock => cz::security::step_auto_lock(right),
                         menus::Act::Audio => flipper_ui::audio::step_volume(right),
                         menus::Act::UsbGadget => flipper_ui::leds::cz::step_usb_gadget(right),
@@ -10715,6 +10717,7 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
                         }
                         menus::Act::Backlight => flipper_ui::leds::cz::cycle_backlight(),
                         menus::Act::LcdTimeout => flipper_ui::leds::cz::cycle_lcd_timeout(),
+                        menus::Act::EscHold => cz::esc_hold::cycle(),
                         menus::Act::AutoLock => cz::security::cycle_auto_lock(),
                         menus::Act::Audio => flipper_ui::audio::toggle_mute(),
                         menus::Act::UsbGadget => flipper_ui::leds::cz::step_usb_gadget(true),
@@ -12447,6 +12450,7 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
                         | menus::Act::AppScale
                         | menus::Act::Backlight
                         | menus::Act::LcdTimeout
+                        | menus::Act::EscHold
                         | menus::Act::LowBattery
                         | menus::Act::LockMode
                         | menus::Act::SshLogin

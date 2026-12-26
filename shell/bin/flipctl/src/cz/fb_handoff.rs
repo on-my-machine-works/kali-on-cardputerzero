@@ -69,7 +69,7 @@ impl PanelOut {
 /// Run a foreground `/dev/fb_lcd` CardputerZero / Kali utility (`cz-*`, `camera_app`,
 /// `M5CardputerZero-*`, or `M5 APPLaunch`) with `czctl`'s native `app_starting`
 /// wash + animated spinner, clean DRM master handover, live `:8899` RGB565
-/// `/dev/fb_lcd` browser mirroring, and a 2.8s hold-`ESC` rescue shortcut.
+/// `/dev/fb_lcd` browser mirroring, and a hold-`ESC` rescue shortcut.
 #[allow(clippy::too_many_arguments)]
 pub fn run_fb_app(
     label: &str,
@@ -366,6 +366,7 @@ fn watch(
 
     #[cfg(feature = "remote")]
     let mut remote_esc_since: Option<Instant> = None;
+    let esc_limit = super::esc_hold::limit();
     #[cfg(feature = "remote")]
     let mut remote_alt = false;
     // Alt+Tab in a terminal: hide it and open the switcher.
@@ -422,11 +423,9 @@ fn watch(
         }
 
         if !is_term {
-            let phys_held =
-                input.as_mut().is_some_and(|inp| inp.poll_esc_held(Duration::from_millis(2800)));
+            let phys_held = input.as_mut().is_some_and(|inp| inp.poll_esc_held(esc_limit));
             #[cfg(feature = "remote")]
-            let rem_held =
-                remote_esc_since.is_some_and(|t| t.elapsed() >= Duration::from_millis(2800));
+            let rem_held = remote_esc_since.is_some_and(|t| t.elapsed() >= esc_limit);
             #[cfg(not(feature = "remote"))]
             let rem_held = false;
             if phys_held || rem_held {

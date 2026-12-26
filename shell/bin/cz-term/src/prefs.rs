@@ -236,10 +236,16 @@ fn home_of_uid(uid: libc::uid_t) -> Option<PathBuf> {
 }
 
 fn conf_path() -> Option<PathBuf> {
-    if let Some(x) = std::env::var_os("XDG_CONFIG_HOME").filter(|x| !x.is_empty()) {
-        return Some(PathBuf::from(x).join("czctl/term.conf"));
-    }
-    user_home().map(|h| h.join(".config/czctl/term.conf"))
+    czctl_file("term.conf")
+}
+
+/// The path of one of czctl's settings files.
+pub fn czctl_file(name: &str) -> Option<PathBuf> {
+    let config = match std::env::var_os("XDG_CONFIG_HOME").filter(|x| !x.is_empty()) {
+        Some(x) => PathBuf::from(x),
+        None => user_home()?.join(".config"),
+    };
+    Some(config.join("czctl").join(name))
 }
 
 /// The shell's theme: `FLIPCTL_THEME`, or the first line of the czctl or flipctl theme
