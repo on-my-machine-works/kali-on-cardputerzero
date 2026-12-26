@@ -1332,7 +1332,7 @@ CZ_KERNEL_ABI="${OTA_KERNEL_ABI}"
 EOF
 
 # Audit every userspace ELF binary in payload for unguarded ARMv8.1+ LSE instructions
-# (Linux arm64 .ko modules use runtime CPU-feature ALTERNATIVE tables rather than glibc cbz w16)
+# (Linux arm64 .ko modules use runtime CPU-feature ALTERNATIVE tables rather than outline-atomics cbz w16/w8)
 while IFS= read -r -d '' elf; do
     file "$elf" | grep -q 'ELF 64-bit' || continue
     if [[ "$(basename "$elf")" == "ov" ]]; then
@@ -1344,9 +1344,12 @@ while IFS= read -r -d '' elf; do
     fi
     bad_lse="$("$OBJDUMP_ARM" -d "$elf" | awk '
         {
-            if ($3 ~ /^(ldadd|ldclr|ldeor|ldset|swp|cas)[a-z]*$/ && prev !~ /cbz[[:space:]]+w16,/) {
+            if ($3 ~ /^(ldadd|ldclr|ldeor|ldset|swp|cas)[a-z]*$/ &&
+                !((prev ~ /cbz[[:space:]]+w16,/ && prev2 ~ /ldrb[[:space:]]+w16,[[:space:]]*\[x16/) ||
+                  (prev ~ /cbz[[:space:]]+w8,/  && prev2 ~ /ldrb[[:space:]]+w8,[[:space:]]*\[x8/))) {
                 print $0
             }
+            prev2 = prev
             prev = $0
         }
     ' | head -n 3)"

@@ -215,14 +215,17 @@ done
 echo "[3/4] Auditing all ${#AUDIT_BINS[@]} binaries for unguarded ARMv8.1+ LSE atomic instructions ..."
 if command -v "$OBJDUMP_ARM" >/dev/null 2>&1; then
     for BIN in "${AUDIT_BINS[@]}"; do
-        # libgcc's outline-atomics helpers check `__aarch64_have_lse_atomics` via `cbz w16, <fallback>`
-        # immediately before an LSE instruction and fall back to ARMv8.0 `ldxr/stxr` on Cortex-A53.
-        # Any LSE instruction NOT preceded by `cbz w16,` is an unguarded inline LSE emission and is fatal.
+        # Outline-atomics helpers (`libgcc` using `w16`, or Rust 1.101+ `compiler_builtins` using `w8`)
+        # load `__aarch64_have_lse_atomics` via `ldrb` and guard the LSE instruction with `cbz` to the
+        # ARMv8.0 `ldxr/stxr` fallback on Cortex-A53. Any unguarded LSE instruction is fatal.
         unguarded_lse="$("$OBJDUMP_ARM" -d "$BIN" | awk '
             {
-                if ($3 ~ /^(ldadd|ldclr|ldeor|ldset|swp|cas)[a-z]*$/ && prev !~ /cbz[[:space:]]+w16,/) {
+                if ($3 ~ /^(ldadd|ldclr|ldeor|ldset|swp|cas)[a-z]*$/ &&
+                    !((prev ~ /cbz[[:space:]]+w16,/ && prev2 ~ /ldrb[[:space:]]+w16,[[:space:]]*\[x16/) ||
+                      (prev ~ /cbz[[:space:]]+w8,/  && prev2 ~ /ldrb[[:space:]]+w8,[[:space:]]*\[x8/))) {
                     print $0
                 }
+                prev2 = prev
                 prev = $0
             }
         ' | head -n 5)"

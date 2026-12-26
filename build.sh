@@ -1937,9 +1937,12 @@ CHROOT
         if [[ -x "$MNT_ROOT$sb" ]]; then
             bad_lse="$("$objdump_bin" -d "$MNT_ROOT$sb" | awk '
                 {
-                    if ($3 ~ /^(ldadd|ldclr|ldeor|ldset|swp|cas)[a-z]*$/ && prev !~ /cbz[[:space:]]+w16,/) {
+                    if ($3 ~ /^(ldadd|ldclr|ldeor|ldset|swp|cas)[a-z]*$/ &&
+                        !((prev ~ /cbz[[:space:]]+w16,/ && prev2 ~ /ldrb[[:space:]]+w16,[[:space:]]*\[x16/) ||
+                          (prev ~ /cbz[[:space:]]+w8,/  && prev2 ~ /ldrb[[:space:]]+w8,[[:space:]]*\[x8/))) {
                         print $0
                     }
+                    prev2 = prev
                     prev = $0
                 }
             ' | head -n 3)"
