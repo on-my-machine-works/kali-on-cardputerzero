@@ -114,6 +114,16 @@ Hold `Esc` to leave the terminal, or to close the `M5 Launcher`, the `M5 Store`,
 - Your shells keep running when you leave the terminal. An app that you close this way stops, so save your work first.
 - The longest time is `2.8s` because the M5 Launcher uses a hold of 3 seconds to go to its own home screen.
 
+## Settings After a Restart
+
+The device keeps your settings after a restart, and also after you flip the power switch off. These items go back to their default state:
+
+- **Power rails and pins**: `EXT 5V Rail` and `Grove 5V Out` are off. `Grove Pin Mode` is `UART`, and `USB-C OTG Mux` is `Host`.
+- **`USB OTG Gadget`** is off. To use the Web KVM or VNC over USB-C, turn it on again.
+- **[Net Sharing](sharing.md)** is off. If the profile of a tunneled `Uplink` is on the disk, the device keeps that `Uplink`.
+- **[`Tunnel / VPN`](tunnel.md)** is off, and the profiles in RAM are gone.
+- **[Encrypted storage](vault.md)** is locked.
+
 ## Text Editor and Extra Packages
 
 **`Text Editor`** (`Settings -> Input & Editor`) selects the editor that terminal programs open, such as `sudoedit`. Choose `vim` (the default), `nano`, `Neovim`, `micro`, or `Helix`. If the editor is not installed, the menu shows its size and installs it. The choice is in `~/.selected_editor`, the file that `select-editor` writes. New shells set `EDITOR` and `VISUAL` from it, unless you set them yourself.

@@ -8,6 +8,8 @@ Traffic on loopback (`lo`) and USB-C Ethernet (`usb0`) always stays open. A kill
 
 By default, profiles stay in RAM, under `/run/cz-tunnel/`. When you flip the power switch off, no keys or proxy credentials stay on the microSD card. If you choose disk storage, profiles go to `/etc/cz-tunnel/profiles/`, where only `root` can read them.
 
+A tunnel and its kill-switch do not start by themselves after a restart. Start the scene again.
+
 ## Six Scenes
 
 Each scene is a preset of routing, DNS, firewall, and USB rules. You can override any switch from the terminal.
@@ -146,7 +148,7 @@ px git clone https://github.com/example/repo.git
 
 ### Scene 5: `dropbox` (Headless Reverse Pivot)
 
-Use `dropbox` when you leave the CardputerZero on USB-C wall power in `HOST` mode with `lan0` plugged into a switch. The CardputerZero keeps its `lan0` DHCP default gateway for local VLANs and your external server. An outbound worker calls home with automatic retry backoff.
+Use `dropbox` when you leave the CardputerZero on USB-C wall power in `HOST` mode with `lan0` plugged into a switch. The CardputerZero keeps its `lan0` DHCP default gateway for local VLANs and your external server. An outbound worker calls home with automatic retry backoff. After a power cut, the scene stays off until you start it again.
 
 `dropbox` turns on `--stealth-couple on` and `--storage ephemeral` by default. Incoming packets to ports `22`, `5900`, and `8899` on `lan0` and `wlan0` drop at the firewall. Web KVM in `USB` mode listens only on loopback and USB-C (`usb0`). Starting a tunnel does not open Web KVM on it. Global Stealth still disables `LAN` mode.
 
