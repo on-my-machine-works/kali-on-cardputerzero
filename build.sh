@@ -1195,6 +1195,10 @@ CHROOT
     install -d "$MNT_ROOT/etc/systemd/user/APPLaunch.service.d"
     install -m 644 "$SCRIPT_DIR/overlays/rootfs/etc/systemd/user/APPLaunch.service.d/wait-for-udev.conf" \
         "$MNT_ROOT/etc/systemd/user/APPLaunch.service.d/wait-for-udev.conf"
+    install -D -m 644 "$SCRIPT_DIR/overlays/rootfs/usr/lib/systemd/system/applaunch-updater.service.d/90-cz-one-launcher.conf" \
+        "$MNT_ROOT/usr/lib/systemd/system/applaunch-updater.service.d/90-cz-one-launcher.conf"
+    install -D -m 644 "$SCRIPT_DIR/overlays/rootfs/usr/lib/systemd/user/APPLaunch.service.d/90-cz-one-launcher.conf" \
+        "$MNT_ROOT/usr/lib/systemd/user/APPLaunch.service.d/90-cz-one-launcher.conf"
 
     # Ensure /opt/rpi-libcamera matches camera_app.real's exact libcamera SONAME (e.g. if camera fell back to 1.0.3 / 0.7)
     if [[ -x "$MNT_ROOT/usr/lib/cz-kali/camera_app.real" ]]; then
@@ -1912,6 +1916,7 @@ CHROOT
     vcheck "[[ -f '$MNT_ROOT/usr/lib/cz-kali/libcz_fb_lcd.so' ]]" "Missing libcz_fb_lcd.so"
     vcheck "[[ -f '$MNT_ROOT/usr/lib/cz-kali/libcz_mtp_gate.so' ]]" "Missing libcz_mtp_gate.so"
     vcheck "grep -q 'LV_LINUX_FBDEV_DEVICE=/dev/fb_lcd' '$MNT_ROOT/etc/systemd/user/APPLaunch.service.d/wait-for-udev.conf' && grep -q 'stop fb_load.service' '$MNT_ROOT/etc/systemd/user/APPLaunch.service.d/wait-for-udev.conf'" "APPLaunch drop-in missing LV_LINUX_FBDEV_DEVICE or fb_load stop"
+    vcheck "dpkg_installed wget && [[ -f '$MNT_ROOT/usr/libexec/applaunch-updater' ]] && grep -q 'cz-ui-mode launcher-updated' '$MNT_ROOT/usr/lib/systemd/system/applaunch-updater.service.d/90-cz-one-launcher.conf' && grep -q 'kill -STOP' '$MNT_ROOT/usr/lib/systemd/user/APPLaunch.service.d/90-cz-one-launcher.conf'" "M5 Launcher updater not ready (wget, applaunch-updater or its drop-ins missing)"
     vcheck "[[ -x '$MNT_ROOT/usr/bin/camera_app' ]] && grep -q '$RPI_LIBCAMERA_DIR' '$MNT_ROOT/usr/bin/camera_app' && grep -q 'CAMERA_APP_FB_DEVICE' '$MNT_ROOT/usr/bin/camera_app' && grep -q 'CAMERA_APP_KEYBOARD_GRAB' '$MNT_ROOT/usr/bin/camera_app'" "Camera wrapper missing libcamera path or fb_lcd/grab vars"
     local cam_needed ipa_needed
     cam_needed="$(readelf -d "$MNT_ROOT/usr/lib/cz-kali/camera_app.real" 2>/dev/null | grep -oE 'libcamera\.so\.[0-9]+\.[0-9]+' | head -n1 || true)"

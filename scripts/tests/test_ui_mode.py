@@ -253,6 +253,38 @@ class CzUiModeEnsureTests(unittest.TestCase):
         self.assertIn("systemctl start czctl.service", calls)
         self.assertFalse(any(c.startswith("logger ") for c in calls), calls)
 
+    def launcher_updated(self, active: str = "", enabled: bool = True, ui_mode: str = "") -> tuple[bool, bool]:
+        """Is the launcher still on at boot, and was it stopped?"""
+        at_boot = self.root / "home/kali/.config/systemd/user/default.target.wants/APPLaunch.service"
+        at_boot.parent.mkdir(parents=True, exist_ok=True)
+        at_boot.unlink(missing_ok=True)
+        at_boot.symlink_to("/usr/lib/systemd/user/APPLaunch.service")
+        wants = self.root / "etc/systemd/system/multi-user.target.wants/czctl.service"
+        wants.parent.mkdir(parents=True, exist_ok=True)
+        wants.unlink(missing_ok=True)
+        if enabled:
+            wants.symlink_to("/etc/systemd/system/czctl.service")
+        conf = self.root / "etc/default/cz-ui-mode"
+        conf.parent.mkdir(parents=True, exist_ok=True)
+        conf.write_text(f"UI_MODE={ui_mode}\n", encoding="utf-8")
+        _, calls = self.run_ui_mode("launcher-updated", extra_env={
+            "MOCK_ACTIVE_UNITS": active, "CZ_UI_USER_SYSTEMCTL": str(self.bin_dir / "systemctl"),
+        })
+        self.assertFalse(any("czctl.service" in c and " st" in c for c in calls), calls)
+        return at_boot.is_symlink(), "systemctl stop APPLaunch.service" in calls
+
+    def test_a_launcher_update_leaves_no_second_launcher(self) -> None:
+        self.assertEqual(self.launcher_updated(active="czctl.service"), (False, True))
+
+    def test_a_launcher_update_keeps_the_session_it_was_started_from(self) -> None:
+        self.assertEqual(self.launcher_updated(), (False, False))
+
+    def test_a_launcher_update_keeps_the_launcher_as_the_main_ui(self) -> None:
+        self.assertEqual(self.launcher_updated(enabled=False), (True, False))
+        for mode in ("applaunch", "stock"):
+            self.assertEqual(self.launcher_updated(ui_mode=mode), (True, False), mode)
+            self.assertEqual(self.launcher_updated(active="czctl.service", ui_mode=mode), (False, True), mode)
+
     def test_legacy_flipctl_wants_symlink_migrates_to_czctl(self) -> None:
         legacy_wants = self.root / "etc/systemd/system/multi-user.target.wants/flipctl.service"
         legacy_wants.parent.mkdir(parents=True, exist_ok=True)

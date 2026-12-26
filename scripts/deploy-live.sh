@@ -1113,6 +1113,10 @@ if [[ -d /usr/share/APPLaunch ]]; then
     install -d /etc/systemd/user /etc/systemd/user/APPLaunch.service.d
     install -m 644 rootfs-overlay/etc/systemd/user/APPLaunch.service.d/wait-for-udev.conf \
         /etc/systemd/user/APPLaunch.service.d/wait-for-udev.conf
+    install -D -m 644 rootfs-overlay/usr/lib/systemd/system/applaunch-updater.service.d/90-cz-one-launcher.conf \
+        /usr/lib/systemd/system/applaunch-updater.service.d/90-cz-one-launcher.conf
+    install -D -m 644 rootfs-overlay/usr/lib/systemd/user/APPLaunch.service.d/90-cz-one-launcher.conf \
+        /usr/lib/systemd/user/APPLaunch.service.d/90-cz-one-launcher.conf
     python3 gen-kali-splash.py \
         --emblem /usr/share/czctl/assets/emblem-kali.png \
         --bmp /usr/share/czctl/assets/splash.bmp \

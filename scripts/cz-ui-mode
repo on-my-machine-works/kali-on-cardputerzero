@@ -4,6 +4,7 @@
 #   czctl     - Return to / activate Kali Cyberdeck Shell (default boot UI)
 #   applaunch - Launch a temporary on-demand M5 APPLaunch session (keeps czctl as boot UI)
 #   sanitize  - Ensure APPLaunch.service is disabled/stopped while czctl owns the panel
+#   launcher-updated - Same, after M5's own updater has restarted and enabled APPLaunch.service
 #   ensure    - Boot anti-lockout guard respecting headless, SSH, APPLaunch, and DM setups
 #   status    - Show active LCD owner, Stealth mode, and :8899 Web KVM state
 
@@ -414,6 +415,21 @@ sanitize_applaunch_service() {
     ensure_return_card
 }
 
+settle_updated_launcher() {
+    if system_unit_is_active czctl.service; then
+        sanitize_applaunch_service
+        return 0
+    fi
+    # The launcher is the one on screen: only its start at boot may have to go.
+    case "$(conf_get "$UI_MODE_CONF" UI_MODE | tr '[:upper:]' '[:lower:]')" in
+        stock|applaunch) return 0 ;;
+    esac
+    if czctl_is_enabled; then
+        disable_applaunch_links
+        user_systemctl daemon-reload 2>/dev/null || true
+    fi
+}
+
 ensure_boot_ui() {
     local cfg_mode
     cfg_mode="$(conf_get "$UI_MODE_CONF" UI_MODE | tr '[:upper:]' '[:lower:]')"
@@ -581,6 +597,10 @@ case "$cmd" in
         require_root "$@"
         sanitize_applaunch_service
         ;;
+    launcher-updated)
+        require_root "$@"
+        settle_updated_launcher
+        ;;
     ensure)
         require_root "$@"
         ensure_boot_ui
@@ -602,7 +622,7 @@ case "$cmd" in
         echo "Web KVM (:8899)   : $(web_kvm_summary)"
         ;;
     *)
-        echo "Usage: $0 {czctl|applaunch|sanitize|ensure|status}" >&2
+        echo "Usage: $0 {czctl|applaunch|sanitize|launcher-updated|ensure|status}" >&2
         exit 1
         ;;
 esac
