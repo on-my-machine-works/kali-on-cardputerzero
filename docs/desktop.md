@@ -42,6 +42,7 @@ Unplugging HDMI leaves Sway running if Remote VNC is enabled or a Web KVM Deskto
   - In **Mouse** mode, **`F / Z / X / C`** or the arrows move the cursor, **`Enter`** and **`Backspace`** click, **`Tab`** locks drag, and **`W / S`** scroll.
   - Hold **`Esc`** to go back to the menu.
 - **HDMI companion**: while the desktop is on a monitor, the idle screen of the device shows the display type (**`HDMI`** or **`HDMI+VNC`**), the active workspace, and the CPU, RAM, and ZRAM use. The keys of the device work as usual. When you unplug the monitor, the home screen comes back.
+- **`Display Mode`** sets the resolution of the monitor and of the VNC desktop: `Auto`, `1080p`, or `720p`. With `Auto`, the monitor uses its preferred resolution, and a VNC desktop with no monitor uses 1024x600. The device keeps your choice for the next start.
 - **Connect over VNC (`:5900`)**. The default VNC username and password are both `kali`. On a network that you do not trust, first [change the VNC password and require encryption](security.md#vnc-password).
   - **Over USB cable (`USB`)**: [connect the USB-C cable](usb-and-wireless.md#usb-c-otg-gadget--badusb-cz-usb-gadget--cz-badusb), and set **`Menu -> Kali Desktop -> Remote VNC (:5900)`** to **`< USB >`**. If the device asks to turn on USB Gadget, accept. Then connect your VNC viewer to **`10.55.0.1:5900`**.
   - **Over Wi-Fi / Ethernet (`LAN`)**: set **`Remote VNC (:5900)`** to **`< LAN >`** and connect to **`<device-ip>:5900`**. If the VNC password is still `kali`, the device warns you first.

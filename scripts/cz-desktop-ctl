@@ -10,6 +10,7 @@ AUDIO_STATE_FILE="$XDG_RUNTIME_DIR/cz-desktop-audio"
 CFG_DIR="/home/kali/.config/czctl"
 VNC_MODE_FILE="$CFG_DIR/desktop_vnc_mode"
 HEADLESS_MODE_FILE="$CFG_DIR/desktop_headless_mode"
+DISPLAY_MODE_FILE="$CFG_DIR/desktop_display_mode"
 DEFAULT_HEADLESS_MODE="1024x600@30Hz"
 VNC_RUN_DIR="/run/user/1000"
 [[ -d "$VNC_RUN_DIR" ]] || VNC_RUN_DIR="/tmp"
@@ -408,8 +409,19 @@ vnc_mode() {
     esac
 }
 
+# Empty for Auto.
+display_mode() {
+    local m=""
+    if [[ -r "$DISPLAY_MODE_FILE" ]]; then
+        m="$(tr -d '[:space:]' < "$DISPLAY_MODE_FILE" 2>/dev/null || true)"
+    fi
+    case "$m" in
+        1920x1080|1280x720) printf "%s" "$m" ;;
+    esac
+}
+
 headless_mode() {
-    local raw="${CZ_HEADLESS_MODE:-}"
+    local raw="${CZ_HEADLESS_MODE:-$(display_mode)}"
     if [[ -z "$raw" && -r "$HEADLESS_MODE_FILE" ]]; then
         raw="$(tr -d '[:space:]' < "$HEADLESS_MODE_FILE" 2>/dev/null || true)"
     fi
@@ -548,6 +560,10 @@ case "$cmd" in
         hl_mode="$(headless_mode)"
         if [[ "$hl_mode" != "$DEFAULT_HEADLESS_MODE" ]]; then
             sway_exec output HEADLESS-1 mode "$hl_mode" >/dev/null 2>&1 || true
+        fi
+        hdmi_mode="$(display_mode)"
+        if [[ -n "$hdmi_mode" ]]; then
+            sway_exec output HDMI-A-1 mode "$hdmi_mode" >/dev/null 2>&1 || true
         fi
         IFS='|' read -r _es _hdmi _cur <<<"$(find_sink_ids)"
         write_audio_state "${_cur:-speaker}"

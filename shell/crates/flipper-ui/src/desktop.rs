@@ -21,6 +21,11 @@ fn vnc_mode_path() -> PathBuf {
     crate::xdg::config_dir().join("czctl/desktop_vnc_mode")
 }
 
+/// `cz-desktop-ctl` applies it when the desktop starts.
+fn display_mode_path() -> PathBuf {
+    crate::xdg::config_dir().join("czctl/desktop_display_mode")
+}
+
 fn audio_state_path() -> PathBuf {
     crate::xdg::runtime_dir().join("cz-desktop-audio")
 }
@@ -148,7 +153,14 @@ pub const VNC_MODES: [&str; 3] = ["off", "usb", "lan"];
 
 fn cache() -> &'static Mutex<DesktopSnap> {
     static SNAP: OnceLock<Mutex<DesktopSnap>> = OnceLock::new();
-    SNAP.get_or_init(|| Mutex::new(DesktopSnap::default()))
+    SNAP.get_or_init(|| {
+        let saved = std::fs::read_to_string(display_mode_path()).unwrap_or_default();
+        Mutex::new(DesktopSnap { res_idx: resolution_index(&saved), ..Default::default() })
+    })
+}
+
+fn resolution_index(saved: &str) -> usize {
+    RESOLUTIONS.iter().position(|(_, mode)| *mode == saved.trim()).unwrap_or(0)
 }
 
 pub fn socket_live() -> bool {
@@ -686,6 +698,11 @@ pub fn step_resolution(forward: bool) -> bool {
         g.res_idx
     };
     let mode = RESOLUTIONS[idx].1;
+    if let Err(e) =
+        crate::xdg::atomic_write_file(&display_mode_path(), format!("{mode}\n").as_bytes(), 0o644)
+    {
+        eprintln!("desktop        display mode not saved: {e}");
+    }
     thread::spawn(move || {
         let _ = sway_command(&format!("output HDMI-A-1 mode {mode}"));
         if mode != "preferred" {
@@ -825,6 +842,15 @@ mod tests {
     fn a_failed_vnc_write_returns_before_starting_apply() {
         let result = set_vnc_at("off", Path::new("/dev/null/desktop_vnc_mode"), "/bin/true".into());
         assert!(result.unwrap_err().contains("Could not save VNC mode"));
+    }
+
+    #[test]
+    fn a_saved_display_mode_is_found_again() {
+        for (i, (_, mode)) in RESOLUTIONS.iter().enumerate() {
+            assert_eq!(resolution_index(&format!("{mode}\n")), i);
+        }
+        assert_eq!(resolution_index(""), 0);
+        assert_eq!(resolution_index("640x480\n"), 0);
     }
 
     #[test]
