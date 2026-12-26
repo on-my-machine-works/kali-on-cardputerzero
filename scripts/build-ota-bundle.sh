@@ -1308,6 +1308,8 @@ install -D -m 755 "$REPO_ROOT/overlays/rootfs/usr/lib/systemd/system-shutdown/cz
     "$PAYLOAD/usr/lib/systemd/system-shutdown/cz-cyw43439-reset"
 install -D -m 644 "$REPO_ROOT/overlays/rootfs/usr/lib/systemd/system/applaunch-updater.service.d/90-cz-one-launcher.conf" \
     "$PAYLOAD/usr/lib/systemd/system/applaunch-updater.service.d/90-cz-one-launcher.conf"
+install -D -m 644 "$REPO_ROOT/overlays/rootfs/usr/lib/systemd/system/systemd-timesyncd.service.d/50-cz-passive.conf" \
+    "$PAYLOAD/usr/lib/systemd/system/systemd-timesyncd.service.d/50-cz-passive.conf"
 install -D -m 644 "$REPO_ROOT/overlays/rootfs/usr/lib/systemd/user/APPLaunch.service.d/90-cz-one-launcher.conf" \
     "$PAYLOAD/usr/lib/systemd/user/APPLaunch.service.d/90-cz-one-launcher.conf"
 install -m 644 "$REPO_ROOT/overlays/rootfs/usr/lib/NetworkManager/conf.d/20-wifi-powersave.conf" \

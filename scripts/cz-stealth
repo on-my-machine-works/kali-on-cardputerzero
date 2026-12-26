@@ -6,6 +6,7 @@
 #   sudo cz-stealth stealth  # Drop unsolicited inbound traffic on Wi-Fi/RJ45, hide ping, randomize MAC,
 #                            # no mDNS. The apps can still transmit when you tell them to ("on" is the same)
 #   sudo cz-stealth passive  # Stealth, and the apps do not transmit or probe. Stops meshtasticd
+#                            # and pauses internet time
 #   sudo cz-stealth toggle   # Off when a mode is on, else stealth
 #   sudo cz-stealth apply    # Re-apply the saved mode from /etc/default/cz-stealth (boot hook)
 #   cz-stealth status        # Show the mode, firewall, ping, and MAC/DHCP privacy state
@@ -357,6 +358,17 @@ stop_mesh_node() {
     timeout 10 systemctl stop meshtasticd.service >/dev/null 2>&1 || true
 }
 
+# Its drop-in, 50-cz-passive.conf, keeps it from starting again in Passive.
+pause_internet_time() {
+    timeout 10 systemctl stop systemd-timesyncd.service >/dev/null 2>&1 || true
+}
+
+resume_internet_time() {
+    if systemctl is-enabled --quiet systemd-timesyncd.service 2>/dev/null; then
+        systemctl start --no-block systemd-timesyncd.service >/dev/null 2>&1 || true
+    fi
+}
+
 enable_stealth() {
     local mode="$1"
     cleanup_legacy_stock_nm_privacy
@@ -375,7 +387,10 @@ EOF
     sysctl -qw net.ipv6.conf.default.use_tempaddr=2 2>/dev/null || true
     guard_usb_proxy
     apply_firewall "$mode"
-    [[ "$mode" == passive ]] && stop_mesh_node
+    if [[ "$mode" == passive ]]; then
+        stop_mesh_node
+        pause_internet_time
+    fi
     nmcli general reload 2>/dev/null || true
     notify_czctl
     if [[ "$mode" == passive ]]; then
@@ -402,7 +417,10 @@ disable_stealth() {
 }
 
 set_mode() {
+    local was
+    was="$(read_mode)"
     if [[ "$1" == off ]]; then disable_stealth; else enable_stealth "$1"; fi
+    if [[ "$was" == passive && "$1" != passive ]]; then resume_internet_time; fi
 }
 
 cmd="${1:-status}"

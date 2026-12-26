@@ -84,6 +84,37 @@ class CzStealthTests(unittest.TestCase):
         self.assertIn(stop, self.run_tool("passive")[1])
         self.assertIn(stop, self.run_tool("apply")[1])
 
+    def test_only_passive_pauses_internet_time(self):
+        stop = "systemctl stop systemd-timesyncd.service"
+        start = "systemctl start --no-block systemd-timesyncd.service"
+
+        def calls(mode):
+            found = self.run_tool(mode)[1]
+            return stop in found, start in found
+
+        for mode in ("off", "stealth", "apply"):
+            self.assertEqual(calls(mode), (False, False), mode)
+        for mode in ("off", "stealth"):
+            self.assertEqual(calls("passive"), (True, False))
+            self.assertEqual(calls("apply"), (True, False), "also after a restart")
+            self.assertEqual(calls(mode), (False, True), mode)
+
+    def test_internet_time_that_is_off_stays_off(self):
+        self.run_tool("passive")
+        fake = self.root / "bin/systemctl"
+        fake.write_text(FAKE + 'case "$1" in is-enabled) exit 1 ;; esac\n')
+        self.assertNotIn("systemctl start --no-block systemd-timesyncd.service", self.run_tool("off")[1])
+
+    def test_the_service_checks_the_mode_that_is_saved(self):
+        unit = ROOT / "overlays/rootfs/usr/lib/systemd/system/systemd-timesyncd.service.d/50-cz-passive.conf"
+        check = next(
+            line.split("=", 1)[1] for line in unit.read_text().splitlines() if line.startswith("ExecCondition=")
+        ).replace("/etc/default/cz-stealth", str(self.conf))
+        for mode, runs in (("off", True), ("stealth", True), ("passive", False)):
+            self.run_tool(mode)
+            done = subprocess.run(["sh", "-c", check], check=False)
+            self.assertEqual(done.returncode == 0, runs, mode)
+
     def test_both_modes_hide_the_device(self):
         for mode in ("stealth", "passive"):
             with self.subTest(mode):

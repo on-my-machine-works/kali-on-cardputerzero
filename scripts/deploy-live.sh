@@ -1235,6 +1235,8 @@ cleanup_legacy_vendor_etc_dropins
 deploy_conffile rootfs-overlay/etc/chromium.d/50-cz-lowram etc/chromium.d/50-cz-lowram 0644
 install -m 644 rootfs-overlay/usr/lib/sysctl.d/50-cz-network.conf /usr/lib/sysctl.d/50-cz-network.conf
 install -m 644 rootfs-overlay/usr/lib/systemd/journald.conf.d/50-cz-volatile.conf /usr/lib/systemd/journald.conf.d/50-cz-volatile.conf
+install -D -m 644 rootfs-overlay/usr/lib/systemd/system/systemd-timesyncd.service.d/50-cz-passive.conf \
+    /usr/lib/systemd/system/systemd-timesyncd.service.d/50-cz-passive.conf
 install -m 644 rootfs-overlay/usr/lib/NetworkManager/conf.d/20-wifi-powersave.conf /usr/lib/NetworkManager/conf.d/20-wifi-powersave.conf
 install -m 644 rootfs-overlay/usr/lib/NetworkManager/conf.d/25-cz-privacy.conf /usr/lib/NetworkManager/conf.d/25-cz-privacy.conf
 sysctl --system >/dev/null 2>&1 || sysctl -qw "net.ipv4.ping_group_range=0 2147483647" 2>/dev/null || true
