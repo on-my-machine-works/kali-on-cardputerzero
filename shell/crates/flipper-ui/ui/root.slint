@@ -285,6 +285,8 @@ export component Root inherits Window {
     in property <length> drop_w;
     in property <[MenuDropItem]> drop_items;
     in property <int> drop_selected;
+    in property <int> drop_total;
+    in property <int> drop_offset;
     in property <length> drop_row_x;
     in property <length> drop_row_y;
     in property <length> drop_row_w;
@@ -607,6 +609,8 @@ export component Root inherits Window {
         frame_w: root.drop_w;
         items: root.drop_items;
         selected: root.drop_selected;
+        total: root.drop_total;
+        offset: root.drop_offset;
         row_x: root.drop_row_x;
         row_y: root.drop_row_y;
         row_w: root.drop_row_w;

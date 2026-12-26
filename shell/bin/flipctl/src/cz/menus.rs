@@ -341,6 +341,11 @@ pub enum Act {
     AutoLock,
     /// `Security -> Lock at Boot`.
     LockAtBoot,
+    ShowClock,
+    TimeZone,
+    TimeFormat,
+    AutoTime,
+    SetTime,
     /// `Security -> Login Password`: change it.
     ChangePassword,
     /// `Security -> SSH`: keys only, passwords too, or off.
@@ -488,6 +493,11 @@ pub enum Stat {
     LockMode,
     AutoLock,
     LockAtBoot,
+    ShowClock,
+    TimeZone,
+    TimeFormat,
+    AutoTime,
+    Date,
     /// A line of the Security menu's status part.
     Security(super::security::Item),
     /// A summary status on a top-level `Settings -> Security` category row.
@@ -970,6 +980,19 @@ pub static SETTINGS_DISPLAY: Menu = Menu {
     ],
 };
 
+/// `Settings -> System -> Date & Time`.
+#[rustfmt::skip]
+pub static DATE_TIME: Menu = Menu {
+    title: "Date & Time",
+    rows: &[
+        Row { label: "Show Clock", icon: 31, frames: 1, stat: Stat::ShowClock, act: Act::ShowClock },
+        Row { label: "Time Zone", icon: 68, frames: 1, stat: Stat::TimeZone, act: Act::TimeZone },
+        Row { label: "Time Format", icon: 69, frames: 1, stat: Stat::TimeFormat, act: Act::TimeFormat },
+        Row { label: "Automatic Time", icon: 70, frames: 1, stat: Stat::AutoTime, act: Act::AutoTime },
+        Row { label: "Set Date & Time", icon: 71, frames: 1, stat: Stat::Date, act: Act::SetTime },
+    ],
+};
+
 /// External USB keyboard layout, how long `Esc` is held to quit an app, and the default
 /// terminal text editor (`Settings -> Input & Editor`).
 #[rustfmt::skip]
@@ -994,15 +1017,16 @@ pub static SETTINGS_APPS: Menu = Menu {
     ],
 };
 
-/// Hardware/OS telemetry, battery health, storage usage, online help, and edition credits
-/// (`Settings -> System Info`).
+/// Hardware/OS telemetry, battery health, storage usage, the clock, online help, and credits
+/// (`Settings -> System`).
 #[rustfmt::skip]
 pub static SETTINGS_INFO: Menu = Menu {
-    title: "System Info",
+    title: "System",
     rows: &[
         Row { label: "System info", icon: 35, frames: 1, stat: Stat::None, act: Act::Detail(Detail::System) },
         Row { label: "Battery info", icon: 33, frames: 1, stat: Stat::None, act: Act::Detail(Detail::Battery) },
         Row { label: "Disk info", icon: 18, frames: 1, stat: Stat::None, act: Act::Detail(Detail::Disk) },
+        Row { label: "Date & Time", icon: 67, frames: 1, stat: Stat::None, act: Act::Sub(&DATE_TIME) },
         Row { label: "Help", icon: 10, frames: 1, stat: Stat::None, act: Act::HelpDocs },
         Row { label: "About", icon: 36, frames: 1, stat: Stat::None, act: Act::Detail(Detail::About) },
     ],
@@ -1030,7 +1054,7 @@ pub static SETTINGS: Menu = Menu {
         Row { label: "Input & Editor", icon: 38, frames: 1, stat: Stat::None, act: Act::Sub(&SETTINGS_INPUT) },
         Row { label: "Apps & Updates", icon: 3, frames: 9, stat: Stat::None, act: Act::Sub(&SETTINGS_APPS) },
         Row { label: "Security", icon: 46, frames: 1, stat: Stat::None, act: Act::Sub(&SECURITY) },
-        Row { label: "System Info", icon: 36, frames: 1, stat: Stat::None, act: Act::Sub(&SETTINGS_INFO) },
+        Row { label: "System", icon: 35, frames: 1, stat: Stat::None, act: Act::Sub(&SETTINGS_INFO) },
         Row { label: "Power", icon: 41, frames: 1, stat: Stat::None, act: Act::Sub(&SETTINGS_POWER) },
     ],
 };
@@ -1193,6 +1217,13 @@ pub fn row_status(stat: &Stat, net: &flipper_ui::net::Net) -> String {
         Stat::LockMode => super::dropdown::Choice::Unlock.status(),
         Stat::AutoLock => super::security::auto_lock_status(),
         Stat::LockAtBoot => super::security::lock_at_boot_status(),
+        Stat::ShowClock => if flipper_ui::clock::shown() { "< ON >" } else { "< OFF >" }.into(),
+        Stat::TimeZone => super::dropdown::Choice::TimeZone.status(),
+        Stat::TimeFormat => {
+            if flipper_ui::clock::twelve_hour() { "< 12h >" } else { "< 24h >" }.into()
+        }
+        Stat::AutoTime => super::datetime::automatic_status().into(),
+        Stat::Date => super::datetime::date_status(),
         Stat::Security(item) => super::security::item_status(*item),
         Stat::SecuritySummary(summary) => super::security::summary_status(*summary),
         Stat::SessionSummary => super::session::menu_summary(),
@@ -1219,6 +1250,7 @@ pub fn dropdown_of(act: &Act) -> Option<super::dropdown::Choice> {
         Act::VncEncryption => Some(super::dropdown::Choice::VncEncryption),
         Act::LowBattery => Some(super::dropdown::Choice::LowBattery),
         Act::Stealth => Some(super::dropdown::Choice::Posture),
+        Act::TimeZone => Some(super::dropdown::Choice::TimeZone),
         Act::TunnelRow(super::tunnel::TunnelRow::Scene) => {
             Some(super::dropdown::Choice::TunnelScene)
         }
@@ -1243,7 +1275,12 @@ pub fn menu_buttons(menu: &'static Menu, selected: i32) -> [&'static str; 5] {
     let right = rows(menu)
         .get(selected.max(0) as usize)
         .map(|r| match r.act {
-            Act::Airplane | Act::Rail(_) | Act::CapUart | Act::LockAtBoot => "Toggle",
+            Act::Airplane
+            | Act::Rail(_)
+            | Act::CapUart
+            | Act::LockAtBoot
+            | Act::ShowClock
+            | Act::AutoTime => "Toggle",
             Act::DesktopAudioSink => "Switch",
             Act::LockMode
             | Act::ChangePassword
@@ -1253,7 +1290,8 @@ pub fn menu_buttons(menu: &'static Menu, selected: i32) -> [&'static str; 5] {
             | Act::SudoMode
             | Act::LowBattery
             | Act::Stealth
-            | Act::ShareUplink => "Change",
+            | Act::ShareUplink
+            | Act::TimeZone => "Change",
             Act::GenerateVncPassword
             | Act::ShowVncPassword
             | Act::Harden
@@ -1279,7 +1317,8 @@ pub fn menu_buttons(menu: &'static Menu, selected: i32) -> [&'static str; 5] {
             | Act::WebKvm
             | Act::KvmPinRotate
             | Act::Sharing
-            | Act::SearchEngine => "Cycle",
+            | Act::SearchEngine
+            | Act::TimeFormat => "Cycle",
             Act::TunnelRow(row) => super::tunnel::row_verb(row),
             Act::Vault(row) => row.verb(),
             #[cfg(feature = "remote")]
@@ -1289,7 +1328,7 @@ pub fn menu_buttons(menu: &'static Menu, selected: i32) -> [&'static str; 5] {
                 HttpsAction::Fingerprint => "View",
                 HttpsAction::Regenerate => "Replace",
             },
-            Act::KvmPinSet => "Edit",
+            Act::KvmPinSet | Act::SetTime => "Edit",
             Act::KvmPinNew => "New",
             Act::Editor(i) if super::text_editor::installed(i) => "Select",
             Act::Editor(_) => "Install",
@@ -1660,18 +1699,12 @@ mod tests {
         let max_visible = flipper_ui::theme::count::LIST_VISIBLE_ROWS as usize;
         assert_eq!(
             SETTINGS.rows.iter().map(|r| r.label).collect::<Vec<_>>(),
-            [
-                "Display & Sound",
-                "Input & Editor",
-                "Apps & Updates",
-                "Security",
-                "System Info",
-                "Power",
-            ]
+            ["Display & Sound", "Input & Editor", "Apps & Updates", "Security", "System", "Power",]
         );
         for menu in [
             &SETTINGS,
             &SETTINGS_DISPLAY,
+            &DATE_TIME,
             &SETTINGS_INPUT,
             &SETTINGS_APPS,
             &SECURITY,
@@ -1698,6 +1731,7 @@ mod tests {
             );
         }
         assert_eq!(menu_trail(&SETTINGS_DISPLAY), "> Settings > Display & Sound");
+        assert_eq!(menu_trail(&DATE_TIME), "> Settings > System > Date & Time");
         assert_eq!(menu_trail(&SETTINGS_INPUT), "> Settings > Input & Editor");
         assert_eq!(menu_trail(&SETTINGS_APPS), "> Settings > Apps & Updates");
         assert_eq!(menu_trail(&SECURITY), "> Settings > Security");
@@ -1707,7 +1741,7 @@ mod tests {
         assert!(is_security_menu(&SECURITY_VAULT));
         assert_eq!(menu_trail(&SECURITY_VAULT), "> Settings > Security > Encrypted Storage");
         assert_eq!(menu_trail(&SECURITY_HARDEN), "> Settings > Security > Hardening");
-        assert_eq!(menu_trail(&SETTINGS_INFO), "> Settings > System Info");
+        assert_eq!(menu_trail(&SETTINGS_INFO), "> Settings > System");
         assert_eq!(menu_trail(&SETTINGS_POWER), "> Settings > Power");
         assert!(SETTINGS_INFO
             .rows
@@ -1722,8 +1756,8 @@ mod tests {
     #[test]
     fn fit_trail_keeps_short_trails_and_elides_overflowing_ancestors() {
         let room = i32::from(flipper_ui::PANEL_W) - 2 * flipper_ui::theme::metric::MARGIN_H;
-        let normal = fit_trail(&["Settings", "System Info", "About"]);
-        assert_eq!(normal, "> Settings > System Info > About");
+        let normal = fit_trail(&["Settings", "System", "About"]);
+        assert_eq!(normal, "> Settings > System > About");
         assert!(flipper_ui::font::tw(&normal) <= room);
 
         let deep = fit_trail(&[
@@ -1735,7 +1769,7 @@ mod tests {
         assert!(flipper_ui::font::tw(&deep) <= room, "trail exceeded {room}px: {deep}");
         assert!(deep.ends_with("Flipper Zero Unleashed Community Edition Extra Long Name"));
 
-        let compound = fit_trail(&["Settings > System Info", "System info > Software Revisions"]);
+        let compound = fit_trail(&["Settings > System", "System info > Software Revisions"]);
         assert!(flipper_ui::font::tw(&compound) <= room, "compound exceeded {room}px: {compound}");
         assert!(compound.ends_with("Software Revisions"));
 

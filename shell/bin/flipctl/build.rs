@@ -1,4 +1,4 @@
-//! Records which commit this flipctl was built from, for Settings > System Info > System info.
+//! Records which commit this flipctl was built from, for Settings > System > System info.
 //!
 //! `FLIPCTL_COMMIT` wins when it is set: `build_deploy.sh` sends a source tree with no
 //! `.git` to the device, so it works the commit out on the host and passes it in.

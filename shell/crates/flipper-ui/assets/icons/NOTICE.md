@@ -33,6 +33,11 @@ All 14x14 and status-bar icons in `shell/crates/flipper-ui/assets/icons/` are al
   - `ssh_key.png` — adapted from `assets/icons/Archive/u2f_10px.png` (centered in 14x14)
   - `undo.png` — adapted from `assets/icons/PIN/Pin_back_arrow_10x8.png` (centered in 14x14)
   - `update.png` — adapted from `assets/icons/Archive/update_10px.png` (centered in 14x14)
+- **Upstream**: <https://github.com/flipperdevices/flipperzero-good-faps> (`6b838dc6ac03a6675048957063a35a7ed4f41f20`)
+- **Copyright**: Flipper Devices Inc.
+- **License**: `GPL-3.0-only` ([`../../../../LICENSES/GPL-3.0-only.txt`](../../../../LICENSES/GPL-3.0-only.txt))
+- **Files** (converted in the same way):
+  - `clock.png` — adapted from `clock/clock.png` (centered in 14x14)
 
 ## 4. Pixelarticons (`MIT`)
 
@@ -43,12 +48,16 @@ All 14x14 and status-bar icons in `shell/crates/flipper-ui/assets/icons/` are al
   > The above copyright notice and this permission notice shall be included in all copies or substantial portions of the Software.
   > THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 - **Files** (adapted from 24x24 SVGs onto 14x14 `#000000` alpha masks):
+  - `date_time.png` — adapted from `svg/date-time.svg`
+  - `earth.png` — adapted from `svg/earth.svg`
   - `mesh_grid.png` — adapted from `svg/grid-3x3.svg`
+  - `pencil.png` — adapted from `svg/pencil.svg`
   - `pivot_branch.png` — adapted from `svg/git-branch.svg`
   - `portal_login.png` — adapted from `svg/login.svg`
   - `proxy_box.png` — adapted from `svg/box.svg`
   - `qr_code.png` — adapted from `svg/qr-code.svg`
   - `sliders.png` — adapted from `svg/sliders.svg`
+  - `time_sync.png` — adapted from `svg/refresh.svg`
   - `tor_privacy.png` — adapted from `svg/eye-off.svg`
   - `tunnel_link.png` — adapted from `svg/link.svg`
   - `uplink.png` — adapted from `svg/upload.svg`
@@ -56,4 +65,4 @@ All 14x14 and status-bar icons in `shell/crates/flipper-ui/assets/icons/` are al
 ## 5. First-Party Kali Cyberdeck Shell Icons (`MIT`)
 
 - **License**: `MIT` ([`../../../../LICENSE`](../../../../LICENSE))
-- **Files**: `bluetooth.png`, `camera.png`, `certificate.png`, `check_9x9px.png`, `clock.png`, `die.png`, `globe.png`, `gps_timesync.png`, `infrared.png`, `keypad.png`, `locked.png`, `loramon.png`, `mesh.png`, `nfc.png`, `ram.png`, `repeat.png`, `sdcard.png`, `search.png`, `shield.png`, `shield_check.png`, `spinner_9x9px.png`, `stealth.png`, `subghz.png`, `unlocked.png`, `wardrive.png`, `zram.png`
+- **Files**: `bluetooth.png`, `camera.png`, `certificate.png`, `check_9x9px.png`, `die.png`, `globe.png`, `gps_timesync.png`, `infrared.png`, `keypad.png`, `locked.png`, `loramon.png`, `mesh.png`, `nfc.png`, `ram.png`, `repeat.png`, `sdcard.png`, `search.png`, `shield.png`, `shield_check.png`, `spinner_9x9px.png`, `stealth.png`, `subghz.png`, `time_format.png`, `unlocked.png`, `wardrive.png`, `zram.png`

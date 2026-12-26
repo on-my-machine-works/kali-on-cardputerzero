@@ -21,7 +21,8 @@ Each component in this repository and in the built system image ships under its 
   - Core and app icons: `MIT`, from [`flipctl`](https://github.com/flipperdevices/flipctl).
   - `auto_off.png` (adapted from `assets/desktop/desktop_auto_off_icon.png`) and `power_button.png` (`assets/ui/popup_menu_power_icon.png`): [`CC-BY-SA-4.0`](../shell/LICENSES/CC-BY-SA-4.0.txt), from [`flipperone-mcu-firmware`](https://github.com/flipperdevices/flipperone-mcu-firmware) (Copyright 2024-2026 Flipper FZCO).
   - `key.png`, `ssh_key.png`, `undo.png`, and `update.png`: [`GPL-3.0-only`](../shell/LICENSES/GPL-3.0-only.txt), adapted as 14x14 alpha masks from [`flipperzero-firmware`](https://github.com/flipperdevices/flipperzero-firmware) (Copyright Flipper Devices Inc.).
-  - `mesh_grid.png`, `pivot_branch.png`, `portal_login.png`, `proxy_box.png`, `qr_code.png`, `sliders.png`, `tor_privacy.png`, `tunnel_link.png`, and `uplink.png`: `MIT`, adapted as 14x14 alpha masks from [`pixelarticons`](https://github.com/halfmage/pixelarticons) (Copyright 2019 Gerrit Halfmann).
+  - `clock.png`: [`GPL-3.0-only`](../shell/LICENSES/GPL-3.0-only.txt), adapted as a 14x14 alpha mask from [`flipperzero-good-faps`](https://github.com/flipperdevices/flipperzero-good-faps) (Copyright Flipper Devices Inc.).
+  - `date_time.png`, `earth.png`, `mesh_grid.png`, `pencil.png`, `pivot_branch.png`, `portal_login.png`, `proxy_box.png`, `qr_code.png`, `sliders.png`, `time_sync.png`, `tor_privacy.png`, `tunnel_link.png`, and `uplink.png`: `MIT`, adapted as 14x14 alpha masks from [`pixelarticons`](https://github.com/halfmage/pixelarticons) (Copyright 2019 Gerrit Halfmann).
   - First-party icons in the same directory: `MIT`.
 - `QR Ferry`: writes the code format of [qrs](https://github.com/qifi-dev/qrs) (`MIT`, not bundled). No qrs code ships in this repository, `.img.xz` images, or `cz-ota` bundles.
 - Web KVM browser clients:

@@ -37,6 +37,10 @@ pub enum Choice {
     VaultPassphrase,
     /// Network / Settings > Security > Network & USB > Stealth mode.
     Posture,
+    /// Date & Time > Time Zone: the region. It leads to `City`.
+    TimeZone,
+    /// The cities of the region at this place in `TimeZone`.
+    City(usize),
 }
 
 /// What each SSH entry sets, in the order of [`Choice::options`].
@@ -71,7 +75,11 @@ impl Choice {
             Choice::LowBattery => &["OFF", "5%", "10%", "15%", "20%"],
             Choice::VaultPassphrase => &super::vault::PASSPHRASES,
             Choice::Posture => &["OFF", "Stealth", "Passive"],
-            Choice::TunnelProfile | Choice::ShareUplink | Choice::VaultSize => &[],
+            Choice::TunnelProfile
+            | Choice::ShareUplink
+            | Choice::VaultSize
+            | Choice::TimeZone
+            | Choice::City(_) => &[],
         }
     }
 
@@ -94,6 +102,14 @@ impl Choice {
                 let opts = super::vault::size_labels();
                 let at = super::vault::size_at()?;
                 Some((opts.clone(), opts, at, at))
+            }
+            Choice::TimeZone => {
+                let (names, at) = super::datetime::region_options();
+                Some((names.clone(), names, at, at))
+            }
+            Choice::City(region) => {
+                let (names, zones, at) = super::datetime::city_options(region);
+                Some((names, zones, at.unwrap_or(usize::MAX), at.unwrap_or(0)))
             }
             Choice::VncEncryption => {
                 let now = super::vnc_password::encryption()?;
@@ -172,10 +188,11 @@ impl Choice {
             | Choice::VaultSize
             | Choice::TunnelScene
             | Choice::TunnelProfile
-            | Choice::ShareUplink => {
-                self.resolved()
-                    .map(|(_, _, was, cursor)| if was == usize::MAX { cursor } else { was })
-            }
+            | Choice::ShareUplink
+            | Choice::TimeZone
+            | Choice::City(_) => self
+                .resolved()
+                .map(|(_, _, was, cursor)| if was == usize::MAX { cursor } else { was }),
         }
     }
 
@@ -186,6 +203,7 @@ impl Choice {
             Choice::TunnelScene => super::tunnel::scene_status(),
             Choice::TunnelProfile => super::tunnel::profile_status(),
             Choice::ShareUplink => super::tunnel::share_uplink_status(),
+            Choice::TimeZone | Choice::City(_) => super::datetime::zone_status(),
             Choice::VncEncryption => match super::vnc_password::encryption() {
                 Some(Encryption::Default) => "Default",
                 Some(Encryption::Required) => "Required",
@@ -237,7 +255,10 @@ impl Open {
             return false;
         }
         let last = self.options.len() - 1;
-        let to = if down { (self.at + 1).min(last) } else { self.at.saturating_sub(1) };
+        self.go(if down { (self.at + 1).min(last) } else { self.at.saturating_sub(1) })
+    }
+
+    fn go(&mut self, to: usize) -> bool {
         let moved = to != self.at;
         self.at = to;
         let visible = self.options.len().min(MAX_VISIBLE);
@@ -247,6 +268,32 @@ impl Open {
             self.scroll = self.at + 1 - visible;
         }
         moved
+    }
+
+    /// Moves to the next option with another first letter, or back to the start of this
+    /// one's or the one before it.
+    pub fn step_letter(&mut self, down: bool) -> bool {
+        let letter = |at: usize| self.options[at].chars().next();
+        let to = if down {
+            (self.at..self.options.len()).find(|&at| letter(at) != letter(self.at))
+        } else {
+            let before = self.at.saturating_sub(1);
+            (0..=before).find(|&at| letter(at) == letter(before))
+        };
+        to.is_some_and(|to| self.go(to))
+    }
+
+    /// The list that Ok opens in place of this one: a region's cities.
+    pub fn deeper(&self) -> Option<Self> {
+        (self.choice == Choice::TimeZone).then(|| Self::new(Choice::City(self.at), self.row))?
+    }
+
+    /// The list that this one was opened from, on the same option.
+    pub fn shallower(&self) -> Option<Self> {
+        let Choice::City(region) = self.choice else { return None };
+        let mut open = Self::new(Choice::TimeZone, self.row)?;
+        open.go(region);
+        Some(open)
     }
 
     /// The option chosen, or `None` when it is the one already in use.
@@ -298,7 +345,8 @@ pub fn layout(open: &Open, scroll: i32, total: i32, submenu: bool) -> Layout {
     let widest = open.options.iter().map(|o| tw(o)).max().unwrap_or(0);
     let right = metric::SELECTOR_X + sel_w - metric::CARD_CHEVRON_W - metric::MENU_DROP_GAP;
     let max_w = (right - metric::SELECTOR_X).max(metric::MENU_DROP_MIN_W);
-    let w = (metric::MENU_DROP_TEXT_X + widest + metric::MENU_DROP_PAD_R)
+    let bar = if open.options.len() > MAX_VISIBLE { metric::SCROLLBAR_W + 1 } else { 0 };
+    let w = (metric::MENU_DROP_TEXT_X + widest + metric::MENU_DROP_PAD_R + bar)
         .max(metric::MENU_DROP_MIN_W)
         .min(max_w);
     let h = height(shown.len());
@@ -338,6 +386,8 @@ pub fn show(screen: &Root, open: Option<&Open>) {
     screen.set_drop_y(l.y as f32);
     screen.set_drop_w(l.w as f32);
     screen.set_drop_selected(open.at.saturating_sub(start) as i32);
+    screen.set_drop_total(open.options.len() as i32);
+    screen.set_drop_offset(start as i32);
     screen.set_drop_row_x(l.row_x as f32);
     screen.set_drop_row_y(l.row_y as f32);
     screen.set_drop_row_w(l.row_w as f32);
@@ -377,6 +427,28 @@ mod tests {
         assert_eq!(o.at, 1);
         assert!(!o.step(true));
         assert_eq!(o.at, 1);
+    }
+
+    #[test]
+    fn a_long_list_is_crossed_by_first_letters() {
+        let names = ["Adak", "Anchorage", "Belem", "Boise", "Bogota", "Chicago"];
+        let options: Vec<String> = names.map(String::from).to_vec();
+        let mut o = Open { choice: Choice::City(1), values: options.clone(), options, ..open(1) };
+        for (down, to) in [
+            (true, "Belem"),
+            (true, "Chicago"),
+            (true, "Chicago"),
+            (false, "Belem"),
+            (false, "Adak"),
+            (false, "Adak"),
+        ] {
+            let was = o.at;
+            assert_eq!(o.step_letter(down), o.at != was);
+            assert_eq!(o.options[o.at], to);
+        }
+        o.step(true);
+        assert!(o.step_letter(false), "from the middle of a letter to its start");
+        assert_eq!(o.at, 0);
     }
 
     /// It opens on the row's value, inside the selector and clear of the drill-in bar.

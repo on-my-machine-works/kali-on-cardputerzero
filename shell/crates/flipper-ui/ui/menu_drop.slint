@@ -13,7 +13,7 @@
 //
 // Placed by `cz::dropdown::layout`, which measures the options in this face.
 import { FlipperTheme } from "@theme";
-import { SelectorFrame } from "frame.slint";
+import { Scrollbar, SelectorFrame } from "frame.slint";
 
 export struct MenuDropItem {
     text: string,
@@ -27,6 +27,9 @@ export component MenuDrop inherits Rectangle {
     in property <length> frame_w;
     in property <[MenuDropItem]> items;
     in property <int> selected;
+    // How many options there are, and how many are above `items`.
+    in property <int> total;
+    in property <int> offset;
     // The row's selector, shadow included: the box the wash leaves clear.
     in property <length> row_x;
     in property <length> row_y;
@@ -68,6 +71,7 @@ export component MenuDrop inherits Rectangle {
 
     property <length> frame_h: root.items.length * FlipperTheme.menu_drop_item_h
         + 2 * FlipperTheme.menu_drop_pad;
+    property <bool> scrolls: root.total > root.items.length;
 
     SelectorFrame {
         x: root.frame_x;
@@ -87,11 +91,21 @@ export component MenuDrop inherits Rectangle {
         x: root.frame_x + FlipperTheme.menu_drop_pad;
         y: root.frame_y + FlipperTheme.menu_drop_pad
             + root.selected * FlipperTheme.menu_drop_item_h;
-        frame_w: root.frame_w - 2 * FlipperTheme.menu_drop_pad;
+        frame_w: root.frame_w - 2 * FlipperTheme.menu_drop_pad
+            - (root.scrolls ? FlipperTheme.scrollbar_w + 1px : 0px);
         frame_h: FlipperTheme.menu_drop_item_h;
         filled: true;
         stroke: true;
         shadow: false;
+    }
+
+    if root.scrolls: Scrollbar {
+        x: root.frame_x + root.frame_w - FlipperTheme.menu_drop_pad - self.width;
+        y: root.frame_y + FlipperTheme.menu_drop_pad;
+        height: root.frame_h - 2 * FlipperTheme.menu_drop_pad;
+        total: root.total;
+        visible_extent: root.items.length;
+        offset: root.offset;
     }
 
     for item[i] in root.items: Rectangle {

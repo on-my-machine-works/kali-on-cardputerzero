@@ -51,6 +51,7 @@ In the apps, a locked button shows `[LOCKED]`. The tools that you run in a termi
 
 | Where | Locked | Still works |
 | :--- | :--- | :--- |
+| `Date & Time` | `Automatic Time`. It asks internet servers for the time on its own, and their names show that the device runs a Debian system. It continues when you leave `Passive` | The hardware clock, `Set Date & Time`, and `Sync` in `GNSS & Time` |
 | `Wi-Fi` | New scans. The list shows only the networks that the device already knows about | Joining and using a network |
 | `Net Sharing` | Starting the hotspot. A hotspot that is already on stays on | Sharing over Ethernet |
 | `Bluetooth & BLE` | Turning on Bluetooth, scanning, pairing, and connecting | Turning Bluetooth off |

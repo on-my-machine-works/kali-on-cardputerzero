@@ -69,7 +69,7 @@ If the panel asks for your login password, press `Enter` to approve or `Esc` to 
   - **`Input & Editor`**: `Ext. Kbd Layout` (the layout of a USB keyboard), [`Hold Esc to Quit`](#hold-esc-to-quit), and [`Text Editor`](#text-editor-and-extra-packages).
   - **`Apps & Updates`**: `App Manager`, [`Extra Packages`](#text-editor-and-extra-packages), and [`Update Kali CZ`](updates.md).
   - **`Security`**: `Device Lock`, `Login & Access`, `Network & USB`, [`Encrypted Storage`](vault.md), and `Hardening` (see [Lock the Device](security.md#lock-the-device)).
-  - **`System Info`**: `System info` (with `[5] Revisions`), `Battery info`, `Disk info`, `Help` (these pages, in Chawan), and `About` (version, licenses, and credits).
+  - **`System`**: `System info` (with `[5] Revisions`), `Battery info`, `Disk info`, [`Date & Time`](#date-and-time), `Help` (these pages, in Chawan), and `About` (version, licenses, and credits).
   - **`Power`**: `Low Battery Warning` (`OFF`, or a level from `5%` to `20%`), `Lock Screen`, `Reboot`, and `Shutdown`.
 - **M5 Launcher (`Menu -> M5 Launcher`)**:
   - Opens the stock M5 `APPLaunch` carousel (`STORE`, `ZClaw`, built-in M5 apps, and community `.deb` apps). It uses no CPU or battery until you open it.
@@ -105,6 +105,18 @@ If the panel asks for your login password, press `Enter` to approve or `Esc` to 
     </td>
   </tr>
 </table>
+
+## Date and Time
+
+The status bar shows the time in the center. When the icons need that space, the clock is hidden. To change it, open `Settings -> System -> Date & Time`:
+
+- **`Show Clock`**: shows or hides the clock in the status bar. The terminal and the desktop have their own clocks, and always show them.
+- **`Time Zone`**: `UTC` until you change it. Select a region, then a city. In the list of cities, Left and Right go to the previous or next letter, and `Esc` goes back to the regions.
+- **`Time Format`**: `24h` or `12h`, for all clocks.
+- **`Automatic Time`**: sets the clock from the internet (NTP). It is on by default. In [`Passive`](security.md#what-passive-locks), it shows `Paused (Passive)`, and the hardware clock keeps the time.
+- **`Set Date & Time`**: sets the clock by hand. If `Automatic Time` is on, the device asks you to turn it off first.
+
+Without internet, you can also [set the clock from GPS](radio.md#gnss--time).
 
 ## Hold Esc to Quit
 

@@ -4364,6 +4364,7 @@ fn png(
             "packages" => &menus::PACKAGES,
             "settings" => &menus::SETTINGS,
             "settings-display" => &menus::SETTINGS_DISPLAY,
+            "date-time" | "time-zone" | "time-city" | "time-edit" => &menus::DATE_TIME,
             "settings-input" => &menus::SETTINGS_INPUT,
             "settings-apps" => &menus::SETTINGS_APPS,
             "settings-info" => &menus::SETTINGS_INFO,
@@ -4412,10 +4413,15 @@ fn png(
                     | "tunnel-drop"
                     | "power-drop"
                     | "network-drop"
+                    | "time-zone"
+                    | "time-city"
             ) {
                 let row = &menus::rows(menu)[at.max(0) as usize];
                 if let Some(choice) = menus::dropdown_of(&row.act) {
-                    let open = cz::dropdown::Open::new(choice, at as usize);
+                    let mut open = cz::dropdown::Open::new(choice, at as usize);
+                    if name == "time-city" {
+                        open = cz::dropdown::Open::new(cz::dropdown::Choice::City(2), at as usize);
+                    }
                     cz::dropdown::show(&screen, open.as_ref());
                 }
             }
@@ -4594,7 +4600,7 @@ fn png(
                 | menus::Detail::Revisions
                 | menus::Detail::Battery
                 | menus::Detail::Disk
-                | menus::Detail::About => "Settings > System Info",
+                | menus::Detail::About => "Settings > System",
             };
             let leaf = match want {
                 menus::Detail::Revisions => {
@@ -4620,12 +4626,14 @@ fn png(
         }
     }
     // Sample states use the same validation, masking and fitting as the panel.
-    if let Some(name) =
-        which.as_deref().filter(|n| n.starts_with("passphrase") || *n == "kvm-pin-edit")
+    if let Some(name) = which
+        .as_deref()
+        .filter(|n| n.starts_with("passphrase") || matches!(*n, "kvm-pin-edit" | "time-edit"))
     {
         use cz::prompt::{Kind, Reveal};
         let (kind, title, value) = match name {
             "kvm-pin-edit" => (Kind::Pin, cz::kvm_pin::TITLE, "004219".to_string()),
+            "time-edit" => (Kind::DateTime, cz::datetime::TITLE, "2026-12-26 13:37".to_string()),
             "passphrase-new" => {
                 (Kind::Password { retry: None }, "Password for Studio", String::new())
             }
@@ -5237,6 +5245,7 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
         ForceUpdate,
         RebootNow,
         EnableCapUartAndReboot,
+        AutoTimeOff,
         EnableUsbGadget,
         VncLan,
         EnterDesktopInput,
@@ -5638,6 +5647,7 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
         KvmPin,
         /// `Engagement Session -> Name`: a name of your own.
         SessionName,
+        DateTime,
     }
     impl KbFor {
         fn kind(&self) -> cz::prompt::Kind {
@@ -5647,6 +5657,7 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
                 Self::Passphrase { retry, .. } => Kind::Password { retry: *retry },
                 Self::KvmPin => Kind::Pin,
                 Self::SessionName => Kind::SessionName,
+                Self::DateTime => Kind::DateTime,
                 #[cfg(feature = "wayland")]
                 Self::App { .. } => Kind::Text,
             }
@@ -5965,6 +5976,46 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
     // keys. Shown when they are.
     let mut dialog_soon: Option<std::sync::mpsc::Receiver<Dialog>> = None;
     let mut dialog_soon_since: Option<Instant> = None;
+    macro_rules! run_job {
+        ($job:expr) => {{
+            if dialog_soon.is_some() {
+                dialog = Some(Dialog {
+                    lines: vec![
+                        "The last change is running.".into(),
+                        "Try again when it is done.".into(),
+                    ],
+                    left: "Back",
+                    right: "",
+                    act: DialogAct::None,
+                });
+            } else {
+                let job = $job;
+                let (tx, rx) = std::sync::mpsc::channel();
+                std::thread::spawn(move || {
+                    if let Some(lines) = job() {
+                        let _ =
+                            tx.send(Dialog { lines, left: "OK", right: "", act: DialogAct::None });
+                    }
+                });
+                dialog_soon = Some(rx);
+                dialog_soon_since = Some(Instant::now());
+            }
+            menus::apply_stack(&screen, &stack, &net_now);
+        }};
+    }
+
+    macro_rules! edit_time {
+        () => {{
+            kb = Some(flipper_ui::keyboard::TextInput::draft(
+                cz::datetime::TITLE,
+                &cz::datetime::now(),
+            ));
+            kb_for = KbFor::DateTime;
+            kb_dirty = true;
+            screen.set_screen(Screen::TextInput);
+            press.cancel();
+        }};
+    }
     // Shared live 30 FPS IMX219 camera QR viewfinder session over menu screens.
     let mut qr_session: Option<cz::qr_scanner::QrScanSession> = None;
     // A Security change running as root: what came of it.
@@ -6388,7 +6439,7 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
             // can equal the value the watch started with, in which case it never
             // reports dirty and the previous screen's rows would stay.
             detail_dirty = true;
-            // Push the crumb so the trail reads "> Settings > System Info > Battery info",
+            // Push the crumb so the trail reads "> Settings > System > Battery info",
             // which is what the prototype's stack-derived breadcrumb gives.
             stack.last_mut().unwrap().1 = selected;
             stack.last_mut().unwrap().2 = scroll;
@@ -9647,6 +9698,15 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
             // takes one, and Back or Left closes it with nothing changed.
             if let Some(open) = dropdown.as_mut() {
                 match event.key {
+                    FlipperKey::Ok | FlipperKey::Run if open.deeper().is_some() => {
+                        dropdown = open.deeper();
+                    }
+                    FlipperKey::Left | FlipperKey::Right if open.shallower().is_some() => {
+                        open.step_letter(event.key == FlipperKey::Right);
+                    }
+                    FlipperKey::Escape | FlipperKey::Back if open.shallower().is_some() => {
+                        dropdown = open.shallower();
+                    }
                     FlipperKey::Up | FlipperKey::Down => {
                         open.step(event.key == FlipperKey::Down);
                     }
@@ -9685,6 +9745,14 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
                                     }
                                 }
                                 menus::apply_stack(&screen, &stack, &net_now);
+                            }
+                            Some((
+                                cz::dropdown::Choice::TimeZone | cz::dropdown::Choice::City(_),
+                                at,
+                            )) => {
+                                let zone = open.values[at].clone();
+                                dropdown = None;
+                                run_job!(cz::datetime::set_zone(zone));
                             }
                             Some((cz::dropdown::Choice::LowBattery, at)) => {
                                 dropdown = None;
@@ -10513,6 +10581,8 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
                     | menus::Act::Rail(_)
                     | menus::Act::CapUart
                     | menus::Act::LockAtBoot
+                    | menus::Act::ShowClock
+                    | menus::Act::AutoTime
             ) || matches!(row.act, menus::Act::Vault(v) if v.toggles());
             let is_step = matches!(
                 row.act,
@@ -10536,6 +10606,7 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
                     | menus::Act::Sharing
                     | menus::Act::TunnelRow(cz::tunnel::TunnelRow::Storage)
                     | menus::Act::SearchEngine
+                    | menus::Act::TimeFormat
             );
 
             match (on_menu_now, event.key) {
@@ -10609,6 +10680,8 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
                             }
                         }
                         menus::Act::LockAtBoot => cz::security::toggle_lock_at_boot(),
+                        menus::Act::ShowClock => flipper_ui::clock::toggle(),
+                        menus::Act::AutoTime => run_job!(cz::datetime::toggle_automatic()),
                         menus::Act::Vault(row) => cz::vault::toggle(row),
                         menus::Act::CapUart => {
                             if let Some(next) = flipper_ui::leds::cz::toggle_cap_uart() {
@@ -10691,6 +10764,10 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
                         }
                         menus::Act::TunnelRow(trow) => cz::tunnel::step_row(trow, right),
                         menus::Act::SearchEngine => cz::search_engine::step(right),
+                        menus::Act::TimeFormat => {
+                            flipper_ui::clock::toggle_format();
+                            true
+                        }
                         _ => false,
                     };
                     if moved {
@@ -10760,6 +10837,10 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
                         }
                         menus::Act::TunnelRow(trow) => cz::tunnel::step_row(trow, true),
                         menus::Act::SearchEngine => cz::search_engine::step(true),
+                        menus::Act::TimeFormat => {
+                            flipper_ui::clock::toggle_format();
+                            true
+                        }
                         _ => false,
                     };
                     if moved {
@@ -10779,6 +10860,8 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
                             }
                         }
                         menus::Act::LockAtBoot => cz::security::toggle_lock_at_boot(),
+                        menus::Act::ShowClock => flipper_ui::clock::toggle(),
+                        menus::Act::AutoTime => run_job!(cz::datetime::toggle_automatic()),
                         menus::Act::Vault(row) => cz::vault::toggle(row),
                         menus::Act::CapUart => {
                             if let Some(next) = flipper_ui::leds::cz::toggle_cap_uart() {
@@ -10942,6 +11025,9 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
                         if power.is_none() {
                             power = Some(flipper_ui::system::power(false));
                         }
+                    } else if slot == Some(4) && d.act == DialogAct::AutoTimeOff {
+                        run_job!(cz::datetime::set_automatic(false));
+                        edit_time!();
                     } else if slot == Some(4) && d.act == DialogAct::EnableUsbGadget {
                         let _ = flipper_ui::leds::cz::enable_usb_gadget_net();
                         if screen.get_screen() == Screen::Menu {
@@ -11292,6 +11378,12 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
                                 }
                             }
                             menu_again!();
+                        }
+                        KbFor::DateTime => {
+                            menu_again!();
+                            if let Some(job) = value.and_then(|text| cz::datetime::set(&text)) {
+                                run_job!(job);
+                            }
                         }
                         KbFor::SessionName => {
                             if let (Some(slug), Some(detail::Live::Session(sess))) =
@@ -12154,6 +12246,19 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
                             screen.set_screen(Screen::TextInput);
                             press.cancel();
                         }
+                        menus::Act::SetTime if cz::datetime::is_automatic() => {
+                            dialog = Some(Dialog {
+                                lines: vec![
+                                    "Automatic Time is on.".into(),
+                                    "Turn it off to set the".into(),
+                                    "date and time yourself.".into(),
+                                ],
+                                left: "Cancel",
+                                right: "Turn Off",
+                                act: DialogAct::AutoTimeOff,
+                            });
+                        }
+                        menus::Act::SetTime => edit_time!(),
                         menus::Act::ChangePassword | menus::Act::GeneratePassword
                         | menus::Act::ChangeVncPassword | menus::Act::GenerateVncPassword | menus::Act::ShowVncPassword
                         | menus::Act::RotateHostKeys | menus::Act::Harden | menus::Act::UndoHarden
@@ -12464,6 +12569,10 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
                         | menus::Act::VncEncryption
                         | menus::Act::AutoLock
                         | menus::Act::LockAtBoot
+                        | menus::Act::ShowClock
+                        | menus::Act::TimeZone
+                        | menus::Act::TimeFormat
+                        | menus::Act::AutoTime
                         | menus::Act::Audio
                         | menus::Act::Rail(_)
                         | menus::Act::UsbGadget

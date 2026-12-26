@@ -93,6 +93,10 @@ pub fn row_status(stat: &Stat) -> Option<String> {
         Stat::Ethernet if on() => Some("Connected (USB)".into()),
         Stat::TextEditor if on() => Some("vim".into()),
         Stat::KbdLayout if on() => Some("< US >".into()),
+        Stat::TimeZone if on() => Some("UTC".into()),
+        Stat::TimeFormat if on() => Some("< 24h >".into()),
+        Stat::AutoTime if on() => Some("< ON >".into()),
+        Stat::Date if on() => Some("2026-12-26".into()),
         Stat::Package(i) if on() => Some(if matches!(i, 0 | 1 | 2 | 4) {
             "Installed".into()
         } else {

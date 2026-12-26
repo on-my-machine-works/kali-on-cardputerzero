@@ -69,6 +69,7 @@ pub enum Kind {
     },
     Pin,
     SessionName,
+    DateTime,
     Text,
 }
 
@@ -124,6 +125,7 @@ impl Kind {
             Self::Ip(field, v) => field.warning(v, text),
             Self::Pin => super::kvm_pin::warning(text),
             Self::SessionName => super::session::session_name_warning(text),
+            Self::DateTime => super::datetime::warning(text),
             Self::Password { .. } => wifi::passphrase_warning(text),
             Self::Admin { .. } if text.is_empty() => "Enter a password.",
             Self::Admin { .. } if text.len() > flipper_ui::admin::MAX_PASSWORD => {
@@ -273,6 +275,9 @@ impl Kind {
                     "Letters, digits, -, _, . (no / or ..).".into()
                 };
                 (Screen::Detail, "Start", "ops-YYYYMMDD-HHMM", hint)
+            }
+            Self::DateTime => {
+                (Screen::Menu, "Set", "YYYY-MM-DD HH:MM", "Local time, from 00:00 to 23:59.".into())
             }
             Self::Text => {
                 (Screen::Idle, "Done", "Type here", "Use Left and Right to move the cursor.".into())

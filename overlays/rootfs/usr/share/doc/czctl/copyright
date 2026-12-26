@@ -21,7 +21,8 @@ Source repository: https://github.com/on-my-machine-works/kali-on-cardputerzero
   - Flipper One flipctl UI & app icons (https://github.com/flipperdevices/flipctl): MIT License (Copyright Flipper Devices Inc.)
   - Flipper One MCU icons auto_off.png and power_button.png (https://github.com/flipperdevices/flipperone-mcu-firmware): CC-BY-SA-4.0 (Copyright 2024-2026 Flipper FZCO; see /usr/share/doc/czctl/LICENSE-CC-BY-SA-4.0.txt)
   - Flipper Zero icons key.png, ssh_key.png, undo.png, and update.png (https://github.com/flipperdevices/flipperzero-firmware): GPL-3.0-only (Copyright Flipper Devices Inc.; see /usr/share/common-licenses/GPL-3)
-  - Pixelarticons tunnel, QR, uplink, and package icons mesh_grid.png, pivot_branch.png, portal_login.png, proxy_box.png, qr_code.png, sliders.png, tor_privacy.png, tunnel_link.png, and uplink.png (https://github.com/halfmage/pixelarticons): MIT License (Copyright 2019 Gerrit Halfmann)
+  - Flipper Zero icon clock.png (https://github.com/flipperdevices/flipperzero-good-faps): GPL-3.0-only (Copyright Flipper Devices Inc.; see /usr/share/common-licenses/GPL-3)
+  - Pixelarticons date, tunnel, QR, uplink, and package icons date_time.png, earth.png, mesh_grid.png, pencil.png, pivot_branch.png, portal_login.png, proxy_box.png, qr_code.png, sliders.png, time_sync.png, tor_privacy.png, tunnel_link.png, and uplink.png (https://github.com/halfmage/pixelarticons): MIT License (Copyright 2019 Gerrit Halfmann)
 - Web KVM browser clients (/usr/share/czctl/assets/remote/):
   - noVNC 1.6.0 core (https://github.com/novnc/noVNC): MPL-2.0 (see /usr/share/czctl/assets/remote/novnc-1.6.0/LICENSE.txt and /usr/share/common-licenses/MPL-2.0) and bundled pako: MIT License (Copyright 2014-2016 Vitaly Puzrin; see novnc-1.6.0/vendor/pako/LICENSE)
   - @xterm/xterm 5.5.0 and @xterm/addon-fit 0.10.0 (https://github.com/xtermjs/xterm.js): MIT License (see /usr/share/czctl/assets/remote/xterm/LICENSE-xterm and LICENSE-addon-fit)

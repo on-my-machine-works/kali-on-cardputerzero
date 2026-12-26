@@ -2,7 +2,7 @@
 
 [Kali Cyberdeck Edition](../README.md) / Docs
 
-> The code and docs on `main` may include unreleased features. On your CardputerZero, check **Settings → System Info → About** (or **Settings → System Info → System info → Cyberdeck**) for your version. To read its docs, open the `main` dropdown on [GitHub](https://github.com/on-my-machine-works/kali-on-cardputerzero), choose **Tags**, and select your version.
+> The code and docs on `main` may include unreleased features. On your CardputerZero, check **Settings → System → About** (or **Settings → System → System info → Cyberdeck**) for your version. Up to v0.14, `System` has the name `System Info`. To read its docs, open the `main` dropdown on [GitHub](https://github.com/on-my-machine-works/kali-on-cardputerzero), choose **Tags**, and select your version.
 
 These pages explain how to install, use, and build Kali Linux Cyberdeck Edition for the M5Stack CardputerZero. The [project README](../README.md) gives the overview, screenshots, and [who it is for](../README.md#who-it-is-for).
 

@@ -780,7 +780,7 @@ pub fn format_method(method: &str) -> String {
 
 // ── System info ─────────────────────────────────────────────────────────────
 
-/// What Settings > System Info > System info shows: what the machine is, what it
+/// What Settings > System > System info shows: what the machine is, what it
 /// runs, its storage, its radios and their addresses, and how long it has been up.
 ///
 /// All of it from files and two ioctls a user may make, with no tool run: it is read
