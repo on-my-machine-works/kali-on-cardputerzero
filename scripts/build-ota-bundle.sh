@@ -768,6 +768,15 @@ if [[ -x /usr/bin/cz-desktop-ctl ]]; then
 fi
 modprobe uinput 2>/dev/null || true
 
+# The update has already written our camera files over those of a newer version.
+restore_newer_camera() {
+    local cur="$1" want="$2" root="${CZ_OTA_ROOT:-/}"
+    dpkg --compare-versions "$cur" gt "$want" || return 1
+    tar -xzf "$ROLLBACK_TAR" -C "$root" --wildcards '*usr/lib/cz-kali/camera_app.real' 2>/dev/null || return 1
+    tar -xzf "$ROLLBACK_TAR" -C "$root" --wildcards \
+        '*usr/share/CameraApp/*' '*usr/share/camera_app/*' '*usr/share/APPLaunch/*/camera*' 2>/dev/null || true
+}
+
 # Sync dpkg metadata for isolated /opt/rpi-libcamera provider & M5 CameraApp upgrade
 if [[ -f /usr/share/czctl/ota-tools/cz-rpi-libcamera.deb ]]; then
     want_shim_ver="$(dpkg-deb -f /usr/share/czctl/ota-tools/cz-rpi-libcamera.deb Version 2>/dev/null || true)"
@@ -782,7 +791,7 @@ if [[ -f /usr/share/czctl/ota-tools/camera-app.deb ]]; then
     fi
     want_cam_ver="$(dpkg-deb -f /usr/share/czctl/ota-tools/camera-app.deb Version 2>/dev/null || true)"
     cur_cam_ver="$(dpkg-query -W -f='${Version}' camera 2>/dev/null || true)"
-    if [[ -n "$want_cam_ver" && "$cur_cam_ver" != "$want_cam_ver" ]]; then
+    if [[ -n "$want_cam_ver" && "$cur_cam_ver" != "$want_cam_ver" ]] && ! restore_newer_camera "$cur_cam_ver" "$want_cam_ver"; then
         DEBIAN_FRONTEND=noninteractive dpkg -i --force-overwrite /usr/share/czctl/ota-tools/camera-app.deb >/dev/null 2>&1 || true
     fi
     if ! head -c 2 /usr/bin/camera_app 2>/dev/null | grep -q '^#!'; then

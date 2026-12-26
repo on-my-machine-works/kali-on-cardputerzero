@@ -318,6 +318,31 @@ class DirtyConfigCycleTests(unittest.TestCase):
                 self.assertEqual((self.root / WIFI).exists(), kept)
                 self.roll_back()
 
+    def test_a_newer_camera_app_stays(self):
+        app = {
+            "usr/lib/cz-kali/camera_app.real": b"app 1.0.4",
+            "usr/share/CameraApp/assets/audio/click.wav": b"click 1.0.4",
+            "usr/share/APPLaunch/applications/camera_app.desktop": b"card 1.0.4",
+        }
+        ours = {**app, "usr/bin/camera_app": b"#!/bin/sh\n# our wrapper\n"}
+        newer = {rel: data.replace(b"1.0.4", b"1.0.5") for rel, data in app.items()}
+        self.new.update(ours)
+        put_back = functions(BUILD_OTA, "restore_newer_camera") + one_line(BUILD_OTA, "ROLLBACK_TAR=")
+        update = {"v0.13": self.update_from_v013, "new": lambda: self.update_from_new({**self.new, "usr/bin/x": b"x"})}
+        for updater, run in update.items():
+            with self.subTest(updater):
+                for rel, data in newer.items():
+                    self.write(rel, data)
+                run()
+                self.assertEqual({rel: (self.root / rel).read_bytes() for rel in app}, app)
+                for installed in ("1.0.4-m5stack1", "1.0.3-m5stack1", ""):
+                    self.bash(put_back + f"if restore_newer_camera '{installed}' 1.0.4-m5stack1; then exit 9; fi")
+                self.assertEqual((self.root / "usr/lib/cz-kali/camera_app.real").read_bytes(), b"app 1.0.4")
+                self.bash(put_back + "restore_newer_camera 1.0.5-m5stack1 1.0.4-m5stack1")
+                self.assertEqual({rel: (self.root / rel).read_bytes() for rel in ours}, {**ours, **newer})
+        (self.state / "rollback/prev.tar.gz").unlink()
+        self.bash(put_back + "if restore_newer_camera 1.0.5-m5stack1 1.0.4-m5stack1; then exit 9; fi")
+
     def test_a_masked_shell_stays_masked(self):
         unit = self.root / f"{SYSTEMD}/czctl.service"
         unit.unlink()

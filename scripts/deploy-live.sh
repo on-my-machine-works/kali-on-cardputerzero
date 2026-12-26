@@ -1153,7 +1153,8 @@ if [[ -d camera-debs/runtime ]]; then
         fi
         dpkg-divert --local --rename --divert /usr/lib/cz-kali/camera_app.real --add /usr/bin/camera_app
     fi
-    if [[ -f camera-debs/camera-app.deb ]]; then
+    if [[ -f camera-debs/camera-app.deb ]] &&
+        dpkg --compare-versions "\$(dpkg-query -W -f='\${Version}' camera 2>/dev/null)" le "\$(dpkg-deb -f camera-debs/camera-app.deb Version)"; then
         DEBIAN_FRONTEND=noninteractive dpkg -i --force-overwrite camera-debs/camera-app.deb >/dev/null
     fi
     install -m 755 camera-debs/camera_app.wrapper /usr/bin/camera_app
