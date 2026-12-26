@@ -1097,7 +1097,8 @@ install -m 440 etc/sudoers.d/czctl-helpers /etc/sudoers.d/czctl-helpers
 if [[ -f camera-debs/applaunch.deb ]]; then
     want_lver="\$(dpkg-deb -f camera-debs/applaunch.deb Version 2>/dev/null || true)"
     cur_lver="\$(dpkg-query -W -f='\${Version}' applaunch 2>/dev/null || true)"
-    if (( need_applaunch_reinstall )) || [[ -z "\$cur_lver" || "\$cur_lver" != "\$want_lver" ]] || [[ ! -f /usr/share/APPLaunch/applications/zclaw.desktop ]]; then
+    if dpkg --compare-versions "\$cur_lver" lt "\$want_lver" || { [[ "\$cur_lver" == "\$want_lver" ]] &&
+        { (( need_applaunch_reinstall )) || [[ ! -f /usr/share/APPLaunch/applications/zclaw.desktop ]]; }; }; then
         echo "[*] Installing stock M5 APPLaunch (\${want_lver}) ..."
         DEBIAN_FRONTEND=noninteractive dpkg -i --force-overwrite camera-debs/applaunch.deb >/dev/null || \
             DEBIAN_FRONTEND=noninteractive apt-get install -f -y --no-install-recommends >/dev/null || true
