@@ -843,8 +843,12 @@ mod tests {
             assert!(wait(&mut watch));
             assert_eq!(watch.badge, pair("", ""));
             std::fs::remove_dir_all(&run).unwrap();
-            wait(&mut watch);
-            assert!(watch.dir_wd < 0 && watch.parent_wd >= 0);
+            // The watch ends when the last handle on the folder closes, and a child that
+            // another test starts can hold a copy of one until its `exec`.
+            while watch.dir_wd >= 0 {
+                wait(&mut watch);
+            }
+            assert!(watch.parent_wd >= 0);
         }
     }
 
