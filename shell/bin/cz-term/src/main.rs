@@ -1537,7 +1537,8 @@ fn run(args: Args, prefs: Prefs, sys_theme: Theme) -> i32 {
         let parked: Vec<_> = app.ptys().skip(parked_base).map(|pty| pty.pid).collect();
         let in_base = fds.len();
         fds.extend(app.inputs.poll_fds());
-        let wait = app.repeat.wait_ms(sys::monotonic(), 40);
+        let now = sys::monotonic();
+        let wait = app.esc.wait_ms(now, app.repeat.wait_ms(now, 40));
         // SAFETY: fds is a valid array of pollfd for the duration of the call.
         let prc = unsafe { libc::poll(fds.as_mut_ptr(), fds.len() as libc::nfds_t, wait) };
 

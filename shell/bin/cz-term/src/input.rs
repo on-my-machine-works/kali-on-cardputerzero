@@ -712,8 +712,12 @@ impl<F: PartialEq> KeyRepeat<F> {
     }
 
     pub fn wait_ms(&self, now: f64, max: i32) -> i32 {
-        ((self.next - now) * 1000.0).ceil().clamp(0.0, f64::from(max)) as i32
+        ms_until(self.next, now, max)
     }
+}
+
+fn ms_until(at: f64, now: f64, max: i32) -> i32 {
+    ((at - now) * 1000.0).ceil().clamp(0.0, f64::from(max)) as i32
 }
 
 /// A tap of Esc is the program's and a hold is the terminal's, so the program gets Esc
@@ -742,6 +746,10 @@ impl EscKey {
 
     pub fn cancel(&mut self) {
         *self = EscKey::default();
+    }
+
+    pub fn wait_ms(&self, now: f64, max: i32) -> i32 {
+        ms_until(self.held_at.unwrap_or(f64::INFINITY), now, max)
     }
 
     /// True once per press.
@@ -1040,7 +1048,9 @@ mod tests {
 
         e.press(30.0, 1.0);
         e.set_tap(vec![27]);
+        assert_eq!([30.0, 30.75, 31.5].map(|now| e.wait_ms(now, 400)), [400, 250, 0]);
         assert!(!e.held(30.9) && e.held(31.1) && !e.held(31.2));
+        assert_eq!(e.wait_ms(31.2, 40), 40);
         assert!(e.tapped().is_empty());
     }
 

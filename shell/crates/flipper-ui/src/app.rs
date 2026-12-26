@@ -1007,16 +1007,23 @@ fn missing_apt(packages: &[String]) -> Vec<String> {
 /// signalled here.
 ///
 /// TERM first, because a program that has a chance to exit tidily takes its
-/// temporary files with it, then KILL for whatever ignored it.
+/// temporary files with it, then KILL for whatever ignored it. Returns at once when
+/// nothing is left in the group, as after an app that quit by itself.
 pub fn stop_group(pid: u32) {
-    let group = -(pid as i32);
-    unsafe {
-        libc::kill(group, libc::SIGTERM);
+    let signal = |sig| {
+        // SAFETY: kill takes no pointers.
+        let sent = unsafe { libc::kill(-(pid as i32), sig) } == 0;
+        sent || std::io::Error::last_os_error().raw_os_error() != Some(libc::ESRCH)
+    };
+    let mut left = signal(libc::SIGTERM);
+    for _ in 0..20 {
+        if !left {
+            return;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+        left = signal(0);
     }
-    std::thread::sleep(std::time::Duration::from_millis(200));
-    unsafe {
-        libc::kill(group, libc::SIGKILL);
-    }
+    signal(libc::SIGKILL);
 }
 
 /// The parents of `pid`, nearest first, up to init.
@@ -1122,6 +1129,22 @@ mod tests {
             bundle,
             ..Default::default()
         }
+    }
+
+    #[test]
+    fn stopping_a_group_waits_only_for_what_is_left_in_it() {
+        use std::os::unix::process::CommandExt;
+        let run = |script: &str| {
+            let mut sh = std::process::Command::new("sh");
+            let mut child = sh.args(["-c", script]).process_group(0).spawn().unwrap();
+            child.wait().unwrap();
+            let began = std::time::Instant::now();
+            stop_group(child.id());
+            began.elapsed().as_millis()
+        };
+        assert!(run("exit 0") < 100);
+        let waited = run("trap '' TERM; sleep 30 & exit 0");
+        assert!(waited >= 200, "a process that ignores TERM gets its time: {waited} ms");
     }
 
     #[test]

@@ -430,7 +430,12 @@ fn watch(
             let rem_held = false;
             if phys_held || rem_held {
                 eprintln!("fb-app         ESC held, terminating {label}");
-                flipper_ui::app::stop_group(child.id());
+                // SAFETY: a signal to the group our own child leads.
+                unsafe { libc::kill(-(child.id() as i32), libc::SIGTERM) };
+                let until = Instant::now() + Duration::from_millis(200);
+                while matches!(child.try_wait(), Ok(None)) && Instant::now() < until {
+                    std::thread::sleep(Duration::from_millis(10));
+                }
                 let _ = child.kill();
                 let _ = child.wait();
                 break;
@@ -540,8 +545,11 @@ fn watch(
     }
     flipper_ui::app::stop_group(child.id());
     if m5_ui {
-        let ui_mode = flipper_ui::xdg::cz_bin_str("cz-ui-mode");
-        let _ = Command::new("sudo").args(["-n", &ui_mode, "sanitize"]).status();
+        // It takes most of a second, so the panel does not wait for it.
+        std::thread::spawn(|| {
+            let ui_mode = flipper_ui::xdg::cz_bin_str("cz-ui-mode");
+            let _ = Command::new("sudo").args(["-n", &ui_mode, "sanitize"]).status();
+        });
     }
     if let Some(ui) = uinput.as_mut() {
         ui.release_all();
