@@ -18,6 +18,7 @@ import { PanelFonts } from "fonts.slint";
 export { PanelFonts }
 
 import { FlipperTheme } from "@theme";
+import { SelectorFrame } from "frame.slint";
 
 // What the bar shows, for a caller with no properties to set.
 //
@@ -148,23 +149,23 @@ export component StatusBar inherits Rectangle {
         font-size: 16px;
     }
 
-    if root.show_tunnel: Rectangle {
+    if root.show_tunnel: SelectorFrame {
         x: root.tun_x;
         y: 1px;
-        width: (tun_ref.width - 1px) + 6px;
-        height: FlipperTheme.status_bar_h - 2px;
-        border-radius: FlipperTheme.small;
-        background: root.tun_bg;
-        border-width: root.tunnel_tone == 3 ? 0px : 1px;
-        border-color: root.tun_fg;
-
-        Text {
-            x: 3px;
-            y: 0px;
-            text: root.tunnel_badge;
-            font-size: 16px;
-            color: root.tun_fg;
-        }
+        frame_w: (tun_ref.width - 1px) + 6px;
+        frame_h: FlipperTheme.status_bar_h - 2px;
+        radius: FlipperTheme.small;
+        shadow: false;
+        filled: true;
+        fill_color: root.tun_bg;
+        stroke_color: root.tunnel_tone == 3 ? root.tun_bg : root.tun_fg;
+    }
+    if root.show_tunnel: Text {
+        x: root.tun_x + 3px;
+        y: 1px;
+        text: root.tunnel_badge;
+        font-size: 16px;
+        color: root.tun_fg;
     }
 
     // Right cluster: percentage, then the battery glyph 2px from the edge.

@@ -33,7 +33,8 @@ export component SelectorFrame {
     in property <color> fill_color: FlipperTheme.sel_bg;
     in property <color> stroke_color: FlipperTheme.sel_edge;
     // Corner radius in pixels. The selector's 3 is the default; a popup passes
-    // FlipperTheme.box. Only 0, 3 and 4 are design values.
+    // FlipperTheme.box, and a badge passes FlipperTheme.small, which cuts one pixel.
+    // Only 0, 3 and 4 are design values of the prototype.
     in property <length> radius: FlipperTheme.menu;
     // Which corners the radius applies to, as ResponsiveFrame's `corners` does.
     // A modal body squares its top-left so it tucks flush against the tab above

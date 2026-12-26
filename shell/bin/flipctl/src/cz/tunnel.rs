@@ -1150,4 +1150,41 @@ mod tests {
         std::env::remove_var("CZ_TUNNEL_RUN_DIR");
         let _ = std::fs::remove_dir_all(&td);
     }
+
+    #[test]
+    fn the_status_badge_is_drawn_from_whole_pixels() {
+        use flipper_ui::slint_render::{render_frame, FlipperSlintPlatform};
+        use slint::ComponentHandle;
+
+        let window = FlipperSlintPlatform::install();
+        let screen = super::super::menus::build();
+        screen.show().unwrap();
+        for theme in flipper_ui::theme_choice::ThemeChoice::ALL {
+            flipper_ui::apply_slint_palette!(
+                screen.global::<flipper_ui::ui::FlipperTheme>(),
+                theme.palette()
+            );
+            for tone in 1..=3 {
+                let bar = screen.global::<flipper_ui::ui::PanelStatus>();
+                bar.set_tunnel_badge("WG".into());
+                bar.set_tunnel_tone(tone);
+                window.request_redraw();
+                slint::platform::update_timers_and_animations();
+                let frame = render_frame(&window).unwrap();
+                let at = |x: usize, y: usize| frame[y * usize::from(flipper_ui::PANEL_W) + x];
+                let (ground, edge) = (at(0, 0), at(2, 6));
+                assert_ne!(ground, edge);
+                assert_eq!(
+                    [at(2, 1), at(3, 1), at(2, 2)],
+                    [ground, edge, edge],
+                    "{theme:?} {tone}"
+                );
+                let seen: std::collections::BTreeSet<_> = (0..12)
+                    .flat_map(|y| (0..30).map(move |x| (x, y)))
+                    .map(|(x, y)| at(x, y))
+                    .collect();
+                assert!(seen.len() <= 3, "{theme:?} {tone}: smoothed edges, {seen:x?}");
+            }
+        }
+    }
 }
