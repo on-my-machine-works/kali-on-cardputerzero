@@ -86,7 +86,10 @@ impl<P: Panel> Backlight<P> {
             return;
         }
         self.asleep = false;
-        let _ = self.panel.wake();
+        // A lock that was asked for turns the light off again.
+        if !super::lock::asked() {
+            let _ = self.panel.wake();
+        }
     }
 
     /// Count this as use, and light the panel only if it is dark. True when it was.
@@ -266,6 +269,20 @@ mod tests {
         bl.hold_dark(false);
         bl.wake(t);
         assert!(!bl.asleep());
+    }
+
+    #[test]
+    fn a_dark_panel_does_not_flash_on_the_way_to_a_lock() {
+        let t = Instant::now();
+        let mut bl = lit(30, t);
+        bl.sleep();
+        super::super::lock::ask();
+        bl.wake(t);
+        assert_eq!(bl.panel.wakes, 0);
+        assert!(!bl.asleep(), "the lock turns off a light that is still on");
+        super::super::lock::take_asked();
+        bl.wake(t);
+        assert_eq!(bl.panel.wakes, 1);
     }
 
     #[test]

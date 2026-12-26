@@ -339,6 +339,7 @@ fn watch(
     uinput: &mut Option<flipper_ui::uinput::UinputInjector>,
     #[cfg(feature = "remote")] web: &mut Option<flipper_ui::remote::RemoteView>,
 ) -> Result<Ran, String> {
+    use super::backlight::{Backlight, Lcd};
     use std::io::{Read, Seek, SeekFrom, Write};
     use std::os::fd::AsRawFd;
     use std::process::Command;
@@ -367,6 +368,10 @@ fn watch(
     #[cfg(feature = "remote")]
     let mut remote_esc_since: Option<Instant> = None;
     let esc_limit = super::esc_hold::limit();
+    // For a terminal. `cz-term` lights a dark panel itself, as it has to keep the key that
+    // did it from the program, so a key only starts this again.
+    let lit = || Backlight::new(Lcd, Instant::now());
+    let mut light = lit();
     #[cfg(feature = "remote")]
     let mut remote_alt = false;
     // Alt+Tab in a terminal: hide it and open the switcher.
@@ -444,8 +449,19 @@ fn watch(
             hide |= inp.take_alt_tab();
             if inp.take_key_activity() {
                 super::lock::note_local_input(Instant::now());
+                light = lit();
             }
             inp.clear_queues();
+        }
+        if is_term {
+            if let Some(secs) = light.idle_due(Instant::now(), false, false) {
+                light.sleep();
+                eprintln!("display        LCD idle timeout ({secs}s) -> backlight off");
+                #[cfg(feature = "remote")]
+                if let Some(view) = web.as_ref() {
+                    view.set_dark(true);
+                }
+            }
         }
         // A terminal left alone goes behind the switcher, as Alt+Tab puts it, for the
         // shell to lock. Other apps cannot be put away, so they lock when they end.
@@ -466,6 +482,7 @@ fn watch(
                 if ev.key == flipper_ui::FlipperKey::Back {
                     remote_esc_since = ev.down.then(Instant::now);
                 }
+                light = lit();
                 if let Some(ui) = uinput.as_mut() {
                     ui.send_flipper_key(ev.key, ev.down);
                 }
@@ -474,6 +491,7 @@ fn watch(
                 if raw.evdev == flipper_ui::key::code::KEY_ESC {
                     remote_esc_since = raw.down.then(Instant::now);
                 }
+                light = lit();
                 // KEY_LEFTALT and KEY_RIGHTALT.
                 if matches!(raw.evdev, 56 | 100) {
                     remote_alt = raw.down;

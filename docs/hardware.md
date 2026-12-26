@@ -136,7 +136,7 @@ The battery is rated at 1,750 mAh. These numbers come from the battery gauge (`b
 **Test settings**
 
 - `LCD Backlight`: 60%.
-- `LCD Timeout`: 120 s. The backlight turns off after 2 minutes with no key press.
+- `LCD Timeout`: 120 s. The backlight turns off after 2 minutes with no key press, also in the terminal. The key that turns it on again does nothing else.
 - Wi-Fi Power Saving was on. It now defaults to off.
 - CPU: `ondemand` governor, 600 to 1000 MHz. The CPU stays at 600 MHz when idle.
 - Kali Desktop and VNC: off.

@@ -118,6 +118,10 @@ pub fn ask() {
     ASKED.with(|c| c.set(true));
 }
 
+pub fn asked() -> bool {
+    ASKED.with(|c| c.get())
+}
+
 pub fn take_asked() -> bool {
     ASKED.with(|c| c.replace(false))
 }
