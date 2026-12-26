@@ -45,6 +45,7 @@ With a tunneled uplink, the badge shows `GW`, and the kill-switch blocks traffic
 - **The hotspot is WPA2 on 2.4 GHz, channel 6.** The first time that it starts, the device makes a name (`CZ-` and four characters) and a random 12-character password. They stay in `/etc/default/cz-share`, which only root can read. To use a different channel, set `SHARE_CHANNEL` in that file.
 - **Addresses:** devices on the shared side get addresses in `10.42.0.0/24`. The device is `10.42.0.1`.
 - **Sharing never starts by itself.** It stops when the device restarts or shuts down. Turn it on again from the menu.
+- **A tunneled `Uplink` stays after a restart if its profile is on the disk.** Profiles in RAM are gone after a restart, and `Uplink` goes back to `Direct`. To keep a profile, set `Profile Storage` to `Save to disk` before you [import it](tunnel.md#control-tunnel--vpn-on-the-screen).
 - **Speed:** the onboard Wi-Fi is 2.4 GHz with one antenna, and the Ethernet port is 100 Mb/s on USB 2.0. Sharing is good for web pages, messages, SSH and updates, but large downloads are slow.
 - **Battery:** the hotspot keeps the Wi-Fi radio busy, so the battery lasts less time than the [estimates in the README](../README.md#boot-time-memory-disk-and-battery-life).
 

@@ -1459,6 +1459,30 @@ class CzTunnelTests(unittest.TestCase):
         self.assertTrue(os.path.islink(fake_resolv))
         self.assertEqual(os.readlink(fake_resolv), "stub-resolv.conf")
 
+    def test_only_an_uplink_with_a_profile_on_the_card_is_kept_for_the_next_start(self) -> None:
+        for name, storage in (("card-wg", "persistent"), ("ram-wg", "ephemeral")):
+            r = self.run_cli("import", "--from", "stdin", "--name", name, "--storage", storage,
+                             stdin_text=self._sample_wg_conf())
+            self.assertEqual(r.returncode, 0, r.stderr)
+        run = self.base / "run-cz-share"
+        env = self.env({"CZ_SHARE_SANDBOX": "1", "CZ_SHARE_RUN_DIR": str(run),
+                        "CZ_SHARE_CONF_FILE": str(self.base / "cz-share.conf")})
+        kept = self.etc_dir / "share-uplink"
+
+        def choose(uplink: str) -> str | None:
+            subprocess.run(["bash", str(REPO_ROOT / "scripts" / "cz-share"), "set-uplink", uplink],
+                           env=env, check=True, capture_output=True)
+            self.assertEqual((run / "uplink").read_text(encoding="utf-8"), f"{uplink}\n")
+            return kept.read_text(encoding="utf-8") if kept.exists() else None
+
+        self.assertEqual(choose("card-wg"), "card-wg\n")
+        self.assertEqual(kept.stat().st_mode & 0o777, 0o644)
+        self.assertIsNone(choose("ram-wg"))
+        self.assertEqual(choose("card-wg"), "card-wg\n")
+        self.assertIsNone(choose("direct"))
+        rules = (REPO_ROOT / "overlays/rootfs/etc/tmpfiles.d/cz-tunnel.conf").read_text(encoding="utf-8")
+        self.assertIn("\nC /run/cz-share/uplink 0644 root root - /etc/cz-tunnel/share-uplink\n", rules)
+
     def test_travel_router_and_cz_share_fail_closed_both_directions(self) -> None:
         share_run = self.base / "run-cz-share"
         share_conf = self.base / "cz-share.conf"

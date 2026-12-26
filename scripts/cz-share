@@ -12,9 +12,10 @@
 #   sudo cz-share new-psk       # New random hotspot password
 #
 # Sharing is never saved. The NetworkManager profile lives in memory and the state in
-# /run/cz-share, so the device always starts with sharing off. The lan mode runs a DHCP
-# server on the Ethernet port: it refuses to start when another DHCP server answers there,
-# and it stops if one answers later or the cable is unplugged.
+# /run/cz-share, so the device always starts with sharing off. Only the choice of a
+# tunneled uplink is kept, so that sharing does not go around the tunnel after a restart.
+# The lan mode runs a DHCP server on the Ethernet port: it refuses to start when another
+# DHCP server answers there, and it stops if one answers later or the cable is unplugged.
 #
 # Devices on the shared side get addresses (DHCP), names (DNS) and ping from the device,
 # and nothing else: SSH, the Web KVM and other services stay closed to them unless
@@ -27,6 +28,8 @@ RUN_DIR="${CZ_SHARE_RUN_DIR:-/run/cz-share}"
 STATE_FILE="$RUN_DIR/state"
 CLIENTS_FILE="$RUN_DIR/clients"
 UPLINK_FILE="$RUN_DIR/uplink"
+# /etc/tmpfiles.d/cz-tunnel.conf copies it to UPLINK_FILE at boot.
+KEPT_UPLINK_FILE="${CZ_TUNNEL_ETC_DIR:-/etc/cz-tunnel}/share-uplink"
 CZ_TUNNEL_BIN="${CZ_TUNNEL_BIN:-/usr/bin/cz-tunnel}"
 CZ_TUNNEL_STATE_FILE="${CZ_TUNNEL_STATE_FILE:-${CZ_TUNNEL_RUN_DIR:-/run/cz-tunnel}/state.json}"
 CON="cz-share"
@@ -98,6 +101,21 @@ uplink_set() {
     printf '%s\n' "$val" > "$tmp"
     chmod 644 "$tmp"
     mv -f "$tmp" "$UPLINK_FILE"
+    keep_uplink "$val" || echo "cz-share: could not save the uplink for the next start" >&2
+}
+
+# A profile in RAM is gone after a restart, so its name does not go to the card.
+keep_uplink() {
+    local dir="${KEPT_UPLINK_FILE%/*}" ext
+    for ext in json conf yaml yml; do
+        if [[ "$1" != direct && -f "$dir/profiles/$1.$ext" ]]; then
+            printf '%s\n' "$1" > "$KEPT_UPLINK_FILE.new" &&
+                chmod 644 "$KEPT_UPLINK_FILE.new" &&
+                mv -f "$KEPT_UPLINK_FILE.new" "$KEPT_UPLINK_FILE"
+            return
+        fi
+    done
+    rm -f "$KEPT_UPLINK_FILE"
 }
 
 tunnel_travel_router_active() {
