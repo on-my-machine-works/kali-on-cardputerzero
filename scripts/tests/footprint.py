@@ -7,7 +7,8 @@ directories and need no root access.
     CZ_TEST_TUNNEL_FOOTPRINT=1 CZ_TEST_VAULT_FOOTPRINT=1 CZ_TEST_CAMERA_FOOTPRINT=1 CZ_TEST_SYS_FOOTPRINT=1 \
         python3 scripts/tests/footprint.py
 
-Without the variables, only the fast tests of these checks run.
+Without the variables, only the fast tests of these checks run. A check that has no build
+or cache to compare prints what is missing, and is skipped.
 
 Setup, with the same ARM64 build environment for both commits:
 
@@ -16,7 +17,8 @@ Setup, with the same ARM64 build environment for both commits:
 1. Run each commit's own scripts/build-cz-shell.sh with PREBUILT_SHELL_DIR set to
    the absolute path of work/baseline-<short-sha>-prebuilt-shell in this checkout.
    Use the seven characters in REVISIONS. All checks except the tunnel one also
-   accept work/prebuilt-shell when the build fingerprint matches.
+   accept work/prebuilt-shell when the build fingerprint matches. When a build is
+   missing, the check prints the command.
 2. Put the added ARM64 packages in work/footprint/ with their archive filenames.
    work/tunnel-base-debs/ and cache/desktop-ota/ also work. The dependency list and
    each SHA-256 must match the APT records. If the vault packages are newer than the
@@ -85,6 +87,12 @@ def output(*args):
 def require(condition, message):
     if not condition:
         raise AssertionError(message)
+
+
+def skip(feature, missing):
+    message = f"The {feature} size check needs files that are not in Git:\n" + "".join(f"  - {m}\n" for m in missing)
+    print(message + "See Setup in scripts/tests/footprint.py.")
+    raise unittest.SkipTest(message)
 
 
 def package_seeds(script):
@@ -181,7 +189,8 @@ def incremental_debs(feature, scripts):
         filename = Path(meta["Filename"]).name
         locations = [FIXTURES, WORK / "tunnel-base-debs", CACHE / "desktop-ota"]
         deb = next((d / filename for d in locations if (d / filename).is_file()), None)
-        require(deb, f"Missing {filename} in {locations}")
+        if not deb:
+            skip(feature, [f"{filename}, in {FIXTURES}"])
         require(hashlib.sha256(deb.read_bytes()).hexdigest() == meta["SHA256"], f"SHA256 mismatch for {deb}")
         require(output("dpkg-deb", "-f", deb, "Package") == name, f"Wrong package in {deb}")
         require(output("dpkg-deb", "-f", deb, "Architecture") in ("arm64", "all"), f"Wrong architecture in {deb}")
@@ -219,16 +228,23 @@ def snapshot(rev, directory):
 
 
 def prebuilt(src):
+    """The ARM64 build of a commit, or None if there is none."""
     tree = WORK / f"baseline-{src.name}-prebuilt-shell"
+    latest = WORK / "prebuilt-shell"
     inputs = src / "scripts/cz-shell-inputs.sh"
     if inputs.exists():
+        wanted = output(inputs)
+
+        def matches(build):
+            stamp = build / ".inputs.sha256"
+            return stamp.exists() and stamp.read_text().strip() == wanted
+
         if not tree.exists():
-            tree = WORK / "prebuilt-shell"
-        stamp = tree / ".inputs.sha256"
-        require(stamp.exists() and stamp.read_text().strip() == output(inputs),
-                f"Missing or stale shell build for {src.name} in {tree}")
-    require(tree.is_dir(), f"Missing ARM64 binaries for {src.name} in {tree}")
-    if not inputs.exists():
+            return latest if matches(latest) else None
+        require(matches(tree), f"Stale shell build for {src.name} in {tree}")
+    elif not tree.exists():
+        return None
+    else:
         # The tunnel revisions predate shell fingerprints. Their Web KVM assets differ.
         asset = tree / "share/czctl/assets/remote/remote.js"
         expected = src / "shell/crates/flipper-ui/src/remote/remote.js"
@@ -239,6 +255,22 @@ def prebuilt(src):
             require(hashlib.sha256(worker.read_bytes()).hexdigest() == tools["hev-socks5-tunnel"]["sha256"],
                     f"Wrong tunnel worker for {src.name}")
     return tree
+
+
+def missing_files(feature, sources, builds):
+    """What a fresh clone does not have, and how to get it."""
+    missing = [f"the ARM64 build of {src.name}. To make it, run:\n"
+               f"      src=$(mktemp -d) && git -C {ROOT} archive {src.name} | tar -x -C \"$src\" &&\n"
+               f"      PREBUILT_SHELL_DIR={WORK}/baseline-{src.name}-prebuilt-shell \"$src/scripts/build-cz-shell.sh\""
+               for src, build in zip(sources, builds) if not build]
+    from_image = [WORK / "rootfs/var/lib/dpkg/status", CACHE / "indices"]
+    if "OTA" in LIMITS[feature]:
+        from_image += [CACHE / "apps", CACHE / "camera", CACHE / "desktop-ota"]
+        missing += [f"{module}, the powerfail_suo.ko that `sudo ./build.sh` makes from {src.name}"
+                    for src in sources if not (module := FIXTURES / f"{src.name}.ko").exists()]
+    if feature == "sys":
+        from_image.append(WORK / "prebuilt-kmod")
+    return missing + [f"{path}, from `sudo ./build.sh`" for path in from_image if not path.exists()]
 
 
 def install(source, dest):
@@ -313,7 +345,6 @@ def compressed_sample(tree):
 
 def power_module(src, abi):
     module = FIXTURES / f"{src.name}.ko"
-    require(module.exists(), f"Missing {module} from the image build for {src.name}")
     version = re.findall(r'MODULE_VERSION\("([^"]+)"\)', (src / "src/powerfail_suo.c").read_text())
     require(output("modinfo", "-F", "vermagic", module).split()[0] == abi and
             output("modinfo", "-F", "version", module) == "".join(version), f"Wrong module for {src.name}")
@@ -368,15 +399,19 @@ def revisions(feature):
 
 
 def check_feature(feature):
+    if output("git", "-C", ROOT, "rev-parse", "--is-shallow-repository") == "true":
+        skip(feature, ["the history of this shallow clone. To get it, run `git fetch --unshallow`"])
     base, candidate = revisions(feature)
     print(f"Comparing {feature} {base}..{candidate}")
     with tempfile.TemporaryDirectory() as tmp:
         sources = [snapshot(rev, Path(tmp)) for rev in (base, candidate)]
+        shells = [prebuilt(src) for src in sources]
+        if missing := missing_files(feature, sources, shells):
+            skip(feature, missing)
         builds = [(src / "build.sh").read_text() for src in sources]
         added = incremental_debs(feature, builds)
         results = []
-        for src, build, debs in zip(sources, builds, ({}, added)):
-            binaries = prebuilt(src)
+        for src, build, binaries, debs in zip(sources, builds, shells, ({}, added)):
             module = None
             if "OTA" in LIMITS[feature]:
                 abi = json.loads((src / "upstream.lock.json").read_text())["kernel"]["kver"]

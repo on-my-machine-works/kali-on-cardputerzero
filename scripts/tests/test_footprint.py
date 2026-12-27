@@ -42,16 +42,45 @@ class FootprintTests(unittest.TestCase):
                     with self.subTest(feature=feature, metric=metric), self.assertRaisesRegex(AssertionError, metric):
                         fp.check_budget(feature, before, {**after, metric: after[metric] + 1})
 
-    def test_wrong_source_fingerprint_fails(self):
-        with tempfile.TemporaryDirectory() as tmp, patch.object(fp, "WORK", Path(tmp)):
+    def test_a_build_must_have_the_source_fingerprint(self):
+        with tempfile.TemporaryDirectory() as tmp, patch.object(fp, "WORK", Path(tmp)), \
+                patch.object(fp, "output", return_value="current"):
             src = Path(tmp) / "candidate"
             (src / "scripts").mkdir(parents=True)
             (src / "scripts/cz-shell-inputs.sh").touch()
-            binaries = Path(tmp) / "prebuilt-shell"
-            binaries.mkdir()
-            (binaries / ".inputs.sha256").write_text("old")
-            with patch.object(fp, "output", return_value="current"), self.assertRaisesRegex(AssertionError, "stale"):
+            self.assertIsNone(fp.prebuilt(src))
+            latest, own = Path(tmp) / "prebuilt-shell", Path(tmp) / "baseline-candidate-prebuilt-shell"
+            latest.mkdir()
+            (latest / ".inputs.sha256").write_text("old")
+            self.assertIsNone(fp.prebuilt(src))
+            (latest / ".inputs.sha256").write_text("current\n")
+            self.assertEqual(fp.prebuilt(src), latest)
+            own.mkdir()
+            (own / ".inputs.sha256").write_text("old")
+            with self.assertRaisesRegex(AssertionError, "Stale shell build for candidate"):
                 fp.prebuilt(src)
+
+    def test_a_fresh_clone_skips_and_says_what_is_missing(self):
+        answers = {"--is-shallow-repository": "false"}
+        with tempfile.TemporaryDirectory() as tmp, patch.object(fp, "WORK", Path(tmp) / "work"), \
+                patch.object(fp, "FIXTURES", Path(tmp) / "work/footprint"), \
+                patch.object(fp, "CACHE", Path(tmp) / "cache"), \
+                patch.object(fp, "output", side_effect=lambda *args: answers.get(args[-1], "wanted")), \
+                patch.object(fp, "revisions", return_value=("1111111", "2222222")), \
+                patch.object(fp, "snapshot", side_effect=lambda rev, folder: folder / rev):
+            for feature, limits in fp.LIMITS.items():
+                with self.subTest(feature=feature), contextlib.redirect_stdout(io.StringIO()) as said:
+                    with self.assertRaises(unittest.SkipTest):
+                        fp.check_feature(feature)
+                    for rev in ("1111111", "2222222"):
+                        self.assertIn(f"archive {rev} | tar -x", said.getvalue())
+                        self.assertIn(f"{tmp}/work/baseline-{rev}-prebuilt-shell", said.getvalue())
+                        self.assertEqual(f"{rev}.ko" in said.getvalue(), "OTA" in limits)
+                    self.assertIn(f"{tmp}/cache/indices", said.getvalue())
+            answers["--is-shallow-repository"] = "true"
+            with contextlib.redirect_stdout(io.StringIO()) as said, self.assertRaises(unittest.SkipTest):
+                fp.check_feature("sys")
+            self.assertIn("git fetch --unshallow", said.getvalue())
 
     @unittest.skipUnless(os.environ.get("CZ_TEST_TUNNEL_FOOTPRINT") == "1", "See footprint.py for ARM64 fixtures")
     def test_tunnel_footprint(self):
