@@ -176,6 +176,7 @@ mod tests {
                 gateway: "192.168.1.1".into(),
                 dns: "1.1.1.1".into(),
                 addresses: vec!["192.168.1.42/24".into()],
+                ..Family::default()
             },
             ipv6: Family::default(),
             known: true,

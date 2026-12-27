@@ -88,6 +88,8 @@ pub struct Family {
     /// Assigned addresses. Empty for a profile that is not active: those keys only
     /// exist while there is a link.
     pub addresses: Vec<String>,
+    pub live_gateway: String,
+    pub live_dns: Vec<String>,
 }
 
 /// Everything the verbose page shows about one profile.
@@ -294,6 +296,8 @@ fn parse_details(name: &str, text: &str) -> Details {
             dns: field(&fields, "ipv4.dns"),
             configured: field(&fields, "ipv4.addresses"),
             addresses: addresses(&fields, "IP4.ADDRESS"),
+            live_gateway: field(&fields, "IP4.GATEWAY"),
+            live_dns: addresses(&fields, "IP4.DNS"),
         },
         ipv6: Family {
             method: field(&fields, "ipv6.method"),
@@ -301,6 +305,8 @@ fn parse_details(name: &str, text: &str) -> Details {
             dns: field(&fields, "ipv6.dns"),
             configured: field(&fields, "ipv6.addresses"),
             addresses: addresses(&fields, "IP6.ADDRESS"),
+            live_gateway: field(&fields, "IP6.GATEWAY"),
+            live_dns: addresses(&fields, "IP6.DNS"),
         },
         known: true,
     }
@@ -1107,11 +1113,12 @@ fn family_lines(label: &str, f: &Family) -> Vec<DetailRow> {
     if shown.is_empty() {
         out[0].label = format!("{label} Method:");
     }
-    if !f.gateway.is_empty() {
-        out.push(card_kv("Gateway:", &f.gateway));
+    let gateway = if f.live_gateway.is_empty() { &f.gateway } else { &f.live_gateway };
+    if !gateway.is_empty() {
+        out.push(card_kv("Gateway:", gateway));
     }
-    let dns: Vec<String> = f.dns.split(',').filter(|s| !s.is_empty()).map(str::to_string).collect();
-    card_list(&mut out, "DNS:", &dns);
+    let saved: Vec<_> = f.dns.split(',').filter(|s| !s.is_empty()).map(str::to_owned).collect();
+    card_list(&mut out, "DNS:", if f.live_dns.is_empty() { &saved } else { &f.live_dns });
     out
 }
 
@@ -1382,6 +1389,7 @@ mod tests {
                 gateway: "10.0.0.1".into(),
                 dns: "10.0.0.1,1.1.1.1".into(),
                 addresses: vec!["10.0.0.5/24".into()],
+                ..Family::default()
             },
             ipv6: Family {
                 configured: String::new(),
@@ -1389,6 +1397,7 @@ mod tests {
                 gateway: String::new(),
                 dns: String::new(),
                 addresses: vec!["fe80::1/64".into()],
+                ..Family::default()
             },
             known: true,
         }
@@ -1705,6 +1714,23 @@ mod tests {
         // And one that failed to read says something different.
         let gone = detail_rows(None, false, false, false);
         assert_eq!(gone.rows.iter().find(|r| r.kind == 6).unwrap().value, "Unavailable");
+    }
+
+    #[test]
+    fn a_card_shows_the_gateway_and_dns_in_use_before_the_saved_ones() {
+        let shown = |live_gateway: &str, live_dns: &[&str]| {
+            let family = Family {
+                gateway: "192.0.2.1".into(),
+                dns: "192.0.2.53".into(),
+                live_gateway: live_gateway.into(),
+                live_dns: live_dns.iter().map(|s| s.to_string()).collect(),
+                ..Family::default()
+            };
+            let lines = family_lines("IPv4", &family);
+            ["Gateway:", "DNS:"].map(|l| lines.iter().find(|r| r.label == l).unwrap().value.clone())
+        };
+        assert_eq!(shown("198.51.100.1", &["198.51.100.53"]), ["198.51.100.1", "198.51.100.53"]);
+        assert_eq!(shown("", &[]), ["192.0.2.1", "192.0.2.53"]);
     }
 
     #[test]
