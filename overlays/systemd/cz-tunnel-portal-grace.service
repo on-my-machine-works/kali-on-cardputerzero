@@ -15,3 +15,6 @@ PrivateTmp=yes
 ProtectHome=yes
 ProtectSystem=strict
 ReadWritePaths=/run/cz-tunnel /etc
+# The DNS backup is saved here when the grace time ends.
+StateDirectory=cz-tunnel
+StateDirectoryMode=0700

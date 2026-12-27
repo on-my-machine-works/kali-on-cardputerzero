@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: MIT
-"""cz-tunnel — Zero-idle-overhead, scene-oriented proxy, tunnel & VPN orchestrator.
+"""cz-tunnel: Zero-idle-overhead, scene-oriented proxy, tunnel & VPN orchestrator.
 
 Stateless CLI orchestrator for Kali Linux Cyberdeck Edition on M5Stack CardputerZero.
 Writes runtime state atomically to /run/cz-tunnel/state.json, manages the isolated
@@ -1066,31 +1066,41 @@ def compute_badge(
     return "TUN", "ok"
 
 
+URI_SCHEME_RE = re.compile(r"[A-Za-z][A-Za-z0-9+.-]{0,31}")
+HOST_PORT_RE = re.compile(r"(?:\[[0-9A-Za-z:.%_-]+\]|[A-Za-z0-9_.-]*)(?::[0-9]*)?")
+# After any other scheme, text without '@' can be the secret itself: trojan://PASSWORD, vmess://BASE64.
+BARE_HOST_SCHEMES = frozenset(
+    {"http", "https", "socks4", "socks4a", "socks5", "socks5h", "ssh", "ligolo", "wg", "tor", "sing-box"}
+)
+
+
 def redact_endpoint(uri: str | None) -> str:
+    """Keep only what is surely an address: errors, the panel and state.json show this text."""
     if not uri:
         return ""
     if uri.startswith("tskey-"):
         return "tailscale://***"
-    if "://" not in uri:
-        return uri
+    scheme, sep, rest = uri.partition("://")
+    if not sep:
+        scheme, rest = "", uri
+    elif not URI_SCHEME_RE.fullmatch(scheme):
+        return "***"
+    netloc = re.split(r"[/?#]", rest, maxsplit=1)[0]
+    _, at, host = netloc.rpartition("@")
+    if (
+        "@" in rest[len(netloc) :]
+        or not HOST_PORT_RE.fullmatch(host)
+        or (sep and not at and scheme.lower() not in BARE_HOST_SCHEMES)
+    ):
+        return f"{scheme}{sep}***"
+    return f"{scheme}{sep}{'***@' if at else ''}{host}"
+
+
+def split_uri(raw: str, what: str) -> urllib.parse.SplitResult:
     try:
-        parsed = urllib.parse.urlsplit(uri)
-        scheme = parsed.scheme.lower()
-        if scheme == "tailscale":
-            return "tailscale://***"
-        if scheme == "ss" and "@" not in parsed.netloc:
-            return "ss://***"
-        if parsed.username or parsed.password:
-            host = parsed.hostname or ""
-            if ":" in host and not host.startswith("["):
-                host = f"[{host}]"
-            netloc = f"***@{host}"
-            if parsed.port:
-                netloc = f"{netloc}:{parsed.port}"
-            return urllib.parse.urlunsplit((parsed.scheme, netloc, parsed.path, "", ""))
-    except Exception:
-        pass
-    return uri
+        return urllib.parse.urlsplit(raw)
+    except ValueError as exc:
+        raise TunnelError(f"Invalid {what}: {redact_endpoint(raw)!r}") from exc
 
 
 def check_engine_binary(engine: str) -> str | None:
@@ -1278,9 +1288,9 @@ def write_state(state: dict[str, Any], *, emergency_inplace_ok: bool = False) ->
 
 def validate_profile_name(name: str) -> str:
     if not PROFILE_NAME_RE.fullmatch(name):
-        raise TunnelError(
-            f"Invalid profile name {name!r} (use 1-64 chars: letters, digits, '_', '.', '-')"
-        )
+        # A pasted address or config can end up here, with its password.
+        shown = "" if re.search(r"[:@=]", name) else f" {name!r}"
+        raise TunnelError(f"Invalid profile name{shown} (use 1-64 chars: letters, digits, '_', '.', '-')")
     return name
 
 
@@ -1360,7 +1370,7 @@ def parse_wireguard_conf(text: str, name: str) -> dict[str, Any]:
             elif kl == "presharedkey" and v:
                 v = validate_wg_key_b64(v, "PresharedKey")
             elif kl == "endpoint" and v:
-                ep_parsed = urllib.parse.urlsplit(f"wg://{v}")
+                ep_parsed = split_uri(f"wg://{v}", "WireGuard Endpoint")
                 try:
                     ep_port = ep_parsed.port
                 except ValueError as exc:
@@ -1432,24 +1442,24 @@ def parse_ssh_endpoint(spec: str) -> dict[str, Any]:
     """Parse ssh://[user@]host[:port][?rfwd=...] or user@host[:port] with strict token sanitization."""
     raw = spec.strip()
     if not raw or any(ord(c) < 33 or ord(c) > 126 for c in raw):
-        raise TunnelError(f"Invalid SSH endpoint: {spec!r}")
+        raise TunnelError(f"Invalid SSH endpoint: {redact_endpoint(raw)!r}")
     if "://" not in raw:
         raw = f"ssh://{raw}"
-    parsed = urllib.parse.urlsplit(raw)
+    parsed = split_uri(raw, "SSH endpoint")
     if parsed.scheme != "ssh":
-        raise TunnelError(f"Expected ssh:// endpoint, got {spec!r}")
+        raise TunnelError(f"Expected ssh:// endpoint, got {redact_endpoint(raw)!r}")
     if not parsed.hostname:
-        raise TunnelError(f"Missing SSH host in {spec!r}")
+        raise TunnelError(f"Missing SSH host in {redact_endpoint(raw)!r}")
     host = validate_host_token(parsed.hostname, "SSH host")
     try:
         port = parsed.port or 22
     except ValueError as exc:
-        raise TunnelError(f"Invalid SSH port in {spec!r}") from exc
+        raise TunnelError(f"Invalid SSH port in {redact_endpoint(raw)!r}") from exc
     if not (1 <= port <= 65535):
-        raise TunnelError(f"Invalid SSH port {port} in {spec!r}")
+        raise TunnelError(f"Invalid SSH port {port} in {redact_endpoint(raw)!r}")
     user = urllib.parse.unquote(parsed.username or "").strip()
     if user and not SAFE_SSH_USER_RE.fullmatch(user):
-        raise TunnelError(f"Invalid SSH username {user!r}")
+        raise TunnelError("Invalid SSH username (use letters, digits, '_', '.', '-')")
     q = urllib.parse.parse_qs(parsed.query)
     if "key" in q or "identity" in q or "identity_file" in q:
         raise TunnelError("External SSH identity_file paths are not permitted in URIs or profiles")
@@ -1471,23 +1481,23 @@ def parse_proxy_uri(uri: str, normalize_remote_dns: bool = False) -> dict[str, A
     if "://" not in raw and re.fullmatch(r"[A-Za-z0-9_.-]+:[0-9]{1,5}", raw):
         raw = f"socks5h://{raw}"
     if not SAFE_PROXY_URI_RE.fullmatch(raw):
-        raise TunnelError(f"Invalid or unsafe proxy URI: {uri!r}")
-    parsed = urllib.parse.urlsplit(raw)
+        raise TunnelError(f"Invalid or unsafe proxy URI: {redact_endpoint(raw)!r}")
+    parsed = split_uri(raw, "proxy URI")
     scheme = parsed.scheme.lower()
     allowed = ("http", "https", "socks5", "socks5h", "socks4", "socks4a")
     if scheme not in allowed:
         raise TunnelError(
-            f"Unsupported proxy scheme {scheme!r} in {uri!r} (expected {', '.join(allowed)})"
+            f"Unsupported proxy scheme {scheme!r} in {redact_endpoint(raw)!r} (expected {', '.join(allowed)})"
         )
     host = parsed.hostname
     if not host:
-        raise TunnelError(f"Missing proxy host in {uri!r}")
+        raise TunnelError(f"Missing proxy host in {redact_endpoint(raw)!r}")
     try:
         port = parsed.port
     except ValueError as exc:
-        raise TunnelError(f"Invalid proxy port in {uri!r}") from exc
+        raise TunnelError(f"Invalid proxy port in {redact_endpoint(raw)!r}") from exc
     if port is None or not (1 <= port <= 65535):
-        raise TunnelError(f"Proxy URI must include a valid port (1..65535): {uri!r}")
+        raise TunnelError(f"Proxy URI must include a valid port (1..65535): {redact_endpoint(raw)!r}")
 
     if normalize_remote_dns:
         if scheme == "socks5":
@@ -1689,7 +1699,7 @@ def build_singbox_outbound(raw_uri: str) -> tuple[dict[str, Any], str, str]:
     """Parse ss://, vless://, trojan://, hy2://, socks5://, or http:// into a sing-box outbound."""
     raw = raw_uri.strip()
     if "://" not in raw:
-        raise TunnelError(f"Expected URI scheme for sing-box outbound, got {redact_endpoint(raw)!r}")
+        raise TunnelError("sing-box needs an address with a scheme, such as vless:// or trojan://")
     scheme, rest = raw.split("://", 1)
     scheme = scheme.lower()
 
@@ -1737,7 +1747,7 @@ def build_singbox_outbound(raw_uri: str) -> tuple[dict[str, Any], str, str]:
         if ":" not in userinfo:
             raise TunnelError("Invalid Shadowsocks URI: expected method:password")
         method, password = userinfo.split(":", 1)
-        hp = urllib.parse.urlsplit(f"ss://{hostport}")
+        hp = split_uri(f"ss://***@{hostport}", "Shadowsocks host")
         host = hp.hostname
         try:
             port = hp.port
@@ -1765,7 +1775,7 @@ def build_singbox_outbound(raw_uri: str) -> tuple[dict[str, Any], str, str]:
         host_fmt = f"[{host}]" if ":" in host else host
         return ob, (safe_tag or f"ss-{host.replace(':', '-')}-{port}"), f"ss://***@{host_fmt}:{port}"
 
-    parsed = urllib.parse.urlsplit(raw)
+    parsed = split_uri(raw, f"{scheme}:// URI")
     host = parsed.hostname
     try:
         port = parsed.port
@@ -2169,16 +2179,16 @@ def parse_ligolo_endpoint(spec: str) -> dict[str, Any]:
     raw = spec.strip()
     if "://" not in raw:
         raw = f"ligolo://{raw}"
-    parsed = urllib.parse.urlsplit(raw)
+    parsed = split_uri(raw, "Ligolo-ng endpoint")
     if parsed.scheme.lower() != "ligolo":
-        raise TunnelError(f"Expected ligolo:// endpoint, got {redact_endpoint(spec)!r}")
+        raise TunnelError(f"Expected ligolo:// endpoint, got {redact_endpoint(raw)!r}")
     host = parsed.hostname
     if not host or not re.fullmatch(r"[A-Za-z0-9_.:-]+", host):
-        raise TunnelError(f"Invalid Ligolo-ng host in {redact_endpoint(spec)!r}")
+        raise TunnelError(f"Invalid Ligolo-ng host in {redact_endpoint(raw)!r}")
     try:
         port = parsed.port or 443
     except ValueError as exc:
-        raise TunnelError(f"Invalid Ligolo-ng port in {redact_endpoint(spec)!r}") from exc
+        raise TunnelError(f"Invalid Ligolo-ng port in {redact_endpoint(raw)!r}") from exc
     if not (1 <= port <= 65535):
         raise TunnelError(f"Invalid Ligolo-ng port {port}")
     q = urllib.parse.parse_qs(parsed.query)
@@ -2204,9 +2214,9 @@ def parse_tailscale_endpoint(spec: str) -> dict[str, Any]:
         raw = f"tailscale://{raw}"
     if "://" not in raw:
         raise TunnelError("Tailscale dropbox requires tailscale://<authkey> or tskey-auth-...")
-    parsed = urllib.parse.urlsplit(raw)
+    parsed = split_uri(raw, "Tailscale endpoint")
     if parsed.scheme.lower() != "tailscale":
-        raise TunnelError(f"Expected tailscale:// endpoint, got {redact_endpoint(spec)!r}")
+        raise TunnelError(f"Expected tailscale:// endpoint, got {redact_endpoint(raw)!r}")
     # urlsplit lowercases hostname! Extract the case-sensitive authkey directly from raw string.
     after_scheme = raw.split("://", 1)[1]
     key_part = after_scheme.split("?", 1)[0].split("#", 1)[0].strip("/")
@@ -2220,12 +2230,15 @@ def parse_tailscale_endpoint(spec: str) -> dict[str, Any]:
     if routes_raw not in ("auto", "none", ""):
         validated_cidrs: list[str] = []
         for item in routes_raw.split(","):
-            net = ipaddress.ip_network(item.strip(), strict=False)
+            try:
+                net = ipaddress.ip_network(item.strip(), strict=False)
+            except ValueError as exc:
+                raise TunnelError(f"Invalid Tailscale route {item.strip()!r}") from exc
             validated_cidrs.append(str(net))
         routes_raw = ",".join(validated_cidrs)
     login_server = _q_first(q, "login_server", _q_first(q, "login-server", "")).strip()
     if login_server and not re.fullmatch(r"https?://[A-Za-z0-9_.:/-]+", login_server):
-        raise TunnelError(f"Invalid Tailscale login_server URL: {login_server!r}")
+        raise TunnelError(f"Invalid Tailscale login_server URL: {redact_endpoint(login_server)!r}")
     hostname = _q_first(q, "hostname", "").strip()
     if hostname and not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9-]{0,62}", hostname):
         raise TunnelError(f"Invalid Tailscale hostname: {hostname!r}")
@@ -2350,8 +2363,9 @@ def parse_uri_to_profile(uri: str, name: str | None = None) -> dict[str, Any]:
             "switches": {},
         }
 
+    shown = f": {redact_endpoint(raw)!r}" if scheme else ""
     raise TunnelError(
-        f"Unsupported URI or profile format: {redact_endpoint(raw)!r} "
+        f"Unsupported URI or profile format{shown} "
         "(supported: WireGuard [Interface]/[Peer], socks5://, http://, ssh://, ss://, vless://, trojan://, hy2://, ligolo://, tailscale://)"
     )
 
@@ -2420,10 +2434,15 @@ def validate_and_sanitize_profile(raw_prof: dict[str, Any]) -> dict[str, Any]:
             if not isinstance(dns_l, list) or not all(isinstance(d, str) for d in dns_l):
                 raise TunnelError("WireGuard dns_servers must be a list of IP strings")
             parsed_wg = parse_wireguard_conf("\n".join(synth_lines) + "\n", name)
-            for a in addrs:
-                ipaddress.ip_interface(a.strip())
-            for d in dns_l:
-                ipaddress.ip_address(d.strip())
+            for check, items, what in (
+                (ipaddress.ip_interface, addrs, "address"),
+                (ipaddress.ip_address, dns_l, "DNS server"),
+            ):
+                for item in items:
+                    try:
+                        check(item.strip())
+                    except ValueError as exc:
+                        raise TunnelError(f"Invalid WireGuard {what} {item!r}") from exc
             parsed_wg["addresses"] = [a.strip() for a in addrs if a.strip()]
             parsed_wg["dns_servers"] = [d.strip() for d in dns_l if d.strip()]
             if raw_prof.get("mtu") is not None:
@@ -2690,7 +2709,7 @@ def load_profile(name: str) -> tuple[dict[str, Any], str, Path]:
                     hev_path,
                 )
     raise TunnelError(
-        f"Profile {name!r} not found in {profiles_dir('ephemeral')} or {profiles_dir('persistent')}"
+        f"Profile {redact_endpoint(name)!r} not found in {profiles_dir('ephemeral')} or {profiles_dir('persistent')}"
     )
 
 
@@ -2813,7 +2832,7 @@ def render_nftables_ruleset(
     )
 
     lines: list[str] = [
-        "# Generated by cz-tunnel — isolated table inet cz_tunnel (atomic reload)",
+        "# Generated by cz-tunnel: isolated table inet cz_tunnel (atomic reload)",
         "table inet cz_tunnel",
         "flush table inet cz_tunnel",
         "table inet cz_tunnel {",
@@ -4097,7 +4116,10 @@ def resolve_singbox_outbound(
     if upstream_arg:
         p = Path(upstream_arg)
         if p.is_file():
-            loaded = json.loads(p.read_text(encoding="utf-8"))
+            try:
+                loaded = json.loads(p.read_text(encoding="utf-8"))
+            except (OSError, ValueError) as exc:
+                raise TunnelError(f"Cannot read sing-box config {upstream_arg}: {exc}") from exc
             norm = normalize_singbox_json_profile(loaded, p.stem)
             return sanitize_singbox_outbound(dict(norm["singbox_outbound"])), str(norm["upstream"])
         ob, _, summary = build_singbox_outbound(upstream_arg)
@@ -4475,7 +4497,7 @@ def write_sidekick_shims(proxy_info: dict[str, Any]) -> None:
     fgroup = "netdev" if has_creds else None
 
     env_lines = [
-        "# Generated by cz-tunnel (Scene 1: sidekick) — ephemeral tmpfs file",
+        "# Generated by cz-tunnel (Scene 1: sidekick): ephemeral tmpfs file",
         'export CZ_TUNNEL_ENV_ACTIVE="1"',
         f'export ALL_PROXY="{uri}"',
         f'export HTTPS_PROXY="{uri}"',
@@ -4490,7 +4512,7 @@ def write_sidekick_shims(proxy_info: dict[str, Any]) -> None:
     atomic_write(proxy_env_path(), "\n".join(env_lines), mode=fmode, group=fgroup)
 
     apt_lines = [
-        "// Generated by cz-tunnel (Scene 1: sidekick) — read by /usr/lib/czctl/apt-proxy-detect",
+        "// Generated by cz-tunnel (Scene 1: sidekick): read by /usr/lib/czctl/apt-proxy-detect",
         f'Acquire::http::Proxy "{uri}";',
         f'Acquire::https::Proxy "{uri}";',
         'Acquire::http::Proxy::127.0.0.1 "DIRECT";',
@@ -4753,7 +4775,7 @@ def write_proxychains_conf(
 
     content = "\n".join(
         [
-            "# Generated by cz-tunnel (Scene 4: surgical) — used by /usr/bin/px",
+            "# Generated by cz-tunnel (Scene 4: surgical): used by /usr/bin/px",
             "strict_chain",
             "quiet_mode",
             "proxy_dns",
@@ -6205,7 +6227,7 @@ def activate_surgical(
 
     elif engine == "sing-box":
         local_port = int(os.environ.get("CZ_TUNNEL_LOCAL_PORT", str(DEFAULT_SURGICAL_PORT)))
-        outbound, upstream_display = resolve_singbox_outbound(profile, raw_upstream)
+        outbound, upstream_display = resolve_singbox_outbound(profile, upstream_arg)
         write_singbox_worker_json(
             instance="surgical",
             outbound=outbound,
@@ -7213,7 +7235,7 @@ def preflight_validate_up(
             if not ssh_info:
                 raise TunnelError("Surgical SSH mode requires --upstream ssh://[user@]host[:port] or --profile <name>")
         elif engine == "sing-box":
-            ob, _ = resolve_singbox_outbound(profile, raw_up)
+            ob, _ = resolve_singbox_outbound(profile, upstream_arg)
             try:
                 resolve_host_ip(str(ob.get("server", "")), resolved_hosts)
             except TunnelError:
@@ -7439,7 +7461,7 @@ def cmd_up(args: argparse.Namespace) -> int:
         notify_czctl()
         hook_scene = str(st.get("scene") or scene)
         hook_iface = _state_hook_iface(st)
-        print(f"[{st['badge']}] {st['scene']} UP — {st['detail']}")
+        print(f"[{st['badge']}] {st['scene']} UP: {st['detail']}")
     run_tunnel_hooks("up", scene=hook_scene, iface=hook_iface)
     return 0
 
@@ -7583,7 +7605,10 @@ def cmd_import(args: argparse.Namespace) -> int:
                 p = Path(fpath)
                 if not p.is_file():
                     raise TunnelError(f"File not found: {fpath}")
-                raw_text = p.read_text(encoding="utf-8")
+                try:
+                    raw_text = p.read_text(encoding="utf-8")
+                except (OSError, UnicodeDecodeError) as exc:
+                    raise TunnelError(f"Cannot read {fpath}: {exc}") from exc
                 default_stem = args.name or re.sub(r"[^A-Za-z0-9_.-]+", "-", p.stem).strip("-.") or "imported"
         stripped = raw_text.strip()
         if stripped.startswith("{"):
@@ -7593,7 +7618,7 @@ def cmd_import(args: argparse.Namespace) -> int:
                 raise TunnelError(f"Invalid JSON profile: {exc}") from exc
             if not isinstance(loaded, dict):
                 raise TunnelError("JSON profile must be an object")
-            target_name = validate_profile_name(args.name or loaded.get("name") or default_stem)
+            target_name = validate_profile_name(str(args.name or loaded.get("name") or default_stem))
             if "outbounds" in loaded and "engine" not in loaded:
                 prof = normalize_singbox_json_profile(loaded, target_name)
             else:

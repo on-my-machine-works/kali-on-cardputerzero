@@ -1201,7 +1201,17 @@ class CzTunnelTests(unittest.TestCase):
         self.assertEqual(surg_cfg["inbounds"][0]["type"], "mixed")
         self.assertEqual(surg_cfg["inbounds"][0]["listen"], "127.0.0.1")
         self.assertEqual(surg_cfg["inbounds"][0]["listen_port"], 1080)
+        self.assertEqual(surg_cfg["outbounds"][0]["uuid"], "b831381d-6324-4d53-ad4f-8cda98b3f811")
+        self.assertEqual(surg_cfg["outbounds"][0]["tls"]["server_name"], "cdn.example.com")
         self.assertEqual((self.run_dir / "prompt.tag").read_text(encoding="utf-8").strip(), "[px:sing-box]")
+
+        # The profile keeps only `shadowsocks://***@...` as its address, which cannot be parsed again.
+        r_imp = self.run_cli("import", "--from", "stdin", "--name", "ss", stdin_text="ss://aes-256-gcm:pw@192.0.2.8:8388")
+        self.assertEqual(r_imp.returncode, 0, r_imp.stderr)
+        r_surg = self.run_cli("up", "--scene", "surgical", "--profile", "ss", extra_env=sb_env)
+        self.assertEqual(r_surg.returncode, 0, r_surg.stderr)
+        surg_cfg = json.loads((self.run_dir / "workers" / "singbox-surgical.json").read_text(encoding="utf-8"))
+        self.assertEqual(surg_cfg["outbounds"][0]["password"], "pw")
         self.run_cli("down")
 
     def test_dropbox_reverse_pivot_wg_ssh_ligolo_tailscale_stealth_and_wait_lan(self) -> None:
@@ -2500,6 +2510,112 @@ class CzTunnelTests(unittest.TestCase):
             self.assertFalse((self.run_dir / ".fake-portal-watcher.pid").exists())
         finally:
             self.run_cli("down", extra_env=spawn_env)
+
+    def test_persistent_portal_grace_expires_with_only_its_state_folder_writable(self) -> None:
+        unit = (REPO_ROOT / "overlays/systemd/cz-tunnel-portal-grace.service").read_text(encoding="utf-8").splitlines()
+        self.assertIn("ProtectSystem=strict", unit)
+        self.assertIn("StateDirectory=cz-tunnel", unit)
+        self.assertIn("StateDirectoryMode=0700", unit)
+
+        var_lib = self.base / "ro-var-lib"
+        state_dir = var_lib / "cz-tunnel"
+        state_dir.mkdir(parents=True, mode=0o700)
+        resolv = self.base / "grace-resolv.conf"
+        resolv.write_text("nameserver 192.168.1.1\n", encoding="utf-8")
+        extra = {"CZ_TUNNEL_VAR_LIB_DIR": str(state_dir), "CZ_TUNNEL_RESOLV_CONF": str(resolv)}
+        imported = self.run_cli(
+            "import", "--from", "stdin", "--name", "grace-wg", "--storage", "persistent",
+            stdin_text=self._sample_wg_conf(), extra_env=extra,
+        )
+        self.assertEqual(imported.returncode, 0, imported.stderr)
+        var_lib.chmod(0o555)
+        try:
+            up = self.run_cli(
+                "up", "--scene", "shield", "--profile", "grace-wg", "--dns", "portal-grace=60",
+                "--storage", "persistent", extra_env=extra,
+            )
+            self.assertEqual(up.returncode, 0, up.stderr)
+            state = json.loads((self.run_dir / "state.json").read_text(encoding="utf-8"))
+            self.assertEqual(state["badge"], "PORTAL")
+            state["portal_grace_until"] = int(time.time()) - 1
+            self.replace_state(state)
+
+            watch = self.run_cli("_portal-grace-watch", extra_env=extra)
+            self.assertEqual(watch.returncode, 0, watch.stderr)
+            state = json.loads((self.run_dir / "state.json").read_text(encoding="utf-8"))
+            self.assertEqual((state["status"], state["badge"]), ("up", "WG"))
+            self.assertEqual((state_dir / "resolv.conf.bak").read_text(encoding="utf-8"), "nameserver 192.168.1.1\n")
+            self.assertEqual(stat.S_IMODE(state_dir.stat().st_mode), 0o700)
+            self.assertIn("nameserver 1.1.1.1", resolv.read_text(encoding="utf-8"))
+        finally:
+            var_lib.chmod(0o755)
+            self.run_cli("down", extra_env=extra)
+
+    def test_errors_are_one_line_and_never_show_a_credential(self) -> None:
+        wg_text = self._sample_wg_conf()
+        bad_wg = wg_text.replace("[Peer]", "[Pear]")
+        secret_key = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="
+        cases = [
+            ("socks5://alice:t0psecret@proxy.example", "t0psecret"),
+            ("socks5://alice:t0psecret@proxy.example:70000", "t0psecret"),
+            ("socks5://alice:t0psecret@[::1", "t0psecret"),
+            ("socks5://alice:t0p/secret@proxy.example:1080", "t0p"),
+            ("socks5://alice:t0p secret@proxy.example:1080", "t0p"),
+            ("https://bob:t0psecret@proxy.example:0", "t0psecret"),
+            ("https://subscription.example/t0psecret", "t0psecret"),
+            ("ssh://op:t0psecret@", "t0psecret"),
+            ("ssh://op:t0psecret@c2.example:70000", "t0psecret"),
+            ("ssh://op%3At0psecret@c2.example", "t0psecret"),
+            ("op:t0psecret@", "t0psecret"),
+            ("trojan://t0psecret", "t0psecret"),
+            ("trojan://t0psecret@[::1", "t0psecret"),
+            ("vless://t0psecret@node.example:70000", "t0psecret"),
+            ("ss://aes-256-gcm:t0psecret@[::1", "t0psecret"),
+            ("vmess://dDBwc2VjcmV0", "dDBwc2VjcmV0"),
+            ("ligolo://op:t0psecret@c2.example:70000", "t0psecret"),
+            ("tailscale://tskey-auth-t0psecret?routes=bad", "t0psecret"),
+            ("tskey-auth-t0psecret?login_server=https://bob:t0psecret@hs.example", "t0psecret"),
+            (bad_wg, secret_key),
+            (wg_text.replace("203.0.113.55:51820", "[::1"), secret_key),
+            (wg_text.replace("BBBB=", "BB"), secret_key),
+        ]
+        runs = [(("import", "--from", "stdin"), text, secret) for text, secret in cases]
+        runs += [
+            (("up", "--scene", "shield", "--upstream", "socks5://alice:t0psecret@proxy.example"), None, "t0psecret"),
+            (("up", "--scene", "surgical", "--upstream", "ssh://op:t0psecret@c2.example:0x16"), None, "t0psecret"),
+            (("up", "--scene", "shield", "--engine", "sing-box", "--upstream", "t0psecret"), None, "t0psecret"),
+            (("up", "--profile", "tskey-auth-t0psecret"), None, "t0psecret"),
+            (("up", "--profile", "alice:t0psecret"), None, "t0psecret"),
+            (("import", "--from", "stdin", "--name", "a:t0psecret@h"), "socks5://192.0.2.1:1080", "t0psecret"),
+        ]
+        sing_box = {"CZ_TUNNEL_BIN_SING_BOX": "/bin/true"}
+        for args, text, secret in runs:
+            with self.subTest(args=args, text=text):
+                r = self.run_cli(*args, stdin_text=text, extra_env=sing_box)
+                self.assertEqual(r.returncode, 1, r.stderr)
+                self.assertRegex(r.stderr, r"\Acz-tunnel: [^\n]+\n\Z")
+                self.assertNotIn(secret, r.stdout + r.stderr)
+        # The rest of the address stays, because it is what the user has to correct.
+        r = self.run_cli("import", "--from", "stdin", stdin_text="socks5://alice:t0psecret@proxy.example:70000")
+        self.assertIn("'socks5://***@proxy.example:70000'", r.stderr)
+
+    def test_unreadable_files_and_wrong_types_give_one_error_line(self) -> None:
+        binary = self.base / "binary.conf"
+        binary.write_bytes(b"\xff\xfe[Interface]")
+        broken = self.base / "broken.json"
+        broken.write_text("{", encoding="utf-8")
+        wg = {"engine": "wg", "wg_setconf": self._sample_wg_conf().split("Address")[0] + "[Peer]\nPublicKey = " + "B" * 43 + "=\n"}
+        for args, text in [
+            (("import", "--from", "file", str(binary)), None),
+            (("import", "--from", "stdin"), '{"engine": "hev", "name": 5, "upstream": "nope"}'),
+            (("import", "--from", "stdin"), json.dumps({**wg, "name": "a", "addresses": ["10.0.0.300/32"]})),
+            (("import", "--from", "stdin"), json.dumps({**wg, "name": "a", "dns_servers": ["dns.example"]})),
+            (("up", "--scene", "shield", "--engine", "sing-box", "--upstream", str(broken)), None),
+        ]:
+            with self.subTest(args=args, text=text):
+                r = self.run_cli(*args, stdin_text=text, extra_env={"CZ_TUNNEL_BIN_SING_BOX": "/bin/true"})
+                self.assertEqual(r.returncode, 1, r.stderr)
+                self.assertRegex(r.stderr, r"\Acz-tunnel: [^\n]+\n\Z")
 
     def test_incremental_routing_rollback_at_every_operation_boundary(self) -> None:
         net_state_file = self.base / "fake_net_state_rollback.json"
