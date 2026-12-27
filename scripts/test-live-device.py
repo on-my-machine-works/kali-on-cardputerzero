@@ -460,11 +460,14 @@ def stage_binaries() -> None:
         tools &= (info.st_uid, info.st_gid, info.st_mode & 0o777) == (0, 0, mode)
     tools &= sh("cat /sys/module/powerfail_suo/version").stdout.strip() == "2"
     tools &= sh("pgrep -x cz-vault").returncode == 1
+    with open("/usr/bin/cz-vault", "rb") as f:
+        head = f.read(20)
+    native = head[:5] == b"\x7fELF\x02" and head[18:] == b"\xb7\x00"
     check(
         st,
-        vault.get("state") in ("unconfigured", "locked", "unlocked") and tools and all(granted),
-        f"cz-vault {vault.get('state')}, with its tools, sudo rule and shutdown unit",
-        f"cz-vault check failed: status={vault}, tools={tools}, sudo={granted}",
+        vault.get("state") in ("unconfigured", "locked", "unlocked") and tools and native and all(granted),
+        f"cz-vault {vault.get('state')}, an ARM64 program with its tools, sudo rule and shutdown unit",
+        f"cz-vault check failed: status={vault}, tools={tools}, {native=}, sudo={granted}",
     )
     folder = os.lstat(CAPTURES)
     immutable = "i" in sudo_sh(f"lsattr -d {CAPTURES}").stdout.split(" ")[0]
@@ -1266,6 +1269,27 @@ def python_runs(*scripts):
             if "python" in os.path.basename(args[0]) and any(s in a for a in args[1:] for s in scripts)]
 
 
+def run_and_watch(argv, stdin, timeout=60):
+    """Run a command. Returns its result, and the names of the programs that it started."""
+    names = set()
+    until = time.monotonic() + timeout
+    with subprocess.Popen(argv, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                          text=True) as proc:
+        with contextlib.suppress(BrokenPipeError), proc.stdin:
+            proc.stdin.write(stdin)
+        while proc.poll() is None:
+            if time.monotonic() > until:
+                proc.kill()
+                raise TimeoutError(f"{argv} timed out")
+            pids = [proc.pid]
+            for pid in pids:
+                with contextlib.suppress(OSError):
+                    pids += Path(f"/proc/{pid}/task/{pid}/children").read_text().split()
+                    names.add(os.path.basename(Path(f"/proc/{pid}/cmdline").read_bytes().split(b"\0")[0].decode()))
+            time.sleep(0.01)
+        return subprocess.CompletedProcess(argv, proc.returncode, proc.stdout.read(), proc.stderr.read()), names
+
+
 def read_lines(proc, count, timeout=8.0):
     """Read `count` lines, or fewer when the program stops or stays quiet."""
     data = b""
@@ -1389,8 +1413,39 @@ def stage_native_helpers():
           "Only the USB cable reaches the proxy on 10.55.0.1:1080", f"USB guard rules:\n{guard}")
 
 
+def check_wipe_pin(st, vault, guarded, folder, key):
+    """The wipe PIN in place of the passphrase, while the vault is open and has a program in it."""
+    captures = folder / "home/captures"
+    pin = "wipe-" + os.urandom(4).hex() + "\n"
+    r = vault("set-wipe-pin", stdin=key + pin)
+    if not check(st, r.returncode == 0 and vault("open").returncode == 0, "Set a wipe PIN on the test vault",
+                 f"set-wipe-pin: {r}"):
+        return
+    traces = [folder / "home/.zsh_history", folder / "run/cz-targets.json", folder / "run/cz-loot/cz-nfc/late.json"]
+    for path in traces:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("trace")
+    with subprocess.Popen(["sleep", "60"], cwd=captures) as user:
+        start = time.monotonic()
+        r = vault("open", stdin=pin)
+        took = time.monotonic() - start
+        ended = user.poll() is not None
+        if not ended:
+            user.kill()
+    dump = sudo_sh(f"cryptsetup luksDump --dump-json-metadata {folder}/vault.img").stdout
+    keys = len(json.loads(dump)["keyslots"])
+    left = [str(path) for path in traces if path.exists()]
+    hooks = [name for name in ("stealth", "reboot") if not (folder / name).exists()]
+    check(st, (r.returncode, r.stdout, r.stderr) == (0, "", "") and keys == 0 and ended and not left and not hooks
+          and not os.path.ismount(captures) and not os.path.exists("/dev/mapper/cz_vault") and guarded(),
+          f"The wipe PIN closed the vault, erased its keys and the traces in {took:.1f} s, and ran both hooks",
+          f"open: {r}, {keys=}, {ended=}, {left=}, missing {hooks=}")
+    r = vault("open")
+    check(st, r.returncode == 1 and "No usable keyslot" in r.stderr, "The passphrase no longer opens it", f"open: {r}")
+
+
 def stage_ram_captures():
-    """Captures that waited in RAM move into the vault on unlock.
+    """Captures that waited in RAM move into the vault on unlock, and the wipe PIN destroys it.
 
     The vault, its mount point and the RAM folder are all in a folder of their own, so the
     captures of the device are not touched.
@@ -1403,17 +1458,25 @@ def stage_ram_captures():
     folder = Path(tempfile.mkdtemp(prefix="cz-qa-", dir="/home/kali"))
     home, ram = folder / "home", folder / "run/cz-loot"
     captures = home / "captures"
-    for path in (captures, ram):
+    for path in (captures, ram, folder / "tmp"):
         path.mkdir(parents=True)
+    # The wipe PIN runs the two hooks. Without them it would turn on Stealth and restart the device.
     env = ["env", f"CZ_VAULT_HOME={home}", f"CZ_VAULT_RUNTIME_DIR={ram.parent}",
-           f"CZ_VAULT_STATE_DIR={folder}/state"]
+           f"CZ_VAULT_STATE_DIR={folder}/state", f"CZ_VAULT_TMP={folder}/tmp",
+           f"CZ_VAULT_STEALTH_CMD=/usr/bin/touch {folder}/stealth",
+           f"CZ_VAULT_REBOOT_STOCK_CMD=/usr/bin/touch {folder}/reboot"]
     box = ["--container", str(folder / "vault.img")]
     key = os.urandom(12).hex() + "\n"
     before = sorted(os.listdir(CAPTURES))
+    programs = set()
 
     def vault(*args, stdin=key):
-        return subprocess.run(["sudo", "-n", *env, "/usr/bin/cz-vault", *args, *box], input=stdin,
-                              text=True, capture_output=True, timeout=60)
+        r, names = run_and_watch(["sudo", "-n", *env, "/usr/bin/cz-vault", *args, *box], stdin)
+        programs.update(names)
+        return r
+
+    def guarded():
+        return "i" in sudo_sh(f"lsattr -d {captures}").stdout.split(" ")[0]
 
     def private(path, data):
         info = path.stat()
@@ -1458,11 +1521,15 @@ def stage_ram_captures():
         r = vault("lock")
         check(st, r.returncode == 0 and not os.path.ismount(captures) and not os.path.exists("/dev/mapper/cz_vault"),
               "Locked again", f"lock: {r}")
+        check_wipe_pin(st, vault, guarded, folder, key)
+        check(st, {"cz-vault", "cryptsetup"} <= programs and not any("python" in name for name in programs),
+              "cz-vault ran no Python", f"Programs: {sorted(programs)}")
     finally:
         if made:
             r = vault("reset", "--delete-data", stdin="DELETE\n")
             check(st, r.returncode == 0 and not os.path.ismount(captures)
-                  and not os.path.exists("/dev/mapper/cz_vault"), "Deleted the test vault", f"reset: {r}")
+                  and not os.path.exists("/dev/mapper/cz_vault") and not guarded(), "Deleted the test vault",
+                  f"reset: {r}")
         if not os.path.ismount(captures) and folder.name.startswith("cz-qa-"):
             sudo_sh(f"rm -rf --one-file-system {folder}")
         check(st, not folder.exists() and sorted(os.listdir(CAPTURES)) == before,
