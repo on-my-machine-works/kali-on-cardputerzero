@@ -698,8 +698,6 @@ pub fn security_label(sec: &str) -> String {
     "*".into()
 }
 
-/// The tab a modal hangs from. Its own width is what stops the saved-networks
-/// modal shrinking below its title.
 pub const VISIBLE_TAB: &str = "Visible networks";
 /// The same list in Stealth, where only key 6 asks the radio for a fresh one, and in
 /// Passive, where nothing does.
@@ -719,8 +717,7 @@ pub struct Layout {
     /// The first row's top, and the height the rows have to fit in.
     pub inner_top: i32,
     pub inner_h: i32,
-    /// Rows the viewport holds at the list pitch. The row-indexed modal
-    /// scrolls by this; the two that scroll in pixels go by `inner_h`.
+    /// Rows the viewport holds at the list pitch.
     pub visible: i32,
 }
 
@@ -734,19 +731,13 @@ impl Layout {
     }
 }
 
-/// Place a frame of this height and width: centred on the panel, or pinned so
-/// its bottom lands on the cap when centring would push it past.
-///
-/// `pad_b` is the modal's own bottom padding, which is not the same for all three:
-/// the saved list pulls its 5px tighter, and taking the standard one here put a
-/// scrollbar on a list that fitted and clipped its last row.
-pub(crate) fn place(frame_w: i32, frame_h: i32, frame_x: i32, pad_b: i32) -> Layout {
+fn place(frame_h: i32) -> Layout {
     let modal_h = metric::WIFI_TAB_H + frame_h;
     let top = (i32::from(crate::PANEL_H) - modal_h)
         .div_euclid(2)
         .min(metric::WIFI_MODAL_MAX_BOT - modal_h)
         .max(metric::WIFI_MODAL_PAD);
-    place_at(frame_w, frame_h, frame_x, pad_b, top)
+    place_at(metric::WIFI_MODAL_W, frame_h, metric::WIFI_MODAL_PAD, metric::WIFI_MODAL_PAD_B, top)
 }
 
 pub(crate) fn place_at(frame_w: i32, frame_h: i32, frame_x: i32, pad_b: i32, top: i32) -> Layout {
@@ -766,49 +757,16 @@ pub(crate) fn place_at(frame_w: i32, frame_h: i32, frame_x: i32, pad_b: i32, top
     }
 }
 
-/// The visible-networks modal, which grows a row at a time up to the cap.
-///
 /// While the scan is out, and once it has come back with nothing, the frame
 /// still reserves a couple of rows: the spinner and the placeholder both need
 /// somewhere to sit.
-pub fn visible_layout(ready: bool, count: i32) -> Layout {
+pub fn list_layout(ready: bool, count: i32) -> Layout {
     let max_inner = MAX_FRAME_H - metric::WIFI_MODAL_PAD_T - metric::WIFI_MODAL_PAD_B;
     let cap = 1.max((max_inner + 1) / metric::WIFI_ROW_PITCH);
     let rows = if !ready || count == 0 { count::WIFI_MIN_ROWS } else { count.min(cap) };
     let content = rows * metric::WIFI_ROW_H + (rows - 1).max(0);
     let frame_h = (content + metric::WIFI_MODAL_PAD_T + metric::WIFI_MODAL_PAD_B).min(MAX_FRAME_H);
-    place(metric::WIFI_MODAL_W, frame_h, metric::WIFI_MODAL_PAD, metric::WIFI_MODAL_PAD_B)
-}
-
-/// The saved-networks modal, which is only as wide as its longest name.
-///
-/// Its bottom padding is 5px tighter than the other two: these rows carry a
-/// chevron bar and the slack under the last one read as a gap.
-pub fn saved_layout(names: &[String]) -> Layout {
-    let n = names.len() as i32;
-    let content = saved_content_h(n);
-    // Never taller than the cap, and never so short that the placeholder has
-    // nowhere to sit.
-    let frame_h = (content + metric::WIFI_MODAL_PAD_T + metric::WIFI_SAVED_PAD_B)
-        .clamp(metric::WIFI_SAVED_MIN_H, MAX_FRAME_H);
-    let inner_h = frame_h - metric::WIFI_MODAL_PAD_T - metric::WIFI_SAVED_PAD_B;
-    let will_scroll = content > inner_h;
-    // Reverse the row's own arithmetic: a name is drawn one text padding in
-    // and ellipsised against the same padding on the right, inside a frame
-    // whose sides cost the inner padding twice.
-    let widest = names.iter().map(|s| tw(s)).max().unwrap_or(0);
-    let driven = widest
-        + 2 * metric::WIFI_INNER_PAD
-        + 2 * metric::WIFI_TEXT_PAD_L
-        + if will_scroll { metric::WIFI_MODAL_GUTTER } else { 0 };
-    let min_w = tw(SAVED_TAB) + 2 * metric::WIFI_TAB_PAD + metric::WIFI_SAVED_MIN_GAP;
-    let frame_w = driven.max(min_w).min(metric::WIFI_MODAL_W);
-    place(
-        frame_w,
-        frame_h,
-        (i32::from(crate::PANEL_W) - frame_w).div_euclid(2),
-        metric::WIFI_SAVED_PAD_B,
-    )
+    place(frame_h)
 }
 
 /// One network's settings, which is as tall as its rows up to the cap and
@@ -816,7 +774,7 @@ pub fn saved_layout(names: &[String]) -> Layout {
 pub fn detail_layout(content_h: i32) -> Layout {
     let frame_h =
         (content_h + metric::WIFI_MODAL_PAD_T + metric::WIFI_MODAL_PAD_B).min(MAX_FRAME_H);
-    place(metric::WIFI_MODAL_W, frame_h, metric::WIFI_MODAL_PAD, metric::WIFI_MODAL_PAD_B)
+    place(frame_h)
 }
 
 /// Scroll a row-indexed list so the selected row is inside the viewport.
@@ -828,18 +786,6 @@ pub fn keep_row_visible(selected: i32, scroll: i32, visible: i32, total: i32) ->
         at = selected - visible + 1;
     }
     at.clamp(0, (total - visible).max(0))
-}
-
-/// How tall the saved list's rows come to.
-///
-/// The last row's own trailing pixel is dropped: the rule belongs between two
-/// rows, so the space for one below the last is space for nothing.
-pub fn saved_content_h(count: i32) -> i32 {
-    if count > 0 {
-        count * metric::WIFI_ROW_PITCH - 1
-    } else {
-        0
-    }
 }
 
 /// One line of an nmcli refusal, cut to `budget`.
@@ -1080,14 +1026,15 @@ pub fn visible_rows(nets: &[Network], row_w: i32, last_visible: i32) -> Vec<NetR
 /// No security column and no signal: a saved profile is not in range by
 /// definition, and what it is protected by is on the page behind it, where it
 /// is something the user can act on.
-pub fn saved_rows(names: &[String], row_w: i32) -> Vec<NetRow> {
+pub fn saved_rows(names: &[String], row_w: i32, last_visible: i32) -> Vec<NetRow> {
     names
         .iter()
-        .map(|name| NetRow {
+        .enumerate()
+        .map(|(i, name)| NetRow {
             text: fit(name, row_w - 2 * metric::WIFI_TEXT_PAD_L),
             security: Default::default(),
             quality: 0,
-            divider: false,
+            divider: (i as i32) < last_visible,
         })
         .collect()
 }
@@ -1477,7 +1424,7 @@ mod tests {
     fn the_visible_list_centres_until_it_reaches_the_cap() {
         // Four networks: 4 * 13 + 3 rules = 55 of content in a 62px frame, centred
         // on the 170px panel (`(170 - (16 + 62)) / 2 = 46`, `frame_y = 46 + 16 = 62`).
-        let four = visible_layout(true, 4);
+        let four = list_layout(true, 4);
         assert_eq!(four.frame_h, 62);
         assert_eq!(four.frame_y, 62);
         assert_eq!(four.inner_top, 65);
@@ -1486,7 +1433,7 @@ mod tests {
 
         // Twelve: eight fit on the 170px panel (`WIFI_MODAL_MAX_BOT = 150`), so the
         // frame grows to those eight and pins its bottom to y150.
-        let many = visible_layout(true, 12);
+        let many = list_layout(true, 12);
         assert_eq!(many.frame_h, 8 * metric::WIFI_ROW_H + 7 + 3 + 4);
         assert_eq!(many.frame_y + many.frame_h, metric::WIFI_MODAL_MAX_BOT);
         assert_eq!(many.visible, 8);
@@ -1494,45 +1441,35 @@ mod tests {
 
         // Still scanning: room for two rows is reserved so the spinner has
         // somewhere to sit.
-        let waiting = visible_layout(false, 0);
+        let waiting = list_layout(false, 0);
         assert_eq!(waiting.frame_h, 2 * metric::WIFI_ROW_H + 1 + 3 + 4);
         assert_eq!(waiting.visible, 2);
     }
 
     #[test]
     fn the_visible_list_never_reserves_the_gutter_it_does_not_need() {
-        let four = visible_layout(true, 4);
+        let four = list_layout(true, 4);
         assert_eq!(four.row_w(false) - four.row_w(true), metric::WIFI_MODAL_GUTTER);
         assert_eq!(four.row_w(false), metric::WIFI_MODAL_W - 6);
     }
 
     #[test]
-    fn the_saved_list_is_as_wide_as_its_longest_name() {
-        let short = saved_layout(&["a".into()]);
-        // Never narrower than its own tab with room either side.
-        let min = tw(SAVED_TAB) + 2 * metric::WIFI_TAB_PAD + metric::WIFI_SAVED_MIN_GAP;
-        assert_eq!(short.frame_w, min);
-        // Centred on the panel.
-        assert_eq!(short.frame_x, (i32::from(crate::PANEL_W) - short.frame_w) / 2);
+    fn the_selector_on_the_last_row_stays_inside_the_frame() {
+        for count in 1..=12 {
+            let l = list_layout(true, count);
+            let row = l.inner_top + (count.min(l.visible) - 1) * metric::WIFI_ROW_PITCH;
+            let bottom = row + metric::SELECTOR_Y_OFFSET + metric::WIFI_SELECTOR_H;
+            assert!(bottom < l.frame_y + l.frame_h, "{count} rows");
+        }
+    }
 
-        let long = saved_layout(&["A rather long network name".into()]);
-        assert!(long.frame_w > short.frame_w);
-        assert!(long.frame_w <= metric::WIFI_MODAL_W);
-
-        // An empty list still has room for its placeholder.
-        assert_eq!(saved_layout(&[]).frame_h, metric::WIFI_SAVED_MIN_H);
-
-        // Three names fit exactly, and must not be given a scrollbar for it: this
-        // modal's bottom padding is its own, and taking the standard one put a bar
-        // on a list that fitted and clipped its last row.
-        let three = saved_layout(&(0..3).map(|i| format!("net{i}")).collect::<Vec<_>>());
-        assert_eq!(three.inner_h, saved_content_h(3));
-
-        // Twenty profiles overflow, so the frame caps and the bar's gutter is
-        // taken out of the rows.
-        let full = saved_layout(&(0..20).map(|i| format!("net{i}")).collect::<Vec<_>>());
-        assert_eq!(full.frame_h, 130);
-        assert!(saved_content_h(20) > full.inner_h);
+    #[test]
+    fn saved_names_are_cut_to_the_row_and_ruled_apart() {
+        let layout = list_layout(true, 2);
+        let rows = saved_rows(&["Home".into(), "x".repeat(80)], layout.row_w(false), 1);
+        assert_eq!(rows[0].text, "Home");
+        assert!(tw(&rows[1].text) <= layout.row_w(false) - 2 * metric::WIFI_TEXT_PAD_L);
+        assert!(rows[0].divider && !rows[1].divider);
     }
 
     #[test]

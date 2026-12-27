@@ -2496,10 +2496,10 @@ mod wifi {
     pub use flipper_ui::wifi::ip;
     pub use flipper_ui::wifi::{
         connect_qr, detail_layout, detail_rows, ensure_visible, fit_password, format_wifi_qr,
-        jump_selectable, keep_row_visible, next_selectable, one_line, page_rows, qr_layout, reason,
-        saved_content_h, saved_layout, saved_match, saved_names, saved_rows, selectable,
-        visible_layout, visible_rows, Act, DetailAct, DetailView, Layout, PASSIVE_TAB, SAVED_TAB,
-        SCAN_QR_TAB, SHARE_QR_TAB, STEALTH_TAB, VISIBLE_TAB,
+        jump_selectable, keep_row_visible, list_layout, next_selectable, one_line, page_rows,
+        qr_layout, reason, saved_match, saved_names, saved_rows, selectable, visible_rows, Act,
+        DetailAct, DetailView, Layout, PASSIVE_TAB, SAVED_TAB, SCAN_QR_TAB, SHARE_QR_TAB,
+        STEALTH_TAB, VISIBLE_TAB,
     };
     use flipper_ui::wifi::{DetailRow, Details, NetRow, Row, Saved};
 
@@ -4152,7 +4152,7 @@ fn apply_wifi(
         wifi::Modal::Visible(list) => {
             let scan = live.map(|l| l.scan.get()).unwrap_or_default();
             let count = scan.networks.len() as i32;
-            let layout = wifi::visible_layout(scan.ready, count);
+            let layout = wifi::list_layout(scan.ready, count);
             let needs_scroll = count > layout.visible;
             // The last row of the viewport, which is the one that gets no rule
             // under it.
@@ -4178,8 +4178,6 @@ fn apply_wifi(
             }
             screen.set_wifi_modal_selected(list.selected.clamp(0, (count - 1).max(0)));
             screen.set_wifi_modal_offset((list.scroll * m::WIFI_ROW_PITCH) as f32);
-            // This list is the one that can index by rows, since its frame is sized
-            // to a whole number of them.
             screen.set_wifi_modal_bar_total(count);
             screen.set_wifi_modal_bar_visible(layout.visible);
             screen.set_wifi_modal_bar_offset(list.scroll);
@@ -4191,12 +4189,11 @@ fn apply_wifi(
             let saved = live.and_then(|l| l.saved.get());
             let names = wifi::saved_names(saved.as_deref().unwrap_or_default());
             let count = names.len() as i32;
-            let layout = wifi::saved_layout(&names);
-            let content = wifi::saved_content_h(count);
-            let needs_scroll = content > layout.inner_h;
+            let layout = wifi::list_layout(true, count);
             screen.set_wifi_net_rows(wifi::net_model(&wifi::saved_rows(
                 &names,
-                layout.row_w(needs_scroll),
+                layout.row_w(count > layout.visible),
+                list.scroll + layout.visible - 1,
             )));
             screen.set_wifi_modal_tab(wifi::SAVED_TAB.into());
             screen.set_wifi_modal_chevron(true);
@@ -4207,10 +4204,11 @@ fn apply_wifi(
                 Some(_) if count == 0 => "No saved networks".into(),
                 Some(_) => Default::default(),
             });
+            screen.set_wifi_modal_placeholder_centred(saved.is_some());
             screen.set_wifi_modal_selected(list.selected.clamp(0, (count - 1).max(0)));
-            screen.set_wifi_modal_offset(list.scroll as f32);
-            screen.set_wifi_modal_bar_total(content);
-            screen.set_wifi_modal_bar_visible(layout.inner_h);
+            screen.set_wifi_modal_offset((list.scroll * m::WIFI_ROW_PITCH) as f32);
+            screen.set_wifi_modal_bar_total(count);
+            screen.set_wifi_modal_bar_visible(layout.visible);
             screen.set_wifi_modal_bar_offset(list.scroll);
             place(&layout);
             screen.set_wifi_overlay(1);
@@ -10104,7 +10102,7 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
                     wifi::Modal::Visible(list) => {
                         let scan = wifi_live.as_ref().map(|l| l.scan.get()).unwrap_or_default();
                         let count = scan.networks.len() as i32;
-                        let layout = wifi::visible_layout(scan.ready, count);
+                        let layout = wifi::list_layout(scan.ready, count);
                         if let Some(to) = event.key.jump(list.selected, count - 1, layout.visible) {
                             list.selected = to;
                             list.scroll =
@@ -10154,29 +10152,21 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
                         let saved = wifi_live.as_ref().and_then(|l| l.saved.get());
                         let names = wifi::saved_names(saved.as_deref().unwrap_or(&[]));
                         let count = names.len() as i32;
-                        let layout = wifi::saved_layout(&names);
-                        let pitch = flipper_ui::theme::metric::WIFI_ROW_PITCH;
-                        let page = layout.inner_h / pitch;
-                        if let Some(to) = event.key.jump(list.selected, count - 1, page) {
+                        let layout = wifi::list_layout(true, count);
+                        if let Some(to) = event.key.jump(list.selected, count - 1, layout.visible) {
                             list.selected = to;
-                            list.scroll = wifi::ensure_visible(
-                                to * pitch,
-                                flipper_ui::theme::metric::WIFI_ROW_H,
-                                layout.inner_h,
-                                wifi::saved_content_h(count),
-                                list.scroll,
-                            );
+                            list.scroll =
+                                wifi::keep_row_visible(to, list.scroll, layout.visible, count);
                             wifi_dirty = true;
                         }
                         match event.key {
                             FlipperKey::Down | FlipperKey::Up if count > 0 => {
                                 list.selected = (list.selected + dir).rem_euclid(count);
-                                list.scroll = wifi::ensure_visible(
-                                    list.selected * flipper_ui::theme::metric::WIFI_ROW_PITCH,
-                                    flipper_ui::theme::metric::WIFI_ROW_H,
-                                    layout.inner_h,
-                                    wifi::saved_content_h(count),
+                                list.scroll = wifi::keep_row_visible(
+                                    list.selected,
                                     list.scroll,
+                                    layout.visible,
+                                    count,
                                 );
                                 wifi_dirty = true;
                             }

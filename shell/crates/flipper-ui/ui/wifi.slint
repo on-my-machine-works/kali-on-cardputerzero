@@ -152,10 +152,6 @@ component PressFill inherits Rectangle {
 
 // The visible-networks and saved-networks modals, which are one list drawn with
 // or without its signal column.
-//
-// The two differ in what the caller measures for them - the visible list is the
-// full width and the saved list is as wide as its longest name - and in whether a
-// row drills in, which the saved list's do.
 component WifiListModal inherits Rectangle {
     in property <[WifiNetRow]> rows;
     in property <int> selected;
