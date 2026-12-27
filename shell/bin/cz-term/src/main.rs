@@ -582,6 +582,10 @@ impl App {
         match code {
             UP | K | F | W => p.move_by(-1, count),
             DOWN | J | S | X => p.move_by(1, count),
+            PAGEUP => p.sel = p.sel.saturating_sub(sessions::PICKER_ROWS),
+            PAGEDOWN => p.sel = (p.sel + sessions::PICKER_ROWS).min(count.saturating_sub(1)),
+            HOME => p.sel = 0,
+            END => p.sel = count.saturating_sub(1),
             G if press => p.move_by(1, count),
             BACKSPACE | DELETE if press => {
                 if confirmed {
@@ -888,6 +892,10 @@ impl App {
                 key::ESC => self.recent = None,
                 key::UP => recent.move_by(-1),
                 key::DOWN => recent.move_by(1),
+                key::PAGEUP => recent.move_by(-(cz_hub::recent::PAGE as isize)),
+                key::PAGEDOWN => recent.move_by(cz_hub::recent::PAGE as isize),
+                key::HOME => recent.move_by(isize::MIN),
+                key::END => recent.move_by(isize::MAX),
                 key::LEFT if press => recent.cycle(-1),
                 key::RIGHT if press => recent.cycle(1),
                 key::ENTER | key::KPENTER if press => {

@@ -8,6 +8,7 @@
 | :--- | :--- | :--- |
 | **`4` `5` `6` `7` `8`** | **1:1 bezel-aligned softkeys** (`WiFi`, `Menu`, `Term`, `SysMon`, `Kali` on Idle) | Digits `'4'`-`'8'` (`Fn` + `Ctrl`/`Alt` + `4..8` = `F4..F8` bezel bar, `1`-tap `4..8` in `DECK` and `?HLP`) |
 | `F / Z / X / C` (or `W / A / S / D`, `H / J / K / L`, `, / / / ; / .`) | Thumb D-Pad (`Up` / `Left` / `Down` / `Right`). Hold `Up` or `Down` to repeat | Literal characters (`DECK` mode: scroll and 2D pan) |
+| `PgUp`, `PgDn`, `Home`, `End` (`Fn + L`, `Fn + M`, `Fn + K`, `Fn + N`) | Move one page in a list, or go to its start or end | `Home` and `End` move the cursor. In a terminal, the program gets the key |
 | `Enter / Space` and `Esc / Backspace / Q` | Confirm (`OK`) and step back (`Back`) | `Enter` / `Space` / `Escape` / `Backspace` / `'q'` |
 | `Shift` / `Sym` / `Fn` | Full 46-key and 32-symbol `TCA8418` hardware layers | Full punctuation, symbols, `Fn + H` (`?HLP`), and `F1`-`F12` |
 | Tap `Tab` | Open live App Switcher across running Wayland apps (`[4] Kill` closes an app) | `Tab` completion |
@@ -20,11 +21,11 @@
 | Hold `Tab` (`1.2s`) | Lock the keypad and turn off the LCD (see [Lock the Device](security.md#lock-the-device)) | N/A |
 | Hold `Esc` (`1.6s`, or [your choice](#hold-esc-to-quit)) | Force-close a hung `/dev/fb_lcd` app (`M5 Launcher`, `M5 Store`, `Camera`) and reclaim the LCD | Exit `cz-term`, also from `ov`. `Ctrl/Alt+F10` closes `ov` first |
 
-**Pre-release keyboard.** The pre-release CardputerZero (V0.3) has other symbols on its keys. The device finds this board and changes the `Sym` layer to match. The `Fn` shortcuts in the table stay the same. See [Pre-Release Board](hardware.md#pre-release-board-v03).
+**Pre-release keyboard.** The pre-release CardputerZero (V0.3) has other symbols on its keys. The device finds this board and changes the `Sym` layer to match. The `Fn` shortcuts in the table stay the same, but `PgUp`, `PgDn`, `Home`, and `End` are on other keys. See [Pre-Release Board](hardware.md#pre-release-board-v03).
 
 **Held keys.** In menus, text fields, and the terminal, software repeat starts after half a second and stops 10 seconds after the initial press. Release and press the key again to continue. This limit also applies to the Web KVM `Screen` page. External keyboards that generate their own repeats can behave differently.
 
-**Network addresses.** The home screen shows the addresses of each network interface. If they do not all fit, a scrollbar shows next to them. Press `Up` or `Down` to scroll.
+**Network addresses.** The home screen shows the addresses of each network interface. If they do not all fit, a scrollbar shows next to them. Press `Up` or `Down` to scroll, or use `PgUp`, `PgDn`, `Home`, and `End`.
 
 If the panel asks for your login password, press `Enter` to approve or `Esc` to cancel. Tap `Alt` to show or hide the password, or hold it to peek. For remote approval, use [Web KVM over HTTPS](web-kvm.md#https-and-sudo).
 

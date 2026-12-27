@@ -15,6 +15,10 @@ pub enum FlipperKey {
     Down,
     Left,
     Right,
+    PageUp,
+    PageDown,
+    Home,
+    End,
     /// Confirm / Enter / Space.
     Ok,
     /// Back (`Esc`, `Backspace`, or `Q` in menus).
@@ -68,10 +72,12 @@ pub mod code {
     pub const KEY_F7: u16 = 65;
     pub const KEY_F8: u16 = 66;
     pub const KEY_KPENTER: u16 = 96;
+    pub const KEY_HOME: u16 = 102;
     pub const KEY_UP: u16 = 103;
     pub const KEY_PAGEUP: u16 = 104;
     pub const KEY_LEFT: u16 = 105;
     pub const KEY_RIGHT: u16 = 106;
+    pub const KEY_END: u16 = 107;
     pub const KEY_DOWN: u16 = 108;
     pub const KEY_PAGEDOWN: u16 = 109;
 }
@@ -88,6 +94,10 @@ impl FlipperKey {
             Self::Down => code::KEY_DOWN,
             Self::Left => code::KEY_LEFT,
             Self::Right => code::KEY_RIGHT,
+            Self::PageUp => code::KEY_PAGEUP,
+            Self::PageDown => code::KEY_PAGEDOWN,
+            Self::Home => code::KEY_HOME,
+            Self::End => code::KEY_END,
             Self::Ok => code::KEY_ENTER,
             Self::Back => code::KEY_ESC,
             Self::AppSwitch => code::KEY_TAB,
@@ -103,12 +113,14 @@ impl FlipperKey {
     /// Map a raw `EV_KEY` code from CardputerZero's TCA8418 keypad or USB keyboard.
     pub fn from_evdev(keycode: u16) -> Option<Self> {
         Some(match keycode {
-            code::KEY_UP | code::KEY_PAGEUP | code::KEY_F | code::KEY_W | code::KEY_K => Self::Up,
-            code::KEY_DOWN | code::KEY_PAGEDOWN | code::KEY_X | code::KEY_S | code::KEY_J => {
-                Self::Down
-            }
+            code::KEY_UP | code::KEY_F | code::KEY_W | code::KEY_K => Self::Up,
+            code::KEY_DOWN | code::KEY_X | code::KEY_S | code::KEY_J => Self::Down,
             code::KEY_LEFT | code::KEY_Z | code::KEY_A | code::KEY_H => Self::Left,
             code::KEY_RIGHT | code::KEY_C | code::KEY_D | code::KEY_L => Self::Right,
+            code::KEY_PAGEUP => Self::PageUp,
+            code::KEY_PAGEDOWN => Self::PageDown,
+            code::KEY_HOME => Self::Home,
+            code::KEY_END => Self::End,
             code::KEY_ENTER | code::KEY_KPENTER | code::KEY_SPACE => Self::Ok,
             code::KEY_ESC | code::KEY_BACKSPACE | code::KEY_Q => Self::Back,
             code::KEY_TAB => Self::AppSwitch,
@@ -129,6 +141,10 @@ impl FlipperKey {
             Self::Down => "down",
             Self::Left => "left",
             Self::Right => "right",
+            Self::PageUp => "pgup",
+            Self::PageDown => "pgdn",
+            Self::Home => "home",
+            Self::End => "end",
             Self::Ok => "ok",
             Self::Back => "back",
             Self::AppSwitch => "appsw",
@@ -145,11 +161,15 @@ impl FlipperKey {
         Self::ALL.iter().copied().find(|k| k.name() == name)
     }
 
-    pub const ALL: [FlipperKey; 13] = [
+    pub const ALL: [FlipperKey; 17] = [
         Self::Up,
         Self::Down,
         Self::Left,
         Self::Right,
+        Self::PageUp,
+        Self::PageDown,
+        Self::Home,
+        Self::End,
         Self::Ok,
         Self::Back,
         Self::AppSwitch,
@@ -164,6 +184,17 @@ impl FlipperKey {
     /// Bottom softkey row in physical left-to-right order (`4`, `5`, `6`, `7`, `8`).
     pub const SOFT_ROW: [FlipperKey; 5] =
         [Self::Escape, Self::View, Self::Power, Self::Edit, Self::Run];
+
+    pub fn jump(self, at: i32, last: i32, page: i32) -> Option<i32> {
+        let to = match self {
+            Self::PageUp => at - page,
+            Self::PageDown => at + page,
+            Self::Home => 0,
+            Self::End => last,
+            _ => return None,
+        };
+        Some(to.clamp(0, last.max(0)))
+    }
 }
 
 #[derive(Copy, Clone, PartialEq, Eq, Debug)]

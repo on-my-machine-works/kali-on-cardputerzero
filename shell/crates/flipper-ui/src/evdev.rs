@@ -59,6 +59,8 @@ pub enum TypedEvent {
     Right,
     Up,
     Down,
+    PageUp,
+    PageDown,
     Home,
     End,
     F4,
@@ -341,6 +343,10 @@ fn external_nav(code: u16) -> Option<FlipperKey> {
         code::KEY_DOWN => FlipperKey::Down,
         code::KEY_LEFT => FlipperKey::Left,
         code::KEY_RIGHT => FlipperKey::Right,
+        code::KEY_PAGEUP => FlipperKey::PageUp,
+        code::KEY_PAGEDOWN => FlipperKey::PageDown,
+        code::KEY_HOME => FlipperKey::Home,
+        code::KEY_END => FlipperKey::End,
         code::KEY_ENTER | code::KEY_KPENTER => FlipperKey::Ok,
         code::KEY_ESC => FlipperKey::Back,
         _ => return None,
@@ -731,8 +737,10 @@ impl EvdevSource {
                     28 | 96 if value == 1 => self.typed.push_back(TypedEvent::Enter),
                     105 => self.typed.push_back(TypedEvent::Left),
                     106 => self.typed.push_back(TypedEvent::Right),
-                    103 | 104 => self.typed.push_back(TypedEvent::Up),
-                    108 | 109 => self.typed.push_back(TypedEvent::Down),
+                    103 => self.typed.push_back(TypedEvent::Up),
+                    108 => self.typed.push_back(TypedEvent::Down),
+                    104 => self.typed.push_back(TypedEvent::PageUp),
+                    109 => self.typed.push_back(TypedEvent::PageDown),
                     102 => self.typed.push_back(TypedEvent::Home),
                     107 => self.typed.push_back(TypedEvent::End),
                     crate::key::code::KEY_F4..=crate::key::code::KEY_F8 if value == 1 => {
@@ -1008,6 +1016,8 @@ impl EvdevSource {
                     106 => Some(TypedEvent::Right),
                     103 => Some(TypedEvent::Up),
                     108 => Some(TypedEvent::Down),
+                    104 => Some(TypedEvent::PageUp),
+                    109 => Some(TypedEvent::PageDown),
                     102 => Some(TypedEvent::Home),
                     107 => Some(TypedEvent::End),
                     KEY_ESC | 28 | 96 => None,
@@ -1250,7 +1260,8 @@ fn has_repeat(file: &File) -> bool {
 
 /// Left and Right flip switches in the menus: Wi-Fi, Airplane Mode, the 5V rail.
 pub fn repeats_in_menus(key: FlipperKey) -> bool {
-    matches!(key, FlipperKey::Up | FlipperKey::Down)
+    use FlipperKey::{Down, PageDown, PageUp, Up};
+    matches!(key, Up | Down | PageUp | PageDown)
 }
 
 fn grab(file: &File, on: bool) -> std::io::Result<()> {

@@ -947,6 +947,8 @@ impl Session {
             TypedEvent::Right => Some((106, false, false)),
             TypedEvent::Up => Some((103, false, false)),
             TypedEvent::Down => Some((108, false, false)),
+            TypedEvent::PageUp => Some((104, false, false)),
+            TypedEvent::PageDown => Some((109, false, false)),
             TypedEvent::Home => Some((102, false, false)),
             TypedEvent::End => Some((107, false, false)),
             TypedEvent::F4 => Some((u32::from(crate::key::code::KEY_F4), false, false)),

@@ -17,6 +17,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use crate::key::FlipperKey;
 use crate::sysinfo::output;
 use crate::theme::{count, metric};
 use crate::watch::Watch;
@@ -1314,6 +1315,14 @@ pub fn next_selectable(ok: &[bool], from: i32, dir: i32) -> i32 {
     -1
 }
 
+/// The selectable row nearest to where `key` goes, but never back the other way.
+pub fn jump_selectable(ok: &[bool], from: i32, key: FlipperKey, page: i32) -> Option<i32> {
+    let to = key.jump(from, ok.len() as i32 - 1, page)?;
+    let ahead = (0..ok.len() as i32)
+        .filter(|&i| ok[i as usize] && (i - from).signum() == (to - from).signum());
+    Some(ahead.min_by_key(|i| (i - to).abs()).unwrap_or(from))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1696,6 +1705,18 @@ mod tests {
         assert_eq!(next_selectable(&reachable, last, 1), 0);
         // A list with nothing to land on says so rather than parking on a rule.
         assert_eq!(next_selectable(&[false, false], 0, 1), -1);
+    }
+
+    #[test]
+    fn a_paging_key_never_lands_on_a_heading_or_goes_back() {
+        use FlipperKey::{Down, End, Home, PageDown, PageUp};
+        let rows = [false, true, false, false, false, false, true, true, false];
+        let to = |from, key| jump_selectable(&rows, from, key, 3);
+        assert_eq!([to(1, PageDown), to(6, PageDown)], [Some(6), Some(7)]);
+        assert_eq!([to(7, PageDown), to(7, PageUp)], [Some(7), Some(6)]);
+        assert_eq!([to(1, End), to(7, Home), to(1, Home)], [Some(7), Some(1), Some(1)]);
+        assert_eq!(to(1, Down), None);
+        assert_eq!(jump_selectable(&[], 0, End, 3), Some(0));
     }
 
     #[test]

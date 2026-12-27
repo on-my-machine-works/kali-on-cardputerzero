@@ -578,15 +578,16 @@ pub fn run() -> Result<(), slint::PlatformError> {
             return;
         }
         let mut m = pressed.borrow_mut();
+        let last = m.rows_last.saturating_sub(WINDOW);
+        if let Some(to) = key.flipper().jump(m.scroll as i32, last as i32, WINDOW as i32) {
+            m.scroll = to as usize;
+        }
         match key {
             Key::Escape | Key::Back => {
                 let _ = slint::quit_event_loop();
                 return;
             }
-            Key::Down => {
-                let last = m.rows_last.saturating_sub(WINDOW);
-                m.scroll = (m.scroll + 1).min(last);
-            }
+            Key::Down => m.scroll = (m.scroll + 1).min(last),
             Key::Up => m.scroll = m.scroll.saturating_sub(1),
             _ => {
                 let page = page_for(key, m.page);

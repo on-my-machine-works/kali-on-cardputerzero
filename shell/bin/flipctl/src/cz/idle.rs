@@ -3,6 +3,8 @@
 //! thing while its key does another.
 
 use flipper_ui::key::FlipperKey;
+use flipper_ui::status::{idle_scroll_max, IdleLine};
+use flipper_ui::theme::metric::IDLE_LINE_H;
 
 /// What an idle soft key opens.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
@@ -37,6 +39,21 @@ pub fn labels() -> [&'static str; 5] {
 /// What `key` opens from the idle screen. `None` for a key off the soft row.
 pub fn act(key: FlipperKey) -> Option<Act> {
     FlipperKey::SOFT_ROW.iter().position(|k| *k == key).map(|i| KEYS[i].1)
+}
+
+pub fn jump(lines: &[IdleLine], from: usize, room: i32, key: FlipperKey) -> usize {
+    let Some(top) = lines.get(from).map(|l| l.y) else { return from };
+    let last = idle_scroll_max(lines, room);
+    match key {
+        FlipperKey::PageUp => lines.iter().position(|l| top - l.y <= room).unwrap_or(0),
+        FlipperKey::PageDown => {
+            let below = lines.iter().position(|l| l.y + IDLE_LINE_H - top > room);
+            below.unwrap_or(last).min(last)
+        }
+        FlipperKey::Home => 0,
+        FlipperKey::End => last,
+        _ => from,
+    }
 }
 
 /// The terminal to start: `cz-term`, or by its older name on an image that has
@@ -98,6 +115,37 @@ mod tests {
         assert!(start.0 < middle.0 && middle.0 < end.0, "{start:?} {middle:?} {end:?}");
         assert_eq!((start.0, end.1), (1, 86), "from one end of the track to the other");
         assert_eq!(thumb(4, last + 9), Some(end));
+    }
+
+    #[test]
+    fn a_page_of_addresses_skips_no_line() {
+        use FlipperKey::{End, Home, PageDown, PageUp};
+        let link = |v4: usize| flipper_ui::status::Link {
+            v4: (0..v4).map(|i| i.to_string()).collect(),
+            ..Default::default()
+        };
+        let lines = flipper_ui::status::idle_lines(&[1, 1, 1, 1, 1, 1, 1, 1, 5, 9].map(link));
+        for room in [55, 92] {
+            let last = idle_scroll_max(&lines, room);
+            let shown = |top: usize| {
+                let fits = |l: &&IdleLine| l.y + IDLE_LINE_H - lines[top].y <= room;
+                top..top + lines[top..].iter().take_while(fits).count()
+            };
+            let mut at = 0;
+            while at != last {
+                let next = jump(&lines, at, room, PageDown);
+                assert!(at < next && next <= shown(at).end, "{at} to {next}");
+                at = next;
+            }
+            while at != 0 {
+                let next = jump(&lines, at, room, PageUp);
+                assert!(next < at && at <= shown(next).end, "{at} to {next}");
+                at = next;
+            }
+            assert_eq!(jump(&lines, 3, room, End), last);
+            assert_eq!(jump(&lines, 3, room, Home), 0);
+        }
+        assert_eq!(jump(&[], 0, 92, End), 0);
     }
 
     #[test]

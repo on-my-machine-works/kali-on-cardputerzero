@@ -280,6 +280,14 @@ impl State {
                     self.tap_key(0, hid::DOWN);
                     self.last_sent = "Sent: Down".into();
                 }
+                TypedEvent::PageUp => {
+                    self.tap_key(0, hid::PAGE_UP);
+                    self.last_sent = "Sent: Page Up".into();
+                }
+                TypedEvent::PageDown => {
+                    self.tap_key(0, hid::PAGE_DOWN);
+                    self.last_sent = "Sent: Page Down".into();
+                }
                 TypedEvent::Home => {
                     self.tap_key(0, hid::HOME);
                     self.last_sent = "Sent: Home".into();
@@ -449,6 +457,18 @@ fn key(s: &mut State, key: Key, down: bool) -> bool {
         }
         Key::Down => {
             let _ = s.handle_typed(TypedEvent::Down);
+        }
+        Key::PageUp => {
+            let _ = s.handle_typed(TypedEvent::PageUp);
+        }
+        Key::PageDown => {
+            let _ = s.handle_typed(TypedEvent::PageDown);
+        }
+        Key::Home => {
+            let _ = s.handle_typed(TypedEvent::Home);
+        }
+        Key::End => {
+            let _ = s.handle_typed(TypedEvent::End);
         }
         Key::Left => {
             let _ = s.handle_typed(TypedEvent::Left);

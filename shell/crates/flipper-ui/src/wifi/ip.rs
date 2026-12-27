@@ -364,6 +364,10 @@ impl Editor {
             return Action::Cancel;
         }
         let rows = self.rows();
+        let last = rows.len() as i32 - 1;
+        if let Some(to) = key.jump(self.selected as i32, last, last) {
+            self.selected = to as usize;
+        }
         match key {
             Key::Up => self.selected = (self.selected + rows.len() - 1) % rows.len(),
             Key::Down => self.selected = (self.selected + 1) % rows.len(),

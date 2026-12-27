@@ -2496,10 +2496,10 @@ mod wifi {
     pub use flipper_ui::wifi::ip;
     pub use flipper_ui::wifi::{
         connect_qr, detail_layout, detail_rows, ensure_visible, fit_password, format_wifi_qr,
-        keep_row_visible, next_selectable, one_line, page_rows, qr_layout, reason, saved_content_h,
-        saved_layout, saved_match, saved_names, saved_rows, selectable, visible_layout,
-        visible_rows, Act, DetailAct, DetailView, Layout, PASSIVE_TAB, SAVED_TAB, SCAN_QR_TAB,
-        SHARE_QR_TAB, STEALTH_TAB, VISIBLE_TAB,
+        jump_selectable, keep_row_visible, next_selectable, one_line, page_rows, qr_layout, reason,
+        saved_content_h, saved_layout, saved_match, saved_names, saved_rows, selectable,
+        visible_layout, visible_rows, Act, DetailAct, DetailView, Layout, PASSIVE_TAB, SAVED_TAB,
+        SCAN_QR_TAB, SHARE_QR_TAB, STEALTH_TAB, VISIBLE_TAB,
     };
     use flipper_ui::wifi::{DetailRow, Details, NetRow, Row, Saved};
 
@@ -9540,6 +9540,11 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
             // goes through the normal dialog path below; the log does not, because
             // it scrolls.
             if let Some(stage) = deps.as_ref().filter(|_| !deps_detached) {
+                let page = flipper_ui::theme::count::LOG_VISIBLE_LINES;
+                if let Some(to) = event.key.jump(deps_offset, deps_log.len() as i32, page) {
+                    deps_offset = to;
+                    deps_follow = false;
+                }
                 match stage {
                     Deps::Checking(..) => continue,
                     Deps::Installing(..) => {
@@ -9701,6 +9706,7 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
             // takes one, and Back or Left closes it with nothing changed.
             if let Some(open) = dropdown.as_mut() {
                 match event.key {
+                    key if open.jump(key) => {}
                     FlipperKey::Ok | FlipperKey::Run if open.deeper().is_some() => {
                         dropdown = open.deeper();
                     }
@@ -9908,6 +9914,12 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
                             - 2 * flipper_ui::theme::metric::ETH_MODAL_PAD_Y)
                             as f32)
                         .max(0.0);
+                    let page = flipper_ui::theme::metric::ETH_MODAL_H
+                        - 2 * flipper_ui::theme::metric::ETH_MODAL_PAD_Y;
+                    if let Some(to) = event.key.jump(eth_scroll as i32, max as i32, page) {
+                        eth_scroll = to as f32;
+                        detail_dirty = true;
+                    }
                     match event.key {
                         FlipperKey::Down => {
                             eth_scroll = (eth_scroll + step).min(max);
@@ -9925,6 +9937,10 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
                         _ => {}
                     }
                     continue;
+                }
+                if let Some(to) = event.key.jump(eth_selected, count - 1, count) {
+                    eth_selected = to;
+                    detail_dirty = true;
                 }
                 match event.key {
                     FlipperKey::Down if count > 0 => {
@@ -9975,10 +9991,17 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
                     wifi::Modal::None => {
                         let act = page.get(wifi_selected as usize).map(|r| r.act);
                         let radio = act == Some(wifi::Act::Radio);
+                        let reachable: Vec<bool> =
+                            page.iter().map(|r| r.act != wifi::Act::Divider).collect();
+                        let rows = page.len() as i32;
+                        if let Some(to) =
+                            wifi::jump_selectable(&reachable, wifi_selected, event.key, rows)
+                        {
+                            wifi_selected = to;
+                            wifi_dirty = true;
+                        }
                         match event.key {
                             FlipperKey::Down | FlipperKey::Up => {
-                                let reachable: Vec<bool> =
-                                    page.iter().map(|r| r.act != wifi::Act::Divider).collect();
                                 let at = wifi::next_selectable(&reachable, wifi_selected, dir);
                                 if at >= 0 {
                                     wifi_selected = at;
@@ -10045,6 +10068,12 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
                         let scan = wifi_live.as_ref().map(|l| l.scan.get()).unwrap_or_default();
                         let count = scan.networks.len() as i32;
                         let layout = wifi::visible_layout(scan.ready, count);
+                        if let Some(to) = event.key.jump(list.selected, count - 1, layout.visible) {
+                            list.selected = to;
+                            list.scroll =
+                                wifi::keep_row_visible(to, list.scroll, layout.visible, count);
+                            wifi_dirty = true;
+                        }
                         match event.key {
                             FlipperKey::Down | FlipperKey::Up if count > 0 => {
                                 list.selected = (list.selected + dir).rem_euclid(count);
@@ -10089,6 +10118,19 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
                         let names = wifi::saved_names(saved.as_deref().unwrap_or(&[]));
                         let count = names.len() as i32;
                         let layout = wifi::saved_layout(&names);
+                        let pitch = flipper_ui::theme::metric::WIFI_ROW_PITCH;
+                        let page = layout.inner_h / pitch;
+                        if let Some(to) = event.key.jump(list.selected, count - 1, page) {
+                            list.selected = to;
+                            list.scroll = wifi::ensure_visible(
+                                to * pitch,
+                                flipper_ui::theme::metric::WIFI_ROW_H,
+                                layout.inner_h,
+                                wifi::saved_content_h(count),
+                                list.scroll,
+                            );
+                            wifi_dirty = true;
+                        }
                         match event.key {
                             FlipperKey::Down | FlipperKey::Up if count > 0 => {
                                 list.selected = (list.selected + dir).rem_euclid(count);
@@ -10147,9 +10189,23 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
                             .map(|r| r.act)
                             .unwrap_or(wifi::DetailAct::None);
                         match event.key {
-                            FlipperKey::Down | FlipperKey::Up => {
+                            FlipperKey::Down
+                            | FlipperKey::Up
+                            | FlipperKey::PageUp
+                            | FlipperKey::PageDown
+                            | FlipperKey::Home
+                            | FlipperKey::End => {
                                 let reachable = wifi::selectable(&view.rows);
-                                let at = wifi::next_selectable(&reachable, d.selected, dir);
+                                let page = view
+                                    .rows
+                                    .iter()
+                                    .filter(|r| r.y + r.h <= layout.inner_h)
+                                    .count() as i32;
+                                let at =
+                                    wifi::jump_selectable(&reachable, d.selected, event.key, page)
+                                        .unwrap_or_else(|| {
+                                            wifi::next_selectable(&reachable, d.selected, dir)
+                                        });
                                 if at >= 0 {
                                     d.selected = at;
                                     let row = &view.rows[at as usize];
@@ -10236,13 +10292,23 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
             // fits, so the keys move the window. How many fit comes from the screen,
             // which is where the geometry lives.
             if screen.get_screen() == Screen::Idle
-                && matches!(event.key, FlipperKey::Up | FlipperKey::Down)
+                && matches!(
+                    event.key,
+                    FlipperKey::Up
+                        | FlipperKey::Down
+                        | FlipperKey::PageUp
+                        | FlipperKey::PageDown
+                        | FlipperKey::Home
+                        | FlipperKey::End
+                )
             {
                 let lines = idle_address_lines(&screen, &idle);
-                let last = flipper_ui::status::idle_scroll_max(&lines, screen.get_links_h() as i32);
+                let room = screen.get_links_h() as i32;
+                let last = flipper_ui::status::idle_scroll_max(&lines, room);
                 link_scroll = match event.key {
                     FlipperKey::Down => (link_scroll + 1).min(last),
-                    _ => link_scroll.saturating_sub(1),
+                    FlipperKey::Up => link_scroll.saturating_sub(1),
+                    key => cz::idle::jump(&lines, link_scroll, room, key),
                 };
                 screen.set_link_offset(lines.get(link_scroll).map_or(0.0, |l| l.y as f32));
                 window.request_redraw();
@@ -10256,6 +10322,11 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
             {
                 let count = m.items().len();
                 let buttons = m.buttons();
+                if let Some(to) = event.key.jump(m.selected as i32, count as i32 - 1, count as i32)
+                {
+                    m.selected = to as usize;
+                    detail_dirty = true;
+                }
                 match event.key {
                     FlipperKey::Down if count > 0 => {
                         m.selected = (m.selected + 1) % count;
@@ -10324,6 +10395,11 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
                         detail_dirty = true;
                     }
                 }
+                let page = flipper_ui::theme::count::DETAIL_VISIBLE_ROWS;
+                if let Some(to) = event.key.jump(detail_offset, max, page) {
+                    detail_offset = to;
+                    detail_dirty = true;
+                }
                 match event.key {
                     FlipperKey::Down => {
                         detail_offset = (detail_offset + 1).min(max);
@@ -10383,6 +10459,10 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
                 } else {
                     apps.len() as i32
                 };
+                let page = flipper_ui::theme::count::LIST_VISIBLE_ROWS;
+                if let Some(to) = event.key.jump(mgr_selected, count - 1, page) {
+                    mgr_selected = to;
+                }
                 match event.key {
                     FlipperKey::Down if count > 0 => {
                         mgr_selected = (mgr_selected + 1).rem_euclid(count);
@@ -10499,6 +10579,10 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
             if screen.get_screen() == Screen::Apps {
                 let rows = app_rows(&apps, &app_path);
                 let count = rows.len() as i32;
+                let page = flipper_ui::theme::count::LIST_VISIBLE_ROWS;
+                if let Some(to) = event.key.jump(app_selected, count - 1, page) {
+                    app_selected = to;
+                }
                 match event.key {
                     FlipperKey::Down if count > 0 => {
                         app_selected = (app_selected + 1).rem_euclid(count);
@@ -10612,6 +10696,10 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
                     | menus::Act::TimeFormat
             );
 
+            let page = flipper_ui::theme::count::LIST_VISIBLE_ROWS;
+            if let Some(to) = event.key.jump(selected, rows - 1, page).filter(|_| on_menu_now) {
+                selected = to;
+            }
             match (on_menu_now, event.key) {
                 (true, FlipperKey::Back) | (true, FlipperKey::Escape) => {
                     if stack.len() > 1 {

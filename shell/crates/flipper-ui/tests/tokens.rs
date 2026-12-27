@@ -93,6 +93,22 @@ fn fzxc_keys_act_as_arrows_in_menus() {
     assert_eq!(FlipperKey::from_evdev(code::KEY_C), Some(FlipperKey::Right));
 }
 
+#[cfg(feature = "device")]
+#[test]
+fn paging_keys_reach_menus_and_apps_as_themselves() {
+    use flipper_ui::uinput::fb_evdev_for_flipper;
+    use flipper_ui::FlipperKey::{self, Down, End, Home, PageDown, PageUp};
+
+    for (code, key) in [(104, PageUp), (109, PageDown), (102, Home), (107, End)] {
+        assert_eq!(FlipperKey::from_evdev(code), Some(key));
+        assert_eq!((key.to_evdev(), fb_evdev_for_flipper(key)), (code, code));
+    }
+    let to = [PageUp, PageDown, Home, End].map(|key| key.jump(4, 9, 6));
+    assert_eq!(to, [Some(0), Some(9), Some(0), Some(9)]);
+    assert_eq!(PageDown.jump(0, -1, 6), Some(0), "an empty list");
+    assert_eq!(Down.jump(4, 9, 6), None);
+}
+
 #[test]
 fn soft_keys_emit_flipper_wire_codes_for_hosted_apps() {
     use flipper_ui::key::code;

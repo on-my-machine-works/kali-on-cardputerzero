@@ -935,6 +935,12 @@ impl QrFerryScreen {
         }
 
         let count = self.entries.len();
+        let page = flipper_ui::theme::count::DETAIL_VISIBLE_ROWS;
+        if let Some(to) = key.jump(self.selected as i32, count as i32 - 1, page) {
+            self.selected = to as usize;
+            self.notice = None;
+            self.dirty.set(true);
+        }
         match key {
             FlipperKey::Back | FlipperKey::Escape => return FerryKeyResult::ExitToMenu,
             FlipperKey::Up if count > 0 => {

@@ -611,12 +611,20 @@ impl Switcher {
                 None
             }
             FlipperKey::Escape => self.kill_focused(),
-            FlipperKey::Down => {
+            FlipperKey::Down | FlipperKey::PageDown => {
                 self.step(1);
                 None
             }
-            FlipperKey::Up => {
+            FlipperKey::Up | FlipperKey::PageUp => {
                 self.step(-1);
+                None
+            }
+            FlipperKey::Home | FlipperKey::End => {
+                let (at, last) = (self.focused as i32, self.cards.len() as i32 - 1);
+                match key.jump(at, last, 1) {
+                    Some(to) if to != at => self.step(to - at),
+                    _ => {}
+                }
                 None
             }
             _ => None,

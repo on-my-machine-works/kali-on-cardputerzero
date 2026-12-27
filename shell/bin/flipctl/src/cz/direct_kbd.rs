@@ -83,10 +83,10 @@ pub fn remote_raw_to_typed(raw: &flipper_ui::remote::RawKeyEvent) -> Option<Type
         }
         flipper_ui::key::code::KEY_LEFT => Some(TypedEvent::Left),
         flipper_ui::key::code::KEY_RIGHT => Some(TypedEvent::Right),
-        flipper_ui::key::code::KEY_UP | flipper_ui::key::code::KEY_PAGEUP => Some(TypedEvent::Up),
-        flipper_ui::key::code::KEY_DOWN | flipper_ui::key::code::KEY_PAGEDOWN => {
-            Some(TypedEvent::Down)
-        }
+        flipper_ui::key::code::KEY_UP => Some(TypedEvent::Up),
+        flipper_ui::key::code::KEY_DOWN => Some(TypedEvent::Down),
+        flipper_ui::key::code::KEY_PAGEUP => Some(TypedEvent::PageUp),
+        flipper_ui::key::code::KEY_PAGEDOWN => Some(TypedEvent::PageDown),
         102 => Some(TypedEvent::Home),
         107 => Some(TypedEvent::End),
         flipper_ui::key::code::KEY_F8 => Some(TypedEvent::F8),
@@ -133,7 +133,7 @@ pub fn apply_typed_to_text_input(
             kb_in.move_right();
             None
         }
-        TypedEvent::Up | TypedEvent::Down => {
+        TypedEvent::Up | TypedEvent::Down | TypedEvent::PageUp | TypedEvent::PageDown => {
             kb_in.toggle_discard();
             None
         }

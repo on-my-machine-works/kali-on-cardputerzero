@@ -309,8 +309,9 @@ pub trait App {
     /// Return true for a key the app used; one it leaves keeps its default: Escape
     /// closing when the first button says Close and otherwise sending the app to the
     /// background with flipctl showing its home screen, Back sending it to the
-    /// background, and Up and Down scrolling or moving the cursor. An app with steps of its own takes Back on every one but
-    /// the first and goes back a step.
+    /// background, and Up, Down, Page Up, Page Down, Home and End scrolling or moving the
+    /// cursor. An app with steps of its own takes Back on every one but the first and goes
+    /// back a step.
     fn key(&mut self, key: Key, ui: &mut Ui) -> bool {
         let _ = (key, ui);
         false
@@ -642,7 +643,7 @@ impl<A: App, S: Screen> Driver<A, S> {
                 Key::Back => self.away = Some(Away::Back),
                 Key::Down => self.step(&mut ui, 1),
                 Key::Up => self.step(&mut ui, -1),
-                _ => {}
+                _ => self.jump(&mut ui, key),
             }
         }
         self.settle(here, ui);
@@ -655,6 +656,18 @@ impl<A: App, S: Screen> Driver<A, S> {
             }
         } else {
             ui.offset = ui.offset.saturating_add_signed(by);
+        }
+    }
+
+    /// Drawing clamps `offset` to the end of the page.
+    fn jump(&self, ui: &mut Ui, key: Key) {
+        let (at, last, page) = match self.current.0 {
+            2 => (&mut ui.selected, self.count as i32 - 1, count::LIST_VISIBLE_ROWS),
+            1 => (&mut ui.offset, i32::MAX, count::LOG_VISIBLE_LINES),
+            _ => (&mut ui.offset, i32::MAX, self.screen.visible_rows() as i32),
+        };
+        if let Some(to) = key.flipper().jump(*at as i32, last, page) {
+            *at = to as usize;
         }
     }
 
@@ -1059,6 +1072,25 @@ mod tests {
         assert_eq!(seen(&d, |s| (s.selected, s.scroll)), (0, 0));
         d.key(Key::Up, true);
         assert_eq!(seen(&d, |s| (s.selected, s.scroll)), (6, end_scroll));
+    }
+
+    #[test]
+    fn paging_keys_stop_at_the_ends_of_every_kind_of_page() {
+        let page = [count::LIST_VISIBLE_ROWS, count::LOG_VISIBLE_LINES].map(|n| n as usize);
+        for (kind, page, last) in [(0, 8, 32), (1, page[1], 40 - page[1]), (2, page[0], 39)] {
+            let mut d = driver(kind, 40);
+            let mut at = |key| {
+                d.key(key, true);
+                seen(&d, |s| if kind == 2 { s.selected } else { s.offset })
+            };
+            assert_eq!(at(Key::PageDown), page, "kind {kind}");
+            assert_eq!(at(Key::PageUp), 0);
+            assert_eq!(at(Key::PageUp), 0, "no wrapping");
+            assert_eq!(at(Key::End), last);
+            assert_eq!(at(Key::PageDown), last);
+            assert_eq!(at(Key::PageUp), last - page);
+            assert_eq!(at(Key::Home), 0);
+        }
     }
 
     #[test]

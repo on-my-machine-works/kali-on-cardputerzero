@@ -7,6 +7,7 @@
 
 use super::vnc_password::Encryption;
 use flipper_ui::font::tw;
+use flipper_ui::key::FlipperKey;
 use flipper_ui::theme::{count, metric, PANEL_H};
 use flipper_ui::ui::{MenuDropItem, Root};
 
@@ -258,6 +259,13 @@ impl Open {
         self.go(if down { (self.at + 1).min(last) } else { self.at.saturating_sub(1) })
     }
 
+    pub fn jump(&mut self, key: FlipperKey) -> bool {
+        let last = self.options.len() as i32 - 1;
+        let Some(to) = key.jump(self.at as i32, last, MAX_VISIBLE as i32) else { return false };
+        self.go(to as usize);
+        true
+    }
+
     fn go(&mut self, to: usize) -> bool {
         let moved = to != self.at;
         self.at = to;
@@ -417,6 +425,23 @@ mod tests {
 
     fn open(row: usize) -> Open {
         Open::new(Choice::Unlock, row).expect("unlock dropdown")
+    }
+
+    #[test]
+    fn paging_keys_move_a_long_list_and_stop_at_its_ends() {
+        let mut o = open(0);
+        o.options = (0..20).map(|i| i.to_string()).collect();
+        for (key, at, scroll) in [
+            (FlipperKey::PageDown, 7, 1),
+            (FlipperKey::End, 19, 13),
+            (FlipperKey::PageDown, 19, 13),
+            (FlipperKey::PageUp, 12, 12),
+            (FlipperKey::Home, 0, 0),
+        ] {
+            assert!(o.jump(key));
+            assert_eq!((o.at, o.scroll), (at, scroll), "{key:?}");
+        }
+        assert!(!o.jump(FlipperKey::Down));
     }
 
     #[test]
