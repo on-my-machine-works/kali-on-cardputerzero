@@ -32,7 +32,7 @@ path = [
     "tools/**",
 ]
 precedence = "aggregate"
-SPDX-FileCopyrightText = "2026 Flipper FZCO"
+SPDX-FileCopyrightText = ["2026 Flipper FZCO", "2026 On My Machine Works"]
 SPDX-License-Identifier = "MIT"
 
 # Generated compilation of third-party license texts (see about.hbs). The
@@ -197,16 +197,24 @@ SPDX-License-Identifier = "MPL-2.0"
 
 [[annotations]]
 path = [
+    "crates/flipper-ui/src/remote/novnc-1.6.0/core/crypto/des.js",
+]
+precedence = "override"
+SPDX-FileCopyrightText = ["1999 AT&T Laboratories Cambridge", "1996 Widget Workshop, Inc.", "1996 Jef Poskanzer"]
+SPDX-License-Identifier = "LicenseRef-noVNC-DES"
+
+[[annotations]]
+path = [
     "crates/flipper-ui/src/remote/novnc-1.6.0/vendor/pako/**",
 ]
 precedence = "override"
-SPDX-FileCopyrightText = "2014-2016 Vitaly Puzrin"
-SPDX-License-Identifier = "MIT"
+SPDX-FileCopyrightText = ["2014-2016 Vitaly Puzrin", "1995-2013 Jean-loup Gailly and Mark Adler"]
+SPDX-License-Identifier = "MIT AND Zlib"
 
 [[annotations]]
 path = [
     "crates/flipper-ui/src/remote/xterm/**",
 ]
 precedence = "override"
-SPDX-FileCopyrightText = "2017-2019 The xterm.js authors; 2014-2016 SourceLair Private Company; 2012-2013 Christopher Jeffrey"
+SPDX-FileCopyrightText = "2017-2019 The xterm.js authors; 2014-2016 SourceLair Private Company; 2012-2013 Christopher Jeffrey; 2011 Fabrice Bellard"
 SPDX-License-Identifier = "MIT"
