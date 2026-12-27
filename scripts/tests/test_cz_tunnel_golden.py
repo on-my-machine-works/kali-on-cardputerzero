@@ -565,6 +565,8 @@ class Sandbox:
             path = self.base / name
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_text(text, encoding="utf-8")
+            # Not the usual 0644, to show that cz-tunnel puts the old mode back.
+            path.chmod(0o664)
 
     def step(self, step: dict) -> list[str]:
         """One step, as text: `$` the command, `<` its input, `!` its errors, and then the exit code."""
