@@ -1,13 +1,12 @@
 //! Per-profile IP settings. A draft never writes to NetworkManager until Apply.
-mod apply;
 #[cfg(test)]
 mod tests;
 
-use super::{action, card_kv, fit, metric, tw, DetailAct, DetailView, Details};
+use super::form::{self, Action, Form, Input};
+use super::trial::{How, Trial};
+use super::{DetailView, Details};
 use crate::FlipperKey as Key;
 use std::net::{IpAddr, Ipv4Addr};
-use std::sync::mpsc::{Receiver, Sender, TryRecvError};
-use std::time::Instant;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Version {
@@ -131,12 +130,6 @@ impl Method {
     }
 }
 
-pub enum Action {
-    Stay,
-    Cancel,
-    Type(Field, Version, String),
-    Message(String),
-}
 #[derive(Clone, Copy, PartialEq)]
 enum Row {
     Method,
@@ -144,9 +137,6 @@ enum Row {
 }
 
 pub struct Editor {
-    uuid: String,
-    port: String,
-    was_active: bool,
     version: Version,
     method: Method,
     initial: Method,
@@ -154,10 +144,7 @@ pub struct Editor {
     fields: [String; 5],
     old_dns: [String; 2],
     selected: usize,
-    pending: Option<Receiver<apply::Event>>,
-    confirm: Option<(Instant, Sender<bool>)>,
-    remaining: u64,
-    keep_selected: bool,
+    trial: Trial,
 }
 
 impl Editor {
@@ -199,9 +186,6 @@ impl Editor {
             bits.to_owned()
         };
         Ok(Self {
-            uuid: details.uuid.clone(),
-            port: details.port.clone(),
-            was_active,
             version,
             method,
             initial: method,
@@ -209,31 +193,8 @@ impl Editor {
             old_dns: [dns1.clone(), dns2.clone()],
             fields: [addr.to_owned(), mask, f.gateway.clone(), dns1, dns2],
             selected: 0,
-            pending: None,
-            confirm: None,
-            remaining: 0,
-            keep_selected: false,
+            trial: Trial::new(details, was_active),
         })
-    }
-
-    pub fn title(&self) -> &'static str {
-        match self.version {
-            Version::V4 => "IPv4 Settings",
-            Version::V6 => "IPv6 Settings",
-        }
-    }
-    pub fn busy(&self) -> bool {
-        self.pending.is_some() && self.confirm.is_none()
-    }
-    pub fn confirmation(&self) -> Option<(i32, bool)> {
-        self.confirm.as_ref().map(|_| (self.remaining as i32, self.keep_selected))
-    }
-
-    pub fn selected(&self) -> i32 {
-        self.selected as i32
-    }
-    pub fn set(&mut self, f: Field, value: String) {
-        self.fields[f as usize] = value.trim().to_string();
     }
 
     fn rows(&self) -> &'static [Row] {
@@ -250,48 +211,6 @@ impl Editor {
             Method::Auto => &[Row::Method, Row::Input(Dns1), Row::Input(Dns2)],
             _ => &[Row::Method],
         }
-    }
-
-    pub fn view(&self) -> DetailView {
-        let mut rows: Vec<_> = self
-            .rows()
-            .iter()
-            .map(|row| match row {
-                Row::Method => {
-                    let mut r = action("Method", DetailAct::None);
-                    r.toggle = true;
-                    r.value = self.method.label().into();
-                    r
-                }
-                Row::Input(f) => {
-                    let label = format!("{}:", f.label(self.version));
-                    let value = &self.fields[*f as usize];
-                    let empty = match f {
-                        Field::Address => "Required",
-                        Field::Dns1 if self.method == Method::Auto => "Automatic",
-                        _ => "Optional",
-                    };
-                    let width = super::detail_layout(0).row_w(true)
-                        - metric::WIFI_TEXT_PAD_L
-                        - tw(&label)
-                        - metric::WIFI_LABEL_GAP
-                        - metric::WIFI_ROW_PAD_R
-                        - metric::CARD_CHEVRON_W;
-                    let mut r =
-                        card_kv(&label, &fit(if value.is_empty() { empty } else { value }, width));
-                    r.in_card = false;
-                    r.selectable = true;
-                    r.h = metric::WIFI_ROW_H;
-                    r
-                }
-            })
-            .collect();
-        let mut y = 0;
-        for r in &mut rows {
-            r.y = y;
-            y += metric::WIFI_ROW_PITCH;
-        }
-        DetailView { rows, content_h: y - 1 }
     }
 
     fn settings(&self) -> Result<Vec<String>, String> {
@@ -343,37 +262,49 @@ impl Editor {
         }
         Ok(args)
     }
+}
 
-    pub fn key(&mut self, key: Key) -> Action {
-        if self.busy() {
-            return Action::Stay;
+impl Form for Editor {
+    fn title(&self) -> &'static str {
+        match self.version {
+            Version::V4 => "IPv4 Settings",
+            Version::V6 => "IPv6 Settings",
         }
-        let back = matches!(key, Key::Escape | Key::Back);
-        if let Some((until, reply)) = &self.confirm {
-            match key {
-                Key::Up | Key::Left => self.keep_selected = false,
-                Key::Down | Key::Right => self.keep_selected = true,
-                Key::Ok | Key::Run | Key::Back | Key::Escape => {
-                    let keep =
-                        !back && (key == Key::Run || self.keep_selected) && Instant::now() < *until;
-                    let _ = reply.send(keep);
-                    self.confirm = None;
-                }
-                _ => {}
+    }
+
+    fn view(&self) -> DetailView {
+        let row = |row: &Row| match row {
+            Row::Method => form::choice("Method", self.method.label()),
+            Row::Input(f) => {
+                let empty = match f {
+                    Field::Address => "Required",
+                    Field::Dns1 if self.method == Method::Auto => "Automatic",
+                    _ => "Optional",
+                };
+                form::input(f.label(self.version), &self.fields[*f as usize], empty)
             }
-            return Action::Stay;
+        };
+        form::place(self.rows().iter().map(row).collect())
+    }
+
+    fn selected(&self) -> i32 {
+        self.selected as i32
+    }
+
+    fn set(&mut self, input: Input, value: String) {
+        if let Input::Ip(field, _) = input {
+            self.fields[field as usize] = value.trim().to_string();
         }
-        if back {
-            return Action::Cancel;
+    }
+
+    fn key(&mut self, key: Key) -> Action {
+        if self.trial.key(key) {
+            return Action::Stay;
         }
         let rows = self.rows();
-        let last = rows.len() as i32 - 1;
-        if let Some(to) = key.jump(self.selected as i32, last, last) {
-            self.selected = to as usize;
-        }
+        self.selected = form::step(key, self.selected, rows.len());
         match key {
-            Key::Up => self.selected = (self.selected + rows.len() - 1) % rows.len(),
-            Key::Down => self.selected = (self.selected + 1) % rows.len(),
+            Key::Back | Key::Escape => return Action::Cancel,
             Key::Left | Key::Right | Key::Ok if self.selected == 0 => {
                 let methods: &[_] = if self.version == Version::V4 {
                     &[Method::Auto, Method::Manual, Method::Disabled]
@@ -386,17 +317,14 @@ impl Editor {
             }
             Key::Ok => {
                 if let Row::Input(f) = rows[self.selected] {
-                    return Action::Type(f, self.version, self.fields[f as usize].clone());
+                    let value = self.fields[f as usize].clone();
+                    return Action::Type(Input::Ip(f, self.version), value);
                 }
             }
             Key::Run => {
-                let (uuid, port) = (self.uuid.clone(), self.port.clone());
-                match self
-                    .settings()
-                    .and_then(|args| apply::start(uuid, port, self.was_active, args))
-                {
-                    Ok(rx) => self.pending = Some(rx),
-                    Err(e) => return Action::Message(e),
+                return match self.settings() {
+                    Ok(settings) => self.trial.start(How::Live, settings),
+                    Err(message) => Action::Message(message),
                 }
             }
             _ => {}
@@ -404,34 +332,11 @@ impl Editor {
         Action::Stay
     }
 
-    /// Updates the countdown and reports completion. The worker remains in
-    /// charge of reverting even if the panel goes to sleep.
-    pub fn poll(&mut self, dirty: &mut bool) -> Option<Result<&'static str, String>> {
-        let rx = self.pending.as_ref()?;
-        match rx.try_recv() {
-            Ok(apply::Event::Confirm(until, tx)) => {
-                self.confirm = Some((until, tx));
-                self.keep_selected = false;
-                *dirty = true;
-            }
-            Err(TryRecvError::Empty) => {}
-            result => {
-                self.pending = None;
-                self.confirm = None;
-                *dirty = true;
-                return Some(match result {
-                    Ok(apply::Event::Done(result)) => result,
-                    _ => Err("IP update interrupted".into()),
-                });
-            }
-        }
-        if let Some((until, _)) = self.confirm.as_ref() {
-            let secs = until.saturating_duration_since(Instant::now()).as_secs() + 1;
-            if secs != self.remaining {
-                self.remaining = secs;
-                *dirty = true;
-            }
-        }
-        None
+    fn trial(&self) -> &Trial {
+        &self.trial
+    }
+
+    fn trial_mut(&mut self) -> &mut Trial {
+        &mut self.trial
     }
 }

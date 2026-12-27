@@ -22,7 +22,10 @@ use crate::sysinfo::output;
 use crate::theme::{count, metric};
 use crate::watch::Watch;
 
+pub mod form;
 pub mod ip;
+mod mac;
+mod trial;
 pub mod wired;
 
 /// How often the scan list is re-read, from server.js's `wifi-scan` loop.
@@ -110,6 +113,9 @@ pub struct Details {
     /// The PSK, when it was asked for and the profile has one. Empty for an open
     /// network, and for a read that did not ask for secrets.
     pub password: String,
+    /// The MAC address setting as NetworkManager has it, empty for the default.
+    pub mac: String,
+    pub live_mac: String,
     pub ipv4: Family,
     pub ipv6: Family,
     /// False when the read failed, which is a profile that has gone or an nmcli
@@ -294,6 +300,11 @@ fn parse_details(name: &str, text: &str) -> Details {
             && field(&fields, "connection.autoconnect-retries") == "0",
         hidden: is_yes(&field(&fields, "802-11-wireless.hidden")),
         password: field(&fields, "802-11-wireless-security.psk"),
+        mac: ["802-11-wireless", "802-3-ethernet"]
+            .map(|kind| field(&fields, &format!("{kind}.cloned-mac-address")))
+            .concat()
+            .to_lowercase(),
+        live_mac: mac_of(&field(&fields, "GENERAL.DEVICES")),
         ipv4: Family {
             method: field(&fields, "ipv4.method"),
             gateway: field(&fields, "ipv4.gateway"),
@@ -314,6 +325,11 @@ fn parse_details(name: &str, text: &str) -> Details {
         },
         known: true,
     }
+}
+
+fn mac_of(device: &str) -> String {
+    let text = std::fs::read_to_string(format!("/sys/class/net/{device}/address"));
+    text.unwrap_or_default().trim().into()
 }
 
 /// The scan list's command. Left to itself `list` sweeps when its cache is over 30
@@ -1148,6 +1164,7 @@ pub enum DetailAct {
     ShareQr,
     /// Open the settings for this address family.
     Card(ip::Version),
+    Mac,
 }
 
 /// The settings page for one profile: its rows, what each does, and the height
@@ -1221,24 +1238,32 @@ pub fn detail_rows(
 
     rows.push(drow(0, metric::WIFI_SECTION_H));
 
-    let cards: Vec<Vec<DetailRow>> = match details.filter(|d| d.known) {
-        Some(d) => vec![family_lines("IPv4", &d.ipv4), family_lines("IPv6", &d.ipv6)],
+    let cards = match details.filter(|d| d.known) {
+        Some(d) => cards(d),
         // Nothing to show yet, or a profile that has gone. One card either
         // way, so the section is never an empty hole.
         None => {
             let mut line = drow(6, metric::WIFI_KV_H);
             line.value = if loading { "Loading.." } else { "Unavailable" }.into();
             line.in_card = true;
-            vec![vec![line]]
+            vec![(DetailAct::Card(ip::Version::V4), vec![line])]
         }
     };
 
     place_cards(rows, &cards)
 }
 
+fn cards(d: &Details) -> Vec<(DetailAct, Vec<DetailRow>)> {
+    vec![
+        (DetailAct::Card(ip::Version::V4), family_lines("IPv4", &d.ipv4)),
+        (DetailAct::Card(ip::Version::V6), family_lines("IPv6", &d.ipv6)),
+        (DetailAct::Mac, mac::lines(d)),
+    ]
+}
+
 /// A card is one selectable row as tall as its lines plus its own padding, and its
 /// lines follow it at their own offsets.
-fn place_cards(mut rows: Vec<DetailRow>, cards: &[Vec<DetailRow>]) -> DetailView {
+fn place_cards(mut rows: Vec<DetailRow>, cards: &[(DetailAct, Vec<DetailRow>)]) -> DetailView {
     let mut y = 0;
     for row in rows.iter_mut() {
         row.y = y;
@@ -1248,15 +1273,12 @@ fn place_cards(mut rows: Vec<DetailRow>, cards: &[Vec<DetailRow>]) -> DetailView
             y += 1;
         }
     }
-    for (i, lines) in cards.iter().enumerate() {
-        if lines.is_empty() {
-            continue;
-        }
+    for (i, (act, lines)) in cards.iter().enumerate() {
         let inner: i32 = lines.iter().map(|l| l.h).sum();
         let mut card = drow(7, 2 * metric::WIFI_CARD_PAD + inner);
         card.y = y;
         card.selectable = true;
-        card.act = DetailAct::Card(if i == 0 { ip::Version::V4 } else { ip::Version::V6 });
+        card.act = *act;
         rows.push(card);
         let mut ly = y + metric::WIFI_CARD_PAD;
         for line in lines {
@@ -1266,7 +1288,7 @@ fn place_cards(mut rows: Vec<DetailRow>, cards: &[Vec<DetailRow>]) -> DetailView
             rows.push(line);
         }
         y += 2 * metric::WIFI_CARD_PAD + inner;
-        // A gap between the two cards, so their outlines do not kiss when the
+        // A gap between two cards, so their outlines do not kiss when the
         // selection moves from one to the other.
         if i + 1 < cards.len() {
             y += 1;
@@ -1385,7 +1407,6 @@ mod tests {
     fn live_details() -> Details {
         Details {
             name: "Home".into(),
-            port: String::new(),
             ssid: "Home".into(),
             uuid: "test".into(),
             autoconnect: true,
@@ -1410,6 +1431,7 @@ mod tests {
                 ..Family::default()
             },
             known: true,
+            ..Details::default()
         }
     }
 

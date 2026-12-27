@@ -1,6 +1,6 @@
 use super::{
-    card_list, drow, family_lines, field, field_lines, is_yes, metric, parse_details, place_cards,
-    DetailRow, DetailView, Details,
+    card_list, cards, drow, field, field_lines, is_yes, mac_of, metric, parse_details, place_cards,
+    DetailAct, DetailRow, DetailView, Details,
 };
 use crate::sysinfo::{format_bytes, format_speed, output, Iface};
 
@@ -20,10 +20,9 @@ fn profile(port: &str) -> Option<Details> {
     if let Some(uuid) = lines.next().filter(|uuid| !uuid.is_empty()) {
         return Some(parse_details(port, &read(uuid)?));
     }
-    let mac = std::fs::read_to_string(format!("/sys/class/net/{port}/address")).unwrap_or_default();
     let list = output(&["nmcli", "-t", "-f", "UUID,TYPE,DEVICE", "connection", "show"])?;
     let idle = list.lines().filter_map(|l| l.strip_suffix(":802-3-ethernet:")).filter_map(read);
-    Some(choose(idle, port, mac.trim()))
+    Some(choose(idle, port, &mac_of(port)))
 }
 
 /// Ranks the profiles as NetworkManager does when a cable is plugged in. Without one it
@@ -66,8 +65,8 @@ pub fn rows(port: &Iface, details: Option<&Details>) -> DetailView {
     }
     let note = |text: &str| DetailRow { value: text.into(), ..drow(6, metric::WIFI_KV_H) };
     let cards = match details {
-        None => vec![vec![note("Loading..")]],
-        Some(d) if d.known => vec![family_lines("IPv4", &d.ipv4), family_lines("IPv6", &d.ipv6)],
+        None => vec![(DetailAct::None, vec![note("Loading..")])],
+        Some(d) if d.known => cards(d),
         Some(_) => {
             card_list(&mut rows, "IPv4:", &port.ipv4);
             card_list(&mut rows, "IPv6:", &port.ipv6);
@@ -83,7 +82,7 @@ pub fn rows(port: &Iface, details: Option<&Details>) -> DetailView {
 
 #[cfg(test)]
 mod tests {
-    use super::super::{ip::Version, DetailAct};
+    use super::super::ip::Version;
     use super::*;
 
     fn port() -> Iface {
@@ -116,7 +115,10 @@ mod tests {
         assert_eq!(values(&view, "Gateway:"), ["192.0.2.1"]);
         assert_eq!(values(&view, "DNS:"), ["192.0.2.53"]);
         let opens: Vec<_> = view.rows.iter().filter(|r| r.selectable).map(|r| r.act).collect();
-        assert_eq!(opens, [DetailAct::Card(Version::V4), DetailAct::Card(Version::V6)]);
+        assert_eq!(
+            opens,
+            [DetailAct::Card(Version::V4), DetailAct::Card(Version::V6), DetailAct::Mac]
+        );
     }
 
     #[test]

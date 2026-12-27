@@ -48,7 +48,12 @@ If MTP cannot confirm lock protection, sharing stays off. Run `sudo cz-usb-gadge
   - **Power Saving** is off by default. Turn it on to conserve battery.
   - **Connection Retries**: with **Auto Join** on, choose **Unlimited** to keep trying until the network is back.
   - **IPv4 / IPv6**: press **Enter** to edit the address or DNS, then **[8] Apply**. If you do not press **[8] Keep** within 30 seconds, the previous settings return. A new address can interrupt SSH.
-- **Ethernet (`lan0` and USB adapters)**: open **Menu -> Network -> Links & Radios -> Ethernet / OTG**, then press **Enter** on a port. You see its link, addresses, gateway, and DNS. To set a fixed address or your own DNS, press **Enter** on the `IPv4` or `IPv6` card. This works as it does for Wi-Fi.
+  - **MAC Address**: choose the address that your device shows to this network. The change needs a new connection, so it interrupts SSH, and your IP address can change. If the connection fails, or if you do not press **[8] Keep** within 30 seconds, the previous address returns.
+    - `Default`: the built-in address, or a random one in [Stealth mode](security.md#stealth-passive-and-web-kvm).
+    - `Random`: a new address for each connection.
+    - `Per Network`: a made-up address that stays the same for this network. Use it when the router gives your device a fixed IP address.
+    - `Custom`: the address that you enter. If you make one up, start it with `02`. Use the address of another device only with permission, and never while that device is on the same network.
+- **Ethernet (`lan0` and USB adapters)**: open **Menu -> Network -> Links & Radios -> Ethernet / OTG**, then press **Enter** on a port. You see its link, addresses, gateway, and DNS. To set a fixed address or your own DNS, press **Enter** on the `IPv4` or `IPv6` card. The `MAC Address` card changes the MAC address, and `Per Port` keeps one made-up address for the port. All of this works as it does for Wi-Fi.
   - You can also do this without a cable. The settings then apply when you connect one.
   - The USB-C link (`usb0`) always uses `10.55.0.1`, so you cannot change it here.
 - **Monitor mode and injection (`wlan1`)**: plug a supported adapter (`RTL8812AU`/`RTL8821AU` with [`rtl8812au`](https://github.com/aircrack-ng/rtl8812au), `MT7612U`, or `AR9271`) into USB-A. Then run `sudo monstart`, `sudo wifite`, and `sudo monstop`. To record networks and capture handshakes on the screen, use [`Wardrive`](radio.md#wardrive).
