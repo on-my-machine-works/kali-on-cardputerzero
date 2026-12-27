@@ -19,6 +19,9 @@ cd "$REPO_ROOT" || exit 2
 # Keep checks from leaving __pycache__ behind (lint-linux-policy.sh fails on it).
 export PYTHONDONTWRITEBYTECODE=1
 
+# As on GitHub: with another umask, a test can pass here and fail there.
+umask 022
+
 failed=()
 
 group() { [[ -n "${GITHUB_ACTIONS:-}" ]] && echo "::group::$*" || echo "== $*"; }
