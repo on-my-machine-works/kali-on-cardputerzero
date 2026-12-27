@@ -2695,6 +2695,51 @@ mod wifi {
     }
 
     #[test]
+    fn a_short_message_is_readable_in_every_theme() {
+        use flipper_ui::slint_render::{render_frame, FlipperSlintPlatform};
+        use slint::ComponentHandle;
+
+        let window = FlipperSlintPlatform::install();
+        let screen = super::menus::build();
+        screen.show().unwrap();
+        screen.set_screen(flipper_ui::ui::Screen::Wifi);
+        for theme in flipper_ui::theme_choice::ThemeChoice::ALL {
+            flipper_ui::apply_slint_palette!(
+                screen.global::<flipper_ui::ui::FlipperTheme>(),
+                theme.palette()
+            );
+            let draw = |toast| {
+                let modal = Modal::Visible(List::default());
+                let state = super::WifiModalState { spin: 0, toast, busy: false, pressed: -1 };
+                super::apply_wifi(&screen, &Default::default(), 0, &modal, None, state);
+                window.request_redraw();
+                slint::platform::update_timers_and_animations();
+                render_frame(&window).unwrap()
+            };
+            let (before, after) = (draw(""), draw("Already connected"));
+            let w = usize::from(flipper_ui::PANEL_W);
+            let changed: Vec<_> = (0..after.len())
+                .filter(|&i| before[i] != after[i])
+                .map(|i| (i % w, i / w))
+                .collect();
+            let columns = changed.iter().map(|p| p.0);
+            let rows = changed.iter().map(|p| p.1);
+            let (left, right) = (columns.clone().min().unwrap(), columns.max().unwrap());
+            let (top, bottom) = (rows.clone().min().unwrap(), rows.max().unwrap());
+            let pill_h = flipper_ui::theme::metric::WIFI_TOAST_H as usize;
+            assert_eq!(bottom - top + 1, pill_h, "{theme:?}: its edge shows");
+            let light = |(x, y): (usize, usize)| {
+                let (r, g, b) = after[y * w + x].to_rgb8();
+                u32::from(r) + u32::from(g) + u32::from(b)
+            };
+            let inside =
+                (top + 2..bottom - 1).flat_map(|y| (left + 2..right - 1).map(move |x| (x, y)));
+            let (dark, bright) = (inside.clone().map(light).min(), inside.map(light).max());
+            assert!(bright.unwrap() - dark.unwrap() > 250, "{theme:?}: {dark:?} {bright:?}");
+        }
+    }
+
+    #[test]
     fn ipv6_chevron_spans_the_whole_card() {
         use flipper_ui::slint_render::{render_frame, FlipperSlintPlatform};
         use flipper_ui::theme::metric;
