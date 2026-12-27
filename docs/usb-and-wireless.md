@@ -42,7 +42,7 @@ If MTP cannot confirm lock protection, sharing stays off. Run `sudo cz-usb-gadge
 
 ## Wireless, Monitor Mode & Kali Toolsets
 
-- **Wi-Fi (`wlan0`, 2.4 GHz)**: press **[4] WiFi** on the home screen, then choose a network or scan a Wi-Fi QR code. Open a connected or saved network to share its QR code or change its settings. In a terminal, use `nmtui` or `nmcli`.
+- **Wi-Fi (`wlan0`, 2.4 GHz)**: press **[4] WiFi** on the home screen, then choose a network or scan a Wi-Fi QR code. If the network does not show its name, use `Connect to Hidden Network` and enter the name and the password. When your device scans, it sends out the names of the hidden networks that you saved. Others can use these names to recognize your device, so use `Forget this network` for the ones that you do not need. Open a connected or saved network to share its QR code or change its settings. In a terminal, use `nmtui` or `nmcli`.
   - **QR scan** works best with a large code on a phone, laptop or printed label. Use a phone camera to read a short code on the handheld. Between two CardputerZeros, use a network or copy a file.
   - While scanning, press **[6] Zoom** for 2×. The scanner stops after 14 seconds, and **[8] +10s** adds time.
   - **Power Saving** is off by default. Turn it on to conserve battery.

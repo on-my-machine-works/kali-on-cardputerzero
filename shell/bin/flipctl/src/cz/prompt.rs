@@ -45,8 +45,13 @@ pub const MIN_PASSWORD: usize = 6;
 #[derive(Clone, Copy)]
 pub enum Kind {
     Ip(ip::Field, ip::Version),
+    /// A `hidden` network may be open, so it can have a blank one.
     Password {
+        hidden: bool,
         retry: Option<&'static str>,
+    },
+    NetworkName {
+        retry: bool,
     },
     Admin {
         action: flipper_ui::admin::Action,
@@ -126,7 +131,9 @@ impl Kind {
             Self::Pin => super::kvm_pin::warning(text),
             Self::SessionName => super::session::session_name_warning(text),
             Self::DateTime => super::datetime::warning(text),
+            Self::Password { hidden: true, .. } if text.is_empty() => "",
             Self::Password { .. } => wifi::passphrase_warning(text),
+            Self::NetworkName { .. } => wifi::ssid_warning(text),
             Self::Admin { .. } if text.is_empty() => "Enter a password.",
             Self::Admin { .. } if text.len() > flipper_ui::admin::MAX_PASSWORD => {
                 "Password too long."
@@ -167,15 +174,25 @@ impl Kind {
         let count = input.text.chars().count();
         let (over, verb, example, hint) = match self {
             Self::Ip(f, v) => (Screen::Wifi, "Done", f.example(v), f.hint(v).into()),
-            Self::Password { retry } => {
+            Self::Password { hidden, retry } => {
                 let hint = if let Some(message) = retry.filter(|_| !input.changed()) {
                     message.into()
+                } else if count == 0 && hidden {
+                    "Leave blank for an open network.".into()
                 } else if count == 0 {
                     "Use 8 to 63 characters.".into()
                 } else {
                     format!("{count} characters. Use 8 to 63.")
                 };
                 (Screen::Wifi, if retry.is_some() { "Retry" } else { "Join" }, "Password", hint)
+            }
+            Self::NetworkName { retry } => {
+                let hint = if retry && !input.changed() {
+                    "Not found. Check the name and password."
+                } else {
+                    "Upper and lower case matter."
+                };
+                (Screen::Wifi, "Next", "Network name", hint.into())
             }
             Self::Admin { action, retry } => {
                 let hint = if retry && count == 0 {
@@ -343,7 +360,10 @@ mod tests {
         screen.show().unwrap();
         screen.set_screen(Screen::TextInput);
         let mut input = TextInput::draft("Password", "abé12345");
-        let password = Kind::Password { retry: Some("Wrong password. Check it and try again.") };
+        let password = Kind::Password {
+            hidden: false,
+            retry: Some("Wrong password. Check it and try again."),
+        };
         password.apply(&screen, &input, Reveal::Masked, true);
         assert_eq!(screen.get_kb_text(), "********");
         assert_eq!(screen.get_kb_verb(), "Retry");
@@ -398,9 +418,10 @@ mod tests {
     #[test]
     fn only_valid_drafts_can_submit_and_escape_always_cancels() {
         use flipper_ui::{keyboard::Exit, FlipperKey};
-        for (kind, initial, last) in
-            [(Kind::Password { retry: None }, "a45678b", 'c'), (Kind::Pin, "00421", '9')]
-        {
+        for (kind, initial, last) in [
+            (Kind::Password { hidden: false, retry: None }, "a45678b", 'c'),
+            (Kind::Pin, "00421", '9'),
+        ] {
             let mut field = TextInput::draft("Input", initial);
             assert_eq!(field.type_enter(kind.warning(&field.text).is_empty()), None);
             field.type_char(last);
@@ -410,6 +431,11 @@ mod tests {
             );
             assert_eq!(field.key(FlipperKey::Back, true), Some(Exit::Cancel));
         }
+        let hidden = Kind::Password { hidden: true, retry: None };
+        assert!(hidden.warning("").is_empty(), "an open network has no password");
+        assert!(!hidden.warning("a45678b").is_empty());
+        let name = Kind::NetworkName { retry: false };
+        assert!(!name.warning("").is_empty() && name.warning("My Lab").is_empty());
         let dns = Kind::Ip(ip::Field::Dns2, ip::Version::V6);
         assert!(dns.warning("").is_empty());
         assert!(!dns.warning("192.0.2.2").is_empty());

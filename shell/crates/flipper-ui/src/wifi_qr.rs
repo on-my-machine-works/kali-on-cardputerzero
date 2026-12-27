@@ -1,6 +1,6 @@
 //! Wi-Fi `WIFI:...;;` QR code parser, encoder, modal layout, and `nmcli` join helper.
 
-use super::wifi::{place_at, run, saved, saved_match, Layout};
+use super::wifi::{connect_hidden, place_at, run, saved, saved_match, Layout};
 use crate::sysinfo::output;
 use crate::theme::metric;
 
@@ -16,6 +16,9 @@ pub struct WifiQr {
 /// Join a network decoded from a `WIFI:` QR code (including hidden or newly beaconed APs).
 pub fn connect_qr(qr: &WifiQr) -> Result<(), String> {
     let _ = output(&["nmcli", "radio", "wifi", "on"]);
+    if qr.hidden {
+        return connect_hidden(&qr.ssid, &qr.password);
+    }
     if let Some(name) = saved_match(&saved(), &qr.ssid) {
         if !qr.password.is_empty() {
             run(&[
@@ -27,9 +30,6 @@ pub fn connect_qr(qr: &WifiQr) -> Result<(), String> {
                 &qr.password,
             ])?;
         }
-        if qr.hidden {
-            let _ = run(&["nmcli", "connection", "modify", &name, "802-11-wireless.hidden", "yes"]);
-        }
         return run(&["nmcli", "connection", "up", &name]);
     }
 
@@ -38,10 +38,6 @@ pub fn connect_qr(qr: &WifiQr) -> Result<(), String> {
         if !qr.password.is_empty() {
             args.push("password");
             args.push(&qr.password);
-        }
-        if qr.hidden {
-            args.push("hidden");
-            args.push("yes");
         }
         run(&args)
     };

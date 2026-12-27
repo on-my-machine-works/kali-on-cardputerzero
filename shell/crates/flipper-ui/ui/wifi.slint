@@ -671,6 +671,26 @@ export component WifiBody inherits Rectangle {
         buttons: root.buttons;
     }
 
+    // A hidden network is joined from the page, with no modal to show the wait.
+    if root.overlay == 0 && !root.typing && root.modal_busy: Rectangle {
+        y: FlipperTheme.wifi_container_y;
+        height: parent.height - FlipperTheme.button_h - self.y;
+        background: FlipperTheme.overlay.with-alpha(FlipperTheme.wash_alpha);
+
+        Image {
+            x: Math.floor((parent.width - self.width) / 2 / 1px) * 1px;
+            y: Math.floor((parent.height - self.height) / 2 / 1px) * 1px;
+            width: FlipperTheme.spin_w;
+            height: FlipperTheme.spin_h;
+            source: @image-url("../assets/icons/spinner_22x20px.png");
+            colorize: FlipperTheme.accent;
+            source-clip-x: 0;
+            source-clip-y: root.modal_spin_frame * (FlipperTheme.spin_h / 1px);
+            source-clip-width: FlipperTheme.spin_w / 1px;
+            source-clip-height: FlipperTheme.spin_h / 1px;
+        }
+    }
+
     if root.overlay == 1: WifiListModal {
         rows: root.net_rows;
         selected: root.modal_selected;

@@ -514,7 +514,7 @@ fn join_error(stderr: &str) -> String {
 /// is deleted, and a saved one gets its old password back.
 pub fn connect(ssid: &str, password: &str) -> Result<(), String> {
     if password.is_empty() {
-        return join_new(&["device", "wifi", "connect", ssid]);
+        return join_new(|| join(&["device", "wifi", "connect", ssid]));
     }
     match saved_match(&saved(), ssid) {
         Some(name) => {
@@ -527,8 +527,47 @@ pub fn connect(ssid: &str, password: &str) -> Result<(), String> {
                 }
             })
         }
-        None => join_new(&["device", "wifi", "connect", ssid, "password", password]),
+        None => join_new(|| join(&["device", "wifi", "connect", ssid, "password", password])),
     }
+}
+
+/// The profile is written first. `device wifi connect` with `hidden yes` looks for the
+/// name before its own scan has ended, so its first try fails, and the profile it
+/// writes is not marked hidden, so the device would not join again on its own.
+pub fn connect_hidden(ssid: &str, password: &str) -> Result<(), String> {
+    let Some(name) = saved_match(&saved(), ssid) else {
+        return join_new(|| {
+            run(&hidden_profile(ssid, password))?;
+            join(&["connection", "up", "id", ssid])
+        });
+    };
+    let was_hidden = details(&name).hidden;
+    set_hidden(&name, "yes")?;
+    let joined = if password.is_empty() {
+        join(&["connection", "up", "id", &name])
+    } else {
+        connect(ssid, password)
+    };
+    joined.inspect_err(|_| {
+        if !was_hidden {
+            let _ = set_hidden(&name, "no");
+        }
+    })
+}
+
+/// `wpa-psk` covers WPA2 and WPA3.
+fn hidden_profile<'a>(ssid: &'a str, password: &'a str) -> Vec<&'a str> {
+    let mut args = vec!["nmcli", "connection", "add", "type", "wifi", "ifname", "*"];
+    args.extend(["con-name", ssid, "ssid", ssid, "802-11-wireless.hidden", "yes"]);
+    if !password.is_empty() {
+        args.extend(["802-11-wireless-security.key-mgmt", "wpa-psk"]);
+        args.extend(["802-11-wireless-security.psk", password]);
+    }
+    args
+}
+
+fn set_hidden(name: &str, hidden: &str) -> Result<(), String> {
+    run(&["nmcli", "connection", "modify", name, "802-11-wireless.hidden", hidden])
 }
 
 fn set_psk(name: &str, psk: &str) -> Result<(), String> {
@@ -536,9 +575,9 @@ fn set_psk(name: &str, psk: &str) -> Result<(), String> {
 }
 
 /// A join that may create a profile, which is deleted again if the join fails.
-fn join_new(args: &[&str]) -> Result<(), String> {
+fn join_new(attempt: impl FnOnce() -> Result<(), String>) -> Result<(), String> {
     let before = uuids();
-    join(args).inspect_err(|_| {
+    attempt().inspect_err(|_| {
         for uuid in uuids().iter().filter(|u| !before.contains(u)) {
             let _ = run(&["nmcli", "connection", "delete", "uuid", uuid]);
         }
@@ -824,7 +863,7 @@ pub fn reason(stderr: &str) -> String {
 pub fn retry_hint(error: &str) -> &'static str {
     if join_error(error) == WRONG_PASSWORD {
         "Wrong password. Check it and try again."
-    } else if error.contains("No network with SSID") || error.contains("SSID not found") {
+    } else if not_found(error) {
         "Network not found. Check that it's in range."
     } else if error.contains("IP configuration") || error.contains("IP address") {
         "Could not get an IP address."
@@ -832,6 +871,20 @@ pub fn retry_hint(error: &str) -> &'static str {
         "Connection timed out. Try again."
     } else {
         "Could not connect. Try again."
+    }
+}
+
+pub fn not_found(error: &str) -> bool {
+    ["No network with SSID", "SSID not found", "network could not be found"]
+        .iter()
+        .any(|reason| error.contains(reason))
+}
+
+pub fn ssid_warning(text: &str) -> &'static str {
+    match text.len() {
+        0 => "Enter the network name.",
+        1..=32 => "",
+        _ => "Name too long.",
     }
 }
 
@@ -878,8 +931,6 @@ pub enum Act {
     /// Live 30 FPS IMX219 camera Wi-Fi QR scanner.
     ScanQr,
     Saved,
-    /// Present so the entry point is visible, and does nothing when pressed.
-    /// wifi.js has no flow behind it either.
     Hidden,
     /// A divider, which the selector skips.
     #[default]
@@ -1352,6 +1403,8 @@ mod tests {
         let gone = "Error: No network with SSID 'x' found.";
         assert_eq!(join_error(gone), gone);
         assert_eq!(retry_hint(gone), "Network not found. Check that it's in range.");
+        let silent = "Error: Connection activation failed: The Wi-Fi network could not be found";
+        assert_eq!(retry_hint(silent), retry_hint(gone));
         assert_eq!(retry_hint(join_error(agent).as_str()), retry_hint(secrets));
         assert!(retry_hint(secrets).starts_with("Wrong password"));
         assert_eq!(
@@ -1503,6 +1556,31 @@ mod tests {
         assert_eq!(rows[0].act, Act::Radio);
         assert_eq!(rows[0].value, "OFF");
         assert_eq!(rows[0].y, metric::WIFI_CONTAINER_Y);
+    }
+
+    #[test]
+    fn a_hidden_network_is_saved_as_hidden_and_an_open_one_without_security() {
+        let open = hidden_profile("My Lab", "");
+        assert!(open.ends_with(&["ssid", "My Lab", "802-11-wireless.hidden", "yes"]), "{open:?}");
+        let keyed = hidden_profile("My Lab", "labpass123");
+        assert_eq!(keyed[..open.len()], open);
+        assert_eq!(
+            keyed[open.len()..],
+            [
+                "802-11-wireless-security.key-mgmt",
+                "wpa-psk",
+                "802-11-wireless-security.psk",
+                "labpass123"
+            ]
+        );
+    }
+
+    #[test]
+    fn a_network_name_has_1_to_32_bytes() {
+        assert_eq!(ssid_warning(" My Lab "), "");
+        assert_eq!(ssid_warning(&"x".repeat(32)), "");
+        assert_ne!(ssid_warning(""), "");
+        assert_ne!(ssid_warning(&"é".repeat(17)), "");
     }
 
     #[test]

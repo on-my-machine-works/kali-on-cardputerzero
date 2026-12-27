@@ -2625,7 +2625,7 @@ mod wifi {
         JoinOpen,
         /// Joining with a passphrase that was just typed. A failure goes back to
         /// the keyboard with the reason on it.
-        JoinKeyed { ssid: String, draft: String },
+        JoinKeyed { ssid: String, hidden: bool, draft: String },
         /// Leaving or deleting. Either way the modal closes when it lands.
         Profile,
         /// A per-network toggle leaves the settings page open.
@@ -2655,19 +2655,20 @@ mod wifi {
             ssid: "Home".into(),
             ..Default::default()
         };
-        let show = |selected, modal: &Modal| {
+        let draw = |selected, modal: &Modal, busy| {
             super::apply_wifi(
                 &screen,
                 &net,
                 selected,
                 modal,
                 None,
-                super::WifiModalState { spin: 0, toast: "", busy: false, pressed: -1 },
+                super::WifiModalState { spin: 0, toast: "", busy, pressed: -1 },
             );
             super::cz::soft_keys::shown(&screen)
         };
+        let show = |selected, modal: &Modal| draw(selected, modal, false);
         for (i, right) in
-            [(0, "Toggle"), (2, "Open"), (3, "Open"), (4, "Scan"), (6, "Open"), (7, "")]
+            [(0, "Toggle"), (2, "Open"), (3, "Open"), (4, "Scan"), (6, "Open"), (7, "Join")]
         {
             assert_eq!(show(i, &Modal::None).unwrap(), ["Back", "", "", "", right]);
         }
@@ -2678,6 +2679,14 @@ mod wifi {
         let toggle = render_frame(&window).unwrap();
         let bar = usize::from(flipper_ui::PANEL_W) * flipper_ui::theme::metric::BUTTON_H as usize;
         assert_ne!(hidden[hidden.len() - bar..], toggle[toggle.len() - bar..]);
+
+        assert_eq!(draw(7, &Modal::None, true).unwrap(), ["Back", "", "", "", ""]);
+        slint::platform::update_timers_and_animations();
+        let joining = render_frame(&window).unwrap();
+        let rows =
+            usize::from(flipper_ui::PANEL_W) * flipper_ui::theme::metric::WIFI_CONTAINER_Y as usize;
+        assert_eq!(joining[..rows], hidden[..rows], "the status bar stays clear");
+        assert_ne!(joining[rows..joining.len() - bar], hidden[rows..hidden.len() - bar]);
         assert!(show(3, &Modal::Visible(List::default())).is_none());
         let share = Modal::ShareQr(Box::new(ShareQr::demo()));
         assert_eq!(show(2, &share).unwrap(), ["Back", "", "", "", ""]);
@@ -2745,7 +2754,9 @@ mod wifi {
         assert!(Op::Profile.shows_busy());
         assert!(Op::JoinSaved("Home".into()).shows_busy());
         assert!(Op::JoinOpen.shows_busy());
-        assert!(Op::JoinKeyed { ssid: "Home".into(), draft: String::new() }.shows_busy());
+        assert!(
+            Op::JoinKeyed { ssid: "Home".into(), hidden: false, draft: String::new() }.shows_busy()
+        );
     }
 
     pub type PendingOp = (Op, std::sync::mpsc::Receiver<Result<(), String>>);
@@ -4091,10 +4102,12 @@ fn apply_wifi(
     screen.set_wifi_selected(selected);
     // The radio row is always present, even with Wi-Fi off.
     let action = match page[selected as usize].act {
+        _ if busy && matches!(modal, wifi::Modal::None) => "",
         wifi::Act::Radio => "Toggle",
         wifi::Act::Connected | wifi::Act::Visible | wifi::Act::Saved => "Open",
         wifi::Act::ScanQr => "Scan",
-        wifi::Act::Hidden | wifi::Act::Divider => "",
+        wifi::Act::Hidden => "Join",
+        wifi::Act::Divider => "",
     };
     screen.set_wifi_buttons(match modal {
         wifi::Modal::ScanQr(scan) => cz::qr_scanner::scan_buttons(
@@ -4634,14 +4647,21 @@ fn png(
         let (kind, title, value) = match name {
             "kvm-pin-edit" => (Kind::Pin, cz::kvm_pin::TITLE, "004219".to_string()),
             "time-edit" => (Kind::DateTime, cz::datetime::TITLE, "2026-12-26 13:37".to_string()),
-            "passphrase-new" => {
-                (Kind::Password { retry: None }, "Password for Studio", String::new())
-            }
-            "passphrase-long" => {
-                (Kind::Password { retry: None }, "Password for Studio", "x".repeat(63))
-            }
+            "passphrase-new" => (
+                Kind::Password { hidden: false, retry: None },
+                "Password for Studio",
+                String::new(),
+            ),
+            "passphrase-long" => (
+                Kind::Password { hidden: false, retry: None },
+                "Password for Studio",
+                "x".repeat(63),
+            ),
             _ => (
-                Kind::Password { retry: Some("Wrong password. Check it and try again.") },
+                Kind::Password {
+                    hidden: false,
+                    retry: Some("Wrong password. Check it and try again."),
+                },
                 "Password for Studio",
                 "Sample-key14".into(),
             ),
@@ -5633,8 +5653,12 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
     let mut kb: Option<flipper_ui::keyboard::TextInput> = None;
     enum KbFor {
         Ip(wifi::ip::Field, wifi::ip::Version),
+        HiddenName {
+            retry: bool,
+        },
         Passphrase {
             ssid: String,
+            hidden: bool,
             retry: Option<&'static str>,
         },
         #[cfg(feature = "wayland")]
@@ -5654,7 +5678,10 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
             use cz::prompt::Kind;
             match self {
                 Self::Ip(f, v) => Kind::Ip(*f, *v),
-                Self::Passphrase { retry, .. } => Kind::Password { retry: *retry },
+                Self::HiddenName { retry } => Kind::NetworkName { retry: *retry },
+                Self::Passphrase { hidden, retry, .. } => {
+                    Kind::Password { hidden: *hidden, retry: *retry }
+                }
                 Self::KvmPin => Kind::Pin,
                 Self::SessionName => Kind::SessionName,
                 Self::DateTime => Kind::DateTime,
@@ -5668,9 +5695,17 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
     let mut remote_keys = flipper_ui::evdev::KeyState::default();
     #[cfg(feature = "remote")]
     let mut remote_repeat = flipper_ui::evdev::KeyRepeat::default();
-    let mut kb_for = KbFor::Passphrase { ssid: String::new(), retry: None };
+    let mut kb_for = KbFor::Passphrase { ssid: String::new(), hidden: false, retry: None };
     let mut kb_dirty = false;
     let mut kb_cursor_shown = false;
+    macro_rules! ask_hidden_name {
+        ($draft:expr, $retry:expr) => {{
+            kb = Some(flipper_ui::keyboard::TextInput::draft("Hidden network", $draft));
+            kb_for = KbFor::HiddenName { retry: $retry };
+            kb_dirty = true;
+            screen.set_screen(Screen::TextInput);
+        }};
+    }
     // When the card in front was last photographed. Cards are refreshed as the
     // user works, not only when they switch away, so opening the switcher shows
     // what each app is doing now rather than what it was doing when it lost focus.
@@ -6400,7 +6435,7 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
         ($typed:expr) => {
             if let KbFor::App { name, asked, over } = std::mem::replace(
                 &mut kb_for,
-                KbFor::Passphrase { ssid: String::new(), retry: None },
+                KbFor::Passphrase { ssid: String::new(), hidden: false, retry: None },
             ) {
                 let typed: Option<String> = $typed;
                 eprintln!(
@@ -9988,6 +10023,7 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
                 // borrow of the modal they would be replacing.
                 let mut next: Option<wifi::Modal> = None;
                 match &mut wifi_modal {
+                    wifi::Modal::None if wifi_op.is_some() && !leaving => {}
                     wifi::Modal::None => {
                         let act = page.get(wifi_selected as usize).map(|r| r.act);
                         let radio = act == Some(wifi::Act::Radio);
@@ -10038,9 +10074,10 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
                                     Some(wifi::Act::Saved) => {
                                         Some(wifi::Modal::Saved(wifi::List::default()))
                                     }
-                                    // wifi.js has no flow behind the hidden-network
-                                    // row either. The entry point is there to be
-                                    // seen; pressing it does nothing.
+                                    Some(wifi::Act::Hidden) => {
+                                        ask_hidden_name!("", false);
+                                        None
+                                    }
                                     _ => None,
                                 };
                                 wifi_dirty = true;
@@ -11436,21 +11473,38 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
                             wifi_dirty = true;
                             screen.set_screen(Screen::Wifi);
                         }
-                        KbFor::Passphrase { ssid, .. } => {
-                            if let Some(password) = value {
-                                let joining = ssid.clone();
-                                wifi_op = Some((
-                                    wifi::Op::JoinKeyed {
-                                        ssid: ssid.clone(),
-                                        draft: password.clone(),
-                                    },
-                                    wifi::spawn_op(move || {
-                                        flipper_ui::wifi::connect(&joining, &password)
-                                    }),
-                                ));
-                            }
+                        KbFor::HiddenName { .. } => {
                             wifi_dirty = true;
                             screen.set_screen(Screen::Wifi);
+                            if let Some(ssid) = value {
+                                kb = Some(flipper_ui::keyboard::TextInput::draft(
+                                    &format!("Password for {ssid}"),
+                                    "",
+                                ));
+                                kb_for = KbFor::Passphrase { ssid, hidden: true, retry: None };
+                                kb_dirty = true;
+                                screen.set_screen(Screen::TextInput);
+                            }
+                        }
+                        KbFor::Passphrase { ssid, hidden, .. } => {
+                            let (ssid, hidden) = (ssid.clone(), *hidden);
+                            wifi_dirty = true;
+                            screen.set_screen(Screen::Wifi);
+                            if let Some(password) = value {
+                                let (joining, draft) = (ssid.clone(), password.clone());
+                                wifi_op = Some((
+                                    wifi::Op::JoinKeyed { ssid, hidden, draft },
+                                    wifi::spawn_op(move || {
+                                        if hidden {
+                                            flipper_ui::wifi::connect_hidden(&joining, &password)
+                                        } else {
+                                            flipper_ui::wifi::connect(&joining, &password)
+                                        }
+                                    }),
+                                ));
+                            } else if hidden {
+                                ask_hidden_name!(&ssid, false);
+                            }
                         }
                         KbFor::KvmPin => {
                             if let Some(pin) = value {
@@ -11533,7 +11587,7 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
                                         &format!("Password for {ssid}"),
                                         "",
                                     ));
-                                    kb_for = KbFor::Passphrase { ssid, retry: None };
+                                    kb_for = KbFor::Passphrase { ssid, hidden: false, retry: None };
                                     kb_dirty = true;
                                     screen.set_screen(Screen::TextInput);
                                 }
@@ -13079,7 +13133,10 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
             // The passphrase keyboard is this page's own: the scan list is still
             // open behind it and the join it is collecting for needs the watcher.
             && !(screen.get_screen() == Screen::TextInput
-                && matches!(kb_for, KbFor::Passphrase { .. } | KbFor::Ip(..)))
+                && matches!(
+                    kb_for,
+                    KbFor::HiddenName { .. } | KbFor::Passphrase { .. } | KbFor::Ip(..)
+                ))
         {
             wifi_live = None;
             wifi_op = None;
@@ -13200,6 +13257,7 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
                                 } else {
                                     wifi::Op::JoinKeyed {
                                         ssid: qr.ssid.clone(),
+                                        hidden: qr.hidden,
                                         draft: String::new(),
                                     }
                                 };
@@ -13275,12 +13333,19 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
                     Ok(Err(e)) => {
                         eprintln!("wifi           {e}");
                         match &op {
+                            wifi::Op::JoinKeyed { ssid, hidden: true, .. }
+                                if flipper_ui::wifi::not_found(&e) =>
+                            {
+                                ask_hidden_name!(ssid, true);
+                            }
                             // Only a password typed for this attempt can be edited again.
                             // Never import saved credentials or a scanned QR secret.
                             wifi::Op::JoinSaved(ssid) | wifi::Op::JoinKeyed { ssid, .. } => {
-                                let draft = match &op {
-                                    wifi::Op::JoinKeyed { draft, .. } => draft.as_str(),
-                                    _ => "",
+                                let (draft, hidden) = match &op {
+                                    wifi::Op::JoinKeyed { draft, hidden, .. } => {
+                                        (draft.as_str(), *hidden)
+                                    }
+                                    _ => ("", false),
                                 };
                                 kb = Some(flipper_ui::keyboard::TextInput::draft(
                                     &format!("Password for {ssid}"),
@@ -13288,6 +13353,7 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
                                 ));
                                 kb_for = KbFor::Passphrase {
                                     ssid: ssid.clone(),
+                                    hidden,
                                     retry: Some(flipper_ui::wifi::retry_hint(&e)),
                                 };
                                 kb_dirty = true;
