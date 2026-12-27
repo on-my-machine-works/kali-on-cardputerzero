@@ -100,6 +100,12 @@ A new app needs a library with `run()`, a line in `dispatch()` in `apps/cz-deck/
 * `cz-cap gpspipe` prints what `gpsd` sends: JSON (`-w`), NMEA (`-r`), or raw data (`-R`). `-n <count>` and `-x <seconds>` stop it, and `-o <file>` writes to a file. `/usr/local/bin/gpspipe` starts it. If `gpsd-clients` is installed, its own `gpspipe` runs instead.
 * To test without a Cap, set `CZ_MOCK_CAP` to `lora1262`, `lora868`, `cc1101`, or `none`.
 
+### cz-vault
+
+`cz-vault` is the [storage vault](../docs/vault.md). It depends only on `std` and `libc`, and `cryptsetup` does the encryption.
+
+* `cz_vault::run(args)` is the whole command, and `src/main.rs` calls it. It returns the exit status.
+
 ### cz-runner
 
 * `Spec::new("dig").args([..]).fixture("lookglass/dig_kali.org_A.txt")`. Set a fixture on **every** spec. In fixture mode, a spec without a fixture fails with exit code 127.
