@@ -735,6 +735,7 @@ eatmydata apt-get install -y --no-install-recommends \
     zsh-autosuggestions \
     zsh-syntax-highlighting \
     openssh-server \
+    openssh-client \
     network-manager \
     wpasupplicant \
     wireless-tools \
@@ -1990,7 +1991,7 @@ CHROOT
     vcheck "[[ -x '$MNT_ROOT/usr/bin/hev-socks5-tunnel' && -f '$MNT_ROOT/etc/profile.d/cz-tunnel.sh' && -f '$MNT_ROOT/etc/apt/apt.conf.d/90cz-tunnel' && -x '$MNT_ROOT/usr/lib/czctl/apt-proxy-detect' && -x '$MNT_ROOT/usr/lib/czctl/zcompdump-refresh' && -f '$MNT_ROOT/etc/tmpfiles.d/cz-tunnel.conf' && -f '$MNT_ROOT/etc/udev/rules.d/90-cz-tunnel-usb.rules' && -x '$MNT_ROOT/etc/NetworkManager/dispatcher.d/90-cz-tunnel' ]]" "Missing cz-tunnel base overlay, hev-socks5-tunnel, tmpfiles, APT hook, zcompdump-refresh, or USB/NM dispatcher"
     vcheck "[[ -f '$MNT_ROOT/etc/modprobe.d/blacklist-rtlsdr.conf' ]] && grep -qx 'blacklist dvb_usb_rtl28xxu' '$MNT_ROOT/etc/modprobe.d/blacklist-rtlsdr.conf' && grep -qx 'blacklist rtl2832' '$MNT_ROOT/etc/modprobe.d/blacklist-rtlsdr.conf' && grep -qx 'blacklist rtl2830' '$MNT_ROOT/etc/modprobe.d/blacklist-rtlsdr.conf'" "Missing RTL-SDR DVB module blacklist"
     vcheck "dpkg_installed rtl-sdr && dpkg_installed rtl-433 && dpkg_installed microsocks && ! compgen -G '$MNT_ROOT/etc/systemd/system/*.target.wants/rtl*' >/dev/null" "Missing rtl-sdr, rtl-433, or microsocks package, or unexpected boot-enabled rtl* daemon"
-    vcheck "dpkg_installed wireguard-tools && dpkg_installed proxychains4 && dpkg_installed nftables && dpkg_installed redsocks && ! compgen -G '$MNT_ROOT/etc/systemd/system/*.target.wants/cz-tunnel*' >/dev/null && [[ ! -e '$MNT_ROOT/etc/systemd/system/multi-user.target.wants/redsocks.service' ]]" "Missing cz-tunnel base APT packages or unexpected boot-enabled tunnel/redsocks daemon"
+    vcheck "dpkg_installed wireguard-tools && dpkg_installed openssh-client && dpkg_installed proxychains4 && dpkg_installed nftables && dpkg_installed redsocks && ! compgen -G '$MNT_ROOT/etc/systemd/system/*.target.wants/cz-tunnel*' >/dev/null && [[ ! -e '$MNT_ROOT/etc/systemd/system/multi-user.target.wants/redsocks.service' ]]" "Missing cz-tunnel base APT packages or unexpected boot-enabled tunnel/redsocks daemon"
     vcheck "[[ -f '$MNT_ROOT/etc/tmpfiles.d/cz-nfc.conf' && -f '$MNT_ROOT/etc/nfc/devices.d/cardputerzero-cap.conf' ]]" "Missing cz-nfc tmpfiles or libnfc devices.d config"
     for kbin in cz-deck cz-probe cz-radio cz-cap cz-nfc-cli cz-wardrive-mon cz-timesync cz-mesh-pipe cz-term cz-ov cz-unleashed cz-jack-guard cz-kali-menu cz-kali-pkgs cz-usb-gadget cz-flipper-gadget cz-badusb cz-ui-mode cz-hw-status cz-hdmi-hotplug cz-desktop-session cz-desktop-ctl cz-desktop-bar cz-desktop-deps cz-tiling-tutorial gen-kali-wallpaper.py cz-stealth cz-share cz-tunnel px cz-ota cz-cap-uart cz-boot-config cz-board cz-keyboard-layout cz-browser cz-pkg cz-harden cz-vault cz-session cz-camera cz-camera-engine monstart monstop; do
         vcheck "[[ -x '$MNT_ROOT/usr/bin/$kbin' && -x '$MNT_ROOT/usr/local/bin/$kbin' ]]" "Missing helper binary/script: /usr/bin/$kbin"

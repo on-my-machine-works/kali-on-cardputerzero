@@ -484,6 +484,13 @@ def stage_binaries() -> None:
           and "container" in answers["cz-vault"] and "badge" in answers["cz-tunnel"],
           "cz-vault and cz-tunnel are links to cz-sys, an ARM64 program, and sudo runs both",
           f"cz-sys check failed: {links=}, {answers=}")
+    if sudo_sh("command -v ssh").returncode == 0:
+        check(st, True, "An SSH client is there for the ssh tunnel engine")
+    else:  # An older image: an OTA update does not add openssh-client.
+        up = sudo_sh("/usr/bin/cz-tunnel up --scene surgical --engine ssh --upstream ssh://qa@192.0.2.1:22")
+        check(st, up.returncode == 3 and "sudo apt install openssh-client" in up.stderr,
+              "No SSH client on this older image, and the ssh tunnel engine says how to install it",
+              f"The ssh tunnel engine gave no install hint: {up=}")
     folder = os.lstat(CAPTURES)
     immutable = "i" in sudo_sh(f"lsattr -d {CAPTURES}").stdout.split(" ")[0]
     if vault.get("state") == "locked":

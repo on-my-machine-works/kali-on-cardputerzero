@@ -252,7 +252,7 @@ logger -t tunnel-hook "$CZ_TUNNEL_EVENT scene=$CZ_TUNNEL_SCENE interface=$CZ_TUN
 
 ## Base Engines and Extra Packages
 
-The base image includes `wireguard-tools`, `hev-socks5-tunnel`, `redsocks`, `proxychains4`, `nftables`, and the `IMX219` QR scanner (`cz-qr-scan`). These packages add less than 2 MiB to the base root filesystem and use 0 MiB of RAM when no tunnel is active. If `/usr/bin/ssh` is not installed for `--engine ssh`, `cz-tunnel` prompts you to run `sudo apt install openssh-client`.
+The base image includes `wireguard-tools`, `hev-socks5-tunnel`, `redsocks`, `proxychains4`, `nftables`, and the `IMX219` QR scanner (`cz-qr-scan`). These packages add less than 2 MiB to the base root filesystem and use 0 MiB of RAM when no tunnel is active. The image also includes `openssh-client` (3.5 MiB) for `--engine ssh`. OTA updates do not add it to an older card. If `/usr/bin/ssh` is missing, `cz-tunnel` tells you to run `sudo apt install openssh-client`.
 
 Four optional engines live in `Menu -> Settings -> Apps & Updates -> Extra Packages` (or `sudo cz-pkg install <Name> <pkg>`):
 
