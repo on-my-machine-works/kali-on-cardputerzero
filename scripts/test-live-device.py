@@ -515,7 +515,12 @@ def stage_binaries() -> None:
             for u, inc in xdg_users
         )
     )
-    sway_chk = sh("sway -C")
+    # Cortex-A53 erratum 843419 kills sway at random in libseat. That says nothing about the
+    # config, so a SIGSEGV gets up to 3 more tries. Any other failure is final.
+    for _ in range(4):
+        sway_chk = sh("sway -C")
+        if sway_chk.returncode not in (-11, 139):
+            break
     foot_chk = sh("foot --check-config")
     fuzzel_chk = sh("fuzzel --check-config")
     check(
@@ -2105,6 +2110,9 @@ def verify_deploy_config_preservation(target: str) -> int:
     foot_mark = "# cz-qa-foot-preserve-marker"
     ssh_base = ["ssh", "-o", "StrictHostKeyChecking=accept-new", "--", target]
 
+    # Up to 3 more tries after a SIGSEGV, as in stage_binaries.
+    sway_check = "n=0; until sway -C; do [ $? -eq 139 ] && [ $((n+=1)) -le 3 ] || exit 1; done"
+
     def remote_sh(script: str) -> subprocess.CompletedProcess:
         return subprocess.run([*ssh_base, script], text=True, capture_output=True, timeout=60)
 
@@ -2132,7 +2140,7 @@ def verify_deploy_config_preservation(target: str) -> int:
             f"grep -qxF '{gpsd_mark}' /etc/default/gpsd; "
             f"grep -qxF '{foot_mark}' ~/.config/foot/foot.ini; "
             f"grep -qxF 'include=/usr/share/czctl/desktop/foot.ini' ~/.config/foot/foot.ini; "
-            f"foot --check-config; sway -C"
+            f"foot --check-config; {sway_check}"
         )
         if chk1.returncode != 0:
             print(f"  [FAIL] Default deploy-live.sh did not preserve /etc/default/gpsd or ~/.config/foot/foot.ini: {chk1.stderr.strip()}", flush=True)
@@ -2152,7 +2160,7 @@ def verify_deploy_config_preservation(target: str) -> int:
             f"! grep -qF '{foot_mark}' ~/.config/foot/foot.ini; "
             f"cmp -s /etc/skel/.config/foot/foot.ini ~/.config/foot/foot.ini; "
             f"test -f ~/.hushlogin; "
-            f"foot --check-config; sway -C; "
+            f"foot --check-config; {sway_check}; "
             f"for _ in $(seq 1 40); do systemctl is-active --quiet czctl.service && test -S /run/user/1000/flipctl.sock && exit 0; sleep 0.25; done; exit 1"
         )
         if chk2.returncode != 0:
