@@ -86,6 +86,8 @@ const AUX_DISPLAY_EFD_O: u8 = 0x40;
 const AUX_DISPLAY_OSC_OK: u8 = 0x10;
 const AUX_DIS_CORR: u8 = 0x04;
 const AUX_NO_CRC_RX: u8 = 0x80;
+const ISO14443A_NO_TX_PAR: u8 = 0x80;
+const ISO14443A_NO_RX_PAR: u8 = 0x40;
 const ISO14443A_ANTCL: u8 = 0x01;
 const TIMER_NRT_STEP_4096: u8 = 0x01;
 const TIMER_NRT_EMV: u8 = 0x02;
@@ -115,6 +117,8 @@ pub enum Pn532Status {
     Crc = 0x02,
     Parity = 0x03,
     Framing = 0x05,
+    InvalidParam = 0x10,
+    MfAuth = 0x14,
     OpNotAllowed = 0x26,
     InvalidCmd = 0x27,
     TargetReleased = 0x29,
@@ -480,6 +484,7 @@ pub struct IsoDepState {
     pub block_num: u8,
     pub fsc: usize,
     pub fwt_us: u64,
+    pub cid: u8,
 }
 
 impl Default for IsoDepState {
@@ -488,8 +493,84 @@ impl Default for IsoDepState {
             block_num: 0,
             fsc: 32,
             fwt_us: fwt_us_from_fwi(4),
+            cid: 0,
         }
     }
+}
+
+/// Raw 106 kbps NFC-A initiator frame parameters for `InCommunicateThru` and bit-level protocols.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct RawNfcAFrame<'a> {
+    pub data: &'a [u8],
+    pub tx_bits: usize,
+    pub tx_crc: bool,
+    pub rx_crc: bool,
+    pub raw_parity: bool,
+    pub nrt_us: u64,
+}
+
+/// Returns `1` when `byte` needs a `1` odd-parity bit (even number of set bits), else `0`.
+pub fn odd_parity_bit(byte: u8) -> u8 {
+    (byte.count_ones() as u8 & 1) ^ 1
+}
+
+/// Packs LSB-first data bits and one parity bit per full byte into an air bitstream.
+pub fn air_pack_bits(data: &[u8], data_bits: usize, parity: &[u8]) -> (Vec<u8>, usize) {
+    let full = data_bits / 8;
+    let rem = data_bits % 8;
+    let total_bits = full * 9 + rem;
+    let mut air = vec![0u8; total_bits.div_ceil(8)];
+    let mut pos = 0usize;
+    let mut put = |bit: u8| {
+        if bit & 1 != 0 {
+            air[pos / 8] |= 1 << (pos % 8);
+        }
+        pos += 1;
+    };
+    for (i, &byte) in data.iter().enumerate().take(full) {
+        for b in 0..8 {
+            put((byte >> b) & 1);
+        }
+        let p = parity
+            .get(i)
+            .copied()
+            .unwrap_or_else(|| odd_parity_bit(byte));
+        put(p);
+    }
+    if rem > 0 {
+        let last = data.get(full).copied().unwrap_or(0);
+        for b in 0..rem {
+            put((last >> b) & 1);
+        }
+    }
+    (air, total_bits)
+}
+
+/// Unpacks an LSB-first air bitstream (8 data bits + 1 parity bit per full byte) into
+/// `(data_bytes, data_bits, parity_bytes_one_per_full_byte)`.
+pub fn air_unpack_bits(air: &[u8], air_bits: usize) -> (Vec<u8>, usize, Vec<u8>) {
+    let get = |idx: usize| -> u8 { (air.get(idx / 8).copied().unwrap_or(0) >> (idx % 8)) & 1 };
+    let full = air_bits / 9;
+    let rem = (air_bits % 9).min(8);
+    let data_bits = full * 8 + rem;
+    let mut data = vec![0u8; data_bits.div_ceil(8)];
+    let mut parity = Vec::with_capacity(full);
+    for (i, slot) in data.iter_mut().enumerate().take(full) {
+        let mut bval = 0u8;
+        for b in 0..8 {
+            bval |= get(i * 9 + b) << b;
+        }
+        *slot = bval;
+        parity.push(get(i * 9 + 8));
+    }
+    if rem > 0 {
+        let mut bval = 0u8;
+        for b in 0..rem {
+            bval |= get(full * 9 + b) << b;
+        }
+        data[full] = bval;
+    }
+    (data, data_bits, parity)
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -524,7 +605,9 @@ pub fn isodep_exchange<F>(
 where
     F: FnMut(&[u8], u64) -> Result<Vec<u8>, Pn532Status>,
 {
-    let max_inf = state.fsc.saturating_sub(3).max(1);
+    let has_cid = state.cid != 0;
+    let hdr_overhead = if has_cid { 4 } else { 3 };
+    let max_inf = state.fsc.saturating_sub(hdr_overhead).max(1);
     let total_chunks = if apdu.is_empty() {
         1
     } else {
@@ -541,9 +624,15 @@ where
             let end = (start + max_inf).min(apdu.len());
             &apdu[start..end]
         };
-        let pcb = 0x02 | (state.block_num & 1) | if more_tx { 0x10 } else { 0x00 };
-        let mut i_block = Vec::with_capacity(1 + slice.len());
+        let pcb = 0x02
+            | (state.block_num & 1)
+            | if has_cid { 0x08 } else { 0x00 }
+            | if more_tx { 0x10 } else { 0x00 };
+        let mut i_block = Vec::with_capacity(2 + slice.len());
         i_block.push(pcb);
+        if has_cid {
+            i_block.push(state.cid & 0x0F);
+        }
         i_block.extend_from_slice(slice);
 
         let rx = send_tcl_step(state, &i_block, &mut tx_rx)?;
@@ -577,8 +666,12 @@ where
             if (c_pcb & 0x10) == 0 {
                 return Ok(rx_apdu);
             }
-            let r_ack = [0xA2 | (state.block_num & 1)];
-            cur_rx = send_tcl_step(state, &r_ack, &mut tx_rx)?;
+            let r_ack: &[u8] = if has_cid {
+                &[0xAA | (state.block_num & 1), state.cid & 0x0F]
+            } else {
+                &[0xA2 | (state.block_num & 1)]
+            };
+            cur_rx = send_tcl_step(state, r_ack, &mut tx_rx)?;
             if cur_rx.is_empty() {
                 return Err(Pn532Status::Framing);
             }
@@ -633,7 +726,11 @@ where
                 }
                 nak_retries += 1;
                 timeout_us = state.fwt_us;
-                tx = vec![0xB2 | (state.block_num & 1)];
+                tx = if state.cid != 0 {
+                    vec![0xBA | (state.block_num & 1), state.cid & 0x0F]
+                } else {
+                    vec![0xB2 | (state.block_num & 1)]
+                };
             }
             Err(other) => return Err(other),
         }
@@ -660,6 +757,10 @@ pub trait NfcBackend {
     fn rats(&mut self) -> Result<(Vec<u8>, IsoDepState), Pn532Status>;
     fn type2_transceive(&mut self, cmd: &[u8]) -> Result<Vec<u8>, Pn532Status>;
     fn raw_crc_a_transceive(&mut self, cmd: &[u8], nrt_us: u64) -> Result<Vec<u8>, Pn532Status>;
+    fn raw_nfc_a_bits_transceive(
+        &mut self,
+        req: RawNfcAFrame<'_>,
+    ) -> Result<(Vec<u8>, u8), Pn532Status>;
     fn raw_nfc_b_transceive(&mut self, cmd: &[u8], nrt_us: u64) -> Result<Vec<u8>, Pn532Status>;
     fn raw_nfc_f_transceive(
         &mut self,
@@ -686,10 +787,14 @@ pub trait NfcBackend {
         protocol: NfcProtocol,
         state: &IsoDepState,
     ) -> Result<(), Pn532Status> {
-        let r_nak = [0xB2 | (state.block_num & 1)];
+        let r_nak: &[u8] = if state.cid != 0 {
+            &[0xBA | (state.block_num & 1), state.cid & 0x0F]
+        } else {
+            &[0xB2 | (state.block_num & 1)]
+        };
         let resp = match protocol {
-            NfcProtocol::NfcA => self.raw_crc_a_transceive(&r_nak, state.fwt_us)?,
-            NfcProtocol::NfcB => self.raw_nfc_b_transceive(&r_nak, state.fwt_us)?,
+            NfcProtocol::NfcA => self.raw_crc_a_transceive(r_nak, state.fwt_us)?,
+            NfcProtocol::NfcB => self.raw_nfc_b_transceive(r_nak, state.fwt_us)?,
             _ => return Err(Pn532Status::OpNotAllowed),
         };
         if resp.first().is_some_and(|&b| (b & 0xF6) == 0xA2) {
@@ -700,13 +805,21 @@ pub trait NfcBackend {
     }
 
     fn isodep_deselect(&mut self, protocol: NfcProtocol) {
-        let s_deselect = [0xC2];
+        self.isodep_deselect_cid(protocol, 0);
+    }
+
+    fn isodep_deselect_cid(&mut self, protocol: NfcProtocol, cid: u8) {
+        let s_deselect: &[u8] = if cid != 0 {
+            &[0xCA, cid & 0x0F]
+        } else {
+            &[0xC2]
+        };
         match protocol {
             NfcProtocol::NfcA => {
-                let _ = self.raw_crc_a_transceive(&s_deselect, 10_000);
+                let _ = self.raw_crc_a_transceive(s_deselect, 10_000);
             }
             NfcProtocol::NfcB => {
-                let _ = self.raw_nfc_b_transceive(&s_deselect, 10_000);
+                let _ = self.raw_nfc_b_transceive(s_deselect, 10_000);
             }
             _ => {}
         }
@@ -810,6 +923,7 @@ pub struct St25 {
     pending: u32,
     pub identity: u8,
     field: bool,
+    halted_in_field: bool,
     mode: u8,
     listening: bool,
     was_active: bool,
@@ -824,6 +938,7 @@ impl St25 {
             pending: 0,
             identity: 0,
             field: false,
+            halted_in_field: false,
             mode: 0,
             listening: false,
             was_active: false,
@@ -965,6 +1080,7 @@ impl St25 {
         thread::sleep(Duration::from_millis(5));
         self.clear_irqs();
         self.field = false;
+        self.halted_in_field = false;
         self.mode = 0;
         self.listening = false;
         Ok(())
@@ -995,6 +1111,7 @@ impl St25 {
         }
         self.modify(REG_OP_CONTROL, OP_RX_EN, OP_WU);
         self.field = self.rd(REG_OP_CONTROL) & OP_TX_EN != 0;
+        self.halted_in_field = false;
         self.field
     }
 
@@ -1014,6 +1131,7 @@ impl St25 {
         self.cmd(CMD_STOP_ALL);
         self.modify(REG_OP_CONTROL, 0, OP_TX_EN | OP_RX_EN);
         self.field = false;
+        self.halted_in_field = false;
     }
 
     pub fn power_down(&mut self) {
@@ -1021,6 +1139,7 @@ impl St25 {
         self.wr(REG_OP_CONTROL, 0);
         self.wr_n(REG_IRQ_MASK_MAIN, &[0xFF, 0xFF, 0xFF, 0xFF]);
         self.field = false;
+        self.halted_in_field = false;
         self.mode = 0;
         self.listening = false;
     }
@@ -1058,18 +1177,18 @@ impl St25 {
         self.read_fifo_with_bits().map(|(rd, _)| rd)
     }
 
-    fn load_and_send(&mut self, tx: &[u8], with_crc: bool, nrt_us: u64) -> u32 {
+    fn load_and_send_bits(&mut self, tx: &[u8], nbits: usize, with_crc: bool, nrt_us: u64) -> u32 {
         self.cmd(CMD_STOP_ALL);
         self.cmd(CMD_RESET_RX_GAIN);
         self.set_nrt(nrt_us);
         self.clear_irqs();
         self.cmd(CMD_CLEAR_FIFO);
-        if !tx.is_empty() {
-            let mut load = Vec::with_capacity(tx.len() + 1);
+        let byte_len = nbits.div_ceil(8);
+        if byte_len > 0 {
+            let mut load = Vec::with_capacity(byte_len + 1);
             load.push(OP_FIFO_LOAD);
-            load.extend_from_slice(tx);
+            load.extend_from_slice(&tx[..byte_len]);
             self.xfer(&mut load);
-            let nbits = tx.len() * 8;
             let num = ((nbits / 8) as u16) << 3 | (nbits % 8) as u16;
             self.wr_n(REG_NUM_TX1, &num.to_be_bytes());
         }
@@ -1078,11 +1197,15 @@ impl St25 {
         } else {
             CMD_TRANSMIT_WITHOUT_CRC
         });
-        let tx_us = (tx.len() as u64).saturating_mul(80);
+        let tx_us = (byte_len as u64).saturating_mul(90);
         self.wait_irq(
             I_RXE | I_NRE,
             Duration::from_micros(nrt_us + tx_us + 25_000),
         )
+    }
+
+    fn load_and_send(&mut self, tx: &[u8], with_crc: bool, nrt_us: u64) -> u32 {
+        self.load_and_send_bits(tx, tx.len() * 8, with_crc, nrt_us)
     }
 
     fn transceive(&mut self, tx: &[u8], with_crc: bool, nrt_us: u64) -> Option<Vec<u8>> {
@@ -1204,13 +1327,17 @@ impl St25 {
     fn select_nfc_a_once(
         &mut self,
         use_wupa: bool,
+        allow_wupa_fallback: bool,
         cascaded_uid: Option<&[u8]>,
     ) -> Option<SelectedNfcA> {
         let mut atqa = self.request_atqa(use_wupa);
-        if atqa.is_none() && !use_wupa {
+        if atqa.is_none() && !use_wupa && allow_wupa_fallback {
             atqa = self.request_atqa(true);
         }
         let atqa = atqa?;
+        if use_wupa {
+            self.halted_in_field = false;
+        }
 
         let direct_cascade = cascaded_uid.filter(|c| matches!(c.len(), 4 | 8 | 12));
         let mut uid = Vec::new();
@@ -1226,7 +1353,10 @@ impl St25 {
             } else {
                 self.wr(REG_ISO14443A, ISO14443A_ANTCL);
                 self.modify(REG_AUX, AUX_NO_CRC_RX, 0);
-                let anticol = self.transceive(&[sel, 0x20], false, 5_000)?;
+                let anticol = self.transceive(&[sel, 0x20], false, 5_000);
+                self.wr(REG_ISO14443A, 0x00);
+                self.modify(REG_AUX, 0, AUX_NO_CRC_RX);
+                let anticol = anticol?;
                 if anticol.len() < 5 {
                     return None;
                 }
@@ -1267,6 +1397,7 @@ impl St25 {
         if let Some(req) = cascaded_uid {
             if direct_cascade.is_none() && uid != req {
                 let _ = self.transceive(&[0x50, 0x00], true, 2_000);
+                self.halted_in_field = true;
                 return None;
             }
         }
@@ -1576,6 +1707,7 @@ impl NfcBackend for St25 {
             self.field_off();
             return None;
         }
+        let was_cold = !self.field;
         self.configure_nfc_a();
         if reset_if_active && self.field {
             // A card that is selected ignores REQA and WUPA until HLTA or a new field.
@@ -1584,14 +1716,15 @@ impl NfcBackend for St25 {
         if !self.ensure_field_on() {
             return None;
         }
-        if let Some(sel) = self.select_nfc_a_once(use_wupa, cascaded_uid) {
+        let allow_wupa_fallback = was_cold && !self.halted_in_field;
+        if let Some(sel) = self.select_nfc_a_once(use_wupa, allow_wupa_fallback, cascaded_uid) {
             return Some(sel);
         }
         if reset_if_active {
             self.field_off();
             thread::sleep(Duration::from_millis(6));
             if self.field_on() {
-                return self.select_nfc_a_once(true, cascaded_uid);
+                return self.select_nfc_a_once(true, true, cascaded_uid);
             }
         }
         None
@@ -1619,8 +1752,10 @@ impl NfcBackend for St25 {
         let fsc = fsc_from_code((prot[1] >> 4) & 0x0F);
         let fwt_us = fwt_us_from_fwi((prot[2] >> 4) & 0x0F);
         let iso4_flag = if (prot[1] & 0x01) != 0 { 0x01 } else { 0x00 };
+        // Assign CID = 1 when the PICC advertises CID support in ATQB FO bit 0, matching PN532 Tg=1.
+        let cid = if (prot[2] & 0x01) != 0 { 0x01 } else { 0x00 };
         let attrib_cmd = [
-            0x1D, pupi[0], pupi[1], pupi[2], pupi[3], 0x00, 0x08, iso4_flag, 0x00,
+            0x1D, pupi[0], pupi[1], pupi[2], pupi[3], 0x00, 0x08, iso4_flag, cid,
         ];
         let attrib_res = self.transceive(&attrib_cmd, true, fwt_us)?;
         Some(SelectedNfcB {
@@ -1630,6 +1765,7 @@ impl NfcBackend for St25 {
                 block_num: 0,
                 fsc,
                 fwt_us,
+                cid,
             },
         })
     }
@@ -1671,6 +1807,7 @@ impl NfcBackend for St25 {
             self.wr(REG_ISO14443A, 0x00);
             self.modify(REG_AUX, 0, AUX_NO_CRC_RX);
             let _ = self.transceive(&[0x50, 0x00], true, 2_000);
+            self.halted_in_field = true;
         }
     }
 
@@ -1685,6 +1822,7 @@ impl NfcBackend for St25 {
                         block_num: 0,
                         fsc,
                         fwt_us,
+                        cid: 0,
                     },
                 ))
             }
@@ -1739,10 +1877,136 @@ impl NfcBackend for St25 {
     }
 
     fn raw_crc_a_transceive(&mut self, cmd: &[u8], nrt_us: u64) -> Result<Vec<u8>, Pn532Status> {
-        match self.transceive_nfc_a_frame(cmd, nrt_us)? {
-            NfcARx::Data(d) => Ok(d),
-            NfcARx::Ack => Ok(Vec::new()),
+        let res = match self.transceive_nfc_a_frame(cmd, nrt_us) {
+            Ok(NfcARx::Data(d)) => Ok(d),
+            Ok(NfcARx::Ack) => Ok(Vec::new()),
+            Err(e) => Err(e),
+        };
+        if cmd == [0x50, 0x00] {
+            self.halted_in_field = true;
         }
+        res
+    }
+
+    fn raw_nfc_a_bits_transceive(
+        &mut self,
+        req: RawNfcAFrame<'_>,
+    ) -> Result<(Vec<u8>, u8), Pn532Status> {
+        if passive_enabled() {
+            self.field_off();
+            return Err(Pn532Status::OpNotAllowed);
+        }
+        if req.tx_bits == 0 || req.tx_bits > 512 * 8 || req.data.len() < req.tx_bits.div_ceil(8) {
+            return Err(Pn532Status::InvalidCmd);
+        }
+        if self.mode != MODE_INIT_A {
+            self.configure_nfc_a();
+        }
+        if !self.ensure_field_on() {
+            return Err(Pn532Status::Timeout);
+        }
+
+        let is_reqa =
+            !req.raw_parity && !req.tx_crc && req.tx_bits == 7 && (req.data[0] & 0x7F) == 0x26;
+        let is_wupa =
+            !req.raw_parity && !req.tx_crc && req.tx_bits == 7 && (req.data[0] & 0x7F) == 0x52;
+        let is_antcl = !req.raw_parity
+            && !req.tx_crc
+            && req.tx_bits == 16
+            && matches!(req.data.first(), Some(0x93 | 0x95 | 0x97))
+            && req.data.get(1) == Some(&0x20);
+
+        let hit = if is_reqa || is_wupa {
+            self.wr(REG_ISO14443A, 0x00);
+            self.modify(REG_AUX, AUX_NO_CRC_RX, 0);
+            self.set_nrt(req.nrt_us);
+            self.clear_irqs();
+            self.cmd(CMD_CLEAR_FIFO);
+            self.cmd(if is_wupa {
+                CMD_TRANSMIT_WUPA
+            } else {
+                CMD_TRANSMIT_REQA
+            });
+            self.wait_irq(I_RXE | I_NRE, Duration::from_micros(req.nrt_us + 25_000))
+        } else {
+            let iso_reg = if req.raw_parity {
+                ISO14443A_NO_TX_PAR | ISO14443A_NO_RX_PAR
+            } else if is_antcl {
+                ISO14443A_ANTCL
+            } else {
+                0x00
+            };
+            self.wr(REG_ISO14443A, iso_reg);
+            self.modify(REG_AUX, AUX_NO_CRC_RX, 0);
+            let with_crc = req.tx_crc && !req.raw_parity && req.tx_bits.is_multiple_of(8);
+            self.load_and_send_bits(req.data, req.tx_bits, with_crc, req.nrt_us)
+        };
+
+        let errs = self.pending | self.read_irqs();
+        self.pending = 0;
+        // Always restore standard framing registers before returning.
+        self.wr(REG_ISO14443A, 0x00);
+        self.modify(REG_AUX, 0, AUX_NO_CRC_RX);
+
+        if is_wupa {
+            self.halted_in_field = false;
+        } else if !req.raw_parity
+            && ((req.tx_crc && req.tx_bits == 16 && req.data.starts_with(&[0x50, 0x00]))
+                || (!req.tx_crc
+                    && req.tx_bits == 32
+                    && req.data.starts_with(&[0x50, 0x00, 0x57, 0xCD])))
+        {
+            self.halted_in_field = true;
+        }
+
+        if hit & I_RXE == 0 {
+            return Err(Pn532Status::Timeout);
+        }
+        let Some((mut rd, last_bits)) = self.read_fifo_with_bits() else {
+            return Err(Pn532Status::Timeout);
+        };
+        if last_bits != 0 {
+            if let Some(last) = rd.last_mut() {
+                *last &= (1u8 << last_bits) - 1;
+            }
+        }
+
+        if req.raw_parity {
+            return Ok((rd, (last_bits & 7) as u8));
+        }
+
+        if rd.len() == 1 && last_bits == 4 {
+            let nibble = rd[0] & 0x0F;
+            return if req.rx_crc {
+                if nibble == 0x0A {
+                    Ok((Vec::new(), 0))
+                } else {
+                    Err(Pn532Status::Framing)
+                }
+            } else {
+                Ok((vec![nibble], 4))
+            };
+        }
+
+        if errs & I_PAR != 0 {
+            return Err(Pn532Status::Parity);
+        }
+        if errs & (I_ERR1 | I_ERR2) != 0 {
+            return Err(Pn532Status::Framing);
+        }
+
+        if !req.rx_crc {
+            return Ok((rd, (last_bits & 7) as u8));
+        }
+
+        if last_bits != 0 || rd.len() < 2 {
+            return Err(Pn532Status::Framing);
+        }
+        let (payload, rx_crc) = rd.split_at(rd.len() - 2);
+        if crc_a(payload) != [rx_crc[0], rx_crc[1]] {
+            return Err(Pn532Status::Crc);
+        }
+        Ok((payload.to_vec(), 0))
     }
 
     fn raw_nfc_b_transceive(&mut self, cmd: &[u8], nrt_us: u64) -> Result<Vec<u8>, Pn532Status> {
@@ -1817,6 +2081,7 @@ mod tests {
             block_num: 0,
             fsc: 10, // 7 bytes of the APDU in each block
             fwt_us: 30_000,
+            cid: 0,
         };
         let mut step = 0usize;
         let resp = isodep_exchange(&mut state, &[1, 2, 3, 4, 5, 6, 7, 8, 9], |tx, _t| {
