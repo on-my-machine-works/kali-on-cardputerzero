@@ -105,6 +105,7 @@ A new app needs a library with `run()`, a line in `dispatch()` in `apps/cz-deck/
 `cz-vault` is the [storage vault](../docs/vault.md). It depends only on `std` and `libc`, and `cryptsetup` does the encryption.
 
 * `cz_vault::run(args)` is the whole command, and `src/main.rs` calls it. It returns the exit status.
+* The usual tests need no root. To test a mounted vault, first lock the vault of your computer. Then run `cargo test -p cz-vault --test vault_cli --no-run`, and start the test program that it names with `sudo <program> --ignored`.
 
 ### cz-runner
 

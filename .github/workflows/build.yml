@@ -78,7 +78,7 @@ jobs:
             mmdebstrap debootstrap zerofree build-essential pkg-config shellcheck
             ninja-build python3-venv python3-pil libglib2.0-dev libpixman-1-dev zlib1g-dev
             libudev-dev libdrm-dev libgbm-dev libwayland-dev libxkbcommon-dev
-            libfontconfig1-dev
+            libfontconfig1-dev cryptsetup-bin
           )
           if [[ "$(uname -m)" != "aarch64" ]]; then
             pkgs+=(qemu-user-static binfmt-support arch-test gcc-aarch64-linux-gnu g++-aarch64-linux-gnu binutils-aarch64-linux-gnu)
