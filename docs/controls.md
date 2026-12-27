@@ -24,6 +24,8 @@
 
 **Held keys.** In menus, text fields, and the terminal, software repeat starts after half a second and stops 10 seconds after the initial press. Release and press the key again to continue. This limit also applies to the Web KVM `Screen` page. External keyboards that generate their own repeats can behave differently.
 
+**Network addresses.** The home screen shows the addresses of each network interface. If they do not all fit, a scrollbar shows next to them. Press `Up` or `Down` to scroll.
+
 If the panel asks for your login password, press `Enter` to approve or `Esc` to cancel. Tap `Alt` to show or hide the password, or hold it to peek. For remote approval, use [Web KVM over HTTPS](web-kvm.md#https-and-sudo).
 
 ## Built-In Menus, Terminals & App Stores

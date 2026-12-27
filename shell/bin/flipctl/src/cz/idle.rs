@@ -54,6 +54,52 @@ pub fn terminal(exists: impl Fn(&str) -> bool) -> &'static str {
 mod tests {
     use super::*;
 
+    #[cfg(feature = "slint")]
+    #[test]
+    fn the_address_list_has_a_scrollbar_only_when_it_is_too_long() {
+        use flipper_ui::slint_render::{render_frame, FlipperSlintPlatform};
+        use flipper_ui::status::{idle_lines, idle_scroll_max, Idle, Link};
+        use flipper_ui::theme::metric::{BUTTON_H, SCROLLBAR_W, SCROLLBAR_X};
+        use slint::ComponentHandle;
+
+        let window = FlipperSlintPlatform::install();
+        let screen = crate::menus::build();
+        screen.show().unwrap();
+        let links = |count: usize| -> Vec<Link> {
+            (0..count)
+                .map(|i| Link {
+                    name: format!("LAN{i}"),
+                    v4: vec![format!("10.0.{i}.1")],
+                    v6: vec!["2001:db8:1234:5678:9abc:def0:1234:5678".into(), "fe80::1".into()],
+                })
+                .collect()
+        };
+        // The first and last row of the thumb, the only part as wide as the scrollbar.
+        let thumb = |count: usize, scroll: usize| {
+            crate::apply_idle(&screen, &Idle { links: links(count), ..Default::default() }, scroll);
+            window.request_redraw();
+            let frame = render_frame(&window).unwrap();
+            let width = usize::from(flipper_ui::PANEL_W);
+            let left = SCROLLBAR_X as usize - 1;
+            let bottom = usize::from(flipper_ui::PANEL_H) - BUTTON_H as usize;
+            let top = bottom - screen.get_links_h() as usize;
+            let mut rows = (top..bottom).filter(|y| {
+                let row = &frame[y * width..][..width];
+                row[left..left + SCROLLBAR_W as usize].iter().all(|p| *p != row[0])
+            });
+            let first = rows.next()?;
+            Some((first - top, rows.next_back().unwrap_or(first) - top))
+        };
+        assert_eq!(thumb(2, 0), None, "six lines fit");
+        let start = thumb(4, 0).expect("twelve lines do not fit");
+        let last = idle_scroll_max(&idle_lines(&links(4)), screen.get_links_h() as i32);
+        let middle = thumb(4, last / 2).unwrap();
+        let end = thumb(4, last).unwrap();
+        assert!(start.0 < middle.0 && middle.0 < end.0, "{start:?} {middle:?} {end:?}");
+        assert_eq!((start.0, end.1), (1, 86), "from one end of the track to the other");
+        assert_eq!(thumb(4, last + 9), Some(end));
+    }
+
     #[test]
     fn each_key_does_what_its_label_says() {
         let by_label = |want: &str| {

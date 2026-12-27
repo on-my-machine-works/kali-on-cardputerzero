@@ -6,7 +6,7 @@
 // mid-grey for text rather than for a divider.
 import { FlipperTheme } from "@theme";
 import { StatusBar, PanelStatus } from "statusbar.slint";
-import { SoftBar, SelectorFrame } from "frame.slint";
+import { Scrollbar, SoftBar, SelectorFrame } from "frame.slint";
 
 // One line of the address list. An interface's first line carries its name, the
 // lines under it one more address each. `y` comes from Rust, from the top of the
@@ -232,6 +232,8 @@ export component IdleBody inherits Rectangle {
     // The room between the last rule and the soft buttons, from the geometry rather
     // than from a count kept in step by hand. Rust scrolls against it.
     out property <length> links_h: root.height - FlipperTheme.button_h - root.links_foot - root.links_y;
+    property <length> links_total: root.links.length == 0 ? 0px
+        : root.links[root.links.length - 1].y + FlipperTheme.idle_line_h;
 
     StatusBar {
         x: 0; y: 0;
@@ -386,6 +388,15 @@ export component IdleBody inherits Rectangle {
                 value: line.value;
                 gap: 3px;
             }
+        }
+        if root.links_total > root.links_h: Scrollbar {
+            x: FlipperTheme.scrollbar_x - 1px;
+            y: root.links_y;
+            height: root.links_h - 4px;
+            total: root.links_total / 1px;
+            visible_extent: root.links_h / 1px;
+            // The last step can go past the end, to begin with a whole line.
+            offset: Math.min(root.link_offset, root.links_total - root.links_h) / 1px;
         }
     }
 
