@@ -24,6 +24,8 @@ struct Shared<T> {
     /// Set on drop. The thread waits on `wake` rather than sleeping, so a dropped
     /// watch stops within microseconds instead of at the end of its interval.
     stop: Mutex<bool>,
+    /// A refresh asked for while a read is running, which can miss what changed.
+    again: AtomicBool,
     wake: Condvar,
 }
 
@@ -43,12 +45,14 @@ impl<T: Clone + PartialEq + Send + 'static> Watch<T> {
             value: Mutex::new(initial),
             dirty: AtomicBool::new(false),
             stop: Mutex::new(false),
+            again: AtomicBool::new(false),
             wake: Condvar::new(),
         });
         let s = Arc::clone(&shared);
         thread::Builder::new()
             .name(name.into())
             .spawn(move || loop {
+                s.again.store(false, Ordering::Relaxed);
                 let fresh = fetch();
                 {
                     let mut cur = s.value.lock().unwrap();
@@ -58,10 +62,8 @@ impl<T: Clone + PartialEq + Send + 'static> Watch<T> {
                     }
                 }
                 let stop = s.stop.lock().unwrap();
-                if *stop {
-                    return;
-                }
-                let (stop, _) = s.wake.wait_timeout(stop, interval).unwrap();
+                let idle = |stop: &mut bool| !*stop && !s.again.load(Ordering::Relaxed);
+                let (stop, _) = s.wake.wait_timeout_while(stop, interval, idle).unwrap();
                 if *stop {
                     return;
                 }
@@ -91,6 +93,8 @@ impl<T: Clone + PartialEq + Send + 'static> Watch<T> {
 
     /// Poll again now instead of at the end of the current interval.
     pub fn refresh_now(&self) {
+        let _stop = self.shared.stop.lock().unwrap();
+        self.shared.again.store(true, Ordering::Relaxed);
         self.shared.wake.notify_all();
     }
 }
@@ -204,6 +208,28 @@ mod tests {
             thread::yield_now();
         }
         assert!(seen.try_recv().is_err());
+    }
+
+    #[test]
+    fn a_refresh_during_a_read_causes_another_read() {
+        let (started, seen) = mpsc::channel();
+        let (go, wait) = mpsc::channel();
+        let watch = Watch::spawn("test-watch", LONG * 10, 0, move || {
+            started.send(()).unwrap();
+            wait.recv().unwrap_or(0)
+        });
+        for value in 1..=3 {
+            seen.recv_timeout(LONG).unwrap();
+            watch.refresh_now();
+            go.send(value).unwrap();
+        }
+        seen.recv_timeout(LONG).unwrap();
+        assert_eq!(watch.get(), 3);
+        go.send(4).unwrap();
+        assert!(seen.recv_timeout(Duration::from_millis(50)).is_err(), "nobody asked again");
+        watch.refresh_now();
+        seen.recv_timeout(LONG).unwrap();
+        assert_eq!(watch.get(), 4);
     }
 
     #[test]

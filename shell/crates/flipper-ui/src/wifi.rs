@@ -624,7 +624,15 @@ pub fn disconnect(name: &str) -> Result<(), String> {
 
 /// Delete the profile.
 pub fn forget(name: &str) -> Result<(), String> {
-    run(&["nmcli", "connection", "delete", name])
+    gone(run(&["nmcli", "connection", "delete", name]))
+}
+
+/// A failed join deletes its own profile, which can still be in the list for a moment.
+fn gone(deleted: Result<(), String>) -> Result<(), String> {
+    match deleted {
+        Err(error) if error.contains("unknown connection") => Ok(()),
+        other => other,
+    }
 }
 
 /// Only write the selected setting. In particular, changing power policy must
@@ -1890,6 +1898,16 @@ mod tests {
         assert!(is_internal("wifi-router-5g"));
         assert!(is_internal("flipper-gadget"));
         assert!(!is_internal("Home WiFi"));
+    }
+
+    #[test]
+    fn forgetting_a_network_that_is_already_gone_is_no_error() {
+        let missing =
+            "Error: unknown connection 'a'.\nError: cannot delete unknown connection(s): 'a'.";
+        assert_eq!(gone(Err(missing.into())), Ok(()));
+        assert_eq!(gone(Ok(())), Ok(()));
+        let refused = "Error: Connection deletion failed: Insufficient privileges";
+        assert_eq!(gone(Err(refused.into())), Err(refused.to_string()));
     }
 
     #[test]

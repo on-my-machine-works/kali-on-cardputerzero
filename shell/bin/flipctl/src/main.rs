@@ -2426,6 +2426,10 @@ mod wifi {
         STEALTH_TAB, VISIBLE_TAB,
     };
     use flipper_ui::wifi::{DetailRow, Details, NetRow, Row, Saved};
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    /// Not part of the page, because a join can end after its page was closed.
+    static SAVED_CHANGED: AtomicBool = AtomicBool::new(false);
 
     /// The page's pollers, running only while the page is open.
     ///
@@ -2447,6 +2451,9 @@ mod wifi {
         /// Whether either poller has something new. Both are asked, so neither
         /// keeps a change back until the other moves.
         pub fn take_dirty(&self) -> bool {
+            if SAVED_CHANGED.swap(false, Ordering::Relaxed) {
+                self.saved.refresh_now();
+            }
             let scan = self.scan.take_dirty();
             let saved = self.saved.take_dirty();
             scan || saved
@@ -2890,10 +2897,31 @@ mod wifi {
         std::thread::Builder::new()
             .name("wifi-op".into())
             .spawn(move || {
-                let _ = tx.send(work());
+                let result = work();
+                SAVED_CHANGED.store(true, Ordering::Relaxed);
+                let _ = tx.send(result);
             })
             .ok();
         rx
+    }
+
+    #[test]
+    fn a_failed_join_refreshes_the_saved_networks_after_the_page_closed() {
+        let (started, running) = std::sync::mpsc::channel();
+        let (go, wait) = std::sync::mpsc::channel::<()>();
+        drop(spawn_op(move || {
+            started.send(()).unwrap();
+            wait.recv().unwrap();
+            Err("No network".into())
+        }));
+        running.recv().unwrap();
+        assert!(!SAVED_CHANGED.load(Ordering::Relaxed), "the join is still running");
+        go.send(()).unwrap();
+        let limit = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while !SAVED_CHANGED.load(Ordering::Relaxed) {
+            assert!(std::time::Instant::now() < limit);
+            std::thread::yield_now();
+        }
     }
 
     /// The page's rows, as Slint's own struct.
