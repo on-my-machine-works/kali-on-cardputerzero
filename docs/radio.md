@@ -95,26 +95,29 @@ Terminal tools that use [`libnfc`](https://github.com/nfc-tools/libnfc), such as
 To run one command, put `cz-nfc-cli` before it:
 
 ```bash
-cz-nfc-cli nfc-scan-device -v            # Show the reader
-cz-nfc-cli nfc-list                      # Find a tag
-cz-nfc-cli nfc-mfultralight r tag.mfd    # Save an Ultralight or NTAG tag
-cz-nfc-cli mifare-desfire-info           # From NFC Freefare Tools
+cz-nfc-cli nfc-scan-device -v                  # Show the reader
+cz-nfc-cli nfc-list                            # Find a tag
+cz-nfc-cli nfc-mfultralight r tag.mfd          # Save an Ultralight or NTAG tag
+cz-nfc-cli nfc-mfclassic r a u dump.mfd keys.mfd # Read a MIFARE Classic tag with known keys
+cz-nfc-cli nfc-emulate-forum-tag4 in.ndef      # Emulate an NFC Forum Type 4 tag
+cz-nfc-cli mifare-desfire-info                 # From NFC Freefare Tools
 ```
 
-`mifare-desfire-info` and the other `libfreefare` commands come with `NFC Freefare Tools` in [`Extra Packages`](controls.md#text-editor-and-extra-packages).
+`mifare-desfire-info`, `mifare-ultralight-info`, `mifare-classic-format`, and the other `libfreefare` commands come with `NFC Freefare Tools` in [`Extra Packages`](controls.md#text-editor-and-extra-packages). Python scripts that use `nfcpy` or `pynfc` can open `/run/cz-nfc/pn532` while the bridge runs.
 
 To run more than one command, keep the bridge open, and start the tools without `cz-nfc-cli`:
 
-- **On the screen**: open `NFC`, and press `5` (`Bridge`). The page shows the field, the last tag, and the number of frames. Press `Tab`, select `Terminal`, and run the tools there, or use SSH. If `Terminal` is not open yet, press `Tab`, then `Esc` until the home screen comes up, then `6` (`Term`). The bridge also works while another app is in front and while the LCD is off. It has the Cap until you go back to `NFC` and press `4` (`Back`) or `8` (`Stop`). Until then, other Cap apps say that `cz-nfc` uses the Cap. The bridge stops by itself in Passive mode, or when the NFC chip no longer answers.
+- **On the screen**: open `NFC`, and press `5` (`Bridge`). The page shows the field, the last tag, and the number of frames. Press `Tab`, select `Terminal`, and run the tools there, or use SSH. If `Terminal` is not open yet, press `Tab`, then `Esc` until the home screen comes up, then `6` (`Term`). The bridge also works while another app is in front and while the LCD is off. It has the Cap until you go back to `NFC` and press `4` (`Back`) or `8` (`Stop`). Until then, other Cap apps say that `cz-nfc` uses the Cap. The bridge stops by itself in `Passive` mode, or when the NFC chip no longer answers.
 - **In a terminal**: run `cz-cap nfc-bridge`. It ends with `Ctrl+C`, or after 5 minutes without a command. `--idle-timeout` changes this time in seconds, and `0` turns it off.
 
 | Function | With the bridge |
 | :--- | :--- |
-| Find a tag | NFC-A, NFC-B, and NFC-F (FeliCa) |
-| Read and write | NFC Forum Type 2 (MIFARE Ultralight and NTAG), and Type 4 over ISO-DEP (such as MIFARE DESFire with `libfreefare`) |
-| Not supported | MIFARE Classic data (`nfc-mfclassic`, `mfoc`, `mfcuk`), card emulation, and ISO 15693 (NFC-V) |
+| Find and inspect | NFC-A, NFC-B, and NFC-F (FeliCa) with `nfc-scan-device`, `nfc-list`, `nfc-poll`, and `nfc-anticol` |
+| Read and write | NFC Forum Type 2 (`nfc-mfultralight`, `mifare-ultralight-*`), Type 3 (`nfc-read-forum-tag3`), Type 4 over ISO-DEP (`mifare-desfire-*`), MIFARE Classic with known keys (`nfc-mfclassic`, `mifare-classic-*`), and Gen1a magic UID cards (`nfc-mfsetuid`, `nfc-mfultralight`) |
+| Emulate | NFC Forum Type 4 over ISO-DEP (`nfc-emulate-forum-tag4`) |
+| Hardware limits | `mfoc` and `mfcuk` (need sub-10 microsecond PRNG timing), `nfc-anticol -t` (needs a PN532 cycle counter), non-ISO-DEP card emulation such as `nfc-emulate-forum-tag2`, and ISO 15693 (NFC-V) |
 
-To emulate a tag or to read an ISO 15693 tag, use the `NFC` app itself. Only one program can use the Cap at a time. In `Passive`, the bridge does not start, and a bridge that runs turns its field off.
+For UID emulation of saved Layer-3 tags, open `NFC` and select `Quick Emulate`. To read an ISO 15693 tag, use `Read Tag` in `NFC`. Unsupported `libnfc` target modes return an I/O error right away and do not hang. Only one program can use the Cap at a time. If `Passive` is on, the bridge does not start, and a running bridge stops its radio field and card emulation at once.
 
 ## Sub-GHz Scout
 

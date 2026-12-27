@@ -2380,6 +2380,98 @@ impl MockTargetChannel {
         self.state.lock().map(|s| s.listening).unwrap_or(false)
     }
 
+    /// Drives a complete NFC Forum Type 4 Tag reader tap against this virtual target channel,
+    /// reading the emulated NDEF message via ISO 14443-4A T=CL and ending with `S(DESELECT)`.
+    pub fn drive_forum_tag4_reader(&self, stop: &AtomicBool) -> Result<Vec<u8>, String> {
+        use crate::st25::isodep_exchange;
+
+        let t0 = Instant::now();
+        while !self.is_listening() {
+            if stop.load(Ordering::Acquire) || t0.elapsed() > Duration::from_secs(3) {
+                return Err("timed out waiting for target_start_a".into());
+            }
+            std::thread::sleep(Duration::from_millis(2));
+        }
+
+        self.push_event(TargetEvent::Activated);
+        self.push_event(TargetEvent::RxFrame(vec![0xE0, 0x81]));
+        let ats = self
+            .wait_tx(Duration::from_secs(1))
+            .ok_or_else(|| "no ATS reply from target".to_string())?;
+        let (fsc, fwt_us) = parse_ats_params(&ats);
+        let mut iso = IsoDepState {
+            block_num: 0,
+            fsc,
+            fwt_us: fwt_us.max(250_000),
+            cid: 1,
+        };
+
+        let mut apdu = |cmd: &[u8]| -> Result<Vec<u8>, String> {
+            isodep_exchange(&mut iso, cmd, |frame, timeout_us| {
+                self.push_event(TargetEvent::RxFrame(frame.to_vec()));
+                self.wait_tx(Duration::from_micros(timeout_us).max(Duration::from_millis(500)))
+                    .ok_or(Pn532Status::Timeout)
+            })
+            .map_err(|e| format!("ISO-DEP exchange failed: {e:?}"))
+        };
+
+        let sel_aid = apdu(&[
+            0x00, 0xA4, 0x04, 0x00, 0x07, 0xD2, 0x76, 0x00, 0x00, 0x85, 0x01, 0x01, 0x00,
+        ])?;
+        if sel_aid.as_slice() != [0x90, 0x00] {
+            let sel_v1 = apdu(&[
+                0x00, 0xA4, 0x04, 0x00, 0x07, 0xD2, 0x76, 0x00, 0x00, 0x85, 0x01, 0x00,
+            ])?;
+            if sel_v1.as_slice() != [0x90, 0x00] {
+                return Err(format!("NDEF AID select rejected: {sel_aid:02X?}"));
+            }
+        }
+
+        let sel_cc = apdu(&[0x00, 0xA4, 0x00, 0x0C, 0x02, 0xE1, 0x03])?;
+        if sel_cc.as_slice() != [0x90, 0x00] {
+            let sel_cc_v1 = apdu(&[0x00, 0xA4, 0x00, 0x00, 0x02, 0xE1, 0x03])?;
+            if sel_cc_v1.as_slice() != [0x90, 0x00] {
+                return Err(format!("CC select rejected: {sel_cc:02X?}"));
+            }
+        }
+        let cc = apdu(&[0x00, 0xB0, 0x00, 0x00, 0x0F])?;
+        if cc.len() < 17 || cc[cc.len() - 2..] != [0x90, 0x00] {
+            return Err(format!("unexpected CC read: {cc:02X?}"));
+        }
+        let ndef_fid = [cc[9], cc[10]];
+
+        let sel_ndef = apdu(&[0x00, 0xA4, 0x00, 0x0C, 0x02, ndef_fid[0], ndef_fid[1]])?;
+        if sel_ndef.as_slice() != [0x90, 0x00] {
+            let sel_ndef_v1 = apdu(&[0x00, 0xA4, 0x00, 0x00, 0x02, ndef_fid[0], ndef_fid[1]])?;
+            if sel_ndef_v1.as_slice() != [0x90, 0x00] {
+                return Err(format!("NDEF file select rejected: {sel_ndef:02X?}"));
+            }
+        }
+
+        let len_res = apdu(&[0x00, 0xB0, 0x00, 0x00, 0x02])?;
+        if len_res.len() < 4 || len_res[2..4] != [0x90, 0x00] {
+            return Err(format!("NDEF length read failed: {len_res:02X?}"));
+        }
+        let nlen = usize::from(u16::from_be_bytes([len_res[0], len_res[1]]));
+        let mut ndef_data = Vec::with_capacity(nlen);
+        let mut off = 2usize;
+        while ndef_data.len() < nlen {
+            let ask = (nlen - ndef_data.len()).min(56) as u8;
+            let [hi, lo] = (off as u16).to_be_bytes();
+            let chunk = apdu(&[0x00, 0xB0, hi, lo, ask])?;
+            if chunk.len() < 2 || chunk[chunk.len() - 2..] != [0x90, 0x00] {
+                return Err(format!("NDEF body read failed: {chunk:02X?}"));
+            }
+            ndef_data.extend_from_slice(&chunk[..chunk.len() - 2]);
+            off += usize::from(ask);
+        }
+
+        // Send S(DESELECT) with CID=1 to conclude the Type 4 session cleanly.
+        self.push_event(TargetEvent::RxFrame(vec![0xCA, 0x01]));
+        let _ = self.wait_tx(Duration::from_millis(500));
+        Ok(ndef_data)
+    }
+
     fn irq_fd(&self) -> Option<RawFd> {
         self.irq_pipe.as_ref().map(|p| p.0.as_raw_fd())
     }
@@ -2461,6 +2553,20 @@ impl Default for MockNfcBackend {
 }
 
 impl MockNfcBackend {
+    pub fn classic_1k() -> Self {
+        let uid = vec![0xC2, 0xA8, 0x2D, 0xF4];
+        let vcard = VirtualMfcCard::new_1k(&uid);
+        Self {
+            nfc_a: Some(SelectedNfcA {
+                atqa: [0x04, 0x00],
+                sak: 0x08,
+                uid,
+            }),
+            mfc: Some(vcard),
+            ..Default::default()
+        }
+    }
+
     fn cl_slice_for_uid(uid: &[u8], sel: u8) -> Option<[u8; 4]> {
         match (sel, uid.len()) {
             (0x93, 4) => Some([uid[0], uid[1], uid[2], uid[3]]),
@@ -2824,6 +2930,14 @@ impl NfcBackend for MockNfcBackend {
                     self.pages[p].copy_from_slice(&cmd_body[p * 4..(p + 1) * 4]);
                 }
             }
+            if let Some(mfc) = &mut self.mfc {
+                mfc.blocks[0].copy_from_slice(cmd_body);
+            }
+            if let Some(a) = &mut self.nfc_a {
+                if a.uid.len() == 4 {
+                    a.uid.copy_from_slice(&cmd_body[..4]);
+                }
+            }
             return Ok(finish(vec![0x0A], 4, false));
         }
 
@@ -3156,6 +3270,17 @@ pub struct Pn532Pty {
 
 impl Pn532Pty {
     pub fn bind(link_path: &Path) -> io::Result<Self> {
+        match fs::symlink_metadata(link_path) {
+            Ok(meta) if !meta.file_type().is_symlink() => {
+                return Err(io::Error::new(
+                    io::ErrorKind::AlreadyExists,
+                    format!("refusing to overwrite non-symlink {}", link_path.display()),
+                ));
+            }
+            Ok(_) => {}
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+            Err(e) => return Err(e),
+        }
         if let Some(parent) = link_path.parent() {
             if !parent.as_os_str().is_empty() {
                 fs::create_dir_all(parent)?;

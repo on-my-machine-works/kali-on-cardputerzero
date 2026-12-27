@@ -1,4 +1,6 @@
 use std::env;
+use std::fs;
+use std::os::unix::fs::MetadataExt;
 use std::os::unix::process::ExitStatusExt;
 use std::path::{Path, PathBuf};
 use std::process::{self, Command};
@@ -7,8 +9,8 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use cz_cap::pn532::{
-    default_pty_path, BridgeTelemetry, MockNfcBackend, Pn532Engine, Pn532Pty, SignalPipe,
-    DEFAULT_PTY_PATH,
+    default_pty_path, BridgeTelemetry, MockNfcBackend, MockTargetChannel, Pn532Engine, Pn532Pty,
+    SignalPipe, DEFAULT_PTY_PATH,
 };
 use cz_cap::st25::{open_st25_session, NfcBackend};
 use cz_cap::{
@@ -72,27 +74,130 @@ fn usage() {
     );
 }
 
-fn nfc_mock_env() -> bool {
-    matches!(mock_from_env(), Some(MockCap::Cc1101Nfc))
-        || env::var("CZ_MOCK_HW").is_ok_and(|v| {
-            matches!(
-                v.trim().to_ascii_lowercase().as_str(),
-                "1" | "true" | "yes" | "on"
-            )
-        })
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+enum NfcMockProfile {
+    Ntag,
+    Classic1K,
+    Tag4Reader,
+}
+
+fn parse_nfc_mock_profile(val: &str) -> Option<NfcMockProfile> {
+    match val.trim().to_ascii_lowercase().as_str() {
+        "ntag" | "ntag215" => Some(NfcMockProfile::Ntag),
+        "classic" | "classic1k" => Some(NfcMockProfile::Classic1K),
+        "tag4-reader" | "tag4" => Some(NfcMockProfile::Tag4Reader),
+        _ => None,
+    }
+}
+
+fn validate_mock_pty_path(sub: &str, explicit_pty: Option<&Path>) -> Result<PathBuf, i32> {
+    // SAFETY: `geteuid` and `getuid` take no arguments and cannot fail.
+    let euid = unsafe { libc::geteuid() };
+    if euid == 0 || unsafe { libc::getuid() } == 0 {
+        eprintln!("cz-cap {sub}: --mock does not access hardware and refuses to run as root");
+        return Err(2);
+    }
+    let Some(raw_pty) = explicit_pty.filter(|p| !p.as_os_str().is_empty()) else {
+        eprintln!("cz-cap {sub}: --mock requires an explicit --pty <path> outside /run/cz-nfc");
+        return Err(2);
+    };
+    let Some(file_name) = raw_pty.file_name() else {
+        eprintln!("cz-cap {sub}: invalid --pty path '{}'", raw_pty.display());
+        return Err(2);
+    };
+    let raw_parent = match raw_pty.parent() {
+        Some(p) if !p.as_os_str().is_empty() => p,
+        _ => Path::new("."),
+    };
+    let canon_parent = match fs::canonicalize(raw_parent) {
+        Ok(p) => p,
+        Err(e) => {
+            eprintln!(
+                "cz-cap {sub}: --mock --pty parent '{}' must already exist: {e}",
+                raw_parent.display()
+            );
+            return Err(2);
+        }
+    };
+    if canon_parent.starts_with("/run/cz-nfc") {
+        eprintln!(
+            "cz-cap {sub}: --mock refuses production directory {}",
+            canon_parent.display()
+        );
+        return Err(2);
+    }
+    let pmeta = match fs::metadata(&canon_parent) {
+        Ok(m) => m,
+        Err(e) => {
+            eprintln!(
+                "cz-cap {sub}: cannot stat '{}': {e}",
+                canon_parent.display()
+            );
+            return Err(2);
+        }
+    };
+    let sticky_world_tmp = (pmeta.mode() & 0o1777) == 0o1777;
+    if !pmeta.is_dir() || (pmeta.uid() != euid && !sticky_world_tmp) {
+        eprintln!(
+            "cz-cap {sub}: --mock --pty directory '{}' must be owned by current user",
+            canon_parent.display()
+        );
+        return Err(2);
+    }
+    let target = canon_parent.join(file_name);
+    match fs::symlink_metadata(&target) {
+        Ok(tmeta) => {
+            if !tmeta.file_type().is_symlink() || tmeta.uid() != euid {
+                eprintln!(
+                    "cz-cap {sub}: --mock refuses existing non-symlink or foreign path '{}'",
+                    target.display()
+                );
+                return Err(2);
+            }
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(e) => {
+            eprintln!("cz-cap {sub}: cannot inspect '{}': {e}", target.display());
+            return Err(2);
+        }
+    }
+    Ok(target)
+}
+
+fn build_mock_backend(profile: NfcMockProfile) -> (MockNfcBackend, Option<MockTargetChannel>) {
+    match profile {
+        NfcMockProfile::Ntag => (MockNfcBackend::default(), None),
+        NfcMockProfile::Classic1K => (MockNfcBackend::classic_1k(), None),
+        NfcMockProfile::Tag4Reader => {
+            let chan = MockTargetChannel::new(true);
+            let backend = MockNfcBackend {
+                target: chan.clone(),
+                ..Default::default()
+            };
+            (backend, Some(chan))
+        }
+    }
 }
 
 fn run_nfc_bridge(raw_args: &[String]) -> i32 {
     let mut idle_secs: u64 = 300;
-    let mut pty_path: PathBuf = default_pty_path();
-    let mut mock = nfc_mock_env();
+    let mut explicit_pty: Option<PathBuf> = None;
+    let mut mock: Option<NfcMockProfile> = None;
     let mut it = raw_args.iter();
     while let Some(arg) = it.next() {
         if arg == "-h" || arg == "--help" {
             eprintln!("Usage: cz-cap nfc-bridge [--idle-timeout SECS] [--pty PATH] [--mock]");
             return 0;
-        } else if arg == "--mock" || arg.starts_with("--mock=") {
-            mock = true;
+        } else if arg == "--mock" {
+            mock = Some(NfcMockProfile::Ntag);
+        } else if let Some(val) = arg.strip_prefix("--mock=") {
+            let Some(p) = parse_nfc_mock_profile(val) else {
+                eprintln!(
+                    "cz-cap nfc-bridge: unknown mock profile '{val}' (expected ntag, classic, or tag4-reader)"
+                );
+                return 2;
+            };
+            mock = Some(p);
         } else if arg == "--idle-timeout" {
             let Some(val) = it.next() else {
                 eprintln!("cz-cap nfc-bridge: --idle-timeout requires seconds");
@@ -114,16 +219,25 @@ fn run_nfc_bridge(raw_args: &[String]) -> i32 {
                 eprintln!("cz-cap nfc-bridge: --pty requires a path");
                 return 2;
             };
-            pty_path = PathBuf::from(val);
+            explicit_pty = Some(PathBuf::from(val));
         } else if let Some(val) = arg.strip_prefix("--pty=") {
-            pty_path = PathBuf::from(val);
+            explicit_pty = Some(PathBuf::from(val));
         } else {
             eprintln!("cz-cap nfc-bridge: unknown argument '{arg}'");
             return 2;
         }
     }
 
-    if !mock && passive_enabled() {
+    let pty_path = if mock.is_some() {
+        match validate_mock_pty_path("nfc-bridge", explicit_pty.as_deref()) {
+            Ok(p) => p,
+            Err(code) => return code,
+        }
+    } else {
+        explicit_pty.unwrap_or_else(default_pty_path)
+    };
+
+    if mock.is_none() && passive_enabled() {
         eprintln!("cz-cap nfc-bridge: TX blocked: Passive is on");
         return 1;
     }
@@ -139,7 +253,7 @@ fn run_nfc_bridge(raw_args: &[String]) -> i32 {
     let stop = AtomicBool::new(false);
     let telem = BridgeTelemetry::new(&pty_path);
 
-    if mock {
+    if let Some(profile) = mock {
         let mut pty = match Pn532Pty::bind(&pty_path) {
             Ok(p) => p,
             Err(e) => {
@@ -154,14 +268,24 @@ fn run_nfc_bridge(raw_args: &[String]) -> i32 {
             "cz-cap: PN532 mock bridge ready at {} (Ctrl-C to stop)",
             pty.link_path().display()
         );
-        let mut engine = Pn532Engine::new(MockNfcBackend::default());
-        let res = pty.serve_loop(
-            &mut engine,
-            &telem,
-            &stop,
-            Some(sig_pipe.read_fd()),
-            idle_opt,
-        );
+        let (backend, reader_chan) = build_mock_backend(profile);
+        let mut engine = Pn532Engine::new(backend);
+        let res = thread::scope(|s| {
+            if let Some(chan) = reader_chan {
+                let stop_ref = &stop;
+                s.spawn(move || {
+                    let _ = chan.drive_forum_tag4_reader(stop_ref);
+                });
+            }
+            pty.serve_loop(
+                &mut engine,
+                &telem,
+                &stop,
+                Some(sig_pipe.read_fd()),
+                idle_opt,
+            )
+        });
+        stop.store(true, Ordering::Release);
         drop(pty);
         if let Err(e) = res {
             eprintln!("cz-cap nfc-bridge: {e}");
@@ -293,8 +417,8 @@ fn run_exec_with_backend<B: NfcBackend>(
 }
 
 fn run_nfc_exec(raw_args: &[String]) -> i32 {
-    let mut pty_path: PathBuf = default_pty_path();
-    let mut mock = nfc_mock_env();
+    let mut explicit_pty: Option<PathBuf> = None;
+    let mut mock: Option<NfcMockProfile> = None;
     let mut cmd_args = Vec::<String>::new();
     let mut idx = 0usize;
     while idx < raw_args.len() {
@@ -308,18 +432,27 @@ fn run_nfc_exec(raw_args: &[String]) -> i32 {
         } else if arg == "-h" || arg == "--help" {
             eprintln!("Usage: cz-cap nfc-exec [--pty PATH] [--mock] [--] <cmd> [args...]");
             return 0;
-        } else if arg == "--mock" || arg.starts_with("--mock=") {
-            mock = true;
+        } else if arg == "--mock" {
+            mock = Some(NfcMockProfile::Ntag);
+            idx += 1;
+        } else if let Some(val) = arg.strip_prefix("--mock=") {
+            let Some(p) = parse_nfc_mock_profile(val) else {
+                eprintln!(
+                    "cz-cap nfc-exec: unknown mock profile '{val}' (expected ntag, classic, or tag4-reader)"
+                );
+                return 2;
+            };
+            mock = Some(p);
             idx += 1;
         } else if arg == "--pty" {
             let Some(val) = raw_args.get(idx + 1) else {
                 eprintln!("cz-cap nfc-exec: --pty requires a path");
                 return 2;
             };
-            pty_path = PathBuf::from(val);
+            explicit_pty = Some(PathBuf::from(val));
             idx += 2;
         } else if let Some(val) = arg.strip_prefix("--pty=") {
-            pty_path = PathBuf::from(val);
+            explicit_pty = Some(PathBuf::from(val));
             idx += 1;
         } else {
             eprintln!("cz-cap nfc-exec: unknown flag '{arg}'");
@@ -331,7 +464,15 @@ fn run_nfc_exec(raw_args: &[String]) -> i32 {
         eprintln!("Usage: cz-cap nfc-exec [--pty PATH] [--mock] [--] <cmd> [args...]");
         return 2;
     }
-    if !mock && passive_enabled() {
+    let pty_path = if mock.is_some() {
+        match validate_mock_pty_path("nfc-exec", explicit_pty.as_deref()) {
+            Ok(p) => p,
+            Err(code) => return code,
+        }
+    } else {
+        explicit_pty.unwrap_or_else(default_pty_path)
+    };
+    if mock.is_none() && passive_enabled() {
         eprintln!("cz-cap nfc-exec: TX blocked: Passive is on");
         return 1;
     }
@@ -344,7 +485,7 @@ fn run_nfc_exec(raw_args: &[String]) -> i32 {
         }
     };
 
-    if mock {
+    if let Some(profile) = mock {
         let mut pty = match Pn532Pty::bind(&pty_path) {
             Ok(p) => p,
             Err(e) => {
@@ -355,8 +496,20 @@ fn run_nfc_exec(raw_args: &[String]) -> i32 {
                 return 1;
             }
         };
-        let mut engine = Pn532Engine::new(MockNfcBackend::default());
-        let res = run_exec_with_backend(&mut pty, &mut engine, &sig_pipe, &pty_path, &cmd_args);
+        let (backend, reader_chan) = build_mock_backend(profile);
+        let mut engine = Pn532Engine::new(backend);
+        let reader_stop = AtomicBool::new(false);
+        let res = thread::scope(|s| {
+            if let Some(chan) = reader_chan {
+                let stop_ref = &reader_stop;
+                s.spawn(move || {
+                    let _ = chan.drive_forum_tag4_reader(stop_ref);
+                });
+            }
+            let out = run_exec_with_backend(&mut pty, &mut engine, &sig_pipe, &pty_path, &cmd_args);
+            reader_stop.store(true, Ordering::Release);
+            out
+        });
         drop(pty);
         return match res {
             Ok(code) => code,
