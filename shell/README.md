@@ -39,6 +39,6 @@ CARGO_PROFILE_TEST_DEBUG=0 cargo test --manifest-path shell/Cargo.toml --workspa
 
 ## Licensing
 
-- Source code in this workspace is licensed under the [MIT License](LICENSE) (adapted from [`flipctl`](https://github.com/flipperdevices/flipctl) by Flipper Devices; see root `../LICENSE`).
+- Source code in this workspace is licensed under the [MIT License](LICENSE) (adapted from [`flipctl`](https://github.com/flipperdevices/flipctl), Copyright 2026 Flipper Devices). Our own additions have the root [`LICENSE`](../LICENSE).
 - Distributed binaries statically link [Slint](https://github.com/slint-ui/slint) under the **GPL-3.0-only** arm of Slint's license (`LICENSES/GPL-3.0-only.txt`); third-party crate notices are recorded in `THIRD-PARTY-LICENSES.md`.
 - Pixel fonts under `third_party/flipctl-fonts/` carry their respective licenses (`MIT` for Busy9px, `CC-BY-SA-3.0` for HaxrCorp 4090, and `Unlicense` for Born2bSportyV2), documented in `REUSE.toml`.

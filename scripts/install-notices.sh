@@ -10,6 +10,7 @@ put() { install -m 644 "$ROOT/$1" "$DEST/$2"; }
 
 install -d -m 755 "$DEST"
 put LICENSE LICENSE
+put shell/LICENSE LICENSE-flipctl-MIT.txt
 put overlays/rootfs/usr/share/doc/czctl/copyright copyright
 put shell/THIRD-PARTY-LICENSES.md THIRD-PARTY-LICENSES.md
 put deck/THIRD-PARTY-LICENSES.md THIRD-PARTY-LICENSES-deck.md

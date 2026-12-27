@@ -309,6 +309,7 @@ for a in "${apps[@]}"; do
     write_icon_png "$a" "$appdir/icon.png"
 
     install -m 0644 "$HERE/../LICENSE" "$doc/LICENSE"
+    install -m 0644 "$shell/LICENSE" "$doc/LICENSE-flipctl-MIT.txt"
     install -m 0644 "$HERE/THIRD-PARTY-LICENSES.md" "$doc/THIRD-PARTY-LICENSES.md"
     install -m 0644 "$shell/crates/flipper-ui/assets/icons/NOTICE.md" "$doc/NOTICE-icons.md"
     install -m 0644 "$shell/LICENSES/CC-BY-SA-4.0.txt" "$doc/LICENSE-CC-BY-SA-4.0.txt"
@@ -321,6 +322,7 @@ $a ($name)
 Source: https://github.com/on-my-machine-works/kali-on-cardputerzero (deck/apps/$a)
 
 - Source code: MIT License (see LICENSE)
+- Parts from flipctl (https://github.com/flipperdevices/flipctl): MIT License, Copyright (c) 2026 Flipper Devices (see LICENSE-flipctl-MIT.txt)
 - Compiled binary: GPL-3.0-only, because it links Slint (see /usr/share/common-licenses/GPL-3)
 - AppImage type2-runtime: MIT License (https://github.com/AppImage/type2-runtime, which also has the source and build instructions). It contains:
   - libfuse: LGPL-2.1 (https://github.com/libfuse/libfuse; see /usr/share/common-licenses/LGPL-2.1)

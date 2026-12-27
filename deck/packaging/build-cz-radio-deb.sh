@@ -185,6 +185,7 @@ fi
 doc="$STAGE_DIR/usr/share/doc/cz-radio"
 shell="$DECK_DIR/../shell"
 install -m 0644 "$DECK_DIR/../LICENSE" "$doc/LICENSE"
+install -m 0644 "$shell/LICENSE" "$doc/LICENSE-flipctl-MIT.txt"
 install -m 0644 "$DECK_DIR/THIRD-PARTY-LICENSES.md" "$doc/THIRD-PARTY-LICENSES.md"
 install -m 0644 "$shell/crates/flipper-ui/assets/icons/NOTICE.md" "$doc/NOTICE-icons.md"
 install -m 0644 "$shell/LICENSES/CC-BY-SA-4.0.txt" "$doc/LICENSE-CC-BY-SA-4.0.txt"
@@ -197,6 +198,7 @@ cz-radio (Radio SDR)
 Source: https://github.com/on-my-machine-works/kali-on-cardputerzero (deck/apps/cz-radio)
 
 - Source code: MIT License (see LICENSE)
+- Parts from flipctl (https://github.com/flipperdevices/flipctl): MIT License, Copyright (c) 2026 Flipper Devices (see LICENSE-flipctl-MIT.txt)
 - Compiled binary: GPL-3.0-only, because it links Slint (see /usr/share/common-licenses/GPL-3)
 - Rust crates in the deck workspace (superset of cz-radio): see THIRD-PARTY-LICENSES.md
 - HaxrCorp 4090 font: CC-BY-SA-3.0 (sahwar and Flipper Devices; see LICENSE-HaxrCorp4090-CC-BY-SA-3.0.txt)
