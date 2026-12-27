@@ -22,8 +22,8 @@
 //     lines - so a row-indexed scroll cannot land on a whole row anyway.
 //
 // Layout arithmetic that depends on measuring a string is done on the Rust side,
-// as it is for the Ethernet dump: the modals size themselves around their content
-// and Slint cannot take a maximum across a model.
+// not here: the modals size themselves around their content and Slint cannot take a
+// maximum across a model.
 import { FlipperTheme } from "@theme";
 import { Modal, ModalChrome } from "modal.slint";
 import { SelectorFrame, Scrollbar, SoftBar } from "frame.slint";
@@ -496,7 +496,7 @@ component WifiDetailModal inherits Rectangle {
             }
         }
 
-        if root.rows.length > 0 && root.pressed != root.selected: RowSelector {
+        if root.rows[root.selected].selectable && root.pressed != root.selected: RowSelector {
             x: root.row_x;
             y: root.inner_top + root.rows[root.selected].y - root.offset - root.clip_y
                 - root.sel_pad;
@@ -514,6 +514,24 @@ component WifiDetailModal inherits Rectangle {
         total: root.bar_total;
         visible_extent: root.bar_visible;
         offset: root.bar_offset;
+    }
+}
+
+// A form keeps its selection and stays visible during confirmation.
+export component ProfileSettings inherits WifiDetailModal {
+    in property <bool> ip_editing;
+    in property <int> ip_remaining;
+    in property <bool> ip_keep;
+    in property <bool> typing;
+
+    if root.ip_editing && !root.typing && !root.busy && root.ip_remaining == 0: SoftBar {
+        buttons: ["Cancel", "", "", "", "Apply"];
+    }
+    if root.ip_remaining > 0: Modal {
+        lines: ["Keep these settings?", "Reverting in " + root.ip_remaining + " s"];
+        left_label: "Revert";
+        right_label: "Keep";
+        pressed_slot: root.ip_keep ? 4 : 0;
     }
 }
 
@@ -543,10 +561,6 @@ export component WifiBody inherits Rectangle {
     in property <string> qr_countdown;
     in property <[string]> qr_lines;
     in property <[WifiNetRow]> net_rows;
-    in property <[WifiDetailRow]> detail_rows;
-    in property <bool> ip_editing;
-    in property <int> ip_remaining;
-    in property <bool> ip_keep;
     in property <bool> typing;
     in property <int> modal_selected;
     in property <int> modal_pressed: -1;
@@ -710,37 +724,6 @@ export component WifiBody inherits Rectangle {
         bar_total: root.modal_bar_total;
         bar_visible: root.modal_bar_visible;
         bar_offset: root.modal_bar_offset;
-    }
-
-    if root.overlay == 2: WifiDetailModal {
-        rows: root.detail_rows;
-        selected: root.modal_selected;
-        pressed: root.modal_pressed;
-        tab: root.modal_tab;
-        frame_x: root.modal_x;
-        frame_w: root.modal_w;
-        frame_y: root.modal_y;
-        frame_h: root.modal_h;
-        inner_top: root.modal_inner_top;
-        inner_h: root.modal_inner_h;
-        offset: root.modal_offset;
-        busy: root.modal_busy;
-        spin_frame: root.modal_spin_frame;
-        toast: root.modal_toast;
-        bar_total: root.modal_bar_total;
-        bar_visible: root.modal_bar_visible;
-        bar_offset: root.modal_bar_offset;
-    }
-
-    // The IP form keeps its selection and stays visible during confirmation.
-    if root.ip_editing && !root.typing && !root.modal_busy && root.ip_remaining == 0: SoftBar {
-        buttons: ["Cancel", "", "", "", "Apply"];
-    }
-    if root.ip_remaining > 0: Modal {
-        lines: ["Keep these settings?", "Reverting in " + root.ip_remaining + " s"];
-        left_label: "Revert";
-        right_label: "Keep";
-        pressed_slot: root.ip_keep ? 4 : 0;
     }
 
     if root.overlay == 3: QrModal {

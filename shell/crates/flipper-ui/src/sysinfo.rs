@@ -523,8 +523,6 @@ pub struct Iface {
     pub ipv6: Vec<String>,
     /// NetworkManager's `ipv4.method`: auto, manual, shared, link-local.
     pub method: String,
-    pub gateway: String,
-    pub dns: Vec<String>,
     pub mac: String,
     pub mtu: Option<i64>,
 }
@@ -617,82 +615,30 @@ fn ipv4_methods() -> Vec<(String, String)> {
     out
 }
 
-/// The IPv4 gateway and the resolvers of one interface, from
-/// `nmcli -t device show <name>`.
-///
-/// This has to come from NetworkManager rather than the system: on a
-/// systemd-resolved host /etc/resolv.conf names the local stub (127.0.0.53), not
-/// the servers actually in use, so reading it reports the wrong DNS. NM knows the
-/// real ones per interface, which is why the prototype asks it.
-///
-/// The gateway arrives with a prefix length attached and is stripped, as
-/// `stripCidr` does.
-fn nmcli_device(name: &str) -> Option<(String, Vec<String>)> {
-    let text = output(&["nmcli", "-t", "device", "show", name])?;
-    let mut gw4 = String::new();
-    let mut dns = Vec::new();
-    for line in text.lines() {
-        // A value may itself contain a colon (an IPv6 address does), so split once
-        // and keep the rest.
-        let Some((key, val)) = line.split_once(':') else {
-            continue;
-        };
-        let val = val.trim();
-        if val.is_empty() {
-            continue;
-        }
-        match key {
-            "IP4.GATEWAY" => gw4 = val.split('/').next().unwrap_or(val).to_string(),
-            k if k.starts_with("IP4.DNS") || k.starts_with("IP6.DNS") => dns.push(val.to_string()),
-            _ => {}
-        }
-    }
-    Some((gw4, dns))
-}
+/// The Ethernet page asks every two seconds, and each question is a process that
+/// NetworkManager and dbus answer too.
+static METHODS: std::sync::Mutex<Option<(std::time::Instant, Methods)>> =
+    std::sync::Mutex::new(None);
+type Methods = Vec<(String, String)>;
 
-/// What only NetworkManager knows, kept for a while.
-///
-/// The method, the gateway and the resolvers come from NM, and every question costs a
-/// process that NM and dbus answer: the Ethernet page polls twice a second, and with
-/// two interfaces and two connections that was five `nmcli` runs every two seconds,
-/// measured on the device as 8% of a core in NetworkManager and 9% in dbus.
-///
-/// None of those three changes on the timescale the page redraws at, so they are asked
-/// for at most this often and remembered in between. Everything else on that page is
-/// read from the kernel every tick, so addresses, counters and carrier stay live.
-const NM_FRESH: std::time::Duration = std::time::Duration::from_secs(10);
-
-type NmFacts = std::collections::HashMap<String, (String, String, Vec<String>)>;
-
-fn nm_facts() -> NmFacts {
-    use std::sync::{Mutex, OnceLock};
-    static HELD: OnceLock<Mutex<Option<(std::time::Instant, NmFacts)>>> = OnceLock::new();
-    let held = HELD.get_or_init(|| Mutex::new(None));
-    let Ok(mut slot) = held.lock() else {
-        return NmFacts::new();
-    };
-    if let Some((at, facts)) = slot.as_ref() {
-        if at.elapsed() < NM_FRESH {
-            return facts.clone();
-        }
+fn kept_methods() -> Methods {
+    let mut slot = METHODS.lock().unwrap();
+    if let Some((_, methods)) =
+        slot.as_ref().filter(|(at, _)| at.elapsed() < std::time::Duration::from_secs(10))
+    {
+        return methods.clone();
     }
     let methods = ipv4_methods();
-    let mut facts = NmFacts::new();
-    for name in eth_ifaces() {
-        let (gateway, dns) = nmcli_device(&name).unwrap_or_default();
-        let method = methods
-            .iter()
-            .find(|(dev, _)| *dev == name)
-            .map(|(_, m)| m.clone())
-            .unwrap_or_default();
-        facts.insert(name, (method, gateway, dns));
-    }
-    *slot = Some((std::time::Instant::now(), facts.clone()));
-    facts
+    *slot = Some((std::time::Instant::now(), methods.clone()));
+    methods
+}
+
+pub fn forget_methods() {
+    *METHODS.lock().unwrap() = None;
 }
 
 pub fn ethernet() -> Vec<Iface> {
-    let facts = nm_facts();
+    let methods = kept_methods();
     let mut out = Vec::new();
     for name in eth_ifaces() {
         let name = name.as_str();
@@ -705,7 +651,7 @@ pub fn ethernet() -> Vec<Iface> {
         // which is the normal state for the USB gadget.
         let ipv4 = crate::status::ipv4_all(name);
         let ipv6 = crate::status::ipv6_all(name);
-        let (method, gateway, dns) = facts.get(name).cloned().unwrap_or_default();
+        let method = methods.iter().find(|(dev, _)| dev == name).map(|(_, m)| m.clone());
         out.push(Iface {
             connected,
             speed: connected.then(|| read_i64(format!("{dir}/speed"))).flatten(),
@@ -713,9 +659,7 @@ pub fn ethernet() -> Vec<Iface> {
             tx_bytes: read_i64(format!("{dir}/statistics/tx_bytes")).unwrap_or(0) as u64,
             ipv4,
             ipv6,
-            method,
-            gateway,
-            dns,
+            method: method.unwrap_or_default(),
             mac: read_str(format!("{dir}/address")).unwrap_or_default(),
             mtu: read_i64(format!("{dir}/mtu")),
             name: name.to_string(),

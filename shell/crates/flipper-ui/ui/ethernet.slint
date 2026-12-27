@@ -11,37 +11,14 @@
 //     the cluster's own width, so it grows and shrinks with the content. Its
 //     bottom-left corner is rounded and its top-right follows either the frame's
 //     radius or the selector's chevron bar, whichever is there.
-//   * The selected card's frame carries a 7px chevron bar on its right edge, but
-//     only when the link is connected: a disconnected card is not actionable, and
-//     dropping the chevron is how it says so.
+//   * The selected card's frame carries a 7px chevron bar on its right edge: every
+//     port opens its settings, also without a cable.
 //   * The unselected frame's stroke is a neutral grey whatever the link state.
 //     Content colour follows the state, so a disconnected card reads as grey
 //     content in a normal frame.
 import { FlipperTheme } from "@theme";
-import { SelectorFrame } from "frame.slint";
 import { CardBack, CardChevron, CardPill, CardStroke } from "card.slint";
 import { StatusBar, PanelStatus } from "statusbar.slint";
-
-// One line of the verbose interface dump.
-//
-// The kinds come straight from `buildDetailRows`. They differ in height as well as
-// in layout, which is why the modal scrolls in pixels rather than rows: a divider
-// band is 4px and a text row is 12.
-export struct EthDetailRow {
-    // 0 header, 1 divider, 2 label and value, 3 section label, 4 indented value,
-    // 5 the speed/RX/TX metrics line.
-    kind: int,
-    // This row's y within the content, the sum of the heights above it. Computed
-    // by the caller because Slint cannot accumulate across a loop, and because the
-    // caller needs the same total for the scroll limit anyway.
-    top: length,
-    label: string,
-    value: string,
-    // Metrics row only.
-    speed: string,
-    rx: string,
-    tx: string,
-}
 
 export struct EthLink {
     // "ETH0", "ETH1", "USB ETH".
@@ -68,9 +45,6 @@ component EthCard inherits Rectangle {
     property <color> fg: root.link.connected
         ? FlipperTheme.black
         : FlipperTheme.disabled_fg;
-    // The bar only appears on an actionable card: a disconnected link has
-    // nothing to open.
-    property <bool> has_chevron: root.selected && root.link.connected;
 
     width: FlipperTheme.eth_w;
     height: root.card_h;
@@ -111,7 +85,7 @@ component EthCard inherits Rectangle {
     CardPill {
         frame_w: root.width;
         left: root.pill_left;
-        chevron: root.has_chevron;
+        chevron: root.selected;
     }
 
     // ── Left cluster: icon, name, IPv4 ─────────────────────────────────────
@@ -219,7 +193,7 @@ component EthCard inherits Rectangle {
         color: root.fg;
     }
 
-    if root.has_chevron: CardChevron {
+    if root.selected: CardChevron {
         frame_w: root.width;
         frame_h: root.card_h;
     }
@@ -229,211 +203,6 @@ component EthCard inherits Rectangle {
         frame_h: root.card_h;
         selected: root.selected;
     }
-}
-
-// The verbose dump for one interface, over the page.
-//
-// Scrolls in pixel space, and clips: a partial row at either end has to be cut by
-// the frame rather than spilling past its border.
-component EthDetail inherits Rectangle {
-    in property <[EthDetailRow]> rows;
-    // Pixels scrolled, snapped to row tops by the caller.
-    in property <length> offset;
-    // Total height of every row, for the scrollbar and the scroll limit.
-    in property <length> content_h;
-
-    width: 100%;
-    height: 100%;
-    background: transparent;
-
-    property <length> viewport_h: FlipperTheme.eth_modal_h - 2 * FlipperTheme.eth_modal_pad_y;
-    // Content bounds, relative to the clipping rectangle rather than the screen:
-    // the rows are its children, and it starts one pixel inside the frame.
-    property <length> row_x: FlipperTheme.eth_modal_pad_x - 1px;
-    property <length> row_right: FlipperTheme.eth_modal_w - 1px - FlipperTheme.eth_modal_pad_x;
-
-    SelectorFrame {
-        x: FlipperTheme.eth_modal_x;
-        y: FlipperTheme.eth_modal_y;
-        frame_w: FlipperTheme.eth_modal_w;
-        frame_h: FlipperTheme.eth_modal_h;
-        filled: true;
-        stroke: true;
-        shadow: false;
-        radius: FlipperTheme.box;
-        fill_color: FlipperTheme.white;
-        stroke_color: FlipperTheme.black;
-    }
-
-    // Clip inside the border, so a row scrolled half out of view is cut rather
-    // than drawn over the frame.
-    Rectangle {
-        x: FlipperTheme.eth_modal_x + 1px;
-        y: FlipperTheme.eth_modal_y + 1px;
-        width: FlipperTheme.eth_modal_w - 2px;
-        height: FlipperTheme.eth_modal_h - 2px;
-        background: transparent;
-        clip: true;
-
-        for row in root.rows: Rectangle {
-            x: 0;
-            y: FlipperTheme.eth_modal_pad_y - 1px + row.top - root.offset;
-            width: parent.width;
-            height: row.kind == 1
-                ? FlipperTheme.eth_modal_divider_h
-                : FlipperTheme.eth_modal_line_h;
-            background: transparent;
-
-            // Section rule, centred in its band.
-            if row.kind == 1: Rectangle {
-                x: root.row_x;
-                y: Math.floor(FlipperTheme.eth_modal_divider_h / 2 / 1px) * 1px;
-                width: root.row_right - root.row_x;
-                height: 1px;
-                background: FlipperTheme.rule_light;
-            }
-
-            // Header: the name and state, in the chunky face the OS chrome uses so
-            // it reads as a card title. Lifted 2px because Born2bSporty's cap sits
-            // that much lower in its frame than HaxrCorp's.
-            if row.kind == 0: Text {
-                x: root.row_x;
-                y: -2px;
-                text: row.label;
-                font-size: 16px;
-                font-family: "Born2bSportyV2";
-                color: FlipperTheme.black;
-            }
-
-            // Label and value: a grey label, then the value one gap further right.
-            if row.kind == 2: Text {
-                x: root.row_x;
-                y: 0;
-                text: row.label;
-                font-size: 16px;
-                font-family: "HaxrCorp 4090";
-                color: FlipperTheme.field_label;
-            }
-            if row.kind == 2: Text {
-                x: root.row_x + (label_ref.width - 1px) + FlipperTheme.eth_modal_label_gap;
-                y: 0;
-                text: row.value;
-                font-size: 16px;
-                font-family: "HaxrCorp 4090";
-                color: FlipperTheme.black;
-            }
-            label_ref := Text {
-                visible: false;
-                text: row.label;
-                font-size: 16px;
-                font-family: "HaxrCorp 4090";
-            }
-
-            // Section label for a list with more than one entry.
-            if row.kind == 3: Text {
-                x: root.row_x;
-                y: 0;
-                text: row.label;
-                font-size: 16px;
-                font-family: "HaxrCorp 4090";
-                color: FlipperTheme.field_label;
-            }
-
-            // An entry under that label.
-            if row.kind == 4: Text {
-                x: root.row_x + FlipperTheme.eth_modal_indent;
-                y: 0;
-                text: row.value;
-                font-size: 16px;
-                font-family: "HaxrCorp 4090";
-                color: FlipperTheme.black;
-            }
-
-            // Speed, then RX and TX each behind their arrow. Laid out left to
-            // right by a running cursor, so a missing segment closes up.
-            if row.kind == 5: Rectangle {
-                background: transparent;
-                x: root.row_x;
-                y: 0;
-                width: root.row_right - root.row_x;
-                height: parent.height;
-
-                m_speed := Text { visible: false; text: row.speed; font-size: 16px; font-family: "HaxrCorp 4090"; }
-                m_rx := Text { visible: false; text: row.rx; font-size: 16px; font-family: "HaxrCorp 4090"; }
-
-                property <length> after_speed: row.speed == ""
-                    ? 0px
-                    : (m_speed.width - 1px) + FlipperTheme.eth_modal_metric_gap;
-                property <length> rx_text_x: self.after_speed + 5px + FlipperTheme.eth_modal_icon_gap;
-                property <length> after_rx: row.rx == ""
-                    ? self.after_speed
-                    : self.rx_text_x + (m_rx.width - 1px) + FlipperTheme.eth_modal_metric_gap;
-                property <length> tx_text_x: self.after_rx + 5px + FlipperTheme.eth_modal_icon_gap;
-
-                if row.speed != "": Text {
-                    x: 0; y: 0;
-                    text: row.speed;
-                    font-size: 16px;
-                    font-family: "HaxrCorp 4090";
-                    color: FlipperTheme.black;
-                }
-                if row.rx != "": Image {
-                    x: parent.after_speed;
-                    y: FlipperTheme.eth_modal_arrow_dy;
-                    width: 5px; height: 7px;
-                    source: @image-url("../assets/icons/arrow_down.png");
-                    colorize: FlipperTheme.black;
-                }
-                if row.rx != "": Text {
-                    x: parent.rx_text_x; y: 0;
-                    text: row.rx;
-                    font-size: 16px;
-                    font-family: "HaxrCorp 4090";
-                    color: FlipperTheme.black;
-                }
-                if row.tx != "": Image {
-                    x: parent.after_rx;
-                    y: FlipperTheme.eth_modal_arrow_dy;
-                    width: 5px; height: 7px;
-                    source: @image-url("../assets/icons/arrow_up.png");
-                    colorize: FlipperTheme.black;
-                }
-                if row.tx != "": Text {
-                    x: parent.tx_text_x; y: 0;
-                    text: row.tx;
-                    font-size: 16px;
-                    font-family: "HaxrCorp 4090";
-                    color: FlipperTheme.black;
-                }
-            }
-        }
-    }
-
-    // Scrollbar, only when the dump overflows. In pixels rather than rows, which
-    // is what makes a mixed list of 4px and 12px rows scroll evenly.
-    if root.content_h > root.viewport_h: Rectangle {
-        x: FlipperTheme.eth_modal_x + FlipperTheme.eth_modal_w - 4px;
-        y: FlipperTheme.eth_modal_y + 4px;
-        width: FlipperTheme.scrollbar_w;
-        height: FlipperTheme.eth_modal_h - 8px;
-        background: transparent;
-
-        property <length> range: self.height - 2px;
-        property <length> thumb_h: Math.max(
-            FlipperTheme.scrollbar_thumb_min / 1px,
-            Math.round((self.range / 1px) * (root.viewport_h / root.content_h))
-        ) * 1px;
-
-        Rectangle {
-            x: 0;
-            y: 1px + Math.round(((parent.range - parent.thumb_h) / 1px)
-                * (root.offset / (root.content_h - root.viewport_h))) * 1px;
-            width: FlipperTheme.scrollbar_w;
-            height: parent.thumb_h;
-            background: FlipperTheme.black;
-        }
-    }
-
 }
 
 export component EthernetBody inherits Rectangle {
@@ -490,18 +259,6 @@ export component EthernetBody inherits Rectangle {
         );
         link: link;
         selected: i == root.selected;
-    }
-
-    // The dump, over the cards. The page underneath keeps polling, so its data
-    // stays live while it is open.
-    in property <[EthDetailRow]> detail_rows;
-    in property <length> detail_offset;
-    in property <length> detail_content_h;
-
-    if root.detail_rows.length > 0: EthDetail {
-        rows: root.detail_rows;
-        offset: root.detail_offset;
-        content_h: root.detail_content_h;
     }
 
     // Height of card `i`, for stacking the ones below it.

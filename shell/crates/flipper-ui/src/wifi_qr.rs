@@ -163,6 +163,7 @@ mod tests {
     fn sample_details() -> Details {
         Details {
             name: "Home".into(),
+            port: String::new(),
             ssid: "Home".into(),
             uuid: "test".into(),
             autoconnect: true,

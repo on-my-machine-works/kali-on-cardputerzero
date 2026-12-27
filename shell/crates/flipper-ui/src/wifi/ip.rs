@@ -145,6 +145,7 @@ enum Row {
 
 pub struct Editor {
     uuid: String,
+    port: String,
     was_active: bool,
     version: Version,
     method: Method,
@@ -174,6 +175,7 @@ impl Editor {
             "manual" => Method::Manual,
             "link-local" if version == Version::V6 => Method::LinkLocal,
             "disabled" => Method::Disabled,
+            "shared" => return Err("Net Sharing uses this port"),
             _ => return Err("Use nmcli for this IP method"),
         };
         // Avoid silently dropping extra static addresses or DNS entries.
@@ -198,6 +200,7 @@ impl Editor {
         };
         Ok(Self {
             uuid: details.uuid.clone(),
+            port: details.port.clone(),
             was_active,
             version,
             method,
@@ -387,9 +390,10 @@ impl Editor {
                 }
             }
             Key::Run => {
+                let (uuid, port) = (self.uuid.clone(), self.port.clone());
                 match self
                     .settings()
-                    .and_then(|args| apply::start(self.uuid.clone(), self.was_active, args))
+                    .and_then(|args| apply::start(uuid, port, self.was_active, args))
                 {
                     Ok(rx) => self.pending = Some(rx),
                     Err(e) => return Action::Message(e),

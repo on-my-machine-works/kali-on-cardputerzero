@@ -2035,92 +2035,6 @@ mod detail {
             .collect()
     }
 
-    /// One row of the dump. Kinds are documented on EthDetailRow.
-    fn drow(kind: i32, label: &str, value: &str) -> flipper_ui::ui::EthDetailRow {
-        flipper_ui::ui::EthDetailRow {
-            kind,
-            top: 0.0,
-            label: label.into(),
-            value: value.into(),
-            speed: "".into(),
-            rx: "".into(),
-            tx: "".into(),
-        }
-    }
-
-    /// A section: written inline when it has one entry, as a header plus indented
-    /// entries when it has more. The single-entry case is the common one for an
-    /// address, and inlining it avoids a tabulation break for nothing.
-    fn push_list(out: &mut Vec<flipper_ui::ui::EthDetailRow>, label: &str, items: &[String]) {
-        match items {
-            [] => {}
-            [only] => out.push(drow(2, label, only)),
-            many => {
-                out.push(drow(3, label, ""));
-                out.extend(many.iter().map(|item| drow(4, "", item)));
-            }
-        }
-    }
-
-    /// The verbose dump for one interface, from `buildDetailRows`.
-    ///
-    /// Section order is the prototype's: identity, link stats, addressing method,
-    /// IPv4, IPv6, DNS, each behind a rule and each omitted when it has nothing to
-    /// say.
-    ///
-    /// Returns the rows with their own y already filled in, and the total height:
-    /// the renderer cannot accumulate across a loop, and the caller needs the total
-    /// for the scroll limit anyway.
-    pub fn eth_detail(iface: &sysinfo::Iface) -> (Vec<flipper_ui::ui::EthDetailRow>, f32) {
-        use flipper_ui::theme::metric::{ETH_MODAL_DIVIDER_H, ETH_MODAL_LINE_H};
-
-        let mut out = Vec::new();
-        // The prototype cleans NetworkManager's state string; sysfs gives the plain
-        // word already.
-        let state = if iface.connected { "Connected" } else { "Disconnected" };
-        out.push(drow(0, &format!("{}  {}", sysinfo::iface_display_name(&iface.name), state), ""));
-
-        let speed = sysinfo::format_speed(iface.speed);
-        if !speed.is_empty() || iface.rx_bytes > 0 || iface.tx_bytes > 0 {
-            out.push(drow(1, "", ""));
-            out.push(flipper_ui::ui::EthDetailRow {
-                speed: speed.as_str().into(),
-                rx: sysinfo::format_bytes(iface.rx_bytes).as_str().into(),
-                tx: sysinfo::format_bytes(iface.tx_bytes).as_str().into(),
-                ..drow(5, "", "")
-            });
-        }
-
-        let method = sysinfo::format_method(&iface.method);
-        if !method.is_empty() {
-            out.push(drow(1, "", ""));
-            out.push(drow(2, "Method:", &method));
-        }
-
-        if !iface.ipv4.is_empty() || !iface.gateway.is_empty() {
-            out.push(drow(1, "", ""));
-            push_list(&mut out, "IPv4:", &iface.ipv4);
-            if !iface.gateway.is_empty() {
-                out.push(drow(2, "Gateway4:", &iface.gateway));
-            }
-        }
-        if !iface.ipv6.is_empty() {
-            out.push(drow(1, "", ""));
-            push_list(&mut out, "IPv6:", &iface.ipv6);
-        }
-        if !iface.dns.is_empty() {
-            out.push(drow(1, "", ""));
-            push_list(&mut out, "DNS:", &iface.dns);
-        }
-
-        let mut top = 0.0f32;
-        for row in &mut out {
-            row.top = top;
-            top += if row.kind == 1 { ETH_MODAL_DIVIDER_H as f32 } else { ETH_MODAL_LINE_H as f32 };
-        }
-        (out, top)
-    }
-
     /// A run: where it goes, then each of its steps marked, then the bar under
     /// them. Finished, the bar gives way to the shell restarting onto the new build.
     fn run_rows(heading: &(String, String), now: &Progress, end: RunEnd) -> Vec<DetailRow> {
@@ -2485,6 +2399,12 @@ CZ_BUILD_DATE=\"2026-12-14T13:00:00Z\"
     }
 }
 
+#[cfg(feature = "slint")]
+fn on_settings(screen: flipper_ui::ui::Screen, modal: &wifi::Modal) -> bool {
+    use flipper_ui::ui::Screen;
+    screen == Screen::Wifi || (screen == Screen::Ethernet && !matches!(modal, wifi::Modal::None))
+}
+
 /// The Wi-Fi screen's state machine, and the mapping onto Slint's own structs.
 ///
 /// The rows and every measurement they need live in `flipper_ui::wifi`, where a
@@ -2493,6 +2413,8 @@ CZ_BUILD_DATE=\"2026-12-14T13:00:00Z\"
 /// nmcli write that is out, and the four `From` impls that hand the rows over.
 #[cfg(feature = "slint")]
 mod wifi {
+    use flipper_ui::sysinfo::Iface;
+    use flipper_ui::watch::Watch;
     pub use flipper_ui::wifi::ip;
     pub use flipper_ui::wifi::{
         connect_qr, detail_layout, detail_rows, ensure_visible, fit_password, format_wifi_qr,
@@ -2557,9 +2479,78 @@ mod wifi {
         pub active: bool,
         /// OK is being held on the passphrase row.
         pub reveal: bool,
+        pub port: Option<Port>,
+    }
+
+    pub struct Port {
+        link: Iface,
+        profile: Watch<Option<Details>>,
+    }
+
+    impl Port {
+        pub fn news(&self) -> Option<Details> {
+            self.profile.take_dirty().then(|| self.profile.get()).flatten()
+        }
     }
 
     impl Detail {
+        pub fn open_port(link: &Iface) -> Self {
+            let name = link.name.clone();
+            let profile =
+                Watch::spawn("watch-port", std::time::Duration::from_secs(3), None, move || {
+                    Some(flipper_ui::wifi::wired::details(&name))
+                });
+            let mut port = Self {
+                name: link.name.clone(),
+                title: flipper_ui::sysinfo::iface_display_name(&link.name),
+                selected: 0,
+                scroll: 0,
+                details: None,
+                editor: None,
+                rx: None,
+                active: false,
+                reveal: false,
+                port: Some(Port { link: link.clone(), profile }),
+            };
+            port.selected =
+                selectable(&port.view().rows).iter().position(|s| *s).unwrap_or(0) as i32;
+            port
+        }
+
+        pub fn follow(&mut self, link: &Iface) {
+            if let Some(port) = &mut self.port {
+                port.link = link.clone();
+            }
+        }
+
+        pub fn reload(&mut self) {
+            match &self.port {
+                Some(port) => {
+                    flipper_ui::sysinfo::forget_methods();
+                    port.profile.refresh_now();
+                }
+                None => self.rx = Some(read_details(&self.name)),
+            }
+        }
+
+        pub fn show(&mut self, details: Details) {
+            let act = self.view().rows.get(self.selected as usize).map(|r| r.act);
+            self.details = Some(details);
+            let view = self.view();
+            if let Some(at) = view.rows.iter().position(|r| r.selectable && Some(r.act) == act) {
+                self.select(at as i32, &view);
+            }
+        }
+
+        pub fn select(&mut self, at: i32, view: &DetailView) {
+            let row = &view.rows[at as usize];
+            let first = !view.rows[..at as usize].iter().any(|r| r.selectable);
+            let from = if first { 0 } else { self.scroll };
+            let inner_h = detail_layout(view.content_h).inner_h;
+            self.selected = at;
+            self.scroll = ensure_visible(row.y, row.h, inner_h, view.content_h, from);
+        }
+
         /// Open it, and start the read.
         pub fn open(name: &str, title: &str, active: bool) -> Self {
             Self {
@@ -2572,6 +2563,7 @@ mod wifi {
                 rx: Some(read_details(name)),
                 active,
                 reveal: false,
+                port: None,
             }
         }
 
@@ -2596,7 +2588,12 @@ mod wifi {
 
         /// The rows as they stand, for both the key handler and the frame.
         pub fn view(&self) -> DetailView {
-            detail_rows(self.details.as_ref(), self.loading(), self.active, self.reveal)
+            match &self.port {
+                Some(port) => flipper_ui::wifi::wired::rows(&port.link, self.details.as_ref()),
+                None => {
+                    detail_rows(self.details.as_ref(), self.loading(), self.active, self.reveal)
+                }
+            }
         }
     }
 
@@ -2608,6 +2605,15 @@ mod wifi {
         Details(Detail),
         ScanQr(QrScan),
         ShareQr(Box<ShareQr>),
+    }
+
+    impl Modal {
+        pub fn network(&mut self) -> Option<&mut Detail> {
+            match self {
+                Self::Details(d) if d.port.is_none() => Some(d),
+                _ => None,
+            }
+        }
     }
 
     pub use crate::cz::wifi_qr_ui::{share_qr_image, QrScan, ShareQr};
@@ -2770,6 +2776,7 @@ mod wifi {
             rx: None,
             active: true,
             reveal: false,
+            port: None,
         };
         super::apply_wifi(
             &screen,
@@ -2791,6 +2798,60 @@ mod wifi {
         assert!(row.h > 34);
         assert_ne!(pixel(4), pixel(-3));
         assert_eq!(pixel(4), pixel(row.h - 5));
+    }
+
+    #[test]
+    fn a_ports_settings_open_over_the_ethernet_page() {
+        use flipper_ui::slint_render::{render_frame, FlipperSlintPlatform};
+        use flipper_ui::ui::Screen;
+        use slint::ComponentHandle;
+
+        let profile = Watch::spawn("test", std::time::Duration::from_secs(3600), None, || None);
+        let link = Iface { name: "lan0".into(), connected: true, ..Default::default() };
+        let mut port = Detail {
+            name: "lan0".into(),
+            title: "LAN0".into(),
+            selected: 0,
+            scroll: 0,
+            details: None,
+            editor: None,
+            rx: None,
+            active: false,
+            reveal: false,
+            port: Some(Port { link, profile }),
+        };
+        let mut details = Details { known: true, ..Default::default() };
+        port.show(details.clone());
+        let card = |port: &Detail, v| {
+            port.view().rows.iter().position(|r| r.act == DetailAct::Card(v)).unwrap() as i32
+        };
+        port.select(card(&port, ip::Version::V6), &port.view());
+        details.ipv4.addresses = (1..9).map(|i| format!("192.0.2.{i}/24")).collect();
+        port.show(details.clone());
+        assert_eq!(port.selected, card(&port, ip::Version::V6), "the IPv4 card grew above it");
+        assert!(port.scroll > 0);
+        std::mem::swap(&mut details.ipv4, &mut details.ipv6);
+        port.show(details);
+        port.scroll = 20;
+        port.select(card(&port, ip::Version::V4), &port.view());
+        assert_eq!(port.scroll, 0, "the lines above the first card are back");
+
+        let window = FlipperSlintPlatform::install();
+        let screen = super::menus::build();
+        screen.show().unwrap();
+        screen.set_screen(Screen::Ethernet);
+        let draw = |modal: &Modal| {
+            let state = super::WifiModalState { spin: 0, toast: "", busy: false, pressed: -1 };
+            super::apply_wifi(&screen, &Default::default(), 0, modal, None, state);
+            slint::platform::update_timers_and_animations();
+            render_frame(&window).unwrap()
+        };
+        let page = draw(&Modal::None);
+        let modal = Modal::Details(port);
+        assert!(super::on_settings(Screen::Ethernet, &modal));
+        assert!(!super::on_settings(Screen::Ethernet, &Modal::None));
+        assert_ne!(draw(&modal), page);
+        assert_eq!(draw(&Modal::None), page);
     }
 
     #[test]
@@ -5695,7 +5756,7 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
 
     let mut kb: Option<flipper_ui::keyboard::TextInput> = None;
     enum KbFor {
-        Ip(wifi::ip::Field, wifi::ip::Version),
+        Ip(wifi::ip::Field, wifi::ip::Version, Screen),
         HiddenName {
             retry: bool,
         },
@@ -5720,7 +5781,7 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
         fn kind(&self) -> cz::prompt::Kind {
             use cz::prompt::Kind;
             match self {
-                Self::Ip(f, v) => Kind::Ip(*f, *v),
+                Self::Ip(f, v, over) => Kind::Ip(*f, *v, *over),
                 Self::HiddenName { retry } => Kind::NetworkName { retry: *retry },
                 Self::Passphrase { hidden, retry, .. } => {
                     Kind::Password { hidden: *hidden, retry: *retry }
@@ -5881,11 +5942,7 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
         }};
     }
 
-    // The Ethernet page's selected card, and its open dump.
     let mut eth_selected = 0i32;
-    let mut eth_open = false;
-    let mut eth_scroll = 0.0f32;
-    let mut eth_content_h = 0.0f32;
     let mut detail_dirty = true;
     // The frame the Update screen's step spinner is on.
     let mut detail_spin = 0i32;
@@ -6517,6 +6574,8 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
             // can equal the value the watch started with, in which case it never
             // reports dirty and the previous screen's rows would stay.
             detail_dirty = true;
+            // The Ethernet page can show the overlay of the Wi-Fi page.
+            wifi_dirty = true;
             // Push the crumb so the trail reads "> Settings > System > Battery info",
             // which is what the prototype's stack-derived breadcrumb gives.
             stack.last_mut().unwrap().1 = selected;
@@ -6562,8 +6621,6 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
             live = None;
             parked = None;
             detail_qr = false;
-            eth_open = false;
-            eth_scroll = 0.0;
             wifi_live = None;
             wifi_op = None;
             wifi_toast = None;
@@ -8667,8 +8724,7 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
                 && cur_screen != Screen::Switcher
                 && kb.is_none()
                 && cur_screen != Screen::TextInput
-                && (cur_screen != Screen::Wifi || matches!(wifi_modal, wifi::Modal::None))
-                && (cur_screen != Screen::Ethernet || !eth_open)
+                && matches!(wifi_modal, wifi::Modal::None)
                 && (cur_screen != Screen::Detail || !detail_qr)
                 && installing.is_none()
                 && uninstalling.is_none()
@@ -9979,43 +10035,11 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
 
             // A detail screen owns its keys: up and down scroll, esc returns to
             // the menu that opened it, and Update's run key starts the update.
-            if let Some(detail::Live::Ethernet(w)) = live.as_ref() {
+            if let Some(detail::Live::Ethernet(w)) =
+                live.as_ref().filter(|_| !on_settings(screen.get_screen(), &wifi_modal))
+            {
                 let ifaces = w.get();
                 let count = ifaces.len() as i32;
-                // The dump owns every key while it is open, and scrolls a row at a
-                // time rather than a pixel: landing between rows would clip the
-                // text at both ends of the viewport.
-                if eth_open {
-                    let step = flipper_ui::theme::metric::ETH_MODAL_LINE_H as f32;
-                    let max = (eth_content_h
-                        - (flipper_ui::theme::metric::ETH_MODAL_H
-                            - 2 * flipper_ui::theme::metric::ETH_MODAL_PAD_Y)
-                            as f32)
-                        .max(0.0);
-                    let page = flipper_ui::theme::metric::ETH_MODAL_H
-                        - 2 * flipper_ui::theme::metric::ETH_MODAL_PAD_Y;
-                    if let Some(to) = event.key.jump(eth_scroll as i32, max as i32, page) {
-                        eth_scroll = to as f32;
-                        detail_dirty = true;
-                    }
-                    match event.key {
-                        FlipperKey::Down => {
-                            eth_scroll = (eth_scroll + step).min(max);
-                            detail_dirty = true;
-                        }
-                        FlipperKey::Up => {
-                            eth_scroll = (eth_scroll - step).max(0.0);
-                            detail_dirty = true;
-                        }
-                        FlipperKey::Escape | FlipperKey::Back => {
-                            eth_open = false;
-                            eth_scroll = 0.0;
-                            detail_dirty = true;
-                        }
-                        _ => {}
-                    }
-                    continue;
-                }
                 if let Some(to) = event.key.jump(eth_selected, count - 1, count) {
                     eth_selected = to;
                     detail_dirty = true;
@@ -10029,13 +10053,10 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
                         eth_selected = (eth_selected - 1).rem_euclid(count);
                         detail_dirty = true;
                     }
-                    // Only a connected card opens: a disconnected one has nothing
-                    // to show, which is also why its chevron is suppressed.
                     FlipperKey::Ok | FlipperKey::Run => {
-                        if ifaces.get(eth_selected as usize).is_some_and(|i| i.connected) {
-                            eth_open = true;
-                            eth_scroll = 0.0;
-                            detail_dirty = true;
+                        if let Some(port) = ifaces.get(eth_selected as usize) {
+                            wifi_modal = wifi::Modal::Details(wifi::Detail::open_port(port));
+                            wifi_dirty = true;
                         }
                     }
                     FlipperKey::Escape | FlipperKey::Back => {
@@ -10054,7 +10075,7 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
             // pressed state to show -- the page draws no fill under them -- so there
             // would be nothing for a deferral to make visible. A modal's own rows do
             // invert, and those go through the flash.
-            if screen.get_screen() == Screen::Wifi {
+            if on_settings(screen.get_screen(), &wifi_modal) {
                 let page = wifi::page_rows(&net_now);
                 let dir = match event.key {
                     FlipperKey::Down => 1,
@@ -10236,7 +10257,7 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
                                         field.label(v),
                                         &value,
                                     ));
-                                    kb_for = KbFor::Ip(field, v);
+                                    kb_for = KbFor::Ip(field, v, screen.get_screen());
                                     kb_dirty = true;
                                     screen.set_screen(Screen::TextInput);
                                 }
@@ -10279,15 +10300,7 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
                                             wifi::next_selectable(&reachable, d.selected, dir)
                                         });
                                 if at >= 0 {
-                                    d.selected = at;
-                                    let row = &view.rows[at as usize];
-                                    d.scroll = wifi::ensure_visible(
-                                        row.y as i32,
-                                        row.h as i32,
-                                        layout.inner_h,
-                                        view.content_h,
-                                        d.scroll,
-                                    );
+                                    d.select(at, &view);
                                 }
                                 wifi_dirty = true;
                             }
@@ -11498,7 +11511,7 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
                     let value =
                         kb.take().and_then(|input| (key == FlipperKey::Ok).then_some(input.text));
                     match &kb_for {
-                        KbFor::Ip(field, _) => {
+                        KbFor::Ip(field, _, over) => {
                             if let (Some(value), wifi::Modal::Details(d)) = (value, &mut wifi_modal)
                             {
                                 if let Some(editor) = d.editor.as_mut() {
@@ -11506,7 +11519,7 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
                                 }
                             }
                             wifi_dirty = true;
-                            screen.set_screen(Screen::Wifi);
+                            screen.set_screen(*over);
                         }
                         KbFor::HiddenName { .. } => {
                             wifi_dirty = true;
@@ -11580,7 +11593,7 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
                 // A modal's row has shown its press; now do what it says. Every one
                 // of these hands the work to a thread: nmcli takes ten to
                 // twenty-five seconds over a join on a slow AP.
-                } else if screen.get_screen() == Screen::Wifi {
+                } else if on_settings(screen.get_screen(), &wifi_modal) {
                     let toast_for = Duration::from_millis(timing::TOAST_MS as u64);
                     let mut next: Option<wifi::Modal> = None;
                     match &mut wifi_modal {
@@ -11852,8 +11865,6 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
                         }
                         FlipperKey::Escape => {
                             live = None;
-                            eth_open = false;
-                            eth_scroll = 0.0;
                             menu_again!();
                         }
                         FlipperKey::Edit
@@ -13086,15 +13097,13 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
                     detail::eth_links(&ifaces),
                 )));
                 screen.set_eth_selected(eth_selected);
-                // The dump reads the page's own poll, so it stays live while open.
-                let (rows, total) = match ifaces.get(eth_selected as usize) {
-                    Some(iface) if eth_open => detail::eth_detail(iface),
-                    _ => (Vec::new(), 0.0),
-                };
-                eth_content_h = total;
-                screen.set_eth_detail_content_h(total);
-                screen.set_eth_detail_offset(eth_scroll);
-                screen.set_eth_detail_rows(slint::ModelRc::new(slint::VecModel::from(rows)));
+                if let wifi::Modal::Details(d) = &mut wifi_modal {
+                    match ifaces.iter().find(|port| port.name == d.name) {
+                        Some(port) => d.follow(port),
+                        None => wifi_modal = wifi::Modal::None,
+                    }
+                    wifi_dirty = true;
+                }
             }
         } else if let Some(m) = live.as_ref().and_then(detail::Live::modem_main) {
             if m.take_dirty() || detail_dirty {
@@ -13157,11 +13166,11 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
                 screen.get_screen(),
                 Screen::Detail | Screen::Ethernet | Screen::Modem | Screen::Switcher
             )
-            && !(screen.get_screen() == Screen::TextInput && matches!(kb_for, KbFor::SessionName))
+            && !(screen.get_screen() == Screen::TextInput
+                && matches!(kb_for, KbFor::SessionName | KbFor::Ip(..)))
         {
             live = None;
-            eth_open = false;
-            eth_scroll = 0.0;
+            wifi_modal = wifi::Modal::None;
         }
         if wifi_live.is_some()
             && !matches!(screen.get_screen(), Screen::Wifi | Screen::Switcher)
@@ -13260,7 +13269,7 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
             menus::refresh_stack(&screen, &stack, &net_now);
             // The settings modal puts Disconnect at the top only for the live
             // connection, and which one that is may be what just changed.
-            if let wifi::Modal::Details(d) = &mut wifi_modal {
+            if let Some(d) = wifi_modal.network() {
                 d.active = net_now.wifi_connected && net_now.ssid == d.name;
             }
             wifi_dirty = true;
@@ -13268,7 +13277,7 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
 
         // The Wi-Fi page: what landed on its own since the last frame, and then the
         // frame itself.
-        if screen.get_screen() == Screen::Wifi {
+        if matches!(screen.get_screen(), Screen::Wifi | Screen::Ethernet) {
             // Live 30 FPS IMX219 Wi-Fi QR viewfinder frame & decode check.
             if let wifi::Modal::ScanQr(scan) = &mut wifi_modal {
                 use cz::qr_scanner::ScanOutcome;
@@ -13321,7 +13330,7 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
                     let message = match result {
                         Ok(message) => {
                             d.editor = None;
-                            d.rx = Some(wifi::read_details(&d.name));
+                            d.reload();
                             message.to_owned()
                         }
                         Err(error) => {
@@ -13338,10 +13347,14 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
                         Instant::now() + Duration::from_millis(timing::TOAST_MS as u64),
                     ));
                 }
+                if let Some(details) = d.port.as_ref().and_then(wifi::Port::news) {
+                    d.show(details);
+                    wifi_dirty = true;
+                }
                 if let Some(rx) = d.rx.as_ref() {
                     match rx.try_recv() {
                         Ok(details) => {
-                            d.details = Some(details);
+                            d.show(details);
                             d.rx = None;
                             wifi_dirty = true;
                         }
@@ -13402,7 +13415,7 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
                             }
                             wifi::Op::Profile | wifi::Op::Setting => {
                                 if let wifi::Modal::Details(d) = &mut wifi_modal {
-                                    d.rx = Some(wifi::read_details(&d.name));
+                                    d.reload();
                                 }
                                 wifi_toast = Some((
                                     wifi::one_line(
@@ -13911,7 +13924,7 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
             || dialog_soon.is_some()
             || qr_session.is_some()
             || !matches!(shop, Shop::Closed | Shop::Open(_) | Shop::Shut)
-            || (screen.get_screen() == Screen::Wifi && !matches!(wifi_modal, wifi::Modal::None))
+            || !matches!(wifi_modal, wifi::Modal::None)
             || lock.tab_down_since.is_some()
             || auto;
         let cam_qr_live = (screen.get_screen() == Screen::Wifi

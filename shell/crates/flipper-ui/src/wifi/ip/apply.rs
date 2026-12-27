@@ -14,6 +14,7 @@ pub(super) enum Event {
 
 pub(super) fn start(
     uuid: String,
+    port: String,
     was_active: bool,
     settings: Vec<String>,
 ) -> Result<Receiver<Event>, String> {
@@ -21,7 +22,7 @@ pub(super) fn start(
     std::thread::Builder::new()
         .name("wifi-address".into())
         .spawn(move || {
-            let result = apply(&uuid, was_active, &settings, &tx);
+            let result = apply(&uuid, &port, was_active, &settings, &tx);
             let _ = tx.send(Event::Done(result));
         })
         .map_err(|e| e.to_string())?;
@@ -36,11 +37,12 @@ fn checkpoint(method: &str, args: &[&str]) -> Result<String, String> {
 
 fn apply(
     uuid: &str,
+    port: &str,
     was_active: bool,
     settings: &[String],
     tx: &Sender<Event>,
 ) -> Result<&'static str, String> {
-    if uuid.is_empty() {
+    if uuid.is_empty() && port.is_empty() {
         return Err("Profile unavailable".into());
     }
     let change = |cmd: &[&str]| {
@@ -55,7 +57,13 @@ fn apply(
         if was_active {
             return Err("Connection lost. Reopen settings".into());
         }
-        save()?;
+        if uuid.is_empty() {
+            let mut add = vec!["nmcli", "connection", "add", "type", "ethernet"];
+            add.extend(["ifname", port, "con-name", port]);
+            change(&add)?;
+        } else {
+            save()?;
+        }
         return Ok("Saved for next connection");
     };
     let path = output(&["nmcli", "-g", "GENERAL.DBUS-PATH", "device", "show", dev])

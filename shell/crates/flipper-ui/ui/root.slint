@@ -13,8 +13,8 @@ import { HdmiPanel, HdmiInfo } from "hdmi.slint";
 import { LogBody } from "log.slint";
 import { Modal, TextPageWindow } from "modal.slint";
 import { DetailBody, DetailRow } from "detail.slint";
-import { EthernetBody, EthLink, EthDetailRow } from "ethernet.slint";
-import { WifiBody, WifiRow, WifiNetRow, WifiDetailRow } from "wifi.slint";
+import { EthernetBody, EthLink } from "ethernet.slint";
+import { ProfileSettings, WifiBody, WifiRow, WifiNetRow, WifiDetailRow } from "wifi.slint";
 import { QrModal } from "qr_modal.slint";
 import { PortraitBar } from "portrait.slint";
 import { ModemBody, ModemRun, ModemItem } from "modem.slint";
@@ -25,7 +25,7 @@ import { CardsBody, CardItem } from "card.slint";
 import { MenuDrop, MenuDropItem } from "menu_drop.slint";
 
 export { MenuDropItem, PanelStatus }
-export { FlipperTheme, ListItem, IdleLine, HdmiInfo, DetailRow, EthLink, EthDetailRow, WifiRow, WifiNetRow, WifiDetailRow, ModemRun, ModemItem, SwitchCard, CardItem }
+export { FlipperTheme, ListItem, IdleLine, HdmiInfo, DetailRow, EthLink, WifiRow, WifiNetRow, WifiDetailRow, ModemRun, ModemItem, SwitchCard, CardItem }
 
 // Idle is the root. The menu opens over it and the app list over that. There are no
 // screens for an app to be shown on: an app draws its own, and what flipctl puts up
@@ -155,10 +155,6 @@ export component Root inherits Window {
     // The Ethernet page.
     in property <[EthLink]> eth_links;
     in property <int> eth_selected;
-    // The verbose dump, when it is open. Empty closes it.
-    in property <[EthDetailRow]> eth_detail_rows;
-    in property <length> eth_detail_offset;
-    in property <length> eth_detail_content_h;
 
     // A detail screen's action row, when it has one, and its press.
     in property <int> detail_selected: -1;
@@ -239,6 +235,8 @@ export component Root inherits Window {
     // The editor sits above the page that owns the field.
     in property <Screen> kb_over: Screen.idle;
     property <bool> wifi_typing: root.screen == Screen.text_input && root.kb_over == Screen.wifi;
+    property <bool> ethernet_typing: root.screen == Screen.text_input
+        && root.kb_over == Screen.ethernet;
     in property <string> kb_title;
     in property <string> kb_text;
     in property <length> kb_cursor_dx;
@@ -432,7 +430,7 @@ export component Root inherits Window {
         }
     }
 
-    if root.screen == Screen.ethernet: EthernetBody {
+    if root.screen == Screen.ethernet || root.ethernet_typing: EthernetBody {
         battery: root.battery;
         charging: root.charging;
         wifi_connected: root.wifi_connected;
@@ -445,9 +443,6 @@ export component Root inherits Window {
         links: root.eth_links;
         selected: root.eth_selected;
         breadcrumb: root.breadcrumb;
-        detail_rows: root.eth_detail_rows;
-        detail_offset: root.eth_detail_offset;
-        detail_content_h: root.eth_detail_content_h;
     }
 
     if root.screen == Screen.wifi || root.wifi_typing: WifiBody {
@@ -467,10 +462,6 @@ export component Root inherits Window {
         arrow_pressed: root.arrow_pressed;
         overlay: root.wifi_overlay;
         net_rows: root.wifi_net_rows;
-        detail_rows: root.wifi_detail_rows;
-        ip_editing: root.wifi_ip_editing;
-        ip_remaining: root.wifi_ip_remaining;
-        ip_keep: root.wifi_ip_keep;
         typing: root.wifi_typing;
         modal_selected: root.wifi_modal_selected;
         modal_pressed: root.wifi_modal_pressed;
@@ -498,6 +489,31 @@ export component Root inherits Window {
         qr_title: root.wifi_qr_title;
         qr_countdown: root.wifi_qr_countdown;
         qr_lines: root.wifi_qr_lines;
+    }
+
+    if root.wifi_overlay == 2 && (root.screen == Screen.wifi || root.screen == Screen.ethernet
+            || root.wifi_typing || root.ethernet_typing): ProfileSettings {
+        rows: root.wifi_detail_rows;
+        ip_editing: root.wifi_ip_editing;
+        ip_remaining: root.wifi_ip_remaining;
+        ip_keep: root.wifi_ip_keep;
+        typing: root.wifi_typing || root.ethernet_typing;
+        selected: root.wifi_modal_selected;
+        pressed: root.wifi_modal_pressed;
+        tab: root.wifi_modal_tab;
+        frame_x: root.wifi_modal_x;
+        frame_w: root.wifi_modal_w;
+        frame_y: root.wifi_modal_y;
+        frame_h: root.wifi_modal_h;
+        inner_top: root.wifi_modal_inner_top;
+        inner_h: root.wifi_modal_inner_h;
+        offset: root.wifi_modal_offset;
+        busy: root.wifi_modal_busy;
+        spin_frame: root.wifi_modal_spin_frame;
+        toast: root.wifi_modal_toast;
+        bar_total: root.wifi_modal_bar_total;
+        bar_visible: root.wifi_modal_bar_visible;
+        bar_offset: root.wifi_modal_bar_offset;
     }
 
     if root.screen == Screen.modem: ModemBody {

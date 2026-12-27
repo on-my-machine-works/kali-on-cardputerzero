@@ -44,7 +44,7 @@ pub const MIN_PASSWORD: usize = 6;
 
 #[derive(Clone, Copy)]
 pub enum Kind {
-    Ip(ip::Field, ip::Version),
+    Ip(ip::Field, ip::Version, Screen),
     /// A `hidden` network may be open, so it can have a blank one.
     Password {
         hidden: bool,
@@ -127,7 +127,7 @@ impl Kind {
     /// The key handler and the Enter keycap must always agree.
     pub fn warning(self, text: &str) -> &'static str {
         match self {
-            Self::Ip(field, v) => field.warning(v, text),
+            Self::Ip(field, v, _) => field.warning(v, text),
             Self::Pin => super::kvm_pin::warning(text),
             Self::SessionName => super::session::session_name_warning(text),
             Self::DateTime => super::datetime::warning(text),
@@ -173,7 +173,7 @@ impl Kind {
     pub fn apply(self, screen: &Root, input: &TextInput, reveal: Reveal, cursor_on: bool) {
         let count = input.text.chars().count();
         let (over, verb, example, hint) = match self {
-            Self::Ip(f, v) => (Screen::Wifi, "Done", f.example(v), f.hint(v).into()),
+            Self::Ip(f, v, over) => (over, "Done", f.example(v), f.hint(v).into()),
             Self::Password { hidden, retry } => {
                 let hint = if let Some(message) = retry.filter(|_| !input.changed()) {
                     message.into()
@@ -436,7 +436,7 @@ mod tests {
         assert!(!hidden.warning("a45678b").is_empty());
         let name = Kind::NetworkName { retry: false };
         assert!(!name.warning("").is_empty() && name.warning("My Lab").is_empty());
-        let dns = Kind::Ip(ip::Field::Dns2, ip::Version::V6);
+        let dns = Kind::Ip(ip::Field::Dns2, ip::Version::V6, Screen::Wifi);
         assert!(dns.warning("").is_empty());
         assert!(!dns.warning("192.0.2.2").is_empty());
     }

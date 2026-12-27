@@ -49,7 +49,7 @@ If the panel asks for your login password, press `Enter` to approve or `Esc` to 
   - Shows Kali, M5, and Flipper apps together in category folders. To add or remove apps, use [`App Manager`](#how-to-use-app-manager--the-two-app-stores).
 - **Network (`Menu -> Network`)**:
   - **`Wi-Fi`**: scan networks, join with a QR code, or edit profile addresses. For a network that does not show its name, use `Connect to Hidden Network`.
-  - **`Links & Radios`**: `Airplane mode`, `Ethernet / OTG` (`lan0`, USB adapters, and the USB-C `usb0` link), `Bluetooth`, `5G Modem` (when attached), `USB OTG Gadget`, and `Routing info` (live links, tunnel state, and ARP neighbors).
+  - **`Links & Radios`**: `Airplane mode`, `Ethernet / OTG` (`lan0`, USB adapters, and the USB-C `usb0` link; open a port to change its [addresses](usb-and-wireless.md#wireless-monitor-mode--kali-toolsets)), `Bluetooth`, `5G Modem` (when attached), `USB OTG Gadget`, and `Routing info` (live links, tunnel state, and ARP neighbors).
   - **`Net Sharing`**: `Mode`, `Uplink`, and `Sharing info` (see [Hotspot and Network Sharing](sharing.md)).
   - **`Tunnel / VPN`**: VPN and proxy scenes (see [Proxy, Tunnel and VPN](tunnel.md)).
   - **`Web KVM`**: mode, PIN, and HTTPS controls for `:8899` (see [Web KVM in a Browser](web-kvm.md)).

@@ -23,6 +23,7 @@ use crate::theme::{count, metric};
 use crate::watch::Watch;
 
 pub mod ip;
+pub mod wired;
 
 /// How often the scan list is re-read, from server.js's `wifi-scan` loop.
 const SCAN_EVERY: Duration = Duration::from_secs(5);
@@ -97,6 +98,8 @@ pub struct Family {
 pub struct Details {
     /// The connection name this was read with.
     pub name: String,
+    /// Empty for Wi-Fi.
+    pub port: String,
     /// On-air SSID (`802-11-wireless.ssid`), falling back to `name`.
     pub ssid: String,
     pub uuid: String,
@@ -279,6 +282,7 @@ fn parse_details(name: &str, text: &str) -> Details {
     Details {
         ssid: if raw_ssid.is_empty() { name.to_string() } else { raw_ssid },
         name: name.to_string(),
+        port: String::new(),
         autoconnect: is_yes(&field(&fields, "connection.autoconnect")),
         uuid: field(&fields, "connection.uuid"),
         // The image default is performance. nmcli prints names or numeric values.
@@ -1060,6 +1064,7 @@ fn method(m: &str) -> String {
         "auto" => "DHCP".into(),
         "manual" => "Manual".into(),
         "disabled" => "Disabled".into(),
+        "shared" => "Shared".into(),
         "" => "-".into(),
         other => other.into(),
     }
@@ -1228,8 +1233,12 @@ pub fn detail_rows(
         }
     };
 
-    // Place them. A card is one selectable row as tall as its lines plus its
-    // own padding, and its lines follow it at their own offsets.
+    place_cards(rows, &cards)
+}
+
+/// A card is one selectable row as tall as its lines plus its own padding, and its
+/// lines follow it at their own offsets.
+fn place_cards(mut rows: Vec<DetailRow>, cards: &[Vec<DetailRow>]) -> DetailView {
     let mut y = 0;
     for row in rows.iter_mut() {
         row.y = y;
@@ -1376,6 +1385,7 @@ mod tests {
     fn live_details() -> Details {
         Details {
             name: "Home".into(),
+            port: String::new(),
             ssid: "Home".into(),
             uuid: "test".into(),
             autoconnect: true,

@@ -388,21 +388,6 @@ cards_top_pad       = 14
 cards_bar_gap       = 2
 cards_marker_w      = 5
 
-# Verbose interface dump modal.
-eth_modal_x         = 4
-eth_modal_y         = 18
-eth_modal_w         = 312
-eth_modal_h         = 132
-eth_modal_pad_x     = 6
-eth_modal_pad_y     = 6
-eth_modal_line_h    = 12
-eth_modal_divider_h = 4
-eth_modal_label_gap = 4
-eth_modal_indent    = 8
-eth_modal_metric_gap = 14
-eth_modal_icon_gap  = 2
-eth_modal_arrow_dy  = 2
-
 # Wi-Fi page & modals (320x170).
 wifi_row_h          = 13
 wifi_selector_w     = 311
