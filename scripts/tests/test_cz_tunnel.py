@@ -60,6 +60,7 @@ def load_cz_tunnel_module():
 
 CZ_MOD = load_cz_tunnel_module() if IS_SCRIPT else None
 script_only = unittest.skipUnless(IS_SCRIPT, "calls a Python function, which the crate tests itself")
+native_only = unittest.skipIf(IS_SCRIPT, "the script does not undo its changes after a signal")
 
 
 def chain_rules(ruleset: str, chain: str) -> list[str]:
@@ -1935,6 +1936,20 @@ class CzTunnelTests(unittest.TestCase):
         self.assertFalse(any("link del dev wg0" in c for c in ops_wg), ops_wg)
         shutil.rmtree(self.sys_net / "wg0")
 
+        # Another program can also make its wg0 right after that check.
+        (self.run_dir / ".net_ops.jsonl").unlink(missing_ok=True)
+        r_late_wg = self.run_cli(
+            "up",
+            "--scene",
+            "shield",
+            "--profile",
+            "foreign-wg",
+            extra_env={**extra, "CZ_TUNNEL_FAKE_NET_FAIL_MATCH": "link add dev wg0"},
+        )
+        self.assertNotEqual(r_late_wg.returncode, 0)
+        ops_late_wg = [" ".join(a) for a in self._read_net_ops()]
+        self.assertFalse(any("link del dev wg0" in c for c in ops_late_wg), ops_late_wg)
+
         # 2. Pre-existing foreign ip rule priority 155 must NOT be overwritten!
         r_foreign_rule = self.run_cli(
             "up",
@@ -1967,6 +1982,50 @@ class CzTunnelTests(unittest.TestCase):
         self.assertEqual(ip_fwd_file.read_text(encoding="utf-8").strip(), "1")
         self.assertEqual(self.run_cli("down", extra_env=extra).returncode, 0)
         self.assertEqual(ip_fwd_file.read_text(encoding="utf-8").strip(), "0")
+
+    @native_only
+    def test_a_signal_during_up_rolls_back(self) -> None:
+        net_state = self.base / "fake_net_state_signal.json"
+        share = self.base / "cz-share"
+        calls = self.base / "cz-share.log"
+        share_run = self.base / "share-run"
+        share_run.mkdir()
+        env = {
+            "CZ_TUNNEL_FAKE_NET_STATE": str(net_state),
+            "CZ_SHARE_BIN": str(share),
+            "CZ_SHARE_RUN_DIR": str(share_run),
+        }
+        conf = self._sample_wg_conf()
+        self.run_cli("import", "--from", "stdin", "--name", "wg", stdin_text=conf, extra_env=env)
+
+        def net() -> dict:
+            return json.loads(net_state.read_text(encoding="utf-8")) if net_state.exists() else {}
+
+        def stop(name: str) -> None:
+            share.write_text(
+                f'#!/bin/sh\necho "$1" >> {calls}\n[ "$1" = off ] || {{ kill -{name} $PPID; sleep 3; }}\n',
+                encoding="utf-8",
+            )
+            share.chmod(0o755)
+            result = self.run_cli("up", "--scene", "travel-router", "--profile", "wg", extra_env=env)
+            self.assertEqual((result.returncode, result.stderr), (4, "cz-tunnel: stopped by a signal\n"))
+            self.assertEqual(calls.read_text(encoding="utf-8").split()[-1], "off")
+
+        start = net()
+        for name in ("TERM", "INT", "HUP"):
+            with self.subTest(signal=name):
+                stop(name)
+                self.assertFalse((self.run_dir / "state.json").exists())
+                self.assertEqual(net().get("rules", {}), start.get("rules", {"-4": [], "-6": []}))
+                self.assertFalse(net().get("nft_table"))
+
+        up = self.run_cli("up", "--scene", "shield", "--profile", "wg", extra_env=env)
+        self.assertEqual(up.returncode, 0, up.stderr)
+        before = net()
+        stop("TERM")
+        state = json.loads((self.run_dir / "state.json").read_text(encoding="utf-8"))
+        self.assertEqual((state["scene"], state["status"]), ("shield", "up"))
+        self.assertEqual(net(), before)
 
     def test_cz_pkg_singbox_github_fallback_enforces_mandatory_sha256(self) -> None:
         import hashlib

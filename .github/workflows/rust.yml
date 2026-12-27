@@ -19,6 +19,8 @@ on:
       - 'overlays/payloads/**'
       - 'scripts/ci/check_crate_notices.py'
       - 'scripts/cz-tunnel'
+      - 'scripts/tests/data/cz-tunnel/**'
+      - 'scripts/tests/test_cz_tunnel*.py'
       - 'src/**'
       - '.github/workflows/rust.yml'
   pull_request:
@@ -31,6 +33,8 @@ on:
       - 'overlays/payloads/**'
       - 'scripts/ci/check_crate_notices.py'
       - 'scripts/cz-tunnel'
+      - 'scripts/tests/data/cz-tunnel/**'
+      - 'scripts/tests/test_cz_tunnel*.py'
       - 'src/**'
       - '.github/workflows/rust.yml'
   workflow_dispatch:
@@ -151,6 +155,15 @@ jobs:
         run: |
           # shellcheck disable=SC2086 # CLIPPY_GATE is a list of flags
           cargo clippy --manifest-path deck/Cargo.toml --workspace --all-targets --locked -- $CLIPPY_GATE
+          # shellcheck disable=SC2086
+          cargo clippy --manifest-path deck/Cargo.toml -p cz-tunnel --features test-faults --all-targets --locked -- $CLIPPY_GATE
+
+      # The release checks run the same tests against scripts/cz-tunnel.
+      - name: Tunnel scenes with the compiled cz-tunnel
+        run: |
+          cargo build --manifest-path deck/Cargo.toml -p cz-tunnel --features test-faults --locked
+          CZ_TUNNEL_BIN="$PWD/deck/target/debug/cz-tunnel" python3 -m unittest \
+            scripts/tests/test_cz_tunnel.py scripts/tests/test_cz_tunnel_golden.py
 
   unleashed:
     name: Flipper Unleashed emulator (tests)

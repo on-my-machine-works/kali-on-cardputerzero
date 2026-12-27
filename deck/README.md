@@ -109,9 +109,13 @@ A new app needs a library with `run()`, a line in `dispatch()` in `apps/cz-deck/
 
 ### cz-tunnel
 
-`cz-tunnel` has the rules and file formats of the [tunnel scenes](../docs/tunnel.md). It depends only on `std`, `libc`, and `serde`.
+`cz-tunnel` is a compiled version of `scripts/cz-tunnel`, for the same [tunnel scenes](../docs/tunnel.md). The image still uses the script. The crate depends only on `std`, `libc`, and `serde`.
 
 * `switches`, `profile`, `state`, `nft`, and `workers` only turn text into other text. They do not change the system.
+* `scenes` starts a tunnel. The `State` always lists the changes until then. If a step fails, or a signal stops the command, `session` uses this list to undo them.
+* Use `Device::locked` for each command that changes the system. It holds signals until the work is done, and runs the hooks after it releases the lock.
+* The feature `test-faults` makes commands, programs, and disks fail when a test asks for it. Do not use it in a release.
+* To run the tests of the script with the compiled program, build it with this feature. Then set `CZ_TUNNEL_BIN` to `deck/target/debug/cz-tunnel` and run `scripts/tests/test_cz_tunnel.py` and `scripts/tests/test_cz_tunnel_golden.py`.
 * `state.json` keeps the order of its keys, because the panel searches it as text. Keys that this version does not know stay in the file.
 * The unit tests compare this text with `scripts/tests/data/cz-tunnel`. After a change to a rule or a format, record these files again with `CZ_TUNNEL_WRITE_GOLDEN=1 python3 -m unittest scripts/tests/test_cz_tunnel_golden.py`, and read the diff.
 

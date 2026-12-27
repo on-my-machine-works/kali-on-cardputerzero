@@ -5,7 +5,7 @@
 //! the drops stand before `established`, or an old connection goes on outside the tunnel.
 
 use super::share::Share;
-use super::state::Upstream;
+use super::state::{State, Upstream};
 use super::switches::{is_device_tunnel, Switches};
 use super::wireguard::MARK;
 
@@ -60,6 +60,17 @@ impl Chain {
 }
 
 impl Rules<'_> {
+    pub fn of<'a>(state: &'a State, share: Option<&'a Share>) -> Rules<'a> {
+        Rules {
+            switches: state.switches.clone(),
+            status: &state.status,
+            tunnel_dns: &state.tunnel_dns,
+            upstream: state.upstream_allow.as_ref(),
+            share,
+            bypass_uid: state.bypass_uid,
+        }
+    }
+
     fn held(&self) -> bool {
         self.status == "killswitch-hold"
     }
@@ -370,4 +381,73 @@ fn tap_lan_drop() -> [String; 2] {
         format!(r#"iifname "lan0" ip daddr {{ {LAN}, 169.254.0.0/16 }} drop"#),
         r#"iifname "lan0" ip6 daddr { fe80::/10, fc00::/7 } drop"#.into(),
     ]
+}
+
+/// The rules of one chain in the text of a table, without comments.
+pub fn chain<'a>(table: &'a str, name: &str) -> Vec<&'a str> {
+    let mut rules = Vec::new();
+    let mut depth = 0;
+    let mut inside = false;
+    for line in table
+        .lines()
+        .map(super::text::uncommented)
+        .filter(|line| !line.is_empty())
+    {
+        let braces = line.matches('{').count() as i32 - line.matches('}').count() as i32;
+        if inside {
+            depth += braces;
+            if depth <= 0 {
+                break;
+            }
+            rules.push(line);
+        } else {
+            let mut words = line.split_whitespace();
+            let title = (words.next(), words.next().map(|w| w.trim_end_matches('{')));
+            inside = title == (Some("chain"), Some(name)) && braces > 0;
+            depth = braces;
+        }
+    }
+    rules
+}
+
+/// DNS and DNS over TLS cannot leave by a physical interface.
+pub fn drops_dns(rule: &str) -> bool {
+    let rule: String = rule.split_whitespace().collect();
+    rule.contains("dport{53,853}drop")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_chain_of_a_loaded_table() {
+        let table = "\
+table inet cz_tunnel {
+\tchain output_guard_old {
+\t\tdrop
+\t}
+\tchain output_guard {
+\t\ttype filter hook output priority -10; policy accept;
+\t\toifname { \"lan*\", \"wlan*\" } udp dport { 53, 853 } drop # DNS
+\t\t# accept
+\t\toifname vmap {
+\t\t\t\"lo\" : accept
+\t\t}
+\t\tdrop
+\t}
+\tchain empty {
+\t}
+}
+";
+        let rules = chain(table, "output_guard");
+        assert_eq!(rules.len(), 6);
+        assert_eq!(
+            rules[5], "drop",
+            "the braces in a rule do not end the chain"
+        );
+        assert!(drops_dns(rules[1]) && !drops_dns(rules[0]) && !drops_dns(rules[5]));
+        assert!(chain(table, "empty").is_empty() && chain(table, "output").is_empty());
+        assert!(!drops_dns("udp dport { 53, 853 } accept"));
+    }
 }

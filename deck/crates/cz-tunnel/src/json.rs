@@ -152,6 +152,7 @@ value_from! {
     u16 => |v| Value::Number(v.into()),
     u32 => |v| Value::Number(v.into()),
     i64 => |v| Value::Number(v.into()),
+    f64 => |v| Number::from_f64(v).map_or(Value::Null, Value::Number),
     &str => |v| Value::Text(v.to_string()),
     String => |v| Value::Text(v),
     Map => |v| Value::Map(v),
@@ -233,7 +234,7 @@ impl<'de> Deserialize<'de> for Value {
                 Ok(Value::Number(v.into()))
             }
             fn visit_f64<E>(self, v: f64) -> Result<Value, E> {
-                Ok(Number::from_f64(v).map_or(Value::Null, Value::Number))
+                Ok(v.into())
             }
             fn visit_str<E>(self, v: &str) -> Result<Value, E> {
                 Ok(v.into())

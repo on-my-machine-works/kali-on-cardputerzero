@@ -24,13 +24,6 @@ pub struct Net {
     pub prefix: u8,
 }
 
-fn bits(ip: IpAddr) -> u128 {
-    match ip {
-        IpAddr::V4(ip) => u32::from(ip).into(),
-        IpAddr::V6(ip) => ip.into(),
-    }
-}
-
 impl Net {
     /// `IP`, `IP/PREFIX`, and for IPv4 also `IP/NETMASK` or `IP/HOSTMASK`.
     pub fn parse(text: &str) -> Option<Net> {
@@ -66,11 +59,6 @@ impl Net {
             }
         };
         Net { ip, ..self }
-    }
-
-    pub fn contains(self, ip: IpAddr) -> bool {
-        self.ip.is_ipv4() == ip.is_ipv4()
-            && bits(Net { ip, ..self }.network().ip) == bits(self.network().ip)
     }
 }
 
@@ -139,13 +127,5 @@ mod tests {
                 && !is_address("fe80::1%wlan0/64")
                 && !is_address("10.0.0.1/32")
         );
-    }
-
-    #[test]
-    fn contains() {
-        let net = Net::parse("10.55.0.0/24").unwrap();
-        assert!(net.contains("10.55.0.200".parse().unwrap()));
-        assert!(!net.contains("10.55.1.1".parse().unwrap()));
-        assert!(!net.contains("::a37:1".parse().unwrap()));
     }
 }

@@ -179,7 +179,7 @@ fn a_state_is_written_as_it_was() {
             continue;
         };
         let mut state = State::from_text(text);
-        let written = state.to_text();
+        let written = state.stamped_text();
         let stamp = |at: i64| format!("\"updated_at\": {at},");
         assert_eq!(
             written.replace(&stamp(state.updated_at), &stamp(1_700_000_000)),
@@ -204,14 +204,7 @@ fn firewall_tables() {
         };
         let state = scenario.state();
         let share = scenario.input("share-state").and_then(Share::parse);
-        let rules = Rules {
-            switches: state.switches.clone(),
-            status: &state.status,
-            tunnel_dns: &state.tunnel_dns,
-            upstream: state.upstream_allow.as_ref(),
-            share: share.as_ref(),
-            bypass_uid: state.bypass_uid,
-        };
+        let rules = Rules::of(&state, share.as_ref());
         assert_eq!(rules.render(), *text, "{}", scenario.name);
         seen += 1;
     }

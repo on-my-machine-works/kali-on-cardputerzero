@@ -220,7 +220,7 @@ impl State {
     }
 
     /// Everybody can read the file, so it never holds a password.
-    pub fn to_text(&mut self) -> String {
+    pub fn stamped_text(&mut self) -> String {
         self.schema = SCHEMA;
         self.updated_at = now();
         self.upstream = redact(&self.upstream);
@@ -280,7 +280,7 @@ mod tests {
         assert_eq!(state.owned.routing.rule_prios_v4, [150]);
         assert_eq!(state.wg_link, Some(None));
 
-        let written = state.to_text();
+        let written = state.stamped_text();
         for kept in [
             "\"later\": {\n    \"b\": 1,\n    \"a\": 2\n  }",
             "\"new\": \"x\"",
@@ -306,9 +306,9 @@ mod tests {
             upstream: "socks5h://bob:secret@h:1".into(),
             ..State::default()
         };
-        assert!(!state.to_text().contains("secret"));
+        assert!(!state.stamped_text().contains("secret"));
         assert!(state
-            .to_text()
+            .stamped_text()
             .contains("\"upstream\": \"socks5h://***@h:1\""));
     }
 }
