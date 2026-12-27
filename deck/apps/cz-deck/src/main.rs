@@ -2,7 +2,7 @@ use std::path::Path;
 
 fn dispatch(tag: &str, rest: &[String]) -> Option<Result<(), slint::PlatformError>> {
     match tag.trim_start_matches('-') {
-        "lookglass" | "cz-lookglass" => Some(cz_lookglass::run()),
+        "lookglass" | "cz-lookglass" => Some(cz_lookglass::run(rest.first().cloned())),
         "jack" | "cz-jack" => Some(cz_jack::run()),
         "netmap" | "cz-netmap" => Some(cz_netmap::run()),
         "pktlens" | "cz-pktlens" => Some(cz_pktlens::run()),

@@ -8,10 +8,6 @@ license.workspace = true
 repository.workspace = true
 publish.workspace = true
 
-[[bin]]
-name = "cz-radio"
-path = "src/main.rs"
-
 [dependencies]
 cz-kit = { workspace = true, features = ["hub"] }
 cz-hub = { workspace = true }

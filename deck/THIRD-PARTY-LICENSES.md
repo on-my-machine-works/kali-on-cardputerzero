@@ -2,9 +2,8 @@
 
 The programs in the `deck/` workspace use the Rust crates in the list below (resolved for `aarch64-unknown-linux-gnu`, including compile-time build and macro crates, excluding dev-dependencies):
 
-- `cz-deck` and the standalone `cz-radio` package also link the [Slint](https://slint.dev) toolkit under the GNU General Public License v3.0. We have no other Slint license. Thus **each Slint GUI binary as a whole is `GPL-3.0-only`**.
+- `cz-deck` also links the [Slint](https://slint.dev) toolkit under the GNU General Public License v3.0. We have no other Slint license. Thus **`cz-deck` as a whole is `GPL-3.0-only`**.
 - `cz-cap`, `cz-sys` (which is also `cz-vault` and `cz-tunnel`), `cz-wardrive-mon`, `cz-timesync`, and `cz-mesh-pipe` do not link Slint. They are `MIT`.
-- Standalone single-app packages (`cz-radio.deb` and `.fap.AppImage` bundles) include this workspace notice file. It lists every crate in `deck/`, which is a superset of the crates in any single app binary.
 
 The source code in `deck/` is `MIT`.
 

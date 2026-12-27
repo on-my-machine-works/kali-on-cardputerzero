@@ -376,15 +376,14 @@ impl Drop for App {
     }
 }
 
-/// Entry point used by `main.rs`: `cz-lookglass [target]`.
-pub fn run() -> Result<(), slint::PlatformError> {
+pub fn run(target: Option<String>) -> Result<(), slint::PlatformError> {
     cz_kit::init_backend_env();
     cz_kit::shutdown::install();
     cz_kit::shutdown::on_exit(cz_runner::shutdown);
     let app = App::new()?;
     let posture = slint::Timer::default();
     posture.start(slint::TimerMode::Repeated, Duration::from_secs(1), App::tick);
-    if let Some(t) = std::env::args().nth(1) {
+    if let Some(t) = target {
         let w = app.ui.as_weak();
         slint::Timer::single_shot(Duration::ZERO, move || {
             if w.upgrade().is_some() {
