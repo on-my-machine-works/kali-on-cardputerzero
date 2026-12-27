@@ -261,7 +261,7 @@ Install on Debian/Ubuntu/Kali with:
 
     # Build Cortex-A53 czctl shell & Wayland apps as invoking user before entering root stages
     local need_shell=0
-    local req_shell_bins=(czctl kali-usb-deck cz-deck cz-cap cz-vault cz-wardrive-mon cz-timesync cz-mesh-pipe cz-term cz-qr-scan cz-camera-engine cz-unleashed cz-jack-guard ov hev-socks5-tunnel zmx zmx.real)
+    local req_shell_bins=(czctl kali-usb-deck cz-deck cz-cap cz-vault cz-tunnel cz-wardrive-mon cz-timesync cz-mesh-pipe cz-term cz-qr-scan cz-camera-engine cz-unleashed cz-jack-guard ov hev-socks5-tunnel zmx zmx.real)
     [[ "${FORCE_SHELL_BUILD:-0}" == "1" ]] && need_shell=1
     for sb in "${req_shell_bins[@]}"; do
         [[ -x "$PREBUILT_SHELL_DIR/bin/$sb" ]] || need_shell=1
@@ -1296,7 +1296,7 @@ stage_launcher() {
     for s in cz-usb-gadget cz-flipper-gadget cz-badusb cz-ui-mode cz-hw-status \
              cz-hdmi-hotplug cz-desktop-session cz-desktop-ctl cz-desktop-bar \
              cz-desktop-deps cz-tiling-tutorial gen-kali-wallpaper.py \
-             cz-stealth cz-share cz-tunnel px cz-ota cz-cap-uart cz-boot-config cz-kali-menu cz-kali-pkgs cz-ov cz-term80 cz-browser cz-pkg \
+             cz-stealth cz-share px cz-ota cz-cap-uart cz-boot-config cz-kali-menu cz-kali-pkgs cz-ov cz-term80 cz-browser cz-pkg \
              cz-keyboard-layout cz-camera cz-session cz-nfc-cli cz-board cz-harden; do
         install -m 755 "$SCRIPT_DIR/scripts/$s" "$MNT_ROOT/usr/bin/$s"
         ln -sfn "../../bin/$s" "$MNT_ROOT/usr/local/bin/$s"
@@ -1320,7 +1320,7 @@ rm -rf /usr/src/cz-kali
 CHROOT
 
     # Install Cortex-A53 prebuilt binaries + Flipper Zero Unleashed runtime + compatibility symlinks
-    local shell_bins=(czctl kali-usb-deck cz-deck cz-cap cz-vault cz-wardrive-mon cz-timesync cz-mesh-pipe cz-term cz-qr-scan cz-camera-engine cz-unleashed cz-jack-guard ov hev-socks5-tunnel zmx zmx.real)
+    local shell_bins=(czctl kali-usb-deck cz-deck cz-cap cz-vault cz-tunnel cz-wardrive-mon cz-timesync cz-mesh-pipe cz-term cz-qr-scan cz-camera-engine cz-unleashed cz-jack-guard ov hev-socks5-tunnel zmx zmx.real)
     for sb in "${shell_bins[@]}"; do
         install -m 755 "$PREBUILT_SHELL_DIR/bin/$sb" "$MNT_ROOT/usr/bin/$sb"
         [[ "$sb" == cz-* ]] && ln -sfn "../../bin/$sb" "$MNT_ROOT/usr/local/bin/$sb"
@@ -1930,7 +1930,7 @@ CHROOT
     # Cortex-A53 czctl shell, ARMv8.0 binaries (unguarded LSE gate), 5 Wayland apps & :8899 Web KVM
     local objdump_bin="objdump"
     [[ "$HOST_ARCH" != "aarch64" ]] && objdump_bin="aarch64-linux-gnu-objdump"
-    local verify_bins=(/usr/bin/czctl /usr/bin/kali-usb-deck /usr/bin/cz-deck /usr/bin/cz-cap /usr/bin/cz-vault /usr/bin/cz-wardrive-mon /usr/bin/cz-timesync /usr/bin/cz-mesh-pipe /usr/bin/cz-term /usr/bin/zmx.real /usr/lib/cz-unleashed/panel /usr/lib/cz-unleashed/qemu-system-arm)
+    local verify_bins=(/usr/bin/czctl /usr/bin/kali-usb-deck /usr/bin/cz-deck /usr/bin/cz-cap /usr/bin/cz-vault /usr/bin/cz-tunnel /usr/bin/cz-wardrive-mon /usr/bin/cz-timesync /usr/bin/cz-mesh-pipe /usr/bin/cz-term /usr/bin/zmx.real /usr/lib/cz-unleashed/panel /usr/lib/cz-unleashed/qemu-system-arm)
     for sb in "${verify_bins[@]}"; do
         vcheck "[[ -x '$MNT_ROOT$sb' ]]" "Missing Cortex-A53 binary: $sb"
         local bad_lse=""

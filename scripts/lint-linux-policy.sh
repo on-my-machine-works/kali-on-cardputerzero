@@ -28,7 +28,7 @@ if [[ -n "$bad_paths" ]]; then
 fi
 
 # 2. No direct /usr/local/bin/cz-* invocations outside explicit legacy fallbacks/cleanup
-bad_local_bin="$(grep -rn '/usr/local/bin/cz-' shell/bin shell/crates overlays scripts 2>/dev/null \
+bad_local_bin="$(grep -rn '/usr/local/bin/cz-' shell/bin shell/crates deck/apps deck/crates overlays scripts 2>/dev/null \
     | grep -v '^overlays/etc/sudoers\.d/czctl-helpers:' \
     | grep -v '^scripts/lint-linux-policy\.sh:' \
     | grep -v '^scripts/deploy-live\.sh:.*rm -f' \

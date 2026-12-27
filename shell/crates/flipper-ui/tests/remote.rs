@@ -723,21 +723,29 @@ fn tunnel_dropzone_imports_ephemeral_profiles_and_honours_pin_auth() {
     let td = std::env::temp_dir().join(format!("cz-kvm-tunnel-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&td);
     let run_dir = td.join("run");
-    let etc_dir = td.join("etc");
     let cert_dir = td.join("cert");
     std::fs::create_dir_all(&cert_dir).unwrap();
 
-    let repo_root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-        .parent()
-        .and_then(|p| p.parent())
-        .and_then(|p| p.parent())
-        .expect("repo root");
-    let cz_tunnel = repo_root.join("scripts/cz-tunnel");
-    assert!(cz_tunnel.is_file(), "missing scripts/cz-tunnel");
+    let cz_tunnel = td.join("cz-tunnel");
+    let calls = td.join("calls");
+    std::fs::write(
+        &cz_tunnel,
+        format!(
+            r#"#!/bin/sh
+echo "$*" >> '{calls}'
+case "$1" in
+import) cat >> '{calls}'; echo '{{"ok": true, "name": "kvm-vless", "engine": "sing-box"}}' ;;
+list-profiles) echo '[{{"name": "kvm-vless", "engine": "sing-box", "storage": "ephemeral", "uuid": "b831381d"}}]' ;;
+esac
+"#,
+            calls = calls.display()
+        ),
+    )
+    .unwrap();
+    std::fs::set_permissions(&cz_tunnel, std::fs::Permissions::from_mode(0o755)).unwrap();
 
     std::env::set_var("CZ_TUNNEL_BIN", &cz_tunnel);
     std::env::set_var("CZ_TUNNEL_RUN_DIR", &run_dir);
-    std::env::set_var("CZ_TUNNEL_ETC_DIR", &etc_dir);
 
     // 1. Plaintext HTTP Web KVM MUST reject /tunnel/import even after PIN login.
     let http_view = RemoteView::bind_secured(
@@ -914,7 +922,6 @@ fn tunnel_dropzone_imports_ephemeral_profiles_and_honours_pin_auth() {
     );
     assert!(csrf_st.contains("403"), "cross-origin import: {csrf_st}");
 
-    // Valid VLESS import over HTTPS Web KVM writes a 0600 sing-box JSON profile in ephemeral /run only.
     let vless_body = "{\"payload\":\"vless://b831381d-6324-4d53-ad4f-8cda98b3f811@kvm.example.com:443?security=tls&sni=kvm.example.com#kvm-vless\",\"name\":\"\",\"storage\":\"ephemeral\"}";
     let (imp_st, _, imp_bytes) = https_req("POST /tunnel/import", &valid_hdrs, vless_body);
     assert!(imp_st.contains("200"), "import status: {imp_st}");
@@ -922,18 +929,19 @@ fn tunnel_dropzone_imports_ephemeral_profiles_and_honours_pin_auth() {
     assert!(imp_txt.contains("\"ok\": true") || imp_txt.contains("\"ok\":true"), "{imp_txt}");
     assert!(imp_txt.contains("\"engine\": \"sing-box\""), "{imp_txt}");
 
-    let prof_file = run_dir.join("profiles/kvm-vless.json");
-    assert!(prof_file.is_file(), "expected 0600 profile in ephemeral run_dir");
-    assert_eq!(std::fs::metadata(&prof_file).unwrap().permissions().mode() & 0o777, 0o600);
-    assert!(!etc_dir.exists(), "ephemeral Web KVM import touched persistent etc_dir");
+    // The payload has a password. It goes through a pipe, because every user can read arguments.
+    let vless = "vless://b831381d-6324-4d53-ad4f-8cda98b3f811@kvm.example.com:443?security=tls&sni=kvm.example.com#kvm-vless";
+    let want = format!("import --from stdin --storage ephemeral --json\n{vless}");
+    assert_eq!(std::fs::read_to_string(&calls).unwrap(), want);
 
     // Path-traversal profile name is rejected cleanly.
     let bad_body = "{\"payload\":\"socks5://10.55.0.2:1080\",\"name\":\"../escape\",\"storage\":\"ephemeral\"}";
     let (_, _, bad_bytes) = https_req("POST /tunnel/import", &valid_hdrs, bad_body);
     let bad_txt = String::from_utf8_lossy(&bad_bytes);
     assert!(bad_txt.contains("\"ok\":false"), "{bad_txt}");
+    assert_eq!(std::fs::read_to_string(&calls).unwrap(), want);
 
-    // GET /tunnel/status lists the imported profile with secrets redacted.
+    // GET /tunnel/status lists the profile without its other fields.
     let (st_hdr, _, st_bytes) = https_req("GET /tunnel/status", &cookie, "");
     assert!(st_hdr.contains("200"));
     let st_txt = String::from_utf8_lossy(&st_bytes);
@@ -942,7 +950,6 @@ fn tunnel_dropzone_imports_ephemeral_profiles_and_honours_pin_auth() {
 
     std::env::remove_var("CZ_TUNNEL_BIN");
     std::env::remove_var("CZ_TUNNEL_RUN_DIR");
-    std::env::remove_var("CZ_TUNNEL_ETC_DIR");
     let _ = std::fs::remove_dir_all(&td);
 }
 

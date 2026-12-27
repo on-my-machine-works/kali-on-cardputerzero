@@ -50,7 +50,7 @@ The deployer rebuilds the shell if the staged build has no source fingerprint or
 # Shell: rustfmt, clippy, tests, a build without the device, colour tokens, and the OTA install plan:
 sh shell/ci/cz-check.sh
 
-# All scripts, workflows, themes, and system files (about two minutes, no Rust build):
+# All scripts, workflows, themes, and system files (about two minutes):
 ./scripts/ci/fast-checks.sh
 
 # cz-term: its tests, and two public terminal test suites that the script downloads:

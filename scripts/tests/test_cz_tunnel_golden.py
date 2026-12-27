@@ -1,17 +1,14 @@
 #!/usr/bin/env python3
 """Compares everything `cz-tunnel` writes and runs with recorded files in data/cz-tunnel.
 
-`CZ_TUNNEL_BIN` names another program to test. `CZ_TUNNEL_WRITE_GOLDEN=1` records the files again:
-read the difference before you commit it. The crate `cz-tunnel` reads the same files in its tests.
+`CZ_TUNNEL_WRITE_GOLDEN=1` records the files again: read the difference before you commit it. The crate
+`cz-tunnel` reads the same files in its tests, and `switches.txt` only there.
 """
 
 from __future__ import annotations
 
 import base64
 from concurrent.futures import ThreadPoolExecutor
-import importlib.machinery
-import importlib.util
-import itertools
 import json
 import os
 from pathlib import Path
@@ -22,10 +19,12 @@ import tempfile
 import time
 import unittest
 
+if __package__:
+    from .tunnel_program import cz_tunnel
+else:
+    from tunnel_program import cz_tunnel
+
 REPO_ROOT = Path(__file__).resolve().parents[2]
-PROGRAM = Path(os.environ.get("CZ_TUNNEL_BIN") or REPO_ROOT / "scripts" / "cz-tunnel").resolve()
-IS_SCRIPT = PROGRAM.read_bytes().startswith(b"#!")
-COMMAND = [*(["python3"] if IS_SCRIPT else []), str(PROGRAM)]
 GOLDEN = Path(__file__).parent / "data" / "cz-tunnel"
 WRITE = os.environ.get("CZ_TUNNEL_WRITE_GOLDEN") == "1"
 
@@ -581,7 +580,7 @@ class Sandbox:
         else:
             (self.base / "run" / ".net_ops.jsonl").unlink(missing_ok=True)
             r = subprocess.run(
-                [*COMMAND, *(self.here(a) for a in step["args"])],
+                [cz_tunnel(), *(self.here(a) for a in step["args"])],
                 env=self.env,
                 input=step.get("stdin", ""),
                 capture_output=True,
@@ -651,38 +650,6 @@ class GoldenTests(unittest.TestCase):
                 self.assertEqual(text, path.read_text(encoding="utf-8"))
         recorded = {p.stem for p in GOLDEN.glob("*.txt")} - {"switches"}
         self.assertEqual(recorded, set(SCENARIOS), "a file without a scenario")
-
-    @unittest.skipUnless(IS_SCRIPT, "the crate checks this file itself")
-    def test_switch_combinations(self) -> None:
-        loader = importlib.machinery.SourceFileLoader("cz_tunnel_switches", str(PROGRAM))
-        spec = importlib.util.spec_from_loader("cz_tunnel_switches", loader)
-        script = importlib.util.module_from_spec(spec)
-        loader.exec_module(script)
-
-        def verdict(scene: str, change: dict[str, str]) -> str:
-            try:
-                got = script.validate_switches(scene, {**script.SCENE_PRESETS[scene], **change})
-            except script.TunnelError as exc:
-                return f"no: {exc}"
-            return "ok: " + " ".join([*got.values(), *script.compute_badge(scene, got)])
-
-        changes = [
-            *({"scope": s, "engine": e} for s, e in itertools.product(script.SCOPES, script.ENGINES)),
-            *({"dns": d} for d in ("untouched", "tunnel-strict", "portal-grace", "portal-grace=5", "portal-grace=4", "x")),
-            *({"killswitch": k} for k in ("off", "strict", "x")),
-            *({key: v} for key in ("lan_bypass", "stealth_couple") for v in ("on", "off", "x")),
-            *({"storage": v} for v in ("ephemeral", "persistent", "x")),
-            *({"on_usb_flip": v} for v in ("auto-teardown", "pause-wait", "ignore", "x")),
-        ]
-        text = "".join(
-            f"{scene} {' '.join(f'{k}={v}' for k, v in change.items())} -> {verdict(scene, change)}\n"
-            for scene in script.SCENES
-            for change in [{}, *changes]
-        )
-        path = GOLDEN / "switches.txt"
-        if WRITE:
-            path.write_text(text, encoding="utf-8")
-        self.assertEqual(text, path.read_text(encoding="utf-8"))
 
 
 if __name__ == "__main__":

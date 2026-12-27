@@ -17,8 +17,6 @@ Covers, among others:
 from __future__ import annotations
 
 import http.server
-import importlib.machinery
-import importlib.util
 import ipaddress
 import json
 import os
@@ -36,48 +34,23 @@ import threading
 import time
 from typing import Any
 import unittest
-from unittest.mock import patch
+
+if __package__:
+    from .tunnel_program import cz_tunnel
+else:
+    from tunnel_program import cz_tunnel
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
-# The program under test. Another one can be named, and then only its command line is used.
-CZ_TUNNEL_BIN = Path(os.environ.get("CZ_TUNNEL_BIN") or REPO_ROOT / "scripts" / "cz-tunnel").resolve()
-IS_SCRIPT = CZ_TUNNEL_BIN.read_bytes().startswith(b"#!")
-CZ_TUNNEL_CMD = [*(["python3"] if IS_SCRIPT else []), str(CZ_TUNNEL_BIN)]
 PX_BIN = REPO_ROOT / "scripts" / "px"
 PROFILE_D_SH = REPO_ROOT / "overlays" / "rootfs" / "etc" / "profile.d" / "cz-tunnel.sh"
 APT_CONF_90 = REPO_ROOT / "overlays" / "rootfs" / "etc" / "apt" / "apt.conf.d" / "90cz-tunnel"
 APT_DETECT_BIN = REPO_ROOT / "overlays" / "rootfs" / "usr" / "lib" / "czctl" / "apt-proxy-detect"
 
 
-def load_cz_tunnel_module():
-    loader = importlib.machinery.SourceFileLoader("cz_tunnel_mod", str(CZ_TUNNEL_BIN))
-    spec = importlib.util.spec_from_loader("cz_tunnel_mod", loader)
-    assert spec and spec.loader
-    mod = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(mod)
-    return mod
-
-
-CZ_MOD = load_cz_tunnel_module() if IS_SCRIPT else None
-script_only = unittest.skipUnless(IS_SCRIPT, "calls a Python function, which the crate tests itself")
-native_only = unittest.skipIf(IS_SCRIPT, "the script does not undo its changes after a signal")
-
-
 def chain_rules(ruleset: str, chain: str) -> list[str]:
     """The lines of one chain, without comments."""
     body = ruleset.split(f"    chain {chain} {{\n", 1)[1].split("\n    }\n", 1)[0]
     return [rule for line in body.splitlines() if (rule := line.split("#", 1)[0].strip())]
-
-
-@script_only
-class ScannerFramingTests(unittest.TestCase):
-    def test_only_the_protocol_newline_is_removed(self):
-        payload = "  [Interface]\r\n\t# café  \n\n[Peer]\n"
-        result = subprocess.CompletedProcess([], 0, ("QR-Code\t" + payload + "\n").encode(), b"")
-        with patch.dict(os.environ, CZ_TUNNEL_QR_BIN="/bin/true"), patch.object(
-            subprocess, "run", return_value=result
-        ):
-            self.assertEqual(CZ_MOD.scan_camera_qr(), payload)
 
 
 class _ThreadedTCPServer(socketserver.ThreadingMixIn, socketserver.TCPServer):
@@ -265,7 +238,7 @@ class CzTunnelTests(unittest.TestCase):
         stdin_text: str | None = None,
     ) -> subprocess.CompletedProcess[str]:
         return subprocess.run(
-            [*CZ_TUNNEL_CMD, *args],
+            [cz_tunnel(), *args],
             env=self.env(extra_env),
             input=stdin_text,
             capture_output=True,
@@ -1043,7 +1016,7 @@ class CzTunnelTests(unittest.TestCase):
             free_port = probe_sock.getsockname()[1]
 
         ca_proc = subprocess.Popen(
-            [*CZ_TUNNEL_CMD, "_serve-ca-http"],
+            [cz_tunnel(), "_serve-ca-http"],
             env=self.env({"CZ_TUNNEL_CA_BIND": "127.0.0.1", "CZ_TUNNEL_CA_PORT": str(free_port)}),
             stdout=subprocess.DEVNULL,
             stderr=subprocess.DEVNULL,
@@ -1367,6 +1340,14 @@ class CzTunnelTests(unittest.TestCase):
         self.assertIn("redsocks.service", build_sh)
         self.assertNotRegex(build_sh, r"ln\s+-s[^\n]*wants/cz-tunnel")
 
+    def test_every_install_path_ships_the_compiled_program(self) -> None:
+        self.assertFalse((REPO_ROOT / "scripts/cz-tunnel").exists())
+        for script, lists in (("build.sh", 2), ("scripts/deploy-live.sh", 1), ("scripts/build-ota-bundle.sh", 2)):
+            text = (REPO_ROOT / script).read_text(encoding="utf-8")
+            self.assertEqual(text.count("cz-cap cz-vault cz-tunnel cz-wardrive-mon"), lists, script)
+            for names in re.findall(r"\bfor s in ([^;]+); do", text):
+                self.assertNotIn("cz-tunnel", names.split(), f"{script} copies it from scripts/")
+
     def test_tunnel_ota_dependencies(self) -> None:
         # Verify OTA bundle & post-OTA completer include all new base packages and keep redsocks disabled
         ota_sh = (REPO_ROOT / "scripts" / "build-ota-bundle.sh").read_text(encoding="utf-8")
@@ -1559,7 +1540,7 @@ class CzTunnelTests(unittest.TestCase):
 
         cz_tunnel_wrap = fake_bin / "cz-tunnel-wrap"
         cz_tunnel_wrap.write_text(
-            f'#!/bin/sh\nexec {shlex.join(CZ_TUNNEL_CMD)} "$@"\n',
+            f'#!/bin/sh\nexec {shlex.quote(cz_tunnel())} "$@"\n',
             encoding="utf-8",
         )
         cz_tunnel_wrap.chmod(0o755)
@@ -1626,7 +1607,7 @@ class CzTunnelTests(unittest.TestCase):
 
         # 3. Valid tunneled uplink succeeds end-to-end
         subprocess.run(
-            [*CZ_TUNNEL_CMD, "import", "--from", "stdin", "--name", "ok-wg", "--storage", "ephemeral"],
+            [cz_tunnel(), "import", "--from", "stdin", "--name", "ok-wg", "--storage", "ephemeral"],
             env=share_env,
             input=self._sample_wg_conf(),
             text=True,
@@ -1644,7 +1625,7 @@ class CzTunnelTests(unittest.TestCase):
         self.assertTrue(con_up_file.exists())
         self.assertEqual(
             subprocess.run(
-                [*CZ_TUNNEL_CMD, "status", "--badge"],
+                [cz_tunnel(), "status", "--badge"],
                 env=share_env,
                 capture_output=True,
                 text=True,
@@ -1657,7 +1638,7 @@ class CzTunnelTests(unittest.TestCase):
         # 4. Reverse path: cz-tunnel up --scene travel-router fails and rolls back when cz-share fails (Wi-Fi off)
         wifi_radio_file.write_text("disabled\n", encoding="utf-8")
         r_rev_fail = subprocess.run(
-            [*CZ_TUNNEL_CMD, "up", "--scene", "travel-router", "--profile", "ok-wg"],
+            [cz_tunnel(), "up", "--scene", "travel-router", "--profile", "ok-wg"],
             env=share_env,
             capture_output=True,
             text=True,
@@ -1666,7 +1647,7 @@ class CzTunnelTests(unittest.TestCase):
         self.assertNotEqual(r_rev_fail.returncode, 0)
         rev_st = json.loads(
             subprocess.run(
-                [*CZ_TUNNEL_CMD, "status", "--json"],
+                [cz_tunnel(), "status", "--json"],
                 env=share_env,
                 capture_output=True,
                 text=True,
@@ -1983,7 +1964,6 @@ class CzTunnelTests(unittest.TestCase):
         self.assertEqual(self.run_cli("down", extra_env=extra).returncode, 0)
         self.assertEqual(ip_fwd_file.read_text(encoding="utf-8").strip(), "0")
 
-    @native_only
     def test_a_signal_during_up_rolls_back(self) -> None:
         net_state = self.base / "fake_net_state_signal.json"
         share = self.base / "cz-share"
@@ -2167,7 +2147,7 @@ class CzTunnelTests(unittest.TestCase):
 
         cz_tunnel_wrap = fake_bin / "cz-tunnel-wrap"
         cz_tunnel_wrap.write_text(
-            f'#!/bin/sh\nexec {shlex.join(CZ_TUNNEL_CMD)} "$@"\n',
+            f'#!/bin/sh\nexec {shlex.quote(cz_tunnel())} "$@"\n',
             encoding="utf-8",
         )
         cz_tunnel_wrap.chmod(0o755)
@@ -2193,7 +2173,7 @@ class CzTunnelTests(unittest.TestCase):
 
         def run_tunnel_bounded(*args: str, stdin_text: str | None = None) -> subprocess.CompletedProcess[str]:
             return subprocess.run(
-                [*CZ_TUNNEL_CMD, *args],
+                [cz_tunnel(), *args],
                 env=share_env,
                 input=stdin_text,
                 capture_output=True,

@@ -2,13 +2,14 @@
 # fast-checks.sh - the quick checks every push and pull request runs.
 #
 # The same gates the release build applies, plus a few cheap ones it lacks, all
-# in a couple of minutes and with no Rust build. Run it before you push:
+# in a couple of minutes. The only Rust build is a debug cz-tunnel, for its tests.
+# Run it before you push:
 #
 #   ./scripts/ci/fast-checks.sh          # everything
 #   ./scripts/ci/fast-checks.sh shell    # one check by name (see `checks` below)
 #
 # Every check runs even after one fails, so one push shows every problem.
-# Needs: bash, git, python3, shellcheck, make, gcc; actionlint and visudo when present.
+# Needs: bash, git, python3, cargo, shellcheck, make, gcc; actionlint and visudo when present.
 
 set -uo pipefail
 

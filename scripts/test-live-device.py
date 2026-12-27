@@ -323,6 +323,12 @@ def stage_hardware() -> None:
 
 
 # ── Stage 3: Cortex-A53 Binary & Shared Library Gate ─────────────────────────
+def is_arm64(path: str) -> bool:
+    with open(path, "rb") as f:
+        head = f.read(20)
+    return head[:5] == b"\x7fELF\x02" and head[18:] == b"\xb7\x00"
+
+
 def stage_binaries() -> None:
     st = "3/6 Binaries"
     print(f"\n=== [{st}] Cortex-A53 Execution & Shared Library Gate ===", flush=True)
@@ -460,15 +466,19 @@ def stage_binaries() -> None:
         tools &= (info.st_uid, info.st_gid, info.st_mode & 0o777) == (0, 0, mode)
     tools &= sh("cat /sys/module/powerfail_suo/version").stdout.strip() == "2"
     tools &= sh("pgrep -x cz-vault").returncode == 1
-    with open("/usr/bin/cz-vault", "rb") as f:
-        head = f.read(20)
-    native = head[:5] == b"\x7fELF\x02" and head[18:] == b"\xb7\x00"
+    native = is_arm64("/usr/bin/cz-vault")
     check(
         st,
         vault.get("state") in ("unconfigured", "locked", "unlocked") and tools and native and all(granted),
         f"cz-vault {vault.get('state')}, an ARM64 program with its tools, sudo rule and shutdown unit",
         f"cz-vault check failed: status={vault}, tools={tools}, {native=}, sudo={granted}",
     )
+    tunnel = json.loads(sh("cz-tunnel status --json").stdout or "{}")
+    profiles = sh("sudo -n /usr/bin/cz-tunnel list-profiles --json")
+    check(st, is_arm64("/usr/bin/cz-tunnel") and "status" in tunnel and profiles.returncode == 0
+          and isinstance(json.loads(profiles.stdout), list) and not python_runs("cz-tunnel"),
+          f"cz-tunnel {tunnel.get('status')}, an ARM64 program that may list the profiles",
+          f"cz-tunnel check failed: {tunnel=}, {profiles=}")
     folder = os.lstat(CAPTURES)
     immutable = "i" in sudo_sh(f"lsattr -d {CAPTURES}").stdout.split(" ")[0]
     if vault.get("state") == "locked":
