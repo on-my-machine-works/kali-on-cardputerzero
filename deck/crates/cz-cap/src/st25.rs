@@ -1,4 +1,5 @@
 use std::io;
+use std::os::unix::io::RawFd;
 use std::path::Path;
 use std::thread;
 use std::time::{Duration, Instant};
@@ -51,6 +52,8 @@ const CMD_TRANSMIT_REQA: u8 = 0xC6;
 const CMD_TRANSMIT_WUPA: u8 = 0xC7;
 const CMD_INITIAL_FIELD_ON: u8 = 0xC8;
 const CMD_GOTO_SENSE: u8 = 0xCD;
+const CMD_GOTO_SLEEP: u8 = 0xCE;
+const CMD_UNMASK_RECEIVE_DATA: u8 = 0xD1;
 const CMD_RESET_RX_GAIN: u8 = 0xD5;
 const CMD_ADJUST_REGULATORS: u8 = 0xD6;
 const CMD_CLEAR_FIFO: u8 = 0xDB;
@@ -79,6 +82,7 @@ const MODE_TARGET_A: u8 = 0x88;
 const MODE_TARGET_F: u8 = 0x98;
 
 const PT_LISTEN: u8 = 0x5C;
+const PT_D_106_AC_A: u8 = 0x01;
 const AUX_NFC_ID_MASK: u8 = 0x30;
 const AUX_NFC_ID_7: u8 = 0x10;
 const AUX_MOD_LM: u8 = 0x30;
@@ -94,6 +98,7 @@ const TIMER_NRT_EMV: u8 = 0x02;
 
 const I_OSC: u32 = 0x8000_0000;
 const I_RXE: u32 = 0x1000_0000;
+const I_TXE: u32 = 0x0800_0000;
 const I_NRE: u32 = 0x0040_0000;
 const I_EON: u32 = 0x0010_0000;
 const I_EOF: u32 = 0x0008_0000;
@@ -737,10 +742,24 @@ where
     }
 }
 
+/// Event observed while operating as a passive 106 kbps ISO 14443-4A target.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum TargetEvent {
+    Idle,
+    Activated,
+    RxFrame(Vec<u8>),
+    BadFrame,
+    FieldLost,
+}
+
 pub trait NfcBackend {
     /// Whether the chip still answers. It does not when the Cap has lost its 5V.
     fn answers(&mut self) -> bool {
         true
+    }
+    /// Optional pollable interrupt descriptor for waking target/initiator waits without latency.
+    fn irq_fd(&self) -> Option<RawFd> {
+        None
     }
     fn set_field(&mut self, on: bool) -> bool;
     fn field_active(&self) -> bool;
@@ -768,6 +787,20 @@ pub trait NfcBackend {
         cmd: &[u8],
         nrt_us: u64,
     ) -> Result<Vec<u8>, Pn532Status>;
+
+    fn target_start_a(&mut self, _pt: &[u8; 15]) -> bool {
+        false
+    }
+    fn target_poll(&mut self) -> TargetEvent {
+        TargetEvent::FieldLost
+    }
+    fn target_tx_crc_a(&mut self, _payload: &[u8]) -> bool {
+        false
+    }
+    fn target_unmask_rx(&mut self) {}
+    fn target_sense(&mut self) {}
+    fn target_sleep(&mut self) {}
+    fn target_stop(&mut self) {}
 
     fn isodep_transceive(
         &mut self,
@@ -1031,6 +1064,11 @@ impl St25 {
             let hit = self.pending & mask;
             if hit != 0 {
                 self.pending &= !hit;
+                if self.pending == 0 {
+                    if let Some(l) = self.irq.as_mut() {
+                        drain_events(l, 0);
+                    }
+                }
                 return hit;
             }
             let left = timeout.saturating_sub(t0.elapsed());
@@ -1135,13 +1173,20 @@ impl St25 {
     }
 
     pub fn power_down(&mut self) {
+        if self.listening {
+            self.listen_stop();
+        }
         self.cmd(CMD_STOP_ALL);
+        self.wr(REG_ISO14443A, 0x00);
+        self.modify(REG_AUX, 0, AUX_NFC_ID_MASK | AUX_NO_CRC_RX);
+        self.modify(REG_PASSIVE_TARGET, 0x50, 0xF0 | PT_D_106_AC_A);
         self.wr(REG_OP_CONTROL, 0);
         self.wr_n(REG_IRQ_MASK_MAIN, &[0xFF, 0xFF, 0xFF, 0xFF]);
         self.field = false;
         self.halted_in_field = false;
         self.mode = 0;
         self.listening = false;
+        self.was_active = false;
     }
 
     pub fn external_field_detected(&self) -> bool {
@@ -1669,8 +1714,30 @@ impl St25 {
 
     pub fn listen_stop(&mut self) {
         self.cmd(CMD_STOP_ALL);
+        self.wr(REG_ISO14443A, 0x00);
+        self.modify(REG_AUX, 0, AUX_NFC_ID_MASK | AUX_NO_CRC_RX);
+        self.modify(REG_PASSIVE_TARGET, 0x50, 0xF0 | PT_D_106_AC_A);
         self.wr_n(REG_IRQ_MASK_MAIN, &[0xFF, 0xFF, 0xFF, 0xFF]);
+        self.clear_irqs();
         self.listening = false;
+        self.was_active = false;
+        self.mode = 0;
+    }
+
+    pub fn irq_fd(&self) -> Option<RawFd> {
+        self.irq.as_ref().map(GpioLine::fd)
+    }
+
+    fn target_goto(&mut self, sleep: bool) {
+        self.wr(REG_ISO14443A, 0x00);
+        self.modify(REG_AUX, 0, AUX_NO_CRC_RX);
+        self.modify(REG_PASSIVE_TARGET, 0, PT_D_106_AC_A);
+        self.cmd(CMD_STOP_ALL);
+        self.cmd(if sleep {
+            CMD_GOTO_SLEEP
+        } else {
+            CMD_GOTO_SENSE
+        });
         self.was_active = false;
     }
 }
@@ -1678,6 +1745,10 @@ impl St25 {
 impl NfcBackend for St25 {
     fn answers(&mut self) -> bool {
         (0..2).any(|_| self.rd(REG_IC_IDENTITY) & 0xF8 == 0x28)
+    }
+
+    fn irq_fd(&self) -> Option<RawFd> {
+        St25::irq_fd(self)
     }
 
     fn set_field(&mut self, on: bool) -> bool {
@@ -2047,6 +2118,138 @@ impl NfcBackend for St25 {
         }
         self.transceive(cmd, true, nrt_us)
             .ok_or(Pn532Status::Timeout)
+    }
+
+    fn target_start_a(&mut self, pt: &[u8; 15]) -> bool {
+        if passive_enabled() {
+            self.listen_stop();
+            return false;
+        }
+        self.cmd(CMD_STOP_ALL);
+        self.field = false;
+        self.halted_in_field = false;
+        self.mode = MODE_TARGET_A;
+        self.wr(REG_OP_CONTROL, OP_EN | OP_RX_EN | OP_EN_FD_AUTO);
+        self.wr(REG_MODE, MODE_TARGET_A);
+        self.wr(REG_BIT_RATE, 0x00);
+        self.wr(REG_ISO14443A, 0x00);
+        self.wr(REG_PASSIVE_TARGET, PT_LISTEN);
+        self.wr(REG_PT_MOD, 0x0F);
+        let aux_mod = self.rd_b(REGB_AUX_MOD);
+        self.wr_b(REGB_AUX_MOD, aux_mod | AUX_MOD_LM);
+        self.wr(REG_MASK_RX_TIMER, 0x02);
+        self.modify(REG_AUX, 0, AUX_NFC_ID_MASK | AUX_NO_CRC_RX);
+        self.wr_n(REG_RX_CONF1, &[0x08, 0x2D, 0x00, 0x00]);
+        self.xfer(&mut [CMD_SPACE_B, REGB_CORR_CONF1, 0x51, 0x00]);
+        let mut load = [0u8; 16];
+        load[0] = OP_PT_A_LOAD;
+        load[1..].copy_from_slice(pt);
+        self.xfer(&mut load);
+        // Unmask RXE + TXE, EON + EOF, CRC/PAR/ERR1/ERR2, and WU_A/WU_A_X.
+        self.wr_n(REG_IRQ_MASK_MAIN, &[!0x18, !0x18, !0xF0, !0x03]);
+        self.clear_irqs();
+        self.cmd(CMD_GOTO_SENSE);
+        self.listening = true;
+        self.was_active = false;
+        true
+    }
+
+    fn target_poll(&mut self) -> TargetEvent {
+        if passive_enabled() || !self.listening {
+            self.listen_stop();
+            return TargetEvent::FieldLost;
+        }
+        if let Some(l) = self.irq.as_mut() {
+            drain_events(l, 0);
+        }
+        let irqs = self.pending | self.read_irqs();
+        self.pending = 0;
+
+        if (irqs & (I_WU_A | I_WU_A_X)) != 0 {
+            self.modify(REG_PASSIVE_TARGET, PT_D_106_AC_A, 0);
+            self.wr(REG_ISO14443A, 0x00);
+            self.modify(REG_AUX, AUX_NO_CRC_RX, 0);
+            self.was_active = true;
+            // Preserve any coalesced RXE/EOF/error bits for the immediate next poll.
+            self.pending |= irqs & !(I_WU_A | I_WU_A_X | I_EON);
+            return TargetEvent::Activated;
+        }
+
+        if (irqs & I_RXE) != 0 && (irqs & I_EOF) == 0 && self.was_active {
+            let Some((rd, last_bits)) = self.read_fifo_with_bits() else {
+                self.cmd(CMD_UNMASK_RECEIVE_DATA);
+                return TargetEvent::Idle;
+            };
+            if (irqs & (I_PAR | I_ERR1 | I_ERR2)) != 0 || last_bits != 0 || rd.len() < 3 {
+                self.cmd(CMD_UNMASK_RECEIVE_DATA);
+                return TargetEvent::BadFrame;
+            }
+            let (payload, rx_crc) = rd.split_at(rd.len() - 2);
+            if crc_a(payload) != [rx_crc[0], rx_crc[1]] {
+                self.cmd(CMD_UNMASK_RECEIVE_DATA);
+                return TargetEvent::BadFrame;
+            }
+            return TargetEvent::RxFrame(payload.to_vec());
+        }
+
+        if (irqs & I_EOF) != 0 && !self.external_field_detected() {
+            self.was_active = false;
+            return TargetEvent::FieldLost;
+        }
+
+        TargetEvent::Idle
+    }
+
+    fn target_tx_crc_a(&mut self, payload: &[u8]) -> bool {
+        if passive_enabled() || !self.listening || payload.is_empty() || payload.len() > 510 {
+            if passive_enabled() {
+                self.listen_stop();
+            }
+            return false;
+        }
+        let pre = self.pending | self.read_irqs();
+        self.pending = pre;
+        if (pre & (I_RXE | I_EOF)) != 0 {
+            return false;
+        }
+        self.wr(REG_ISO14443A, 0x00);
+        self.cmd(CMD_CLEAR_FIFO);
+        let mut load = Vec::with_capacity(payload.len() + 1);
+        load.push(OP_FIFO_LOAD);
+        load.extend_from_slice(payload);
+        self.xfer(&mut load);
+        let num = (payload.len() as u16) << 3;
+        self.wr_n(REG_NUM_TX1, &num.to_be_bytes());
+        self.cmd(CMD_TRANSMIT_WITH_CRC);
+        let tx_us = (payload.len() as u64).saturating_mul(95) + 12_000;
+        let hit = self.wait_irq(I_TXE | I_EOF, Duration::from_micros(tx_us));
+        if (hit & I_EOF) != 0 {
+            self.pending |= I_EOF;
+            return false;
+        }
+        (hit & I_TXE) != 0
+    }
+
+    fn target_unmask_rx(&mut self) {
+        if self.listening && !passive_enabled() {
+            self.cmd(CMD_UNMASK_RECEIVE_DATA);
+        }
+    }
+
+    fn target_sense(&mut self) {
+        if self.listening && !passive_enabled() {
+            self.target_goto(false);
+        }
+    }
+
+    fn target_sleep(&mut self) {
+        if self.listening && !passive_enabled() {
+            self.target_goto(true);
+        }
+    }
+
+    fn target_stop(&mut self) {
+        self.listen_stop();
     }
 }
 

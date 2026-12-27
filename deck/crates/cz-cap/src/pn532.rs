@@ -12,10 +12,11 @@ use std::time::{Duration, Instant};
 
 use crate::mfc::{suc_n, MfcCipher};
 use crate::passive_enabled;
+use crate::picc::{build_ats, is_pps_106k, PiccSession, TgInitParams};
 use crate::st25::{
-    air_pack_bits, air_unpack_bits, classify_nfc_a, crc_a, odd_parity_bit, parse_ats_params,
-    IsoDepState, NfcBackend, NfcProtocol, Pn532Status, RawNfcAFrame, SelectedNfcA, SelectedNfcB,
-    SelectedNfcF,
+    air_pack_bits, air_unpack_bits, classify_nfc_a, crc_a, fsc_from_code, odd_parity_bit,
+    parse_ats_params, IsoDepState, NfcBackend, NfcProtocol, Pn532Status, RawNfcAFrame,
+    SelectedNfcA, SelectedNfcB, SelectedNfcF, TargetEvent,
 };
 
 pub const DEFAULT_PTY_PATH: &str = "/run/cz-nfc/pn532";
@@ -299,6 +300,7 @@ pub struct Pn532Engine<B: NfcBackend> {
     retry_timeout_us: u64,
     ciu_regs: BTreeMap<u16, u8>,
     active_target: Option<ActiveTarget>,
+    picc: Option<PiccSession>,
     mfc_cipher: Option<MfcCipher>,
     mfc_nonce_seq: u32,
     mfc_auth_failed: bool,
@@ -316,6 +318,7 @@ impl<B: NfcBackend> Pn532Engine<B> {
             retry_timeout_us: DEFAULT_RETRY_TIMEOUT_US,
             ciu_regs: BTreeMap::new(),
             active_target: None,
+            picc: None,
             mfc_cipher: None,
             mfc_nonce_seq: 0x5A3C_96E1,
             mfc_auth_failed: false,
@@ -388,7 +391,31 @@ impl<B: NfcBackend> Pn532Engine<B> {
         self.last_tag_summary.clone()
     }
 
+    pub fn picc_active(&self) -> bool {
+        self.picc.as_ref().is_some_and(|p| !p.released)
+    }
+
+    pub fn stop_picc_target(&mut self) {
+        if self.picc.take().is_some() {
+            self.backend.target_stop();
+        }
+    }
+
+    pub fn next_poll_timeout_ms(&self) -> i32 {
+        self.picc
+            .as_ref()
+            .and_then(PiccSession::next_keepalive_timeout_ms)
+            .unwrap_or(100)
+    }
+
+    pub fn service_picc_keepalive(&mut self) {
+        if let Some(picc) = &mut self.picc {
+            picc.service_keepalive(&mut self.backend);
+        }
+    }
+
     pub fn on_client_disconnect(&mut self) {
+        self.stop_picc_target();
         self.active_target = None;
         self.mfc_cipher = None;
         self.mfc_auth_failed = false;
@@ -404,10 +431,17 @@ impl<B: NfcBackend> Pn532Engine<B> {
     }
 
     pub fn enforce_passive(&mut self) {
-        if self.backend.field_active() && passive_enabled() {
-            self.active_target = None;
-            self.clear_target_framing_state();
-            self.backend.set_field(false);
+        if passive_enabled() {
+            if self.picc.is_some() {
+                self.stop_picc_target();
+            } else {
+                self.backend.target_stop();
+            }
+            if self.backend.field_active() {
+                self.active_target = None;
+                self.clear_target_framing_state();
+                self.backend.set_field(false);
+            }
         }
     }
 
@@ -604,6 +638,7 @@ impl<B: NfcBackend> Pn532Engine<B> {
             0x14 => vec![0xD5, resp_cmd],
             // PowerDown
             0x16 => {
+                self.stop_picc_target();
                 self.active_target = None;
                 self.clear_target_framing_state();
                 self.backend.set_field(false);
@@ -661,6 +696,7 @@ impl<B: NfcBackend> Pn532Engine<B> {
             }
             // InListPassiveTarget
             0x4A => {
+                self.stop_picc_target();
                 return self.handle_in_list_passive_target(
                     resp_cmd,
                     args,
@@ -670,6 +706,7 @@ impl<B: NfcBackend> Pn532Engine<B> {
             }
             // InRelease
             0x52 => {
+                self.stop_picc_target();
                 self.active_target = None;
                 self.clear_target_framing_state();
                 self.backend.set_field(false);
@@ -684,14 +721,32 @@ impl<B: NfcBackend> Pn532Engine<B> {
                     self.status_reply(resp_cmd, Pn532Status::InvalidCmd)
                 }
             }
-            // RFRegulationTest, TgGetTargetStatus (while inactive), TgInitAsTarget:
-            // these commands have no status byte in PN532 replies, so reject with Error Frame.
-            0x58 | 0x8A | 0x8C => self.error_frame_reply(Pn532Status::InvalidCmd),
+            // RFRegulationTest has no status byte in PN532 replies, so reject with Error Frame.
+            0x58 => self.error_frame_reply(Pn532Status::InvalidCmd),
             // InAutoPoll
             0x60 => {
+                self.stop_picc_target();
                 return self.handle_in_autopoll(resp_cmd, args, allow_blocking_poll, wait_fn);
             }
-            // Status-bearing unsupported commands (InJumpForPSL, InPSL, InATR, InJumpForDEP, TgGetData, etc.)
+            // TgGetData
+            0x86 => {
+                return self.handle_tg_get_data(resp_cmd, allow_blocking_poll, wait_fn);
+            }
+            // TgGetTargetStatus (no status byte in PN532 reply; reject when no target is active)
+            0x8A => match &self.picc {
+                Some(p) if !p.released => vec![0xD5, resp_cmd, 0x01, 0x00],
+                Some(_) => vec![0xD5, resp_cmd, 0x00, 0x00],
+                None => self.error_frame_reply(Pn532Status::InvalidCmd),
+            },
+            // TgInitAsTarget
+            0x8C => {
+                return self.handle_tg_init_as_target(resp_cmd, args, allow_blocking_poll, wait_fn);
+            }
+            // TgSetData / TgSetMetaData
+            0x8E | 0x94 => {
+                return self.handle_tg_set_data(resp_cmd, args, allow_blocking_poll, wait_fn);
+            }
+            // Status-bearing unsupported commands (InJumpForPSL, InPSL, InATR, InJumpForDEP, TgGetInitiatorCommand, etc.)
             _ => self.status_reply(resp_cmd, Pn532Status::InvalidCmd),
         };
         Some(reply)
@@ -872,6 +927,397 @@ impl<B: NfcBackend> Pn532Engine<B> {
             }
         }
         Some(vec![0xD5, resp_cmd, 0x00])
+    }
+
+    fn handle_tg_init_as_target<F>(
+        &mut self,
+        resp_cmd: u8,
+        args: &[u8],
+        allow_blocking_poll: bool,
+        wait_fn: &mut F,
+    ) -> Option<Vec<u8>>
+    where
+        F: FnMut(Duration) -> WaitOutcome,
+    {
+        self.stop_picc_target();
+        self.active_target = None;
+        self.clear_target_framing_state();
+
+        if passive_enabled() {
+            self.enforce_passive();
+            return Some(self.error_frame_reply(Pn532Status::OpNotAllowed));
+        }
+
+        let Some(init) = TgInitParams::parse_iso14443_4a(args, self.params) else {
+            return Some(self.error_frame_reply(Pn532Status::InvalidCmd));
+        };
+
+        let pt = init.build_pt_memory();
+        if !self.backend.target_start_a(&pt) {
+            self.backend.target_stop();
+            return Some(self.error_frame_reply(Pn532Status::OpNotAllowed));
+        }
+
+        let mut nonblocking_guard = 0usize;
+        loop {
+            if passive_enabled() {
+                self.backend.target_stop();
+                return Some(self.error_frame_reply(Pn532Status::OpNotAllowed));
+            }
+            match self.backend.target_poll() {
+                TargetEvent::Activated | TargetEvent::BadFrame => continue,
+                TargetEvent::FieldLost => {
+                    // Brief phone field-detect bursts drop before RATS; return to SENSE and keep listening.
+                    self.backend.target_sense();
+                    if !allow_blocking_poll {
+                        self.backend.target_stop();
+                        return Some(self.error_frame_reply(Pn532Status::Timeout));
+                    }
+                }
+                TargetEvent::RxFrame(frame) => {
+                    if frame == [0x50, 0x00] {
+                        self.backend.target_sleep();
+                        continue;
+                    }
+                    if frame.len() == 2 && frame[0] == 0xE0 {
+                        let pcd_fsd = fsc_from_code((frame[1] >> 4) & 0x0F);
+                        let cid = frame[1] & 0x0F;
+                        let ats = build_ats(&init.tk, pcd_fsd);
+                        if !self.backend.target_tx_crc_a(&ats) {
+                            self.backend.target_sense();
+                            continue;
+                        }
+
+                        // Handle optional immediate 106 kbps PPS right after ATS, while preserving
+                        // any early first I-block if the reader skips PPS.
+                        let mut prefetched = None;
+                        let mut saw_pps = false;
+                        let pps_window = if allow_blocking_poll {
+                            Duration::from_millis(4)
+                        } else {
+                            Duration::ZERO
+                        };
+                        let t_ats = Instant::now();
+                        loop {
+                            match self.backend.target_poll() {
+                                TargetEvent::RxFrame(next) => {
+                                    if is_pps_106k(&next, cid) {
+                                        let _ = self.backend.target_tx_crc_a(&[next[0]]);
+                                        saw_pps = true;
+                                    } else {
+                                        prefetched = Some(next);
+                                    }
+                                    break;
+                                }
+                                TargetEvent::FieldLost => {
+                                    self.backend.target_sense();
+                                    prefetched = Some(Vec::new());
+                                    break;
+                                }
+                                TargetEvent::Activated | TargetEvent::BadFrame => continue,
+                                TargetEvent::Idle => {
+                                    if t_ats.elapsed() >= pps_window {
+                                        break;
+                                    }
+                                    if wait_fn(Duration::from_millis(2)) == WaitOutcome::Aborted {
+                                        self.backend.target_stop();
+                                        return None;
+                                    }
+                                }
+                            }
+                        }
+                        if prefetched.as_ref().is_some_and(Vec::is_empty) {
+                            // Field dropped immediately after ATS; continue waiting for full activation.
+                            continue;
+                        }
+
+                        let uid = init.uid();
+                        self.last_tag_summary = Some(format!("PICC (4A) {}", fmt_colon(&uid)));
+                        self.picc = Some(PiccSession::from_rats(&frame, prefetched, saw_pps));
+                        self.last_err = 0;
+                        let mut out = Vec::with_capacity(3 + frame.len());
+                        out.extend_from_slice(&[0xD5, resp_cmd, 0x08]);
+                        out.extend_from_slice(&frame);
+                        return Some(out);
+                    }
+                    self.backend.target_unmask_rx();
+                }
+                TargetEvent::Idle => {
+                    if !allow_blocking_poll {
+                        nonblocking_guard += 1;
+                        if nonblocking_guard > 4 {
+                            self.backend.target_stop();
+                            return Some(self.error_frame_reply(Pn532Status::Timeout));
+                        }
+                        continue;
+                    }
+                    if wait_fn(Duration::from_millis(25)) == WaitOutcome::Aborted {
+                        self.backend.target_stop();
+                        return None;
+                    }
+                }
+            }
+        }
+    }
+
+    fn handle_tg_get_data<F>(
+        &mut self,
+        resp_cmd: u8,
+        allow_blocking_poll: bool,
+        wait_fn: &mut F,
+    ) -> Option<Vec<u8>>
+    where
+        F: FnMut(Duration) -> WaitOutcome,
+    {
+        if passive_enabled() {
+            self.enforce_passive();
+            return Some(self.status_reply(resp_cmd, Pn532Status::TargetReleased));
+        }
+        if self.picc.as_ref().is_none_or(|p| p.released) {
+            self.stop_picc_target();
+            return Some(self.status_reply(resp_cmd, Pn532Status::TargetReleased));
+        }
+
+        if let Some(frame) = self.picc.as_mut().and_then(|p| p.prefetched_frame.take()) {
+            let outcome = self
+                .picc
+                .as_mut()
+                .and_then(|p| p.on_pcd_frame(&mut self.backend, frame));
+            if let Some(res) = outcome {
+                return match res {
+                    Ok(apdu) => {
+                        self.last_err = 0;
+                        let mut out = Vec::with_capacity(3 + apdu.len());
+                        out.extend_from_slice(&[0xD5, resp_cmd, 0x00]);
+                        out.extend_from_slice(&apdu);
+                        Some(out)
+                    }
+                    Err(st) => {
+                        self.stop_picc_target();
+                        Some(self.status_reply(resp_cmd, st))
+                    }
+                };
+            }
+        }
+
+        let mut nonblocking_spins = 0usize;
+        loop {
+            if passive_enabled() {
+                self.enforce_passive();
+                return Some(self.status_reply(resp_cmd, Pn532Status::TargetReleased));
+            }
+            match self.backend.target_poll() {
+                TargetEvent::FieldLost => {
+                    self.stop_picc_target();
+                    return Some(self.status_reply(resp_cmd, Pn532Status::TargetReleased));
+                }
+                TargetEvent::Activated | TargetEvent::BadFrame => continue,
+                TargetEvent::RxFrame(frame) => {
+                    let outcome = self
+                        .picc
+                        .as_mut()
+                        .and_then(|p| p.on_pcd_frame(&mut self.backend, frame));
+                    if let Some(res) = outcome {
+                        return match res {
+                            Ok(apdu) => {
+                                self.last_err = 0;
+                                let mut out = Vec::with_capacity(3 + apdu.len());
+                                out.extend_from_slice(&[0xD5, resp_cmd, 0x00]);
+                                out.extend_from_slice(&apdu);
+                                Some(out)
+                            }
+                            Err(st) => {
+                                self.stop_picc_target();
+                                Some(self.status_reply(resp_cmd, st))
+                            }
+                        };
+                    }
+                }
+                TargetEvent::Idle => {
+                    if !allow_blocking_poll {
+                        nonblocking_spins += 1;
+                        if nonblocking_spins > 8 {
+                            self.stop_picc_target();
+                            return Some(self.status_reply(resp_cmd, Pn532Status::TargetReleased));
+                        }
+                        continue;
+                    }
+                    if wait_fn(Duration::from_millis(25)) == WaitOutcome::Aborted {
+                        self.stop_picc_target();
+                        return None;
+                    }
+                }
+            }
+        }
+    }
+
+    fn handle_tg_set_data<F>(
+        &mut self,
+        resp_cmd: u8,
+        args: &[u8],
+        allow_blocking_poll: bool,
+        wait_fn: &mut F,
+    ) -> Option<Vec<u8>>
+    where
+        F: FnMut(Duration) -> WaitOutcome,
+    {
+        if passive_enabled() {
+            self.enforce_passive();
+            return Some(self.status_reply(resp_cmd, Pn532Status::TargetReleased));
+        }
+        let Some(mut picc) = self.picc.take() else {
+            return Some(self.status_reply(resp_cmd, Pn532Status::TargetReleased));
+        };
+        if picc.released {
+            self.backend.target_stop();
+            return Some(self.status_reply(resp_cmd, Pn532Status::TargetReleased));
+        }
+
+        // If an autonomous S(WTX) was sent just before 0x8E arrived, wait for the PCD's S(WTX)
+        // confirmation before transmitting our I-block so half-duplex turns never collide.
+        if picc.awaiting_wtx_ack {
+            let t0 = Instant::now();
+            while picc.awaiting_wtx_ack && t0.elapsed() < Duration::from_millis(80) {
+                if passive_enabled() {
+                    self.backend.target_stop();
+                    return Some(self.status_reply(resp_cmd, Pn532Status::TargetReleased));
+                }
+                match self.backend.target_poll() {
+                    TargetEvent::RxFrame(frame)
+                        if !frame.is_empty() && (frame[0] & 0xF7) == 0xF2 =>
+                    {
+                        picc.awaiting_wtx_ack = false;
+                        break;
+                    }
+                    TargetEvent::RxFrame(frame)
+                        if !frame.is_empty() && (frame[0] & 0xF7) == 0xC2 =>
+                    {
+                        let resp = if (frame[0] & 0x08) != 0 {
+                            vec![0xCA, picc.cid & 0x0F]
+                        } else {
+                            vec![0xC2]
+                        };
+                        let _ = self.backend.target_tx_crc_a(&resp);
+                        self.backend.target_sleep();
+                        self.backend.target_stop();
+                        return Some(self.status_reply(resp_cmd, Pn532Status::TargetReleased));
+                    }
+                    TargetEvent::RxFrame(_) => self.backend.target_unmask_rx(),
+                    TargetEvent::FieldLost => {
+                        self.backend.target_stop();
+                        return Some(self.status_reply(resp_cmd, Pn532Status::TargetReleased));
+                    }
+                    TargetEvent::Activated | TargetEvent::BadFrame => {}
+                    TargetEvent::Idle => {
+                        if !allow_blocking_poll {
+                            break;
+                        }
+                        if wait_fn(Duration::from_millis(5)) == WaitOutcome::Aborted {
+                            self.backend.target_stop();
+                            return None;
+                        }
+                    }
+                }
+            }
+        }
+
+        let max_inf = picc.max_inf_len();
+        let total_chunks = if args.is_empty() {
+            1
+        } else {
+            args.len().div_ceil(max_inf)
+        };
+        let mut bn = picc.reply_bn & 1;
+
+        for chunk_idx in 0..total_chunks {
+            let more = chunk_idx + 1 < total_chunks;
+            let slice = if args.is_empty() {
+                &[][..]
+            } else {
+                let start = chunk_idx * max_inf;
+                let end = (start + max_inf).min(args.len());
+                &args[start..end]
+            };
+            let frame = picc.build_iblock_chunk(bn, slice, more);
+            if !self.backend.target_tx_crc_a(&frame) {
+                self.backend.target_stop();
+                return Some(self.status_reply(resp_cmd, Pn532Status::TargetReleased));
+            }
+            picc.last_tx = Some((bn, frame.clone()));
+
+            if !more {
+                picc.expected_pcd_bn = (bn ^ 1) & 1;
+                picc.awaiting_host_tx = false;
+                picc.awaiting_wtx_ack = false;
+                self.picc = Some(picc);
+                return Some(self.status_reply(resp_cmd, Pn532Status::Ok));
+            }
+
+            // Wait for PCD R(ACK) acknowledging our chained PICC I-block (PCD toggles BN first).
+            let mut retries = 0u8;
+            let t_wait = Instant::now();
+            loop {
+                if passive_enabled() || t_wait.elapsed() > Duration::from_millis(500) {
+                    self.backend.target_stop();
+                    return Some(self.status_reply(resp_cmd, Pn532Status::TargetReleased));
+                }
+                match self.backend.target_poll() {
+                    TargetEvent::FieldLost => {
+                        self.backend.target_stop();
+                        return Some(self.status_reply(resp_cmd, Pn532Status::TargetReleased));
+                    }
+                    TargetEvent::Activated | TargetEvent::BadFrame => {}
+                    TargetEvent::RxFrame(rx) => {
+                        let Some(&r_pcb) = rx.first() else {
+                            self.backend.target_unmask_rx();
+                            continue;
+                        };
+                        if (r_pcb & 0xF7) == 0xC2 {
+                            let resp = if (r_pcb & 0x08) != 0 {
+                                vec![0xCA, picc.cid & 0x0F]
+                            } else {
+                                vec![0xC2]
+                            };
+                            let _ = self.backend.target_tx_crc_a(&resp);
+                            self.backend.target_sleep();
+                            self.backend.target_stop();
+                            return Some(self.status_reply(resp_cmd, Pn532Status::TargetReleased));
+                        }
+                        if (r_pcb & 0xF6) == 0xA2 {
+                            if (r_pcb & 1) == ((bn ^ 1) & 1) {
+                                bn ^= 1;
+                                break;
+                            }
+                            if retries < 3 && self.backend.target_tx_crc_a(&frame) {
+                                retries += 1;
+                                continue;
+                            }
+                        } else if (r_pcb & 0xF6) == 0xB2
+                            && (r_pcb & 1) == bn
+                            && retries < 3
+                            && self.backend.target_tx_crc_a(&frame)
+                        {
+                            retries += 1;
+                            continue;
+                        }
+                        self.backend.target_unmask_rx();
+                    }
+                    TargetEvent::Idle => {
+                        if !allow_blocking_poll {
+                            self.backend.target_stop();
+                            return Some(self.status_reply(resp_cmd, Pn532Status::TargetReleased));
+                        }
+                        if wait_fn(Duration::from_millis(10)) == WaitOutcome::Aborted {
+                            self.backend.target_stop();
+                            return None;
+                        }
+                    }
+                }
+            }
+        }
+
+        self.picc = Some(picc);
+        Some(self.status_reply(resp_cmd, Pn532Status::Ok))
     }
 
     fn handle_in_autopoll<F>(
@@ -1855,6 +2301,104 @@ impl VirtualMfcCard {
     }
 }
 
+/// Shared virtual external-reader channel for testing `TgInitAsTarget`, `TgGetData`, `TgSetData`,
+/// and `irq_fd` multiplexing over a real PTY without physical hardware.
+#[derive(Debug, Default)]
+pub struct MockTargetState {
+    pub listening: bool,
+    pub sleeping: bool,
+    pub pt_memory: Option<[u8; 15]>,
+    pub rx_queue: VecDeque<TargetEvent>,
+    pub tx_frames: VecDeque<Vec<u8>>,
+}
+
+#[derive(Clone, Debug)]
+pub struct MockTargetChannel {
+    pub state: Arc<Mutex<MockTargetState>>,
+    irq_pipe: Option<Arc<(OwnedFd, OwnedFd)>>,
+}
+
+impl Default for MockTargetChannel {
+    fn default() -> Self {
+        Self::new(false)
+    }
+}
+
+impl MockTargetChannel {
+    pub fn new(with_irq_pipe: bool) -> Self {
+        let irq_pipe = if with_irq_pipe {
+            let mut fds = [0i32; 2];
+            // SAFETY: `pipe2` initializes both descriptors with non-blocking + close-on-exec flags.
+            if unsafe { libc::pipe2(fds.as_mut_ptr(), libc::O_NONBLOCK | libc::O_CLOEXEC) } == 0 {
+                // SAFETY: freshly created descriptors.
+                let r = unsafe { OwnedFd::from_raw_fd(fds[0]) };
+                let w = unsafe { OwnedFd::from_raw_fd(fds[1]) };
+                Some(Arc::new((r, w)))
+            } else {
+                None
+            }
+        } else {
+            None
+        };
+        Self {
+            state: Arc::new(Mutex::new(MockTargetState::default())),
+            irq_pipe,
+        }
+    }
+
+    pub fn push_event(&self, ev: TargetEvent) {
+        if let Ok(mut st) = self.state.lock() {
+            st.rx_queue.push_back(ev);
+        }
+        if let Some(pipe) = &self.irq_pipe {
+            let b = [1u8];
+            // SAFETY: `pipe.1` is an open non-blocking write end.
+            unsafe {
+                let _ = libc::write(pipe.1.as_raw_fd(), b.as_ptr().cast(), 1);
+            }
+        }
+    }
+
+    pub fn pop_tx(&self) -> Option<Vec<u8>> {
+        self.state.lock().ok()?.tx_frames.pop_front()
+    }
+
+    pub fn wait_tx(&self, timeout: Duration) -> Option<Vec<u8>> {
+        let t0 = Instant::now();
+        loop {
+            if let Some(f) = self.pop_tx() {
+                return Some(f);
+            }
+            if t0.elapsed() >= timeout {
+                return None;
+            }
+            std::thread::sleep(Duration::from_millis(1));
+        }
+    }
+
+    pub fn is_listening(&self) -> bool {
+        self.state.lock().map(|s| s.listening).unwrap_or(false)
+    }
+
+    fn irq_fd(&self) -> Option<RawFd> {
+        self.irq_pipe.as_ref().map(|p| p.0.as_raw_fd())
+    }
+
+    fn drain_pipe(&self) {
+        if let Some(pipe) = &self.irq_pipe {
+            let mut buf = [0u8; 64];
+            loop {
+                // SAFETY: `pipe.0` is an open non-blocking read end and `buf` is valid stack memory.
+                let n =
+                    unsafe { libc::read(pipe.0.as_raw_fd(), buf.as_mut_ptr().cast(), buf.len()) };
+                if n <= 0 {
+                    break;
+                }
+            }
+        }
+    }
+}
+
 #[derive(Clone, Debug)]
 pub struct MockNfcBackend {
     pub field: bool,
@@ -1865,6 +2409,7 @@ pub struct MockNfcBackend {
     pub magic_unlocked: bool,
     pub nfc_a: Option<SelectedNfcA>,
     pub mfc: Option<VirtualMfcCard>,
+    pub target: MockTargetChannel,
     pub ntag_version: [u8; 8],
     pub pages: Vec<[u8; 4]>,
     pub ats: Option<Vec<u8>>,
@@ -1903,6 +2448,7 @@ impl Default for MockNfcBackend {
                 uid: vec![0x04, 0xA1, 0xB2, 0xC3, 0xD4, 0xE5, 0xF6],
             }),
             mfc: None,
+            target: MockTargetChannel::default(),
             ntag_version: [0x00, 0x04, 0x04, 0x02, 0x01, 0x00, 0x11, 0x03],
             pages,
             ats: None,
@@ -1930,6 +2476,10 @@ impl MockNfcBackend {
 impl NfcBackend for MockNfcBackend {
     fn answers(&mut self) -> bool {
         self.answers
+    }
+
+    fn irq_fd(&self) -> Option<RawFd> {
+        self.target.irq_fd()
     }
 
     fn set_field(&mut self, on: bool) -> bool {
@@ -2360,6 +2910,76 @@ impl NfcBackend for MockNfcBackend {
         resp[0] = resp.len() as u8;
         Ok(resp)
     }
+
+    fn target_start_a(&mut self, pt: &[u8; 15]) -> bool {
+        if passive_enabled() {
+            self.target_stop();
+            return false;
+        }
+        self.field = false;
+        if let Ok(mut st) = self.target.state.lock() {
+            st.listening = true;
+            st.sleeping = false;
+            st.pt_memory = Some(*pt);
+        }
+        true
+    }
+
+    fn target_poll(&mut self) -> TargetEvent {
+        if passive_enabled() {
+            self.target_stop();
+            return TargetEvent::FieldLost;
+        }
+        if let Ok(mut st) = self.target.state.lock() {
+            if !st.listening {
+                return TargetEvent::FieldLost;
+            }
+            let next = st.rx_queue.pop_front().unwrap_or(TargetEvent::Idle);
+            if st.rx_queue.is_empty() {
+                drop(st);
+                self.target.drain_pipe();
+            }
+            next
+        } else {
+            TargetEvent::FieldLost
+        }
+    }
+
+    fn target_tx_crc_a(&mut self, payload: &[u8]) -> bool {
+        if passive_enabled() {
+            self.target_stop();
+            return false;
+        }
+        if let Ok(mut st) = self.target.state.lock() {
+            if !st.listening {
+                return false;
+            }
+            st.tx_frames.push_back(payload.to_vec());
+            true
+        } else {
+            false
+        }
+    }
+
+    fn target_sense(&mut self) {
+        if let Ok(mut st) = self.target.state.lock() {
+            st.sleeping = false;
+        }
+    }
+
+    fn target_sleep(&mut self) {
+        if let Ok(mut st) = self.target.state.lock() {
+            st.sleeping = true;
+        }
+    }
+
+    fn target_stop(&mut self) {
+        if let Ok(mut st) = self.target.state.lock() {
+            st.listening = false;
+            st.sleeping = false;
+        }
+        self.target.drain_pipe();
+    }
 }
 
 static SIGNAL_WRITE_FD: AtomicI32 = AtomicI32::new(-1);
@@ -2645,7 +3265,12 @@ impl Pn532Pty {
 
         while !stop.load(Ordering::Acquire) {
             engine.enforce_passive();
+            engine.service_picc_keepalive();
             telemetry.set_field(engine.field_active());
+
+            if engine.picc_active() {
+                last_activity = Instant::now();
+            }
 
             if let Some(limit) = idle_timeout {
                 if !limit.is_zero() && last_activity.elapsed() >= limit {
@@ -2665,6 +3290,11 @@ impl Pn532Pty {
             let mut saw_bytes = false;
 
             if pending_events.is_empty() {
+                let irq_fd = if engine.picc_active() {
+                    engine.backend.irq_fd()
+                } else {
+                    None
+                };
                 let mut pfds = [
                     libc::pollfd {
                         fd: self.master.as_raw_fd(),
@@ -2676,10 +3306,15 @@ impl Pn532Pty {
                         events: libc::POLLIN,
                         revents: 0,
                     },
+                    libc::pollfd {
+                        fd: irq_fd.unwrap_or(-1),
+                        events: libc::POLLIN,
+                        revents: 0,
+                    },
                 ];
-                let nfds: libc::nfds_t = if wake_fd.is_some() { 2 } else { 1 };
-                // SAFETY: `pfds` has `nfds` valid stack entries.
-                let ready = unsafe { libc::poll(pfds.as_mut_ptr(), nfds, 100) };
+                let timeout_ms = engine.next_poll_timeout_ms();
+                // SAFETY: `pfds` has 3 valid stack entries (`fd = -1` entries are ignored by `poll`).
+                let ready = unsafe { libc::poll(pfds.as_mut_ptr(), 3, timeout_ms) };
                 if ready < 0 {
                     let err = io::Error::last_os_error();
                     if err.kind() == io::ErrorKind::Interrupted {
@@ -2691,6 +3326,8 @@ impl Pn532Pty {
                 if wake_fd.is_some() && (pfds[1].revents & libc::POLLIN) != 0 {
                     break;
                 }
+
+                engine.service_picc_keepalive();
 
                 revents = pfds[0].revents;
                 if (revents & libc::POLLIN) != 0 {
@@ -2728,6 +3365,12 @@ impl Pn532Pty {
                     HsuEvent::Command { cmd, args } => {
                         let _ = write_all_nonblocking(self.master.as_raw_fd(), &PN532_ACK);
                         let master_fd = self.master.as_raw_fd();
+                        let is_target_cmd = matches!(cmd, 0x86 | 0x8C | 0x8E | 0x94);
+                        let irq_fd = if is_target_cmd {
+                            engine.backend.irq_fd()
+                        } else {
+                            None
+                        };
                         let mut wait_slice = |dur: Duration| -> WaitOutcome {
                             if stop.load(Ordering::Acquire) {
                                 return WaitOutcome::Aborted;
@@ -2743,11 +3386,15 @@ impl Pn532Pty {
                                     events: libc::POLLIN,
                                     revents: 0,
                                 },
+                                libc::pollfd {
+                                    fd: irq_fd.unwrap_or(-1),
+                                    events: libc::POLLIN,
+                                    revents: 0,
+                                },
                             ];
-                            let w_nfds: libc::nfds_t = if wake_fd.is_some() { 2 } else { 1 };
                             let ms = dur.as_millis().min(i32::MAX as u128) as i32;
-                            // SAFETY: `w_pfds` has `w_nfds` valid stack entries.
-                            let rc = unsafe { libc::poll(w_pfds.as_mut_ptr(), w_nfds, ms) };
+                            // SAFETY: `w_pfds` has 3 valid stack entries (`fd = -1` entries are ignored by `poll`).
+                            let rc = unsafe { libc::poll(w_pfds.as_mut_ptr(), 3, ms) };
                             if rc < 0 {
                                 let err = io::Error::last_os_error();
                                 return if err.kind() == io::ErrorKind::Interrupted {
@@ -3454,5 +4101,124 @@ mod tests {
         // Host clearing CIU_STATUS2 (0x6338) bit 0x08 drops the active Classic cipher session.
         eng.handle_command(0x08, &[0x63, 0x38, 0x00]);
         assert!(eng.mfc_cipher.is_none());
+    }
+
+    fn build_tg_init_args(
+        mode: u8,
+        atqa: [u8; 2],
+        nfcid1t: [u8; 3],
+        sak: u8,
+        tk: &[u8],
+    ) -> Vec<u8> {
+        let mut args = Vec::with_capacity(38 + tk.len());
+        args.push(mode);
+        args.extend_from_slice(&atqa);
+        args.extend_from_slice(&nfcid1t);
+        args.push(sak);
+        args.extend_from_slice(&[0u8; 18]); // FeliCaParams
+        args.extend_from_slice(&[0u8; 10]); // NFCID3t
+        args.push(0x00); // LEN_Gt
+        args.push(tk.len() as u8); // LEN_Tk
+        args.extend_from_slice(tk);
+        args
+    }
+
+    #[test]
+    fn pn532_engine_supports_picc_type4a_rats_pps_chaining_wtx_deselect_and_abort() {
+        let target_chan = MockTargetChannel::new(true);
+        let mut eng = Pn532Engine::new(MockNfcBackend {
+            target: target_chan.clone(),
+            ..Default::default()
+        });
+
+        // Reject DEP_ONLY (0x02) and Layer-3 Type-2 (SAK=0x00, mode=0x01, PARAM_ISO14443_4_PICC=0)
+        // with the 8-byte Error Frame payload [0x7F].
+        eng.handle_command(0x12, &[0x14]);
+        let dep_args = build_tg_init_args(0x02, [0x04, 0x00], [0x12, 0x34, 0x56], 0x20, &[]);
+        assert_eq!(eng.handle_command(0x8C, &dep_args), vec![0x7F]);
+        let tag2_args = build_tg_init_args(0x01, [0x44, 0x00], [0x12, 0x34, 0x56], 0x00, &[]);
+        assert_eq!(eng.handle_command(0x8C, &tag2_args), vec![0x7F]);
+
+        // PN532_ACK abort mid-TgInitAsTarget stops target listening and emits None.
+        let tag4_args = build_tg_init_args(0x05, [0x04, 0x00], [0x12, 0x34, 0x56], 0x20, &[0x80]);
+        assert_eq!(
+            eng.handle_command_with_wait(0x8C, &tag4_args, &mut |_| WaitOutcome::Aborted),
+            None
+        );
+        assert!(!target_chan.is_listening());
+
+        // Queue external reader activation: RATS (FSDI=2 => FSD=32 bytes, CID=1) + 106k PPS.
+        eng.handle_command(0x12, &[0x34]); // fISO14443-4_PICC enabled
+        target_chan.push_event(TargetEvent::Activated);
+        target_chan.push_event(TargetEvent::RxFrame(vec![0xE0, 0x21]));
+        target_chan.push_event(TargetEvent::RxFrame(vec![0xD1, 0x11, 0x00]));
+
+        let init_reply = eng
+            .handle_command_with_wait(0x8C, &tag4_args, &mut |_| WaitOutcome::Ready)
+            .unwrap();
+        assert_eq!(init_reply, vec![0xD5, 0x8D, 0x08, 0xE0, 0x21]);
+        assert_eq!(
+            target_chan.pop_tx(),
+            Some(vec![0x06, 0x78, 0x80, 0x81, 0x02, 0x80])
+        );
+        assert_eq!(target_chan.pop_tx(), Some(vec![0xD1]));
+        assert_eq!(eng.handle_command(0x8A, &[]), vec![0xD5, 0x8B, 0x01, 0x00]);
+
+        // PCD -> PICC chained I-block APDU (2 chunks with CID=1):
+        // Chunk 0 (chained, BN=0, CID=1): [0x1A, 0x01, 0x00, 0xA4, 0x04, 0x00] -> R(ACK) [0xAA, 0x01]
+        // Chunk 1 (final, BN=1, CID=1): [0x0B, 0x01, 0x07, 0xD2, 0x76, 0x00, 0x85, 0x01, 0x01]
+        target_chan.push_event(TargetEvent::RxFrame(vec![
+            0x1A, 0x01, 0x00, 0xA4, 0x04, 0x00,
+        ]));
+        target_chan.push_event(TargetEvent::RxFrame(vec![
+            0x0B, 0x01, 0x07, 0xD2, 0x76, 0x00, 0x85, 0x01, 0x01,
+        ]));
+        let get1 = eng
+            .handle_command_with_wait(0x86, &[], &mut |_| WaitOutcome::Ready)
+            .unwrap();
+        assert_eq!(target_chan.pop_tx(), Some(vec![0xAA, 0x01]));
+        assert_eq!(
+            get1,
+            vec![
+                0xD5, 0x87, 0x00, 0x00, 0xA4, 0x04, 0x00, 0x07, 0xD2, 0x76, 0x00, 0x85, 0x01, 0x01
+            ]
+        );
+
+        // Simulate >45 ms host delay before TgSetData (0x8E): autonomous S(WTX) must fire!
+        if let Some(picc) = &mut eng.picc {
+            picc.last_host_deadline_base = Instant::now() - Duration::from_millis(50);
+        }
+        eng.service_picc_keepalive();
+        assert_eq!(target_chan.pop_tx(), Some(vec![0xFA, 0x01, 0x01]));
+        // External reader confirms S(WTX)
+        target_chan.push_event(TargetEvent::RxFrame(vec![0xFA, 0x01, 0x01]));
+
+        // PICC -> PCD chained response APDU (40 bytes > FSD=32, max_inf = 32 - 4 = 28 bytes):
+        // First chunk (28B, BN=1, chained -> PCB 0x1B, CID 0x01); simulate PCD R(NAK) BN=1 first
+        // to verify retransmission, then PCD R(ACK) BN=0 ([0xAA, 0x01]) for second chunk (12B, BN=0 -> PCB 0x0A).
+        let resp_apdu: Vec<u8> = (0u8..40).collect();
+        target_chan.push_event(TargetEvent::RxFrame(vec![0xBB, 0x01]));
+        target_chan.push_event(TargetEvent::RxFrame(vec![0xAA, 0x01]));
+        let set1 = eng
+            .handle_command_with_wait(0x8E, &resp_apdu, &mut |_| WaitOutcome::Ready)
+            .unwrap();
+        assert_eq!(set1, vec![0xD5, 0x8F, 0x00]);
+        let tx_c0 = target_chan.pop_tx().unwrap();
+        let tx_c0_retry = target_chan.pop_tx().unwrap();
+        let tx_c1 = target_chan.pop_tx().unwrap();
+        assert_eq!(tx_c0, tx_c0_retry);
+        assert_eq!(&tx_c0[..2], &[0x1B, 0x01]);
+        assert_eq!(&tx_c0[2..], &resp_apdu[..28]);
+        assert_eq!(&tx_c1[..2], &[0x0A, 0x01]);
+        assert_eq!(&tx_c1[2..], &resp_apdu[28..]);
+
+        // S(DESELECT) ([0xCA, 0x01]) replies [0xCA, 0x01], stops target mode, and returns 0x29 (TargetReleased).
+        target_chan.push_event(TargetEvent::RxFrame(vec![0xCA, 0x01]));
+        let get_end = eng
+            .handle_command_with_wait(0x86, &[], &mut |_| WaitOutcome::Ready)
+            .unwrap();
+        assert_eq!(target_chan.pop_tx(), Some(vec![0xCA, 0x01]));
+        assert_eq!(get_end, vec![0xD5, 0x87, Pn532Status::TargetReleased as u8]);
+        assert!(!target_chan.is_listening());
     }
 }
