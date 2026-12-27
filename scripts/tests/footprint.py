@@ -61,7 +61,7 @@ MIB = 1024 * 1024
 REVISIONS = {
     "tunnel": ("6829c3d", "872e706"),
     "vault": ("9c63b86", "c03ca3d"),
-    "camera": ("8c45a78", "662e8aa"),
+    "camera": ("8c45a78", "0b54141"),
     # cz-vault as a program and cz-tunnel as a script, then the commit that adds cz-sys.
     "sys": ("b1771c4", None),
 }

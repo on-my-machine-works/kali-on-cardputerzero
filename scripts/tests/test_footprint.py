@@ -23,6 +23,13 @@ class FootprintTests(unittest.TestCase):
                 self.assertEqual(fp.revisions("vault"), ("9c63b86", "1234567"))
                 self.assertEqual(fp.revisions("tunnel"), ("6829c3d", "872e706"))
 
+    def test_every_clone_has_the_pinned_commits(self):
+        if fp.output("git", "-C", fp.ROOT, "rev-parse", "--is-shallow-repository") == "true":
+            self.skipTest("Shallow clone")
+        for rev in filter(None, sum(fp.REVISIONS.values(), ())):
+            with self.subTest(rev=rev):
+                fp.output("git", "-C", fp.ROOT, "merge-base", "--is-ancestor", rev, "HEAD")
+
     def test_file_allocation_counts_hard_links_once_and_symlinks_inline(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
