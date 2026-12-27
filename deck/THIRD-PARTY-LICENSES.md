@@ -1465,7 +1465,7 @@ The `cfg_aliases!` macro uses a lot of the code from [`tectonic_cfg_support::tar
 ## MIT License (MIT)
 
 Used by:
-  * flipper-ui 0.1.0 (https://crates.io/crates/flipper-ui)
+  * flipper-ui 0.1.0 (https://github.com/on-my-machine-works/kali-on-cardputerzero)
 
 ```
 (The MIT License)
@@ -3027,7 +3027,7 @@ DEALINGS IN THE SOFTWARE.
 ## MIT License (MIT)
 
 Used by:
-  * flipper-ui 0.1.0 (https://crates.io/crates/flipper-ui)
+  * flipper-ui 0.1.0 (https://github.com/on-my-machine-works/kali-on-cardputerzero)
 
 ```
 Copyright (c) 2017-2019, The xterm.js authors (https://github.com/xtermjs/xterm.js)
@@ -3740,7 +3740,7 @@ THE SOFTWARE.
 ## MIT License (MIT)
 
 Used by:
-  * flipper-ui 0.1.0 (https://crates.io/crates/flipper-ui)
+  * flipper-ui 0.1.0 (https://github.com/on-my-machine-works/kali-on-cardputerzero)
 
 ```
 Copyright (c) 2019, The xterm.js authors (https://github.com/xtermjs/xterm.js)
@@ -5557,33 +5557,33 @@ SOFTWARE.
 ## MIT License (MIT)
 
 Used by:
-  * cz-camera 0.1.0 (https://crates.io/crates/cz-camera)
-  * cz-deck 0.1.0 (https://crates.io/crates/cz-deck)
-  * cz-jack 0.1.0 (https://crates.io/crates/cz-jack)
-  * cz-lookglass 0.1.0 (https://crates.io/crates/cz-lookglass)
-  * cz-loramon 0.1.0 (https://crates.io/crates/cz-loramon)
-  * cz-mesh 0.1.0 (https://crates.io/crates/cz-mesh)
-  * cz-mesh-pipe 0.1.0 (https://crates.io/crates/cz-mesh-pipe)
-  * cz-netmap 0.1.0 (https://crates.io/crates/cz-netmap)
-  * cz-nfc 0.1.0 (https://crates.io/crates/cz-nfc)
-  * cz-pktlens 0.1.0 (https://crates.io/crates/cz-pktlens)
-  * cz-probe 0.1.0 (https://crates.io/crates/cz-probe)
-  * cz-radio 0.1.0 (https://crates.io/crates/cz-radio)
-  * cz-spiflash 0.1.0 (https://crates.io/crates/cz-spiflash)
-  * cz-subghz 0.1.0 (https://crates.io/crates/cz-subghz)
+  * cz-camera 0.1.0 (https://github.com/on-my-machine-works/kali-on-cardputerzero)
+  * cz-deck 0.1.0 (https://github.com/on-my-machine-works/kali-on-cardputerzero)
+  * cz-jack 0.1.0 (https://github.com/on-my-machine-works/kali-on-cardputerzero)
+  * cz-lookglass 0.1.0 (https://github.com/on-my-machine-works/kali-on-cardputerzero)
+  * cz-loramon 0.1.0 (https://github.com/on-my-machine-works/kali-on-cardputerzero)
+  * cz-mesh 0.1.0 (https://github.com/on-my-machine-works/kali-on-cardputerzero)
+  * cz-mesh-pipe 0.1.0 (https://github.com/on-my-machine-works/kali-on-cardputerzero)
+  * cz-netmap 0.1.0 (https://github.com/on-my-machine-works/kali-on-cardputerzero)
+  * cz-nfc 0.1.0 (https://github.com/on-my-machine-works/kali-on-cardputerzero)
+  * cz-pktlens 0.1.0 (https://github.com/on-my-machine-works/kali-on-cardputerzero)
+  * cz-probe 0.1.0 (https://github.com/on-my-machine-works/kali-on-cardputerzero)
+  * cz-radio 0.1.0 (https://github.com/on-my-machine-works/kali-on-cardputerzero)
+  * cz-spiflash 0.1.0 (https://github.com/on-my-machine-works/kali-on-cardputerzero)
+  * cz-subghz 0.1.0 (https://github.com/on-my-machine-works/kali-on-cardputerzero)
   * cz-timesync 0.1.0 (https://github.com/on-my-machine-works/kali-on-cardputerzero)
-  * cz-timesync-ui 0.1.0 (https://crates.io/crates/cz-timesync-ui)
+  * cz-timesync-ui 0.1.0 (https://github.com/on-my-machine-works/kali-on-cardputerzero)
   * cz-wardrive 0.1.0 (https://github.com/on-my-machine-works/kali-on-cardputerzero)
   * cz-cap 0.1.0 (https://github.com/on-my-machine-works/kali-on-cardputerzero)
-  * cz-hub 0.1.0 (https://crates.io/crates/cz-hub)
-  * cz-kit 0.1.0 (https://crates.io/crates/cz-kit)
+  * cz-hub 0.1.0 (https://github.com/on-my-machine-works/kali-on-cardputerzero)
+  * cz-kit 0.1.0 (https://github.com/on-my-machine-works/kali-on-cardputerzero)
   * cz-os 0.1.0 (https://github.com/on-my-machine-works/kali-on-cardputerzero)
-  * cz-runner 0.1.0 (https://crates.io/crates/cz-runner)
+  * cz-runner 0.1.0 (https://github.com/on-my-machine-works/kali-on-cardputerzero)
   * cz-sys 0.1.0 (https://github.com/on-my-machine-works/kali-on-cardputerzero)
   * cz-tunnel 0.1.0 (https://github.com/on-my-machine-works/kali-on-cardputerzero)
   * cz-vault 0.1.0 (https://github.com/on-my-machine-works/kali-on-cardputerzero)
-  * flipctl-app 0.1.0 (https://crates.io/crates/flipctl-app)
-  * flipper-tokens 0.1.0 (https://crates.io/crates/flipper-tokens)
+  * flipctl-app 0.1.0 (https://github.com/on-my-machine-works/kali-on-cardputerzero)
+  * flipper-tokens 0.1.0 (https://github.com/on-my-machine-works/kali-on-cardputerzero)
   * chrono 0.4.45 (https://github.com/chronotope/chrono)
   * dpi 0.1.2 (https://github.com/rust-windowing/winit)
   * integer-sqrt 0.1.5 (https://github.com/derekdreery/integer-sqrt-rs)

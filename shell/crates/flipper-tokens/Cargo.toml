@@ -5,6 +5,7 @@ name = "flipper-tokens"
 version = "0.1.0"
 edition = "2021"
 license = "MIT"
+repository.workspace = true
 publish = false
 
 [dependencies]

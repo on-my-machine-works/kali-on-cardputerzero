@@ -2955,7 +2955,7 @@ The `cfg_aliases!` macro uses a lot of the code from [`tectonic_cfg_support::tar
 ## MIT License (MIT)
 
 Used by:
-  * flipper-ui 0.1.0 (https://crates.io/crates/flipper-ui)
+  * flipper-ui 0.1.0 (https://github.com/on-my-machine-works/kali-on-cardputerzero)
 
 ```
 (The MIT License)
@@ -4363,7 +4363,7 @@ DEALINGS IN THE SOFTWARE.
 ## MIT License (MIT)
 
 Used by:
-  * flipper-ui 0.1.0 (https://crates.io/crates/flipper-ui)
+  * flipper-ui 0.1.0 (https://github.com/on-my-machine-works/kali-on-cardputerzero)
 
 ```
 Copyright (c) 2017-2019, The xterm.js authors (https://github.com/xtermjs/xterm.js)
@@ -5042,7 +5042,7 @@ THE SOFTWARE.
 ## MIT License (MIT)
 
 Used by:
-  * flipper-ui 0.1.0 (https://crates.io/crates/flipper-ui)
+  * flipper-ui 0.1.0 (https://github.com/on-my-machine-works/kali-on-cardputerzero)
 
 ```
 Copyright (c) 2019, The xterm.js authors (https://github.com/xtermjs/xterm.js)
@@ -7040,12 +7040,12 @@ SOFTWARE.
 ## MIT License (MIT)
 
 Used by:
-  * cz-hub 0.1.0 (https://crates.io/crates/cz-hub)
+  * cz-hub 0.1.0 (https://github.com/on-my-machine-works/kali-on-cardputerzero)
   * cz-term 0.1.0 (https://github.com/on-my-machine-works/kali-on-cardputerzero)
-  * flipctl 0.1.0 (https://crates.io/crates/flipctl)
-  * kali-usb-deck 0.1.0 (https://crates.io/crates/kali-usb-deck)
-  * flipctl-app 0.1.0 (https://crates.io/crates/flipctl-app)
-  * flipper-tokens 0.1.0 (https://crates.io/crates/flipper-tokens)
+  * flipctl 0.1.0 (https://github.com/on-my-machine-works/kali-on-cardputerzero)
+  * kali-usb-deck 0.1.0 (https://github.com/on-my-machine-works/kali-on-cardputerzero)
+  * flipctl-app 0.1.0 (https://github.com/on-my-machine-works/kali-on-cardputerzero)
+  * flipper-tokens 0.1.0 (https://github.com/on-my-machine-works/kali-on-cardputerzero)
   * backhand 0.25.3 (https://github.com/wcampbell0x2a/backhand)
   * chrono 0.4.45 (https://github.com/chronotope/chrono)
   * dpi 0.1.2 (https://github.com/rust-windowing/winit)
