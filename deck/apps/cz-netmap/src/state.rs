@@ -442,18 +442,7 @@ impl Model {
     pub fn key(&mut self, k: DeckKey, out: &mut Vec<Effect>) -> bool {
         self.toast.clear();
         match k {
-            DeckKey::Up => {
-                self.nav().up();
-            }
-            DeckKey::Down => {
-                self.nav().down();
-            }
-            DeckKey::PageUp => {
-                self.nav().page_up();
-            }
-            DeckKey::PageDown => {
-                self.nav().page_down();
-            }
+            k if self.nav().key(k) => {}
             DeckKey::Left | DeckKey::Right if self.level() == Level::Profiles => {
                 let d = if k == DeckKey::Left { PRESETS.len() - 1 } else { 1 };
                 self.preset = (self.preset + d) % PRESETS.len();

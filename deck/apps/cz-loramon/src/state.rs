@@ -17,6 +17,7 @@ pub const TITLE: &str = "LoRa Inspector";
 pub const MAX_FRAMES: usize = 128;
 pub const MAX_SPARK: usize = 48;
 pub const MAX_LOG_LINES: usize = 200;
+const STREAM_ROWS: usize = 3;
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub enum View {
@@ -311,6 +312,15 @@ impl Model {
         self.stack.toggle(View::Help);
     }
 
+    fn move_in_frames(&mut self, key: DeckKey) -> bool {
+        let mut nav = ListNav::new(STREAM_ROWS);
+        nav.len = self.frames.len();
+        nav.sel = self.selected_frame;
+        let moved = nav.key(key);
+        self.selected_frame = nav.sel;
+        moved
+    }
+
     fn open_advanced(&mut self) {
         let extra = self
             .frames
@@ -403,27 +413,11 @@ impl Model {
                     self.stack.reset(View::Stream);
                     vec![Effect::EnterDemo]
                 }
-                DeckKey::Up => {
-                    self.pre_nav.up();
-                    Vec::new()
-                }
-                DeckKey::Down => {
-                    self.pre_nav.down();
-                    Vec::new()
-                }
+                k if self.pre_nav.key(k) => Vec::new(),
                 _ => Vec::new(),
             },
             View::Stream => match key {
-                DeckKey::Up => {
-                    self.selected_frame = self.selected_frame.saturating_sub(1);
-                    Vec::new()
-                }
-                DeckKey::Down => {
-                    if !self.frames.is_empty() {
-                        self.selected_frame = (self.selected_frame + 1).min(self.frames.len() - 1);
-                    }
-                    Vec::new()
-                }
+                k if self.move_in_frames(k) => Vec::new(),
                 DeckKey::Left => self.cycle_preset(-1),
                 DeckKey::Right | DeckKey::Soft(2) => self.cycle_preset(1),
                 DeckKey::Soft(4) if self.running => {
@@ -474,14 +468,7 @@ impl Model {
                     self.open_advanced();
                     Vec::new()
                 }
-                DeckKey::Up => {
-                    self.detail_nav.up();
-                    Vec::new()
-                }
-                DeckKey::Down => {
-                    self.detail_nav.down();
-                    Vec::new()
-                }
+                k if self.detail_nav.key(k) => Vec::new(),
                 _ => Vec::new(),
             },
             View::Advanced => match key {
@@ -512,14 +499,7 @@ impl Model {
                     }
                 }
                 DeckKey::Soft(4) => vec![Effect::SaveLoot],
-                DeckKey::Up => {
-                    self.adv_nav.up();
-                    Vec::new()
-                }
-                DeckKey::Down => {
-                    self.adv_nav.down();
-                    Vec::new()
-                }
+                k if self.adv_nav.key(k) => Vec::new(),
                 DeckKey::Left => self.adjust_cfg(-1),
                 DeckKey::Right => self.adjust_cfg(1),
                 _ => Vec::new(),
@@ -529,14 +509,7 @@ impl Model {
                     self.stack.pop();
                     Vec::new()
                 }
-                DeckKey::Up => {
-                    self.help_nav.up();
-                    Vec::new()
-                }
-                DeckKey::Down => {
-                    self.help_nav.down();
-                    Vec::new()
-                }
+                k if self.help_nav.key(k) => Vec::new(),
                 _ => Vec::new(),
             },
         }
@@ -566,7 +539,7 @@ impl Model {
             .frames
             .iter()
             .skip(start)
-            .take(3)
+            .take(STREAM_ROWS)
             .map(|p| {
                 let tone = match p.decoded.kind {
                     FrameKind::JoinRequest | FrameKind::JoinAccept => Tone::Warn,

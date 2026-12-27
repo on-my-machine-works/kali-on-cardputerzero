@@ -484,18 +484,7 @@ impl Model {
     pub fn key(&mut self, k: DeckKey, out: &mut Vec<Effect>) -> bool {
         self.toast.clear();
         match k {
-            DeckKey::Up => {
-                self.current_nav().up();
-            }
-            DeckKey::Down => {
-                self.current_nav().down();
-            }
-            DeckKey::PageUp => {
-                self.current_nav().page_up();
-            }
-            DeckKey::PageDown => {
-                self.current_nav().page_down();
-            }
+            k if self.current_nav().key(k) => {}
             DeckKey::Search => self.open_picker(Some(String::new()), out),
             DeckKey::TypeChar(c) if self.level() == Level::Picker => {
                 self.open_picker(Some(c.to_string()), out);

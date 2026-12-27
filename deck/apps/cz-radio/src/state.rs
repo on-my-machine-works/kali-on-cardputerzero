@@ -444,6 +444,17 @@ impl Model {
         }
     }
 
+    fn nav(&mut self) -> Option<&mut ListNav> {
+        Some(match self.view {
+            View::Ism if self.sdr_ready() => &mut self.ism_nav,
+            View::Ism => &mut self.hw_nav,
+            View::IsmDetail => &mut self.ism_detail_nav,
+            View::SweepDetail => &mut self.sweep_detail_nav,
+            View::Tcp => &mut self.tcp_nav,
+            View::Sweep => return None,
+        })
+    }
+
     pub fn key(&mut self, key: DeckKey, out: &mut Vec<Effect>) -> bool {
         if key == DeckKey::Help {
             self.help = !self.help;
@@ -455,12 +466,7 @@ impl Model {
                 DeckKey::Soft(0) | DeckKey::Back | DeckKey::Esc | DeckKey::Enter => {
                     self.help = false;
                 }
-                DeckKey::Up => {
-                    self.help_nav.up();
-                }
-                DeckKey::Down => {
-                    self.help_nav.down();
-                }
+                k if self.help_nav.key(k) => {}
                 _ => return false,
             }
             return true;
@@ -509,42 +515,7 @@ impl Model {
                 }
                 _ => self.trigger_primary(out),
             },
-            DeckKey::Up => match self.view {
-                View::Ism if self.sdr_ready() => {
-                    self.ism_nav.up();
-                }
-                View::Ism if !self.sdr_ready() => {
-                    self.hw_nav.up();
-                }
-                View::IsmDetail => {
-                    self.ism_detail_nav.up();
-                }
-                View::SweepDetail => {
-                    self.sweep_detail_nav.up();
-                }
-                View::Tcp => {
-                    self.tcp_nav.up();
-                }
-                _ => return false,
-            },
-            DeckKey::Down => match self.view {
-                View::Ism if self.sdr_ready() => {
-                    self.ism_nav.down();
-                }
-                View::Ism if !self.sdr_ready() => {
-                    self.hw_nav.down();
-                }
-                View::IsmDetail => {
-                    self.ism_detail_nav.down();
-                }
-                View::SweepDetail => {
-                    self.sweep_detail_nav.down();
-                }
-                View::Tcp => {
-                    self.tcp_nav.down();
-                }
-                _ => return false,
-            },
+            k if self.nav().is_some_and(|nav| nav.key(k)) => {}
             DeckKey::Left => match self.view {
                 View::Ism | View::IsmDetail => self.cycle_freq(false, out),
                 View::Sweep | View::SweepDetail => self.cycle_band(false, out),

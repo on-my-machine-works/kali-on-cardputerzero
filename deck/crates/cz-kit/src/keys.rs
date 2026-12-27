@@ -25,6 +25,8 @@ pub enum DeckKey {
     Right,
     PageUp,
     PageDown,
+    Home,
+    End,
     Enter,
     Back,
     Esc,
@@ -66,6 +68,12 @@ pub fn map(text: &str, ctrl: bool, ctx: KeyCtx) -> Option<DeckKey> {
     if is(text, Key::DownArrow) {
         return Some(DeckKey::Down);
     }
+    if is(text, Key::PageUp) {
+        return Some(DeckKey::PageUp);
+    }
+    if is(text, Key::PageDown) {
+        return Some(DeckKey::PageDown);
+    }
     if is(text, Key::Escape) {
         return Some(DeckKey::Esc);
     }
@@ -85,11 +93,11 @@ pub fn map(text: &str, ctrl: bool, ctx: KeyCtx) -> Option<DeckKey> {
     if is(text, Key::RightArrow) {
         return Some(DeckKey::Right);
     }
-    if is(text, Key::PageUp) {
-        return Some(DeckKey::PageUp);
+    if is(text, Key::Home) {
+        return Some(DeckKey::Home);
     }
-    if is(text, Key::PageDown) {
-        return Some(DeckKey::PageDown);
+    if is(text, Key::End) {
+        return Some(DeckKey::End);
     }
     if text == "\r" {
         return Some(DeckKey::Enter);
@@ -137,6 +145,8 @@ pub fn text_of(key: DeckKey) -> String {
         DeckKey::Right => k(Key::RightArrow),
         DeckKey::PageUp => k(Key::PageUp),
         DeckKey::PageDown => k(Key::PageDown),
+        DeckKey::Home => k(Key::Home),
+        DeckKey::End => k(Key::End),
         DeckKey::Enter => k(Key::Return),
         DeckKey::Back => k(Key::Backspace),
         DeckKey::Esc => k(Key::Escape),
@@ -198,6 +208,8 @@ mod tests {
             DeckKey::Esc,
             DeckKey::PageUp,
             DeckKey::PageDown,
+            DeckKey::Home,
+            DeckKey::End,
         ] {
             assert_eq!(map(&text_of(key), false, IDLE), Some(key), "{key:?}");
         }

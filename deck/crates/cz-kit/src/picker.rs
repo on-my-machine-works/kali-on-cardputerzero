@@ -25,6 +25,10 @@ macro_rules! attach_recent {
                 match map(&text, false, KeyCtx::default()) {
                     Some(DeckKey::Up) => recent.move_by(-1),
                     Some(DeckKey::Down) => recent.move_by(1),
+                    Some(DeckKey::PageUp) => recent.move_by(-(cz_hub::recent::PAGE as isize)),
+                    Some(DeckKey::PageDown) => recent.move_by(cz_hub::recent::PAGE as isize),
+                    Some(DeckKey::Home) => recent.move_by(isize::MIN),
+                    Some(DeckKey::End) => recent.move_by(isize::MAX),
                     Some(DeckKey::Left) => recent.cycle(-1),
                     Some(DeckKey::Right) => recent.cycle(1),
                     Some(DeckKey::Esc | DeckKey::Back) => {

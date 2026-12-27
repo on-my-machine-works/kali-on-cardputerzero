@@ -690,18 +690,7 @@ impl Model {
         self.toast.clear();
         let i = self.vi();
         match k {
-            DeckKey::Up => {
-                self.navs[i].up();
-            }
-            DeckKey::Down => {
-                self.navs[i].down();
-            }
-            DeckKey::PageUp => {
-                self.navs[i].page_up();
-            }
-            DeckKey::PageDown => {
-                self.navs[i].page_down();
-            }
+            k if self.navs[i].key(k) => {}
             DeckKey::Left => self.set_view(self.view.step(-1)),
             DeckKey::Right => self.set_view(self.view.step(1)),
             DeckKey::Enter if self.view == View::Vlans => {

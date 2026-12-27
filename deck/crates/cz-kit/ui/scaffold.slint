@@ -148,7 +148,7 @@ export component DeckScaffold inherits Window {
         y: 0;
         width: DeckGeom.width;
         height: DeckGeom.height;
-        // Arrows/Esc are routed before the TextInput sees them, so list
+        // Arrows, paging and Esc are routed before the TextInput sees them, so list
         // navigation keeps working while typing a filter.
         capture-key-pressed(event) => {
             if (input.has-focus) {
@@ -164,7 +164,7 @@ export component DeckScaffold inherits Window {
                     DeckChrome.input-cancelled();
                     return accept;
                 }
-                if (event.text == Key.UpArrow || event.text == Key.DownArrow) {
+                if (event.text == Key.UpArrow || event.text == Key.DownArrow || event.text == Key.PageUp || event.text == Key.PageDown) {
                     if (DeckChrome.deck-key(event.text, event.modifiers.control, event.modifiers.shift, true)) {
                         return accept;
                     }

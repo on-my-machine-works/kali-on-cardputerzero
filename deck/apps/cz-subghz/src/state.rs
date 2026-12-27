@@ -327,14 +327,7 @@ impl Model {
                     self.stack.reset(View::BandActivity);
                     vec![Effect::EnterDemo]
                 }
-                DeckKey::Up => {
-                    self.pre_nav.up();
-                    Vec::new()
-                }
-                DeckKey::Down => {
-                    self.pre_nav.down();
-                    Vec::new()
-                }
+                k if self.pre_nav.key(k) => Vec::new(),
                 _ => Vec::new(),
             },
             View::BandActivity => match key {
@@ -368,22 +361,7 @@ impl Model {
                 _ => Vec::new(),
             },
             View::Packets => match key {
-                DeckKey::Up => {
-                    self.pkt_nav.up();
-                    Vec::new()
-                }
-                DeckKey::Down => {
-                    self.pkt_nav.down();
-                    Vec::new()
-                }
-                DeckKey::PageUp => {
-                    self.pkt_nav.page_up();
-                    Vec::new()
-                }
-                DeckKey::PageDown => {
-                    self.pkt_nav.page_down();
-                    Vec::new()
-                }
+                k if self.pkt_nav.key(k) => Vec::new(),
                 DeckKey::Enter => {
                     if let Some(p) = self.packets.get(self.pkt_nav.sel).cloned() {
                         self.selected_packet = Some(p);
@@ -424,14 +402,7 @@ impl Model {
                     self.open_advanced();
                     Vec::new()
                 }
-                DeckKey::Up => {
-                    self.detail_nav.up();
-                    Vec::new()
-                }
-                DeckKey::Down => {
-                    self.detail_nav.down();
-                    Vec::new()
-                }
+                k if self.detail_nav.key(k) => Vec::new(),
                 _ => Vec::new(),
             },
             View::Advanced => match key {
@@ -453,14 +424,7 @@ impl Model {
                     self.toast = "Peaks cleared".into();
                     Vec::new()
                 }
-                DeckKey::Up => {
-                    self.adv_nav.up();
-                    Vec::new()
-                }
-                DeckKey::Down => {
-                    self.adv_nav.down();
-                    Vec::new()
-                }
+                k if self.adv_nav.key(k) => Vec::new(),
                 _ => Vec::new(),
             },
             View::TxConfirm => match key {
@@ -484,14 +448,7 @@ impl Model {
                         Vec::new()
                     }
                 }
-                DeckKey::Up => {
-                    self.tx_nav.up();
-                    Vec::new()
-                }
-                DeckKey::Down => {
-                    self.tx_nav.down();
-                    Vec::new()
-                }
+                k if self.tx_nav.key(k) => Vec::new(),
                 _ => Vec::new(),
             },
             View::Help => match key {
@@ -499,14 +456,7 @@ impl Model {
                     self.stack.pop();
                     Vec::new()
                 }
-                DeckKey::Up => {
-                    self.help_nav.up();
-                    Vec::new()
-                }
-                DeckKey::Down => {
-                    self.help_nav.down();
-                    Vec::new()
-                }
+                k if self.help_nav.key(k) => Vec::new(),
                 _ => Vec::new(),
             },
         }

@@ -427,14 +427,7 @@ impl Model {
                     MeshStage0::ServiceStopped => vec![Effect::RetryPreflight],
                     _ => Vec::new(),
                 },
-                DeckKey::Up => {
-                    self.pre_nav.up();
-                    Vec::new()
-                }
-                DeckKey::Down => {
-                    self.pre_nav.down();
-                    Vec::new()
-                }
+                k if self.pre_nav.key(k) => Vec::new(),
                 _ => Vec::new(),
             },
             View::SetupGuide => match key {
@@ -446,14 +439,7 @@ impl Model {
                     self.stack.reset(View::Chat);
                     vec![Effect::EnterDemo]
                 }
-                DeckKey::Up => {
-                    self.guide_nav.up();
-                    Vec::new()
-                }
-                DeckKey::Down => {
-                    self.guide_nav.down();
-                    Vec::new()
-                }
+                k if self.guide_nav.key(k) => Vec::new(),
                 _ => Vec::new(),
             },
             View::Chat => match key {
@@ -477,14 +463,7 @@ impl Model {
                     self.stack.push(View::Advanced);
                     Vec::new()
                 }
-                DeckKey::Up => {
-                    self.chat_nav.up();
-                    Vec::new()
-                }
-                DeckKey::Down => {
-                    self.chat_nav.down();
-                    Vec::new()
-                }
+                k if self.chat_nav.key(k) => Vec::new(),
                 _ => Vec::new(),
             },
             View::Nodes => match key {
@@ -509,14 +488,7 @@ impl Model {
                     self.stack.push(View::Advanced);
                     Vec::new()
                 }
-                DeckKey::Up => {
-                    self.node_nav.up();
-                    Vec::new()
-                }
-                DeckKey::Down => {
-                    self.node_nav.down();
-                    Vec::new()
-                }
+                k if self.node_nav.key(k) => Vec::new(),
                 _ => Vec::new(),
             },
             View::AlertPipe => match key {
@@ -540,25 +512,11 @@ impl Model {
                     self.stack.push(View::Advanced);
                     Vec::new()
                 }
-                DeckKey::Up => {
-                    self.pipe_nav.up();
-                    Vec::new()
-                }
-                DeckKey::Down => {
-                    self.pipe_nav.down();
-                    Vec::new()
-                }
+                k if self.pipe_nav.key(k) => Vec::new(),
                 _ => Vec::new(),
             },
             View::Compose => match key {
-                DeckKey::Up => {
-                    self.compose_nav.up();
-                    Vec::new()
-                }
-                DeckKey::Down => {
-                    self.compose_nav.down();
-                    Vec::new()
-                }
+                k if self.compose_nav.key(k) => Vec::new(),
                 DeckKey::Enter | DeckKey::Soft(4) => match self.compose_nav.sel {
                     0 if self.passive => {
                         self.toast = "Locked by Passive".into();
@@ -582,14 +540,7 @@ impl Model {
                     self.stack.push(View::Advanced);
                     Vec::new()
                 }
-                DeckKey::Up => {
-                    self.detail_nav.up();
-                    Vec::new()
-                }
-                DeckKey::Down => {
-                    self.detail_nav.down();
-                    Vec::new()
-                }
+                k if self.detail_nav.key(k) => Vec::new(),
                 _ => Vec::new(),
             },
             View::TxConfirm => match key {
@@ -609,28 +560,14 @@ impl Model {
                         None => Vec::new(),
                     }
                 }
-                DeckKey::Up => {
-                    self.tx_nav.up();
-                    Vec::new()
-                }
-                DeckKey::Down => {
-                    self.tx_nav.down();
-                    Vec::new()
-                }
+                k if self.tx_nav.key(k) => Vec::new(),
                 _ => Vec::new(),
             },
             View::Region => match key {
                 DeckKey::Enter | DeckKey::Soft(4) => {
                     self.request_region(&REGIONS[self.region_nav.sel])
                 }
-                DeckKey::Up => {
-                    self.region_nav.up();
-                    Vec::new()
-                }
-                DeckKey::Down => {
-                    self.region_nav.down();
-                    Vec::new()
-                }
+                k if self.region_nav.key(k) => Vec::new(),
                 _ => Vec::new(),
             },
             View::Advanced => match key {
@@ -639,14 +576,7 @@ impl Model {
                     Vec::new()
                 }
                 DeckKey::Enter | DeckKey::Soft(4) => vec![Effect::RetryPreflight],
-                DeckKey::Up => {
-                    self.adv_nav.up();
-                    Vec::new()
-                }
-                DeckKey::Down => {
-                    self.adv_nav.down();
-                    Vec::new()
-                }
+                k if self.adv_nav.key(k) => Vec::new(),
                 _ => Vec::new(),
             },
             View::Help => match key {
@@ -654,14 +584,7 @@ impl Model {
                     self.stack.pop();
                     Vec::new()
                 }
-                DeckKey::Up => {
-                    self.help_nav.up();
-                    Vec::new()
-                }
-                DeckKey::Down => {
-                    self.help_nav.down();
-                    Vec::new()
-                }
+                k if self.help_nav.key(k) => Vec::new(),
                 _ => Vec::new(),
             },
         }

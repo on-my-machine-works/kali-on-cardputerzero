@@ -34,6 +34,10 @@ pub enum Key {
     Down,
     Left,
     Right,
+    PageUp,
+    PageDown,
+    Home,
+    End,
     Enter,
     Backspace,
     Esc,
@@ -728,6 +732,13 @@ impl Model {
             }
             Key::Up => self.note.row = self.note.row.saturating_sub(1),
             Key::Down if self.note.row + 1 < self.note.targets.len() => self.note.row += 1,
+            Key::PageUp => self.note.row = self.note.row.saturating_sub(TARGET_ROWS),
+            Key::PageDown => {
+                let last = self.note.targets.len().saturating_sub(1);
+                self.note.row = (self.note.row + TARGET_ROWS).min(last);
+            }
+            Key::Home => self.note.row = 0,
+            Key::End => self.note.row = self.note.targets.len().saturating_sub(1),
             Key::Backspace => {
                 self.note.tag.slug.pop();
             }
@@ -1810,6 +1821,15 @@ mod tests {
             .collect();
         r.send(Msg::Targets(targets));
         assert_eq!(r.labels(), "Back|Clear||+Tgt|Apply");
+        for (key, row) in [
+            (Key::PageDown, 1),
+            (Key::PageUp, 0),
+            (Key::End, 1),
+            (Key::Home, 0),
+        ] {
+            r.key(key);
+            assert_eq!(r.m.note.row, row);
+        }
         r.key(Key::Down);
         r.key(Key::Down);
         r.key(Key::Soft(3));

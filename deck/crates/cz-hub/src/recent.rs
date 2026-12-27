@@ -88,7 +88,9 @@ mod tests {
         items.extend((0..PAGE).map(|i| Target::new(Kind::Text, i.to_string(), "test", "")));
         let mut recent = Recent::new(items);
         assert_eq!(recent.value(), Some("https://example.org/"));
-        recent.move_by(20);
+        recent.move_by(isize::MIN);
+        assert_eq!(recent.index(), 0);
+        recent.move_by(isize::MAX);
         assert_eq!(recent.rows().count(), 1);
         assert_eq!(recent.index(), 0);
         recent.cycle(-1);

@@ -519,17 +519,10 @@ impl Model {
         self.toast.clear();
         let i = self.lens_idx();
         match k {
-            DeckKey::Up => {
-                self.navs[i].up();
-            }
-            DeckKey::Down => {
-                self.navs[i].down();
-            }
-            DeckKey::PageUp => {
-                self.navs[i].page_up();
-            }
-            DeckKey::PageDown => {
-                self.navs[i].page_down();
+            k if self.navs[i].key(k) => {
+                if self.lens == Lens::Raw {
+                    self.follow = self.navs[0].sel + 1 >= self.navs[0].len;
+                }
             }
             DeckKey::Left => self.show(self.lens.step(-1), out),
             DeckKey::Right => self.show(self.lens.step(1), out),
@@ -561,9 +554,6 @@ impl Model {
             }
             DeckKey::Soft(4) => self.start(out),
             _ => return false,
-        }
-        if self.lens == Lens::Raw && matches!(k, DeckKey::Up | DeckKey::Down | DeckKey::PageUp | DeckKey::PageDown) {
-            self.follow = self.navs[0].sel + 1 >= self.navs[0].len;
         }
         true
     }

@@ -484,12 +484,7 @@ impl Model {
                 DeckKey::Soft(0) | DeckKey::Back | DeckKey::Esc | DeckKey::Enter => {
                     self.help = false;
                 }
-                DeckKey::Up => {
-                    self.help_nav.up();
-                }
-                DeckKey::Down => {
-                    self.help_nav.down();
-                }
+                k if self.help_nav.key(k) => {}
                 _ => return false,
             }
             return true;
@@ -510,18 +505,7 @@ impl Model {
                 out.push(Effect::StopUart);
                 out.push(Effect::Quit);
             }
-            DeckKey::Up => {
-                self.i2c_nav.up();
-            }
-            DeckKey::Down => {
-                self.i2c_nav.down();
-            }
-            DeckKey::PageUp => {
-                self.i2c_nav.page_up();
-            }
-            DeckKey::PageDown => {
-                self.i2c_nav.page_down();
-            }
+            k if self.i2c_nav.key(k) => {}
             DeckKey::Left => self.switch_to_rails(out),
             DeckKey::Right | DeckKey::Soft(2) => self.switch_to_uart(out),
             DeckKey::Enter => {
@@ -559,18 +543,7 @@ impl Model {
             DeckKey::Soft(0) | DeckKey::Back | DeckKey::Esc => {
                 self.view = View::I2c;
             }
-            DeckKey::Up => {
-                self.i2c_detail_nav.up();
-            }
-            DeckKey::Down => {
-                self.i2c_detail_nav.down();
-            }
-            DeckKey::PageUp => {
-                self.i2c_detail_nav.page_up();
-            }
-            DeckKey::PageDown => {
-                self.i2c_detail_nav.page_down();
-            }
+            k if self.i2c_detail_nav.key(k) => {}
             DeckKey::Soft(1) => self.cycle_bus(out),
             DeckKey::Soft(2) => self.push_selected_i2c_hub(out),
             DeckKey::Soft(3) => self.save_i2c_report(out),
@@ -587,12 +560,7 @@ impl Model {
                 out.push(Effect::StopUart);
                 out.push(Effect::Quit);
             }
-            DeckKey::Up => {
-                self.uart_main_nav.up();
-            }
-            DeckKey::Down => {
-                self.uart_main_nav.down();
-            }
+            k if self.uart_main_nav.key(k) => {}
             DeckKey::Left => self.switch_to_i2c(out),
             DeckKey::Right | DeckKey::Soft(2) => self.switch_to_rails(out),
             DeckKey::Enter => {
@@ -634,18 +602,7 @@ impl Model {
             DeckKey::Soft(0) | DeckKey::Back | DeckKey::Esc => {
                 self.view = View::Uart;
             }
-            DeckKey::Up => {
-                self.uart_detail_nav.up();
-            }
-            DeckKey::Down => {
-                self.uart_detail_nav.down();
-            }
-            DeckKey::PageUp => {
-                self.uart_detail_nav.page_up();
-            }
-            DeckKey::PageDown => {
-                self.uart_detail_nav.page_down();
-            }
+            k if self.uart_detail_nav.key(k) => {}
             DeckKey::Soft(1) => {
                 let next = match self.uart_manual_baud_idx {
                     None => Some(0),
@@ -677,12 +634,7 @@ impl Model {
     fn key_rails(&mut self, k: DeckKey, out: &mut Vec<Effect>) -> bool {
         match k {
             DeckKey::Soft(0) | DeckKey::Esc => out.push(Effect::Quit),
-            DeckKey::Up => {
-                self.rail_nav.up();
-            }
-            DeckKey::Down => {
-                self.rail_nav.down();
-            }
+            k if self.rail_nav.key(k) => {}
             DeckKey::Left => self.switch_to_uart(out),
             DeckKey::Right | DeckKey::Soft(2) => self.switch_to_i2c(out),
             DeckKey::Enter | DeckKey::Soft(4) => self.toggle_rail(out),

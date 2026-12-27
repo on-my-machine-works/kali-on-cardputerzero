@@ -196,14 +196,7 @@ impl Model {
                     self.stack.reset(View::Clock);
                     vec![Effect::EnterDemo]
                 }
-                DeckKey::Up => {
-                    self.pre_nav.up();
-                    Vec::new()
-                }
-                DeckKey::Down => {
-                    self.pre_nav.down();
-                    Vec::new()
-                }
+                k if self.pre_nav.key(k) => Vec::new(),
                 _ => Vec::new(),
             },
             View::Clock => match key {
@@ -228,26 +221,12 @@ impl Model {
                     self.stack.push(View::Advanced);
                     Vec::new()
                 }
-                DeckKey::Up => {
-                    self.sky_nav.up();
-                    Vec::new()
-                }
-                DeckKey::Down => {
-                    self.sky_nav.down();
-                    Vec::new()
-                }
+                k if self.sky_nav.key(k) => Vec::new(),
                 _ => Vec::new(),
             },
             View::Advanced => match key {
                 DeckKey::Enter | DeckKey::Soft(4) => vec![Effect::StartPoll],
-                DeckKey::Up => {
-                    self.adv_nav.up();
-                    Vec::new()
-                }
-                DeckKey::Down => {
-                    self.adv_nav.down();
-                    Vec::new()
-                }
+                k if self.adv_nav.key(k) => Vec::new(),
                 _ => Vec::new(),
             },
             View::Help => match key {
@@ -255,14 +234,7 @@ impl Model {
                     self.stack.pop();
                     Vec::new()
                 }
-                DeckKey::Up => {
-                    self.help_nav.up();
-                    Vec::new()
-                }
-                DeckKey::Down => {
-                    self.help_nav.down();
-                    Vec::new()
-                }
+                k if self.help_nav.key(k) => Vec::new(),
                 _ => Vec::new(),
             },
         }

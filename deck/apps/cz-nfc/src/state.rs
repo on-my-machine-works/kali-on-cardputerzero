@@ -407,25 +407,11 @@ impl Model {
                     self.stack.reset(View::Home);
                     vec![Effect::EnterDemo]
                 }
-                DeckKey::Up => {
-                    self.pre_nav.up();
-                    Vec::new()
-                }
-                DeckKey::Down => {
-                    self.pre_nav.down();
-                    Vec::new()
-                }
+                k if self.pre_nav.key(k) => Vec::new(),
                 _ => Vec::new(),
             },
             View::Home => match key {
-                DeckKey::Up => {
-                    self.home_nav.up();
-                    Vec::new()
-                }
-                DeckKey::Down => {
-                    self.home_nav.down();
-                    Vec::new()
-                }
+                k if self.home_nav.key(k) => Vec::new(),
                 DeckKey::Enter => self.open_home_selection(),
                 DeckKey::Soft(1) => self.start_bridge(),
                 DeckKey::Soft(4) => self.start_read(),
@@ -469,33 +455,11 @@ impl Model {
                     }
                     Vec::new()
                 }
-                DeckKey::Up => {
-                    self.summary_nav.up();
-                    Vec::new()
-                }
-                DeckKey::Down => {
-                    self.summary_nav.down();
-                    Vec::new()
-                }
+                k if self.summary_nav.key(k) => Vec::new(),
                 _ => Vec::new(),
             },
             View::Saved => match key {
-                DeckKey::Up => {
-                    self.saved_nav.up();
-                    Vec::new()
-                }
-                DeckKey::Down => {
-                    self.saved_nav.down();
-                    Vec::new()
-                }
-                DeckKey::PageUp => {
-                    self.saved_nav.page_up();
-                    Vec::new()
-                }
-                DeckKey::PageDown => {
-                    self.saved_nav.page_down();
-                    Vec::new()
-                }
+                k if self.saved_nav.key(k) => Vec::new(),
                 DeckKey::Enter | DeckKey::Soft(4) => {
                     if let Some(tag) = self.vault_tags.get(self.saved_nav.sel).cloned() {
                         self.selected_tag = Some(tag);
@@ -535,14 +499,7 @@ impl Model {
                     }
                     Vec::new()
                 }
-                DeckKey::Up => {
-                    self.emul_nav.up();
-                    Vec::new()
-                }
-                DeckKey::Down => {
-                    self.emul_nav.down();
-                    Vec::new()
-                }
+                k if self.emul_nav.key(k) => Vec::new(),
                 _ => Vec::new(),
             },
             View::Bridge => match key {
@@ -555,14 +512,7 @@ impl Model {
                         self.start_bridge()
                     }
                 }
-                DeckKey::Up => {
-                    self.bridge_nav.up();
-                    Vec::new()
-                }
-                DeckKey::Down => {
-                    self.bridge_nav.down();
-                    Vec::new()
-                }
+                k if self.bridge_nav.key(k) => Vec::new(),
                 _ => Vec::new(),
             },
             View::Raw => match key {
@@ -582,14 +532,7 @@ impl Model {
                         Vec::new()
                     }
                 }
-                DeckKey::Up => {
-                    self.raw_nav.up();
-                    Vec::new()
-                }
-                DeckKey::Down => {
-                    self.raw_nav.down();
-                    Vec::new()
-                }
+                k if self.raw_nav.key(k) => Vec::new(),
                 _ => Vec::new(),
             },
             View::Help => match key {
@@ -597,14 +540,7 @@ impl Model {
                     self.stack.pop();
                     Vec::new()
                 }
-                DeckKey::Up => {
-                    self.help_nav.up();
-                    Vec::new()
-                }
-                DeckKey::Down => {
-                    self.help_nav.down();
-                    Vec::new()
-                }
+                k if self.help_nav.key(k) => Vec::new(),
                 _ => Vec::new(),
             },
         }

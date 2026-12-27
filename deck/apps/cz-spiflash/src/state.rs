@@ -370,29 +370,7 @@ impl State {
                 };
                 Action::None
             }
-            DeckKey::Up => {
-                self.active_nav_mut().up();
-                if self.step == Step::Bus {
-                    self.sync_selected_programmer();
-                }
-                Action::None
-            }
-            DeckKey::Down => {
-                self.active_nav_mut().down();
-                if self.step == Step::Bus {
-                    self.sync_selected_programmer();
-                }
-                Action::None
-            }
-            DeckKey::PageUp => {
-                self.active_nav_mut().page_up();
-                if self.step == Step::Bus {
-                    self.sync_selected_programmer();
-                }
-                Action::None
-            }
-            DeckKey::PageDown => {
-                self.active_nav_mut().page_down();
+            k if self.active_nav_mut().key(k) => {
                 if self.step == Step::Bus {
                     self.sync_selected_programmer();
                 }
@@ -416,9 +394,7 @@ impl State {
                 Action::None
             }
             DeckKey::Soft(4) => self.on_soft_run(),
-            DeckKey::Search | DeckKey::TypeChar(_) | DeckKey::Soft(_) | DeckKey::Help => {
-                Action::None
-            }
+            _ => Action::None,
         }
     }
 
@@ -428,22 +404,7 @@ impl State {
                 self.in_detail = false;
                 Action::None
             }
-            DeckKey::Up => {
-                self.detail_nav.up();
-                Action::None
-            }
-            DeckKey::Down => {
-                self.detail_nav.down();
-                Action::None
-            }
-            DeckKey::PageUp => {
-                self.detail_nav.page_up();
-                Action::None
-            }
-            DeckKey::PageDown => {
-                self.detail_nav.page_down();
-                Action::None
-            }
+            k if self.detail_nav.key(k) => Action::None,
             DeckKey::Soft(4) => {
                 self.on_soft_save();
                 Action::None

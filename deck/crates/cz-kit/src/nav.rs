@@ -5,6 +5,8 @@
 //! widgets are handed only that window (`visible()`), so Slint never has to
 //! scroll anything.
 
+use crate::keys::DeckKey;
+
 /// Selection + scroll window over a list of `len` items, `rows` visible.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ListNav {
@@ -69,6 +71,19 @@ impl ListNav {
 
     pub fn end(&mut self) -> bool {
         self.select(self.len.saturating_sub(1))
+    }
+
+    pub fn key(&mut self, key: DeckKey) -> bool {
+        match key {
+            DeckKey::Up => self.up(),
+            DeckKey::Down => self.down(),
+            DeckKey::PageUp => self.page_up(),
+            DeckKey::PageDown => self.page_down(),
+            DeckKey::Home => self.home(),
+            DeckKey::End => self.end(),
+            _ => return false,
+        };
+        true
     }
 
     /// Select `i` (clamped). Returns whether anything changed.
@@ -307,6 +322,26 @@ mod tests {
         assert_eq!(n.sel_in_window(), -1);
         assert_eq!(n.visible(), 0..0);
         assert!(!n.down());
+    }
+
+    #[test]
+    fn every_list_key_moves_and_no_other() {
+        let mut n = ListNav::table();
+        n.set_len(12);
+        for (key, sel) in [
+            (DeckKey::Down, 1),
+            (DeckKey::PageDown, 5),
+            (DeckKey::End, 11),
+            (DeckKey::PageDown, 11),
+            (DeckKey::PageUp, 7),
+            (DeckKey::Up, 6),
+            (DeckKey::Home, 0),
+            (DeckKey::Up, 0),
+        ] {
+            assert!(n.key(key));
+            assert_eq!(n.sel, sel, "{key:?}");
+        }
+        assert!(!n.key(DeckKey::Enter) && !n.key(DeckKey::Left));
     }
 
     #[test]
