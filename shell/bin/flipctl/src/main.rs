@@ -13165,7 +13165,7 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
                     }
                 }
             }
-            menus::apply_stack(&screen, &stack, &net_now);
+            menus::refresh_stack(&screen, &stack, &net_now);
             // The settings modal puts Disconnect at the top only for the live
             // connection, and which one that is may be what just changed.
             if let wifi::Modal::Details(d) = &mut wifi_modal {

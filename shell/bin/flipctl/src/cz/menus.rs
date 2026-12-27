@@ -224,6 +224,18 @@ pub fn apply_stack(screen: &Root, stack: &[(&'static Menu, i32, i32)], net: &fli
     screen.set_breadcrumb(stack_trail(stack).as_str().into());
 }
 
+pub fn refresh_stack(
+    screen: &Root,
+    stack: &[(&'static Menu, i32, i32)],
+    net: &flipper_ui::net::Net,
+) {
+    let heading = screen.get_breadcrumb();
+    apply_stack(screen, stack, net);
+    if screen.get_screen() != flipper_ui::ui::Screen::Menu {
+        screen.set_breadcrumb(heading);
+    }
+}
+
 /// The menu icon of an app category, by its folder's name.
 pub fn folder_glyph(name: &str) -> i32 {
     match name {
@@ -1751,6 +1763,23 @@ mod tests {
             .rows
             .iter()
             .any(|r| r.label == "About" && matches!(r.act, Act::Detail(Detail::About))));
+    }
+
+    #[cfg(feature = "slint")]
+    #[test]
+    fn a_network_change_leaves_the_heading_of_an_open_page_alone() {
+        use flipper_ui::ui::Screen;
+        let _window = flipper_ui::slint_render::FlipperSlintPlatform::install();
+        let screen = build();
+        let net = flipper_ui::net::Net::default();
+        let stack = [(&MAIN, 0, 0), (&NETWORK, 0, 0)];
+        screen.set_screen(Screen::Wifi);
+        screen.set_breadcrumb("> Wi-Fi".into());
+        refresh_stack(&screen, &stack, &net);
+        assert_eq!(screen.get_breadcrumb(), "> Wi-Fi");
+        screen.set_screen(Screen::Menu);
+        refresh_stack(&screen, &stack, &net);
+        assert_eq!(screen.get_breadcrumb(), stack_trail(&stack).as_str());
     }
 
     #[test]
