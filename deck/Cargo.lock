@@ -1131,6 +1131,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "cz-vault"
+version = "0.1.0"
+dependencies = [
+ "libc",
+]
+
+[[package]]
 name = "cz-wardrive"
 version = "0.1.0"
 dependencies = [

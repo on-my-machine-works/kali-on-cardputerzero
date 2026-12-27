@@ -1,0 +1,12 @@
+[package]
+name = "cz-vault"
+description = "Storage vault that keeps ~/captures in an encrypted LUKS2 file"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+libc = { workspace = true }

@@ -15,7 +15,7 @@ Some parts are not crates, so the list does not include them:
 
 `shell/scripts/gen-third-party-licenses.sh` makes this file from `deck/Cargo.lock`. Do not edit it by hand.
 
-- **MIT License**: 373 crate(s)
+- **MIT License**: 374 crate(s)
 - **Unicode License v3**: 27 crate(s)
 - **Apache License 2.0**: 10 crate(s)
 - **GNU General Public License v3.0 only**: 10 crate(s)
@@ -5578,6 +5578,7 @@ Used by:
   * cz-hub 0.1.0 (https://crates.io/crates/cz-hub)
   * cz-kit 0.1.0 (https://crates.io/crates/cz-kit)
   * cz-runner 0.1.0 (https://crates.io/crates/cz-runner)
+  * cz-vault 0.1.0 (https://github.com/on-my-machine-works/kali-on-cardputerzero)
   * flipctl-app 0.1.0 (https://crates.io/crates/flipctl-app)
   * flipper-tokens 0.1.0 (https://crates.io/crates/flipper-tokens)
   * chrono 0.4.45 (https://github.com/chronotope/chrono)
