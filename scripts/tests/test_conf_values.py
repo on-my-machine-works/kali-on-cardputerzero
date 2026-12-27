@@ -1,12 +1,9 @@
-"""The Rust reader (deck/crates/cz-hub/src/conf.rs) runs the same cases."""
+"""The Rust readers (conf.rs in deck/crates/cz-hub and deck/crates/cz-vault) run the same cases."""
 
 from __future__ import annotations
 
-import importlib.machinery
-import importlib.util
 import re
 import subprocess
-import sys
 import tempfile
 import unittest
 from pathlib import Path
@@ -53,17 +50,6 @@ class ConfValueTests(unittest.TestCase):
         self.assertEqual(out.pop(), "[]")
         for (text, want), got in zip(cases, out, strict=True):
             self.assertEqual(got, f"[{want or ''}]", repr(text))
-
-    def test_vault_reader(self):
-        prev, sys.dont_write_bytecode = sys.dont_write_bytecode, True
-        try:
-            loader = importlib.machinery.SourceFileLoader("cz_vault_conf", str(SCRIPTS / "cz-vault"))
-            mod = importlib.util.module_from_spec(importlib.util.spec_from_loader("cz_vault_conf", loader))
-            loader.exec_module(mod)
-        finally:
-            sys.dont_write_bytecode = prev
-        for text, want in load_cases():
-            self.assertEqual(mod.conf_get(text, "KEY"), want, repr(text))
 
 
 if __name__ == "__main__":

@@ -57,7 +57,7 @@ DECK_SRC="$REPO_ROOT/deck"
     CFLAGS="${CFLAGS:-} -march=armv8-a+crc" \
     CXXFLAGS="${CXXFLAGS:-} -march=armv8-a+crc" \
     RUSTFLAGS="${RUSTFLAGS:-} -C target-cpu=cortex-a53 -C target-feature=-lse,-aes,-sha2,-sha3,-sm4,+crc" \
-        cargo build --release --locked "${CARGO_TARGET_ARGS[@]}" -p cz-deck -p cz-cap -p cz-timesync -p cz-mesh-pipe
+        cargo build --release --locked "${CARGO_TARGET_ARGS[@]}" -p cz-deck -p cz-cap -p cz-vault -p cz-timesync -p cz-mesh-pipe
 )
 
 UNLEASHED_SRC="$REPO_ROOT/emulation/cz-unleashed"
@@ -177,6 +177,7 @@ BIN_MAP=(
     "$SHELL_SRC/target/$RELEASE_SUBDIR/kali-usb-deck:kali-usb-deck"
     "$DECK_SRC/target/$RELEASE_SUBDIR/cz-deck:cz-deck"
     "$DECK_SRC/target/$RELEASE_SUBDIR/cz-cap:cz-cap"
+    "$DECK_SRC/target/$RELEASE_SUBDIR/cz-vault:cz-vault"
     "$DECK_SRC/target/$RELEASE_SUBDIR/cz-wardrive-mon:cz-wardrive-mon"
     "$DECK_SRC/target/$RELEASE_SUBDIR/cz-timesync:cz-timesync"
     "$DECK_SRC/target/$RELEASE_SUBDIR/cz-mesh-pipe:cz-mesh-pipe"
@@ -193,6 +194,7 @@ AUDIT_BINS=(
     "$SHELL_SRC/target/$RELEASE_SUBDIR/kali-usb-deck"
     "$DECK_SRC/target/$RELEASE_SUBDIR/cz-deck"
     "$DECK_SRC/target/$RELEASE_SUBDIR/cz-cap"
+    "$DECK_SRC/target/$RELEASE_SUBDIR/cz-vault"
     "$DECK_SRC/target/$RELEASE_SUBDIR/cz-wardrive-mon"
     "$DECK_SRC/target/$RELEASE_SUBDIR/cz-timesync"
     "$DECK_SRC/target/$RELEASE_SUBDIR/cz-mesh-pipe"
