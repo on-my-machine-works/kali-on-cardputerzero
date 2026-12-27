@@ -10,12 +10,13 @@ use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
+use cz_os::{signals, strerror};
+
 use super::adopt;
 use super::config::{self, Container, Env};
-use super::error::{on, refused, strerror, Error, Result};
+use super::error::{on, refused, Error, Result};
 use super::process;
 use super::secret::Secret;
-use super::signals;
 use super::sys;
 use super::MIB;
 

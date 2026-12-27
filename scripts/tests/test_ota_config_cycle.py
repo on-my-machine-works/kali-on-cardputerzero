@@ -190,8 +190,8 @@ class DirtyConfigCycleTests(unittest.TestCase):
         self.commit_v013()
         self.bash(POSTINSTALL)
 
-    def update_from_new(self, files: dict[str, bytes]):
-        self.stage(files, self.v013_links)
+    def update_from_new(self, files: dict[str, bytes], links: dict[str, str] | None = None):
+        self.stage(files, {**self.v013_links, **(links or {})})
         self.bash("plan_staged_update")
         self.pack()
         self.bash(
@@ -353,6 +353,42 @@ class DirtyConfigCycleTests(unittest.TestCase):
         self.assertEqual(os.readlink(unit), "/dev/null")
         self.roll_back()
         self.assertEqual(os.readlink(unit), "/dev/null")
+
+    def test_two_programs_become_links_to_one_and_programs_again(self):
+        apart = {**self.new, "usr/bin/cz-tunnel": b"#!old tunnel", "usr/bin/cz-vault": b"#!old vault"}
+        merged = {**self.new, "usr/bin/cz-sys": b"#!both"}
+        links = {"usr/bin/cz-tunnel": "cz-sys", "usr/bin/cz-vault": "cz-sys"}
+        tools = ("cz-sys", "cz-tunnel", "cz-vault")
+
+        def installed():
+            now = self.snapshot()
+            return [now.get(f"usr/bin/{tool}") for tool in tools]
+
+        def update_from_v013():
+            self.stage(merged, {**self.v013_links, **links})
+            self.commit_v013()
+
+        old, new = [None, b"#!old tunnel", b"#!old vault"], [b"#!both", "-> cz-sys", "-> cz-sys"]
+        for name, update in {"v0.13": update_from_v013, "new": lambda: self.update_from_new(merged, links)}.items():
+            with self.subTest(updater=name):
+                self.update_from_new(apart)
+                self.assertEqual(installed()[1:], old[1:])
+                before = installed()
+                update()
+                self.assertEqual(installed(), new)
+                self.roll_back()
+                self.assertEqual(installed(), before)
+                update()
+                self.assertEqual(installed(), new)
+
+                # The kernel can start cz-vault at every moment of a step back to the older release.
+                self.stage(apart, self.v013_links)
+                self.bash('prune_obsolete_files "$STATE_DIR/installed.list" "$STAGING_DIR/FILELIST.txt"')
+                self.assertEqual(installed(), new)
+                self.update_from_new(apart)
+                self.assertEqual(installed(), [b"#!both", *old[1:]])
+                self.roll_back()
+                self.assertEqual(installed(), new)
 
     def test_rollback_keeps_what_was_edited_after_the_update(self):
         self.write(WIFI, SAVING_ON)

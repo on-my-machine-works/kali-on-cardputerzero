@@ -8,15 +8,12 @@ license.workspace = true
 repository.workspace = true
 publish.workspace = true
 
-[[bin]]
-name = "cz-tunnel"
-path = "src/main.rs"
-
 [features]
 # Commands, programs and disks that fail on demand, for scripts/tests/test_cz_tunnel.py.
 test-faults = []
 
 [dependencies]
+cz-os = { workspace = true }
 libc = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }

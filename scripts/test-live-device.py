@@ -461,24 +461,29 @@ def stage_binaries() -> None:
     granted = [sh(f"sudo -n -l /usr/bin/cz-vault {cmd}").returncode == 0 for cmd in ("open", "lock --force")]
     tools = all(os.path.isfile(f) for f in (
         "/usr/sbin/cryptsetup", "/usr/sbin/losetup", "/usr/sbin/e2fsck", "/usr/sbin/mkfs.ext4", wants))
-    for path, mode in (("/usr/bin/cz-vault", 0o755), (wants, 0o644)):
+    for path, mode in (("/usr/bin/cz-sys", 0o755), (wants, 0o644)):
         info = os.stat(path)
         tools &= (info.st_uid, info.st_gid, info.st_mode & 0o777) == (0, 0, mode)
     tools &= sh("cat /sys/module/powerfail_suo/version").stdout.strip() == "2"
     tools &= sh("pgrep -x cz-vault").returncode == 1
-    native = is_arm64("/usr/bin/cz-vault")
     check(
         st,
-        vault.get("state") in ("unconfigured", "locked", "unlocked") and tools and native and all(granted),
-        f"cz-vault {vault.get('state')}, an ARM64 program with its tools, sudo rule and shutdown unit",
-        f"cz-vault check failed: status={vault}, tools={tools}, {native=}, sudo={granted}",
+        vault.get("state") in ("unconfigured", "locked", "unlocked") and tools and all(granted),
+        f"cz-vault {vault.get('state')}, with its tools, sudo rule and shutdown unit",
+        f"cz-vault check failed: status={vault}, tools={tools}, sudo={granted}",
     )
     tunnel = json.loads(sh("cz-tunnel status --json").stdout or "{}")
     profiles = sh("sudo -n /usr/bin/cz-tunnel list-profiles --json")
-    check(st, is_arm64("/usr/bin/cz-tunnel") and "status" in tunnel and profiles.returncode == 0
-          and isinstance(json.loads(profiles.stdout), list) and not python_runs("cz-tunnel"),
-          f"cz-tunnel {tunnel.get('status')}, an ARM64 program that may list the profiles",
+    check(st, "status" in tunnel and profiles.returncode == 0 and isinstance(json.loads(profiles.stdout), list)
+          and not python_runs("cz-tunnel"),
+          f"cz-tunnel {tunnel.get('status')}, and may list the profiles",
           f"cz-tunnel check failed: {tunnel=}, {profiles=}")
+    links = {name: os.path.islink(f"/usr/bin/{name}") and os.readlink(f"/usr/bin/{name}") for name in ("cz-vault", "cz-tunnel")}
+    answers = {name: json.loads(sh(f"sudo -n /usr/bin/{name} status --json").stdout or "{}") for name in links}
+    check(st, is_arm64("/usr/bin/cz-sys") and set(links.values()) == {"cz-sys"}
+          and "container" in answers["cz-vault"] and "badge" in answers["cz-tunnel"],
+          "cz-vault and cz-tunnel are links to cz-sys, an ARM64 program, and sudo runs both",
+          f"cz-sys check failed: {links=}, {answers=}")
     folder = os.lstat(CAPTURES)
     immutable = "i" in sudo_sh(f"lsattr -d {CAPTURES}").stdout.split(" ")[0]
     if vault.get("state") == "locked":
@@ -1078,6 +1083,18 @@ cz-harden harden
 sshd -t
 test -f /etc/ssh/sshd_config.d/10-cz-harden.conf
 if runuser -u kali -- sudo -kn /usr/bin/true; then exit 1; fi
+# Two names start one file, and each name keeps its own rules.
+needs_password() {
+    said="$(runuser -u kali -- sudo -kn "$@" 2>&1 < /dev/null || true)"
+    case "$said" in *'password is required'*) return 0;; *) return 1;; esac
+}
+runuser -u kali -- sudo -kn /usr/bin/cz-tunnel list-profiles --json < /dev/null
+if needs_password /usr/bin/cz-vault open; then exit 1; fi
+needs_password /usr/bin/cz-vault list-profiles --json
+needs_password /usr/bin/cz-vault tunnel list-profiles --json
+needs_password /usr/bin/cz-tunnel open
+needs_password /usr/bin/cz-sys tunnel list-profiles --json
+needs_password /usr/bin/cz-sys vault open
 runuser -u kali -- sh -ec '
     cd .config/czctl
     echo password > lock_unlock

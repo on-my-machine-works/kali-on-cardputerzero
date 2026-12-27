@@ -47,6 +47,10 @@ APT_CONF_90 = REPO_ROOT / "overlays" / "rootfs" / "etc" / "apt" / "apt.conf.d" /
 APT_DETECT_BIN = REPO_ROOT / "overlays" / "rootfs" / "usr" / "lib" / "czctl" / "apt-proxy-detect"
 
 
+def setUpModule() -> None:
+    cz_tunnel()
+
+
 def chain_rules(ruleset: str, chain: str) -> list[str]:
     """The lines of one chain, without comments."""
     body = ruleset.split(f"    chain {chain} {{\n", 1)[1].split("\n    }\n", 1)[0]
@@ -1057,6 +1061,28 @@ class CzTunnelTests(unittest.TestCase):
 
         self.run_cli("down")
 
+    def test_other_users_can_only_open_their_own_worker_file(self) -> None:
+        cert = self.base / "ca.crt"
+        cert.write_text("-----BEGIN CERTIFICATE-----\nMIIB\n-----END CERTIFICATE-----\n", encoding="utf-8")
+        (self.sys_net / "lan0").mkdir()
+        tap = ["up", "--scene", "iot-tap", "--upstream", "socks5://192.168.1.50:1080"]
+        tor = ["up", "--scene", "shield", "--engine", "tor", "--storage", "ephemeral"]
+        installed = {"CZ_TUNNEL_BIN_TOR": "/bin/true"}
+        for args, env, folder, public in (
+            ([*tap, "--ca-cert", str(cert)], {}, 0o711, {"ca.crt"}),
+            (tap, {}, 0o700, set()),
+            (tor, {**installed, "CZ_TUNNEL_TOR_UID": "107"}, 0o711, {"tor-shield.torrc"}),
+            (tor, {**installed, "CZ_TUNNEL_TOR_UID": ""}, 0o700, set()),
+        ):
+            with self.subTest(args=args):
+                done = self.run_cli(*args, extra_env=env)
+                self.assertEqual(done.returncode, 0, done.stderr)
+                workers = self.run_dir / "workers"
+                self.assertEqual(stat.S_IMODE(workers.stat().st_mode), folder)
+                modes = {f.name: stat.S_IMODE(f.stat().st_mode) for f in workers.iterdir()}
+                self.assertEqual({name for name, mode in modes.items() if mode & 0o077}, public, modes)
+                self.run_cli("down")
+
     # ── Camera QR / Stdin Importer, sing-box, Dropbox ────────────────────────
 
     def test_camera_qr_and_stdin_import_wg_hev_and_singbox_0600_ephemeral(self) -> None:
@@ -1339,14 +1365,6 @@ class CzTunnelTests(unittest.TestCase):
         build_sh = (REPO_ROOT / "build.sh").read_text(encoding="utf-8")
         self.assertIn("redsocks.service", build_sh)
         self.assertNotRegex(build_sh, r"ln\s+-s[^\n]*wants/cz-tunnel")
-
-    def test_every_install_path_ships_the_compiled_program(self) -> None:
-        self.assertFalse((REPO_ROOT / "scripts/cz-tunnel").exists())
-        for script, lists in (("build.sh", 2), ("scripts/deploy-live.sh", 1), ("scripts/build-ota-bundle.sh", 2)):
-            text = (REPO_ROOT / script).read_text(encoding="utf-8")
-            self.assertEqual(text.count("cz-cap cz-vault cz-tunnel cz-wardrive-mon"), lists, script)
-            for names in re.findall(r"\bfor s in ([^;]+); do", text):
-                self.assertNotIn("cz-tunnel", names.split(), f"{script} copies it from scripts/")
 
     def test_tunnel_ota_dependencies(self) -> None:
         # Verify OTA bundle & post-OTA completer include all new base packages and keep redsocks disabled

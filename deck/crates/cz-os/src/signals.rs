@@ -1,4 +1,4 @@
-//! SIGTERM, SIGHUP and SIGINT end a command at its next step, so that it can clean up.
+//! SIGTERM, SIGHUP and SIGINT end a command at its next step, so that it can undo its changes.
 
 use std::cell::Cell;
 use std::io;
@@ -6,7 +6,7 @@ use std::os::fd::RawFd;
 use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
 use std::time::{Duration, Instant};
 
-use super::error::{Error, Result};
+use super::{Error, Result};
 
 static CAUGHT: AtomicBool = AtomicBool::new(false);
 static WAKE_READ: AtomicI32 = AtomicI32::new(-1);
@@ -28,6 +28,9 @@ extern "C" fn caught(_: libc::c_int) {
 
 /// The pipe and the handlers stay until the program ends.
 pub fn install() -> Result<()> {
+    if WAKE_READ.load(Ordering::Acquire) >= 0 {
+        return Ok(());
+    }
     let mut fds = [0; 2];
     // SAFETY: `fds` takes two descriptors. The handler is async-signal-safe.
     unsafe {
@@ -63,13 +66,14 @@ pub fn forget() {
         libc::read(
             WAKE_READ.load(Ordering::Acquire),
             buf.as_mut_ptr().cast(),
-            16,
+            buf.len(),
         )
     } > 0
     {}
     CAUGHT.store(false, Ordering::Release);
 }
 
+/// A signal waits until `work` is done.
 pub fn uninterrupted<T>(work: impl FnOnce() -> T) -> T {
     let before = HELD.replace(true);
     let out = work();
@@ -86,6 +90,7 @@ pub fn poll(fds: &[RawFd], until: Option<Instant>) -> Result<Vec<bool>> {
     };
     let mut set: Vec<_> = fds.iter().map(|fd| entry(*fd)).collect();
     if !HELD.get() {
+        // Before `install` this is -1, which `poll` skips.
         set.push(entry(WAKE_READ.load(Ordering::Acquire)));
     }
     check()?;

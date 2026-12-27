@@ -11,7 +11,6 @@ mod migrate;
 mod mounts;
 mod process;
 mod secret;
-mod signals;
 mod status;
 mod sys;
 mod wipe;
@@ -22,6 +21,8 @@ use std::os::fd::{AsRawFd, OwnedFd, RawFd};
 use std::path::Path;
 use std::process::ExitCode;
 use std::time::{Duration, Instant};
+
+use cz_os::signals;
 
 use config::{owner, Container, Env, IMAGE, NEW_IMAGE, VAULT_DIR};
 use error::{on, refused, Error, Result};

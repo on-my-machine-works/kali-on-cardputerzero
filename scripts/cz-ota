@@ -383,7 +383,9 @@ PRESERVE_IF_EXISTS = set((
     "etc/default/cz-ui-mode",
 ))
 
-NEVER_PRUNE = {"etc/cz-release"} | PRESERVE_IF_EXISTS
+# An older release has cz-vault and cz-tunnel as programs, not as links to cz-sys. The old files
+# go first, and the kernel can start cz-vault before its new file is there.
+NEVER_PRUNE = {"etc/cz-release", "usr/bin/cz-sys"} | PRESERVE_IF_EXISTS
 
 TRACKED_CONFFILES = set((
     "etc/default/gpsd",

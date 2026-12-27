@@ -638,6 +638,10 @@ def record(name: str) -> str:
 class GoldenTests(unittest.TestCase):
     maxDiff = None
 
+    @classmethod
+    def setUpClass(cls) -> None:
+        cz_tunnel()
+
     def test_every_scenario_gives_the_recorded_files(self) -> None:
         with ThreadPoolExecutor(max_workers=4) as pool:
             results = dict(zip(SCENARIOS, pool.map(record, SCENARIOS)))

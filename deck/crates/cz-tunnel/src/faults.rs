@@ -2,6 +2,7 @@
 //! Release builds have `no_faults.rs` in its place.
 
 use std::fs;
+use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::atomic::{AtomicI64, Ordering};
@@ -299,6 +300,7 @@ pub fn start_unit(device: &Device, verb: &str, unit: &str) -> Result<()> {
         let program = std::env::current_exe()?.display().to_string();
         let mut command = device.command(&program, &[]);
         command
+            .arg0("cz-tunnel")
             .arg("_portal-grace-watch")
             .stdin(Stdio::null())
             .stdout(Stdio::null())
@@ -366,6 +368,7 @@ pub fn reconcile_as_root(device: &Device) -> bool {
     }
     let mut command = std::process::Command::new(std::env::current_exe().unwrap());
     command
+        .arg0("cz-tunnel")
         .arg("_reconcile")
         .envs(device.environment())
         .env_remove("CZ_TUNNEL_SIMULATE_UNPRIVILEGED")

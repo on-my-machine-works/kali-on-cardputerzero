@@ -3,10 +3,11 @@
 use std::net::{Ipv4Addr, SocketAddr, TcpStream};
 use std::time::{Duration, Instant};
 
+use cz_os::signals::pause;
+
 use super::device::Device;
 use super::error::{failed, Result};
 use super::faults;
-use super::signals::pause;
 use super::state::State;
 
 pub const WATCHER: &str = "cz-tunnel-portal-grace.service";

@@ -58,7 +58,7 @@ class StagedInputs(unittest.TestCase):
             builder.chmod(0o755)
             staged = root / "work/prebuilt-shell"
             for folder, names in [
-                ("bin", "czctl kali-usb-deck cz-deck cz-cap cz-vault cz-tunnel cz-wardrive-mon cz-timesync cz-mesh-pipe cz-term cz-qr-scan cz-camera-engine cz-unleashed "
+                ("bin", "czctl kali-usb-deck cz-deck cz-cap cz-sys cz-wardrive-mon cz-timesync cz-mesh-pipe cz-term cz-qr-scan cz-camera-engine cz-unleashed "
                         "cz-jack-guard ov hev-socks5-tunnel zmx zmx.real"),
                 ("lib/cz-unleashed", "panel qemu-system-arm"),
             ]:
@@ -77,6 +77,37 @@ class StagedInputs(unittest.TestCase):
             self.assertFalse(rebuild())
             launcher.unlink()
             self.assertTrue(rebuild(), "removed launcher must disappear from the staged apps")
+
+
+class InstallPrograms(unittest.TestCase):
+    def test_the_vault_tool_can_start_at_every_step(self):
+        start = DEPLOY.index("# With renames, and the links last")
+        steps = DEPLOY[start:DEPLOY.index("ln -sfn czctl /usr/bin/flipctl", start)].replace("\\$", "$")
+        for before in ("programs", "links"):
+            with self.subTest(before=before), tempfile.TemporaryDirectory() as tmp:
+                new, device = Path(tmp, "usr/bin"), Path(tmp, "device")
+                new.mkdir(parents=True)
+                device.mkdir()
+                (new / "cz-sys").write_text("#!/bin/sh\necho new\n")
+                for tool in ("cz-tunnel", "cz-vault"):
+                    (new / tool).symlink_to("cz-sys")
+                    if before == "links":
+                        (device / tool).symlink_to("cz-sys")
+                    else:
+                        (device / tool).write_text("#!/bin/sh\necho old\n")
+                        (device / tool).chmod(0o755)
+                if before == "links":
+                    (device / "cz-sys").write_text("#!/bin/sh\necho old\n")
+                    (device / "cz-sys").chmod(0o755)
+                watch = "".join(f'{cmd}() {{ command {cmd} "$@"; "$DEVICE/cz-vault"; }}\n' for cmd in ("install", "ln", "mv"))
+                done = subprocess.run(["bash", "-euc", watch + steps.replace("/usr/bin/", "$DEVICE/")], cwd=tmp,
+                                      env=dict(os.environ, DEVICE=str(device)), capture_output=True, text=True)
+                self.assertEqual((done.returncode, done.stderr), (0, ""))
+                self.assertEqual(sorted(set(done.stdout.split())), ["new", "old"])
+                self.assertEqual({p.name: p.is_symlink() for p in device.iterdir()},
+                                 {"cz-sys": False, "cz-tunnel": True, "cz-vault": True})
+                self.assertEqual(os.readlink(device / "cz-vault"), "cz-sys")
+                self.assertEqual((device / "cz-sys").stat().st_mode & 0o777, 0o755)
 
 
 class MtpUpdate(unittest.TestCase):

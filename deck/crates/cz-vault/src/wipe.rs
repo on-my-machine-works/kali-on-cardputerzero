@@ -5,6 +5,8 @@ use std::os::fd::{AsRawFd, RawFd};
 use std::path::Path;
 use std::time::Duration;
 
+use cz_os::signals;
+
 use super::conf;
 use super::config::{self, owner, Container, Env, HUB_PATH, RAM_CAPTURES, REBOOT_CMD, STEALTH_CMD};
 use super::error::{refused, Result};
@@ -12,7 +14,6 @@ use super::kdf;
 use super::mounts::{self, Lock};
 use super::process;
 use super::secret::{chars, scrub, Secret, MAX_PASSPHRASE};
-use super::signals;
 use super::sys;
 use super::MIB;
 

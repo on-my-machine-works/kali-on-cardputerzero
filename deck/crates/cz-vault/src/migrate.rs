@@ -6,11 +6,12 @@ use std::ffi::{CStr, CString, OsStr};
 use std::os::fd::{AsRawFd, OwnedFd, RawFd};
 use std::os::unix::ffi::OsStrExt;
 
+use cz_os::signals;
+
 use super::config::{owner, Env};
 use super::error::{refused, Error, Result};
 use super::kdf::Sha256;
 use super::mounts;
-use super::signals;
 use super::sys::{self, Signature, Stat};
 use super::MIB;
 
@@ -190,7 +191,7 @@ fn wipe(src: RawFd, done: &Copied) -> Result<bool> {
         if sys::fstat(fd)?.nlink > 0 {
             continue;
         }
-        sys::overwrite(fd, st.size, |_| signals::check())?;
+        sys::overwrite(fd, st.size, |_| Ok(signals::check()?))?;
         sys::fsync(fd)?;
     }
     Ok(empty)

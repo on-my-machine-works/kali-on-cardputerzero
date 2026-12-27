@@ -1,4 +1,4 @@
-"""How cz-vault is packaged, started and stopped.
+"""How cz-vault is started and stopped, and what must stay in step with it.
 
 What it does is tested where it is written, in deck/crates/cz-vault.
 """
@@ -18,20 +18,9 @@ def constant(file, name):
 class Integration(unittest.TestCase):
     UNIT = "cz-vault-shutdown.service"
 
-    def test_the_release_build_makes_and_checks_the_program(self):
-        text = (ROOT / "scripts/build-cz-shell.sh").read_text()
-        self.assertIn(" -p cz-vault ", text)
-        self.assertIn('/cz-vault:cz-vault"\n', text)
-        self.assertIn('/cz-vault"\n', text)
-        self.assertIn(" /usr/bin/cz-vault ", re.search(r"verify_bins=\((.+)\)", (ROOT / "build.sh").read_text())[1])
-
-    def test_every_install_path_ships_the_program_and_its_unit(self):
-        self.assertFalse((ROOT / "scripts/cz-vault").exists())
-        for script, lists in (("build.sh", 2), ("scripts/deploy-live.sh", 1), ("scripts/build-ota-bundle.sh", 2)):
+    def test_every_install_path_ships_the_unit_and_its_tools(self):
+        for script in ("build.sh", "scripts/deploy-live.sh", "scripts/build-ota-bundle.sh"):
             text = (ROOT / script).read_text()
-            self.assertEqual(text.count("czctl kali-usb-deck cz-deck cz-cap cz-vault "), lists, script)
-            for names in re.findall(r"\bfor s in ([^;]+); do", text):
-                self.assertNotIn("cz-vault", names.split(), f"{script} copies it from scripts/")
             self.assertIn("cryptsetup-bin", text, script)
             self.assertIn(f"shutdown.target.wants/{self.UNIT}", text, script)
 

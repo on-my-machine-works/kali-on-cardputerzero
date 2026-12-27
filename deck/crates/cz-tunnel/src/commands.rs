@@ -7,6 +7,8 @@ use std::path::Path;
 use std::process::ExitCode;
 use std::time::Duration;
 
+use cz_os::signals;
+
 use super::cli::{self, Command, Import, Show};
 use super::device::{Device, PROGRAM};
 use super::error::{failed, refused, told, Error, Result, CANCELLED, NOT_INSTALLED, REFUSED};
@@ -93,7 +95,7 @@ impl Device {
             Command::Reconcile { nonblock } => {
                 if self.has_work() {
                     if let Some(lock) = self.lock(!nonblock)? {
-                        let done = super::signals::uninterrupted(|| self.reconcile());
+                        let done = signals::uninterrupted(|| self.reconcile());
                         drop(lock);
                         self.tell();
                         done?;
@@ -278,7 +280,7 @@ impl Device {
                 NOT_INSTALLED,
             ));
         };
-        super::signals::install()?;
+        signals::install()?;
         let done = self.run(&Program {
             argv: &[scanner, "--scan", "14.0", "--tunnel-only"],
             last_words: Some(SCANNER_LAST_WORDS),

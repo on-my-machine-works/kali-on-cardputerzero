@@ -34,14 +34,11 @@ class FootprintTests(unittest.TestCase):
 
     def test_limits_are_independent_and_apply_to_growth(self):
         before = dict.fromkeys(("apparent", "allocated", "image.xz sample", "OTA"), 30 * fp.MIB)
-        after = {key: value + fp.MIB - 1 for key, value in before.items()}
-        after["apparent"] = after["allocated"] = before["allocated"] + 5 * fp.MIB - 1
         with contextlib.redirect_stdout(io.StringIO()):
-            for feature in ("vault", "tunnel", "camera"):
+            for feature, limits in fp.LIMITS.items():
+                after = {metric: before[metric] + int(limit * fp.MIB) - 1 for metric, limit in limits.items()}
                 fp.check_budget(feature, before, after)
                 for metric in after:
-                    if feature != "vault" and metric not in ("apparent", "allocated"):
-                        continue
                     with self.subTest(feature=feature, metric=metric), self.assertRaisesRegex(AssertionError, metric):
                         fp.check_budget(feature, before, {**after, metric: after[metric] + 1})
 
@@ -67,6 +64,10 @@ class FootprintTests(unittest.TestCase):
     @unittest.skipUnless(os.environ.get("CZ_TEST_CAMERA_FOOTPRINT") == "1", "See footprint.py for ARM64 fixtures")
     def test_camera_footprint(self):
         fp.check_feature("camera")
+
+    @unittest.skipUnless(os.environ.get("CZ_TEST_SYS_FOOTPRINT") == "1", "See footprint.py for ARM64 fixtures")
+    def test_sys_footprint(self):
+        fp.check_feature("sys")
 
     def test_unexpected_transitive_package_fails(self):
         packages = {"libnftables1": {}, "cryptsetup-bin": {"Depends": "libcryptsetup12, extra"},

@@ -261,7 +261,7 @@ Install on Debian/Ubuntu/Kali with:
 
     # Build Cortex-A53 czctl shell & Wayland apps as invoking user before entering root stages
     local need_shell=0
-    local req_shell_bins=(czctl kali-usb-deck cz-deck cz-cap cz-vault cz-tunnel cz-wardrive-mon cz-timesync cz-mesh-pipe cz-term cz-qr-scan cz-camera-engine cz-unleashed cz-jack-guard ov hev-socks5-tunnel zmx zmx.real)
+    local req_shell_bins=(czctl kali-usb-deck cz-deck cz-cap cz-sys cz-wardrive-mon cz-timesync cz-mesh-pipe cz-term cz-qr-scan cz-camera-engine cz-unleashed cz-jack-guard ov hev-socks5-tunnel zmx zmx.real)
     [[ "${FORCE_SHELL_BUILD:-0}" == "1" ]] && need_shell=1
     for sb in "${req_shell_bins[@]}"; do
         [[ -x "$PREBUILT_SHELL_DIR/bin/$sb" ]] || need_shell=1
@@ -1320,10 +1320,14 @@ rm -rf /usr/src/cz-kali
 CHROOT
 
     # Install Cortex-A53 prebuilt binaries + Flipper Zero Unleashed runtime + compatibility symlinks
-    local shell_bins=(czctl kali-usb-deck cz-deck cz-cap cz-vault cz-tunnel cz-wardrive-mon cz-timesync cz-mesh-pipe cz-term cz-qr-scan cz-camera-engine cz-unleashed cz-jack-guard ov hev-socks5-tunnel zmx zmx.real)
+    local shell_bins=(czctl kali-usb-deck cz-deck cz-cap cz-sys cz-wardrive-mon cz-timesync cz-mesh-pipe cz-term cz-qr-scan cz-camera-engine cz-unleashed cz-jack-guard ov hev-socks5-tunnel zmx zmx.real)
     for sb in "${shell_bins[@]}"; do
         install -m 755 "$PREBUILT_SHELL_DIR/bin/$sb" "$MNT_ROOT/usr/bin/$sb"
         [[ "$sb" == cz-* ]] && ln -sfn "../../bin/$sb" "$MNT_ROOT/usr/local/bin/$sb"
+    done
+    for tool in cz-vault cz-tunnel; do
+        ln -sfn cz-sys "$MNT_ROOT/usr/bin/$tool"
+        ln -sfn "../../bin/$tool" "$MNT_ROOT/usr/local/bin/$tool"
     done
     install -d -m 755 "$MNT_ROOT/usr/lib/cz-unleashed" "$MNT_ROOT/usr/share/doc/cz-unleashed"
     install -m 755 "$PREBUILT_SHELL_DIR/lib/cz-unleashed/panel" "$MNT_ROOT/usr/lib/cz-unleashed/panel"
@@ -1930,7 +1934,7 @@ CHROOT
     # Cortex-A53 czctl shell, ARMv8.0 binaries (unguarded LSE gate), 5 Wayland apps & :8899 Web KVM
     local objdump_bin="objdump"
     [[ "$HOST_ARCH" != "aarch64" ]] && objdump_bin="aarch64-linux-gnu-objdump"
-    local verify_bins=(/usr/bin/czctl /usr/bin/kali-usb-deck /usr/bin/cz-deck /usr/bin/cz-cap /usr/bin/cz-vault /usr/bin/cz-tunnel /usr/bin/cz-wardrive-mon /usr/bin/cz-timesync /usr/bin/cz-mesh-pipe /usr/bin/cz-term /usr/bin/zmx.real /usr/lib/cz-unleashed/panel /usr/lib/cz-unleashed/qemu-system-arm)
+    local verify_bins=(/usr/bin/czctl /usr/bin/kali-usb-deck /usr/bin/cz-deck /usr/bin/cz-cap /usr/bin/cz-sys /usr/bin/cz-wardrive-mon /usr/bin/cz-timesync /usr/bin/cz-mesh-pipe /usr/bin/cz-term /usr/bin/zmx.real /usr/lib/cz-unleashed/panel /usr/lib/cz-unleashed/qemu-system-arm)
     for sb in "${verify_bins[@]}"; do
         vcheck "[[ -x '$MNT_ROOT$sb' ]]" "Missing Cortex-A53 binary: $sb"
         local bad_lse=""
@@ -1991,6 +1995,7 @@ CHROOT
     for kbin in cz-deck cz-probe cz-radio cz-cap cz-nfc-cli cz-wardrive-mon cz-timesync cz-mesh-pipe cz-term cz-ov cz-unleashed cz-jack-guard cz-kali-menu cz-kali-pkgs cz-usb-gadget cz-flipper-gadget cz-badusb cz-ui-mode cz-hw-status cz-hdmi-hotplug cz-desktop-session cz-desktop-ctl cz-desktop-bar cz-desktop-deps cz-tiling-tutorial gen-kali-wallpaper.py cz-stealth cz-share cz-tunnel px cz-ota cz-cap-uart cz-boot-config cz-board cz-keyboard-layout cz-browser cz-pkg cz-harden cz-vault cz-session cz-camera cz-camera-engine monstart monstop; do
         vcheck "[[ -x '$MNT_ROOT/usr/bin/$kbin' && -x '$MNT_ROOT/usr/local/bin/$kbin' ]]" "Missing helper binary/script: /usr/bin/$kbin"
     done
+    vcheck "[[ \"\$(readlink '$MNT_ROOT/usr/bin/cz-vault') \$(readlink '$MNT_ROOT/usr/bin/cz-tunnel')\" == 'cz-sys cz-sys' ]]" "cz-vault and cz-tunnel must be links to cz-sys"
     vcheck "[[ -s '$MNT_ROOT/usr/share/czctl/board/cz-v3-keys.dtbo' && -s '$MNT_ROOT/usr/share/czctl/board/cz-v3-board.dtbo' && -s '$MNT_ROOT/usr/share/czctl/board/cz-v3-headphones.dtbo' && -L '$MNT_ROOT/etc/systemd/system/multi-user.target.wants/cz-board.service' && -f '$MNT_ROOT/etc/systemd/system/cz-board.service' ]]" "Missing cz-board.service or the V0.3 overlays in /usr/share/czctl/board"
     vcheck "compgen -G '$MNT_ROOT/usr/lib/modules/*/kernel/sound/soc/codecs/snd-soc-tpa6130a2.ko*' >/dev/null" "Missing the V0.3 headphone amplifier driver (snd-soc-tpa6130a2)"
     vcheck "[[ -x '$MNT_ROOT/usr/local/bin/bench-cma-stress.sh' ]]" "Missing CMA stress diagnostic helper: /usr/local/bin/bench-cma-stress.sh"

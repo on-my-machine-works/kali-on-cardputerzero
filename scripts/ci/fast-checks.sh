@@ -2,7 +2,7 @@
 # fast-checks.sh - the quick checks every push and pull request runs.
 #
 # The same gates the release build applies, plus a few cheap ones it lacks, all
-# in a couple of minutes. The only Rust build is a debug cz-tunnel, for its tests.
+# in a couple of minutes. The only Rust build is a debug cz-sys, for the cz-tunnel tests.
 # Run it before you push:
 #
 #   ./scripts/ci/fast-checks.sh          # everything

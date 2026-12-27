@@ -4,7 +4,7 @@ Source repository: https://github.com/on-my-machine-works/kali-on-cardputerzero
 - Repository scripts, user-space C/C++ utilities, shell/, deck/, and emulation/cz-unleashed/ host Rust source code: MIT License (see /usr/share/doc/czctl/LICENSE)
   Adapted in part from https://github.com/flipperdevices/flipctl (MIT). Exception: src/powerfail_suo.c is a Linux kernel module under GPL-2.0
 - Compiled czctl, kali-usb-deck, and cz-deck Slint Wayland binaries: GPL-3.0-only (links Slint; see /usr/share/common-licenses/GPL-3)
-- Compiled cz-term, cz-cap, cz-vault, cz-tunnel, cz-wardrive-mon, cz-timesync, and cz-mesh-pipe binaries: MIT License (they do not link Slint)
+- Compiled cz-term, cz-cap, cz-sys (cz-vault and cz-tunnel), cz-wardrive-mon, cz-timesync, and cz-mesh-pipe binaries: MIT License (they do not link Slint)
 - Rust crates in these binaries: see /usr/share/doc/czctl/THIRD-PARTY-LICENSES.md (czctl, kali-usb-deck, cz-term) and /usr/share/doc/czctl/THIRD-PARTY-LICENSES-deck.md (cz-deck and the other Deck programs)
 - SQLite in cz-deck: public domain (https://www.sqlite.org/copyright.html)
 - CardputerZero board drivers (/usr/lib/modules/*/extra/): GPL-2.0 (M5Stack and the Linux kernel authors, https://github.com/m5stack/m5stack-linux-dtoverlays; see /usr/share/common-licenses/GPL-2). src/powerfail_suo.c (GPL-2.0) comes from the source repository. The upstream source commit is in upstream.lock.json, and the source archive is on GitHub Releases

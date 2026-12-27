@@ -100,16 +100,24 @@ A new app needs a library with `run()`, a line in `dispatch()` in `apps/cz-deck/
 * `cz-cap gpspipe` prints what `gpsd` sends: JSON (`-w`), NMEA (`-r`), or raw data (`-R`). `-n <count>` and `-x <seconds>` stop it, and `-o <file>` writes to a file. `/usr/local/bin/gpspipe` starts it. If `gpsd-clients` is installed, its own `gpspipe` runs instead.
 * To test without a Cap, set `CZ_MOCK_CAP` to `lora1262`, `lora868`, `cc1101`, or `none`.
 
+### cz-sys
+
+`cz-sys` is one program for two commands. In `/usr/bin`, `cz-vault` and `cz-tunnel` are links to it, and the name that starts it selects the command. One program is smaller than two, because the commands share the standard library and `cz-os`.
+
+* `cz-sys vault ...` and `cz-sys tunnel ...` do the same without the links. Another name or argument prints the usage, with exit status `2`.
+* `sudo` has rules for the two links and none for `cz-sys`. A command that starts itself again must use the path of its link, because `std::env::current_exe()` returns `/usr/bin/cz-sys`.
+* `cz-os` has the code that both commands use: signals, and the wait for a program with its output. Do not put code for only one command in it.
+
 ### cz-vault
 
-`cz-vault` is the [storage vault](../docs/vault.md). It depends only on `std` and `libc`, and `cryptsetup` does the encryption.
+`cz-vault` is the [storage vault](../docs/vault.md). It depends only on `std`, `libc`, and `cz-os`, and `cryptsetup` does the encryption.
 
-* `cz_vault::run(args)` is the whole command, and `src/main.rs` calls it. It returns the exit status.
-* The usual tests need no root. To test a mounted vault, first lock the vault of your computer. Then run `cargo test -p cz-vault --test vault_cli --no-run`, and start the test program that it names with `sudo <program> --ignored`.
+* `cz_vault::run(args)` is the whole command. It returns the exit status.
+* The usual tests need no root. To test a mounted vault, first lock the vault of your computer. Then run `cargo test -p cz-sys --test vault_cli --no-run`, and start the test program that it names with `sudo <program> --ignored`.
 
 ### cz-tunnel
 
-`cz-tunnel` starts and stops the [tunnel scenes](../docs/tunnel.md). It depends only on `std`, `libc`, and `serde`.
+`cz-tunnel` starts and stops the [tunnel scenes](../docs/tunnel.md). It depends only on `std`, `libc`, `serde`, and `cz-os`.
 
 * `switches`, `profile`, `state`, `nft`, and `workers` only turn text into other text. They do not change the system.
 * `scenes` starts a tunnel. The `State` always lists the changes until then. If a step fails, or a signal stops the command, `session` uses this list to undo them.

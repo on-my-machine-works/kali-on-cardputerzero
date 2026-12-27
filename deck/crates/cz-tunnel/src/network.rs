@@ -4,14 +4,16 @@ use std::fs::OpenOptions;
 use std::io::Write;
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use cz_os::signals;
+
 use super::device::Device;
 use super::error::{failed, Result};
+use super::faults;
 use super::files::{first_line, make_dir, remove};
 use super::json::{compact, map};
 use super::nft::{Rules, TABLE};
 use super::process::{Program, ENGLISH};
 use super::share::Share;
-use super::{faults, signals};
 
 pub const IP: &str = "/usr/sbin/ip";
 pub const WG: &str = "/usr/bin/wg";

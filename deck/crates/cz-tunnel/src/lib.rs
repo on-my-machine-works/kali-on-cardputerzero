@@ -30,7 +30,6 @@ mod routes;
 mod scenes;
 mod session;
 mod share;
-mod signals;
 mod singbox;
 mod state;
 mod store;
@@ -56,8 +55,4 @@ use std::process::ExitCode;
 pub fn run(args: impl IntoIterator<Item = OsString>) -> ExitCode {
     let args: Vec<_> = args.into_iter().collect();
     commands::run(&device::Device::new(std::env::vars_os()), &args)
-}
-
-pub fn run_from_env() -> ExitCode {
-    run(std::env::args_os().skip(1))
 }

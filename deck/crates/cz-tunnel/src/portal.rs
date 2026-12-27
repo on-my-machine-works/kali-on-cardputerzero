@@ -5,6 +5,8 @@ use std::io::{Read, Write};
 use std::net::{TcpStream, ToSocketAddrs};
 use std::time::{Duration, Instant};
 
+use cz_os::signals::{pause, uninterrupted};
+
 use super::device::Device;
 use super::error::{refused, told, Result, FAILED};
 use super::network::LAN;
@@ -13,7 +15,6 @@ use super::out;
 use super::routes::{usb_host_of, Wanted};
 use super::session::{storage_of, HOLD};
 use super::share::Share;
-use super::signals::{pause, uninterrupted};
 use super::state::{now, State};
 use super::switches::is_device_tunnel;
 use super::units::WATCHER;

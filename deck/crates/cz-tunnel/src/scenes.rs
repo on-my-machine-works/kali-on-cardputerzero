@@ -4,6 +4,8 @@
 use std::os::unix::fs::chown;
 use std::time::Duration;
 
+use cz_os::signals::{self, uninterrupted};
+
 use super::cli::Up;
 use super::device::Device;
 use super::endpoint::Proxy;
@@ -17,7 +19,6 @@ use super::plan::{Login, Plan, Target};
 use super::routes::{Wanted, TAP_LINK};
 use super::session::Before;
 use super::share::Share;
-use super::signals::{self, uninterrupted};
 use super::state::{now, State, Upstream, WgLink};
 use super::store::EPHEMERAL;
 use super::units::is_open;

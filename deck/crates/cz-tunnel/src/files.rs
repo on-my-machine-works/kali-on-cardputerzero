@@ -7,9 +7,11 @@ use std::os::fd::AsRawFd;
 use std::os::unix::fs::{fchown, DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 
+use cz_os::signals;
+
 use super::device::Device;
 use super::error::{on, refused, Result};
-use super::{faults, signals, users};
+use super::{faults, users};
 
 /// Longer input is not a profile or a key.
 const LONGEST_INPUT: u64 = 1 << 20;

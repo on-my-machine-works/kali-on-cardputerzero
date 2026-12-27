@@ -8,11 +8,12 @@ use std::os::unix::ffi::OsStrExt;
 use std::path::Path;
 use std::time::{Duration, Instant};
 
+use cz_os::signals;
+
 use super::config::{owner, Env, RAM_CAPTURES};
 use super::error::{refused, Error, Result};
 use super::migrate::{copy_data, free_name};
 use super::mounts;
-use super::signals;
 use super::sys::{self, Stat};
 use super::MIB;
 
@@ -319,7 +320,12 @@ fn adopt_within(env: &Env, time: Duration) -> Result<Vec<String>> {
 
 /// The vault is open whatever happens here.
 pub fn adopt_after_open(env: &Env) -> Vec<String> {
-    told(env, signals::check().and_then(|()| adopt(env)))
+    told(
+        env,
+        signals::check()
+            .map_err(Error::from)
+            .and_then(|()| adopt(env)),
+    )
 }
 
 fn told(env: &Env, done: Result<Vec<String>>) -> Vec<String> {

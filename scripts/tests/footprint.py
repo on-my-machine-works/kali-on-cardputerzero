@@ -1,10 +1,11 @@
-"""Opt-in size checks for the tunnel, the vault and the camera, from paired ARM64 release builds.
+"""Opt-in size checks for the tunnel, the vault, the camera and cz-sys, from paired ARM64 release builds.
 
 Each check compares the two commits in REVISIONS, so later features do not count
-against an earlier budget. check_budget() holds the limits. The tests use
-temporary directories and need no root access.
+against an earlier budget. LIMITS holds the budgets. The tests use temporary
+directories and need no root access.
 
-    CZ_TEST_TUNNEL_FOOTPRINT=1 CZ_TEST_VAULT_FOOTPRINT=1 CZ_TEST_CAMERA_FOOTPRINT=1 python3 scripts/tests/footprint.py
+    CZ_TEST_TUNNEL_FOOTPRINT=1 CZ_TEST_VAULT_FOOTPRINT=1 CZ_TEST_CAMERA_FOOTPRINT=1 CZ_TEST_SYS_FOOTPRINT=1 \
+        python3 scripts/tests/footprint.py
 
 Without the variables, only the fast tests of these checks run.
 
@@ -14,23 +15,24 @@ Setup, with the same ARM64 build environment for both commits:
    ARM64 APT indices in cache/indices.
 1. Run each commit's own scripts/build-cz-shell.sh with PREBUILT_SHELL_DIR set to
    the absolute path of work/baseline-<short-sha>-prebuilt-shell in this checkout.
-   Use the seven characters in REVISIONS. The vault and camera checks also accept
-   work/prebuilt-shell when the build fingerprint matches.
+   Use the seven characters in REVISIONS. All checks except the tunnel one also
+   accept work/prebuilt-shell when the build fingerprint matches.
 2. Put the added ARM64 packages in work/footprint/ with their archive filenames.
    work/tunnel-base-debs/ and cache/desktop-ota/ also work. The dependency list and
    each SHA-256 must match the APT records. If the vault packages are newer than the
    cached index, save the matching trusted ARM64 records:
    apt-cache show cryptsetup-bin libcryptsetup12 > work/footprint/Packages
-3. For the vault, keep the OTA caches in cache/apps, cache/camera and
+3. For the vault and cz-sys, keep the OTA caches in cache/apps, cache/camera and
    cache/desktop-ota. From each image build, copy
    work/prebuilt-kmod/<kernel>/powerfail_suo.ko to work/footprint/<short-sha>.ko.
+   For cz-sys, also keep the other drivers in work/prebuilt-kmod.
 
-To measure another commit, set CZ_TUNNEL_CANDIDATE, CZ_CAMERA_CANDIDATE or CZ_VAULT_CANDIDATE and supply
-its artifacts. All changes since the baseline count, so use a branch with only that
+To measure another commit, set CZ_TUNNEL_CANDIDATE, CZ_VAULT_CANDIDATE, CZ_CAMERA_CANDIDATE or
+CZ_SYS_CANDIDATE and supply its artifacts. All changes since the baseline count, so use a branch with only that
 feature's changes.
 
-The vault check builds two complete unsigned OTA bundles. It estimates image growth
-from XZ-compressed ext4 samples of the installed files. A full SD image can differ
+The vault and cz-sys checks build two complete unsigned OTA bundles. They estimate image
+growth from XZ-compressed ext4 samples of the installed files. A full SD image can differ
 because of filesystem layout.
 """
 
@@ -58,11 +60,21 @@ REVISIONS = {
     "tunnel": ("6829c3d", "872e706"),
     "vault": ("9c63b86", "c03ca3d"),
     "camera": ("8c45a78", "662e8aa"),
+    # cz-vault as a program and cz-tunnel as a script, then the commit that adds cz-sys.
+    "sys": ("b1771c4", None),
 }
 PACKAGES = {
     "tunnel": {"libproxychains4", "nftables", "proxychains4", "redsocks", "wireguard-tools"},
     "vault": {"cryptsetup-bin", "libcryptsetup12"},
     "camera": set(),
+    "sys": set(),
+}
+# Growth in MiB.
+LIMITS = {
+    "tunnel": {"apparent": 5, "allocated": 5},
+    "vault": {"apparent": 5, "allocated": 5, "image.xz sample": 1, "OTA": 1},
+    "camera": {"apparent": 5, "allocated": 5},
+    "sys": {"apparent": 0.5, "allocated": 0.5, "image.xz sample": 0.25, "OTA": 0.25},
 }
 
 
@@ -112,7 +124,7 @@ def package_index(feature):
     require(len(seeds) > 100, f"Incomplete minbase in {status}")
     indices = sorted((CACHE / "indices").iterdir(), key=lambda p: (p.suffix == ".gz", p.stat().st_size, p.name))
     sources = [status] + [p for p in indices if p.suffix in (".gz", ".xz")]
-    if feature == "vault" and (FIXTURES / "Packages").exists():
+    if feature in ("vault", "sys") and (FIXTURES / "Packages").exists():
         sources.append(FIXTURES / "Packages")
     packages = {}
     for path in sources:
@@ -257,6 +269,10 @@ def stage(src, build, binaries, debs, module):
         install(binary, tree / "usr/bin" / name)
         if name.startswith("cz-"):
             (local / name).symlink_to(f"../../bin/{name}")
+    for names, program in re.findall(r'for tool in (.+?); do\s+ln -sfn (\S+) "\$MNT_ROOT/usr/bin/\$tool"', build):
+        for name in names.split():
+            (tree / "usr/bin" / name).symlink_to(program)
+            (local / name).symlink_to(f"../../bin/{name}")
     for folder in ("lib/cz-unleashed", "share/czctl/assets/remote", "share/czctl/apps"):
         shutil.copytree(binaries / folder, tree / "usr" / folder, dirs_exist_ok=True, symlinks=True)
     for unit in re.findall(r'install -m 644 "\$SCRIPT_DIR/overlays/systemd/([^"]+)"', build):
@@ -304,17 +320,20 @@ def power_module(src, abi):
     return module
 
 
-def ota_size(src, binaries, debs, module, abi):
-    install(module, src / "work/prebuilt-kmod" / abi / "powerfail_suo.ko")
+def ota_size(feature, src, binaries, debs, module, abi):
+    script = src / "scripts/build-ota-bundle.sh"
+    drivers = src / "work/prebuilt-kmod"
+    if "tca8418_keypad_m5stack" in script.read_text():
+        shutil.copytree(WORK / "prebuilt-kmod", drivers)
+    install(module, drivers / abi / "powerfail_suo.ko")
     for name in ("camera", "apps"):
         shutil.copytree(CACHE / name, src / "cache" / name)
     desktop = src / "cache/desktop-ota"
     desktop.mkdir()
-    script = src / "scripts/build-ota-bundle.sh"
     required = re.search(r"for dpkg_name in (.*?); do", script.read_text(), re.S)
     require(required, f"Cannot determine offline packages for {src.name}")
     names = set(required[1].replace("\\\n", " ").split())
-    require(names & PACKAGES["vault"] == set(debs), f"Unexpected vault packages in OTA for {src.name}")
+    require(names & PACKAGES[feature] == set(debs), f"Unexpected {feature} packages in OTA for {src.name}")
     for name in sorted(names):
         choices = [debs[name]] if name in debs else list((CACHE / "desktop-ota").glob(f"{name}_*.deb"))
         require(len(choices) == 1, f"Expected one cached .deb for {name}")
@@ -328,10 +347,7 @@ def ota_size(src, binaries, debs, module, abi):
 
 
 def check_budget(feature, before, after):
-    limits = {"apparent": 5, "allocated": 5}
-    if feature == "vault":
-        limits.update({"image.xz sample": 1, "OTA": 1})
-    for metric, limit in limits.items():
+    for metric, limit in LIMITS[feature].items():
         delta = after[metric] - before[metric]
         message = f"{feature} {metric} growth {delta:,} bytes ({delta / MIB:.3f} MiB), limit {limit} MiB"
         require(delta < limit * MIB, message)
@@ -345,6 +361,8 @@ def revisions(feature):
     override = os.getenv(f"CZ_{feature.upper()}_CANDIDATE")
     if override:
         candidate = output("git", "-C", ROOT, "rev-parse", "--verify", "--end-of-options", f"{override}^{{commit}}")[:7]
+    elif not candidate:
+        candidate = output("git", "-C", ROOT, "log", "--diff-filter=A", "--format=%H", "--", "deck/crates/cz-sys/Cargo.toml")[:7]
     require(base != candidate, f"Cannot compare {feature} baseline {base} with itself")
     return base, candidate
 
@@ -360,15 +378,15 @@ def check_feature(feature):
         for src, build, debs in zip(sources, builds, ({}, added)):
             binaries = prebuilt(src)
             module = None
-            if feature == "vault":
+            if "OTA" in LIMITS[feature]:
                 abi = json.loads((src / "upstream.lock.json").read_text())["kernel"]["kver"]
                 module = power_module(src, abi)
             tree = stage(src, build, binaries, debs, module)
             apparent, allocated = installed_size(tree)
             sizes = {"apparent": apparent, "allocated": allocated}
-            if feature == "vault":
+            if "OTA" in LIMITS[feature]:
                 sizes["image.xz sample"] = compressed_sample(tree)
-                sizes["OTA"] = ota_size(src, binaries, debs, module, abi)
+                sizes["OTA"] = ota_size(feature, src, binaries, debs, module, abi)
             results.append(sizes)
         check_budget(feature, *results)
 

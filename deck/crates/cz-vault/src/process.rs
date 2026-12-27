@@ -2,15 +2,16 @@
 
 use std::ffi::{OsStr, OsString};
 use std::io;
-use std::os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd};
-use std::os::unix::process::{CommandExt, ExitStatusExt};
+use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
+use std::os::unix::process::CommandExt;
 use std::process::{Child, Command, Stdio};
-use std::time::{Duration, Instant};
+use std::time::Duration;
+
+use cz_os::child;
 
 use super::config::Env;
 use super::error::{refused, Error, Result};
 use super::secret::Secret;
-use super::signals;
 use super::sys;
 
 const PATH: &str = "/usr/sbin:/usr/bin:/sbin:/bin";
@@ -81,18 +82,14 @@ pub fn run_for<S: AsRef<OsStr>>(
         })
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
-    let mut child = Running::spawn(command, &argv[0])?;
+    let mut running = Running::spawn(command, &argv[0])?;
     drop(second);
-    if let (Some(key), Some(stdin)) = (keys.first(), child.0.stdin.take()) {
+    if let (Some(key), Some(stdin)) = (keys.first(), running.0.stdin.take()) {
         // A program that ended early says why in its error output.
         let _ = sys::write_all(stdin.as_raw_fd(), key.bytes());
     }
-    let pipes = [
-        child.0.stdout.take().map(OwnedFd::from),
-        child.0.stderr.take().map(OwnedFd::from),
-    ];
     let mut out = [Vec::new(), Vec::new()];
-    let Some(code) = child.wait(pipes, &mut out, limit)? else {
+    let Some(code) = child::wait(&mut running.0, &mut out, limit)? else {
         return Ok(None);
     };
     let [stdout, stderr] = out;
@@ -111,13 +108,13 @@ pub fn quiet(env: &Env, args: &[OsString], limit: Duration) -> Result<bool> {
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null());
-    let Ok(mut child) = Running::spawn(command, &args[0]) else {
+    let Ok(mut running) = Running::spawn(command, &args[0]) else {
         return Ok(false);
     };
-    match child.wait([None, None], &mut [Vec::new(), Vec::new()], Some(limit)) {
+    match child::wait(&mut running.0, &mut Default::default(), Some(limit)) {
         Ok(code) => Ok(code == Some(0)),
-        Err(Error::Stopped) => {
-            std::mem::forget(child);
+        Err(cz_os::Error::Stopped) => {
+            std::mem::forget(running);
             Err(Error::Stopped)
         }
         Err(_) => Ok(false),
@@ -162,66 +159,6 @@ impl Running {
             )),
         }
     }
-
-    fn wait(
-        &mut self,
-        mut pipes: [Option<OwnedFd>; 2],
-        out: &mut [Vec<u8>; 2],
-        limit: Option<Duration>,
-    ) -> Result<Option<i32>> {
-        let until = limit.map(|t| Instant::now() + t);
-        // SAFETY: plain values, and the new descriptor has no other owner.
-        let exit = unsafe {
-            let fd = libc::syscall(libc::SYS_pidfd_open, self.0.id(), 0) as RawFd;
-            (fd >= 0).then(|| OwnedFd::from_raw_fd(fd))
-        };
-        loop {
-            let ended = self.0.try_wait()?;
-            read_ready(&mut pipes, out)?;
-            if let Some(status) = ended {
-                return Ok(Some(
-                    status
-                        .code()
-                        .unwrap_or_else(|| -status.signal().unwrap_or(1)),
-                ));
-            }
-            let now = Instant::now();
-            if until.is_some_and(|t| now >= t) {
-                return Ok(None);
-            }
-            let fds: Vec<_> = pipes
-                .iter()
-                .chain([&exit])
-                .flatten()
-                .map(|p| p.as_raw_fd())
-                .collect();
-            let look_again = exit.is_none().then(|| now + Duration::from_millis(5));
-            let wake = [until, look_again].into_iter().flatten().min();
-            signals::poll(&fds, wake)?;
-        }
-    }
-}
-
-fn read_ready(pipes: &mut [Option<OwnedFd>; 2], out: &mut [Vec<u8>; 2]) -> Result<()> {
-    let mut buf = [0u8; 4096];
-    for (pipe, out) in pipes.iter_mut().zip(out) {
-        while let Some(fd) = pipe.as_ref().map(|p| p.as_raw_fd()) {
-            let mut ready = libc::pollfd {
-                fd,
-                events: libc::POLLIN,
-                revents: 0,
-            };
-            // SAFETY: one valid entry, and no wait.
-            if unsafe { libc::poll(&mut ready, 1, 0) } != 1 {
-                break;
-            }
-            match sys::read(fd, &mut buf)? {
-                0 => *pipe = None,
-                n => out.extend_from_slice(&buf[..n]),
-            }
-        }
-    }
-    Ok(())
 }
 
 /// Splits a command like a POSIX shell. `None` when a quote is not closed.
@@ -264,6 +201,8 @@ pub fn split_words(text: &str) -> Option<Vec<OsString>> {
 
 #[cfg(test)]
 mod tests {
+    use std::time::Instant;
+
     use super::*;
 
     fn sh(script: &str, keys: &[&Secret], limit: Option<Duration>) -> Result<Option<Done>> {
@@ -295,16 +234,6 @@ mod tests {
         assert!(
             !env.contains("CARGO"),
             "the environment of the caller stays out: {env}"
-        );
-    }
-
-    #[test]
-    fn long_output_on_both_pipes_does_not_block() {
-        let script = "head -c 300000 /dev/zero; head -c 300000 /dev/zero >&2; exit 3";
-        let done = sh(script, &[], None).unwrap().unwrap();
-        assert_eq!(
-            (done.code, done.stdout.len(), done.stderr.len()),
-            (3, 300_000, 300_000)
         );
     }
 

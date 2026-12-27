@@ -6,7 +6,9 @@ use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::os::unix::fs::DirBuilderExt;
 use std::path::{Path, PathBuf};
 
-use super::error::{on, refused, strerror, Error, Result};
+use cz_os::strerror;
+
+use super::error::{on, refused, Error, Result};
 use super::kdf;
 use super::sys;
 

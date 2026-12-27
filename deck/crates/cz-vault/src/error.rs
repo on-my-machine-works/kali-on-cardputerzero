@@ -64,20 +64,21 @@ pub fn on(path: &Path) -> impl FnOnce(io::Error) -> Error + '_ {
     }
 }
 
-pub fn strerror(errno: i32) -> String {
-    let text = io::Error::from_raw_os_error(errno).to_string();
-    match text.rfind(" (os error ") {
-        Some(at) => text[..at].to_string(),
-        None => text,
-    }
-}
-
 impl From<io::Error> for Error {
     fn from(e: io::Error) -> Self {
         Error::Os(OsError {
             errno: e.raw_os_error().unwrap_or(libc::EIO),
             path: None,
         })
+    }
+}
+
+impl From<cz_os::Error> for Error {
+    fn from(e: cz_os::Error) -> Self {
+        match e {
+            cz_os::Error::Stopped => Error::Stopped,
+            cz_os::Error::Os(e) => e.into(),
+        }
     }
 }
 
@@ -88,7 +89,7 @@ impl fmt::Display for Error {
             Error::WrongPassphrase => f.write_str("wrong passphrase"),
             Error::Stopped => f.write_str("stopped"),
             Error::Os(OsError { errno, path }) => {
-                write!(f, "[Errno {errno}] {}", strerror(*errno))?;
+                write!(f, "[Errno {errno}] {}", cz_os::strerror(*errno))?;
                 match path {
                     Some(path) => write!(f, ": '{path}'"),
                     None => Ok(()),

@@ -27,7 +27,8 @@ fn no_cryptsetup() -> bool {
 }
 
 fn helper() -> Command {
-    let mut cmd = Command::new(env!("CARGO_BIN_EXE_cz-vault"));
+    let mut cmd = Command::new(env!("CARGO_BIN_EXE_cz-sys"));
+    cmd.arg0("cz-vault");
     cmd.env_clear().env("PATH", "/usr/sbin:/usr/bin:/sbin:/bin");
     cmd
 }

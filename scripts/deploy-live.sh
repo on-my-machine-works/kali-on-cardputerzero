@@ -62,7 +62,7 @@ parse_deploy_args() {
 parse_deploy_args "$@"
 
 need_build="$REBUILD"
-for sb in czctl kali-usb-deck cz-deck cz-cap cz-vault cz-tunnel cz-wardrive-mon cz-timesync cz-mesh-pipe cz-term cz-qr-scan cz-camera-engine cz-unleashed cz-jack-guard ov hev-socks5-tunnel zmx zmx.real; do
+for sb in czctl kali-usb-deck cz-deck cz-cap cz-sys cz-wardrive-mon cz-timesync cz-mesh-pipe cz-term cz-qr-scan cz-camera-engine cz-unleashed cz-jack-guard ov hev-socks5-tunnel zmx zmx.real; do
     [[ -x "$PREBUILT_DIR/bin/$sb" ]] || need_build=1
 done
 for ub in panel qemu-system-arm; do
@@ -793,15 +793,18 @@ pkill -x flipctl 2>/dev/null || true
 
 # 4. Build & install C framebuffer utilities + libcz_fb_lcd.so + helper scripts + Cortex-A53 binaries
 make -C c-src install
+# With renames, and the links last: the kernel starts cz-vault when the power switch goes off.
 for f in usr/bin/*; do
+    [[ ! -L "\$f" ]] || continue
     base="\$(basename "\$f")"
-    if [[ -L "\$f" ]]; then
-        cp -d --remove-destination "\$f" "/usr/bin/\$base"
-    else
-        # With a rename, because the kernel starts cz-vault when the power switch goes off.
-        install -m 755 "\$f" "/usr/bin/.\$base.new"
-        mv -fT "/usr/bin/.\$base.new" "/usr/bin/\$base"
-    fi
+    install -m 755 "\$f" "/usr/bin/.\$base.new"
+    mv -fT "/usr/bin/.\$base.new" "/usr/bin/\$base"
+done
+for f in usr/bin/*; do
+    [[ -L "\$f" ]] || continue
+    base="\$(basename "\$f")"
+    ln -sfnT "\$(readlink "\$f")" "/usr/bin/.\$base.new"
+    mv -fT "/usr/bin/.\$base.new" "/usr/bin/\$base"
 done
 ln -sfn czctl /usr/bin/flipctl
 ln -sfn cz-term /usr/bin/cz-flipper-term

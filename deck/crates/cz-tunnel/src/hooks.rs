@@ -3,11 +3,12 @@
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+use cz_os::signals;
+
 use super::device::Device;
 use super::files::{first_line, is_program, names_in, remove};
 use super::out;
 use super::process::Program;
-use super::signals;
 use super::state::{now, State};
 
 const HOOK_LIMIT: Duration = Duration::from_secs(3);

@@ -156,7 +156,7 @@ jobs:
           # shellcheck disable=SC2086 # CLIPPY_GATE is a list of flags
           cargo clippy --manifest-path deck/Cargo.toml --workspace --all-targets --locked -- $CLIPPY_GATE
           # shellcheck disable=SC2086
-          cargo clippy --manifest-path deck/Cargo.toml -p cz-tunnel --features test-faults --all-targets --locked -- $CLIPPY_GATE
+          cargo clippy --manifest-path deck/Cargo.toml -p cz-sys -p cz-tunnel --features cz-sys/test-faults --all-targets --locked -- $CLIPPY_GATE
 
       - name: Tunnel scenes with the compiled cz-tunnel
         run: python3 -m unittest scripts/tests/test_cz_tunnel.py scripts/tests/test_cz_tunnel_golden.py

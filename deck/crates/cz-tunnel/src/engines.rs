@@ -5,11 +5,12 @@ use std::net::{Shutdown, SocketAddr, TcpStream, ToSocketAddrs};
 use std::path::Path;
 use std::time::Duration;
 
+use cz_os::signals::uninterrupted;
+
 use super::device::Device;
 use super::error::{failed, refused, told, Result, NOT_INSTALLED};
 use super::files::is_program;
 use super::process::Program;
-use super::signals::uninterrupted;
 use super::singbox::NEW_FORMAT;
 use super::uri::host_port;
 

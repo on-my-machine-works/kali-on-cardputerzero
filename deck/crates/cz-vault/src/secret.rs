@@ -3,8 +3,9 @@
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd};
 use std::sync::atomic::{compiler_fence, Ordering};
 
+use cz_os::signals;
+
 use super::error::{refused, Error, Result};
-use super::signals;
 
 pub const MIN_PASSPHRASE: usize = 8;
 pub const MAX_PASSPHRASE: usize = 255;

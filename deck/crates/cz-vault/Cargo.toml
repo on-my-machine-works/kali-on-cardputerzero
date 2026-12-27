@@ -8,9 +8,6 @@ license.workspace = true
 repository.workspace = true
 publish.workspace = true
 
-[[bin]]
-name = "cz-vault"
-path = "src/main.rs"
-
 [dependencies]
+cz-os = { workspace = true }
 libc = { workspace = true }

@@ -10,8 +10,10 @@ members = [
     "crates/cz-hub",
     "crates/cz-runner",
     "crates/cz-cap",
+    "crates/cz-os",
     "crates/cz-vault",
     "crates/cz-tunnel",
+    "crates/cz-sys",
     "apps/cz-lookglass",
     "apps/cz-netmap",
     "apps/cz-jack",
@@ -44,6 +46,7 @@ cz-kit = { path = "crates/cz-kit" }
 cz-hub = { path = "crates/cz-hub" }
 cz-runner = { path = "crates/cz-runner" }
 cz-cap = { path = "crates/cz-cap" }
+cz-os = { path = "crates/cz-os" }
 # The shell's app framework: its widgets, tokens, panel fonts, status bar and
 # live palette, so cz-deck apps draw the same interface as czctl's own screens.
 flipctl-app = { path = "../shell/crates/flipctl-app", default-features = false }

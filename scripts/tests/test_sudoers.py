@@ -65,6 +65,9 @@ ALLOWED = [
 RESTRICTED = [
     "cz-vault", "cz-vault init --size-mb 256", "cz-vault passwd", "cz-vault reset --delete-data",
     "cz-vault status", "cz-vault lock --forced",
+    # Both names start cz-sys, and each keeps its own arguments.
+    "cz-sys", "cz-sys vault open", "cz-sys tunnel down", "cz-vault down", "cz-vault tunnel down",
+    "cz-tunnel lock", "cz-tunnel vault open",
     "cz-timesync", "cz-timesync --apply-utc -1", "cz-timesync --apply-utc 123",
     "cz-timesync --apply-utc 17978481000",
     "timedatectl", "timedatectl set-timezone ../../etc/shadow", "timedatectl set-timezone -H root@192.0.2.1",

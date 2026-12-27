@@ -1027,6 +1027,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "cz-os"
+version = "0.1.0"
+dependencies = [
+ "libc",
+]
+
+[[package]]
 name = "cz-pktlens"
 version = "0.1.0"
 dependencies = [
@@ -1108,6 +1115,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "cz-sys"
+version = "0.1.0"
+dependencies = [
+ "cz-tunnel",
+ "cz-vault",
+ "libc",
+]
+
+[[package]]
 name = "cz-timesync"
 version = "0.1.0"
 dependencies = [
@@ -1134,6 +1150,7 @@ dependencies = [
 name = "cz-tunnel"
 version = "0.1.0"
 dependencies = [
+ "cz-os",
  "libc",
  "serde",
  "serde_json",
@@ -1143,6 +1160,7 @@ dependencies = [
 name = "cz-vault"
 version = "0.1.0"
 dependencies = [
+ "cz-os",
  "libc",
 ]
 
