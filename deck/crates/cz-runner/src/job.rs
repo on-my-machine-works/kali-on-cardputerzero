@@ -14,7 +14,7 @@ use tokio::process::Command;
 
 use crate::fixture;
 
-/// Per-tool cgroup caps (brief: workers never OOM-kill czctl).
+/// Limits for each tool. The device starts with `cgroup_disable=memory`, so only the CPU limit works there.
 pub const MEMORY_MAX: &str = "96M";
 pub const CPU_QUOTA: &str = "80%";
 /// Total time [`shutdown`] / [`Job::kill`] may take.

@@ -10,7 +10,7 @@ your app crate, or report it to the integrator.
 | Budget | Limit | How it is enforced |
 |---|---|---|
 | Frontend RSS | < 18 MiB idle, < 25 MiB under 15 Hz stream load | One runner thread, glyphs embedded at build time, only the visible rows go to Slint |
-| CLI worker memory | `MemoryMax=96M`, `CPUQuota=80%` | `cz_runner::spawn` wraps tools in `systemd-run --user --scope` |
+| CLI worker CPU and memory | `CPUQuota=80%`, `MemoryMax=96M` | `cz_runner::spawn` wraps tools in `systemd-run --user --scope`. The device starts with `cgroup_disable=memory`, so only the CPU limit works there. `earlyoom` stops a program when RAM runs out |
 | Startup | < 400 ms on CM0 | No subprocess and no blocking I/O before the first frame. Probes start after `ui.show()` |
 | Exit | child groups gone ≤ 300 ms after Esc at root or SIGTERM | `cz_kit::shutdown` + `cz_runner::shutdown` |
 | Geometry | exactly 320×170: the shell's 13 px status bar, a breadcrumb at y=15, a 128 px body from y=28, and 14 px soft tabs at y=156 | `DeckScaffold`. The body is clipped |

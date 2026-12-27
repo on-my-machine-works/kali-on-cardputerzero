@@ -111,7 +111,7 @@ The CardputerZero has a quad-core Cortex-A53 processor and 512 MB of LPDDR2 RAM.
 | Installed system (`/`) | 3 to 4 GiB, about 900 packages | Fits 16 GB cards |
 | Boot partition (`/boot/firmware`) | ~110 MiB used of 512 MiB | Kali files sit under `os_prefix=kali/` on Dual-Boot cards |
 | Battery life (1,750 mAh) | ~9.5 h idle with the screen on, ~11.5 h with it off, ~2.5 h with all four cores busy | Wi-Fi connected, default settings. See [Battery Life](docs/hardware.md#battery-life) |
-| Download sizes | ~800 MiB image (`.img.xz`), ~25 MiB update (`cz-ota`) | Sparse `ext4` image, Ed25519-signed update bundle |
+| Download sizes | ~800 MiB image (`.img.xz`), ~26 MiB update (`cz-ota`) | Sparse `ext4` image, Ed25519-signed update bundle |
 
 ---
 

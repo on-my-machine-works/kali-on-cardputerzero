@@ -261,7 +261,7 @@ Four optional engines live in `Menu -> Settings -> Apps & Updates -> Extra Packa
 - `Tailscale` (`tailscale`): WireGuard mesh reachback and subnet routing for `dropbox`.
 - `Tor` (`tor`): SOCKS5 onion routing for `surgical`, `shield`, and `travel-router`.
 
-Optional packages do not start at boot, so idle RAM does not grow. The Go workers (`sing-box`, `ligolo-ng`, `tailscale`) have a memory limit of 64 MB each.
+Optional packages do not start at boot, so idle RAM does not grow. The Go workers (`sing-box`, `ligolo-ng`, `tailscale`) start with `GOMEMLIMIT=48MiB`. Go then frees memory earlier, but this is not a hard limit.
 
 ## Physical USB Switch Behavior
 
