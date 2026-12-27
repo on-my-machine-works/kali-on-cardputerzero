@@ -1,0 +1,1231 @@
+$ ["import", "--from", "stdin"]
+< socks5://192.0.2.20:1080
+Imported profile 'socks5h-192.0.2.20-1080' (ephemeral, engine=hev, upstream=socks5h://192.0.2.20:1080) -> @BASE@/run/profiles/socks5h-192.0.2.20-1080.json
+$ ["import", "--from", "stdin", "--name", "p01", "--json"]
+< socks5://bob:s3%2Fcr3t@[2001:db8::20]:1080
+{
+  "ok": true,
+  "name": "p01",
+  "storage": "ephemeral",
+  "path": "@BASE@/run/profiles/p01.json",
+  "scene": "shield",
+  "engine": "hev",
+  "upstream": "socks5h://***@[2001:db8::20]:1080"
+}
+$ ["import", "--from", "stdin"]
+< http://10.55.0.2:8080
+Imported profile 'http-10.55.0.2-8080' (ephemeral, engine=none, upstream=http://10.55.0.2:8080) -> @BASE@/run/profiles/http-10.55.0.2-8080.json
+$ ["import", "--from", "stdin", "--name", "p03", "--json"]
+< https://bob@198.51.100.88:8443
+{
+  "ok": true,
+  "name": "p03",
+  "storage": "ephemeral",
+  "path": "@BASE@/run/profiles/p03.json",
+  "scene": "surgical",
+  "engine": "none",
+  "upstream": "https://***@198.51.100.88:8443"
+}
+$ ["import", "--from", "stdin"]
+< HTTP://Proxy.Example:3128/ignored?x=1
+Imported profile 'http-proxy.example-3128' (ephemeral, engine=none, upstream=http://proxy.example:3128) -> @BASE@/run/profiles/http-proxy.example-3128.json
+$ ["import", "--from", "stdin", "--name", "p05", "--json"]
+< ssh://op@198.51.100.25
+{
+  "ok": true,
+  "name": "p05",
+  "storage": "ephemeral",
+  "path": "@BASE@/run/profiles/p05.json",
+  "scene": "surgical",
+  "engine": "ssh",
+  "upstream": "ssh://***@198.51.100.25:22"
+}
+$ ["import", "--from", "stdin"]
+< op@jump.example:2222
+Imported profile 'ssh-jump.example' (ephemeral, engine=ssh, upstream=ssh://***@jump.example:2222) -> @BASE@/run/profiles/ssh-jump.example.json
+$ ["import", "--from", "stdin", "--name", "p07", "--json"]
+< ssh://c2.example?rfwd=2222:127.0.0.1:22&rfwd=1080
+{
+  "ok": true,
+  "name": "p07",
+  "storage": "ephemeral",
+  "path": "@BASE@/run/profiles/p07.json",
+  "scene": "dropbox",
+  "engine": "ssh",
+  "upstream": "ssh://c2.example:22"
+}
+$ ["import", "--from", "stdin"]
+< ss://MjAyMi1ibGFrZTMtYWVzLTEyOC1nY206c3NwYXNz@ss.example:8388#SS-Node
+Imported profile 'SS-Node' (ephemeral, engine=sing-box, upstream=shadowsocks://***@ss.example:8388) -> @BASE@/run/profiles/SS-Node.json
+$ ["import", "--from", "stdin", "--name", "p09", "--json"]
+< ss://YWVzLTI1Ni1nY206cEBzc0AxOTIuMC4yLjg6ODM4OA
+{
+  "ok": true,
+  "name": "p09",
+  "storage": "ephemeral",
+  "path": "@BASE@/run/profiles/p09.json",
+  "scene": "shield",
+  "engine": "sing-box",
+  "upstream": "shadowsocks://***@192.0.2.8:8388"
+}
+$ ["import", "--from", "stdin"]
+< ss://aes-256-gcm:p%2Fss@[2001:db8::8]:8388/?plugin=v2ray-plugin%3Bmode%3Dwebsocket
+Imported profile 'ss-2001-db8--8-8388' (ephemeral, engine=sing-box, upstream=shadowsocks://***@[2001:db8::8]:8388) -> @BASE@/run/profiles/ss-2001-db8--8-8388.json
+$ ["import", "--from", "stdin", "--name", "p11", "--json"]
+< vless://11111111-2222-3333-4444-555555555555@node.example:443?security=reality&sni=www.example&fp=chrome&pbk=PUB&sid=01ab&flow=xtls-rprx-vision&type=tcp#My%20Node
+{
+  "ok": true,
+  "name": "p11",
+  "storage": "ephemeral",
+  "path": "@BASE@/run/profiles/p11.json",
+  "scene": "shield",
+  "engine": "sing-box",
+  "upstream": "vless://***@node.example:443"
+}
+$ ["import", "--from", "stdin"]
+< vless://id@192.0.2.8:443?type=grpc&serviceName=svc+name&security=tls&alpn=h2,http/1.1&allowInsecure=1
+Imported profile 'vless-192.0.2.8-443' (ephemeral, engine=sing-box, upstream=vless://***@192.0.2.8:443) -> @BASE@/run/profiles/vless-192.0.2.8-443.json
+$ ["import", "--from", "stdin", "--name", "p13", "--json"]
+< trojan://tr%20pass@tr.example:443?type=ws&path=%2Fws%3Fed%3D2048&host=cdn.example#TR+Node
+{
+  "ok": true,
+  "name": "p13",
+  "storage": "ephemeral",
+  "path": "@BASE@/run/profiles/p13.json",
+  "scene": "shield",
+  "engine": "sing-box",
+  "upstream": "trojan://***@tr.example:443"
+}
+$ ["import", "--from", "stdin"]
+< trojan://a:b@tr.example:443?security=none&type=http&host=a.example&path=/x
+Imported profile 'trojan-tr.example-443' (ephemeral, engine=sing-box, upstream=trojan://***@tr.example:443) -> @BASE@/run/profiles/trojan-tr.example-443.json
+$ ["import", "--from", "stdin", "--name", "p15", "--json"]
+< trojan://pw@tr.example:443?type=httpupgrade
+{
+  "ok": true,
+  "name": "p15",
+  "storage": "ephemeral",
+  "path": "@BASE@/run/profiles/p15.json",
+  "scene": "shield",
+  "engine": "sing-box",
+  "upstream": "trojan://***@tr.example:443"
+}
+$ ["import", "--from", "stdin"]
+< hy2://hypass@hy.example:8443?sni=s.example&insecure=1&obfs=salamander&obfs-password=ob%2Bpw#HY2
+Imported profile 'HY2' (ephemeral, engine=sing-box, upstream=hysteria2://***@hy.example:8443) -> @BASE@/run/profiles/HY2.json
+$ ["import", "--from", "stdin", "--name", "p17", "--json"]
+< hysteria2://pw@hy.example:443
+{
+  "ok": true,
+  "name": "p17",
+  "storage": "ephemeral",
+  "path": "@BASE@/run/profiles/p17.json",
+  "scene": "shield",
+  "engine": "sing-box",
+  "upstream": "hysteria2://***@hy.example:443"
+}
+$ ["import", "--from", "stdin"]
+< ligolo://c2.example:11601?fingerprint=AABBCCDDEEFF00112233&insecure=true
+Imported profile 'ligolo-c2.example' (ephemeral, engine=ligolo, upstream=ligolo://c2.example:11601) -> @BASE@/run/profiles/ligolo-c2.example.json
+$ ["import", "--from", "stdin", "--name", "p19", "--json"]
+< ligolo://[2001:db8::9]
+{
+  "ok": true,
+  "name": "p19",
+  "storage": "ephemeral",
+  "path": "@BASE@/run/profiles/p19.json",
+  "scene": "dropbox",
+  "engine": "ligolo",
+  "upstream": "ligolo://[2001:db8::9]:443"
+}
+$ ["import", "--from", "stdin"]
+< tailscale://tskey-auth-MixedCase?routes=10.0.0.7/255.255.255.0,fd00::1/64&login-server=http://hs.example&hostname=cz
+Imported profile 'tailscale-dropbox' (ephemeral, engine=tailscale, upstream=tailscale://***) -> @BASE@/run/profiles/tailscale-dropbox.json
+$ ["import", "--from", "stdin", "--name", "p21", "--json"]
+< tskey-auth-Short
+{
+  "ok": true,
+  "name": "p21",
+  "storage": "ephemeral",
+  "path": "@BASE@/run/profiles/p21.json",
+  "scene": "dropbox",
+  "engine": "tailscale",
+  "upstream": "tailscale://***"
+}
+$ ["list-profiles"]
+HY2                   storage=ephemeral   scene=shield         engine=sing-box  hysteria2://***@hy.example:8443
+SS-Node               storage=ephemeral   scene=shield         engine=sing-box  shadowsocks://***@ss.example:8388
+http-10.55.0.2-8080   storage=ephemeral   scene=sidekick       engine=none      http://10.55.0.2:8080
+http-proxy.example-3128  storage=ephemeral   scene=surgical       engine=none      http://proxy.example:3128
+ligolo-c2.example     storage=ephemeral   scene=dropbox        engine=ligolo    ligolo://c2.example:11601
+p01                   storage=ephemeral   scene=shield         engine=hev       socks5h://***@[2001:db8::20]:1080
+p03                   storage=ephemeral   scene=surgical       engine=none      https://***@198.51.100.88:8443
+p05                   storage=ephemeral   scene=surgical       engine=ssh       ssh://***@198.51.100.25:22
+p07                   storage=ephemeral   scene=dropbox        engine=ssh       ssh://c2.example:22
+p09                   storage=ephemeral   scene=shield         engine=sing-box  shadowsocks://***@192.0.2.8:8388
+p11                   storage=ephemeral   scene=shield         engine=sing-box  vless://***@node.example:443
+p13                   storage=ephemeral   scene=shield         engine=sing-box  trojan://***@tr.example:443
+p15                   storage=ephemeral   scene=shield         engine=sing-box  trojan://***@tr.example:443
+p17                   storage=ephemeral   scene=shield         engine=sing-box  hysteria2://***@hy.example:443
+p19                   storage=ephemeral   scene=dropbox        engine=ligolo    ligolo://[2001:db8::9]:443
+p21                   storage=ephemeral   scene=dropbox        engine=tailscale  tailscale://***
+socks5h-192.0.2.20-1080  storage=ephemeral   scene=shield         engine=hev       socks5h://192.0.2.20:1080
+ss-2001-db8--8-8388   storage=ephemeral   scene=shield         engine=sing-box  shadowsocks://***@[2001:db8::8]:8388
+ssh-jump.example      storage=ephemeral   scene=surgical       engine=ssh       ssh://***@jump.example:2222
+tailscale-dropbox     storage=ephemeral   scene=dropbox        engine=tailscale  tailscale://***
+trojan-tr.example-443  storage=ephemeral   scene=shield         engine=sing-box  trojan://***@tr.example:443
+vless-192.0.2.8-443   storage=ephemeral   scene=shield         engine=sing-box  vless://***@192.0.2.8:443
+$ ["list-profiles", "--json"]
+[
+  {
+    "name": "HY2",
+    "storage": "ephemeral",
+    "scene": "shield",
+    "engine": "sing-box",
+    "upstream": "hysteria2://***@hy.example:8443"
+  },
+  {
+    "name": "SS-Node",
+    "storage": "ephemeral",
+    "scene": "shield",
+    "engine": "sing-box",
+    "upstream": "shadowsocks://***@ss.example:8388"
+  },
+  {
+    "name": "http-10.55.0.2-8080",
+    "storage": "ephemeral",
+    "scene": "sidekick",
+    "engine": "none",
+    "upstream": "http://10.55.0.2:8080"
+  },
+  {
+    "name": "http-proxy.example-3128",
+    "storage": "ephemeral",
+    "scene": "surgical",
+    "engine": "none",
+    "upstream": "http://proxy.example:3128"
+  },
+  {
+    "name": "ligolo-c2.example",
+    "storage": "ephemeral",
+    "scene": "dropbox",
+    "engine": "ligolo",
+    "upstream": "ligolo://c2.example:11601"
+  },
+  {
+    "name": "p01",
+    "storage": "ephemeral",
+    "scene": "shield",
+    "engine": "hev",
+    "upstream": "socks5h://***@[2001:db8::20]:1080"
+  },
+  {
+    "name": "p03",
+    "storage": "ephemeral",
+    "scene": "surgical",
+    "engine": "none",
+    "upstream": "https://***@198.51.100.88:8443"
+  },
+  {
+    "name": "p05",
+    "storage": "ephemeral",
+    "scene": "surgical",
+    "engine": "ssh",
+    "upstream": "ssh://***@198.51.100.25:22"
+  },
+  {
+    "name": "p07",
+    "storage": "ephemeral",
+    "scene": "dropbox",
+    "engine": "ssh",
+    "upstream": "ssh://c2.example:22"
+  },
+  {
+    "name": "p09",
+    "storage": "ephemeral",
+    "scene": "shield",
+    "engine": "sing-box",
+    "upstream": "shadowsocks://***@192.0.2.8:8388"
+  },
+  {
+    "name": "p11",
+    "storage": "ephemeral",
+    "scene": "shield",
+    "engine": "sing-box",
+    "upstream": "vless://***@node.example:443"
+  },
+  {
+    "name": "p13",
+    "storage": "ephemeral",
+    "scene": "shield",
+    "engine": "sing-box",
+    "upstream": "trojan://***@tr.example:443"
+  },
+  {
+    "name": "p15",
+    "storage": "ephemeral",
+    "scene": "shield",
+    "engine": "sing-box",
+    "upstream": "trojan://***@tr.example:443"
+  },
+  {
+    "name": "p17",
+    "storage": "ephemeral",
+    "scene": "shield",
+    "engine": "sing-box",
+    "upstream": "hysteria2://***@hy.example:443"
+  },
+  {
+    "name": "p19",
+    "storage": "ephemeral",
+    "scene": "dropbox",
+    "engine": "ligolo",
+    "upstream": "ligolo://[2001:db8::9]:443"
+  },
+  {
+    "name": "p21",
+    "storage": "ephemeral",
+    "scene": "dropbox",
+    "engine": "tailscale",
+    "upstream": "tailscale://***"
+  },
+  {
+    "name": "socks5h-192.0.2.20-1080",
+    "storage": "ephemeral",
+    "scene": "shield",
+    "engine": "hev",
+    "upstream": "socks5h://192.0.2.20:1080"
+  },
+  {
+    "name": "ss-2001-db8--8-8388",
+    "storage": "ephemeral",
+    "scene": "shield",
+    "engine": "sing-box",
+    "upstream": "shadowsocks://***@[2001:db8::8]:8388"
+  },
+  {
+    "name": "ssh-jump.example",
+    "storage": "ephemeral",
+    "scene": "surgical",
+    "engine": "ssh",
+    "upstream": "ssh://***@jump.example:2222"
+  },
+  {
+    "name": "tailscale-dropbox",
+    "storage": "ephemeral",
+    "scene": "dropbox",
+    "engine": "tailscale",
+    "upstream": "tailscale://***"
+  },
+  {
+    "name": "trojan-tr.example-443",
+    "storage": "ephemeral",
+    "scene": "shield",
+    "engine": "sing-box",
+    "upstream": "trojan://***@tr.example:443"
+  },
+  {
+    "name": "vless-192.0.2.8-443",
+    "storage": "ephemeral",
+    "scene": "shield",
+    "engine": "sing-box",
+    "upstream": "vless://***@192.0.2.8:443"
+  }
+]
+=== run/profiles/HY2.json 0600
+{
+  "log": {
+    "level": "warn",
+    "timestamp": false
+  },
+  "dns": {
+    "servers": [
+      {
+        "type": "tcp",
+        "tag": "remote-dns",
+        "server": "1.1.1.1",
+        "server_port": 53,
+        "detour": "proxy"
+      }
+    ],
+    "final": "remote-dns"
+  },
+  "inbounds": [
+    {
+      "type": "tun",
+      "tag": "tun-in",
+      "interface_name": "tun0",
+      "address": [
+        "198.18.0.1/30"
+      ],
+      "mtu": 1400,
+      "auto_route": false,
+      "strict_route": false,
+      "stack": "system"
+    }
+  ],
+  "outbounds": [
+    {
+      "type": "hysteria2",
+      "tag": "proxy",
+      "server": "hy.example",
+      "server_port": 8443,
+      "password": "hypass",
+      "obfs": {
+        "type": "salamander",
+        "password": "ob+pw"
+      },
+      "tls": {
+        "enabled": true,
+        "server_name": "s.example",
+        "insecure": true
+      },
+      "routing_mark": 85
+    },
+    {
+      "type": "direct",
+      "tag": "direct",
+      "routing_mark": 85
+    }
+  ],
+  "route": {
+    "rules": [
+      {
+        "action": "sniff"
+      },
+      {
+        "protocol": "dns",
+        "action": "hijack-dns"
+      }
+    ],
+    "final": "proxy",
+    "default_mark": 85
+  }
+}
+=== run/profiles/SS-Node.json 0600
+{
+  "log": {
+    "level": "warn",
+    "timestamp": false
+  },
+  "dns": {
+    "servers": [
+      {
+        "type": "tcp",
+        "tag": "remote-dns",
+        "server": "1.1.1.1",
+        "server_port": 53,
+        "detour": "proxy"
+      }
+    ],
+    "final": "remote-dns"
+  },
+  "inbounds": [
+    {
+      "type": "tun",
+      "tag": "tun-in",
+      "interface_name": "tun0",
+      "address": [
+        "198.18.0.1/30"
+      ],
+      "mtu": 1400,
+      "auto_route": false,
+      "strict_route": false,
+      "stack": "system"
+    }
+  ],
+  "outbounds": [
+    {
+      "type": "shadowsocks",
+      "tag": "proxy",
+      "server": "ss.example",
+      "server_port": 8388,
+      "method": "2022-blake3-aes-128-gcm",
+      "password": "sspass",
+      "routing_mark": 85
+    },
+    {
+      "type": "direct",
+      "tag": "direct",
+      "routing_mark": 85
+    }
+  ],
+  "route": {
+    "rules": [
+      {
+        "action": "sniff"
+      },
+      {
+        "protocol": "dns",
+        "action": "hijack-dns"
+      }
+    ],
+    "final": "proxy",
+    "default_mark": 85
+  }
+}
+=== run/profiles/http-10.55.0.2-8080.json 0600
+{
+  "schema": 1,
+  "name": "http-10.55.0.2-8080",
+  "engine": "none",
+  "scene": "sidekick",
+  "switches": {},
+  "upstream": "http://10.55.0.2:8080"
+}
+=== run/profiles/http-proxy.example-3128.json 0600
+{
+  "schema": 1,
+  "name": "http-proxy.example-3128",
+  "engine": "none",
+  "scene": "surgical",
+  "switches": {},
+  "upstream": "http://proxy.example:3128"
+}
+=== run/profiles/ligolo-c2.example.json 0600
+{
+  "schema": 1,
+  "name": "ligolo-c2.example",
+  "engine": "ligolo",
+  "scene": "dropbox",
+  "switches": {},
+  "upstream": "ligolo://c2.example:11601",
+  "ligolo": {
+    "host": "c2.example",
+    "port": 11601,
+    "connect": "c2.example:11601",
+    "fingerprint": "AABBCCDDEEFF00112233",
+    "insecure": true,
+    "uri": "ligolo://c2.example:11601"
+  }
+}
+=== run/profiles/p01.json 0600
+{
+  "schema": 1,
+  "name": "p01",
+  "engine": "hev",
+  "scene": "shield",
+  "switches": {},
+  "upstream": "socks5h://bob:s3%2Fcr3t@[2001:db8::20]:1080",
+  "hev_yaml": "# Generated by cz-tunnel profile 'p01'\ntunnel:\n  name: 'tun0'\n  mtu: 1500\n  multi-queue: false\n  ipv4: '198.18.0.1'\n\nsocks5:\n  port: 1080\n  address: '2001:db8::20'\n  udp: 'udp'\n  mark: 85\n  username: 'bob'\n  password: 's3/cr3t'\n\nmapdns:\n  address: 198.18.0.2\n  port: 53\n  network: 198.19.0.0\n  netmask: 255.255.0.0\n  cache-size: 4096\n\nmisc:\n  task-stack-size: 86016\n  log-level: warn\n"
+}
+=== run/profiles/p01.yml 0600
+# Generated by cz-tunnel profile 'p01'
+tunnel:
+  name: 'tun0'
+  mtu: 1500
+  multi-queue: false
+  ipv4: '198.18.0.1'
+
+socks5:
+  port: 1080
+  address: '2001:db8::20'
+  udp: 'udp'
+  mark: 85
+  username: 'bob'
+  password: 's3/cr3t'
+
+mapdns:
+  address: 198.18.0.2
+  port: 53
+  network: 198.19.0.0
+  netmask: 255.255.0.0
+  cache-size: 4096
+
+misc:
+  task-stack-size: 86016
+  log-level: warn
+=== run/profiles/p03.json 0600
+{
+  "schema": 1,
+  "name": "p03",
+  "engine": "none",
+  "scene": "surgical",
+  "switches": {},
+  "upstream": "https://bob@198.51.100.88:8443"
+}
+=== run/profiles/p05.json 0600
+{
+  "schema": 1,
+  "name": "p05",
+  "engine": "ssh",
+  "scene": "surgical",
+  "switches": {},
+  "upstream": "ssh://op@198.51.100.25:22",
+  "ssh": {
+    "user": "op",
+    "host": "198.51.100.25",
+    "port": 22,
+    "remote_forwards": [],
+    "uri": "ssh://op@198.51.100.25:22"
+  }
+}
+=== run/profiles/p07.json 0600
+{
+  "schema": 1,
+  "name": "p07",
+  "engine": "ssh",
+  "scene": "dropbox",
+  "switches": {},
+  "upstream": "ssh://c2.example:22",
+  "ssh": {
+    "user": "",
+    "host": "c2.example",
+    "port": 22,
+    "remote_forwards": [
+      "2222 127.0.0.1:22",
+      "1080"
+    ],
+    "uri": "ssh://c2.example:22"
+  }
+}
+=== run/profiles/p09.json 0600
+{
+  "log": {
+    "level": "warn",
+    "timestamp": false
+  },
+  "dns": {
+    "servers": [
+      {
+        "type": "tcp",
+        "tag": "remote-dns",
+        "server": "1.1.1.1",
+        "server_port": 53,
+        "detour": "proxy"
+      }
+    ],
+    "final": "remote-dns"
+  },
+  "inbounds": [
+    {
+      "type": "tun",
+      "tag": "tun-in",
+      "interface_name": "tun0",
+      "address": [
+        "198.18.0.1/30"
+      ],
+      "mtu": 1400,
+      "auto_route": false,
+      "strict_route": false,
+      "stack": "system"
+    }
+  ],
+  "outbounds": [
+    {
+      "type": "shadowsocks",
+      "tag": "proxy",
+      "server": "192.0.2.8",
+      "server_port": 8388,
+      "method": "aes-256-gcm",
+      "password": "p@ss",
+      "routing_mark": 85
+    },
+    {
+      "type": "direct",
+      "tag": "direct",
+      "routing_mark": 85
+    }
+  ],
+  "route": {
+    "rules": [
+      {
+        "action": "sniff"
+      },
+      {
+        "protocol": "dns",
+        "action": "hijack-dns"
+      }
+    ],
+    "final": "proxy",
+    "default_mark": 85
+  }
+}
+=== run/profiles/p11.json 0600
+{
+  "log": {
+    "level": "warn",
+    "timestamp": false
+  },
+  "dns": {
+    "servers": [
+      {
+        "type": "tcp",
+        "tag": "remote-dns",
+        "server": "1.1.1.1",
+        "server_port": 53,
+        "detour": "proxy"
+      }
+    ],
+    "final": "remote-dns"
+  },
+  "inbounds": [
+    {
+      "type": "tun",
+      "tag": "tun-in",
+      "interface_name": "tun0",
+      "address": [
+        "198.18.0.1/30"
+      ],
+      "mtu": 1400,
+      "auto_route": false,
+      "strict_route": false,
+      "stack": "system"
+    }
+  ],
+  "outbounds": [
+    {
+      "type": "vless",
+      "tag": "proxy",
+      "server": "node.example",
+      "server_port": 443,
+      "uuid": "11111111-2222-3333-4444-555555555555",
+      "flow": "xtls-rprx-vision",
+      "packet_encoding": "xudp",
+      "tls": {
+        "enabled": true,
+        "server_name": "www.example",
+        "utls": {
+          "enabled": true,
+          "fingerprint": "chrome"
+        },
+        "reality": {
+          "enabled": true,
+          "public_key": "PUB",
+          "short_id": "01ab"
+        }
+      },
+      "routing_mark": 85
+    },
+    {
+      "type": "direct",
+      "tag": "direct",
+      "routing_mark": 85
+    }
+  ],
+  "route": {
+    "rules": [
+      {
+        "action": "sniff"
+      },
+      {
+        "protocol": "dns",
+        "action": "hijack-dns"
+      }
+    ],
+    "final": "proxy",
+    "default_mark": 85
+  }
+}
+=== run/profiles/p13.json 0600
+{
+  "log": {
+    "level": "warn",
+    "timestamp": false
+  },
+  "dns": {
+    "servers": [
+      {
+        "type": "tcp",
+        "tag": "remote-dns",
+        "server": "1.1.1.1",
+        "server_port": 53,
+        "detour": "proxy"
+      }
+    ],
+    "final": "remote-dns"
+  },
+  "inbounds": [
+    {
+      "type": "tun",
+      "tag": "tun-in",
+      "interface_name": "tun0",
+      "address": [
+        "198.18.0.1/30"
+      ],
+      "mtu": 1400,
+      "auto_route": false,
+      "strict_route": false,
+      "stack": "system"
+    }
+  ],
+  "outbounds": [
+    {
+      "type": "trojan",
+      "tag": "proxy",
+      "server": "tr.example",
+      "server_port": 443,
+      "password": "tr pass",
+      "tls": {
+        "enabled": true,
+        "server_name": "tr.example"
+      },
+      "transport": {
+        "type": "ws",
+        "path": "/ws?ed=2048",
+        "headers": {
+          "Host": "cdn.example"
+        }
+      },
+      "routing_mark": 85
+    },
+    {
+      "type": "direct",
+      "tag": "direct",
+      "routing_mark": 85
+    }
+  ],
+  "route": {
+    "rules": [
+      {
+        "action": "sniff"
+      },
+      {
+        "protocol": "dns",
+        "action": "hijack-dns"
+      }
+    ],
+    "final": "proxy",
+    "default_mark": 85
+  }
+}
+=== run/profiles/p15.json 0600
+{
+  "log": {
+    "level": "warn",
+    "timestamp": false
+  },
+  "dns": {
+    "servers": [
+      {
+        "type": "tcp",
+        "tag": "remote-dns",
+        "server": "1.1.1.1",
+        "server_port": 53,
+        "detour": "proxy"
+      }
+    ],
+    "final": "remote-dns"
+  },
+  "inbounds": [
+    {
+      "type": "tun",
+      "tag": "tun-in",
+      "interface_name": "tun0",
+      "address": [
+        "198.18.0.1/30"
+      ],
+      "mtu": 1400,
+      "auto_route": false,
+      "strict_route": false,
+      "stack": "system"
+    }
+  ],
+  "outbounds": [
+    {
+      "type": "trojan",
+      "tag": "proxy",
+      "server": "tr.example",
+      "server_port": 443,
+      "password": "pw",
+      "tls": {
+        "enabled": true,
+        "server_name": "tr.example"
+      },
+      "transport": {
+        "type": "httpupgrade",
+        "path": "/"
+      },
+      "routing_mark": 85
+    },
+    {
+      "type": "direct",
+      "tag": "direct",
+      "routing_mark": 85
+    }
+  ],
+  "route": {
+    "rules": [
+      {
+        "action": "sniff"
+      },
+      {
+        "protocol": "dns",
+        "action": "hijack-dns"
+      }
+    ],
+    "final": "proxy",
+    "default_mark": 85
+  }
+}
+=== run/profiles/p17.json 0600
+{
+  "log": {
+    "level": "warn",
+    "timestamp": false
+  },
+  "dns": {
+    "servers": [
+      {
+        "type": "tcp",
+        "tag": "remote-dns",
+        "server": "1.1.1.1",
+        "server_port": 53,
+        "detour": "proxy"
+      }
+    ],
+    "final": "remote-dns"
+  },
+  "inbounds": [
+    {
+      "type": "tun",
+      "tag": "tun-in",
+      "interface_name": "tun0",
+      "address": [
+        "198.18.0.1/30"
+      ],
+      "mtu": 1400,
+      "auto_route": false,
+      "strict_route": false,
+      "stack": "system"
+    }
+  ],
+  "outbounds": [
+    {
+      "type": "hysteria2",
+      "tag": "proxy",
+      "server": "hy.example",
+      "server_port": 443,
+      "password": "pw",
+      "tls": {
+        "enabled": true,
+        "server_name": "hy.example"
+      },
+      "routing_mark": 85
+    },
+    {
+      "type": "direct",
+      "tag": "direct",
+      "routing_mark": 85
+    }
+  ],
+  "route": {
+    "rules": [
+      {
+        "action": "sniff"
+      },
+      {
+        "protocol": "dns",
+        "action": "hijack-dns"
+      }
+    ],
+    "final": "proxy",
+    "default_mark": 85
+  }
+}
+=== run/profiles/p19.json 0600
+{
+  "schema": 1,
+  "name": "p19",
+  "engine": "ligolo",
+  "scene": "dropbox",
+  "switches": {},
+  "upstream": "ligolo://[2001:db8::9]:443",
+  "ligolo": {
+    "host": "2001:db8::9",
+    "port": 443,
+    "connect": "[2001:db8::9]:443",
+    "fingerprint": "",
+    "insecure": false,
+    "uri": "ligolo://[2001:db8::9]:443"
+  }
+}
+=== run/profiles/p21.json 0600
+{
+  "schema": 1,
+  "name": "p21",
+  "engine": "tailscale",
+  "scene": "dropbox",
+  "switches": {},
+  "upstream": "tailscale://***",
+  "tailscale": {
+    "authkey": "tskey-auth-Short",
+    "routes": "auto",
+    "login_server": "",
+    "hostname": "",
+    "uri": "tailscale://***"
+  }
+}
+=== run/profiles/socks5h-192.0.2.20-1080.json 0600
+{
+  "schema": 1,
+  "name": "socks5h-192.0.2.20-1080",
+  "engine": "hev",
+  "scene": "shield",
+  "switches": {},
+  "upstream": "socks5h://192.0.2.20:1080",
+  "hev_yaml": "# Generated by cz-tunnel profile 'socks5h-192.0.2.20-1080'\ntunnel:\n  name: 'tun0'\n  mtu: 1500\n  multi-queue: false\n  ipv4: '198.18.0.1'\n\nsocks5:\n  port: 1080\n  address: '192.0.2.20'\n  udp: 'udp'\n  mark: 85\n\nmapdns:\n  address: 198.18.0.2\n  port: 53\n  network: 198.19.0.0\n  netmask: 255.255.0.0\n  cache-size: 4096\n\nmisc:\n  task-stack-size: 86016\n  log-level: warn\n"
+}
+=== run/profiles/socks5h-192.0.2.20-1080.yml 0600
+# Generated by cz-tunnel profile 'socks5h-192.0.2.20-1080'
+tunnel:
+  name: 'tun0'
+  mtu: 1500
+  multi-queue: false
+  ipv4: '198.18.0.1'
+
+socks5:
+  port: 1080
+  address: '192.0.2.20'
+  udp: 'udp'
+  mark: 85
+
+mapdns:
+  address: 198.18.0.2
+  port: 53
+  network: 198.19.0.0
+  netmask: 255.255.0.0
+  cache-size: 4096
+
+misc:
+  task-stack-size: 86016
+  log-level: warn
+=== run/profiles/ss-2001-db8--8-8388.json 0600
+{
+  "log": {
+    "level": "warn",
+    "timestamp": false
+  },
+  "dns": {
+    "servers": [
+      {
+        "type": "tcp",
+        "tag": "remote-dns",
+        "server": "1.1.1.1",
+        "server_port": 53,
+        "detour": "proxy"
+      }
+    ],
+    "final": "remote-dns"
+  },
+  "inbounds": [
+    {
+      "type": "tun",
+      "tag": "tun-in",
+      "interface_name": "tun0",
+      "address": [
+        "198.18.0.1/30"
+      ],
+      "mtu": 1400,
+      "auto_route": false,
+      "strict_route": false,
+      "stack": "system"
+    }
+  ],
+  "outbounds": [
+    {
+      "type": "shadowsocks",
+      "tag": "proxy",
+      "server": "2001:db8::8",
+      "server_port": 8388,
+      "method": "aes-256-gcm",
+      "password": "p/ss",
+      "plugin": "v2ray-plugin",
+      "plugin_opts": "mode=websocket",
+      "routing_mark": 85
+    },
+    {
+      "type": "direct",
+      "tag": "direct",
+      "routing_mark": 85
+    }
+  ],
+  "route": {
+    "rules": [
+      {
+        "action": "sniff"
+      },
+      {
+        "protocol": "dns",
+        "action": "hijack-dns"
+      }
+    ],
+    "final": "proxy",
+    "default_mark": 85
+  }
+}
+=== run/profiles/ssh-jump.example.json 0600
+{
+  "schema": 1,
+  "name": "ssh-jump.example",
+  "engine": "ssh",
+  "scene": "surgical",
+  "switches": {},
+  "upstream": "ssh://op@jump.example:2222",
+  "ssh": {
+    "user": "op",
+    "host": "jump.example",
+    "port": 2222,
+    "remote_forwards": [],
+    "uri": "ssh://op@jump.example:2222"
+  }
+}
+=== run/profiles/tailscale-dropbox.json 0600
+{
+  "schema": 1,
+  "name": "tailscale-dropbox",
+  "engine": "tailscale",
+  "scene": "dropbox",
+  "switches": {},
+  "upstream": "tailscale://***",
+  "tailscale": {
+    "authkey": "tskey-auth-MixedCase",
+    "routes": "10.0.0.0/24,fd00::/64",
+    "login_server": "http://hs.example",
+    "hostname": "cz",
+    "uri": "tailscale://***"
+  }
+}
+=== run/profiles/trojan-tr.example-443.json 0600
+{
+  "log": {
+    "level": "warn",
+    "timestamp": false
+  },
+  "dns": {
+    "servers": [
+      {
+        "type": "tcp",
+        "tag": "remote-dns",
+        "server": "1.1.1.1",
+        "server_port": 53,
+        "detour": "proxy"
+      }
+    ],
+    "final": "remote-dns"
+  },
+  "inbounds": [
+    {
+      "type": "tun",
+      "tag": "tun-in",
+      "interface_name": "tun0",
+      "address": [
+        "198.18.0.1/30"
+      ],
+      "mtu": 1400,
+      "auto_route": false,
+      "strict_route": false,
+      "stack": "system"
+    }
+  ],
+  "outbounds": [
+    {
+      "type": "trojan",
+      "tag": "proxy",
+      "server": "tr.example",
+      "server_port": 443,
+      "password": "a:b",
+      "transport": {
+        "type": "http",
+        "path": "/x",
+        "host": [
+          "a.example"
+        ]
+      },
+      "routing_mark": 85
+    },
+    {
+      "type": "direct",
+      "tag": "direct",
+      "routing_mark": 85
+    }
+  ],
+  "route": {
+    "rules": [
+      {
+        "action": "sniff"
+      },
+      {
+        "protocol": "dns",
+        "action": "hijack-dns"
+      }
+    ],
+    "final": "proxy",
+    "default_mark": 85
+  }
+}
+=== run/profiles/vless-192.0.2.8-443.json 0600
+{
+  "log": {
+    "level": "warn",
+    "timestamp": false
+  },
+  "dns": {
+    "servers": [
+      {
+        "type": "tcp",
+        "tag": "remote-dns",
+        "server": "1.1.1.1",
+        "server_port": 53,
+        "detour": "proxy"
+      }
+    ],
+    "final": "remote-dns"
+  },
+  "inbounds": [
+    {
+      "type": "tun",
+      "tag": "tun-in",
+      "interface_name": "tun0",
+      "address": [
+        "198.18.0.1/30"
+      ],
+      "mtu": 1400,
+      "auto_route": false,
+      "strict_route": false,
+      "stack": "system"
+    }
+  ],
+  "outbounds": [
+    {
+      "type": "vless",
+      "tag": "proxy",
+      "server": "192.0.2.8",
+      "server_port": 443,
+      "uuid": "id",
+      "packet_encoding": "xudp",
+      "tls": {
+        "enabled": true,
+        "server_name": "192.0.2.8",
+        "insecure": true,
+        "alpn": [
+          "h2",
+          "http/1.1"
+        ]
+      },
+      "transport": {
+        "type": "grpc",
+        "service_name": "svc name"
+      },
+      "routing_mark": 85
+    },
+    {
+      "type": "direct",
+      "tag": "direct",
+      "routing_mark": 85
+    }
+  ],
+  "route": {
+    "rules": [
+      {
+        "action": "sniff"
+      },
+      {
+        "protocol": "dns",
+        "action": "hijack-dns"
+      }
+    ],
+    "final": "proxy",
+    "default_mark": 85
+  }
+}

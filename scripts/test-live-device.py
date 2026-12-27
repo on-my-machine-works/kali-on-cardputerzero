@@ -1120,18 +1120,19 @@ grep -qx 'http 192.0.2.20 8080' /run/cz-tunnel/proxychains.conf
 cz-tunnel down
 test ! -e /run/cz-tunnel/proxychains.conf
 # Use the real netlink path solely for the firewall, in this empty network namespace.
-CZ_TUNNEL_FAKE_NET=0 python3 - <<'END'
-import runpy
-import subprocess
-helper = runpy.run_path('/usr/bin/cz-tunnel')
-helper['apply_nftables'](switches={'killswitch': 'strict'}, status='killswitch-hold')
-rules = subprocess.check_output(['nft', 'list', 'table', 'inet', 'cz_tunnel'], text=True)
-if not all(token in rules for token in ('"lo"', '"usb0"', 'drop')):
-    raise RuntimeError("Missing kill-switch rules or recovery path")
-helper['remove_nftables']()
-if 'inet cz_tunnel' in subprocess.check_output(['nft', 'list', 'tables'], text=True):
-    raise RuntimeError("Kill-switch table left behind")
-END
+export CZ_TUNNEL_FAKE_NET=0
+echo '{"active": true, "status": "up", "scene": "shield", "switches":
+    {"scope": "global-tun", "engine": "wg", "dns": "tunnel-strict", "killswitch": "strict"}}' > /run/cz-tunnel/state.json
+cz-tunnel down --keep-killswitch
+test "$(cz-tunnel status --badge)" = KILL
+nft list chain inet cz_tunnel output_guard > /run/chain
+grep -q 'oifname { "lo", "usb0" } accept' /run/chain
+grep -q 'dport { 53, 853 } drop' /run/chain
+grep -q '"wlan[*]".* drop' /run/chain
+cz-tunnel down
+nft list tables > /run/rules
+if grep -q 'inet cz_tunnel' /run/rules; then exit 1; fi
+unset CZ_TUNNEL_FAKE_NET
 
 # A DHCP server behind a virtual cable. The overlay records every write to the card.
 mount -t sysfs sysfs /sys

@@ -1,0 +1,401 @@
+$ ["import", "--from", "stdin", "--name", "bad"]
+! cz-tunnel: import --from stdin received empty input
+exit 1
+$ ["import", "--from", "stdin", "--name", "bad"]
+< plain text
+! cz-tunnel: Unsupported URI or profile format (supported: WireGuard [Interface]/[Peer], socks5://, http://, ssh://, ss://, vless://, trojan://, hy2://, ligolo://, tailscale://)
+exit 1
+$ ["import", "--from", "stdin", "--name", "bad"]
+< ftp://h:1
+! cz-tunnel: Unsupported URI or profile format: 'ftp://***' (supported: WireGuard [Interface]/[Peer], socks5://, http://, ssh://, ss://, vless://, trojan://, hy2://, ligolo://, tailscale://)
+exit 1
+$ ["import", "--from", "stdin", "--name", "bad"]
+< socks5://h
+! cz-tunnel: Proxy URI must include a valid port (1..65535): 'socks5://h'
+exit 1
+$ ["import", "--from", "stdin", "--name", "bad"]
+< socks5://h:0
+! cz-tunnel: Proxy URI must include a valid port (1..65535): 'socks5://h:0'
+exit 1
+$ ["import", "--from", "stdin", "--name", "bad"]
+< socks5://h:65536
+! cz-tunnel: Invalid proxy port in 'socks5://h:65536'
+exit 1
+$ ["import", "--from", "stdin", "--name", "bad"]
+< socks5://h:8o
+! cz-tunnel: Invalid proxy port in 'socks5://***'
+exit 1
+$ ["import", "--from", "stdin", "--name", "bad"]
+< socks9://h:1
+! cz-tunnel: Unsupported URI or profile format: 'socks9://***' (supported: WireGuard [Interface]/[Peer], socks5://, http://, ssh://, ss://, vless://, trojan://, hy2://, ligolo://, tailscale://)
+exit 1
+$ ["import", "--from", "stdin", "--name", "bad"]
+< socks5://u:p@[::1
+! cz-tunnel: Invalid proxy URI: 'socks5://***'
+exit 1
+$ ["import", "--from", "stdin", "--name", "bad"]
+< http://h:1/;rm
+! cz-tunnel: Invalid or unsafe proxy URI: 'http://h:1'
+exit 1
+$ ["import", "--from", "stdin", "--name", "bad"]
+< ssh://
+! cz-tunnel: Missing SSH host in 'ssh://'
+exit 1
+$ ["import", "--from", "stdin", "--name", "bad"]
+< ssh://bad_host:22
+! cz-tunnel: Invalid SSH host hostname: 'bad_host'
+exit 1
+$ ["import", "--from", "stdin", "--name", "bad"]
+< ssh://-oProxyCommand=x@h
+! cz-tunnel: Invalid SSH username (use letters, digits, '_', '.', '-')
+exit 1
+$ ["import", "--from", "stdin", "--name", "bad"]
+< ssh://h?key=/etc/shadow
+! cz-tunnel: External SSH identity_file paths are not permitted in URIs or profiles
+exit 1
+$ ["import", "--from", "stdin", "--name", "bad"]
+< ssh://h?rfwd=22:0.0.0.0:22
+! cz-tunnel: Invalid or unsafe SSH RemoteForward '22:0.0.0.0:22' (expected '<port>' or '<port>:127.0.0.1:<port>')
+exit 1
+$ ["import", "--from", "stdin", "--name", "bad"]
+< ssh://h?rfwd=70000
+! cz-tunnel: Invalid SSH RemoteForward port 70000
+exit 1
+$ ["import", "--from", "stdin", "--name", "bad"]
+< ssh://a%20b@h
+! cz-tunnel: Invalid SSH username (use letters, digits, '_', '.', '-')
+exit 1
+$ ["import", "--from", "stdin", "--name", "bad"]
+< ss://!!!
+! cz-tunnel: Invalid Shadowsocks URI: missing '@host:port'
+exit 1
+$ ["import", "--from", "stdin", "--name", "bad"]
+< ss://bm8tYXQ
+! cz-tunnel: Invalid Shadowsocks URI: missing '@host:port'
+exit 1
+$ ["import", "--from", "stdin", "--name", "bad"]
+< ss://m:p@h
+! cz-tunnel: Invalid Shadowsocks host or port
+exit 1
+$ ["import", "--from", "stdin", "--name", "bad"]
+< ss://nocolon@h:1
+! cz-tunnel: Invalid base64 encoding in proxy URI
+exit 1
+$ ["import", "--from", "stdin", "--name", "bad"]
+< vless://h:443
+! cz-tunnel: vless:// URI requires UUID or password before '@'
+exit 1
+$ ["import", "--from", "stdin", "--name", "bad"]
+< vless://id@h:0
+! cz-tunnel: vless:// URI requires valid host and port
+exit 1
+$ ["import", "--from", "stdin", "--name", "bad"]
+< vless://id@h:443?security=reality&sni=x
+! cz-tunnel: Reality URI requires pbk= public key query parameter
+exit 1
+$ ["import", "--from", "stdin", "--name", "bad"]
+< vless://id@h:443?type=kcp
+! cz-tunnel: Unsupported sing-box transport type 'kcp'
+exit 1
+$ ["import", "--from", "stdin", "--name", "bad"]
+< hy2://p@h:1?obfs=salamander
+! cz-tunnel: Hysteria2 obfs=salamander requires obfs-password=
+exit 1
+$ ["import", "--from", "stdin", "--name", "bad"]
+< trojan://p@bad_host!:1
+! cz-tunnel: Invalid sing-box server hostname: 'bad_host!'
+exit 1
+$ ["import", "--from", "stdin", "--name", "bad"]
+< ligolo://
+! cz-tunnel: Invalid Ligolo-ng host in 'ligolo://'
+exit 1
+$ ["import", "--from", "stdin", "--name", "bad"]
+< ligolo://h:0
+Imported profile 'bad' (ephemeral, engine=ligolo, upstream=ligolo://h:443) -> @BASE@/run/profiles/bad.json
+$ ["import", "--from", "stdin", "--name", "bad"]
+< ligolo://h?fp=zz
+! cz-tunnel: Invalid Ligolo-ng TLS fingerprint (expected hex SHA256)
+exit 1
+$ ["import", "--from", "stdin", "--name", "bad"]
+< tailscale://
+! cz-tunnel: Missing or invalid Tailscale authkey
+exit 1
+$ ["import", "--from", "stdin", "--name", "bad"]
+< tailscale://k%20k
+! cz-tunnel: Missing or invalid Tailscale authkey
+exit 1
+$ ["import", "--from", "stdin", "--name", "bad"]
+< tailscale://k?routes=10.0.0.300/24
+! cz-tunnel: Invalid Tailscale route '10.0.0.300/24'
+exit 1
+$ ["import", "--from", "stdin", "--name", "bad"]
+< tailscale://k?login_server=ftp://x
+! cz-tunnel: Invalid Tailscale login_server URL: 'ftp://***'
+exit 1
+$ ["import", "--from", "stdin", "--name", "bad"]
+< tailscale://k?hostname=-x
+! cz-tunnel: Invalid Tailscale hostname: '-x'
+exit 1
+$ ["import", "--from", "stdin", "--name", "bad"]
+< [Interface]
+< [Peer]
+! cz-tunnel: WireGuard config requires PrivateKey and Peer PublicKey
+exit 1
+$ ["import", "--from", "stdin", "--name", "bad"]
+< [Interface]
+< PrivKey = AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=
+< Address = 10.77.0.2/32
+< DNS = 1.1.1.1, 9.9.9.9
+< MTU = 1380
+< PostUp = touch /tmp/never # a hook
+< Table = off
+< 
+< [Peer]
+< PublicKey = BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB=
+< Endpoint = 203.0.113.55:51820
+< AllowedIPs = 0.0.0.0/0
+! cz-tunnel: Unsupported WireGuard [Interface] directive: 'PrivKey'
+exit 1
+$ ["import", "--from", "stdin", "--name", "bad"]
+< [Interface]
+< PrivateKey = AAAA
+< Address = 10.77.0.2/32
+< DNS = 1.1.1.1, 9.9.9.9
+< MTU = 1380
+< PostUp = touch /tmp/never # a hook
+< Table = off
+< 
+< [Peer]
+< PublicKey = BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB=
+< Endpoint = 203.0.113.55:51820
+< AllowedIPs = 0.0.0.0/0
+! cz-tunnel: Invalid WireGuard PrivateKey length (expected 32-byte key)
+exit 1
+$ ["import", "--from", "stdin", "--name", "bad"]
+< [Interface]
+< PrivateKey = A%A=
+< Address = 10.77.0.2/32
+< DNS = 1.1.1.1, 9.9.9.9
+< MTU = 1380
+< PostUp = touch /tmp/never # a hook
+< Table = off
+< 
+< [Peer]
+< PublicKey = BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB=
+< Endpoint = 203.0.113.55:51820
+< AllowedIPs = 0.0.0.0/0
+! cz-tunnel: Invalid WireGuard PrivateKey base64 encoding
+exit 1
+$ ["import", "--from", "stdin", "--name", "bad"]
+< [Interface]
+< PrivateKey = AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=
+< Address = 10.77.0.2/32
+< DNS = 1.1.1.1, 9.9.9.9
+< MTU = 99
+< PostUp = touch /tmp/never # a hook
+< Table = off
+< 
+< [Peer]
+< PublicKey = BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB=
+< Endpoint = 203.0.113.55:51820
+< AllowedIPs = 0.0.0.0/0
+! cz-tunnel: Invalid WireGuard MTU '99'
+exit 1
+$ ["import", "--from", "stdin", "--name", "bad"]
+< [Interface]
+< PrivateKey = AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=
+< Address = 10.77.0.2/33
+< DNS = 1.1.1.1, 9.9.9.9
+< MTU = 1380
+< PostUp = touch /tmp/never # a hook
+< Table = off
+< 
+< [Peer]
+< PublicKey = BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB=
+< Endpoint = 203.0.113.55:51820
+< AllowedIPs = 0.0.0.0/0
+! cz-tunnel: Invalid WireGuard Address '10.77.0.2/33'
+exit 1
+$ ["import", "--from", "stdin", "--name", "bad"]
+< [Interface]
+< PrivateKey = AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=
+< Address = 10.77.0.2/32
+< DNS = 1.1.1.1, 9.9.9.9
+< MTU = 1380
+< PostUp = touch /tmp/never # a hook
+< Table = off
+< 
+< [Peer]
+< PublicKey = BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB=
+< Endpoint = 203.0.113.55
+< AllowedIPs = 0.0.0.0/0
+! cz-tunnel: Invalid WireGuard Endpoint '203.0.113.55'
+exit 1
+$ ["import", "--from", "stdin", "--name", "bad"]
+< [Interface]
+< PrivateKey = AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=
+< Address = 10.77.0.2/32
+< DNS = 1.1.1.1, 9.9.9.9
+< MTU = 1380
+< PostUp = touch /tmp/never # a hook
+< Table = off
+< 
+< [Peer]
+< PublicKey = BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB=
+< Endpoint = 203.0.113.55:51820
+< AllowedIPs = nonsense
+! cz-tunnel: Invalid WireGuard AllowedIPs 'nonsense'
+exit 1
+$ ["import", "--from", "stdin", "--name", "bad"]
+< [Interface]
+< PrivateKey = AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=
+< Address = 10.77.0.2/32
+< DNS = 1.1.1.1, 9.9.9.9
+< MTU = 1380
+< PostUp = touch /tmp/never # a hook
+< Table = off
+< 
+< [Peer]
+< Exec = x
+< PublicKey = BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB=
+< Endpoint = 203.0.113.55:51820
+< AllowedIPs = 0.0.0.0/0
+! cz-tunnel: Unsupported WireGuard [Peer] directive: 'Exec'
+exit 1
+$ ["import", "--from", "stdin", "--name", "bad"]
+< [Interface]
+< PrivateKey = AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=
+< Address = 10.77.0.2/32
+< DNS = 1.1.1.1, 9.9.9.9
+< MTU = 1380
+< PostUp = touch /tmp/never # a hook
+< Table = off
+< 
+< [Peer]
+< PublicKey = BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB=
+< Endpoint = 203.0.113.55:51820
+< AllowedIPs = 0.0.0.0/0
+< [Other]
+< A = b
+! cz-tunnel: Unsupported WireGuard section [other]
+exit 1
+$ ["import", "--from", "stdin", "--name", "bad"]
+< tunnel:
+< socks5:
+<   address: x
+! cz-tunnel: hev-socks5-tunnel YAML is missing socks5.address or socks5.port
+exit 1
+$ ["import", "--from", "stdin", "--name", "bad"]
+< {
+! cz-tunnel: Invalid JSON profile
+exit 1
+$ ["import", "--from", "stdin", "--name", "bad"]
+< {}
+! cz-tunnel: Profile 'bad' specifies invalid engine ''
+exit 1
+$ ["import", "--from", "stdin", "--name", "bad"]
+< {"engine": "nope", "name": "x"}
+! cz-tunnel: Profile 'bad' specifies invalid engine 'nope'
+exit 1
+$ ["import", "--from", "stdin", "--name", "bad"]
+< {"engine": "hev", "name": "x"}
+! cz-tunnel: Profile 'bad' requires a valid proxy upstream URI
+exit 1
+$ ["import", "--from", "stdin", "--name", "bad"]
+< {"engine": "hev", "name": "x", "upstream": "http://h:1"}
+! cz-tunnel: Engine 'hev' requires a socks5:// or socks5h:// upstream (got http://)
+exit 1
+$ ["import", "--from", "stdin", "--name", "bad"]
+< {"engine": "none", "name": "x", "scene": "shield", "upstream": "http://h:1"}
+! cz-tunnel: Engine 'none' is not valid for scene 'shield'
+exit 1
+$ ["import", "--from", "stdin", "--name", "bad"]
+< {"engine": "redsocks", "name": "x", "scene": "shield", "upstream": "http://h:1"}
+! cz-tunnel: Engine 'redsocks' is only valid for scene 'iot-tap' (got 'shield')
+exit 1
+$ ["import", "--from", "stdin", "--name", "bad"]
+< {"engine": "hev", "name": "x", "scene": "moon", "upstream": "socks5://h:1"}
+! cz-tunnel: Profile 'bad' specifies invalid scene 'moon'
+exit 1
+$ ["import", "--from", "stdin", "--name", "bad"]
+< {"engine": "hev", "name": "x", "evil": 1, "also": 2}
+! cz-tunnel: Profile contains unsupported or untrusted fields: ['also', 'evil']
+exit 1
+$ ["import", "--from", "stdin", "--name", "bad"]
+< {"engine": "hev", "name": "x", "switches": {"nope": "1"}, "upstream": "socks5://h:1"}
+! cz-tunnel: Profile 'bad' contains unknown switch overrides: ['nope']
+exit 1
+$ ["import", "--from", "stdin", "--name", "bad"]
+< {"engine": "hev", "name": "x", "switches": {"dns": 5}, "upstream": "socks5://h:1"}
+! cz-tunnel: Profile 'bad' switch 'dns' must be a string
+exit 1
+$ ["import", "--from", "stdin", "--name", "bad"]
+< {"engine": "hev", "name": "x", "scene": "shield", "switches": {"dns": "leaky"}, "upstream": "socks5://h:1"}
+! cz-tunnel: Invalid --dns value 'leaky' (expected untouched, tunnel-strict, or portal-grace=<5..3600>)
+exit 1
+$ ["import", "--from", "stdin", "--name", "bad"]
+< {"engine": "ssh", "name": "x", "ssh": {"host": "h", "port": "22"}}
+! cz-tunnel: Invalid SSH port '22'
+exit 1
+$ ["import", "--from", "stdin", "--name", "bad"]
+< {"engine": "ssh", "name": "x", "ssh": {"host": "h", "identity_file": "/x"}}
+! cz-tunnel: Profile 'bad' ssh block contains disallowed fields: ['identity_file']
+exit 1
+$ ["import", "--from", "stdin", "--name", "bad"]
+< {"engine": "ssh", "name": "x", "ssh": {"host": "h"}, "ssh_private_key": "nope"}
+! cz-tunnel: Invalid ssh_private_key PEM format
+exit 1
+$ ["import", "--from", "stdin", "--name", "bad"]
+< {"engine": "wg", "name": "x"}
+! cz-tunnel: WireGuard profile 'bad' is missing [Interface]/[Peer] configuration
+exit 1
+$ ["import", "--from", "stdin", "--name", "bad"]
+< {"engine": "tailscale", "name": "x"}
+! cz-tunnel: Tailscale profile 'bad' requires authkey
+exit 1
+$ ["import", "--from", "stdin", "--name", "bad"]
+< {"engine": "ligolo", "name": "x", "ligolo": {"host": "h", "port": true}}
+! cz-tunnel: Invalid Ligolo-ng port True
+exit 1
+$ ["import", "--from", "stdin", "--name", "bad"]
+< {"outbounds": []}
+! cz-tunnel: sing-box JSON config must contain a non-empty 'outbounds' list
+exit 1
+$ ["import", "--from", "stdin", "--name", "bad"]
+< {"outbounds": [{"type": "direct"}]}
+! cz-tunnel: sing-box JSON config contains no proxy outbound with a 'server' field
+exit 1
+$ ["import", "--from", "stdin", "--name", "bad"]
+< {"outbounds": [{"type": "tuic", "server": "h", "server_port": 1}]}
+! cz-tunnel: Unsupported sing-box outbound type 'tuic' (allowed: http, hysteria2, shadowsocks, socks, trojan, vless)
+exit 1
+$ ["import", "--from", "stdin", "--name", "bad"]
+< {"outbounds": [{"type": "trojan", "server": "h", "server_port": 0}]}
+! cz-tunnel: Invalid sing-box server_port: 0
+exit 1
+$ ["import", "--from", "stdin", "--name", "bad"]
+< {"outbounds": [{"type": "trojan", "server": "h", "server_port": 1, "detour": "x", "bind": "y"}]}
+! cz-tunnel: Unsupported or untrusted sing-box outbound fields: ['bind', 'detour']
+exit 1
+$ ["import", "--from", "stdin", "--name", "bad"]
+< {"outbounds": [{"type": "trojan", "server": "h", "server_port": 1, "tls": {"certificate_path": "/x"}}]}
+! cz-tunnel: Disallowed sing-box tls fields (file paths forbidden): ['certificate_path']
+exit 1
+$ ["import", "--from", "stdin", "--name", "bad"]
+< {"outbounds": [{"type": "vless", "server": "h", "server_port": 1, "transport": {"type": "quic"}}]}
+! cz-tunnel: Unsupported sing-box transport type 'quic'
+exit 1
+$ ["import", "--from", "stdin", "--name", "bad"]
+< {"outbounds": [{"type": "vless", "server": "h", "server_port": 1, "transport": {"type": "ws", "headers": {"A": "x\ny"}}}]}
+! cz-tunnel: Invalid sing-box transport.headers
+exit 1
+$ ["import", "--from", "stdin", "--name", "no way"]
+< socks5://192.0.2.1:1080
+! cz-tunnel: Invalid profile name 'no way' (use 1-64 chars: letters, digits, '_', '.', '-')
+exit 1
+$ ["import", "--from", "file"]
+! cz-tunnel: import --from file requires a file path (or '-' for stdin)
+exit 1
+$ ["import", "--from", "file", "@BASE@/none"]
+! cz-tunnel: File not found: @BASE@/none
+exit 1

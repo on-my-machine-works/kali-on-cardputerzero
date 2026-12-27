@@ -1,0 +1,462 @@
+sidekick  -> ok: env-only none untouched off on off ephemeral auto-teardown HPRX ok
+sidekick scope=env-only engine=none -> ok: env-only none untouched off on off ephemeral auto-teardown HPRX ok
+sidekick scope=env-only engine=hev -> no: Incompatible --engine 'hev' for scope 'env-only' (scene 'sidekick'; allowed: none)
+sidekick scope=env-only engine=wg -> no: Incompatible --engine 'wg' for scope 'env-only' (scene 'sidekick'; allowed: none)
+sidekick scope=env-only engine=ssh -> no: Incompatible --engine 'ssh' for scope 'env-only' (scene 'sidekick'; allowed: none)
+sidekick scope=env-only engine=redsocks -> no: Incompatible --engine 'redsocks' for scope 'env-only' (scene 'sidekick'; allowed: none)
+sidekick scope=env-only engine=sing-box -> no: Incompatible --engine 'sing-box' for scope 'env-only' (scene 'sidekick'; allowed: none)
+sidekick scope=env-only engine=ligolo -> no: Incompatible --engine 'ligolo' for scope 'env-only' (scene 'sidekick'; allowed: none)
+sidekick scope=env-only engine=tailscale -> no: Incompatible --engine 'tailscale' for scope 'env-only' (scene 'sidekick'; allowed: none)
+sidekick scope=env-only engine=tor -> no: Incompatible --engine 'tor' for scope 'env-only' (scene 'sidekick'; allowed: none)
+sidekick scope=local-socks engine=none -> no: Incompatible --scope 'local-socks' for scene 'sidekick' (allowed: env-only, global-tun)
+sidekick scope=local-socks engine=hev -> no: Incompatible --scope 'local-socks' for scene 'sidekick' (allowed: env-only, global-tun)
+sidekick scope=local-socks engine=wg -> no: Incompatible --scope 'local-socks' for scene 'sidekick' (allowed: env-only, global-tun)
+sidekick scope=local-socks engine=ssh -> no: Incompatible --scope 'local-socks' for scene 'sidekick' (allowed: env-only, global-tun)
+sidekick scope=local-socks engine=redsocks -> no: Incompatible --scope 'local-socks' for scene 'sidekick' (allowed: env-only, global-tun)
+sidekick scope=local-socks engine=sing-box -> no: Incompatible --scope 'local-socks' for scene 'sidekick' (allowed: env-only, global-tun)
+sidekick scope=local-socks engine=ligolo -> no: Incompatible --scope 'local-socks' for scene 'sidekick' (allowed: env-only, global-tun)
+sidekick scope=local-socks engine=tailscale -> no: Incompatible --scope 'local-socks' for scene 'sidekick' (allowed: env-only, global-tun)
+sidekick scope=local-socks engine=tor -> no: Incompatible --scope 'local-socks' for scene 'sidekick' (allowed: env-only, global-tun)
+sidekick scope=global-tun engine=none -> no: Incompatible --engine 'none' for scope 'global-tun' (scene 'sidekick'; allowed: wg, hev, sing-box, tor)
+sidekick scope=global-tun engine=hev -> ok: global-tun hev untouched off on off ephemeral auto-teardown TUN ok
+sidekick scope=global-tun engine=wg -> ok: global-tun wg untouched off on off ephemeral auto-teardown TUN ok
+sidekick scope=global-tun engine=ssh -> no: Incompatible --engine 'ssh' for scope 'global-tun' (scene 'sidekick'; allowed: wg, hev, sing-box, tor)
+sidekick scope=global-tun engine=redsocks -> no: Incompatible --engine 'redsocks' for scope 'global-tun' (scene 'sidekick'; allowed: wg, hev, sing-box, tor)
+sidekick scope=global-tun engine=sing-box -> ok: global-tun sing-box untouched off on off ephemeral auto-teardown TUN ok
+sidekick scope=global-tun engine=ligolo -> no: Incompatible --engine 'ligolo' for scope 'global-tun' (scene 'sidekick'; allowed: wg, hev, sing-box, tor)
+sidekick scope=global-tun engine=tailscale -> no: Incompatible --engine 'tailscale' for scope 'global-tun' (scene 'sidekick'; allowed: wg, hev, sing-box, tor)
+sidekick scope=global-tun engine=tor -> ok: global-tun tor untouched off on off ephemeral auto-teardown TUN ok
+sidekick scope=gateway-share engine=none -> no: Incompatible --scope 'gateway-share' for scene 'sidekick' (allowed: env-only, global-tun)
+sidekick scope=gateway-share engine=hev -> no: Incompatible --scope 'gateway-share' for scene 'sidekick' (allowed: env-only, global-tun)
+sidekick scope=gateway-share engine=wg -> no: Incompatible --scope 'gateway-share' for scene 'sidekick' (allowed: env-only, global-tun)
+sidekick scope=gateway-share engine=ssh -> no: Incompatible --scope 'gateway-share' for scene 'sidekick' (allowed: env-only, global-tun)
+sidekick scope=gateway-share engine=redsocks -> no: Incompatible --scope 'gateway-share' for scene 'sidekick' (allowed: env-only, global-tun)
+sidekick scope=gateway-share engine=sing-box -> no: Incompatible --scope 'gateway-share' for scene 'sidekick' (allowed: env-only, global-tun)
+sidekick scope=gateway-share engine=ligolo -> no: Incompatible --scope 'gateway-share' for scene 'sidekick' (allowed: env-only, global-tun)
+sidekick scope=gateway-share engine=tailscale -> no: Incompatible --scope 'gateway-share' for scene 'sidekick' (allowed: env-only, global-tun)
+sidekick scope=gateway-share engine=tor -> no: Incompatible --scope 'gateway-share' for scene 'sidekick' (allowed: env-only, global-tun)
+sidekick scope=reverse-pivot engine=none -> no: Incompatible --scope 'reverse-pivot' for scene 'sidekick' (allowed: env-only, global-tun)
+sidekick scope=reverse-pivot engine=hev -> no: Incompatible --scope 'reverse-pivot' for scene 'sidekick' (allowed: env-only, global-tun)
+sidekick scope=reverse-pivot engine=wg -> no: Incompatible --scope 'reverse-pivot' for scene 'sidekick' (allowed: env-only, global-tun)
+sidekick scope=reverse-pivot engine=ssh -> no: Incompatible --scope 'reverse-pivot' for scene 'sidekick' (allowed: env-only, global-tun)
+sidekick scope=reverse-pivot engine=redsocks -> no: Incompatible --scope 'reverse-pivot' for scene 'sidekick' (allowed: env-only, global-tun)
+sidekick scope=reverse-pivot engine=sing-box -> no: Incompatible --scope 'reverse-pivot' for scene 'sidekick' (allowed: env-only, global-tun)
+sidekick scope=reverse-pivot engine=ligolo -> no: Incompatible --scope 'reverse-pivot' for scene 'sidekick' (allowed: env-only, global-tun)
+sidekick scope=reverse-pivot engine=tailscale -> no: Incompatible --scope 'reverse-pivot' for scene 'sidekick' (allowed: env-only, global-tun)
+sidekick scope=reverse-pivot engine=tor -> no: Incompatible --scope 'reverse-pivot' for scene 'sidekick' (allowed: env-only, global-tun)
+sidekick scope=ingress-tap engine=none -> no: Incompatible --scope 'ingress-tap' for scene 'sidekick' (allowed: env-only, global-tun)
+sidekick scope=ingress-tap engine=hev -> no: Incompatible --scope 'ingress-tap' for scene 'sidekick' (allowed: env-only, global-tun)
+sidekick scope=ingress-tap engine=wg -> no: Incompatible --scope 'ingress-tap' for scene 'sidekick' (allowed: env-only, global-tun)
+sidekick scope=ingress-tap engine=ssh -> no: Incompatible --scope 'ingress-tap' for scene 'sidekick' (allowed: env-only, global-tun)
+sidekick scope=ingress-tap engine=redsocks -> no: Incompatible --scope 'ingress-tap' for scene 'sidekick' (allowed: env-only, global-tun)
+sidekick scope=ingress-tap engine=sing-box -> no: Incompatible --scope 'ingress-tap' for scene 'sidekick' (allowed: env-only, global-tun)
+sidekick scope=ingress-tap engine=ligolo -> no: Incompatible --scope 'ingress-tap' for scene 'sidekick' (allowed: env-only, global-tun)
+sidekick scope=ingress-tap engine=tailscale -> no: Incompatible --scope 'ingress-tap' for scene 'sidekick' (allowed: env-only, global-tun)
+sidekick scope=ingress-tap engine=tor -> no: Incompatible --scope 'ingress-tap' for scene 'sidekick' (allowed: env-only, global-tun)
+sidekick dns=untouched -> ok: env-only none untouched off on off ephemeral auto-teardown HPRX ok
+sidekick dns=tunnel-strict -> no: --dns tunnel-strict requires scope global-tun, gateway-share, or ingress-tap, not 'env-only'
+sidekick dns=portal-grace -> no: --dns portal-grace is only supported on global-tun or gateway-share scopes, not 'env-only'
+sidekick dns=portal-grace=5 -> no: --dns portal-grace is only supported on global-tun or gateway-share scopes, not 'env-only'
+sidekick dns=portal-grace=4 -> no: Invalid --dns value 'portal-grace=4' (expected untouched, tunnel-strict, or portal-grace=<5..3600>)
+sidekick dns=x -> no: Invalid --dns value 'x' (expected untouched, tunnel-strict, or portal-grace=<5..3600>)
+sidekick killswitch=off -> ok: env-only none untouched off on off ephemeral auto-teardown HPRX ok
+sidekick killswitch=strict -> no: --killswitch strict requires a packet-filtering scope (global-tun, gateway-share, or ingress-tap), not 'env-only'
+sidekick killswitch=x -> no: Invalid --killswitch 'x' (allowed: off, strict)
+sidekick lan_bypass=on -> ok: env-only none untouched off on off ephemeral auto-teardown HPRX ok
+sidekick lan_bypass=off -> ok: env-only none untouched off off off ephemeral auto-teardown HPRX ok
+sidekick lan_bypass=x -> no: Invalid --lan-bypass 'x' (allowed: on, off)
+sidekick stealth_couple=on -> ok: env-only none untouched off on on ephemeral auto-teardown HPRX ok
+sidekick stealth_couple=off -> ok: env-only none untouched off on off ephemeral auto-teardown HPRX ok
+sidekick stealth_couple=x -> no: Invalid --stealth-couple 'x' (allowed: on, off)
+sidekick storage=ephemeral -> ok: env-only none untouched off on off ephemeral auto-teardown HPRX ok
+sidekick storage=persistent -> ok: env-only none untouched off on off persistent auto-teardown HPRX ok
+sidekick storage=x -> no: Invalid --storage 'x' (allowed: ephemeral, persistent)
+sidekick on_usb_flip=auto-teardown -> ok: env-only none untouched off on off ephemeral auto-teardown HPRX ok
+sidekick on_usb_flip=pause-wait -> ok: env-only none untouched off on off ephemeral pause-wait HPRX ok
+sidekick on_usb_flip=ignore -> ok: env-only none untouched off on off ephemeral ignore HPRX ok
+sidekick on_usb_flip=x -> no: Invalid --on-usb-flip 'x' (allowed: auto-teardown, pause-wait, ignore)
+shield  -> ok: global-tun wg tunnel-strict strict off on persistent ignore WG ok
+shield scope=env-only engine=none -> no: Incompatible --scope 'env-only' for scene 'shield' (allowed: global-tun)
+shield scope=env-only engine=hev -> no: Incompatible --scope 'env-only' for scene 'shield' (allowed: global-tun)
+shield scope=env-only engine=wg -> no: Incompatible --scope 'env-only' for scene 'shield' (allowed: global-tun)
+shield scope=env-only engine=ssh -> no: Incompatible --scope 'env-only' for scene 'shield' (allowed: global-tun)
+shield scope=env-only engine=redsocks -> no: Incompatible --scope 'env-only' for scene 'shield' (allowed: global-tun)
+shield scope=env-only engine=sing-box -> no: Incompatible --scope 'env-only' for scene 'shield' (allowed: global-tun)
+shield scope=env-only engine=ligolo -> no: Incompatible --scope 'env-only' for scene 'shield' (allowed: global-tun)
+shield scope=env-only engine=tailscale -> no: Incompatible --scope 'env-only' for scene 'shield' (allowed: global-tun)
+shield scope=env-only engine=tor -> no: Incompatible --scope 'env-only' for scene 'shield' (allowed: global-tun)
+shield scope=local-socks engine=none -> no: Incompatible --scope 'local-socks' for scene 'shield' (allowed: global-tun)
+shield scope=local-socks engine=hev -> no: Incompatible --scope 'local-socks' for scene 'shield' (allowed: global-tun)
+shield scope=local-socks engine=wg -> no: Incompatible --scope 'local-socks' for scene 'shield' (allowed: global-tun)
+shield scope=local-socks engine=ssh -> no: Incompatible --scope 'local-socks' for scene 'shield' (allowed: global-tun)
+shield scope=local-socks engine=redsocks -> no: Incompatible --scope 'local-socks' for scene 'shield' (allowed: global-tun)
+shield scope=local-socks engine=sing-box -> no: Incompatible --scope 'local-socks' for scene 'shield' (allowed: global-tun)
+shield scope=local-socks engine=ligolo -> no: Incompatible --scope 'local-socks' for scene 'shield' (allowed: global-tun)
+shield scope=local-socks engine=tailscale -> no: Incompatible --scope 'local-socks' for scene 'shield' (allowed: global-tun)
+shield scope=local-socks engine=tor -> no: Incompatible --scope 'local-socks' for scene 'shield' (allowed: global-tun)
+shield scope=global-tun engine=none -> no: Incompatible --engine 'none' for scope 'global-tun' (scene 'shield'; allowed: wg, hev, sing-box, tor)
+shield scope=global-tun engine=hev -> ok: global-tun hev tunnel-strict strict off on persistent ignore TUN ok
+shield scope=global-tun engine=wg -> ok: global-tun wg tunnel-strict strict off on persistent ignore WG ok
+shield scope=global-tun engine=ssh -> no: Incompatible --engine 'ssh' for scope 'global-tun' (scene 'shield'; allowed: wg, hev, sing-box, tor)
+shield scope=global-tun engine=redsocks -> no: Incompatible --engine 'redsocks' for scope 'global-tun' (scene 'shield'; allowed: wg, hev, sing-box, tor)
+shield scope=global-tun engine=sing-box -> ok: global-tun sing-box tunnel-strict strict off on persistent ignore TUN ok
+shield scope=global-tun engine=ligolo -> no: Incompatible --engine 'ligolo' for scope 'global-tun' (scene 'shield'; allowed: wg, hev, sing-box, tor)
+shield scope=global-tun engine=tailscale -> no: Incompatible --engine 'tailscale' for scope 'global-tun' (scene 'shield'; allowed: wg, hev, sing-box, tor)
+shield scope=global-tun engine=tor -> ok: global-tun tor tunnel-strict strict off on persistent ignore TUN ok
+shield scope=gateway-share engine=none -> no: Incompatible --scope 'gateway-share' for scene 'shield' (allowed: global-tun)
+shield scope=gateway-share engine=hev -> no: Incompatible --scope 'gateway-share' for scene 'shield' (allowed: global-tun)
+shield scope=gateway-share engine=wg -> no: Incompatible --scope 'gateway-share' for scene 'shield' (allowed: global-tun)
+shield scope=gateway-share engine=ssh -> no: Incompatible --scope 'gateway-share' for scene 'shield' (allowed: global-tun)
+shield scope=gateway-share engine=redsocks -> no: Incompatible --scope 'gateway-share' for scene 'shield' (allowed: global-tun)
+shield scope=gateway-share engine=sing-box -> no: Incompatible --scope 'gateway-share' for scene 'shield' (allowed: global-tun)
+shield scope=gateway-share engine=ligolo -> no: Incompatible --scope 'gateway-share' for scene 'shield' (allowed: global-tun)
+shield scope=gateway-share engine=tailscale -> no: Incompatible --scope 'gateway-share' for scene 'shield' (allowed: global-tun)
+shield scope=gateway-share engine=tor -> no: Incompatible --scope 'gateway-share' for scene 'shield' (allowed: global-tun)
+shield scope=reverse-pivot engine=none -> no: Incompatible --scope 'reverse-pivot' for scene 'shield' (allowed: global-tun)
+shield scope=reverse-pivot engine=hev -> no: Incompatible --scope 'reverse-pivot' for scene 'shield' (allowed: global-tun)
+shield scope=reverse-pivot engine=wg -> no: Incompatible --scope 'reverse-pivot' for scene 'shield' (allowed: global-tun)
+shield scope=reverse-pivot engine=ssh -> no: Incompatible --scope 'reverse-pivot' for scene 'shield' (allowed: global-tun)
+shield scope=reverse-pivot engine=redsocks -> no: Incompatible --scope 'reverse-pivot' for scene 'shield' (allowed: global-tun)
+shield scope=reverse-pivot engine=sing-box -> no: Incompatible --scope 'reverse-pivot' for scene 'shield' (allowed: global-tun)
+shield scope=reverse-pivot engine=ligolo -> no: Incompatible --scope 'reverse-pivot' for scene 'shield' (allowed: global-tun)
+shield scope=reverse-pivot engine=tailscale -> no: Incompatible --scope 'reverse-pivot' for scene 'shield' (allowed: global-tun)
+shield scope=reverse-pivot engine=tor -> no: Incompatible --scope 'reverse-pivot' for scene 'shield' (allowed: global-tun)
+shield scope=ingress-tap engine=none -> no: Incompatible --scope 'ingress-tap' for scene 'shield' (allowed: global-tun)
+shield scope=ingress-tap engine=hev -> no: Incompatible --scope 'ingress-tap' for scene 'shield' (allowed: global-tun)
+shield scope=ingress-tap engine=wg -> no: Incompatible --scope 'ingress-tap' for scene 'shield' (allowed: global-tun)
+shield scope=ingress-tap engine=ssh -> no: Incompatible --scope 'ingress-tap' for scene 'shield' (allowed: global-tun)
+shield scope=ingress-tap engine=redsocks -> no: Incompatible --scope 'ingress-tap' for scene 'shield' (allowed: global-tun)
+shield scope=ingress-tap engine=sing-box -> no: Incompatible --scope 'ingress-tap' for scene 'shield' (allowed: global-tun)
+shield scope=ingress-tap engine=ligolo -> no: Incompatible --scope 'ingress-tap' for scene 'shield' (allowed: global-tun)
+shield scope=ingress-tap engine=tailscale -> no: Incompatible --scope 'ingress-tap' for scene 'shield' (allowed: global-tun)
+shield scope=ingress-tap engine=tor -> no: Incompatible --scope 'ingress-tap' for scene 'shield' (allowed: global-tun)
+shield dns=untouched -> ok: global-tun wg untouched strict off on persistent ignore WG ok
+shield dns=tunnel-strict -> ok: global-tun wg tunnel-strict strict off on persistent ignore WG ok
+shield dns=portal-grace -> ok: global-tun wg portal-grace=120 strict off on persistent ignore PORTAL warn
+shield dns=portal-grace=5 -> ok: global-tun wg portal-grace=5 strict off on persistent ignore PORTAL warn
+shield dns=portal-grace=4 -> no: Invalid --dns value 'portal-grace=4' (expected untouched, tunnel-strict, or portal-grace=<5..3600>)
+shield dns=x -> no: Invalid --dns value 'x' (expected untouched, tunnel-strict, or portal-grace=<5..3600>)
+shield killswitch=off -> ok: global-tun wg tunnel-strict off off on persistent ignore WG ok
+shield killswitch=strict -> ok: global-tun wg tunnel-strict strict off on persistent ignore WG ok
+shield killswitch=x -> no: Invalid --killswitch 'x' (allowed: off, strict)
+shield lan_bypass=on -> ok: global-tun wg tunnel-strict strict on on persistent ignore WG ok
+shield lan_bypass=off -> ok: global-tun wg tunnel-strict strict off on persistent ignore WG ok
+shield lan_bypass=x -> no: Invalid --lan-bypass 'x' (allowed: on, off)
+shield stealth_couple=on -> ok: global-tun wg tunnel-strict strict off on persistent ignore WG ok
+shield stealth_couple=off -> ok: global-tun wg tunnel-strict strict off off persistent ignore WG ok
+shield stealth_couple=x -> no: Invalid --stealth-couple 'x' (allowed: on, off)
+shield storage=ephemeral -> ok: global-tun wg tunnel-strict strict off on ephemeral ignore WG ok
+shield storage=persistent -> ok: global-tun wg tunnel-strict strict off on persistent ignore WG ok
+shield storage=x -> no: Invalid --storage 'x' (allowed: ephemeral, persistent)
+shield on_usb_flip=auto-teardown -> ok: global-tun wg tunnel-strict strict off on persistent auto-teardown WG ok
+shield on_usb_flip=pause-wait -> ok: global-tun wg tunnel-strict strict off on persistent pause-wait WG ok
+shield on_usb_flip=ignore -> ok: global-tun wg tunnel-strict strict off on persistent ignore WG ok
+shield on_usb_flip=x -> no: Invalid --on-usb-flip 'x' (allowed: auto-teardown, pause-wait, ignore)
+travel-router  -> ok: gateway-share wg tunnel-strict strict off on persistent pause-wait GW ok
+travel-router scope=env-only engine=none -> no: Incompatible --scope 'env-only' for scene 'travel-router' (allowed: gateway-share)
+travel-router scope=env-only engine=hev -> no: Incompatible --scope 'env-only' for scene 'travel-router' (allowed: gateway-share)
+travel-router scope=env-only engine=wg -> no: Incompatible --scope 'env-only' for scene 'travel-router' (allowed: gateway-share)
+travel-router scope=env-only engine=ssh -> no: Incompatible --scope 'env-only' for scene 'travel-router' (allowed: gateway-share)
+travel-router scope=env-only engine=redsocks -> no: Incompatible --scope 'env-only' for scene 'travel-router' (allowed: gateway-share)
+travel-router scope=env-only engine=sing-box -> no: Incompatible --scope 'env-only' for scene 'travel-router' (allowed: gateway-share)
+travel-router scope=env-only engine=ligolo -> no: Incompatible --scope 'env-only' for scene 'travel-router' (allowed: gateway-share)
+travel-router scope=env-only engine=tailscale -> no: Incompatible --scope 'env-only' for scene 'travel-router' (allowed: gateway-share)
+travel-router scope=env-only engine=tor -> no: Incompatible --scope 'env-only' for scene 'travel-router' (allowed: gateway-share)
+travel-router scope=local-socks engine=none -> no: Incompatible --scope 'local-socks' for scene 'travel-router' (allowed: gateway-share)
+travel-router scope=local-socks engine=hev -> no: Incompatible --scope 'local-socks' for scene 'travel-router' (allowed: gateway-share)
+travel-router scope=local-socks engine=wg -> no: Incompatible --scope 'local-socks' for scene 'travel-router' (allowed: gateway-share)
+travel-router scope=local-socks engine=ssh -> no: Incompatible --scope 'local-socks' for scene 'travel-router' (allowed: gateway-share)
+travel-router scope=local-socks engine=redsocks -> no: Incompatible --scope 'local-socks' for scene 'travel-router' (allowed: gateway-share)
+travel-router scope=local-socks engine=sing-box -> no: Incompatible --scope 'local-socks' for scene 'travel-router' (allowed: gateway-share)
+travel-router scope=local-socks engine=ligolo -> no: Incompatible --scope 'local-socks' for scene 'travel-router' (allowed: gateway-share)
+travel-router scope=local-socks engine=tailscale -> no: Incompatible --scope 'local-socks' for scene 'travel-router' (allowed: gateway-share)
+travel-router scope=local-socks engine=tor -> no: Incompatible --scope 'local-socks' for scene 'travel-router' (allowed: gateway-share)
+travel-router scope=global-tun engine=none -> no: Incompatible --scope 'global-tun' for scene 'travel-router' (allowed: gateway-share)
+travel-router scope=global-tun engine=hev -> no: Incompatible --scope 'global-tun' for scene 'travel-router' (allowed: gateway-share)
+travel-router scope=global-tun engine=wg -> no: Incompatible --scope 'global-tun' for scene 'travel-router' (allowed: gateway-share)
+travel-router scope=global-tun engine=ssh -> no: Incompatible --scope 'global-tun' for scene 'travel-router' (allowed: gateway-share)
+travel-router scope=global-tun engine=redsocks -> no: Incompatible --scope 'global-tun' for scene 'travel-router' (allowed: gateway-share)
+travel-router scope=global-tun engine=sing-box -> no: Incompatible --scope 'global-tun' for scene 'travel-router' (allowed: gateway-share)
+travel-router scope=global-tun engine=ligolo -> no: Incompatible --scope 'global-tun' for scene 'travel-router' (allowed: gateway-share)
+travel-router scope=global-tun engine=tailscale -> no: Incompatible --scope 'global-tun' for scene 'travel-router' (allowed: gateway-share)
+travel-router scope=global-tun engine=tor -> no: Incompatible --scope 'global-tun' for scene 'travel-router' (allowed: gateway-share)
+travel-router scope=gateway-share engine=none -> no: Incompatible --engine 'none' for scope 'gateway-share' (scene 'travel-router'; allowed: wg, hev, sing-box, tor)
+travel-router scope=gateway-share engine=hev -> ok: gateway-share hev tunnel-strict strict off on persistent pause-wait GW ok
+travel-router scope=gateway-share engine=wg -> ok: gateway-share wg tunnel-strict strict off on persistent pause-wait GW ok
+travel-router scope=gateway-share engine=ssh -> no: Incompatible --engine 'ssh' for scope 'gateway-share' (scene 'travel-router'; allowed: wg, hev, sing-box, tor)
+travel-router scope=gateway-share engine=redsocks -> no: Incompatible --engine 'redsocks' for scope 'gateway-share' (scene 'travel-router'; allowed: wg, hev, sing-box, tor)
+travel-router scope=gateway-share engine=sing-box -> ok: gateway-share sing-box tunnel-strict strict off on persistent pause-wait GW ok
+travel-router scope=gateway-share engine=ligolo -> no: Incompatible --engine 'ligolo' for scope 'gateway-share' (scene 'travel-router'; allowed: wg, hev, sing-box, tor)
+travel-router scope=gateway-share engine=tailscale -> no: Incompatible --engine 'tailscale' for scope 'gateway-share' (scene 'travel-router'; allowed: wg, hev, sing-box, tor)
+travel-router scope=gateway-share engine=tor -> ok: gateway-share tor tunnel-strict strict off on persistent pause-wait GW ok
+travel-router scope=reverse-pivot engine=none -> no: Incompatible --scope 'reverse-pivot' for scene 'travel-router' (allowed: gateway-share)
+travel-router scope=reverse-pivot engine=hev -> no: Incompatible --scope 'reverse-pivot' for scene 'travel-router' (allowed: gateway-share)
+travel-router scope=reverse-pivot engine=wg -> no: Incompatible --scope 'reverse-pivot' for scene 'travel-router' (allowed: gateway-share)
+travel-router scope=reverse-pivot engine=ssh -> no: Incompatible --scope 'reverse-pivot' for scene 'travel-router' (allowed: gateway-share)
+travel-router scope=reverse-pivot engine=redsocks -> no: Incompatible --scope 'reverse-pivot' for scene 'travel-router' (allowed: gateway-share)
+travel-router scope=reverse-pivot engine=sing-box -> no: Incompatible --scope 'reverse-pivot' for scene 'travel-router' (allowed: gateway-share)
+travel-router scope=reverse-pivot engine=ligolo -> no: Incompatible --scope 'reverse-pivot' for scene 'travel-router' (allowed: gateway-share)
+travel-router scope=reverse-pivot engine=tailscale -> no: Incompatible --scope 'reverse-pivot' for scene 'travel-router' (allowed: gateway-share)
+travel-router scope=reverse-pivot engine=tor -> no: Incompatible --scope 'reverse-pivot' for scene 'travel-router' (allowed: gateway-share)
+travel-router scope=ingress-tap engine=none -> no: Incompatible --scope 'ingress-tap' for scene 'travel-router' (allowed: gateway-share)
+travel-router scope=ingress-tap engine=hev -> no: Incompatible --scope 'ingress-tap' for scene 'travel-router' (allowed: gateway-share)
+travel-router scope=ingress-tap engine=wg -> no: Incompatible --scope 'ingress-tap' for scene 'travel-router' (allowed: gateway-share)
+travel-router scope=ingress-tap engine=ssh -> no: Incompatible --scope 'ingress-tap' for scene 'travel-router' (allowed: gateway-share)
+travel-router scope=ingress-tap engine=redsocks -> no: Incompatible --scope 'ingress-tap' for scene 'travel-router' (allowed: gateway-share)
+travel-router scope=ingress-tap engine=sing-box -> no: Incompatible --scope 'ingress-tap' for scene 'travel-router' (allowed: gateway-share)
+travel-router scope=ingress-tap engine=ligolo -> no: Incompatible --scope 'ingress-tap' for scene 'travel-router' (allowed: gateway-share)
+travel-router scope=ingress-tap engine=tailscale -> no: Incompatible --scope 'ingress-tap' for scene 'travel-router' (allowed: gateway-share)
+travel-router scope=ingress-tap engine=tor -> no: Incompatible --scope 'ingress-tap' for scene 'travel-router' (allowed: gateway-share)
+travel-router dns=untouched -> ok: gateway-share wg untouched strict off on persistent pause-wait GW ok
+travel-router dns=tunnel-strict -> ok: gateway-share wg tunnel-strict strict off on persistent pause-wait GW ok
+travel-router dns=portal-grace -> ok: gateway-share wg portal-grace=120 strict off on persistent pause-wait PORTAL warn
+travel-router dns=portal-grace=5 -> ok: gateway-share wg portal-grace=5 strict off on persistent pause-wait PORTAL warn
+travel-router dns=portal-grace=4 -> no: Invalid --dns value 'portal-grace=4' (expected untouched, tunnel-strict, or portal-grace=<5..3600>)
+travel-router dns=x -> no: Invalid --dns value 'x' (expected untouched, tunnel-strict, or portal-grace=<5..3600>)
+travel-router killswitch=off -> ok: gateway-share wg tunnel-strict off off on persistent pause-wait GW ok
+travel-router killswitch=strict -> ok: gateway-share wg tunnel-strict strict off on persistent pause-wait GW ok
+travel-router killswitch=x -> no: Invalid --killswitch 'x' (allowed: off, strict)
+travel-router lan_bypass=on -> ok: gateway-share wg tunnel-strict strict on on persistent pause-wait GW ok
+travel-router lan_bypass=off -> ok: gateway-share wg tunnel-strict strict off on persistent pause-wait GW ok
+travel-router lan_bypass=x -> no: Invalid --lan-bypass 'x' (allowed: on, off)
+travel-router stealth_couple=on -> ok: gateway-share wg tunnel-strict strict off on persistent pause-wait GW ok
+travel-router stealth_couple=off -> ok: gateway-share wg tunnel-strict strict off off persistent pause-wait GW ok
+travel-router stealth_couple=x -> no: Invalid --stealth-couple 'x' (allowed: on, off)
+travel-router storage=ephemeral -> ok: gateway-share wg tunnel-strict strict off on ephemeral pause-wait GW ok
+travel-router storage=persistent -> ok: gateway-share wg tunnel-strict strict off on persistent pause-wait GW ok
+travel-router storage=x -> no: Invalid --storage 'x' (allowed: ephemeral, persistent)
+travel-router on_usb_flip=auto-teardown -> ok: gateway-share wg tunnel-strict strict off on persistent auto-teardown GW ok
+travel-router on_usb_flip=pause-wait -> ok: gateway-share wg tunnel-strict strict off on persistent pause-wait GW ok
+travel-router on_usb_flip=ignore -> ok: gateway-share wg tunnel-strict strict off on persistent ignore GW ok
+travel-router on_usb_flip=x -> no: Invalid --on-usb-flip 'x' (allowed: auto-teardown, pause-wait, ignore)
+dropbox  -> ok: reverse-pivot wg untouched off on on ephemeral pause-wait DROP ok
+dropbox scope=env-only engine=none -> no: Incompatible --scope 'env-only' for scene 'dropbox' (allowed: reverse-pivot)
+dropbox scope=env-only engine=hev -> no: Incompatible --scope 'env-only' for scene 'dropbox' (allowed: reverse-pivot)
+dropbox scope=env-only engine=wg -> no: Incompatible --scope 'env-only' for scene 'dropbox' (allowed: reverse-pivot)
+dropbox scope=env-only engine=ssh -> no: Incompatible --scope 'env-only' for scene 'dropbox' (allowed: reverse-pivot)
+dropbox scope=env-only engine=redsocks -> no: Incompatible --scope 'env-only' for scene 'dropbox' (allowed: reverse-pivot)
+dropbox scope=env-only engine=sing-box -> no: Incompatible --scope 'env-only' for scene 'dropbox' (allowed: reverse-pivot)
+dropbox scope=env-only engine=ligolo -> no: Incompatible --scope 'env-only' for scene 'dropbox' (allowed: reverse-pivot)
+dropbox scope=env-only engine=tailscale -> no: Incompatible --scope 'env-only' for scene 'dropbox' (allowed: reverse-pivot)
+dropbox scope=env-only engine=tor -> no: Incompatible --scope 'env-only' for scene 'dropbox' (allowed: reverse-pivot)
+dropbox scope=local-socks engine=none -> no: Incompatible --scope 'local-socks' for scene 'dropbox' (allowed: reverse-pivot)
+dropbox scope=local-socks engine=hev -> no: Incompatible --scope 'local-socks' for scene 'dropbox' (allowed: reverse-pivot)
+dropbox scope=local-socks engine=wg -> no: Incompatible --scope 'local-socks' for scene 'dropbox' (allowed: reverse-pivot)
+dropbox scope=local-socks engine=ssh -> no: Incompatible --scope 'local-socks' for scene 'dropbox' (allowed: reverse-pivot)
+dropbox scope=local-socks engine=redsocks -> no: Incompatible --scope 'local-socks' for scene 'dropbox' (allowed: reverse-pivot)
+dropbox scope=local-socks engine=sing-box -> no: Incompatible --scope 'local-socks' for scene 'dropbox' (allowed: reverse-pivot)
+dropbox scope=local-socks engine=ligolo -> no: Incompatible --scope 'local-socks' for scene 'dropbox' (allowed: reverse-pivot)
+dropbox scope=local-socks engine=tailscale -> no: Incompatible --scope 'local-socks' for scene 'dropbox' (allowed: reverse-pivot)
+dropbox scope=local-socks engine=tor -> no: Incompatible --scope 'local-socks' for scene 'dropbox' (allowed: reverse-pivot)
+dropbox scope=global-tun engine=none -> no: Incompatible --scope 'global-tun' for scene 'dropbox' (allowed: reverse-pivot)
+dropbox scope=global-tun engine=hev -> no: Incompatible --scope 'global-tun' for scene 'dropbox' (allowed: reverse-pivot)
+dropbox scope=global-tun engine=wg -> no: Incompatible --scope 'global-tun' for scene 'dropbox' (allowed: reverse-pivot)
+dropbox scope=global-tun engine=ssh -> no: Incompatible --scope 'global-tun' for scene 'dropbox' (allowed: reverse-pivot)
+dropbox scope=global-tun engine=redsocks -> no: Incompatible --scope 'global-tun' for scene 'dropbox' (allowed: reverse-pivot)
+dropbox scope=global-tun engine=sing-box -> no: Incompatible --scope 'global-tun' for scene 'dropbox' (allowed: reverse-pivot)
+dropbox scope=global-tun engine=ligolo -> no: Incompatible --scope 'global-tun' for scene 'dropbox' (allowed: reverse-pivot)
+dropbox scope=global-tun engine=tailscale -> no: Incompatible --scope 'global-tun' for scene 'dropbox' (allowed: reverse-pivot)
+dropbox scope=global-tun engine=tor -> no: Incompatible --scope 'global-tun' for scene 'dropbox' (allowed: reverse-pivot)
+dropbox scope=gateway-share engine=none -> no: Incompatible --scope 'gateway-share' for scene 'dropbox' (allowed: reverse-pivot)
+dropbox scope=gateway-share engine=hev -> no: Incompatible --scope 'gateway-share' for scene 'dropbox' (allowed: reverse-pivot)
+dropbox scope=gateway-share engine=wg -> no: Incompatible --scope 'gateway-share' for scene 'dropbox' (allowed: reverse-pivot)
+dropbox scope=gateway-share engine=ssh -> no: Incompatible --scope 'gateway-share' for scene 'dropbox' (allowed: reverse-pivot)
+dropbox scope=gateway-share engine=redsocks -> no: Incompatible --scope 'gateway-share' for scene 'dropbox' (allowed: reverse-pivot)
+dropbox scope=gateway-share engine=sing-box -> no: Incompatible --scope 'gateway-share' for scene 'dropbox' (allowed: reverse-pivot)
+dropbox scope=gateway-share engine=ligolo -> no: Incompatible --scope 'gateway-share' for scene 'dropbox' (allowed: reverse-pivot)
+dropbox scope=gateway-share engine=tailscale -> no: Incompatible --scope 'gateway-share' for scene 'dropbox' (allowed: reverse-pivot)
+dropbox scope=gateway-share engine=tor -> no: Incompatible --scope 'gateway-share' for scene 'dropbox' (allowed: reverse-pivot)
+dropbox scope=reverse-pivot engine=none -> no: Incompatible --engine 'none' for scope 'reverse-pivot' (scene 'dropbox'; allowed: wg, ssh, ligolo, tailscale)
+dropbox scope=reverse-pivot engine=hev -> no: Incompatible --engine 'hev' for scope 'reverse-pivot' (scene 'dropbox'; allowed: wg, ssh, ligolo, tailscale)
+dropbox scope=reverse-pivot engine=wg -> ok: reverse-pivot wg untouched off on on ephemeral pause-wait DROP ok
+dropbox scope=reverse-pivot engine=ssh -> ok: reverse-pivot ssh untouched off on on ephemeral pause-wait DROP ok
+dropbox scope=reverse-pivot engine=redsocks -> no: Incompatible --engine 'redsocks' for scope 'reverse-pivot' (scene 'dropbox'; allowed: wg, ssh, ligolo, tailscale)
+dropbox scope=reverse-pivot engine=sing-box -> no: Incompatible --engine 'sing-box' for scope 'reverse-pivot' (scene 'dropbox'; allowed: wg, ssh, ligolo, tailscale)
+dropbox scope=reverse-pivot engine=ligolo -> ok: reverse-pivot ligolo untouched off on on ephemeral pause-wait DROP ok
+dropbox scope=reverse-pivot engine=tailscale -> ok: reverse-pivot tailscale untouched off on on ephemeral pause-wait DROP ok
+dropbox scope=reverse-pivot engine=tor -> no: Incompatible --engine 'tor' for scope 'reverse-pivot' (scene 'dropbox'; allowed: wg, ssh, ligolo, tailscale)
+dropbox scope=ingress-tap engine=none -> no: Incompatible --scope 'ingress-tap' for scene 'dropbox' (allowed: reverse-pivot)
+dropbox scope=ingress-tap engine=hev -> no: Incompatible --scope 'ingress-tap' for scene 'dropbox' (allowed: reverse-pivot)
+dropbox scope=ingress-tap engine=wg -> no: Incompatible --scope 'ingress-tap' for scene 'dropbox' (allowed: reverse-pivot)
+dropbox scope=ingress-tap engine=ssh -> no: Incompatible --scope 'ingress-tap' for scene 'dropbox' (allowed: reverse-pivot)
+dropbox scope=ingress-tap engine=redsocks -> no: Incompatible --scope 'ingress-tap' for scene 'dropbox' (allowed: reverse-pivot)
+dropbox scope=ingress-tap engine=sing-box -> no: Incompatible --scope 'ingress-tap' for scene 'dropbox' (allowed: reverse-pivot)
+dropbox scope=ingress-tap engine=ligolo -> no: Incompatible --scope 'ingress-tap' for scene 'dropbox' (allowed: reverse-pivot)
+dropbox scope=ingress-tap engine=tailscale -> no: Incompatible --scope 'ingress-tap' for scene 'dropbox' (allowed: reverse-pivot)
+dropbox scope=ingress-tap engine=tor -> no: Incompatible --scope 'ingress-tap' for scene 'dropbox' (allowed: reverse-pivot)
+dropbox dns=untouched -> ok: reverse-pivot wg untouched off on on ephemeral pause-wait DROP ok
+dropbox dns=tunnel-strict -> no: --dns tunnel-strict requires scope global-tun, gateway-share, or ingress-tap, not 'reverse-pivot'
+dropbox dns=portal-grace -> no: --dns portal-grace is only supported on global-tun or gateway-share scopes, not 'reverse-pivot'
+dropbox dns=portal-grace=5 -> no: --dns portal-grace is only supported on global-tun or gateway-share scopes, not 'reverse-pivot'
+dropbox dns=portal-grace=4 -> no: Invalid --dns value 'portal-grace=4' (expected untouched, tunnel-strict, or portal-grace=<5..3600>)
+dropbox dns=x -> no: Invalid --dns value 'x' (expected untouched, tunnel-strict, or portal-grace=<5..3600>)
+dropbox killswitch=off -> ok: reverse-pivot wg untouched off on on ephemeral pause-wait DROP ok
+dropbox killswitch=strict -> no: --killswitch strict requires a packet-filtering scope (global-tun, gateway-share, or ingress-tap), not 'reverse-pivot'
+dropbox killswitch=x -> no: Invalid --killswitch 'x' (allowed: off, strict)
+dropbox lan_bypass=on -> ok: reverse-pivot wg untouched off on on ephemeral pause-wait DROP ok
+dropbox lan_bypass=off -> ok: reverse-pivot wg untouched off off on ephemeral pause-wait DROP ok
+dropbox lan_bypass=x -> no: Invalid --lan-bypass 'x' (allowed: on, off)
+dropbox stealth_couple=on -> ok: reverse-pivot wg untouched off on on ephemeral pause-wait DROP ok
+dropbox stealth_couple=off -> ok: reverse-pivot wg untouched off on off ephemeral pause-wait DROP ok
+dropbox stealth_couple=x -> no: Invalid --stealth-couple 'x' (allowed: on, off)
+dropbox storage=ephemeral -> ok: reverse-pivot wg untouched off on on ephemeral pause-wait DROP ok
+dropbox storage=persistent -> ok: reverse-pivot wg untouched off on on persistent pause-wait DROP ok
+dropbox storage=x -> no: Invalid --storage 'x' (allowed: ephemeral, persistent)
+dropbox on_usb_flip=auto-teardown -> ok: reverse-pivot wg untouched off on on ephemeral auto-teardown DROP ok
+dropbox on_usb_flip=pause-wait -> ok: reverse-pivot wg untouched off on on ephemeral pause-wait DROP ok
+dropbox on_usb_flip=ignore -> ok: reverse-pivot wg untouched off on on ephemeral ignore DROP ok
+dropbox on_usb_flip=x -> no: Invalid --on-usb-flip 'x' (allowed: auto-teardown, pause-wait, ignore)
+surgical  -> ok: local-socks ssh untouched off on off ephemeral ignore PX ok
+surgical scope=env-only engine=none -> no: Incompatible --scope 'env-only' for scene 'surgical' (allowed: local-socks)
+surgical scope=env-only engine=hev -> no: Incompatible --scope 'env-only' for scene 'surgical' (allowed: local-socks)
+surgical scope=env-only engine=wg -> no: Incompatible --scope 'env-only' for scene 'surgical' (allowed: local-socks)
+surgical scope=env-only engine=ssh -> no: Incompatible --scope 'env-only' for scene 'surgical' (allowed: local-socks)
+surgical scope=env-only engine=redsocks -> no: Incompatible --scope 'env-only' for scene 'surgical' (allowed: local-socks)
+surgical scope=env-only engine=sing-box -> no: Incompatible --scope 'env-only' for scene 'surgical' (allowed: local-socks)
+surgical scope=env-only engine=ligolo -> no: Incompatible --scope 'env-only' for scene 'surgical' (allowed: local-socks)
+surgical scope=env-only engine=tailscale -> no: Incompatible --scope 'env-only' for scene 'surgical' (allowed: local-socks)
+surgical scope=env-only engine=tor -> no: Incompatible --scope 'env-only' for scene 'surgical' (allowed: local-socks)
+surgical scope=local-socks engine=none -> ok: local-socks none untouched off on off ephemeral ignore PX ok
+surgical scope=local-socks engine=hev -> ok: local-socks hev untouched off on off ephemeral ignore PX ok
+surgical scope=local-socks engine=wg -> no: Incompatible --engine 'wg' for scope 'local-socks' (scene 'surgical'; allowed: none, ssh, hev, sing-box, tor)
+surgical scope=local-socks engine=ssh -> ok: local-socks ssh untouched off on off ephemeral ignore PX ok
+surgical scope=local-socks engine=redsocks -> no: Incompatible --engine 'redsocks' for scope 'local-socks' (scene 'surgical'; allowed: none, ssh, hev, sing-box, tor)
+surgical scope=local-socks engine=sing-box -> ok: local-socks sing-box untouched off on off ephemeral ignore PX ok
+surgical scope=local-socks engine=ligolo -> no: Incompatible --engine 'ligolo' for scope 'local-socks' (scene 'surgical'; allowed: none, ssh, hev, sing-box, tor)
+surgical scope=local-socks engine=tailscale -> no: Incompatible --engine 'tailscale' for scope 'local-socks' (scene 'surgical'; allowed: none, ssh, hev, sing-box, tor)
+surgical scope=local-socks engine=tor -> ok: local-socks tor untouched off on off ephemeral ignore PX ok
+surgical scope=global-tun engine=none -> no: Incompatible --scope 'global-tun' for scene 'surgical' (allowed: local-socks)
+surgical scope=global-tun engine=hev -> no: Incompatible --scope 'global-tun' for scene 'surgical' (allowed: local-socks)
+surgical scope=global-tun engine=wg -> no: Incompatible --scope 'global-tun' for scene 'surgical' (allowed: local-socks)
+surgical scope=global-tun engine=ssh -> no: Incompatible --scope 'global-tun' for scene 'surgical' (allowed: local-socks)
+surgical scope=global-tun engine=redsocks -> no: Incompatible --scope 'global-tun' for scene 'surgical' (allowed: local-socks)
+surgical scope=global-tun engine=sing-box -> no: Incompatible --scope 'global-tun' for scene 'surgical' (allowed: local-socks)
+surgical scope=global-tun engine=ligolo -> no: Incompatible --scope 'global-tun' for scene 'surgical' (allowed: local-socks)
+surgical scope=global-tun engine=tailscale -> no: Incompatible --scope 'global-tun' for scene 'surgical' (allowed: local-socks)
+surgical scope=global-tun engine=tor -> no: Incompatible --scope 'global-tun' for scene 'surgical' (allowed: local-socks)
+surgical scope=gateway-share engine=none -> no: Incompatible --scope 'gateway-share' for scene 'surgical' (allowed: local-socks)
+surgical scope=gateway-share engine=hev -> no: Incompatible --scope 'gateway-share' for scene 'surgical' (allowed: local-socks)
+surgical scope=gateway-share engine=wg -> no: Incompatible --scope 'gateway-share' for scene 'surgical' (allowed: local-socks)
+surgical scope=gateway-share engine=ssh -> no: Incompatible --scope 'gateway-share' for scene 'surgical' (allowed: local-socks)
+surgical scope=gateway-share engine=redsocks -> no: Incompatible --scope 'gateway-share' for scene 'surgical' (allowed: local-socks)
+surgical scope=gateway-share engine=sing-box -> no: Incompatible --scope 'gateway-share' for scene 'surgical' (allowed: local-socks)
+surgical scope=gateway-share engine=ligolo -> no: Incompatible --scope 'gateway-share' for scene 'surgical' (allowed: local-socks)
+surgical scope=gateway-share engine=tailscale -> no: Incompatible --scope 'gateway-share' for scene 'surgical' (allowed: local-socks)
+surgical scope=gateway-share engine=tor -> no: Incompatible --scope 'gateway-share' for scene 'surgical' (allowed: local-socks)
+surgical scope=reverse-pivot engine=none -> no: Incompatible --scope 'reverse-pivot' for scene 'surgical' (allowed: local-socks)
+surgical scope=reverse-pivot engine=hev -> no: Incompatible --scope 'reverse-pivot' for scene 'surgical' (allowed: local-socks)
+surgical scope=reverse-pivot engine=wg -> no: Incompatible --scope 'reverse-pivot' for scene 'surgical' (allowed: local-socks)
+surgical scope=reverse-pivot engine=ssh -> no: Incompatible --scope 'reverse-pivot' for scene 'surgical' (allowed: local-socks)
+surgical scope=reverse-pivot engine=redsocks -> no: Incompatible --scope 'reverse-pivot' for scene 'surgical' (allowed: local-socks)
+surgical scope=reverse-pivot engine=sing-box -> no: Incompatible --scope 'reverse-pivot' for scene 'surgical' (allowed: local-socks)
+surgical scope=reverse-pivot engine=ligolo -> no: Incompatible --scope 'reverse-pivot' for scene 'surgical' (allowed: local-socks)
+surgical scope=reverse-pivot engine=tailscale -> no: Incompatible --scope 'reverse-pivot' for scene 'surgical' (allowed: local-socks)
+surgical scope=reverse-pivot engine=tor -> no: Incompatible --scope 'reverse-pivot' for scene 'surgical' (allowed: local-socks)
+surgical scope=ingress-tap engine=none -> no: Incompatible --scope 'ingress-tap' for scene 'surgical' (allowed: local-socks)
+surgical scope=ingress-tap engine=hev -> no: Incompatible --scope 'ingress-tap' for scene 'surgical' (allowed: local-socks)
+surgical scope=ingress-tap engine=wg -> no: Incompatible --scope 'ingress-tap' for scene 'surgical' (allowed: local-socks)
+surgical scope=ingress-tap engine=ssh -> no: Incompatible --scope 'ingress-tap' for scene 'surgical' (allowed: local-socks)
+surgical scope=ingress-tap engine=redsocks -> no: Incompatible --scope 'ingress-tap' for scene 'surgical' (allowed: local-socks)
+surgical scope=ingress-tap engine=sing-box -> no: Incompatible --scope 'ingress-tap' for scene 'surgical' (allowed: local-socks)
+surgical scope=ingress-tap engine=ligolo -> no: Incompatible --scope 'ingress-tap' for scene 'surgical' (allowed: local-socks)
+surgical scope=ingress-tap engine=tailscale -> no: Incompatible --scope 'ingress-tap' for scene 'surgical' (allowed: local-socks)
+surgical scope=ingress-tap engine=tor -> no: Incompatible --scope 'ingress-tap' for scene 'surgical' (allowed: local-socks)
+surgical dns=untouched -> ok: local-socks ssh untouched off on off ephemeral ignore PX ok
+surgical dns=tunnel-strict -> no: --dns tunnel-strict requires scope global-tun, gateway-share, or ingress-tap, not 'local-socks'
+surgical dns=portal-grace -> no: --dns portal-grace is only supported on global-tun or gateway-share scopes, not 'local-socks'
+surgical dns=portal-grace=5 -> no: --dns portal-grace is only supported on global-tun or gateway-share scopes, not 'local-socks'
+surgical dns=portal-grace=4 -> no: Invalid --dns value 'portal-grace=4' (expected untouched, tunnel-strict, or portal-grace=<5..3600>)
+surgical dns=x -> no: Invalid --dns value 'x' (expected untouched, tunnel-strict, or portal-grace=<5..3600>)
+surgical killswitch=off -> ok: local-socks ssh untouched off on off ephemeral ignore PX ok
+surgical killswitch=strict -> no: --killswitch strict requires a packet-filtering scope (global-tun, gateway-share, or ingress-tap), not 'local-socks'
+surgical killswitch=x -> no: Invalid --killswitch 'x' (allowed: off, strict)
+surgical lan_bypass=on -> ok: local-socks ssh untouched off on off ephemeral ignore PX ok
+surgical lan_bypass=off -> ok: local-socks ssh untouched off off off ephemeral ignore PX ok
+surgical lan_bypass=x -> no: Invalid --lan-bypass 'x' (allowed: on, off)
+surgical stealth_couple=on -> ok: local-socks ssh untouched off on on ephemeral ignore PX ok
+surgical stealth_couple=off -> ok: local-socks ssh untouched off on off ephemeral ignore PX ok
+surgical stealth_couple=x -> no: Invalid --stealth-couple 'x' (allowed: on, off)
+surgical storage=ephemeral -> ok: local-socks ssh untouched off on off ephemeral ignore PX ok
+surgical storage=persistent -> ok: local-socks ssh untouched off on off persistent ignore PX ok
+surgical storage=x -> no: Invalid --storage 'x' (allowed: ephemeral, persistent)
+surgical on_usb_flip=auto-teardown -> ok: local-socks ssh untouched off on off ephemeral auto-teardown PX ok
+surgical on_usb_flip=pause-wait -> ok: local-socks ssh untouched off on off ephemeral pause-wait PX ok
+surgical on_usb_flip=ignore -> ok: local-socks ssh untouched off on off ephemeral ignore PX ok
+surgical on_usb_flip=x -> no: Invalid --on-usb-flip 'x' (allowed: auto-teardown, pause-wait, ignore)
+iot-tap  -> ok: ingress-tap hev tunnel-strict strict off on ephemeral pause-wait TAP ok
+iot-tap scope=env-only engine=none -> no: Incompatible --scope 'env-only' for scene 'iot-tap' (allowed: ingress-tap)
+iot-tap scope=env-only engine=hev -> no: Incompatible --scope 'env-only' for scene 'iot-tap' (allowed: ingress-tap)
+iot-tap scope=env-only engine=wg -> no: Incompatible --scope 'env-only' for scene 'iot-tap' (allowed: ingress-tap)
+iot-tap scope=env-only engine=ssh -> no: Incompatible --scope 'env-only' for scene 'iot-tap' (allowed: ingress-tap)
+iot-tap scope=env-only engine=redsocks -> no: Incompatible --scope 'env-only' for scene 'iot-tap' (allowed: ingress-tap)
+iot-tap scope=env-only engine=sing-box -> no: Incompatible --scope 'env-only' for scene 'iot-tap' (allowed: ingress-tap)
+iot-tap scope=env-only engine=ligolo -> no: Incompatible --scope 'env-only' for scene 'iot-tap' (allowed: ingress-tap)
+iot-tap scope=env-only engine=tailscale -> no: Incompatible --scope 'env-only' for scene 'iot-tap' (allowed: ingress-tap)
+iot-tap scope=env-only engine=tor -> no: Incompatible --scope 'env-only' for scene 'iot-tap' (allowed: ingress-tap)
+iot-tap scope=local-socks engine=none -> no: Incompatible --scope 'local-socks' for scene 'iot-tap' (allowed: ingress-tap)
+iot-tap scope=local-socks engine=hev -> no: Incompatible --scope 'local-socks' for scene 'iot-tap' (allowed: ingress-tap)
+iot-tap scope=local-socks engine=wg -> no: Incompatible --scope 'local-socks' for scene 'iot-tap' (allowed: ingress-tap)
+iot-tap scope=local-socks engine=ssh -> no: Incompatible --scope 'local-socks' for scene 'iot-tap' (allowed: ingress-tap)
+iot-tap scope=local-socks engine=redsocks -> no: Incompatible --scope 'local-socks' for scene 'iot-tap' (allowed: ingress-tap)
+iot-tap scope=local-socks engine=sing-box -> no: Incompatible --scope 'local-socks' for scene 'iot-tap' (allowed: ingress-tap)
+iot-tap scope=local-socks engine=ligolo -> no: Incompatible --scope 'local-socks' for scene 'iot-tap' (allowed: ingress-tap)
+iot-tap scope=local-socks engine=tailscale -> no: Incompatible --scope 'local-socks' for scene 'iot-tap' (allowed: ingress-tap)
+iot-tap scope=local-socks engine=tor -> no: Incompatible --scope 'local-socks' for scene 'iot-tap' (allowed: ingress-tap)
+iot-tap scope=global-tun engine=none -> no: Incompatible --scope 'global-tun' for scene 'iot-tap' (allowed: ingress-tap)
+iot-tap scope=global-tun engine=hev -> no: Incompatible --scope 'global-tun' for scene 'iot-tap' (allowed: ingress-tap)
+iot-tap scope=global-tun engine=wg -> no: Incompatible --scope 'global-tun' for scene 'iot-tap' (allowed: ingress-tap)
+iot-tap scope=global-tun engine=ssh -> no: Incompatible --scope 'global-tun' for scene 'iot-tap' (allowed: ingress-tap)
+iot-tap scope=global-tun engine=redsocks -> no: Incompatible --scope 'global-tun' for scene 'iot-tap' (allowed: ingress-tap)
+iot-tap scope=global-tun engine=sing-box -> no: Incompatible --scope 'global-tun' for scene 'iot-tap' (allowed: ingress-tap)
+iot-tap scope=global-tun engine=ligolo -> no: Incompatible --scope 'global-tun' for scene 'iot-tap' (allowed: ingress-tap)
+iot-tap scope=global-tun engine=tailscale -> no: Incompatible --scope 'global-tun' for scene 'iot-tap' (allowed: ingress-tap)
+iot-tap scope=global-tun engine=tor -> no: Incompatible --scope 'global-tun' for scene 'iot-tap' (allowed: ingress-tap)
+iot-tap scope=gateway-share engine=none -> no: Incompatible --scope 'gateway-share' for scene 'iot-tap' (allowed: ingress-tap)
+iot-tap scope=gateway-share engine=hev -> no: Incompatible --scope 'gateway-share' for scene 'iot-tap' (allowed: ingress-tap)
+iot-tap scope=gateway-share engine=wg -> no: Incompatible --scope 'gateway-share' for scene 'iot-tap' (allowed: ingress-tap)
+iot-tap scope=gateway-share engine=ssh -> no: Incompatible --scope 'gateway-share' for scene 'iot-tap' (allowed: ingress-tap)
+iot-tap scope=gateway-share engine=redsocks -> no: Incompatible --scope 'gateway-share' for scene 'iot-tap' (allowed: ingress-tap)
+iot-tap scope=gateway-share engine=sing-box -> no: Incompatible --scope 'gateway-share' for scene 'iot-tap' (allowed: ingress-tap)
+iot-tap scope=gateway-share engine=ligolo -> no: Incompatible --scope 'gateway-share' for scene 'iot-tap' (allowed: ingress-tap)
+iot-tap scope=gateway-share engine=tailscale -> no: Incompatible --scope 'gateway-share' for scene 'iot-tap' (allowed: ingress-tap)
+iot-tap scope=gateway-share engine=tor -> no: Incompatible --scope 'gateway-share' for scene 'iot-tap' (allowed: ingress-tap)
+iot-tap scope=reverse-pivot engine=none -> no: Incompatible --scope 'reverse-pivot' for scene 'iot-tap' (allowed: ingress-tap)
+iot-tap scope=reverse-pivot engine=hev -> no: Incompatible --scope 'reverse-pivot' for scene 'iot-tap' (allowed: ingress-tap)
+iot-tap scope=reverse-pivot engine=wg -> no: Incompatible --scope 'reverse-pivot' for scene 'iot-tap' (allowed: ingress-tap)
+iot-tap scope=reverse-pivot engine=ssh -> no: Incompatible --scope 'reverse-pivot' for scene 'iot-tap' (allowed: ingress-tap)
+iot-tap scope=reverse-pivot engine=redsocks -> no: Incompatible --scope 'reverse-pivot' for scene 'iot-tap' (allowed: ingress-tap)
+iot-tap scope=reverse-pivot engine=sing-box -> no: Incompatible --scope 'reverse-pivot' for scene 'iot-tap' (allowed: ingress-tap)
+iot-tap scope=reverse-pivot engine=ligolo -> no: Incompatible --scope 'reverse-pivot' for scene 'iot-tap' (allowed: ingress-tap)
+iot-tap scope=reverse-pivot engine=tailscale -> no: Incompatible --scope 'reverse-pivot' for scene 'iot-tap' (allowed: ingress-tap)
+iot-tap scope=reverse-pivot engine=tor -> no: Incompatible --scope 'reverse-pivot' for scene 'iot-tap' (allowed: ingress-tap)
+iot-tap scope=ingress-tap engine=none -> no: Incompatible --engine 'none' for scope 'ingress-tap' (scene 'iot-tap'; allowed: hev, redsocks)
+iot-tap scope=ingress-tap engine=hev -> ok: ingress-tap hev tunnel-strict strict off on ephemeral pause-wait TAP ok
+iot-tap scope=ingress-tap engine=wg -> no: Incompatible --engine 'wg' for scope 'ingress-tap' (scene 'iot-tap'; allowed: hev, redsocks)
+iot-tap scope=ingress-tap engine=ssh -> no: Incompatible --engine 'ssh' for scope 'ingress-tap' (scene 'iot-tap'; allowed: hev, redsocks)
+iot-tap scope=ingress-tap engine=redsocks -> ok: ingress-tap redsocks tunnel-strict strict off on ephemeral pause-wait TAP ok
+iot-tap scope=ingress-tap engine=sing-box -> no: Incompatible --engine 'sing-box' for scope 'ingress-tap' (scene 'iot-tap'; allowed: hev, redsocks)
+iot-tap scope=ingress-tap engine=ligolo -> no: Incompatible --engine 'ligolo' for scope 'ingress-tap' (scene 'iot-tap'; allowed: hev, redsocks)
+iot-tap scope=ingress-tap engine=tailscale -> no: Incompatible --engine 'tailscale' for scope 'ingress-tap' (scene 'iot-tap'; allowed: hev, redsocks)
+iot-tap scope=ingress-tap engine=tor -> no: Incompatible --engine 'tor' for scope 'ingress-tap' (scene 'iot-tap'; allowed: hev, redsocks)
+iot-tap dns=untouched -> ok: ingress-tap hev untouched strict off on ephemeral pause-wait TAP ok
+iot-tap dns=tunnel-strict -> ok: ingress-tap hev tunnel-strict strict off on ephemeral pause-wait TAP ok
+iot-tap dns=portal-grace -> no: --dns portal-grace is only supported on global-tun or gateway-share scopes, not 'ingress-tap'
+iot-tap dns=portal-grace=5 -> no: --dns portal-grace is only supported on global-tun or gateway-share scopes, not 'ingress-tap'
+iot-tap dns=portal-grace=4 -> no: Invalid --dns value 'portal-grace=4' (expected untouched, tunnel-strict, or portal-grace=<5..3600>)
+iot-tap dns=x -> no: Invalid --dns value 'x' (expected untouched, tunnel-strict, or portal-grace=<5..3600>)
+iot-tap killswitch=off -> ok: ingress-tap hev tunnel-strict off off on ephemeral pause-wait TAP ok
+iot-tap killswitch=strict -> ok: ingress-tap hev tunnel-strict strict off on ephemeral pause-wait TAP ok
+iot-tap killswitch=x -> no: Invalid --killswitch 'x' (allowed: off, strict)
+iot-tap lan_bypass=on -> no: Scene 'iot-tap' requires --lan-bypass off to enforce target LAN quarantine
+iot-tap lan_bypass=off -> ok: ingress-tap hev tunnel-strict strict off on ephemeral pause-wait TAP ok
+iot-tap lan_bypass=x -> no: Invalid --lan-bypass 'x' (allowed: on, off)
+iot-tap stealth_couple=on -> ok: ingress-tap hev tunnel-strict strict off on ephemeral pause-wait TAP ok
+iot-tap stealth_couple=off -> ok: ingress-tap hev tunnel-strict strict off off ephemeral pause-wait TAP ok
+iot-tap stealth_couple=x -> no: Invalid --stealth-couple 'x' (allowed: on, off)
+iot-tap storage=ephemeral -> ok: ingress-tap hev tunnel-strict strict off on ephemeral pause-wait TAP ok
+iot-tap storage=persistent -> ok: ingress-tap hev tunnel-strict strict off on persistent pause-wait TAP ok
+iot-tap storage=x -> no: Invalid --storage 'x' (allowed: ephemeral, persistent)
+iot-tap on_usb_flip=auto-teardown -> ok: ingress-tap hev tunnel-strict strict off on ephemeral auto-teardown TAP ok
+iot-tap on_usb_flip=pause-wait -> ok: ingress-tap hev tunnel-strict strict off on ephemeral pause-wait TAP ok
+iot-tap on_usb_flip=ignore -> ok: ingress-tap hev tunnel-strict strict off on ephemeral ignore TAP ok
+iot-tap on_usb_flip=x -> no: Invalid --on-usb-flip 'x' (allowed: auto-teardown, pause-wait, ignore)

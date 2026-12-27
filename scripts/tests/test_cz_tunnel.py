@@ -16,7 +16,6 @@ Covers, among others:
 
 from __future__ import annotations
 
-import errno
 import http.server
 import importlib.machinery
 import importlib.util
@@ -25,6 +24,7 @@ import json
 import os
 from pathlib import Path
 import re
+import shlex
 import shutil
 import socket
 import socketserver
@@ -39,7 +39,10 @@ import unittest
 from unittest.mock import patch
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
-CZ_TUNNEL_BIN = REPO_ROOT / "scripts" / "cz-tunnel"
+# The program under test. Another one can be named, and then only its command line is used.
+CZ_TUNNEL_BIN = Path(os.environ.get("CZ_TUNNEL_BIN") or REPO_ROOT / "scripts" / "cz-tunnel").resolve()
+IS_SCRIPT = CZ_TUNNEL_BIN.read_bytes().startswith(b"#!")
+CZ_TUNNEL_CMD = [*(["python3"] if IS_SCRIPT else []), str(CZ_TUNNEL_BIN)]
 PX_BIN = REPO_ROOT / "scripts" / "px"
 PROFILE_D_SH = REPO_ROOT / "overlays" / "rootfs" / "etc" / "profile.d" / "cz-tunnel.sh"
 APT_CONF_90 = REPO_ROOT / "overlays" / "rootfs" / "etc" / "apt" / "apt.conf.d" / "90cz-tunnel"
@@ -55,9 +58,17 @@ def load_cz_tunnel_module():
     return mod
 
 
-CZ_MOD = load_cz_tunnel_module()
+CZ_MOD = load_cz_tunnel_module() if IS_SCRIPT else None
+script_only = unittest.skipUnless(IS_SCRIPT, "calls a Python function, which the crate tests itself")
 
 
+def chain_rules(ruleset: str, chain: str) -> list[str]:
+    """The lines of one chain, without comments."""
+    body = ruleset.split(f"    chain {chain} {{\n", 1)[1].split("\n    }\n", 1)[0]
+    return [rule for line in body.splitlines() if (rule := line.split("#", 1)[0].strip())]
+
+
+@script_only
 class ScannerFramingTests(unittest.TestCase):
     def test_only_the_protocol_newline_is_removed(self):
         payload = "  [Interface]\r\n\t# café  \n\n[Peer]\n"
@@ -233,6 +244,7 @@ class CzTunnelTests(unittest.TestCase):
 
     def env(self, extra: dict[str, str] | None = None) -> dict[str, str]:
         e = dict(os.environ)
+        e.pop("CZ_TUNNEL_BIN", None)
         e["CZ_TUNNEL_RUN_DIR"] = str(self.run_dir)
         e["CZ_TUNNEL_ETC_DIR"] = str(self.etc_dir)
         e["CZ_TUNNEL_VAR_LIB_DIR"] = str(self.var_lib_dir)
@@ -252,13 +264,18 @@ class CzTunnelTests(unittest.TestCase):
         stdin_text: str | None = None,
     ) -> subprocess.CompletedProcess[str]:
         return subprocess.run(
-            ["python3", str(CZ_TUNNEL_BIN), *args],
+            [*CZ_TUNNEL_CMD, *args],
             env=self.env(extra_env),
             input=stdin_text,
             capture_output=True,
             text=True,
             check=False,
         )
+
+    def import_wg(self, name: str, *, env: dict[str, str] | None = None, **conf: Any) -> None:
+        r = self.run_cli("import", "--from", "stdin", "--name", name, "--storage", "ephemeral",
+                         stdin_text=self._sample_wg_conf(**conf), extra_env=env)
+        self.assertEqual(r.returncode, 0, r.stderr)
 
     def replace_state(self, state: dict) -> None:
         """Swap state.json in one step: a watcher that reads it half-written takes the tunnel for off and exits."""
@@ -268,28 +285,31 @@ class CzTunnelTests(unittest.TestCase):
 
     # ── Master Matrix, Switches, Ephemeral Isolation, Extra Engines ──────────
 
-    def test_master_scene_matrix_and_badges(self) -> None:
-        expected_badges = {
-            "sidekick": "HPRX",
-            "shield": "WG",
-            "travel-router": "GW",
-            "dropbox": "DROP",
-            "surgical": "PX",
-            "iot-tap": "TAP",
-        }
-        for scene, expected_badge in expected_badges.items():
-            sw = CZ_MOD.validate_switches(scene, CZ_MOD.SCENE_PRESETS[scene])
-            badge, tone = CZ_MOD.compute_badge(scene, sw, status="up")
-            self.assertEqual(badge, expected_badge, scene)
-            self.assertEqual(tone, "ok", scene)
+    def test_every_scene_and_status_has_its_badge(self) -> None:
+        (self.sys_net / "lan0").mkdir()
+        self.import_wg("wg")
+        sing_box = {"CZ_TUNNEL_BIN_SING_BOX": "/bin/true"}
 
-        # Shield with non-wg engine displays TUN
-        shield_tun = dict(CZ_MOD.SCENE_PRESETS["shield"], engine="sing-box")
-        self.assertEqual(CZ_MOD.compute_badge("shield", shield_tun, "up"), ("TUN", "ok"))
-        # Portal-grace and wait-lan and killswitch-hold badges
-        self.assertEqual(CZ_MOD.compute_badge("shield", shield_tun, "portal-grace"), ("PORTAL", "warn"))
-        self.assertEqual(CZ_MOD.compute_badge("travel-router", CZ_MOD.SCENE_PRESETS["travel-router"], "wait-lan"), ("WAIT-LAN", "warn"))
-        self.assertEqual(CZ_MOD.compute_badge("shield", shield_tun, "killswitch-hold"), ("KILL", "crit"))
+        def badge(*args: str) -> tuple[str, str, str]:
+            r = self.run_cli(*args, extra_env=sing_box)
+            self.assertEqual(r.returncode, 0, r.stderr)
+            state = json.loads((self.run_dir / "state.json").read_text(encoding="utf-8"))
+            self.assertEqual(self.run_cli("status", "--badge").stdout, f"{state['badge']}\n" if state["badge"] else "")
+            return state["status"], state["badge"], state["badge_tone"]
+
+        up = ("up", "--storage", "ephemeral", "--scene")
+        self.assertEqual(badge(*up, "sidekick", "--upstream", "http://10.55.0.2:7890"), ("up", "HPRX", "ok"))
+        self.assertEqual(badge(*up, "travel-router", "--profile", "wg"), ("up", "GW", "ok"))
+        self.assertEqual(badge(*up, "dropbox", "--profile", "wg"), ("up", "DROP", "ok"))
+        self.assertEqual(badge(*up, "surgical", "--upstream", "socks5://192.0.2.1:1080"), ("up", "PX", "ok"))
+        self.assertEqual(badge(*up, "iot-tap", "--upstream", "socks5://192.0.2.1:1080"), ("up", "TAP", "ok"))
+        self.assertEqual(badge(*up, "shield", "--upstream", "trojan://pw@192.0.2.1:443"), ("up", "TUN", "ok"))
+        self.assertEqual(badge(*up, "shield", "--profile", "wg"), ("up", "WG", "ok"))
+        self.assertEqual(badge("portal-grace", "--seconds", "60"), ("portal-grace", "PORTAL", "warn"))
+        self.assertEqual(badge("down", "--keep-killswitch"), ("killswitch-hold", "KILL", "crit"))
+        shutil.rmtree(self.sys_net / "lan0")
+        self.assertEqual(badge(*up, "dropbox", "--profile", "wg"), ("wait-lan", "WAIT-LAN", "warn"))
+        self.assertEqual(badge("down"), ("off", "", "off"))
 
     def test_inactive_status_zero_side_effects(self) -> None:
         r_badge = self.run_cli("status", "--badge")
@@ -546,17 +566,26 @@ class CzTunnelTests(unittest.TestCase):
     def test_usb_flip_pause_wait_and_resume_state_machine(self) -> None:
         # Seed active travel-router state with pause-wait policy
         (self.sys_net / "lan0").mkdir()
-        with patch_env(self.env()):
-            CZ_MOD.write_state(
-                {
-                    "active": True,
-                    "status": "up",
-                    "badge": "GW",
-                    "badge_tone": "ok",
-                    "scene": "travel-router",
-                    "switches": dict(CZ_MOD.SCENE_PRESETS["travel-router"]),
-                }
-            )
+        self.run_dir.mkdir()
+        self.replace_state(
+            {
+                "active": True,
+                "status": "up",
+                "badge": "GW",
+                "badge_tone": "ok",
+                "scene": "travel-router",
+                "switches": {
+                    "scope": "gateway-share",
+                    "engine": "wg",
+                    "dns": "tunnel-strict",
+                    "killswitch": "strict",
+                    "lan_bypass": "off",
+                    "stealth_couple": "on",
+                    "storage": "persistent",
+                    "on_usb_flip": "pause-wait",
+                },
+            }
+        )
 
         # Host -> Slave: lan0 removed, usb0 appears
         shutil.rmtree(self.sys_net / "lan0")
@@ -1013,7 +1042,7 @@ class CzTunnelTests(unittest.TestCase):
             free_port = probe_sock.getsockname()[1]
 
         ca_proc = subprocess.Popen(
-            ["python3", str(CZ_TUNNEL_BIN), "_serve-ca-http"],
+            [*CZ_TUNNEL_CMD, "_serve-ca-http"],
             env=self.env({"CZ_TUNNEL_CA_BIND": "127.0.0.1", "CZ_TUNNEL_CA_PORT": str(free_port)}),
             stdout=subprocess.DEVNULL,
             stderr=subprocess.DEVNULL,
@@ -1379,7 +1408,7 @@ class CzTunnelTests(unittest.TestCase):
         self.assertEqual(st["switches"]["dns"], "tunnel-strict")
 
         nft_txt = (self.run_dir / "nftables.conf").read_text(encoding="utf-8")
-        out_rules = CZ_MOD.extract_nft_chain_rules(nft_txt, "output_guard")
+        out_rules = chain_rules(nft_txt, "output_guard")
         self.assertTrue(any('oifname { "lo", "usb0" } accept' in r for r in out_rules), out_rules)
         self.assertTrue(any("ip daddr 10.55.0.0/24 accept" in r for r in out_rules), out_rules)
         self.assertTrue(any("dport { 53, 853 } drop" in r for r in out_rules), out_rules)
@@ -1387,7 +1416,7 @@ class CzTunnelTests(unittest.TestCase):
             any('oifname { "wlan*", "wlx*", "lan*", "eth*", "en*", "ppp*", "wwan*" } drop' in r for r in out_rules),
             out_rules,
         )
-        fwd_rules = CZ_MOD.extract_nft_chain_rules(nft_txt, "forward_guard")
+        fwd_rules = chain_rules(nft_txt, "forward_guard")
         self.assertTrue(any("drop" in r for r in fwd_rules), fwd_rules)
         self.run_cli("down")
 
@@ -1529,7 +1558,7 @@ class CzTunnelTests(unittest.TestCase):
 
         cz_tunnel_wrap = fake_bin / "cz-tunnel-wrap"
         cz_tunnel_wrap.write_text(
-            f'#!/bin/sh\nexec python3 "{CZ_TUNNEL_BIN}" "$@"\n',
+            f'#!/bin/sh\nexec {shlex.join(CZ_TUNNEL_CMD)} "$@"\n',
             encoding="utf-8",
         )
         cz_tunnel_wrap.chmod(0o755)
@@ -1596,7 +1625,7 @@ class CzTunnelTests(unittest.TestCase):
 
         # 3. Valid tunneled uplink succeeds end-to-end
         subprocess.run(
-            ["python3", str(CZ_TUNNEL_BIN), "import", "--from", "stdin", "--name", "ok-wg", "--storage", "ephemeral"],
+            [*CZ_TUNNEL_CMD, "import", "--from", "stdin", "--name", "ok-wg", "--storage", "ephemeral"],
             env=share_env,
             input=self._sample_wg_conf(),
             text=True,
@@ -1614,7 +1643,7 @@ class CzTunnelTests(unittest.TestCase):
         self.assertTrue(con_up_file.exists())
         self.assertEqual(
             subprocess.run(
-                ["python3", str(CZ_TUNNEL_BIN), "status", "--badge"],
+                [*CZ_TUNNEL_CMD, "status", "--badge"],
                 env=share_env,
                 capture_output=True,
                 text=True,
@@ -1627,7 +1656,7 @@ class CzTunnelTests(unittest.TestCase):
         # 4. Reverse path: cz-tunnel up --scene travel-router fails and rolls back when cz-share fails (Wi-Fi off)
         wifi_radio_file.write_text("disabled\n", encoding="utf-8")
         r_rev_fail = subprocess.run(
-            ["python3", str(CZ_TUNNEL_BIN), "up", "--scene", "travel-router", "--profile", "ok-wg"],
+            [*CZ_TUNNEL_CMD, "up", "--scene", "travel-router", "--profile", "ok-wg"],
             env=share_env,
             capture_output=True,
             text=True,
@@ -1636,7 +1665,7 @@ class CzTunnelTests(unittest.TestCase):
         self.assertNotEqual(r_rev_fail.returncode, 0)
         rev_st = json.loads(
             subprocess.run(
-                ["python3", str(CZ_TUNNEL_BIN), "status", "--json"],
+                [*CZ_TUNNEL_CMD, "status", "--json"],
                 env=share_env,
                 capture_output=True,
                 text=True,
@@ -1776,12 +1805,13 @@ class CzTunnelTests(unittest.TestCase):
 
     def test_forward_guard_drops_precede_conntrack_established_accept(self) -> None:
         # 1. travel-router strict forward_guard
-        gw_nft = CZ_MOD.render_nftables_ruleset(
-            switches=CZ_MOD.SCENE_PRESETS["travel-router"],
-            status="up",
-            share_info={"mode": "hotspot", "iface": "wlan0", "addr": "10.42.0.1/24", "subnet": "10.42.0.0/24"},
-        )
-        gw_fwd = CZ_MOD.extract_nft_chain_rules(gw_nft, "forward_guard")
+        self.import_wg("wg")
+        share_state = self.base / "share-state"
+        share_state.write_text("MODE=hotspot\nIFACE=wlan0\nADDR=10.42.0.1/24\n", encoding="utf-8")
+        r = self.run_cli("up", "--scene", "travel-router", "--profile", "wg", "--storage", "ephemeral",
+                         extra_env={"CZ_SHARE_STATE_FILE": str(share_state)})
+        self.assertEqual(r.returncode, 0, r.stderr)
+        gw_fwd = chain_rules((self.run_dir / "nftables.conf").read_text(encoding="utf-8"), "forward_guard")
         drop_idx = next(i for i, r in enumerate(gw_fwd) if 'oifname { "wlan*"' in r and "drop" in r)
         ct_indices = [i for i, r in enumerate(gw_fwd) if "ct state established,related accept" in r]
         self.assertTrue(ct_indices)
@@ -1790,11 +1820,10 @@ class CzTunnelTests(unittest.TestCase):
             self.assertIn('iifname { "wg0", "tun0", "tailscale0" }', gw_fwd[cti])
 
         # 2. iot-tap strict RFC1918 quarantine forward_guard
-        tap_nft = CZ_MOD.render_nftables_ruleset(
-            switches=CZ_MOD.SCENE_PRESETS["iot-tap"],
-            status="up",
-        )
-        tap_fwd = CZ_MOD.extract_nft_chain_rules(tap_nft, "forward_guard")
+        (self.sys_net / "lan0").mkdir()
+        r = self.run_cli("up", "--scene", "iot-tap", "--upstream", "socks5://192.0.2.1:1080")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        tap_fwd = chain_rules((self.run_dir / "nftables.conf").read_text(encoding="utf-8"), "forward_guard")
         rfc_drop_idx = next(i for i, r in enumerate(tap_fwd) if "192.168.0.0/16" in r and "drop" in r)
         tap_ct = [i for i, r in enumerate(tap_fwd) if "ct state established,related accept" in r]
         self.assertTrue(tap_ct)
@@ -1943,10 +1972,10 @@ class CzTunnelTests(unittest.TestCase):
         import hashlib
 
         cz_pkg_txt = (REPO_ROOT / "scripts" / "cz-pkg").read_text(encoding="utf-8")
-        m_py = CZ_MOD.re.search(
+        m_py = re.search(
             r'python3 - "\$arch" "\$tmp_dir/sing-box\.deb" "\$\{CZ_PKG_SINGBOX_API_URL:-\}" <<\'PY\'\n(.*?)\nPY',
             cz_pkg_txt,
-            CZ_MOD.re.S,
+            re.S,
         )
         self.assertIsNotNone(m_py, "Could not extract sing-box SHA256 verifier from scripts/cz-pkg")
         verifier_code = m_py.group(1)
@@ -2079,7 +2108,7 @@ class CzTunnelTests(unittest.TestCase):
 
         cz_tunnel_wrap = fake_bin / "cz-tunnel-wrap"
         cz_tunnel_wrap.write_text(
-            f'#!/bin/sh\nexec python3 "{CZ_TUNNEL_BIN}" "$@"\n',
+            f'#!/bin/sh\nexec {shlex.join(CZ_TUNNEL_CMD)} "$@"\n',
             encoding="utf-8",
         )
         cz_tunnel_wrap.chmod(0o755)
@@ -2105,7 +2134,7 @@ class CzTunnelTests(unittest.TestCase):
 
         def run_tunnel_bounded(*args: str, stdin_text: str | None = None) -> subprocess.CompletedProcess[str]:
             return subprocess.run(
-                ["python3", str(CZ_TUNNEL_BIN), *args],
+                [*CZ_TUNNEL_CMD, *args],
                 env=share_env,
                 input=stdin_text,
                 capture_output=True,
@@ -3156,7 +3185,7 @@ class CzTunnelTests(unittest.TestCase):
             self.assertEqual(r_up.returncode, 0, r_up.stderr)
             nft_txt = (self.run_dir / "nftables.conf").read_text(encoding="utf-8")
 
-            mangle_rules = CZ_MOD.extract_nft_chain_rules(nft_txt, "prerouting_mangle")
+            mangle_rules = chain_rules(nft_txt, "prerouting_mangle")
             idx_dhcp = next(i for i, r in enumerate(mangle_rules) if "udp dport 67 accept" in r)
             idx_ca = next(i for i, r in enumerate(mangle_rules) if "tcp dport 8088 accept" in r)
             idx_dns = next(i for i, r in enumerate(mangle_rules) if "th dport 53" in r and "accept" in r)
@@ -3171,11 +3200,11 @@ class CzTunnelTests(unittest.TestCase):
             if eng == "hev":
                 self.assertIn("meta mark set 0x66 accept", mangle_rules[idx_dns])
 
-            in_rules = CZ_MOD.extract_nft_chain_rules(nft_txt, "input_guard")
+            in_rules = chain_rules(nft_txt, "input_guard")
             self.assertTrue(
                 any('iifname "lan0" udp dport { 443, 853 } reject with icmpx type port-unreachable' in r for r in in_rules)
             )
-            fwd_rules = CZ_MOD.extract_nft_chain_rules(nft_txt, "forward_guard")
+            fwd_rules = chain_rules(nft_txt, "forward_guard")
             idx_quic = next(
                 i
                 for i, r in enumerate(fwd_rules)
@@ -3191,14 +3220,14 @@ class CzTunnelTests(unittest.TestCase):
                 self.assertLess(idx_quic, idx_tun66)
                 self.assertLess(idx_fwd_rfc, idx_tun66)
                 # Ensure virtual mapdns 198.18.0.2 is NOT inside the dropped RFC1918/link-local blocks
-                mapdns_ip = ipaddress.ip_address(CZ_MOD.HEV_MAPDNS_IPV4)
+                mapdns_ip = ipaddress.ip_address("198.18.0.2")
                 for cidr in ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "169.254.0.0/16"):
                     self.assertNotIn(mapdns_ip, ipaddress.ip_network(cidr))
             else:
                 rs_txt = (self.run_dir / "workers" / "redsocks-iot-tap.conf").read_text(encoding="utf-8")
                 self.assertIn("type = http-connect;", rs_txt)
                 self.assertNotIn("http-relay", rs_txt)
-                dstnat_rules = CZ_MOD.extract_nft_chain_rules(nft_txt, "prerouting_dstnat")
+                dstnat_rules = chain_rules(nft_txt, "prerouting_dstnat")
                 self.assertTrue(any("th dport 53 dnat ip to 10.66.0.1:53" in r for r in dstnat_rules))
 
             self.assertEqual(self.run_cli("down").returncode, 0)
@@ -3400,7 +3429,7 @@ _cz_tunnel_precmd
             self.assertEqual(st["switches"]["dns"], "tunnel-strict", f"{context}: dns mode not strict: {st}")
 
             nft_txt = (self.run_dir / "nftables.conf").read_text(encoding="utf-8")
-            out_rules = CZ_MOD.extract_nft_chain_rules(nft_txt, "output_guard")
+            out_rules = chain_rules(nft_txt, "output_guard")
             self.assertTrue(any('oifname { "lo", "usb0" } accept' in r for r in out_rules), f"{context}: {out_rules}")
             self.assertTrue(any("ip daddr 10.55.0.0/24 accept" in r for r in out_rules), f"{context}: {out_rules}")
             self.assertTrue(any("dport { 53, 853 } drop" in r for r in out_rules), f"{context}: {out_rules}")
@@ -3456,7 +3485,7 @@ _cz_tunnel_precmd
         self.assertEqual(st_kill["badge"], "KILL")
         self.assertIsNone(st_kill["portal_grace_until"])
         nft_kill = (self.run_dir / "nftables.conf").read_text(encoding="utf-8")
-        out_kill = CZ_MOD.extract_nft_chain_rules(nft_kill, "output_guard")
+        out_kill = chain_rules(nft_kill, "output_guard")
         self.assertTrue(any('oifname { "lo", "usb0" } accept' in r for r in out_kill))
         self.assertTrue(any("dport { 53, 853 } drop" in r for r in out_kill))
         self.assertTrue(any('oifname { "wlan*", "wlx*", "lan*", "eth*", "en*", "ppp*", "wwan*" } drop' in r for r in out_kill))
@@ -3480,27 +3509,19 @@ _cz_tunnel_precmd
         assert_strict_up_intact("expire-under-enospc")
         self.run_cli("down", extra_env=base_env)
 
-        # Boundary F: Direct stdin `nft -f -` fallback when nftables.conf cannot be created on disk at all
-        env_f = self.env(base_env)
-        with patch_env(env_f):
-            (self.run_dir / "nftables.conf").unlink(missing_ok=True)
-            orig_ew = CZ_MOD.emergency_write
-
-            def fail_nft_conf(path: Path, content: str, mode: int = 0o644) -> None:
-                if path.name == "nftables.conf":
-                    raise OSError(errno.ENOSPC, "No space left on device")
-                return orig_ew(path, content, mode=mode)
-
-            CZ_MOD.emergency_write = fail_nft_conf
-            try:
-                CZ_MOD.apply_nftables(
-                    switches=dict(CZ_MOD.SCENE_PRESETS["shield"]),
-                    status="killswitch-hold",
-                    emergency_stdin=True,
-                )
-                CZ_MOD._verify_killswitch_hold_firewall()
-            finally:
-                CZ_MOD.emergency_write = orig_ew
+        # Boundary F: `nft` reads the rules from its standard input when nftables.conf cannot be made at all
+        self.assertEqual(self.run_cli("up", "--scene", "shield", "--profile", "enospc-wg", extra_env=base_env).returncode, 0)
+        (self.run_dir / "nftables.conf").unlink()
+        (self.run_dir / "nftables.conf").mkdir()
+        held = self.run_cli("down", "--keep-killswitch", extra_env={**base_env, "CZ_TUNNEL_FAKE_ENOSPC_AFTER": "0"})
+        self.assertEqual(held.returncode, 0, held.stderr)
+        self.assertEqual(self._read_net_ops()[-1], ["/usr/sbin/nft", "-f", "-"])
+        loaded = json.loads(net_state_file.read_text(encoding="utf-8"))
+        self.assertTrue(loaded["nft_stdin_only"])
+        rules = chain_rules(loaded["nft_table"], "output_guard")
+        self.assertIn("meta l4proto { tcp, udp } th dport { 53, 853 } drop", rules)
+        self.assertIn('oifname { "wlan*", "wlx*", "lan*", "eth*", "en*", "ppp*", "wwan*" } drop', rules)
+        self.assertEqual(self.run_cli("status", "--badge", extra_env=base_env).stdout.strip(), "KILL")
 
     def test_tunnel_event_hooks_and_low_battery_edge_triggers(self) -> None:
         hooks_dir = self.base / "hooks.d"
@@ -3534,25 +3555,16 @@ _cz_tunnel_precmd
                 "CZ_TUNNEL_SYS_POWER": str(power_dir),
             }
         )
-        with patch_env(hook_env):
-            self.assertTrue(CZ_MOD.is_battery_low())
-            res = CZ_MOD.run_tunnel_hooks("up", scene="shield", iface="wg0")
-            self.assertEqual(res, [("10-record", 0)])
-            self.assertTrue(CZ_MOD._set_hook_marker("cz-tunnel-low-batt", True))
-            self.assertFalse(CZ_MOD._set_hook_marker("cz-tunnel-low-batt", True))
-            self.assertTrue((marker_dir / "cz-tunnel-low-batt").is_file())
-            CZ_MOD._set_hook_marker("cz-tunnel-low-batt", False)
-            self.assertFalse((marker_dir / "cz-tunnel-low-batt").exists())
-            self.assertTrue(CZ_MOD._set_hook_marker("cz-tunnel-low-batt", True))
-
-        self.assertEqual(log_file.read_text(encoding="utf-8").splitlines(), ["up|shield|wg0"])
+        self.import_wg("wg", env=hook_env)
+        up = self.run_cli("up", "--scene", "shield", "--profile", "wg", "--storage", "ephemeral", extra_env=hook_env)
+        self.assertEqual(up.returncode, 0, up.stderr)
+        self.assertEqual(self.run_cli("down", extra_env=hook_env).returncode, 0)
+        self.assertEqual(log_file.read_text(encoding="utf-8").splitlines(), ["up|shield|wg0", "down|shield|wg0"])
 
         # `czctl` calls `_reconcile` when the battery gets low, and again when it recovers.
         log_file.unlink()
-        state = {"active": True, "status": "up", "scene": "dropbox", "tun_iface": "wg0", "switches": {}}
-        self.run_dir.mkdir(parents=True, exist_ok=True)
-        (self.run_dir / "state.json").write_text(json.dumps(state), encoding="utf-8")
-        (marker_dir / "cz-tunnel-low-batt").unlink()
+        marker = marker_dir / "cz-tunnel-low-batt"
+        self.replace_state({"active": True, "status": "up", "scene": "dropbox", "tun_iface": "wg0", "switches": {}})
 
         def low_batt_events() -> list[str]:
             res = self.run_cli("_reconcile", extra_env=hook_env)
@@ -3561,9 +3573,11 @@ _cz_tunnel_precmd
             return [ln for ln in lines if ln.startswith("low_batt")]
 
         self.assertEqual(low_batt_events(), ["low_batt|dropbox|wg0"])
+        self.assertTrue(marker.is_file())
         self.assertEqual(len(low_batt_events()), 1, "once for each low battery")
         (bat0 / "status").write_text("Charging\n", encoding="utf-8")
         self.assertEqual(len(low_batt_events()), 1)
+        self.assertFalse(marker.exists())
         (bat0 / "status").write_text("Discharging\n", encoding="utf-8")
         self.assertEqual(len(low_batt_events()), 2)
 
@@ -3833,21 +3847,6 @@ class VendorDropInAndStealthHotplugConfigTests(unittest.TestCase):
             )
             self.assertEqual(stat.S_IMODE(hdmi_conf.stat().st_mode), 0o644)
         self.assertEqual([p.name for p in hdmi_conf.parent.iterdir() if "hdmi" in p.name], ["cz-hdmi-desktop"])
-
-
-class patch_env:
-    def __init__(self, new_env: dict[str, str]) -> None:
-        self._new = new_env
-        self._old: dict[str, str] = {}
-
-    def __enter__(self) -> None:
-        self._old = dict(os.environ)
-        os.environ.clear()
-        os.environ.update(self._new)
-
-    def __exit__(self, exc_type, exc, tb) -> None:
-        os.environ.clear()
-        os.environ.update(self._old)
 
 
 if __name__ == "__main__":

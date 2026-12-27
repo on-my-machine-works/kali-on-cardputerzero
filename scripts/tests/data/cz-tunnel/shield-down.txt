@@ -1,0 +1,79 @@
+% {"files": {"resolv.conf": "nameserver 192.168.1.1\n"}, "env": {"CZ_TUNNEL_RESOLV_CONF": "@BASE@/resolv.conf"}}
+$ ["import", "--from", "stdin", "--name", "wg"]
+< [Interface]
+< PrivateKey = AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=
+< Address = 10.77.0.2/32
+< DNS = 1.1.1.1, 9.9.9.9
+< MTU = 1380
+< PostUp = touch /tmp/never # a hook
+< Table = off
+< 
+< [Peer]
+< PublicKey = BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB=
+< Endpoint = 203.0.113.55:51820
+< AllowedIPs = 0.0.0.0/0
+Imported profile 'wg' (ephemeral, engine=wg, upstream=wg://203.0.113.55:51820) -> @BASE@/run/profiles/wg.json
+$ ["up", "--scene", "shield", "--profile", "wg"]
+[WG] shield UP: shield active on wg0 -> wg://203.0.113.55:51820
+$ ["down"]
+cz-tunnel: OFF
+=== commands
+/usr/sbin/ip link del dev wg0
+/usr/sbin/ip -4 rule del priority 155
+/usr/sbin/ip -4 rule del priority 152
+/usr/sbin/ip -4 rule del priority 150
+/usr/sbin/ip -6 rule del priority 155
+/usr/sbin/ip -6 rule del priority 152
+/usr/sbin/ip -6 rule del priority 151
+/usr/sbin/ip -6 rule del priority 150
+/usr/sbin/ip -4 route del default dev wg0 table 155
+/usr/sbin/nft delete table inet cz_tunnel
+=== resolv.conf 0664
+nameserver 192.168.1.1
+=== run/state.json 0644
+{
+  "schema": 1,
+  "active": false,
+  "status": "off",
+  "badge": "",
+  "badge_tone": "off",
+  "scene": null,
+  "profile": null,
+  "upstream": "",
+  "switches": {},
+  "interface": "",
+  "tun_iface": "",
+  "local_port": null,
+  "worker_unit": null,
+  "aux_units": [],
+  "tunnel_dns": [],
+  "upstream_allow": null,
+  "bypass_uid": null,
+  "pinned_routes": [],
+  "has_ipv6_tun": false,
+  "lan0_unmanaged": false,
+  "portal_grace_until": null,
+  "portal_grace_prev_dns": null,
+  "failure_reason": null,
+  "owned": {
+    "ifaces": [],
+    "rule_prios_v4": [],
+    "rule_prios_v6": [],
+    "route_tables_v4": [],
+    "route_tables_v6": [],
+    "pinned_routes": [],
+    "added_routes": [],
+    "saved_routes": [],
+    "prev_ip_forward": null,
+    "dns_modified": false,
+    "nft_table": false,
+    "sidekick_shims": false,
+    "surgical_shims": false,
+    "lan0_unmanaged": false,
+    "auto_started_share": false,
+    "prev_share_uplink": null
+  },
+  "since": null,
+  "updated_at": 1700000000,
+  "detail": "Stopped (manual-down)"
+}
