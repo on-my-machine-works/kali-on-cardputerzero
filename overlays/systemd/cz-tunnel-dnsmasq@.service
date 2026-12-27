@@ -6,7 +6,8 @@ ConditionPathExists=/run/cz-tunnel/workers/dnsmasq-%i.conf
 
 [Service]
 Type=simple
-ExecStart=/usr/sbin/dnsmasq --keep-in-foreground --conf-file=/run/cz-tunnel/workers/dnsmasq-%i.conf
+# The file system is read-only, and systemd does not need a PID file.
+ExecStart=/usr/sbin/dnsmasq --keep-in-foreground --pid-file= --conf-file=/run/cz-tunnel/workers/dnsmasq-%i.conf
 Restart=on-failure
 RestartSec=2s
 MemoryMax=16M
