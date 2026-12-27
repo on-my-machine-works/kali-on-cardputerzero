@@ -87,25 +87,15 @@ pub fn czctl_runtime_dir() -> PathBuf {
     dir
 }
 
-/// Read a user preference from `<base>/{czctl,flipctl}/<name>`, preferring the newest edit.
+/// Read a user preference from `<base>/czctl/<name>`. Releases up to v0.14.0 also saved in
+/// `flipctl`, which is only read, for a setting that has not been saved since.
 pub fn read_pref_in(base: &Path, name: &str) -> Option<String> {
-    let cz_path = base.join("czctl").join(name);
-    let fl_path = base.join("flipctl").join(name);
-    let cz_mtime = std::fs::metadata(&cz_path).and_then(|m| m.modified()).ok();
-    let fl_mtime = std::fs::metadata(&fl_path).and_then(|m| m.modified()).ok();
-    let order = match (cz_mtime, fl_mtime) {
-        (Some(c), Some(f)) if f > c => [fl_path, cz_path],
-        _ => [cz_path, fl_path],
-    };
-    for p in order {
-        if let Ok(text) = std::fs::read_to_string(p) {
-            return Some(text);
-        }
-    }
-    None
+    ["czctl", "flipctl"]
+        .iter()
+        .find_map(|dir| std::fs::read_to_string(base.join(dir).join(name)).ok())
 }
 
-/// Read a user preference from `$XDG_CONFIG_HOME/{czctl,flipctl}/<name>`, preferring the newest edit.
+/// Read a user preference as [`read_pref_in`] does, from `$XDG_CONFIG_HOME`.
 pub fn read_pref(name: &str) -> Option<String> {
     read_pref_in(&config_dir(), name)
 }
@@ -134,15 +124,13 @@ pub(crate) fn atomic_write_file(path: &Path, content: &[u8], mode: u32) -> std::
     Ok(())
 }
 
-/// Save a user preference atomically (`rename(2)`) inside `base/{czctl,flipctl}/<name>`.
+/// Save a user preference atomically (`rename(2)`) as `<base>/czctl/<name>`.
 pub fn write_pref_in(base: &Path, name: &str, content: &str) -> std::io::Result<()> {
     let mode = if name == "remote_pin" { 0o600 } else { 0o644 };
-    let res = atomic_write_file(&base.join("czctl").join(name), content.as_bytes(), mode);
-    let _ = atomic_write_file(&base.join("flipctl").join(name), content.as_bytes(), mode);
-    res
+    atomic_write_file(&base.join("czctl").join(name), content.as_bytes(), mode)
 }
 
-/// Save a user preference atomically (`rename(2)`) to `$XDG_CONFIG_HOME/czctl/<name>` and `flipctl/<name>`.
+/// Save a user preference atomically (`rename(2)`) as `$XDG_CONFIG_HOME/czctl/<name>`.
 pub fn write_pref(name: &str, content: &str) -> std::io::Result<()> {
     write_pref_in(&config_dir(), name, content)
 }
@@ -174,9 +162,11 @@ pub struct ConfigWatch {
 
 impl ConfigWatch {
     pub fn new() -> Self {
-        let base = config_dir();
+        Self::in_base(&config_dir())
+    }
+
+    fn in_base(base: &Path) -> Self {
         let _ = std::fs::create_dir_all(base.join("czctl"));
-        let _ = std::fs::create_dir_all(base.join("flipctl"));
         let _ = std::fs::create_dir_all(base.join("cardputerzero"));
         let rt = runtime_dir();
         let tun_dir = std::env::var_os("CZ_TUNNEL_RUN_DIR")
@@ -185,7 +175,6 @@ impl ConfigWatch {
             .unwrap_or_else(|| PathBuf::from("/run/cz-tunnel"));
         let mut dirs = vec![
             base.join("czctl"),
-            base.join("flipctl"),
             base.join("cardputerzero"),
             rt,
             PathBuf::from("/etc/default"),
@@ -303,6 +292,56 @@ mod tests {
         std::fs::write(td.join("web_kvm_mode"), "usb\n").unwrap();
         assert!(watch.poll_changed());
         assert!(!watch.poll_changed());
+        let _ = std::fs::remove_dir_all(&td);
+    }
+
+    fn empty_dir(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("cz-pref-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    #[test]
+    fn a_clean_home_gets_only_the_czctl_folder() {
+        let td = empty_dir("clean");
+        let mut watch = ConfigWatch::in_base(&td);
+        watch.poll_changed();
+        write_pref_in(&td, "theme", "og-flipper\n").unwrap();
+        assert!(watch.poll_changed());
+        assert_eq!(std::fs::read_to_string(td.join("czctl/theme")).unwrap(), "og-flipper\n");
+        assert!(!td.join("flipctl").exists());
+        let _ = std::fs::remove_dir_all(&td);
+    }
+
+    #[test]
+    fn an_old_setting_is_read_and_never_changed() {
+        let td = empty_dir("old");
+        let old = td.join("flipctl/theme");
+        std::fs::create_dir(td.join("flipctl")).unwrap();
+        std::fs::write(&old, "og-flipper\n").unwrap();
+        let before = std::fs::metadata(&old).unwrap().modified().unwrap();
+        assert_eq!(read_pref_in(&td, "theme").as_deref(), Some("og-flipper\n"));
+        assert!(!td.join("czctl").exists(), "reading saves nothing");
+
+        write_pref_in(&td, "theme", "kali-dark\n").unwrap();
+        assert_eq!(read_pref_in(&td, "theme").as_deref(), Some("kali-dark\n"));
+        assert_eq!(std::fs::read_to_string(&old).unwrap(), "og-flipper\n");
+        assert_eq!(std::fs::metadata(&old).unwrap().modified().unwrap(), before);
+        assert_eq!(std::fs::read_dir(td.join("flipctl")).unwrap().count(), 1);
+        let _ = std::fs::remove_dir_all(&td);
+    }
+
+    #[test]
+    fn the_czctl_setting_wins_over_a_newer_old_one() {
+        let td = empty_dir("both");
+        write_pref_in(&td, "theme", "kali-dark\n").unwrap();
+        std::fs::create_dir(td.join("flipctl")).unwrap();
+        let old = std::fs::File::create(td.join("flipctl/theme")).unwrap();
+        std::fs::write(td.join("flipctl/theme"), "og-flipper\n").unwrap();
+        let later = std::time::SystemTime::now() + std::time::Duration::from_secs(60);
+        old.set_modified(later).unwrap();
+        assert_eq!(read_pref_in(&td, "theme").as_deref(), Some("kali-dark\n"));
         let _ = std::fs::remove_dir_all(&td);
     }
 

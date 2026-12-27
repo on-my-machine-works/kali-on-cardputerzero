@@ -1,26 +1,28 @@
 //! What a person sets in flipctl and expects back after a reboot.
 //!
-//! One file, `~/.config/flipctl/settings.conf`, a `key = value` line per setting. Read
+//! One file, `~/.config/czctl/settings.conf`, a `key = value` line per setting. Read
 //! once and kept in memory: menus ask on every redraw.
 
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::OnceLock;
 
-const DEBUG_MODE: &str = "debug_mode";
+use crate::xdg::read_pref_in;
 
-fn path() -> Option<PathBuf> {
-    let base = std::env::var_os("XDG_CONFIG_HOME")
+const DEBUG_MODE: &str = "debug_mode";
+const FILE: &str = "settings.conf";
+
+fn base() -> Option<PathBuf> {
+    std::env::var_os("XDG_CONFIG_HOME")
         .filter(|v| !v.is_empty())
         .map(PathBuf::from)
-        .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".config")))?;
-    Some(base.join("flipctl").join("settings.conf"))
+        .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".config")))
 }
 
 fn debug_flag() -> &'static AtomicBool {
     static FLAG: OnceLock<AtomicBool> = OnceLock::new();
     FLAG.get_or_init(|| {
-        let text = path().and_then(|p| std::fs::read_to_string(p).ok()).unwrap_or_default();
+        let text = base().and_then(|b| read_pref_in(&b, FILE)).unwrap_or_default();
         AtomicBool::new(parse_bool(&text, DEBUG_MODE).unwrap_or(false))
     })
 }
@@ -39,20 +41,24 @@ pub fn set_debug_mode(on: bool) {
 
 /// The saved value for `key`, if any.
 pub fn get(key: &str) -> Option<String> {
-    let text = std::fs::read_to_string(path()?).ok()?;
+    let text = read_pref_in(&base()?, FILE)?;
     value(&text, key).map(str::to_string)
 }
 
 /// Save `val` for `key`. A failed save says so on stderr.
 pub fn set(key: &str, val: &str) {
-    let Some(path) = path() else {
+    let Some(base) = base() else {
         eprintln!("settings       no HOME, {key} not saved");
         return;
     };
-    let old = std::fs::read_to_string(&path).unwrap_or_default();
-    if let Err(e) = write(&path, &with_value(&old, key, val)) {
-        eprintln!("settings       {}: {e}", path.display());
+    if let Err(e) = set_in(&base, key, val) {
+        eprintln!("settings       {key} not saved: {e}");
     }
+}
+
+fn set_in(base: &std::path::Path, key: &str, val: &str) -> std::io::Result<()> {
+    let old = read_pref_in(base, FILE).unwrap_or_default();
+    write(&base.join("czctl").join(FILE), &with_value(&old, key, val))
 }
 
 /// Written beside the target and renamed over it, so a power cut leaves the old
@@ -131,10 +137,23 @@ mod tests {
     #[test]
     fn a_saved_value_reads_back() {
         let dir = std::env::temp_dir().join(format!("flipctl-settings-{}", std::process::id()));
-        let path = dir.join("flipctl").join("settings.conf");
-        write(&path, &with_value("", DEBUG_MODE, "true")).unwrap();
-        let text = std::fs::read_to_string(&path).unwrap();
+        set_in(&dir, DEBUG_MODE, "true").unwrap();
+        let text = read_pref_in(&dir, FILE).unwrap();
         assert_eq!(parse_bool(&text, DEBUG_MODE), Some(true));
+        assert!(!dir.join("flipctl").exists());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn the_first_save_takes_over_the_values_of_the_old_file() {
+        let dir = std::env::temp_dir().join(format!("flipctl-settings-old-{}", std::process::id()));
+        let old = dir.join("flipctl").join(FILE);
+        std::fs::create_dir_all(old.parent().unwrap()).unwrap();
+        std::fs::write(&old, "a = 1\ndebug_mode = true\n").unwrap();
+        set_in(&dir, "a", "2").unwrap();
+        let saved = std::fs::read_to_string(dir.join("czctl").join(FILE)).unwrap();
+        assert_eq!(saved, "a = 2\ndebug_mode = true\n");
+        assert_eq!(std::fs::read_to_string(&old).unwrap(), "a = 1\ndebug_mode = true\n");
         std::fs::remove_dir_all(&dir).unwrap();
     }
 }

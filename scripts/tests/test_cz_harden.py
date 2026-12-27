@@ -123,7 +123,7 @@ calls="$3"
 
 
 class LockReset(unittest.TestCase):
-    def test_undo_as_kali_replaces_both_preference_trees_without_following_links(self):
+    def test_undo_as_kali_replaces_the_lock_settings_without_following_links(self):
         helper = Path(__file__).resolve().parents[1] / "cz-harden"
         definitions = helper.read_text().split("[[ $EUID")[0]
         script = definitions.replace("cd /home/kali", "cd \"$test_home\"") + r"""
@@ -146,8 +146,9 @@ reset_lock kali
                 (prefs / "lock_auto").write_text("300\n")
                 (prefs / "lock_tries").write_text("12 1797750000\n")
             subprocess.run(["bash", "-c", script, "test", tmp], check=True)
-            for prefs in dirs:
-                self.assertEqual({f.name: f.read_text().strip() for f in prefs.iterdir()},
-                                 {"lock_unlock": "keys", "lock_boot": "off", "lock_auto": "off",
-                                  "lock_tries": "0 0"})
+            ours, old = ({f.name: f.read_text().strip() for f in prefs.iterdir()} for prefs in dirs)
+            self.assertEqual(ours, {"lock_unlock": "keys", "lock_boot": "off", "lock_auto": "off",
+                                    "lock_tries": "0 0"})
+            self.assertEqual(old, {"lock_unlock": "password", "lock_boot": "on", "lock_auto": "300",
+                                   "lock_tries": "12 1797750000"})
             self.assertEqual(original.read_text(), "password\n")

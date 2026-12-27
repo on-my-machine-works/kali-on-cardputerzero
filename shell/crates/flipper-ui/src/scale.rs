@@ -1,7 +1,7 @@
 //! Hijacking & scaling hosted Wayland apps (such as `256x144` Flipper Catalogue
 //! `.AppImage` bundles) onto CardputerZero's `320x170` RGB565 panel.
 //!
-//! Supports four runtime-selectable modes persisted in `~/.config/flipctl/app_scale`
+//! Supports four runtime-selectable modes persisted in `~/.config/czctl/app_scale`
 //! (`Menu -> Settings -> Display & Sound -> App Scaling`):
 //! - `Reflow` *(default)*: detects monochrome `256x144` Flipper UI frames (`StatusBar`,
 //!   content rows/frames/gauges, and 5-slot `SoftBar`), rearranges all chrome & widgets

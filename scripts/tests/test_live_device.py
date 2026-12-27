@@ -53,7 +53,7 @@ class LiveChecks(unittest.TestCase):
             remote["sh"].assert_called_once_with("/usr/bin/cz-ota status")
             self.assertEqual(remote["FAILURES"], [])
 
-    def test_restores_pref_and_newest_copy_timestamp(self):
+    def test_restores_pref_and_its_timestamp(self):
         saved = load("REMOTE_SUITE")["SavedPref"]
         with tempfile.TemporaryDirectory() as temp:
             path = Path(temp) / "mode"

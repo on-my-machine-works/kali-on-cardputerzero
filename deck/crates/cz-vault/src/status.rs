@@ -34,27 +34,18 @@ fn state_of(open: bool, size: Option<u64>, explicit: bool) -> &'static str {
     }
 }
 
-/// On unless the newest setting says `off`. An earlier release had another folder for it.
+/// On unless the setting says `off`. Earlier releases also had another folder for it.
 fn lock_with_screen(env: &Env) -> bool {
-    let mut newest = None;
-    for folder in ["czctl", "flipctl"] {
+    let read = |folder: &str| {
         let path = env.home().join(".config").join(folder).join("vault_lock");
         let flags = libc::O_RDONLY | libc::O_NONBLOCK | libc::O_NOFOLLOW;
-        let read = || {
-            let file = sys::open(&path, flags, 0).ok()?;
-            let st = sys::fstat(file.as_raw_fd()).ok()?;
-            let mut buf = [0; 16];
-            let n = sys::read(file.as_raw_fd(), &mut buf).ok()?;
-            st.is_file()
-                .then(|| (st.mtime, buf[..n].trim_ascii() != b"off"))
-        };
-        if let Some((time, on)) = read() {
-            if newest.is_none_or(|(before, _)| time > before) {
-                newest = Some((time, on));
-            }
-        }
-    }
-    newest.is_none_or(|(_, on)| on)
+        let file = sys::open(&path, flags, 0).ok()?;
+        let st = sys::fstat(file.as_raw_fd()).ok()?;
+        let mut buf = [0; 16];
+        let n = sys::read(file.as_raw_fd(), &mut buf).ok()?;
+        st.is_file().then(|| buf[..n].trim_ascii() != b"off")
+    };
+    read("czctl").or_else(|| read("flipctl")).unwrap_or(true)
 }
 
 impl Status {
@@ -261,21 +252,20 @@ mod tests {
     }
 
     #[test]
-    fn lock_with_screen_is_on_until_the_newest_setting_is_off() {
+    fn lock_with_screen_is_on_until_the_setting_is_off() {
         let temp = Temp::new("status-pref");
         let env = Env::with(&[("CZ_VAULT_HOME", &temp.path(""))]);
         assert!(lock_with_screen(&env));
-        for (folder, on, time) in [
-            ("flipctl", false, 100),
-            ("czctl", true, 200),
-            ("flipctl", false, 300),
-        ] {
-            let path = temp.dir(&format!(".config/{folder}")).join("vault_lock");
-            fs::write(&path, if on { "on\n" } else { "off\n" }).unwrap();
-            let file = fs::File::options().write(true).open(&path).unwrap();
-            file.set_modified(UNIX_EPOCH + Duration::from_secs(time))
-                .unwrap();
-            assert_eq!(lock_with_screen(&env), on, "{folder} at {time}");
-        }
+        let old = temp.dir(".config/flipctl").join("vault_lock");
+        let ours = temp.dir(".config/czctl").join("vault_lock");
+        fs::write(&old, "off\n").unwrap();
+        assert!(!lock_with_screen(&env), "only the old folder has one");
+        fs::write(&ours, "on\n").unwrap();
+        let file = fs::File::options().write(true).open(&ours).unwrap();
+        file.set_modified(UNIX_EPOCH + Duration::from_secs(100))
+            .unwrap();
+        assert!(lock_with_screen(&env), "ours counts, also when it is older");
+        fs::write(&ours, "off\n").unwrap();
+        assert!(!lock_with_screen(&env));
     }
 }

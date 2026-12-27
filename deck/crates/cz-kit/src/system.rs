@@ -78,7 +78,7 @@ pub fn remote_viewers_in(proc_root: &Path) -> Remote {
     let socks = tcp_sockets(proc_root);
     let est = |p: u16| socks.iter().any(|&(lp, _, st)| lp == p && st == TCP_ESTABLISHED);
     let listen = |p: u16| socks.iter().any(|&(lp, _, st)| lp == p && st == TCP_LISTEN);
-    let kvm_pref = crate::theme::config_pref("web_kvm_mode")
+    let kvm_pref = flipctl_app::xdg::read_pref("web_kvm_mode")
         .map(|v| matches!(v.trim(), "usb" | "lan"))
         .unwrap_or(false);
     Remote {

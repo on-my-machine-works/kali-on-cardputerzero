@@ -6,9 +6,9 @@
 //! and are compiled by `flipper-tokens` into `theme::palette::*` and
 //! `apply_slint_palette!`.
 //!
-//! The chosen theme is persisted to `$XDG_CONFIG_HOME/czctl/theme` (mirrored to
-//! `flipctl/theme`) so both `czctl` and hosted Wayland `flipctl-app`
-//! clients stay in sync live without restarting services.
+//! The chosen theme is persisted to `$XDG_CONFIG_HOME/czctl/theme` so both `czctl`
+//! and hosted Wayland `flipctl-app` clients stay in sync live without restarting
+//! services.
 
 use std::sync::atomic::{AtomicU8, Ordering};
 

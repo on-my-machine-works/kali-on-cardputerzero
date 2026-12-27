@@ -300,9 +300,8 @@ harden() {
     vnc_preset "$user" harden
 }
 
-# Write as the owner, never as root through a user-controlled path. czctl
-# reads the newest of the current and legacy copies. Replace both atomically
-# per file, with unlock last, before making the login password public. This also
+# Write as the owner, never as root through a user-controlled path. Replace each
+# file atomically, with unlock last, before making the login password public. This also
 # ends the wait after wrong passwords, which the panel reads while it counts down.
 reset_lock() {
     [[ "$1" == kali ]] || return 0
@@ -310,15 +309,13 @@ reset_lock() {
     runuser -u kali -g kali -- bash -eu -c '
         umask 077
         cd /home/kali
-        mkdir -p .config/{czctl,flipctl}
+        dir=.config/czctl
+        mkdir -p "$dir"
         for pref in "lock_tries 0 0" "lock_auto off" "lock_boot off" "lock_unlock keys"; do
             key="${pref%% *}"
-            value="${pref#* }"
-            for dir in .config/{flipctl,czctl}; do
-                tmp="$(mktemp "$dir/.$key.XXXXXXXX")"
-                printf "%s\n" "$value" > "$tmp"
-                mv -fT "$tmp" "$dir/$key"
-            done
+            tmp="$(mktemp "$dir/.$key.XXXXXXXX")"
+            printf "%s\n" "${pref#* }" > "$tmp"
+            mv -fT "$tmp" "$dir/$key"
         done
     ' </dev/null || die "cannot reset the device lock"
 }

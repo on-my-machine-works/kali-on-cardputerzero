@@ -5,7 +5,7 @@ use std::fs;
 use std::io::{Read, Write};
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
-use std::time::{Duration, Instant, SystemTime};
+use std::time::{Duration, Instant};
 
 pub fn hmp_exec_lines(sock_path: &Path, cmds: &str) -> bool {
     let Ok(mut s) = UnixStream::connect(sock_path) else {
@@ -189,11 +189,8 @@ pub fn parse_theme_slug(raw: &str) -> Option<usize> {
     }
 }
 
-fn read_theme_file(path: &Path) -> Option<(usize, SystemTime)> {
-    let meta = fs::metadata(path).ok()?;
-    let mtime = meta.modified().unwrap_or(SystemTime::UNIX_EPOCH);
-    let txt = fs::read_to_string(path).ok()?;
-    Some((parse_theme_slug(&txt)?, mtime))
+fn read_theme_file(path: &Path) -> Option<usize> {
+    parse_theme_slug(&fs::read_to_string(path).ok()?)
 }
 
 pub fn load_os_theme() -> usize {
@@ -214,17 +211,15 @@ pub fn load_os_theme() -> usize {
         });
 
     if let Some(base) = cfg_base {
-        let cz = read_theme_file(&base.join("czctl/theme"));
-        let fl = read_theme_file(&base.join("flipctl/theme"));
-        match (cz, fl) {
-            (Some((t1, m1)), Some((t2, m2))) => return if m2 > m1 { t2 } else { t1 },
-            (Some((t1, _)), None) => return t1,
-            (None, Some((t2, _))) => return t2,
-            (None, None) => {}
+        let saved = ["czctl/theme", "flipctl/theme"]
+            .iter()
+            .find_map(|p| read_theme_file(&base.join(p)));
+        if let Some(t) = saved {
+            return t;
         }
     }
     let uid = unsafe { libc::getuid() };
-    if let Some((t, _)) = read_theme_file(Path::new(&format!("/run/user/{uid}/czctl/theme"))) {
+    if let Some(t) = read_theme_file(Path::new(&format!("/run/user/{uid}/czctl/theme"))) {
         return t;
     }
     0

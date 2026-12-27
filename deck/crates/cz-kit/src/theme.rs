@@ -7,38 +7,10 @@
 //!
 //! Lookup order: `CZ_THEME` env (tests, screenshots), then czctl's choice.
 
-use std::path::{Path, PathBuf};
-
 pub use flipctl_app::theme_choice::ThemeChoice;
 
 fn non_empty_env(name: &str) -> Option<String> {
     std::env::var(name).ok().filter(|v| !v.trim().is_empty())
-}
-
-fn home() -> PathBuf {
-    non_empty_env("HOME").map(PathBuf::from).unwrap_or_else(|| PathBuf::from("/home/kali"))
-}
-
-fn config_dir() -> PathBuf {
-    non_empty_env("XDG_CONFIG_HOME").map(PathBuf::from).unwrap_or_else(|| home().join(".config"))
-}
-
-fn newest_pref(base: &Path, name: &str) -> Option<String> {
-    let mut found: Vec<(std::time::SystemTime, String)> = ["czctl", "flipctl"]
-        .iter()
-        .filter_map(|d| {
-            let p = base.join(d).join(name);
-            let m = std::fs::metadata(&p).and_then(|m| m.modified()).ok()?;
-            Some((m, std::fs::read_to_string(&p).ok()?))
-        })
-        .collect();
-    found.sort_by_key(|a| std::cmp::Reverse(a.0));
-    found.into_iter().next().map(|(_, s)| s)
-}
-
-/// A czctl/flipctl user preference (`$XDG_CONFIG_HOME/{czctl,flipctl}/<name>`), newest wins.
-pub fn config_pref(name: &str) -> Option<String> {
-    newest_pref(&config_dir(), name)
 }
 
 /// The palette czctl has active.
@@ -120,17 +92,5 @@ mod tests {
         std::env::set_var("CZ_THEME", "catppuccin-mocha");
         assert_eq!(load(), ThemeChoice::CatppuccinMocha);
         std::env::remove_var("CZ_THEME");
-    }
-
-    #[test]
-    fn prefs_pick_the_newest_file() {
-        let dir = std::env::temp_dir().join(format!("cz-kit-pref-{}", std::process::id()));
-        std::fs::create_dir_all(dir.join("czctl")).unwrap();
-        std::fs::create_dir_all(dir.join("flipctl")).unwrap();
-        std::fs::write(dir.join("czctl/x"), "old").unwrap();
-        std::thread::sleep(std::time::Duration::from_millis(20));
-        std::fs::write(dir.join("flipctl/x"), "new").unwrap();
-        assert_eq!(newest_pref(&dir, "x").as_deref(), Some("new"));
-        let _ = std::fs::remove_dir_all(&dir);
     }
 }

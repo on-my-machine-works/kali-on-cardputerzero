@@ -677,14 +677,19 @@ def kvm_probe():
 
 
 def pref(name):
-    # Same newest-first preference order as xdg::read_pref_in.
+    # In the order of xdg::read_pref_in.
     paths = [Path("/home/kali/.config", d, name) for d in ("czctl", "flipctl")]
-    files = [path for path in paths if path.is_file()]
-    return max(files, key=lambda f: f.stat().st_mtime_ns).read_text().strip() if files else ""
+    return next((path.read_text().strip() for path in paths if path.is_file()), "")
+
+
+def old_settings():
+    """Change times in the folder that releases up to v0.14.0 saved settings in as well."""
+    folder = Path("/home/kali/.config/flipctl")
+    return {f.name: f.stat().st_mtime_ns for f in (folder, *folder.iterdir())} if folder.is_dir() else {}
 
 
 class SavedPref:
-    """Preserve the timestamp used to choose between czctl and legacy copies."""
+    """Put a setting file back as it was, with its timestamp."""
 
     def __init__(self, path):
         if path.is_symlink():
@@ -837,7 +842,7 @@ def stage_live_ui_and_wayland() -> None:
         return
     mode_file = Path("/home/kali/.config/czctl/web_kvm_mode")
     saved_mode = SavedPref(mode_file)
-    pins = [SavedPref(Path("/home/kali/.config", d, "remote_pin")) for d in ("czctl", "flipctl")]
+    saved_pin = SavedPref(Path("/home/kali/.config/czctl/remote_pin"))
     brightness = Path("/sys/class/backlight/backlight/brightness")
     saved_brightness = brightness.read_text() if brightness.is_file() else None
     reader = None
@@ -995,8 +1000,7 @@ def stage_live_ui_and_wayland() -> None:
                     break
             else:
                 fail(st, "Web KVM did not stop")
-            for pin in pins:
-                pin.restore()
+            saved_pin.restore()
         if saved_brightness is not None:
             brightness.write_text(saved_brightness)
 
@@ -1731,8 +1735,7 @@ def check_vault(st, folders):
                     break
                 time.sleep(0.1)
 
-    prefs = [SavedPref(Path("/home/kali/.config", d, n))
-             for d in ("czctl", "flipctl") for n in
+    prefs = [SavedPref(Path("/home/kali/.config/czctl", n)) for n in
              ("lock_boot", "lock_auto", "vault_lock", "web_kvm_mode", "remote_pin")]
 
     def restart(**settings):
@@ -1910,6 +1913,7 @@ def main() -> int:
         sys.exit("Use kali on an image-default test unit with passwordless sudo")
     if DESTRUCTIVE and pref("web_kvm_mode") not in ("", "off", "usb"):
         sys.exit("Use OFF or USB Web KVM mode on the dedicated test unit")
+    old = old_settings()
     stage_boot()
     stage_hardware()
     stage_binaries()
@@ -1927,6 +1931,7 @@ def main() -> int:
         stage_live_ui_and_wayland()
     if not DESTRUCTIVE or not FAILURES:
         stage_desktop_and_ota()
+    check("Settings", old_settings() == old, "Nothing was saved in the old ~/.config/flipctl")
     elapsed = time.monotonic() - t0
     print(f"\n{'=' * 60}", flush=True)
     if FAILURES:
