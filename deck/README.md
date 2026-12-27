@@ -107,6 +107,14 @@ A new app needs a library with `run()`, a line in `dispatch()` in `apps/cz-deck/
 * `cz_vault::run(args)` is the whole command, and `src/main.rs` calls it. It returns the exit status.
 * The usual tests need no root. To test a mounted vault, first lock the vault of your computer. Then run `cargo test -p cz-vault --test vault_cli --no-run`, and start the test program that it names with `sudo <program> --ignored`.
 
+### cz-tunnel
+
+`cz-tunnel` has the rules and file formats of the [tunnel scenes](../docs/tunnel.md). It depends only on `std`, `libc`, and `serde`.
+
+* `switches`, `profile`, `state`, `nft`, and `workers` only turn text into other text. They do not change the system.
+* `state.json` keeps the order of its keys, because the panel searches it as text. Keys that this version does not know stay in the file.
+* The unit tests compare this text with `scripts/tests/data/cz-tunnel`. After a change to a rule or a format, record these files again with `CZ_TUNNEL_WRITE_GOLDEN=1 python3 -m unittest scripts/tests/test_cz_tunnel_golden.py`, and read the diff.
+
 ### cz-runner
 
 * `Spec::new("dig").args([..]).fixture("lookglass/dig_kali.org_A.txt")`. Set a fixture on **every** spec. In fixture mode, a spec without a fixture fails with exit code 127.

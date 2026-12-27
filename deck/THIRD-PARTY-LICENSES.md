@@ -3,7 +3,7 @@
 The programs in the `deck/` workspace use the Rust crates in the list below (resolved for `aarch64-unknown-linux-gnu`, including compile-time build and macro crates, excluding dev-dependencies):
 
 - `cz-deck` and the standalone `cz-radio` package also link the [Slint](https://slint.dev) toolkit under the GNU General Public License v3.0. We have no other Slint license. Thus **each Slint GUI binary as a whole is `GPL-3.0-only`**.
-- `cz-cap`, `cz-vault`, `cz-wardrive-mon`, `cz-timesync`, and `cz-mesh-pipe` do not link Slint. They are `MIT`.
+- `cz-cap`, `cz-vault`, `cz-tunnel`, `cz-wardrive-mon`, `cz-timesync`, and `cz-mesh-pipe` do not link Slint. They are `MIT`.
 - Standalone single-app packages (`cz-radio.deb` and `.fap.AppImage` bundles) include this workspace notice file. It lists every crate in `deck/`, which is a superset of the crates in any single app binary.
 
 The source code in `deck/` is `MIT`.
@@ -5578,6 +5578,7 @@ Used by:
   * cz-hub 0.1.0 (https://crates.io/crates/cz-hub)
   * cz-kit 0.1.0 (https://crates.io/crates/cz-kit)
   * cz-runner 0.1.0 (https://crates.io/crates/cz-runner)
+  * cz-tunnel 0.1.0 (https://github.com/on-my-machine-works/kali-on-cardputerzero)
   * cz-vault 0.1.0 (https://github.com/on-my-machine-works/kali-on-cardputerzero)
   * flipctl-app 0.1.0 (https://crates.io/crates/flipctl-app)
   * flipper-tokens 0.1.0 (https://crates.io/crates/flipper-tokens)

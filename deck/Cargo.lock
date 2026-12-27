@@ -1131,6 +1131,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "cz-tunnel"
+version = "0.1.0"
+dependencies = [
+ "libc",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "cz-vault"
 version = "0.1.0"
 dependencies = [

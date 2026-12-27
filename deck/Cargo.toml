@@ -11,6 +11,7 @@ members = [
     "crates/cz-runner",
     "crates/cz-cap",
     "crates/cz-vault",
+    "crates/cz-tunnel",
     "apps/cz-lookglass",
     "apps/cz-netmap",
     "apps/cz-jack",
