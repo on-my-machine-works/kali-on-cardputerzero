@@ -9575,7 +9575,10 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
                         let ok = result.is_ok();
                         match event.key {
                             FlipperKey::Down => deps_offset += 1,
-                            FlipperKey::Up => deps_offset = (deps_offset - 1).max(0),
+                            FlipperKey::Up => {
+                                deps_offset = (deps_offset - 1).max(0);
+                                deps_follow = false;
+                            }
                             // A failed install, started again from here under the same
                             // word the dialog used. Without it the way back is out to the
                             // list and in again, answering a question already answered.
