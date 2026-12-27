@@ -111,7 +111,7 @@ precedence = "override"
 SPDX-FileCopyrightText = "Carl Osterwald, Stephen Gilardi, Andrew Welch, Tobias Jung"
 SPDX-License-Identifier = "MIT"
 
-# Third-party menu and status-bar icons (see crates/flipper-ui/assets/icons/NOTICE.md).
+# Menu and status-bar icons that are not from flipctl (see crates/flipper-ui/assets/icons/NOTICE.md).
 [[annotations]]
 path = [
     "crates/flipper-ui/assets/icons/auto_off.png",
@@ -123,6 +123,7 @@ SPDX-License-Identifier = "CC-BY-SA-4.0"
 
 [[annotations]]
 path = [
+    "crates/flipper-ui/assets/icons/clock.png",
     "crates/flipper-ui/assets/icons/key.png",
     "crates/flipper-ui/assets/icons/ssh_key.png",
     "crates/flipper-ui/assets/icons/undo.png",
@@ -134,18 +135,55 @@ SPDX-License-Identifier = "GPL-3.0-only"
 
 [[annotations]]
 path = [
+    "crates/flipper-ui/assets/icons/date_time.png",
+    "crates/flipper-ui/assets/icons/earth.png",
     "crates/flipper-ui/assets/icons/mesh_grid.png",
+    "crates/flipper-ui/assets/icons/pencil.png",
     "crates/flipper-ui/assets/icons/pivot_branch.png",
     "crates/flipper-ui/assets/icons/portal_login.png",
     "crates/flipper-ui/assets/icons/proxy_box.png",
     "crates/flipper-ui/assets/icons/qr_code.png",
     "crates/flipper-ui/assets/icons/sliders.png",
+    "crates/flipper-ui/assets/icons/time_sync.png",
     "crates/flipper-ui/assets/icons/tor_privacy.png",
     "crates/flipper-ui/assets/icons/tunnel_link.png",
     "crates/flipper-ui/assets/icons/uplink.png",
 ]
 precedence = "override"
 SPDX-FileCopyrightText = "2019 Gerrit Halfmann"
+SPDX-License-Identifier = "MIT"
+
+[[annotations]]
+path = [
+    "crates/flipper-ui/assets/icons/bluetooth.png",
+    "crates/flipper-ui/assets/icons/camera.png",
+    "crates/flipper-ui/assets/icons/certificate.png",
+    "crates/flipper-ui/assets/icons/check_9x9px.png",
+    "crates/flipper-ui/assets/icons/die.png",
+    "crates/flipper-ui/assets/icons/globe.png",
+    "crates/flipper-ui/assets/icons/gps_timesync.png",
+    "crates/flipper-ui/assets/icons/infrared.png",
+    "crates/flipper-ui/assets/icons/keypad.png",
+    "crates/flipper-ui/assets/icons/locked.png",
+    "crates/flipper-ui/assets/icons/loramon.png",
+    "crates/flipper-ui/assets/icons/mesh.png",
+    "crates/flipper-ui/assets/icons/nfc.png",
+    "crates/flipper-ui/assets/icons/ram.png",
+    "crates/flipper-ui/assets/icons/repeat.png",
+    "crates/flipper-ui/assets/icons/sdcard.png",
+    "crates/flipper-ui/assets/icons/search.png",
+    "crates/flipper-ui/assets/icons/shield.png",
+    "crates/flipper-ui/assets/icons/shield_check.png",
+    "crates/flipper-ui/assets/icons/spinner_9x9px.png",
+    "crates/flipper-ui/assets/icons/stealth.png",
+    "crates/flipper-ui/assets/icons/subghz.png",
+    "crates/flipper-ui/assets/icons/time_format.png",
+    "crates/flipper-ui/assets/icons/unlocked.png",
+    "crates/flipper-ui/assets/icons/wardrive.png",
+    "crates/flipper-ui/assets/icons/zram.png",
+]
+precedence = "override"
+SPDX-FileCopyrightText = "2026 On My Machine Works"
 SPDX-License-Identifier = "MIT"
 
 # Web KVM vendored browser assets (noVNC 1.6.0, pako, and xterm.js).

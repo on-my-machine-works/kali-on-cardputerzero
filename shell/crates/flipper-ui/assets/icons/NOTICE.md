@@ -64,5 +64,5 @@ All 14x14 and status-bar icons in `shell/crates/flipper-ui/assets/icons/` are al
 
 ## 5. First-Party Kali Cyberdeck Shell Icons (`MIT`)
 
-- **License**: `MIT` ([`../../../../LICENSE`](../../../../LICENSE))
+- **License**: `MIT` ([`../../../../../LICENSE`](../../../../../LICENSE))
 - **Files**: `bluetooth.png`, `camera.png`, `certificate.png`, `check_9x9px.png`, `die.png`, `globe.png`, `gps_timesync.png`, `infrared.png`, `keypad.png`, `locked.png`, `loramon.png`, `mesh.png`, `nfc.png`, `ram.png`, `repeat.png`, `sdcard.png`, `search.png`, `shield.png`, `shield_check.png`, `spinner_9x9px.png`, `stealth.png`, `subghz.png`, `time_format.png`, `unlocked.png`, `wardrive.png`, `zram.png`
