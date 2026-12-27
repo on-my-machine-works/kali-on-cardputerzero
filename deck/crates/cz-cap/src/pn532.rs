@@ -10,6 +10,7 @@ use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+use crate::mfc::{suc_n, MfcCipher};
 use crate::passive_enabled;
 use crate::st25::{
     air_pack_bits, air_unpack_bits, classify_nfc_a, crc_a, odd_parity_bit, parse_ats_params,
@@ -298,6 +299,9 @@ pub struct Pn532Engine<B: NfcBackend> {
     retry_timeout_us: u64,
     ciu_regs: BTreeMap<u16, u8>,
     active_target: Option<ActiveTarget>,
+    mfc_cipher: Option<MfcCipher>,
+    mfc_nonce_seq: u32,
+    mfc_auth_failed: bool,
     last_tag_summary: Option<String>,
     frames: u64,
 }
@@ -312,6 +316,9 @@ impl<B: NfcBackend> Pn532Engine<B> {
             retry_timeout_us: DEFAULT_RETRY_TIMEOUT_US,
             ciu_regs: BTreeMap::new(),
             active_target: None,
+            mfc_cipher: None,
+            mfc_nonce_seq: 0x5A3C_96E1,
+            mfc_auth_failed: false,
             last_tag_summary: None,
             frames: 0,
         };
@@ -334,11 +341,35 @@ impl<B: NfcBackend> Pn532Engine<B> {
     }
 
     fn clear_target_framing_state(&mut self) {
+        self.mfc_cipher = None;
         self.ciu_regs.insert(CIU_MANUAL_RCV, 0x00);
         self.ciu_regs.insert(CIU_BIT_FRAMING, 0x00);
         self.ciu_regs.insert(CIU_CONTROL, 0x10);
         let st2 = self.reg(CIU_STATUS2) & !0x08;
         self.ciu_regs.insert(CIU_STATUS2, st2);
+    }
+
+    fn set_mfc_session(&mut self, cipher: Option<MfcCipher>) {
+        self.mfc_cipher = cipher;
+        let st2 = if self.mfc_cipher.is_some() {
+            self.reg(CIU_STATUS2) | 0x08
+        } else {
+            self.reg(CIU_STATUS2) & !0x08
+        };
+        self.ciu_regs.insert(CIU_STATUS2, st2);
+    }
+
+    fn next_reader_nonce(&mut self) -> [u8; 4] {
+        // Simple xorshift32 reader challenge generator (nonzero seed).
+        let mut x = self.mfc_nonce_seq;
+        if x == 0 {
+            x = 0x5A3C_96E1;
+        }
+        x ^= x << 13;
+        x ^= x >> 17;
+        x ^= x << 5;
+        self.mfc_nonce_seq = x;
+        x.to_le_bytes()
     }
 
     fn reg(&self, addr: u16) -> u8 {
@@ -359,6 +390,8 @@ impl<B: NfcBackend> Pn532Engine<B> {
 
     pub fn on_client_disconnect(&mut self) {
         self.active_target = None;
+        self.mfc_cipher = None;
+        self.mfc_auth_failed = false;
         self.reset_ciu_defaults();
         self.params = PARAM_AUTO_ATR_RES | PARAM_AUTO_RATS;
         self.max_passive_retries = 0xFF;
@@ -541,7 +574,11 @@ impl<B: NfcBackend> Pn532Engine<B> {
                 }
                 for trip in args.chunks_exact(3) {
                     let addr = u16::from_be_bytes([trip[0], trip[1]]);
-                    self.ciu_regs.insert(addr, trip[2]);
+                    let val = trip[2];
+                    if addr == CIU_STATUS2 && (val & 0x08) == 0 {
+                        self.mfc_cipher = None;
+                    }
+                    self.ciu_regs.insert(addr, val);
                 }
                 vec![0xD5, resp_cmd]
             }
@@ -671,7 +708,7 @@ impl<B: NfcBackend> Pn532Engine<B> {
                 {
                     self.backend.isodep_deselect_cid(NfcProtocol::NfcA, iso.cid);
                 }
-                let use_wupa = !init_data.is_empty();
+                let use_wupa = !init_data.is_empty() || std::mem::take(&mut self.mfc_auth_failed);
                 let cascaded = (!init_data.is_empty()).then_some(init_data);
                 let Some(sel) = self
                     .backend
@@ -930,12 +967,309 @@ impl<B: NfcBackend> Pn532Engine<B> {
         Some(vec![0xD5, resp_cmd, 0x00])
     }
 
+    fn fail_mfc_auth(&mut self) -> Pn532Status {
+        self.set_mfc_session(None);
+        self.active_target = None;
+        self.mfc_auth_failed = true;
+        Pn532Status::MfAuth
+    }
+
+    fn handle_mfc_auth(&mut self, payload: &[u8]) -> Result<Vec<u8>, Pn532Status> {
+        if payload.len() != 12 {
+            return Err(Pn532Status::InvalidParam);
+        }
+        let cmd = payload[0];
+        let block = payload[1];
+        let key: [u8; 6] = payload[2..8].try_into().unwrap();
+        let uid: [u8; 4] = payload[8..12].try_into().unwrap();
+
+        let mut next_cipher = MfcCipher::new(key);
+        let nt: [u8; 4] = if let Some(mut active) = self.mfc_cipher.take() {
+            // Nested sector-to-sector authentication without dropping RF field.
+            let crc = crc_a(&[cmd, block]);
+            let (tx_air, tx_bits) = active.encrypt_bytes(&[cmd, block, crc[0], crc[1]]);
+            let Ok((rx_air, rx_last)) = self.backend.raw_nfc_a_bits_transceive(RawNfcAFrame {
+                data: &tx_air,
+                tx_bits,
+                tx_crc: false,
+                rx_crc: false,
+                raw_parity: true,
+                nrt_us: 12_000,
+            }) else {
+                return Err(self.fail_mfc_auth());
+            };
+            let rx_bits = if rx_last == 0 {
+                rx_air.len() * 8
+            } else {
+                rx_air.len().saturating_sub(1) * 8 + usize::from(rx_last)
+            };
+            let Some(decrypted_nt) = next_cipher.decrypt_nested_nt(uid, &rx_air, rx_bits) else {
+                return Err(self.fail_mfc_auth());
+            };
+            decrypted_nt
+        } else {
+            // Unauthenticated initial handshake: [0x60|0x61, block] + CRC_A -> 4-byte plaintext nT.
+            let Ok((rx_nt, rx_last)) = self.backend.raw_nfc_a_bits_transceive(RawNfcAFrame {
+                data: &[cmd, block],
+                tx_bits: 16,
+                tx_crc: true,
+                rx_crc: false,
+                raw_parity: false,
+                nrt_us: 12_000,
+            }) else {
+                return Err(self.fail_mfc_auth());
+            };
+            if rx_nt.len() != 4 || rx_last != 0 {
+                return Err(self.fail_mfc_auth());
+            }
+            let plain_nt: [u8; 4] = [rx_nt[0], rx_nt[1], rx_nt[2], rx_nt[3]];
+            next_cipher.init_uid_nt(uid, plain_nt);
+            plain_nt
+        };
+
+        let nr = self.next_reader_nonce();
+        let (tx_auth, tx_auth_bits) = next_cipher.build_reader_auth(nt, nr);
+        let Ok((rx_at, rx_at_last)) = self.backend.raw_nfc_a_bits_transceive(RawNfcAFrame {
+            data: &tx_auth,
+            tx_bits: tx_auth_bits,
+            tx_crc: false,
+            rx_crc: false,
+            raw_parity: true,
+            nrt_us: 15_000,
+        }) else {
+            return Err(self.fail_mfc_auth());
+        };
+        let rx_at_bits = if rx_at_last == 0 {
+            rx_at.len() * 8
+        } else {
+            rx_at.len().saturating_sub(1) * 8 + usize::from(rx_at_last)
+        };
+        let Some(at_vec) = next_cipher.decrypt_bytes(&rx_at, rx_at_bits, 4, 0) else {
+            return Err(self.fail_mfc_auth());
+        };
+        if at_vec.as_slice() != suc_n(nt, 96) {
+            return Err(self.fail_mfc_auth());
+        }
+
+        self.mfc_auth_failed = false;
+        self.set_mfc_session(Some(next_cipher));
+        Ok(Vec::new())
+    }
+
+    fn mfc_send_encrypted_expect_ack(
+        &mut self,
+        plain_with_crc: &[u8],
+        nrt_us: u64,
+    ) -> Result<(), Pn532Status> {
+        let Some(cipher) = &mut self.mfc_cipher else {
+            return Err(Pn532Status::OpNotAllowed);
+        };
+        let (tx_air, tx_bits) = cipher.encrypt_bytes(plain_with_crc);
+        let (rx_air, rx_last) = self
+            .backend
+            .raw_nfc_a_bits_transceive(RawNfcAFrame {
+                data: &tx_air,
+                tx_bits,
+                tx_crc: false,
+                rx_crc: false,
+                raw_parity: true,
+                nrt_us,
+            })
+            .inspect_err(|_| {
+                self.set_mfc_session(None);
+                self.active_target = None;
+            })?;
+        let rx_bits = if rx_last == 0 {
+            rx_air.len() * 8
+        } else {
+            rx_air.len().saturating_sub(1) * 8 + usize::from(rx_last)
+        };
+        let Some(cipher) = &mut self.mfc_cipher else {
+            return Err(Pn532Status::OpNotAllowed);
+        };
+        let Some(ack) = cipher.decrypt_nibble(&rx_air, rx_bits) else {
+            self.set_mfc_session(None);
+            self.active_target = None;
+            return Err(Pn532Status::Framing);
+        };
+        if ack != 0x0A {
+            self.set_mfc_session(None);
+            self.active_target = None;
+            return Err(Pn532Status::OpNotAllowed);
+        }
+        Ok(())
+    }
+
+    fn handle_mfc_authenticated_cmd(&mut self, payload: &[u8]) -> Result<Vec<u8>, Pn532Status> {
+        let Some(&op) = payload.first() else {
+            return Err(Pn532Status::InvalidCmd);
+        };
+        match (op, payload.len()) {
+            // Nested authentication (Key A or Key B)
+            (0x60 | 0x61, 12) => self.handle_mfc_auth(payload),
+            // MC_READ: 36-bit encrypted [0x30, block, crc0, crc1] -> 162-bit encrypted [data0..15, crc0, crc1]
+            (0x30, 2) => {
+                let crc = crc_a(payload);
+                let cmd_crc = [0x30, payload[1], crc[0], crc[1]];
+                let Some(cipher) = &mut self.mfc_cipher else {
+                    return Err(Pn532Status::OpNotAllowed);
+                };
+                let (tx_air, tx_bits) = cipher.encrypt_bytes(&cmd_crc);
+                let (rx_air, rx_last) = self
+                    .backend
+                    .raw_nfc_a_bits_transceive(RawNfcAFrame {
+                        data: &tx_air,
+                        tx_bits,
+                        tx_crc: false,
+                        rx_crc: false,
+                        raw_parity: true,
+                        nrt_us: 15_000,
+                    })
+                    .inspect_err(|_| {
+                        self.set_mfc_session(None);
+                        self.active_target = None;
+                    })?;
+                let rx_bits = if rx_last == 0 {
+                    rx_air.len() * 8
+                } else {
+                    rx_air.len().saturating_sub(1) * 8 + usize::from(rx_last)
+                };
+                let Some(cipher) = &mut self.mfc_cipher else {
+                    return Err(Pn532Status::OpNotAllowed);
+                };
+                if rx_bits == 4 {
+                    let _ = cipher.decrypt_nibble(&rx_air, 4);
+                    self.set_mfc_session(None);
+                    self.active_target = None;
+                    return Err(Pn532Status::OpNotAllowed);
+                }
+                let Some(plain) = cipher.decrypt_bytes(&rx_air, rx_bits, 18, 0) else {
+                    self.set_mfc_session(None);
+                    self.active_target = None;
+                    return Err(Pn532Status::Parity);
+                };
+                if crc_a(&plain[..16]) != [plain[16], plain[17]] {
+                    self.set_mfc_session(None);
+                    self.active_target = None;
+                    return Err(Pn532Status::Crc);
+                }
+                Ok(plain[..16].to_vec())
+            }
+            // MC_WRITE: Phase 1 [0xA0, block, crc] -> 4-bit ACK, Phase 2 [data0..15, crc] -> 4-bit ACK
+            (0xA0, 18) => {
+                let c1 = crc_a(&payload[..2]);
+                self.mfc_send_encrypted_expect_ack(&[0xA0, payload[1], c1[0], c1[1]], 15_000)?;
+                let mut frame2 = [0u8; 18];
+                frame2[..16].copy_from_slice(&payload[2..18]);
+                let c2 = crc_a(&payload[2..18]);
+                frame2[16] = c2[0];
+                frame2[17] = c2[1];
+                self.mfc_send_encrypted_expect_ack(&frame2, 25_000)?;
+                Ok(Vec::new())
+            }
+            // MC_DECREMENT (0xC0) / MC_INCREMENT (0xC1) / MC_RESTORE (0xC2):
+            // Phase 1 [cmd, block, crc] -> 4-bit ACK; Phase 2 [val0..3, crc] (54 bits) -> silent timeout on success, NACK on error.
+            (0xC0..=0xC2, 6) => {
+                let c1 = crc_a(&payload[..2]);
+                self.mfc_send_encrypted_expect_ack(&[op, payload[1], c1[0], c1[1]], 15_000)?;
+                let c2 = crc_a(&payload[2..6]);
+                let val_crc = [payload[2], payload[3], payload[4], payload[5], c2[0], c2[1]];
+                let Some(cipher) = &mut self.mfc_cipher else {
+                    return Err(Pn532Status::OpNotAllowed);
+                };
+                let (tx_air, tx_bits) = cipher.encrypt_bytes(&val_crc);
+                match self.backend.raw_nfc_a_bits_transceive(RawNfcAFrame {
+                    data: &tx_air,
+                    tx_bits,
+                    tx_crc: false,
+                    rx_crc: false,
+                    raw_parity: true,
+                    nrt_us: 8_000,
+                }) {
+                    Err(Pn532Status::Timeout) => Ok(Vec::new()),
+                    Ok((rx_air, rx_last)) => {
+                        let rx_bits = if rx_last == 0 {
+                            rx_air.len() * 8
+                        } else {
+                            rx_air.len().saturating_sub(1) * 8 + usize::from(rx_last)
+                        };
+                        if let Some(c) = &mut self.mfc_cipher {
+                            if c.decrypt_nibble(&rx_air, rx_bits) == Some(0x0A) {
+                                return Ok(Vec::new());
+                            }
+                        }
+                        self.set_mfc_session(None);
+                        self.active_target = None;
+                        Err(Pn532Status::OpNotAllowed)
+                    }
+                    Err(e) => {
+                        self.set_mfc_session(None);
+                        self.active_target = None;
+                        Err(e)
+                    }
+                }
+            }
+            // MC_TRANSFER: [0xB0, block, crc] -> 4-bit ACK
+            (0xB0, 2) => {
+                let c1 = crc_a(payload);
+                self.mfc_send_encrypted_expect_ack(&[0xB0, payload[1], c1[0], c1[1]], 20_000)?;
+                Ok(Vec::new())
+            }
+            // Encrypted HLTA
+            (0x50, 2) if payload[1] == 0x00 => {
+                let c1 = crc_a(payload);
+                if let Some(cipher) = &mut self.mfc_cipher {
+                    let (tx_air, tx_bits) = cipher.encrypt_bytes(&[0x50, 0x00, c1[0], c1[1]]);
+                    let _ = self.backend.raw_nfc_a_bits_transceive(RawNfcAFrame {
+                        data: &tx_air,
+                        tx_bits,
+                        tx_crc: false,
+                        rx_crc: false,
+                        raw_parity: true,
+                        nrt_us: 3_000,
+                    });
+                }
+                self.set_mfc_session(None);
+                self.active_target = None;
+                Ok(Vec::new())
+            }
+            _ => Err(Pn532Status::InvalidParam),
+        }
+    }
+
     fn handle_in_data_exchange(&mut self, resp_cmd: u8, args: &[u8]) -> Vec<u8> {
         let Some((&tg, payload)) = args.split_first() else {
             return self.status_reply(resp_cmd, Pn532Status::InvalidCmd);
         };
         if (tg & 0x3F) != 1 {
             return self.status_reply(resp_cmd, Pn532Status::InvalidCmd);
+        }
+
+        if matches!(self.active_target, Some(ActiveTarget::NfcA { .. })) {
+            if self.mfc_cipher.is_some() {
+                return match self.handle_mfc_authenticated_cmd(payload) {
+                    Ok(data) => {
+                        self.last_err = 0;
+                        let mut out = Vec::with_capacity(3 + data.len());
+                        out.extend_from_slice(&[0xD5, resp_cmd, 0x00]);
+                        out.extend_from_slice(&data);
+                        out
+                    }
+                    Err(st) => self.status_reply(resp_cmd, st),
+                };
+            }
+            if matches!(payload.first(), Some(0x60 | 0x61)) && payload.len() != 1 {
+                return match self.handle_mfc_auth(payload) {
+                    Ok(data) => {
+                        self.last_err = 0;
+                        let mut out = Vec::with_capacity(3 + data.len());
+                        out.extend_from_slice(&[0xD5, resp_cmd, 0x00]);
+                        out.extend_from_slice(&data);
+                        out
+                    }
+                    Err(st) => self.status_reply(resp_cmd, st),
+                };
+            }
         }
 
         let res = match &mut self.active_target {
@@ -1157,6 +1491,370 @@ pub fn cascade_uid(uid: &[u8]) -> Vec<u8> {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum MfcCardPhase {
+    Idle,
+    AwaitReaderAuth {
+        nt: [u8; 4],
+        cipher: MfcCipher,
+    },
+    Authenticated {
+        cipher: MfcCipher,
+    },
+    PendingWrite {
+        block: u8,
+        cipher: MfcCipher,
+    },
+    PendingValue {
+        op: u8,
+        block: u8,
+        cipher: MfcCipher,
+    },
+}
+
+/// Deterministic virtual MIFARE Classic 1K card speaking real 9-bit encrypted parity Crypto1 frames.
+#[derive(Clone, Debug)]
+pub struct VirtualMfcCard {
+    pub blocks: Vec<[u8; 16]>,
+    pub transfer_reg: i32,
+    nt_seed: [u8; 4],
+    phase: MfcCardPhase,
+}
+
+impl VirtualMfcCard {
+    pub fn new_1k(uid: &[u8]) -> Self {
+        let mut blocks = vec![[0u8; 16]; 64];
+        let u4 = Self::auth_uid(uid);
+        let bcc = u4[0] ^ u4[1] ^ u4[2] ^ u4[3];
+        blocks[0][..4].copy_from_slice(&u4);
+        blocks[0][4] = bcc;
+        blocks[0][5] = 0x08;
+        blocks[0][6] = 0x04;
+        for s in 0..16 {
+            let tr = &mut blocks[s * 4 + 3];
+            tr[..6].copy_from_slice(&[0xFF; 6]);
+            tr[6..10].copy_from_slice(&[0xFF, 0x07, 0x80, 0x69]);
+            tr[10..16].copy_from_slice(&[0xFF; 6]);
+        }
+        Self {
+            blocks,
+            transfer_reg: 0,
+            nt_seed: [0x42, 0x97, 0xC0, 0xA4],
+            phase: MfcCardPhase::Idle,
+        }
+    }
+
+    pub fn set_sector_keys(&mut self, sector: usize, key_a: [u8; 6], key_b: [u8; 6]) {
+        let idx = sector * 4 + 3;
+        if let Some(tr) = self.blocks.get_mut(idx) {
+            tr[..6].copy_from_slice(&key_a);
+            tr[10..16].copy_from_slice(&key_b);
+        }
+    }
+
+    pub fn format_value_block(val: i32, addr: u8) -> [u8; 16] {
+        let v = val.to_le_bytes();
+        let nv = [!v[0], !v[1], !v[2], !v[3]];
+        [
+            v[0], v[1], v[2], v[3], nv[0], nv[1], nv[2], nv[3], v[0], v[1], v[2], v[3], addr,
+            !addr, addr, !addr,
+        ]
+    }
+
+    pub fn decode_value_block(blk: &[u8; 16]) -> Option<(i32, u8)> {
+        for i in 0..4 {
+            if blk[i] != blk[8 + i] || (blk[i] ^ blk[4 + i]) != 0xFF {
+                return None;
+            }
+        }
+        if blk[12] != blk[14] || blk[13] != blk[15] || (blk[12] ^ blk[13]) != 0xFF {
+            return None;
+        }
+        Some((
+            i32::from_le_bytes([blk[0], blk[1], blk[2], blk[3]]),
+            blk[12],
+        ))
+    }
+
+    pub fn reset_session(&mut self) {
+        self.phase = MfcCardPhase::Idle;
+    }
+
+    pub fn in_crypto_session(&self) -> bool {
+        !matches!(self.phase, MfcCardPhase::Idle)
+    }
+
+    fn auth_uid(uid: &[u8]) -> [u8; 4] {
+        if uid.len() >= 4 {
+            let s = uid.len() - 4;
+            [uid[s], uid[s + 1], uid[s + 2], uid[s + 3]]
+        } else {
+            [0; 4]
+        }
+    }
+
+    fn next_nt(&mut self) -> [u8; 4] {
+        let nt = self.nt_seed;
+        self.nt_seed = suc_n(self.nt_seed, 17);
+        nt
+    }
+
+    fn sector_key(&self, block: u8, is_key_b: bool) -> Option<[u8; 6]> {
+        let blk = usize::from(block);
+        if blk >= self.blocks.len() {
+            return None;
+        }
+        let tr = &self.blocks[(blk / 4) * 4 + 3];
+        let slice = if is_key_b { &tr[10..16] } else { &tr[0..6] };
+        slice.try_into().ok()
+    }
+
+    fn handle_raw_frame(
+        &mut self,
+        uid: &[u8],
+        req: &RawNfcAFrame<'_>,
+        halted: &mut bool,
+    ) -> Result<(Vec<u8>, u8), Pn532Status> {
+        let uid4 = Self::auth_uid(uid);
+        match self.phase {
+            MfcCardPhase::Idle => {
+                // Unauthenticated initial MC_AUTH_A / MC_AUTH_B ([0x60|0x61, block])
+                if req.raw_parity {
+                    return Err(Pn532Status::Timeout);
+                }
+                let body: &[u8] = if req.tx_crc {
+                    if req.tx_bits != 16 {
+                        return Err(Pn532Status::Timeout);
+                    }
+                    &req.data[..2]
+                } else {
+                    if req.tx_bits != 32 || req.data.len() < 4 {
+                        return Err(Pn532Status::Timeout);
+                    }
+                    if crc_a(&req.data[..2]) != [req.data[2], req.data[3]] {
+                        return Err(Pn532Status::Crc);
+                    }
+                    &req.data[..2]
+                };
+                if !matches!(body[0], 0x60 | 0x61) {
+                    return Err(Pn532Status::Timeout);
+                }
+                let Some(key) = self.sector_key(body[1], body[0] == 0x61) else {
+                    *halted = true;
+                    return Err(Pn532Status::Timeout);
+                };
+                let nt = self.next_nt();
+                let mut cipher = MfcCipher::new(key);
+                cipher.init_uid_nt(uid4, nt);
+                self.phase = MfcCardPhase::AwaitReaderAuth { nt, cipher };
+                Ok((nt.to_vec(), 0))
+            }
+            MfcCardPhase::AwaitReaderAuth { nt, mut cipher } => {
+                if !req.raw_parity || req.tx_bits != 72 {
+                    self.phase = MfcCardPhase::Idle;
+                    *halted = true;
+                    return Err(Pn532Status::Timeout);
+                }
+                let Some((_nr, ar)) = cipher.accept_reader_auth(req.data, req.tx_bits) else {
+                    self.phase = MfcCardPhase::Idle;
+                    *halted = true;
+                    return Err(Pn532Status::Timeout);
+                };
+                if ar != suc_n(nt, 64) {
+                    // Valid parity but wrong key answer: reply with 4-bit encrypted NACK 0x05 and halt.
+                    let (nack, _) = cipher.encrypt_nibble(0x05);
+                    self.phase = MfcCardPhase::Idle;
+                    *halted = true;
+                    return Ok((nack.to_vec(), 4));
+                }
+                let (at_air, _) = cipher.encrypt_bytes(&suc_n(nt, 96));
+                self.phase = MfcCardPhase::Authenticated { cipher };
+                Ok((at_air, 4))
+            }
+            MfcCardPhase::PendingWrite { block, mut cipher } => {
+                if !req.raw_parity || req.tx_bits != 162 {
+                    self.phase = MfcCardPhase::Idle;
+                    *halted = true;
+                    return Err(Pn532Status::Timeout);
+                }
+                let Some(plain) = cipher.decrypt_bytes(req.data, 162, 18, 0) else {
+                    self.phase = MfcCardPhase::Idle;
+                    *halted = true;
+                    return Err(Pn532Status::Timeout);
+                };
+                if crc_a(&plain[..16]) != [plain[16], plain[17]] || block == 0 {
+                    let (nack, _) = cipher.encrypt_nibble(0x04);
+                    self.phase = MfcCardPhase::Idle;
+                    *halted = true;
+                    return Ok((nack.to_vec(), 4));
+                }
+                self.blocks[usize::from(block)].copy_from_slice(&plain[..16]);
+                let (ack, _) = cipher.encrypt_nibble(0x0A);
+                self.phase = MfcCardPhase::Authenticated { cipher };
+                Ok((ack.to_vec(), 4))
+            }
+            MfcCardPhase::PendingValue {
+                op,
+                block,
+                mut cipher,
+            } => {
+                if !req.raw_parity || req.tx_bits != 54 {
+                    self.phase = MfcCardPhase::Idle;
+                    *halted = true;
+                    return Err(Pn532Status::Timeout);
+                }
+                let Some(plain) = cipher.decrypt_bytes(req.data, 54, 6, 0) else {
+                    self.phase = MfcCardPhase::Idle;
+                    *halted = true;
+                    return Err(Pn532Status::Timeout);
+                };
+                if crc_a(&plain[..4]) != [plain[4], plain[5]] {
+                    let (nack, _) = cipher.encrypt_nibble(0x04);
+                    self.phase = MfcCardPhase::Idle;
+                    *halted = true;
+                    return Ok((nack.to_vec(), 4));
+                }
+                let delta = i32::from_le_bytes([plain[0], plain[1], plain[2], plain[3]]);
+                let Some((cur, _)) = Self::decode_value_block(&self.blocks[usize::from(block)])
+                else {
+                    let (nack, _) = cipher.encrypt_nibble(0x04);
+                    self.phase = MfcCardPhase::Idle;
+                    *halted = true;
+                    return Ok((nack.to_vec(), 4));
+                };
+                if op != 0xC2 && delta < 0 {
+                    let (nack, _) = cipher.encrypt_nibble(0x04);
+                    self.phase = MfcCardPhase::Idle;
+                    *halted = true;
+                    return Ok((nack.to_vec(), 4));
+                }
+                self.transfer_reg = match op {
+                    0xC1 => cur.wrapping_add(delta),
+                    0xC0 => cur.wrapping_sub(delta),
+                    _ => cur,
+                };
+                self.phase = MfcCardPhase::Authenticated { cipher };
+                // MIFARE Classic Phase 2 of Increment/Decrement/Restore sends no ACK on success.
+                Err(Pn532Status::Timeout)
+            }
+            MfcCardPhase::Authenticated { mut cipher } => {
+                if !req.raw_parity || req.tx_bits != 36 {
+                    self.phase = MfcCardPhase::Idle;
+                    *halted = true;
+                    return Err(Pn532Status::Timeout);
+                }
+                let Some(cmd) = cipher.decrypt_bytes(req.data, 36, 4, 0) else {
+                    self.phase = MfcCardPhase::Idle;
+                    *halted = true;
+                    return Err(Pn532Status::Timeout);
+                };
+                if crc_a(&cmd[..2]) != [cmd[2], cmd[3]] {
+                    self.phase = MfcCardPhase::Idle;
+                    *halted = true;
+                    return Err(Pn532Status::Timeout);
+                }
+                let op = cmd[0];
+                let blk = cmd[1];
+                match op {
+                    0x60 | 0x61 => {
+                        let Some(key) = self.sector_key(blk, op == 0x61) else {
+                            self.phase = MfcCardPhase::Idle;
+                            *halted = true;
+                            return Err(Pn532Status::Timeout);
+                        };
+                        let nt = self.next_nt();
+                        let mut next_cipher = MfcCipher::new(key);
+                        let (enc_nt, _) = next_cipher.encrypt_nested_nt(uid4, nt);
+                        self.phase = MfcCardPhase::AwaitReaderAuth {
+                            nt,
+                            cipher: next_cipher,
+                        };
+                        Ok((enc_nt.to_vec(), 4))
+                    }
+                    0x30 => {
+                        let idx = usize::from(blk);
+                        if idx >= self.blocks.len() {
+                            let (nack, _) = cipher.encrypt_nibble(0x04);
+                            self.phase = MfcCardPhase::Idle;
+                            *halted = true;
+                            return Ok((nack.to_vec(), 4));
+                        }
+                        let mut data = self.blocks[idx];
+                        if idx % 4 == 3 {
+                            // Key A always reads back as zeros from a sector trailer.
+                            data[..6].fill(0x00);
+                        }
+                        let crc = crc_a(&data);
+                        let mut resp = [0u8; 18];
+                        resp[..16].copy_from_slice(&data);
+                        resp[16] = crc[0];
+                        resp[17] = crc[1];
+                        let (air, _) = cipher.encrypt_bytes(&resp);
+                        self.phase = MfcCardPhase::Authenticated { cipher };
+                        Ok((air, 2))
+                    }
+                    0xA0 => {
+                        if usize::from(blk) >= self.blocks.len() || blk == 0 {
+                            let (nack, _) = cipher.encrypt_nibble(0x04);
+                            self.phase = MfcCardPhase::Idle;
+                            *halted = true;
+                            return Ok((nack.to_vec(), 4));
+                        }
+                        let (ack, _) = cipher.encrypt_nibble(0x0A);
+                        self.phase = MfcCardPhase::PendingWrite { block: blk, cipher };
+                        Ok((ack.to_vec(), 4))
+                    }
+                    0xC0..=0xC2 => {
+                        let idx = usize::from(blk);
+                        if idx >= self.blocks.len()
+                            || Self::decode_value_block(&self.blocks[idx]).is_none()
+                        {
+                            let (nack, _) = cipher.encrypt_nibble(0x04);
+                            self.phase = MfcCardPhase::Idle;
+                            *halted = true;
+                            return Ok((nack.to_vec(), 4));
+                        }
+                        let (ack, _) = cipher.encrypt_nibble(0x0A);
+                        self.phase = MfcCardPhase::PendingValue {
+                            op,
+                            block: blk,
+                            cipher,
+                        };
+                        Ok((ack.to_vec(), 4))
+                    }
+                    0xB0 => {
+                        let idx = usize::from(blk);
+                        if idx >= self.blocks.len() || blk == 0 || idx % 4 == 3 {
+                            let (nack, _) = cipher.encrypt_nibble(0x04);
+                            self.phase = MfcCardPhase::Idle;
+                            *halted = true;
+                            return Ok((nack.to_vec(), 4));
+                        }
+                        let addr = Self::decode_value_block(&self.blocks[idx])
+                            .map(|(_, a)| a)
+                            .unwrap_or(blk);
+                        self.blocks[idx] = Self::format_value_block(self.transfer_reg, addr);
+                        let (ack, _) = cipher.encrypt_nibble(0x0A);
+                        self.phase = MfcCardPhase::Authenticated { cipher };
+                        Ok((ack.to_vec(), 4))
+                    }
+                    0x50 if blk == 0x00 => {
+                        self.phase = MfcCardPhase::Idle;
+                        *halted = true;
+                        Err(Pn532Status::Timeout)
+                    }
+                    _ => {
+                        let (nack, _) = cipher.encrypt_nibble(0x04);
+                        self.phase = MfcCardPhase::Idle;
+                        *halted = true;
+                        Ok((nack.to_vec(), 4))
+                    }
+                }
+            }
+        }
+    }
+}
+
 #[derive(Clone, Debug)]
 pub struct MockNfcBackend {
     pub field: bool,
@@ -1166,6 +1864,7 @@ pub struct MockNfcBackend {
     pub magic_step1: bool,
     pub magic_unlocked: bool,
     pub nfc_a: Option<SelectedNfcA>,
+    pub mfc: Option<VirtualMfcCard>,
     pub ntag_version: [u8; 8],
     pub pages: Vec<[u8; 4]>,
     pub ats: Option<Vec<u8>>,
@@ -1203,6 +1902,7 @@ impl Default for MockNfcBackend {
                 sak: 0x00,
                 uid: vec![0x04, 0xA1, 0xB2, 0xC3, 0xD4, 0xE5, 0xF6],
             }),
+            mfc: None,
             ntag_version: [0x00, 0x04, 0x04, 0x02, 0x01, 0x00, 0x11, 0x03],
             pages,
             ats: None,
@@ -1238,12 +1938,18 @@ impl NfcBackend for MockNfcBackend {
             self.halted = false;
             self.magic_step1 = false;
             self.magic_unlocked = false;
+            if let Some(mfc) = &mut self.mfc {
+                mfc.reset_session();
+            }
             return false;
         }
         if !on || !self.field {
             self.halted = false;
             self.magic_step1 = false;
             self.magic_unlocked = false;
+            if let Some(mfc) = &mut self.mfc {
+                mfc.reset_session();
+            }
         }
         self.field = on;
         true
@@ -1258,6 +1964,9 @@ impl NfcBackend for MockNfcBackend {
         self.halted = false;
         self.magic_step1 = false;
         self.magic_unlocked = false;
+        if let Some(mfc) = &mut self.mfc {
+            mfc.reset_session();
+        }
     }
 
     fn select_nfc_a(
@@ -1277,6 +1986,9 @@ impl NfcBackend for MockNfcBackend {
             return None;
         }
         self.halted = false;
+        if let Some(mfc) = &mut self.mfc {
+            mfc.reset_session();
+        }
         if self.random_uid {
             self.random_uid_seq = self.random_uid_seq.wrapping_add(1);
             if let Some(a) = &mut self.nfc_a {
@@ -1311,6 +2023,9 @@ impl NfcBackend for MockNfcBackend {
             self.halted = true;
             self.magic_step1 = false;
             self.magic_unlocked = false;
+            if let Some(mfc) = &mut self.mfc {
+                mfc.reset_session();
+            }
         }
     }
 
@@ -1420,6 +2135,23 @@ impl NfcBackend for MockNfcBackend {
         let Some(card) = self.nfc_a.clone() else {
             return Err(Pn532Status::Timeout);
         };
+
+        if let Some(mfc) = &mut self.mfc {
+            if self.halted
+                && !(req.tx_bits == 7
+                    && !req.raw_parity
+                    && matches!(req.data.first().map(|b| b & 0x7F), Some(0x52 | 0x40)))
+            {
+                return Err(Pn532Status::Timeout);
+            }
+            let is_mfc_auth_start = !mfc.in_crypto_session()
+                && !req.raw_parity
+                && ((req.tx_crc && req.tx_bits == 16) || (!req.tx_crc && req.tx_bits == 32))
+                && matches!(req.data.first(), Some(0x60 | 0x61));
+            if mfc.in_crypto_session() || is_mfc_auth_start {
+                return mfc.handle_raw_frame(&card.uid, &req, &mut self.halted);
+            }
+        }
 
         let (plain_bytes, plain_bits, tx_par) = if req.raw_parity {
             air_unpack_bits(req.data, req.tx_bits)
@@ -2595,5 +3327,132 @@ mod tests {
         handle.join().unwrap();
         assert!(!link.exists(), "PTY symlink must be removed on drop");
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn pn532_engine_supports_mfc_initial_and_nested_auth_blocks_and_values() {
+        // Use a 7-byte UID Classic card so CL2 4-byte UID authentication is also verified.
+        let full_uid = vec![0x04, 0x11, 0x22, 0xC2, 0xA8, 0x2D, 0xF4];
+        let cl2_uid = [0xC2, 0xA8, 0x2D, 0xF4];
+        let key_mad_a = [0xA0, 0xA1, 0xA2, 0xA3, 0xA4, 0xA5];
+        let key_ndef_a = [0xD3, 0xF7, 0xD3, 0xF7, 0xD3, 0xF7];
+        let key_sec1_b = [0xB0, 0xB1, 0xB2, 0xB3, 0xB4, 0xB5];
+
+        let mut vcard = VirtualMfcCard::new_1k(&full_uid);
+        vcard.set_sector_keys(0, key_mad_a, [0xFF; 6]);
+        vcard.set_sector_keys(1, key_ndef_a, key_sec1_b);
+        vcard.blocks[1].copy_from_slice(b"MAD-SECTOR-0-BLK");
+        vcard.blocks[4].copy_from_slice(b"NDEF-SECTOR1-BLK");
+        vcard.blocks[5] = VirtualMfcCard::format_value_block(100, 5);
+        vcard.blocks[6] = VirtualMfcCard::format_value_block(0, 6);
+
+        let mut eng = Pn532Engine::new(MockNfcBackend {
+            nfc_a: Some(SelectedNfcA {
+                atqa: [0x44, 0x00],
+                sak: 0x08,
+                uid: full_uid.clone(),
+            }),
+            mfc: Some(vcard),
+            ..Default::default()
+        });
+
+        assert_eq!(eng.handle_command(0x4A, &[0x01, 0x00])[2], 0x01);
+
+        // Wrong key trial returns 0x14 (PN532_EMFAUTH), clears MFCrypto1On, and drops card selection.
+        let mut wrong_auth = vec![0x01, 0x60, 0x01];
+        wrong_auth.extend_from_slice(&[0xFF; 6]);
+        wrong_auth.extend_from_slice(&cl2_uid);
+        assert_eq!(
+            eng.handle_command(0x40, &wrong_auth),
+            vec![0xD5, 0x41, Pn532Status::MfAuth as u8]
+        );
+        assert_eq!(
+            eng.handle_command(0x06, &[0x63, 0x38]),
+            vec![0xD5, 0x07, 0x00]
+        );
+
+        // Key-trial loop re-selects the card and authenticates Sector 0 with non-palindromic MAD key A0..A5.
+        assert_eq!(eng.handle_command(0x4A, &[0x01, 0x00])[2], 0x01);
+        let mut auth0 = vec![0x01, 0x60, 0x01];
+        auth0.extend_from_slice(&key_mad_a);
+        auth0.extend_from_slice(&cl2_uid);
+        assert_eq!(eng.handle_command(0x40, &auth0), vec![0xD5, 0x41, 0x00]);
+        assert_eq!(
+            eng.handle_command(0x06, &[0x63, 0x38]),
+            vec![0xD5, 0x07, 0x08]
+        );
+
+        // Authenticated MC_READ (0x30) on block 1 and sector trailer block 3 (Key A masked to 00..00).
+        let rd1 = eng.handle_command(0x40, &[0x01, 0x30, 0x01]);
+        assert_eq!(&rd1[..3], &[0xD5, 0x41, 0x00]);
+        assert_eq!(&rd1[3..], b"MAD-SECTOR-0-BLK");
+        let rd3 = eng.handle_command(0x40, &[0x01, 0x30, 0x03]);
+        assert_eq!(&rd3[3..9], &[0x00; 6]);
+
+        // Authenticated MC_WRITE (0xA0) on block 2 and read-back verification.
+        let mut wr2 = vec![0x01, 0xA0, 0x02];
+        wr2.extend_from_slice(b"WRITTEN-CLASSIC!");
+        assert_eq!(eng.handle_command(0x40, &wr2), vec![0xD5, 0x41, 0x00]);
+        let rd2 = eng.handle_command(0x40, &[0x01, 0x30, 0x02]);
+        assert_eq!(&rd2[3..], b"WRITTEN-CLASSIC!");
+
+        // Nested sector-to-sector re-authentication without dropping RF field:
+        // Sector 0 (A0..A5) -> Sector 1 Key A (D3 F7..) -> Sector 1 Key B (B0..B5).
+        let mut auth1_a = vec![0x01, 0x60, 0x04];
+        auth1_a.extend_from_slice(&key_ndef_a);
+        auth1_a.extend_from_slice(&cl2_uid);
+        assert_eq!(eng.handle_command(0x40, &auth1_a), vec![0xD5, 0x41, 0x00]);
+        let rd4 = eng.handle_command(0x40, &[0x01, 0x30, 0x04]);
+        assert_eq!(&rd4[3..], b"NDEF-SECTOR1-BLK");
+
+        let mut auth1_b = vec![0x01, 0x61, 0x05];
+        auth1_b.extend_from_slice(&key_sec1_b);
+        auth1_b.extend_from_slice(&cl2_uid);
+        assert_eq!(eng.handle_command(0x40, &auth1_b), vec![0xD5, 0x41, 0x00]);
+
+        // Value block commands: Increment (+25) + Transfer -> 125, Decrement (-40) + Transfer -> 85,
+        // Restore (from block 5) + Transfer (to block 6) -> 125.
+        let mut inc = vec![0x01, 0xC1, 0x05];
+        inc.extend_from_slice(&25i32.to_le_bytes());
+        assert_eq!(eng.handle_command(0x40, &inc), vec![0xD5, 0x41, 0x00]);
+        assert_eq!(
+            eng.handle_command(0x40, &[0x01, 0xB0, 0x05]),
+            vec![0xD5, 0x41, 0x00]
+        );
+        let blk5: [u8; 16] = eng.handle_command(0x40, &[0x01, 0x30, 0x05])[3..]
+            .try_into()
+            .unwrap();
+        assert_eq!(VirtualMfcCard::decode_value_block(&blk5), Some((125, 5)));
+
+        let mut dec = vec![0x01, 0xC0, 0x05];
+        dec.extend_from_slice(&40i32.to_le_bytes());
+        assert_eq!(eng.handle_command(0x40, &dec), vec![0xD5, 0x41, 0x00]);
+        assert_eq!(
+            eng.handle_command(0x40, &[0x01, 0xB0, 0x06]),
+            vec![0xD5, 0x41, 0x00]
+        );
+        let blk6: [u8; 16] = eng.handle_command(0x40, &[0x01, 0x30, 0x06])[3..]
+            .try_into()
+            .unwrap();
+        assert_eq!(VirtualMfcCard::decode_value_block(&blk6), Some((85, 6)));
+
+        let mut rst = vec![0x01, 0xC2, 0x05];
+        rst.extend_from_slice(&0i32.to_le_bytes());
+        assert_eq!(eng.handle_command(0x40, &rst), vec![0xD5, 0x41, 0x00]);
+        assert_eq!(
+            eng.handle_command(0x40, &[0x01, 0xB0, 0x06]),
+            vec![0xD5, 0x41, 0x00]
+        );
+        let blk6_restored: [u8; 16] = eng.handle_command(0x40, &[0x01, 0x30, 0x06])[3..]
+            .try_into()
+            .unwrap();
+        assert_eq!(
+            VirtualMfcCard::decode_value_block(&blk6_restored),
+            Some((125, 6))
+        );
+
+        // Host clearing CIU_STATUS2 (0x6338) bit 0x08 drops the active Classic cipher session.
+        eng.handle_command(0x08, &[0x63, 0x38, 0x00]);
+        assert!(eng.mfc_cipher.is_none());
     }
 }

@@ -6,6 +6,7 @@ pub mod interlock;
 pub mod io;
 pub mod lcd;
 pub mod loot;
+pub mod mfc;
 pub mod pi4ioe;
 pub mod pins;
 pub mod pn532;
