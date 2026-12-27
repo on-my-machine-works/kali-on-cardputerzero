@@ -1,6 +1,6 @@
 # Kali Cyberdeck Shell (`czctl`)
 
-Rust and Slint UI workspace for **Kali Linux Cyberdeck Edition on M5Stack CardputerZero (`arm64`)**. It drives the `320×170` RGB565 `ST7789v3` SPI screen via DRM/KMS, reads the 46-key `TCA8418` keypad (`1:1` softkeys over physical keys `4`–`8`), runs `320×170` Wayland apps in an isolated headless `sway` compositor, connects to the Flipper One App Store (`flipperdevices/flipctl-apps`), and serves the `:8899` browser Web KVM.
+Rust and Slint UI workspace for **Kali Linux Cyberdeck Edition on M5Stack CardputerZero (`arm64`)**. It drives the `320×170` RGB565 `ST7789v3` SPI screen via DRM/KMS, reads the 46-key `TCA8418` keypad (`1:1` softkeys over physical keys `4` to `8`), runs `320×170` Wayland apps in an isolated headless `sway` compositor, connects to the Flipper One App Store (`flipperdevices/flipctl-apps`), and serves the `:8899` browser Web KVM.
 
 ## Workspace Layout
 

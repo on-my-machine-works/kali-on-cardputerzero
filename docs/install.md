@@ -4,7 +4,7 @@
 
 You can install Kali Cyberdeck Edition from Stock CardputerZero OS with no PC, or flash the image from a computer.
 
-## Option A — Install Right on Stock CardputerZero OS (No PC Needed)
+## Option A: Install Right on Stock CardputerZero OS (No PC Needed)
 
 Choose an installation mode before you start.
 
@@ -28,7 +28,7 @@ Open **`Kali Cyberdeck`** from the launcher and select **Dual-Boot** or **Full R
 
 If Wi-Fi drops, the download resumes by itself. You can also install from an offline `.img.xz` file (see [`installer/README.md`](../installer/README.md)).
 
-## Option B — Flash Prebuilt Image from a PC
+## Option B: Flash Prebuilt Image from a PC
 
 Download `kali-cardputerzero-arm64.img.xz` (about 800 MiB) and `kali-cardputerzero-arm64.img.xz.sha256` from the [latest GitHub release](https://github.com/on-my-machine-works/kali-on-cardputerzero/releases/latest). Use a microSD card of at least 16 GB.
 
