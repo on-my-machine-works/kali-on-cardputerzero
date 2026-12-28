@@ -18,7 +18,8 @@ pub(crate) fn scan_files(dirs: &[&str], exts: &[&str]) -> Vec<PathBuf> {
             }
         }
     }
-    out.sort();
+    // As the list shows them: by name, from whichever folder.
+    out.sort_by(|a, b| (a.file_name(), a).cmp(&(b.file_name(), b)));
     out
 }
 
@@ -122,6 +123,25 @@ pub(crate) fn toggle_sidekick_args(snap: &TunnelSnap) -> (&'static str, Vec<Stri
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn files_of_two_folders_are_sorted_by_name() {
+        let base = std::env::temp_dir().join(format!("cz-scan-files-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        // The system folder has the lower path, and comes second.
+        let (home, system) = (base.join("z-home"), base.join("a-system"));
+        for (dir, names) in [(&home, ["b.duck", "d.txt"]), (&system, ["a.duck", "b.duck"])] {
+            std::fs::create_dir_all(dir).unwrap();
+            names.iter().for_each(|name| std::fs::write(dir.join(name), "").unwrap());
+        }
+        std::fs::write(system.join("c.duck"), "").unwrap();
+        let dirs = [home.to_str().unwrap(), system.to_str().unwrap()];
+        let found = scan_files(&dirs, &["duck", "txt"]);
+        let names: Vec<String> = found.iter().map(|p| file_label(p)).collect();
+        assert_eq!(names, ["a.duck", "b.duck", "c.duck", "d.txt"]);
+        assert_eq!(found[1], home.join("b.duck"), "the own one wins");
+        std::fs::remove_dir_all(&base).unwrap();
+    }
 
     #[test]
     fn tunnel_snap_parses_sidekick_and_toggle_args() {
