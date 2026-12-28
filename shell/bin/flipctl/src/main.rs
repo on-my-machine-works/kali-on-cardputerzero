@@ -6383,14 +6383,23 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
         }
     };
 
-    // Say which app has the Cap, for a moment and with nothing to answer.
+    const NOTICE_FOR: Duration = Duration::from_millis(timing::NOTICE_MS as u64);
+    // Say something for a moment, with nothing to answer: it closes by itself.
+    macro_rules! say {
+        ($lines:expr, $time:expr) => {{
+            let lines: Vec<String> = $lines;
+            notice = Some((lines.clone(), Instant::now() + $time));
+            dialog = Some(Dialog { lines, left: "Back", right: "", act: DialogAct::None });
+        }};
+    }
+
+    // Say which app has the Cap.
     macro_rules! cap_busy {
         ($title:expr, $owner:expr) => {{
             let why = cz::fb_handoff::cap_busy($owner);
             let mut lines: Vec<String> = vec![$title];
             lines.extend(dialog_wrap(&why.split(' ').map(str::to_string).collect::<Vec<_>>()));
-            notice = Some((lines.clone(), Instant::now() + cz::fb_handoff::CAP_BUSY_FOR));
-            dialog = Some(Dialog { lines, left: "Back", right: "", act: DialogAct::None });
+            say!(lines, cz::fb_handoff::CAP_BUSY_FOR);
         }};
     }
 
@@ -6825,8 +6834,7 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
                         if purpose == Purpose::OpenVault {
                             match panel.open_vault(&mut frame)? {
                                 Some(Ok(())) => {
-                                    let lines = vec!["Vault unlocked.".to_string()];
-                                    notice = Some((lines, Instant::now() + Duration::from_secs(2)));
+                                    say!(vec!["Vault unlocked.".into()], Duration::from_secs(2));
                                 }
                                 Some(Err(why)) => {
                                     let words: Vec<String> =
@@ -8425,19 +8433,14 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
                     if screen.get_screen() == Screen::Menu {
                         menus::apply_stack(&screen, &stack, &net_now);
                     }
-                    dialog = match outcome {
+                    match outcome {
                         Ok(()) => {
                             eprintln!("apps           {name} installed");
                             // Said rather than implied. The row behind this changes
                             // to "installed" either way, but a download that ends in
                             // the dialog simply vanishing reads as one that gave up.
                             // It closes by itself once read, since nothing is asked.
-                            let lines = vec![name, "installed".into()];
-                            notice = Some((
-                                lines.clone(),
-                                Instant::now() + Duration::from_millis(timing::NOTICE_MS as u64),
-                            ));
-                            Some(Dialog { lines, left: "Back", right: "", act: DialogAct::None })
+                            say!(vec![name, "installed".into()], NOTICE_FOR);
                         }
                         Err(e) => {
                             eprintln!("apps           {name} not installed: {e}");
@@ -8445,9 +8448,14 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
                                 e.split(' ').map(str::to_string).collect::<Vec<_>>();
                             let mut lines = vec![name];
                             lines.extend(dialog_wrap(&words));
-                            Some(Dialog { lines, left: "Back", right: "", act: DialogAct::None })
+                            dialog = Some(Dialog {
+                                lines,
+                                left: "Back",
+                                right: "",
+                                act: DialogAct::None,
+                            });
                         }
-                    };
+                    }
                 }
             }
         }
@@ -8695,13 +8703,7 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
                             mgr_scroll,
                         );
                         screen.set_screen(Screen::Manager);
-                        let lines = vec![name, "uninstalled".into()];
-                        notice = Some((
-                            lines.clone(),
-                            Instant::now() + Duration::from_millis(timing::NOTICE_MS as u64),
-                        ));
-                        dialog =
-                            Some(Dialog { lines, left: "Back", right: "", act: DialogAct::None });
+                        say!(vec![name, "uninstalled".into()], NOTICE_FOR);
                     }
                     Err(e) if e.to_string() == flipper_ui::admin::CANCELLED => dialog = None,
                     Err(e) => {
@@ -12176,16 +12178,13 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
                     };
                     if let Some(offer) = offers.get(mgr_selected as usize) {
                         let roots = flipper_ui::bundle::roots();
-                        dialog = Some(if offer.present(&roots) {
-                            // Nothing to ask, so it goes by itself like the others.
-                            let lines = vec![offer.name.clone(), "is already installed".into()];
-                            notice = Some((
-                                lines.clone(),
-                                Instant::now() + Duration::from_millis(timing::NOTICE_MS as u64),
-                            ));
-                            Dialog { lines, left: "Back", right: "", act: DialogAct::None }
+                        if offer.present(&roots) {
+                            say!(
+                                vec![offer.name.clone(), "is already installed".into()],
+                                NOTICE_FOR
+                            );
                         } else {
-                            match needs(offer, &apps, offers) {
+                            dialog = Some(match needs(offer, &apps, offers) {
                                 Needs::Nothing => Dialog {
                                     lines: vec![offer.name.clone(), human_size(offer.size)],
                                     left: "Back",
@@ -12212,8 +12211,8 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
                                     right: "",
                                     act: DialogAct::None,
                                 },
-                            }
-                        });
+                            });
+                        }
                     }
                 } else if (key == FlipperKey::Ok || key == FlipperKey::Run)
                     && screen.get_screen() == Screen::Manager
@@ -12781,11 +12780,9 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
                             window.request_redraw();
                         }
                         menus::Act::DesktopLaunch(subcmd) => {
-                            let _ = flipper_ui::desktop::launch_desktop_action(subcmd);
-                            notice = Some((
-                                vec![format!("Sent {} to Desktop", row.label)],
-                                Instant::now() + Duration::from_secs(2),
-                            ));
+                            let sent = flipper_ui::desktop::launch_desktop_action(subcmd);
+                            let what = if sent { "sent to the desktop" } else { "needs the desktop" };
+                            say!(vec![row.label.to_string(), what.into()], NOTICE_FOR);
                             window.request_redraw();
                         }
                         menus::Act::QrClipboard => {
