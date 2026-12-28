@@ -32,6 +32,66 @@ if [[ "$HOST_ARCH" != "aarch64" ]]; then
     export CXX_aarch64_unknown_linux_gnu="aarch64-linux-gnu-g++"
 fi
 
+# Prints the first ARMv8.1 atomic instructions in a program that the Cortex-A53 would run.
+# Outline-atomics helpers (`libgcc` using `w16`, or Rust 1.101+ `compiler_builtins` using `w8`)
+# load `__aarch64_have_lse_atomics` via `ldrb` and guard the LSE instruction with `cbz` to the
+# ARMv8.0 `ldxr/stxr` fallback. Any unguarded LSE instruction is fatal.
+unguarded_lse() {
+    "$OBJDUMP_ARM" -d "$1" | awk '
+        {
+            if ($3 ~ /^(ldadd|ldclr|ldeor|ldset|swp|cas)[a-z]*$/ &&
+                !((prev ~ /cbz[[:space:]]+w16,/ && prev2 ~ /ldrb[[:space:]]+w16,[[:space:]]*\[x16/) ||
+                  (prev ~ /cbz[[:space:]]+w8,/  && prev2 ~ /ldrb[[:space:]]+w8,[[:space:]]*\[x8/))) {
+                if (++found <= 5) print $0
+            }
+            prev2 = prev
+            prev = $0
+        }
+    '
+}
+
+# The Go program `ov` picks its atomics at run time, so it must have the ARMv8.0 ones too.
+has_plain_atomics() {
+    { "$OBJDUMP_ARM" -d "$1" 2>/dev/null || true; } | grep -qE '[[:space:]]ldaxr[[:space:]]'
+}
+
+# Disassembles AUDIT_BINS and $AUDIT_OV, except for bytes that passed before. AUDIT_RECORD lists
+# those. Its first line stands for this script and the disassembler, so a new rule checks
+# everything again.
+audit_binaries() {
+    local rules passed="" bin line found checked=0
+    if ! command -v "$OBJDUMP_ARM" >/dev/null 2>&1; then
+        echo "ERROR: $OBJDUMP_ARM not found; cannot verify ARMv8.0 LSE safety" >&2
+        exit 1
+    fi
+    rules="rules $( { cat "${BASH_SOURCE[0]}"; "$OBJDUMP_ARM" --version; } | sha256sum | cut -d' ' -f1)"
+    if [[ -f "$AUDIT_RECORD" && "$(head -n 1 "$AUDIT_RECORD")" == "$rules" ]]; then
+        passed="$(<"$AUDIT_RECORD")"
+    fi
+    AUDIT_PASSED="$rules"
+    for bin in "${AUDIT_BINS[@]}" "$AUDIT_OV"; do
+        line="$(sha256sum < "$bin" | cut -d' ' -f1) ${bin##*/}"
+        if ! grep -qxF -- "$line" <<< "$passed"; then
+            checked=$((checked + 1))
+            if [[ "$bin" == "$AUDIT_OV" ]]; then
+                if ! has_plain_atomics "$bin"; then
+                    echo "ERROR: ov binary is missing ARMv8.0 ldaxr fallback instructions (likely built with GOARM64>=v8.1)" >&2
+                    exit 1
+                fi
+            else
+                found="$(unguarded_lse "$bin")"
+                if [[ -n "$found" ]]; then
+                    echo "ERROR: Unguarded ARMv8.1+ LSE instructions detected in $bin (unsafe for Cortex-A53 CM0):" >&2
+                    echo "$found" >&2
+                    exit 1
+                fi
+            fi
+        fi
+        AUDIT_PASSED+=$'\n'"$line"
+    done
+    echo "[3/4] No unguarded ARMv8.1+ LSE atomics ($checked of $((${#AUDIT_BINS[@]} + 1)) binaries changed since the last check)"
+}
+
 INPUTS="$("$SCRIPT_DIR/cz-shell-inputs.sh")"
 
 echo "[1/4] Checking token & panel-dimension guardrails (shell/ci/no-raw-colours.sh) ..."
@@ -206,6 +266,8 @@ AUDIT_BINS=(
     "$UNLEASHED_SRC/target/$RELEASE_SUBDIR/panel"
     "$UNLEASHED_CACHE/prebuilt/qemu-system-arm"
 )
+AUDIT_OV="$SHELL_SRC/target/$RELEASE_SUBDIR/ov"
+AUDIT_RECORD="$PREBUILT_DIR/.lse-audit.sha256"
 
 for BIN in "${AUDIT_BINS[@]}"; do
     if [[ ! -x "$BIN" ]]; then
@@ -214,38 +276,7 @@ for BIN in "${AUDIT_BINS[@]}"; do
     fi
 done
 
-echo "[3/4] Auditing all ${#AUDIT_BINS[@]} binaries for unguarded ARMv8.1+ LSE atomic instructions ..."
-if command -v "$OBJDUMP_ARM" >/dev/null 2>&1; then
-    for BIN in "${AUDIT_BINS[@]}"; do
-        # Outline-atomics helpers (`libgcc` using `w16`, or Rust 1.101+ `compiler_builtins` using `w8`)
-        # load `__aarch64_have_lse_atomics` via `ldrb` and guard the LSE instruction with `cbz` to the
-        # ARMv8.0 `ldxr/stxr` fallback on Cortex-A53. Any unguarded LSE instruction is fatal.
-        unguarded_lse="$("$OBJDUMP_ARM" -d "$BIN" | awk '
-            {
-                if ($3 ~ /^(ldadd|ldclr|ldeor|ldset|swp|cas)[a-z]*$/ &&
-                    !((prev ~ /cbz[[:space:]]+w16,/ && prev2 ~ /ldrb[[:space:]]+w16,[[:space:]]*\[x16/) ||
-                      (prev ~ /cbz[[:space:]]+w8,/  && prev2 ~ /ldrb[[:space:]]+w8,[[:space:]]*\[x8/))) {
-                    print $0
-                }
-                prev2 = prev
-                prev = $0
-            }
-        ' | head -n 5)"
-        if [[ -n "$unguarded_lse" ]]; then
-            echo "ERROR: Unguarded ARMv8.1+ LSE instructions detected in $BIN (unsafe for Cortex-A53 CM0):" >&2
-            echo "$unguarded_lse" >&2
-            exit 1
-        fi
-    done
-    # Verify Go `ov` binary retains ARMv8.0 `ldaxr` fallback paths (`GOARM64=v8.0` runtime HWCAP guard)
-    if ! { "$OBJDUMP_ARM" -d "$SHELL_SRC/target/$RELEASE_SUBDIR/ov" 2>/dev/null || true; } | grep -qE '[[:space:]]ldaxr[[:space:]]'; then
-        echo "ERROR: ov binary is missing ARMv8.0 ldaxr fallback instructions (likely built with GOARM64>=v8.1)" >&2
-        exit 1
-    fi
-else
-    echo "ERROR: $OBJDUMP_ARM not found; cannot verify ARMv8.0 LSE safety" >&2
-    exit 1
-fi
+audit_binaries
 
 echo "[4/4] Staging prebuilt Cortex-A53 binaries & assets into $PREBUILT_DIR ..."
 rm -rf "$PREBUILT_DIR"
@@ -314,6 +345,7 @@ if [[ "$INPUTS" != "$("$SCRIPT_DIR/cz-shell-inputs.sh")" ]]; then
     echo "ERROR: Build inputs changed during staging. Run the build again." >&2
     exit 1
 fi
+printf '%s\n' "$AUDIT_PASSED" > "$AUDIT_RECORD"
 printf '%s\n' "$INPUTS" > "$PREBUILT_DIR/.inputs.sha256"
 
 echo "[+] Staged Cortex-A53 binaries:"
