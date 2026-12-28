@@ -930,9 +930,14 @@ impl Model {
                 let table = Table::windowed(SAVED_COLS, &self.saved_nav, |i| {
                     let t = &self.vault_tags[i];
                     let title = format!("{} · {}", t.card_type, plain_content_summary(t));
+                    let badge = match t.source_file.as_deref() {
+                        Some(f) if f.to_ascii_lowercase().ends_with(".mfd") => "[.MFD]",
+                        Some(f) if f.to_ascii_lowercase().ends_with(".ndef") => "[.NDEF]",
+                        _ => t.protocol.badge(),
+                    };
                     Row::new([fit_px(&title, 232)])
                         .sub(format!("UID {}", plain_uid(t)))
-                        .badge(t.protocol.badge(), Tone::Accent)
+                        .badge(badge, Tone::Accent)
                 })
                 .header(format!("Saved Badges ({})", self.vault_tags.len()))
                 .badge(252, 58)
@@ -1270,5 +1275,63 @@ mod tests {
         assert_eq!(m.set_passive(true), vec![Effect::StopBridge]);
         assert!(!m.bridging);
         assert!(m.render().softkeys[4].locked);
+    }
+
+    #[test]
+    fn steps_through_multiple_ndef_records_wsc_wifi_qr_and_scrolls_all_231_pages() {
+        use cz_cap::st25::NdefRecord;
+
+        let mut m = ready_model();
+        let pages = vec![[0xAA, 0xBB, 0xCC, 0xDD]; 231];
+        let tag = NfcTag {
+            protocol: NfcProtocol::NfcA,
+            card_type: "NTAG216".into(),
+            uid: vec![0x04, 0x11, 0x22, 0x33, 0x44, 0x55, 0x66],
+            atqa: Some([0x44, 0x00]),
+            sak: Some(0x00),
+            pages,
+            pages_total: 231,
+            security: Some("Write-Pwd p20".into()),
+            source_file: Some("dump.mfd".into()),
+            ndef: vec![
+                NdefRecord {
+                    kind: "URI".into(),
+                    summary: "https://kali.org".into(),
+                    qr_payload: None,
+                },
+                NdefRecord {
+                    kind: "Wi-Fi".into(),
+                    summary: "LabNet (WPA2-PSK/AES) key:s3cr3t".into(),
+                    qr_payload: Some("WIFI:S:LabNet;T:WPA;P:s3cr3t;;".into()),
+                },
+            ],
+            ..Default::default()
+        };
+
+        m.set_vault_tags(vec![tag.clone()]);
+        m.on_key(DeckKey::Soft(2));
+        assert_eq!(m.view(), View::Saved);
+        assert!(m.render().text().contains("[.MFD]"));
+
+        m.on_key(DeckKey::Enter);
+        assert_eq!(m.view(), View::TagSummary);
+        let t1 = m.render().text();
+        assert!(t1.contains("Rec 1/2") && t1.contains("URL: kali.org") && t1.contains("Write-Pwd p20"), "{t1}");
+
+        m.on_key(DeckKey::Right);
+        let t2 = m.render().text();
+        assert!(t2.contains("Rec 2/2") && t2.contains("Wi-Fi: LabNet"), "{t2}");
+
+        m.on_key(DeckKey::Enter);
+        assert_eq!(m.view(), View::Qr);
+        let qv = m.render().qr().cloned().unwrap();
+        assert_eq!(qv.payload, b"WIFI:S:LabNet;T:WPA;P:s3cr3t;;");
+        m.on_key(DeckKey::Back);
+
+        m.on_key(DeckKey::Soft(3));
+        assert_eq!(m.view(), View::Raw);
+        m.on_key(DeckKey::End);
+        let raw_end = m.render().text();
+        assert!(raw_end.contains("Page 230"), "{raw_end}");
     }
 }

@@ -704,3 +704,40 @@ fn pty_interoperates_with_installed_libnfc_c_binaries() {
 
     let _ = fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn cli_nfc_convert_round_trips_ndef_nfc_and_mfd_with_0600_modes() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let bin = env!("CARGO_BIN_EXE_cz-cap");
+    let dir = std::env::temp_dir().join(format!("cz-cap-conv-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(&dir).unwrap();
+
+    let ndef_in = dir.join("in.ndef");
+    let nfc_mid = dir.join("mid.nfc");
+    let mfd_mid = dir.join("mid.mfd");
+    let ndef_out = dir.join("out.ndef");
+    let raw_ndef = b"\xD1\x01\x09U\x04kali.org";
+    fs::write(&ndef_in, raw_ndef).unwrap();
+
+    for (src, dst) in [(&ndef_in, &nfc_mid), (&nfc_mid, &mfd_mid), (&mfd_mid, &ndef_out)] {
+        let st = Command::new(bin)
+            .args(["nfc-convert", src.to_str().unwrap(), "-o", dst.to_str().unwrap()])
+            .status()
+            .unwrap();
+        assert!(st.success(), "failed converting {} -> {}", src.display(), dst.display());
+        assert_eq!(fs::metadata(dst).unwrap().permissions().mode() & 0o777, 0o600);
+    }
+    assert_eq!(fs::read(&ndef_out).unwrap(), raw_ndef);
+
+    let bad = dir.join("bad.mfd");
+    fs::write(&bad, [0u8; 77]).unwrap();
+    let st = Command::new(bin)
+        .args(["nfc-convert", bad.to_str().unwrap(), "-o", dir.join("bad.nfc").to_str().unwrap()])
+        .status()
+        .unwrap();
+    assert!(!st.success());
+
+    let _ = fs::remove_dir_all(&dir);
+}

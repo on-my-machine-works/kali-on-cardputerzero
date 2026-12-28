@@ -70,6 +70,7 @@ fn usage() {
   cz-cap reset-lcd     [--json]
   cz-cap nfc-bridge    [--idle-timeout N] [--pty PATH] [--mock]
   cz-cap nfc-exec      [--pty PATH] [--mock] [--] <cmd> [args...]
+  cz-cap nfc-convert   <input> -o <output> [--from nfc|mfd|ndef] [--to nfc|mfd|ndef]
   cz-cap gpspipe       [-w | -r | -R] [-n count] [-x sec] [-o file] [server[:port[:device]]]"
     );
 }
@@ -554,6 +555,122 @@ fn run_nfc_exec(raw_args: &[String]) -> i32 {
     }
 }
 
+fn run_nfc_convert(raw_args: &[String]) -> i32 {
+    use cz_cap::nfc_fmt::{
+        convert_nfc_bytes, read_bounded_nofollow, write_private_output, NfcFormat,
+    };
+
+    let mut input: Option<PathBuf> = None;
+    let mut output: Option<PathBuf> = None;
+    let mut in_fmt: Option<NfcFormat> = None;
+    let mut out_fmt: Option<NfcFormat> = None;
+    let mut it = raw_args.iter();
+    while let Some(arg) = it.next() {
+        if arg == "-h" || arg == "--help" {
+            eprintln!(
+                "Usage: cz-cap nfc-convert <input> -o <output> [--from nfc|mfd|ndef] [--to nfc|mfd|ndef]"
+            );
+            return 0;
+        } else if arg == "-o" || arg == "--output" {
+            let Some(v) = it.next() else {
+                eprintln!("cz-cap nfc-convert: {arg} requires a file path");
+                return 2;
+            };
+            output = Some(PathBuf::from(v));
+        } else if let Some(v) = arg.strip_prefix("--output=") {
+            output = Some(PathBuf::from(v));
+        } else if arg == "--from" {
+            let Some(v) = it.next() else {
+                eprintln!("cz-cap nfc-convert: --from requires nfc, mfd, or ndef");
+                return 2;
+            };
+            let Some(f) = NfcFormat::parse(v) else {
+                eprintln!("cz-cap nfc-convert: unknown format '{v}' (expected nfc, mfd, or ndef)");
+                return 2;
+            };
+            in_fmt = Some(f);
+        } else if let Some(v) = arg.strip_prefix("--from=") {
+            let Some(f) = NfcFormat::parse(v) else {
+                eprintln!("cz-cap nfc-convert: unknown format '{v}' (expected nfc, mfd, or ndef)");
+                return 2;
+            };
+            in_fmt = Some(f);
+        } else if arg == "--to" || arg == "--format" {
+            let Some(v) = it.next() else {
+                eprintln!("cz-cap nfc-convert: {arg} requires nfc, mfd, or ndef");
+                return 2;
+            };
+            let Some(f) = NfcFormat::parse(v) else {
+                eprintln!("cz-cap nfc-convert: unknown format '{v}' (expected nfc, mfd, or ndef)");
+                return 2;
+            };
+            out_fmt = Some(f);
+        } else if let Some(v) = arg.strip_prefix("--to=").or_else(|| arg.strip_prefix("--format="))
+        {
+            let Some(f) = NfcFormat::parse(v) else {
+                eprintln!("cz-cap nfc-convert: unknown format '{v}' (expected nfc, mfd, or ndef)");
+                return 2;
+            };
+            out_fmt = Some(f);
+        } else if arg.starts_with('-') {
+            eprintln!("cz-cap nfc-convert: unknown option '{arg}'");
+            return 2;
+        } else if input.is_none() {
+            input = Some(PathBuf::from(arg));
+        } else if output.is_none() {
+            output = Some(PathBuf::from(arg));
+        } else {
+            eprintln!("cz-cap nfc-convert: unexpected extra argument '{arg}'");
+            return 2;
+        }
+    }
+
+    let (Some(in_path), Some(out_path)) = (input, output) else {
+        eprintln!(
+            "Usage: cz-cap nfc-convert <input> -o <output> [--from nfc|mfd|ndef] [--to nfc|mfd|ndef]"
+        );
+        return 2;
+    };
+    let in_hint = in_fmt.or_else(|| NfcFormat::from_path(&in_path));
+    let Some(target_fmt) = out_fmt.or_else(|| NfcFormat::from_path(&out_path)) else {
+        eprintln!(
+            "cz-cap nfc-convert: cannot infer target format from '{}'; pass --to nfc|mfd|ndef",
+            out_path.display()
+        );
+        return 2;
+    };
+
+    let raw = match read_bounded_nofollow(&in_path) {
+        Ok(b) => b,
+        Err(e) => {
+            eprintln!("cz-cap nfc-convert: {}: {e}", in_path.display());
+            return 1;
+        }
+    };
+    let (converted, warn) = match convert_nfc_bytes(&raw, in_hint, target_fmt) {
+        Ok(pair) => pair,
+        Err(e) => {
+            eprintln!("cz-cap nfc-convert: {e}");
+            return 1;
+        }
+    };
+    if let Some(msg) = warn {
+        eprintln!("cz-cap nfc-convert: {msg}");
+    }
+    if let Err(e) = write_private_output(&out_path, &converted) {
+        eprintln!("cz-cap nfc-convert: {}: {e}", out_path.display());
+        return 1;
+    }
+    println!(
+        "Converted {} -> {} ({} B, .{}).",
+        in_path.display(),
+        out_path.display(),
+        converted.len(),
+        target_fmt.ext()
+    );
+    0
+}
+
 fn opt_label(v: Option<bool>) -> &'static str {
     match v {
         Some(true) => "on",
@@ -577,6 +694,9 @@ fn main() {
     }
     if cmd == "nfc-bridge" {
         process::exit(run_nfc_bridge(&args.collect::<Vec<_>>()));
+    }
+    if cmd == "nfc-convert" {
+        process::exit(run_nfc_convert(&args.collect::<Vec<_>>()));
     }
     if cmd == "nfc-exec" {
         process::exit(run_nfc_exec(&args.collect::<Vec<_>>()));
