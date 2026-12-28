@@ -1025,6 +1025,9 @@ fn ipv4_walk() -> Vec<(String, String, u32)> {
 mod served_tests {
     use super::*;
 
+    /// While a socket is bound, every poll in this process replaces the served reading.
+    static ONE_AT_A_TIME: Mutex<()> = Mutex::new(());
+
     fn sample() -> Status {
         Status {
             battery: 83,
@@ -1080,6 +1083,7 @@ mod served_tests {
 
     #[test]
     fn a_new_minute_is_read_before_the_interval_is_over() {
+        let _alone = ONE_AT_A_TIME.lock();
         let mut source = StatusSource::new(Duration::from_secs(60));
         source.poll();
         source.minute = 0;
@@ -1090,6 +1094,7 @@ mod served_tests {
     /// An app's `StatusSource` gets flipctl's reading over the socket.
     #[test]
     fn an_app_asks_flipctl_for_the_bar() {
+        let _alone = ONE_AT_A_TIME.lock();
         let path = std::env::temp_dir().join(format!("flipctl-status-{}.sock", std::process::id()));
         let _listener = crate::ipc::Listener::bind_at(path.clone()).expect("bind");
         *SERVED.lock().unwrap() = Some(sample());
