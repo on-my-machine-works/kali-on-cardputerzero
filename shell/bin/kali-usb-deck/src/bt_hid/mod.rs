@@ -80,7 +80,7 @@ fn pauses(gadget: bool, header_5v: bool) -> String {
 fn pauses_now() -> String {
     let rail = std::fs::read_to_string("/sys/class/leds/ext_5v_out/brightness");
     let header_5v = rail.is_ok_and(|v| v.trim().parse().is_ok_and(|v: u32| v > 0));
-    pauses(UsbArsenal::active_gadget_summary() != "HOST", header_5v)
+    pauses(UsbArsenal::active_mode() != "off", header_5v)
 }
 
 impl State {

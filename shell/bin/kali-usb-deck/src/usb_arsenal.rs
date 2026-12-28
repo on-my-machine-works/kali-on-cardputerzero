@@ -75,34 +75,14 @@ impl UsbArsenal {
             scan_files(&[&home_payloads, SYSTEM_PAYLOADS[0], SYSTEM_PAYLOADS[1]], &["duck", "txt"]);
     }
 
-    pub(crate) fn active_gadget_summary() -> String {
-        let udc = std::fs::read_to_string("/sys/kernel/config/usb_gadget/kali_cz/UDC")
-            .unwrap_or_default();
-        let udc = udc.trim();
-        if udc.is_empty() {
-            return "HOST".into();
+    /// The mode of the port, as the helper calls it, or `off`.
+    pub(crate) fn active_mode() -> &'static str {
+        let gadget = Path::new("/sys/kernel/config/usb_gadget/kali_cz");
+        let read = |name: &str| std::fs::read_to_string(gadget.join(name)).unwrap_or_default();
+        if read("UDC").trim().is_empty() {
+            return "off";
         }
-        let funcs = std::fs::read_dir("/sys/kernel/config/usb_gadget/kali_cz/configs/c.1")
-            .ok()
-            .into_iter()
-            .flatten()
-            .flatten()
-            .map(|e| e.file_name().to_string_lossy().into_owned())
-            .collect::<Vec<_>>();
-        let has = |p: &str| funcs.iter().any(|f| f.starts_with(p));
-        if has("ffs.mtp") {
-            "MTP+NET".into()
-        } else if has("mass_storage.") {
-            "ISO+NET".into()
-        } else if has("hid.") && (has("ncm.") || has("ecm.")) {
-            "COMBO".into()
-        } else if has("hid.") {
-            "HID".into()
-        } else if has("ncm.") || has("ecm.") {
-            "NET".into()
-        } else {
-            "ACTIVE".into()
-        }
+        mode_of(flipctl_app::usb_gadget_mode(), &read("strings/0x409/product"))
     }
 
     fn current_lun_file() -> String {
@@ -274,21 +254,8 @@ impl App for UsbArsenal {
     fn page(&self) -> Page {
         match self.tab {
             Tab::Modes => {
-                let active = Self::active_gadget_summary();
-                let sidekick_st = read_tunnel_snap().sidekick_status();
-                let items: Vec<Item> = MODES
-                    .iter()
-                    .enumerate()
-                    .map(|(idx, (label, desc, action))| {
-                        let st = match action {
-                            ModeAction::BorrowHostProxy => sidekick_st.as_str(),
-                            ModeAction::Gadget(_) if idx == 0 => active.as_str(),
-                            ModeAction::Gadget(_) => *desc,
-                        };
-                        item(*label).status(st)
-                    })
-                    .collect();
-                Page::menu(items).id("modes")
+                let sidekick = read_tunnel_snap().sidekick_status();
+                Page::menu(mode_items(Self::active_mode(), &sidekick)).id("modes")
             }
             Tab::Isos => {
                 let mounted = Self::current_lun_file();
@@ -394,6 +361,28 @@ impl App for UsbArsenal {
             _ => false,
         }
     }
+}
+
+/// `net` and `router-lan` have the same functions, and only another name for the computer.
+fn mode_of(mode: &'static str, product: &str) -> &'static str {
+    if mode == "net" && product.contains("Router LAN") {
+        "router-lan"
+    } else {
+        mode
+    }
+}
+
+fn mode_items(active: &str, sidekick: &str) -> Vec<Item> {
+    let status = |desc: &str, action: &ModeAction| match action {
+        ModeAction::BorrowHostProxy => sidekick.to_string(),
+        ModeAction::Gadget(args) if args[0] == active => "ACTIVE".into(),
+        // These modes have no row of their own, and this one ends them.
+        ModeAction::Gadget(["off"]) if ["iso", "loot", "hid"].contains(&active) => {
+            format!("ends {}", active.to_uppercase())
+        }
+        ModeAction::Gadget(_) => desc.into(),
+    };
+    MODES.iter().map(|(label, desc, action)| item(*label).status(status(desc, action))).collect()
 }
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
@@ -539,6 +528,30 @@ mod tests {
             assert!(keys[1].contains("Modes") && keys[2].contains("ISOs"));
             assert!(keys[3].contains("BadUSB"));
         }
+    }
+
+    #[test]
+    fn only_the_mode_in_use_is_marked() {
+        let marked = |active: &str| {
+            let items = mode_items(active, "10.55.0.2");
+            let is_marked = |i: &&Item| i.status == "ACTIVE" || i.status.starts_with("ends");
+            let found = items.iter().filter(is_marked);
+            found.map(|i| (i.label.clone(), i.status.clone())).collect::<Vec<_>>()
+        };
+        for (active, label, status) in [
+            ("combo", "Combo (Net+HID)", "ACTIVE"),
+            ("mtp", "MTP + Serial", "ACTIVE"),
+            ("net", "USB Net Only", "ACTIVE"),
+            ("router-lan", "Router LAN", "ACTIVE"),
+            ("off", "Disable (Host)", "ACTIVE"),
+            ("iso", "Disable (Host)", "ends ISO"),
+            ("loot", "Disable (Host)", "ends LOOT"),
+        ] {
+            assert_eq!(marked(active), [(label.to_string(), status.to_string())], "{active}");
+        }
+        assert_eq!(mode_of("net", "CardputerZero Kali Router LAN\n"), "router-lan");
+        assert_eq!(mode_of("net", "CardputerZero Kali Net\n"), "net");
+        assert_eq!(mode_of("combo", "Router LAN"), "combo");
     }
 
     #[test]
