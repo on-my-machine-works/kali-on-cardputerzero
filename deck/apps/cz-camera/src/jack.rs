@@ -1,254 +1,19 @@
 //! Memo playback, for headphones only. `cz-deck --camera-player` is a process of its
 //! own: whatever happens to the camera, it ends the sound and gives the speaker back.
-//!
-//! The speaker is switched off before the first sample and back on only after the sound
-//! has drained, so pulling the plug in the middle of a memo is silent.
 
-use std::fs::{self, File};
 use std::io::{self, Read, Write};
-use std::os::fd::AsRawFd;
-use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::Duration;
 
-pub const PLUG_IN: &str = "Plug in headphones to play";
+pub use cz_kit::audio::{parse_switch, Es8389, Outcome, Route, PLUG_IN};
 
-const CARD: &str = "ES8389Audio";
-const SINK: &str = "alsa_output.platform-sound.stereo-fallback";
-const JACK_INPUT: &str = "ES8389-Audio Headphones";
-/// 50 ms of sound: how far the stream may run before the jack is looked at again.
-const CHUNK: usize = 2 * crate::voice::RATE as usize / 20;
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Outcome {
-    Done,
-    /// No headphones, or no way to tell: nothing was played.
-    Refused,
-    Unplugged,
-    Stopped,
-    Failed,
-}
-
-impl Outcome {
-    pub const ALL: [(Outcome, &'static str); 5] = [
-        (Self::Done, "done"),
-        (Self::Refused, "refused"),
-        (Self::Unplugged, "unplugged"),
-        (Self::Stopped, "stopped"),
-        (Self::Failed, "failed"),
-    ];
-}
-
-pub trait Route {
-    /// Whether headphones are in the jack, or `None` when that cannot be read.
-    fn plugged(&mut self) -> Option<bool>;
-    fn speaker(&mut self) -> Option<bool>;
-    /// True only when the switch reads back as set.
-    fn set_speaker(&mut self, on: bool) -> bool;
-    fn start(&mut self) -> io::Result<()>;
-    /// Play a little. `Ok(false)` while there is no room for more yet.
-    fn feed(&mut self, sound: &[u8]) -> io::Result<bool>;
-    /// Whether everything fed has been played.
-    fn drained(&mut self) -> bool;
-    /// End the stream, at once, and wait until none of it is left in a buffer.
-    fn stop(&mut self);
-    fn wait(&mut self);
-}
-
-/// Play `sound` (16 kHz mono s16le), but only into headphones.
+/// Play `sound` (16 kHz mono s16le), strictly into headphones.
 pub fn play(
     route: &mut impl Route,
     sound: &[u8],
     stop: &AtomicBool,
     started: impl FnOnce(),
 ) -> Outcome {
-    if route.plugged() != Some(true) {
-        return Outcome::Refused;
-    }
-    let Some(speaker) = route.speaker() else {
-        return Outcome::Refused;
-    };
-    let outcome = if !route.set_speaker(false)
-        || route.speaker() != Some(false)
-        || route.plugged() != Some(true)
-    {
-        Outcome::Refused
-    } else if route.start().is_err() {
-        Outcome::Failed
-    } else {
-        started();
-        let outcome = stream(route, sound, stop);
-        route.stop();
-        outcome
-    };
-    if speaker {
-        route.set_speaker(true);
-    }
-    outcome
-}
-
-fn stream(route: &mut impl Route, sound: &[u8], stop: &AtomicBool) -> Outcome {
-    let mut chunks = sound.chunks(CHUNK);
-    let mut next = chunks.next();
-    loop {
-        if stop.load(Ordering::Relaxed) {
-            return Outcome::Stopped;
-        }
-        if route.plugged() != Some(true) {
-            return Outcome::Unplugged;
-        }
-        match next {
-            Some(chunk) => match route.feed(chunk) {
-                Ok(true) => next = chunks.next(),
-                Ok(false) => route.wait(),
-                Err(_) => return Outcome::Failed,
-            },
-            None if route.drained() => return Outcome::Done,
-            None => route.wait(),
-        }
-    }
-}
-
-/// The ES8389 card: the jack's input switch (GPIO17), the speaker's mixer switch
-/// (GPIO24), and PipeWire for the sound.
-struct Es8389 {
-    jack: File,
-    player: Option<Child>,
-}
-
-impl Es8389 {
-    fn open() -> io::Result<Self> {
-        for dir in fs::read_dir("/sys/class/input")?.flatten() {
-            let name = fs::read_to_string(dir.path().join("device/name")).unwrap_or_default();
-            if name.trim() == JACK_INPUT && dir.file_name().as_encoded_bytes().starts_with(b"event")
-            {
-                let jack = File::open(std::path::Path::new("/dev/input").join(dir.file_name()))?;
-                // Two players must never restore GPIO24 underneath one another.
-                // SAFETY: the file stays open through speaker restoration.
-                if unsafe { libc::flock(jack.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } != 0 {
-                    return Err(io::Error::last_os_error());
-                }
-                return Ok(Self { jack, player: None });
-            }
-        }
-        Err(io::ErrorKind::NotFound.into())
-    }
-
-    fn amixer(args: &[&str]) -> Option<bool> {
-        let out = Command::new("/usr/bin/amixer")
-            .args(["-c", CARD])
-            .args(args)
-            .env("LC_ALL", "C")
-            .stdin(Stdio::null())
-            .stderr(Stdio::null())
-            .output()
-            .ok()?;
-        parse_switch(&String::from_utf8_lossy(&out.stdout)).filter(|_| out.status.success())
-    }
-}
-
-fn parse_switch(text: &str) -> Option<bool> {
-    match text
-        .lines()
-        .find_map(|l| l.trim().strip_prefix(": values="))?
-    {
-        "on" => Some(true),
-        "off" => Some(false),
-        _ => None,
-    }
-}
-
-impl Route for Es8389 {
-    fn plugged(&mut self) -> Option<bool> {
-        const SW_HEADPHONE_INSERT: u8 = 1 << 2;
-        const EVIOCGSW_8: libc::c_ulong = 0x8008_451b;
-        let mut bits = [0u8; 8];
-        // SAFETY: the ioctl writes at most the 8 bytes its number names.
-        let got = unsafe { libc::ioctl(self.jack.as_raw_fd(), EVIOCGSW_8 as _, bits.as_mut_ptr()) };
-        (got >= 0).then_some(bits[0] & SW_HEADPHONE_INSERT != 0)
-    }
-
-    fn speaker(&mut self) -> Option<bool> {
-        Self::amixer(&["cget", "name=Speaker Switch"])
-    }
-
-    fn set_speaker(&mut self, on: bool) -> bool {
-        Self::amixer(&["cset", "name=Speaker Switch", if on { "on" } else { "off" }]) == Some(on)
-    }
-
-    fn start(&mut self) -> io::Result<()> {
-        let rate = crate::voice::RATE.to_string();
-        let mut child = Command::new("/usr/bin/pw-cat")
-            .args([
-                "--playback",
-                "--raw",
-                "--format",
-                "s16",
-                "--channels",
-                "1",
-                "--rate",
-                &rate,
-                "--target",
-                SINK,
-            ])
-            // Without this, WirePlumber moves the stream to another sink, such as HDMI.
-            .args([
-                "-P",
-                "{ node.dont-fallback = true node.dont-reconnect = true node.dont-move = true }",
-                "-",
-            ])
-            .env_remove("PIPEWIRE_NODE")
-            .stdin(Stdio::piped())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .spawn()?;
-        let pipe = child.stdin.as_ref().expect("piped").as_raw_fd();
-        // SAFETY: `pipe` is open. A short pipe keeps the writes in step with the sound.
-        unsafe {
-            libc::fcntl(pipe, libc::F_SETPIPE_SZ, 4096);
-            if libc::fcntl(pipe, libc::F_SETFL, libc::O_NONBLOCK) < 0 {
-                let err = io::Error::last_os_error();
-                let _ = child.kill();
-                let _ = child.wait();
-                return Err(err);
-            }
-        }
-        self.player = Some(child);
-        Ok(())
-    }
-
-    fn feed(&mut self, sound: &[u8]) -> io::Result<bool> {
-        let Some(pipe) = self.player.as_mut().and_then(|p| p.stdin.as_mut()) else {
-            return Err(io::ErrorKind::BrokenPipe.into());
-        };
-        // Up to 4096 bytes, a pipe takes all of a write or nothing.
-        match pipe.write(sound) {
-            Ok(n) if n == sound.len() => Ok(true),
-            Ok(_) => Err(io::ErrorKind::WriteZero.into()),
-            Err(e) if e.kind() == io::ErrorKind::WouldBlock => Ok(false),
-            Err(e) => Err(e),
-        }
-    }
-
-    fn drained(&mut self) -> bool {
-        self.player.as_mut().is_none_or(|p| {
-            p.stdin = None;
-            !matches!(p.try_wait(), Ok(None))
-        })
-    }
-
-    fn stop(&mut self) {
-        if let Some(mut p) = self.player.take() {
-            let _ = p.kill();
-            let _ = p.wait();
-        }
-        // What the codec still holds must not reach a speaker switched on again.
-        std::thread::sleep(Duration::from_millis(150));
-    }
-
-    fn wait(&mut self) {
-        std::thread::sleep(Duration::from_millis(5));
-    }
+    cz_kit::audio::play_pcm(route, sound, crate::voice::RATE, stop, started)
 }
 
 /// The player process: the memo comes in on stdin, `playing` and the outcome go out.
@@ -278,7 +43,7 @@ pub fn player() {
         let _ = io::copy(&mut io::stdin(), &mut io::sink());
         STOP.store(true, Ordering::Relaxed);
     });
-    let outcome = match (read, Es8389::open()) {
+    let outcome = match (read, Es8389::open(crate::voice::RATE)) {
         (Ok(()), Ok(mut card)) => play(&mut card, &sound, &STOP, || say("playing")),
         _ => Outcome::Refused,
     };
@@ -296,6 +61,8 @@ fn say(line: &str) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    const CHUNK: usize = 2 * crate::voice::RATE as usize / 20;
 
     struct Fake {
         /// The jack's answers, the last one for ever.

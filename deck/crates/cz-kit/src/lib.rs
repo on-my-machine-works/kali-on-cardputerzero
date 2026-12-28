@@ -22,6 +22,7 @@
 //! that touches generated types is provided as macros ([`apply_theme!`],
 //! [`slint_rows!`], [`slint_softkeys!`], [`slint_kvs!`], [`slint_chips!`]).
 
+pub mod audio;
 pub mod geometry;
 pub mod keys;
 pub mod model;
