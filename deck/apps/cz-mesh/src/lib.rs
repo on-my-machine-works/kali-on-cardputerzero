@@ -12,8 +12,8 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use backend::{MeshBackend, MeshEvent, MeshtasticTcp};
 use cz_cap::gpsd::{ConstellationSummary, FixMode, GnssFix};
 use cz_cap::{
-    app_hidden, check_preflight, finish_links, hardware_key, ExpectedHardware, GnssLink, LinkEvent,
-    MeshStage0, PreflightCheck, Worker,
+    app_hidden, atomic_write_private, check_preflight, finish_links, hardware_key, loot,
+    ExpectedHardware, GnssLink, LinkEvent, LootDir, MeshStage0, PreflightCheck, Worker,
 };
 use cz_kit::keys::{self, KeyCtx};
 use cz_runner::handoff::{self, find_executable, TermJob};
@@ -163,6 +163,16 @@ fn seed_demo(model: &mut Model) {
     ]);
     model.pipe.forwarded = 2;
     model.pipe.rate_limited = 1;
+}
+
+pub fn save_mesh_loot(model: &Model) -> Result<(std::path::PathBuf, LootDir), String> {
+    let dir = loot::resolve(state::APP).map_err(|e| e.to_string())?;
+    let ts = format!("{}Z", cz_cap::gpsd::utc_hms_now());
+    let filename = format!("mesh_{}.jsonl", ts.replace(':', ""));
+    let jsonl = model.build_loot_jsonl(&ts);
+    let path =
+        atomic_write_private(&dir.path, &filename, jsonl.as_bytes()).map_err(|e| e.to_string())?;
+    Ok((path, dir))
 }
 
 /// The one connection to the service, which serves one client.
@@ -334,6 +344,7 @@ impl Inner {
     fn on_tick(&mut self) {
         self.ticks = self.ticks.wrapping_add(1);
         self.model.passive = cz_kit::system::passive_enabled();
+        self.model.loot = loot::resolve(state::APP).ok();
         if self.listening {
             let hidden = self.sync_hidden();
             if !hidden
@@ -671,6 +682,17 @@ impl Inner {
                         c.set_input_active(true);
                     }
                 }
+                Effect::SaveLoot => match save_mesh_loot(&self.model) {
+                    Ok((path, dir)) => {
+                        self.model.toast = dir.mode.saved().into();
+                        self.model.loot = Some(dir);
+                        self.model.logs.push_back(format!("saved {}", path.display()));
+                    }
+                    Err(e) => {
+                        self.model.toast = "Save failed".into();
+                        self.model.logs.push_back(e);
+                    }
+                },
             }
         }
     }

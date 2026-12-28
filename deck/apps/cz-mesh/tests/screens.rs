@@ -1,3 +1,5 @@
+use std::fs;
+
 use cz_kit::keys::DeckKey;
 use cz_kit::shot;
 use cz_mesh::state::View;
@@ -29,6 +31,15 @@ fn assert_native_softkeys(app: &cz_mesh::App) {
 #[test]
 fn mesh_progressive_chat_nodes_pipe_and_shots() {
     let _g = shot::install();
+    let dir = std::env::temp_dir().join(format!("cz-mesh-loot-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    let captures = dir.join("captures");
+    let tmpfs = dir.join("tmpfs");
+    fs::create_dir_all(&dir).unwrap();
+    std::env::set_var("CZ_HUB_PATH", dir.join("cz-targets.json"));
+    std::env::set_var("CZ_CAPTURES_DIR", &captures);
+    std::env::set_var("CZ_LOOT_TMPFS_DIR", &tmpfs);
+    std::env::set_var("CZ_MOCK_VAULT", "locked");
     std::env::set_var("CZ_STEALTH", "off");
     std::env::set_var("CZ_THEME", "kali-dark");
 
@@ -165,10 +176,29 @@ fn mesh_progressive_chat_nodes_pipe_and_shots() {
     assert_eq!(app.inspect(|m| m.messages.len()).unwrap(), 3);
     save("1_home");
 
-    // Nodes tab via [6] View softkey.
     shot::press(w, DeckKey::Soft(2));
     assert_eq!(app.inspect(|m| m.view()).unwrap(), View::Nodes);
     save("2_active_or_detail");
+
+    shot::press(w, DeckKey::Soft(1)); // [5] Save
+    let tmp_mesh = tmpfs.join("cz-mesh");
+    let tmp_files: Vec<_> = fs::read_dir(&tmp_mesh)
+        .unwrap()
+        .filter_map(Result::ok)
+        .collect();
+    assert_eq!(tmp_files.len(), 1);
+    {
+        use std::os::unix::fs::PermissionsExt;
+        assert_eq!(
+            tmp_files[0].metadata().unwrap().permissions().mode() & 0o777,
+            0o600
+        );
+        let body = fs::read_to_string(tmp_files[0].path()).unwrap();
+        assert!(body.contains("\"type\":\"meta\"") && body.contains("\"region\":\"US\""), "{body}");
+        assert!(body.contains("\"type\":\"node\"") && body.contains("\"KALI-2\""), "{body}");
+        assert!(body.contains("\"type\":\"chat\"") && body.contains("Ridge relay"), "{body}");
+    }
+    assert!(!captures.join("cz-mesh").exists());
 
     // Alert Pipe tab via [6] View softkey + RP-SMA antenna confirm + enable.
     shot::press(w, DeckKey::Soft(2));
@@ -191,6 +221,10 @@ fn mesh_progressive_chat_nodes_pipe_and_shots() {
     save("4_help");
 
     for k in [
+        "CZ_HUB_PATH",
+        "CZ_CAPTURES_DIR",
+        "CZ_LOOT_TMPFS_DIR",
+        "CZ_MOCK_VAULT",
         "CZ_MOCK_PREFLIGHT",
         "CZ_STEALTH",
         "CZ_THEME",
@@ -199,4 +233,5 @@ fn mesh_progressive_chat_nodes_pipe_and_shots() {
     ] {
         std::env::remove_var(k);
     }
+    let _ = fs::remove_dir_all(&dir);
 }

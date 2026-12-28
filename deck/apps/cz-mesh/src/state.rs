@@ -1,12 +1,14 @@
 use std::collections::VecDeque;
 
 use cz_cap::gpsd::{distance_bearing, format_distance, FixMode, GnssFix};
+use cz_cap::loot::{LootDir, StorageMode};
 use cz_cap::{MeshStage0, PreflightCheck, TxInterlock};
 use cz_kit::geometry::fit_px;
 use cz_kit::keys::DeckKey;
 use cz_kit::model::{Chip, Kv, Row, Softkey, Tone};
 use cz_kit::nav::{ListNav, ViewStack};
 use cz_kit::screen::{Body, Col, Detail, Screen, Table};
+use serde::Serialize;
 
 use crate::region::{self, Region, REGIONS};
 
@@ -45,6 +47,7 @@ pub enum Effect {
     TogglePipe,
     SendTestAlert,
     OpenInput,
+    SaveLoot,
 }
 
 #[derive(Clone, Debug)]
@@ -113,6 +116,7 @@ pub struct Model {
     /// The region that is being set. The service restarts for it.
     pub region_busy: Option<&'static Region>,
     pub interlock: TxInterlock,
+    pub loot: Option<LootDir>,
     pub selected_node: Option<MeshNode>,
     pub pending_tx: Option<PendingTx>,
     pub toast: String,
@@ -175,6 +179,7 @@ impl Model {
             region: None,
             region_busy: None,
             interlock: TxInterlock::new(),
+            loot: cz_cap::loot::resolve(APP).ok(),
             selected_node: None,
             pending_tx: None,
             toast: String::new(),
@@ -199,6 +204,115 @@ impl Model {
 
     pub fn tx_armed(&self) -> bool {
         !self.passive && self.interlock.is_armed_for("868/915 MHz")
+    }
+
+    fn storage_chip(&self) -> Chip {
+        match self.loot.as_ref().map(|l| l.mode) {
+            Some(StorageMode::Vault) => Chip::new(StorageMode::Vault.label(), Tone::Ok),
+            Some(mode) => Chip::new(mode.label(), Tone::Dim),
+            None => Chip::new("NO SAVE", Tone::Warn),
+        }
+    }
+
+    pub fn build_loot_jsonl(&self, ts_utc: &str) -> String {
+        #[derive(Serialize)]
+        struct MetaRecord<'a> {
+            #[serde(rename = "type")]
+            kind: &'static str,
+            ts: &'a str,
+            #[serde(skip_serializing_if = "Option::is_none")]
+            region_code: Option<u32>,
+            region: String,
+            node_count: usize,
+            message_count: usize,
+            #[serde(skip_serializing_if = "Option::is_none")]
+            my_lat: Option<f64>,
+            #[serde(skip_serializing_if = "Option::is_none")]
+            my_lon: Option<f64>,
+            #[serde(skip_serializing_if = "Option::is_none")]
+            my_alt_m: Option<f64>,
+        }
+        #[derive(Serialize)]
+        struct NodeRecord<'a> {
+            #[serde(rename = "type")]
+            kind: &'static str,
+            id: String,
+            num: u32,
+            short_name: &'a str,
+            long_name: &'a str,
+            snr_db: f32,
+            rssi_dbm: i32,
+            hops: u8,
+            last_heard: &'a str,
+            #[serde(skip_serializing_if = "Option::is_none")]
+            lat: Option<f64>,
+            #[serde(skip_serializing_if = "Option::is_none")]
+            lon: Option<f64>,
+        }
+        #[derive(Serialize)]
+        struct ChatRecord<'a> {
+            #[serde(rename = "type")]
+            kind: &'static str,
+            sender: &'a str,
+            body: &'a str,
+            age: &'a str,
+            mine: bool,
+        }
+
+        let reg_name = match self.region {
+            Some(0) | None => "UNSET".into(),
+            Some(c) => region::name(c),
+        };
+        let (my_lat, my_lon, my_alt_m) = match &self.my_fix {
+            Some(f) => (f.lat, f.lon, f.alt_m),
+            None => (None, None, None),
+        };
+        let mut out = String::new();
+        if let Ok(line) = serde_json::to_string(&MetaRecord {
+            kind: "meta",
+            ts: ts_utc,
+            region_code: self.region,
+            region: reg_name,
+            node_count: self.nodes.len(),
+            message_count: self.messages.len(),
+            my_lat,
+            my_lon,
+            my_alt_m,
+        }) {
+            out.push_str(&line);
+            out.push('\n');
+        }
+        for n in &self.nodes {
+            if let Ok(line) = serde_json::to_string(&NodeRecord {
+                kind: "node",
+                id: format!("!{:08x}", n.num),
+                num: n.num,
+                short_name: &n.short_name,
+                long_name: &n.long_name,
+                snr_db: (n.snr * 10.0).round() / 10.0,
+                rssi_dbm: n.rssi,
+                hops: n.hops,
+                last_heard: &n.age_label,
+                lat: n.lat,
+                lon: n.lon,
+            }) {
+                out.push_str(&line);
+                out.push('\n');
+            }
+        }
+        for m in self.messages.iter().rev() {
+            if let Ok(line) = serde_json::to_string(&ChatRecord {
+                kind: "chat",
+                sender: &m.sender,
+                body: &m.body,
+                age: &m.age,
+                mine: m.mine,
+            }) {
+                out.push_str(&line);
+                out.push('\n');
+            }
+        }
+        out
     }
 
     /// Takes the position only while the receiver has a fix.
@@ -476,6 +590,7 @@ impl Model {
                     }
                     Vec::new()
                 }
+                DeckKey::Soft(1) => vec![Effect::SaveLoot],
                 DeckKey::Right | DeckKey::Soft(2) => {
                     self.cycle_tab(true);
                     Vec::new()
@@ -536,6 +651,7 @@ impl Model {
                     self.open_compose();
                     Vec::new()
                 }
+                DeckKey::Soft(2) => vec![Effect::SaveLoot],
                 DeckKey::Soft(3) => {
                     self.stack.push(View::Advanced);
                     Vec::new()
@@ -575,6 +691,7 @@ impl Model {
                     self.open_region();
                     Vec::new()
                 }
+                DeckKey::Soft(3) => vec![Effect::SaveLoot],
                 DeckKey::Enter | DeckKey::Soft(4) => vec![Effect::RetryPreflight],
                 k if self.adv_nav.key(k) => Vec::new(),
                 _ => Vec::new(),
@@ -610,6 +727,7 @@ impl Model {
         } else if self.tx_armed() {
             chips.push(Chip::new("TX:OK", Tone::Ok));
         }
+        chips.push(self.storage_chip());
 
         let close = Softkey::close(!self.stack.at_root());
 
@@ -767,7 +885,7 @@ impl Model {
                     chips,
                     softkeys: vec![
                         close,
-                        Softkey::none(),
+                        Softkey::new("Save"),
                         Softkey::new("View"),
                         Softkey::new("Adv"),
                         Softkey::new("Detail"),
@@ -872,7 +990,7 @@ impl Model {
                     softkeys: vec![
                         close,
                         Softkey::none(),
-                        Softkey::none(),
+                        Softkey::new("Save"),
                         Softkey::new("Adv"),
                         Softkey::probe("Msg", self.passive),
                     ],
@@ -997,7 +1115,7 @@ impl Model {
                         close,
                         Softkey::new("Region"),
                         Softkey::none(),
-                        Softkey::none(),
+                        Softkey::new("Save"),
                         Softkey::new("Refresh"),
                     ],
                     toast: self.toast.clone(),
