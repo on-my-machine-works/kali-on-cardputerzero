@@ -3,6 +3,7 @@
 pub mod child;
 pub mod conf;
 pub mod files;
+pub mod firewall;
 pub mod out;
 pub mod panel;
 pub mod run;

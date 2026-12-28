@@ -51,12 +51,11 @@ pub fn output(argv: &[&str]) -> Option<String> {
     Some(String::from_utf8_lossy(&done.stdout).into_owned())
 }
 
-/// Gives `input` to a program. Its errors are shown.
-pub fn feed(argv: &[&str], input: &str) -> bool {
-    let mut command = command(argv);
+pub fn feed(command: &mut Command, input: &str) -> bool {
     let started = command.stdin(Stdio::piped()).stdout(Stdio::null()).spawn();
     let Ok(mut running) = started else {
-        out::error(format!("{} is missing", argv[0]));
+        let name = command.get_program().display();
+        out::error(format!("{name} is missing"));
         return false;
     };
     if let Some(mut stdin) = running.stdin.take() {
@@ -89,8 +88,11 @@ mod tests {
         assert!(quiet(&sh("exit 0")) && !quiet(&sh("exit 3")) && !quiet(&["/no/program"]));
         assert_eq!(output(&sh("echo $LC_ALL; exit 1")).unwrap(), "C\n");
         assert_eq!(output(&["/no/program"]), None);
-        assert!(feed(&sh("test \"$(cat)\" = rules"), "rules"));
-        assert!(!feed(&sh("exec <&-; exit 1"), &"x".repeat(200_000)));
+        assert!(feed(&mut command(&sh("test \"$(cat)\" = rules")), "rules"));
+        assert!(!feed(
+            &mut command(&sh("exec <&-; exit 1")),
+            &"x".repeat(200_000)
+        ));
     }
 
     #[test]

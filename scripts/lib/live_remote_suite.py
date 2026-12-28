@@ -502,7 +502,7 @@ def stage_binaries() -> None:
           and not python_runs("cz-tunnel"),
           f"cz-tunnel {tunnel.get('status')}, and may list the profiles",
           f"cz-tunnel check failed: {tunnel=}, {profiles=}")
-    tools = ("cz-boot-config", "cz-tunnel", "cz-vault")
+    tools = ("cz-boot-config", "cz-stealth", "cz-tunnel", "cz-vault")
     links = {path: os.path.islink(path) and os.readlink(path) for path in (f"/usr/bin/{name}" for name in tools)}
     answers = {name: json.loads(sh(f"sudo -n /usr/bin/{name} status --json").stdout or "{}")
                for name in ("cz-tunnel", "cz-vault")}
@@ -1153,22 +1153,28 @@ grep -qx 'CZ_QA_EXTRA=keep' /etc/default/cz-stealth
 policy=/etc/NetworkManager/conf.d/90-cz-stealth.conf
 grep -qx 'wifi.cloned-mac-address=random' "$policy"
 grep -qx 'ethernet.cloned-mac-address=random' "$policy"
-for family in ip ip6; do
-    nft list chain "$family" filter CZ_STEALTH > /run/chain
-    grep -q 'iifname "lo".*accept' /run/chain
-    grep -q 'iifname "usb[*]".*accept' /run/chain
-done
+nft list chain inet cz_stealth input > /run/chain
+grep -q 'iifname "lo" accept' /run/chain
+grep -q 'iifname "usb[*]" accept' /run/chain
+grep -q 'iifname .*"wlan[*]".* drop' /run/chain
+grep -q 'tcp dport 1234 socket wildcard .* accept' /run/chain
 cz-stealth passive
 grep -qx 'STEALTH_MODE=on' /etc/default/cz-stealth
 grep -qx 'PASSIVE_MODE=on' /etc/default/cz-stealth
-nft list chain ip filter CZ_USB_GUARD > /run/chain
-grep -q 'iifname "usb0".*return' /run/chain
+nft list chain inet cz_stealth usb_proxy > /run/chain
+grep -q 'iifname != .*"usb0".* drop' /run/chain
+# The rules of a release that used iptables, and one of the user.
+iptables -N CZ_STEALTH; iptables -A CZ_STEALTH -j DROP; iptables -I INPUT -j CZ_STEALTH
+ip6tables -N CZ_STEALTH; ip6tables -I INPUT -j CZ_STEALTH
+iptables -A INPUT -p tcp --dport 9 -j DROP
 cz-stealth off
 grep -qx '# qa-stealth-comment' /etc/default/cz-stealth
 grep -qx 'CZ_QA_EXTRA=keep' /etc/default/cz-stealth
 test ! -e "$policy"
 nft list ruleset > /run/rules
-if grep -q CZ_STEALTH /run/rules; then exit 1; fi
+if grep -q 'CZ_STEALTH\|chain input ' /run/rules; then exit 1; fi
+grep -q 'tcp dport 9 .*drop' /run/rules
+iptables -D INPUT -p tcp --dport 9 -j DROP
 echo 'Stealth firewall and MAC policy passed'
 
 # The fixture generates a px config without a worker or network connection.
@@ -1474,8 +1480,8 @@ def stage_native_helpers():
 
     gpsd = Path("/etc/default/gpsd").read_text()
     check(st, 'GPSD_OPTIONS="-b -s 115200"' in gpsd, "gpsd opens the Cap read-only at 115200 baud", gpsd)
-    guard = sudo_sh("nft list chain ip filter CZ_USB_GUARD; nft list chain ip filter INPUT").stdout
-    check(st, "ip daddr 10.55.0.1 tcp dport 1080" in guard and 'iifname "usb0"' in guard and "drop" in guard,
+    guard = sudo_sh("nft list chain inet cz_stealth usb_proxy").stdout
+    check(st, "ip daddr 10.55.0.1 tcp dport 1080 iifname != {" in guard and '"usb0"' in guard and "drop" in guard,
           "Only the USB cable reaches the proxy on 10.55.0.1:1080", f"USB guard rules:\n{guard}")
 
 

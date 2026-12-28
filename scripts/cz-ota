@@ -956,6 +956,10 @@ restore_rollback_files() {
     if [[ -x /usr/bin/cz-stealth ]]; then
         /usr/bin/cz-stealth apply >/dev/null 2>&1 || true
     elif [[ -x /usr/local/bin/cz-stealth ]]; then /usr/local/bin/cz-stealth apply >/dev/null 2>&1 || true; fi
+    # The scripts of older releases use iptables, and would leave these rules on.
+    if [[ ! -L /usr/bin/cz-stealth ]]; then
+        nft delete table inet cz_stealth 2>/dev/null || true
+    fi
 }
 
 wait_ota_units_idle() {

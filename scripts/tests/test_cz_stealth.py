@@ -5,12 +5,19 @@ import subprocess
 import tempfile
 import unittest
 
+if __package__:
+    from .sys_program import tool
+else:
+    from sys_program import tool
+
 ROOT = Path(__file__).resolve().parents[2]
-TOOL = ROOT / "scripts/cz-stealth"
-FAKE = """#!/bin/sh
-echo "${0##*/} $*" >> "$CALLS"
-case "$*" in *" -C "*|"-C "*) exit 1 ;; esac
+FAKE = '#!/bin/sh\necho "${0##*/} $*" >> "$CALLS"\n'
+# Keeps the rules it gets, and refuses what is in "refused".
+NFT = FAKE + """rules=$(cat)
+if [ -e "$REFUSED" ] && printf %s "$rules" | grep -qf "$REFUSED"; then echo "nft: refused" >&2; exit 1; fi
+printf '%s\\n' "$rules" > "$RULES"
 """
+PORTS = '{ "wlan*", "wlx*", "lan*", "eth*", "en*", "ppp*", "wwan*" } drop'
 
 
 class CzStealthTests(unittest.TestCase):
@@ -23,21 +30,27 @@ class CzStealthTests(unittest.TestCase):
         self.policy = self.root / "etc/NetworkManager/conf.d/90-cz-stealth.conf"
         bin_dir = self.root / "bin"
         bin_dir.mkdir()
-        for name in ("iptables", "ip6tables", "nmcli", "sysctl", "systemctl", "sudo"):
+        for name in ("nft", "iptables", "ip6tables", "nmcli", "sysctl", "systemctl", "sudo"):
             fake = bin_dir / name
-            fake.write_text(FAKE)
+            fake.write_text(NFT if name == "nft" else FAKE)
             fake.chmod(fake.stat().st_mode | stat.S_IXUSR)
         self.env = {
             "PATH": f"{bin_dir}:/usr/bin:/bin",
             "CALLS": str(self.calls),
+            "RULES": str(self.root / "rules"),
+            "REFUSED": str(self.root / "refused"),
             "CZ_STEALTH_ROOT": str(self.root),
         }
 
-    def run_tool(self, *args):
+    def run_tool(self, *args, code=0):
         self.calls.write_text("")
-        done = subprocess.run([TOOL, *args], env=self.env, capture_output=True, text=True, check=False)
-        self.assertEqual(done.returncode, 0, done.stderr)
+        done = subprocess.run([tool("cz-stealth"), *args], env=self.env, capture_output=True, text=True, check=False)
+        self.assertEqual(done.returncode, code, done.stderr)
         return done.stdout, self.calls.read_text().splitlines()
+
+    def rules(self, mode):
+        self.run_tool(mode)
+        return (self.root / "rules").read_text()
 
     def saved(self):
         return dict(
@@ -123,30 +136,60 @@ class CzStealthTests(unittest.TestCase):
                 for line in ("wifi.cloned-mac-address=random", "ethernet.cloned-mac-address=random",
                              "connection.mdns=0", "connection.llmnr=0"):
                     self.assertIn(line, policy)
-                for tool in ("iptables", "ip6tables"):
-                    for iface in ("wlan+", "lan+"):
-                        self.assertIn(f"{tool} -A CZ_STEALTH -i {iface} -j DROP", calls)
-        self.run_tool("off")
+                for key in ("net.ipv4.icmp_echo_ignore_all=1", "net.ipv6.conf.all.use_tempaddr=2",
+                            "net.ipv6.conf.default.use_tempaddr=2"):
+                    self.assertIn(f"sysctl -qw {key}", calls)
+                self.assertIn(f"iifname {PORTS}", (self.root / "rules").read_text())
+        self.assertNotIn(PORTS, self.rules("off"))
         self.assertFalse(self.policy.exists())
 
     def test_the_iq_server_is_reachable_in_stealth_only(self):
         def opened(mode):
-            return [c for c in self.run_tool(mode)[1] if "--dport 1234" in c]
+            return [line for line in self.rules(mode).splitlines() if "dport 1234" in line]
 
         self.assertEqual(opened("off"), [])
         self.assertEqual(opened("passive"), [])
         (rule,) = opened("stealth")
         # Only while a server listens, and never for the USB address.
-        self.assertIn("-m socket", rule)
-        self.assertIn("! -d 10.55.0.1", rule)
+        self.assertIn("socket wildcard { 0, 1 } accept", rule)
+        self.assertIn("ip daddr != 10.55.0.1", rule)
+        # A kernel without this match still gets all the other rules.
+        (self.root / "refused").write_text("socket wildcard")
+        self.assertEqual(opened("stealth"), [])
+        self.assertIn(PORTS, (self.root / "rules").read_text())
 
     def test_the_usb_proxy_is_guarded_in_every_mode(self):
         for mode in ("off", "stealth", "passive"):
             with self.subTest(mode):
-                chain = [c.split("-A CZ_USB_GUARD ")[1] for c in self.run_tool(mode)[1] if "-A CZ_USB_GUARD" in c]
-                self.assertEqual(chain, ["-i lo -j RETURN", "-i usb0 -j RETURN", "-i flipusb0 -j RETURN", "-j DROP"])
-                self.assertIn("iptables -I INPUT 1 -d 10.55.0.1 -p tcp --dport 1080 -j CZ_USB_GUARD",
-                              self.calls.read_text())
+                self.assertIn('ip daddr 10.55.0.1 tcp dport 1080 iifname != { "lo", "usb0", "flipusb0" } drop',
+                              self.rules(mode))
+
+    def test_the_port_of_cz_share_stays_open(self):
+        state = self.root / "run/cz-share/state"
+        state.parent.mkdir(parents=True)
+        for text, wanted in (("MODE=hotspot\nIFACE=wlan0\n", True), ("MODE=off\nIFACE=wlan0\n", False)):
+            state.write_text(text)
+            for mode in ("off", "stealth", "passive"):
+                self.assertEqual('add element inet cz_stealth shared { "wlan0" }' in self.rules(mode), wanted, mode)
+
+    def test_the_rules_of_old_releases_go_after_the_new_ones_are_there(self):
+        for name in ("iptables", "ip6tables"):
+            (self.root / "bin" / name).write_text(FAKE + """[ "$*" = -S ] && printf '%s\\n' "-N CZ_STEALTH" \\
+                "-N CZ_USB_GUARD" "-N MINE" "-A INPUT -j CZ_STEALTH" "-A INPUT -j MINE" "-A CZ_USB_GUARD -j DROP"\n""")
+        for mode in ("off", "apply", "stealth", "passive"):
+            calls = [call for call in self.run_tool(mode)[1] if call.startswith(("nft", "ip"))]
+            removed = ["-S", "-D INPUT -j CZ_STEALTH", "-F CZ_STEALTH", "-X CZ_STEALTH", "-F CZ_USB_GUARD", "-X CZ_USB_GUARD"]
+            self.assertEqual(calls, ["nft -f -", *(f"{ipt} {args}" for ipt in ("iptables", "ip6tables") for args in removed)])
+
+    def test_a_firewall_that_fails_is_told_and_keeps_the_old_rules(self):
+        (self.root / "refused").write_text("table")
+        for mode in ("stealth", "passive"):
+            out, calls = self.run_tool(mode, code=1)
+            self.assertEqual(out, "")
+            self.assertFalse([call for call in calls if call.startswith("ip")])
+            self.assertTrue(self.policy.exists())
+        self.assertIn("systemctl stop meshtasticd.service", calls)
+        self.assertIn("nmcli general reload", calls)
 
     def test_toggle_leaves_any_mode_first(self):
         for start, after in (("off", "STEALTH"), ("stealth", "OFF"), ("passive", "OFF")):
@@ -156,7 +199,7 @@ class CzStealthTests(unittest.TestCase):
                 self.assertRegex(self.run_tool("status")[0], rf"(?m)^Mode +: {after}$")
 
     def test_a_wrong_mode_is_refused(self):
-        done = subprocess.run([TOOL, "loud"], env=self.env, capture_output=True, text=True, check=False)
+        done = subprocess.run([tool("cz-stealth"), "loud"], env=self.env, capture_output=True, text=True, check=False)
         self.assertEqual(done.returncode, 1)
         self.assertIn("off|stealth|passive", done.stderr)
 

@@ -34,7 +34,7 @@ CZ_TUNNEL_BIN="${CZ_TUNNEL_BIN:-/usr/bin/cz-tunnel}"
 CZ_TUNNEL_STATE_FILE="${CZ_TUNNEL_STATE_FILE:-${CZ_TUNNEL_RUN_DIR:-/run/cz-tunnel}/state.json}"
 CON="cz-share"
 CHAIN="CZ_SHARE"
-STEALTH_CHAIN="CZ_STEALTH"
+STEALTH_SET="inet cz_stealth shared"
 WATCH_UNIT="cz-share-watch"
 SELF="$(readlink -f "$0")"
 
@@ -189,14 +189,12 @@ notify_czctl() {
 firewall_off() {
     [[ "${CZ_SHARE_SANDBOX:-0}" == 1 ]] && return 0
     local ipt rule
+    nft flush set $STEALTH_SET 2>/dev/null || true
     for ipt in iptables ip6tables; do
         command -v "$ipt" >/dev/null 2>&1 || continue
         while read -r rule; do
             [[ -n "$rule" ]] && "$ipt" ${rule/#-A/-D} 2>/dev/null || true
         done < <("$ipt" -S INPUT 2>/dev/null | grep -E -- "-j $CHAIN\$" || true)
-        while read -r rule; do
-            [[ -n "$rule" ]] && "$ipt" ${rule/#-A/-D} 2>/dev/null || true
-        done < <("$ipt" -S "$STEALTH_CHAIN" 2>/dev/null | grep -E -- "^-A $STEALTH_CHAIN -i [^ ]+ -j RETURN\$" || true)
         "$ipt" -F "$CHAIN" 2>/dev/null || true
         "$ipt" -X "$CHAIN" 2>/dev/null || true
     done
@@ -217,8 +215,6 @@ firewall_on() {
         [[ "$ssh" == yes ]] && iptables -A "$CHAIN" -p tcp --dport 22 -j ACCEPT
         iptables -A "$CHAIN" -j DROP
         iptables -I INPUT 1 -i "$iface" -j "$CHAIN"
-        # Stealth Mode drops everything on Wi-Fi and Ethernet; the shared port is ours.
-        iptables -I "$STEALTH_CHAIN" 1 -i "$iface" -j RETURN 2>/dev/null || true
     fi
     if command -v ip6tables >/dev/null 2>&1; then
         ip6tables -N "$CHAIN"
@@ -227,8 +223,9 @@ firewall_on() {
         [[ "$ssh" == yes ]] && ip6tables -A "$CHAIN" -p tcp --dport 22 -j ACCEPT
         ip6tables -A "$CHAIN" -j DROP
         ip6tables -I INPUT 1 -i "$iface" -j "$CHAIN"
-        ip6tables -I "$STEALTH_CHAIN" 1 -i "$iface" -j RETURN 2>/dev/null || true
     fi
+    # Stealth Mode drops everything on Wi-Fi and Ethernet; the shared port is ours.
+    nft add element $STEALTH_SET "{ \"$iface\" }" 2>/dev/null || true
 }
 
 # ── Checks ───────────────────────────────────────────────────────────────────

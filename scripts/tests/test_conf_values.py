@@ -1,4 +1,4 @@
-"""The Rust readers (conf.rs in deck/crates/cz-hub and deck/crates/cz-vault) run the same cases."""
+"""The Rust readers (conf.rs in deck/crates/cz-hub and deck/crates/cz-os) run the same cases."""
 
 from __future__ import annotations
 
@@ -10,7 +10,7 @@ from pathlib import Path
 
 SCRIPTS = Path(__file__).resolve().parents[1]
 CASES = Path(__file__).with_name("data") / "conf-values.tsv"
-SHELL_READERS = ("cz-stealth", "cz-ui-mode", "cz-hdmi-hotplug", "cz-board", "cz-cap-uart")
+SHELL_READERS = ("cz-ui-mode", "cz-hdmi-hotplug", "cz-board", "cz-cap-uart")
 
 
 def load_cases() -> list[tuple[str, str | None]]:
@@ -41,7 +41,7 @@ class ConfValueTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as td:
             for i, (text, _) in enumerate(cases):
                 (Path(td) / str(i)).write_bytes(text.encode())
-            script = shell_reader("cz-stealth") + (
+            script = shell_reader("cz-ui-mode") + (
                 f'for ((i = 0; i < {len(cases)}; i++)); do printf "[%s]\\n" "$(conf_get "$1/$i" KEY)"; done\n'
                 'printf "[%s]\\n" "$(conf_get "$1/none" KEY)"\n'
             )

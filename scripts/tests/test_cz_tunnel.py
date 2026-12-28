@@ -3733,7 +3733,7 @@ class VendorDropInAndStealthHotplugConfigTests(unittest.TestCase):
         self.bin_dir = self.root / "bin"
         self.bin_dir.mkdir()
         fake_tool = '#!/bin/sh\necho "${0##*/} $*" >> "$CALLS"\ncase "$*" in *" -C "*|"-C "*) exit 1 ;; esac\n'
-        for name in ("iptables", "ip6tables", "nmcli", "sysctl", "systemctl", "sudo"):
+        for name in ("nft", "iptables", "ip6tables", "nmcli", "sysctl", "systemctl", "sudo"):
             p = self.bin_dir / name
             p.write_text(fake_tool, encoding="utf-8")
             p.chmod(0o755)
@@ -3746,7 +3746,7 @@ class VendorDropInAndStealthHotplugConfigTests(unittest.TestCase):
     def run_stealth(self, *args: str) -> list[str]:
         self.calls.write_text("", encoding="utf-8")
         proc = subprocess.run(
-            [str(REPO_ROOT / "scripts" / "cz-stealth"), *args],
+            [tool("cz-stealth"), *args],
             env=self.stealth_env,
             capture_output=True,
             text=True,
