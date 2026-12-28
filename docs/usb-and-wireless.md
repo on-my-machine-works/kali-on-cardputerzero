@@ -25,6 +25,8 @@ cz-badusb ~/payloads/01-linux-recon-terminal.duck
 cz-badusb --menu
 ```
 
+You can also use `Menu -> Kali Arsenal -> USB & Hardware -> USB Arsenal`. In `Modes`, the row of the active mode shows `ACTIVE`. While a payload types, `8` (`Stop`) ends it at once, and the `Log` key shows its steps. If you close the app, the payload also stops.
+
 In `SLAVE` mode, the CardputerZero can borrow an HTTP or SOCKS5 proxy on your computer. `apt`, `cz-ota`, `git`, `curl`, and Chawan then reach the internet over USB-C, without Wi-Fi. Select `Borrow Host Proxy` in `USB Arsenal`, or see [Proxy, Tunnel and VPN](tunnel.md#scene-1-sidekick-borrow-a-host-proxy-over-usb-c).
 
 Rules for disk images:

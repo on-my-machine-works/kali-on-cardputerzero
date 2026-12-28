@@ -16,7 +16,7 @@
 | `Fn + G` (`Ctrl + Shift + G` on an external keyboard) | N/A | Open the [session picker](terminal.md#sessions) in `cz-term` |
 | `Fn + V` (`Ctrl + Shift + V` on an external keyboard) | Open the recent values in `Looking Glass` and `Net Map` | Open the recent values in `cz-term`. `Enter` pastes the selected value |
 | `Alt+Tab` | Open the App Switcher, like `Tab` | Hide `cz-term` or the browser and open the App Switcher. Its programs keep running, and its card brings it back |
-| `Ctrl+K` (or Flipper on-screen keyboard) | Toggle `KBD` mode to type into an app (`Esc` exits). Flipper text prompts accept typing without it | N/A |
+| `Ctrl+K` (or Flipper on-screen keyboard) | Toggle `KBD` mode to type into an app (`Esc` ends it, and the app stays open). Flipper text prompts accept typing without it | N/A |
 | `Alt` (left Alt on an external keyboard) | Wi-Fi password and Web KVM PIN prompts | Tap to show or hide. Hold to peek. Web KVM viewers can see what you reveal. |
 | Hold `Tab` (`1.2s`) | Lock the keypad and turn off the LCD (see [Lock the Device](security.md#lock-the-device)) | N/A |
 | Hold `Esc` (`1.6s`, or [your choice](#hold-esc-to-quit)) | Force-close a hung `/dev/fb_lcd` app (`M5 Launcher`, `M5 Store`, `Camera`) and reclaim the LCD | Exit `cz-term`, also from `ov`. `Ctrl/Alt+F10` closes `ov` first |
@@ -24,6 +24,8 @@
 **Pre-release keyboard.** The pre-release CardputerZero (V0.3) has other symbols on its keys. The device finds this board and changes the `Sym` layer to match. The `Fn` shortcuts in the table stay the same, but `PgUp`, `PgDn`, `Home`, and `End` are on other keys. See [Pre-Release Board](hardware.md#pre-release-board-v03).
 
 **Held keys.** In menus, text fields, and the terminal, software repeat starts after half a second and stops 10 seconds after the initial press. Release and press the key again to continue. This limit also applies to the Web KVM `Screen` page. External keyboards that generate their own repeats can behave differently.
+
+**External keyboards.** On a USB or Bluetooth keyboard, the arrows, `Enter`, and `Esc` also move through the menus and the apps. An app that uses letters, such as the Camera, gets all the keys of the keyboard.
 
 **Network addresses.** The home screen shows the addresses of each network interface. If they do not all fit, a scrollbar shows next to them. Press `Up` or `Down` to scroll, or use `PgUp`, `PgDn`, `Home`, and `End`.
 
@@ -123,7 +125,7 @@ Without internet, you can also [set the clock from GPS](radio.md#gnss--time).
 
 ## Hold Esc to Quit
 
-Hold `Esc` to leave the terminal, or to close the `M5 Launcher`, the `M5 Store`, or an app that does not respond. **`Hold Esc to Quit`** (`Settings -> Input & Editor`) sets how long: `1.0s`, `1.6s` (the default), `2.2s`, or `2.8s`.
+Hold `Esc` to leave the terminal, or to close the `M5 Launcher`, the `M5 Store`, a connected [`BT/USB HID Pad`](field-tools.md#btusb-hid-pad), or an app that does not respond. **`Hold Esc to Quit`** (`Settings -> Input & Editor`) sets how long: `1.0s`, `1.6s` (the default), `2.2s`, or `2.8s`.
 
 - A shorter press goes to the program, as usual.
 - Your shells keep running when you leave the terminal. An app that you close this way stops, so save your work first.

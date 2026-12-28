@@ -42,7 +42,7 @@ Open `Menu -> Network -> Tunnel / VPN` or `Menu -> Kali Arsenal -> Packets & Tun
 
 Use the six rows on the `Tunnel / VPN` screen to import profiles and run scenes:
 
-1. Select `Profile Storage`, and press `Left`, `Right`, or `Enter` to toggle between `RAM (wipe on off)` and `Save to disk`.
+1. Select `Profile Storage`, and press `Left`, `Right`, or `Enter` to toggle between `RAM until power-off` and `Save to disk`. The device keeps your choice. `Save to disk` also saves the profile that is in use.
 2. Select `Scan QR to Import Profile`, press `Enter`, and point the camera at a WireGuard or proxy QR code. Press **[6] Zoom** for 2×. The scanner stops after 25 seconds, and **[8] +10s** adds time.
 3. Select `Profile`, press `Enter`, and choose `Auto` or an imported profile from the dropdown list.
 4. Select `Scene`, press `Enter`, and pick a scene to start it, or pick `OFF` to stop the active tunnel.

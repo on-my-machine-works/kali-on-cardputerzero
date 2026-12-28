@@ -221,6 +221,7 @@ If the board uses another speed, run `tio -b <speed> <port>` in a terminal, for 
 
 - `Enter` opens a device. There, `6` (`Pair`) pairs it, `8` (`Connect` or `Disconn`) connects it or closes the connection, and `7` (`Remove`) deletes the pairing.
 - `6` (`PwrOn` or `PwrOff`) turns Bluetooth on or off.
+- If the device does not connect or pair, the top line of the list shows the reason.
 - `7` (`SaveLog`) writes the list to `~/captures/cz-bt/bt_devices_<number>.txt` (or `/run/user/1000/cz-loot/cz-bt` while the storage vault is locked, and the active session folder during an engagement session).
 
 `Passive` locks `PwrOn`, `Scan`, `Pair`, and `Connect`. The app is also in `Menu -> Network -> Links & Radios -> Bluetooth`.
@@ -230,8 +231,10 @@ If the board uses another speed, run `tio -b <speed> <port>` in a terminal, for 
 `IR Arsenal` sends the signals in `.ir` files through the built-in infrared transmitter. The files are in `~/ir`. `tv-universal.ir` is there from the start.
 
 - `6` (`Next.ir`) changes the file. `Enter` or `8` (`Send`) sends the selected signal.
-- `5` (`Learn`) waits six seconds for a signal. Point the remote at the device, and press a key. The app adds the signal to `~/ir/learned.ir` (`0600`), with the newest one first. While the [storage vault](vault.md) is locked, learned signals go to `/run/user/1000/cz-loot/ir` (`TMP`), and the app lists and transmits both saved and RAM-staged signals until you unlock the vault to adopt them into `~/ir`.
+- `5` (`Learn`) waits six seconds for a signal. Point the remote at the device, and press a key. The app adds the signal to `~/ir/learned.ir` (`0600`), with the newest one first, and selects it. While the [storage vault](vault.md) is locked, learned signals go to `/run/user/1000/cz-loot/ir` (`TMP`), and the app lists and transmits both saved and RAM-staged signals until you unlock the vault to adopt them into `~/ir`.
 - `7` (`Reload`) reads the files again.
+
+The app cannot send every protocol. A signal that it cannot send, such as `RC5` or `Kaseikyo`, is dimmed.
 
 `Passive` locks `Send`. `Learn` only receives.
 
@@ -242,9 +245,10 @@ With this app, the CardputerZero is a keyboard and mouse for another computer, o
 1. `Fn + 8` (`BT` or `USB`) selects the connection. For USB, [connect the USB-C cable](usb-and-wireless.md#usb-c-otg-gadget--badusb-cz-usb-gadget--cz-badusb) first.
 2. Press `Enter` or `Fn + 5` (`Connect`). The app first says what the connection stops. For example, USB pauses the USB network (`10.55.0.1`) and the 5 V power of the Cap. Both come back when you close the app.
 3. For Bluetooth, pair with `Kali CZ HID` on the other computer.
-4. Type. The computer receives each key.
+4. Type. The computer receives each key, also `Tab` and `Esc`. While you are connected, `Alt+Tab` opens the App Switcher.
+5. To close the connection, press `Fn + 5` (`Disconn`).
 
-`Fn + 6` (`Mouse` or `Keys`) changes the mode. In mouse mode, the arrows move the pointer, `Enter` is the left button, `Backspace` is the right button, and `5` and `7` change the volume. `Fn + 4` or `Esc` closes the app. `Passive` locks Bluetooth.
+`Fn + 6` (`Mouse` or `Keys`) changes the mode. In mouse mode, the arrows move the pointer, `Enter` is the left button, `Backspace` is the right button, and `5` and `7` change the volume. `Fn + 4` closes the app. `Esc` also closes it when there is no connection. During a connection, hold `Esc` (see [Hold Esc to Quit](controls.md#hold-esc-to-quit)). `Passive` locks Bluetooth.
 
 To run a prepared script, use [`cz-badusb`](usb-and-wireless.md#usb-c-otg-gadget--badusb-cz-usb-gadget--cz-badusb).
 
@@ -308,7 +312,7 @@ Press `7` (`SysMon`) on the home screen. The app reads the values one time each 
 
 - `5` (`CPU`): the load of each core
 - `6` (`Mem`): the memory, the swap, and the caches
-- `7` (`Graph`): the CPU and the memory over the last minutes
+- `7` (`Graph`): the CPU and the memory over the last five minutes
 - `8` (`Procs`): the programs, with the highest CPU use first
 
-`4` (`Close`) or `Esc` closes the app. It saves no files.
+`4` (`Close`) closes the app. `Esc` only hides it, and it keeps the graph. It saves no files.
