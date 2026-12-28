@@ -159,6 +159,7 @@ pub enum Action {
     RunProbe,
     RunDualRead,
     RunBinwalk,
+    Stop,
 }
 
 /// Which Slint body widget is active.
@@ -332,6 +333,15 @@ impl State {
         self.begin(MAPPING);
     }
 
+    pub fn apply_stop(&mut self) {
+        self.busy = false;
+        let scanning = std::mem::take(&mut self.progress) == MAPPING;
+        if scanning {
+            self.binwalk_error = Some("Scan stopped".into());
+        }
+        self.toast = "Stopped".into();
+    }
+
     /// Apply probe result from Step 2.
     pub fn apply_probe(&mut self, result: ProbeResult) {
         self.busy = false;
@@ -414,6 +424,11 @@ impl State {
                     Step::DualRead => Step::Probe,
                     Step::Map => Step::DualRead,
                 };
+                Action::None
+            }
+            k if self.step == Step::Bus && self.busy && self.bus_nav.clone().key(k) => {
+                // What the tool finds belongs to the programmer that it runs on.
+                self.toast = "Busy: Stop first".into();
                 Action::None
             }
             k if self.active_nav_mut().key(k) => {
@@ -569,7 +584,7 @@ impl State {
 
     fn on_soft_run(&mut self) -> Action {
         if self.busy {
-            return Action::None;
+            return Action::Stop;
         }
         match self.step {
             Step::Bus => {
@@ -748,7 +763,7 @@ impl State {
     }
 
     /// Softkey bar (keys 4..=8):
-    /// `[4] Close/Back | [5] Speed/Save | [6] Step | [7] Detail | [8] this step`.
+    /// `[4] Close/Back | [5] Speed/Save | [6] Step | [7] Detail | [8] this step or Stop`.
     /// Strictly read/verify-only: never exposes erase or write.
     pub fn softkeys(&self) -> [Softkey; 5] {
         let save = Softkey::new("Save").enabled(self.can_save());
@@ -774,7 +789,11 @@ impl State {
             },
             Softkey::new("Step"),
             Softkey::new("Detail"),
-            Softkey::new(run_label).enabled(!self.busy),
+            if self.busy {
+                Softkey::new("Stop").active(true)
+            } else {
+                Softkey::new(run_label)
+            },
         ]
     }
 
@@ -1338,6 +1357,43 @@ mod tests {
         assert_eq!(st.programmer, ProgrammerPreset::Ch341a);
         assert!(st.probe.is_none() && st.dual_read.is_none() && st.partitions.is_empty());
         assert!(!st.step4_unlocked() && !st.can_save());
+    }
+
+    #[test]
+    fn stop_ends_each_run() {
+        let mut st = State::new();
+        for (step, label) in [(Step::Probe, "Probe"), (Step::DualRead, "Read")] {
+            st.step = step;
+            assert_eq!(st.softkeys()[4].label, label);
+            if step == Step::Probe {
+                st.begin_probe();
+            } else {
+                st.begin_dual_read();
+            }
+            let sk = st.softkeys()[4].clone();
+            assert!(sk.label == "Stop" && sk.usable());
+            assert_eq!(st.on_key(DeckKey::Soft(4)), Action::Stop);
+            st.apply_stop();
+            assert!(!st.busy && st.progress.is_empty() && st.dual_read_error.is_none());
+            assert_eq!(
+                (st.toast.as_str(), st.softkeys()[4].label.as_str()),
+                ("Stopped", label)
+            );
+        }
+        let mut st = mapped();
+        st.begin_scan();
+        assert_eq!(st.on_key(DeckKey::Soft(4)), Action::Stop);
+        st.apply_stop();
+        assert!(st.can_save(), "the dump is whole");
+        assert!(st.render().text().contains("Scan stopped"));
+        st.on_key(DeckKey::Left);
+        assert_eq!(st.on_key(DeckKey::Right), Action::RunBinwalk);
+
+        // A stopped probe says nothing about the map.
+        let mut st = mapped();
+        st.begin_probe();
+        st.apply_stop();
+        assert_eq!((st.partitions.len(), st.binwalk_error), (4, None));
     }
 
     #[test]

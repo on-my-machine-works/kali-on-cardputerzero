@@ -64,8 +64,9 @@ struct Inner {
     job: Option<Job>,
     /// The header, during a probe or both reads. After `job`, so flashrom ends first.
     header: Option<CapSession>,
-    /// The programmer of the run, as the picker can change before it ends.
     prog: String,
+    /// Counts the runs, as a stopped one still sends its result.
+    run: u64,
     awake: Option<BackgroundWork>,
     toast_timer: slint::Timer,
     shown_toast: String,
@@ -79,11 +80,13 @@ fn with<R>(f: impl FnOnce(&mut Inner) -> R) -> Option<R> {
     INNER.with(|c| c.try_borrow_mut().ok().and_then(|mut g| g.as_mut().map(f)))
 }
 
-fn post(msg: Msg) {
+fn post(run: u64, msg: Msg) {
     let _ = slint::invoke_from_event_loop(move || {
         with(|i| {
-            i.apply(msg);
-            i.render();
+            if i.run == run {
+                i.apply(msg);
+                i.render();
+            }
         });
     });
 }
@@ -141,10 +144,12 @@ impl Inner {
                 }
                 self.state.begin_probe();
                 let argv = probe_argv(&self.prog);
+                let run = self.run;
                 self.job = Some(cz_runner::collect(
                     spec(&argv, "spiflash/flashrom_probe.txt"),
-                    |c| {
-                        post(Msg::Probe(parse_flashrom::parse_probe(&combined(&c))));
+                    move |c| {
+                        let found = parse_flashrom::parse_probe(&combined(&c));
+                        post(run, Msg::Probe(found));
                     },
                 ));
             }
@@ -162,6 +167,18 @@ impl Inner {
                 self.state.begin_dual_read();
                 self.read(1);
             }
+            Action::Stop => {
+                self.run += 1;
+                if let Some(job) = self.job.take() {
+                    // flashrom must be gone before the header loses its power.
+                    job.end().wait();
+                }
+                self.header = None;
+                self.state.apply_stop();
+                if self.state.dual_read.is_none() {
+                    clear_dumps(&work_dir());
+                }
+            }
             Action::RunBinwalk => {
                 let Some(path) = self
                     .state
@@ -174,6 +191,7 @@ impl Inner {
                 };
                 let total = self.state.total_image_bytes();
                 self.state.begin_scan();
+                let run = self.run;
                 let argv = vec!["binwalk".to_string(), path.display().to_string()];
                 self.job = Some(cz_runner::collect(
                     spec(&argv, "spiflash/binwalk.txt"),
@@ -187,7 +205,7 @@ impl Inner {
                                 .map(|l| cz_kit::fit(l, 52))
                                 .unwrap_or_else(|| "binwalk failed".into())
                         });
-                        post(Msg::Map(entries, err));
+                        post(run, Msg::Map(entries, err));
                     },
                 ));
             }
@@ -206,6 +224,7 @@ impl Inner {
     fn read(&mut self, n: u8) {
         let path = work_dir().join(format!("read{n}.bin"));
         self.state.progress = format!("read {n}/2");
+        let run = self.run;
         let argv = read_argv(&self.prog, &path);
         self.job = Some(cz_runner::collect(
             spec(&argv, "spiflash/flashrom_read.txt"),
@@ -235,7 +254,7 @@ impl Inner {
                         .map(|l| cz_kit::fit(l, 52))
                         .unwrap_or_else(|| "flashrom read failed".into())),
                 };
-                post(Msg::Read(n, r));
+                post(run, Msg::Read(n, r));
             },
         ));
     }
@@ -266,11 +285,15 @@ fn prepare(dir: &Path) -> std::io::Result<()> {
     use std::os::unix::fs::PermissionsExt;
     std::fs::create_dir_all(dir)?;
     std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700))?;
+    clear_dumps(dir);
+    cz_runner::register_temp(dir.to_path_buf());
+    Ok(())
+}
+
+fn clear_dumps(dir: &Path) {
     for n in ["read1.bin", "read2.bin"] {
         let _ = std::fs::remove_file(dir.join(n));
     }
-    cz_runner::register_temp(dir.to_path_buf());
-    Ok(())
 }
 
 pub struct App {
@@ -291,6 +314,7 @@ impl App {
                 job: None,
                 header: None,
                 prog: String::new(),
+                run: 0,
                 awake: None,
                 toast_timer: slint::Timer::default(),
                 shown_toast: String::new(),

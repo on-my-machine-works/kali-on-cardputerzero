@@ -1,4 +1,5 @@
 //! Headless 320x170 renders of the four cz-spiflash steps over recorded runs.
+use std::path::Path;
 use std::time::Duration;
 
 use cz_kit::keys::DeckKey;
@@ -160,13 +161,15 @@ fn ext_spi_takes_the_header_and_gives_it_back() {
     assert_eq!(held(), (false, false));
     assert!(!awake());
 
-    // Both reads use the header, also when the picker moves on to another programmer.
+    // Both reads use the header, and the picker stays on it.
     shot::press(w, DeckKey::Enter);
     shot::press(w, DeckKey::Enter);
     assert!(busy());
+    save("reading");
     shot::press(w, DeckKey::Left);
     shot::press(w, DeckKey::Left);
     shot::press(w, DeckKey::Down);
+    assert_eq!(app.inspect(|s| s.bus_nav.sel).unwrap(), 0);
     assert!(shot::pump_until(
         || app.inspect(|s| s.progress == "read 2/2").unwrap(),
         Duration::from_secs(5)
@@ -177,9 +180,59 @@ fn ext_spi_takes_the_header_and_gives_it_back() {
     assert!(app.inspect(|s| s.step4_unlocked()).unwrap());
     assert_eq!(held(), (false, false));
 
+    // Stop: flashrom is gone, then the rail goes off, and nothing of the run arrives later.
+    let bin = dir.join("bin");
+    std::fs::create_dir(&bin).unwrap();
+    let (pid_file, late) = (dir.join("pid"), dir.join("late"));
+    let script = format!(
+        "#!/bin/sh\necho $$ > '{}'\ntrap 'cat \"{}\" > \"{}\"; exit 1' TERM\nwhile :; do sleep 0.05; done\n",
+        pid_file.display(),
+        rail.display(),
+        late.display()
+    );
+    std::fs::write(bin.join("flashrom"), script).unwrap();
+    std::fs::set_permissions(
+        bin.join("flashrom"),
+        std::os::unix::fs::PermissionsExt::from_mode(0o755),
+    )
+    .unwrap();
+    let env = ["PATH", "CZ_FIXTURE_DIR", "CZ_RUNNER_SCOPE"].map(|k| (k, std::env::var_os(k)));
+    let path = env[0].1.clone().unwrap();
+    std::env::set_var("PATH", format!("{}:{}", bin.display(), path.display()));
+    std::env::set_var("CZ_FIXTURE_DIR", "");
+    std::env::set_var("CZ_RUNNER_SCOPE", "0");
+    for step in [Step::Probe, Step::DualRead] {
+        let _ = std::fs::remove_file(&pid_file);
+        shot::press(w, DeckKey::Right);
+        assert_eq!(app.inspect(|s| s.step).unwrap(), step);
+        shot::press(w, DeckKey::Soft(4));
+        let pid = || std::fs::read_to_string(&pid_file).unwrap_or_default();
+        assert!(shot::pump_until(
+            || pid().ends_with('\n'),
+            Duration::from_secs(5)
+        ));
+        assert!(busy());
+        assert_eq!(held(), (true, true));
+        shot::press(w, DeckKey::Soft(4));
+        assert!(!busy() && !awake());
+        assert_eq!(held(), (false, false));
+        assert!(!Path::new("/proc").join(pid().trim()).exists());
+        assert_eq!(std::fs::read_to_string(&late).unwrap(), "1");
+        shot::pump_for(Duration::from_millis(200));
+        assert_eq!(app.inspect(|s| s.toast.clone()).unwrap(), "Stopped");
+        assert!(app.inspect(|s| s.dual_read_error.is_none()).unwrap());
+    }
+    save("stopped");
+    for (k, v) in env {
+        match v {
+            Some(v) => std::env::set_var(k, v),
+            None => std::env::remove_var(k),
+        }
+    }
+    shot::press(w, DeckKey::Left);
+
     // The CC1101 has the chip select of the header. The rail goes back to what it was.
     std::env::set_var("CZ_MOCK_CAP", "cc1101-nfc");
-    shot::press(w, DeckKey::Up);
     for before in ["0", "1"] {
         std::fs::write(&rail, before).unwrap();
         shot::press(w, DeckKey::Soft(4));
