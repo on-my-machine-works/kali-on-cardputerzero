@@ -309,11 +309,11 @@ impl App for IrArsenal {
         };
         let mut items = vec![item(format!("File: {cur_file}")).status(place)];
         if self.signals.is_empty() {
-            items.push(item("No signals").dim());
+            items.push(item("No signals").off());
         } else {
             for sig in &self.signals {
                 let row = item(&sig.name).status(&sig.label);
-                items.push(if sig.can_send() { row } else { row.dim() });
+                items.push(if sig.can_send() { row } else { row.off() });
             }
         }
         Page::menu(items).id("ir-menu").head(head)
@@ -831,6 +831,16 @@ mod tests {
         app.key(Key::Run, &mut ui);
         assert_eq!(note(&app), "Mute: cannot send RC5");
         assert!(!app.is_busy());
+
+        // The same row, once with something to send. The first row is selected.
+        let [dimmed, plain] = [vec![], vec![562, 562, 562]].map(|pulses| {
+            let signal = IrSignal { pulses, ..IrSignal::unsupported("Mute".into(), "RC5") };
+            let frame = crate::flipctl_pages::shot(self::app(vec![signal]), Default::default());
+            let (r, g, b) = flipctl_app::theme_choice::load().palette().disabled_fg;
+            let (r, g, b) = flipctl_app::pixel::Gray8::from_rgb(r, g, b).to_rgb8();
+            frame.as_chunks::<3>().0.iter().filter(|px| **px == [r, g, b]).count()
+        });
+        assert!(dimmed > plain + 20, "the label is dim: {dimmed}, {plain}");
     }
 
     #[test]

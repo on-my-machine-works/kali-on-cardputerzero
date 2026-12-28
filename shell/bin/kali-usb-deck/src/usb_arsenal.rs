@@ -323,7 +323,7 @@ impl App for UsbArsenal {
                     .map(|(p, issue)| {
                         let name = file_label(p);
                         if let Some(why) = issue {
-                            item(name).status(why.badge()).dim()
+                            item(name).status(why.badge()).off()
                         } else {
                             let active = !mounted.is_empty() && Path::new(&mounted) == p.as_path();
                             let st = if active {
@@ -340,7 +340,7 @@ impl App for UsbArsenal {
             }
             Tab::Payloads => {
                 let items: Vec<Item> = if self.payloads.is_empty() {
-                    vec![item("No .duck in ~/payloads").dim()]
+                    vec![item("No .duck in ~/payloads").off()]
                 } else {
                     self.payloads
                         .iter()

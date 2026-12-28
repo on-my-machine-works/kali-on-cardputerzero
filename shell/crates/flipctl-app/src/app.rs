@@ -236,6 +236,7 @@ pub struct Item {
     pub status: String,
     pub chevrons: i32,
     pub dim: bool,
+    pub off: bool,
     pub value: String,
     pub at_start: bool,
     pub at_end: bool,
@@ -278,6 +279,12 @@ impl Item {
     /// rather than its value.
     pub fn dim(mut self) -> Self {
         self.dim = true;
+        self
+    }
+
+    /// Draw the whole row dim, for one that cannot be used.
+    pub fn off(mut self) -> Self {
+        self.off = true;
         self
     }
 

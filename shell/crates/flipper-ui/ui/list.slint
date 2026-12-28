@@ -116,6 +116,8 @@ export struct ListItem {
     // stays in the dim tone when the row is selected. A value does not: it is what
     // the row is about, and follows the row's own ink.
     dim: bool,
+    // A row that cannot be used now: its label is dim too.
+    off: bool,
     // The text between the chevrons when `chevrons` is non-zero.
     value: string,
     // Suppress a chevron because the value is at that end of its range. The value
@@ -273,6 +275,7 @@ component MenuLine inherits Rectangle {
     in property <bool> at_start;
     in property <bool> at_end;
     in property <bool> dim;
+    in property <bool> off;
     in property <bool> bar;
     in property <length> bar_fill;
     in property <length> bar_text_x;
@@ -284,7 +287,8 @@ component MenuLine inherits Rectangle {
         : (root.selected && !root.dim ? FlipperTheme.accent : FlipperTheme.status_dim);
 
     property <bool> active: root.selected || root.pressed;
-    property <color> content: root.pressed ? FlipperTheme.press_fg : FlipperTheme.black;
+    property <color> content: root.pressed ? FlipperTheme.press_fg
+        : root.off ? FlipperTheme.disabled_fg : FlipperTheme.black;
 
     // A strip is one tall image; source-clip selects the frame. An unselected row
     // shows frame 0, so the highlight jumps straight to frame 1, otherwise the
@@ -629,6 +633,7 @@ export component MenuBody inherits Rectangle {
             at_start: item.at_start;
             at_end: item.at_end;
             dim: item.dim;
+            off: item.off;
             bar: item.bar;
             bar_fill: item.bar_fill;
             bar_text_x: item.bar_text_x;

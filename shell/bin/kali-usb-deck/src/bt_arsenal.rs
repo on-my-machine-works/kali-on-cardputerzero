@@ -302,7 +302,7 @@ impl App for BtArsenal {
         };
         let mut items = vec![item("Adapter hci0").status(state)];
         if self.devices.is_empty() {
-            items.push(item("No devices").dim());
+            items.push(item("No devices").off());
         }
         for d in &self.devices {
             let tag = if d.connected {
