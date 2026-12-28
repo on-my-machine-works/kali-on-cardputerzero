@@ -5,6 +5,7 @@
 use cz_hub::{HubFile, Kind, Target};
 
 use crate::geometry::fit_px;
+use crate::keys::DeckKey;
 use crate::model::{Row, Tone};
 use crate::nav::ListNav;
 
@@ -57,6 +58,14 @@ macro_rules! attach_recent {
     }};
 }
 
+/// What Enter in the input bar chose.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Entry {
+    Listed(Target),
+    /// The text itself, a target that the list may not have.
+    Typed(Target),
+}
+
 pub struct TargetPicker {
     /// Accepted kinds (empty = all).
     pub kinds: Vec<Kind>,
@@ -70,6 +79,8 @@ pub struct TargetPicker {
     pub nav: ListNav,
     shown: Vec<Target>,
     last_top_recent: Option<(Kind, String)>,
+    /// The user moved to the selected row after the last change of the filter.
+    moved: bool,
 }
 
 impl TargetPicker {
@@ -86,6 +97,7 @@ impl TargetPicker {
             nav: ListNav::table(),
             shown: Vec::new(),
             last_top_recent: None,
+            moved: false,
         }
     }
 
@@ -113,9 +125,38 @@ impl TargetPicker {
         }
     }
 
+    /// Show the targets that have `f` in them. The cursor stays on its target, or goes to
+    /// the first one.
     pub fn set_filter(&mut self, f: &str) {
+        let before = self.selected().map(Target::key);
         self.filter = f.trim().to_ascii_lowercase();
+        self.moved = false;
         self.rebuild_with(false);
+        if self.selected().map(Target::key) != before {
+            self.nav.home();
+        }
+    }
+
+    pub fn key(&mut self, key: DeckKey) -> bool {
+        let moves = self.nav.key(key);
+        self.moved |= moves;
+        moves
+    }
+
+    /// The target that Enter chooses after `text` was typed as the filter. A row that the
+    /// user moved to comes first, then a complete address or dotted name, then the selected
+    /// match: `intra` is a valid name too, but the list shows what it stands for.
+    pub fn accept(&self, text: &str, source: &str) -> Option<Entry> {
+        let typed = self.typed(text, source);
+        let complete = typed.as_ref().is_some_and(|t| {
+            t.kind != Kind::Fqdn || t.value.contains('.') || self.shown.iter().any(|s| s.key() == t.key())
+        });
+        if self.moved || (!complete && !self.filter.is_empty()) {
+            if let Some(row) = self.selected() {
+                return Some(Entry::Listed(row.clone()));
+            }
+        }
+        typed.map(Entry::Typed)
     }
 
     fn rebuild_with(&mut self, select_top: bool) {
@@ -220,6 +261,64 @@ mod tests {
         assert_eq!(p.selected().unwrap().value, "intranet.lan");
         assert!(p.typed("10.0.20.0/24", "x").is_none());
         assert_eq!(p.typed("api.example.com", "x").unwrap().kind, Kind::Fqdn);
+    }
+
+    #[test]
+    fn enter_takes_the_match_or_a_complete_new_target() {
+        let mut p = TargetPicker::new(&[Kind::Ip, Kind::Fqdn]);
+        let mut f = file();
+        f.push_front([Target::new(Kind::Ip, "10.0.20.15", "cz-netmap", "")]);
+        p.refresh(&f);
+        let listed = |p: &TargetPicker, text: &str| match p.accept(text, "x") {
+            Some(Entry::Listed(t)) => t.value,
+            other => panic!("{text}: {other:?}"),
+        };
+        let typed = |p: &TargetPicker, text: &str| match p.accept(text, "x") {
+            Some(Entry::Typed(t)) => t.value,
+            other => panic!("{text}: {other:?}"),
+        };
+        for (part, whole) in [("intra", "intranet.lan"), ("INTRA", "intranet.lan"), ("10.0", "10.0.20.15"), ("gw", "10.0.20.1")] {
+            p.set_filter(part);
+            assert_eq!(listed(&p, part), whole);
+        }
+        // Complete, although a listed target has it as its start.
+        p.set_filter("10.0.20.1");
+        assert_eq!(p.shown().len(), 2);
+        assert_eq!(typed(&p, "10.0.20.1"), "10.0.20.1");
+        p.set_filter("intranet.la");
+        assert_eq!(typed(&p, "intranet.la"), "intranet.la");
+        // Nothing matches: a short name is a name, and a part of an address is nothing.
+        p.set_filter("printer");
+        assert_eq!(typed(&p, "printer"), "printer");
+        p.set_filter("172.16");
+        assert_eq!(p.accept("172.16", "x"), None);
+
+        // A row that the user moved to is meant, whatever the text is.
+        p.set_filter("10.0.20.1");
+        assert!(p.key(DeckKey::Down) && !p.key(DeckKey::Enter));
+        assert_eq!(listed(&p, "10.0.20.1"), "10.0.20.1");
+        p.key(DeckKey::Up);
+        assert_eq!(listed(&p, "10.0.20.1"), "10.0.20.15");
+        p.set_filter("10.0.20.12");
+        assert_eq!(typed(&p, "10.0.20.12"), "10.0.20.12", "typing goes on after a move");
+
+        // An empty field chooses nothing, and neither does a target that was never a filter.
+        p.set_filter("");
+        assert_eq!(p.accept("", "x"), None);
+        assert_eq!(typed(&p, "router"), "router");
+    }
+
+    #[test]
+    fn a_new_filter_starts_at_its_first_match() {
+        let mut p = TargetPicker::new(&[]);
+        p.refresh(&file());
+        p.key(DeckKey::End);
+        assert_eq!(p.selected().unwrap().value, "intranet.lan");
+        p.set_filter("in");
+        assert_eq!(p.selected().unwrap().value, "intranet.lan", "it matches, so it stays");
+        p.set_filter("10.0");
+        assert_eq!(p.nav.sel, 0);
+        assert_eq!(p.selected().unwrap().value, "10.0.20.0/24");
     }
 
     #[test]
