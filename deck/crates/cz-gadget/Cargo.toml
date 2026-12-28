@@ -1,0 +1,13 @@
+[package]
+name = "cz-gadget"
+description = "What the USB-C port is for a computer: a network, a keyboard, a drive or files"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+cz-os = { workspace = true }
+libc = { workspace = true }

@@ -324,7 +324,7 @@ ln -sfn czctl "$PREBUILT_DIR/share/flipctl"
 for deck_app in cz-nfc cz-subghz cz-wardrive cz-loramon cz-mesh cz-probe cz-radio; do
     ln -sfn cz-deck "$PREBUILT_DIR/bin/$deck_app"
 done
-for tool in cz-boot-config cz-share cz-stealth cz-tunnel cz-vault; do
+for tool in cz-boot-config cz-flipper-gadget cz-share cz-stealth cz-tunnel cz-usb-gadget cz-vault; do
     ln -sfn cz-sys "$PREBUILT_DIR/bin/$tool"
 done
 

@@ -920,6 +920,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "cz-gadget"
+version = "0.1.0"
+dependencies = [
+ "cz-os",
+ "libc",
+]
+
+[[package]]
 name = "cz-hub"
 version = "0.1.0"
 dependencies = [
@@ -1142,6 +1150,7 @@ name = "cz-sys"
 version = "0.1.0"
 dependencies = [
  "cz-boot-config",
+ "cz-gadget",
  "cz-os",
  "cz-share",
  "cz-stealth",

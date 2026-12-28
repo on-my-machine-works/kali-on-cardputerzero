@@ -502,7 +502,8 @@ def stage_binaries() -> None:
           and not python_runs("cz-tunnel"),
           f"cz-tunnel {tunnel.get('status')}, and may list the profiles",
           f"cz-tunnel check failed: {tunnel=}, {profiles=}")
-    tools = ("cz-boot-config", "cz-share", "cz-stealth", "cz-tunnel", "cz-vault")
+    tools = ("cz-boot-config", "cz-flipper-gadget", "cz-share", "cz-stealth", "cz-tunnel", "cz-usb-gadget",
+             "cz-vault")
     links = {path: os.path.islink(path) and os.readlink(path) for path in (f"/usr/bin/{name}" for name in tools)}
     answers = {name: json.loads(sh(f"sudo -n /usr/bin/{name} status --json").stdout or "{}")
                for name in ("cz-tunnel", "cz-vault")}

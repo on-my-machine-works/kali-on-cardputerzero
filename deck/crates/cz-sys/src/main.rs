@@ -9,7 +9,7 @@ use cz_os::out;
 
 const USAGE: &str = "\
 Usage: cz-sys TOOL ...    The same as cz-TOOL ...
-TOOL: boot-config, share, stealth, tunnel, vault";
+TOOL: boot-config, share, stealth, tunnel, usb-gadget, vault";
 const WRONG_USAGE: u8 = 2;
 
 type Tool = fn(ArgsOs) -> ExitCode;
@@ -20,6 +20,8 @@ fn tool(name: &str) -> Option<Tool> {
         "share" => |args| cz_share::run(args),
         "stealth" => |args| cz_stealth::run(args),
         "tunnel" => |args| cz_tunnel::run(args),
+        // The panel uses the first name.
+        "flipper-gadget" | "usb-gadget" => |args| cz_gadget::run(args),
         "vault" => |args| cz_vault::run(args),
         _ => return None,
     })

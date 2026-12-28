@@ -39,7 +39,6 @@ bad_local_bin="$(grep -rn '/usr/local/bin/cz-' shell/bin shell/crates deck/apps 
     | grep -v '^scripts/build-ota-bundle\.sh:.*cz-wifiscan' \
     | grep -v '^scripts/build-ota-bundle\.sh:.*cz-pktsniff' \
     | grep -v '^scripts/lib/live_remote_suite\.py:' \
-    | grep -v '^scripts/cz-usb-gadget:' \
     | grep -v '^scripts/cz-ota:.*cz-stealth apply' \
     || true)"
 if [[ -n "$bad_local_bin" ]]; then

@@ -1,7 +1,9 @@
-"""Exercise MTP preparation without touching USB, the real home or systemd."""
+"""cz-usb-gadget without touching USB, the real home or systemd."""
 
 import fcntl
+import hashlib
 import os
+import pwd
 import select
 import shutil
 import socket
@@ -9,12 +11,15 @@ import subprocess
 import sys
 import tempfile
 import unittest
-import unittest.mock
 from pathlib import Path
+
+if __package__:
+    from .sys_program import tool
+else:
+    from sys_program import tool
 
 ROOT = Path(__file__).resolve().parents[2]
 CONFIG = ROOT / "overlays/etc/umtprd/umtprd.conf"
-SCRIPT = ROOT / "scripts/cz-flipper-gadget"
 
 
 @unittest.skipUnless(shutil.which("cc"), "needs a C compiler")
@@ -29,149 +34,296 @@ class BuiltGate(unittest.TestCase):
                         ROOT / "src/libcz_mtp_gate.c", "-o", cls.lib, "-ldl"], check=True)
 
 
-class Mtp(BuiltGate):
-    def setUp(self):
-        home = tempfile.TemporaryDirectory()
-        self.addCleanup(home.cleanup)
-        self.base = Path(home.name)
-        self.permit = (self.base / "permit").open("w")
-        self.addCleanup(self.permit.close)
-        self.config = self.base / "template"
-        self.config.write_text(CONFIG.read_text())
-        self.public = self.base / "Public"
-        self.gate = self.base / "gate.so"
-        shutil.copy(self.lib, self.gate)
+class Rig(BuiltGate):
+    """cz-usb-gadget with a folder in the place of /, and programs that only write down their call."""
 
-    def run_helper(self, action):
-        script = SCRIPT.read_text().split('cmd="${1:-status}"')[0]
-        script = script.replace('/run/user/$(id -u "$MTP_USER")/czctl/mtp-permit', self.permit.name)
-        script = script.replace("/usr/lib/cz-kali/libcz_mtp_gate.so", str(self.gate))
-        script = script.replace("/etc/umtprd/umtprd.conf", str(self.config))
-        script = script.replace("/run/umtprd.conf", str(self.base / "generated"))
-        script = script.replace("/run/cz-mtp-update.lock", str(self.base / "update.lock"))
-        script = script.replace("cd /home/kali", 'cd "$home"') + r"""
-export home="$1"
-FFS_DIR="$home/ffs"
-GADGET_DIR="$home/gadget"
-mkdir -p "$GADGET_DIR/configs/c.1"
-setpriv() {
-    [[ "$*" == "--reuid kali --regid kali --clear-groups "* ]] || return 1
-    shift 5
-    "$@"
-}
-id() { echo 1000; }
-umtprd() { return 1; }
-modprobe() { :; }
-mount() { touch "$FFS_DIR/ep1"; }
-systemd-run() { echo "$*"; }
-systemctl() { [[ "$*" == "is-active --quiet cz-mtp.service" ]]; }
-device_serial() { echo DEVICE; }
-"""
-        return subprocess.run(["bash", "-c", script + action, "test", str(self.base)],
-                              capture_output=True, text=True)
+    PROGRAMS = {
+        "modprobe": 'case "$1" in\nusb_f_mass_storage) mkdir -p "$GADGET/functions/mass_storage.0/lun.0" ;;\nesac\n',
+        "mount": 'case "$*" in *functionfs*) touch "$ROOT/dev/ffs-mtp/ep1" ;; esac\n',
+        "setpriv": '[ "$1 $2 $3 $4 $5" = "--reuid kali --regid kali --clear-groups" ] || exit 1\nshift 5\nexec "$@"\n',
+        "runuser": 'shift 3\nexec "$@"\n',
+        "ip": 'case "$*" in *"addr show"*) cat "$ROOT/address" 2>/dev/null ;; esac\n',
+        "systemd-run": '[ ! -e "$ROOT/no-start" ]\n',
+        "umtprd": "exit 1\n", "mkfs.vfat": '[ ! -e "$ROOT/no-format" ]\n',
+        **dict.fromkeys(("umount", "pkill", "dnsmasq", "systemctl", "dmesg", "udevadm"), ""),
+    }
+
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.root = Path(folder.name)
+        self.gadget = self.root / "sys/kernel/config/usb_gadget/kali_cz"
+        self.home = self.root / "home/kali"
+        self.isos = self.home / "isos"
+        self.public = self.home / "Public"
+        self.gate = self.root / "usr/lib/cz-kali/libcz_mtp_gate.so"
+        self.config = self.root / "etc/umtprd/umtprd.conf"
+        self.used_config = self.root / "run/umtprd.conf"
+        for name in ("bin", "dev", "run/user/1000/czctl", "etc/umtprd", "usr/lib/cz-kali", "proc",
+                     "home/kali/isos", "sys/class/net/usb0", "sys/class/udc/3f980000.usb"):
+            (self.root / name).mkdir(parents=True)
+        for name, body in self.PROGRAMS.items():
+            program = self.root / "bin" / name
+            program.write_text(f"#!/bin/sh\nprintf '%s\\n' \"{name} $*\" >> \"$ROOT/calls\"\n{body}")
+            program.chmod(0o755)
+        self.me = pwd.getpwuid(os.getuid()).pw_name
+        self.accounts(os.getuid())
+        (self.root / "etc/machine-id").write_text("0123456789abcdef\n")
+        shutil.copy(self.lib, self.gate)
+        shutil.copy(CONFIG, self.config)
+        self.permit = (self.root / "run/user/1000/czctl/mtp-permit").open("w")
+        self.addCleanup(self.permit.close)
+        self.env = {"PATH": f"{self.root}/bin:/usr/sbin:/usr/bin:/bin", "ROOT": str(self.root),
+                    "GADGET": str(self.gadget), "CZ_GADGET_ROOT": str(self.root)}
+
+    def accounts(self, uid):
+        (self.root / "etc/passwd").write_text(f"kali:x:1000:1000::/home/kali:/bin/sh\n"
+                                              f"{self.me}:x:{uid}:{uid}::/home/kali:/bin/sh\n")
+
+    def unlock(self):
+        fcntl.flock(self.permit, fcntl.LOCK_EX)
+
+    def run_tool(self, *args, code=0, name="cz-usb-gadget", **env):
+        (self.root / "calls").write_text("")
+        done = subprocess.run([tool(name), *args], env={**self.env, **env}, capture_output=True, text=True, timeout=30)
+        self.assertEqual(done.returncode, code, f"{args}: {done}")
+        self.calls = (self.root / "calls").read_text()
+        return done.stderr if code else done.stdout
+
+    def read(self, name):
+        return (self.gadget / name).read_text().strip()
+
+    def functions(self):
+        return sorted(link.name for link in (self.gadget / "configs/c.1").iterdir() if link.is_symlink())
+
+
+class Modes(Rig):
+    def test_each_mode_has_its_functions(self):
+        for args, product, number, functions in (
+            (["net"], "CardputerZero Kali Flipper Net", "0x0104", ["ncm.usb0"]),
+            (["router-lan"], "CardputerZero Kali Router LAN", "0x0104", ["ncm.usb0"]),
+            (["hid"], "CardputerZero Kali HID", "0x0105", ["hid.usb0"]),
+            (["combo"], "CardputerZero Kali Net+HID", "0x0106", ["hid.usb0", "ncm.usb0"]),
+        ):
+            for name in ("cz-usb-gadget", "cz-flipper-gadget"):
+                with self.subTest(args, name=name):
+                    self.run_tool(*args, name=name)
+                    self.assertEqual(self.functions(), functions)
+                    self.assertEqual((self.read("strings/0x409/product"), self.read("idProduct")), (product, number))
+                    self.assertEqual(self.read("configs/c.1/strings/0x409/configuration"), f"Config 1: {product}")
+                    self.assertEqual(self.read("UDC"), "3f980000.usb")
+                    has_net = "ncm.usb0" in functions
+                    self.assertEqual("ip link set usb0 up" in self.calls, has_net)
+                    is_alone = has_net and args != ["router-lan"]
+                    self.assertEqual("ip addr replace 10.55.0.1/24 dev usb0" in self.calls, is_alone)
+                    self.assertEqual("--dhcp-range=10.55.0.2,10.55.0.2,255.255.255.0,1h" in self.calls, is_alone)
+        self.assertNotIn("udevadm", self.calls)
+        (self.root / "dev/hidg0").touch()
+        self.run_tool("combo")
+        self.assertIn("udevadm settle", self.calls, "the keyboard is ready when the tool ends")
+        self.assertEqual(len((self.gadget / "functions/hid.usb0/report_desc").read_bytes()), 63)
+        out = self.run_tool("status")
+        self.assertIn("USB gadget     : ACTIVE (UDC=3f980000.usb)\n  function: ncm.usb0\n  function: hid.usb0\n", out)
+        self.assertEqual(self.run_tool("off"), "USB gadget disabled.\n")
+        self.assertEqual((self.functions(), self.read("UDC")), ([], ""))
+
+    def test_a_computer_knows_the_device_again(self):
+        self.run_tool("net")
+        first = [self.read(name) for name in ("strings/0x409/serialnumber", "functions/ncm.usb0/dev_addr")]
+        serial = "CZFLIP-" + hashlib.sha256(b"0123456789abcdef\n").hexdigest()[:8].upper()
+        ends = hashlib.sha256(serial.encode()).hexdigest()
+        self.assertEqual(first, [serial, f"02:55:00:00:{ends[:2]}:{ends[2:4]}"])
+        board = self.root / "sys/firmware/devicetree/base/serial-number"
+        board.parent.mkdir(parents=True)
+        board.write_bytes(b"10000000abcdef12\0")
+        self.run_tool("net")
+        self.assertEqual(self.read("strings/0x409/serialnumber"), "10000000ABCDEF12")
+        ends = hashlib.sha256(b"10000000ABCDEF12").hexdigest()
+        self.assertEqual(self.read("functions/ncm.usb0/host_addr"), f"02:55:00:01:{ends[:2]}:{ends[2:4]}")
+
+    def test_the_end_of_a_mode(self):
+        state = self.root / "run/cz-tunnel/state.json"
+        state.parent.mkdir()
+        state.touch()
+        (self.root / "usr/bin").mkdir()
+        shutil.copy(self.root / "bin/umount", self.root / "usr/bin/cz-tunnel")
+        lease = self.root / "run/cz-flipper-usb-dhcp.pid"
+        # The number of a dnsmasq that ended can belong to any program now, like to this one.
+        lease.write_text(f"{os.getpid()}\n")
+        self.run_tool("off")
+        self.assertIn("umount _usb-event remove usb0\n", self.calls)
+        self.assertFalse(lease.exists())
+
+    def test_no_controller_and_wrong_words(self):
+        (self.root / "sys/class/udc/3f980000.usb").rmdir()
+        self.assertIn("No USB Device Controller", self.run_tool("net", code=1))
+        for args in (["loud"], ["iso"], ["loot"]):
+            self.assertIn("Usage: cz-usb-gadget ", self.run_tool(*args, code=1, name="cz-flipper-gadget"))
+
+
+class Images(Rig):
+    LUN = "functions/mass_storage.0/lun.0/"
+
+    def test_an_image_of_the_user_reaches_the_kernel_as_an_open_file(self):
+        for name, mode, is_iso, is_read_only in (("a.iso", "iso", "1", "1"), ("B.ISO", "loot", "1", "1"),
+                                                 ("c.img", "iso", "0", "1"), ("d.img", "loot", "0", "0")):
+            with self.subTest(name, mode=mode):
+                (self.isos / name).touch()
+                out = self.run_tool(mode, f"/home/kali/isos/{name}", SUDO_USER=self.me)
+                self.assertIn(f"gadget active: /home/kali/isos/{name}", out)
+                self.assertRegex(self.read(self.LUN + "file"), r"^/proc/self/fd/[0-9]+$")
+                self.assertEqual((self.read(self.LUN + "cdrom"), self.read(self.LUN + "ro")), (is_iso, is_read_only))
+                self.assertEqual(self.functions(), ["mass_storage.0", "ncm.usb0"])
+
+    def test_a_refused_image_leaves_the_gadget_alone(self):
+        self.run_tool("hid")
+        (self.isos / "good.img").touch()
+        (self.isos / "link.img").symlink_to("good.img")
+        (self.isos / "folder.img").mkdir()
+        os.mkfifo(self.isos / "pipe.img")
+        (self.isos / "sub").mkdir()
+        (self.isos / "sub/x.img").touch()
+        (self.home / "x.img").touch()
+        refused = [("link.img", "cannot open"), ("folder.img", "not a regular file"), ("pipe.img", "not a regular file"),
+                   ("none.img", "cannot open"), ("sub/x.img", "put the image in"), ("../x.img", "put the image in"),
+                   ("..", "put the image in"), ("", "put the image in")]
+        for name, why in refused:
+            with self.subTest(name):
+                self.assertIn(why, self.run_tool("loot", f"/home/kali/isos/{name}", code=1, SUDO_USER=self.me))
+        self.accounts(os.getuid() + 1)
+        why = self.run_tool("loot", "/home/kali/isos/good.img", code=1, SUDO_USER=self.me)
+        self.assertIn("does not belong to the user", why)
+        self.accounts(os.getuid())
+        self.isos.rename(self.home / "real")
+        self.isos.symlink_to("real")
+        self.assertIn("cannot open", self.run_tool("loot", "/home/kali/isos/good.img", code=1, SUDO_USER=self.me))
+        self.assertIn("Image file not found", self.run_tool("iso", "/none.img", code=1))
+        self.assertEqual((self.functions(), self.read("UDC")), (["hid.usb0"], "3f980000.usb"))
+
+    def test_root_can_use_any_image(self):
+        image = self.root / "any.img"
+        image.touch()
+        self.run_tool("loot", str(image))
+        self.assertEqual(self.read(self.LUN + "file"), str(image))
+        self.assertIn(f"  backing : {image} (ro=0)\n", self.run_tool("status"))
+
+    def test_the_user_makes_the_loot_image(self):
+        image = self.isos / "kali-loot-8m.img"
+        out = self.run_tool("create-loot", "8", SUDO_USER=self.me)
+        self.assertIn(f"Created FAT32 loot image: {image}", out)
+        self.assertEqual(image.stat().st_size, 8 << 20)
+        steps = [f"runuser -u {self.me} -- {rest}" for rest in (
+            f"install -d -m 755 {self.isos}", f"truncate -s 8M {image}", f"mkfs.vfat -F 32 -n KALILOOT {image}")]
+        self.assertEqual([call for call in self.calls.splitlines() if call.startswith("runuser")], steps)
+        self.assertIn("exists; move or delete it first", self.run_tool("create-loot", "8", code=1))
+        image.unlink()
+        image.symlink_to(self.root / "nowhere")
+        self.assertIn("exists; move or delete it first", self.run_tool("create-loot", "8", code=1))
+        (self.root / "no-format").touch()
+        self.assertIn("mkfs.vfat failed", self.run_tool("create-loot", code=1))
+        self.assertIn("runuser -u kali -- truncate -s 64M", self.calls)
+        self.assertFalse((self.isos / "kali-loot-64m.img").exists(), "no half-made image")
+        for size in ("0", "-1", "8M", "x"):
+            self.assertIn("not a size", self.run_tool("create-loot", size, code=1))
+
+
+class Mtp(Rig):
+    def binds(self):
+        return next(line for line in self.calls.splitlines() if line.startswith("systemd-run"))
 
     def test_locked_or_stale_permit_refuses_before_creating_public(self):
-        result = self.run_helper("prepare_mtp")
-        self.assertNotEqual(result.returncode, 0)
-        self.assertIn("Unlock", result.stderr)
+        self.assertIn("Unlock", self.run_tool("mtp", code=1))
         self.assertFalse(self.public.exists())
 
     def test_unlocked_shares_only_public_even_with_old_storage_rules(self):
-        fcntl.flock(self.permit, fcntl.LOCK_EX)
+        self.unlock()
         with self.config.open("a") as template:
             template.write('  storage "/home/kali" "Kali Home" "rw"\n')
-        result = self.run_helper("prepare_mtp; add_mtp_func")
-        self.assertEqual(result.returncode, 0, result.stderr)
+        self.run_tool("mtp")
         self.assertEqual(self.public.stat().st_mode & 0o777, 0o755)
-        self.assertIn("--uid=kali", result.stdout)
-        self.assertIn("ProtectHome=tmpfs", result.stdout)
-        self.assertIn(f"LD_PRELOAD={self.gate}", result.stdout)
-        self.assertIn("--service-type=notify", result.stdout)
-        self.assertIn("NotifyAccess=main", result.stdout)
-        self.assertIn(f"CZ_MTP_PERMIT={self.permit.name}", result.stdout)
-        self.assertIn(f"BindReadOnlyPaths={self.permit.name}", result.stdout)
-        for config in [CONFIG, self.base / "generated"]:
+        permit = self.permit.name
+        for part in ("--uid=kali", "--gid=kali", "ProtectHome=tmpfs", "NoNewPrivileges=yes", "--service-type=notify",
+                     "NotifyAccess=main", f"LD_PRELOAD={self.gate}", f"CZ_MTP_PERMIT={permit}",
+                     f"BindReadOnlyPaths={permit}", "BindPaths=/home/kali/Public:/home/kali/Public:norbind",
+                     f"{self.root}/bin/umtprd -conf {self.used_config}"):
+            self.assertIn(part, self.binds())
+        self.assertIn("-t functionfs -o uid=1000,gid=1000 mtp", self.calls)
+        for config in [CONFIG, self.used_config]:
             stores = [s.strip() for s in config.read_text().splitlines()
                       if s.strip().lower().startswith("storage")]
             self.assertEqual(stores, ['storage "/home/kali/Public" "Public" "rw"'])
+        self.assertEqual(self.used_config.stat().st_mode & 0o777, 0o644)
+        self.assertEqual(self.functions(), ["acm.gs0", "ffs.mtp", "ncm.usb0"])
+        self.assertIn("systemctl start serial-getty@ttyGS0.service", self.calls)
 
     def test_preserves_user_defined_non_default_storage_shares(self):
-        fcntl.flock(self.permit, fcntl.LOCK_EX)
+        self.unlock()
+        shares = ['storage "/mnt/loot" "Loot" "rw"', 'storage "/srv/drop" "Drop" "ro"']
         with self.config.open("a") as template:
-            template.write('storage "/mnt/loot" "Loot" "rw"\n')
-            template.write('storage "/srv/drop" "Drop" "ro"\n')
-        result = self.run_helper("prepare_mtp; add_mtp_func")
-        self.assertEqual(result.returncode, 0, result.stderr)
-        generated = (self.base / "generated").read_text()
-        stores = [
-            s.strip() for s in generated.splitlines() if s.strip().lower().startswith("storage")
-        ]
-        self.assertEqual(
-            stores,
-            [
-                'storage "/home/kali/Public" "Public" "rw"',
-                'storage "/mnt/loot" "Loot" "rw"',
-                'storage "/srv/drop" "Drop" "ro"',
-            ],
-        )
-        self.assertIn('serial "DEVICE"', generated)
+            template.write("\n".join(shares))
+        self.run_tool("mtp")
+        used = self.used_config.read_text()
+        stores = [s.strip() for s in used.splitlines() if s.strip().lower().startswith("storage")]
+        self.assertEqual(stores, ['storage "/home/kali/Public" "Public" "rw"', *shares])
+        self.assertIn('serial "CZFLIP-', used)
 
     def test_a_share_name_that_systemd_would_split(self):
-        fcntl.flock(self.permit, fcntl.LOCK_EX)
-        names = ["My Files", "a:b", "it's", "back\\\\slash", 'say \\"hi\\"']
+        self.unlock()
         with self.config.open("a") as template:
-            for name in names:
-                template.write(f'storage "/home/kali/{name}" "Share" "rw"\n')
-        with unittest.mock.patch.dict(os.environ, {"PYTHONPATH": str(self.base)}):
-            # The folders do not exist here: let the helper see them in the temporary home.
-            (self.base / "sitecustomize.py").write_text(
-                "import os.path\n_isdir = os.path.isdir\n"
-                "os.path.isdir = lambda p: str(p).startswith('/home/kali/') or _isdir(p)\n"
-            )
-            result = self.run_helper("prepare_mtp; add_mtp_func")
-        self.assertEqual(result.returncode, 0, result.stderr)
+            for name in ["My Files", "a:b", "it's", "back\\slash", 'say "hi"', "link"]:
+                quoted = name.replace("\\", "\\\\").replace('"', '\\"')
+                template.write(f'storage "/home/kali/{quoted}" "Share" "rw"\n')
+                if name != "link":
+                    (self.home / name).mkdir()
+            template.write('storage "/home/kali/My Files" "Share" "ro"\n')
+        (self.home / "link").symlink_to(self.root / "etc")
+        done = subprocess.run([tool("cz-usb-gadget"), "mtp"], env=self.env, capture_output=True, text=True, timeout=30)
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.calls = (self.root / "calls").read_text()
         for path in (r"My\ Files", r"a\:b", r"it\'s", r"back\\slash"):
-            self.assertIn(f"--property=BindPaths=/home/kali/{path}:/home/kali/{path}:norbind", result.stdout)
-        self.assertNotIn("hi", result.stdout)
-        self.assertNotIn("hi", (self.base / "generated").read_text())
-        self.assertIn("its name has a quote", result.stderr)
+            self.assertIn(f"--property=BindPaths=/home/kali/{path}:/home/kali/{path}:norbind", self.binds())
+        self.assertIn(r"--property=BindReadOnlyPaths=/home/kali/My\ Files:", self.binds())
+        for name in ("hi", "link"):
+            self.assertNotIn(name, self.binds())
+        self.assertNotIn("hi", self.used_config.read_text())
+        self.assertIn("its name has a quote", done.stderr)
 
     def test_refuses_to_share_without_the_gate(self):
-        fcntl.flock(self.permit, fcntl.LOCK_EX)
+        self.unlock()
         self.gate.unlink()
-        result = self.run_helper("prepare_mtp")
-        self.assertNotEqual(result.returncode, 0)
-        self.assertIn("gate.so", result.stderr)
+        self.assertIn("gate.so", self.run_tool("mtp", code=1))
 
     def test_broken_library_refused_before_gadget_teardown(self):
-        fcntl.flock(self.permit, fcntl.LOCK_EX)
+        self.run_tool("hid")
+        self.unlock()
         self.gate.write_bytes(b"")
-        result = self.run_helper("prepare_mtp")
-        self.assertNotEqual(result.returncode, 0)
-        self.assertIn("Cannot load MTP", result.stderr)
+        self.assertIn("Cannot load MTP", self.run_tool("mtp", code=1))
         self.assertFalse(self.public.exists())
+        self.assertEqual(self.functions(), ["hid.usb0"])
 
     def test_no_ready_signal_refuses_even_when_ep1_exists(self):
-        fcntl.flock(self.permit, fcntl.LOCK_EX)
-        result = self.run_helper("systemd-run() { return 1; }; prepare_mtp; add_mtp_func")
-        self.assertTrue((self.base / "ffs/ep1").exists())
-        self.assertNotEqual(result.returncode, 0)
-        self.assertIn("did not confirm", result.stderr)
+        self.unlock()
+        (self.root / "no-start").touch()
+        self.assertIn("did not confirm", self.run_tool("mtp", code=1))
+        self.assertTrue((self.root / "dev/ffs-mtp/ep1").exists())
+        self.assertEqual((self.functions(), self.read("UDC")), ([], ""))
+
+        # A network that was up comes back.
+        (self.root / "address").write_text("5: usb0    inet 10.55.0.1/24 scope global usb0\n")
+        self.run_tool("mtp", code=1)
+        self.assertEqual((self.functions(), self.read("UDC")), (["ncm.usb0"], "3f980000.usb"))
+        self.assertIn("ip addr replace 10.55.0.1/24 dev usb0", self.calls)
 
     def test_no_start_during_deployment(self):
-        fcntl.flock(self.permit, fcntl.LOCK_EX)
-        with (self.base / "update.lock").open("w") as lock:
+        self.unlock()
+        with (self.root / "run/cz-mtp-update.lock").open("w") as lock:
             fcntl.flock(lock, fcntl.LOCK_EX)
-            result = self.run_helper("prepare_mtp")
-        self.assertNotEqual(result.returncode, 0)
-        self.assertIn("update", result.stderr)
+            self.assertIn("update", self.run_tool("mtp", code=1))
 
     def test_refuses_a_symlink_to_a_private_directory(self):
-        fcntl.flock(self.permit, fcntl.LOCK_EX)
-        self.public.symlink_to(self.base)
-        result = self.run_helper("prepare_mtp")
-        self.assertNotEqual(result.returncode, 0)
-        self.assertIn("Check /home/kali/Public", result.stderr)
+        self.unlock()
+        self.public.symlink_to(self.root)
+        self.assertIn("Check /home/kali/Public", self.run_tool("mtp", code=1))
 
 
 class Gate(BuiltGate):
