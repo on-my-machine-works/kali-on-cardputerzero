@@ -24,6 +24,7 @@ pub enum View {
     Preflight,
     Stream,
     FrameDetail,
+    Qr,
     Advanced,
     Help,
 }
@@ -103,6 +104,7 @@ pub enum Effect {
     Reconfigure(RadioConfig),
     SendPing(RadioConfig),
     SaveLoot,
+    SaveSingleFrame(LoraPacket),
     PushHub(Target),
 }
 
@@ -173,6 +175,7 @@ pub struct Model {
     pub cfg: RadioConfig,
     pub frames: Vec<LoraPacket>,
     pub selected_frame: usize,
+    pub qr_frame_idx: usize,
     pub spark_rssi: VecDeque<i16>,
     pub spark_snr: VecDeque<f32>,
     pub last_rssi: i16,
@@ -215,6 +218,7 @@ impl Model {
             cfg: Preset::Meshtastic.config(),
             frames: Vec::new(),
             selected_frame: 0,
+            qr_frame_idx: 0,
             spark_rssi: VecDeque::with_capacity(MAX_SPARK),
             spark_snr: VecDeque::with_capacity(MAX_SPARK),
             last_rssi: -120,
@@ -447,6 +451,13 @@ impl Model {
             },
             View::FrameDetail => match key {
                 DeckKey::Enter | DeckKey::Soft(4) => vec![Effect::SaveLoot],
+                DeckKey::Soft(1) => {
+                    if self.frames.get(self.selected_frame).is_some() {
+                        self.qr_frame_idx = 0;
+                        self.stack.push(View::Qr);
+                    }
+                    Vec::new()
+                }
                 DeckKey::Soft(2) => {
                     if let Some(pkt) = self.frames.get(self.selected_frame) {
                         let target = Target::new(
@@ -469,6 +480,24 @@ impl Model {
                     Vec::new()
                 }
                 k if self.detail_nav.key(k) => Vec::new(),
+                _ => Vec::new(),
+            },
+            View::Qr => match key {
+                DeckKey::Left => {
+                    self.qr_frame_idx = self.qr_frame_idx.wrapping_sub(1);
+                    Vec::new()
+                }
+                DeckKey::Right => {
+                    self.qr_frame_idx = self.qr_frame_idx.wrapping_add(1);
+                    Vec::new()
+                }
+                DeckKey::Enter | DeckKey::Soft(4) => {
+                    if let Some(pkt) = self.frames.get(self.selected_frame).cloned() {
+                        vec![Effect::SaveSingleFrame(pkt)]
+                    } else {
+                        Vec::new()
+                    }
+                }
                 _ => Vec::new(),
             },
             View::Advanced => match key {
@@ -674,7 +703,7 @@ impl Model {
                     chips,
                     softkeys: vec![
                         close,
-                        Softkey::none(),
+                        Softkey::new("QR").enabled(self.frames.get(self.selected_frame).is_some()),
                         Softkey::new("ToHub"),
                         Softkey::new("Adv"),
                         Softkey::new("Save"),
@@ -683,6 +712,45 @@ impl Model {
                     body: Body::Detail(
                         Detail::windowed("Packet Summary", &self.detail_nav, &items).key_w(60),
                     ),
+                    ..Default::default()
+                }
+            }
+            View::Qr => {
+                let body = self
+                    .frames
+                    .get(self.selected_frame)
+                    .and_then(|p| {
+                        let json = serde_json::to_vec(p).ok()?;
+                        let preview = format!(
+                            "{} {} {}dBm",
+                            p.decoded.kind.short_tag(),
+                            p.decoded.summary,
+                            p.rssi_dbm
+                        );
+                        cz_kit::qr::build_qr_view(
+                            "LoRa Frame QR",
+                            p.decoded.kind.short_tag(),
+                            "lora_pkt.json",
+                            &json,
+                            self.qr_frame_idx,
+                            &preview,
+                        )
+                        .ok()
+                        .map(|(qv, _)| Body::Qr(qv))
+                    })
+                    .unwrap_or_else(|| Body::Detail(Detail::windowed("No Frame", &self.detail_nav, &[])));
+                Screen {
+                    title: "QR Share".into(),
+                    chips,
+                    softkeys: vec![
+                        close,
+                        Softkey::none(),
+                        Softkey::none(),
+                        Softkey::none(),
+                        Softkey::new("Save"),
+                    ],
+                    toast: self.toast.clone(),
+                    body,
                     ..Default::default()
                 }
             }

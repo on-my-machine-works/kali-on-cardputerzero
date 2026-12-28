@@ -11,7 +11,7 @@ fn assert_native_softkeys(app: &cz_loramon::App) {
     assert!(matches!(sk[0].label.as_str(), "Close" | "Back"));
     let primary = match app.inspect(|m| m.view()).unwrap() {
         View::Preflight | View::Stream => "Pause",
-        View::FrameDetail | View::Advanced => "Save",
+        View::FrameDetail | View::Qr | View::Advanced => "Save",
         View::Help => "",
     };
     assert_eq!(sk[4].label, primary);
@@ -87,10 +87,14 @@ fn loramon_progressive_screens_and_locked_tmpfs() {
     assert!(!kpi.contains("VAULT LOCKED"), "{kpi}");
     save(&app, "2_active");
 
-    // Packet detail + save while vault locked -> tmpfs only
     shot::press(w, DeckKey::Enter);
     assert_eq!(app.inspect(|m| m.view()).unwrap(), View::FrameDetail);
     save(&app, "2b_detail");
+    shot::press(w, DeckKey::Soft(1));
+    assert_eq!(app.inspect(|m| m.view()).unwrap(), View::Qr);
+    assert!(app.inspect(|m| m.render().qr().is_some()).unwrap());
+    save(&app, "2c_qr");
+    shot::press(w, DeckKey::Soft(0));
     shot::press(w, DeckKey::Soft(4));
     assert_eq!(fs::read_dir(tmpfs.join("cz-loramon")).unwrap().count(), 1);
     assert!(!captures.join("cz-loramon").exists());

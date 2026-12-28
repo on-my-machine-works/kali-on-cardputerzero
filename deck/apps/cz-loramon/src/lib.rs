@@ -688,6 +688,29 @@ mod gui {
                             self.model.push_log(format!("save err: {e}"));
                         }
                     },
+                    Effect::SaveSingleFrame(pkt) => {
+                        let res = loot::resolve(APP)
+                            .map_err(|e| e.to_string())
+                            .and_then(|dir| {
+                                let stamp = utc_hms().replace(':', "");
+                                let name = format!("loramon_pkt_{stamp}.json");
+                                let bytes = serde_json::to_vec_pretty(&pkt).map_err(|e| e.to_string())?;
+                                let path = atomic_write_private(&dir.path, &name, &bytes)
+                                    .map_err(|e| e.to_string())?;
+                                Ok((path, dir))
+                            });
+                        match res {
+                            Ok((path, dir)) => {
+                                self.model.toast = dir.mode.saved().into();
+                                self.model.loot = Some(dir);
+                                self.model.push_log(format!("wrote {}", path.display()));
+                            }
+                            Err(e) => {
+                                self.model.toast = "Save failed".into();
+                                self.model.push_log(format!("save err: {e}"));
+                            }
+                        }
+                    }
                     Effect::PushHub(target) => match self.hub.push(target) {
                         Ok(_) => self.model.toast = "Sent to Hub".into(),
                         Err(e) => self.model.push_log(format!("hub err: {e}")),
