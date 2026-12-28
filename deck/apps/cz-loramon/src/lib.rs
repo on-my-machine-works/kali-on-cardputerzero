@@ -500,12 +500,11 @@ mod gui {
         fn seed_demo_frames(&mut self) {
             if self.model.frames.is_empty() {
                 let mut pkts = mock_frames(self.model.cfg);
-                if let Some(chans) = self.model.hop.channels_hz() {
-                    for (idx, p) in pkts.iter_mut().enumerate() {
-                        let hz = chans[idx % chans.len()];
-                        p.freq_hz = hz;
-                        p.freq_mhz = hz as f32 / 1_000_000.0;
-                    }
+                for (idx, p) in pkts.iter_mut().enumerate() {
+                    let at = self.model.hop.config_at(idx, self.model.cfg);
+                    p.freq_hz = at.freq_hz();
+                    p.freq_mhz = at.freq_mhz;
+                    p.sf = at.sf;
                 }
                 for p in pkts {
                     self.model.record_frame(p);
@@ -567,9 +566,13 @@ mod gui {
                     i.model.set_preflight(cz_cap::PreflightCheck::ok(hw));
                 });
                 let mut ticks = 0u32;
-                let mut hop_idx = 0usize;
+                let mut stops = 0usize;
+                let mut rssi_at = Instant::now();
+                let quit = || stop.load(Ordering::Relaxed) || passive_enabled();
                 while !stop.load(Ordering::Relaxed) {
-                    if let Some(blocked) = passive_preflight(hw).filter(|_| passive_enabled()) {
+                    if let Some(blocked) =
+                        passive_enabled().then(|| passive_preflight(hw)).flatten()
+                    {
                         drop(radio);
                         return post(no, move |i| {
                             i.model.running = false;
@@ -578,34 +581,30 @@ mod gui {
                             i.model.set_preflight(blocked);
                         });
                     }
-                    if let Some(chans) = hop.channels_hz() {
-                        let hz = chans[hop_idx % chans.len()];
-                        hop_idx = hop_idx.wrapping_add(1);
-                        let active_cfg = match radio.hop_to_freq_hz(hz) {
-                            Ok(c) => c,
+                    if hop != HopPlan::Off {
+                        match radio.hop_visit(hop.config_at(stops, cfg), &quit) {
+                            Ok(visit) => {
+                                stops = stops.wrapping_add(1);
+                                if let Some(pkt) = visit.packet {
+                                    post(no, move |i| i.model.record_frame(pkt));
+                                }
+                            }
                             Err(e) => {
                                 drop(radio);
                                 let check = check_preflight_until(hw, false, Some(stop));
                                 return post(no, move |i| {
                                     i.model.running = false;
-                                    i.model.toast = "Hop retune failed".into();
+                                    i.model.toast = "Hop failed".into();
                                     i.model.push_log(e);
                                     i.model.set_preflight(check);
                                 });
                             }
-                        };
-                        for step in 0..4u8 {
-                            if stop.load(Ordering::Relaxed) || passive_enabled() {
-                                break;
+                        }
+                        if rssi_at.elapsed() >= Duration::from_millis(500) {
+                            rssi_at = Instant::now();
+                            if let Ok(rssi) = radio.hop_rssi_dbm() {
+                                post(no, move |i| i.model.push_spark(rssi, -1.0));
                             }
-                            if let Some(pkt) = radio.poll_rx(active_cfg) {
-                                post(no, move |i| i.model.record_frame(pkt));
-                            } else if step == 3 && hop_idx.is_multiple_of(4) {
-                                if let Ok(rssi) = radio.rssi_inst_dbm() {
-                                    post(no, move |i| i.model.push_spark(rssi, -1.0));
-                                }
-                            }
-                            thread::sleep(Duration::from_millis(30));
                         }
                         continue;
                     }

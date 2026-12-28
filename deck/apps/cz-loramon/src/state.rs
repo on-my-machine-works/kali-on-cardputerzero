@@ -36,6 +36,8 @@ pub enum Preset {
     Meshtastic,
     MeshCoreUs,
     MeshCoreEu,
+    MeshUsHop,
+    MeshEuHop,
     Lorawan,
     LorawanUsHop,
     LorawanEuHop,
@@ -47,6 +49,8 @@ impl Preset {
         Self::Meshtastic,
         Self::MeshCoreUs,
         Self::MeshCoreEu,
+        Self::MeshUsHop,
+        Self::MeshEuHop,
         Self::Lorawan,
         Self::LorawanUsHop,
         Self::LorawanEuHop,
@@ -63,6 +67,8 @@ impl Preset {
             Self::Meshtastic => "Meshtastic Band",
             Self::MeshCoreUs => "MeshCore US",
             Self::MeshCoreEu => "MeshCore EU Narrow",
+            Self::MeshUsHop => "Meshtastic US Hop",
+            Self::MeshEuHop => "Meshtastic EU Hop",
             Self::Lorawan => "LoRaWAN Public",
             Self::LorawanUsHop => "LoRaWAN US915 Hop",
             Self::LorawanEuHop => "LoRaWAN EU868 Hop",
@@ -72,6 +78,8 @@ impl Preset {
 
     pub fn hop_plan(self) -> HopPlan {
         match self {
+            Self::MeshUsHop => HopPlan::MeshUs915,
+            Self::MeshEuHop => HopPlan::MeshEu868,
             Self::LorawanUsHop => HopPlan::Us915Fsb2,
             Self::LorawanEuHop => HopPlan::Eu868Multi,
             _ => HopPlan::Off,
@@ -79,6 +87,9 @@ impl Preset {
     }
 
     pub fn config(self) -> RadioConfig {
+        if let Some(base) = self.hop_plan().base_config() {
+            return base;
+        }
         match self {
             Self::Meshtastic => RadioConfig {
                 freq_mhz: 906.875,
@@ -98,19 +109,13 @@ impl Preset {
                 bw_khz: 62.5,
                 sync_word: 0x12,
             },
-            Self::Lorawan | Self::LorawanUsHop => RadioConfig {
+            Self::Lorawan => RadioConfig {
                 freq_mhz: 903.9,
                 sf: 7,
                 bw_khz: 125.0,
                 sync_word: 0x34,
             },
-            Self::LorawanEuHop => RadioConfig {
-                freq_mhz: 868.1,
-                sf: 7,
-                bw_khz: 125.0,
-                sync_word: 0x34,
-            },
-            Self::PingTest => RadioConfig::default(),
+            _ => RadioConfig::default(),
         }
     }
 }
@@ -300,6 +305,23 @@ impl Model {
                 self.cfg = base;
             }
         }
+        self.match_preset();
+    }
+
+    /// Names what the radio is set to, also when a person set it value by value.
+    fn match_preset(&mut self) {
+        let same = |p: &&Preset| p.config() == self.cfg && p.hop_plan() == self.hop;
+        if let Some(preset) = Preset::ALL.iter().find(same) {
+            self.preset = *preset;
+        }
+    }
+
+    pub fn mode_label(&self) -> &'static str {
+        if self.preset.config() == self.cfg && self.preset.hop_plan() == self.hop {
+            self.preset.label()
+        } else {
+            "Custom Tuning"
+        }
     }
 
     pub fn set_preflight(&mut self, check: PreflightCheck) {
@@ -397,17 +419,17 @@ impl Model {
                     .unwrap_or(3) as i32;
                 let next = (idx + delta).rem_euclid(FREQ_PRESETS_MHZ.len() as i32) as usize;
                 self.cfg.freq_mhz = FREQ_PRESETS_MHZ[next];
+                self.match_preset();
                 vec![Effect::Reconfigure(self.cfg)]
             }
             1 => {
-                let next = if delta >= 0 {
-                    self.hop.next()
-                } else {
-                    self.hop.next().next()
-                };
-                self.set_hop_plan(next);
+                self.set_hop_plan(self.hop.next(delta));
                 self.toast = format!("Hop: {}", self.hop.label());
                 vec![Effect::Reconfigure(self.cfg)]
+            }
+            2 if self.hop.has_own_sf() => {
+                self.toast = "Hop plan sets the SF".into();
+                Vec::new()
             }
             2 => {
                 let idx = SF_PRESETS
@@ -416,6 +438,7 @@ impl Model {
                     .unwrap_or(0) as i32;
                 let next = (idx + delta).rem_euclid(SF_PRESETS.len() as i32) as usize;
                 self.cfg.sf = SF_PRESETS[next];
+                self.match_preset();
                 vec![Effect::Reconfigure(self.cfg)]
             }
             3 => {
@@ -425,6 +448,7 @@ impl Model {
                     .unwrap_or(1) as i32;
                 let next = (idx + delta).rem_euclid(BW_PRESETS_KHZ.len() as i32) as usize;
                 self.cfg.bw_khz = BW_PRESETS_KHZ[next];
+                self.match_preset();
                 vec![Effect::Reconfigure(self.cfg)]
             }
             4 => {
@@ -434,6 +458,7 @@ impl Model {
                     .unwrap_or(0) as i32;
                 let next = (idx + delta).rem_euclid(SYNC_PRESETS.len() as i32) as usize;
                 self.cfg.sync_word = SYNC_PRESETS[next].0;
+                self.match_preset();
                 vec![Effect::Reconfigure(self.cfg)]
             }
             _ => Vec::new(),
@@ -583,8 +608,7 @@ impl Model {
                     }
                 }
                 DeckKey::Soft(3) => {
-                    let next = self.hop.next();
-                    self.set_hop_plan(next);
+                    self.set_hop_plan(self.hop.next(1));
                     self.toast = format!("Hop: {}", self.hop.label());
                     vec![Effect::Reconfigure(self.cfg)]
                 }
@@ -608,11 +632,11 @@ impl Model {
     pub fn monitor_view(&self) -> MonitorViewData {
         let count = self.frames.len();
         let kpi_left = if !self.running {
-            format!("{} · Paused", self.preset.label())
+            format!("{} · Paused", self.mode_label())
         } else if count == 0 {
-            format!("{} · Listening", self.preset.label())
+            format!("{} · Listening", self.mode_label())
         } else {
-            format!("{} · {count} packet(s)", self.preset.label())
+            format!("{} · {count} packet(s)", self.mode_label())
         };
         let (kpi_right, kpi_tone) = if self.running {
             ("RX".into(), Tone::Ok as i32)
@@ -667,15 +691,17 @@ impl Model {
             spark_pct,
             spark_good,
             spark_left: format!(
-                "Signal: {} ({} dBm)",
+                "{} ({} dBm)",
                 signal_word(self.last_rssi),
                 self.last_rssi
             ),
-            spark_right: self
-                .hop
-                .spark_label()
-                .map(str::to_string)
-                .unwrap_or_else(|| format!("{:.3} MHz", self.cfg.freq_mhz)),
+            spark_right: format!(
+                "{} {}",
+                self.hop
+                    .span_label()
+                    .map_or_else(|| format!("{:.3}M", self.cfg.freq_mhz), str::to_string),
+                self.cfg.modem_label(self.hop.has_own_sf())
+            ),
         }
     }
 
@@ -685,7 +711,8 @@ impl Model {
             chips.push(Chip::new("DEMO", Tone::Warn));
         }
         if self.hop != HopPlan::Off {
-            chips.push(Chip::new("HOP:8CH", Tone::Accent));
+            let n = self.hop.stops().len();
+            chips.push(Chip::new(format!("HOP:{n}"), Tone::Accent));
         }
         if self.tx_armed() {
             chips.push(Chip::new("TX:ARM", Tone::Warn));
@@ -760,7 +787,10 @@ impl Model {
                             }),
                             Kv::new(
                                 "Band",
-                                format!("{:.3} MHz · {}", p.freq_mhz, self.cfg.bw_label()),
+                                format!(
+                                    "{:.3} MHz · SF{} · {} kHz",
+                                    p.freq_mhz, p.sf, p.bw_khz
+                                ),
                             ),
                             self.storage_row(),
                         ]
@@ -834,7 +864,14 @@ impl Model {
                             Tone::Dim
                         },
                     ),
-                    Kv::new("Spread", format!("SF{}  < >", self.cfg.sf)),
+                    Kv::new(
+                        "Spread",
+                        if self.hop.has_own_sf() {
+                            "SF7-11 (hop plan)".into()
+                        } else {
+                            format!("SF{}  < >", self.cfg.sf)
+                        },
+                    ),
                     Kv::new("BW", format!("{}  < >", self.cfg.bw_label())),
                     Kv::new(
                         "Sync",
@@ -974,6 +1011,7 @@ mod tests {
         assert_eq!(m.preset, Preset::PingTest);
         assert!(!m.monitor_view().kpi_left.contains("0x"));
         assert!(!m.monitor_view().kpi_left.contains("SF"));
+        assert_eq!(m.monitor_view().spark_right, "915.000M SF7 BW125 SW:0x12");
 
         m.on_key(DeckKey::Soft(3));
         assert_eq!(m.view(), View::Advanced);
@@ -1006,19 +1044,66 @@ mod tests {
         m.on_key(DeckKey::Soft(1)); // Arm TX
         assert!(m.tx_armed());
 
-        let eff = m.on_key(DeckKey::Soft(3)); // [7] Hop -> Us915Fsb2
-        assert_eq!(m.hop, HopPlan::Us915Fsb2);
+        let eff = m.on_key(DeckKey::Soft(3)); // [7] Hop
+        assert_eq!(m.hop, HopPlan::MeshUs915);
         assert!(!m.tx_armed());
         assert!(!eff.is_empty());
         m.on_key(DeckKey::Soft(1));
         assert!(!m.tx_armed());
         assert!(m.toast.contains("Hopper"));
 
-        m.on_key(DeckKey::Soft(3));
-        assert_eq!(m.hop, HopPlan::Eu868Multi);
-        m.on_key(DeckKey::Soft(3));
-        assert_eq!(m.hop, HopPlan::Off);
+        for plan in [HopPlan::MeshEu868, HopPlan::Us915Fsb2, HopPlan::Eu868Multi, HopPlan::Off] {
+            m.on_key(DeckKey::Soft(3));
+            assert_eq!(m.hop, plan);
+        }
         m.on_key(DeckKey::Soft(1));
         assert!(m.tx_armed());
     }
+
+    #[test]
+    fn the_header_says_what_the_radio_does() {
+        use cz_kit::geometry::{fit_title_px, row_px};
+        let ready = PreflightCheck::ok(cz_cap::ExpectedHardware::Lora1262);
+        let mut m = Model::new(true, false, ready, None);
+        m.on_key(DeckKey::Soft(3));
+        for (plan, name, modem) in [
+            (HopPlan::MeshUs915, "Meshtastic US Hop", "SF7-11 BW250 SW:0x2B"),
+            (HopPlan::MeshEu868, "Meshtastic EU Hop", "SF7-11 BW250 SW:0x2B"),
+            (HopPlan::Us915Fsb2, "LoRaWAN US915 Hop", "SF7 BW125 SW:0x34"),
+            (HopPlan::Eu868Multi, "LoRaWAN EU868 Hop", "SF7 BW125 SW:0x34"),
+        ] {
+            m.on_key(DeckKey::Soft(3));
+            assert_eq!((m.hop, m.mode_label()), (plan, name));
+            let px = cz_kit::screen::TOAST_PX;
+            assert_eq!(fit_title_px(&m.toast, px), m.toast);
+            let v = m.monitor_view();
+            assert!(v.spark_right.ends_with(modem), "{}", v.spark_right);
+        }
+
+        // A changed value keeps the plan, and the name does not pretend.
+        m.adv_nav.select(2);
+        m.on_key(DeckKey::Right);
+        assert_eq!((m.hop, m.cfg.sf), (HopPlan::Eu868Multi, 8));
+        assert_eq!(m.mode_label(), "Custom Tuning");
+        m.on_key(DeckKey::Left);
+        assert_eq!(m.mode_label(), "LoRaWAN EU868 Hop");
+
+        // A mesh plan has the spreading factor of each preset.
+        m.set_hop_plan(HopPlan::MeshEu868);
+        assert!(m.on_key(DeckKey::Right).is_empty());
+        assert_eq!(m.cfg.sf, 11);
+
+        // Both texts share one line, also at their longest.
+        for preset in Preset::ALL {
+            m.cfg = preset.config();
+            m.hop = preset.hop_plan();
+            for rssi in [-70, -90, -120] {
+                m.last_rssi = rssi;
+                let v = m.monitor_view();
+                let px = row_px(&v.spark_left) + row_px(&v.spark_right);
+                assert!(px <= 300, "{px}: {} {}", v.spark_left, v.spark_right);
+            }
+        }
+    }
+
 }

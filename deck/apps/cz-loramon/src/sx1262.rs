@@ -1,3 +1,4 @@
+use std::cell::Cell;
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -18,7 +19,47 @@ pub const SF_PRESETS: &[u8] = &[7, 8, 9, 10, 11, 12];
 pub const BW_PRESETS_KHZ: &[f32] = &[62.5, 125.0, 250.0, 500.0];
 pub const SYNC_PRESETS: &[(u8, &str)] = &[(0x12, "Priv/MC"), (0x34, "LoRaWAN"), (0x2B, "Mesh")];
 
-pub const US915_FSB2_HOP_HZ: [u32; 8] = [
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub struct HopStop {
+    pub hz: u32,
+    /// The spreading factor that is used there. `None` takes the one of the base config.
+    pub sf: Option<u8>,
+}
+
+/// Where the 250 kHz presets of Meshtastic meet by default. The firmware takes the slot from a
+/// hash of the preset's name, and each preset has its own spreading factor.
+pub const MESH_US915_HOP: [HopStop; 5] = [
+    mesh_stop(906_875_000, 11), // LongFast
+    mesh_stop(914_875_000, 10), // MediumSlow
+    mesh_stop(913_125_000, 9),  // MediumFast
+    mesh_stop(920_625_000, 8),  // ShortSlow
+    mesh_stop(918_875_000, 7),  // ShortFast
+];
+
+/// The band of the EU has room for one slot of 250 kHz, which all presets share.
+pub const MESH_EU868_HOP: [HopStop; 5] = [
+    mesh_stop(869_525_000, 11),
+    mesh_stop(869_525_000, 10),
+    mesh_stop(869_525_000, 9),
+    mesh_stop(869_525_000, 8),
+    mesh_stop(869_525_000, 7),
+];
+
+const fn mesh_stop(hz: u32, sf: u8) -> HopStop {
+    HopStop { hz, sf: Some(sf) }
+}
+
+const fn uplink_stops(hz: [u32; 8]) -> [HopStop; 8] {
+    let mut out = [HopStop { hz: 0, sf: None }; 8];
+    let mut i = 0;
+    while i < 8 {
+        out[i].hz = hz[i];
+        i += 1;
+    }
+    out
+}
+
+pub const US915_FSB2_HOP: [HopStop; 8] = uplink_stops([
     903_900_000,
     904_100_000,
     904_300_000,
@@ -27,9 +68,9 @@ pub const US915_FSB2_HOP_HZ: [u32; 8] = [
     904_900_000,
     905_100_000,
     905_300_000,
-];
+]);
 
-pub const EU868_MULTI_HOP_HZ: [u32; 8] = [
+pub const EU868_MULTI_HOP: [HopStop; 8] = uplink_stops([
     868_100_000,
     868_300_000,
     868_500_000,
@@ -38,65 +79,109 @@ pub const EU868_MULTI_HOP_HZ: [u32; 8] = [
     867_500_000,
     867_700_000,
     867_900_000,
-];
+]);
 
 #[derive(Copy, Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum HopPlan {
     #[default]
     Off,
+    MeshUs915,
+    MeshEu868,
     Us915Fsb2,
     Eu868Multi,
 }
 
 impl HopPlan {
-    pub fn next(self) -> Self {
-        match self {
-            Self::Off => Self::Us915Fsb2,
-            Self::Us915Fsb2 => Self::Eu868Multi,
-            Self::Eu868Multi => Self::Off,
-        }
+    pub const ALL: [Self; 5] = [
+        Self::Off,
+        Self::MeshUs915,
+        Self::MeshEu868,
+        Self::Us915Fsb2,
+        Self::Eu868Multi,
+    ];
+
+    pub fn next(self, delta: i32) -> Self {
+        let at = Self::ALL.iter().position(|p| *p == self).unwrap_or(0) as i32;
+        Self::ALL[(at + delta).rem_euclid(Self::ALL.len() as i32) as usize]
+    }
+
+    pub fn parse(name: &str) -> Option<Self> {
+        Some(match name.trim().to_ascii_lowercase().as_str() {
+            "off" => Self::Off,
+            "mesh-us" => Self::MeshUs915,
+            "mesh-eu" => Self::MeshEu868,
+            "lorawan-us" => Self::Us915Fsb2,
+            "lorawan-eu" => Self::Eu868Multi,
+            _ => return None,
+        })
     }
 
     pub fn label(self) -> &'static str {
         match self {
             Self::Off => "Off (Fixed)",
-            Self::Us915Fsb2 => "US915 FSB2 (8ch)",
-            Self::Eu868Multi => "EU868 Multi (8ch)",
+            Self::MeshUs915 => "Mesh US915",
+            Self::MeshEu868 => "Mesh EU868",
+            Self::Us915Fsb2 => "LoRaWAN US915",
+            Self::Eu868Multi => "LoRaWAN EU868",
         }
     }
 
-    pub fn spark_label(self) -> Option<&'static str> {
+    /// What the plan covers, for the line under the signal graph.
+    pub fn span_label(self) -> Option<&'static str> {
         match self {
             Self::Off => None,
-            Self::Us915Fsb2 => Some("HOP 903.9-905.3M"),
-            Self::Eu868Multi => Some("HOP 867.1-868.5M"),
+            Self::MeshUs915 => Some("906-921M"),
+            Self::MeshEu868 => Some("869.525M"),
+            Self::Us915Fsb2 => Some("903.9-905.3M"),
+            Self::Eu868Multi => Some("867.1-868.5M"),
         }
     }
 
-    pub fn channels_hz(self) -> Option<&'static [u32; 8]> {
+    pub fn stops(self) -> &'static [HopStop] {
         match self {
-            Self::Off => None,
-            Self::Us915Fsb2 => Some(&US915_FSB2_HOP_HZ),
-            Self::Eu868Multi => Some(&EU868_MULTI_HOP_HZ),
+            Self::Off => &[],
+            Self::MeshUs915 => &MESH_US915_HOP,
+            Self::MeshEu868 => &MESH_EU868_HOP,
+            Self::Us915Fsb2 => &US915_FSB2_HOP,
+            Self::Eu868Multi => &EU868_MULTI_HOP,
+        }
+    }
+
+    pub fn has_own_sf(self) -> bool {
+        self.stops().iter().any(|s| s.sf.is_some())
+    }
+
+    /// The radio settings of stop `step`, which counts on and on. All that the plan does not say
+    /// comes from `base`.
+    pub fn config_at(self, step: usize, base: RadioConfig) -> RadioConfig {
+        let stops = self.stops();
+        let Some(stop) = stops.get(step % stops.len().max(1)) else {
+            return base;
+        };
+        RadioConfig {
+            sf: stop.sf.unwrap_or(base.sf),
+            ..base.on_hz(stop.hz)
         }
     }
 
     pub fn base_config(self) -> Option<RadioConfig> {
-        match self {
-            Self::Off => None,
-            Self::Us915Fsb2 => Some(RadioConfig {
-                freq_mhz: 903.9,
+        let first = self.stops().first()?;
+        let base = if self.has_own_sf() {
+            RadioConfig {
+                freq_mhz: 0.0,
+                sf: 11,
+                bw_khz: 250.0,
+                sync_word: 0x2B,
+            }
+        } else {
+            RadioConfig {
+                freq_mhz: 0.0,
                 sf: 7,
                 bw_khz: 125.0,
                 sync_word: 0x34,
-            }),
-            Self::Eu868Multi => Some(RadioConfig {
-                freq_mhz: 868.1,
-                sf: 7,
-                bw_khz: 125.0,
-                sync_word: 0x34,
-            }),
-        }
+            }
+        };
+        Some(base.on_hz(first.hz))
     }
 }
 
@@ -104,6 +189,8 @@ const CMD_SET_SLEEP: u8 = 0x84;
 const CMD_SET_STANDBY: u8 = 0x80;
 const CMD_SET_TX: u8 = 0x83;
 const CMD_SET_RX: u8 = 0x82;
+const CMD_SET_CAD: u8 = 0xC5;
+const CMD_SET_CAD_PARAMS: u8 = 0x88;
 const CMD_SET_PACKET_TYPE: u8 = 0x8A;
 const CMD_SET_RF_FREQ: u8 = 0x86;
 const CMD_SET_PA_CONFIG: u8 = 0x95;
@@ -131,8 +218,29 @@ const CMD_CLEAR_DEVICE_ERRORS: u8 = 0x07;
 
 const IRQ_TX_DONE: u16 = 0x0001;
 const IRQ_RX_DONE: u16 = 0x0002;
+const IRQ_PREAMBLE_DETECTED: u16 = 0x0004;
+const IRQ_HEADER_VALID: u16 = 0x0010;
+const IRQ_HEADER_ERR: u16 = 0x0020;
 const IRQ_CRC_ERR: u16 = 0x0040;
+const IRQ_CAD_DONE: u16 = 0x0080;
+const IRQ_CAD_DETECTED: u16 = 0x0100;
 const IRQ_TIMEOUT: u16 = 0x0200;
+const IRQ_RX_END: u16 = IRQ_RX_DONE | IRQ_CRC_ERR | IRQ_TIMEOUT;
+/// What the chip reports at all.
+const IRQ_WANTED: u16 = IRQ_TX_DONE
+    | IRQ_RX_END
+    | IRQ_PREAMBLE_DETECTED
+    | IRQ_HEADER_VALID
+    | IRQ_HEADER_ERR
+    | IRQ_CAD_DONE
+    | IRQ_CAD_DETECTED;
+const IRQ_ON_DIO1: u16 = IRQ_TX_DONE | IRQ_RX_END;
+
+/// One tick of the chip's timeouts is 15.625 us.
+const TICKS_PER_MS: u64 = 64;
+/// The TCXO starts again for each scan, see `configure`.
+const TCXO_START_US: u64 = 5_000;
+const HOLD_POLL: Duration = Duration::from_millis(2);
 
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub struct RadioConfig {
@@ -154,8 +262,9 @@ impl Default for RadioConfig {
 }
 
 impl RadioConfig {
+    /// An `f32` in this band is exact to about 60 Hz, and channels are multiples of 100 Hz.
     pub fn freq_hz(self) -> u32 {
-        (self.freq_mhz * 1_000_000.0).round() as u32
+        (f64::from(self.freq_mhz) * 10_000.0).round() as u32 * 100
     }
 
     pub fn bw_label(self) -> String {
@@ -172,6 +281,35 @@ impl RadioConfig {
             .find(|(w, _)| *w == self.sync_word)
             .map(|(_, l)| *l)
             .unwrap_or("Custom")
+    }
+
+    pub fn on_hz(self, freq_hz: u32) -> Self {
+        Self {
+            freq_mhz: (f64::from(freq_hz) / 1_000_000.0) as f32,
+            ..self
+        }
+    }
+
+    pub fn modem_label(self, own_sf: bool) -> String {
+        let sf = if own_sf {
+            "SF7-11".into()
+        } else {
+            format!("SF{}", self.sf)
+        };
+        format!("{sf} BW{} SW:0x{:02X}", self.bw_khz, self.sync_word)
+    }
+
+    pub fn symbol_us(self) -> u64 {
+        ((1u64 << self.sf) as f64 * 1_000.0 / f64::from(self.bw_khz)) as u64
+    }
+
+    /// The time from a valid header to the end of the longest packet, with the strongest coding.
+    fn longest_payload_us(self) -> u64 {
+        let sf = i64::from(self.sf);
+        let bits = 8 * 255 - 4 * sf + 44;
+        let per_block = 4 * (sf - 2 * i64::from(self.ldro()));
+        let blocks = (bits + per_block - 1) / per_block;
+        (blocks * 8 + 8) as u64 * self.symbol_us()
     }
 
     pub fn rf_freq_reg(self) -> u32 {
@@ -217,6 +355,120 @@ impl RadioConfig {
     }
 }
 
+/// How a channel is checked for a LoRa symbol, with the values that Semtech gives for this.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+struct CadScan {
+    symbols: u8,
+    det_peak: u8,
+}
+
+const CAD_DET_MIN: u8 = 10;
+/// Goes on to receive when there is a symbol, else to standby.
+const CAD_EXIT_RX: u8 = 0x01;
+
+impl CadScan {
+    fn of(cfg: RadioConfig) -> Self {
+        if cfg.sf <= 8 {
+            Self {
+                symbols: 2,
+                det_peak: 22,
+            }
+        } else {
+            Self {
+                symbols: 4,
+                det_peak: cfg.sf + 13,
+            }
+        }
+    }
+
+    fn duration(self, cfg: RadioConfig) -> Duration {
+        // The chip works on the last symbol for about half a symbol more.
+        let half_symbols = u64::from(self.symbols) * 2 + 1;
+        Duration::from_micros(TCXO_START_US + half_symbols * cfg.symbol_us() / 2)
+    }
+
+    fn command(self, cfg: RadioConfig) -> [u8; 8] {
+        let hold = HopHold::new(cfg, 0);
+        let ticks = ((hold.preamble_us + hold.header_us) / 1_000 + 20) * TICKS_PER_MS;
+        let t = (ticks.min(0x00FF_FFFE) as u32).to_be_bytes();
+        // The number of symbols is a power of two, and the chip takes the power.
+        let power = self.symbols.trailing_zeros() as u8;
+        [
+            CMD_SET_CAD_PARAMS,
+            power,
+            self.det_peak,
+            CAD_DET_MIN,
+            CAD_EXIT_RX,
+            t[1],
+            t[2],
+            t[3],
+        ]
+    }
+}
+
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub enum HoldStep {
+    /// Something is on the air: stay.
+    Keep,
+    Ended,
+    /// It was noise, or a packet for another modem.
+    Release,
+}
+
+/// Follows a transmission on a hop channel. Each sign of it gives it more time, and without the
+/// next one the hopper goes on.
+#[derive(Copy, Clone, Debug)]
+pub struct HopHold {
+    until_us: u64,
+    seen: u16,
+    preamble_us: u64,
+    header_us: u64,
+    packet_us: u64,
+}
+
+impl HopHold {
+    pub fn new(cfg: RadioConfig, now_us: u64) -> Self {
+        let symbol = cfg.symbol_us();
+        let preamble_us = 10 * symbol + 10_000;
+        Self {
+            until_us: now_us + preamble_us,
+            seen: 0,
+            preamble_us,
+            // The usual preambles have 8 or 16 symbols, and the header 8.
+            header_us: 40 * symbol + 10_000,
+            packet_us: cfg.longest_payload_us() + 20_000,
+        }
+    }
+
+    pub fn step(&mut self, irq: u16, now_us: u64) -> HoldStep {
+        if irq & IRQ_RX_END != 0 {
+            return HoldStep::Ended;
+        }
+        if irq & IRQ_HEADER_ERR != 0 {
+            return HoldStep::Release;
+        }
+        let new = irq & !self.seen;
+        self.seen |= irq;
+        if new & IRQ_HEADER_VALID != 0 {
+            self.until_us = now_us + self.packet_us;
+        } else if new & IRQ_PREAMBLE_DETECTED != 0 && self.seen & IRQ_HEADER_VALID == 0 {
+            self.until_us = now_us + self.header_us;
+        }
+        if now_us < self.until_us {
+            HoldStep::Keep
+        } else {
+            HoldStep::Release
+        }
+    }
+}
+
+#[derive(Debug, Default)]
+pub struct HopVisit {
+    /// There was a LoRa symbol, so the radio stayed for it.
+    pub held: bool,
+    pub packet: Option<LoraPacket>,
+}
+
 #[derive(Clone, Debug, Serialize)]
 pub struct HardwareStatus {
     pub legacy_no_expander: bool,
@@ -248,6 +500,8 @@ pub struct Sx1262Radio {
     _dio1: Option<GpioLine>,
     expander: Option<(Pi4ioe<I2cDev>, ExpanderRegs, ExpanderRegs)>,
     pub legacy_no_expander: bool,
+    /// The spreading factor and bandwidth that the modem has, so that a hop writes only a change.
+    modem: Cell<(u8, u8)>,
 }
 
 impl Sx1262Radio {
@@ -320,6 +574,7 @@ impl Sx1262Radio {
             _dio1: dio1,
             expander,
             legacy_no_expander,
+            modem: Cell::new((0, 0)),
         };
         radio.hardware_reset()?;
         let st = radio.status_byte()?;
@@ -378,24 +633,18 @@ impl Sx1262Radio {
         let rf = cfg.rf_freq_reg().to_be_bytes();
         self.cmd(&mut [CMD_SET_RF_FREQ, rf[0], rf[1], rf[2], rf[3]])?;
         self.cmd(&mut [CMD_SET_BUF_BASE_ADDR, 0x00, 0x00])?;
-        self.cmd(&mut [
-            CMD_SET_MOD_PARAMS,
-            cfg.sf,
-            cfg.bw_param(),
-            0x01, // CR 4/5
-            cfg.ldro(),
-        ])?;
+        self.set_modem(cfg)?;
         self.cmd(&mut [CMD_SET_PKT_PARAMS, 0x00, 0x08, 0x00, 0xFF, 0x01, 0x00])?;
         let sw = cfg.sync_word_bytes();
         self.cmd(&mut [CMD_WRITE_REG, 0x07, 0x40, sw[0], sw[1]])?;
-        let irq = IRQ_TX_DONE | IRQ_RX_DONE | IRQ_CRC_ERR | IRQ_TIMEOUT;
-        let ib = irq.to_be_bytes();
+        let wanted = IRQ_WANTED.to_be_bytes();
+        let dio1 = IRQ_ON_DIO1.to_be_bytes();
         self.cmd(&mut [
             CMD_SET_DIO_IRQ_PARAMS,
-            ib[0],
-            ib[1],
-            ib[0],
-            ib[1],
+            wanted[0],
+            wanted[1],
+            dio1[0],
+            dio1[1],
             0x00,
             0x00,
             0x00,
@@ -407,18 +656,93 @@ impl Sx1262Radio {
         Ok(())
     }
 
-    pub fn hop_to_freq_hz(&self, freq_hz: u32) -> Result<RadioConfig, String> {
+    fn set_modem(&self, cfg: RadioConfig) -> Result<(), String> {
+        self.cmd(&mut [
+            CMD_SET_MOD_PARAMS,
+            cfg.sf,
+            cfg.bw_param(),
+            0x01, // CR 4/5
+            cfg.ldro(),
+        ])?;
+        self.cmd(&mut CadScan::of(cfg).command(cfg))?;
+        self.modem.set((cfg.sf, cfg.bw_param()));
+        Ok(())
+    }
+
+    /// Moves to another channel of the same band, and leaves the radio in standby there. The
+    /// sync word stays as `configure` set it.
+    pub fn hop_to_freq_hz(&self, freq_hz: u32, base_cfg: RadioConfig) -> Result<RadioConfig, String> {
+        let cfg = base_cfg.on_hz(freq_hz);
         self.cmd(&mut [CMD_SET_STANDBY, 0x00])?;
         let rf = ((((freq_hz as u64) << 25) / 32_000_000) as u32).to_be_bytes();
         self.cmd(&mut [CMD_SET_RF_FREQ, rf[0], rf[1], rf[2], rf[3]])?;
+        if self.modem.get() != (cfg.sf, cfg.bw_param()) {
+            self.set_modem(cfg)?;
+        }
         self.cmd(&mut [CMD_CLEAR_IRQ_STATUS, 0xFF, 0xFF])?;
+        Ok(cfg)
+    }
+
+    fn irq_status(&self) -> Result<u16, String> {
+        let mut buf = [CMD_GET_IRQ_STATUS, 0x00, 0x00, 0x00];
+        self.cmd(&mut buf)?;
+        Ok(u16::from_be_bytes([buf[2], buf[3]]))
+    }
+
+    /// Scans for a LoRa symbol. When there is one, the chip receives already.
+    fn channel_active(&self, cfg: RadioConfig) -> Result<bool, String> {
+        let scan = CadScan::of(cfg).duration(cfg);
+        self.cmd(&mut [CMD_SET_CAD])?;
+        thread::sleep(scan);
+        let late = Instant::now() + scan + Duration::from_millis(10);
+        loop {
+            let irq = self.irq_status()?;
+            if irq & IRQ_CAD_DETECTED != 0 {
+                return Ok(true);
+            }
+            if irq & IRQ_CAD_DONE != 0 {
+                return Ok(false);
+            }
+            if Instant::now() >= late {
+                return Err("SX1262 channel scan did not end".into());
+            }
+            thread::sleep(Duration::from_micros(300));
+        }
+    }
+
+    /// One stop of the hopper: goes on at once from a quiet channel, and receives a packet that
+    /// is on the air to its end. `quit` is asked at every step.
+    pub fn hop_visit(
+        &self,
+        cfg: RadioConfig,
+        quit: &dyn Fn() -> bool,
+    ) -> Result<HopVisit, String> {
+        let cfg = self.hop_to_freq_hz(cfg.freq_hz(), cfg)?;
+        if quit() || !self.channel_active(cfg)? {
+            return Ok(HopVisit::default());
+        }
+        let start = Instant::now();
+        let mut hold = HopHold::new(cfg, 0);
+        let mut packet = None;
+        while !quit() {
+            let irq = self.irq_status()?;
+            match hold.step(irq, start.elapsed().as_micros() as u64) {
+                HoldStep::Keep => thread::sleep(HOLD_POLL),
+                HoldStep::Ended => {
+                    packet = self.read_packet(irq, cfg);
+                    break;
+                }
+                HoldStep::Release => break,
+            }
+        }
+        Ok(HopVisit { held: true, packet })
+    }
+
+    /// The signal on the current channel. The scans of the hopper do not measure it.
+    pub fn hop_rssi_dbm(&self) -> Result<i16, String> {
         self.cmd(&mut [CMD_SET_RX, 0xFF, 0xFF, 0xFF])?;
-        Ok(RadioConfig {
-            freq_mhz: freq_hz as f32 / 1_000_000.0,
-            sf: 7,
-            bw_khz: 125.0,
-            sync_word: 0x34,
-        })
+        thread::sleep(Duration::from_micros(TCXO_START_US + 1_000));
+        self.rssi_inst_dbm()
     }
 
     pub fn status_byte(&self) -> Result<u8, String> {
@@ -468,14 +792,14 @@ impl Sx1262Radio {
     }
 
     pub fn poll_rx(&self, cfg: RadioConfig) -> Option<LoraPacket> {
-        let mut irq_buf = [CMD_GET_IRQ_STATUS, 0x00, 0x00, 0x00];
-        if self.cmd(&mut irq_buf).is_err() {
+        let irq = self.irq_status().ok()?;
+        if irq & IRQ_RX_END == 0 {
             return None;
         }
-        let irq = u16::from_be_bytes([irq_buf[2], irq_buf[3]]);
-        if (irq & (IRQ_RX_DONE | IRQ_CRC_ERR | IRQ_TIMEOUT)) == 0 {
-            return None;
-        }
+        self.read_packet(irq, cfg)
+    }
+
+    fn read_packet(&self, irq: u16, cfg: RadioConfig) -> Option<LoraPacket> {
         let crc_ok = (irq & IRQ_CRC_ERR) == 0;
         let _ = self.cmd(&mut [CMD_CLEAR_IRQ_STATUS, 0xFF, 0xFF]);
         if (irq & IRQ_RX_DONE) == 0 {
@@ -551,10 +875,7 @@ impl Sx1262Radio {
         self.cmd(&mut [CMD_SET_TX, 0x00, 0x00, 0x00])?;
         let start = Instant::now();
         while start.elapsed() < Duration::from_millis(800) {
-            let mut irq_buf = [CMD_GET_IRQ_STATUS, 0x00, 0x00, 0x00];
-            if self.cmd(&mut irq_buf).is_ok()
-                && (u16::from_be_bytes([irq_buf[2], irq_buf[3]]) & IRQ_TX_DONE) != 0
-            {
+            if self.irq_status().is_ok_and(|irq| irq & IRQ_TX_DONE != 0) {
                 break;
             }
             thread::sleep(Duration::from_millis(10));
@@ -613,5 +934,111 @@ mod tests {
         assert_eq!(mc_eu.bw_label(), "62.5 kHz");
         assert_eq!(mc_eu.ldro(), 0);
         assert_eq!(RadioConfig { sf: 10, ..mc_eu }.ldro(), 1);
+    }
+
+    #[test]
+    fn a_hop_changes_only_what_its_plan_says() {
+        let base = RadioConfig {
+            freq_mhz: 915.0,
+            sf: 10,
+            bw_khz: 62.5,
+            sync_word: 0x12,
+        };
+        assert_eq!(HopPlan::Off.config_at(3, base), base);
+        for plan in &HopPlan::ALL[1..] {
+            let stops = plan.stops();
+            for step in 0..stops.len() * 2 {
+                let stop = stops[step % stops.len()];
+                let cfg = plan.config_at(step, base);
+                assert_eq!(cfg.freq_hz(), stop.hz);
+                assert_eq!((cfg.bw_khz, cfg.sync_word), (62.5, 0x12));
+                assert_eq!(cfg.sf, stop.sf.unwrap_or(10));
+            }
+            let own = plan.base_config().unwrap();
+            assert_eq!(own.freq_hz(), stops[0].hz);
+            assert_eq!(plan.config_at(0, own), own, "the first stop is the base");
+            // One image calibration has to serve the whole plan.
+            assert!(stops
+                .iter()
+                .all(|s| own.on_hz(s.hz).cal_image_range() == own.cal_image_range()));
+        }
+        let mesh = HopPlan::MeshUs915.base_config().unwrap();
+        assert_eq!((mesh.bw_khz, mesh.sync_word), (250.0, 0x2B));
+        let wan = HopPlan::Us915Fsb2.base_config().unwrap();
+        assert_eq!((wan.bw_khz, wan.sync_word), (125.0, 0x34));
+        assert_eq!(HopPlan::Off.next(-1), HopPlan::Eu868Multi);
+    }
+
+    #[test]
+    fn the_mesh_slots_are_those_of_the_firmware() {
+        // djb2 over the name of the preset, over the 104 slots of 250 kHz from 902 MHz.
+        let slot_hz = |name: &str| {
+            let hash = name
+                .bytes()
+                .fold(5381u32, |h, c| h.wrapping_mul(33).wrapping_add(u32::from(c)));
+            902_125_000 + hash % 104 * 250_000
+        };
+        for (name, sf) in [
+            ("LongFast", 11),
+            ("MediumSlow", 10),
+            ("MediumFast", 9),
+            ("ShortSlow", 8),
+            ("ShortFast", 7),
+        ] {
+            assert!(MESH_US915_HOP.contains(&mesh_stop(slot_hz(name), sf)), "{name}");
+        }
+    }
+
+    #[test]
+    fn a_packet_holds_the_channel_and_a_false_sign_does_not() {
+        let cfg = HopPlan::Us915Fsb2.base_config().unwrap();
+        assert_eq!(cfg.symbol_us(), 1_024);
+        let on_air = IRQ_CAD_DONE | IRQ_CAD_DETECTED;
+
+        // A long packet: preamble, header, and then a payload of 390 ms.
+        let mut h = HopHold::new(cfg, 0);
+        assert_eq!(h.step(on_air, 1_000), HoldStep::Keep);
+        let heard = on_air | IRQ_PREAMBLE_DETECTED;
+        assert_eq!(h.step(heard, 8_000), HoldStep::Keep);
+        assert_eq!(h.step(heard, 30_000), HoldStep::Keep);
+        let header = heard | IRQ_HEADER_VALID;
+        assert_eq!(h.step(header, 33_000), HoldStep::Keep);
+        assert_eq!(h.step(header, 420_000), HoldStep::Keep);
+        assert_eq!(h.step(header | IRQ_RX_DONE, 423_000), HoldStep::Ended);
+
+        let give_up = |irq: u16| {
+            let mut h = HopHold::new(cfg, 0);
+            (0..5_000)
+                .map(|ms| ms * 1_000)
+                .find(|&us| h.step(irq, us) == HoldStep::Release)
+                .unwrap()
+        };
+        assert!(give_up(on_air) <= 25_000);
+        assert!(give_up(heard) <= 55_000);
+        assert!((400_000..1_000_000).contains(&give_up(header)));
+
+        for end in [IRQ_TIMEOUT, IRQ_CRC_ERR] {
+            assert_eq!(HopHold::new(cfg, 0).step(heard | end, 1), HoldStep::Ended);
+        }
+        let bad = heard | IRQ_HEADER_ERR;
+        assert_eq!(HopHold::new(cfg, 0).step(bad, 1), HoldStep::Release);
+
+        // Slow settings get more time, and the deepest one still ends.
+        let slow = RadioConfig { sf: 12, ..cfg };
+        assert_eq!(HopHold::new(slow, 0).step(on_air, 300_000), HoldStep::Keep);
+        assert!(slow.longest_payload_us() < 17_000_000);
+    }
+
+    #[test]
+    fn the_scan_uses_the_published_values() {
+        let cfg = HopPlan::MeshUs915.base_config().unwrap();
+        let cmd = CadScan::of(cfg).command(cfg);
+        assert_eq!(cmd[..5], [0x88, 2, 24, 10, 1], "4 symbols at SF11");
+        // 50 symbols of 8.2 ms and the margins, in ticks.
+        let ticks = u32::from_be_bytes([0, cmd[5], cmd[6], cmd[7]]);
+        assert!((400 * 64..480 * 64).contains(&ticks), "{ticks}");
+        let fast = RadioConfig { sf: 7, ..cfg };
+        assert_eq!(CadScan::of(fast).command(fast)[1..3], [1, 22]);
+        assert!(CadScan::of(fast).duration(fast) < Duration::from_millis(8));
     }
 }
