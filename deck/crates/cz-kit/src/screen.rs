@@ -127,6 +127,7 @@ pub struct QrView {
 pub enum Body {
     Table(Table),
     Detail(Detail),
+    Qr(QrView),
 }
 
 impl Default for Body {
@@ -153,14 +154,21 @@ impl Screen {
     pub fn table(&self) -> Option<&Table> {
         match &self.body {
             Body::Table(t) => Some(t),
-            Body::Detail(_) => None,
+            Body::Detail(_) | Body::Qr(_) => None,
         }
     }
 
     pub fn detail(&self) -> Option<&Detail> {
         match &self.body {
             Body::Detail(d) => Some(d),
-            Body::Table(_) => None,
+            Body::Table(_) | Body::Qr(_) => None,
+        }
+    }
+
+    pub fn qr(&self) -> Option<&QrView> {
+        match &self.body {
+            Body::Qr(q) => Some(q),
+            Body::Table(_) | Body::Detail(_) => None,
         }
     }
 
@@ -198,6 +206,15 @@ impl Screen {
                 if d.items.is_empty() {
                     s.push('\n');
                     s.push_str(&d.empty);
+                }
+            }
+            Body::Qr(q) => {
+                s.push_str(&q.heading);
+                for kv in &q.items {
+                    s.push('\n');
+                    s.push_str(&kv.key);
+                    s.push_str(": ");
+                    s.push_str(&kv.value);
                 }
             }
         }
@@ -248,6 +265,12 @@ macro_rules! apply_screen {
                 v.set_total(d.total as i32);
                 v.set_top(d.top as i32);
                 v.set_empty_text(d.empty.as_str().into());
+            }
+            $crate::screen::Body::Qr(q) => {
+                v.set_page(2);
+                v.set_heading(q.heading.as_str().into());
+                v.set_items($crate::slint_kvs!(DeckKv, &q.items));
+                v.set_qr_image($crate::qr::render_view_image(q));
             }
         }
     }};

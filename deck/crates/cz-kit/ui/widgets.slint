@@ -373,3 +373,84 @@ export component DeckBanner inherits Rectangle {
         overflow: elide;
     }
 }
+
+// Split 126x126 high-contrast QR code left pane + summary lines right pane.
+export component DeckQr inherits Rectangle {
+    width: DeckGeom.width;
+    height: DeckGeom.body-h;
+    in property <string> heading;
+    in property <[DeckKv]> items;
+    in property <image> qr-image;
+
+    Rectangle {
+        x: 4px;
+        y: 1px;
+        width: 126px;
+        height: 126px;
+        border-width: 1px;
+        border-color: DeckTheme.rule;
+        background: DeckTheme.bg;
+        Image {
+            x: 1px;
+            y: 1px;
+            width: 124px;
+            height: 124px;
+            source: root.qr-image;
+            image-rendering: pixelated;
+        }
+    }
+
+    Rectangle {
+        x: 134px;
+        y: 1px;
+        width: 182px;
+        height: 126px;
+        border-width: 1px;
+        border-color: DeckTheme.rule;
+        background: DeckTheme.bg;
+
+        Text {
+            x: 5px;
+            y: 0px;
+            width: 172px;
+            height: 16px;
+            text: root.heading;
+            font-family: PanelFonts.title;
+            color: DeckTheme.accent;
+            overflow: elide;
+        }
+        Rectangle {
+            x: 4px;
+            y: 14px;
+            width: 174px;
+            height: 1px;
+            background: DeckTheme.rule;
+        }
+        for kv[i] in root.items: Rectangle {
+            x: 5px;
+            y: 18px + i * 20px;
+            width: 172px;
+            height: 18px;
+            Text {
+                x: 0px;
+                y: 0px;
+                width: 40px;
+                height: 16px;
+                text: kv.key;
+                font-family: PanelFonts.row;
+                color: DeckTheme.dim;
+                overflow: elide;
+            }
+            Text {
+                x: 42px;
+                y: 0px;
+                width: 130px;
+                height: 16px;
+                text: kv.value;
+                font-family: PanelFonts.row;
+                color: DeckTheme.tone(kv.tone);
+                overflow: elide;
+            }
+        }
+    }
+}

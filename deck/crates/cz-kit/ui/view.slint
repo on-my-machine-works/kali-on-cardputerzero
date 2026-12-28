@@ -3,12 +3,13 @@
 // (a `cz_kit::screen::Screen` value), so app windows share one tested layout:
 //
 //   export component AppWindow inherits DeckScaffold { DeckBody {} }
-import { DeckTable, DeckDetail, DeckCol, DeckRow, DeckKv } from "widgets.slint";
+import { DeckTable, DeckDetail, DeckQr, DeckCol, DeckRow, DeckKv } from "widgets.slint";
 import { DeckGeom } from "theme.slint";
 
 export global DeckView {
-    // 0 = table, 1 = detail.
+    // 0 = table, 1 = detail, 2 = qr.
     in-out property <int> page;
+    in-out property <image> qr-image;
     // Table.
     in-out property <[DeckCol]> columns;
     in-out property <[DeckRow]> rows;
@@ -54,5 +55,10 @@ export component DeckBody inherits Rectangle {
         top: DeckView.top;
         key-w: DeckView.key-w;
         empty-text: DeckView.empty-text;
+    }
+    if DeckView.page == 2: DeckQr {
+        heading: DeckView.heading;
+        items: DeckView.items;
+        qr-image: DeckView.qr-image;
     }
 }
