@@ -120,6 +120,8 @@ pub struct BtArsenal {
     devices: Vec<BtDevice>,
     /// The device whose page is open, by address: a scan can move it in the list.
     detail: Option<String>,
+    /// The device to put the cursor on when the list is next used.
+    cursor: Option<String>,
     note: String,
     radio: Arc<Mutex<Radio>>,
     worker: Sender<Job>,
@@ -143,6 +145,7 @@ impl BtArsenal {
             adapter: None,
             devices: Vec::new(),
             detail: None,
+            cursor: None,
             note: String::new(),
             radio: Arc::default(),
             worker,
@@ -176,6 +179,34 @@ impl BtArsenal {
     fn opened(&self) -> Option<&BtDevice> {
         let mac = self.detail.as_ref()?;
         self.devices.iter().find(|d| d.mac == *mac)
+    }
+
+    /// Put the cursor on the device it was on: devices move in the list.
+    fn find_cursor(&mut self, ui: &mut Ui) {
+        let Some(mac) = self.cursor.take() else { return };
+        if let Some(at) = self.devices.iter().position(|d| d.mac == mac) {
+            ui.select(at + 1);
+        }
+    }
+
+    fn update(&mut self, (adapter, mut devices): Snapshot, ui: &mut Ui) {
+        if self.detail.is_none() && self.cursor.is_none() && ui.selected() > 0 {
+            self.cursor = self.devices.get(ui.selected() - 1).map(|d| d.mac.clone());
+        }
+        devices.sort_by_cached_key(|d| {
+            (!d.connected, !d.paired, d.name.to_lowercase(), d.mac.clone())
+        });
+        self.adapter = Some(adapter);
+        self.devices = devices;
+        // Closed for good: it must not open by itself when the device comes back.
+        if self.detail.is_some() && self.opened().is_none() {
+            self.detail = None;
+            if self.note.is_empty() {
+                self.note = "The device is out of range".into();
+            }
+        } else if self.detail.is_none() {
+            self.find_cursor(ui);
+        }
     }
 
     fn toggle_power(&mut self) {
@@ -308,14 +339,18 @@ impl App for BtArsenal {
         Some(Duration::from_millis(800))
     }
 
-    fn tick(&mut self, _: &mut Ui) {
-        let Ok(mut radio) = self.radio.lock() else { return };
-        if let Some(note) = radio.note.take() {
+    fn tick(&mut self, ui: &mut Ui) {
+        let (note, found) = match self.radio.lock() {
+            Ok(mut radio) => (radio.note.take(), radio.found.take()),
+            Err(_) => return,
+        };
+        if let Some(note) = note {
             self.note = note;
         }
-        if let Some((adapter, devices)) = radio.found.take() {
-            self.adapter = Some(adapter);
-            self.devices = devices;
+        match found {
+            Some(found) => self.update(found, ui),
+            None if self.detail.is_none() => self.find_cursor(ui),
+            None => {}
         }
     }
 
@@ -323,10 +358,12 @@ impl App for BtArsenal {
         if let Some((mac, connected)) = self.opened().map(|d| (d.mac.clone(), d.connected)) {
             return self.device_key(key, mac, connected);
         }
+        self.find_cursor(ui);
         let row = ui.selected();
         match key {
             Key::View | Key::Ok if row > 0 && row <= self.devices.len() => {
                 self.detail = Some(self.devices[row - 1].mac.clone());
+                self.cursor = self.detail.clone();
                 self.note.clear();
             }
             Key::View => self.start(Job::Refresh),
@@ -520,6 +557,54 @@ mod tests {
     fn device(mac: &str, name: &str, paired: bool, connected: bool) -> BtDevice {
         let (mac, name) = (mac.into(), name.into());
         BtDevice { mac, name, rssi: String::new(), paired, connected, uuids: 0 }
+    }
+
+    fn found(app: &mut BtArsenal, ui: &mut Ui, devices: Vec<BtDevice>) {
+        app.radio.lock().unwrap().found = Some((Adapter::On, devices));
+        app.tick(ui);
+    }
+
+    #[test]
+    fn the_cursor_stays_on_its_device_when_the_list_changes() {
+        let mut ui = Ui::default();
+        let (mut app, _jobs) = app(|| false, false);
+        let (phone, watch) =
+            (|| device("01", "phone", false, false), || device("02", "Watch", false, false));
+        let macs = |app: &BtArsenal| app.devices.iter().map(|d| d.mac.clone()).collect::<Vec<_>>();
+        found(&mut app, &mut ui, vec![watch(), phone()]);
+        assert_eq!(macs(&app), ["01", "02"], "by name");
+        assert_eq!(ui.selected(), 0, "the first row stays the first");
+
+        ui.select(1);
+        let paired = device("09", "Zed", true, false);
+        let linked = device("08", "Zz", true, true);
+        found(&mut app, &mut ui, vec![phone(), watch(), paired.clone(), linked.clone()]);
+        assert_eq!(macs(&app), ["08", "09", "01", "02"], "connected, paired, then by name");
+        assert_eq!(ui.selected(), 3, "still the phone");
+        found(&mut app, &mut ui, vec![device("00", "phone", false, false), phone()]);
+        assert_eq!(macs(&app), ["00", "01"], "one name twice: by address");
+        assert_eq!(ui.selected(), 2);
+
+        // It can also move while its page is open.
+        let mut page = Ui::default();
+        app.key(Key::Ok, &mut ui);
+        assert_eq!(app.detail.as_deref(), Some("01"));
+        found(&mut app, &mut page, vec![linked, paired, phone()]);
+        app.key(Key::Escape, &mut page);
+        app.key(Key::Down, &mut ui);
+        assert_eq!(ui.selected(), 3);
+    }
+
+    #[test]
+    fn a_device_that_comes_back_does_not_open_by_itself() {
+        let mut ui = Ui::default();
+        let (mut app, _jobs) = app(|| false, false);
+        app.detail = Some(MAC.into());
+        found(&mut app, &mut ui, Vec::new());
+        assert!(app.detail.is_none());
+        assert_eq!(app.note, "The device is out of range");
+        found(&mut app, &mut ui, vec![device(MAC, "Keyboard", false, false)]);
+        assert!(app.opened().is_none());
     }
 
     #[test]
