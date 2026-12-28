@@ -203,6 +203,8 @@ pub struct Model {
     pub hop: HopPlan,
     pub frames: Vec<LoraPacket>,
     pub selected_frame: usize,
+    /// The packet of the open detail, QR and Advanced views. New arrivals do not touch it.
+    pub inspected: Option<LoraPacket>,
     pub qr_frame_idx: usize,
     pub spark_rssi: VecDeque<i16>,
     pub spark_snr: VecDeque<f32>,
@@ -247,6 +249,7 @@ impl Model {
             hop: HopPlan::Off,
             frames: Vec::new(),
             selected_frame: 0,
+            inspected: None,
             qr_frame_idx: 0,
             spark_rssi: VecDeque::with_capacity(MAX_SPARK),
             spark_snr: VecDeque::with_capacity(MAX_SPARK),
@@ -364,7 +367,17 @@ impl Model {
         if self.frames.len() > MAX_FRAMES {
             self.frames.pop();
         }
-        self.selected_frame = self.selected_frame.min(self.frames.len().saturating_sub(1));
+        if self.selected_frame > 0 {
+            self.selected_frame = (self.selected_frame + 1).min(self.frames.len() - 1);
+        }
+    }
+
+    fn save_capture(&mut self) -> Vec<Effect> {
+        if self.frames.is_empty() {
+            self.toast = "No packets to save".into();
+            return Vec::new();
+        }
+        vec![Effect::SaveLoot]
     }
 
     fn toggle_help(&mut self) {
@@ -384,9 +397,12 @@ impl Model {
     }
 
     fn open_advanced(&mut self) {
+        if self.stack.current() != View::FrameDetail {
+            self.inspected = self.frames.get(self.selected_frame).cloned();
+        }
         let extra = self
-            .frames
-            .get(self.selected_frame)
+            .inspected
+            .as_ref()
             .map(|p| p.decoded.fields.len() + 2)
             .unwrap_or(0);
         self.adv_nav.set_len(7 + extra + self.logs.len().min(6));
@@ -506,7 +522,8 @@ impl Model {
                     vec![Effect::StartRx]
                 }
                 DeckKey::Enter => {
-                    if self.frames.get(self.selected_frame).is_some() {
+                    if let Some(pkt) = self.frames.get(self.selected_frame) {
+                        self.inspected = Some(pkt.clone());
                         self.detail_nav.set_len(5);
                         self.detail_nav.select(0);
                         self.stack.push(View::FrameDetail);
@@ -515,7 +532,7 @@ impl Model {
                     }
                     Vec::new()
                 }
-                DeckKey::Soft(1) => vec![Effect::SaveLoot],
+                DeckKey::Soft(1) => self.save_capture(),
                 DeckKey::Soft(3) => {
                     self.open_advanced();
                     Vec::new()
@@ -523,16 +540,16 @@ impl Model {
                 _ => Vec::new(),
             },
             View::FrameDetail => match key {
-                DeckKey::Enter | DeckKey::Soft(4) => vec![Effect::SaveLoot],
+                DeckKey::Enter | DeckKey::Soft(4) => self.save_capture(),
                 DeckKey::Soft(1) => {
-                    if self.frames.get(self.selected_frame).is_some() {
+                    if self.inspected.is_some() {
                         self.qr_frame_idx = 0;
                         self.stack.push(View::Qr);
                     }
                     Vec::new()
                 }
                 DeckKey::Soft(2) => {
-                    if let Some(pkt) = self.frames.get(self.selected_frame) {
+                    if let Some(pkt) = &self.inspected {
                         let target = Target::new(
                             Kind::Serial,
                             format!(
@@ -565,7 +582,7 @@ impl Model {
                     Vec::new()
                 }
                 DeckKey::Enter | DeckKey::Soft(4) => {
-                    if let Some(pkt) = self.frames.get(self.selected_frame).cloned() {
+                    if let Some(pkt) = self.inspected.clone() {
                         vec![Effect::SaveSingleFrame(pkt)]
                     } else {
                         Vec::new()
@@ -612,7 +629,7 @@ impl Model {
                     self.toast = format!("Hop: {}", self.hop.label());
                     vec![Effect::Reconfigure(self.cfg)]
                 }
-                DeckKey::Soft(4) => vec![Effect::SaveLoot],
+                DeckKey::Soft(4) => self.save_capture(),
                 k if self.adv_nav.key(k) => Vec::new(),
                 DeckKey::Left => self.adjust_cfg(-1),
                 DeckKey::Right => self.adjust_cfg(1),
@@ -758,7 +775,7 @@ impl Model {
                 chips,
                 softkeys: vec![
                     close,
-                    Softkey::new("Save"),
+                    Softkey::new("Save").enabled(!self.frames.is_empty()),
                     Softkey::new("Preset"),
                     Softkey::new("Adv"),
                     Softkey::new(if self.running { "Pause" } else { "Listen" }),
@@ -770,8 +787,8 @@ impl Model {
             },
             View::FrameDetail => {
                 let items = self
-                    .frames
-                    .get(self.selected_frame)
+                    .inspected
+                    .as_ref()
                     .map(|p| {
                         vec![
                             Kv::new("Type", plain_frame_label(p.decoded.kind)).tone(Tone::Accent),
@@ -801,10 +818,10 @@ impl Model {
                     chips,
                     softkeys: vec![
                         close,
-                        Softkey::new("QR").enabled(self.frames.get(self.selected_frame).is_some()),
+                        Softkey::new("QR").enabled(self.inspected.is_some()),
                         Softkey::new("ToHub"),
                         Softkey::new("Adv"),
-                        Softkey::new("Save"),
+                        Softkey::new("Save").enabled(!self.frames.is_empty()),
                     ],
                     toast: self.toast.clone(),
                     body: Body::Detail(
@@ -815,8 +832,8 @@ impl Model {
             }
             View::Qr => {
                 let body = self
-                    .frames
-                    .get(self.selected_frame)
+                    .inspected
+                    .as_ref()
                     .and_then(|p| {
                         let json = serde_json::to_vec(p).ok()?;
                         let preview = format!(
@@ -900,7 +917,7 @@ impl Model {
                     )
                     .tone(if self.passive { Tone::Bad } else { Tone::Ok }),
                 ];
-                if let Some(p) = self.frames.get(self.selected_frame) {
+                if let Some(p) = &self.inspected {
                     for (k, v) in &p.decoded.fields {
                         items.push(Kv::new(k.clone(), v.clone()));
                     }
@@ -937,7 +954,7 @@ impl Model {
                         arm_sk,
                         ping_sk,
                         hop_sk,
-                        Softkey::new("Save"),
+                        Softkey::new("Save").enabled(!self.frames.is_empty()),
                     ],
                     toast: self.toast.clone(),
                     body: Body::Detail(
@@ -1106,4 +1123,44 @@ mod tests {
         }
     }
 
+    #[test]
+    fn new_packets_leave_the_cursor_and_the_open_packet_alone() {
+        let ready = PreflightCheck::ok(cz_cap::ExpectedHardware::Lora1262);
+        let mut m = Model::new(false, false, ready, None);
+        assert!(!m.render().softkeys[1].enabled);
+        assert!(m.on_key(DeckKey::Soft(1)).is_empty());
+        assert_eq!(m.toast, "No packets to save");
+        m.on_key(DeckKey::Soft(3));
+        assert!(m.on_key(DeckKey::Soft(4)).is_empty());
+        m.on_key(DeckKey::Soft(0));
+
+        let feed = |m: &mut Model| {
+            for p in crate::mock_frames(Preset::MeshCoreUs.config()) {
+                m.record_frame(p);
+            }
+        };
+        feed(&mut m);
+        assert_eq!(m.selected_frame, 0, "the top follows the newest");
+        m.on_key(DeckKey::Down);
+        let held = m.frames[1].payload_hex.clone();
+        for _ in 0..4 {
+            feed(&mut m);
+            assert_eq!(m.frames[m.selected_frame].payload_hex, held);
+        }
+
+        m.on_key(DeckKey::Enter);
+        let detail = m.render().text();
+        // The packet keeps its own settings, whatever the radio does now.
+        assert!(detail.contains("SF8") && detail.contains("62.5 kHz"), "{detail}");
+        m.on_key(DeckKey::Soft(1));
+        let qr = format!("{:?}", m.render().body);
+        m.cfg = Preset::Lorawan.config();
+        for _ in 0..50 {
+            feed(&mut m);
+        }
+        assert_eq!(m.frames.len(), MAX_FRAMES);
+        assert_eq!(format!("{:?}", m.render().body), qr);
+        m.on_key(DeckKey::Soft(0));
+        assert_eq!(m.render().text(), detail);
+    }
 }

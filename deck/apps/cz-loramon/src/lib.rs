@@ -803,7 +803,10 @@ mod gui {
                     }
                     Effect::PushHub(target) => match self.hub.push(target) {
                         Ok(_) => self.model.toast = "Sent to Hub".into(),
-                        Err(e) => self.model.push_log(format!("hub err: {e}")),
+                        Err(e) => {
+                            self.model.toast = "Could not send to Hub".into();
+                            self.model.push_log(format!("hub err: {e}"));
+                        }
                     },
                 }
             }
