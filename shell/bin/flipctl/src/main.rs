@@ -3251,6 +3251,7 @@ struct WlApp {
     raw_keyboard: bool,
     /// Whether the app gets letters, digits and Esc as typed, with no `Ctrl+K`.
     typed_keys: bool,
+    fn_softkeys: bool,
     /// What the app was last told about being hidden (`cz::app_notes`).
     told_hidden: Option<bool>,
     /// The time it gets between being told that and being frozen.
@@ -3283,9 +3284,14 @@ enum Away {
 #[cfg(feature = "wayland")]
 impl WlApp {
     fn key_code(&self, key: flipper_ui::FlipperKey) -> u32 {
-        if self.typed_keys {
+        if self.typed_keys || self.fn_softkeys {
             if let Some(slot) = flipper_ui::FlipperKey::SOFT_ROW.iter().position(|k| *k == key) {
-                return u32::from(flipper_ui::key::code::KEY_F4) + slot as u32;
+                let first = if self.typed_keys {
+                    flipper_ui::key::code::KEY_F4
+                } else {
+                    flipper_ui::key::code::KEY_F1
+                };
+                return u32::from(first) + slot as u32;
             }
         }
         u32::from(key.to_evdev())
@@ -3432,6 +3438,9 @@ fn start_hosted(
 
     // The manifest's own environment last, so it can override what the launch adds.
     let mut env = flipper_ui::bundle::launch_env();
+    if entry.fn_softkeys {
+        env.push("FLIPCTL_FN_SOFTKEYS=1".into());
+    }
     env.extend(entry.env.iter().cloned());
     match flipper_ui::wl::Session::attach(
         &dir,
@@ -3465,6 +3474,7 @@ fn start_hosted(
                 direct_kbd: false,
                 raw_keyboard: entry.raw_keyboard,
                 typed_keys: entry.typed_keys,
+                fn_softkeys: entry.fn_softkeys,
                 told_hidden: None,
                 drain: Default::default(),
                 rotate: entry.rotate,

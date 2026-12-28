@@ -308,6 +308,10 @@ pub struct AppEntry {
     /// Whether the app gets the keypad's letters and digits as they are typed, as after
     /// `Ctrl+K`, and Esc too: `typed_keys = true`. Only AppSwitch is kept from it.
     pub typed_keys: bool,
+    /// Whether the panel's soft keys arrive as `F1..F5` and not as the letters `z x c v b`,
+    /// so that an app with a search field can tell them from typed text:
+    /// `fn_softkeys = true`. The app sees `FLIPCTL_FN_SOFTKEYS` in its environment.
+    pub fn_softkeys: bool,
     /// Whether Back sends the app straight to the background, `back_leaves = true`.
     pub back_leaves: bool,
     /// Which way the app's picture is turned relative to the panel.
@@ -916,6 +920,7 @@ pub fn parse_manifest(
         status: py_bool(src, "status").unwrap_or(false),
         raw_keyboard: py_bool(src, "raw_keyboard").unwrap_or(false),
         typed_keys: py_bool(src, "typed_keys").unwrap_or(false),
+        fn_softkeys: py_bool(src, "fn_softkeys").unwrap_or(false),
         back_leaves: py_bool(src, "back_leaves").unwrap_or(false),
         rotate: match py_string(src, "rotate").unwrap_or_default().as_str() {
             "left" => Rotate::Left,
@@ -1317,6 +1322,18 @@ mod tests {
             launcher_for(std::slice::from_ref(&script), &script),
             Err("needs the python runtime, which is not installed".into())
         );
+    }
+
+    #[test]
+    fn a_manifest_can_ask_for_softkeys_as_function_keys() {
+        let parse = |line: &str| {
+            let src = format!("wayland = \"x\"\n{line}\n");
+            let dir = PathBuf::from("/a");
+            parse_manifest(&src, "A".into(), &[], dir.clone(), dir, "a".into()).unwrap()
+        };
+        assert!(!parse("").fn_softkeys);
+        let app = parse("fn_softkeys = true");
+        assert!(app.fn_softkeys && !app.typed_keys);
     }
 
     /// Back goes to a script when its launcher takes it, whatever the script says.
