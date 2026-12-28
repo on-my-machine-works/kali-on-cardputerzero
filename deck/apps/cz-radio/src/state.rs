@@ -166,6 +166,8 @@ pub struct Model {
     pub ism_custom_hz: Option<u64>,
     pub ism: IsmStore,
     pub ism_nav: ListNav,
+    /// The open event as it was then. New packets do not touch it.
+    pub ism_open: Option<IsmEvent>,
     pub ism_detail_nav: ListNav,
 
     pub sweep_band_idx: usize,
@@ -234,6 +236,7 @@ impl Model {
             ism_custom_hz: None,
             ism: IsmStore::default(),
             ism_nav,
+            ism_open: None,
             ism_detail_nav,
             sweep_band_idx: 0,
             sweep_cursor: None,
@@ -302,7 +305,11 @@ impl Model {
     }
 
     pub fn selected_ism_event(&self) -> Option<&IsmEvent> {
-        self.ism.events.get(self.ism_nav.sel)
+        if self.view == View::IsmDetail {
+            self.ism_open.as_ref()
+        } else {
+            self.ism.events.get(self.ism_nav.sel)
+        }
     }
 
     /// The views where `/` works. Nothing else is typed there.
@@ -401,6 +408,8 @@ impl Model {
         let was_running = self.running == Some(Preset::Ism);
         self.stop_active(out);
         self.ism_custom_hz = None;
+        // A saved file is named after its frequency.
+        self.ism.raw_lines.clear();
         let len = ISM_FREQS.len();
         self.ism_freq_idx = if forward {
             (self.ism_freq_idx + 1) % len
@@ -901,7 +910,7 @@ impl Model {
             .into_bytes()
         };
         let preview = format!("{} {} {}", ev.model, ev.id_cell(), ev.telemetry_short);
-        let slug = self.current_freq().slug;
+        let slug = ev.freq_short.replace('.', "_").to_ascii_lowercase();
         self.qr = Some(QrOverlay {
             heading: "ISM Event QR".into(),
             kind: "rtl_433 JSON".into(),
@@ -1051,6 +1060,7 @@ impl Model {
             },
             DeckKey::Enter => match self.view {
                 View::Ism if self.sdr_ready() && self.selected_ism_event().is_some() => {
+                    self.ism_open = self.selected_ism_event().cloned();
                     self.ism_detail_nav = ListNav::detail();
                     self.ism_detail_nav.set_len(8);
                     self.view = View::IsmDetail;
@@ -1145,6 +1155,7 @@ impl Model {
             }
             Msg::IsmBatch(lines) => {
                 let freq_short = self.ism_freq_short();
+                let held = self.ism.events.get(self.ism_nav.sel).map(|e| e.key.clone());
                 let mut added = false;
                 for line in lines {
                     if self.ism.feed_line(&line, &freq_short) {
@@ -1152,7 +1163,12 @@ impl Model {
                     }
                 }
                 if added {
-                    self.ism_nav.set_len(self.ism.events.len());
+                    // A full store drops its oldest device, and all the others move up.
+                    let events = &self.ism.events;
+                    match events.iter().position(|e| Some(&e.key) == held.as_ref()) {
+                        Some(at) => self.ism_nav.moved(at, events.len()),
+                        None => self.ism_nav.set_len(events.len()),
+                    }
                 }
             }
             Msg::SweepBatch(lines) => {
@@ -2167,6 +2183,30 @@ mod tests {
         m.key(DeckKey::Back, &mut out);
         assert_eq!(m.view, View::SweepDetail);
         assert_eq!(m.sweep_view().axis_mid, "434.0M");
+    }
+
+    #[test]
+    fn a_full_event_list_moves_under_neither_cursor_nor_detail() {
+        let mut m = ready_model();
+        let line = |id: usize| format!(r#"{{"model":"Dev","id":{id},"data":"aa"}}"#);
+        let mut out = Vec::new();
+        m.apply(Msg::IsmBatch((0..ism::MAX_ISM_EVENTS).map(line).collect()), &mut out);
+        m.ism_nav.select(20);
+        m.key(DeckKey::Enter, &mut out);
+        let open = m.render().text();
+        assert!(open.contains("20"), "{open}");
+
+        m.apply(Msg::IsmBatch((100..105).map(line).collect()), &mut out);
+        assert_eq!((m.ism_nav.sel, m.render().text()), (15, open.clone()));
+        m.apply(Msg::IsmBatch((200..260).map(line).collect()), &mut out);
+        assert_eq!(m.render().text(), open, "its device left the list");
+        m.key(DeckKey::Right, &mut out);
+        assert_eq!(m.ism_freq_idx, 0);
+
+        // Packets of the last frequency do not go into a file of the new one.
+        m.key(DeckKey::Back, &mut out);
+        m.key(DeckKey::Right, &mut out);
+        assert!(m.ism.raw_lines.is_empty() && !m.render().softkeys[3].usable());
     }
 
 }
