@@ -942,22 +942,75 @@ pub mod cz {
         true
     }
 
-    const GADGET_MODES: [&str; 5] = ["off", "net", "hid", "combo", "mtp"];
+    /// How long a row waits for the next key press before its helper starts.
+    const SETTLE: std::time::Duration = std::time::Duration::from_millis(350);
 
-    fn pending_gadget() -> &'static Mutex<Option<(&'static str, std::time::Instant)>> {
-        static PENDING: OnceLock<Mutex<Option<(&'static str, std::time::Instant)>>> =
-            OnceLock::new();
-        PENDING.get_or_init(|| Mutex::new(None))
+    /// The value of a row that a slow root helper sets. One helper runs at a time, and of
+    /// the values asked for meanwhile, only the last one gets a run.
+    pub(crate) struct Latest<T>(Mutex<Asked<T>>);
+
+    struct Asked<T> {
+        value: Option<T>,
+        /// Counts the changes of `value`.
+        change: u32,
+        running: bool,
     }
 
-    pub fn usb_gadget_mode() -> &'static str {
-        if let Ok(mut guard) = pending_gadget().lock() {
-            if let Some((mode, until)) = *guard {
-                if std::time::Instant::now() < until {
-                    return mode;
-                }
-                *guard = None;
+    impl<T: Clone + Send + 'static> Latest<T> {
+        pub(crate) const fn new() -> Self {
+            Self(Mutex::new(Asked { value: None, change: 0, running: false }))
+        }
+
+        fn asked(&self) -> std::sync::MutexGuard<'_, Asked<T>> {
+            self.0.lock().unwrap_or_else(|e| e.into_inner())
+        }
+
+        /// What was asked for, until it is set.
+        pub(crate) fn pending(&self) -> Option<T> {
+            self.asked().value.clone()
+        }
+
+        pub(crate) fn ask(
+            &'static self,
+            value: T,
+            settle: std::time::Duration,
+            run: impl Fn(T) + Send + 'static,
+        ) {
+            let mut asked = self.asked();
+            asked.value = Some(value);
+            asked.change += 1;
+            if std::mem::replace(&mut asked.running, true) {
+                return;
             }
+            drop(asked);
+            thread::spawn(move || loop {
+                let change = self.asked().change;
+                thread::sleep(settle);
+                let value = {
+                    let asked = self.asked();
+                    if asked.change != change {
+                        continue;
+                    }
+                    asked.value.clone()
+                };
+                value.into_iter().for_each(&run);
+                let mut asked = self.asked();
+                if asked.change == change {
+                    asked.value = None;
+                    asked.running = false;
+                    return;
+                }
+            });
+        }
+    }
+
+    const GADGET_MODES: [&str; 5] = ["off", "net", "hid", "combo", "mtp"];
+
+    static GADGET: Latest<&'static str> = Latest::new();
+
+    pub fn usb_gadget_mode() -> &'static str {
+        if let Some(mode) = GADGET.pending() {
+            return mode;
         }
         let cfg = Path::new("/sys/kernel/config/usb_gadget/kali_cz/configs/c.1");
         if !cfg.exists() {
@@ -1017,57 +1070,41 @@ pub mod cz {
     pub fn enable_usb_gadget_net() -> bool {
         let cur = usb_gadget_mode();
         let mode: &'static str = if cur == "hid" { "combo" } else { "net" };
+        set_gadget(mode, std::time::Duration::ZERO)
+    }
+
+    fn set_gadget(mode: &'static str, settle: std::time::Duration) -> bool {
         let Some(tool) = gadget_tool() else {
             return false;
         };
-        if let Ok(mut guard) = pending_gadget().lock() {
-            *guard =
-                Some((mode, std::time::Instant::now() + std::time::Duration::from_millis(3000)));
-        }
-        thread::spawn(move || {
-            let _ = Command::new("sudo").arg("-n").arg(tool).arg(mode).status();
+        GADGET.ask(mode, settle, move |mode| {
+            let _ = Command::new("sudo").arg("-n").arg(&tool).arg(mode).status();
         });
         true
     }
 
+    pub(crate) fn next_gadget(cur: &str, forward: bool) -> &'static str {
+        let n = GADGET_MODES.len();
+        let next = match (GADGET_MODES.iter().position(|&m| m == cur), forward) {
+            (Some(i), true) => (i + 1) % n,
+            (Some(i), false) => (i + n - 1) % n,
+            (None, true) => 0,
+            (None, false) => n - 1,
+        };
+        GADGET_MODES[next]
+    }
+
     pub fn step_usb_gadget(forward: bool) -> bool {
-        let cur = usb_gadget_mode();
-        let idx = GADGET_MODES.iter().position(|&m| m == cur).unwrap_or(0);
-        let next = if forward {
-            (idx + 1) % GADGET_MODES.len()
-        } else {
-            (idx + GADGET_MODES.len() - 1) % GADGET_MODES.len()
-        };
-        let mode = GADGET_MODES[next];
-        let Some(tool) = gadget_tool() else {
-            return false;
-        };
-        if let Ok(mut guard) = pending_gadget().lock() {
-            *guard =
-                Some((mode, std::time::Instant::now() + std::time::Duration::from_millis(2500)));
-        }
-        thread::spawn(move || {
-            let _ = Command::new("sudo").arg("-n").arg(tool).arg(mode).status();
-        });
-        true
+        set_gadget(next_gadget(usb_gadget_mode(), forward), SETTLE)
     }
 
     const HDMI_MODES: [&str; 3] = ["auto", "always", "off"];
 
-    fn pending_hdmi() -> &'static Mutex<Option<(&'static str, std::time::Instant)>> {
-        static PENDING: OnceLock<Mutex<Option<(&'static str, std::time::Instant)>>> =
-            OnceLock::new();
-        PENDING.get_or_init(|| Mutex::new(None))
-    }
+    static HDMI: Latest<&'static str> = Latest::new();
 
     pub fn hdmi_mode() -> &'static str {
-        if let Ok(mut guard) = pending_hdmi().lock() {
-            if let Some((mode, until)) = *guard {
-                if std::time::Instant::now() < until {
-                    return mode;
-                }
-                *guard = None;
-            }
+        if let Some(mode) = HDMI.pending() {
+            return mode;
         }
         let text = std::fs::read_to_string("/etc/default/cz-hdmi-desktop").unwrap_or_default();
         match cz_hub::conf::get(&text, "HDMI_DESKTOP_MODE") {
@@ -1097,13 +1134,8 @@ pub mod cz {
         } else {
             (idx + HDMI_MODES.len() - 1) % HDMI_MODES.len()
         };
-        let mode = HDMI_MODES[next];
-        if let Ok(mut guard) = pending_hdmi().lock() {
-            *guard =
-                Some((mode, std::time::Instant::now() + std::time::Duration::from_millis(2500)));
-        }
-        thread::spawn(move || {
-            let _ = Command::new("sudo").arg("-n").arg(tool).arg(mode).status();
+        HDMI.ask(HDMI_MODES[next], SETTLE, move |mode| {
+            let _ = Command::new("sudo").arg("-n").arg(&tool).arg(mode).status();
         });
         true
     }
@@ -1139,10 +1171,7 @@ pub mod cz {
         More,
     }
 
-    fn pending_kbd() -> &'static Mutex<Option<(KbdLayout, std::time::Instant)>> {
-        static PENDING: OnceLock<Mutex<Option<(KbdLayout, std::time::Instant)>>> = OnceLock::new();
-        PENDING.get_or_init(|| Mutex::new(None))
-    }
+    static KBD: Latest<KbdLayout> = Latest::new();
 
     /// The row rests on `More...`: nothing is applied until it is opened.
     static KBD_ON_MORE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
@@ -1180,13 +1209,8 @@ pub mod cz {
     /// The layout as set, or as just asked for while the helper writes it. One that
     /// is not common becomes the custom item.
     fn kbd_layout() -> KbdLayout {
-        if let Ok(mut guard) = pending_kbd().lock() {
-            if let Some((layout, until)) = guard.clone() {
-                if std::time::Instant::now() < until {
-                    return layout;
-                }
-                *guard = None;
-            }
+        if let Some(layout) = KBD.pending() {
+            return layout;
         }
         let names = crate::xkb::Names::system();
         let current = (names.layout, names.variant);
@@ -1256,15 +1280,9 @@ pub mod cz {
             KbdItem::Layout(layout) => layout,
         };
         kbd_leave_more();
-        if let Ok(mut guard) = pending_kbd().lock() {
-            *guard = Some((
-                layout.clone(),
-                std::time::Instant::now() + std::time::Duration::from_millis(2500),
-            ));
-        }
-        thread::spawn(move || {
+        KBD.ask(layout, SETTLE, move |layout| {
             let mut cmd = Command::new("sudo");
-            cmd.arg("-n").arg(tool).arg("set").arg(&layout.0);
+            cmd.arg("-n").arg(&tool).arg("set").arg(&layout.0);
             if !layout.1.is_empty() {
                 cmd.arg(&layout.1);
             }
@@ -1842,6 +1860,49 @@ mod tests {
             assert_eq!(Posture::parse(text), want, "{text:?}");
         }
         assert_eq!(Posture::ALL.map(Posture::label), ["OFF", "Stealth", "Passive"]);
+    }
+
+    #[test]
+    fn fast_steps_run_one_helper_at_a_time_and_end_with_the_last_value() {
+        use super::cz::Latest;
+        use std::sync::atomic::{AtomicU32, Ordering::SeqCst};
+        use std::time::Duration;
+        static ROW: Latest<u32> = Latest::new();
+        static RUNS: AtomicU32 = AtomicU32::new(0);
+        static NOW: AtomicU32 = AtomicU32::new(0);
+        static SET: AtomicU32 = AtomicU32::new(0);
+        fn helper(value: u32) {
+            assert_eq!(NOW.fetch_add(1, SeqCst), 0, "two at once");
+            std::thread::sleep(Duration::from_millis(60));
+            SET.store(value, SeqCst);
+            RUNS.fetch_add(1, SeqCst);
+            NOW.fetch_sub(1, SeqCst);
+        }
+        let until = |done: &dyn Fn() -> bool| {
+            for _ in 0..2000 {
+                if done() {
+                    return;
+                }
+                std::thread::sleep(Duration::from_millis(1));
+            }
+            panic!("too long");
+        };
+        for value in 1..=9 {
+            ROW.ask(value, Duration::ZERO, helper);
+            assert_eq!(ROW.pending(), Some(value));
+        }
+        until(&|| ROW.pending().is_none());
+        assert_eq!(SET.load(SeqCst), 9);
+        assert!(RUNS.load(SeqCst) <= 2, "{RUNS:?}");
+
+        // One that comes while the helper runs gets the next run.
+        ROW.ask(20, Duration::ZERO, helper);
+        until(&|| NOW.load(SeqCst) == 1);
+        ROW.ask(21, Duration::ZERO, helper);
+        ROW.ask(22, Duration::ZERO, helper);
+        until(&|| ROW.pending().is_none());
+        assert_eq!(SET.load(SeqCst), 22);
+        assert!(RUNS.load(SeqCst) <= 4, "{RUNS:?}");
     }
 
     #[test]
