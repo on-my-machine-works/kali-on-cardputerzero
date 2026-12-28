@@ -17,6 +17,7 @@ use std::path::PathBuf;
 use std::sync::Mutex;
 use std::time::Duration;
 
+use cz_cap::{set_app_background_active, BackgroundWork};
 use cz_hub::Hub;
 use cz_kit::keys::{self, KeyCtx};
 use cz_runner::{Event, Job, Spec, Throttle};
@@ -50,6 +51,7 @@ struct Inner {
     tshark: Option<Job>,
     dumpcap: Option<Job>,
     jobs: Vec<Job>,
+    awake: Option<BackgroundWork>,
     toast_timer: slint::Timer,
     shown_toast: String,
 }
@@ -100,6 +102,10 @@ impl Inner {
     }
 
     fn render(&mut self) {
+        if self.model.capturing != self.awake.is_some() {
+            // Nobody presses a key for a whole minute, so the panel goes to sleep meanwhile.
+            self.awake = self.model.capturing.then(BackgroundWork::start);
+        }
         let Some(ui) = self.ui.upgrade() else { return };
         self.jobs.retain(Job::is_running);
         if self.tshark.as_ref().is_some_and(|j| !j.is_running()) {
@@ -363,6 +369,7 @@ impl App {
                 tshark: None,
                 dumpcap: None,
                 jobs: Vec::new(),
+                awake: None,
                 toast_timer: slint::Timer::default(),
                 shown_toast: String::new(),
             })
@@ -433,6 +440,7 @@ pub fn run() -> Result<(), slint::PlatformError> {
     // Restore the interface first, then reap tools: both within the budget.
     cz_kit::shutdown::on_exit(release_guard);
     cz_kit::shutdown::on_exit(cz_runner::shutdown);
+    cz_kit::shutdown::on_exit(|| set_app_background_active(false));
     let app = App::new()?;
     let t = slint::Timer::default();
     t.start(slint::TimerMode::Repeated, Duration::from_secs(1), App::tick);

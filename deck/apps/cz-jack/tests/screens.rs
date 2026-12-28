@@ -67,11 +67,22 @@ fn every_view_renders_inside_chrome() {
         f.save_png(shot::shot_dir().join(format!("cz-jack_{name}.png")));
     };
     save("idle");
+    let runtime = std::env::var_os("XDG_RUNTIME_DIR");
+    std::env::set_var("XDG_RUNTIME_DIR", &dir);
+    std::env::set_var("FLIPCTL_HOSTED", "1");
+    let awake = dir.join(format!("active-{}", std::process::id()));
     app.start();
+    assert!(awake.exists(), "czctl freezes an app nobody sees, but not during a capture");
     assert!(shot::pump_until(
         || app.inspect(|m| !m.capturing && m.guard == Some(true) && m.items().len() > 5).unwrap(),
         Duration::from_secs(10)
     ));
+    assert!(!awake.exists());
+    std::env::remove_var("FLIPCTL_HOSTED");
+    match runtime {
+        Some(v) => std::env::set_var("XDG_RUNTIME_DIR", v),
+        None => std::env::remove_var("XDG_RUNTIME_DIR"),
+    }
     assert!(app.inspect(|m| m.error.clone()).unwrap().is_none());
     for (view, name) in [
         (View::Switch, "switch"),

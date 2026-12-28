@@ -9,6 +9,7 @@ repository.workspace = true
 publish.workspace = true
 
 [dependencies]
+cz-cap = { workspace = true }
 cz-kit = { workspace = true, features = ["hub"] }
 cz-hub = { workspace = true }
 cz-runner = { workspace = true }
