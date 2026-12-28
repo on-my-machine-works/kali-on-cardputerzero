@@ -63,6 +63,8 @@ pub mod tunnel;
 #[cfg(all(feature = "device", feature = "slint"))]
 pub mod unlock;
 #[cfg(feature = "slint")]
+pub mod update_lock;
+#[cfg(feature = "slint")]
 pub mod vault;
 #[cfg(feature = "wayland")]
 pub mod vkb;

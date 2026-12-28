@@ -7143,6 +7143,10 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
                     continue;
                 }
             };
+            if cz::update_lock::is_locked(live.as_ref()) {
+                req.err("an update is running");
+                continue;
+            }
             let (open_path, open_query) = req_target;
             // A file copied a second ago is listed too.
             let _ = boot_apps.discover_now();
@@ -7595,8 +7599,7 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
                 window.request_redraw();
                 eprintln!("lock           screen locked");
             } else {
-                let update_in_progress =
-                    matches!(live.as_ref(), Some(detail::Live::Update(p)) if p.locked());
+                let update_in_progress = cz::update_lock::is_locked(live.as_ref());
                 if update_in_progress && cz.backlight.wake_if_asleep(Instant::now()) {
                     window.request_redraw();
                 }
@@ -8772,7 +8775,7 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
                 && harden.is_none()
                 && power.is_none()
                 && modem_change.is_none()
-                && !matches!(live.as_ref(), Some(detail::Live::Update(p)) if p.busy())
+                && !cz::update_lock::is_locked(live.as_ref())
                 && !press.showing()
                 && arrow.is_none()
                 && wl_ready;
@@ -9603,6 +9606,13 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
             // user had been. Everything the deck does with a key it does on the way
             // up, so a press has nowhere else to go.
             if switcher.is_some() {
+                continue;
+            }
+            if screen.get_screen() == Screen::Detail
+                && dialog.is_none()
+                && cz::update_lock::holds(live.as_ref(), event.key)
+            {
+                eprintln!("  ignored      {} while the update runs", event.key.name());
                 continue;
             }
 
@@ -11903,6 +11913,8 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
                             }
                             detail_dirty = true;
                         }
+                        // The run can start while the press shows.
+                        FlipperKey::Escape if cz::update_lock::is_locked(live.as_ref()) => {}
                         FlipperKey::Escape => {
                             live = None;
                             menu_again!();
