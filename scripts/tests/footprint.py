@@ -64,8 +64,8 @@ REVISIONS = {
     "tunnel": [("6829c3d", "872e706")],
     "vault": [("9c63b86", "c03ca3d")],
     "camera": [("8c45a78", "0b54141")],
-    # First cz-vault as a program and cz-tunnel as a script, then the four tools that came later.
-    "sys": [("b1771c4", "deck/crates/cz-sys/Cargo.toml"), ("2417dd8", "deck/crates/cz-gadget/Cargo.toml")],
+    # First cz-vault as a program and cz-tunnel as a script, then the tools that came later.
+    "sys": [("b1771c4", "deck/crates/cz-sys/Cargo.toml"), ("2417dd8", "deck/crates/cz-sys/src/backlight.rs")],
 }
 PACKAGES = {
     "tunnel": {"libproxychains4", "nftables", "proxychains4", "redsocks", "wireguard-tools"},
