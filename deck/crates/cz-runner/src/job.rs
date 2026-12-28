@@ -271,6 +271,15 @@ pub fn shutdown() {
 pub struct Ending(Arc<AtomicBool>);
 
 impl Ending {
+    /// Synchronously wait for the departing job's process group to exit before
+    /// handing off an exclusive USB/hardware device to another tool or terminal.
+    pub fn wait(&self) {
+        let start = Instant::now();
+        while !self.0.load(Ordering::SeqCst) && start.elapsed() < 3 * KILL_BUDGET {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+
     async fn gone(&self) {
         // The job that ends has KILL_BUDGET twice: for its group, and for what is left of it.
         let start = Instant::now();

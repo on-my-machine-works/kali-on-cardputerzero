@@ -52,6 +52,7 @@ impl SdrDevice {
 pub struct ToolBins {
     pub rtl_433: bool,
     pub rtl_power: bool,
+    pub rtl_fm: bool,
     pub rtl_tcp: bool,
 }
 
@@ -138,12 +139,17 @@ impl HardwareStatus {
             },
         };
         let bins = format!(
-            "433:{}  pwr:{}  tcp:{}",
+            "433:{} pwr:{} fm:{} tcp:{}",
             yes_no(self.tools.rtl_433),
             yes_no(self.tools.rtl_power),
+            yes_no(self.tools.rtl_fm),
             yes_no(self.tools.rtl_tcp)
         );
-        let bins_tone = if self.tools.rtl_433 && self.tools.rtl_power && self.tools.rtl_tcp {
+        let bins_tone = if self.tools.rtl_433
+            && self.tools.rtl_power
+            && self.tools.rtl_fm
+            && self.tools.rtl_tcp
+        {
             Tone::Ok
         } else {
             Tone::Warn
@@ -326,6 +332,7 @@ pub fn discover_tools() -> ToolBins {
                 return ToolBins {
                     rtl_433: true,
                     rtl_power: true,
+                    rtl_fm: true,
                     rtl_tcp: true,
                 };
             }
@@ -339,12 +346,14 @@ pub fn discover_tools() -> ToolBins {
         return ToolBins {
             rtl_433: true,
             rtl_power: true,
+            rtl_fm: true,
             rtl_tcp: true,
         };
     }
     ToolBins {
         rtl_433: bin_in_path("rtl_433"),
         rtl_power: bin_in_path("rtl_power"),
+        rtl_fm: bin_in_path("rtl_fm"),
         rtl_tcp: bin_in_path("rtl_tcp"),
     }
 }

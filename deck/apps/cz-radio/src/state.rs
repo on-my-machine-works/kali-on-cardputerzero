@@ -3,12 +3,14 @@
 use std::collections::VecDeque;
 
 use cz_hub::Target;
+use cz_kit::audio::{Outcome as AudioOutcomeKind, PLUG_IN_WIRED};
 use cz_kit::geometry::fit_px;
 use cz_kit::keys::DeckKey;
 use cz_kit::nav::ListNav;
 use cz_kit::screen::{Body, Col, Detail, Screen, Table};
 use cz_kit::{Chip, Kv, Row, Softkey, Tone};
 
+use crate::audio::{AudioConfig, TermTemplate};
 use crate::hw::HardwareStatus;
 use crate::ism::{self, IsmEvent, IsmFreq, IsmStore, ISM_FREQS};
 use crate::sweep::{
@@ -25,6 +27,7 @@ pub const TITLE: &str = "Radio SDR";
 pub enum Preset {
     Ism,
     Sweep,
+    Audio,
     Tcp,
 }
 
@@ -32,7 +35,8 @@ impl Preset {
     pub fn next(self) -> Self {
         match self {
             Self::Ism => Self::Sweep,
-            Self::Sweep => Self::Tcp,
+            Self::Sweep => Self::Audio,
+            Self::Audio => Self::Tcp,
             Self::Tcp => Self::Ism,
         }
     }
@@ -41,6 +45,7 @@ impl Preset {
         match self {
             Self::Ism => "ISM Sniff",
             Self::Sweep => "Sweep Bar",
+            Self::Audio => "Audio RX",
             Self::Tcp => "IQ Server",
         }
     }
@@ -52,6 +57,7 @@ pub enum View {
     IsmDetail,
     Sweep,
     SweepDetail,
+    Audio,
     Tcp,
 }
 
@@ -60,6 +66,7 @@ impl View {
         match self {
             Self::Ism | Self::IsmDetail => Preset::Ism,
             Self::Sweep | Self::SweepDetail => Preset::Sweep,
+            Self::Audio => Preset::Audio,
             Self::Tcp => Preset::Tcp,
         }
     }
@@ -81,8 +88,10 @@ pub enum Effect {
     RefreshEnv,
     StartIsm { dev_idx: usize, freq: IsmFreq },
     StartSweep { dev_idx: usize, band: SweepBand },
+    StartAudio { dev_idx: usize, cfg: AudioConfig },
     StartTcp { dev_idx: usize, bind: TcpBind },
     StopJob,
+    OpenTerm(TermTemplate),
     Publish(Target),
     SaveIsm { freq_slug: String, lines: VecDeque<String> },
     SaveSweep { band_slug: String, csv: String },
@@ -97,6 +106,7 @@ pub enum Msg {
         endpoints: NetEndpoints,
         tcp_proc_clients: u32,
         passive: bool,
+        headphones: Option<bool>,
         storage_mode: cz_cap::StorageMode,
         now_unix: u64,
     },
@@ -105,6 +115,7 @@ pub enum Msg {
     TcpLine(String),
     StderrLine(String),
     JobExited(Option<i32>),
+    AudioEnded(AudioOutcomeKind, Option<String>),
     Saved(Result<(String, cz_cap::StorageMode), String>),
 }
 
@@ -134,6 +145,7 @@ pub struct Model {
     pub hw: HardwareStatus,
     pub endpoints: NetEndpoints,
     pub passive: bool,
+    pub headphones: Option<bool>,
     pub storage_mode: cz_cap::StorageMode,
     pub now_unix: u64,
     pub toast: String,
@@ -148,6 +160,8 @@ pub struct Model {
     pub sweep_band_idx: usize,
     pub sweep: SweepAccumulator,
     pub sweep_detail_nav: ListNav,
+    pub audio_cfg: AudioConfig,
+    pub audio_nav: ListNav,
 
     pub tcp_bind: TcpBind,
     pub tcp_state: TcpClientState,
@@ -170,6 +184,8 @@ impl Model {
         ism_detail_nav.set_len(8);
         let mut sweep_detail_nav = ListNav::detail();
         sweep_detail_nav.set_len(8);
+        let mut audio_nav = ListNav::detail();
+        audio_nav.set_len(6);
         let mut tcp_nav = ListNav::detail();
         tcp_nav.set_len(8);
         let mut hw_nav = ListNav::detail();
@@ -184,6 +200,7 @@ impl Model {
             hw,
             endpoints,
             passive,
+            headphones: cz_kit::audio::probe_headphones_plugged(),
             storage_mode: cz_cap::loot::current_mode(),
             now_unix,
             toast: String::new(),
@@ -196,6 +213,8 @@ impl Model {
             sweep_band_idx: 0,
             sweep: SweepAccumulator::new(default_band),
             sweep_detail_nav,
+            audio_cfg: AudioConfig::default(),
+            audio_nav,
             tcp_bind: TcpBind::UsbGadget,
             tcp_state: TcpClientState::default(),
             tcp_proc_clients: 0,
@@ -221,6 +240,7 @@ impl Model {
         match preset {
             Preset::Ism => self.hw.tools.rtl_433,
             Preset::Sweep => self.hw.tools.rtl_power,
+            Preset::Audio => self.hw.tools.rtl_fm,
             Preset::Tcp => self.hw.tools.rtl_tcp,
         }
     }
@@ -248,6 +268,11 @@ impl Model {
         match self.view.preset() {
             Preset::Ism => format!("[{}]", self.current_freq().short),
             Preset::Sweep => format!("[{}]", self.current_band().range),
+            Preset::Audio => format!(
+                "[{} {}]",
+                self.audio_cfg.demod.short_tag(),
+                format_freq_mhz(self.audio_cfg.freq_hz as f64)
+            ),
             Preset::Tcp => format!("[{}]", self.tcp_bind.iface_label(&self.endpoints)),
         }
     }
@@ -269,6 +294,7 @@ impl Model {
         self.view = match self.view.preset().next() {
             Preset::Ism => View::Ism,
             Preset::Sweep => View::Sweep,
+            Preset::Audio => View::Audio,
             Preset::Tcp => View::Tcp,
         };
         out.push(Effect::RefreshEnv);
@@ -368,8 +394,14 @@ impl Model {
             self.toast = match preset {
                 Preset::Ism => "rtl_433 not installed".into(),
                 Preset::Sweep => "rtl_power not installed".into(),
+                Preset::Audio => "rtl_fm not installed".into(),
                 Preset::Tcp => "rtl_tcp not installed".into(),
             };
+            return;
+        }
+        if preset == Preset::Audio && self.headphones != Some(true) {
+            self.toast = PLUG_IN_WIRED.into();
+            out.push(Effect::RefreshEnv);
             return;
         }
         self.stop_active(out);
@@ -392,6 +424,18 @@ impl Model {
                 out.push(Effect::StartSweep {
                     dev_idx: self.dev_idx(),
                     band,
+                });
+            }
+            Preset::Audio => {
+                self.running = Some(Preset::Audio);
+                self.toast = format!(
+                    "{} {}",
+                    self.audio_cfg.demod.short_tag(),
+                    format_freq_mhz(self.audio_cfg.freq_hz as f64)
+                );
+                out.push(Effect::StartAudio {
+                    dev_idx: self.dev_idx(),
+                    cfg: self.audio_cfg,
                 });
             }
             Preset::Tcp => {
@@ -433,11 +477,69 @@ impl Model {
                     csv: self.sweep.csv_export(),
                 });
             }
+            Preset::Audio => {
+                self.stop_active(out);
+                out.push(Effect::OpenTerm(TermTemplate::RtlFm {
+                    dev_idx: self.dev_idx(),
+                    cfg: self.audio_cfg,
+                }));
+            }
             Preset::Tcp => {
                 let target = self.tcp_bind.to_hub_target(&self.endpoints);
                 self.toast = "URI pushed to Hub".into();
                 out.push(Effect::Publish(target));
             }
+        }
+    }
+
+    fn cycle_audio_demod(&mut self, out: &mut Vec<Effect>) {
+        let was_running = self.running == Some(Preset::Audio);
+        self.stop_active(out);
+        self.audio_cfg = AudioConfig::for_demod(self.audio_cfg.demod.next());
+        self.last_error = None;
+        self.toast = self.audio_cfg.demod.label().into();
+        if was_running && self.sdr_ready() && self.hw.tools.rtl_fm && self.headphones == Some(true)
+        {
+            self.running = Some(Preset::Audio);
+            out.push(Effect::StartAudio {
+                dev_idx: self.dev_idx(),
+                cfg: self.audio_cfg,
+            });
+        }
+    }
+
+    fn step_audio_freq(&mut self, forward: bool, out: &mut Vec<Effect>) {
+        let was_running = self.running == Some(Preset::Audio);
+        self.stop_active(out);
+        self.audio_cfg.step_freq(forward);
+        self.last_error = None;
+        self.toast = format!("Tuned {}", format_freq_mhz(self.audio_cfg.freq_hz as f64));
+        if was_running && self.sdr_ready() && self.hw.tools.rtl_fm && self.headphones == Some(true)
+        {
+            self.running = Some(Preset::Audio);
+            out.push(Effect::StartAudio {
+                dev_idx: self.dev_idx(),
+                cfg: self.audio_cfg,
+            });
+        }
+    }
+
+    fn step_audio_squelch(&mut self, up: bool, out: &mut Vec<Effect>) {
+        let was_running = self.running == Some(Preset::Audio);
+        self.stop_active(out);
+        self.audio_cfg.step_squelch(up);
+        self.toast = if self.audio_cfg.squelch == 0 {
+            "Squelch Open".into()
+        } else {
+            format!("Squelch {}", self.audio_cfg.squelch)
+        };
+        if was_running && self.sdr_ready() && self.hw.tools.rtl_fm && self.headphones == Some(true)
+        {
+            self.running = Some(Preset::Audio);
+            out.push(Effect::StartAudio {
+                dev_idx: self.dev_idx(),
+                cfg: self.audio_cfg,
+            });
         }
     }
 
@@ -459,6 +561,16 @@ impl Model {
                 } else {
                     self.toast = "No sweep peak yet".into();
                 }
+            }
+            View::Audio => {
+                let val = format!(
+                    "{} {}",
+                    self.audio_cfg.demod.short_tag(),
+                    format_freq_mhz(self.audio_cfg.freq_hz as f64)
+                );
+                let target = Target::new(cz_hub::Kind::Serial, val, APP, "RTL-SDR Audio");
+                self.toast = "Freq pushed to Hub".into();
+                out.push(Effect::Publish(target));
             }
             View::Tcp => {
                 let target = self.tcp_bind.to_hub_target(&self.endpoints);
@@ -529,6 +641,8 @@ impl Model {
             View::Ism => &mut self.hw_nav,
             View::IsmDetail => &mut self.ism_detail_nav,
             View::SweepDetail => &mut self.sweep_detail_nav,
+            View::Audio if !self.sdr_ready() => &mut self.hw_nav,
+            View::Audio => return None,
             View::Tcp => &mut self.tcp_nav,
             View::Sweep => return None,
         })
@@ -588,7 +702,7 @@ impl Model {
                 View::SweepDetail => {
                     self.view = View::Sweep;
                 }
-                View::Ism | View::Sweep | View::Tcp => {
+                View::Ism | View::Sweep | View::Audio | View::Tcp => {
                     self.stop_active(out);
                     out.push(Effect::Quit);
                 }
@@ -596,17 +710,18 @@ impl Model {
             DeckKey::Soft(1) => match self.view {
                 View::IsmDetail => self.open_ism_qr(),
                 View::SweepDetail => self.cycle_band(true, out),
-                View::Ism | View::Sweep | View::Tcp => self.switch_preset(out),
+                View::Ism | View::Sweep | View::Audio | View::Tcp => self.switch_preset(out),
             },
             DeckKey::Soft(2) => match self.view {
                 View::Ism => self.cycle_freq(true, out),
                 View::Sweep => self.cycle_band(true, out),
+                View::Audio => self.cycle_audio_demod(out),
                 View::IsmDetail | View::SweepDetail => self.push_hub_current(out),
                 View::Tcp => self.toggle_tcp_bind(out),
             },
             DeckKey::Soft(3) => match self.view {
                 View::Tcp => self.open_tcp_qr(),
-                View::Ism | View::IsmDetail | View::Sweep | View::SweepDetail => {
+                View::Ism | View::IsmDetail | View::Sweep | View::SweepDetail | View::Audio => {
                     self.save_current(out);
                 }
             },
@@ -624,15 +739,23 @@ impl Model {
                 }
                 _ => self.trigger_primary(out),
             },
+            DeckKey::Up if self.view == View::Audio && self.sdr_ready() => {
+                self.step_audio_squelch(true, out);
+            }
+            DeckKey::Down if self.view == View::Audio && self.sdr_ready() => {
+                self.step_audio_squelch(false, out);
+            }
             k if self.nav().is_some_and(|nav| nav.key(k)) => {}
             DeckKey::Left => match self.view {
                 View::Ism | View::IsmDetail => self.cycle_freq(false, out),
                 View::Sweep | View::SweepDetail => self.cycle_band(false, out),
+                View::Audio => self.step_audio_freq(false, out),
                 View::Tcp => self.toggle_tcp_bind(out),
             },
             DeckKey::Right => match self.view {
                 View::Ism | View::IsmDetail => self.cycle_freq(true, out),
                 View::Sweep | View::SweepDetail => self.cycle_band(true, out),
+                View::Audio => self.step_audio_freq(true, out),
                 View::Tcp => self.toggle_tcp_bind(out),
             },
             _ => return false,
@@ -647,6 +770,7 @@ impl Model {
                 endpoints,
                 tcp_proc_clients,
                 passive,
+                headphones,
                 storage_mode,
                 now_unix,
             } => {
@@ -655,6 +779,7 @@ impl Model {
                 self.endpoints = endpoints;
                 self.tcp_proc_clients = tcp_proc_clients;
                 self.passive = passive;
+                self.headphones = headphones;
                 self.storage_mode = storage_mode;
                 self.now_unix = now_unix;
                 if let TcpBind::Lan(i) = self.tcp_bind {
@@ -666,6 +791,10 @@ impl Model {
                     self.stop_active(out);
                     self.tcp_bind = TcpBind::UsbGadget;
                     self.toast = "Passive: LAN IQ off".into();
+                }
+                if self.running == Some(Preset::Audio) && headphones != Some(true) {
+                    self.stop_active(out);
+                    self.toast = PLUG_IN_WIRED.into();
                 }
             }
             Msg::IsmBatch(lines) => {
@@ -722,6 +851,26 @@ impl Model {
                         self.toast = format!("{} sweeps done", self.sweep.sweep_count);
                     } else if prev == Some(Preset::Sweep) {
                         self.toast = "Sweep done".into();
+                    }
+                }
+            }
+            Msg::AudioEnded(outcome, err_msg) => {
+                if self.running == Some(Preset::Audio) {
+                    self.running = None;
+                }
+                if let Some(err) = err_msg {
+                    self.last_error = Some(err.clone());
+                    self.toast = err;
+                } else {
+                    match outcome {
+                        AudioOutcomeKind::Refused | AudioOutcomeKind::Unplugged => {
+                            self.headphones = Some(false);
+                            self.toast = PLUG_IN_WIRED.into();
+                        }
+                        AudioOutcomeKind::Failed => {
+                            self.toast = "Audio stream failed".into();
+                        }
+                        AudioOutcomeKind::Done | AudioOutcomeKind::Stopped => {}
                     }
                 }
             }
@@ -823,6 +972,22 @@ impl Model {
                         Softkey::new("Stop").active(true)
                     } else {
                         Softkey::new("Sweep").enabled(sdr_ok && self.hw.tools.rtl_power)
+                    },
+                ]
+            }
+            View::Audio => {
+                let running = self.running == Some(Preset::Audio);
+                vec![
+                    Softkey::close(false),
+                    Softkey::new("Mode"),
+                    Softkey::new("Demod"),
+                    Softkey::new("Term").enabled(sdr_ok && self.hw.tools.rtl_fm),
+                    if !sdr_ok {
+                        Softkey::new("Check")
+                    } else if running {
+                        Softkey::new("Stop").active(true)
+                    } else {
+                        Softkey::new("Listen").enabled(self.hw.tools.rtl_fm)
                     },
                 ]
             }
@@ -971,10 +1136,9 @@ impl Model {
     fn render_help(&self) -> Screen {
         let items = [
             Kv::new("What", "Receive with an RTL-SDR dongle"),
-            Kv::new("Modes", "ISM packets, sweep, IQ server"),
-            Kv::new("Keys", "Left/Right: frequency, band or IP"),
-            Kv::new("Server", "On USB-C, or on one LAN address"),
-            Kv::new("Passive", "Locks the IQ server on LAN"),
+            Kv::new("Modes", "ISM packets, sweep, audio, IQ server"),
+            Kv::new("Audio", "FM/Airband/NBFM in wired headphones only"),
+            Kv::new("Passive", "Locks only the IQ server on LAN"),
         ];
         Screen {
             title: "Help".into(),
@@ -1112,6 +1276,35 @@ impl Model {
                     ),
                 )
             }
+            View::Audio if !sdr_ok => {
+                let items = self.hw.header_items();
+                let mut nav = self.hw_nav;
+                nav.set_len(items.len());
+                (
+                    "No SDR".into(),
+                    Body::Detail(
+                        Detail::windowed("RTL-SDR absent | 14P mux & rail status", &nav, &items)
+                            .key_w(64),
+                    ),
+                )
+            }
+            View::Audio => {
+                let items = self.audio_cfg.detail_items(
+                    self.headphones,
+                    self.running == Some(Preset::Audio),
+                    self.hw.tools.rtl_fm,
+                    self.last_error.as_deref(),
+                );
+                let mut nav = self.audio_nav;
+                nav.set_len(items.len());
+                (
+                    "Audio RX".into(),
+                    Body::Detail(
+                        Detail::windowed("rtl_fm -> pw-cat | Headphones only", &nav, &items)
+                            .key_w(58),
+                    ),
+                )
+            }
             View::Tcp if !sdr_ok => {
                 let items = self.hw.header_items();
                 let mut nav = self.hw_nav;
@@ -1196,6 +1389,7 @@ mod tests {
             tools: ToolBins {
                 rtl_433: true,
                 rtl_power: true,
+                rtl_fm: true,
                 rtl_tcp: true,
             },
         }
@@ -1235,6 +1429,7 @@ mod tests {
         let mut out = Vec::new();
         m.key(DeckKey::Soft(1), &mut out);
         m.key(DeckKey::Soft(1), &mut out);
+        m.key(DeckKey::Soft(1), &mut out);
         assert_eq!(m.view, View::Tcp);
 
         m.key(DeckKey::Soft(2), &mut out);
@@ -1249,6 +1444,7 @@ mod tests {
                 endpoints: eps,
                 tcp_proc_clients: 0,
                 passive: true,
+                headphones: Some(false),
                 storage_mode: cz_cap::StorageMode::Local,
                 now_unix: 1_796_311_801,
             },

@@ -1,4 +1,4 @@
-//! cz-radio: RTL-SDR receiver with an ISM sniffer, a sweep histogram and an IQ server.
+//! cz-radio: RTL-SDR receiver with an ISM sniffer, a sweep histogram, headphone audio and an IQ server.
 
 use std::cell::RefCell;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -9,6 +9,7 @@ use cz_kit::keys::{self, KeyCtx};
 use cz_runner::{Ending, Event, Job, Throttle};
 use slint::{ComponentHandle, ModelRc, VecModel};
 
+pub mod audio;
 pub mod hw;
 pub mod ism;
 pub mod save;
@@ -48,8 +49,8 @@ pub fn cli(args: &[String]) -> Option<i32> {
                 st.rails.ext_usb_gpio_fun, st.rails.ext_5v_out, st.spi0_nfc_present
             );
             println!(
-                "Tools  : 433={} power={} tcp={}",
-                st.tools.rtl_433, st.tools.rtl_power, st.tools.rtl_tcp
+                "Tools  : 433={} power={} fm={} tcp={}",
+                st.tools.rtl_433, st.tools.rtl_power, st.tools.rtl_fm, st.tools.rtl_tcp
             );
         }
         return Some(0);
@@ -62,6 +63,7 @@ struct Inner {
     model: Model,
     hub: Hub,
     active_job: Option<Job>,
+    audio_worker: Option<audio::AudioWorker>,
     /// The last receiver job, which can still be on its way out.
     ending: Option<Ending>,
     toast_timer: slint::Timer,
@@ -95,11 +97,22 @@ fn deliver(msg: Msg) {
 }
 
 impl Inner {
-    /// Does not wait: every step through the bands restarts the receiver.
+    /// Does not wait on `cz_runner::Job`: the next receiver job waits on `self.ending`.
     fn stop_job(&mut self) {
         JOB_GEN.fetch_add(1, Ordering::AcqRel);
+        if let Some(mut aw) = self.audio_worker.take() {
+            aw.stop_and_wait();
+        }
         if let Some(job) = self.active_job.take() {
             self.ending = Some(job.end());
+        }
+    }
+
+    /// The program in the terminal needs the receiver, so the job must have ended before.
+    fn reap_for_handoff(&mut self) {
+        self.stop_job();
+        if let Some(ending) = self.ending.take() {
+            ending.wait();
         }
     }
 
@@ -116,12 +129,12 @@ impl Inner {
                     let msg = match preset {
                         Preset::Ism => Msg::IsmBatch(batch),
                         Preset::Sweep => Msg::SweepBatch(batch),
-                        Preset::Tcp => return,
+                        Preset::Audio | Preset::Tcp => return,
                     };
                     post_if_gen(gen, msg);
                 },
             )),
-            Preset::Tcp => None,
+            Preset::Audio | Preset::Tcp => None,
         };
         // Only one program at a time can have the receiver.
         let spec = spec.after(self.ending.take());
@@ -222,6 +235,7 @@ impl Inner {
                             endpoints: tcp::discover_endpoints(),
                             tcp_proc_clients: tcp::count_established_clients(),
                             passive: cz_kit::system::passive_enabled(),
+                            headphones: cz_kit::audio::probe_headphones_plugged(),
                             storage_mode: cz_cap::loot::current_mode(),
                             now_unix: cz_hub::time::now_unix(),
                         },
@@ -237,12 +251,32 @@ impl Inner {
                 Effect::StartSweep { dev_idx, band } => {
                     self.spawn_stream(sweep::sweep_spec(dev_idx, band), Preset::Sweep);
                 }
+                Effect::StartAudio { dev_idx, cfg } => {
+                    self.stop_job();
+                    let gen = JOB_GEN.load(Ordering::Acquire);
+                    let after = self.ending.take();
+                    self.audio_worker = Some(audio::AudioWorker::start(
+                        dev_idx,
+                        cfg,
+                        after,
+                        move |outcome, err| {
+                            post_if_gen(gen, Msg::AudioEnded(outcome, err));
+                        },
+                    ));
+                }
                 Effect::StartTcp { dev_idx, bind } => {
                     let spec = tcp::tcp_spec(dev_idx, bind, &self.model.endpoints);
                     self.spawn_stream(spec, Preset::Tcp);
                 }
                 Effect::StopJob => {
                     self.stop_job();
+                }
+                Effect::OpenTerm(tpl) => {
+                    self.reap_for_handoff();
+                    match audio::launch_in_term(tpl) {
+                        Ok(()) => self.model.toast = "Opened in cz-term".into(),
+                        Err(err) => self.model.toast = cz_kit::fit(&err, 24),
+                    }
                 }
                 Effect::Publish(target) => {
                     if let Err(err) = self.hub.push(target) {
@@ -312,6 +346,7 @@ impl App {
                 model,
                 hub: Hub::open(),
                 active_job: None,
+                audio_worker: None,
                 ending: None,
                 toast_timer: slint::Timer::default(),
                 shown_toast: String::new(),
@@ -356,6 +391,7 @@ impl App {
                     endpoints: tcp::discover_endpoints(),
                     tcp_proc_clients: tcp::count_established_clients(),
                     passive: cz_kit::system::passive_enabled(),
+                    headphones: cz_kit::audio::probe_headphones_plugged(),
                     storage_mode: cz_cap::loot::current_mode(),
                     now_unix: cz_hub::time::now_unix(),
                 },
@@ -418,5 +454,25 @@ mod tests {
         let _ = job.take();
         cz_runner::shutdown();
         assert!(cz_runner::running_pgids().is_empty());
+    }
+
+    #[test]
+    fn ending_wait_reaps_rtl_power_process_group_before_handoff() {
+        let job = cz_runner::spawn(
+            cz_runner::Spec::new("sh")
+                .args(["-c", "sleep 30 & wait"])
+                .no_scope(),
+            |_| {},
+        );
+        let deadline = std::time::Instant::now() + Duration::from_secs(2);
+        while job.pgid().is_none() && std::time::Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        let ending = job.end();
+        ending.wait();
+        assert!(
+            cz_runner::running_pgids().is_empty(),
+            "child group still alive after Ending::wait()"
+        );
     }
 }

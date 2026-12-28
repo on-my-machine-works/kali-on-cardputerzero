@@ -26,6 +26,8 @@ fn clear_env() {
         "CZ_RADIO_MOCK_BINS",
         "CZ_RADIO_MOCK_CAP_LOCK",
         "CZ_RADIO_MOCK_IFACES",
+        "CZ_MOCK_HEADPHONES",
+        "CZ_RADIO_TERM_BIN",
     ] {
         std::env::remove_var(k);
     }
@@ -160,7 +162,29 @@ fn renders_all_three_presets_and_missing_hardware_state() {
         cz_radio::App::tick();
 
         shot::press(w, DeckKey::Soft(0));
-        shot::press(w, DeckKey::Soft(1));
+        std::env::set_var("CZ_MOCK_HEADPHONES", "0");
+        cz_radio::App::tick();
+        shot::press(w, DeckKey::Soft(1)); // [5] Audio
+        assert_eq!(app.inspect(|m| m.view).unwrap(), View::Audio);
+        assert_eq!(app.inspect(|m| m.running).unwrap(), None);
+        assert!(app
+            .inspect(|m| m.render().text().contains("Plug in wired headphones"))
+            .unwrap());
+        save("audio_no_headphones");
+
+        std::env::set_var("CZ_MOCK_HEADPHONES", "1");
+        cz_radio::App::tick();
+        shot::press(w, DeckKey::Soft(4)); // [8] Listen
+        assert_eq!(app.inspect(|m| m.running).unwrap(), Some(Preset::Audio));
+        save("audio_live");
+
+        std::env::set_var("CZ_MOCK_HEADPHONES", "0");
+        assert!(shot::pump_until(
+            || app.inspect(|m| m.running.is_none()).unwrap(),
+            Duration::from_secs(2)
+        ));
+
+        shot::press(w, DeckKey::Soft(1)); // [5] Mode
         assert_eq!(app.inspect(|m| m.view).unwrap(), View::Tcp);
         assert_eq!(app.inspect(|m| m.tcp_bind).unwrap(), TcpBind::UsbGadget);
         save("tcp_usb_idle");
