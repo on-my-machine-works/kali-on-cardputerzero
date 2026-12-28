@@ -125,6 +125,32 @@ fn fit_with(text: &str, max_px: u32, measure: fn(&str) -> u32) -> String {
     out
 }
 
+/// Breaks `text` into lines of at most `max_px` pixels in the row font: at its own line ends, at
+/// spaces, and inside a word that is longer than a line.
+pub fn wrap_px(text: &str, max_px: u32) -> Vec<String> {
+    let mut lines = Vec::new();
+    for part in text.lines() {
+        let clean: String = part.chars().map(|c| if c.is_control() { ' ' } else { c }).collect();
+        let mut line = String::new();
+        for word in clean.split_inclusive(' ') {
+            if !line.is_empty() && row_px(&format!("{line}{}", word.trim_end())) > max_px {
+                lines.push(std::mem::take(&mut line));
+            }
+            for c in word.chars() {
+                if !line.is_empty() && c != ' ' && row_px(&format!("{line}{c}")) > max_px {
+                    lines.push(std::mem::take(&mut line));
+                }
+                line.push(c);
+            }
+        }
+        lines.push(line);
+    }
+    for line in &mut lines {
+        line.truncate(line.trim_end().len());
+    }
+    lines
+}
+
 /// Truncate `text` to at most `max` characters, ending in `…` when cut.
 /// Control characters become spaces.
 pub fn fit(text: &str, max: usize) -> String {
@@ -215,6 +241,22 @@ mod tests {
         assert_eq!(fit_px("LLMNR", 38), "LLMNR");
         let cut = fit_px("unn-89-187-183-125.cdn77.com", 96);
         assert!(cut.ends_with('…') && row_px(&cut) <= 96, "{cut} -> {}px", row_px(&cut));
+    }
+
+    #[test]
+    fn wrap_px_keeps_every_character_and_the_width() {
+        let text = "Meet at the north gate, then go on to relay 7";
+        let lines = wrap_px(text, 96);
+        assert!(lines.len() > 2 && lines.iter().all(|l| row_px(l) <= 96), "{lines:?}");
+        assert_eq!(lines.join(" "), text, "it breaks at the spaces");
+
+        let word = "0123456789abcdef".repeat(6);
+        let lines = wrap_px(&word, 96);
+        assert!(lines.len() > 2 && lines.iter().all(|l| row_px(l) <= 96), "{lines:?}");
+        assert_eq!(lines.concat(), word);
+
+        assert_eq!(wrap_px("one\ntwo\tthree", 200), ["one", "two three"]);
+        assert!(wrap_px("", 96).is_empty());
     }
 
     #[test]
