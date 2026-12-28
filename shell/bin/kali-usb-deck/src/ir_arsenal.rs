@@ -518,11 +518,6 @@ fn lirc_capture_raw(dev: &str, timeout: Duration) -> Result<Vec<u32>, String> {
 
     const LIRC_MODE_MODE2: u32 = 0x0000_0004;
     const LIRC_SET_REC_MODE: libc::c_ulong = 0x4004_6912;
-    const LIRC_VAL_MASK: u32 = 0x00ff_ffff;
-    const LIRC_MODE2_MASK: u32 = 0xff00_0000;
-    const LIRC_MODE2_PULSE: u32 = 0x0100_0000;
-    const LIRC_MODE2_SPACE: u32 = 0x0000_0000;
-    const LIRC_MODE2_TIMEOUT: u32 = 0x0300_0000;
 
     let mut file = std::fs::OpenOptions::new()
         .read(true)
@@ -539,15 +534,15 @@ fn lirc_capture_raw(dev: &str, timeout: Duration) -> Result<Vec<u32>, String> {
     while file.read(&mut drain).unwrap_or(0) > 0 {}
 
     let deadline = std::time::Instant::now() + timeout;
-    let mut pulses: Vec<u32> = Vec::new();
+    let mut burst = Burst::default();
     let mut raw_buf = [0u8; 256]; // not-a-panel-dimension
 
-    while std::time::Instant::now() < deadline {
-        let wait_ms = if pulses.is_empty() { 200 } else { 80 };
+    'listen: while std::time::Instant::now() < deadline {
+        let wait_ms = if burst.0.is_empty() { 200 } else { 80 };
         let mut pfd = libc::pollfd { fd, events: libc::POLLIN, revents: 0 };
         let rc = unsafe { libc::poll(&mut pfd, 1, wait_ms) };
         if rc == 0 {
-            if !pulses.is_empty() {
+            if burst.is_signal() {
                 break;
             }
             continue;
@@ -556,55 +551,70 @@ fn lirc_capture_raw(dev: &str, timeout: Duration) -> Result<Vec<u32>, String> {
             break;
         }
         let Ok(n) = file.read(&mut raw_buf) else { break };
-        if n < 4 {
-            continue;
-        }
-        let mut saw_gap = false;
         for &chunk in raw_buf[..n].as_chunks::<4>().0 {
-            let sample = u32::from_ne_bytes(chunk);
-            let kind = sample & LIRC_MODE2_MASK;
-            let dur = sample & LIRC_VAL_MASK;
-            if dur == 0 {
-                continue;
+            if burst.feed(u32::from_ne_bytes(chunk)) {
+                break 'listen;
             }
-            match kind {
-                LIRC_MODE2_PULSE => {
-                    if pulses.len().is_multiple_of(2) {
-                        pulses.push(dur);
-                    } else if let Some(last) = pulses.last_mut() {
-                        // Consecutive pulse -> merge
-                        *last = last.saturating_add(dur);
-                    }
-                }
-                LIRC_MODE2_SPACE | LIRC_MODE2_TIMEOUT => {
-                    if pulses.is_empty() {
-                        continue;
-                    }
-                    if dur >= 60_000 {
-                        saw_gap = true;
-                        break;
-                    }
-                    if pulses.len() % 2 == 1 {
-                        pulses.push(dur);
-                    } else if let Some(last) = pulses.last_mut() {
-                        *last = last.saturating_add(dur);
-                    }
-                }
-                _ => {}
-            }
-        }
-        if saw_gap || pulses.len() >= 512 {
-            break;
         }
     }
 
+    if !burst.is_signal() {
+        return Err("No IR signal detected".into());
+    }
+    let mut pulses = burst.0;
     if pulses.len().is_multiple_of(2) {
         pulses.pop();
     }
-    if pulses.len() < 5 {
-        return Err("No IR signal detected".into());
-    }
     Ok(pulses)
+}
+
+/// Pulses and the spaces between them, in microseconds.
+#[derive(Default)]
+struct Burst(Vec<u32>);
+
+impl Burst {
+    /// Room light alone gives a few pulses several times a second. An RC5 code, the
+    /// shortest of the common ones, has at least 7 pulses with 6 spaces.
+    const SHORTEST: usize = 13;
+    const LONGEST: usize = 512;
+    /// The space after a signal.
+    const GAP_US: u32 = 60_000;
+
+    /// What came since the last space, when it is no noise. Noise is dropped.
+    fn is_signal(&mut self) -> bool {
+        if self.0.len() < Self::SHORTEST {
+            self.0.clear();
+        }
+        !self.0.is_empty()
+    }
+
+    /// Take a sample of the receiver. True when it ends a signal.
+    fn feed(&mut self, sample: u32) -> bool {
+        const VALUE: u32 = 0x00ff_ffff;
+        const SPACE: u32 = 0x00;
+        const PULSE: u32 = 0x01;
+        const TIMEOUT: u32 = 0x03;
+        let (kind, time) = (sample >> 24, sample & VALUE);
+        let is_pulse = kind == PULSE;
+        if time == 0 || !(is_pulse || matches!(kind, SPACE | TIMEOUT)) {
+            return false;
+        }
+        if !is_pulse {
+            if self.0.is_empty() {
+                return false;
+            }
+            if time >= Self::GAP_US || (kind == TIMEOUT && self.0.len() < Self::SHORTEST) {
+                return self.is_signal();
+            }
+        }
+        // It starts with a pulse. Two of a kind are one that was cut.
+        if self.0.len().is_multiple_of(2) == is_pulse {
+            self.0.push(time);
+        } else if let Some(last) = self.0.last_mut() {
+            *last = last.saturating_add(time);
+        }
+        self.0.len() >= Self::LONGEST
+    }
 }
 
 fn parse_hex_bytes4(s: &str) -> [u8; 4] {
@@ -840,6 +850,49 @@ mod tests {
         assert_eq!((app.file_idx, app.signals.len()), (0, 1));
         assert_eq!(note(&app), "Point remote at IR RX (6s)..");
         assert!(!app.key(Key::Escape, &mut ui), "it can still be closed");
+    }
+
+    #[test]
+    fn stray_light_does_not_end_the_learning() {
+        use std::io::Write;
+        const PULSE: u32 = 1 << 24;
+        const TIMEOUT: u32 = 3 << 24;
+        let dir = std::env::temp_dir().join(format!("cz-ir-light-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let rx = dir.join("lirc1");
+        let made = std::process::Command::new("mkfifo").arg(&rx).status().unwrap();
+        assert!(made.success());
+        // Open both ways, so that the reader never sees the end of a pipe.
+        let mut light =
+            std::fs::OpenOptions::new().read(true).write(true).open(&rx).expect("the pipe");
+        let feed = std::thread::spawn(move || {
+            let mut say = |samples: &[u32]| {
+                let bytes: Vec<u8> = samples.iter().flat_map(|s| s.to_ne_bytes()).collect();
+                light.write_all(&bytes).unwrap();
+            };
+            for _ in 0..3 {
+                std::thread::sleep(Duration::from_millis(150));
+                say(&[240_000, PULSE | 2000, TIMEOUT | 18_000]);
+            }
+            say(&[90_000, PULSE | 250, 200, PULSE | 300, 1000, PULSE | 450, TIMEOUT | 17_000]);
+            // The second pulse comes in two parts, and the signal in two reads.
+            say(&[90_000, PULSE | 9000, 4500, PULSE | 300, PULSE | 262, 1687]);
+            say(&[PULSE | 562, 562, PULSE | 562, 562, PULSE | 562, 562, PULSE | 562, 562]);
+            say(&[PULSE | 562, TIMEOUT | 17_000]);
+            std::thread::sleep(Duration::from_millis(400));
+            light
+        });
+        let learned = lirc_capture_raw(&rx.to_string_lossy(), Duration::from_secs(20));
+        let bits = [562; 9];
+        assert_eq!(learned, Ok([&[9000, 4500, 562, 1687][..], &bits].concat()));
+        let mut light = feed.join().unwrap();
+
+        light.write_all(&(PULSE | 900).to_ne_bytes()).unwrap();
+        let started = std::time::Instant::now();
+        let none = lirc_capture_raw(&rx.to_string_lossy(), Duration::from_millis(700));
+        assert_eq!(none, Err("No IR signal detected".into()));
+        assert!(started.elapsed() >= Duration::from_millis(700), "it listens to the end");
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]
