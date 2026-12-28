@@ -380,19 +380,22 @@ impl Model {
         self.stack.push(View::Region);
     }
 
-    /// A node with a region transmits by itself, so the antenna check comes first.
+    /// A node with a region transmits by itself, so the antenna check comes first. The radio needs
+    /// most of a minute for a change, so the view goes back at once and the header tells the rest.
     fn request_region(&mut self, to: &'static Region) -> Vec<Effect> {
         if self.passive {
             self.toast = "Locked by Passive".into();
         } else if self.region_busy.is_some() {
             self.toast = "Radio is restarting".into();
         } else if self.region == Some(to.code) {
-            self.toast = format!("Already {}", region::name(to.code));
+            self.toast = format!("Region: {}", region::name(to.code));
+            self.stack.pop();
         } else if !self.tx_armed() {
             self.pending_tx = Some(PendingTx::SetRegion(to));
             self.stack.push(View::TxConfirm);
         } else {
             self.region_busy = Some(to);
+            self.stack.reset(self.stack.root());
             return vec![Effect::SetRegion(to)];
         }
         Vec::new()
@@ -536,6 +539,10 @@ impl Model {
     fn request_send(&mut self, text: String) -> Vec<Effect> {
         if self.passive {
             self.toast = "Locked by Passive".into();
+            return Vec::new();
+        }
+        if self.region_busy.is_some() {
+            self.toast = "Radio is restarting".into();
             return Vec::new();
         }
         if text.len() > MAX_TEXT_BYTES {
@@ -850,11 +857,18 @@ impl Model {
         } else if self.tx_armed() {
             chips.push(Chip::new("TX:OK", Tone::Ok));
         }
+        match (self.region_busy, self.region) {
+            (Some(to), _) => chips.push(Chip::new(format!("SET:{}..", to.name), Tone::Warn)),
+            (None, Some(code)) if code != 0 => {
+                chips.push(Chip::new(region::name(code), Tone::Accent));
+            }
+            _ => {}
+        }
         chips.push(self.storage_chip());
 
         let close = Softkey::close(!self.stack.at_root());
 
-        match self.stack.current() {
+        let mut screen = match self.stack.current() {
             View::Preflight => match self.preflight.mesh_stage {
                 MeshStage0::SetupNeeded => {
                     let online = !self.passive && self.preflight.online_ready;
@@ -1211,7 +1225,7 @@ impl Model {
             View::Region => {
                 let header = match (self.region_busy, self.region) {
                     (Some(to), _) => format!("Setting {}, radio restarts..", to.name),
-                    (None, None) => "LoRa Region: not read yet".into(),
+                    (None, None) => "Reading node region..".into(),
                     (None, Some(0)) => "LoRa Region: UNSET (radio stays silent)".into(),
                     (None, Some(code)) => format!("LoRa Region: {}", region::name(code)),
                 };
@@ -1221,18 +1235,18 @@ impl Model {
                         Row::new([format!("{} · {}", r.name, r.place)]).sub(if r.fits_cap() {
                             format!("{} MHz", r.band)
                         } else {
-                            format!("{} MHz · not for the 868/915 Cap", r.band)
+                            format!("{} MHz · needs another antenna", r.band)
                         });
-                    if self.region == Some(r.code) {
-                        row.badge("[NOW]", Tone::Ok)
-                    } else if r.fits_cap() {
-                        row
+                    if self.region_busy == Some(r) {
+                        row.badge("[APPLYING]", Tone::Warn)
+                    } else if self.region == Some(r.code) {
+                        row.badge("[ACTIVE]", Tone::Ok)
                     } else {
-                        row.badge("[ANT]", Tone::Warn)
+                        row
                     }
                 })
                 .header(header)
-                .badge(250, 60);
+                .badge(238, 72);
                 Screen {
                     title: "Region".into(),
                     chips,
@@ -1243,6 +1257,7 @@ impl Model {
                         Softkey::none(),
                         Softkey::probe("Apply", self.passive).enabled(self.region_busy.is_none()),
                     ],
+                    busy: self.region.is_none(),
                     toast: self.toast.clone(),
                     body: Body::Table(table),
                     ..Default::default()
@@ -1307,7 +1322,9 @@ impl Model {
                     ..Default::default()
                 }
             }
-        }
+        };
+        screen.busy |= self.region_busy.is_some();
+        screen
     }
 }
 
@@ -1431,16 +1448,28 @@ mod tests {
             m.on_key(DeckKey::Enter),
             vec![Effect::SetRegion(&REGIONS[0])]
         );
-        assert_eq!(m.view(), View::Region);
+        // Back at once, and the header tells that the radio is not ready yet.
+        assert_eq!((m.view(), m.stack.at_root()), (View::Chat, true));
+        let chips = |m: &Model| m.render().chips.iter().map(|c| c.text.clone()).collect::<Vec<_>>();
+        assert!(m.render().busy && chips(&m).contains(&"SET:US..".into()));
+        assert!(m.request_send("hi".into()).is_empty());
+        assert_eq!(m.toast, "Radio is restarting");
+
+        m.on_key(DeckKey::Soft(1));
+        assert!(format!("{:?}", m.render()).contains("[APPLYING]"));
         assert!(!m.render().softkeys[4].usable(), "one change at a time");
         assert!(m.on_key(DeckKey::Enter).is_empty());
 
         m.region_done(Ok(1));
         assert_eq!((m.region, m.toast.as_str()), (Some(1), "Region: US"));
+        assert!(!m.render().busy && chips(&m).contains(&"US".into()));
+        m.toast.clear();
+
         assert!(m.on_key(DeckKey::Enter).is_empty());
-        assert_eq!(m.toast, "Already US");
+        assert_eq!((m.view(), m.toast.as_str()), (View::Chat, "Region: US"));
 
         // The node kept its own.
+        m.on_key(DeckKey::Soft(1));
         m.on_key(DeckKey::Down);
         assert_eq!(
             m.on_key(DeckKey::Enter),
@@ -1450,9 +1479,16 @@ mod tests {
         assert_eq!((m.region, m.toast.as_str()), (Some(1), "Refused: still US"));
 
         // Nobody knows the region after a failure.
+        m.on_key(DeckKey::Soft(1));
+        m.on_key(DeckKey::Down);
         m.on_key(DeckKey::Enter);
         m.region_done(Err("no answer".into()));
         assert_eq!((m.region, m.region_busy.is_none()), (None, true));
+
+        m.on_key(DeckKey::Soft(1));
+        assert!(m.render().busy && format!("{:?}", m.render()).contains("Reading node region.."));
+        m.region = Some(1);
+        assert!(!m.render().busy);
     }
 
     fn online() -> Model {

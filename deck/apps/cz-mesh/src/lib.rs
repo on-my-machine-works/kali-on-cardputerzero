@@ -528,7 +528,9 @@ impl Inner {
                                     i.checking = false;
                                     i.model.set_preflight(chk);
                                     if i.model.preflight.ready {
-                                        i.start_listener();
+                                        if i.model.region_busy.is_none() {
+                                            i.start_listener();
+                                        }
                                         i.model.toast = "meshtasticd started".into();
                                     } else {
                                         i.model.toast = "Service start failed".into();

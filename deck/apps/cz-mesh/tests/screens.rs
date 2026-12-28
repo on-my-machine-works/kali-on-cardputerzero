@@ -135,9 +135,11 @@ fn mesh_progressive_chat_nodes_pipe_and_shots() {
         save("5d_region_eu_uk");
         shot::press(w, DeckKey::Soft(4));
         shot::press(w, DeckKey::Soft(4));
-        assert_eq!(app.inspect(|m| m.view()).unwrap(), View::Region);
+        assert_eq!(app.inspect(|m| m.view()).unwrap(), View::Chat);
         assert_eq!(app.inspect(|m| m.region).unwrap(), Some(3));
+        assert_eq!(app.inspect(|m| m.toast.clone()).unwrap(), "Region: EU_868");
         save("5e_region_set");
+        shot::press(w, DeckKey::Soft(1));
         std::env::set_var("CZ_STEALTH", "passive");
         shot::press(w, DeckKey::Up);
         assert!(app.inspect(|m| m.render().softkeys[4].locked).unwrap());
