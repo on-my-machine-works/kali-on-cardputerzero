@@ -174,29 +174,26 @@ impl BtArsenal {
     }
 
     fn export_report(&mut self) {
-        if cz_hub::vault::check().is_err() {
-            self.note = cz_hub::vault::LOCKED.into();
-            return;
-        }
-        let cap_dir = flipctl_app::xdg::user_home().join("captures");
-        let _ = std::fs::create_dir_all(&cap_dir);
         let ts = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .map(|d| d.as_secs() % 100_000)
             .unwrap_or(0);
-        let path = cap_dir.join(format!("bt_devices_{ts}.txt"));
-        let mut body = String::from("MAC\tNAME\tRSSI\tPAIRED\tCONNECTED\tUUIDS\n");
-        for d in &self.devices {
-            body.push_str(&format!(
-                "{}\t{}\t{}\t{}\t{}\t{}\n",
-                d.mac, d.name, d.rssi, d.paired, d.connected, d.uuids
-            ));
+        match export_bt_devices(&self.devices, ts) {
+            Ok((path, mode)) => {
+                let name = path
+                    .file_name()
+                    .map(|n| n.to_string_lossy().into_owned())
+                    .unwrap_or_else(|| format!("bt_devices_{ts}.txt"));
+                self.note = if mode == cz_hub::loot::StorageMode::TmpfsFallback {
+                    format!("Saved {name} [TMP]")
+                } else {
+                    format!("Saved {name}")
+                };
+            }
+            Err(_) => {
+                self.note = "Save failed".into();
+            }
         }
-        self.note = if std::fs::write(&path, body).is_ok() {
-            format!("Saved bt_devices_{ts}.txt")
-        } else {
-            "Save failed".into()
-        };
     }
 
     fn device_key(&mut self, key: Key, mac: String, connected: bool) -> bool {
@@ -243,9 +240,12 @@ impl App for BtArsenal {
             return Page::detail(rows).id("bt-detail");
         }
 
+        let locked_vault = cz_hub::loot::is_vault_locked();
         let state = self.doing().unwrap_or(match self.powered {
+            Some(true) if locked_vault => "ON TMP",
             Some(true) => "ON",
             Some(false) if (self.passive)() => passive::LOCKED,
+            Some(false) if locked_vault => "OFF TMP",
             Some(false) => "OFF",
             None => "READING..",
         });
@@ -410,6 +410,23 @@ fn read_bt_snapshot() -> Snapshot {
     (powered, devs)
 }
 
+fn export_bt_devices(
+    devices: &[BtDevice],
+    ts: u64,
+) -> std::io::Result<(std::path::PathBuf, cz_hub::loot::StorageMode)> {
+    let dir = cz_hub::loot::resolve("cz-bt")?;
+    let filename = format!("bt_devices_{ts}.txt");
+    let mut body = String::from("MAC\tNAME\tRSSI\tPAIRED\tCONNECTED\tUUIDS\n");
+    for d in devices {
+        body.push_str(&format!(
+            "{}\t{}\t{}\t{}\t{}\t{}\n",
+            d.mac, d.name, d.rssi, d.paired, d.connected, d.uuids
+        ));
+    }
+    let path = cz_hub::loot::atomic_write_private(&dir.path, &filename, body.as_bytes())?;
+    Ok((path, dir.mode))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -494,5 +511,54 @@ mod tests {
         assert_eq!(app.buttons(), ["Close", "Info", "Wait..", "SaveLog", "Scan"]);
         assert!(app.key(Key::Power, &mut Ui::default()));
         assert_eq!(app.radio.lock().unwrap().jobs, [Job::Refresh], "power is not known yet");
+    }
+
+    #[test]
+    fn export_routes_to_session_when_unlocked_and_tmpfs_when_locked() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let _g = crate::TEST_ENV_LOCK.lock().unwrap();
+        let base = std::env::temp_dir().join(format!("cz-bt-loot-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let cap = base.join("captures");
+        let tmp = base.join("tmp-loot");
+        let hub = base.join("hub.json");
+        std::fs::create_dir_all(&base).unwrap();
+        std::fs::write(&hub, r#"{"active_session":"bt-ops"}"#).unwrap();
+
+        std::env::set_var("CZ_CAPTURES_DIR", &cap);
+        std::env::set_var("CZ_LOOT_TMPFS_DIR", &tmp);
+        std::env::set_var("CZ_HUB_PATH", &hub);
+
+        let (mut app, _jobs) = app(|| false, false);
+
+        std::env::set_var("CZ_MOCK_VAULT", "open");
+        app.export_report();
+        assert!(app.note.starts_with("Saved bt_devices_"));
+        assert!(!app.note.contains("[TMP]"));
+        let sess_dir = cap.join("sessions/bt-ops/artifacts/cz-bt");
+        let sess_files: Vec<_> = std::fs::read_dir(&sess_dir).unwrap().flatten().collect();
+        assert_eq!(sess_files.len(), 1);
+        assert_eq!(
+            std::fs::metadata(sess_files[0].path()).unwrap().permissions().mode() & 0o777,
+            0o600
+        );
+
+        std::env::set_var("CZ_MOCK_VAULT", "locked");
+        app.export_report();
+        assert!(app.note.ends_with("[TMP]"), "note={}", app.note);
+        let ram_dir = tmp.join("cz-bt");
+        let ram_files: Vec<_> = std::fs::read_dir(&ram_dir).unwrap().flatten().collect();
+        assert_eq!(ram_files.len(), 1);
+        assert_eq!(
+            std::fs::metadata(ram_files[0].path()).unwrap().permissions().mode() & 0o777,
+            0o600
+        );
+
+        std::env::remove_var("CZ_MOCK_VAULT");
+        std::env::remove_var("CZ_CAPTURES_DIR");
+        std::env::remove_var("CZ_LOOT_TMPFS_DIR");
+        std::env::remove_var("CZ_HUB_PATH");
+        let _ = std::fs::remove_dir_all(&base);
     }
 }
