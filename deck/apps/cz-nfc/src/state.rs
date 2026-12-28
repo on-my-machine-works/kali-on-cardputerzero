@@ -14,6 +14,7 @@ use cz_kit::nav::{ListNav, ViewStack};
 use cz_kit::screen::{Body, Col, Detail, Screen, Table};
 
 use crate::an10833::{format_hex_spaced, NfcProtocol, NfcTag};
+use crate::emulate::{as_type4, Mode, Stats};
 
 pub const APP: &str = "cz-nfc";
 pub const TITLE: &str = "NFC";
@@ -113,6 +114,17 @@ pub fn tag_qr_payload(tag: &NfcTag, record_idx: usize) -> (String, String, Vec<u
     )
 }
 
+/// What the QR code of a record shows, for the Hub. Without a record it is the UID.
+pub fn tag_hub_target(tag: &NfcTag, record_idx: usize) -> Target {
+    if tag.ndef.is_empty() {
+        return Target::new(Kind::Serial, tag.uid_compact(), APP, &tag.card_type);
+    }
+    let rec = &tag.ndef[record_idx % tag.ndef.len()];
+    let kind = if rec.kind == "URI" { Kind::Uri } else { Kind::Text };
+    let value = rec.qr_payload.as_deref().unwrap_or(&rec.summary);
+    Target::new(kind, value, APP, format!("NDEF {}", rec.kind))
+}
+
 pub fn plain_card_title(tag: &NfcTag) -> String {
     if tag.card_type.contains("Tag") || tag.card_type.contains("FeliCa") {
         tag.card_type.clone()
@@ -133,12 +145,16 @@ pub struct Model {
     pub bridge_state: BridgeState,
     pub reader_field: bool,
     pub activations: u32,
+    pub card_reads: u32,
+    pub card_writes: u32,
     pub read_tags: Vec<NfcTag>,
     pub vault_tags: Vec<NfcTag>,
     pub selected_tag: Option<NfcTag>,
     pub record_idx: usize,
     pub qr_frame_idx: usize,
     pub emul_target: Option<NfcTag>,
+    /// Shows the NDEF message of a MIFARE Classic card as a Type 4 tag.
+    pub emul_type4: bool,
     pub loot: Option<LootDir>,
     pub toast: String,
     pub logs: VecDeque<String>,
@@ -161,7 +177,7 @@ impl Model {
         let mut help_nav = ListNav::detail();
         help_nav.set_len(5);
         let mut emul_nav = ListNav::detail();
-        emul_nav.set_len(4);
+        emul_nav.set_len(6);
         let mut bridge_nav = ListNav::detail();
         bridge_nav.set_len(7);
         let root = if preflight.ready {
@@ -181,12 +197,15 @@ impl Model {
             bridge_state: BridgeState::default(),
             reader_field: false,
             activations: 0,
+            card_reads: 0,
+            card_writes: 0,
             read_tags: Vec::new(),
             vault_tags: Vec::new(),
             selected_tag: None,
             record_idx: 0,
             qr_frame_idx: 0,
             emul_target: None,
+            emul_type4: false,
             loot,
             toast: String::new(),
             logs: VecDeque::with_capacity(MAX_LOG_LINES),
@@ -422,11 +441,35 @@ impl Model {
         self.polling = false;
         self.emul_target = Some(tag.clone());
         self.emulating = true;
-        self.reader_field = self.demo;
-        self.activations = u32::from(self.demo);
+        self.emul_type4 = false;
+        self.reset_card_stats();
         self.emul_nav.select(0);
         self.stack.push(View::Emulate);
         vec![Effect::StopPoll, Effect::StartEmulate(tag)]
+    }
+
+    fn reset_card_stats(&mut self) {
+        self.set_card_stats(Stats {
+            field: self.demo,
+            taps: u32::from(self.demo),
+            ..Stats::default()
+        });
+    }
+
+    pub fn set_card_stats(&mut self, stats: Stats) {
+        self.reader_field = stats.field;
+        self.activations = stats.taps;
+        self.card_reads = stats.reads;
+        self.card_writes = stats.writes;
+    }
+
+    fn card_to_play(&self) -> Option<NfcTag> {
+        let tag = self.emul_target.as_ref()?;
+        if self.emul_type4 {
+            as_type4(tag)
+        } else {
+            Some(tag.clone())
+        }
     }
 
     fn quick_emulate(&mut self) -> Vec<Effect> {
@@ -736,12 +779,25 @@ impl Model {
                         vec![Effect::StopEmulate]
                     } else if self.blocked() {
                         Vec::new()
-                    } else if let Some(tag) = self.emul_target.clone() {
+                    } else if let Some(tag) = self.card_to_play() {
                         self.emulating = true;
+                        self.reset_card_stats();
                         vec![Effect::StartEmulate(tag)]
                     } else {
                         Vec::new()
                     }
+                }
+                DeckKey::Soft(2) => {
+                    if self.emul_target.as_ref().and_then(as_type4).is_none() || self.blocked() {
+                        return Vec::new();
+                    }
+                    self.emul_type4 = !self.emul_type4;
+                    self.emulating = true;
+                    self.reset_card_stats();
+                    self.card_to_play()
+                        .map(Effect::StartEmulate)
+                        .into_iter()
+                        .collect()
                 }
                 DeckKey::Soft(3) => {
                     if let Some(tag) = self.emul_target.clone() {
@@ -795,31 +851,26 @@ impl Model {
                 _ => Vec::new(),
             },
             View::Qr => match key {
-                DeckKey::Left => {
-                    if let Some(t) = &self.selected_tag {
-                        if t.ndef.len() > 1 {
-                            self.record_idx = (self.record_idx + t.ndef.len() - 1) % t.ndef.len();
-                            self.qr_frame_idx = 0;
-                        } else {
-                            self.qr_frame_idx = self.qr_frame_idx.wrapping_sub(1);
-                        }
+                DeckKey::Up | DeckKey::Down => {
+                    let records = self.selected_tag.as_ref().map_or(0, |t| t.ndef.len());
+                    if records > 1 {
+                        let step = if key == DeckKey::Up { records - 1 } else { 1 };
+                        self.record_idx = (self.record_idx + step) % records;
+                        self.qr_frame_idx = 0;
                     }
                     Vec::new()
                 }
+                DeckKey::Left => {
+                    self.qr_frame_idx = self.qr_frame_idx.wrapping_sub(1);
+                    Vec::new()
+                }
                 DeckKey::Right => {
-                    if let Some(t) = &self.selected_tag {
-                        if t.ndef.len() > 1 {
-                            self.record_idx = (self.record_idx + 1) % t.ndef.len();
-                            self.qr_frame_idx = 0;
-                        } else {
-                            self.qr_frame_idx = self.qr_frame_idx.wrapping_add(1);
-                        }
-                    }
+                    self.qr_frame_idx = self.qr_frame_idx.wrapping_add(1);
                     Vec::new()
                 }
                 DeckKey::Soft(2) => {
                     if let Some(tag) = &self.selected_tag {
-                        let tgt = Target::new(Kind::Serial, tag.uid_compact(), APP, &tag.card_type);
+                        let tgt = tag_hub_target(tag, self.record_idx);
                         self.toast = "Sent to Hub".into();
                         vec![Effect::PushHub(tgt)]
                     } else {
@@ -1043,9 +1094,13 @@ impl Model {
                         Some(f) if f.to_ascii_lowercase().ends_with(".ndef") => "[.NDEF]",
                         _ => t.protocol.badge(),
                     };
-                    Row::new([fit_px(&title, 232)])
-                        .sub(format!("UID {}", plain_uid(t)))
-                        .badge(badge, Tone::Accent)
+                    let row = Row::new([fit_px(&title, 232)]).badge(badge, Tone::Accent);
+                    if t.emulatable() {
+                        row.sub(format!("UID {}", plain_uid(t)))
+                    } else {
+                        row.sub(format!("UID {} · read only", plain_uid(t)))
+                            .tone(Tone::Dim)
+                    }
                 })
                 .header(format!("Saved Badges ({})", self.vault_tags.len()))
                 .badge(252, 58)
@@ -1056,9 +1111,13 @@ impl Model {
                     softkeys: vec![
                         close,
                         Softkey::new("QR").enabled(!self.vault_tags.is_empty()),
-                        Softkey::probe("Emulate", self.passive),
+                        Softkey::probe("Emulate", self.passive).enabled(
+                            self.vault_tags
+                                .get(self.saved_nav.sel)
+                                .is_some_and(NfcTag::emulatable),
+                        ),
                         Softkey::none(),
-                        Softkey::new("Open"),
+                        Softkey::new("Open").enabled(!self.vault_tags.is_empty()),
                     ],
                     toast: self.toast.clone(),
                     body: Body::Table(table),
@@ -1078,15 +1137,32 @@ impl Model {
                 } else {
                     "Waiting for external reader..."
                 };
+                let playing = self.card_to_play();
+                let mode = playing.as_ref().map(Mode::of);
+                let served = match mode {
+                    Some(m) if m.whole() => {
+                        format!("{} reads, {} writes", self.card_reads, self.card_writes)
+                    }
+                    _ => "ID only".into(),
+                };
+                let bridge = self.emul_target.as_ref().and_then(as_type4).is_some();
                 let items = vec![
                     Kv::new("Card", card).tone(Tone::Accent),
                     Kv::new("UID", uid),
+                    Kv::new("Mode", playing.as_ref().map_or("-".into(), Mode::text)).tone(
+                        if mode.is_some_and(Mode::whole) {
+                            Tone::Ok
+                        } else {
+                            Tone::Warn
+                        },
+                    ),
                     Kv::new("Status", status).tone(if self.reader_field {
                         Tone::Ok
                     } else {
                         Tone::Warn
                     }),
                     Kv::new("Taps", self.activations.to_string()),
+                    Kv::new("Served", served),
                 ];
                 Screen {
                     title: "Emulate".into(),
@@ -1094,7 +1170,11 @@ impl Model {
                     softkeys: vec![
                         close,
                         Softkey::none(),
-                        Softkey::none(),
+                        if bridge {
+                            Softkey::probe("As Type4", self.passive).active(self.emul_type4)
+                        } else {
+                            Softkey::none()
+                        },
                         Softkey::new("Raw"),
                         if self.emulating {
                             Softkey::new("Stop").active(true)
@@ -1471,5 +1551,104 @@ mod tests {
         assert!(rtxt.contains("ATQA/SAK: -"), "{rtxt}");
         assert!(rtxt.contains("0x52 InRelease (OK)"), "{rtxt}");
         assert!(rtxt.contains("NFC-DEP P2P unsupported"), "{rtxt}");
+    }
+
+    fn emulating(m: &mut Model, tag: NfcTag) -> String {
+        m.stack.reset(View::Home);
+        assert_eq!(m.start_emulate_tag(tag.clone())[1], Effect::StartEmulate(tag));
+        m.render().text()
+    }
+
+    #[test]
+    fn the_emulate_view_tells_what_a_reader_gets() {
+        let mut m = ready_model();
+        let [ntag, classic, felica] = &crate::mock_tags()[..] else {
+            panic!("three tags")
+        };
+        assert!(emulating(&mut m, ntag.clone()).contains("Full Type 2 Memory"));
+        m.set_card_stats(Stats {
+            field: true,
+            taps: 2,
+            reads: 41,
+            writes: 1,
+        });
+        let text = m.render().text();
+        assert!(text.contains("41 reads, 1 writes") && text.contains("Detected"), "{text}");
+        assert!(emulating(&mut m, felica.clone()).contains("FeliCa ID Only"));
+
+        let badge = "UID Badge Only (no Crypto1 sectors)";
+        assert!(emulating(&mut m, classic.clone()).contains(badge));
+        assert!(m.render().softkeys[2].label.is_empty());
+        assert!(m.on_key(DeckKey::Soft(2)).is_empty(), "it has no NDEF message");
+
+        let mut linked = classic.clone();
+        linked.ndef_raw = b"\xD1\x01\x09U\x04kali.org".to_vec();
+        assert!(emulating(&mut m, linked.clone()).contains(badge));
+        assert_eq!(m.render().softkeys[2].label, "As Type4");
+        let [Effect::StartEmulate(t4)] = &m.on_key(DeckKey::Soft(2))[..] else {
+            panic!("it starts again")
+        };
+        assert_eq!((t4.sak, &t4.uid), (Some(0x20), &linked.uid));
+        assert!(m.render().text().contains("Type 4A NDEF"));
+        assert_eq!(m.on_key(DeckKey::Soft(2)), vec![Effect::StartEmulate(linked)]);
+        m.set_passive(true);
+        assert!(m.on_key(DeckKey::Soft(2)).is_empty() && !m.emul_type4);
+    }
+
+    #[test]
+    fn saved_offers_only_what_works() {
+        let mut m = ready_model();
+        m.set_vault_tags(Vec::new());
+        m.on_key(DeckKey::Soft(2));
+        assert!(m.render().softkeys[1..].iter().all(|k| !k.usable()));
+
+        let iso15693 = NfcTag {
+            protocol: NfcProtocol::NfcV,
+            uid: vec![0xE0, 4, 1, 2, 3, 4, 5, 6],
+            ..NfcTag::default()
+        };
+        m.set_vault_tags(vec![iso15693, crate::mock_tags()[0].clone()]);
+        let sk = m.render().softkeys;
+        assert!(sk[1].usable() && !sk[2].usable() && sk[4].usable());
+        assert!(m.render().text().contains("read only"));
+        m.on_key(DeckKey::Down);
+        assert!(m.render().softkeys[2].usable());
+    }
+
+    #[test]
+    fn in_a_qr_up_and_down_change_the_record_and_the_hub_gets_it() {
+        use crate::an10833::NdefRecord;
+        let mut m = ready_model();
+        let mut tag = crate::mock_tags()[0].clone();
+        tag.ndef = vec![
+            NdefRecord {
+                kind: "URI".into(),
+                summary: "https://kali.org/".to_string() + &"a".repeat(900),
+                qr_payload: None,
+            },
+            NdefRecord {
+                kind: "Text".into(),
+                summary: "door 7".into(),
+                qr_payload: None,
+            },
+        ];
+        m.set_vault_tags(vec![tag.clone()]);
+        m.on_key(DeckKey::Soft(2));
+        m.on_key(DeckKey::Soft(1));
+        m.on_key(DeckKey::Right);
+        assert_eq!((m.record_idx, m.qr_frame_idx), (0, 1), "the next part of the same record");
+        let pushed = |m: &mut Model| match &m.on_key(DeckKey::Soft(2))[..] {
+            [Effect::PushHub(t)] => (t.kind, t.value.clone()),
+            other => panic!("{other:?}"),
+        };
+        assert_eq!(pushed(&mut m), (Kind::Uri, tag.ndef[0].summary.clone()));
+        m.on_key(DeckKey::Down);
+        assert_eq!((m.record_idx, m.qr_frame_idx), (1, 0));
+        assert_eq!(pushed(&mut m), (Kind::Text, "door 7".into()));
+        m.on_key(DeckKey::Up);
+        assert_eq!(m.record_idx, 0);
+
+        m.selected_tag.as_mut().unwrap().ndef.clear();
+        assert_eq!(pushed(&mut m), (Kind::Serial, tag.uid_compact()));
     }
 }

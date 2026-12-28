@@ -20,6 +20,7 @@ use serde::Serialize;
 use slint::ComponentHandle;
 
 pub mod an10833;
+pub mod emulate;
 pub mod flipper_nfc;
 pub mod st25;
 #[cfg(feature = "gui")]
@@ -27,7 +28,7 @@ pub mod state;
 
 use an10833::{parse_ndef_from_pages, NfcProtocol, NfcTag};
 #[cfg(feature = "gui")]
-use flipper_nfc::{build_pt_a_memory, build_pt_f_memory, load_saved_tags, save_tag};
+use flipper_nfc::{build_pt_f_memory, load_saved_tags, save_tag};
 use st25::open_st25_session;
 #[cfg(feature = "gui")]
 use state::{Effect, Model, TITLE};
@@ -95,6 +96,7 @@ pub fn mock_tags() -> Vec<NfcTag> {
         pages.push(c);
     }
     let ndef = parse_ndef_from_pages(&pages);
+    pages.resize(135, [0; 4]);
     vec![
         NfcTag {
             protocol: NfcProtocol::NfcA,
@@ -406,8 +408,8 @@ mod gui {
                     Effect::StartEmulate(tag) => self.start_emulate(tag),
                     Effect::StartBridge => self.start_bridge(),
                     Effect::PushHub(target) => match self.hub.push(target) {
-                        Ok(_) => self.model.push_log("pushed UID to Hub"),
-                        Err(e) => self.model.toast = format!("Hub: {e}"),
+                        Ok(_) => self.model.push_log("pushed to Hub"),
+                        Err(e) => self.model.toast = cz_kit::fit(&format!("Hub: {e}"), 24),
                     },
                 }
             }
@@ -481,26 +483,31 @@ mod gui {
                 return;
             }
             let no = self.work_no;
+            let card = match tag.protocol {
+                NfcProtocol::NfcA => emulate::Card::new(&tag),
+                _ => None,
+            };
+            if tag.protocol == NfcProtocol::NfcA && card.is_none() {
+                self.model.emulating = false;
+                self.model.toast = "Need 4/7B UID".into();
+                return;
+            }
             WORKER.start(move |stop| {
                 let (mut session, mut st25) = match open_st25_session(APP) {
                     Ok(pair) => pair,
                     Err(e) => return Self::explain_failure(no, stop, e),
                 };
+                if let Some(card) = card {
+                    card.run(
+                        &mut st25,
+                        || !stop.load(Ordering::Relaxed) && !passive_enabled(),
+                        |stats| post_for(no, move |i| i.model.set_card_stats(stats)),
+                    );
+                    drop(st25);
+                    session.restore();
+                    return;
+                }
                 let initial = match tag.protocol {
-                    NfcProtocol::NfcA => {
-                        let atqa = tag.atqa.unwrap_or([0x44, 0x00]);
-                        let sak = tag.sak.unwrap_or(0x00);
-                        let Some((id7, pt)) = build_pt_a_memory(&tag.uid, atqa, sak) else {
-                            drop(st25);
-                            session.restore();
-                            post_for(no, |i| {
-                                i.model.emulating = false;
-                                i.model.toast = "Need 4/7B UID".into();
-                            });
-                            return;
-                        };
-                        st25.listen_start_a(id7, &pt)
-                    }
                     NfcProtocol::NfcF => {
                         let Some(idm) = tag.idm else {
                             drop(st25);
