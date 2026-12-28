@@ -30,6 +30,17 @@ class LiveChecks(unittest.TestCase):
         for script in (LIVE["PAIR_CLIENT"], load("REMOTE_SUITE")["ISOLATED_CHECKS"]):
             subprocess.run(["bash", "-n"], input=script, text=True, check=True)
 
+    def test_the_device_runs_the_suite_from_its_file(self):
+        suite = (Path(__file__).resolve().parents[1] / "lib/live_remote_suite.py").read_text()
+        for argv, command in ((["--fast", "b"], ["ssh", "kali@b", "python3 - --fast"]), (["--local"], [sys.executable, "-"])):
+            with patch.object(sys, "argv", ["test-live-device.py", *argv]), patch.dict("os.environ"), \
+                    patch.object(LIVE["subprocess"], "run", return_value=Mock(returncode=0)) as run:
+                LIVE["os"].environ.pop("CZ_SSH_PASSWORD", None)
+                self.assertEqual(LIVE["main"](), 0)
+            sent, = run.call_args_list
+            self.assertEqual(sent.kwargs["input"], suite)
+            self.assertLessEqual(set(command), set(sent.args[0]))
+
     def test_cli_requires_explicit_opt_in(self):
         for argv in (["b", "--peer-host", "a"], ["--local", "--peer-host", "a", "--destructive"],
                      ["b", "--peer-host", "kali@b", "--destructive"]):
