@@ -302,7 +302,7 @@ struct External {
     alt: bool,
     /// Hand keys to the front app as they are (`poll_ext_key`) rather than as
     /// typing and buttons.
-    passthrough: bool,
+    passthrough: Option<ExtNav>,
     keys: VecDeque<RawKeyEvent>,
     /// Keys sent on as buttons while passing through, so their release follows.
     nav_down: Vec<u16>,
@@ -311,6 +311,29 @@ struct External {
     /// What the desktop's sway was last told, while it runs.
     desktop_told: Option<bool>,
     owner_checked: Option<Instant>,
+}
+
+/// Where the arrows, `Enter` and `Esc` of an external keyboard go while the front app
+/// gets its other keys ([`EvdevSource::set_ext_passthrough`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ExtNav {
+    /// Through the shell, as the keypad's: a portrait app gets its arrows turned, and
+    /// `Esc` leaves an app that does not take Back.
+    Buttons,
+    /// To the app, which the keypad types into now. `Esc` ends that.
+    Typed,
+    /// To the app, which gets `Esc` typed too.
+    TypedWithEsc,
+}
+
+impl ExtNav {
+    fn is_button(self, key: FlipperKey) -> bool {
+        match self {
+            Self::Buttons => true,
+            Self::Typed => key == FlipperKey::Back,
+            Self::TypedWithEsc => false,
+        }
+    }
 }
 
 /// The desktop's own seat gets external keyboards from libinput. While it is on a
@@ -888,7 +911,7 @@ impl EvdevSource {
             self.typed.truncate(typed);
         }
         // A Wayland app repeats the keys it holds.
-        if self.ext.passthrough {
+        if self.ext.passthrough.is_some() {
             self.queue.truncate(queued);
         }
     }
@@ -964,13 +987,11 @@ impl EvdevSource {
         }
         let nav = external_nav(code);
 
-        if self.ext.passthrough {
-            // Unmodified arrows, Enter and Esc still go as buttons, so a portrait app
-            // gets its arrows turned and Esc leaves an app that does not take Back,
-            // as the keypad's do. Everything else reaches the app as it was typed.
+        if let Some(to) = self.ext.passthrough {
+            // What went down as a button comes up as one, whatever `to` is by then.
             let sent_as_button = self.ext.nav_down.contains(&code);
             match (nav, value) {
-                (Some(key), 1) if !modified => {
+                (Some(key), 1) if !modified && to.is_button(key) => {
                     self.ext.nav_down.push(code);
                     self.queue.push_back(KeyEvent { key, down: true });
                 }
@@ -1092,12 +1113,12 @@ impl EvdevSource {
     }
 
     /// Pass external keyboards' keys to the front app as they are (`poll_ext_key`)
-    /// rather than as typing and buttons. Off again whenever no app has the panel.
-    pub fn set_ext_passthrough(&mut self, enabled: bool) {
-        if !enabled {
+    /// rather than as typing and buttons. `None` whenever no app has the panel.
+    pub fn set_ext_passthrough(&mut self, nav: Option<ExtNav>) {
+        if nav.is_none() {
             self.ext.keys.clear();
         }
-        self.ext.passthrough = enabled;
+        self.ext.passthrough = nav;
     }
 
     /// Pop the next external keyboard key for the front app (`set_ext_passthrough`).
@@ -2152,11 +2173,11 @@ mod tests {
     #[test]
     fn held_keys_stop_for_apps_a_dark_screen_and_a_swallowed_press() {
         let mut ev = dummy_source();
-        ev.set_ext_passthrough(true);
+        ev.set_ext_passthrough(Some(ExtNav::Buttons));
         hold(&mut ev, 108);
         ev.repeat_held(|| false);
         assert!(ev.queue.is_empty());
-        ev.set_ext_passthrough(false);
+        ev.set_ext_passthrough(None);
 
         hold(&mut ev, 108);
         ev.repeat_held(|| true);
@@ -2303,7 +2324,7 @@ mod tests {
     #[test]
     fn passthrough_hands_the_app_raw_keys_and_keeps_arrows_as_buttons() {
         let mut ev = dummy_source();
-        ev.set_ext_passthrough(true);
+        ev.set_ext_passthrough(Some(ExtNav::Buttons));
         ev.process_external_key(45, 1, false, None); // x
         ev.process_external_key(45, 2, false, None);
         ev.process_external_key(45, 0, false, None);
@@ -2327,10 +2348,61 @@ mod tests {
         let raw: Vec<_> = ev.ext.keys.drain(..).map(|r| r.code).collect();
         assert_eq!(raw, vec![KEY_LEFTSHIFT, 103, 103, KEY_LEFTSHIFT]);
 
-        ev.set_ext_passthrough(false);
+        ev.set_ext_passthrough(None);
         ev.process_external_key(45, 1, false, None);
         assert!(ev.ext.keys.is_empty());
         assert_eq!(ev.typed.pop_front(), Some(TypedEvent::Char('x')));
+    }
+
+    #[test]
+    fn an_app_that_is_typed_into_gets_external_arrows_and_enter_too() {
+        const KEYS: [u16; 6] = [103, 108, 105, 106, 28, 96];
+        let tap = |ev: &mut EvdevSource, code| {
+            ev.process_external_key(code, 1, false, None);
+            ev.process_external_key(code, 0, false, None);
+        };
+        let raw = |ev: &mut EvdevSource| -> Vec<_> {
+            ev.ext.keys.drain(..).map(|r| (r.code, r.value)).collect()
+        };
+        for to in [ExtNav::Typed, ExtNav::TypedWithEsc] {
+            let mut ev = dummy_source();
+            ev.set_ext_passthrough(Some(to));
+            for code in KEYS {
+                tap(&mut ev, code);
+                assert_eq!(raw(&mut ev), [(code, 1), (code, 0)], "{to:?}");
+            }
+            assert!(ev.queue.is_empty() && ev.typed.is_empty());
+            tap(&mut ev, KEY_ESC);
+            if to == ExtNav::Typed {
+                let key = FlipperKey::Back;
+                assert_eq!(
+                    ev.queue.drain(..).collect::<Vec<_>>(),
+                    [KeyEvent { key, down: true }, KeyEvent { key, down: false }]
+                );
+                assert!(raw(&mut ev).is_empty());
+            } else {
+                assert_eq!(raw(&mut ev), [(KEY_ESC, 1), (KEY_ESC, 0)]);
+                assert!(ev.queue.is_empty());
+            }
+        }
+    }
+
+    #[test]
+    fn an_external_key_comes_up_where_it_went_down() {
+        let mut ev = dummy_source();
+        ev.set_ext_passthrough(Some(ExtNav::Buttons));
+        ev.process_external_key(103, 1, false, None);
+        ev.set_ext_passthrough(Some(ExtNav::TypedWithEsc));
+        ev.process_external_key(103, 0, false, None);
+        assert_eq!(ev.queue.len(), 2);
+        assert!(ev.ext.keys.is_empty());
+
+        ev.queue.clear();
+        ev.process_external_key(103, 1, false, None);
+        ev.set_ext_passthrough(Some(ExtNav::Buttons));
+        ev.process_external_key(103, 0, false, None);
+        assert!(ev.queue.is_empty());
+        assert_eq!(ev.ext.keys.iter().map(|r| r.value).collect::<Vec<_>>(), [1, 0]);
     }
 
     #[test]

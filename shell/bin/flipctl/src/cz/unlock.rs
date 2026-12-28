@@ -355,7 +355,7 @@ impl Panel<'_> {
             _ => "New password",
         };
         let mut entry = Entry::new(purpose);
-        self.input.set_ext_passthrough(false);
+        self.input.set_ext_passthrough(None);
         self.input.swallow_wake_and_clear();
         let mut last_key = Instant::now();
         // Lit only once the prompt is on the panel, so nothing from before shows.

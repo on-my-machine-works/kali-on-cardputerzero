@@ -91,7 +91,7 @@ impl Panel<'_> {
         let before = screen.get_screen();
         let modal = (screen.get_modal_lines(), screen.get_modal_left(), screen.get_modal_right());
         let mut entry = Entry::new(request.action, request.retry);
-        self.input.set_ext_passthrough(false);
+        self.input.set_ext_passthrough(None);
         self.input.swallow_wake_and_clear();
         self.backlight.touch(Instant::now());
         let full = Rect::new(0, 0, PANEL_W, PANEL_H);

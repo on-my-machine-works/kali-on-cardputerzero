@@ -1,6 +1,8 @@
 //! Physical 46-key TCA8418 keyboard bridges for `Screen::TextInput` and Wayland
 //! `Ctrl+K` Direct Keyboard mode (`KBD` badge + `TypedEvent` translation).
 
+#[cfg(feature = "wayland")]
+use flipper_ui::evdev::ExtNav;
 use flipper_ui::evdev::TypedEvent;
 use flipper_ui::FlipperKey;
 
@@ -27,6 +29,43 @@ pub fn paint_direct_kbd_badge(buf: &mut [flipper_ui::pixel::Gray8]) {
             buf[py as usize * w + px as usize] = fg;
         }
     });
+}
+
+/// Where an external keyboard's keys go with an app in front. `None` when the app reads
+/// the keyboards itself, or shows an on-screen keyboard that the shell types into.
+#[cfg(feature = "wayland")]
+pub fn ext_nav(
+    reads_itself: bool,
+    own_keyboard: bool,
+    typed: bool,
+    direct: bool,
+) -> Option<ExtNav> {
+    match (reads_itself || own_keyboard, typed, direct) {
+        (true, ..) => None,
+        (_, true, _) => Some(ExtNav::TypedWithEsc),
+        (_, _, true) => Some(ExtNav::Typed),
+        _ => Some(ExtNav::Buttons),
+    }
+}
+
+/// What a button does while the keypad types into the app in front. All others reach
+/// the app as typing.
+#[cfg(feature = "wayland")]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum WhileTyping {
+    /// Open the app switcher.
+    Switch,
+    /// `Ctrl+K` typing ends, and the app stays in front.
+    EndTyping,
+}
+
+#[cfg(feature = "wayland")]
+pub fn while_typing(key: FlipperKey, down: bool, typed_app: bool) -> Option<WhileTyping> {
+    match key {
+        FlipperKey::AppSwitch if down => Some(WhileTyping::Switch),
+        FlipperKey::Back if down && !typed_app => Some(WhileTyping::EndTyping),
+        _ => None,
+    }
 }
 
 /// Drain physical 46-key `EvdevSource` typing and `:8899` Web Remote raw key events
@@ -150,6 +189,33 @@ pub fn apply_typed_to_text_input(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(feature = "wayland")]
+    #[test]
+    fn external_arrows_go_where_the_app_in_front_wants_them() {
+        // The camera, which reads letters and Esc itself.
+        assert_eq!(ext_nav(false, false, true, true), Some(ExtNav::TypedWithEsc));
+        // Any other app, before and after Ctrl+K.
+        assert_eq!(ext_nav(false, false, false, false), Some(ExtNav::Buttons));
+        assert_eq!(ext_nav(false, false, false, true), Some(ExtNav::Typed));
+        for (reads_itself, own_keyboard) in [(true, false), (false, true)] {
+            assert_eq!(ext_nav(reads_itself, own_keyboard, false, true), None);
+        }
+    }
+
+    #[cfg(feature = "wayland")]
+    #[test]
+    fn esc_ends_typing_and_goes_no_further() {
+        use FlipperKey::{AppSwitch, Back, Down, Escape, Ok};
+        assert_eq!(while_typing(Back, true, false), Some(WhileTyping::EndTyping));
+        assert_eq!(while_typing(Back, true, true), None, "the camera gets it typed");
+        assert_eq!(while_typing(AppSwitch, true, true), Some(WhileTyping::Switch));
+        for (key, down) in
+            [(Back, false), (AppSwitch, false), (Down, true), (Ok, true), (Escape, true)]
+        {
+            assert_eq!(while_typing(key, down, false), None);
+        }
+    }
 
     #[test]
     fn typed_events_edit_and_submit_text_input_including_softkey_digits() {

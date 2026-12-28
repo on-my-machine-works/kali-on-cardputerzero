@@ -6365,7 +6365,7 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
     // Whether the app on the panel was taking external keyboards as they are on the
     // last turn: set before this turn's keys are read, so they are read that way.
     #[cfg(feature = "wayland")]
-    let mut ext_to_app = false;
+    let mut ext_to_app = None;
 
     let report = |frames: u64,
                   started: &Instant,
@@ -8907,8 +8907,9 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
             // An external keyboard is a keyboard: an app that is not reading the keypad
             // itself, and not showing its own on-screen keyboard, gets its keys as they
             // were typed, in the system layout.
-            ext_to_app = !front_raw_kbd && !front_vkb;
-            if ext_to_app {
+            ext_to_app =
+                cz::direct_kbd::ext_nav(front_raw_kbd, front_vkb, front_typed, front_direct_kbd);
+            if ext_to_app.is_some() {
                 if let Some(ev_src) = input.as_mut() {
                     let mut raws = Vec::new();
                     while let Some(raw) = ev_src.poll_ext_key() {
@@ -9001,16 +9002,12 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
                             continue;
                         }
                     }
+                    // The same press comes as Back, which ends the typing below.
+                    if tev == flipper_ui::evdev::TypedEvent::Esc && !front_typed {
+                        continue;
+                    }
                     if front_direct_kbd {
-                        if tev == flipper_ui::evdev::TypedEvent::Esc && !front_typed {
-                            front_direct_kbd = false;
-                            if let Some(app) = wl_apps.iter_mut().find(|a| a.name == front) {
-                                app.direct_kbd = false;
-                                app.session.stir();
-                            }
-                            wl_fresh = true;
-                            eprintln!("app            {front} direct keyboard OFF");
-                        } else if let Some(app) = wl_apps.iter_mut().find(|a| a.name == front) {
+                        if let Some(app) = wl_apps.iter_mut().find(|a| a.name == front) {
                             app.session.send_typed(tev);
                             app.session.stir();
                         }
@@ -9019,9 +9016,19 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
                 if !front_direct_kbd {
                     ev_src.discard_typed();
                 } else {
+                    use cz::direct_kbd::WhileTyping;
                     for event in pending_input.drain(..) {
-                        if event.down && event.key == FlipperKey::AppSwitch {
-                            leave = Some(Away::Deck);
+                        match cz::direct_kbd::while_typing(event.key, event.down, front_typed) {
+                            Some(WhileTyping::Switch) => leave = Some(Away::Deck),
+                            Some(WhileTyping::EndTyping) => {
+                                if let Some(app) = wl_apps.iter_mut().find(|a| a.name == front) {
+                                    app.direct_kbd = false;
+                                    app.session.stir();
+                                }
+                                wl_fresh = true;
+                                eprintln!("app            {front} direct keyboard OFF");
+                            }
+                            None => {}
                         }
                     }
                 }
