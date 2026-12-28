@@ -268,6 +268,38 @@ impl GpioLine {
         make_input_fd(self.fd())
     }
 
+    pub fn set_nonblocking(&self) -> io::Result<()> {
+        // SAFETY: `self.fd()` is a valid open file descriptor owned by `self.file`.
+        unsafe {
+            let flags = libc::fcntl(self.fd(), libc::F_GETFL);
+            if flags < 0 {
+                return Err(io::Error::last_os_error());
+            }
+            if libc::fcntl(self.fd(), libc::F_SETFL, flags | libc::O_NONBLOCK) < 0 {
+                return Err(io::Error::last_os_error());
+            }
+        }
+        Ok(())
+    }
+
+    pub fn poll_readable(&self, timeout_ms: i32) -> io::Result<bool> {
+        let mut fds = libc::pollfd {
+            fd: self.fd(),
+            events: libc::POLLIN,
+            revents: 0,
+        };
+        // SAFETY: one valid `pollfd`.
+        let rc = unsafe { libc::poll(&mut fds, 1, timeout_ms) };
+        if rc < 0 {
+            let err = io::Error::last_os_error();
+            if err.kind() == io::ErrorKind::Interrupted {
+                return Ok(false);
+            }
+            return Err(err);
+        }
+        Ok(rc > 0 && (fds.revents & libc::POLLIN) != 0)
+    }
+
     /// For a line with edge detection. Takes the edge, so that the next call waits for another one.
     pub fn wait_for_edge(&mut self, limit: Duration) -> bool {
         let start = Instant::now();
@@ -568,5 +600,48 @@ mod tests {
         let mut bus = MockI2c(BTreeMap::new());
         bus.write_reg(0x03, 0x55).unwrap();
         assert_eq!(bus.read_reg(0x03).unwrap(), 0x55);
+    }
+
+    #[test]
+    fn nonblocking_gpio_event_drain_uses_wouldblock_and_poll() {
+        use std::io::Write;
+        let mut fds = [-1i32; 2];
+        // SAFETY: `fds` is a valid two-element `c_int` array.
+        assert_eq!(unsafe { libc::pipe(fds.as_mut_ptr()) }, 0);
+        // SAFETY: `pipe` returned two new file descriptors.
+        let mut line = GpioLine {
+            file: unsafe { File::from_raw_fd(fds[0]) },
+        };
+        // SAFETY: `fds[1]` is the write end of the pipe.
+        let mut tx = unsafe { File::from_raw_fd(fds[1]) };
+
+        line.set_nonblocking().unwrap();
+        assert!(!line.poll_readable(0).unwrap());
+        let mut out = Vec::new();
+        assert_eq!(
+            line.read_events(&mut out).unwrap_err().kind(),
+            io::ErrorKind::WouldBlock
+        );
+
+        let ev = GpioV2LineEvent {
+            timestamp_ns: 123_456_789,
+            id: GPIO_EVENT_RISING,
+            offset: 15,
+            seqno: 1,
+            line_seqno: 1,
+            padding: [0; 6],
+        };
+        // SAFETY: `GpioV2LineEvent` is `#[repr(C)]` plain integers.
+        let raw = unsafe {
+            std::slice::from_raw_parts(
+                (&ev as *const GpioV2LineEvent).cast::<u8>(),
+                std::mem::size_of::<GpioV2LineEvent>(),
+            )
+        };
+        tx.write_all(raw).unwrap();
+        assert!(line.poll_readable(10).unwrap());
+        assert_eq!(line.read_events(&mut out).unwrap(), 1);
+        assert_eq!(out[0].timestamp_ns, 123_456_789);
+        assert_eq!(out[0].id, GPIO_EVENT_RISING);
     }
 }
