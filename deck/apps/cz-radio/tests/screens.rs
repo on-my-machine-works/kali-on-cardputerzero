@@ -93,6 +93,11 @@ fn renders_all_three_presets_and_missing_hardware_state() {
 
         shot::press(w, DeckKey::Enter);
         assert_eq!(app.inspect(|m| m.view).unwrap(), View::IsmDetail);
+        shot::press(w, DeckKey::Soft(1));
+        assert!(app.inspect(|m| m.render().qr().is_some()).unwrap());
+        save("ism_qr");
+        shot::press(w, DeckKey::Soft(0));
+        assert!(app.inspect(|m| m.qr.is_none()).unwrap());
         shot::press(w, DeckKey::Soft(2));
         let hub = Hub::open().read();
         assert_eq!(hub.recent_targets[0].kind, Kind::Serial);
@@ -182,6 +187,12 @@ fn renders_all_three_presets_and_missing_hardware_state() {
         shot::press(w, DeckKey::Soft(2));
         assert_eq!(app.inspect(|m| m.tcp_bind).unwrap(), TcpBind::Lan(0));
         save("tcp_lan_ready");
+        shot::press(w, DeckKey::Soft(3));
+        assert!(app
+            .inspect(|m| m.render().text().contains("rtltcp://10.0.20.15:1234"))
+            .unwrap());
+        save("tcp_qr");
+        shot::press(w, DeckKey::Soft(0));
 
         shot::press(w, DeckKey::Esc);
         assert!(shot::quit_requested());

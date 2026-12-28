@@ -263,6 +263,13 @@ impl Inner {
                     let mut out = Vec::new();
                     self.model.apply(Msg::Saved(res), &mut out);
                 }
+                Effect::SaveSingle { stem, body } => {
+                    let res = save::save_single_summary(&stem, self.model.now_unix, &body)
+                        .map(|(p, d)| (p.display().to_string(), d.mode))
+                        .map_err(|e| e.user_message());
+                    let mut out = Vec::new();
+                    self.model.apply(Msg::Saved(res), &mut out);
+                }
                 Effect::Quit => {
                     self.keep_active(false);
                     self.stop_job();

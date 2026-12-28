@@ -110,6 +110,18 @@ pub fn save_sweep_csv(
     Ok((path, dir))
 }
 
+pub fn save_single_summary(
+    stem: &str,
+    now_unix: u64,
+    body: &[u8],
+) -> Result<(PathBuf, LootDir), SaveError> {
+    let stamp = cz_kit::system::stamp(now_unix);
+    let filename = format!("{stem}_{stamp}.json");
+    let dir = loot::resolve(CAPTURES_SUBDIR).map_err(|e| SaveError::Io(e.to_string()))?;
+    let path = write_capture_at(Ok(dir.path.clone()), &filename, body, atomic_write_at)?;
+    Ok((path, dir))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -66,6 +66,17 @@ impl View {
 }
 
 #[derive(Clone, Debug, PartialEq)]
+pub struct QrOverlay {
+    pub heading: String,
+    pub kind: String,
+    pub file_name: String,
+    pub payload: Vec<u8>,
+    pub preview: String,
+    pub frame_idx: usize,
+    pub save_stem: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
 pub enum Effect {
     RefreshEnv,
     StartIsm { dev_idx: usize, freq: IsmFreq },
@@ -75,6 +86,7 @@ pub enum Effect {
     Publish(Target),
     SaveIsm { freq_slug: String, lines: VecDeque<String> },
     SaveSweep { band_slug: String, csv: String },
+    SaveSingle { stem: String, body: Vec<u8> },
     Quit,
 }
 
@@ -118,6 +130,7 @@ const ISM_COLS: &[Col] = &[
 pub struct Model {
     pub view: View,
     pub help: bool,
+    pub qr: Option<QrOverlay>,
     pub hw: HardwareStatus,
     pub endpoints: NetEndpoints,
     pub passive: bool,
@@ -167,6 +180,7 @@ impl Model {
         Self {
             view: View::Ism,
             help: false,
+            qr: None,
             hw,
             endpoints,
             passive,
@@ -219,8 +233,15 @@ impl Model {
         self.tcp_proc_clients.max(self.tcp_state.log_clients)
     }
 
+    pub fn tcp_has_active_ip(&self) -> bool {
+        match self.tcp_bind {
+            TcpBind::UsbGadget => self.endpoints.usb_gadget_up,
+            TcpBind::Lan(i) => i < self.endpoints.lan_ifaces.len() && !self.passive,
+        }
+    }
+
     pub fn show_sweep_canvas(&self) -> bool {
-        self.view == View::Sweep && self.sdr_ready() && !self.help
+        self.view == View::Sweep && self.sdr_ready() && !self.help && self.qr.is_none()
     }
 
     pub fn iface_label(&self) -> String {
@@ -447,6 +468,61 @@ impl Model {
         }
     }
 
+    fn open_ism_qr(&mut self) {
+        let Some(ev) = self.selected_ism_event().cloned() else {
+            self.toast = "Select an event first".into();
+            return;
+        };
+        let payload = if !ev.raw_json.is_empty() && ev.raw_json.len() <= cz_kit::qr::MAX_QR_BYTES {
+            ev.raw_json.clone().into_bytes()
+        } else {
+            serde_json::json!({
+                "freq": ev.freq_short,
+                "model": ev.model,
+                "id": ev.device_id,
+                "channel": ev.channel,
+                "data": ev.telemetry_short,
+                "rssi_db": ev.rssi_db,
+                "snr_db": ev.snr_db,
+                "hits": ev.hits,
+            })
+            .to_string()
+            .into_bytes()
+        };
+        let preview = format!("{} {} {}", ev.model, ev.id_cell(), ev.telemetry_short);
+        let slug = self.current_freq().slug;
+        self.qr = Some(QrOverlay {
+            heading: "ISM Event QR".into(),
+            kind: "rtl_433 JSON".into(),
+            file_name: format!("ism_ev_{slug}.json"),
+            payload,
+            preview,
+            frame_idx: 0,
+            save_stem: Some(format!("ism_ev_{slug}")),
+        });
+    }
+
+    fn open_tcp_qr(&mut self) {
+        if !self.tcp_has_active_ip() {
+            self.toast = if self.tcp_bind.is_lan() && self.passive {
+                "Passive locks LAN IQ".into()
+            } else {
+                "Bind IP inactive".into()
+            };
+            return;
+        }
+        let uri = self.tcp_bind.connect_uri(&self.endpoints);
+        self.qr = Some(QrOverlay {
+            heading: "IQ Server QR".into(),
+            kind: "rtl_tcp URI".into(),
+            file_name: "rtltcp.uri".into(),
+            payload: uri.clone().into_bytes(),
+            preview: uri,
+            frame_idx: 0,
+            save_stem: None,
+        });
+    }
+
     fn nav(&mut self) -> Option<&mut ListNav> {
         Some(match self.view {
             View::Ism if self.sdr_ready() => &mut self.ism_nav,
@@ -474,6 +550,36 @@ impl Model {
             }
             return true;
         }
+        if let Some(qr) = self.qr.clone() {
+            match key {
+                DeckKey::Soft(0) | DeckKey::Back | DeckKey::Esc => {
+                    self.qr = None;
+                }
+                DeckKey::Left => {
+                    if let Some(q) = &mut self.qr {
+                        q.frame_idx = q.frame_idx.wrapping_sub(1);
+                    }
+                }
+                DeckKey::Right => {
+                    if let Some(q) = &mut self.qr {
+                        q.frame_idx = q.frame_idx.wrapping_add(1);
+                    }
+                }
+                DeckKey::Soft(2) => self.push_hub_current(out),
+                DeckKey::Soft(4) | DeckKey::Enter => {
+                    if let Some(stem) = qr.save_stem {
+                        out.push(Effect::SaveSingle {
+                            stem,
+                            body: qr.payload,
+                        });
+                    } else {
+                        self.push_hub_current(out);
+                    }
+                }
+                _ => return false,
+            }
+            return true;
+        }
         match key {
             DeckKey::Soft(0) | DeckKey::Back | DeckKey::Esc => match self.view {
                 View::IsmDetail => {
@@ -488,7 +594,7 @@ impl Model {
                 }
             },
             DeckKey::Soft(1) => match self.view {
-                View::IsmDetail => self.cycle_freq(true, out),
+                View::IsmDetail => self.open_ism_qr(),
                 View::SweepDetail => self.cycle_band(true, out),
                 View::Ism | View::Sweep | View::Tcp => self.switch_preset(out),
             },
@@ -499,7 +605,7 @@ impl Model {
                 View::Tcp => self.toggle_tcp_bind(out),
             },
             DeckKey::Soft(3) => match self.view {
-                View::Tcp => self.push_hub_current(out),
+                View::Tcp => self.open_tcp_qr(),
                 View::Ism | View::IsmDetail | View::Sweep | View::SweepDetail => {
                     self.save_current(out);
                 }
@@ -642,6 +748,19 @@ impl Model {
             keys.resize_with(5, Softkey::none);
             return keys;
         }
+        if let Some(qr) = &self.qr {
+            return vec![
+                Softkey::close(true),
+                Softkey::none(),
+                Softkey::new("ToHub"),
+                Softkey::none(),
+                if qr.save_stem.is_some() {
+                    Softkey::new("Save")
+                } else {
+                    Softkey::new("ToHub")
+                },
+            ];
+        }
         let sdr_ok = self.sdr_ready();
         match self.view {
             View::Ism => {
@@ -662,10 +781,11 @@ impl Model {
             }
             View::IsmDetail => {
                 let running = self.running == Some(Preset::Ism);
+                let has_ev = self.selected_ism_event().is_some();
                 vec![
                     Softkey::close(true),
-                    Softkey::new("Freq"),
-                    Softkey::new("ToHub").enabled(self.selected_ism_event().is_some()),
+                    Softkey::new("QR").enabled(has_ev),
+                    Softkey::new("ToHub").enabled(has_ev),
                     Softkey::new("Save").enabled(!self.ism.raw_lines.is_empty()),
                     if running {
                         Softkey::new("Stop").active(true)
@@ -712,7 +832,7 @@ impl Model {
                     Softkey::close(false),
                     Softkey::new("Mode"),
                     bind_toggle_softkey(self.tcp_bind, &self.endpoints, running, self.passive),
-                    Softkey::new("ToHub"),
+                    Softkey::new("QR").enabled(self.tcp_has_active_ip()),
                     if !sdr_ok {
                         Softkey::new("Check")
                     } else {
@@ -869,6 +989,26 @@ impl Model {
     pub fn render(&self) -> Screen {
         if self.help {
             return self.render_help();
+        }
+        if let Some(qr) = &self.qr {
+            if let Ok((qv, _)) = cz_kit::qr::build_qr_view(
+                &qr.heading,
+                &qr.kind,
+                &qr.file_name,
+                &qr.payload,
+                qr.frame_idx,
+                &qr.preview,
+            ) {
+                return Screen {
+                    title: "QR Share".into(),
+                    chips: self.chips(),
+                    softkeys: self.softkeys(),
+                    busy: self.running.is_some(),
+                    progress: String::new(),
+                    toast: self.toast.clone(),
+                    body: Body::Qr(qv),
+                };
+            }
         }
         let sdr_ok = self.sdr_ready();
         let busy = self.running.is_some();
