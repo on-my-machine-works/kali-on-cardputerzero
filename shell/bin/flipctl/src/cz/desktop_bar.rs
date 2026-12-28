@@ -191,10 +191,12 @@ fn battery(supplies: &Path) -> Pill {
             continue;
         }
         let Some(percent) = get("capacity").and_then(|c| c.parse::<i64>().ok()) else { continue };
-        // A full battery on USB does not say Charging, but no current leaves it.
-        let charging = get("status").is_some_and(|s| s.eq_ignore_ascii_case("charging"));
+        // A full battery on USB does not say Charging, but no current leaves it. One that
+        // discharges can have no reading, or a 0 between two of them.
+        let status = get("status").unwrap_or_default().to_ascii_lowercase();
         let current = get("current_now").unwrap_or_else(|| "0".into());
-        let on_usb = charging || current.parse::<i64>().is_ok_and(|ua| ua >= 0);
+        let no_loss = current.parse::<i64>().is_ok_and(|ua| ua >= 0);
+        let on_usb = status == "charging" || (status != "discharging" && no_loss);
         let color = if on_usb {
             KALI_DARK.kali_green
         } else if percent <= 20 {
@@ -706,6 +708,24 @@ mod tests {
         for (golden, readings) in GOLDEN.lines().zip(&readings) {
             assert_eq!(line(readings), golden);
         }
+    }
+
+    #[test]
+    fn a_battery_that_discharges_is_never_shown_as_charging() {
+        let at = |more: &[(&str, &str)]| {
+            let mut files = vec![("bq/capacity", "55")];
+            files.extend(more);
+            supply(&files)
+        };
+        let plain = ("Bat 55%".to_string(), KALI_DARK.bar_fg);
+        let on_usb = ("Bat 55%\u{26a1}".to_string(), KALI_DARK.kali_green);
+        for current in ["0", "-120000"] {
+            let files = [("bq/status", "Discharging"), ("bq/current_now", current)];
+            assert_eq!(at(&files), plain, "{current}");
+        }
+        assert_eq!(at(&[("bq/status", "Discharging")]), plain, "no reading");
+        assert_eq!(at(&[("bq/status", "Charging"), ("bq/current_now", "-5")]), on_usb);
+        assert_eq!(at(&[("bq/status", "Full"), ("bq/current_now", "0")]), on_usb);
     }
 
     /// The sway bar around the blocks never changes its theme.
