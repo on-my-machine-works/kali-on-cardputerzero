@@ -168,22 +168,34 @@ impl IrArsenal {
             .unwrap_or_default();
     }
 
+    fn is_busy(&self) -> bool {
+        self.busy.lock().is_ok_and(|b| *b)
+    }
+
+    fn say(&self, note: impl Into<String>) {
+        if let Ok(mut m) = self.status_msg.lock() {
+            *m = note.into();
+        }
+    }
+
+    fn next_file(&mut self) {
+        if !self.files.is_empty() {
+            self.file_idx = (self.file_idx + 1) % self.files.len();
+            self.say("");
+            self.rescan();
+        }
+    }
+
     fn send_signal(&mut self, idx: usize) {
         if (self.passive)() {
-            if let Ok(mut m) = self.status_msg.lock() {
-                *m = "Passive: TX locked".into();
-            }
-            return;
+            return self.say("Passive: TX locked");
         }
-        if self.busy.lock().map(|b| *b).unwrap_or(false) {
+        if self.is_busy() {
             return;
         }
         let Some(sig) = self.signals.get(idx).cloned() else { return };
         let Some(tx_path) = self.tx_dev.clone() else {
-            if let Ok(mut m) = self.status_msg.lock() {
-                *m = "No IR TX node (/dev/lirc0)".into();
-            }
-            return;
+            return self.say("No IR TX node (/dev/lirc0)");
         };
         if let Ok(mut b) = self.busy.lock() {
             *b = true;
@@ -206,21 +218,16 @@ impl IrArsenal {
     }
 
     fn learn_raw(&mut self) {
-        if self.busy.lock().map(|b| *b).unwrap_or(false) {
+        if self.is_busy() {
             return;
         }
         let Some(rx_path) = self.rx_dev.clone() else {
-            if let Ok(mut m) = self.status_msg.lock() {
-                *m = "No IR RX node (/dev/lirc1)".into();
-            }
-            return;
+            return self.say("No IR RX node (/dev/lirc1)");
         };
         if let Ok(mut b) = self.busy.lock() {
             *b = true;
         }
-        if let Ok(mut m) = self.status_msg.lock() {
-            *m = "Point remote at IR RX (6s)..".into();
-        }
+        self.say("Point remote at IR RX (6s)..");
         let busy = Arc::clone(&self.busy);
         let msg = Arc::clone(&self.status_msg);
         let reload = Arc::clone(&self.reload);
@@ -301,8 +308,7 @@ impl App for IrArsenal {
     }
 
     fn buttons(&self) -> [&str; 5] {
-        let busy = self.busy.lock().map(|b| *b).unwrap_or(false);
-        if busy {
+        if self.is_busy() {
             ["Close", "Wait..", "", "", ""]
         } else {
             // Learning only receives.
@@ -337,19 +343,11 @@ impl App for IrArsenal {
                 true
             }
             Key::Power => {
-                if !self.files.is_empty() {
-                    self.file_idx = (self.file_idx + 1) % self.files.len();
-                    if let Ok(mut m) = self.status_msg.lock() {
-                        m.clear();
-                    }
-                    self.rescan();
-                }
+                self.next_file();
                 true
             }
             Key::Edit => {
-                if let Ok(mut m) = self.status_msg.lock() {
-                    m.clear();
-                }
+                self.say("");
                 self.rescan();
                 true
             }
@@ -366,12 +364,8 @@ impl App for IrArsenal {
             }
             Key::Ok => {
                 let sel = ui.selected();
-                if sel == 0 && !self.files.is_empty() {
-                    self.file_idx = (self.file_idx + 1) % self.files.len();
-                    if let Ok(mut m) = self.status_msg.lock() {
-                        m.clear();
-                    }
-                    self.rescan();
+                if sel == 0 {
+                    self.next_file();
                 } else if sel >= 1 && sel - 1 < self.signals.len() {
                     self.send_signal(sel - 1);
                 }
