@@ -519,6 +519,11 @@ def stage_binaries() -> None:
           and says["cz-flipper-gadget"] == says["cz-usb-gadget"],
           f"{', '.join(tools)} are links to cz-sys, an ARM64 program, and they work",
           f"cz-sys check failed: {links=}, {answers=}, {says=}")
+    before_shell = sh("systemctl show -p ExecStartPre --value czctl.service").stdout
+    level = sudo_sh("cz-sys backlight-off-level")
+    check(st, "python" not in before_shell and level.returncode == 0 and not level.stderr,
+          "The shell starts without Python, and cz-sys sets the backlight line",
+          f"Backlight line check failed: {before_shell=}, {level=}")
     if sudo_sh("command -v ssh").returncode == 0:
         check(st, True, "An SSH client is there for the ssh tunnel engine")
     else:  # An older image: an OTA update does not add openssh-client.

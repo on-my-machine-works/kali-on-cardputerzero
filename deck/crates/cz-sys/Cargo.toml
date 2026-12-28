@@ -20,6 +20,4 @@ cz-share = { path = "../cz-share" }
 cz-stealth = { path = "../cz-stealth" }
 cz-tunnel = { path = "../cz-tunnel" }
 cz-vault = { path = "../cz-vault" }
-
-[dev-dependencies]
 libc = { workspace = true }

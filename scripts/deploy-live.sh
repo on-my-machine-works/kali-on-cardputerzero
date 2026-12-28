@@ -1356,7 +1356,8 @@ fi
 /usr/bin/cz-ui-mode status
 free -m | awk 'NR==1 || NR==2 {print}'
 REMOTE
-cat "$REPO_ROOT/scripts/migrate-boot-stock-sudoers.sh" "$REPO_ROOT/scripts/migrate-ext4-noinit-itable.sh" - \
+cat "$REPO_ROOT/scripts/migrate-boot-stock-sudoers.sh" "$REPO_ROOT/scripts/migrate-ext4-noinit-itable.sh" \
+    "$REPO_ROOT/scripts/migrate-backlight-init.sh" - \
     >> "$TMP_BUNDLE/_deploy_remote.sh" <<< 'rm -f "$unfinished"'
 chmod 755 "$TMP_BUNDLE/_deploy_remote.sh"
 chmod -R go-w "$TMP_BUNDLE"

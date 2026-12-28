@@ -592,6 +592,7 @@ fn restore(ota: &Updater) -> Result {
         return Err(Stop(1, format!("Cannot unpack {}", archive.display())));
     }
     let restored = tree::restore(ota, &backup);
+    put_back_backlight_init(ota);
 
     let put_back = |name: &str, to: PathBuf| {
         let text = files::text(folder.join(name));
@@ -631,6 +632,25 @@ fn restore(ota: &Updater) -> Result {
     tree::sync(&folder);
     reload_system(ota);
     done
+}
+
+/// Our update replaced two files of the installer that start Python with one start of `cz-sys`.
+/// A release without `cz-sys` needs them again.
+fn put_back_backlight_init(ota: &Updater) {
+    let saved = ota.state("migrations/backlight-init");
+    if !saved.is_dir() || ota.at("usr/bin/cz-sys").exists() {
+        return;
+    }
+    for (name, folder) in [
+        (
+            "10-m5ioe1-backlight.conf",
+            "etc/systemd/system/czctl.service.d",
+        ),
+        ("m5ioe1-bl-init.py", "usr/lib/czctl"),
+    ] {
+        let _ = tree::place(&saved.join(name), &ota.at(folder).join(name));
+    }
+    let _ = fs::remove_dir_all(saved);
 }
 
 fn reload_system(ota: &Updater) {

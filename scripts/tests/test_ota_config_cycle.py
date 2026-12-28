@@ -17,6 +17,7 @@ else:
 REPO = Path(__file__).resolve().parents[2]
 ROOTFS = REPO / "overlays/rootfs"
 BUILD_OTA = REPO / "scripts/build-ota-bundle.sh"
+INSTALLER = REPO / "installer/libexec/kali-cz-engine.sh"
 SYSTEMD = "etc/systemd/system"
 
 # The updater of v0.13: every file of the bundle replaces the one on the device, and every
@@ -101,6 +102,7 @@ POSTINSTALL = (
         ln + "\n" for ln in BUILD_OTA.read_text(encoding="utf-8").splitlines() if re.match(r"link_unit \S+\.service ", ln)
     )
     + f'CZ_CAP_UART_ROOT="$CZ_OTA_ROOT" "{REPO}/scripts/cz-cap-uart" sync\n'
+    + (REPO / "scripts/migrate-backlight-init.sh").read_text(encoding="utf-8")
 )
 
 SETUP = f"#!/bin/bash\n{SETUP_HEAD}{POSTINSTALL}"
@@ -373,6 +375,50 @@ class DirtyConfigCycleTests(unittest.TestCase):
                 self.roll_back()
                 self.assertEqual(installed(), new)
         self.assertEqual(missing, set())
+
+    def test_a_card_from_the_installer_starts_no_python_with_the_shell(self):
+        conf, script = f"{SYSTEMD}/czctl.service.d/10-m5ioe1-backlight.conf", "usr/lib/czctl/m5ioe1-bl-init.py"
+        self.bash(functions(INSTALLER, "install_m5ioe1_backlight_fix") + 'install_m5ioe1_backlight_fix "$CZ_OTA_ROOT"\n')
+        before = self.device.snapshot()
+        self.assertIn(b"python3", before[conf])
+        native = b"[Service]\nExecStartPre=-+/usr/bin/cz-sys backlight-off-level\n"
+        for name, update in {"v0.13": self.update_from_v013, "new": lambda: self.update_from_new(self.new)}.items():
+            with self.subTest(updater=name):
+                update()
+                self.update_from_new({**self.new, "usr/bin/x": name.encode()})
+                after = self.device.snapshot()
+                self.assertEqual(after[conf], native)
+                self.assertNotIn(script, after)
+                # To the release before, which has cz-sys too.
+                self.roll_back()
+                self.assertEqual(self.device.snapshot()[conf], native)
+
+                self.write("etc/default/gpsd", GPSD)
+                (self.root / "usr/bin/cz-sys").unlink()
+                self.device.install(self.v013, self.v013_links)
+                self.write(conf, before[conf])
+                self.write(script, before[script])
+                update()
+                self.roll_back()
+                after = self.device.snapshot()
+                self.assertEqual((after[conf], after[script]), (before[conf], before[script]))
+                self.assertNotIn("usr/bin/cz-sys", after)
+                self.assertFalse((self.state / "migrations/backlight-init").exists())
+
+        mine = before[conf] + b"ExecStartPre=/usr/local/bin/mine\n"
+        self.write(conf, mine)
+        self.update_from_new(self.new)
+        self.assertEqual(self.device.snapshot()[conf], mine.replace(before[conf], native))
+        for start in (b"ExecStartPre=-+/usr/bin/python3 /home/kali/mine.py\n", None):
+            (self.root / conf).unlink()
+            if start:
+                self.write(conf, start)
+            self.device.install(self.new, self.new_links, full=True)
+            self.assertEqual(self.device.snapshot().get(conf), start)
+
+    def test_both_ways_to_install_have_the_backlight_hook(self):
+        for script in (BUILD_OTA, REPO / "scripts/deploy-live.sh"):
+            self.assertIn('"$REPO_ROOT/scripts/migrate-backlight-init.sh"', script.read_text(encoding="utf-8"), script)
 
     def test_rollback_keeps_what_was_edited_after_the_update(self):
         self.write(WIFI, SAVING_ON)

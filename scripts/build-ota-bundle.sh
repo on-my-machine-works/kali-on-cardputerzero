@@ -1161,6 +1161,7 @@ install -d -m 0755 -o kali -g kali /run/cz-nfc 2>/dev/null || mkdir -p -m 0755 /
 POSTEOF
 cat "$REPO_ROOT/scripts/migrate-boot-stock-sudoers.sh" >> "$PAYLOAD/usr/share/czctl/ota-tools/postinstall.sh"
 cat "$REPO_ROOT/scripts/migrate-ext4-noinit-itable.sh" >> "$PAYLOAD/usr/share/czctl/ota-tools/postinstall.sh"
+cat "$REPO_ROOT/scripts/migrate-backlight-init.sh" >> "$PAYLOAD/usr/share/czctl/ota-tools/postinstall.sh"
 echo 'rm -f "$FAILED_MARK"' >> "$PAYLOAD/usr/share/czctl/ota-tools/postinstall.sh"
 chmod 755 "$PAYLOAD/usr/share/czctl/ota-tools/postinstall.sh"
 

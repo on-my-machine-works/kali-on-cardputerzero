@@ -103,6 +103,7 @@ A new app needs a library with `run()`, a line in `dispatch()` in `apps/cz-deck/
 `cz-sys` is one program for the system commands. In `/usr/bin`, `cz-boot-config`, `cz-ota`, `cz-share`, `cz-stealth`, `cz-tunnel`, `cz-usb-gadget`, `cz-vault`, and the old name of `cz-usb-gadget` are links to it, and the name that starts it selects the command. One program is smaller than many, because the commands share the standard library and `cz-os`.
 
 * `cz-sys vault ...` and `cz-sys tunnel ...` do the same without the links. Another name or argument prints the usage, with exit status `2`.
+* `cz-sys backlight-off-level` has no link. It makes the LCD dark at brightness 0. On a card from the installer, a drop-in of `czctl.service` runs it before the shell starts.
 * `sudo` has rules for the links and none for `cz-sys`. A command that starts itself again must use the path of its link, because `std::env::current_exe()` returns `/usr/bin/cz-sys`.
 * `cz-os` has the code that several commands use: signals, programs and their output, settings files, safe file writes, firewall tables, and SHA-256. Do not put code for only one command in it.
 * The firewall rules are `nftables` tables: `inet cz_stealth`, `inet cz_share`, and those of `cz-tunnel`. Each command changes its own table in one step. `cz-share` also names its port in the set `shared` of `inet cz_stealth`, so that Stealth keeps that port open.

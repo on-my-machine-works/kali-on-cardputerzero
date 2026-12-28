@@ -22,7 +22,7 @@ pub const ADDED: &str = "NEWLY_ADDED.list";
 pub const OLD_RECORD: &str = "PREV_INSTALLED.files";
 
 /// Moves a file or a link. On another file system it goes next to its place first.
-fn place(from: &Path, to: &Path) -> io::Result<()> {
+pub fn place(from: &Path, to: &Path) -> io::Result<()> {
     if let Some(folder) = to.parent() {
         fs::create_dir_all(folder)?;
     }

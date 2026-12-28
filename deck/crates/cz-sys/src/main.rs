@@ -1,6 +1,8 @@
 //! One program for the system tools, which are links to it. It takes the tool from the name that
 //! starts it, or from the first argument of `cz-sys`. No other name starts a tool.
 
+mod backlight;
+
 use std::env::ArgsOs;
 use std::path::Path;
 use std::process::ExitCode;
@@ -9,13 +11,14 @@ use cz_os::out;
 
 const USAGE: &str = "\
 Usage: cz-sys TOOL ...    The same as cz-TOOL ...
-TOOL: boot-config, ota, share, stealth, tunnel, usb-gadget, vault";
+TOOL: backlight-off-level, boot-config, ota, share, stealth, tunnel, usb-gadget, vault";
 const WRONG_USAGE: u8 = 2;
 
 type Tool = fn(ArgsOs) -> ExitCode;
 
 fn tool(name: &str) -> Option<Tool> {
     Some(match name {
+        "backlight-off-level" => backlight::run,
         "boot-config" => |args| cz_boot_config::run(args),
         "ota" => |args| cz_ota::run(args),
         "share" => |args| cz_share::run(args),
