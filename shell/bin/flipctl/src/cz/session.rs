@@ -2598,11 +2598,7 @@ impl SessionScreen {
     }
 
     pub fn write_report(&mut self) {
-        let target = self
-            .selected_existing()
-            .map(|e| e.name.clone())
-            .or_else(|| self.status.active_session.clone());
-        let Some(slug) = target else {
+        let Some(slug) = self.selected_existing().map(|e| e.name.clone()) else {
             self.notice = Some("Select or start a session first".into());
             self.dirty.set(true);
             return;
@@ -2622,9 +2618,7 @@ impl SessionScreen {
 
     pub fn buttons(&self) -> [&'static str; 5] {
         let slot1 = if self.is_active() { "Ferry" } else { "Name" };
-        let has_report_target =
-            self.selected_existing().is_some() || self.status.active_session.is_some();
-        let slot3 = if has_report_target { "Report" } else { "" };
+        let slot3 = if self.selected_existing().is_some() { "Report" } else { "" };
         let slot4 = if self.is_active() { "Stop" } else { "Start" };
         ["Back", slot1, "", slot3, slot4]
     }
@@ -2670,15 +2664,8 @@ impl SessionScreen {
             ));
             out.push(row("Report", if entry.has_report { "REPORT.md ready" } else { "Not built" }));
         } else {
-            out.push(row("Commands", &self.status.command_count.to_string()));
-            out.push(row(
-                "Artifacts",
-                &format!("{} ({} B)", self.status.artifact_count, self.status.artifact_bytes),
-            ));
-            out.push(row(
-                "Report",
-                if self.status.has_report { "REPORT.md ready" } else { "Not built" },
-            ));
+            // It has none of these before it starts.
+            out.extend(["Commands", "Artifacts", "Report"].map(|label| dim(label, "-")));
         }
 
         if let Some(msg) = &self.notice {
@@ -2725,7 +2712,13 @@ mod tests {
         let dir = temp_dir("screen");
         let mut screen = SessionScreen::open_in(dir.join("captures"), dir.join("hub.json"), false);
         let selected = |s: &SessionScreen| s.selected_existing().map(|e| e.name.clone());
+        let values = |s: &SessionScreen| {
+            let rows = s.rows();
+            ["Commands", "Artifacts", "Report"]
+                .map(|label| rows.iter().find(|r| r.label == label).unwrap().value.to_string())
+        };
         assert_eq!(selected(&screen), None);
+        assert_eq!(values(&screen), ["-", "-", "-"]);
 
         screen.start_with_name(Some("older"));
         assert_eq!(selected(&screen).as_deref(), Some("older"));
@@ -2737,15 +2730,19 @@ mod tests {
         fs::create_dir_all(&notes).unwrap();
         fs::write(notes.join("a.md"), "four").unwrap();
         screen.refresh();
+        assert_eq!(values(&screen)[1], "1 (4 B)");
 
         while screen.step_target(false) {}
         assert_eq!(selected(&screen), None);
+        assert_eq!(values(&screen), ["-", "-", "-"], "not those of the active session");
+        assert_eq!(screen.buttons()[3], "");
 
         while selected(&screen).as_deref() != Some("older") {
             assert!(screen.step_target(true));
         }
         screen.write_report();
         assert_eq!(selected(&screen).as_deref(), Some("older"), "{:?}", screen.notice);
+        assert_eq!(values(&screen)[2], "REPORT.md ready");
         // QR Ferry can be open for long: what came since is there after it.
         fs::write(notes.join("b.md"), "four").unwrap();
         screen.refresh();
