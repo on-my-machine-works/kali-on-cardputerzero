@@ -23,6 +23,9 @@ pub const MAX_LOG_LINES: usize = 200;
 pub const RSSI_MIN_DBM: i16 = -115;
 pub const RSSI_MAX_DBM: i16 = -30;
 
+/// The rows of the Advanced view above its log.
+const ADV_ROWS: usize = 6;
+
 const PKT_COLS: &[Col] = &[("Captured Frame", 6, 246, false)];
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
@@ -101,6 +104,8 @@ pub struct Model {
     pub selected_packet: Option<FifoPacket>,
     pub ook_bursts: Vec<OokBurst>,
     pub selected_ook: Option<OokBurst>,
+    /// Lists every burst, also those that look like receiver noise.
+    pub ook_raw_all: bool,
     pub ook_noise_count: u32,
     pub qr_from_ook: bool,
     pub qr_frame_idx: usize,
@@ -127,7 +132,7 @@ impl Model {
     ) -> Self {
         let band = BandPreset::default();
         let mut adv_nav = ListNav::detail();
-        adv_nav.set_len(6);
+        adv_nav.set_len(ADV_ROWS);
         let mut tx_nav = ListNav::detail();
         tx_nav.set_len(4);
         let mut help_nav = ListNav::detail();
@@ -156,6 +161,7 @@ impl Model {
             selected_packet: None,
             ook_bursts: Vec::new(),
             selected_ook: None,
+            ook_raw_all: false,
             ook_noise_count: 0,
             qr_from_ook: false,
             qr_frame_idx: 0,
@@ -290,7 +296,7 @@ impl Model {
         if !coherent {
             self.ook_noise_count = self.ook_noise_count.saturating_add(1);
         }
-        coherent
+        coherent || self.ook_raw_all
     }
 
     pub fn record_ook_burst(&mut self, burst: OokBurst) {
@@ -344,6 +350,14 @@ impl Model {
         (caption, bars)
     }
 
+    fn ook_gate_label(&self) -> &'static str {
+        if self.ook_raw_all {
+            "Raw All"
+        } else {
+            "Filtered"
+        }
+    }
+
     fn toggle_ook_mode(&mut self) -> Vec<Effect> {
         if self.preset.is_ook() {
             self.preset = self.last_fsk_preset;
@@ -378,7 +392,7 @@ impl Model {
     }
 
     fn open_advanced(&mut self) {
-        let len = 5 + self.logs.len().min(4);
+        let len = ADV_ROWS + self.logs.len().min(4);
         self.adv_nav.set_len(len);
         self.adv_nav.select(0);
         self.stack.push(View::Advanced);
@@ -605,6 +619,11 @@ impl Model {
                     }
                     self.toast = self.preset.label().into();
                     vec![Effect::PresetChanged(self.preset)]
+                }
+                DeckKey::Soft(1) => {
+                    self.ook_raw_all = !self.ook_raw_all;
+                    self.toast = format!("OOK Gate: {}", self.ook_gate_label());
+                    Vec::new()
                 }
                 DeckKey::Soft(2) => {
                     if self.passive {
@@ -1016,6 +1035,15 @@ impl Model {
                         format!("{} dBm (Up/Down on graph)", self.squelch_dbm),
                     ),
                     Kv::new(
+                        "OOK Gate",
+                        format!("{} ({} noise)", self.ook_gate_label(), self.ook_noise_count),
+                    )
+                    .tone(if self.ook_raw_all {
+                        Tone::Warn
+                    } else {
+                        Tone::Ok
+                    }),
+                    Kv::new(
                         "RF Path",
                         format!(
                             "SW0={} SW1={} (0x{:02X})",
@@ -1066,7 +1094,7 @@ impl Model {
                     chips,
                     softkeys: vec![
                         close,
-                        Softkey::none(),
+                        Softkey::new("OOK Gate").active(self.ook_raw_all),
                         Softkey::probe("TX Gate", self.passive),
                         Softkey::new("Clear"),
                         Softkey::new("Preset"),
@@ -1249,6 +1277,31 @@ mod tests {
         assert_eq!(m.view(), View::BandActivity);
         assert_eq!(eff, vec![Effect::StartWorker]);
         assert_eq!(m.on_key(DeckKey::Soft(0)), vec![Effect::Quit]);
+    }
+
+
+    #[test]
+    fn noise_bursts_are_listed_only_on_request() {
+        let ready = PreflightCheck::ok(ExpectedHardware::Cc1101Subghz);
+        let mut m = Model::new(false, ready, false, None);
+        let noise = OokBurst::from_pulses(
+            m.band,
+            m.band.center_hz(),
+            -70,
+            [(61, 900), (2_300, 75), (140, 410), (55, 3_100)]
+                .map(|(mark_us, gap_us)| crate::PulsePair { mark_us, gap_us })
+                .repeat(2),
+            String::new(),
+        );
+        let remote = crate::ook::demo_ook_bursts(m.band).remove(0);
+        assert!(m.admits_ook(&remote));
+        assert!(!m.admits_ook(&noise));
+
+        m.on_key(DeckKey::Soft(3));
+        assert!(m.render().text().contains("Filtered (1 noise)"));
+        m.on_key(DeckKey::Soft(1));
+        assert_eq!(m.toast, "OOK Gate: Raw All");
+        assert!(m.admits_ook(&noise));
     }
 
     #[test]

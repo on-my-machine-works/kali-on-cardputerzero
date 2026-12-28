@@ -284,7 +284,14 @@ pub fn fifo_once(band: BandPreset, preset: FifoPreset, mock: bool, timeout_ms: u
     }
 }
 
-pub fn ook_once(band: BandPreset, squelch_dbm: i16, mock: bool, timeout_ms: u64) -> OokReport {
+/// `raw` also reports the bursts that look like receiver noise.
+pub fn ook_once(
+    band: BandPreset,
+    squelch_dbm: i16,
+    raw: bool,
+    mock: bool,
+    timeout_ms: u64,
+) -> OokReport {
     if mock {
         let mut bursts = ook::demo_ook_bursts(band);
         for b in &mut bursts {
@@ -325,7 +332,7 @@ pub fn ook_once(band: BandPreset, squelch_dbm: i16, mock: bool, timeout_ms: u64)
         match radio.poll_ook_bursts(band, squelch_dbm, &mut seg, &mut ev_buf) {
             Ok(batch) => {
                 for mut b in batch {
-                    if !b.is_coherent() {
+                    if !raw && !b.is_coherent() {
                         noise += 1;
                         continue;
                     }
@@ -377,7 +384,7 @@ fn parse_band(args: &[String]) -> BandPreset {
 pub fn cli(args: &[String]) -> Option<i32> {
     if args.iter().any(|a| a == "-h" || a == "--help") {
         eprintln!(
-            "Usage:\n  cz-deck --subghz [--mock]\n  cz-deck --subghz --probe [--json] [--mock]\n  cz-deck --subghz --sweep-once [--band 315|433|868|915] [--json] [--mock]\n  cz-deck --subghz --fifo-once  [--band 315|433|868|915] [--json] [--mock]\n  cz-deck --subghz --ook-once   [--band 315|433|868|915] [--json] [--mock]"
+            "Usage:\n  cz-deck --subghz [--mock]\n  cz-deck --subghz --probe [--json] [--mock]\n  cz-deck --subghz --sweep-once [--band 315|433|868|915] [--json] [--mock]\n  cz-deck --subghz --fifo-once  [--band 315|433|868|915] [--json] [--mock]\n  cz-deck --subghz --ook-once   [--band 315|433|868|915] [--raw] [--json] [--mock]"
         );
         return Some(0);
     }
@@ -424,7 +431,8 @@ pub fn cli(args: &[String]) -> Option<i32> {
         });
     }
     if args.iter().any(|a| a == "--ook-once") {
-        let rep = ook_once(band, bands::DEFAULT_SQUELCH_DBM, mock, 1500);
+        let raw = args.iter().any(|a| a == "--raw");
+        let rep = ook_once(band, bands::DEFAULT_SQUELCH_DBM, raw, mock, 1500);
         if as_json {
             println!("{}", serde_json::to_string_pretty(&rep).unwrap());
         } else {
