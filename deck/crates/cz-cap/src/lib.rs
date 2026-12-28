@@ -7,6 +7,7 @@ pub mod io;
 pub mod lcd;
 pub mod loot;
 pub mod mfc;
+pub mod nfc_deep;
 pub mod pi4ioe;
 pub mod picc;
 pub mod pins;

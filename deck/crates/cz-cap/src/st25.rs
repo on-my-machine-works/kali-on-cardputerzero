@@ -429,11 +429,31 @@ fn parse_ndef_message(msg: &[u8], out: &mut Vec<NdefRecord>) {
                 });
             }
             0x02 => {
-                out.push(NdefRecord {
-                    kind: "MIME".into(),
-                    summary: format!("{} ({}B)", String::from_utf8_lossy(rec_type), payload.len()),
-                    qr_payload: None,
-                });
+                if rec_type.eq_ignore_ascii_case(b"application/vnd.wfa.wsc") {
+                    if let Some(wsc) = crate::nfc_deep::decode_wsc_wifi(payload) {
+                        out.push(wsc);
+                    } else {
+                        out.push(NdefRecord {
+                            kind: "MIME".into(),
+                            summary: format!(
+                                "{} ({}B)",
+                                String::from_utf8_lossy(rec_type),
+                                payload.len()
+                            ),
+                            qr_payload: None,
+                        });
+                    }
+                } else {
+                    out.push(NdefRecord {
+                        kind: "MIME".into(),
+                        summary: format!(
+                            "{} ({}B)",
+                            String::from_utf8_lossy(rec_type),
+                            payload.len()
+                        ),
+                        qr_payload: None,
+                    });
+                }
             }
             0x04 => {
                 out.push(NdefRecord {
