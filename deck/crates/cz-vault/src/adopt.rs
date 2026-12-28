@@ -5,7 +5,7 @@ use std::collections::BTreeSet;
 use std::ffi::{CStr, CString, OsStr};
 use std::os::fd::{AsRawFd, OwnedFd, RawFd};
 use std::os::unix::ffi::OsStrExt;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use cz_os::signals;
@@ -97,6 +97,7 @@ type Into<'a> = &'a mut dyn FnMut() -> Result<RawFd>;
 
 struct Adoption {
     vault_dev: u64,
+    home: PathBuf,
     in_use: BTreeSet<u64>,
     uid: u32,
     until: Instant,
@@ -106,9 +107,10 @@ struct Adoption {
 }
 
 impl Adoption {
-    fn new(vault: RawFd, loot: RawFd, time: Duration) -> Result<Self> {
+    fn new(env: &Env, vault: RawFd, loot: RawFd, time: Duration) -> Result<Self> {
         Ok(Self {
             vault_dev: sys::fstat(vault)?.dev,
+            home: env.home(),
             in_use: mounts::files_in_use(loot),
             uid: 0,
             until: Instant::now() + time,
@@ -125,7 +127,8 @@ impl Adoption {
         unsafe { libc::signal(libc::SIGIO, libc::SIG_IGN) };
         let _owner = sys::ActAs::user(owner())?;
         self.uid = sys::effective_ids().0;
-        self.tree(loot, &mut || Ok(vault), 0)
+        let vault_dev = self.vault_dev;
+        self.tree(loot, &mut || Ok(vault), vault_dev, 0)
     }
 
     fn leave(&mut self, why: &'static str) {
@@ -136,23 +139,36 @@ impl Adoption {
     }
 
     /// `into` makes the folder in the vault. The first file asks for it, so that an empty
-    /// folder is not copied.
-    fn tree(&mut self, src: RawFd, into: Into, depth: usize) -> Result<()> {
+    /// folder is not copied. Staged `ir/` files adopt into `~/ir/` instead of `~/captures/`.
+    fn tree(&mut self, src: RawFd, into: Into, dst_dev: u64, depth: usize) -> Result<()> {
         let dev = sys::fstat(src)?.dev;
         for name in sys::list(src)? {
             let done = (|| {
                 let st = sys::stat_at(src, &name)?;
                 if st.is_dir() && st.dev == dev && depth < MAX_DEPTH {
                     let here = sys::folder_at(src, &name)?;
-                    let vault_dev = self.vault_dev;
+                    let ir_home = (depth == 0 && name.as_c_str() == c"ir").then(|| self.home.clone());
+                    let next_dev = match &ir_home {
+                        Some(h) => sys::lstat(h)?.dev,
+                        None => dst_dev,
+                    };
                     let mut made: Option<OwnedFd> = None;
                     let mut make = || {
                         if made.is_none() {
-                            made = Some(subfolder(vault_dev, &name, into()?)?);
+                            let fd = match &ir_home {
+                                Some(h) => {
+                                    let base = sys::folder(h)?;
+                                    let fd = subfolder(next_dev, &name, base.as_raw_fd())?;
+                                    sys::fchmod(fd.as_raw_fd(), 0o700)?;
+                                    fd
+                                }
+                                None => subfolder(next_dev, &name, into()?)?,
+                            };
+                            made = Some(fd);
                         }
                         Ok(made.as_ref().map_or(-1, |fd| fd.as_raw_fd()))
                     };
-                    self.tree(here.as_raw_fd(), &mut make, depth + 1)?;
+                    self.tree(here.as_raw_fd(), &mut make, next_dev, depth + 1)?;
                     return Ok(None);
                 }
                 self.file(&name, &st, src, into).map(Some)
@@ -309,7 +325,7 @@ fn adopt_within(env: &Env, time: Duration) -> Result<Vec<String>> {
     if sys::list(loot.as_raw_fd())?.is_empty() {
         return Ok(Vec::new());
     }
-    let mut adoption = Adoption::new(vault.as_raw_fd(), loot.as_raw_fd(), time)?;
+    let mut adoption = Adoption::new(env, vault.as_raw_fd(), loot.as_raw_fd(), time)?;
     let done = adoption.run(loot.as_raw_fd(), vault.as_raw_fd());
     if adoption.moved > 0 {
         remember_adopted(env, adoption.moved);
@@ -522,7 +538,7 @@ mod tests {
         let busy = rig.ram("w/late.pcapng", b"frame");
         let vault = sys::folder(&rig.captures).unwrap();
         let loot = sys::folder(&rig.ram).unwrap();
-        let mut adoption = Adoption::new(vault.as_raw_fd(), loot.as_raw_fd(), TIME).unwrap();
+        let mut adoption = Adoption::new(&rig.env, vault.as_raw_fd(), loot.as_raw_fd(), TIME).unwrap();
         assert!(adoption.in_use.is_empty());
         let _writer = fs::File::options().append(true).open(&busy).unwrap();
         adoption.run(loot.as_raw_fd(), vault.as_raw_fd()).unwrap();
@@ -707,5 +723,41 @@ mod tests {
                 "{name}"
             );
         }
+    }
+
+    #[test]
+    fn adopts_radio_bt_and_ir_without_clobbering_or_following_links() {
+        let rig = Rig::new("adopt-ir-rf");
+        let home_ir = rig.temp.dir("home/ir");
+        fs::set_permissions(&home_ir, fs::Permissions::from_mode(0o755)).unwrap();
+        let existing = home_ir.join("learned.ir");
+        fs::write(&existing, b"existing-ir").unwrap();
+
+        rig.ram("ir/learned.ir", b"staged-ir");
+        rig.ram("cz-radio/ism_433.jsonl", b"{\"ok\":1}\n");
+        rig.ram("cz-bt/bt_devices_1.txt", b"MAC\n");
+        assert_eq!(rig.adopt(), ["Moved 3 RAM captures into ~/captures."]);
+
+        assert_eq!(fs::read(&existing).unwrap(), b"existing-ir");
+        let adopted_ir = home_ir.join("learned-1.ir");
+        assert_eq!(fs::read(&adopted_ir).unwrap(), b"staged-ir");
+        assert_eq!(fs::metadata(&home_ir).unwrap().mode() & 0o777, 0o700);
+        assert_eq!(fs::metadata(&adopted_ir).unwrap().mode() & 0o777, 0o600);
+        assert_eq!(
+            fs::metadata(rig.captures.join("cz-radio/ism_433.jsonl")).unwrap().mode() & 0o777,
+            0o600
+        );
+        assert_eq!(
+            fs::metadata(rig.captures.join("cz-bt/bt_devices_1.txt")).unwrap().mode() & 0o777,
+            0o600
+        );
+
+        let outside = rig.temp.dir("outside-ir");
+        fs::remove_dir_all(&home_ir).unwrap();
+        symlink(&outside, &home_ir).unwrap();
+        let kept = rig.ram("ir/learned.ir", b"blocked");
+        assert_eq!(rig.adopt(), ["Left 1 file in RAM: could not be copied."]);
+        assert!(kept.exists());
+        assert_eq!(fs::read_dir(&outside).unwrap().count(), 0);
     }
 }
