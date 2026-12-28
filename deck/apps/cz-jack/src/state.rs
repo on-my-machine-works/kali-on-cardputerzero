@@ -135,6 +135,19 @@ pub struct Item {
     pub target: Option<Target>,
 }
 
+impl Item {
+    /// What a row keeps while its name, its count or its place changes.
+    fn id(&self) -> (&'static str, &str) {
+        let value = match self.kind {
+            "VLAN" => self.value.split(' ').next().unwrap_or_default(),
+            // There is only one of each.
+            "STP" | "MGMT" => "",
+            _ => self.value.as_str(),
+        };
+        (self.kind, value)
+    }
+}
+
 #[derive(Serialize)]
 struct Report<'a> {
     app: &'static str,
@@ -894,7 +907,21 @@ impl Model {
         }
     }
 
+    /// The selected row of VLANs & Subnets once it is off the top: which one it is, and how
+    /// many rows like it are above it.
+    fn vlan_row(&self) -> Option<(&'static str, String, usize)> {
+        let nav = &self.navs[1];
+        if nav.sel == 0 {
+            return None;
+        }
+        let items = self.items();
+        let (kind, value) = nav.selected(&items)?.id();
+        let nth = items[..nav.sel].iter().filter(|i| i.id() == (kind, value)).count();
+        Some((kind, value.to_string(), nth))
+    }
+
     pub fn apply(&mut self, m: Msg) -> Vec<Effect> {
+        let row = self.vlan_row();
         let mut out = Vec::new();
         match m {
             Msg::Frames { gen, frames } if gen == self.gen => {
@@ -1022,6 +1049,13 @@ impl Model {
             _ => {}
         }
         self.sync_navs();
+        if let Some((kind, value, nth)) = row {
+            let items = self.items();
+            let mut same = items.iter().enumerate().filter(|(_, i)| i.id() == (kind, value.as_str()));
+            if let Some((at, _)) = same.nth(nth) {
+                self.navs[1].moved(at, items.len());
+            }
+        }
         out
     }
 
@@ -1356,6 +1390,38 @@ mod tests {
         m.apply(Msg::CaptureExited { gen: 1, error: None });
         seconds(&mut m, 36, true);
         assert_eq!(m.dot1x().1, Tone::Ok);
+    }
+
+    #[test]
+    fn the_cursor_stays_on_its_network_while_others_arrive() {
+        let mut m = silent();
+        m.view = View::Vlans;
+        let arp = |ip: &str| Frame { t: 1.0, arp: Some((ip.into(), "00:50:56:aa:30:07".into())), ..Default::default() };
+        m.apply(Msg::Frames { gen: 1, frames: vec![arp("10.0.1.5"), arp("10.0.9.5")] });
+        press(&mut m, DeckKey::Down);
+        let at = |m: &Model| m.navs[1].selected(&m.items()).unwrap().value.clone();
+        assert_eq!(at(&m), "10.0.9.0/24");
+        // LLDP, STP, tags and DHCP all go above the ARP networks.
+        let frames = read_fixture("jack/tshark_ek_passive.jsonl").unwrap().lines().filter_map(parse_frame).collect();
+        m.apply(Msg::Frames { gen: 1, frames });
+        m.apply(Msg::Frames { gen: 1, frames: vec![arp("10.0.9.6"), arp("10.0.0.7")] });
+        assert!(m.navs[1].sel > 5, "{}", m.navs[1].sel);
+        assert_eq!(at(&m), "10.0.9.0/24");
+        assert!(m.render().text().contains("ARP 2 hosts"));
+
+        // A VLAN keeps the cursor when its name arrives.
+        let mut m = silent();
+        m.view = View::Vlans;
+        let tag = |vlan| Frame { t: 1.0, vlan: Some(vlan), ..Default::default() };
+        m.apply(Msg::Frames { gen: 1, frames: vec![tag(7), tag(20)] });
+        press(&mut m, DeckKey::Down);
+        assert_eq!(at(&m), "20");
+        let lldp = Neighbor { proto: "LLDP", native_vlan: Some(20), vlan_name: "DATA".into(), ..Default::default() };
+        m.apply(Msg::Frames { gen: 1, frames: vec![Frame { t: 2.0, lldp: Some(lldp), ..Default::default() }, tag(3)] });
+        assert_eq!(at(&m), "20 DATA");
+        press(&mut m, DeckKey::Home);
+        m.apply(Msg::Frames { gen: 1, frames: vec![tag(1)] });
+        assert_eq!(m.navs[1].sel, 0);
     }
 
     #[test]
