@@ -96,7 +96,21 @@ fn loramon_progressive_screens_and_locked_tmpfs() {
     save(&app, "2c_qr");
     shot::press(w, DeckKey::Soft(0));
     shot::press(w, DeckKey::Soft(4));
-    assert_eq!(fs::read_dir(tmpfs.join("cz-loramon")).unwrap().count(), 1);
+    let saved: Vec<_> = fs::read_dir(tmpfs.join("cz-loramon"))
+        .unwrap()
+        .filter_map(Result::ok)
+        .collect();
+    assert_eq!(saved.len(), 2, "expected .pcap and .jsonl pair");
+    assert!(saved
+        .iter()
+        .any(|e| e.path().extension().and_then(|s| s.to_str()) == Some("pcap")));
+    assert!(saved
+        .iter()
+        .any(|e| e.path().extension().and_then(|s| s.to_str()) == Some("jsonl")));
+    for entry in &saved {
+        use std::os::unix::fs::PermissionsExt;
+        assert_eq!(entry.metadata().unwrap().permissions().mode() & 0o777, 0o600);
+    }
     assert!(!captures.join("cz-loramon").exists());
 
     // Advanced tuning & raw hex drawer via [7] Adv

@@ -1,4 +1,5 @@
 pub mod decoder;
+pub mod pcap;
 #[cfg(feature = "gui")]
 pub mod state;
 pub mod sx1262;
@@ -380,22 +381,25 @@ mod gui {
         }
     }
 
-    fn save_loot(model: &Model) -> Result<(PathBuf, loot::LootDir), String> {
+    fn save_loot(model: &Model) -> Result<(PathBuf, PathBuf, loot::LootDir), String> {
         let dir = loot::resolve(APP).map_err(|e| e.to_string())?;
         let stamp = utc_hms().replace(':', "");
-        let filename = format!("loramon_{stamp}.json");
-        #[derive(Serialize)]
-        struct Dump<'a> {
-            cfg: RadioConfig,
-            frames: &'a [LoraPacket],
-        }
-        let bytes = serde_json::to_vec_pretty(&Dump {
-            cfg: model.cfg,
-            frames: &model.frames,
-        })
+        let epoch_s = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_secs() as u32)
+            .unwrap_or(1_735_390_000);
+        let pcap_bytes = pcap::build_loratap_pcap(&model.frames, epoch_s);
+        let jsonl_text = pcap::build_loramon_jsonl(&model.frames);
+        let pcap_path =
+            atomic_write_private(&dir.path, &format!("loramon_{stamp}.pcap"), &pcap_bytes)
+                .map_err(|e| e.to_string())?;
+        let jsonl_path = atomic_write_private(
+            &dir.path,
+            &format!("loramon_{stamp}.jsonl"),
+            jsonl_text.as_bytes(),
+        )
         .map_err(|e| e.to_string())?;
-        let path = atomic_write_private(&dir.path, &filename, &bytes).map_err(|e| e.to_string())?;
-        Ok((path, dir))
+        Ok((pcap_path, jsonl_path, dir))
     }
 
     struct Inner {
@@ -673,7 +677,7 @@ mod gui {
                         }
                     }
                     Effect::SaveLoot => match save_loot(&self.model) {
-                        Ok((path, dir)) => {
+                        Ok((pcap_path, jsonl_path, dir)) => {
                             self.model.toast = dir.mode.saved().into();
                             if dir.mode == StorageMode::TmpfsFallback {
                                 self.model.push_log(
@@ -681,7 +685,11 @@ mod gui {
                                 );
                             }
                             self.model.loot = Some(dir);
-                            self.model.push_log(format!("saved {}", path.display()));
+                            self.model.push_log(format!(
+                                "saved {} + {}",
+                                pcap_path.display(),
+                                jsonl_path.display()
+                            ));
                         }
                         Err(e) => {
                             self.model.toast = "Save failed".into();
