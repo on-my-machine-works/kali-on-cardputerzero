@@ -257,6 +257,11 @@ impl Model {
     /// Choose a target and fetch the current view. Another target than before has no results
     /// yet; the same one keeps those of the other views.
     pub fn set_target(&mut self, t: Target, out: &mut Vec<Effect>) {
+        if self.target.as_ref().is_some_and(|now| now.key() == t.key()) {
+            self.stack = vec![Level::Results];
+            self.fetch_view(true, out);
+            return;
+        }
         if self.mtr_running {
             out.push(Effect::StopMtr);
         }
@@ -1133,6 +1138,38 @@ mod tests {
         assert!(press(&mut m, DeckKey::Soft(1)).is_empty());
         assert_eq!((m.resolver, m.toast.as_str()), (before, "Passive: probes locked"));
         assert!(m.softkeys()[1].locked);
+    }
+
+    #[test]
+    fn a_query_for_the_same_target_keeps_the_other_views() {
+        let mut m = traced();
+        press(&mut m, DeckKey::Left);
+        let mut out = Vec::new();
+        m.set_target(m.target.clone().unwrap(), &mut out);
+        assert!(matches!(&out[..], [Effect::Dig { .. }]), "{out:?}");
+        assert!(m.mtr_running && !m.mtr.hops().is_empty(), "the trace goes on");
+
+        let mut m = traced();
+        press(&mut m, DeckKey::Soft(4));
+        assert_eq!(m.level(), Level::Picker);
+        let out = press(&mut m, DeckKey::Enter);
+        assert!(matches!(&out[..], [Effect::StopMtr, Effect::Mtr { target, .. }] if target == "kali.org"), "{out:?}");
+        assert_eq!((m.level(), m.view), (Level::Results, View::Mtr));
+        assert!(m.render().table().unwrap().rows.is_empty(), "this view starts again");
+        assert!(press(&mut m, DeckKey::Left).is_empty(), "the DNS answers are still there");
+        assert_eq!(m.render().table().unwrap().total, 16);
+
+        // A failed refresh does not show the old answers as new ones.
+        let mut out = Vec::new();
+        m.set_target(m.target.clone().unwrap(), &mut out);
+        let [Effect::Dig { gen, .. }] = &out[..] else { panic!("{out:?}") };
+        assert_eq!(m.render().table().unwrap().total, 16);
+        m.apply(Msg::DnsFailed { gen: *gen, error: "dig: timed out".into() });
+        assert!(m.render().text().contains("timed out"), "{}", m.render().text());
+
+        let mut out = Vec::new();
+        m.set_target(Target::new(Kind::Fqdn, "example.com", "x", ""), &mut out);
+        assert!(!m.mtr_started && m.dns.is_none(), "another target has nothing yet");
     }
 
     #[test]
