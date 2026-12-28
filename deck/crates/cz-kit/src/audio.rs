@@ -2,12 +2,12 @@
 //! (`Speaker Switch`, GPIO24), which stays off except while a sound plays on the speaker.
 
 use std::fs::{self, File, OpenOptions};
-use std::io::{self, Write};
+use std::io::{self, Read, Write};
 use std::os::fd::AsRawFd;
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::Path;
 use std::process::{Child, Command, Stdio};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU16, Ordering};
 use std::time::Duration;
 
 use cz_hub::posture::Posture;
@@ -293,6 +293,86 @@ impl<J: JackControl> Drop for AudioRouteGuard<J> {
         }
         let _ = self.jack.set_speaker(false);
     }
+}
+
+#[inline]
+pub fn scale_s16le_sample(sample: i16, vol_pct: u16) -> i16 {
+    let pct = i32::from(vol_pct.min(MAX_VOL_PCT));
+    if pct >= 100 {
+        return sample;
+    }
+    if pct == 0 {
+        return 0;
+    }
+    let prod = i32::from(sample) * pct;
+    let rounded = if prod >= 0 {
+        (prod + 50) / 100
+    } else {
+        (prod - 50) / 100
+    };
+    rounded.clamp(i32::from(i16::MIN), i32::from(i16::MAX)) as i16
+}
+
+pub fn scale_s16le_in_place(pcm_even: &mut [u8], vol_pct: u16) {
+    let pct = vol_pct.min(MAX_VOL_PCT);
+    if pct >= 100 {
+        return;
+    }
+    if pct == 0 {
+        pcm_even.fill(0);
+        return;
+    }
+    for chunk in pcm_even.chunks_exact_mut(2) {
+        let s = i16::from_le_bytes([chunk[0], chunk[1]]);
+        let out = scale_s16le_sample(s, pct).to_le_bytes();
+        chunk[0] = out[0];
+        chunk[1] = out[1];
+    }
+}
+
+/// A read of a pipe can end in the middle of a sample. Its first byte goes to the next round.
+pub fn relay_s16le_scaled(
+    mut src: impl Read,
+    mut dst: impl Write,
+    vol_pct: &AtomicU16,
+    stop: &AtomicBool,
+) -> io::Result<u64> {
+    let mut buf = [0u8; 4096];
+    let mut carry: Option<u8> = None;
+    let mut total_bytes = 0u64;
+
+    while !stop.load(Ordering::Acquire) {
+        let offset = if let Some(b0) = carry.take() {
+            buf[0] = b0;
+            1
+        } else {
+            0
+        };
+        let n = match src.read(&mut buf[offset..]) {
+            Ok(0) => break,
+            Ok(n) => n,
+            Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+            Err(e) => return Err(e),
+        };
+        let filled = offset + n;
+        let even_len = filled & !1;
+        if filled > even_len {
+            carry = Some(buf[even_len]);
+        }
+        if even_len == 0 {
+            continue;
+        }
+        let pct = vol_pct.load(Ordering::Relaxed);
+        scale_s16le_in_place(&mut buf[..even_len], pct);
+        if let Err(e) = dst.write_all(&buf[..even_len]) {
+            if e.kind() == io::ErrorKind::BrokenPipe {
+                break;
+            }
+            return Err(e);
+        }
+        total_bytes = total_bytes.saturating_add(even_len as u64);
+    }
+    Ok(total_bytes)
 }
 
 pub trait Route {
@@ -788,4 +868,54 @@ mod tests {
         assert_eq!(inner_after_hp.speaker, Some(false));
     }
 
+    #[test]
+    fn s16le_scaling_and_odd_chunk_relay_clamp_cleanly_without_overflow() {
+        assert_eq!(scale_s16le_sample(20_000, 0), 0);
+        assert_eq!(scale_s16le_sample(20_000, 10), 2_000);
+        assert_eq!(scale_s16le_sample(20_000, 50), 10_000);
+        assert_eq!(scale_s16le_sample(20_000, 100), 20_000);
+        assert_eq!(scale_s16le_sample(i16::MIN, 0), 0);
+        assert_eq!(scale_s16le_sample(i16::MIN, 50), -16_384);
+        assert_eq!(scale_s16le_sample(i16::MIN, 100), i16::MIN);
+        assert_eq!(scale_s16le_sample(i16::MIN, u16::MAX), i16::MIN);
+        assert_eq!(scale_s16le_sample(i16::MAX, 50), 16_384);
+        assert_eq!(scale_s16le_sample(i16::MAX, 100), i16::MAX);
+
+        struct OddChunks<'a> {
+            slices: &'a [&'a [u8]],
+            idx: usize,
+        }
+        impl Read for OddChunks<'_> {
+            fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+                if self.idx >= self.slices.len() {
+                    return Ok(0);
+                }
+                let src = self.slices[self.idx];
+                self.idx += 1;
+                buf[..src.len()].copy_from_slice(src);
+                Ok(src.len())
+            }
+        }
+
+        let samples: [i16; 4] = [10_000, -20_000, i16::MAX, i16::MIN];
+        let mut raw = Vec::new();
+        for s in samples {
+            raw.extend_from_slice(&s.to_le_bytes());
+        }
+        let chunks: [&[u8]; 3] = [&raw[0..3], &raw[3..6], &raw[6..8]];
+        let reader = OddChunks {
+            slices: &chunks,
+            idx: 0,
+        };
+        let mut out = Vec::new();
+        let vol = AtomicU16::new(50);
+        let stop = AtomicBool::new(false);
+        let written = relay_s16le_scaled(reader, &mut out, &vol, &stop).unwrap();
+        assert_eq!(written, 8);
+        let got: Vec<i16> = out
+            .chunks_exact(2)
+            .map(|c| i16::from_le_bytes([c[0], c[1]]))
+            .collect();
+        assert_eq!(got, vec![5_000, -10_000, 16_384, -16_384]);
+    }
 }
