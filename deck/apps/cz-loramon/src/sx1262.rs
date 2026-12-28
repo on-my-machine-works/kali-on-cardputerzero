@@ -18,6 +18,88 @@ pub const SF_PRESETS: &[u8] = &[7, 8, 9, 10, 11, 12];
 pub const BW_PRESETS_KHZ: &[f32] = &[62.5, 125.0, 250.0, 500.0];
 pub const SYNC_PRESETS: &[(u8, &str)] = &[(0x12, "Priv/MC"), (0x34, "LoRaWAN"), (0x2B, "Mesh")];
 
+pub const US915_FSB2_HOP_HZ: [u32; 8] = [
+    903_900_000,
+    904_100_000,
+    904_300_000,
+    904_500_000,
+    904_700_000,
+    904_900_000,
+    905_100_000,
+    905_300_000,
+];
+
+pub const EU868_MULTI_HOP_HZ: [u32; 8] = [
+    868_100_000,
+    868_300_000,
+    868_500_000,
+    867_100_000,
+    867_300_000,
+    867_500_000,
+    867_700_000,
+    867_900_000,
+];
+
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum HopPlan {
+    #[default]
+    Off,
+    Us915Fsb2,
+    Eu868Multi,
+}
+
+impl HopPlan {
+    pub fn next(self) -> Self {
+        match self {
+            Self::Off => Self::Us915Fsb2,
+            Self::Us915Fsb2 => Self::Eu868Multi,
+            Self::Eu868Multi => Self::Off,
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Off => "Off (Fixed)",
+            Self::Us915Fsb2 => "US915 FSB2 (8ch)",
+            Self::Eu868Multi => "EU868 Multi (8ch)",
+        }
+    }
+
+    pub fn spark_label(self) -> Option<&'static str> {
+        match self {
+            Self::Off => None,
+            Self::Us915Fsb2 => Some("HOP 903.9-905.3M"),
+            Self::Eu868Multi => Some("HOP 867.1-868.5M"),
+        }
+    }
+
+    pub fn channels_hz(self) -> Option<&'static [u32; 8]> {
+        match self {
+            Self::Off => None,
+            Self::Us915Fsb2 => Some(&US915_FSB2_HOP_HZ),
+            Self::Eu868Multi => Some(&EU868_MULTI_HOP_HZ),
+        }
+    }
+
+    pub fn base_config(self) -> Option<RadioConfig> {
+        match self {
+            Self::Off => None,
+            Self::Us915Fsb2 => Some(RadioConfig {
+                freq_mhz: 903.9,
+                sf: 7,
+                bw_khz: 125.0,
+                sync_word: 0x34,
+            }),
+            Self::Eu868Multi => Some(RadioConfig {
+                freq_mhz: 868.1,
+                sf: 7,
+                bw_khz: 125.0,
+                sync_word: 0x34,
+            }),
+        }
+    }
+}
+
 const CMD_SET_SLEEP: u8 = 0x84;
 const CMD_SET_STANDBY: u8 = 0x80;
 const CMD_SET_TX: u8 = 0x83;
@@ -323,6 +405,20 @@ impl Sx1262Radio {
         self.cmd(&mut [CMD_SET_RX, 0xFF, 0xFF, 0xFF])?;
         thread::sleep(Duration::from_millis(5));
         Ok(())
+    }
+
+    pub fn hop_to_freq_hz(&self, freq_hz: u32) -> Result<RadioConfig, String> {
+        self.cmd(&mut [CMD_SET_STANDBY, 0x00])?;
+        let rf = ((((freq_hz as u64) << 25) / 32_000_000) as u32).to_be_bytes();
+        self.cmd(&mut [CMD_SET_RF_FREQ, rf[0], rf[1], rf[2], rf[3]])?;
+        self.cmd(&mut [CMD_CLEAR_IRQ_STATUS, 0xFF, 0xFF])?;
+        self.cmd(&mut [CMD_SET_RX, 0xFF, 0xFF, 0xFF])?;
+        Ok(RadioConfig {
+            freq_mhz: freq_hz as f32 / 1_000_000.0,
+            sf: 7,
+            bw_khz: 125.0,
+            sync_word: 0x34,
+        })
     }
 
     pub fn status_byte(&self) -> Result<u8, String> {

@@ -20,8 +20,8 @@ use std::time::{Duration, Instant};
 use cz_cap::exit_code_for_msg;
 #[cfg(feature = "gui")]
 use cz_cap::{
-    atomic_write_private, check_preflight, check_preflight_until, loot, passive_preflight,
-    ExpectedHardware, StorageMode, TxInterlock, Worker, EXIT_WAIT,
+    atomic_write_private, check_preflight, check_preflight_until, loot, passive_enabled,
+    passive_preflight, ExpectedHardware, StorageMode, TxInterlock, Worker, EXIT_WAIT,
 };
 #[cfg(feature = "gui")]
 use cz_hub::Hub;
@@ -35,7 +35,7 @@ pub use decoder::{decode_payload, encode_hex, LoraPacket};
 #[cfg(feature = "gui")]
 use state::{Effect, Model, View, TITLE};
 use sx1262::utc_hms;
-pub use sx1262::{HardwareStatus, RadioConfig, Sx1262Radio};
+pub use sx1262::{HardwareStatus, HopPlan, RadioConfig, Sx1262Radio};
 
 pub const APP: &str = "cz-loramon";
 
@@ -499,7 +499,15 @@ mod gui {
 
         fn seed_demo_frames(&mut self) {
             if self.model.frames.is_empty() {
-                for p in mock_frames(self.model.cfg) {
+                let mut pkts = mock_frames(self.model.cfg);
+                if let Some(chans) = self.model.hop.channels_hz() {
+                    for (idx, p) in pkts.iter_mut().enumerate() {
+                        let hz = chans[idx % chans.len()];
+                        p.freq_hz = hz;
+                        p.freq_mhz = hz as f32 / 1_000_000.0;
+                    }
+                }
+                for p in pkts {
                     self.model.record_frame(p);
                 }
             }
@@ -535,6 +543,7 @@ mod gui {
 
             let no = self.rx_no;
             let cfg = self.model.cfg;
+            let hop = self.model.hop;
             WORKER.start(move |stop| {
                 // The full check powers and probes the Cap, so it runs only to explain a failure.
                 let hw = ExpectedHardware::Lora1262;
@@ -558,7 +567,48 @@ mod gui {
                     i.model.set_preflight(cz_cap::PreflightCheck::ok(hw));
                 });
                 let mut ticks = 0u32;
+                let mut hop_idx = 0usize;
                 while !stop.load(Ordering::Relaxed) {
+                    if let Some(blocked) = passive_preflight(hw).filter(|_| passive_enabled()) {
+                        drop(radio);
+                        return post(no, move |i| {
+                            i.model.running = false;
+                            i.model.passive = true;
+                            i.model.toast = "Stopped by Passive".into();
+                            i.model.set_preflight(blocked);
+                        });
+                    }
+                    if let Some(chans) = hop.channels_hz() {
+                        let hz = chans[hop_idx % chans.len()];
+                        hop_idx = hop_idx.wrapping_add(1);
+                        let active_cfg = match radio.hop_to_freq_hz(hz) {
+                            Ok(c) => c,
+                            Err(e) => {
+                                drop(radio);
+                                let check = check_preflight_until(hw, false, Some(stop));
+                                return post(no, move |i| {
+                                    i.model.running = false;
+                                    i.model.toast = "Hop retune failed".into();
+                                    i.model.push_log(e);
+                                    i.model.set_preflight(check);
+                                });
+                            }
+                        };
+                        for step in 0..4u8 {
+                            if stop.load(Ordering::Relaxed) || passive_enabled() {
+                                break;
+                            }
+                            if let Some(pkt) = radio.poll_rx(active_cfg) {
+                                post(no, move |i| i.model.record_frame(pkt));
+                            } else if step == 3 && hop_idx.is_multiple_of(4) {
+                                if let Ok(rssi) = radio.rssi_inst_dbm() {
+                                    post(no, move |i| i.model.push_spark(rssi, -1.0));
+                                }
+                            }
+                            thread::sleep(Duration::from_millis(30));
+                        }
+                        continue;
+                    }
                     if let Some(pkt) = radio.poll_rx(cfg) {
                         post(no, move |i| i.model.record_frame(pkt));
                     } else if ticks.is_multiple_of(8) {

@@ -10,7 +10,9 @@ use cz_kit::nav::{ListNav, ViewStack};
 use cz_kit::screen::{Body, Detail, Screen};
 
 use crate::decoder::{FrameKind, LoraPacket};
-use crate::sx1262::{RadioConfig, BW_PRESETS_KHZ, FREQ_PRESETS_MHZ, SF_PRESETS, SYNC_PRESETS};
+use crate::sx1262::{
+    HopPlan, RadioConfig, BW_PRESETS_KHZ, FREQ_PRESETS_MHZ, SF_PRESETS, SYNC_PRESETS,
+};
 
 pub const APP: &str = "cz-loramon";
 pub const TITLE: &str = "LoRa Inspector";
@@ -35,6 +37,8 @@ pub enum Preset {
     MeshCoreUs,
     MeshCoreEu,
     Lorawan,
+    LorawanUsHop,
+    LorawanEuHop,
     PingTest,
 }
 
@@ -44,6 +48,8 @@ impl Preset {
         Self::MeshCoreUs,
         Self::MeshCoreEu,
         Self::Lorawan,
+        Self::LorawanUsHop,
+        Self::LorawanEuHop,
         Self::PingTest,
     ];
 
@@ -58,7 +64,17 @@ impl Preset {
             Self::MeshCoreUs => "MeshCore US",
             Self::MeshCoreEu => "MeshCore EU Narrow",
             Self::Lorawan => "LoRaWAN Public",
+            Self::LorawanUsHop => "LoRaWAN US915 Hop",
+            Self::LorawanEuHop => "LoRaWAN EU868 Hop",
             Self::PingTest => "Link Ping Test",
+        }
+    }
+
+    pub fn hop_plan(self) -> HopPlan {
+        match self {
+            Self::LorawanUsHop => HopPlan::Us915Fsb2,
+            Self::LorawanEuHop => HopPlan::Eu868Multi,
+            _ => HopPlan::Off,
         }
     }
 
@@ -82,8 +98,14 @@ impl Preset {
                 bw_khz: 62.5,
                 sync_word: 0x12,
             },
-            Self::Lorawan => RadioConfig {
+            Self::Lorawan | Self::LorawanUsHop => RadioConfig {
                 freq_mhz: 903.9,
+                sf: 7,
+                bw_khz: 125.0,
+                sync_word: 0x34,
+            },
+            Self::LorawanEuHop => RadioConfig {
+                freq_mhz: 868.1,
                 sf: 7,
                 bw_khz: 125.0,
                 sync_word: 0x34,
@@ -173,6 +195,7 @@ pub struct Model {
     pub running: bool,
     pub passive: bool,
     pub cfg: RadioConfig,
+    pub hop: HopPlan,
     pub frames: Vec<LoraPacket>,
     pub selected_frame: usize,
     pub qr_frame_idx: usize,
@@ -216,6 +239,7 @@ impl Model {
             running: false,
             passive,
             cfg: Preset::Meshtastic.config(),
+            hop: HopPlan::Off,
             frames: Vec::new(),
             selected_frame: 0,
             qr_frame_idx: 0,
@@ -263,7 +287,19 @@ impl Model {
     }
 
     pub fn tx_armed(&self) -> bool {
-        !self.passive && self.interlock.is_armed_for("868/915 MHz")
+        self.hop == HopPlan::Off
+            && !self.passive
+            && self.interlock.is_armed_for("868/915 MHz")
+    }
+
+    pub fn set_hop_plan(&mut self, plan: HopPlan) {
+        self.hop = plan;
+        if plan != HopPlan::Off {
+            self.interlock.disarm();
+            if let Some(base) = plan.base_config() {
+                self.cfg = base;
+            }
+        }
     }
 
     pub fn set_preflight(&mut self, check: PreflightCheck) {
@@ -331,7 +367,7 @@ impl Model {
             .get(self.selected_frame)
             .map(|p| p.decoded.fields.len() + 2)
             .unwrap_or(0);
-        self.adv_nav.set_len(6 + extra + self.logs.len().min(6));
+        self.adv_nav.set_len(7 + extra + self.logs.len().min(6));
         self.adv_nav.select(0);
         self.stack.push(View::Advanced);
     }
@@ -339,6 +375,7 @@ impl Model {
     fn cycle_preset(&mut self, delta: i32) -> Vec<Effect> {
         self.preset = self.preset.next(delta);
         self.cfg = self.preset.config();
+        self.set_hop_plan(self.preset.hop_plan());
         vec![Effect::Reconfigure(self.cfg)]
     }
 
@@ -353,6 +390,7 @@ impl Model {
     fn adjust_cfg(&mut self, delta: i32) -> Vec<Effect> {
         match self.adv_nav.sel {
             0 => {
+                self.hop = HopPlan::Off;
                 let idx = FREQ_PRESETS_MHZ
                     .iter()
                     .position(|f| (*f - self.cfg.freq_mhz).abs() < 0.05)
@@ -362,6 +400,16 @@ impl Model {
                 vec![Effect::Reconfigure(self.cfg)]
             }
             1 => {
+                let next = if delta >= 0 {
+                    self.hop.next()
+                } else {
+                    self.hop.next().next()
+                };
+                self.set_hop_plan(next);
+                self.toast = format!("Hop: {}", self.hop.label());
+                vec![Effect::Reconfigure(self.cfg)]
+            }
+            2 => {
                 let idx = SF_PRESETS
                     .iter()
                     .position(|&s| s == self.cfg.sf)
@@ -370,7 +418,7 @@ impl Model {
                 self.cfg.sf = SF_PRESETS[next];
                 vec![Effect::Reconfigure(self.cfg)]
             }
-            2 => {
+            3 => {
                 let idx = BW_PRESETS_KHZ
                     .iter()
                     .position(|b| (*b - self.cfg.bw_khz).abs() < 1.0)
@@ -379,7 +427,7 @@ impl Model {
                 self.cfg.bw_khz = BW_PRESETS_KHZ[next];
                 vec![Effect::Reconfigure(self.cfg)]
             }
-            3 => {
+            4 => {
                 let idx = SYNC_PRESETS
                     .iter()
                     .position(|(w, _)| *w == self.cfg.sync_word)
@@ -506,6 +554,10 @@ impl Model {
                         self.toast = "Locked by Passive".into();
                         return Vec::new();
                     }
+                    if self.hop != HopPlan::Off {
+                        self.toast = "Turn Hopper off for TX".into();
+                        return Vec::new();
+                    }
                     if self.tx_armed() {
                         self.interlock.disarm();
                         self.push_log("TX disarmed -> Safe RX");
@@ -520,12 +572,21 @@ impl Model {
                     if self.passive {
                         self.toast = "Locked by Passive".into();
                         Vec::new()
+                    } else if self.hop != HopPlan::Off {
+                        self.toast = "Turn Hopper off for TX".into();
+                        Vec::new()
                     } else if self.tx_armed() {
                         vec![Effect::SendPing(self.cfg)]
                     } else {
                         self.toast = "Confirm antenna first".into();
                         Vec::new()
                     }
+                }
+                DeckKey::Soft(3) => {
+                    let next = self.hop.next();
+                    self.set_hop_plan(next);
+                    self.toast = format!("Hop: {}", self.hop.label());
+                    vec![Effect::Reconfigure(self.cfg)]
                 }
                 DeckKey::Soft(4) => vec![Effect::SaveLoot],
                 k if self.adv_nav.key(k) => Vec::new(),
@@ -610,7 +671,11 @@ impl Model {
                 signal_word(self.last_rssi),
                 self.last_rssi
             ),
-            spark_right: format!("{:.3} MHz", self.cfg.freq_mhz),
+            spark_right: self
+                .hop
+                .spark_label()
+                .map(str::to_string)
+                .unwrap_or_else(|| format!("{:.3} MHz", self.cfg.freq_mhz)),
         }
     }
 
@@ -618,6 +683,9 @@ impl Model {
         let mut chips = Vec::new();
         if self.demo {
             chips.push(Chip::new("DEMO", Tone::Warn));
+        }
+        if self.hop != HopPlan::Off {
+            chips.push(Chip::new("HOP:8CH", Tone::Accent));
         }
         if self.tx_armed() {
             chips.push(Chip::new("TX:ARM", Tone::Warn));
@@ -759,6 +827,13 @@ impl Model {
                 let mut items = vec![
                     Kv::new("Freq", format!("{:.3} MHz  < >", self.cfg.freq_mhz))
                         .tone(Tone::Accent),
+                    Kv::new("Hopper", format!("{}  < >", self.hop.label())).tone(
+                        if self.hop != HopPlan::Off {
+                            Tone::Ok
+                        } else {
+                            Tone::Dim
+                        },
+                    ),
                     Kv::new("Spread", format!("SF{}  < >", self.cfg.sf)),
                     Kv::new("BW", format!("{}  < >", self.cfg.bw_label())),
                     Kv::new(
@@ -802,6 +877,8 @@ impl Model {
                 nav.set_len(items.len());
                 let arm_sk = if self.passive {
                     Softkey::probe("Arm TX", true)
+                } else if self.hop != HopPlan::Off {
+                    Softkey::disabled("Arm TX")
                 } else if armed {
                     Softkey::new("Disarm").active(true)
                 } else {
@@ -814,6 +891,7 @@ impl Model {
                 } else {
                     Softkey::disabled("Ping")
                 };
+                let hop_sk = Softkey::new("Hop").active(self.hop != HopPlan::Off);
                 Screen {
                     title: "Advanced".into(),
                     chips,
@@ -821,7 +899,7 @@ impl Model {
                         close,
                         arm_sk,
                         ping_sk,
-                        Softkey::none(),
+                        hop_sk,
                         Softkey::new("Save"),
                     ],
                     toast: self.toast.clone(),
@@ -914,5 +992,33 @@ mod tests {
         sm.on_key(DeckKey::Soft(1));
         assert!(!sm.tx_armed());
         assert!(sm.render().softkeys[1].locked);
+    }
+
+    #[test]
+    fn enabling_8_channel_hopper_automatically_disarms_tx_interlock() {
+        let mut m = Model::new(
+            true,
+            false,
+            PreflightCheck::ok(cz_cap::ExpectedHardware::Lora1262),
+            None,
+        );
+        m.on_key(DeckKey::Soft(3)); // Advanced
+        m.on_key(DeckKey::Soft(1)); // Arm TX
+        assert!(m.tx_armed());
+
+        let eff = m.on_key(DeckKey::Soft(3)); // [7] Hop -> Us915Fsb2
+        assert_eq!(m.hop, HopPlan::Us915Fsb2);
+        assert!(!m.tx_armed());
+        assert!(!eff.is_empty());
+        m.on_key(DeckKey::Soft(1));
+        assert!(!m.tx_armed());
+        assert!(m.toast.contains("Hopper"));
+
+        m.on_key(DeckKey::Soft(3));
+        assert_eq!(m.hop, HopPlan::Eu868Multi);
+        m.on_key(DeckKey::Soft(3));
+        assert_eq!(m.hop, HopPlan::Off);
+        m.on_key(DeckKey::Soft(1));
+        assert!(m.tx_armed());
     }
 }
