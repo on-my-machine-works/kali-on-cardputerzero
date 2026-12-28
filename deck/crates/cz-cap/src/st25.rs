@@ -184,6 +184,28 @@ pub struct NfcTag {
     pub source_file: Option<String>,
 }
 
+impl Default for NfcTag {
+    fn default() -> Self {
+        Self {
+            protocol: NfcProtocol::NfcA,
+            card_type: String::new(),
+            uid: Vec::new(),
+            atqa: None,
+            sak: None,
+            pupi: None,
+            app_data: None,
+            prot_info: None,
+            idm: None,
+            pmm: None,
+            dsfid: None,
+            pages: Vec::new(),
+            pages_total: 0,
+            ndef: Vec::new(),
+            source_file: None,
+        }
+    }
+}
+
 impl NfcTag {
     pub fn uid_hex(&self) -> String {
         format_hex_spaced(&self.uid)
@@ -1550,18 +1572,10 @@ impl St25 {
             protocol: NfcProtocol::NfcB,
             card_type: "ISO14443-B".into(),
             uid: pupi.to_vec(),
-            atqa: None,
-            sak: None,
             pupi: Some(pupi),
             app_data: Some(app_data),
             prot_info: Some(prot_info),
-            idm: None,
-            pmm: None,
-            dsfid: None,
-            pages: Vec::new(),
-            pages_total: 0,
-            ndef: Vec::new(),
-            source_file: None,
+            ..Default::default()
         })
     }
 
@@ -1583,18 +1597,9 @@ impl St25 {
             protocol: NfcProtocol::NfcF,
             card_type: "FeliCa".into(),
             uid: idm.to_vec(),
-            atqa: None,
-            sak: None,
-            pupi: None,
-            app_data: None,
-            prot_info: None,
             idm: Some(idm),
             pmm: Some(pmm),
-            dsfid: None,
-            pages: Vec::new(),
-            pages_total: 0,
-            ndef: Vec::new(),
-            source_file: None,
+            ..Default::default()
         })
     }
 
@@ -1625,18 +1630,8 @@ impl St25 {
             protocol: NfcProtocol::NfcV,
             card_type: "ISO15693".into(),
             uid,
-            atqa: None,
-            sak: None,
-            pupi: None,
-            app_data: None,
-            prot_info: None,
-            idm: None,
-            pmm: None,
             dsfid: Some(dsfid),
-            pages: Vec::new(),
-            pages_total: 0,
-            ndef: Vec::new(),
-            source_file: None,
+            ..Default::default()
         })
     }
 
