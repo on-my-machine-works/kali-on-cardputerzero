@@ -378,12 +378,13 @@ impl App {
         });
         ui.global::<DeckChrome>()
             .on_deck_key(|text, ctrl, _shift, input_focused| {
+                let search_view = with(|i| i.model.search_view()).unwrap_or(false);
                 let Some(key) = keys::map(
                     &text,
                     ctrl,
                     KeyCtx {
                         input_focused,
-                        search_view: false,
+                        search_view,
                     },
                 ) else {
                     return false;

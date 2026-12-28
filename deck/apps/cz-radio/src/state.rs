@@ -173,6 +173,8 @@ pub struct Model {
     pub sweep: SweepAccumulator,
     pub sweep_detail_nav: ListNav,
     pub handoff_nav: ListNav,
+    /// Where the way back from the handoff goes.
+    handoff_from: View,
 
     pub audio_cfg: AudioConfig,
     pub audio_nav: ListNav,
@@ -238,6 +240,7 @@ impl Model {
             sweep: SweepAccumulator::new(default_band),
             sweep_detail_nav,
             handoff_nav,
+            handoff_from: View::Sweep,
             audio_cfg: AudioConfig::default(),
             audio_nav,
             tcp_bind: TcpBind::UsbGadget,
@@ -300,6 +303,13 @@ impl Model {
 
     pub fn selected_ism_event(&self) -> Option<&IsmEvent> {
         self.ism.events.get(self.ism_nav.sel)
+    }
+
+    /// The views where `/` works. Nothing else is typed there.
+    pub fn search_view(&self) -> bool {
+        !self.help
+            && self.qr.is_none()
+            && matches!(self.view, View::Sweep | View::SweepDetail | View::Audio)
     }
 
     pub fn active_tcp_clients(&self) -> u32 {
@@ -756,6 +766,7 @@ impl Model {
         }
         self.handoff_nav.set_len(4);
         self.handoff_nav.select(0);
+        self.handoff_from = self.view;
         self.view = View::SweepHandoff;
     }
 
@@ -817,12 +828,14 @@ impl Model {
                 }
             }
             2 => {
+                self.view = self.handoff_from;
                 out.push(Effect::OpenTerm(TermTemplate::Rtl433 {
                     dev_idx,
                     freq_hz: hz,
                 }));
             }
             _ => {
+                self.view = self.handoff_from;
                 let cfg = AudioConfig::tune_for_freq(hz);
                 out.push(Effect::OpenTerm(TermTemplate::RtlFm { dev_idx, cfg }));
             }
@@ -936,6 +949,11 @@ impl Model {
     }
 
     pub fn key(&mut self, key: DeckKey, out: &mut Vec<Effect>) -> bool {
+        // No view here has an input bar, so the digits stay shortcuts.
+        let key = match key {
+            DeckKey::TypeChar(c @ '4'..='8') => DeckKey::Soft(c as u8 - b'4'),
+            key => key,
+        };
         if key == DeckKey::Help {
             self.help = !self.help;
             self.help_nav.select(0);
@@ -973,7 +991,7 @@ impl Model {
                             stem,
                             body: qr.payload,
                         });
-                    } else {
+                    } else if key == DeckKey::Enter {
                         self.push_hub_current(out);
                     }
                 }
@@ -990,8 +1008,10 @@ impl Model {
                     self.view = View::Sweep;
                 }
                 View::SweepHandoff => {
-                    self.view = View::SweepDetail;
+                    self.view = self.handoff_from;
                 }
+                // `q` and Backspace lead back, not out.
+                _ if key == DeckKey::Back => {}
                 View::Ism | View::Sweep | View::Audio | View::Tcp => {
                     self.stop_active(out);
                     out.push(Effect::EnsureSpeakerOff);
@@ -1040,6 +1060,7 @@ impl Model {
                     self.sweep_detail_nav.set_len(8);
                     self.view = View::SweepDetail;
                 }
+                View::SweepDetail => self.open_sweep_handoff(),
                 View::SweepHandoff => {
                     let sel = self.handoff_nav.sel;
                     self.execute_handoff(sel, out);
@@ -1056,18 +1077,18 @@ impl Model {
             }
             k if self.nav().is_some_and(|nav| nav.key(k)) => {}
             DeckKey::Left => match self.view {
-                View::Ism | View::IsmDetail => self.cycle_freq(false, out),
-                View::Sweep | View::SweepDetail => self.cycle_band(false, out),
+                View::Ism => self.cycle_freq(false, out),
+                View::Sweep => self.cycle_band(false, out),
                 View::Audio => self.adjust_audio_row(false, out),
                 View::Tcp => self.toggle_tcp_bind(out),
-                View::SweepHandoff => {}
+                View::IsmDetail | View::SweepDetail | View::SweepHandoff => {}
             },
             DeckKey::Right => match self.view {
-                View::Ism | View::IsmDetail => self.cycle_freq(true, out),
-                View::Sweep | View::SweepDetail => self.cycle_band(true, out),
+                View::Ism => self.cycle_freq(true, out),
+                View::Sweep => self.cycle_band(true, out),
                 View::Audio => self.adjust_audio_row(true, out),
                 View::Tcp => self.toggle_tcp_bind(out),
-                View::SweepHandoff => {}
+                View::IsmDetail | View::SweepDetail | View::SweepHandoff => {}
             },
             _ => return false,
         }
@@ -1426,17 +1447,13 @@ impl Model {
         } else {
             ("IDLE".into(), Tone::Dim)
         };
-        let axis_mid = snap
-            .peak_freq_hz
-            .map(|hz| format!("^ {}", format_freq_mhz(hz)))
-            .unwrap_or_else(|| band.axis.1.into());
         SweepRenderModel {
             callout,
             callout_tone,
             status_tag,
             status_tone,
             axis_start: band.axis.0.into(),
-            axis_mid,
+            axis_mid: band.axis.1.into(),
             axis_stop: band.axis.2.into(),
             snapshot: snap,
         }
@@ -1753,7 +1770,7 @@ impl Model {
             busy,
             progress: String::new(),
             toast: self.toast.clone(),
-            search_view: false,
+            search_view: self.search_view(),
             body,
         }
     }
@@ -2073,4 +2090,83 @@ mod tests {
         assert!(out.contains(&Effect::EnsureSpeakerOff));
         assert_eq!(m.toast, HEADPHONES_UNPLUGGED_STOP);
     }
+
+    fn ready_model() -> Model {
+        let eps = NetEndpoints {
+            usb_gadget_up: true,
+            lan_ifaces: vec![],
+        };
+        Model::new(mock_hw(true), eps, false, 1_796_311_800)
+    }
+
+    fn swept(view: View) -> Model {
+        let mut m = ready_model();
+        m.view = view;
+        m.sweep
+            .feed_line("2026-12-22, 10:20:00, 433000000, 435000000, 500000, 100, -82, -34, -80, -81");
+        m
+    }
+
+    #[test]
+    fn slash_jumps_and_digits_stay_shortcuts() {
+        use cz_kit::keys::{map, KeyCtx};
+        let press = |m: &mut Model, text: &str| {
+            let ctx = KeyCtx {
+                input_focused: false,
+                search_view: m.search_view(),
+            };
+            let mut out = Vec::new();
+            if let Some(key) = map(text, false, ctx) {
+                m.key(key, &mut out);
+            }
+            out
+        };
+        for from in [View::Sweep, View::SweepDetail] {
+            let mut m = swept(from);
+            assert!(m.render().search_view);
+            press(&mut m, "/");
+            assert_eq!(m.view, View::SweepHandoff);
+            // A terminal takes over, and the way back is the view that you came from.
+            let out = press(&mut m, "7");
+            assert!(matches!(out[..], [Effect::OpenTerm(TermTemplate::Rtl433 { .. })]));
+            assert_eq!(m.view, from);
+        }
+
+        let mut m = ready_model();
+        m.view = View::Audio;
+        let out = press(&mut m, "/");
+        assert!(matches!(
+            out[..],
+            [Effect::EnsureSpeakerOff, Effect::OpenTerm(TermTemplate::RtlFm { .. })]
+        ));
+        press(&mut m, "5");
+        assert_eq!(m.view, View::Tcp);
+    }
+
+    #[test]
+    fn back_leads_back_but_never_out() {
+        for view in [View::Ism, View::Sweep, View::Audio, View::Tcp] {
+            let mut m = ready_model();
+            m.view = view;
+            let mut out = Vec::new();
+            m.key(DeckKey::Back, &mut out);
+            assert!(out.is_empty() && m.view == view, "{view:?}");
+            m.key(DeckKey::Soft(0), &mut out);
+            assert!(out.contains(&Effect::Quit), "{view:?}");
+        }
+    }
+
+    #[test]
+    fn a_detail_keeps_its_band_and_enter_opens_the_handoff() {
+        let mut m = swept(View::SweepDetail);
+        let mut out = Vec::new();
+        m.key(DeckKey::Right, &mut out);
+        assert!(out.is_empty() && m.sweep_band_idx == 0 && m.sweep.snapshot().has_bins);
+        m.key(DeckKey::Enter, &mut out);
+        assert_eq!(m.view, View::SweepHandoff);
+        m.key(DeckKey::Back, &mut out);
+        assert_eq!(m.view, View::SweepDetail);
+        assert_eq!(m.sweep_view().axis_mid, "434.0M");
+    }
+
 }
