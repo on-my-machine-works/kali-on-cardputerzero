@@ -16,7 +16,7 @@ fn assert_native_softkeys(app: &cz_mesh::App) {
             cz_cap::MeshStage0::ServiceStopped => "Start",
             _ => "Retry",
         },
-        View::Chat | View::NodeDetail => "Msg",
+        View::Chat | View::ChatDetail | View::NodeDetail => "Msg",
         View::Nodes => "Detail",
         View::Qr => "Save",
         View::AlertPipe => "Disable",
@@ -178,6 +178,13 @@ fn mesh_progressive_chat_nodes_pipe_and_shots() {
     assert_eq!(app.inspect(|m| m.view()).unwrap(), View::Chat);
     assert_eq!(app.inspect(|m| m.messages.len()).unwrap(), 3);
     save("1_home");
+    shot::press(w, DeckKey::Enter);
+    assert_eq!(app.inspect(|m| m.view()).unwrap(), View::ChatDetail);
+    save("1b_message");
+    shot::press(w, DeckKey::Soft(1));
+    assert!(app.inspect(|m| m.render().qr().is_some()).unwrap());
+    shot::press(w, DeckKey::Soft(0));
+    shot::press(w, DeckKey::Soft(0));
 
     shot::press(w, DeckKey::Soft(2));
     assert_eq!(app.inspect(|m| m.view()).unwrap(), View::Nodes);

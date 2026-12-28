@@ -3,7 +3,7 @@ use std::collections::VecDeque;
 use cz_cap::gpsd::{distance_bearing, format_distance, FixMode, GnssFix};
 use cz_cap::loot::{LootDir, StorageMode};
 use cz_cap::{MeshStage0, PreflightCheck, TxInterlock};
-use cz_kit::geometry::fit_px;
+use cz_kit::geometry::{fit_px, wrap_px};
 use cz_kit::keys::DeckKey;
 use cz_kit::model::{Chip, Kv, Row, Softkey, Tone};
 use cz_kit::nav::{ListNav, ViewStack};
@@ -33,6 +33,7 @@ pub enum View {
     Nodes,
     AlertPipe,
     Compose,
+    ChatDetail,
     NodeDetail,
     Qr,
     TxConfirm,
@@ -106,7 +107,9 @@ pub struct Model {
     pub my_num: u32,
     /// The time that ages are counted from, in seconds of the epoch.
     pub now_s: u64,
+    /// The open node and message. New arrivals do not touch them.
     pub selected_node: Option<MeshNode>,
+    pub selected_message: Option<ChatMessage>,
     pub qr_frame_idx: usize,
     pub qr_for_chat: bool,
     pub pending_tx: Option<PendingTx>,
@@ -115,6 +118,7 @@ pub struct Model {
     pub pre_nav: ListNav,
     pub guide_nav: ListNav,
     pub chat_nav: ListNav,
+    pub message_nav: ListNav,
     pub node_nav: ListNav,
     pub pipe_nav: ListNav,
     pub compose_nav: ListNav,
@@ -174,6 +178,7 @@ impl Model {
             my_num: 0,
             now_s: epoch_now(),
             selected_node: None,
+            selected_message: None,
             qr_frame_idx: 0,
             qr_for_chat: false,
             pending_tx: None,
@@ -182,6 +187,7 @@ impl Model {
             pre_nav,
             guide_nav,
             chat_nav: ListNav::table(),
+            message_nav: ListNav::detail(),
             node_nav: ListNav::table(),
             pipe_nav,
             compose_nav,
@@ -343,10 +349,7 @@ impl Model {
                 return Some(("Mesh Node".into(), preview, serde_json::to_vec(&json).ok()?));
             }
         }
-        let msg = self
-            .messages
-            .get(self.chat_nav.sel)
-            .or_else(|| self.messages.front())?;
+        let msg = self.selected_message.as_ref()?;
         let json = serde_json::json!({
             "type": "mesh_chat",
             "region": reg,
@@ -537,6 +540,23 @@ impl Model {
         }
     }
 
+    fn open_message(&mut self) -> bool {
+        let Some(msg) = self.messages.get(self.chat_nav.sel).cloned() else {
+            return false;
+        };
+        self.message_nav.set_len(message_rows(&msg, self.now_s).len());
+        self.message_nav.select(0);
+        self.selected_message = Some(msg);
+        self.stack.push(View::ChatDetail);
+        true
+    }
+
+    fn open_qr(&mut self, for_chat: bool) {
+        self.qr_frame_idx = 0;
+        self.qr_for_chat = for_chat;
+        self.stack.push(View::Qr);
+    }
+
     fn cycle_tab(&mut self, forward: bool) {
         let next = match (self.stack.current(), forward) {
             (View::Chat, true) => View::Nodes,
@@ -680,6 +700,7 @@ impl Model {
                 _ => Vec::new(),
             },
             View::Chat => match key {
+                DeckKey::Enter if self.open_message() => Vec::new(),
                 DeckKey::Enter | DeckKey::Soft(4) => {
                     self.open_compose();
                     Vec::new()
@@ -769,6 +790,23 @@ impl Model {
                 },
                 _ => Vec::new(),
             },
+            View::ChatDetail => match key {
+                DeckKey::Enter | DeckKey::Soft(1) => {
+                    self.open_qr(true);
+                    Vec::new()
+                }
+                DeckKey::Soft(2) => vec![Effect::SaveLoot],
+                DeckKey::Soft(3) => {
+                    self.stack.push(View::Advanced);
+                    Vec::new()
+                }
+                DeckKey::Soft(4) => {
+                    self.open_compose();
+                    Vec::new()
+                }
+                k if self.message_nav.key(k) => Vec::new(),
+                _ => Vec::new(),
+            },
             View::NodeDetail => match key {
                 DeckKey::Enter | DeckKey::Soft(4) => {
                     self.open_compose();
@@ -776,9 +814,7 @@ impl Model {
                 }
                 DeckKey::Soft(1) => {
                     if self.selected_node.is_some() {
-                        self.qr_frame_idx = 0;
-                        self.qr_for_chat = false;
-                        self.stack.push(View::Qr);
+                        self.open_qr(false);
                     }
                     Vec::new()
                 }
@@ -835,10 +871,17 @@ impl Model {
                     Vec::new()
                 }
                 DeckKey::Soft(2) => {
-                    if !self.messages.is_empty() || !self.nodes.is_empty() {
-                        self.qr_frame_idx = 0;
-                        self.qr_for_chat = !self.messages.is_empty();
-                        self.stack.push(View::Qr);
+                    // From an open message or node, this is the one that is meant.
+                    if self.stack.contains(View::ChatDetail) {
+                        self.open_qr(true);
+                    } else if self.stack.contains(View::NodeDetail) {
+                        self.open_qr(false);
+                    } else if let Some(m) = self.messages.get(self.chat_nav.sel) {
+                        self.selected_message = Some(m.clone());
+                        self.open_qr(true);
+                    } else if let Some(n) = self.nodes.get(self.node_nav.sel) {
+                        self.selected_node = Some(n.clone());
+                        self.open_qr(false);
                     }
                     Vec::new()
                 }
@@ -1127,6 +1170,30 @@ impl Model {
                     ..Default::default()
                 }
             }
+            View::ChatDetail => {
+                let items = self
+                    .selected_message
+                    .as_ref()
+                    .map(|m| message_rows(m, self.now_s))
+                    .unwrap_or_default();
+                Screen {
+                    title: "Message".into(),
+                    chips,
+                    softkeys: vec![
+                        close,
+                        Softkey::new("QR"),
+                        Softkey::new("Save"),
+                        Softkey::new("Adv"),
+                        Softkey::probe("Msg", self.passive),
+                    ],
+                    toast: self.toast.clone(),
+                    body: Body::Detail(
+                        Detail::windowed("Mesh Message", &self.message_nav, &items)
+                            .key_w(MESSAGE_KEY_W),
+                    ),
+                    ..Default::default()
+                }
+            }
             View::NodeDetail => {
                 let items = self
                     .selected_node
@@ -1349,6 +1416,40 @@ impl Model {
     }
 }
 
+const MESSAGE_KEY_W: u32 = 44;
+/// The rest of a line, without the margins and the scrollbar.
+const MESSAGE_TEXT_PX: u32 = 250;
+
+fn message_rows(m: &ChatMessage, now_s: u64) -> Vec<Kv> {
+    let mut rows = vec![Kv::new("From", m.sender_label()).tone(Tone::Accent)];
+    for (i, line) in wrap_px(&m.body, MESSAGE_TEXT_PX).into_iter().enumerate() {
+        rows.push(Kv::new(if i == 0 { "Text" } else { "" }, line));
+    }
+    let time = m.epoch_s % 86_400;
+    rows.push(Kv::new(
+        "Time",
+        format!(
+            "{} · {:02}:{:02} UTC",
+            age_label(m.epoch_s, now_s),
+            time / 3_600,
+            time % 3_600 / 60
+        ),
+    ));
+    let hops = match m.hops {
+        Some(0) => "direct".into(),
+        Some(n) => format!("{n} hop(s)"),
+        None => "hops unknown".into(),
+    };
+    rows.push(match m.snr {
+        Some(snr) => Kv::new("Radio", format!("SNR {snr:+.1} dB · {hops}")),
+        None => Kv::new("Radio", "Sent from this node"),
+    });
+    if !m.mine {
+        rows.push(Kv::new("Node", format!("!{:08x}", m.from)).tone(Tone::Dim));
+    }
+    rows
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1369,7 +1470,7 @@ mod tests {
         m.on_key(DeckKey::Right);
         assert_eq!(m.view(), View::Chat);
 
-        m.on_key(DeckKey::Enter); // Compose
+        m.on_key(DeckKey::Enter); // Compose, without a message to open
         m.on_key(DeckKey::Down); // Check-in preset
         m.on_key(DeckKey::Enter); // triggers TxConfirm
         assert_eq!(m.view(), View::TxConfirm);
@@ -1568,6 +1669,42 @@ mod tests {
         assert_eq!(m.nodes[0].last_heard, 9_880, "a text is a sign of life");
         m.now_s += 3_600;
         assert!(m.render().text().contains("RDG · 1h"));
+    }
+
+    #[test]
+    fn an_open_message_is_whole_and_stays() {
+        use cz_kit::geometry::row_px;
+        let mut m = online();
+        let long = "Ridge relay online ".repeat(13);
+        let body = &long[..MAX_TEXT_BYTES];
+        m.push_message(heard(1, 0xAB, body));
+        m.push_message(heard(2, 0xAB, "newer"));
+        m.on_key(DeckKey::Down);
+        m.push_message(heard(3, 0xAB, "newest"));
+        assert_eq!(m.messages[m.chat_nav.sel].id, 1);
+
+        m.on_key(DeckKey::Enter);
+        assert_eq!(m.view(), View::ChatDetail);
+        let rows = message_rows(m.selected_message.as_ref().unwrap(), m.now_s);
+        let text: Vec<_> = rows
+            .iter()
+            .filter(|r| matches!(r.key.as_str(), "Text" | ""))
+            .map(|r| r.value.clone())
+            .collect();
+        assert!(text.iter().all(|l| row_px(l) <= MESSAGE_TEXT_PX));
+        assert_eq!(text.join(" "), body.trim_end());
+        assert!(rows.iter().any(|r| r.value == "SNR +4.5 dB · 2 hop(s)"));
+
+        m.on_key(DeckKey::Soft(1));
+        let qr = m.qr_summary_payload().unwrap().2;
+        for i in 10..100 {
+            m.push_message(heard(i, 0xAB, "flood"));
+        }
+        assert_eq!(m.messages.len(), MAX_MESSAGES);
+        assert_eq!(m.qr_summary_payload().unwrap().2, qr);
+        m.on_key(DeckKey::Soft(0));
+        m.on_key(DeckKey::Soft(4));
+        assert_eq!(m.view(), View::Compose);
     }
 
     #[test]
