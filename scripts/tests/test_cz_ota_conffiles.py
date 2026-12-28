@@ -376,14 +376,20 @@ class StockHashTests(unittest.TestCase):
 
     def test_a_missing_table_or_mark_stops_the_build(self):
         with tempfile.TemporaryDirectory() as td:
-            other = Path(td) / "cz-ota"
-            for text, table in (("a\nb\n", None), ("a\n@KNOWN_STOCK_SHA256@\n" * 2 + "b\n", None),
-                                ("a\n@KNOWN_STOCK_SHA256@\nb\n", "KNOWN_STOCK_SHA256 = {}\n"),
-                                ("a\n@KNOWN_STOCK_SHA256@\nb\n", 'KNOWN_STOCK_SHA256 = dict((\n    ("etc/x", {"0"}),\n')):
+            other = Path(td) / "table.tsv"
+            row, text = f"etc/x\t{'0' * 64}\n", "a\n@KNOWN_STOCK_SHA256@\nb\n"
+            cmd = f'source "{STOCK_CONFIGS}"; STOCK_CONFIGS_FROM="{other}"; fill_stock_configs'
+
+            def fill(text, table):
+                other.write_text(table)
+                return subprocess.run(["bash", "-euo", "pipefail", "-c", cmd], input=text, capture_output=True, text=True)
+
+            self.assertEqual(self.table(fill(text, row).stdout, "KNOWN_STOCK_SHA256"), {"etc/x": {"0" * 64}})
+            for text, table in (("a\nb\n", row), ("a\n@KNOWN_STOCK_SHA256@\n" * 2 + "b\n", row), (text, ""), (text, "# note\n"),
+                                (text, row + "etc/y\n"), (text, row + "etc/y\t123\n"), (text, row + f"/etc/y\t{'0' * 64}\n"),
+                                (text, row.replace("etc/x", 'etc/x"')), (text, row.replace("\t", " "))):
                 with self.subTest(text=text, table=table):
-                    other.write_text(CZ_OTA.read_text(encoding="utf-8") if table is None else table)
-                    cmd = f'source "{STOCK_CONFIGS}"; STOCK_CONFIGS_FROM="{other}"; fill_stock_configs'
-                    res = subprocess.run(["bash", "-euo", "pipefail", "-c", cmd], input=text, capture_output=True, text=True)
+                    res = fill(text, table)
                     self.assertEqual((res.returncode, res.stdout), (1, ""))
                     self.assertIn("cannot fill in KNOWN_STOCK_SHA256", res.stderr)
 
