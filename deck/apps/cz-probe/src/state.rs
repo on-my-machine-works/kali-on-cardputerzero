@@ -148,6 +148,8 @@ pub struct Model {
     pub uart_manual_baud_idx: Option<usize>,
     pub uart_locked_baud: Option<u32>,
     pub uart_locked_score: Option<u8>,
+    /// The best speed so far and its score, while none is good enough to lock.
+    pub uart_best: Option<(u32, u8)>,
     pub uart_rx_bytes: usize,
     pub uart_preview: Vec<String>,
     pub uart_blocked: Option<PinLockReason>,
@@ -206,6 +208,7 @@ impl Model {
             uart_manual_baud_idx: None,
             uart_locked_baud: None,
             uart_locked_score: None,
+            uart_best: None,
             uart_rx_bytes: 0,
             uart_preview: Vec::new(),
             uart_blocked: None,
@@ -255,6 +258,7 @@ impl Model {
         self.uart_testing_baud = None;
         self.uart_locked_baud = None;
         self.uart_locked_score = None;
+        self.uart_best = None;
         self.uart_rx_bytes = 0;
         self.uart_preview.clear();
         self.uart_blocked = None;
@@ -411,7 +415,7 @@ impl Model {
                 .uart_locked_baud
                 .or(self.uart_manual_baud_idx.map(|i| uart::BAUDS[i])),
             rx_only: true,
-            score: self.uart_locked_score,
+            score: self.uart_locked_score.or(self.uart_best.map(|b| b.1)),
             rx_bytes: self.uart_rx_bytes,
             preview: &self.uart_preview,
             skipped_ports: &self.uart_disc.skipped,
@@ -463,7 +467,8 @@ impl Model {
         let name = port.name.clone();
         let baud = self.effective_uart_baud();
         let val = format!("{dev}@{baud}");
-        let label = match self.uart_locked_score {
+        let score = self.uart_locked_score.or(self.uart_best.map(|b| b.1));
+        let label = match score {
             Some(sc) => format!("UART RX {baud} ({sc}%)"),
             None => format!("UART {baud}"),
         };
@@ -713,10 +718,11 @@ impl Model {
                 UartEvent::TestingBaud {
                     dev: _,
                     baud,
-                    score: _,
+                    best,
                     rx_bytes,
                 } => {
                     self.uart_testing_baud = Some(baud);
+                    self.uart_best = best;
                     self.uart_rx_bytes = rx_bytes;
                 }
                 UartEvent::Locked {
@@ -729,6 +735,7 @@ impl Model {
                     self.uart_testing_baud = Some(baud);
                     self.uart_locked_baud = Some(baud);
                     self.uart_locked_score = Some(score);
+                    self.uart_best = None;
                     self.uart_rx_bytes = rx_bytes;
                     self.uart_preview = preview;
                     let val = format!("{dev}@{baud}");
@@ -855,6 +862,13 @@ impl Model {
                 .map(|s| format!(" ({s}%)"))
                 .unwrap_or_default();
             (format!("LOCKED {baud} 8N1{sc}"), Tone::Ok)
+        } else if let Some((baud, score)) = self.uart_best {
+            let doing = if self.uart_scanning {
+                "RX scan"
+            } else {
+                "Idle"
+            };
+            (format!("{doing}, best {baud} ({score}%)"), Tone::Warn)
         } else if self.uart_scanning {
             let b = self.uart_testing_baud.unwrap_or(uart::BAUDS[0]);
             (format!("RX scan @ {b} bps..."), Tone::Accent)

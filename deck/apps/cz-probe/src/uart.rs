@@ -15,8 +15,16 @@ use serde::{Deserialize, Serialize};
 
 use crate::arb::{self, PinLockReason};
 
-pub const BAUDS: [u32; 5] = [115_200, 57_600, 38_400, 19_200, 9_600];
-const DWELL_MS: u64 = 240;
+/// The most usual one first: it is also the default.
+pub const BAUDS: [u32; 8] = [
+    115_200, 57_600, 38_400, 19_200, 9_600, 230_400, 460_800, 921_600,
+];
+/// How long a speed listens after its first byte, and how long it waits for one. A GNSS
+/// receiver sends once a second.
+const DWELL: Duration = Duration::from_millis(240);
+const QUIET: Duration = Duration::from_millis(1100);
+/// What a speed received in all its turns, to find the best one of a quiet port.
+const HEARD_CAP: usize = 512;
 const RX_RING_CAP: usize = 4096;
 const MIN_LOCK_BYTES: usize = 16;
 
@@ -37,7 +45,8 @@ pub enum UartEvent {
     TestingBaud {
         dev: String,
         baud: u32,
-        score: Option<u8>,
+        /// The speed with the best text so far and its score, too low to lock.
+        best: Option<(u32, u8)>,
         rx_bytes: usize,
     },
     Locked {
@@ -248,10 +257,10 @@ pub fn score_baud_sample(bytes: &[u8]) -> BaudScore {
     }
 }
 
-pub fn pick_best_baud(windows: &[(u32, &[u8])]) -> Option<(u32, BaudScore)> {
+pub fn pick_best_baud(windows: &[(u32, impl AsRef<[u8]>)]) -> Option<(u32, BaudScore)> {
     let mut scored: Vec<(u32, BaudScore)> = windows
         .iter()
-        .map(|&(baud, data)| (baud, score_baud_sample(data)))
+        .map(|(baud, data)| (*baud, score_baud_sample(data.as_ref())))
         .collect();
     scored.sort_by_key(|(_, s)| std::cmp::Reverse(s.score));
     let (best_baud, best) = scored.first()?.clone();
@@ -315,6 +324,9 @@ fn baud_to_speed(baud: u32) -> Option<libc::speed_t> {
         38_400 => Some(libc::B38400),
         57_600 => Some(libc::B57600),
         115_200 => Some(libc::B115200),
+        230_400 => Some(libc::B230400),
+        460_800 => Some(libc::B460800),
+        921_600 => Some(libc::B921600),
         _ => None,
     }
 }
@@ -442,7 +454,7 @@ fn run_fixture_worker(
     emit(UartEvent::TestingBaud {
         dev: dev.clone(),
         baud,
-        score: None,
+        best: None,
         rx_bytes: 0,
     });
     thread::sleep(Duration::from_millis(30));
@@ -520,11 +532,13 @@ fn run_live_worker(
         return;
     }
 
+    let mut heard = BAUDS.map(|baud| (baud, Vec::new()));
     let mut window: Vec<u8> = Vec::with_capacity(1024);
     let mut live_ring: Vec<u8> = Vec::with_capacity(RX_RING_CAP);
     let mut chunk = [0u8; 256];
     let mut total_rx = 0usize;
-    let mut dwell_start = Instant::now();
+    let mut turn_end = Instant::now() + QUIET;
+    let mut awake = false;
     let mut last_emit = Instant::now();
     let mut last_arb_check = Instant::now();
     let wake_fd = wake_read.as_raw_fd();
@@ -541,7 +555,7 @@ fn run_live_worker(
         emit(UartEvent::TestingBaud {
             dev: dev.clone(),
             baud: current_baud,
-            score: None,
+            best: None,
             rx_bytes: 0,
         });
     }
@@ -603,6 +617,9 @@ fn run_live_worker(
                             });
                         }
                     } else {
+                        if window.is_empty() {
+                            turn_end = Instant::now() + DWELL;
+                        }
                         window.extend_from_slice(slice);
                         if window.len() > 2048 {
                             let drop_n = window.len() - 2048;
@@ -636,10 +653,19 @@ fn run_live_worker(
             }
         }
 
-        if locked_baud.is_none() && dwell_start.elapsed() >= Duration::from_millis(DWELL_MS) {
-            let last_score = (!window.is_empty()).then(|| score_baud_sample(&window).score);
-            window.clear();
-            baud_idx = (baud_idx + 1) % BAUDS.len();
+        if locked_baud.is_none() && Instant::now() >= turn_end {
+            // The board was just turned on, and says most now: begin with the usual speed.
+            let first_words = !awake && !window.is_empty() && baud_idx != 0;
+            awake |= !window.is_empty();
+            let all = &mut heard[baud_idx].1;
+            all.append(&mut window);
+            all.drain(..all.len().saturating_sub(HEARD_CAP));
+            let best = pick_best_baud(&heard).map(|(baud, sc)| (baud, sc.score));
+            baud_idx = if first_words {
+                0
+            } else {
+                (baud_idx + 1) % BAUDS.len()
+            };
             current_baud = BAUDS[baud_idx];
             if let Err(e) = configure_rx_only_termios(fd, current_baud) {
                 emit(UartEvent::Error {
@@ -648,11 +674,11 @@ fn run_live_worker(
                 });
                 return;
             }
-            dwell_start = Instant::now();
+            turn_end = Instant::now() + QUIET;
             emit(UartEvent::TestingBaud {
                 dev: dev.clone(),
                 baud: current_baud,
-                score: last_score,
+                best,
                 rx_bytes: total_rx,
             });
         }
@@ -755,6 +781,7 @@ pub fn launch_tio_in_cz_term(dev: &str, baud: u32) -> Result<String, String> {
 mod tests {
     use super::*;
     use std::ffi::CStr;
+    use std::io::Write;
 
     #[test]
     fn scores_bootlogs_above_baud_mismatch_noise() {
@@ -790,8 +817,90 @@ $GPRMC,120000.00,A,3746.4940,N,12225.1640,W,0.0,0.0,211226,,,A*6B\r\n";
             "repeated char illusion must not lock: {s_rep:?}"
         );
 
-        let picked = pick_best_baud(&[(57_600, &garbage), (115_200, bootlog), (9_600, repeated)]);
+        let picked = pick_best_baud(&[
+            (57_600, garbage.as_slice()),
+            (115_200, bootlog),
+            (9_600, repeated),
+        ]);
         assert_eq!(picked.unwrap().0, 115_200);
+        assert!(pick_best_baud(&[(57_600, garbage.as_slice()), (9_600, repeated)]).is_none());
+    }
+
+    #[test]
+    fn every_speed_can_be_set_and_opened() {
+        for baud in BAUDS {
+            assert!(baud_to_speed(baud).is_some(), "{baud}");
+            assert!(is_valid_tio_baud(baud), "{baud}");
+        }
+        assert_eq!(BAUDS[0], 115_200);
+    }
+
+    #[test]
+    fn a_port_that_speaks_once_a_second_is_heard_at_each_speed() {
+        let (mut master, slave_name) = pty();
+        let (tx, rx) = std::sync::mpsc::channel();
+        let mut session = UartSession::start(slave_name, None, move |ev| {
+            let _ = tx.send(ev);
+        })
+        .unwrap();
+        let next = |what: &str| {
+            rx.recv_timeout(Duration::from_secs(3))
+                .unwrap_or_else(|_| panic!("no {what}"))
+        };
+        let testing = |ev: UartEvent| match ev {
+            UartEvent::TestingBaud { baud, .. } => baud,
+            ev => panic!("{ev:?}"),
+        };
+        assert_eq!(testing(next("first speed")), 115_200);
+        assert_eq!(testing(next("second speed")), 57_600);
+        // The first bytes of all: the usual speed gets the next turn.
+        thread::sleep(Duration::from_millis(500));
+        let at = Instant::now();
+        master.write_all(b"\xff\x80\xfe").unwrap();
+        assert_eq!(testing(next("first speed again")), 115_200);
+        assert!(at.elapsed() < QUIET, "{:?}", at.elapsed());
+        thread::sleep(Duration::from_millis(800));
+        master
+            .write_all(b"$GPGLL,,,,,,V,N*64\r\n$GPZDA,,,,,*48\r\n")
+            .unwrap();
+        let ev = next("lock");
+        assert!(
+            matches!(ev, UartEvent::Locked { baud: 115_200, .. }),
+            "{ev:?}"
+        );
+        session.close_now();
+    }
+
+    /// Too little text in one turn to lock, but enough over several.
+    #[test]
+    fn a_port_that_says_little_gets_a_best_speed() {
+        let (mut master, slave_name) = pty();
+        let (tx, rx) = std::sync::mpsc::channel();
+        let mut session = UartSession::start(slave_name, None, move |ev| {
+            let _ = tx.send(ev);
+        })
+        .unwrap();
+        let deadline = Instant::now() + Duration::from_secs(10);
+        let mut best = None;
+        while best.is_none() && Instant::now() < deadline {
+            match rx.recv_timeout(Duration::from_millis(50)) {
+                Ok(UartEvent::TestingBaud {
+                    baud, best: found, ..
+                }) => {
+                    let said: &[u8] = if baud == 38_400 {
+                        b"login: \r\n"
+                    } else {
+                        b"\xff\x80"
+                    };
+                    master.write_all(said).unwrap();
+                    best = found;
+                }
+                Ok(ev) => panic!("{ev:?}"),
+                Err(_) => {}
+            }
+        }
+        assert_eq!(best.map(|b| b.0), Some(38_400));
+        session.close_now();
     }
 
     #[test]
@@ -801,8 +910,8 @@ $GPRMC,120000.00,A,3746.4940,N,12225.1640,W,0.0,0.0,211226,,,A*6B\r\n";
         assert_eq!(lines, vec!["line.two", "line three", "line four"]);
     }
 
-    #[test]
-    fn pty_session_is_strictly_rx_only_and_closes_synchronously() {
+    /// The sending end, and the name of the port. Only the monitor thread opens that one.
+    fn pty() -> (std::fs::File, String) {
         let mut master: libc::c_int = -1;
         let mut slave: libc::c_int = -1;
         let mut name_buf = [0 as libc::c_char; 128];
@@ -820,15 +929,20 @@ $GPRMC,120000.00,A,3746.4940,N,12225.1640,W,0.0,0.0,211226,,,A*6B\r\n";
         let slave_name = unsafe { CStr::from_ptr(name_buf.as_ptr()) }
             .to_string_lossy()
             .into_owned();
-        // From here only the monitor thread has the slave open.
+        // SAFETY: `openpty` returned two new fds, and the File owns `master` from here.
         unsafe {
             libc::close(slave);
             let flags = libc::fcntl(master, libc::F_GETFL, 0);
             libc::fcntl(master, libc::F_SETFL, flags | libc::O_NONBLOCK);
+            (std::fs::File::from_raw_fd(master), slave_name)
         }
+    }
 
+    #[test]
+    fn pty_session_is_strictly_rx_only_and_closes_synchronously() {
+        let (mut master, slave_name) = pty();
         let (tx, rx) = std::sync::mpsc::channel();
-        let mut session = UartSession::start(slave_name.clone(), None, move |ev| {
+        let mut session = UartSession::start(slave_name, None, move |ev| {
             let _ = tx.send(ev);
         })
         .unwrap();
@@ -850,8 +964,7 @@ $GPRMC,120000.00,A,3746.4940,N,12225.1640,W,0.0,0.0,211226,,,A*6B\r\n";
         assert!(ready, "PTY worker did not enter RX scan: {seen_events:?}");
 
         let boot = b"U-Boot 2025.01 (CardputerZero)\r\nDRAM: 512 MiB\r\nStarting kernel ...\r\n";
-        let written = unsafe { libc::write(master, boot.as_ptr().cast(), boot.len()) };
-        assert_eq!(written as usize, boot.len());
+        master.write_all(boot).unwrap();
 
         let mut locked = false;
         let deadline = Instant::now() + Duration::from_secs(3);
@@ -872,18 +985,11 @@ $GPRMC,120000.00,A,3746.4940,N,12225.1640,W,0.0,0.0,211226,,,A*6B\r\n";
         );
 
         let mut tx_check = [0u8; 64];
-        let n = unsafe { libc::read(master, tx_check.as_mut_ptr().cast(), tx_check.len()) };
-        assert!(
-            n <= 0,
-            "expected zero TX bytes, got {n}: {:?}",
-            &tx_check[..n.max(0) as usize]
-        );
+        let n = master.read(&mut tx_check).unwrap_or(0);
+        assert_eq!(n, 0, "expected zero TX bytes: {:?}", &tx_check[..n]);
 
         session.close_now();
         assert!(session.is_fd_closed());
-        unsafe {
-            libc::close(master);
-        }
     }
 
     #[test]
