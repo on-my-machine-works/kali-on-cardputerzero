@@ -70,6 +70,7 @@ pub enum Body {
     Log {
         title: String,
         lines: Vec<String>,
+        follow: bool,
     },
     /// `dim` is the white composited over the status bar, 0 to 255, and `over` what is
     /// drawn above the bar.
@@ -97,7 +98,16 @@ impl Page {
 
     /// Lines of output under a title, oldest first. Up and Down scroll.
     pub fn log(title: impl Into<String>, lines: Vec<String>) -> Self {
-        Self::of(Body::Log { title: title.into(), lines })
+        Self::of(Body::Log { title: title.into(), lines, follow: false })
+    }
+
+    /// Keep a log at its last line while more come, until somebody scrolls up. At the
+    /// last line, it follows again.
+    pub fn follow(mut self) -> Self {
+        if let Body::Log { follow, .. } = &mut self.body {
+            *follow = true;
+        }
+        self
     }
 
     /// A picture the app paints, the whole panel as `paint::Surface::panel()` makes it,
@@ -351,6 +361,8 @@ pub trait App {
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Ui {
     offset: usize,
+    /// The furthest offset of the log when it was last drawn.
+    end: usize,
     selected: usize,
     closing: bool,
 }
@@ -518,10 +530,13 @@ impl<A: App, S: Screen> Driver<A, S> {
                 let (selected, scroll) = (ui.selected, ui.offset);
                 self.screen.set_menu(items, selected, scroll);
             }
-            Body::Log { title, lines } => {
+            Body::Log { title, lines, follow } => {
                 let visible = count::LOG_VISIBLE_LINES as usize;
                 let ui = self.state(here);
-                ui.offset = ui.offset.min(lines.len().saturating_sub(visible));
+                let end = lines.len().saturating_sub(visible);
+                let at_end = *follow && ui.offset >= ui.end;
+                ui.offset = if at_end { end } else { ui.offset.min(end) };
+                ui.end = end;
                 let offset = ui.offset;
                 let shown = &lines[offset..lines.len().min(offset + visible)];
                 self.screen.set_log(title, shown, lines.len(), offset);
@@ -885,6 +900,7 @@ mod tests {
         released: Vec<Key>,
         /// The first button's label.
         escape: &'static str,
+        follow: bool,
     }
 
     impl App for Test {
@@ -895,7 +911,14 @@ mod tests {
                         .chain((1..self.n).map(|i| pair(format!("Row {i}"), "")))
                         .collect(),
                 ),
-                1 => Page::log("Log", (0..self.n).map(|i| format!("line {i}")).collect()),
+                1 => {
+                    let log = Page::log("Log", (0..self.n).map(|i| format!("line {i}")).collect());
+                    if self.follow {
+                        log.follow()
+                    } else {
+                        log
+                    }
+                }
                 _ => Page::menu((0..self.n).map(|i| item(format!("Item {i}"))).collect()),
             }
         }
@@ -963,6 +986,7 @@ mod tests {
             closed: false,
             released: Vec::new(),
             escape: "Close",
+            follow: false,
         };
         let mut d = Driver::new(test, Fake::default());
         d.draw();
@@ -1103,6 +1127,33 @@ mod tests {
         d.release(Key::Ok);
         assert!(!seen(&d, |s| s.row_pressed));
         assert_eq!(d.app.picked, Some(1));
+    }
+
+    #[test]
+    fn a_log_that_follows_stays_at_its_end_until_scrolled_up() {
+        let mut d = driver(1, 1);
+        let visible = count::LOG_VISIBLE_LINES as usize;
+        let lines = |d: &mut Driver<Test, Fake>, n| {
+            d.app.n = n;
+            d.draw();
+            seen(d, |s| s.offset)
+        };
+        assert_eq!(lines(&mut d, visible + 5), 0, "an ordinary log stays at its start");
+        d.app.follow = true;
+        d.key(Key::End, true);
+        for n in [visible + 6, visible + 7, visible + 20] {
+            assert_eq!(lines(&mut d, n), n - visible);
+        }
+        d.key(Key::Up, true);
+        assert_eq!(lines(&mut d, visible + 30), 19, "somebody reads here");
+        d.key(Key::End, true);
+        assert_eq!(lines(&mut d, visible + 31), 31);
+        // The next job starts at its first line and is followed too.
+        assert_eq!(lines(&mut d, 1), 0);
+        assert_eq!(lines(&mut d, visible + 2), 2);
+        d.key(Key::Up, true);
+        assert_eq!(lines(&mut d, 1), 0);
+        assert_eq!(lines(&mut d, visible + 2), 2);
     }
 
     #[test]
