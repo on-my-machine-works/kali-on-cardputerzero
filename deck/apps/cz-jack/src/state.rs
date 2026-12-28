@@ -148,6 +148,11 @@ impl Item {
     }
 }
 
+/// `what: why`. The helper puts its own name before some messages.
+fn failed(what: &str, why: &str) -> String {
+    format!("{what}: {}", why.strip_prefix("cz-jack-guard: ").unwrap_or(why))
+}
+
 #[derive(Serialize)]
 struct Report<'a> {
     app: &'static str,
@@ -992,7 +997,7 @@ impl Model {
                     }
                     self.from_live = false;
                     if let Err(e) = r {
-                        self.toast = fit(&format!("Guard: {e}"), 17);
+                        self.toast = failed("Guard", &e);
                     }
                 }
             }
@@ -1006,7 +1011,7 @@ impl Model {
                     self.toast = format!("Lease {ip}");
                     self.lease_ip = Some(ip);
                 }
-                Err(e) => self.toast = fit(&format!("Lease: {e}"), 17),
+                Err(e) => self.toast = failed("Lease", &e),
             },
             Msg::CloneLease(r) => {
                 if self.mode == Mode::Clone && self.clone_override.is_some() {
@@ -1039,14 +1044,14 @@ impl Model {
                             };
                             out.push(Effect::Publish(targets));
                         }
-                        Err(e) => self.toast = fit(&format!("Clone: {e}"), 17),
+                        Err(e) => self.toast = failed("Clone", &e),
                     }
                 }
             }
             Msg::Saved(r) => {
                 self.toast = match r {
                     Ok(p) => format!("Saved {}", p.rsplit('/').next().unwrap_or(&p)),
-                    Err(e) => cz_kit::system::save_error("Save", &e, 17),
+                    Err(e) => cz_kit::system::save_error("Save", &e, 40),
                 }
             }
             _ => {}
@@ -1449,6 +1454,15 @@ mod tests {
         press(&mut m, DeckKey::Home);
         m.apply(Msg::Frames { gen: 1, frames: vec![tag(1)] });
         assert_eq!(m.navs[1].sel, 0);
+    }
+
+    #[test]
+    fn a_failure_is_named_once_and_whole() {
+        let mut m = model();
+        m.apply(Msg::Guard(Err("cz-jack-guard: reserved interface".into())));
+        assert_eq!(m.toast, "Guard: reserved interface");
+        m.apply(Msg::Lease(Err("sudoers rule missing".into())));
+        assert_eq!(m.toast, "Lease: sudoers rule missing");
     }
 
     #[test]

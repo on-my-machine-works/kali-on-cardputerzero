@@ -76,19 +76,19 @@ fn deliver(msg: Msg) {
     });
 }
 
-fn tool_error(tool: &str, line: &str) -> Option<String> {
+fn problem(line: &str) -> Option<String> {
     let l = line.trim();
     if l.is_empty() || l.starts_with("Capturing on") || l.starts_with("File:") || l.contains("packets captured") {
         return None;
     }
     Some(if l.starts_with("cz-runner: fixture") || l.starts_with("cz-runner: no fixture") {
-        format!("{tool}: no fixture")
+        "no fixture".into()
     } else if l.starts_with("cz-runner") && l.contains("No such file") {
-        format!("{tool}: not installed")
+        "not installed".into()
     } else if l.contains("permission") || l.contains("CAP_NET_RAW") {
-        format!("{tool}: no capture permission (setcap dumpcap)")
+        "no capture permission (setcap dumpcap)".into()
     } else if l.contains("a password is required") || l.contains("sudo:") {
-        format!("{tool}: sudoers rule missing")
+        "sudoers rule missing".into()
     } else {
         cz_kit::fit(l, 52)
     })
@@ -147,7 +147,7 @@ impl Inner {
                     self.jobs.push(cz_runner::collect(spec, |c| {
                         let r = match (c.ok(), parse::parse_lease_output(&c.stdout)) {
                             (true, Some(info)) => Ok(info.ip),
-                            _ => Err(c.stderr.lines().find_map(|l| tool_error("lease", l)).unwrap_or_else(|| "no address".into())),
+                            _ => Err(c.stderr.lines().find_map(problem).unwrap_or_else(|| "no address".into())),
                         };
                         post(Msg::Lease(r));
                     }));
@@ -162,7 +162,7 @@ impl Inner {
                     self.jobs.push(cz_runner::collect(spec, |c| {
                         let r = match (c.ok(), parse::parse_lease_output(&c.stdout)) {
                             (true, Some(info)) => Ok(info),
-                            _ => Err(c.stderr.lines().find_map(|l| tool_error("clone", l)).unwrap_or_else(|| "no address".into())),
+                            _ => Err(c.stderr.lines().find_map(problem).unwrap_or_else(|| "no address".into())),
                         };
                         post(Msg::CloneLease(r));
                     }));
@@ -186,14 +186,14 @@ impl Inner {
                         let r = if c.ok() {
                             Ok(!wireless)
                         } else {
-                            Err(c.stderr.lines().find_map(|l| tool_error("restore", l)).unwrap_or_else(|| "helper failed".into()))
+                            Err(c.stderr.lines().find_map(problem).unwrap_or_else(|| "helper failed".into()))
                         };
                         post(Msg::Guard(r));
                     }));
                 }
                 Effect::Publish(ts) => {
                     if let Err(e) = self.hub.push_many(ts) {
-                        self.model.toast = cz_kit::fit(&format!("Hub: {e}"), 17);
+                        self.model.toast = format!("Hub: {e}");
                     }
                 }
                 Effect::ActiveIface(i) => {
@@ -235,7 +235,7 @@ impl Inner {
                 let r = if c.ok() {
                     Ok(!wireless)
                 } else {
-                    Err(c.stderr.lines().find_map(|l| tool_error("guard", l)).unwrap_or_else(|| "helper failed".into()))
+                    Err(c.stderr.lines().find_map(problem).unwrap_or_else(|| "helper failed".into()))
                 };
                 post(Msg::Guard(r));
             }
@@ -298,7 +298,7 @@ impl Inner {
                 }
                 Event::Stderr(l) => {
                     if err.is_none() {
-                        err = tool_error("tshark", &l);
+                        err = problem(&l).map(|p| format!("tshark: {p}"));
                     }
                 }
                 Event::Exit(code) => {
