@@ -1,7 +1,7 @@
 """Opt-in size checks for the tunnel, the vault, the camera and cz-sys, from paired ARM64 release builds.
 
-Each check compares the two commits in REVISIONS, so later features do not count
-against an earlier budget. LIMITS holds the budgets. The tests use temporary
+Each check compares the pairs of commits in REVISIONS and adds up their growth, so other
+features do not count against its budget. LIMITS holds the budgets. The tests use temporary
 directories and need no root access.
 
     CZ_TEST_TUNNEL_FOOTPRINT=1 CZ_TEST_VAULT_FOOTPRINT=1 CZ_TEST_CAMERA_FOOTPRINT=1 CZ_TEST_SYS_FOOTPRINT=1 \
@@ -30,8 +30,8 @@ Setup, with the same ARM64 build environment for both commits:
    For cz-sys, also keep the other drivers in work/prebuilt-kmod.
 
 To measure another commit, set CZ_TUNNEL_CANDIDATE, CZ_VAULT_CANDIDATE, CZ_CAMERA_CANDIDATE or
-CZ_SYS_CANDIDATE and supply its artifacts. All changes since the baseline count, so use a branch with only that
-feature's changes.
+CZ_SYS_CANDIDATE and supply its artifacts. It takes the place of the last commit of the last pair. All changes
+since the baseline count, so use a branch with only that feature's changes.
 
 The vault and cz-sys checks build two complete unsigned OTA bundles. They estimate image
 growth from XZ-compressed ext4 samples of the installed files. A full SD image can differ
@@ -51,6 +51,7 @@ import stat
 import subprocess
 import tempfile
 import unittest
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -58,12 +59,13 @@ WORK = ROOT / "work"
 CACHE = ROOT / "cache"
 FIXTURES = WORK / "footprint"
 MIB = 1024 * 1024
+# Pairs of a baseline and a candidate. A path is the commit that adds this file.
 REVISIONS = {
-    "tunnel": ("6829c3d", "872e706"),
-    "vault": ("9c63b86", "c03ca3d"),
-    "camera": ("8c45a78", "0b54141"),
-    # cz-vault as a program and cz-tunnel as a script, then the commit that adds cz-sys.
-    "sys": ("b1771c4", None),
+    "tunnel": [("6829c3d", "872e706")],
+    "vault": [("9c63b86", "c03ca3d")],
+    "camera": [("8c45a78", "0b54141")],
+    # First cz-vault as a program and cz-tunnel as a script, then the four tools that came later.
+    "sys": [("b1771c4", "deck/crates/cz-sys/Cargo.toml"), ("2417dd8", "deck/crates/cz-gadget/Cargo.toml")],
 }
 PACKAGES = {
     "tunnel": {"libproxychains4", "nftables", "proxychains4", "redsocks", "wireguard-tools"},
@@ -354,7 +356,8 @@ def power_module(src, abi):
 def ota_size(feature, src, binaries, debs, module, abi):
     script = src / "scripts/build-ota-bundle.sh"
     drivers = src / "work/prebuilt-kmod"
-    if "tca8418_keypad_m5stack" in script.read_text():
+    lists = [path for path in (script, src / "scripts/lib/drivers.sh") if path.exists()]
+    if any("tca8418_keypad_m5stack" in path.read_text() for path in lists):
         shutil.copytree(WORK / "prebuilt-kmod", drivers)
     install(module, drivers / abi / "powerfail_suo.ko")
     for name in ("camera", "apps"):
@@ -377,31 +380,31 @@ def ota_size(feature, src, binaries, debs, module, abi):
     return archive.stat().st_size
 
 
-def check_budget(feature, before, after):
+def check_budget(feature, growth):
     for metric, limit in LIMITS[feature].items():
-        delta = after[metric] - before[metric]
+        delta = growth[metric]
         message = f"{feature} {metric} growth {delta:,} bytes ({delta / MIB:.3f} MiB), limit {limit} MiB"
         require(delta < limit * MIB, message)
         print(message)
     if feature == "tunnel":
-        require(after["apparent"] - before["apparent"] > 1_500_000, "Unexpectedly small tunnel footprint")
+        require(growth["apparent"] > 1_500_000, "Unexpectedly small tunnel footprint")
 
 
 def revisions(feature):
-    base, candidate = REVISIONS[feature]
-    override = os.getenv(f"CZ_{feature.upper()}_CANDIDATE")
-    if override:
-        candidate = output("git", "-C", ROOT, "rev-parse", "--verify", "--end-of-options", f"{override}^{{commit}}")[:7]
-    elif not candidate:
-        candidate = output("git", "-C", ROOT, "log", "--diff-filter=A", "--format=%H", "--", "deck/crates/cz-sys/Cargo.toml")[:7]
-    require(base != candidate, f"Cannot compare {feature} baseline {base} with itself")
-    return base, candidate
+    pairs = [list(pair) for pair in REVISIONS[feature]]
+    if override := os.getenv(f"CZ_{feature.upper()}_CANDIDATE"):
+        rev = output("git", "-C", ROOT, "rev-parse", "--verify", "--end-of-options", f"{override}^{{commit}}")
+        pairs[-1][1] = rev[:7]
+    for pair in pairs:
+        if "/" in pair[1]:
+            added = output("git", "-C", ROOT, "log", "--diff-filter=A", "--format=%H", "--", pair[1])
+            require(added, f"No commit adds {pair[1]}")
+            pair[1] = added.splitlines()[-1][:7]
+        require(pair[0] != pair[1], f"Cannot compare {feature} baseline {pair[0]} with itself")
+    return [tuple(pair) for pair in pairs]
 
 
-def check_feature(feature):
-    if output("git", "-C", ROOT, "rev-parse", "--is-shallow-repository") == "true":
-        skip(feature, ["the history of this shallow clone. To get it, run `git fetch --unshallow`"])
-    base, candidate = revisions(feature)
+def growth(feature, base, candidate):
     print(f"Comparing {feature} {base}..{candidate}")
     with tempfile.TemporaryDirectory() as tmp:
         sources = [snapshot(rev, Path(tmp)) for rev in (base, candidate)]
@@ -423,7 +426,18 @@ def check_feature(feature):
                 sizes["image.xz sample"] = compressed_sample(tree)
                 sizes["OTA"] = ota_size(feature, src, binaries, debs, module, abi)
             results.append(sizes)
-        check_budget(feature, *results)
+        before, after = results
+        grown = {metric: after[metric] - before[metric] for metric in after}
+        print(f"{feature} {base}..{candidate}: " + ", ".join(f"{metric} {n:+,}" for metric, n in grown.items()))
+        return grown
+
+
+def check_feature(feature):
+    if output("git", "-C", ROOT, "rev-parse", "--is-shallow-repository") == "true":
+        skip(feature, ["the history of this shallow clone. To get it, run `git fetch --unshallow`"])
+    with ThreadPoolExecutor() as pool:
+        parts = list(pool.map(lambda pair: growth(feature, *pair), revisions(feature)))
+    check_budget(feature, {metric: sum(part[metric] for part in parts) for metric in LIMITS[feature]})
 
 
 if __name__ == "__main__":

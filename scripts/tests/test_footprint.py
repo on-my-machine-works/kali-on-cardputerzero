@@ -17,16 +17,16 @@ else:
 class FootprintTests(unittest.TestCase):
     def test_candidate_selection_is_independent_of_checkout(self):
         with patch.dict(os.environ, {}, clear=True):
-            self.assertEqual(fp.revisions("tunnel"), ("6829c3d", "872e706"))
-            self.assertEqual(fp.revisions("vault"), ("9c63b86", "c03ca3d"))
+            self.assertEqual(fp.revisions("tunnel"), [("6829c3d", "872e706")])
+            self.assertEqual(fp.revisions("vault"), [("9c63b86", "c03ca3d")])
             with patch.dict(os.environ, CZ_VAULT_CANDIDATE="HEAD"), patch.object(fp, "output", return_value="123456789"):
-                self.assertEqual(fp.revisions("vault"), ("9c63b86", "1234567"))
-                self.assertEqual(fp.revisions("tunnel"), ("6829c3d", "872e706"))
+                self.assertEqual(fp.revisions("vault"), [("9c63b86", "1234567")])
+                self.assertEqual(fp.revisions("tunnel"), [("6829c3d", "872e706")])
 
     def test_every_clone_has_the_pinned_commits(self):
         if fp.output("git", "-C", fp.ROOT, "rev-parse", "--is-shallow-repository") == "true":
             self.skipTest("Shallow clone")
-        for rev in filter(None, sum(fp.REVISIONS.values(), ())):
+        for rev in {rev for feature in fp.REVISIONS for pair in fp.revisions(feature) for rev in pair}:
             with self.subTest(rev=rev):
                 fp.output("git", "-C", fp.ROOT, "merge-base", "--is-ancestor", rev, "HEAD")
 
@@ -40,14 +40,23 @@ class FootprintTests(unittest.TestCase):
             self.assertEqual(fp.installed_size(root), (4097 + 4 + 60, 3 * 4096))
 
     def test_limits_are_independent_and_apply_to_growth(self):
-        before = dict.fromkeys(("apparent", "allocated", "image.xz sample", "OTA"), 30 * fp.MIB)
         with contextlib.redirect_stdout(io.StringIO()):
             for feature, limits in fp.LIMITS.items():
-                after = {metric: before[metric] + int(limit * fp.MIB) - 1 for metric, limit in limits.items()}
-                fp.check_budget(feature, before, after)
-                for metric in after:
+                growth = {metric: int(limit * fp.MIB) - 1 for metric, limit in limits.items()}
+                fp.check_budget(feature, growth)
+                for metric in growth:
                     with self.subTest(feature=feature, metric=metric), self.assertRaisesRegex(AssertionError, metric):
-                        fp.check_budget(feature, before, {**after, metric: after[metric] + 1})
+                        fp.check_budget(feature, {**growth, metric: growth[metric] + 1})
+
+    def test_the_growth_of_every_pair_counts(self):
+        half = int(fp.LIMITS["sys"]["OTA"] * fp.MIB / 2)
+        for sizes, fits in (((half, half - 1), True), ((half, half), False)):
+            parts = {("a", "b"): sizes[0], ("c", "d"): sizes[1]}
+            growth = lambda feature, *pair: dict.fromkeys(fp.LIMITS[feature], parts[pair])  # noqa: E731
+            with patch.object(fp, "revisions", return_value=list(parts)), patch.object(fp, "growth", growth), \
+                    patch.object(fp, "output", return_value="false"), contextlib.redirect_stdout(io.StringIO()), \
+                    (contextlib.nullcontext() if fits else self.assertRaisesRegex(AssertionError, "growth 262,144")):
+                fp.check_feature("sys")
 
     def test_a_build_must_have_the_source_fingerprint(self):
         with tempfile.TemporaryDirectory() as tmp, patch.object(fp, "WORK", Path(tmp)), \
@@ -73,7 +82,7 @@ class FootprintTests(unittest.TestCase):
                 patch.object(fp, "FIXTURES", Path(tmp) / "work/footprint"), \
                 patch.object(fp, "CACHE", Path(tmp) / "cache"), \
                 patch.object(fp, "output", side_effect=lambda *args: answers.get(args[-1], "wanted")), \
-                patch.object(fp, "revisions", return_value=("1111111", "2222222")), \
+                patch.object(fp, "revisions", return_value=[("1111111", "2222222")]), \
                 patch.object(fp, "snapshot", side_effect=lambda rev, folder: folder / rev):
             for feature, limits in fp.LIMITS.items():
                 with self.subTest(feature=feature), contextlib.redirect_stdout(io.StringIO()) as said:
