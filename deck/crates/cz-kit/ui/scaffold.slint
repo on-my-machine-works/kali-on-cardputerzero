@@ -361,6 +361,15 @@ export component DeckScaffold inherits Window {
                 disabled: !sk.enabled || sk.locked;
             }
         }
+        // The digits are text now, so the tabs need Fn.
+        if DeckChrome.typing-digits && !DeckChrome.input-active: Text {
+            x: 5px;
+            y: DeckGeom.soft-y;
+            height: FlipperTheme.button_h;
+            vertical-alignment: center;
+            text: "Fn";
+            color: DeckTheme.dim;
+        }
         if DeckChrome.input-active && DeckChrome.recent-filter != "": Rectangle {
             y: DeckGeom.crumb-y;
             width: parent.width;

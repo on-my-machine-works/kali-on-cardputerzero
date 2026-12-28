@@ -227,7 +227,10 @@ fn photos_notes_and_memos_from_end_to_end() {
     assert!(app.inspect(|m| m.note.tag.is_empty()).unwrap());
     shot::type_text(w, "4f-idf5678");
     key(DeckKey::Right);
-    save("note_live");
+    let f = save("note_live");
+    let ground = f.at(2, 160);
+    let hint = |f: &shot::Frame| f.any_not(ground, 3, 20, 154, 168);
+    assert!(hint(&f), "the soft keys need Fn here");
     function(Key::F8);
     is("live again", &|m| m.camera == Camera::Ready);
     for _ in 0..2 {
@@ -236,7 +239,7 @@ fn photos_notes_and_memos_from_end_to_end() {
         is("saved", &|m| m.saving() == 0);
     }
     is("two photos", &|m| m.photos.len() == 2);
-    save("live_saved");
+    assert!(!hint(&save("live_saved")), "and not here");
     let names = files(&photos);
     let jpegs: Vec<_> = names.iter().filter(|n| n.ends_with(".jpg")).collect();
     assert_eq!(jpegs.len(), 2, "{names:?}");
