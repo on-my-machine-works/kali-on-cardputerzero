@@ -29,6 +29,7 @@ pub enum View {
     AlertPipe,
     Compose,
     NodeDetail,
+    Qr,
     TxConfirm,
     Region,
     Advanced,
@@ -118,6 +119,8 @@ pub struct Model {
     pub interlock: TxInterlock,
     pub loot: Option<LootDir>,
     pub selected_node: Option<MeshNode>,
+    pub qr_frame_idx: usize,
+    pub qr_for_chat: bool,
     pub pending_tx: Option<PendingTx>,
     pub toast: String,
     pub logs: VecDeque<String>,
@@ -181,6 +184,8 @@ impl Model {
             interlock: TxInterlock::new(),
             loot: cz_cap::loot::resolve(APP).ok(),
             selected_node: None,
+            qr_frame_idx: 0,
+            qr_for_chat: false,
             pending_tx: None,
             toast: String::new(),
             logs: VecDeque::new(),
@@ -313,6 +318,50 @@ impl Model {
             }
         }
         out
+    }
+
+    pub fn qr_summary_payload(&self) -> Option<(String, String, Vec<u8>)> {
+        let reg = match self.region {
+            Some(0) | None => "UNSET".into(),
+            Some(c) => region::name(c),
+        };
+        if !self.qr_for_chat {
+            if let Some(n) = self
+                .selected_node
+                .as_ref()
+                .or_else(|| self.nodes.get(self.node_nav.sel))
+            {
+                let id = format!("!{:08x}", n.num);
+                let json = serde_json::json!({
+                    "type": "mesh_node",
+                    "region": reg,
+                    "id": id,
+                    "short_name": n.short_name,
+                    "long_name": n.long_name,
+                    "snr_db": (n.snr * 10.0).round() / 10.0,
+                    "rssi_dbm": n.rssi,
+                    "hops": n.hops,
+                    "last_heard": n.age_label,
+                    "lat": n.lat,
+                    "lon": n.lon,
+                });
+                let preview = format!("{} ({}) SNR {:+.1}", n.short_name, id, n.snr);
+                return Some(("Mesh Node".into(), preview, serde_json::to_vec(&json).ok()?));
+            }
+        }
+        let msg = self
+            .messages
+            .get(self.chat_nav.sel)
+            .or_else(|| self.messages.front())?;
+        let json = serde_json::json!({
+            "type": "mesh_chat",
+            "region": reg,
+            "sender": msg.sender,
+            "body": msg.body,
+            "age": msg.age,
+        });
+        let preview = format!("{}: {}", msg.sender, msg.body);
+        Some(("Mesh Chat".into(), preview, serde_json::to_vec(&json).ok()?))
     }
 
     /// Takes the position only while the receiver has a fix.
@@ -651,12 +700,32 @@ impl Model {
                     self.open_compose();
                     Vec::new()
                 }
+                DeckKey::Soft(1) => {
+                    if self.selected_node.is_some() {
+                        self.qr_frame_idx = 0;
+                        self.qr_for_chat = false;
+                        self.stack.push(View::Qr);
+                    }
+                    Vec::new()
+                }
                 DeckKey::Soft(2) => vec![Effect::SaveLoot],
                 DeckKey::Soft(3) => {
                     self.stack.push(View::Advanced);
                     Vec::new()
                 }
                 k if self.detail_nav.key(k) => Vec::new(),
+                _ => Vec::new(),
+            },
+            View::Qr => match key {
+                DeckKey::Left => {
+                    self.qr_frame_idx = self.qr_frame_idx.wrapping_sub(1);
+                    Vec::new()
+                }
+                DeckKey::Right => {
+                    self.qr_frame_idx = self.qr_frame_idx.wrapping_add(1);
+                    Vec::new()
+                }
+                DeckKey::Enter | DeckKey::Soft(4) => vec![Effect::SaveLoot],
                 _ => Vec::new(),
             },
             View::TxConfirm => match key {
@@ -689,6 +758,14 @@ impl Model {
             View::Advanced => match key {
                 DeckKey::Soft(1) => {
                     self.open_region();
+                    Vec::new()
+                }
+                DeckKey::Soft(2) => {
+                    if !self.messages.is_empty() || !self.nodes.is_empty() {
+                        self.qr_frame_idx = 0;
+                        self.qr_for_chat = !self.messages.is_empty();
+                        self.stack.push(View::Qr);
+                    }
                     Vec::new()
                 }
                 DeckKey::Soft(3) => vec![Effect::SaveLoot],
@@ -989,7 +1066,7 @@ impl Model {
                     chips,
                     softkeys: vec![
                         close,
-                        Softkey::none(),
+                        Softkey::new("QR").enabled(self.selected_node.is_some()),
                         Softkey::new("Save"),
                         Softkey::new("Adv"),
                         Softkey::probe("Msg", self.passive),
@@ -998,6 +1075,39 @@ impl Model {
                     body: Body::Detail(
                         Detail::windowed("Node Summary", &self.detail_nav, &items).key_w(64),
                     ),
+                    ..Default::default()
+                }
+            }
+            View::Qr => {
+                let body = self
+                    .qr_summary_payload()
+                    .and_then(|(kind, preview, payload)| {
+                        cz_kit::qr::build_qr_view(
+                            "Mesh Summary QR",
+                            &kind,
+                            "mesh_item.json",
+                            &payload,
+                            self.qr_frame_idx,
+                            &preview,
+                        )
+                        .ok()
+                        .map(|(qv, _)| Body::Qr(qv))
+                    })
+                    .unwrap_or_else(|| {
+                        Body::Detail(Detail::windowed("No Mesh Data", &self.detail_nav, &[]))
+                    });
+                Screen {
+                    title: "QR Share".into(),
+                    chips,
+                    softkeys: vec![
+                        close,
+                        Softkey::none(),
+                        Softkey::none(),
+                        Softkey::none(),
+                        Softkey::new("Save"),
+                    ],
+                    toast: self.toast.clone(),
+                    body,
                     ..Default::default()
                 }
             }
@@ -1114,7 +1224,7 @@ impl Model {
                     softkeys: vec![
                         close,
                         Softkey::new("Region"),
-                        Softkey::none(),
+                        Softkey::new("QR").enabled(!self.messages.is_empty() || !self.nodes.is_empty()),
                         Softkey::new("Save"),
                         Softkey::new("Refresh"),
                     ],

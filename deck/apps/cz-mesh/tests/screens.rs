@@ -18,6 +18,7 @@ fn assert_native_softkeys(app: &cz_mesh::App) {
         },
         View::Chat | View::NodeDetail => "Msg",
         View::Nodes => "Detail",
+        View::Qr => "Save",
         View::AlertPipe => "Disable",
         View::Compose => "Send",
         View::TxConfirm => "Arm TX",
@@ -199,6 +200,23 @@ fn mesh_progressive_chat_nodes_pipe_and_shots() {
         assert!(body.contains("\"type\":\"chat\"") && body.contains("Ridge relay"), "{body}");
     }
     assert!(!captures.join("cz-mesh").exists());
+
+    shot::press(w, DeckKey::Enter); // NodeDetail
+    assert_eq!(app.inspect(|m| m.view()).unwrap(), View::NodeDetail);
+    shot::press(w, DeckKey::Soft(1)); // [5] QR
+    assert_eq!(app.inspect(|m| m.view()).unwrap(), View::Qr);
+    assert!(app.inspect(|m| m.render().qr().is_some()).unwrap());
+    save("2a_node_qr");
+
+    std::env::set_var("CZ_MOCK_VAULT", "open");
+    shot::press(w, DeckKey::Soft(4));
+    let cap_files: Vec<_> = fs::read_dir(captures.join("cz-mesh"))
+        .unwrap()
+        .filter_map(Result::ok)
+        .collect();
+    assert_eq!(cap_files.len(), 1);
+    shot::press(w, DeckKey::Soft(0)); // -> NodeDetail
+    shot::press(w, DeckKey::Soft(0)); // -> Nodes
 
     // Alert Pipe tab via [6] View softkey + RP-SMA antenna confirm + enable.
     shot::press(w, DeckKey::Soft(2));
