@@ -4,8 +4,9 @@
 use serde::Serialize;
 use serde_json::Value;
 
-pub const CAPTURE_DURATION_S: &str = "30";
-pub const CAPTURE_MAX_PACKETS: &str = "2000";
+/// Longer than `state::EAPOL_WAIT_S`, with room for a slow start of tshark.
+pub const CAPTURE_DURATION_S: &str = "65";
+pub const CAPTURE_MAX_PACKETS: &str = "4000";
 /// `tshark -M`: forget the dissection state this often, so its memory stays small.
 pub const TSHARK_RESET_PACKETS: &str = "500";
 pub const DUMPCAP_FILESIZE_KB: &str = "2048";
@@ -514,9 +515,9 @@ mod tests {
             "-M",
             TSHARK_RESET_PACKETS,
             "-a",
-            "duration:30",
+            "duration:65",
             "-c",
-            "2000",
+            "4000",
             "-o",
             "tcp.desegment_tcp_streams:FALSE",
             "ip.defragment:FALSE",
@@ -528,9 +529,10 @@ mod tests {
             assert!(ts.iter().any(|a| a == flag), "missing tshark flag {flag}: {ts:?}");
         }
         let dc = dumpcap_argv("eth0", "/tmp/test.pcapng");
-        for flag in ["-q", "-i", "eth0", "-f", CAPTURE_FILTER, "-a", "duration:30", "filesize:2048", "-c", "2000", "-w", "/tmp/test.pcapng"] {
+        for flag in ["-q", "-i", "eth0", "-f", CAPTURE_FILTER, "-a", "duration:65", "filesize:2048", "-c", "4000", "-w", "/tmp/test.pcapng"] {
             assert!(dc.iter().any(|a| a == flag), "missing dumpcap flag {flag}: {dc:?}");
         }
+        assert!(CAPTURE_DURATION_S.parse::<f64>().unwrap() > crate::state::EAPOL_WAIT_S);
         assert!(CAPTURE_FILTER.contains("udp port 67 or udp port 68"));
         assert!(CAPTURE_FILTER.contains("or (vlan and ("));
     }

@@ -95,6 +95,8 @@ pub enum Effect {
     /// Apply (`on`) or undo the zero-TX guard on `iface` (privileged helper).
     Guard { iface: String, on: bool },
     Capture { gen: u64, iface: String },
+    /// Decode on after the end of a capture. Its recorded snippet stays.
+    CaptureMore { gen: u64, iface: String },
     StopCapture,
     Lease { iface: String },
     Clone { iface: String, mac: String },
@@ -181,7 +183,10 @@ pub struct Model {
     arp: BTreeMap<String, (String, Option<u16>)>,
     dhcp: Vec<Dhcp>,
     eapol: Option<(u8, bool, u32)>,
-    start_t: Option<f64>,
+    /// How long a capture on a connected port has listened for EAPOL.
+    quiet_s: f64,
+    /// `quiet_s` when the capture under way started.
+    quiet_from: f64,
     clock: f64,
     tx0: Option<u64>,
     tx_now: Option<u64>,
@@ -221,7 +226,8 @@ impl Model {
             arp: BTreeMap::new(),
             dhcp: Vec::new(),
             eapol: None,
-            start_t: None,
+            quiet_s: 0.0,
+            quiet_from: 0.0,
             clock: 0.0,
             tx0: None,
             tx_now: None,
@@ -266,8 +272,26 @@ impl Model {
         self.gen += 1;
         self.capturing = true;
         self.error = None;
-        self.start_t = None;
+        (self.quiet_s, self.quiet_from) = (0.0, 0.0);
         out.push(Effect::Capture { gen: self.gen, iface: self.iface.clone() });
+    }
+
+    /// A cable that went in during the capture has not had its whole minute yet.
+    fn listen_on(&mut self, out: &mut Vec<Effect>) {
+        // Not for a capture that ends at once, or this would never stop.
+        let some = self.quiet_s >= self.quiet_from + 1.0;
+        let own = matches!(self.mode, Mode::Observe | Mode::Passive);
+        if some && own && self.carrier == Some(true) && self.eapol.is_none() && self.quiet_s < EAPOL_WAIT_S {
+            self.gen += 1;
+            self.capturing = true;
+            self.quiet_from = self.quiet_s;
+            out.push(Effect::CaptureMore { gen: self.gen, iface: self.iface.clone() });
+        }
+    }
+
+    /// Whether there was a capture, and it ended.
+    fn stopped(&self) -> bool {
+        !self.capturing && self.gen > 0
     }
 
     /// Silence the interface now, whatever it was doing.
@@ -322,16 +346,14 @@ impl Model {
         Some(self.tx_now?.saturating_sub(self.tx0?))
     }
 
-    fn observed_s(&self) -> f64 {
-        self.start_t.map(|s| self.clock - s).unwrap_or(0.0)
-    }
-
     pub fn dot1x(&self) -> (String, Tone) {
         match self.eapol {
             Some((v, true, _)) => (format!("Required (EAP Request, v{v})"), Tone::Bad),
             Some((v, false, n)) => (format!("EAPOL seen v{v} ×{n}"), Tone::Warn),
-            None if self.observed_s() >= EAPOL_WAIT_S => ("Open drop (no EAPOL 60s)".into(), Tone::Ok),
-            None => (format!("Listening… {:.0}s", self.observed_s()), Tone::Dim),
+            None if self.quiet_s >= EAPOL_WAIT_S => ("Open drop (no EAPOL 60s)".into(), Tone::Ok),
+            None if self.carrier == Some(false) => ("No cable".into(), Tone::Dim),
+            None if self.stopped() => (format!("Not known, stopped at {:.0}s of 60s", self.quiet_s), Tone::Dim),
+            None => (format!("Listening… {:.0}s", self.quiet_s), Tone::Dim),
         }
     }
 
@@ -364,9 +386,6 @@ impl Model {
     pub fn ingest(&mut self, f: &Frame) {
         if f.t > self.clock {
             self.clock = f.t;
-        }
-        if self.start_t.is_none() {
-            self.start_t = Some(f.t);
         }
         if let Some(v) = f.vlan {
             *self.vlans.entry(v).or_insert(0) += 1;
@@ -589,11 +608,14 @@ impl Model {
         let mut v = Vec::new();
         let (d, t) = self.dot1x();
         v.push(Kv::new("802.1X", d).tone(t));
-        let link = match &self.link {
-            Some(l) if !l.lower_up => ("No carrier".to_string(), Tone::Bad),
-            Some(_) if !self.speed.is_empty() => (self.speed.clone(), Tone::Ok),
-            Some(l) => (format!("Up ({})", l.operstate), Tone::Ok),
-            None => ("?".into(), Tone::Dim),
+        let link = match (&self.link, self.carrier) {
+            (_, Some(false)) => ("No carrier".to_string(), Tone::Bad),
+            (Some(l), None) if !l.lower_up => ("No carrier".to_string(), Tone::Bad),
+            (Some(_), _) if !self.speed.is_empty() => (self.speed.clone(), Tone::Ok),
+            // The link was read when the capture started.
+            (Some(l), _) if l.lower_up => (format!("Up ({})", l.operstate), Tone::Ok),
+            (Some(_), _) => ("Up".into(), Tone::Ok),
+            (None, _) => ("?".into(), Tone::Dim),
         };
         v.push(Kv::new("Link", link.0).tone(link.1));
         if let Some(l) = &self.link {
@@ -882,8 +904,9 @@ impl Model {
             }
             Msg::CaptureExited { gen, error } if gen == self.gen => {
                 self.capturing = false;
-                if error.is_some() {
-                    self.error = error;
+                match error {
+                    Some(_) => self.error = error,
+                    None => self.listen_on(&mut out),
                 }
             }
             Msg::Link(l) if l.name == self.iface || self.link.is_none() => {
@@ -902,24 +925,28 @@ impl Model {
                 self.tx_now = Some(c.tx_packets);
                 if let Some((t0, c0)) = self.last {
                     let dt = t - t0;
+                    if self.capturing && self.carrier == Some(true) && self.error.is_none() {
+                        // Time sync can move the clock.
+                        self.quiet_s += dt.clamp(0.0, 2.0);
+                    }
                     if dt > 0.2 {
                         self.rx_rate = Some(c.rx_packets.saturating_sub(c0.rx_packets) as f64 / dt);
                         self.mc_rate = Some(c.rx_multicast.saturating_sub(c0.rx_multicast) as f64 / dt);
                     }
                 }
                 self.last = Some((t, c));
-                if self.start_t.is_none() {
-                    self.start_t = Some(t);
-                }
                 if t > self.clock {
                     self.clock = t;
                 }
             }
             Msg::Carrier(up) => {
-                // A capture lasts half a minute. The cable often goes in later,
+                // A capture lasts about a minute. The cable often goes in later,
                 // and what the port says then is what the user came for.
                 let plugged = up && self.carrier == Some(false);
                 self.carrier = Some(up);
+                if !up {
+                    (self.quiet_s, self.quiet_from) = (0.0, 0.0);
+                }
                 if plugged && !self.capturing && matches!(self.mode, Mode::Observe | Mode::Passive) {
                     self.listen(&mut out);
                 }
@@ -1244,13 +1271,91 @@ mod tests {
         assert_eq!(m.render().chips[1].tone, Tone::Bad, "any TX in passive mode is an alarm");
     }
 
+    fn silent() -> Model {
+        let mut m = Model::new("eth0".into(), vec![], false, 0);
+        m.link_live = |_| false;
+        m.start(&mut Vec::new());
+        m.apply(Msg::Guard(Ok(true)));
+        m
+    }
+
+    fn seconds(m: &mut Model, n: u32, carrier: bool) -> Vec<Effect> {
+        let mut out = Vec::new();
+        for _ in 0..n {
+            let t = m.clock + 1.0;
+            out.extend(m.apply(Msg::Counters { t, c: Counters::default() }));
+            out.extend(m.apply(Msg::Carrier(carrier)));
+        }
+        out
+    }
+
     #[test]
     fn open_port_after_quiet_minute() {
-        let mut m = Model::new("eth0".into(), vec![], false, 0);
-        m.apply(Msg::Counters { t: 0.0, c: Counters::default() });
-        assert_eq!(m.dot1x().1, Tone::Dim);
-        m.apply(Msg::Counters { t: 61.0, c: Counters::default() });
-        assert_eq!(m.dot1x(), ("Open drop (no EAPOL 60s)".to_string(), Tone::Ok));
+        let mut m = silent();
+        assert_eq!(m.dot1x(), ("Listening… 0s".to_string(), Tone::Dim));
+        // The first two ticks tell the carrier and the time.
+        seconds(&mut m, 60, true);
+        assert_eq!(m.dot1x(), ("Listening… 59s".to_string(), Tone::Dim));
+        seconds(&mut m, 1, true);
+        let open = ("Open drop (no EAPOL 60s)".to_string(), Tone::Ok);
+        assert_eq!(m.dot1x(), open);
+        m.apply(Msg::CaptureExited { gen: 1, error: None });
+        seconds(&mut m, 5, true);
+        assert_eq!((m.dot1x(), m.capturing), (open, false), "the end of the capture changes nothing");
+        seconds(&mut m, 1, false);
+        assert_eq!(m.dot1x().0, "No cable");
+        seconds(&mut m, 1, true);
+        assert_eq!(m.dot1x(), ("Listening… 0s".to_string(), Tone::Dim));
+    }
+
+    #[test]
+    fn a_port_is_not_called_open_without_a_whole_quiet_minute() {
+        let mut m = silent();
+        seconds(&mut m, 200, false);
+        assert_eq!(m.dot1x(), ("No cable".to_string(), Tone::Dim));
+
+        let mut m = silent();
+        seconds(&mut m, 30, true);
+        m.apply(Msg::CaptureExited { gen: 1, error: Some("tshark: not installed".into()) });
+        seconds(&mut m, 200, true);
+        assert_eq!(m.dot1x(), ("Not known, stopped at 29s of 60s".to_string(), Tone::Dim));
+
+        let mut m = silent();
+        seconds(&mut m, 5, true);
+        m.apply(Msg::Counters { t: m.clock + 3600.0, c: Counters::default() });
+        assert_eq!(m.dot1x().0, "Listening… 6s");
+    }
+
+    #[test]
+    fn the_link_row_follows_the_cable() {
+        let mut m = silent();
+        let link = |m: &Model| m.health_kvs().into_iter().find(|k| k.key == "Link").map(|k| (k.value, k.tone)).unwrap();
+        m.apply(Msg::Link(crate::parse::IpLink { name: "eth0".into(), operstate: "DOWN".into(), ..Default::default() }));
+        assert_eq!(link(&m), ("No carrier".into(), Tone::Bad));
+        m.apply(Msg::Carrier(true));
+        assert_eq!(link(&m), ("Up".into(), Tone::Ok), "without the old state of the interface");
+        m.apply(Msg::Speed("1G FULL".into()));
+        assert_eq!(link(&m), ("1G FULL".into(), Tone::Ok));
+        m.apply(Msg::Carrier(false));
+        assert_eq!(link(&m), ("No carrier".into(), Tone::Bad), "the speed is the last one");
+    }
+
+    #[test]
+    fn a_cable_that_goes_in_late_gets_its_whole_minute() {
+        let mut m = silent();
+        seconds(&mut m, 40, false);
+        seconds(&mut m, 25, true);
+        let out = m.apply(Msg::CaptureExited { gen: 1, error: None });
+        assert_eq!(out, [Effect::CaptureMore { gen: 2, iface: "eth0".into() }]);
+        assert_eq!(m.dot1x().0, "Listening… 24s");
+        assert!(m.apply(Msg::CaptureExited { gen: 2, error: None }).is_empty(), "one that ends at once is not repeated");
+
+        let mut m = silent();
+        seconds(&mut m, 40, false);
+        seconds(&mut m, 25, true);
+        m.apply(Msg::CaptureExited { gen: 1, error: None });
+        seconds(&mut m, 36, true);
+        assert_eq!(m.dot1x().1, Tone::Ok);
     }
 
     #[test]

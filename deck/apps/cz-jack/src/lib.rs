@@ -135,6 +135,7 @@ impl Inner {
             match e {
                 Effect::Guard { iface, on } => self.guard(iface, on),
                 Effect::Capture { gen, iface } => self.capture(gen, &iface),
+                Effect::CaptureMore { gen, iface } => self.decode(gen, &iface),
                 Effect::StopCapture => self.stop_capture(),
                 Effect::Lease { iface } => {
                     // The exit hook stops the DHCP client too.
@@ -260,7 +261,10 @@ impl Inner {
         let _ = std::fs::remove_file(&snip);
         let a = parse::dumpcap_argv(iface, &snip.display().to_string());
         self.dumpcap = Some(cz_runner::spawn(Spec::new(&a[0]).args(a[1..].iter().cloned()).fixture("jack/dumpcap.txt"), |_| {}));
+        self.decode(gen, iface);
+    }
 
+    fn decode(&mut self, gen: u64, iface: &str) {
         #[allow(clippy::large_enum_variant)]
         enum Ev {
             Frame(parse::Frame),
