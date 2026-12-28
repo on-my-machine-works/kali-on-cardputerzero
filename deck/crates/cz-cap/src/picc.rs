@@ -127,6 +127,8 @@ pub struct PiccSession {
     pub rx_chain_buf: Vec<u8>,
     pub last_tx: Option<(u8, Vec<u8>)>,
     pub released: bool,
+    /// At the end the chip goes on listening, for the next selection of the card.
+    pub stay: bool,
 }
 
 impl PiccSession {
@@ -148,7 +150,20 @@ impl PiccSession {
             rx_chain_buf: Vec::new(),
             last_tx: None,
             released: false,
+            stay: false,
         }
+    }
+
+    fn end<B: NfcBackend>(&mut self, backend: &mut B, asleep: bool) {
+        if asleep {
+            backend.target_sleep();
+        } else if self.stay {
+            backend.target_sense();
+        }
+        if !self.stay {
+            backend.target_stop();
+        }
+        self.released = true;
     }
 
     pub fn next_keepalive_timeout_ms(&self) -> Option<i32> {
@@ -198,8 +213,7 @@ impl PiccSession {
             match backend.target_poll() {
                 TargetEvent::Idle => break,
                 TargetEvent::FieldLost => {
-                    backend.target_stop();
-                    self.released = true;
+                    self.end(backend, false);
                     return;
                 }
                 TargetEvent::BadFrame | TargetEvent::Activated => {}
@@ -217,9 +231,7 @@ impl PiccSession {
                         let with_cid = (pcb & 0x08) != 0;
                         let resp = self.build_s_deselect(with_cid);
                         let _ = backend.target_tx_crc_a(&resp);
-                        backend.target_sleep();
-                        backend.target_stop();
-                        self.released = true;
+                        self.end(backend, true);
                         return;
                     } else {
                         backend.target_unmask_rx();
@@ -234,8 +246,7 @@ impl PiccSession {
                 self.awaiting_wtx_ack = true;
                 self.last_host_deadline_base = Instant::now();
             } else {
-                backend.target_stop();
-                self.released = true;
+                self.end(backend, false);
             }
         }
     }
@@ -258,8 +269,7 @@ impl PiccSession {
         if !self.saw_first_iblock && is_pps_106k(&frame, self.cid) {
             self.saw_first_iblock = true;
             if !backend.target_tx_crc_a(&[pcb]) {
-                backend.target_stop();
-                self.released = true;
+                self.end(backend, false);
                 return Some(Err(Pn532Status::TargetReleased));
             }
             return None;
@@ -291,9 +301,7 @@ impl PiccSession {
             if (pcb & 0xF7) == 0xC2 {
                 let resp = self.build_s_deselect(has_cid);
                 let _ = backend.target_tx_crc_a(&resp);
-                backend.target_sleep();
-                backend.target_stop();
-                self.released = true;
+                self.end(backend, true);
                 return Some(Err(Pn532Status::TargetReleased));
             }
             backend.target_unmask_rx();
@@ -308,8 +316,7 @@ impl PiccSession {
                 if let Some((last_bn, ref last_frame)) = self.last_tx {
                     if req_bn == last_bn && (last_frame[0] & 0xE2) == 0x02 {
                         if !backend.target_tx_crc_a(last_frame) {
-                            backend.target_stop();
-                            self.released = true;
+                            self.end(backend, false);
                             return Some(Err(Pn532Status::TargetReleased));
                         }
                         return None;
@@ -317,8 +324,7 @@ impl PiccSession {
                 }
                 let ack = self.build_r_ack(self.expected_pcd_bn ^ 1, has_cid);
                 if !backend.target_tx_crc_a(&ack) {
-                    backend.target_stop();
-                    self.released = true;
+                    self.end(backend, false);
                     return Some(Err(Pn532Status::TargetReleased));
                 }
                 return None;
@@ -339,8 +345,7 @@ impl PiccSession {
             // Duplicate block number: retransmit our previous frame (R(ACK) or I-block).
             if let Some((_, ref last_frame)) = self.last_tx {
                 if !backend.target_tx_crc_a(last_frame) {
-                    backend.target_stop();
-                    self.released = true;
+                    self.end(backend, false);
                     return Some(Err(Pn532Status::TargetReleased));
                 }
             } else {
@@ -351,8 +356,7 @@ impl PiccSession {
         }
 
         if self.rx_chain_buf.len() + (frame.len() - hdr_len) > 4096 {
-            backend.target_stop();
-            self.released = true;
+            self.end(backend, false);
             return Some(Err(Pn532Status::Framing));
         }
         self.rx_chain_buf.extend_from_slice(&frame[hdr_len..]);
@@ -362,8 +366,7 @@ impl PiccSession {
             // More chained PCD I-blocks follow: acknowledge received block number.
             let ack = self.build_r_ack(pcd_bn, has_cid);
             if !backend.target_tx_crc_a(&ack) {
-                backend.target_stop();
-                self.released = true;
+                self.end(backend, false);
                 return Some(Err(Pn532Status::TargetReleased));
             }
             self.last_tx = Some((pcd_bn, ack));
