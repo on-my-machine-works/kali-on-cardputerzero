@@ -656,6 +656,7 @@ pub struct QrFerryScreen {
     /// Codes each second.
     fps: u8,
     vault_locked: bool,
+    /// Waits for [`QrFerryScreen::take_notice`].
     notice: Option<String>,
     export: std::cell::RefCell<Option<ExportState>>,
     dirty: std::cell::Cell<bool>,
@@ -786,19 +787,17 @@ impl QrFerryScreen {
         ex.cached_image.clone()
     }
 
-    fn header_row_count(&self) -> usize {
-        if self.notice.is_some() {
-            2
-        } else {
-            1
-        }
-    }
-
     pub fn selected_row(&self) -> i32 {
         if self.export.borrow().is_some() || self.entries.is_empty() {
             return -1;
         }
-        (self.header_row_count() + self.selected) as i32
+        // Below the title.
+        1 + self.selected as i32
+    }
+
+    /// What went wrong, for a dialog: a row of its own can be off the screen.
+    pub fn take_notice(&mut self) -> Option<String> {
+        self.notice.take()
     }
 
     pub fn buttons(&self) -> [&'static str; 5] {
@@ -835,9 +834,6 @@ impl QrFerryScreen {
         };
         out.push(make(0, &title, &format!("{} file(s)", self.entries.len()), false));
         let room = i32::from(flipper_ui::PANEL_W) - 2 * MARGIN_H - 8;
-        if let Some(msg) = &self.notice {
-            out.push(make(3, &fit_in(&ROW, &ascii(msg), room), "", false));
-        }
         if self.entries.is_empty() {
             let empty = if self.vault_locked {
                 "Vault locked; no RAM loot in cz-loot/"
@@ -890,7 +886,6 @@ impl QrFerryScreen {
             last_tick: std::time::Instant::now(),
             cached_image: None,
         });
-        self.notice = None;
         self.dirty.set(true);
         Ok(())
     }
@@ -908,8 +903,8 @@ impl QrFerryScreen {
             return;
         };
         if entry.oversized {
-            self.notice =
-                Some(format!("Over 4 KB ({}): {}", format_bytes(entry.size), entry.file_name));
+            let size = format_bytes(entry.size);
+            self.notice = Some(format!("{}\nhas {size}. The limit is 4 KB.", entry.file_name));
             self.dirty.set(true);
             return;
         }
@@ -1024,25 +1019,19 @@ impl QrFerryScreen {
         let page = flipper_ui::theme::count::DETAIL_VISIBLE_ROWS;
         if let Some(to) = key.jump(self.selected as i32, count as i32 - 1, page) {
             self.selected = to as usize;
-            self.notice = None;
             self.dirty.set(true);
         }
         match key {
             FlipperKey::Back | FlipperKey::Escape => return FerryKeyResult::ExitToMenu,
             FlipperKey::Up if count > 0 => {
                 self.selected = (self.selected + count - 1) % count;
-                self.notice = None;
                 self.dirty.set(true);
             }
             FlipperKey::Down if count > 0 => {
                 self.selected = (self.selected + 1) % count;
-                self.notice = None;
                 self.dirty.set(true);
             }
-            FlipperKey::View => {
-                self.notice = None;
-                self.refresh();
-            }
+            FlipperKey::View => self.refresh(),
             FlipperKey::Edit => {
                 self.density = self.density.toggle();
                 self.dirty.set(true);
@@ -1220,6 +1209,7 @@ mod tests {
     fn browser(files: &[(&str, u64)]) -> QrFerryScreen {
         let mut screen = QrFerryScreen::open();
         screen.vault_locked = false;
+        screen.take_notice();
         let entries = files.iter().map(|(path, size)| FerryFileEntry {
             path: PathBuf::from("/nonexistent").join(path),
             rel_display: path.to_string(),
@@ -1234,6 +1224,28 @@ mod tests {
         screen.entries = entries.collect();
         screen.selected = 0;
         screen
+    }
+
+    #[test]
+    fn a_file_that_is_too_large_says_so_also_at_the_end_of_the_list() {
+        use flipper_ui::FlipperKey;
+        let names: Vec<String> = (1..=12).map(|i| format!("radio/{i:02}.sub")).collect();
+        let mut files: Vec<(&str, u64)> = names.iter().map(|n| (n.as_str(), 100)).collect();
+        files[11].1 = 18432;
+        let mut screen = browser(&files);
+        assert_eq!(screen.selected_row(), 1);
+        screen.handle_key(FlipperKey::Up);
+        assert_eq!(screen.selected_row(), 12);
+        let rows = screen.rows().len();
+        screen.handle_key(FlipperKey::Ok);
+        assert!(screen.export_image().is_none());
+        assert_eq!((screen.rows().len(), screen.selected_row()), (rows, 12), "no row moves");
+        let why = screen.take_notice().expect("a reason");
+        assert_eq!(why, "12.sub\nhas 18.0 KB. The limit is 4 KB.");
+        assert_eq!(screen.take_notice(), None, "said once");
+        screen.handle_key(FlipperKey::Up);
+        screen.handle_key(FlipperKey::Ok);
+        assert!(screen.take_notice().expect("a reason").starts_with("Read error"));
     }
 
     #[test]

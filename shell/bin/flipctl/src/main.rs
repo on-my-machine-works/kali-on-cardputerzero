@@ -8834,6 +8834,22 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
                 window.request_redraw();
                 eprintln!("update         asking to restart the device");
             }
+            if !in_app && dialog.is_none() {
+                if let Some(detail::Live::QrFerry(ferry)) = live.as_mut() {
+                    if let Some(why) = ferry.take_notice() {
+                        let lines = why
+                            .lines()
+                            .flat_map(|l| {
+                                dialog_wrap(&l.split(' ').map(str::to_string).collect::<Vec<_>>())
+                            })
+                            .map(|l| flipper_ui::font::fit(&l, DIALOG_TEXT_W))
+                            .collect();
+                        dialog =
+                            Some(Dialog { lines, left: "Back", right: "", act: DialogAct::None });
+                        window.request_redraw();
+                    }
+                }
+            }
             if can_show_low_bat && !in_app && dialog.is_none() {
                 if let Some(lines) = cz::vault::take_notice() {
                     dialog = Some(Dialog { lines, left: "Back", right: "", act: DialogAct::None });
