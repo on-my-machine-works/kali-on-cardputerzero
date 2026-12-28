@@ -47,6 +47,7 @@ export component DeckTable inherits Rectangle {
     in property <int> top;
     in property <string> empty-text: "No data";
     in property <string> header-text;
+    in property <int> header-tone: 1;
     // Badge slot (e.g. [+NEW]) and inline pixel bar slot (e.g. MTR avg/worst).
     in property <length> badge-x: 0px;
     in property <length> badge-w: 0px;
@@ -62,7 +63,7 @@ export component DeckTable inherits Rectangle {
         height: 16px;
         text: root.header-text;
         font-family: PanelFonts.title;
-        color: DeckTheme.dim;
+        color: DeckTheme.tone(root.header-tone);
         overflow: elide;
     }
     if root.header-text == "": Rectangle {
@@ -226,6 +227,7 @@ export component DeckDetail inherits Rectangle {
     width: DeckGeom.width;
     height: DeckGeom.body-h;
     in property <string> heading;
+    in property <int> heading-tone: 1;
     in property <[DeckKv]> items;
     in property <int> selected: -1;
     in property <int> total;
@@ -240,7 +242,7 @@ export component DeckDetail inherits Rectangle {
         height: 16px;
         text: root.heading;
         font-family: PanelFonts.title;
-        color: DeckTheme.dim;
+        color: DeckTheme.tone(root.heading-tone);
         overflow: elide;
     }
     Rectangle {

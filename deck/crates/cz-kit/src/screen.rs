@@ -6,7 +6,7 @@
 //! then pushes it to the window with [`apply_screen!`](crate::apply_screen),
 //! which fills `DeckChrome` and the `DeckView` global behind `DeckBody`.
 
-use crate::model::{Chip, Kv, Row, Softkey};
+use crate::model::{Chip, Kv, Row, Softkey, Tone};
 use crate::nav::ListNav;
 
 pub const TOAST_PX: u32 = 148;
@@ -28,6 +28,8 @@ pub struct Table {
     pub top: usize,
     /// Replaces the column titles when not empty.
     pub header: String,
+    /// `None` is the usual dim one.
+    pub header_tone: Option<Tone>,
     pub empty: String,
     /// `(x, w)` of the badge slot, `(0, 0)` for none.
     pub badge: (u32, u32),
@@ -60,6 +62,11 @@ impl Table {
         self
     }
 
+    pub fn header_tone(mut self, t: Tone) -> Self {
+        self.header_tone = Some(t);
+        self
+    }
+
     pub fn empty(mut self, e: impl Into<String>) -> Self {
         self.empty = e.into();
         self
@@ -80,6 +87,8 @@ impl Table {
 #[derive(Clone, Debug, PartialEq)]
 pub struct Detail {
     pub heading: String,
+    /// `None` is the usual dim one.
+    pub heading_tone: Option<Tone>,
     /// The visible window only.
     pub items: Vec<Kv>,
     pub selected: i32,
@@ -94,6 +103,7 @@ impl Detail {
     pub fn windowed(heading: impl Into<String>, nav: &ListNav, items: &[Kv]) -> Self {
         Self {
             heading: heading.into(),
+            heading_tone: None,
             items: nav.window(items).to_vec(),
             selected: nav.sel_in_window(),
             total: nav.len,
@@ -105,6 +115,11 @@ impl Detail {
 
     pub fn empty(mut self, e: impl Into<String>) -> Self {
         self.empty = e.into();
+        self
+    }
+
+    pub fn heading_tone(mut self, t: Tone) -> Self {
+        self.heading_tone = Some(t);
         self
     }
 
@@ -252,6 +267,7 @@ macro_rules! apply_screen {
                 v.set_rows($crate::slint_rows!(DeckRow, &t.rows));
                 v.set_compact(t.compact);
                 v.set_header_text(t.header.as_str().into());
+                v.set_header_tone(t.header_tone.unwrap_or($crate::Tone::Dim) as i32);
                 v.set_badge_x(t.badge.0 as f32);
                 v.set_badge_w(t.badge.1 as f32);
                 v.set_bar_x(t.bar.0 as f32);
@@ -264,6 +280,7 @@ macro_rules! apply_screen {
             $crate::screen::Body::Detail(d) => {
                 v.set_page(1);
                 v.set_heading(d.heading.as_str().into());
+                v.set_header_tone(d.heading_tone.unwrap_or($crate::Tone::Dim) as i32);
                 v.set_items($crate::slint_kvs!(DeckKv, &d.items));
                 v.set_key_w(d.key_w as f32);
                 v.set_selected(d.selected);

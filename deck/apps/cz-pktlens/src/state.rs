@@ -734,6 +734,7 @@ impl Model {
             .collect();
         Body::Detail(Detail {
             heading,
+            heading_tone: None,
             items,
             selected: nav.sel_in_window(),
             total: nav.len,

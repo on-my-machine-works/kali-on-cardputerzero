@@ -24,6 +24,7 @@ export global DeckView {
     in-out property <[DeckKv]> items;
     in-out property <length> key-w: 84px;
     // Both.
+    in-out property <int> header-tone: 1;
     in-out property <int> selected: -1;
     in-out property <int> total;
     in-out property <int> top;
@@ -41,6 +42,7 @@ export component DeckBody inherits Rectangle {
         total: DeckView.total;
         top: DeckView.top;
         header-text: DeckView.header-text;
+        header-tone: DeckView.header-tone;
         empty-text: DeckView.empty-text;
         badge-x: DeckView.badge-x;
         badge-w: DeckView.badge-w;
@@ -49,6 +51,7 @@ export component DeckBody inherits Rectangle {
     }
     if DeckView.page == 1: DeckDetail {
         heading: DeckView.heading;
+        heading-tone: DeckView.header-tone;
         items: DeckView.items;
         selected: DeckView.selected;
         total: DeckView.total;
