@@ -1,0 +1,20 @@
+[Unit]
+Description=CardputerZero Boot Status Record
+DefaultDependencies=no
+Conflicts=shutdown.target
+After=systemd-remount-fs.service
+# It has to read the saved clock before systemd-timesyncd changes it
+Before=systemd-timesyncd.service shutdown.target
+
+[Service]
+# Ready when it has read the saved clock. Then it waits for the RTC, and the boot goes on
+Type=notify
+NotifyAccess=all
+RemainAfterExit=yes
+ExecStart=/usr/bin/cz-boot-status boot
+ExecStop=/usr/bin/cz-boot-status stop clean
+TimeoutStartSec=15
+TimeoutStopSec=5
+
+[Install]
+WantedBy=sysinit.target

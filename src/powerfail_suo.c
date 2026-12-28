@@ -13,7 +13,8 @@
  * Shutdown sequence on switch-off:
  *   1. Debounce GPIO6 (default 150 ms; abort & re-arm if GPIO6 returned high).
  *   2. Blank LCD backlight immediately for crisp tactile/visual feedback.
- *   3. Close any open vault. Synchronously flush /boot/firmware and / via sync_filesystem() while
+ *   3. Close any open vault, and note the cause of the stop if cz-boot-status saves it.
+ *      Synchronously flush /boot/firmware and / via sync_filesystem() while
  *      holding s_umount read lock, plus trigger SysRq S for any extra mounts.
  *   4. Trigger SysRq U (emergency read-only remount) and poll sb_rdonly() on
  *      / and /boot/firmware until both superblocks complete SB_RDONLY.
@@ -195,39 +196,54 @@ static void ensure_sysrq_sync_remount_enabled(void)
 		sysrq_toggle_support(mask | need);
 }
 
-static bool vault_mapped(void)
+static bool path_exists(const char *name)
 {
 	struct path path;
 
-	if (kern_path("/dev/mapper/cz_vault", LOOKUP_FOLLOW, &path))
+	if (kern_path(name, LOOKUP_FOLLOW, &path))
 		return false;
 	path_put(&path);
 	return true;
 }
 
-static void close_vault(struct device *dev, ktime_t start)
+/* Does nothing without `busy`. The helper removes `busy` when it is done. */
+static void run_helper(struct device *dev, char **argv, const char *busy, ktime_t start)
 {
-	static char *argv[] = { "/usr/bin/cz-vault", "lock", "--force", NULL };
 	static char *envp[] = { "PATH=/usr/sbin:/usr/bin:/sbin:/bin", NULL };
 
-	if (!vault_mapped())
+	if (!path_exists(busy))
 		return;
 
 	/* The switch bypasses systemd. Reserve half the 8 s rail hold for
 	 * root writeback, SysRq U and the card, even if userspace stalls.
 	 */
 	if (call_usermodehelper(argv[0], argv, envp, UMH_NO_WAIT)) {
-		dev_warn(dev, "cannot start vault shutdown\n");
+		dev_warn(dev, "cannot start %s\n", argv[0]);
 		return;
 	}
-	while (vault_mapped()) {
+	while (path_exists(busy)) {
 		if (ktime_ms_delta(ktime_get_boottime(), start) >= 4000) {
-			dev_warn(dev, "vault still mapped at cutoff deadline\n");
+			dev_warn(dev, "%s not done at cutoff deadline\n", argv[0]);
 			return;
 		}
 		msleep(20);
 	}
-	dev_info(dev, "vault closed before root sync\n");
+	dev_info(dev, "%s done before root sync\n", argv[0]);
+}
+
+static void close_vault(struct device *dev, ktime_t start)
+{
+	static char *argv[] = { "/usr/bin/cz-vault", "lock", "--force", NULL };
+
+	run_helper(dev, argv, "/dev/mapper/cz_vault", start);
+}
+
+/* The file is only there after `cz-boot-status persist on`. */
+static void note_powerfail(struct device *dev, ktime_t start)
+{
+	static char *argv[] = { "/usr/bin/cz-boot-status", "stop", "powerfail", NULL };
+
+	run_helper(dev, argv, "/var/lib/cz-boot/open", start);
 }
 
 static void powerfail_suo_work(struct work_struct *work)
@@ -278,6 +294,7 @@ static void powerfail_suo_work(struct work_struct *work)
 		backlight_device_set_brightness(data->backlight, 0);
 
 	close_vault(data->dev, t_start);
+	note_powerfail(data->dev, t_start);
 
 	/*
 	 * 1. Synchronous VFS + journal flush on /boot/firmware (FAT32) and / (ext4)
@@ -526,5 +543,5 @@ module_platform_driver(powerfail_suo_driver);
 
 MODULE_AUTHOR("dianjixz <dianjixz@m5stack.com>");
 MODULE_DESCRIPTION("CardputerZero synchronous power-fail sync/remount-ro/cutoff driver");
-MODULE_VERSION("2");
+MODULE_VERSION("3");
 MODULE_LICENSE("GPL");

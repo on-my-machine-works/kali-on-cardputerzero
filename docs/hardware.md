@@ -129,6 +129,34 @@ pinctrl set 15 ip                                # Set it back to an input
 - Do not drive `GPIO2`/`GPIO3` (I2C) or `GPIO7`, `GPIO9`, `GPIO10`, and `GPIO11` (SPI). The keyboard and the LCD use the same buses.
 - For the pin positions, see the [M5Stack CardputerZero page](https://docs.m5stack.com/en/CardputerZero).
 
+## Find the Cause of an Unexpected Restart
+
+At each boot, the system writes one record to `/run/cz-boot-status`. This file is in RAM, and only `root` can read it. The record has no boot ID, network name, address, hostname, or user name. To show it, run `sudo cz-boot-status`:
+
+| Field | Meaning |
+| :--- | :--- |
+| `boot_utc` | The time of the record, a few seconds after the kernel starts. |
+| `last_saved_utc` | The last time that the previous boot saved its clock. It does this every minute, and when it shuts down. In `Passive`, internet time is off, so this time can be old. |
+| `clock_gap_s` | The seconds between these two times. A restart gives less than about 90. A larger value shows that the device was off, or did not respond, for that time. A negative value shows that the clock went back. |
+| `rsts`, `throttled` | The reset cause and the power flags of the firmware (`vcgencmd get_rsts` and `get_throttled`). |
+| `ext4_recovery` | `1`: the kernel repaired the filesystem at this boot, or the filesystem has saved errors. This is usual after a sudden loss of power. |
+| `batt_pct`, `batt_mv` | The battery level and voltage at boot. |
+| `persist`, `prev_stop` | `0` and `na`, unless you save the records (see below). |
+
+`na` means that the value is not known. After an update, for example, the time fields are `na` until the next boot.
+
+By default, nothing is written to the card. To find a problem that comes back after many restarts, save the records for a time:
+
+1. Run `sudo cz-boot-status persist on`. The device then keeps the last 32 records in `/var/lib/cz-boot`, which only `root` can open.
+2. After an unexpected restart, run `sudo cz-boot-status` and look at `prev_stop`:
+   - `clean`: a usual shutdown or restart.
+   - `powerfail`: somebody turned the power switch off.
+   - `unclean`: the power went away, or the system stopped with no shutdown.
+   - `first`: there is no record of an earlier boot.
+3. When you are done, run `sudo cz-boot-status persist off`. It overwrites the saved records with zeros and deletes them.
+
+A microSD card can keep old copies of overwritten data in places that software cannot reach.
+
 ## Battery Life
 
 The battery is rated at 1,750 mAh. These numbers come from the battery gauge (`bq27220`) on a CardputerZero with v0.9.0. Wi-Fi was connected, with no HDMI, USB devices, or Cap. Each state is an average of 45 seconds. The runtime is the full charge of this unit (1,685 mAh) divided by the draw.

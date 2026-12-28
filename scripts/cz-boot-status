@@ -1,0 +1,183 @@
+#!/bin/sh
+# cz-boot-status - One record about this boot, to find the cause of an unexpected restart
+#
+# The record is only in RAM, in /run/cz-boot-status. It never has a boot ID, a name or an address.
+#
+# Usage:
+#   sudo cz-boot-status               # Show the record, and the saved ones
+#   sudo cz-boot-status persist on    # Debugging: also save the last 32 records on the card
+#   sudo cz-boot-status persist off   # Overwrite and delete the saved records (default)
+#
+# cz-boot-status.service runs `boot` and `stop clean`. The power switch driver runs
+# `stop powerfail`, and waits until $OPEN is gone.
+
+set -u
+umask 077
+
+ROOT="${CZ_BOOT_ROOT:-}"
+RECORD="$ROOT/run/cz-boot-status"
+CLOCK="$ROOT/var/lib/systemd/timesync/clock"
+DIR="$ROOT/var/lib/cz-boot"
+MARKER="$DIR/persist"
+LOG="$DIR/boots.log"
+OPEN="$DIR/open"
+STOP="$DIR/stop"
+MAX=32
+
+die() { echo "cz-boot-status: $*" >&2; exit 1; }
+persists() { [ -f "$MARKER" ] && [ -O "$MARKER" ]; }
+utc() { date -u "$@" +%Y-%m-%dT%H:%M:%SZ; }
+number() { case "$1" in ''|*[!0-9]*) echo na ;; *) echo "$1" ;; esac; }
+
+zero() {
+    size="$(stat -Lc %s "$1")" || return
+    [ "$size" -eq 0 ] || dd if=/dev/zero of="$1" bs="$size" count=1 conv=notrunc,fsync status=none
+}
+
+erase() {
+    [ -L "$1" ] || zero "$1" || return
+    rm -f "$1"
+}
+
+# A power cut leaves the old or the new content. The old one is overwritten.
+put() {
+    cat > "$1.new" && sync "$1.new" || return
+    if [ -f "$1" ]; then exec 3< "$1"; else exec 3< /dev/null; fi
+    mv -f "$1.new" "$1" && sync "${1%/*}" || return
+    [ ! -f /dev/fd/3 ] || zero /dev/fd/3
+}
+
+firmware() {
+    value="$(vcgencmd "$1" 2>/dev/null)" || value=""
+    value="${value##*=}"
+    value="${value#0x}"
+    case "$value" in ''|*[!0-9a-fA-F]*) echo na ;; *) echo "0x$value" ;; esac
+}
+
+battery() {
+    for supply in "$ROOT"/sys/class/power_supply/*; do
+        [ "$(cat "$supply/type" 2>/dev/null)" = Battery ] || continue
+        number "$(cat "$supply/$1" 2>/dev/null)"
+        return
+    done
+    echo na
+}
+
+# The kernel repairs the filesystem when it mounts it, so only its log tells.
+ext4_recovery() {
+    device="$(readlink "$ROOT/sys/dev/block/$(mountpoint -d /)")"
+    device="${device##*/}"
+    lines="$(dmesg 2>/dev/null | grep -F "EXT4-fs ($device): ")"
+    errors="$(number "$(cat "$ROOT/sys/fs/ext4/$device/errors_count" 2>/dev/null)")"
+    case "$errors:$lines" in
+        [1-9]*|*"recovery complete"*|*"orphan cleanup"*) echo 1 ;;
+        *"mounted filesystem"*) echo 0 ;;
+        *) echo na ;;
+    esac
+}
+
+# Until the driver of the RTC loads, the clock shows the saved time, so there would be no gap.
+clock_is_set() {
+    { read -r rtc < "$ROOT/sys/class/rtc/rtc0/since_epoch"; } 2>/dev/null || return
+    ahead=$(($(date +%s) - rtc))
+    [ "${ahead#-}" -le 2 ]
+}
+
+# An `open` with no text is from a boot that did not get to `stop`.
+last_stop() {
+    for file in "$OPEN" "$STOP"; do
+        [ -f "$file" ] || continue
+        kind=""
+        read -r kind _ < "$file"
+        case "$kind" in clean|powerfail) echo "$kind" ;; *) echo unclean ;; esac
+        return
+    done
+    echo first
+}
+
+save_record() {
+    chmod 700 "$DIR" && chmod 600 "$MARKER" || return
+    { [ ! -f "$LOG" ] || tail -n $((MAX - 1)) "$LOG"; cat "$RECORD"; } | put "$LOG" &&
+        : | put "$OPEN" &&
+        { [ ! -e "$STOP" ] || erase "$STOP"; } && sync "$DIR"
+}
+
+boot() {
+    [ ! -e "$RECORD" ] || return 0
+    # systemd-timesyncd changes this time when it starts, so the unit has to come first.
+    saved=""
+    [ -d "$ROOT/run/systemd/timesync" ] || saved="$(stat -c %Y "$CLOCK" 2>/dev/null)"
+    [ -z "${NOTIFY_SOCKET:-}" ] || systemd-notify --ready
+
+    tries=50
+    until clock_is_set && [ "$(battery voltage_now)" != na ]; do
+        tries=$((tries - 1))
+        [ "$tries" -gt 0 ] || break
+        sleep 0.2
+    done
+    now="$(date +%s)"
+    last=na gap=na persist=0 previous=na
+    if [ -n "$saved" ]; then
+        last="$(utc -d "@$saved")"
+        ! clock_is_set || gap=$((now - saved))
+    fi
+    millivolts="$(battery voltage_now)"
+    [ "$millivolts" = na ] || millivolts=$((millivolts / 1000))
+    if persists; then persist=1 previous="$(last_stop)"; fi
+
+    echo "boot_utc=$(utc -d "@$now") last_saved_utc=$last clock_gap_s=$gap" \
+        "rsts=$(firmware get_rsts) throttled=$(firmware get_throttled) ext4_recovery=$(ext4_recovery)" \
+        "batt_pct=$(battery capacity) batt_mv=$millivolts persist=$persist prev_stop=$previous" | put "$RECORD"
+    [ "$persist" = 0 ] || save_record
+}
+
+stop() {
+    [ -f "$OPEN" ] || return 0
+    echo "$1 stop_utc=$(utc)" | put "$OPEN" && mv -f "$OPEN" "$STOP" && sync "$DIR"
+}
+
+mark_record() {
+    sed "s/persist=.*/persist=$1 prev_stop=$2/" "$RECORD" | put "$RECORD"
+}
+
+persist_on() {
+    ! persists || return 0
+    [ -f "$RECORD" ] || die "there is no record of this boot. Reboot first"
+    delete_saved
+    mkdir -m 700 "$DIR" && : > "$MARKER" && sync "${DIR%/*}" && mark_record 1 first && save_record
+}
+
+delete_saved() {
+    [ -e "$DIR" ] || return 0
+    for file in "$DIR"/*; do
+        [ ! -e "$file" ] || erase "$file" || die "cannot delete $file"
+    done
+    rmdir "$DIR" || die "cannot delete $DIR"
+    sync "${DIR%/*}"
+}
+
+persist_off() {
+    delete_saved
+    [ ! -f "$RECORD" ] || mark_record 0 na
+}
+
+show() {
+    [ -f "$RECORD" ] || die "there is no record of this boot"
+    tr ' ' '\n' < "$RECORD"
+    persists || return 0
+    echo
+    echo "Saved in $LOG:"
+    cat "$LOG"
+}
+
+if [ -z "$ROOT" ] && [ "$(id -u)" != 0 ]; then
+    exec sudo "$0" "$@"
+fi
+case "$*" in
+    ""|status) show ;;
+    "persist on") persist_on && echo "Boot records are now also saved in $DIR." ;;
+    "persist off") persist_off && echo "No boot records are saved on the card." ;;
+    boot) boot ;;
+    "stop clean"|"stop powerfail") stop "$2" ;;
+    *) echo "Usage: cz-boot-status [status | persist on | persist off]" >&2; exit 2 ;;
+esac

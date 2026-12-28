@@ -53,6 +53,21 @@ class LiveChecks(unittest.TestCase):
             remote["sh"].assert_called_once_with("/usr/bin/cz-ota status")
             self.assertEqual(remote["FAILURES"], [])
 
+    def test_the_boot_record_is_checked(self):
+        problem = load("REMOTE_SUITE")["boot_record_problem"]
+        good = ("boot_utc=2026-12-28T05:00:00Z last_saved_utc=2026-12-28T04:59:40Z clock_gap_s=20 rsts=0x1020 "
+                "throttled=0x0 ext4_recovery=0 batt_pct=95 batt_mv=4122 persist=0 prev_stop=na\n")
+        with patch("os.stat", return_value=Mock(st_uid=0, st_gid=0, st_mode=0o100600)):
+            self.assertEqual(problem(good), "")
+            self.assertEqual(problem(good.replace("persist=0 prev_stop=na", "persist=1 prev_stop=unclean")), "")
+            for old, new in (("persist=0", "boot_id=1 persist=0"), ("=20 ", "=x "), ("0x1020", "na"), ("=na\n", "=clean\n"),
+                             ("4122", "5f3e3d60950e"), (" throttled=0x0", ""), (good, "")):
+                self.assertNotEqual(problem(good.replace(old, new)), "", new)
+        for change in ({"st_mode": 0o100644}, {"st_uid": 1000}):
+            info = {"st_uid": 0, "st_gid": 0, "st_mode": 0o100600, **change}
+            with patch("os.stat", return_value=Mock(**info)):
+                self.assertNotEqual(problem(good), "", change)
+
     def test_restores_pref_and_its_timestamp(self):
         saved = load("REMOTE_SUITE")["SavedPref"]
         with tempfile.TemporaryDirectory() as temp:

@@ -261,7 +261,7 @@ for s in cz-kali-menu cz-kali-pkgs cz-usb-gadget cz-flipper-gadget cz-badusb \
          cz-ui-mode cz-hw-status cz-hdmi-hotplug cz-desktop-session cz-desktop-ctl \
          cz-desktop-bar cz-desktop-deps cz-tiling-tutorial gen-kali-wallpaper.py \
          cz-stealth cz-share px cz-ota cz-cap-uart cz-boot-config cz-ov cz-term80 cz-keyboard-layout cz-browser cz-pkg \
-         cz-camera cz-session cz-nfc-cli cz-board cz-harden; do
+         cz-camera cz-session cz-nfc-cli cz-board cz-boot-status cz-harden; do
     install -m 755 "$REPO_ROOT/scripts/$s" "$PAYLOAD/usr/bin/$s"
     ln -sfn "../../bin/$s" "$PAYLOAD/usr/local/bin/$s"
 done
@@ -383,7 +383,7 @@ fi
 # 1. Fast path (<0.5 s): matching prebuilt .ko shipped in the signed OTA bundle
 if [[ -f "$PREBUILT_KO" ]]; then
     vmagic="$(modinfo -F vermagic "$PREBUILT_KO" 2>/dev/null || true)"
-    if [[ "$vmagic" == "${KVER} "* && "$(modinfo -F version "$PREBUILT_KO")" == 2 ]]; then
+    if [[ "$vmagic" == "${KVER} "* && "$(modinfo -F version "$PREBUILT_KO")" == 3 ]]; then
         install -m 644 "$PREBUILT_KO" "/usr/lib/modules/${KVER}/extra/powerfail_suo.ko"
         depmod -a "$KVER" 2>/dev/null || true
         modprobe -r powerfail_suo 2>/dev/null || rmmod powerfail_suo 2>/dev/null || true
@@ -968,6 +968,7 @@ fi
 install -d -m 755 /etc/systemd/system/sysinit.target.wants /etc/systemd/system/graphical.target.wants /etc/systemd/system/multi-user.target.wants
 rm -f /etc/systemd/system/sysinit.target.wants/fb_load.service
 link_unit cz-splash.service sysinit.target
+link_unit cz-boot-status.service sysinit.target
 link_unit czctl.service sysinit.target multi-user.target graphical.target
 link_unit cz-desktop.service graphical.target
 link_unit cz-desktop-deps.service multi-user.target
@@ -1019,6 +1020,9 @@ fi
 udevadm control --reload-rules 2>/dev/null || true
 udevadm trigger --subsystem-match=backlight --subsystem-match=leds --subsystem-match=gpio --subsystem-match=misc 2>/dev/null || true
 systemctl daemon-reload 2>/dev/null || true
+if [[ -L /etc/systemd/system/sysinit.target.wants/cz-boot-status.service ]]; then
+    systemctl start cz-boot-status.service 2>/dev/null || true
+fi
 systemctl mask serial-getty@ttyS0.service 2>/dev/null || true
 systemctl stop serial-getty@ttyS0.service 2>/dev/null || true
 systemctl disable gpsd.service 2>/dev/null || true
@@ -1192,6 +1196,8 @@ install -d -m 755 "$PAYLOAD/etc/systemd/system/sysinit.target.wants"
 # Absolute, as postinstall.sh and cz-ui-mode write them, so an update finds them unchanged.
 ln -sfn "/etc/systemd/system/cz-splash.service" "$PAYLOAD/etc/systemd/system/sysinit.target.wants/cz-splash.service"
 ln -sfn "/etc/systemd/system/czctl.service" "$PAYLOAD/etc/systemd/system/sysinit.target.wants/czctl.service"
+install -m 644 "$REPO_ROOT/overlays/systemd/cz-boot-status.service" "$PAYLOAD/etc/systemd/system/cz-boot-status.service"
+ln -sfn "/etc/systemd/system/cz-boot-status.service" "$PAYLOAD/etc/systemd/system/sysinit.target.wants/cz-boot-status.service"
 install -m 644 "$REPO_ROOT/overlays/systemd/cz-desktop.service" "$PAYLOAD/etc/systemd/system/cz-desktop.service"
 install -m 644 "$REPO_ROOT/overlays/systemd/cz-desktop-vnc.service" "$PAYLOAD/etc/systemd/system/cz-desktop-vnc.service"
 install -m 644 "$REPO_ROOT/overlays/systemd/cz-desktop-web.service" "$PAYLOAD/etc/systemd/system/cz-desktop-web.service"

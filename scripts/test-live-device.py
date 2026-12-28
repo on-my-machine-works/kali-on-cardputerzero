@@ -22,6 +22,7 @@ import hashlib
 import http.client
 import json
 import os
+import re
 import select
 import signal
 import socket
@@ -109,6 +110,37 @@ def rss_mib_of_pid(pid: int) -> float:
     return 0.0
 
 
+BOOT_RECORD = {
+    "boot_utc": r"20\d\d-\d\d-\d\dT\d\d:\d\d:\d\dZ",
+    "last_saved_utc": r"na|20\d\d-\d\d-\d\dT\d\d:\d\d:\d\dZ",
+    "clock_gap_s": r"na|-?\d+",
+    "rsts": r"0x[0-9a-f]{1,8}",
+    "throttled": r"0x[0-9a-f]{1,8}",
+    "ext4_recovery": r"na|0|1",
+    "batt_pct": r"\d{1,3}",
+    "batt_mv": r"\d{4}",
+    "persist": r"0|1",
+    "prev_stop": r"na|first|clean|powerfail|unclean",
+}
+
+
+def boot_record_problem(record: str) -> str:
+    """What is wrong with /run/cz-boot-status, or nothing."""
+    try:
+        info = os.stat("/run/cz-boot-status")
+    except OSError as e:
+        return str(e)
+    if (info.st_uid, info.st_gid, info.st_mode & 0o777) != (0, 0, 0o600):
+        return f"owner {info.st_uid}:{info.st_gid}, mode {info.st_mode & 0o777:o}"
+    pairs = [pair.partition("=")[::2] for pair in record.split()]
+    if [key for key, _ in pairs] != list(BOOT_RECORD) or record.count("\n") != 1:
+        return f"wrong keys in {record!r}"
+    wrong = [f"{key}={value}" for key, value in pairs if not re.fullmatch(BOOT_RECORD[key], value)]
+    if ("persist", "0") in pairs and ("prev_stop", "na") not in pairs:
+        wrong.append("prev_stop with persist=0")
+    return ", ".join(wrong)
+
+
 # ── Stage 1: Boot, Filesystem, APT Holds & Memory Budget ─────────────────────
 def stage_boot() -> None:
     st = "1/6 Boot & FS"
@@ -128,6 +160,12 @@ def stage_boot() -> None:
         f"/etc/cz-release {rel.get('CZ_VERSION')} ({rel.get('CZ_COMMIT')}) matches kernel {uname_r}",
         f"/etc/cz-release mismatch: {rel} vs uname {uname_r}",
     )
+
+    record = sudo_sh("cat /run/cz-boot-status").stdout
+    problem = boot_record_problem(record)
+    if not problem and " persist=0 " in record and sudo_sh("test -e /var/lib/cz-boot").returncode == 0:
+        problem = "/var/lib/cz-boot is there, but persist=0"
+    check(st, not problem, f"Boot record: {record.strip()}", f"Boot record: {problem}")
 
     mounts = {}
     with open("/proc/mounts", encoding="utf-8") as f:
@@ -464,7 +502,7 @@ def stage_binaries() -> None:
     for path, mode in (("/usr/bin/cz-sys", 0o755), (wants, 0o644)):
         info = os.stat(path)
         tools &= (info.st_uid, info.st_gid, info.st_mode & 0o777) == (0, 0, mode)
-    tools &= sh("cat /sys/module/powerfail_suo/version").stdout.strip() == "2"
+    tools &= sh("cat /sys/module/powerfail_suo/version").stdout.strip() == "3"
     tools &= sh("pgrep -x cz-vault").returncode == 1
     check(
         st,

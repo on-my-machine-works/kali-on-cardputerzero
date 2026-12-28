@@ -160,7 +160,7 @@ find "$TMP_BUNDLE/rootfs-overlay" \( -name '__pycache__' -o -name '*.pyc' \) -pr
 "$REPO_ROOT/scripts/install-notices.sh" "$TMP_BUNDLE/rootfs-overlay/usr/share/doc/czctl"
 cp -a "$REPO_ROOT/overlays/defaults" "$TMP_BUNDLE/defaults-overlay"
 cp -a "$REPO_ROOT/overlays/etc/sudoers.d/czctl-helpers" "$TMP_BUNDLE/etc/sudoers.d/czctl-helpers"
-for s in cz-kali-menu cz-kali-pkgs cz-usb-gadget cz-flipper-gadget cz-badusb cz-ui-mode cz-hw-status cz-hdmi-hotplug cz-desktop-session cz-desktop-ctl cz-desktop-bar cz-desktop-deps cz-tiling-tutorial gen-kali-wallpaper.py cz-stealth cz-share px cz-ota cz-cap-uart cz-boot-config monstart monstop cz-ov cz-term80 cz-keyboard-layout cz-browser cz-pkg cz-camera cz-session cz-nfc-cli cz-board cz-harden; do
+for s in cz-kali-menu cz-kali-pkgs cz-usb-gadget cz-flipper-gadget cz-badusb cz-ui-mode cz-hw-status cz-hdmi-hotplug cz-desktop-session cz-desktop-ctl cz-desktop-bar cz-desktop-deps cz-tiling-tutorial gen-kali-wallpaper.py cz-stealth cz-share px cz-ota cz-cap-uart cz-boot-config monstart monstop cz-ov cz-term80 cz-keyboard-layout cz-browser cz-pkg cz-camera cz-session cz-nfc-cli cz-board cz-boot-status cz-harden; do
     cp -a "$REPO_ROOT/scripts/$s" "$TMP_BUNDLE/usr/bin/$s"
     ln -sfn "../../bin/$s" "$TMP_BUNDLE/usr/local/bin/$s"
 done
@@ -188,6 +188,7 @@ cp -a "$REPO_ROOT/overlays/systemd/cz-zcompdump.service" "$TMP_BUNDLE/etc/system
 cp -a "$REPO_ROOT/overlays/systemd/cz-board.service" "$TMP_BUNDLE/etc/systemd/system/cz-board.service"
 cp -a "$REPO_ROOT/overlays/systemd/cz-ui-ensure.service" "$TMP_BUNDLE/etc/systemd/system/cz-ui-ensure.service"
 cp -a "$REPO_ROOT/overlays/systemd/cz-vault-shutdown.service" "$TMP_BUNDLE/etc/systemd/system/cz-vault-shutdown.service"
+cp -a "$REPO_ROOT/overlays/systemd/cz-boot-status.service" "$TMP_BUNDLE/etc/systemd/system/cz-boot-status.service"
 cp -a "$REPO_ROOT/overlays/systemd/cz-splash.service" "$TMP_BUNDLE/etc/systemd/system/cz-splash.service"
 cp -a "$REPO_ROOT/overlays/systemd/cz-tunnel-ssh@.service" "$TMP_BUNDLE/etc/systemd/system/cz-tunnel-ssh@.service"
 cp -a "$REPO_ROOT/overlays/systemd/cz-tunnel-tor@.service" "$TMP_BUNDLE/etc/systemd/system/cz-tunnel-tor@.service"
@@ -742,7 +743,7 @@ if [[ -f /usr/share/czctl/ota-tools/powerfail_suo.c && -d "/usr/lib/modules/\$(u
     install -d -m 755 /var/lib/cz-ota "/usr/lib/modules/\$(uname -r)/extra"
     _pf_sha="\$(sha256sum /usr/share/czctl/ota-tools/powerfail_suo.c | awk '{print \$1}'):\$(uname -r)"
     _pf_prev="\$(cat /var/lib/cz-ota/powerfail_suo.sha256 2>/dev/null || true)"
-    if [[ "\$_pf_sha" != "\$_pf_prev" || "\$(cat /sys/module/powerfail_suo/version 2>/dev/null)" != 2 ]]; then
+    if [[ "\$_pf_sha" != "\$_pf_prev" || "\$(cat /sys/module/powerfail_suo/version 2>/dev/null)" != 3 ]]; then
         echo "[*] Building & hot-loading synchronous powerfail_suo.ko for \$(uname -r) ..."
         for _t in gcc gcc-ar gcc-nm gcc-ranlib; do
             if command -v "aarch64-linux-gnu-\${_t}" >/dev/null 2>&1 && [[ ! -e "/usr/bin/aarch64-linux-gnu-\${_t}-14" ]]; then
@@ -757,7 +758,7 @@ if [[ -f /usr/share/czctl/ota-tools/powerfail_suo.c && -d "/usr/lib/modules/\$(u
             depmod -a "\$(uname -r)"
             modprobe -r powerfail_suo 2>/dev/null || rmmod powerfail_suo 2>/dev/null || true
             modprobe powerfail_suo
-            [[ "\$(cat /sys/module/powerfail_suo/version)" == 2 ]] || exit 1
+            [[ "\$(cat /sys/module/powerfail_suo/version)" == 3 ]] || exit 1
             echo "\$_pf_sha" > /var/lib/cz-ota/powerfail_suo.sha256
         else
             echo "[!] Failed to build the vault power-off driver." >&2
@@ -779,7 +780,7 @@ if [[ -f /usr/share/czctl/ota-tools/powerfail_suo.c && -d "/usr/lib/modules/\$(u
         fi
     fi
 fi
-[[ "\$(cat /sys/module/powerfail_suo/version 2>/dev/null)" == 2 ]] || {
+[[ "\$(cat /sys/module/powerfail_suo/version 2>/dev/null)" == 3 ]] || {
     echo "Vault power-off support requires matching kernel headers and make." >&2
     exit 1
 }
@@ -1006,6 +1007,7 @@ install -m 644 etc/systemd/system/cz-zcompdump.service /etc/systemd/system/cz-zc
 install -m 644 etc/systemd/system/cz-board.service /etc/systemd/system/cz-board.service
 install -m 644 etc/systemd/system/cz-ui-ensure.service /etc/systemd/system/cz-ui-ensure.service
 install -m 644 etc/systemd/system/cz-vault-shutdown.service /etc/systemd/system/cz-vault-shutdown.service
+install -m 644 etc/systemd/system/cz-boot-status.service /etc/systemd/system/cz-boot-status.service
 install -m 644 etc/systemd/system/cz-splash.service /etc/systemd/system/cz-splash.service
 install -m 644 etc/systemd/system/cz-tunnel-ssh@.service /etc/systemd/system/cz-tunnel-ssh@.service
 install -m 644 etc/systemd/system/cz-tunnel-tor@.service /etc/systemd/system/cz-tunnel-tor@.service
@@ -1021,6 +1023,7 @@ ln -sfn /etc/systemd/system/czctl.service /etc/systemd/system/flipctl.service
 install -d -m 755 /etc/systemd/system/sysinit.target.wants /etc/systemd/system/multi-user.target.wants /etc/systemd/system/graphical.target.wants
 rm -f /etc/systemd/system/sysinit.target.wants/fb_load.service
 ln -sfn /etc/systemd/system/cz-splash.service /etc/systemd/system/sysinit.target.wants/cz-splash.service
+ln -sfn /etc/systemd/system/cz-boot-status.service /etc/systemd/system/sysinit.target.wants/cz-boot-status.service
 (( czctl_off )) || ln -sfn /etc/systemd/system/czctl.service /etc/systemd/system/sysinit.target.wants/czctl.service
 ln -sfn /etc/systemd/system/cz-stealth.service /etc/systemd/system/multi-user.target.wants/cz-stealth.service
 ln -sfn /etc/systemd/system/cz-ui-ensure.service /etc/systemd/system/multi-user.target.wants/cz-ui-ensure.service
@@ -1291,6 +1294,7 @@ for udev_dir in /sys/bus/usb/devices/*; do
 done
 exec 9>&-
 systemctl daemon-reload
+systemctl start cz-boot-status.service || true
 /usr/bin/cz-stealth apply >/dev/null 2>&1 || true
 systemctl mask serial-getty@ttyS0.service 2>/dev/null || true
 systemctl stop serial-getty@ttyS0.service 2>/dev/null || true
