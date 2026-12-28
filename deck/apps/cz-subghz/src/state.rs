@@ -26,6 +26,7 @@ pub enum View {
     BandActivity,
     Packets,
     PacketDetail,
+    Qr,
     Advanced,
     TxConfirm,
     Help,
@@ -42,6 +43,7 @@ pub enum Effect {
     PresetChanged(FifoPreset),
     SendTxBeacon(BandPreset, FifoPreset),
     SaveSnapshot,
+    SaveSinglePacket(FifoPacket),
     PushHub(Target),
 }
 
@@ -89,6 +91,7 @@ pub struct Model {
     pub peak_hold_dbm: i16,
     pub packets: Vec<FifoPacket>,
     pub selected_packet: Option<FifoPacket>,
+    pub qr_frame_idx: usize,
     pub interlock: TxInterlock,
     pub loot: Option<LootDir>,
     pub toast: String,
@@ -136,6 +139,7 @@ impl Model {
             peak_hold_dbm: RSSI_MIN_DBM,
             packets: Vec::new(),
             selected_packet: None,
+            qr_frame_idx: 0,
             interlock: TxInterlock::new(),
             loot,
             toast: String::new(),
@@ -381,6 +385,13 @@ impl Model {
             },
             View::PacketDetail => match key {
                 DeckKey::Enter | DeckKey::Soft(4) => vec![Effect::SaveSnapshot],
+                DeckKey::Soft(1) => {
+                    if self.selected_packet.is_some() {
+                        self.qr_frame_idx = 0;
+                        self.stack.push(View::Qr);
+                    }
+                    Vec::new()
+                }
                 DeckKey::Soft(2) => {
                     if let Some(pkt) = &self.selected_packet {
                         vec![Effect::PushHub(Target::new(
@@ -403,6 +414,24 @@ impl Model {
                     Vec::new()
                 }
                 k if self.detail_nav.key(k) => Vec::new(),
+                _ => Vec::new(),
+            },
+            View::Qr => match key {
+                DeckKey::Left => {
+                    self.qr_frame_idx = self.qr_frame_idx.wrapping_sub(1);
+                    Vec::new()
+                }
+                DeckKey::Right => {
+                    self.qr_frame_idx = self.qr_frame_idx.wrapping_add(1);
+                    Vec::new()
+                }
+                DeckKey::Enter | DeckKey::Soft(4) => {
+                    if let Some(pkt) = self.selected_packet.clone() {
+                        vec![Effect::SaveSinglePacket(pkt)]
+                    } else {
+                        Vec::new()
+                    }
+                }
                 _ => Vec::new(),
             },
             View::Advanced => match key {
@@ -624,7 +653,7 @@ impl Model {
                     chips,
                     softkeys: vec![
                         close,
-                        Softkey::none(),
+                        Softkey::new("QR").enabled(self.selected_packet.is_some()),
                         Softkey::new("ToHub"),
                         Softkey::new("Adv"),
                         Softkey::new("Save"),
@@ -633,6 +662,40 @@ impl Model {
                     body: Body::Detail(
                         Detail::windowed("Packet Summary", &self.detail_nav, &items).key_w(58),
                     ),
+                    ..Default::default()
+                }
+            }
+            View::Qr => {
+                let body = self
+                    .selected_packet
+                    .as_ref()
+                    .and_then(|p| {
+                        let json = serde_json::to_vec(p).ok()?;
+                        let preview = format!("{}M {}dBm {}", format_mhz(p.freq_hz), p.rssi_dbm, p.hex_preview());
+                        cz_kit::qr::build_qr_view(
+                            "Sub-GHz Packet QR",
+                            p.preset.label(),
+                            "subghz_pkt.json",
+                            &json,
+                            self.qr_frame_idx,
+                            &preview,
+                        )
+                        .ok()
+                        .map(|(qv, _)| Body::Qr(qv))
+                    })
+                    .unwrap_or_else(|| Body::Detail(Detail::windowed("No Packet", &self.detail_nav, &[])));
+                Screen {
+                    title: "QR Share".into(),
+                    chips,
+                    softkeys: vec![
+                        close,
+                        Softkey::none(),
+                        Softkey::none(),
+                        Softkey::none(),
+                        Softkey::new("Save"),
+                    ],
+                    toast: self.toast.clone(),
+                    body,
                     ..Default::default()
                 }
             }

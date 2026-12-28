@@ -14,7 +14,7 @@ fn assert_native_softkeys(app: &cz_subghz::App) {
     let primary = match app.inspect(|m| m.view()).unwrap() {
         View::Preflight => "Retry",
         View::BandActivity => "Pause",
-        View::Packets | View::PacketDetail => "Save",
+        View::Packets | View::PacketDetail | View::Qr => "Save",
         View::Advanced => "Preset",
         View::TxConfirm => "Confirm",
         View::Help => "",
@@ -100,6 +100,15 @@ fn subghz_progressive_flow_and_shots() {
     shot::press(w, DeckKey::Enter);
     assert_eq!(app.inspect(|m| m.view()).unwrap(), View::Packets);
     save("2b_secondary");
+
+    shot::press(w, DeckKey::Enter);
+    assert_eq!(app.inspect(|m| m.view()).unwrap(), View::PacketDetail);
+    shot::press(w, DeckKey::Soft(1));
+    assert_eq!(app.inspect(|m| m.view()).unwrap(), View::Qr);
+    assert!(app.inspect(|m| m.render().qr().is_some()).unwrap());
+    save("2c_qr");
+    shot::press(w, DeckKey::Soft(0));
+    shot::press(w, DeckKey::Soft(0));
 
     // Advanced drawer via [7] Adv.
     shot::press(w, DeckKey::Soft(3));

@@ -636,6 +636,29 @@ mod gui {
                             self.model.push_log(e);
                         }
                     },
+                    Effect::SaveSinglePacket(pkt) => {
+                        let res = loot::resolve(APP)
+                            .map_err(|e| e.to_string())
+                            .and_then(|dir| {
+                                let stamp = utc_hms().replace(':', "");
+                                let name = format!("subghz_pkt_{}_{stamp}.json", pkt.band.short_label());
+                                let bytes = serde_json::to_vec_pretty(&pkt).map_err(|e| e.to_string())?;
+                                let path = atomic_write_private(&dir.path, &name, &bytes)
+                                    .map_err(|e| e.to_string())?;
+                                Ok((path, dir))
+                            });
+                        match res {
+                            Ok((path, dir)) => {
+                                self.model.toast = dir.mode.saved().into();
+                                self.model.loot = Some(dir);
+                                self.model.push_log(format!("saved {}", path.display()));
+                            }
+                            Err(e) => {
+                                self.model.toast = "Save failed".into();
+                                self.model.push_log(e);
+                            }
+                        }
+                    }
                     Effect::PushHub(target) => match self.hub.push(target) {
                         Ok(_) => self.model.toast = "Sent to Hub".into(),
                         Err(e) => self.model.push_log(e.to_string()),
