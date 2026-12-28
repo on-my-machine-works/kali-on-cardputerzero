@@ -5,6 +5,7 @@
 //! 15 Hz), writes the hub, and wires keys and the input bar.
 
 use std::cell::RefCell;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use cz_hub::Hub;
@@ -63,14 +64,16 @@ pub fn nmap_privileged() -> bool {
         return false; // root needs no flag
     }
     let path = std::env::var_os("PATH").unwrap_or_default();
-    let candidates = std::env::split_paths(&path).map(|d| d.join("nmap")).chain([std::path::PathBuf::from("/usr/lib/nmap/nmap")]);
-    for p in candidates {
-        let Ok(real) = std::fs::canonicalize(&p) else { continue };
-        let Ok(c) = std::ffi::CString::new(real.as_os_str().as_encoded_bytes()) else { continue };
-        let n = unsafe { libc::getxattr(c.as_ptr(), c"security.capability".as_ptr(), std::ptr::null_mut(), 0) };
-        return n > 0;
-    }
-    false
+    let candidates = std::env::split_paths(&path).map(|d| d.join("nmap")).chain([PathBuf::from("/usr/lib/nmap/nmap")]);
+    any_capable(candidates, |p| {
+        let Ok(c) = std::ffi::CString::new(p.as_os_str().as_encoded_bytes()) else { return false };
+        (unsafe { libc::getxattr(c.as_ptr(), c"security.capability".as_ptr(), std::ptr::null_mut(), 0) }) > 0
+    })
+}
+
+/// The nmap in `PATH` can be a script that starts the real one, which has the capabilities.
+fn any_capable(candidates: impl IntoIterator<Item = PathBuf>, capable: impl Fn(&Path) -> bool) -> bool {
+    candidates.into_iter().filter_map(|p| std::fs::canonicalize(p).ok()).any(|p| capable(&p))
 }
 
 impl Inner {
@@ -347,4 +350,26 @@ pub fn run() -> Result<(), slint::PlatformError> {
     app.ui.run()?;
     cz_kit::shutdown::cleanup();
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_wrapper_in_the_path_does_not_hide_the_real_nmap() {
+        let dir = std::env::temp_dir().join(format!("cz-netmap-caps-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("lib")).unwrap();
+        for f in ["wrapper", "lib/nmap"] {
+            std::fs::write(dir.join(f), "").unwrap();
+        }
+        std::os::unix::fs::symlink(dir.join("wrapper"), dir.join("nmap")).unwrap();
+        let (missing, link, real) = (dir.join("none/nmap"), dir.join("nmap"), dir.join("lib/nmap"));
+        let capable = |p: &Path| p.ends_with("lib/nmap");
+        assert!(any_capable([missing.clone(), link.clone(), real.clone()], capable));
+        assert!(!any_capable([missing, link], capable));
+        assert!(any_capable([real], |p| p.is_absolute()));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
 }
