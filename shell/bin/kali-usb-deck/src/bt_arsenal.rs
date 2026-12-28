@@ -19,8 +19,16 @@ struct BtDevice {
     uuids: usize,
 }
 
-/// The adapter as last read: whether it is powered, and the devices it knows.
-type Snapshot = (bool, Vec<BtDevice>);
+#[derive(Copy, Clone, Debug, PartialEq)]
+enum Adapter {
+    On,
+    Off,
+    /// The Bluetooth service does not run.
+    Stopped,
+}
+
+/// The adapter as last read, and the devices it knows.
+type Snapshot = (Adapter, Vec<BtDevice>);
 
 /// What the worker does, one at a time. The adapter is read again after each.
 #[derive(Clone, Debug, PartialEq)]
@@ -80,17 +88,22 @@ impl Job {
         }
     }
 
-    /// Run its commands. False when Passive, asked before each one, stopped it.
-    fn run(&self, passive: &dyn Fn() -> bool, run: &mut dyn FnMut(&[&str])) -> bool {
+    /// Run its commands, and say why it did not work: Passive, asked before each one,
+    /// or the first command that failed. When the last one works, the others do not matter.
+    fn run(&self, passive: &dyn Fn() -> bool, run: &mut dyn FnMut(&[&str]) -> Done) -> Done {
+        let (mut first, mut last) = (Ok(()), Ok(()));
         for command in self.commands() {
             if self.transmits() && passive() {
-                return false;
+                return Err(passive::WHY.into());
             }
-            run(&command);
+            last = run(&command);
+            first = first.and(last.clone());
         }
-        true
+        last.or(first)
     }
 }
+
+type Done = Result<(), String>;
 
 /// What the page and the worker share.
 #[derive(Default)]
@@ -103,7 +116,7 @@ struct Radio {
 
 pub struct BtArsenal {
     /// `None` until the adapter has been read once.
-    powered: Option<bool>,
+    adapter: Option<Adapter>,
     devices: Vec<BtDevice>,
     /// The device whose page is open, by address: a scan can move it in the list.
     detail: Option<String>,
@@ -127,7 +140,7 @@ impl BtArsenal {
 
     fn with(worker: Sender<Job>, passive: fn() -> bool) -> Self {
         Self {
-            powered: None,
+            adapter: None,
             devices: Vec::new(),
             detail: None,
             note: String::new(),
@@ -153,7 +166,7 @@ impl BtArsenal {
     }
 
     fn doing(&self) -> Option<&'static str> {
-        self.radio.lock().ok().and_then(|r| r.jobs.last().map(Job::label))
+        self.radio.lock().ok().and_then(|r| r.jobs.first().map(Job::label))
     }
 
     fn scanning(&self) -> bool {
@@ -166,9 +179,9 @@ impl BtArsenal {
     }
 
     fn toggle_power(&mut self) {
-        match self.powered {
-            Some(true) => self.start(Job::PowerOff),
-            Some(false) => self.start(Job::PowerOn),
+        match self.adapter {
+            Some(Adapter::On) => self.start(Job::PowerOff),
+            Some(_) => self.start(Job::PowerOn),
             None => {}
         }
     }
@@ -241,18 +254,22 @@ impl App for BtArsenal {
         }
 
         let locked_vault = cz_hub::loot::is_vault_locked();
-        let state = self.doing().unwrap_or(match self.powered {
-            Some(true) if locked_vault => "ON TMP",
-            Some(true) => "ON",
-            Some(false) if (self.passive)() => passive::LOCKED,
-            Some(false) if locked_vault => "OFF TMP",
-            Some(false) => "OFF",
+        let state = self.doing().unwrap_or(match self.adapter {
+            Some(Adapter::On) if locked_vault => "ON TMP",
+            Some(Adapter::On) => "ON",
+            Some(_) if (self.passive)() => passive::LOCKED,
+            Some(Adapter::Stopped) => "SERVICE OFF",
+            Some(Adapter::Off) if locked_vault => "OFF TMP",
+            Some(Adapter::Off) => "OFF",
             None => "READING..",
         });
-        // One row above the devices whatever there is to say, so a note never moves
-        // them under the cursor.
-        let head = if self.note.is_empty() { "Adapter hci0" } else { &self.note };
-        let mut items = vec![item(head).status(state)];
+        // Over the rows, so that a note is seen from every one of them.
+        let head = match (self.note.as_str(), self.devices.len()) {
+            ("", 1) => "1 device".into(),
+            ("", n) => format!("{n} devices"),
+            (note, _) => note.to_string(),
+        };
+        let mut items = vec![item("Adapter hci0").status(state)];
         if self.devices.is_empty() {
             items.push(item("No devices").dim());
         }
@@ -268,7 +285,7 @@ impl App for BtArsenal {
             };
             items.push(item(&d.name).status(tag));
         }
-        Page::menu(items).id("bt-list")
+        Page::menu(items).id("bt-list").head(head)
     }
 
     fn buttons(&self) -> [&str; 5] {
@@ -278,9 +295,9 @@ impl App for BtArsenal {
             let link = if d.connected { "Disconn" } else { active("Connect") };
             return ["Back", "Refresh", active("Pair"), "Remove", link];
         }
-        let power = match self.powered {
-            Some(true) => "PwrOff",
-            Some(false) => active("PwrOn"),
+        let power = match self.adapter {
+            Some(Adapter::On) => "PwrOff",
+            Some(_) => active("PwrOn"),
             None => "Wait..",
         };
         let scan = if self.scanning() { "Wait.." } else { active("Scan") };
@@ -296,8 +313,8 @@ impl App for BtArsenal {
         if let Some(note) = radio.note.take() {
             self.note = note;
         }
-        if let Some((powered, devices)) = radio.found.take() {
-            self.powered = Some(powered);
+        if let Some((adapter, devices)) = radio.found.take() {
+            self.adapter = Some(adapter);
             self.devices = devices;
         }
     }
@@ -327,13 +344,14 @@ impl App for BtArsenal {
 fn work(jobs: &Receiver<Job>, radio: &Mutex<Radio>) {
     for job in jobs {
         let stop = || job.transmits() && passive::active();
-        let done = job.run(&passive::active, &mut |command| run_command(command, &stop)) && !stop();
+        let done = job.run(&passive::active, &mut |command| run_command(command, &stop));
+        let done = if stop() { Err(passive::WHY.into()) } else { done };
         let found = read_bt_snapshot();
         if let Ok(mut radio) = radio.lock() {
             radio.jobs.remove(0);
             radio.found = Some(found);
-            if !done {
-                radio.note = Some(passive::WHY.into());
+            if let Err(why) = done {
+                radio.note = Some(why);
             }
         }
         redraw();
@@ -343,26 +361,82 @@ fn work(jobs: &Receiver<Job>, radio: &Mutex<Radio>) {
 /// How long one command may take: pairing waits for the other side.
 const PATIENCE: Duration = Duration::from_secs(40);
 
+/// What a line of `bluetoothctl` or `sudo` says went wrong, for a person to read.
+fn failure(line: &str) -> Option<String> {
+    const KNOWN: [(&str, &str); 12] = [
+        // Paired already, which is what was asked for.
+        ("AlreadyExists", ""),
+        ("AuthenticationFailed", "Pairing refused by the device"),
+        ("AuthenticationRejected", "Pairing refused by the device"),
+        ("AuthenticationCanceled", "Pairing stopped by the device"),
+        ("AuthenticationTimeout", "No answer to the pairing"),
+        ("ConnectionAttemptFailed", "The device does not answer"),
+        ("page-timeout", "The device does not answer"),
+        ("not available", "The device is out of range"),
+        ("profile-unavailable", "No service of it is usable here"),
+        ("NotReady", "Bluetooth is off"),
+        ("No default controller", "No Bluetooth adapter"),
+        ("a password is required", "The service needs a password"),
+    ];
+    let at = |text: &str| line.find(text);
+    let known = KNOWN.iter().find(|(text, _)| at(text).is_some());
+    if at("Failed to ").is_none() && known.is_none_or(|(text, _)| text.starts_with("Auth")) {
+        return None;
+    }
+    let words = match known {
+        Some((_, words)) => words.to_string(),
+        None => {
+            let text = line[at("Failed to ")?..].trim();
+            text.replace("org.bluez.Error.", "").chars().filter(|c| !c.is_control()).collect()
+        }
+    };
+    (!words.is_empty()).then_some(words)
+}
+
 /// Run a command to its end, or until `stop` says so or its time is up. A scan ends
 /// with the `bluetoothctl` that asked for it.
-fn run_command(command: &[&str], stop: &dyn Fn() -> bool) {
+fn run_command(command: &[&str], stop: &dyn Fn() -> bool) -> Done {
     let started = Instant::now();
-    let Ok(mut child) = Command::new(command[0])
+    let mut child = Command::new(command[0])
         .args(&command[1..])
         .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
         .spawn()
-    else {
-        return;
+        .map_err(|e| format!("{}: {e}", command[0]))?;
+    let (said, why) = channel();
+    // Read as it comes: a full pipe would stop a long scan.
+    let read = |from: Box<dyn std::io::Read + Send>| {
+        let said = said.clone();
+        std::thread::spawn(move || {
+            use std::io::{BufRead, BufReader};
+            for line in BufReader::new(from).split(b'\n').map_while(Result::ok) {
+                if let Some(why) = failure(&String::from_utf8_lossy(&line)) {
+                    let _ = said.send(why);
+                }
+            }
+        });
     };
+    child.stdout.take().into_iter().for_each(|out| read(Box::new(out)));
+    child.stderr.take().into_iter().for_each(|err| read(Box::new(err)));
+    drop(said);
+    let mut failed = None;
     while matches!(child.try_wait(), Ok(None)) {
-        if stop() || started.elapsed() > PATIENCE {
+        failed = failed.or(why.try_recv().ok().map(|why| (why, Instant::now())));
+        // `bluetoothctl connect` can say that it failed, and then wait forever.
+        let hangs = failed.as_ref().is_some_and(|(_, at)| at.elapsed() > Duration::from_secs(1));
+        let late = started.elapsed() > PATIENCE;
+        if stop() || hangs || late {
             let _ = child.kill();
             let _ = child.wait();
-            return;
+            let words = failed.map(|(why, _)| why).filter(|_| hangs);
+            return Err(words.unwrap_or_else(|| "The device does not answer".into()));
         }
         std::thread::sleep(Duration::from_millis(50));
+    }
+    match failed.map(|(why, _)| why).or_else(|| why.recv_timeout(Duration::from_secs(1)).ok()) {
+        Some(why) => Err(why),
+        None => Ok(()),
     }
 }
 
@@ -378,11 +452,13 @@ fn ask(args: &[&str]) -> String {
 }
 
 fn read_bt_snapshot() -> Snapshot {
-    let show = ask(&["show"]);
-    if show.trim().is_empty() {
-        return (false, Vec::new());
+    // Without its service, `bluetoothctl` uses up its whole time limit.
+    let service = Command::new("systemctl").args(["is-active", "--quiet", "bluetooth"]).status();
+    if service.is_ok_and(|status| !status.success()) {
+        return (Adapter::Stopped, Vec::new());
     }
-    let powered = show.lines().any(|l| l.trim() == "Powered: yes");
+    let is_on = ask(&["show"]).lines().any(|l| l.trim() == "Powered: yes");
+    let adapter = if is_on { Adapter::On } else { Adapter::Off };
     let mut devs = Vec::new();
     for line in ask(&["devices"]).lines() {
         let Some(rest) = line.trim().strip_prefix("Device ") else { continue };
@@ -407,7 +483,7 @@ fn read_bt_snapshot() -> Snapshot {
         }
         devs.push(BtDevice { mac, name: name.trim().to_string(), rssi, paired, connected, uuids });
     }
-    (powered, devs)
+    (adapter, devs)
 }
 
 fn export_bt_devices(
@@ -436,16 +512,88 @@ mod tests {
     fn app(passive: fn() -> bool, connected: bool) -> (BtArsenal, Receiver<Job>) {
         let (worker, jobs) = channel();
         let mut app = BtArsenal::with(worker, passive);
-        app.powered = Some(false);
-        app.devices = vec![BtDevice {
-            mac: MAC.into(),
-            name: "Keyboard".into(),
-            rssi: String::new(),
-            paired: false,
-            connected,
-            uuids: 0,
-        }];
+        app.adapter = Some(Adapter::Off);
+        app.devices = vec![device(MAC, "Keyboard", false, connected)];
         (app, jobs)
+    }
+
+    fn device(mac: &str, name: &str, paired: bool, connected: bool) -> BtDevice {
+        let (mac, name) = (mac.into(), name.into());
+        BtDevice { mac, name, rssi: String::new(), paired, connected, uuids: 0 }
+    }
+
+    #[test]
+    fn the_job_that_runs_is_shown_not_the_last_one_asked_for() {
+        let mut ui = Ui::default();
+        let (mut app, _jobs) = app(|| false, false);
+        app.key(Key::Run, &mut ui);
+        app.key(Key::Power, &mut ui);
+        assert_eq!(app.doing(), Some("SCANNING.."));
+        app.radio.lock().unwrap().jobs.remove(0);
+        assert_eq!(app.doing(), Some("WAIT.."));
+    }
+
+    #[test]
+    fn a_failure_says_why() {
+        for (line, why) in [
+            (
+                "Failed to pair: org.bluez.Error.AuthenticationFailed",
+                Some("Pairing refused by the device"),
+            ),
+            ("Failed to pair: org.bluez.Error.AlreadyExists", None),
+            (
+                "Failed to connect: org.bluez.Error.Failed br-connection-page-timeout",
+                Some("The device does not answer"),
+            ),
+            ("Device AA:BB:CC:DD:EE:01 not available", Some("The device is out of range")),
+            (
+                "\u{1b}[0mFailed to set power: org.bluez.Error.Blocked",
+                Some("Failed to set power: Blocked"),
+            ),
+            ("sudo: a password is required", Some("The service needs a password")),
+            ("[CHG] Device AA:BB:CC:DD:EE:01 Connected: yes", None),
+            ("Pairing successful", None),
+        ] {
+            assert_eq!(failure(line).as_deref(), why, "{line}");
+        }
+        let run = |results: [Done; 3]| {
+            let mut results = results.into_iter();
+            Job::Connect(MAC.into()).run(&|| false, &mut |_| results.next().unwrap())
+        };
+        let no = |why: &str| Err(why.to_string());
+        assert_eq!(run([Ok(()), no("refused"), no("silent")]), no("refused"), "the cause");
+        assert_eq!(run([no("a"), no("b"), Ok(())]), Ok(()), "it is connected");
+        assert_eq!(run([Ok(()), Ok(()), no("silent")]), no("silent"));
+
+        let sh = |script: &str| run_command(&["sh", "-c", script], &|| false);
+        assert_eq!(sh("echo fine; echo Pairing successful"), Ok(()));
+        let started = Instant::now();
+        assert_eq!(
+            sh("echo Device X not available; exec sleep 60"),
+            no("The device is out of range")
+        );
+        assert!(started.elapsed() < Duration::from_secs(20), "it does not wait with the command");
+        assert_eq!(sh("echo x: Failed to do it 1>&2; exit 1"), no("Failed to do it"));
+
+        // The worker's note reaches both pages.
+        let mut ui = Ui::default();
+        let (mut app, _jobs) = app(|| false, false);
+        app.radio.lock().unwrap().note = Some("refused".into());
+        app.tick(&mut ui);
+        assert_eq!(app.note, "refused");
+    }
+
+    #[test]
+    fn a_stopped_service_is_said_and_can_be_started() {
+        let mut ui = Ui::default();
+        let (mut app, jobs) = app(|| false, false);
+        app.radio.lock().unwrap().found = Some((Adapter::Stopped, Vec::new()));
+        app.tick(&mut ui);
+        assert_eq!(app.buttons()[2], "PwrOn");
+        app.key(Key::Power, &mut ui);
+        assert_eq!(jobs.try_recv(), Ok(Job::PowerOn));
+        let start = ["sudo", "-n", "systemctl", "start", "bluetooth"];
+        assert!(Job::PowerOn.commands().iter().any(|c| *c == start));
     }
 
     #[test]
@@ -469,7 +617,7 @@ mod tests {
         assert!(app.key(Key::Run, &mut ui));
         assert_eq!(jobs.try_recv(), Ok(Job::Disconnect(MAC.into())));
         app.detail = None;
-        app.powered = Some(true);
+        app.adapter = Some(Adapter::On);
         assert!(app.key(Key::Power, &mut ui));
         assert_eq!(jobs.try_recv(), Ok(Job::PowerOff));
     }
@@ -492,14 +640,18 @@ mod tests {
     #[test]
     fn passive_turned_on_during_a_job_stops_it() {
         let ran = std::cell::RefCell::new(Vec::new());
-        let mut run = |command: &[&str]| ran.borrow_mut().push(command.join(" "));
-        assert!(!Job::Scan.run(&|| ran.borrow().len() >= 2, &mut run));
+        let mut run = |command: &[&str]| {
+            ran.borrow_mut().push(command.join(" "));
+            Ok(())
+        };
+        let locked = Err(passive::WHY.to_string());
+        assert_eq!(Job::Scan.run(&|| ran.borrow().len() >= 2, &mut run), locked);
         assert_eq!(
             *ran.borrow(),
             ["rfkill unblock bluetooth", "sudo -n systemctl start bluetooth"]
         );
-        assert!(Job::PowerOff.run(&|| true, &mut |_| {}));
-        assert!(!Job::PowerOn.run(&|| true, &mut |_| panic!("ran under Passive")));
+        assert_eq!(Job::PowerOff.run(&|| true, &mut |_| Ok(())), Ok(()));
+        assert_eq!(Job::PowerOn.run(&|| true, &mut |_| panic!("ran under Passive")), locked);
     }
 
     #[test]
