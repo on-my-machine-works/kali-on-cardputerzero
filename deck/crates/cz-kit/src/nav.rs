@@ -49,6 +49,25 @@ impl ListNav {
         self.ensure_visible();
     }
 
+    /// The list got a new item at the front and is now `len` long. A cursor that has left
+    /// the top stays on its item, on the same line of the screen.
+    pub fn pushed_front(&mut self, len: usize) {
+        if self.sel > 0 {
+            self.moved(self.sel + 1, len);
+        } else {
+            self.set_len(len);
+        }
+    }
+
+    /// The selected item is now at `to` in a list of `len`. It stays selected, on the same line
+    /// of the screen when that is possible.
+    pub fn moved(&mut self, to: usize, len: usize) {
+        let line = self.sel - self.top;
+        self.sel = to;
+        self.top = to.saturating_sub(line);
+        self.set_len(len);
+    }
+
     pub fn up(&mut self) -> bool {
         self.select(self.sel.saturating_sub(1))
     }
@@ -243,6 +262,32 @@ mod tests {
         Advanced,
         TxConfirm,
         Help,
+    }
+
+    #[test]
+    fn new_items_at_the_front_do_not_move_the_cursor_off_its_item() {
+        let mut nav = ListNav::table();
+        let mut items: Vec<u32> = Vec::new();
+        for n in 0..9 {
+            items.insert(0, n);
+            nav.pushed_front(items.len());
+            assert_eq!(nav.sel, 0, "at the top it follows the newest");
+        }
+        nav.down();
+        let (held, line) = (items[nav.sel], nav.sel_in_window());
+        for n in 9..15 {
+            items.insert(0, n);
+            nav.pushed_front(items.len());
+            assert_eq!(items[nav.sel], held);
+        }
+        assert_eq!(nav.sel_in_window(), line);
+
+        // A full list loses its last item, and with it a cursor on that item.
+        nav.end();
+        items.insert(0, 15);
+        items.pop();
+        nav.pushed_front(items.len());
+        assert_eq!(nav.sel, items.len() - 1);
     }
 
     #[test]
