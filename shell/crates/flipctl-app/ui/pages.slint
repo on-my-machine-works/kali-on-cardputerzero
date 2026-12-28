@@ -21,6 +21,7 @@ export component Page inherits Shell {
     // A menu: its items, the one under the cursor, the first shown, and whether the
     // one under the cursor is showing a press of OK.
     in property <[ListItem]> items;
+    in property <string> menu_head;
     in property <int> selected;
     in property <int> scroll;
     in property <bool> pressed;
@@ -63,6 +64,7 @@ export component Page inherits Shell {
     }
 
     if root.mode == 2: MenuBody {
+        breadcrumb: root.menu_head;
         items: root.items;
         total: root.items.length;
         selected: root.selected;

@@ -396,7 +396,14 @@ macro_rules! pages {
                 fn visible_rows(&self) -> usize {
                     self.page.get_visible_rows().max(1) as usize
                 }
-                fn set_menu(&self, items: &[$crate::Item], selected: usize, scroll: usize) {
+                fn set_menu(
+                    &self,
+                    head: &str,
+                    items: &[$crate::Item],
+                    selected: usize,
+                    scroll: usize,
+                ) {
+                    self.page.set_menu_head(shared(head));
                     self.items.set_vec(
                         items
                             .iter()

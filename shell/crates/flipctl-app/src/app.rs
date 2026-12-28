@@ -66,6 +66,7 @@ pub enum Body {
     },
     Menu {
         items: Vec<Item>,
+        head: String,
     },
     Log {
         title: String,
@@ -93,7 +94,16 @@ impl Page {
     /// first; [`Ui::selected`] is the row under it, and Ok flashes that row before the
     /// app sees it.
     pub fn menu(items: Vec<Item>) -> Self {
-        Self::of(Body::Menu { items })
+        Self::of(Body::Menu { items, head: String::new() })
+    }
+
+    /// A line over the rows of a menu that does not scroll with them: a state or a
+    /// result. The rows sit a little lower under one, so keep it on every page of a menu.
+    pub fn head(mut self, line: impl Into<String>) -> Self {
+        if let Body::Menu { head, .. } = &mut self.body {
+            *head = line.into();
+        }
+        self
     }
 
     /// Lines of output under a title, oldest first. Up and Down scroll.
@@ -403,7 +413,7 @@ pub trait Screen {
     fn set_rows(&self, rows: &[Row], fit_gauges: bool, offset: usize, ends: (bool, bool));
     /// How many detail rows fit, which the body works out from the panel.
     fn visible_rows(&self) -> usize;
-    fn set_menu(&self, items: &[Item], selected: usize, scroll: usize);
+    fn set_menu(&self, head: &str, items: &[Item], selected: usize, scroll: usize);
     fn set_row_pressed(&self, pressed: bool);
     fn set_log(&self, title: &str, lines: &[String], total: usize, offset: usize);
     fn set_canvas(
@@ -519,7 +529,7 @@ impl<A: App, S: Screen> Driver<A, S> {
                 let ends = rows.iter().find_map(|r| r.ends).unwrap_or_default();
                 self.screen.set_rows(rows, *fit_gauges, offset, ends);
             }
-            Body::Menu { items } => {
+            Body::Menu { items, head } => {
                 self.count = items.len();
                 let visible = count::LIST_VISIBLE_ROWS as usize;
                 let ui = self.state(here);
@@ -528,7 +538,7 @@ impl<A: App, S: Screen> Driver<A, S> {
                 let top = ui.offset.max((ui.selected + 1).saturating_sub(visible)).min(ui.selected);
                 ui.offset = top.min(items.len().saturating_sub(visible));
                 let (selected, scroll) = (ui.selected, ui.offset);
-                self.screen.set_menu(items, selected, scroll);
+                self.screen.set_menu(head, items, selected, scroll);
             }
             Body::Log { title, lines, follow } => {
                 let visible = count::LOG_VISIBLE_LINES as usize;
@@ -868,7 +878,7 @@ mod tests {
         fn visible_rows(&self) -> usize {
             8
         }
-        fn set_menu(&self, items: &[Item], selected: usize, scroll: usize) {
+        fn set_menu(&self, _: &str, items: &[Item], selected: usize, scroll: usize) {
             let mut s = self.0.borrow_mut();
             (s.items, s.selected, s.scroll) = (items.len(), selected, scroll);
         }
