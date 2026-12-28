@@ -101,6 +101,23 @@ impl Progress {
     pub fn single(name: &str) -> Self {
         Self { steps: vec![name.into()], ..Self::default() }
     }
+
+    /// Take a line of the run. True when it changed what the page shows.
+    fn feed(&mut self, line: &str) -> bool {
+        if let Some((percent, detail)) = parse_progress(line) {
+            (self.percent, self.detail) = (percent, detail);
+        } else if let Some(steps) = parse_steps(line) {
+            (self.steps, self.at) = (steps, 0);
+        } else if let Some(at) = parse_step(line) {
+            if at != self.at {
+                self.detail.clear();
+            }
+            self.at = at.min(self.steps.len().saturating_sub(1));
+        } else {
+            return false;
+        }
+        true
+    }
 }
 
 /// Read `cz-ota --list`. Its line formats come from the multi-profile tool cz-ota
@@ -204,18 +221,8 @@ pub fn rollback(tx: &Sender<Step>) {
 fn run_cmd(action: crate::admin::Action, args: &[&str], tx: &Sender<Step>) {
     let mut now = Progress::single("Starting");
     let result = crate::admin::run(action, args, |line: String| {
-        if let Some((pct, detail)) = parse_progress(&line) {
-            now.percent = pct;
-            now.detail = detail;
+        if now.feed(&line) {
             let _ = tx.send(Step::Working(now.clone()));
-        } else if let Some(steps) = parse_steps(&line) {
-            now.steps = steps;
-            now.at = 0;
-        } else if let Some(at) = parse_step(&line) {
-            if at != now.at {
-                now.detail.clear();
-            }
-            now.at = at.min(now.steps.len().saturating_sub(1));
         }
     });
     let _ = tx.send(match result {
@@ -252,6 +259,20 @@ mod tests {
         );
         assert!(parse_list("booted @Kali\n").is_err());
         assert_eq!(Build { number: 7, label: String::new() }.shown(), "7");
+    }
+
+    /// Unpacking and backing up can take minutes before their first number.
+    #[test]
+    fn a_step_shows_before_its_first_progress() {
+        let mut now = Progress::single("Starting");
+        assert!(!now.feed("Checking the bundle"));
+        assert!(now.feed("@steps Download|Verify|Unpack|Back up|Install"));
+        assert_eq!((now.at, now.steps.len()), (0, 5));
+        assert!(now.feed("@step 1") && now.feed("@progress 38 12 / 27 MB"));
+        assert!(now.feed("@step 3"));
+        assert_eq!((now.at, now.percent, now.detail.as_str()), (2, 38, ""));
+        assert!(now.feed("@step 9"), "never past the last one");
+        assert_eq!(now.at, 4);
     }
 
     #[test]
