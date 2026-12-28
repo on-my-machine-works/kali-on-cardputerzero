@@ -117,8 +117,8 @@ DECK_SRC="$REPO_ROOT/deck"
     export CFLAGS="${CFLAGS:-} -march=armv8-a+crc" CXXFLAGS="${CXXFLAGS:-} -march=armv8-a+crc"
     export RUSTFLAGS="${RUSTFLAGS:-} -C target-cpu=cortex-a53 -C target-feature=-lse,-aes,-sha2,-sha3,-sm4,+crc"
     cargo build --release --locked "${CARGO_TARGET_ARGS[@]}" -p cz-deck -p cz-cap -p cz-timesync -p cz-mesh-pipe
-    # Many small tools in one program: full LTO makes it a sixth smaller.
-    CARGO_PROFILE_RELEASE_LTO=fat cargo build --release --locked "${CARGO_TARGET_ARGS[@]}" -p cz-sys
+    # Many small tools in one program: full LTO makes it a sixth smaller, and "z" a tenth more.
+    CARGO_PROFILE_RELEASE_LTO=fat CARGO_PROFILE_RELEASE_OPT_LEVEL=z cargo build --release --locked "${CARGO_TARGET_ARGS[@]}" -p cz-sys
 )
 
 UNLEASHED_SRC="$REPO_ROOT/emulation/cz-unleashed"
@@ -324,7 +324,7 @@ ln -sfn czctl "$PREBUILT_DIR/share/flipctl"
 for deck_app in cz-nfc cz-subghz cz-wardrive cz-loramon cz-mesh cz-probe cz-radio; do
     ln -sfn cz-deck "$PREBUILT_DIR/bin/$deck_app"
 done
-for tool in cz-boot-config cz-flipper-gadget cz-share cz-stealth cz-tunnel cz-usb-gadget cz-vault; do
+for tool in cz-boot-config cz-flipper-gadget cz-ota cz-share cz-stealth cz-tunnel cz-usb-gadget cz-vault; do
     ln -sfn cz-sys "$PREBUILT_DIR/bin/$tool"
 done
 

@@ -1049,6 +1049,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "cz-ota"
+version = "0.1.0"
+dependencies = [
+ "cz-os",
+ "libc",
+ "serde_json",
+]
+
+[[package]]
 name = "cz-pktlens"
 version = "0.1.0"
 dependencies = [
@@ -1152,6 +1161,7 @@ dependencies = [
  "cz-boot-config",
  "cz-gadget",
  "cz-os",
+ "cz-ota",
  "cz-share",
  "cz-stealth",
  "cz-tunnel",

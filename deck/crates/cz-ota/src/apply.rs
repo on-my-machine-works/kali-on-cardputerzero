@@ -1,0 +1,674 @@
+//! Installs an update from an archive, and goes back to the release before it.
+//!
+//! The work is done in a unit of systemd, because the shell that asked for the update restarts in
+//! the middle of it. The unit starts this program again, and the result is in `/run`.
+
+use std::fs;
+use std::io;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+use std::thread::sleep;
+use std::time::Duration;
+
+use cz_os::{conf, files, out, run, users};
+use run::{output, quiet};
+
+use crate::plan::{self, Plan, BUNDLE_HASHES, BUNDLE_LIST};
+use crate::release::{self, Release};
+use crate::tree::{self, link, ADDED, NEW_DEFAULTS, OLD_RECORD, PRESENT};
+use crate::{at, configs, pending, remote, Result, Stop, Updater, PROGRAM};
+
+const STATUS: &str = "run/cz-ota-commit.status";
+/// Written last, for the shell.
+const DONE: &str = "run/cz-ota-commit.done";
+const MIN_FREE_MB: u64 = 150;
+const SHELL: &str = "czctl.service";
+const UNITS: &str = "/etc/systemd/system";
+const BACKLIGHT: &str = "sys/class/backlight/backlight";
+pub const SETUP_FAILED: &str = "postinstall.failed";
+
+#[derive(Clone, Copy)]
+pub enum Work {
+    Commit,
+    Rollback,
+}
+
+#[derive(Clone, Copy)]
+pub struct Report {
+    /// `@` lines for the panel, or text for a terminal.
+    pub is_for_panel: bool,
+    /// The panel ends with the shell, so it does not wait for the unit in the same way.
+    pub is_from_panel: bool,
+}
+
+impl Report {
+    /// `step` counts from 1 in the steps that `start` names.
+    fn step(self, percent: u32, step: u32, text: &str, detail: &str) {
+        if self.is_for_panel {
+            out::line(format!("@step {step}\n@progress {percent} {detail}"));
+        } else {
+            out::line(format!("[{percent}%] {text}"));
+        }
+    }
+
+    pub fn start(self, text: &str) {
+        if self.is_for_panel {
+            out::line("@steps Download|Verify|Unpack|Back up|Install\n@step 1\n@progress 5");
+        } else {
+            out::line(text);
+        }
+    }
+}
+
+pub fn check_free_space(ota: &Updater) -> Result {
+    let state = ota.state("");
+    for folder in [ota.at("var/cache/cz-ota"), state.clone()] {
+        files::make_dir(&folder, 0o755).map_err(at(&folder))?;
+    }
+    let free = files::free_space(&state)
+        .map_err(at(&state))?
+        .div_ceil(1 << 20);
+    if free < MIN_FREE_MB {
+        let why =
+            format!("Insufficient disk space in /var ({free} MB free, need >= {MIN_FREE_MB} MB)");
+        return Err(Stop(1, why));
+    }
+    Ok(())
+}
+
+pub struct Bundle<'a> {
+    pub archive: &'a Path,
+    /// The manifest and its signature.
+    pub manifest: Option<(PathBuf, PathBuf)>,
+    pub allow_unsigned: bool,
+}
+
+pub fn install(ota: &Updater, bundle: &Bundle, report: Report) -> Result {
+    wait_for_units();
+    let before = release::installed(ota);
+    report.step(68, 2, "Verifying Ed25519 signature & SHA-256", "");
+    verify(ota, bundle, &before)?;
+
+    report.step(76, 3, "Extracting & checking binary ABI", "");
+    let staging = ota.state("staging");
+    let made = unpack(ota, bundle.archive, &staging, report).and_then(|plan| {
+        report.step(86, 4, "Saving rollback backup", "");
+        back_up(ota, &plan).map(|()| plan)
+    });
+    let plan = made.inspect_err(|_| {
+        let _ = fs::remove_dir_all(&staging);
+    })?;
+    // This file is only staged when it changed.
+    let text = match files::text(staging.join(release::FILE)) {
+        text if text.is_empty() => files::text(ota.at(release::FILE)),
+        text => text,
+    };
+    let after = conf::get(&text, "CZ_VERSION").unwrap_or("updated");
+
+    let files = format!("{} files", plan.changed.len());
+    report.step(95, 5, "Installing & restarting shell", &files);
+    let status = run_unit(ota, Work::Commit, report)?;
+    let before = &before.version;
+    let why = match status.as_str() {
+        "ok" => {
+            finish(ota, before, after, report);
+            return Ok(());
+        }
+        "rolled_back setup" => format!(
+            "Update setup failed and rolled back to {before}. See: journalctl -u cz-ota-commit"
+        ),
+        "rolled_back health" => {
+            format!("Update failed health check and rolled back to {before}")
+        }
+        _ => "The update did not finish. See: journalctl -u cz-ota-commit".into(),
+    };
+    Err(Stop(1, why))
+}
+
+fn finish(ota: &Updater, before: &str, after: &str, report: Report) {
+    let kept = plan::read_list(&ota.state(NEW_DEFAULTS)).len();
+    if report.is_for_panel {
+        let detail = match kept {
+            0 => String::new(),
+            _ => format!(" {kept} .cz-new config(s)"),
+        };
+        out::line(format!("@progress 100{detail}"));
+        return;
+    }
+    out::line(format!(
+        "[OK] Updated Kali Cyberdeck Edition: {before} -> {after}"
+    ));
+    if kept > 0 {
+        out::line(format!(
+            "[i] Preserved {kept} customized config(s); new defaults written to *.cz-new"
+        ));
+    }
+    if pending::is_restart_needed(ota) {
+        out::line("[i] Restart the device to finish the update.");
+    }
+}
+
+fn verify(ota: &Updater, bundle: &Bundle, now: &Release) -> Result {
+    let Some((manifest, signature)) = &bundle.manifest else {
+        return match bundle.allow_unsigned || ota.allows_unsigned() {
+            true => Ok(()),
+            false => Err(Stop(
+                1,
+                "Refusing unsigned bundle without manifest/.sig (pass --allow-unsigned in dev shell)"
+                    .into(),
+            )),
+        };
+    };
+    remote::check_signature(ota, manifest, signature, bundle.allow_unsigned)?;
+    let text = fs::read(manifest).map_err(at(manifest))?;
+    let manifest: serde_json::Value = serde_json::from_slice(&text).unwrap_or_default();
+    let want = manifest["sha256"]
+        .as_str()
+        .unwrap_or_default()
+        .to_ascii_lowercase();
+    let got = configs::hash_file(bundle.archive).map_err(at(bundle.archive))?;
+    if got != want {
+        let archive = bundle.archive.display();
+        return Err(Stop(
+            1,
+            format!("SHA-256 mismatch for {archive} ({got} != {want})"),
+        ));
+    }
+    let needed = remote::number(&manifest, "min_image_epoch").unwrap_or(1);
+    let epoch = now.image_epoch();
+    if needed > epoch {
+        let why = format!(
+            "This update requires image epoch >= {needed} (current: {epoch}); full SD re-flash required."
+        );
+        return Err(Stop(1, why));
+    }
+    Ok(())
+}
+
+/// The program that writes the tar archive to its output, or `None` for a plain one.
+fn unpacker(archive: &Path) -> Option<Command> {
+    let name = archive.file_name().unwrap_or_default().to_string_lossy();
+    let is = |ends: [&str; 2]| ends.iter().any(|end| name.ends_with(end));
+    let program = if is([".tar.xz", ".txz"]) {
+        "xz"
+    } else if is([".tar.gz", ".tgz"]) {
+        "gzip"
+    } else if is([".tar.zst", ".tzst"]) {
+        "zstd"
+    } else {
+        return None;
+    };
+    let mut command = run::command(&[program, "-dc"]);
+    command.arg(archive);
+    Some(command)
+}
+
+fn extract(archive: &Path, to: &Path, args: &[&str]) -> io::Result<bool> {
+    let mut tar = run::command(&["tar", "-xf"]);
+    let mut unpacker = unpacker(archive);
+    match unpacker {
+        Some(_) => tar.arg("-"),
+        None => tar.arg(archive),
+    };
+    tar.arg("-C").arg(to).args(args);
+    match &mut unpacker {
+        Some(unpacker) => pipe(unpacker, &mut tar),
+        None => Ok(tar.status()?.success()),
+    }
+}
+
+/// `from | to`, and both must work.
+fn pipe(from: &mut Command, to: &mut Command) -> io::Result<bool> {
+    let mut from = from.stdout(Stdio::piped()).spawn()?;
+    let input = from.stdout.take().map_or_else(Stdio::null, Stdio::from);
+    let ended = to.stdin(input).status();
+    // `to` holds the other end of the pipe until then.
+    to.stdin(Stdio::null());
+    let is_good = from.wait()?.success();
+    Ok(ended?.success() && is_good)
+}
+
+fn broken(what: &str) -> Stop {
+    Stop(1, format!("Cannot unpack the update: {what}"))
+}
+
+fn unpack(ota: &Updater, archive: &Path, staging: &Path, report: Report) -> Result<Plan> {
+    if staging.exists() {
+        fs::remove_dir_all(staging).map_err(at(staging))?;
+    }
+    for folder in [staging, &ota.state("rollback")] {
+        files::make_dir(folder, 0o755).map_err(at(folder))?;
+    }
+    // The two lists come first in the archive, so this does not read all of it.
+    let lists = [BUNDLE_HASHES, BUNDLE_LIST].map(|name| format!("./{name}"));
+    let mut tar = run::command(&["tar", "-xf", "-", "--occurrence=1", "-C"]);
+    tar.arg(staging).args(&lists).stderr(Stdio::null());
+    let mut unpacker = unpacker(archive).unwrap_or_else(|| {
+        let mut cat = run::command(&["cat"]);
+        cat.arg(archive);
+        cat
+    });
+    // An old update does not have both.
+    let _ = pipe(unpacker.stderr(Stdio::null()), &mut tar);
+    if !staging.join(BUNDLE_LIST).is_file() {
+        return Err(Stop(1, "Invalid OTA bundle: missing FILELIST.txt".into()));
+    }
+
+    let plan = Plan::make(ota, staging)?;
+    let (writing, total) = (plan.changed.len(), plan.total);
+    if report.is_for_panel {
+        out::line(format!("@progress 80 {writing} of {total} files"));
+    } else {
+        out::line(format!("[i] {writing} of {total} files changed"));
+    }
+    let names = ota.state("extract.list");
+    let is_unpacked = match plan.members() {
+        None => extract(archive, staging, &[]),
+        Some(members) => {
+            fs::write(&names, members).map_err(at(&names))?;
+            let list = names.to_string_lossy();
+            extract(archive, staging, &["--verbatim-files-from", "-T", &list])
+        }
+    };
+    let _ = fs::remove_file(&names);
+    if !is_unpacked.map_err(|e| broken(&cz_os::plain(&e)))? {
+        return Err(broken("the archive is damaged, or the disk is full"));
+    }
+
+    for name in ["usr/bin/czctl", "usr/lib/cz-kali/libcz_fb_lcd.so"] {
+        let path = staging.join(name);
+        let Some(path) = path.is_file().then(|| path.to_string_lossy()) else {
+            continue;
+        };
+        let libraries = output(&["ldd", &path]).unwrap_or_default();
+        if libraries.contains("not found") {
+            out::error(&libraries);
+            let name = name.rsplit('/').next().unwrap_or(name);
+            let why = format!("ABI pre-flight failed: missing shared library for {name}");
+            return Err(Stop(1, why));
+        }
+    }
+    Ok(plan)
+}
+
+fn back_up(ota: &Updater, plan: &Plan) -> Result {
+    let lists = ota.state("rollback-stage");
+    let _ = fs::remove_dir_all(&lists);
+    fs::create_dir(&lists).map_err(at(&lists))?;
+    let text = |list: &[String]| {
+        list.iter()
+            .map(|rel| format!("{rel}\n"))
+            .collect::<String>()
+    };
+    fs::write(lists.join(PRESENT), text(&plan.present)).map_err(at(&lists))?;
+    fs::write(lists.join(ADDED), text(&plan.added)).map_err(at(&lists))?;
+    let mut tar = run::command(&["tar", "-cf", "-", "-C"]);
+    tar.arg(&lists).args([PRESENT, ADDED]);
+    let record = ota.state(plan::RECORD);
+    if record.is_file() {
+        fs::copy(&record, lists.join(OLD_RECORD)).map_err(at(&lists))?;
+        tar.arg(OLD_RECORD);
+    }
+    tar.arg("-C").arg(ota.at(""));
+    tar.args(["--no-recursion", "--verbatim-files-from", "-T"])
+        .arg(lists.join(PRESENT));
+
+    let folder = ota.state("rollback");
+    let new = folder.join("prev.tar.gz.tmp");
+    let file = fs::File::create(&new).map_err(at(&new))?;
+    let mut gzip = run::command(&["gzip", "-1"]);
+    let is_packed = pipe(&mut tar, gzip.stdout(file));
+    let _ = fs::remove_dir_all(&lists);
+    if !is_packed.map_err(at(&new))? {
+        let _ = fs::remove_file(&new);
+        return Err(Stop(1, "Cannot save the rollback backup".into()));
+    }
+
+    let list = files::text(ota.state(plan::LIST));
+    let kept_list = folder.join("prev.installed.list");
+    match list.is_empty() {
+        true => files::remove(&kept_list),
+        false => files::rewrite(&kept_list, list.as_bytes(), 0o644),
+    }
+    .map_err(at(&kept_list))?;
+    let release = release::text(ota);
+    tree::sync(&folder);
+    fs::rename(&new, folder.join("prev.tar.gz")).map_err(at(&folder))?;
+    let kept_release = folder.join("prev.cz-release");
+    files::rewrite(&kept_release, release.as_bytes(), 0o644).map_err(at(&kept_release))
+}
+
+/// Another update or its health check can still run.
+fn wait_for_units() {
+    for _ in 0..120 {
+        let is_active = |unit| quiet(&["systemctl", "is-active", "--quiet", unit]);
+        if !is_active("cz-ota-commit.service") && !is_active("cz-ota-rollback.service") {
+            break;
+        }
+        sleep(Duration::from_millis(500));
+    }
+    let units = ["cz-ota-commit.service", "cz-ota-rollback.service"];
+    quiet(&["systemctl", "reset-failed", units[0], units[1]]);
+}
+
+/// Runs the work in its unit. The result is what the unit says about it, or nothing when it
+/// ended too early.
+fn run_unit(ota: &Updater, work: Work, report: Report) -> Result<String> {
+    let (unit, command) = match work {
+        Work::Commit => ("cz-ota-commit", "_commit-staged"),
+        Work::Rollback => ("cz-ota-rollback", "_rollback-now"),
+    };
+    for file in [STATUS, DONE].map(|file| ota.at(file)) {
+        files::remove(&file).map_err(at(&file))?;
+    }
+    let restart = format!(
+        "CZ_OTA_NO_RESTART={}",
+        u8::from(ota.is_set("CZ_OTA_NO_RESTART"))
+    );
+    let how = match report.is_from_panel {
+        true => "--no-block",
+        false => "--wait",
+    };
+    let unit_option = format!("--unit={unit}");
+    let setenv = format!("--setenv={restart}");
+    let argv = [
+        "systemd-run",
+        how,
+        "--collect",
+        &unit_option,
+        &setenv,
+        PROGRAM,
+        command,
+    ];
+    let mut start = run::command(&argv);
+    if report.is_from_panel {
+        start.stdout(Stdio::null());
+    }
+    let is_started = start.status().is_ok_and(|code| code.success());
+    if report.is_from_panel {
+        if !is_started {
+            return Err(Stop(1, format!("Cannot start {unit}.service")));
+        }
+        for tick in 0..240 {
+            let is_over = || !quiet(&["systemctl", "is-active", "--quiet", unit]);
+            if ota.at(DONE).exists() || tick >= 4 && is_over() {
+                break;
+            }
+            sleep(Duration::from_millis(500));
+        }
+    }
+    Ok(files::text(ota.at(STATUS)).trim().to_string())
+}
+
+pub fn roll_back(ota: &Updater, report: Report) -> Result {
+    wait_for_units();
+    match run_unit(ota, Work::Rollback, report)?.as_str() {
+        "ok" => Ok(()),
+        _ => Err(Stop(
+            1,
+            "Rollback failed. See: journalctl -u cz-ota-rollback".into(),
+        )),
+    }
+}
+
+/// The part of an update or of a rollback that runs in the unit.
+pub fn work(ota: &Updater, work: Work) -> Result {
+    let (status, done) = (ota.at(STATUS), ota.at(DONE));
+    for file in [&status, &done] {
+        files::remove(file).map_err(at(file))?;
+    }
+    let is_shell_on = quiet(&["systemctl", "is-active", "--quiet", SHELL]);
+    let (said, result) = match work {
+        Work::Commit => commit(ota, is_shell_on),
+        Work::Rollback => match restore(ota) {
+            Ok(()) => {
+                restart_shell(ota, is_shell_on);
+                ("ok", Ok(()))
+            }
+            failed => ("failed", failed),
+        },
+    };
+    fs::write(&status, format!("{said}\n")).map_err(at(&status))?;
+    fs::write(&done, "").map_err(at(&done))?;
+    result
+}
+
+/// The first part of the result is for the program that waits.
+fn commit(ota: &Updater, is_shell_on: bool) -> (&'static str, Result) {
+    let staging = ota.state("staging");
+    if !staging.join(BUNDLE_LIST).is_file() {
+        return ("failed", Err(Stop(1, "There is no unpacked update".into())));
+    }
+    let restarts = !ota.is_set("CZ_OTA_NO_RESTART");
+    let mut said = "rolled_back setup";
+    let done = install_staged(ota, &staging).and_then(|()| {
+        set_up_system(ota);
+        let _ = fs::remove_dir_all(&staging);
+        if !is_shell_on && restarts {
+            quiet(&[&ota.at("usr/bin/cz-ui-mode").to_string_lossy(), "ensure"]);
+        }
+        restart_shell(ota, is_shell_on);
+        said = "rolled_back health";
+        match is_shell_on && restarts && !is_shell_healthy(ota) {
+            true => Err(Stop(1, "Updated czctl.service failed health check".into())),
+            false => Ok(()),
+        }
+    });
+    let Err(Stop(_, why)) = &done else {
+        return ("ok", done);
+    };
+    out::error(format!("ERROR: {why}; auto-rolling back!"));
+    if let Err(Stop(_, why)) = restore(ota) {
+        out::error(why);
+    }
+    let _ = fs::remove_dir_all(&staging);
+    if is_shell_on && restarts {
+        quiet(&["systemctl", "restart", SHELL]);
+    }
+    (said, done)
+}
+
+fn install_staged(ota: &Updater, staging: &Path) -> Result {
+    tree::install(ota, staging)?;
+    let list = files::text(staging.join(BUNDLE_LIST));
+    let path = ota.state(plan::LIST);
+    files::rewrite(&path, list.as_bytes(), 0o644).map_err(at(&path))?;
+    plan::write_record(ota, staging)?;
+    tree::sync(&ota.state(""));
+    // This step comes with the update, so it also knows what an old release needs.
+    let setup = ota.at("usr/share/czctl/ota-tools/postinstall.sh");
+    if files::is_program(&setup)
+        && !run::command(&[&setup.to_string_lossy()])
+            .status()?
+            .success()
+    {
+        return Err(Stop(1, "The setup step of the update failed".into()));
+    }
+    Ok(())
+}
+
+/// An error here does not make the update bad.
+fn set_up_system(ota: &Updater) {
+    if users::user_in(&ota.at("etc/passwd"), "kali").is_some() {
+        add_payloads(ota);
+    }
+    let _ = link(
+        &format!("{UNITS}/{SHELL}"),
+        &ota.at(UNITS).join("flipctl.service"),
+    );
+    for (unit, target) in [
+        ("cz-stealth.service", "multi-user.target.wants"),
+        ("cz-ui-ensure.service", "multi-user.target.wants"),
+        ("cz-vault-shutdown.service", "shutdown.target.wants"),
+    ] {
+        let folder = ota.at(UNITS);
+        if folder.join(unit).is_file() {
+            let target = folder.join(target);
+            let _ = files::make_dir(&target, 0o755);
+            let _ = link(&format!("{UNITS}/{unit}"), &target.join(unit));
+        }
+    }
+    for command in [
+        "udevadm control --reload-rules",
+        "udevadm trigger --subsystem-match=backlight --subsystem-match=leds \
+         --subsystem-match=gpio --subsystem-match=misc",
+        "systemd-tmpfiles --create /etc/tmpfiles.d/cz-tunnel.conf",
+        "systemd-tmpfiles --create /etc/tmpfiles.d/cz-nfc.conf",
+        "systemctl daemon-reload",
+        "systemctl mask serial-getty@ttyS0.service",
+        "systemctl stop serial-getty@ttyS0.service",
+        "systemctl disable gpsd.service",
+        "systemctl enable gpsd.socket",
+        "systemctl stop gpsd.service",
+        "systemctl start gpsd.socket",
+    ] {
+        quiet(&command.split_whitespace().collect::<Vec<_>>());
+    }
+    quiet(&[&ota.at("usr/bin/cz-stealth").to_string_lossy(), "apply"]);
+}
+
+/// Example files for a user who does not have them yet. The user makes them, because root would
+/// follow a link in the home folder to any other place.
+fn add_payloads(ota: &Updater) {
+    let home = ota.at("home/kali");
+    let install = |args: &[&str], paths: &[PathBuf]| {
+        let mut command = run::command(&["runuser", "-u", "kali", "--", "install", "-m"]);
+        let _ = command.args(args).args(paths).status();
+    };
+    let mut folders = ["Apps", "isos", "payloads", "ir", "Recordings", "captures"].to_vec();
+    folders.retain(|name| !home.join(name).is_dir());
+    if !folders.is_empty() {
+        let folders: Vec<_> = folders.iter().map(|name| home.join(name)).collect();
+        install(&["755", "-d"], &folders);
+    }
+    for from in files::names_in(&ota.at("usr/share/czctl/payloads")) {
+        let folder = match from.extension().and_then(|end| end.to_str()) {
+            Some("duck") => "payloads",
+            Some("ir") => "ir",
+            _ => continue,
+        };
+        let to = home.join(folder).join(from.file_name().unwrap_or_default());
+        if from.is_file() && !to.exists() {
+            install(&["644"], &[from, to]);
+        }
+    }
+}
+
+fn restart_shell(ota: &Updater, is_shell_on: bool) {
+    if !is_shell_on || ota.is_set("CZ_OTA_NO_RESTART") {
+        return;
+    }
+    ota.pause(1);
+    quiet(&["systemctl", "restart", SHELL]);
+    // The old shell can end with the screen off.
+    let backlight = ota.at(BACKLIGHT);
+    let level = backlight.join("brightness");
+    if backlight.is_dir() {
+        let _ = fs::write(backlight.join("bl_power"), "0");
+        if files::text(&level).trim() == "0" {
+            let _ = fs::write(level, "60");
+        }
+    }
+}
+
+fn is_shell_healthy(ota: &Updater) -> bool {
+    [3, 5].iter().all(|&seconds| {
+        ota.pause(seconds);
+        quiet(&["systemctl", "is-active", "--quiet", SHELL])
+    })
+}
+
+fn restore(ota: &Updater) -> Result {
+    let folder = ota.state("rollback");
+    let archive = folder.join("prev.tar.gz");
+    if !archive.is_file() {
+        return Err(Stop(1, "No rollback archive found".into()));
+    }
+    let backup = ota.state("rollback-unpack");
+    let _ = fs::remove_dir_all(&backup);
+    fs::create_dir(&backup).map_err(at(&backup))?;
+    if !extract(&archive, &backup, &[]).map_err(at(&archive))? {
+        let _ = fs::remove_dir_all(&backup);
+        return Err(Stop(1, format!("Cannot unpack {}", archive.display())));
+    }
+    let restored = tree::restore(ota, &backup);
+
+    let put_back = |name: &str, to: PathBuf| {
+        let text = files::text(folder.join(name));
+        match text.is_empty() {
+            true => Ok(()),
+            false => files::rewrite(&to, text.as_bytes(), 0o644).map_err(at(&to)),
+        }
+    };
+    let release = put_back("prev.cz-release", ota.at(release::FILE));
+    let list = put_back("prev.installed.list", ota.state(plan::LIST));
+    // What the other migrations did is still in place, so they stay done. This one is needed
+    // again, because the updater up to v0.13 replaces the edited files.
+    let updater = ota.at("usr/bin/cz-ota");
+    if !updater.is_symlink() && !files::text(&updater).contains("\nconffile_policy_py()") {
+        let _ = fs::remove_file(ota.state("migrations/v014-conffile-rescue.done"));
+    }
+    let _ = fs::remove_file(ota.state(SETUP_FAILED));
+    let is_new = |unit: &str| {
+        let added = plan::read_list(&backup.join(ADDED));
+        added.contains(&format!("etc/systemd/system/{unit}"))
+    };
+    if is_new("cz-desktop.service") {
+        let units = [
+            "cz-desktop-vnc.service",
+            "cz-desktop.service",
+            "cz-desktop-deps.service",
+        ];
+        quiet(&["systemctl", "stop", units[0], units[1], units[2]]);
+    }
+    let _ = fs::remove_dir_all(&backup);
+    let done = restored.and(release).and(list);
+    if done.is_ok() {
+        for name in ["prev.tar.gz", "prev.cz-release", "prev.installed.list"] {
+            let _ = fs::remove_file(folder.join(name));
+        }
+    }
+    tree::sync(&folder);
+    reload_system(ota);
+    done
+}
+
+fn reload_system(ota: &Updater) {
+    quiet(&["depmod", "-a"]);
+    quiet(&["udevadm", "control", "--reload-rules"]);
+    let units = ota.at(UNITS);
+    let unit = |name: &str| units.join(name);
+    // An old unit cannot start this early.
+    let early = unit("sysinit.target.wants/czctl.service");
+    let text = files::text(unit(SHELL));
+    if early.is_symlink() && !text.lines().any(|line| line == "DefaultDependencies=no") {
+        let _ = fs::remove_file(early);
+    }
+    quiet(&["systemctl", "daemon-reload"]);
+    // The desktop of a release before Sway.
+    let lightdm = "/lib/systemd/system/lightdm.service";
+    if !unit("cz-desktop.service").is_file()
+        && unit("lightdm.service.d/hdmi-on-demand.conf").is_file()
+        && ota.at(lightdm).is_file()
+    {
+        let _ = link(lightdm, &unit("display-manager.service"));
+        quiet(&["systemctl", "enable", "lightdm.service"]);
+    }
+
+    // The scripts of older releases use iptables. They would leave the nftables rules on.
+    let stealth = ota.at("usr/bin/cz-stealth");
+    let uses_iptables = !stealth.is_symlink();
+    let has_sharing = || quiet(&["nft", "list", "table", "inet", "cz_share"]);
+    if uses_iptables && has_sharing() {
+        quiet(&[&ota.at("usr/bin/cz-share").to_string_lossy(), "off"]);
+        quiet(&["nft", "delete", "table", "inet", "cz_share"]);
+    }
+    let stealth = match files::is_program(&stealth) {
+        true => stealth,
+        false => ota.at("usr/local/bin/cz-stealth"),
+    };
+    quiet(&[&stealth.to_string_lossy(), "apply"]);
+    if uses_iptables {
+        quiet(&["nft", "delete", "table", "inet", "cz_stealth"]);
+    }
+}

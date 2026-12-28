@@ -418,7 +418,7 @@ def stage_binaries() -> None:
         f"rpicam CLI check failed:\n{rpicam_ldd}",
     )
 
-    fhs_bins = ("cz-ota", "cz-board", "cz-hdmi-hotplug", "cz-ov", "cz-term80")
+    fhs_bins = ("cz-board", "cz-hdmi-hotplug", "cz-ov", "cz-term80")
     kali_boot = "/boot/firmware"
     for cfg_p in ("/boot/firmware/config.txt", "/boot/firmware/config.kali.txt"):
         if os.path.isdir("/boot/firmware/kali") and os.path.isfile(cfg_p):
@@ -502,18 +502,19 @@ def stage_binaries() -> None:
           and not python_runs("cz-tunnel"),
           f"cz-tunnel {tunnel.get('status')}, and may list the profiles",
           f"cz-tunnel check failed: {tunnel=}, {profiles=}")
-    tools = ("cz-boot-config", "cz-flipper-gadget", "cz-share", "cz-stealth", "cz-tunnel", "cz-usb-gadget",
-             "cz-vault")
+    tools = ("cz-boot-config", "cz-flipper-gadget", "cz-ota", "cz-share", "cz-stealth", "cz-tunnel",
+             "cz-usb-gadget", "cz-vault")
     links = {name: [os.path.islink(path) and os.readlink(path) for path in (f"/usr/bin/{name}", f"/usr/local/bin/{name}")]
              for name in tools}
     answers = {name: json.loads(sh(f"sudo -n /usr/bin/{name} status --json").stdout or "{}")
                for name in ("cz-tunnel", "cz-vault")}
     says = {name: sh(f"{name} {args}").stdout for name, args in {
-        "cz-boot-config": "/boot/firmware/config.txt uart-get", "cz-share": "status", "cz-stealth": "status",
+        "cz-boot-config": "/boot/firmware/config.txt uart-get", "cz-ota": "status", "cz-share": "status", "cz-stealth": "status",
         "cz-usb-gadget": "status", "cz-flipper-gadget": "status"}.items()}
     check(st, is_arm64("/usr/bin/cz-sys") and all(links[name] == ["cz-sys", f"../../bin/{name}"] for name in tools)
           and "container" in answers["cz-vault"] and "badge" in answers["cz-tunnel"]
           and says["cz-boot-config"].strip() in ("on", "off") and says["cz-share"].startswith("Sharing   : ")
+          and says["cz-ota"].startswith("Installed Version : ")
           and says["cz-stealth"].startswith("Mode              : ") and "\nUSB gadget     : " in says["cz-usb-gadget"]
           and says["cz-flipper-gadget"] == says["cz-usb-gadget"],
           f"{', '.join(tools)} are links to cz-sys, an ARM64 program, and they work",
@@ -1141,7 +1142,9 @@ done
 test "$(stat -c '%U %s' isos/kali-loot-64m.img)" = "kali $((64 << 20))"
 rm isos/kali-loot-64m.img
 for command in 'cz-stealth hotspot' 'cz-stealth apply' 'cz-share on' 'cz-share _refresh' 'cz-usb-gadget psk' \
-        'cz-flipper-gadget create-loot 32' 'cz-boot-config /boot/firmware/config.txt uart on' 'cz-sys share off'; do
+        'cz-flipper-gadget create-loot 32' 'cz-boot-config /boot/firmware/config.txt uart on' 'cz-sys share off' \
+        'cz-ota --rollback' 'cz-ota rollback' 'cz-ota lock' 'cz-ota --progress --from-ui --allow-unsigned 1' \
+        'cz-vault --rollback --from-ui' 'cz-sys ota --rollback --from-ui'; do
     needs_password /usr/bin/$command
 done
 runuser -u kali -- sh -ec '

@@ -100,13 +100,21 @@ A new app needs a library with `run()`, a line in `dispatch()` in `apps/cz-deck/
 
 ### cz-sys
 
-`cz-sys` is one program for the system commands. In `/usr/bin`, `cz-boot-config`, `cz-share`, `cz-stealth`, `cz-tunnel`, `cz-usb-gadget`, `cz-vault`, and the old name of `cz-usb-gadget` are links to it, and the name that starts it selects the command. One program is smaller than many, because the commands share the standard library and `cz-os`.
+`cz-sys` is one program for the system commands. In `/usr/bin`, `cz-boot-config`, `cz-ota`, `cz-share`, `cz-stealth`, `cz-tunnel`, `cz-usb-gadget`, `cz-vault`, and the old name of `cz-usb-gadget` are links to it, and the name that starts it selects the command. One program is smaller than many, because the commands share the standard library and `cz-os`.
 
 * `cz-sys vault ...` and `cz-sys tunnel ...` do the same without the links. Another name or argument prints the usage, with exit status `2`.
 * `sudo` has rules for the links and none for `cz-sys`. A command that starts itself again must use the path of its link, because `std::env::current_exe()` returns `/usr/bin/cz-sys`.
 * `cz-os` has the code that several commands use: signals, programs and their output, settings files, safe file writes, firewall tables, and SHA-256. Do not put code for only one command in it.
 * The firewall rules are `nftables` tables: `inet cz_stealth`, `inet cz_share`, and those of `cz-tunnel`. Each command changes its own table in one step. `cz-share` also names its port in the set `shared` of `inet cz_stealth`, so that Stealth keeps that port open.
 * A new command needs its link in the build, update, and deployment scripts. `scripts/tests/test_sys_links.py` checks that their lists agree.
+
+### cz-ota
+
+`cz-ota` installs [updates](../docs/updates.md) and goes back to the version before. It depends only on `std`, `libc`, `serde_json`, and `cz-os`. `curl`, `openssl`, `tar`, and `systemd-run` do the rest.
+
+* An update replaces the program that installs it, so nothing writes into an installed file. `tree::install` moves each new file over the old one with `rename()`: first the files, then the links, and the files that the release no longer has come last.
+* `scripts/lib/known-stock-conffiles.tsv` has the hashes of the config files that we ship. It is part of the program, and the scripts that build an update read the same file. When you change such a config file, add its new hash there.
+* Set `CZ_OTA_ROOT` to a folder to use it in place of `/`, without root. `scripts/tests/ota_device.py` makes such a folder for the tests.
 
 ### cz-vault
 

@@ -25,10 +25,9 @@ class Integration(unittest.TestCase):
             self.assertIn(f"shutdown.target.wants/{self.UNIT}", text, script)
 
     def test_updates_leave_a_locked_folder_alone(self):
-        for script in ("scripts/deploy-live.sh", "scripts/cz-ota"):
-            for line in (ROOT / script).read_text().splitlines():
-                if "/home/kali/captures" in line:
-                    self.assertIn("[[ -d /home/kali/captures ]] ||", line, script)
+        for line in (ROOT / "scripts/deploy-live.sh").read_text().splitlines():
+            if "/home/kali/captures" in line:
+                self.assertIn("[[ -d /home/kali/captures ]] ||", line)
 
     def test_the_unit_is_bounded_and_runs_before_the_card_is_read_only(self):
         unit = (ROOT / "overlays/systemd" / self.UNIT).read_text()

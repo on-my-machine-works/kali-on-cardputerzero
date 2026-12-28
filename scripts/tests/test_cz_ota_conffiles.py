@@ -1,9 +1,8 @@
 #!/usr/bin/env python3
-"""Tests for cz-ota 3-way SHA-256 conffile tracking and v0.13.0 prev.tar.gz rescue."""
+"""An update keeps edited config files, and rolls itself back when it fails."""
 
 import hashlib
 import io
-import json
 import os
 import re
 import subprocess
@@ -12,8 +11,13 @@ import tempfile
 import unittest
 from pathlib import Path
 
+if __package__:
+    from .ota_device import COMMIT_LOG, Device
+else:
+    from ota_device import COMMIT_LOG, Device
+
 REPO_ROOT = Path(__file__).resolve().parents[2]
-CZ_OTA = REPO_ROOT / "scripts/cz-ota"
+CONFIGS_RS = REPO_ROOT / "deck/crates/cz-ota/src/configs.rs"
 BUILD_OTA = REPO_ROOT / "scripts/build-ota-bundle.sh"
 STOCK_CONFIGS = REPO_ROOT / "scripts/lib/stock-configs.sh"
 
@@ -31,17 +35,6 @@ def fill_stock_configs(text: str) -> str:
     return subprocess.run(cmd, input=text, capture_output=True, text=True, check=True).stdout
 
 
-OTA_FUNCTIONS = "".join(
-    extract_function(CZ_OTA, fn)
-    for fn in (
-        "conffile_policy_py",
-        "list_preserved_cz_new",
-        "prune_obsolete_files",
-        "atomic_install_tree",
-        "plan_staged_update",
-        "record_installed_files",
-    )
-)
 RESCUE_FUNCTION = fill_stock_configs(extract_function(BUILD_OTA, "rescue_v013_conffiles"))
 
 
@@ -50,268 +43,121 @@ def sha256_bytes(data: bytes) -> str:
 
 
 class ConffileThreeWayTests(unittest.TestCase):
+    """The file on the device, the one of the last update and the one of this update."""
+
     def setUp(self):
-        self.tmp = tempfile.TemporaryDirectory()
-        self.addCleanup(self.tmp.cleanup)
-        base = Path(self.tmp.name)
-        self.root = base / "root"
-        self.staging = base / "staging"
-        self.state = base / "state"
-        for d in (self.root, self.staging, self.state):
-            d.mkdir()
+        self.device = Device(self)
+        self.root = self.device.root
 
-    def stage_bundle(self, files: dict[str, tuple[bytes, int]]):
-        for p in list(self.staging.iterdir()):
-            if p.is_dir():
-                for sub in sorted(p.rglob("*"), reverse=True):
-                    if sub.is_file() or sub.is_symlink():
-                        sub.unlink()
-                    elif sub.is_dir():
-                        sub.rmdir()
-                p.rmdir()
-            else:
-                p.unlink()
-        rels = sorted(files)
-        (self.staging / "FILELIST.txt").write_text("".join(f"{r}\n" for r in rels), encoding="utf-8")
-        hash_lines = []
-        for r in rels:
-            body, mode = files[r]
-            dst = self.staging / r
-            dst.parent.mkdir(parents=True, exist_ok=True)
-            dst.write_bytes(body)
-            dst.chmod(mode)
-            hash_lines.append(f"f\t{mode:04o}\t{sha256_bytes(body)}\t{r}\n")
-        (self.staging / "FILEHASH.txt").write_text("".join(hash_lines), encoding="utf-8")
+    def update(self, files, **options) -> int:
+        return self.device.install(files, **options)[0]
 
-    def run_ota_bash(self, body: str, full: bool = False) -> str:
-        env = {
-            **os.environ,
-            "CZ_OTA_ROOT": str(self.root),
-            "CZ_OTA_FULL": "1" if full else "0",
-        }
-        script = (
-            "set -euo pipefail\n"
-            f'STAGING_DIR="{self.staging}"\n'
-            f'STATE_DIR="{self.state}"\n'
-            f'PLAN_DIR="{self.state}/plan"\n'
-            f'INSTALLED_FILES="{self.state}/installed.files"\n'
-            f'SAVED_LIST="{self.state}/saved-configs.list"\n'
-            + OTA_FUNCTIONS
-            + body
-            + "\n"
-        )
-        return subprocess.run(
-            ["bash", "-c", script],
-            env=env,
-            check=True,
-            capture_output=True,
-            text=True,
-        ).stdout
+    def edit(self, rel: str, data: bytes) -> Path:
+        path = self.device.write(rel, data)
+        os.utime(path, ns=(0, path.stat().st_mtime_ns + 5_000_000_000))
+        return path
 
-    def commit_staged(self, full: bool = False) -> tuple[int, int]:
-        out = self.run_ota_bash(
-            'plan_out="$(plan_staged_update)"\n'
-            'if [[ -f "$STATE_DIR/installed.list" ]]; then\n'
-            '    prune_obsolete_files "$STATE_DIR/installed.list" "$STAGING_DIR/FILELIST.txt" "$INSTALLED_FILES"\n'
-            'fi\n'
-            'rm -f "$STATE_DIR/last-cz-new.list"\n'
-            'atomic_install_tree "$STAGING_DIR" "$STAGING_DIR/FILELIST.txt" 1 "$INSTALLED_FILES" "$STATE_DIR/last-cz-new.list"\n'
-            'install -m 644 "$STAGING_DIR/FILELIST.txt" "$STATE_DIR/installed.list"\n'
-            'record_installed_files\n'
-            'echo "$plan_out"',
-            full=full,
-        )
-        w, tot = out.strip().split()
-        return int(w), int(tot)
-
-    def test_unmodified_conffile_is_replaced_cleanly(self):
-        v1 = {
-            "etc/default/gpsd": (b'DEVICES="/dev/ttyS0"\n', 0o644),
-            "usr/bin/cz-tool": (b"#!/bin/sh\necho 1\n", 0o755),
-        }
-        self.stage_bundle(v1)
-        self.commit_staged()
-        self.assertEqual((self.root / "etc/default/gpsd").read_bytes(), b'DEVICES="/dev/ttyS0"\n')
-
-        v2 = {
-            "etc/default/gpsd": (b'DEVICES="/dev/ttyS0 /dev/ttyACM0"\n', 0o644),
-            "usr/bin/cz-tool": (b"#!/bin/sh\necho 1\n", 0o755),
-        }
-        self.stage_bundle(v2)
-        writing, _ = self.commit_staged()
-        self.assertEqual(writing, 1)
-        self.assertEqual(
-            (self.root / "etc/default/gpsd").read_bytes(),
-            b'DEVICES="/dev/ttyS0 /dev/ttyACM0"\n',
-        )
+    def test_an_unmodified_file_is_replaced(self):
+        first = {"etc/default/gpsd": b'DEVICES="/dev/ttyS0"\n', "usr/bin/cz-tool": b"#!/bin/sh\necho 1\n"}
+        self.update(first)
+        self.assertEqual(self.device.read("etc/default/gpsd"), first["etc/default/gpsd"])
+        second = {**first, "etc/default/gpsd": b'DEVICES="/dev/ttyS0 /dev/ttyACM0"\n'}
+        self.assertEqual(self.update(second), 1)
+        self.assertEqual(self.device.read("etc/default/gpsd"), second["etc/default/gpsd"])
         self.assertFalse((self.root / "etc/default/gpsd.cz-new").exists())
 
-    def test_user_modified_conffile_kept_without_cz_new_when_upstream_unchanged(self):
-        v1 = {
-            "etc/default/gpsd": (b'DEVICES="/dev/ttyS0"\n', 0o644),
-            "etc/umtprd/umtprd.conf": (b'storage "/home/kali/Public" "Public" "rw"\n', 0o644),
-            "usr/bin/cz-tool": (b"#!/bin/sh\necho 1\n", 0o755),
+    def test_an_edit_stays_without_cz_new_when_our_default_is_the_same(self):
+        first = {
+            "etc/default/gpsd": b'DEVICES="/dev/ttyS0"\n',
+            "etc/umtprd/umtprd.conf": b'storage "/home/kali/Public" "Public" "rw"\n',
+            "usr/bin/cz-tool": b"#!/bin/sh\necho 1\n",
         }
-        self.stage_bundle(v1)
-        self.commit_staged()
+        self.update(first)
+        mine = b'DEVICES="/dev/ttyUSB0"\nGPSD_OPTIONS="-n"\n'
+        self.edit("etc/default/gpsd", mine)
+        second = {**first, "usr/bin/cz-tool": b"#!/bin/sh\necho 2\n"}
+        self.assertEqual(self.update(second), 1, "only the tool")
+        for full in (False, True):
+            self.update(second, full=full)
+            self.assertEqual(self.device.read("etc/default/gpsd"), mine)
+            self.assertFalse((self.root / "etc/default/gpsd.cz-new").exists())
+            self.assertFalse((self.device.state / "last-cz-new.list").exists())
 
-        gpsd = self.root / "etc/default/gpsd"
-        user_gpsd = b'DEVICES="/dev/ttyUSB0"\nGPSD_OPTIONS="-n"\n'
-        gpsd.write_bytes(user_gpsd)
-        st = gpsd.stat()
-        os.utime(gpsd, ns=(st.st_atime_ns, st.st_mtime_ns + 5_000_000_000))
+    def test_a_new_default_goes_next_to_an_edit_once(self):
+        gtk = b"[Settings]\ngtk-theme-name=Adwaita\n"
+        self.update({"etc/default/earlyoom": b'EARLYOOM_ARGS="-r 60"\n', "etc/gtk-3.0/settings.ini": gtk})
+        mine, ours = b'EARLYOOM_ARGS="-r 30 -m 5"\n', b'EARLYOOM_ARGS="-r 120 --avoid ^czctl$"\n'
+        self.edit("etc/default/earlyoom", mine)
+        second = {"etc/default/earlyoom": ours, "etc/gtk-3.0/settings.ini": gtk}
+        out = self.device.ok("install", str(self.device.bundle(second)), "--allow-unsigned")
+        self.assertIn("1 of 2 files changed", out)
+        self.assertIn("[i] Preserved 1 customized config(s); new defaults written to *.cz-new", out)
+        self.assertEqual(self.device.read("etc/default/earlyoom"), mine)
+        beside = self.root / "etc/default/earlyoom.cz-new"
+        self.assertEqual(beside.read_bytes(), ours)
+        self.assertEqual((self.device.state / "last-cz-new.list").read_text(), "/etc/default/earlyoom.cz-new\n")
+        record = dict(line.split("\t")[5:1:-3] for line in (self.device.state / "installed.files").read_text().splitlines())
+        self.assertEqual(record["etc/default/earlyoom"], sha256_bytes(ours))
 
-        v2 = dict(v1, **{"usr/bin/cz-tool": (b"#!/bin/sh\necho 2\n", 0o755)})
-        self.stage_bundle(v2)
-        writing, _ = self.commit_staged()
-        self.assertEqual(writing, 1, "unchanged upstream conffile must not be marked for rewrite")
-        self.assertEqual(gpsd.read_bytes(), user_gpsd)
-        self.assertFalse((self.root / "etc/default/gpsd.cz-new").exists())
-        self.assertFalse((self.state / "last-cz-new.list").exists())
+        beside.unlink()
+        self.assertEqual(self.update(second), 0)
+        self.assertFalse(beside.exists(), "the user has seen it")
 
-        self.stage_bundle(v2)
-        self.commit_staged(full=True)
-        self.assertEqual(gpsd.read_bytes(), user_gpsd)
-        self.assertFalse((self.root / "etc/default/gpsd.cz-new").exists())
-
-    def test_user_modified_conffile_writes_cz_new_when_upstream_changed_and_records_new_baseline(self):
-        v1 = {
-            "etc/default/earlyoom": (b'EARLYOOM_ARGS="-r 60"\n', 0o644),
-            "etc/gtk-3.0/settings.ini": (b"[Settings]\ngtk-theme-name=Adwaita\n", 0o644),
-        }
-        self.stage_bundle(v1)
-        self.commit_staged()
-
-        earlyoom = self.root / "etc/default/earlyoom"
-        user_earlyoom = b'EARLYOOM_ARGS="-r 30 -m 5"\n'
-        earlyoom.write_bytes(user_earlyoom)
-
-        upstream_v2 = b'EARLYOOM_ARGS="-r 120 --avoid ^czctl$"\n'
-        v2 = {
-            "etc/default/earlyoom": (upstream_v2, 0o644),
-            "etc/gtk-3.0/settings.ini": (b"[Settings]\ngtk-theme-name=Adwaita\n", 0o644),
-        }
-        self.stage_bundle(v2)
-        writing, _ = self.commit_staged()
-        self.assertEqual(writing, 1)
-        self.assertEqual(earlyoom.read_bytes(), user_earlyoom)
-        self.assertEqual((self.root / "etc/default/earlyoom.cz-new").read_bytes(), upstream_v2)
-        self.assertEqual(
-            (self.state / "last-cz-new.list").read_text(encoding="utf-8").splitlines(),
-            ["/etc/default/earlyoom.cz-new"],
-        )
-
-        rec_lines = (self.state / "installed.files").read_text(encoding="utf-8").splitlines()
-        rec_by_rel = {ln.split("\t")[5]: ln.split("\t") for ln in rec_lines}
-        self.assertEqual(rec_by_rel["etc/default/earlyoom"][2], sha256_bytes(upstream_v2))
-
-        (self.root / "etc/default/earlyoom.cz-new").unlink()
-        self.stage_bundle(v2)
-        writing_again, _ = self.commit_staged()
-        self.assertEqual(writing_again, 0)
-        self.assertFalse((self.root / "etc/default/earlyoom.cz-new").exists())
-
-    def test_mtime_only_touch_does_not_trigger_rewrite_or_false_conflict(self):
-        v1 = {
-            "etc/xdg/mimeapps.list": (b"[Default Applications]\ntext/html=netsurf-gtk.desktop\n", 0o644),
-        }
-        self.stage_bundle(v1)
-        self.commit_staged()
-
-        mime = self.root / "etc/xdg/mimeapps.list"
-        st = mime.stat()
-        os.utime(mime, ns=(st.st_atime_ns, st.st_mtime_ns + 9_000_000_000))
-
-        self.stage_bundle(v1)
-        writing, _ = self.commit_staged()
-        self.assertEqual(writing, 0)
+    def test_a_new_time_is_no_edit(self):
+        files = {"etc/xdg/mimeapps.list": b"[Default Applications]\ntext/html=netsurf-gtk.desktop\n"}
+        self.update(files)
+        self.edit("etc/xdg/mimeapps.list", files["etc/xdg/mimeapps.list"])
+        self.assertEqual(self.update(files), 0)
         self.assertFalse((self.root / "etc/xdg/mimeapps.list.cz-new").exists())
 
-    def test_legacy_3_and_4_column_installed_files_and_known_stock_fallback(self):
+    def test_records_of_old_releases_and_the_table_of_known_defaults(self):
         stock_modules = (REPO_ROOT / "overlays/rootfs/etc/initramfs-tools/modules").read_bytes()
         stock_gpsd = (REPO_ROOT / "overlays/rootfs/etc/default/gpsd").read_bytes()
-        for rel, body in (
-            ("etc/initramfs-tools/modules", stock_modules),
-            ("etc/default/gpsd", b'DEVICES="/dev/ttyACM9"\n'),
-            ("etc/default/zramswap", b"ALGO=zstd\nPERCENT=75\n"),
-        ):
-            p = self.root / rel
-            p.parent.mkdir(parents=True, exist_ok=True)
-            p.write_bytes(body)
-
-        m_st = (self.root / "etc/initramfs-tools/modules").stat()
-        g_st = (self.root / "etc/default/gpsd").stat()
-        z_st = (self.root / "etc/default/zramswap").stat()
-        old_zram_sha = sha256_bytes(b"ALGO=lz4\nPERCENT=50\n")
-        (self.state / "installed.files").write_text(
-            f"etc/initramfs-tools/modules\t{m_st.st_size}\t{m_st.st_mtime_ns}\n"
-            f"etc/default/gpsd\t{g_st.st_size}\t{g_st.st_mtime_ns}\n"
-            f"etc/default/zramswap\t{z_st.st_size}\t{z_st.st_mtime_ns}\t{old_zram_sha}\n",
-            encoding="utf-8",
-        )
-
-        new_modules = stock_modules + b"# extra module\n"
-        self.stage_bundle(
-            {
-                "etc/initramfs-tools/modules": (new_modules, 0o644),
-                "etc/default/gpsd": (stock_gpsd, 0o644),
-                "etc/default/zramswap": (b"ALGO=zstd\nPERCENT=100\n", 0o644),
-            }
-        )
-        self.commit_staged()
-
-        self.assertEqual((self.root / "etc/initramfs-tools/modules").read_bytes(), new_modules)
-        self.assertFalse((self.root / "etc/initramfs-tools/modules.cz-new").exists())
-        self.assertEqual((self.root / "etc/default/gpsd").read_bytes(), b'DEVICES="/dev/ttyACM9"\n')
-        self.assertFalse((self.root / "etc/default/gpsd.cz-new").exists())
-        self.assertEqual((self.root / "etc/default/zramswap").read_bytes(), b"ALGO=zstd\nPERCENT=75\n")
-        self.assertEqual(
-            (self.root / "etc/default/zramswap.cz-new").read_bytes(),
-            b"ALGO=zstd\nPERCENT=100\n",
-        )
-
-    def test_never_prunes_user_modified_conffiles_runtime_state_or_cz_new_sidecars(self):
-        v1 = {
-            "etc/chromium.d/50-cz-lowram": (
-                (REPO_ROOT / "overlays/rootfs/etc/chromium.d/50-cz-lowram").read_bytes(),
-                0o644,
-            ),
-            "etc/default/gpsd": (
-                (REPO_ROOT / "overlays/rootfs/etc/default/gpsd").read_bytes(),
-                0o644,
-            ),
-            "etc/default/cz-board": (b"BOARD_MODE=v3\n", 0o644),
-            "etc/default/cz-ui-mode": (b"UI_MODE=czctl\n", 0o644),
+        now = {
+            "etc/initramfs-tools/modules": stock_modules,
+            "etc/default/gpsd": b'DEVICES="/dev/ttyACM9"\n',
+            "etc/default/zramswap": b"ALGO=zstd\nPERCENT=75\n",
         }
-        self.stage_bundle(v1)
-        self.commit_staged()
+        record = ""
+        for rel, data in now.items():
+            meta = self.device.write(rel, data).stat()
+            hashed = f"\t{sha256_bytes(b'ALGO=lz4 PERCENT=50')}" if rel.endswith("zramswap") else ""
+            record += f"{rel}\t{meta.st_size}\t{meta.st_mtime_ns}{hashed}\n"
+        (self.device.state / "installed.files").write_text(record)
+        new_modules, new_zram = stock_modules + b"# extra module\n", b"ALGO=zstd\nPERCENT=100\n"
+        self.update({"etc/initramfs-tools/modules": new_modules, "etc/default/gpsd": stock_gpsd,
+                     "etc/default/zramswap": new_zram})
+        after = self.device.snapshot()
+        self.assertEqual(after["etc/initramfs-tools/modules"], new_modules)
+        self.assertEqual(after["etc/default/gpsd"], now["etc/default/gpsd"])
+        self.assertEqual(after["etc/default/zramswap"], now["etc/default/zramswap"])
+        self.assertEqual(after["etc/default/zramswap.cz-new"], new_zram)
+        self.assertEqual([rel for rel in after if rel.endswith(".cz-new")], ["etc/default/zramswap.cz-new"])
 
-        (self.root / "etc/chromium.d/50-cz-lowram").write_bytes(b'CHROMIUM_FLAGS="--custom"\n')
-        (self.root / "etc/default/gpsd.cz-new").write_bytes(b"pending review\n")
-        (self.root / "etc/default/cz-board").write_bytes(b"# my comment\nBOARD_MODE=v3\n")
-
-        v2 = {
-            "etc/chromium.d/zz-cz-lowram": (
-                (REPO_ROOT / "overlays/rootfs/etc/chromium.d/50-cz-lowram").read_bytes(),
-                0o644,
-            ),
-        }
-        self.stage_bundle(v2)
-        self.commit_staged()
-
-        self.assertTrue((self.root / "etc/chromium.d/50-cz-lowram").exists())
-        self.assertFalse((self.root / "etc/default/gpsd").exists(), "unmodified dropped conffile is pruned")
-        self.assertTrue((self.root / "etc/default/gpsd.cz-new").exists())
-        self.assertEqual((self.root / "etc/default/cz-board").read_bytes(), b"# my comment\nBOARD_MODE=v3\n")
-        self.assertTrue((self.root / "etc/default/cz-ui-mode").exists())
+    def test_edits_settings_and_waiting_defaults_are_never_removed(self):
+        lowram = (REPO_ROOT / "overlays/rootfs/etc/chromium.d/50-cz-lowram").read_bytes()
+        self.update({
+            "etc/chromium.d/50-cz-lowram": lowram,
+            "etc/default/gpsd": (REPO_ROOT / "overlays/rootfs/etc/default/gpsd").read_bytes(),
+            "etc/default/cz-board": b"BOARD_MODE=v3\n",
+            "etc/default/cz-ui-mode": b"UI_MODE=czctl\n",
+        })
+        self.edit("etc/chromium.d/50-cz-lowram", b'CHROMIUM_FLAGS="--custom"\n')
+        self.edit("etc/default/gpsd.cz-new", b"pending review\n")
+        self.edit("etc/default/cz-board", b"# my comment\nBOARD_MODE=v3\n")
+        self.update({"etc/chromium.d/zz-cz-lowram": lowram, "etc/default/cz-board": b"BOARD_MODE=auto\n"})
+        after = self.device.snapshot()
+        self.assertEqual(after["etc/chromium.d/50-cz-lowram"], b'CHROMIUM_FLAGS="--custom"\n')
+        self.assertNotIn("etc/default/gpsd", after, "an old default without an edit goes away")
+        self.assertIn("etc/default/gpsd.cz-new", after)
+        self.assertEqual(after["etc/default/cz-board"], b"# my comment\nBOARD_MODE=v3\n")
+        self.assertIn("etc/default/cz-ui-mode", after)
 
     def test_chromium_does_not_read_the_new_default_next_to_an_edit(self):
         rel = "etc/chromium.d/50-cz-lowram"
-        self.stage_bundle({rel: (b"export CHROMIUM_FLAGS=one\n", 0o644)})
-        self.commit_staged()
-        (self.root / rel).write_bytes(b"export CHROMIUM_FLAGS=mine\n")
-        self.stage_bundle({rel: (b"export CHROMIUM_FLAGS=two\n", 0o644)})
-        self.commit_staged()
+        self.update({rel: b"export CHROMIUM_FLAGS=one\n"})
+        self.edit(rel, b"export CHROMIUM_FLAGS=mine\n")
+        self.update({rel: b"export CHROMIUM_FLAGS=two\n"})
         # The loop in Debian's /usr/bin/chromium.
         flags = subprocess.run(
             ["sh", "-c", 'for file in "$1"/*; do expr $file : ".*\\.dpkg" > /dev/null || . $file; done; echo $CHROMIUM_FLAGS',
@@ -319,27 +165,15 @@ class ConffileThreeWayTests(unittest.TestCase):
             capture_output=True, text=True, check=True,
         ).stdout.strip()
         self.assertEqual(flags, "mine")
-        self.assertEqual(self.run_ota_bash("list_preserved_cz_new").strip(), f"/{rel}.dpkg.cz-new")
+        self.assertEqual(self.device.status()["preserved_cz_new"], [f"/{rel}.dpkg.cz-new"])
 
-    def test_status_json_and_text_surface_preserved_cz_new_count(self):
-        (self.root / "etc/default").mkdir(parents=True)
-        (self.root / "etc/default/gpsd.cz-new").write_text("new\n", encoding="utf-8")
-        (self.root / "etc/umtprd").mkdir(parents=True)
-        (self.root / "etc/umtprd/umtprd.conf.cz-new").write_text("new\n", encoding="utf-8")
-
-        env = {**os.environ, "CZ_OTA_ROOT": str(self.root)}
-        json_out = subprocess.check_output(
-            ["bash", str(CZ_OTA), "status", "--json"], env=env, text=True
-        )
-        data = json.loads(json_out)
-        self.assertEqual(data["preserved_cz_new_count"], 2)
-        self.assertEqual(
-            data["preserved_cz_new"],
-            ["/etc/default/gpsd.cz-new", "/etc/umtprd/umtprd.conf.cz-new"],
-        )
-
-        txt_out = subprocess.check_output(["bash", str(CZ_OTA), "status"], env=env, text=True)
-        self.assertIn("Preserved Configs : 2 (*.cz-new pending review)", txt_out)
+    def test_status_counts_the_waiting_defaults(self):
+        self.edit("etc/default/gpsd.cz-new", b"new\n")
+        self.edit("etc/umtprd/umtprd.conf.cz-new", b"new\n")
+        status = self.device.status()
+        self.assertEqual(status["preserved_cz_new_count"], 2)
+        self.assertEqual(status["preserved_cz_new"], ["/etc/default/gpsd.cz-new", "/etc/umtprd/umtprd.conf.cz-new"])
+        self.assertIn("Preserved Configs : 2 (*.cz-new pending review)", self.device.ok("status"))
 
 
 class StockHashTests(unittest.TestCase):
@@ -362,7 +196,11 @@ class StockHashTests(unittest.TestCase):
         return eval(found[0], {"dict": dict})
 
     def test_every_script_knows_what_we_ship(self):
-        known = self.table(CZ_OTA.read_text(encoding="utf-8"), "KNOWN_STOCK_SHA256")
+        known: dict[str, set[str]] = {}
+        for row in (REPO_ROOT / "scripts/lib/known-stock-conffiles.tsv").read_text().splitlines():
+            if not row.startswith("#"):
+                rel, digest = row.split("\t")
+                known.setdefault(rel, set()).add(digest)
         for rel, src in self.SHIPPED.items():
             self.assertIn(sha256_bytes((REPO_ROOT / src).read_bytes()), known[rel], rel)
         for name in ("scripts/build-ota-bundle.sh", "scripts/deploy-live.sh"):
@@ -373,6 +211,15 @@ class StockHashTests(unittest.TestCase):
             self.assertEqual(self.table(filled, "KNOWN_STOCK_SHA256"), known, name)
             before, after = script.split("@KNOWN_STOCK_SHA256@\n")
             self.assertTrue(filled.startswith(before) and filled.endswith(after), name)
+
+    def test_cz_ota_replaces_each_default_that_we_ship(self):
+        device = Device(self)
+        shipped = {rel: (REPO_ROOT / src).read_bytes() for rel, src in self.SHIPPED.items()}
+        for rel, data in shipped.items():
+            device.write(rel, data)
+        newer = {rel: data + b"# newer\n" for rel, data in shipped.items()}
+        device.install(newer)
+        self.assertEqual({rel: device.read(rel) for rel in shipped}, newer)
 
     def test_a_missing_table_or_mark_stops_the_build(self):
         with tempfile.TemporaryDirectory() as td:
@@ -401,7 +248,7 @@ class StockHashTests(unittest.TestCase):
         rows.pop("etc/chromium.d/zz-cz-lowram")
         self.assertEqual({rel: set(hashes.split(",")) for rel, hashes in rows.items()}, retired)
         desktop = self.table(ota, "LEGACY_DESKTOP_STOCK_SHA256")
-        moved = re.search(r"^MOVED_FROM_ETC = set\(\((.*?)^\)\)", CZ_OTA.read_text(encoding="utf-8"), re.M | re.S)
+        moved = re.search(r"^const MOVED_FROM_ETC: .*? = \[(.*?)^\];", CONFIGS_RS.read_text(encoding="utf-8"), re.M | re.S)
         self.assertEqual(set(re.findall(r'"(etc/\S+)"', moved.group(1))), {*retired, *desktop})
         ctl = (REPO_ROOT / "scripts/cz-desktop-ctl").read_text(encoding="utf-8")
         for rel in ("etc/czctl/ov-config.yaml", "etc/czctl/tealdeer/config.toml", *desktop):
@@ -409,54 +256,97 @@ class StockHashTests(unittest.TestCase):
                 self.assertIn(digest, ctl, rel)
 
 
-class FailedSetupTests(unittest.TestCase):
-    def test_a_failed_setup_step_rolls_the_update_back(self):
-        with tempfile.TemporaryDirectory() as td:
-            base = Path(td)
-            for d in ("staging", "run", "tools"):
-                (base / d).mkdir()
-            (base / "staging/FILELIST.txt").write_text("etc/x\n")
-            hook = base / "tools/postinstall.sh"
-            hook.write_text("#!/bin/sh\nexit 1\n")
-            hook.chmod(0o755)
-            body = extract_function(CZ_OTA, "roll_back_failed_update") + extract_function(CZ_OTA, "commit_staged_internal")
-            body = body.replace("/usr/share/czctl/ota-tools", str(base / "tools")).replace("/run/cz-ota", f"{base}/run/cz-ota")
-            script = (
-                "set -euo pipefail\n"
-                f'STAGING_DIR="{base}/staging"\nSTATE_DIR="{base}"\nINSTALLED_FILES="{base}/installed.files"\n'
-                f'log() {{ echo "$*" >> "{base}/log"; }}\n'
-                'systemctl() { log "systemctl $*"; }\nprune_obsolete_files() { :; }\natomic_install_tree() { log install; }\n'
-                "record_installed_files() { :; }\nrestore_rollback_files() { log restore; }\n" + body + "commit_staged_internal\n"
-            )
-            res = subprocess.run(["bash", "-c", script], capture_output=True, text=True)
-            self.assertEqual(res.returncode, 1, res.stderr)
-            self.assertIn("auto-rolling back", res.stderr)
-            self.assertEqual((base / "run/cz-ota-commit.status").read_text(), "rolled_back setup\n")
-            self.assertTrue((base / "run/cz-ota-commit.done").exists())
-            self.assertEqual(
-                (base / "log").read_text().splitlines(),
-                ["systemctl is-active --quiet czctl.service", "install", "restore", "systemctl restart czctl.service"],
-            )
+class FailedUpdateTests(unittest.TestCase):
+    SETUP = "usr/share/czctl/ota-tools/postinstall.sh"
 
-    def test_a_terminal_update_says_why_it_failed(self):
-        source = CZ_OTA.read_text(encoding="utf-8")
-        start = source.index('    run_ota_commit_unit "cz-ota-commit"')
-        report = source[start:source.index("    local cz_new_count=0", start)]
-        body = extract_function(CZ_OTA, "run_ota_commit_unit") + "apply() {\n" + report + "}\n"
-        for status, message in (
-            ("rolled_back setup", "Update setup failed and rolled back to v1"),
-            ("rolled_back health", "Update failed health check and rolled back to v1"),
-            ("", "The update did not finish"),
-        ):
-            with self.subTest(status=status), tempfile.TemporaryDirectory() as td:
-                script = (
-                    "set -euo pipefail\nCUR_VERSION=v1\nfrom_ui=0\nwait_ota_units_idle() { :; }\n"
-                    f'systemd-run() {{ [[ -z "{status}" ]] || echo "{status}" > "{td}/cz-ota-commit.status"; return 1; }}\n'
-                    + body.replace("/run/cz-ota", f"{td}/cz-ota") + "apply\n"
-                )
-                res = subprocess.run(["bash", "-c", script], capture_output=True, text=True)
-                self.assertEqual(res.returncode, 1)
-                self.assertIn(message, res.stderr)
+    def setUp(self):
+        self.device = Device(self)
+        self.old = {"usr/bin/tool": b"#!old\n", "usr/bin/cz-stealth": b"#!/bin/sh\n"}
+        self.device.install(self.old)
+        (self.device.base / "shell-is-on").touch()
+        self.device.log()
+        self.before = self.device.snapshot()
+
+    def fail(self, files) -> tuple[str, list[str]]:
+        path = self.device.bundle({**self.old, "usr/bin/tool": b"#!new\n", "usr/bin/added": b"#!new\n", **files})
+        done = self.device.run("install", str(path), "--allow-unsigned")
+        self.assertEqual(done.returncode, 1, done.stdout)
+        self.assertEqual(self.device.snapshot(), self.before)
+        self.assertFalse((self.device.state / "staging").exists())
+        self.assertFalse((self.device.state / "rollback/prev.tar.gz").exists())
+        self.assertTrue((self.device.root / "run/cz-ota-commit.done").exists())
+        said = (self.device.root / "run/cz-ota-commit.status").read_text()
+        return said + done.stderr, [line for line in self.device.log() if line.startswith(COMMIT_LOG)]
+
+    def test_a_failed_setup_step(self):
+        mark = '"$CZ_OTA_ROOT/var/lib/cz-ota/postinstall.failed"'
+        said, log = self.fail({self.SETUP: f'#!/bin/sh\necho "postinstall" >> "$LOG"\necho no > {mark}\nexit 1\n'.encode()})
+        self.assertFalse(self.device.status()["setup_failed"], "the release that is back works")
+        self.assertTrue(said.startswith("rolled_back setup\n"))
+        self.assertIn("The setup step of the update failed; auto-rolling back!", said)
+        self.assertTrue(said.endswith("Update setup failed and rolled back to v1. See: journalctl -u cz-ota-commit\n"))
+        self.assertIn("postinstall", log)
+        self.assertEqual(log[-1], "systemctl restart czctl.service")
+        self.assertEqual(log.count("systemctl restart czctl.service"), 1, "never with the new files")
+
+    def test_a_file_that_cannot_be_installed(self):
+        (self.device.root / "usr/bin/added").mkdir()
+        said, _ = self.fail({})
+        self.assertIn("usr/bin/added: Is a directory; auto-rolling back!", said)
+
+    def test_a_shell_that_does_not_start(self):
+        (self.device.base / "shell-breaks").touch()
+        said, log = self.fail({})
+        self.assertTrue(said.startswith("rolled_back health\n"))
+        self.assertTrue(said.endswith("Update failed health check and rolled back to v1\n"))
+        self.assertEqual(log.count("systemctl restart czctl.service"), 2)
+
+    def test_a_unit_that_ends_too_early(self):
+        path = str(self.device.bundle(self.old))
+        for says, message in (("rolled_back setup", "Update setup failed and rolled back to v1"),
+                              ("rolled_back health", "Update failed health check and rolled back to v1"),
+                              ("", "The update did not finish")):
+            with self.subTest(says):
+                (self.device.base / "unit-says").write_text(says)
+                done = self.device.run("install", path, "--allow-unsigned")
+                self.assertEqual(done.returncode, 1)
+                self.assertIn(message, done.stderr)
+
+    def test_no_restart_leaves_the_shell_alone(self):
+        self.device.install({**self.old, "usr/bin/tool": b"#!new\n"}, CZ_OTA_NO_RESTART="1")
+        self.assertNotIn("systemctl restart czctl.service", self.device.log())
+        self.device.ok("rollback", CZ_OTA_NO_RESTART="1")
+        self.assertNotIn("systemctl restart czctl.service", self.device.log())
+        self.assertEqual(self.device.snapshot(), self.before)
+
+    def test_the_firewall_tables_go_away_with_the_release_that_knows_them(self):
+        # The scripts of v0.14 use iptables.
+        logs = {f"usr/bin/{name}": f'#!/bin/sh\necho "old {name} $*" >> "$LOG"\n'.encode() for name in ("cz-stealth", "cz-share")}
+        for has_sharing in (False, True):
+            with self.subTest(has_sharing=has_sharing):
+                self.device.program("nft", f'echo "nft $*" >> "$LOG"; [ "$1" != list ] || exit {int(not has_sharing)}')
+                self.device.install(logs)
+                self.device.install({"usr/bin/cz-sys": b"#!/bin/sh\n"}, {name: "cz-sys" for name in logs})
+                self.device.log()
+                self.device.ok("rollback")
+                log = [line for line in self.device.log() if line.startswith(("nft", "old"))]
+                off = ["old cz-share off", "nft delete table inet cz_share"] * has_sharing
+                self.assertEqual(log, ["nft list table inet cz_share", *off, "old cz-stealth apply",
+                                       "nft delete table inet cz_stealth"])
+
+    def test_example_files_and_a_locked_folder(self):
+        self.device.write("etc/passwd", b"root:x:0:0::/root:/bin/sh\nkali:x:1000:1000::/home/kali:/bin/zsh\n")
+        home = self.device.root / "home/kali"
+        self.device.write("home/kali/payloads/a.duck", b"mine\n")
+        (home / "captures").mkdir()
+        examples = {f"usr/share/czctl/payloads/{name}": b"example\n" for name in ("a.duck", "b.duck", "tv.ir", "README")}
+        self.device.install({**self.old, **examples})
+        made = {str(path.relative_to(home)): path.read_bytes() for path in home.rglob("*") if path.is_file()}
+        self.assertEqual(made, {"payloads/a.duck": b"mine\n", "payloads/b.duck": b"example\n", "ir/tv.ir": b"example\n"})
+        self.assertTrue((home / "Recordings").is_dir())
+        made = [line for line in self.device.log() if line.startswith("runuser")]
+        self.assertTrue(all(line.startswith("runuser -u kali -- install -m ") for line in made), "never as root")
+        self.assertNotIn("captures", "".join(made), "a locked vault is mounted there")
 
     def test_the_setup_step_leaves_a_mark_for_an_older_updater(self):
         text = BUILD_OTA.read_text(encoding="utf-8")

@@ -15,6 +15,7 @@ members = [
     "crates/cz-stealth",
     "crates/cz-share",
     "crates/cz-gadget",
+    "crates/cz-ota",
     "crates/cz-vault",
     "crates/cz-tunnel",
     "crates/cz-sys",

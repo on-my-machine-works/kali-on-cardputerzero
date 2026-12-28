@@ -81,7 +81,8 @@ RESTRICTED = [
     "timedatectl", "timedatectl set-timezone ../../etc/shadow", "timedatectl set-timezone -H root@192.0.2.1",
     "timedatectl set-time now", "timedatectl set-local-rtc 1", "timedatectl -H root@192.0.2.1 set-ntp true",
     "cz-ota", "cz-ota --progress --from-ui --allow-unsigned 123", "cz-ota _commit-staged",
-    "cz-ota _rollback-now", "cz-ota install /tmp/bundle.tar.xz", "cz-ota --progress --from-ui -1",
+    "cz-ota _rollback-now", "cz-ota rollback", "cz-ota update", "cz-ota --rollback", "cz-ota lock --force",
+    "cz-sys ota --rollback --from-ui", "cz-vault --rollback --from-ui", "cz-tunnel --progress --from-ui 123", "cz-ota install /tmp/bundle.tar.xz", "cz-ota --progress --from-ui -1",
     "cz-flipper-gadget iso /tmp/disk.img", "cz-usb-gadget loot /tmp/file",
     "cz-flipper-gadget create-loot 64 /tmp/file", "cz-share _watch", "cz-share set-psk test",
     "cz-share set-uplink ../bad",
@@ -172,8 +173,8 @@ class OneProgram(unittest.TestCase):
 
     # Two of the names are the same tool.
     TOOLS = {"cz-flipper-gadget": "cz-usb-gadget", **{name: name for name in (
-        "cz-boot-config", "cz-share", "cz-stealth", "cz-tunnel", "cz-usb-gadget", "cz-vault")}}
-    ASKS_FOR_ROOT = ("cz-share", "cz-stealth", "cz-usb-gadget")
+        "cz-boot-config", "cz-ota", "cz-share", "cz-stealth", "cz-tunnel", "cz-usb-gadget", "cz-vault")}}
+    ASKS_FOR_ROOT = ("cz-ota", "cz-share", "cz-stealth", "cz-usb-gadget")
 
     def test_a_tool_refuses_what_only_another_tool_may_do(self):
         requests = [request.partition(" ") for request in ALLOWED]
@@ -244,21 +245,6 @@ class Updates(unittest.TestCase):
             fstab.write_text(custom)
             subprocess.run(["bash", str(hook)], env=env, check=True)
             self.assertEqual(fstab.read_text(), custom)
-
-    def test_panel_requires_signed_ota(self):
-        # Exercise the real flag parser with a development default, stopping
-        # before any downloads, privilege checks or writes.
-        source = (ROOT / "scripts/cz-ota").read_text()
-        parser = source[source.index('if [[ "${1:-}" == --* ]]'):source.index('subcmd="${1:-status}"')]
-        stub = 'CZ_OTA_ALLOW_UNSIGNED=1\nrun_remote_update() { echo "$3 $CZ_OTA_ALLOW_UNSIGNED"; }\n'
-
-        def progress(*args):
-            return subprocess.run(["bash", "-eu", "-c", stub + parser, "cz-ota", "--progress", *args, "123"],
-                                  text=True, capture_output=True)
-
-        self.assertEqual(progress("--from-ui", "--allow-unsigned").returncode, 2)
-        self.assertEqual(progress("--from-ui", "--force").stdout, "0 0\n")
-        self.assertEqual(progress("--allow-unsigned").stdout, "1 1\n")
 
     def test_parse_cvtsudoers_json_repairs_sudo_1_9_15_runcwd(self):
         malformed = (

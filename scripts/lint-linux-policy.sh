@@ -39,7 +39,6 @@ bad_local_bin="$(grep -rn '/usr/local/bin/cz-' shell/bin shell/crates deck/apps 
     | grep -v '^scripts/build-ota-bundle\.sh:.*cz-wifiscan' \
     | grep -v '^scripts/build-ota-bundle\.sh:.*cz-pktsniff' \
     | grep -v '^scripts/lib/live_remote_suite\.py:' \
-    | grep -v '^scripts/cz-ota:.*cz-stealth apply' \
     || true)"
 if [[ -n "$bad_local_bin" ]]; then
     err "Direct /usr/local/bin/cz-* reference found (use /usr/bin/cz-* primary path):"
@@ -58,7 +57,7 @@ if [[ -n "$bad_cp_a" ]]; then
 fi
 
 # 4. udev rules & OTA/deploy triggers must cover both backlight and leds sysfs subsystems
-for f in overlays/systemd/72-seat-cardputer-czctl.rules scripts/build-ota-bundle.sh scripts/deploy-live.sh scripts/cz-ota; do
+for f in overlays/systemd/72-seat-cardputer-czctl.rules scripts/build-ota-bundle.sh scripts/deploy-live.sh deck/crates/cz-ota/src/apply.rs; do
     if ! grep -q 'backlight' "$f" || ! grep -q 'leds' "$f"; then
         err "$f is missing backlight or leds udev rule/trigger coverage"
     fi

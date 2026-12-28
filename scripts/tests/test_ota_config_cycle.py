@@ -1,52 +1,69 @@
 """A device with edited settings goes from v0.13 to the new release, back, and forward again."""
 
-import hashlib
 import os
 import re
-import shutil
 import subprocess
-import tempfile
+import threading
 import unittest
 from pathlib import Path
 
 if __package__:
+    from .ota_device import Device, sha256
     from .sys_program import tool
 else:
+    from ota_device import Device, sha256
     from sys_program import tool
 
 REPO = Path(__file__).resolve().parents[2]
 ROOTFS = REPO / "overlays/rootfs"
-CZ_OTA = REPO / "scripts/cz-ota"
 BUILD_OTA = REPO / "scripts/build-ota-bundle.sh"
 SYSTEMD = "etc/systemd/system"
 
 # The updater of v0.13: every file of the bundle replaces the one on the device, and every
 # file that the bundle no longer has is deleted. Its only copy of an edit is the rollback archive.
-V013_PLAN = r"""
-import os, sys
-root, staging, state = sys.argv[1:4]
-new = open(f"{staging}/FILELIST.txt").read().split()
+V013 = r"""
+import hashlib, io, os, shutil, sys, tarfile
+root, bundle = sys.argv[1:3]
+state = f"{root}/var/lib/cz-ota"
+there = lambda rel: os.path.lexists(f"{root}/{rel}")
+with tarfile.open(bundle) as tar:
+    members = {name: tar.getmember(f"./{name}") for name in (m.name[2:] for m in tar.getmembers())}
+    data = {name: tar.extractfile(m).read() for name, m in members.items() if m.isreg()}
+new = data["FILELIST.txt"].decode().split()
 old = open(f"{state}/installed.list").read().split() if os.path.exists(f"{state}/installed.list") else []
-os.makedirs(f"{state}/plan", exist_ok=True)
-with open(f"{state}/plan/present.list", "w") as f:
-    f.writelines(f"{rel}\n" for rel in sorted({*new, *old}) if os.path.lexists(f"{root}/{rel}"))
-with open(f"{state}/plan/added.list", "w") as f:
-    f.writelines(f"{rel}\n" for rel in new if not os.path.lexists(f"{root}/{rel}"))
-"""
-V013_COMMIT = r"""
-import os, shutil, sys
-root, staging, state = sys.argv[1:4]
-new = open(f"{staging}/FILELIST.txt").read().split()
-if os.path.exists(f"{state}/installed.list"):
-    for rel in set(open(f"{state}/installed.list").read().split()) - set(new):
-        if os.path.lexists(f"{root}/{rel}"):
-            os.unlink(f"{root}/{rel}")
+present = sorted(rel for rel in {*new, *old} if there(rel))
+with tarfile.open(f"{state}/rollback/prev.tar.gz", "w:gz") as tar:
+    for name, names in ("FILELIST.present", present), ("NEWLY_ADDED.list", [rel for rel in new if not there(rel)]):
+        text = "".join(f"{rel}\n" for rel in names).encode()
+        info = tarfile.TarInfo(name)
+        info.size = len(text)
+        tar.addfile(info, io.BytesIO(text))
+    for rel in present:
+        tar.add(f"{root}/{rel}", rel)
+if old:
+    shutil.copy(f"{state}/installed.list", f"{state}/rollback/prev.installed.list")
+shutil.copy(f"{root}/etc/cz-release", f"{state}/rollback/prev.cz-release")
+for rel in {*old} - {*new}:
+    if there(rel):
+        os.unlink(f"{root}/{rel}")
 for rel in new:
-    dst = f"{root}/{rel}"
-    os.makedirs(os.path.dirname(dst), exist_ok=True)
-    if os.path.lexists(dst):
-        os.unlink(dst)
-    shutil.copy2(f"{staging}/{rel}", dst, follow_symlinks=False)
+    path = f"{root}/{rel}"
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    if there(rel):
+        os.unlink(path)
+    if members[rel].issym():
+        os.symlink(members[rel].linkname, path)
+    else:
+        with open(path, "wb") as f:
+            f.write(data[rel])
+        os.chmod(path, members[rel].mode)
+with open(f"{state}/installed.list", "wb") as f:
+    f.write(data["FILELIST.txt"])
+with open(f"{state}/installed.files", "w") as f:
+    for line in data["FILEHASH.txt"].decode().splitlines():
+        entry, rel = line.rsplit("\t", 1)
+        meta = os.lstat(f"{root}/{rel}")
+        f.write(f"{entry}\t{meta.st_size}\t{meta.st_mtime_ns}\t{rel}\n")
 """
 
 
@@ -71,12 +88,8 @@ def one_line(path: Path, start: str) -> str:
     return lines[0] + "\n"
 
 
-OTA = functions(
-    CZ_OTA, "conffile_policy_py", "list_preserved_cz_new", "list_saved_configs", "prune_obsolete_files",
-    "atomic_install_tree", "plan_staged_update", "record_installed_files", "pack_rollback_archive",
-    "restore_rollback_tree",
-)
 # The steps of postinstall.sh that touch the user's settings, in its order.
+SETUP_HEAD = "set -Eeuo pipefail\n"
 POSTINSTALL = (
     fill_stock_configs(functions(BUILD_OTA, "rescue_v013_conffiles"))
     + one_line(BUILD_OTA, "ROLLBACK_TAR=")
@@ -90,6 +103,8 @@ POSTINSTALL = (
     + f'CZ_CAP_UART_ROOT="$CZ_OTA_ROOT" "{REPO}/scripts/cz-cap-uart" sync\n'
 )
 
+SETUP = f"#!/bin/bash\n{SETUP_HEAD}{POSTINSTALL}"
+
 WIFI = "etc/NetworkManager/conf.d/20-wifi-powersave.conf"
 SAVING_OFF = (ROOTFS / "usr/lib/NetworkManager/conf.d/20-wifi-powersave.conf").read_bytes()
 # Also our own default in v0.8 to v0.10.
@@ -102,14 +117,13 @@ BOOT = "arm_freq=1000\ncore_freq_min=150\ngpu_mem=48\n[all]\nenable_uart=0\ndtov
 
 class DirtyConfigCycleTests(unittest.TestCase):
     def setUp(self):
-        tmp = tempfile.TemporaryDirectory()
-        self.addCleanup(tmp.cleanup)
-        self.root = Path(tmp.name) / "root"
-        self.staging = Path(tmp.name) / "staging"
-        self.state = self.root / "var/lib/cz-ota"
-        for d in (self.staging, self.state / "rollback", self.root / "boot/firmware", self.root / "home/kali"):
-            d.mkdir(parents=True)
+        self.device = Device(self)
+        self.device.env["CZ_BOOT_CONFIG"] = tool("cz-boot-config")
+        self.root, self.state = self.device.root, self.device.state
         (self.root / "boot/firmware/config.txt").write_text(BOOT)
+        self.device.write("etc/cz-release", b'CZ_VERSION="v0.13.0"\nCZ_BUILD_NUM="1798063257"\n')
+        # Part of each new release.
+        self.device.write("usr/share/czctl/ota-tools/postinstall.sh", SETUP.encode(), 0o755)
 
         self.v013 = {
             "etc/default/gpsd": GPSD,
@@ -135,104 +149,42 @@ class DirtyConfigCycleTests(unittest.TestCase):
             f"{SYSTEMD}/cz-new.service": b"[Service]\nExecStart=/bin/true\n",
             "etc/NetworkManager/dispatcher.d/90-cz-hook": b"#!/bin/sh\n",
             "etc/udev/rules.d/90-cz.rules": b"# rule\n",
-            "usr/bin/cz-ota": CZ_OTA.read_bytes(),
+            "usr/bin/cz-sys": b"#!all\n",
         }
-        self.stage(self.v013, self.v013_links)
-        self.commit_v013()
+        self.new_links = {**self.v013_links, "usr/bin/cz-ota": "cz-sys"}
+        self.commit_v013(self.v013, self.v013_links)
         for target in ("multi-user", "graphical"):
             self.link(f"{SYSTEMD}/{target}.target.wants/czctl.service", f"/{SYSTEMD}/czctl.service")
         self.link(f"{SYSTEMD}/graphical.target.wants/cz-desktop.service", f"/{SYSTEMD}/cz-desktop.service")
+        self.link(f"{SYSTEMD}/flipctl.service", f"/{SYSTEMD}/czctl.service")
 
     def link(self, rel: str, to: str):
         path = self.root / rel
         path.parent.mkdir(parents=True, exist_ok=True)
         path.symlink_to(to)
 
-    def stage(self, files: dict[str, bytes], links: dict[str, str]):
-        shutil.rmtree(self.staging)
-        self.staging.mkdir()
-        hashes = []
-        for rel, data in files.items():
-            path = self.staging / rel
-            path.parent.mkdir(parents=True, exist_ok=True)
-            path.write_bytes(data)
-            mode = 0o755 if data.startswith(b"#!") else 0o644
-            path.chmod(mode)
-            hashes.append(f"f\t{mode:04o}\t{hashlib.sha256(data).hexdigest()}\t{rel}\n")
-        for rel, to in links.items():
-            path = self.staging / rel
-            path.parent.mkdir(parents=True, exist_ok=True)
-            path.symlink_to(to)
-            hashes.append(f"l\t0777\t{hashlib.sha256(to.encode()).hexdigest()}\t{rel}\n")
-        (self.staging / "FILEHASH.txt").write_text("".join(hashes))
-        (self.staging / "FILELIST.txt").write_text("".join(f"{rel}\n" for rel in (*files, *links)))
-
     def bash(self, body: str) -> str:
-        script = (
-            "set -Eeuo pipefail\n"
-            f'STAGING_DIR="{self.staging}"\nSTATE_DIR="{self.state}"\nPLAN_DIR="{self.state}/plan"\n'
-            'ROLLBACK_DIR="$STATE_DIR/rollback"\nINSTALLED_FILES="$STATE_DIR/installed.files"\n'
-            'SAVED_LIST="$STATE_DIR/saved-configs.list"\n' + OTA + body
-        )
-        env = {**os.environ, "CZ_OTA_ROOT": str(self.root), "CZ_BOOT_CONFIG": tool("cz-boot-config")}
-        res = subprocess.run(["bash", "-c", script], env=env, capture_output=True, text=True)
+        res = subprocess.run(["bash", "-c", SETUP_HEAD + body], env=self.device.env, capture_output=True, text=True)
         self.assertEqual(res.returncode, 0, res.stderr)
         return res.stdout
 
-    def pack(self):
-        self.bash(
-            'pack_rollback_archive "$ROLLBACK_DIR/prev.tar.gz"\n'
-            '[[ ! -f "$STATE_DIR/installed.list" ]] || cp "$STATE_DIR/installed.list" "$ROLLBACK_DIR/prev.installed.list"'
-        )
-
-    def commit_v013(self):
-        files = [self.root, self.staging, self.state]
-        subprocess.run(["python3", "-c", V013_PLAN, *files], check=True)
-        # v0.13 has no PREV_INSTALLED.files in its archive.
-        record = self.state / "installed.files"
-        record.unlink(missing_ok=True)
-        self.pack()
-        subprocess.run(["python3", "-c", V013_COMMIT, *files], check=True)
-        self.bash('cp "$STAGING_DIR/FILELIST.txt" "$STATE_DIR/installed.list"; record_installed_files')
+    def commit_v013(self, files: dict[str, bytes], links: dict[str, str]):
+        subprocess.run(["python3", "-c", V013, self.root, self.device.bundle(files, links)], check=True)
 
     def update_from_v013(self):
-        self.stage(self.new, self.v013_links)
-        self.commit_v013()
+        self.commit_v013(self.new, self.new_links)
         self.bash(POSTINSTALL)
 
     def update_from_new(self, files: dict[str, bytes], links: dict[str, str] | None = None):
-        self.stage(files, {**self.v013_links, **(links or {})})
-        self.bash("plan_staged_update")
-        self.pack()
-        self.bash(
-            'prune_obsolete_files "$STATE_DIR/installed.list" "$STAGING_DIR/FILELIST.txt"\n'
-            'rm -f "$STATE_DIR/last-cz-new.list"\n'
-            'atomic_install_tree "$STAGING_DIR" "$STAGING_DIR/FILELIST.txt" 1 "$INSTALLED_FILES" "$STATE_DIR/last-cz-new.list"\n'
-            'cp "$STAGING_DIR/FILELIST.txt" "$STATE_DIR/installed.list"; record_installed_files\n' + POSTINSTALL
-        )
+        self.device.install(files, {**self.new_links, **(links or {})})
 
     def roll_back(self):
-        self.bash(
-            'restore_rollback_tree "$STATE_DIR/unpack"; rm -rf "$STATE_DIR/unpack" "$ROLLBACK_DIR/prev.tar.gz"\n'
-            'mv "$ROLLBACK_DIR/prev.installed.list" "$STATE_DIR/installed.list"'
-        )
+        self.device.ok("rollback")
 
     def write(self, rel: str, data: bytes):
         path = self.root / rel
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_bytes(data)
-
-    def snapshot(self) -> dict[str, bytes | str]:
-        out = {}
-        for path in sorted(self.root.rglob("*")):
-            rel = str(path.relative_to(self.root))
-            if rel.startswith("var/lib/cz-ota/"):
-                continue
-            if path.is_symlink():
-                out[rel] = f"-> {os.readlink(path)}"
-            elif path.is_file():
-                out[rel] = path.read_bytes()
-        return out
 
     def test_edits_survive_update_rollback_and_update_again(self):
         edits = {
@@ -247,10 +199,10 @@ class DirtyConfigCycleTests(unittest.TestCase):
             self.write(rel, data)
         for target in ("sysinit", "multi-user", "graphical"):
             (self.root / f"{SYSTEMD}/{target}.target.wants/czctl.service").unlink()
-        dirty = self.snapshot()
+        dirty = self.device.snapshot()
 
         def check_updated():
-            now = self.snapshot()
+            now = self.device.snapshot()
             self.assertEqual(now["etc/default/gpsd"], edits["etc/default/gpsd"])
             self.assertEqual(now["etc/default/gpsd.cz-new"], self.new["etc/default/gpsd"])
             self.assertEqual(now["etc/chromium.d/50-cz-lowram"], edits["etc/chromium.d/zz-cz-lowram"])
@@ -272,7 +224,7 @@ class DirtyConfigCycleTests(unittest.TestCase):
         first = check_updated()
 
         self.roll_back()
-        back = self.snapshot()
+        back = self.device.snapshot()
         for rel, data in dirty.items():
             if rel != "boot/firmware/config.txt":
                 self.assertEqual(back.get(rel), data, rel)
@@ -288,7 +240,7 @@ class DirtyConfigCycleTests(unittest.TestCase):
         self.write("etc/udev/rules.d/90-cz.rules", b"# my rule\n")
         self.write("etc/NetworkManager/dispatcher.d/90-cz-hook", b"#!/bin/sh\necho mine\n")
         (self.root / "etc/NetworkManager/dispatcher.d/90-cz-hook").chmod(0o755)
-        before = self.snapshot()
+        before = self.device.snapshot()
         gone = ("etc/udev/rules.d/90-cz.rules", "etc/NetworkManager/dispatcher.d/90-cz-hook", f"{SYSTEMD}/cz-new.service")
         record = (self.state / "installed.files").read_bytes()
         self.update_from_new({rel: data for rel, data in self.new.items() if rel not in gone})
@@ -298,19 +250,19 @@ class DirtyConfigCycleTests(unittest.TestCase):
             self.assertEqual(now[f"{rel}.cz-save"], before[rel])
         hook = self.root / f"{gone[1]}.cz-save"
         self.assertEqual(hook.stat().st_mode & 0o111, 0, "NetworkManager runs what is executable")
-        self.assertEqual(self.bash("list_saved_configs").split(), sorted(f"/{rel}.cz-save" for rel in gone[:2]))
+        self.assertEqual(self.device.status()["retired_cz_save"], sorted(f"/{rel}.cz-save" for rel in gone[:2]))
 
         self.roll_back()
-        self.assertEqual(self.snapshot(), before)
+        self.assertEqual(self.device.snapshot(), before)
         self.assertTrue(os.access(self.root / gone[1], os.X_OK))
         self.assertTrue((self.state / "migrations/v014-conffile-rescue.done").exists(), "this updater keeps edits")
-        self.assertEqual(self.bash("list_saved_configs"), "")
+        self.assertEqual(self.device.status()["retired_cz_save"], [])
         self.assertEqual((self.state / "installed.files").read_bytes(), record)
 
     def test_a_clean_device_ends_with_our_defaults_only(self):
         self.update_from_v013()
-        now = self.snapshot()
-        for rel, data in self.new.items():
+        now = self.device.snapshot()
+        for rel, data in {**self.new, "usr/bin/cz-ota": "-> cz-sys"}.items():
             self.assertEqual(now[rel], data, rel)
         self.assertNotIn(WIFI, now)
         self.assertFalse([rel for rel in now if rel.endswith((".cz-new", ".cz-save"))])
@@ -323,7 +275,7 @@ class DirtyConfigCycleTests(unittest.TestCase):
         for build, kept in ((1797098194, False), (1798063257, True)):
             with self.subTest(build=build):
                 self.write(WIFI, SAVING_ON)
-                self.write("var/lib/cz-ota/rollback/prev.cz-release", f'CZ_BUILD_NUM="{build}"\n'.encode())
+                self.write("etc/cz-release", f'CZ_BUILD_NUM="{build}"\n'.encode())
                 self.update_from_v013()
                 self.assertEqual((self.root / WIFI).exists(), kept)
                 self.roll_back()
@@ -366,42 +318,61 @@ class DirtyConfigCycleTests(unittest.TestCase):
 
     def test_programs_become_links_to_one_and_programs_again(self):
         # The old tools, in the order of the alphabet, come before and after "cz-sys".
-        names = ("cz-boot-config", "cz-tunnel", "cz-vault")
-        apart = {**self.new, **{f"usr/bin/{name}": f"#!old {name}".encode() for name in names}}
+        names = ("cz-boot-config", "cz-ota", "cz-tunnel", "cz-vault")
+        apart = {rel: data for rel, data in self.new.items() if rel != "usr/bin/cz-sys"}
+        apart |= {f"usr/bin/{name}": f"#!old {name}".encode() for name in names}
         merged = {**self.new, "usr/bin/cz-sys": b"#!all"}
         links = {f"usr/bin/{name}": "cz-sys" for name in names}
-        tools = ("cz-sys", *names)
+        paths = [self.root / "usr/bin" / name for name in names]
+        missing, stop = set(), threading.Event()
+
+        def watch():
+            # The kernel can start cz-vault at every moment, also in the middle of an update.
+            while not stop.is_set():
+                missing.update(path.name for path in paths if not path.exists())
 
         def installed():
-            now = self.snapshot()
-            return [now.get(f"usr/bin/{tool}") for tool in tools]
+            now = self.device.snapshot()
+            return [now.get(f"usr/bin/{tool}") for tool in ("cz-sys", *names)]
+
+        def update_to_apart():
+            self.device.install(apart, self.v013_links)
 
         def update_from_v013():
-            self.stage(merged, {**self.v013_links, **links})
-            self.commit_v013()
+            self.commit_v013(merged, {**self.v013_links, **links})
+
+        def update_from_new():
+            thread = threading.Thread(target=watch)
+            thread.start()
+            try:
+                for path in paths:
+                    path.stat()
+                self.update_from_new(merged, links)
+                self.assertEqual(installed(), new)
+                self.roll_back()
+                self.update_from_new(merged, links)
+            finally:
+                stop.set()
+                thread.join()
 
         old = [None, *(apart[f"usr/bin/{name}"] for name in names)]
         new = [b"#!all", *["-> cz-sys"] * len(names)]
-        for name, update in {"v0.13": update_from_v013, "new": lambda: self.update_from_new(merged, links)}.items():
+        for name, update in {"v0.13": update_from_v013, "new": update_from_new}.items():
             with self.subTest(updater=name):
-                self.update_from_new(apart)
-                self.assertEqual(installed()[1:], old[1:])
-                before = installed()
+                (self.root / "usr/bin/cz-sys").unlink(missing_ok=True)
+                update_to_apart()
+                self.assertEqual(installed(), old)
                 update()
                 self.assertEqual(installed(), new)
                 self.roll_back()
-                self.assertEqual(installed(), before)
+                self.assertEqual(installed(), old)
                 update()
                 self.assertEqual(installed(), new)
-
-                # The kernel can start cz-vault at every moment of a step back to the older release.
-                self.stage(apart, self.v013_links)
-                self.bash('prune_obsolete_files "$STATE_DIR/installed.list" "$STAGING_DIR/FILELIST.txt"')
-                self.assertEqual(installed(), new)
-                self.update_from_new(apart)
-                self.assertEqual(installed(), [b"#!all", *old[1:]])
+                update_to_apart()
+                self.assertEqual(installed(), [b"#!all", *old[1:]], "the kernel can start cz-vault at each moment")
                 self.roll_back()
                 self.assertEqual(installed(), new)
+        self.assertEqual(missing, set())
 
     def test_rollback_keeps_what_was_edited_after_the_update(self):
         self.write(WIFI, SAVING_ON)

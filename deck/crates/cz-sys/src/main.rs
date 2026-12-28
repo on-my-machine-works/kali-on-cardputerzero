@@ -9,7 +9,7 @@ use cz_os::out;
 
 const USAGE: &str = "\
 Usage: cz-sys TOOL ...    The same as cz-TOOL ...
-TOOL: boot-config, share, stealth, tunnel, usb-gadget, vault";
+TOOL: boot-config, ota, share, stealth, tunnel, usb-gadget, vault";
 const WRONG_USAGE: u8 = 2;
 
 type Tool = fn(ArgsOs) -> ExitCode;
@@ -17,6 +17,7 @@ type Tool = fn(ArgsOs) -> ExitCode;
 fn tool(name: &str) -> Option<Tool> {
     Some(match name {
         "boot-config" => |args| cz_boot_config::run(args),
+        "ota" => |args| cz_ota::run(args),
         "share" => |args| cz_share::run(args),
         "stealth" => |args| cz_stealth::run(args),
         "tunnel" => |args| cz_tunnel::run(args),

@@ -111,6 +111,19 @@ pub fn open_below(folder: &Path, way: &Path) -> Result<File> {
     Ok(at)
 }
 
+/// The bytes that a user without root can still write on the file system of `path`.
+pub fn free_space(path: &Path) -> Result<u64> {
+    let path = CString::new(path.as_os_str().as_bytes())?;
+    // SAFETY: a string that ends with NUL, and a plain value that the call fills in.
+    unsafe {
+        let mut stat: libc::statvfs = std::mem::zeroed();
+        match libc::statvfs(path.as_ptr(), &mut stat) {
+            0 => Ok(stat.f_bavail * stat.f_frsize),
+            _ => Err(Error::last_os_error()),
+        }
+    }
+}
+
 /// All of a file as text, or nothing when it cannot be read.
 pub fn text(path: impl AsRef<Path>) -> String {
     let bytes = fs::read(path).unwrap_or_default();

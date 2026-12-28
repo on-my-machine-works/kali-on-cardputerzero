@@ -1,288 +1,212 @@
 #!/usr/bin/env python3
-"""Tests for cz-ota's incremental install: plan_staged_update decides which files an
-update writes, and record_installed_files keeps what the next update compares against.
-A file wrongly judged unchanged is a file left old on the device, so every way a file
-can change is checked to be written.
+"""An update writes only what changed. A file wrongly taken for unchanged is a file left old on the
+device, so every way in which a file can change is checked."""
 
-The two functions are read out of scripts/cz-ota and run by bash against a scratch
-tree, through CZ_OTA_ROOT. Run: python3 -m unittest discover -s scripts/tests
-"""
-
-import hashlib
 import os
 import re
 import stat
 import subprocess
-import tempfile
 import unittest
 from pathlib import Path
 
-CZ_OTA = Path(__file__).resolve().parent.parent / "cz-ota"
+if __package__:
+    from .ota_device import Device, sha256
+else:
+    from ota_device import Device, sha256
 
-
-def function(name: str) -> str:
-    """The bash source of one top-level function of cz-ota."""
-    text = CZ_OTA.read_text(encoding="utf-8")
-    m = re.search(rf"^{name}\(\) {{\n.*?^}}\n", text, re.M | re.S)
-    assert m, f"{name} not found in {CZ_OTA}"
-    return m.group(0)
-
-
-FUNCTIONS = (
-    function("conffile_policy_py")
-    + function("list_preserved_cz_new")
-    + function("prune_obsolete_files")
-    + function("atomic_install_tree")
-    + function("plan_staged_update")
-    + function("record_installed_files")
-)
+SCRIPTS = Path(__file__).resolve().parent.parent
+RECORD = "installed.files"
 
 
 class Plan(unittest.TestCase):
     def setUp(self):
-        self.tmp = tempfile.TemporaryDirectory()
-        base = Path(self.tmp.name)
-        self.root = base / "root"
-        self.staging = base / "staging"
-        self.state = base / "state"
-        for d in (self.root, self.staging, self.state):
-            d.mkdir()
-        self.bundle: dict[str, tuple[str, bytes | str, int]] = {}
+        self.device = Device(self)
+        self.files = {f"usr/bin/tool{i}": (f"tool {i}\n".encode(), 0o755) for i in range(6)}
+        self.files["etc/cz-release"] = b'CZ_VERSION="v2"\nCZ_BUILD_NUM="200"\n'
+        self.links = {"etc/link": "/usr/bin/tool0"}
+        self.total = 8
 
-    def tearDown(self):
-        self.tmp.cleanup()
-
-    # A bundle: rel -> ("f", contents, mode) or ("l", target, 0). Written to staging as
-    # FILELIST.txt and FILEHASH.txt the way build-ota-bundle.sh writes them.
-    def stage(self, bundle=None, with_hashes=True):
-        bundle = self.bundle if bundle is None else bundle
-        rels = sorted(bundle, key=lambda rel: (bundle[rel][0] == "l", rel))
-        (self.staging / "FILELIST.txt").write_text("".join(r + "\n" for r in rels))
-        hashes = self.staging / "FILEHASH.txt"
-        if not with_hashes:
-            hashes.unlink(missing_ok=True)
-            return
-        lines = []
-        for rel in rels:
-            kind, body, mode = bundle[rel]
-            if kind == "l":
-                lines.append(f"l\t-\t{hashlib.sha256(body.encode()).hexdigest()}\t{rel}\n")
-            else:
-                lines.append(f"f\t{mode:04o}\t{hashlib.sha256(body).hexdigest()}\t{rel}\n")
-        hashes.write_text("".join(lines))
-
-    # Put the bundle's files on the device tree, as an install does.
-    def install(self, bundle=None):
-        bundle = self.bundle if bundle is None else bundle
-        for rel, (kind, body, mode) in bundle.items():
-            p = self.root / rel
-            p.parent.mkdir(parents=True, exist_ok=True)
-            if p.is_symlink() or p.exists():
-                p.unlink()
-            if kind == "l":
-                p.symlink_to(body)
-            else:
-                p.write_bytes(body)
-                p.chmod(mode)
-        (self.state / "installed.list").write_text("".join(r + "\n" for r in sorted(bundle)))
-
-    def run_bash(self, call: str, full: bool = False) -> str:
-        env = dict(os.environ, CZ_OTA_ROOT=str(self.root), CZ_OTA_FULL="1" if full else "0")
-        script = (
-            "set -euo pipefail\n"
-            f'STAGING_DIR="{self.staging}"\nSTATE_DIR="{self.state}"\n'
-            f'PLAN_DIR="{self.state}/plan"\nINSTALLED_FILES="{self.state}/installed.files"\n'
-            f'SAVED_LIST="{self.state}/saved-configs.list"\n'
-            + FUNCTIONS
-            + call
-            + "\n"
-        )
-        return subprocess.run(
-            ["bash", "-c", script], env=env, check=True, capture_output=True, text=True
-        ).stdout
-
-    def plan(self, full=False):
-        """(files to write, files in bundle, extract list, present list, added list)"""
-        out = self.run_bash("plan_staged_update", full=full).split()
-        plan_dir = self.state / "plan"
-        read = lambda n: (plan_dir / n).read_text().split()
-        return int(out[0]), int(out[1]), read("extract.list"), read("present.list"), read(
-            "added.list"
-        )
-
-    def record(self):
-        self.run_bash("record_installed_files")
-
-    def a_release(self, n=6):
-        self.bundle = {f"usr/bin/tool{i}": ("f", f"tool {i}\n".encode(), 0o755) for i in range(n)}
-        self.bundle["etc/cz-release"] = ("f", b"CZ_VERSION=1\n", 0o644)
-        self.bundle["etc/link"] = ("l", "/usr/bin/tool0", 0)
-
-    def installed_and_recorded(self):
-        self.a_release()
-        self.stage()
-        self.install()
-        self.record()
+    def update(self, **options) -> int:
+        writing, total = self.device.install(self.files, self.links, **options)
+        self.assertEqual(total, len(self.files) + len(self.links))
+        return writing
 
     def test_without_a_record_every_file_is_written(self):
-        self.a_release()
-        self.stage()
-        writing, total, extract, _, added = self.plan()
-        self.assertEqual(writing, total)
-        self.assertEqual(extract, [], "past half the files, the whole bundle is extracted")
-        self.assertEqual(len(added), total, "nothing is on the tree yet")
+        old_list = self.device.write("var/lib/cz-ota/rollback/prev.installed.list", b"of an older backup\n")
+        self.assertEqual(self.update(), self.total)
+        self.assertFalse(old_list.exists())
+        present, added = self.device.backup()
+        self.assertEqual(present, ["etc/cz-release"])
+        self.assertEqual(len(added), self.total - 1, "nothing else was there")
 
     def test_the_same_release_again_writes_nothing(self):
-        self.installed_and_recorded()
-        writing, total, extract, present, added = self.plan()
-        self.assertEqual((writing, total), (0, len(self.bundle)))
-        self.assertEqual(extract, ["./FILELIST.txt", "./FILEHASH.txt"])
-        self.assertEqual((present, added), ([], []))
+        self.update()
+        self.assertEqual(self.update(), 0)
+        self.assertEqual(self.device.backup(), ([], []))
 
-    def test_a_changed_file_is_written(self):
-        self.installed_and_recorded()
-        self.bundle["usr/bin/tool3"] = ("f", b"tool 3, newer\n", 0o755)
-        self.stage()
-        writing, _, extract, present, added = self.plan()
-        self.assertEqual(writing, 1)
-        self.assertIn("./usr/bin/tool3", extract)
-        self.assertEqual(present, ["usr/bin/tool3"], "backed up before it is replaced")
-        self.assertEqual(added, [])
+    def test_a_changed_file_is_written_and_saved_before(self):
+        self.update()
+        self.files["usr/bin/tool3"] = (b"tool 3, newer\n", 0o755)
+        self.assertEqual(self.update(), 1)
+        self.assertEqual(self.device.read("usr/bin/tool3"), b"tool 3, newer\n")
+        self.assertEqual(self.device.backup(), (["usr/bin/tool3"], []))
 
-    def test_a_file_changed_on_the_device_is_written_again(self):
-        self.installed_and_recorded()
-        p = self.root / "usr/bin/tool2"
-        p.write_bytes(b"edited by hand, same length\n"[: len(b"tool 2\n")])
-        os.utime(p, ns=(p.stat().st_atime_ns, p.stat().st_mtime_ns + 1_000_000_000))
-        self.stage()
-        writing, _, extract, _, _ = self.plan()
-        self.assertEqual(writing, 1)
-        self.assertIn("./usr/bin/tool2", extract)
+    def test_what_changed_on_the_device_is_written_again(self):
+        def edited(path):
+            path.write_bytes(b"by hand"[:len(b"tool 2\n")])
+            os.utime(path, ns=(0, path.stat().st_mtime_ns + 1_000_000_000))
 
-    def test_a_file_whose_size_changed_on_the_device_is_written_again(self):
-        self.installed_and_recorded()
-        p = self.root / "usr/bin/tool1"
-        st = p.stat()
-        p.write_bytes(b"longer than it was\n")
-        os.utime(p, ns=(st.st_atime_ns, st.st_mtime_ns))
-        self.stage()
-        self.assertEqual(self.plan()[0], 1)
+        def longer(path):
+            old = path.stat()
+            path.write_bytes(b"longer than it was\n")
+            os.utime(path, ns=(old.st_atime_ns, old.st_mtime_ns))
 
-    def test_a_mode_change_is_written(self):
-        self.installed_and_recorded()
-        kind, body, _ = self.bundle["usr/bin/tool4"]
-        self.bundle["usr/bin/tool4"] = (kind, body, 0o700)
-        self.stage()
-        self.assertEqual(self.plan()[0], 1)
-        # And a mode changed on the device, with the bundle the same.
-        self.stage(dict(self.bundle, **{"usr/bin/tool4": (kind, body, 0o755)}))
-        (self.root / "usr/bin/tool5").chmod(0o700)
-        self.assertGreaterEqual(self.plan()[0], 1)
+        def linked(path):
+            path.unlink()
+            path.symlink_to("tool0")
 
-    def test_a_new_symlink_target_is_written(self):
-        self.installed_and_recorded()
-        self.bundle["etc/link"] = ("l", "/usr/bin/tool1", 0)
-        self.stage()
-        writing, _, extract, _, _ = self.plan()
-        self.assertEqual(writing, 1)
-        self.assertIn("./etc/link", extract)
+        changes = {"edited": edited, "longer": longer, "mode": lambda path: path.chmod(0o700),
+                   "gone": Path.unlink, "a link": linked}
+        self.update()
+        path = self.device.root / "usr/bin/tool2"
+        for name, change in changes.items():
+            with self.subTest(name):
+                change(path)
+                self.assertEqual(self.update(), 1)
+                self.assertFalse(path.is_symlink())
+                self.assertEqual((path.read_bytes(), stat.S_IMODE(path.stat().st_mode)), (b"tool 2\n", 0o755))
 
-    def test_a_new_file_is_added_and_a_dropped_one_backed_up(self):
-        self.installed_and_recorded()
-        del self.bundle["usr/bin/tool5"]
-        self.bundle["usr/bin/newtool"] = ("f", b"new\n", 0o755)
-        self.stage()
-        writing, _, extract, present, added = self.plan()
-        self.assertEqual(writing, 1)
-        self.assertIn("./usr/bin/newtool", extract)
-        self.assertEqual(added, ["usr/bin/newtool"])
-        self.assertEqual(present, ["usr/bin/tool5"], "pruned: backed up for a rollback")
+    def test_a_new_mode_or_link_target_is_written(self):
+        self.update()
+        self.files["usr/bin/tool4"] = (b"tool 4\n", 0o700)
+        self.links["etc/link"] = "/usr/bin/tool1"
+        self.assertEqual(self.update(), 2)
+        self.assertEqual(stat.S_IMODE((self.device.root / "usr/bin/tool4").stat().st_mode), 0o700)
+        self.assertEqual(os.readlink(self.device.root / "etc/link"), "/usr/bin/tool1")
 
-    def test_drivers_for_another_kernel_are_never_pruned(self):
-        self.a_release()
-        self.bundle["usr/lib/modules/6.18.39/extra/keypad.ko"] = ("f", b"old kernel\n", 0o644)
-        self.stage()
-        self.install()
-        self.record()
-        del self.bundle["usr/lib/modules/6.18.39/extra/keypad.ko"]
-        self.bundle["usr/lib/modules/6.18.65/extra/keypad.ko"] = ("f", b"new kernel\n", 0o644)
-        self.stage()
-        _, _, _, present, added = self.plan()
-        self.assertEqual(added, ["usr/lib/modules/6.18.65/extra/keypad.ko"])
-        self.assertEqual(present, [])
+    def test_a_new_file_is_added_and_a_dropped_one_is_removed_with_a_backup(self):
+        self.update()
+        del self.files["usr/bin/tool5"]
+        self.files["usr/bin/newtool"] = (b"new\n", 0o755)
+        self.assertEqual(self.update(), 1)
+        self.assertEqual(self.device.backup(), (["usr/bin/tool5"], ["usr/bin/newtool"]))
+        self.assertFalse((self.device.root / "usr/bin/tool5").exists())
+        self.device.ok("rollback")
+        self.assertEqual(self.device.read("usr/bin/tool5"), b"tool 5\n")
+        self.assertFalse((self.device.root / "usr/bin/newtool").exists())
 
-        self.run_bash(
-            f'prune_obsolete_files "{self.state}/installed.list" "{self.staging}/FILELIST.txt"'
-        )
-        self.assertTrue((self.root / "usr/lib/modules/6.18.39/extra/keypad.ko").exists())
+    def test_drivers_for_another_kernel_are_never_removed(self):
+        old, new = (f"usr/lib/modules/6.18.{n}/extra/keypad.ko" for n in (39, 65))
+        self.files[old] = b"old kernel\n"
+        self.update()
+        del self.files[old]
+        self.files[new] = b"new kernel\n"
+        self.update()
+        self.assertEqual(self.device.backup(), ([], [new]))
+        self.assertTrue((self.device.root / old).exists())
 
-    def test_the_links_of_a_bundle_come_after_its_files(self):
-        script = (CZ_OTA.parent / "build-ota-bundle.sh").read_text()
-        body = re.search(r"^list_payload\(\) \{\n.*?^\}\n", script, re.M | re.S)
-        for rel in ("usr/bin/cz-sys", "etc/z", "FILEHASH.txt"):
-            (self.staging / rel).parent.mkdir(parents=True, exist_ok=True)
-            (self.staging / rel).write_text("x")
-        for name in ("cz-boot-config", "cz-tunnel"):
-            (self.staging / "usr/bin" / name).symlink_to("cz-sys")
-        out = self.run_bash(f'{body[0]}\nlist_payload "{self.staging}" > "{self.staging}/FILELIST.txt"')
-        listed = (self.staging / "FILELIST.txt").read_text().split()
-        self.assertEqual(listed, ["etc/z", "usr/bin/cz-sys", "usr/bin/cz-boot-config", "usr/bin/cz-tunnel"], out)
-
-    def test_a_full_update_writes_every_file(self):
-        self.installed_and_recorded()
-        self.stage()
-        writing, total, *_ = self.plan(full=True)
-        self.assertEqual(writing, total)
-
-    def test_a_bundle_without_hashes_writes_every_file(self):
-        self.installed_and_recorded()
-        self.stage(with_hashes=False)
-        writing, total, *_ = self.plan()
-        self.assertEqual(writing, total)
+    def test_a_full_update_and_one_without_hashes_write_every_file(self):
+        self.update()
+        self.assertEqual(self.update(full=True), self.total)
+        self.assertEqual(self.device.backup()[1], [], "a link to a missing file is there too")
+        self.assertEqual(self.update(with_hashes=False), self.total)
+        self.assertFalse((self.device.state / RECORD).exists(), "an old record is not true any more")
 
     def test_the_record_holds_what_is_on_disk(self):
-        self.installed_and_recorded()
-        lines = (self.state / "installed.files").read_text().splitlines()
-        self.assertEqual(len(lines), len(self.bundle))
-        rec = {l.split("\t")[5]: l.split("\t") for l in lines}
-        st = (self.root / "usr/bin/tool0").lstat()
-        self.assertEqual(rec["usr/bin/tool0"][3:5], [str(st.st_size), str(st.st_mtime_ns)])
-        self.assertEqual(rec["usr/bin/tool0"][1], f"{stat.S_IMODE(st.st_mode):04o}")
-        # Without FILEHASH.txt there is nothing to record, and no stale record is kept.
-        self.stage(with_hashes=False)
-        self.record()
-        self.assertFalse((self.state / "installed.files").exists())
+        self.update()
+        rows = [line.split("\t") for line in (self.device.state / RECORD).read_text().splitlines()]
+        self.assertEqual(len(rows), self.total)
+        row = next(row for row in rows if row[5] == "usr/bin/tool0")
+        meta = (self.device.root / "usr/bin/tool0").lstat()
+        self.assertEqual(row[:5], ["f", "0755", sha256(b"tool 0\n"), str(meta.st_size), str(meta.st_mtime_ns)])
+
+    def test_a_file_can_become_a_folder(self):
+        self.files["usr/share/x"] = b"a file\n"
+        self.update()
+        del self.files["usr/share/x"]
+        self.files["usr/share/x/y"] = b"in a folder\n"
+        self.update()
+        self.assertEqual(self.device.read("usr/share/x/y"), b"in a folder\n")
+
+    def test_archives_of_every_kind_and_broken_ones(self):
+        for name in ("a.tar", "a.tar.gz", "a.tar.xz", "a.txz"):
+            with self.subTest(name):
+                self.files["usr/bin/tool0"] = (name.encode(), 0o755)
+                path = self.device.bundle(self.files, self.links, name=name)
+                if name.endswith(".txz"):
+                    path = (self.device.base / "a.tar.xz").rename(path)
+                self.device.ok("install", str(path), "--allow-unsigned")
+                if not name.endswith(".txz"):
+                    self.assertEqual(self.device.read("usr/bin/tool0"), name.encode())
+        self.files["usr/bin/tool0"] = (os.urandom(200_000), 0o755)
+        path = self.device.bundle(self.files, self.links)
+        good = path.read_bytes()
+        path.write_bytes(good[:100_000])
+        # Only gzip sees this one, after tar has every file.
+        checksum = path.with_name("checksum.tar.gz")
+        checksum.write_bytes(good[:-8] + bytes(4) + good[-4:])
+        before = self.device.snapshot()
+        for args, why in (([str(path)], "Cannot unpack the update"), ([str(checksum)], "Cannot unpack the update"), (["/dev/null"], "no update file"),
+                          ([str(self.device.bin / "nft")], "missing FILELIST.txt")):
+            done = self.device.run("install", *args, "--allow-unsigned")
+            self.assertEqual(done.returncode, 1)
+            self.assertIn(why, done.stderr)
+        self.assertEqual(self.device.snapshot(), before)
+        self.assertFalse((self.device.state / "staging").exists())
+
+    def test_the_links_of_a_bundle_come_after_its_files(self):
+        script = (SCRIPTS / "build-ota-bundle.sh").read_text()
+        body = re.search(r"^list_payload\(\) \{\n.*?^\}\n", script, re.M | re.S)
+        payload = self.device.base / "payload"
+        for rel in ("usr/bin/cz-sys", "etc/z", "FILEHASH.txt"):
+            (payload / rel).parent.mkdir(parents=True, exist_ok=True)
+            (payload / rel).write_text("x")
+        for name in ("cz-boot-config", "cz-tunnel"):
+            (payload / "usr/bin" / name).symlink_to("cz-sys")
+        listed = subprocess.run(["bash", "-euo", "pipefail", "-c", f'{body[0]}\nlist_payload "{payload}"'],
+                                capture_output=True, text=True, check=True).stdout.split()
+        self.assertEqual(listed, ["etc/z", "usr/bin/cz-sys", "usr/bin/cz-boot-config", "usr/bin/cz-tunnel"])
 
 
+class Restart(unittest.TestCase):
+    """What waits for a restart of the device."""
 
-class GpuMem(unittest.TestCase):
-    """A gpu_mem changed in config.txt waits for a restart."""
+    def setUp(self):
+        self.device = Device(self)
 
-    def pending(self, config: str | None, running: str) -> bool:
-        with tempfile.TemporaryDirectory() as tmp:
-            root = Path(tmp)
-            boot = root / "boot/firmware"
-            boot.mkdir(parents=True)
-            if config is not None:
-                (boot / "config.txt").write_text(config)
-            tool = root / "vcgencmd"
-            tool.write_text(f"#!/bin/sh\n{running}\n")
-            tool.chmod(0o755)
-            env = {**os.environ, "CZ_OTA_ROOT": tmp, "PATH": f"{tmp}:{os.environ['PATH']}"}
-            script = "set -euo pipefail\n" + function("gpu_mem_pending") + "if gpu_mem_pending; then exit 0; fi; exit 9"
-            code = subprocess.run(["bash", "-c", script], env=env, check=False).returncode
-            self.assertIn(code, (0, 9))
-            return code == 0
+    def pending(self, **programs) -> bool:
+        for name, body in programs.items():
+            self.device.program(name.replace("_", "-"), body)
+        code = self.device.run("restart-pending").returncode
+        self.assertIn(code, (0, 1))
+        self.assertEqual(self.device.status()["restart_pending"], code == 0)
+        return code == 0
 
-    def test_only_a_different_value_needs_a_restart(self):
-        config = "[all]\ngpu_mem=48\n[cm4]\ngpu_mem=128\n[all]\ndtoverlay=dwc2\n"
-        self.assertTrue(self.pending(config, "echo gpu=64M"))
-        self.assertFalse(self.pending(config, "echo gpu=48M"))
+    def test_only_a_different_gpu_mem(self):
+        self.device.write("boot/firmware/config.txt", b"[all]\ngpu_mem=48\n[cm4]\ngpu_mem=128\n[all]\ndtoverlay=dwc2\n")
+        self.assertTrue(self.pending(vcgencmd="echo gpu=64M"))
+        self.assertFalse(self.pending(vcgencmd="echo gpu=48M"))
 
     def test_what_cannot_be_read_asks_for_nothing(self):
-        self.assertFalse(self.pending("arm_64bit=1\n", "echo gpu=64M"))
-        self.assertFalse(self.pending(None, "echo gpu=64M"))
-        self.assertFalse(self.pending("gpu_mem=48\n", "exit 1"))
+        self.assertFalse(self.pending(vcgencmd="echo gpu=64M"))
+        self.device.write("boot/firmware/config.txt", b"gpu_mem=48\n")
+        self.assertFalse(self.pending(vcgencmd="exit 1"))
+
+    def test_a_new_driver(self):
+        folder = f"usr/lib/modules/{os.uname().release}/extra"
+        versions = {"m5-keypad": "AAA", "panel": "BBB"}
+        for name, version in versions.items():
+            self.device.write(f"{folder}/{name}.ko", b"")
+            self.device.write(f"sys/module/{name.replace('-', '_')}/srcversion", f"{version}\n".encode())
+        self.device.write(f"{folder}/not-loaded.ko", b"")
+        modinfo = "shift 2; for f; do case $f in *m5-keypad.ko) echo AAA ;; *panel.ko) echo %s ;; *) echo other ;; esac; done"
+        self.assertFalse(self.pending(modinfo=modinfo % "BBB"))
+        self.assertTrue(self.pending(modinfo=modinfo % "NEW"))
+        self.assertTrue(self.pending(modinfo="exit 1"))
+
+    def test_a_board_setting(self):
+        self.assertTrue(self.pending(cz_board="echo 'Board : V0.3'; echo \"Reboot Pending : YES (run 'sudo reboot' to apply)\""))
+        self.assertFalse(self.pending(cz_board="exit 1"))
 
 
 if __name__ == "__main__":
